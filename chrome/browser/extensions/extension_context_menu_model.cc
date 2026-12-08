@@ -8,6 +8,7 @@
 
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/metrics/user_metrics.h"
 #include "base/metrics/user_metrics_action.h"
@@ -15,9 +16,11 @@
 #include "base/notreached.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/types/pass_key.h"
+#include "chrome/browser/extensions/api/side_panel/side_panel_service.h"
 #include "chrome/browser/extensions/context_menu_matcher.h"
 #include "chrome/browser/extensions/extension_management.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
+#include "chrome/browser/extensions/extension_ui_util.h"
 #include "chrome/browser/extensions/extension_uninstall_dialog.h"
 #include "chrome/browser/extensions/extension_util.h"
 #include "chrome/browser/extensions/menu_manager.h"
@@ -31,8 +34,13 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/chrome_pages.h"
+#include "chrome/browser/ui/extensions/extension_side_panel_utils.h"
+#include "chrome/browser/ui/side_panel/side_panel_entry_id.h"   // nogncheck
+#include "chrome/browser/ui/side_panel/side_panel_entry_key.h"  // nogncheck
+#include "chrome/browser/ui/side_panel/side_panel_ui.h"         // nogncheck
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "chrome/browser/ui/ui_features.h"
+#include "chrome/common/extensions/api/side_panel.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/branded_strings.h"
@@ -55,8 +63,8 @@
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_features.h"
 #include "extensions/common/extension_usage.h"
+#include "extensions/common/manifest_handlers/manifest_url_handlers.h"
 #include "extensions/common/manifest_handlers/options_page_info.h"
-#include "extensions/common/manifest_url_handlers.h"
 #include "extensions/common/permissions/api_permission.h"
 #include "extensions/common/permissions/permissions_data.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
@@ -65,18 +73,20 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/models/image_model.h"
 #include "ui/base/models/menu_separator_types.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/base/page_transition_types.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/color/color_id.h"
 
-#if !BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/extensions/api/side_panel/side_panel_service.h"
-#include "chrome/browser/ui/browser.h"
+#if BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/ui/android/extensions/extension_site_settings_android.h"
+#else
+#include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window.h"
-#include "chrome/browser/ui/extensions/extension_side_panel_utils.h"
 #include "chrome/browser/ui/extensions/extensions_container.h"
-#include "chrome/browser/ui/side_panel/side_panel_entry_id.h"
-#include "chrome/browser/ui/side_panel/side_panel_entry_key.h"
-#include "chrome/browser/ui/side_panel/side_panel_ui.h"
-#include "chrome/common/extensions/api/side_panel.h"
+#include "chrome/browser/ui/interaction/browser_elements.h"
+#include "ui/base/interaction/element_identifier.h"
+#include "ui/base/interaction/element_tracker.h"
 #endif
 
 static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
@@ -121,8 +131,7 @@ bool IsExtensionForcePinned(const Extension& extension, Profile* profile) {
 // Returns true if the given |extension| is allowed to be inspected based on
 // the Developer Tools Availability in the policy.
 bool IsExtensionInspectionAllowed(const Extension& extension,
-                                  Profile* profile,
-                                  content::WebContents* web_contents) {
+                                  Profile* profile) {
   policy::DeveloperToolsPolicyChecker* checker =
       policy::DeveloperToolsPolicyCheckerFactory::GetForBrowserContext(profile);
   if (checker) {
@@ -140,7 +149,7 @@ bool IsExtensionInspectionAllowed(const Extension& extension,
         break;
     }
   }
-  using Availability = policy::DeveloperToolsPolicyHandler::Availability;
+  using Availability = policy::DeveloperToolsAvailability;
   Availability availability =
       policy::DeveloperToolsPolicyHandler::GetEffectiveAvailability(profile);
 
@@ -227,6 +236,8 @@ ExtensionContextMenuModel::ContextMenuAction CommandIdToContextMenuAction(
       return ContextMenuAction::kViewWebPermissions;
     case ExtensionContextMenuModel::POLICY_INSTALLED:
       return ContextMenuAction::kPolicyInstalled;
+    case ExtensionContextMenuModel::RATE_EXTENSION:
+      return ContextMenuAction::kRateExtension;
     default:
       break;
   }
@@ -286,10 +297,21 @@ void LogToggleVisibility(bool visible) {
   }
 }
 
-void OpenUrl(content::WebContents* web_contents, const GURL& url) {
-  content::OpenURLParams params(
-      url, content::Referrer(), WindowOpenDisposition::NEW_FOREGROUND_TAB,
-      ui::PAGE_TRANSITION_LINK, /*is_renderer_initiated=*/false);
+content::WebContents* GetActiveTabWebContents(BrowserWindowInterface* browser) {
+  tabs::TabInterface* active_tab =
+      TabListInterface::From(browser)->GetActiveTab();
+  return active_tab ? active_tab->GetContents() : nullptr;
+}
+
+void OpenUrl(BrowserWindowInterface* browser, const GURL& url) {
+  content::WebContents* web_contents = GetActiveTabWebContents(browser);
+  if (!web_contents) {
+    return;
+  }
+  content::OpenURLParams params =
+      content::OpenURLParams::CreateBrowserInitiated(
+          url, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+          ui::PAGE_TRANSITION_LINK);
   web_contents->OpenURL(params, /*navigation_handle_callback=*/{});
 }
 
@@ -396,6 +418,10 @@ bool ExtensionContextMenuModel::IsCommandIdChecked(int command_id) const {
       command_id == PAGE_ACCESS_RUN_ON_SITE ||
       command_id == PAGE_ACCESS_RUN_ON_ALL_SITES) {
     auto* permissions = PermissionsManager::Get(profile_);
+    if (extension->permissions_data()->IsRestrictedUrl(origin_.GetURL(),
+                                                       nullptr)) {
+      return false;
+    }
     PermissionsManager::UserSiteAccess current_access =
         permissions->GetUserSiteAccess(*extension, origin_.GetURL());
     return current_access == CommandIdToSiteAccess(command_id);
@@ -435,14 +461,15 @@ bool ExtensionContextMenuModel::IsCommandIdEnabled(int command_id) const {
     case OPTIONS:
       // Options is always enabled since it will only be visible if it has an
       // options page.
-      DCHECK(OptionsPageInfo::HasOptionsPage(extension));
+      CHECK(OptionsPageInfo::HasOptionsPage(extension),
+            base::NotFatalUntil::M161);
       return true;
     case INSPECT_POPUP: {
       content::WebContents* web_contents = GetActiveWebContents();
       return web_contents && extension_action_ &&
              extension_action_->HasPopup(
                  sessions::SessionTabHelper::IdForTab(web_contents).id()) &&
-             IsExtensionInspectionAllowed(*extension, profile_, web_contents);
+             IsExtensionInspectionAllowed(*extension, profile_);
     }
     case UNINSTALL:
       // Uninstall is always enabled since it will only be visible when the
@@ -451,6 +478,10 @@ bool ExtensionContextMenuModel::IsCommandIdEnabled(int command_id) const {
     case TOGGLE_SIDE_PANEL_VISIBILITY:
       // This option is always enabled since it will only be visible when the
       // extension provides a side panel.
+      return true;
+    case RATE_EXTENSION:
+      // Rate extension is always enabled since it will only be visible if the
+      // eligibility checks for rating are met.
       return true;
     case POLICY_INSTALLED:
       // This option is always disabled since user cannot remove a policy
@@ -502,7 +533,7 @@ void ExtensionContextMenuModel::ExecuteCommand(int command_id,
     return;
 
   if (ContextMenuMatcher::IsExtensionsCustomCommandId(command_id)) {
-    DCHECK(extension_items_);
+    CHECK(extension_items_, base::NotFatalUntil::M161);
     extension_items_->ExecuteCommand(command_id, GetActiveWebContents(),
                                      nullptr, content::ContextMenuParams());
     action_taken_ = ContextMenuAction::kCustomCommand;
@@ -513,13 +544,13 @@ void ExtensionContextMenuModel::ExecuteCommand(int command_id,
 
   switch (command_id) {
     case HOME_PAGE: {
-      OpenUrl(GetActiveWebContents(), ManifestURL::GetHomepageURL(extension));
+      OpenUrl(browser_, ManifestURL::GetHomepageURL(extension));
       break;
     }
     case OPTIONS:
-      DCHECK(OptionsPageInfo::HasOptionsPage(extension));
-      ExtensionTabUtil::OpenOptionsPageFromWebContents(extension,
-                                                       GetActiveWebContents());
+      CHECK(OptionsPageInfo::HasOptionsPage(extension),
+            base::NotFatalUntil::M161);
+      ExtensionTabUtil::OpenOptionsPage(extension, browser_);
       break;
     case TOGGLE_VISIBILITY: {
       bool visible = !is_pinned_;
@@ -529,6 +560,19 @@ void ExtensionContextMenuModel::ExecuteCommand(int command_id,
       RecordUkmForExtension(extension->url(),
                             visible ? ExtensionUsageAction::kPinned
                                     : ExtensionUsageAction::kUnpinned);
+#if !BUILDFLAG(IS_ANDROID)
+      if (visible) {
+        ui::ElementContext context =
+            BrowserElements::From(browser_)->GetContext();
+        ui::TrackedElement* const browser_element =
+            ui::ElementTracker::GetElementTracker()->GetUniqueElement(
+                kBrowserViewElementId, context);
+        if (browser_element) {
+          ui::ElementTracker::GetFrameworkDelegate()->NotifyCustomEvent(
+              browser_element, kExtensionsMenuPinExtensionsEventId);
+        }
+      }
+#endif
       break;
     }
     case UNINSTALL: {
@@ -537,7 +581,6 @@ void ExtensionContextMenuModel::ExecuteCommand(int command_id,
       break;
     }
     case TOGGLE_SIDE_PANEL_VISIBILITY: {
-#if !BUILDFLAG(IS_ANDROID)
       // Do nothing if the web contents have navigated to a different origin.
       auto* web_contents = GetActiveWebContents();
       if (!web_contents ||
@@ -546,7 +589,11 @@ void ExtensionContextMenuModel::ExecuteCommand(int command_id,
       }
 
       SidePanelService* const side_panel_service = GetSidePanelService();
-      CHECK(side_panel_service);
+      // side_panel_service can be nullptr in unit tests and is unsupported in
+      // system/guest profiles.
+      if (!side_panel_service) {
+        return;
+      }
 
       // The state of the tab could have changed since we opened the context
       // menu. This check ensures that the extension has a valid side panel it
@@ -556,13 +603,11 @@ void ExtensionContextMenuModel::ExecuteCommand(int command_id,
                                                                   tab_id)) {
         side_panel_util::ToggleExtensionSidePanel(browser_, extension->id());
       }
-#endif  // !BUILDFLAG(IS_ANDROID)
       break;
     }
     case MANAGE_EXTENSIONS: {
 #if BUILDFLAG(ENABLE_EXTENSIONS)
-      chrome::ShowExtensions(browser_->GetBrowserForMigrationOnly(),
-                             extension->id());
+      chrome::ShowExtensions(browser_, extension->id());
 #else
       const std::string& extension_to_highlight = extension->id();
       GURL url(chrome::kChromeUIExtensionsURL);
@@ -573,21 +618,33 @@ void ExtensionContextMenuModel::ExecuteCommand(int command_id,
         replacements.SetQueryStr(query);
         url = url.ReplaceComponents(replacements);
       }
-      OpenUrl(GetActiveWebContents(), url);
+      OpenUrl(browser_, url);
 #endif
       break;
     }
     case VIEW_WEB_PERMISSIONS:
 #if BUILDFLAG(ENABLE_EXTENSIONS)
-      chrome::ShowSiteSettings(browser_->GetBrowserForMigrationOnly(),
-                               extension->url());
+      chrome::ShowSiteSettings(browser_, extension->url());
+#elif BUILDFLAG(IS_ANDROID)
+      ShowExtensionSiteSettings(GetActiveWebContents(), extension->id());
 #else
-      // TODO(crbug.com/441744719): Show site settings page on Desktop Android.
       NOTIMPLEMENTED();
 #endif
       break;
     case INSPECT_POPUP: {
       delegate_->InspectPopup();
+      break;
+    }
+    case RATE_EXTENSION: {
+      util::CWSReviewSource review_source =
+          (source_ == ContextMenuSource::kMenuItem)
+              ? util::CWSReviewSource::kExtensionsMenu
+              : util::CWSReviewSource::kContextMenu;
+
+      const GURL review_url =
+          util::GetCWSWritingReviewUrl(extension->id(), review_source);
+      CHECK(review_url.is_valid());
+      OpenUrl(browser_, review_url);
       break;
     }
     case POLICY_INSTALLED:
@@ -608,7 +665,7 @@ void ExtensionContextMenuModel::ExecuteCommand(int command_id,
       // Do nothing if the extension cannot have its site permissions updated.
       // Page access option should only be enabled when the extension site
       // permissions can be changed. However, sometimes the command still gets
-      // invoked (crbug.com/1468151). Thus, we exit early to prevent any
+      // invoked (crbug.com/40068180). Thus, we exit early to prevent any
       // crashes.
       if (!PermissionsManager::Get(profile_)->CanAffectExtension(*extension)) {
         return;
@@ -616,19 +673,19 @@ void ExtensionContextMenuModel::ExecuteCommand(int command_id,
 
       SitePermissionsHelper permissions(profile_);
       permissions.UpdateSiteAccess(*extension, web_contents,
-                                   CommandIdToSiteAccess(command_id));
+                                   CommandIdToSiteAccess(command_id), origin_);
       break;
     }
     case PAGE_ACCESS_PERMISSIONS_PAGE:
       LogPageAccessAction(command_id);
       OpenUrl(
-          GetActiveWebContents(),
+          browser_,
           GURL(extension_permissions_constants::kExtensionsSitePermissionsURL));
       break;
     case PAGE_ACCESS_LEARN_MORE:
       LogPageAccessAction(command_id);
       OpenUrl(
-          GetActiveWebContents(),
+          browser_,
           GURL(
               extension_permissions_constants::kRuntimeHostPermissionsHelpURL));
 
@@ -652,6 +709,24 @@ void ExtensionContextMenuModel::MenuClosed(ui::SimpleMenuModel* menu) {
 #endif
     UMA_HISTOGRAM_ENUMERATION("Extensions.ContextMenuAction", action);
 
+    // If the "Rate it" item was shown, records whether it was clicked for this
+    // menu session, split by surface (ExtensionsMenu vs. ContextMenu). The menu
+    // is populated in Init() and never mutated afterwards, so querying `this`
+    // here is equivalent to checking what ShouldShowReviewPrompt() decided.
+    // Note this deliberately queries `this` and not `menu`, which may be a
+    // submenu.
+    if (GetIndexOfCommandId(RATE_EXTENSION).has_value()) {
+      RateExtensionOutcome rate_outcome = RateExtensionOutcome::kNotClicked;
+      if (action == ContextMenuAction::kRateExtension) {
+        rate_outcome = RateExtensionOutcome::kClicked;
+      }
+      base::UmaHistogramEnumeration(
+          source_ == ContextMenuSource::kMenuItem
+              ? "Extensions.ContextMenuRateExtension.ExtensionsMenu"
+              : "Extensions.ContextMenuRateExtension.ContextMenu",
+          rate_outcome);
+    }
+
     // Clear out the action to avoid any possible UAF if we close the parent
     // menu.
     action_taken_ = std::nullopt;
@@ -659,8 +734,8 @@ void ExtensionContextMenuModel::MenuClosed(ui::SimpleMenuModel* menu) {
 #if !BUILDFLAG(IS_ANDROID)
     if (source_ == ContextMenuSource::kMenuItem &&
         was_side_panel_action_taken) {
-      ExtensionsContainer::From(*browser_)->CloseOverflowMenuIfOpen();
-      // WARNING: The overflow menu was the parent for this menu, so it's
+      ExtensionsContainer::From(*browser_)->CloseExtensionsMenuIfOpen();
+      // WARNING: The extensions menu was the parent for this menu, so it's
       // possible `this` is now deleted.
     }
 #endif
@@ -672,9 +747,10 @@ ExtensionContextMenuModel::~ExtensionContextMenuModel() = default;
 void ExtensionContextMenuModel::InitMenuWithFeature(
     const Extension* extension,
     bool can_show_icon_in_toolbar) {
-  DCHECK(base::FeatureList::IsEnabled(
-      extensions_features::kExtensionsMenuAccessControl));
-  DCHECK(extension);
+  CHECK(base::FeatureList::IsEnabled(
+            extensions_features::kExtensionsMenuAccessControl),
+        base::NotFatalUntil::M161);
+  CHECK(extension, base::NotFatalUntil::M161);
 
   extension_action_ =
       ExtensionActionManager::Get(profile_)->GetExtensionAction(*extension);
@@ -766,7 +842,9 @@ void ExtensionContextMenuModel::InitMenuWithFeature(
         page_access_submenu_->AddSeparator(ui::NORMAL_SEPARATOR);
         page_access_submenu_->AddItemWithStringIdAndIcon(
             POLICY_INSTALLED, IDS_EXTENSIONS_INSTALLED_BY_ADMIN,
-            ui::ImageModel::FromVectorIcon(vector_icons::kBusinessIcon,
+            ui::ImageModel::FromVectorIcon(features::IsRoundedIconsEnabled()
+                                               ? vector_icons::kDomainIcon
+                                               : vector_icons::kBusinessOldIcon,
                                            ui::kColorIcon, 16));
         policy_entry_in_subpage = true;
       }
@@ -806,7 +884,9 @@ void ExtensionContextMenuModel::InitMenuWithFeature(
     // TODO (kylixrd): Investigate the usage of the hard-coded color.
     AddItemWithStringIdAndIcon(
         POLICY_INSTALLED, IDS_EXTENSIONS_INSTALLED_BY_ADMIN,
-        ui::ImageModel::FromVectorIcon(vector_icons::kBusinessIcon,
+        ui::ImageModel::FromVectorIcon(features::IsRoundedIconsEnabled()
+                                           ? vector_icons::kDomainIcon
+                                           : vector_icons::kBusinessOldIcon,
                                        ui::kColorIcon, 16));
   }
 
@@ -821,7 +901,9 @@ void ExtensionContextMenuModel::InitMenuWithFeature(
     if (IsExtensionForcePinned(*extension, profile_)) {
       AddItemWithStringIdAndIcon(
           TOGGLE_VISIBILITY, IDS_EXTENSIONS_PINNED_BY_ADMIN,
-          ui::ImageModel::FromVectorIcon(vector_icons::kBusinessIcon,
+          ui::ImageModel::FromVectorIcon(features::IsRoundedIconsEnabled()
+                                             ? vector_icons::kDomainIcon
+                                             : vector_icons::kBusinessOldIcon,
                                          ui::kColorIcon, 16));
     } else {
       int message_id = is_pinned_
@@ -833,6 +915,12 @@ void ExtensionContextMenuModel::InitMenuWithFeature(
                            kToggleVisibilityMenuItem);
   }
 
+  if (ui_util::ShouldShowReviewPrompt(*extension, *profile_)) {
+    // Ellipsis is used because further user action is needed after clicking
+    // the item to complete the rating flow on the Chrome Web Store.
+    AddItemWithStringId(RATE_EXTENSION, IDS_EXTENSIONS_CONTEXT_MENU_RATE_IT);
+  }
+
   if (has_options_page) {
     AddItemWithStringId(OPTIONS, IDS_EXTENSIONS_OPTIONS_MENU_ITEM);
   }
@@ -841,9 +929,7 @@ void ExtensionContextMenuModel::InitMenuWithFeature(
     AddItemWithStringId(UNINSTALL, IDS_EXTENSIONS_UNINSTALL);
   }
 
-#if !BUILDFLAG(IS_ANDROID)
   AddSidePanelEntryIfPresent(*extension);
-#endif
 
   // Settings section.
   if (!is_component_) {
@@ -857,13 +943,14 @@ void ExtensionContextMenuModel::InitMenuWithFeature(
   if (delegate_ && !is_component_ && action_info && !action_info->synthesized &&
       profile_->GetPrefs()->GetBoolean(prefs::kExtensionsUIDeveloperMode)) {
     AddSeparator(ui::NORMAL_SEPARATOR);
-    if (IsExtensionInspectionAllowed(*extension, profile_,
-                                     GetActiveWebContents())) {
+    if (IsExtensionInspectionAllowed(*extension, profile_)) {
       AddItemWithStringId(INSPECT_POPUP, IDS_EXTENSION_ACTION_INSPECT_POPUP);
     } else {
       AddItemWithStringIdAndIcon(
           INSPECT_POPUP, IDS_EXTENSION_ACTION_INSPECT_POPUP,
-          ui::ImageModel::FromVectorIcon(vector_icons::kBusinessIcon,
+          ui::ImageModel::FromVectorIcon(features::IsRoundedIconsEnabled()
+                                             ? vector_icons::kDomainIcon
+                                             : vector_icons::kBusinessOldIcon,
                                          ui::kColorIcon, 16));
     }
   }
@@ -871,7 +958,7 @@ void ExtensionContextMenuModel::InitMenuWithFeature(
 
 void ExtensionContextMenuModel::InitMenu(const Extension* extension,
                                          bool can_show_icon_in_toolbar) {
-  DCHECK(extension);
+  CHECK(extension, base::NotFatalUntil::M161);
 
   std::optional<ActionInfo::Type> action_type;
   extension_action_ =
@@ -902,6 +989,12 @@ void ExtensionContextMenuModel::InitMenu(const Extension* extension,
     AddSeparator(ui::NORMAL_SEPARATOR);
   }
 
+  if (ui_util::ShouldShowReviewPrompt(*extension, *profile_)) {
+    // Ellipsis is used because further user action is needed after clicking
+    // the item to complete the rating flow on the Chrome Web Store.
+    AddItemWithStringId(RATE_EXTENSION, IDS_EXTENSIONS_CONTEXT_MENU_RATE_IT);
+  }
+
   if (OptionsPageInfo::HasOptionsPage(extension))
     AddItemWithStringId(OPTIONS, IDS_EXTENSIONS_OPTIONS_MENU_ITEM);
 
@@ -910,7 +1003,9 @@ void ExtensionContextMenuModel::InitMenu(const Extension* extension,
       // TODO (kylixrd): Investigate the usage of the hard-coded color.
       AddItemWithStringIdAndIcon(
           POLICY_INSTALLED, IDS_EXTENSIONS_INSTALLED_BY_ADMIN,
-          ui::ImageModel::FromVectorIcon(vector_icons::kBusinessIcon,
+          ui::ImageModel::FromVectorIcon(features::IsRoundedIconsEnabled()
+                                             ? vector_icons::kDomainIcon
+                                             : vector_icons::kBusinessOldIcon,
                                          ui::kColorIcon, 16));
 
     } else {
@@ -922,20 +1017,20 @@ void ExtensionContextMenuModel::InitMenu(const Extension* extension,
       source_ == ContextMenuSource::kToolbarAction) {
     int visibility_string_id =
         GetVisibilityStringId(profile_, extension, is_pinned_);
-    DCHECK_NE(-1, visibility_string_id);
+    CHECK_NE(-1, visibility_string_id, base::NotFatalUntil::M161);
     AddItemWithStringId(TOGGLE_VISIBILITY, visibility_string_id);
     if (IsExtensionForcePinned(*extension, profile_)) {
       size_t toggle_visibility_index =
           GetIndexOfCommandId(TOGGLE_VISIBILITY).value();
-      SetIcon(toggle_visibility_index,
-              ui::ImageModel::FromVectorIcon(vector_icons::kBusinessIcon,
-                                             ui::kColorIcon, 16));
+      SetIcon(toggle_visibility_index, ui::ImageModel::FromVectorIcon(
+                                           features::IsRoundedIconsEnabled()
+                                               ? vector_icons::kDomainIcon
+                                               : vector_icons::kBusinessOldIcon,
+                                           ui::kColorIcon, 16));
     }
   }
 
-#if !BUILDFLAG(IS_ANDROID)
   AddSidePanelEntryIfPresent(*extension);
-#endif
 
   if (!is_component_) {
     AddSeparator(ui::NORMAL_SEPARATOR);
@@ -951,7 +1046,6 @@ void ExtensionContextMenuModel::InitMenu(const Extension* extension,
   }
 }
 
-#if !BUILDFLAG(IS_ANDROID)
 void ExtensionContextMenuModel::AddSidePanelEntryIfPresent(
     const Extension& extension) {
   if (!extension.permissions_data()->HasAPIPermission(
@@ -960,7 +1054,11 @@ void ExtensionContextMenuModel::AddSidePanelEntryIfPresent(
   }
 
   SidePanelService* const side_panel_service = GetSidePanelService();
-  CHECK(side_panel_service);
+  // side_panel_service can be nullptr in unit tests and is unsupported in
+  // system/guest profiles.
+  if (!side_panel_service) {
+    return;
+  }
 
   int tab_id = ExtensionTabUtil::GetTabId(GetActiveWebContents());
   if (!side_panel_service->HasSidePanelContextMenuActionForTab(extension,
@@ -968,9 +1066,14 @@ void ExtensionContextMenuModel::AddSidePanelEntryIfPresent(
     return;
   }
 
+  SidePanelUI* const side_panel_ui = SidePanelUI::From(browser_);
+  // side_panel_ui can be nullptr in unit tests, app popups, custom windows,
+  // and during teardown.
+  if (!side_panel_ui) {
+    return;
+  }
+
   AddSeparator(ui::NORMAL_SEPARATOR);
-  SidePanelUI* const side_panel_ui = browser_->GetFeatures().side_panel_ui();
-  CHECK(side_panel_ui);
   bool is_side_panel_open = side_panel_ui->IsSidePanelEntryShowing(
       SidePanelEntryKey(SidePanelEntryId::kExtension, extension.id()));
   AddItemWithStringId(TOGGLE_SIDE_PANEL_VISIBILITY,
@@ -978,7 +1081,6 @@ void ExtensionContextMenuModel::AddSidePanelEntryIfPresent(
                           ? IDS_EXTENSIONS_SUBMENU_CLOSE_SIDE_PANEL_ITEM
                           : IDS_EXTENSIONS_SUBMENU_OPEN_SIDE_PANEL_ITEM);
 }
-#endif  // !BUILDFLAG(IS_ANDROID)
 
 const Extension* ExtensionContextMenuModel::GetExtension() const {
   return ExtensionRegistry::Get(profile_)->enabled_extensions().GetByID(
@@ -1002,8 +1104,9 @@ void ExtensionContextMenuModel::AppendExtensionItems() {
 void ExtensionContextMenuModel::CreatePageAccessItems(
     const Extension* extension,
     content::WebContents* web_contents) {
-  DCHECK(!base::FeatureList::IsEnabled(
-      extensions_features::kExtensionsMenuAccessControl));
+  CHECK(!base::FeatureList::IsEnabled(
+            extensions_features::kExtensionsMenuAccessControl),
+        base::NotFatalUntil::M161);
 
   const GURL& url = web_contents->GetLastCommittedURL();
   auto* permissions_manager = PermissionsManager::Get(profile_);
@@ -1046,14 +1149,23 @@ void ExtensionContextMenuModel::CreatePageAccessItems(
                          page_access_submenu_.get());
 }
 
-content::WebContents* ExtensionContextMenuModel::GetActiveWebContents() const {
-  return TabListInterface::From(browser_)->GetActiveTab()->GetContents();
+content::WebContents*
+ExtensionContextMenuModel::PopupDelegate::GetCurrentWebContents() const {
+  return nullptr;
 }
 
-#if !BUILDFLAG(IS_ANDROID)
+content::WebContents* ExtensionContextMenuModel::GetActiveWebContents() const {
+  if (delegate_) {
+    if (content::WebContents* web_contents =
+            delegate_->GetCurrentWebContents()) {
+      return web_contents;
+    }
+  }
+  return GetActiveTabWebContents(browser_);
+}
+
 SidePanelService* ExtensionContextMenuModel::GetSidePanelService() const {
   return SidePanelService::Get(profile_);
 }
-#endif
 
 }  // namespace extensions

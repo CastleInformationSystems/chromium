@@ -12,7 +12,10 @@ namespace private_ai {
 
 class MockPrivateAiClient : public Client {
  public:
-  MOCK_METHOD(void, EstablishConnection, (), (override));
+  MOCK_METHOD(void,
+              EstablishConnection,
+              (proto::FeatureName feature_name),
+              (override));
   MOCK_METHOD(void,
               SendTextRequest,
               (proto::FeatureName feature_name,
@@ -34,9 +37,7 @@ class MockPrivateAiClient : public Client {
                OnPaicMessageRequestCompletedCallback callback,
                const RequestOptions& options),
               (override));
-  MOCK_METHOD(PrivateAiLogger*, GetLogger, (), (override));
 };
-
 }  // namespace private_ai
 
 #endif  // COMPONENTS_PRIVATE_AI_TESTING_MOCK_PRIVATE_AI_CLIENT_H_

@@ -87,8 +87,6 @@ source_set("trust_tokens") {
   ]
 
   public_deps = [ ":public_proto" ]
-
-  configs += [ "//build/config/compiler:wexit_time_destructors" ]
 }
 
 source_set("test_support") {
@@ -123,6 +121,7 @@ source_set("tests") {
 
   sources = [
     "boringssl_trust_token_issuance_cryptographer_unittest.cc",
+    "boringssl_trust_token_state_unittest.cc",
     "expiry_inspecting_record_expiry_delegate_unittest.cc",
     "pending_trust_token_store_unittest.cc",
     "sqlite_trust_token_persister_unittest.cc",
@@ -174,8 +173,6 @@ source_set("tests") {
 # to be exposed to Trust Tokens consumers.
 proto_library("public_proto") {
   sources = [ "proto/public.proto" ]
-
-  extra_configs = [ "//build/config/compiler:wexit_time_destructors" ]
 }
 
 # storage.proto contains datatypes internal
@@ -184,6 +181,4 @@ proto_library("public_proto") {
 proto_library("storage_proto") {
   sources = [ "proto/storage.proto" ]
   deps = [ ":public_proto" ]
-
-  extra_configs = [ "//build/config/compiler:wexit_time_destructors" ]
 }

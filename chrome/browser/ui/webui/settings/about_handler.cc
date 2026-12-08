@@ -28,15 +28,14 @@
 #include "chrome/browser/chrome_content_browser_client.h"
 #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/webui/theme_source.h"
 #include "chrome/browser/upgrade_detector/upgrade_detector.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/url_constants.h"
-#include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/google/core/common/google_util.h"
 #include "components/policy/core/common/management/management_service.h"
@@ -512,26 +511,30 @@ void AboutHandler::PromoteUpdater(const base::ListValue& args) {
 #endif
 
 void AboutHandler::HandleOpenFeedbackDialog(const base::ListValue& args) {
-  DCHECK(args.empty());
-  Browser* browser = chrome::FindBrowserWithTab(web_ui()->GetWebContents());
+  CHECK(args.empty(), base::NotFatalUntil::M162);
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+          web_ui()->GetWebContents());
   chrome::OpenFeedbackDialog(browser,
                              feedback::kFeedbackSourceMdSettingsAboutPage);
 }
 
 void AboutHandler::HandleOpenHelpPage(const base::ListValue& args) {
-  DCHECK(args.empty());
-  Browser* browser = chrome::FindBrowserWithTab(web_ui()->GetWebContents());
+  CHECK(args.empty(), base::NotFatalUntil::M162);
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+          web_ui()->GetWebContents());
   chrome::ShowHelp(browser, chrome::HelpSource::kWebUI);
 }
 
 #if BUILDFLAG(IS_CHROMEOS)
 void AboutHandler::HandleOpenDiagnostics(const base::ListValue& args) {
-  DCHECK(args.empty());
+  CHECK(args.empty(), base::NotFatalUntil::M162);
   ash::ShowDiagnosticsApp(profile_);
 }
 
 void AboutHandler::HandleOpenFirmwareUpdates(const base::ListValue& args) {
-  DCHECK(args.empty());
+  CHECK(args.empty(), base::NotFatalUntil::M162);
   ash::ShowFirmwareUpdatesApp(profile_);
 }
 
@@ -547,7 +550,7 @@ void AboutHandler::HandleCheckInternetConnection(const base::ListValue& args) {
 }
 
 void AboutHandler::HandleLaunchReleaseNotes(const base::ListValue& args) {
-  DCHECK(args.empty());
+  CHECK(args.empty(), base::NotFatalUntil::M162);
   // We can always show the release notes since the Help app caches it, or can
   // show an appropriate error state (e.g. No internet connection).
   base::RecordAction(base::UserMetricsAction("ReleaseNotes.LaunchedAboutPage"));
@@ -555,13 +558,15 @@ void AboutHandler::HandleLaunchReleaseNotes(const base::ListValue& args) {
 }
 
 void AboutHandler::HandleOpenOsHelpPage(const base::ListValue& args) {
-  DCHECK(args.empty());
-  Browser* browser = chrome::FindBrowserWithTab(web_ui()->GetWebContents());
+  CHECK(args.empty(), base::NotFatalUntil::M162);
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+          web_ui()->GetWebContents());
   chrome::ShowHelp(browser, chrome::HelpSource::kWebUIChromeOS);
 }
 
 void AboutHandler::HandleSetChannel(const base::ListValue& args) {
-  DCHECK_EQ(2U, args.size());
+  CHECK_EQ(2U, args.size(), base::NotFatalUntil::M162);
 
   if (!CanChangeChannel(profile_)) {
     LOG(WARNING) << "Non-owner tried to change release track.";
@@ -612,7 +617,8 @@ void AboutHandler::HandleGetFirmwareUpdateCount(const base::ListValue& args) {
 
   auto* firmware_update_manager = ash::FirmwareUpdateManager::Get();
   update_count = firmware_update_manager->GetUpdateCount();
-  DCHECK_LT(update_count, std::numeric_limits<size_t>::max());
+  CHECK_LT(update_count, std::numeric_limits<size_t>::max(),
+           base::NotFatalUntil::M162);
   ResolveJavascriptCallback(base::Value(callback_id),
                             base::Value(static_cast<int>(update_count)));
 }
@@ -885,7 +891,8 @@ void AboutHandler::SetUpdateStatus(VersionUpdater::Status status,
                                    int64_t size,
                                    const std::u16string& message) {
   // Only UPDATING state should have progress set.
-  DCHECK(status == VersionUpdater::UPDATING || progress == 0);
+  CHECK(status == VersionUpdater::UPDATING || progress == 0,
+        base::NotFatalUntil::M162);
 
   base::DictValue event;
   event.Set("status", UpdateStatusToString(status));

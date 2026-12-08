@@ -20,6 +20,7 @@ namespace perfetto {
 class EventContext;
 namespace protos {
 namespace pbzero {
+class AndroidChoreographerFrameCallbackData_FrameTimeline;
 class BeginFrameArgsV2;
 }
 }  // namespace protos
@@ -94,10 +95,15 @@ struct VIZ_COMMON_EXPORT PossibleDeadline {
   // be presented to the user. This would be the present time if viz finished
   // its work before `latch_delta` and subsequent stages were also on time.
   base::TimeDelta present_delta;
+
+  void SetTraceTimelineData(
+      perfetto::protos::pbzero::
+          AndroidChoreographerFrameCallbackData_FrameTimeline& timeline) const;
 };
 
 struct VIZ_COMMON_EXPORT PossibleDeadlines {
-  explicit PossibleDeadlines(size_t preferred_index);
+  PossibleDeadlines();
+  explicit PossibleDeadlines(size_t os_preferred_index);
   ~PossibleDeadlines();
 
   // Out-of-line copy and assignment operators.
@@ -106,10 +112,14 @@ struct VIZ_COMMON_EXPORT PossibleDeadlines {
   PossibleDeadlines& operator=(const PossibleDeadlines& other);
   PossibleDeadlines& operator=(PossibleDeadlines&& other);
 
-  const PossibleDeadline& GetPreferredDeadline() const;
+  bool empty() const { return deadlines.empty(); }
+  size_t size() const { return deadlines.size(); }
+
+  // Should only be called when `deadlines` is non-empty.
+  const PossibleDeadline& GetOSPreferredDeadline() const;
 
   // Index into to `deadlines` vector picked by the OS as the default.
-  size_t preferred_index;
+  size_t os_preferred_index = 0;
   std::vector<PossibleDeadline> deadlines;
 };
 
@@ -202,12 +212,6 @@ struct VIZ_COMMON_EXPORT BeginFrameArgs {
   // The time at which the frame started. Used, for example, by animations to
   // decide to slow down or skip ahead.
   base::TimeTicks frame_time;
-
-  // For excluding the time spent between swap throttled and the next
-  // ScheduleBeginFrameDeadline in ADPF frame duration reports.
-  bool is_throttled = false;
-  base::TimeTicks throttled_adjusted_frame_time;
-
   // The time by which the receiving pipeline stage should do its work.
   base::TimeTicks deadline;
   // The inverse of the desired frame rate.
@@ -255,7 +259,15 @@ struct VIZ_COMMON_EXPORT BeginFrameArgs {
   // Note `deadline` is not yet updated to one of these deadline since some
   // code still assumes `deadline` is a multiple of `interval` from
   // `frame_time`.
-  std::optional<PossibleDeadlines> possible_deadlines;
+  PossibleDeadlines possible_deadlines;
+
+  // VSync interval derived from `possible_deadlines` (aka frame timelines)
+  // provided by the OS. Populated on recent Android versions when
+  // `features::kCalculateDeadlineDerivedInterval` is enabled. See
+  // `ExternalBeginFrameSourceAndroid::AChoreographerImpl::
+  // CalculateDeadlineDerivedInterval()`. Unlike `possible_deadlines`, this
+  // field IS serialized over Mojo.
+  std::optional<base::TimeDelta> deadline_derived_interval;
 
  private:
   BeginFrameArgs(uint64_t source_id,
@@ -315,6 +327,9 @@ struct VIZ_COMMON_EXPORT CADisplayLinkParams {
   base::TimeTicks target_timestamp;
   // The time interval between screen refresh updates.
   base::TimeDelta interval;
+  // The time when DisplayLinkMacMojo::OnDisplayLinkVSyncCallback() is called in
+  // the Browser process.
+  base::TimeTicks ipc_begin_timestamp;
 };
 #endif
 

@@ -9,7 +9,11 @@ import android.content.Context;
 import android.os.Build;
 import android.provider.Settings;
 import android.view.View;
+import android.view.WindowInsets;
 
+import androidx.core.view.WindowInsetsCompat;
+
+import org.chromium.base.DeviceInfo;
 import org.chromium.base.test.transit.ConditionStatusWithResult;
 import org.chromium.base.test.transit.ConditionWithResult;
 import org.chromium.base.ui.KeyboardUtils;
@@ -49,10 +53,22 @@ public class SoftKeyboardCondition extends ConditionWithResult<Boolean> {
         }
 
         View view = activity.getWindow().getDecorView();
-        return whether(
-                        KeyboardUtils.isAndroidSoftKeyboardShowing(view)
-                                == mExpectShowingWhenNoPhysicalKeyboard)
-                .withResult(true);
+        if (KeyboardUtils.isAndroidSoftKeyboardObscuring(view)) {
+            return whether(mExpectShowingWhenNoPhysicalKeyboard, "IME insets present")
+                    .withResult(true);
+        }
+
+        // In split-screen, the system moves the window above the soft keyboard, so the window gets
+        // no IME insets even though the soft keyboard is showing. Check if the IME is visible.
+        View rootView = view.getRootView();
+        WindowInsets rootWindowInsets = rootView.getRootWindowInsets();
+        if (rootWindowInsets != null
+                && WindowInsetsCompat.toWindowInsetsCompat(rootWindowInsets, rootView)
+                        .isVisible(WindowInsetsCompat.Type.ime())) {
+            return whether(mExpectShowingWhenNoPhysicalKeyboard, "IME visible").withResult(true);
+        }
+
+        return whether(!mExpectShowingWhenNoPhysicalKeyboard, "IME not visible").withResult(true);
     }
 
     /**
@@ -62,32 +78,49 @@ public class SoftKeyboardCondition extends ConditionWithResult<Boolean> {
      * keyboard is not shown.
      */
     private void determineIfSoftKeyboardShouldShow(Context context) {
+        String defaultIme =
+                Settings.Secure.getString(
+                        context.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
+        if (defaultIme != null && defaultIme.startsWith("com.android.cts.mockime/")) {
+            // Shared lab devices may have CTS MockIme left as the default IME without an active
+            // MockImeSession, causing MockIme.onCreate() to crash and never show a soft keyboard.
+            mShouldSoftKeyboardShow = false;
+            mShouldSoftKeyboardShowReason = "default IME is CTS MockIme (" + defaultIme + ")";
+            return;
+        }
+
         if (!KeyboardUtils.isHardKeyboardConnected(context)) {
             mShouldSoftKeyboardShow = true;
             mShouldSoftKeyboardShowReason = "no hard keyboard";
             return;
-        } else {
-            mShouldSoftKeyboardShowReason = "hard keyboard connected";
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
-            // In Android 16+, |show_ime_with_hard_keyboard| does not exist anymore. Whether the
-            // soft keyboard shows up depends on gboard settings which we cannot access, therefore
-            // we need to assume.
-            //
-            // In both devices and emulators, we force the soft keyboard to show up by
-            // changing Gboard settings.
-            mShouldSoftKeyboardShow = true;
-            mShouldSoftKeyboardShowReason += " and soft keyboard was forced to show";
+        mShouldSoftKeyboardShowReason = "hard keyboard connected";
+
+        // In desktop environments, we do not expect the soft keyboard to show up.
+        if (DeviceInfo.isDesktop()) {
+            mShouldSoftKeyboardShow = false;
+            mShouldSoftKeyboardShowReason += " and is desktop";
         } else {
-            // In Android 15-, |show_ime_with_hard_keyboard| determines whether the soft
-            // keyboard shows up when there is a hardware keyboard connected.
-            int showImeWithHardKeyboard =
-                    Settings.Secure.getInt(
-                            context.getContentResolver(), "show_ime_with_hard_keyboard", 0);
-            mShouldSoftKeyboardShow = showImeWithHardKeyboard != 0;
-            mShouldSoftKeyboardShowReason +=
-                    " and show_ime_with_hard_keyboard is " + showImeWithHardKeyboard;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+                // In Android 16+, |show_ime_with_hard_keyboard| does not exist anymore. Whether
+                // the soft keyboard shows up depends on Gboard settings which we cannot access,
+                // therefore we need to assume.
+                //
+                // In non-desktop environments (phones, tablets), we force the soft keyboard to
+                // show up by changing Gboard settings.
+                mShouldSoftKeyboardShow = true;
+                mShouldSoftKeyboardShowReason += " and soft keyboard was forced to show";
+            } else {
+                // In Android 15-, |show_ime_with_hard_keyboard| determines whether the soft
+                // keyboard shows up when there is a hardware keyboard connected.
+                int showImeWithHardKeyboard =
+                        Settings.Secure.getInt(
+                                context.getContentResolver(), "show_ime_with_hard_keyboard", 0);
+                mShouldSoftKeyboardShow = showImeWithHardKeyboard != 0;
+                mShouldSoftKeyboardShowReason +=
+                        " and show_ime_with_hard_keyboard is " + showImeWithHardKeyboard;
+            }
         }
     }
 

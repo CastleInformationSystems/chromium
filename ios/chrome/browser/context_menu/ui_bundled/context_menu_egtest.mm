@@ -10,19 +10,24 @@
 #import "base/ios/ios_util.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/ios/wait_util.h"
+#import "build/branding_buildflags.h"
 #import "components/data_sharing/public/features.h"
 #import "components/strings/grit/components_strings.h"
 #import "components/url_formatter/url_formatter.h"
+#import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
+#import "ios/chrome/browser/authentication/test/signin_earl_grey_ui_test_util.h"
 #import "ios/chrome/browser/context_menu/ui_bundled/constants.h"
+#import "ios/chrome/browser/enterprise/connectors/analysis/test/analysis_connectors_app_interface.h"
 #import "ios/chrome/browser/enterprise/data_controls/test/data_controls_app_interface.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/test/fullscreen_app_interface.h"
 #import "ios/chrome/browser/metrics/model/metrics_app_interface.h"
 #import "ios/chrome/browser/popup_menu/public/popup_menu_constants.h"
-#import "ios/chrome/browser/reader_mode/model/features.h"
 #import "ios/chrome/browser/reader_mode/test/reader_mode_app_interface.h"
 #import "ios/chrome/browser/reader_mode/ui/constants.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
+#import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/grit/ios_strings.h"
+#import "ios/chrome/test/buildflags.h"
 #import "ios/chrome/test/earl_grey/chrome_actions.h"
 #import "ios/chrome/test/earl_grey/chrome_earl_grey.h"
 #import "ios/chrome/test/earl_grey/chrome_earl_grey_ui.h"
@@ -36,6 +41,7 @@
 #import "ios/testing/earl_grey/app_launch_manager.h"
 #import "ios/testing/earl_grey/disabled_test_macros.h"
 #import "ios/testing/earl_grey/earl_grey_test.h"
+#import "ios/testing/test_tag_registry.h"
 #import "ios/web/common/features.h"
 #import "ios/web/public/test/element_selector.h"
 #import "net/base/apple/url_conversions.h"
@@ -159,6 +165,12 @@ NSString* const kShortLinkHref = @"/destination";
 
 NSString* const kShortImgTitle = @"Chromium logo with a short title";
 
+#if BUILDFLAG(IOS_CHROME_ENABLE_PROFILE_ALTERING_TESTS)
+const char kInvalidImagePageUrl[] = "/invalidImagePage";
+const char kInvalidImageUrl[] = "/invalid_image.png";
+const char kInvalidImagePageText[] = "Invalid image test page.";
+#endif  // BUILDFLAG(IOS_CHROME_ENABLE_PROFILE_ALTERING_TESTS)
+
 const char kLinkImagePageUrl[] = "/imageLink";
 
 // Template HTML value image test. (Use NSString for easier format printing and
@@ -237,11 +249,19 @@ id<GREYMatcher> OpenLinkInGroupButton() {
       IDS_IOS_CONTENT_CONTEXT_OPENLINKINTABGROUP);
 }
 
-// Matcher for the open link in group button in the context menu.
+// Matcher for the copy image button in the context menu.
 id<GREYMatcher> CopyImageButton() {
   return ContextMenuItemWithAccessibilityLabelId(
       IDS_IOS_CONTENT_CONTEXT_COPYIMAGE);
 }
+
+#if BUILDFLAG(IOS_CHROME_ENABLE_PROFILE_ALTERING_TESTS)
+// Matcher for the save image button in the context menu.
+id<GREYMatcher> SaveImageButton() {
+  return ContextMenuItemWithAccessibilityLabelId(
+      IDS_IOS_CONTENT_CONTEXT_SAVEIMAGE);
+}
+#endif  // BUILDFLAG(IOS_CHROME_ENABLE_PROFILE_ALTERING_TESTS)
 
 // Matcher for the copy link button in the context menu.
 id<GREYMatcher> CopyLinkButton() {
@@ -302,6 +322,18 @@ std::unique_ptr<net::test_server::HttpResponse> StandardResponse(
         [NSString stringWithFormat:kLongLinkTestPageTemplateHtml, kLongLinkHref,
                                    kInitialPageDestinationLongLinkText];
     http_response->set_content(base::SysNSStringToUTF8(content));
+#if BUILDFLAG(IOS_CHROME_ENABLE_PROFILE_ALTERING_TESTS)
+  } else if (request.relative_url == kInvalidImagePageUrl) {
+    http_response->set_content(
+        "<html><head><meta name='viewport' content='width=device-width, "
+        "initial-scale=1.0, maximum-scale=1.0, user-scalable=no' "
+        "/></head><body><p>Invalid image test page.</p>"
+        "<img src='/invalid_image.png' alt='Invalid Image' "
+        "width='100' height='100' /></body></html>");
+  } else if (request.relative_url == kInvalidImageUrl) {
+    http_response->set_content_type("image/png");
+    http_response->set_content("not_an_image");
+#endif  // BUILDFLAG(IOS_CHROME_ENABLE_PROFILE_ALTERING_TESTS)
   } else {
     return nullptr;
   }
@@ -318,7 +350,10 @@ void ClearContextMenu() {
 
 // Taps on `context_menu_item_button` context menu item.
 void TapOnContextMenuButton(id<GREYMatcher> context_menu_item_button) {
-  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:context_menu_item_button];
+  // Waits for the item to be visible, so the menu has finished animating in
+  // before the tap is issued.
+  [ChromeEarlGrey
+      waitForSufficientlyVisibleElementWithMatcher:context_menu_item_button];
   [[EarlGrey selectElementWithMatcher:context_menu_item_button]
       performAction:grey_tap()];
 }
@@ -328,6 +363,25 @@ void RelaunchApp() {
   config.relaunch_policy = ForceRelaunchByCleanShutdown;
   [[AppLaunchManager sharedManager] ensureAppLaunchedWithConfiguration:config];
 }
+
+#if BUILDFLAG(IOS_CHROME_ENABLE_PROFILE_ALTERING_TESTS)
+// Allows system permission if shown on Springboard without using eDO calls.
+void CheckAndAcceptSystemDialog(base::TimeDelta timeout) {
+  XCUIApplication* springboardApp = [[XCUIApplication alloc]
+      initWithBundleIdentifier:@"com.apple.springboard"];
+  XCUIElement* alert = [[springboardApp
+      descendantsMatchingType:XCUIElementTypeAlert] firstMatch];
+  if ([alert waitForExistenceWithTimeout:timeout.InSecondsF()]) {
+    XCUIElement* allowButton = alert.buttons[@"Allow"].firstMatch;
+    if (![allowButton exists]) {
+      allowButton = [alert.buttons elementBoundByIndex:1];
+    }
+    if ([allowButton exists]) {
+      [allowButton tap];
+    }
+  }
+}
+#endif  // BUILDFLAG(IOS_CHROME_ENABLE_PROFILE_ALTERING_TESTS)
 
 }  // namespace
 
@@ -345,7 +399,6 @@ void RelaunchApp() {
   AppLaunchConfiguration config;
   config.features_enabled.push_back(
       data_sharing::features::kDataSharingFeature);
-  config.features_enabled.push_back(kEnableReaderModeInUS);
   config.features_disabled.push_back(web::features::kSmoothScrollingDefault);
 
   if ([self isRunningTest:@selector(testShowFullURLInWebContextMenu)]) {
@@ -371,6 +424,9 @@ void RelaunchApp() {
 }
 
 - (void)tearDownHelper {
+#if BUILDFLAG(IOS_CHROME_ENABLE_PROFILE_ALTERING_TESTS)
+  CheckAndAcceptSystemDialog(base::Seconds(1));
+#endif  // BUILDFLAG(IOS_CHROME_ENABLE_PROFILE_ALTERING_TESTS)
   if (_setUpHistogramTesterCalled) {
     chrome_test_util::GREYAssertErrorNil(
         [MetricsAppInterface releaseHistogramTester]);
@@ -519,6 +575,7 @@ void RelaunchApp() {
 
 // Tests that selecting "Copy Link" from the context menu properly copies the
 // link in the pasteboard.
+TAG_SMOKE_TEST(ContextMenuTestCase, testCopyLink);
 - (void)testCopyLink {
   [self setUpHistogramTester];
   [ChromeEarlGrey clearPasteboard];
@@ -736,20 +793,12 @@ void RelaunchApp() {
   const GURL imageURL = self.testServer->GetURL(kLogoPageImageSourcePath);
   [ChromeEarlGrey loadURL:imageURL];
 
-  // Calculate a point inside the displayed image.
-  CGFloat topInset = 0.0;
-  if ([ChromeEarlGrey webStateWebViewUsesContentInset]) {
-    topInset = [FullscreenAppInterface currentViewportInsets].top;
-  }
-  CGPoint pointOnImage = CGPointZero;
-  // Offset by at least status bar height.
-  pointOnImage.y = topInset + 25.0;
-  pointOnImage.x = [ChromeEarlGrey webStateWebViewSize].width / 2.0;
+  [ChromeEarlGrey
+      waitForWebStateContainingElement:ElementSelectorToLongPressImage()];
+  [ChromeEarlGrey waitForWebStateZoomScale:1.0];
 
-  // Duration should match `kContextMenuLongPressDuration` as defined in
-  // web_view_actions.mm.
-  [[EarlGrey selectElementWithMatcher:WebViewMatcher()]
-      performAction:grey_longPressAtPointWithDuration(pointOnImage, 1.0)];
+  [ChromeEarlGreyUI
+      longPressElementOnWebView:ElementSelectorToLongPressImage()];
 
   TapOnContextMenuButton(OpenImageInNewTabButton());
   [ChromeEarlGrey waitForMainTabCount:2];
@@ -936,10 +985,9 @@ void RelaunchApp() {
 
 // Checks that "open in new window" shows up on a long press of a url link
 // and that it actually opens in a new window.
-// TODO(crbug.com/441761691): Re-enable the test.
-- (void)DISABLED_testOpenLinkInNewWindow {
+- (void)testOpenLinkInNewWindow {
   if (![ChromeEarlGrey areMultipleWindowsSupported]) {
-    EARL_GREY_TEST_DISABLED(@"Multiple windows can't be opened.");
+    EARL_GREY_TEST_SKIPPED(@"Multiple windows can't be opened.");
   }
 
   // Loads url in first window.
@@ -968,17 +1016,9 @@ void RelaunchApp() {
 // Checks that "open in new window" shows up on a long press of a url link
 // and that it actually opens in a new window, and that when the link is in an
 // incognito webstate, the newly opened webstate is also incognito.
-// TODO(crbug.com/441761691): Test is flaky on iPad simulator.
-#if TARGET_OS_SIMULATOR
-#define MAYBE_testOpenIncognitoLinkInNewWindow \
-  FLAKY_testOpenIncognitoLinkInNewWindow
-#else
-#define MAYBE_testOpenIncognitoLinkInNewWindow \
-  testOpenIncognitoLinkInNewWindow
-#endif
-- (void)MAYBE_testOpenIncognitoLinkInNewWindow {
+- (void)testOpenIncognitoLinkInNewWindow {
   if (![ChromeEarlGrey areMultipleWindowsSupported]) {
-    EARL_GREY_TEST_DISABLED(@"Multiple windows can't be opened.");
+    EARL_GREY_TEST_SKIPPED(@"Multiple windows can't be opened.");
   }
 
   [ChromeEarlGrey openNewIncognitoTab];
@@ -1250,14 +1290,21 @@ void RelaunchApp() {
   [ChromeEarlGrey waitForForegroundWindowCount:1];
   [[EarlGrey selectElementWithMatcher:grey_text(kShortImgTitle)]
       assertWithMatcher:grey_notNil()];
-  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:
-                      grey_accessibilityID(
-                          kContextMenuImagePreviewAccessibilityIdentifier)];
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:
+          grey_allOf(grey_accessibilityID(
+                         kContextMenuImagePreviewAccessibilityIdentifier),
+                     grey_hidden(NO), nil)];
 
-  // On iOS 26, the name of the image (chromium_logo.png in this case) is used
-  // as a page title instead of "Image".
-  NSString* pageTitle =
-      base::ios::IsRunningOnIOS26OrLater() ? @"chromium_logo" : @"Image";
+  // On iOS 27, the image's alt text is used as a page title. On iOS 26, the
+  // name of the image (chromium_logo.png in this case) is used instead of
+  // "Image".
+  NSString* pageTitle = @"Image";
+  if (base::ios::IsRunningOnIOS27OrLater()) {
+    pageTitle = kShortImgTitle;
+  } else if (base::ios::IsRunningOnIOS26OrLater()) {
+    pageTitle = @"chromium_logo";
+  }
   [ChromeEarlGrey verifyShareActionWithURL:shortTitleURL pageTitle:pageTitle];
   // Ensure that UMA was logged correctly.
   NSError* error = [MetricsAppInterface
@@ -1378,5 +1425,163 @@ void RelaunchApp() {
     GREYFail([error description]);
   }
 }
+
+// Tests that save image to native photo album is blocked if Download Protection
+// Rule is set to do so.
+- (void)testSaveImageBlockByDownloadProtection {
+  [AnalysisConnectorsAppInterface setDownloadProtectionRules];
+  [ChromeEarlGrey loadURL:self.testServer->GetURL(kLogoPagePath)];
+  [ChromeEarlGrey waitForWebStateContainingText:kLogoPageText];
+
+  [ChromeEarlGreyUI
+      longPressElementOnWebView:LogoPageChromiumImageIdSelector()];
+
+  // The title for the context menu item of saving image to native iOS photo
+  // album if blocked.
+  NSString* disabledTitle = [NSString
+      stringWithFormat:@"%@, %@",
+                       l10n_util::GetNSStringWithFixup(
+                           IDS_IOS_CONTENT_CONTEXT_SAVEIMAGE),
+                       l10n_util::GetNSStringWithFixup(
+                           IDS_POLICY_ACTION_BLOCKED_BY_ORGANIZATION)];
+
+  // Using matcher to ensure the button is not enabled.
+  id<GREYMatcher> disabledMenuItemMatcher =
+      grey_allOf(grey_accessibilityLabel(disabledTitle),
+                 grey_accessibilityTrait(UIAccessibilityTraitNotEnabled), nil);
+
+  // Tests that the menu item is indeed presented with the "blocked by your
+  // organization" subtitle.
+  [[EarlGrey selectElementWithMatcher:disabledMenuItemMatcher]
+      assertWithMatcher:grey_notNil()];
+
+  // Tests that the menu item is indeed disabled and tapping it would not have
+  // any actions and does not dismissed the context menu.
+  [[EarlGrey selectElementWithMatcher:disabledMenuItemMatcher]
+      performAction:grey_tap()];
+  [[EarlGrey selectElementWithMatcher:disabledMenuItemMatcher]
+      assertWithMatcher:grey_sufficientlyVisible()];
+
+  [AnalysisConnectorsAppInterface clearDownloadProtectionRules];
+}
+
+#if BUILDFLAG(GOOGLE_CHROME_FOR_TESTING_BRANDING)
+// Only builds with Chrome Branding have multiple options for saving images,
+// skip this test in other builds.
+//
+// Tests that all options to save image to different locations are blocked if
+// Download Protection Rule is set to do so for official build.
+- (void)testSaveImageToAlbumOptionsBlockByDownloadProtection {
+  // Relaunch the app with the Download Connector enabled.
+  AppLaunchConfiguration config = [self appConfigurationForTestCase];
+  config.relaunch_policy = RelaunchPolicy::ForceRelaunchByKilling;
+  [[AppLaunchManager sharedManager] ensureAppLaunchedWithConfiguration:config];
+
+  [AnalysisConnectorsAppInterface setDownloadProtectionRules];
+  // Sign in so that the "Save image in..." sub menu is available.
+  FakeSystemIdentity* fakeIdentity = [FakeSystemIdentity fakeIdentity1];
+  [SigninEarlGrey addFakeIdentity:fakeIdentity];
+  [SigninEarlGreyUI signinWithFakeIdentity:fakeIdentity];
+
+  [ChromeEarlGrey loadURL:self.testServer->GetURL(kLogoPagePath)];
+  [ChromeEarlGrey waitForWebStateContainingText:kLogoPageText];
+
+  [ChromeEarlGreyUI
+      longPressElementOnWebView:LogoPageChromiumImageIdSelector()];
+
+  [[EarlGrey selectElementWithMatcher:ContextMenuItemWithAccessibilityLabelId(
+                                          IDS_IOS_TOOLS_MENU_SAVE_IMAGE_IN)]
+      performAction:grey_tap()];
+
+  // The title of the context menu item for saving image to native iOS photos
+  // album if blocked.
+  NSString* nativeSaveDisabledTitle = [NSString
+      stringWithFormat:@"%@, %@",
+                       l10n_util::GetNSStringWithFixup(
+                           IDS_IOS_CONTENT_CONTEXT_SAVEIMAGE),
+                       l10n_util::GetNSStringWithFixup(
+                           IDS_POLICY_ACTION_BLOCKED_BY_ORGANIZATION)];
+
+  // Using matcher to ensure the save to native photos button is not enabled.
+  id<GREYMatcher> nativeDisabledMenuItemMatcher =
+      grey_allOf(grey_accessibilityLabel(nativeSaveDisabledTitle),
+                 grey_accessibilityTrait(UIAccessibilityTraitNotEnabled), nil);
+
+  // Tests that the menu item is indeed presented with the "blocked by your
+  // organization" subtitle.
+  [[EarlGrey selectElementWithMatcher:nativeDisabledMenuItemMatcher]
+      assertWithMatcher:grey_notNil()];
+
+  // Tests that the menu item is indeed disabled and tapping it would not have
+  // any actions and does not dismissed the context menu.
+  [[EarlGrey selectElementWithMatcher:nativeDisabledMenuItemMatcher]
+      performAction:grey_tap()];
+  [[EarlGrey selectElementWithMatcher:nativeDisabledMenuItemMatcher]
+      assertWithMatcher:grey_sufficientlyVisible()];
+
+  // The title for the context menu item of saving image to google photos if
+  // blocked.
+  NSString* photosSaveDisabledTitle = [NSString
+      stringWithFormat:@"%@, %@",
+                       l10n_util::GetNSStringWithFixup(
+                           IDS_IOS_TOOLS_MENU_SAVE_IMAGE_TO_PHOTOS),
+                       l10n_util::GetNSStringWithFixup(
+                           IDS_POLICY_ACTION_BLOCKED_BY_ORGANIZATION)];
+
+  // Using matcher to ensure the save to Google phtos button is not enabled.
+  id<GREYMatcher> photosDisabledMenuItemMatcher =
+      grey_allOf(grey_accessibilityLabel(photosSaveDisabledTitle),
+                 grey_accessibilityTrait(UIAccessibilityTraitNotEnabled), nil);
+
+  // Tests that the menu item is indeed presented with the "blocked by your
+  // organization" subtitle.
+  [[EarlGrey selectElementWithMatcher:photosDisabledMenuItemMatcher]
+      assertWithMatcher:grey_notNil()];
+
+  // Tests that the menu item is indeed disabled and tapping it would not have
+  // any actions and does not dismissed the context menu.
+  [[EarlGrey selectElementWithMatcher:photosDisabledMenuItemMatcher]
+      performAction:grey_tap()];
+  [[EarlGrey selectElementWithMatcher:photosDisabledMenuItemMatcher]
+      assertWithMatcher:grey_sufficientlyVisible()];
+
+  [AnalysisConnectorsAppInterface clearDownloadProtectionRules];
+}
+#endif  // BUILDFLAG(GOOGLE_CHROME_FOR_TESTING_BRANDING)
+
+#if BUILDFLAG(IOS_CHROME_ENABLE_PROFILE_ALTERING_TESTS)
+// Tests that attempting to save an invalid image from the context menu displays
+// an error alert to the user.
+- (void)testSaveInvalidImageShowsErrorAlert {
+  [ChromeEarlGrey loadURL:self.testServer->GetURL(kInvalidImagePageUrl)];
+  [ChromeEarlGrey waitForWebStateContainingText:kInvalidImagePageText];
+
+  [ChromeEarlGreyUI
+      longPressElementOnWebView:ElementSelectorToLongPressImage()];
+
+  TapOnContextMenuButton(SaveImageButton());
+
+  CheckAndAcceptSystemDialog(base::test::ios::kWaitForUIElementTimeout);
+
+  // Verify that the error alert is presented when saving invalid image data.
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:
+                      grey_text(l10n_util::GetNSString(
+                          IDS_IOS_SAVE_IMAGE_PRIVACY_ALERT_TITLE))];
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:grey_text(l10n_util::GetNSString(
+                                              IDS_IOS_SAVE_IMAGE_ERROR))];
+
+  // Dismiss the alert.
+  id<GREYMatcher> okButtonMatcher =
+      grey_allOf(chrome_test_util::AlertAction(l10n_util::GetNSString(IDS_OK)),
+                 grey_interactable(), nil);
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:okButtonMatcher];
+  [[EarlGrey selectElementWithMatcher:okButtonMatcher]
+      performAction:grey_tap()];
+  [ChromeEarlGrey waitForUIElementToDisappearWithMatcher:
+                      grey_text(l10n_util::GetNSString(
+                          IDS_IOS_SAVE_IMAGE_PRIVACY_ALERT_TITLE))];
+}
+#endif  // BUILDFLAG(IOS_CHROME_ENABLE_PROFILE_ALTERING_TESTS)
 
 @end

@@ -11,7 +11,7 @@
 #import "base/mac/mac_util.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/threading/thread_restrictions.h"
-#import "content/app_shim_remote_cocoa/web_contents_occlusion_checker_mac.h"
+#import "components/remote_cocoa/app_shim/window_occlusion_checker_mac.h"
 #import "content/app_shim_remote_cocoa/web_drag_source_mac.h"
 #import "content/browser/web_contents/web_contents_view_mac.h"
 #import "content/browser/web_contents/web_drag_dest_mac.h"
@@ -20,9 +20,11 @@
 #include "ui/base/clipboard/clipboard_constants.h"
 #include "ui/base/clipboard/clipboard_util_mac.h"
 #include "ui/base/clipboard/custom_data_helper.h"
+#include "ui/base/cocoa/drag_permission.h"
 #include "ui/base/dragdrop/drag_drop_types.h"
 #include "ui/events/event_utils.h"
 #include "ui/events/platform_event.h"
+#include "ui/gfx/geometry/clamp_float_geometry.h"
 #include "ui/gfx/image/image.h"
 #include "ui/resources/grit/ui_resources.h"
 
@@ -98,6 +100,15 @@ STATIC_ASSERT_ENUM(NSDragOperationCopy, ui::DragDropTypes::DRAG_COPY);
 STATIC_ASSERT_ENUM(NSDragOperationLink, ui::DragDropTypes::DRAG_LINK);
 STATIC_ASSERT_ENUM(NSDragOperationMove, ui::DragDropTypes::DRAG_MOVE);
 
+namespace {
+
+gfx::PointF GetSanitizedFlippedPoint(NSPoint point, CGFloat height) {
+  return gfx::PointF(gfx::ClampFloatGeometry(point.x),
+                     gfx::ClampFloatGeometry(height - point.y));
+}
+
+}  // namespace
+
 ////////////////////////////////////////////////////////////////////////////////
 // WebContentsViewCocoa
 
@@ -122,12 +133,16 @@ STATIC_ASSERT_ENUM(NSDragOperationMove, ui::DragDropTypes::DRAG_MOVE);
   WebDragSource* __strong _dragSource;
   NSDragOperation _dragOperation;
 
+  NSWindow* __weak _trackedWindow;
   BOOL _willSetWebContentsOccludedAfterDelay;
 }
 
 + (void)initialize {
-  // Create the WebContentsOcclusionCheckerMac shared instance.
-  [WebContentsOcclusionCheckerMac sharedInstance];
+  // Create the WindowOcclusionCheckerMac shared instance.
+  // TODO(crbug.com/505314004): Remove once
+  // `remote_cocoa::features::kTrackAllTopLevelWindowsForOcclusion` is enabled
+  // by default and cleaned up.
+  [WindowOcclusionCheckerMac sharedInstance];
 }
 
 - (instancetype)initWithViewsHostableView:(ui::ViewsHostableView*)v {
@@ -149,6 +164,10 @@ STATIC_ASSERT_ENUM(NSDragOperationMove, ui::DragDropTypes::DRAG_MOVE);
   // This probably isn't strictly necessary, but can't hurt.
   [self unregisterDraggedTypes];
 
+  if (_trackedWindow) {
+    [[WindowOcclusionCheckerMac sharedInstanceIfCreated]
+        removeTrackedWindow:_trackedWindow];
+  }
   [[NSNotificationCenter defaultCenter] removeObserver:self];
   [self cancelDelayedSetWebContentsOccluded];
 }
@@ -166,12 +185,12 @@ STATIC_ASSERT_ENUM(NSDragOperationMove, ui::DragDropTypes::DRAG_MOVE);
   NSPoint viewPoint = [self convertPoint:windowPoint fromView:nil];
   NSRect viewFrame = [self frame];
   info->location_in_view =
-      gfx::PointF(viewPoint.x, viewFrame.size.height - viewPoint.y);
+      GetSanitizedFlippedPoint(viewPoint, viewFrame.size.height);
 
   NSPoint screenPoint = [self.window convertPointToScreen:windowPoint];
   NSRect screenFrame = self.window.screen.frame;
   info->location_in_screen =
-      gfx::PointF(screenPoint.x, screenFrame.size.height - screenPoint.y);
+      GetSanitizedFlippedPoint(screenPoint, screenFrame.size.height);
 
   NSPasteboard* pboard = [nsInfo draggingPasteboard];
   NSArray<URLAndTitle*>* urls_and_titles =
@@ -224,13 +243,16 @@ STATIC_ASSERT_ENUM(NSDragOperationMove, ui::DragDropTypes::DRAG_MOVE);
 }
 
 - (void)startDragWithDropData:(const DropData&)dropData
+              renderProcessId:(content::ChildProcessId)renderProcessId
+                documentToken:(const blink::DocumentToken&)documentToken
                  sourceOrigin:(const url::Origin&)sourceOrigin
             dragOperationMask:(NSDragOperation)operationMask
                         image:(NSImage*)image
                        offset:(NSPoint)offset
                  isPrivileged:(BOOL)isPrivileged {
-  if (!_host)
+  if (!_host || !ui::IsDragSessionInitiationAllowed()) {
     return;
+  }
 
   NSPoint mouseLocation = [self.window mouseLocationOutsideOfEventStream];
   NSEvent* dragEvent = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDragged
@@ -244,8 +266,10 @@ STATIC_ASSERT_ENUM(NSDragOperationMove, ui::DragDropTypes::DRAG_MOVE);
                                           pressure:1.0];
 
   _dragSource = [[WebDragSource alloc] initWithHost:_host
-                                           dropData:dropData
+                                    renderProcessId:renderProcessId
+                                      documentToken:documentToken
                                        sourceOrigin:sourceOrigin
+                                           dropData:dropData
                                        isPrivileged:isPrivileged];
   NSDraggingItem* draggingItem =
       [[NSDraggingItem alloc] initWithPasteboardWriter:_dragSource];
@@ -267,10 +291,39 @@ STATIC_ASSERT_ENUM(NSDragOperationMove, ui::DragDropTypes::DRAG_MOVE);
   imageRect.origin.y -= image.size.height - offset.y;
   [draggingItem setDraggingFrame:imageRect contents:image];
 
+  // Expose each URL as its own dragging item so native apps can read every URL
+  // from a multi-URL drag. The primary dragging item (a WebDragSource) exposes
+  // the first URL and any other drag data present in DropData, including the
+  // full WebKit-compatible URL/title list. The remaining URLs are represented
+  // by URL-only NSPasteboardItems that expose only the standard URL and title
+  // types.
+  NSMutableArray<NSDraggingItem*>* draggingItems =
+      [NSMutableArray arrayWithObject:draggingItem];
+  for (size_t i = 1; i < dropData.url_infos.size(); ++i) {
+    const auto& url_info = dropData.url_infos[i];
+    NSPasteboardItem* pasteboardItem = [[NSPasteboardItem alloc] init];
+    [pasteboardItem setString:base::SysUTF8ToNSString(url_info.url.spec())
+                      forType:NSPasteboardTypeURL];
+    if (!url_info.title.empty()) {
+      [pasteboardItem setString:base::SysUTF16ToNSString(url_info.title)
+                        forType:ui::kUTTypeUrlName];
+    }
+    NSDraggingItem* urlItem =
+        [[NSDraggingItem alloc] initWithPasteboardWriter:pasteboardItem];
+    [urlItem setDraggingFrame:imageRect contents:image];
+    [draggingItems addObject:urlItem];
+  }
+
   _dragOperation = operationMask;
 
-  // Run the drag operation.
-  [self beginDraggingSessionWithItems:@[ draggingItem ]
+  // Start the drag session. This hands control to AppKit, which queries each
+  // item's pasteboard writer (the primary WebDragSource and the URL-only
+  // NSPasteboardItems) via the NSPasteboardWriting protocol. AppKit calls
+  // -writableTypesForPasteboard: to learn the declared types, then calls
+  // -pasteboardPropertyListForType: to pull the actual data, lazily when
+  // needed. See web_drag_source_mac.mm for WebDragSource's implementation of
+  // those methods.
+  [self beginDraggingSessionWithItems:draggingItems
                                 event:dragEvent
                                source:self];
 }
@@ -282,10 +335,16 @@ STATIC_ASSERT_ENUM(NSDragOperationMove, ui::DragDropTypes::DRAG_MOVE);
   return _dragOperation;
 }
 
+- (void)draggingSession:(NSDraggingSession*)session
+       willBeginAtPoint:(NSPoint)screenPoint {
+  ui::SetDragSessionInProgress(true);
+}
+
 // Called when a drag initiated in our view ends.
 - (void)draggingSession:(NSDraggingSession*)session
            endedAtPoint:(NSPoint)screenPoint
               operation:(NSDragOperation)operation {
+  ui::SetDragSessionInProgress(false);
   if (!_host) {
     return;
   }
@@ -299,10 +358,14 @@ STATIC_ASSERT_ENUM(NSDragOperationMove, ui::DragDropTypes::DRAG_MOVE);
   // Flip the two points as per Cocoa's coordinate system.
   NSRect viewFrame = self.frame;
   NSRect screenFrame = self.window.screen.frame;
-  _host->EndDrag(
-      operation,
-      gfx::PointF(localPoint.x, viewFrame.size.height - localPoint.y),
-      gfx::PointF(screenPoint.x, screenFrame.size.height - screenPoint.y));
+
+  gfx::PointF local_point_f =
+      GetSanitizedFlippedPoint(localPoint, viewFrame.size.height);
+
+  gfx::PointF screen_point_f =
+      GetSanitizedFlippedPoint(screenPoint, screenFrame.size.height);
+
+  _host->EndDrag(operation, local_point_f, screen_point_f);
 
   // The drag is complete. Disconnect the drag source.
   [_dragSource webContentsIsGone];
@@ -454,14 +517,18 @@ STATIC_ASSERT_ENUM(NSDragOperationMove, ui::DragDropTypes::DRAG_MOVE);
   // occluded if our window switches back to visible or hidden in the meantime.
   if (visibility != Visibility::kOccluded) {
     [self cancelDelayedSetWebContentsOccluded];
-    _host->OnWindowVisibilityChanged(visibility);
+    [self setWebContentsVisibility:visibility];
     return;
   }
 
   if (_willSetWebContentsOccludedAfterDelay)
     return;
 
-  // Coalesce one second's worth of occlusion updates.
+  // Coalesce one second's worth of occlusion updates.  Note: the occlusion hide
+  // delay in `views::NativeWidgetMacNSWindowHost::OnWindowOcclusionChanged`
+  // should stay longer than this delay. Update it if this changes. (This is not
+  // a correctness issue, which is why it's not enforced by something stronger
+  // than a comment).
   const NSTimeInterval kOcclusionUpdateDelayInSeconds = 1.0;
   [self performSelector:@selector(performDelayedSetWebContentsOccluded)
              withObject:nil
@@ -500,43 +567,56 @@ STATIC_ASSERT_ENUM(NSDragOperationMove, ui::DragDropTypes::DRAG_MOVE);
 }
 
 - (void)viewWillMoveToWindow:(NSWindow*)newWindow {
+  [super viewWillMoveToWindow:newWindow];
+  if (_trackedWindow == newWindow) {
+    return;
+  }
+
   NSNotificationCenter* notificationCenter =
       [NSNotificationCenter defaultCenter];
 
-  NSWindow* oldWindow = [self window];
-
-  if (oldWindow) {
+  if (_trackedWindow) {
     [notificationCenter
         removeObserver:self
                   name:NSWindowDidChangeOcclusionStateNotification
-                object:oldWindow];
+                object:_trackedWindow];
+    [[WindowOcclusionCheckerMac sharedInstanceIfCreated]
+        removeTrackedWindow:_trackedWindow];
   }
 
-  if (newWindow) {
+  _trackedWindow = newWindow;
+
+  if (_trackedWindow) {
+    [[WindowOcclusionCheckerMac sharedInstance]
+        addTrackedWindow:_trackedWindow];
     [notificationCenter addObserver:self
                            selector:@selector(windowChangedOcclusionState:)
                                name:NSWindowDidChangeOcclusionStateNotification
-                             object:newWindow];
+                             object:_trackedWindow];
   }
 }
 
 - (void)windowChangedOcclusionState:(NSNotification*)aNotification {
   // Only respond to occlusion notifications sent by the occlusion checker.
   NSDictionary* userInfo = [aNotification userInfo];
-  NSString* occlusionCheckerKey = [WebContentsOcclusionCheckerMac className];
-  if (userInfo[occlusionCheckerKey] != nil)
+  if (userInfo[remote_cocoa::kWindowOcclusionCheckerNotificationUserInfoKey] !=
+      nil) {
     [self updateWebContentsVisibility];
+  }
 }
 
 - (void)viewDidMoveToWindow {
+  [super viewDidMoveToWindow];
   [self updateWebContentsVisibility];
 }
 
 - (void)viewDidHide {
+  [super viewDidHide];
   [self updateWebContentsVisibility];
 }
 
 - (void)viewDidUnhide {
+  [super viewDidUnhide];
   [self updateWebContentsVisibility];
 }
 
@@ -554,18 +634,12 @@ STATIC_ASSERT_ENUM(NSDragOperationMove, ui::DragDropTypes::DRAG_MOVE);
 - (void)_addWebContentsViewCocoasFromView:(NSView*)view
                                   toArray:
                                       (NSMutableArray<WebContentsViewCocoa*>*)
-                                          webContents
-                           haltAfterFirst:(BOOL)haltAfterFirst {
+                                          webContents {
   for (NSView* subview in [view subviews]) {
     if ([subview isKindOfClass:[WebContentsViewCocoa class]]) {
       [webContents addObject:(WebContentsViewCocoa*)subview];
-      if (haltAfterFirst) {
-        return;
-      }
     } else {
-      [self _addWebContentsViewCocoasFromView:subview
-                                      toArray:webContents
-                               haltAfterFirst:haltAfterFirst];
+      [self _addWebContentsViewCocoasFromView:subview toArray:webContents];
     }
   }
 }
@@ -574,20 +648,9 @@ STATIC_ASSERT_ENUM(NSDragOperationMove, ui::DragDropTypes::DRAG_MOVE);
   NSMutableArray<WebContentsViewCocoa*>* webContents = [NSMutableArray array];
 
   [self _addWebContentsViewCocoasFromView:[self contentView]
-                                  toArray:webContents
-                           haltAfterFirst:NO];
+                                  toArray:webContents];
 
   return webContents;
-}
-
-- (BOOL)containsWebContentsViewCocoa {
-  NSMutableArray<WebContentsViewCocoa*>* webContents = [NSMutableArray array];
-
-  [self _addWebContentsViewCocoasFromView:[self contentView]
-                                  toArray:webContents
-                           haltAfterFirst:YES];
-
-  return webContents.count > 0;
 }
 
 @end

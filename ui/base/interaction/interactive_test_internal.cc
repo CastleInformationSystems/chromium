@@ -8,6 +8,7 @@
 #include <iterator>
 #include <memory>
 #include <ostream>
+#include <ranges>
 #include <sstream>
 #include <string_view>
 #include <variant>
@@ -15,18 +16,31 @@
 
 #include "base/callback_list.h"
 #include "base/check.h"
-#include "base/containers/adapters.h"
+#include "base/containers/map_util.h"
 #include "base/functional/bind.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/types/pass_key.h"
+#include "build/build_config.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/interaction/element_test_util.h"
 #include "ui/base/interaction/element_tracker.h"
-#include "ui/base/interaction/framework_specific_implementation.h"
+#include "ui/base/interaction/safe_castable.h"
 #include "ui/gfx/native_ui_types.h"
+
+#if BUILDFLAG(IS_MAC)
+#include "ui/base/interaction/interaction_test_util_mac.h"
+#elif BUILDFLAG(IS_ANDROID)
+#include "ui/android/window_android.h"
+#elif USE_AURA
+#include "ui/aura/window.h"
+#endif
+
+#if !BUILDFLAG(IS_IOS)
+#include "ui/native_window_tracker/native_window_tracker.h"
+#endif
 
 namespace ui::test::internal {
 
@@ -36,7 +50,7 @@ namespace {
 class InteractiveTestPrivateFrameworkImpl
     : public InteractiveTestPrivateFrameworkBase {
  public:
-  DECLARE_FRAMEWORK_SPECIFIC_METADATA()
+  DECLARE_SAFE_CAST_TARGET()
 
   explicit InteractiveTestPrivateFrameworkImpl(
       InteractiveTestPrivate& test_impl)
@@ -52,7 +66,7 @@ class InteractiveTestPrivateFrameworkImpl
                      DebugTreeNode("Pivot element (part of test automation)"));
       } else {
         nodes.emplace_back(
-            base::StringPrintf("%s - %s at %s", el->GetImplementationName(),
+            base::StringPrintf("%s - %s at %s", el->GetSafeCastableClassName(),
                                el->identifier().GetName().c_str(),
                                DebugDumpBounds(el->GetScreenBounds())));
       }
@@ -66,9 +80,24 @@ class InteractiveTestPrivateFrameworkImpl
     oss << context;
     return oss.str();
   }
+
+  gfx::NativeWindow GetNativeWindowFromElement(
+      const TrackedElement* el) const override {
+#if BUILDFLAG(IS_MAC)
+    return InteractionTestUtilMac::GetNativeWindowFor(el);
+#elif BUILDFLAG(IS_ANDROID)
+    const auto view = el->GetNativeView();
+    return view ? view->GetWindowAndroid() : gfx::NativeWindow();
+#elif USE_AURA
+    const auto view = el->GetNativeView();
+    return view ? view->GetToplevelWindow() : gfx::NativeWindow();
+#else
+    return gfx::NativeWindow();
+#endif
+  }
 };
 
-DEFINE_FRAMEWORK_SPECIFIC_METADATA(InteractiveTestPrivateFrameworkImpl)
+DEFINE_SAFE_CAST_TARGET(InteractiveTestPrivateFrameworkImpl)
 
 }  // namespace
 
@@ -77,13 +106,54 @@ DEFINE_CUSTOM_ELEMENT_EVENT_TYPE(kInteractiveTestPivotEventType);
 DEFINE_STATE_IDENTIFIER_VALUE(PollingStateObserver<bool>,
                               kInteractiveTestPollUntilState);
 
+// Caches the last-known native window associated with a context.
+// Useful for executing ClickMouse() and ReleaseMouse() commands, as no target
+// element is provided for those commands. A NativeWindowTracker is used to
+// prevent using a cached value after the native window has been destroyed.
+class InteractiveTestPrivate::NativeWindowReference {
+ public:
+  NativeWindowReference() = default;
+  ~NativeWindowReference() = default;
+  NativeWindowReference(NativeWindowReference&& other) = default;
+  NativeWindowReference& operator=(NativeWindowReference&& other) = default;
+
+  bool IsValid() const {
+#if BUILDFLAG(IS_IOS)
+    // iOS uses a weak reference already.
+    return static_cast<bool>(window_);
+#else
+    return window_ && tracker_ && !tracker_->WasNativeWindowDestroyed();
+#endif
+  }
+
+  gfx::NativeWindow GetWindow() const {
+    return IsValid() ? window_ : gfx::NativeWindow();
+  }
+
+  void SetWindow(gfx::NativeWindow window) {
+    if (window_ == window) {
+      return;
+    }
+    window_ = window;
+#if !BUILDFLAG(IS_IOS)
+    tracker_ = window ? ui::NativeWindowTracker::Create(window) : nullptr;
+#endif
+  }
+
+ private:
+  gfx::NativeWindow window_ = gfx::NativeWindow();
+#if !BUILDFLAG(IS_IOS)
+  std::unique_ptr<ui::NativeWindowTracker> tracker_;
+#endif
+};
+
 StateObserverElement::StateObserverElement(ElementIdentifier id,
                                            ElementContext context)
     : TestElementBase(id, context) {}
 
 StateObserverElement::~StateObserverElement() = default;
 
-DEFINE_FRAMEWORK_SPECIFIC_METADATA(StateObserverElement)
+DEFINE_SAFE_CAST_TARGET(StateObserverElement)
 
 // static
 bool InteractiveTestPrivate::allow_interactive_test_verbs_ = false;
@@ -142,6 +212,24 @@ InteractiveTestPrivate::InteractiveTestPrivate() {
 
 InteractiveTestPrivate::~InteractiveTestPrivate() = default;
 
+void InteractiveTestPrivate::OnStepStartCallbackWillRun(
+    InteractionSequence* seq) {
+  CHECK(std::ranges::find(sequences_with_active_steps_, seq) ==
+        sequences_with_active_steps_.end());
+  sequences_with_active_steps_.push_front(seq);
+}
+
+void InteractiveTestPrivate::OnStepStartCallbackDone(
+    const InteractionSequence* seq) {
+  CHECK_NE(0U, sequences_with_active_steps_.remove(
+                   const_cast<InteractionSequence*>(seq)));
+}
+
+void InteractiveTestPrivate::OnSequenceDestroying(
+    const InteractionSequence* seq) {
+  sequences_with_active_steps_.remove(const_cast<InteractionSequence*>(seq));
+}
+
 void InteractiveTestPrivate::Init(ElementContext initial_context) {
   success_ = false;
   sequence_skipped_ = false;
@@ -159,6 +247,7 @@ void InteractiveTestPrivate::Init(ElementContext initial_context) {
 void InteractiveTestPrivate::Cleanup() {
   context_subscription_ = base::CallbackListSubscription();
   pivot_elements_.clear();
+  CHECK(sequences_with_active_steps_.empty());
 }
 
 void InteractiveTestPrivate::OnElementAdded(TrackedElement* el) {
@@ -182,19 +271,70 @@ base::WeakPtr<InteractiveTestPrivate> InteractiveTestPrivate::GetAsWeakPtr() {
   return weak_ptr_factory_.GetWeakPtr();
 }
 
+void InteractiveTestPrivate::SetDefaultContext(
+    ElementContext context,
+    gfx::NativeWindow default_context_window) {
+  default_context_ = context;
+  if (default_context_window) {
+    if (!default_context_window_) {
+      default_context_window_ = std::make_unique<NativeWindowReference>();
+    }
+    default_context_window_->SetWindow(default_context_window);
+  } else {
+    default_context_window_.reset();
+  }
+  for (auto& framework : framework_implementations_) {
+    framework.OnDefaultContextSet();
+  }
+}
+
+gfx::NativeWindow InteractiveTestPrivate::GetDefaultContextWindow() const {
+  return default_context_window_ ? default_context_window_->GetWindow()
+                                 : gfx::NativeWindow();
+}
+
 gfx::NativeWindow InteractiveTestPrivate::GetNativeWindowFor(
     const ui::TrackedElement* el) const {
-  for (auto& framework : framework_implementations_) {
-    if (auto result = framework.GetNativeWindowFromElement(el)) {
-      return result;
+  gfx::NativeWindow window = gfx::NativeWindow();
+
+  for (auto& framework : std::views::reverse(framework_implementations_)) {
+    window = framework.GetNativeWindowFromElement(el);
+    if (window) {
+      break;
     }
   }
-  for (auto& framework : framework_implementations_) {
-    if (auto result = framework.GetNativeWindowFromContext(el->context())) {
-      return result;
+
+  if (window) {
+    // Want to remember the last window hit within each context so that verbs
+    // which do not target a real element use the same window as the previous
+    // action.
+    const auto emplace_result = most_recent_windows_.try_emplace(
+        el->context(), NativeWindowReference());
+    emplace_result.first->second.SetWindow(window);
+  } else {
+    // If the element does not correspond to a specific native window (because
+    // it is a pivot, test element, or for some other reason), fall back to the
+    // most recent window for that context.
+    if (auto* const entry =
+            base::FindOrNull(most_recent_windows_, el->context())) {
+      window = entry->GetWindow();
     }
   }
-  return gfx::NativeWindow();
+
+  // If we still don't know what window to use, use the default one for the
+  // current context. We don't check this one before the most recent windows
+  // cache because it will always return the primary window for the context, but
+  // the mouse could be over a child window.
+  if (!window) {
+    for (auto& framework : std::views::reverse(framework_implementations_)) {
+      window = framework.GetNativeWindowFromContext(el->context());
+      if (window) {
+        break;
+      }
+    }
+  }
+
+  return window;
 }
 
 void InteractiveTestPrivate::HandleActionResult(
@@ -245,6 +385,19 @@ void InteractiveTestPrivate::HandleActionResult(
   }
 }
 
+bool InteractiveTestPrivate::IsBestGuessExecutingSequenceInAnyContext() const {
+  CHECK(!sequences_with_active_steps_.empty())
+      << "Cannot be called outside of an active step callback.";
+  return sequences_with_active_steps_.front()
+      ->IsCurrentStepInAnyContextForTesting();
+}
+
+void InteractiveTestPrivate::FailBestGuessExecutingSequence() {
+  CHECK(!sequences_with_active_steps_.empty())
+      << "Cannot be called outside of an active step callback.";
+  sequences_with_active_steps_.front()->FailForTesting();
+}
+
 TrackedElement* InteractiveTestPrivate::GetPivotElement(
     ElementContext context) const {
   const auto it = pivot_elements_.find(context);
@@ -291,19 +444,21 @@ std::vector<std::string> InteractiveTestPrivate::GetAdditionalContext() const {
 }
 
 void InteractiveTestPrivate::DoTestSetUp() {
+  temporary_storage_.emplace();
   for (auto& framework : framework_implementations_) {
     framework.DoTestSetUp();
   }
 }
 void InteractiveTestPrivate::DoTestTearDown() {
-  for (auto& framework : base::Reversed(framework_implementations_)) {
+  for (auto& framework : std::views::reverse(framework_implementations_)) {
     framework.DoTestTearDown();
   }
   state_observer_elements_.clear();
+  temporary_storage_.reset();
 }
 
 void InteractiveTestPrivate::OnSequenceComplete() {
-  for (auto& framework : base::Reversed(framework_implementations_)) {
+  for (auto& framework : std::views::reverse(framework_implementations_)) {
     framework.OnSequenceComplete();
   }
 
@@ -332,7 +487,7 @@ void InteractiveTestPrivate::OnSequenceComplete() {
 
 void InteractiveTestPrivate::OnSequenceAborted(
     const InteractionSequence::AbortedData& data) {
-  for (auto& framework : base::Reversed(framework_implementations_)) {
+  for (auto& framework : std::views::reverse(framework_implementations_)) {
     framework.OnSequenceAborted(data);
   }
   if (aborted_callback_for_testing_) {
@@ -346,7 +501,7 @@ void InteractiveTestPrivate::OnSequenceAborted(
     } else {
       DCHECK_EQ(OnIncompatibleAction::kHaltTest, on_incompatible_action_);
     }
-  } else {
+  } else if (!timed_out_) {
     std::ostringstream additional_message;
     if (data.aborted_reason == InteractionSequence::AbortedReason::
                                    kElementHiddenBetweenTriggerAndStepStart) {
@@ -365,6 +520,7 @@ void InteractiveTestPrivate::OnSequenceAborted(
         additional_message << "\n * " << ctx;
       }
     }
+    additional_message << "\n";
     DebugDumpElements(data.context).PrintTo(additional_message);
     if (!deferred_failures_.empty()) {
       additional_message << "\n" << "Some prior steps also failed:";
@@ -494,7 +650,7 @@ InteractiveTestPrivate::DebugTreeNode InteractiveTestPrivate::DebugDumpContext(
     ui::ElementContext context) const {
   std::string context_description;
   for (auto& framework_implementation :
-       base::Reversed(framework_implementations_)) {
+       std::views::reverse(framework_implementations_)) {
     context_description =
         framework_implementation.DebugDescribeContext(context);
     if (!context_description.empty()) {
@@ -510,11 +666,11 @@ InteractiveTestPrivate::DebugTreeNode InteractiveTestPrivate::DebugDumpContext(
                                                element_list.end());
   std::vector<std::vector<DebugTreeNode>> temp;
   for (auto& framework_implementation :
-       base::Reversed(framework_implementations_)) {
+       std::views::reverse(framework_implementations_)) {
     temp.push_back(framework_implementation.DebugDumpElements(elements));
   }
   CHECK(elements.empty());
-  for (auto& nodes : base::Reversed(temp)) {
+  for (auto& nodes : std::views::reverse(temp)) {
     std::move(nodes.begin(), nodes.end(), std::back_inserter(node.children));
   }
   return node;

@@ -3,18 +3,16 @@
 // found in the LICENSE file.
 
 import {assertNotReachedCase} from '//resources/js/assert.js';
-import {loadTimeData} from '//resources/js/load_time_data.js';
-import {FreAppController} from '/fre/fre_app_controller.js';
 import {getRequiredElement} from 'chrome://resources/js/util.js';
 
 import {BrowserProxyImpl} from './browser_proxy.js';
-import type {PanelStateKind, ZoomAction} from './glic.mojom-webui.js';
-import {ProfileReadyState} from './glic.mojom-webui.js';
 import {GlicAppController} from './glic_app_controller.js';
+import {PanelStateKind} from './glic_enums.mojom-webui.js';
+import {ClientLoadErrorReason} from './glic_webui.mojom-webui.js';
+import type {ProfileReadyState, ZoomAction} from './glic_webui.mojom-webui.js';
 
 export enum AppView {
   GLIC,
-  FRE
 }
 
 /**
@@ -24,35 +22,52 @@ export enum AppView {
  */
 export class AppRouter {
   private glicController: GlicAppController|undefined;
-  private freAppController: FreAppController|undefined;
   private glicContainer: HTMLElement;
-  private freContainer: HTMLElement;
   private browserProxy: BrowserProxyImpl;
   private currentView: AppView|undefined;
   private currentPanelStateKind: PanelStateKind|undefined;
+  private instanceId: string|undefined;
 
   constructor() {
     this.glicContainer = getRequiredElement('glic-app-container');
-    this.freContainer = getRequiredElement('fre-app-container');
     this.browserProxy = new BrowserProxyImpl();
     this.browserProxy.pageCallbackRouter.intentToShow.addListener(
-        this.intentToShow_.bind(this));
+        this.intentToShow_.bind(this),
+    );
+    this.browserProxy.pageCallbackRouter.waitForLoad.addListener(
+        this.waitForLoad_.bind(this),
+    );
     this.browserProxy.pageCallbackRouter.updatePageState.addListener(
-        this.updatePageState_.bind(this));
+        this.updatePageState_.bind(this),
+    );
     this.browserProxy.pageCallbackRouter.zoom.addListener(
-        this.zoom_.bind(this));
+        this.zoom_.bind(this),
+    );
+    this.browserProxy.instanceId.subscribe(this.setInstanceId_.bind(this));
     // TODO(crbug.com/454120908): Remove this method after WebContents warming
     // is rolled out.
     this.browserProxy.pageCallbackRouter.setProfileReadyState.addListener(
-        this.setProfileReadyState_.bind(this));
+        this.setProfileReadyState_.bind(this),
+    );
     this.browserProxy.preloadPageCallbackRouter.setProfileReadyState
-        .addListener(this.setProfileReadyState_.bind(this));
-    const shouldShowFre = loadTimeData.getBoolean('shouldShowFre');
-    if (shouldShowFre) {
-      this.switchToView(AppView.FRE);
-    } else {
-      this.switchToView(AppView.GLIC);
-    }
+        .addListener(
+            this.setProfileReadyState_.bind(this),
+        );
+    this.browserProxy.pageCallbackRouter.clientReadyStateChanged.addListener(
+        this.clientReadyStateChanged_.bind(this),
+    );
+    this.browserProxy.pageCallbackRouter.showPendingProviderChange.addListener(
+        this.showPendingProviderChange_.bind(this),
+    );
+    this.switchToView(AppView.GLIC);
+  }
+
+  private showPendingProviderChange_() {
+    this.glicController?.showPendingProviderChange();
+  }
+
+  private clientReadyStateChanged_(ready: boolean) {
+    this.glicController?.clientReadyStateChanged(ready);
   }
 
   switchToView(view: AppView): void {
@@ -60,8 +75,6 @@ export class AppRouter {
       return;
     }
     this.glicContainer.hidden = true;
-    this.freContainer.hidden = true;
-    const previousView = this.currentView;
     this.currentView = view;
 
     switch (this.currentView) {
@@ -71,23 +84,8 @@ export class AppRouter {
           if (this.currentPanelStateKind !== undefined) {
             this.glicController.updatePageState(this.currentPanelStateKind);
           }
-          this.freAppController?.destroyWebview();
-          this.freAppController = undefined;
         }
         this.glicContainer.hidden = false;
-        break;
-      case AppView.FRE:
-        if (previousView === AppView.GLIC) {
-          throw new Error('Invalid view transition to FRE from GLIC');
-        }
-        if (!this.freAppController) {
-          this.freAppController = new FreAppController({
-            partitionString: 'persist:glicpart',
-            shouldSizeForDialog: false,
-            onClose: this.close.bind(this),
-          });
-        }
-        this.freContainer.hidden = false;
         break;
       default:
         assertNotReachedCase(this.currentView);
@@ -98,18 +96,44 @@ export class AppRouter {
     this.glicController?.intentToShow();
   }
 
-  private setProfileReadyState_(state: ProfileReadyState) {
-    // If the view is currently FRE, transition to GLIC once in a ready state.
-    if (this.currentView === AppView.FRE &&
-        state === ProfileReadyState.kReady) {
-      this.switchToView(AppView.GLIC);
+  private waitForLoad_(): Promise<{errorReason: ClientLoadErrorReason | null}> {
+    if (!this.glicController) {
+      return Promise.resolve({errorReason: ClientLoadErrorReason.kUnknown});
     }
+    return this.glicController.waitForLoad();
+  }
+
+  private setProfileReadyState_(state: ProfileReadyState) {
     this.glicController?.setProfileReadyState(state);
   }
 
   private updatePageState_(panelStateKind: PanelStateKind) {
     this.currentPanelStateKind = panelStateKind;
     this.glicController?.updatePageState(panelStateKind);
+    this.updateUrl_();
+  }
+
+  private setInstanceId_(instanceId: string) {
+    this.instanceId = instanceId;
+    this.updateUrl_();
+  }
+
+  private updateUrl_() {
+    try {
+      const url = new URL(window.location.href);
+      if (this.instanceId) {
+        url.searchParams.set('instance', this.instanceId);
+      }
+      if (this.currentPanelStateKind !== undefined) {
+        url.searchParams.set(
+            'state',
+            this.currentPanelStateKind !== PanelStateKind.kHidden ? 'Open' :
+                                                                    'Closed');
+      }
+      window.history.replaceState({}, '', url.toString());
+    } catch (e) {
+      // Fallback in case window.location is unexpected.
+    }
   }
 
   private zoom_(zoomAction: ZoomAction) {
@@ -122,9 +146,5 @@ export class AppRouter {
 
   reload(): void {
     this.glicController?.reload();
-  }
-
-  showDebug(): void {
-    this.glicController?.showDebug();
   }
 }

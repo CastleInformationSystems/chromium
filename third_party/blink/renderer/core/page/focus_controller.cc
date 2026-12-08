@@ -27,9 +27,9 @@
 #include "third_party/blink/renderer/core/page/focus_controller.h"
 
 #include <limits>
+#include <optional>
 #include <ranges>
 
-#include "base/containers/adapters.h"
 #include "base/memory/stack_allocated.h"
 #include "third_party/blink/public/mojom/input/focus_type.mojom-blink.h"
 #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
@@ -41,6 +41,7 @@
 #include "third_party/blink/renderer/core/dom/events/event.h"
 #include "third_party/blink/renderer/core/dom/flat_tree_traversal.h"
 #include "third_party/blink/renderer/core/dom/focus_params.h"
+#include "third_party/blink/renderer/core/dom/focusgroup_flags.h"
 #include "third_party/blink/renderer/core/dom/popover_data.h"
 #include "third_party/blink/renderer/core/dom/range.h"
 #include "third_party/blink/renderer/core/dom/scroll_marker_group_pseudo_element.h"
@@ -61,11 +62,13 @@
 #include "third_party/blink/renderer/core/html/forms/html_select_element.h"
 #include "third_party/blink/renderer/core/html/forms/listed_element.h"
 #include "third_party/blink/renderer/core/html/forms/text_control_element.h"
+#include "third_party/blink/renderer/core/html/html_frame_owner_element.h"
 #include "third_party/blink/renderer/core/html/html_iframe_element.h"
 #include "third_party/blink/renderer/core/html/html_plugin_element.h"
 #include "third_party/blink/renderer/core/html/html_slot_element.h"
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/input/event_handler.h"
+#include "third_party/blink/renderer/core/input/input_device_capabilities.h"
 #include "third_party/blink/renderer/core/layout/hit_test_result.h"
 #include "third_party/blink/renderer/core/layout/layout_box.h"
 #include "third_party/blink/renderer/core/layout/layout_object.h"
@@ -124,7 +127,10 @@ Element* GetSelectedScrollMarkerFromScrollMarkerGroup(
       return forward ? scroll_marker_group->First()
                      : scroll_marker_group->Last();
     }
-    return scroll_marker_group->Selected();
+    if (Element* selected = scroll_marker_group->Selected()) {
+      return selected;
+    }
+    return scroll_marker_group->First();
   }
   return nullptr;
 }
@@ -148,8 +154,14 @@ bool IsScrollMarkerFromScrollerInTabsMode(const Element& maybe_scroll_marker) {
   if (!scroll_marker) {
     return false;
   }
-  Element* scroller = scroll_marker->ScrollMarkerGroup()->parentElement();
-  DCHECK(scroller);
+  ScrollMarkerGroupPseudoElement* group = scroll_marker->ScrollMarkerGroup();
+  if (!group) {
+    return false;
+  }
+  Element* scroller = group->parentElement();
+  if (!scroller) {
+    return false;
+  }
   return IsScrollerInMode(*scroller,
                           ScrollMarkerGroup::ScrollMarkerMode::kTabs);
 }
@@ -208,7 +220,7 @@ Element* GetNextInCarouselOrder(const Element& scroller,
 Element* GetPrevInCarouselOrder(const Element& scroller,
                                 PseudoId current_pseudo_id) {
   return GetInCarouselOrder</*forward=*/false>(
-      scroller, current_pseudo_id, base::Reversed(carousel_focus_order));
+      scroller, current_pseudo_id, std::views::reverse(carousel_focus_order));
 }
 
 // Tries to do carousel pseudos -> scroller step,
@@ -231,8 +243,13 @@ Element* GetNextForCarouselPseudoInFocusOrder(
     PseudoId pseudo_id = current.GetPseudoId();
     // Adjust for ::scroll-marker.
     if (auto* scroll_marker = DynamicTo<ScrollMarkerPseudoElement>(current)) {
-      scroller = scroll_marker->ScrollMarkerGroup()->parentElement();
-      pseudo_id = scroll_marker->ScrollMarkerGroup()->GetPseudoId();
+      ScrollMarkerGroupPseudoElement* group =
+          scroll_marker->ScrollMarkerGroup();
+      if (!group) {
+        return nullptr;
+      }
+      scroller = group->parentElement();
+      pseudo_id = group->GetPseudoId();
       // If the scroll-marker-group mode of the scroller is `links`, every
       // scroll marker is a tab stop.
       if (IsScrollerInLinksMode(*scroller)) {
@@ -277,8 +294,13 @@ Element* GetPreviousForCarouselPseudoInFocusOrder(
     PseudoId pseudo_id = current.GetPseudoId();
     // Adjust for ::scroll-marker.
     if (auto* scroll_marker = DynamicTo<ScrollMarkerPseudoElement>(current)) {
-      scroller = scroll_marker->ScrollMarkerGroup()->parentElement();
-      pseudo_id = scroll_marker->ScrollMarkerGroup()->GetPseudoId();
+      ScrollMarkerGroupPseudoElement* group =
+          scroll_marker->ScrollMarkerGroup();
+      if (!group) {
+        return nullptr;
+      }
+      scroller = group->parentElement();
+      pseudo_id = group->GetPseudoId();
       // If the scroll-marker-group mode of the scroller is `links`, every
       // scroll marker is a tab stop.
       if (IsScrollerInLinksMode(*scroller)) {
@@ -297,7 +319,12 @@ Element* GetPreviousForCarouselPseudoInFocusOrder(
   if (RuntimeEnabledFeatures::CSSScrollMarkerGroupModesEnabled()) {
     if (auto* scroll_marker = DynamicTo<ScrollMarkerPseudoElement>(
             current.GetPseudoElement(kPseudoIdScrollMarker))) {
-      if (scroll_marker->IsSelected() &&
+      ScrollMarkerGroupPseudoElement* group =
+          scroll_marker->ScrollMarkerGroup();
+      bool is_selected_or_default =
+          scroll_marker->IsSelected() ||
+          (group && !group->Selected() && group->First() == scroll_marker);
+      if (is_selected_or_default &&
           IsScrollMarkerFromScrollerInTabsMode(*scroll_marker)) {
         return scroll_marker;
       }
@@ -320,7 +347,11 @@ Element* PreAdjustPreviousForCarouselFocusOrder(
   Element* scroller = current.parentElement();
   // Adjust for ::scroll-marker.
   if (auto* scroll_marker = DynamicTo<ScrollMarkerPseudoElement>(current)) {
-    scroller = scroll_marker->ScrollMarkerGroup()->parentElement();
+    ScrollMarkerGroupPseudoElement* group = scroll_marker->ScrollMarkerGroup();
+    if (!group) {
+      return nullptr;
+    }
+    scroller = group->parentElement();
   }
   return ElementTraversal::Previous(*scroller, stay_within);
 }
@@ -341,7 +372,13 @@ Element* InvokerForOpenPopover(const Node* node) {
   if (!popover || !popover->popoverOpen()) {
     return nullptr;
   }
-  return popover->GetPopoverData()->invoker();
+  Element* invoker = popover->GetPopoverData()->invoker();
+  if (invoker && FlatTreeTraversal::Contains(*popover, *invoker)) {
+    // See crbug.com/542274292: if the popover contains its own invoker, break
+    // the loop here.
+    return nullptr;
+  }
+  return invoker;
 }
 
 const Element* InclusiveAncestorOpenPopoverWithInvoker(const Element* element) {
@@ -446,14 +483,17 @@ class FocusNavigation final {
       reading_flow_last_element_ = prev_element;
     }
 #if DCHECK_IS_ON()
-    // At this point, the number of reading flow elements added should equal the
-    // number of children.
-    size_t num_children = 0;
-    for (Element& child : ElementTraversal::ChildrenOf(*root_)) {
-      DCHECK(reading_flow_next_elements_.Contains(&child));
-      ++num_children;
+    // This invariant (every direct DOM child of root_ appearing in
+    // reading_flow_next_elements_) only holds when slots are not involved,
+    // as slotted children may be promoted into reading_flow_next_elements_.
+    if (!RuntimeEnabledFeatures::ReadingFlowWithSlotsEnabled()) {
+      size_t num_children = 0;
+      for (Element& child : ElementTraversal::ChildrenOf(*root_)) {
+        DCHECK(reading_flow_next_elements_.Contains(&child));
+        ++num_children;
+      }
+      DCHECK_EQ(reading_flow_next_elements_.size(), num_children);
     }
-    DCHECK_EQ(reading_flow_next_elements_.size(), num_children);
 #endif
   }
 
@@ -490,10 +530,13 @@ class FocusNavigation final {
   //    is a reading flow element, use the reading flow.
   // 2. Else, use the DOM tree order.
   const Element* Next(const Element& current) {
-    return reading_flow_container_ &&
-                   reading_flow_next_elements_.Contains(&current)
-               ? reading_flow_next_elements_.at(&current)
-               : NextInDomOrder(current);
+    if (reading_flow_container_) {
+      const auto it = reading_flow_next_elements_.find(&current);
+      if (it != reading_flow_next_elements_.end()) {
+        return it->value;
+      }
+    }
+    return NextInDomOrder(current);
   }
 
   const Element* PreviousInDomOrder(const Element& current) {
@@ -535,10 +578,13 @@ class FocusNavigation final {
   //    is a reading flow element, use the reading flow.
   // 2. Else, use the DOM tree order.
   const Element* Previous(const Element& current) {
-    return reading_flow_container_ &&
-                   reading_flow_previous_elements_.Contains(&current)
-               ? reading_flow_previous_elements_.at(&current)
-               : PreviousInDomOrder(current);
+    if (reading_flow_container_) {
+      const auto it = reading_flow_previous_elements_.find(&current);
+      if (it != reading_flow_previous_elements_.end()) {
+        return it->value;
+      }
+    }
+    return PreviousInDomOrder(current);
   }
 
   const Element* First() {
@@ -550,6 +596,10 @@ class FocusNavigation final {
     }
     if (reading_flow_first_element_) {
       return reading_flow_first_element_;
+    }
+    if (Element* root_element = DynamicTo<Element>(root_);
+        root_element && IsOwnedByRoot(*root_element)) {
+      return root_element;
     }
     Element* first = ElementTraversal::FirstChild(*root_);
     while (first && !IsOwnedByRoot(*first))
@@ -580,6 +630,8 @@ class FocusNavigation final {
     }
     return FindOwner(*root_);
   }
+
+  ContainerNode* Root() const { return root_; }
 
   bool HasReadingFlowContainer() const { return reading_flow_container_; }
 
@@ -715,6 +767,7 @@ class ScopedFocusNavigation {
 
   Element* CurrentElement() const { return const_cast<Element*>(current_); }
   Element* Owner();
+  ContainerNode* Root() const { return navigation_.Root(); }
 
   static ScopedFocusNavigation CreateFor(const Element&,
                                          FocusController::OwnerMap&);
@@ -756,6 +809,12 @@ class ScopedFocusNavigation {
   // sequential focus navigation.
   bool IsNonEntryFocusgroupItem(const Element& element);
 
+  // Returns true if the element should be skipped by sequential focus
+  // navigation due to focusgroup logic. This is like IsNonEntryFocusgroupItem
+  // but allows scope owners (shadow hosts, slots) through when they are
+  // non-entry focusgroup items — their scopes may contain the entry element.
+  bool ShouldSkipForFocusgroup(const Element& element);
+
   void SetCurrentElement(const Element* element) { current_ = element; }
   void MoveToNext();
   void MoveToPrevious();
@@ -774,6 +833,12 @@ class ScopedFocusNavigation {
   // Value: Entry element for that segment.
   HeapHashMap<Member<const Element>, Member<const Element>>
       focusgroup_segment_entry_cache_;
+
+  // Lazily cached directional-key handler root for the focused element. The
+  // focused element does not change during a single navigation pass, so this
+  // value is stable for the lifetime of this ScopedFocusNavigation instance.
+  // std::nullopt means not yet computed; the inner pointer may be nullptr.
+  std::optional<const Element*> focused_directional_key_handler_root_;
 };
 
 ScopedFocusNavigation::ScopedFocusNavigation(
@@ -789,10 +854,18 @@ bool ScopedFocusNavigation::IsNonEntryFocusgroupItem(const Element& element) {
     return false;
   }
 
-  // When an element is in an excluded subtree (either explicitly via
-  // focusgroup="none", or because it's inside a focused arrow key handler),
-  // treat it as not a focusgroup item for sequential navigation purposes.
-  // This allows normal Tab order to apply.
+  // Compute the focused directional key handler root once per navigation pass.
+  if (!focused_directional_key_handler_root_.has_value()) {
+    focused_directional_key_handler_root_ = FocusgroupControllerUtils::
+        GetDirectionalKeyHandlerRootForFocusedElement(element.GetDocument());
+  }
+  const Element* focused_directional_key_handler_root =
+      *focused_directional_key_handler_root_;
+
+  // When an element is in an excluded subtree (via focusgroup="none" or
+  // inside a top-layer element without its own focusgroup), treat it as
+  // not a focusgroup item for sequential navigation purposes. This allows
+  // normal Tab order to apply within the excluded subtree.
   if (FocusgroupControllerUtils::FindExcludedSubtreeRoot(&element)) {
     return false;
   }
@@ -808,11 +881,17 @@ bool ScopedFocusNavigation::IsNonEntryFocusgroupItem(const Element& element) {
   }
 
   // Find the first item in this element's segment to use as the cache key.
+  // FocusgroupItemInSegment uses IsKeyboardFocusableSlow(), which may return
+  // false even though GetFocusgroupOwnerOfItem (IsFocusable) returned non-null.
+  // This happens for elements that are focusable but not keyboard-focusable
+  // (e.g., tabindex="-1" popover invokers). These elements are not segment
+  // participants for sequential (Tab) navigation, so return false.
   const Element* segment_first_item =
       FocusgroupControllerUtils::FocusgroupItemInSegment(
           element, FocusgroupItemPosition::kFirst);
-  // An element in a focusgroup defines a segment, so this should never be null.
-  CHECK(segment_first_item);
+  if (!segment_first_item) {
+    return false;
+  }
 
   // Check if we've already computed the entry element for this segment.
   auto it = focusgroup_segment_entry_cache_.find(segment_first_item);
@@ -837,8 +916,40 @@ bool ScopedFocusNavigation::IsNonEntryFocusgroupItem(const Element& element) {
     focusgroup_segment_entry_cache_.insert(segment_first_item, segment_entry);
   }
 
+  // When the focused element is a directional key handler root in the same
+  // focusgroup, treat this candidate as the entry so Tab lands on it
+  // rather than skipping to the 'normal' segment entry element.
+  if (segment_entry != &element) {
+    if (focused_directional_key_handler_root &&
+        focused_directional_key_handler_root != &element &&
+        FocusgroupControllerUtils::GetFocusgroupOwnerOfItem(
+            focused_directional_key_handler_root) == focusgroup_owner) {
+      // Focus is on (or within) a directional key handler in the same
+      // focusgroup. Treat this candidate as the entry so Tab lands on it
+      // rather than skipping to the 'normal' segment entry element.
+      return false;
+    }
+  }
+
   // Return whether the current element is NOT the entry element.
   return segment_entry != &element;
+}
+
+bool ScopedFocusNavigation::ShouldSkipForFocusgroup(const Element& element) {
+  if (!IsNonEntryFocusgroupItem(element)) {
+    return false;
+  }
+  // Non-entry focusgroup items are normally skipped. But if the element is a
+  // scope owner (shadow host with author shadow root, slot, or reading-flow
+  // container), its scope may contain the actual entry element. Let it
+  // through so FindFocusableElementRecursively can enter the scope. UA
+  // shadow roots (e.g., <input>) are excluded — they don't contain
+  // focusgroup items.
+  if (element.AuthorShadowRoot() || IsA<HTMLSlotElement>(element) ||
+      IsReadingFlowScopeOwner(&element)) {
+    return false;
+  }
+  return true;
 }
 
 void ScopedFocusNavigation::MoveToNext() {
@@ -910,8 +1021,13 @@ ScopedFocusNavigation ScopedFocusNavigation::OwnedByNonFocusableFocusScopeOwner(
   if (IsReadingFlowScopeOwner(&element)) {
     return ScopedFocusNavigation::OwnedByReadingFlow(element, owner_map);
   }
-  return ScopedFocusNavigation::OwnedByHTMLSlotElement(
-      To<HTMLSlotElement>(element), owner_map);
+  if (auto* slot = DynamicTo<HTMLSlotElement>(element)) {
+    return ScopedFocusNavigation::OwnedByHTMLSlotElement(*slot, owner_map);
+  }
+  if (element.GetOpenPopoverTarget()) {
+    return ScopedFocusNavigation::OwnedByPopoverInvoker(element, owner_map);
+  }
+  NOTREACHED();
 }
 
 ScopedFocusNavigation ScopedFocusNavigation::OwnedByShadowHost(
@@ -981,7 +1097,7 @@ bool IsLikelyCaptchaIframe(const Element& element) {
   if (!iframe_element) {
     return false;
   }
-  DEFINE_STATIC_LOCAL(String, kCaptcha, ("captcha"));
+  const String kCaptcha = String::FromLiteral<"captcha">();
   return iframe_element->FastGetAttribute(html_names::kSrcAttr)
              .contains(kCaptcha) ||
          iframe_element->title().contains(kCaptcha) ||
@@ -1089,8 +1205,20 @@ inline bool IsNonKeyboardFocusableShadowHost(const Element& element) {
   // This host supports focus, but cannot be keyboard focused. For example:
   // - Tabindex is negative
   // - It is a scroller with focusable children
-  // When tabindex is negative, we should not visit the host.
-  return !(element.GetIntegralAttribute(html_names::kTabindexAttr, 0) < 0);
+  // When tabindex is negative, we normally should not visit the host. But if
+  // the host is inside a focusgroup, focusgroup semantics override the
+  // shadow-host tabindex barrier so that focusgroup items inside the host
+  // (slotted or in the shadow tree) remain reachable via Tab. See the Open UI
+  // scoped focusgroup explainer, "Shadow DOM boundaries".
+  if (element.GetIntegralAttribute(html_names::kTabindexAttr, 0) < 0) {
+    if (RuntimeEnabledFeatures::FocusgroupEnabled(
+            element.GetExecutionContext()) &&
+        focusgroup::FindFocusgroupOwner(&element)) {
+      return true;
+    }
+    return false;
+  }
+  return true;
 }
 
 inline bool IsNonKeyboardFocusableReadingFlowOwner(const Element& element) {
@@ -1101,6 +1229,10 @@ inline bool IsNonKeyboardFocusableReadingFlowOwner(const Element& element) {
 inline bool IsNonKeyboardFocusableScrollMarkerOwner(const Element& element) {
   return IsScrollMarkerFromScrollerInTabsMode(element) &&
          !element.IsKeyboardFocusableSlow();
+}
+
+inline bool IsNonKeyboardFocusablePopoverInvoker(const Element& element) {
+  return element.GetOpenPopoverTarget() && !element.IsKeyboardFocusableSlow();
 }
 
 inline bool IsKeyboardFocusableReadingFlowOwner(const Element& element) {
@@ -1118,17 +1250,28 @@ inline bool IsKeyboardFocusableShadowHost(const Element& element) {
           element.IsShadowHostWithDelegatesFocus());
 }
 
+inline bool IsKeyboardFocusablePopoverInvoker(const Element& element) {
+  return element.GetOpenPopoverTarget() && element.IsKeyboardFocusableSlow();
+}
+
 inline bool IsNonFocusableFocusScopeOwner(Element& element) {
   return IsNonKeyboardFocusableShadowHost(element) ||
          IsA<HTMLSlotElement>(element) ||
          IsNonKeyboardFocusableReadingFlowOwner(element) ||
-         IsNonKeyboardFocusableScrollMarkerOwner(element);
+         IsNonKeyboardFocusableScrollMarkerOwner(element) ||
+         IsNonKeyboardFocusablePopoverInvoker(element);
 }
 
 inline bool ShouldVisit(Element& element) {
   DCHECK(!element.IsKeyboardFocusableSlow() ||
          FocusController::AdjustedTabIndex(element) >= 0)
       << "Keyboard focusable element with negative tabindex" << element;
+  if (InvokerForOpenPopover(&element) && !element.IsKeyboardFocusableSlow()) {
+    // Skip open popovers with invokers so they aren't visited at their physical
+    // DOM position, as they are already handled as a nested scope of their
+    // invoker.
+    return false;
+  }
   return element.IsKeyboardFocusableSlow() ||
          element.IsShadowHostWithDelegatesFocus() ||
          IsNonFocusableFocusScopeOwner(element) ||
@@ -1145,7 +1288,7 @@ Element* ScopedFocusNavigation::FindElementWithExactTabIndex(
     Element* current = CurrentElement();
     if (ShouldVisit(*current) &&
         ReadingFlowAdjustedTabIndex(*current) == tab_index &&
-        !IsNonEntryFocusgroupItem(*current)) {
+        !ShouldSkipForFocusgroup(*current)) {
       return current;
     }
   }
@@ -1160,7 +1303,7 @@ Element* ScopedFocusNavigation::NextElementWithGreaterTabIndex(int tab_index) {
     Element* current = CurrentElement();
     int current_tab_index = ReadingFlowAdjustedTabIndex(*current);
     if (ShouldVisit(*current) && current_tab_index > tab_index &&
-        !IsNonEntryFocusgroupItem(*current)) {
+        !ShouldSkipForFocusgroup(*current)) {
       if (!winner || current_tab_index < winning_tab_index) {
         winner = current;
         winning_tab_index = current_tab_index;
@@ -1181,7 +1324,7 @@ Element* ScopedFocusNavigation::PreviousElementWithLowerTabIndex(
     int current_tab_index = ReadingFlowAdjustedTabIndex(*current);
     if (ShouldVisit(*current) && current_tab_index < tab_index &&
         current_tab_index > winning_tab_index &&
-        !IsNonEntryFocusgroupItem(*current)) {
+        !ShouldSkipForFocusgroup(*current)) {
       winner = current;
       winning_tab_index = current_tab_index;
     }
@@ -1214,10 +1357,14 @@ Element* ScopedFocusNavigation::NextFocusableElement() {
         current = CurrentElement();
         if (ShouldVisit(*current) &&
             ReadingFlowAdjustedTabIndex(*current) >= 0 &&
-            !IsNonEntryFocusgroupItem(*current)) {
+            !ShouldSkipForFocusgroup(*current)) {
           return current;
         }
       }
+      // Nothing after `current` in this scope, so let the caller continue
+      // after the scope owner. Falling through would wrap around to the start
+      // of the scope instead.
+      return nullptr;
     } else {
       // First try to find an element with the same tabindex as start that comes
       // after start in the scope.
@@ -1281,10 +1428,12 @@ Element* ScopedFocusNavigation::PreviousFocusableElement() {
     for (; CurrentElement(); MoveToPrevious()) {
       current = CurrentElement();
       if (ShouldVisit(*current) && ReadingFlowAdjustedTabIndex(*current) >= 0 &&
-          !IsNonEntryFocusgroupItem(*current)) {
+          !ShouldSkipForFocusgroup(*current)) {
         return current;
       }
     }
+    // Nothing before `current` in this scope; see NextFocusableElement().
+    return nullptr;
   } else {
     if (Element* winner = FindElementWithExactTabIndex(
             tab_index, mojom::blink::FocusType::kBackward))
@@ -1324,8 +1473,29 @@ Element* FindFocusableElementRecursivelyForward(
       // Skip to the next element in the same scope.
       continue;
     }
-    if (!IsNonFocusableFocusScopeOwner(*found))
+    if (!IsNonFocusableFocusScopeOwner(*found)) {
+      if (found->AuthorShadowRoot()) {
+        Element* fg_owner =
+            FocusgroupControllerUtils::GetFocusgroupOwnerOfItem(found);
+        if (fg_owner &&
+            !FocusgroupControllerUtils::IsEntryElementForFocusgroupSegment(
+                *found, *fg_owner)) {
+          // Keyboard-focusable shadow host that is a non-entry focusgroup
+          // item: enter its scope to find the entry element inside (e.g., a
+          // slotted child with focusgroupstart). If nothing is found inside,
+          // skip this host and continue searching.
+          ScopedFocusNavigation inner_scope =
+              ScopedFocusNavigation::OwnedByShadowHost(*found, owner_map);
+          if (Element* found_in_inner_focus_scope =
+                  FindFocusableElementRecursivelyForward(inner_scope,
+                                                         owner_map)) {
+            return found_in_inner_focus_scope;
+          }
+          continue;
+        }
+      }
       return found;
+    }
 
     // Now |found| is on a non focusable scope owner (either shadow host or
     // slot) Find inside the inward scope and return it if found. Otherwise
@@ -1358,6 +1528,18 @@ Element* FindFocusableElementRecursivelyBackward(
         return found_in_inner_focus_scope;
       if (found->IsShadowHostWithDelegatesFocus()) {
         continue;
+      }
+      // The inner scope search above found nothing. If this shadow host is
+      // also a non-entry focusgroup item, skip it — it should not receive
+      // focus during sequential navigation into a focusgroup.
+      if (found->AuthorShadowRoot()) {
+        Element* fg_owner =
+            FocusgroupControllerUtils::GetFocusgroupOwnerOfItem(found);
+        if (fg_owner &&
+            !FocusgroupControllerUtils::IsEntryElementForFocusgroupSegment(
+                *found, *fg_owner)) {
+          continue;
+        }
       }
       return found;
     }
@@ -1472,7 +1654,8 @@ ScopedFocusNavigation GetScopeFor(Element*& owner,
 
 Element* FindFocusableElementAcrossFocusScopesForward(
     ScopedFocusNavigation& scope,
-    FocusController::OwnerMap& owner_map) {
+    FocusController::OwnerMap& owner_map,
+    bool descend_into_frames = true) {
   const Element* current = scope.CurrentElement();
   Element* found = nullptr;
   if (current) {
@@ -1505,10 +1688,23 @@ Element* FindFocusableElementAcrossFocusScopesForward(
   ScopedFocusNavigation current_scope = scope;
   while (!found) {
     Element* owner = current_scope.Owner();
-    if (!owner)
+    if (!owner) {
       break;
-    current_scope = GetScopeFor(owner, owner_map);
-    found = FindFocusableElementRecursivelyForward(current_scope, owner_map);
+    }
+    if (HTMLElement* popover = owner->GetOpenPopoverTarget()) {
+      if (popover != current_scope.Root()) {
+        ScopedFocusNavigation inner_scope =
+            ScopedFocusNavigation::OwnedByPopoverInvoker(*owner, owner_map);
+        found = FindFocusableElementRecursivelyForward(inner_scope, owner_map);
+      }
+    }
+    if (!found) {
+      current_scope = GetScopeFor(owner, owner_map);
+      found = FindFocusableElementRecursivelyForward(current_scope, owner_map);
+    }
+  }
+  if (!descend_into_frames) {
+    return found;
   }
   return FindFocusableElementDescendingDownIntoFrameDocument(
       mojom::blink::FocusType::kForward, found, owner_map);
@@ -1516,7 +1712,8 @@ Element* FindFocusableElementAcrossFocusScopesForward(
 
 Element* FindFocusableElementAcrossFocusScopesBackward(
     ScopedFocusNavigation& scope,
-    FocusController::OwnerMap& owner_map) {
+    FocusController::OwnerMap& owner_map,
+    bool descend_into_frames = true) {
   Element* found = FindFocusableElementRecursivelyBackward(scope, owner_map);
 
   while (found && found->GetOpenPopoverTarget()) {
@@ -1541,13 +1738,26 @@ Element* FindFocusableElementAcrossFocusScopesBackward(
       break;
     if ((IsKeyboardFocusableShadowHost(*owner) &&
          !owner->IsShadowHostWithDelegatesFocus()) ||
-        owner->GetOpenPopoverTarget() ||
+        IsKeyboardFocusablePopoverInvoker(*owner) ||
         IsKeyboardFocusableReadingFlowOwner(*owner)) {
+      // We are moving from an exhausted inner focus scope back to its
+      // owner. If that owner is a non-entry focusgroup item, it should
+      // not become the tab stop; continue searching from the owner's
+      // outer scope instead.
+      if (FocusgroupControllerUtils::IsNonEntryFocusgroupScopeOwner(*owner)) {
+        current_scope = GetScopeFor(owner, owner_map);
+        found =
+            FindFocusableElementRecursivelyBackward(current_scope, owner_map);
+        continue;
+      }
       found = owner;
       break;
     }
     current_scope = GetScopeFor(owner, owner_map);
     found = FindFocusableElementRecursivelyBackward(current_scope, owner_map);
+  }
+  if (!descend_into_frames) {
+    return found;
   }
   return FindFocusableElementDescendingDownIntoFrameDocument(
       mojom::blink::FocusType::kBackward, found, owner_map);
@@ -1556,10 +1766,27 @@ Element* FindFocusableElementAcrossFocusScopesBackward(
 Element* FindFocusableElementAcrossFocusScopes(
     mojom::blink::FocusType type,
     ScopedFocusNavigation& scope,
-    FocusController::OwnerMap& owner_map) {
+    FocusController::OwnerMap& owner_map,
+    bool descend_into_frames = true) {
   return (type == mojom::blink::FocusType::kForward)
-             ? FindFocusableElementAcrossFocusScopesForward(scope, owner_map)
-             : FindFocusableElementAcrossFocusScopesBackward(scope, owner_map);
+             ? FindFocusableElementAcrossFocusScopesForward(scope, owner_map,
+                                                            descend_into_frames)
+             : FindFocusableElementAcrossFocusScopesBackward(
+                   scope, owner_map, descend_into_frames);
+}
+
+InputDeviceCapabilities* SourceCapabilitiesForElement(
+    const Element& element,
+    const InputDeviceCapabilities* source_capabilities) {
+  if (!source_capabilities) {
+    return nullptr;
+  }
+  LocalDOMWindow* window = element.GetDocument().domWindow();
+  if (!window) {
+    return nullptr;
+  }
+  return window->GetInputDeviceCapabilities()->FiresTouchEvents(
+      source_capabilities->firesTouchEvents());
 }
 
 }  // anonymous namespace
@@ -1619,8 +1846,44 @@ void FocusController::SetFocusedFrame(Frame* frame, bool notify_embedder) {
 
   auto* old_frame = DynamicTo<LocalFrame>(focused_frame_.Get());
   auto* new_frame = DynamicTo<LocalFrame>(frame);
+  auto* old_remote = DynamicTo<RemoteFrame>(focused_frame_.Get());
+  auto* new_remote = DynamicTo<RemoteFrame>(frame);
+
+  if (RuntimeEnabledFeatures::FocusResetEventEnabled()) {
+    // https://html.spec.whatwg.org/C/#focus-update-steps
+    // "For each entry of old chain and new chain, if entry is a Document
+    // object, then set entry's has pending focus reset to false." The focus
+    // chains include the documents of all ancestor frames.
+    for (Frame* chain_frame : {focused_frame_.Get(), frame}) {
+      for (; chain_frame; chain_frame = chain_frame->Tree().Parent()) {
+        if (auto* local_frame = DynamicTo<LocalFrame>(chain_frame)) {
+          if (Document* document = local_frame->GetDocument()) {
+            document->ClearHasPendingFocusReset();
+          }
+        }
+      }
+    }
+  }
 
   focused_frame_ = frame;
+
+  // For cross-origin (remote) frames, DOM focus events do not cross process
+  // boundaries to reach the frame owner element in the parent document. Notify
+  // the local owner element here so that interest invokers can properly track
+  // focus entering or leaving the iframe.
+  HTMLFrameOwnerElement* old_owner =
+      old_remote ? DynamicTo<HTMLFrameOwnerElement>(old_remote->Owner())
+                 : nullptr;
+  HTMLFrameOwnerElement* new_owner =
+      new_remote ? DynamicTo<HTMLFrameOwnerElement>(new_remote->Owner())
+                 : nullptr;
+
+  if (old_owner && old_owner != new_owner) {
+    old_owner->HandleInterestForHoverOrFocus(Element::InterestSource::kBlur);
+  }
+  if (new_owner && new_owner != old_owner) {
+    new_owner->HandleInterestForHoverOrFocus(Element::InterestSource::kFocus);
+  }
 
   // Now that the frame is updated, fire events and update the selection focused
   // states of both frames.
@@ -1676,7 +1939,9 @@ void FocusController::FocusDocumentView(Frame* frame, bool notify_embedder) {
 }
 
 LocalFrame* FocusController::FocusedFrame() const {
-  // All callsites only care about *local* focused frames.
+  // Most callsites only care about *local* focused frames. Use
+  // `FocusedFrameIncludingRemote()` when remote frames matter (e.g. ancestry
+  // checks across process boundaries).
   return DynamicTo<LocalFrame>(focused_frame_.Get());
 }
 
@@ -1699,8 +1964,34 @@ Frame* FocusController::FocusedOrMainFrame() const {
 }
 
 void FocusController::FrameDetached(Frame* detached_frame) {
-  if (detached_frame == focused_frame_)
-    SetFocusedFrame(nullptr);
+  if (detached_frame != focused_frame_) {
+    return;
+  }
+
+  // https://html.spec.whatwg.org/C/#node-remove-focus-fixup
+  // Removing a focused nested frame (e.g. an <iframe>) removes the focused
+  // area of its parent document (the frame owner element), which resets that
+  // document's focus to its viewport. Walk up through any ancestor frames which
+  // are being detached as part of the same removal to find the document whose
+  // focused area was removed.
+  Document* document_with_focus_reset = nullptr;
+  if (RuntimeEnabledFeatures::FocusResetEventEnabled() && IsFocused()) {
+    Frame* ancestor = detached_frame->Tree().Parent();
+    while (ancestor && !ancestor->IsAttached()) {
+      ancestor = ancestor->Tree().Parent();
+    }
+    if (auto* local_ancestor = DynamicTo<LocalFrame>(ancestor)) {
+      document_with_focus_reset = local_ancestor->GetDocument();
+    }
+  }
+
+  SetFocusedFrame(nullptr);
+
+  // SetFocusedFrame() clears any pending focus reset for the documents in the
+  // old focus chain, so this needs to happen afterwards.
+  if (document_with_focus_reset) {
+    document_with_focus_reset->SetHasPendingFocusReset();
+  }
 }
 
 HTMLFrameOwnerElement* FocusController::FocusedFrameOwnerElement(
@@ -1913,9 +2204,10 @@ bool FocusController::AdvanceFocusInDocumentOrder(
       scroll_marker && scroll_marker->UltimateOriginatingElement() == current &&
       current->IsKeyboardFocusableSlow()) {
     SetFocusedFrame(document->GetFrame());
-    current->Focus(FocusParams(SelectionBehaviorOnFocus::kReset, type,
-                               source_capabilities, FocusOptions::Create(),
-                               FocusTrigger::kUserGesture));
+    current->Focus(
+        FocusParams(SelectionBehaviorOnFocus::kReset, type,
+                    SourceCapabilitiesForElement(*current, source_capabilities),
+                    FocusOptions::Create(), FocusTrigger::kUserGesture));
     return true;
   }
 
@@ -2017,9 +2309,10 @@ bool FocusController::AdvanceFocusInDocumentOrder(
 
   Frame* new_frame = new_document.GetFrame();
   SetFocusedFrame(new_frame);
-  element->Focus(FocusParams(SelectionBehaviorOnFocus::kReset, type,
-                             source_capabilities, FocusOptions::Create(),
-                             FocusTrigger::kUserGesture));
+  element->Focus(
+      FocusParams(SelectionBehaviorOnFocus::kReset, type,
+                  SourceCapabilitiesForElement(*element, source_capabilities),
+                  FocusOptions::Create(), FocusTrigger::kUserGesture));
   return true;
 }
 
@@ -2034,12 +2327,66 @@ Element* FocusController::FindFocusableElementForImeAutofillAndTesting(
   return FindFocusableElementAcrossFocusScopes(type, scope, owner_map);
 }
 
-Element* FocusController::NextFocusableElementForImeAndAutofill(
+Element* FocusController::FindAdjacentFocusableElementFrom(
+    Element& starting_element,
+    mojom::blink::FocusType type) {
+  CHECK(type == mojom::blink::FocusType::kForward ||
+        type == mojom::blink::FocusType::kBackward);
+  Document& document = starting_element.GetDocument();
+  document.UpdateStyleAndLayout(DocumentUpdateReason::kFocus);
+  if (!starting_element.isConnected()) {
+    return nullptr;
+  }
+
+  auto unwrap_ua_shadow_host = [](Element* el) -> Element* {
+    if (!el) {
+      return nullptr;
+    }
+    while (ShadowRoot* shadow_root = el->ContainingShadowRoot()) {
+      if (!shadow_root->IsUserAgent()) {
+        break;
+      }
+      el = el->OwnerShadowHost();
+    }
+    return el;
+  };
+
+  OwnerMap owner_map;
+  if (starting_element == document.documentElement() &&
+      !ShouldVisit(starting_element)) {
+    if (type == mojom::blink::FocusType::kBackward) {
+      return nullptr;
+    }
+    ScopedFocusNavigation scope =
+        ScopedFocusNavigation::CreateForDocument(document, owner_map);
+    return unwrap_ua_shadow_host(
+        FindFocusableElementRecursivelyForward(scope, owner_map));
+  }
+
+  // Frames are returned as a single stop (the frame owner element) rather than
+  // descending into them: the result has to be an element of this document,
+  // and a child frame's document may be cross-origin or even out-of-process.
+  const bool descend_into_frames = false;
+  Element* start_ua_host = unwrap_ua_shadow_host(&starting_element);
+  ScopedFocusNavigation scope =
+      ScopedFocusNavigation::CreateFor(starting_element, owner_map);
+  Element* found = FindFocusableElementAcrossFocusScopes(type, scope, owner_map,
+                                                         descend_into_frames);
+  while (found && unwrap_ua_shadow_host(found) == start_ua_host) {
+    ScopedFocusNavigation next_scope =
+        ScopedFocusNavigation::CreateFor(*found, owner_map);
+    found = FindFocusableElementAcrossFocusScopes(type, next_scope, owner_map,
+                                                  descend_into_frames);
+  }
+  return unwrap_ua_shadow_host(found);
+}
+
+Element* FocusController::NextFocusableElementForIme(
     Element* element,
     const mojom::blink::FocusType focus_type) {
-  // TODO(ajith.v) Due to crbug.com/781026 when next/previous element is far
-  // from current element in terms of tabindex, then it's signalling CPU load.
-  // Will investigate further for a proper solution later.
+  // TODO(crbug.com/40551209): Due to crbug.com/781026 when next/previous
+  // element is far from current element in terms of tabindex, then it's
+  // signalling CPU load. Will investigate further for a proper solution later.
   static const int kFocusTraversalThreshold = 50;
   element->GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kFocus);
   auto* html_element = DynamicTo<HTMLElement>(element);
@@ -2130,6 +2477,15 @@ FocusController::FindScopeOwnerSlotOrScrollMarkerOrReadingFlowContainer(
   }
   while (element) {
     if (HTMLSlotElement* slot_element = element->AssignedSlot()) {
+      if (RuntimeEnabledFeatures::ReadingFlowWithSlotsEnabled()) {
+        if (slot_element->GetLayoutBox()) {
+          return slot_element;
+        }
+        auto* parent = FlatTreeTraversal::ParentElement(*slot_element);
+        if (parent && IsReadingFlowScopeOwner(parent)) {
+          return DynamicTo<HTMLElement>(parent);
+        }
+      }
       return slot_element;
     }
     if (auto* scroll_marker =
@@ -2253,7 +2609,8 @@ void FocusController::NotifyFocusChangedObservers() const {
 
 // static
 int FocusController::AdjustedTabIndex(const Element& element) {
-  if (IsNonKeyboardFocusableShadowHost(element)) {
+  if (IsNonKeyboardFocusableShadowHost(element) ||
+      IsNonKeyboardFocusablePopoverInvoker(element)) {
     return 0;
   }
   if (element.IsShadowHostWithDelegatesFocus() ||

@@ -20,6 +20,8 @@
 
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/content_uri_utils.h"
+#include "base/android/virtual_document_path.h"
+#include "base/files/file_android.h"
 #endif
 
 #if BUILDFLAG(IS_WIN)
@@ -158,6 +160,37 @@ base::File::Error NativeFileUtil::EnsureFileExists(const base::FilePath& path,
   }
 #endif
 
+#if BUILDFLAG(IS_ANDROID)
+  if (path.IsVirtualDocumentPath()) {
+    // SAF has no exclusive create by display name. If a concurrent writer takes
+    // the name first, the provider renames our document, and later operations
+    // on `path` reach the other writer's document instead.
+    base::expected<base::FilePath, base::File::Error> existing =
+        base::ResolveAndroidDocument(path);
+    if (existing.has_value()) {
+      if (created) {
+        *created = false;
+      }
+      return base::File::FILE_OK;
+    }
+    if (existing.error() != base::File::FILE_ERROR_NOT_FOUND) {
+      return existing.error();
+    }
+    // Later operations on `path` resolve it by display name, so the provider
+    // must keep the requested name; see kUnknownAndroidDocumentMimeType.
+    base::expected<base::FilePath, base::File::Error> new_document =
+        base::CreateAndroidDocument(path,
+                                    base::kUnknownAndroidDocumentMimeType);
+    if (!new_document.has_value()) {
+      return new_document.error();
+    }
+    if (created) {
+      *created = true;
+    }
+    return base::File::FILE_OK;
+  }
+#endif
+
   // If |path| is a directory, return an error.
   if (base::DirectoryExists(path)) {
     return base::File::FILE_ERROR_NOT_A_FILE;
@@ -269,7 +302,7 @@ base::File::Error NativeFileUtil::Touch(const base::FilePath& path,
 base::File::Error NativeFileUtil::Truncate(const base::FilePath& path,
                                            int64_t length) {
 #if BUILDFLAG(IS_ANDROID)
-  if (path.IsContentUri()) {
+  if (path.IsContentUri() || path.IsVirtualDocumentPath()) {
     if (length != 0) {
       return base::File::FILE_ERROR_FAILED;
     }

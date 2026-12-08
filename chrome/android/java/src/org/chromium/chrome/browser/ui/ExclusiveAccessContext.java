@@ -4,11 +4,13 @@
 
 package org.chromium.chrome.browser.ui;
 
-import android.content.Context;
+import android.app.Activity;
 
 import org.jni_zero.CalledByNative;
+import org.jni_zero.NativeMethods;
 
 import org.chromium.base.Log;
+import org.chromium.base.TimeUtils;
 import org.chromium.base.lifetime.Destroyable;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
@@ -17,7 +19,10 @@ import org.chromium.chrome.browser.fullscreen.FullscreenManager;
 import org.chromium.chrome.browser.fullscreen.FullscreenOptions;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
+import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManagerProvider;
 import org.chromium.content_public.browser.WebContents;
+import org.chromium.ui.base.WindowAndroid;
 
 /**
  * This class is the Java counterpart of ExclusiveAccessContextAndroid responsible for forwarding
@@ -28,24 +33,42 @@ import org.chromium.content_public.browser.WebContents;
 public class ExclusiveAccessContext implements Destroyable {
     private static final String TAG = "ExclusiveAccessCtx";
 
-    private final Context mContext;
+    private final WindowAndroid mWindowAndroid;
     private final FullscreenManager mFullscreenManager;
-    private final ActivityTabProvider.ActivityTabTabObserver mActiveTabObserver;
+    final ActivityTabProvider.ActivityTabTabObserver mActiveTabObserver;
     @Nullable private Tab mActiveTab;
+    private long mNativeExclusiveAccessContextAndroid;
+    private long mLastTouchTime;
+
+    /**
+     * Throttles touch events to avoid excessive JNI calls. This interval (1 min) is chosen to be
+     * significantly smaller than the native snooze timer (15 mins). By notifying the native side
+     * periodically during active use, we ensure the security notice stays 'snoozed' and does not
+     * interrupt the user (e.g. while gaming). The notice only reappears if the user is inactive for
+     * the full 15-minute snooze period and then returns.
+     */
+    private static final long TOUCH_EVENT_THROTTLE_MS = 60000; // 1 minute
 
     @CalledByNative
     public static ExclusiveAccessContext create(
-            Context context,
+            long nativeExclusiveAccessContextAndroid,
+            WindowAndroid windowAndroid,
             FullscreenManager fullscreenManager,
             ActivityTabProvider activityTabProvider) {
-        return new ExclusiveAccessContext(context, fullscreenManager, activityTabProvider);
+        return new ExclusiveAccessContext(
+                nativeExclusiveAccessContextAndroid,
+                windowAndroid,
+                fullscreenManager,
+                activityTabProvider);
     }
 
     public ExclusiveAccessContext(
-            Context context,
+            long nativeExclusiveAccessContextAndroid,
+            WindowAndroid windowAndroid,
             FullscreenManager fullscreenManager,
             ActivityTabProvider activityTabProvider) {
-        mContext = context;
+        mNativeExclusiveAccessContextAndroid = nativeExclusiveAccessContextAndroid;
+        mWindowAndroid = windowAndroid;
         mFullscreenManager = fullscreenManager;
         mActiveTabObserver =
                 new ActivityTabProvider.ActivityTabTabObserver(
@@ -58,16 +81,47 @@ public class ExclusiveAccessContext implements Destroyable {
 
                         mActiveTab = tab;
                     }
+
+                    @Override
+                    public void onTouchDown() {
+                        // Notify native of user input to reset the exclusive access bubble snooze
+                        // timer. This mirrors desktop behavior where any interaction re-snoozes
+                        // the security notice.
+                        if (mNativeExclusiveAccessContextAndroid != 0) {
+                            long currentTime = TimeUtils.uptimeMillis();
+                            if (mLastTouchTime == 0
+                                    || currentTime - mLastTouchTime >= TOUCH_EVENT_THROTTLE_MS) {
+                                mLastTouchTime = currentTime;
+                                ExclusiveAccessContextJni.get()
+                                        .onExclusiveAccessUserInput(
+                                                mNativeExclusiveAccessContextAndroid);
+                            }
+                        }
+                    }
                 };
     }
 
-    Context getAppContext() {
-        return mContext;
+    /**
+     * @return The Activity associated with this window, or null if unavailable.
+     */
+    public @Nullable Activity getActivity() {
+        return mWindowAndroid.getActivity().get();
+    }
+
+    /**
+     * @return The SnackbarManager attached to this activity's window, or null if it has not been
+     *     attached yet.
+     */
+    public @Nullable SnackbarManager getSnackbarManager() {
+        return SnackbarManagerProvider.from(mWindowAndroid);
     }
 
     @Override
     @CalledByNative
     public void destroy() {
+        // Explicitly null the native pointer to prevent any stray callbacks from attempting to
+        // use it after the native object has been destroyed.
+        mNativeExclusiveAccessContextAndroid = 0;
         mActiveTabObserver.destroy();
     }
 
@@ -82,22 +136,23 @@ public class ExclusiveAccessContext implements Destroyable {
     }
 
     @CalledByNative
-    public @Nullable WebContents getWebContentsForExclusiveAccess() {
-        return mActiveTab != null ? mActiveTab.getWebContents() : null;
-    }
-
-    @CalledByNative
     boolean isFullscreen() {
         return mFullscreenManager.getPersistentFullscreenMode();
     }
 
     @CalledByNative
     public void enterFullscreenModeForTab(
-            long displayId, boolean showNavigationBar, boolean showStatusBar) {
+            long displayId, boolean prefersNavigationBar, boolean prefersStatusBar) {
         if (mActiveTab != null) {
-            mFullscreenManager.onEnterFullscreen(
-                    mActiveTab, new FullscreenOptions(showNavigationBar, showStatusBar, displayId));
+            FullscreenOptions options =
+                    new FullscreenOptions(prefersNavigationBar, prefersStatusBar, displayId);
+            mFullscreenManager.onEnterFullscreen(mActiveTab, options);
         }
+    }
+
+    @CalledByNative
+    public @Nullable WebContents getWebContentsForExclusiveAccess() {
+        return mActiveTab != null ? mActiveTab.getWebContents() : null;
     }
 
     @CalledByNative
@@ -110,5 +165,10 @@ public class ExclusiveAccessContext implements Destroyable {
     @CalledByNative
     public void forceActiveTab(Tab tab) {
         mActiveTab = tab;
+    }
+
+    @NativeMethods
+    interface Natives {
+        void onExclusiveAccessUserInput(long nativeExclusiveAccessContextAndroid);
     }
 }

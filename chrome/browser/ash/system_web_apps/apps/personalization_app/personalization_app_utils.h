@@ -8,15 +8,31 @@
 #include <memory>
 #include <string_view>
 
+#include "base/memory/scoped_refptr.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/account_id/account_id.h"
 #include "components/user_manager/user.h"
 #include "content/public/browser/web_ui_controller.h"
 #include "url/gurl.h"
 
+class ApplicationLocaleStorage;
+class PrefService;
+
+namespace base::i18n {
+class LanguageTag;
+}  // namespace base::i18n
+
 namespace content {
 class WebUI;
 }  // namespace content
+
+namespace manta {
+class MantaService;
+}  // namespace manta
+
+namespace network {
+class SharedURLLoaderFactory;
+}  // namespace network
 
 namespace ash::personalization_app {
 
@@ -33,27 +49,37 @@ enum class ManagedSeaPenSettings {
 
 // Creates a PersonalizationAppUI. Used as a callback by
 // PersonalizationAppUIConfig.
+// `local_state` and `application_locale_storage` must not be null and must
+// outlive the returned `WebUIController`.
+// `shared_url_loader_factory` must not be null.
+// `manta_service` is the profile's MantaService, resolved by the caller and
+// injected into the SeaPen fetcher; it may be null.
 std::unique_ptr<content::WebUIController> CreatePersonalizationAppUI(
+    PrefService* local_state,
+    const ApplicationLocaleStorage* application_locale_storage,
+    scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory,
     content::WebUI* web_ui,
-    const GURL& url);
+    const GURL& url,
+    manta::MantaService* manta_service);
 
 // In general, by the time this function is called, it is already guaranteed
 // that there is a valid profile and user that has opened personalization app.
 // When calling this function outside of one of the personalization app
 // providers, be aware that it may return nullptr.
-const user_manager::User* GetUser(const Profile* profile);
+const user_manager::User* GetUser(Profile* profile);
 
 // This is also generally called after a user with a regular profile has opened
 // personalization app. In the case where this profile has no associated user
 // and account id, returns a special |EmptyAccountId| singleton.
-AccountId GetAccountId(const Profile* profile);
+AccountId GetAccountId(Profile* profile);
 
 // Controls whether the profile can see and open personalization app. Most
 // profiles can, but kiosk and guest cannot.
-bool CanSeeWallpaperOrPersonalizationApp(const Profile* profile);
+bool CanSeeWallpaperOrPersonalizationApp(Profile* profile);
 
-// Verifies if the current language settings are supported.
-bool IsSystemInSupportedLanguage();
+// Verifies if the language settings in `application_locale` are supported.
+bool IsSystemInSupportedLanguage(
+    const base::i18n::LanguageTag& application_locale);
 
 // Controls whether the profile can see and open SeaPen UI. Managed users have
 // age restrictions that underage users (<18) are not allowed to view and access
@@ -76,7 +102,8 @@ bool IsManagedSeaPenVcBackgroundEnabled(Profile* profile);
 
 // Controls whether users are eligible for SeaPen text input. The age
 // requirements are stricter than for SeaPen.
-bool IsEligibleForSeaPenTextInput(Profile* profile);
+bool IsEligibleForSeaPenTextInput(Profile* profile,
+                                  std::string_view application_locale);
 
 // Controls whether SeaPen Wallpaper Feedback is shown for managed profiles.
 bool IsManagedSeaPenWallpaperFeedbackEnabled(Profile* profile);

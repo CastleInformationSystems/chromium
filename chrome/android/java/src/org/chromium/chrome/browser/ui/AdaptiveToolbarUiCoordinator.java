@@ -8,6 +8,7 @@ import static org.chromium.build.NullUtil.assertNonNull;
 
 import android.app.Activity;
 import android.content.Context;
+import android.view.View;
 
 import androidx.appcompat.content.res.AppCompatResources;
 
@@ -28,12 +29,10 @@ import org.chromium.chrome.browser.commerce.CommerceBottomSheetContentProvider;
 import org.chromium.chrome.browser.commerce.ShoppingServiceFactory;
 import org.chromium.chrome.browser.commerce.coupons.DiscountsBottomSheetContentCoordinator;
 import org.chromium.chrome.browser.commerce.coupons.DiscountsButtonController;
-import org.chromium.chrome.browser.dom_distiller.ReaderModeIphController;
-import org.chromium.chrome.browser.dom_distiller.ReaderModeToolbarButtonController;
 import org.chromium.chrome.browser.identity_disc.IdentityDiscController;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.omnibox.voice.VoiceRecognitionHandler;
-import org.chromium.chrome.browser.omnibox.voice.VoiceRecognitionHandler.VoiceInteractionSource;
+import org.chromium.chrome.browser.omnibox.voice.VoiceRecognitionIntentHandler.VoiceInteractionSource;
 import org.chromium.chrome.browser.price_history.PriceHistoryBottomSheetContentCoordinator;
 import org.chromium.chrome.browser.price_insights.PriceInsightsButtonController;
 import org.chromium.chrome.browser.price_tracking.CurrentTabPriceTrackingStateSupplier;
@@ -42,6 +41,8 @@ import org.chromium.chrome.browser.price_tracking.PriceTrackingButtonController;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.readaloud.ReadAloudController;
 import org.chromium.chrome.browser.readaloud.ReadAloudToolbarButtonController;
+import org.chromium.chrome.browser.reader_mode.ReaderModeIphController;
+import org.chromium.chrome.browser.reader_mode.ReaderModeToolbarButtonController;
 import org.chromium.chrome.browser.segmentation_platform.ContextualPageActionController;
 import org.chromium.chrome.browser.share.ShareButtonController;
 import org.chromium.chrome.browser.share.ShareDelegate;
@@ -88,7 +89,7 @@ public class AdaptiveToolbarUiCoordinator {
     private BottomSheetController mBottomSheetController;
     private MonotonicObservableSupplier<Profile> mProfileSupplier;
     private Supplier<ScrimManager> mScrimSupplier;
-    private Supplier<TabModelSelector> mTabModelSelectorSupplier;
+    private Supplier<@Nullable TabModelSelector> mTabModelSelectorSupplier;
     private @Nullable CommerceBottomSheetContentCoordinator mCommerceBottomSheetContentCoordinator;
 
     /**
@@ -119,7 +120,7 @@ public class AdaptiveToolbarUiCoordinator {
     void initialize(
             AdaptiveToolbarBehavior toolbarBehavior,
             ActivityLifecycleDispatcher activityLifecycleDispatcher,
-            Supplier<TabModelSelector> tabModelSelectorSupplier,
+            MonotonicObservableSupplier<TabModelSelector> tabModelSelectorSupplier,
             BottomSheetController bottomSheetController,
             Supplier<SnackbarManager> snackbarManagerSupplier,
             Supplier<TabBookmarker> tabBookmarkerSupplier,
@@ -128,14 +129,14 @@ public class AdaptiveToolbarUiCoordinator {
             Supplier<@Nullable ReadAloudController> readAloudControllerSupplier,
             MonotonicObservableSupplier<ShareDelegate> shareDelegateSupplier,
             Runnable onShareRunnable,
+            Runnable onSigninTapped,
             WindowAndroid windowAndroid,
             ActivityResultTracker activityResultTracker,
             DeviceLockActivityLauncher deviceLockActivityLauncher,
             Supplier<@Nullable Tracker> trackerSupplier,
             Supplier<ScrimManager> scrimSupplier,
-            Supplier<@Nullable ReaderModeIphController> readerModeIphControllerSupplier) {
-        if (!toolbarBehavior.shouldInitialize()) return;
-
+            Supplier<@Nullable ReaderModeIphController> readerModeIphControllerSupplier,
+            View toolbarContainer) {
         mBottomSheetController = bottomSheetController;
         mProfileSupplier = profileSupplier;
         mScrimSupplier = scrimSupplier;
@@ -206,7 +207,8 @@ public class AdaptiveToolbarUiCoordinator {
                         profileSupplier,
                         new AdaptiveButtonActionMenuCoordinator(toolbarBehavior.canShowSettings()),
                         toolbarBehavior,
-                        windowAndroid);
+                        windowAndroid,
+                        toolbarContainer);
 
         DiscountsButtonController discountsButtonController =
                 new DiscountsButtonController(
@@ -254,7 +256,8 @@ public class AdaptiveToolbarUiCoordinator {
                             profileSupplier,
                             bottomSheetController,
                             mModalDialogManagerSupplier.get(),
-                            snackbarManagerSupplier.get());
+                            snackbarManagerSupplier.get(),
+                            onSigninTapped);
             mButtonDataProviders = List.of(identityDiscController, adaptiveToolbarButtonController);
         }
     }

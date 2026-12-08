@@ -9,25 +9,26 @@
 #include <string>
 #include <vector>
 
-#include "base/containers/flat_map.h"
-#include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
-#include "base/time/time.h"
-#include "base/token.h"
+#include "base/scoped_observation.h"
+#include "chrome/browser/ui/views/toolbar/pinned_toolbar_actions.h"
 #include "components/send_tab_to_self/entry_point_display_reason.h"
 #include "components/send_tab_to_self/metrics_util.h"
-#include "components/send_tab_to_self/page_context.h"
-#include "components/shared_highlighting/core/common/shared_highlighting_metrics.h"
-#include "content/public/browser/global_routing_id.h"
+#include "components/sync_device_info/device_info.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
-#include "mojo/public/cpp/bindings/remote.h"
-#include "third_party/blink/public/mojom/link_to_text/link_to_text.mojom.h"
-#include "url/gurl.h"
+#include "ui/views/widget/widget_observer.h"
 
+class BrowserWindowInterface;
+class LocationBarBubbleDelegateView;
 class Profile;
 
 namespace actions {
 class ActionItem;
+}
+
+namespace views {
+class Widget;
 }
 
 namespace content {
@@ -38,19 +39,18 @@ namespace ui {
 class Event;
 }  // namespace ui
 
-namespace user_prefs {
-class PrefRegistrySyncable;
-}  // namespace user_prefs
-
-struct AccountInfo;
+namespace syncer {
+struct RemoteDeviceInfo;
+}  // namespace syncer
 
 namespace send_tab_to_self {
 
-class SendTabToSelfBubbleView;
-struct TargetDeviceInfo;
+class TargetDeviceListWaiter;
 
 class SendTabToSelfBubbleController
-    : public content::WebContentsUserData<SendTabToSelfBubbleController> {
+    : public content::WebContentsUserData<SendTabToSelfBubbleController>,
+      public content::WebContentsObserver,
+      public views::WidgetObserver {
  public:
   SendTabToSelfBubbleController(const SendTabToSelfBubbleController&) = delete;
   SendTabToSelfBubbleController& operator=(
@@ -58,121 +58,85 @@ class SendTabToSelfBubbleController
 
   ~SendTabToSelfBubbleController() override;
 
-  static SendTabToSelfBubbleController* CreateOrGetFromWebContents(
-      content::WebContents* web_contents);
   // Hides send tab to self bubble.
   void HideBubble();
   // Displays send tab to self bubble.
-  void ShowBubble(bool show_back_button = false);
+  void ShowBubble(ShareEntryPoint entry_point);
 
-  bool IsBubbleShown() { return bubble_shown_; }
+  bool IsBubbleShown() const;
 
   // Returns nullptr if no bubble is currently shown.
-  SendTabToSelfBubbleView* send_tab_to_self_bubble_view() const;
-  // Returns the valid devices info map.
-  virtual std::vector<TargetDeviceInfo> GetValidDevices();
+  LocationBarBubbleDelegateView* send_tab_to_self_bubble_view() const;
+  // Returns the list of valid target devices, sorted by recency.
+  virtual std::vector<syncer::RemoteDeviceInfo> GetValidDevices();
 
-  virtual AccountInfo GetSharingAccountInfo();
-
-  // Handles the action when the user click on one valid device. Sends tab to
-  // the target device.
+  // Handles the action when the user clicks on one valid device. Sends tab to
+  // the target device; `form_factor` is the target device's form factor used
+  // to display the confirmation toast.
   // Virtual for testing.
-  virtual void OnDeviceSelected(const std::string& target_device_guid);
+  virtual void OnDeviceSelected(const std::string& target_device_guid,
+                                const std::string& device_name,
+                                syncer::DeviceInfo::FormFactor form_factor);
 
   // Handler for when user clicks the link to manage their available devices.
   void OnManageDevicesClicked(const ui::Event& event);
 
-  // Close the bubble when the user clicks on the close button.
-  void OnBubbleClosed();
-
-  // Close the bubble when the user clicks on the back button.
-  void OnBackButtonPressed();
-
-  // Returns true if the initial "Send" animation that's displayed once per
-  // profile was shown.
-  bool InitialSendAnimationShown();
-  void SetInitialSendAnimationShown(bool shown);
-
-  bool show_back_button() const { return show_back_button_; }
-  bool show_message() const { return show_message_; }
-  void set_show_message(bool show_message) { show_message_ = show_message; }
+  std::optional<ShareEntryPoint> entry_point() const { return entry_point_; }
 
   base::WeakPtr<SendTabToSelfBubbleController> AsWeakPtr() {
     return weak_ptr_factory_.GetWeakPtr();
   }
-
-  // Register SendTabToSelfBubbleController related prefs in the Profile prefs.
-  static void RegisterProfilePrefs(
-      user_prefs::PrefRegistrySyncable* user_prefs);
-
-  void SetSelectorGenerationTimeoutForTesting(base::TimeDelta timeout);
 
  protected:
   explicit SendTabToSelfBubbleController(content::WebContents* web_contents);
 
  private:
   friend class content::WebContentsUserData<SendTabToSelfBubbleController>;
-  friend class SendTabToSelfDevicePickerBubbleViewTest;
-  FRIEND_TEST_ALL_PREFIXES(SendTabToSelfDevicePickerBubbleViewTest,
-                           PopulateScrollView);
-  FRIEND_TEST_ALL_PREFIXES(SendTabToSelfDevicePickerBubbleViewTest,
-                           DevicePressed);
 
   Profile* GetProfile();
   virtual std::optional<EntryPointDisplayReason> GetEntryPointDisplayReason();
 
-  void SelectorGeneratedForRequest(
-      base::Token request_token,
-      bool is_browser_timeout,
-      const std::string& selector,
-      shared_highlighting::LinkGenerationError error,
-      shared_highlighting::LinkGenerationReadyStatus ready_status);
+  // Prepares the anchor and initiates showing the bubble for a specific reason.
+  void ShowBubbleImpl(EntryPointDisplayReason reason);
 
-  struct PendingRequest {
-    PendingRequest();
-    PendingRequest(PendingRequest&&);
-    PendingRequest& operator=(PendingRequest&&);
-    ~PendingRequest();
+  // Callback for GetBubbleAnchorAsync() that creates and shows the bubble once
+  // the anchor is ready.
+  void ShowBubbleWithAnchor(EntryPointDisplayReason reason,
+                            base::WeakPtr<BrowserWindowInterface> browser,
+                            BubbleAnchorResult anchor);
 
-    std::string target_device_guid;
-    GURL url;
-    std::string title;
-    base::TimeTicks start_time;
-    PageContext page_context;
-    content::GlobalRenderFrameHostId main_frame_id;
-  };
+  // content::WebContentsObserver:
+  void PrimaryPageChanged(content::Page& page) override;
 
-  void SendFinalizedRequest(
-      PendingRequest request,
-      std::optional<ScrollPositionGenerationOutcome> outcome);
+  // views::WidgetObserver:
+  void OnWidgetDestroying(views::Widget* widget) override;
 
-  base::TimeDelta GetSelectorGenerationTimeout() const;
+  bool ShouldShowNoTargetDeviceQrBubble(EntryPointDisplayReason reason,
+                                        BrowserWindowInterface* browser);
+  void OnQrBubbleClosed();
+
+  void ShowBubbleWhenTargetDeviceListReady();
+
+  void StartWaitingForTargetDeviceList();
 
   // Weak reference. Will be nullptr if no bubble is currently shown.
-  raw_ptr<SendTabToSelfBubbleView> send_tab_to_self_bubble_view_ = nullptr;
-  // True if the back button is currently shown.
-  bool show_back_button_ = false;
-  // True if a confirmation message should be shown in the omnibox.
-  bool show_message_ = false;
-  // True if the bubble is currently shown.
-  bool bubble_shown_ = false;
+  raw_ptr<LocationBarBubbleDelegateView> send_tab_to_self_bubble_view_ =
+      nullptr;
+  // True if the currently shown bubble is anchored to the avatar pill.
+  bool is_bubble_anchored_to_avatar_pill_ = false;
+  // True if the cross-device sign-in QR code bubble is currently shown.
+  bool is_qr_bubble_showing_ = false;
 
-  mojo::Remote<blink::mojom::TextFragmentReceiver> text_fragment_receiver_;
-
-  // The ID of the main frame that the text_fragment_receiver_ is currently
-  // bound to.
-  content::GlobalRenderFrameHostId last_main_frame_id_;
-
-  // A map of pending requests for text fragment generation. These are stored
-  // to be able to associate the response from the renderer with the correct
-  // device selection.
-  base::flat_map<base::Token, PendingRequest> pending_requests_;
-
-  // Timeout for the renderer to generate a text fragment selector for the
-  // viewport center.
-  base::TimeDelta selector_generation_timeout_for_testing_;
+  std::optional<ShareEntryPoint> entry_point_;
 
   raw_ptr<actions::ActionItem> send_tab_to_self_action_item_ = nullptr;
+
+  base::ScopedObservation<views::Widget, views::WidgetObserver>
+      widget_observation_{this};
+
+  // Non-null while waiting for the target device list to be ready after
+  // sign-in.
+  std::unique_ptr<TargetDeviceListWaiter> target_device_list_waiter_;
 
   base::WeakPtrFactory<SendTabToSelfBubbleController> weak_ptr_factory_{this};
 

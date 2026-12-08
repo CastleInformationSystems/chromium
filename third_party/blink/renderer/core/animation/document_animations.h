@@ -42,13 +42,33 @@
 #include "third_party/blink/renderer/core/dom/trigger_scoped_name.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
 #include "third_party/blink/renderer/platform/heap/member.h"
+#include "third_party/blink/renderer/platform/heap/persistent.h"
 
 namespace blink {
 
 class AnimationTimeline;
 class Document;
 class PaintArtifactCompositor;
+
+class CORE_EXPORT SVGImageAnimationsToReset final
+    : public GarbageCollected<SVGImageAnimationsToReset> {
+ public:
+  void Trace(Visitor* visitor) const;
+
+  void Clear();
+  void Add(CSSAnimation&);
+  void Resume();
+
+  bool HasAnimationsForTesting() const {
+    return !animations_to_resume_.empty();
+  }
+  bool HasAnimationForTesting(const CSSAnimation&) const;
+
+ private:
+  HeapVector<Member<CSSAnimation>> animations_to_resume_;
+};
 
 class CORE_EXPORT DocumentAnimations final
     : public GarbageCollected<DocumentAnimations> {
@@ -64,8 +84,15 @@ class CORE_EXPORT DocumentAnimations final
   void UpdateAnimationTimingForAnimationFrame();
   bool NeedsAnimationTimingUpdate();
   void UpdateAnimationTimingIfNeeded();
+
+  // Syncs the activations and deactivations observed by compositor triggers,
+  // see AnimationTrigger::ExecutePendingCompositorNotifications(). Called by
+  // PageAnimator after "update animations and send events".
+  void ExecutePendingCompositorTriggerNotifications();
   void GetAnimationsTargetingTreeScope(HeapVector<Member<Animation>>&,
                                        const TreeScope&);
+
+  void RetargetAnimationsForPseudoElement(PseudoElement* new_effect_target);
 
   // Updates existing animations as part of generating a new (document
   // lifecycle) frame. Note that this considers and updates state for
@@ -79,7 +106,12 @@ class CORE_EXPORT DocumentAnimations final
 
   void MarkAnimationsCompositorPending();
 
+  // Stops active compositor animations and marks them for a future restart.
+  void CancelCompositorAnimationsAndMarkForRestart();
+
   HeapVector<Member<Animation>> getAnimations(const TreeScope&);
+  void PrepareAnimationsForSVGImageReset(
+      SVGImageAnimationsToReset& animations_to_reset);
 
   // Detach compositor timelines to prevent further ticking of any animations
   // associated with the timelines.  Detached timelines may be subsequently
@@ -100,6 +132,7 @@ class CORE_EXPORT DocumentAnimations final
                             Member<const StyleTriggerAttachment>>>;
   static void FindRelevantTriggerAttachments(
       CSSAnimation& animation,
+      TriggerScopedNameMap& global_trigger_map,
       TriggerAttachmentMap& relevant_attachments_out);
   static void UpdateTriggerAttachments(
       CSSAnimation& animation,
@@ -113,13 +146,26 @@ class CORE_EXPORT DocumentAnimations final
   // names declared in the trigger-instantiating property with the names
   // declared in the animation-trigger property.
   void UpdateAnimationTriggerAttachments();
-  void AddTriggeredAnimation(CSSAnimation* animation);
+  void AddCSSAnimationNeedingTriggerAttachment(CSSAnimation* animation);
+  void RemoveCSSAnimationNeedingTriggerAttachment(CSSAnimation* animation) {
+    css_animations_needing_trigger_attachment_.erase(animation);
+  }
+
+  const HeapHashSet<WeakMember<CSSAnimation>>&
+  CSSAnimationsNeedingTriggerAttachmentForTesting() const {
+    return css_animations_needing_trigger_attachment_;
+  }
 
   void UpdateCompositorAnimationTriggers(
       const PaintArtifactCompositor* paint_artifact_compositor);
 
+  DeferredTimeline& GetGlobalDeferredTimeline(const TreeScope&,
+                                              const AtomicString&);
+  DeferredTimeline* FindExistingGlobalDeferredTimeline(
+      const TreeScope&,
+      const AtomicString&) const;
   DeferredTimeline& GetGlobalDeferredTimeline(const AtomicString& name) {
-    return *global_deferred_timelines_.Find(*document_, name);
+    return GetGlobalDeferredTimeline(*document_, name);
   }
 
   uint64_t current_transition_generation_;
@@ -131,6 +177,22 @@ class CORE_EXPORT DocumentAnimations final
   void RemoveReplacedAnimations(ReplaceableAnimationsMap*);
 
  private:
+  class TreeScopeDeferredTimelineMap
+      : public GarbageCollected<TreeScopeDeferredTimelineMap> {
+   public:
+    TreeScopeDeferredTimelineMap()
+        : map_(StyleTimelineScope{StyleTimelineScope::Type::kAll,
+                                  Vector<AtomicString>()}) {}
+
+    CSSDeferredTimelineMap& Map() { return map_; }
+    const CSSDeferredTimelineMap& Map() const { return map_; }
+
+    void Trace(Visitor* visitor) const { visitor->Trace(map_); }
+
+   private:
+    CSSDeferredTimelineMap map_;
+  };
+
   void MarkPendingIfCompositorPropertyAnimationChanges(
       const PaintArtifactCompositor*);
 
@@ -139,15 +201,16 @@ class CORE_EXPORT DocumentAnimations final
   HeapHashSet<WeakMember<AnimationTrigger>> triggers_;
   // Animations which should be attached to triggers after style and layout
   // updates.
-  HeapHashSet<WeakMember<CSSAnimation>> triggered_animations_;
+  HeapHashSet<WeakMember<CSSAnimation>>
+      css_animations_needing_trigger_attachment_;
   // In the new timeline name scoping model, names have document-global
   // visibility by default. This is implementing by having CSSAnimations::
   // FindAncestor[Deferred]Timeline() look up names in this map
   // as a last resort.
   //
   // Only used when the CSSTimelineScopeGlobal flag is enabled.
-  CSSDeferredTimelineMap global_deferred_timelines_{StyleTimelineScope{
-      StyleTimelineScope::Type::kAll, /*names=*/Vector<AtomicString>()}};
+  HeapHashMap<WeakMember<const TreeScope>, Member<TreeScopeDeferredTimelineMap>>
+      global_deferred_timelines_by_scope_;
 };
 
 }  // namespace blink

@@ -12,6 +12,7 @@
 #include <memory>
 #include <vector>
 
+#include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/sequence_checker.h"
 #include "media/base/media_export.h"
@@ -21,10 +22,6 @@
 #include "media/fuchsia/common/sysmem_client.h"
 #include "media/mojo/mojom/fuchsia_media.mojom.h"
 #include "mojo/public/cpp/bindings/shared_remote.h"
-
-namespace gfx {
-class ClientNativePixmapFactory;
-}  // namespace gfx
 
 namespace viz {
 class RasterContextProvider;
@@ -68,9 +65,6 @@ class MEDIA_EXPORT FuchsiaVideoDecoder : public VideoDecoder,
   bool CanReadWithoutStalling() const override;
   int GetMaxDecodeRequests() const override;
 
-  void SetClientNativePixmapFactoryForTests(
-      std::unique_ptr<gfx::ClientNativePixmapFactory> factory);
-
  private:
   class OutputMailbox;
 
@@ -88,6 +82,9 @@ class MEDIA_EXPORT FuchsiaVideoDecoder : public VideoDecoder,
   void OnSysmemBufferStreamNoKey() override;
 
   // StreamProcessorHelper::Client implementation.
+  void OnStreamProcessorAllocateInputBuffers(
+      const fuchsia::media::StreamBufferConstraints& stream_constraints)
+      override;
   void OnStreamProcessorAllocateOutputBuffers(
       const fuchsia::media::StreamBufferConstraints& stream_constraints)
       override;
@@ -128,6 +125,7 @@ class MEDIA_EXPORT FuchsiaVideoDecoder : public VideoDecoder,
 
   OutputCB output_cb_;
   WaitingCB waiting_cb_;
+  InitCB init_cb_;
 
   std::unique_ptr<SysmemBufferStream> sysmem_buffer_stream_;
 
@@ -139,7 +137,6 @@ class MEDIA_EXPORT FuchsiaVideoDecoder : public VideoDecoder,
   std::unique_ptr<StreamProcessorHelper> decoder_;
 
   SysmemAllocatorClient sysmem_allocator_;
-  std::unique_ptr<gfx::ClientNativePixmapFactory> client_native_pixmap_factory_;
 
   // Callbacks for pending Decode() request.
   std::deque<DecodeCB> decode_callbacks_;
@@ -151,7 +148,7 @@ class MEDIA_EXPORT FuchsiaVideoDecoder : public VideoDecoder,
   fuchsia::media::VideoUncompressedFormat output_format_;
   std::unique_ptr<SysmemCollectionClient> output_buffer_collection_;
   zx::eventpair output_buffer_collection_handle_;
-  std::vector<OutputMailbox*> output_mailboxes_;
+  std::vector<raw_ptr<OutputMailbox>> output_mailboxes_;
 
   // Set to true when the output buffers are protected.
   bool protected_output_ = false;

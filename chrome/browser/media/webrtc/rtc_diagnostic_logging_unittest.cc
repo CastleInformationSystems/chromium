@@ -14,12 +14,16 @@
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
+#include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "base/uuid.h"
 #include "base/values.h"
+#include "chrome/browser/media/webrtc/rtc_diagnostic_logging_utils.h"
+#include "chrome/browser/media/webrtc/webrtc_event_log_manager.h"
+#include "chrome/browser/media/webrtc/webrtc_event_log_manager_common.h"
 #include "chrome/browser/media/webrtc/webrtc_log_uploader.h"
 #include "chrome/browser/media/webrtc/webrtc_logging_controller.h"
 #include "chrome/common/media/webrtc_logging.mojom.h"
@@ -33,11 +37,14 @@
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/common/content_client.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/mock_render_process_host.h"
 #include "content/public/test/navigation_simulator.h"
 #include "content/public/test/test_renderer_host.h"
+#include "content/public/test/web_contents_tester.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
 #include "services/network/test/test_url_loader_factory.h"
 #include "services/network/test/test_utils.h"
@@ -56,10 +63,29 @@ namespace {
 
 const char kTestUploadUrl[] = "https://upload.com/webrtc_upload";
 const char kTestReportId[] = "test_report_id";
+const char kSessionId[] = "12345";
+constexpr int kLid = 478;
 
 bool IsValidUuid(const std::string& uuid) {
   return base::Uuid::ParseCaseInsensitive(uuid).is_valid();
 }
+
+class MockWebRtcRemoteEventLogsObserver
+    : public webrtc_event_logging::WebRtcRemoteEventLogsObserver {
+ public:
+  MOCK_METHOD(void,
+              OnRemoteLogStarted,
+              (webrtc_event_logging::WebRtcEventLogPeerConnectionKey,
+               const base::FilePath&,
+               int),
+              (override));
+  MOCK_METHOD(void,
+              OnRemoteLogStopped,
+              (webrtc_event_logging::WebRtcEventLogPeerConnectionKey),
+              (override));
+};
+
+}  // namespace
 
 class RTCDiagnosticLoggingTest : public ChromeRenderViewHostTestHarness {
  public:
@@ -69,7 +95,47 @@ class RTCDiagnosticLoggingTest : public ChromeRenderViewHostTestHarness {
       : test_shared_url_loader_factory_(
             test_url_loader_factory_.GetSafeWeakWrapper()) {}
 
+  void SetRtcEventLogPolicyAndAddPeerConnection(
+      content::RenderFrameHost* rfh,
+      const GURL& url,
+      bool event_log_allowed = true,
+      const std::string& allowed_origin = "",
+      const std::string& session_id = kSessionId) {
+    PrefService* prefs =
+        Profile::FromBrowserContext(rfh->GetBrowserContext())->GetPrefs();
+    prefs->SetBoolean(prefs::kWebRtcEventLogCollectionAllowed,
+                      event_log_allowed);
+    base::ListValue allowed_origins;
+    allowed_origins.Append(allowed_origin.empty() ? url.spec()
+                                                  : allowed_origin);
+    prefs->SetList(prefs::kWebRTCDiagnosticLogCollectionAllowedForOrigins,
+                   std::move(allowed_origins));
+
+    base::test::TestFuture<bool> add_future;
+    event_log_manager_->OnPeerConnectionAdded(rfh->GetGlobalId(), kLid,
+                                              add_future.GetCallback());
+    EXPECT_TRUE(add_future.Get());
+
+    base::test::TestFuture<void> session_id_future;
+    event_log_manager_->OnPeerConnectionSessionIdSet(
+        rfh->GetGlobalId(), kLid, session_id, session_id_future.GetCallback());
+    EXPECT_TRUE(session_id_future.Wait());
+  }
+
+  void SetAuthorizedOrigins(content::RenderFrameHost* rfh,
+                            const std::vector<std::string>& origins) {
+    PrefService* prefs =
+        Profile::FromBrowserContext(rfh->GetBrowserContext())->GetPrefs();
+    base::ListValue allowed_origins;
+    for (const auto& origin : origins) {
+      allowed_origins.Append(origin);
+    }
+    prefs->SetList(prefs::kWebRTCDiagnosticLogCollectionAllowedForOrigins,
+                   std::move(allowed_origins));
+  }
+
   void SetUp() override {
+    scoped_feature_list_.InitAndEnableFeature(kWebRtcLogUploaderExcludesGuid);
 #if BUILDFLAG(IS_CHROMEOS)
     ash::system::StatisticsProvider::SetTestProvider(
         &fake_statistics_provider_);
@@ -90,6 +156,18 @@ class RTCDiagnosticLoggingTest : public ChromeRenderViewHostTestHarness {
         }));
     WebRtcLoggingController::AttachToRenderProcessHost(
         main_rfh()->GetProcess());
+
+    event_log_manager_ =
+        webrtc_event_logging::WebRtcEventLogManager::CreateSingletonInstance();
+    base::test::TestFuture<void> set_remote_logs_observer_future;
+    event_log_manager_->SetRemoteLogsObserver(
+        &remote_observer_, set_remote_logs_observer_future.GetCallback());
+    EXPECT_TRUE(set_remote_logs_observer_future.Wait());
+
+    base::test::TestFuture<void> enable_for_browser_context_future;
+    event_log_manager_->EnableForBrowserContext(
+        profile(), enable_for_browser_context_future.GetCallback());
+    EXPECT_TRUE(enable_for_browser_context_future.Wait());
 
     profile()->GetPrefs()->SetBoolean(prefs::kWebRtcTextLogCollectionAllowed,
                                       true);
@@ -113,6 +191,14 @@ class RTCDiagnosticLoggingTest : public ChromeRenderViewHostTestHarness {
       uploader->Shutdown();
     }
     TestingBrowserProcess::GetGlobal()->SetWebRtcLogUploader(nullptr);
+
+    if (event_log_manager_) {
+      base::test::TestFuture<void> future;
+      event_log_manager_->ShutDownForTesting(future.GetCallback());
+      EXPECT_TRUE(future.Wait());
+      event_log_manager_.reset();
+    }
+
     ChromeRenderViewHostTestHarness::TearDown();
 #if BUILDFLAG(IS_CHROMEOS)
     ash::system::StatisticsProvider::SetTestProvider(nullptr);
@@ -132,38 +218,48 @@ class RTCDiagnosticLoggingTest : public ChromeRenderViewHostTestHarness {
     return GetControllerForProcess(main_rfh()->GetProcess());
   }
 
+  scoped_refptr<base::SequencedTaskRunner> GetLogManagerTaskRunner() {
+    return event_log_manager_->GetTaskRunnerForTesting();
+  }
+
+  std::unique_ptr<webrtc_event_logging::WebRtcEventLogManager>
+      event_log_manager_;
+  testing::NiceMock<MockWebRtcRemoteEventLogsObserver> remote_observer_;
+
   std::tuple<std::string, std::string, std::string> StartAndStopLogging(
       bool upload,
       StopAction stop_action,
       const base::flat_map<std::string, std::string>& metadata,
-      const GURL& url = GURL("https://example.com")) {
+      const GURL& url = GURL("https://example.com"),
+      const base::flat_map<std::string, std::string>& finish_metadata = {}) {
     NavigateAndCommit(url);
     content::RenderProcessHost* rph = main_rfh()->GetProcess();
 
     // Start logging first.
-    base::test::TestFuture<const std::string&> future;
+    const base::Uuid uuid = base::Uuid::GenerateRandomV4();
+    base::test::TestFuture<void> future;
     content::GetContentClientForTesting()->browser()->StartRtcDiagnosticLogging(
-        *main_rfh(), upload, metadata, future.GetCallback());
-    std::string uuid = future.Get();
-    EXPECT_TRUE(IsValidUuid(uuid));
-
-    // Wait for it to transition to STARTED.
-    task_environment()->RunUntilIdle();
+        *main_rfh(), uuid, upload, metadata, future.GetCallback());
+    EXPECT_TRUE(future.Wait());
 
     // Add a message if logging started.
     auto* controller = GetControllerForProcess(rph);
-    if (controller && controller->web_api_settings().has_value()) {
-      std::vector<chrome::mojom::WebRtcLoggingMessagePtr> messages;
-      messages.push_back(chrome::mojom::WebRtcLoggingMessage::New(
-          base::Time::Now(), "test message in StartAndStopLogging"));
-      controller->OnAddMessages(std::move(messages));
+    EXPECT_TRUE(controller);
+    if (!controller) {
+      return {};
     }
+    EXPECT_TRUE(controller->web_api_settings().has_value());
+    std::vector<chrome::mojom::WebRtcLoggingMessagePtr> messages;
+    messages.push_back(chrome::mojom::WebRtcLoggingMessage::New(
+        base::Time::Now(), "test message in StartAndStopLogging"));
+    controller->OnAddMessages(std::move(messages));
 
     if (stop_action == StopAction::kFinish) {
       base::test::TestFuture<void> stop_future;
       content::GetContentClientForTesting()
           ->browser()
-          ->FinishRtcDiagnosticLogging(*main_rfh(), stop_future.GetCallback());
+          ->FinishRtcDiagnosticLogging(*main_rfh(), finish_metadata,
+                                       stop_future.GetCallback());
       EXPECT_TRUE(stop_future.Wait());
     } else if (stop_action == StopAction::kCancel) {
       base::test::TestFuture<void> cancel_future;
@@ -258,7 +354,7 @@ class RTCDiagnosticLoggingTest : public ChromeRenderViewHostTestHarness {
     // Clean up the log directory to ensure test isolation.
     base::DeletePathRecursively(log_dir);
 
-    return {uuid, upload_data, uncompressed_log};
+    return {uuid.AsLowercaseString(), upload_data, uncompressed_log};
   }
 
  protected:
@@ -295,10 +391,6 @@ TEST_F(RTCDiagnosticLoggingTest, StartFinishAndUploadDiagnosticLogging) {
   //
   // 147.0.7684.0
   // ------**--yradnuoBgoLtrapitluMklaTelgooG--**----
-  // Content-Disposition: form-data; name="guid"
-  //
-  // 0
-  // ------**--yradnuoBgoLtrapitluMklaTelgooG--**----
   // Content-Disposition: form-data; name="type"
   //
   // webrtc_log
@@ -311,8 +403,8 @@ TEST_F(RTCDiagnosticLoggingTest, StartFinishAndUploadDiagnosticLogging) {
   //
   // test_value
   // ------**--yradnuoBgoLtrapitluMklaTelgooG--**----
-  // Content-Disposition: form-data; name="other_webrtc_log";
-  // filename="other_webrtc_log.gz" Content-Type: application/gzip
+  // Content-Disposition: form-data; name="cs_webrtc_log";
+  // filename="cs_webrtc_log.gz" Content-Type: application/gzip
   //
   // <gzipped_content>
   // ------**--yradnuoBgoLtrapitluMklaTelgooG--**----
@@ -350,7 +442,7 @@ TEST_F(RTCDiagnosticLoggingTest, StartFinishAndUploadDiagnosticLogging) {
   std::vector<std::string> multipart_data = base::SplitStringUsingSubstr(
       uploaded, "\r\n", base::TRIM_WHITESPACE, base::SPLIT_WANT_ALL);
 
-  ASSERT_EQ(multipart_data.size(), 27u);
+  ASSERT_EQ(multipart_data.size(), 23u);
 
   EXPECT_EQ(multipart_data[0], boundary);
   EXPECT_EQ(multipart_data[1], "Content-Disposition: form-data; name=\"prod\"");
@@ -364,34 +456,30 @@ TEST_F(RTCDiagnosticLoggingTest, StartFinishAndUploadDiagnosticLogging) {
   EXPECT_FALSE(multipart_data[7].empty());
 
   EXPECT_EQ(multipart_data[8], boundary);
-  EXPECT_EQ(multipart_data[9], "Content-Disposition: form-data; name=\"guid\"");
+  EXPECT_EQ(multipart_data[9], "Content-Disposition: form-data; name=\"type\"");
   EXPECT_TRUE(multipart_data[10].empty());
-  EXPECT_FALSE(multipart_data[11].empty());
+  EXPECT_EQ(multipart_data[11], WebRtcLogUploader::kWebRtcLogContentType);
 
   EXPECT_EQ(multipart_data[12], boundary);
   EXPECT_EQ(multipart_data[13],
-            "Content-Disposition: form-data; name=\"type\"");
+            "Content-Disposition: form-data; name=\"__uuid__\"");
   EXPECT_TRUE(multipart_data[14].empty());
-  EXPECT_EQ(multipart_data[15], "webrtc_log");
+  EXPECT_TRUE(IsValidUuid(multipart_data[15]));
 
   EXPECT_EQ(multipart_data[16], boundary);
   EXPECT_EQ(multipart_data[17],
-            "Content-Disposition: form-data; name=\"__uuid__\"");
+            base::StrCat(
+                {"Content-Disposition: form-data; name=\"", test_key, "\""}));
   EXPECT_TRUE(multipart_data[18].empty());
-  EXPECT_TRUE(IsValidUuid(multipart_data[19]));
+  EXPECT_EQ(multipart_data[19], test_value);
 
   EXPECT_EQ(multipart_data[20], boundary);
   EXPECT_EQ(multipart_data[21],
-            base::StrCat(
-                {"Content-Disposition: form-data; name=\"", test_key, "\""}));
+            base::StrCat({"Content-Disposition: form-data; name=\"",
+                          WebRtcLogUploader::kCrossSiteContentName, "\"; ",
+                          "filename=\"",
+                          WebRtcLogUploader::kCrossSiteContentName, ".gz\""}));
   EXPECT_TRUE(multipart_data[22].empty());
-  EXPECT_EQ(multipart_data[23], test_value);
-
-  EXPECT_EQ(multipart_data[24], boundary);
-  EXPECT_EQ(multipart_data[25],
-            "Content-Disposition: form-data; name=\"other_webrtc_log\"; "
-            "filename=\"other_webrtc_log.gz\"");
-  EXPECT_TRUE(multipart_data[26].empty());
 }
 
 TEST_F(RTCDiagnosticLoggingTest, UploadSiteOriginLogging) {
@@ -400,8 +488,10 @@ TEST_F(RTCDiagnosticLoggingTest, UploadSiteOriginLogging) {
       GURL("https://example.upload.com"));
   EXPECT_THAT(
       uploaded,
-      testing::HasSubstr("Content-Disposition: form-data; name=\"webrtc_log\"; "
-                         "filename=\"webrtc_log.gz\""));
+      testing::HasSubstr(base::StrCat(
+          {"Content-Disposition: form-data; name=\"",
+           WebRtcLogUploader::kSameSiteContentName, "\"; ", "filename=\"",
+           WebRtcLogUploader::kSameSiteContentName, ".gz\""})));
   EXPECT_THAT(uncompressed_log,
               testing::HasSubstr("test message in StartAndStopLogging"));
 }
@@ -446,11 +536,11 @@ TEST_F(RTCDiagnosticLoggingTest, GlobalPolicyDisabled) {
       prefs::kWebRTCDiagnosticLogCollectionAllowedForOrigins,
       std::move(allowed_origins));
 
-  base::test::TestFuture<const std::string&> future;
+  base::test::TestFuture<void> future;
   content::GetContentClientForTesting()->browser()->StartRtcDiagnosticLogging(
-      *main_rfh(),
+      *main_rfh(), base::Uuid::GenerateRandomV4(),
       /*should_upload_on_stop=*/true, {}, future.GetCallback());
-  EXPECT_FALSE(future.Get().empty());
+  EXPECT_TRUE(future.Wait());
   EXPECT_FALSE(controller()->web_api_settings().has_value());
 }
 
@@ -464,11 +554,11 @@ TEST_F(RTCDiagnosticLoggingTest, GlobalPolicyEnabled) {
       prefs::kWebRTCDiagnosticLogCollectionAllowedForOrigins,
       std::move(allowed_origins));
 
-  base::test::TestFuture<const std::string&> future;
+  base::test::TestFuture<void> future;
   content::GetContentClientForTesting()->browser()->StartRtcDiagnosticLogging(
-      *main_rfh(),
+      *main_rfh(), base::Uuid::GenerateRandomV4(),
       /*should_upload_on_stop=*/true, {}, future.GetCallback());
-  EXPECT_FALSE(future.Get().empty());
+  EXPECT_TRUE(future.Wait());
   EXPECT_TRUE(controller()->web_api_settings().has_value());
 }
 
@@ -482,11 +572,11 @@ TEST_F(RTCDiagnosticLoggingTest, OriginPolicyBlocked) {
       prefs::kWebRTCDiagnosticLogCollectionAllowedForOrigins,
       std::move(allowed_origins));
 
-  base::test::TestFuture<const std::string&> future;
+  base::test::TestFuture<void> future;
   content::GetContentClientForTesting()->browser()->StartRtcDiagnosticLogging(
-      *main_rfh(),
+      *main_rfh(), base::Uuid::GenerateRandomV4(),
       /*should_upload_on_stop=*/true, {}, future.GetCallback());
-  EXPECT_FALSE(future.Get().empty());
+  EXPECT_TRUE(future.Wait());
   EXPECT_FALSE(controller()->web_api_settings().has_value());
 }
 
@@ -500,11 +590,11 @@ TEST_F(RTCDiagnosticLoggingTest, OriginPolicyPatternMatch) {
       prefs::kWebRTCDiagnosticLogCollectionAllowedForOrigins,
       std::move(allowed_origins));
 
-  base::test::TestFuture<const std::string&> future;
+  base::test::TestFuture<void> future;
   content::GetContentClientForTesting()->browser()->StartRtcDiagnosticLogging(
-      *main_rfh(),
+      *main_rfh(), base::Uuid::GenerateRandomV4(),
       /*should_upload_on_stop=*/true, {}, future.GetCallback());
-  EXPECT_FALSE(future.Get().empty());
+  EXPECT_TRUE(future.Wait());
   EXPECT_TRUE(controller()->web_api_settings().has_value());
 }
 
@@ -515,12 +605,12 @@ TEST_F(RTCDiagnosticLoggingTest, SameOriginSubframeLoggingAllowed) {
   subframe = content::NavigationSimulator::NavigateAndCommitFromDocument(
       GURL("https://example.com/subframe"), subframe);
 
-  base::test::TestFuture<const std::string&> future;
+  base::test::TestFuture<void> future;
   content::GetContentClientForTesting()->browser()->StartRtcDiagnosticLogging(
-      *subframe,
+      *subframe, base::Uuid::GenerateRandomV4(),
       /*should_upload_on_stop=*/true, {}, future.GetCallback());
 
-  EXPECT_FALSE(future.Get().empty());
+  EXPECT_TRUE(future.Wait());
   EXPECT_TRUE(controller()->web_api_settings().has_value());
 }
 
@@ -531,12 +621,12 @@ TEST_F(RTCDiagnosticLoggingTest, CrossOriginSubframeLoggingNotAllowed) {
   subframe = content::NavigationSimulator::NavigateAndCommitFromDocument(
       GURL("https://other-example.com"), subframe);
 
-  base::test::TestFuture<const std::string&> future;
+  base::test::TestFuture<void> future;
   content::GetContentClientForTesting()->browser()->StartRtcDiagnosticLogging(
-      *subframe,
+      *subframe, base::Uuid::GenerateRandomV4(),
       /*should_upload_on_stop=*/true, {}, future.GetCallback());
 
-  EXPECT_FALSE(future.Get().empty());
+  EXPECT_TRUE(future.Wait());
   EXPECT_FALSE(controller()->web_api_settings().has_value());
 }
 
@@ -544,11 +634,11 @@ TEST_F(RTCDiagnosticLoggingTest, OriginChangeBlocksLogging) {
   NavigateAndCommit(GURL("https://example.com"));
   content::RenderProcessHost* rph = main_rfh()->GetProcess();
 
-  base::test::TestFuture<const std::string&> future;
+  base::test::TestFuture<void> future;
   content::GetContentClientForTesting()->browser()->StartRtcDiagnosticLogging(
-      *main_rfh(),
+      *main_rfh(), base::Uuid::GenerateRandomV4(),
       /*should_upload_on_stop=*/true, {}, future.GetCallback());
-  EXPECT_FALSE(future.Get().empty());
+  EXPECT_TRUE(future.Wait());
   auto* controller = GetControllerForProcess(rph);
   ASSERT_TRUE(controller);
   EXPECT_TRUE(controller->web_api_settings().has_value());
@@ -560,7 +650,7 @@ TEST_F(RTCDiagnosticLoggingTest, OriginChangeBlocksLogging) {
   // Now, any operation should be unauthorized.
   base::test::TestFuture<void> stop_future;
   content::GetContentClientForTesting()->browser()->FinishRtcDiagnosticLogging(
-      *main_rfh(), stop_future.GetCallback());
+      *main_rfh(), {}, stop_future.GetCallback());
   EXPECT_TRUE(stop_future.Wait());
 
   // Logging should STILL be active because the Finish call was unauthorized.
@@ -570,11 +660,11 @@ TEST_F(RTCDiagnosticLoggingTest, OriginChangeBlocksLogging) {
 TEST_F(RTCDiagnosticLoggingTest, AddMessagesAuthorized) {
   NavigateAndCommit(GURL("https://example.com"));
 
-  base::test::TestFuture<const std::string&> future;
+  base::test::TestFuture<void> future;
   content::GetContentClientForTesting()->browser()->StartRtcDiagnosticLogging(
-      *main_rfh(),
+      *main_rfh(), base::Uuid::GenerateRandomV4(),
       /*should_upload_on_stop=*/true, {}, future.GetCallback());
-  EXPECT_FALSE(future.Get().empty());
+  EXPECT_TRUE(future.Wait());
 
   task_environment()->RunUntilIdle();
 
@@ -588,7 +678,7 @@ TEST_F(RTCDiagnosticLoggingTest, AddMessagesAuthorized) {
   // Finish and verify.
   base::test::TestFuture<void> stop_future;
   content::GetContentClientForTesting()->browser()->FinishRtcDiagnosticLogging(
-      *main_rfh(), stop_future.GetCallback());
+      *main_rfh(), {}, stop_future.GetCallback());
   EXPECT_TRUE(stop_future.Wait());
   task_environment()->RunUntilIdle();
   agent_.reset();
@@ -624,11 +714,11 @@ TEST_F(RTCDiagnosticLoggingTest, AddMessagesUnauthorized) {
   NavigateAndCommit(GURL("https://example.com"));
   content::RenderProcessHost* rph = main_rfh()->GetProcess();
 
-  base::test::TestFuture<const std::string&> future;
+  base::test::TestFuture<void> future;
   content::GetContentClientForTesting()->browser()->StartRtcDiagnosticLogging(
-      *main_rfh(),
+      *main_rfh(), base::Uuid::GenerateRandomV4(),
       /*should_upload_on_stop=*/true, {}, future.GetCallback());
-  EXPECT_FALSE(future.Get().empty());
+  EXPECT_TRUE(future.Wait());
   task_environment()->RunUntilIdle();
 
   auto* controller = GetControllerForProcess(rph);
@@ -650,7 +740,7 @@ TEST_F(RTCDiagnosticLoggingTest, AddMessagesUnauthorized) {
   ASSERT_NE(url::Origin::Create(GURL("https://example.com")),
             main_rfh()->GetLastCommittedOrigin());
 
-  // Add a message WHILE UNAUTHORIZED.
+  // Add a message while unauthorized.
   std::vector<chrome::mojom::WebRtcLoggingMessagePtr> messages2;
   messages2.push_back(chrome::mojom::WebRtcLoggingMessage::New(
       base::Time::Now(), "unauthorized message"));
@@ -689,5 +779,513 @@ TEST_F(RTCDiagnosticLoggingTest, AddMessagesUnauthorized) {
   base::DeletePathRecursively(log_dir);
 }
 
-}  // namespace
+TEST_F(RTCDiagnosticLoggingTest,
+       StartRtcPeerConnectionEventDiagnosticLogging_SameSiteFilename) {
+  const GURL url("https://example.google.com");
+  NavigateAndCommit(url);
+  SetRtcEventLogPolicyAndAddPeerConnection(main_rfh(), url);
+
+  // Must call StartRtcDiagnosticLogging first to set web_api_settings.
+  const base::Uuid uuid = base::Uuid::GenerateRandomV4();
+  base::test::TestFuture<void> start_future;
+  content::GetContentClientForTesting()->browser()->StartRtcDiagnosticLogging(
+      *main_rfh(), uuid, /*should_upload_on_stop=*/true, {},
+      start_future.GetCallback());
+  EXPECT_TRUE(start_future.Wait());
+
+  base::FilePath log_file_path;
+  EXPECT_CALL(remote_observer_,
+              OnRemoteLogStarted(testing::_, testing::_, testing::_))
+      .WillOnce(testing::SaveArg<1>(&log_file_path));
+
+  base::test::TestFuture<void> future;
+  rtc_diagnostic_logging::StartRtcPeerConnectionEventDiagnosticLogging(
+      *main_rfh(), kSessionId, future.GetCallback());
+  EXPECT_TRUE(future.Wait());
+
+  EXPECT_FALSE(log_file_path.empty());
+  const std::string filename =
+      log_file_path.BaseName().RemoveExtension().AsUTF8Unsafe();
+  EXPECT_TRUE(filename.starts_with("webrtc_event_log_01"));
+  EXPECT_THAT(filename, testing::HasSubstr(uuid.AsLowercaseString()));
+  EXPECT_TRUE(webrtc_event_logging::IsValidRemoteBoundLogFilename(filename));
+}
+
+TEST_F(RTCDiagnosticLoggingTest, EventLogStartedAfterSessionIdSet) {
+  const GURL url("https://example.com");
+  NavigateAndCommit(url);
+
+  PrefService* prefs = profile()->GetPrefs();
+  prefs->SetBoolean(prefs::kWebRtcEventLogCollectionAllowed, true);
+  base::ListValue allowed_origins;
+  allowed_origins.Append(url.spec());
+  prefs->SetList(prefs::kWebRTCDiagnosticLogCollectionAllowedForOrigins,
+                 std::move(allowed_origins));
+
+  event_log_manager_->OnPeerConnectionAdded(main_rfh()->GetGlobalId(), kLid,
+                                            base::GetCurrentProcId(),
+                                            url.spec(), "");
+
+  base::test::TestFuture<void> start_future;
+  content::GetContentClientForTesting()->browser()->StartRtcDiagnosticLogging(
+      *main_rfh(), base::Uuid::GenerateRandomV4(),
+      /*should_upload_on_stop=*/true, {}, start_future.GetCallback());
+  EXPECT_TRUE(start_future.Wait());
+
+  base::FilePath log_file_path;
+  EXPECT_CALL(remote_observer_,
+              OnRemoteLogStarted(testing::_, testing::_, testing::_))
+      .WillOnce(testing::SaveArg<1>(&log_file_path));
+
+  base::test::TestFuture<void> session_id_future;
+  event_log_manager_->OnPeerConnectionSessionIdSet(
+      main_rfh()->GetGlobalId(), kLid, kSessionId,
+      session_id_future.GetCallback());
+  EXPECT_TRUE(session_id_future.Wait());
+
+  EXPECT_FALSE(log_file_path.empty());
+
+  base::test::TestFuture<void> stop_future;
+  content::GetContentClientForTesting()->browser()->FinishRtcDiagnosticLogging(
+      *main_rfh(), {}, stop_future.GetCallback());
+  EXPECT_TRUE(stop_future.Wait());
+
+  EXPECT_TRUE(base::PathExists(log_file_path));
+
+  base::DeletePathRecursively(log_file_path.DirName());
+}
+
+TEST_F(RTCDiagnosticLoggingTest, EventLogCancelledAfterSessionIdSet) {
+  const GURL url("https://example.com");
+  NavigateAndCommit(url);
+
+  PrefService* prefs = profile()->GetPrefs();
+  prefs->SetBoolean(prefs::kWebRtcEventLogCollectionAllowed, true);
+  base::ListValue allowed_origins;
+  allowed_origins.Append(url.spec());
+  prefs->SetList(prefs::kWebRTCDiagnosticLogCollectionAllowedForOrigins,
+                 std::move(allowed_origins));
+
+  event_log_manager_->OnPeerConnectionAdded(main_rfh()->GetGlobalId(), kLid,
+                                            base::GetCurrentProcId(),
+                                            url.spec(), "");
+
+  const base::Uuid uuid = base::Uuid::GenerateRandomV4();
+  base::test::TestFuture<void> start_future;
+  content::GetContentClientForTesting()->browser()->StartRtcDiagnosticLogging(
+      *main_rfh(), uuid, /*should_upload_on_stop=*/true, {},
+      start_future.GetCallback());
+  EXPECT_TRUE(start_future.Wait());
+
+  base::FilePath log_file_path;
+  EXPECT_CALL(remote_observer_,
+              OnRemoteLogStarted(testing::_, testing::_, testing::_))
+      .WillOnce(testing::SaveArg<1>(&log_file_path));
+
+  base::test::TestFuture<void> session_id_future;
+  event_log_manager_->OnPeerConnectionSessionIdSet(
+      main_rfh()->GetGlobalId(), kLid, kSessionId,
+      session_id_future.GetCallback());
+  EXPECT_TRUE(session_id_future.Wait());
+
+  EXPECT_FALSE(log_file_path.empty());
+
+  base::test::TestFuture<void> cancel_future;
+  event_log_manager_->CancelLogging(main_rfh()->GetProcess()->GetDeprecatedID(),
+                                    uuid.AsLowercaseString(),
+                                    cancel_future.GetCallback());
+  EXPECT_TRUE(cancel_future.Wait());
+
+  base::test::TestFuture<void> log_manager_future;
+  GetLogManagerTaskRunner()->PostTaskAndReply(FROM_HERE, base::DoNothing(),
+                                              log_manager_future.GetCallback());
+  EXPECT_TRUE(log_manager_future.Wait());
+  EXPECT_FALSE(base::PathExists(log_file_path));
+
+  if (base::PathExists(log_file_path.DirName())) {
+    base::DeletePathRecursively(log_file_path.DirName());
+  }
+}
+
+TEST_F(RTCDiagnosticLoggingTest, EventLogUuidNotOverwrittenInFinish) {
+  base::flat_map<std::string, std::string> start_metadata;
+  base::flat_map<std::string, std::string> finish_metadata;
+  finish_metadata["__uuid__"] = "fake_uuid";
+
+  auto [uuid, uploaded, uncompressed_log] = StartAndStopLogging(
+      /*upload=*/true, StopAction::kFinish, start_metadata,
+      GURL("https://example.com"), finish_metadata);
+
+  EXPECT_THAT(uncompressed_log, testing::HasSubstr(base::StringPrintf(
+                                    "__uuid__: %s", uuid.c_str())));
+  EXPECT_THAT(uncompressed_log, testing::Not(testing::HasSubstr("fake_uuid")));
+}
+
+TEST_F(RTCDiagnosticLoggingTest, MetadataMerged) {
+  base::flat_map<std::string, std::string> start_metadata;
+  start_metadata["key_preserved"] = "value_preserved";
+  start_metadata["key_overwritten"] = "value_start";
+
+  base::flat_map<std::string, std::string> finish_metadata;
+  finish_metadata["key_overwritten"] = "value_finish";
+  finish_metadata["key_new"] = "value_new";
+
+  auto [uuid, uploaded, uncompressed_log] = StartAndStopLogging(
+      /*upload=*/true, StopAction::kFinish, start_metadata,
+      GURL("https://example.com"), finish_metadata);
+
+  // Verify that the uploaded data contains only the merged metadata.
+  EXPECT_THAT(uploaded, testing::HasSubstr("name=\"key_preserved\""));
+  EXPECT_THAT(uploaded, testing::HasSubstr("value_preserved"));
+  EXPECT_THAT(uploaded, testing::HasSubstr("name=\"key_overwritten\""));
+  EXPECT_THAT(uploaded, testing::HasSubstr("value_finish"));
+  EXPECT_THAT(uploaded, testing::HasSubstr("name=\"key_new\""));
+  EXPECT_THAT(uploaded, testing::HasSubstr("value_new"));
+  // The uploaded data should NOT contain the overwritten start value.
+  EXPECT_THAT(uploaded, testing::Not(testing::HasSubstr("value_start")));
+}
+
+TEST_F(RTCDiagnosticLoggingTest,
+       StartRtcPeerConnectionEventDiagnosticLogging_CrossSiteFilename) {
+  const GURL url("https://example.com");
+  NavigateAndCommit(url);
+  SetRtcEventLogPolicyAndAddPeerConnection(main_rfh(), url);
+
+  // Must call StartRtcDiagnosticLogging first to set web_api_settings.
+  base::test::TestFuture<void> start_future;
+  content::GetContentClientForTesting()->browser()->StartRtcDiagnosticLogging(
+      *main_rfh(), base::Uuid::GenerateRandomV4(),
+      /*should_upload_on_stop=*/true, {}, start_future.GetCallback());
+  EXPECT_TRUE(start_future.Wait());
+
+  base::FilePath log_file_path;
+  EXPECT_CALL(remote_observer_,
+              OnRemoteLogStarted(testing::_, testing::_, testing::_))
+      .WillOnce(testing::SaveArg<1>(&log_file_path));
+
+  base::test::TestFuture<void> future;
+  rtc_diagnostic_logging::StartRtcPeerConnectionEventDiagnosticLogging(
+      *main_rfh(), kSessionId, future.GetCallback());
+  EXPECT_TRUE(future.Wait());
+
+  EXPECT_FALSE(log_file_path.empty());
+  EXPECT_TRUE(
+      log_file_path.BaseName().RemoveExtension().AsUTF8Unsafe().starts_with(
+          "webrtc_event_log_99"));
+}
+
+TEST_F(
+    RTCDiagnosticLoggingTest,
+    StartRtcPeerConnectionEventDiagnosticLogging_NoUploadStartsLocalEventLogging) {
+  const GURL url("https://example.com");
+  NavigateAndCommit(url);
+  SetRtcEventLogPolicyAndAddPeerConnection(main_rfh(), url);
+
+  // Must call StartRtcDiagnosticLogging first to set web_api_settings.
+  base::test::TestFuture<void> start_future;
+  content::GetContentClientForTesting()->browser()->StartRtcDiagnosticLogging(
+      *main_rfh(), base::Uuid::GenerateRandomV4(),
+      /*should_upload_on_stop=*/false, {}, start_future.GetCallback());
+  EXPECT_TRUE(start_future.Wait());
+
+  base::FilePath log_file_path;
+  EXPECT_CALL(remote_observer_,
+              OnRemoteLogStarted(testing::_, testing::_, testing::_))
+      .WillOnce(testing::SaveArg<1>(&log_file_path));
+
+  base::test::TestFuture<void> future;
+  rtc_diagnostic_logging::StartRtcPeerConnectionEventDiagnosticLogging(
+      *main_rfh(), kSessionId, future.GetCallback());
+  EXPECT_TRUE(future.Wait());
+
+  EXPECT_FALSE(log_file_path.empty());
+  // Verify it is a local-only log (contains "_local" suffix).
+  EXPECT_THAT(log_file_path.AsUTF8Unsafe(), testing::HasSubstr("_local"));
+}
+
+TEST_F(RTCDiagnosticLoggingTest,
+       StartRtcPeerConnectionEventDiagnosticLogging_PolicyDisabled) {
+  const GURL url("https://example.com");
+  NavigateAndCommit(url);
+  SetRtcEventLogPolicyAndAddPeerConnection(main_rfh(), url,
+                                           /*event_log_allowed=*/false);
+
+  // Must call StartRtcDiagnosticLogging first to set web_api_settings.
+  base::test::TestFuture<void> start_future;
+  content::GetContentClientForTesting()->browser()->StartRtcDiagnosticLogging(
+      *main_rfh(), base::Uuid::GenerateRandomV4(),
+      /*should_upload_on_stop=*/false, {}, start_future.GetCallback());
+  EXPECT_TRUE(start_future.Wait());
+
+  EXPECT_CALL(remote_observer_,
+              OnRemoteLogStarted(testing::_, testing::_, testing::_))
+      .Times(0);
+
+  base::test::TestFuture<void> future;
+  rtc_diagnostic_logging::StartRtcPeerConnectionEventDiagnosticLogging(
+      *main_rfh(), kSessionId, future.GetCallback());
+  EXPECT_TRUE(future.Wait());
+}
+
+TEST_F(RTCDiagnosticLoggingTest,
+       StartRtcPeerConnectionEventDiagnosticLogging_OriginBlocked) {
+  const GURL url("https://blocked.com");
+  NavigateAndCommit(url);
+  SetRtcEventLogPolicyAndAddPeerConnection(main_rfh(), url,
+                                           /*event_log_allowed=*/true,
+                                           "https://allowed.com");
+
+  // Must call StartRtcDiagnosticLogging first to set web_api_settings.
+  base::test::TestFuture<void> start_future;
+  content::GetContentClientForTesting()->browser()->StartRtcDiagnosticLogging(
+      *main_rfh(), base::Uuid::GenerateRandomV4(),
+      /*should_upload_on_stop=*/false, {}, start_future.GetCallback());
+  EXPECT_TRUE(start_future.Wait());
+
+  EXPECT_CALL(remote_observer_,
+              OnRemoteLogStarted(testing::_, testing::_, testing::_))
+      .Times(0);
+
+  base::test::TestFuture<void> future;
+  rtc_diagnostic_logging::StartRtcPeerConnectionEventDiagnosticLogging(
+      *main_rfh(), kSessionId, future.GetCallback());
+  EXPECT_TRUE(future.Wait());
+}
+
+TEST_F(RTCDiagnosticLoggingTest,
+       StartRtcPeerConnectionEventDiagnosticLogging_NoWebApiSettings) {
+  const GURL url("https://example.com");
+  NavigateAndCommit(url);
+  SetRtcEventLogPolicyAndAddPeerConnection(main_rfh(), url);
+
+  EXPECT_CALL(remote_observer_,
+              OnRemoteLogStarted(testing::_, testing::_, testing::_))
+      .Times(0);
+
+  base::test::TestFuture<void> future;
+  rtc_diagnostic_logging::StartRtcPeerConnectionEventDiagnosticLogging(
+      *main_rfh(), kSessionId, future.GetCallback());
+  EXPECT_TRUE(future.Wait());
+}
+
+TEST_F(RTCDiagnosticLoggingTest,
+       StartRtcPeerConnectionEventDiagnosticLogging_OffTheRecord) {
+  TestingProfile* otr_profile = TestingProfile::Builder().BuildOffTheRecord(
+      profile(), Profile::OTRProfileID::PrimaryID());
+  std::unique_ptr<content::WebContents> otr_web_contents =
+      content::WebContentsTester::CreateTestWebContents(otr_profile, nullptr);
+  content::RenderFrameHost* otr_rfh = otr_web_contents->GetPrimaryMainFrame();
+
+  const GURL url("https://example.com");
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      otr_web_contents.get(), url);
+
+  WebRtcLoggingController::AttachToRenderProcessHost(otr_rfh->GetProcess());
+  SetRtcEventLogPolicyAndAddPeerConnection(otr_rfh, url);
+
+  // Must call StartRtcDiagnosticLogging first to set web_api_settings.
+  base::test::TestFuture<void> start_future;
+  content::GetContentClientForTesting()->browser()->StartRtcDiagnosticLogging(
+      *otr_rfh, base::Uuid::GenerateRandomV4(),
+      /*should_upload_on_stop=*/false, {}, start_future.GetCallback());
+  EXPECT_TRUE(start_future.Wait());
+
+  EXPECT_CALL(remote_observer_,
+              OnRemoteLogStarted(testing::_, testing::_, testing::_))
+      .Times(0);
+
+  base::test::TestFuture<void> future;
+  rtc_diagnostic_logging::StartRtcPeerConnectionEventDiagnosticLogging(
+      *otr_rfh, kSessionId, future.GetCallback());
+  EXPECT_TRUE(future.Wait());
+}
+
+TEST_F(RTCDiagnosticLoggingTest,
+       StartRtcPeerConnectionEventDiagnosticLogging_OriginChanged) {
+  const GURL url("https://example.com");
+  NavigateAndCommit(url);
+  SetRtcEventLogPolicyAndAddPeerConnection(main_rfh(), url);
+  SetAuthorizedOrigins(main_rfh(),
+                       {"https://example.com", "https://other-example.com"});
+
+  // Must call StartRtcDiagnosticLogging first to set web_api_settings.
+  base::test::TestFuture<void> start_future;
+  content::GetContentClientForTesting()->browser()->StartRtcDiagnosticLogging(
+      *main_rfh(), base::Uuid::GenerateRandomV4(),
+      /*should_upload_on_stop=*/false, {}, start_future.GetCallback());
+  EXPECT_TRUE(start_future.Wait());
+
+  // Navigate to a different origin authorized by policy.
+  NavigateAndCommit(GURL("https://other-example.com"));
+
+  EXPECT_CALL(remote_observer_,
+              OnRemoteLogStarted(testing::_, testing::_, testing::_))
+      .Times(0);
+
+  base::test::TestFuture<void> future;
+  rtc_diagnostic_logging::StartRtcPeerConnectionEventDiagnosticLogging(
+      *main_rfh(), kSessionId, future.GetCallback());
+  EXPECT_TRUE(future.Wait());
+}
+
+TEST_F(RTCDiagnosticLoggingTest,
+       FinishRtcDiagnosticLogging_CallbackAfterFileClosed) {
+  const GURL url("https://example.google.com");
+  NavigateAndCommit(url);
+  SetRtcEventLogPolicyAndAddPeerConnection(main_rfh(), url);
+
+  base::test::TestFuture<void> start_future;
+  content::GetContentClientForTesting()->browser()->StartRtcDiagnosticLogging(
+      *main_rfh(), base::Uuid::GenerateRandomV4(),
+      /*should_upload_on_stop=*/true, {}, start_future.GetCallback());
+  EXPECT_TRUE(start_future.Wait());
+
+  EXPECT_CALL(remote_observer_,
+              OnRemoteLogStarted(testing::_, testing::_, testing::_));
+  base::test::TestFuture<void> event_log_future;
+  rtc_diagnostic_logging::StartRtcPeerConnectionEventDiagnosticLogging(
+      *main_rfh(), kSessionId, event_log_future.GetCallback());
+  EXPECT_TRUE(event_log_future.Wait());
+
+  bool observer_called = false;
+  EXPECT_CALL(remote_observer_, OnRemoteLogStopped(testing::_)).WillOnce([&]() {
+    observer_called = true;
+  });
+
+  base::test::TestFuture<void> future;
+  content::GetContentClientForTesting()->browser()->FinishRtcDiagnosticLogging(
+      *main_rfh(), {}, future.GetCallback());
+
+  EXPECT_TRUE(future.Wait());
+  EXPECT_TRUE(observer_called);
+}
+
+TEST_F(RTCDiagnosticLoggingTest,
+       CancelRtcDiagnosticLogging_CallbackAfterFileClosed) {
+  const GURL url("https://example.google.com");
+  NavigateAndCommit(url);
+  SetRtcEventLogPolicyAndAddPeerConnection(main_rfh(), url);
+
+  base::test::TestFuture<void> start_future;
+  content::GetContentClientForTesting()->browser()->StartRtcDiagnosticLogging(
+      *main_rfh(), base::Uuid::GenerateRandomV4(),
+      /*should_upload_on_stop=*/true, {}, start_future.GetCallback());
+  EXPECT_TRUE(start_future.Wait());
+
+  EXPECT_CALL(remote_observer_,
+              OnRemoteLogStarted(testing::_, testing::_, testing::_));
+  base::test::TestFuture<void> event_log_future;
+  rtc_diagnostic_logging::StartRtcPeerConnectionEventDiagnosticLogging(
+      *main_rfh(), kSessionId, event_log_future.GetCallback());
+  EXPECT_TRUE(event_log_future.Wait());
+
+  bool observer_called = false;
+  EXPECT_CALL(remote_observer_, OnRemoteLogStopped(testing::_)).WillOnce([&]() {
+    observer_called = true;
+  });
+
+  base::test::TestFuture<void> future;
+  content::GetContentClientForTesting()->browser()->CancelRtcDiagnosticLogging(
+      *main_rfh(), future.GetCallback());
+
+  EXPECT_TRUE(future.Wait());
+  EXPECT_TRUE(observer_called);
+}
+
+TEST_F(RTCDiagnosticLoggingTest, QueuedStartAndCancelWithoutWaiting) {
+  const GURL url("https://example.google.com");
+  NavigateAndCommit(url);
+  SetRtcEventLogPolicyAndAddPeerConnection(main_rfh(), url);
+
+  const base::Uuid uuid = base::Uuid::GenerateRandomV4();
+  base::test::TestFuture<void> start_future;
+  base::test::TestFuture<void> event_log_future;
+  base::test::TestFuture<void> cancel_future;
+
+  EXPECT_CALL(remote_observer_,
+              OnRemoteLogStarted(testing::_, testing::_, testing::_));
+  EXPECT_CALL(remote_observer_, OnRemoteLogStopped(testing::_));
+
+  // Issue Start, StartRtcPeerConnectionEventDiagnosticLogging, and Cancel
+  // synchronously without waiting between them.
+  content::GetContentClientForTesting()->browser()->StartRtcDiagnosticLogging(
+      *main_rfh(), uuid, /*should_upload_on_stop=*/true, {},
+      start_future.GetCallback());
+  rtc_diagnostic_logging::StartRtcPeerConnectionEventDiagnosticLogging(
+      *main_rfh(), kSessionId, event_log_future.GetCallback());
+  content::GetContentClientForTesting()->browser()->CancelRtcDiagnosticLogging(
+      *main_rfh(), cancel_future.GetCallback());
+
+  EXPECT_TRUE(start_future.Wait());
+  EXPECT_TRUE(event_log_future.Wait());
+  EXPECT_TRUE(cancel_future.Wait());
+
+  EXPECT_FALSE(controller()->web_api_settings().has_value());
+}
+
+TEST_F(RTCDiagnosticLoggingTest, QueuedStartFinishAndRestartWithoutWaiting) {
+  const GURL url("https://example.google.com");
+  NavigateAndCommit(url);
+  SetRtcEventLogPolicyAndAddPeerConnection(main_rfh(), url);
+
+  const base::Uuid uuid1 = base::Uuid::GenerateRandomV4();
+  const base::Uuid uuid2 = base::Uuid::GenerateRandomV4();
+
+  base::test::TestFuture<void> start1_future;
+  base::test::TestFuture<void> finish1_future;
+  base::test::TestFuture<void> start2_future;
+  base::test::TestFuture<void> event_log2_future;
+  base::test::TestFuture<void> finish2_future;
+
+  base::FilePath log_file_path;
+  EXPECT_CALL(remote_observer_,
+              OnRemoteLogStarted(testing::_, testing::_, testing::_))
+      .WillOnce(testing::SaveArg<1>(&log_file_path));
+  EXPECT_CALL(remote_observer_, OnRemoteLogStopped(testing::_));
+
+  // Issue two full sessions back-to-back without waiting between calls:
+  // Session 1: Start -> Finish (upload=true)
+  // Session 2: Start -> StartEventLog -> Finish (upload=true)
+  content::GetContentClientForTesting()->browser()->StartRtcDiagnosticLogging(
+      *main_rfh(), uuid1, /*should_upload_on_stop=*/true,
+      {{"session", "first"}}, start1_future.GetCallback());
+  content::GetContentClientForTesting()->browser()->FinishRtcDiagnosticLogging(
+      *main_rfh(), {}, finish1_future.GetCallback());
+
+  content::GetContentClientForTesting()->browser()->StartRtcDiagnosticLogging(
+      *main_rfh(), uuid2, /*should_upload_on_stop=*/true,
+      {{"session", "second"}}, start2_future.GetCallback());
+  rtc_diagnostic_logging::StartRtcPeerConnectionEventDiagnosticLogging(
+      *main_rfh(), kSessionId, event_log2_future.GetCallback());
+  content::GetContentClientForTesting()->browser()->FinishRtcDiagnosticLogging(
+      *main_rfh(), {}, finish2_future.GetCallback());
+
+  EXPECT_TRUE(start1_future.Wait());
+  EXPECT_TRUE(finish1_future.Wait());
+  EXPECT_TRUE(start2_future.Wait());
+  EXPECT_TRUE(event_log2_future.Wait());
+  EXPECT_TRUE(finish2_future.Wait());
+
+  EXPECT_FALSE(controller()->web_api_settings().has_value());
+  EXPECT_THAT(log_file_path.BaseName().AsUTF8Unsafe(),
+              testing::HasSubstr(uuid2.AsLowercaseString()));
+
+  if (auto* uploader = webrtc_log_uploader()) {
+    base::test::TestFuture<void> uploader_future;
+    uploader->background_task_runner()->PostTaskAndReply(
+        FROM_HERE, base::DoNothing(), uploader_future.GetCallback());
+    EXPECT_TRUE(uploader_future.Wait());
+  }
+
+  if (!log_file_path.empty() && base::PathExists(log_file_path.DirName())) {
+    base::DeletePathRecursively(log_file_path.DirName());
+  }
+  base::FilePath text_log_dir =
+      webrtc_logging::TextLogList::GetWebRtcLogDirectoryForBrowserContextPath(
+          profile()->GetPath(), webrtc_logging::ApiType::kWeb);
+  if (base::PathExists(text_log_dir)) {
+    base::DeletePathRecursively(text_log_dir);
+  }
+}
+
 #endif

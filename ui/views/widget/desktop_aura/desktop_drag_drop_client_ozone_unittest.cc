@@ -19,6 +19,8 @@
 #include "base/task/single_thread_task_runner.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "ui/aura/client/drag_drop_delegate.h"
+#include "ui/aura/env.h"
+#include "ui/aura/test/test_window_delegate.h"
 #include "ui/aura/window.h"
 #include "ui/aura/window_tree_host.h"
 #include "ui/base/cursor/platform_cursor.h"
@@ -27,6 +29,8 @@
 #include "ui/base/dragdrop/drag_drop_types.h"
 #include "ui/base/dragdrop/mojom/drag_drop_types.mojom.h"
 #include "ui/base/dragdrop/os_exchange_data.h"
+#include "ui/compositor/layer_type.h"
+#include "ui/events/test/event_generator.h"
 #include "ui/platform_window/platform_window.h"
 #include "ui/platform_window/wm/wm_drag_handler.h"
 #include "ui/platform_window/wm/wm_drop_handler.h"
@@ -166,6 +170,10 @@ class FakePlatformWindow : public ui::PlatformWindow, public ui::WmDragHandler {
     drop_handler->OnDragLeave();
   }
 
+  void set_callback_during_drag(base::RepeatingClosure callback) {
+    callback_during_drag_ = std::move(callback);
+  }
+
   void CloseDrag(DragOperation operation) {
     std::move(drag_finished_callback_).Run(operation);
     drag_loop_quit_closure_.Run();
@@ -174,6 +182,9 @@ class FakePlatformWindow : public ui::PlatformWindow, public ui::WmDragHandler {
   void ProcessDrag(std::unique_ptr<OSExchangeData> data, int operation) {
     std::move(drag_started_callback_).Run();
     OnDragEnter(kStartDragLocation, std::move(data), operation);
+    if (callback_during_drag_) {
+      callback_during_drag_.Run();
+    }
     int updated_operation = OnDragMotion(kStartDragLocation, operation);
     OnDragDrop();
     OnDragLeave();
@@ -185,6 +196,7 @@ class FakePlatformWindow : public ui::PlatformWindow, public ui::WmDragHandler {
   WmDragHandler::DragFinishedCallback drag_finished_callback_;
   std::unique_ptr<ui::OSExchangeData> source_data_;
   base::RepeatingClosure drag_loop_quit_closure_;
+  base::RepeatingClosure callback_during_drag_;
   int modifiers_ = 0;
 };
 
@@ -209,6 +221,10 @@ class FakeDragDropDelegate : public aura::client::DragDropDelegate {
     destination_operation_ = operation;
   }
 
+  void set_on_drop_callback(base::RepeatingClosure callback) {
+    on_drop_callback_ = std::move(callback);
+  }
+
  private:
   // aura::client::DragDropDelegate:
   void OnDragEntered(const ui::DropTargetEvent& event) override {
@@ -231,7 +247,7 @@ class FakeDragDropDelegate : public aura::client::DragDropDelegate {
   DropCallback GetDropCallback(const ui::DropTargetEvent& event) override {
     last_event_flags_ = event.flags();
     return base::BindOnce(&FakeDragDropDelegate::PerformDrop,
-                          base::Unretained(this));
+                          weak_factory_.GetWeakPtr());
   }
 
   void PerformDrop(std::unique_ptr<ui::OSExchangeData> data,
@@ -240,6 +256,9 @@ class FakeDragDropDelegate : public aura::client::DragDropDelegate {
     ++num_drops_;
     received_data_ = std::move(data);
     output_drag_op = destination_operation_;
+    if (on_drop_callback_) {
+      on_drop_callback_.Run();
+    }
   }
 
   int num_enters_ = 0;
@@ -249,6 +268,8 @@ class FakeDragDropDelegate : public aura::client::DragDropDelegate {
   std::unique_ptr<ui::OSExchangeData> received_data_;
   DragOperation destination_operation_;
   int last_event_flags_ = ui::EF_NONE;
+  base::RepeatingClosure on_drop_callback_;
+  base::WeakPtrFactory<FakeDragDropDelegate> weak_factory_{this};
 };
 
 }  // namespace
@@ -267,6 +288,24 @@ class DesktopDragDropClientOzoneTest : public ViewsTestBase {
   void SetModifiers(int modifiers) {
     DCHECK(platform_window_);
     platform_window_->set_modifiers(modifiers);
+  }
+
+  void ResetClient() {
+    SetWmDropHandler(platform_window_.get(), nullptr);
+    client_.reset();
+  }
+
+  // Destroys the drag-drop client along with the widget that hosts the drag
+  // source, emulating the teardown of a DesktopNativeWidgetAura.
+  void DestroyDragSource() {
+    ResetClient();
+    widget_.reset();
+  }
+
+  Widget* widget() { return widget_.get(); }
+
+  base::WeakPtr<DesktopDragDropClientOzoneTest> GetWeakPtr() {
+    return weak_factory_.GetWeakPtr();
   }
 
   DragOperation StartDragAndDrop(int allowed_operations) {
@@ -327,6 +366,8 @@ class DesktopDragDropClientOzoneTest : public ViewsTestBase {
 
   // The widget used to initiate drags.
   std::unique_ptr<Widget> widget_;
+
+  base::WeakPtrFactory<DesktopDragDropClientOzoneTest> weak_factory_{this};
 };
 
 TEST_F(DesktopDragDropClientOzoneTest, StartDrag) {
@@ -344,6 +385,28 @@ TEST_F(DesktopDragDropClientOzoneTest, StartDrag) {
   EXPECT_EQ(0, dragdrop_delegate_->num_exits());
 
   EXPECT_EQ(ui::EF_NONE, dragdrop_delegate_->last_event_flags());
+}
+
+// The platform's drag loop may consume the button release that ends the drag
+// (e.g. X11), so aura::Env must not keep reporting the button as pressed once
+// the drag is over.  See https://crbug.com/375959961.
+TEST_F(DesktopDragDropClientOzoneTest, MouseButtonReleasedAfterDrag) {
+  aura::Env* env = aura::Env::GetInstance();
+  ui::test::EventGenerator generator(
+      widget()->GetNativeWindow()->GetRootWindow());
+  generator.MoveMouseTo(widget()->GetWindowBoundsInScreen().CenterPoint());
+  generator.PressLeftButton();
+  ASSERT_TRUE(env->IsMouseButtonDown());
+  ASSERT_TRUE(widget()->IsMouseButtonDown());
+
+  // The fake platform drag loop does not dispatch the release, emulating the
+  // X11 drag loop.
+  dragdrop_delegate_->SetOperation(DragOperation::kCopy);
+  EXPECT_EQ(DragOperation::kCopy,
+            StartDragAndDrop(ui::DragDropTypes::DRAG_COPY));
+
+  EXPECT_FALSE(env->IsMouseButtonDown());
+  EXPECT_FALSE(widget()->IsMouseButtonDown());
 }
 
 TEST_F(DesktopDragDropClientOzoneTest, StartDragCtrlPressed) {
@@ -558,6 +621,144 @@ TEST_F(DesktopDragDropClientOzoneTest, DataLeakPreventionBlockDrop) {
   EXPECT_EQ(1, dragdrop_delegate_->num_updates());
   EXPECT_EQ(0, dragdrop_delegate_->num_drops());
   EXPECT_EQ(1, dragdrop_delegate_->num_exits());
+}
+
+TEST_F(DesktopDragDropClientOzoneTest, RejectReentrantDrag) {
+  // Set up a callback to be run while the drag is active.
+  platform_window_->set_callback_during_drag(base::BindRepeating(
+      [](DesktopDragDropClientOzoneTest* test) {
+        // Attempt to start a second drag operation while the first is active.
+        DragOperation reentrant_operation =
+            test->StartDragAndDrop(ui::DragDropTypes::DRAG_COPY);
+        // The reentrant drag should be rejected and return kNone.
+        EXPECT_EQ(DragOperation::kNone, reentrant_operation);
+      },
+      base::Unretained(this)));
+
+  // Set the operation which the destination can accept.
+  dragdrop_delegate_->SetOperation(DragOperation::kCopy);
+
+  // Start the first drag and drop.
+  DragOperation operation = StartDragAndDrop(ui::DragDropTypes::DRAG_COPY |
+                                             ui::DragDropTypes::DRAG_MOVE);
+
+  // The first drag should succeed and complete as expected.
+  EXPECT_EQ(DragOperation::kCopy, operation);
+}
+
+TEST_F(DesktopDragDropClientOzoneTest, RejectDragDuringWindowMove) {
+  // Simulate that a window-move loop is in progress.
+  auto suppress_drag =
+      DesktopDragDropClientOzone::ScopedSuppressForWindowMove();
+
+  // Attempt to start a drag operation. It should be rejected and return kNone.
+  DragOperation operation = StartDragAndDrop(ui::DragDropTypes::DRAG_COPY);
+  EXPECT_EQ(DragOperation::kNone, operation);
+}
+
+// Overlapping suppression scopes (e.g. a caption click-hold and a move loop)
+// may be released in any order. Drags must stay suppressed until all scopes are
+// gone, and must not remain suppressed afterwards.
+TEST_F(DesktopDragDropClientOzoneTest, OverlappingWindowMoveSuppression) {
+  EXPECT_FALSE(
+      DesktopDragDropClientOzone::IsDragInProgressOrSuppressedForTesting());
+
+  auto first = DesktopDragDropClientOzone::ScopedSuppressForWindowMove();
+  auto second = DesktopDragDropClientOzone::ScopedSuppressForWindowMove();
+  EXPECT_TRUE(
+      DesktopDragDropClientOzone::IsDragInProgressOrSuppressedForTesting());
+
+  // Release the outer scope first.
+  first.RunAndReset();
+  EXPECT_TRUE(
+      DesktopDragDropClientOzone::IsDragInProgressOrSuppressedForTesting());
+  EXPECT_EQ(DragOperation::kNone,
+            StartDragAndDrop(ui::DragDropTypes::DRAG_COPY));
+
+  second.RunAndReset();
+  EXPECT_FALSE(
+      DesktopDragDropClientOzone::IsDragInProgressOrSuppressedForTesting());
+
+  // Drags work again once all scopes are released.
+  dragdrop_delegate_->SetOperation(DragOperation::kCopy);
+  EXPECT_EQ(DragOperation::kCopy,
+            StartDragAndDrop(ui::DragDropTypes::DRAG_COPY));
+}
+
+TEST_F(DesktopDragDropClientOzoneTest, DestroyClientDuringDrop) {
+  dragdrop_delegate_->SetOperation(DragOperation::kMove);
+  dragdrop_delegate_->set_on_drop_callback(base::BindRepeating(
+      &DesktopDragDropClientOzoneTest::ResetClient, GetWeakPtr()));
+
+  const std::u16string sample_data = u"DestroyDuringDrop";
+  std::unique_ptr<ui::OSExchangeData> data =
+      std::make_unique<ui::OSExchangeData>();
+  data->SetString(sample_data);
+
+  int suggested_operation =
+      ui::DragDropTypes::DRAG_COPY | ui::DragDropTypes::DRAG_MOVE;
+  platform_window_->OnDragEnter(kStartDragLocation, std::move(data),
+                                suggested_operation);
+  platform_window_->OnDragMotion(kStartDragLocation, suggested_operation);
+  platform_window_->OnDragDrop();
+  platform_window_->OnDragLeave();
+
+  EXPECT_EQ(1, dragdrop_delegate_->num_enters());
+  EXPECT_EQ(1, dragdrop_delegate_->num_updates());
+  EXPECT_EQ(1, dragdrop_delegate_->num_drops());
+}
+
+namespace {
+
+// A window delegate that runs a closure when the window loses capture.
+class CaptureLostDelegate : public aura::test::TestWindowDelegate {
+ public:
+  explicit CaptureLostDelegate(base::OnceClosure on_capture_lost)
+      : on_capture_lost_(std::move(on_capture_lost)) {}
+
+  CaptureLostDelegate(const CaptureLostDelegate&) = delete;
+  CaptureLostDelegate& operator=(const CaptureLostDelegate&) = delete;
+
+  ~CaptureLostDelegate() override = default;
+
+  // aura::test::TestWindowDelegate:
+  void OnCaptureLost() override {
+    if (on_capture_lost_) {
+      std::move(on_capture_lost_).Run();
+    }
+  }
+
+ private:
+  base::OnceClosure on_capture_lost_;
+};
+
+}  // namespace
+
+// Starting a drag releases the capture, which synchronously dispatches a
+// capture-changed event.  A handler of that event may tear down the UI that
+// owns the drag source, including this client.  Verify that the drag is
+// rejected instead of using the freed objects.
+TEST_F(DesktopDragDropClientOzoneTest, CaptureReleaseDestroysDragSource) {
+  // Create a second top-level widget that holds the capture, the way an open
+  // menu or a tab drag does.
+  auto capture_widget = std::make_unique<Widget>();
+  Widget::InitParams params(Widget::InitParams::CLIENT_OWNS_WIDGET,
+                            Widget::InitParams::TYPE_WINDOW);
+  params.bounds = gfx::Rect(100, 100);
+  capture_widget->Init(std::move(params));
+  capture_widget->Show();
+
+  CaptureLostDelegate capture_lost_delegate(base::BindOnce(
+      &DesktopDragDropClientOzoneTest::DestroyDragSource, GetWeakPtr()));
+  aura::Window capture_window(&capture_lost_delegate);
+  capture_window.Init(ui::LAYER_NOT_DRAWN);
+  capture_widget->GetNativeWindow()->AddChild(&capture_window);
+  capture_window.Show();
+  capture_window.SetCapture();
+  ASSERT_TRUE(capture_window.HasCapture());
+
+  EXPECT_EQ(DragOperation::kNone,
+            StartDragAndDrop(ui::DragDropTypes::DRAG_COPY));
 }
 
 }  // namespace views

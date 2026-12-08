@@ -43,6 +43,7 @@ import org.chromium.content.browser.ClientDataJsonImpl;
 import org.chromium.content.browser.ClientDataJsonImplJni;
 import org.chromium.mojo_base.mojom.TimeDelta;
 import org.chromium.payments.mojom.PaymentCurrencyAmount;
+import org.chromium.url.internal.mojom.Origin;
 import org.chromium.url.mojom.Url;
 
 import java.io.IOException;
@@ -360,18 +361,18 @@ public class Fido2ApiTestHelper {
             new byte[] {
                 80, 0, 0, 0, 0, 0, 0, 0, 72, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, -1, 7, 0, 0, 88, 1, 0,
                 0, 0, 0, 0, 0, 32, 2, 0, 0, 0, 0, 0, 0, 40, 2, 0, 0, 0, 0, 0, 0, -112, 2, 0, 0, 0,
-                0, 0, 0, -7, -1, -1, -1, 0, 0, 0, 0, -24, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                0, 40, 0, 0, 0, 0, 0, 0, 0, 32, 0, 0, 0, 0, 0, 0, 0, 48, 0, 0, 0, 0, 0, 0, 0, 56, 0,
-                0, 0, 0, 0, 0, 0, 80, 0, 0, 0, 0, 0, 0, 0, 18, 0, 0, 0, 10, 0, 0, 0, 100, 71, 86,
-                122, 100, 67, 66, 112, 90, 65, 0, 0, 0, 0, 0, 0, 15, 0, 0, 0, 7, 0, 0, 0, 116, 101,
-                115, 116, 32, 105, 100, 0, 29, 0, 0, 0, 21, 0, 0, 0, 116, 101, 115, 116, 32, 99,
-                108, 105, 101, 110, 116, 32, 100, 97, 116, 97, 32, 106, 115, 111, 110, 0, 0, 0, -84,
-                0, 0, 0, -92, 0, 0, 0, 38, -67, 114, 120, -66, 70, 55, 97, -15, -6, -95, -79, 10,
-                -76, -60, -8, 38, 112, 38, -100, 65, 12, 114, 106, 31, -42, -32, 88, 85, -31, -101,
-                70, 93, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 4, 39,
-                -87, 1, 40, -18, -125, -48, -113, 47, -87, -70, -109, -77, 47, 127, -101, -88, 33,
-                99, -79, 9, 37, -60, 106, 84, 45, -13, -85, -100, 110, -106, -91, 1, 2, 3, 38, 32,
-                1, 33, 88, 32, -106, 69, -16, 93, -31, 55, -104, -40, 99, 78, 82, -106, -67, 23, -9,
+                0, 0, 0, -7, -1, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                40, 0, 0, 0, 0, 0, 0, 0, 32, 0, 0, 0, 0, 0, 0, 0, 48, 0, 0, 0, 0, 0, 0, 0, 56, 0, 0,
+                0, 0, 0, 0, 0, 80, 0, 0, 0, 0, 0, 0, 0, 18, 0, 0, 0, 10, 0, 0, 0, 100, 71, 86, 122,
+                100, 67, 66, 112, 90, 65, 0, 0, 0, 0, 0, 0, 15, 0, 0, 0, 7, 0, 0, 0, 116, 101, 115,
+                116, 32, 105, 100, 0, 29, 0, 0, 0, 21, 0, 0, 0, 116, 101, 115, 116, 32, 99, 108,
+                105, 101, 110, 116, 32, 100, 97, 116, 97, 32, 106, 115, 111, 110, 0, 0, 0, -84, 0,
+                0, 0, -92, 0, 0, 0, 38, -67, 114, 120, -66, 70, 55, 97, -15, -6, -95, -79, 10, -76,
+                -60, -8, 38, 112, 38, -100, 65, 12, 114, 106, 31, -42, -32, 88, 85, -31, -101, 70,
+                93, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 4, 39, -87,
+                1, 40, -18, -125, -48, -113, 47, -87, -70, -109, -77, 47, 127, -101, -88, 33, 99,
+                -79, 9, 37, -60, 106, 84, 45, -13, -85, -100, 110, -106, -91, 1, 2, 3, 38, 32, 1,
+                33, 88, 32, -106, 69, -16, 93, -31, 55, -104, -40, 99, 78, 82, -106, -67, 23, -9,
                 -81, -77, 94, -60, -12, 101, -83, 126, 101, 120, -24, 68, -18, -67, -71, 18, -11,
                 34, 88, 32, -15, -109, -116, 37, 54, -96, 60, 39, -27, -13, 54, 117, -97, 126, -86,
                 -60, 15, 37, 32, -29, -122, -67, -102, -25, -44, 38, -95, 7, -47, -66, 12, 2, 0, 0,
@@ -395,10 +396,7 @@ public class Fido2ApiTestHelper {
                 66, 0, 4, -106, 69, -16, 93, -31, 55, -104, -40, 99, 78, 82, -106, -67, 23, -9, -81,
                 -77, 94, -60, -12, 101, -83, 126, 101, 120, -24, 68, -18, -67, -71, 18, -11, -15,
                 -109, -116, 37, 54, -96, 60, 39, -27, -13, 54, 117, -97, 126, -86, -60, 15, 37, 32,
-                -29, -122, -67, -102, -25, -44, 38, -95, 7, -47, -66, 12, 2, 0, 0, 0, 0, 0, 16, 0,
-                0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 24, 0, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 0,
-                0, 0, 0, 24, 0, 0, 0, 0, 0, 0, 0, 11, 0, 0, 0, 3, 0, 0, 0, 0, 16, -125, 0, 0, 0, 0,
-                0, 11, 0, 0, 0, 3, 0, 0, 0, 16, 81, -121, 0, 0, 0, 0, 0
+                -29, -122, -67, -102, -25, -44, 38, -95, 7, -47, -66, 12, 2, 0, 0, 0, 0, 0
             };
 
     // Serialized assertion response converted from JSON received from the Credential Manager API.
@@ -416,7 +414,7 @@ public class Fido2ApiTestHelper {
                 105, 103, 110, 97, 116, 117, 114, 101, 0, 0, 24, 0, 0, 0, 16, 0, 0, 0, 116, 101,
                 115, 116, 32, 117, 115, 101, 114, 32, 104, 97, 110, 100, 108, 101, 64, 0, 0, 0, 0,
                 0, 0, 0, -21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 40, 0, 0, 0, 0, 0, 0, 0,
-                -112, 0, 0, 0, 0, 0, 0, 0, -96, 0, 0, 0, 0, 0, 0, 0, -80, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                -112, 0, 0, 0, 0, 0, 0, 0, -96, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                 0, 0, 0, 0, 0, 0, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 0,
                 0, 0, 0, 48, 0, 0, 0, 0, 0, 0, 0, 40, 0, 0, 0, 32, 0, 0, 0, -103, -99, 48, 41, 123,
                 -59, 3, 123, -91, 123, -127, -68, -8, 39, -77, 71, 27, -24, 63, -128, 103, -10, -5,
@@ -425,9 +423,7 @@ public class Fido2ApiTestHelper {
                 -117, -31, 81, -108, 29, -72, -91, -27, 56, 126, -100, -12, 66, 23, 0, 0, 0, 15, 0,
                 0, 0, 116, 101, 115, 116, 32, 108, 97, 114, 103, 101, 32, 98, 108, 111, 98, 0, 22,
                 0, 0, 0, 14, 0, 0, 0, 116, 101, 115, 116, 32, 99, 114, 101, 100, 32, 98, 108, 111,
-                98, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 24, 0, 0, 0, 2, 0, 0, 0,
-                16, 0, 0, 0, 0, 0, 0, 0, 24, 0, 0, 0, 0, 0, 0, 0, 11, 0, 0, 0, 3, 0, 0, 0, 0, 16,
-                -125, 0, 0, 0, 0, 0, 11, 0, 0, 0, 3, 0, 0, 0, 16, 81, -121, 0, 0, 0, 0, 0
+                98, 0, 0
             };
 
     // TEST_USER_HANDLE is the user ID contained within `TEST_DISCOVERABLE_CREDENTIAL_ASSERTION`.
@@ -728,6 +724,48 @@ public class Fido2ApiTestHelper {
         return intent;
     }
 
+    /**
+     * Builds a successful makeCredential response intent at runtime. Unlike the serialized
+     * responses above, Robolectric's Parcel can parse it. Also mocks the attestation object
+     * parsing, which needs native code.
+     */
+    public static Intent createRuntimeMakeCredentialIntent() {
+        Fido2ApiJni.setInstanceForTesting(
+                (attestationObject, result) -> {
+                    result.authenticatorData = TEST_AUTHENTICATOR_DATA;
+                    result.attestationObject = attestationObject;
+                    return true;
+                });
+        return createRuntimeSuccessIntent(/* responseTag= */ 4, /* lastFieldTag= */ 4);
+    }
+
+    /** Like {@link #createRuntimeMakeCredentialIntent()}, but for getAssertion. */
+    public static Intent createRuntimeGetAssertionIntent() {
+        return createRuntimeSuccessIntent(/* responseTag= */ 5, /* lastFieldTag= */ 5);
+    }
+
+    private static Intent createRuntimeSuccessIntent(int responseTag, int lastFieldTag) {
+        Parcel parcel = Parcel.obtain();
+        final int a = writeHeader(OBJECT_MAGIC, parcel);
+        final int b = writeHeader(responseTag, parcel);
+        final int c = writeHeader(OBJECT_MAGIC, parcel);
+        // Byte array fields: key handle, clientDataJSON, then either the attestation object or the
+        // authenticator data and signature.
+        for (int tag = 2; tag <= lastFieldTag; tag++) {
+            int z = writeHeader(tag, parcel);
+            parcel.writeByteArray(new byte[] {(byte) tag});
+            writeLength(z, parcel);
+        }
+        writeLength(c, parcel);
+        writeLength(b, parcel);
+        writeLength(a, parcel);
+
+        Intent intent = new Intent();
+        intent.putExtra(Fido2Api.CREDENTIAL_EXTRA, parcel.marshall());
+        parcel.recycle();
+        return intent;
+    }
+
     /** Creates a PaymentOptions object with normal values. */
     public static PaymentOptions createPaymentOptions() {
         PaymentOptions options = new PaymentOptions();
@@ -739,7 +777,7 @@ public class Fido2ApiTestHelper {
         options.instrument.icon = new Url();
         options.instrument.icon.url = "https://www.google.com/icon.png";
         options.instrument.details = "instrument details";
-        options.payeeOrigin = new org.chromium.url.internal.mojom.Origin();
+        options.payeeOrigin = new Origin();
         options.payeeOrigin.scheme = "https";
         options.payeeOrigin.host = "test.example";
         options.payeeOrigin.port = 443;
@@ -752,6 +790,22 @@ public class Fido2ApiTestHelper {
      * @param mockResult The mock value for {@link ClientDataJson#buildClientDataJson} to return.
      */
     public static void mockClientDataJson(String mockResult) {
+        mockClientDataJsonWithCallback(
+                (clientDataRequestType,
+                        callerOrigin,
+                        challenge,
+                        isCrossOrigin,
+                        optionsByteBuffer,
+                        relyingPartyId,
+                        topOrigin) -> mockResult);
+    }
+
+    /**
+     * Installs a mock callback for ClientDataJson.
+     *
+     * <p>This keeps callers from depending on ClientDataJsonImpl's JNI interface.
+     */
+    public static void mockClientDataJsonWithCallback(ClientDataJsonMock mock) {
         ClientDataJsonImpl.Natives clientDataJsonJni =
                 new ClientDataJsonImpl.Natives() {
                     @Override
@@ -760,13 +814,33 @@ public class Fido2ApiTestHelper {
                             String callerOrigin,
                             byte[] challenge,
                             boolean isCrossOrigin,
-                            ByteBuffer optionsByteBuffer,
-                            String relyingPartyId,
-                            org.chromium.url.Origin topOrigin) {
-                        return mockResult;
+                            @Nullable ByteBuffer optionsByteBuffer,
+                            @Nullable String relyingPartyId,
+                            @Nullable org.chromium.url.Origin topOrigin) {
+                        return mock.buildClientDataJson(
+                                clientDataRequestType,
+                                callerOrigin,
+                                challenge,
+                                isCrossOrigin,
+                                optionsByteBuffer,
+                                relyingPartyId,
+                                topOrigin);
                     }
                 };
         ClientDataJsonImplJni.setInstanceForTesting(clientDataJsonJni);
+    }
+
+    /** A mockable callback for ClientDataJson requests. */
+    @FunctionalInterface
+    public interface ClientDataJsonMock {
+        String buildClientDataJson(
+                int clientDataRequestType,
+                String callerOrigin,
+                byte[] challenge,
+                boolean isCrossOrigin,
+                @Nullable ByteBuffer optionsByteBuffer,
+                @Nullable String relyingPartyId,
+                @Nullable org.chromium.url.Origin topOrigin);
     }
 
     /** Mocks ClientDataJson with the default test value. */

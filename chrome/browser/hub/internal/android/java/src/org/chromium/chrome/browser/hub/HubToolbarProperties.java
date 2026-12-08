@@ -11,6 +11,7 @@ import android.view.View;
 import org.chromium.base.Callback;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.ui.actions.button.FullButtonData;
 import org.chromium.ui.modelutil.PropertyKey;
 import org.chromium.ui.modelutil.PropertyModel.WritableBooleanPropertyKey;
 import org.chromium.ui.modelutil.PropertyModel.WritableFloatPropertyKey;
@@ -33,6 +34,9 @@ class HubToolbarProperties {
             new WritableBooleanPropertyKey();
 
     public static final WritableBooleanPropertyKey SEARCH_LOUPE_VISIBLE =
+            new WritableBooleanPropertyKey();
+
+    public static final WritableBooleanPropertyKey CLOSE_BUTTON_VISIBLE =
             new WritableBooleanPropertyKey();
 
     public static final WritableBooleanPropertyKey HUB_SEARCH_ENABLED_STATE =
@@ -59,11 +63,30 @@ class HubToolbarProperties {
             new WritableBooleanPropertyKey();
 
     /**
-     * The visibility fraction of the search box. This is only used when {@link
-     * #MANUAL_SEARCH_BOX_ANIMATION} is true. 0.0f is hidden, 1.0f is fully visible.
+     * The visibility fraction of the search box. 0.0f is hidden, 1.0f is fully visible. Applied
+     * while {@link #MANUAL_SEARCH_BOX_ANIMATION} is true, and to a hidden search box when a pane
+     * transition ends.
      */
     public static final WritableFloatPropertyKey SEARCH_BOX_VISIBILITY_FRACTION =
             new WritableFloatPropertyKey();
+
+    /**
+     * Horizontal offset of the search box, as a fraction of the toolbar width, while it moves with
+     * the pane that shows it during a switch to or from a pane without a search box. While set, the
+     * search box is shown fully open, and {@link #SEARCH_BOX_VISIBLE} and {@link
+     * #SEARCH_BOX_VISIBILITY_FRACTION} take effect once it is cleared. Null when the search box is
+     * not moving. Positive values move the search box right in screen coordinates, regardless of
+     * layout direction, matching the pane's own translation.
+     */
+    public static final WritableObjectPropertyKey<@Nullable Float> SEARCH_BOX_TRANSITION_OFFSET =
+            new WritableObjectPropertyKey<>();
+
+    /**
+     * Whether the search box shows the incognito hint while switching panes, overriding {@link
+     * #IS_INCOGNITO}. Null when no pane transition is overriding the hint.
+     */
+    public static final WritableObjectPropertyKey<@Nullable Boolean>
+            SEARCH_BOX_TRANSITION_IS_INCOGNITO = new WritableObjectPropertyKey<>();
 
     @FunctionalInterface
     public interface PaneButtonLookup {
@@ -71,7 +94,7 @@ class HubToolbarProperties {
     }
 
     public static final WritableObjectPropertyKey<Callback<PaneButtonLookup>>
-            PANE_BUTTON_LOOKUP_CALLBACK = new WritableObjectPropertyKey();
+            PANE_BUTTON_LOOKUP_CALLBACK = new WritableObjectPropertyKey<>();
 
     static final PropertyKey[] ALL_KEYS = {
         PANE_SWITCHER_BUTTON_DATA,
@@ -81,6 +104,7 @@ class HubToolbarProperties {
         PANE_BUTTON_LOOKUP_CALLBACK,
         SEARCH_BOX_VISIBLE,
         SEARCH_LOUPE_VISIBLE,
+        CLOSE_BUTTON_VISIBLE,
         SEARCH_LISTENER,
         IS_INCOGNITO,
         APPLY_DELAY_FOR_SEARCH_BOX_ANIMATION,
@@ -88,5 +112,7 @@ class HubToolbarProperties {
         HAIRLINE_VISIBILITY,
         MANUAL_SEARCH_BOX_ANIMATION,
         SEARCH_BOX_VISIBILITY_FRACTION,
+        SEARCH_BOX_TRANSITION_OFFSET,
+        SEARCH_BOX_TRANSITION_IS_INCOGNITO,
     };
 }

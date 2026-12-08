@@ -30,15 +30,17 @@
 
 #include "third_party/blink/renderer/core/css/resolver/style_resolver.h"
 
+#include <algorithm>
 #include <optional>
+#include <ranges>
 
-#include "base/containers/adapters.h"
 #include "base/memory/stack_allocated.h"
 #include "base/types/optional_util.h"
 #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-blink.h"
 #include "third_party/blink/public/web/web_print_page_description.h"
 #include "third_party/blink/public/web/web_print_params.h"
 #include "third_party/blink/renderer/core/animation/css/compositor_keyframe_value_factory.h"
+#include "third_party/blink/renderer/core/animation/css/css_animation_data.h"
 #include "third_party/blink/renderer/core/animation/css/css_animations.h"
 #include "third_party/blink/renderer/core/animation/document_animations.h"
 #include "third_party/blink/renderer/core/animation/element_animations.h"
@@ -63,7 +65,9 @@
 #include "third_party/blink/renderer/core/css/css_selector_watch.h"
 #include "third_party/blink/renderer/core/css/css_style_declaration.h"
 #include "third_party/blink/renderer/core/css/css_style_rule.h"
+#include "third_party/blink/renderer/core/css/css_unparsed_declaration_value.h"
 #include "third_party/blink/renderer/core/css/css_value_list.h"
+#include "third_party/blink/renderer/core/css/css_variable_data.h"
 #include "third_party/blink/renderer/core/css/element_rule_collector.h"
 #include "third_party/blink/renderer/core/css/font_face.h"
 #include "third_party/blink/renderer/core/css/out_of_flow_data.h"
@@ -92,6 +96,7 @@
 #include "third_party/blink/renderer/core/dom/first_letter_pseudo_element.h"
 #include "third_party/blink/renderer/core/dom/flat_tree_traversal.h"
 #include "third_party/blink/renderer/core/dom/layout_tree_builder_traversal.h"
+#include "third_party/blink/renderer/core/dom/named_animation_trigger_map.h"
 #include "third_party/blink/renderer/core/dom/node-inl.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
 #include "third_party/blink/renderer/core/dom/space_split_string.h"
@@ -127,10 +132,10 @@
 #include "third_party/blink/renderer/core/page/scrolling/snap_coordinator.h"
 #include "third_party/blink/renderer/core/probe/core_probes.h"
 #include "third_party/blink/renderer/core/style/computed_style_constants.h"
+#include "third_party/blink/renderer/core/style/scoped_css_name.h"
 #include "third_party/blink/renderer/core/style/style_initial_data.h"
 #include "third_party/blink/renderer/core/style_property_shorthand.h"
 #include "third_party/blink/renderer/core/svg/svg_element.h"
-#include "third_party/blink/renderer/core/svg/svg_svg_element.h"
 #include "third_party/blink/renderer/core/view_transition/view_transition_transition_element.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
@@ -159,6 +164,13 @@ bool IsPseudoElementWithUAStyle(PseudoId pseudo_id) {
     case kPseudoIdScrollButtonBlockEnd:
     case kPseudoIdScrollMarker:
     case kPseudoIdOverscrollAreaParent:
+    case kPseudoIdViewTransition:
+    case kPseudoIdViewTransitionGroup:
+    case kPseudoIdViewTransitionGroupChildren:
+    case kPseudoIdViewTransitionImagePair:
+    case kPseudoIdViewTransitionOld:
+    case kPseudoIdViewTransitionNew:
+    case kPseudoIdSkeleton:
       return true;
     default:
       return false;
@@ -169,24 +181,26 @@ bool ShouldStoreOldStyle(const StyleRecalcContext& style_recalc_context,
                          StyleResolverState& state) {
   // Storing the old style is only relevant if we risk computing the style
   // more than once for the same element. This can happen if we are currently
-  // inside a size query container, or doing multiple style resolutions for
-  // position-try-fallbacks.
+  // inside a size query container, resolving position-try-fallbacks, or when
+  // auto-size mode may trigger another style recalc.
   //
   // For anchored elements that generate pseudo-elements, we also need to store
   // the old style for animating pseudo-elements because style recalc for the
   // originating anchored elements will always update its pseudo-elements,
   // causing the pseudo-element styling to also have multiple passes.
   //
-  // If we are not inside a size query container or an element with
-  // position-try-fallbacks, we can fall back to the default behavior (in
-  // CSSAnimations) of using the current style on Element as the old style.
+  // If none of the multiple-resolution cases above apply, we can fall back to
+  // the default behavior (in CSSAnimations) of using the current style on
+  // Element as the old style.
   //
   // TODO(crbug.com/40943044): We also need to check whether we are a descendant
   // of an element with position-try-fallbacks to cover the case where the
   // descendant explicitly inherits insets or other valid @position-try
   // properties from the element with position-try-fallbacks. This applies to
   // descendants of elements with anchor queries as well.
-  return (style_recalc_context.size_container ||
+  LocalFrameView* frame_view = state.GetDocument().View();
+  return ((frame_view && frame_view->IsAutoSizeModeEnabled()) ||
+          style_recalc_context.size_container ||
           style_recalc_context.has_anchored_container ||
           state.StyleBuilder().HasAnchorFunctions() ||
           state.StyleBuilder().PositionAnchor().IsName() ||
@@ -250,18 +264,48 @@ const Element& UltimateOriginatingElementOrSelf(const Element& element) {
   return To<PseudoElement>(element).UltimateOriginatingElement();
 }
 
+bool CanStartTransitions(const CSSTransitionData* transition_data) {
+  if (!transition_data) {
+    return false;
+  }
+  for (wtf_size_t i = 0; i < transition_data->PropertyList().size(); ++i) {
+    if (transition_data->PropertyList()[i].property_type ==
+        CSSTransitionData::kTransitionNone) {
+      continue;
+    }
+    AnimationTimeDelta delay =
+        CSSTimingData::GetRepeated(transition_data->DelayStartList(), i)
+            .AsTimeValue();
+    AnimationTimeDelta duration = ANIMATION_TIME_DELTA_FROM_SECONDS(
+        CSSTimingData::GetRepeated(transition_data->DurationList(), i).value());
+    if (delay + duration > AnimationTimeDelta()) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool HasAnimationsOrTransitions(const StyleResolverState& state) {
-  return state.StyleBuilder().Animations() ||
-         state.StyleBuilder().Transitions() ||
-         (state.GetAnimatingElement() &&
-          state.GetAnimatingElement()->HasAnimations());
+  if (state.StyleBuilder().Animations() ||
+      (state.GetAnimatingElement() &&
+       state.GetAnimatingElement()->HasAnimations())) {
+    return true;
+  }
+  if (!state.CanTriggerAnimations() ||
+      !CSSAnimations::CanStartTransitionsForStyle(state.OldStyle(),
+                                                  state.GetDocument())) {
+    return false;
+  }
+  return CanStartTransitions(state.StyleBuilder().Transitions());
 }
 
 bool HasTimelines(const StyleResolverState& state) {
-  if (!state.StyleBuilder().ScrollTimelineName().empty()) {
+  if (state.StyleBuilder().ScrollTimelineName() &&
+      !state.StyleBuilder().ScrollTimelineName()->GetNames().empty()) {
     return true;
   }
-  if (!state.StyleBuilder().ViewTimelineName().empty()) {
+  if (state.StyleBuilder().ViewTimelineName() &&
+      !state.StyleBuilder().ViewTimelineName()->GetNames().empty()) {
     return true;
   }
   if (!state.StyleBuilder().TimelineScope().IsNone()) {
@@ -278,6 +322,22 @@ bool IsAnimationStyleChange(Element& element) {
     return element_animations->IsAnimationStyleChange();
   }
   return false;
+}
+
+// Whether the element declares named triggers (e.g. via timeline-trigger) or
+// still has triggers from a previous style.
+bool HasNamedTriggers(const StyleResolverState& state) {
+  if (const CSSAnimationData* data = state.StyleBuilder().Animations()) {
+    if (std::ranges::any_of(
+            data->TimelineTriggerNameList(),
+            [](const Member<const ScopedCSSName>& name) { return !!name; })) {
+      return true;
+    }
+  }
+  const NamedAnimationTriggerMap* triggers =
+      state.GetAnimatingElement() ? state.GetAnimatingElement()->NamedTriggers()
+                                  : nullptr;
+  return triggers && !triggers->empty();
 }
 
 #if DCHECK_IS_ON()
@@ -354,6 +414,7 @@ String ComputeBaseComputedStyleDiff(const ComputedStyle* base_computed_style,
   exclusions.insert(DebugField::is_css_inert_is_inherited_);
   exclusions.insert(DebugField::is_html_inert_);
   exclusions.insert(DebugField::is_html_inert_is_inherited_);
+  exclusions.insert(DebugField::can_escape_overscroll_inertness_);
 
   Vector<DebugDiff> diff = base_computed_style->DebugDiffFields(computed_style);
 
@@ -388,15 +449,6 @@ void MaybeResetCascade(StyleCascade& cascade) {
 #if DCHECK_IS_ON()
   cascade.Reset();
 #endif  // DCHECK_IS_ON()
-}
-
-bool TextAutosizingMultiplierChanged(const StyleResolverState& state,
-                                     const ComputedStyle& base_computed_style) {
-  // Note that |old_style| can be a style replaced by
-  // TextAutosizer::ApplyMultiplier.
-  const ComputedStyle* old_style = state.GetElement().GetComputedStyle();
-  return old_style && (old_style->TextAutosizingMultiplier() !=
-                       base_computed_style.TextAutosizingMultiplier());
 }
 
 PseudoId GetPseudoId(const Element& element, ElementRuleCollector* collector) {
@@ -442,7 +494,7 @@ void ApplyLengthConversionFlags(StyleResolverState& state) {
     builder.SetHasEmUnits();
   }
   if (flags & static_cast<Flags>(Flag::kRootFontRelative)) {
-    builder.SetHasRootFontRelativeUnits();
+    builder.SetHasRootRelativeUnits();
   }
   if (flags & static_cast<Flags>(Flag::kGlyphRelative)) {
     builder.SetHasGlyphRelativeUnits();
@@ -469,6 +521,9 @@ void ApplyLengthConversionFlags(StyleResolverState& state) {
   if (flags & static_cast<Flags>(Flag::kAnchorRelative)) {
     builder.SetHasAnchorFunctions();
   }
+  if (flags & static_cast<Flags>(Flag::kDefaultAnchorRelative)) {
+    builder.SetHasDefaultAnchorFunctions();
+  }
   if (flags & static_cast<Flags>(Flag::kLogicalDirectionRelative)) {
     builder.SetHasLogicalDirectionRelativeUnits();
   }
@@ -490,6 +545,7 @@ void ApplyLengthConversionFlags(StyleResolverState& state) {
   }
   if (flags & static_cast<Flags>(Flag::kRlhRelative)) {
     builder.SetHasLineHeightRelativeUnits();
+    builder.SetHasRootRelativeUnits();
     UseCounter::Count(state.GetDocument(), WebFeature::kHasRlhUnits);
   }
   if (flags & static_cast<Flags>(Flag::kChRelative)) {
@@ -556,6 +612,12 @@ void ApplyInertness(StyleResolverState& state) {
     }
   }
 
+  bool can_escape_overscroll_inertness = false;
+  if (state.HasOverscrollContainerAncestor()) {
+    StyleAdjuster::AdjustOverscrollInertness(state, html_inert,
+                                             can_escape_overscroll_inertness);
+  }
+
   if (html_inert.has_value()) {
     state.StyleBuilder().SetIsHTMLInert(html_inert.value());
     state.StyleBuilder().SetIsHTMLInertIsInherited(false);
@@ -563,6 +625,10 @@ void ApplyInertness(StyleResolverState& state) {
   if (css_inert.has_value()) {
     state.StyleBuilder().SetIsCSSInert(css_inert.value());
     state.StyleBuilder().SetIsCSSInertIsInherited(false);
+  }
+  if (html_inert.has_value() || css_inert.has_value()) {
+    state.StyleBuilder().SetCanEscapeOverscrollInertness(
+        can_escape_overscroll_inertness && !css_inert.value_or(false));
   }
 }
 
@@ -572,6 +638,7 @@ static CSSPropertyValueSet* LeftToRightDeclaration() {
   DEFINE_STATIC_LOCAL(
       Persistent<MutableCSSPropertyValueSet>, left_to_right_decl,
       (MakeGarbageCollected<MutableCSSPropertyValueSet>(kHTMLQuirksMode)));
+  CHECK(IsMainThread());
   if (left_to_right_decl->IsEmpty()) {
     left_to_right_decl->SetLonghandProperty(CSSPropertyID::kDirection,
                                             CSSValueID::kLtr);
@@ -583,6 +650,7 @@ static CSSPropertyValueSet* RightToLeftDeclaration() {
   DEFINE_STATIC_LOCAL(
       Persistent<MutableCSSPropertyValueSet>, right_to_left_decl,
       (MakeGarbageCollected<MutableCSSPropertyValueSet>(kHTMLQuirksMode)));
+  CHECK(IsMainThread());
   if (right_to_left_decl->IsEmpty()) {
     right_to_left_decl->SetLonghandProperty(CSSPropertyID::kDirection,
                                             CSSValueID::kRtl);
@@ -594,6 +662,7 @@ static CSSPropertyValueSet* DocumentElementUserAgentDeclarations() {
   DEFINE_STATIC_LOCAL(
       Persistent<MutableCSSPropertyValueSet>, document_element_ua_decl,
       (MakeGarbageCollected<MutableCSSPropertyValueSet>(kHTMLStandardMode)));
+  CHECK(IsMainThread());
   if (document_element_ua_decl->IsEmpty()) {
     document_element_ua_decl->SetProperty(CSSPropertyID::kColor,
                                           *CSSInitialColorValue::Create());
@@ -608,6 +677,7 @@ static CSSPropertyValueSet* ForcedColorsUserAgentDeclarations() {
   DEFINE_STATIC_LOCAL(
       Persistent<MutableCSSPropertyValueSet>, decl,
       (MakeGarbageCollected<MutableCSSPropertyValueSet>(kHTMLStandardMode)));
+  CHECK(IsMainThread());
   if (decl->IsEmpty()) {
     decl->SetProperty(CSSPropertyID::kColor, *CSSInheritedValue::Create());
   }
@@ -619,6 +689,7 @@ static CSSPropertyValueSet* UniversalOverlayUserAgentDeclaration() {
   DEFINE_STATIC_LOCAL(
       Persistent<MutableCSSPropertyValueSet>, decl,
       (MakeGarbageCollected<MutableCSSPropertyValueSet>(kHTMLStandardMode)));
+  CHECK(IsMainThread());
 
   if (decl->IsEmpty()) {
     decl->SetProperty(CSSPropertyID::kOverlay,
@@ -642,9 +713,7 @@ static void CollectScopedResolversForHostedShadowTrees(
   }
 }
 
-StyleResolver::StyleResolver(Document& document)
-    : initial_style_(ComputedStyle::GetInitialStyleSingleton()),
-      document_(document) {
+StyleResolver::StyleResolver(Document& document) : document_(document) {
   UpdateMediaType();
 }
 
@@ -794,7 +863,7 @@ void MatchSlottedRules(const Element& element,
     }
   }
 
-  for (const auto& [slot, resolver] : base::Reversed(resolvers)) {
+  for (const auto& [slot, resolver] : std::views::reverse(resolvers)) {
     collector.ClearMatchedRules();
     collector.BeginAddingAuthorRulesForTreeScope(slot->GetTreeScope());
     resolver->CollectMatchingSlottedRules(collector);
@@ -1077,26 +1146,42 @@ bool IsInMediaUAShadow(const Element& element) {
 
 }  // namespace
 
+void StyleResolver::SetZoomedInitialLineWidths(float zoom,
+                                               ComputedStyleBuilder& builder) {
+  builder.SetBorderTopWidth(StyleBuilderConverter::ClampLineWidth(
+      ComputedStyleInitialValues::InitialBorderTopWidth() * zoom));
+  builder.SetBorderRightWidth(StyleBuilderConverter::ClampLineWidth(
+      ComputedStyleInitialValues::InitialBorderRightWidth() * zoom));
+  builder.SetBorderBottomWidth(StyleBuilderConverter::ClampLineWidth(
+      ComputedStyleInitialValues::InitialBorderBottomWidth() * zoom));
+  builder.SetBorderLeftWidth(StyleBuilderConverter::ClampLineWidth(
+      ComputedStyleInitialValues::InitialBorderLeftWidth() * zoom));
+  builder.SetOutlineWidth(StyleBuilderConverter::ClampLineWidth(
+      ComputedStyleInitialValues::InitialOutlineWidth() * zoom));
+  const int initial_gap_rule_width =
+      ComputedStyleInitialValues::InitialGapRuleWidth();
+  builder.SetColumnRuleWidthInternal(GapDataList<int>(
+      StyleBuilderConverter::ClampLineWidth(initial_gap_rule_width * zoom)));
+  builder.SetRowRuleWidthInternal(GapDataList<int>(
+      StyleBuilderConverter::ClampLineWidth(initial_gap_rule_width * zoom)));
+}
+
 template <typename Functor>
 void StyleResolver::ForEachUARulesForElement(const Element& element,
                                              ElementRuleCollector* collector,
                                              Functor& func) const {
   CSSDefaultStyleSheets& default_style_sheets =
       CSSDefaultStyleSheets::Instance();
-  if (!print_media_type_) {
-    if (element.IsHTMLElement() || element.IsPseudoElement() ||
-        element.IsVTTElement()) [[likely]] {
-      func(default_style_sheets.DefaultHtmlStyle(), kHTMLUASheet);
-    } else if (element.IsSVGElement()) {
-      func(default_style_sheets.DefaultSVGStyle(), kSVGUASheet);
-    } else if (element.namespaceURI() == mathml_names::kNamespaceURI) {
-      func(default_style_sheets.DefaultMathMLStyle(), kMathMLUASheet);
-    }
-    if (Fullscreen::HasFullscreenElements()) {
-      func(default_style_sheets.DefaultFullscreenStyle(), kFullscreenUASheet);
-    }
-  } else {
-    func(default_style_sheets.DefaultPrintStyle(), kPrintUASheet);
+  if (element.IsHTMLElement() || element.IsPseudoElement() ||
+      element.IsVTTElement()) [[likely]] {
+    func(default_style_sheets.DefaultHtmlStyle(), kHTMLUASheet);
+  } else if (element.IsSVGElement()) {
+    func(default_style_sheets.DefaultSVGStyle(), kSVGUASheet);
+  } else if (element.namespaceURI() == mathml_names::kNamespaceURI) {
+    func(default_style_sheets.DefaultMathMLStyle(), kMathMLUASheet);
+  }
+  if (Fullscreen::HasFullscreenElements()) {
+    func(default_style_sheets.DefaultFullscreenStyle(), kFullscreenUASheet);
   }
 
   // In quirks mode, we match rules from the quirks user agent sheet.
@@ -1129,10 +1214,10 @@ void StyleResolver::ForEachUARulesForElement(const Element& element,
       default_style_sheets.DefaultPseudoElementStyleOrNull()) {
     func(default_style_sheets.DefaultPseudoElementStyleOrNull(),
          kPseudoElementUASheet);
-  } else if (IsTransitionPseudoElement(pseudo_id)) {
+  }
+  if (IsTransitionPseudoElement(pseudo_id)) {
     if (auto* rule_set =
-            GetDocument().GetStyleEngine().DefaultViewTransitionStyle(
-                element)) {
+            GetDocument().GetStyleEngine().ActiveViewTransitionStyle(element)) {
       func(rule_set, kViewTransitionUASheet);
     }
   }
@@ -1238,21 +1323,6 @@ void StyleResolver::MatchPresentationalHints(StyleResolverState& state,
         element.PresentationAttributeStyle(),
         CascadeOrigin::kAuthorPresentationalHint);
 
-    if (RuntimeEnabledFeatures::
-            CollectWidthAndHeightAsStylesForNestedSvgEnabled() &&
-        state.GetStyledElement() != &element) {
-      auto* svg_svg_element =
-          DynamicTo<SVGSVGElement>(state.GetStyledElement());
-
-      if (svg_svg_element) {
-        collector.AddElementStyleProperties(
-            svg_svg_element
-                ->CreateWidthAndHeightPresentationAttributeStyleIfNeeded(
-                    element),
-            CascadeOrigin::kAuthorPresentationalHint);
-      }
-    }
-
     // Now we check additional mapped declarations.
     // Tables and table cells share an additional mapped rule that must be
     // applied after all attributes, since their mapped style depends on the
@@ -1292,16 +1362,17 @@ void StyleResolver::MatchAllRules(StyleResolverState& state,
     // Now check SMIL animation override style.
     auto* svg_element = DynamicTo<SVGElement>(element);
     if (include_smil_properties && svg_element) {
-      if (SVGElement* corresponding = svg_element->CorrespondingElement()) {
-        // According to the spec[1], animations that are cloned into the <use>
-        // shadow tree, should run in that tree, while animations applied to
-        // the referenced element which are not cloned should have an instance
-        // in the <use> tree as if it was cloned.
-        //
-        // We apply the animations from the referenced subtree for now.
-        //
-        // [1] https://svgwg.org/svg2-draft/struct.html#UseAnimations
-        svg_element = corresponding;
+      // Animations cloned into the <use> shadow tree run on the instance
+      // elements, so an instance uses its own SMIL properties rather than the
+      // referenced element's. See
+      // https://svgwg.org/svg2-draft/struct.html#UseAnimations.
+      if (!RuntimeEnabledFeatures::SvgUseInstanceAnimationsEnabled()) {
+        // Take SMIL properties from the referenced element. The animations are
+        // not cloned into the <use> shadow tree, so the instance has none of
+        // its own.
+        if (SVGElement* corresponding = svg_element->CorrespondingElement()) {
+          svg_element = corresponding;
+        }
       }
       collector.AddElementStyleProperties(
           svg_element->AnimatedSMILStyleProperties(), CascadeOrigin::kAuthor,
@@ -1310,7 +1381,7 @@ void StyleResolver::MatchAllRules(StyleResolverState& state,
   }
 }
 
-const ComputedStyle* StyleResolver::StyleForViewport() {
+const ComputedStyle& StyleResolver::StyleForViewport() {
   ComputedStyleBuilder builder = InitialStyleBuilderForElement();
 
   builder.SetZIndex(0);
@@ -1326,7 +1397,7 @@ const ComputedStyle* StyleResolver::StyleForViewport() {
 
   GetDocument().GetStyleEngine().ApplyVisionDeficiencyStyle(builder);
 
-  return builder.TakeStyle();
+  return *builder.TakeStyle();
 }
 
 static StyleBaseData* GetBaseData(const StyleResolverState& state) {
@@ -1416,6 +1487,11 @@ const ComputedStyle* StyleResolver::ResolveStyle(
                                   styles_animated, 1);
     StyleAdjuster::AdjustComputedStyle(
         state, IsForPseudoElement(*element, style_request) ? nullptr : element);
+    StyleAdjuster::RunUncacheableStyleAdjustment(
+        state.StyleBuilder(), *element,
+        IsForPseudoElement(*element, style_request) ? state.GetPseudoElement()
+                                                    : element,
+        state.GetStyledElement(), state.ParentStyle());
   }
 
   ApplyAnchorData(state);
@@ -1465,10 +1541,59 @@ const ComputedStyle* StyleResolver::ResolveStyle(
     SetAnimationUpdateIfNeeded(style_recalc_context, state, *animating_element);
   }
 
+  state.LoadPendingResources();
+
+  PropagateStyleBuilderFlags(state);
+
+  if (state.HasAffectedByHoverAncestor() ||
+      !cascade.GetMatchResult().MayPrecomputeHover()) {
+    return state.TakeStyle();
+  }
+
+  CHECK(RuntimeEnabledFeatures::CompositeHoverStyleEnabled());
+
+  const ComputedStyle* style = state.CloneStyle();
+  cascade.ApplyPrecomputedHover();
+  if (ValidPrecomputedHoverDiff(state.StyleBuilder(), *style)) {
+    PropagateStyleBuilderFlags(state);
+    style->AddCachedPseudoElementStyle(state.TakeStyle(),
+                                       kPseudoIdPrecomputedHover, g_null_atom);
+  }
+  return style;
+}
+
+bool StyleResolver::ValidPrecomputedHoverDiff(
+    const ComputedStyleBuilder& builder,
+    const ComputedStyle& style) {
+  // The assumption below is that we are only able to change color or visibility
+  // on/off for text-decorations on the compositor.
+  TextDecorationLine hover_line = builder.GetTextDecorationLine();
+  TextDecorationLine line = style.GetTextDecorationLine();
+  if (hover_line == TextDecorationLine::kNone ||
+      line == TextDecorationLine::kNone) {
+    return true;
+  }
+  const StyleColor& hover_color = builder.TextDecorationColor();
+  const StyleColor& color = style.TextDecorationColor();
+  if ((hover_color.IsAbsoluteColor() &&
+       hover_color.GetColor().IsFullyTransparent()) ||
+      (color.IsAbsoluteColor() && color.GetColor().IsFullyTransparent())) {
+    return true;
+  }
+  // At this point, we know the text-decoration will render both when hovered
+  // and not.
+  return hover_line == line &&
+         builder.TextDecorationStyle() == style.TextDecorationStyle() &&
+         builder.GetTextDecorationThickness() ==
+             style.GetTextDecorationThickness();
+}
+
+void StyleResolver::PropagateStyleBuilderFlags(
+    const StyleResolverState& state) {
   GetDocument().AddViewportUnitFlags(state.StyleBuilder().ViewportUnitFlags());
 
-  if (state.StyleBuilder().HasRootFontRelativeUnits()) {
-    GetDocument().GetStyleEngine().SetUsesRootFontRelativeUnits(true);
+  if (state.StyleBuilder().HasRootRelativeUnits()) {
+    GetDocument().GetStyleEngine().SetUsesRootRelativeUnits(true);
   }
 
   if (state.StyleBuilder().HasGlyphRelativeUnits()) {
@@ -1490,11 +1615,6 @@ const ComputedStyle* StyleResolver::ResolveStyle(
       GetDocument().GetStyleEngine().SetUsesTreeCountingFunctions();
     }
   }
-
-  state.LoadPendingResources();
-
-  // Now return the style.
-  return state.TakeStyle();
 }
 
 const ComputedStyle& StyleResolver::ResolveBaseStyle(
@@ -1511,6 +1631,15 @@ const ComputedStyle& StyleResolver::ResolveBaseStyle(
   ApplyBaseStyleNoCache(&element, style_recalc_context, style_request, state,
                         cascade);
   return *state.TakeStyle();
+}
+
+static PseudoId FindStyleType(const Element& element,
+                              const StyleRequest& style_request) {
+  if (element.IsPseudoElement()) {
+    return element.GetPseudoIdForStyling();
+  } else {
+    return style_request.pseudo_id;
+  }
 }
 
 void StyleResolver::InitStyle(Element& element,
@@ -1540,25 +1669,10 @@ void StyleResolver::InitStyle(Element& element,
                              ? ComputedStyleBuilder::kAtShadowBoundary
                              : ComputedStyleBuilder::kNotAtShadowBoundary);
   }
-  if (element.IsPseudoElement()) {
-    state.StyleBuilder().SetStyleType(element.GetPseudoIdForStyling());
-  } else {
-    state.StyleBuilder().SetStyleType(style_request.pseudo_id);
-  }
+  state.StyleBuilder().SetStyleType(FindStyleType(element, style_request));
 
   if (!style_request.IsPseudoStyleRequest() && element.IsLink()) {
     state.StyleBuilder().SetIsLink();
-  }
-
-  if (!IsForPseudoElement(element, style_request)) {
-    // Preserve the text autosizing multiplier on style recalc. Autosizer will
-    // update it during layout if needed.
-    // NOTE: This must occur before CascadeAndApplyMatchedProperties for correct
-    // computation of font-relative lengths.
-    // NOTE: This can never be overwritten by a MPC hit, since we don't use the
-    // MPC if TextAutosizingMultiplier() is different from 1.
-    state.StyleBuilder().SetTextAutosizingMultiplier(
-        state.TextAutosizingMultiplier());
   }
 }
 
@@ -1593,9 +1707,111 @@ void StyleResolver::ApplyMathMLCustomStyleProperties(
   }
 }
 
-bool CanApplyInlineStyleIncrementally(Element* element,
-                                      const StyleResolverState& state,
-                                      const StyleRequest& style_request) {
+// Incremental style
+// Clones the previous ComputedStyle instead of matching stylesheet rules, then
+// applies the element's declarations in cascade order:
+//
+//   1. SVG presentation attributes with SupportsIncrementalStyle(), when
+//      SvgIncrementalStyle is enabled (kAuthorPresentationalHint).
+//   2. The whole inline style (style="").
+//
+// All eligible declarations are applied, not just changed ones, so both sets
+// can change before one recalc while preserving their cascade order.
+//
+// Stylesheet contributions remain in the clone. Animation state or base-style
+// animation data blocks incremental style. Incremental application bypasses
+// StyleCascade, so variable substitution, revert handling and anchor resolution
+// block reuse. StyleAdjuster runs again, requiring idempotent declarations. SVG
+// position and display are normalized before dependent adjustment decisions.
+// Styles with appearance still block reuse because theme adjustment runs
+// afterward.
+//
+// A presentation attribute declaration may safely lose to inline style, which
+// is applied last. If inline style ultimately wins, a loss to a stylesheet
+// declaration could also be safe, but we conservatively block reuse even then.
+// CascadeMap's InlineStyleLost() and PresentationAttributeStyleLost()
+// record losses that may make incremental reuse unsafe. These losses set
+// HasIncrementalStyleBlocker(), forcing a full cascade.
+//
+// Examples (assuming an otherwise eligible element):
+//   <rect x="10" style="opacity: 0.5">
+//     Changing x, opacity, or both stays incremental.
+//
+//   <rect x="10" style="x: 20px">
+//     Changing the x attribute stays incremental: inline x is applied last
+//     and still wins with 20px.
+//
+//   <style>rect { x: 30px }</style> <rect x="10">
+//     Changing x requires a full recalc: applying the hint would overwrite
+//     the winning author rule (30px), which is not applied incrementally.
+//
+//   <style>rect { x: 30px }</style> <rect x="10" style="x: 40px">
+//     Changing the x attribute still requires a full recalc: loss tracking
+//     records the hint's loss to the author rule even though inline x wins
+//     with 40px. Reuse is conservatively blocked.
+//
+// See SVGIncrementalStyleTest for related coverage.
+
+bool CanReapplyPropertySet(const CSSPropertyValueSet* property_set,
+                           bool incremental_properties_only,
+                           bool is_svg) {
+  if (!property_set) {
+    return true;
+  }
+  for (const CSSPropertyValue& property : property_set->Properties()) {
+    const CSSProperty& css_property = CSSProperty::Get(property.PropertyID());
+    // If a script mutated inline style properties that are not idempotent,
+    // we would not normally even reach this path (we wouldn't get a changed
+    // signal saying "inline incremental style modified", just "style
+    // modified"). However, we could have such properties set on inline style
+    // before this calculation, and their continued existence blocks us from
+    // reusing the style (because e.g. the StyleAdjuster is not necessarily
+    // idempotent in such cases).
+    // This also applies to presentation-attribute values retained in the clone:
+    // adjustment reruns even for properties that are not reapplied.
+    if (!css_property.IsIdempotent()) {
+      return false;
+    }
+
+    // Loss tracking cannot detect cross-property suppression handled by
+    // StyleCascade::ApplyWideOverlapping(). baseline-source participates in
+    // that suppression without being marked kOverlapping.
+    if (is_svg && ((css_property.GetFlags() & CSSProperty::kOverlapping) ||
+                   property.PropertyID() == CSSPropertyID::kBaselineSource)) {
+      return false;
+    }
+
+    // All properties in a style attribute are reapplied, regardless of whether
+    // they support incremental styling. Only presentation-attribute values for
+    // supported properties are reapplied; the others remain in the cloned style
+    // and do not need the value-resolution checks below.
+    if (incremental_properties_only &&
+        !css_property.SupportsIncrementalStyle()) {
+      continue;
+    }
+
+    // Variables and reverts are resolved in StyleCascade, which we don't run
+    // in this path; thus, we cannot support them.
+    if (property.Value().IsUnparsedDeclaration() ||
+        property.Value().IsPendingSubstitutionValue() ||
+        property.Value().IsCascadeDependentKeyword()) {
+      return false;
+    }
+    // Even though they are not substitution functions (and therefore not
+    // covered by the unparsed/pending-substitution value check above),
+    // anchor() and anchor-size() functions can still become IACVT,
+    // which must be handled by the StyleCascade.
+    if (auto* math_function = DynamicTo<CSSMathFunctionValue>(property.Value());
+        math_function && math_function->HasAnchorFunctions()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool CanApplyStyleIncrementally(Element* element,
+                                const StyleResolverState& state,
+                                const StyleRequest& style_request) {
   // If non-independent properties are modified, we need to do a full
   // recomputation; otherwise, the properties we're setting could affect
   // the interpretation of other properties (e.g. if a script is setting
@@ -1606,7 +1822,7 @@ bool CanApplyInlineStyleIncrementally(Element* element,
   // This also covers the case where the inline style got new or removed
   // existing property declarations. We cannot say easily how that would
   // affect the cascade, so we do a full recalculation in that case.
-  if (element->GetStyleChangeType() != kInlineIndependentStyleChange) {
+  if (element->GetStyleChangeType() != kIndependentStyleChange) {
     return false;
   }
 
@@ -1632,15 +1848,22 @@ bool CanApplyInlineStyleIncrementally(Element* element,
     return false;
   }
 
-  // If in the existing style, any inline property _lost_ the cascade
-  // (e.g. to an !important class declaration), modifying the ComputedStyle
-  // directly may be wrong. This is rare, so we can just skip those cases.
-  if (element->GetComputedStyle()->InlineStyleLostCascade()) {
+  // If a declaration applied incrementally lost the cascade in the existing
+  // style (e.g. inline style lost to an !important stylesheet declaration),
+  // applying it directly could overwrite the winning value. Use a full recalc
+  // when cascade-loss tracking marks the style as unsafe to reuse.
+  if (element->GetComputedStyle()->HasIncrementalStyleBlocker()) {
+    return false;
+  }
+
+  auto* svg_element = DynamicTo<SVGElement>(element);
+  if (svg_element && !RuntimeEnabledFeatures::SvgIncrementalStyleEnabled()) {
     return false;
   }
 
   // Custom style callbacks can do style adjustment after style resolution.
-  if (element->HasCustomStyleCallbacks()) {
+  // SVGElement's callback only invalidates its cached SMIL base style.
+  if (element->HasCustomStyleCallbacks() && !svg_element) {
     return false;
   }
 
@@ -1654,7 +1877,14 @@ bool CanApplyInlineStyleIncrementally(Element* element,
   // style onto the base as opposed to the computed style itself,
   // and we don't support that. It should be rare to animate elements
   // _both_ with animations and mutating inline style anyway.
-  if (GetElementAnimations(state) || element->GetComputedStyle()->BaseData()) {
+  //
+  // Elements that merely declare animations or transitions (without any
+  // running) do not get a BaseData (see ApplyAnimatedStyle()), but the
+  // incremental change may still start a transition, which needs a populated
+  // StyleCascade. Hence the explicit Animations()/Transitions() checks.
+  if (GetElementAnimations(state) || element->GetComputedStyle()->BaseData() ||
+      element->GetComputedStyle()->Animations() ||
+      CanStartTransitions(element->GetComputedStyle()->Transitions())) {
     return false;
   }
 
@@ -1666,41 +1896,32 @@ bool CanApplyInlineStyleIncrementally(Element* element,
     return false;
   }
 
-  const CSSPropertyValueSet* inline_style = element->InlineStyle();
-  if (inline_style) {
-    for (const CSSPropertyValue& property : inline_style->Properties()) {
-      // If a script mutated inline style properties that are not idempotent,
-      // we would not normally even reach this path (we wouldn't get a changed
-      // signal saying “inline incremental style modified”, just “style
-      // modified”). However, we could have such properties set on inline style
-      // _before_ this calculation, and their continued existence blocks us from
-      // reusing the style (because e.g. the StyleAdjuster is not necessarily
-      // idempotent in such cases).
-      if (!CSSProperty::Get(property.PropertyID()).IsIdempotent()) {
-        return false;
-      }
-
-      // Variables and reverts are resolved in StyleCascade, which we don't run
-      // in this path; thus, we cannot support them.
-      if (property.Value().IsUnparsedDeclaration() ||
-          property.Value().IsPendingSubstitutionValue() ||
-          property.Value().IsRevertValue() ||
-          property.Value().IsRevertLayerValue()) {
-        return false;
-      }
-      // Even though they are not substitution functions (and therefore not
-      // covered by the unparsed/pending-substitution value check above),
-      // anchor() and anchor-size() functions can still become IACVT,
-      // which must be handled by the StyleCascade.
-      if (auto* math_function =
-              DynamicTo<CSSMathFunctionValue>(property.Value());
-          math_function && math_function->HasAnchorFunctions()) {
-        return false;
-      }
+  if (svg_element) {
+    // Theme adjustment still runs after decoration propagation and can
+    // override SVG display even when the effective appearance is none.
+    if (StyleAdjuster::MayAdjustStyleForTheme(*element->GetComputedStyle())) {
+      return false;
+    }
+    // Attribute invalidation does not upgrade an already pending independent
+    // change for attr() dependencies. Recompute those values through the
+    // cascade.
+    if (element->GetComputedStyle()->HasAttrFunction() ||
+        element->PseudoElementStylesDependOnAttr()) {
+      return false;
+    }
+    // SMIL override values need the full cascade. Otherwise, presentation-
+    // attribute values must be safe to retain or reapply without that cascade.
+    if (svg_element->HasSMILAnimations() ||
+        !CanReapplyPropertySet(element->PresentationAttributeStyle(),
+                               /*incremental_properties_only=*/true,
+                               /*is_svg=*/true)) {
+      return false;
     }
   }
 
-  return true;
+  return CanReapplyPropertySet(element->InlineStyle(),
+                               /*incremental_properties_only=*/false,
+                               /*is_svg=*/svg_element != nullptr);
 }
 
 // This is the core of computing base style for a given element, ie., the style
@@ -1829,19 +2050,47 @@ void StyleResolver::ApplyBaseStyleNoCache(
     }
   }
 
-  CacheSuccess cache_success =
-      ApplyMatchedCache(state, style_request, match_result);
+  StyleAdjuster::ElementTypeForCache element_type_for_cache;
+  CacheSuccess cache_success = ApplyMatchedCache(
+      state, style_request, match_result, element_type_for_cache);
   ComputedStyleBuilder& builder = state.StyleBuilder();
 
-  if (style_recalc_context.is_ensuring_style &&
-      style_recalc_context.is_outside_flat_tree) {
-    builder.SetIsEnsuredOutsideFlatTree();
+  Element* element_if_not_pseudo =
+      IsForPseudoElement(*element, style_request) ? nullptr : element;
+  if (cache_success.IsHit()) {
+    if (!cache_success.IsStyleAdjusted()) {
+      StyleAdjuster::AdjustComputedStyle(state, element_if_not_pseudo);
+    }
+  } else {
+    ApplyPropertiesFromCascade(state, cascade);
+
+    // Cache whether our original display is inline. (This needs to be done
+    // after the properties have been applied, and before the StyleAdjuster
+    // modifies Display(). On a cache hit, we'll just copy this value
+    // from the cached element.)
+    builder.SetIsOriginalDisplayInlineType(
+        ComputedStyle::IsDisplayInlineType(builder.Display()));
+
+    if (element_type_for_cache.CacheEntryIsStyleAdjusted()) {
+      StyleAdjuster::AdjustComputedStyle(state, element_if_not_pseudo);
+      MaybeAddToMatchedPropertiesCache(state, cache_success.key,
+                                       element_type_for_cache);
+    } else {
+      MaybeAddToMatchedPropertiesCache(state, cache_success.key,
+                                       /*element_type=*/{});
+      StyleAdjuster::AdjustComputedStyle(state, element_if_not_pseudo);
+    }
   }
 
-  if (!cache_success.IsHit()) {
-    ApplyPropertiesFromCascade(state, cascade);
-    MaybeAddToMatchedPropertiesCache(state, cache_success.key);
-  }
+  StyleAdjuster::RunUncacheableStyleAdjustment(
+      builder, *element,
+      state.IsForPseudoElement() ? state.GetPseudoElement() : element,
+      state.GetStyledElement(), state.ParentStyle());
+
+  // Everything below here depends on the MatchResult flags
+  // (e.g., what selectors were used to find the matched properties),
+  // not the matched properties themselves. Thus, we should not cache them
+  // in the MPC, which is primarily keyed by which properties matched.
 
   // TODO(crbug.com/1024156): do this for CustomHighlightNames too, so we
   // can remove the cache-busting for ::highlight() in IsStyleCacheable
@@ -1849,6 +2098,8 @@ void StyleResolver::ApplyBaseStyleNoCache(
       match_result.HasNonUniversalHighlightPseudoStyles());
   builder.SetHasNonUaHighlightPseudoStyles(
       match_result.HasNonUaHighlightPseudoStyles());
+  builder.SetHasCustomHighlightUniversalSelector(
+      match_result.HasCustomHighlightUniversalSelector());
   builder.SetHighlightsDependOnSizeContainerQueries(
       match_result.HighlightsDependOnSizeContainerQueries());
 
@@ -1860,6 +2111,9 @@ void StyleResolver::ApplyBaseStyleNoCache(
   }
   if (match_result.HasFlag(MatchFlag::kAffectedByHover)) {
     builder.SetAffectedByHover();
+  }
+  if (match_result.HasFlag(MatchFlag::kAffectedByNonSubjectHoverSelector)) {
+    builder.SetAffectedByNonSubjectHoverSelector();
   }
   if (match_result.HasFlag(MatchFlag::kAffectedByActive)) {
     builder.SetAffectedByActive();
@@ -1888,8 +2142,8 @@ void StyleResolver::ApplyBaseStyleNoCache(
   if (match_result.DependsOnDynamicViewportUnits()) {
     builder.SetHasDynamicViewportUnits();
   }
-  if (match_result.DependsOnRootFontContainerQueries()) {
-    builder.SetHasRootFontRelativeUnits();
+  if (match_result.DependsOnRootUnitContainerQueries()) {
+    builder.SetHasRootRelativeUnits();
   }
   if (match_result.ConditionallyAffectsAnimations()) {
     state.SetConditionallyAffectsAnimations();
@@ -1899,13 +2153,12 @@ void StyleResolver::ApplyBaseStyleNoCache(
   }
   builder.SetPseudoElementStyles(match_result.PseudoElementStyles().Bits());
 
-  if (element->IsPseudoElement()) {
-    state.StyleBuilder().SetStyleType(element->GetPseudoIdForStyling());
-  }
-
   // Now we're done with all operations that may overwrite InsideLink,
   // so we can set it once and for all.
   builder.SetInsideLink(state.InsideLink());
+
+  // Finally, some random stuff not related to neither MatchResult nor
+  // the matched properties.
 
   ApplyCallbackSelectors(state);
   if (element->IsLink() && (element->HasTagName(html_names::kATag) ||
@@ -1913,28 +2166,19 @@ void StyleResolver::ApplyBaseStyleNoCache(
     ApplyDocumentRulesSelectors(state, To<ContainerNode>(&element->TreeRoot()));
   }
 
-  // Cache our if our original display is inline.
-  builder.SetIsOriginalDisplayInlineType(
-      ComputedStyle::IsDisplayInlineType(builder.Display()));
-
-  StyleAdjuster::AdjustComputedStyle(
-      state, IsForPseudoElement(*element, style_request) ? nullptr : element);
-
   ApplyAnchorData(state);
 }
 
 // In the normal case, just a forwarder to ApplyBaseStyleNoCache(); see that
 // function for the meat of the computation. However, this is where the
 // “computed base style optimization” is applied if possible, and also
-// incremental inline style updates:
+// incremental style updates:
 //
-// If we have an existing computed style, and the only changes have been
-// mutations of independent properties on the element's inline style
-// (see CanApplyInlineStyleIncrementally() for the precise conditions),
-// we may reuse the old computed style and just reapply the element's
-// inline style on top of it. This allows us to skip collecting elements
-// and computing the full cascade, which can be a significant win when
-// animating elements via inline style from JavaScript.
+// If we have an existing computed style and the only changes are eligible
+// independent mutations (see CanApplyStyleIncrementally()), we can clone the
+// previous style and apply the element's style values on top of it. This skips
+// matching stylesheet rules and computing the full cascade, which can be a
+// significant win when animating elements via inline style from JavaScript.
 void StyleResolver::ApplyBaseStyle(
     Element* element,
     const StyleRecalcContext& style_recalc_context,
@@ -1980,11 +2224,10 @@ void StyleResolver::ApplyBaseStyle(
   }
 
   if (style_recalc_context.can_use_incremental_style &&
-      CanApplyInlineStyleIncrementally(element, state, style_request)) {
-    // We are in a situation where we can reuse the old style
-    // and just apply the element's inline style on top of it
-    // (see the function comment). This is also known as
-    // MISU (More Incremental Style Updates).
+      CanApplyStyleIncrementally(element, state, style_request)) {
+    // Reuse the previous style and apply the whole inline style, not just the
+    // changed properties: invalidation does not track individual declarations.
+    // This optimization is also known as MISU (More Incremental Style Updates).
     state.CreateNewClonedStyle(*element->GetComputedStyle());
 
     // This is always false when creating a new style, but is not reset
@@ -1994,6 +2237,27 @@ void StyleResolver::ApplyBaseStyle(
     state.StyleBuilder().ResetSkipsContents();
 
     CSSProperty::Flags author_flags = 0;
+
+    bool applied_svg_presentation_attribute_style = false;
+    if (IsA<SVGElement>(*element)) {
+      const CSSPropertyValueSet* presentation_style =
+          element->PresentationAttributeStyle();
+      if (presentation_style) {
+        for (const CSSPropertyValue& property :
+             presentation_style->Properties()) {
+          if (!CSSProperty::Get(property.PropertyID())
+                   .SupportsIncrementalStyle()) {
+            continue;
+          }
+          // Match the full cascade's document scope for presentation hints,
+          // unlike inline style, which uses the element's tree scope.
+          StyleBuilder::ApplyProperty(
+              property.Name(), state,
+              property.Value().EnsureScopedValue(&element->GetDocument()));
+          applied_svg_presentation_attribute_style = true;
+        }
+      }
+    }
 
     const CSSPropertyValueSet* inline_style = element->InlineStyle();
     if (inline_style) {
@@ -2015,6 +2279,10 @@ void StyleResolver::ApplyBaseStyle(
     // Thus, we do not need to reset the author flags; they can only go
     // from unset to set or from set to set.
     state.SetComputedStyleFlagsFromAuthorFlags(author_flags);
+    if (applied_svg_presentation_attribute_style) {
+      INCREMENT_STYLE_STATS_COUNTER(GetDocument().GetStyleEngine(),
+                                    svg_presentation_attribute_styles_used, 1);
+    }
 
     // Sets flags related to length unit conversions which may have taken
     // place during StyleBuilder::ApplyProperty.
@@ -2022,6 +2290,11 @@ void StyleResolver::ApplyBaseStyle(
 
     StyleAdjuster::AdjustComputedStyle(
         state, IsForPseudoElement(*element, style_request) ? nullptr : element);
+    StyleAdjuster::RunUncacheableStyleAdjustment(
+        state.StyleBuilder(), *element,
+        IsForPseudoElement(*element, style_request) ? state.GetPseudoElement()
+                                                    : element,
+        state.GetStyledElement(), state.ParentStyle());
 
     // Normally done by StyleResolver::MaybeAddToMatchedPropertiesCache(),
     // when applying the cascade. Note that this is probably redundant
@@ -2154,7 +2427,7 @@ class ViewportSizeChangeScopeForPrinting {
   std::optional<PhysicalSize> document_icb_size_;
 };
 
-const ComputedStyle* StyleResolver::StyleForPage(uint32_t page_index,
+const ComputedStyle& StyleResolver::StyleForPage(uint32_t page_index,
                                                  const AtomicString& page_name,
                                                  float page_fitting_scale,
                                                  bool ignore_author_style) {
@@ -2174,7 +2447,7 @@ const ComputedStyle* StyleResolver::StyleForPage(uint32_t page_index,
   StyleResolverState state(GetDocument(), *root_element,
                            nullptr /* StyleRecalcContext */,
                            StyleRequest(parent_style));
-  state.CreateNewStyle(*InitialStyleForElement(), *parent_style);
+  state.CreateNewStyle(InitialStyleForElement(), *parent_style);
 
   auto& builder = state.StyleBuilder();
   // Page boxes are blocks.
@@ -2190,10 +2463,9 @@ const ComputedStyle* StyleResolver::StyleForPage(uint32_t page_index,
                               page_index, page_name,
                               cascade.MutableMatchResult());
 
-  collector.MatchPageRules(
-      CSSDefaultStyleSheets::Instance().DefaultPrintStyle(),
-      CascadeOrigin::kUserAgent, nullptr /* tree_scope */,
-      nullptr /* layer_map */);
+  collector.MatchPageRules(CSSDefaultStyleSheets::Instance().DefaultHtmlStyle(),
+                           CascadeOrigin::kUserAgent, nullptr /* tree_scope */,
+                           nullptr /* layer_map */);
 
   // Calling this function without being in print mode is unusual and special,
   // but it happens from unit tests, if nothing else.
@@ -2242,7 +2514,7 @@ const ComputedStyle* StyleResolver::StyleForPage(uint32_t page_index,
   state.LoadPendingResources();
 
   // Now return the style.
-  return state.TakeStyle();
+  return *state.TakeStyle();
 }
 
 void StyleResolver::StyleForPageMargins(const ComputedStyle& page_style,
@@ -2286,7 +2558,7 @@ void StyleResolver::StyleForPageMargins(const ComputedStyle& page_style,
     StyleResolverState margin_state(GetDocument(), *root_element,
                                     /*StyleRecalcContext=*/nullptr,
                                     StyleRequest(&page_style));
-    margin_state.CreateNewStyle(*InitialStyleForElement(), page_style);
+    margin_state.CreateNewStyle(InitialStyleForElement(), page_style);
     margin_state.StyleBuilder().SetDisplay(EDisplay::kBlock);
     margin_state.StyleBuilder().SetIsPageMarginBox(true);
 
@@ -2295,7 +2567,7 @@ void StyleResolver::StyleForPageMargins(const ComputedStyle& page_style,
         &page_style, entry.at_rule_id, page_index, page_name,
         margin_cascade.MutableMatchResult());
     margin_rule_collector.MatchPageRules(
-        CSSDefaultStyleSheets::Instance().DefaultPrintStyle(),
+        CSSDefaultStyleSheets::Instance().DefaultHtmlStyle(),
         CascadeOrigin::kUserAgent, /*tree_scope=*/nullptr,
         /*layer_map=*/nullptr);
 
@@ -2320,25 +2592,29 @@ void StyleResolver::LoadPaginationResources() {
   // loaded. As it is now, only resources needed on the first page (with no page
   // name) will be loaded. Any resource inside a non-empty @page selector
   // (unless it happens to match the first page) will be missing.
-  const ComputedStyle* page_style = StyleForPage(0, /*page_name=*/g_null_atom);
+  const ComputedStyle& page_style = StyleForPage(0, /*page_name=*/g_null_atom);
   PageMarginsStyle ignored;
-  StyleForPageMargins(*page_style, 0, /*page_name=*/g_null_atom, &ignored);
+  StyleForPageMargins(page_style, 0, /*page_name=*/g_null_atom, &ignored);
 }
 
 const ComputedStyle& StyleResolver::InitialStyle() const {
-  DCHECK(initial_style_);
+  if (!initial_style_) {
+    initial_style_ = CreateInitialStyle();
+  }
   return *initial_style_;
 }
 
+void StyleResolver::InvalidateInitialStyle() {
+  initial_style_ = nullptr;
+}
+
 ComputedStyleBuilder StyleResolver::CreateComputedStyleBuilder() const {
-  DCHECK(initial_style_);
-  return ComputedStyleBuilder(*initial_style_);
+  return ComputedStyleBuilder(InitialStyle());
 }
 
 ComputedStyleBuilder StyleResolver::CreateComputedStyleBuilderInheritingFrom(
     const ComputedStyle& parent_style) const {
-  DCHECK(initial_style_);
-  return ComputedStyleBuilder(*initial_style_, parent_style);
+  return ComputedStyleBuilder(InitialStyle(), parent_style);
 }
 
 float StyleResolver::InitialZoom() const {
@@ -2347,6 +2623,12 @@ float StyleResolver::InitialZoom() const {
     return !document.Printing() ? frame->LayoutZoomFactor() : 1;
   }
   return 1;
+}
+
+const ComputedStyle& StyleResolver::CreateInitialStyle() const {
+  ComputedStyleBuilder builder(ComputedStyle::GetInitialStyleSingleton());
+  SetZoomedInitialLineWidths(InitialZoom(), builder);
+  return *builder.TakeStyle();
 }
 
 ComputedStyleBuilder StyleResolver::InitialStyleBuilderForElement() const {
@@ -2388,8 +2670,8 @@ ComputedStyleBuilder StyleResolver::InitialStyleBuilderForElement() const {
   return builder;
 }
 
-const ComputedStyle* StyleResolver::InitialStyleForElement() const {
-  return InitialStyleBuilderForElement().TakeStyle();
+const ComputedStyle& StyleResolver::InitialStyleForElement() const {
+  return *InitialStyleBuilderForElement().TakeStyle();
 }
 
 const ComputedStyle* StyleResolver::StyleForText(Text* text_node) {
@@ -2401,11 +2683,6 @@ const ComputedStyle* StyleResolver::StyleForText(Text* text_node) {
     }
   }
   return nullptr;
-}
-
-void StyleResolver::AddMatchedRulesToTracker(
-    const ElementRuleCollector& collector) {
-  collector.AddMatchedRulesToTracker(tracker_);
 }
 
 StyleRuleList* StyleResolver::StyleRulesForElement(Element* element,
@@ -2442,18 +2719,18 @@ StyleResolver::CascadedValuesForElement(Element* element, PseudoId pseudo_id) {
 
 Element* StyleResolver::FindContainerForElement(
     Element* element,
-    const ContainerSelector& container_selector,
-    const TreeScope* selector_tree_scope) {
+    const ContainerSelector& container_selector) {
   CHECK(element);
   Element* start_candidate = FlatTreeTraversal::ParentElement(*element);
   if (PseudoElement* pseudo_element = DynamicTo<PseudoElement>(element)) {
     if (pseudo_element->IsLayoutSiblingOfOriginatingElement() &&
-        container_selector.SelectsSizeContainers()) {
+        (container_selector.SelectsSizeContainers() ||
+         pseudo_element->GetPseudoId() == kPseudoIdSkeleton)) {
       start_candidate = FlatTreeTraversal::ParentElement(*start_candidate);
     }
   }
-  return ContainerQueryEvaluator::FindContainer(
-      start_candidate, container_selector, selector_tree_scope);
+  return ContainerQueryEvaluator::FindContainer(start_candidate,
+                                                container_selector);
 }
 
 RuleIndexList* StyleResolver::PseudoCSSRulesForElement(
@@ -2474,10 +2751,6 @@ RuleIndexList* StyleResolver::PseudoCSSRulesForElement(
   collector.SetMode(SelectorChecker::kCollectingCSSRules);
   CollectPseudoRulesForElement(*element, collector, pseudo_id, pseudo_argument,
                                rules_to_include);
-
-  if (tracker_) {
-    AddMatchedRulesToTracker(collector);
-  }
   return collector.MatchedCSSRuleList();
 }
 
@@ -2550,8 +2823,20 @@ bool StyleResolver::ApplyAnimatedStyle(
     return false;
   }
 
+  StyleEngine::InApplyAnimatedStyleScope in_apply_animated_style_scope(
+      GetDocument().GetStyleEngine());
+
   if (HasTimelines(state)) {
     CSSAnimations::CalculateTimelineUpdate(
+        state.AnimationUpdate(), *animating_element, state.StyleBuilder());
+  }
+
+  // Animation style changes reuse the base style, so they can't change the
+  // declared triggers.
+  if (RuntimeEnabledFeatures::AnimationTriggerEnabled() &&
+      state.CanTriggerAnimations() &&
+      !IsAnimationStyleChange(*animating_element) && HasNamedTriggers(state)) {
+    CSSAnimations::CalculateNamedTriggerUpdate(
         state.AnimationUpdate(), *animating_element, state.StyleBuilder());
   }
 
@@ -2576,13 +2861,18 @@ bool StyleResolver::ApplyAnimatedStyle(
 
   CSSAnimations::CalculateAnimationUpdate(
       state.AnimationUpdate(), *animating_element, element,
-      state.StyleBuilder(), state.ParentStyle(), this,
+      state.StyleBuilder(), state.OldStyle(), state.ParentStyle(), this,
       state.CanTriggerAnimations());
   CSSAnimations::CalculateTransitionUpdate(
       state.AnimationUpdate(), *animating_element, state.StyleBuilder(),
       state.OldStyle(), style_recalc_context, state.CanTriggerAnimations());
 
   bool apply = state.AnimationUpdate().HasActiveInterpolations();
+  if (!apply && !animating_element->HasAnimations() &&
+      state.AnimationUpdate().IsEmpty()) {
+    state.StyleBuilder().SetBaseData(nullptr);
+    return false;
+  }
   if (apply) {
     const ActiveInterpolationsMap& animations =
         state.AnimationUpdate().ActiveInterpolationsForAnimations();
@@ -2628,8 +2918,9 @@ bool StyleResolver::ApplyAnimatedStyle(
   }
   CSSAnimations::CalculateCompositorAnimationUpdate(
       state.AnimationUpdate(), *animating_element, element,
-      *state.StyleBuilder().GetBaseComputedStyle(), state.ParentStyle(),
-      WasViewportResized(), state.AffectsCompositorSnapshots());
+      *state.StyleBuilder().GetBaseComputedStyle(), state.OldStyle(),
+      state.ParentStyle(), WasViewportResized(),
+      state.AffectsCompositorSnapshots());
   CSSAnimations::SnapshotCompositorKeyframes(
       *animating_element, state.AnimationUpdate(),
       *state.StyleBuilder().GetBaseComputedStyle(), state.ParentStyle());
@@ -2640,8 +2931,7 @@ bool StyleResolver::ApplyAnimatedStyle(
 }
 
 void StyleResolver::ApplyAnchorData(StyleResolverState& state) {
-  if (AnchorEvaluator* evaluator =
-          state.CssToLengthConversionData().GetAnchorEvaluator()) {
+  if (AnchorEvaluator* evaluator = state.GetAnchorEvaluator()) {
     // Pre-compute anchor-center offset so that the OOF layout code does not
     // need to set up an AnchorEvaluator but simply retrieve the offsets from
     // the ComputedStyle.
@@ -2659,11 +2949,23 @@ void StyleResolver::ApplyAnchorData(StyleResolverState& state) {
 StyleResolver::FindKeyframesRuleResult StyleResolver::FindKeyframesRule(
     const Element* element,
     const Element* animating_element,
-    const AtomicString& animation_name) {
+    const AtomicString& animation_name,
+    const TreeScope* name_tree_scope) {
   HeapVector<Member<ScopedStyleResolver>, 8> resolvers;
-  CollectScopedResolversForHostedShadowTrees(*element, resolvers);
-  if (ScopedStyleResolver* scoped_resolver = ScopedResolverFor(*element)) {
-    resolvers.push_back(scoped_resolver);
+
+  if (name_tree_scope) {
+    // When a specific tree scope is provided (e.g. from a ::part() rule),
+    // look up @keyframes in that scope rather than the element's.
+    if (ScopedStyleResolver* resolver =
+            name_tree_scope->GetScopedStyleResolver()) {
+      resolvers.push_back(resolver);
+    }
+  }
+  if (resolvers.empty()) {
+    CollectScopedResolversForHostedShadowTrees(*element, resolvers);
+    if (ScopedStyleResolver* scoped_resolver = ScopedResolverFor(*element)) {
+      resolvers.push_back(scoped_resolver);
+    }
   }
 
   for (auto& resolver : resolvers) {
@@ -2724,7 +3026,8 @@ void StyleResolver::ClearResizedForViewportUnits() {
 StyleResolver::CacheSuccess StyleResolver::ApplyMatchedCache(
     StyleResolverState& state,
     const StyleRequest& style_request,
-    const MatchResult& match_result) {
+    const MatchResult& match_result,
+    StyleAdjuster::ElementTypeForCache& element_type_for_style_adjuster) {
   Element& element = state.GetElement();
 
   // Add in a couple of fields from the parent to the hash; this reduces the
@@ -2739,6 +3042,8 @@ StyleResolver::CacheSuccess StyleResolver::ApplyMatchedCache(
   inherited_hash ^= state.ParentStyle()->HashInheritedBitFields();
   inherited_hash ^= HashFloat(
       state.ParentStyle()->GetFont()->GetFontDescription().ComputedSize());
+  // Used by the StyleAdjuster.
+  inherited_hash ^= HashInt(state.LayoutParentStyle()->Display());
   MatchedPropertiesCache::Key key(
       match_result,
       MatchedPropertiesCache::Key::AdditionalHash(inherited_hash));
@@ -2753,8 +3058,15 @@ StyleResolver::CacheSuccess StyleResolver::ApplyMatchedCache(
     can_use_cache = false;
   }
 
+  element_type_for_style_adjuster = StyleAdjuster::GetElementTypeCacheKey(
+      *state.LayoutParentStyle(), element);
+
+  PseudoId style_type = FindStyleType(element, style_request);
   const CachedMatchedProperties::Entry* cached_matched_properties =
-      can_use_cache ? matched_properties_cache_.Find(key, state) : nullptr;
+      can_use_cache
+          ? matched_properties_cache_.Find(key, element_type_for_style_adjuster,
+                                           style_type, state)
+          : nullptr;
 
   if (cached_matched_properties) {
     INCREMENT_STYLE_STATS_COUNTER(GetDocument().GetStyleEngine(),
@@ -2766,13 +3078,21 @@ StyleResolver::CacheSuccess StyleResolver::ApplyMatchedCache(
     InitStyle(element, style_request, *style_to_clone, style_to_clone,
               style_to_clone, state);
 
+    ComputedStyleBuilder& builder = state.StyleBuilder();
+
     if (cached_matched_properties->computed_style->CanAffectAnimations()) {
       // Need to set this flag from the cached ComputedStyle to make
       // ShouldStoreOldStyle() correctly return true. We do not collect matching
       // rules when the cache is hit, and the flag is set as part of that
       // process for the full style resolution.
-      state.StyleBuilder().SetCanAffectAnimations();
+      builder.SetCanAffectAnimations();
     }
+
+    // See the non-MPC-hit case in ApplyBaseStyleNoCache for comments.
+    // (It is possible that we should just copy almost all extra_fields
+    // on an MPC hit?)
+    builder.SetIsOriginalDisplayInlineType(
+        style_to_clone->IsOriginalDisplayInlineType());
 
     // If the cache item parent style has identical inherited properties to
     // the current parent style then the resulting style will be identical
@@ -2783,7 +3103,7 @@ StyleResolver::CacheSuccess StyleResolver::ApplyMatchedCache(
     // ApplyProperty, hence we'll never set the flag on the parent.
     // (We do the same thing for independently inherited properties in
     // Element::RecalcOwnStyle().)
-    if (state.StyleBuilder().HasExplicitInheritance()) {
+    if (builder.HasExplicitInheritance()) {
       state.ParentStyle()->SetChildHasExplicitInheritance();
     }
     state.UpdateFont();
@@ -2792,15 +3112,18 @@ StyleResolver::CacheSuccess StyleResolver::ApplyMatchedCache(
     // style and inheritance accounted for. We'll return a cache
     // miss, which will cause the caller to apply all the matched
     // properties on top of it.
-    //
-    // We use a different initial_style for <img> elements to match the
-    // overrides in html.css. This avoids allocation overhead from copy-on-write
-    // when these properties are set only via UA styles. The overhead shows up
-    // on MotionMark, which stress-tests this code. See crbug.com/1369454 for
-    // details.
-    const ComputedStyle& initial_style = *initial_style_;
-    InitStyle(element, style_request, initial_style, state.ParentStyle(),
+    InitStyle(element, style_request, InitialStyle(), state.ParentStyle(),
               state.OriginatingElementStyle(), state);
+
+    // Initial <line-width>s come from `InitialStyle()` zoomed by
+    // `InitialZoom()`. Re-zoom them for an inherited effective zoom (e.g. from
+    // an ancestor's CSS zoom). Highlights clone the parent style instead, and
+    // the element's own zoom is handled later in the cascade.
+    if (!state.IsForHighlight() &&
+        state.ParentStyle()->EffectiveZoom() != InitialZoom()) {
+      SetZoomedInitialLineWidths(state.ParentStyle()->EffectiveZoom(),
+                                 state.StyleBuilder());
+    }
 
     ExpandInheritedVisitedProperties(state);
 
@@ -2829,14 +3152,16 @@ StyleResolver::CacheSuccess StyleResolver::ApplyMatchedCache(
 
 void StyleResolver::MaybeAddToMatchedPropertiesCache(
     StyleResolverState& state,
-    const MatchedPropertiesCache::Key& key) {
+    const MatchedPropertiesCache::Key& key,
+    StyleAdjuster::ElementTypeForCache element_type) {
   state.LoadPendingResources();
 
   if (key.IsCacheable() && MatchedPropertiesCache::IsCacheable(state)) {
     INCREMENT_STYLE_STATS_COUNTER(GetDocument().GetStyleEngine(),
                                   matched_property_cache_added, 1);
     matched_properties_cache_.Add(
-        key, state.StyleBuilder().CloneStyle(), state.ParentStyle(),
+        key, element_type, state.StyleBuilder().CloneStyle(),
+        state.ParentStyle(), state.LayoutParentStyle(),
         state.IsForHighlight() ? state.OriginatingElementStyle() : nullptr);
   }
 }
@@ -2884,6 +3209,14 @@ bool StyleResolver::CanReuseBaseComputedStyle(const StyleResolverState& state) {
     }
   }
 
+  // Zoom scales every length resolved against the base style (unlike the
+  // narrower font / line-height cases above), so any interpolated zoom value
+  // makes the cached lengths stale.
+  if (RuntimeEnabledFeatures::CSSZoomAnimationEnabled() &&
+      CSSAnimations::IsAnimatingZoomProperty(element_animations)) {
+    return false;
+  }
+
   // Normally, we apply all active animation effects on top of the style created
   // by regular CSS declarations. However, !important declarations have a
   // higher priority than animation effects [1]. If we're currently animating
@@ -2893,10 +3226,6 @@ bool StyleResolver::CanReuseBaseComputedStyle(const StyleResolverState& state) {
   if (CSSAnimations::IsAnimatingStandardProperties(
           element_animations, base_data->GetBaseImportantSet(),
           KeyframeEffect::kDefaultPriority)) {
-    return false;
-  }
-
-  if (TextAutosizingMultiplierChanged(state, *base_style)) {
     return false;
   }
 
@@ -2911,6 +3240,16 @@ bool StyleResolver::CanReuseBaseComputedStyle(const StyleResolverState& state) {
     // TODO(crbug.com/41483417): Enable this optimization for styles with
     // anchor queries.
     return false;
+  }
+
+  // If the base style was generated for 'display: none', resources (StyleImage
+  // etc) may still be pending. Animating the 'display' property in such a case
+  // can produce a computed style with pending resources. See also comment in
+  // `StyleResolverState::LoadPendingResources`.
+  if (base_style->Display() == EDisplay::kNone) {
+    if (CSSAnimations::IsAnimatingDisplayProperty(element_animations)) {
+      return false;
+    }
   }
 
   return true;
@@ -2929,10 +3268,31 @@ const CSSValue* StyleResolver::ComputeValue(
     const CSSPropertyName& property_name,
     const CSSValue& value,
     CSSToLengthConversionData::Flags& flags) {
+  bool has_random = false;
+  bool has_attr = false;
+  return ComputeValue(element, property_name, value, flags, has_random,
+                      has_attr);
+}
+
+const CSSValue* StyleResolver::ComputeValue(
+    Element* element,
+    const CSSPropertyName& property_name,
+    const CSSValue& value,
+    CSSToLengthConversionData::Flags& flags,
+    bool& has_random,
+    bool& has_attr) {
+  if (!element || !element->GetComputedStyle()) {
+    return nullptr;
+  }
   Document& document = element->GetDocument();
   document.GetStyleEngine().UpdateViewportSize();
-  const ComputedStyle* base_style = element->GetComputedStyle();
   StyleResolverState state(document, *element);
+  // Constructing StyleResolverState resolves flat tree ancestors and may
+  // recalculate slot assignments, detaching unslotted elements.
+  const ComputedStyle* base_style = element->GetComputedStyle();
+  if (!base_style) {
+    return nullptr;
+  }
   state.EnsureParentStyle();
   STACK_UNINITIALIZED StyleCascade cascade(state);
   state.CreateNewClonedStyle(*base_style);
@@ -2942,9 +3302,34 @@ const CSSValue* StyleResolver::ComputeValue(
   // read out computed <image> values. Work around that DCHECK by saying this
   // style is not for a rendered element.
   state.StyleBuilder().SetIsEnsuredInDisplayNone();
+
+  // Pre-resolve any var() references in the value against the element's
+  // already-computed style. This avoids a false cycle detection that would
+  // occur when the value references the same custom property it's being set on
+  // (e.g. evaluating style(--foo: var(--foo)) in a container query).
+  const CSSValue* resolved_value = &value;
+  if (property_name.IsCustomProperty()) {
+    if (const auto* unparsed = DynamicTo<CSSUnparsedDeclarationValue>(value)) {
+      CHECK(unparsed->VariableDataValue());
+      if (unparsed->VariableDataValue()->NeedsVariableResolution()) {
+        const CSSUnparsedDeclarationValue* substituted =
+            StyleCascade::ResolveSubstitutions(
+                state, *unparsed, &element->GetTreeScope(),
+                /*mixin_parameter_bindings=*/nullptr);
+        if (substituted) {
+          resolved_value = substituted;
+        }
+      }
+    }
+  }
+
+  if (resolved_value && resolved_value->HasRandomFunctions()) {
+    has_random = true;
+  }
+
   auto* set =
       MakeGarbageCollected<MutableCSSPropertyValueSet>(state.GetParserMode());
-  set->SetProperty(property_name, value);
+  set->SetProperty(property_name, *resolved_value);
   cascade.MutableMatchResult().BeginAddingAuthorRulesForTreeScope(
       element->GetTreeScope());
   cascade.MutableMatchResult().AddMatchedProperties(
@@ -2952,14 +3337,19 @@ const CSSValue* StyleResolver::ComputeValue(
       {.origin = CascadeOrigin::kAuthor});
   cascade.Apply();
 
+  flags = state.TakeLengthConversionFlags();
+  has_attr = state.HasAttrFunction();
   if (state.HasUnsupportedGuaranteedInvalid()) {
     return nullptr;
   }
-  CSSPropertyRef property_ref(property_name, document);
-  flags = state.TakeLengthConversionFlags();
+  CSSPropertyRef property_ref(&property_name, document);
   const ComputedStyle* style = state.TakeStyle();
-  return ComputedStyleUtils::ComputedPropertyValue(property_ref.GetProperty(),
-                                                   *style);
+  const CSSValue* computed_value = ComputedStyleUtils::ComputedPropertyValue(
+      property_ref.GetProperty(), *style);
+  if (computed_value && computed_value->HasRandomFunctions()) {
+    has_random = true;
+  }
+  return computed_value;
 }
 
 const CSSValue* StyleResolver::ResolveValue(
@@ -3093,10 +3483,14 @@ void StyleResolver::ApplyPropertiesFromCascade(StyleResolverState& state,
     computed_style_bytes_used_ += sizeof(*new_style) + kOilpanOverheadBytes;
   }
 
-  // NOTE: This flag (and the length conversion flags) need to be set before the
-  // entry is added to the matched properties cache, or it will be wrong on
-  // cache hits.
-  state.StyleBuilder().SetInlineStyleLostCascade(cascade.InlineStyleLost());
+  // Set cascade-loss and length-conversion flags before caching the style.
+  // MatchedProperties::Data::is_svg_presentation_hint keeps SVG loss flags
+  // out of HTML cache hits.
+  state.StyleBuilder().SetHasIncrementalStyleBlocker(
+      cascade.InlineStyleLost() ||
+      (state.GetElement().IsSVGElement() &&
+       RuntimeEnabledFeatures::SvgIncrementalStyleEnabled() &&
+       cascade.PresentationAttributeStyleLost()));
   ApplyLengthConversionFlags(state);
 
   DCHECK(!state.GetFontBuilder().FontDirty());
@@ -3172,7 +3566,7 @@ Font* StyleResolver::ComputeFont(Element& element,
   GetDocument().GetStyleEngine().UpdateViewportSize();
   state.CreateNewClonedStyle(style);
   if (const ComputedStyle* parent_style = element.GetComputedStyle()) {
-    state.SetParentStyle(parent_style);
+    state.SetParentStyle(*parent_style);
   }
 
   for (const CSSProperty* property : properties) {
@@ -3246,17 +3640,18 @@ void StyleResolver::ExpandInheritedVisitedProperties(
 ComputedStyleBuilder StyleResolver::CreateAnonymousStyleBuilderWithDisplay(
     const ComputedStyle& parent_style,
     EDisplay display) {
-  ComputedStyleBuilder builder(*initial_style_, parent_style);
+  ComputedStyleBuilder builder(InitialStyle(), parent_style);
   builder.SetUnicodeBidi(parent_style.GetUnicodeBidi());
+  builder.SetBaseTextDecorationData(parent_style.AppliedTextDecorationData());
   builder.SetDisplay(display);
   return builder;
 }
 
-const ComputedStyle* StyleResolver::CreateAnonymousStyleWithDisplay(
+const ComputedStyle& StyleResolver::CreateAnonymousStyleWithDisplay(
     const ComputedStyle& parent_style,
     EDisplay display) {
-  return CreateAnonymousStyleBuilderWithDisplay(parent_style, display)
-      .TakeStyle();
+  return *CreateAnonymousStyleBuilderWithDisplay(parent_style, display)
+              .TakeStyle();
 }
 
 const ComputedStyle* StyleResolver::CreateInheritedDisplayContentsStyleIfNeeded(
@@ -3265,7 +3660,7 @@ const ComputedStyle* StyleResolver::CreateInheritedDisplayContentsStyleIfNeeded(
   if (parent_style.InheritedEqual(layout_parent_style)) {
     return nullptr;
   }
-  return CreateAnonymousStyleWithDisplay(parent_style, EDisplay::kInline);
+  return &CreateAnonymousStyleWithDisplay(parent_style, EDisplay::kInline);
 }
 
 #define PROPAGATE_FROM(source, getter, setter, initial) \
@@ -3318,7 +3713,7 @@ bool StyleResolver::ShouldStopBodyPropagation(const Element& body_or_html) {
                                          : WebFeature::kHTMLBodyContained);
   }
   DCHECK_EQ(contained,
-            layout_object->StyleRef().ShouldApplyAnyContainment(body_or_html))
+            layout_object->Style().ShouldApplyAnyContainment(body_or_html))
       << "Applied containment must give the same result from LayoutObject and "
          "ComputedStyle";
   return contained;
@@ -3339,8 +3734,7 @@ void StyleResolver::PropagateStyleToViewport() {
     }
   }
 
-  const ComputedStyle& viewport_style =
-      GetDocument().GetLayoutView()->StyleRef();
+  const ComputedStyle& viewport_style = GetDocument().GetLayoutView()->Style();
   ComputedStyleBuilder new_viewport_style_builder(viewport_style);
   bool changed = false;
   bool update_scrollbar_style = false;
@@ -3355,7 +3749,6 @@ void StyleResolver::PropagateStyleToViewport() {
                    TextDirection::kLtr);
   }
 
-  // TODO(crbug.com/429459566): Add propagation of image-animation property.
   // Background
   {
     const ComputedStyle* background_style = document_element_style;
@@ -3370,8 +3763,15 @@ void StyleResolver::PropagateStyleToViewport() {
     Color background_color = Color::kTransparent;
     FillLayer background_layers(EFillLayerType::kBackground, true);
     EImageRendering image_rendering = EImageRendering::kAuto;
-
     if (background_style) {
+      // CSS Image Animation intentionally not support propagation from body
+      // https://drafts.csswg.org/css-image-animation-1/#image-animation
+      if (document_element_style && document_element_style->ImageAnimation() !=
+                                        ImageAnimationEnum::kNormal) {
+        new_viewport_style_builder.SetImageAnimation(
+            document_element_style->ImageAnimation());
+        changed = true;
+      }
       background_color = background_style->VisitedDependentColor(
           GetCSSPropertyBackgroundColor());
       background_layers = background_style->BackgroundLayers();
@@ -3560,6 +3960,8 @@ void StyleResolver::PropagateStyleToViewport() {
                    SetForcedColorAdjust, EForcedColorAdjust::kAuto);
     PROPAGATE_FROM(document_element_style, ColorSchemeFlagsIsNormal,
                    SetColorSchemeFlagsIsNormal, false);
+    PROPAGATE_FROM(document_element_style, ScrollAxisLock, SetScrollAxisLock,
+                   EScrollAxisLock::kAuto);
   }
 
   changed |= PropagateScrollSnapStyleToViewport(
@@ -3571,7 +3973,7 @@ void StyleResolver::PropagateStyleToViewport() {
   }
   if (changed || update_scrollbar_style) {
     GetDocument().GetLayoutView()->SetStyle(
-        new_viewport_style_builder.TakeStyle());
+        *new_viewport_style_builder.TakeStyle());
   }
 }
 #undef PROPAGATE_VALUE
@@ -3624,7 +4026,7 @@ static Font* ComputeInitialLetterFont(const ComputedStyle& style,
 //  * inline-sizing.
 // Additionally, all of the sizing properties and box-sizing also apply to
 // initial letters (see [css-sizing-3]).
-const ComputedStyle* StyleResolver::StyleForInitialLetterText(
+const ComputedStyle& StyleResolver::StyleForInitialLetterText(
     const ComputedStyle& initial_letter_box_style,
     const ComputedStyle& paragraph_style) {
   DCHECK(paragraph_style.InitialLetter().IsNormal());
@@ -3635,7 +4037,10 @@ const ComputedStyle* StyleResolver::StyleForInitialLetterText(
       ComputeInitialLetterFont(initial_letter_box_style, paragraph_style));
   builder.SetLineHeight(Length::Fixed(builder.FontHeight()));
   builder.SetVerticalAlign(EVerticalAlign::kBaseline);
-  return builder.TakeStyle();
+  builder.SetBaseTextDecorationData(
+      initial_letter_box_style.AppliedTextDecorationData());
+  builder.SetStyleType(initial_letter_box_style.StyleType());
+  return *builder.TakeStyle();
 }
 
 StyleRulePositionTry* StyleResolver::ResolvePositionTryRule(

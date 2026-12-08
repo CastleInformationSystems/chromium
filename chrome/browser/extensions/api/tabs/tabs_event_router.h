@@ -7,11 +7,13 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_multi_source_observation.h"
 #include "base/values.h"
@@ -21,10 +23,12 @@
 #include "components/favicon/core/favicon_driver.h"
 #include "components/favicon/core/favicon_driver_observer.h"
 #include "components/performance_manager/public/decorators/page_live_state_decorator.h"
+#include "components/tab_groups/tab_group_id.h"
 #include "components/zoom/zoom_observer.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "extensions/browser/event_router.h"
 #include "extensions/browser/extension_event_histogram_value.h"
+#include "extensions/common/event_args.h"
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_ANDROID)
@@ -109,6 +113,10 @@ class TabsEventRouter : public favicon::FaviconDriverObserver,
     // Called when the pin state has changed for the given tab.
     void OnPinnedStateChanged(tabs::TabInterface* tab, bool new_pinned_state);
 
+    // Called when the group state has changed for the given tab.
+    void OnGroupChanged(tabs::TabInterface* tab,
+                        std::optional<tab_groups::TabGroupId> new_group);
+
     // Whether we are waiting to fire the 'complete' status change. This will
     // occur the first time the WebContents stops loading after the
     // NavigationEntryCommitted() method was called. The tab may go back into
@@ -120,6 +128,9 @@ class TabsEventRouter : public favicon::FaviconDriverObserver,
 
     // Callback subscription to be notified as the "pinned" state changes.
     base::CallbackListSubscription pinned_state_subscription_;
+
+    // Callback subscription to be notified as the "group" state changes.
+    base::CallbackListSubscription group_changed_subscription_;
 
     // Callback subscription to be notified as the "recently audible" state
     // changes.
@@ -183,12 +194,14 @@ class TabsEventRouter : public favicon::FaviconDriverObserver,
   void DispatchEvent(Profile* profile,
                      events::HistogramValue histogram_value,
                      const std::string& event_name,
-                     base::ListValue args,
+                     scoped_refptr<const EventArgs> args,
                      EventRouter::UserGestureState user_gesture);
 
-  // Updates the last known indices recorded in `tab_entries_` for the tabs in
-  // `tab_list`.
-  void UpdateTabIndices(TabListInterface& tab_list);
+  // Refreshes the last known index of the tabs in `tab_list` at `first_index`
+  // and after it. `first_index` is a performance optimization: an insertion,
+  // removal or move only changes the indices of the tabs from that position
+  // on, so the tabs before it are skipped. Pass 0 to refresh every tab.
+  void UpdateTabIndices(TabListInterface& tab_list, int first_index);
 
   // TabListInterfaceObserver:
   void OnTabAdded(TabListInterface& tab_list,
@@ -206,6 +219,10 @@ class TabsEventRouter : public favicon::FaviconDriverObserver,
   void OnHighlightedTabsChanged(
       TabListInterface& tab_list,
       const std::set<tabs::TabInterface*>& highlighted_tabs) override;
+  void OnWebContentsReplaced(TabListInterface& tab_list,
+                             tabs::TabInterface* tab,
+                             content::WebContents* old_contents,
+                             content::WebContents* new_contents) override;
   void OnTabListDestroyed(TabListInterface& tab_list) override;
 
   // ZoomObserver:

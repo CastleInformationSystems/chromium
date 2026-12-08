@@ -206,6 +206,7 @@ void ChromePluginPlaceholder::SetStatus(chrome::mojom::PluginStatus status) {
 }
 
 void ChromePluginPlaceholder::OnDestruct() {
+  PluginPlaceholderBase::OnDestruct();
   self_.Clear();
 }
 
@@ -224,10 +225,8 @@ void ChromePluginPlaceholder::PluginListChanged() {
   mojo::AssociatedRemote<chrome::mojom::PluginInfoHost> plugin_info_host;
   render_frame()->GetRemoteAssociatedInterfaces()->GetInterface(
       &plugin_info_host);
-  plugin_info_host->GetPluginInfo(
-      GetPluginParams().url,
-      render_frame()->GetWebFrame()->Top()->GetSecurityOrigin(), mime_type,
-      &plugin_info);
+  plugin_info_host->GetPluginInfo(GetPluginParams().url, mime_type,
+                                  &plugin_info);
   if (plugin_info->status == status_)
     return;
   blink::WebPlugin* new_plugin = ChromeContentRendererClient::CreatePlugin(
@@ -320,9 +319,7 @@ void ChromePluginPlaceholder::CustomContextMenuAction(uint32_t action) {
   }
 }
 
-void ChromePluginPlaceholder::ContextMenuClosed(
-    const GURL&,
-    const std::optional<blink::Impression>&) {
+void ChromePluginPlaceholder::ContextMenuClosed(const GURL&) {
   context_menu_client_receiver_.reset();
   render_frame()->GetWebFrame()->View()->DidCloseContextMenu();
 }

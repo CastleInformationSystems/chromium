@@ -31,7 +31,6 @@
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
 #include "components/safe_browsing/core/common/features.h"
-#include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #include "components/webui/flags/pref_service_flags_storage.h"
 #include "content/public/browser/network_service_instance.h"
 #include "net/base/features.h"
@@ -43,7 +42,7 @@
 
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/android_info.h"
-#include "chrome/browser/enterprise/util/android_enterprise_info.h"
+#include "components/policy/core/common/management/android_enterprise_info.h"
 #endif
 
 #if BUILDFLAG(IS_WIN)
@@ -141,45 +140,32 @@ bool ShouldEnableAsyncDns() {
 
 // Returns whether the Secure DNS DoH fallback behavior should be used.
 bool ShouldUseDohFallback(net::SecureDnsMode secure_dns_mode,
-                          const PrefService& local_state,
                           const DnsOverHttpsConfigSource& doh_config_source) {
   // DoH fallback is only applicable to Automatic mode.
   if (secure_dns_mode != net::SecureDnsMode::kAutomatic) {
     return false;
   }
 
-  // DoH fallback must be enabled.
-  if (!base::FeatureList::IsEnabled(
-          net::features::kAddAutomaticWithDohFallbackMode)) {
-    return false;
+  // If the feature is enabled then return the boolean value of the pref.
+  // DoH fallback is a new setting introduced in the Bundled Security Settings
+  // for Secure DNS. If the new UI is enabled to make the setting available,
+  // then just check user choice in the pref.
+  if (base::FeatureList::IsEnabled(
+          safe_browsing::kBundledSecuritySettingsSecureDnsV2)) {
+    return doh_config_source.AutomaticModeFallbackToDohEnabled();
   }
 
-  // Should use DoH fallback if local state pref enables it.
-  if (doh_config_source.AutomaticModeFallbackToDohEnabled()) {
-    return true;
-  }
-
-  // Now consider forcing DoH fallback even though it is not enabled by the
-  // user. We need to do this in order to test the feature before we include it
-  // in a security bundle. See: crbug.com/490045356
-
-  // Do not force DoH fallback if ESB is not enabled.
-  if (!safe_browsing::IsEnhancedProtectionEnabled(local_state)) {
-    return false;
-  }
-
-  // Do not force DoH fallback if the fallback pref is managed.
-  if (local_state.IsManagedPreference(
-          prefs::kDnsOverHttpsAutomaticModeFallbackToDoh)) {
-    return false;
-  }
-
-  // Lastly return whether the feature flag for forcing DoH fallback is enabled.
-  // The feature needs to be checked last, because checking the feature
-  // activates the field trial and marks the client as active in a study group.
-  return base::FeatureList::IsEnabled(
-      safe_browsing::kForceSecureDnsDohFallback);
+  return false;
 }
+
+// For insecure DNS resolution in Chrome, enables the usage of platform DNS
+// APIs, instead of Chrome's built-in DNS client.
+BASE_FEATURE(kChromeEnableDnsPlatform, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE_PARAM(bool,
+                   kChromeEnableDnsPlatformNoSystem,
+                   &kChromeEnableDnsPlatform,
+                   "no_system",
+                   false);
 
 }  // namespace
 
@@ -187,6 +173,9 @@ bool ShouldUseDohFallback(net::SecureDnsMode secure_dns_mode,
 // static
 bool StubResolverConfigReader::is_ztdns_enabled_for_testing_ = false;
 #endif
+
+// static
+bool StubResolverConfigReader::dns_overridden_for_testing_ = false;
 
 // static
 constexpr base::TimeDelta StubResolverConfigReader::kParentalControlsCheckDelay;
@@ -221,8 +210,8 @@ StubResolverConfigReader::StubResolverConfigReader(PrefService* local_state,
                      base::Unretained(this)));
 
 #if BUILDFLAG(IS_ANDROID)
-  enterprise_util::AndroidEnterpriseInfo::GetInstance()
-      ->GetAndroidEnterpriseInfoState(base::BindOnce(
+  policy::AndroidEnterpriseInfo::GetInstance()->GetAndroidEnterpriseInfoState(
+      base::BindOnce(
           &StubResolverConfigReader::OnAndroidOwnedStateCheckComplete,
           weak_factory_.GetWeakPtr()));
 #endif
@@ -332,7 +321,7 @@ StubResolverConfigReader::GetFallbackDohNameservers() {
 }
 
 void StubResolverConfigReader::OnParentalControlsDelayTimer() {
-  DCHECK(!parental_controls_delay_timer_.IsRunning());
+  CHECK(!parental_controls_delay_timer_.IsRunning(), base::NotFatalUntil::M161);
 
   // No need to act if parental controls were checked early.
   if (parental_controls_checked_)
@@ -442,15 +431,10 @@ SecureDnsConfig StubResolverConfigReader::GetAndUpdateConfiguration(
   if (secure_dns_mode != net::SecureDnsMode::kOff) {
     doh_config = net::DnsOverHttpsConfig::FromStringLax(
         GetDnsOverHttpsConfigSource()->GetDnsOverHttpsTemplates());
-    if (ShouldUseDohFallback(secure_dns_mode, *local_state_,
+    if (ShouldUseDohFallback(secure_dns_mode,
                              *GetDnsOverHttpsConfigSource())) {
-      bool fallback_pref_managed = local_state_->IsManagedPreference(
-          prefs::kDnsOverHttpsAutomaticModeFallbackToDoh);
-      mode_details = fallback_pref_managed
-                         ? SecureDnsModeDetailsForHistogram::
-                               kAutomaticWithDohFallbackByEnterprisePolicy
-                         : SecureDnsModeDetailsForHistogram::
-                               kAutomaticWithDohFallbackByUser;
+      mode_details =
+          SecureDnsModeDetailsForHistogram::kAutomaticWithDohFallbackByUser;
       fallback_doh_nameservers = GetFallbackDohNameservers();
     }
   }
@@ -464,9 +448,26 @@ SecureDnsConfig StubResolverConfigReader::GetAndUpdateConfiguration(
   }
 
   if (update_network_service) {
+    net::InsecureDnsMode insecure_dns_mode = net::InsecureDnsMode::kDisabled;
+    if (GetInsecureStubResolverEnabled()) {
+      // Platform DNS APIs query the OS resolver directly. This bypasses both
+      // test host resolver overrides and replacement `net::DnsConfig`. Fall
+      // back to the built-in DNS client whenever tests override DNS, so that
+      // tests keep resolving hosts through their own rules instead of the real
+      // OS resolver.
+      if (net::features::IsDnsPlatformSupported() &&
+          !dns_overridden_for_testing_ &&
+          base::FeatureList::IsEnabled(kChromeEnableDnsPlatform)) {
+        insecure_dns_mode = kChromeEnableDnsPlatformNoSystem.Get()
+                                ? net::InsecureDnsMode::kEnabledPlatformNoSystem
+                                : net::InsecureDnsMode::kEnabledPlatform;
+      } else {
+        insecure_dns_mode = net::InsecureDnsMode::kEnabledBuiltIn;
+      }
+    }
     content::GetNetworkService()->ConfigureStubHostResolver(
-        GetInsecureStubResolverEnabled(), GetHappyEyeballsV3Enabled(),
-        secure_dns_mode, doh_config, additional_dns_query_types_enabled,
+        insecure_dns_mode, GetHappyEyeballsV3Enabled(), secure_dns_mode,
+        doh_config, additional_dns_query_types_enabled,
         fallback_doh_nameservers);
   }
 
@@ -477,10 +478,10 @@ SecureDnsConfig StubResolverConfigReader::GetAndUpdateConfiguration(
 
 #if BUILDFLAG(IS_ANDROID)
 void StubResolverConfigReader::OnAndroidOwnedStateCheckComplete(
-    bool has_profile_owner,
-    bool has_device_owner) {
+    bool has_device_owner,
+    bool has_profile_owner) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  android_has_owner_ = has_profile_owner || has_device_owner;
+  android_has_owner_ = has_device_owner || has_profile_owner;
   // update the network service if the actual result is "true" to save time.
   if (android_has_owner_.value())
     UpdateNetworkService(false /* record_metrics */);

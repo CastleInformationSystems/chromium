@@ -13,6 +13,7 @@
 #include "base/run_loop.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "components/offline_pages/buildflags/buildflags.h"
 #include "content/browser/loader/response_head_update_params.h"
@@ -26,7 +27,8 @@
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
 #include "content/public/test/browser_task_environment.h"
-#include "content/test/test_content_browser_client.h"
+#include "content/public/test/test_content_browser_client.h"
+#include "net/base/network_handle.h"
 #include "net/cookies/site_for_cookies.h"
 #include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
 #include "net/url_request/url_request_context.h"
@@ -34,6 +36,7 @@
 #include "net/url_request/url_request_test_util.h"
 #include "services/network/public/cpp/resource_request_body.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/service_worker/embedded_worker_status.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom.h"
@@ -81,7 +84,8 @@ class ServiceWorkerControlleeRequestHandlerTest : public testing::Test {
               url,
               net::DEFAULT_PRIORITY,
               &test->url_request_delegate_,
-              TRAFFIC_ANNOTATION_FOR_TESTS)),
+              TRAFFIC_ANNOTATION_FOR_TESTS,
+              net::handles::kInvalidNetworkHandle)),
           handler_(std::make_unique<ServiceWorkerControlleeRequestHandler>(
               test->context()->AsWeakPtr(),
               /*fetch_event_client_id=*/"",
@@ -90,10 +94,12 @@ class ServiceWorkerControlleeRequestHandlerTest : public testing::Test {
               base::DoNothing())),
           service_worker_client_(test->service_worker_client_) {}
 
-    void MaybeCreateLoader() {
+    void MaybeCreateLoader(bool is_outermost_main_frame = false,
+                           BrowserContext* browser_context = nullptr) {
       network::ResourceRequest resource_request;
       resource_request.url = request_->url();
       resource_request.destination = destination_;
+      resource_request.is_outermost_main_frame = is_outermost_main_frame;
       resource_request.headers = request()->extra_request_headers();
       DCHECK(!loader_loop_.AnyQuitCalled());
       service_worker_client_->UpdateUrls(
@@ -101,7 +107,7 @@ class ServiceWorkerControlleeRequestHandlerTest : public testing::Test {
           blink::StorageKey::CreateFirstParty(
               url::Origin::Create(resource_request.url)));
       handler_->MaybeCreateLoader(
-          resource_request, nullptr,
+          resource_request, browser_context,
           base::BindOnce(
               [](base::OnceClosure closure,
                  std::optional<NavigationLoaderInterceptor::Result>
@@ -194,7 +200,9 @@ class ServiceWorkerControlleeRequestHandlerTest : public testing::Test {
     version_ = new ServiceWorkerVersion(
         registration_.get(), script_url_, blink::mojom::ScriptType::kClassic,
         1L, mojo::PendingRemote<storage::mojom::ServiceWorkerLiveVersionRef>(),
-        context()->AsWeakPtr());
+        context()->AsWeakPtr(),
+        /*creator_network_restrictions_id=*/std::nullopt,
+        /*network_restrictions_id=*/std::nullopt, PolicyContainerPolicies());
     version_->SetPolicyContainerHost(
         base::MakeRefCounted<PolicyContainerHost>(PolicyContainerPolicies()));
 
@@ -239,9 +247,12 @@ class ServiceWorkerControlleeRequestHandlerTest : public testing::Test {
   std::vector<ScopedServiceWorkerClient> service_worker_clients_;
 };
 
-class ServiceWorkerTestContentBrowserClient : public TestContentBrowserClient {
+// A test ContentBrowserClient that unconditionally denies Service Worker access
+// to simulate the embedder blocking the Service Worker.
+class DisallowServiceWorkerContentBrowserClient
+    : public TestContentBrowserClient {
  public:
-  ServiceWorkerTestContentBrowserClient() = default;
+  DisallowServiceWorkerContentBrowserClient() = default;
   AllowServiceWorkerResult AllowServiceWorker(
       const GURL& scope,
       const net::SiteForCookies& site_for_cookies,
@@ -324,7 +335,7 @@ TEST_F(ServiceWorkerControlleeRequestHandlerTest, Error) {
 }
 
 TEST_F(ServiceWorkerControlleeRequestHandlerTest, DisallowServiceWorker) {
-  ServiceWorkerTestContentBrowserClient test_browser_client;
+  DisallowServiceWorkerContentBrowserClient test_browser_client;
   ContentBrowserClient* old_browser_client =
       SetBrowserClientForTesting(&test_browser_client);
 
@@ -352,6 +363,52 @@ TEST_F(ServiceWorkerControlleeRequestHandlerTest, DisallowServiceWorker) {
   // Verify we did not use the worker.
   EXPECT_FALSE(test_resources.loader());
   EXPECT_FALSE(version_->HasControllee());
+
+  SetBrowserClientForTesting(old_browser_client);
+}
+
+// When the embedder disallows the service worker, the registration loaded
+// from storage during navigation should not be associated with the client as
+// a matching registration. Otherwise navigator.serviceWorker.ready could
+// resolve for a client the embedder intended to block.
+TEST_F(ServiceWorkerControlleeRequestHandlerTest,
+       DisallowServiceWorkerDoesNotAddMatchingRegistration) {
+  DisallowServiceWorkerContentBrowserClient test_browser_client;
+  ContentBrowserClient* old_browser_client =
+      SetBrowserClientForTesting(&test_browser_client);
+
+  // Store an activated worker.
+  version_->set_fetch_handler_type(
+      ServiceWorkerVersion::FetchHandlerType::kNotSkippable);
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+  registration_->SetActiveVersion(version_);
+  base::RunLoop loop;
+  context()->registry().StoreRegistration(
+      registration_.get(), version_.get(),
+      base::BindLambdaForTesting(
+          [&loop](blink::ServiceWorkerStatusCode status) { loop.Quit(); }));
+  loop.Run();
+  // Drop the live references so the registration must be loaded from storage
+  // by FindRegistrationForClientUrl rather than picked up via
+  // SyncMatchingRegistrations.
+  int64_t registration_id = registration_->id();
+  version_ = nullptr;
+  registration_ = nullptr;
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return !context()->GetLiveRegistration(registration_id); }));
+
+  // Conduct a main resource load.
+  ServiceWorkerRequestTestResources test_resources(
+      this, GURL("https://host/scope/doc"),
+      network::mojom::RequestDestination::kDocument);
+  test_resources.MaybeCreateLoader();
+  test_resources.WaitLoader();
+
+  // Verify we did not use the worker and did not expose the registration to
+  // the client.
+  EXPECT_FALSE(test_resources.loader());
+  EXPECT_FALSE(service_worker_client_->controller());
+  EXPECT_FALSE(service_worker_client_->MatchRegistration());
 
   SetBrowserClientForTesting(old_browser_client);
 }
@@ -560,6 +617,80 @@ TEST_F(ServiceWorkerControlleeRequestHandlerTest, NullContext) {
 
   // The host should still have the correct URL.
   EXPECT_EQ(GURL("https://host/scope/doc"), service_worker_client_->url());
+}
+
+// Verifies that when synthetic response interception is enabled for the URL, a
+// real service worker with an empty skippable fetch handler still skips
+// `ServiceWorkerMainResourceLoader` creation via `CompleteWithoutLoader()`,
+// whereas a synthetic registration (`id <=
+// kSyntheticResponseServiceWorkerRegistrationId`) creates the loader
+// (crbug.com/582423396).
+TEST_F(ServiceWorkerControlleeRequestHandlerTest,
+       SyntheticResponseSkipsRealSkippableRegistration) {
+  class SyntheticResponseContentBrowserClient
+      : public TestContentBrowserClient {
+   public:
+    bool IsServiceWorkerSyntheticResponseAllowed(BrowserContext*,
+                                                 const GURL&) override {
+      return true;
+    }
+  };
+
+  base::HistogramTester histogram_tester;
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      blink::features::kServiceWorkerSyntheticResponse);
+  SyntheticResponseContentBrowserClient test_browser_client;
+  ContentBrowserClient* old_browser_client =
+      SetBrowserClientForTesting(&test_browser_client);
+  base::ScopedClosureRunner restore_client(base::BindLambdaForTesting(
+      [&]() { SetBrowserClientForTesting(old_browser_client); }));
+
+  context()->registry().WaitForRegistrationsInitializedForTest();
+
+  // 1. Real skippable service worker (`id >= 0`, `kEmptyFetchHandler`) must
+  // assign the controller and skip loader creation despite synthetic response
+  // eligibility on the outermost main frame.
+  version_->set_fetch_handler_type(
+      ServiceWorkerVersion::FetchHandlerType::kEmptyFetchHandler);
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+  registration_->SetActiveVersion(version_);
+  base::RunLoop store_loop;
+  context()->registry().StoreRegistration(
+      registration_.get(), version_.get(),
+      base::BindLambdaForTesting([&](blink::ServiceWorkerStatusCode status) {
+        EXPECT_EQ(blink::ServiceWorkerStatusCode::kOk, status);
+        store_loop.Quit();
+      }));
+  store_loop.Run();
+
+  ServiceWorkerRequestTestResources real_resources(
+      this, GURL("https://host/scope/doc"),
+      network::mojom::RequestDestination::kDocument);
+  real_resources.MaybeCreateLoader(/*is_outermost_main_frame=*/true,
+                                   helper_->browser_context());
+  real_resources.WaitLoader();
+
+  EXPECT_FALSE(real_resources.loader());
+  EXPECT_EQ(version_.get(), service_worker_client_->controller());
+  histogram_tester.ExpectUniqueSample(
+      "ServiceWorker.FetchHandler.SkipReason",
+      ServiceWorkerControlleeRequestHandler::FetchHandlerSkipReason::
+          kSkippedForEmptyFetchHandler,
+      1);
+
+  // 2. Positive control: an origin with no real registration falls back to a
+  // synthetic registration (`kNoHandler`) and creates the loader, confirming
+  // `needs_interception_for_synthetic_response_` was active above.
+  ServiceWorkerRequestTestResources synthetic_resources(
+      this, GURL("https://no-sw.host/scope/doc"),
+      network::mojom::RequestDestination::kDocument);
+  synthetic_resources.MaybeCreateLoader(/*is_outermost_main_frame=*/true,
+                                        helper_->browser_context());
+  synthetic_resources.WaitLoader();
+
+  EXPECT_TRUE(synthetic_resources.loader());
+  histogram_tester.ExpectTotalCount("ServiceWorker.FetchHandler.SkipReason", 1);
 }
 
 #if BUILDFLAG(ENABLE_OFFLINE_PAGES)

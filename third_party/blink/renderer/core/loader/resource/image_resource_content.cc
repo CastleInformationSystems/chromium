@@ -24,6 +24,7 @@
 #include "third_party/blink/renderer/platform/loader/fetch/resource_response.h"
 #include "third_party/blink/renderer/platform/network/http_parsers.h"
 #include "third_party/blink/renderer/platform/network/mime/mime_type_registry.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/wtf/shared_buffer.h"
 #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
@@ -48,13 +49,14 @@ class NullImageResourceInfo final
 
  private:
   const KURL& Url() const override { return url_; }
+  bool IsAutomaticUpgrade() const override { return false; }
   base::TimeTicks LoadResponseEnd() const override { return base::TimeTicks(); }
   base::TimeTicks LoadStart() const override { return base::TimeTicks(); }
   base::TimeTicks LoadEnd() const override { return base::TimeTicks(); }
   base::TimeTicks DiscoveryTime() const override { return base::TimeTicks(); }
   const ResourceResponse& GetResponse() const override { return response_; }
   bool IsCacheValidator() const override { return false; }
-  bool IsAccessAllowed(
+  bool IsCorsSameOrigin(
       DoesCurrentFrameHaveSingleSecurityOrigin) const override {
     return true;
   }
@@ -173,11 +175,19 @@ void ImageResourceContent::AddObserver(ImageResourceObserver* observer) {
     }
   }
 
-  if (info_->IsCacheValidator())
+  const bool notify_during_revalidation =
+      RuntimeEnabledFeatures::StaleImageNaturalSizeDuringRevalidationEnabled();
+
+  if (!notify_during_revalidation && info_->IsCacheValidator()) {
     return;
+  }
 
   if (image_) {
     observer->ImageChanged(this, CanDeferInvalidation::kNo);
+  }
+
+  if (info_->IsCacheValidator()) {
+    return;
   }
 
   if (IsSufficientContentLoadedForPaint() && observers_.Contains(observer))
@@ -337,8 +347,9 @@ gfx::Size ImageResourceContent::IntrinsicSize(
 
 RespectImageOrientationEnum ImageResourceContent::ForceOrientationIfNecessary(
     RespectImageOrientationEnum default_orientation) const {
-  if (image_ && image_->IsBitmapImage() && !IsAccessAllowed())
+  if (image_ && image_->IsBitmapImage() && !IsCorsSameOrigin()) {
     return kRespectImageOrientation;
+  }
   return default_orientation;
 }
 
@@ -395,10 +406,11 @@ scoped_refptr<Image> ImageResourceContent::CreateImage(bool is_multipart) {
     device_pixel_ratio_header_value_ = 1.0;
     has_device_pixel_ratio_header_value_ = false;
   }
+  const bool is_cors_same_origin = response.IsCorsSameOrigin();
   if (response.MimeType() == "image/svg+xml") {
-    return SVGImage::Create(this, is_multipart);
+    return SVGImage::Create(this, is_multipart, is_cors_same_origin);
   }
-  return BitmapImage::Create(this, is_multipart);
+  return BitmapImage::Create(this, is_multipart, is_cors_same_origin);
 }
 
 void ImageResourceContent::ClearImage() {
@@ -480,10 +492,8 @@ ImageResourceContent::UpdateImageResult ImageResourceContent::UpdateImage(
     bool is_multipart) {
   TRACE_EVENT0("blink", "ImageResourceContent::updateImage");
 
-#if DCHECK_IS_ON()
-  DCHECK(!is_update_image_being_called_);
+  CHECK(!is_update_image_being_called_);
   base::AutoReset<bool> scope(&is_update_image_being_called_, true);
-#endif
 
   // Clears the existing image, if instructed by |updateImageOption|.
   switch (update_image_option) {
@@ -510,7 +520,10 @@ ImageResourceContent::UpdateImageResult ImageResourceContent::UpdateImage(
         if (!image_)
           image_ = CreateImage(is_multipart);
         DCHECK(image_);
-        size_available_ = image_->SetData(std::move(data), all_data_received);
+        // Hold a local reference across `SetData()` as defense-in-depth in
+        // case `image_` is cleared before `SetData()` returns.
+        scoped_refptr<Image> image = image_;
+        size_available_ = image->SetData(std::move(data), all_data_received);
         DCHECK(all_data_received ||
                size_available_ !=
                    Image::kSizeAvailableAndLoadingAsynchronously);
@@ -523,15 +536,14 @@ ImageResourceContent::UpdateImageResult ImageResourceContent::UpdateImage(
         return UpdateImageResult::kNoDecodeError;
 
       if (image_) {
-        // Mime type could be null, see https://crbug.com/1485926.
-        if (!image_->MimeType()) {
-          return UpdateImageResult::kShouldDecodeError;
-        }
+        // The MIME type can be null if no decoder was found.
+        const AtomicString& mime_type = image_->MimeType();
         const HashSet<String>* unsupported_mime_types =
             info_->GetUnsupportedImageMimeTypes();
-        if (unsupported_mime_types &&
-            unsupported_mime_types->Contains(image_->MimeType())) {
-          return UpdateImageResult::kShouldDecodeError;
+        if (mime_type && unsupported_mime_types &&
+            unsupported_mime_types->Contains(mime_type)) {
+          // Drop the Image, simulating a missing decoder.
+          image_ = nullptr;
         }
       }
 
@@ -580,15 +592,18 @@ ImageDecoder::CompressionFormat ImageResourceContent::GetCompressionFormat()
                                             GetResponse().HttpContentType());
 }
 
+std::optional<size_t> ImageResourceContent::ImageDataSize() const {
+  if (image_ && image_->HasData()) {
+    return image_->DataSize();
+  }
+  return std::nullopt;
+}
+
 uint64_t ImageResourceContent::ContentSizeForEntropy() const {
   int64_t resource_length = GetResponse().ExpectedContentLength();
   if (resource_length <= 0) {
-    if (image_ && image_->HasData()) {
-      // WPT and LayoutTests server returns -1 or 0 for the content length.
-      resource_length = image_->DataSize();
-    } else {
-      resource_length = 0;
-    }
+    // WPT and LayoutTests server returns -1 or 0 for the content length.
+    resource_length = ImageDataSize().value_or(0);
   }
   return resource_length;
 }
@@ -648,8 +663,8 @@ void ImageResourceContent::Changed(const blink::Image* image) {
   NotifyObservers(kDoNotNotifyFinish, CanDeferInvalidation::kYes);
 }
 
-bool ImageResourceContent::IsAccessAllowed() const {
-  return info_->IsAccessAllowed(
+bool ImageResourceContent::IsCorsSameOrigin() const {
+  return info_->IsCorsSameOrigin(
       GetImage()->HasSingleSecurityOrigin()
           ? ImageResourceInfo::kHasSingleSecurityOrigin
           : ImageResourceInfo::kHasMultipleSecurityOrigin);
@@ -702,6 +717,10 @@ bool ImageResourceContent::IsPaintedFirstFrame() const {
 // redirecting to ImageResource.
 const KURL& ImageResourceContent::Url() const {
   return info_->Url();
+}
+
+bool ImageResourceContent::IsAutomaticUpgrade() const {
+  return info_->IsAutomaticUpgrade();
 }
 
 bool ImageResourceContent::IsDataUrl() const {

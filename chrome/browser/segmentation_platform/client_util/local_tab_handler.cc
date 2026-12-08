@@ -9,6 +9,8 @@
 #include "components/segmentation_platform/embedder/tab_fetcher.h"
 #include "components/segmentation_platform/internal/execution/processing/feature_processor_state.h"
 #include "components/segmentation_platform/public/input_delegate.h"
+#include "components/sessions/core/session_id.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/web_contents.h"
@@ -22,11 +24,10 @@
 
 #else  // !BUILDFLAG(IS_ANDROID)
 
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_list.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"  // nogncheck crbug.com/40147906
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/sync/browser_synced_tab_delegate.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 
 #endif  // BUILDFLAG(IS_ANDROID)
 
@@ -68,10 +69,7 @@ base::TimeDelta GetLocalTimeSinceModified(const TabFetcher::Tab& tab) {
 // Returns a list of all tabs from tab model.
 std::vector<TabFetcher::TabEntry> FetchTabs(const Profile* profile) {
   std::vector<TabFetcher::TabEntry> tabs;
-  for (const TabModel* model : TabModelList::models()) {
-    if (model->GetProfile() != profile) {
-      continue;
-    }
+  TabModelList::ForEach(profile, [&](TabModel* model) {
     // Store count in local variable since it makes expensive JNI call.
     int count = model->GetTabCount();
     for (int i = 0; i < count; ++i) {
@@ -80,16 +78,15 @@ std::vector<TabFetcher::TabEntry> FetchTabs(const Profile* profile) {
       auto tab_id = tab_android->GetSyncedTabDelegate()->GetSessionId();
       tabs.emplace_back(tab_id, web_contents, tab_android);
     }
-  }
+    return true;
+  });
   return tabs;
 }
 
 TabFetcher::Tab FindLocalTabAndroid(const Profile* profile,
                                     const TabFetcher::TabEntry& entry) {
-  for (const TabModel* model : TabModelList::models()) {
-    if (model->GetProfile() != profile) {
-      continue;
-    }
+  TabFetcher::Tab result = {};
+  TabModelList::ForEach(profile, [&](TabModel* model) {
     // Store count in local variable since it makes expensive JNI call.
     int count = model->GetTabCount();
     for (int i = 0; i < count; ++i) {
@@ -98,15 +95,15 @@ TabFetcher::Tab FindLocalTabAndroid(const Profile* profile,
       if (id != entry.tab_id) {
         continue;
       }
-      TabFetcher::Tab result;
       result.webcontents = model->GetWebContentsAt(i);
       result.tab_android = tab_android;
       result.time_since_modified = GetLocalTimeSinceModified(result);
       result.tab_url = GetLocalTabURL(result);
-      return result;
+      return false;
     }
-  }
-  return TabFetcher::Tab();
+    return true;
+  });
+  return result;
 }
 
 #else  // BUILDFLAG(IS_ANDROID)
@@ -125,7 +122,7 @@ std::vector<TabFetcher::TabEntry> FetchTabs(const Profile* profile) {
           content::WebContents* const web_contents =
               tab_strip_model->GetWebContentsAt(i);
           auto* const tab_delegate =
-              BrowserSyncedTabDelegate::FromWebContents(web_contents);
+              BrowserSyncedTabDelegate::From(tab_strip_model->GetTabAtIndex(i));
           tabs.emplace_back(tab_delegate->GetSessionId(), web_contents,
                             nullptr);
         }
@@ -185,8 +182,8 @@ void LocalTabSource::AddLocalTabInfo(
     FeatureProcessorState& feature_processor_state,
     Tensor& inputs) {
   inputs[TabSessionSource::kInputLocalTabTimeSinceModified] =
-      ProcessedValue::FromFloat(
-          BucketizeExp(GetLocalTimeSinceModified(tab).InSeconds(), /*max_buckets*/50));
+      ProcessedValue::FromFloat(BucketizeExp(
+          GetLocalTimeSinceModified(tab).InSeconds(), /*max_buckets*/ 50));
 }
 
 }  // namespace segmentation_platform::processing

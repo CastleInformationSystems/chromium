@@ -10,6 +10,8 @@ import static androidx.test.espresso.matcher.ViewMatchers.withId;
 
 import static com.google.common.truth.Truth.assertThat;
 
+import static org.mockito.Mockito.when;
+
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.app.Instrumentation.ActivityMonitor;
@@ -24,6 +26,7 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
+import android.os.Build;
 import android.os.PatternMatcher;
 import android.os.SystemClock;
 import android.text.TextUtils;
@@ -33,6 +36,7 @@ import android.widget.TextView;
 
 import androidx.annotation.IntDef;
 import androidx.browser.customtabs.CustomTabsIntent;
+import androidx.browser.customtabs.CustomTabsSessionToken;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.espresso.Espresso;
 import androidx.test.filters.LargeTest;
@@ -41,6 +45,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.runner.lifecycle.Stage;
 
 import org.hamcrest.Matchers;
+import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
@@ -69,20 +74,26 @@ import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisableIf;
+import org.chromium.base.test.util.DisableLeakChecks;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
+import org.chromium.base.test.util.MinAndroidSdkLevel;
 import org.chromium.base.test.util.PackageManagerWrapper;
 import org.chromium.base.test.util.RequiresRestart;
 import org.chromium.base.test.util.Restriction;
 import org.chromium.blink_public.common.BlinkFeatures;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.LaunchIntentDispatcher;
+import org.chromium.chrome.browser.actor.ActorKeyedService;
+import org.chromium.chrome.browser.actor.ActorKeyedServiceFactory;
 import org.chromium.chrome.browser.app.ChromeActivity;
 import org.chromium.chrome.browser.browserservices.TrustedWebActivityTestUtil;
+import org.chromium.chrome.browser.browserservices.TwaValidator;
 import org.chromium.chrome.browser.browserservices.intents.SessionHolder;
 import org.chromium.chrome.browser.customtabs.CustomTabActivity;
 import org.chromium.chrome.browser.customtabs.CustomTabActivityTestRule;
@@ -92,27 +103,31 @@ import org.chromium.chrome.browser.customtabs.CustomTabsTestUtils;
 import org.chromium.chrome.browser.document.ChromeLauncherActivity;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
+import org.chromium.chrome.browser.glic.GlicEnabling;
 import org.chromium.chrome.browser.init.AsyncInitializationActivity;
 import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
-import org.chromium.chrome.browser.tab.EmptyTabObserver;
 import org.chromium.chrome.browser.tab.InterceptNavigationDelegateClientImpl;
 import org.chromium.chrome.browser.tab.InterceptNavigationDelegateTabHelper;
 import org.chromium.chrome.browser.tab.RedirectHandlerTabHelper;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabCreationState;
 import org.chromium.chrome.browser.tab.TabLaunchType;
+import org.chromium.chrome.browser.tab.TabObserver;
 import org.chromium.chrome.browser.tabmodel.TabModelJniBridge;
-import org.chromium.chrome.browser.tabmodel.TabModelSelectorObserver;
+import org.chromium.chrome.browser.tabmodel.TabModelSelectorTabModelObserver;
+import org.chromium.chrome.browser.webapps.TestFetchStorageCallback;
+import org.chromium.chrome.browser.webapps.WebappRegistry;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ntp.IncognitoNewTabPageStation;
 import org.chromium.chrome.test.transit.page.CtaPageStation;
 import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.chrome.test.util.ChromeTabUtils;
+import org.chromium.chrome.test.util.browser.webapps.WebApkIntentDataProviderBuilder;
 import org.chromium.components.browser_ui.modaldialog.ModalDialogView;
 import org.chromium.components.embedder_support.util.UrlConstants;
+import org.chromium.components.external_intents.ExternalIntentsFeatures;
 import org.chromium.components.external_intents.ExternalNavigationHandler;
 import org.chromium.components.external_intents.ExternalNavigationHandler.OverrideUrlLoadingResult;
 import org.chromium.components.external_intents.ExternalNavigationHandler.OverrideUrlLoadingResultType;
@@ -125,12 +140,11 @@ import org.chromium.components.messages.MessageDispatcherProvider;
 import org.chromium.components.messages.MessageIdentifier;
 import org.chromium.components.messages.MessageStateHandler;
 import org.chromium.components.messages.MessagesTestHelper;
+import org.chromium.components.webapk.lib.client.WebApkValidator;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.content_public.browser.NavigationHandle;
-import org.chromium.content_public.browser.RenderFrameHost;
 import org.chromium.content_public.browser.WebContentsObserver;
 import org.chromium.content_public.browser.test.util.DOMUtils;
-import org.chromium.content_public.browser.test.util.FencedFrameUtils;
 import org.chromium.content_public.browser.test.util.TouchCommon;
 import org.chromium.net.NetError;
 import org.chromium.net.test.EmbeddedTestServer;
@@ -146,6 +160,7 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -157,6 +172,7 @@ import java.util.concurrent.atomic.AtomicReference;
 // TODO(crbug.com/423465927): Explore a better approach to make the
 // existing tests run with the prewarm feature enabled.
 @DisableFeatures({ChromeFeatureList.CCT_DESTROY_TAB_WHEN_MODEL_IS_EMPTY, "Prewarm"})
+@DisableLeakChecks("crbug.com/527131099")
 public class UrlOverridingTest {
     @Rule
     public FreshCtaTransitTestRule mTabbedActivityTestRule =
@@ -168,6 +184,8 @@ public class UrlOverridingTest {
 
     private static final String BASE_PATH = "/chrome/test/data/android/url_overriding/";
     private static final String HELLO_PAGE = BASE_PATH + "hello.html";
+    // Real installed test WebAPK (JavatestsWebApk.apk), passes WebApkValidator.
+    private static final String TEST_WEBAPK_PACKAGE_NAME = "org.chromium.webapk.test";
     private static final String NAVIGATION_FROM_TIMEOUT_PAGE =
             BASE_PATH + "navigation_from_timer.html";
     private static final String NAVIGATION_FROM_TIMEOUT_WITH_FALLBACK_PAGE =
@@ -188,6 +206,8 @@ public class UrlOverridingTest {
             BASE_PATH + "navigation_from_xhr_callback_lost_activation.html";
     private static final String NAVIGATION_WITH_FALLBACK_URL_PAGE =
             BASE_PATH + "navigation_with_fallback_url.html";
+    private static final String NAVIGATION_WITH_FALLBACK_URL_VALID_SCHEME_PAGE =
+            BASE_PATH + "navigation_with_fallback_url_valid_scheme.html";
     private static final String FALLBACK_LANDING_PATH = BASE_PATH + "hello.html";
     private static final String OPEN_WINDOW_FROM_USER_GESTURE_PAGE =
             BASE_PATH + "open_window_from_user_gesture.html";
@@ -205,8 +225,6 @@ public class UrlOverridingTest {
             BASE_PATH + "navigation_from_java_redirection.html";
     private static final String NAVIGATION_TO_CCT_FROM_INTENT_URI =
             BASE_PATH + "navigation_to_cct_via_intent_uri.html";
-    private static final String FALLBACK_URL =
-            "https://play.google.com/store/apps/details?id=com.android.chrome";
     private static final String SUBFRAME_REDIRECT_WITH_PLAY_FALLBACK =
             BASE_PATH + "subframe_navigation_with_play_fallback_parent.html";
     private static final String REDIRECT_TO_OTHER_BROWSER =
@@ -215,8 +233,6 @@ public class UrlOverridingTest {
             BASE_PATH + "navigation_from_bfcache-1.html";
     private static final String NAVIGATION_FROM_PRERENDER =
             BASE_PATH + "navigation_from_prerender.html";
-    private static final String NAVIGATION_FROM_FENCED_FRAME =
-            BASE_PATH + "navigation_from_fenced_frame.html";
     private static final String NAVIGATION_FROM_LONG_TIMEOUT =
             BASE_PATH + "navigation_from_long_timeout.html";
     private static final String NAVIGATION_FROM_PAGE_SHOW =
@@ -231,6 +247,8 @@ public class UrlOverridingTest {
             BASE_PATH + "subframe_navigation_child.html";
     private static final String NAVIGATION_FROM_RENAVIGATE_FRAME =
             BASE_PATH + "renavigate_frame.html";
+    private static final String NAVIGATION_FROM_RENAVIGATE_FRAME_BLANK =
+            BASE_PATH + "renavigate_frame_blank.html";
     private static final String NAVIGATION_FROM_RENAVIGATE_FRAME_WITH_REDIRECT =
             BASE_PATH + "renavigate_frame_with_redirect.html";
     private static final String NAVIGATION_FROM_WINDOW_REDIRECT =
@@ -267,7 +285,7 @@ public class UrlOverridingTest {
 
     @Spy private RedirectHandler mSpyRedirectHandler;
 
-    private static class TestTabObserver extends EmptyTabObserver {
+    private static class TestTabObserver implements TabObserver {
         private final CallbackHelper mFinishCallback;
         private final CallbackHelper mDestroyedCallback;
         private final CallbackHelper mFailCallback;
@@ -322,9 +340,15 @@ public class UrlOverridingTest {
         private boolean mResolveToTrustedCaller;
         private final String mNonBrowserPackageName;
         private String mHostToMatch;
+        private @Nullable String mHostPathToMatch;
+        private @Nullable String mHostTargetPackage;
         private String mSchemeToMatch;
         private IntentFilter mFilterForHostMatch;
         private IntentFilter mFilterForSchemeMatch;
+        private String mNonDefaultOnlyHostToMatch;
+        private IntentFilter mFilterForNonDefaultOnlyHostMatch;
+        private String mNonDefaultOnlyTargetPackage;
+        private String mNonDefaultOnlyPathToMatch;
 
         TestContext(Context baseContext, String nonBrowserPackageName) {
             super(baseContext);
@@ -348,14 +372,32 @@ public class UrlOverridingTest {
             return false;
         }
 
-        private void setIntentFilterForHost(String host, IntentFilter filter) {
+        private void setIntentFilterForHost(
+                String host,
+                @Nullable String path,
+                IntentFilter filter,
+                @Nullable String targetPackage) {
             mHostToMatch = host;
+            mHostPathToMatch = path;
             mFilterForHostMatch = filter;
+            mHostTargetPackage = targetPackage;
+        }
+
+        private void setIntentFilterForHost(String host, IntentFilter filter) {
+            setIntentFilterForHost(host, null, filter, null);
         }
 
         private void setIntentFilterForScheme(String scheme, IntentFilter filter) {
             mSchemeToMatch = scheme;
             mFilterForSchemeMatch = filter;
+        }
+
+        private void setNonDefaultOnlyIntentFilterForHost(
+                String host, String path, IntentFilter filter, String targetPackage) {
+            mNonDefaultOnlyHostToMatch = host;
+            mNonDefaultOnlyPathToMatch = path;
+            mFilterForNonDefaultOnlyHostMatch = filter;
+            mNonDefaultOnlyTargetPackage = targetPackage;
         }
 
         @Override
@@ -378,9 +420,31 @@ public class UrlOverridingTest {
 
                     if (mHostToMatch != null
                             && intent.getData() != null
-                            && intent.getData().getHost().equals(mHostToMatch)) {
-                        ResolveInfo info = newResolveInfo(targetPackage);
+                            && mHostToMatch.equals(intent.getData().getHost())
+                            && (mHostPathToMatch == null
+                                    || mHostPathToMatch.equals(intent.getData().getPath()))) {
+                        ResolveInfo info =
+                                newResolveInfo(
+                                        mHostTargetPackage != null
+                                                ? mHostTargetPackage
+                                                : targetPackage);
                         info.filter = mFilterForHostMatch;
+                        return Arrays.asList(info);
+                    }
+
+                    if ((flags & PackageManager.MATCH_DEFAULT_ONLY) == 0
+                            && mNonDefaultOnlyHostToMatch != null
+                            && intent.getData() != null
+                            && mNonDefaultOnlyHostToMatch.equals(intent.getData().getHost())
+                            && (mNonDefaultOnlyPathToMatch == null
+                                    || mNonDefaultOnlyPathToMatch.equals(
+                                            intent.getData().getPath()))) {
+                        String nonDefaultPackage =
+                                mNonDefaultOnlyTargetPackage != null
+                                        ? mNonDefaultOnlyTargetPackage
+                                        : targetPackage;
+                        ResolveInfo info = newResolveInfo(nonDefaultPackage);
+                        info.filter = mFilterForNonDefaultOnlyHostMatch;
                         return Arrays.asList(info);
                     }
 
@@ -454,6 +518,41 @@ public class UrlOverridingTest {
         ModalDialogView.disableButtonTapProtectionForTesting();
     }
 
+    @After
+    public void tearDown() {
+        // Remove the monitor so Instrumentation's mActivityMonitors list no longer retains
+        // the ActivityMonitor (which holds onto the last matched CustomTabActivity via
+        // mLastActivity, leaking the destroyed Activity through the JUnit runner).
+        if (mActivityMonitor != null) {
+            InstrumentationRegistry.getInstrumentation().removeMonitor(mActivityMonitor);
+            mActivityMonitor = null;
+        }
+        // Tests that register a WebAPK (e.g. testNonDefaultOnlyWebApkLaunchesOnRendererNavigation)
+        // leave it in WebappRegistry's in-memory map, which would leak into subsequent batched
+        // tests. Reset the registry so each test starts from a clean state.
+        ThreadUtils.runOnUiThreadBlocking(WebappRegistry::refreshSharedPrefsForTesting);
+    }
+
+    private void registerTestWebApk(String webappId, String startUrl, String scope)
+            throws Exception {
+        TestFetchStorageCallback callback = new TestFetchStorageCallback();
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    WebappRegistry.refreshSharedPrefsForTesting();
+                    WebappRegistry.getInstance().register(webappId, callback);
+                });
+        callback.waitForCallback(0);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    callback.getStorage()
+                            .updateFromWebappIntentDataProvider(
+                                    new WebApkIntentDataProviderBuilder(
+                                                    TEST_WEBAPK_PACKAGE_NAME, startUrl)
+                                            .setScope(scope)
+                                            .build());
+                });
+    }
+
     private Origin createExampleOrigin() {
         org.chromium.url.internal.mojom.Origin origin =
                 new org.chromium.url.internal.mojom.Origin();
@@ -501,6 +600,26 @@ public class UrlOverridingTest {
 
     private OverrideUrlLoadingResult loadUrlAndWaitForIntentUrl(
             TestParams params, CtaPageStation sourcePage) throws Exception {
+        AtomicReference<TabModelSelectorTabModelObserver> tabModelObserver =
+                new AtomicReference<>();
+        try {
+            return loadUrlAndWaitForIntentUrlInternal(params, sourcePage, tabModelObserver);
+        } finally {
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        TabModelSelectorTabModelObserver observer = tabModelObserver.get();
+                        if (observer != null) {
+                            observer.destroy();
+                        }
+                    });
+        }
+    }
+
+    private OverrideUrlLoadingResult loadUrlAndWaitForIntentUrlInternal(
+            TestParams params,
+            CtaPageStation sourcePage,
+            AtomicReference<TabModelSelectorTabModelObserver> tabModelObserver)
+            throws Exception {
         final CallbackHelper finishCallback = new CallbackHelper();
         final CallbackHelper failCallback = new CallbackHelper();
         final CallbackHelper destroyedCallback = new CallbackHelper();
@@ -535,11 +654,15 @@ public class UrlOverridingTest {
                             new TestTabObserver(
                                     finishCallback, destroyedCallback, failCallback, loadCallback));
 
-                    TabModelSelectorObserver selectorObserver =
-                            new TabModelSelectorObserver() {
+                    tabModelObserver.set(
+                            new TabModelSelectorTabModelObserver(
+                                    sourcePage.getActivity().getTabModelSelector()) {
                                 @Override
-                                public void onNewTabCreated(
-                                        Tab newTab, @TabCreationState int creationState) {
+                                public void didAddTab(
+                                        Tab newTab,
+                                        @TabLaunchType int type,
+                                        @TabCreationState int creationState,
+                                        boolean markedForSelection) {
                                     Assert.assertTrue(params.createsNewTab);
                                     latestTabHolder.value = newTab;
                                     newTabCallback.notifyCalled();
@@ -557,8 +680,7 @@ public class UrlOverridingTest {
                                                     finishCallback,
                                                     loadCallback);
                                 }
-                            };
-                    sourcePage.getActivity().getTabModelSelector().addObserver(selectorObserver);
+                            });
 
                     TestChildFrameNavigationObserver.createAndAttachToNativeWebContents(
                             tab.getWebContents(), failCallback, finishCallback, loadCallback);
@@ -574,12 +696,12 @@ public class UrlOverridingTest {
                 () -> {
                     tab.loadUrl(loadParams);
                 });
-        ChromeTabUtils.waitForInteractable(tab);
 
         int preClickFinishTarget = params.willLoadSubframe ? 2 : 1;
         if (finishCallback.getCallCount() < preClickFinishTarget) {
             finishCallback.waitForCallback(0, preClickFinishTarget, 20, TimeUnit.SECONDS);
         }
+        ChromeTabUtils.waitForInteractable(tab);
 
         if (params.needClick) {
             int loadCount = loadCallback.getCallCount();
@@ -606,7 +728,6 @@ public class UrlOverridingTest {
         }
 
         if (params.createsNewTab && !params.shouldLaunchExternalIntent) {
-            ChromeTabUtils.waitForInteractable(tab);
             // The new tab URL is sometimes empty and not strictly linked to the interactable state.
             CriteriaHelper.pollUiThread(
                     () -> {
@@ -614,9 +735,16 @@ public class UrlOverridingTest {
                                 GURL.isEmptyOrInvalid(latestTabHolder.value.getUrl()),
                                 Matchers.is(false));
                     });
+            ChromeTabUtils.waitForInteractable(latestTabHolder.value);
         }
 
-        if (params.shouldFailNavigation) {
+        // When an intercepted initial navigation in a new tab launches an external intent,
+        // handleShouldCloseTab() can destroy the new tab before an async HTTP throttle check
+        // reaches WillProcessResponse() to notify onPageLoadFailed (crbug.com/446837985).
+        boolean expectFailCallback =
+                params.shouldFailNavigation
+                        && !(params.createsNewTab && params.shouldLaunchExternalIntent);
+        if (expectFailCallback) {
             failCallback.waitForCallback("Navigation didn't fail.", 0, 1, 20, TimeUnit.SECONDS);
         }
 
@@ -640,7 +768,7 @@ public class UrlOverridingTest {
                     // Note that we do not distinguish between OVERRIDE_WITH_NAVIGATE_TAB
                     // and NO_OVERRIDE since tab clobbering will eventually lead to NO_OVERRIDE.
                     // in the tab. Rather, we check the final URL to distinguish between
-                    // fallback and normal navigation. See crbug.com/487364 for more.
+                    // fallback and normal navigation. See crbug.com/40417893 for more.
                     Tab latestTab = latestTabHolder.value;
                     if (params.shouldLaunchExternalIntent) {
                         Criteria.checkThat(
@@ -656,8 +784,14 @@ public class UrlOverridingTest {
                                                 .OVERRIDE_WITH_EXTERNAL_INTENT));
                     }
                     if (params.expectedFinalUrl == null) return;
-                    Criteria.checkThat(
-                            latestTab.getUrl().getSpec(), Matchers.is(params.expectedFinalUrl));
+                    if (params.createsNewTab && params.shouldLaunchExternalIntent) {
+                        Criteria.checkThat(
+                                sourcePage.getTab().getUrl().getSpec(),
+                                Matchers.is(params.expectedFinalUrl));
+                    } else {
+                        Criteria.checkThat(
+                                latestTab.getUrl().getSpec(), Matchers.is(params.expectedFinalUrl));
+                    }
                 },
                 10000L,
                 CriteriaHelper.DEFAULT_POLLING_INTERVAL);
@@ -675,7 +809,11 @@ public class UrlOverridingTest {
                     Criteria.checkThat(
                             finishCallback.getCallCount(), Matchers.is(finalFinishTarget));
                 });
-        Assert.assertEquals(params.shouldFailNavigation ? 1 : 0, failCallback.getCallCount());
+        if (expectFailCallback) {
+            Assert.assertEquals(1, failCallback.getCallCount());
+        } else if (!params.shouldFailNavigation) {
+            Assert.assertEquals(0, failCallback.getCallCount());
+        }
 
         return lastResultValue.get();
     }
@@ -775,15 +913,15 @@ public class UrlOverridingTest {
         byte[] value = ApiCompatibilityUtils.getBytesUtf8(paramNewUrl);
         return mTestServer.getURL(url)
                 + "?replace_text="
-                + Base64.encodeToString(paranName, Base64.URL_SAFE)
+                + Base64.encodeToString(paranName, Base64.URL_SAFE | Base64.NO_WRAP)
                 + ":"
-                + Base64.encodeToString(value, Base64.URL_SAFE);
+                + Base64.encodeToString(value, Base64.URL_SAFE | Base64.NO_WRAP);
     }
 
     private String getNonBrowserPackageName() {
         List<PackageInfo> packages =
                 ContextUtils.getApplicationContext().getPackageManager().getInstalledPackages(0);
-        if (packages == null || packages.size() == 0) {
+        if (packages == null || packages.isEmpty()) {
             return "";
         }
 
@@ -865,6 +1003,7 @@ public class UrlOverridingTest {
 
     @Test
     @SmallTest
+    @DisabledTest(message = "crbug.com/543459084")
     public void testNavigationFromXHRCallbackAndShortTimeout() throws Exception {
         WebPageStation ctaPage = mTabbedActivityTestRule.startOnBlankPage();
         loadUrlAndWaitForIntentUrl(
@@ -889,6 +1028,10 @@ public class UrlOverridingTest {
 
     @Test
     @SmallTest
+    // https://crbug.com/427139583: Disabled on Desktop because this test expects an async
+    // navigation
+    // prompt for a same-tab navigation, which is silently blocked in Desktop mode.
+    @DisableIf.Device(DeviceFormFactor.DESKTOP)
     public void testNavigationFromXHRCallbackAndLostActivationLongTimeout() throws Exception {
         WebPageStation ctaPage = mTabbedActivityTestRule.startOnBlankPage();
 
@@ -945,6 +1088,41 @@ public class UrlOverridingTest {
 
     @Test
     @SmallTest
+    @EnableFeatures({ChromeFeatureList.GLIC})
+    public void testNavigationWithFallbackURL_ActorTaskShouldBlock() throws Exception {
+        GlicEnabling.setEnabledForTesting(true);
+        ActorKeyedService mockActorService = Mockito.mock(ActorKeyedService.class);
+        ActorKeyedServiceFactory.setForTesting(mockActorService);
+        WebPageStation ctaPage = mTabbedActivityTestRule.startOnBlankPage();
+        // The current tab is attached to an active ActorTask.
+        when(mockActorService.getActiveTaskIdOnTab(ctaPage.getTab().getId())).thenReturn(123);
+
+        String fallbackUrl = mTestServer.getURL(FALLBACK_LANDING_PATH);
+        // Load a URL with a valid intent scheme and a fallback URL.
+        String originalUrl =
+                mTestServer.getURL(
+                        NAVIGATION_WITH_FALLBACK_URL_VALID_SCHEME_PAGE
+                                + "?replace_text="
+                                + Base64.encodeToString(
+                                        ApiCompatibilityUtils.getBytesUtf8("PARAM_FALLBACK_URL"),
+                                        Base64.URL_SAFE)
+                                + ":"
+                                + Base64.encodeToString(
+                                        ApiCompatibilityUtils.getBytesUtf8(fallbackUrl),
+                                        Base64.URL_SAFE));
+        // Because the tab is being used by ActorTask we shouldn't launch an external intent.
+        TestParams params =
+                new TestParams(
+                        originalUrl,
+                        /* needClick= */ true,
+                        /* shouldLaunchExternalIntent= */ false);
+        // We should open the fallback URL instead.
+        params.expectedFinalUrl = fallbackUrl;
+        loadUrlAndWaitForIntentUrl(params, ctaPage);
+    }
+
+    @Test
+    @SmallTest
     public void testNavigationWithFallbackURLInSubFrame() throws Exception {
         WebPageStation ctaPage = mTabbedActivityTestRule.startOnBlankPage();
         String fallbackUrl = mTestServer.getURL(FALLBACK_LANDING_PATH);
@@ -958,8 +1136,8 @@ public class UrlOverridingTest {
         final Tab tab = mTabbedActivityTestRule.getActivityTab();
 
         final CallbackHelper subframeRedirect = new CallbackHelper();
-        EmptyTabObserver observer =
-                new EmptyTabObserver() {
+        TabObserver observer =
+                new TabObserver() {
                     @Override
                     public void onDidStartNavigationInPrimaryMainFrame(
                             Tab tab, NavigationHandle navigation) {
@@ -1057,6 +1235,7 @@ public class UrlOverridingTest {
 
     @Test
     @SmallTest
+    @DisableIf.Device(DeviceFormFactor.DESKTOP_FREEFORM) // crbug.com/511287942
     public void testRedirectionFromIntentColdWithTask() throws Exception {
         // Set up task with finished ChromeActivity.
         Context context = ContextUtils.getApplicationContext();
@@ -1219,8 +1398,8 @@ public class UrlOverridingTest {
 
         final CallbackHelper subframeExternalProtocol = new CallbackHelper();
         final CallbackHelper subframeRedirect = new CallbackHelper();
-        EmptyTabObserver observer =
-                new EmptyTabObserver() {
+        TabObserver observer =
+                new TabObserver() {
                     @Override
                     public void onDidStartNavigationInPrimaryMainFrame(
                             Tab tab, NavigationHandle navigation) {
@@ -1329,6 +1508,76 @@ public class UrlOverridingTest {
     }
 
     @Test
+    @SmallTest
+    @MinAndroidSdkLevel(Build.VERSION_CODES.S)
+    @EnableFeatures(ExternalIntentsFeatures.WEBAPK_SELF_OWNED_RENDERER_NAV_LAUNCH_NAME)
+    // Same-tab navigations are not overridden in desktop windowing mode, so the WebAPK is not
+    // launched and the navigation does not fail as this test expects. See crbug.com/481445778.
+    @DisableIf.Device(DeviceFormFactor.DESKTOP)
+    public void testNonDefaultOnlyWebApkLaunchesOnRendererNavigation() throws Exception {
+        runWebApkLaunchesOnRendererNavigationTest(/* targetBlankNotSelf= */ false);
+    }
+
+    @Test
+    @SmallTest
+    @MinAndroidSdkLevel(Build.VERSION_CODES.S)
+    @EnableFeatures(ExternalIntentsFeatures.WEBAPK_SELF_OWNED_RENDERER_NAV_LAUNCH_NAME)
+    public void testNonDefaultOnlyWebApkLaunchesOnRendererNavigationInNewTab() throws Exception {
+        runWebApkLaunchesOnRendererNavigationTest(/* targetBlankNotSelf= */ true);
+    }
+
+    // Shared body for the self-owned WebAPK renderer-navigation launch tests. Verifies that a
+    // same-host renderer navigation from an out-of-scope page to an in-scope URL whose sole handler
+    // is an unverified WebAPK (present only on the non-default resolve list, as on Android S+)
+    // launches the WebAPK. The sole handler resolves to a real installed WebAPK
+    // (org.chromium.webapk.test) so it passes WebApkValidator; the link-handling user toggle is
+    // stubbed because the device has not verified the domain on Android S+. The non-default mock is
+    // path-specific so the WebAPK resolves ONLY for the destination path (hello.html), NOT for the
+    // source page path, making isNewSoleSelfOwnedWebApk true.
+    //
+    // When targetBlankNotSelf is true a new-tab (target=_blank) navigation is used instead of a
+    // same-tab (target=_self) one.
+    private void runWebApkLaunchesOnRendererNavigationTest(boolean targetBlankNotSelf)
+            throws Exception {
+        WebApkValidator.setDisableValidationForTesting(true);
+        ExternalNavigationDelegateImpl.setIsWebApkLinkHandlingAllowedForTesting(true);
+        registerTestWebApk("webapk-test", mTestServer.getURL(HELLO_PAGE), mTestServer.getURL("/"));
+
+        IntentFilter filter = new IntentFilter(Intent.ACTION_VIEW);
+        filter.addDataScheme(UrlConstants.HTTPS_SCHEME);
+        filter.addCategory(Intent.CATEGORY_BROWSABLE);
+        filter.addDataAuthority("127.0.0.1", null);
+        filter.addDataPath(HELLO_PAGE, PatternMatcher.PATTERN_LITERAL);
+        mActivityMonitor =
+                InstrumentationRegistry.getInstrumentation()
+                        .addMonitor(
+                                filter,
+                                new Instrumentation.ActivityResult(Activity.RESULT_OK, null),
+                                true);
+        mTestContext.setNonDefaultOnlyIntentFilterForHost(
+                "127.0.0.1", HELLO_PAGE, filter, TEST_WEBAPK_PACKAGE_NAME);
+
+        WebPageStation ctaPage = mTabbedActivityTestRule.startOnBlankPage();
+        String urlExternal = mTestServer.getURL(HELLO_PAGE);
+        String linkPage =
+                targetBlankNotSelf
+                        ? NAVIGATION_FROM_TARGET_BLANK_LINK
+                        : NAVIGATION_FROM_TARGET_SELF_LINK;
+        String url = getUrlWithParam(linkPage, urlExternal);
+        TestParams testParams = new TestParams(url, true, true);
+        testParams.createsNewTab = targetBlankNotSelf;
+        testParams.expectedFinalUrl = null;
+        loadUrlAndWaitForIntentUrl(testParams, ctaPage);
+
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    Criteria.checkThat(mActivityMonitor.getHits(), Matchers.is(1));
+                },
+                10000L,
+                CriteriaHelper.DEFAULT_POLLING_INTERVAL);
+    }
+
+    @Test
     @LargeTest
     public void testRedirectToOtherBrowser_ChooseSelf() throws Exception {
         mTestContext.setResolveBrowserIntentToNonBrowserPackage(false);
@@ -1415,23 +1664,22 @@ public class UrlOverridingTest {
     @LargeTest
     @EnableFeatures({"BackForwardCache", "BackForwardCacheNoTimeEviction"})
     @DisableFeatures({"BackForwardCacheMemoryControls"})
-    @Restriction(Restriction.RESTRICTION_TYPE_NON_LOW_END_DEVICE)
     public void testNoRedirectWithBFCache() throws Exception {
         final CallbackHelper finishCallback = new CallbackHelper();
-        final CallbackHelper syncHelper = new CallbackHelper();
-        AtomicReference<NavigationHandle> lastNavigationHandle = new AtomicReference<>(null);
-        EmptyTabObserver observer =
-                new EmptyTabObserver() {
+        final CallbackHelper pageLoadCallback = new CallbackHelper();
+        final List<NavigationHandle> navigationHandles = new CopyOnWriteArrayList<>();
+        TabObserver observer =
+                new TabObserver() {
                     @Override
                     public void onDidFinishNavigationInPrimaryMainFrame(
                             Tab tab, NavigationHandle navigation) {
-                        int callCount = syncHelper.getCallCount();
-                        lastNavigationHandle.set(navigation);
+                        navigationHandles.add(navigation);
                         finishCallback.notifyCalled();
-                        try {
-                            syncHelper.waitForCallback(callCount);
-                        } catch (Exception e) {
-                        }
+                    }
+
+                    @Override
+                    public void onPageLoadFinished(Tab tab, GURL url) {
+                        pageLoadCallback.notifyCalled();
                     }
                 };
         String url = mTestServer.getURL(NAVIGATION_FROM_BFCACHE);
@@ -1453,40 +1701,42 @@ public class UrlOverridingTest {
                     RedirectHandlerTabHelper.swapHandlerForTesting(tab, spyHandler);
                 });
 
-        // Click link to go to second page.
+        // Click link to go to second page and wait for its load to settle before navigating back.
         TouchCommon.singleClickView(tab.getView());
         finishCallback.waitForCallback(0);
-        syncHelper.notifyCalled();
+        pageLoadCallback.waitForCallback(0);
 
-        AtomicInteger lastResultValue = new AtomicInteger();
+        final CallbackHelper resultCallback = new CallbackHelper();
+        AtomicInteger lastResultValue = new AtomicInteger(-1);
         InterceptNavigationDelegateImpl.setResultCallbackForTesting(
                 (Pair<GURL, OverrideUrlLoadingResult> result) -> {
                     if (result.first.getSpec().equals(url)) return;
                     lastResultValue.set(result.second.getResultType());
+                    resultCallback.notifyCalled();
                 });
 
         // Press back to go back to first page with BFCache.
         ThreadUtils.runOnUiThreadBlocking(
                 mTabbedActivityTestRule.getActivity().getOnBackPressedDispatcher()::onBackPressed);
         finishCallback.waitForCallback(1);
-        Assert.assertTrue(lastNavigationHandle.get().isPageActivation());
+        Assert.assertTrue(navigationHandles.get(1).isPageActivation());
         // Page activations should clear the RedirectHandler so future navigations aren't part of
         // the same navigation chain.
         Mockito.verify(spyHandler, Mockito.times(1)).clear();
-        syncHelper.notifyCalled();
 
         // Page redirects to intent: URL.
         finishCallback.waitForCallback(2);
+        resultCallback.waitForCallback(0);
 
         // With RedirectHandler state cleared, this should be treated as a navigation without a
         // user gesture, which will use a Message to ask the user if they would like to follow the
         // external navigation.
         Assert.assertEquals(
                 OverrideUrlLoadingResultType.OVERRIDE_WITH_ASYNC_ACTION, lastResultValue.get());
-        Assert.assertTrue(lastNavigationHandle.get().getUrl().getSpec().startsWith("intent://"));
-        syncHelper.notifyCalled();
+        Assert.assertTrue(navigationHandles.get(2).getUrl().getSpec().startsWith("intent://"));
 
-        Assert.assertNotNull(getCurrentExternalNavigationMessage());
+        CriteriaHelper.pollInstrumentationThread(
+                () -> getCurrentExternalNavigationMessage() != null);
     }
 
     @Test
@@ -1559,80 +1809,6 @@ public class UrlOverridingTest {
                 10000L,
                 CriteriaHelper.DEFAULT_POLLING_INTERVAL);
         ApplicationTestUtils.waitForActivityState(activity, Stage.DESTROYED);
-    }
-
-    @Test
-    @LargeTest
-    @EnableFeatures({
-        "FencedFrames:implementation_type/mparch",
-        "PrivacySandboxAdsAPIsOverride",
-        "FencedFramesAPIChanges",
-        "FencedFramesDefaultMode"
-    })
-    public void testNavigationFromFencedFrame() throws Exception {
-        mTabbedActivityTestRule.startOnBlankPage();
-
-        final Tab tab = mTabbedActivityTestRule.getActivityTab();
-
-        final CallbackHelper frameFinishCallback = new CallbackHelper();
-        WebContentsObserver observer =
-                new WebContentsObserver() {
-                    @Override
-                    public void didStopLoading(GURL url, boolean isKnownValid) {
-                        frameFinishCallback.notifyCalled();
-                    }
-                };
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    observer.observe(tab.getWebContents());
-                });
-
-        try {
-            // Note for posterity: This depends on
-            // navigation_from_user_gesture.html.mock-http-headers to work.
-            mTabbedActivityTestRule.loadUrl(mTestServer.getURL(NAVIGATION_FROM_FENCED_FRAME));
-
-            frameFinishCallback.waitForCallback(0);
-        } finally {
-            ThreadUtils.runOnUiThreadBlocking(
-                    () -> {
-                        observer.observe(null);
-                    });
-        }
-
-        // Because fenced frames are now being loaded with a config object, it
-        // needs extra time to load the page outside of what the
-        // WebContentsObserver is waiting for. Wait for the the fenced frame's
-        // navigation to commit before continuing.
-        final String fencedFrameUrl = mTestServer.getURL(NAVIGATION_FROM_USER_GESTURE_PAGE);
-        RenderFrameHost mainFrame =
-                ThreadUtils.runOnUiThreadBlocking(
-                        () -> mTabbedActivityTestRule.getWebContents().getMainFrame());
-        CriteriaHelper.pollUiThread(
-                () -> {
-                    Criteria.checkThat(
-                            FencedFrameUtils.getLastFencedFrame(mainFrame, fencedFrameUrl),
-                            Matchers.notNullValue());
-                });
-
-        // Click page to launch app. There's no easy way to know when an out of process subframe is
-        // ready to receive input, even if the document is loaded and javascript runs. If the click
-        // fails the first time, try a second time.
-        try {
-            TouchCommon.singleClickView(tab.getView());
-
-            CriteriaHelper.pollUiThread(
-                    () -> {
-                        Criteria.checkThat(mActivityMonitor.getHits(), Matchers.is(1));
-                    });
-        } catch (Throwable e) {
-            TouchCommon.singleClickView(tab.getView());
-
-            CriteriaHelper.pollUiThread(
-                    () -> {
-                        Criteria.checkThat(mActivityMonitor.getHits(), Matchers.is(1));
-                    });
-        }
     }
 
     private void doTestIntentWithRedirectToApp(boolean targetsChrome, boolean addAllowLeaveExtra)
@@ -1708,6 +1884,7 @@ public class UrlOverridingTest {
     @Test
     @Feature("CustomTabFromChrome")
     @LargeTest
+    @DisableIf.Device(DeviceFormFactor.DESKTOP)
     public void testIntentWithRedirectToApp_TargetsChrome_AllowedToLeave() throws Exception {
         doTestIntentWithRedirectToApp(true, true);
     }
@@ -1715,6 +1892,7 @@ public class UrlOverridingTest {
     @Test
     @Feature("CustomTabFromChrome")
     @LargeTest
+    @DisableIf.Device(DeviceFormFactor.DESKTOP)
     public void testIntentWithRedirectToApp() throws Exception {
         doTestIntentWithRedirectToApp(false, false);
     }
@@ -1798,19 +1976,18 @@ public class UrlOverridingTest {
 
     @Test
     @LargeTest
-    @Restriction(Restriction.RESTRICTION_TYPE_NON_LOW_END_DEVICE)
     public void testRedirectFromCctSpeculation() throws Exception {
         final String url = mTestServer.getURL(NAVIGATION_FROM_PAGE_SHOW);
         final CustomTabsConnection connection = CustomTabsTestUtils.warmUpAndWait();
         Context context = ContextUtils.getApplicationContext();
         Intent intent = CustomTabsIntentTestUtils.createMinimalCustomTabIntent(context, url);
-        final var sessionHolder = SessionHolder.getSessionHolderFromIntent(intent);
-        Assert.assertTrue(connection.newSession(sessionHolder.getSessionAsCustomTab()));
+        final var sessionHolder =
+                SessionHolder.of(CustomTabsSessionToken.getSessionTokenFromIntent(intent));
+        Assert.assertTrue(connection.newSession(sessionHolder.getToken()));
 
         connection.setCanUseHiddenTabForSession(sessionHolder, true);
         Assert.assertTrue(
-                connection.mayLaunchUrl(
-                        sessionHolder.getSessionAsCustomTab(), Uri.parse(url), null, null));
+                connection.mayLaunchUrl(sessionHolder.getToken(), Uri.parse(url), null, null));
         CustomTabsTestUtils.ensureCompletedSpeculationForUrl(url);
 
         // Can't wait for Activity startup as we close so fast the polling is flaky.
@@ -1825,15 +2002,15 @@ public class UrlOverridingTest {
 
     @Test
     @LargeTest
-    @Restriction(Restriction.RESTRICTION_TYPE_NON_LOW_END_DEVICE)
     public void testRedirectFromCctEarlyNav() throws Exception {
         final String url = mTestServer.getURL(NAVIGATION_FROM_JAVA_REDIRECTION_PAGE);
         final CustomTabsConnection connection = CustomTabsTestUtils.warmUpAndWait();
         Context context = ContextUtils.getApplicationContext();
         Intent intent = CustomTabsIntentTestUtils.createMinimalCustomTabIntent(context, url);
 
-        final var sessionHolder = SessionHolder.getSessionHolderFromIntent(intent);
-        Assert.assertTrue(connection.newSession(sessionHolder.getSessionAsCustomTab()));
+        final var sessionHolder =
+                SessionHolder.of(CustomTabsSessionToken.getSessionTokenFromIntent(intent));
+        Assert.assertTrue(connection.newSession(sessionHolder.getToken()));
 
         AsyncInitializationActivity.interceptMoveTaskToBackForTesting();
         // Can't wait for Activity startup as we close so fast the polling is flaky.
@@ -1855,8 +2032,9 @@ public class UrlOverridingTest {
         final CustomTabsConnection connection = CustomTabsTestUtils.warmUpAndWait();
         Context context = ContextUtils.getApplicationContext();
         Intent intent = CustomTabsIntentTestUtils.createMinimalCustomTabIntent(context, url);
-        final var sessionHolder = SessionHolder.getSessionHolderFromIntent(intent);
-        Assert.assertTrue(connection.newSession(sessionHolder.getSessionAsCustomTab()));
+        final var sessionHolder =
+                SessionHolder.of(CustomTabsSessionToken.getSessionTokenFromIntent(intent));
+        Assert.assertTrue(connection.newSession(sessionHolder.getToken()));
         connection.overridePackageNameForSessionForTesting(sessionHolder, TRUSTED_CCT_PACKAGE);
 
         mCustomTabActivityRule.startCustomTabActivityWithIntent(intent);
@@ -1915,7 +2093,8 @@ public class UrlOverridingTest {
                         + "#Intent;scheme=https;package="
                         + ContextUtils.getApplicationContext().getPackageName()
                         + ";S.browser_fallback_url="
-                        + "https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails%3Fid%3Dcom.android.chrome"
+                        + "https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails"
+                        + "%3Fid%3Dcom.android.chrome"
                         + ";end";
 
         String originalUrl =
@@ -1924,8 +2103,8 @@ public class UrlOverridingTest {
         final Tab tab = mTabbedActivityTestRule.getActivityTab();
 
         final CallbackHelper subframeRedirect = new CallbackHelper();
-        EmptyTabObserver observer =
-                new EmptyTabObserver() {
+        TabObserver observer =
+                new TabObserver() {
                     @Override
                     public void onDidStartNavigationInPrimaryMainFrame(
                             Tab tab, NavigationHandle navigation) {
@@ -1975,8 +2154,8 @@ public class UrlOverridingTest {
         final Tab tab = incognitoPage.getTab();
 
         final CallbackHelper subframeRedirect = new CallbackHelper();
-        EmptyTabObserver observer =
-                new EmptyTabObserver() {
+        TabObserver observer =
+                new TabObserver() {
                     @Override
                     public void onDidStartNavigationInPrimaryMainFrame(
                             Tab tab, NavigationHandle navigation) {
@@ -2087,7 +2266,7 @@ public class UrlOverridingTest {
                 };
         InterceptNavigationDelegateImpl.setResultCallbackForTesting(callback);
 
-        ThreadUtils.runOnUiThreadBlocking(
+        Runnable createNewTab =
                 () -> {
                     LoadUrlParams loadUrlParams = new LoadUrlParams(url);
                     loadUrlParams.setHasUserGesture(true);
@@ -2099,7 +2278,16 @@ public class UrlOverridingTest {
                                     loadUrlParams,
                                     TabLaunchType.FROM_LINK_CREATING_NEW_WINDOW,
                                     activity.getActivityTab());
-                });
+                };
+
+        ChromeTabbedActivity activity2 =
+                expectReparent
+                        ? ApplicationTestUtils.waitForActivityWithClass(
+                                ChromeTabbedActivity.class, Stage.CREATED, createNewTab)
+                        : null;
+        if (!expectReparent) {
+            ThreadUtils.runOnUiThreadBlocking(createNewTab);
+        }
 
         callbackHelper.waitForCallback(0, 1, 20, TimeUnit.SECONDS);
         Assert.assertNotNull(resultValue.get());
@@ -2109,11 +2297,91 @@ public class UrlOverridingTest {
                         : OverrideUrlLoadingResultType.NO_OVERRIDE,
                 resultValue.get().getResultType());
         Assert.assertNull(getCurrentExternalNavigationMessage());
+
+        if (expectReparent) {
+            CriteriaHelper.pollUiThread(
+                    () -> {
+                        if (activity2.getActivityTab() == null) return false;
+                        return activity2.getActivityTab().getUrl().equals(url);
+                    });
+        }
     }
 
     @Test
     @LargeTest
-    @DisabledTest(message = "https://crbug.com/487986729")
+    @RequiresRestart // Avoid having multiple windows mess up the other tests
+    @DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/574600173
+    public void testRedirectFromLinkCreatingNewWindow() throws Exception {
+        TestWebServer webServer = TestWebServer.start();
+        GURL redirectTargetUrl = new GURL(mTestServer.getURL(HELLO_PAGE));
+        final String redirectUrl3 =
+                webServer.setRedirect("/redirect3.html", redirectTargetUrl.getSpec());
+        final String redirectUrl2 = webServer.setRedirect("/redirect2.html", redirectUrl3);
+        final String redirectUrl1 = webServer.setRedirect("/redirect1.html", redirectUrl2);
+        final boolean expectReparent = MultiWindowUtils.isMultiInstanceApi31Enabled();
+        if (expectReparent) {
+            InterceptNavigationDelegateClientImpl.setIsDesktopWindowingModeForTesting(true);
+        }
+
+        mTabbedActivityTestRule.startOnBlankPage();
+        ChromeActivity activity = mTabbedActivityTestRule.getActivity();
+
+        final CallbackHelper callbackHelper = new CallbackHelper();
+
+        Callback<Pair<GURL, OverrideUrlLoadingResult>> callback =
+                (result) -> {
+                    if (result.first.getSpec().equals(redirectUrl1) && expectReparent) {
+                        Assert.assertEquals(
+                                OverrideUrlLoadingResultType.OVERRIDE_WITH_REPARENT_TO_NEW_WINDOW,
+                                result.second.getResultType());
+                    } else {
+                        Assert.assertEquals(
+                                OverrideUrlLoadingResultType.NO_OVERRIDE,
+                                result.second.getResultType());
+                    }
+                    if (result.first.equals(redirectTargetUrl)) {
+                        callbackHelper.notifyCalled();
+                    }
+                };
+        InterceptNavigationDelegateImpl.setResultCallbackForTesting(callback);
+
+        Runnable createNewTab =
+                () -> {
+                    LoadUrlParams loadUrlParams = new LoadUrlParams(redirectUrl1);
+                    loadUrlParams.setHasUserGesture(true);
+                    loadUrlParams.setIsRendererInitiated(true);
+                    loadUrlParams.setInitiatorOrigin(createExampleOrigin());
+
+                    activity.getTabCreator(false)
+                            .createNewTab(
+                                    loadUrlParams,
+                                    TabLaunchType.FROM_LINK_CREATING_NEW_WINDOW,
+                                    activity.getActivityTab());
+                };
+
+        ChromeTabbedActivity activity2 =
+                expectReparent
+                        ? ApplicationTestUtils.waitForActivityWithClass(
+                                ChromeTabbedActivity.class, Stage.CREATED, createNewTab)
+                        : null;
+        if (!expectReparent) {
+            ThreadUtils.runOnUiThreadBlocking(createNewTab);
+        }
+
+        callbackHelper.waitForCallback(0, 1, 20, TimeUnit.SECONDS);
+        Assert.assertNull(getCurrentExternalNavigationMessage());
+        if (expectReparent) {
+            CriteriaHelper.pollUiThread(
+                    () -> {
+                        if (activity2.getActivityTab() == null) return false;
+                        return activity2.getActivityTab().getUrl().equals(redirectTargetUrl);
+                    });
+        }
+    }
+
+    @Test
+    @LargeTest
+    @EnableFeatures({ChromeFeatureList.RFH_HIDDEN_WHEN_HIDDEN_BUT_PAINTING})
     public void testWindowRenavigation() throws Exception {
         String finalUrl = mTestServer.getURL(HELLO_PAGE);
         WebPageStation ctaPage = mTabbedActivityTestRule.startOnBlankPage();
@@ -2121,6 +2389,7 @@ public class UrlOverridingTest {
         TestParams params =
                 new TestParams(mTestServer.getURL(NAVIGATION_FROM_RENAVIGATE_FRAME), true, false);
         params.createsNewTab = true;
+        params.willNavigateTwice = true;
         params.expectedFinalUrl = finalUrl;
         OverrideUrlLoadingResult result = loadUrlAndWaitForIntentUrl(params, ctaPage);
 
@@ -2130,7 +2399,35 @@ public class UrlOverridingTest {
 
     @Test
     @LargeTest
-    @DisabledTest(message = "https://crbug.com/487986729")
+    public void testWindowRenavigation_blankFrame() throws Exception {
+        String finalUrl = mTestServer.getURL(HELLO_PAGE);
+        WebPageStation ctaPage = mTabbedActivityTestRule.startOnBlankPage();
+
+        String url = getUrlWithParam(NAVIGATION_FROM_RENAVIGATE_FRAME_BLANK, EXTERNAL_APP_URL);
+        TestParams params = new TestParams(url, true, true);
+        params.createsNewTab = true;
+        params.willNavigateTwice = true;
+        loadUrlAndWaitForIntentUrl(params, ctaPage);
+    }
+
+    @Test
+    @LargeTest
+    public void testWindowRenavigation_blankFrame_reparentToBrowser() throws Exception {
+        InterceptNavigationDelegateClientImpl.setIsDesktopWindowingModeForTesting(true);
+
+        ChromeActivity newActivity =
+                launchTwaAndClick(
+                        getUrlWithParam(
+                                NAVIGATION_FROM_RENAVIGATE_FRAME_BLANK, "https://example.com"));
+
+        Tab tab = ThreadUtils.runOnUiThreadBlocking(newActivity::getActivityTab);
+        Assert.assertFalse(tab.isTabInPWA());
+        Assert.assertTrue(tab.getWebContents().hasOpener());
+    }
+
+    @Test
+    @LargeTest
+    @EnableFeatures({ChromeFeatureList.RFH_HIDDEN_WHEN_HIDDEN_BUT_PAINTING})
     public void testWindowRenavigationServerRedirect() throws Exception {
         String finalUrl = mTestServer.getURL(HELLO_PAGE);
         WebPageStation ctaPage = mTabbedActivityTestRule.startOnBlankPage();
@@ -2141,6 +2438,7 @@ public class UrlOverridingTest {
                         true,
                         false);
         params.createsNewTab = true;
+        params.willNavigateTwice = true;
         params.expectedFinalUrl = finalUrl;
         OverrideUrlLoadingResult result = loadUrlAndWaitForIntentUrl(params, ctaPage);
 
@@ -2218,7 +2516,8 @@ public class UrlOverridingTest {
                         + "#Intent;scheme=https;package="
                         + ContextUtils.getApplicationContext().getPackageName()
                         + ";S.browser_fallback_url="
-                        + "https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails%3Fid%3Dcom.android.chrome"
+                        + "https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails"
+                        + "%3Fid%3Dcom.android.chrome"
                         + ";end";
 
         String originalUrl =
@@ -2227,8 +2526,8 @@ public class UrlOverridingTest {
         final Tab tab = mTabbedActivityTestRule.getActivityTab();
 
         final AtomicInteger navCount = new AtomicInteger(0);
-        EmptyTabObserver observer =
-                new EmptyTabObserver() {
+        TabObserver observer =
+                new TabObserver() {
                     @Override
                     public void onDidStartNavigationInPrimaryMainFrame(
                             Tab tab, NavigationHandle navigation) {
@@ -2270,7 +2569,8 @@ public class UrlOverridingTest {
                         + "#Intent;scheme=https;package="
                         + ContextUtils.getApplicationContext().getPackageName()
                         + ";S.browser_fallback_url="
-                        + "https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails%3Fid%3Dcom.android.chrome"
+                        + "https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails"
+                        + "%3Fid%3Dcom.android.chrome"
                         + ";end";
 
         @SandboxType int sandboxType = useCSP ? SandboxType.CSP : SandboxType.FRAME;
@@ -2280,8 +2580,8 @@ public class UrlOverridingTest {
         final Tab tab = mTabbedActivityTestRule.getActivityTab();
 
         final AtomicInteger navCount = new AtomicInteger(0);
-        EmptyTabObserver observer =
-                new EmptyTabObserver() {
+        TabObserver observer =
+                new TabObserver() {
                     @Override
                     public void onDidStartNavigationInPrimaryMainFrame(
                             Tab tab, NavigationHandle navigation) {
@@ -2376,8 +2676,9 @@ public class UrlOverridingTest {
 
     @Test
     @LargeTest
-    @DisabledTest(message = "https://crbug.com/446837985")
-    public void testTopLevelNavigationShouldBeIntercepted() throws Exception {
+    @EnableFeatures(ChromeFeatureList.DESKTOP_ANDROID_LINK_CAPTURING)
+    @Restriction(DeviceFormFactor.DESKTOP)
+    public void testTopLevelNavigationNotInterceptedForNativeAppOnDesktop() throws Exception {
         InterceptNavigationDelegateClientImpl.setIsDesktopWindowingModeForTesting(true);
 
         IntentFilter filter = createHelloIntentFilter();
@@ -2387,7 +2688,49 @@ public class UrlOverridingTest {
                                 filter,
                                 new Instrumentation.ActivityResult(Activity.RESULT_OK, null),
                                 true);
-        mTestContext.setIntentFilterForHost("127.0.0.1", filter);
+        mTestContext.setIntentFilterForHost("127.0.0.1", HELLO_PAGE, filter, null);
+
+        WebPageStation ctaPage = mTabbedActivityTestRule.startOnBlankPage();
+
+        String urlExternal = mTestServer.getURL(HELLO_PAGE);
+        String url = getUrlWithParam(NAVIGATION_FROM_TARGET_BLANK_LINK, urlExternal);
+        TestParams testParams = new TestParams(url, true, false);
+        testParams.createsNewTab = true;
+        testParams.expectedFinalUrl = null;
+        testParams.shouldFailNavigation = false;
+        testParams.willNavigateTwice = true;
+        loadUrlAndWaitForIntentUrl(testParams, ctaPage);
+
+        ChromeTabbedActivity activity = mTabbedActivityTestRule.getActivity();
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    Criteria.checkThat(mActivityMonitor.getHits(), Matchers.is(0));
+                    Criteria.checkThat(
+                            ChromeTabUtils.getNumOpenTabs(mTabbedActivityTestRule.getActivity()),
+                            Matchers.is(2));
+                    Criteria.checkThat(
+                            activity.getActivityTab().getUrl().getSpec(),
+                            Matchers.equalTo(new GURL(urlExternal).getSpec()));
+                },
+                10000L,
+                CriteriaHelper.DEFAULT_POLLING_INTERVAL);
+    }
+
+    @Test
+    @LargeTest
+    @EnableFeatures(ChromeFeatureList.DESKTOP_ANDROID_LINK_CAPTURING)
+    public void testTopLevelNavigationInterceptedForTwa() throws Exception {
+        InterceptNavigationDelegateClientImpl.setIsDesktopWindowingModeForTesting(true);
+        TwaValidator.setTwaInstalledOverrideForTesting(true);
+
+        IntentFilter filter = createHelloIntentFilter();
+        mActivityMonitor =
+                InstrumentationRegistry.getInstrumentation()
+                        .addMonitor(
+                                filter,
+                                new Instrumentation.ActivityResult(Activity.RESULT_OK, null),
+                                true);
+        mTestContext.setIntentFilterForHost("127.0.0.1", HELLO_PAGE, filter, null);
 
         WebPageStation ctaPage = mTabbedActivityTestRule.startOnBlankPage();
 
@@ -2396,19 +2739,46 @@ public class UrlOverridingTest {
         TestParams testParams = new TestParams(url, true, true);
         testParams.createsNewTab = true;
         testParams.expectedFinalUrl = null;
-        testParams.shouldFailNavigation = true;
         loadUrlAndWaitForIntentUrl(testParams, ctaPage);
 
-        ChromeTabbedActivity activity = mTabbedActivityTestRule.getActivity();
         CriteriaHelper.pollUiThread(
                 () -> {
                     Criteria.checkThat(mActivityMonitor.getHits(), Matchers.is(1));
-                    Criteria.checkThat(
-                            ChromeTabUtils.getNumOpenTabs(mTabbedActivityTestRule.getActivity()),
-                            Matchers.is(1));
-                    Criteria.checkThat(
-                            activity.getActivityTab().getUrl().getSpec(),
-                            Matchers.equalTo(new GURL(url).getSpec()));
+                },
+                10000L,
+                CriteriaHelper.DEFAULT_POLLING_INTERVAL);
+    }
+
+    @Test
+    @LargeTest
+    @EnableFeatures(ChromeFeatureList.DESKTOP_ANDROID_LINK_CAPTURING)
+    public void testTopLevelNavigationInterceptedForWebApk() throws Exception {
+        InterceptNavigationDelegateClientImpl.setIsDesktopWindowingModeForTesting(true);
+        WebApkValidator.setDisableValidationForTesting(true);
+        ExternalNavigationDelegateImpl.setIsWebApkLinkHandlingAllowedForTesting(true);
+
+        IntentFilter filter = createHelloIntentFilter();
+        mActivityMonitor =
+                InstrumentationRegistry.getInstrumentation()
+                        .addMonitor(
+                                filter,
+                                new Instrumentation.ActivityResult(Activity.RESULT_OK, null),
+                                true);
+        mTestContext.setIntentFilterForHost(
+                "127.0.0.1", HELLO_PAGE, filter, TEST_WEBAPK_PACKAGE_NAME);
+
+        WebPageStation ctaPage = mTabbedActivityTestRule.startOnBlankPage();
+
+        String urlExternal = mTestServer.getURL(HELLO_PAGE);
+        String url = getUrlWithParam(NAVIGATION_FROM_TARGET_BLANK_LINK, urlExternal);
+        TestParams testParams = new TestParams(url, true, true);
+        testParams.createsNewTab = true;
+        testParams.expectedFinalUrl = null;
+        loadUrlAndWaitForIntentUrl(testParams, ctaPage);
+
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    Criteria.checkThat(mActivityMonitor.getHits(), Matchers.is(1));
                 },
                 10000L,
                 CriteriaHelper.DEFAULT_POLLING_INTERVAL);
@@ -2465,6 +2835,31 @@ public class UrlOverridingTest {
                 CriteriaHelper.DEFAULT_POLLING_INTERVAL);
     }
 
+    @Test
+    @LargeTest
+    public void testSameTabLinkNavigationInDesktopWindowingMode() throws Exception {
+        InterceptNavigationDelegateClientImpl.setIsDesktopWindowingModeForTesting(true);
+
+        IntentFilter filter = createHelloIntentFilter();
+        mActivityMonitor =
+                InstrumentationRegistry.getInstrumentation()
+                        .addMonitor(
+                                filter,
+                                new Instrumentation.ActivityResult(Activity.RESULT_OK, null),
+                                true);
+        mTestContext.setIntentFilterForHost("127.0.0.1", filter);
+
+        WebPageStation ctaPage = mTabbedActivityTestRule.startOnBlankPage();
+
+        String pageWithSelfLink =
+                getUrlWithParam(NAVIGATION_FROM_TARGET_SELF_LINK, mTestServer.getURL(HELLO_PAGE));
+
+        TestParams testParams = new TestParams(pageWithSelfLink, true, false);
+        testParams.shouldFailNavigation = false;
+        testParams.expectedFinalUrl = mTestServer.getURL(HELLO_PAGE);
+        loadUrlAndWaitForIntentUrl(testParams, ctaPage);
+    }
+
     private void launchTwa(String twaPackageName, String url) throws TimeoutException {
         Intent intent = TrustedWebActivityTestUtil.createTrustedWebActivityIntent(url);
         TrustedWebActivityTestUtil.spoofVerification(twaPackageName, url);
@@ -2476,6 +2871,7 @@ public class UrlOverridingTest {
         launchTwa("com.foo.bar", url);
         ChromeActivity activity = mCustomTabActivityRule.getActivity();
         Tab tab = activity.getActivityTab();
+        ChromeTabUtils.waitForInteractable(tab);
 
         Assert.assertTrue(tab.isTabInPWA());
         Assert.assertFalse(tab.getWebContents().hasOpener());
@@ -2591,9 +2987,10 @@ public class UrlOverridingTest {
         }
 
         ActivityMonitor[] monitor = new ActivityMonitor[1];
+        ActivityStateListener[] stateListenerHolder = new ActivityStateListener[1];
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    ApplicationStatus.registerStateListenerForAllActivities(
+                    ActivityStateListener stateListener =
                             new ActivityStateListener() {
                                 @Override
                                 public void onActivityStateChange(Activity activity, int newState) {
@@ -2613,26 +3010,44 @@ public class UrlOverridingTest {
                                                                 true);
                                     }
                                 }
-                            });
+                            };
+                    stateListenerHolder[0] = stateListener;
+                    ApplicationStatus.registerStateListenerForAllActivities(stateListener);
                 });
 
-        mCustomTabActivityRule.launchActivity(intent);
+        try {
+            mCustomTabActivityRule.launchActivity(intent);
 
-        if (allowInitialIntentToLeave) {
-            CriteriaHelper.pollUiThread(
-                    () -> {
-                        Criteria.checkThat(monitor[0].getHits(), Matchers.is(1));
-                    },
-                    10000L,
-                    CriteriaHelper.DEFAULT_POLLING_INTERVAL);
-            CriteriaHelper.pollUiThread(
-                    () -> AsyncInitializationActivity.wasMoveTaskToBackInterceptedForTesting());
-        } else {
-            navigated.waitForOnly(10, TimeUnit.SECONDS);
-            Assert.assertEquals(OverrideUrlLoadingResultType.NO_OVERRIDE, lastResultValue.get());
-            Assert.assertFalse(
-                    AsyncInitializationActivity.wasMoveTaskToBackInterceptedForTesting());
-            Assert.assertEquals(0, monitor[0].getHits());
+            if (allowInitialIntentToLeave) {
+                CriteriaHelper.pollUiThread(
+                        () -> {
+                            Criteria.checkThat(monitor[0].getHits(), Matchers.is(1));
+                        },
+                        10000L,
+                        CriteriaHelper.DEFAULT_POLLING_INTERVAL);
+                CriteriaHelper.pollUiThread(
+                        () -> AsyncInitializationActivity.wasMoveTaskToBackInterceptedForTesting());
+            } else {
+                navigated.waitForOnly(10, TimeUnit.SECONDS);
+                Assert.assertEquals(
+                        OverrideUrlLoadingResultType.NO_OVERRIDE, lastResultValue.get());
+                Assert.assertFalse(
+                        AsyncInitializationActivity.wasMoveTaskToBackInterceptedForTesting());
+                Assert.assertEquals(0, monitor[0].getHits());
+            }
+        } finally {
+            // Remove the monitor and unregister the state listener so neither
+            // Instrumentation.mActivityMonitors nor ApplicationStatus retains the
+            // destroyed CustomTabActivity (the monitor holds mLastActivity once it
+            // matches the launch intent).
+            if (monitor[0] != null) {
+                InstrumentationRegistry.getInstrumentation().removeMonitor(monitor[0]);
+            }
+            ActivityStateListener listenerToRemove = stateListenerHolder[0];
+            if (listenerToRemove != null) {
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> ApplicationStatus.unregisterActivityStateListener(listenerToRemove));
+            }
         }
     }
 
@@ -2646,6 +3061,7 @@ public class UrlOverridingTest {
     @Test
     @Feature("CustomTabFromChrome")
     @LargeTest
+    @DisableIf.Device(DeviceFormFactor.DESKTOP)
     public void testInitialIntentToApp_allowToLeave() throws Exception {
         doTestInitialIntentToApp(true, false);
     }
@@ -2660,6 +3076,7 @@ public class UrlOverridingTest {
     @Test
     @Feature("CustomTabFromChrome")
     @LargeTest
+    @DisableIf.Device(DeviceFormFactor.DESKTOP)
     public void testInitialIntentToApp_allowToLeave_prewarmed() throws Exception {
         doTestInitialIntentToApp(true, true);
     }
@@ -2668,6 +3085,7 @@ public class UrlOverridingTest {
     @Feature("CustomTabFromChrome")
     @LargeTest
     @EnableFeatures(ChromeFeatureList.CCT_DESTROY_TAB_WHEN_MODEL_IS_EMPTY)
+    @DisableIf.Device(DeviceFormFactor.DESKTOP)
     public void testInitialIntentToApp_CctFinishesAfterHandoff() throws Exception {
         final String initialUrl = "https://example.com/path";
         final CallbackHelper onHandedOffCallback = new CallbackHelper();
@@ -2706,28 +3124,38 @@ public class UrlOverridingTest {
         intent.putExtra(CustomTabsIntent.EXTRA_INITIAL_NAVIGATION_CAN_LEAVE_BROWSER, true);
         Context context = ContextUtils.getApplicationContext();
 
-        CustomTabActivity activity =
-                ApplicationTestUtils.waitForActivityWithClass(
-                        CustomTabActivity.class,
-                        Stage.CREATED,
-                        () -> context.startActivity(intent));
-        mCustomTabActivityRule.setActivity(activity);
+        try {
+            CustomTabActivity activity =
+                    ApplicationTestUtils.waitForActivityWithClass(
+                            CustomTabActivity.class,
+                            Stage.CREATED,
+                            () -> context.startActivity(intent));
+            mCustomTabActivityRule.setActivity(activity);
 
-        CriteriaHelper.pollUiThread(
-                () -> {
-                    Criteria.checkThat(
-                            "ActivityMonitor was not set", monitor[0], Matchers.notNullValue());
-                    Criteria.checkThat(
-                            "External app was not launched", monitor[0].getHits(), Matchers.is(1));
-                },
-                10000L,
-                CriteriaHelper.DEFAULT_POLLING_INTERVAL);
+            CriteriaHelper.pollUiThread(
+                    () -> {
+                        Criteria.checkThat(
+                                "ActivityMonitor was not set", monitor[0], Matchers.notNullValue());
+                        Criteria.checkThat(
+                                "External app was not launched",
+                                monitor[0].getHits(),
+                                Matchers.is(1));
+                    },
+                    10000L,
+                    CriteriaHelper.DEFAULT_POLLING_INTERVAL);
 
-        ApplicationTestUtils.waitForActivityState(activity, Stage.DESTROYED);
+            ApplicationTestUtils.waitForActivityState(activity, Stage.DESTROYED);
 
-        Assert.assertEquals(
-                "onNavigationHandedOffToExternalApp was not called.",
-                1,
-                onHandedOffCallback.getCallCount());
+            Assert.assertEquals(
+                    "onNavigationHandedOffToExternalApp was not called.",
+                    1,
+                    onHandedOffCallback.getCallCount());
+        } finally {
+            // Remove the monitor so Instrumentation.mActivityMonitors does not retain
+            // the destroyed CustomTabActivity via ActivityMonitor.mLastActivity.
+            if (monitor[0] != null) {
+                InstrumentationRegistry.getInstrumentation().removeMonitor(monitor[0]);
+            }
+        }
     }
 }

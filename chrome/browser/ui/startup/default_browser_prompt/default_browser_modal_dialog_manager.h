@@ -6,6 +6,7 @@
 #define CHROME_BROWSER_UI_STARTUP_DEFAULT_BROWSER_PROMPT_DEFAULT_BROWSER_MODAL_DIALOG_MANAGER_H_
 
 #include <map>
+#include <memory>
 
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -16,22 +17,17 @@
 #include "chrome/browser/ui/startup/default_browser_prompt/default_browser_surface_manager.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/gfx/native_ui_types.h"
-
-namespace views {
-class Widget;
-}
+#include "ui/views/widget/widget.h"
 
 namespace default_browser {
 
 // The "Modal" entrypoint for the Windows Default Browser. This is the global
-// manger for the modal dialog instances across all browser windows. This dialog
-// displays a WebUI page to provide prompts that help users navigate OS settings
-// to set Chrome as the default browser based the DefaultBrowserSetter
+// manager for the modal dialog instances across all browser windows. This
+// dialog displays a WebUI page to provide prompts that help users navigate OS
+// settings to set Chrome as the default browser based the DefaultBrowserSetter
 // behavior.
 class DefaultBrowserModalDialogManager : public DefaultBrowserSurfaceManager {
  public:
-  DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kDefaultBrowserModalDialogId);
-
   explicit DefaultBrowserModalDialogManager(bool use_settings_illustration);
 
   DefaultBrowserModalDialogManager(const DefaultBrowserModalDialogManager&) =
@@ -50,12 +46,13 @@ class DefaultBrowserModalDialogManager : public DefaultBrowserSurfaceManager {
   void ShowForBrowser(BrowserWindowInterface* browser) final;
   void CloseForBrowser(BrowserWindowInterface* browser) final;
   void CloseAllPromptInstances() final;
+  void RemoveWidget(BrowserWindowInterface* browser) override;
 
  private:
   const bool use_settings_illustration_;
 
   // A map of browser windows to the prompt modal widgets.
-  std::map<BrowserWindowInterface*, base::WeakPtr<views::Widget>>
+  std::map<BrowserWindowInterface*, std::unique_ptr<views::Widget>>
       dialog_widgets_;
 };
 

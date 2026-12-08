@@ -7,11 +7,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <algorithm>
+
 #include "base/check_op.h"
 #include "base/compiler_specific.h"
 #include "base/containers/heap_array.h"
 #include "base/containers/span.h"
 #include "base/notreached.h"
+#include "base/numerics/safe_conversions.h"
 #include "gpu/command_buffer/common/gles2_cmd_utils.h"
 #include "gpu/command_buffer/service/framebuffer_completeness_cache.h"
 #include "gpu/command_buffer/service/renderbuffer_manager.h"
@@ -57,6 +60,7 @@ class RenderbufferAttachment
   GLuint object_name() const override { return renderbuffer_->client_id(); }
 
   GLint level() const override { NOTREACHED(); }
+  GLenum target() const override { return GL_RENDERBUFFER; }
 
   bool cleared() const override { return renderbuffer_->cleared(); }
 
@@ -134,6 +138,10 @@ class RenderbufferAttachment
   scoped_refptr<Renderbuffer> renderbuffer_;
 };
 
+GLint Framebuffer::Attachment::layer() const {
+  return 0;
+}
+
 class TextureAttachment
     : public Framebuffer::Attachment {
  public:
@@ -184,9 +192,9 @@ class TextureAttachment
 
   GLsizei samples() const override { return samples_; }
 
-  GLint layer() const { return layer_; }
+  GLint layer() const override { return layer_; }
 
-  GLenum target() const { return target_; }
+  GLenum target() const override { return target_; }
 
   GLint level() const override { return level_; }
 
@@ -286,7 +294,8 @@ class TextureAttachment
   }
 
   size_t GetSignatureSize(TextureManager* texture_manager) const override {
-    return texture_manager->GetSignatureSize();
+    return texture_manager->GetSignatureSize() + sizeof(samples_) +
+           sizeof(layer_);
   }
 
   void AddToSignature(TextureManager* texture_manager,
@@ -294,6 +303,9 @@ class TextureAttachment
     DCHECK(signature);
     texture_manager->AddToSignature(
         texture_ref_.get(), target_, level_, signature);
+    signature->append(reinterpret_cast<const char*>(&samples_),
+                      sizeof(samples_));
+    signature->append(reinterpret_cast<const char*>(&layer_), sizeof(layer_));
   }
 
   bool FormsFeedbackLoop(TextureRef* texture,
@@ -362,11 +374,8 @@ void FramebufferManager::StopTracking(
 void FramebufferManager::CreateFramebuffer(
     GLuint client_id, GLuint service_id) {
   std::pair<FramebufferMap::iterator, bool> result =
-      framebuffers_.insert(
-          std::make_pair(
-              client_id,
-              scoped_refptr<Framebuffer>(
-                  new Framebuffer(this, service_id))));
+      framebuffers_.insert(std::make_pair(
+          client_id, base::MakeRefCounted<Framebuffer>(this, service_id)));
   DCHECK(result.second);
 }
 
@@ -384,14 +393,13 @@ Framebuffer::Framebuffer(FramebufferManager* manager, GLuint service_id)
       read_buffer_(GL_COLOR_ATTACHMENT0) {
   manager->StartTracking(this);
   DCHECK_GT(manager->max_draw_buffers_, 0u);
-  draw_buffers_.reset(new GLenum[manager->max_draw_buffers_]);
-  adjusted_draw_buffers_.reset(new GLenum[manager->max_draw_buffers_]);
+  draw_buffers_ = base::HeapArray<GLenum>::Uninit(manager->max_draw_buffers_);
+  adjusted_draw_buffers_ =
+      base::HeapArray<GLenum>::Uninit(manager->max_draw_buffers_);
   draw_buffers_[0] = GL_COLOR_ATTACHMENT0;
   adjusted_draw_buffers_[0] = GL_COLOR_ATTACHMENT0;
-  for (uint32_t ii = 1; ii < manager->max_draw_buffers_; ++ii) {
-    UNSAFE_TODO(draw_buffers_[ii]) = GL_NONE;
-    UNSAFE_TODO(adjusted_draw_buffers_[ii]) = GL_NONE;
-  }
+  std::ranges::fill(draw_buffers_.subspan(1), GL_NONE);
+  std::ranges::fill(adjusted_draw_buffers_.subspan(1), GL_NONE);
 }
 
 Framebuffer::~Framebuffer() {
@@ -454,8 +462,41 @@ bool Framebuffer::HasUnclearedIntRenderbufferAttachments() const {
   return false;
 }
 
-void Framebuffer::ClearUnclearedIntRenderbufferAttachments(
+GLenum Framebuffer::ClearUnclearedIntRenderbufferAttachments(
     RenderbufferManager* renderbuffer_manager) {
+  // glClearBuffer*iv(GL_COLOR, i, ...) targets DRAW_BUFFERi, not
+  // COLOR_ATTACHMENTi (ES3 4.2.3): when DRAW_BUFFERi == GL_NONE the clear is a
+  // silent no-op. Point each draw buffer at its attachment before clearing so
+  // the clear actually lands, then restore the page-visible state.
+  base::HeapArray<GLenum> buffers =
+      base::HeapArray<GLenum>::Uninit(manager_->max_draw_buffers_);
+  for (uint32_t i = 0; i < manager_->max_draw_buffers_; ++i) {
+    buffers[i] = GL_NONE;
+  }
+  bool need_clear = false;
+  bool has_unaddressable_attachment = false;
+  for (auto const& it : attachments_) {
+    if (!it.second->IsRenderbufferAttachment() || it.second->cleared() ||
+        !GLES2Util::IsIntegerFormat(it.second->internal_format())) {
+      continue;
+    }
+    if (it.first < GL_COLOR_ATTACHMENT0 ||
+        it.first >= GL_COLOR_ATTACHMENT0 + manager_->max_draw_buffers_) {
+      // Not reachable via glClearBuffer*iv below, so it cannot be cleared
+      // here. Report failure so the caller does not mark it cleared.
+      has_unaddressable_attachment = true;
+      continue;
+    }
+    buffers[it.first - GL_COLOR_ATTACHMENT0] = it.first;
+    need_clear = true;
+  }
+  if (!need_clear) {
+    return has_unaddressable_attachment ? GL_INVALID_OPERATION : GL_NO_ERROR;
+  }
+  glDrawBuffersARB(manager_->max_draw_buffers_, buffers.data());
+
+  GLenum result =
+      has_unaddressable_attachment ? GL_INVALID_OPERATION : GL_NO_ERROR;
   for (AttachmentMap::const_iterator it = attachments_.begin();
        it != attachments_.end(); ++it) {
     if (!it->second->IsRenderbufferAttachment() || it->second->cleared())
@@ -464,8 +505,12 @@ void Framebuffer::ClearUnclearedIntRenderbufferAttachments(
     if (GLES2Util::IsIntegerFormat(internal_format)) {
       GLenum attaching_point = it->first;
       DCHECK_LE(static_cast<GLenum>(GL_COLOR_ATTACHMENT0), attaching_point);
-      DCHECK_GT(GL_COLOR_ATTACHMENT0 + manager_->max_draw_buffers_,
-                attaching_point);
+      if (attaching_point >=
+          GL_COLOR_ATTACHMENT0 + manager_->max_draw_buffers_) {
+        // Can't be addressed via glClearBuffer*iv; already accounted for by
+        // |has_unaddressable_attachment| above, so it stays uncleared.
+        continue;
+      }
       GLint drawbuffer = it->first - GL_COLOR_ATTACHMENT0;
       if (GLES2Util::IsUnsignedIntegerFormat(internal_format)) {
         const GLuint kZero[] = { 0u, 0u, 0u, 0u };
@@ -475,9 +520,23 @@ void Framebuffer::ClearUnclearedIntRenderbufferAttachments(
         const static GLint kZero[] = { 0, 0, 0, 0 };
         glClearBufferiv(GL_COLOR, drawbuffer, kZero);
       }
+      // GL_OUT_OF_MEMORY can be raised by any command (ES 3.2 section 2.3.1),
+      // and a clear that failed leaves the renderbuffer holding whatever was
+      // previously in that GPU memory - e.g. drivers that defer physical
+      // allocation until first use can fail here under VRAM pressure. Only
+      // record the attachment as cleared when the clear actually succeeded,
+      // otherwise a later read would hand that memory to the client.
+      GLenum error = glGetError();
+      if (error != GL_NO_ERROR) {
+        result = error;
+        continue;
+      }
       it->second->SetCleared(renderbuffer_manager, nullptr, true);
     }
   }
+
+  RestoreDrawBuffers();
+  return result;
 }
 
 bool Framebuffer::HasSRGBAttachments() const {
@@ -508,17 +567,18 @@ bool Framebuffer::PrepareDrawBuffersForClearingUninitializedAttachments(
         it.first < GL_COLOR_ATTACHMENT0 + manager_->max_draw_buffers_ &&
         !it.second->cleared()) {
       // There should be no partially cleared images, uncleared int/3d images.
-      // This is because ClearUnclearedIntOr3DImagesOrPartiallyClearedImages()
-      // is called before this.
-      DCHECK(!GLES2Util::IsIntegerFormat(it.second->internal_format()));
-      DCHECK(!it.second->IsPartiallyCleared());
-      DCHECK(!it.second->Is3D());
+      // This is because
+      // ClearUnclearedIntOr3DTexturesOrPartiallyClearedTextures() and
+      // ClearUnclearedIntRenderbufferAttachments() are called before this.
+      CHECK(!GLES2Util::IsIntegerFormat(it.second->internal_format()));
+      CHECK(!it.second->IsPartiallyCleared());
+      CHECK(!it.second->Is3D());
       buffers[it.first - GL_COLOR_ATTACHMENT0] = it.first;
     }
   }
   bool different = false;
   for (uint32_t i = 0; i < manager_->max_draw_buffers_; ++i) {
-    if (buffers[i] != UNSAFE_TODO(adjusted_draw_buffers_[i])) {
+    if (buffers[i] != adjusted_draw_buffers_[i]) {
       different = true;
       break;
     }
@@ -529,7 +589,7 @@ bool Framebuffer::PrepareDrawBuffersForClearingUninitializedAttachments(
 }
 
 void Framebuffer::RestoreDrawBuffers() const {
-  glDrawBuffersARB(manager_->max_draw_buffers_, adjusted_draw_buffers_.get());
+  glDrawBuffersARB(manager_->max_draw_buffers_, adjusted_draw_buffers_.data());
 }
 
 bool Framebuffer::ValidateAndAdjustDrawBuffers(
@@ -554,18 +614,18 @@ void Framebuffer::AdjustDrawBuffersImpl(uint32_t desired_mask) {
   // This won't be reached in every clear call - only when framebuffer has
   // changed.
   for (uint32_t ii = 0; ii < manager_->max_draw_buffers_; ++ii) {
-    UNSAFE_TODO(adjusted_draw_buffers_[ii] = draw_buffers_[ii]);
-    if (UNSAFE_TODO(adjusted_draw_buffers_[ii]) == GL_NONE) {
+    adjusted_draw_buffers_[ii] = draw_buffers_[ii];
+    if (adjusted_draw_buffers_[ii] == GL_NONE) {
       continue;
     }
     uint32_t shift_bits = ii * 2;
     uint32_t buffer_mask = 0x3 << shift_bits;
     if ((buffer_mask & desired_mask) == 0u) {
-      UNSAFE_TODO(adjusted_draw_buffers_[ii]) = GL_NONE;
+      adjusted_draw_buffers_[ii] = GL_NONE;
     }
   }
   adjusted_draw_buffer_bound_mask_ = desired_mask;
-  glDrawBuffersARB(manager_->max_draw_buffers_, adjusted_draw_buffers_.get());
+  glDrawBuffersARB(manager_->max_draw_buffers_, adjusted_draw_buffers_.data());
 }
 
 bool Framebuffer::ContainsActiveIntegerAttachments() const {
@@ -575,8 +635,9 @@ bool Framebuffer::ContainsActiveIntegerAttachments() const {
   return draw_buffer_type_mask_ != mask;
 }
 
-void Framebuffer::ClearUnclearedIntOr3DTexturesOrPartiallyClearedTextures(
-    GLES2Decoder* decoder, TextureManager* texture_manager) {
+bool Framebuffer::ClearUnclearedIntOr3DTexturesOrPartiallyClearedTextures(
+    GLES2Decoder* decoder,
+    TextureManager* texture_manager) {
   for (AttachmentMap::const_iterator it = attachments_.begin();
        it != attachments_.end(); ++it) {
     if (!it->second->IsTextureAttachment() || it->second->cleared())
@@ -585,12 +646,14 @@ void Framebuffer::ClearUnclearedIntOr3DTexturesOrPartiallyClearedTextures(
         reinterpret_cast<TextureAttachment*>(it->second.get());
     if (attachment->IsPartiallyCleared() || attachment->Is3D() ||
         GLES2Util::IsIntegerFormat(attachment->internal_format())) {
-      texture_manager->ClearTextureLevel(decoder,
-                                         attachment->texture(),
-                                         attachment->target(),
-                                         attachment->level());
+      if (!texture_manager->ClearTextureLevel(decoder, attachment->texture(),
+                                              attachment->target(),
+                                              attachment->level())) {
+        return false;
+      }
     }
   }
+  return true;
 }
 
 // TODO(jiawei.shao@intel.com): when the texture or the renderbuffer in
@@ -662,6 +725,13 @@ bool Framebuffer::GetReadBufferIsMultisampledTexture() const {
   return attachment
              ? attachment->IsTextureAttachment() && attachment->samples() > 0
              : false;
+}
+
+bool Framebuffer::GetReadBufferIsMultisampledRenderbuffer() const {
+  const Attachment* attachment = GetReadBufferAttachment();
+  return attachment ? attachment->IsRenderbufferAttachment() &&
+                          attachment->samples() > 0
+                    : false;
 }
 
 GLsizei Framebuffer::GetSamples() const {
@@ -866,29 +936,24 @@ GLenum Framebuffer::GetDrawBuffer(GLenum draw_buffer) const {
   GLsizei index = static_cast<GLsizei>(draw_buffer - GL_DRAW_BUFFER0);
   CHECK(index >= 0 &&
         index < static_cast<GLsizei>(manager_->max_draw_buffers_));
-  return UNSAFE_TODO(draw_buffers_[index]);
+  return draw_buffers_[index];
 }
 
 void Framebuffer::SetDrawBuffers(base::span<const GLenum> bufs) {
   DCHECK(static_cast<GLsizei>(bufs.size()) <=
          static_cast<GLsizei>(manager_->max_draw_buffers_));
-  for (size_t ii = 0; ii < bufs.size(); ++ii) {
-    UNSAFE_TODO(draw_buffers_[ii]) = bufs[ii];
-    UNSAFE_TODO(adjusted_draw_buffers_[ii]) = bufs[ii];
-  }
-  for (uint32_t ii = bufs.size(); ii < manager_->max_draw_buffers_; ++ii) {
-    UNSAFE_TODO(draw_buffers_[ii]) = GL_NONE;
-    UNSAFE_TODO(adjusted_draw_buffers_[ii]) = GL_NONE;
-  }
+  std::ranges::fill(draw_buffers_, GL_NONE);
+  std::ranges::fill(adjusted_draw_buffers_, GL_NONE);
+  draw_buffers_.copy_prefix_from(bufs);
+  adjusted_draw_buffers_.copy_prefix_from(bufs);
   UpdateDrawBufferMasks();
   adjusted_draw_buffer_bound_mask_ = draw_buffer_bound_mask_;
 }
 
 bool Framebuffer::HasAlphaMRT() const {
   for (uint32_t i = 0; i < manager_->max_draw_buffers_; ++i) {
-    if (UNSAFE_TODO(draw_buffers_[i]) != GL_NONE) {
-      const Attachment* attachment =
-          GetAttachment(UNSAFE_TODO(draw_buffers_[i]));
+    if (draw_buffers_[i] != GL_NONE) {
+      const Attachment* attachment = GetAttachment(draw_buffers_[i]);
       if (!attachment)
         continue;
       if ((GLES2Util::GetChannelsForFormat(attachment->internal_format()) &
@@ -902,9 +967,8 @@ bool Framebuffer::HasAlphaMRT() const {
 bool Framebuffer::HasSameInternalFormatsMRT() const {
   GLenum internal_format = 0;
   for (uint32_t i = 0; i < manager_->max_draw_buffers_; ++i) {
-    if (UNSAFE_TODO(draw_buffers_[i]) != GL_NONE) {
-      const Attachment* attachment =
-          GetAttachment(UNSAFE_TODO(draw_buffers_[i]));
+    if (draw_buffers_[i] != GL_NONE) {
+      const Attachment* attachment = GetAttachment(draw_buffers_[i]);
       if (!attachment)
         continue;
       if (!internal_format) {
@@ -959,8 +1023,8 @@ void Framebuffer::UpdateDrawBufferMasks() {
   draw_buffer_type_mask_ = 0u;
   draw_buffer_float32_mask_ = 0u;
   draw_buffer_bound_mask_ = 0u;
-  for (uint32_t index = 0; index < manager_->max_color_attachments_; ++index) {
-    GLenum draw_buffer = UNSAFE_TODO(draw_buffers_[index]);
+  for (uint32_t index = 0; index < manager_->max_draw_buffers_; ++index) {
+    GLenum draw_buffer = draw_buffers_[index];
     if (draw_buffer == GL_NONE)
       continue;
     auto iter = attachments_.find(draw_buffer);
@@ -1004,6 +1068,37 @@ void Framebuffer::DoUnbindGLAttachmentsForWorkaround(GLenum target) {
   for (AttachmentMap::const_iterator it = attachments_.begin();
        it != attachments_.end(); ++it) {
     glFramebufferRenderbufferEXT(target, it->first, GL_RENDERBUFFER, 0);
+  }
+}
+
+// static
+void Framebuffer::BindAttachmentToPoint(GLenum target,
+                                        GLenum attachment_point,
+                                        const Attachment* attachment) {
+  if (!attachment) {
+    glFramebufferRenderbufferEXT(target, attachment_point, GL_RENDERBUFFER, 0);
+    return;
+  }
+  if (attachment->IsRenderbufferAttachment()) {
+    const RenderbufferAttachment* rb =
+        static_cast<const RenderbufferAttachment*>(attachment);
+    glFramebufferRenderbufferEXT(target, attachment_point, GL_RENDERBUFFER,
+                                 rb->renderbuffer()->service_id());
+  } else if (attachment->IsTextureAttachment()) {
+    const TextureAttachment* tex =
+        static_cast<const TextureAttachment*>(attachment);
+    if (tex->Is3D()) {
+      glFramebufferTextureLayer(target, attachment_point,
+                                tex->texture()->service_id(), tex->level(),
+                                tex->layer());
+    } else if (tex->samples() > 0) {
+      glFramebufferTexture2DMultisampleEXT(
+          target, attachment_point, tex->target(), tex->texture()->service_id(),
+          tex->level(), tex->samples());
+    } else {
+      glFramebufferTexture2DEXT(target, attachment_point, tex->target(),
+                                tex->texture()->service_id(), tex->level());
+    }
   }
 }
 
@@ -1150,6 +1245,55 @@ bool FramebufferManager::IsComplete(const Framebuffer* framebuffer) {
   DCHECK(framebuffer);
   return framebuffer->framebuffer_complete_state_count_id() ==
       framebuffer_state_change_count_;
+}
+
+std::vector<std::pair<scoped_refptr<Framebuffer>, GLenum>>
+FramebufferManager::GetBindingFramebuffersForTexture(
+    TextureRef* texture_ref,
+    bool include_color_attachments) {
+  std::vector<std::pair<scoped_refptr<Framebuffer>, GLenum>> result;
+  if (!texture_ref) {
+    return result;
+  }
+  for (const auto& pair : framebuffers_) {
+    Framebuffer* framebuffer = pair.second.get();
+    std::vector<GLenum> attachment_points = {GL_DEPTH_ATTACHMENT,
+                                             GL_STENCIL_ATTACHMENT};
+    if (include_color_attachments) {
+      for (uint32_t i = 0; i < max_color_attachments_; ++i) {
+        attachment_points.push_back(GL_COLOR_ATTACHMENT0 + i);
+      }
+    }
+    for (GLenum attachment_point : attachment_points) {
+      const Framebuffer::Attachment* attachment =
+          framebuffer->GetAttachment(attachment_point);
+      if (attachment && attachment->IsTexture(texture_ref)) {
+        result.push_back({pair.second, attachment_point});
+      }
+    }
+  }
+  return result;
+}
+
+std::vector<std::pair<scoped_refptr<Framebuffer>, GLenum>>
+FramebufferManager::GetBindingFramebuffersForRenderbuffer(
+    Renderbuffer* renderbuffer) {
+  std::vector<std::pair<scoped_refptr<Framebuffer>, GLenum>> result;
+  if (!renderbuffer) {
+    return result;
+  }
+  for (const auto& pair : framebuffers_) {
+    Framebuffer* framebuffer = pair.second.get();
+    for (GLenum attachment_point :
+         {GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT}) {
+      const Framebuffer::Attachment* attachment =
+          framebuffer->GetAttachment(attachment_point);
+      if (attachment && attachment->IsRenderbuffer(renderbuffer)) {
+        result.push_back({pair.second, attachment_point});
+      }
+    }
+  }
+  return result;
 }
 
 }  // namespace gles2

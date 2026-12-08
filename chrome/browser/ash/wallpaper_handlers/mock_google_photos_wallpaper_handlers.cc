@@ -79,8 +79,10 @@ CreateFakeGooglePhotosSharedAlbumsResponse() {
 
 }  // namespace
 
-MockGooglePhotosAlbumsFetcher::MockGooglePhotosAlbumsFetcher(Profile* profile)
-    : GooglePhotosAlbumsFetcher(profile) {
+MockGooglePhotosAlbumsFetcher::MockGooglePhotosAlbumsFetcher(
+    Profile* profile,
+    const AccountId& account_id)
+    : GooglePhotosAlbumsFetcher(profile, account_id) {
   using ash::personalization_app::mojom::FetchGooglePhotosAlbumsResponse;
   using ash::personalization_app::mojom::GooglePhotosAlbumPtr;
 
@@ -103,14 +105,10 @@ MockGooglePhotosAlbumsFetcher::MockGooglePhotosAlbumsFetcher(Profile* profile)
 
 MockGooglePhotosAlbumsFetcher::~MockGooglePhotosAlbumsFetcher() = default;
 
-std::optional<size_t> MockGooglePhotosAlbumsFetcher::GetResultCount(
-    const GooglePhotosAlbumsCbkArgs& result) {
-  return GooglePhotosAlbumsFetcher::GetResultCount(result);
-}
-
 MockGooglePhotosSharedAlbumsFetcher::MockGooglePhotosSharedAlbumsFetcher(
-    Profile* profile)
-    : GooglePhotosSharedAlbumsFetcher(profile) {
+    Profile* profile,
+    const AccountId& account_id)
+    : GooglePhotosSharedAlbumsFetcher(profile, account_id) {
   using ash::personalization_app::mojom::FetchGooglePhotosAlbumsResponse;
   using ash::personalization_app::mojom::GooglePhotosAlbumPtr;
 
@@ -135,13 +133,10 @@ MockGooglePhotosSharedAlbumsFetcher::MockGooglePhotosSharedAlbumsFetcher(
 MockGooglePhotosSharedAlbumsFetcher::~MockGooglePhotosSharedAlbumsFetcher() =
     default;
 
-std::optional<size_t> MockGooglePhotosSharedAlbumsFetcher::GetResultCount(
-    const GooglePhotosAlbumsCbkArgs& result) {
-  return GooglePhotosSharedAlbumsFetcher::GetResultCount(result);
-}
-
-MockGooglePhotosEnabledFetcher::MockGooglePhotosEnabledFetcher(Profile* profile)
-    : GooglePhotosEnabledFetcher(profile) {
+MockGooglePhotosEnabledFetcher::MockGooglePhotosEnabledFetcher(
+    Profile* profile,
+    const AccountId& account_id)
+    : GooglePhotosEnabledFetcher(profile, account_id) {
   ON_CALL(*this, AddRequestAndStartIfNecessary)
       .WillByDefault(
           [](base::OnceCallback<void(GooglePhotosEnablementState)> callback) {
@@ -159,13 +154,10 @@ MockGooglePhotosEnabledFetcher::MockGooglePhotosEnabledFetcher(Profile* profile)
 
 MockGooglePhotosEnabledFetcher::~MockGooglePhotosEnabledFetcher() = default;
 
-std::optional<size_t> MockGooglePhotosEnabledFetcher::GetResultCount(
-    const GooglePhotosEnablementState& result) {
-  return GooglePhotosEnabledFetcher::GetResultCount(result);
-}
-
-MockGooglePhotosPhotosFetcher::MockGooglePhotosPhotosFetcher(Profile* profile)
-    : GooglePhotosPhotosFetcher(profile) {
+MockGooglePhotosPhotosFetcher::MockGooglePhotosPhotosFetcher(
+    Profile* profile,
+    const AccountId& account_id)
+    : GooglePhotosPhotosFetcher(profile, account_id) {
   using ash::personalization_app::mojom::FetchGooglePhotosPhotosResponse;
   using ash::personalization_app::mojom::GooglePhotosPhotoPtr;
 
@@ -189,8 +181,4 @@ MockGooglePhotosPhotosFetcher::MockGooglePhotosPhotosFetcher(Profile* profile)
 
 MockGooglePhotosPhotosFetcher::~MockGooglePhotosPhotosFetcher() = default;
 
-std::optional<size_t> MockGooglePhotosPhotosFetcher::GetResultCount(
-    const GooglePhotosPhotosCbkArgs& result) {
-  return GooglePhotosPhotosFetcher::GetResultCount(result);
-}
 }  // namespace wallpaper_handlers

@@ -10,6 +10,7 @@
 #include "base/notimplemented.h"
 #import "ui/accessibility/platform/ax_platform_node_mac.h"
 #include "ui/compositor/layer.h"
+#include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/native_ui_types.h"
 #import "ui/views/cocoa/native_widget_mac_ns_window_host.h"
 #include "ui/views/controls/native/native_view_host.h"
@@ -20,7 +21,7 @@ namespace views {
 namespace {
 
 void EnsureNativeViewHasNoChildWidgets(NSView* native_view) {
-  DCHECK(native_view);
+  CHECK(native_view, base::NotFatalUntil::M163);
   // Mac's NativeViewHost has no support for hosting its own child widgets.
   // This check is probably overly restrictive, since the Widget containing the
   // NativeViewHost _is_ allowed child Widgets. However, we don't know yet
@@ -71,6 +72,9 @@ NativeViewHostMac::~NativeViewHostMac() {
 }
 
 NativeWidgetMacNSWindowHost* NativeViewHostMac::GetNSWindowHost() const {
+  if (!host_->GetWidget()) {
+    return nullptr;
+  }
   return NativeWidgetMacNSWindowHost::GetFromNativeWindow(
       host_->GetWidget()->GetNativeWindow());
 }
@@ -101,17 +105,24 @@ uint64_t NativeViewHostMac::GetNSViewId() const {
 }
 
 void NativeViewHostMac::OnHostableViewDestroying() {
-  DCHECK(native_view_hostable_);
+  CHECK(native_view_hostable_, base::NotFatalUntil::M163);
   host_->NativeViewDestroyed();
-  DCHECK(!native_view_hostable_);
+  CHECK(!native_view_hostable_, base::NotFatalUntil::M163);
+}
+
+base::ScopedClosureRunner NativeViewHostMac::CreateVideoCaptureLock() {
+  if (auto* window_host = GetNSWindowHost()) {
+    return window_host->CreateVideoCaptureLock();
+  }
+  return base::ScopedClosureRunner();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 // NativeViewHostMac, NativeViewHostWrapper implementation:
 
 void NativeViewHostMac::AttachNativeView() {
-  DCHECK(host_->native_view());
-  DCHECK(!native_view_);
+  CHECK(host_->native_view(), base::NotFatalUntil::M163);
+  CHECK(!native_view_, base::NotFatalUntil::M163);
   native_view_ = host_->native_view().GetNativeNSView();
   if ([native_view_ conformsToProtocol:@protocol(ViewsHostable)]) {
     id hostable = native_view_;
@@ -125,6 +136,13 @@ void NativeViewHostMac::AttachNativeView() {
   // Save these for later.
   NSWindow* ns_window = [native_view_ window];
   Widget* widget = Widget::GetWidgetForNativeView(host_->native_view());
+
+  // Adding an NSView to a visible window can synchronously report it as shown.
+  // Hide it first if the Views host is hidden to avoid a transient show/hide
+  // pair for the hosted WebContents.
+  if (!host_->IsDrawn()) {
+    HideWidget();
+  }
 
   // TODO(crbug.com/41442285): This is lifted out the ViewsHostableAttach
   // call below because of crashes being observed in the field.
@@ -162,11 +180,11 @@ void NativeViewHostMac::NativeViewDetaching(bool destroyed) {
   // NativeViewHost::Detach().
   NSView* host_native_view = host_->native_view().GetNativeNSView();
   if (!native_view_) {
-    DCHECK(![host_native_view superview]);
+    CHECK(![host_native_view superview], base::NotFatalUntil::M163);
     return;
   }
 
-  DCHECK(native_view_ == host_native_view);
+  CHECK(native_view_ == host_native_view, base::NotFatalUntil::M163);
 
   if (native_view_hostable_) {
     native_view_hostable_->ViewsHostableDetach();
@@ -220,22 +238,23 @@ void NativeViewHostMac::RemovedFromWidget() {
   NativeViewDetaching(false);
 }
 
-bool NativeViewHostMac::SetCornerRadii(
+bool NativeViewHostMac::SetNativeViewCornerRadii(
     const gfx::RoundedCornersF& corner_radii) {
   ui::Layer* layer = GetUiLayer();
-  DCHECK(layer);
+  CHECK(layer, base::NotFatalUntil::M163);
   layer->SetRoundedCornerRadius(corner_radii);
   layer->SetIsFastRoundedCorner(true);
   return true;
 }
 
-void NativeViewHostMac::SetHitTestTopInset(int top_inset) {
-  NOTIMPLEMENTED();
+gfx::RoundedCornersF NativeViewHostMac::GetNativeViewCornerRadii() const {
+  ui::Layer* layer = GetUiLayer();
+  return layer ? layer->rounded_corner_radii() : gfx::RoundedCornersF();
 }
 
-int NativeViewHostMac::GetHitTestTopInset() const {
-  NOTIMPLEMENTED();
-  return 0;
+gfx::Rect NativeViewHostMac::GetNativeViewClipRect() const {
+  ui::Layer* layer = GetUiLayer();
+  return layer ? layer->clip_rect() : gfx::Rect();
 }
 
 void NativeViewHostMac::InstallClip(int x, int y, int w, int h) {
@@ -248,6 +267,18 @@ bool NativeViewHostMac::HasInstalledClip() {
 
 void NativeViewHostMac::UninstallClip() {
   NOTIMPLEMENTED();
+}
+
+bool NativeViewHostMac::SetNativeViewClipRect(const gfx::Rect& clip_rect) {
+  ui::Layer* layer = GetUILayer();
+  if (!layer) {
+    return false;
+  }
+  if (layer->clip_rect() == clip_rect) {
+    return false;
+  }
+  layer->SetClipRect(clip_rect);
+  return true;
 }
 
 void NativeViewHostMac::ShowWidget(int x,

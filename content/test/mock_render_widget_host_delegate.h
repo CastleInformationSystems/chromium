@@ -32,20 +32,37 @@ class MockRenderWidgetHostDelegate
 
   ~MockRenderWidgetHostDelegate() override;
 
-  const input::NativeWebKeyboardEvent* last_event() const {
-    return last_event_.get();
+  const input::NativeWebKeyboardEvent* last_keyboard_event() const {
+    return last_keyboard_event_.get();
+  }
+  const blink::WebMouseEvent* last_mouse_event() const {
+    return last_mouse_event_.get();
+  }
+  const blink::WebGestureEvent* last_gesture_event() const {
+    return last_gesture_event_.get();
   }
   void set_widget_host(RenderWidgetHostImpl* rwh) { rwh_ = rwh; }
   void set_is_fullscreen(bool is_fullscreen) { is_fullscreen_ = is_fullscreen; }
   void set_focused_widget(RenderWidgetHostImpl* focused_widget) {
     focused_widget_ = focused_widget;
   }
+  void set_primary_main_frame_widget(
+      std::optional<RenderWidgetHostImpl*> primary_main_frame_widget) {
+    primary_main_frame_widget_ = primary_main_frame_widget;
+  }
   void set_pre_handle_keyboard_event_result(
       KeyboardEventProcessingResult result) {
     pre_handle_keyboard_event_result_ = result;
   }
+  void set_pre_handle_mouse_event_result(bool result) {
+    pre_handle_mouse_event_result_ = result;
+  }
+  void set_pre_handle_gesture_event_result(bool result) {
+    pre_handle_gesture_event_result_ = result;
+  }
 
   void CreateInputEventRouter();
+  void ResetInputEventRouter() { rwh_input_event_router_.reset(); }
 
   void FlushInkRenderer() { delegated_ink_point_renderer_.FlushForTesting(); }
 
@@ -54,6 +71,8 @@ class MockRenderWidgetHostDelegate
                              const gfx::Size& new_size) override;
   KeyboardEventProcessingResult PreHandleKeyboardEvent(
       const input::NativeWebKeyboardEvent& event) override;
+  bool PreHandleMouseEvent(const blink::WebMouseEvent& event) override;
+  bool PreHandleGestureEvent(const blink::WebGestureEvent& event) override;
   void ExecuteEditCommand(const std::string& command,
                           const std::optional<std::u16string>& value) override;
   void Undo() override;
@@ -66,20 +85,25 @@ class MockRenderWidgetHostDelegate
   input::RenderWidgetHostInputEventRouter* GetInputEventRouter() override;
   RenderWidgetHostImpl* GetFocusedRenderWidgetHost(
       RenderWidgetHostImpl* widget_host) override;
+  RenderWidgetHostImpl* GetRenderWidgetHostWithPageFocus() override;
   void SendScreenRects() override;
   TextInputManager* GetTextInputManager() override;
+  bool IsWidgetForPrimaryMainFrame(
+      RenderWidgetHostImpl* render_widget_host) override;
   bool IsFullscreen() override;
   RenderViewHostDelegateView* GetDelegateView() override;
   VisibleTimeRequestTrigger& GetVisibleTimeRequestTrigger() override;
   gfx::mojom::DelegatedInkPointRenderer* GetDelegatedInkRenderer(
       ui::Compositor* compositor) override;
-  void OnInputIgnored(const blink::WebInputEvent& event) override;
 
   //  RenderWidgetHostInputEventRouter::Delegate
   input::TouchEmulator* GetTouchEmulator(bool create_if_necessary) override;
+  void CancelAutoscroll(input::RenderWidgetHostViewInput* view) override;
 
  private:
-  std::unique_ptr<input::NativeWebKeyboardEvent> last_event_;
+  std::unique_ptr<input::NativeWebKeyboardEvent> last_keyboard_event_;
+  std::unique_ptr<blink::WebMouseEvent> last_mouse_event_;
+  std::unique_ptr<blink::WebGestureEvent> last_gesture_event_;
   raw_ptr<RenderWidgetHostImpl, DanglingUntriaged> rwh_ = nullptr;
   scoped_refptr<input::RenderWidgetHostInputEventRouter>
       rwh_input_event_router_;
@@ -88,8 +112,11 @@ class MockRenderWidgetHostDelegate
   bool is_fullscreen_ = false;
   TextInputManager text_input_manager_;
   raw_ptr<RenderWidgetHostImpl, DanglingUntriaged> focused_widget_ = nullptr;
+  std::optional<raw_ptr<RenderWidgetHostImpl>> primary_main_frame_widget_;
   KeyboardEventProcessingResult pre_handle_keyboard_event_result_ =
       KeyboardEventProcessingResult::NOT_HANDLED;
+  bool pre_handle_mouse_event_result_ = false;
+  bool pre_handle_gesture_event_result_ = false;
   StubRenderViewHostDelegateView rvh_delegate_view_;
   VisibleTimeRequestTrigger visible_time_request_trigger_;
 };

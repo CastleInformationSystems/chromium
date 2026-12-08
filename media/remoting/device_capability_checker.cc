@@ -18,14 +18,16 @@ bool IsKnownToSupportRemoting(const std::string& model_name) {
   //
   // TODO(crbug.com/1380864): Use a better mechanism to feature detect remoting
   // support before mirroring begins.
-  return base::StartsWith(model_name, "Chromecast",
-                          base::CompareCase::SENSITIVE) ||
-         base::StartsWith(model_name, "Eureka Dongle",
-                          base::CompareCase::SENSITIVE);
+  return model_name.starts_with("Chromecast") ||
+         model_name.starts_with("Eureka Dongle") ||
+         model_name == "Google TV Streamer";
 }
 
 bool IsVideoCodecCompatible(const std::string& model_name,
                             VideoCodec video_codec) {
+  // TODO(b/496224579): Update the supported codecs for `Google TV streamer`
+  // once the receiver device correctly responded its supported codec.
+
   if (!IsKnownToSupportRemoting(model_name)) {
     return false;
   }
@@ -33,8 +35,12 @@ bool IsVideoCodecCompatible(const std::string& model_name,
   if (video_codec == VideoCodec::kH264 || video_codec == VideoCodec::kVP8) {
     return true;
   }
-  if (model_name == "Chromecast Ultra" &&
-      (video_codec == VideoCodec::kHEVC || video_codec == VideoCodec::kVP9)) {
+  if ((model_name == "Chromecast Ultra" ||
+       model_name == "Google TV Streamer") &&
+      video_codec == VideoCodec::kVP9) {
+    return true;
+  }
+  if (model_name == "Chromecast Ultra" && video_codec == VideoCodec::kHEVC) {
     return true;
   }
   return false;

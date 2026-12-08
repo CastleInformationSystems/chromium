@@ -5,12 +5,18 @@
 #ifndef CHROME_BROWSER_PASSWORD_MANAGER_PASSWORD_CHANGE_MODEL_QUALITY_LOGS_UPLOADER_H_
 #define CHROME_BROWSER_PASSWORD_MANAGER_PASSWORD_CHANGE_MODEL_QUALITY_LOGS_UPLOADER_H_
 
+#include "base/containers/span.h"
 #include "base/memory/raw_ptr.h"
 #include "chrome/common/chrome_render_frame.mojom.h"
+#include "components/actor/public/mojom/actor_types.mojom-forward.h"
 #include "components/optimization_guide/core/model_quality/model_quality_log_entry.h"
 #include "components/optimization_guide/core/model_quality/model_quality_logs_uploader_service.h"
 
 class Profile;
+namespace autofill {
+class PasswordRequirementsSpec;
+}  // namespace autofill
+
 namespace content {
 class WebContents;
 }
@@ -18,7 +24,11 @@ class WebContents;
 namespace password_manager {
 enum class LogInWithChangedPasswordOutcome;
 struct PasswordForm;
-}
+}  // namespace password_manager
+
+namespace password_change {
+struct DiscardedForm;
+}  // namespace password_change
 
 // Helper class which handles Model Logging Quality logic and uploads the
 // logs to the Server.
@@ -93,6 +103,14 @@ class ModelQualityLogsUploader {
   // information, e. g. form signature, fields & buttons texts.
   void SetChangePasswordFormData(
       const password_manager::PasswordForm& password_form);
+
+  // Called when APC flow discards parsed forms.
+  void RecordDiscardedForms(
+      base::span<const password_change::DiscardedForm> discarded_forms);
+
+  // Called when generating a password. Logs password requirements spec.
+  void SetPasswordRequirementsSpec(
+      const autofill::PasswordRequirementsSpec& spec);
 
   void SetStepDuration(FlowStep step, base::TimeDelta duration);
 

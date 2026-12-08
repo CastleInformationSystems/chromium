@@ -6,8 +6,6 @@
 
 #include "partition_alloc/slot_start.h"
 
-#if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
-
 #include <atomic>
 
 #include "base/compiler_specific.h"
@@ -17,8 +15,8 @@
 #include "components/gwp_asan/client/extreme_lightweight_detector_quarantine.h"
 #include "components/gwp_asan/client/sampling_state.h"
 #include "components/gwp_asan/common/extreme_lightweight_detector_util.h"
+#include "partition_alloc/internal/partition_root_internal.h"  // nogncheck
 #include "partition_alloc/partition_address_space.h"
-#include "partition_alloc/partition_root.h"
 #include "partition_alloc/shim/allocator_shim.h"
 #include "partition_alloc/shim/allocator_shim_default_dispatch_to_partition_alloc.h"
 
@@ -145,7 +143,7 @@ bool TryInitSlow() {
 //
 // CAUTION: No deallocation is allowed in this function because it causes
 // a reentrancy issue.
-inline bool Quarantine(void* object) {
+inline bool Quarantine(void* object, size_t object_size, size_t alignment) {
   if (!TryInit()) [[unlikely]] {
     return false;
   }
@@ -163,8 +161,8 @@ inline bool Quarantine(void* object) {
     return false;
   }
 
-  partition_alloc::internal::UntaggedSlotStart slot_start =
-      partition_alloc::internal::SlotStart::Unchecked(object).Untag();
+  partition_alloc::UntaggedSlotStart slot_start =
+      partition_alloc::SlotStart::Unchecked(object).Untag();
 
   // TODO(yukishiino): It may and may not be more performative to get the root
   // via `FromAddrInFirstSuperpage(internal::ObjectPtr2Addr(object))`.
@@ -192,8 +190,24 @@ inline bool Quarantine(void* object) {
     return false;
   }
 
+  auto size_details =
+      lightweight_quarantine_partition_root->SlotSpanToBucketSizeDetails(
+          slot_span);
+  // If the object is MiracleObject, should not quarantine it here.
+  // Firstly check whether ThreadCache is enabled for the root or not.
+  // If enabled, ThreadBoundedSchedulerLoopQuarantineBranch might
+  // capture this free().
+  // Otherwise, global SchedulerLoopQnarantineBranch might capture
+  // this free().
+  // Then, the object will not be captured by SchedulerLoopQuarantine.
+  // EULD will capture the object.
+  if (root->IsSchedulerLoopQuarantineTarget(size_details)) {
+    return false;
+  }
+
   size_t usable_size = root->GetSlotUsableSize(slot_span);
-  ExtremeLightweightDetectorUtil::Zap(object, usable_size);
+  ExtremeLightweightDetectorUtil::Zap(object, object_size, usable_size,
+                                      alignment);
 
   if (usable_size <= init_options.object_size_threshold_in_bytes) [[likely]] {
     lightweight_quarantine_branch_for_small_objects->Quarantine(
@@ -208,7 +222,7 @@ inline bool Quarantine(void* object) {
 
 void FreeFn(void* address, void* context) {
   if (sampling_state.Sample()) [[unlikely]] {
-    if (Quarantine(address)) [[likely]] {
+    if (Quarantine(address, /*object_size=*/0, /*alignment=*/0)) [[likely]] {
       return;
     }
   }
@@ -217,7 +231,7 @@ void FreeFn(void* address, void* context) {
 
 void FreeWithSizeFn(void* address, size_t size, void* context) {
   if (sampling_state.Sample()) [[unlikely]] {
-    if (Quarantine(address)) [[likely]] {
+    if (Quarantine(address, size, /*alignment=*/0)) [[likely]] {
       return;
     }
   }
@@ -227,7 +241,7 @@ void FreeWithSizeFn(void* address, size_t size, void* context) {
 
 void FreeWithAlignmentFn(void* address, size_t alignment, void* context) {
   if (sampling_state.Sample()) [[unlikely]] {
-    if (Quarantine(address)) [[likely]] {
+    if (Quarantine(address, /*object_size=*/0, alignment)) [[likely]] {
       return;
     }
   }
@@ -240,7 +254,7 @@ void FreeWithSizeAndAlignmentFn(void* address,
                                 size_t alignment,
                                 void* context) {
   if (sampling_state.Sample()) [[unlikely]] {
-    if (Quarantine(address)) [[likely]] {
+    if (Quarantine(address, size, alignment)) [[likely]] {
       return;
     }
   }
@@ -255,6 +269,7 @@ AllocatorDispatch allocator_dispatch = {
     nullptr,  // alloc_zero_initialized_function
     nullptr,  // alloc_zero_initialized_unchecked_function
     nullptr,  // alloc_aligned_function
+    nullptr,  // alloc_aligned_unchecked_function
     // realloc doesn't always deallocate memory, so the Extreme LUD doesn't
     // support realloc.
     nullptr,                     // realloc_function
@@ -275,6 +290,7 @@ AllocatorDispatch allocator_dispatch = {
     nullptr,  // try_free_default_function
     nullptr,  // aligned_malloc_function
     nullptr,  // aligned_malloc_unchecked_function
+    nullptr,  // aligned_calloc_unchecked_function
     // The same reason with realloc_function.
     nullptr,  // aligned_realloc_function
     nullptr,  // aligned_realloc_unchecked_function
@@ -318,10 +334,8 @@ void InstallExtremeLightweightDetectorHooks(
   sampling_state.Init(init_options.sampling_frequency);
   allocator_shim::InsertAllocatorDispatch(&allocator_dispatch);
 
-#if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
   base::trace_event::MallocDumpProvider::SetExtremeLUDGetStatsCallback(
       base::BindRepeating(GetStats));
-#endif  // PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
 }
 
 ExtremeLightweightDetectorQuarantineBranch&
@@ -339,5 +353,3 @@ GetEludQuarantineBranchForLargeObjectsForTesting() {
 }
 
 }  // namespace gwp_asan::internal
-
-#endif  // PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)

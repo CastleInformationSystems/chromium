@@ -12,6 +12,7 @@
 #include <optional>
 #include <vector>
 
+#include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/task/sequenced_task_runner.h"
@@ -77,8 +78,7 @@ class CAPTURE_EXPORT VideoCaptureDeviceClient
   // VideoCaptureDevice::Client implementation.
   void OnCaptureConfigurationChanged() override;
   void OnIncomingCapturedData(
-      const uint8_t* data,
-      int length,
+      base::span<const uint8_t> data,
       const VideoCaptureFormat& frame_format,
       const gfx::ColorSpace& color_space,
       int clockwise_rotation,
@@ -95,6 +95,7 @@ class CAPTURE_EXPORT VideoCaptureDeviceClient
       base::TimeTicks reference_time,
       base::TimeDelta timestamp,
       std::optional<base::TimeTicks> capture_begin_timestamp,
+      const gfx::Size& natural_size,
       const std::optional<VideoFrameMetadata>& metadata,
       int frame_feedback_id) override;
 
@@ -105,6 +106,7 @@ class CAPTURE_EXPORT VideoCaptureDeviceClient
       base::TimeTicks reference_time,
       base::TimeDelta timestamp,
       std::optional<base::TimeTicks> capture_begin_timestamp,
+      const gfx::Size& natural_size,
       const std::optional<VideoFrameMetadata>& metadata,
       int frame_feedback_id);
   void OnIncomingCapturedExternalBuffer(
@@ -113,20 +115,17 @@ class CAPTURE_EXPORT VideoCaptureDeviceClient
       base::TimeDelta timestamp,
       std::optional<base::TimeTicks> capture_begin_timestamp,
       const gfx::Rect& visible_rect,
+      const gfx::Size& natural_size,
       const std::optional<VideoFrameMetadata>& metadata) override;
-  ReserveResult ReserveOutputBuffer(const gfx::Size& dimensions,
-                                    VideoPixelFormat format,
-                                    int frame_feedback_id,
-                                    Buffer* buffer,
-                                    int* require_new_buffer_id,
-                                    int* retire_old_buffer_id) override;
-  void OnIncomingCapturedBuffer(
-      Buffer buffer,
-      const VideoCaptureFormat& format,
-      base::TimeTicks reference_time,
-      base::TimeDelta timestamp,
-      std::optional<base::TimeTicks> capture_begin_timestamp,
-      const std::optional<VideoFrameMetadata>& metadata) override;
+  using Client::ReserveOutputBuffer;
+  ReserveResult ReserveOutputBuffer(
+      const gfx::Size& dimensions,
+      VideoPixelFormat format,
+      int frame_feedback_id,
+      Buffer* buffer,
+      int* require_new_buffer_id,
+      int* retire_old_buffer_id,
+      const gfx::ColorSpace& color_space) override;
   void OnIncomingCapturedBufferExt(
       Buffer buffer,
       const VideoCaptureFormat& format,
@@ -143,6 +142,7 @@ class CAPTURE_EXPORT VideoCaptureDeviceClient
   void OnLog(const std::string& message) override;
   double GetBufferPoolUtilization() const override;
   void OnStarted() override;
+  void InvalidateBuffers() override;
 
  private:
   VideoCaptureDevice::Client::ReserveResult CreateReadyFrameFromExternalBuffer(
@@ -151,14 +151,15 @@ class CAPTURE_EXPORT VideoCaptureDeviceClient
       base::TimeDelta timestamp,
       std::optional<base::TimeTicks> capture_begin_timestamp,
       const gfx::Rect& visible_rect,
+      const gfx::Size& natural_size,
       const std::optional<VideoFrameMetadata>& metadata,
       ReadyFrameInBuffer* ready_buffer);
 
   // A branch of OnIncomingCapturedData for Y16 frame_format.pixel_format.
   void OnIncomingCapturedY16Data(
-      const uint8_t* data,
-      int length,
+      base::span<const uint8_t> data,
       const VideoCaptureFormat& frame_format,
+      const gfx::ColorSpace& color_space,
       base::TimeTicks reference_time,
       base::TimeDelta timestamp,
       std::optional<base::TimeTicks> capture_begin_timestamp,

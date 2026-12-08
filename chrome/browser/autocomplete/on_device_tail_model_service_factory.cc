@@ -8,9 +8,11 @@
 
 #include "base/no_destructor.h"
 #include "chrome/browser/browser_process.h"
-#include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
-#include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
+#include "chrome/browser/optimization_guide/model_execution/optimization_guide_global_state.h"
+#include "chrome/browser/optimization_guide/optimization_guide_global_state_holder_keyed_service.h"
+#include "chrome/browser/optimization_guide/optimization_guide_global_state_holder_keyed_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/common/chrome_features.h"
 #include "components/omnibox/browser/omnibox_field_trial.h"
 #include "components/omnibox/browser/on_device_tail_model_service.h"
 
@@ -40,7 +42,8 @@ OnDeviceTailModelServiceFactory::OnDeviceTailModelServiceFactory()
               // Ash Internals.
               .WithAshInternals(ProfileSelection::kOwnInstance)
               .Build()) {
-  DependsOn(OptimizationGuideKeyedServiceFactory::GetInstance());
+  DependsOn(
+      OptimizationGuideGlobalStateHolderKeyedServiceFactory::GetInstance());
 }
 
 OnDeviceTailModelServiceFactory::~OnDeviceTailModelServiceFactory() = default;
@@ -53,16 +56,22 @@ OnDeviceTailModelServiceFactory::BuildServiceInstanceForBrowserContext(
     return nullptr;
   }
   Profile* profile = Profile::FromBrowserContext(context);
-  OptimizationGuideKeyedService* optimization_guide =
-      OptimizationGuideKeyedServiceFactory::GetForProfile(profile);
-  return optimization_guide
-             ? std::make_unique<OnDeviceTailModelService>(optimization_guide)
+  OptimizationGuideGlobalStateHolderKeyedService* global_state_service =
+      OptimizationGuideGlobalStateHolderKeyedServiceFactory::GetForProfile(
+          profile);
+  return global_state_service
+             ? std::make_unique<OnDeviceTailModelService>(
+                   &global_state_service->GetGlobalState().model_provider())
              : nullptr;
 }
 
 bool OnDeviceTailModelServiceFactory::ServiceIsCreatedWithBrowserContext()
     const {
-  return true;
+  return !features::IsLazyOptimizationGuideModelsEnabled();
+}
+
+bool OnDeviceTailModelServiceFactory::ServiceIsCreatedAfterStartup() const {
+  return features::IsLazyOptimizationGuideModelsEnabled();
 }
 
 bool OnDeviceTailModelServiceFactory::ServiceIsNULLWhileTesting() const {

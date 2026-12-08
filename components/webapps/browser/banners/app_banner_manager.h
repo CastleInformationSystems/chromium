@@ -14,6 +14,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
 #include "base/types/expected.h"
+#include "base/types/optional_ref.h"
 #include "base/types/pass_key.h"
 #include "components/webapps/browser/banners/install_banner_config.h"
 #include "components/webapps/browser/banners/installable_web_app_check_result.h"
@@ -24,12 +25,9 @@
 #include "components/webapps/common/web_page_metadata.mojom.h"
 #include "content/public/browser/media_player_id.h"
 #include "content/public/browser/web_contents_observer.h"
-#include "mojo/public/cpp/bindings/receiver.h"
-#include "mojo/public/cpp/bindings/remote.h"
 #include "third_party/blink/public/common/manifest/manifest.h"
 #include "third_party/blink/public/mojom/app_banner/app_banner.mojom.h"
 #include "third_party/blink/public/mojom/manifest/display_mode.mojom-forward.h"
-#include "third_party/blink/public/mojom/manifest/manifest.mojom-forward.h"
 #include "url/gurl.h"
 
 namespace content {
@@ -38,6 +36,7 @@ class WebContents;
 }  // namespace content
 
 namespace webapps {
+class BeforeInstallPromptEvent;
 class InstallableManager;
 class MLInstallabilityPromoter;
 enum class WebappInstallSource;
@@ -60,26 +59,36 @@ extern bool g_disable_banner_triggering_for_testing;
 // web app banner (checking manifest validity, service worker, and icon).
 //
 // TODO(crbug.com/41440485): Refactor this into several simpler classes.
-class AppBannerManager final : public content::WebContentsObserver,
-                               public blink::mojom::AppBannerService {
+class AppBannerManager final : public content::WebContentsObserver {
  public:
   class Observer : public base::CheckedObserver {
    public:
     virtual void OnInstallableWebAppStatusUpdated(
         InstallableWebAppCheckResult result,
-        const std::optional<WebAppBannerData>& data) = 0;
+        base::optional_ref<const WebAppBannerData> data) = 0;
 
     virtual void WillFetchManifest() {}
 
     // Callback when an app is installed.
     virtual void OnInstall() {}
 
+    // Called after the manager calls `ShowBannerUi`
+    virtual void OnBannerShown() {}
+
     // Called after the manager sends a message to the renderer regarding its
     // intention to show a prompt.
     virtual void OnBannerPromptReply() {}
 
     // Called when the pipeline finishes
-    virtual void OnComplete() {}
+    virtual void OnComplete(InstallableStatusCode code) {}
+  };
+
+  // Result of trying to show the banner UI.
+  enum class ShowBannerUiResult {
+    kShownAppInstallationDialog,
+    kShownWebApp,
+    kShownNativeApp,
+    kFailed,
   };
 
   class Delegate {
@@ -104,7 +113,7 @@ class AppBannerManager final : public content::WebContentsObserver,
     // Returns if `DoNativeAppInstallableCheck` should be called given the
     // manifest. Only can return `true` on Android.
     virtual bool ShouldDoNativeAppCheck(
-        const blink::mojom::Manifest& manifest) const = 0;
+        const blink::Manifest& manifest) const = 0;
 
     using NativeCheckCallback = base::OnceCallback<void(
         base::expected<NativeAppBannerData, InstallableStatusCode>)>;
@@ -113,17 +122,16 @@ class AppBannerManager final : public content::WebContentsObserver,
     // of the public interface to keep all control flow in this class.
     // Note: the `callback` can be called synchronously on errors and in
     // tests.
-    virtual void DoNativeAppInstallableCheck(
-        content::WebContents* web_contents,
-        const GURL& validated_url,
-        const blink::mojom::Manifest& manifest,
-        NativeCheckCallback callback) = 0;
+    virtual void DoNativeAppInstallableCheck(content::WebContents* web_contents,
+                                             const GURL& validated_url,
+                                             const blink::Manifest& manifest,
+                                             NativeCheckCallback callback) = 0;
 
     virtual void OnWebAppInstallableCheckedNoErrors(
         const ManifestId& manifest_id) = 0;
 
     virtual base::expected<void, InstallableStatusCode>
-    CanRunWebAppInstallableChecks(const blink::mojom::Manifest& manifest) = 0;
+    CanRunWebAppInstallableChecks(const blink::Manifest& manifest) = 0;
 
     // Returns whether installation of apps from |platform| is supported on the
     // current device and the platform delivers apps considered replacements for
@@ -141,10 +149,11 @@ class AppBannerManager final : public content::WebContentsObserver,
     // might override this to show UI (e.g. on Android).
     virtual void MaybeShowAmbientBadge(const InstallBannerConfig& config) = 0;
 
-    // Creates the app banner UI. Overridden by subclasses as the infobar is
-    // platform-specific.
-    virtual void ShowBannerUi(WebappInstallSource install_source,
-                              const InstallBannerConfig& config) = 0;
+    // Shows the banner UI for the given configuration. Returns the result of
+    // the attempt.
+    virtual ShowBannerUiResult ShowBannerUi(
+        WebappInstallSource install_source,
+        const InstallBannerConfig& config) = 0;
 
     // Called when the pipeline is complete - data can be saved, but pending
     // operations should stop.
@@ -184,20 +193,8 @@ class AppBannerManager final : public content::WebContentsObserver,
     PENDING_CONFLICTING_INSTALLATION_CHECK,
 
     // The beforeinstallprompt event has been sent and the pipeline is waiting
-    // for the response.
-    SENDING_EVENT,
-
-    // The beforeinstallprompt event was sent, and the web page called prompt()
-    // on the event while the event was being handled.
-    SENDING_EVENT_GOT_EARLY_PROMPT,
-
-    // The pipeline has finished running, but is waiting for the web page to
-    // call prompt() on the event.
-    PENDING_PROMPT_NOT_CANCELED,
-
-    // The pipeline has finished running, web page called preventdefault(),
-    // pipeline is waiting for the web page to call prompt() on the event.
-    PENDING_PROMPT_CANCELED,
+    // for the page to call prompt().
+    PENDING_PROMPT,
 
     // The pipeline has finished running for this page load and no more
     // processing is to be done.
@@ -309,17 +306,21 @@ class AppBannerManager final : public content::WebContentsObserver,
 
   bool IsRunningForTesting() const;
 
-  // TODO(http://crbug.com/322342499): Make this private.
-  State state() const { return state_; }
+  // Returns the current state of the AppBannerManager pipeline. For testing
+  // only.
+  State state_for_testing() const { return state_; }
 
-  // Voids all outstanding service pointers.
-  // TODO(http://crbug.com/322342499): Make this private.
-  void ResetBindings();
+  // Returns true if the AppBannerManager is currently fetching native app data.
+  bool IsFetchingNativeData() const {
+    return state_ == State::FETCHING_NATIVE_DATA;
+  }
 
-  // Reports |code| via a UMA histogram or logs it to the console.
-  // TODO(http://crbug.com/322342499): Figure out if this should be private,
-  // currently AppBannerManagerAndroid use it.
-  void ReportStatus(InstallableStatusCode code);
+  // Resets the bindings for the AppBannerManager. This should be called before
+  // replacing the current banner prompt with a new one.
+  void PrepareForBannerPromptReplacement() { ResetBindings(); }
+
+  void ResetCurrentPageDataForTesting();
+  void OverrideInstallableParamsForTesting(const InstallableParams& params);
 
  private:
   AppBannerManager(AppBannerManager::Delegate* delegate,
@@ -344,8 +345,7 @@ class AppBannerManager final : public content::WebContentsObserver,
 
   // Returns whether the site would prefer a related non-web app be installed
   // instead of the PWA or a related non-web app is already installed.
-  bool ShouldDeferToRelatedNonWebApp(
-      const blink::mojom::Manifest& manifest) const;
+  bool ShouldDeferToRelatedNonWebApp(const blink::Manifest& manifest) const;
 
   // Return a string identifying this app for metrics. If no page data is
   // available then std::nullopt is returned.
@@ -357,8 +357,7 @@ class AppBannerManager final : public content::WebContentsObserver,
 
   // Returns the URL type, allowing the banner logic to ignore urls that aren't
   // the primary frame or aren't a valid URL.
-  UrlType GetUrlType(content::RenderFrameHost* render_frame_host,
-                     const GURL& url);
+  UrlType GetUrlType(content::RenderFrameHost& render_frame_host);
 
   // Callback invoked by the InstallableManager once it has fetched the page's
   // manifest.
@@ -381,6 +380,12 @@ class AppBannerManager final : public content::WebContentsObserver,
   void PerformInstallableWebAppCheck();
 
   void ResetCurrentPageData();
+
+  // Resets the bindings for the AppBannerManager.
+  void ResetBindings();
+
+  // Reports an installable status code to the delegate.
+  void ReportStatus(InstallableStatusCode code);
 
   // Stops the banner pipeline early.
   void Terminate(InstallableStatusCode code);
@@ -422,21 +427,12 @@ class AppBannerManager final : public content::WebContentsObserver,
   friend class AppBannerManagerTest;
   friend class TestAppBannerManagerDesktop;
 
-  // Called after the manager sends a message to the renderer regarding its
-  // intention to show a prompt. The renderer will send a message back with the
-  // opportunity to cancel.
-  void OnBannerPromptReply(
-      const InstallBannerConfig& install_config,
-      mojo::Remote<blink::mojom::AppBannerController> controller,
-      blink::mojom::AppBannerPromptReply reply);
+  void OnBeforeInstallPromptPrompt();
+  void OnBeforeInstallPromptReply(const InstallBannerConfig& install_config,
+                                  bool event_canceled);
 
   // Does the non-platform specific parts of showing the app banner.
   void ShowBannerForCurrentPageState();
-
-  // blink::mojom::AppBannerService overrides.
-  // Called when Blink has prevented a banner from being shown, and is now
-  // requesting that it be shown later.
-  void DisplayAppBanner() override;
 
   // Returns a status code based on the current state, to log when terminating.
   InstallableStatusCode TerminationCodeFromState() const;
@@ -458,16 +454,12 @@ class AppBannerManager final : public content::WebContentsObserver,
   State state_ = State::INACTIVE;
 
   AppBannerMode mode_ = AppBannerMode::kWebApp;
-  std::optional<WebAppBannerData> web_app_data_;
+  // Heap-allocated rather than inline std::optional so pages without
+  // banner data do not reserve ~2.7 KiB per tab.
+  std::unique_ptr<WebAppBannerData> web_app_data_;
   std::optional<NativeAppBannerData> native_app_data_;
 
-  // If a banner is requested before the page has finished loading, defer
-  // triggering the pipeline until the load is complete.
-  bool load_finished_ = false;
-
-  // beforeinstallprompt
-  mojo::Receiver<blink::mojom::AppBannerService> receiver_{this};
-  mojo::Remote<blink::mojom::AppBannerEvent> event_;
+  std::unique_ptr<BeforeInstallPromptEvent> before_install_prompt_event_;
 
   std::unique_ptr<StatusReporter> status_reporter_;
   bool install_animation_pending_ = false;
@@ -475,6 +467,8 @@ class AppBannerManager final : public content::WebContentsObserver,
       InstallableWebAppCheckResult::kUnknown;
 
   bool triggering_disabled_for_testing_;
+
+  std::optional<InstallableParams> installable_params_for_testing_;
 
   // This stores the last result calculated by this AppBannerManager pipeline,
   // which allows some classes (like WebAppMetrics) continue to use the result

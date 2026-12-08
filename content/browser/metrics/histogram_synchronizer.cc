@@ -11,11 +11,13 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
+#include "base/metrics/histogram_base.h"
 #include "base/metrics/histogram_delta_serialization.h"
-#include "base/metrics/histogram_macros.h"
+#include "base/no_destructor.h"
 #include "base/pickle.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/threading/thread.h"
+#include "base/time/time.h"
 #include "components/metrics/histogram_controller.h"
 #include "components/metrics/mapping/metrics_name_mapper.h"
 #include "content/public/browser/browser_task_traits.h"
@@ -54,18 +56,18 @@ class HistogramSynchronizer::RequestContext {
   ~RequestContext() {}
 
   void SetReceivedProcessGroupCount(bool done) {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
     received_process_group_count_ = done;
   }
 
   // Methods for book keeping of processes_pending_.
   void AddProcessesPending(int processes_pending) {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
     processes_pending_ += processes_pending;
   }
 
   void DecrementProcessesPending() {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
     --processes_pending_;
   }
 
@@ -74,7 +76,7 @@ class HistogramSynchronizer::RequestContext {
   // |processes_pending_| are zero, then delete the current object by calling
   // Unregister.
   void DeleteIfAllDone() {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
     if (processes_pending_ <= 0 && received_process_group_count_)
       RequestContext::Unregister(sequence_number_);
@@ -83,7 +85,7 @@ class HistogramSynchronizer::RequestContext {
   // Register |callback| in |outstanding_requests_| map for the given
   // |sequence_number|.
   static void Register(base::OnceClosure callback, int sequence_number) {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
     RequestContext* request =
         new RequestContext(std::move(callback), sequence_number);
@@ -93,7 +95,7 @@ class HistogramSynchronizer::RequestContext {
   // Find the |RequestContext| in |outstanding_requests_| map for the given
   // |sequence_number|.
   static RequestContext* GetRequestContext(int sequence_number) {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
     auto it = GetOutstandingRequests().find(sequence_number);
     if (it == GetOutstandingRequests().end()) {
@@ -101,7 +103,8 @@ class HistogramSynchronizer::RequestContext {
     }
 
     RequestContext* request = it->second;
-    DCHECK_EQ(sequence_number, request->sequence_number_);
+    CHECK_EQ(sequence_number, request->sequence_number_,
+             base::NotFatalUntil::M159);
     return request;
   }
 
@@ -109,7 +112,7 @@ class HistogramSynchronizer::RequestContext {
   // |outstanding_requests_| map. This method is called when all changes have
   // been acquired, or when the wait time expires (whichever is sooner).
   static void Unregister(int sequence_number) {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
     auto it = GetOutstandingRequests().find(sequence_number);
     if (it == GetOutstandingRequests().end()) {
@@ -117,7 +120,8 @@ class HistogramSynchronizer::RequestContext {
     }
 
     RequestContext* request = it->second;
-    DCHECK_EQ(sequence_number, request->sequence_number_);
+    CHECK_EQ(sequence_number, request->sequence_number_,
+             base::NotFatalUntil::M159);
     std::move(request->callback_).Run();
 
     delete request;
@@ -184,7 +188,7 @@ void HistogramSynchronizer::FetchHistograms() {
         FROM_HERE, base::BindOnce(&HistogramSynchronizer::FetchHistograms));
     return;
   }
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
   HistogramSynchronizer* current_synchronizer =
       HistogramSynchronizer::GetInstance();
@@ -207,8 +211,8 @@ void HistogramSynchronizer::FetchHistogramsAsynchronously(
     scoped_refptr<base::TaskRunner> task_runner,
     base::OnceClosure callback,
     base::TimeDelta wait_time) {
-  DCHECK(task_runner);
-  DCHECK(callback);
+  CHECK(task_runner, base::NotFatalUntil::M159);
+  CHECK(callback, base::NotFatalUntil::M159);
 
   HistogramSynchronizer* current_synchronizer =
       HistogramSynchronizer::GetInstance();
@@ -222,7 +226,7 @@ void HistogramSynchronizer::FetchHistogramsAsynchronously(
 void HistogramSynchronizer::RegisterAndNotifyAllProcesses(
     ProcessHistogramRequester requester,
     base::TimeDelta wait_time) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
   int sequence_number = GetNextAvailableSequenceNumber(requester);
 
@@ -246,7 +250,7 @@ void HistogramSynchronizer::RegisterAndNotifyAllProcesses(
 void HistogramSynchronizer::OnPendingProcesses(int sequence_number,
                                                int pending_processes,
                                                bool end) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
   RequestContext* request = RequestContext::GetRequestContext(sequence_number);
   if (!request)
@@ -260,7 +264,7 @@ void HistogramSynchronizer::OnHistogramDataCollected(
     int sequence_number,
     bool is_webium_renderer,
     const std::vector<std::string>& pickled_histograms) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
   base::HistogramBase::NameMapper mapper;
   if (is_webium_renderer && webium_metrics_name_mapper_) {
@@ -341,8 +345,9 @@ int HistogramSynchronizer::GetNextAvailableSequenceNumber(
     last_used_sequence_number_ =
         kHistogramSynchronizerReservedSequenceNumber + 1;
   }
-  DCHECK_NE(last_used_sequence_number_,
-            kHistogramSynchronizerReservedSequenceNumber);
+  CHECK_NE(last_used_sequence_number_,
+           kHistogramSynchronizerReservedSequenceNumber,
+           base::NotFatalUntil::M159);
   if (requester == ASYNC_HISTOGRAMS)
     async_sequence_number_ = last_used_sequence_number_;
   return last_used_sequence_number_;

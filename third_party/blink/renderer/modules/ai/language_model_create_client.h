@@ -10,7 +10,6 @@
 #include "third_party/blink/renderer/bindings/modules/v8/v8_language_model_create_options.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/modules/ai/ai_context_observer.h"
-#include "third_party/blink/renderer/modules/ai/create_monitor.h"
 #include "third_party/blink/renderer/modules/ai/language_model.h"
 #include "third_party/blink/renderer/platform/mojo/heap_mojo_receiver.h"
 
@@ -26,7 +25,8 @@ class LanguageModelCreateClient
   LanguageModelCreateClient(
       ScriptPromiseResolver<LanguageModel>* resolver,
       LanguageModelCreateOptions* options,
-      mojom::blink::AILanguageModelSamplingParamsPtr resolved_sampling_params);
+      mojom::blink::AILanguageModelSamplingParamsPtr resolved_sampling_params,
+      std::optional<mojom::blink::AILanguageModelSamplingMode> sampling_mode);
   ~LanguageModelCreateClient() override;
 
   LanguageModelCreateClient(const LanguageModelCreateClient&) = delete;
@@ -49,6 +49,8 @@ class LanguageModelCreateClient
   // Process options and create, if the availability result is valid.
   void Create(mojom::blink::ModelAvailabilityCheckResult result);
 
+  void OnConnectionError();
+
   // Continue creation after any initial prompts were processed or rejected.
   void OnInitialPromptsResolved(
       Vector<mojom::blink::AILanguageModelExpectedPtr> expected_inputs,
@@ -60,8 +62,8 @@ class LanguageModelCreateClient
                    LanguageModelCreateClient>
       receiver_;
   Member<LanguageModelCreateOptions> options_;
-  Member<CreateMonitor> monitor_;
   mojom::blink::AILanguageModelSamplingParamsPtr resolved_sampling_params_;
+  std::optional<mojom::blink::AILanguageModelSamplingMode> sampling_mode_;
   Vector<mojom::blink::AILanguageModelToolDeclarationPtr> converted_tools_;
   scoped_refptr<base::SequencedTaskRunner> task_runner_;
 };

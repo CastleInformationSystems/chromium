@@ -2,13 +2,18 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#import <WebKit/WebKit.h>
+#import <objc/runtime.h>
+
 #import <string>
 #import <variant>
 #import <vector>
 
 #import "base/containers/extend.h"
 #import "base/containers/flat_set.h"
+#import "base/containers/linear_find.h"
 #import "base/containers/to_vector.h"
+#import "base/memory/raw_ptr_exclusion.h"
 #import "base/strings/strcat.h"
 #import "base/strings/utf_string_conversions.h"
 #import "base/test/ios/wait_util.h"
@@ -18,7 +23,7 @@
 #import "components/autofill/core/browser/foundations/browser_autofill_manager.h"
 #import "components/autofill/core/browser/foundations/test_autofill_client.h"
 #import "components/autofill/core/browser/foundations/test_autofill_manager_waiter.h"
-#import "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#import "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #import "components/autofill/core/common/autofill_features.h"
 #import "components/autofill/core/common/form_data.h"
 #import "components/autofill/core/common/form_data_test_api.h"
@@ -42,6 +47,7 @@
 #import "ios/testing/embedded_test_server_handlers.h"
 #import "ios/web/public/js_messaging/web_frame.h"
 #import "ios/web/public/js_messaging/web_frames_manager.h"
+#import "ios/web/public/test/fakes/fake_browser_state.h"
 #import "ios/web/public/test/fakes/fake_web_client.h"
 #import "ios/web/public/test/navigation_test_util.h"
 #import "net/test/embedded_test_server/embedded_test_server.h"
@@ -51,9 +57,10 @@
 #import "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 #import "url/gurl.h"
 
-using autofill::test::NewFrameCatcher;
-using base::test::ios::kWaitForJSCompletionTimeout;
-using net::test_server::EmbeddedTestServer;
+using ::autofill::test::NewFrameCatcher;
+using ::base::test::ios::kWaitForJSCompletionTimeout;
+using ::base::test::ios::kWaitForPageLoadTimeout;
+using ::net::test_server::EmbeddedTestServer;
 using ::testing::AllOf;
 using ::testing::AssertionFailure;
 using ::testing::AssertionResult;
@@ -64,7 +71,7 @@ using ::testing::IsTrue;
 using ::testing::Property;
 using ::testing::SizeIs;
 using ::testing::UnorderedElementsAre;
-using testing::VariantWith;
+using ::testing::VariantWith;
 
 namespace autofill {
 
@@ -74,25 +81,21 @@ namespace {
 // found.
 FormFieldData* GetFieldWithPlaceholder(const std::u16string& placeholder,
                                        std::vector<FormFieldData>* fields) {
-  auto it =
-      std::ranges::find(*fields, placeholder, &FormFieldData::placeholder);
-  return it != fields->end() ? &(*it) : nullptr;
+  return base::LinearFind(*fields, placeholder, &FormFieldData::placeholder);
 }
 
 // Gets a mutable pointer to the first field with `id_attr` among `fields`.
 FormFieldData* GetMutableFieldWithId(const std::string& id_attr,
                                      std::vector<FormFieldData>* fields) {
-  auto it = std::ranges::find(*fields, base::UTF8ToUTF16(id_attr),
-                              &FormFieldData::id_attribute);
-  return it != fields->end() ? &*it : nullptr;
+  return base::LinearFind(*fields, base::UTF8ToUTF16(id_attr),
+                          &FormFieldData::id_attribute);
 }
 
 // Gets a const pointer to the first field with `id_attr` among `fields`.
 const FormFieldData* GetFieldWithId(const std::string& id_attr,
                                     const std::vector<FormFieldData>& fields) {
-  auto it = std::ranges::find(fields, base::UTF8ToUTF16(id_attr),
-                              &FormFieldData::id_attribute);
-  return it != fields.end() ? &(*it) : nullptr;
+  return base::LinearFind(fields, base::UTF8ToUTF16(id_attr),
+                          &FormFieldData::id_attribute);
 }
 
 // Set the fill data for the `field`.
@@ -312,22 +315,28 @@ class TestAutofillManager : public BrowserAutofillManager {
     return text_field_did_change_forms_waiter_.Wait(min_num_awaited_calls);
   }
 
-  void OnFormsSeen(const std::vector<FormData>& updated_forms,
-                   const std::vector<FormGlobalId>& removed_forms) override {
+  void OnFormsSeen(std::vector<FormData> updated_forms,
+                   std::vector<FormGlobalId> removed_forms,
+                   AutofillManager::RendererEventPassKey pass_key) override {
     base::Extend(seen_forms_, updated_forms);
     base::Extend(removed_forms_, removed_forms);
-    BrowserAutofillManager::OnFormsSeen(updated_forms, removed_forms);
+    BrowserAutofillManager::OnFormsSeen(std::move(updated_forms),
+                                        std::move(removed_forms), pass_key);
   }
 
-  void OnDidAutofillForm(const FormData& form) override {
+  void OnDidAutofillForm(
+      const FormData& form,
+      AutofillManager::RendererEventPassKey pass_key) override {
     filled_forms_.push_back(form);
-    BrowserAutofillManager::OnDidAutofillForm(form);
+    BrowserAutofillManager::OnDidAutofillForm(form, pass_key);
   }
 
-  void OnFormSubmitted(const FormData& form,
-                       const mojom::SubmissionSource source) override {
+  void OnFormSubmitted(
+      const FormData& form,
+      const mojom::SubmissionSource source,
+      AutofillManager::RendererEventPassKey pass_key) override {
     submitted_forms_.emplace_back(form);
-    BrowserAutofillManager::OnFormSubmitted(form, source);
+    BrowserAutofillManager::OnFormSubmitted(form, source, pass_key);
   }
 
   void OnAskForValuesToFill(
@@ -335,18 +344,22 @@ class TestAutofillManager : public BrowserAutofillManager {
       const FieldGlobalId& field_id,
       const gfx::Rect& caret_bounds,
       AutofillSuggestionTriggerSource trigger_source,
-      std::optional<PasswordSuggestionRequest> password_request) override {
+      std::optional<PasswordSuggestionRequest> password_request,
+      AutofillManager::RendererEventPassKey pass_key) override {
     ask_for_filldata_forms_.emplace_back(form);
-    BrowserAutofillManager::OnAskForValuesToFill(form, field_id, caret_bounds,
-                                                 trigger_source,
-                                                 std::move(password_request));
+    BrowserAutofillManager::OnAskForValuesToFill(
+        form, field_id, caret_bounds, trigger_source,
+        std::move(password_request), pass_key);
   }
 
-  void OnTextFieldValueChanged(const FormData& form,
-                               const FieldGlobalId& field_id,
-                               const base::TimeTicks timestamp) override {
+  void OnTextFieldValueChanged(
+      const FormData& form,
+      const FieldGlobalId& field_id,
+      const base::TimeTicks timestamp,
+      AutofillManager::RendererEventPassKey pass_key) override {
     text_field_did_change_forms_.emplace_back(form);
-    BrowserAutofillManager::OnTextFieldValueChanged(form, field_id, timestamp);
+    BrowserAutofillManager::OnTextFieldValueChanged(form, field_id, timestamp,
+                                                    pass_key);
   }
 
   const std::vector<FormData>& seen_forms() { return seen_forms_; }
@@ -399,7 +412,7 @@ class TestAutofillManager : public BrowserAutofillManager {
 };
 
 // A mock child frame registrar observer.
-class MockRegistrarObserver : public autofill::ChildFrameRegistrarObserver {
+class MockRegistrarObserver : public ChildFrameRegistrarObserver {
  public:
   MOCK_METHOD(void,
               OnDidDoubleRegistration,
@@ -407,12 +420,107 @@ class MockRegistrarObserver : public autofill::ChildFrameRegistrarObserver {
               (override));
 };
 
+extern "C" {
+void* objc_autoreleasePoolPush(void);
+void objc_autoreleasePoolPop(void* pool);
+}
+
+}  // namespace autofill
+
+@interface WKPreferences (AutofillAcrossIframesTesting)
+- (void)_setExtensibleSSOEnabled:(BOOL)enabled;
+@end
+
+@interface WKWebViewConfiguration (AutofillAcrossIframesTesting)
+@property(nonatomic, weak, setter=_setRelatedWebView:)
+    WKWebView* _relatedWebView;
+@end
+
+namespace autofill {
+
+namespace {
+
+// Returns a persistent warm `WKWebView` whose `WebContent` process stays alive
+// and in the foreground across tests in this file. On iOS 27.0 simulators,
+// rapidly launching and terminating a new `com.apple.WebKit.WebContent`
+// ExtensionKit process per test causes BrowserEngineKit/RunningBoard to stall
+// process launch after ~10 back-to-back tests, and removing the last visible
+// `WKWebView` between tests causes `ProcessThrottler` to suspend the
+// `WebContent` and `Networking` processes once the 5-second process
+// initialization activity expires. Linking each test's `WKWebViewConfiguration`
+// to this windowed `WKWebView` via `_relatedWebView` reuses a single foreground
+// `WebContent` process throughout the test suite.
+WKWebView* GetWarmWebView(UIView* container_view) {
+  static WKWebView* warm_web_view = nil;
+  if (!warm_web_view) {
+    WKWebViewConfiguration* config = [[WKWebViewConfiguration alloc] init];
+    config.websiteDataStore = [WKWebsiteDataStore defaultDataStore];
+    if ([config.preferences
+            respondsToSelector:@selector(_setExtensibleSSOEnabled:)]) {
+      [config.preferences _setExtensibleSSOEnabled:NO];
+    }
+    warm_web_view = [[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 1, 1)
+                                       configuration:config];
+    [warm_web_view loadHTMLString:@"<html></html>" baseURL:nil];
+  }
+  if (container_view && warm_web_view.superview != container_view) {
+    [container_view addSubview:warm_web_view];
+  }
+  return warm_web_view;
+}
+
+}  // namespace
+
 class AutofillAcrossIframesTest : public AutofillTestWithWebState {
  public:
   AutofillAcrossIframesTest()
       : AutofillTestWithWebState(std::make_unique<web::FakeWebClient>()) {}
 
+  std::unique_ptr<web::BrowserState> CreateBrowserState() override {
+    // Use the default `WKWebsiteDataStore` rather than creating a new
+    // persistent data store per test, as rapidly creating persistent data
+    // stores across many multi-frame tests without awaiting asynchronous store
+    // creation can stall initial `WKWebView` navigations.
+    return std::make_unique<web::FakeBrowserState>(
+        /*use_unique_storage_uuid=*/false);
+  }
+
   void SetUp() override {
+    autorelease_pool_ = objc_autoreleasePoolPush();
+    WKWebView* warm_web_view =
+        GetWarmWebView(GetWebClient()->GetWindowedContainer());
+    wk_init_method_ = class_getInstanceMethod(
+        [WKWebView class], @selector(initWithFrame:configuration:));
+    IMP original_imp = method_getImplementation(wk_init_method_);
+    orig_wk_init_imp_ = original_imp;
+    using InitFunc = id (*)(id, SEL, CGRect, WKWebViewConfiguration*);
+    id swizzle_block = ^id(id self_obj, CGRect frame,
+                           WKWebViewConfiguration* configuration) {
+      if (configuration) {
+        if (warm_web_view) {
+          [configuration
+              setValue:[warm_web_view.configuration valueForKey:@"processPool"]
+                forKey:@"processPool"];
+          configuration._relatedWebView = warm_web_view;
+        }
+        // Disable Extensible SSO (`SOAuthorizationCoordinator::tryAuthorize`)
+        // on test web views. On iOS 27.0 simulators, every frame navigation
+        // queries `akd` via XPC for native takeover URLs; after ~30 rapid
+        // multi-frame navigations, `akd` fails with `AKAuthenticationError`
+        // (-7097) and stops invoking the completion handler, hanging
+        // `WebPageProxy::decidePolicyForNavigationAction`.
+        if ([configuration.preferences
+                respondsToSelector:@selector(_setExtensibleSSOEnabled:)]) {
+          [configuration.preferences _setExtensibleSSOEnabled:NO];
+        }
+      }
+      return reinterpret_cast<InitFunc>(original_imp)(
+          self_obj, @selector(initWithFrame:configuration:), frame,
+          configuration);
+    };
+    swizzled_wk_init_imp_ = imp_implementationWithBlock(swizzle_block);
+    method_setImplementation(wk_init_method_, swizzled_wk_init_imp_);
+
     AutofillTestWithWebState::SetUp();
 
     web::FakeWebClient* web_client =
@@ -421,35 +529,70 @@ class AutofillAcrossIframesTest : public AutofillTestWithWebState {
         {AutofillJavaScriptFeature::GetInstance(),
          FormHandlersJavaScriptFeature::GetInstance()});
 
-    // We need an AutofillAgent to exist or else the form will never get parsed.
-    prefs_ = autofill::test::PrefServiceForTesting();
+    // We need an `AutofillAgent` to exist or else the form will never get
+    // parsed.
+    prefs_ = test::PrefServiceForTesting();
     autofill_agent_ = [[AutofillAgent alloc] initWithPrefService:prefs_.get()
                                                         webState:web_state()];
 
-    autofill_client_ = std::make_unique<autofill::TestAutofillClientIOS>(
-        web_state(), autofill_agent_);
+    autofill_client_ =
+        std::make_unique<TestAutofillClientIOS>(web_state(), autofill_agent_);
 
     // Password autofill agent needs to exist before any call to fill data.
-    autofill::PasswordAutofillAgent::CreateForWebState(web_state(),
-                                                       &delegate_mock_);
+    PasswordAutofillAgent::CreateForWebState(web_state(), &delegate_mock_);
 
     autofill_manager_injector_ =
-        std::make_unique<TestAutofillManagerInjector<TestAutofillManager>>(
+        std::make_unique<TestAutofillManagerInjectorIOS<TestAutofillManager>>(
             web_state());
   }
 
   void TearDown() override {
+    if (wk_init_method_ && orig_wk_init_imp_) {
+      method_setImplementation(wk_init_method_, orig_wk_init_imp_);
+      imp_removeBlock(swizzled_wk_init_imp_);
+      wk_init_method_ = nullptr;
+      orig_wk_init_imp_ = nullptr;
+      swizzled_wk_init_imp_ = nullptr;
+    }
+    if (web_state()) {
+      web_state()->Stop();
+      web_state()->SetWebUsageEnabled(false);
+    }
     autofill_manager_injector_.reset();
+    autofill_client_.reset();
+    autofill_agent_ = nil;
     AutofillTestWithWebState::TearDown();
+    // Drain objects autoreleased during `SetUp()`, the test body (e.g.,
+    // `CRWWebView` autoreleased by `-[WKFrameInfo webView]` and
+    // `-[CRWWebController ensureWebViewCreated]`), and `TearDown()` before
+    // `~WebTest()` destroys `browser_state_` and `task_environment_`.
+    objc_autoreleasePoolPop(autorelease_pool_);
+    autorelease_pool_ = nullptr;
   }
 
   web::WebFrame* WaitForMainFrame() {
     __block web::WebFrame* main_frame = nullptr;
-    EXPECT_TRUE(base::test::ios::WaitUntilConditionOrTimeout(
-        kWaitForJSCompletionTimeout, ^bool {
-          main_frame = web_frames_manager()->GetMainWebFrame();
-          return main_frame != nullptr;
-        }));
+    if (!base::test::ios::WaitUntilConditionOrTimeout(
+            kWaitForJSCompletionTimeout, ^bool {
+              main_frame = web_frames_manager()->GetMainWebFrame();
+              return main_frame != nullptr;
+            })) {
+      // When many multi-frame tests create and tear down `WKWebView`s
+      // back-to-back, the newly created `WKWebView` can occasionally drop its
+      // initial navigation while WebKit's `WebContent`/`Networking` processes
+      // are recycling. Recreating the `WKWebView` and re-issuing `LoadUrl()`
+      // recovers immediately.
+      web_state()->Stop();
+      web_state()->SetWebUsageEnabled(false);
+      web_state()->SetWebUsageEnabled(true);
+      web::test::LoadUrl(web_state(), test_server_.GetURL("/testpage"));
+      web_state()->WasShown();
+      EXPECT_TRUE(base::test::ios::WaitUntilConditionOrTimeout(
+          kWaitForPageLoadTimeout, ^bool {
+            main_frame = web_frames_manager()->GetMainWebFrame();
+            return main_frame != nullptr;
+          }));
+    }
     return main_frame;
   }
 
@@ -510,8 +653,8 @@ class AutofillAcrossIframesTest : public AutofillTestWithWebState {
     return GetWebFramesManagerForAutofill(web_state());
   }
 
-  autofill::ChildFrameRegistrar* registrar() {
-    return autofill::ChildFrameRegistrar::GetOrCreateForWebState(web_state());
+  ChildFrameRegistrar* registrar() {
+    return ChildFrameRegistrar::GetOrCreateForWebState(web_state());
   }
 
   // Serve document with `contents` accessible at `path` on main origin server.
@@ -578,6 +721,7 @@ class AutofillAcrossIframesTest : public AutofillTestWithWebState {
     GURL url = test_server_.GetURL("/testpage");
     web::test::LoadUrl(web_state(), url);
     web_state()->WasShown();
+    ASSERT_TRUE(WaitForMainFrame());
     autofill_client_->set_last_committed_primary_main_frame_url(url);
   }
 
@@ -645,11 +789,10 @@ class AutofillAcrossIframesTest : public AutofillTestWithWebState {
     url::Origin trigger_origin = trigger_frame->GetSecurityOrigin();
     base::flat_set<FieldGlobalId> filled_field_ids =
         GetDriverForFrame(trigger_frame)
-            ->ApplyFormAction(mojom::FormActionType::kFill,
-                              mojom::ActionPersistence::kFill, fields,
-                              FillId::Create(),
-                              /*supports_refill=*/false, trigger_origin,
-                              field_type_map, Section());
+            ->ApplyFormAction(
+                mojom::FormActionType::kFill, mojom::ActionPersistence::kFill,
+                fields, FillId::Create(),
+                /*supports_refill=*/false, trigger_origin, field_type_map);
 
     // Verify that filled fields correspond to the expected ones by comparing
     // their global ids.
@@ -672,15 +815,22 @@ class AutofillAcrossIframesTest : public AutofillTestWithWebState {
     main_frame_manager().ResetTestState();
   }
 
-  std::unique_ptr<TestAutofillManagerInjector<TestAutofillManager>>
+  std::unique_ptr<TestAutofillManagerInjectorIOS<TestAutofillManager>>
       autofill_manager_injector_;
   std::unique_ptr<PrefService> prefs_;
-  std::unique_ptr<autofill::TestAutofillClientIOS> autofill_client_;
+  std::unique_ptr<TestAutofillClientIOS> autofill_client_;
   AutofillAgent* autofill_agent_;
-  autofill::MockPasswordAutofillAgentDelegate delegate_mock_;
+  MockPasswordAutofillAgentDelegate delegate_mock_;
 
   EmbeddedTestServer test_server_;
   std::string main_frame_html_;
+  // This field is not a `raw_ptr<>` because it is an opaque token returned by
+  // `objc_autoreleasePoolPush()`.
+  RAW_PTR_EXCLUSION void* autorelease_pool_ = nullptr;
+  // Objective-C runtime method and IMP handles for swizzling `WKWebView`.
+  RAW_PTR_EXCLUSION Method wk_init_method_ = nullptr;
+  IMP orig_wk_init_imp_ = nullptr;
+  IMP swizzled_wk_init_imp_ = nullptr;
 };
 
 // If a page has no child frames, the corresponding field in the saved form
@@ -742,8 +892,7 @@ TEST_F(AutofillAcrossIframesTest, WithChildFrames) {
   EXPECT_EQ(-1, remote_token1.predecessor);
   EXPECT_EQ(0, remote_token2.predecessor);
 
-  auto* registrar =
-      autofill::ChildFrameRegistrar::GetOrCreateForWebState(web_state());
+  auto* registrar = ChildFrameRegistrar::GetOrCreateForWebState(web_state());
   ASSERT_TRUE(registrar);
 
   // Get the frame tokens from the registrar. Wrap this in a block because the
@@ -872,8 +1021,7 @@ TEST_F(AutofillAcrossIframesTest, Resolve) {
   EXPECT_THAT(remote_token.token, VariantWith<RemoteFrameToken>(IsTrue()));
 
   // Wait for the child frame to register itself.
-  auto* registrar =
-      autofill::ChildFrameRegistrar::GetOrCreateForWebState(web_state());
+  auto* registrar = ChildFrameRegistrar::GetOrCreateForWebState(web_state());
   ASSERT_TRUE(registrar);
   ASSERT_TRUE(base::test::ios::WaitUntilConditionOrTimeout(
       kWaitForJSCompletionTimeout, ^bool {
@@ -916,8 +1064,7 @@ TEST_F(AutofillAcrossIframesTest, SetAndGetParent) {
   EXPECT_THAT(remote_token.token, VariantWith<RemoteFrameToken>(IsTrue()));
 
   // Wait for the child frame to register itself.
-  auto* registrar =
-      autofill::ChildFrameRegistrar::GetOrCreateForWebState(web_state());
+  auto* registrar = ChildFrameRegistrar::GetOrCreateForWebState(web_state());
   ASSERT_TRUE(registrar);
   ASSERT_TRUE(base::test::ios::WaitUntilConditionOrTimeout(
       kWaitForJSCompletionTimeout, ^bool {
@@ -1028,8 +1175,7 @@ TEST_F(AutofillAcrossIframesTest, Fill_MainFrameForm) {
   main_frame_driver()->ApplyFormAction(
       mojom::FormActionType::kFill, mojom::ActionPersistence::kFill,
       form.fields(), FillId::Create(),
-      /*supports_refill=*/false, form.main_frame_origin(), field_type_map,
-      Section());
+      /*supports_refill=*/false, form.main_frame_origin(), field_type_map);
 
   ASSERT_TRUE(main_frame_manager().WaitForFormsFilled(1));
   ASSERT_EQ(main_frame_manager().filled_forms().size(), 1u);
@@ -1095,7 +1241,7 @@ TEST_F(AutofillAcrossIframesTest, Fill_MultiFrameForm) {
       main_frame_driver()->ApplyFormAction(
           mojom::FormActionType::kFill, mojom::ActionPersistence::kFill, fields,
           FillId::Create(), /*supports_refill=*/false, form.main_frame_origin(),
-          field_type_map, Section());
+          field_type_map);
 
   EXPECT_THAT(filled_field_ids, UnorderedElementsAre(name_field->global_id(),
                                                      phone_field->global_id()));
@@ -1125,7 +1271,7 @@ TEST_F(AutofillAcrossIframesTest, Fill_MultiFrameForm) {
 // Tests filling fields singularly, one by one, in a multi frame form.
 // This tests the scenario where the user fills the form with the fill data
 // from a suggestion they've selected.
-TEST_F(AutofillAcrossIframesTest, DISABLED_FillMultiFrameForm_SingleField) {
+TEST_F(AutofillAcrossIframesTest, FillMultiFrameForm_SingleField) {
   const std::u16string kNamePlaceholder = u"Name";
   const std::u16string kFakeName = u"Bob Bobbertson";
   const std::u16string kPhonePlaceholder = u"Phone";
@@ -1504,7 +1650,7 @@ TEST_F(AutofillAcrossIframesTest, UpdateOnFrameDeletion) {
   ASSERT_THAT(main_frame_driver()->ApplyFormAction(
                   mojom::FormActionType::kFill, mojom::ActionPersistence::kFill,
                   fields, FillId::Create(), /*supports_refill=*/false,
-                  form.main_frame_origin(), field_type_map, Section()),
+                  form.main_frame_origin(), field_type_map),
               SizeIs(1));
 
   // Wait on the fill to be done.
@@ -1720,8 +1866,7 @@ TEST_F(AutofillAcrossIframesTest, FrameDoubleRegistration_Notify) {
   ASSERT_EQ(spoofy_form.fields().size(), 1u);
 
   MockRegistrarObserver registrar_observer;
-  base::ScopedObservation<autofill::ChildFrameRegistrar,
-                          autofill::ChildFrameRegistrarObserver>
+  base::ScopedObservation<ChildFrameRegistrar, ChildFrameRegistrarObserver>
       registrar_scoped_observation{&registrar_observer};
   registrar_scoped_observation.Observe(registrar());
 
@@ -1808,7 +1953,7 @@ TEST_F(AutofillAcrossIframesTest, FrameDoubleRegistration_Unregister) {
                   mojom::FormActionType::kFill, mojom::ActionPersistence::kFill,
                   fields_to_fill, FillId::Create(),
                   /*supports_refill=*/false, browser_form.main_frame_origin(),
-                  field_type_map, Section()),
+                  field_type_map),
               UnorderedElementsAre(phone_field->global_id()));
 
   main_frame_manager().ResetTestState();

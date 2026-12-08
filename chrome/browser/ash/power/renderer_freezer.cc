@@ -14,6 +14,7 @@
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
+#include "content/public/common/child_process_id.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/process_map.h"
 #include "extensions/common/extension.h"
@@ -31,11 +32,12 @@ RendererFreezer::RendererFreezer(
 }
 
 RendererFreezer::~RendererFreezer() {
-  for (int rph_id : gcm_extension_processes_) {
+  for (content::ChildProcessId rph_id : gcm_extension_processes_) {
     content::RenderProcessHost* host =
         content::RenderProcessHost::FromID(rph_id);
-    if (host)
+    if (host) {
       host->RemoveObserver(this);
+    }
   }
 }
 
@@ -57,9 +59,9 @@ void RendererFreezer::OnRenderProcessLaunched(content::RenderProcessHost* rph) {
     return;
   }
 
-  const int rph_id = rph->GetDeprecatedID();
+  const content::ChildProcessId rph_id = rph->GetID();
 
-  if (gcm_extension_processes_.find(rph_id) != gcm_extension_processes_.end()) {
+  if (gcm_extension_processes_.contains(rph_id)) {
     LOG(ERROR) << "Received duplicate notifications about the creation of a "
                << "RenderProcessHost with id " << rph_id;
     return;
@@ -77,9 +79,13 @@ void RendererFreezer::OnRenderProcessLaunched(content::RenderProcessHost* rph) {
   // iterate over all the extensions in the newly created process and take the
   // appropriate action based on whether we find an extension using GCM.
   content::BrowserContext* context = rph->GetBrowserContext();
+  // Profiles without extensions, such as the top-chrome WebUI profile, have no
+  // ProcessMap.
+  const extensions::ProcessMap* process_map =
+      extensions::ProcessMap::Get(context);
   if (const extensions::Extension* extension =
-          extensions::ProcessMap::Get(context)->GetEnabledExtensionByProcessID(
-              rph_id)) {
+          process_map ? process_map->GetEnabledExtensionByProcessID(rph_id)
+                      : nullptr) {
     if (extension->permissions_data()->HasAPIPermission(
             extensions::mojom::APIPermissionID::kGcm)) {
       // This renderer has an extension that is using GCM.  Make sure it is not
@@ -102,12 +108,10 @@ void RendererFreezer::OnRenderProcessLaunched(content::RenderProcessHost* rph) {
 void RendererFreezer::RenderProcessExited(
     content::RenderProcessHost* host,
     const content::ChildProcessTerminationInfo& info) {
-  auto it = gcm_extension_processes_.find(host->GetDeprecatedID());
-  if (it == gcm_extension_processes_.end()) {
+  if (gcm_extension_processes_.erase(host->GetID()) == 0) {
     LOG(ERROR) << "Received unrequested RenderProcessExited message";
     return;
   }
-  gcm_extension_processes_.erase(it);
 
   // When this function is called, the renderer process has died but the
   // RenderProcessHost will not be destroyed.  If a new renderer process is
@@ -119,13 +123,9 @@ void RendererFreezer::RenderProcessExited(
 
 void RendererFreezer::RenderProcessHostDestroyed(
     content::RenderProcessHost* host) {
-  auto it = gcm_extension_processes_.find(host->GetDeprecatedID());
-  if (it == gcm_extension_processes_.end()) {
+  if (gcm_extension_processes_.erase(host->GetID()) == 0) {
     LOG(ERROR) << "Received unrequested RenderProcessHostDestroyed message";
-    return;
   }
-
-  gcm_extension_processes_.erase(it);
 }
 
 void RendererFreezer::OnCheckCanFreezeRenderersComplete(bool can_freeze) {

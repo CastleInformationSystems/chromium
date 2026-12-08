@@ -5,11 +5,13 @@
 #ifndef COMPONENTS_SESSIONS_CORE_TAB_RESTORE_SERVICE_HELPER_H_
 #define COMPONENTS_SESSIONS_CORE_TAB_RESTORE_SERVICE_HELPER_H_
 
+#include <map>
 #include <optional>
 #include <set>
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
 #include "base/time/time.h"
 #include "base/trace_event/memory_dump_provider.h"
@@ -19,6 +21,7 @@
 #include "components/sessions/core/sessions_export.h"
 #include "components/sessions/core/tab_restore_service.h"
 #include "components/sessions/core/tab_restore_types.h"
+#include "ui/base/mojom/window_open_disposition.mojom-forward.h"
 
 namespace sessions {
 
@@ -40,6 +43,7 @@ class SESSIONS_EXPORT TabRestoreServiceHelper
   typedef tab_restore::TimeFactory TimeFactory;
   typedef tab_restore::Window Window;
   typedef tab_restore::Group Group;
+  typedef tab_restore::Split Split;
 
   // Provides a way for the client to add behavior to the tab restore service
   // helper (e.g. implementing tabs persistence).
@@ -50,6 +54,10 @@ class SESSIONS_EXPORT TabRestoreServiceHelper
 
     // Invoked when navigations from entries have been deleted.
     virtual void OnNavigationEntriesDeleted();
+
+    // Invoked when fields of existing entries have been modified in place and
+    // the persisted entries need to be rewritten.
+    virtual void OnEntriesModified();
 
     // Invoked before the entry is restored. |entry_iterator| points to the
     // entry corresponding to the session identified by |id|.
@@ -97,12 +105,22 @@ class SESSIONS_EXPORT TabRestoreServiceHelper
   void AddObserver(TabRestoreServiceObserver* observer);
   void RemoveObserver(TabRestoreServiceObserver* observer);
   std::optional<SessionID> CreateHistoricalTab(LiveTab* live_tab, int index);
-  void BrowserClosing(LiveTabContext* context);
+  std::optional<SessionID> BrowserClosing(LiveTabContext* context);
   void BrowserClosed(LiveTabContext* context);
-  void CreateHistoricalGroup(LiveTabContext* context,
-                             const tab_groups::TabGroupId& id);
+  std::optional<SessionID> CreateHistoricalGroup(
+      LiveTabContext* context,
+      const tab_groups::TabGroupId& id);
+  void CreateHistoricalSplit(LiveTabContext* context,
+                             const split_tabs::SplitTabId& id);
   void GroupClosed(const tab_groups::TabGroupId& group);
   void GroupCloseStopped(const tab_groups::TabGroupId& group);
+  void PromoteEphemeralTabGroup(
+      const tab_groups::TabGroupId& group_id,
+      const tab_groups::TabGroupVisualData& visual_data);
+  void UpdateSavedTabGroupId(const tab_groups::TabGroupId& group_id,
+                             const base::Uuid& saved_group_id);
+  void SplitClosed(const split_tabs::SplitTabId& id);
+  void SplitCloseStopped(const split_tabs::SplitTabId& id);
   void ClearEntries();
   void DeleteNavigationEntries(const DeletionPredicate& predicate);
 
@@ -110,22 +128,29 @@ class SESSIONS_EXPORT TabRestoreServiceHelper
   std::vector<LiveTab*> RestoreMostRecentEntry(LiveTabContext* context);
   void RemoveEntryById(SessionID id);
   void RemoveLeastRecentlyUsedEntries(int num_to_remove);
-  std::vector<LiveTab*> RestoreEntryById(LiveTabContext* context,
-                                         SessionID id,
-                                         WindowOpenDisposition disposition);
+  std::optional<std::vector<LiveTab*>> RestoreEntryById(
+      LiveTabContext* context,
+      SessionID id,
+      ui::mojom::WindowOpenDisposition disposition);
   bool IsRestoring() const;
 
   // Notifies observers the entries have changed.
   void NotifyEntriesChanged();
 
+  // Notifies the persistence observer that existing entries were modified in
+  // place, and the entries observers unless a restore is in progress (in which
+  // case RestoreEntryById() notifies once it finishes).
+  void NotifyEntriesModified();
+
   // Notifies observers the service has loaded.
   void NotifyLoaded();
 
-  // Adds |entry| to the list of entries. If |prune| is true |PruneAndNotify| is
-  // invoked. If |to_front| is true the entry is added to the front, otherwise
+  // Adds |entry| to the list of entries. If |notify| is true, observers are
+  // notified. If |to_front| is true the entry is added to the front, otherwise
   // the back. Normal closes go to the front, but tab/window closes from the
-  // previous session are added to the back.
-  void AddEntry(std::unique_ptr<Entry> entry, bool prune, bool to_front);
+  // previous session are added to the back. Returns true if the entry was stored,
+  // false if it failed FilterEntry or if the service is full and |to_front| is false.
+  bool AddEntry(std::unique_ptr<Entry> entry, bool notify, bool to_front);
 
   // Prunes |entries_| to contain only kMaxEntries, and removes uninteresting
   // entries.
@@ -167,7 +192,7 @@ class SESSIONS_EXPORT TabRestoreServiceHelper
   // alongside other tabs inside the same group or window.
   LiveTabContext* RestoreTab(const Tab& tab,
                              LiveTabContext* context,
-                             WindowOpenDisposition disposition,
+                             ui::mojom::WindowOpenDisposition disposition,
                              sessions::tab_restore::Type session_restore_type,
                              LiveTab** live_tab,
                              bool is_restoring_group_or_window);
@@ -175,17 +200,43 @@ class SESSIONS_EXPORT TabRestoreServiceHelper
   // This is a helper function for RestoreEntryById(). Restores a single entry
   // from the `window`. The entry to restore is denoted by `id` and can either
   // be a single tab or an entire group.
-  LiveTabContext* RestoreTabOrGroupFromWindow(Window& window,
-                                              SessionID id,
-                                              LiveTabContext* context,
-                                              WindowOpenDisposition disposition,
-                                              std::vector<LiveTab*>* live_tabs);
+  LiveTabContext* RestoreTabOrGroupFromWindow(
+      Window& window,
+      SessionID id,
+      LiveTabContext* context,
+      ui::mojom::WindowOpenDisposition disposition,
+      std::vector<base::WeakPtr<LiveTab>>* live_tabs);
+
+  // Helper function for RestoreEntryById(). Restores a single tab from the
+  // `split` and returns the remaining tab.
+  std::unique_ptr<Tab> RestoreOneTabFromSplit(
+      Split& split,
+      SessionID id,
+      LiveTabContext** context,
+      ui::mojom::WindowOpenDisposition disposition,
+      sessions::tab_restore::Type session_restore_type,
+      std::vector<base::WeakPtr<LiveTab>>& live_tabs);
+
+  // Helper function for RestoreEntryById(). Restores a single split view from
+  // the `group`. Returns true if a split was found and restored.
+  bool RestoreSplitFromGroup(Group& group,
+                             SessionID id,
+                             LiveTabContext** context,
+                             ui::mojom::WindowOpenDisposition disposition,
+                             std::vector<base::WeakPtr<LiveTab>>& live_tabs);
 
   // Helper function for CreateHistoricalGroup. Returns a Group populated with
-  // metadta for the tab group `id`.
+  // metadata for the tab group `id`.
   std::unique_ptr<Group> CreateHistoricalGroupImpl(
       LiveTabContext* context,
       const tab_groups::TabGroupId& id);
+
+  // Helper function for CreateHistoricalSplit. Returns a Split populated with
+  // metadata for the split view 'id'.
+  std::unique_ptr<tab_restore::Split> CreateHistoricalSplitImpl(
+      LiveTabContext* context,
+      const split_tabs::SplitTabId& id,
+      const std::vector<std::pair<int, LiveTab*>>& split_tabs);
 
   // Returns true if |tab| has at least one navigation and
   // |tab->current_navigation_index| is in bounds.
@@ -196,6 +247,9 @@ class SESSIONS_EXPORT TabRestoreServiceHelper
 
   // Validates all the tabs in a group.
   static bool ValidateGroup(const Group& group);
+
+  // Validates the two tabs in a split.
+  static bool ValidateSplit(const Split& split);
 
   // Removes all navigation entries matching |predicate| from |tab|.
   // Returns true if |tab| should be deleted because it is empty.
@@ -210,6 +264,13 @@ class SESSIONS_EXPORT TabRestoreServiceHelper
   // Returns true if |group| should be deleted because it is empty.
   static bool DeleteFromGroup(const DeletionPredicate& predicate, Group* group);
 
+  // Removes all navigation entries matching |predicate| from tabs in |split|.
+  // Returns true if both tabs in |split| are deleted. If only one tab is
+  // deleted, it is moved to |remaining_tab|.
+  static bool DeleteFromSplit(const DeletionPredicate& predicate,
+                              Split* split,
+                              std::unique_ptr<Tab>& remaining_tab);
+
   // Returns true if |tab| is one we care about restoring.
   bool IsTabInteresting(const Tab& tab);
 
@@ -220,6 +281,10 @@ class SESSIONS_EXPORT TabRestoreServiceHelper
   // Checks whether |group| is interesting -- as long as it contains tabs,
   // it is.
   bool IsGroupInteresting(const Group& group);
+
+  // Checks whether |split| is interesting -- as long as it contains at least
+  // one interesting tab, it is.
+  bool IsSplitInteresting(const Split& split);
 
   // Validates and checks |entry| for interesting.
   bool FilterEntry(const Entry& entry);
@@ -259,6 +324,9 @@ class SESSIONS_EXPORT TabRestoreServiceHelper
   // corresponding GroupClosed. We cache the set of groups closing to avoid
   // creating historical tabs for them.
   std::set<tab_groups::TabGroupId> closing_groups_;
+
+  // Maps SplitTabId to the specific SessionIDs participating in the closure.
+  std::map<split_tabs::SplitTabId, std::set<SessionID>> closing_split_tabs_;
 
   const raw_ptr<TimeFactory> time_factory_;
 };

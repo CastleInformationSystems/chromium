@@ -2,22 +2,35 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-//! Tests parsing and deparsing of values.
+//! This module validates the parsing/deparsing steps which translate between
+//! `MojomValue` and `[u8]`.
 //!
-//! FOR_RELEASE: Fill this out.
+//! The tests in this file operate by manually specifying the expected binary
+//! encoding for a given `MojomValue`. For convenience, the bytes are specified
+//! using a textual format designed for this purpose. For details, see
+//! `mojo/public/cpp/bindings/tests/validation_test_input_parser.h`.
 //!
-//! Note that this only focuses on testing the parsing/deparsing stage. We rely
-//! on test_mojomparse.rs to verify that the translations to/from rust types
-//! are accurate.
+//! For each test case, we specify a Rust value and the encoded binary it should
+//! correspond to, then we convert each of them to the other and make sure we
+//! get the expected value.
 //!
-//! The types in this file correspond to those defined in
+//! Note that although the tests in this file are converting between Rust types
+//! and `[u8]`, we have separate tests for the Rust <-> `MojomValue` step of the
+//! conversion in `test_mojomparse.rs`. This this file can be seen as only
+//! testing `MojomValue` <-> `[u8]` step.
+//!
+//! The types in this file are defined in
 //! //mojo/public/rust/test_mojom/parser_unittests.mojom
-
 chromium::import! {
     "//mojo/public/rust/mojom_value_parser:mojom_value_parser_core";
     "//mojo/public/rust/mojom_value_parser:parser_unittests_rust";
     "//mojo/public/rust/mojom_value_parser:validation_parser";
+    "//mojo/public/rust/bindings";
 }
+
+use bindings::for_testing::DummyRegistrarForTesting;
+use bindings::receiver::{PendingAssociatedReceiver, PendingReceiver};
+use bindings::remote::{PendingAssociatedRemote, PendingRemote};
 
 use mojom_value_parser_core::*;
 use ordered_float::OrderedFloat;
@@ -33,7 +46,8 @@ fn validate_parsing<T>(value: T, data: &str) -> anyhow::Result<()>
 where
     T: MojomParse + PartialEq + std::fmt::Debug,
 {
-    // We have to compute this eagerly since `value ` will get consumed by the test
+    // We have to compute this eagerly since `value ` will get consumed by the
+    // test
     let err_str = format!("\nRust value: {value:?}\nWire Data: {data}");
 
     // Helper function so we can use the question mark operator, but also
@@ -44,22 +58,26 @@ where
             // We currently don't do anything with handles, so only look at the data field
             .data;
 
-        // FOR_RELEASE: It would be nice to use the `verify_` macros from googletest
-        // that return a result, if we get access to them.
+        // TODO(crbug.com/456214728):: It would be nice to use the `verify_`
+        // macros from googletest that return a result, if we get access
+        // to them.
         expect_eq!(
             &value,
-            &parse_single_value_for_testing(wire_data.as_ref(), &mut [], T::wire_type())?
-                .try_into()?
+            &try_from_mojom_value(parse_single_value_for_testing(
+                wire_data.as_ref(),
+                &mut [],
+                T::wire_type()
+            )?)?
         );
         expect_eq!(
             wire_data.as_ref(),
-            *deparse_single_value_for_testing(value.into(), T::wire_type())?
+            *deparse_single_value_for_testing(into_mojom_value(value), T::wire_type())?
         );
         Ok(())
     };
 
-    // We could also use anyhow's Context trait, but that overwrites the old context
-    // since we can't control the printing format gtest uses.
+    // We could also use anyhow's Context trait, but that overwrites the old
+    // context since we can't control the printing format gtest uses.
     validate_parsing_internal().map_err(|err| anyhow::anyhow!("{err}{err_str}"))
 }
 
@@ -71,7 +89,8 @@ fn validate_parsing_with_handles<T>(value: T, data: &str, num_handles: usize) ->
 where
     T: MojomParse + PartialEq + std::fmt::Debug,
 {
-    // We have to compute this eagerly since `value ` will get consumed by the test
+    // We have to compute this eagerly since `value ` will get consumed by the
+    // test
     let err_str = format!("\nRust value: {value:?}\nWire Data: {data}");
 
     // Helper function so we can use the question mark operator, but also
@@ -82,11 +101,12 @@ where
             // We currently don't do anything with handles, so only look at the data field
             .data;
 
-        let mojom_value: MojomValue = value.into();
+        let mojom_value = into_mojom_value(value);
         let mut handles = (0..num_handles).map(|_| Some(dummy_handle())).collect::<Vec<_>>();
 
-        // FOR_RELEASE: It would be nice to use the `verify_` macros from googletest
-        // that return a result, if we get access to them.
+        // TODO(crbug.com/456214728): It would be nice to use the `verify_`
+        // macros from googletest that return a result, if we get access
+        // to them.
         expect_true!(equivalent_value(
             &mojom_value,
             &parse_single_value_for_testing(wire_data.as_ref(), &mut handles, T::wire_type())?
@@ -100,8 +120,8 @@ where
         Ok(())
     };
 
-    // We could also use anyhow's Context trait, but that overwrites the old context
-    // since we can't control the printing format gtest uses.
+    // We could also use anyhow's Context trait, but that overwrites the old
+    // context since we can't control the printing format gtest uses.
     validate_parsing_internal().map_err(|err| anyhow::anyhow!("{err}{err_str}"))
 }
 
@@ -124,6 +144,49 @@ where
         parse_single_value_for_testing(wire_data.as_ref(), &mut handles, T::wire_type()).is_err()
     );
     Ok(())
+}
+
+/// Similar to `validate_parsing`, but for types with associated endpoints.
+/// It takes a closure to check if the parsed value is correct.
+fn validate_parsing_with_associated<T>(
+    value: T,
+    has_expected_value: impl Fn(&T) -> bool,
+    data: &str,
+) -> anyhow::Result<()>
+where
+    T: MojomParse<T, DummyRegistrarForTesting> + PartialEq + std::fmt::Debug,
+{
+    let err_str = format!("\nRust value: {value:?}\nWire Data: {data}");
+
+    let validate_parsing_internal = || -> anyhow::Result<()> {
+        let wire_data = validation_parser::parse(data).map_err(anyhow::Error::msg)?.data;
+
+        let parsing_registrar = DummyRegistrarForTesting::new(true);
+        let deparsing_registrar = DummyRegistrarForTesting::new(false);
+
+        let SerializedData { bytes: deparsed_bytes, interface_ids_offset, .. } =
+            deparse_top_level_value(value.into_mojom_value(&deparsing_registrar), T::wire_type())?;
+
+        // Make sure deparsing output the right bytes.
+        // This also checks that out `interface_ids_offset` is correct before we
+        // hand it to the parsing function.
+        expect_eq!(wire_data.as_ref(), deparsed_bytes.as_slice());
+
+        let (_remaining_bytes, parsed_mojom_value) = parse_top_level_value(
+            wire_data.as_ref(),
+            &mut [],
+            interface_ids_offset,
+            T::wire_type(),
+        )?;
+        let parsed_rust_value = T::try_from_mojom_value(parsed_mojom_value, &parsing_registrar)?;
+
+        // Make sure parsing gave us the right Rust value.
+        expect_true!(has_expected_value(&parsed_rust_value));
+
+        Ok(())
+    };
+
+    validate_parsing_internal().map_err(|err| anyhow::anyhow!("{err}{err_str}"))
 }
 
 #[gtest(RustTestMojomParsing, TestPrimitiveParsing)]
@@ -167,8 +230,8 @@ fn test_primitives() -> anyhow::Result<()> {
     validate_parsing(-123.456f64, "[d]-123.456")?;
 
     // Also make sure we correctly fail to parse things.
-    // Since all bit patterns are valid, the only way for this to happen is if we
-    // don't have enough data.
+    // Since all bit patterns are valid, the only way for this to happen is if
+    // we don't have enough data.
     validate_parsing_failure::<u16>("[u1]8")?;
     validate_parsing_failure::<i64>("[s4]1006")?;
     validate_parsing_failure::<f64>("[s4]1006")?;
@@ -402,6 +465,12 @@ fn test_enums() -> anyhow::Result<()> {
     validate_parsing_failure::<SomeEnums>("[u4]24 [u4]0 [u4]5 [u4]42 [u8]98765")?;
     validate_parsing_failure::<SomeEnums>("[u4]24 [u4]0 [u4]7 [u4]99 [u8]98765")?;
 
+    validate_parsing(TestEnumWithNegativeDiscriminants::NegVal, "[s4]-1")?;
+
+    validate_parsing(TestEnumWithNegativeDiscriminants::ZeroVal, "[u4]0")?;
+
+    validate_parsing(TestEnumWithNegativeDiscriminants::PosVal, "[u4]1")?;
+
     Ok(())
 }
 
@@ -424,7 +493,7 @@ fn test_unions() -> anyhow::Result<()> {
             "[anchr]f1_ptr [u4]24 [u4]0 [s1]5 [u1]0 [s2]6 [s4]7 [s8]8", // FourInts
         ),
     )?;
-    validate_parsing(BaseUnion::fl(3.14f32), "[u4]16 [u4]7 [f]3.14 [u4]0")?;
+    validate_parsing(BaseUnion::fl(OrderedFloat(3.14f32)), "[u4]16 [u4]7 [f]3.14 [u4]0")?;
 
     validate_parsing_failure::<BaseUnion>("[u4]16 [u4]99 [u8]0")?;
     validate_parsing_failure::<BaseUnion>("[u4]16 [u4]6 [u8]0")?;
@@ -512,7 +581,7 @@ fn test_unions() -> anyhow::Result<()> {
             u1: NestedUnion::n(50),
             i1: 11,
             u2: NestederUnion::b(false),
-            d1: 3.14159,
+            d1: OrderedFloat(3.14159),
             u3: BaseUnion::n1(55),
             u4: NestederUnion::n(12),
             i2: 33,
@@ -536,7 +605,7 @@ fn test_unions() -> anyhow::Result<()> {
             u1: NestedUnion::u(BaseUnion::b1(true)),
             i1: -1,
             u2: NestederUnion::u(NestedUnion::u(BaseUnion::e1(TestEnum::Seven))),
-            d1: 2.71828,
+            d1: OrderedFloat(2.71828),
             u3: BaseUnion::b2(false),
             u4: NestederUnion::w(WithNestedUnion {
                 n1: 2000,
@@ -905,11 +974,11 @@ fn test_string_parsing() -> anyhow::Result<()> {
             "[u4]32 [u4]3 ",
             "[dist8]life_ptr [dist8]universe_ptr [dist8]everything_ptr",
             "[anchr]life_ptr",
-            &str_wire_format("life"),
+            str_wire_format("life"),
             "[anchr]universe_ptr",
-            &str_wire_format("universe"),
+            str_wire_format("universe"),
             "[anchr]everything_ptr",
-            &str_wire_format("everything"),
+            str_wire_format("everything"),
         ),
     )?;
 
@@ -923,9 +992,9 @@ fn test_string_parsing() -> anyhow::Result<()> {
             "[anchr]values_ptr ",
             "[u4]24 [u4]2 [dist8]ten_ptr [dist8]twenty_ptr ",
             "[anchr]ten_ptr ",
-            &str_wire_format("ten"),
+            str_wire_format("ten"),
             "[anchr]twenty_ptr ",
-            &str_wire_format("twenty"),
+            str_wire_format("twenty"),
         ),
     )?;
 
@@ -937,9 +1006,9 @@ fn test_string_parsing() -> anyhow::Result<()> {
             "[anchr]keys_ptr ",
             "[u4]24 [u4]2 [dist8]four_ptr [dist8]three_ptr ",
             "[anchr]four_ptr ",
-            &str_wire_format("four"),
+            str_wire_format("four"),
             "[anchr]three_ptr ",
-            &str_wire_format("three"),
+            str_wire_format("three"),
             "[anchr]values_ptr ",
             "[u4]12 [u4]2 [s2]4 [s2]3 [u4]0 ",
         ),
@@ -961,7 +1030,7 @@ fn test_complex_union_parsing() -> anyhow::Result<()> {
         HoldsComplexTypes::str("union_string".to_string()),
         &format!(
             "[u4]16 [u4]0 [dist8]union_str_ptr [anchr]union_str_ptr {}",
-            &str_wire_format("union_string")
+            str_wire_format("union_string")
         ),
     )?;
 
@@ -969,7 +1038,7 @@ fn test_complex_union_parsing() -> anyhow::Result<()> {
         ComplexUnionHolder { u: HoldsComplexTypes::str("union_string".to_string()) },
         &format!(
             "[u4]24 [u4]0 [u4]16 [u4]0 [dist8]union_str_ptr [anchr]union_str_ptr {}",
-            &str_wire_format("union_string")
+            str_wire_format("union_string")
         ),
     )?;
 
@@ -1018,9 +1087,9 @@ fn test_nullable_parsing() -> anyhow::Result<()> {
             n2: Some(12),
             empty: None,
             e: None,
-            fourints: Some(FourInts { a: 1, b: 2, c: 3, d: 4 }),
+            fourints: Some(Box::new(FourInts { a: 1, b: 2, c: 3, d: 4 })),
             f1: None,
-            f2: Some(2.71828),
+            f2: Some(OrderedFloat(2.71828)),
         },
         concat!(
             "[u4]48 [u4]0 [b]01001011 [u1]12 [u2]0 [u4]0 [u8]0 [dist8]fourints_ptr [f]0 [u4]0 [d]2.71828 ",
@@ -1033,10 +1102,10 @@ fn test_nullable_parsing() -> anyhow::Result<()> {
             b: None,
             n1: Some(33),
             n2: None,
-            empty: Some(Empty {}),
+            empty: Some(Box::new(Empty {})),
             e: Some(TestEnum::Four),
             fourints: None,
-            f1: Some(3.14),
+            f1: Some(OrderedFloat(3.14)),
             f2: None,
         },
         concat!(
@@ -1050,11 +1119,11 @@ fn test_nullable_parsing() -> anyhow::Result<()> {
             b: Some(false),
             n1: Some(44),
             n2: Some(22),
-            empty: Some(Empty {}),
+            empty: Some(Box::new(Empty {})),
             e: Some(TestEnum::Zero),
-            fourints: Some(FourInts { a: 1, b: 2, c: 3, d: 4 }),
-            f1: Some(1.23),
-            f2: Some(4.56),
+            fourints: Some(Box::new(FourInts { a: 1, b: 2, c: 3, d: 4 })),
+            f1: Some(OrderedFloat(1.23)),
+            f2: Some(OrderedFloat(4.56)),
         },
         concat!(
             "[u4]48 [u4]0 [b]01111101 [u1]22 [u2]44 [u4]0 [dist8]empty_ptr [dist8]fourints_ptr [f]1.23 [u4]0 [d]4.56 ",
@@ -1079,9 +1148,13 @@ fn test_nullable_parsing() -> anyhow::Result<()> {
                 None,
                 Some(false),
             ],
-            empties: vec![None, Some(Empty {}), None, Some(Empty {})],
+            empties: vec![None, Some(Box::new(Empty {})), None, Some(Box::new(Empty {}))],
             enums: vec![Some(TestEnum::Seven), None, Some(TestEnum::Zero), Some(TestEnum::Seven)],
-            unions: vec![Some(BaseUnion::n1(5)), None, Some(BaseUnion::b1(true))],
+            unions: vec![
+                Some(Box::new(BaseUnion::n1(5))),
+                None,
+                Some(Box::new(BaseUnion::b1(true))),
+            ],
         },
         concat!(
             "[u4]40 [u4]0 [dist8]bools_ptr [dist8]empties_ptr [dist8]enums_ptr [dist8]unions_ptr ",
@@ -1119,18 +1192,18 @@ fn test_nullable_parsing() -> anyhow::Result<()> {
     validate_parsing::<UnionWithNullables>(UnionWithNullables::u(None), "[u4]16 [u4]2 [u8]0")?;
 
     validate_parsing::<UnionWithNullables>(
-        UnionWithNullables::e(Some(Empty {})),
+        UnionWithNullables::e(Some(Box::new(Empty {}))),
         "[u4]16 [u4]0 [dist8]empty_ptr [anchr]empty_ptr [u4]8 [u4]0",
     )?;
     validate_parsing::<UnionWithNullables>(
         UnionWithNullables::str(Some("union_string".to_string())),
         &format!(
             "[u4]16 [u4]1 [dist8]union_str_ptr [anchr]union_str_ptr {}",
-            &str_wire_format("union_string")
+            str_wire_format("union_string")
         ),
     )?;
     validate_parsing::<UnionWithNullables>(
-        UnionWithNullables::u(Some(BaseUnion::n1(123))),
+        UnionWithNullables::u(Some(Box::new(BaseUnion::n1(123)))),
         "[u4]16 [u4]2 [dist8]u_ptr [anchr]u_ptr [u4]16 [u4]0 [u8]123",
     )?;
 
@@ -1140,7 +1213,7 @@ fn test_nullable_parsing() -> anyhow::Result<()> {
     )?;
     validate_parsing::<NullableOthers>(
         NullableOthers {
-            u: Some(UnionWithNullables::u(None)),
+            u: Some(Box::new(UnionWithNullables::u(None))),
             m: None,
             str: Some("holla".to_string()),
         },
@@ -1148,17 +1221,17 @@ fn test_nullable_parsing() -> anyhow::Result<()> {
             "{} {} {}",
             "[u4]40 [u4]0 [u4]16 [u4]2 [u8]0 [u8]0 [dist8]str_ptr ",
             "[anchr]str_ptr ",
-            &str_wire_format("holla")
+            str_wire_format("holla")
         ),
     )?;
     validate_parsing::<NullableOthers>(
         NullableOthers {
-            u: Some(UnionWithNullables::u(Some(BaseUnion::f1(FourInts {
+            u: Some(Box::new(UnionWithNullables::u(Some(Box::new(BaseUnion::f1(FourInts {
                 a: 1,
                 b: 2,
                 c: 3,
                 d: 4,
-            })))),
+            })))))),
             m: None,
             str: None,
         },
@@ -1170,7 +1243,7 @@ fn test_nullable_parsing() -> anyhow::Result<()> {
     )?;
     validate_parsing::<NullableOthers>(
         NullableOthers {
-            u: Some(UnionWithNullables::u(Some(BaseUnion::n1(42)))),
+            u: Some(Box::new(UnionWithNullables::u(Some(Box::new(BaseUnion::n1(42)))))),
             m: Some([(1, 2), (3, 4)].into()),
             str: Some("hello".to_string()),
         },
@@ -1182,7 +1255,7 @@ fn test_nullable_parsing() -> anyhow::Result<()> {
             "[anchr]keys_ptr [u4]10 [u4]2 [u1]1 [u1]3 [u2]0 [u4]0 ",
             "[anchr]values_ptr [u4]10 [u4]2 [u1]2 [u1]4 [u2]0 [u4]0 ",
             "[anchr]str_ptr ",
-            &str_wire_format("hello")
+            str_wire_format("hello")
         ),
     )?;
 
@@ -1261,6 +1334,109 @@ fn test_handle_parsing() -> anyhow::Result<()> {
             "[anchr]arr_ptr [u4]24 [u4]4 [u4]4 [s4]-1 [u4]5 [s4]-1" // arr
         ),
         6,
+    )?;
+
+    validate_parsing_with_handles(
+        WithPendingTypes {
+            rec: PendingReceiver::new(dummy_handle().into()),
+            rem: PendingRemote::new(dummy_handle().into()),
+            rec2: PendingReceiver::new(dummy_handle().into()),
+            rem2: PendingRemote::new(dummy_handle().into()),
+        },
+        "[u4]32 [u4]0 [u4]0 [u4]1 [u4]0 [u4]2 [u4]3 [u4]0",
+        4,
+    )?;
+
+    validate_parsing_failure_with_handles::<WithPendingTypes>(
+        "[u4]32 [u4]0 [u4]0 [u4]1 [u4]0 [u4]2 [u4]3 [u4]0",
+        3,
+    )?;
+
+    // Fails because remote needs 8 bytes but we only provide 4 after the
+    // receiver
+    validate_parsing_failure_with_handles::<WithPendingTypes>("[u4]20 [u4]0 [u4]0 [u4]1", 2)?;
+
+    Ok(())
+}
+
+#[gtest(RustTestMojomParsing, TestNestedEnumParsing)]
+fn test_nested_enums() -> anyhow::Result<()> {
+    validate_parsing(
+        StructWithNestedEnum { even_or_odd: StructWithNestedEnum_Type::ODD },
+        "[u4]16 [u4]0 [u4]1 [u4]0",
+    )?;
+
+    validate_parsing(
+        StructWithNestedEnum { even_or_odd: StructWithNestedEnum_Type::EVEN },
+        "[u4]16 [u4]0 [u4]2 [u4]0",
+    )?;
+
+    validate_parsing_failure::<StructWithNestedEnum>("[u4]16 [u4]0 [u4]3 [u4]0")?;
+
+    Ok(())
+}
+
+#[gtest(RustTestMojomParsing, TestAssociatedParsing)]
+fn test_associated_parsing() -> anyhow::Result<()> {
+    let (rem_a, rec_a) = PendingAssociatedRemote::new_pair();
+    let (rem_b, rec_b) = PendingAssociatedReceiver::new_pair();
+    let (rem_c, rec_c) = PendingAssociatedRemote::new_pair();
+    let (rem_d, rec_d) = PendingAssociatedReceiver::new_pair();
+
+    let has_expected_value = |parsed: &WithPendingAssociatedTypes| {
+        parsed.rec.as_ref().unwrap().same_interface_for_testing(&rem_a)
+            && parsed.rem.as_ref().unwrap().same_interface_for_testing(&rec_b)
+            && parsed.rec2.as_ref().unwrap().same_interface_for_testing(&rem_c)
+            && parsed.rem2.as_ref().unwrap().same_interface_for_testing(&rec_d)
+    };
+
+    validate_parsing_with_associated(
+        WithPendingAssociatedTypes {
+            rec: Some(rec_a),
+            rem: Some(rem_b),
+            rec2: Some(rec_c),
+            rem2: Some(rem_d),
+        },
+        has_expected_value,
+        concat!(
+            "[u4]32 [u4]0 ",                                   // Struct header
+            "[u4]0    [u4]1 [u4]0     [u4]2     [u4]3 [u4]0 ", // Struct body
+            "[u4]24 [u4]4 [u4]1 [u4]2 [u4]3 [u4]4",            // Interface ID Array
+        ),
+    )?;
+
+    validate_parsing_with_associated(
+        WithPendingAssociatedTypes { rec: None, rem: None, rec2: None, rem2: None },
+        |parsed| {
+            parsed.rec.is_none()
+                && parsed.rem.is_none()
+                && parsed.rec2.is_none()
+                && parsed.rem2.is_none()
+        },
+        concat!(
+            "[u4]32 [u4]0 ",
+            // The second half of remote values is unspecified if they are null
+            // Our implementation writes -1 there.
+            "[s4]-1    [s4]-1 [s4]-1     [s4]-1     [s4]-1 [s4]-1 ",
+            "",
+        ),
+    )?;
+
+    let (rem_e, rec_e) = PendingAssociatedRemote::new_pair();
+    let (rem_f, rec_f) = PendingAssociatedReceiver::new_pair();
+    validate_parsing_with_associated(
+        WithPendingAssociatedTypes { rec: Some(rec_e), rem: None, rec2: None, rem2: Some(rem_f) },
+        |parsed| {
+            parsed.rec.as_ref().unwrap().same_interface_for_testing(&rem_e)
+                && parsed.rem.is_none()
+                && parsed.rec2.is_none()
+                && parsed.rem2.as_ref().unwrap().same_interface_for_testing(&rec_f)
+        },
+        concat!(
+            "[u4]32 [u4]0 ",                                      // Struct header
+            "[u4]0    [s4]-1 [s4]-1     [s4]-1     [u4]1 [u4]0 ", // Struct body
+            "[u4]16 [u4]2 [u4]1 [u4]2",                           // Interface ID Array
+        ),
     )?;
 
     Ok(())

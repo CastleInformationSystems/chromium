@@ -8,7 +8,9 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -16,10 +18,15 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import android.app.Activity;
+import android.app.ActivityOptions;
 import android.app.PendingIntent;
 import android.app.PendingIntent.CanceledException;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.pm.PackageInfo;
+import android.os.Build;
+import android.os.Bundle;
 
 import androidx.fragment.app.FragmentActivity;
 import androidx.test.core.content.pm.PackageInfoBuilder;
@@ -33,12 +40,14 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowDisplayManager;
 import org.robolectric.shadows.ShadowPackageManager;
 import org.robolectric.shadows.ShadowSystemClock;
 
@@ -46,7 +55,6 @@ import org.chromium.base.Callback;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.RobolectricUtil;
-import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.chrome.browser.loading_modal.LoadingModalDialogCoordinator;
 import org.chromium.chrome.browser.password_manager.CredentialManagerLauncher.CredentialManagerBackendException;
@@ -56,6 +64,7 @@ import org.chromium.chrome.browser.pwm_disabled.PasswordCsvDownloadFlowControlle
 import org.chromium.chrome.browser.pwm_disabled.PasswordCsvDownloadFlowControllerFactory;
 import org.chromium.chrome.browser.settings.SettingsNavigationFactory;
 import org.chromium.chrome.browser.sync.SyncServiceFactory;
+import org.chromium.chrome.browser.util.BrowserUiUtils;
 import org.chromium.components.browser_ui.settings.SettingsCustomTabLauncher;
 import org.chromium.components.browser_ui.settings.SettingsNavigation;
 import org.chromium.components.browser_ui.test.BrowserUiTestFragmentActivity;
@@ -68,6 +77,7 @@ import org.chromium.google_apis.gaia.GoogleServiceAuthErrorState;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.modaldialog.ModalDialogProperties;
 import org.chromium.ui.modelutil.PropertyModel;
+import org.chromium.ui.test.util.MockitoHelper;
 
 import java.util.Set;
 
@@ -77,10 +87,7 @@ import java.util.Set;
  * <p>Tests related to password checkup can be found in {@link PasswordManagerHelper}
  */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(
-        manifest = Config.NONE,
-        shadows = {ShadowSystemClock.class})
-@Batch(Batch.PER_CLASS)
+@Config(shadows = {ShadowSystemClock.class})
 public class PasswordManagerHelperTest {
     private static final String TEST_EMAIL_ADDRESS = "test@email.com";
     private static final String TEST_NO_EMAIL_ADDRESS = null;
@@ -100,6 +107,8 @@ public class PasswordManagerHelperTest {
     @Mock private SettingsNavigation mSettingsNavigationMock;
 
     @Mock private PendingIntent mPendingIntentMock;
+
+    @Mock private Context mContextMock;
 
     // TODO(crbug.com/40854050): Use fake instead of mock
     @Mock private PasswordManagerBackendSupportHelper mBackendSupportHelperMock;
@@ -166,8 +175,8 @@ public class PasswordManagerHelperTest {
                 .getAccountCredentialManagerIntent(
                         eq(ManagePasswordsReferrer.CHROME_SETTINGS),
                         eq(TEST_EMAIL_ADDRESS),
-                        any(Callback.class),
-                        any(Callback.class));
+                        MockitoHelper.anyCallback(),
+                        MockitoHelper.anyCallback());
     }
 
     @Test
@@ -263,6 +272,7 @@ public class PasswordManagerHelperTest {
         chooseToSyncPasswords();
 
         mPasswordManagerHelper.launchTheCredentialManager(
+                mContextMock,
                 ManagePasswordsReferrer.CHROME_SETTINGS,
                 mSyncServiceMock,
                 mLoadingModalDialogCoordinator,
@@ -278,6 +288,7 @@ public class PasswordManagerHelperTest {
         setUpSuccessfulIntentFetchingForAccount();
 
         mPasswordManagerHelper.launchTheCredentialManager(
+                mContextMock,
                 ManagePasswordsReferrer.CHROME_SETTINGS,
                 mSyncServiceMock,
                 mLoadingModalDialogCoordinator,
@@ -294,6 +305,7 @@ public class PasswordManagerHelperTest {
         doThrow(CanceledException.class).when(mPendingIntentMock).send();
 
         mPasswordManagerHelper.launchTheCredentialManager(
+                mContextMock,
                 ManagePasswordsReferrer.CHROME_SETTINGS,
                 mSyncServiceMock,
                 mLoadingModalDialogCoordinator,
@@ -309,6 +321,7 @@ public class PasswordManagerHelperTest {
         returnErrorWhenFetchingIntentForAccount(CredentialManagerError.API_EXCEPTION);
 
         mPasswordManagerHelper.launchTheCredentialManager(
+                mContextMock,
                 ManagePasswordsReferrer.CHROME_SETTINGS,
                 mSyncServiceMock,
                 mLoadingModalDialogCoordinator,
@@ -326,6 +339,7 @@ public class PasswordManagerHelperTest {
                 .thenReturn(LoadingModalDialogCoordinator.State.CANCELLED);
 
         mPasswordManagerHelper.launchTheCredentialManager(
+                mContextMock,
                 ManagePasswordsReferrer.CHROME_SETTINGS,
                 mSyncServiceMock,
                 mLoadingModalDialogCoordinator,
@@ -343,6 +357,7 @@ public class PasswordManagerHelperTest {
                 .thenReturn(LoadingModalDialogCoordinator.State.TIMED_OUT);
 
         mPasswordManagerHelper.launchTheCredentialManager(
+                mContextMock,
                 ManagePasswordsReferrer.CHROME_SETTINGS,
                 mSyncServiceMock,
                 mLoadingModalDialogCoordinator,
@@ -359,6 +374,7 @@ public class PasswordManagerHelperTest {
                 .thenReturn(LoadingModalDialogCoordinator.State.SHOWN);
 
         mPasswordManagerHelper.launchTheCredentialManager(
+                mContextMock,
                 ManagePasswordsReferrer.CHROME_SETTINGS,
                 mSyncServiceMock,
                 mLoadingModalDialogCoordinator,
@@ -378,6 +394,7 @@ public class PasswordManagerHelperTest {
                 .thenReturn(LoadingModalDialogCoordinator.State.PENDING);
 
         mPasswordManagerHelper.launchTheCredentialManager(
+                mContextMock,
                 ManagePasswordsReferrer.CHROME_SETTINGS,
                 mSyncServiceMock,
                 mLoadingModalDialogCoordinator,
@@ -396,6 +413,7 @@ public class PasswordManagerHelperTest {
         when(mLoadingModalDialogCoordinator.isImmediatelyDismissable()).thenReturn(true);
 
         mPasswordManagerHelper.launchTheCredentialManager(
+                mContextMock,
                 ManagePasswordsReferrer.CHROME_SETTINGS,
                 mSyncServiceMock,
                 mLoadingModalDialogCoordinator,
@@ -415,6 +433,7 @@ public class PasswordManagerHelperTest {
         when(mLoadingModalDialogCoordinator.isImmediatelyDismissable()).thenReturn(false);
 
         mPasswordManagerHelper.launchTheCredentialManager(
+                mContextMock,
                 ManagePasswordsReferrer.CHROME_SETTINGS,
                 mSyncServiceMock,
                 mLoadingModalDialogCoordinator,
@@ -435,6 +454,7 @@ public class PasswordManagerHelperTest {
                 .thenReturn(LoadingModalDialogCoordinator.State.CANCELLED);
 
         mPasswordManagerHelper.launchTheCredentialManager(
+                mContextMock,
                 ManagePasswordsReferrer.CHROME_SETTINGS,
                 mSyncServiceMock,
                 mLoadingModalDialogCoordinator,
@@ -450,6 +470,7 @@ public class PasswordManagerHelperTest {
                 .thenReturn(LoadingModalDialogCoordinator.State.SHOWN);
 
         mPasswordManagerHelper.launchTheCredentialManager(
+                mContextMock,
                 ManagePasswordsReferrer.CHROME_SETTINGS,
                 mSyncServiceMock,
                 mLoadingModalDialogCoordinator,
@@ -469,6 +490,7 @@ public class PasswordManagerHelperTest {
                 .thenReturn(LoadingModalDialogCoordinator.State.TIMED_OUT);
 
         mPasswordManagerHelper.launchTheCredentialManager(
+                mContextMock,
                 ManagePasswordsReferrer.CHROME_SETTINGS,
                 mSyncServiceMock,
                 mLoadingModalDialogCoordinator,
@@ -484,6 +506,7 @@ public class PasswordManagerHelperTest {
                 .thenReturn(LoadingModalDialogCoordinator.State.SHOWN);
 
         mPasswordManagerHelper.launchTheCredentialManager(
+                mContextMock,
                 ManagePasswordsReferrer.CHROME_SETTINGS,
                 mSyncServiceMock,
                 mLoadingModalDialogCoordinator,
@@ -504,6 +527,7 @@ public class PasswordManagerHelperTest {
                 .thenReturn(LoadingModalDialogCoordinator.State.PENDING);
 
         mPasswordManagerHelper.launchTheCredentialManager(
+                mContextMock,
                 ManagePasswordsReferrer.CHROME_SETTINGS,
                 mSyncServiceMock,
                 mLoadingModalDialogCoordinator,
@@ -522,12 +546,135 @@ public class PasswordManagerHelperTest {
                 .thenReturn(LoadingModalDialogCoordinator.State.PENDING);
 
         mPasswordManagerHelper.launchTheCredentialManager(
+                mContextMock,
                 ManagePasswordsReferrer.CHROME_SETTINGS,
                 mSyncServiceMock,
                 mLoadingModalDialogCoordinator,
                 TEST_EMAIL_ADDRESS);
 
         verify(mLoadingModalDialogCoordinator).dismiss();
+    }
+
+    @Test
+    @Config(sdk = Build.VERSION_CODES.CINNAMON_BUN)
+    public void testCredentialManagerLaunchesOnCurrentDisplayWhenProjected()
+            throws CanceledException {
+        Activity activity = setUpCredentialManagerLaunchOnNewDisplay(/* isProjected= */ true);
+        Context context = new ContextWrapper(activity);
+
+        mPasswordManagerHelper.launchTheCredentialManager(
+                context,
+                ManagePasswordsReferrer.CHROME_SETTINGS,
+                mSyncServiceMock,
+                mLoadingModalDialogCoordinator,
+                TEST_EMAIL_ADDRESS);
+
+        ArgumentCaptor<Bundle> optionsCaptor = ArgumentCaptor.forClass(Bundle.class);
+        verify(mPendingIntentMock)
+                .send(
+                        eq(context),
+                        eq(0),
+                        isNull(),
+                        isNull(),
+                        isNull(),
+                        isNull(),
+                        optionsCaptor.capture());
+        verify(mPendingIntentMock, never()).send();
+        assertEquals(
+                activity.getDisplay().getDisplayId(),
+                new ActivityOptions(optionsCaptor.getValue()).getLaunchDisplayId());
+    }
+
+    @Test
+    @Config(sdk = Build.VERSION_CODES.CINNAMON_BUN)
+    public void testCredentialManagerUsesDefaultLaunchWhenNotProjected() throws CanceledException {
+        Activity activity = setUpCredentialManagerLaunchOnNewDisplay(/* isProjected= */ false);
+
+        mPasswordManagerHelper.launchTheCredentialManager(
+                activity,
+                ManagePasswordsReferrer.CHROME_SETTINGS,
+                mSyncServiceMock,
+                mLoadingModalDialogCoordinator,
+                TEST_EMAIL_ADDRESS);
+
+        verify(mPendingIntentMock).send();
+        verify(mPendingIntentMock, never())
+                .send(any(), anyInt(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @Config(sdk = Build.VERSION_CODES.CINNAMON_BUN)
+    public void testCredentialManagerUsesDefaultLaunchWhenContextHasNoDisplay()
+            throws CanceledException {
+        BrowserUiUtils.setIsAndroidAutoProjectedForTesting(true);
+        doThrow(UnsupportedOperationException.class).when(mContextMock).getDisplay();
+        chooseToSyncPasswords();
+        setUpSuccessfulIntentFetchingForAccount();
+
+        mPasswordManagerHelper.launchTheCredentialManager(
+                mContextMock,
+                ManagePasswordsReferrer.CHROME_SETTINGS,
+                mSyncServiceMock,
+                mLoadingModalDialogCoordinator,
+                TEST_EMAIL_ADDRESS);
+
+        verify(mPendingIntentMock).send();
+        verify(mPendingIntentMock, never())
+                .send(any(), anyInt(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @Config(sdk = Build.VERSION_CODES.CINNAMON_BUN)
+    public void testCredentialManagerFallsBackToDefaultLaunchWhenDisplayRejected()
+            throws CanceledException {
+        HistogramWatcher histogram =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                PasswordMetricsUtil
+                                        .ACCOUNT_LAUNCH_CREDENTIAL_MANAGER_SUCCESS_HISTOGRAM,
+                                1)
+                        .build();
+        Activity activity = setUpCredentialManagerLaunchOnNewDisplay(/* isProjected= */ true);
+        doThrow(SecurityException.class)
+                .when(mPendingIntentMock)
+                .send(any(), anyInt(), any(), any(), any(), any(), any());
+
+        mPasswordManagerHelper.launchTheCredentialManager(
+                activity,
+                ManagePasswordsReferrer.CHROME_SETTINGS,
+                mSyncServiceMock,
+                mLoadingModalDialogCoordinator,
+                TEST_EMAIL_ADDRESS);
+
+        verify(mPendingIntentMock).send();
+        histogram.assertExpected();
+    }
+
+    @Test
+    @Config(sdk = Build.VERSION_CODES.CINNAMON_BUN)
+    public void testCredentialManagerDoesNotFallBackWhenProjectedLaunchCanceled()
+            throws CanceledException {
+        HistogramWatcher histogram =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                PasswordMetricsUtil
+                                        .ACCOUNT_LAUNCH_CREDENTIAL_MANAGER_SUCCESS_HISTOGRAM,
+                                0)
+                        .build();
+        Activity activity = setUpCredentialManagerLaunchOnNewDisplay(/* isProjected= */ true);
+        doThrow(CanceledException.class)
+                .when(mPendingIntentMock)
+                .send(any(), anyInt(), any(), any(), any(), any(), any());
+
+        mPasswordManagerHelper.launchTheCredentialManager(
+                activity,
+                ManagePasswordsReferrer.CHROME_SETTINGS,
+                mSyncServiceMock,
+                mLoadingModalDialogCoordinator,
+                TEST_EMAIL_ADDRESS);
+
+        verify(mPendingIntentMock, never()).send();
+        histogram.assertExpected();
     }
 
     @Test
@@ -544,9 +691,6 @@ public class PasswordManagerHelperTest {
                         .expectIntRecord(
                                 PasswordMetricsUtil.ACCOUNT_GET_INTENT_API_ERROR_HISTOGRAM,
                                 CommonStatusCodes.INTERNAL_ERROR)
-                        .expectNoRecords(
-                                PasswordMetricsUtil
-                                        .ACCOUNT_GET_INTENT_ERROR_CONNECTION_RESULT_CODE_HISTOGRAM)
                         .expectNoRecords(
                                 PasswordMetricsUtil
                                         .ACCOUNT_LAUNCH_CREDENTIAL_MANAGER_SUCCESS_HISTOGRAM)
@@ -578,9 +722,6 @@ public class PasswordManagerHelperTest {
                                 PasswordMetricsUtil.ACCOUNT_GET_INTENT_ERROR_HISTOGRAM,
                                 CredentialManagerError.OTHER_API_ERROR)
                         .expectNoRecords(PasswordMetricsUtil.ACCOUNT_GET_INTENT_API_ERROR_HISTOGRAM)
-                        .expectNoRecords(
-                                PasswordMetricsUtil
-                                        .ACCOUNT_GET_INTENT_ERROR_CONNECTION_RESULT_CODE_HISTOGRAM)
                         .expectNoRecords(
                                 PasswordMetricsUtil
                                         .ACCOUNT_LAUNCH_CREDENTIAL_MANAGER_SUCCESS_HISTOGRAM)
@@ -782,6 +923,29 @@ public class PasswordManagerHelperTest {
         shadowPackageManager.installPackage(playStorePackageInfo);
     }
 
+    /**
+     * Prepares a successful account credential manager launch from an activity on a new display.
+     *
+     * @param isProjected Whether Chrome is projected to Android Auto.
+     * @return The activity requesting the launch.
+     */
+    private Activity setUpCredentialManagerLaunchOnNewDisplay(boolean isProjected) {
+        BrowserUiUtils.setIsAndroidAutoProjectedForTesting(isProjected);
+        Activity activity = buildActivityOnDisplay(ShadowDisplayManager.addDisplay(""));
+        chooseToSyncPasswords();
+        setUpSuccessfulIntentFetchingForAccount();
+        return activity;
+    }
+
+    private Activity buildActivityOnDisplay(int displayId) {
+        return Robolectric.buildActivity(
+                        Activity.class,
+                        /* intent= */ null,
+                        ActivityOptions.makeBasic().setLaunchDisplayId(displayId).toBundle())
+                .setup()
+                .get();
+    }
+
     private void chooseToSyncPasswords() {
         when(mSyncServiceMock.getSelectedTypes()).thenReturn(Set.of(UserSelectableType.PASSWORDS));
         when(mSyncServiceMock.getAccountInfo())
@@ -801,8 +965,8 @@ public class PasswordManagerHelperTest {
                 .getAccountCredentialManagerIntent(
                         eq(ManagePasswordsReferrer.CHROME_SETTINGS),
                         eq(TEST_EMAIL_ADDRESS),
-                        any(Callback.class),
-                        any(Callback.class));
+                        MockitoHelper.anyCallback(),
+                        MockitoHelper.anyCallback());
     }
 
     private void returnErrorWhenFetchingIntentForAccount(@CredentialManagerError int error) {
@@ -816,8 +980,8 @@ public class PasswordManagerHelperTest {
                 .getAccountCredentialManagerIntent(
                         eq(ManagePasswordsReferrer.CHROME_SETTINGS),
                         eq(TEST_EMAIL_ADDRESS),
-                        any(Callback.class),
-                        any(Callback.class));
+                        MockitoHelper.anyCallback(),
+                        MockitoHelper.anyCallback());
     }
 
     private void returnExceptionWhenFetchingIntentForAccount(Exception exception) {
@@ -831,8 +995,8 @@ public class PasswordManagerHelperTest {
                 .getAccountCredentialManagerIntent(
                         eq(ManagePasswordsReferrer.CHROME_SETTINGS),
                         eq(TEST_EMAIL_ADDRESS),
-                        any(Callback.class),
-                        any(Callback.class));
+                        MockitoHelper.anyCallback(),
+                        MockitoHelper.anyCallback());
     }
 
     private void returnExceptionWhenFetchingIntentForLocal(Exception exception) {
@@ -845,7 +1009,7 @@ public class PasswordManagerHelperTest {
                 .when(mCredentialManagerLauncherMock)
                 .getLocalCredentialManagerIntent(
                         eq(ManagePasswordsReferrer.CHROME_SETTINGS),
-                        any(Callback.class),
-                        any(Callback.class));
+                        MockitoHelper.anyCallback(),
+                        MockitoHelper.anyCallback());
     }
 }

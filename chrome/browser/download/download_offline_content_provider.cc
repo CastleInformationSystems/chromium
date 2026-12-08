@@ -7,6 +7,7 @@
 #include <memory>
 #include <utility>
 
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
@@ -17,6 +18,8 @@
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/download/download_core_service.h"
+#include "chrome/browser/download/download_core_service_factory.h"
 #include "chrome/browser/download/offline_item_utils.h"
 #include "chrome/browser/offline_items_collection/offline_content_aggregator_factory.h"
 #include "chrome/browser/profiles/profile.h"
@@ -46,11 +49,6 @@
 #include "content/public/common/content_features.h"
 #include "ui/base/device_form_factor.h"
 
-#if BUILDFLAG(ENABLE_DESKTOP_ANDROID_EXTENSIONS)
-#include "chrome/browser/download/download_core_service.h"
-#include "chrome/browser/download/download_core_service_factory.h"
-#endif
-
 #if BUILDFLAG(SAFE_BROWSING_DOWNLOAD_PROTECTION)
 #include "chrome/browser/download/download_ui_safe_browsing_util.h"
 #include "chrome/browser/safe_browsing/download_protection/download_protection_util.h"
@@ -66,6 +64,10 @@ using OfflineItemVisuals = offline_items_collection::OfflineItemVisuals;
 using UpdateDelta = offline_items_collection::UpdateDelta;
 
 namespace {
+
+// When enabled, DownloadOfflineContentProvider::RunGetAllItemsCallback()
+// pre-reserves the OfflineItem vector to avoid repeated reallocations.
+BASE_FEATURE(kPreReserveOfflineItemVector, base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Thumbnail size used for generating thumbnails for image files.
 const int kThumbnailSizeInDP = 64;
@@ -185,7 +187,7 @@ DownloadOfflineContentProvider::~DownloadOfflineContentProvider() {
 
 void DownloadOfflineContentProvider::SetSimpleDownloadManagerCoordinator(
     SimpleDownloadManagerCoordinator* manager) {
-  DCHECK(manager);
+  CHECK(manager, base::NotFatalUntil::M161);
   if (manager_ == manager)
     return;
 
@@ -568,11 +570,6 @@ void DownloadOfflineContentProvider::AddCompletedDownloadDone(
   DownloadItem* item = GetDownload(download_guid);
   if (!item)
     return;
-  if (DownloadUtils::IsOmaDownloadDescription(item->GetMimeType())) {
-    DownloadManagerService::GetInstance()->HandleOMADownload(
-        item, system_download_id);
-    return;
-  }
 
   if (profile_ && profile_->GetDownloadManagerDelegate() &&
       profile_->GetDownloadManagerDelegate()->ShouldOpenPdfInline() &&
@@ -624,7 +621,16 @@ void DownloadOfflineContentProvider::CheckForExternallyRemovedDownloads() {
 }
 
 void DownloadOfflineContentProvider::EnsureDownloadCoreServiceStarted() {
-  DCHECK(profile_);
+  CHECK(profile_, base::NotFatalUntil::M161);
+
+  // Make sure download history is initialized.
+  DownloadCoreService* service =
+      DownloadCoreServiceFactory::GetForBrowserContext(profile_);
+  if (service) {
+    service->InitializeHistory(DownloadCoreService::DownloadHistoryLoadTrigger::
+                                   kOfflineContentProvider);
+  }
+
   CHECK(profile_->GetDownloadManager());
 }
 
@@ -634,6 +640,9 @@ void DownloadOfflineContentProvider::RunGetAllItemsCallback(
   GetAllDownloads(&all_items);
 
   std::vector<OfflineItem> items;
+  if (base::FeatureList::IsEnabled(kPreReserveOfflineItemVector)) {
+    items.reserve(all_items.size());
+  }
   for (download::DownloadItem* item : all_items) {
     if (!ShouldShowDownloadItem(item))
       continue;

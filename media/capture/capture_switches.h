@@ -12,12 +12,14 @@
 namespace switches {
 
 CAPTURE_EXPORT extern const char kVideoCaptureUseGpuMemoryBuffer[];
+CAPTURE_EXPORT extern const char kVideoCaptureUseVirtualDevicesOnly[];
 CAPTURE_EXPORT extern const char kDisableVideoCaptureUseGpuMemoryBuffer[];
 
 CAPTURE_EXPORT bool IsVideoCaptureUseGpuMemoryBufferEnabled();
 
 #if BUILDFLAG(IS_WIN)
 CAPTURE_EXPORT bool IsMediaFoundationCameraUsageMonitoringEnabled();
+CAPTURE_EXPORT bool IsWinDeviceEnumerationWithoutActivationEnabled();
 #endif
 
 }  // namespace switches
@@ -26,16 +28,13 @@ namespace features {
 
 CAPTURE_EXPORT BASE_DECLARE_FEATURE(kExcludePipFromScreenCapture);
 
-#if !BUILDFLAG(IS_ANDROID)
-CAPTURE_EXPORT BASE_DECLARE_FEATURE(kTabCaptureInfobarLinks);
-#endif  // !BUILDFLAG(IS_ANDROID)
-
 #if defined(WEBRTC_USE_PIPEWIRE)
 CAPTURE_EXPORT BASE_DECLARE_FEATURE(kWebRtcPipeWireCamera);
 #endif  // defined(WEBRTC_USE_PIPEWIRE)
 
 #if BUILDFLAG(IS_WIN)
 CAPTURE_EXPORT BASE_DECLARE_FEATURE(kMediaFoundationCameraUsageMonitoring);
+CAPTURE_EXPORT BASE_DECLARE_FEATURE(kWinDeviceEnumerationWithoutActivation);
 #endif
 
 }  // namespace features

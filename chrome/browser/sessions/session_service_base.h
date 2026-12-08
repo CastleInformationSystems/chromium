@@ -13,16 +13,17 @@
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/observer_list.h"
 #include "base/scoped_observation.h"
 #include "base/time/time.h"
 #include "chrome/browser/defaults.h"
 #include "chrome/browser/sessions/session_common_utils.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "components/sessions/content/session_tab_helper_delegate.h"
 #include "components/sessions/core/command_storage_manager_delegate.h"
+#include "components/sessions/core/command_storage_read_status.h"
 #include "components/sessions/core/session_service_commands.h"
 #include "components/sessions/core/tab_restore_service_client.h"
 #include "content/public/browser/web_contents.h"
@@ -66,7 +67,7 @@ class SessionServiceBase : public sessions::CommandStorageManagerDelegate,
 
   ~SessionServiceBase() override;
 
-  static Browser::Type GetBrowserTypeFromWebContents(
+  static BrowserWindowInterface::Type GetBrowserTypeFromWebContents(
       content::WebContents* web_contents);
 
   Profile* profile() const { return profile_; }
@@ -102,7 +103,7 @@ class SessionServiceBase : public sessions::CommandStorageManagerDelegate,
   virtual void TabClosed(SessionID window_id, SessionID tab_id) = 0;
 
   // Notification a window has opened.
-  virtual void WindowOpened(Browser* browser) = 0;
+  virtual void WindowOpened(BrowserWindowInterface* browser) = 0;
 
   // Notification the window is about to close.
   virtual void WindowClosing(SessionID window_id) = 0;
@@ -123,7 +124,8 @@ class SessionServiceBase : public sessions::CommandStorageManagerDelegate,
   // Sets the type of window. In order for the contents of a window to be
   // tracked SetWindowType must be invoked with a type we track
   // (ShouldRestoreOfWindowType returns true).
-  virtual void SetWindowType(SessionID window_id, Browser::Type type) = 0;
+  virtual void SetWindowType(SessionID window_id,
+                             BrowserWindowInterface::Type type) = 0;
 
   // Sets the index of the selected tab in the specified window.
   void SetSelectedTabInWindow(SessionID window_id, int index);
@@ -138,10 +140,21 @@ class SessionServiceBase : public sessions::CommandStorageManagerDelegate,
                          SessionID tab_id,
                          base::Time last_active_time);
 
+  // Callback for GetLastSession(). Reports the restored windows, the active
+  // window's id, and how the read and replay stages went. This is intentionally
+  // not called GetLastSessionCallback: that name belongs to
+  // sessions::GetLastSessionCallback, and shadowing it made call sites
+  // impossible to read locally.
+  using LastSessionCallback = base::OnceCallback<void(
+      std::vector<std::unique_ptr<sessions::SessionWindow>>,
+      SessionID,
+      sessions::CommandStorageReadStatus,
+      sessions::SessionReplayResult)>;
+
   // Fetches the contents of the last session, notifying the callback when
   // done. If the callback is supplied an empty vector of SessionWindows
   // it means the session could not be restored.
-  void GetLastSession(sessions::GetLastSessionCallback callback);
+  void GetLastSession(LastSessionCallback callback);
 
   // Sets the application name of the specified window.
   void SetWindowAppName(SessionID window_id, const std::string& app_name);
@@ -154,7 +167,7 @@ class SessionServiceBase : public sessions::CommandStorageManagerDelegate,
   void OnWillSaveCommands() override;
   // This implementation in SessionServiceBase is mostly a no-op.
   // Full support for Session Service logging will come with
-  // https://crbug.com/1193711
+  // https://crbug.com/40175339
   void OnErrorWritingSessionCommands() override;
 
   // sessions::SessionTabHelperDelegate:
@@ -200,7 +213,8 @@ class SessionServiceBase : public sessions::CommandStorageManagerDelegate,
   SessionServiceBase(Profile* profile, SessionServiceType type);
 
   // This method is implemented by child classes to pass us the type.
-  virtual Browser::Type GetDesiredBrowserTypeForWebContents() = 0;
+  virtual BrowserWindowInterface::Type
+  GetDesiredBrowserTypeForWebContents() = 0;
 
   bool rebuild_on_next_save() const { return rebuild_on_next_save_; }
   void set_rebuild_on_next_save(bool value) { rebuild_on_next_save_ = value; }
@@ -235,9 +249,9 @@ class SessionServiceBase : public sessions::CommandStorageManagerDelegate,
 
   // Converts |commands| to SessionWindows and notifies the callback.
   void OnGotSessionCommands(
-      sessions::GetLastSessionCallback callback,
+      LastSessionCallback callback,
       std::vector<std::unique_ptr<sessions::SessionCommand>> commands,
-      bool read_error);
+      sessions::CommandStorageReadStatus status);
 
   // Adds commands to commands that will recreate the state of the specified
   // tab. This adds at most kMaxNavigationCountToPersist navigations (in each
@@ -255,7 +269,7 @@ class SessionServiceBase : public sessions::CommandStorageManagerDelegate,
   // Adds commands to create the specified browser, and invokes
   // BuildCommandsForTab for each of the tabs in the browser. This ignores
   // any tabs not in the profile we were created with.
-  virtual void BuildCommandsForBrowser(Browser* browser,
+  virtual void BuildCommandsForBrowser(BrowserWindowInterface* browser,
                                        IdToRange* tab_to_available_range,
                                        std::set<SessionID>* windows_to_track);
 
@@ -283,6 +297,12 @@ class SessionServiceBase : public sessions::CommandStorageManagerDelegate,
 
   // Will rebuild session commands if rebuild_on_next_save_ is true.
   virtual void RebuildCommandsIfRequired() = 0;
+
+  // Returns whether closing a tab in `window_id` should mark its sessionStorage
+  // namespace for deletion. For example, tabs closing with the last browser
+  // window keep their namespaces available for session restore.
+  virtual bool ShouldDeleteSessionStorageOnTabClosing(
+      SessionID window_id) const;
 
   // Unit test accessors.
   sessions::CommandStorageManager* GetCommandStorageManagerForTest();

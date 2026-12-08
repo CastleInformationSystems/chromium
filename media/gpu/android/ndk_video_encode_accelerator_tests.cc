@@ -24,7 +24,6 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
-#include "components/viz/common/gpu/vulkan_context_provider.h"
 #include "gpu/command_buffer/client/shared_image_interface.h"
 #include "gpu/command_buffer/client/test_shared_image_interface.h"
 #include "gpu/command_buffer/service/feature_info.h"
@@ -33,11 +32,13 @@
 #include "gpu/command_buffer/service/shared_image/shared_image_factory.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_manager.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
+#include "gpu/command_buffer/service/vulkan_context_provider.h"
 #include "gpu/config/gpu_driver_bug_workarounds.h"
 #include "gpu/config/gpu_feature_info.h"
 #include "gpu/config/gpu_preferences.h"
 #include "media/base/bitstream_buffer.h"
 #include "media/base/decoder_buffer.h"
+#include "media/base/media_serializers.h"
 #include "media/base/media_switches.h"
 #include "media/base/media_util.h"
 #include "media/base/test_helpers.h"
@@ -55,6 +56,7 @@
 #include "third_party/libyuv/include/libyuv.h"
 #include "ui/gl/gl_context.h"
 #include "ui/gl/gl_implementation.h"
+#include "ui/gl/gl_surface_egl.h"
 #include "ui/gl/init/gl_factory.h"
 
 #if BUILDFLAG(ENABLE_FFMPEG_VIDEO_DECODERS)
@@ -83,6 +85,11 @@ class MockCommandBufferHelper : public CommandBufferHelper {
               WaitForSyncToken,
               (gpu::SyncToken sync_token, base::OnceClosure done_cb),
               (override));
+  MOCK_METHOD(void,
+              WaitForSyncTokens,
+              (std::vector<gpu::SyncToken> sync_tokens,
+               base::OnceClosure done_cb),
+              (override));
   MOCK_METHOD(gpu::SharedImageManager*, GetSharedImageManager, (), (override));
 
  protected:
@@ -92,7 +99,6 @@ class MockCommandBufferHelper : public CommandBufferHelper {
 struct VideoParams {
   VideoCodecProfile profile;
   VideoPixelFormat pixel_format;
-  bool use_gl_surface = false;
   bool use_shared_image = false;
 };
 
@@ -120,20 +126,9 @@ class NdkVideoEncoderAcceleratorTest
     enabled_features.push_back(kPlatformHEVCEncoderSupport);
 #endif
 
-    if (args.use_gl_surface) {
-      if (__builtin_available(android 35, *)) {
-        SetupSharedImages();
-      } else {
-        GTEST_SKIP() << "Not supported Android version. "
-                     << "Surface input needs Android 15 or newer.";
-      }
-      enabled_features.push_back(kSurfaceInputForAndroidVEA);
-    } else {
-      disabled_features.push_back(kSurfaceInputForAndroidVEA);
-      if (args.use_shared_image) {
-        enabled_features.push_back(media::kAndroidZeroCopyVideoCapture);
-        SetupSharedImages();
-      }
+    if (args.use_shared_image) {
+      enabled_features.push_back(media::kAndroidZeroCopyVideoCapture);
+      SetupSharedImages();
     }
     feature_list_.InitWithFeatures(enabled_features, disabled_features);
 
@@ -154,17 +149,7 @@ class NdkVideoEncoderAcceleratorTest
   void TearDown() override {
     accelerator_.reset();
     RunUntilIdle();
-    auto args = GetParam();
     si_refs.clear();
-    if (args.use_gl_surface) {
-      if (context_state_) {
-        context_state_->MakeCurrent(gl_surface_.get(), true);
-        context_state_.reset();
-        gl_context_.reset();
-        gl_surface_.reset();
-      }
-      gl::init::ShutdownGL(nullptr, false);
-    }
   }
 
   // Implementation for VEA::Client
@@ -236,9 +221,11 @@ class NdkVideoEncoderAcceleratorTest
       scoped_refptr<VideoFrame> software_frame) {
     gfx::Size size = software_frame->visible_rect().size();
     auto mailbox = gpu::Mailbox::Generate();
-    auto color_space = gfx::ColorSpace::CreateSRGB();
+    auto color_space = software_frame->ColorSpace();
     GrSurfaceOrigin surface_origin = kTopLeft_GrSurfaceOrigin;
-    SkAlphaType alpha_type = kPremul_SkAlphaType;
+    SkAlphaType alpha_type = software_frame->format() == PIXEL_FORMAT_NV12
+                                 ? kUnpremul_SkAlphaType
+                                 : kPremul_SkAlphaType;
     auto sync_token = gpu::SyncToken();
     gpu::SharedImageUsageSet usage = gpu::SHARED_IMAGE_USAGE_GLES2_READ |
                                      gpu::SHARED_IMAGE_USAGE_DISPLAY_READ |
@@ -336,12 +323,14 @@ class NdkVideoEncoderAcceleratorTest
       gmb_handle.android_hardware_buffer = std::move(ahb_handle);
 
       backing = backing_factory_->CreateSharedImage(
-          mailbox, viz_format, size, color_space, surface_origin, alpha_type,
-          usage, "TestLabel", /*is_thread_safe=*/false, std::move(gmb_handle));
+          mailbox,
+          gpu::SharedImageInfo(viz_format, size, color_space, surface_origin,
+                               alpha_type, usage, "TestLabel"),
+          /*is_thread_safe=*/false, std::move(gmb_handle));
 
     } else {
       CHECK_EQ(software_frame->format(), PIXEL_FORMAT_XBGR);
-      viz_format = viz::SinglePlaneFormat::kRGBA_8888;
+      viz_format = viz::SinglePlaneFormat::kRGBX_8888;
 
       AHardwareBuffer_Desc desc = {};
       desc.width = size.width();
@@ -382,8 +371,10 @@ class NdkVideoEncoderAcceleratorTest
       gmb_handle.android_hardware_buffer = std::move(ahb_handle);
 
       backing = backing_factory_->CreateSharedImage(
-          mailbox, viz_format, size, color_space, surface_origin, alpha_type,
-          usage, "TestLabel", /*is_thread_safe=*/false, std::move(gmb_handle));
+          mailbox,
+          gpu::SharedImageInfo(viz_format, size, color_space, surface_origin,
+                               alpha_type, usage, "TestLabel"),
+          /*is_thread_safe=*/false, std::move(gmb_handle));
     }
     CHECK(backing);
 
@@ -401,10 +392,9 @@ class NdkVideoEncoderAcceleratorTest
         base::MakeRefCounted<gpu::SharedImageInterfaceHolder>(test_ssi.get()),
         gfx::EMPTY_BUFFER);
 
-    return VideoFrame::WrapSharedImage(software_frame->format(),
-                                       client_shared_image, sync_token,
-                                       base::DoNothing(), size, gfx::Rect(size),
-                                       size, software_frame->timestamp());
+    return VideoFrame::WrapSharedImage(
+        software_frame->format(), client_shared_image, sync_token,
+        base::DoNothing(), gfx::Rect(size), size, software_frame->timestamp());
   }
 
   VideoEncodeAccelerator::Config GetDefaultConfig() {
@@ -418,6 +408,21 @@ class NdkVideoEncoderAcceleratorTest
     config.gop_length = 1000;
     config.required_encoder_type =
         VideoEncodeAccelerator::Config::EncoderType::kNoPreference;
+    return config;
+  }
+
+  VideoEncodeAccelerator::Config GetDefaultSvcConfig(
+      size_t num_temporal_layers) {
+    auto config = GetDefaultConfig();
+    config.spatial_layers.clear();
+    config.spatial_layers.emplace_back();
+    auto& layer = config.spatial_layers.back();
+    layer.width = config.input_visible_size.width();
+    layer.height = config.input_visible_size.height();
+    layer.bitrate_bps = config.bitrate.target_bps();
+    layer.framerate = config.framerate;
+    layer.max_qp = 30;
+    layer.num_of_temporal_layers = num_temporal_layers;
     return config;
   }
 
@@ -450,7 +455,7 @@ class NdkVideoEncoderAcceleratorTest
     switch (codec_) {
       case VideoCodec::kH264: {
         H264Parser parser;
-        parser.SetStream(data.data(), data.size());
+        parser.SetStream(data);
 
         int num_parsed_nalus = 0;
         while (true) {
@@ -487,7 +492,7 @@ class NdkVideoEncoderAcceleratorTest
       }
       case VideoCodec::kVP9: {
         Vp9Parser parser;
-        parser.SetStream(data.data(), data.size(), nullptr);
+        parser.SetStream(data, nullptr);
 
         int num_parsed_frames = 0;
         while (true) {
@@ -537,16 +542,16 @@ class NdkVideoEncoderAcceleratorTest
 
     backing_factory_ =
         std::make_unique<gpu::AHardwareBufferImageBackingFactory>(
-            context_state_->feature_info(), gpu_preferences,
-            context_state_->vk_context_provider());
+            context_state_->feature_info(), gpu_preferences, context_state_);
 
     auto runner = task_environment_.GetMainThreadTaskRunner();
     auto command_buffer_helper =
         base::MakeRefCounted<MockCommandBufferHelper>(fake_gpu_runner_);
-    ON_CALL(*command_buffer_helper, WaitForSyncToken)
-        .WillByDefault([runner](gpu::SyncToken, base::OnceClosure done_cb) {
-          runner->PostTask(FROM_HERE, std::move(done_cb));
-        });
+    ON_CALL(*command_buffer_helper, WaitForSyncTokens)
+        .WillByDefault(
+            [runner](std::vector<gpu::SyncToken>, base::OnceClosure done_cb) {
+              runner->PostTask(FROM_HERE, std::move(done_cb));
+            });
     ON_CALL(*command_buffer_helper, GetSharedImageManager())
         .WillByDefault(Return(&shared_image_manager_));
     command_buffer_helper_ = command_buffer_helper;
@@ -555,11 +560,10 @@ class NdkVideoEncoderAcceleratorTest
   VideoCodec codec_;
   VideoCodecProfile profile_;
   VideoPixelFormat pixel_format_;
-  bool use_gl_surface_ = false;
 
+  base::test::ScopedFeatureList feature_list_;
   base::test::TaskEnvironment task_environment_{
       base::test::TaskEnvironment::ThreadingMode::MULTIPLE_THREADS};
-  base::test::ScopedFeatureList feature_list_;
   std::unique_ptr<base::RunLoop> loop_ = std::make_unique<base::RunLoop>();
   std::unique_ptr<VideoEncodeAccelerator> accelerator_;
   size_t output_buffer_size_ = 0;
@@ -609,7 +613,7 @@ class NdkVideoEncoderAcceleratorE2ETest
     std::unique_ptr<VideoDecoder> decoder;
     if (codec_ == VideoCodec::kH264) {
 #if BUILDFLAG(ENABLE_FFMPEG_VIDEO_DECODERS)
-      decoder = std::make_unique<FFmpegVideoDecoder>(&media_log_);
+      decoder = std::make_unique<FFmpegVideoDecoder>(media_log_.Clone());
 #endif
     } else if (codec_ == VideoCodec::kVP8 || codec_ == VideoCodec::kVP9) {
 #if BUILDFLAG(ENABLE_LIBVPX)
@@ -662,8 +666,7 @@ TEST_P(NdkVideoEncoderAcceleratorTest, InitializeAndDestroy) {
   EXPECT_CALL(*this, OnRequireBuffer()).WillOnce(Return(false));
 
   auto status = accelerator_->Initialize(config, this, NullLog());
-  ASSERT_TRUE(status.is_ok())
-      << EncoderStatusCodeToString(status.code()) << " " << status.message();
+  ASSERT_TRUE(status.is_ok()) << MediaSerializeForTesting(status);
   SetCommandBufferHelper();
 
   Run();
@@ -673,8 +676,8 @@ TEST_P(NdkVideoEncoderAcceleratorTest, InitializeAndDestroy) {
 }
 
 TEST_P(NdkVideoEncoderAcceleratorTest, WorkaroundDisablesZeroCopy) {
-  if (!GetParam().use_shared_image || GetParam().use_gl_surface) {
-    GTEST_SKIP() << "Test only relevant for shared image input without surface";
+  if (!GetParam().use_shared_image) {
+    GTEST_SKIP() << "Test only relevant for shared image input";
   }
 
   std::vector<int32_t> workaround_list;
@@ -699,8 +702,7 @@ TEST_P(NdkVideoEncoderAcceleratorTest, HandleEncodingError) {
   EXPECT_CALL(*this, OnError()).WillOnce(Return(false));
 
   auto status = accelerator_->Initialize(config, this, NullLog());
-  ASSERT_TRUE(status.is_ok())
-      << EncoderStatusCodeToString(status.code()) << " " << status.message();
+  ASSERT_TRUE(status.is_ok()) << MediaSerializeForTesting(status);
   SetCommandBufferHelper();
   Run();
 
@@ -729,8 +731,7 @@ TEST_P(NdkVideoEncoderAcceleratorTest, EncodeSeveralFrames) {
   });
 
   auto status = accelerator_->Initialize(config, this, NullLog());
-  ASSERT_TRUE(status.is_ok())
-      << EncoderStatusCodeToString(status.code()) << " " << status.message();
+  ASSERT_TRUE(status.is_ok()) << MediaSerializeForTesting(status);
   SetCommandBufferHelper();
   Run();
 
@@ -786,8 +787,7 @@ TEST_P(NdkVideoEncoderAcceleratorTest, ResizeOnEncode) {
       });
 
   auto status = accelerator_->Initialize(config, this, NullLog());
-  ASSERT_TRUE(status.is_ok())
-      << EncoderStatusCodeToString(status.code()) << " " << status.message();
+  ASSERT_TRUE(status.is_ok()) << MediaSerializeForTesting(status);
   SetCommandBufferHelper();
   Run();
 
@@ -826,15 +826,7 @@ TEST_P(NdkVideoEncoderAcceleratorTest, EncodeWithTemporalLayers) {
     GTEST_SKIP() << "SVC is only supported for H.264, VP9 and AV1.";
   }
 
-  auto config = GetDefaultConfig();
-  // Set 2 temporal layers
-  config.spatial_layers.emplace_back();
-  config.spatial_layers[0].width = config.input_visible_size.width();
-  config.spatial_layers[0].height = config.input_visible_size.height();
-  config.spatial_layers[0].bitrate_bps = config.bitrate.target_bps();
-  config.spatial_layers[0].framerate = config.framerate;
-  config.spatial_layers[0].max_qp = 30;
-  config.spatial_layers[0].num_of_temporal_layers = 2;
+  auto config = GetDefaultSvcConfig(/*num_temporal_layers=*/2);
 
   const size_t total_frames_count = 10;
   accelerator_ = MakeNdkAccelerator();
@@ -844,8 +836,7 @@ TEST_P(NdkVideoEncoderAcceleratorTest, EncodeWithTemporalLayers) {
   });
 
   auto status = accelerator_->Initialize(config, this, NullLog());
-  ASSERT_TRUE(status.is_ok())
-      << EncoderStatusCodeToString(status.code()) << " " << status.message();
+  ASSERT_TRUE(status.is_ok()) << MediaSerializeForTesting(status);
   SetCommandBufferHelper();
   Run();
 
@@ -927,8 +918,7 @@ TEST_P(NdkVideoEncoderAcceleratorE2ETest, EncodeAndDecode) {
   });
 
   auto status = accelerator_->Initialize(config, this, NullLog());
-  ASSERT_TRUE(status.is_ok())
-      << EncoderStatusCodeToString(status.code()) << " " << status.message();
+  ASSERT_TRUE(status.is_ok()) << MediaSerializeForTesting(status);
   SetCommandBufferHelper();
   Run();
 
@@ -966,9 +956,6 @@ TEST_P(NdkVideoEncoderAcceleratorE2ETest, EncodeAndDecode) {
 std::string PrintTestParams(const testing::TestParamInfo<VideoParams>& info) {
   auto result = GetProfileName(info.param.profile) + "__" +
                 VideoPixelFormatToString(info.param.pixel_format);
-  if (info.param.use_gl_surface) {
-    result += "__Surface";
-  }
   if (info.param.use_shared_image) {
     result += "__SharedImage";
   }
@@ -1029,6 +1016,25 @@ TEST_P(NdkVideoEncoderAcceleratorTest, Histograms) {
   EXPECT_GT(latency_samples, 1u);
 }
 
+TEST_P(NdkVideoEncoderAcceleratorTest, SvcHistograms) {
+  if (codec_ != VideoCodec::kH264 && codec_ != VideoCodec::kVP9 &&
+      codec_ != VideoCodec::kAV1) {
+    GTEST_SKIP() << "SVC is only supported for H.264, VP9 and AV1.";
+  }
+
+  auto config = GetDefaultSvcConfig(/*num_temporal_layers=*/2);
+
+  accelerator_ = MakeNdkAccelerator();
+
+  base::HistogramTester histogram_tester;
+  std::ignore = accelerator_->Initialize(config, this, NullLog());
+  // We don't care if initialization fails; the capability histograms are logged
+  // before the hardware encoder configuration is actually attempted.
+
+  histogram_tester.ExpectTotalCount(
+      "Media.VideoEncoder.NDKVEA.TemporalLayerEncodingEnabled", 1);
+}
+
 std::vector<VideoParams> GenerateVariants(
     base::span<const VideoParams> params) {
   std::vector<VideoParams> result;
@@ -1036,33 +1042,18 @@ std::vector<VideoParams> GenerateVariants(
     switch (param.pixel_format) {
       case PIXEL_FORMAT_I420:
         param.use_shared_image = false;
-        param.use_gl_surface = false;
         result.push_back(param);
         break;
       case PIXEL_FORMAT_NV12:
         param.use_shared_image = false;
-        param.use_gl_surface = false;
         result.push_back(param);
 
         param.use_shared_image = true;
-        param.use_gl_surface = false;
-        result.push_back(param);
-
-        param.use_shared_image = true;
-        param.use_gl_surface = true;
-        result.push_back(param);
-
-        param.use_shared_image = false;
-        param.use_gl_surface = true;
         result.push_back(param);
         break;
       case PIXEL_FORMAT_XBGR:
         // RGB always assumes shared image input
         param.use_shared_image = true;
-        param.use_gl_surface = false;
-        result.push_back(param);
-
-        param.use_gl_surface = true;
         result.push_back(param);
         break;
       default:
@@ -1117,6 +1108,32 @@ INSTANTIATE_TEST_SUITE_P(E2ENdkEncoderTests,
                          NdkVideoEncoderAcceleratorE2ETest,
                          ::testing::ValuesIn(GenerateVariants(kE2EParams)),
                          PrintTestParams);
+
+TEST(NdkVideoEncoderLayersTest, SvcBitrateRatios) {
+  // Test 2 layers (0.6, 0.4).
+  std::vector<double> ratios2 =
+      NdkVideoEncodeAccelerator::GetDefaultSvcBitrateRatios(2);
+  ASSERT_EQ(ratios2.size(), 2u);
+  EXPECT_DOUBLE_EQ(ratios2[0], 0.6);
+  EXPECT_DOUBLE_EQ(ratios2[1], 0.4);
+  EXPECT_EQ(NdkVideoEncodeAccelerator::GetSvcBitrateRatiosString(ratios2),
+            "0.6");
+
+  // Test 3 layers (0.5, 0.2, 0.3).
+  std::vector<double> ratios3 =
+      NdkVideoEncodeAccelerator::GetDefaultSvcBitrateRatios(3);
+  ASSERT_EQ(ratios3.size(), 3u);
+  EXPECT_DOUBLE_EQ(ratios3[0], 0.5);
+  EXPECT_DOUBLE_EQ(ratios3[1], 0.2);
+  EXPECT_DOUBLE_EQ(ratios3[2], 0.3);
+  EXPECT_EQ(NdkVideoEncodeAccelerator::GetSvcBitrateRatiosString(ratios3),
+            "0.5;0.7");
+
+  // Test edge cases.
+  EXPECT_TRUE(NdkVideoEncodeAccelerator::GetDefaultSvcBitrateRatios(1).empty());
+  EXPECT_EQ(NdkVideoEncodeAccelerator::GetSvcBitrateRatiosString({}), "");
+  EXPECT_EQ(NdkVideoEncodeAccelerator::GetSvcBitrateRatiosString({0.5}), "");
+}
 
 }  // namespace media
 #pragma clang attribute pop

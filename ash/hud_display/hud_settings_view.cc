@@ -4,7 +4,6 @@
 
 #include "ash/hud_display/hud_settings_view.h"
 
-#include <set>
 #include <string>
 
 #include "ash/hud_display/ash_tracing_handler.h"
@@ -147,6 +146,11 @@ class SettingsCheckbox : public views::Checkbox {
   SettingsCheckbox(const std::u16string& label, const std::u16string& tooltip)
       : views::Checkbox(label, views::Button::PressedCallback()) {
     SetTooltipText(tooltip);
+    SetEnabledTextColors(kHUDDefaultColor);
+
+    // Make checkbox text and icon clickable.
+    SetProperty(kHUDClickHandler, HTCLIENT);
+    image_container_view()->SetProperty(kHUDClickHandler, HTCLIENT);
   }
   SettingsCheckbox(const SettingsCheckbox& other) = delete;
   SettingsCheckbox operator=(const SettingsCheckbox& other) = delete;
@@ -412,9 +416,10 @@ class HUDActionButton : public views::LabelButton {
   }
 
   void UpdateBackgroundColor() override {
-    GetBackground()->SetColor(GetVisualState() == STATE_DISABLED
-                                  ? kHUDDisabledButtonColor
-                                  : kHUDDefaultColor);
+    SetBackground(views::CreateRoundedRectBackground(
+        GetVisualState() == STATE_DISABLED ? kHUDDisabledButtonColor
+                                           : kHUDDefaultColor,
+        kActionButtonCornerRadius));
   }
 
  private:
@@ -468,8 +473,6 @@ HUDSettingsView::HUDSettingsView(HUDDisplayView* hud_display) {
             std::make_unique<SettingsCheckbox>(text, tooltip));
         checkbox->SetCallback(
             base::BindRepeating(std::move(callback), checkbox));
-        checkbox->SetEnabledTextColors(kHUDDefaultColor);
-        checkbox->SetProperty(kHUDClickHandler, HTCLIENT);
         return checkbox;
       };
 
@@ -600,9 +603,8 @@ HUDSettingsView::HUDSettingsView(HUDDisplayView* hud_display) {
 
   AshTracingManager::Get().AddObserver(this);
   aura::Env* env = aura::Env::GetInstance();
-  env->AddEventObserver(this, env,
-                        std::set<ui::EventType>({ui::EventType::kMouseDragged,
-                                                 ui::EventType::kMouseMoved}));
+  env->AddEventObserver(
+      this, env, {ui::EventType::kMouseDragged, ui::EventType::kMouseMoved});
 }
 
 HUDSettingsView::~HUDSettingsView() {

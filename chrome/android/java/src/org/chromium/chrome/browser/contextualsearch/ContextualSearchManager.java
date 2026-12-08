@@ -13,18 +13,21 @@ import android.text.TextUtils;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
-import android.view.ViewTreeObserver.OnGlobalFocusChangeListener;
 
 import androidx.annotation.VisibleForTesting;
 
 import org.jni_zero.CalledByNative;
+import org.jni_zero.JniPtr;
 import org.jni_zero.JniType;
+import org.jni_zero.JniTypeToken;
+import org.jni_zero.JniUniquePtr;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.base.ObserverList;
 import org.chromium.base.SysUtils;
 import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.OneshotSupplier;
 import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.blink_public.input.SelectionGranularity;
 import org.chromium.build.annotations.Initializer;
@@ -35,21 +38,20 @@ import org.chromium.chrome.R;
 import org.chromium.chrome.browser.browser_controls.BottomControlsStacker;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
 import org.chromium.chrome.browser.compositor.CompositorViewHolder;
-import org.chromium.chrome.browser.compositor.bottombar.OverlayPanel.PanelState;
-import org.chromium.chrome.browser.compositor.bottombar.OverlayPanel.StateChangeReason;
-import org.chromium.chrome.browser.compositor.bottombar.OverlayPanelContentDelegate;
-import org.chromium.chrome.browser.compositor.bottombar.OverlayPanelStateProvider;
-import org.chromium.chrome.browser.compositor.bottombar.contextualsearch.ContextualSearchPanel;
-import org.chromium.chrome.browser.compositor.bottombar.contextualsearch.RelatedSearchesControl;
 import org.chromium.chrome.browser.compositor.layouts.LayoutManagerImpl;
+import org.chromium.chrome.browser.compositor.overlay_panel.OverlayPanel.StateChangeReason;
+import org.chromium.chrome.browser.compositor.overlay_panel.OverlayPanelContentDelegate;
+import org.chromium.chrome.browser.compositor.overlay_panel.OverlayPanelStateProvider;
+import org.chromium.chrome.browser.compositor.overlay_panel.contextualsearch.ContextualSearchPanel;
+import org.chromium.chrome.browser.compositor.overlay_panel.contextualsearch.RelatedSearchesControl;
 import org.chromium.chrome.browser.contextualsearch.ContextualSearchInternalStateController.InternalState;
 import org.chromium.chrome.browser.contextualsearch.ContextualSearchSelectionController.SelectionType;
 import org.chromium.chrome.browser.contextualsearch.ResolvedSearchTerm.CardTag;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.fullscreen.FullscreenManager;
 import org.chromium.chrome.browser.fullscreen.FullscreenOptions;
-import org.chromium.chrome.browser.infobar.InfoBarContainer;
 import org.chromium.chrome.browser.layouts.SceneOverlay;
+import org.chromium.chrome.browser.overlay_panel.PanelState;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.SadTab;
 import org.chromium.chrome.browser.tab.Tab;
@@ -61,6 +63,7 @@ import org.chromium.chrome.browser.tabmodel.TabModelSelectorTabModelObserver;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorTabObserver;
 import org.chromium.chrome.browser.toolbar.ToolbarManager;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeController;
+import org.chromium.chrome.browser.ui.side_ui.SideUiStateProvider;
 import org.chromium.chrome.browser.util.ChromeAccessibilityUtil;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateManager;
@@ -77,7 +80,9 @@ import org.chromium.content_public.browser.SelectionClient;
 import org.chromium.content_public.browser.Visibility;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.common.ContentUrlConstants;
+import org.chromium.content_public.common.Referrer;
 import org.chromium.net.NetworkChangeNotifier;
+import org.chromium.network.mojom.ReferrerPolicy;
 import org.chromium.ui.base.IntentRequestTracker;
 import org.chromium.ui.base.LocalizationUtils;
 import org.chromium.ui.base.PageTransition;
@@ -101,7 +106,7 @@ import java.util.function.Supplier;
  *
  * <p>There is a native class corresponding to this class that communicates with the server through
  * a delegate. The server interaction is vectored through an interface to allow a stub for testing
- * in {@Link ContextualSearchNetworkCommunicator}.
+ * in {@link ContextualSearchNetworkCommunicator}.
  *
  * <p>The lifetime of this class corresponds to the Activity, and this class creates and owns a
  * {@link ContextualSearchPanel} with the same lifetime.
@@ -174,8 +179,11 @@ public class ContextualSearchManager
     private final SettableMonotonicObservableSupplier<OverlayPanelStateProvider>
             mOverlayPanelStateProviderSupplier = ObservableSuppliers.createMonotonic();
 
+    @JniType("::ContextualSearchManager")
+    interface NativeContextualSearchManager extends JniTypeToken {}
+
     // The native manager associated with this object.
-    private long mNativeContextualSearchManagerPtr;
+    private JniUniquePtr<NativeContextualSearchManager> mNativeContextualSearchManagerPtr;
 
     private ViewGroup mParentView;
     private RedirectHandler mRedirectHandler;
@@ -186,7 +194,6 @@ public class ContextualSearchManager
 
     private long mLoadedSearchUrlTimeMs;
     private boolean mWereSearchResultsSeen;
-    private boolean mWereInfoBarsHidden;
     private boolean mDidPromoteSearchNavigation;
 
     private boolean mIsInitialized;
@@ -235,7 +242,7 @@ public class ContextualSearchManager
     private final Supplier<@Nullable Tab> mTabSupplier;
 
     /** A means of observing scene changes and attaching overlays. */
-    private @Nullable LayoutManagerImpl mLayoutManager;
+    private LayoutManagerImpl mLayoutManager;
 
     /** The pixel density. */
     private final float mDpToPx;
@@ -293,12 +300,9 @@ public class ContextualSearchManager
 
         final View controlContainer = mActivity.findViewById(R.id.control_container);
         mOnFocusChangeListener =
-                new OnGlobalFocusChangeListener() {
-                    @Override
-                    public void onGlobalFocusChanged(View oldFocus, View newFocus) {
-                        if (controlContainer != null && controlContainer.hasFocus()) {
-                            hideContextualSearch(StateChangeReason.UNKNOWN);
-                        }
+                (View oldFocus, View newFocus) -> {
+                    if (controlContainer != null && controlContainer.hasFocus()) {
+                        hideContextualSearch(StateChangeReason.UNKNOWN);
                     }
                 };
 
@@ -347,13 +351,11 @@ public class ContextualSearchManager
     public void initialize(
             ViewGroup parentView,
             LayoutManagerImpl layoutManager,
-            BottomSheetController bottomSheetController,
             CompositorViewHolder compositorViewHolder,
             float toolbarHeightDp,
             ToolbarManager toolbarManager,
             boolean canPromoteToNewTab,
-            IntentRequestTracker intentRequestTracker,
-            DesktopWindowStateManager desktopWindowStateManager,
+            @Nullable DesktopWindowStateManager desktopWindowStateManager,
             BottomControlsStacker bottomControlsStacker) {
         mNativeContextualSearchManagerPtr = ContextualSearchManagerJni.get().init(this, mProfile);
 
@@ -396,17 +398,42 @@ public class ContextualSearchManager
     }
 
     /**
-     * Destroys the native Contextual Search Manager.
-     * Call this method before orphaning this object to allow it to be garbage collected.
+     * Sets the {@link OneshotSupplier} for {@link SideUiStateProvider}.
+     *
+     * @param sideUiStateProviderSupplier The {@link OneshotSupplier} for {@link
+     *     SideUiStateProvider}.
+     */
+    public void setSideUiStateProviderSupplier(
+            OneshotSupplier<SideUiStateProvider> sideUiStateProviderSupplier) {
+        mSearchPanel.setSideUiStateProviderSupplier(sideUiStateProviderSupplier);
+    }
+
+    /**
+     * Destroys the native Contextual Search Manager. Call this method before orphaning this object
+     * to allow it to be garbage collected.
      */
     @SuppressWarnings("NullAway")
     public void destroy() {
-        if (!mIsInitialized) return;
+        if (mContext != null) {
+            mContext.destroy();
+            mContext = null;
+        }
+
+        if (!mIsInitialized) {
+            if (mNativeContextualSearchManagerPtr != null) {
+                mNativeContextualSearchManagerPtr.destroy();
+                mNativeContextualSearchManagerPtr = null;
+            }
+            return;
+        }
 
         hideContextualSearch(StateChangeReason.UNKNOWN);
         mFullscreenManager.removeObserver(mFullscreenObserver);
         mParentView.getViewTreeObserver().removeOnGlobalFocusChangeListener(mOnFocusChangeListener);
-        ContextualSearchManagerJni.get().destroy(mNativeContextualSearchManagerPtr);
+        if (mNativeContextualSearchManagerPtr != null) {
+            mNativeContextualSearchManagerPtr.destroy();
+            mNativeContextualSearchManagerPtr = null;
+        }
         stopListeningForHideNotifications();
         mRedirectHandler.clear();
         mInternalStateController.enter(InternalState.UNDEFINED);
@@ -480,15 +507,6 @@ public class ContextualSearchManager
 
         mSelectionController.onSearchEnded(reason);
 
-        // Show the infobar container if it was visible before Contextual Search was shown.
-        if (mWereInfoBarsHidden) {
-            mWereInfoBarsHidden = false;
-            InfoBarContainer container = getInfoBarContainer();
-            if (container != null) {
-                container.setHidden(false);
-            }
-        }
-
         if (mWereSearchResultsSeen) {
             // Clear the selection, since the user just acted upon it by looking at the panel.
             // However if the selection is invalid we don't need to clear it.
@@ -518,7 +536,7 @@ public class ContextualSearchManager
     public void onPanelCollapsing() {
         if (mIsRelatedSearchesSerp && mResolvedSearchTerm != null) {
             // For now a literal search is not possible when we have Related Searches showing, but
-            // may be a possibility once https://crbug.com/1223171 is done.
+            // may be a possibility once https://crbug.com/40187513 is done.
             final boolean isLiteralSearchPossible = false;
             displayResolvedSearchTerm(
                     mResolvedSearchTerm, mResolvedSearchTerm.searchTerm(), isLiteralSearchPossible);
@@ -534,15 +552,6 @@ public class ContextualSearchManager
 
         // Dismiss the undo SnackBar if present by committing all tab closures.
         mTabModelSelector.commitAllTabClosures();
-
-        if (!mSearchPanel.isShowing()) {
-            // If visible, hide the infobar container before showing the Contextual Search panel.
-            InfoBarContainer container = getInfoBarContainer();
-            if (container != null && container.getVisibility() == View.VISIBLE) {
-                mWereInfoBarsHidden = true;
-                container.setHidden(true);
-            }
-        }
 
         // If the user is jumping from one unseen search to another search, remove the last search
         // from history.
@@ -596,7 +605,9 @@ public class ContextualSearchManager
             String selection, boolean isExactResolve, ContextualSearchContext searchContext) {
         ContextualSearchManagerJni.get()
                 .startSearchTermResolutionRequest(
-                        mNativeContextualSearchManagerPtr, mContext, getBaseWebContents());
+                        mNativeContextualSearchManagerPtr,
+                        mContext != null ? mContext.getNativePointer() : null,
+                        getBaseWebContents());
         ContextualSearchUma.logResolveRequested(mSelectionController.isTapSelection());
     }
 
@@ -605,12 +616,6 @@ public class ContextualSearchManager
         WebContents baseWebContents = getBaseWebContents();
         if (baseWebContents == null) return null;
         return baseWebContents.getLastCommittedUrl();
-    }
-
-    /** Accessor for the {@code InfoBarContainer} currently attached to the {@code Tab}. */
-    private @Nullable InfoBarContainer getInfoBarContainer() {
-        Tab tab = mTabSupplier.get();
-        return tab == null ? null : InfoBarContainer.get(tab);
     }
 
     /** Listens for notifications that should hide the Contextual Search bar. */
@@ -643,7 +648,7 @@ public class ContextualSearchManager
                 new TabModelSelectorTabObserver(selector) {
                     @Override
                     public void onPageLoadStarted(Tab tab, GURL url) {
-                        // Detects navigation of the base page for crbug.com/428368
+                        // Detects navigation of the base page for crbug.com/40391531
                         // (navigation-detection).
                         hideContextualSearch(StateChangeReason.UNKNOWN);
                     }
@@ -671,23 +676,6 @@ public class ContextualSearchManager
         mTabModelSelectorTabObserver = null;
     }
 
-    /** Clears our private member referencing the native manager. */
-    @CalledByNative
-    public void clearNativeManager() {
-        assert mNativeContextualSearchManagerPtr != 0;
-        mNativeContextualSearchManagerPtr = 0;
-    }
-
-    /**
-     * Sets our private member referencing the native manager.
-     * @param nativeManager The pointer to the native Contextual Search manager.
-     */
-    @CalledByNative
-    public void setNativeManager(long nativeManager) {
-        assert mNativeContextualSearchManagerPtr == 0;
-        mNativeContextualSearchManagerPtr = nativeManager;
-    }
-
     /**
      * Called by native code when the surrounding text and selection range are available. This is
      * done for both Tap and Long-press gestures.
@@ -707,8 +695,8 @@ public class ContextualSearchManager
         if (mInternalStateController.isStillWorkingOn(InternalState.GATHERING_SURROUNDINGS)) {
             assert mContext != null;
             // Sometimes Blink returns empty surroundings and 0 offsets so reset in that case.
-            // See crbug.com/393100.
-            if (surroundingText.length() == 0) {
+            // See crbug.com/40374299.
+            if (surroundingText.isEmpty()) {
                 mInternalStateController.reset(StateChangeReason.UNKNOWN);
             } else {
                 mContext.setSurroundingText(encoding, surroundingText, startOffset, endOffset);
@@ -923,7 +911,7 @@ public class ContextualSearchManager
 
         if (!TextUtils.isEmpty(searchTerm)) {
             // TODO(donnd): Instead of preloading, we should prefetch (ie the URL should not
-            // appear in the user's history until the user views it).  See crbug.com/406446.
+            // appear in the user's history until the user views it).  See crbug.com/41127538.
             boolean shouldPreload = !doPreventPreload && mPolicy.shouldPrefetchSearchResult();
             mSearchRequest =
                     new ContextualSearchRequest(
@@ -1003,7 +991,7 @@ public class ContextualSearchManager
         // Bar, the Search Content View will not be displayed. It seems that calling
         // WebContents.updateWebContentsVisibility() while it's being created has no effect. For
         // now, we force the ContentView to be displayed by calling updateWebContentsVisibility()
-        // again when a URL is being loaded. See: crbug.com/398206
+        // again when a URL is being loaded. See: crbug.com/40376759
         if (mSearchPanel.isContentShowing() && getSearchPanelWebContents() != null) {
             getSearchPanelWebContents().updateWebContentsVisibility(Visibility.VISIBLE);
         }
@@ -1192,7 +1180,14 @@ public class ContextualSearchManager
                     isRendererInitiated);
             ExternalNavigationParams params =
                     new ExternalNavigationParams.Builder(
-                                    escapedUrl, false, referrerUrl, pageTransition, isRedirect)
+                                    escapedUrl,
+                                    false,
+                                    GURL.isEmptyOrInvalid(referrerUrl)
+                                            ? null
+                                            : new Referrer(
+                                                    referrerUrl.getSpec(), ReferrerPolicy.DEFAULT),
+                                    pageTransition,
+                                    isRedirect)
                             .setRedirectHandler(mRedirectHandler)
                             .setIsMainFrame(isInPrimaryMainFrame)
                             .build();
@@ -1249,7 +1244,7 @@ public class ContextualSearchManager
                 // NOTE: we must reuse the existing content view because we're called from within
                 // a WebContentsObserver.  If we don't reuse the content view then the WebContents
                 // being observed will be deleted.  We notify of the failure to trigger the reuse.
-                // See crbug.com/682953 for details.
+                // See crbug.com/40502510 for details.
                 mSearchPanel.onLoadUrlFailed();
                 loadSearchUrl();
             } else {
@@ -1332,7 +1327,7 @@ public class ContextualSearchManager
         // to search for.
         if (mSearchRequest != null && getSearchPanelWebContents() != null) {
             GURL gurl = getContentViewUrl(getSearchPanelWebContents());
-            // TODO(yfriedman): crbug/783819 - Finish ContextualSearch migration to gurl.
+            // TODO(yfriedman): crbug.com/40549331 - Finish ContextualSearch migration to gurl.
             String url = gurl.getSpec();
 
             // If it's a search URL, format it so the SearchBox becomes visible.
@@ -1383,7 +1378,7 @@ public class ContextualSearchManager
         int defaultSearchAdjustment = RelatedSearchesControl.INDEX_OF_THE_FIRST_RELATED_SEARCHES;
         assert mRelatedSearches != null
                 : "There is no valid list of Related Searches for this click! "
-                        + "Please update crbug.com/1307267 with this repro.";
+                        + "Please update crbug.com/40828323 with this repro.";
         assert (suggestionIndex - defaultSearchAdjustment) < mRelatedSearches.getQueries().size();
 
         // TODO(crbug.com/40828323) remove this check once we figure out how this can happen.
@@ -1481,7 +1476,7 @@ public class ContextualSearchManager
                 // There's a race condition when we select the word between this Ack response and
                 // the onSelectionChanged call.  Update the selection in case this method won the
                 // race so we ensure that there's a valid selected word.
-                // See https://crbug.com/889657 for details.
+                // See https://crbug.com/40595591 for details.
                 String adjustedSelection = mContext.getSelection();
                 if (!TextUtils.isEmpty(adjustedSelection)) {
                     mSelectionController.setSelectedText(adjustedSelection);
@@ -1622,7 +1617,7 @@ public class ContextualSearchManager
                 // which means the Panel is at least partially expanded, then it means
                 // the selection was cleared by an external source (like JavaScript),
                 // so we should not dismiss the UI in here.
-                // See crbug.com/516665
+                // See crbug.com/40429811
                 && mSearchPanel.isPeeking()) {
             hideContextualSearch(StateChangeReason.CLEARED_SELECTION);
         }
@@ -1710,7 +1705,9 @@ public class ContextualSearchManager
                             InternalState.GATHERING_SURROUNDINGS);
                     ContextualSearchManagerJni.get()
                             .gatherSurroundingText(
-                                    mNativeContextualSearchManagerPtr, mContext, webContents);
+                                    mNativeContextualSearchManagerPtr,
+                                    mContext != null ? mContext.getNativePointer() : null,
+                                    webContents);
                 } else {
                     mInternalStateController.reset(StateChangeReason.UNKNOWN);
                 }
@@ -1773,15 +1770,11 @@ public class ContextualSearchManager
                         InternalState.WAITING_FOR_POSSIBLE_TAP_NEAR_PREVIOUS);
                 new Handler()
                         .postDelayed(
-                                new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        // We may have been destroyed.
-                                        if (mSearchPanel != null) mSearchPanel.hideCaption();
-                                        mInternalStateController.notifyFinishedWorkOn(
-                                                InternalState
-                                                        .WAITING_FOR_POSSIBLE_TAP_NEAR_PREVIOUS);
-                                    }
+                                () -> {
+                                    // We may have been destroyed.
+                                    if (mSearchPanel != null) mSearchPanel.hideCaption();
+                                    mInternalStateController.notifyFinishedWorkOn(
+                                            InternalState.WAITING_FOR_POSSIBLE_TAP_NEAR_PREVIOUS);
                                 },
                                 TAP_NEAR_PREVIOUS_DETECTION_DELAY_MS);
             }
@@ -1799,14 +1792,10 @@ public class ContextualSearchManager
                         InternalState.WAITING_FOR_POSSIBLE_TAP_ON_TAP_SELECTION);
                 new Handler()
                         .postDelayed(
-                                new Runnable() {
-                                    @Override
-                                    public void run() {
+                                () ->
                                         mInternalStateController.notifyFinishedWorkOn(
                                                 InternalState
-                                                        .WAITING_FOR_POSSIBLE_TAP_ON_TAP_SELECTION);
-                                    }
-                                },
+                                                        .WAITING_FOR_POSSIBLE_TAP_ON_TAP_SELECTION),
                                 TAP_ON_TAP_SELECTION_DELAY_MS);
             }
 
@@ -1816,10 +1805,11 @@ public class ContextualSearchManager
                 mInternalStateController.notifyStartingWorkOn(InternalState.RESOLVING);
 
                 String selection = mSelectionController.getSelectedText();
-                assert !TextUtils.isEmpty(selection);
-
                 WebContents baseWebContents = getBaseWebContents();
-                if (baseWebContents != null && mContext != null && mContext.canResolve()) {
+                if (!TextUtils.isEmpty(selection)
+                        && baseWebContents != null
+                        && mContext != null
+                        && mContext.canResolve()) {
                     issueResolveRequest();
                 } else {
                     // Something went wrong and we couldn't resolve.
@@ -1827,7 +1817,7 @@ public class ContextualSearchManager
                     return;
                 }
 
-                // If the we were unable to start the resolve, we've hidden the UI and set the
+                // If we were unable to start the resolve, we've hidden the UI and set the
                 // context to null.
                 if (mContext == null || mSearchPanel == null) return;
 
@@ -1914,7 +1904,7 @@ public class ContextualSearchManager
      */
     private @Nullable List<String> buildRelatedSearches(String defaultSearch) {
         List<String> queries = assumeNonNull(mRelatedSearches).getQueries();
-        if (queries.size() == 0) {
+        if (queries.isEmpty()) {
             return queries;
         }
 
@@ -2029,22 +2019,23 @@ public class ContextualSearchManager
 
     @NativeMethods
     interface Natives {
-        long init(ContextualSearchManager self, @JniType("Profile*") Profile profile);
-
-        void destroy(long nativeContextualSearchManager);
+        JniUniquePtr<NativeContextualSearchManager> init(
+                ContextualSearchManager self, @JniType("Profile*") Profile profile);
 
         void startSearchTermResolutionRequest(
-                long nativeContextualSearchManager,
-                @Nullable ContextualSearchContext contextualSearchContext,
+                JniPtr<NativeContextualSearchManager> self,
+                @Nullable JniPtr<ContextualSearchContext.NativeContextualSearchContext>
+                        contextualSearchContext,
                 @Nullable WebContents baseWebContents);
 
         void gatherSurroundingText(
-                long nativeContextualSearchManager,
-                ContextualSearchContext contextualSearchContext,
+                JniPtr<NativeContextualSearchManager> self,
+                @Nullable JniPtr<ContextualSearchContext.NativeContextualSearchContext>
+                        contextualSearchContext,
                 WebContents baseWebContents);
 
         void removeLastHistoryEntry(
-                long nativeContextualSearchManager,
+                JniPtr<NativeContextualSearchManager> self,
                 @JniType("std::string") String historyUrl,
                 long urlTimeMs);
     }

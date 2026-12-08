@@ -4,19 +4,22 @@
 
 import 'chrome-untrusted://lens/side_panel/side_panel_app.js';
 
+import type {LensSidePanelPageRemote} from 'chrome-untrusted://lens/lens_side_panel.mojom-webui.js';
+import {browserProxyFactory} from 'chrome-untrusted://lens/lens_side_panel.mojom-webui.js';
 import type {LensSidePanelAppElement} from 'chrome-untrusted://lens/side_panel/side_panel_app.js';
-import {SidePanelBrowserProxyImpl} from 'chrome-untrusted://lens/side_panel/side_panel_browser_proxy.js';
-import {PageCallbackRouter, PageHandlerRemote} from 'chrome-untrusted://resources/cr_components/composebox/composebox.mojom-webui.js';
+import type {ComposeboxElement} from 'chrome-untrusted://resources/cr_components/composebox/composebox.js';
+import {PageHandlerRemote} from 'chrome-untrusted://resources/cr_components/composebox/composebox.mojom-webui.js';
 import {ComposeboxProxyImpl} from 'chrome-untrusted://resources/cr_components/composebox/composebox_proxy.js';
-import {createAutocompleteResultForTesting, createSearchMatchForTesting} from 'chrome-untrusted://resources/cr_components/searchbox/searchbox_browser_proxy.js';
 import {loadTimeData} from 'chrome-untrusted://resources/js/load_time_data.js';
-import {PageCallbackRouter as SearchboxPageCallbackRouter, PageHandlerRemote as SearchboxPageHandlerRemote, type PageRemote as SearchboxPageRemote} from 'chrome-untrusted://resources/mojo/components/omnibox/browser/searchbox.mojom-webui.js';
+import {PageCallbackRouter as SearchboxPageCallbackRouter, PageHandlerRemote as SearchboxPageHandlerRemote} from 'chrome-untrusted://resources/mojo/components/omnibox/browser/searchbox.mojom-webui.js';
+import type {PageRemote as SearchboxPageRemote} from 'chrome-untrusted://resources/mojo/components/omnibox/browser/searchbox.mojom-webui.js';
 import {assertEquals, assertFalse, assertNotEquals, assertTrue} from 'chrome-untrusted://webui-test/chai_assert.js';
+import {createAutocompleteResult, createSearchMatch} from 'chrome-untrusted://webui-test/cr_components/searchbox/searchbox_test_utils.js';
 import {waitAfterNextRender} from 'chrome-untrusted://webui-test/polymer_test_util.js';
 import {TestMock} from 'chrome-untrusted://webui-test/test_mock.js';
 import {isVisible} from 'chrome-untrusted://webui-test/test_util.js';
 
-import {TestLensSidePanelBrowserProxy} from './test_side_panel_browser_proxy.js';
+import {TestLensSidePanelPageHandler} from './test_side_panel_browser_proxy.js';
 
 // This is a slow function, but is guaranteed to return false if the element is
 // not actually visible. isVisible() is fast, but may return true even if the
@@ -48,24 +51,28 @@ function getTransitionEndPromise(
           }));
 }
 suite('Composebox', () => {
-  let testBrowserProxy: TestLensSidePanelBrowserProxy;
+  let pageRemote: LensSidePanelPageRemote;
   let lensSidePanelElement: LensSidePanelAppElement;
-  let mockPageHandler: TestMock<PageHandlerRemote>;
-  let mockSearchboxPageHandler: TestMock<SearchboxPageHandlerRemote>;
+  let mockPageHandler: TestMock<PageHandlerRemote>&PageHandlerRemote;
+  let mockSearchboxPageHandler: TestMock<SearchboxPageHandlerRemote>&
+      SearchboxPageHandlerRemote;
   let searchboxCallbackRouterRemote: SearchboxPageRemote;
 
   // Returns the composebox element.
-  async function setupTest(): Promise<HTMLElement> {
-    testBrowserProxy = new TestLensSidePanelBrowserProxy();
-    SidePanelBrowserProxyImpl.setInstance(testBrowserProxy);
+  async function setupTest(): Promise<ComposeboxElement> {
+    const {instance, remote} =
+        browserProxyFactory.createForTest(new TestLensSidePanelPageHandler());
+    browserProxyFactory.setInstance(instance);
+    pageRemote = remote;
 
     // Mock the composebox handlers.
     mockPageHandler = TestMock.fromClass(PageHandlerRemote);
+    mockPageHandler.setResultMapperFor(
+        'getSmartTabSharingActive', () => Promise.resolve({active: false}));
     mockSearchboxPageHandler = TestMock.fromClass(SearchboxPageHandlerRemote);
     const searchboxCallbackRouter = new SearchboxPageCallbackRouter();
     ComposeboxProxyImpl.setInstance(new ComposeboxProxyImpl(
-        mockPageHandler as any, new PageCallbackRouter(),
-        mockSearchboxPageHandler as any, searchboxCallbackRouter));
+        mockPageHandler, mockSearchboxPageHandler, searchboxCallbackRouter));
 
     searchboxCallbackRouterRemote =
         searchboxCallbackRouter.$.bindNewPipeAndPassRemote();
@@ -76,10 +83,11 @@ suite('Composebox', () => {
 
     await waitAfterNextRender(lensSidePanelElement);
     const composebox =
-        lensSidePanelElement.shadowRoot!.querySelector('cr-composebox');
+        lensSidePanelElement.shadowRoot!.querySelector<ComposeboxElement>(
+            'cr-composebox');
     assertTrue(!!composebox);
 
-    testBrowserProxy.page.setIsOverlayShowing(false);
+    pageRemote.setIsOverlayShowing(false);
     await waitAfterNextRender(lensSidePanelElement);
 
     return composebox;
@@ -106,9 +114,9 @@ suite('Composebox', () => {
     const composebox = await setupTest();
 
     const imageUploadButton =
-        composebox.shadowRoot!.querySelector('#imageUploadButton');
+        composebox.shadowRoot.querySelector('#imageUploadButton');
     const fileUploadButton =
-        composebox.shadowRoot!.querySelector('#fileUploadButton');
+        composebox.shadowRoot.querySelector('#fileUploadButton');
 
     // The hide-file-inputs_ attribute is added in side_panel_app.html, so
     // the file input buttons should not be visible.
@@ -122,20 +130,19 @@ suite('Composebox', () => {
     const composebox = await setupTest();
 
     const lensButton =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#lensIcon');
+        composebox.shadowRoot.querySelector<HTMLElement>('#lensIcon');
     assertTrue(!!lensButton);
 
     // The button should be visible.
     assertTrue(isTrulyVisible(lensButton));
 
     // Grab the input to focus it.
-    const input = composebox.shadowRoot!.querySelector<HTMLTextAreaElement>(
-        'textarea#input');
+    const input =
+        composebox.getInputElement().shadowRoot.querySelector<HTMLElement>(
+            '#input')!;
     assertTrue(!!input);
 
-    const animatedElement =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#composebox');
-    assertTrue(!!animatedElement);
+    const animatedElement = composebox.$.composebox;
 
     // Focusing the input should expand the composebox.
     const expandPromise =
@@ -153,7 +160,7 @@ suite('Composebox', () => {
     const composebox = await setupTest();
 
     const lensButton =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#lensIcon');
+        composebox.shadowRoot.querySelector<HTMLElement>('#lensIcon');
     assertTrue(!!lensButton);
     assertFalse(isVisible(lensButton));
   });
@@ -162,15 +169,14 @@ suite('Composebox', () => {
     loadTimeData.overrideValues({enableAimSearchbox: true});
     const composebox = await setupTest();
 
-    const animatedElement =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#composebox');
-    assertTrue(!!animatedElement);
+    const animatedElement = composebox.$.composebox;
 
     const initialHeight = composebox.offsetHeight;
     assertTrue(initialHeight > 0);
 
-    const input = composebox.shadowRoot!.querySelector<HTMLTextAreaElement>(
-        'textarea#input');
+    const input =
+        composebox.getInputElement().shadowRoot.querySelector<HTMLElement>(
+            '#input')!;
     assertTrue(!!input);
 
     // Focusing the input should expand the composebox.
@@ -195,11 +201,12 @@ suite('Composebox', () => {
 
     // Grab the buttons to do visibility checks.
     const submitContainer =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#submitContainer');
+        composebox.shadowRoot.querySelector<HTMLElement>('#submitContainer');
     const submitButton =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#submitIcon');
+        composebox.shadowRoot.querySelector<HTMLElement>('#submitIcon');
     const cancelButton =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#cancelIcon');
+        composebox.getInputElement().shadowRoot.querySelector<HTMLElement>(
+            '#cancelIcon');
     assertTrue(!!submitContainer);
     assertTrue(!!submitButton);
     assertTrue(!!cancelButton);
@@ -211,8 +218,9 @@ suite('Composebox', () => {
     assertFalse(isTrulyVisible(cancelButton));
 
     // Grab the input to focus it.
-    const input = composebox.shadowRoot!.querySelector<HTMLTextAreaElement>(
-        'textarea#input');
+    const input =
+        composebox.getInputElement().shadowRoot.querySelector<HTMLElement>(
+            '#input')!;
     assertTrue(!!input);
 
     // Focusing the input should expand the composebox.
@@ -230,7 +238,7 @@ suite('Composebox', () => {
     assertTrue(cancelButton.hasAttribute('disabled'));
 
     // The buttons should be visible now that there is text.
-    input.value = 'hello world';
+    input.innerText = 'hello world';
     const cancelShowPromise = getTransitionEndPromise(cancelButton, 'opacity');
     const cancelContainerShowPromise =
         getTransitionEndPromise(cancelButton.parentElement!, 'opacity');
@@ -251,7 +259,7 @@ suite('Composebox', () => {
     assertFalse(cancelButton.hasAttribute('disabled'));
 
     // Clear the input to allow the composebox to collapse.
-    input.value = '';
+    input.innerText = '';
     input.dispatchEvent(new Event('input', {bubbles: true}));
     await waitAfterNextRender(composebox);
 
@@ -278,23 +286,22 @@ suite('Composebox', () => {
     });
     const composebox = await setupTest();
     const dropdown =
-        composebox.shadowRoot!.querySelector<HTMLElement>('[part=dropdown]');
+        composebox.shadowRoot.querySelector<HTMLElement>('[part=dropdown]');
     assertTrue(!!dropdown);
 
     // Focus input to expand composebox.
     const input =
-        composebox.shadowRoot!.querySelector<HTMLTextAreaElement>('textarea');
+        composebox.getInputElement().shadowRoot.querySelector<HTMLElement>(
+            '#input')!;
     assertTrue(!!input);
     input.focus();
-    const animatedElement =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#composebox');
-    assertTrue(!!animatedElement);
+    const animatedElement = composebox.$.composebox;
     await getTransitionEndPromise(animatedElement, 'max-height');
 
     // Send suggestions to the composebox.
-    const matches = [createSearchMatchForTesting({fillIntoEdit: 'match 1'})];
+    const matches = [createSearchMatch({fillIntoEdit: 'match 1'})];
     searchboxCallbackRouterRemote.autocompleteResultChanged(
-        createAutocompleteResultForTesting({matches}));
+        createAutocompleteResult({matches}));
     await searchboxCallbackRouterRemote.$.flushForTesting();
     await waitAfterNextRender(composebox);
 
@@ -310,24 +317,23 @@ suite('Composebox', () => {
     });
     const composebox = await setupTest();
     const dropdown =
-        composebox.shadowRoot!.querySelector<HTMLElement>('[part=dropdown]');
+        composebox.shadowRoot.querySelector<HTMLElement>('[part=dropdown]');
     assertTrue(!!dropdown);
 
 
     // Focus input to expand composebox.
     const input =
-        composebox.shadowRoot!.querySelector<HTMLTextAreaElement>('textarea');
+        composebox.getInputElement().shadowRoot.querySelector<HTMLElement>(
+            '#input')!;
     assertTrue(!!input);
     input.focus();
-    const animatedElement =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#composebox');
-    assertTrue(!!animatedElement);
+    const animatedElement = composebox.$.composebox;
     await getTransitionEndPromise(animatedElement, 'max-height');
 
     // Send suggestions to the composebox.
-    const matches = [createSearchMatchForTesting({fillIntoEdit: 'match 1'})];
+    const matches = [createSearchMatch({fillIntoEdit: 'match 1'})];
     searchboxCallbackRouterRemote.autocompleteResultChanged(
-        createAutocompleteResultForTesting({matches}));
+        createAutocompleteResult({matches}));
     await searchboxCallbackRouterRemote.$.flushForTesting();
     await waitAfterNextRender(composebox);
 
@@ -343,23 +349,22 @@ suite('Composebox', () => {
     });
     const composebox = await setupTest();
     const dropdown =
-        composebox.shadowRoot!.querySelector<HTMLElement>('[part=dropdown]');
+        composebox.shadowRoot.querySelector<HTMLElement>('[part=dropdown]');
     assertTrue(!!dropdown);
     const input =
-        composebox.shadowRoot!.querySelector<HTMLTextAreaElement>('textarea');
+        composebox.getInputElement().shadowRoot.querySelector<HTMLElement>(
+            '#input')!;
     assertTrue(!!input);
 
     // Focus input to expand composebox and show dropdown.
     input.focus();
-    const animatedElement =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#composebox');
-    assertTrue(!!animatedElement);
+    const animatedElement = composebox.$.composebox;
     await getTransitionEndPromise(animatedElement, 'max-height');
 
     // Send suggestions to the composebox.
-    const matches = [createSearchMatchForTesting({fillIntoEdit: 'match 1'})];
+    const matches = [createSearchMatch({fillIntoEdit: 'match 1'})];
     searchboxCallbackRouterRemote.autocompleteResultChanged(
-        createAutocompleteResultForTesting({matches}));
+        createAutocompleteResult({matches}));
     await searchboxCallbackRouterRemote.$.flushForTesting();
     await waitAfterNextRender(composebox);
 
@@ -378,30 +383,29 @@ suite('Composebox', () => {
     });
     const composebox = await setupTest();
     const dropdown =
-        composebox.shadowRoot!.querySelector<HTMLElement>('[part=dropdown]');
+        composebox.shadowRoot.querySelector<HTMLElement>('[part=dropdown]');
     assertTrue(!!dropdown);
     const input =
-        composebox.shadowRoot!.querySelector<HTMLTextAreaElement>('textarea');
+        composebox.getInputElement().shadowRoot.querySelector<HTMLElement>(
+            '#input')!;
     assertTrue(!!input);
 
     // Focus input to expand composebox.
     input.focus();
-    const animatedElement =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#composebox');
-    assertTrue(!!animatedElement);
+    const animatedElement = composebox.$.composebox;
     await getTransitionEndPromise(animatedElement, 'max-height');
 
     // Send suggestions to the composebox and assert dropdown is visible.
-    const matches = [createSearchMatchForTesting({fillIntoEdit: 'match 1'})];
+    const matches = [createSearchMatch({fillIntoEdit: 'match 1'})];
     searchboxCallbackRouterRemote.autocompleteResultChanged(
-        createAutocompleteResultForTesting({matches}));
+        createAutocompleteResult({matches}));
     await searchboxCallbackRouterRemote.$.flushForTesting();
     await waitAfterNextRender(composebox);
     assertTrue(isVisible(dropdown));
 
     // Send empty suggestions and assert dropdown is hidden.
     searchboxCallbackRouterRemote.autocompleteResultChanged(
-        createAutocompleteResultForTesting({matches: []}));
+        createAutocompleteResult({matches: []}));
     await searchboxCallbackRouterRemote.$.flushForTesting();
     await waitAfterNextRender(composebox);
     assertFalse(isVisible(dropdown));
@@ -411,14 +415,16 @@ suite('Composebox', () => {
     loadTimeData.overrideValues({enableAimSearchbox: true});
     const composebox = await setupTest();
     const input =
-        composebox.shadowRoot!.querySelector<HTMLTextAreaElement>('textarea');
+        composebox.getInputElement().shadowRoot.querySelector<HTMLElement>(
+            '#input')!;
     assertTrue(!!input);
     const submitContainer =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#submitContainer');
+        composebox.shadowRoot.querySelector<HTMLElement>('#submitContainer');
     const submitButton =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#submitIcon');
+        composebox.shadowRoot.querySelector<HTMLElement>('#submitIcon');
     const cancelButton =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#cancelIcon');
+        composebox.getInputElement().shadowRoot.querySelector<HTMLElement>(
+            '#cancelIcon');
     assertTrue(!!submitContainer);
     assertTrue(!!submitButton);
     assertTrue(!!cancelButton);
@@ -427,7 +433,7 @@ suite('Composebox', () => {
       // This is a simplified focusable element query that is sufficient for
       // this test.
       return Array
-          .from(composebox.shadowRoot!.querySelectorAll<HTMLElement>(
+          .from(composebox.shadowRoot.querySelectorAll<HTMLElement>(
               'button, [href], input, select, textarea, [tabindex]'))
           .filter(el => {
             if (el.getAttribute('tabindex') === '-1' ||
@@ -440,9 +446,7 @@ suite('Composebox', () => {
 
     input.focus();
     // Wait for expansion.
-    const animatedElement =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#composebox');
-    assertTrue(!!animatedElement);
+    const animatedElement = composebox.$.composebox;
     await getTransitionEndPromise(animatedElement, 'max-height');
 
     // When no text is present, only the input should be focusable inside the
@@ -452,7 +456,7 @@ suite('Composebox', () => {
     assertEquals(input, focusable[0]);
 
     // When text is present, tabbing follows order: input -> cancel -> submit.
-    input.value = 'some text';
+    input.innerText = 'some text';
     input.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
     await waitAfterNextRender(composebox);
 
@@ -480,23 +484,23 @@ suite('Composebox', () => {
     const composebox = await setupTest();
 
     const input =
-        composebox.shadowRoot!.querySelector<HTMLTextAreaElement>('textarea');
+        composebox.getInputElement().shadowRoot.querySelector<HTMLElement>(
+            '#input')!;
     assertTrue(!!input);
     const submitButton =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#submitIcon');
+        composebox.shadowRoot.querySelector<HTMLElement>('#submitIcon');
     const cancelButton =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#cancelIcon');
+        composebox.getInputElement().shadowRoot.querySelector<HTMLElement>(
+            '#cancelIcon');
     assertTrue(!!submitButton);
     assertTrue(!!cancelButton);
 
     input.focus();
     // Wait for expansion.
-    const animatedElement =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#composebox');
-    assertTrue(!!animatedElement);
+    const animatedElement = composebox.$.composebox;
     await getTransitionEndPromise(animatedElement, 'max-height');
 
-    input.value = 'some text';
+    input.innerText = 'some text';
     input.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
     await waitAfterNextRender(composebox);
 
@@ -508,22 +512,22 @@ suite('Composebox', () => {
       composed: true,
     }));
     await waitAfterNextRender(composebox);
-    assertEquals(input.value, '');
+    assertEquals(input.innerText, '');
 
     // Focusing the submit button and pressing enter should submit the query.
     const query = 'some other text';
-    input.value = query;
+    input.innerText = query;
     input.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
     await waitAfterNextRender(composebox);
 
-    const matches = [createSearchMatchForTesting({
+    const matches = [createSearchMatch({
       fillIntoEdit: query,
       destinationUrl:
           `https://www.google.com/search?q=${query.replace(/ /g, '+')}`,
       allowedToBeDefaultMatch: true,
     })];
     searchboxCallbackRouterRemote.autocompleteResultChanged(
-        createAutocompleteResultForTesting({
+        createAutocompleteResult({
           input: query,
           matches: matches,
         }));
@@ -536,8 +540,9 @@ suite('Composebox', () => {
       bubbles: true,
       composed: true,
     }));
-    const [matchIndex, url] =
+    const [resultSequenceId, matchIndex, url] =
         await mockSearchboxPageHandler.whenCalled('openAutocompleteMatch');
+    assertEquals(resultSequenceId, 0);
     assertEquals(matchIndex, 0);
     assertEquals(
         url, `https://www.google.com/search?q=${query.replace(/ /g, '+')}`);
@@ -548,9 +553,9 @@ suite('Composebox', () => {
     const composebox = await setupTest();
 
     const submitContainer =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#submitContainer');
+        composebox.shadowRoot.querySelector<HTMLElement>('#submitContainer');
     const submitButton =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#submitIcon');
+        composebox.shadowRoot.querySelector<HTMLElement>('#submitIcon');
     assertTrue(!!submitContainer);
     assertTrue(!!submitButton);
 
@@ -574,23 +579,22 @@ suite('Composebox', () => {
     });
     const composebox = await setupTest();
     const input =
-        composebox.shadowRoot!.querySelector<HTMLTextAreaElement>('textarea');
+        composebox.getInputElement().shadowRoot.querySelector<HTMLElement>(
+            '#input')!;
     assertTrue(!!input);
 
     // Focus input to expand composebox.
     input.focus();
-    const animatedElement =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#composebox');
-    assertTrue(!!animatedElement);
+    const animatedElement = composebox.$.composebox;
     await getTransitionEndPromise(animatedElement, 'max-height');
 
     // Send suggestions to the composebox.
     const matches = [
-      createSearchMatchForTesting({fillIntoEdit: 'match 1'}),
-      createSearchMatchForTesting({fillIntoEdit: 'match 2'}),
+      createSearchMatch({fillIntoEdit: 'match 1'}),
+      createSearchMatch({fillIntoEdit: 'match 2'}),
     ];
     searchboxCallbackRouterRemote.autocompleteResultChanged(
-        createAutocompleteResultForTesting({matches}));
+        createAutocompleteResult({matches}));
     await searchboxCallbackRouterRemote.$.flushForTesting();
     await waitAfterNextRender(composebox);
 
@@ -598,19 +602,19 @@ suite('Composebox', () => {
     input.dispatchEvent(new KeyboardEvent(
         'keydown', {key: 'ArrowDown', bubbles: true, composed: true}));
     await waitAfterNextRender(composebox);
-    assertEquals(input.value, 'match 1');
+    assertEquals(input.innerText, 'match 1');
 
     // Pressing ArrowDown again should select the second item.
     input.dispatchEvent(new KeyboardEvent(
         'keydown', {key: 'ArrowDown', bubbles: true, composed: true}));
     await waitAfterNextRender(composebox);
-    assertEquals(input.value, 'match 2');
+    assertEquals(input.innerText, 'match 2');
 
     // Pressing ArrowUp should select the first item again.
     input.dispatchEvent(new KeyboardEvent(
         'keydown', {key: 'ArrowUp', bubbles: true, composed: true}));
     await waitAfterNextRender(composebox);
-    assertEquals(input.value, 'match 1');
+    assertEquals(input.innerText, 'match 1');
   });
 
   test('LensButtonClickNotifiesHandler', async () => {
@@ -619,16 +623,13 @@ suite('Composebox', () => {
     const composebox = await setupTest();
 
     const lensButton =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#lensIcon');
+        composebox.shadowRoot.querySelector<HTMLElement>('#lensIcon');
     assertTrue(!!lensButton);
 
     const input =
-        composebox.shadowRoot!.querySelector<HTMLTextAreaElement>('textarea');
+        composebox.getInputElement().shadowRoot.querySelector<HTMLElement>(
+            '#input')!;
     assertTrue(!!input);
-
-    const animatedElement =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#composebox');
-    assertTrue(!!animatedElement);
 
     // The button should be visible.
     assertTrue(isTrulyVisible(lensButton));
@@ -644,16 +645,13 @@ suite('Composebox', () => {
     const composebox = await setupTest();
 
     const lensButton =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#lensIcon');
+        composebox.shadowRoot.querySelector<HTMLElement>('#lensIcon');
     assertTrue(!!lensButton);
 
     const input =
-        composebox.shadowRoot!.querySelector<HTMLTextAreaElement>('textarea');
+        composebox.getInputElement().shadowRoot.querySelector<HTMLElement>(
+            '#input')!;
     assertTrue(!!input);
-
-    const animatedElement =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#composebox');
-    assertTrue(!!animatedElement);
 
     // The button should be visible.
     assertTrue(isTrulyVisible(lensButton));
@@ -662,13 +660,13 @@ suite('Composebox', () => {
     assertFalse(lensButton.hasAttribute('disabled'));
 
     // Setting the overlay to not showing should make the button enabled.
-    testBrowserProxy.page.setIsOverlayShowing(true);
+    pageRemote.setIsOverlayShowing(true);
     await waitAfterNextRender(lensSidePanelElement);
 
     assertTrue(lensButton.hasAttribute('disabled'));
 
     // Setting the overlay to showing should make the button disabled again.
-    testBrowserProxy.page.setIsOverlayShowing(false);
+    pageRemote.setIsOverlayShowing(false);
     await waitAfterNextRender(lensSidePanelElement);
 
     assertFalse(lensButton.hasAttribute('disabled'));
@@ -678,19 +676,20 @@ suite('Composebox', () => {
     loadTimeData.overrideValues({enableAimSearchbox: true});
     const composebox = await setupTest();
     const input =
-        composebox.shadowRoot!.querySelector<HTMLTextAreaElement>('textarea');
+        composebox.getInputElement().shadowRoot.querySelector<HTMLElement>(
+            '#input')!;
     assertTrue(!!input);
 
     // Make sure input is not focused initially.
     input.blur();
-    assertNotEquals(input, composebox.shadowRoot!.activeElement);
+    assertNotEquals(input, composebox.shadowRoot.activeElement);
 
     // Trigger the mojom callback to focus the composebox.
-    testBrowserProxy.page.focusSearchbox();
+    pageRemote.focusSearchbox();
     await waitAfterNextRender(composebox);
 
     // Verify the input is now focused.
-    assertEquals(input, composebox.shadowRoot!.activeElement);
+    assertEquals(input, composebox.shadowRoot.activeElement);
   });
 
   test('MaxSuggestionsUpdatesOnResize', async () => {
@@ -710,7 +709,7 @@ suite('Composebox', () => {
     // Verify max suggestions is calculated correctly.
     // Note: Composebox height might vary slightly, so we check range or
     // specific logic if predictable. We can check if it's > 0.
-    const maxSuggestions1 = (composebox as any).maxSuggestions;
+    const maxSuggestions1 = composebox.maxSuggestions!;
     assertTrue(maxSuggestions1 > 0);
 
     // Increase window height.
@@ -720,7 +719,7 @@ suite('Composebox', () => {
     window.dispatchEvent(new Event('resize'));
     await waitAfterNextRender(lensSidePanelElement);
 
-    const maxSuggestions2 = (composebox as any).maxSuggestions;
+    const maxSuggestions2 = composebox.maxSuggestions!;
     assertTrue(maxSuggestions2 > maxSuggestions1);
   });
 
@@ -732,31 +731,30 @@ suite('Composebox', () => {
     });
     const composebox = await setupTest();
     const dropdown =
-        composebox.shadowRoot!.querySelector<HTMLElement>('[part=dropdown]');
+        composebox.shadowRoot.querySelector<HTMLElement>('[part=dropdown]');
     assertTrue(!!dropdown);
 
     // Set max suggestions to 1.
-    (composebox as any).maxSuggestions = 1;
+    composebox.maxSuggestions = 1;
     await waitAfterNextRender(composebox);
 
     // Focus input to expand composebox.
     const input =
-        composebox.shadowRoot!.querySelector<HTMLTextAreaElement>('textarea');
+        composebox.getInputElement().shadowRoot.querySelector<HTMLElement>(
+            '#input')!;
     assertTrue(!!input);
     input.focus();
-    const animatedElement =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#composebox');
-    assertTrue(!!animatedElement);
+    const animatedElement = composebox.$.composebox;
     await getTransitionEndPromise(animatedElement, 'max-height');
 
     // Send 3 suggestions to the composebox.
     const matches = [
-      createSearchMatchForTesting({fillIntoEdit: 'match 1'}),
-      createSearchMatchForTesting({fillIntoEdit: 'match 2'}),
-      createSearchMatchForTesting({fillIntoEdit: 'match 3'}),
+      createSearchMatch({fillIntoEdit: 'match 1'}),
+      createSearchMatch({fillIntoEdit: 'match 2'}),
+      createSearchMatch({fillIntoEdit: 'match 3'}),
     ];
     searchboxCallbackRouterRemote.autocompleteResultChanged(
-        createAutocompleteResultForTesting({matches}));
+        createAutocompleteResult({matches}));
     await searchboxCallbackRouterRemote.$.flushForTesting();
     await waitAfterNextRender(composebox);
 
@@ -783,7 +781,7 @@ suite('Composebox', () => {
     await waitAfterNextRender(lensSidePanelElement);
 
     // Verify max suggestions is calculated correctly.
-    const maxSuggestions1 = (composebox as any).maxSuggestions;
+    const maxSuggestions1 = composebox.maxSuggestions!;
     assertTrue(maxSuggestions1 > 0);
 
     // Increase window height.
@@ -795,7 +793,7 @@ suite('Composebox', () => {
     window.dispatchEvent(new Event('resize'));
     await waitAfterNextRender(lensSidePanelElement);
 
-    const maxSuggestions2 = (composebox as any).maxSuggestions;
+    const maxSuggestions2 = composebox.maxSuggestions!;
     assertTrue(maxSuggestions2 > maxSuggestions1);
   });
 
@@ -807,31 +805,30 @@ suite('Composebox', () => {
     });
     const composebox = await setupTest();
     const dropdown =
-        composebox.shadowRoot!.querySelector<HTMLElement>('[part=dropdown]');
+        composebox.shadowRoot.querySelector<HTMLElement>('[part=dropdown]');
     assertTrue(!!dropdown);
 
     // Set max suggestions to 1.
-    (composebox as any).maxSuggestions = 1;
+    composebox.maxSuggestions = 1;
     await waitAfterNextRender(composebox);
 
     // Focus input to expand composebox.
     const input =
-        composebox.shadowRoot!.querySelector<HTMLTextAreaElement>('textarea');
+        composebox.getInputElement().shadowRoot.querySelector<HTMLElement>(
+            '#input')!;
     assertTrue(!!input);
     input.focus();
-    const animatedElement =
-        composebox.shadowRoot!.querySelector<HTMLElement>('#composebox');
-    assertTrue(!!animatedElement);
+    const animatedElement = composebox.$.composebox;
     await getTransitionEndPromise(animatedElement, 'max-height');
 
     // Send 3 suggestions to the composebox.
     const matches = [
-      createSearchMatchForTesting({fillIntoEdit: 'match 1'}),
-      createSearchMatchForTesting({fillIntoEdit: 'match 2'}),
-      createSearchMatchForTesting({fillIntoEdit: 'match 3'}),
+      createSearchMatch({fillIntoEdit: 'match 1'}),
+      createSearchMatch({fillIntoEdit: 'match 2'}),
+      createSearchMatch({fillIntoEdit: 'match 3'}),
     ];
     searchboxCallbackRouterRemote.autocompleteResultChanged(
-        createAutocompleteResultForTesting({matches}));
+        createAutocompleteResult({matches}));
     await searchboxCallbackRouterRemote.$.flushForTesting();
     await waitAfterNextRender(composebox);
 

@@ -12,14 +12,18 @@ from contextlib import AbstractContextManager
 
 import monitors
 
-from common import run_ffx_command, IMAGES_ROOT, INTERNAL_IMAGES_ROOT, \
-                   DIR_SRC_ROOT
+from common import (
+    run_ffx_command,
+    IMAGES_ROOT,
+    INTERNAL_IMAGES_ROOT,
+    DIR_SRC_ROOT,
+)
 from compatible_utils import get_host_arch
 
 
 class FfxEmulator(AbstractContextManager):
     """A helper for managing emulators."""
-    # pylint: disable=too-many-branches
+
     def __init__(self, args: argparse.Namespace) -> None:
         if args.product:
             self._product = args.product
@@ -41,8 +45,7 @@ class FfxEmulator(AbstractContextManager):
             self._node_name = 'fuchsia-everlasting-emulator'
             assert self._everlasting()
         else:
-            self._node_name = 'fuchsia-emulator-' + str(random.randint(
-                1, 9999))
+            self._node_name = 'fuchsia-emulator-' + str(random.randint(1, 9999))
         self._device_spec = args.device_spec
 
     def _everlasting(self) -> bool:
@@ -65,7 +68,8 @@ class FfxEmulator(AbstractContextManager):
             emu_command.append('-H')
         if self._logs_dir:
             emu_command.extend(
-                ('-l', os.path.join(self._logs_dir, 'emulator_log')))
+                ('-l', os.path.join(self._logs_dir, 'emulator_log'))
+            )
         if self._with_network:
             emu_command.extend(['--net', 'tap'])
         else:
@@ -74,14 +78,25 @@ class FfxEmulator(AbstractContextManager):
             emu_command.extend(['--reuse-with-check'])
         if self._device_spec:
             emu_command.extend(['--device', self._device_spec])
+        if board == 'x64':
+            # Force host-side CPU-based Vulkan rendering (Lavapipe) on x64
+            # emulator instances to ensure stable and reliable graphics
+            # execution on headless GCE VMs running swarming tests.
+            emu_command.extend(['--gpu', 'lavapipe'])
 
         # fuchsia-sdk does not carry arm64 qemu binaries, so use overrides to
         # allow it using the qemu-arm64 being downloaded separately.
         if get_host_arch() == 'arm64':
             configs.append(
-                'sdk.overrides.qemu_internal=' +
-                os.path.join(DIR_SRC_ROOT, 'third_party', 'qemu-linux-arm64',
-                             'bin', 'qemu-system-aarch64'))
+                'sdk.overrides.qemu_internal='
+                + os.path.join(
+                    DIR_SRC_ROOT,
+                    'third_party',
+                    'qemu-linux-arm64',
+                    'bin',
+                    'qemu-system-aarch64',
+                )
+            )
 
         # Always use qemu for arm64 images, no matter it runs on arm64 hosts or
         # x64 hosts with simulation.

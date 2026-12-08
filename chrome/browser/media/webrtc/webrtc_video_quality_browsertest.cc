@@ -25,9 +25,7 @@
 #include "chrome/browser/media/webrtc/webrtc_browsertest_common.h"
 #include "chrome/browser/media/webrtc/webrtc_browsertest_perf.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
-#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/infobars/content/content_infobar_manager.h"
@@ -35,6 +33,7 @@
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "media/base/media_switches.h"
+#include "media/media_buildflags.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/python_utils.h"
 #include "testing/perf/perf_test.h"
@@ -148,7 +147,7 @@ class WebRtcVideoQualityBrowserTest : public WebRtcTestBase,
     // Set up ffmpeg to output at a certain resolution (-s) and bitrate (-b:v).
     // This is needed because WebRTC is free to start the call at a lower
     // resolution before ramping up. Without these flags, ffmpeg would output a
-    // video in the inital lower resolution, causing the SSIM and PSNR results
+    // video in the initial lower resolution, causing the SSIM and PSNR results
     // to become meaningless.
     base::CommandLine ffmpeg_command(path_to_ffmpeg);
     ffmpeg_command.AppendArg("-i");
@@ -224,7 +223,7 @@ class WebRtcVideoQualityBrowserTest : public WebRtcTestBase,
     // Print to stdout to ensure the perf numbers are parsed properly by the
     // buildbot step. The tool should print a handful RESULT lines.
     printf("Output was:\n\n%s\n", output.c_str());
-    bool has_result_lines = output.find("RESULT") != std::string::npos;
+    bool has_result_lines = output.contains("RESULT");
     if (!ok || !has_result_lines) {
       LOG(ERROR) << "Failed to compare videos; see output to see what "
                  << "the error was:\n\n"
@@ -357,7 +356,7 @@ IN_PROC_BROWSER_TEST_P(WebRtcVideoQualityBrowserTest,
   TestVideoQuality("VP9", true /* prefer_hw_video_codec */);
 }
 
-#if BUILDFLAG(RTC_USE_H264)
+#if BUILDFLAG(ENABLE_OPENH264)
 
 // Flaky on mac (crbug.com/40534742) and WebRTC's frame_analyzer doesn't build
 // from a Chromium's component build.
@@ -370,7 +369,7 @@ IN_PROC_BROWSER_TEST_P(WebRtcVideoQualityBrowserTest,
 IN_PROC_BROWSER_TEST_P(WebRtcVideoQualityBrowserTest,
                        MAYBE_MANUAL_TestVideoQualityH264) {
   base::ScopedAllowBlockingForTesting allow_blocking;
-  // Only run test if run-time feature corresponding to |rtc_use_h264| is on.
+  // Only run test if run-time feature corresponding to OpenH264 is on.
   if (!base::FeatureList::IsEnabled(media::kOpenH264SoftwareEncoder)) {
     LOG(WARNING)
         << "Run-time feature OpenH264SoftwareEncoder disabled. "
@@ -381,4 +380,4 @@ IN_PROC_BROWSER_TEST_P(WebRtcVideoQualityBrowserTest,
   TestVideoQuality("H264", true /* prefer_hw_video_codec */);
 }
 
-#endif  // BUILDFLAG(RTC_USE_H264)
+#endif  // BUILDFLAG(ENABLE_OPENH264)

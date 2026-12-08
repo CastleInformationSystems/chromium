@@ -6,38 +6,60 @@
 
 namespace autofill::features {
 
+// Enables the fix to allow reentry in PaymentsNetworkInterface::IssueRequest()
+// from PaymentsRequest::RespondToDelegate().
+BASE_FEATURE(kAllowReentryFromRespondToDelegate,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 // When enabled, the BNPL flow acts as if the user has not yet seen the AI
 // terms. This allows the AI terms to be shown as bold font repeatedly for
 // testing purposes, regardless of the actual stored user preference.
 BASE_FEATURE(kAutofillAiBasedAmountExtractionIgnoreSeenTermsForTesting,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-#if BUILDFLAG(IS_IOS)
-// When enabled, users are given the option to use their phone camera to scan
-// their credit card when adding it via Autofill iOS settings.
-BASE_FEATURE(kAutofillCreditCardScannerIos, base::FEATURE_DISABLED_BY_DEFAULT);
-#endif
+// Kill switch for bug fixes to the credit card scanner. When enabled, scanner
+// availability is no longer cached for the lifetime of the process, and a null
+// OCR intent (e.g. after the camera permission is revoked) cancels the scan
+// instead of being launched.
+BASE_FEATURE(kAutofillCardScanningBugfixes, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Enables testing BNPL in countries where it would otherwise be disabled. This
 // is a testing flag that should never be enabled.
 BASE_FEATURE(kAutofillDisableBnplCountryCheckForTesting,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
+// Enables testing Wallet direct offers with locales and in countries where they
+// would otherwise be disabled. This is a testing flag that should never be
+// enabled.
+BASE_FEATURE(kAutofillDisableWalletDirectOffersLocaleCountryCheckForTesting,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
 // When enabled, Chrome will extract the checkout amount from the checkout
 // page using server-side AI.
 BASE_FEATURE(kAutofillEnableAiBasedAmountExtraction,
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
+             base::FEATURE_ENABLED_BY_DEFAULT);
+#else
+             base::FEATURE_DISABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
+        // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
+
+// When enabled, AI-based card recommendations will be offered on Autofill
+// when at least two credit card suggestions are shown.
+BASE_FEATURE(kAutofillEnableAiCardRecommendation,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 // When enabled, Chrome will extract the checkout amount from the checkout page
 // of the allowlisted merchant websites.
 BASE_FEATURE(kAutofillEnableAmountExtraction,
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
-    BUILDFLAG(IS_CHROMEOS)
+    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
              base::FEATURE_ENABLED_BY_DEFAULT);
 #else
              base::FEATURE_DISABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
-        // BUILDFLAG(IS_CHROMEOS)
+        // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
 
 // Enables testing of the result of checkout amount extraction on desktop.
 // This flag will allow amount extraction to run on any website when a CC
@@ -45,22 +67,32 @@ BASE_FEATURE(kAutofillEnableAmountExtraction,
 BASE_FEATURE(kAutofillEnableAmountExtractionTesting,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
+// When enabled, buy now pay later (BNPL) for Affirm will be offered in
+// international markets.
+BASE_FEATURE(kAutofillEnableBnplAffirmInternationalization,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// When enabled, buy now pay later (BNPL) for Klarna will be offered in
+// international markets.
+BASE_FEATURE(kAutofillEnableBnplKlarnaInternationalization,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
 #if BUILDFLAG(IS_IOS)
 // When enabled, users are given the bottom sheet suggestion to scan credit
 // card, and save and fill the card information.
 BASE_FEATURE(kAutofillEnableBottomSheetScanCardAndFill,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             base::FEATURE_ENABLED_BY_DEFAULT);
 #endif
 
 // When enabled, buy now pay later (BNPL) in Autofill will be offered.
 BASE_FEATURE(kAutofillEnableBuyNowPayLater,
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
-    BUILDFLAG(IS_CHROMEOS)
+    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
              base::FEATURE_ENABLED_BY_DEFAULT);
 #else
              base::FEATURE_DISABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
-        // BUILDFLAG(IS_CHROMEOS)
+        // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
 
 // When enabled, additional steps are required to autofill buy now pay later
 // (BNPL) issuers that are externally linked.
@@ -70,7 +102,8 @@ BASE_FEATURE(kAutofillEnableBuyNowPayLaterForExternallyLinked,
              base::FEATURE_ENABLED_BY_DEFAULT);
 #else
              base::FEATURE_DISABLED_BY_DEFAULT);
-#endif
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
+        // BUILDFLAG(IS_CHROMEOS)
 
 // When enabled, buy now pay later (BNPL) for Klarna in Autofill will be
 // offered.
@@ -80,7 +113,8 @@ BASE_FEATURE(kAutofillEnableBuyNowPayLaterForKlarna,
              base::FEATURE_ENABLED_BY_DEFAULT);
 #else
              base::FEATURE_DISABLED_BY_DEFAULT);
-#endif
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
+        // BUILDFLAG(IS_CHROMEOS)
 
 // When enabled, buy now pay later (BNPL) data will be synced to Chrome clients.
 BASE_FEATURE(kAutofillEnableBuyNowPayLaterSyncing,
@@ -89,18 +123,19 @@ BASE_FEATURE(kAutofillEnableBuyNowPayLaterSyncing,
              base::FEATURE_ENABLED_BY_DEFAULT);
 #else
              base::FEATURE_DISABLED_BY_DEFAULT);
-#endif
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
+        // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
 
 // When enabled, the second line string in a BNPL suggestion is updated to
 // include the issuer names for better brand recognition.
 BASE_FEATURE(kAutofillEnableBuyNowPayLaterUpdatedSuggestionSecondLineString,
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
-    BUILDFLAG(IS_CHROMEOS)
+    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
              base::FEATURE_ENABLED_BY_DEFAULT);
 #else
              base::FEATURE_DISABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
-        // BUILDFLAG(IS_CHROMEOS)
+        // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
 
 // When enabled, card benefits offered by American Express will be shown in
 // Payments Autofill UI.
@@ -131,20 +166,16 @@ BASE_FEATURE(kAutofillEnableCardBenefitsSync,
              base::FEATURE_ENABLED_BY_DEFAULT);
 #endif
 
-// When enabled, runtime retrieval of CVC along with card number and expiry
-// from issuer for enrolled cards will be enabled during form fill.
-BASE_FEATURE(kAutofillEnableCardInfoRuntimeRetrieval,
-             base::FEATURE_ENABLED_BY_DEFAULT);
+// When enabled, server card retrieval will ensure a card is verified via CVC on
+// a device before proceeding with risk-based or biometric authentication.
+BASE_FEATURE(kAutofillEnableCardOnDeviceVerificationEnforcement,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
-// When enabled, we will store CVC for both local and server credit cards. This
-// will also allow the users to autofill their CVCs on checkout pages.
-BASE_FEATURE(kAutofillEnableCvcStorageAndFilling,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-// When enabled, will enhance CVV storage project. Provide better suggestion,
-// resolve conflict with COF project and add logging.
-BASE_FEATURE(kAutofillEnableCvcStorageAndFillingEnhancement,
-             base::FEATURE_ENABLED_BY_DEFAULT);
+// When enabled, cardholder name fix flow will be offered when a user submits
+// a form with a cardholder name for an existing server card that has an empty
+// cardholder name.
+BASE_FEATURE(kAutofillEnableCardholderNameFixFlow,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 // When enabled, this will enhance the CVV storage project. The enhancement will
 // enable CVV storage suggestions for standalone CVC fields.
@@ -154,11 +185,6 @@ BASE_FEATURE(kAutofillEnableCvcStorageAndFillingStandaloneFormEnhancement,
 #else
              base::FEATURE_DISABLED_BY_DEFAULT);
 #endif
-
-// When enabled, in-product help UI will be shown the first time a card added
-// outside of Chrome appears in Autofill card suggestions."
-BASE_FEATURE(kAutofillEnableDownstreamCardAwarenessIph,
-             base::FEATURE_DISABLED_BY_DEFAULT);
 
 // When enabled, card flat rate benefit will not be shown on merchants in the
 // blocklist.
@@ -180,30 +206,34 @@ BASE_FEATURE(kAutofillEnableFlatRateCardBenefitsFromCurinos,
 // instead of jumping straight to CVC or biometric auth.
 BASE_FEATURE(kAutofillEnableFpanRiskBasedAuthentication,
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_ANDROID) || \
-    BUILDFLAG(IS_IOS)
+    BUILDFLAG(IS_IOS) || BUILDFLAG(IS_CHROMEOS)
              base::FEATURE_ENABLED_BY_DEFAULT);
 #else
              base::FEATURE_DISABLED_BY_DEFAULT);
 #endif
 
-// When enabled, updates the American Express network art in Autofill.
-BASE_FEATURE(kAutofillEnableNewAmexNetworkArt,
-             base::FEATURE_ENABLED_BY_DEFAULT);
+// When enabled, gradient-style GPay and Wallet branding logos will be used.
+BASE_FEATURE(kAutofillEnableGradientGoogleLogos,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 // When enabled, the card benefits toggle in settings will show updated text.
 BASE_FEATURE(kAutofillEnableNewCardBenefitsToggleText,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-#if BUILDFLAG(IS_ANDROID)
-// When enabled, card and IBAN autofill will be shown in new FOP style.
-BASE_FEATURE(kAutofillEnableNewFopDisplayAndroid,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-#endif  // BUILDFLAG(IS_ANDROID)
+// When enabled, Autofill payments requests fetch OAuth2 tokens from the
+// identity service on each request, instead of keeping local cache in Autofill
+// components.
+BASE_FEATURE(kAutofillEnableOAuth2TokenFix, base::FEATURE_DISABLED_BY_DEFAULT);
 
-// When enabled, offers will be displayed in the Clank keyboard accessory during
-// downstream.
-BASE_FEATURE(kAutofillEnableOffersInClankKeyboardAccessory,
+// When enabled, loyalty cards and Wallet direct offers are moved from the
+// Payments settings leaf into a new "Offers and loyalty cards" settings leaf,
+// with a separate toggle to control them.
+BASE_FEATURE(kAutofillEnableOffersAndLoyaltyCardsSettings,
              base::FEATURE_DISABLED_BY_DEFAULT);
+
+// When enabled, an "Autofill payments" omnibox chip will appear for relevant
+// payment checkout forms.
+BASE_FEATURE(kAutofillEnableOmniboxAutofill, base::FEATURE_DISABLED_BY_DEFAULT);
 
 // When enabled, Chrome will use the Pay Now Pay Later tabs UI for payments
 // autofill when buy now pay later options are available for the merchant
@@ -211,36 +241,37 @@ BASE_FEATURE(kAutofillEnableOffersInClankKeyboardAccessory,
 BASE_FEATURE(kAutofillEnablePayNowPayLaterTabs,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-#if BUILDFLAG(IS_CHROMEOS)
-// When enabled, in use-cases where we would not have triggered any interactive
-// authentication to autofill payment methods, we will trigger a device
-// authentication on ChromeOS.
-BASE_FEATURE(kAutofillEnablePaymentsMandatoryReauthChromeOs,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-#endif  // BUILDFLAG(IS_CHROMEOS)
 
-// When enabled, risk data is prefetched during payments autofill flows to
-// reduce user-perceived latency.
-BASE_FEATURE(kAutofillEnablePrefetchingRiskDataForRetrieval,
+// When enabled, users that have previously turned off payments autofill will be
+// prompted to turn it back on in instances where they can benefit from it.
+BASE_FEATURE(kAutofillEnableResurrectingPaymentsUsers,
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+    BUILDFLAG(IS_CHROMEOS)
+             base::FEATURE_ENABLED_BY_DEFAULT);
+#else
              base::FEATURE_DISABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
+        // BUILDFLAG(IS_CHROMEOS)
+const base::FeatureParam<int> kAutofillEnableResurrectingPaymentsUsersTreatment{
+    &kAutofillEnableResurrectingPaymentsUsers,
+    "autofill_enable_resurrecting_payments_churned_users_treatment", 1};
 
-// When enabled, the 'Save and Fill' suggestion will be offered in the credit
-// card dropdown menu for users who don't have any cards saved in Autofill.
-BASE_FEATURE(kAutofillEnableSaveAndFill, base::FEATURE_DISABLED_BY_DEFAULT);
+// When enabled, the 'Scan new card' option will be offered even if the user
+// does not have any credit cards saved in Autofill.
+BASE_FEATURE(kAutofillEnableScanCardOptionWhenNoCardsSaved,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 #if BUILDFLAG(IS_ANDROID)
 // When enabled, show Pix settings as a separate preference menu item instead of
 // bundling them together with the non-card payment preference menu item.
 BASE_FEATURE(kAutofillEnableSeparatePixPreferenceItem,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             base::FEATURE_ENABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_ANDROID)
 
-#if BUILDFLAG(IS_ANDROID)
-// When enabled, the Touch To Fill bottom sheet on Android can be reshown after
-// a BNPL flow is dismissed by a user.
-BASE_FEATURE(kAutofillEnableTouchToFillReshowForBnpl,
+// When enabled, travel category and merchant benefits sourced from Curinos will
+// be shown in Autofill.
+BASE_FEATURE(kAutofillEnableTravelCategoryAndMerchantBenefitsFromCurinos,
              base::FEATURE_DISABLED_BY_DEFAULT);
-#endif  // BUILDFLAG(IS_ANDROID)
 
 // When enabled, Chrome will trigger 3DS authentication during a virtual card
 // retrieval if a challenge is required, 3DS authentication is available for
@@ -264,35 +295,80 @@ BASE_FEATURE(kAutofillEnableVirtualCardJavaPaymentsDataManager,
 
 // When enabled, certain strings and logos referencing Google Account, Google
 // Payments, and Google Pay will instead reference Google Wallet.
-BASE_FEATURE(kAutofillEnableWalletBranding, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kAutofillEnableWalletBranding, base::FEATURE_ENABLED_BY_DEFAULT);
+
+// When enabled, further brings certain strings and images referencing Google
+// Pay and Google Wallet into consistency with branding requirements.
+BASE_FEATURE(kAutofillEnableWalletBrandingV2,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// When enabled, direct offers synced via Google Wallet will be available for
+// autofill into merchant promo code fields during checkout.
+BASE_FEATURE(kAutofillEnableWalletDirectOffers,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// When enabled, an offer notification bubble will be shown for wallet
+// direct offers if any are available for the current merchant page.
+BASE_FEATURE(kAutofillEnableWalletDirectOffersNotificationBubble,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// When enabled, offers from the user's Gmail are synced via Google Wallet in
+// addition to direct offers.
+BASE_FEATURE(kAutofillEnableWalletGmailOffers,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// When enabled, shows the Wallet Reminder Notice for credit cards after payment
+// form submission if higher-priority Autofill features (such as mandatory
+// re-auth, VCN, or card save) do not take precedence.
+BASE_FEATURE(kAutofillEnableWalletReminderNotice,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+#if BUILDFLAG(IS_IOS)
+// When enabled, skips empty CVCs in AutofillWalletCredentialSyncBridge instead
+// of failing a CHECK.
+BASE_FEATURE(kAutofillIgnoreEmptyCvcsInSyncBridge,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+#endif
+
+// When enabled, ignores the strike database checks for payments churned users.
+BASE_FEATURE(kAutofillIgnorePaymentsChurnedUsersStrikesForTesting,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// When enabled, card upload legal message lines are parsed for the word
+// "personalization" for feature launch metrics. This flag is temporary, is
+// enabled by default, and functions as a kill switch in case of unexpected
+// problems from the parsing logic.
+BASE_FEATURE(kAutofillParseLegalMessageLines, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // When enabled, Payments Autofill Buy Now Pay Later (BNPL) will use each
 // corresponding issuer's blocklist instead of allowlist to check for website
 // eligibility.
 BASE_FEATURE(kAutofillPreferBuyNowPayLaterBlocklists,
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
-    BUILDFLAG(IS_CHROMEOS)
+    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
              base::FEATURE_ENABLED_BY_DEFAULT);
 #else
              base::FEATURE_DISABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
-        // BUILDFLAG(IS_CHROMEOS)
+        // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
 
-// When enabled, this feature prioritizes showing the save card bubble over the
-// mandatory re-auth bubble when both are applicable.
-BASE_FEATURE(kAutofillPrioritizeSaveCardOverMandatoryReauth,
+// When enabled, the Android keyboard-accessory payment sheet builds IBAN rows
+// non-selectable on insecure pages and refuses to fill/unmask IBANs there.
+// TODO(crbug.com/577370514): Clean up after M162 branch.
+BASE_FEATURE(kAutofillRequireSecureContextForIbanManualFilling,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-// When enabled, Chrome will try to fetch payment account image resources again
-// upon failure. The number of attempts is a controllable parameter. This is a
-// kill-switch.
-// TODO(crbug.com/40276036): Clean up after M139 branch (June 23, 2025).
-BASE_FEATURE(kAutofillRetryImageFetchOnFailure,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-// If enabled, we will store autofill server card data in shared storage.
-BASE_FEATURE(kAutofillSharedStorageServerCardData,
+#if BUILDFLAG(IS_IOS)
+// When enabled, the strike limit for showing the save card bottom sheet on iOS
+// is increased from 1 to the value specified in the parameter and the default
+// value of the strike is 3.
+BASE_FEATURE(kAutofillSaveCardBottomSheetStrikeLimitIos,
              base::FEATURE_DISABLED_BY_DEFAULT);
+
+const base::FeatureParam<int> kMaxStrikesForSaveCardBottomSheetIos{
+    &kAutofillSaveCardBottomSheetStrikeLimitIos,
+    "max_strikes_for_bottom_sheet_ios", 3};
+#endif
 
 // Kill switch, when enabled, will prevent the display of the save card bubble
 // within a tab modal pop-up window.
@@ -303,14 +379,7 @@ BASE_FEATURE(kAutofillSkipSaveCardForTabModalPopup,
 // When enabled, eWallet accounts are synced from the Google Payments servers
 // and displayed on the payment methods settings page.
 BASE_FEATURE(kAutofillSyncEwalletAccounts, base::FEATURE_ENABLED_BY_DEFAULT);
-
-BASE_FEATURE(kAutofillTouchToFillShowManualFillForVcnFix,
-             base::FEATURE_DISABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_ANDROID)
-
-// When enabled, adds a timeout on the network request for Unmask requests.
-BASE_FEATURE(kAutofillUnmaskCardRequestTimeout,
-             base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Controls offering credit card upload to Google Payments. Cannot ever be
 // ENABLED_BY_DEFAULT because the feature state depends on the user's country.
@@ -319,23 +388,13 @@ BASE_FEATURE(kAutofillUnmaskCardRequestTimeout,
 // as well as enable non-fully-launched countries on a trial basis.
 BASE_FEATURE(kAutofillUpstream, base::FEATURE_DISABLED_BY_DEFAULT);
 
-// When enabled, updates the VCN strike database with different values of
-// kExpiryTimeDelta as part of of the VCN strike optimization experiment.
-// See go/vcn-strike-optimization-design.
-BASE_FEATURE(kAutofillVcnEnrollStrikeExpiryTime,
+// When enabled, users should not see offers to save the same credit card twice
+// in a short period of time, as the strike database enforces a 1/3/7-day delay
+// between strikes.
+BASE_FEATURE(kAutofillUpstreamEnforceStrikeDelay,
              base::FEATURE_DISABLED_BY_DEFAULT);
-const base::FeatureParam<int> kAutofillVcnEnrollStrikeExpiryTimeDays{
-    &kAutofillVcnEnrollStrikeExpiryTime, "autofill_vcn_strike_expiry_time_days",
-    /*default_value=*/180};
-
-bool ShouldShowImprovedUserConsentForCreditCardSave() {
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX)
-  // The new user consent UI is fully launched on MacOS, Windows and Linux.
-  return true;
-#else
-  // Chrome OS does not have the new UI.
-  return false;
-#endif
-}
+const base::FeatureParam<int> kAutofillUpstreamEnforceStrikeDelayDays{
+    &kAutofillUpstreamEnforceStrikeDelay,
+    "autofill_upstream_enforce_strike_delay_days", 1};
 
 }  // namespace autofill::features

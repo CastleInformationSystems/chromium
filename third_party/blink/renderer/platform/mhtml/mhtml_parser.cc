@@ -76,8 +76,8 @@ void QuotedPrintableDecode(base::span<const char> data, Vector<uint8_t>& out) {
     if (upper_character == '\r' && lower_character == '\n')
       continue;
 
-    if (!IsASCIIHexDigit(upper_character) ||
-        !IsASCIIHexDigit(lower_character)) {
+    if (!IsAsciiHexDigit(upper_character) ||
+        !IsAsciiHexDigit(lower_character)) {
       // Invalid sequence, = followed by non hex digits, just insert the
       // characters as is.
       out.push_back('=');
@@ -86,7 +86,7 @@ void QuotedPrintableDecode(base::span<const char> data, Vector<uint8_t>& out) {
       continue;
     }
     out.push_back(
-        static_cast<char>(ToASCIIHexValue(upper_character, lower_character)));
+        static_cast<char>(ToAsciiHexValue(upper_character, lower_character)));
   }
 }
 
@@ -150,13 +150,13 @@ static KeyValueMap RetrieveKeyValuePairs(SharedBufferChunkReader* buffer) {
   String line;
   String key;
   StringBuilder value;
-  while (!(line = buffer->NextChunkAsUTF8StringWithLatin1Fallback()).IsNull()) {
+  while (!(line = buffer->NextChunkAsUtf8StringWithLatin1Fallback()).IsNull()) {
     if (line.empty())
       break;  // Empty line means end of key/value section.
     // RFC822 continuation: A line that starts with LWSP is a continuation of
     // the prior line.
     if ((line[0] == '\t') || (line[0] == ' ')) {
-      value.Append(line.Substring(1));
+      value.Append(line.subview(1));
       continue;
     }
     // New key/value, store the previous one if any.
@@ -174,9 +174,11 @@ static KeyValueMap RetrieveKeyValuePairs(SharedBufferChunkReader* buffer) {
       // This is not a key value pair, ignore.
       continue;
     }
-    key =
-        line.Substring(0, semi_colon_index).DeprecatedLower().StripWhiteSpace();
-    value.Append(line.Substring(semi_colon_index + 1));
+    key = line.subview(0, semi_colon_index)
+              .StripWhiteSpace()
+              .ToString()
+              .ToAsciiLower();
+    value.Append(line.subview(semi_colon_index + 1));
   }
   // Store the last property if there is one.
   if (!key.empty())
@@ -240,7 +242,7 @@ MIMEHeader* MIMEHeader::ParseHeader(SharedBufferChunkReader* buffer) {
 
 MIMEHeader::Encoding MIMEHeader::ParseContentTransferEncoding(
     const String& text) {
-  String encoding = text.StripWhiteSpace().LowerASCII();
+  String encoding = text.StripWhiteSpace().ToAsciiLower();
   if (encoding == "base64")
     return Encoding::kBase64;
   if (encoding == "quoted-printable")
@@ -260,7 +262,7 @@ MIMEHeader::MIMEHeader() : content_transfer_encoding_(Encoding::kUnknown) {}
 static bool SkipLinesUntilBoundaryFound(SharedBufferChunkReader& line_reader,
                                         const String& boundary) {
   String line;
-  while (!(line = line_reader.NextChunkAsUTF8StringWithLatin1Fallback())
+  while (!(line = line_reader.NextChunkAsUtf8StringWithLatin1Fallback())
               .IsNull()) {
     if (line == boundary)
       return true;
@@ -400,7 +402,7 @@ ArchiveResource* MHTMLParser::ParseNextPart(
     DCHECK(next_chars.size() == 2);
     end_of_archive_reached = (next_chars[0] == '-' && next_chars[1] == '-');
     if (!end_of_archive_reached) {
-      String line = line_reader_.NextChunkAsUTF8StringWithLatin1Fallback();
+      String line = line_reader_.NextChunkAsUtf8StringWithLatin1Fallback();
       if (!line.empty()) {
         DVLOG(1) << "No CRLF at end of binary section.";
         return nullptr;
@@ -408,7 +410,7 @@ ArchiveResource* MHTMLParser::ParseNextPart(
     }
   } else {
     String line;
-    while (!(line = line_reader_.NextChunkAsUTF8StringWithLatin1Fallback())
+    while (!(line = line_reader_.NextChunkAsUtf8StringWithLatin1Fallback())
                 .IsNull()) {
       end_of_archive_reached = (line == end_of_document_boundary);
       if (check_boundary &&

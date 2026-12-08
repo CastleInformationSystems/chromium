@@ -7,10 +7,14 @@ package org.chromium.chrome.browser.customtabs;
 import static org.chromium.build.NullUtil.assumeNonNull;
 import static org.chromium.components.content_settings.PrefNames.COOKIE_CONTROLS_MODE;
 
+import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.ComponentCallbacks2;
+import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.net.Network;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
@@ -38,6 +42,7 @@ import org.jni_zero.NativeMethods;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import org.chromium.base.ApplicationStatus;
 import org.chromium.base.Callback;
 import org.chromium.base.CommandLine;
 import org.chromium.base.ContextUtils;
@@ -64,10 +69,11 @@ import org.chromium.chrome.browser.browserservices.SessionDataHolder;
 import org.chromium.chrome.browser.browserservices.SessionHandler;
 import org.chromium.chrome.browser.browserservices.intents.BrowserCallbackWrapper;
 import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider;
-import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider.TitleVisibility;
 import org.chromium.chrome.browser.browserservices.intents.SessionHolder;
 import org.chromium.chrome.browser.content.WebContentsFactory;
 import org.chromium.chrome.browser.customtabs.ClientManager.CalledWarmup;
+import org.chromium.chrome.browser.customtabs.HiddenTabHolder.HiddenTab;
+import org.chromium.chrome.browser.customtabs.HiddenTabHolder.SpeculationParams;
 import org.chromium.chrome.browser.customtabs.content.EngagementSignalsHandler;
 import org.chromium.chrome.browser.customtabs.features.branding.MismatchNotificationData;
 import org.chromium.chrome.browser.device.DeviceClassManager;
@@ -89,7 +95,6 @@ import org.chromium.components.embedder_support.util.Origin;
 import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.components.externalauth.ExternalAuthUtils;
 import org.chromium.components.user_prefs.UserPrefs;
-import org.chromium.content_public.browser.BrowserStartupController;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.common.Referrer;
 import org.chromium.network.mojom.ReferrerPolicy;
@@ -104,10 +109,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Consumer;
-import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -249,9 +253,8 @@ public class CustomTabsConnection {
 
     protected final boolean mLogRequests;
     private final AtomicBoolean mWarmupHasBeenCalled = new AtomicBoolean();
-    private final AtomicBoolean mWarmupHasBeenFinished = new AtomicBoolean();
 
-    private @Nullable Callback<SessionHolder<?>> mDisconnectCallback;
+    private @Nullable Callback<SessionHolder> mDisconnectCallback;
 
     private volatile @Nullable ChainedTasks mWarmupTasks;
 
@@ -364,41 +367,38 @@ public class CustomTabsConnection {
     }
 
     /** Sets a callback to be triggered when a service connection is terminated. */
-    public void setDisconnectCallback(@Nullable Callback<SessionHolder<?>> callback) {
+    public void setDisconnectCallback(@Nullable Callback<SessionHolder> callback) {
         mDisconnectCallback = callback;
     }
 
     public boolean newSession(CustomTabsSessionToken session) {
         boolean success = false;
         if (session != null) {
-            SessionHolder<CustomTabsSessionToken> holder = new SessionHolder<>(session);
+            SessionHolder.CustomTab holder = SessionHolder.of(session);
             success = newSessionInternal(holder);
         }
         logCall("newSession()", success);
         return success;
     }
 
-    private boolean newSessionInternal(SessionHolder<?> session) {
+    private boolean newSessionInternal(SessionHolder session) {
         ClientManager.DisconnectCallback onDisconnect =
-                new ClientManager.DisconnectCallback() {
-                    @Override
-                    public void run(SessionHolder<?> session) {
-                        cancelSpeculation(session);
-                        if (mDisconnectCallback != null) {
-                            mDisconnectCallback.onResult(session);
-                        }
-
-                        // TODO(pshmakov): invert this dependency by moving event dispatching to a
-                        // separate class.
-                        CustomTabsClientFileProcessor.getInstance().onSessionDisconnected(session);
+                (SessionHolder session1) -> {
+                    cancelSpeculation(session1);
+                    if (mDisconnectCallback != null) {
+                        mDisconnectCallback.onResult(session1);
                     }
+
+                    // TODO(pshmakov): invert this dependency by moving event dispatching to a
+                    // separate class.
+                    CustomTabsClientFileProcessor.getInstance().onSessionDisconnected(session1);
                 };
 
         PostMessageServiceConnection serviceConnection = null;
         PostMessageHandler postMessageHandler = null;
         EngagementSignalsHandler engagementSignalsHandler = null;
-        if (session.isCustomTab()) {
-            var customTabSession = session.getSessionAsCustomTab();
+        if (session instanceof SessionHolder.CustomTab customTab) {
+            var customTabSession = customTab.getToken();
             // TODO(peconn): Make this not an anonymous class once PostMessageServiceConnection is
             // made
             // non-abstract in AndroidX.
@@ -406,13 +406,24 @@ public class CustomTabsConnection {
             postMessageHandler = new PostMessageHandler(serviceConnection);
             engagementSignalsHandler = new EngagementSignalsHandler(customTabSession);
         }
-        return mClientManager.newSession(
-                session,
-                Binder.getCallingUid(),
-                onDisconnect,
-                postMessageHandler,
-                serviceConnection,
-                engagementSignalsHandler);
+        boolean success =
+                mClientManager.newSession(
+                        session,
+                        Binder.getCallingUid(),
+                        Binder.getCallingPid(),
+                        onDisconnect,
+                        postMessageHandler,
+                        serviceConnection,
+                        engagementSignalsHandler);
+        if (success) {
+            String packageName = getClientPackageNameForSession(session);
+            Log.i(
+                    TAG,
+                    "New Custom Tab session created by package: %s (UID: %d)",
+                    packageName,
+                    Binder.getCallingUid());
+        }
+        return success;
     }
 
     /**
@@ -422,8 +433,7 @@ public class CustomTabsConnection {
      * @param session The session for which the package name should be overridden.
      * @param packageName The new package name to set.
      */
-    public void overridePackageNameForSessionForTesting(
-            SessionHolder<?> session, String packageName) {
+    public void overridePackageNameForSessionForTesting(SessionHolder session, String packageName) {
         String originalPackage = getClientPackageNameForSession(session);
         String selfPackage = ContextUtils.getApplicationContext().getPackageName();
         if (TextUtils.isEmpty(originalPackage) || !selfPackage.equals(originalPackage)) return;
@@ -446,11 +456,7 @@ public class CustomTabsConnection {
      * @return Whether native initialization has finished.
      */
     public boolean hasWarmUpBeenFinished() {
-        if (ChromeFeatureList.sCctFixWarmup.isEnabled()) {
-            return ChromeBrowserInitializer.getInstance().isFullBrowserInitialized();
-        } else {
-            return mWarmupHasBeenFinished.get();
-        }
+        return ChromeBrowserInitializer.getInstance().isFullBrowserInitialized();
     }
 
     /**
@@ -479,12 +485,9 @@ public class CustomTabsConnection {
         // 5. RequestThrottler first access has to be done only once.
 
         // (1)
-        final boolean fixWarmupEnabled = ChromeFeatureList.sCctFixWarmup.isEnabled();
         boolean shouldStartBrowser =
-                fixWarmupEnabled
-                        && !ChromeBrowserInitializer.getInstance().isFullBrowserInitialized();
-        boolean legacyShouldStartBrowser = !fixWarmupEnabled && !initialized;
-        if (shouldStartBrowser || legacyShouldStartBrowser) {
+                !ChromeBrowserInitializer.getInstance().isFullBrowserInitialized();
+        if (shouldStartBrowser) {
             tasks.add(
                     TaskTraits.UI_DEFAULT,
                     () -> {
@@ -493,7 +496,6 @@ public class CustomTabsConnection {
                             ChromeBrowserInitializer.getInstance()
                                     .handleSynchronousStartupWithGpuWarmUp();
                             ProcessInitializationHandler.getInstance().initNetworkChangeNotifier();
-                            if (legacyShouldStartBrowser) mWarmupHasBeenFinished.set(true);
                         }
                     });
         }
@@ -505,17 +507,6 @@ public class CustomTabsConnection {
                     () -> {
                         if (mHiddenTabHolder.hasHiddenTab()) return;
 
-                        // TODO(https://crbug.com/423415329): I'm pretty sure this is fixed, just
-                        // rolling this out with the flagged change in case it isn't fixed.
-                        if (!fixWarmupEnabled) {
-                            // Temporary fix for https://crbug.com/797832.
-                            // TODO(lizeb): Properly fix instead of papering over the bug, this code
-                            // should not be scheduled unless startup is done. See
-                            // https://crbug.com/797832.
-                            if (!BrowserStartupController.getInstance().isFullBrowserStarted()) {
-                                return;
-                            }
-                        }
                         try (TraceEvent e = TraceEvent.scoped("CreateSpareTab")) {
                             createSpareTab(ProfileManager.getLastUsedRegularProfile());
                         }
@@ -527,10 +518,7 @@ public class CustomTabsConnection {
                 TaskTraits.UI_DEFAULT,
                 () -> {
                     try (TraceEvent e = TraceEvent.scoped("InitializeViewHierarchy")) {
-                        int toolbarLayoutId =
-                                ChromeFeatureList.sCctToolbarRefactor.isEnabled()
-                                        ? R.layout.new_custom_tab_toolbar
-                                        : R.layout.custom_tabs_toolbar;
+                        int toolbarLayoutId = R.layout.new_custom_tab_toolbar;
                         WarmupManager.getInstance()
                                 .initializeViewHierarchy(
                                         ContextUtils.getApplicationContext(),
@@ -570,11 +558,9 @@ public class CustomTabsConnection {
         // Don't do anything for unknown schemes. Not having a scheme is allowed, as we allow
         // "www.example.com".
         String scheme = uri.normalizeScheme().getScheme();
-        boolean allowedScheme =
-                scheme == null
-                        || scheme.equals(UrlConstants.HTTP_SCHEME)
-                        || scheme.equals(UrlConstants.HTTPS_SCHEME);
-        return allowedScheme;
+        return scheme == null
+                || scheme.equals(UrlConstants.HTTP_SCHEME)
+                || scheme.equals(UrlConstants.HTTPS_SCHEME);
     }
 
     /**
@@ -582,7 +568,7 @@ public class CustomTabsConnection {
      * URL cancels the current prerender if any. - Start a spare renderer if necessary.
      */
     private void highConfidenceMayLaunchUrl(
-            SessionHolder<?> session,
+            SessionHolder session,
             @Nullable String url,
             @Nullable Bundle extras,
             @Nullable List<Bundle> otherLikelyBundles) {
@@ -596,7 +582,7 @@ public class CustomTabsConnection {
             // `IntentHandler.hasAnyIncognitoExtra` check:
             // Hidden tabs are created always with regular profile, so we need to block hidden tab
             // creation in incognito mode not to have inconsistent modes between tab model and
-            // hidden tab. (crbug.com/1190971)
+            // hidden tab. (crbug.com/40174356)
             // The incognito check is already performed in the entrypoint
             // `mayLaunchUrlInternal`,
             // but also performed here to be safe against future callers.
@@ -664,20 +650,20 @@ public class CustomTabsConnection {
         try (TraceEvent e = TraceEvent.scoped("CustomTabsConnection.mayLaunchUrl")) {
             boolean success =
                     mayLaunchUrlInternal(
-                            new SessionHolder<>(session), url, extras, otherLikelyBundles);
+                            SessionHolder.of(session), url, extras, otherLikelyBundles);
             logCall("mayLaunchUrl(" + url + ")", success);
             return success;
         }
     }
 
     private boolean mayLaunchUrlInternal(
-            final SessionHolder<?> session,
+            final SessionHolder session,
             final @Nullable Uri url,
             final @Nullable Bundle extras,
             final @Nullable List<Bundle> otherLikelyBundles) {
         // mayLaunchUrl should not be executed for Incognito CCT since all setup is created with
         // regular profile. If we need to enable mayLaunchUrl for off-the-record profiles, we need
-        // to update the profile used. Please see crbug.com/1106757.
+        // to update the profile used. Please see crbug.com/40706528.
         if (IntentHandler.hasAnyIncognitoExtra(extras)) return false;
 
         final boolean lowConfidence =
@@ -697,16 +683,9 @@ public class CustomTabsConnection {
         // Run after the first chained warmup task completes and native is initialized.
         PostTask.postTask(
                 TaskTraits.UI_DEFAULT,
-                () -> {
-                    doMayLaunchUrlOnUiThread(
-                            lowConfidence,
-                            session,
-                            uid,
-                            urlString,
-                            extras,
-                            otherLikelyBundles,
-                            true);
-                });
+                () ->
+                        doMayLaunchUrlOnUiThread(
+                                lowConfidence, session, urlString, extras, otherLikelyBundles));
         return true;
     }
 
@@ -718,13 +697,12 @@ public class CustomTabsConnection {
                 return;
             }
             RecordHistogram.recordBooleanHistogram("CustomTabs.Prefetch.PrefetchCalled", true);
-            prefetchInternal(new SessionHolder<>(session), urls, options);
+            prefetchInternal(SessionHolder.of(session), urls, options);
         }
     }
 
     @ExperimentalPrefetch
-    private void prefetchInternal(
-            SessionHolder<?> session, List<Uri> urls, PrefetchOptions options) {
+    private void prefetchInternal(SessionHolder session, List<Uri> urls, PrefetchOptions options) {
         boolean usePrefetchProxy = options.requiresAnonymousIpWhenCrossOrigin;
         Origin sourceOrigin =
                 options.sourceOrigin != null
@@ -750,13 +728,12 @@ public class CustomTabsConnection {
                         if (urlString == null) continue;
                         PostTask.postTask(
                                 TaskTraits.UI_DEFAULT,
-                                () -> {
-                                    WarmupManager.getInstance()
-                                            .startPrefetchFromCct(
-                                                    urlString,
-                                                    usePrefetchProxy,
-                                                    verifiedSourceOrigin);
-                                });
+                                () ->
+                                        WarmupManager.getInstance()
+                                                .startPrefetchFromCct(
+                                                        urlString,
+                                                        usePrefetchProxy,
+                                                        verifiedSourceOrigin));
                     }
                 };
 
@@ -778,7 +755,7 @@ public class CustomTabsConnection {
     @VisibleForTesting
     @ExperimentalPrefetch
     @Contract("_, null -> false")
-    boolean isValidForPrefetchSourceOrigin(SessionHolder<?> session, @Nullable Origin origin) {
+    boolean isValidForPrefetchSourceOrigin(SessionHolder session, @Nullable Origin origin) {
         return origin != null && mClientManager.isFirstPartyOriginForSession(session, origin);
     }
 
@@ -795,43 +772,12 @@ public class CustomTabsConnection {
 
     private void doMayLaunchUrlOnUiThread(
             final boolean lowConfidence,
-            final SessionHolder<?> session,
-            final int uid,
+            final SessionHolder session,
             final @Nullable String urlString,
             final @Nullable Bundle extras,
-            final @Nullable List<Bundle> otherLikelyBundles,
-            boolean retryIfNotLoaded) {
+            final @Nullable List<Bundle> otherLikelyBundles) {
         ThreadUtils.assertOnUiThread();
         try (TraceEvent e = TraceEvent.scoped("CustomTabsConnection.mayLaunchUrlOnUiThread")) {
-            // TODO(https://crbug.com/423415329): I'm pretty sure this is fixed, just
-            // rolling this out with the flagged change in case it isn't fixed.
-            if (!ChromeFeatureList.sCctFixWarmup.isEnabled()) {
-                // doMayLaunchUrlInternal() is always called once the native level initialization is
-                // done, at least the initial profile load. However, at that stage the startup
-                // callback
-                // may not have run, which causes ProfileManager.getLastUsedRegularProfile() to
-                // throw an
-                // exception. But the tasks have been posted by then, so reschedule ourselves, only
-                // once.
-                if (!BrowserStartupController.getInstance().isFullBrowserStarted()) {
-                    if (retryIfNotLoaded) {
-                        PostTask.postTask(
-                                TaskTraits.UI_DEFAULT,
-                                () -> {
-                                    doMayLaunchUrlOnUiThread(
-                                            lowConfidence,
-                                            session,
-                                            uid,
-                                            urlString,
-                                            extras,
-                                            otherLikelyBundles,
-                                            false);
-                                });
-                    }
-                    return;
-                }
-            }
-
             enableExperimentIdsIfNecessary(extras);
 
             if (lowConfidence) {
@@ -852,8 +798,7 @@ public class CustomTabsConnection {
     public @Nullable Bundle extraCommand(String commandName, @Nullable Bundle args) {
         if (commandName.equals(IS_AUTH_TAB_SUPPORTED)) {
             var bundle = new Bundle();
-            boolean supported = ChromeFeatureList.sCctAuthTab.isEnabled();
-            bundle.putBoolean(AUTH_TAB_SUPPORTED_KEY, supported);
+            bundle.putBoolean(AUTH_TAB_SUPPORTED_KEY, true);
             return bundle;
         }
         return null;
@@ -861,7 +806,7 @@ public class CustomTabsConnection {
 
     public boolean updateVisuals(final CustomTabsSessionToken session, @Nullable Bundle bundle) {
         if (mLogRequests) Log.w(TAG, "updateVisuals: %s", bundleToJson(bundle));
-        SessionHandler handler = mSessionDataHolder.getActiveHandler(new SessionHolder<>(session));
+        SessionHandler handler = mSessionDataHolder.getActiveHandler(SessionHolder.of(session));
         if (handler == null) return false;
         assert bundle != null;
 
@@ -977,7 +922,7 @@ public class CustomTabsConnection {
             @Nullable Origin postMessageTargetOrigin) {
         boolean success =
                 requestPostMessageChannelInternal(
-                        new SessionHolder<>(session),
+                        SessionHolder.of(session),
                         postMessageSourceOrigin,
                         postMessageTargetOrigin);
         logCall(
@@ -990,7 +935,7 @@ public class CustomTabsConnection {
     }
 
     private boolean requestPostMessageChannelInternal(
-            final SessionHolder<?> session,
+            final SessionHolder session,
             final Origin postMessageOrigin,
             @Nullable Origin postMessageTargetOrigin) {
         if (!mWarmupHasBeenCalled.get()) return false;
@@ -1034,7 +979,7 @@ public class CustomTabsConnection {
      * @return The validated origin {@link Uri} for the given session's client.
      */
     protected @Nullable Uri verifyOriginForSession(
-            SessionHolder<?> session, int clientUid, Origin origin) {
+            SessionHolder session, int clientUid, Origin origin) {
         if (clientUid == Process.myUid()) return Uri.EMPTY;
         return null;
     }
@@ -1046,10 +991,23 @@ public class CustomTabsConnection {
      * @param intent The intent to verify.
      */
     public boolean isFirstPartyOriginForIntent(Intent intent) {
-        SessionHolder<?> session = SessionHolder.getSessionHolderFromIntent(intent);
+        return isFirstPartyOriginForIntent(intent, IntentHandler.getUrlFromIntent(intent));
+    }
+
+    /**
+     * Returns whether an intent is first-party with respect to its session, that is if the
+     * application linked to the session has a relation with the provided origin.
+     *
+     * @param intent The intent to verify.
+     * @param url The url to verify against.
+     */
+    public boolean isFirstPartyOriginForIntent(Intent intent, @Nullable String url) {
+        SessionHolder session = SessionHolder.getSessionHolderFromIntent(intent);
         if (session == null) return false;
 
-        Origin origin = Origin.create(intent.getData());
+        if (url == null) return false;
+
+        Origin origin = Origin.create(url);
         if (origin == null) return false;
 
         return mClientManager.isFirstPartyOriginForSession(session, origin);
@@ -1057,15 +1015,18 @@ public class CustomTabsConnection {
 
     public int postMessage(
             CustomTabsSessionToken session, String message, @Nullable Bundle extras) {
-        var sessionHolder = new SessionHolder<>(session);
+        var sessionHolder = SessionHolder.of(session);
         int result;
-        if (!mWarmupHasBeenCalled.get()) result = CustomTabsService.RESULT_FAILURE_DISALLOWED;
-        if (!isCallerForegroundOrSelf() && !mSessionDataHolder.isActiveSession(sessionHolder)) {
+        if (!mWarmupHasBeenCalled.get()) {
             result = CustomTabsService.RESULT_FAILURE_DISALLOWED;
+        } else if (!isCallerForegroundOrSelf()
+                && !mSessionDataHolder.isActiveSession(sessionHolder)) {
+            result = CustomTabsService.RESULT_FAILURE_DISALLOWED;
+        } else {
+            // If called before a validatePostMessageOrigin, the post message origin will be invalid
+            // and will return a failure result here.
+            result = mClientManager.postMessage(sessionHolder, message);
         }
-        // If called before a validatePostMessageOrigin, the post message origin will be invalid and
-        // will return a failure result here.
-        result = mClientManager.postMessage(sessionHolder, message);
         logCall("postMessage", result);
         return result;
     }
@@ -1075,7 +1036,7 @@ public class CustomTabsConnection {
             int relation,
             Origin origin,
             @Nullable Bundle extras) {
-        var session = new SessionHolder<>(sessionToken);
+        var session = SessionHolder.of(sessionToken);
         // Essential parts of the verification will depend on native code and will be run sync on UI
         // thread. Make sure the client has called warmup() beforehand.
         if (!mWarmupHasBeenCalled.get()) {
@@ -1090,7 +1051,7 @@ public class CustomTabsConnection {
 
     /** See {@link ClientManager#resetPostMessageHandlerForSession(SessionHolder, WebContents)}. */
     public void resetPostMessageHandlerForSession(
-            SessionHolder<?> session, WebContents webContents) {
+            @Nullable SessionHolder session, @Nullable WebContents webContents) {
         mClientManager.resetPostMessageHandlerForSession(session, webContents);
     }
 
@@ -1099,7 +1060,7 @@ public class CustomTabsConnection {
      *
      * <p>This is used for accounting.
      */
-    void registerLaunch(@Nullable SessionHolder<?> session, String url) {
+    void registerLaunch(@Nullable SessionHolder session, String url) {
         mClientManager.registerLaunch(session, url);
     }
 
@@ -1114,8 +1075,8 @@ public class CustomTabsConnection {
      *     Custom Tabs Intent.
      * @return The hidden tab, or null.
      */
-    public HiddenTabHolder.@Nullable HiddenTab takeHiddenTab(
-            @Nullable SessionHolder<?> session,
+    public @Nullable HiddenTab takeHiddenTab(
+            @Nullable SessionHolder session,
             String url,
             BrowserServicesIntentDataProvider intentDataProvider) {
         return mHiddenTabHolder.takeHiddenTab(
@@ -1131,7 +1092,7 @@ public class CustomTabsConnection {
      * @param session Session extracted from the intent.
      * @param intent incoming intent.
      */
-    public void onHandledIntent(@Nullable SessionHolder<?> session, Intent intent) {
+    public void onHandledIntent(@Nullable SessionHolder session, Intent intent) {
         String url = IntentHandler.getUrlFromIntent(intent);
         if (TextUtils.isEmpty(url)) {
             return;
@@ -1148,7 +1109,7 @@ public class CustomTabsConnection {
         // processing from now on.
         if (mWarmupTasks != null) mWarmupTasks.cancel();
 
-        try (TraceEvent event = TraceEvent.scoped("CustomTabsConnection.PreconnectResources")) {
+        try (TraceEvent _ = TraceEvent.scoped("CustomTabsConnection.PreconnectResources")) {
             maybePreconnectToRedirectEndpoint(session, url, intent);
             ChromeBrowserInitializer.getInstance()
                     .runNowOrAfterFullBrowserStarted(() -> handleParallelRequest(session, intent));
@@ -1164,7 +1125,7 @@ public class CustomTabsConnection {
      * @param webContents the WebContents of the new tab.
      */
     public void setClientDataHeaderForNewTab(
-            SessionHolder<?> session, @Nullable WebContents webContents) {}
+            SessionHolder session, @Nullable WebContents webContents) {}
 
     protected void setClientDataHeader(WebContents webContents, String header) {
         if (TextUtils.isEmpty(header)) return;
@@ -1173,16 +1134,21 @@ public class CustomTabsConnection {
     }
 
     private void maybePreconnectToRedirectEndpoint(
-            @Nullable SessionHolder<?> session, String url, Intent intent) {
+            @Nullable SessionHolder session, String url, Intent intent) {
         // For the preconnection to not be a no-op, we need more than just the native library.
         if (!ChromeBrowserInitializer.getInstance().isFullBrowserInitialized()) {
+            return;
+        }
+
+        if (IntentHandler.hasAnyIncognitoExtra(intent.getExtras())) {
+            // The prewarming logic below is hard-coded to the regular profile.
             return;
         }
 
         // Conditions:
         // - There is a valid redirect endpoint.
         // - The URL's origin is first party with respect to the app.
-        Uri redirectEndpoint = intent.getParcelableExtra(REDIRECT_ENDPOINT_KEY);
+        Uri redirectEndpoint = IntentUtils.safeGetParcelableExtra(intent, REDIRECT_ENDPOINT_KEY);
         if (redirectEndpoint == null || !isValid(redirectEndpoint)) return;
 
         Origin origin = Origin.create(url);
@@ -1196,7 +1162,7 @@ public class CustomTabsConnection {
 
     @VisibleForTesting
     @ParallelRequestStatus
-    int handleParallelRequest(@Nullable SessionHolder<?> session, Intent intent) {
+    int handleParallelRequest(@Nullable SessionHolder session, Intent intent) {
         int status = maybeStartParallelRequest(session, intent);
         RecordHistogram.recordEnumeratedHistogram(
                 "CustomTabs.ParallelRequestStatusOnStart",
@@ -1204,22 +1170,22 @@ public class CustomTabsConnection {
                 ParallelRequestStatus.NUM_ENTRIES);
 
         if (mLogRequests) {
-            Log.w(TAG, "handleParallelRequest() = " + PARALLEL_REQUEST_MESSAGES[status]);
+            Log.w(TAG, "handleParallelRequest() = %s", PARALLEL_REQUEST_MESSAGES[status]);
         }
 
         // Success is already reported per URL, report any failures here.
         if ((status != ParallelRequestStatus.SUCCESS)) {
             reportParallelRequestStatus(
-                    session, status, intent.getParcelableExtra(PARALLEL_REQUEST_URL_KEY));
+                    session,
+                    status,
+                    IntentUtils.safeGetParcelableExtra(intent, PARALLEL_REQUEST_URL_KEY));
         }
 
         return status;
     }
 
     private void reportParallelRequestStatus(
-            @Nullable SessionHolder<?> session,
-            @ParallelRequestStatus int status,
-            @Nullable Uri url) {
+            @Nullable SessionHolder session, @ParallelRequestStatus int status, @Nullable Uri url) {
         if ((status == ParallelRequestStatus.NO_REQUEST)
                 || !ChromeFeatureList.isEnabled(
                         ChromeFeatureList.CCT_REPORT_PARALLEL_REQUEST_STATUS)) {
@@ -1242,7 +1208,7 @@ public class CustomTabsConnection {
      * @return Whether the request was started, with reason in case of failure.
      */
     private @ParallelRequestStatus int maybeStartParallelRequest(
-            @Nullable SessionHolder<?> session, Intent intent) {
+            @Nullable SessionHolder session, Intent intent) {
         ThreadUtils.assertOnUiThread();
 
         if (!intent.hasExtra(PARALLEL_REQUEST_URL_KEY)
@@ -1252,10 +1218,12 @@ public class CustomTabsConnection {
         if (!ChromeBrowserInitializer.getInstance().isFullBrowserInitialized()) {
             return ParallelRequestStatus.FAILURE_NOT_INITIALIZED;
         }
-        if (intent.hasExtra(PARALLEL_REQUEST_URL_LIST_KEY)
-                && !ChromeFeatureList.isEnabled(ChromeFeatureList.CCT_MULTIPLE_PARALLEL_REQUESTS)) {
+
+        if (IntentHandler.hasAnyIncognitoExtra(intent.getExtras())) {
+            // The prewarming logic below is hard-coded to the regular profile.
             return ParallelRequestStatus.NO_REQUEST;
         }
+
         String packageName = mClientManager.getClientPackageNameForSession(session);
         if (session == null
                 || packageName == null
@@ -1264,9 +1232,10 @@ public class CustomTabsConnection {
         }
 
         Uri referrer = IntentUtils.safeGetParcelableExtra(intent, PARALLEL_REQUEST_REFERRER_KEY);
-        int policy =
-                intent.getIntExtra(PARALLEL_REQUEST_REFERRER_POLICY_KEY, ReferrerPolicy.DEFAULT);
         if (referrer == null) return ParallelRequestStatus.FAILURE_INVALID_REFERRER;
+        int policy =
+                IntentUtils.safeGetIntExtra(
+                        intent, PARALLEL_REQUEST_REFERRER_POLICY_KEY, ReferrerPolicy.DEFAULT);
         if (policy < ReferrerPolicy.MIN_VALUE || policy > ReferrerPolicy.MAX_VALUE) {
             policy = ReferrerPolicy.DEFAULT;
         }
@@ -1276,7 +1245,7 @@ public class CustomTabsConnection {
         }
 
         String referrerString = referrer.toString();
-        Uri uri = intent.getParcelableExtra(PARALLEL_REQUEST_URL_KEY);
+        Uri uri = IntentUtils.safeGetParcelableExtra(intent, PARALLEL_REQUEST_URL_KEY);
         if (uri != null) {
             return doParallelResourceRequest(session, uri, referrerString, packageName, policy);
         }
@@ -1294,8 +1263,8 @@ public class CustomTabsConnection {
     }
 
     private @ParallelRequestStatus int doParallelResourceRequest(
-            SessionHolder<?> session, Uri url, String referrer, String packageName, int policy) {
-        if (url.toString().equals("") || !isValid(url)) {
+            SessionHolder session, Uri url, String referrer, String packageName, int policy) {
+        if (url.toString().isEmpty() || !isValid(url)) {
             return ParallelRequestStatus.FAILURE_INVALID_URL;
         }
         String urlString = url.toString();
@@ -1324,17 +1293,24 @@ public class CustomTabsConnection {
      * @return Number of prefetch requests that have been sent.
      */
     @VisibleForTesting
-    int maybePrefetchResources(@Nullable SessionHolder<?> session, Intent intent) {
+    int maybePrefetchResources(@Nullable SessionHolder session, Intent intent) {
         ThreadUtils.assertOnUiThread();
 
         if (!mClientManager.getAllowResourcePrefetchForSession(session)) return 0;
 
-        List<Uri> resourceList = intent.getParcelableArrayListExtra(RESOURCE_PREFETCH_URL_LIST_KEY);
-        Uri referrer = intent.getParcelableExtra(PARALLEL_REQUEST_REFERRER_KEY);
-        int policy =
-                intent.getIntExtra(PARALLEL_REQUEST_REFERRER_POLICY_KEY, ReferrerPolicy.DEFAULT);
+        if (IntentHandler.hasAnyIncognitoExtra(intent.getExtras())) {
+            // The prewarming logic below is hard-coded to the regular profile.
+            return 0;
+        }
 
+        List<Uri> resourceList =
+                IntentUtils.getParcelableArrayListExtra(intent, RESOURCE_PREFETCH_URL_LIST_KEY);
+        Uri referrer = IntentUtils.safeGetParcelableExtra(intent, PARALLEL_REQUEST_REFERRER_KEY);
         if (resourceList == null || referrer == null) return 0;
+
+        int policy =
+                IntentUtils.safeGetIntExtra(
+                        intent, PARALLEL_REQUEST_REFERRER_POLICY_KEY, ReferrerPolicy.DEFAULT);
         if (policy < 0 || policy > ReferrerPolicy.MAX_VALUE) policy = ReferrerPolicy.DEFAULT;
         Origin origin = Origin.create(referrer);
         if (origin == null) return 0;
@@ -1370,7 +1346,7 @@ public class CustomTabsConnection {
      * @return Whether {@code session} can create a parallel request for a given {@code referrer}.
      */
     @VisibleForTesting
-    boolean canDoParallelRequest(@Nullable SessionHolder<?> session, Uri referrer) {
+    boolean canDoParallelRequest(@Nullable SessionHolder session, Uri referrer) {
         ThreadUtils.assertOnUiThread();
         Origin origin = Origin.create(referrer);
         if (origin == null) return false;
@@ -1380,41 +1356,89 @@ public class CustomTabsConnection {
     /**
      * @see ClientManager#shouldHideDomainForSession(SessionHolder)
      */
-    public boolean shouldHideDomainForSession(SessionHolder<?> session) {
+    public boolean shouldHideDomainForSession(SessionHolder session) {
         return mClientManager.shouldHideDomainForSession(session);
     }
 
     /**
      * @see ClientManager#shouldSpeculateLoadOnCellularForSession(SessionHolder)
      */
-    public boolean shouldSpeculateLoadOnCellularForSession(SessionHolder<?> session) {
+    public boolean shouldSpeculateLoadOnCellularForSession(SessionHolder session) {
         return mClientManager.shouldSpeculateLoadOnCellularForSession(session);
     }
 
     /**
      * @see ClientManager#getCanUseHiddenTab(SessionHolder)
      */
-    public boolean canUseHiddenTabForSession(SessionHolder<?> session) {
+    public boolean canUseHiddenTabForSession(SessionHolder session) {
         return mClientManager.getCanUseHiddenTab(session);
     }
 
     /**
      * @see ClientManager#shouldSendNavigationInfoForSession(SessionHolder)
      */
-    public boolean shouldSendNavigationInfoForSession(@Nullable SessionHolder<?> session) {
+    public boolean shouldSendNavigationInfoForSession(@Nullable SessionHolder session) {
         return mClientManager.shouldSendNavigationInfoForSession(session);
     }
 
     /**
      * @see ClientManager#shouldSendBottomBarScrollStateForSession(SessionHolder)
      */
-    public boolean shouldSendBottomBarScrollStateForSession(SessionHolder<?> session) {
+    public boolean shouldSendBottomBarScrollStateForSession(SessionHolder session) {
         return mClientManager.shouldSendBottomBarScrollStateForSession(session);
     }
 
     /** See {@link ClientManager#getClientPackageNameForSession(SessionHolder)} */
-    public @Nullable String getClientPackageNameForSession(@Nullable SessionHolder<?> session) {
+    public @Nullable String getClientPackageNameForSession(@Nullable SessionHolder session) {
         return mClientManager.getClientPackageNameForSession(session);
+    }
+
+    /** See {@link ClientManager#getClientUidForSession(SessionHolder)} */
+    public int getClientUidForSession(@Nullable SessionHolder session) {
+        return mClientManager.getClientUidForSession(session);
+    }
+
+    /** See {@link ClientManager#getClientPidForSession(SessionHolder)} */
+    public int getClientPidForSession(@Nullable SessionHolder session) {
+        return mClientManager.getClientPidForSession(session);
+    }
+
+    /** Extracts the target network from the intent if the caller has the required permissions. */
+    public @Nullable Network extractTargetNetwork(Intent intent, @Nullable SessionHolder session) {
+        Network network =
+                IntentUtils.safeGetParcelableExtra(intent, CustomTabsIntent.EXTRA_NETWORK);
+        if (network == null) return null;
+
+        int uid = mClientManager.getClientUidForSession(session);
+        int pid = mClientManager.getClientPidForSession(session);
+        String callerPackageName = mClientManager.getClientPackageNameForSession(session);
+        String callerIdentity =
+                callerPackageName != null
+                        ? String.format(
+                                Locale.US, "%s (UID %d, PID %d)", callerPackageName, uid, pid)
+                        : String.format(Locale.US, "UID %d, PID %d", uid, pid);
+
+        Context context = ContextUtils.getApplicationContext();
+        boolean hasPermission =
+                context.checkPermission("android.permission.MAINLINE_NETWORK_STACK", pid, uid)
+                                == PackageManager.PERMISSION_GRANTED
+                        || context.checkPermission("android.permission.NETWORK_SETTINGS", pid, uid)
+                                == PackageManager.PERMISSION_GRANTED;
+
+        if (!hasPermission) {
+            Log.w(
+                    TAG,
+                    "Stripping EXTRA_NETWORK: caller %s does not have the required network"
+                            + " permission. The Custom Tab will use the default network.",
+                    callerIdentity);
+            return null;
+        }
+
+        Log.i(
+                TAG,
+                "Allowed to use EXTRA_NETWORK: caller %s has required network permission.",
+                callerIdentity);
+        return network;
     }
 
     /**
@@ -1425,48 +1449,45 @@ public class CustomTabsConnection {
         return ExternalAuthUtils.getInstance().isGoogleSigned(packageName);
     }
 
-    void setIgnoreUrlFragmentsForSession(SessionHolder<?> session, boolean value) {
+    void setIgnoreUrlFragmentsForSession(SessionHolder session, boolean value) {
         mClientManager.setIgnoreFragmentsForSession(session, value);
     }
 
     @VisibleForTesting
-    boolean getIgnoreUrlFragmentsForSession(SessionHolder<?> session) {
+    boolean getIgnoreUrlFragmentsForSession(SessionHolder session) {
         return mClientManager.getIgnoreFragmentsForSession(session);
     }
 
     @VisibleForTesting
-    void setShouldSpeculateLoadOnCellularForSession(SessionHolder<?> session, boolean value) {
+    void setShouldSpeculateLoadOnCellularForSession(SessionHolder session, boolean value) {
         mClientManager.setSpeculateLoadOnCellularForSession(session, value);
     }
 
     @VisibleForTesting
-    public void setCanUseHiddenTabForSession(SessionHolder<?> session, boolean value) {
+    public void setCanUseHiddenTabForSession(SessionHolder session, boolean value) {
         mClientManager.setCanUseHiddenTab(session, value);
     }
 
     /** See {@link ClientManager#setSendNavigationInfoForSession(SessionHolder, boolean)}. */
-    void setSendNavigationInfoForSession(@Nullable SessionHolder<?> session, boolean send) {
+    void setSendNavigationInfoForSession(@Nullable SessionHolder session, boolean send) {
         mClientManager.setSendNavigationInfoForSession(session, send);
     }
 
     /**
      * Shows a toast about any possible sign in issues encountered during custom tab startup.
      *
-     * @param session The session that the corresponding custom tab is assigned to.
      * @param intent The intent that launched the custom tab.
      * @param profileProviderSupplier The supplier of the current profile.
      */
     void showSignInToastIfNecessary(
-            SessionHolder<?> session,
-            Intent intent,
-            Supplier<ProfileProvider> profileProviderSupplier) {}
+            Intent intent, Supplier<ProfileProvider> profileProviderSupplier) {}
 
     /**
      * Returns whether the app launching the CCT may display account mismatch notification UI.
      *
      * @param intent The intent that launched the custom tab.
      */
-    boolean isAppForAccountMismatchNotification(Intent intent) {
+    boolean isAppForAccountMismatchNotification(@Nullable Intent intent) {
         return false;
     }
 
@@ -1481,7 +1502,7 @@ public class CustomTabsConnection {
      * @return Whether the notification was shown or not.
      */
     boolean shouldShowAccountMismatchNotification(
-            Intent intent,
+            @Nullable Intent intent,
             Profile profile,
             String accountId,
             long lastShownTime,
@@ -1497,6 +1518,16 @@ public class CustomTabsConnection {
     @Nullable String getAppAccountName(Intent intent) {
         return null;
     }
+
+    /**
+     * Updates the account currently used by the external app for account preview.
+     *
+     * @param profile The current profile.
+     * @param intent The intent that launched the custom tab.
+     * @param clientPackageName The package name of the client app.
+     */
+    public void updateAppAccountForAccountPreview(
+            Profile profile, Intent intent, @Nullable String clientPackageName) {}
 
     /**
      * Sends a callback using {@link CustomTabsCallback} with the first run result if necessary.
@@ -1516,7 +1547,7 @@ public class CustomTabsConnection {
      *     available for sharing.
      */
     public void sendNavigationInfo(
-            @Nullable SessionHolder<?> session,
+            @Nullable SessionHolder session,
             String url,
             String title,
             @Nullable Uri snapshotPath) {}
@@ -1528,7 +1559,7 @@ public class CustomTabsConnection {
      * @param session The session that is linked with the custom tab.
      * @param hidden Whether the bottom bar is hidden or shown.
      */
-    public void onBottomBarScrollStateChanged(@Nullable SessionHolder<?> session, boolean hidden) {
+    public void onBottomBarScrollStateChanged(@Nullable SessionHolder session, boolean hidden) {
         Bundle args = new Bundle();
         args.putBoolean("hidden", hidden);
 
@@ -1537,8 +1568,22 @@ public class CustomTabsConnection {
         }
     }
 
+    /**
+     * Adds additional content to the Intent, if present.
+     *
+     * @param tabProvider The tab provider for which the content should be retrieved.
+     * @param dataProvider The data provider for which the content should be retrieved.
+     * @param outboundIntent The intent to add the content to.
+     * @param viewId The ID of the view clicked.
+     */
+    public void maybeAddAdditionalContentExtrasToOutboundIntent(
+            Supplier<@Nullable Tab> tabProvider,
+            BrowserServicesIntentDataProvider dataProvider,
+            Intent outboundIntent,
+            int viewId) {}
+
     /** Called when a resizable Custom Tab is resized. */
-    public void onResized(@Nullable SessionHolder<?> session, int height, int width) {
+    public void onResized(@Nullable SessionHolder session, int height, int width) {
         Bundle args = new Bundle();
         if (height != mPrevHeight) {
             args.putInt(ON_RESIZED_SIZE_EXTRA, height);
@@ -1557,14 +1602,14 @@ public class CustomTabsConnection {
         } catch (Exception e) {
             // Catching all exceptions is really bad, but we need it here,
             // because Android exposes us to client bugs by throwing a variety
-            // of exceptions. See crbug.com/517023.
+            // of exceptions. See crbug.com/40429993.
             return;
         }
         logCallback("onActivityResized()", "(" + height + "x" + width + ")");
     }
 
     /** Called when a Custom Tab is unminimized. */
-    public void onUnminimized(@Nullable SessionHolder<?> session) {
+    public void onUnminimized(@Nullable SessionHolder session) {
         Bundle args = new Bundle();
 
         BrowserCallbackWrapper callback = mClientManager.getCallbackForSession(session);
@@ -1574,14 +1619,14 @@ public class CustomTabsConnection {
         } catch (Exception e) {
             // Catching all exceptions is really bad, but we need it here,
             // because Android exposes us to client bugs by throwing a variety
-            // of exceptions. See crbug.com/517023.
+            // of exceptions. See crbug.com/40429993.
             return;
         }
         logCallback("onUnminimized()", args);
     }
 
     /** Called when a Custom Tab is minimized. */
-    public void onMinimized(@Nullable SessionHolder<?> session) {
+    public void onMinimized(@Nullable SessionHolder session) {
         Bundle args = new Bundle();
 
         BrowserCallbackWrapper callback = mClientManager.getCallbackForSession(session);
@@ -1591,7 +1636,7 @@ public class CustomTabsConnection {
         } catch (Exception e) {
             // Catching all exceptions is really bad, but we need it here,
             // because Android exposes us to client bugs by throwing a variety
-            // of exceptions. See crbug.com/517023.
+            // of exceptions. See crbug.com/40429993.
             return;
         }
         logCallback("onMinimized()", args);
@@ -1607,7 +1652,7 @@ public class CustomTabsConnection {
      * @param state The current layout state in which the Custom Tab is displayed.
      */
     public void onActivityLayout(
-            @Nullable SessionHolder<?> session,
+            @Nullable SessionHolder session,
             int left,
             int top,
             int right,
@@ -1631,15 +1676,15 @@ public class CustomTabsConnection {
         } catch (Exception e) {
             // Catching all exceptions is really bad, but we need it here,
             // because Android exposes us to client bugs by throwing a variety
-            // of exceptions. See crbug.com/517023.
+            // of exceptions. See crbug.com/40429993.
             return;
         }
     }
 
     /**
-     * @see {@link notifyNavigationEvent(SessionHolder, int, int)}
+     * @see #notifyNavigationEvent(SessionHolder, int, Integer)
      */
-    public boolean notifyNavigationEvent(@Nullable SessionHolder<?> session, int navigationEvent) {
+    public boolean notifyNavigationEvent(@Nullable SessionHolder session, int navigationEvent) {
         return notifyNavigationEvent(session, navigationEvent, /* errorCode= */ null);
     }
 
@@ -1655,7 +1700,7 @@ public class CustomTabsConnection {
      * @return true for success.
      */
     public boolean notifyNavigationEvent(
-            @Nullable SessionHolder<?> session, int navigationEvent, @Nullable Integer errorCode) {
+            @Nullable SessionHolder session, int navigationEvent, @Nullable Integer errorCode) {
         BrowserCallbackWrapper callback = mClientManager.getCallbackForSession(session);
         if (callback == null) return false;
         try {
@@ -1665,7 +1710,7 @@ public class CustomTabsConnection {
         } catch (Exception e) {
             // Catching all exceptions is really bad, but we need it here,
             // because Android exposes us to client bugs by throwing a variety
-            // of exceptions. See crbug.com/517023.
+            // of exceptions. See crbug.com/40429993.
             return false;
         }
         logCallback("onNavigationEvent()", navigationEvent);
@@ -1680,8 +1725,7 @@ public class CustomTabsConnection {
      * @return The {@link Bundle} to use as extra to {@link
      *     CustomTabsCallback#onNavigationEvent(int, Bundle)}
      */
-    protected Bundle getExtrasBundleForNavigationEventForSession(
-            @Nullable SessionHolder<?> session) {
+    protected Bundle getExtrasBundleForNavigationEventForSession(@Nullable SessionHolder session) {
         // SystemClock.uptimeMillis() is used here as it (as of June 2017) uses the same system call
         // as all the native side of Chrome, and this is the same clock used for page load metrics.
         Bundle extras = new Bundle();
@@ -1694,7 +1738,7 @@ public class CustomTabsConnection {
         final Bundle args = new Bundle(); // Empty one - safe to reuse for all the callbacks.
 
         // Notifies all the sessions, as warmup() is tied to a UID, not a session.
-        for (SessionHolder<?> session : mClientManager.uidToSessions(uid)) {
+        for (SessionHolder session : mClientManager.uidToSessions(uid)) {
             // TODO(crbug.com/40932858): Remove extra callback after its usage dwindles down.
             safeExtraCallback(session, ON_WARMUP_COMPLETED, null);
 
@@ -1705,7 +1749,7 @@ public class CustomTabsConnection {
             } catch (Exception e) {
                 // Catching all exceptions is really bad, but we need it here,
                 // because Android exposes us to client bugs by throwing a variety
-                // of exceptions. See crbug.com/517023.
+                // of exceptions. See crbug.com/40429993.
             }
         }
 
@@ -1745,10 +1789,7 @@ public class CustomTabsConnection {
      * @return Whether the metric has been dispatched to the client.
      */
     boolean notifySinglePageLoadMetric(
-            SessionHolder<?> session,
-            String metricName,
-            long navigationStartMicros,
-            long offsetMs) {
+            SessionHolder session, String metricName, long navigationStartMicros, long offsetMs) {
         return notifyPageLoadMetrics(
                 session,
                 createBundleWithNavigationStartAndPageLoadMetric(
@@ -1765,7 +1806,7 @@ public class CustomTabsConnection {
      * @param args Bundle containing metric information to update. Each item in the bundle should be
      *     a key specifying the metric name and the metric value as the value.
      */
-    boolean notifyPageLoadMetrics(SessionHolder<?> session, Bundle args) {
+    boolean notifyPageLoadMetrics(SessionHolder session, Bundle args) {
         if (!mClientManager.shouldGetPageLoadMetrics(session)) return false;
         if (safeExtraCallback(session, PAGE_LOAD_METRICS_CALLBACK, args)) {
             logPageLoadMetricsCallback(args);
@@ -1783,13 +1824,13 @@ public class CustomTabsConnection {
      * @return true if application was successfully notified. To protect Chrome exceptions in the
      *     client application are swallowed and false is returned.
      */
-    public boolean notifyOpenInBrowser(SessionHolder<?> session, Tab tab) {
+    public boolean notifyOpenInBrowser(@Nullable SessionHolder session, Tab tab) {
         EngagementSignalsHandler engagementSignalsHandler = getEngagementSignalsHandler(session);
-        if (tab != null && engagementSignalsHandler != null) {
+        if (engagementSignalsHandler != null) {
             engagementSignalsHandler.notifyOpenInBrowser(tab);
         }
         // Reset the client data header for the WebContents since it's not a CCT tab anymore.
-        if (tab != null && tab.getWebContents() != null) {
+        if (tab.getWebContents() != null) {
             CustomTabsConnectionJni.get().setClientDataHeader(tab.getWebContents(), "");
         }
         return safeExtraCallback(
@@ -1800,12 +1841,12 @@ public class CustomTabsConnection {
 
     /**
      * Wraps calling extraCallback in a try/catch so exceptions thrown by the host app don't crash
-     * Chrome. See https://crbug.com/517023.
+     * Chrome. See https://crbug.com/40429993.
      */
     // The string passed is safe since it is a method name.
     @SuppressWarnings("NoDynamicStringsInTraceEventCheck")
     protected boolean safeExtraCallback(
-            @Nullable SessionHolder<?> session, String callbackName, @Nullable Bundle args) {
+            @Nullable SessionHolder session, String callbackName, @Nullable Bundle args) {
         BrowserCallbackWrapper callback = mClientManager.getCallbackForSession(session);
         if (callback == null) return false;
 
@@ -1819,7 +1860,7 @@ public class CustomTabsConnection {
     }
 
     /**
-     * Calls {@link CustomTabsCallback#extraCallbackWithResult)}. Wraps calling
+     * Calls {@link CustomTabsCallback#extraCallbackWithResult}. Wraps calling
      * sendExtraCallbackWithResult in a try/catch so that exceptions thrown by the host app don't
      * crash Chrome.
      */
@@ -1849,7 +1890,7 @@ public class CustomTabsConnection {
      * @param intent Intent describing the service to bind to.
      * @return true for success.
      */
-    boolean keepAliveForSession(@Nullable SessionHolder<?> session, @Nullable Intent intent) {
+    boolean keepAliveForSession(@Nullable SessionHolder session, @Nullable Intent intent) {
         return mClientManager.keepAliveForSession(session, intent);
     }
 
@@ -1860,7 +1901,7 @@ public class CustomTabsConnection {
      *
      * @param session The Binder object identifying the session.
      */
-    void dontKeepAliveForSession(@Nullable SessionHolder<?> session) {
+    void dontKeepAliveForSession(@Nullable SessionHolder session) {
         mClientManager.dontKeepAliveForSession(session);
     }
 
@@ -1921,7 +1962,7 @@ public class CustomTabsConnection {
         // optimistically assume it is. Otherwise we would effectively disable CCT warmup
         // on these devices.
         if (!workaroundAvailable) return true;
-        return isBackgroundProcess(pid);
+        return !isBackgroundProcess(pid);
     }
 
     void cleanupAllForTesting() {
@@ -1939,7 +1980,23 @@ public class CustomTabsConnection {
     void cleanUpSession(final CustomTabsSessionToken session) {
         PostTask.runOrPostTask(
                 TaskTraits.UI_DEFAULT,
-                () -> mClientManager.cleanupSession(new SessionHolder<>(session)));
+                () -> {
+                    SessionHolder holder = SessionHolder.of(session);
+                    closeCustomTabsForDeadClient(holder);
+                    mClientManager.cleanupSession(holder);
+                });
+    }
+
+    /** UI thread. Finishes network-bound Custom Tabs launched with {@code session}. */
+    private void closeCustomTabsForDeadClient(SessionHolder session) {
+        for (Activity activity : ApplicationStatus.getRunningActivities()) {
+            if (!(activity instanceof BaseCustomTabActivity cct)) continue;
+            BrowserServicesIntentDataProvider provider = cct.getIntentDataProvider();
+            if (provider == null || !provider.hasTargetNetwork()) continue;
+            if (!session.equals(provider.getSession())) continue;
+            if (cct.isFinishing()) continue;
+            cct.finishAndRemoveTask();
+        }
     }
 
     /**
@@ -1955,7 +2012,7 @@ public class CustomTabsConnection {
         }
     }
 
-    boolean maySpeculate(SessionHolder<?> session) {
+    boolean maySpeculate(SessionHolder session) {
         if (!DeviceClassManager.enablePrerendering()) {
             return false;
         }
@@ -1971,7 +2028,7 @@ public class CustomTabsConnection {
     }
 
     /** Cancels the speculation for a given session, or any session if null. */
-    public void cancelSpeculation(@Nullable SessionHolder<?> session) {
+    public void cancelSpeculation(@Nullable SessionHolder session) {
         ThreadUtils.assertOnUiThread();
         mHiddenTabHolder.destroyHiddenTab(session);
     }
@@ -1982,7 +2039,7 @@ public class CustomTabsConnection {
      * and starting a spare renderer.
      */
     private void startSpeculation(
-            SessionHolder<?> session,
+            SessionHolder session,
             String url,
             boolean useHiddenTab,
             @Nullable Bundle extras,
@@ -2004,7 +2061,7 @@ public class CustomTabsConnection {
 
     /** Creates a hidden tab and initiates a navigation. */
     private void launchUrlInHiddenTab(
-            SessionHolder<?> session,
+            SessionHolder session,
             Profile profile,
             String url,
             @Nullable Bundle extras,
@@ -2042,7 +2099,7 @@ public class CustomTabsConnection {
     /**
      * @return The referrer that is associated with the client owning the given session.
      */
-    public @Nullable Referrer getDefaultReferrerForSession(SessionHolder<?> session) {
+    public @Nullable Referrer getDefaultReferrerForSession(SessionHolder session) {
         return mClientManager.getDefaultReferrerForSession(session);
     }
 
@@ -2068,17 +2125,17 @@ public class CustomTabsConnection {
     public void setEngagementSignalsAvailableSupplier(
             CustomTabsSessionToken session, @Nullable Supplier<Boolean> supplier) {
         mClientManager.setEngagementSignalsAvailableSupplierForSession(
-                new SessionHolder<>(session), supplier);
+                SessionHolder.of(session), supplier);
     }
 
     public @Nullable EngagementSignalsHandler getEngagementSignalsHandler(
-            @Nullable SessionHolder<?> session) {
+            @Nullable SessionHolder session) {
         return mClientManager.getEngagementSignalsHandlerForSession(session);
     }
 
     @CalledByNative
     public static void notifyClientOfDetachedRequestCompletion(
-            SessionHolder<?> session, @JniType("std::string") String url, int status) {
+            SessionHolder session, @JniType("std::string") String url, int status) {
         if (!ChromeFeatureList.isEnabled(ChromeFeatureList.CCT_REPORT_PARALLEL_REQUEST_STATUS)) {
             return;
         }
@@ -2092,8 +2149,7 @@ public class CustomTabsConnection {
         }
     }
 
-    @VisibleForTesting
-    HiddenTabHolder.@Nullable SpeculationParams getSpeculationParamsForTesting() {
+    @Nullable SpeculationParams getSpeculationParamsForTesting() {
         return mHiddenTabHolder.getSpeculationParamsForTesting();
     }
 
@@ -2105,25 +2161,32 @@ public class CustomTabsConnection {
 
     public boolean receiveFile(
             CustomTabsSessionToken sessionToken, Uri uri, int purpose, @Nullable Bundle extras) {
+        if (ContextUtils.getApplicationContext()
+                        .checkUriPermission(
+                                uri,
+                                Binder.getCallingPid(),
+                                Binder.getCallingUid(),
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                != PackageManager.PERMISSION_GRANTED) {
+            logCall("receiveFile()", false);
+            return false;
+        }
+        SessionHolder session = SessionHolder.of(sessionToken);
+        if (!mClientManager.isSessionValid(session)) return false;
         return CustomTabsClientFileProcessor.getInstance()
-                .processFile(new SessionHolder<>(sessionToken), uri, purpose, extras);
-    }
-
-    public void setCustomTabIsInForeground(
-            @Nullable SessionHolder<?> session, boolean isInForeground) {
-        mClientManager.setCustomTabIsInForeground(session, isInForeground);
+                .processFile(session, uri, purpose, extras);
     }
 
     public boolean isEngagementSignalsApiAvailable(
             CustomTabsSessionToken sessionToken, Bundle extras) {
-        return isEngagementSignalsApiAvailableInternal(new SessionHolder<>(sessionToken));
+        return isEngagementSignalsApiAvailableInternal(SessionHolder.of(sessionToken));
     }
 
     public boolean setEngagementSignalsCallback(
             CustomTabsSessionToken sessionToken,
             EngagementSignalsCallback callback,
             Bundle extras) {
-        var session = new SessionHolder<>(sessionToken);
+        var session = SessionHolder.of(sessionToken);
         if (!isEngagementSignalsApiAvailableInternal(session)) return false;
 
         var engagementSignalsHandler =
@@ -2137,51 +2200,15 @@ public class CustomTabsConnection {
         return true;
     }
 
-    private boolean isEngagementSignalsApiAvailableInternal(SessionHolder<?> session) {
+    private boolean isEngagementSignalsApiAvailableInternal(SessionHolder session) {
         var supplier = mClientManager.getEngagementSignalsAvailableSupplierForSession(session);
         return supplier != null
                 ? supplier.get()
                 : PrivacyPreferencesManagerImpl.getInstance().isUsageAndCrashReportingPermitted();
     }
 
-    public boolean hasEngagementSignalsCallback(SessionHolder<?> session) {
+    public boolean hasEngagementSignalsCallback(SessionHolder session) {
         return mClientManager.getEngagementSignalsCallbackForSession(session) != null;
-    }
-
-    /** Whether a CustomTabs instance should include interactive Omnibox. */
-    public boolean shouldEnableOmniboxForIntent(BrowserServicesIntentDataProvider intentData) {
-        return false;
-    }
-
-    /**
-     * Returns an alternate handler for taps on the Custom Tabs Omnibox, or null if the default
-     * handler should be used.
-     */
-    // TODO(crbug.com/422969546): Remove this method once the new method is used.
-
-    public @Nullable Consumer<Tab> getAlternateOmniboxTapHandler(
-            BrowserServicesIntentDataProvider intentData) {
-        return null;
-    }
-
-    /**
-     * Returns an alternate handler for taps on the Custom Tabs Omnibox. The function returns true
-     * if the tap was handled, false otherwise.
-     */
-    // TODO(crbug.com/422969546): Rename to getAlternateOmniboxTapHandler once the old method is
-    // removed.
-    public Function<Tab, Boolean> getAlternateOmniboxTapHandlerWithVerification(
-            BrowserServicesIntentDataProvider intentData) {
-        return (tab) -> false;
-    }
-
-    /** Specifies what content should be presented by the CustomTabs instance in location bar. */
-    public @TitleVisibility int getTitleVisibilityState(
-            BrowserServicesIntentDataProvider intentData) {
-        if (shouldEnableOmniboxForIntent(intentData)) {
-            return CustomTabIntentDataProvider.TitleVisibility.HIDDEN;
-        }
-        return intentData.getTitleVisibilityState();
     }
 
     /**
@@ -2222,30 +2249,9 @@ public class CustomTabsConnection {
     }
 
     /**
-     * Called when text fragment lookups on the current page has completed.
-     *
-     * @param session session object.
-     * @param stateKey unique key for the embedder to keep track of the request.
-     * @param foundTextFragments text fragments from the initial request that were found on the
-     *     page.
-     */
-    @CalledByNative
-    private static void notifyClientOfTextFragmentLookupCompletion(
-            SessionHolder<?> session,
-            @JniType("std::string") String stateKey,
-            String[] foundTextFragments) {
-        getInstance()
-                .notifyClientOfTextFragmentLookupCompletionReportApp(
-                        session, stateKey, new ArrayList(Arrays.asList(foundTextFragments)));
-    }
-
-    protected void notifyClientOfTextFragmentLookupCompletionReportApp(
-            SessionHolder<?> session, String stateKey, ArrayList<String> foundTextFragments) {}
-
-    /**
      * @return The CalledWarmup state for the session.
      */
-    public @CalledWarmup int getWarmupState(@Nullable SessionHolder<?> session) {
+    public @CalledWarmup int getWarmupState(@Nullable SessionHolder session) {
         return mClientManager.getWarmupState(session);
     }
 
@@ -2257,17 +2263,17 @@ public class CustomTabsConnection {
     void cleanUpSession(AuthTabSessionToken session) {
         PostTask.runOrPostTask(
                 TaskTraits.UI_DEFAULT,
-                () -> mClientManager.cleanupSession(new SessionHolder<>(session)));
+                () -> mClientManager.cleanupSession(SessionHolder.of(session)));
     }
 
     public boolean newAuthTabSession(AuthTabSessionToken session) {
-        SessionHolder<AuthTabSessionToken> holder = new SessionHolder<>(session);
+        SessionHolder.AuthTab holder = SessionHolder.of(session);
         boolean success = newSessionInternal(holder);
         logCall("newSession()", success);
         return success;
     }
 
-    public boolean isSessionValid(SessionHolder<?> session) {
+    public boolean isSessionValid(SessionHolder session) {
         return mClientManager.isSessionValid(session);
     }
 
@@ -2281,7 +2287,7 @@ public class CustomTabsConnection {
     interface Natives {
         void createAndStartDetachedResourceRequest(
                 @JniType("Profile*") Profile profile,
-                @Nullable SessionHolder<?> session,
+                @Nullable SessionHolder session,
                 @JniType("std::string") @Nullable String packageName,
                 @JniType("std::string") String url,
                 @JniType("std::string") String origin,
@@ -2289,16 +2295,5 @@ public class CustomTabsConnection {
                 @DetachedResourceRequestMotivation int motivation);
 
         void setClientDataHeader(WebContents webContents, @JniType("std::string") String header);
-
-        void textFragmentLookup(
-                SessionHolder<?> session,
-                WebContents webContents,
-                @JniType("std::string") String stateKey,
-                String[] textFragment);
-
-        void textFragmentFindScrollAndHighlight(
-                SessionHolder<?> session,
-                WebContents webContents,
-                @JniType("std::string") String textFragment);
     }
 }

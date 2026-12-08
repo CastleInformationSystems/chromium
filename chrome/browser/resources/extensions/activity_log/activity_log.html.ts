@@ -4,6 +4,8 @@
 
 import {html} from '//resources/lit/v3_0/lit.rollup.js';
 
+import type {ServiceInterface} from '../service.js';
+
 import type {ExtensionsActivityLogElement} from './activity_log.js';
 
 export function getHtml(this: ExtensionsActivityLogElement) {
@@ -16,7 +18,8 @@ export function getHtml(this: ExtensionsActivityLogElement) {
           aria-label="$i18n{back}" @click="${this.onCloseButtonClick_}">
       </cr-icon-button>
       ${!this.isPlaceholder_() ? html`
-        <img id="icon" src="${this.getExtensionIconUrl_()}" alt="">` : ''}
+        <img id="icon" src="${this.getExtensionIconUrl_()}" alt="">
+      ` : ''}
       <div class="cr-title-text">
         ${this.getActivityLogHeading_()}
       </div>
@@ -29,12 +32,13 @@ export function getHtml(this: ExtensionsActivityLogElement) {
       <div>
         ${this.isHistoryTabSelected_() ? html`
           <activity-log-history extension-id="${this.extensionInfo.id}"
-              .delegate="${this.delegate}">
-          </activity-log-history>` : ''}
+              .delegate="${this.delegate as ServiceInterface}">
+          </activity-log-history>
+        ` : ''}
       </div>
       <div>
         <activity-log-stream extension-id="${this.extensionInfo.id}"
-            .delegate="${this.delegate}"
+            .delegate="${this.delegate as ServiceInterface}"
             ?hidden="${!this.isStreamTabSelected_()}">
         </activity-log-stream>
       </div>

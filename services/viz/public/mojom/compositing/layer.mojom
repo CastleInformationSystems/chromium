@@ -11,20 +11,20 @@ import "cc/mojom/paint_flags.mojom";
 import "cc/mojom/render_surface_reason.mojom";
 import "cc/mojom/synced_scroll_offset.mojom";
 import "cc/mojom/ui_resource_id.mojom";
-import "skia/public/mojom/skcolor4f.mojom";
-import "skia/public/mojom/skpath.mojom";
-import "services/viz/public/mojom/compositing/surface_range.mojom";
-import "ui/gfx/geometry/mojom/geometry.mojom";
-import "ui/gfx/mojom/mask_filter_info.mojom";
-import "ui/gfx/mojom/rrect_f.mojom";
 import "services/viz/public/mojom/compositing/copy_output_request.mojom";
 import "services/viz/public/mojom/compositing/filter_operations.mojom";
 import "services/viz/public/mojom/compositing/region_capture_bounds.mojom";
 import "services/viz/public/mojom/compositing/resource_id.mojom";
 import "services/viz/public/mojom/compositing/subtree_capture_id.mojom";
+import "services/viz/public/mojom/compositing/surface_range.mojom";
 import "services/viz/public/mojom/compositing/transferable_resource.mojom";
 import "services/viz/public/mojom/compositing/view_transition_element_resource_id.mojom";
-import "ui/gfx/mojom/display_color_spaces.mojom";
+import "skia/public/mojom/blend_mode.mojom";
+import "skia/public/mojom/skcolor4f.mojom";
+import "skia/public/mojom/skpath.mojom";
+import "ui/gfx/geometry/mojom/geometry.mojom";
+import "ui/gfx/mojom/mask_filter_info.mojom";
+import "ui/gfx/mojom/rrect_f.mojom";
 import "ui/gfx/mojom/transform.mojom";
 
 // Some properties on the Layer are rarely set, and so are bundled
@@ -121,8 +121,11 @@ struct TileDisplayLayerExtra {
   // Will be set to true for PictureLayers that use nearest neighbor filtering.
   bool nearest_neighbor;
 
-  // The color usage of the layer's content.
-  gfx.mojom.ContentColorUsage content_color_usage;
+  // Indicates whether the PictureLayer has an animated image update rect.
+  bool has_animated_image_update_rect;
+
+  // Indicates whether the PictureLayer has a non-animated image update rect.
+  bool has_non_animated_image_update_rect;
 
   // Valid rectangle in which anything is recorded and can be rastered from.
   // This is also used during AppendQuads to decide if a quad needs to be
@@ -227,7 +230,6 @@ struct NinePatchLayerExtra {
   gfx.mojom.PointF uv_top_left;
   gfx.mojom.PointF uv_bottom_right;
 };
-
 
 // Extra properties that are specific to a LayerImpl type.
 union LayerExtra {
@@ -334,8 +336,9 @@ struct AnchorPositionScrollData {
 
 // See blink::StickyPositionScrollingConstraints for documentation on this data.
 struct StickyPositionNodeData {
-  // Must be a valid index into the scroll tree.
-  int32 scroll_ancestor;
+  // At least one scroll ancestor must be a valid index into the scroll tree.
+  int32 x_scroll_ancestor;
+  int32 y_scroll_ancestor;
 
   // Additional fields derived from StickyPositionConstraint (which itself is
   // populated from StickyPositionScrollingConstraints).
@@ -504,9 +507,7 @@ struct EffectNode {
   SubtreeCaptureId subtree_capture_id;
   gfx.mojom.Size subtree_size;
 
-  // This is an SkBlendMode, which has no mojom definition yet. Must be manually
-  // validated to be no greater than SkBlendMode::kLastMode.
-  uint32 blend_mode;
+  skia.mojom.BlendMode blend_mode;
 
   // The index of the ancestor EffectNode which induces a render surface. Must
   // be a valid index in the same effect tree.
@@ -548,7 +549,6 @@ struct EffectNode {
   // Whether the contents should continue to be visible when rotated such that
   // its back face is facing toward the camera. It's true by default.
   bool double_sided;
-  bool trilinear_filtering;
 
   // TODO(crbug.com/40461368): Delete this after implementation of
   // SetHideLayerAndSubtree is cleaned up.

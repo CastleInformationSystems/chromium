@@ -23,6 +23,7 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/download/download_core_service.h"
 #include "chrome/browser/download/download_core_service_factory.h"
+#include "chrome/browser/lifetime/application_lifetime_desktop.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/nuke_profile_directory_utils.h"
@@ -32,10 +33,9 @@
 #include "chrome/browser/profiles/profiles_state.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/sync/sync_service_factory.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
 #include "chrome/browser/web_applications/os_integration/web_app_shortcut.h"
 #include "chrome/common/pref_names.h"
 #include "components/keep_alive_registry/keep_alive_types.h"
@@ -63,7 +63,7 @@ void ProfileCleanedUp(base::Value profile_path_value) {
 // It is called when every ephemeral profile is handled.
 void RemoveFromLastActiveProfilesPrefList(const base::FilePath& path) {
   PrefService* local_state = g_browser_process->local_state();
-  DCHECK(local_state);
+  CHECK(local_state, base::NotFatalUntil::M162);
   ScopedListPrefUpdate update(local_state, prefs::kProfilesLastActive);
   base::ListValue& profile_list = update.Get();
   base::Value entry_value = base::Value(path.BaseName().AsUTF8Unsafe());
@@ -122,8 +122,9 @@ void DeleteProfileHelper::MaybeScheduleProfileForDeletion(
   }
   ProfileMetrics::LogProfileDeleteUser(deletion_source);
 
-  DCHECK(profiles::IsMultipleProfilesEnabled());
-  DCHECK(!IsProfileDirectoryMarkedForDeletion(profile_dir));
+  CHECK(profiles::IsMultipleProfilesEnabled(), base::NotFatalUntil::M162);
+  CHECK(!IsProfileDirectoryMarkedForDeletion(profile_dir),
+        base::NotFatalUntil::M162);
 
   // When this is called all browser windows may be about to be destroyed
   // (but still exist in BrowserList), which means shutdown may be about to
@@ -141,7 +142,7 @@ void DeleteProfileHelper::MaybeScheduleProfileForDeletion(
         DownloadCoreServiceFactory::GetForBrowserContext(profile);
     service->CancelDownloads(
         DownloadCoreService::CancelDownloadsTrigger::kProfileDeletion);
-    DCHECK_EQ(0, service->BlockingShutdownCount());
+    CHECK_EQ(0, service->BlockingShutdownCount(), base::NotFatalUntil::M162);
 
     // Take a ScopedProfileKeepAlive for the the deletion process to avoid the
     // profile from being randomly unloaded.
@@ -171,10 +172,13 @@ void DeleteProfileHelper::MaybeScheduleProfileForDeletion(
 void DeleteProfileHelper::ScheduleEphemeralProfileForDeletion(
     const base::FilePath& profile_dir,
     std::unique_ptr<ScopedProfileKeepAlive> keep_alive) {
-  DCHECK(IsRegisteredAsEphemeral(
-      &profile_manager_->GetProfileAttributesStorage(), profile_dir));
-  DCHECK_EQ(0u, chrome::GetBrowserCount(
-                    profile_manager_->GetProfileByPath(profile_dir)));
+  CHECK(IsRegisteredAsEphemeral(
+            &profile_manager_->GetProfileAttributesStorage(), profile_dir),
+        base::NotFatalUntil::M162);
+  auto* browser_collection = ProfileBrowserCollection::GetForProfile(
+      profile_manager_->GetProfileByPath(profile_dir));
+  CHECK_EQ(0u, browser_collection ? browser_collection->GetSize() : 0u,
+           base::NotFatalUntil::M162);
   std::optional<base::FilePath> new_active_profile_dir =
       profile_manager_->FindLastActiveProfile(base::BindRepeating(
           [](const base::FilePath& profile_dir, ProfileAttributesEntry* entry) {
@@ -184,7 +188,7 @@ void DeleteProfileHelper::ScheduleEphemeralProfileForDeletion(
   if (!new_active_profile_dir.has_value())
     new_active_profile_dir =
         profile_manager_->GenerateNextProfileDirectoryPath();
-  DCHECK(!new_active_profile_dir->empty());
+  CHECK(!new_active_profile_dir->empty(), base::NotFatalUntil::M162);
   RemoveFromLastActiveProfilesPrefList(profile_dir);
 
   FinishDeletingProfile(profile_dir, new_active_profile_dir.value(),
@@ -225,7 +229,8 @@ void DeleteProfileHelper::CleanUpEphemeralProfiles() {
   }
 
   for (const base::FilePath& profile_path : profiles_to_delete) {
-    DCHECK(!profile_manager_->GetProfileByPath(profile_path));
+    CHECK(!profile_manager_->GetProfileByPath(profile_path),
+          base::NotFatalUntil::M162);
     base::ThreadPool::PostTask(
         FROM_HERE,
         {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
@@ -245,7 +250,7 @@ void DeleteProfileHelper::CleanUpEphemeralProfiles() {
 
 void DeleteProfileHelper::CleanUpDeletedProfiles() {
   PrefService* local_state = g_browser_process->local_state();
-  DCHECK(local_state);
+  CHECK(local_state, base::NotFatalUntil::M162);
 
   // Clone the list because calling `ProfileCleanedUp()` inside the loop will
   // modify the preference, which would invalidate an iterator over the
@@ -264,7 +269,8 @@ void DeleteProfileHelper::CleanUpDeletedProfiles() {
     }
 
     if (is_valid_path) {
-      DCHECK(!profile_manager_->GetProfileByPath(*profile_path));
+      CHECK(!profile_manager_->GetProfileByPath(*profile_path),
+            base::NotFatalUntil::M162);
       base::ThreadPool::PostTask(
           FROM_HERE,
           {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
@@ -296,7 +302,7 @@ void DeleteProfileHelper::EnsureActiveProfileExistsBeforeDeletion(
     std::unique_ptr<ScopedProfileKeepAlive> profile_keep_alive,
     ProfileLoadedCallback callback,
     const base::FilePath& profile_dir) {
-  DCHECK(keep_alive);
+  CHECK(keep_alive, base::NotFatalUntil::M162);
   // In case we delete non-active profile and current profile is valid, proceed.
   const base::FilePath last_used_profile_path =
       profile_manager_->GetLastUsedProfileDir();
@@ -450,7 +456,9 @@ void DeleteProfileHelper::OnNewActiveProfileInitialized(
     std::unique_ptr<ScopedKeepAlive> keep_alive,
     std::unique_ptr<ScopedProfileKeepAlive> profile_keep_alive,
     Profile* loaded_profile) {
-  DCHECK(keep_alive);
+  CHECK(keep_alive, base::NotFatalUntil::M162);
+  // TODO(crbug.com/576495582): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(loaded_profile);
   if (IsProfileDirectoryMarkedForDeletion(new_active_profile_path)) {
     // If the profile we tried to load as the next active profile has been

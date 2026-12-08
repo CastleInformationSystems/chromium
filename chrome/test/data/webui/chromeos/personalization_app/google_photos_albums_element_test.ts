@@ -7,7 +7,7 @@ import 'chrome://personalization/strings.m.js';
 import type {GooglePhotosAlbum, SetErrorAction, WallpaperGridItemElement} from 'chrome://personalization/js/personalization_app.js';
 import {fetchGooglePhotosAlbums, fetchGooglePhotosEnabled, fetchGooglePhotosSharedAlbums, getCountText, GooglePhotosAlbumsElement, PersonalizationActionName, PersonalizationRouterElement} from 'chrome://personalization/js/personalization_app.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
-import {assertDeepEquals, assertEquals, assertGT, assertNotEquals} from 'chrome://webui-test/chai_assert.js';
+import {assertDeepEquals, assertEquals, assertFalse, assertGT, assertNotEquals} from 'chrome://webui-test/chai_assert.js';
 import {waitAfterNextRender} from 'chrome://webui-test/polymer_test_util.js';
 import {TestMock} from 'chrome://webui-test/test_mock.js';
 
@@ -66,7 +66,7 @@ suite('GooglePhotosAlbumsElementTest', function() {
         title: 'Album 0',
         photoCount: 0,
         preview: createSvgDataUrl('svg-0'),
-        timestamp: {internalValue: BigInt(`13318040939308000`)},
+        timestamp: {internalValue: BigInt('13318040939308000')},
         isShared: false,
       },
       {
@@ -74,7 +74,7 @@ suite('GooglePhotosAlbumsElementTest', function() {
         title: 'Album 1',
         photoCount: 1,
         preview: createSvgDataUrl('svg-1'),
-        timestamp: {internalValue: BigInt(`13318040939307000`)},
+        timestamp: {internalValue: BigInt('13318040939307000')},
         isShared: false,
       },
       {
@@ -82,7 +82,7 @@ suite('GooglePhotosAlbumsElementTest', function() {
         title: 'Album 2',
         photoCount: 2,
         preview: createSvgDataUrl('svg-2'),
-        timestamp: {internalValue: BigInt(`13318040939306000`)},
+        timestamp: {internalValue: BigInt('13318040939306000')},
         isShared: false,
       },
     ];
@@ -173,7 +173,7 @@ suite('GooglePhotosAlbumsElementTest', function() {
           personalizationStore.data.error!.dismiss!.callback = resolve;
         });
         googlePhotosAlbumsElement.hidden = true;
-        assertEquals(await dismissCallbackPromise, /*fromUser=*/ false);
+        assertFalse(await dismissCallbackPromise);
         await new Promise<void>(resolve => setTimeout(resolve));
         assertEquals(
             wallpaperProvider.getCallCount('fetchGooglePhotosAlbums'), 0);

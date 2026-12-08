@@ -20,8 +20,8 @@ source_set("on_device_translation") {
     "translation_manager_impl.h",
   ]
   public_deps = [
-    "//chrome/browser:browser_public_dependencies",
     "//components/on_device_translation:public",
+    "//components/on_device_translation/service:service_launcher",
   ]
   deps = [
     "//base",
@@ -32,6 +32,7 @@ source_set("on_device_translation") {
     "//components/content_settings/core/browser",
     "//components/keyed_service/content",
     "//components/on_device_translation",
+    "//components/on_device_translation:metrics",
     "//components/on_device_translation/public/mojom",
     "//components/on_device_translation/service:on_device_translation_service",
     "//components/permissions",
@@ -42,7 +43,6 @@ source_set("on_device_translation") {
   if (is_chromeos) {
     deps += [ "//chromeos/ash/components/dbus/image_loader" ]
   }
-  configs += [ "//build/config/compiler:wexit_time_destructors" ]
 }
 
 source_set("unit_tests") {
@@ -56,8 +56,8 @@ source_set("unit_tests") {
     ":on_device_translation",
     "//base",
     "//base/test:test_support",
-    "//chrome/browser",
     "//chrome/test:test_support",
+    "//chrome/test/base:testing_browser_process",
     "//components/component_updater:test_support",
     "//components/crx_file",
     "//components/language/core/browser",
@@ -76,6 +76,27 @@ source_set("unit_tests") {
   }
 }
 
+source_set("browser_tests") {
+  testonly = true
+  sources = [ "on_device_translation_browsertest.cc" ]
+  defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+  deps = [
+    ":on_device_translation",
+    ":test_support",
+    "//base",
+    "//base/test:test_support",
+    "//chrome/browser",
+    "//chrome/browser:browser_process",
+    "//chrome/test:test_support",
+    "//components/on_device_translation",
+    "//components/on_device_translation:test_support",
+    "//components/on_device_translation/service:test_support",
+    "//components/optimization_guide/core:ondevice_test_support",
+    "//content/test:test_support",
+    "//testing/gmock",
+  ]
+}
+
 source_set("test_support") {
   testonly = true
   sources = [
@@ -89,7 +110,6 @@ source_set("test_support") {
     "//base/test:test_support",
     "//chrome/browser",
     "//chrome/browser:browser_process",
-    "//chrome/browser/ui",
     "//components/on_device_translation",
     "//components/on_device_translation/service:test_support",
     "//content/test:test_support",

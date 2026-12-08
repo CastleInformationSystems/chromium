@@ -10,15 +10,16 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/auto_reset.h"
 #include "base/containers/span.h"
 #include "extensions/browser/api/declarative_net_request/file_backed_ruleset_source.h"
 #include "extensions/browser/api/declarative_net_request/flat/extension_ruleset_generated.h"
-#include "extensions/browser/api/web_request/web_request_resource_type.h"
 #include "extensions/common/api/declarative_net_request.h"
 #include "extensions/common/api/declarative_net_request/constants.h"
+#include "extensions/common/api/web_request/web_request_resource_type.h"
 #include "extensions/common/extension.h"
 #include "third_party/re2/src/re2/re2.h"
 
@@ -141,6 +142,9 @@ int GetRegexRuleLimit();
 // Returns the per-extension maximum amount of disabled static rules.
 int GetDisabledStaticRuleLimit();
 
+// Returns the maximum size, in bytes, of a JSON ruleset file.
+size_t GetMaximumRulesetFileSize();
+
 // Test helpers to override the various rule limits until the returned value is
 // in scope.
 using ScopedRuleLimitOverride = base::AutoReset<int>;
@@ -160,11 +164,17 @@ ScopedRuleLimitOverride CreateScopedUnsafeSessionRuleLimitOverrideForTesting(
 ScopedRuleLimitOverride CreateScopedDisabledStaticRuleLimitOverrideForTesting(
     int limit);
 
+base::AutoReset<size_t> CreateScopedMaxRulesetSizeOverrideForTesting(
+    size_t maximum_size);
+
 // Helper to convert a flatbufffers::String to a string-like object with type T.
 template <typename T>
 T CreateString(const flatbuffers::String& str) {
   return T(str.c_str(), str.size());
 }
+
+// Returns true if the given `id` corresponds to a static ruleset.
+bool IsRulesetStatic(const RulesetID& id);
 
 // Returns the number of static rules enabled for the specified
 // `composite_matcher`.
@@ -211,6 +221,14 @@ bool IsResponseHeaderMatchingEnabled();
 // Returns if the browser has enabled regex substitutions (and filtering) for
 // modifyHeaders rules.
 bool IsHeaderSubstitutionEnabled();
+
+// Returns whether the values of the response header `header_name` can be
+// matched by a rule's `responseHeaders` or `excludedResponseHeaders` conditions
+// even if the extension doesn't have host permissions for the request. Since
+// this is called at indexing time, any changes for this function requires
+// updating the `kIndexedRulesetFormatVersion`.
+bool CanMatchResponseHeaderValuesWithoutHostPermissions(
+    std::string_view header_name);
 
 }  // namespace declarative_net_request
 }  // namespace extensions

@@ -8,11 +8,17 @@
 #include <vector>
 
 #include "base/feature_list.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/scoped_observation.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
+#include "base/time/time.h"
+#include "base/values.h"
 #include "chrome/browser/browser_features.h"
 #include "chrome/browser/new_tab_page/new_tab_page_util.h"
+#include "chrome/browser/new_tab_page/prefs/ntp_pref_names.h"
 #include "chrome/browser/ntp_tiles/chrome_most_visited_sites_factory.h"
+#include "chrome/browser/page_load_metrics/chrome_navigation_initiator.h"
 #include "chrome/browser/predictors/loading_predictor.h"
 #include "chrome/browser/predictors/loading_predictor_config.h"
 #include "chrome/browser/predictors/loading_predictor_factory.h"
@@ -20,22 +26,32 @@
 #include "chrome/browser/preloading/new_tab_page_preload/new_tab_page_preload_pipeline_manager.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
-#include "chrome/browser/ui/tabs/public/tab_features.h"
-#include "chrome/browser/ui/webui/new_tab_page/ntp_pref_names.h"
 #include "chrome/browser/ui/webui/webui_embedding_context.h"
-#include "chrome/browser/web_applications/preinstalled_web_app_manager.h"
-#include "chrome/browser/web_applications/web_app_provider.h"
+#include "chrome/grit/generated_resources.h"
 #include "components/history/core/browser/features.h"
 #include "components/ntp_tiles/constants.h"
 #include "components/ntp_tiles/most_visited_sites.h"
+#include "components/ntp_tiles/ntp_tile_impression.h"
 #include "components/ntp_tiles/tile_type.h"
-#include "components/page_load_metrics/browser/navigation_handle_user_data.h"
+#include "components/page_load_metrics/browser/navigation_initiator.h"
 #include "components/prefs/pref_service.h"
 #include "components/search/ntp_features.h"
 #include "components/search_engines/template_url_service.h"
+#include "components/strings/grit/components_strings.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
+#include "services/network/public/cpp/constants.h"
+#include "ui/base/accelerators/accelerator.h"
+#include "ui/base/l10n/l10n_util.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+#include "ui/base/page_transition_types.h"
+#include "ui/base/webui/web_ui_util.h"
 #include "ui/base/window_open_disposition_utils.h"
+
+#if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/web_applications/preinstalled_web_app_manager.h"
+#include "chrome/browser/web_applications/web_app_provider.h"
+#endif
 
 namespace {
 
@@ -48,7 +64,7 @@ ntp_tiles::NTPTileImpression MakeNTPTileImpression(
       /*title_source=*/
       static_cast<ntp_tiles::TileTitleSource>(tile.title_source),
       /*visual_type=*/
-      ntp_tiles::TileVisualType::ICON_REAL /* unused on desktop */,
+      ntp_tiles::ICON_REAL /* unused on desktop */,
       /*icon_type=*/favicon_base::IconType::kInvalid /* unused on desktop */,
       /*url_for_rappor=*/GURL() /* unused */);
 }
@@ -65,28 +81,95 @@ MostVisitedHandler::MostVisitedHandler(
     mojo::PendingRemote<most_visited::mojom::MostVisitedPage> pending_page,
     Profile* profile,
     content::WebContents* web_contents,
-    const GURL& ntp_url,
-    const base::Time& ntp_navigation_start_time)
+    std::unique_ptr<MostVisitedMetricsLogger> logger)
     : profile_(profile),
       most_visited_sites_(
           ChromeMostVisitedSitesFactory::NewForProfile(profile)),
       web_contents_(web_contents),
-      logger_(profile, ntp_url, ntp_navigation_start_time),
-      ntp_navigation_start_time_(ntp_navigation_start_time),
+      logger_(std::move(logger)),
       page_handler_(this, std::move(pending_page_handler)),
       page_(std::move(pending_page)) {
+  CHECK(logger_);
   most_visited_sites_->AddMostVisitedURLsObserver(
       this, ntp_tiles::kMaxNumMostVisited);
 
+// TODO(b/502297163): Implement for Android.
+#if !BUILDFLAG(IS_ANDROID)
   web_app::WebAppProvider* web_app_provider_ =
       web_app::WebAppProvider::GetForWebApps(profile);
   if (web_app_provider_) {
     preinstalled_web_app_observer_.Observe(
         &web_app_provider_->preinstalled_web_app_manager());
   }
+#endif
 }
 
 MostVisitedHandler::~MostVisitedHandler() = default;
+
+// static
+base::DictValue MostVisitedHandler::GetWebUIDataSourceDict() {
+  base::DictValue dict;
+
+  static constexpr webui::LocalizedString kStrings[] = {
+      {"addLinkTitle", IDS_NTP_CUSTOM_LINKS_ADD_SHORTCUT_TITLE},
+      {"editLinkTitle", IDS_NTP_CUSTOM_LINKS_EDIT_SHORTCUT},
+      {"viewLinkTitle", IDS_NTP_CUSTOM_LINKS_SHORTCUT_DETAILS_TITLE},
+      {"invalidUrl", IDS_NTP_CUSTOM_LINKS_INVALID_URL},
+      {"linkAddedMsg", IDS_NTP_CONFIRM_MSG_SHORTCUT_ADDED},
+      {"linkCancel", IDS_NTP_CUSTOM_LINKS_CANCEL},
+      {"linkCantCreate", IDS_NTP_CUSTOM_LINKS_CANT_CREATE},
+      {"linkCantEdit", IDS_NTP_CUSTOM_LINKS_CANT_EDIT},
+      {"viewLink", IDS_NTP_CUSTOM_LINKS_DETAILS},
+      {"linkDone", IDS_NTP_CUSTOM_LINKS_DONE},
+      {"linkEditedMsg", IDS_NTP_CONFIRM_MSG_SHORTCUT_EDITED},
+      {"linkRemove", IDS_NTP_CUSTOM_LINKS_REMOVE},
+      {"shortcutReorder", IDS_NTP_CUSTOM_LINKS_REORDER},
+      {"shortcutReorderA11y", IDS_NTP_SHORTCUT_REORDER_A11Y},
+      {"shortcutMovedA11y", IDS_NTP_SHORTCUT_MOVED_A11Y},
+      {"linkRemoveA11y", IDS_NTP_MOST_VISITED_SITES_REMOVE},
+      {"linkRemovedMsg", IDS_NTP_CONFIRM_MSG_SHORTCUT_REMOVED},
+      {"shortcutMoreActions", IDS_NTP_CUSTOM_LINKS_MORE_ACTIONS},
+      {"enterpriseShortcutSubtitle", IDS_NTP_ENTERPRISE_SHORTCUT_SUBTITLE},
+      {"nameField", IDS_NTP_CUSTOM_LINKS_NAME},
+      {"restoreDefaultLinks", IDS_NTP_CONFIRM_MSG_RESTORE_DEFAULTS},
+      {"restoreDefaultEnterpriseShortcuts",
+       IDS_NTP_CONFIRM_MSG_RESTORE_ENTERPRISE_DEFAULTS},
+      {"restoreThumbnailsShort", IDS_NEW_TAB_RESTORE_THUMBNAILS_SHORT_LINK},
+      {"shortcutAlreadyExists", IDS_NTP_CUSTOM_LINKS_ALREADY_EXISTS},
+      {"urlField", IDS_NTP_CUSTOM_LINKS_URL},
+      {"showMore", IDS_NTP_SHOW_MORE_BUTTON_LABEL},
+      {"showLess", IDS_NTP_SHOW_LESS_BUTTON_LABEL},
+      {"shortcutsInactivityRemovalMsg",
+       IDS_NTP_MOST_VISITED_SHORTCUTS_INACTIVITY_REMOVAL},
+      {"undo", IDS_NEW_TAB_UNDO_THUMBNAIL_REMOVE},
+  };
+  for (const auto& entry : kStrings) {
+    dict.Set(entry.name, l10n_util::GetStringUTF16(entry.id));
+  }
+
+  ui::Accelerator undo_accelerator(ui::VKEY_Z, ui::EF_PLATFORM_ACCELERATOR);
+  dict.Set("undoDescription",
+           l10n_util::GetStringFUTF16(IDS_UNDO_DESCRIPTION,
+                                      undo_accelerator.GetShortcutText()));
+
+  dict.Set("preconnectStartTimeThreshold",
+           features::kNewTabPagePreconnectStartDelayOnMouseHoverByMilliSeconds
+               .Get());
+  dict.Set(
+      "prefetchStartTimeThreshold",
+      features::kNewTabPagePrefetchStartDelayOnMouseHoverByMilliSeconds.Get());
+  dict.Set(
+      "prefetchTriggerEnabled",
+      base::FeatureList::IsEnabled(features::kNewTabPageTriggerForPrefetch));
+  dict.Set(
+      "prerenderOnPressEnabled",
+      base::FeatureList::IsEnabled(features::kNewTabPageTriggerForPrerender2));
+  dict.Set("mostVisitedHighDpiFaviconsEnabled",
+           base::FeatureList::IsEnabled(
+               ntp_features::kNtpMostVisitedHighDpiFavicons));
+
+  return dict;
+}
 
 void MostVisitedHandler::EnableTileTypes(
     const ntp_tiles::MostVisitedSites::EnableTileTypesOptions& options) {
@@ -106,8 +189,8 @@ void MostVisitedHandler::AddMostVisitedTile(
     bool success =
         most_visited_sites_->AddCustomLink(url, base::UTF8ToUTF16(title));
     std::move(callback).Run(success);
-    logger_.LogEvent(NTP_CUSTOMIZE_SHORTCUT_ADD,
-                     base::TimeDelta() /* unused */);
+    logger_->LogEvent(NTP_CUSTOMIZE_SHORTCUT_ADD,
+                      base::TimeDelta() /* unused */);
   }
 }
 
@@ -117,15 +200,15 @@ void MostVisitedHandler::DeleteMostVisitedTile(
   if (IsFromEnterpriseShortcut(tile->source)) {
     CHECK(most_visited_sites_->IsEnterpriseShortcutsEnabled());
     most_visited_sites_->DeleteEnterpriseShortcut(tile->url);
-    logger_.LogEvent(NTP_CUSTOMIZE_ENTERPRISE_SHORTCUT_REMOVE,
-                     base::TimeDelta() /* unused */);
+    logger_->LogEvent(NTP_CUSTOMIZE_ENTERPRISE_SHORTCUT_REMOVE,
+                      base::TimeDelta() /* unused */);
     return;
   }
 
   if (most_visited_sites_->IsCustomLinksEnabled()) {
     most_visited_sites_->DeleteCustomLink(tile->url);
-    logger_.LogEvent(NTP_CUSTOMIZE_SHORTCUT_REMOVE,
-                     base::TimeDelta() /* unused */);
+    logger_->LogEvent(NTP_CUSTOMIZE_SHORTCUT_REMOVE,
+                      base::TimeDelta() /* unused */);
   } else {
     most_visited_sites_->AddOrRemoveBlockedUrl(tile->url, true);
     last_blocklisted_ = tile->url;
@@ -137,15 +220,15 @@ void MostVisitedHandler::RestoreMostVisitedDefaults(
   if (IsFromEnterpriseShortcut(source)) {
     CHECK(most_visited_sites_->IsEnterpriseShortcutsEnabled());
     most_visited_sites_->RestoreEnterpriseShortcutsDefaults();
-    logger_.LogEvent(NTP_CUSTOMIZE_ENTERPRISE_SHORTCUT_RESTORE_ALL,
-                     base::TimeDelta() /* unused */);
+    logger_->LogEvent(NTP_CUSTOMIZE_ENTERPRISE_SHORTCUT_RESTORE_ALL,
+                      base::TimeDelta() /* unused */);
     return;
   }
 
   if (most_visited_sites_->IsCustomLinksEnabled()) {
     most_visited_sites_->UninitializeCustomLinks();
-    logger_.LogEvent(NTP_CUSTOMIZE_SHORTCUT_RESTORE_ALL,
-                     base::TimeDelta() /* unused */);
+    logger_->LogEvent(NTP_CUSTOMIZE_SHORTCUT_RESTORE_ALL,
+                      base::TimeDelta() /* unused */);
   } else {
     most_visited_sites_->ClearBlockedUrls();
   }
@@ -167,24 +250,24 @@ void MostVisitedHandler::UndoMostVisitedAutoRemoval() {
   DisableShortcutsAutoRemoval(profile_);
   // Set the pref to true to show the shortcuts.
   profile_->GetPrefs()->SetBoolean(ntp_prefs::kNtpShortcutsVisible, true);
-  logger_.LogEvent(NTP_SHORTCUTS_AUTO_REMOVE_UNDO,
-                   base::TimeDelta() /* unused */);
+  logger_->LogEvent(NTP_SHORTCUTS_AUTO_REMOVE_UNDO,
+                    base::TimeDelta() /* unused */);
 }
 
 void MostVisitedHandler::UndoMostVisitedTileAction(
     ntp_tiles::TileSource source) {
   if (IsFromEnterpriseShortcut(source)) {
     CHECK(most_visited_sites_->IsEnterpriseShortcutsEnabled());
-    logger_.LogEvent(NTP_CUSTOMIZE_ENTERPRISE_SHORTCUT_UNDO,
-                     base::TimeDelta() /* unused */);
+    logger_->LogEvent(NTP_CUSTOMIZE_ENTERPRISE_SHORTCUT_UNDO,
+                      base::TimeDelta() /* unused */);
     most_visited_sites_->UndoEnterpriseShortcutAction();
     return;
   }
 
   if (most_visited_sites_->IsCustomLinksEnabled()) {
     most_visited_sites_->UndoCustomLinkAction();
-    logger_.LogEvent(NTP_CUSTOMIZE_SHORTCUT_UNDO,
-                     base::TimeDelta() /* unused */);
+    logger_->LogEvent(NTP_CUSTOMIZE_SHORTCUT_UNDO,
+                      base::TimeDelta() /* unused */);
   } else if (last_blocklisted_.is_valid()) {
     most_visited_sites_->AddOrRemoveBlockedUrl(last_blocklisted_, false);
     last_blocklisted_ = GURL();
@@ -206,15 +289,15 @@ void MostVisitedHandler::UpdateMostVisitedTile(
     bool success = most_visited_sites_->UpdateEnterpriseShortcut(
         tile->url, base::UTF8ToUTF16(new_title));
     std::move(callback).Run(success);
-    logger_.LogEvent(NTP_CUSTOMIZE_ENTERPRISE_SHORTCUT_UPDATE,
-                     base::TimeDelta() /* unused */);
+    logger_->LogEvent(NTP_CUSTOMIZE_ENTERPRISE_SHORTCUT_UPDATE,
+                      base::TimeDelta() /* unused */);
   } else if (most_visited_sites_->IsCustomLinksEnabled()) {
     bool success = most_visited_sites_->UpdateCustomLink(
         tile->url, new_url != tile->url ? new_url : GURL(),
         base::UTF8ToUTF16(new_title));
     std::move(callback).Run(success);
-    logger_.LogEvent(NTP_CUSTOMIZE_SHORTCUT_UPDATE,
-                     base::TimeDelta() /* unused */);
+    logger_->LogEvent(NTP_CUSTOMIZE_SHORTCUT_UPDATE,
+                      base::TimeDelta() /* unused */);
   }
 }
 
@@ -224,17 +307,17 @@ void MostVisitedHandler::OnMostVisitedTilesRendered(
   // Update staleness info on tiles rendered.
   UpdateShortcutsStaleness(profile_);
   for (size_t i = 0; i < tiles.size(); i++) {
-    logger_.LogMostVisitedImpression(MakeNTPTileImpression(*tiles[i], i));
+    logger_->LogMostVisitedImpression(MakeNTPTileImpression(*tiles[i], i));
   }
   // This call flushes all most visited impression logs to UMA histograms.
   // Therefore, it must come last.
-  logger_.LogMostVisitedLoaded(
-      base::Time::FromMillisecondsSinceUnixEpoch(time) -
-          ntp_navigation_start_time_,
-      most_visited_sites_->IsTopSitesEnabled(),
+  bool is_expanded =
+      profile_->GetPrefs()->GetBoolean(ntp_prefs::kNtpShowAllMostVisitedTiles);
+  logger_->LogMostVisitedLoaded(
+      base::Milliseconds(time), most_visited_sites_->IsTopSitesEnabled(),
       most_visited_sites_->IsCustomLinksEnabled(),
       most_visited_sites_->IsEnterpriseShortcutsEnabled(),
-      most_visited_sites_->IsShortcutsVisible());
+      most_visited_sites_->IsShortcutsVisible(), is_expanded);
 }
 
 void MostVisitedHandler::OnMostVisitedTileNavigation(
@@ -246,11 +329,22 @@ void MostVisitedHandler::OnMostVisitedTileNavigation(
     bool meta_key,
     bool shift_key) {
   DisableShortcutsAutoRemoval(profile_);
-  logger_.LogMostVisitedNavigation(MakeNTPTileImpression(*tile, index));
+  logger_->LogMostVisitedNavigation(MakeNTPTileImpression(*tile, index));
 
-  WindowOpenDisposition disposition = ui::DispositionFromClick(
+  ui::mojom::WindowOpenDisposition disposition = ui::DispositionFromClick(
       /*middle_button=*/mouse_button == 1, alt_key, ctrl_key, meta_key,
       shift_key);
+
+  if (tile->url.is_valid() &&
+      disposition != ui::mojom::WindowOpenDisposition::kSaveToDisk &&
+      disposition != ui::mojom::WindowOpenDisposition::kIgnoreAction) {
+    if (PrefService* prefs = profile_->GetPrefs()) {
+      prefs->SetInt64(
+          ntp_prefs::kNtpMostVisitedTileNavigationCount,
+          prefs->GetInt64(ntp_prefs::kNtpMostVisitedTileNavigationCount) + 1);
+    }
+  }
+
   // Clicks on the MV tiles should be treated as if the user clicked on a
   // bookmark. This is consistent with Android's native implementation and
   // ensures the visit count for the MV entry is updated.
@@ -261,14 +355,13 @@ void MostVisitedHandler::OnMostVisitedTileNavigation(
   // is enabled.
   base::OnceCallback<void(content::NavigationHandle&)>
       navigation_handle_callback =
-          base::BindRepeating(&page_load_metrics::NavigationHandleUserData::
-                                  AttachNewTabPageNavigationHandleUserData);
+          page_load_metrics::NavigationInitiatorHolder::AttacherCallback(
+              chrome_navigation_initiator::kNewTabPage);
   web_contents_->OpenURL(
-      content::OpenURLParams(tile->url, content::Referrer(), disposition,
-                             tile->is_query_tile
-                                 ? ui::PAGE_TRANSITION_LINK
-                                 : ui::PAGE_TRANSITION_AUTO_BOOKMARK,
-                             /*is_renderer_initiated=*/false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          tile->url, disposition,
+          tile->is_query_tile ? ui::PAGE_TRANSITION_LINK
+                              : ui::PAGE_TRANSITION_AUTO_BOOKMARK),
       std::move(navigation_handle_callback));
 }
 
@@ -282,6 +375,10 @@ void MostVisitedHandler::SetMostVisitedExpandedState(bool is_expanded) {
   DisableShortcutsAutoRemoval(profile_);
   profile_->GetPrefs()->SetBoolean(ntp_prefs::kNtpShowAllMostVisitedTiles,
                                    is_expanded);
+  base::UmaHistogramEnumeration(
+      "NewTabPage.MostVisited.ShowActionsToggleClicked",
+      is_expanded ? MostVisitedShowActions::kShowMore
+                  : MostVisitedShowActions::kShowLess);
 }
 
 void MostVisitedHandler::PrerenderMostVisitedTile(
@@ -331,13 +428,20 @@ void MostVisitedHandler::PreconnectMostVisitedTile(
     return;
   }
 
+  if (PrefService* prefs = profile_->GetPrefs()) {
+    prefs->SetInt64(
+        ntp_prefs::kNtpMostVisitedTileHoverCount,
+        prefs->GetInt64(ntp_prefs::kNtpMostVisitedTileHoverCount) + 1);
+  }
+
   auto* loading_predictor =
       predictors::LoadingPredictorFactory::GetForProfile(profile_);
   if (loading_predictor) {
-    loading_predictor->PrepareForPageLoad(/*initiator_origin=*/std::nullopt,
-                                          tile->url,
-                                          predictors::HintOrigin::NEW_TAB_PAGE,
-                                          /*preconnectable=*/true);
+    loading_predictor->PrepareForPageLoad(
+        /*initiator_origin=*/std::nullopt, tile->url,
+        predictors::HintOrigin::NEW_TAB_PAGE,
+        network::GetNoOpNetworkRestrictionsId(),
+        /*preconnectable=*/true);
   }
 }
 
@@ -362,7 +466,12 @@ void MostVisitedHandler::OnURLsAvailable(
     const std::map<ntp_tiles::SectionType, ntp_tiles::NTPTilesVector>&
         sections) {
   // Filter out stale shortcuts and notify the UI to show the toast.
-  MaybeRemoveStaleShortcuts();
+  // If a removal was scheduled, return early to avoid sending stale tiles
+  // to the UI and causing a flicker. The scheduled task will trigger a
+  // fresh OnURLsAvailable call.
+  if (MaybeRemoveStaleShortcuts()) {
+    return;
+  }
   auto* template_url_service =
       TemplateURLServiceFactory::GetForProfile(profile_);
   auto result = most_visited::mojom::MostVisitedInfo::New();
@@ -402,45 +511,57 @@ void MostVisitedHandler::OnIconMadeAvailable(const GURL& site_url) {}
 NewTabPagePreloadPipelineManager*
 MostVisitedHandler::GetNewTabPagePreloadPipelineManager() {
   tabs::TabInterface* tab = webui::GetTabInterface(web_contents_);
-  return tab ? tab->GetTabFeatures()->new_tab_page_preload_pipeline_manager()
-             : nullptr;
+  return NewTabPagePreloadPipelineManager::From(tab);
 }
 
-void MostVisitedHandler::MaybeRemoveStaleShortcuts() {
+bool MostVisitedHandler::MaybeRemoveStaleShortcuts() {
   // Don't remove stale shortcuts if the feature is disabled.
   if (!base::FeatureList::IsEnabled(
           ntp_features::kNtpFeatureOptimizationShortcutsRemoval)) {
-    return;
+    return false;
   }
 
   // Don't remove stale shortcuts if the user has enterprise shortcuts.
   if (most_visited_sites_->IsEnterpriseShortcutsEnabled()) {
-    return;
+    return false;
   }
 
   // Remove shortcuts if they are enabled, visible, and the staleness count is
   // above the threshold.
   if (!profile_->GetPrefs()->GetBoolean(ntp_prefs::kNtpShortcutsVisible)) {
-    return;
+    return false;
   }
 
   if (profile_->GetPrefs()->GetBoolean(
           ntp_prefs::kNtpShortcutsAutoRemovalDisabled)) {
-    return;
+    return false;
   }
 
   if (profile_->GetPrefs()->GetInteger(ntp_prefs::kNtpShortcutsStalenessCount) <
       ntp_features::kStaleShortcutsCountThreshold.Get()) {
-    return;
+    return false;
   }
 
-  profile_->GetPrefs()->SetBoolean(ntp_prefs::kNtpShortcutsVisible, false);
-  profile_->GetPrefs()->SetBoolean(ntp_prefs::kNtpShortcutsAutoRemovalDisabled,
-                                   true);
-  page_->OnMostVisitedTilesAutoRemoval();
-  logger_.LogEvent(NTP_SHORTCUTS_AUTO_REMOVE, base::TimeDelta() /* unused */);
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](base::WeakPtr<MostVisitedHandler> handler, PrefService* prefs) {
+            if (!handler) {
+              return;
+            }
+            prefs->SetBoolean(ntp_prefs::kNtpShortcutsVisible, false);
+            prefs->SetBoolean(ntp_prefs::kNtpShortcutsAutoRemovalDisabled,
+                              true);
+            handler->page_->OnMostVisitedTilesAutoRemoval();
+            handler->logger_->LogEvent(NTP_SHORTCUTS_AUTO_REMOVE,
+                                       base::TimeDelta());
+          },
+          weak_ptr_factory_.GetWeakPtr(), profile_->GetPrefs()));
+  return true;
 }
 
+// TODO(b/502297163): Implement for Android.
+#if !BUILDFLAG(IS_ANDROID)
 void MostVisitedHandler::OnMigrationRun() {
   most_visited_sites_->RefreshTiles();
 }
@@ -450,3 +571,4 @@ void MostVisitedHandler::OnDestroyed() {
     preinstalled_web_app_observer_.Reset();
   }
 }
+#endif

@@ -8,10 +8,13 @@
 
 #include <algorithm>
 #include <map>
+#include <ranges>
 #include <string>
 #include <utility>
 
+#include "base/containers/flat_set.h"
 #include "base/containers/queue.h"
+#include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/i18n/rtl.h"
 #include "base/memory/ptr_util.h"
@@ -21,19 +24,21 @@
 #include "build/build_config.h"
 #include "components/url_formatter/url_formatter.h"
 #include "components/viz/host/host_frame_sink_manager.h"
-#include "content/browser/child_process_security_policy_impl.h"
 #include "content/browser/compositor/surface_utils.h"
 #include "content/browser/renderer_host/frame_tree_node.h"
 #include "content/browser/renderer_host/navigation_controller_impl.h"
 #include "content/browser/renderer_host/navigation_entry_restore_context_impl.h"
 #include "content/browser/renderer_host/navigation_request.h"
+#include "content/browser/security/cpsp/child_process_security_policy_impl.h"
 #include "content/common/content_constants_internal.h"
+#include "content/common/features.h"
 #include "content/public/browser/reload_type.h"
 #include "content/public/common/content_constants.h"
 #include "content/public/common/url_constants.h"
 #include "net/storage_access_api/status.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
 #include "services/network/public/mojom/fetch_api.mojom.h"
+#include "services/network/public/mojom/link_header.mojom.h"
 #include "third_party/blink/public/common/navigation/navigation_params.h"
 #include "third_party/blink/public/common/page_state/page_state_serialization.h"
 #include "third_party/blink/public/mojom/frame/frame.mojom.h"
@@ -62,20 +67,18 @@ int CreateUniqueEntryID() {
 void RecursivelyGenerateFrameEntries(
     NavigationEntryRestoreContextImpl* context,
     const blink::ExplodedFrameState& state,
-    const std::vector<std::optional<std::u16string>>& referenced_files,
+    base::flat_set<std::optional<std::u16string>> referenced_files,
     NavigationEntryImpl::TreeNode* node) {
-  DCHECK(context);
+  CHECK(context, base::NotFatalUntil::M152);
   // Set a single-frame PageState on the entry.
   blink::ExplodedPageState page_state;
 
-  // Copy the incoming PageState's list of referenced files into the main
-  // frame's PageState.  (We don't pass the list to subframes below.)
-  // TODO(creis): Grant access to this list for each process that renders
-  // this page, even for OOPIFs.  Eventually keep track of a verified list of
+  // Move the incoming PageState's set of referenced files into the main
+  // frame's PageState.  (We don't pass the set to subframes below.)
+  // TODO(creis): Grant access to this set for each process that renders
+  // this page, even for OOPIFs.  Eventually keep track of a verified set of
   // files per frame, so that we only grant access to processes that need it.
-  if (referenced_files.size() > 0) {
-    page_state.referenced_files = referenced_files;
-  }
+  page_state.referenced_files = std::move(referenced_files);
 
   page_state.top = state;
   std::string data;
@@ -128,12 +131,11 @@ void RecursivelyGenerateFrameEntries(
   // Don't pass the file list to subframes, since that would result in multiple
   // copies of it ending up in the combined list in GetPageState (via
   // RecursivelyGenerateFrameState).
-  std::vector<std::optional<std::u16string>> empty_file_list;
-
   for (const blink::ExplodedFrameState& child_state : state.children) {
     node->children.push_back(
         std::make_unique<NavigationEntryImpl::TreeNode>(node, nullptr));
-    RecursivelyGenerateFrameEntries(context, child_state, empty_file_list,
+    RecursivelyGenerateFrameEntries(context, child_state,
+                                    /*referenced_files=*/{},
                                     node->children.back().get());
   }
 }
@@ -148,7 +150,7 @@ std::optional<std::u16string> UrlToOptionalString16(const GURL& url) {
 void RecursivelyGenerateFrameState(
     NavigationEntryImpl::TreeNode* node,
     blink::ExplodedFrameState* state,
-    std::vector<std::optional<std::u16string>>* referenced_files) {
+    base::flat_set<std::optional<std::u16string>>* referenced_files) {
   // The FrameNavigationEntry's PageState contains just the ExplodedFrameState
   // for that particular frame.
   blink::ExplodedPageState exploded_page_state;
@@ -198,12 +200,9 @@ void RecursivelyGenerateFrameState(
   state->protect_url_in_navigation_api =
       node->frame_entry->protect_url_in_navigation_api();
 
-  // Copy the frame's files into the PageState's |referenced_files|.
-  referenced_files->reserve(referenced_files->size() +
-                            exploded_page_state.referenced_files.size());
-  for (auto& file : exploded_page_state.referenced_files) {
-    referenced_files->emplace_back(file);
-  }
+  // Move the frame's files into the PageState's |referenced_files|.
+  referenced_files->insert_range(
+      std::views::as_rvalue(exploded_page_state.referenced_files));
 
   state->children.resize(node->children.size());
   for (size_t i = 0; i < node->children.size(); ++i) {
@@ -234,6 +233,33 @@ bool InSameTreePosition(FrameTreeNode* frame_tree_node,
     current_node = current_node->parent;
   }
   return true;
+}
+
+// Removes a given subframe `node` directly from its parent, updating any
+// necessary bookkeeping. Not for use with main frames.
+void RemoveTreeNodeFromParent(NavigationEntryImpl::TreeNode* node) {
+  CHECK(node->parent);
+  auto* frame_entry = node->frame_entry.get();
+  if (frame_entry && frame_entry->committed_origin()) {
+    // Normally default-isolated origins are tracked through their presence in
+    // session history, which is consulted whenever an origin newly requests
+    // isolation. If we remove a frame_entry, its origin won't be available
+    // to any future global walk if the same origin later wants to opt-in. So
+    // we add it to the non-opt-in list here to be spec compliant (unless it's
+    // currently opted-in, in which case this call will do nothing).
+    ChildProcessSecurityPolicyImpl::GetInstance()
+        ->RecordDefaultOriginAgentClusterOriginIfNew(
+            frame_entry->site_instance()->GetIsolationContext(),
+            frame_entry->committed_origin().value(),
+            true /* global_ walk_or_frame_removal */);
+  }
+
+  NavigationEntryImpl::TreeNode* parent_node = node->parent;
+  auto it =
+      std::ranges::find(parent_node->children, node,
+                        &std::unique_ptr<NavigationEntryImpl::TreeNode>::get);
+  CHECK(it != parent_node->children.end());
+  parent_node->children.erase(it);
 }
 
 void RegisterOriginsRecursive(NavigationEntryImpl::TreeNode* node,
@@ -295,8 +321,9 @@ NavigationEntryImpl::TreeNode::CloneAndReplace(
   // |restore_context| should only ever be used when doing a deep clone, and
   // when there is no target.
   if (restore_context) {
-    DCHECK(!frame_navigation_entry && !target_frame_tree_node &&
-           clone_policy == ClonePolicy::kCloneFrameEntries);
+    CHECK(!frame_navigation_entry && !target_frame_tree_node &&
+              clone_policy == ClonePolicy::kCloneFrameEntries,
+          base::NotFatalUntil::M152);
   }
 
   // Clone this TreeNode, possibly replacing its FrameNavigationEntry.
@@ -514,6 +541,8 @@ void NavigationEntryImpl::SetDataURLAsString(
     scoped_refptr<base::RefCountedString> data_url) {
   if (data_url) {
     // A quick check that it's actually a data URL.
+    // TODO(crbug.com/532617607): CHECK-exclusion: Convert to CHECK once we are
+    // sure this isn't hit.
     DCHECK(base::StartsWith(base::as_string_view(*data_url), url::kDataScheme,
                             base::CompareCase::SENSITIVE));
   }
@@ -564,8 +593,8 @@ const std::optional<std::u16string>& NavigationEntryImpl::GetApplicationTitle()
 
 void NavigationEntryImpl::SetPageState(const blink::PageState& state,
                                        NavigationEntryRestoreContext* context) {
-  DCHECK(state.IsValid());
-  DCHECK(context);
+  CHECK(state.IsValid(), base::NotFatalUntil::M152);
+  CHECK(context, base::NotFatalUntil::M152);
 
   // SetPageState should only be called before the NavigationEntry has been
   // loaded, such as for restore (when there are no subframe
@@ -584,8 +613,14 @@ void NavigationEntryImpl::SetPageState(const blink::PageState& state,
   // without recursively creating subframe entries. This ensures that the
   // renderer and future sessions will be able to handle the history item, even
   // if not all data can be preserved. See https://crbug.com/1196330.
+  // Also verify that all of the file paths in the PageState are correctly
+  // listed in its referenced files list, because only that list was validated.
+  // TODO(crbug.com/40275611): Also extract the files needed for each frame
+  // while validating them against the referenced files list, so that each frame
+  // can have its own list of referenced files below.
   blink::ExplodedPageState exploded_state;
-  if (!blink::DecodePageState(state.ToEncodedData(), &exploded_state)) {
+  if (!blink::DecodePageState(state.ToEncodedData(), &exploded_state) ||
+      !blink::VerifyReferencedFilesInPageState(exploded_state)) {
     // Replace frame_entry with a clone to avoid sharing with any other
     // NavigationEntries, because the item sequence number will be gone.
     frame_tree_->frame_entry = frame_tree_->frame_entry->Clone();
@@ -596,7 +631,8 @@ void NavigationEntryImpl::SetPageState(const blink::PageState& state,
 
   RecursivelyGenerateFrameEntries(
       static_cast<NavigationEntryRestoreContextImpl*>(context),
-      exploded_state.top, exploded_state.referenced_files, frame_tree_.get());
+      exploded_state.top, std::move(exploded_state.referenced_files),
+      frame_tree_.get());
 }
 
 blink::PageState NavigationEntryImpl::GetPageState() const {
@@ -788,19 +824,24 @@ std::string NavigationEntryImpl::GetExtraHeaders() const {
 
 void NavigationEntryImpl::AddExtraHeaders(
     const std::string& more_extra_headers) {
-  DCHECK(!more_extra_headers.empty());
+  CHECK(!more_extra_headers.empty(), base::NotFatalUntil::M152);
   if (!extra_headers_.empty()) {
     extra_headers_ += "\r\n";
   }
   extra_headers_ += more_extra_headers;
 }
 
-int64_t NavigationEntryImpl::GetMainFrameDocumentSequenceNumber() const {
-  return frame_tree_->frame_entry->document_sequence_number();
+bool NavigationEntryImpl::GetRemoveExtraHeadersOnCrossOriginRedirect() const {
+  return remove_extra_headers_on_cross_origin_redirect_;
 }
 
-bool NavigationEntryImpl::IsPossiblySkippableAdEntryForTesting() const {
-  return is_possibly_skippable_ad_entry();
+void NavigationEntryImpl::SetRemoveExtraHeadersOnCrossOriginRedirect(
+    bool value) {
+  remove_extra_headers_on_cross_origin_redirect_ = value;
+}
+
+int64_t NavigationEntryImpl::GetMainFrameDocumentSequenceNumber() const {
+  return frame_tree_->frame_entry->document_sequence_number();
 }
 
 void NavigationEntryImpl::SetCanLoadLocalResources(bool allow) {
@@ -829,7 +870,7 @@ std::unique_ptr<NavigationEntryImpl> NavigationEntryImpl::Clone() const {
 
 std::unique_ptr<NavigationEntryImpl> NavigationEntryImpl::CloneWithoutSharing(
     NavigationEntryRestoreContextImpl* restore_context) const {
-  DCHECK(restore_context);
+  CHECK(restore_context, base::NotFatalUntil::M152);
   return CloneAndReplaceInternal(nullptr, false, nullptr, nullptr,
                                  restore_context,
                                  ClonePolicy::kCloneFrameEntries);
@@ -993,19 +1034,24 @@ NavigationEntryImpl::ConstructCommitNavigationParams(
     current_length_to_send = 0;
   }
 
+  const GURL original_url_for_renderer =
+      base::FeatureList::IsEnabled(
+          features::kSanitizeOriginalUrlDuringNavigation)
+          ? original_url.DeprecatedGetOriginAsURL()
+          : original_url;
+
   blink::mojom::CommitNavigationParamsPtr commit_params =
       blink::mojom::CommitNavigationParams::New(
           url::Origin(),
           // The correct storage key will be computed before committing the
           // navigation.
           blink::StorageKey(), GetIsOverridingUserAgent(), redirects,
-          std::vector<network::mojom::URLResponseHeadPtr>(),
-          std::vector<net::RedirectInfo>(), std::string(), original_url,
-          original_method, GetCanLoadLocalResources(),
-          frame_entry.page_state().ToEncodedData(), GetUniqueID(),
-          subframe_unique_names, intended_as_new_entry, pending_index_to_send,
-          current_index_to_send, current_length_to_send, false,
-          IsViewSourceMode(), should_clear_history_list(),
+          std::vector<blink::mojom::NavigationRedirectParamsPtr>(),
+          std::string(), original_url_for_renderer, original_method,
+          GetCanLoadLocalResources(), frame_entry.page_state().ToEncodedData(),
+          GetUniqueID(), subframe_unique_names, intended_as_new_entry,
+          pending_index_to_send, current_index_to_send, current_length_to_send,
+          false, IsViewSourceMode(), should_clear_history_list(),
           blink::mojom::NavigationTiming::New(),
           blink::mojom::WasActivatedOption::kUnknown,
           base::UnguessableToken::Create(),
@@ -1023,11 +1069,15 @@ NavigationEntryImpl::ConstructCommitNavigationParams(
           false /* should_have_sticky_user_activation */,
           nullptr /* old_page_info */, -1 /* http_response_code */,
           blink::mojom::NavigationApiHistoryEntryArrays::New(),
-          std::vector<GURL>() /* early_hints_preloaded_resources */,
+          /*early_hints_preloaded_resources=*/
+          std::vector<network::mojom::LinkHeaderPtr>(),
+          /*early_hints_preconnects=*/
+          std::vector<network::mojom::LinkHeaderPtr>(),
+          /*navigation_preconnects=*/
+          std::vector<network::mojom::LinkHeaderPtr>(),
           // This timestamp will be populated when the commit IPC is sent.
           base::TimeTicks() /* commit_sent */, std::string() /* srcdoc_value */,
           false /* should_load_data_url */, ancestor_or_self_has_cspee,
-          std::string() /* reduced_accept_language */,
           /*navigation_delivery_type=*/
           network::mojom::NavigationDeliveryType::kDefault,
           /*view_transition_state=*/std::nullopt,
@@ -1054,7 +1104,10 @@ NavigationEntryImpl::ConstructCommitNavigationParams(
           false,
 #endif
           /*permissions_policy_override=*/std::nullopt,
-          /*internal_scroll_to_text_fragment=*/std::nullopt);
+          /*internal_scroll_to_text_fragment=*/std::nullopt,
+          /*is_secure_context_root=*/false,
+          blink::mojom::ScriptInjectionPolicy::kNone,
+          /*can_use_device_bound_session_js_api=*/false);
 #if BUILDFLAG(IS_ANDROID)
   // `data_url_as_string` is saved in NavigationEntry but should only be used by
   // main frames, because loadData* navigations can only happen on the main
@@ -1107,7 +1160,7 @@ const NavigationEntryImpl::TreeNode* NavigationEntryImpl::GetTreeNode(
   return nullptr;
 }
 
-void NavigationEntryImpl::AddOrUpdateFrameEntry(
+FrameNavigationEntry* NavigationEntryImpl::AddOrUpdateFrameEntry(
     FrameTreeNode* frame_tree_node,
     UpdatePolicy update_policy,
     int64_t item_sequence_number,
@@ -1169,7 +1222,7 @@ void NavigationEntryImpl::AddOrUpdateFrameEntry(
           method, post_id, std::move(blob_url_loader_factory),
           std::move(policy_container_policies), protect_url_in_navigation_api);
     }
-    return;
+    return root_node()->frame_entry.get();
   }
 
   // We should already have a TreeNode for the parent node by the time this node
@@ -1179,7 +1232,7 @@ void NavigationEntryImpl::AddOrUpdateFrameEntry(
   if (!parent_node) {
     // The renderer should not send a commit for a subframe before its parent.
     // TODO(creis): Kill the renderer if we get here.
-    return;
+    return nullptr;
   }
 
   // Now check whether we have a TreeNode for the node itself.
@@ -1187,7 +1240,8 @@ void NavigationEntryImpl::AddOrUpdateFrameEntry(
   for (const auto& child : parent_node->children) {
     if (child->frame_entry->frame_unique_name() == unique_name) {
       if (update_policy == UpdatePolicy::kReplace) {
-        RemoveEntryForFrame(frame_tree_node, false);
+        RemoveTreeNodeFromParent(child.get());
+        // `child` is now deleted.
         break;
       }
       // If the document of the FrameNavigationEntry is changing, we must clear
@@ -1205,7 +1259,7 @@ void NavigationEntryImpl::AddOrUpdateFrameEntry(
           redirect_chain, page_state, method, post_id,
           std::move(blob_url_loader_factory),
           std::move(policy_container_policies), protect_url_in_navigation_api);
-      return;
+      return child->frame_entry.get();
     }
   }
 
@@ -1218,9 +1272,11 @@ void NavigationEntryImpl::AddOrUpdateFrameEntry(
       origin, referrer, initiator_origin, initiator_base_url, redirect_chain,
       page_state, method, post_id, std::move(blob_url_loader_factory),
       std::move(policy_container_policies), protect_url_in_navigation_api);
+  FrameNavigationEntry* result = frame_entry.get();
   parent_node->children.push_back(
       std::make_unique<NavigationEntryImpl::TreeNode>(parent_node,
                                                       std::move(frame_entry)));
+  return result;
 }
 
 const FrameNavigationEntry* NavigationEntryImpl::GetFrameEntry(
@@ -1284,7 +1340,7 @@ base::flat_map<std::string, bool> NavigationEntryImpl::GetSubframeUniqueNames(
 
 void NavigationEntryImpl::RemoveEntryForFrame(FrameTreeNode* frame_tree_node,
                                               bool only_if_different_position) {
-  DCHECK(!frame_tree_node->IsMainFrame());
+  CHECK(!frame_tree_node->IsMainFrame());
 
   NavigationEntryImpl::TreeNode* node = GetTreeNode(frame_tree_node);
   if (!node) {
@@ -1296,33 +1352,15 @@ void NavigationEntryImpl::RemoveEntryForFrame(FrameTreeNode* frame_tree_node,
   // FrameNavigationEntries and the FrameTree.
   if (!only_if_different_position ||
       !InSameTreePosition(frame_tree_node, node)) {
-    auto* frame_entry = node->frame_entry.get();
-    if (frame_entry && frame_entry->committed_origin()) {
-      // Normally default-isolated origins are tracked through their presence in
-      // session history, which is consulted whenever an origin newly requests
-      // isolation. If we remove a frame_entry, its origin won't be available
-      // to any future global walk if the same origin later wants to opt-in. So
-      // we add it to the non-opt-in list here to be spec compliant (unless it's
-      // currently opted-in, in which case this call will do nothing).
-      ChildProcessSecurityPolicyImpl::GetInstance()
-          ->AddDefaultIsolatedOriginIfNeeded(
-              frame_entry->site_instance()->GetIsolationContext(),
-              frame_entry->committed_origin().value(),
-              true /* global_ walk_or_frame_removal */);
-    }
-    NavigationEntryImpl::TreeNode* parent_node = node->parent;
-    auto it =
-        std::ranges::find(parent_node->children, node,
-                          &std::unique_ptr<NavigationEntryImpl::TreeNode>::get);
-    CHECK(it != parent_node->children.end());
-    parent_node->children.erase(it);
+    RemoveTreeNodeFromParent(node);
   }
 }
 
 void NavigationEntryImpl::UpdateBackForwardCacheNotRestoredReasons(
     NavigationRequest* navigation_request) {
-  DCHECK(BackForwardCacheMetrics::IsCrossDocumentMainFrameHistoryNavigation(
-      navigation_request));
+  CHECK(BackForwardCacheMetrics::IsCrossDocumentMainFrameHistoryNavigation(
+            navigation_request),
+        base::NotFatalUntil::M152);
   if (!back_forward_cache_metrics()) {
     // Create a metrics object if there is none.
     FrameNavigationEntry* frame_navigation_entry =

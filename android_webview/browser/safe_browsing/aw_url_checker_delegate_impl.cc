@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "android_webview/browser/aw_browser_context.h"
+#include "android_webview/browser/aw_browser_process.h"
 #include "android_webview/browser/aw_contents.h"
 #include "android_webview/browser/aw_contents_client_bridge.h"
 #include "android_webview/browser/aw_contents_io_thread_client.h"
@@ -19,9 +20,12 @@
 #include "base/android/jni_android.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
-#include "components/safe_browsing/content/browser/content_unsafe_resource_util.h"
+#include "base/metrics/histogram_functions.h"
+#include "components/prefs/pref_registry_simple.h"
+#include "components/prefs/pref_service.h"
+#include "components/safe_browsing/content/browser/interstitials/content_unsafe_resource_util.h"
 #include "components/safe_browsing/core/browser/db/database_manager.h"
-#include "components/safe_browsing/core/browser/db/v4_protocol_manager_util.h"
+#include "components/safe_browsing/core/browser/db/sb_protocol_manager_util.h"
 #include "components/safe_browsing/core/common/features.h"
 #include "components/safe_browsing/core/common/web_ui_constants.h"
 #include "components/security_interstitials/content/security_interstitial_tab_helper.h"
@@ -45,8 +49,9 @@ namespace {
 void CallOnReceivedError(AwContentsClientBridge* client,
                          AwWebResourceRequest request,
                          content::NavigationEntry* entry) {
-  if (!client)
+  if (!client) {
     return;
+  }
   // We have no way of telling if a navigation was renderer initiated if entry
   // is null but OnReceivedError requires the value to be set, we default to
   // false for that case.
@@ -74,6 +79,11 @@ AwUrlCheckerDelegateImpl::AwUrlCheckerDelegateImpl(
       allowlist_manager_(allowlist_manager) {}
 
 AwUrlCheckerDelegateImpl::~AwUrlCheckerDelegateImpl() = default;
+
+// static
+void AwUrlCheckerDelegateImpl::RegisterPrefs(PrefRegistrySimple* registry) {
+  registry->RegisterBooleanPref(prefs::kSafeBrowsingUserOptIn, false);
+}
 
 void AwUrlCheckerDelegateImpl::MaybeDestroyNoStatePrefetchContents(
     content::WebContents::OnceGetter web_contents_getter) {}
@@ -140,8 +150,9 @@ bool AwUrlCheckerDelegateImpl::ShouldSkipRequestCheck(
   // performing the check if we can't find the |client|, since the |client| may
   // be null for some service worker requests (see https://crbug.com/979321).
   bool safe_browsing_enabled = client ? client->GetSafeBrowsingEnabled() : true;
-  if (!safe_browsing_enabled)
+  if (!safe_browsing_enabled) {
     return true;
+  }
 
   // If this is a hardcoded WebUI URL we use for testing, do not skip the safe
   // browsing check. We do not check user consent here because we do not ever
@@ -152,8 +163,9 @@ bool AwUrlCheckerDelegateImpl::ShouldSkipRequestCheck(
   bool is_hardcoded_url =
       original_url.SchemeIs(content::kChromeUIScheme) &&
       original_url.GetHost() == safe_browsing::kChromeUISafeBrowsingHost;
-  if (is_hardcoded_url)
+  if (is_hardcoded_url) {
     return false;
+  }
 
   // Skip the check if we can't call GMS APIs.
   bool can_use_gms = Java_AwSafeBrowsingConfigHelper_canUseGms(env);
@@ -162,14 +174,24 @@ bool AwUrlCheckerDelegateImpl::ShouldSkipRequestCheck(
   }
 
   // For other requests, follow user consent.
-  bool safe_browsing_user_consent =
-      Java_AwSafeBrowsingConfigHelper_getSafeBrowsingUserOptIn(env);
-  return !safe_browsing_user_consent;
+  PrefService* local_state = AwBrowserProcess::GetInstance()->local_state();
+  return !local_state->GetBoolean(prefs::kSafeBrowsingUserOptIn);
 }
 
 void AwUrlCheckerDelegateImpl::NotifySuspiciousSiteDetected(
     const base::RepeatingCallback<content::WebContents*()>&
         web_contents_getter) {}
+
+void AwUrlCheckerDelegateImpl::ShowSuspiciousSiteWarning(
+    const security_interstitials::UnsafeResource& resource,
+    const base::RepeatingCallback<content::WebContents*()>&
+        web_contents_getter) {}
+
+bool AwUrlCheckerDelegateImpl::AreSuspiciousSiteWarningsAllowed(
+    const base::RepeatingCallback<content::WebContents*()>&
+        web_contents_getter) {
+  return false;
+}
 
 void AwUrlCheckerDelegateImpl::SendUrlRealTimeAndHashRealTimeDiscrepancyReport(
     std::unique_ptr<safe_browsing::ClientSafeBrowsingReportRequest> report,
@@ -207,9 +229,9 @@ void AwUrlCheckerDelegateImpl::StartApplicationResponse(
   security_interstitials::SecurityInterstitialTabHelper*
       security_interstitial_tab_helper = security_interstitials::
           SecurityInterstitialTabHelper::FromWebContents(web_contents);
-  bool is_allowlisted =
-      ui_manager->IsAllowlisted(resource.url, resource.rfh_locator,
-                                resource.navigation_id, resource.threat_type);
+  bool is_allowlisted = ui_manager->IsAllowlisted(
+      resource.url, resource.rfh_locator, resource.navigation_id,
+      resource.threat_type, resource.threat_source);
   if (is_allowlisted && security_interstitial_tab_helper &&
       security_interstitial_tab_helper->IsDisplayingInterstitial()) {
     // In this case we are about to leave an interstitial due to the user
@@ -243,8 +265,9 @@ void AwUrlCheckerDelegateImpl::DoApplicationResponse(
   content::WebContents* web_contents =
       safe_browsing::unsafe_resource_util::GetWebContentsForResource(resource);
   // |web_contents| can be null after RenderFrameHost is destroyed.
-  if (!web_contents)
+  if (!web_contents) {
     return;
+  }
 
   if (!reporting) {
     AwBrowserContext* browser_context =
@@ -316,6 +339,27 @@ void AwUrlCheckerDelegateImpl::StartDisplayingDefaultBlockingPage(
   resource.DispatchCallback(FROM_HERE, false /* proceed */,
                             false /* showed_interstitial */,
                             false /* has_post_commit_interstitial_skipped */);
+}
+
+static void JNI_AwSafeBrowsingConfigHelper_SetSafeBrowsingUserOptIn(
+    JNIEnv* env,
+    bool user_requires_safe_browsing_checks) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  PrefService* local_state = AwBrowserProcess::GetInstance()->local_state();
+  bool old_value = local_state->GetBoolean(prefs::kSafeBrowsingUserOptIn);
+  local_state->SetBoolean(prefs::kSafeBrowsingUserOptIn,
+                          user_requires_safe_browsing_checks);
+  base::UmaHistogramBoolean(
+      "SafeBrowsing.WebView.GmsOptIn.ApiCallMatchesDiskCache",
+      old_value == user_requires_safe_browsing_checks);
+}
+
+static bool
+JNI_AwSafeBrowsingConfigHelper_GetSafeBrowsingUserOptInForTesting(  // IN-TEST
+    JNIEnv* env) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  PrefService* local_state = AwBrowserProcess::GetInstance()->local_state();
+  return local_state->GetBoolean(prefs::kSafeBrowsingUserOptIn);
 }
 
 }  // namespace android_webview

@@ -4,18 +4,27 @@
 
 package org.chromium.chrome.browser.ui.web_app_header;
 
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.os.Build;
+import android.text.TextUtils;
 
 import androidx.annotation.ChecksSdkIntAtLeast;
 import androidx.annotation.IntDef;
 import androidx.annotation.LayoutRes;
+import androidx.annotation.VisibleForTesting;
 
+import org.chromium.base.Callback;
+import org.chromium.base.ContextUtils;
 import org.chromium.base.metrics.RecordHistogram;
+import org.chromium.base.task.PostTask;
+import org.chromium.base.task.TaskTraits;
 import org.chromium.blink.mojom.DisplayMode;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider.CustomTabsUiType;
+import org.chromium.chrome.browser.browserservices.intents.WebappExtras;
 import org.chromium.chrome.browser.ui.desktop_windowing.AppHeaderUtils;
 import org.chromium.chrome.browser.web_app_header.R;
 import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateManager;
@@ -109,8 +118,8 @@ public class WebAppHeaderUtils {
     }
 
     /**
-     * Checks whether standalone display mode is enabled. This includes checking that the the
-     * standalone feature flag is enabled, as well as the type of web app of the intent.
+     * Checks whether standalone display mode is enabled. This includes checking the type of web app
+     * of the intent.
      *
      * @param intentDataProvider contains intent data related to the current browser service.
      * @return true when currently running a trusted web app in standalone mode, else return false.
@@ -122,8 +131,7 @@ public class WebAppHeaderUtils {
 
         return intentDataProvider.isTrustedWebActivity()
                 && displayMode == DisplayMode.STANDALONE
-                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM
-                && ChromeFeatureList.sAndroidTwaOriginDisplay.isEnabled();
+                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM;
     }
 
     /**
@@ -151,20 +159,26 @@ public class WebAppHeaderUtils {
 
         return intentDataProvider.isTrustedWebActivity()
                 && displayMode == DisplayMode.WINDOW_CONTROLS_OVERLAY
-                && isWindowControlsOverlayFlagEnabled();
+                && isWindowControlsOverlayEnabled();
     }
 
-    /** Checks whether the window controls overlay feature flag is enabled. */
+    /**
+     * Checks whether window controls overlay is enabled for Android 15+ SDK.
+     *
+     * @return true if running on SDK >= 35, false otherwise.
+     */
     @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public static boolean isWindowControlsOverlayFlagEnabled() {
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM
-                && ChromeFeatureList.sAndroidWindowControlsOverlay.isEnabled();
+    public static boolean isWindowControlsOverlayEnabled() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM;
     }
 
     /** Checks whether a display mode that requires the custom web app header is enabled. */
     @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.VANILLA_ICE_CREAM)
     public static boolean isWebAppHeaderEnabled(
             BrowserServicesIntentDataProvider intentDataProvider) {
+        if (intentDataProvider.getUiType() == CustomTabsUiType.POPUP) {
+            return false;
+        }
         return isMinimalUiEnabled(intentDataProvider)
                 || isStandaloneEnabled(intentDataProvider)
                 || isWindowControlsOverlayEnabled(intentDataProvider);
@@ -213,13 +227,62 @@ public class WebAppHeaderUtils {
     }
 
     /**
+     * @param intentDataProvider provides information about the web app.
+     * @return The WebAPK's manifest short_name as shown by the launcher, or null if the app is not
+     *     a WebAPK or has no short name.
+     */
+    public static @Nullable String getWebApkName(
+            BrowserServicesIntentDataProvider intentDataProvider) {
+        WebappExtras webappExtras = intentDataProvider.getWebappExtras();
+        if (webappExtras == null) return null;
+        return webappExtras.shortName;
+    }
+
+    /**
+     * Resolves a TWA client app's user-visible label. The lookup runs off the UI thread, since
+     * {@link PackageManager#getApplicationLabel} may read the client APK from disk.
+     *
+     * @param packageName The client app's package name.
+     * @param callback Invoked on the UI thread with the label, or null if the package cannot be
+     *     resolved or has no label.
+     */
+    public static void getTwaAppName(
+            String packageName, Callback<@Nullable CharSequence> callback) {
+        PostTask.postTask(
+                TaskTraits.USER_VISIBLE,
+                () -> {
+                    CharSequence label = getClientAppLabel(packageName);
+                    PostTask.postTask(TaskTraits.UI_USER_VISIBLE, callback.bind(label));
+                });
+    }
+
+    /**
+     * @param packageName The client app's package name.
+     * @return The user-visible label of the app, or null if it cannot be resolved.
+     */
+    @VisibleForTesting
+    static @Nullable CharSequence getClientAppLabel(String packageName) {
+        PackageManager packageManager = ContextUtils.getApplicationContext().getPackageManager();
+        try {
+            ApplicationInfo appInfo = packageManager.getApplicationInfo(packageName, 0);
+            CharSequence label = packageManager.getApplicationLabel(appInfo);
+            // getApplicationLabel() falls back to the package name when the app has no label;
+            // treat that as "no label" rather than showing e.g. "com.example.app".
+            if (TextUtils.equals(label, packageName)) return null;
+            return label;
+        } catch (PackageManager.NameNotFoundException e) {
+            return null;
+        }
+    }
+
+    /**
      * Records reload button events.
      *
      * @param type event {@link ReloadType}.
      */
     static void recordReloadButtonEvent(@ReloadType int type) {
         RecordHistogram.recordEnumeratedHistogram(
-                "CustomTabs.WebAppHeader.ReloadButtonEvent", type, ReloadType.MAX_VALUE);
+                "CustomTabs.WebAppHeader.ReloadButtonEvent", type, ReloadType.MAX_VALUE + 1);
     }
 
     /**
@@ -229,6 +292,6 @@ public class WebAppHeaderUtils {
      */
     static void recordBackButtonEvent(@BackEvent int type) {
         RecordHistogram.recordEnumeratedHistogram(
-                "CustomTabs.WebAppHeader.BackButtonEvent", type, ReloadType.MAX_VALUE);
+                "CustomTabs.WebAppHeader.BackButtonEvent", type, BackEvent.MAX_VALUE + 1);
     }
 }

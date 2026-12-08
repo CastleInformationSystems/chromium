@@ -16,6 +16,7 @@
 #include "ui/base/ime/input_method_observer.h"
 #include "ui/base/ime/text_input_client.h"
 #include "ui/base/ime/text_input_flags.h"
+#include "ui/base/ime/text_input_type.h"
 #include "ui/base/ime/virtual_keyboard_controller_stub.h"
 #include "ui/events/event.h"
 
@@ -74,11 +75,17 @@ void InputMethodBase::OnTextInputTypeChanged(TextInputClient* client) {
 
 TextInputType InputMethodBase::GetTextInputType() const {
   TextInputClient* client = GetTextInputClient();
-  return client
-             ? (client->GetTextInputFlags() & TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD
-                    ? TEXT_INPUT_TYPE_PASSWORD
-                    : client->GetTextInputType())
-             : TEXT_INPUT_TYPE_NONE;
+  if (!client) {
+    return TEXT_INPUT_TYPE_NONE;
+  }
+
+  int flags = client->GetTextInputFlags();
+  if (flags & TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD ||
+      flags & TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD) {
+    return TEXT_INPUT_TYPE_PASSWORD;
+  }
+
+  return client->GetTextInputType();
 }
 
 void InputMethodBase::SetVirtualKeyboardVisibilityIfEnabled(bool should_show) {
@@ -146,6 +153,10 @@ void InputMethodBase::NotifyTextInputStateChanged(
 void InputMethodBase::NotifyTextInputCaretBoundsChanged(
     const TextInputClient* client) {
   observer_list_.Notify(&InputMethodObserver::OnCaretBoundsChanged, client);
+}
+
+void InputMethodBase::NotifyInputLocaleChanged() {
+  observer_list_.Notify(&InputMethodObserver::OnInputLocaleChanged);
 }
 
 void InputMethodBase::SetFocusedTextInputClientInternal(

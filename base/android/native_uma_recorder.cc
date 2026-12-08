@@ -17,6 +17,7 @@
 #include "base/metrics/user_metrics.h"
 #include "base/strings/stringprintf.h"
 #include "base/time/time.h"
+#include "third_party/jni_zero/default_conversions.h"
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
 #include "base/metrics_jni/NativeUmaRecorder_jni.h"
@@ -61,8 +62,12 @@ void CheckHistogramArgs(JNIEnv* env,
                         int32_t expected_max,
                         size_t expected_bucket_count,
                         HistogramBase* histogram) {
+  if (histogram->GetHistogramType() == DUMMY_HISTOGRAM) {
+    return;
+  }
   const auto validity = Histogram::InspectConstructionArguments(
-      histogram_name, &expected_min, &expected_max, &expected_bucket_count);
+      histogram_name, histogram->name_hash(), &expected_min, &expected_max,
+      &expected_bucket_count);
   DCHECK_EQ(validity, Histogram::kOK);
   DCHECK(histogram->HasConstructionArguments(expected_min, expected_max,
                                              expected_bucket_count))
@@ -266,15 +271,15 @@ static int32_t JNI_NativeUmaRecorder_GetHistogramTotalCountForTesting(
 
 // Returns an array with 3 entries for each bucket, representing (min, max,
 // count).
-static ScopedJavaLocalRef<jlongArray>
-JNI_NativeUmaRecorder_GetHistogramSamplesForTesting(JNIEnv* env,
-                                                    const std::string& name) {
+static std::vector<int64_t> JNI_NativeUmaRecorder_GetHistogramSamplesForTesting(
+    JNIEnv* env,
+    const std::string& name) {
   HistogramBase* histogram = StatisticsRecorder::FindHistogram(name);
   std::vector<int64_t> buckets;
 
   if (histogram == nullptr) {
     // No samples have been recorded for this histogram.
-    return base::android::ToJavaLongArray(env, buckets);
+    return buckets;
   }
 
   std::unique_ptr<HistogramSamples> samples = histogram->SnapshotSamples();
@@ -289,7 +294,7 @@ JNI_NativeUmaRecorder_GetHistogramSamplesForTesting(JNIEnv* env,
     buckets.push_back(count);
   }
 
-  return base::android::ToJavaLongArray(env, buckets);
+  return buckets;
 }
 
 static int64_t JNI_NativeUmaRecorder_CreateHistogramSnapshotForTesting(

@@ -24,6 +24,7 @@
 #include "base/time/time.h"
 #include "base/version.h"
 #include "chrome/browser/component_updater/component_updater_utils.h"
+#include "chrome/browser/extensions/updater/authenticated_network_fetcher.h"
 #include "chrome/browser/extensions/updater/extension_update_client_command_line_config_policy.h"
 #include "chrome/browser/extensions/updater/extension_updater_switches.h"
 #include "chrome/browser/google/google_brand.h"
@@ -113,7 +114,7 @@ PrefService* GetPrefService(base::WeakPtr<content::BrowserContext> context) {
 ExtensionActivityDataService::ExtensionActivityDataService(
     ExtensionPrefs* extension_prefs)
     : extension_prefs_(extension_prefs) {
-  DCHECK(extension_prefs_);
+  CHECK(extension_prefs_, base::NotFatalUntil::M161);
 
   prefs_observation_.Observe(extension_prefs);
 }
@@ -167,7 +168,7 @@ void ExtensionActivityDataService::GetAndClearActiveBits(
 
 void ExtensionActivityDataService::OnExtensionPrefsWillBeDestroyed(
     ExtensionPrefs* prefs) {
-  DCHECK(prefs_observation_.IsObservingSource(prefs));
+  CHECK(prefs_observation_.IsObservingSource(prefs), base::NotFatalUntil::M161);
   prefs_observation_.Reset();
   extension_prefs_ = nullptr;
 }
@@ -260,6 +261,11 @@ std::string ChromeUpdateClientConfig::GetOSLongName() const {
   return impl_.GetOSLongName();
 }
 
+std::string ChromeUpdateClientConfig::GetDeviceFormFactor() const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  return impl_.GetDeviceFormFactor();
+}
+
 base::flat_map<std::string, std::string>
 ChromeUpdateClientConfig::ExtraRequestParams() const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -276,15 +282,16 @@ ChromeUpdateClientConfig::GetNetworkFetcherFactory() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!network_fetcher_factory_) {
     network_fetcher_factory_ =
-        base::MakeRefCounted<update_client::NetworkFetcherChromiumFactory>(
-            context_->GetDefaultStoragePartition()
-                ->GetURLLoaderFactoryForBrowserProcess(),
-            // Only extension updates that require authentication are served
-            // from chrome.google.com, so send cookies if and only if that is
-            // the download domain.
-            base::BindRepeating([](const GURL& url) {
-              return url.DomainIs("chrome.google.com");
-            }));
+        base::MakeRefCounted<AuthenticatedNetworkFetcherFactory>(
+            base::MakeRefCounted<update_client::NetworkFetcherChromiumFactory>(
+                context_->GetDefaultStoragePartition()
+                    ->GetURLLoaderFactoryForBrowserProcess(),
+                // Only extension updates that require authentication are served
+                // from chrome.google.com, so send cookies if and only if that
+                // is the download domain.
+                base::BindRepeating([](const GURL& url) {
+                  return url.DomainIs("chrome.google.com");
+                })));
   }
   return network_fetcher_factory_;
 }
@@ -302,7 +309,7 @@ ChromeUpdateClientConfig::GetCrxDownloaderFactory() {
 scoped_refptr<update_client::UnzipperFactory>
 ChromeUpdateClientConfig::GetUnzipperFactory() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   if (!unzip_factory_) {
     unzip_factory_ = base::MakeRefCounted<update_client::UnzipChromiumFactory>(
         base::BindRepeating(&unzip::LaunchUnzipper));
@@ -313,7 +320,7 @@ ChromeUpdateClientConfig::GetUnzipperFactory() {
 scoped_refptr<update_client::PatcherFactory>
 ChromeUpdateClientConfig::GetPatcherFactory() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   if (!patch_factory_) {
     patch_factory_ = base::MakeRefCounted<update_client::PatchChromiumFactory>(
         base::BindRepeating(&patch::LaunchFilePatcher));
@@ -387,7 +394,7 @@ scoped_refptr<ChromeUpdateClientConfig> ChromeUpdateClientConfig::Create(
 // static
 void ChromeUpdateClientConfig::SetChromeUpdateClientConfigFactoryForTesting(
     FactoryCallback factory) {
-  DCHECK(!factory.is_null());
+  CHECK(!factory.is_null(), base::NotFatalUntil::M161);
   GetFactoryCallback() = factory;
 }
 
@@ -395,6 +402,13 @@ scoped_refptr<update_client::CrxCache> ChromeUpdateClientConfig::GetCrxCache()
     const {
   return crx_cache_;
 }
+
+#if BUILDFLAG(CHROME_FOR_TESTING)
+std::vector<std::string> ChromeUpdateClientConfig::GetRequiredComponents()
+    const {
+  return {};
+}
+#endif
 
 bool ChromeUpdateClientConfig::IsConnectionMetered() const {
   return impl_.IsConnectionMetered();

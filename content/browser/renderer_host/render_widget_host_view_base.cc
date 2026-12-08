@@ -6,6 +6,7 @@
 
 #include <optional>
 
+#include "base/auto_reset.h"
 #include "base/check.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
@@ -20,7 +21,6 @@
 #include "components/input/render_widget_host_input_event_router.h"
 #include "components/input/render_widget_host_view_input_observer.h"
 #include "components/viz/common/features.h"
-#include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "components/viz/common/surfaces/subtree_capture_id.h"
 #include "components/viz/host/host_frame_sink_manager.h"
 #include "content/browser/compositor/surface_utils.h"
@@ -30,6 +30,7 @@
 #include "content/browser/renderer_host/frame_tree.h"
 #include "content/browser/renderer_host/input/mouse_wheel_phase_handler.h"
 #include "content/browser/renderer_host/input/synthetic_gesture_target_base.h"
+#include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/browser/renderer_host/render_process_host_impl.h"
 #include "content/browser/renderer_host/render_widget_host_delegate.h"
 #include "content/browser/renderer_host/render_widget_host_impl.h"
@@ -37,12 +38,16 @@
 #include "content/browser/renderer_host/render_widget_host_view_child_frame.h"
 #include "content/browser/renderer_host/scoped_view_transition_resources.h"
 #include "content/browser/renderer_host/text_input_manager.h"
+#include "content/browser/renderer_host/unbounded_surface_window.h"
 #include "content/browser/renderer_host/visible_time_request_trigger.h"
 #include "content/common/content_switches_internal.h"
 #include "content/common/features.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/common/page_visibility_state.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/mojom/frame/intrinsic_sizing_info.mojom.h"
+#include "third_party/blink/public/mojom/unbounded_element/unbounded_element.mojom.h"
+#include "ui/accessibility/ax_tree_id.h"
 #include "ui/base/ui_base_types.h"
 #include "ui/display/display_util.h"
 #include "ui/display/screen.h"
@@ -58,32 +63,37 @@
 #include "ui/ozone/public/ozone_platform.h"
 #endif
 
+#if BUILDFLAG(IS_WIN)
+#include "content/browser/renderer_host/input/stylus_handwriting_controller_win.h"
+#endif
+
 namespace content {
 
 void RenderWidgetHostViewBase::OnUnconfirmedTapConvertedToTap() {}
 
 RenderWidgetHostViewBase::RenderWidgetHostViewBase(RenderWidgetHost* host)
-    : host_(RenderWidgetHostImpl::From(host)),
-      // `screen_infos_` must be initialized, to permit unconditional access to
-      // its current display. A placeholder ScreenInfo is used here, so the
-      // first call to UpdateScreenInfo will trigger the expected updates.
-      screen_infos_(display::ScreenInfos(display::ScreenInfo())) {}
+    // `screen_infos_` must be initialized, to permit unconditional access to
+    // its current display. A placeholder ScreenInfo is used here, so the
+    // first call to UpdateScreenInfo will trigger the expected updates.
+    : screen_infos_(display::ScreenInfos(display::ScreenInfo())),
+      host_(RenderWidgetHostImpl::From(host)) {}
 
 RenderWidgetHostViewBase::~RenderWidgetHostViewBase() {
   CHECK(!keyboard_locked_);
   CHECK(!IsPointerLocked());
+#if BUILDFLAG(IS_WIN)
+  if (StylusHandwritingControllerWin::IsHandwritingAPIAvailable()) {
+    StylusHandwritingControllerWin::GetInstance()->OnHandwritingViewDestroyed(
+        this);
+  }
+#endif  // BUILDFLAG(IS_WIN)
   // We call this here to guarantee that observers are notified before we go
-  // away. However, some subclasses may wish to call this earlier in their
-  // shutdown process, e.g. to force removal from
-  // RenderWidgetHostInputEventRouter's surface map before relinquishing a
-  // host pointer. There is no harm in calling NotifyObserversAboutShutdown()
-  // twice, as the observers are required to de-register on the first call, and
-  // so the second call does nothing.
+  // away. As tests may not call `DestroyOrDefer`.
   NotifyObserversAboutShutdown();
-  // If we have a live reference to |text_input_manager_|, we should unregister
-  // so that the |text_input_manager_| will free its state.
-  if (text_input_manager_)
+  if (text_input_manager_) {
     text_input_manager_->Unregister(this);
+    text_input_manager_ = nullptr;
+  }
 }
 
 RenderWidgetHostImpl* RenderWidgetHostViewBase::GetFocusedWidget() const {
@@ -153,18 +163,35 @@ gfx::Size RenderWidgetHostViewBase::GetRequestedRendererSizeDevicePx() {
                                 GetDeviceScaleFactor());
 }
 
-uint32_t RenderWidgetHostViewBase::GetCaptureSequenceNumber() const {
-  // TODO(vmpstr): Implement this for overrides other than aura and child frame.
-  NOTIMPLEMENTED_LOG_ONCE();
-  return 0u;
-}
-
 ui::TextInputClient* RenderWidgetHostViewBase::GetTextInputClient() {
   return nullptr;
 }
 
 bool RenderWidgetHostViewBase::IsSurfaceAvailableForCopy() {
   return false;
+}
+
+// static
+bool RenderWidgetHostViewBase::TransformPointAndRectToRootView(
+    RenderWidgetHostViewBase* view,
+    RenderWidgetHostViewBase* root_view,
+    gfx::Point* transformed_point,
+    gfx::Rect* transformed_rect) {
+  gfx::Transform transform_to_main_frame;
+  if (!view->GetTransformToViewCoordSpace(root_view,
+                                          &transform_to_main_frame)) {
+    return false;
+  }
+
+  if (transformed_point) {
+    *transformed_point = transform_to_main_frame.MapPoint(*transformed_point);
+  }
+
+  if (transformed_rect) {
+    *transformed_rect = transform_to_main_frame.MapRect(*transformed_rect);
+  }
+
+  return true;
 }
 
 void RenderWidgetHostViewBase::CopyMainAndPopupFromSurface(
@@ -175,6 +202,7 @@ void RenderWidgetHostViewBase::CopyMainAndPopupFromSurface(
     const gfx::Rect& src_subrect,
     const gfx::Size& dst_size,
     float scale_factor,
+    bool is_copy_request_secure,
     base::TimeDelta timeout,
     base::OnceCallback<void(const content::CopyFromSurfaceResult&)> callback) {
   if (!main_host || !main_frame_host) {
@@ -188,51 +216,73 @@ void RenderWidgetHostViewBase::CopyMainAndPopupFromSurface(
 
 #if BUILDFLAG(IS_ANDROID)
   NOTREACHED()
-      << "RenderWidgetHostViewAndroid::CopyFromSurface calls "
+      << "RenderWidgetHostViewAndroid::CopyFromSurfaceImpl calls "
          "DelegatedFrameHostAndroid::CopyFromCompositingSurface directly, "
          "and popups are not supported.";
 #else
-  if (!popup_host || !popup_frame_host) {
-    // No popup - just call CopyFromCompositingSurface once.
-    main_frame_host->CopyFromCompositingSurface(src_subrect, dst_size, timeout,
+  RenderWidgetHostViewBase* main_view =
+      main_host ? static_cast<RenderWidgetHostViewBase*>(main_host->GetView())
+                : nullptr;
+  UnboundedSurfaceWindow* unbounded_window =
+      main_view && main_view->HasActiveUnboundedSurface()
+          ? main_view->GetUnboundedSurfaceWindow()
+          : nullptr;
+  const bool has_popup = popup_host && popup_frame_host;
+  CHECK(!has_popup || !unbounded_window);
+
+  if (!has_popup && !unbounded_window) {
+    // No popup or unbounded window - just call CopyFromCompositingSurface
+    // once.
+    main_frame_host->CopyFromCompositingSurface(src_subrect, dst_size,
+                                                is_copy_request_secure, timeout,
                                                 std::move(callback));
     return;
   }
 
-  // First locate the popup relative to the main page, in DIPs
+  // First locate the secondary window relative to the main page, in DIPs
   const gfx::Point parent_location =
-      main_host->GetView()->GetViewBounds().origin();
-  const gfx::Point popup_location =
-      popup_host->GetView()->GetViewBounds().origin();
+      main_view ? main_view->GetViewBounds().origin() : gfx::Point();
+  gfx::Point secondary_location;
+  if (popup_host && popup_frame_host) {
+    secondary_location = popup_host->GetView()->GetViewBounds().origin();
+  } else if (unbounded_window) {
+    CHECK(base::FeatureList::IsEnabled(blink::features::kUnboundedElement),
+          base::NotFatalUntil::M158);
+    secondary_location = unbounded_window->GetBounds().origin();
+  }
 
   const gfx::Point offset_dips =
-      PointAtOffsetFromOrigin(popup_location - parent_location);
+      PointAtOffsetFromOrigin(secondary_location - parent_location);
   const gfx::Vector2d offset_physical =
       ScaleToFlooredPoint(offset_dips, scale_factor).OffsetFromOrigin();
 
   // Queue up the request for the MAIN frame image first, but with a
-  // callback that launches a second request for the popup image.
-  //  1. Call CopyFromCompositingSurface for the main frame, with callback
-  //     |main_image_done_callback|. Inside |main_image_done_callback|:
-  //    a. Call CopyFromCompositingSurface again, this time on the popup
-  //       frame. For this call, build a new callback, |popup_done_callback|,
-  //       which:
-  //      i. Takes the main image as a parameter, combines the main image with
-  //         the just-acquired popup image, and then calls the original
-  //         (outer) callback with the combined image.
+  // callback that launches a second request for the secondary image.
   auto main_image_done_callback = base::BindOnce(
       [](base::OnceCallback<void(const content::CopyFromSurfaceResult&)>
              final_callback,
-         const gfx::Vector2d offset,
+         const gfx::Vector2d offset, const bool was_capturing_popup,
+         base::WeakPtr<RenderWidgetHostImpl> main_host,
+         base::WeakPtr<RenderWidgetHostImpl> popup_host,
          base::WeakPtr<DelegatedFrameHost> popup_frame_host,
          const gfx::Rect src_subrect, const gfx::Size dst_size,
-         base::TimeDelta timeout,
+         bool is_copy_request_secure, base::TimeDelta timeout,
          const content::CopyFromSurfaceResult& main_result) {
-        if (!popup_frame_host) {
+        RenderWidgetHostViewBase* main_view =
+            main_host
+                ? static_cast<RenderWidgetHostViewBase*>(main_host->GetView())
+                : nullptr;
+        UnboundedSurfaceWindow* unbounded_window =
+            main_view && main_view->HasActiveUnboundedSurface()
+                ? main_view->GetUnboundedSurfaceWindow()
+                : nullptr;
+
+        const bool has_popup = popup_host && popup_frame_host;
+        const bool secondary_surface_available =
+            was_capturing_popup ? has_popup : !!unbounded_window;
+        if (!secondary_surface_available) {
           if (base::FeatureList::IsEnabled(
                   features::kCopyFromSurfaceAlwaysCallCallback)) {
-            // There was a popup but it went away before we could capture it, so
-            // there's no need to capture more images.
             std::move(final_callback).Run(main_result);
           }
           return;
@@ -253,8 +303,8 @@ void RenderWidgetHostViewBase::CopyMainAndPopupFromSurface(
               }
 
               if (popup_result.has_value()) {
-                // Draw popup_image into main_image only if popup_image is
-                // valid.
+                // Draw secondary image into main_image only if secondary_image
+                // is valid.
                 SkCanvas canvas(main_result->bitmap, SkSurfaceProps{});
                 canvas.drawImage(popup_result->bitmap.asImage(), offset.x(),
                                  offset.y());
@@ -264,17 +314,34 @@ void RenderWidgetHostViewBase::CopyMainAndPopupFromSurface(
             },
             std::move(final_callback), offset, main_result);
 
-        // Second, request the popup image.
-        gfx::Rect popup_subrect(src_subrect - offset);
-        popup_frame_host->CopyFromCompositingSurface(
-            popup_subrect, dst_size, timeout, std::move(popup_done_callback));
+        // Second, request the secondary image.
+        if (was_capturing_popup) {
+          CHECK(has_popup);
+          gfx::Rect popup_subrect(src_subrect - offset);
+          popup_frame_host->CopyFromCompositingSurface(
+              popup_subrect, dst_size, is_copy_request_secure, timeout,
+              std::move(popup_done_callback));
+          return;
+        } else {
+          CHECK(unbounded_window);
+          CHECK(
+              base::FeatureList::IsEnabled(blink::features::kUnboundedElement),
+              base::NotFatalUntil::M158);
+          gfx::Rect popup_subrect(src_subrect - offset);
+          // TODO(crbug.com/390329792): Plumb `is_copy_request_secure` to
+          // `UnboundedSurfaceWindow::CopyFromSurface` if needed.
+          unbounded_window->CopyFromSurface(popup_subrect, dst_size, timeout,
+                                            std::move(popup_done_callback));
+          return;
+        }
       },
-      std::move(callback), offset_physical, popup_frame_host, src_subrect,
-      dst_size, timeout);
+      std::move(callback), offset_physical, has_popup, main_host, popup_host,
+      popup_frame_host, src_subrect, dst_size, is_copy_request_secure, timeout);
 
   // Request the main image (happens first).
   main_frame_host->CopyFromCompositingSurface(
-      src_subrect, dst_size, timeout, std::move(main_image_done_callback));
+      src_subrect, dst_size, is_copy_request_secure, timeout,
+      std::move(main_image_done_callback));
 #endif
 }
 
@@ -283,14 +350,24 @@ void RenderWidgetHostViewBase::CopyFromSurface(
     const gfx::Size& output_size,
     base::TimeDelta timeout,
     base::OnceCallback<void(const content::CopyFromSurfaceResult&)> callback) {
-  NOTIMPLEMENTED_LOG_ONCE();
-  std::move(callback).Run(base::unexpected<content::CopyFromSurfaceError>(
-      content::CopyFromSurfaceError::kNotImplemented));
+  CopyFromSurfaceImpl(src_rect, output_size, /*is_copy_request_secure=*/false,
+                      timeout, std::move(callback));
 }
 
-void RenderWidgetHostViewBase::CopyFromExactSurface(
+void RenderWidgetHostViewBase::CopyFromSurfaceSecure(
     const gfx::Rect& src_rect,
     const gfx::Size& output_size,
+    base::TimeDelta timeout,
+    base::OnceCallback<void(const content::CopyFromSurfaceResult&)> callback) {
+  CopyFromSurfaceImpl(src_rect, output_size, /*is_copy_request_secure=*/true,
+                      timeout, std::move(callback));
+}
+
+void RenderWidgetHostViewBase::CopyFromSurfaceImpl(
+    const gfx::Rect& src_rect,
+    const gfx::Size& output_size,
+    bool is_copy_request_secure,
+    base::TimeDelta timeout,
     base::OnceCallback<void(const content::CopyFromSurfaceResult&)> callback) {
   NOTIMPLEMENTED_LOG_ONCE();
   std::move(callback).Run(base::unexpected<content::CopyFromSurfaceError>(
@@ -301,18 +378,6 @@ ui::FilteredGestureProvider*
 RenderWidgetHostViewBase::GetFilteredGestureProviderForTesting() {
   return nullptr;
 }
-
-#if BUILDFLAG(IS_ANDROID)
-void RenderWidgetHostViewBase::CopyFromExactSurfaceWithIpcDelay(
-    const gfx::Rect& src_rect,
-    const gfx::Size& output_size,
-    base::OnceCallback<void(const content::CopyFromSurfaceResult&)> callback,
-    base::TimeDelta ipc_delay) {
-  NOTIMPLEMENTED_LOG_ONCE();
-  std::move(callback).Run(base::unexpected<content::CopyFromSurfaceError>(
-      content::CopyFromSurfaceError::kNotImplemented));
-}
-#endif
 
 std::unique_ptr<viz::ClientFrameSinkVideoCapturer>
 RenderWidgetHostViewBase::CreateVideoCapturer() {
@@ -398,6 +463,11 @@ bool RenderWidgetHostViewBase::
   return false;
 }
 
+void RenderWidgetHostViewBase::SetHasFocusForTesting(
+    std::optional<bool> has_focus) {
+  has_focus_for_testing_ = has_focus;
+}
+
 bool RenderWidgetHostViewBase::CanBePointerLocked() {
   return HasFocus();
 }
@@ -443,6 +513,14 @@ WidgetType RenderWidgetHostViewBase::GetWidgetType() {
   return widget_type_;
 }
 
+gfx::Rect RenderWidgetHostViewBase::GetBoundsInScreenWithoutTransform() {
+  return GetBoundsInScreen();
+}
+
+gfx::Rect RenderWidgetHostViewBase::GetViewBoundsWithoutTransform() {
+  return GetViewBounds();
+}
+
 gfx::AcceleratedWidget
     RenderWidgetHostViewBase::AccessibilityGetAcceleratedWidget() {
   return gfx::kNullAcceleratedWidget;
@@ -458,8 +536,17 @@ RenderWidgetHostViewBase::AccessibilityGetNativeViewAccessibleForWindow() {
   return gfx::NativeViewAccessible();
 }
 
+ui::AXTreeID RenderWidgetHostViewBase::AccessibilityGetParentAXTreeID() {
+  return ui::AXTreeIDUnknown();
+}
+
 bool RenderWidgetHostViewBase::ShouldInitiateStylusWriting() {
   return false;
+}
+
+std::optional<gfx::Vector2dF>
+RenderWidgetHostViewBase::GetStylusHandwritingPixelsPerInch() {
+  return std::nullopt;
 }
 
 bool RenderWidgetHostViewBase::RequestRepaintOnNewSurface() {
@@ -539,8 +626,10 @@ void RenderWidgetHostViewBase::UpdateScreenInfo() {
   }
 #endif  // BUILDFLAG(IS_OZONE)
 
-  if (screen_infos_ == new_screen_infos && !force_sync_visual_properties)
+  if (screen_infos_ == new_screen_infos && !force_sync_visual_properties &&
+      has_updated_screen_info_) {
     return;
+  }
 
   // We need to look at `orientation_type` which is marked as kUndefined at
   // startup. Unlike `orientation_angle` that uses 0 degrees as the default.
@@ -548,10 +637,12 @@ void RenderWidgetHostViewBase::UpdateScreenInfo() {
   // as tablets. We do not want the first UpdateScreenInfo to be treated as a
   // rotation.
   const bool has_rotation_changed =
+      has_updated_screen_info_ &&
       screen_infos_.current().orientation_type !=
           display::mojom::ScreenOrientation::kUndefined &&
       screen_infos_.current().orientation_type !=
           new_screen_infos.current().orientation_type;
+  has_updated_screen_info_ = true;
   screen_infos_ = std::move(new_screen_infos);
 
   // Notify the associated RenderWidgetHostImpl when screen info has changed.
@@ -628,6 +719,11 @@ display::ScreenInfos RenderWidgetHostViewBase::GetScreenInfos() const {
 
 void RenderWidgetHostViewBase::ResetGestureDetection() {}
 
+void RenderWidgetHostViewBase::SetShouldUseDefaultDeadlineOnResize(
+    bool enable) {
+  NOTIMPLEMENTED() << "Not supported on platform";
+}
+
 float RenderWidgetHostViewBase::GetDeviceScaleFactor() const {
   return GetScreenInfos().current().device_scale_factor;
 }
@@ -638,7 +734,7 @@ RenderWidgetHostViewBase::GetInputWeakPtr() {
 }
 
 input::RenderInputRouter* RenderWidgetHostViewBase::GetViewRenderInputRouter() {
-  return host()->GetRenderInputRouter();
+  return host() ? host()->GetRenderInputRouter() : nullptr;
 }
 
 void RenderWidgetHostViewBase::SetScaleOverrideForCapture(float scale) {
@@ -657,6 +753,10 @@ void RenderWidgetHostViewBase::OnAutoscrollStart() {
 
   // End the current scrolling seqeunce when autoscrolling starts.
   GetMouseWheelPhaseHandler()->DispatchPendingWheelEndEvent();
+}
+
+void RenderWidgetHostViewBase::OnAutoscrollTargetResolved(bool success) {
+  host()->OnAutoscrollTargetResolved(success);
 }
 
 DevicePosturePlatformProvider*
@@ -731,7 +831,17 @@ void RenderWidgetHostViewBase::ProcessMouseWheelEvent(
     NOTREACHED();
   }
 
-  host()->ForwardWheelEventWithLatencyInfo(event, latency);
+  blink::WebMouseWheelEvent wheel_event = event;
+  if (wheel_event.phase == blink::WebMouseWheelEvent::kPhaseNone &&
+      wheel_event.momentum_phase == blink::WebMouseWheelEvent::kPhaseNone) {
+    if (MouseWheelPhaseHandler* phase_handler = GetMouseWheelPhaseHandler()) {
+      phase_handler->AddPhaseIfNeededAndScheduleEndEvent(
+          wheel_event, /*should_route_event=*/false,
+          /*is_fling_capable=*/false);
+    }
+  }
+
+  host()->ForwardWheelEventWithLatencyInfo(wheel_event, latency);
 }
 
 void RenderWidgetHostViewBase::ProcessTouchEvent(
@@ -783,12 +893,64 @@ bool RenderWidgetHostViewBase::HasSize() const {
   return true;
 }
 
-void RenderWidgetHostViewBase::Show() {
-  ShowWithVisibility(PageVisibilityState::kVisible);
+void RenderWidgetHostViewBase::DestroyOrDefer() {
+  if (destroy_pending_) {
+    return;
+  }
+  destroy_pending_ = true;
+  {
+    // Observers notified below can synchronously dispatch input to `this`,
+    // taking and releasing an `input::ScopedInputDispatchPin`. Prevent that
+    // release from calling `DestroyImpl()` while teardown is still on the
+    // stack; the decision is made below once teardown has completed.
+    base::AutoReset<bool> in_destroy_or_defer(&in_destroy_or_defer_, true);
+    // Release pointer lock first. While locked, the router targets mouse and
+    // wheel events at the pointer lock view regardless of hit testing, so
+    // events generated by RemoveFrameSinkIdOwner()'s touch ack flush would
+    // otherwise still be routed to `this`.
+    if (IsPointerLocked()) {
+      UnlockPointer();
+    }
+    if (is_frame_sink_id_owner_ && host() && host()->GetInputEventRouter()) {
+      host()->GetInputEventRouter()->RemoveFrameSinkIdOwner(GetFrameSinkId());
+    }
+#if BUILDFLAG(IS_WIN)
+    if (StylusHandwritingControllerWin::IsHandwritingAPIAvailable()) {
+      StylusHandwritingControllerWin::GetInstance()->OnHandwritingViewDestroyed(
+          this);
+    }
+#endif  // BUILDFLAG(IS_WIN)
+    OnDestroyOrDefer();
+    NotifyObserversAboutShutdown();
+    // Must run before `CleanUpHostObservers()`, which clears `frame_connector_`
+    // on `RenderWidgetHostViewChildFrame` so `GetRootView()` returns null.
+    DestroyUnboundedSurfaceForThisView();
+    CleanUpHostObservers();
+    if (text_input_manager_) {
+      text_input_manager_->Unregister(this);
+      text_input_manager_ = nullptr;
+    }
+    host_ = nullptr;
+    weak_factory_.InvalidateWeakPtrs();
+  }
+  if (pin_count_ > 0) {
+    return;
+  }
+  DestroyImpl();
 }
 
-void RenderWidgetHostViewBase::Destroy() {
-  host_ = nullptr;
+void RenderWidgetHostViewBase::PinForInputDispatch() {
+  pin_count_++;
+}
+
+void RenderWidgetHostViewBase::UnpinForInputDispatch() {
+  CHECK(pin_count_ > 0);
+  pin_count_--;
+  // While `DestroyOrDefer()` is on the stack it owns the decision to call
+  // `DestroyImpl()`.
+  if (pin_count_ == 0 && destroy_pending_ && !in_destroy_or_defer_) {
+    DestroyImpl();
+  }
 }
 
 bool RenderWidgetHostViewBase::CanSynchronizeVisualProperties() {
@@ -884,6 +1046,98 @@ void RenderWidgetHostViewBase::DidNavigate() {
     host()->SynchronizeVisualProperties();
 }
 
+void RenderWidgetHostViewBase::CreateUnboundedSurface(
+    const gfx::Rect& bounds_in_screen,
+    base::WeakPtr<RenderWidgetHostViewBase> subframe_view) {}
+
+gfx::Rect
+RenderWidgetHostViewBase::ConvertSubframeBoundsToScreenWithoutConstraints(
+    const gfx::Rect& bounds_in_dips,
+    RenderWidgetHostViewBase* subframe_view) {
+  gfx::Rect transformed_bounds = bounds_in_dips;
+  if (subframe_view && subframe_view != this) {
+    if (!TransformPointAndRectToRootView(subframe_view, this, nullptr,
+                                         &transformed_bounds)) {
+      transformed_bounds.Offset(
+          subframe_view->GetViewBounds().OffsetFromOrigin() -
+          GetViewBounds().OffsetFromOrigin());
+    }
+  }
+  gfx::Rect bounds_in_screen = transformed_bounds;
+  bounds_in_screen.Offset(GetViewBounds().OffsetFromOrigin());
+  return bounds_in_screen;
+}
+
+void RenderWidgetHostViewBase::DismissUnboundedSurface() {
+  dismiss_unbounded_surface_called_for_testing_ = true;
+  if (unbounded_surface_window_) {
+    unbounded_surface_window_->Dismiss();
+  } else if (RenderWidgetHostViewBase* root_view = GetRootView();
+             root_view && root_view != this) {
+    root_view->DismissUnboundedSurface();
+  }
+}
+
+bool RenderWidgetHostViewBase::TakeDismissUnboundedSurfaceCalledForTesting() {
+  return std::exchange(dismiss_unbounded_surface_called_for_testing_, false);
+}
+
+void RenderWidgetHostViewBase::DestroyUnboundedSurfaceForThisView() {
+  if (unbounded_surface_window_) {
+    DestroyUnboundedSurface(unbounded_surface_window_->GetWeakPtr());
+  } else if (RenderWidgetHostViewBase* root_view = GetRootView()) {
+    if (UnboundedSurfaceWindow* window = root_view->GetUnboundedSurfaceWindow();
+        window && window->GetTargetView() == this) {
+      root_view->DestroyUnboundedSurface(window->GetWeakPtr());
+    }
+  }
+}
+
+void RenderWidgetHostViewBase::DestroyUnboundedSurface(
+    base::WeakPtr<UnboundedSurfaceWindow> window) {
+  // Only destroy the window if it matches the active window to prevent
+  // asynchronous destruction tasks from destroying a newly created window.
+  // If the weak pointer is null, it means the window was already destroyed,
+  // so we do nothing.
+  if (window && unbounded_surface_window_.get() == window.get()) {
+    unbounded_surface_window_.reset();
+  }
+}
+
+bool RenderWidgetHostViewBase::HasActiveUnboundedSurface() const {
+  return !!unbounded_surface_window_;
+}
+
+viz::FrameSinkId RenderWidgetHostViewBase::GetUnboundedSurfaceFrameSinkId()
+    const {
+  return unbounded_surface_window_ ? unbounded_surface_window_->GetFrameSinkId()
+                                   : viz::FrameSinkId();
+}
+
+viz::LocalSurfaceId
+RenderWidgetHostViewBase::GetUnboundedSurfaceLocalSurfaceId() const {
+  return unbounded_surface_window_
+             ? unbounded_surface_window_->GetLocalSurfaceId()
+             : viz::LocalSurfaceId();
+}
+
+void RenderWidgetHostViewBase::GetUnboundedSurfaceCompositorFrameSink(
+    mojo::PendingReceiver<viz::mojom::CompositorFrameSink> sink,
+    mojo::PendingRemote<viz::mojom::CompositorFrameSinkClient> client) {
+  if (unbounded_surface_window_) {
+    unbounded_surface_window_->GetCompositorFrameSink(std::move(sink),
+                                                      std::move(client));
+  }
+}
+
+UnboundedSurfaceWindow* RenderWidgetHostViewBase::GetUnboundedSurfaceWindow()
+    const {
+  CHECK(!unbounded_surface_window_ ||
+            base::FeatureList::IsEnabled(blink::features::kUnboundedElement),
+        base::NotFatalUntil::M158);
+  return unbounded_surface_window_.get();
+}
+
 WebContentsAccessibility*
 RenderWidgetHostViewBase::GetWebContentsAccessibility() {
   return nullptr;
@@ -932,7 +1186,7 @@ void RenderWidgetHostViewBase::OnShowWithPageVisibility(
     // captured, so it should not be included in visibility time metrics.
     NotifyHostAndDelegateOnWasShown(
         web_contents_is_visible ? visible_time_request_trigger.TakeRequest()
-                                : nullptr);
+                                : std::nullopt);
     return;
   }
 
@@ -945,7 +1199,7 @@ void RenderWidgetHostViewBase::OnShowWithPageVisibility(
     if (auto visible_time_request =
             visible_time_request_trigger.TakeRequest()) {
       RequestSuccessfulPresentationTimeFromHostOrDelegate(
-          std::move(visible_time_request));
+          std::move(*visible_time_request));
     }
     return;
   }
@@ -971,15 +1225,17 @@ void RenderWidgetHostViewBase::SetIsFrameSinkIdOwner(bool is_owner) {
 }
 
 void RenderWidgetHostViewBase::UpdateFrameSinkIdRegistration() {
+  if (destroy_pending()) {
+    return;
+  }
   // If Destroy() has been called before we get here, host_ may be null.
-  if (!host() || !host()->delegate() ||
-      !host()->delegate()->GetInputEventRouter()) {
+  if (!host() || !host()->GetInputEventRouter()) {
     return;
   }
 
   // Let the page-level input event router know about our frame sink ID
   // for surface-based hit testing.
-  auto* router = host()->delegate()->GetInputEventRouter();
+  auto* router = host()->GetInputEventRouter();
   if (is_frame_sink_id_owner_) {
     if (!router->IsViewInMap(this)) {
       router->AddFrameSinkIdOwner(GetFrameSinkId(), this);
@@ -995,6 +1251,11 @@ void RenderWidgetHostViewBase::UpdateFrameSinkIdRegistration() {
 void RenderWidgetHostViewBase::SetViewTransitionResources(
     std::unique_ptr<ScopedViewTransitionResources> resources) {
   view_transition_resources_ = std::move(resources);
+}
+
+std::optional<uint32_t>
+RenderWidgetHostView::GetForceSpecifiedDeadlineForTesting() {
+  return std::nullopt;
 }
 
 }  // namespace content

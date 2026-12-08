@@ -16,6 +16,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/synchronization/lock.h"
 #include "base/task/sequenced_task_runner.h"
@@ -26,7 +27,6 @@
 #include "base/threading/sequence_bound.h"
 #include "base/values.h"
 #include "base/win/scoped_co_mem.h"
-#include "base/win/sphelper.h"
 #include "content/browser/speech/tts_platform_impl.h"
 #include "content/browser/speech/tts_win_utils.h"
 #include "content/public/browser/browser_task_traits.h"
@@ -52,6 +52,35 @@ const wchar_t kLanguageValue[] = L"Language";
 // https://docs.microsoft.com/en-us/troubleshoot/windows-client/deployment/view-system-registry-with-64-bit-windows
 const wchar_t* kSPCategoryOneCoreVoices =
     L"HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech_OneCore\\Voices";
+
+// Local replacements for SDK <sphelper.h> helpers, avoiding ATL's CComPtr.
+HRESULT SpEnumTokens(const WCHAR* category_id,
+                     const WCHAR* req_attribs,
+                     const WCHAR* opt_attribs,
+                     IEnumSpObjectTokens** out_enum) {
+  Microsoft::WRL::ComPtr<ISpObjectTokenCategory> category;
+  HRESULT hr = ::CoCreateInstance(CLSID_SpObjectTokenCategory, nullptr,
+                                  CLSCTX_ALL, IID_PPV_ARGS(&category));
+  if (SUCCEEDED(hr)) {
+    hr = category->SetId(category_id, FALSE);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = category->EnumTokens(req_attribs, opt_attribs, out_enum);
+  }
+  return hr;
+}
+
+HRESULT SpGetDescription(ISpObjectToken* token, PWSTR* description) {
+  // Try the language-specific description first, then fall back to the default.
+  LANGID lang_id = ::GetUserDefaultUILanguage();
+  std::wstring lang_hex =
+      base::ASCIIToWide(base::StringPrintf("%04X", lang_id));
+  HRESULT hr = token->GetStringValue(lang_hex.c_str(), description);
+  if (FAILED(hr)) {
+    hr = token->GetStringValue(nullptr, description);
+  }
+  return hr;
+}
 
 // This COM interface is receiving the TTS events on the ISpVoice asynchronous
 // worker thread and is emitting a notification task
@@ -255,6 +284,8 @@ void TtsPlatformImplBackgroundWorker::ProcessSpeech(
     const UtteranceContinuousParameters& params,
     base::OnceCallback<void(bool)> on_speak_finished,
     const std::string& parsed_utterance) {
+  // TODO(crbug.com/573439945): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(speech_synthesizer_.Get());
 
   SetVoiceFromName(voice.name);
@@ -312,7 +343,8 @@ void TtsPlatformImplWin::FinishCurrentUtterance() {
   if (paused_)
     Resume();
 
-  DCHECK(is_speaking_ || (utterance_id_ == kInvalidUtteranceId));
+  CHECK(is_speaking_ || (utterance_id_ == kInvalidUtteranceId),
+        base::NotFatalUntil::M159);
   is_speaking_ = false;
   utterance_id_ = kInvalidUtteranceId;
 }
@@ -514,7 +546,8 @@ bool TtsPlatformImplBackgroundWorker::GetVoiceTokens(
 //
 
 bool TtsPlatformImplWin::PlatformImplInitialized() {
-  DCHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI));
+  CHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI),
+        base::NotFatalUntil::M159);
   return platform_initialized_;
 }
 
@@ -525,8 +558,9 @@ void TtsPlatformImplWin::Speak(
     const VoiceData& voice,
     const UtteranceContinuousParameters& params,
     base::OnceCallback<void(bool)> on_speak_finished) {
-  DCHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI));
-  DCHECK(platform_initialized_);
+  CHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI),
+        base::NotFatalUntil::M159);
+  CHECK(platform_initialized_, base::NotFatalUntil::M159);
 
   // Do not emit utterance if the platform is not ready.
   if (paused_ || is_speaking_) {
@@ -551,7 +585,8 @@ void TtsPlatformImplWin::Speak(
 }
 
 bool TtsPlatformImplWin::StopSpeaking() {
-  DCHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI));
+  CHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI),
+        base::NotFatalUntil::M159);
 
   worker_.AsyncCall(&TtsPlatformImplBackgroundWorker::StopSpeaking)
       .WithArgs(paused_);
@@ -564,8 +599,9 @@ bool TtsPlatformImplWin::StopSpeaking() {
 }
 
 void TtsPlatformImplWin::Pause() {
-  DCHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI));
-  DCHECK(platform_initialized_);
+  CHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI),
+        base::NotFatalUntil::M159);
+  CHECK(platform_initialized_, base::NotFatalUntil::M159);
 
   if (paused_ || !is_speaking_)
     return;
@@ -574,8 +610,9 @@ void TtsPlatformImplWin::Pause() {
 }
 
 void TtsPlatformImplWin::Resume() {
-  DCHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI));
-  DCHECK(platform_initialized_);
+  CHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI),
+        base::NotFatalUntil::M159);
+  CHECK(platform_initialized_, base::NotFatalUntil::M159);
 
   if (!paused_)
     return;
@@ -585,14 +622,16 @@ void TtsPlatformImplWin::Resume() {
 }
 
 bool TtsPlatformImplWin::IsSpeaking() {
-  DCHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI));
-  DCHECK(platform_initialized_);
+  CHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI),
+        base::NotFatalUntil::M159);
+  CHECK(platform_initialized_, base::NotFatalUntil::M159);
   return is_speaking_ && !paused_;
 }
 
 void TtsPlatformImplWin::GetVoices(std::vector<VoiceData>* out_voices) {
-  DCHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI));
-  DCHECK(platform_initialized_);
+  CHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI),
+        base::NotFatalUntil::M159);
+  CHECK(platform_initialized_, base::NotFatalUntil::M159);
   out_voices->insert(out_voices->end(), voices_.begin(), voices_.end());
 }
 
@@ -604,7 +643,8 @@ void TtsPlatformImplWin::Shutdown() {
 
 void TtsPlatformImplWin::OnInitializeComplete(bool success,
                                               std::vector<VoiceData> voices) {
-  DCHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI));
+  CHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI),
+        base::NotFatalUntil::M159);
 
   if (success)
     voices_ = std::move(voices);
@@ -616,8 +656,10 @@ void TtsPlatformImplWin::OnInitializeComplete(bool success,
 void TtsPlatformImplWin::OnSpeakScheduled(
     base::OnceCallback<void(bool)> on_speak_finished,
     bool success) {
-  DCHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI));
-  DCHECK(is_speaking_ || (utterance_id_ == kInvalidUtteranceId));
+  CHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI),
+        base::NotFatalUntil::M159);
+  CHECK(is_speaking_ || (utterance_id_ == kInvalidUtteranceId),
+        base::NotFatalUntil::M159);
   // If speech was stopped while we were processing the utterance (For example,
   // in the case of a page navigation), then there is nothing left to do. Do not
   // emit an asynchronous TTS event to confirm the end of speech.
@@ -635,7 +677,8 @@ void TtsPlatformImplWin::OnSpeakScheduled(
 }
 
 void TtsPlatformImplWin::OnSpeakFinished(int utterance_id) {
-  DCHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI));
+  CHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI),
+        base::NotFatalUntil::M159);
   if (utterance_id != utterance_id_)
     return;
 
@@ -649,7 +692,8 @@ void TtsPlatformImplWin::ProcessSpeech(
     const UtteranceContinuousParameters& params,
     base::OnceCallback<void(bool)> on_speak_finished,
     const std::string& parsed_utterance) {
-  DCHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI));
+  CHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI),
+        base::NotFatalUntil::M159);
 
   worker_.AsyncCall(&TtsPlatformImplBackgroundWorker::ProcessSpeech)
       .WithArgs(utterance_id, lang, voice, params, std::move(on_speak_finished),
@@ -660,7 +704,8 @@ TtsPlatformImplWin::TtsPlatformImplWin()
     : worker_task_runner_(
           base::ThreadPool::CreateSequencedTaskRunner({base::MayBlock()})),
       worker_(worker_task_runner_, worker_task_runner_) {
-  DCHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI));
+  CHECK(BrowserThread::CurrentlyOn(content::BrowserThread::UI),
+        base::NotFatalUntil::M159);
   worker_.AsyncCall(&TtsPlatformImplBackgroundWorker::Initialize);
 }
 

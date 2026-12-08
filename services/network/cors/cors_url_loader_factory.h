@@ -96,7 +96,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) CorsURLLoaderFactory final
 
   // If there are no active loaders and the `owner_` has no remaining external
   // references (Mojo bindings), requests the owner to destroy this factory
-  // instance.
+  // instance. Will not delete `this` if `prevent_self_deletion_` is true.
   void DeleteIfNeeded();
 
   // Exposed for use by PrefetchMatchingURLLoaderFactory.
@@ -106,6 +106,9 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) CorsURLLoaderFactory final
   }
   const std::optional<url::Origin>& request_initiator_origin_lock() const {
     return request_initiator_origin_lock_;
+  }
+  const std::optional<url::Origin>& isolated_world_origin_lock() const {
+    return isolated_world_origin_lock_;
   }
 
   mojom::CrossOriginEmbedderPolicyReporter* coep_reporter() {
@@ -126,46 +129,18 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) CorsURLLoaderFactory final
   mojom::SharedDictionaryAccessObserver* GetSharedDictionaryAccessObserver()
       const;
 
-  // Returns the network that URLLoaders, created out of this factory, will
-  // target. If == net::handles::kInvalidNetworkHandle, then no network is being
-  // targeted and the system default network will be used (see
-  // network.mojom.NetworkContextParams::bound_network for more info).
-  // Note: this is not supported for factories that received a
-  // `factory_override_` (via
-  // network.mojo.URLLoaderFactoryParams::factory_override). In this case, the
-  // factory will use the remote specified within that construct, instead of
-  // `network_loader_factory_`. Supporting this would mean exposing this API via
-  // network.mojom.URLLoaderFactory, instead of CorsURLLoaderFactory, which is a
-  // lot more work for very little benefit (network::URLLoaderFactory's tests
-  // guarantee that the overriding factory behaves correctly).
-  net::handles::NetworkHandle GetBoundNetworkForTesting() const;
-
-  // Cancels all requests matching `nonce` associated with this factory, unless
-  // exempted by a url in `exemptions`. Used to cancel in-progress requests
-  // when network revocation is triggered.
-  void CancelRequestsIfNonceMatchesAndUrlNotExempted(
-      const base::UnguessableToken& nonce,
-      const std::set<GURL>& exemptions);
-
-  // Returns whether CORS preflight request flowing through this
-  // URLLoaderFactory should represent an error or not.
-  bool IsCorsPreflighLoadOptionAllowed() const;
-
  private:
   class FactoryOverride;
 
   void DestroyCorsURLLoader(CorsURLLoader* loader);
 
   bool IsValidRequest(
-      const ResourceRequest& request,
+      ResourceRequest& request,
       uint32_t options,
       const net::MutableNetworkTrafficAnnotationTag& traffic_annotation);
 
   mojo::PendingRemote<mojom::DevToolsObserver> GetDevToolsObserver(
       ResourceRequest& resource_request) const;
-
-  // Returns whether this factory is used in the multi-network CCT workflow.
-  bool IsMultiNetworkCCTWorkFlow() const;
 
   template <class T>
   void OnLoaderCreated(
@@ -199,6 +174,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) CorsURLLoaderFactory final
   const OriginatingProcessId process_id_;
   const std::optional<url::Origin> request_initiator_origin_lock_;
   const bool ignore_isolated_world_origin_;
+  const std::optional<url::Origin> isolated_world_origin_lock_;
   const mojom::TrustTokenOperationPolicyVerdict trust_token_issuance_policy_;
   const mojom::TrustTokenOperationPolicyVerdict trust_token_redemption_policy_;
   net::IsolationInfo isolation_info_;
@@ -216,6 +192,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) CorsURLLoaderFactory final
   const net::CookieSettingOverrides factory_cookie_setting_overrides_;
   const net::CookieSettingOverrides devtools_cookie_setting_overrides_;
   const bool is_main_frame_origin_recently_accessed_;
+  const bool is_outermost_main_frame_;
+  const bool renderer_accessible_http_cache_write_enabled_;
 
   // Relative order of `network_loader_factory_` and `loaders_` matters -
   // URLLoaderFactory needs to live longer than URLLoaders created using the
@@ -239,7 +217,21 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) CorsURLLoaderFactory final
 
   static bool allow_external_preflights_for_testing_;
 
-  base::MetricsSubSampler metrics_subsampler_;
+  // Prevents DeleteIfNeeded() from deleting `this`. Useful for aggregate
+  // operations that walk through all URLLoaders and may delete more than one of
+  // them.
+  //
+  // To use:
+  // * Set to true.
+  // * Walk through loaders, deleting as needed.
+  // * Set to false.
+  // * Call DeleteIfNeeded(), which may delete `this` if all loaders were
+  // deleted.
+  //
+  // If more consumers use this pattern, we could make a helper class that works
+  // like base::AutoReset which sets it to true on construction, and then sets
+  // it to false and calls DeleteIfNeeded() in its destructor.
+  bool prevent_self_deletion_ = false;
 
   std::optional<base::UnguessableToken> network_restrictions_id_;
 };

@@ -16,6 +16,7 @@
 #include "base/command_line.h"
 #include "base/feature_list.h"
 #include "base/features.h"
+#include "base/i18n/language_tag.h"
 #include "base/logging.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
@@ -31,13 +32,14 @@
 #include "chromeos/ash/components/growth/campaigns_model.h"
 #include "chromeos/ash/components/growth/campaigns_utils.h"
 #include "chromeos/ash/components/growth/growth_metrics.h"
+#include "chromeos/ash/components/signin/identity_manager_provider.h"
 #include "components/account_id/account_id.h"
 #include "components/prefs/pref_service.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
 #include "components/signin/public/identity_manager/account_capabilities.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/tribool.h"
-#include "components/user_manager/user.h"
-#include "components/user_manager/user_manager.h"
 #include "components/version_info/version_info.h"
 #include "google_apis/gaia/gaia_id.h"
 #include "third_party/re2/src/re2/re2.h"
@@ -465,13 +467,6 @@ bool CampaignsMatcher::IsCampaignMatched(const Campaign* campaign,
 
 bool CampaignsMatcher::MatchDemoModeTier(
     const DemoModeTargeting& targeting) const {
-  const auto is_cloud_gaming = targeting.TargetCloudGamingDevice();
-  if (is_cloud_gaming.has_value()) {
-    if (is_cloud_gaming != client_->IsCloudGamingDevice()) {
-      return false;
-    }
-  }
-
   const auto is_feature_aware_device = targeting.TargetFeatureAwareDevice();
   if (is_feature_aware_device.has_value()) {
     if (is_feature_aware_device != client_->IsFeatureAwareDevice()) {
@@ -596,8 +591,8 @@ bool CampaignsMatcher::MatchDeviceTargeting(
   }
 
   const auto* targeting_locales = targeting.GetLocales();
-  if (targeting_locales &&
-      !targeting_locales->contains(client_->GetApplicationLocale())) {
+  if (targeting_locales && !targeting_locales->contains(
+                               client_->GetApplicationLocale().tag_string())) {
     return false;
   }
 
@@ -948,21 +943,25 @@ bool CampaignsMatcher::MatchMinorUser(
   if (manta_capability_for_testing_) {
     capability = manta_capability_for_testing_.value();
   } else {
-    auto* identity_manager = client_->GetIdentityManager();
+    // TODO: We should pass account_id as a context via params from callers.
+    const AccountId& account_id = session_manager::SessionManager::Get()
+                                      ->GetActiveSession()
+                                      ->account_id();
+
+    auto* identity_manager =
+        ash::IdentityManagerProvider::Get().Find(account_id);
     if (!identity_manager) {
       // Identity manager is not available (e.g:guest mode). In that case,
       // a campaign with minor user targeting shouldn't be triggered.
       CAMPAIGNS_LOG(ERROR) << "IdentityManager is null.";
       return false;
     }
-    GaiaId gaia_id = user_manager::UserManager::Get()
-                         ->GetActiveUser()
-                         ->GetAccountId()
-                         .GetGaiaId();
+
     const AccountInfo account_info =
-        identity_manager->FindExtendedAccountInfoByGaiaId(gaia_id);
+        identity_manager->FindExtendedAccountInfoByGaiaId(
+            account_id.GetGaiaId());
     // TODO: b/333896450 - find a better signal for minor mode.
-    capability = account_info.capabilities.can_use_manta_service();
+    capability = account_info.GetAccountCapabilities().can_use_manta_service();
   }
 
   if (capability == signin::Tribool::kUnknown) {

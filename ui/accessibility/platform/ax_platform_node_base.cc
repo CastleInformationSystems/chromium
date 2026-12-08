@@ -14,6 +14,7 @@
 
 #include "base/check.h"
 #include "base/check_deref.h"
+#include "base/containers/span.h"
 #include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
 #include "base/numerics/checked_math.h"
@@ -261,6 +262,17 @@ std::string AXPlatformNodeBase::GetName() const {
     name += extra_text;
   }
 
+  if (GetRole() == ax::mojom::Role::kCanvas) {
+    std::string canvas_annotation =
+        GetStringAttribute(ax::mojom::StringAttribute::kCanvasAnnotation);
+    if (!canvas_annotation.empty()) {
+      if (!name.empty()) {
+        name += ". ";
+      }
+      name += canvas_annotation;
+    }
+  }
+
   DCHECK(base::IsStringUTF8AllowingNoncharacters(name)) << "Invalid UTF8";
   return name;
 }
@@ -282,16 +294,16 @@ std::optional<size_t> AXPlatformNodeBase::GetIndexInParent() {
   size_t child_count = parent->GetChildCount();
   if (child_count == 0) {
     // |child_count| could be 0 if the parent is IsLeaf.
-    DCHECK(parent->IsLeaf());
+    CHECK(parent->IsLeaf(), base::NotFatalUntil::M163);
     return std::nullopt;
   }
 
   // Ask the delegate for the index in parent, and return it if it's plausible.
   //
-  // Delegates are allowed to not implement this (ViewsAXPlatformNodeDelegate
-  // returns -1). Also, delegates may not know the correct answer if this
-  // node is the root of a tree that's embedded in another tree, in which
-  // case the delegate should return -1 and we'll compute it.
+  // A delegate returns nothing both when it cannot know the index, which is
+  // the case when this node is the root of a tree embedded in another tree,
+  // and when there is genuinely no index to report. The two are not
+  // distinguishable here, so the search below runs for either.
   auto index = delegate->GetIndexInParent();
   if (index.has_value() && index.value() < child_count)
     return index;
@@ -308,8 +320,12 @@ std::optional<size_t> AXPlatformNodeBase::GetIndexInParent() {
     return std::nullopt;
   }
 
-  DCHECK(false)
-      << "Unable to find the child in the list of its parent's children.";
+  // An ignored node is not among the children its parent exposes.
+  DCHECK(delegate->IsIgnored())
+      << "Unable to find the unignored child in the list of its parent's "
+         "children.\n* Child: "
+      << *this << "\n* Parent's subtree: "
+      << parent->SubtreeToString(/*stop_at_document=*/true);
   return std::nullopt;
 }
 
@@ -624,6 +640,10 @@ bool AXPlatformNodeBase::GetStringAttribute(
   return GetDelegate()->GetStringAttribute(attribute, value);
 }
 
+std::optional<std::string> AXPlatformNodeBase::GetAriaValueTextOrValue() const {
+  return GetDelegate()->GetAriaValueTextOrValue();
+}
+
 std::u16string AXPlatformNodeBase::GetString16Attribute(
     ax::mojom::StringAttribute attribute) const {
   return GetDelegate()->GetString16Attribute(attribute);
@@ -713,7 +733,7 @@ bool AXPlatformNodeBase::HasIntListAttribute(
   return GetDelegate()->HasIntListAttribute(attribute);
 }
 
-const std::vector<int32_t>& AXPlatformNodeBase::GetIntListAttribute(
+base::span<const int32_t> AXPlatformNodeBase::GetIntListAttribute(
     ax::mojom::IntListAttribute attribute) const {
   return GetDelegate()->GetIntListAttribute(attribute);
 }
@@ -729,7 +749,7 @@ bool AXPlatformNodeBase::HasStringListAttribute(
   return GetDelegate()->HasStringListAttribute(attribute);
 }
 
-const std::vector<std::string>& AXPlatformNodeBase::GetStringListAttribute(
+base::span<const std::string> AXPlatformNodeBase::GetStringListAttribute(
     ax::mojom::StringListAttribute attribute) const {
   return GetDelegate()->GetStringListAttribute(attribute);
 }
@@ -910,11 +930,11 @@ std::optional<int> AXPlatformNodeBase::GetTableCellIndex() const {
 }
 
 std::optional<int> AXPlatformNodeBase::GetTableColumn() const {
-  return GetDelegate()->GetTableCellColIndex();
+  return GetDelegate()->GetTableCellDomColIndex();
 }
 
 std::optional<int> AXPlatformNodeBase::GetTableColumnCount() const {
-  return GetDelegate()->GetTableColCount();
+  return GetDelegate()->GetTableDomColCount();
 }
 
 std::optional<int> AXPlatformNodeBase::GetTableAriaColumnCount() const {
@@ -922,7 +942,7 @@ std::optional<int> AXPlatformNodeBase::GetTableAriaColumnCount() const {
 }
 
 std::optional<int> AXPlatformNodeBase::GetTableColumnSpan() const {
-  return GetDelegate()->GetTableCellColSpan();
+  return GetDelegate()->GetTableCellDomColSpan();
 }
 
 std::optional<int> AXPlatformNodeBase::GetTableRow() const {
@@ -931,13 +951,13 @@ std::optional<int> AXPlatformNodeBase::GetTableRow() const {
     return delegate->GetTableRowRowIndex();
   }
   if (delegate->IsTableCellOrHeader()) {
-    return delegate->GetTableCellRowIndex();
+    return delegate->GetTableCellDomRowIndex();
   }
   return std::nullopt;
 }
 
 std::optional<int> AXPlatformNodeBase::GetTableRowCount() const {
-  return GetDelegate()->GetTableRowCount();
+  return GetDelegate()->GetTableDomRowCount();
 }
 
 std::optional<int> AXPlatformNodeBase::GetTableAriaRowCount() const {
@@ -945,7 +965,7 @@ std::optional<int> AXPlatformNodeBase::GetTableAriaRowCount() const {
 }
 
 std::optional<int> AXPlatformNodeBase::GetTableRowSpan() const {
-  return GetDelegate()->GetTableCellRowSpan();
+  return GetDelegate()->GetTableCellDomRowSpan();
 }
 
 std::optional<float> AXPlatformNodeBase::GetFontSizeInPoints() const {
@@ -967,6 +987,19 @@ std::optional<float> AXPlatformNodeBase::GetFontSizeInPoints() const {
 
 bool AXPlatformNodeBase::HasVisibleCaretOrSelection() const {
   return GetDelegate()->HasVisibleCaretOrSelection();
+}
+
+bool AXPlatformNodeBase::HasSelectionFocusInSubtree() {
+  const AXSelection selection = GetDelegate()->GetUnignoredSelection();
+  return HasSelectionFocusInSubtree(&selection);
+}
+
+bool AXPlatformNodeBase::HasSelectionFocusInSubtree(
+    const AXSelection* selection) {
+  CHECK(selection, base::NotFatalUntil::M163);
+  auto* focus_object = static_cast<AXPlatformNodeBase*>(
+      GetDelegate()->GetFromNodeID(selection->focus_object_id));
+  return focus_object && focus_object->IsDescendantOf(this);
 }
 
 bool AXPlatformNodeBase::IsLeaf() const {
@@ -1163,44 +1196,46 @@ void AXPlatformNodeBase::ComputeAttributes(PlatformAttributeList* attributes) {
   switch (static_cast<ax::mojom::NameFrom>(name_from)) {
     case ax::mojom::NameFrom::kAttribute:
       from = "attribute";
-      DCHECK(!GetName().empty());
+      CHECK(!GetName().empty(), base::NotFatalUntil::M163);
       break;
     case ax::mojom::NameFrom::kCaption:
       from = "caption";
-      DCHECK(!GetName().empty());
+      CHECK(!GetName().empty(), base::NotFatalUntil::M163);
       break;
     case ax::mojom::NameFrom::kContents:
       is_explicit_name = false;
       from = "contents";
+      // TODO(crbug.com/583288593): CHECK-exclusion: Convert to a CHECK once we
+      // are confident it won't be triggered.
       DCHECK(!GetName().empty());
       break;
     case ax::mojom::NameFrom::kCssAltText:
       from = "CSS alt text";
-      DCHECK(!GetName().empty());
+      CHECK(!GetName().empty(), base::NotFatalUntil::M163);
       break;
     case ax::mojom::NameFrom::kPlaceholder:
       from = "placeholder";
-      DCHECK(!GetName().empty());
+      CHECK(!GetName().empty(), base::NotFatalUntil::M163);
       break;
     case ax::mojom::NameFrom::kProhibited:
     case ax::mojom::NameFrom::kProhibitedAndRedundant:
       is_explicit_name = false;
       from = "prohibited";
-      DCHECK(GetName().empty());
+      CHECK(GetName().empty(), base::NotFatalUntil::M163);
       break;
     case ax::mojom::NameFrom::kRelatedElement:
       from = "related-element";
-      DCHECK(!GetName().empty());
+      CHECK(!GetName().empty(), base::NotFatalUntil::M163);
       break;
     case ax::mojom::NameFrom::kPopoverTarget:
     case ax::mojom::NameFrom::kInterestFor:
     case ax::mojom::NameFrom::kTitle:
       from = "tooltip";
-      DCHECK(!GetName().empty());
+      CHECK(!GetName().empty(), base::NotFatalUntil::M163);
       break;
     case ax::mojom::NameFrom::kValue:
       from = "value";
-      DCHECK(!GetName().empty());
+      CHECK(!GetName().empty(), base::NotFatalUntil::M163);
       break;
     case ax::mojom::NameFrom::kAttributeExplicitlyEmpty:
       break;
@@ -1314,8 +1349,8 @@ void AXPlatformNodeBase::ComputeAttributes(PlatformAttributeList* attributes) {
   // Expose aria-colcount and aria-rowcount in a table, grid or treegrid if they
   // are different from its physical dimensions.
   if (IsTableLike(GetRole()) &&
-      (delegate->GetTableAriaRowCount() != delegate->GetTableRowCount() ||
-       delegate->GetTableAriaColCount() != delegate->GetTableColCount())) {
+      (delegate->GetTableAriaRowCount() != delegate->GetTableDomRowCount() ||
+       delegate->GetTableAriaColCount() != delegate->GetTableDomColCount())) {
     AddAttributeToList(ax::mojom::IntAttribute::kAriaColumnCount, "colcount",
                        attributes);
     AddAttributeToList(ax::mojom::IntAttribute::kAriaRowCount, "rowcount",
@@ -1329,9 +1364,9 @@ void AXPlatformNodeBase::ComputeAttributes(PlatformAttributeList* attributes) {
     // are 0 based, so we subtract aria-col/rowindex by 1 to compare with
     // table's physical coordinates.
     std::optional<int> aria_rowindex = delegate->GetTableCellAriaRowIndex();
-    std::optional<int> physical_rowindex = delegate->GetTableCellRowIndex();
+    std::optional<int> physical_rowindex = delegate->GetTableCellDomRowIndex();
     std::optional<int> aria_colindex = delegate->GetTableCellAriaColIndex();
-    std::optional<int> physical_colindex = delegate->GetTableCellColIndex();
+    std::optional<int> physical_colindex = delegate->GetTableCellDomColIndex();
 
     if (aria_rowindex && physical_rowindex &&
         aria_rowindex.value() - 1 != physical_rowindex.value()) {
@@ -1525,7 +1560,7 @@ void AXPlatformNodeBase::AddAttributeToList(
     const ax::mojom::StringAttribute attribute,
     const char* name,
     PlatformAttributeList* attributes) {
-  DCHECK(attributes);
+  CHECK(attributes, base::NotFatalUntil::M163);
   std::string value;
   if (GetStringAttribute(attribute, &value)) {
     AddAttributeToList(name, value, attributes);
@@ -1536,7 +1571,7 @@ void AXPlatformNodeBase::AddAttributeToList(
     const ax::mojom::BoolAttribute attribute,
     const char* name,
     PlatformAttributeList* attributes) {
-  DCHECK(attributes);
+  CHECK(attributes, base::NotFatalUntil::M163);
   bool value;
   if (GetBoolAttribute(attribute, &value)) {
     AddAttributeToList(name, base::ToString(value), attributes);
@@ -1547,7 +1582,7 @@ void AXPlatformNodeBase::AddAttributeToList(
     const ax::mojom::IntAttribute attribute,
     const char* name,
     PlatformAttributeList* attributes) {
-  DCHECK(attributes);
+  CHECK(attributes, base::NotFatalUntil::M163);
 
   auto maybe_value = ComputeAttribute(GetDelegate(), attribute);
   if (maybe_value.has_value()) {
@@ -1603,7 +1638,6 @@ void AXPlatformNodeBase::UpdateComputedHypertext() const {
   // the character index of each embedded object character to the id of the
   // child object it points to.
   AXLegacyHypertext::OffsetToIndex::container_type indices;
-  std::u16string hypertext;
   for (AXPlatformNodeChildIterator child_iter = AXPlatformNodeChildrenBegin(),
                                    child_end = AXPlatformNodeChildrenEnd();
        child_iter != child_end; ++child_iter) {
@@ -1684,7 +1718,7 @@ bool AXPlatformNodeBase::ScrollToNode(ScrollType scroll_type) {
 // static
 void AXPlatformNodeBase::SanitizeStringAttribute(const std::string& input,
                                                  std::string* output) {
-  DCHECK(output);
+  CHECK(output, base::NotFatalUntil::M163);
   // According to the IA2 spec and AT-SPI2, these characters need to be escaped
   // with a backslash: backslash, colon, comma, equals and semicolon.  Note
   // that backslash must be replaced first.
@@ -1752,8 +1786,9 @@ int32_t AXPlatformNodeBase::GetHypertextOffsetFromChild(
 }
 
 int AXPlatformNodeBase::HypertextOffsetFromChildIndex(int child_index) const {
-  DCHECK_GE(child_index, 0);
-  DCHECK_LE(child_index, static_cast<int>(GetChildCount()));
+  CHECK_GE(child_index, 0, base::NotFatalUntil::M163);
+  CHECK_LE(child_index, static_cast<int>(GetChildCount()),
+           base::NotFatalUntil::M163);
 
   // Use both a child index and an iterator to avoid an O(n^2) complexity which
   // would be the case if we were to call GetChildAtIndex on each child.
@@ -1795,7 +1830,7 @@ int32_t AXPlatformNodeBase::GetHypertextOffsetFromDescendant(
 int AXPlatformNodeBase::GetHypertextOffsetFromEndpoint(
     AXPlatformNodeBase* endpoint_object,
     int endpoint_offset) {
-  DCHECK_GE(endpoint_offset, 0);
+  CHECK_GE(endpoint_offset, 0, base::NotFatalUntil::M163);
 
   // There are three cases:
   // 1. The selection endpoint is this object itself: endpoint_offset should be
@@ -1821,8 +1856,9 @@ int AXPlatformNodeBase::GetHypertextOffsetFromEndpoint(
 
   // Case 2. Is the endpoint an ancestor of this object.
   if (IsDescendantOf(endpoint_object)) {
-    DCHECK_LE(endpoint_offset,
-              static_cast<int>(endpoint_object->GetChildCount()));
+    CHECK_LE(endpoint_offset,
+             static_cast<int>(endpoint_object->GetChildCount()),
+             base::NotFatalUntil::M163);
 
     AXPlatformNodeBase* closest_ancestor = this;
     while (closest_ancestor) {
@@ -1856,7 +1892,7 @@ int AXPlatformNodeBase::GetHypertextOffsetFromEndpoint(
   if (!common_parent)
     return -1;
 
-  DCHECK(!(common_parent->IsText()));
+  CHECK(!(common_parent->IsText()), base::NotFatalUntil::M163);
 
   // Case 2. Is the selection endpoint inside a descendant of this object?
   //
@@ -1905,7 +1941,7 @@ int AXPlatformNodeBase::GetHypertextOffsetFromEndpoint(
   // TODO(crbug.com/40897578): Make sure this doesn't fire then turn the last
   // conditional into a CHECK_GT(endpoint_index_in_common_parent,
   // index_in_common_parent); and remove this code path.
-  DUMP_WILL_BE_NOTREACHED()
+  DCHECK(false)
       << "Was not in descendant, so the endpoint_index_in_common_parent should "
          "be < or > than the index_in_common_parent:\n"
       << "\n* This: " << this << "\n* Endpoint object: " << endpoint_object
@@ -1919,8 +1955,10 @@ int AXPlatformNodeBase::GetHypertextOffsetFromEndpoint(
 
 AXPlatformNodeBase::AXPosition AXPlatformNodeBase::HypertextOffsetToEndpoint(
     int hypertext_offset) const {
-  DCHECK_GE(hypertext_offset, 0);
+  CHECK_GE(hypertext_offset, 0, base::NotFatalUntil::M163);
   // The offset can be equal to the length when it is past the end.
+  // TODO(crbug.com/584816032): CHECK-exclusion: Convert to a CHECK once we
+  // are confident it won't be triggered.
   DCHECK_LE(hypertext_offset, static_cast<int>(GetHypertext().size()));
 
   if (IsLeaf()) {
@@ -1950,8 +1988,154 @@ AXPlatformNodeBase::AXPosition AXPlatformNodeBase::HypertextOffsetToEndpoint(
   return AXNodePosition::CreateNullPosition();
 }
 
+AXPlatformNodeBase::TextSelectionResult AXPlatformNodeBase::GetTextSelection(
+    TextSelection* selection) {
+  CHECK(selection, base::NotFatalUntil::M163);
+
+  AXSelection unignored_selection = GetDelegate()->GetUnignoredSelection();
+
+  AXNodeID anchor_id = unignored_selection.anchor_object_id;
+  if (unignored_selection.anchor_offset == ax::mojom::kNoSelectionOffset) {
+    // This indicates there is no selection.
+    return TextSelectionResult::kNoSelection;
+  }
+
+  auto* anchor_node =
+      static_cast<AXPlatformNodeBase*>(GetDelegate()->GetFromNodeID(anchor_id));
+  if (!anchor_node) {
+    return TextSelectionResult::kFailure;
+  }
+
+  // IAccessibleTextSelectionContainer::get_selections requires selections to
+  // be cropped to the subtree on which the method is called. If an endpoint is
+  // inside this object, convert it to a hypertext offset within the endpoint
+  // object. Otherwise, crop it to this object. Callers implementing other
+  // platform APIs, including ATK/AT-SPI Document text selections, must decide
+  // whether this IA2 subtree-cropping behavior is appropriate before using
+  // this helper. `AXPlatformNodeBase::GetHypertextOffsetFromEndpoint` handles
+  // an endpoint outside this object by returning either 0 or the hypertext
+  // length; see the related comment in that method's declaration.
+
+  // TODO(accessibility): IA2 also requires no selection to be returned when
+  // the physical selection is entirely outside this subtree. The current
+  // implementation instead crops both endpoints to the same subtree boundary
+  // and returns a collapsed selection.
+
+  int anchor_offset = unignored_selection.anchor_offset;
+  if (anchor_node->IsDescendantOf(this)) {
+    anchor_offset =
+        anchor_node->GetHypertextOffsetFromEndpoint(anchor_node, anchor_offset);
+  } else {
+    anchor_offset = GetHypertextOffsetFromEndpoint(anchor_node, anchor_offset);
+    anchor_node = this;
+  }
+  DCHECK_GE(anchor_offset, 0)
+      << "This value is unexpected here, since we have already determined in "
+         "this method that anchor_object is in the accessibility tree.";
+
+  AXNodeID focus_id = unignored_selection.focus_object_id;
+  auto* focus_node =
+      static_cast<AXPlatformNodeBase*>(GetDelegate()->GetFromNodeID(focus_id));
+  if (!focus_node) {
+    return TextSelectionResult::kFailure;
+  }
+
+  int focus_offset = unignored_selection.focus_offset;
+  if (focus_node->IsDescendantOf(this)) {
+    focus_offset =
+        focus_node->GetHypertextOffsetFromEndpoint(focus_node, focus_offset);
+  } else {
+    focus_offset = GetHypertextOffsetFromEndpoint(focus_node, focus_offset);
+    focus_node = this;
+  }
+  DCHECK_GE(focus_offset, 0)
+      << "This value is unexpected here, since we have already determined in "
+         "this method that focus_object is in the accessibility tree.";
+
+  if (unignored_selection.is_backward) {
+    selection->start_object = focus_node;
+    selection->start_offset = focus_offset;
+    selection->end_object = anchor_node;
+    selection->end_offset = anchor_offset;
+    selection->start_is_active = true;
+  } else {
+    selection->start_object = anchor_node;
+    selection->start_offset = anchor_offset;
+    selection->end_object = focus_node;
+    selection->end_offset = focus_offset;
+    selection->start_is_active = false;
+  }
+
+  return TextSelectionResult::kSuccess;
+}
+
+AXPlatformNodeBase::TextSelectionResult AXPlatformNodeBase::SetTextSelection(
+    const TextSelection& selection) {
+  // TODO(accessibility): IA2 requires the endpoint objects to be descendants
+  // of the object on which the operation is called. The existing Windows
+  // behavior does not validate that requirement.
+  AXPosition start_position =
+      selection.start_object->HypertextOffsetToEndpoint(selection.start_offset)
+          ->AsDomSelectionPosition();
+  AXPosition end_position =
+      selection.end_object->HypertextOffsetToEndpoint(selection.end_offset)
+          ->AsDomSelectionPosition();
+  if (start_position->IsNullPosition() || end_position->IsNullPosition()) {
+    return TextSelectionResult::kInvalidSelection;
+  }
+  if (selection.start_is_active) {
+    std::swap(start_position, end_position);
+  }
+  return GetDelegate()->AccessibilityPerformAction(
+             CreateTextSelectionAction(start_position, end_position))
+             ? TextSelectionResult::kSuccess
+             : TextSelectionResult::kFailure;
+}
+
+AXActionData AXPlatformNodeBase::CreateTextSelectionAction(
+    const AXPosition& anchor,
+    const AXPosition& focus) {
+  CHECK(!anchor->IsNullPosition(), base::NotFatalUntil::M163);
+  CHECK(!focus->IsNullPosition(), base::NotFatalUntil::M163);
+  AXActionData action_data;
+  action_data.action = ax::mojom::Action::kSetSelection;
+  action_data.target_tree_id = anchor->tree_id();
+  action_data.anchor_node_id = anchor->anchor_id();
+  action_data.anchor_offset =
+      anchor->IsTextPosition() ? anchor->text_offset() : anchor->child_index();
+  action_data.focus_node_id = focus->anchor_id();
+  action_data.focus_offset =
+      focus->IsTextPosition() ? focus->text_offset() : focus->child_index();
+  return action_data;
+}
+
+AXPlatformNodeBase::TextSelectionResult
+AXPlatformNodeBase::ClearTextSelection() {
+  // Clear the selection by using an anchor offset of
+  // kNoSelectionOffset. If it's a plain textfield, this will
+  // collapse the selection to the caret, as plain textfields always need to
+  // have some selection.
+  AXActionData clear_action;
+  clear_action.action = ax::mojom::Action::kSetSelection;
+  clear_action.target_tree_id = GetDelegate()->GetTreeData().tree_id;
+  clear_action.anchor_node_id = GetData().id;
+  clear_action.focus_node_id = GetData().id;
+  if (GetData().IsAtomicTextField()) {
+    int caret_offset = GetCaretOffset();
+    clear_action.anchor_offset = caret_offset;
+    clear_action.focus_offset = caret_offset;
+  } else {
+    clear_action.anchor_offset = ax::mojom::kNoSelectionOffset;
+    clear_action.focus_offset = ax::mojom::kNoSelectionOffset;
+  }
+
+  return GetDelegate()->AccessibilityPerformAction(clear_action)
+             ? TextSelectionResult::kSuccess
+             : TextSelectionResult::kFailure;
+}
+
 int AXPlatformNodeBase::GetSelectionAnchor(const AXSelection* selection) {
-  DCHECK(selection);
+  CHECK(selection, base::NotFatalUntil::M163);
   AXNodeID anchor_id = selection->anchor_object_id;
   AXPlatformNodeBase* anchor_object =
       static_cast<AXPlatformNodeBase*>(GetDelegate()->GetFromNodeID(anchor_id));
@@ -1963,7 +2147,7 @@ int AXPlatformNodeBase::GetSelectionAnchor(const AXSelection* selection) {
 }
 
 int AXPlatformNodeBase::GetSelectionFocus(const AXSelection* selection) {
-  DCHECK(selection);
+  CHECK(selection, base::NotFatalUntil::M163);
   AXNodeID focus_id = selection->focus_object_id;
   AXPlatformNodeBase* focus_object =
       static_cast<AXPlatformNodeBase*>(GetDelegate()->GetFromNodeID(focus_id));
@@ -1981,7 +2165,7 @@ void AXPlatformNodeBase::GetSelectionOffsets(int* selection_start,
 void AXPlatformNodeBase::GetSelectionOffsets(const AXSelection* selection,
                                              int* selection_start,
                                              int* selection_end) {
-  DCHECK(selection_start && selection_end);
+  CHECK(selection_start && selection_end, base::NotFatalUntil::M163);
 
   if (IsAtomicTextField() &&
       GetIntAttribute(ax::mojom::IntAttribute::kTextSelStart,
@@ -1996,11 +2180,16 @@ void AXPlatformNodeBase::GetSelectionOffsets(const AXSelection* selection,
     unignored_selection = GetDelegate()->GetUnignoredSelection();
     selection = &unignored_selection;
   }
-  DCHECK(selection);
+  CHECK(selection, base::NotFatalUntil::M163);
   GetSelectionOffsetsFromTree(selection, selection_start, selection_end);
 }
 
 int AXPlatformNodeBase::GetCaretOffset() {
+  // TODO(crbug.com/537461426): Windows IA2's caretOffset and setCaretOffset
+  // use this method. Unlike the AuraLinux override, it does not return -1 for
+  // an object that lacks the selection focus, so a fully selected descendant
+  // still reports a caret offset. It is unknown whether returning -1 here,
+  // as AuraLinux does, would be a fix or a regression for Windows ATs.
   if (IsAtomicTextField()) {
     return GetIntAttribute(ax::mojom::IntAttribute::kTextSelEnd);
   }
@@ -2019,7 +2208,7 @@ void AXPlatformNodeBase::GetSelectionOffsetsFromTree(
     int* selection_start,
     int* selection_end,
     bool caret_only) {
-  DCHECK(selection_start && selection_end);
+  CHECK(selection_start && selection_end, base::NotFatalUntil::M163);
 
   *selection_start = GetSelectionAnchor(selection);
   *selection_end = GetSelectionFocus(selection);
@@ -2038,7 +2227,10 @@ void AXPlatformNodeBase::GetSelectionOffsetsFromTree(
   // outside this object in their entirety.
   // Selections that span more than one character are by definition inside
   // this object, so checking them is not necessary.
-  if (*selection_start == *selection_end && !HasVisibleCaretOrSelection()) {
+  // A collapsed selection, i.e. a caret, is inside this object if this object
+  // contains the selection focus, whether or not the caret is rendered.
+  if (*selection_start == *selection_end && !HasVisibleCaretOrSelection() &&
+      !HasSelectionFocusInSubtree(selection)) {
     *selection_start = -1;
     *selection_end = -1;
     return;
@@ -2066,8 +2258,9 @@ void AXPlatformNodeBase::GetSelectionOffsetsFromTree(
     return;
 
   int child_index = index_iter->second;
-  DCHECK_GE(child_index, 0);
-  DCHECK_LT(static_cast<size_t>(child_index), GetChildCount());
+  CHECK_GE(child_index, 0, base::NotFatalUntil::M163);
+  CHECK_LT(static_cast<size_t>(child_index), GetChildCount(),
+           base::NotFatalUntil::M163);
   AXPlatformNodeBase* hyperlink = static_cast<AXPlatformNodeBase*>(
       AXPlatformNode::FromNativeViewAccessible(ChildAtIndex(child_index)));
   if (!hyperlink)
@@ -2206,7 +2399,7 @@ int AXPlatformNodeBase::FindTextBoundary(
     int offset,
     ax::mojom::MoveDirection direction,
     ax::mojom::TextAffinity affinity) const {
-  DCHECK_NE(boundary, ax::mojom::TextBoundary::kNone);
+  CHECK_NE(boundary, ax::mojom::TextBoundary::kNone, base::NotFatalUntil::M163);
 
   // TODO(crbug.com/40887363): AXPosition support for sentences is broken. Rely
   // upon known working utility method below.
@@ -2236,8 +2429,13 @@ int AXPlatformNodeBase::FindTextBoundary(
       position->CreatePositionAtTextBoundary(boundary, direction, options);
   if (boundary_position->IsNullPosition())
     return -1;
-  DCHECK_EQ(boundary_position->GetAnchor(), position->GetAnchor());
-  DCHECK_GE(boundary_position->text_offset(), 0);
+  DCHECK_EQ(boundary_position->GetAnchor(), position->GetAnchor())
+      << "The text boundary search moved to a different object."
+      << "\n  start position:    " << *position
+      << "\n  start anchor:      " << position->GetAnchor()
+      << "\n  boundary position: " << *boundary_position
+      << "\n  boundary anchor:   " << boundary_position->GetAnchor();
+  CHECK_GE(boundary_position->text_offset(), 0, base::NotFatalUntil::M163);
   return boundary_position->text_offset();
 }
 
@@ -2456,7 +2654,7 @@ int AXPlatformNodeBase::GetSelectionCount() const {
 
 AXPlatformNodeBase* AXPlatformNodeBase::GetSelectedItem(
     int selected_index) const {
-  DCHECK_GE(selected_index, 0);
+  CHECK_GE(selected_index, 0, base::NotFatalUntil::M163);
   int max_items = GetMaxSelectableItems();
   if (max_items == 0)
     return nullptr;
@@ -2470,8 +2668,9 @@ AXPlatformNodeBase* AXPlatformNodeBase::GetSelectedItem(
   if (returned_count <= selected_index)
     return nullptr;
 
-  DCHECK(!selected_children.empty());
-  DCHECK_LT(selected_index, static_cast<int>(selected_children.size()));
+  CHECK(!selected_children.empty(), base::NotFatalUntil::M163);
+  CHECK_LT(selected_index, static_cast<int>(selected_children.size()),
+           base::NotFatalUntil::M163);
   return selected_children[selected_index];
 }
 
@@ -2497,14 +2696,12 @@ int AXPlatformNodeBase::GetSelectedItems(
 
 void AXPlatformNodeBase::SanitizeTextAttributeValue(const std::string& input,
                                                     std::string* output) const {
-  DCHECK(output);
+  CHECK(output, base::NotFatalUntil::M163);
 }
 
 bool AXPlatformNodeBase::IsDescribedByTooltip() const {
-  const std::vector<int32_t>& description_ids =
+  base::span<const int32_t> description_ids =
       GetIntListAttribute(ax::mojom::IntListAttribute::kDescribedbyIds);
-
-  std::string description_from;
 
   for (int id : description_ids) {
     AXPlatformNodeBase* description_object =
@@ -2519,10 +2716,11 @@ bool AXPlatformNodeBase::IsDescribedByTooltip() const {
 }
 
 std::string AXPlatformNodeBase::ComputeDetailsRoles() const {
-  const std::vector<int32_t>& details_ids =
+  base::span<const int32_t> details_ids =
       GetIntListAttribute(ax::mojom::IntListAttribute::kDetailsIds);
-  if (details_ids.empty())
+  if (details_ids.empty()) {
     return std::string();
+  }
 
   std::set<std::string> details_roles_set;
 

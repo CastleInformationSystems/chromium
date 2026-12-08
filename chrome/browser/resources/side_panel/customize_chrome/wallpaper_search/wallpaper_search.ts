@@ -30,16 +30,15 @@ import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 import type {Token} from 'chrome://resources/mojo/mojo/public/mojom/base/token.mojom-webui.js';
 
 import {CustomizeChromeAction, recordCustomizeChromeAction} from '../common.js';
-import type {Theme} from '../customize_chrome.mojom-webui.js';
-import {CustomizeChromeApiProxy} from '../customize_chrome_api_proxy.js';
-import type {DescriptorB, DescriptorDValue, Descriptors, Group, InspirationDescriptors, InspirationGroup, ResultDescriptors, WallpaperSearchResult} from '../wallpaper_search.mojom-webui.js';
-import {DescriptorDName, UserFeedback, WallpaperSearchStatus} from '../wallpaper_search.mojom-webui.js';
+import type {BrowserProxy as CustomizeChromeBrowserProxy, Theme} from '../customize_chrome.mojom-webui.js';
+import {browserProxyFactory as customizeChromeBrowserProxyFactory} from '../customize_chrome.mojom-webui.js';
+import type {BrowserProxy as WallpaperSearchBrowserProxy, DescriptorB, DescriptorDValue, Descriptors, Group, InspirationDescriptors, InspirationGroup, ResultDescriptors, WallpaperSearchResult} from '../wallpaper_search.mojom-webui.js';
+import {browserProxyFactory as wallpaperSearchBrowserProxyFactory, DescriptorDName, UserFeedback, WallpaperSearchStatus} from '../wallpaper_search.mojom-webui.js';
 import {WindowProxy} from '../window_proxy.js';
 
 import type {ComboboxGroup, ComboboxItem, CustomizeChromeComboboxElement} from './combobox/customize_chrome_combobox.js';
 import {getCss} from './wallpaper_search.css.js';
 import {getHtml} from './wallpaper_search.html.js';
-import {WallpaperSearchProxy} from './wallpaper_search_proxy.js';
 
 export const DESCRIPTOR_D_VALUE: ColorDescriptor[] = [
   {
@@ -121,7 +120,7 @@ function getRandomDescriptorA(groups: Group[]): string {
 function recordStatusChange(status: WallpaperSearchStatus) {
   chrome.metricsPrivate.recordEnumerationValue(
       'NewTabPage.WallpaperSearch.Status', status,
-      WallpaperSearchStatus.MAX_VALUE);
+      WallpaperSearchStatus.MAX_VALUE + 1);
 }
 
 function getEventTargetIndex(e: Event): number {
@@ -157,7 +156,7 @@ export class WallpaperSearchElement extends WallpaperSearchElementBase {
       inspirationToggleIcon_: {type: String},
       openInspirations_: {type: Boolean},
       resultsDescriptors_: {type: Object},
-      results_: {type: Object},
+      results_: {type: Array},
       selectedFeedbackOption_: {type: Number},
       selectedDescriptorA_: {type: String},
       selectedDescriptorB_: {type: String},
@@ -193,9 +192,9 @@ export class WallpaperSearchElement extends WallpaperSearchElementBase {
   private accessor resultsDescriptors_: ResultDescriptors|null = null;
   private resultsPromises_: Array<Promise<WallpaperSearchResponse>> = [];
   private selectedDefaultColor_: string|undefined;
-  protected accessor selectedDescriptorA_: string|null = null;
-  protected accessor selectedDescriptorB_: string|null = null;
-  protected accessor selectedDescriptorC_: string|null = null;
+  protected accessor selectedDescriptorA_: string|undefined;
+  protected accessor selectedDescriptorB_: string|undefined;
+  protected accessor selectedDescriptorC_: string|undefined;
   private accessor selectedDescriptorD_: DescriptorDValue|null = null;
   protected accessor selectedFeedbackOption_: CrFeedbackOption =
       CrFeedbackOption.UNSPECIFIED;
@@ -205,10 +204,10 @@ export class WallpaperSearchElement extends WallpaperSearchElementBase {
   private accessor status_: WallpaperSearchStatus = WallpaperSearchStatus.kOk;
   private accessor theme_: Theme|undefined;
 
-  private apiProxy_: CustomizeChromeApiProxy =
-      CustomizeChromeApiProxy.getInstance();
-  private wallpaperSearchProxy_: WallpaperSearchProxy =
-      WallpaperSearchProxy.getInstance();
+  private apiProxy_: CustomizeChromeBrowserProxy =
+      customizeChromeBrowserProxyFactory.getInstance();
+  private wallpaperSearchProxy_: WallpaperSearchBrowserProxy =
+      wallpaperSearchBrowserProxyFactory.getInstance();
   private setThemeListenerId_: number|null = null;
   private setHistoryListenerId_: number|null = null;
   private loadingUiResizeObserver_: ResizeObserver|null = null;
@@ -227,13 +226,13 @@ export class WallpaperSearchElement extends WallpaperSearchElementBase {
   override connectedCallback() {
     super.connectedCallback();
     this.setThemeListenerId_ =
-        this.apiProxy_.callbackRouter.setTheme.addListener((theme: Theme) => {
+        this.apiProxy_.callbackRouter.setTheme.addListener(theme => {
           this.theme_ = theme;
         });
     this.apiProxy_.handler.updateTheme();
     this.setHistoryListenerId_ =
         this.wallpaperSearchProxy_.callbackRouter.setHistory.addListener(
-            (history: WallpaperSearchResult[]) => {
+            history => {
               this.history_ = history;
               this.openInspirations_ = !this.computeShouldShowHistory_();
             });
@@ -448,12 +447,9 @@ export class WallpaperSearchElement extends WallpaperSearchElementBase {
     const groupDescriptorColor = groupDescriptors.color?.name !== undefined ?
         descriptorDNameToHex(groupDescriptors.color.name) :
         undefined;
-    return (groupDescriptors.subject?.key || null) ===
-                this.selectedDescriptorA_ &&
-            (groupDescriptors.style?.key || null) ===
-                this.selectedDescriptorB_ &&
-            (groupDescriptors.mood?.key || null) ===
-                this.selectedDescriptorC_ &&
+    return (groupDescriptors.subject?.key) === this.selectedDescriptorA_ &&
+            (groupDescriptors.style?.key) === this.selectedDescriptorB_ &&
+            (groupDescriptors.mood?.key) === this.selectedDescriptorC_ &&
             groupDescriptorColor === this.selectedDefaultColor_ ?
         'true' :
         'false';
@@ -778,9 +774,9 @@ export class WallpaperSearchElement extends WallpaperSearchElementBase {
   private selectDescriptorsFromInspirationGroup_(group: InspirationGroup) {
     const announcer = getAnnouncerInstance();
     const groupDescriptors = group.descriptors;
-    this.selectedDescriptorA_ = groupDescriptors.subject?.key || null;
-    this.selectedDescriptorB_ = groupDescriptors.style?.key || null;
-    this.selectedDescriptorC_ = groupDescriptors.mood?.key || null;
+    this.selectedDescriptorA_ = groupDescriptors.subject?.key;
+    this.selectedDescriptorB_ = groupDescriptors.style?.key;
+    this.selectedDescriptorC_ = groupDescriptors.mood?.key;
 
     if (groupDescriptors.color?.name !== undefined) {
       const hex = descriptorDNameToHex(groupDescriptors.color.name);

@@ -86,10 +86,11 @@ class FakeSessionManagerClient : public ash::FakeSessionManagerClient {
 
   // SessionManagerClient override:
   void StorePolicyForUser(const cryptohome::AccountIdentifier& cryptohome_id,
+                          login_manager::PolicyDomain domain,
                           const std::string& policy_blob,
                           chromeos::VoidDBusMethodCallback callback) override {
     ash::FakeSessionManagerClient::StorePolicyForUser(
-        cryptohome_id, policy_blob,
+        cryptohome_id, domain, policy_blob,
         base::BindOnce(&FakeSessionManagerClient::OnStorePolicyForUser,
                        weak_ptr_factory_.GetWeakPtr(), cryptohome_id,
                        std::move(callback)));
@@ -136,7 +137,7 @@ class UserCloudPolicyStoreAshTest : public testing::Test {
     store_ = std::make_unique<UserCloudPolicyStoreAsh>(
         &cryptohome_misc_client_, session_manager_client_.get(),
         base::SingleThreadTaskRunner::GetCurrentDefault(), account_id_,
-        user_policy_dir());
+        user_policy_dir(), dm_protocol::GetChromeUserPolicyType());
     store_->AddObserver(&observer_);
 
     // Set the verification key to be used for testing by the
@@ -188,11 +189,18 @@ class UserCloudPolicyStoreAshTest : public testing::Test {
     Mock::VerifyAndClearExpectations(&observer_);
   }
 
+  enterprise_management::PolicyData GetExpectedPolicyData() const {
+    enterprise_management::PolicyData expected = policy_.policy_data();
+    expected.clear_policy_value();
+    return expected;
+  }
+
   // Triggers a store_->Load() operation, handles the expected call to
   // |session_manager_client_| and sends |response|.
   void PerformPolicyLoad(const std::string& response) {
     // Issue a load command.
-    session_manager_client_->set_user_policy(cryptohome_id_, response);
+    session_manager_client_->set_user_policy(
+        cryptohome_id_, login_manager::POLICY_DOMAIN_CHROME, response);
     store_->Load();
   }
 
@@ -230,7 +238,7 @@ class UserCloudPolicyStoreAshTest : public testing::Test {
 
     RunLoopAndExpectLoaded();
     ASSERT_TRUE(store_->policy());
-    EXPECT_EQ(policy_.policy_data().SerializeAsString(),
+    EXPECT_EQ(GetExpectedPolicyData().SerializeAsString(),
               store_->policy()->SerializeAsString());
     VerifyPolicyMap(new_value);
     EXPECT_EQ(CloudPolicyStore::STATUS_OK, store_->status());
@@ -457,7 +465,7 @@ TEST_F(UserCloudPolicyStoreAshTest, Load) {
 
   // Verify that the policy has been loaded.
   ASSERT_TRUE(store_->policy());
-  EXPECT_EQ(policy_.policy_data().SerializeAsString(),
+  EXPECT_EQ(GetExpectedPolicyData().SerializeAsString(),
             store_->policy()->SerializeAsString());
   VerifyPolicyMap(kDefaultHomepage);
   EXPECT_EQ(CloudPolicyStore::STATUS_OK, store_->status());
@@ -516,7 +524,8 @@ TEST_F(UserCloudPolicyStoreAshTest, LoadInvalidSignature) {
 }
 
 TEST_F(UserCloudPolicyStoreAshTest, LoadImmediately) {
-  session_manager_client_->set_user_policy(cryptohome_id_, policy_.GetBlob());
+  session_manager_client_->set_user_policy(
+      cryptohome_id_, login_manager::POLICY_DOMAIN_CHROME, policy_.GetBlob());
 
   EXPECT_FALSE(store_->policy());
 
@@ -529,7 +538,7 @@ TEST_F(UserCloudPolicyStoreAshTest, LoadImmediately) {
 
   // The policy should become available without having to spin any loops.
   ASSERT_TRUE(store_->policy());
-  EXPECT_EQ(policy_.policy_data().SerializeAsString(),
+  EXPECT_EQ(GetExpectedPolicyData().SerializeAsString(),
             store_->policy()->SerializeAsString());
   VerifyPolicyMap(kDefaultHomepage);
   EXPECT_EQ(CloudPolicyStore::STATUS_OK, store_->status());
@@ -551,7 +560,8 @@ TEST_F(UserCloudPolicyStoreAshTest, LoadImmediatelyNoPolicy) {
 }
 
 TEST_F(UserCloudPolicyStoreAshTest, LoadImmediatelyInvalidBlob) {
-  session_manager_client_->set_user_policy(cryptohome_id_, "le blob");
+  session_manager_client_->set_user_policy(
+      cryptohome_id_, login_manager::POLICY_DOMAIN_CHROME, "le blob");
 
   EXPECT_FALSE(store_->policy());
 
@@ -566,7 +576,8 @@ TEST_F(UserCloudPolicyStoreAshTest, LoadImmediatelyInvalidBlob) {
 }
 
 TEST_F(UserCloudPolicyStoreAshTest, LoadImmediatelyDBusFailure) {
-  session_manager_client_->set_user_policy(cryptohome_id_, policy_.GetBlob());
+  session_manager_client_->set_user_policy(
+      cryptohome_id_, login_manager::POLICY_DOMAIN_CHROME, policy_.GetBlob());
 
   // Make the dbus call to cryptohome fail.
   cryptohome_misc_client_.SetServiceIsAvailable(false);
@@ -584,7 +595,8 @@ TEST_F(UserCloudPolicyStoreAshTest, LoadImmediatelyDBusFailure) {
 }
 
 TEST_F(UserCloudPolicyStoreAshTest, LoadImmediatelyNoUserPolicyKey) {
-  session_manager_client_->set_user_policy(cryptohome_id_, policy_.GetBlob());
+  session_manager_client_->set_user_policy(
+      cryptohome_id_, login_manager::POLICY_DOMAIN_CHROME, policy_.GetBlob());
 
   // Ensure no policy data.
   ASSERT_TRUE(base::DeleteFile(user_policy_key_file()));

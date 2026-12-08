@@ -28,10 +28,10 @@ class InlineChildLayoutContext;
 class InlineItem;
 class InlineLayoutStateStack;
 class InlineNode;
+class LeadingFloats;
 class LineInfo;
 class LogicalLineContainer;
 struct InlineItemResult;
-struct LeadingFloats;
 
 // A class for laying out an inline formatting context, i.e. a block with inline
 // children.
@@ -58,7 +58,7 @@ class CORE_EXPORT InlineLayoutAlgorithm final
 
   const LayoutResult* Layout();
 
-  MinMaxSizesResult ComputeMinMaxSizes(const MinMaxSizesFloatInput&) {
+  MinMaxSizesResult ComputeMinMaxSizes(const MinMaxSizesInput&) {
     NOTREACHED();
   }
 
@@ -152,14 +152,14 @@ class CORE_EXPORT InlineLayoutAlgorithm final
 
   std::optional<LineClampEllipsis> line_clamp_ellipsis_;
 
-  FontBaseline baseline_type_ = FontBaseline::kAlphabeticBaseline;
+  FontBaseline baseline_type_ = FontBaseline::kAlphabetic;
 
   // True if in quirks or limited-quirks mode, which require line-height quirks.
   // https://quirks.spec.whatwg.org/#the-line-height-calculation-quirk
   unsigned quirks_mode_ : 1;
 
-  // Is text-grow or text-shrink workable?
-  bool apply_fit_text_ = false;
+  // Is text-fit:grow or text-fit:shrink workable?
+  bool apply_text_fit_ = false;
 
 #if EXPENSIVE_DCHECKS_ARE_ON()
   // True if |box_states_| is taken from |context_|, to check the |box_states_|

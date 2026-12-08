@@ -19,6 +19,7 @@
 #include "chromeos/constants/chromeos_features.h"
 #include "components/strings/grit/components_strings.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
 #include "ui/color/color_id.h"
 #include "ui/color/color_provider.h"
@@ -116,10 +117,6 @@ void ResizeConfirmationDialogView::AddedToWidget() {
   }
 
   widget_observation_.Observe(GetWidget());
-}
-
-void ResizeConfirmationDialogView::OnThemeChanged() {
-  views::BubbleDialogDelegateView::OnThemeChanged();
 }
 
 void ResizeConfirmationDialogView::OnWidgetClosing(views::Widget* widget) {

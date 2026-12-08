@@ -15,12 +15,12 @@ import static org.mockito.Mockito.when;
 import android.app.Activity;
 import android.graphics.Canvas;
 import android.graphics.Rect;
-import android.os.Build.VERSION_CODES;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.TextView;
 
 import androidx.test.InstrumentationRegistry;
@@ -39,10 +39,14 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
-import org.mockito.MockitoAnnotations;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.BaseSwitches;
+import org.chromium.base.Callback;
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableNullableObservableSupplier;
 import org.chromium.base.test.BaseActivityTestRule;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CallbackHelper;
@@ -58,8 +62,8 @@ import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.lifecycle.LifecycleObserver;
+import org.chromium.chrome.browser.ui.actions.ActionProperties;
 import org.chromium.chrome.browser.ui.appmenu.AppMenuHandler.AppMenuItemType;
-import org.chromium.chrome.browser.ui.appmenu.test.R;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.components.browser_ui.widget.chips.ChipView;
 import org.chromium.components.browser_ui.widget.highlight.ViewHighlighterTestUtils;
@@ -90,6 +94,8 @@ import java.util.concurrent.TimeoutException;
 @EnableFeatures({ChromeFeatureList.SUBMENUS_IN_APP_MENU})
 @Batch(Batch.PER_CLASS)
 public class AppMenuTest {
+    @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
+
     @ClassRule
     public static BaseActivityTestRule<BlankUiTestActivity> sActivityTestRule =
             new BaseActivityTestRule<>(BlankUiTestActivity.class);
@@ -128,11 +134,10 @@ public class AppMenuTest {
 
     @Before
     public void setUp() throws Exception {
-        MockitoAnnotations.openMocks(this);
         ThreadUtils.runOnUiThreadBlocking(
                 () -> sActivity.setContentView(R.layout.test_app_menu_activity_layout));
         when(mWindowAndroid.getKeyboardDelegate()).thenReturn(mKeyboardDelegate);
-        when(mKeyboardDelegate.isKeyboardShowing(any())).thenReturn(false);
+        when(mKeyboardDelegate.isKeyboardObscuring(any())).thenReturn(false);
         when(mMockAppMenuHandler.getAppMenu()).thenReturn(mMockAppMenu);
         when(mMockAppMenuHandler.showAppMenu(any(), anyBoolean()))
                 .thenAnswer(
@@ -143,6 +148,7 @@ public class AppMenuTest {
                         });
         ThreadUtils.runOnUiThreadBlocking(this::setUpTestOnUiThread);
         mLifecycleDispatcher.observerRegisteredCallbackHelper.waitForCallback(0);
+        CriteriaHelper.pollUiThread(() -> sActivity.findViewById(R.id.top_button).isLaidOut());
     }
 
     @After
@@ -229,9 +235,7 @@ public class AppMenuTest {
 
     @Test
     @MediumTest
-    @DisableIf.Build(
-            sdk_is_greater_than = VERSION_CODES.VANILLA_ICE_CREAM,
-            message = "crbug.com/435724248")
+    @DisableIf.Device(DeviceFormFactor.AUTOMOTIVE) // crbug.com/462297674
     public void testShowAppMenu_AnchorTop() throws TimeoutException {
         AppMenuCoordinatorImpl.setHasPermanentMenuKeyForTesting(false);
         showMenuAndAssert(mAppMenuHandler);
@@ -240,14 +244,20 @@ public class AppMenuTest {
         Rect viewRect = getViewLocationRect(topAnchor);
         Rect popupRect = getPopupLocationRect();
 
-        // Check that top right corner of app menu aligns with the top right corner of the anchor.
+        // Check that top right corner of app menu aligns with the top right corner of the anchor,
+        // accounting for R.dimen.menu_negative_software_vertical_offset on sw600dp devices.
+        int negativeSoftwareVerticalOffset =
+                sActivity
+                        .getResources()
+                        .getDimensionPixelSize(R.dimen.menu_negative_software_vertical_offset);
+        int expectedMinTop = viewRect.top - negativeSoftwareVerticalOffset;
         int alignmentSlop = viewRect.bottom - viewRect.top;
         Assert.assertEquals(
                 "Popup should overlap top anchor. Anchor rect: "
                         + viewRect
                         + ", popup rect: "
                         + popupRect,
-                viewRect.top,
+                expectedMinTop,
                 popupRect.top,
                 alignmentSlop);
         Assert.assertTrue(
@@ -255,7 +265,7 @@ public class AppMenuTest {
                         + viewRect
                         + ", popup rect: "
                         + popupRect,
-                viewRect.top <= popupRect.top);
+                expectedMinTop <= popupRect.top);
         Assert.assertEquals(
                 "Popup should be aligned with right of anchor. Anchor rect: "
                         + viewRect
@@ -398,8 +408,9 @@ public class AppMenuTest {
                                                     AppMenuItemProperties.TITLE,
                                                     "Menu Item With Submenu")
                                             .with(
-                                                    AppMenuItemWithSubmenuProperties.SUBMENU_ITEMS,
-                                                    submenuItems)
+                                                    AppMenuItemWithSubmenuProperties
+                                                            .SUBMENU_PROVIDER,
+                                                    () -> submenuItems)
                                             .build());
 
                     mAppMenuHandler.getModelListForTesting().add(menuItemWithSubmenu);
@@ -407,6 +418,10 @@ public class AppMenuTest {
                     PropertyModel submenuItemOneModel =
                             AppMenuTestSupport.getMenuItemPropertyModel(
                                     mAppMenuCoordinator, menuItemSubmenuOneId);
+
+                    Assert.assertNull(submenuItemOneModel.get(AppMenuItemProperties.CLICK_HANDLER));
+                    mAppMenuHandler.onSubmenuLoaded(submenuItems);
+
                     Assert.assertNotNull(
                             submenuItemOneModel.get(AppMenuItemProperties.CLICK_HANDLER));
                     Assert.assertEquals(0, submenuItemOneModel.get(AppMenuItemProperties.POSITION));
@@ -417,6 +432,65 @@ public class AppMenuTest {
                     Assert.assertNotNull(
                             submenuItemTwoModel.get(AppMenuItemProperties.CLICK_HANDLER));
                     Assert.assertEquals(1, submenuItemTwoModel.get(AppMenuItemProperties.POSITION));
+                });
+    }
+
+    @Test
+    @MediumTest
+    public void testOnSubmenuEntered() throws TimeoutException {
+        showMenuAndAssert(mAppMenuHandler);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    ListView listView = mAppMenuHandler.getAppMenu().getListView();
+                    // Scroll down before triggering the submenu.
+                    listView.setSelection(2);
+                    mAppMenuHandler.onSubmenuEntered();
+                    Assert.assertEquals(0, listView.getFirstVisiblePosition());
+                });
+    }
+
+    @Test
+    @MediumTest
+    public void testFlyoutPopup_ClampedToFlyoutMaxWidth() throws TimeoutException {
+        showMenuAndAssert(mAppMenuHandler);
+        View anchorView = getViewAtPosition(0);
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    String longTitle = "Very long menu item title ".repeat(20);
+                    ListItem wideItem =
+                            new MVCListAdapter.ListItem(
+                                    AppMenuItemType.STANDARD,
+                                    new PropertyModel.Builder(AppMenuItemProperties.ALL_KEYS)
+                                            .with(AppMenuItemProperties.MENU_ITEM_ID, 31)
+                                            .with(AppMenuItemProperties.TITLE, longTitle)
+                                            .with(AppMenuItemProperties.ENABLED, true)
+                                            .build());
+
+                    AppMenu.AppMenuPopup flyoutPopup =
+                            mAppMenuHandler.createAndShowFlyoutPopup(
+                                    List.of(wideItem),
+                                    anchorView,
+                                    () -> {},
+                                    (v, x, y, ox, oy) -> {});
+
+                    View contentView = flyoutPopup.getContentView();
+                    Assert.assertNotNull(contentView);
+
+                    int lateralPadding =
+                            contentView.getPaddingLeft() + contentView.getPaddingRight();
+                    int expectedMaxWidth =
+                            sActivity
+                                            .getResources()
+                                            .getDimensionPixelSize(R.dimen.flyout_menu_max_width)
+                                    + lateralPadding;
+
+                    Assert.assertEquals(
+                            "Flyout popup width should be clamped to flyout_menu_max_width",
+                            expectedMaxWidth,
+                            contentView.getMeasuredWidth());
+
+                    flyoutPopup.dismiss();
                 });
     }
 
@@ -505,6 +579,34 @@ public class AppMenuTest {
                 "App menu should be allowed to show, only blocker2 registered",
                 AppMenuTestSupport.shouldShowAppMenu(mAppMenuCoordinator));
         showMenuAndAssert(mAppMenuHandler);
+    }
+
+    @Test
+    @MediumTest
+    public void testSetActionModelSupplier() throws TimeoutException {
+        AppMenuCoordinatorImpl.setHasPermanentMenuKeyForTesting(false);
+
+        PropertyModel model =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> {
+                            SettableNullableObservableSupplier<PropertyModel> supplier =
+                                    ObservableSuppliers.createNullable();
+                            PropertyModel m =
+                                    new PropertyModel.Builder(ActionProperties.ALL_KEYS).build();
+                            mAppMenuCoordinator.setActionModelSupplier(supplier);
+                            supplier.set(m);
+                            return m;
+                        });
+
+        Callback<View> onPressCallback = model.get(ActionProperties.ON_PRESS_CALLBACK);
+        Assert.assertNotNull("Callback should be set on the model", onPressCallback);
+
+        int currentCallCount = mMenuObserver.menuShownCallback.getCallCount();
+        View testView = mTestMenuButtonDelegate.getMenuButtonView();
+
+        ThreadUtils.runOnUiThreadBlocking(onPressCallback.bind(testView));
+
+        waitForMenuToShow(currentCallCount, mAppMenuHandler);
     }
 
     @Test
@@ -962,7 +1064,7 @@ public class AppMenuTest {
     @Test
     @MediumTest
     @DisableIf.Device(DeviceFormFactor.ONLY_TABLET)
-    @DisabledTest(message = "crbug.com/1186468")
+    @DisabledTest(message = "crbug.com/40753753")
     public void testDragHelper_ClickItem() throws Exception {
         AppMenuButtonHelperImpl buttonHelper =
                 (AppMenuButtonHelperImpl) mAppMenuHandler.createAppMenuButtonHelper();
@@ -1240,7 +1342,7 @@ public class AppMenuTest {
     @Test
     @MediumTest
     public void testAppMenu_keyboardVisible() throws Exception {
-        doReturn(true).when(mKeyboardDelegate).isKeyboardShowing(any());
+        doReturn(true).when(mKeyboardDelegate).isKeyboardObscuring(any());
         ThreadUtils.runOnUiThreadBlocking(() -> mAppMenuCoordinator.showAppMenuForKeyboardEvent());
 
         verify(mKeyboardDelegate, timeout(500))
@@ -1249,10 +1351,57 @@ public class AppMenuTest {
         verify(mKeyboardDelegate).hideKeyboard(any());
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    mKeyboardListenerCaptor.getValue().keyboardVisibilityChanged(false);
+                    mKeyboardListenerCaptor.getValue().keyboardObscuringChanged(false);
                 });
 
         waitForMenuToShow(0, mAppMenuHandler);
+    }
+
+    @Test
+    @MediumTest
+    public void testAppMenu_keyboardVisible_afterMenuDismissed() throws Exception {
+        // Show and dismiss menu first so mAppMenu is initialized and mAdapter is nullified on
+        // dismiss.
+        showMenuAndAssert(mAppMenuHandler);
+        ThreadUtils.runOnUiThreadBlocking(() -> mAppMenuHandler.getAppMenu().dismiss());
+        mMenuObserver.menuHiddenCallback.waitForCallback(0);
+
+        doReturn(true).when(mKeyboardDelegate).isKeyboardObscuring(any());
+        ThreadUtils.runOnUiThreadBlocking(() -> mAppMenuCoordinator.showAppMenuForKeyboardEvent());
+
+        verify(mKeyboardDelegate, timeout(500))
+                .addKeyboardVisibilityListener(mKeyboardListenerCaptor.capture());
+
+        verify(mKeyboardDelegate).hideKeyboard(any());
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mKeyboardListenerCaptor.getValue().keyboardObscuringChanged(false);
+                });
+
+        waitForMenuToShow(1, mAppMenuHandler);
+    }
+
+    // Regression test for crbug.com/578623946: a second request while the first was still
+    // waiting for the keyboard left the first listener registered forever.
+    @Test
+    @MediumTest
+    public void testAppMenu_keyboardVisible_secondRequestReplacesFirst() throws Exception {
+        doReturn(true).when(mKeyboardDelegate).isKeyboardObscuring(any());
+        ThreadUtils.runOnUiThreadBlocking(() -> mAppMenuCoordinator.showAppMenuForKeyboardEvent());
+        ThreadUtils.runOnUiThreadBlocking(() -> mAppMenuCoordinator.showAppMenuForKeyboardEvent());
+
+        verify(mKeyboardDelegate, timeout(500).times(2))
+                .addKeyboardVisibilityListener(mKeyboardListenerCaptor.capture());
+        KeyboardVisibilityDelegate.KeyboardVisibilityListener first =
+                mKeyboardListenerCaptor.getAllValues().get(0);
+        KeyboardVisibilityDelegate.KeyboardVisibilityListener second =
+                mKeyboardListenerCaptor.getAllValues().get(1);
+        Assert.assertNotSame(first, second);
+        verify(mKeyboardDelegate).removeKeyboardVisibilityListener(first);
+
+        ThreadUtils.runOnUiThreadBlocking(() -> second.keyboardObscuringChanged(false));
+        waitForMenuToShow(0, mAppMenuHandler);
+        verify(mKeyboardDelegate).removeKeyboardVisibilityListener(second);
     }
 
     @Test
@@ -1336,6 +1485,8 @@ public class AppMenuTest {
 
     private Rect getPopupLocationRect() {
         View contentView = mAppMenuHandler.getAppMenu().getPopup().getContentView();
+        CriteriaHelper.pollUiThread(
+                () -> contentView.getWidth() > 0 && contentView.getHeight() > 0);
 
         Rect popupRect = new Rect();
         int[] popupLocation = new int[2];

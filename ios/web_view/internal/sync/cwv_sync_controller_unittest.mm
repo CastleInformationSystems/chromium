@@ -19,6 +19,7 @@
 #import "components/password_manager/core/common/password_manager_pref_names.h"
 #import "components/prefs/pref_registry_simple.h"
 #import "components/prefs/testing_pref_service.h"
+#import "components/signin/public/base/consent_level.h"
 #import "components/signin/public/base/signin_pref_names.h"
 #import "components/signin/public/base/test_signin_client.h"
 #import "components/signin/public/identity_manager/device_accounts_synchronizer.h"
@@ -62,13 +63,13 @@ class CWVSyncControllerTest : public PlatformTest {
 };
 
 TEST_F(CWVSyncControllerTest, StartSyncWithIdentity) {
-  CoreAccountInfo account_info =
+  AccountInfo account_info =
       identity_test_environment_.MakeAccountAvailable(kTestEmail);
 
   CWVIdentity* identity =
       [[CWVIdentity alloc] initWithEmail:@(kTestEmail)
                                 fullName:nil
-                                  gaiaID:account_info.gaia.ToNSString()];
+                                  gaiaID:account_info.GetGaiaId().ToNSString()];
 
   // Preconfigure TestSyncService as if it was enabled in transport mode.
   sync_service_.SetSignedIn(signin::ConsentLevel::kSignin);
@@ -83,7 +84,7 @@ TEST_F(CWVSyncControllerTest, StartSyncWithIdentity) {
   CoreAccountInfo primary_account_info =
       identity_test_environment_.identity_manager()->GetPrimaryAccountInfo(
           signin::ConsentLevel::kSignin);
-  EXPECT_EQ(primary_account_info, account_info);
+  EXPECT_EQ(primary_account_info, account_info.GetCoreAccountInfo());
 
   EXPECT_TRUE(
       password_manager::features_util::IsAccountStorageActive(&sync_service_));
@@ -95,7 +96,8 @@ TEST_F(CWVSyncControllerTest, StartSyncWithIdentityInAuthError) {
   CWVWebView.skipAccountStorageCheckEnabled = true;
   AccountInfo account_info =
       identity_test_environment_.MakeAccountAvailable(kTestEmail);
-  sync_service_.SetSignedIn(signin::ConsentLevel::kSignin, account_info);
+  sync_service_.SetSignedIn(signin::ConsentLevel::kSignin,
+                            account_info.GetCoreAccountInfo());
   sync_service_.SetPersistentAuthError();
   ASSERT_FALSE(
       password_manager::features_util::IsAccountStorageActive(&sync_service_));
@@ -111,7 +113,8 @@ TEST_F(CWVSyncControllerTest, StartSyncWithIdentityInAuthError) {
                                      fullName:base::SysUTF8ToNSString(
                                                   account_info.GetFullName()
                                                       .value_or(""))
-                                       gaiaID:account_info.gaia.ToNSString()]];
+                                       gaiaID:account_info.GetGaiaId()
+                                                  .ToNSString()]];
 
   CWVWebView.skipAccountStorageCheckEnabled = false;
 
@@ -119,7 +122,7 @@ TEST_F(CWVSyncControllerTest, StartSyncWithIdentityInAuthError) {
 }
 
 TEST_F(CWVSyncControllerTest, StopSyncAndClearIdentity) {
-  CoreAccountInfo account_info =
+  AccountInfo account_info =
       identity_test_environment_.MakePrimaryAccountAvailable(
           kTestEmail, signin::ConsentLevel::kSignin);
 
@@ -129,7 +132,7 @@ TEST_F(CWVSyncControllerTest, StopSyncAndClearIdentity) {
               prefService:&pref_service_];
   CWVIdentity* current_identity = sync_controller.currentIdentity;
   ASSERT_TRUE(current_identity);
-  EXPECT_NSEQ(current_identity.gaiaID, account_info.gaia.ToNSString());
+  EXPECT_NSEQ(current_identity.gaiaID, account_info.GetGaiaId().ToNSString());
   EXPECT_NSEQ(current_identity.email, base::SysUTF8ToNSString(kTestEmail));
 
   [sync_controller stopSyncAndClearIdentity];

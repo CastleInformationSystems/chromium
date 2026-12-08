@@ -7,7 +7,6 @@
 <translation id="1049926623896334335">Word belgesi</translation>
 <translation id="1056775291175587022">Ağ yok</translation>
 <translation id="1056898198331236512">Uyarı</translation>
-<translation id="1060368002126861100">Dosyaları <ph name="APP_NAME" /> ile açmak için önce dosyaları Windows dosyaları klasörüne taşıyın.</translation>
 <translation id="1062407476771304334">Değiştir</translation>
 <translation id="1119383441774809183">Kısa mesajları göster</translation>
 <translation id="1119447706177454957">Dahili hata</translation>
@@ -30,6 +29,7 @@
 <translation id="1209796539517632982">Otomatik ad sunucuları</translation>
 <translation id="1210831758834677569">Laoca</translation>
 <translation id="1221555006497674479"><ph name="TOTAL_SPACE" /> olan ortak Drive depolama alanınızda %<ph name="REMAINING_PERCENTAGE" /> oranından daha az depolama alanı kaldı.</translation>
+<translation id="1239594683407221485">Cihazın içeriğini Files uygulamasında keşfedin.</translation>
 <translation id="1243314992276662751">Yükle</translation>
 <translation id="1249250836236328755">Tür</translation>
 <translation id="1254593899333212300">Doğrudan İnternet bağlantısı</translation>
@@ -41,6 +41,7 @@
 <translation id="1306130176943817227">Silinemiyor. Öğe kullanılıyor.</translation>
 <translation id="1307931752636661898">Linux dosyaları görüntülenemiyor</translation>
 <translation id="1313405956111467313">Otomatik proxy yapılandırması</translation>
+<translation id="1340527397989195812">Dosyalar uygulamasını kullanarak cihazdaki medyayı yedekleyin.</translation>
 <translation id="134645005685694099">Cihazınızda, dosya senkronizasyonunu açık tutmak için yeterli depolama alanı yok. Yeni dosyalar artık otomatik olarak senkronize edilmeyecek.</translation>
 <translation id="1353686479385938207"><ph name="PROVIDER_NAME" />: <ph name="NETWORK_NAME" /></translation>
 <translation id="1358735829858566124">Dosya veya dizin kullanılamıyor.</translation>
@@ -53,10 +54,11 @@
 <translation id="1399511500114202393">Kullanıcı sertifikası yok</translation>
 <translation id="1403008701842173542">Her yer</translation>
 <translation id="1404323374378969387">Norveççe</translation>
-<translation id="1433628812591023318">Dosyaları Parallels Desktop'a bırakabilmek için Windows dosyalarına taşımak gerekir.</translation>
-<translation id="1435838927755162558">Parallels Desktop ile klasör paylaşın</translation>
+<translation id="1408504635543854729">Cihazın içeriğini Dosyalar uygulamasında keşfedin. İçerik, bir yönetici tarafından kısıtlanmış ve üzerinde değişiklik yapılamaz.</translation>
+<translation id="1412476183660741812">İmzalı Web Paketi</translation>
 <translation id="1439919885608649279">Çiçek tutan bir kişi</translation>
 <translation id="1458457385801829801"><ph name="TARGET_NAME" /> dosya sistemini çıkarma</translation>
+<translation id="1464781208867302907">Cihaz tercihleri için Ayarlar'a gidin.</translation>
 <translation id="146691674290220697"><ph name="NUMBER_OF_FILES" /> dosya, şifrelenmiş olduğu için kopyalanamadı.</translation>
 <translation id="1471718551822868769">Slovakça</translation>
 <translation id="1482884275703521657">Fince</translation>
@@ -71,6 +73,7 @@
 <translation id="1577977504532381335">Yönetici politikasını inceleyin</translation>
 <translation id="158849752021629804">Ev ağı gerekli</translation>
 <translation id="1589128298353575783"><ph name="NUMBER_OF_PB" /> PB</translation>
+<translation id="1593594475886691512">Biçimlendiriliyor...</translation>
 <translation id="1601786938618212857">Zip</translation>
 <translation id="1620510694547887537">Kamera</translation>
 <translation id="162175252992296058">ABD Uluslararası klavye ile Portekizce</translation>
@@ -126,6 +129,7 @@
 <translation id="2001796770603320721">Drive'da Yönet</translation>
 <translation id="2004942826429452291">Dosyalar bulutta ve bu Chromebook'ta depolanır.</translation>
 <translation id="2009067268969781306">Bir sürücünün biçimlendirilmesi, üzerinde depolanan tüm verileri siler. Bu işlem geri alınamaz.</translation>
+<translation id="2018352199541442911">Maalesef, harici depolama cihazınız şu anda desteklenmiyor.</translation>
 <translation id="2025955442973426285">Tigrinya dili</translation>
 <translation id="2029385776150020336">ABD genişletilmiş</translation>
 <translation id="2037845485764049925">Rusça</translation>
@@ -148,6 +152,7 @@
 <translation id="2142680004883808240">Fonetik YaZHert klavye ile Rusça</translation>
 <translation id="2143778271340628265">El ile proxy yapılandırması</translation>
 <translation id="2148716181193084225">Bugün</translation>
+<translation id="2148756636027685713">Biçimlendirme tamamlandı</translation>
 <translation id="2161573825856688200">Google Projesi</translation>
 <translation id="2163152940313951844">Geçersiz karakter: <ph name="CHARACTER_NAME" /></translation>
 <translation id="2178056538281447670">Microsoft 365</translation>
@@ -193,6 +198,7 @@
 <translation id="2468402215065996499">Tamagotchi</translation>
 <translation id="2468470447085858632">Dosya senkronizasyonunu kullanarak Google Drive dosyalarınıza internet bağlantısı olmadan erişin</translation>
 <translation id="2470939964922472929">Çok sayıda yanlış PIN girildi. Yeni bir PIN oluşturmak için operatörünüz tarafından sağlanan 8 basamaklı Kişisel Engelleme Kaldırma Anahtarını (PUK) girin.</translation>
+<translation id="249113932447298600">Maalesef, <ph name="DEVICE_LABEL" /> cihazı şu anda desteklenmiyor.</translation>
 <translation id="2500392669976258912">Guceratça Fonetik</translation>
 <translation id="2515586267016047495">Alt</translation>
 <translation id="2517472476991765520">Tara</translation>
@@ -215,17 +221,19 @@
 <translation id="2653059201992392941"><ph name="RETRIES" /> deneme hakkınız kaldı.</translation>
 <translation id="2663066752008346276">Myansan klavye ile Burmaca/Myanmar</translation>
 <translation id="2664412712123763093">Dosya konumu</translation>
+<translation id="2665919335226618153">Hay aksi! Biçimlendirme sırasında bir hata oluştu.</translation>
 <translation id="2672394942808662069">Çok Dilli Kanada</translation>
 <translation id="2707357721402813583">İrlandaca</translation>
 <translation id="2708477391501452176">Fransızca BÉPO</translation>
 <translation id="2719020180254996569">Ağ <ph name="NETWORK_INDEX" />/<ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="CONNECTION_STATUS" />, Ayrıntılar</translation>
 <translation id="2724954091494693138">F klavye ile Türkçe</translation>
+<translation id="2727633948226935816">Bir daha hatırlatma</translation>
 <translation id="2728450421877450246">Fransızca</translation>
 <translation id="2732288874651063549"><ph name="VM_NAME" /> paylaşımını yönet</translation>
 <translation id="2732839045120506979">Vietnamca VNI</translation>
-<translation id="2735623501230989521">Parallels Desktop'a <ph name="FOLDER_NAME" /> klasöründeki dosyalara erişim izni verin</translation>
 <translation id="2764206540577097904">Google Workspace bireysel depolama alanınızın tamamını kullandınız.</translation>
 <translation id="2771816809568414714">Peynir</translation>
+<translation id="2783909841122647548">Debian paket yüklemeleri artık desteklenmiyor. <ph name="BEGIN_LINK" />Daha fazla bilgi edinin<ph name="END_LINK" />.</translation>
 <translation id="2802583107108007218">Bu kısıtlamalar hakkında daha fazla bilgi</translation>
 <translation id="2803375539583399270">PIN girin</translation>
 <translation id="2817444452774702982">Gürcüce</translation>
@@ -255,7 +263,6 @@
 <translation id="303198083543495566">Coğrafya</translation>
 <translation id="3044404008258011032">Bu öğeleri geri yüklemek için çöp kutusu dışındaki yeni bir klasöre sürükleyin. Bu öğelerin bulunduğu orijinal klasör ("<ph name="PARENT_FOLDER_NAME" />") silindi.</translation>
 <translation id="3047197340186497470">Çince Dayi</translation>
-<translation id="3067790092342515856">Windows dosyaları</translation>
 <translation id="3083975830683400843">Chromebit'ler</translation>
 <translation id="3085752524577180175">SOCKS Ana Makinesi</translation>
 <translation id="3091469289665833668">Rumence</translation>
@@ -287,9 +294,11 @@
 <translation id="3293023191599135697">WEP ağları desteklenmez</translation>
 <translation id="3295006446256079333">Bu birim</translation>
 <translation id="3295357220137379386">Cihaz meşgul</translation>
+<translation id="3305389145870741612">Biçimlendirme işlemi birkaç saniye sürebilir. Lütfen bekleyin.</translation>
 <translation id="3307875152560779385">Ukraynaca</translation>
 <translation id="3326821416087822643"><ph name="FILE_NAME" /> sıkıştırılıyor...</translation>
 <translation id="3335337277364016868">Kaydedildiği yıl</translation>
+<translation id="3348038390189153836">Kaldırılabilir cihaz algılandı</translation>
 <translation id="3353984535370177728">Yüklemek için bir klasör seçin</translation>
 <translation id="3356580349448036450">Tamamlandı</translation>
 <translation id="3358452157379365236">Gitar</translation>
@@ -315,7 +324,6 @@
 <translation id="3529424493985988200">Ayrıntılar için yöneticinizle görüşün.</translation>
 <translation id="3548125359243647069">Çok sayıda yanlış PIN girildi.</translation>
 <translation id="3549797760399244642">drive.google.com'a git...</translation>
-<translation id="3553048479571901246">Dosyaları <ph name="APP_NAME" /> ile açmak için önce dosyaları Windows dosyaları klasörüne kopyalayın.</translation>
 <translation id="3556731189587832921">Uluslararası PC klavye ile İngilizce (ABD)</translation>
 <translation id="3557414470514932909"><ph name="FILE_NAME" />, çöp kutusuna taşınıyor</translation>
 <translation id="3560848236447534728">Ermenice Fonetik</translation>
@@ -369,6 +377,7 @@
 <translation id="3971140002794351170">Mobil profili indir, <ph name="NETWORK_INDEX" />/<ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="NETWORK_PROVIDER_NAME" /> ağı</translation>
 <translation id="3973925058222872294">İngilizce (BK)</translation>
 <translation id="3975895378829046965">Bengalce Fonetik</translation>
+<translation id="3983764759749072418">Play Store uygulamalarının bu cihaza erişim izni var.</translation>
 <translation id="3999574733850440202">Son açılan Microsoft dosyaları OneDrive'a taşındı</translation>
 <translation id="4002066346123236978">Başlık</translation>
 <translation id="4017788180641807848">Workman klavye ile İngilizce (ABD)</translation>
@@ -394,6 +403,7 @@
 <translation id="421017592316736757">Bu dosyaya erişebilmek için çevrimiçi olmalısınız.</translation>
 <translation id="4212740939091998969">"<ph name="FOLDER_NAME" />" adlı klasör zaten var. Lütfen farklı bir ad seçin.</translation>
 <translation id="4218274196133425560"><ph name="HOST_NAME" /> için istisnayı kaldır</translation>
+<translation id="4242533952199664413">Ayarları aç</translation>
 <translation id="4261901459838235729">Google sunusu</translation>
 <translation id="4277536868133419688"><ph name="FILTER_NAME" /> filtresi açık.</translation>
 <translation id="4290535918735525311">Linux ile 1 klasör paylaşılıyor</translation>
@@ -434,7 +444,6 @@
 <translation id="4477002475007461989">Romence</translation>
 <translation id="4508265954913339219">Etkinleştirme başarısız oldu</translation>
 <translation id="4509667233588080747">Workman Uluslararası klavye ile İngilizce (ABD)</translation>
-<translation id="4527800702232535228">Bu klasör Parallels Desktop ile paylaşılıyor</translation>
 <translation id="4552678318981539154">Daha fazla depolama alanı satın alın</translation>
 <translation id="4552759165874948005"><ph name="NETWORK_TYPE" /> adlı ağ, %<ph name="SIGNAL_STRENGTH" /> sinyal gücü</translation>
 <translation id="4559767610552730302">Bokeh</translation>
@@ -468,8 +477,8 @@
 <translation id="4779136857077979611">Onigiri</translation>
 <translation id="4784330909746505604">PowerPoint sunusu</translation>
 <translation id="4788401404269709922"><ph name="NUMBER_OF_KB" /> KB</translation>
-<translation id="4789067489790477934">Parallels Desktop'a Google Drive'ınızdaki dosyalara erişim izni verin. Değişiklikler, diğer cihazlarınızla senkronize edilecektir.</translation>
 <translation id="4790766916287588578">Hintçe, Alfabetik klavye</translation>
+<translation id="4798645114741131062">ChromeOS Flex cihazınız yakında güncelleme almayı durduracak. ChromeOS cihaza geçme seçeneğini değerlendirebilirsiniz.</translation>
 <translation id="4801956050125744859">Her ikisini de sakla</translation>
 <translation id="4802185962157240723">Macarca</translation>
 <translation id="4804827417948292437">Avokado</translation>
@@ -487,12 +496,10 @@
 <translation id="4880214202172289027">Ses kaydırma çubuğu</translation>
 <translation id="4881695831933465202">Aç</translation>
 <translation id="4891091358278567964">Bu öğeleri geri yüklemek için çöp kutusu dışındaki yeni bir klasöre sürükleyin. Bu öğelerin bulunduğu orijinal klasörler silindi.</translation>
-<translation id="4900532980794411603">Parallels Desktop ile paylaş</translation>
 <translation id="4902546322522096650">Ağ <ph name="NETWORK_INDEX" />/<ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="SECURITY_STATUS" />, %<ph name="SIGNAL_STRENGTH" /> Sinyal Gücü, Bağlan</translation>
 <translation id="4906580650526544301">Ağ <ph name="NETWORK_INDEX" />/<ph name="NETWORK_COUNT" />, <ph name="PHONE_NAME" />, <ph name="PROVIDER_NAME" />, <ph name="CONNECTION_STATUS" />, %<ph name="SIGNAL_STRENGTH" /> Sinyal Gücü, %<ph name="BATTERY_STATUS" /> Telefon Pili, Ayrıntılar</translation>
 <translation id="4935975195727477204">Gazania Çiçeği</translation>
 <translation id="4943368462779413526">Futbol</translation>
-<translation id="4961158930123534723">1 klasör Parallels Desktop ile paylaşıldı</translation>
 <translation id="4965874878399872778">Dosyaların, kuruluşunuzun güvenlik politikalarıyla uyumlu olup olmadığı kontrol ediliyor...</translation>
 <translation id="496656650103537022"><ph name="FILE_NAME" /> geri yüklendi</translation>
 <translation id="4969785127455456148">Albüm</translation>
@@ -507,16 +514,15 @@
 <translation id="5011233892417813670">Chromebook</translation>
 <translation id="5024856940085636730">Bir işlem, beklenenden daha uzun sürüyor. İşlemi iptal etmek istiyor musunuz?</translation>
 <translation id="5036141350290856713">Rusça fonetik</translation>
-<translation id="5036159836254554629">Parallels Desktop paylaşımını yönet</translation>
 <translation id="5038625366300922036">Daha fazlasını görüntüle...</translation>
 <translation id="5044852990838351217">Ermenice</translation>
 <translation id="5045550434625856497">Hatalı parola</translation>
 <translation id="5059127710849015030">Nepali Harf Çevirisi</translation>
 <translation id="5068919226082848014">Pizza</translation>
+<translation id="5075336522277785691"><ph name="EXTENSION_NAME" />, proxy geçersiz kılma kuralları belirledi</translation>
 <translation id="5081517858322016911"><ph name="TOTAL_FILE_SIZE" /> dosya silinecek</translation>
 <translation id="508423945471810158"><ph name="NUMBER_OF_ITEMS" /> öğe <ph name="FOLDER_NAME" /> klasörüne taşınıyor</translation>
 <translation id="509429900233858213">Bir hata oluştu.</translation>
-<translation id="5102922915594634436">Senkronize edilen klasörleri yönet</translation>
 <translation id="5109254780565519649">Hata oluştu. Bazı öğeler geri yüklenmemiş olabilir.</translation>
 <translation id="5110329002213341433">İngilizce (Kanada)</translation>
 <translation id="5119780910075847424">Senkronizasyon duraklatıldı</translation>
@@ -547,6 +553,7 @@
 <translation id="5275973617553375938">Dosyalar Google Drive'dan geri yüklendi</translation>
 <translation id="5278111733643988471">Bu öğeyi geri yüklemek için çöp kutusu dışındaki yeni bir klasöre sürükleyin. Bu öğenin bulunduğu orijinal klasör ("<ph name="PARENT_FOLDER_NAME" />") silindi.</translation>
 <translation id="5288441970121584418">Burger</translation>
+<translation id="529175790091471945">Bu cihazı biçimlendir</translation>
 <translation id="5293615890992542006">Bu dosyanın taşınması yönetici politikası tarafından engellendi</translation>
 <translation id="5305688511332277257">Hiç sertifika yüklenmedi</translation>
 <translation id="5317780077021120954">Kaydet</translation>
@@ -562,6 +569,7 @@
 <translation id="5411472733320185105">Aşağıdaki ana makine ve alanlar için proxy ayarlarını kullanmayın:</translation>
 <translation id="541890217011173530">İngilizce tabanlı klavye ile Sorani Kürtçesi</translation>
 <translation id="5422221874247253874">Erişim Noktası</translation>
+<translation id="5422781158178868512">Maalesef, harici depolama cihazınız tanınamadı.</translation>
 <translation id="5438282218546237410"><ph name="SEARCH_TERM" /> için sonuç yok.</translation>
 <translation id="5447680084201416734">Yeterli depolama alanı yok.</translation>
 <translation id="5449551289610225147">Geçersiz şifre</translation>
@@ -582,6 +590,7 @@
 <translation id="5580591966435005537">sanal makine</translation>
 <translation id="5583640892426849032">Geri al tuşu</translation>
 <translation id="5583664733673201137">Noktalama genişliği Tam</translation>
+<translation id="5585912436068747822">Biçimlendirme başarısız oldu</translation>
 <translation id="5596627076506792578">Diğer seçenekler</translation>
 <translation id="5602622065581044566">Fonetik klavye ile Bulgarca</translation>
 <translation id="5604409170937514933">İsveççe</translation>
@@ -608,10 +617,12 @@
 <translation id="5760252553414789727"><ph name="SELECTED_FILES_COUNT" /> öğe seçildi</translation>
 <translation id="5763377084591234761">Almanca (İsviçre)</translation>
 <translation id="5769519078756170258">Hariç tutulacak ana makine veya alan adı</translation>
+<translation id="5774295353725270860">Dosyalar uygulamasını aç</translation>
 <translation id="5775750595919327203">Urduca</translation>
 <translation id="5776325638577448643">Sil ve Biçimlendir</translation>
 <translation id="57838592816432529">Sesi kapat</translation>
 <translation id="5788127256798019331">Play dosyaları</translation>
+<translation id="5788367137662787332">Maalesef, <ph name="DEVICE_LABEL" /> cihazındaki en az bir bölüm eklenemedi.</translation>
 <translation id="5804245609861364054">Kannada Harf Çevirisi</translation>
 <translation id="5814126672212206791">Bağlantı türü</translation>
 <translation id="5817397429773072584">Geleneksel Çince</translation>
@@ -619,6 +630,7 @@
 <translation id="5819442873484330149">Hangul 3 Grubu (Son)</translation>
 <translation id="5832976493438355584">Kilitli</translation>
 <translation id="5833610766403489739">Bu dosya başka bir yere gitti. Lütfen indirilenler için konum ayarınızı kontrol edin ve tekrar deneyin.</translation>
+<translation id="5833859326857395309">Son güncelleme</translation>
 <translation id="5838451609423551646">Tüm girişler seçimden kaldırıldı.</translation>
 <translation id="5845721951356578987">Hemşire</translation>
 <translation id="5858478190805449225">Pil Tasarrufu modu açık. Pil Tasarrufu modu kapatıldığında tekrar deneyin.</translation>
@@ -667,6 +679,7 @@
 <translation id="6220423280121890987">Pencapça</translation>
 <translation id="6224240818060029162">Danca</translation>
 <translation id="6224253798271602650">Biçimlendir: <ph name="DRIVE_NAME" /></translation>
+<translation id="6224481128663248237">Biçimlendirme başarıyla tamamlandı!</translation>
 <translation id="6241349547798190358">Felemenkçe (Belçika)</translation>
 <translation id="6267547857941397424">Ağ <ph name="NETWORK_INDEX" />/<ph name="NETWORK_COUNT" />, <ph name="PHONE_NAME" />, %<ph name="SIGNAL_STRENGTH" /> Sinyal Gücü, %<ph name="BATTERY_STATUS" /> Telefon Pili, Bağlan</translation>
 <translation id="6269630227984243955">Malayca</translation>
@@ -712,9 +725,7 @@
 <translation id="656398493051028875">"<ph name="FILENAME" />" siliniyor...</translation>
 <translation id="6581162200855843583">Google Drive bağlantısı</translation>
 <translation id="6588648400954570689">Dosya senkronizasyon ayarları</translation>
-<translation id="6594855146910089723">Bu klasör, Linux ve Parallels Desktop ile paylaşılıyor</translation>
 <translation id="6607272825297743757">Dosya bilgileri</translation>
-<translation id="6609332149380188670"><ph name="NUMBER_OF_ITEMS" /> klasör Parallels Desktop ile paylaşıldı</translation>
 <translation id="6629518321609546825">En az 4 rakam girin</translation>
 <translation id="6643016212128521049">Temizle</translation>
 <translation id="6650726141019353908">Pembe kelebek</translation>
@@ -802,9 +813,11 @@
 <translation id="7224162581405244205">İzlandaca</translation>
 <translation id="7229570126336867161">EVDO gerekli</translation>
 <translation id="7230898482850090046">Yöneticiniz "SIM kilidi" ayarını devre dışı bırakmanızı istedi</translation>
+<translation id="7232750842195536390">Yeniden adlandırma başarısız oldu</translation>
 <translation id="7238097264433196391">Sürücü adı</translation>
 <translation id="7238643356913091553"><ph name="NETWORK_NAME" />, Ayrıntılar</translation>
 <translation id="7246947237293279874">FTP Proxy'si</translation>
+<translation id="725109152065019550">Maalesef, yöneticiniz hesabınızda harici depolama özelliğini devre dışı bıraktı.</translation>
 <translation id="7256405249507348194">Tanınmayan hata: <ph name="DESC" /></translation>
 <translation id="7268659760406822741">Kullanılabilir hizmetler</translation>
 <translation id="7291818353625820805">Tuşların tekrarlanmasını ister misiniz? Klavye ayarlarından aksan işaretlerini kapatın</translation>
@@ -827,9 +840,9 @@
 <translation id="7417705661718309329">Google harita</translation>
 <translation id="7419668828140929293">"<ph name="FILENAME" />" geri yükleniyor</translation>
 <translation id="7435577899926900307">ABD Dvorak</translation>
+<translation id="7436921188514130341">Hay aksi! Yeniden adlandırma sırasında bir hata oluştu.</translation>
 <translation id="7458955835361612701">Yakın tarihli resim yok</translation>
 <translation id="7469894403370665791">Bu ağa otomatik olarak bağlan</translation>
-<translation id="7486315294984620427">Dosyaları Parallels Desktop'a bırakabilmek için Windows dosyalarına kopyalamak gerekir.</translation>
 <translation id="749452993132003881">Hiragana</translation>
 <translation id="7495372004724182530">Malayalam dili Fonetik</translation>
 <translation id="7505167922889582512">Gizli dosyaları göster</translation>
@@ -842,6 +855,7 @@
 <translation id="7551643184018910560">Rafa sabitle</translation>
 <translation id="7553492409867692754">Linux uygulamalarına <ph name="FOLDER_NAME" /> klasöründeki dosyalara erişim izni verin</translation>
 <translation id="7555339735447658365">Şu anda çevrimdışısınız. Senkronizasyon, internete bağlandığınızda devam edecek.</translation>
+<translation id="7589461650300748890">Aman, dikkatli olun.</translation>
 <translation id="7589661784326793847">Bir saniye bekleyin</translation>
 <translation id="7600126690270271294">Sırpça</translation>
 <translation id="7603724359189955920">Izgaralar</translation>
@@ -855,7 +869,6 @@
 <translation id="7663224033570512922">Hintçe</translation>
 <translation id="7665680517722058469">Başka bir arama yapmayı deneyin</translation>
 <translation id="7689532716264131859"><ph name="NUMBER_OF_ITEMS" /> öğe çöp kutusuna taşındı</translation>
-<translation id="7693909743393669729">Bir sürücünün biçimlendirilmesi sürücüde depolanan tüm verileri siler ve görünür olmayan bölümler de dahil olmak üzere tüm mevcut bölümleri kaldırır. Bu işlem geri alınamaz.</translation>
 <translation id="7695430100978772476"><ph name="DRIVE_NAME" /> biçimlendirilemedi</translation>
 <translation id="76959938259365003">Çöp kutusu boşaltılamadı.</translation>
 <translation id="7705251383879779343"><ph name="FILE_NAME" /> dosyası kopyalandı.</translation>
@@ -887,6 +900,7 @@
 <translation id="7814857791038398352">Microsoft OneDrive</translation>
 <translation id="7827012282502221009"><ph name="NUMBER_OF_TB" /> TB</translation>
 <translation id="7831491651892296503">Ağ yapılandırılırken hata oluştu</translation>
+<translation id="7839051173341654115">Medyayı görüntüle/yedekle</translation>
 <translation id="7839804798877833423">Bu dosyaları getirmek için yaklaşık olarak <ph name="FILE_SIZE" /> mobil veri kullanılacak.</translation>
 <translation id="7846076177841592234">Seçimi iptal et</translation>
 <translation id="7857117644404132472">İstisna ekle</translation>
@@ -894,9 +908,10 @@
 <translation id="7868774406711971383">Lehçe</translation>
 <translation id="7874321682039004450">Filipince</translation>
 <translation id="78946041517601018">Ortak drive'lar</translation>
+<translation id="7897900149154324287">Gelecekte, kaldırılabilir cihazınızı yerinden sökmeden önce cihazı Dosyalar uygulamasından çıkardığınızdan emin olun. Aksi halde veri kaybedebilirsiniz.</translation>
 <translation id="7901567919203965902">ABD Workman uluslararası</translation>
 <translation id="7903984238293908205">Katakana</translation>
-<translation id="7908793776359722643">Bir bölümün biçimlendirilmesi o bölümde depolanan tüm verileri siler. Bu işlem geri alınamaz.</translation>
+<translation id="7908378463497120834">Maalesef, harici depolama cihazınızdaki en az bir bölüm eklenemedi.</translation>
 <translation id="7911118814695487383">Linux</translation>
 <translation id="7920501309908018401">Drive'ım bölümündeki dosyalarınız Chromebook'unuzla otomatik olarak senkronize edildiği için bu dosyalara internet bağlantısı olmadan erişebilirsiniz.</translation>
 <translation id="7925247922861151263">AAA kontrolü başarısız oldu</translation>
@@ -1029,6 +1044,7 @@
 <translation id="8873014196523807561">Bu öğeleri geri yüklemek için yeni bir klasöre sürükleyin. Bu öğelerden bazılarının bulunduğu orijinal klasörler silindi.</translation>
 <translation id="8874184842967597500">Bağlı değil</translation>
 <translation id="8876368061475701452">Sıraya alındı</translation>
+<translation id="8893928184421379330">Maalesef, <ph name="DEVICE_LABEL" /> cihazı tanınamadı.</translation>
 <translation id="8902208737522818687">ABD uluslararası (PC)</translation>
 <translation id="8903931173357132290">Mezun</translation>
 <translation id="8912078710089354287">Kuyruğunu sallayan bir köpek</translation>

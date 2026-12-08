@@ -20,8 +20,6 @@
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/platform/heap/cross_thread_handle.h"
 #include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_media.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
 
 namespace {
@@ -171,8 +169,8 @@ void SpeechRecognitionMediaStreamAudioSink::ResetChannelMixerIfNeeded(
     channel_layout_ = channel_layout;
     channel_count_ = channel_count;
     channel_mixer_ = std::make_unique<media::ChannelMixer>(
-        channel_layout, channel_count, media::CHANNEL_LAYOUT_MONO,
-        1 /*output_channels*/);
+        media::ChannelLayoutConfig(channel_layout, channel_count),
+        media::ChannelLayoutConfig::Mono());
   }
 }
 

@@ -10,7 +10,7 @@ import android.view.View;
 
 import org.chromium.base.test.transit.Facility;
 import org.chromium.base.test.transit.ViewElement;
-import org.chromium.chrome.tab_ui.R;
+import org.chromium.chrome.R;
 import org.chromium.chrome.test.transit.page.CtaPageStation;
 
 import java.util.List;
@@ -46,7 +46,7 @@ public class TabGroupUiFacility<HostStationT extends CtaPageStation>
         if (!mTabIds.isEmpty()) {
             // Ensure the number of tabs are in group.
             declareEnterCondition(
-                    new TabGroupExistsCondition(mHostStation.tabGroupModelFilterElement, mTabIds));
+                    new TabGroupExistsCondition(mHostStation.tabModelElement, mTabIds));
         }
     }
 }

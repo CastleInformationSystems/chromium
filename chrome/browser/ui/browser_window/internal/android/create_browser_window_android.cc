@@ -12,6 +12,9 @@
 #include "chrome/browser/prefs/incognito_mode_prefs.h"
 #include "chrome/browser/profiles/nuke_profile_directory_utils.h"
 #include "chrome/browser/profiles/profile.h"
+#include "content/public/browser/web_contents.h"
+
+// These must be last.
 #include "chrome/browser/ui/browser_window/internal/jni/AndroidBrowserWindowCreateParamsImpl_jni.h"
 #include "chrome/browser/ui/browser_window/internal/jni/BrowserWindowCreatorBridge_jni.h"
 
@@ -20,16 +23,20 @@ BrowserWindowInterface* CreateBrowserWindow(
   JNIEnv* env = base::android::AttachCurrentThread();
   const gfx::Rect& bounds = create_params.initial_bounds;
 
+  // Transfer ownership of WebContents to Java. Java assumes ownership of
+  // WebContents upon receiving it, wrapping it into a detached Tab or
+  // destroying it on window creation failure.
+  content::WebContents* raw_web_contents = create_params.web_contents.release();
+
   base::android::ScopedJavaLocalRef<jobject> j_create_params =
       Java_AndroidBrowserWindowCreateParamsImpl_create(
           env, static_cast<int>(create_params.type),
           create_params.profile->GetJavaObject(), bounds.x(), bounds.y(),
-          bounds.width(), bounds.height(),
-          static_cast<int>(create_params.initial_show_state));
+          bounds.right(), bounds.bottom(),
+          static_cast<int>(create_params.initial_show_state), raw_web_contents);
 
-  return reinterpret_cast<BrowserWindowInterface*>(
-      Java_BrowserWindowCreatorBridge_createBrowserWindow(env,
-                                                          j_create_params));
+  return Java_BrowserWindowCreatorBridge_createBrowserWindow(env,
+                                                             j_create_params);
 }
 
 void CreateBrowserWindow(
@@ -38,12 +45,17 @@ void CreateBrowserWindow(
   JNIEnv* env = base::android::AttachCurrentThread();
   const gfx::Rect& bounds = create_params.initial_bounds;
 
+  // Transfer ownership of WebContents to Java. Java assumes ownership of
+  // WebContents upon receiving it, wrapping it into a detached Tab or
+  // destroying it on window creation failure.
+  content::WebContents* raw_web_contents = create_params.web_contents.release();
+
   base::android::ScopedJavaLocalRef<jobject> j_create_params =
       Java_AndroidBrowserWindowCreateParamsImpl_create(
           env, static_cast<int>(create_params.type),
           create_params.profile->GetJavaObject(), bounds.x(), bounds.y(),
-          bounds.width(), bounds.height(),
-          static_cast<int>(create_params.initial_show_state));
+          bounds.right(), bounds.bottom(),
+          static_cast<int>(create_params.initial_show_state), raw_web_contents);
 
   // The callback will be invoked with the native pointer of the created browser
   // window. The pointer is represented as a int64_t in Java.

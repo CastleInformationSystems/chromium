@@ -7,16 +7,23 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include "base/check_op.h"
+#include "base/functional/bind.h"
 #include "base/hash/hash.h"
 #include "base/memory_coordinator/mock_memory_consumer.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/run_until.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
 #include "content/child/memory_coordinator/child_memory_coordinator.h"
 #include "content/common/memory_coordinator/memory_consumer_registry.h"
+#include "content/public/common/child_process_id.h"
+#include "content/public/common/memory_coordinator/predicate_memory_coordinator_policy.h"
+#include "content/public/common/process_type.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver.h"
@@ -45,11 +52,13 @@ class DummyChildMemoryConsumerRegistryHost
     coordinator_.Bind(std::move(coordinator));
   }
 
-  void Register(const uint32_t consumer_id,
-                const std::string& consumer_name,
-                std::optional<base::MemoryConsumerTraits> traits) override {
-    auto [_, inserted] = registered_ids_.insert(consumer_id);
-    CHECK(inserted);
+  void Register(std::vector<mojom::MemoryConsumerRegistrationPtr> registrations)
+      override {
+    ++register_count_;
+    for (const auto& registration : registrations) {
+      auto [_, inserted] = registered_ids_.insert(registration->consumer_id);
+      CHECK(inserted);
+    }
   }
 
   void Unregister(const uint32_t consumer_id) override {
@@ -63,20 +72,28 @@ class DummyChildMemoryConsumerRegistryHost
     return registered_ids_.find(consumer_id) != registered_ids_.end();
   }
 
+  // Number of Register() calls received.
+  int register_count() const { return register_count_; }
+
  private:
   mojo::Receiver<mojom::ChildMemoryConsumerRegistryHost> receiver_;
 
   mojo::Remote<mojom::ChildMemoryCoordinator> coordinator_;
   absl::flat_hash_set<uint32_t> registered_ids_;
+  int register_count_ = 0;
 };
 
-const std::optional<base::MemoryConsumerTraits> kTestTraits1 = std::nullopt;
+constexpr base::MemoryConsumerTraits kTestTraits1(
+    base::MemoryConsumerTraits::EstimatedMemoryUsage::kSmall,
+    base::MemoryConsumerTraits::ReleaseMemoryDataAccess::kReads,
+    base::MemoryConsumerTraits::InformationRetention::kLossless,
+    base::MemoryConsumerTraits::ExecutionType::kSynchronous);
 
 }  // namespace
 
 class BrowserMemoryCoordinatorBridgeTest : public Test {
  protected:
-  BrowserMemoryCoordinatorBridgeTest() = default;
+  BrowserMemoryCoordinatorBridgeTest() { coordinator_.InitializePolicies(); }
 
   ChildMemoryCoordinator& coordinator() { return coordinator_; }
   MemoryConsumerRegistry& registry() { return coordinator_.registry(); }
@@ -144,6 +161,78 @@ TEST_F(BrowserMemoryCoordinatorBridgeTest,
       [&]() { return !registry_host->IsRegistered(kConsumerId); }));
 }
 
+// Tests that consumers that registered before the host connected are sent to
+// the browser in a single batched Register() call.
+
+TEST_F(BrowserMemoryCoordinatorBridgeTest, BindBrowser_BatchesEarlyConsumers) {
+  base::MockMemoryConsumer consumer_a;
+  base::MockMemoryConsumer consumer_b;
+  base::MockMemoryConsumer consumer_c;
+  const std::string kNameA = "consumer_a";
+  const std::string kNameB = "consumer_b";
+  const std::string kNameC = "consumer_c";
+
+  // Register three consumers before the host connects to the browser.
+  registry().AddMemoryConsumer(kNameA, kTestTraits1, &consumer_a);
+  registry().AddMemoryConsumer(kNameB, kTestTraits1, &consumer_b);
+  registry().AddMemoryConsumer(kNameC, kTestTraits1, &consumer_c);
+  ASSERT_EQ(registry().size(), 3u);
+
+  auto registry_host = CreateRegistryHost();
+
+  // Wait until all three have reached the browser.
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return registry_host->IsRegistered(base::PersistentHash(kNameA)) &&
+           registry_host->IsRegistered(base::PersistentHash(kNameB)) &&
+           registry_host->IsRegistered(base::PersistentHash(kNameC));
+  }));
+
+  // They arrived as a single batched Register().
+  EXPECT_EQ(registry_host->register_count(), 1);
+
+  // Cleanup.
+  registry().RemoveMemoryConsumer(kNameA, &consumer_a);
+  registry().RemoveMemoryConsumer(kNameB, &consumer_b);
+  registry().RemoveMemoryConsumer(kNameC, &consumer_c);
+}
+
+// Tests that multiple consumers added while connected, within the same task,
+// are coalesced into a single batched Register() call.
+TEST_F(BrowserMemoryCoordinatorBridgeTest, CoalescesPostConnectBurst) {
+  base::HistogramTester histograms;
+  auto registry_host = CreateRegistryHost();
+
+  base::MockMemoryConsumer consumer_a;
+  base::MockMemoryConsumer consumer_b;
+  base::MockMemoryConsumer consumer_c;
+  const std::string kNameA = "consumer_a";
+  const std::string kNameB = "consumer_b";
+  const std::string kNameC = "consumer_c";
+
+  // Add three consumers in one task, while already connected.
+  registry().AddMemoryConsumer(kNameA, kTestTraits1, &consumer_a);
+  registry().AddMemoryConsumer(kNameB, kTestTraits1, &consumer_b);
+  registry().AddMemoryConsumer(kNameC, kTestTraits1, &consumer_c);
+
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return registry_host->IsRegistered(base::PersistentHash(kNameA)) &&
+           registry_host->IsRegistered(base::PersistentHash(kNameB)) &&
+           registry_host->IsRegistered(base::PersistentHash(kNameC));
+  }));
+
+  // The burst coalesced into one Register() and the batch size (3) was
+  // recorded.
+  EXPECT_EQ(registry_host->register_count(), 1);
+
+  histograms.ExpectUniqueSample("Memory.Coordinator.RegistrationBatchSize", 3,
+                                1);
+
+  // Cleanup.
+  registry().RemoveMemoryConsumer(kNameA, &consumer_a);
+  registry().RemoveMemoryConsumer(kNameB, &consumer_b);
+  registry().RemoveMemoryConsumer(kNameC, &consumer_c);
+}
+
 // Tests that browser notifications are correctly routed through the bridge to
 // the consumer.
 TEST_F(BrowserMemoryCoordinatorBridgeTest, BrowserNotification) {
@@ -165,10 +254,70 @@ TEST_F(BrowserMemoryCoordinatorBridgeTest, BrowserNotification) {
   EXPECT_CALL(consumer, OnReleaseMemory()).WillOnce([&]() {
     release_memory_future.SetValue();
   });
-  registry_host->coordinator()->UpdateConsumers({{kConsumerId, 100, true}});
+  registry_host->coordinator()->UpdateConsumers(
+      {{kConsumerId, base::MemoryLimit::Default(), true}});
 
   // Wait for the Mojo call to reach the child and trigger the consumer.
   EXPECT_TRUE(release_memory_future.Wait());
+
+  // Cleanup.
+  registry().RemoveMemoryConsumer(kConsumerName, &consumer);
+}
+
+// Tests that setting an override limit from the browser bypasses any
+// child-local policies without multiplying them, and that clearing the override
+// restores the aggregate limit computed from child-local policies.
+TEST_F(BrowserMemoryCoordinatorBridgeTest,
+       TestingOverrideBypassesLocalPolicies) {
+  auto registry_host = CreateRegistryHost();
+
+  base::MockMemoryConsumer consumer;
+  const std::string kConsumerName = "consumer";
+  const uint32_t kConsumerId = base::PersistentHash(kConsumerName);
+
+  // 1. Add consumer to the child registry.
+  registry().AddMemoryConsumer(kConsumerName, kTestTraits1, &consumer);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return registry_host->IsRegistered(kConsumerId); }));
+
+  // 2. Add a child-local policy requesting 50%.
+  base::test::TestFuture<void> local_policy_future;
+  EXPECT_CALL(consumer, OnUpdateMemoryLimit()).WillOnce([&]() {
+    local_policy_future.SetValue();
+  });
+  PredicateMemoryCoordinatorPolicy local_policy(
+      coordinator().policy_manager(),
+      base::BindRepeating([](uint32_t, std::string_view,
+                             base::MemoryConsumerTraits, ProcessType,
+                             ChildProcessId) { return true; }));
+  MemoryCoordinatorPolicyRegistration local_policy_reg(
+      coordinator().policy_manager(), local_policy);
+  local_policy.SetLimit(base::MemoryLimit::FromPercent(50),
+                        /*release_memory=*/false);
+  EXPECT_TRUE(local_policy_future.Wait());
+  EXPECT_EQ(consumer.memory_limit(), base::MemoryLimit::FromPercent(50));
+
+  // 3. Browser sets an override to 80%. It must bypass the local policy
+  // (resulting in 80%, NOT 50% * 80% = 40%).
+  base::test::TestFuture<void> override_future;
+  EXPECT_CALL(consumer, OnUpdateMemoryLimit()).WillOnce([&]() {
+    override_future.SetValue();
+  });
+  registry_host->coordinator()->SetOverrideLimit(
+      kConsumerId, base::MemoryLimit::FromPercent(80));
+  EXPECT_TRUE(override_future.Wait());
+  EXPECT_EQ(consumer.memory_limit(), base::MemoryLimit::FromPercent(80));
+
+  // 4. Browser clears override (passing browser policy limit 100%).
+  // Child limit must revert to the local policy limit (50%).
+  base::test::TestFuture<void> clear_override_future;
+  EXPECT_CALL(consumer, OnUpdateMemoryLimit()).WillOnce([&]() {
+    clear_override_future.SetValue();
+  });
+  registry_host->coordinator()->ClearOverrideLimit(
+      kConsumerId, base::MemoryLimit::Default());
+  EXPECT_TRUE(clear_override_future.Wait());
+  EXPECT_EQ(consumer.memory_limit(), base::MemoryLimit::FromPercent(50));
 
   // Cleanup.
   registry().RemoveMemoryConsumer(kConsumerName, &consumer);

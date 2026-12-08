@@ -50,20 +50,20 @@ class PLATFORM_EXPORT FontSelectionValue {
 
   // Explicit because it is lossy.
   explicit constexpr FontSelectionValue(int x)
-      : backing_(ClampTo<int16_t>(x * fractionalEntropy)) {}
+      : backing_(ClampTo<int16_t>(x * kFractionalEntropy)) {}
 
   // Explicit because it is lossy.
   explicit constexpr FontSelectionValue(float x)
-      : backing_(ClampTo<int16_t>(x * fractionalEntropy)) {}
+      : backing_(ClampTo<int16_t>(x * kFractionalEntropy)) {}
 
   // Explicit because it is lossy.
   explicit constexpr FontSelectionValue(double x)
-      : backing_(ClampTo<int16_t>(x * fractionalEntropy)) {}
+      : backing_(ClampTo<int16_t>(x * kFractionalEntropy)) {}
 
   constexpr operator float() const {
     // floats have 23 fractional bits, but only 14 fractional bits are
     // necessary, so every value can be represented losslessly.
-    return backing_ / static_cast<float>(fractionalEntropy);
+    return backing_ / static_cast<float>(kFractionalEntropy);
   }
 
   constexpr FontSelectionValue ClampToObliqueRange() const;
@@ -95,10 +95,11 @@ class PLATFORM_EXPORT FontSelectionValue {
  protected:
   enum class RawTag { RawTag };
 
-  constexpr FontSelectionValue(int16_t rawValue, RawTag) : backing_(rawValue) {}
+  constexpr FontSelectionValue(int16_t raw_value, RawTag)
+      : backing_(raw_value) {}
 
  private:
-  static constexpr int fractionalEntropy = 4;
+  static constexpr int kFractionalEntropy = 4;
   // TODO(drott) crbug.com/745910 - Consider making this backed by a checked
   // arithmetic type.
   int16_t backing_{0};
@@ -117,14 +118,14 @@ inline constexpr FontSelectionValue FontSelectionValue::operator-(
 inline constexpr FontSelectionValue FontSelectionValue::operator*(
     const FontSelectionValue& other) const {
   return FontSelectionValue(
-      static_cast<int32_t>(backing_) * other.backing_ / fractionalEntropy,
+      static_cast<int32_t>(backing_) * other.backing_ / kFractionalEntropy,
       RawTag::RawTag);
 }
 
 inline constexpr FontSelectionValue FontSelectionValue::operator/(
     const FontSelectionValue& other) const {
   return FontSelectionValue(
-      static_cast<int32_t>(backing_) / other.backing_ * fractionalEntropy,
+      static_cast<int32_t>(backing_) / other.backing_ * kFractionalEntropy,
       RawTag::RawTag);
 }
 
@@ -159,8 +160,8 @@ inline constexpr bool FontSelectionValue::operator>=(
 
 inline constexpr FontSelectionValue kItalicThreshold = FontSelectionValue(14);
 
-static constexpr inline bool isItalic(FontSelectionValue fontStyle) {
-  return fontStyle >= kItalicThreshold;
+static constexpr inline bool IsItalic(FontSelectionValue font_style) {
+  return font_style >= kItalicThreshold;
 }
 
 inline constexpr FontSelectionValue kFontSelectionZeroValue =
@@ -207,10 +208,6 @@ inline constexpr FontSelectionValue kExtraLightWeightValue =
     FontSelectionValue(200);
 
 inline constexpr FontSelectionValue kThinWeightValue = FontSelectionValue(100);
-
-static constexpr inline bool isFontWeightBold(FontSelectionValue fontWeight) {
-  return fontWeight >= kBoldThreshold;
-}
 
 inline constexpr FontSelectionValue kUpperWeightSearchThreshold =
     FontSelectionValue(500);
@@ -265,8 +262,6 @@ struct FontSelectionRange {
 
   bool IsValid() const { return minimum <= maximum; }
 
-  bool IsRange() const { return maximum > minimum; }
-
   bool IsRangeSetFromAuto() const { return type == kSetFromAuto; }
 
   void Expand(const FontSelectionRange& other) {
@@ -288,7 +283,7 @@ struct FontSelectionRange {
     return minimum.RawValue() << 16 | maximum.RawValue();
   }
 
-  FontSelectionValue clampToRange(FontSelectionValue selection_value) const {
+  FontSelectionValue ClampToRange(FontSelectionValue selection_value) const {
     return std::clamp(selection_value, minimum, maximum);
   }
 
@@ -306,7 +301,7 @@ struct PLATFORM_EXPORT FontSelectionRequest {
                        FontSelectionValue slope)
       : weight(weight), width(width), slope(slope) {}
 
-  unsigned GetHash() const;
+  uint32_t GetHash() const;
 
   bool operator==(const FontSelectionRequest& other) const {
     return weight == other.weight && width == other.width &&
@@ -343,7 +338,7 @@ struct FontSelectionRequestKey {
 
 struct PLATFORM_EXPORT FontSelectionRequestKeyHashTraits
     : SimpleClassHashTraits<FontSelectionRequestKey> {
-  static unsigned GetHash(const FontSelectionRequestKey&);
+  static uint32_t GetHash(const FontSelectionRequestKey&);
 };
 
 struct FontSelectionCapabilities {
@@ -352,7 +347,7 @@ struct FontSelectionCapabilities {
   FontSelectionCapabilities(FontSelectionRange width,
                             FontSelectionRange slope,
                             FontSelectionRange weight)
-      : width(width), slope(slope), weight(weight), is_deleted_value_(false) {}
+      : width(width), slope(slope), weight(weight) {}
 
   FontSelectionCapabilities(HashTableDeletedValueType)
       : is_deleted_value_(true) {}
@@ -370,10 +365,6 @@ struct FontSelectionCapabilities {
            !is_deleted_value_;
   }
 
-  bool HasRange() const {
-    return width.IsRange() || slope.IsRange() || weight.IsRange();
-  }
-
   bool operator==(const FontSelectionCapabilities& other) const {
     return width == other.width && slope == other.slope &&
            weight == other.weight &&
@@ -388,7 +379,7 @@ struct FontSelectionCapabilities {
 
 struct PLATFORM_EXPORT FontSelectionCapabilitiesHashTraits
     : SimpleClassHashTraits<FontSelectionCapabilities> {
-  static unsigned GetHash(const FontSelectionCapabilities& key);
+  static uint32_t GetHash(const FontSelectionCapabilities& key);
 };
 
 template <>

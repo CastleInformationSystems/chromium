@@ -8,6 +8,7 @@
 #include <string_view>
 
 #include "base/check.h"
+#include "base/check_deref.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/weak_ptr.h"
@@ -15,18 +16,19 @@
 #include "base/time/time.h"
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/side_panel/side_panel_entry.h"
 #include "chrome/browser/ui/side_panel/side_panel_entry_key.h"
 #include "chrome/browser/ui/side_panel/side_panel_metrics.h"
 #include "chrome/browser/ui/side_panel/side_panel_ui.h"
+#include "chrome/browser/ui/side_panel/side_panel_util.h"
 #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
+#include "chrome/browser/ui/views/side_panel/side_panel_helper.h"
 #include "chrome/browser/ui/views/side_panel/side_panel_toolbar_pinning_controller.h"
-#include "chrome/browser/ui/views/side_panel/side_panel_util.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/feature_engagement/public/feature_constants.h"
 #include "components/strings/grit/components_strings.h"
@@ -34,6 +36,9 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/models/image_model.h"
 #include "ui/base/mojom/menu_source_type.mojom.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+#include "ui/base/page_transition_types.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/color/color_id.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/button/image_button.h"
@@ -72,16 +77,17 @@ std::unique_ptr<views::ImageButton> CreateImageButton(
 }  // namespace
 
 SidePanelHeaderController::SidePanelHeaderController(
-    Browser* browser,
+    BrowserWindowInterface* browser,
     SidePanelToolbarPinningController* side_panel_toolbar_pinning_controller,
     SidePanelEntry* side_panel_entry)
-    : browser_(browser),
+    : browser_(CHECK_DEREF(browser)),
       side_panel_toolbar_pinning_controller_(
           side_panel_toolbar_pinning_controller),
       side_panel_entry_(side_panel_entry->GetWeakPtr()) {
   CHECK(side_panel_entry_);
   actions::ActionItem* const action_item =
-      SidePanelUtil::GetActionItem(browser, side_panel_entry->key());
+      SidePanelHelper::GetActionItem(browser, side_panel_entry->key());
+  action_item_ = action_item->GetAsWeakPtr();
   action_item_controller_subscription_ = action_item->AddActionChangedCallback(
       base::BindRepeating(&SidePanelHeaderController::OnActionItemChanged,
                           base::Unretained(this)));
@@ -140,14 +146,16 @@ SidePanelHeaderController::CreatePinButton() {
 
   int dip_size = ChromeLayoutProvider::Get()->GetDistanceMetric(
       ChromeDistanceMetric::DISTANCE_SIDE_PANEL_HEADER_VECTOR_ICON_SIZE);
-  const gfx::VectorIcon& pin_icon = kKeepIcon;
+  const gfx::VectorIcon& pin_icon =
+      features::IsRoundedIconsEnabled() ? kKeepIcon : kKeepOldIcon;
   views::SetImageFromVectorIconWithColor(
       button.get(), pin_icon,
       {kColorSidePanelHeaderButtonIcon,
        kColorSidePanelHeaderButtonIconDisabled},
       dip_size);
 
-  const gfx::VectorIcon& unpin_icon = kKeepOffIcon;
+  const gfx::VectorIcon& unpin_icon =
+      features::IsRoundedIconsEnabled() ? kKeepOffIcon : kKeepOffOldIcon;
   views::SetToggledImageFromVectorIconWithColor(
       button.get(), unpin_icon, dip_size,
       {kColorSidePanelHeaderButtonIcon,
@@ -175,7 +183,7 @@ SidePanelHeaderController::CreateOpenNewTabButton() {
   auto button = CreateImageButton(
       base::BindRepeating(&SidePanelHeaderController::OpenInNewTab,
                           base::Unretained(this)),
-      kOpenInNewIcon);
+      features::IsRoundedIconsEnabled() ? kOpenInNewIcon : kOpenInNewOldIcon);
 
   button->SetTooltipText(
       l10n_util::GetStringUTF16(IDS_ACCNAME_OPEN_IN_NEW_TAB));
@@ -183,6 +191,7 @@ SidePanelHeaderController::CreateOpenNewTabButton() {
                      side_panel_entry_->GetOpenInNewTabURL().is_valid());
   button->SetProperty(views::kElementIdentifierKey,
                       kSidePanelOpenInNewTabButtonElementId);
+  button->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
 
   open_new_tab_button_ = button.get();
   return button;
@@ -194,12 +203,15 @@ SidePanelHeaderController::CreateMoreInfoButton() {
   CHECK(side_panel_entry_);
 
   // Callback will not be used since a button controller is being set.
-  auto button = CreateImageButton(base::RepeatingClosure(), kHelpMenuIcon);
+  auto button = CreateImageButton(
+      base::RepeatingClosure(),
+      features::IsRoundedIconsEnabled() ? kHelpCustomIcon : kHelpMenuOldIcon);
   button->SetVisible(side_panel_entry_->SupportsMoreInfoButton());
   button->SetTooltipText(l10n_util::GetStringUTF16(
       IDS_SIDE_PANEL_HEADER_MORE_INFO_BUTTON_TOOLTIP));
   button->SetProperty(views::kElementIdentifierKey,
                       kSidePanelMoreInfoButtonElementId);
+  button->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
 
   // A menu button controller is used so that the button remains pressed while
   // the menu is open.
@@ -219,32 +231,39 @@ SidePanelHeaderController::CreateCloseButton() {
   CHECK(!close_button_);
   CHECK(side_panel_entry_);
 
-  auto button =
-      CreateImageButton(base::BindRepeating(&SidePanelHeaderController::Close,
-                                            base::Unretained(this)),
-                        views::kIcCloseIcon);
+  auto button = CreateImageButton(
+      base::BindRepeating(&SidePanelHeaderController::Close,
+                          base::Unretained(this)),
+      features::IsRoundedIconsEnabled() ? views::kCloseIcon
+                                        : views::kIcCloseOldIcon);
   button->SetTooltipText(
       l10n_util::GetStringUTF16(IDS_ACCNAME_SIDE_PANEL_CLOSE));
   button->SetProperty(views::kElementIdentifierKey,
                       kSidePanelCloseButtonElementId);
+  button->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
   close_button_ = button.get();
   return button;
 }
 
 void SidePanelHeaderController::OnPinStateChanged() {
-  if (side_panel_entry_) {
+  // `action_item_` may already be gone even though `side_panel_entry_` is
+  // still valid: uninstalling the extension that owns the open side panel
+  // deregisters the entry (destroying the action item) and then synchronously
+  // notifies pinned-action observers, all before this controller is torn down.
+  if (side_panel_entry_ && action_item_) {
     UpdateSidePanelHeader();
   }
 }
 
 void SidePanelHeaderController::OnActionItemChanged() {
-  if (side_panel_entry_) {
+  if (side_panel_entry_ && action_item_) {
     UpdateSidePanelHeader();
   }
 }
 
 void SidePanelHeaderController::UpdateSidePanelHeader() {
   CHECK(side_panel_entry_);
+  CHECK(action_item_);
   panel_title_->SetText(GetTitleText());
   const bool show_icon =
       side_panel_entry_->key().id() == SidePanelEntryId::kExtension;
@@ -261,16 +280,16 @@ void SidePanelHeaderController::UpdateSidePanelHeader() {
 
 void SidePanelHeaderController::UpdatePinButton() {
   CHECK(side_panel_entry_);
-  actions::ActionItem* const action_item =
-      SidePanelUtil::GetActionItem(browser_, side_panel_entry_->key());
-  Profile* const profile = browser_->profile();
+  CHECK(action_item_);
+  Profile* const profile = browser_->GetProfile();
   const bool current_pinned_state =
       side_panel_toolbar_pinning_controller_->GetPinnedStateFor(
           side_panel_entry_->key());
   pin_button_->SetToggled(current_pinned_state);
   pin_button_->SetVisible(
-      !profile->IsIncognitoProfile() && !profile->IsGuestSession() &&
-      action_item->GetProperty(actions::kActionItemPinnableKey) ==
+      !profile->IsPrimaryOTRProfileWithRegularParent() &&
+      !profile->IsGuestSession() &&
+      action_item_->GetProperty(actions::kActionItemPinnableKey) ==
           static_cast<int>(actions::ActionPinnableState::kPinnable));
 
   if (!current_pinned_state) {
@@ -281,9 +300,8 @@ void SidePanelHeaderController::UpdatePinButton() {
 
 ui::ImageModel SidePanelHeaderController::GetIconImage() {
   CHECK(side_panel_entry_);
-  ui::ImageModel icon =
-      SidePanelUtil::GetActionItem(browser_, side_panel_entry_->key())
-          ->GetImage();
+  CHECK(action_item_);
+  ui::ImageModel icon = action_item_->GetImage();
   if (icon.IsVectorIcon()) {
     icon = ui::ImageModel::FromVectorIcon(*icon.GetVectorIcon().vector_icon(),
                                           kColorSidePanelEntryIcon,
@@ -294,14 +312,13 @@ ui::ImageModel SidePanelHeaderController::GetIconImage() {
 
 std::u16string_view SidePanelHeaderController::GetTitleText() {
   CHECK(side_panel_entry_);
-  return side_panel_entry_->GetProperty(kShouldShowTitleInSidePanelHeaderKey)
-             ? SidePanelUtil::GetActionItem(browser_, side_panel_entry_->key())
-                   ->GetText()
-             : std::u16string_view();
+  return SidePanelUtil::GetTitleText(side_panel_entry_.get(), &*browser_);
 }
 
 void SidePanelHeaderController::UpdatePinState() {
-  if (!side_panel_entry_) {
+  // SidePanelToolbarPinningController::UpdatePinState() dereferences the
+  // entry's action item, so bail out if it is already gone.
+  if (!side_panel_entry_ || !action_item_) {
     return;
   }
 
@@ -329,10 +346,10 @@ void SidePanelHeaderController::OpenInNewTab() {
   base::WeakPtr<SidePanelHeaderController> weak_this =
       weak_pointer_factor_.GetWeakPtr();
   SidePanelMetrics::RecordNewTabButtonClicked(side_panel_entry_->key().id());
-  content::OpenURLParams params(new_tab_url, content::Referrer(),
-                                WindowOpenDisposition::NEW_FOREGROUND_TAB,
-                                ui::PAGE_TRANSITION_AUTO_BOOKMARK,
-                                /*is_renderer_initiated=*/false);
+  content::OpenURLParams params =
+      content::OpenURLParams::CreateBrowserInitiated(
+          new_tab_url, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+          ui::PAGE_TRANSITION_AUTO_BOOKMARK);
   browser_->OpenURL(params, /*navigation_handle_callback=*/{});
 
   // `this` can be destroyed because the side panel might be closed when
@@ -364,7 +381,7 @@ void SidePanelHeaderController::Close() {
     return;
   }
 
-  browser_->GetFeatures().side_panel_ui()->Close(side_panel_entry_->type());
+  SidePanelUI::From(&browser_.get())->Close();
 }
 
 void SidePanelHeaderController::MaybeQueuePinPromo(SidePanelEntryId id) {
@@ -386,9 +403,11 @@ void SidePanelHeaderController::MaybeQueuePinPromo(SidePanelEntryId id) {
 
   // Queue up the next promo to be shown, if there is one that can be shown.
   pending_pin_promo_ = iph_feature;
-  if (iph_feature && !BrowserUserEducationInterface::From(browser_)
-                          ->CanShowFeaturePromo(*iph_feature)
-                          .is_blocked_this_instance()) {
+  if (iph_feature &&
+      !BrowserUserEducationInterface::From(&*browser_)
+           ->WouldShowFeaturePromo(*iph_feature,
+                                   base::PassKey<SidePanelHeaderController>())
+           .is_blocked_this_instance()) {
     // Default to ten second delay, but allow setting a different parameter via
     // field trial.
     const base::TimeDelta delay = base::GetFieldTrialParamByFeatureAsTimeDelta(
@@ -405,8 +424,8 @@ void SidePanelHeaderController::ShowPinPromo() {
     return;
   }
 
-  BrowserUserEducationInterface::From(browser_)->MaybeShowFeaturePromo(
-      *pending_pin_promo_);
+  BrowserUserEducationInterface::From(&*browser_)
+      ->MaybeShowFeaturePromo(*pending_pin_promo_);
 }
 
 void SidePanelHeaderController::MaybeEndPinPromo(bool pinned) {
@@ -414,7 +433,7 @@ void SidePanelHeaderController::MaybeEndPinPromo(bool pinned) {
     return;
   }
 
-  auto* const user_education = BrowserUserEducationInterface::From(browser_);
+  auto* const user_education = BrowserUserEducationInterface::From(&*browser_);
   if (pinned) {
     user_education->NotifyFeaturePromoFeatureUsed(
         *pending_pin_promo_,

@@ -47,6 +47,7 @@
 #include "partition_alloc/page_allocator.h"
 #include "partition_alloc/partition_alloc.h"
 #include "partition_alloc/partition_alloc_constants.h"
+#include "partition_alloc/partition_alloc_public_constants.h"
 #include "partition_alloc/partition_root.h"
 #include "third_party/blink/renderer/platform/wtf/wtf.h"
 
@@ -76,7 +77,7 @@ namespace {
 // `Partitions::DumpMemoryStats`. This involves traversing the free list which
 // is expensive.
 BASE_FEATURE(kPartitionsDumpPopulateDiscardableBytes,
-             base::FEATURE_ENABLED_BY_DEFAULT);
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Reads feature configuration and returns a suitable
 // `PartitionOptions`.
@@ -85,7 +86,8 @@ partition_alloc::PartitionOptions PartitionOptionsFromFeatures() {
   using base::features::BackupRefPtrMode;
   using partition_alloc::PartitionOptions;
 
-#if PA_BUILDFLAG(ENABLE_BACKUP_REF_PTR_SUPPORT)
+#if PA_BUILDFLAG(ENABLE_BACKUP_REF_PTR_SUPPORT) || \
+    PA_BUILDFLAG(USE_ASAN_BACKUP_REF_PTR)
   const auto brp_mode = base::features::kBackupRefPtrModeParam.Get();
   const bool process_affected_by_brp_flag =
       base::features::kBackupRefPtrEnabledProcessesParam.Get() ==
@@ -96,9 +98,11 @@ partition_alloc::PartitionOptions PartitionOptionsFromFeatures() {
                               base::features::kPartitionAllocBackupRefPtr) &&
                           (brp_mode == BackupRefPtrMode::kEnabled) &&
                           process_affected_by_brp_flag;
-#else  // PA_BUILDFLAG(ENABLE_BACKUP_REF_PTR_SUPPORT)
-  const bool enable_brp = false;
-#endif
+#else   // PA_BUILDFLAG(ENABLE_BACKUP_REF_PTR_SUPPORT) ||
+        // PA_BUILDFLAG(USE_ASAN_BACKUP_REF_PTR)
+  constexpr bool enable_brp = false;
+#endif  // PA_BUILDFLAG(ENABLE_BACKUP_REF_PTR_SUPPORT) ||
+        // PA_BUILDFLAG(USE_ASAN_BACKUP_REF_PTR)
 
   const auto brp_setting =
       enable_brp ? PartitionOptions::kEnabled : PartitionOptions::kDisabled;
@@ -168,12 +172,10 @@ void Partitions::InitializeArrayBufferPartition() {
   CHECK(initialized_);
   CHECK(!ArrayBufferPartitionInitialized());
 
-  // BackupRefPtr disallowed because it will prevent allocations from being 16B
-  // aligned as required by ArrayBufferContents.
+
   static base::NoDestructor<partition_alloc::PartitionAllocator>
       array_buffer_allocator([]() {
         partition_alloc::PartitionOptions opts;
-        opts.backup_ref_ptr = partition_alloc::PartitionOptions::kDisabled;
         // When the V8 virtual memory cage is enabled, the ArrayBuffer
         // partition must be placed inside of it. For that, PA's
         // ConfigurablePool is created inside the V8 Cage during
@@ -185,6 +187,8 @@ void Partitions::InitializeArrayBufferPartition() {
             partition_alloc::PartitionOptions::kAllowed;
         opts.memory_tagging = {
             .enabled = partition_alloc::PartitionOptions::kDisabled};
+        opts.allow_giga_allocations =
+            partition_alloc::PartitionOptions::kAllowed;
         return opts;
       }());
 
@@ -232,7 +236,7 @@ namespace {
 class LightPartitionStatsDumperImpl
     : public partition_alloc::PartitionStatsDumper {
  public:
-  LightPartitionStatsDumperImpl() : total_active_bytes_(0) {}
+  LightPartitionStatsDumperImpl() = default;
 
   void PartitionDumpTotals(
       const char* partition_name,
@@ -247,7 +251,7 @@ class LightPartitionStatsDumperImpl
   size_t TotalActiveBytes() const { return total_active_bytes_; }
 
  private:
-  size_t total_active_bytes_;
+  size_t total_active_bytes_ = 0;
 };
 
 }  // namespace
@@ -355,24 +359,9 @@ void* Partitions::BufferTryRealloc(void* p, size_t n, const char* type_name) {
 void* Partitions::BufferTryAlignedZeroedMalloc(size_t n,
                                                size_t alignment,
                                                const char* type_name) {
-#if defined(MEMORY_TOOL_REPLACES_ALLOCATOR)
-  // TODO(crbug.com/487660033): PartitionAlloc's AlignedAlloc enforces alignment
-  // via a PA_CHECK. Under sanitizers (ASAN/TSAN), it redirects to standard
-  // malloc/calloc which only guarantees 8/16-byte alignment. Requesting higher
-  // alignment (e.g. 32-byte for SIMD) will cause a FATAL crash. We bypass this
-  // by using base::AlignedAlloc which is correctly hooked by sanitizers.
-  void* result = base::AlignedAlloc(n, alignment);
-  if (result) {
-    // SAFETY: base::AlignedAlloc(n, alignment) returns a valid pointer to n
-    // bytes.
-    UNSAFE_BUFFERS(memset(result, 0, n));
-  }
-  return result;
-#else
   return BufferPartition()->AlignedAlloc<
       partition_alloc::AllocFlags::kZeroFill |
       partition_alloc::AllocFlags::kReturnNull>(alignment, n);
-#endif
 }
 
 // static
@@ -382,18 +371,12 @@ void Partitions::BufferFree(void* p) {
 
 // static
 void Partitions::BufferAlignedFree(void* p) {
-#if defined(MEMORY_TOOL_REPLACES_ALLOCATOR)
-  // TODO(crbug.com/487660033): See the comment in BufferTryAlignedZeroedMalloc
-  // above for why this is necessary.
-  base::AlignedFree(p);
-#else
-  BufferPartition()->Free(p);
-#endif
+  BufferPartition()->AlignedFree(p);
 }
 
 // static
 void Partitions::BufferFreeWithSize(void* p, size_t size) {
-  BufferPartition()->FreeWithSize(p, size);
+  BufferPartition()->Free(p, partition_alloc::FreeSizeHint{size});
 }
 
 // static
@@ -419,8 +402,8 @@ void* Partitions::FastMalloc(size_t n, const char* type_name) {
 void* Partitions::FastZeroedMalloc(size_t n, const char* type_name) {
   auto* fast_malloc_partition = FastMallocPartition();
   if (fast_malloc_partition) [[unlikely]] {
-    return fast_malloc_partition
-        ->AllocInline<partition_alloc::AllocFlags::kZeroFill>(n, type_name);
+    return fast_malloc_partition->Alloc<partition_alloc::AllocFlags::kZeroFill>(
+        n, type_name);
   } else {
     return calloc(n, 1);
   }

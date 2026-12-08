@@ -34,6 +34,8 @@
 #include <utility>
 
 #include "base/task/single_thread_task_runner.h"
+#include "build/build_config.h"
+#include "build/buildflag.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/mojom/referrer_policy.mojom-blink.h"
@@ -216,17 +218,21 @@ void WebEmbeddedWorkerImpl::StartWorkerThread(
       ToVector(worker_start_data->outside_fetch_client_settings_object
                    .policy_container_policies.content_security_policies,
                FromWebContentSecurityPolicy),
-      /*response_content_security_policies=*/
-      Vector<network::mojom::blink::ContentSecurityPolicyPtr>(),
-      network::mojom::ReferrerPolicy::kDefault,
-      DocumentPolicy::DocumentPolicyBundle{}, starter_origin.get(),
+      /*outside_settings_reporter=*/mojo::NullRemote(),
+      network::mojom::ReferrerPolicy::kDefault, starter_origin.get(),
       starter_secure_context, starter_https_state,
       /*worker_clients=*/nullptr, std::move(content_settings_proxy),
       /*inherited_trial_features=*/nullptr,
       worker_start_data->devtools_worker_token, std::move(worker_settings),
+  /*v8_cache_options=*/
+#if BUILDFLAG(IS_FUCHSIA) && defined(__OPTIMIZE_SIZE__)
+      // Use kDefault to avoid aggressive code caching on size-optimized
+      // builds to save storage space.
+      mojom::blink::V8CacheOptions::kDefault,
+#else
       // Generate the full code cache in the first execution of the script.
-      /*v8_cache_options=*/
       mojom::blink::V8CacheOptions::kFullCodeWithoutHeatCheck,
+#endif
       /*module_responses_map=*/nullptr, std::move(browser_interface_broker),
       /*code_cache_host_interface=*/mojo::NullRemote(),
       /*blob_url_store=*/mojo::NullRemote(), BeginFrameProviderParams(),
@@ -236,7 +242,8 @@ void WebEmbeddedWorkerImpl::StartWorkerThread(
       /*parent_context_token=*/std::nullopt,
       /*cross_origin_isolated_capability=*/
       worker_start_data->is_cross_origin_isolated,
-      /*parent_is_isolated_context=*/false, interface_registry,
+      /*parent_is_isolated_context=*/false,
+      /*direct_sockets_enabled=*/false, interface_registry,
       /*agent_group_scheduler_compositor_task_runner=*/nullptr,
       /*top_level_frame_security_origin=*/nullptr,
       /*parent_storage_access_api_status=*/net::StorageAccessApiStatus::kNone,
@@ -343,6 +350,10 @@ WebEmbeddedWorkerImpl::CreateFetchClientSettingsObjectData(
 void WebEmbeddedWorkerImpl::WaitForShutdownForTesting() {
   DCHECK(worker_thread_);
   worker_thread_->WaitForShutdownForTesting();
+}
+
+WorkerThread* WebEmbeddedWorkerImpl::GetWorkerThreadForTesting() const {
+  return worker_thread_.get();
 }
 
 }  // namespace blink

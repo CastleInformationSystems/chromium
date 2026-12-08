@@ -88,6 +88,10 @@ class GestureEventQueueTest : public testing::Test,
       blink::mojom::InputEventResultState ack_result) override {
     ++acked_gesture_event_count_;
     last_acked_event_ = event.event;
+    if (destroy_queue_on_ack_) {
+      queue_.reset();
+      return;
+    }
     if (sync_followup_event_) {
       auto sync_followup_event = std::move(sync_followup_event_);
       SimulateGestureEvent(*sync_followup_event);
@@ -121,6 +125,8 @@ class GestureEventQueueTest : public testing::Test,
     return gfx::Vector2dF(input::kDefaultPixelsPerInch,
                           input::kDefaultPixelsPerInch);
   }
+
+  void DestroyQueue() { queue_.reset(); }
 
  protected:
   static GestureEventQueue::Config DefaultConfig() {
@@ -242,6 +248,10 @@ class GestureEventQueueTest : public testing::Test,
 
   GestureEventQueue* queue() const { return queue_.get(); }
 
+  void set_destroy_queue_on_ack(bool destroy) {
+    destroy_queue_on_ack_ = destroy;
+  }
+
  private:
   base::test::SingleThreadTaskEnvironment task_environment_;
   std::unique_ptr<GestureEventQueue> queue_;
@@ -250,6 +260,7 @@ class GestureEventQueueTest : public testing::Test,
   WebGestureEvent last_acked_event_;
   std::unique_ptr<blink::mojom::InputEventResultState> sync_ack_result_;
   std::unique_ptr<WebGestureEvent> sync_followup_event_;
+  bool destroy_queue_on_ack_ = false;
   base::test::ScopedFeatureList feature_list_;
 };
 
@@ -642,6 +653,52 @@ TEST_F(GestureEventQueueWithCompositorEventQueueTest,
             last_acked_event().GetType());
   EXPECT_EQ(0U, GestureEventQueueSize());
   EXPECT_EQ(0U, GetAndResetSentGestureEventCount());
+}
+
+TEST_F(GestureEventQueueTest, SynchronousDestructionDuringAck) {
+  SimulateGestureEvent(WebInputEvent::Type::kGestureTapDown,
+                       blink::WebGestureDevice::kTouchscreen);
+  EXPECT_EQ(1U, GestureEventQueueSize());
+
+  set_destroy_queue_on_ack(true);
+  SendInputEventACK(WebInputEvent::Type::kGestureTapDown,
+                    blink::mojom::InputEventResultState::kConsumed);
+
+  EXPECT_EQ(nullptr, queue());
+}
+
+TEST_F(GestureEventQueueTest, SynchronousDestructionDuringDebounceFlush) {
+  SetUpForDebounce(10);
+  SimulateGestureScrollUpdateEvent(8, -5, 0);
+  EXPECT_EQ(1U, GetAndResetSentGestureEventCount());
+
+  auto queue_deferred = [&](WebInputEvent::Type type,
+                            DispatchToRendererCallback cb) {
+    GestureEventWithLatencyInfo event(
+        blink::SyntheticWebGestureEventBuilder::Build(
+            type, blink::WebGestureDevice::kTouchscreen));
+    ScopedDispatchToRendererCallback scoped(std::move(cb));
+    EXPECT_FALSE(queue()->DebounceOrForwardEvent(event, scoped.callback));
+  };
+
+  queue_deferred(
+      WebInputEvent::Type::kGestureScrollEnd,
+      base::BindOnce(
+          [](GestureEventQueueTest* test, const blink::WebInputEvent&,
+             DispatchToRendererResult) { test->DestroyQueue(); },
+          base::Unretained(this)));
+  bool second_called = false;
+  queue_deferred(
+      WebInputEvent::Type::kGestureTapDown,
+      base::BindOnce([](bool* called, const blink::WebInputEvent&,
+                        DispatchToRendererResult) { *called = true; },
+                     base::Unretained(&second_called)));
+
+  EXPECT_EQ(2U, GestureEventDebouncingQueueSize());
+  FastForwardBy(base::Milliseconds(20));
+
+  EXPECT_EQ(nullptr, queue());
+  EXPECT_FALSE(second_called);
 }
 
 }  // namespace input

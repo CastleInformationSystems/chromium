@@ -11,8 +11,11 @@ import org.jni_zero.NativeMethods;
 
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.build.annotations.NullMarked;
+import org.chromium.components.signin.base.ExternalEntryPoint;
 import org.chromium.components.signin.metrics.AccountConsistencyPromoAction;
+import org.chromium.components.signin.metrics.CrossDeviceInitialState;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
+import org.chromium.components.signin.metrics.SigninFunnelEvent;
 import org.chromium.components.signin.metrics.SigninPromoAction;
 import org.chromium.components.signin.metrics.SyncButtonsType;
 
@@ -66,7 +69,7 @@ public class SigninMetricsUtils {
      */
     public static void logSigninStarted(@SigninAccessPoint int accessPoint) {
         RecordHistogram.recordEnumeratedHistogram(
-                "Signin.SignIn.Started", accessPoint, SigninAccessPoint.MAX_VALUE);
+                "Signin.SignIn.Started", accessPoint, SigninAccessPoint.MAX_VALUE + 1);
     }
 
     /**
@@ -88,17 +91,39 @@ public class SigninMetricsUtils {
 
     public static void logHistorySyncAcceptButtonClicked(@SigninAccessPoint int accessPoint) {
         RecordHistogram.recordEnumeratedHistogram(
-                "Signin.HistorySyncOptIn.Completed", accessPoint, SigninAccessPoint.MAX_VALUE);
+                "Signin.HistorySyncOptIn.Completed", accessPoint, SigninAccessPoint.MAX_VALUE + 1);
     }
 
     public static void logHistorySyncDeclineButtonClicked(@SigninAccessPoint int accessPoint) {
         RecordHistogram.recordEnumeratedHistogram(
-                "Signin.HistorySyncOptIn.Declined", accessPoint, SigninAccessPoint.MAX_VALUE);
+                "Signin.HistorySyncOptIn.Declined", accessPoint, SigninAccessPoint.MAX_VALUE + 1);
     }
 
     public static void recordButtonsShown(@SyncButtonsType int type) {
         RecordHistogram.recordEnumeratedHistogram(
-                "Signin.SyncButtons.Shown", type, SyncButtonsType.MAX_VALUE);
+                "Signin.SyncButtons.Shown", type, SyncButtonsType.MAX_VALUE + 1);
+    }
+
+    /**
+     * Records the initial state of the accounts on the device.
+     *
+     * @param entryPoint The external entry point of the deep link.
+     * @param state The initial state of the accounts on the device.
+     */
+    public static void recordCrossDeviceInitialState(
+            @ExternalEntryPoint int entryPoint, @CrossDeviceInitialState int state) {
+        SigninMetricsUtilsJni.get().recordCrossDeviceInitialState(entryPoint, state);
+    }
+
+    /**
+     * Logs Signin.SigninFunnel.{AccessPoint} histograms.
+     *
+     * @param accessPoint {@link SigninAccessPoint} that initiated the sign-in flow.
+     * @param event {@link SigninFunnelEvent} that occurred.
+     */
+    public static void logSigninFunnelEvent(
+            @SigninAccessPoint int accessPoint, @SigninFunnelEvent int event) {
+        SigninMetricsUtilsJni.get().logSigninFunnelEvent(accessPoint, event);
     }
 
     @VisibleForTesting(otherwise = VisibleForTesting.PACKAGE_PRIVATE)
@@ -109,6 +134,11 @@ public class SigninMetricsUtils {
         void logAccountConsistencyPromoAction(int consistencyPromoAction, int accessPoint);
 
         void logSigninOffered(int signinPromoAction, int accessPoint);
+
+        void recordCrossDeviceInitialState(
+                @ExternalEntryPoint int entryPoint, @CrossDeviceInitialState int state);
+
+        void logSigninFunnelEvent(@SigninAccessPoint int accessPoint, @SigninFunnelEvent int event);
     }
 
     private SigninMetricsUtils() {}

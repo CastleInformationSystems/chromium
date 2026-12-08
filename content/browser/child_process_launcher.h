@@ -96,10 +96,10 @@ struct RenderProcessPriority {
                         bool boost_for_pending_views,
                         bool boost_for_loading,
                         bool boost_for_discard,
+                        bool boost_for_background_execution,
 #if BUILDFLAG(IS_ANDROID)
                         bool is_spare_renderer,
-                        ChildProcessImportance importance,
-                        bool has_active_clients
+                        ChildProcessImportance importance
 #else
                         std::optional<base::Process::Priority> priority_override
 #endif
@@ -144,6 +144,10 @@ struct RenderProcessPriority {
   // processes.
   bool has_foreground_service_worker;
 
+  // |boost_for_background_execution| is true when the process is executing in
+  // the background but requires OS foreground priority.
+  bool boost_for_background_execution;
+
   // |frame_depth| is the depth of the shallowest frame this process is
   // responsible for which has |visible| visibility. It only makes sense to
   // compare this property for two RenderProcessPriority instances with matching
@@ -177,10 +181,6 @@ struct RenderProcessPriority {
   bool is_spare_renderer;
 
   ChildProcessImportance importance;
-
-  // |has_active_clients| is true if this process has at least one client that
-  // is considered active.
-  bool has_active_clients;
 #endif
 
 #if !BUILDFLAG(IS_ANDROID)
@@ -248,6 +248,8 @@ class CONTENT_EXPORT ChildProcessLauncher
     // after calling
     // RenderProcessHostImpl::GraduateSpareToNormalRendererPriority.
     virtual void OnSpareRendererPriorityGraduated(bool is_alive) {}
+    // Whether the process is being allocated for an outermost main frame.
+    virtual bool IsForOutermostMainFrame();
 #endif
 
    protected:

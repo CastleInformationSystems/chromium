@@ -11,19 +11,31 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.Binder;
 import android.os.IBinder;
+import android.os.SystemClock;
 
 import androidx.annotation.VisibleForTesting;
-import androidx.core.app.ServiceCompat;
 
+import org.chromium.base.Log;
+import org.chromium.base.SplitCompatService;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.chrome.browser.base.SplitCompatService;
+import org.chromium.chrome.browser.actor.ActorForegroundServiceUmaHelper.ForegroundLifecycle;
+import org.chromium.chrome.browser.actor.ActorForegroundServiceUmaHelper.StopReason;
+import org.chromium.chrome.browser.actor.foreground_service.ActorForegroundServiceController;
+import org.chromium.chrome.browser.actor.foreground_service.ActorForegroundServiceManager;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.init.ChromeBrowserInitializer;
 import org.chromium.components.browser_ui.notifications.ForegroundServiceUtils;
 
 /** Implementation of ActorForegroundService. */
 @NullMarked
 public class ActorForegroundServiceImpl extends SplitCompatService.Impl {
+    private static final String TAG = "ActorFGS";
+
     private final IBinder mBinder = new LocalBinder();
+    private long mStartTime;
+    private boolean mIsForeground;
+    private boolean mStopReasonRecorded;
 
     /**
      * Start the foreground service with this given context.
@@ -40,20 +52,27 @@ public class ActorForegroundServiceImpl extends SplitCompatService.Impl {
      *
      * @param newNotificationId The ID for the new notification.
      * @param newNotification The notification to display.
-     * @param oldNotificationId The ID of the previous notification, or -1 if none.
-     * @param killOldNotification Whether to remove the old notification.
+     * @param oldNotificationId Unused.
+     * @param killOldNotification Unused.
      */
     public void startOrUpdateForegroundService(
             int newNotificationId,
             Notification newNotification,
             int oldNotificationId,
             boolean killOldNotification) {
+        // TODO(crbug.com/578059672): Remove the unused oldNotificationId and killOldNotification
+        // parameters once the M158 merges are done.
 
-        if (oldNotificationId != -1 && oldNotificationId != newNotificationId) {
-            stopForegroundInternal(
-                    killOldNotification
-                            ? ServiceCompat.STOP_FOREGROUND_REMOVE
-                            : ServiceCompat.STOP_FOREGROUND_DETACH);
+        // Calling stopForeground() before a notification ID swap would reset the background start
+        // allowance, making startForeground() throw while Chrome is backgrounded.
+        if (!mIsForeground) {
+            ActorForegroundServiceUmaHelper.recordLifecycleHistogram(ForegroundLifecycle.STARTED);
+            mIsForeground = true;
+            if (ChromeFeatureList.sGlicBackgroundTriggering.isEnabled()) {
+                ChromeBrowserInitializer.getInstance().handleSynchronousStartup();
+            }
+        } else {
+            ActorForegroundServiceUmaHelper.recordLifecycleHistogram(ForegroundLifecycle.UPDATED);
         }
 
         startForegroundInternal(newNotificationId, newNotification);
@@ -65,21 +84,57 @@ public class ActorForegroundServiceImpl extends SplitCompatService.Impl {
      * @param flags Flags for stopping foreground (e.g., ServiceCompat.STOP_FOREGROUND_REMOVE).
      */
     public void stopActorForegroundService(int flags) {
+        if (mIsForeground) {
+            ActorForegroundServiceUmaHelper.recordLifecycleHistogram(ForegroundLifecycle.STOPPED);
+            mIsForeground = false;
+        }
+        recordStopReason(StopReason.STOPPED);
         stopForegroundInternal(flags);
         getService().stopSelf();
     }
 
     @Override
     public int onStartCommand(@Nullable Intent intent, int flags, int startId) {
-        // Return START_NOT_STICKY so the system doesn't attempt to recreate the service if it is
-        // killed.
+        if (mStartTime == 0) {
+            mStartTime = SystemClock.elapsedRealtime();
+        }
         return Service.START_NOT_STICKY;
     }
 
     @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        recordStopReason(StopReason.TASK_REMOVED);
+        super.onTaskRemoved(rootIntent);
+    }
+
+    @Override
+    public void onLowMemory() {
+        recordStopReason(StopReason.LOW_MEMORY);
+        super.onLowMemory();
+    }
+
+    @Override
     public void onDestroy() {
+        if (mStartTime > 0) {
+            ActorForegroundServiceUmaHelper.recordDurationHistogram(
+                    SystemClock.elapsedRealtime() - mStartTime);
+            recordStopReason(StopReason.DESTROYED);
+        }
+
+        ActorForegroundServiceManager fgsManager = ActorForegroundServiceManager.getInstance();
+        if (fgsManager != null) {
+            fgsManager.onServiceDestroyed();
+        }
+        ActorForegroundServiceController.get().destroyBackgroundActuationManager();
+
         // TODO(ritkagup) : Notify observers so they can perform cleanup or pause active tasks.
         super.onDestroy();
+    }
+
+    private void recordStopReason(@StopReason int stopReason) {
+        if (mStopReasonRecorded || mStartTime == 0) return;
+        ActorForegroundServiceUmaHelper.recordStopReasonHistogram(stopReason);
+        mStopReasonRecorded = true;
     }
 
     @Override
@@ -88,13 +143,17 @@ public class ActorForegroundServiceImpl extends SplitCompatService.Impl {
     }
 
     /** Local binder class to allow clients to access this service instance. */
-    class LocalBinder extends Binder {
-        ActorForegroundServiceImpl getService() {
+    public class LocalBinder extends Binder {
+        public ActorForegroundServiceImpl getService() {
             return ActorForegroundServiceImpl.this;
         }
     }
 
     /** Methods for testing. */
+    void setServiceForTesting(SplitCompatService service) {
+        setService(service);
+    }
+
     @VisibleForTesting
     void startForegroundInternal(int notificationId, Notification notification) {
         ForegroundServiceUtils.getInstance()
@@ -103,6 +162,7 @@ public class ActorForegroundServiceImpl extends SplitCompatService.Impl {
                         notificationId,
                         notification,
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        Log.d(TAG, "Successfully promoted to foreground");
     }
 
     @VisibleForTesting

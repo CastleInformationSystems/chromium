@@ -22,12 +22,8 @@ import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncConf
 import org.chromium.chrome.browser.ui.signin.R;
 import org.chromium.chrome.browser.ui.signin.SigninAndHistorySyncActivityLauncher;
 import org.chromium.chrome.browser.ui.signin.SigninSurveyController;
-import org.chromium.chrome.browser.ui.signin.SigninUtils;
 import org.chromium.chrome.browser.ui.signin.account_picker.AccountPickerBottomSheetStrings;
 import org.chromium.chrome.browser.ui.signin.history_sync.HistorySyncConfig;
-import org.chromium.components.signin.SigninFeatureMap;
-import org.chromium.components.signin.SigninFeatures;
-import org.chromium.components.signin.base.CoreAccountInfo;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -103,24 +99,20 @@ public abstract class SigninPromoDelegate {
      *     (e.g. title, description, buttons...) for a visible promo, by updating the promo's model
      *     with new values retrieved from the delegate.
      */
-    abstract boolean refreshPromoState(@Nullable CoreAccountInfo visibleAccount);
+    abstract boolean refreshPromoState(@Nullable DisplayableProfileData visibleAccount);
 
     /** Returns the background color for the account picker in seamless sign-in layout `compact` */
     abstract @ColorInt int getAccountPickerBackgroundColor();
 
     /** Returns whether this entry point supports seamless sign-in. */
     boolean isSeamlessSigninAllowed() {
-        return SigninFeatureMap.isEnabled(SigninFeatures.ENABLE_SEAMLESS_SIGNIN);
+        return true;
     }
 
     AccountPickerBottomSheetStrings getBottomSheetStrings() {
         return new AccountPickerBottomSheetStrings.Builder(
                         mContext.getString(R.string.signin_account_picker_bottom_sheet_title))
                 .build();
-    }
-
-    boolean shouldHideSecondaryButton() {
-        return false;
     }
 
     boolean canBeDismissedPermanently() {
@@ -132,43 +124,20 @@ public abstract class SigninPromoDelegate {
     }
 
     String getTextForPrimaryButton(@Nullable DisplayableProfileData profileData) {
-        @SigninFeatureMap.SeamlessSigninStringType
-        int seamlessSigninStringType = SigninFeatureMap.getInstance().getSeamlessSigninStringType();
-        if (mPromoLoadingState == PromoLoadingState.LOADING
-                && seamlessSigninStringType
-                        != SigninFeatureMap.SeamlessSigninStringType.NON_SEAMLESS) {
+        if (mPromoLoadingState == PromoLoadingState.LOADING) {
             return mContext.getString(R.string.signin_account_picker_bottom_sheet_signin_title);
         }
-        if (seamlessSigninStringType == SigninFeatureMap.SeamlessSigninStringType.CONTINUE_BUTTON) {
-            if (profileData != null && !TextUtils.isEmpty(profileData.getGivenName())) {
+        if (profileData != null) {
+            if (!TextUtils.isEmpty(profileData.getGivenName())) {
                 return mContext.getString(
                         R.string.sync_promo_continue_as, profileData.getGivenName());
             }
-            if (profileData != null && !TextUtils.isEmpty(profileData.getFullName())) {
+            if (!TextUtils.isEmpty(profileData.getFullName())) {
                 return mContext.getString(
                         R.string.sync_promo_continue_as, profileData.getFullName());
             }
-            return mContext.getString(R.string.sync_promo_continue);
-        } else if (seamlessSigninStringType
-                == SigninFeatureMap.SeamlessSigninStringType.SIGNIN_BUTTON) {
-            if (profileData != null && !TextUtils.isEmpty(profileData.getGivenName())) {
-                return mContext.getString(
-                        R.string.signin_promo_sign_in_as, profileData.getGivenName());
-            }
-            if (profileData != null && !TextUtils.isEmpty(profileData.getFullName())) {
-                return mContext.getString(
-                        R.string.signin_promo_sign_in_as, profileData.getFullName());
-            }
-            return mContext.getString(R.string.signin_promo_sign_in);
         }
-        if (profileData == null) {
-            return mContext.getString(R.string.signin_promo_signin);
-        }
-        return SigninUtils.getContinueAsButtonText(mContext, profileData);
-    }
-
-    String getTextForSecondaryButton() {
-        return mContext.getString(R.string.signin_promo_choose_another_account);
+        return mContext.getString(R.string.sync_promo_continue);
     }
 
     @HistorySyncConfig.OptInMode
@@ -201,32 +170,16 @@ public abstract class SigninPromoDelegate {
      * This primary button handler can, for instance, initiate a sign-in flow for signed-out users
      * or enable history and tabs sync for signed-in users, depending on the promo's context.
      *
-     * @param visibleAccount The {@link CoreAccountInfo} of the account displayed in the promo, or
-     *     {@code null} if no account is currently available on the device.
+     * @param visibleAccount The {@link DisplayableProfileData} of the account displayed in the
+     *     promo, or {@code null} if no account is currently available on the device.
      */
-    void onPrimaryButtonClicked(@Nullable CoreAccountInfo visibleAccount) {
+    void onPrimaryButtonClicked(@Nullable DisplayableProfileData visibleAccount) {
         @Nullable Intent intent =
                 mLauncher.createBottomSheetSigninIntentOrShowError(
                         mContext,
                         mProfile,
                         getConfigForPrimaryButtonClick(visibleAccount),
                         getAccessPoint());
-        if (intent != null) {
-            mContext.startActivity(intent);
-        }
-    }
-
-    /**
-     * This secondary button handler enables a signed-out user with an account on the device to
-     * choose a different account for sign-in. It is typically hidden for promos shown to signed-in
-     * users.
-     */
-    void onSecondaryButtonClicked() {
-        assert !shouldHideSecondaryButton();
-
-        @Nullable Intent intent =
-                mLauncher.createBottomSheetSigninIntentOrShowError(
-                        mContext, mProfile, getConfigForSecondaryButtonClick(), getAccessPoint());
         if (intent != null) {
             mContext.startActivity(intent);
         }
@@ -243,28 +196,21 @@ public abstract class SigninPromoDelegate {
         return null;
     }
 
-    // TODO(https://crbug.com/474294917): Remove this.
     /** Returns true if the delegate should handle the primary button click. */
     boolean shouldOverridePrimaryButtonClick() {
-        return !SigninFeatureMap.isEnabled(SigninFeatures.ENABLE_SEAMLESS_SIGNIN);
+        return false;
     }
 
-    // TODO(https://crbug.com/474294917): Remove this.
-    /** Returns true if the delegate should handle the secondary button click. */
-    boolean shouldOverrideSecondaryButtonClick() {
-        return !SigninFeatureMap.isEnabled(SigninFeatures.ENABLE_SEAMLESS_SIGNIN);
-    }
-
-    /** Returns the configuration for the flow started by the secondary button. */
+    /** Returns the configuration for the flow started by the primary button. */
     BottomSheetSigninAndHistorySyncConfig getConfigForPrimaryButtonClick(
-            @Nullable CoreAccountInfo visibleAccount) {
+            @Nullable DisplayableProfileData visibleAccount) {
         return isSeamlessSigninAllowed() && visibleAccount != null
                 ? getConfigForSeamlessSignin(visibleAccount)
                 : getConfigForCollapsedBottomSheet();
     }
 
-    /** Returns the configuration for the flow started by the secondary button. */
-    BottomSheetSigninAndHistorySyncConfig getConfigForSecondaryButtonClick() {
+    /** Returns the configuration for the flow started when the account picker is clicked. */
+    BottomSheetSigninAndHistorySyncConfig getConfigForAccountPickerClick() {
         return getConfigForExpandedBottomSheet(isSeamlessSigninAllowed());
     }
 
@@ -281,9 +227,9 @@ public abstract class SigninPromoDelegate {
     }
 
     private BottomSheetSigninAndHistorySyncConfig getConfigForSeamlessSignin(
-            CoreAccountInfo visibleAccount) {
+            DisplayableProfileData visibleAccount) {
         return getBaseConfigBuilder(WithAccountSigninMode.SEAMLESS_SIGNIN)
-                .useSeamlessWithAccountSignin(visibleAccount.getId())
+                .useSeamlessWithAccountSignin(visibleAccount.getAccountId())
                 .build();
     }
 

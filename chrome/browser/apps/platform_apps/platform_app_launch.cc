@@ -18,13 +18,20 @@
 #include "extensions/browser/extension_registry.h"
 #include "extensions/common/constants.h"
 #include "extensions/common/extension.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/base/page_transition_types.h"
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_navigator.h"
-#include "chrome/browser/ui/browser_window.h"
-#include "chrome/browser/web_applications/extension_status_utils.h"
+#include "chrome/browser/extensions/chrome_app_deprecation.h"
+#include "chrome/browser/extensions/extension_util.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
+#include "chrome/browser/ui/waap/window_creation.h"
 #include "chrome/common/webui_url_constants.h"
+#include "ui/base/base_window.h"
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
 namespace apps {
@@ -95,7 +102,7 @@ bool OpenExtensionApplicationWindow(Profile* profile,
   RecordCmdLineAppHistogram(app->GetType());
 
   apps::AppLaunchParams params(app_id, launch_container,
-                               WindowOpenDisposition::NEW_WINDOW,
+                               ui::mojom::WindowOpenDisposition::kNewWindow,
                                apps::LaunchSource::kFromCommandLine);
   params.command_line = command_line;
   params.current_directory = current_directory;
@@ -129,7 +136,7 @@ content::WebContents* OpenExtensionApplicationTab(Profile* profile,
   content::WebContents* app_tab = ::OpenApplication(
       profile,
       apps::AppLaunchParams(app_id, apps::LaunchContainer::kLaunchContainerTab,
-                            WindowOpenDisposition::NEW_FOREGROUND_TAB,
+                            ui::mojom::WindowOpenDisposition::kNewForegroundTab,
                             apps::LaunchSource::kFromCommandLine));
   return app_tab;
 }
@@ -140,11 +147,14 @@ bool OpenDeprecatedApplicationPrompt(Profile* profile,
   if (!extensions::IsExtensionUnsupportedDeprecatedApp(profile, app_id))
     return false;
 
-  Browser::CreateParams create_params(profile, /*user_gesture=*/false);
-  Browser* browser = Browser::Create(create_params);
+  BrowserWindowCreateParams create_params(profile, /*from_user_gesture=*/false);
+  BrowserWindowInterface* browser =
+      waap::CreateBrowserWindowAndRecordCreationSource(
+          std::move(create_params),
+          waap::NewWindowCreationSource::kNewEmptyWindow);
 
   GURL url;
-  if (extensions::IsExtensionForceInstalled(profile, app_id, nullptr)) {
+  if (extensions::util::IsExtensionForceInstalled(app_id, profile)) {
     url = GURL(chrome::kChromeUIAppsWithForceInstalledDeprecationDialogURL +
                app_id);
   } else {
@@ -152,11 +162,11 @@ bool OpenDeprecatedApplicationPrompt(Profile* profile,
   }
 
   NavigateParams params(browser, url, ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
-  params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
   params.tabstrip_add_types = AddTabTypes::ADD_ACTIVE;
   Navigate(&params);
 
-  browser->window()->Show();
+  browser->GetWindow()->Show();
 
   return true;
 }
@@ -176,10 +186,11 @@ bool OpenExtensionApplicationWithReenablePrompt(
   }
 #endif
 
-  RecordCmdLineAppHistogram(extensions::Manifest::TYPE_PLATFORM_APP);
-  apps::AppLaunchParams params(
-      app_id, apps::LaunchContainer::kLaunchContainerNone,
-      WindowOpenDisposition::NEW_WINDOW, apps::LaunchSource::kFromCommandLine);
+  RecordCmdLineAppHistogram(extensions::Manifest::Type::kPlatformApp);
+  apps::AppLaunchParams params(app_id,
+                               apps::LaunchContainer::kLaunchContainerNone,
+                               ui::mojom::WindowOpenDisposition::kNewWindow,
+                               apps::LaunchSource::kFromCommandLine);
   params.command_line = command_line;
   params.current_directory = current_directory;
   ::OpenApplicationWithReenablePrompt(profile, std::move(params));
@@ -201,7 +212,7 @@ content::WebContents* OpenExtensionAppShortcutWindow(Profile* profile,
   } else {
     extensions::RecordAppLaunchType(
         extension_misc::APP_LAUNCH_CMD_LINE_APP_LEGACY,
-        extensions::Manifest::TYPE_HOSTED_APP);
+        extensions::Manifest::Type::kHostedApp);
   }
 
   return ::OpenAppShortcutWindow(profile, url);

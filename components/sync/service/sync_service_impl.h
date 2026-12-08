@@ -62,6 +62,7 @@ class OSCryptAsync;
 namespace syncer {
 
 class BackendMigrator;
+class CustomPassphraseBootstrapToken;
 class SyncFeatureStatusForMigrationsRecorder;
 class SyncPrefsPolicyHandler;
 
@@ -102,6 +103,7 @@ class SyncServiceImpl : public SyncService,
     version_info::Channel channel = version_info::Channel::UNKNOWN;
     std::string debug_identifier;
     raw_ptr<os_crypt_async::OSCryptAsync> os_crypt_async = nullptr;
+    base::TimeDelta account_managed_status_finder_timeout = base::Seconds(5);
   };
 
   explicit SyncServiceImpl(InitParams init_params);
@@ -142,7 +144,10 @@ class SyncServiceImpl : public SyncService,
   void TriggerRefresh(TriggerRefreshSource source,
                       const DataTypeSet& types) override;
   void DataTypePreconditionChanged(DataType type) override;
+#if BUILDFLAG(IS_ANDROID)
   void SetInvalidationsForSessionsEnabled(bool enabled) override;
+#endif  // BUILDFLAG(IS_ANDROID)
+  void SetPasskeysLocked(bool passkeys_locked) override;
   void SendExplicitPassphraseToPlatformClient() override;
   void AddObserver(SyncServiceObserver* observer) override;
   void RemoveObserver(SyncServiceObserver* observer) override;
@@ -156,6 +161,7 @@ class SyncServiceImpl : public SyncService,
       base::RepeatingCallback<void(const TypeEntitiesCount&)> callback)
       const override;
   const GURL& GetSyncServiceUrlForDebugging() const override;
+  base::FilePath GetLocalSyncBackendFolderForDebugging() const override;
   std::string GetUnrecoverableErrorMessageForDebugging() const override;
   base::Location GetUnrecoverableErrorLocationForDebugging() const override;
   void AddProtocolEventObserver(ProtocolEventObserver* observer) override;
@@ -163,6 +169,8 @@ class SyncServiceImpl : public SyncService,
   void GetAllNodesForDebugging(
       base::OnceCallback<void(base::ListValue)> callback) override;
   DataTypeDownloadStatus GetDownloadStatusFor(DataType type) const override;
+  base::flat_set<std::string> GetCurrentDeviceCacheGuidsForAllGaiaIds()
+      const override;
   void GetTypesWithUnsyncedData(
       DataTypeSet requested_types,
       base::OnceCallback<void(absl::flat_hash_map<DataType, size_t>)> callback)
@@ -192,6 +200,8 @@ class SyncServiceImpl : public SyncService,
   void OnBackedOffTypesChanged() override;
   void OnInvalidationStatusChanged() override;
   void OnNewInvalidatedDataTypes() override;
+  void FetchAccessToken(
+      base::OnceCallback<void(signin::AccessTokenInfo)> callback) override;
 
   // DataTypeManagerObserver implementation.
   void OnConfigureDone(const DataTypeManager::ConfigureResult& result) override;
@@ -207,8 +217,11 @@ class SyncServiceImpl : public SyncService,
   void ReconfigureDataTypesDueToCrypto() override;
   void PassphraseTypeChanged(PassphraseType passphrase_type) override;
   std::optional<PassphraseType> GetPassphraseType() const override;
-  void SetEncryptionBootstrapToken(const std::string& bootstrap_token) override;
-  std::string GetEncryptionBootstrapToken() const override;
+  void SetEncryptionBootstrapToken(
+      const CustomPassphraseBootstrapToken& bootstrap_token,
+      const os_crypt_async::Encryptor& encryptor) override;
+  CustomPassphraseBootstrapToken GetEncryptionBootstrapToken(
+      const os_crypt_async::Encryptor& encryptor) const override;
 
   // SyncUserSettingsImpl::Delegate implementation.
   bool IsCustomPassphraseAllowed() const override;
@@ -237,7 +250,7 @@ class SyncServiceImpl : public SyncService,
   std::unique_ptr<DeviceStatisticsRequest> CreateDeviceStatisticsRequest(
       const CoreAccountInfo&,
       const GURL&) override;
-  std::vector<std::string> GetCurrentDeviceCacheGuidsForDeviceStatistics()
+  base::flat_set<std::string> GetCurrentDeviceCacheGuidsForDeviceStatistics()
       override;
 
   // Similar to OnAccountsInCookieUpdated() but with a callback that will be
@@ -260,8 +273,6 @@ class SyncServiceImpl : public SyncService,
   // server.
   void HasUnsyncedItemsForTest(base::OnceCallback<void(bool)> cb) const;
 
-  // Used by MigrationWatcher.  May return null.
-  BackendMigrator* GetBackendMigratorForTest();
 
   // Used by tests to inspect interaction with the access token fetcher.
   bool IsRetryingAccessTokenFetchForTest() const;
@@ -376,7 +387,7 @@ class SyncServiceImpl : public SyncService,
 
   // The actual synchronous implementation of TryStart().
   void TryStartImpl(base::TimeTicks try_start_time,
-                    std::vector<os_crypt_async::Encryptor> encryptors);
+                    scoped_refptr<os_crypt_async::Encryptor> encryptor);
 
   // Whether sync has been authenticated with an account ID.
   bool IsSignedIn() const;
@@ -506,10 +517,16 @@ class SyncServiceImpl : public SyncService,
   // Manages the start and stop of the data types.
   std::unique_ptr<DataTypeManager> data_type_manager_;
 
+  bool is_shutting_down_ = false;
+
   // Note: This is an Optional so that we can control its destruction - in
   // particular, to trigger the "check_empty" test in Shutdown().
-  std::optional<base::ObserverList<SyncServiceObserver,
-                                   /*check_empty=*/true>>
+  // TODO(crbug.com/484371187): Investigate if reentrancy can be removed.
+  std::optional<base::ObserverList<
+      SyncServiceObserver,
+      /*check_empty=*/true,
+      /*reentrancy=*/
+      base::ObserverListReentrancyPolicy::kAllowReentrancyUntriaged>>
       observers_;
 
   base::ObserverList<ProtocolEventObserver> protocol_event_observers_;
@@ -533,10 +550,14 @@ class SyncServiceImpl : public SyncService,
   // related to trusted vault passphrase.
   bool trusted_vault_auto_upgrade_synthetic_field_trial_registered_ = false;
 
+#if BUILDFLAG(IS_ANDROID)
   // Whether we want to receive invalidations for the SESSIONS data type. This
-  // is typically false on Android (to save network traffic), but true on all
-  // other platforms.
-  bool sessions_invalidations_enabled_ = !BUILDFLAG(IS_ANDROID);
+  // is false by default on Android (to save network traffic) when
+  // kAlwaysRegisterSessionsInvalidationsAndroid is disabled.
+  bool sessions_invalidations_enabled_ = false;
+#endif  // BUILDFLAG(IS_ANDROID)
+
+  bool passkeys_locked_ = false;
 
   // Set if/when Initialize() schedules a deferred task to start the engine.
   // Cleared on the first start attempt, regardless of success and who triggered

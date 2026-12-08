@@ -9,14 +9,15 @@
 #include "third_party/blink/public/mojom/devtools/inspector_issue.mojom-blink.h"
 #include "third_party/blink/renderer/bindings/core/v8/capture_source_location.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_security_policy_violation_event_init.h"
+#include "third_party/blink/renderer/core/ad_tracker/ad_tracker.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/dom_node_ids.h"
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
-#include "third_party/blink/renderer/core/frame/ad_tracker.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/html/forms/html_select_element.h"
+#include "third_party/blink/renderer/core/inspector/ad_tagging_utils.h"
 #include "third_party/blink/renderer/core/inspector/identifiers_factory.h"
 #include "third_party/blink/renderer/core/inspector/protocol/audits.h"
 #include "third_party/blink/renderer/core/inspector/protocol/network.h"
@@ -72,7 +73,7 @@ std::unique_ptr<protocol::Audits::SourceCodeLocation> CreateProtocolLocation(
   auto protocol_location = protocol::Audits::SourceCodeLocation::create()
                                .setUrl(location.Url())
                                .setLineNumber(location.LineNumber() - 1)
-                               .setColumnNumber(location.ColumnNumber())
+                               .setColumnNumber(location.ColumnNumber() - 1)
                                .build();
   if (location.ScriptId()) {
     protocol_location->setScriptId(String::Number(location.ScriptId()));
@@ -162,6 +163,9 @@ AuditsIssue::GenericIssueErrorTypeToProtocol(
     case mojom::blink::GenericIssueErrorType::kNavigationEntryMarkedSkippable:
       return protocol::Audits::GenericIssueErrorTypeEnum::
           NavigationEntryMarkedSkippable;
+    case mojom::blink::GenericIssueErrorType::kBackUINavigationWouldSkipAd:
+      return protocol::Audits::GenericIssueErrorTypeEnum::
+          BackUINavigationWouldSkipAd;
     case mojom::blink::GenericIssueErrorType::
         kAutofillAndManualTextPolicyControlledFeaturesInfo:
       return protocol::Audits::GenericIssueErrorTypeEnum::
@@ -178,6 +182,25 @@ AuditsIssue::GenericIssueErrorTypeToProtocol(
         kFormModelContextParameterMissingTitleAndDescription:
       return protocol::Audits::GenericIssueErrorTypeEnum::
           FormModelContextParameterMissingTitleAndDescription;
+    case mojom::blink::GenericIssueErrorType::kFormModelContextMissingToolName:
+      return protocol::Audits::GenericIssueErrorTypeEnum::
+          FormModelContextMissingToolName;
+    case mojom::blink::GenericIssueErrorType::
+        kFormModelContextMissingToolDescription:
+      return protocol::Audits::GenericIssueErrorTypeEnum::
+          FormModelContextMissingToolDescription;
+    case mojom::blink::GenericIssueErrorType::
+        kFormModelContextRequiredParameterMissingName:
+      return protocol::Audits::GenericIssueErrorTypeEnum::
+          FormModelContextRequiredParameterMissingName;
+    case mojom::blink::GenericIssueErrorType::
+        kFormModelContextParameterMissingName:
+      return protocol::Audits::GenericIssueErrorTypeEnum::
+          FormModelContextParameterMissingName;
+    case mojom::blink::GenericIssueErrorType::
+        kGeolocationPromptWithoutUserGesture:
+      return protocol::Audits::GenericIssueErrorTypeEnum::
+          GeolocationPromptWithoutUserGesture;
   }
 }
 
@@ -218,118 +241,6 @@ void AuditsIssue::ReportCorsIssue(
   if (issue_id) {
     issue->setIssueId(IdentifiersFactory::IdFromToken(*issue_id));
   }
-  execution_context->AddInspectorIssue(AuditsIssue(std::move(issue)));
-}
-
-namespace {
-
-using mojom::blink::AttributionReportingIssueType;
-
-protocol::Audits::AttributionReportingIssueType
-BuildAttributionReportingIssueType(AttributionReportingIssueType type) {
-  switch (type) {
-    case AttributionReportingIssueType::kPermissionPolicyDisabled:
-      return protocol::Audits::AttributionReportingIssueTypeEnum::
-          PermissionPolicyDisabled;
-    case AttributionReportingIssueType::kUntrustworthyReportingOrigin:
-      return protocol::Audits::AttributionReportingIssueTypeEnum::
-          UntrustworthyReportingOrigin;
-    case AttributionReportingIssueType::kInsecureContext:
-      return protocol::Audits::AttributionReportingIssueTypeEnum::
-          InsecureContext;
-    case AttributionReportingIssueType::kInvalidRegisterSourceHeader:
-      return protocol::Audits::AttributionReportingIssueTypeEnum::InvalidHeader;
-    case AttributionReportingIssueType::kInvalidRegisterTriggerHeader:
-      return protocol::Audits::AttributionReportingIssueTypeEnum::
-          InvalidRegisterTriggerHeader;
-    case AttributionReportingIssueType::kSourceAndTriggerHeaders:
-      return protocol::Audits::AttributionReportingIssueTypeEnum::
-          SourceAndTriggerHeaders;
-    case AttributionReportingIssueType::kSourceIgnored:
-      return protocol::Audits::AttributionReportingIssueTypeEnum::SourceIgnored;
-    case AttributionReportingIssueType::kTriggerIgnored:
-      return protocol::Audits::AttributionReportingIssueTypeEnum::
-          TriggerIgnored;
-    case AttributionReportingIssueType::kOsSourceIgnored:
-      return protocol::Audits::AttributionReportingIssueTypeEnum::
-          OsSourceIgnored;
-    case AttributionReportingIssueType::kOsTriggerIgnored:
-      return protocol::Audits::AttributionReportingIssueTypeEnum::
-          OsTriggerIgnored;
-    case AttributionReportingIssueType::kInvalidRegisterOsSourceHeader:
-      return protocol::Audits::AttributionReportingIssueTypeEnum::
-          InvalidRegisterOsSourceHeader;
-    case AttributionReportingIssueType::kInvalidRegisterOsTriggerHeader:
-      return protocol::Audits::AttributionReportingIssueTypeEnum::
-          InvalidRegisterOsTriggerHeader;
-    case AttributionReportingIssueType::kWebAndOsHeaders:
-      return protocol::Audits::AttributionReportingIssueTypeEnum::
-          WebAndOsHeaders;
-    case AttributionReportingIssueType::kNoWebOrOsSupport:
-      return protocol::Audits::AttributionReportingIssueTypeEnum::
-          NoWebOrOsSupport;
-    case AttributionReportingIssueType::
-        kNavigationRegistrationWithoutTransientUserActivation:
-      return protocol::Audits::AttributionReportingIssueTypeEnum::
-          NavigationRegistrationWithoutTransientUserActivation;
-    case AttributionReportingIssueType::kInvalidInfoHeader:
-      return protocol::Audits::AttributionReportingIssueTypeEnum::
-          InvalidInfoHeader;
-    case AttributionReportingIssueType::kNoRegisterSourceHeader:
-      return protocol::Audits::AttributionReportingIssueTypeEnum::
-          NoRegisterSourceHeader;
-    case AttributionReportingIssueType::kNoRegisterTriggerHeader:
-      return protocol::Audits::AttributionReportingIssueTypeEnum::
-          NoRegisterTriggerHeader;
-    case AttributionReportingIssueType::kNoRegisterOsSourceHeader:
-      return protocol::Audits::AttributionReportingIssueTypeEnum::
-          NoRegisterOsSourceHeader;
-    case AttributionReportingIssueType::kNoRegisterOsTriggerHeader:
-      return protocol::Audits::AttributionReportingIssueTypeEnum::
-          NoRegisterOsTriggerHeader;
-    case AttributionReportingIssueType::
-        kNavigationRegistrationUniqueScopeAlreadySet:
-      return protocol::Audits::AttributionReportingIssueTypeEnum::
-          NavigationRegistrationUniqueScopeAlreadySet;
-  }
-}
-
-}  // namespace
-
-void AuditsIssue::ReportAttributionIssue(ExecutionContext* execution_context,
-                                         AttributionReportingIssueType type,
-                                         Element* element,
-                                         const String& request_url,
-                                         const String& request_id,
-                                         const String& invalid_parameter) {
-  auto details = protocol::Audits::AttributionReportingIssueDetails::create()
-                     .setViolationType(BuildAttributionReportingIssueType(type))
-                     .build();
-
-  if (element) {
-    details->setViolatingNodeId(element->GetDomNodeId());
-  }
-  if (!request_url.IsNull()) {
-    auto request =
-        protocol::Audits::AffectedRequest::create().setUrl(request_url).build();
-    if (!request_id.IsNull()) {
-      request->setRequestId(request_id);
-    }
-    details->setRequest(std::move(request));
-  }
-  if (!invalid_parameter.IsNull()) {
-    details->setInvalidParameter(invalid_parameter);
-  }
-
-  auto issue_details =
-      protocol::Audits::InspectorIssueDetails::create()
-          .setAttributionReportingIssueDetails(std::move(details))
-          .build();
-  auto issue = protocol::Audits::InspectorIssue::create()
-                   .setCode(protocol::Audits::InspectorIssueCodeEnum::
-                                AttributionReportingIssue)
-                   .setDetails(std::move(issue_details))
-                   .build();
   execution_context->AddInspectorIssue(AuditsIssue(std::move(issue)));
 }
 
@@ -382,8 +293,6 @@ protocol::Audits::MixedContentResourceType
 RequestContextToMixedContentResourceType(
     mojom::blink::RequestContextType request_context) {
   switch (request_context) {
-    case mojom::blink::RequestContextType::ATTRIBUTION_SRC:
-      return protocol::Audits::MixedContentResourceTypeEnum::AttributionSrc;
     case mojom::blink::RequestContextType::AUDIO:
       return protocol::Audits::MixedContentResourceTypeEnum::Audio;
     case mojom::blink::RequestContextType::BEACON:
@@ -417,6 +326,7 @@ RequestContextToMixedContentResourceType(
     case mojom::blink::RequestContextType::INTERNAL:
       return protocol::Audits::MixedContentResourceTypeEnum::Resource;
     case mojom::blink::RequestContextType::JSON:
+    case mojom::blink::RequestContextType::TEXT:
       // TODO(crbug.com/1511738): Consider adding a type
       // specific to JSON modules requests
       return protocol::Audits::MixedContentResourceTypeEnum::Resource;
@@ -641,7 +551,7 @@ void AuditsIssue::ReportMixedContentIssue(
     const String& devtools_id) {
   auto affected_frame =
       protocol::Audits::AffectedFrame::create()
-          .setFrameId(frame->GetDevToolsFrameToken().ToString().c_str())
+          .setFrameId(String(frame->GetDevToolsFrameToken().ToString()))
           .build();
 
   auto mixedContentDetails =
@@ -1052,31 +962,10 @@ void AuditsIssue::ReportSelectivePermissionsInterventionIssue(
     const String& api_name,
     const AdTracker::AdScriptAncestry& ad_ancestry,
     const SourceLocation& source_location) {
-  auto ancestry_chain =
-      std::make_unique<protocol::Array<protocol::Audits::AdScriptIdentifier>>();
-  for (const auto& ad_script : ad_ancestry.ancestry_chain) {
-    ancestry_chain->emplace_back(
-        protocol::Audits::AdScriptIdentifier::create()
-            .setScriptId(String::Number(ad_script.id.value()))
-            .setDebuggerId(
-                ToCoreString(ad_script.context_id.toString()->string()))
-            .setName(ad_script.name)
-            .build());
-  }
-
-  auto ad_ancestry_protocol = protocol::Audits::AdAncestry::create()
-                                  .setAdAncestryChain(std::move(ancestry_chain))
-                                  .build();
-
-  if (ad_ancestry.root_script_filterlist_rule.IsValid()) {
-    ad_ancestry_protocol->setRootScriptFilterlistRule(
-        String::FromUTF8(ad_ancestry.root_script_filterlist_rule.ToString()));
-  }
-
   auto intervention_details =
       protocol::Audits::SelectivePermissionsInterventionIssueDetails::create()
           .setApiName(api_name)
-          .setAdAncestry(std::move(ad_ancestry_protocol))
+          .setAdAncestry(CreateAdAncestryProtocolObject(ad_ancestry))
           .build();
 
   if (source_location.HasStackTrace()) {
@@ -1121,7 +1010,7 @@ AuditsIssue AuditsIssue::CreateContentSecurityPolicyIssue(
     std::unique_ptr<protocol::Audits::AffectedFrame> affected_frame =
         protocol::Audits::AffectedFrame::create()
             .setFrameId(
-                frame_ancestor->GetDevToolsFrameToken().ToString().c_str())
+                String(frame_ancestor->GetDevToolsFrameToken().ToString()))
             .build();
     cspDetails->setFrameAncestor(std::move(affected_frame));
   }
@@ -1151,6 +1040,36 @@ AuditsIssue AuditsIssue::CreateContentSecurityPolicyIssue(
   }
 
   return AuditsIssue(std::move(issue));
+}
+
+void AuditsIssue::ReportLazyLoadImageIssue(ExecutionContext* execution_context,
+                                           Element* element,
+                                           const String& url) {
+  if (!execution_context || !element) {
+    return;
+  }
+  auto* window = DynamicTo<LocalDOMWindow>(execution_context);
+  if (!window || !window->GetFrame()) {
+    return;
+  }
+  auto lazy_load_image_issue_details =
+      protocol::Audits::LazyLoadImageIssueDetails::create()
+          .setNodeId(element->GetDomNodeId())
+          .setUrl(url)
+          .setFrameId(IdentifiersFactory::FrameId(window->GetFrame()))
+          .build();
+
+  auto details = protocol::Audits::InspectorIssueDetails::create()
+                     .setLazyLoadImageIssueDetails(
+                         std::move(lazy_load_image_issue_details))
+                     .build();
+
+  auto issue =
+      protocol::Audits::InspectorIssue::create()
+          .setCode(protocol::Audits::InspectorIssueCodeEnum::LazyLoadImageIssue)
+          .setDetails(std::move(details))
+          .build();
+  execution_context->AddInspectorIssue(AuditsIssue(std::move(issue)));
 }
 
 }  // namespace blink

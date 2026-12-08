@@ -34,19 +34,13 @@ import org.chromium.base.ThreadUtils;
 import org.chromium.base.Token;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CallbackHelper;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features.DisableFeatures;
-import org.chromium.base.test.util.Features.EnableFeatures;
-import org.chromium.base.test.util.RequiresRestart;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
-import org.chromium.chrome.browser.tab.EmptyTabObserver;
 import org.chromium.chrome.browser.tab.SadTab;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabLaunchType;
-import org.chromium.chrome.browser.tab.TabLoadIfNeededCaller;
 import org.chromium.chrome.browser.tab.TabObserver;
 import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tab.TabState;
@@ -60,18 +54,19 @@ import org.chromium.chrome.browser.tabmodel.TabModelUtils;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.page.RecentTabsPageStation;
 import org.chromium.chrome.test.util.ChromeApplicationTestUtils;
 import org.chromium.chrome.test.util.ChromeTabUtils;
-import org.chromium.chrome.test.util.RecentTabsPageTestUtils;
-import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.url.GURL;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /** Tests for Tab class. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 @Batch(Batch.PER_CLASS)
 public class TabTest {
     @Rule
@@ -84,9 +79,10 @@ public class TabTest {
     private int mRootIdForReset;
     private Token mTabGroupIdForReset;
     private CallbackHelper mOnTitleUpdatedHelper;
+    private final List<Tab> mExtraTabs = new ArrayList<>();
 
     private final TabObserver mTabObserver =
-            new EmptyTabObserver() {
+            new TabObserver() {
                 @Override
                 public void onTitleUpdated(Tab tab) {
                     mOnTitleUpdatedHelper.notifyCalled();
@@ -115,6 +111,24 @@ public class TabTest {
                     mTab.setRootId(mRootIdForReset);
                     mTab.setTabGroupId(mTabGroupIdForReset);
                     mTab.removeObserver(mTabObserver);
+
+                    // Remove any extra tabs created by the test so their entries are cleared
+                    // from TabImpl.sTabMap. Close via the model when the tab is still attached;
+                    // otherwise call destroy() directly (tests may detach the tab before
+                    // teardown, which makes closeTabs a no-op).
+                    TabModel model = mActivityTestRule.getActivity().getCurrentTabModel();
+                    for (Tab tab : mExtraTabs) {
+                        if (tab.isDestroyed()) continue;
+                        if (model.indexOf(tab) != TabList.INVALID_TAB_INDEX) {
+                            model.getTabRemover()
+                                    .closeTabs(
+                                            TabClosureParams.closeTab(tab).allowUndo(false).build(),
+                                            /* allowDialog= */ false);
+                        } else {
+                            tab.destroy();
+                        }
+                    }
+                    mExtraTabs.clear();
                 });
     }
 
@@ -164,8 +178,7 @@ public class TabTest {
     @Feature({"Tab"})
     public void testTabRestoredIfKilledWhileActivityStopped() throws Exception {
         // Ensure the tab is showing before stopping the activity.
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> mTab.show(TabSelectionType.FROM_NEW, TabLoadIfNeededCaller.OTHER));
+        ThreadUtils.runOnUiThreadBlocking(() -> mTab.show(TabSelectionType.FROM_NEW));
 
         assertFalse(mTab.needsReload());
         assertFalse(mTab.isHidden());
@@ -193,36 +206,45 @@ public class TabTest {
     @SmallTest
     @Feature({"Tab"})
     public void testTabAttachment() {
-        assertNotNull(mTab.getWebContents());
-        assertFalse(mTab.isDetachedFromActivity());
+        Tab tab =
+                mActivityTestRule.startOnBlankPage().openFakeLinkToWebPage("about:blank").getTab();
+        mExtraTabs.add(tab);
 
-        detachOnUiThread(mTab);
-        assertNotNull(mTab.getWebContents());
-        assertTrue(mTab.isDetachedFromActivity());
+        assertNotNull(tab.getWebContents());
+        assertFalse(tab.isDetachedFromActivity());
 
-        attachOnUiThread(mTab);
-        assertNotNull(mTab.getWebContents());
-        assertFalse(mTab.isDetachedFromActivity());
+        detachOnUiThread(tab);
+        assertNotNull(tab.getWebContents());
+        assertTrue(tab.isDetachedFromActivity());
+
+        attachOnUiThread(tab);
+        assertNotNull(tab.getWebContents());
+        assertFalse(tab.isDetachedFromActivity());
     }
 
     @Test
     @SmallTest
     @Feature({"Tab"})
-    @RequiresRestart(
-            "crbug.com/358190587, causes BlankCTATabInitialStateRule state reset to fail flakily.")
     public void testNativePageTabAttachment() {
-        mActivityTestRule.loadUrl(UrlConstants.RECENT_TABS_URL);
-        RecentTabsPageTestUtils.waitForRecentTabsPageLoaded(mTab);
-        assertNotNull(mTab.getWebContents());
-        assertFalse(mTab.isDetachedFromActivity());
+        Tab tab =
+                mActivityTestRule
+                        .startOnBlankPage()
+                        .openFakeLink(
+                                RecentTabsPageStation.RECENT_TABS_URL,
+                                RecentTabsPageStation.newBuilder())
+                        .getTab();
+        mExtraTabs.add(tab);
 
-        detachOnUiThread(mTab);
-        assertNotNull(mTab.getWebContents());
-        assertTrue(mTab.isDetachedFromActivity());
+        assertNotNull(tab.getWebContents());
+        assertFalse(tab.isDetachedFromActivity());
 
-        attachOnUiThread(mTab);
-        assertNotNull(mTab.getWebContents());
-        assertFalse(mTab.isDetachedFromActivity());
+        detachOnUiThread(tab);
+        assertNotNull(tab.getWebContents());
+        assertTrue(tab.isDetachedFromActivity());
+
+        attachOnUiThread(tab);
+        assertNotNull(tab.getWebContents());
+        assertFalse(tab.isDetachedFromActivity());
     }
 
     @Test
@@ -248,7 +270,6 @@ public class TabTest {
     @Test
     @SmallTest
     @Feature({"Tab"})
-    @EnableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS)
     public void testRestoreTabState() {
         TabState tabState =
                 ThreadUtils.runOnUiThreadBlocking(
@@ -452,39 +473,45 @@ public class TabTest {
 
     private Tab createSecondFrozenTab(String url) {
         Tab tab = mActivityTestRule.loadUrlInNewTab(url, /* incognito= */ false);
-        return ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    TabState state = TabStateExtractor.from(tab);
-                    mActivityTestRule
-                            .getActivity()
-                            .getCurrentTabModel()
-                            .getTabRemover()
-                            .closeTabs(
-                                    TabClosureParams.closeTab(tab).allowUndo(false).build(),
-                                    /* allowDialog= */ false);
-                    return mActivityTestRule
-                            .getActivity()
-                            .getCurrentTabCreator()
-                            .createFrozenTab(state, tab.getId(), /* index= */ 1);
-                });
+        Tab frozenTab =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> {
+                            TabState state = TabStateExtractor.from(tab);
+                            mActivityTestRule
+                                    .getActivity()
+                                    .getCurrentTabModel()
+                                    .getTabRemover()
+                                    .closeTabs(
+                                            TabClosureParams.closeTab(tab).allowUndo(false).build(),
+                                            /* allowDialog= */ false);
+                            return mActivityTestRule
+                                    .getActivity()
+                                    .getCurrentTabCreator()
+                                    .createFrozenTab(state, tab.getId(), /* index= */ 1);
+                        });
+        mExtraTabs.add(frozenTab);
+        return frozenTab;
     }
 
     private Tab createLazyTab(String url) {
-        return ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    TabCreator tabCreator =
-                            mActivityTestRule
-                                    .getActivity()
-                                    .getTabCreatorManagerSupplier()
-                                    .get()
-                                    .getTabCreator(/* incognito= */ false);
-                    LoadUrlParams params = new LoadUrlParams(new GURL(url));
-                    return tabCreator.createNewTab(
-                            params,
-                            "Lazy Title",
-                            TabLaunchType.FROM_SYNC_BACKGROUND,
-                            /* parent= */ null,
-                            /* position= */ TabList.INVALID_TAB_INDEX);
-                });
+        Tab lazyTab =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> {
+                            TabCreator tabCreator =
+                                    mActivityTestRule
+                                            .getActivity()
+                                            .getTabCreatorManagerSupplier()
+                                            .get()
+                                            .getTabCreator(/* incognito= */ false);
+                            LoadUrlParams params = new LoadUrlParams(new GURL(url));
+                            return tabCreator.createNewTab(
+                                    params,
+                                    "Lazy Title",
+                                    TabLaunchType.FROM_SYNC_BACKGROUND,
+                                    /* parent= */ null,
+                                    /* position= */ TabList.INVALID_TAB_INDEX);
+                        });
+        mExtraTabs.add(lazyTab);
+        return lazyTab;
     }
 }

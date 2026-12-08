@@ -26,7 +26,6 @@ namespace media {
 using base::test::RunClosure;
 using testing::_;
 using testing::DoAll;
-using testing::InvokeWithoutArgs;
 using testing::Return;
 using testing::SaveArg;
 
@@ -129,12 +128,10 @@ class SourceBufferStateTest : public ::testing::Test {
         .WillOnce(Return(true));
     EXPECT_CALL(*mock_stream_parser_,
                 Parse(StreamParser::kMaxPendingBytesPerParse))
-        .WillOnce(
-            DoAll(InvokeWithoutArgs([&] {
-                    new_configs_result = new_config_cb_.Run(std::move(tracks));
-                  }),
-                  /* Indicate successful parse with no uninspected data. */
-                  Return(StreamParser::ParseStatus::kSuccess)));
+        .WillOnce(DoAll(
+            [&] { new_configs_result = new_config_cb_.Run(std::move(tracks)); },
+            /* Indicate successful parse with no uninspected data. */
+            Return(StreamParser::ParseStatus::kSuccess)));
 
     EXPECT_TRUE(sbs->AppendToParseBuffer(stream_data));
     EXPECT_EQ(StreamParser::ParseStatus::kSuccess,
@@ -380,6 +377,56 @@ TEST_F(SourceBufferStateTest, TrackIdsSwappedInSecondInitSegment) {
   AddVideoTrack(tracks2, VideoCodec::kVP9, 1);
   EXPECT_CALL(*this, MediaTracksUpdatedMock(_));
   AppendDataAndReportTracks(sbs, std::move(tracks2));
+}
+
+TEST_F(SourceBufferStateTest, MarkEndOfStreamFlushesParser) {
+  std::unique_ptr<SourceBufferState> sbs =
+      CreateAndInitSourceBufferState("vp8");
+
+  // Verify that MarkEndOfStream triggers the end-of-stream action on
+  // the stream parser.
+  EXPECT_CALL(*mock_stream_parser_, MarkEndOfStream());
+
+  sbs->MarkEndOfStream();
+}
+
+TEST_F(SourceBufferStateTest, SetAppendWindowUpdatesEndOfStreamBoundaries) {
+  std::unique_ptr<SourceBufferState> sbs =
+      CreateAndInitSourceBufferState("vp8");
+
+  // Verify that the default persistent append window end is kInfiniteDuration.
+  EXPECT_EQ(kInfiniteDuration, sbs->append_window_end_for_testing());
+
+  // Update append window.
+  base::TimeDelta start = base::Seconds(1);
+  base::TimeDelta end = base::Seconds(8);
+  sbs->SetAppendWindow(start, end);
+
+  // Verify persistent boundaries are updated.
+  EXPECT_EQ(start, sbs->append_window_start_for_testing());
+  EXPECT_EQ(end, sbs->append_window_end_for_testing());
+
+  // Verify that MarkEndOfStream triggers MarkEndOfStream on mock parser.
+  EXPECT_CALL(*mock_stream_parser_, MarkEndOfStream());
+  sbs->MarkEndOfStream();
+}
+
+TEST_F(SourceBufferStateTest, MarkEndOfStreamAllowsNewConfigs) {
+  std::unique_ptr<SourceBufferState> sbs =
+      CreateAndInitSourceBufferState("vp8");
+
+  // Verify that MarkEndOfStream triggers the end-of-stream action on
+  // the stream parser, and that during this call, new configs can be
+  // emitted.
+  EXPECT_CALL(*mock_stream_parser_, MarkEndOfStream()).WillOnce([&] {
+    std::unique_ptr<MediaTracks> tracks(new MediaTracks());
+    AddVideoTrack(tracks, VideoCodec::kVP8, 1);
+    EXPECT_FOUND_CODEC_NAME(Video, "vp8");
+    EXPECT_CALL(*this, MediaTracksUpdatedMock(_));
+    EXPECT_TRUE(new_config_cb_.Run(std::move(tracks)));
+  });
+
+  sbs->MarkEndOfStream();
 }
 
 }  // namespace media

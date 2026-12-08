@@ -3,22 +3,21 @@
 // found in the LICENSE file.
 
 import {getDeepActiveElement} from 'chrome://resources/js/util.js';
-import type {ProfileData, TabSearchPageElement} from 'chrome://tab-search.top-chrome/tab_search.js';
-import {SelectableLazyListElement, TabSearchApiProxyImpl, TabSearchItemElement} from 'chrome://tab-search.top-chrome/tab_search.js';
+import type {PageRemote, ProfileData, TabSearchPageElement} from 'chrome://tab-search.top-chrome/tab_search.js';
+import {browserProxyFactory, SearchApiProxyImpl, TabSearchApiProxyImpl} from 'chrome://tab-search.top-chrome/tab_search.js';
 import {assertEquals, assertGT, assertNotEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {keyDownOn} from 'chrome://webui-test/keyboard_mock_interactions.js';
 import {eventToPromise, microtasksFinished} from 'chrome://webui-test/test_util.js';
 
 import {createProfileData, generateSampleDataFromSiteNames, generateSampleRecentlyClosedTabs, generateSampleTabsFromSiteNames, sampleSiteNames, sampleToken} from './tab_search_test_data.js';
-import {assertTabItemAndNeighborsInViewBounds, assertTabItemInViewBounds, disableAnimationBehavior, getStylePropertyPixelValue, initLoadTimeDataWithDefaults} from './tab_search_test_helper.js';
+import {assertTabItemAndNeighborsInViewBounds, assertTabItemInViewBounds, getStylePropertyPixelValue, initLoadTimeDataWithDefaults} from './tab_search_test_helper.js';
+import {TestSearchApiProxy} from './test_search_api_proxy.js';
 import {TestTabSearchApiProxy} from './test_tab_search_api_proxy.js';
 
 suite('TabSearchAppFocusTest', () => {
   let tabSearchPage: TabSearchPageElement;
   let testProxy: TestTabSearchApiProxy;
-
-  disableAnimationBehavior(SelectableLazyListElement, 'scrollTo');
-  disableAnimationBehavior(TabSearchItemElement, 'scrollIntoView');
+  let callbackRouterRemote: PageRemote;
 
   async function setupTest(
       sampleData: ProfileData,
@@ -26,13 +25,19 @@ suite('TabSearchAppFocusTest', () => {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
     testProxy = new TestTabSearchApiProxy();
     testProxy.setProfileData(sampleData);
+    const {instance, remote} = browserProxyFactory.createForTest(testProxy);
+    browserProxyFactory.setInstance(instance);
+    callbackRouterRemote = remote;
     TabSearchApiProxyImpl.setInstance(testProxy);
+    SearchApiProxyImpl.setInstance(new TestSearchApiProxy());
 
     initLoadTimeDataWithDefaults(loadTimeOverriddenData);
 
     tabSearchPage = document.createElement('tab-search-page');
     tabSearchPage.availableHeight = 500;
     document.body.appendChild(tabSearchPage);
+    // Avoid scroll animations that delay the scrollTop property updates.
+    tabSearchPage.$.tabsList.scrollBehavior = 'instant';
     await eventToPromise('viewport-filled', tabSearchPage.$.tabsList);
     await microtasksFinished();
   }
@@ -117,7 +122,7 @@ suite('TabSearchAppFocusTest', () => {
     closeButton.focus();
 
     for (let i = 0; i < numTabItems - 1; i++) {
-      testProxy.getCallbackRouterRemote().tabsRemoved({
+      callbackRouterRemote.tabsRemoved({
         tabIds: [(i + 1)],
         recentlyClosedTabs: [],
       });

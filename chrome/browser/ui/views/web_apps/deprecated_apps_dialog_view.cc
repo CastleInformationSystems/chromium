@@ -30,7 +30,10 @@
 #include "ui/base/models/table_model.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
 #include "ui/base/mojom/ui_base_types.mojom-shared.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/base/resource/resource_bundle.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/base/window_open_disposition_utils.h"
 #include "ui/gfx/favicon_size.h"
 #include "ui/gfx/image/image_skia.h"
@@ -58,9 +61,11 @@ class DeprecatedAppsDialogView::DeprecatedAppsTableModel
       const extensions::Extension* extension =
           extensions::ExtensionRegistry::Get(browser_context)
               ->GetInstalledExtension(app_id);
-      DCHECK(extension);
+      CHECK(extension, base::NotFatalUntil::M162);
       const gfx::ImageSkia default_icon = gfx::CreateVectorIcon(
-          vector_icons::kExtensionIcon, gfx::kFaviconSize, gfx::kGoogleGrey700);
+          features::IsRoundedIconsEnabled() ? vector_icons::kExtensionFilledIcon
+                                            : vector_icons::kExtensionOldIcon,
+          gfx::kFaviconSize, gfx::kGoogleGrey700);
 
       auto app_icon = std::make_unique<extensions::IconImage>(
           browser_context, extension,
@@ -80,14 +85,14 @@ class DeprecatedAppsDialogView::DeprecatedAppsTableModel
   ~DeprecatedAppsTableModel() override = default;
 
   // ui::TableModel implementations:
-  size_t RowCount() override { return rows_.size(); }
+  size_t RowCount() const override { return rows_.size(); }
 
-  std::u16string GetText(size_t index, int column_id) override {
-    DCHECK(index < RowCount());
+  std::u16string GetText(size_t index, int column_id) const override {
+    CHECK(index < RowCount(), base::NotFatalUntil::M162);
     return base::UTF8ToUTF16(rows_[index].app_name);
   }
 
-  ui::ImageModel GetIcon(size_t index) override {
+  ui::ImageModel GetIcon(size_t index) const override {
     return ui::ImageModel::FromImageSkia(rows_[index].icon->image_skia());
   }
 
@@ -112,7 +117,7 @@ class DeprecatedAppsDialogView::DeprecatedAppsTableModel
 };
 
 DeprecatedAppsDialogView::~DeprecatedAppsDialogView() {
-  deprecated_apps_table_view_->SetModel(nullptr);
+  deprecated_apps_table_view_->ClearModel();
 }
 
 // static
@@ -164,7 +169,7 @@ DeprecatedAppsDialogView::DeprecatedAppsDialogView(
     const extensions::Extension* extension =
         extensions::ExtensionRegistry::Get(web_contents_->GetBrowserContext())
             ->GetInstalledExtension(*deprecated_app_ids_.begin());
-    DCHECK(extension);
+    CHECK(extension, base::NotFatalUntil::M162);
     single_app_name_ = extensions::ui_util::GetFixupExtensionNameForUIDisplay(
         extension->name());
   }
@@ -212,12 +217,12 @@ void DeprecatedAppsDialogView::InitDialog() {
   learn_more->SetCallback(base::BindRepeating(
       [](content::WebContents* web_contents, const ui::Event& event) {
         web_contents->OpenURL(
-            content::OpenURLParams(
+            content::OpenURLParams::CreateBrowserInitiated(
                 GURL(chrome::kChromeAppsDeprecationLearnMoreURL),
-                content::Referrer(),
                 ui::DispositionFromEventFlags(
-                    event.flags(), WindowOpenDisposition::NEW_FOREGROUND_TAB),
-                ui::PAGE_TRANSITION_LINK, /*is_renderer_initiated=*/false),
+                    event.flags(),
+                    ui::mojom::WindowOpenDisposition::kNewForegroundTab),
+                ui::PAGE_TRANSITION_LINK),
             /*navigation_handle_callback=*/{});
       },
       web_contents_));
@@ -239,7 +244,7 @@ void DeprecatedAppsDialogView::InitDialog() {
       views::TableView::CreateScrollViewWithTable(std::move(table)));
 
   // Set up the scroll view to display a maximum of 8 items before scrolling.
-  DCHECK(scroll_view);
+  CHECK(scroll_view, base::NotFatalUntil::M162);
   constexpr int kMaxRowsInTableView = 8;
   scroll_view->ClipHeightTo(
       0, deprecated_apps_table_view_->GetRowHeight() * kMaxRowsInTableView);

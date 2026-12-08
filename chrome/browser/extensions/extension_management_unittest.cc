@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "base/feature_list.h"
@@ -18,22 +19,23 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/values.h"
 #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
-#include "chrome/browser/extensions/cws_info_service.h"
 #include "chrome/browser/extensions/extension_management_internal.h"
 #include "chrome/browser/extensions/extension_management_test_util.h"
 #include "chrome/browser/extensions/external_policy_loader.h"
-#include "chrome/browser/extensions/managed_installation_mode.h"
+#include "chrome/browser/extensions/low_trust_policy_install_block_manager.h"
 #include "chrome/browser/extensions/standard_management_policy_provider.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/testing_profile.h"
+#include "components/enterprise/browser/reporting/common_pref_names.h"
 #include "components/policy/core/common/management/scoped_management_service_override_for_testing.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "content/public/test/browser_task_environment.h"
 #include "extensions/browser/blocklist_extension_prefs.h"
+#include "extensions/browser/cws_info_service.h"
 #include "extensions/browser/extension_prefs.h"
+#include "extensions/browser/managed_installation_mode.h"
 #include "extensions/browser/pref_names.h"
 #include "extensions/buildflags/buildflags.h"
-#include "extensions/common/extension_features.h"
 #include "extensions/common/extension_urls.h"
 #include "extensions/common/manifest.h"
 #include "extensions/common/manifest_constants.h"
@@ -533,8 +535,8 @@ TEST_F(ExtensionManagementServiceTest, LegacyInstallSources) {
 // handled well.
 TEST_F(ExtensionManagementServiceTest, LegacyAllowedTypes) {
   base::ListValue allowed_types_pref;
-  allowed_types_pref.Append(Manifest::TYPE_THEME);
-  allowed_types_pref.Append(Manifest::TYPE_USER_SCRIPT);
+  allowed_types_pref.Append(std::to_underlying(Manifest::Type::kTheme));
+  allowed_types_pref.Append(std::to_underlying(Manifest::Type::kUserScript));
 
   SetPref(true, pref_names::kAllowedTypes,
           base::Value(std::move(allowed_types_pref)));
@@ -542,9 +544,11 @@ TEST_F(ExtensionManagementServiceTest, LegacyAllowedTypes) {
   const std::vector<Manifest::Type>& allowed_types =
       *ReadGlobalSettings()->allowed_types;
   EXPECT_EQ(allowed_types.size(), 2u);
-  EXPECT_FALSE(std::ranges::contains(allowed_types, Manifest::TYPE_EXTENSION));
-  EXPECT_TRUE(std::ranges::contains(allowed_types, Manifest::TYPE_THEME));
-  EXPECT_TRUE(std::ranges::contains(allowed_types, Manifest::TYPE_USER_SCRIPT));
+  EXPECT_FALSE(
+      std::ranges::contains(allowed_types, Manifest::Type::kExtension));
+  EXPECT_TRUE(std::ranges::contains(allowed_types, Manifest::Type::kTheme));
+  EXPECT_TRUE(
+      std::ranges::contains(allowed_types, Manifest::Type::kUserScript));
 }
 
 // Verify that preference controlled by legacy ExtensionInstallBlocklist policy
@@ -792,8 +796,9 @@ TEST_F(ExtensionManagementServiceTest, PreferenceParsing) {
   const std::vector<Manifest::Type>& allowed_types =
       *ReadGlobalSettings()->allowed_types;
   EXPECT_EQ(allowed_types.size(), 2u);
-  EXPECT_TRUE(std::ranges::contains(allowed_types, Manifest::TYPE_THEME));
-  EXPECT_TRUE(std::ranges::contains(allowed_types, Manifest::TYPE_USER_SCRIPT));
+  EXPECT_TRUE(std::ranges::contains(allowed_types, Manifest::Type::kTheme));
+  EXPECT_TRUE(
+      std::ranges::contains(allowed_types, Manifest::Type::kUserScript));
 
   // Verifies blocked permission allowlist settings.
   APIPermissionSet api_permission_set;
@@ -992,13 +997,13 @@ TEST_F(ExtensionManagementServiceTest, NewInstallSources) {
 TEST_F(ExtensionManagementServiceTest, NewAllowedTypes) {
   // Set the legacy preference, and verifies that it works.
   base::ListValue allowed_types_pref;
-  allowed_types_pref.Append(Manifest::TYPE_USER_SCRIPT);
+  allowed_types_pref.Append(std::to_underlying(Manifest::Type::kUserScript));
   SetPref(true, pref_names::kAllowedTypes,
           base::Value(allowed_types_pref.Clone()));
   ASSERT_TRUE(ReadGlobalSettings()->allowed_types);
   EXPECT_EQ(ReadGlobalSettings()->allowed_types->size(), 1u);
   EXPECT_EQ(ReadGlobalSettings()->allowed_types.value()[0],
-            Manifest::TYPE_USER_SCRIPT);
+            Manifest::Type::kUserScript);
 
   // Set the new dictionary preference.
   {
@@ -1017,7 +1022,7 @@ TEST_F(ExtensionManagementServiceTest, NewAllowedTypes) {
   ASSERT_TRUE(ReadGlobalSettings()->allowed_types);
   EXPECT_EQ(ReadGlobalSettings()->allowed_types->size(), 1u);
   EXPECT_EQ(ReadGlobalSettings()->allowed_types.value()[0],
-            Manifest::TYPE_THEME);
+            Manifest::Type::kTheme);
 }
 
 // Tests functionality of new preference as to deprecate legacy
@@ -1195,7 +1200,7 @@ TEST_F(ExtensionManagementServiceTest,
        ExtensionsAreBlockedByDefaultForExtensionRequest) {
   // When extension request policy is set to true, all extensions are blocked by
   // default.
-  SetPref(true, prefs::kCloudExtensionRequestEnabled,
+  SetPref(true, enterprise_reporting::kCloudExtensionRequestEnabled,
           std::make_unique<base::Value>(true));
   EXPECT_TRUE(extension_management_->BlocklistedByDefault());
   EXPECT_EQ(ManagedInstallationMode::kBlocked,
@@ -1208,130 +1213,6 @@ TEST_F(ExtensionManagementServiceTest,
   })");
   EXPECT_EQ(ManagedInstallationMode::kRemoved,
             GetInstallationModeById(kTargetExtension));
-}
-
-TEST_F(ExtensionManagementServiceTest, ManifestV2Default) {
-  SetPref(true, pref_names::kManifestV2Availability,
-          base::Value(static_cast<int>(
-              internal::GlobalSettings::ManifestV2Setting::kDefault)));
-  bool is_manifest_v3_only = base::FeatureList::IsEnabled(
-      extensions_features::kExtensionsManifestV3Only);
-  EXPECT_EQ(!is_manifest_v3_only,
-            extension_management_->IsAllowedManifestVersion(
-                2, kTargetExtension, Manifest::Type::TYPE_EXTENSION));
-  EXPECT_TRUE(extension_management_->IsAllowedManifestVersion(
-      3, kTargetExtension, Manifest::Type::TYPE_EXTENSION));
-
-  EXPECT_FALSE(extension_management_->IsExemptFromMV2DeprecationByPolicy(
-      2, kTargetExtension, Manifest::Type::TYPE_EXTENSION));
-  // Note: MV3 extension isn't exempt by policy because it's not affected at
-  // all. It's not this class's responsibility to know about the rest of the
-  // criteria; only whether the extension is exempt by policy.
-  EXPECT_FALSE(extension_management_->IsExemptFromMV2DeprecationByPolicy(
-      3, kTargetExtension, Manifest::Type::TYPE_EXTENSION));
-}
-
-TEST_F(ExtensionManagementServiceTest, ManifestV2Disabled) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(
-      extensions_features::kExtensionsManifestV3Only);
-  SetPref(true, pref_names::kManifestV2Availability,
-          base::Value(static_cast<int>(
-              internal::GlobalSettings::ManifestV2Setting::kDisabled)));
-  EXPECT_FALSE(extension_management_->IsAllowedManifestVersion(
-      2, kTargetExtension, Manifest::Type::TYPE_EXTENSION));
-  EXPECT_TRUE(extension_management_->IsAllowedManifestVersion(
-      3, kTargetExtension, Manifest::Type::TYPE_EXTENSION));
-
-  EXPECT_FALSE(extension_management_->IsExemptFromMV2DeprecationByPolicy(
-      2, kTargetExtension, Manifest::Type::TYPE_EXTENSION));
-  // Note: MV3 extension isn't exempt by policy because it's not affected at
-  // all. It's not this class's responsibility to know about the rest of the
-  // criteria; only whether the extension is exempt by policy.
-  EXPECT_FALSE(extension_management_->IsExemptFromMV2DeprecationByPolicy(
-      3, kTargetExtension, Manifest::Type::TYPE_EXTENSION));
-}
-
-TEST_F(ExtensionManagementServiceTest, ManifestV2Enabled) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(
-      extensions_features::kExtensionsManifestV3Only);
-  SetPref(true, pref_names::kManifestV2Availability,
-          base::Value(static_cast<int>(
-              internal::GlobalSettings::ManifestV2Setting::kEnabled)));
-  EXPECT_TRUE(extension_management_->IsAllowedManifestVersion(
-      2, kTargetExtension, Manifest::Type::TYPE_EXTENSION));
-  EXPECT_TRUE(extension_management_->IsAllowedManifestVersion(
-      3, kTargetExtension, Manifest::Type::TYPE_EXTENSION));
-
-  EXPECT_TRUE(extension_management_->IsExemptFromMV2DeprecationByPolicy(
-      2, kTargetExtension, Manifest::Type::TYPE_EXTENSION));
-  // Note: MV3 extension isn't exempt by policy because it's not affected at
-  // all. It's not this class's responsibility to know about the rest of the
-  // criteria; only whether the extension is exempt by policy.
-  EXPECT_FALSE(extension_management_->IsExemptFromMV2DeprecationByPolicy(
-      3, kTargetExtension, Manifest::Type::TYPE_EXTENSION));
-}
-
-TEST_F(ExtensionManagementServiceTest, ManifestV2EnabledForForceInstalled) {
-  SetPref(
-      true, pref_names::kManifestV2Availability,
-      base::Value(static_cast<int>(internal::GlobalSettings::ManifestV2Setting::
-                                       kEnabledForForceInstalled)));
-  EXPECT_FALSE(extension_management_->IsAllowedManifestVersion(
-      2, kTargetExtension, Manifest::Type::TYPE_EXTENSION));
-  EXPECT_TRUE(extension_management_->IsAllowedManifestVersion(
-      3, kTargetExtension, Manifest::Type::TYPE_EXTENSION));
-
-  EXPECT_FALSE(extension_management_->IsExemptFromMV2DeprecationByPolicy(
-      2, kTargetExtension, Manifest::Type::TYPE_EXTENSION));
-  // Note: MV3 extension isn't exempt by policy because it's not affected at
-  // all. It's not this class's responsibility to know about the rest of the
-  // criteria; only whether the extension is exempt by policy.
-  EXPECT_FALSE(extension_management_->IsExemptFromMV2DeprecationByPolicy(
-      3, kTargetExtension, Manifest::Type::TYPE_EXTENSION));
-
-  base::DictValue forced_list_pref;
-  ExternalPolicyLoader::AddExtension(forced_list_pref, kTargetExtension,
-                                     kExampleUpdateUrl);
-  SetPref(true, pref_names::kInstallForceList, forced_list_pref.Clone());
-
-  EXPECT_TRUE(extension_management_->IsAllowedManifestVersion(
-      2, kTargetExtension, Manifest::Type::TYPE_EXTENSION));
-  EXPECT_TRUE(extension_management_->IsAllowedManifestVersion(
-      3, kTargetExtension, Manifest::Type::TYPE_EXTENSION));
-
-  EXPECT_TRUE(extension_management_->IsExemptFromMV2DeprecationByPolicy(
-      2, kTargetExtension, Manifest::Type::TYPE_EXTENSION));
-  // Note: MV3 extension isn't exempt by policy because it's not affected at
-  // all. It's not this class's responsibility to know about the rest of the
-  // criteria; only whether the extension is exempt by policy.
-  EXPECT_FALSE(extension_management_->IsExemptFromMV2DeprecationByPolicy(
-      3, kTargetExtension, Manifest::Type::TYPE_EXTENSION));
-}
-
-TEST_F(ExtensionManagementServiceTest, ManifestV2EnabledForExtensionOnly) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(
-      extensions_features::kExtensionsManifestV3Only);
-  SetPref(true, pref_names::kManifestV2Availability,
-          base::Value(static_cast<int>(
-              internal::GlobalSettings::ManifestV2Setting::kEnabled)));
-  EXPECT_TRUE(extension_management_->IsAllowedManifestVersion(
-      2, kTargetExtension, Manifest::Type::TYPE_EXTENSION));
-  EXPECT_TRUE(extension_management_->IsAllowedManifestVersion(
-      2, kTargetExtension, Manifest::Type::TYPE_LOGIN_SCREEN_EXTENSION));
-  EXPECT_FALSE(extension_management_->IsAllowedManifestVersion(
-      2, kTargetExtension, Manifest::Type::TYPE_HOSTED_APP));
-
-  EXPECT_TRUE(extension_management_->IsExemptFromMV2DeprecationByPolicy(
-      2, kTargetExtension, Manifest::Type::TYPE_EXTENSION));
-  EXPECT_TRUE(extension_management_->IsExemptFromMV2DeprecationByPolicy(
-      2, kTargetExtension, Manifest::Type::TYPE_LOGIN_SCREEN_EXTENSION));
-  // Despite being force-installed, hosted apps aren't included in the
-  // MV2 deprecation, so isn't exempt by policy.
-  EXPECT_FALSE(extension_management_->IsExemptFromMV2DeprecationByPolicy(
-      2, kTargetExtension, Manifest::Type::TYPE_HOSTED_APP));
 }
 
 // Verifies that extensions that do not update CWS are always allowed by
@@ -1493,13 +1374,13 @@ TEST_F(ExtensionManagementServiceTest, ToolbarPinModeParsing) {
   EXPECT_EQ(GetToolbarPinMode(kTargetExtension3),
             extensions::ManagedToolbarPinMode::kForcePinned);
 
-  // Test with no value set, should default to kDefaultUnpinned.
+  // Test with no value set. It should return kNotSet.
   SetExampleDictPref(base::StringPrintf(R"({
     "%s": {}
   })",
                                         kTargetExtension5));
   EXPECT_EQ(GetToolbarPinMode(kTargetExtension5),
-            extensions::ManagedToolbarPinMode::kDefaultUnpinned);
+            extensions::ManagedToolbarPinMode::kNotSet);
 }
 
 TEST_F(ExtensionManagementServiceTest, ToolbarPinModeParsingFailsForInvalid) {
@@ -1518,8 +1399,6 @@ TEST_F(ExtensionManagementServiceTest, ToolbarPinModeParsingFailsForInvalid) {
 }
 
 TEST_F(ExtensionManagementServiceTest, IsAllowedByUnpackedDeveloperModePolicy) {
-  base::test::ScopedFeatureList feature_list(
-      extensions_features::kExtensionDisableUnsupportedDeveloper);
   scoped_refptr<const Extension> unpacked_extension =
       CreateOffstoreExtension(kNonExistingExtension);
 
@@ -1695,6 +1574,55 @@ TEST_F(ExtensionManagementServiceTest,
   }
 }
 
+TEST_F(ExtensionManagementServiceTest, IsExtensionBlockedByLowTrust) {
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(kBlockPolicyDseNtpOverridesInLowTrust);
+#endif
+
+  const std::string extension_id = "abcdefghijklmnopabcdefghijklmnop";
+
+  // 1. Simulate low trust (unmanaged).
+  policy::ScopedManagementServiceOverrideForTesting platform_management(
+      policy::ManagementServiceFactory::GetForPlatform(),
+      policy::EnterpriseManagementAuthority::NONE);
+  policy::ScopedManagementServiceOverrideForTesting profile_management(
+      policy::ManagementServiceFactory::GetForProfile(profile_.get()),
+      policy::EnterpriseManagementAuthority::NONE);
+
+  // Initially false before marking blocked on all platforms.
+  EXPECT_FALSE(
+      extension_management_->IsExtensionBlockedByLowTrust(extension_id));
+
+  // Mark as blocked in LowTrustPolicyInstallBlockManager.
+  extension_management_->low_trust_block_manager()->MarkBlocked(
+      extension_id,
+      BlockedExtensionInfo{.override_type = util::DseNtpOverrideType::kDse,
+                           .update_url = "http://example.com",
+                           .timestamp = base::Time::Now()});
+
+  bool expect_blocked =
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+      true;
+#else
+      false;
+#endif
+
+  // Returns true on Win/Mac when marked in low trust, false on other platforms.
+  EXPECT_EQ(extension_management_->IsExtensionBlockedByLowTrust(extension_id),
+            expect_blocked);
+
+  // 2. Simulate high trust (managed enterprise).
+  policy::ScopedManagementServiceOverrideForTesting trusted_management(
+      policy::ManagementServiceFactory::GetForProfile(profile_.get()),
+      policy::EnterpriseManagementAuthority::CLOUD);
+
+  // Returns false in trusted environments on all platforms even if cached in
+  // prefs.
+  EXPECT_FALSE(
+      extension_management_->IsExtensionBlockedByLowTrust(extension_id));
+}
+
 // Tests the flag value indicating that extensions are blocklisted by default.
 TEST_F(ExtensionAdminPolicyTest, BlocklistedByDefault) {
   EXPECT_FALSE(BlocklistedByDefault(nullptr));
@@ -1805,7 +1733,7 @@ TEST_F(ExtensionAdminPolicyTest, UserMayLoadAllowedTypes) {
   EXPECT_FALSE(
       UserMayLoad(nullptr, nullptr, &allowed_types, extension_.get(), nullptr));
 
-  allowed_types.Append(Manifest::TYPE_EXTENSION);
+  allowed_types.Append(std::to_underlying(Manifest::Type::kExtension));
   EXPECT_TRUE(
       UserMayLoad(nullptr, nullptr, &allowed_types, extension_.get(), nullptr));
 
@@ -1876,74 +1804,250 @@ TEST_F(ExtensionAdminPolicyTest, MustRemainEnabled) {
   EXPECT_TRUE(error.empty());
 }
 
-#if BUILDFLAG(ENABLE_DESKTOP_ANDROID_EXTENSIONS)
-class ExtensionManagementDesktopAndroidTest : public testing::Test {
- public:
-  ExtensionManagementDesktopAndroidTest() = default;
-  ExtensionManagementDesktopAndroidTest(
-      const ExtensionManagementDesktopAndroidTest&) = delete;
-  ExtensionManagementDesktopAndroidTest& operator=(
-      const ExtensionManagementDesktopAndroidTest&) = delete;
-  ~ExtensionManagementDesktopAndroidTest() override = default;
-
- private:
-  content::BrowserTaskEnvironment task_environment_;
-};
-
-// Tests that kEnableExtensionsForCorpDesktopAndroid enables extensions for corp
-// accounts.
-TEST_F(ExtensionManagementDesktopAndroidTest, FeatureFlagOn) {
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+TEST_F(ExtensionManagementServiceTest, GetConfiguredInstallationMode) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(
-      extensions_features::kEnableExtensionsForCorpDesktopAndroid);
+  feature_list.InitAndEnableFeature(kBlockPolicyDseNtpOverridesInLowTrust);
 
-  // Build a profile for a corp dogfood user.
-  TestingProfile::Builder builder;
-  builder.SetProfileName("sundar@google.com");
-  std::unique_ptr<TestingProfile> profile = builder.Build();
+  policy::ScopedManagementServiceOverrideForTesting profile_management(
+      policy::ManagementServiceFactory::GetForProfile(profile_.get()),
+      policy::EnterpriseManagementAuthority::NONE);
 
-  // Use that profile to initialize an ExtensionManagement instance.
-  ExtensionManagement management(profile.get());
+  const std::string extension_id = "abcdefghijklmnopabcdefghijklmnop";
+  const std::string blocked_id = "bcdefghijklmnopabcdefghijklmnopa";
+  const std::string update_url = extension_urls::kChromeWebstoreUpdateURL;
 
-  // Extensions should be allowed because this is a corp dogfood user and the
-  // feature flag is on.
-  EXPECT_TRUE(management.ExtensionsEnabledForDesktopAndroid());
+  const std::string pref_json = base::StringPrintf(
+      R"({
+        "%s": {
+          "installation_mode": "force_installed",
+          "update_url": "%s"
+        },
+        "%s": {
+          "installation_mode": "blocked"
+        }
+      })",
+      extension_id.c_str(), update_url.c_str(), blocked_id.c_str());
+  SetExampleDictPref(pref_json.c_str());
 
-  // Extensions should be allowed for non-corp managed profiles.
-  TestingProfile::Builder noncorp_builder;
-  noncorp_builder.SetProfileName("testuser@beyondcorp.org");
-  std::unique_ptr<TestingProfile> noncorp_profile = noncorp_builder.Build();
-  ExtensionManagement noncorp_management(noncorp_profile.get());
-  EXPECT_TRUE(noncorp_management.ExtensionsEnabledForDesktopAndroid());
+  scoped_refptr<const Extension> extension =
+      CreateExtension(ManifestLocation::kExternalPolicyDownload, "0.1",
+                      extension_id, update_url);
+
+  // Before the extension is blocked in low-trust mode, both the runtime and
+  // configured values for the installation mode report kForced.
+  EXPECT_EQ(ManagedInstallationMode::kForced,
+            extension_management_->GetInstallationMode(extension.get()));
+  EXPECT_EQ(ManagedInstallationMode::kForced,
+            extension_management_->GetConfiguredInstallationMode(*extension));
+
+  // Mark the extension as blocked in low trust.
+  extension_management_->low_trust_block_manager()->MarkBlocked(
+      extension_id,
+      BlockedExtensionInfo{.override_type = util::DseNtpOverrideType::kDse,
+                           .update_url = update_url,
+                           .timestamp = base::Time::Now()});
+
+  // After blocking the extension in low-trust mode, the configured policy
+  // still reports kForced (as specified in the raw policy), but the effective
+  // runtime mode is overridden to kAllowed so the user can manage it.
+  EXPECT_EQ(ManagedInstallationMode::kAllowed,
+            extension_management_->GetInstallationMode(extension.get()));
+  EXPECT_EQ(ManagedInstallationMode::kForced,
+            extension_management_->GetConfiguredInstallationMode(*extension));
+
+  // Test the ID + update_url overload too.
+  EXPECT_EQ(
+      ManagedInstallationMode::kAllowed,
+      extension_management_->GetInstallationMode(extension_id, update_url));
+  EXPECT_EQ(ManagedInstallationMode::kForced,
+            extension_management_->GetConfiguredInstallationMode(extension_id,
+                                                                 update_url));
+
+  // An explicitly blocked extension remains blocked even if it is present
+  // in the low-trust blocked manager (the override applies only to forced or
+  // recommended policy installs).
+  extension_management_->low_trust_block_manager()->MarkBlocked(
+      blocked_id,
+      BlockedExtensionInfo{.override_type = util::DseNtpOverrideType::kDse,
+                           .update_url = "",
+                           .timestamp = base::Time::Now()});
+  EXPECT_EQ(ManagedInstallationMode::kBlocked,
+            extension_management_->GetInstallationMode(blocked_id, ""));
+  EXPECT_EQ(
+      ManagedInstallationMode::kBlocked,
+      extension_management_->GetConfiguredInstallationMode(blocked_id, ""));
+}
+#endif
+
+TEST_F(ExtensionManagementServiceTest, IsForcedOrRecommendedInstallConfigured) {
+  policy::ScopedManagementServiceOverrideForTesting profile_management(
+      policy::ManagementServiceFactory::GetForProfile(profile_.get()),
+      policy::EnterpriseManagementAuthority::NONE);
+
+  const std::string forced_id = "abcdefghijklmnopabcdefghijklmnop";
+  const std::string recommended_id = "bcdefghijklmnopabcdefghijklmnopa";
+  const std::string allowed_id = "cdefghijklmnopabcdefghijklmnopab";
+  const std::string update_url = extension_urls::kChromeWebstoreUpdateURL;
+
+  const std::string pref_json = base::StringPrintf(
+      R"({
+        "%s": {
+          "installation_mode": "force_installed",
+          "update_url": "%s"
+        },
+        "%s": {
+          "installation_mode": "normal_installed",
+          "update_url": "%s"
+        },
+        "%s": {
+          "installation_mode": "allowed"
+        }
+      })",
+      forced_id.c_str(), update_url.c_str(), recommended_id.c_str(),
+      update_url.c_str(), allowed_id.c_str());
+  SetExampleDictPref(pref_json.c_str());
+
+  scoped_refptr<const Extension> forced_extension = CreateExtension(
+      ManifestLocation::kExternalPolicyDownload, "0.1", forced_id, update_url);
+  scoped_refptr<const Extension> recommended_extension =
+      CreateExtension(ManifestLocation::kExternalPrefDownload, "0.1",
+                      recommended_id, update_url);
+  scoped_refptr<const Extension> allowed_extension = CreateExtension(
+      ManifestLocation::kExternalPrefDownload, "0.1", allowed_id, update_url);
+
+  // 1. Verify forced and recommended extensions return true, while allowed
+  // extensions return false.
+  EXPECT_TRUE(extension_management_->IsForcedOrRecommendedInstallConfigured(
+      *forced_extension));
+  EXPECT_TRUE(extension_management_->IsForcedOrRecommendedInstallConfigured(
+      *recommended_extension));
+  EXPECT_FALSE(extension_management_->IsForcedOrRecommendedInstallConfigured(
+      *allowed_extension));
+
+  // Verify IsPolicyInstalled additionally checks manifest location (returning
+  // false for user-installed kInternal extensions even when policy-configured).
+  EXPECT_TRUE(extension_management_->IsPolicyInstalled(*forced_extension));
+  EXPECT_TRUE(extension_management_->IsPolicyInstalled(*recommended_extension));
+  EXPECT_FALSE(extension_management_->IsPolicyInstalled(*allowed_extension));
+  EXPECT_FALSE(extension_management_->IsPolicyInstalled(*CreateExtension(
+      ManifestLocation::kInternal, "0.1", forced_id, update_url)));
+
+  // 2. Test best-effort lookup by extension ID.
+  EXPECT_TRUE(
+      extension_management_->IsForcedOrRecommendedInstallConfigured(forced_id));
+  EXPECT_TRUE(extension_management_->IsForcedOrRecommendedInstallConfigured(
+      recommended_id));
+  EXPECT_FALSE(extension_management_->IsForcedOrRecommendedInstallConfigured(
+      allowed_id));
+
+  // 3. Test lookup by extension ID and update URL.
+  EXPECT_TRUE(extension_management_->IsForcedOrRecommendedInstallConfigured(
+      forced_id, update_url));
+  EXPECT_TRUE(extension_management_->IsForcedOrRecommendedInstallConfigured(
+      recommended_id, update_url));
+  EXPECT_FALSE(extension_management_->IsForcedOrRecommendedInstallConfigured(
+      allowed_id, update_url));
+
+  // 4. Update URL policies apply to all extensions sharing an update URL.
+  // They can be configured with 'blocked' or 'allowed' modes, but not
+  // 'force_installed' or 'normal_installed' (which require individual
+  // extension IDs).
+  // A non-webstore update URL is used here to simulate a custom enterprise
+  // update server for URL-scoped policy matching, avoiding a blanket policy
+  // that would affect Web Store extensions across the test fixture.
+  const char kUpdateUrlPref[] = R"({
+    "update_url:http://example.com/update": {
+      "installation_mode": "blocked"
+    }
+  })";
+  SetExampleDictPref(kUpdateUrlPref);
+
+  const std::string update_url_id = "ddefghijklmnopabcdefghijklmnopab";
+  const std::string other_update_url = "http://example.com/update";
+  scoped_refptr<const Extension> extension_with_update_url =
+      CreateExtension(ManifestLocation::kExternalPolicyDownload, "0.1",
+                      update_url_id, other_update_url);
+
+  // Since it is configured as blocked (not forced or recommended),
+  // IsForcedOrRecommendedInstallConfigured returns false.
+  EXPECT_FALSE(extension_management_->IsForcedOrRecommendedInstallConfigured(
+      *extension_with_update_url));
+  EXPECT_FALSE(extension_management_->IsForcedOrRecommendedInstallConfigured(
+      update_url_id, other_update_url));
 }
 
-// Tests that with kEnableExtensionsForCorpDesktopAndroid off, extensions are
-// still disabled for corp accounts.
-TEST_F(ExtensionManagementDesktopAndroidTest, FeatureFlagOff) {
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+// Verifies that low-trust blocking of policy-installed DSE/NTP override
+// extensions is active by default, and that enterprise administrators can
+// allow these extensions via the
+// ExtensionForceInstallWithSearchOrNewTabOverridesEnabled policy preference.
+TEST_F(ExtensionManagementServiceTest,
+       SearchOrNewTabOverridesPolicyDisablesLowTrustBlocking) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(
-      extensions_features::kEnableExtensionsForCorpDesktopAndroid);
+  feature_list.InitAndEnableFeature(kBlockPolicyDseNtpOverridesInLowTrust);
 
-  // Build a profile for a corp dogfood user.
-  TestingProfile::Builder builder;
-  builder.SetProfileName("sundar@google.com");
-  std::unique_ptr<TestingProfile> profile = builder.Build();
+  policy::ScopedManagementServiceOverrideForTesting platform_management(
+      policy::ManagementServiceFactory::GetForPlatform(),
+      policy::EnterpriseManagementAuthority::NONE);
+  policy::ScopedManagementServiceOverrideForTesting profile_management(
+      policy::ManagementServiceFactory::GetForProfile(profile_.get()),
+      policy::EnterpriseManagementAuthority::NONE);
 
-  // Use that profile to initialize an ExtensionManagement instance.
-  ExtensionManagement management(profile.get());
+  const std::string extension_id = "abcdefghijklmnopabcdefghijklmnop";
+  const std::string update_url = extension_urls::kChromeWebstoreUpdateURL;
+  const std::string pref_json = base::StringPrintf(
+      R"({
+        "%s": {
+          "installation_mode": "force_installed",
+          "update_url": "%s"
+        }
+      })",
+      extension_id.c_str(), update_url.c_str());
+  SetExampleDictPref(pref_json);
 
-  // Extensions are blocked because this is a corp dogfood user and the feature
-  // flag is off.
-  EXPECT_FALSE(management.ExtensionsEnabledForDesktopAndroid());
+  scoped_refptr<const Extension> extension =
+      CreateExtension(ManifestLocation::kExternalPolicyDownload, "0.1",
+                      extension_id, update_url);
+  extension_management_->low_trust_block_manager()->MarkBlocked(
+      extension_id,
+      BlockedExtensionInfo{.override_type = util::DseNtpOverrideType::kDse,
+                           .update_url = update_url,
+                           .timestamp = base::Time::Now()});
 
-    // Extensions should be allowed for non-corp managed profiles.
-  TestingProfile::Builder noncorp_builder;
-  noncorp_builder.SetProfileName("testuser@beyondcorp.org");
-  std::unique_ptr<TestingProfile> noncorp_profile = noncorp_builder.Build();
-  ExtensionManagement noncorp_management(noncorp_profile.get());
-  EXPECT_TRUE(noncorp_management.ExtensionsEnabledForDesktopAndroid());
+  // Low-trust blocking is enforced by default when the policy is not
+  // configured, downgrading the effective installation mode of a blocked
+  // extension to kAllowed.
+  EXPECT_TRUE(extension_management_->IsDseNtpOverrideBlockingActive());
+  EXPECT_EQ(ManagedInstallationMode::kAllowed,
+            extension_management_->GetInstallationMode(extension.get()));
+
+  // Unmanaged user preferences cannot disable low-trust blocking.
+  SetPref(/*managed=*/false,
+          pref_names::kExtensionForceInstallWithSearchOrNewTabOverridesEnabled,
+          base::Value(true));
+  EXPECT_TRUE(extension_management_->IsDseNtpOverrideBlockingActive());
+  EXPECT_EQ(ManagedInstallationMode::kAllowed,
+            extension_management_->GetInstallationMode(extension.get()));
+
+  // Enabling the managed policy allows admins to permit DSE/NTP override
+  // extensions in low-trust environments, restoring the kForced installation
+  // mode even if the extension was previously marked blocked.
+  SetPref(/*managed=*/true,
+          pref_names::kExtensionForceInstallWithSearchOrNewTabOverridesEnabled,
+          base::Value(true));
+  EXPECT_FALSE(extension_management_->IsDseNtpOverrideBlockingActive());
+  EXPECT_EQ(ManagedInstallationMode::kForced,
+            extension_management_->GetInstallationMode(extension.get()));
+
+  // Removing the managed preference resets to default (blocking active).
+  RemovePref(
+      /*managed=*/true,
+      pref_names::kExtensionForceInstallWithSearchOrNewTabOverridesEnabled);
+  EXPECT_TRUE(extension_management_->IsDseNtpOverrideBlockingActive());
+  EXPECT_EQ(ManagedInstallationMode::kAllowed,
+            extension_management_->GetInstallationMode(extension.get()));
 }
-
-#endif  // BUILDFLAG(ENABLE_DESKTOP_ANDROID_EXTENSIONS)
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 
 }  // namespace extensions

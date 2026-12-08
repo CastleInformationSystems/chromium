@@ -61,6 +61,7 @@ TargetDeviceBootstrapController::TargetDeviceBootstrapController(
     QuickStartConnectivityService* quick_start_connectivity_service)
     : local_state_(CHECK_DEREF(local_state)),
       auth_broker_(std::move(auth_broker)),
+      session_context_(local_state),
       accessibility_manager_wrapper_(std::move(accessibility_manager_wrapper)),
       quick_start_connectivity_service_(quick_start_connectivity_service) {
   connection_broker_ = TargetDeviceConnectionBrokerFactory::Create(
@@ -102,7 +103,8 @@ std::string TargetDeviceBootstrapController::GetPhoneInstanceId() {
 base::WeakPtr<TargetDeviceBootstrapController>
 TargetDeviceBootstrapController::GetAsWeakPtrForClient() {
   // Only one client at a time should have a pointer.
-  DCHECK(!weak_ptr_factory_for_clients_.HasWeakPtrs());
+  CHECK(!weak_ptr_factory_for_clients_.HasWeakPtrs(),
+        base::NotFatalUntil::M161);
   return weak_ptr_factory_for_clients_.GetWeakPtr();
 }
 
@@ -494,7 +496,7 @@ void TargetDeviceBootstrapController::OnAuthCodeReceived(
           [&](SecondDeviceAuthBroker::AuthCodeSuccessResponse res) {
             GaiaCredentials gaia_creds;
             gaia_creds.auth_code = res.auth_code;
-            gaia_creds.email = fido_assertion_.email;
+            gaia_creds.email = res.email;
             gaia_creds.gaia_id = res.gaia_id;
             UpdateStatus(/*step=*/Step::TRANSFERRED_GOOGLE_ACCOUNT_DETAILS,
                          /*payload=*/gaia_creds);

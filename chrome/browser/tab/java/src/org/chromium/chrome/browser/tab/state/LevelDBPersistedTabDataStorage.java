@@ -46,8 +46,6 @@ public class LevelDBPersistedTabDataStorage implements PersistedTabDataStorage, 
     @MainThread
     @Override
     public void save(int tabId, String dataId, Serializer<ByteBuffer> serializer) {
-        // TODO(crbug.com/40186903) update LevelDB storage in native to use ByteBuffer instead
-        // of byte[] to avoid conversion
         serializer.preSerialize();
         mPersistedDataStorage.save(getKey(tabId, dataId), toByteArray(serializer.get()));
     }
@@ -65,12 +63,14 @@ public class LevelDBPersistedTabDataStorage implements PersistedTabDataStorage, 
         if (buffer == null) {
             return null;
         }
-        if (buffer.hasArray() && buffer.arrayOffset() == 0) {
+        if (buffer.hasArray()
+                && buffer.arrayOffset() == 0
+                && buffer.position() == 0
+                && buffer.limit() == buffer.array().length) {
             return buffer.array();
         }
-        byte[] bytes = new byte[buffer.limit()];
-        buffer.rewind();
-        buffer.get(bytes);
+        byte[] bytes = new byte[buffer.remaining()];
+        buffer.duplicate().get(bytes);
         return bytes;
     }
 
@@ -149,7 +149,7 @@ public class LevelDBPersistedTabDataStorage implements PersistedTabDataStorage, 
     // TODO(crbug.com/40156023) Implement URL -> byte[] mapping rather
     // than tab id -> byte[] mapping so we don't store the same data
     // multiple times when the user has multiple tabs at the same URL.
-    private static final String getKey(int tabId, String dataId) {
+    private static String getKey(int tabId, String dataId) {
         return String.format(Locale.US, "%d-%s", tabId, dataId);
     }
 

@@ -10,17 +10,21 @@
 #include <utility>
 #include <vector>
 
+#include "base/auto_reset.h"
 #include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/i18n/rtl.h"
+#include "base/i18n/test/scoped_rtl_for_testing.h"
 #include "base/memory/raw_ptr.h"
+#include "base/scoped_observation.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/to_string.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/current_thread.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/test/bind.h"
 #include "build/build_config.h"
 #include "ui/accessibility/ax_action_data.h"
 #include "ui/accessibility/ax_mode.h"
@@ -28,22 +32,32 @@
 #include "ui/accessibility/platform/ax_platform_for_test.h"
 #include "ui/accessibility/platform/ax_platform_node.h"
 #include "ui/base/dragdrop/mojom/drag_drop_types.mojom.h"
+#include "ui/base/ime/input_method.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/menu_source_type.mojom-shared.h"
 #include "ui/base/owned_window_anchor.h"
 #include "ui/base/ozone_buildflags.h"
 #include "ui/base/ui_base_types.h"
+#include "ui/display/display.h"
+#include "ui/display/screen.h"
+#include "ui/display/screen_base.h"
 #include "ui/events/event.h"
 #include "ui/events/event_constants.h"
 #include "ui/events/event_handler.h"
 #include "ui/events/event_utils.h"
+#include "ui/events/keycodes/dom/dom_code.h"
 #include "ui/events/test/event_generator.h"
 #include "ui/events/types/event_type.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/views/accessibility/ax_update_notifier.h"
+#include "ui/views/accessibility/ax_update_observer.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/button/label_button.h"
+#include "ui/views/controls/button/menu_button.h"
+#include "ui/views/controls/button/menu_button_controller.h"
+#include "ui/views/controls/menu/menu_config.h"
 #include "ui/views/controls/menu/menu_controller_delegate.h"
 #include "ui/views/controls/menu/menu_delegate.h"
 #include "ui/views/controls/menu/menu_host.h"
@@ -52,12 +66,17 @@
 #include "ui/views/controls/menu/menu_scroll_view_container.h"
 #include "ui/views/controls/menu/menu_types.h"
 #include "ui/views/controls/menu/submenu_view.h"
+#include "ui/views/controls/textfield/textfield.h"
 #include "ui/views/style/platform_style.h"
 #include "ui/views/test/ax_event_counter.h"
 #include "ui/views/test/menu_test_utils.h"
 #include "ui/views/test/views_test_base.h"
 #include "ui/views/widget/root_view.h"
 #include "ui/views/widget/widget_utils.h"
+
+#if BUILDFLAG(IS_OZONE)
+#include "ui/ozone/public/ozone_platform.h"
+#endif
 
 #if defined(USE_AURA)
 #include "ui/aura/client/aura_constants.h"
@@ -69,15 +88,18 @@
 #include "ui/aura/test/test_windows.h"
 #include "ui/aura/window.h"
 #include "ui/base/dragdrop/drag_drop_types.h"
+#include "ui/events/gesture_detection/gesture_configuration.h"
 #include "ui/views/controls/menu/menu_pre_target_handler.h"
+#include "ui/views/rect_based_targeting_utils.h"
 #endif
 
-#if BUILDFLAG(IS_OZONE)
-#include "ui/ozone/public/ozone_platform.h"
-#endif
 
 #if BUILDFLAG(SUPPORTS_OZONE_X11)
 #include "ui/events/test/events_test_utils_x11.h"
+#endif
+
+#if BUILDFLAG(IS_MAC)
+#include "ui/views/controls/menu/menu_closure_animation_mac.h"
 #endif
 
 namespace views {
@@ -299,6 +321,32 @@ gfx::Size CancelMenuOnMousePressView::CalculatePreferredSize(
 BEGIN_METADATA(CancelMenuOnMousePressView)
 END_METADATA
 
+// Runs a callback the first time an accessibility event of `event_type` is
+// observed on any view.
+class CallbackOnAXEventObserver : public AXUpdateObserver {
+ public:
+  CallbackOnAXEventObserver(ax::mojom::Event event_type,
+                            base::OnceClosure callback)
+      : event_type_(event_type), callback_(std::move(callback)) {
+    observation_.Observe(AXUpdateNotifier::Get());
+  }
+
+  bool fired() const { return !callback_; }
+
+  // AXUpdateObserver:
+  void OnViewEvent(View* view, ax::mojom::Event event_type) override {
+    if (event_type == event_type_ && callback_) {
+      std::move(callback_).Run();
+    }
+  }
+
+ private:
+  const ax::mojom::Event event_type_;
+  base::OnceClosure callback_;
+  base::ScopedObservation<AXUpdateNotifier, AXUpdateObserver> observation_{
+      this};
+};
+
 }  // namespace
 
 struct MenuBoundsOptions {
@@ -308,6 +356,13 @@ struct MenuBoundsOptions {
   MenuAnchorPosition menu_anchor = MenuAnchorPosition::kTopLeft;
   MenuItemView::MenuPosition menu_position =
       MenuItemView::MenuPosition::kBestFit;
+};
+
+struct CreateMenuOptions {
+  raw_ptr<MenuItemView> item = nullptr;
+  MenuAnchorPosition position = MenuAnchorPosition::kTopLeft;
+  MenuController::MenuType menu_type = MenuController::MenuType::kNormal;
+  bool show = true;
 };
 
 class MenuControllerTest : public ViewsTestBase,
@@ -331,11 +386,14 @@ class MenuControllerTest : public ViewsTestBase,
                             bool control_or_command,
                             bool caps_lock);
 
-  gfx::Rect CalculateMenuBounds(const MenuBoundsOptions& options);
+  gfx::Rect CalculateMenuBounds(const MenuBoundsOptions& options,
+                                MenuItemView* menu_item = nullptr,
+                                ui::OwnedWindowAnchor* anchor_out = nullptr);
 
   gfx::Rect CalculateBubbleMenuBoundsWithoutInsets(
       const MenuBoundsOptions& options,
-      MenuItemView* menu_item = nullptr);
+      MenuItemView* menu_item = nullptr,
+      ui::OwnedWindowAnchor* anchor_out = nullptr);
 
   MenuItemView::MenuPosition menu_item_actual_position() const {
     return menu_item_->actual_menu_position();
@@ -398,7 +456,7 @@ class MenuControllerTest : public ViewsTestBase,
                                MenuAnchorPosition menu_anchor);
 
  protected:
-  void SetPendingStateItem(MenuItemView* item);
+  void SetPendingStateItem(MenuItemView* item, bool submenu_open = true);
 
   void SetState(MenuItemView* item);
 
@@ -413,7 +471,7 @@ class MenuControllerTest : public ViewsTestBase,
   MenuItemView* FindInitialSelectableMenuItemUp(MenuItemView* parent);
 
   internal::MenuControllerDelegate* current_controller_delegate() {
-    return menu_controller_->delegate_;
+    return menu_controller_->delegate();
   }
 
   bool showing() const { return menu_controller_->showing_; }
@@ -424,9 +482,9 @@ class MenuControllerTest : public ViewsTestBase,
 
   MenuHostRootView* CreateMenuHostRootView(MenuHost* host);
 
-  void MenuHostOnDragWillStart(MenuHost* host);
+  void MenuHostOnDragDropWillStart(MenuHost* host);
 
-  void MenuHostOnDragComplete(MenuHost* host);
+  void MenuHostOnDragDropCompleted(MenuHost* host);
 
   void SelectByChar(char16_t character);
 
@@ -463,6 +521,7 @@ class MenuControllerTest : public ViewsTestBase,
   bool ProcessMouseDragged(SubmenuView* source, const ui::MouseEvent& event);
   void ProcessMouseReleased(SubmenuView* source, const ui::MouseEvent& event);
   void ProcessMouseMoved(SubmenuView* source, const ui::MouseEvent& event);
+  bool ProcessMouseWheel(SubmenuView* source, const ui::MouseWheelEvent& event);
   void ProcessGestureEvent(SubmenuView* source, const ui::GestureEvent& event);
   void ProcessTouchEvent(SubmenuView* source, const ui::TouchEvent& event);
 
@@ -475,6 +534,8 @@ class MenuControllerTest : public ViewsTestBase,
   void SetUpMenuControllerForCalculateBounds(const MenuBoundsOptions& options,
                                              MenuItemView* menu_item);
 
+  void CreateMenu(const CreateMenuOptions& options = {});
+
   GestureTestWidget* owner() { return owner_.get(); }
   ui::test::EventGenerator* event_generator() { return event_generator_.get(); }
   MenuItemView* menu_item() { return menu_item_.get(); }
@@ -485,6 +546,9 @@ class MenuControllerTest : public ViewsTestBase,
   MenuController* menu_controller() { return menu_controller_; }
   const MenuItemView* pending_state_item() const {
     return menu_controller_->pending_state_.item;
+  }
+  const gfx::Rect& state_monitor_bounds() const {
+    return menu_controller_->state_.monitor_bounds;
   }
   MenuController::ExitType menu_exit_type() const {
     return menu_controller_->exit_type_;
@@ -515,6 +579,10 @@ class MenuControllerTest : public ViewsTestBase,
 
   void DestroyMenuItem();
 
+  void SetHasMnemonics(bool has_mnemonics) {
+    menu_item_->has_mnemonics_ = has_mnemonics;
+  }
+
   Button* hot_button() { return menu_controller_->hot_button_; }
 
   void SetHotTrackedButton(Button* hot_button);
@@ -543,11 +611,18 @@ class MenuControllerTest : public ViewsTestBase,
   std::unique_ptr<TestMenuControllerDelegate> menu_controller_delegate_;
   std::unique_ptr<test::TestMenuDelegate> menu_delegate_;
   raw_ptr<MenuController> menu_controller_ = nullptr;
+  std::optional<base::i18n::ScopedRTLForTesting> scoped_rtl_;
+#if BUILDFLAG(IS_MAC)
+  // test::WaitForMenuClosureAnimation() only completes the closure when
+  // animations are disabled.
+  MenuClosureAnimationMac::ScopedDisableAnimationsForTesting
+      disable_closure_animations_;
+#endif
 };
 
 void MenuControllerTest::SetUp() {
   if (testing::UnitTest::GetInstance()->current_test_info()->value_param()) {
-    base::i18n::SetRTLForTesting(GetParam());
+    scoped_rtl_.emplace(GetParam());
   }
 
   set_views_delegate(std::make_unique<test::ReleaseRefTestViewsDelegate>());
@@ -561,34 +636,49 @@ void MenuControllerTest::SetUp() {
   event_generator_ =
       std::make_unique<ui::test::EventGenerator>(GetRootWindow(owner()));
   owner_->Show();
+}
 
-  menu_delegate_ = std::make_unique<test::TestMenuDelegate>();
-  menu_item_ = std::make_unique<MenuItemView>(menu_delegate_.get());
-  menu_item_->AppendMenuItem(1, u"One");
-  menu_item_->AppendMenuItem(2, u"Two");
-  menu_item_->AppendMenuItem(3, u"Three");
-  menu_item_->AppendMenuItem(4, u"Four");
+void MenuControllerTest::CreateMenu(const CreateMenuOptions& options) {
+  if (!menu_delegate_) {
+    menu_delegate_ = std::make_unique<test::TestMenuDelegate>();
+  }
+  if (!menu_item_) {
+    menu_item_ = std::make_unique<MenuItemView>(menu_delegate_.get());
+    menu_item_->AppendMenuItem(1, u"One");
+    menu_item_->AppendMenuItem(2, u"Two");
+    menu_item_->AppendMenuItem(3, u"Three");
+    menu_item_->AppendMenuItem(4, u"Four");
+  }
+  if (!menu_controller_delegate_) {
+    menu_controller_delegate_ = std::make_unique<TestMenuControllerDelegate>();
+  }
+  if (!menu_controller_) {
+    menu_controller_ =
+        new MenuController(for_drop(), menu_controller_delegate_.get());
+  }
+  menu_item_->SetController(menu_controller_);
 
-  menu_controller_delegate_ = std::make_unique<TestMenuControllerDelegate>();
-  menu_controller_ =
-      new MenuController(for_drop(), menu_controller_delegate_.get());
-  menu_controller_->owner_ = owner();
-  menu_controller_->showing_ = true;
-  menu_controller_->SetSelection(menu_item(),
-                                 MenuController::SELECTION_UPDATE_IMMEDIATELY);
-  menu_item_->set_controller(menu_controller_);
+  if (options.show) {
+    MenuItemView* root_item =
+        options.item ? options.item.get() : menu_item_.get();
+    root_item->SetController(menu_controller_);
+    menu_controller_->Run(owner(), nullptr, root_item, gfx::Rect(),
+                          options.position, ui::mojom::MenuSourceType::kNone,
+                          options.menu_type);
+    EXPECT_TRUE(showing());
+  }
 }
 
 void MenuControllerTest::TearDown() {
-  owner_->CloseNow();
   DestroyMenuController();
+  owner_->CloseNow();
   menu_controller_delegate_.reset();
   // `menu_item_` must be torn down before `ViewsTestBase::TearDown()`, since
   // it may transitively own a `Compositor` that is registered with a context
   // factory that `TearDown()` will destroy.
   menu_item_.reset();
   ViewsTestBase::TearDown();
-  base::i18n::SetRTLForTesting(false);
+  scoped_rtl_.reset();
 }
 
 void MenuControllerTest::ReleaseTouchId(int id) {
@@ -627,18 +717,28 @@ void MenuControllerTest::DispatchKeyWithFlags(ui::KeyboardCode key_code,
 }
 
 gfx::Rect MenuControllerTest::CalculateMenuBounds(
-    const MenuBoundsOptions& options) {
-  SetUpMenuControllerForCalculateBounds(options, menu_item_.get());
+    const MenuBoundsOptions& options,
+    MenuItemView* menu_item,
+    ui::OwnedWindowAnchor* anchor_out) {
+  if (!menu_item) {
+    menu_item = menu_item_.get();
+  }
+  SetUpMenuControllerForCalculateBounds(options, menu_item);
   MenuController::MenuOpenDirection resulting_direction;
   ui::OwnedWindowAnchor anchor;
-  return menu_controller_->CalculateMenuBounds(
-      menu_item_.get(), MenuController::MenuOpenDirection::kLeading,
+  const gfx::Rect bounds = menu_controller_->CalculateMenuBounds(
+      menu_item, MenuController::MenuOpenDirection::kLeading,
       &resulting_direction, &anchor);
+  if (anchor_out) {
+    *anchor_out = anchor;
+  }
+  return bounds;
 }
 
 gfx::Rect MenuControllerTest::CalculateBubbleMenuBoundsWithoutInsets(
     const MenuBoundsOptions& options,
-    MenuItemView* menu_item) {
+    MenuItemView* menu_item,
+    ui::OwnedWindowAnchor* anchor_out) {
   if (!menu_item) {
     menu_item = menu_item_.get();
   }
@@ -651,6 +751,9 @@ gfx::Rect MenuControllerTest::CalculateBubbleMenuBoundsWithoutInsets(
   bounds.Inset(menu_item->GetSubmenu()
                    ->GetScrollViewContainer()
                    ->outside_border_insets());
+  if (anchor_out) {
+    *anchor_out = anchor;
+  }
   return bounds;
 }
 
@@ -660,6 +763,7 @@ gfx::Rect MenuControllerTest::CalculateExpectedMenuAnchorRect(
     return menu_controller_->state_.initial_bounds;
   }
   gfx::Rect bounds = menu_item->GetBoundsInScreen();
+  bounds.Inset(menu_item->GetHighlightInsets());
   bounds.set_height(1);
   return bounds;
 }
@@ -716,8 +820,10 @@ void MenuControllerTest::TestMenuControllerReplacementDuringDrag() {
   menu_item()->GetSubmenu()->Close();
   menu_controller_ =
       new MenuController(/*for_drop=*/false, menu_controller_delegate_.get());
-  menu_controller_->owner_ = owner_.get();
-  menu_controller_->showing_ = true;
+  menu_item_->SetController(menu_controller_);
+  menu_controller_->Run(owner_.get(), nullptr, menu_item(), gfx::Rect(),
+                        MenuAnchorPosition::kTopLeft);
+  EXPECT_TRUE(showing());
 }
 
 void MenuControllerTest::TestCancelAllDuringDrag() {
@@ -833,9 +939,10 @@ void MenuControllerTest::TestSubmenuFitsOnScreen(
   submenu->Close();
 }
 
-void MenuControllerTest::SetPendingStateItem(MenuItemView* item) {
+void MenuControllerTest::SetPendingStateItem(MenuItemView* item,
+                                             bool submenu_open) {
   menu_controller_->pending_state_.item = item;
-  menu_controller_->pending_state_.submenu_open = true;
+  menu_controller_->pending_state_.submenu_open = submenu_open;
 }
 
 void MenuControllerTest::SetState(MenuItemView* item) {
@@ -881,12 +988,12 @@ MenuHostRootView* MenuControllerTest::CreateMenuHostRootView(MenuHost* host) {
   return static_cast<MenuHostRootView*>(host->CreateRootView());
 }
 
-void MenuControllerTest::MenuHostOnDragWillStart(MenuHost* host) {
-  host->OnDragWillStart();
+void MenuControllerTest::MenuHostOnDragDropWillStart(MenuHost* host) {
+  host->OnDragDropWillStart();
 }
 
-void MenuControllerTest::MenuHostOnDragComplete(MenuHost* host) {
-  host->OnDragComplete();
+void MenuControllerTest::MenuHostOnDragDropCompleted(MenuHost* host) {
+  host->OnDragDropCompleted();
 }
 
 void MenuControllerTest::SelectByChar(char16_t character) {
@@ -928,6 +1035,11 @@ void MenuControllerTest::ProcessMouseReleased(SubmenuView* source,
 void MenuControllerTest::ProcessMouseMoved(SubmenuView* source,
                                            const ui::MouseEvent& event) {
   menu_controller_->OnMouseMoved(source, ConvertEvent(source, event));
+}
+
+bool MenuControllerTest::ProcessMouseWheel(SubmenuView* source,
+                                           const ui::MouseWheelEvent& event) {
+  return menu_controller_->OnMouseWheel(source, ConvertEvent(source, event));
 }
 
 void MenuControllerTest::ProcessGestureEvent(SubmenuView* source,
@@ -1003,13 +1115,8 @@ void MenuControllerTest::DestroyMenuController() {
     return;
   }
 
-  if (!owner_->IsClosed()) {
-    owner_->RemoveObserver(menu_controller_);
-  }
-
-  menu_controller_->showing_ = false;
-  menu_controller_->owner_ = nullptr;
-  delete menu_controller_.ExtractAsDangling();
+  menu_controller_->ClearOwner();
+  menu_controller_.ExtractAsDangling()->Destroy();
 }
 
 // static
@@ -1062,6 +1169,7 @@ INSTANTIATE_TEST_SUITE_P(All,
 // Tests that an event targeter which blocks events will be honored by the menu
 // event dispatcher.
 TEST_F(MenuControllerTest, EventTargeter) {
+  CreateMenu();
   {
     // With the aura::NullWindowTargeter instantiated and assigned we expect
     // the menu to not handle the key event.
@@ -1078,12 +1186,15 @@ TEST_F(MenuControllerTest, EventTargeter) {
 }
 #endif  // defined(USE_AURA)
 
+// ui::SetUpTouchDevicesForTest is available only on build that supports X11.
 #if BUILDFLAG(SUPPORTS_OZONE_X11)
 // Tests that touch event ids are released correctly. See crbug.com/439051 for
 // details. When the ids aren't managed correctly, we get stuck down touches.
 TEST_F(MenuControllerTest, TouchIdsReleasedCorrectly) {
+  // Don't show menu yet; touch events are set up before running the menu.
+  CreateMenu({.show = false});
   // Run this test only for X11.
-  if (ui::OzonePlatform::GetPlatformNameForTest() != "x11") {
+  if (!ui::OzonePlatform::RunningOnX11ForTest()) {
     GTEST_SKIP();
   }
 
@@ -1112,6 +1223,7 @@ TEST_F(MenuControllerTest, TouchIdsReleasedCorrectly) {
 // Tests that initial selected menu items are correct when items are enabled or
 // disabled.
 TEST_F(MenuControllerTest, InitialSelectedItem) {
+  CreateMenu();
   // Leave items "Two", "Three", and "Four" enabled.
   SubmenuView* const submenu = menu_item()->GetSubmenu();
   submenu->GetMenuItemAt(0)->SetEnabled(false);
@@ -1157,10 +1269,94 @@ TEST_F(MenuControllerTest, InitialSelectedItem) {
   check_has_command(FindInitialSelectableMenuItemUp(menu_item()), 2);
 }
 
+// Tests that disabled titles (section headers) are only traversable by
+// keyboard when a screen reader is active, whereas other disabled items are
+// traversable whenever native accessibility APIs are in use.
+TEST_F(MenuControllerTest, DisabledTitleTraversableOnlyWithScreenReader) {
+  CreateMenu();
+  // The title is appended after item "Four".
+  MenuItemView* const title = menu_item()->AppendTitle(u"Title");
+  title->SetEnabled(false);
+  MenuItemView* const disabled_item =
+      menu_item()->GetSubmenu()->GetMenuItemAt(0);
+  disabled_item->SetEnabled(false);
+
+  // Without assistive technology, neither is traversable.
+  EXPECT_FALSE(title->IsTraversableByKeyboard());
+  EXPECT_FALSE(disabled_item->IsTraversableByKeyboard());
+  EXPECT_EQ(4, FindInitialSelectableMenuItemUp(menu_item())->GetCommand());
+
+  {
+    // With native accessibility APIs but no screen reader (common on Windows),
+    // the disabled item is traversable but the title is not.
+    const ui::ScopedAXModeSetter ax_mode_setter(ui::AXMode::kNativeAPIs);
+    EXPECT_FALSE(title->IsTraversableByKeyboard());
+    EXPECT_TRUE(disabled_item->IsTraversableByKeyboard());
+    EXPECT_EQ(4, FindInitialSelectableMenuItemUp(menu_item())->GetCommand());
+  }
+
+  {
+    // With a screen reader, both are traversable.
+    const ui::ScopedAXModeSetter ax_mode_setter(
+        ui::AXMode(ui::AXMode::kNativeAPIs | ui::AXMode::kScreenReader));
+    EXPECT_TRUE(title->IsTraversableByKeyboard());
+    EXPECT_TRUE(disabled_item->IsTraversableByKeyboard());
+    EXPECT_EQ(title, FindInitialSelectableMenuItemUp(menu_item()));
+  }
+
+  {
+    // ChromeOS can set kScreenReader without kNativeAPIs. The title is
+    // traversable, while other disabled items still depend on kNativeAPIs.
+    const ui::ScopedAXModeSetter ax_mode_setter(ui::AXMode::kScreenReader);
+    EXPECT_TRUE(title->IsTraversableByKeyboard());
+    EXPECT_FALSE(disabled_item->IsTraversableByKeyboard());
+  }
+}
+
+// Tests that accessibility indices of a disabled title match its keyboard
+// traversability, i.e. it is only counted when a screen reader is active.
+TEST_F(MenuControllerTest, AccessibilityDisabledTitleIndices) {
+  CreateMenu();
+  MenuItemView* const title = menu_item()->AppendTitle(u"Title");
+  title->SetEnabled(false);
+  const MenuItemView* const first_item =
+      menu_item()->GetSubmenu()->GetMenuItemAt(0);
+  ui::AXNodeData data;
+
+  {
+    const ui::ScopedAXModeSetter ax_mode_setter(ui::AXMode::kNativeAPIs);
+    OpenMenu(menu_item());
+
+    title->GetViewAccessibility().GetAccessibleNodeData(&data);
+    EXPECT_FALSE(data.HasIntAttribute(ax::mojom::IntAttribute::kPosInSet));
+    data = ui::AXNodeData();
+    first_item->GetViewAccessibility().GetAccessibleNodeData(&data);
+    EXPECT_EQ(1, data.GetIntAttribute(ax::mojom::IntAttribute::kPosInSet));
+    EXPECT_EQ(4, data.GetIntAttribute(ax::mojom::IntAttribute::kSetSize));
+  }
+
+  {
+    const ui::ScopedAXModeSetter ax_mode_setter(
+        ui::AXMode(ui::AXMode::kNativeAPIs | ui::AXMode::kScreenReader));
+    // Recompute the indices under the new mode.
+    MenuChildrenChanged(menu_item());
+
+    data = ui::AXNodeData();
+    title->GetViewAccessibility().GetAccessibleNodeData(&data);
+    EXPECT_EQ(5, data.GetIntAttribute(ax::mojom::IntAttribute::kPosInSet));
+    EXPECT_EQ(5, data.GetIntAttribute(ax::mojom::IntAttribute::kSetSize));
+    data = ui::AXNodeData();
+    first_item->GetViewAccessibility().GetAccessibleNodeData(&data);
+    EXPECT_EQ(1, data.GetIntAttribute(ax::mojom::IntAttribute::kPosInSet));
+    EXPECT_EQ(5, data.GetIntAttribute(ax::mojom::IntAttribute::kSetSize));
+  }
+}
+
 // Verifies that the scroll arrow is shown when the menu content
 // does not fit within the available bounds.
 // (https://crbug.com/338585369)
 TEST_F(MenuControllerTest, VerifyScrollArrowShown) {
+  CreateMenu();
   SubmenuView* const submenu = menu_item()->GetSubmenu();
   auto* const scroll_container = submenu->GetScrollViewContainer();
 
@@ -1180,6 +1376,7 @@ TEST_F(MenuControllerTest, VerifyScrollArrowShown) {
 // position (above or below the anchor) after its size updates
 // (https://crbug.com/1126244).
 TEST_F(MenuControllerTest, VerifyMenuBubblePositionAfterSizeChanges) {
+  CreateMenu();
   constexpr gfx::Rect kMonitorBounds(0, 0, 500, 500);
   constexpr gfx::Size kMenuSize(100, 200);
   const gfx::Insets border_and_shadow_insets =
@@ -1234,6 +1431,7 @@ TEST_F(MenuControllerTest, VerifyMenuBubblePositionAfterSizeChanges) {
 // The menu position will shift if items are added and the menu no longer fits
 // in its previous position.
 TEST_F(MenuControllerTest, VerifyContextMenuBubblePositionAfterSizeChanges) {
+  CreateMenu();
   constexpr gfx::Rect kMonitorBounds(0, 0, 500, 500);
   constexpr gfx::Size kMenuSize(100, 200);
   const gfx::Insets border_and_shadow_insets =
@@ -1293,6 +1491,7 @@ TEST_F(MenuControllerTest, VerifyContextMenuBubblePositionAfterSizeChanges) {
 
 // Tests that opening the menu and pressing 'Home' selects the first menu item.
 TEST_F(MenuControllerTest, FirstSelectedItem) {
+  CreateMenu();
   ShowSubmenu();
   SubmenuView* const submenu = menu_item()->GetSubmenu();
   SetPendingStateItem(submenu->GetMenuItemAt(0));
@@ -1322,6 +1521,7 @@ TEST_F(MenuControllerTest, FirstSelectedItem) {
 // Tests that opening the menu and pressing 'End' selects the last enabled menu
 // item.
 TEST_F(MenuControllerTest, LastSelectedItem) {
+  CreateMenu();
   // Fake initial root item selection and submenu showing.
   ShowSubmenu();
   SetPendingStateItem(menu_item());
@@ -1396,6 +1596,7 @@ class MenuControllerSelectionTest : public MenuControllerTest {
 // Tests that opening menu and exercising various mechanisms to update
 // selection iterates over enabled items.
 TEST_F(MenuControllerSelectionTest, NextSelectedItem) {
+  CreateMenu();
   ShowSubmenu();
   SubmenuView* const submenu = menu_item()->GetSubmenu();
   for (const auto& selection_mechanism : selection_mechanisms()) {
@@ -1440,6 +1641,7 @@ TEST_F(MenuControllerSelectionTest, NextSelectedItem) {
 // Tests that opening menu and exercising various mechanisms to decrement
 // selection selects the last enabled menu item.
 TEST_F(MenuControllerSelectionTest, PreviousSelectedItem) {
+  CreateMenu();
   ShowSubmenu();
   SubmenuView* const submenu = menu_item()->GetSubmenu();
   for (const auto& selection_mechanism : selection_mechanisms()) {
@@ -1459,6 +1661,7 @@ TEST_F(MenuControllerSelectionTest, PreviousSelectedItem) {
 
 // Tests that the APIs related to the current selected item work correctly.
 TEST_F(MenuControllerTest, CurrentSelectedItem) {
+  CreateMenu();
   ShowSubmenu();
   SetPendingStateItem(menu_item()->GetSubmenu()->GetMenuItemAt(0));
   EXPECT_EQ(1, pending_state_item()->GetCommand());
@@ -1478,6 +1681,7 @@ TEST_F(MenuControllerTest, CurrentSelectedItem) {
 
 // Tests that opening menu and calling SelectByChar works correctly.
 TEST_F(MenuControllerTest, SelectByChar) {
+  CreateMenu();
   SetComboboxType(MenuController::ComboboxType::kReadonly);
   ShowSubmenu();
 
@@ -1491,6 +1695,7 @@ TEST_F(MenuControllerTest, SelectByChar) {
 }
 
 TEST_F(MenuControllerTest, SelectChildButtonView) {
+  CreateMenu();
   AddButtonMenuItems(/*single_child=*/false);
   SubmenuView* const submenu = menu_item()->GetSubmenu();
   const View* const buttons_view = submenu->children()[4];
@@ -1552,6 +1757,7 @@ TEST_F(MenuControllerTest, SelectChildButtonView) {
 }
 
 TEST_F(MenuControllerTest, DeleteChildButtonView) {
+  CreateMenu();
   AddButtonMenuItems(/*single_child=*/false);
 
   // Handle searching for 'f'; should find "Four".
@@ -1591,6 +1797,7 @@ TEST_F(MenuControllerTest, DeleteChildButtonView) {
 // Verifies that the child button is hot tracked after the host menu item is
 // selected by `MenuController::SelectItemAndOpenSubmenu()`.
 TEST_F(MenuControllerTest, ChildButtonHotTrackedAfterMenuItemSelection) {
+  CreateMenu();
   // Add a menu item which owns a button as child.
   MenuItemView* const hosting_menu_item =
       AddButtonMenuItems(/*single_child=*/true);
@@ -1606,6 +1813,7 @@ TEST_F(MenuControllerTest, ChildButtonHotTrackedAfterMenuItemSelection) {
 // Verifies that the child button of the menu item which is under mouse
 // hovering is hot tracked (https://crbug.com/1135000).
 TEST_F(MenuControllerTest, ChildButtonHotTrackedAfterMouseMove) {
+  CreateMenu();
   // Add a menu item which owns a button as child.
   const MenuItemView* const hosting_menu_item =
       AddButtonMenuItems(/*single_child=*/true);
@@ -1628,6 +1836,7 @@ TEST_F(MenuControllerTest, ChildButtonHotTrackedAfterMouseMove) {
 // menu and tests that existing the nested run restores hot-tracked child
 // view.
 TEST_F(MenuControllerTest, ChildButtonHotTrackedWhenNested) {
+  CreateMenu();
   AddButtonMenuItems(/*single_child=*/false);
 
   // Handle searching for 'f'; should find "Four".
@@ -1681,13 +1890,31 @@ TEST_F(MenuControllerTest, ChildButtonHotTrackedWhenNested) {
   EXPECT_EQ(button2, hot_button());
 }
 
+// Tests that destroying a non-root MenuItemView subtree notifies the
+// MenuController so it drops its references to the destroyed items. Only the
+// root item holds a direct controller pointer, so the destructor has to walk up
+// to the root. Regression test for crbug.com/571434516.
+TEST_F(MenuControllerTest, NonRootItemDestructionClearsControllerState) {
+  CreateMenu();
+  MenuItemView* const submenu_item = menu_item()->AppendSubMenu(10, u"Submenu");
+  MenuItemView* const child = submenu_item->AppendMenuItem(11, u"Child");
+  ShowSubmenu(submenu_item->GetSubmenu());
+  SetState(child);
+  ASSERT_EQ(child, pending_state_item());
+
+  // Detach and destroy the subtree directly, bypassing ChildrenChanged() (which
+  // would move the selection away first).
+  menu_item()->GetSubmenu()->RemoveChildViewT(submenu_item).reset();
+
+  EXPECT_EQ(nullptr, pending_state_item());
+  EXPECT_EQ(nullptr, menu_controller()->GetSelectedMenuItem());
+}
+
 // Tests that a menu opened asynchronously, will notify its
 // MenuControllerDelegate when Accept is called.
 TEST_F(MenuControllerTest, AsynchronousAccept) {
-  views::test::DisableMenuClosureAnimations();
+  CreateMenu();
 
-  menu_controller()->Run(owner(), nullptr, menu_item(), gfx::Rect(),
-                         MenuAnchorPosition::kTopLeft);
   EXPECT_EQ(0, menu_controller_delegate()->on_menu_closed_called());
 
   MenuItemView* const accepted = menu_item()->GetSubmenu()->GetMenuItemAt(0);
@@ -1705,8 +1932,7 @@ TEST_F(MenuControllerTest, AsynchronousAccept) {
 // Tests that a menu opened asynchronously, will notify its
 // MenuControllerDelegate when CancelAll is called.
 TEST_F(MenuControllerTest, AsynchronousCancelAll) {
-  menu_controller()->Run(owner(), nullptr, menu_item(), gfx::Rect(),
-                         MenuAnchorPosition::kTopLeft);
+  CreateMenu();
   EXPECT_EQ(0, menu_controller_delegate()->on_menu_closed_called());
 
   menu_controller()->Cancel(MenuController::ExitType::kAll);
@@ -1721,6 +1947,7 @@ TEST_F(MenuControllerTest, AsynchronousCancelAll) {
 // Tests that canceling a nested menu restores the previous
 // MenuControllerDelegate, and notifies each delegate.
 TEST_F(MenuControllerTest, AsynchronousNestedDelegate) {
+  CreateMenu();
   auto nested_delegate = std::make_unique<TestMenuControllerDelegate>();
   menu_controller()->AddNestedDelegate(nested_delegate.get());
   EXPECT_EQ(nested_delegate.get(), current_controller_delegate());
@@ -1740,6 +1967,7 @@ TEST_F(MenuControllerTest, AsynchronousNestedDelegate) {
 
 // Tests that dropping within an asynchronous menu does not hide the menu.
 TEST_F(MenuControllerTest, AsynchronousPerformDrop) {
+  CreateMenu();
   SubmenuView* const source = menu_item()->GetSubmenu();
   MenuItemView* const target = source->GetMenuItemAt(0);
 
@@ -1764,10 +1992,11 @@ TEST_F(MenuControllerTest, AsynchronousPerformDrop) {
 // Tests that dragging within an asynchronous menu notifies the
 // MenuControllerDelegate for shutdown.
 TEST_F(MenuControllerTest, AsynchronousDragComplete) {
+  CreateMenu();
   TestDragCompleteThenDestroyOnMenuClosed();
 
-  menu_controller()->OnDragWillStart();
-  menu_controller()->OnDragComplete(true);
+  menu_controller()->OnDragDropWillStart();
+  menu_controller()->OnDragDropCompleted(true);
 
   EXPECT_EQ(1, menu_controller_delegate()->on_menu_closed_called());
   EXPECT_EQ(nullptr, menu_controller_delegate()->on_menu_closed_menu());
@@ -1778,25 +2007,34 @@ TEST_F(MenuControllerTest, AsynchronousDragComplete) {
 // Tests that completing drag with `should_close` set to false will not close
 // the menu.
 TEST_F(MenuControllerTest, AsynchronousDragCompleteWithoutClose) {
+  CreateMenu();
   TestDragCompleteThenDestroyOnMenuClosed();
 
-  menu_controller()->OnDragWillStart();
-  menu_controller()->OnDragComplete(false);
+  menu_controller()->OnDragDropWillStart();
+  menu_controller()->OnDragDropCompleted(false);
 
   // TODO(crbug.com/375959961): For X11, the menu is closed on drag completion
   // because the native widget's state is not properly updated.
-  EXPECT_EQ(BUILDFLAG(SUPPORTS_OZONE_X11) ? 1 : 0,
+  int expected_closes = 0;
+#if BUILDFLAG(IS_OZONE)
+  if (ui::OzonePlatform::RunningOnX11ForTest()) {
+    expected_closes = 1;
+  }
+#endif
+  EXPECT_EQ(expected_closes,
             menu_controller_delegate()->on_menu_closed_called());
+  menu_controller_delegate()->set_on_menu_closed_callback({});
 }
 
 // Tests that if Cancel is called during a drag, that OnMenuClosed is still
 // notified when the drag completes.
 TEST_F(MenuControllerTest, AsynchronousCancelDuringDrag) {
+  CreateMenu();
   TestDragCompleteThenDestroyOnMenuClosed();
 
-  menu_controller()->OnDragWillStart();
+  menu_controller()->OnDragDropWillStart();
   menu_controller()->Cancel(MenuController::ExitType::kAll);
-  menu_controller()->OnDragComplete(true);
+  menu_controller()->OnDragDropCompleted(true);
 
   EXPECT_EQ(1, menu_controller_delegate()->on_menu_closed_called());
   EXPECT_EQ(nullptr, menu_controller_delegate()->on_menu_closed_menu());
@@ -1807,17 +2045,19 @@ TEST_F(MenuControllerTest, AsynchronousCancelDuringDrag) {
 // Tests that if a menu is destroyed while drag operations are occurring, that
 // the MenuHost does not crash as the drag completes.
 TEST_F(MenuControllerTest, AsynchronousDragHostDeleted) {
+  CreateMenu();
   ShowSubmenu();
   SubmenuView* const submenu = menu_item()->GetSubmenu();
   MenuHost* const host = menu_host_for_submenu(submenu);
-  MenuHostOnDragWillStart(host);
+  MenuHostOnDragDropWillStart(host);
   submenu->Close();
   DestroyMenuItem();
-  MenuHostOnDragComplete(host);
+  MenuHostOnDragDropCompleted(host);
 }
 
 // Tests that getting the drop callback does not hide the menu.
 TEST_F(MenuControllerTest, AsyncDropCallback) {
+  CreateMenu();
   SubmenuView* const source = menu_item()->GetSubmenu();
   MenuItemView* const target = source->GetMenuItemAt(0);
 
@@ -1844,6 +2084,7 @@ TEST_F(MenuControllerTest, AsyncDropCallback) {
 // Tests that getting the drop callback hides the menu when it's being shown for
 // a drop.
 TEST_F(MenuControllerForDropTest, AsyncDropCallback) {
+  CreateMenu();
   SubmenuView* const source = menu_item()->GetSubmenu();
   MenuItemView* const target = source->GetMenuItemAt(0);
 
@@ -1868,6 +2109,7 @@ TEST_F(MenuControllerForDropTest, AsyncDropCallback) {
 }
 
 TEST_F(MenuControllerForDropTest, OnMouseReleasedIgnored) {
+  CreateMenu();
   ShowSubmenu();
   SubmenuView* const submenu = menu_item()->GetSubmenu();
   MenuItemView* const target = submenu->GetMenuItemAt(0);
@@ -1888,7 +2130,7 @@ TEST_F(MenuControllerForDropTest, OnMouseReleasedIgnored) {
 // MenuController has been destroyed. A MenuHostRootView should not attempt to
 // access a destroyed MenuController. This test should not cause a crash.
 TEST_F(MenuControllerTest, HostReceivesInputBeforeDestruction) {
-  ShowSubmenu();
+  CreateMenu();
   SubmenuView* const submenu = menu_item()->GetSubmenu();
   const gfx::Point location =
       submenu->bounds().bottom_right() + gfx::Vector2d(1, 1);
@@ -1909,6 +2151,7 @@ TEST_F(MenuControllerTest, HostReceivesInputBeforeDestruction) {
 // Tests that an asynchronous menu nested within an asynchronous menu closes
 // both menus, and notifies both delegates.
 TEST_F(MenuControllerTest, DoubleAsynchronousNested) {
+  CreateMenu();
   // Nested run
   auto nested_delegate = std::make_unique<TestMenuControllerDelegate>();
   menu_controller()->AddNestedDelegate(nested_delegate.get());
@@ -1924,6 +2167,8 @@ TEST_F(MenuControllerTest, DoubleAsynchronousNested) {
 // events to owner and the forwarding stops when the current gesture sequence
 // ends.
 TEST_F(MenuControllerTest, PreserveGestureForOwner) {
+  // Don't show menu yet; test uses custom kBottomCenter anchor position.
+  CreateMenu({.show = false});
   menu_controller()->Run(owner(), nullptr, menu_item(), gfx::Rect(),
                          MenuAnchorPosition::kBottomCenter);
   ShowSubmenu();
@@ -1964,6 +2209,8 @@ TEST_F(MenuControllerTest, PreserveGestureForOwner) {
 // events to the NativeView specified for gestures and not the owner's
 // NativeView.
 TEST_F(MenuControllerTest, ForwardsEventsToNativeViewForGestures) {
+  // Don't show menu yet; test uses custom kBottomCenter anchor position.
+  CreateMenu({.show = false});
   aura::test::EventCountDelegate child_delegate;
   auto child_window = std::make_unique<aura::Window>(&child_delegate);
   child_window->Init(ui::LAYER_TEXTURED);
@@ -2021,7 +2268,7 @@ TEST_F(MenuControllerTest, ForwardsEventsToNativeViewForGestures) {
 // Tests that touch outside menu does not closes the menu when forwarding
 // gesture events to owner.
 TEST_F(MenuControllerTest, NoTouchCloseWhenSendingGesturesToOwner) {
-  views::test::DisableMenuClosureAnimations();
+  CreateMenu();
 
   // Owner wants the gesture events.
   menu_controller()->set_send_gesture_events_to_owner(true);
@@ -2056,7 +2303,7 @@ TEST_F(MenuControllerTest, NoTouchCloseWhenSendingGesturesToOwner) {
 // occur outside of the bounds of the menu. Instead a proper shutdown should
 // occur.
 TEST_F(MenuControllerTest, AsynchronousRepostEvent) {
-  views::test::DisableMenuClosureAnimations();
+  CreateMenu();
 
   auto nested_delegate = std::make_unique<TestMenuControllerDelegate>();
   menu_controller()->AddNestedDelegate(nested_delegate.get());
@@ -2089,10 +2336,54 @@ TEST_F(MenuControllerTest, AsynchronousRepostEvent) {
   EXPECT_EQ(MenuController::ExitType::kAll, menu_controller()->exit_type());
 }
 
+// Tests that clicking outside the menu (including on the owning MenuButton)
+// releases the button's pressed lock immediately while the Mac closure
+// animation runs, and that activating the MenuButton again interrupts any
+// in-progress closure animation so the menu can reopen.
+TEST_F(MenuControllerTest, RepostEventReleasesPressedLockAndAllowsReopen) {
+  CreateMenu();
+
+  bool reopened_while_not_showing = false;
+  auto* button = owner()->SetContentsView(
+      std::make_unique<MenuButton>(base::BindLambdaForTesting([&]() {
+                                     reopened_while_not_showing = !showing();
+                                   }),
+                                   u"Menu Button"));
+  button->SetBoundsRect(gfx::Rect(200, 0, 50, 50));
+
+  menu_controller()->Run(owner(), button->button_controller(), menu_item(),
+                         button->GetBoundsInScreen(),
+                         MenuAnchorPosition::kTopLeft);
+  EXPECT_EQ(Button::STATE_PRESSED, button->GetState());
+
+  ShowSubmenu();
+  SubmenuView* const submenu = menu_item()->GetSubmenu();
+  const gfx::Point button_loc = View::ConvertPointFromScreen(
+      submenu, button->GetBoundsInScreen().CenterPoint());
+
+  SetSelectionOnPointerDown(
+      submenu,
+      ui::MouseEvent(ui::EventType::kMousePressed, button_loc, button_loc,
+                     ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON, 0));
+
+  // The button's pressed lock should be released immediately (without waiting
+  // for MenuClosureAnimationMac) so the 100ms post-close debounce starts right
+  // away.
+  EXPECT_NE(Button::STATE_PRESSED, button->GetState());
+
+  // Activating the button while the closure animation may still be in flight
+  // should finish canceling the closing menu before running the button
+  // callback.
+  button->button_controller()->Activate(nullptr);
+  EXPECT_TRUE(reopened_while_not_showing);
+  EXPECT_FALSE(showing());
+  EXPECT_EQ(1, menu_controller_delegate()->on_menu_closed_called());
+}
+
 // Tests that an asynchronous menu reposts touch events that occur outside of
 // the bounds of the menu, and that the menu closes.
 TEST_F(MenuControllerTest, AsynchronousTouchEventRepostEvent) {
-  views::test::DisableMenuClosureAnimations();
+  CreateMenu();
 
   // Show a sub menu to target with a touch event. However have the event
   // occur outside of the bounds of the entire menu.
@@ -2120,7 +2411,8 @@ TEST_F(MenuControllerTest, AsynchronousTouchEventRepostEvent) {
 // cause a crash. ASAN bots should not detect use-after-free in
 // MenuController.
 TEST_F(MenuControllerTest, AsynchronousRepostEventDeletesController) {
-  views::test::DisableMenuClosureAnimations();
+  // Don't show menu yet; test adds nested delegate before running the menu.
+  CreateMenu({.show = false});
   auto nested_delegate = std::make_unique<TestMenuControllerDelegate>();
   menu_controller()->AddNestedDelegate(nested_delegate.get());
   EXPECT_EQ(nested_delegate.get(), current_controller_delegate());
@@ -2155,7 +2447,8 @@ TEST_F(MenuControllerTest, AsynchronousRepostEventDeletesController) {
 // cause a crash. ASAN bots should not detect use-after-free in
 // MenuController.
 TEST_F(MenuControllerTest, AsynchronousGestureDeletesController) {
-  views::test::DisableMenuClosureAnimations();
+  // Don't show menu yet; test adds nested delegate before running the menu.
+  CreateMenu({.show = false});
 
   auto nested_delegate = std::make_unique<TestMenuControllerDelegate>();
   menu_controller()->AddNestedDelegate(nested_delegate.get());
@@ -2185,6 +2478,7 @@ TEST_F(MenuControllerTest, AsynchronousGestureDeletesController) {
 
 // Test that the menu is properly placed where it best fits.
 TEST_F(MenuControllerTest, CalculateMenuBoundsBestFitTest) {
+  CreateMenu();
   const bool ignore_screen_bounds_for_menus =
       ShouldIgnoreScreenBoundsForMenus();
 
@@ -2243,6 +2537,7 @@ TEST_F(MenuControllerTest, CalculateMenuBoundsBestFitTest) {
 
 // Tests that the menu is properly placed according to its anchor.
 TEST_F(MenuControllerTest, CalculateMenuBoundsAnchorTest) {
+  CreateMenu();
   MenuBoundsOptions options = {.menu_anchor = MenuAnchorPosition::kTopLeft};
   gfx::Rect expected(options.anchor_bounds.x(), options.anchor_bounds.bottom(),
                      options.menu_size.width(), options.menu_size.height());
@@ -2278,6 +2573,7 @@ TEST_F(MenuControllerTest, CalculateMenuBoundsAnchorTest) {
 
 // Regression test for https://crbug.com/1217711
 TEST_F(MenuControllerTest, MenuAnchorPositionFlippedInRtl) {
+  CreateMenu();
   ASSERT_FALSE(base::i18n::IsRTL());
 
   // Test the AdjustAnchorPositionForRtl() method directly, rather than
@@ -2300,20 +2596,21 @@ TEST_F(MenuControllerTest, MenuAnchorPositionFlippedInRtl) {
               AdjustAnchorPositionForRtl(position.mirrored_position));
   }
 
-  base::i18n::SetRTLForTesting(true);
+  {
+    base::i18n::ScopedRTLForTesting scoped_rtl(true);
 
-  // Anchor positions are left/right flipped in RTL.
-  for (const auto& position : kPositions) {
-    EXPECT_EQ(position.mirrored_position,
-              AdjustAnchorPositionForRtl(position.original_position));
-    EXPECT_EQ(position.original_position,
-              AdjustAnchorPositionForRtl(position.mirrored_position));
+    // Anchor positions are left/right flipped in RTL.
+    for (const auto& position : kPositions) {
+      EXPECT_EQ(position.mirrored_position,
+                AdjustAnchorPositionForRtl(position.original_position));
+      EXPECT_EQ(position.original_position,
+                AdjustAnchorPositionForRtl(position.mirrored_position));
+    }
   }
-
-  base::i18n::SetRTLForTesting(false);
 }
 
 TEST_F(MenuControllerTest, CalculateMenuBoundsMonitorFitTest) {
+  CreateMenu();
   constexpr gfx::Rect kMonitorBounds(0, 0, 100, 100);
   MenuBoundsOptions options = {
       .anchor_bounds = gfx::Rect(),
@@ -2337,6 +2634,7 @@ TEST_F(MenuControllerTest, CalculateMenuBoundsMonitorFitTest) {
 
 // Test that menus show up on screen with non-zero sized anchors.
 TEST_P(MenuControllerTest, TestMenuFitsOnScreen) {
+  CreateMenu();
   // Simulate multiple display layouts.
   constexpr int kDisplaySize = 500;
   constexpr int kCoords[] = {-kDisplaySize, 0, kDisplaySize};
@@ -2352,6 +2650,7 @@ TEST_P(MenuControllerTest, TestMenuFitsOnScreen) {
 
 // Test that menus show up on screen with zero sized anchors.
 TEST_P(MenuControllerTest, TestMenuFitsOnScreenSmallAnchor) {
+  CreateMenu();
   // Simulate multiple display layouts.
   constexpr int kDisplaySize = 500;
   constexpr int kCoords[] = {-kDisplaySize, 0, kDisplaySize};
@@ -2367,6 +2666,7 @@ TEST_P(MenuControllerTest, TestMenuFitsOnScreenSmallAnchor) {
 
 // Test that menus fit a small screen.
 TEST_P(MenuControllerTest, TestMenuFitsOnSmallScreen) {
+  CreateMenu();
   // Simulate multiple display layouts.
   constexpr int kDisplaySize = 500;
   constexpr int kCoords[] = {-kDisplaySize, 0, kDisplaySize};
@@ -2383,6 +2683,7 @@ TEST_P(MenuControllerTest, TestMenuFitsOnSmallScreen) {
 // Test that submenus are displayed within the screen bounds on smaller
 // screens.
 TEST_P(MenuControllerTest, TestSubmenuFitsOnScreen) {
+  CreateMenu();
   menu_controller()->set_use_ash_system_ui_layout(true);
   SubmenuView* const submenu = menu_item()->GetSubmenu();
   const std::vector<MenuItemView*> menu_items = submenu->GetMenuItems();
@@ -2427,10 +2728,81 @@ TEST_P(MenuControllerTest, TestSubmenuFitsOnScreen) {
   }
 }
 
+// Test that submenus are anchored to the parent item's highlight (rather than
+// its full bounds) so the hover states of the parent item and the submenu abut.
+TEST_P(MenuControllerTest, SubmenuAnchoredToParentItemHighlight) {
+  CreateMenu();
+  SubmenuView* const submenu = menu_item()->GetSubmenu();
+  const std::vector<MenuItemView*> menu_items = submenu->GetMenuItems();
+  std::ranges::for_each(base::span(menu_items).subspan<1>(),
+                        [&](auto* item) { menu_item()->RemoveMenuItem(item); });
+  MenuItemView* const sub_item = submenu->GetMenuItemAt(0);
+  sub_item->AppendMenuItem(11, u"Subitem.One");
+
+  // Put the parent menu onscreen, far from the monitor edges so the submenu
+  // never flips sides, so that `sub_item` has valid screen bounds.
+  const gfx::Rect parent_bounds(900, 100, 200, 40);
+  ShowSubmenu(submenu, [&](auto& params) {
+    params.bounds = parent_bounds;
+    params.bounds.Inset(-submenu->GetScrollViewContainer()->GetInsets());
+  });
+
+  const MenuBoundsOptions options = {
+      .monitor_bounds = gfx::Rect(0, 0, 2000, 2000),
+      .menu_size = GetPreferredSizeForSubmenu(*sub_item->GetSubmenu())};
+
+  ui::OwnedWindowAnchor anchor;
+  const gfx::Rect bubble_bounds_without_background =
+      CalculateBubbleMenuBoundsWithoutInsets(options, sub_item);
+  const gfx::Rect bounds_without_background =
+      CalculateMenuBounds(options, sub_item);
+
+  constexpr int kHorizontalMargin = 12;
+  constexpr int kTopPadding = 4;
+  MenuItemView::MenuItemBackground background(
+      ui::kColorMenuBackground, /*top_radius=*/0, /*bottom_radius=*/0,
+      kHorizontalMargin);
+  background.top_padding = kTopPadding;
+  sub_item->SetMenuItemBackground(background);
+  EXPECT_EQ(
+      sub_item->GetHighlightInsets(),
+      gfx::Insets::TLBR(kTopPadding, kHorizontalMargin, 0, kHorizontalMargin));
+
+  // The submenu opens towards the trailing side: right in LTR, left in RTL. In
+  // either case, it moves towards the parent by the highlight's horizontal
+  // inset, and down by the highlight's top inset.
+  const int expected_dx =
+      base::i18n::IsRTL() ? kHorizontalMargin : -kHorizontalMargin;
+
+  const gfx::Rect bubble_bounds_with_background =
+      CalculateBubbleMenuBoundsWithoutInsets(options, sub_item, &anchor);
+  EXPECT_EQ(bubble_bounds_with_background.x(),
+            bubble_bounds_without_background.x() + expected_dx);
+  EXPECT_EQ(bubble_bounds_with_background.y(),
+            bubble_bounds_without_background.y() + kTopPadding);
+  EXPECT_EQ(anchor.anchor_rect, CalculateExpectedMenuAnchorRect(sub_item));
+  const gfx::Rect item_bounds = sub_item->GetBoundsInScreen();
+  EXPECT_EQ(anchor.anchor_rect,
+            gfx::Rect(item_bounds.x() + kHorizontalMargin,
+                      item_bounds.y() + kTopPadding,
+                      item_bounds.width() - 2 * kHorizontalMargin, 1));
+
+  const gfx::Rect bounds_with_background =
+      CalculateMenuBounds(options, sub_item, &anchor);
+  EXPECT_EQ(bounds_with_background.x(),
+            bounds_without_background.x() + expected_dx);
+  EXPECT_EQ(bounds_with_background.y(),
+            bounds_without_background.y() + kTopPadding);
+  EXPECT_EQ(anchor.anchor_rect, CalculateExpectedMenuAnchorRect(sub_item));
+
+  submenu->Close();
+}
+
 // Test that a menu that was originally drawn below the anchor does not get
 // squished or move above the anchor when it grows vertically and horizontally
 // beyond the monitor bounds.
 TEST_F(MenuControllerTest, GrowingMenuMovesLaterallyNotVertically) {
+  CreateMenu();
   // We can't know the position of windows in Wayland. Thus, this case is not
   // valid for Wayland.
   if (ShouldIgnoreScreenBoundsForMenus()) {
@@ -2466,13 +2838,15 @@ TEST_F(MenuControllerTest, GrowingMenuMovesLaterallyNotVertically) {
 // This tests that mouse moved events from the initial position of the mouse
 // when the menu was shown don't select the menu item at the mouse position.
 TEST_F(MenuControllerTest, MouseAtMenuItemOnShow) {
+  // Don't show menu yet; cursor is positioned before running the menu.
+  CreateMenu({.show = false});
   // Most tests create an already shown menu but this test needs one that's
   // not shown, so it can show it. The mouse position is remembered when
   // the menu is shown.
   auto menu_item = std::make_unique<MenuItemView>(menu_delegate());
   const MenuItemView* const first_item = menu_item->AppendMenuItem(1, u"One");
   menu_item->AppendMenuItem(2, u"Two");
-  menu_item->set_controller(menu_controller());
+  menu_item->SetController(menu_controller());
 
   // Move the mouse to where the first menu item will be shown,
   // and show the menu.
@@ -2504,9 +2878,7 @@ TEST_F(MenuControllerTest, MouseAtMenuItemOnShow) {
 // Tests that when an asynchronous menu receives a cancel event, that it
 // closes.
 TEST_F(MenuControllerTest, AsynchronousCancelEvent) {
-  ExitMenuRun();
-  menu_controller()->Run(owner(), nullptr, menu_item(), gfx::Rect(),
-                         MenuAnchorPosition::kTopLeft);
+  CreateMenu();
   EXPECT_EQ(MenuController::ExitType::kNone, menu_controller()->exit_type());
   ui::CancelModeEvent cancel_event;
   event_generator()->Dispatch(&cancel_event);
@@ -2514,9 +2886,7 @@ TEST_F(MenuControllerTest, AsynchronousCancelEvent) {
 }
 
 TEST_F(MenuControllerTest, WidgetStateChangeCancelsMenu) {
-  ExitMenuRun();
-  menu_controller()->Run(owner(), nullptr, menu_item(), gfx::Rect(),
-                         MenuAnchorPosition::kTopLeft);
+  CreateMenu();
   EXPECT_TRUE(showing());
   EXPECT_EQ(MenuController::ExitType::kNone, menu_controller()->exit_type());
   owner()->SetFullscreen(true);
@@ -2526,7 +2896,7 @@ TEST_F(MenuControllerTest, WidgetStateChangeCancelsMenu) {
 
 // TODO(pkasting): The test below fails most of the time on Wayland; not clear
 // it's important to support this case.
-#if BUILDFLAG(ENABLE_DESKTOP_AURA) && !BUILDFLAG(SUPPORTS_OZONE_WAYLAND)
+#if BUILDFLAG(ENABLE_DESKTOP_AURA)
 class DesktopMenuControllerTest : public MenuControllerTest {
  public:
   // MenuControllerTest:
@@ -2540,16 +2910,23 @@ class DesktopMenuControllerTest : public MenuControllerTest {
 // MenuPreTargetHandler. Having neither parent nor context pointers when
 // creating a Widget is only valid in desktop Aura.
 TEST_F(DesktopMenuControllerTest, RunWithoutWidgetDoesntCrash) {
-  ExitMenuRun();
+  // Don't show menu yet; test runs menu with null owner widget.
+  CreateMenu({.show = false});
+#if BUILDFLAG(IS_OZONE)
+  if (::ui::OzonePlatform::RunningOnWaylandForTest()) {
+    GTEST_SKIP() << "Fails on Wayland";
+  }
+#endif
   menu_controller()->Run(nullptr, nullptr, menu_item(), gfx::Rect(),
                          MenuAnchorPosition::kTopLeft);
 }
-#endif  // BUILDFLAG(ENABLE_DESKTOP_AURA) && !BUILDFLAG(SUPPORTS_OZONE_WAYLAND)
+#endif  // BUILDFLAG(ENABLE_DESKTOP_AURA)
 
 // Tests that if a MenuController is destroying during drag/drop, and another
 // MenuController becomes active, that the exiting of drag does not cause a
 // crash.
 TEST_F(MenuControllerTest, MenuControllerReplacedDuringDrag) {
+  CreateMenu();
   // Build the menu so that the appropriate root window is available to set
   // the drag drop client on.
   AddButtonMenuItems(/*single_child=*/false);
@@ -2565,6 +2942,7 @@ TEST_F(MenuControllerTest, MenuControllerReplacedDuringDrag) {
 // destroy the MenuController. On Windows and Linux this destruction also
 // destroys the Widget used for drag-and-drop, thereby ending the drag.
 TEST_F(MenuControllerTest, CancelAllDuringDrag) {
+  CreateMenu();
   // Build the menu so that the appropriate root window is available to set
   // the drag drop client on.
   AddButtonMenuItems(/*single_child=*/false);
@@ -2577,6 +2955,7 @@ TEST_F(MenuControllerTest, CancelAllDuringDrag) {
 
 // Tests that capture is restored to the submenu after a drag and drop.
 TEST_F(MenuControllerTest, RestoreCaptureAfterDrag) {
+  CreateMenu();
   // Build the menu so that the appropriate root window is available to set
   // the drag drop client on.
   AddButtonMenuItems(/*single_child=*/false);
@@ -2592,12 +2971,19 @@ TEST_F(MenuControllerTest, RestoreCaptureAfterDrag) {
 
   // TODO(crbug.com/375959961): For X11, the menu is closed on drag completion
   // because the native widget's state is not properly updated.
-  EXPECT_NE(base_host->HasCapture(), BUILDFLAG(SUPPORTS_OZONE_X11));
+  bool expected_capture = true;
+#if BUILDFLAG(IS_OZONE)
+  if (ui::OzonePlatform::RunningOnX11ForTest()) {
+    expected_capture = false;
+  }
+#endif
+  EXPECT_EQ(base_host->HasCapture(), expected_capture);
 }
 
 // Tests that capture is not restored to the submenu after a drag and drop where
 // the submenu is no longer showing.
 TEST_F(MenuControllerTest, DontRestoreCaptureOnHiddenHostAfterDrag) {
+  CreateMenu();
   // Build the menu so that the appropriate root window is available to set
   // the drag drop client on.
   AddButtonMenuItems(/*single_child=*/false);
@@ -2616,6 +3002,7 @@ TEST_F(MenuControllerTest, DontRestoreCaptureOnHiddenHostAfterDrag) {
 // Tests that capture is not given to the submenu after drag and drop if the
 // submenu didn't have capture before.
 TEST_F(MenuControllerTest, HostWithoutCaptureAfterDrag) {
+  CreateMenu();
   // Build the menu so that the appropriate root window is available to set
   // the drag drop client on.
   AddButtonMenuItems(/*single_child=*/false);
@@ -2634,9 +3021,7 @@ TEST_F(MenuControllerTest, HostWithoutCaptureAfterDrag) {
 // Tests that when releasing the ref on ViewsDelegate and MenuController is
 // deleted, that shutdown occurs without crashing.
 TEST_F(MenuControllerTest, DestroyedDuringViewsRelease) {
-  ExitMenuRun();
-  menu_controller()->Run(owner(), nullptr, menu_item(), gfx::Rect(),
-                         MenuAnchorPosition::kTopLeft);
+  CreateMenu();
   TestDestroyedDuringViewsRelease();
 }
 
@@ -2645,6 +3030,7 @@ TEST_F(MenuControllerTest, DestroyedDuringViewsRelease) {
 // that a request to relaunch the context menu is received, and that
 // subsequently pressing ESC does not crash the browser.
 TEST_F(MenuControllerTest, RepostEventToEmptyMenuItem) {
+  CreateMenu();
   // Setup a submenu. Additionally hook up appropriate Widget and View
   // containers, with bounds, so that hit testing works.
   ShowSubmenu();
@@ -2675,7 +3061,7 @@ TEST_F(MenuControllerTest, RepostEventToEmptyMenuItem) {
   auto nested_menu_delegate_1 = std::make_unique<test::TestMenuDelegate>();
   auto nested_menu_item_1 =
       std::make_unique<MenuItemView>(nested_menu_delegate_1.get());
-  nested_menu_item_1->set_controller(menu_controller());
+  nested_menu_item_1->SetController(menu_controller());
   SubmenuView* const nested_menu_submenu = nested_menu_item_1->CreateSubmenu();
   ShowSubmenu(nested_menu_submenu);
   menu_host_for_submenu(nested_menu_submenu)
@@ -2728,7 +3114,7 @@ TEST_F(MenuControllerTest, RepostEventToEmptyMenuItem) {
   auto nested_menu_delegate_2 = std::make_unique<test::TestMenuDelegate>();
   auto nested_menu_item_2 =
       std::make_unique<MenuItemView>(nested_menu_delegate_2.get());
-  nested_menu_item_2->set_controller(menu_controller());
+  nested_menu_item_2->SetController(menu_controller());
   auto nested_controller_delegate_2 =
       std::make_unique<TestMenuControllerDelegate>();
   menu_controller()->AddNestedDelegate(nested_controller_delegate_2.get());
@@ -2752,6 +3138,7 @@ TEST_F(MenuControllerTest, RepostEventToEmptyMenuItem) {
 // empty folder causes issues.
 TEST_F(MenuControllerTest,
        TopLevelBookmarkFolderContextMenuShouldNotDismissFolder) {
+  CreateMenu();
   // Override the platform property to force
   // PlatformSetsParentForNonTopLevelWindows()
   // to return true for this test.
@@ -2777,7 +3164,7 @@ TEST_F(MenuControllerTest,
   // Create context menu
   auto context_menu = std::make_unique<MenuItemView>(menu_delegate());
   context_menu->AppendMenuItem(1, u"Action");
-  context_menu->set_controller(menu_controller());
+  context_menu->SetController(menu_controller());
 
   auto context_delegate = std::make_unique<TestMenuControllerDelegate>();
   menu_controller()->AddNestedDelegate(context_delegate.get());
@@ -2810,6 +3197,7 @@ TEST_F(MenuControllerTest,
 // When the mouse leaves the menu while still in the process of dragging
 // the menu item view highlight should turn off
 TEST_F(MenuControllerTest, DragFromViewIntoMenuAndExit) {
+  CreateMenu();
   auto drag_view = std::make_unique<View>();
   drag_view->SetBounds(0, 500, 100, 100);
   const gfx::Point press_location = drag_view->GetLocalBounds().CenterPoint();
@@ -2848,6 +3236,9 @@ TEST_F(MenuControllerTest, DragFromViewIntoMenuAndExit) {
 // Tests that |MenuHost::InitParams| are correctly forwarded to the created
 // |aura::Window|.
 TEST_F(MenuControllerTest, AuraWindowIsInitializedWithMenuHostInitParams) {
+  // Don't show menu yet; test manually invokes ShowSubmenu with custom
+  // InitParams.
+  CreateMenu({.show = false});
   constexpr gfx::Rect kAnchorRect(1, 5, 2, 5);
   ShowSubmenu(nullptr, [anchor_rect = kAnchorRect](auto& params) {
     params.owned_window_anchor.anchor_rect = anchor_rect;
@@ -2862,8 +3253,11 @@ TEST_F(MenuControllerTest, AuraWindowIsInitializedWithMenuHostInitParams) {
 // Tests that |aura::Window| has the correct properties when a context menu is
 // shown.
 TEST_F(MenuControllerTest, ContextMenuInitializesAuraWindowWhenShown) {
+  // Don't show menu yet; test runs a context menu with custom anchor bounds.
+  CreateMenu({.show = false});
   // Checking that context menu properties are calculated correctly.
-  MenuBoundsOptions options = {.menu_anchor = MenuAnchorPosition::kTopLeft};
+  MenuBoundsOptions options;
+  options.menu_anchor = MenuAnchorPosition::kTopLeft;
   SetUpMenuControllerForCalculateBounds(options, menu_item());
   menu_controller()->Run(owner(), nullptr, menu_item(), options.anchor_bounds,
                          options.menu_anchor, ui::mojom::MenuSourceType::kNone,
@@ -2910,11 +3304,13 @@ TEST_F(MenuControllerTest, ContextMenuInitializesAuraWindowWhenShown) {
 // Tests that |aura::Window| has the correct properties when a root or a child
 // menu is shown.
 TEST_F(MenuControllerTest, RootAndChildMenusInitializeAuraWindowWhenShown) {
+  // Don't show menu yet; test configures custom anchor bounds before running.
+  CreateMenu({.show = false});
   // Checking that root menu properties are calculated correctly.
   SubmenuView* const submenu = menu_item()->GetSubmenu();
-  MenuBoundsOptions options = {
-      .menu_size = GetPreferredSizeForSubmenu(*submenu),
-      .menu_anchor = MenuAnchorPosition::kTopLeft};
+  MenuBoundsOptions options;
+  options.menu_size = GetPreferredSizeForSubmenu(*submenu);
+  options.menu_anchor = MenuAnchorPosition::kTopLeft;
   SetUpMenuControllerForCalculateBounds(options, menu_item());
   menu_controller()->Run(owner(), nullptr, menu_item(), options.anchor_bounds,
                          options.menu_anchor);
@@ -2975,6 +3371,7 @@ TEST_F(MenuControllerTest, RootAndChildMenusInitializeAuraWindowWhenShown) {
 // registered by checking if the TestMenuControllerDelegate received the signal
 // that the menu should be closed.
 TEST_F(MenuControllerTest, RegisterClickWithChildViews) {
+  CreateMenu();
   DestroyMenuControllerOnMenuClosed(menu_controller_delegate());
   ShowSubmenu();
   SubmenuView* submenu = menu_item()->GetSubmenu();
@@ -3009,17 +3406,189 @@ TEST_F(MenuControllerTest, RegisterClickWithChildViews) {
   DestroyMenuControllerDelegate();
 }
 
+// Gesture twin of RegisterClickWithChildViews: a tap on an item with child
+// views activates it only when the item opts in, exactly like a click.
+TEST_F(MenuControllerTest, RegisterGestureTapWithChildViews) {
+  CreateMenu();
+  DestroyMenuControllerOnMenuClosed(menu_controller_delegate());
+  ShowSubmenu();
+  SubmenuView* submenu = menu_item()->GetSubmenu();
+  MenuItemView* first_menu_item = submenu->GetMenuItemAt(0);
+  first_menu_item->AddChildView(std::make_unique<View>());
+  const gfx::Point location = first_menu_item->bounds().CenterPoint();
+
+  ProcessGestureEvent(
+      submenu,
+      ui::GestureEvent(location.x(), location.y(), 0, ui::EventTimeForNow(),
+                       ui::GestureEventDetails(ui::EventType::kGestureTap)));
+  EXPECT_EQ(menu_controller_delegate()->on_menu_closed_called(), 0);
+
+  first_menu_item->SetTriggerActionWithNonIconChildViews(true);
+  ProcessGestureEvent(
+      submenu,
+      ui::GestureEvent(location.x(), location.y(), 0, ui::EventTimeForNow(),
+                       ui::GestureEventDetails(ui::EventType::kGestureTap)));
+  EXPECT_EQ(menu_controller_delegate()->on_menu_closed_called(), 1);
+  DestroyMenuControllerDelegate();
+}
+
+namespace {
+
+// A small row decoration, such as an icon: targetable, but ignores gestures.
+class GestureCountingView : public View {
+  METADATA_HEADER(GestureCountingView, View)
+
+ public:
+  int gesture_count() const { return gesture_count_; }
+
+  // View:
+  void OnGestureEvent(ui::GestureEvent* event) override { ++gesture_count_; }
+
+ private:
+  int gesture_count_ = 0;
+};
+
+BEGIN_METADATA(GestureCountingView)
+END_METADATA
+
+struct DecorationAboveButton {
+  raw_ptr<GestureCountingView> decoration;
+  raw_ptr<LabelButton> button;
+};
+
+// Puts a 16x16 decoration at the bottom edge of `upper` and a button that fills
+// `lower`, the item right below it. Each press of the button increments
+// `clicks`.
+DecorationAboveButton AddDecorationAboveButton(MenuItemView* upper,
+                                               MenuItemView* lower,
+                                               int* clicks) {
+  upper->SetTitle(std::u16string());
+  View* upper_row = upper->AddChildView(std::make_unique<View>());
+  upper_row->SetPreferredSize(gfx::Size(200, 30));
+  auto* decoration =
+      upper_row->AddChildView(std::make_unique<GestureCountingView>());
+  decoration->SetBounds(10, 14, 16, 16);
+
+  lower->SetTitle(std::u16string());
+  View* lower_row = lower->AddChildView(std::make_unique<View>());
+  lower_row->SetPreferredSize(gfx::Size(200, 30));
+  auto* button = lower_row->AddChildView(std::make_unique<LabelButton>(
+      base::BindRepeating([](int* clicks) { ++*clicks; }, clicks), u"Button"));
+  button->SetBounds(0, 0, 200, 30);
+  return {decoration, button};
+}
+
+// A point inside `button`, just below its top edge, under `decoration`'s
+// column.
+gfx::Point PointNearTopOfButton(const DecorationAboveButton& views) {
+  return gfx::Point(views.decoration->bounds().CenterPoint().x(), 2);
+}
+
+// A 50x50 finger box centered on `point` in root view coordinates, the size
+// Aura gives a touch without a radius.
+gfx::Rect FingerBoxAt(const gfx::Point& point) {
+  gfx::Rect box(point, gfx::Size());
+  box.Outset(25);
+  return box;
+}
+
+}  // namespace
+
+// A finger tap goes to the view under the tap point, like a mouse click, even
+// when the finger box covers a small view in the row above. Otherwise that
+// view, which ignores the tap, steals it, and the controller only sees the
+// container row of the button.
+TEST_F(MenuControllerTest, GestureTapWithFingerBoxTargetsViewUnderPoint) {
+  CreateMenu();
+  SubmenuView* const submenu = menu_item()->GetSubmenu();
+  int clicks = 0;
+  const DecorationAboveButton views = AddDecorationAboveButton(
+      submenu->GetMenuItemAt(0), submenu->GetMenuItemAt(1), &clicks);
+  ShowSubmenu();
+  Widget* const widget = submenu->GetWidget();
+  widget->LayoutRootViewIfNecessary();
+
+  const gfx::Point point = View::ConvertPointToTarget(
+      views.button, widget->GetRootView(), PointNearTopOfButton(views));
+  const gfx::Rect finger_box = FingerBoxAt(point);
+  // The decoration is mostly inside the finger box, which makes it a
+  // candidate for rect-based targeting.
+  ASSERT_GE(PercentCoveredBy(views.decoration->ConvertRectToWidget(
+                                 views.decoration->GetLocalBounds()),
+                             finger_box),
+            0.6f);
+
+  for (const ui::EventType type :
+       {ui::EventType::kGestureTapDown, ui::EventType::kGestureTap}) {
+    ui::GestureEventDetails details(type);
+    details.set_bounding_box(gfx::RectF(finger_box));
+    ui::GestureEvent event(point.x(), point.y(), ui::EF_NONE,
+                           ui::EventTimeForNow(), details);
+    widget->OnGestureEvent(&event);
+  }
+
+  EXPECT_EQ(clicks, 1);
+  EXPECT_EQ(views.decoration->gesture_count(), 0);
+}
+
+// Same as GestureTapWithFingerBoxTargetsViewUnderPoint, but with real touch
+// events and a touch radius, through the gesture recognizer.
+TEST_F(MenuControllerTest, TouchTapWithRadiusTargetsViewUnderPoint) {
+  CreateMenu();
+  SubmenuView* const submenu = menu_item()->GetSubmenu();
+  int clicks = 0;
+  const DecorationAboveButton views = AddDecorationAboveButton(
+      submenu->GetMenuItemAt(0), submenu->GetMenuItemAt(1), &clicks);
+  ShowSubmenu();
+  submenu->GetWidget()->LayoutRootViewIfNecessary();
+  ui::GestureConfiguration* const gesture_config =
+      ui::GestureConfiguration::GetInstance();
+  const float old_default_radius = gesture_config->default_radius();
+  gesture_config->set_default_radius(25);
+
+  gfx::Point point = PointNearTopOfButton(views);
+  View::ConvertPointToScreen(views.button, &point);
+  event_generator()->SetTouchRadius(25, 25);
+  event_generator()->PressTouch(point);
+  event_generator()->ReleaseTouch();
+  gesture_config->set_default_radius(old_default_radius);
+
+  EXPECT_EQ(clicks, 1);
+  EXPECT_EQ(views.decoration->gesture_count(), 0);
+}
+
+// Mouse twin of the tests above. Mouse targeting is point-based, so this
+// passes with or without rect-based gesture targeting.
+TEST_F(MenuControllerTest, ClickNearTopOfButtonUnderDecorationPressesButton) {
+  CreateMenu();
+  SubmenuView* const submenu = menu_item()->GetSubmenu();
+  int clicks = 0;
+  const DecorationAboveButton views = AddDecorationAboveButton(
+      submenu->GetMenuItemAt(0), submenu->GetMenuItemAt(1), &clicks);
+  ShowSubmenu();
+  submenu->GetWidget()->LayoutRootViewIfNecessary();
+
+  gfx::Point point = PointNearTopOfButton(views);
+  View::ConvertPointToScreen(views.button, &point);
+  event_generator()->MoveMouseTo(point);
+  event_generator()->ClickLeftButton();
+
+  EXPECT_EQ(clicks, 1);
+}
+
 #endif  // defined(USE_AURA)
 
 // Tests that having the MenuController deleted during OnMousePressed does not
 // cause a crash. ASAN bots should not detect use-after-free in
 // MenuController.
 TEST_F(MenuControllerTest, NoUseAfterFreeWhenMenuCanceledOnMousePress) {
+  // Don't show menu yet; test configures nested submenu before running.
+  CreateMenu({.show = false});
   DestroyMenuControllerOnMenuClosed(menu_controller_delegate());
 
   // Creating own MenuItem for a minimal test environment.
   auto item = std::make_unique<MenuItemView>(menu_delegate());
-  item->set_controller(menu_controller());
+  item->SetController(menu_controller());
   item->SetBounds(0, 0, 50, 50);
 
   SubmenuView* const submenu = item->CreateSubmenu();
@@ -3043,7 +3612,261 @@ TEST_F(MenuControllerTest, NoUseAfterFreeWhenMenuCanceledOnMousePress) {
   submenu->Close();
 }
 
+// Tests that having the MenuController deleted from an accessibility observer
+// while handling a mouse move does not cause a crash. ASAN bots should not
+// detect use-after-free in MenuController.
+TEST_F(MenuControllerTest, MenuControllerDestroyedDuringMouseMove) {
+  CreateMenu();
+  ShowSubmenu();
+  SubmenuView* const submenu = menu_item()->GetSubmenu();
+  SetPendingStateItem(submenu->GetMenuItemAt(0));
+
+  CallbackOnAXEventObserver observer(
+      ax::mojom::Event::kActiveDescendantChanged,
+      base::BindLambdaForTesting([this] { DestroyMenuController(); }));
+
+  // Moving the mouse over a different item changes the selection, which fires
+  // accessibility events. The observer above synchronously deletes the
+  // controller while the move is being handled.
+  const gfx::Point location = submenu->GetMenuItemAt(1)->bounds().CenterPoint();
+  ProcessMouseMoved(
+      submenu, ui::MouseEvent(ui::EventType::kMouseMoved, location, location,
+                              ui::EventTimeForNow(), 0, 0));
+  EXPECT_TRUE(observer.fired());
+}
+
+// Tests that OnDragUpdated handles the controller being synchronously
+// destroyed by an accessibility observer reacting to the selection change.
+// Should not crash in ASAN.
+TEST_F(MenuControllerTest, DragUpdateWithControllerDeletedDuringSelection) {
+  CreateMenu();
+  MenuItemView* const item_with_buttons =
+      AddButtonMenuItems(/*single_child=*/true);
+  SubmenuView* const submenu = menu_item()->GetSubmenu();
+  GET_CHILD_BUTTON(button, item_with_buttons, 0);
+
+  // Select the item containing the button and make the button hot-tracked so
+  // that the next selection change clears it and updates the submenu's active
+  // descendant.
+  SetPendingStateItem(item_with_buttons);
+  SetHotTrackedButton(button);
+
+  // Destroy the controller as a side effect of the active descendant changing
+  // during the selection update.
+  CallbackOnAXEventObserver observer(
+      ax::mojom::Event::kActiveDescendantChanged,
+      base::BindLambdaForTesting([this]() { DestroyMenuController(); }));
+
+  // Dispatch a drag update at a point outside any menu item so that
+  // OnDragUpdated selects the root item, triggering the selection change.
+  ui::OSExchangeData drop_data;
+  const gfx::PointF location(-1, -1);
+  const ui::DropTargetEvent target_event(drop_data, location, location,
+                                         ui::DragDropTypes::DRAG_MOVE);
+  menu_controller()->OnDragUpdated(submenu, target_event);
+
+  EXPECT_TRUE(observer.fired());
+  EXPECT_EQ(nullptr, menu_controller());
+}
+
+// Tests that SelectItemAndOpenSubmenu handles the controller being
+// synchronously destroyed by an accessibility observer reacting to the
+// selection change. Should not crash in ASAN.
+TEST_F(MenuControllerTest,
+       SelectItemAndOpenSubmenuWithControllerDeletedDuringSelection) {
+  CreateMenu();
+  MenuItemView* const item_with_buttons =
+      AddButtonMenuItems(/*single_child=*/true);
+  SubmenuView* const submenu = menu_item()->GetSubmenu();
+  GET_CHILD_BUTTON(button, item_with_buttons, 0);
+
+  // Select the item containing the button and make the button hot-tracked so
+  // that the next selection change clears it and updates the submenu's active
+  // descendant.
+  SetPendingStateItem(item_with_buttons);
+  SetHotTrackedButton(button);
+
+  // Destroy the controller as a side effect of the active descendant changing
+  // during the selection update.
+  CallbackOnAXEventObserver observer(
+      ax::mojom::Event::kActiveDescendantChanged,
+      base::BindLambdaForTesting([this]() { DestroyMenuController(); }));
+
+  // Selecting a different (leaf) item clears the hot-tracked button, firing the
+  // active descendant change that destroys the controller mid-selection.
+  menu_controller()->SelectItemAndOpenSubmenu(submenu->GetMenuItemAt(0));
+
+  EXPECT_TRUE(observer.fired());
+  EXPECT_EQ(nullptr, menu_controller());
+}
+
+// Tests that MenuChildrenChanged handles the controller being synchronously
+// destroyed by an accessibility observer reacting to the selection change.
+// Should not crash in ASAN.
+TEST_F(MenuControllerTest,
+       MenuChildrenChangedWithControllerDeletedDuringSelection) {
+  CreateMenu();
+  MenuItemView* const item_with_buttons =
+      AddButtonMenuItems(/*single_child=*/true);
+  GET_CHILD_BUTTON(button, item_with_buttons, 0);
+
+  SetPendingStateItem(item_with_buttons);
+  SetHotTrackedButton(button);
+
+  CallbackOnAXEventObserver observer(
+      ax::mojom::Event::kActiveDescendantChanged,
+      base::BindLambdaForTesting([this]() { DestroyMenuController(); }));
+
+  // Reselecting the changed item (the root) clears the hot-tracked button and
+  // fires the active descendant change that destroys the controller
+  // mid-selection.
+  MenuChildrenChanged(menu_item());
+
+  EXPECT_TRUE(observer.fired());
+  EXPECT_EQ(nullptr, menu_controller());
+}
+
+// Tests that SetInitialHotTrackedView (reached via keyboard navigation into an
+// open submenu) handles the controller being synchronously destroyed by an
+// accessibility observer reacting to the selection change. Should not crash in
+// ASAN.
+TEST_F(MenuControllerTest,
+       SetInitialHotTrackedViewWithControllerDeletedDuringSelection) {
+  CreateMenu();
+  // Give the root a submenu item with a child so arrow navigation moves the
+  // selection into the submenu via SetInitialHotTrackedView().
+  MenuItemView* const submenu_item = menu_item()->AppendSubMenu(10, u"Submenu");
+  submenu_item->AppendMenuItem(11, u"Child");
+  MenuItemView* const item_with_buttons =
+      AddButtonMenuItems(/*single_child=*/true);
+  GET_CHILD_BUTTON(button, item_with_buttons, 0);
+  ShowSubmenu(submenu_item->GetSubmenu());
+
+  // Select the submenu item (with its submenu open) and hot-track a sibling's
+  // button so the next selection change clears it and fires the active
+  // descendant change.
+  SetPendingStateItem(submenu_item);
+  SetHotTrackedButton(button);
+
+  CallbackOnAXEventObserver observer(
+      ax::mojom::Event::kActiveDescendantChanged,
+      base::BindLambdaForTesting([this]() { DestroyMenuController(); }));
+
+  // Arrow-down moves the selection into the open submenu, whose SetSelection()
+  // clears the hot-tracked button and destroys the controller mid-selection.
+  IncrementSelection();
+
+  EXPECT_TRUE(observer.fired());
+  EXPECT_EQ(nullptr, menu_controller());
+}
+
+// Tests that OpenSubmenuChangeSelectionIfCan (reached via the right-arrow key)
+// handles the controller being synchronously destroyed by an accessibility
+// observer reacting to the selection change. Should not crash in ASAN.
+TEST_F(MenuControllerTest,
+       OpenSubmenuChangeSelectionIfCanWithControllerDeletedDuringSelection) {
+  CreateMenu();
+  MenuItemView* const submenu_item = menu_item()->AppendSubMenu(10, u"Submenu");
+  submenu_item->AppendMenuItem(11, u"Child");
+  MenuItemView* const item_with_buttons =
+      AddButtonMenuItems(/*single_child=*/true);
+  GET_CHILD_BUTTON(button, item_with_buttons, 0);
+  ShowSubmenu(submenu_item->GetSubmenu());
+
+  // Select the submenu item without opening its submenu, and hot-track a
+  // sibling's button so that opening the submenu clears it and fires the active
+  // descendant change.
+  SetPendingStateItem(submenu_item, /*submenu_open=*/false);
+  SetHotTrackedButton(button);
+
+  CallbackOnAXEventObserver observer(
+      ax::mojom::Event::kActiveDescendantChanged,
+      base::BindLambdaForTesting([this]() { DestroyMenuController(); }));
+
+  // Right-arrow opens the submenu via OpenSubmenuChangeSelectionIfCan(), whose
+  // first SetSelection() clears the hot-tracked button and destroys the
+  // controller mid-selection.
+  DispatchKey(ui::VKEY_RIGHT);
+
+  EXPECT_TRUE(observer.fired());
+  EXPECT_EQ(nullptr, menu_controller());
+}
+
+TEST_F(MenuControllerTest, IncrementSelectionUseAfterFreeViaActiveDescendant) {
+  CreateMenu();
+  MenuItemView* const item_with_buttons = AddButtonMenuItems(false);
+  SetPendingStateItem(item_with_buttons);
+
+  CallbackOnAXEventObserver observer(
+      ax::mojom::Event::kActiveDescendantChanged,
+      base::BindLambdaForTesting([this]() { DestroyMenuController(); }));
+
+  IncrementSelection();
+
+  EXPECT_TRUE(observer.fired());
+  EXPECT_EQ(nullptr, menu_controller());
+}
+
+TEST_F(MenuControllerTest,
+       SetHotTrackedButtonWithControllerDeletedDuringActiveDescendant) {
+  CreateMenu();
+  MenuItemView* const item_with_buttons = AddButtonMenuItems(true);
+  GET_CHILD_BUTTON(button, item_with_buttons, 0);
+  SetPendingStateItem(item_with_buttons);
+
+  CallbackOnAXEventObserver observer(
+      ax::mojom::Event::kActiveDescendantChanged,
+      base::BindLambdaForTesting([this]() { DestroyMenuController(); }));
+
+  SetHotTrackedButton(button);
+
+  EXPECT_TRUE(observer.fired());
+  EXPECT_EQ(nullptr, menu_controller());
+}
+
+TEST_F(MenuControllerTest, CloseSubmenuWithControllerDeletedDuringSelection) {
+  CreateMenu();
+  MenuItemView* const submenu_item = menu_item()->AppendSubMenu(10, u"Submenu");
+  MenuItemView* const child_item = submenu_item->AppendMenuItem(11, u"Child");
+  MenuItemView* const item_with_buttons = AddButtonMenuItems(true);
+  GET_CHILD_BUTTON(button, item_with_buttons, 0);
+  ShowSubmenu(submenu_item->GetSubmenu());
+
+  SetState(submenu_item);
+  SetPendingStateItem(child_item);
+  SetHotTrackedButton(button);
+
+  CallbackOnAXEventObserver observer(
+      ax::mojom::Event::kActiveDescendantChanged,
+      base::BindLambdaForTesting([this]() { DestroyMenuController(); }));
+
+  ui::AXActionData action_data;
+  action_data.action = ax::mojom::Action::kCollapse;
+  submenu_item->HandleAccessibleAction(action_data);
+
+  EXPECT_TRUE(observer.fired());
+  EXPECT_EQ(nullptr, menu_controller());
+}
+
+TEST_F(MenuControllerTest, SelectByCharWithControllerDeletedDuringSelection) {
+  CreateMenu();
+  MenuItemView* const item_with_buttons = AddButtonMenuItems(true);
+  GET_CHILD_BUTTON(button, item_with_buttons, 0);
+  SetPendingStateItem(item_with_buttons);
+  SetHotTrackedButton(button);
+
+  CallbackOnAXEventObserver observer(
+      ax::mojom::Event::kActiveDescendantChanged,
+      base::BindLambdaForTesting([this]() { DestroyMenuController(); }));
+
+  SelectByChar('t');
+
+  EXPECT_TRUE(observer.fired());
+  EXPECT_EQ(nullptr, menu_controller());
+}
+
 TEST_F(MenuControllerTest, SetSelectionIndices_MenuItemsOnly) {
+  CreateMenu();
   SubmenuView* const submenu = menu_item()->GetSubmenu();
   MenuItemView* const item1 = submenu->GetMenuItemAt(0);
   MenuItemView* const item2 = submenu->GetMenuItemAt(1);
@@ -3071,6 +3894,7 @@ TEST_F(MenuControllerTest, SetSelectionIndices_MenuItemsOnly) {
 
 TEST_F(MenuControllerTest,
        SetSelectionIndices_MenuItemsOnly_SkipHiddenAndDisabled) {
+  CreateMenu();
   SubmenuView* const submenu = menu_item()->GetSubmenu();
   MenuItemView* const item1 = submenu->GetMenuItemAt(0);
   item1->SetEnabled(false);
@@ -3091,6 +3915,7 @@ TEST_F(MenuControllerTest,
 }
 
 TEST_F(MenuControllerTest, SetSelectionIndices_Buttons) {
+  CreateMenu();
   AddButtonMenuItems(/*single_child=*/false);
   SubmenuView* const submenu = menu_item()->GetSubmenu();
   const MenuItemView* const item1 = submenu->GetMenuItemAt(0);
@@ -3134,6 +3959,7 @@ TEST_F(MenuControllerTest, SetSelectionIndices_Buttons) {
 }
 
 TEST_F(MenuControllerTest, SetSelectionIndices_Buttons_SkipHiddenAndDisabled) {
+  CreateMenu();
   AddButtonMenuItems(/*single_child=*/false);
   SubmenuView* const submenu = menu_item()->GetSubmenu();
   const MenuItemView* const item1 = submenu->GetMenuItemAt(0);
@@ -3171,6 +3997,7 @@ TEST_F(MenuControllerTest, SetSelectionIndices_Buttons_SkipHiddenAndDisabled) {
 }
 
 TEST_F(MenuControllerTest, SetSelectionIndices_NestedButtons) {
+  CreateMenu();
   SubmenuView* const submenu = menu_item()->GetSubmenu();
   const MenuItemView* const item1 = submenu->GetMenuItemAt(0);
   const MenuItemView* const item2 = submenu->GetMenuItemAt(1);
@@ -3221,6 +4048,7 @@ TEST_F(MenuControllerTest, SetSelectionIndices_NestedButtons) {
 }
 
 TEST_F(MenuControllerTest, AccessibleProperties) {
+  CreateMenu();
   SubmenuView* const submenu = menu_item()->GetSubmenu();
   MenuScrollViewContainer* scroll_view_container =
       submenu->GetScrollViewContainer();
@@ -3231,6 +4059,7 @@ TEST_F(MenuControllerTest, AccessibleProperties) {
 }
 
 TEST_F(MenuControllerTest, SetSelectionIndices_ChildrenChanged) {
+  CreateMenu();
   AddButtonMenuItems(/*single_child=*/false);
   SubmenuView* const submenu = menu_item()->GetSubmenu();
   MenuItemView* const item1 = submenu->GetMenuItemAt(0);
@@ -3285,10 +4114,8 @@ TEST_F(MenuControllerTest, SetSelectionIndices_ChildrenChanged) {
 // Tests that a menu opened asynchronously, will notify its
 // MenuControllerDelegate when accessibility performs a do default action.
 TEST_F(MenuControllerTest, AccessibilityDoDefaultCallsAccept) {
-  views::test::DisableMenuClosureAnimations();
+  CreateMenu();
 
-  menu_controller()->Run(owner(), nullptr, menu_item(), gfx::Rect(),
-                         MenuAnchorPosition::kTopLeft);
   EXPECT_EQ(0, menu_controller_delegate()->on_menu_closed_called());
 
   MenuItemView* const accepted = menu_item()->GetSubmenu()->GetMenuItemAt(0);
@@ -3306,9 +4133,8 @@ TEST_F(MenuControllerTest, AccessibilityDoDefaultCallsAccept) {
 // Test that the kSelectedChildrenChanged event is emitted on
 // the root menu item when the selected menu item changes.
 TEST_F(MenuControllerTest, AccessibilityEmitsSelectChildrenChanged) {
+  CreateMenu();
   const test::AXEventCounter ax_counter(views::AXUpdateNotifier::Get());
-  menu_controller()->Run(owner(), nullptr, menu_item(), gfx::Rect(),
-                         MenuAnchorPosition::kTopLeft);
   EXPECT_EQ(ax_counter.GetCount(ax::mojom::Event::kSelectedChildrenChanged), 0);
 
   // Arrow down to select an item checking the event has been emitted.
@@ -3316,10 +4142,13 @@ TEST_F(MenuControllerTest, AccessibilityEmitsSelectChildrenChanged) {
   EXPECT_EQ(ax_counter.GetCount(ax::mojom::Event::kSelectedChildrenChanged), 1);
 
   DispatchKey(ui::VKEY_DOWN);
-  EXPECT_EQ(ax_counter.GetCount(ax::mojom::Event::kSelectedChildrenChanged), 2);
+  EXPECT_EQ(ax_counter.GetCount(ax::mojom::Event::kSelectedChildrenChanged), 3);
 }
 
 TEST_F(MenuControllerTest, AccessibilityEmitsMenuOpenedClosedEvents) {
+  // Don't show menu yet; test verifies accessibility counts before menu is
+  // opened.
+  CreateMenu({.show = false});
   const test::AXEventCounter ax_counter(views::AXUpdateNotifier::Get());
   EXPECT_EQ(0, ax_counter.GetCount(ax::mojom::Event::kMenuStart));
   EXPECT_EQ(0, ax_counter.GetCount(ax::mojom::Event::kMenuEnd));
@@ -3344,6 +4173,7 @@ TEST_F(MenuControllerTest, AccessibilityEmitsMenuOpenedClosedEvents) {
 // Test that in accessibility mode disabled menu items are taken into account
 // during items indices assignment.
 TEST_F(MenuControllerTest, AccessibilityDisabledItemsIndices) {
+  CreateMenu();
   const ::ui::ScopedAXModeSetter ax_mode_setter(ui::AXMode::kNativeAPIs);
 
   SubmenuView* const submenu = menu_item()->GetSubmenu();
@@ -3380,8 +4210,7 @@ TEST_F(MenuControllerTest, AccessibilityDisabledItemsIndices) {
 // window. This specific test case tries using cmd-ctrl-f, which normally
 // means "Fullscreen".
 TEST_F(MenuControllerTest, BrowserHotkeysCancelMenusAndAreRedispatched) {
-  menu_controller()->Run(owner(), nullptr, menu_item(), gfx::Rect(),
-                         MenuAnchorPosition::kTopLeft);
+  CreateMenu();
 
   int options = ui::EF_COMMAND_DOWN;
   ui::KeyEvent press_cmd(ui::EventType::kKeyPressed, ui::VKEY_COMMAND, options);
@@ -3406,6 +4235,8 @@ TEST_F(MenuControllerTest, BrowserHotkeysCancelMenusAndAreRedispatched) {
 // users release keys after opening a menu with a keyboard shortcut containing
 // multiple modifiers.
 TEST_F(MenuControllerTest, KeyReleaseDoesNotCancelMenu) {
+  // Don't show menu yet; test runs menu with kKeyboard source type.
+  CreateMenu({.show = false});
   // Open the menu (simulating that it was opened by a keyboard shortcut).
   menu_controller()->Run(owner(), nullptr, menu_item(), gfx::Rect(),
                          MenuAnchorPosition::kTopLeft,
@@ -3437,6 +4268,8 @@ TEST_F(MenuControllerTest, KeyReleaseDoesNotCancelMenu) {
 // This test verifies that pressing a new accelerator while a menu is open
 // still closes the menu as expected.
 TEST_F(MenuControllerTest, KeyPressWithModifierCancelsMenu) {
+  // Don't show menu yet; test runs menu with kKeyboard source type.
+  CreateMenu({.show = false});
   // Open the menu.
   menu_controller()->Run(owner(), nullptr, menu_item(), gfx::Rect(),
                          MenuAnchorPosition::kTopLeft,
@@ -3453,6 +4286,7 @@ TEST_F(MenuControllerTest, KeyPressWithModifierCancelsMenu) {
 #endif
 
 TEST_F(MenuControllerTest, SubmenuOpenByKey) {
+  CreateMenu();
   // Create a submenu.
   MenuItemView* const child_menu = menu_item()->GetSubmenu()->GetMenuItemAt(0);
   const SubmenuView* const submenu = child_menu->CreateSubmenu();
@@ -3476,9 +4310,7 @@ class ExecuteCommandWithoutClosingMenuTest : public MenuControllerTest {
   void SetUp() override {
     MenuControllerTest::SetUp();
 
-    views::test::DisableMenuClosureAnimations();
-    menu_controller()->Run(owner(), nullptr, menu_item(), gfx::Rect(),
-                           MenuAnchorPosition::kTopLeft);
+    CreateMenu();
 
     ShowSubmenu();
 
@@ -3539,6 +4371,7 @@ TEST_F(ExecuteCommandWithoutClosingMenuTest, OnReturnKey) {
 // Simple test to ensure child menu open direction is correctly set and
 // retrieved.
 TEST_F(MenuControllerTest, ChildMenuOpenDirectionStateUpdatesCorrectly) {
+  CreateMenu();
   // Before any open directions have been set, the leading direction should
   // be used as the default for any depth value.
   EXPECT_EQ(MenuController::MenuOpenDirection::kLeading,
@@ -3574,6 +4407,7 @@ TEST_F(MenuControllerTest, ChildMenuOpenDirectionStateUpdatesCorrectly) {
 }
 
 TEST_F(MenuControllerTest, MenuHostHasCorrectZOrderLevel) {
+  CreateMenu();
   ShowSubmenu();
   SubmenuView* const submenu = menu_item()->GetSubmenu();
   MenuHost* const host = menu_host_for_submenu(submenu);
@@ -3585,6 +4419,7 @@ TEST_F(MenuControllerTest, MenuHostHasCorrectZOrderLevel) {
 // Tests that updating an empty menu's children, while the "empty item"
 // placeholder is selected correctly transfers selection to the parent.
 TEST_F(MenuControllerTest, RemoveEmptyMenuMenuItemWhileSelected) {
+  CreateMenu();
   views::MenuItemView* const root_menu = menu_item();
   OpenMenu(root_menu);
 
@@ -3616,6 +4451,8 @@ TEST_F(MenuControllerTest, RemoveEmptyMenuMenuItemWhileSelected) {
 }
 
 TEST_F(MenuControllerTest, FirstMenuItemSelectedWhenOpenedFromKeyboard) {
+  // Don't show menu yet; test runs menu with kKeyboard source type.
+  CreateMenu({.show = false});
   if (!PlatformStyle::kAutoSelectFirstMenuItemFromKeyboard) {
     GTEST_SKIP() << "Behavior not present on this platform";
   }
@@ -3638,6 +4475,8 @@ TEST_F(MenuControllerTest, FirstMenuItemSelectedWhenOpenedFromKeyboard) {
 }
 
 TEST_F(MenuControllerTest, NoItemSelectedWhenOpenedFromMouse) {
+  // Don't show menu yet; test runs menu with kMouse source type.
+  CreateMenu({.show = false});
   if (!PlatformStyle::kAutoSelectFirstMenuItemFromKeyboard) {
     GTEST_SKIP() << "Behavior not present on this platform";
   }
@@ -3661,6 +4500,8 @@ TEST_F(MenuControllerTest, NoItemSelectedWhenOpenedFromMouse) {
 
 TEST_F(MenuControllerTest,
        FirstMenuItemButtonHotTrackedWhenOpenedFromKeyboard) {
+  // Don't show menu yet; test runs menu with kKeyboard source type.
+  CreateMenu({.show = false});
   if (!PlatformStyle::kAutoSelectFirstMenuItemFromKeyboard) {
     GTEST_SKIP() << "Behavior not present on this platform";
   }
@@ -3693,6 +4534,8 @@ TEST_F(MenuControllerTest,
 
 TEST_F(MenuControllerTest,
        FirstMenuItemButtonNotHotTrackedWhenOpenedFromMouse) {
+  // Don't show menu yet; test runs menu with kMouse source type.
+  CreateMenu({.show = false});
   if (!PlatformStyle::kAutoSelectFirstMenuItemFromKeyboard) {
     GTEST_SKIP() << "Behavior not present on this platform";
   }
@@ -3726,6 +4569,7 @@ TEST_F(MenuControllerTest,
 // (keyboard-initiated). Verifies that MenuDelegate::ShowContextMenu is called
 // with the currently selected menu item as source.
 TEST_F(MenuControllerTest, ContextMenuShownOnAppsKey) {
+  CreateMenu();
   // Ensure menu is open and a selection exists.
   ShowSubmenu();
   SubmenuView* const submenu = menu_item()->GetSubmenu();
@@ -3744,6 +4588,7 @@ TEST_F(MenuControllerTest, ContextMenuShownOnAppsKey) {
 
 // Pressing Shift+F10 should show the context menu for the selected item
 TEST_F(MenuControllerTest, ContextMenuShownOnShiftF10Key) {
+  CreateMenu();
   // Ensure menu is open and a selection exists.
   ShowSubmenu();
   SubmenuView* const submenu = menu_item()->GetSubmenu();
@@ -3764,8 +4609,7 @@ TEST_F(MenuControllerTest, ContextMenuShownOnShiftF10Key) {
 // Test that the active descendant on the SubmenuView is updated to the
 // selected menu item when selection changes.
 TEST_F(MenuControllerTest, ActiveDescendantUpdatedOnMenuItemSelection) {
-  menu_controller()->Run(owner(), nullptr, menu_item(), gfx::Rect(),
-                         MenuAnchorPosition::kTopLeft);
+  CreateMenu();
 
   SubmenuView* const submenu = menu_item()->GetSubmenu();
   const MenuItemView* const item1 = submenu->GetMenuItemAt(0);
@@ -3801,6 +4645,7 @@ TEST_F(MenuControllerTest, ActiveDescendantUpdatedOnMenuItemSelection) {
 // Test that the active descendant on the SubmenuView is updated to the
 // hot-tracked button when a button inside a menu item is hot tracked.
 TEST_F(MenuControllerTest, ActiveDescendantUpdatedOnHotButtonSet) {
+  CreateMenu();
   AddButtonMenuItems(/*single_child=*/false);
   SubmenuView* const submenu = menu_item()->GetSubmenu();
 
@@ -3845,6 +4690,7 @@ TEST_F(MenuControllerTest, ActiveDescendantUpdatedOnHotButtonSet) {
 // Test that when the hot button is cleared, the active descendant is restored
 // to the selected menu item.
 TEST_F(MenuControllerTest, ActiveDescendantRestoredWhenHotButtonCleared) {
+  CreateMenu();
   AddButtonMenuItems(/*single_child=*/false);
   SubmenuView* const submenu = menu_item()->GetSubmenu();
   const MenuItemView* const item_with_buttons = submenu->GetMenuItemAt(4);
@@ -3884,9 +4730,8 @@ TEST_F(MenuControllerTest, ActiveDescendantRestoredWhenHotButtonCleared) {
 // Test that the kActiveDescendantChanged event is emitted when the selection
 // changes.
 TEST_F(MenuControllerTest, ActiveDescendantChangedEventOnSelection) {
+  CreateMenu();
   const test::AXEventCounter ax_counter(views::AXUpdateNotifier::Get());
-  menu_controller()->Run(owner(), nullptr, menu_item(), gfx::Rect(),
-                         MenuAnchorPosition::kTopLeft);
   EXPECT_EQ(ax_counter.GetCount(ax::mojom::Event::kActiveDescendantChanged), 0);
 
   // Arrow down to select an item, verifying the event is emitted.
@@ -3900,6 +4745,7 @@ TEST_F(MenuControllerTest, ActiveDescendantChangedEventOnSelection) {
 // Test that the kActiveDescendantChanged event is emitted when the hot button
 // changes.
 TEST_F(MenuControllerTest, ActiveDescendantChangedEventOnHotButton) {
+  CreateMenu();
   const test::AXEventCounter ax_counter(views::AXUpdateNotifier::Get());
   AddButtonMenuItems(/*single_child=*/false);
   SubmenuView* const submenu = menu_item()->GetSubmenu();
@@ -3934,9 +4780,48 @@ TEST_F(MenuControllerTest, ActiveDescendantChangedEventOnHotButton) {
             count_before_clear);
 }
 
+// Test that hot-tracking in-menu buttons continues to send selection events in
+// addition to updating the active descendant. Windows screen readers use the
+// native event mapped from kSelection to announce button-like menu controls.
+TEST_F(MenuControllerTest, HotButtonSendsSelectionEvent) {
+  CreateMenu();
+  const test::AXEventCounter ax_counter(views::AXUpdateNotifier::Get());
+  AddButtonMenuItems(/*single_child=*/false);
+  SubmenuView* const submenu = menu_item()->GetSubmenu();
+
+  const View* const buttons_view = submenu->children()[4];
+  ASSERT_NE(nullptr, buttons_view);
+  GET_CHILD_BUTTON(button1, buttons_view, 0);
+  GET_CHILD_BUTTON(button2, buttons_view, 1);
+
+  SelectByChar('f');
+  EXPECT_EQ(4, pending_state_item()->GetCommand());
+
+  const int selection_count_before_hot_button =
+      ax_counter.GetCount(ax::mojom::Event::kSelection);
+  IncrementSelection();
+  EXPECT_EQ(button1, hot_button());
+  EXPECT_GT(ax_counter.GetCount(ax::mojom::Event::kSelection),
+            selection_count_before_hot_button);
+
+  const int selection_count_before_next_hot_button =
+      ax_counter.GetCount(ax::mojom::Event::kSelection);
+  IncrementSelection();
+  EXPECT_EQ(button2, hot_button());
+  EXPECT_GT(ax_counter.GetCount(ax::mojom::Event::kSelection),
+            selection_count_before_next_hot_button);
+
+  ui::AXNodeData submenu_data;
+  submenu->GetViewAccessibility().GetAccessibleNodeData(&submenu_data);
+  EXPECT_EQ(submenu_data.GetIntAttribute(
+                ax::mojom::IntAttribute::kActivedescendantId),
+            button2->GetViewAccessibility().GetUniqueId());
+}
+
 // Regression test for crbug.com/487373990. Verifies that drop target pointers
 // are cleared when the target MenuItemView is destroyed.
 TEST_F(MenuControllerTest, DropTargetClearedWhenEmptyMenuItemDestroyed) {
+  CreateMenu();
   MenuItemView* const submenu_item = menu_item()->AppendSubMenu(10, u"Submenu");
 
   // Populate the empty submenu with an EmptyMenuMenuItem placeholder.
@@ -3964,6 +4849,835 @@ TEST_F(MenuControllerTest, DropTargetClearedWhenEmptyMenuItemDestroyed) {
 
   EXPECT_EQ(GetDropTarget(), nullptr);
   EXPECT_EQ(GetSubmenuDropItem(submenu), nullptr);
+}
+
+TEST_F(MenuControllerTest, GetForOwnerWidgetAndCancelAllActive) {
+  EXPECT_EQ(nullptr, MenuController::GetForOwnerWidget(owner()));
+  EXPECT_EQ(nullptr, MenuController::GetActiveInstance());
+
+  CreateMenu();
+  EXPECT_EQ(menu_controller(), MenuController::GetForOwnerWidget(owner()));
+  EXPECT_EQ(menu_controller(), MenuController::GetActiveInstance());
+
+  MenuController::CancelAllActive();
+  EXPECT_EQ(MenuController::ExitType::kAll, menu_controller()->exit_type());
+}
+
+TEST_F(MenuControllerTest, SelectChildButtonViewByMnemonic) {
+  if (!MenuConfig::instance().use_mnemonics) {
+    GTEST_SKIP() << "Mnemonics are not enabled on this platform";
+  }
+
+  CreateMenu();
+  SetHasMnemonics(true);
+  MenuItemView* const buttons_item = AddButtonMenuItems(/*single_child=*/false);
+  SubmenuView* const submenu = menu_item()->GetSubmenu();
+  SubmenuView* const root_submenu = menu_item()->GetSubmenu();
+  root_submenu->GetMenuItemAt(0)->SetTitle(u"&One");
+  const View* const buttons_view = submenu->children()[4];
+  ASSERT_NE(nullptr, buttons_view);
+  GET_CHILD_BUTTON(button1, buttons_view, 0);
+  GET_CHILD_BUTTON(button2, buttons_view, 1);
+  GET_CHILD_BUTTON(button3, buttons_view, 2);
+
+  int button1_clicks = 0;
+  int button2_clicks = 0;
+  int button3_clicks = 0;
+  button1->SetCallback(base::BindRepeating([](int* count) { ++(*count); },
+                                           base::Unretained(&button1_clicks)));
+  button2->SetCallback(base::BindRepeating([](int* count) { ++(*count); },
+                                           base::Unretained(&button2_clicks)));
+  button3->SetCallback(base::BindRepeating([](int* count) { ++(*count); },
+                                           base::Unretained(&button3_clicks)));
+
+  button1->SetProperty(kMenuMnemonicKey, u'z');
+  button2->SetProperty(kMenuMnemonicKey, u'o');
+  button3->SetProperty(kMenuMnemonicKey, u'o');
+
+  // Unique match on button1 via mnemonic 'z' hot-tracks and activates button1.
+  SelectByChar('z');
+  EXPECT_EQ(buttons_item, pending_state_item());
+  EXPECT_EQ(button1, hot_button());
+  EXPECT_EQ(1, button1_clicks);
+
+  // Multiple matches: item 1 has mnemonic 'o', button2 has mnemonic 'o', and
+  // button3 has mnemonic 'o'. Pressing 'o' cycles from the currently
+  // hot-tracked button1 to button2 -> button3 -> item 1 without triggering any
+  // button.
+  SelectByChar('o');
+  EXPECT_EQ(buttons_item, pending_state_item());
+  EXPECT_EQ(button2, hot_button());
+  EXPECT_EQ(0, button2_clicks);
+
+  SelectByChar('o');
+  EXPECT_EQ(buttons_item, pending_state_item());
+  EXPECT_EQ(button3, hot_button());
+  EXPECT_EQ(0, button3_clicks);
+
+  // Wrap around back to item 1.
+  SelectByChar('o');
+  EXPECT_EQ(1, pending_state_item()->GetCommand());
+  EXPECT_EQ(nullptr, hot_button());
+
+  // Next 'o' advances to button2 again.
+  SelectByChar('o');
+  EXPECT_EQ(buttons_item, pending_state_item());
+  EXPECT_EQ(button2, hot_button());
+  EXPECT_EQ(0, button2_clicks);
+}
+
+TEST_F(MenuControllerTest, SelectChildButtonViewWithSubmenuByMnemonic) {
+  if (!MenuConfig::instance().use_mnemonics) {
+    GTEST_SKIP() << "Mnemonics are not enabled on this platform";
+  }
+
+  CreateMenu();
+  SetHasMnemonics(true);
+  MenuItemView* const buttons_item = AddButtonMenuItems(/*single_child=*/true);
+  SubmenuView* const submenu = menu_item()->GetSubmenu();
+  const View* const buttons_view = submenu->children()[4];
+  ASSERT_NE(nullptr, buttons_view);
+  GET_CHILD_BUTTON(button1, buttons_view, 0);
+
+  MenuItemView* const anchored_submenu =
+      menu_item()->AppendSubMenu(6, std::u16string());
+  anchored_submenu->SetVisible(false);
+  MenuItemView* const sub_item = anchored_submenu->AppendMenuItem(7, u"About");
+  anchored_submenu->SetAnchorView(button1);
+
+  button1->SetProperty(kMenuMnemonicKey, u'e');
+
+  // Pressing 'e' should open the anchored submenu and select its first item.
+  SelectByChar('e');
+  EXPECT_TRUE(anchored_submenu->SubmenuIsShowing());
+  EXPECT_EQ(sub_item, pending_state_item());
+  EXPECT_EQ(buttons_item, buttons_item);
+
+  anchored_submenu->SetAnchorView(nullptr);
+}
+
+TEST_F(MenuControllerTest, DragBetweenButtonsAndMenuItems) {
+  MenuController::TurnOffMenuSelectionHoldForTest();
+  CreateMenu();
+  menu_delegate()->set_should_execute_command_without_closing_menu(true);
+  menu_delegate()->set_should_drag_activate_child_buttons(true);
+  AddButtonMenuItems(/*single_child=*/false);
+  SubmenuView* const submenu = menu_item()->GetSubmenu();
+  const View* const buttons_view = submenu->children()[4];
+  ASSERT_NE(nullptr, buttons_view);
+  GET_CHILD_BUTTON(button1, buttons_view, 0);
+  GET_CHILD_BUTTON(button2, buttons_view, 1);
+  MenuItemView* const item1 = submenu->GetMenuItemAt(0);
+
+  int button1_clicks = 0;
+  int button2_clicks = 0;
+  button1->SetCallback(base::BindRepeating([](int* count) { ++(*count); },
+                                           base::Unretained(&button1_clicks)));
+  button2->SetCallback(base::BindRepeating([](int* count) { ++(*count); },
+                                           base::Unretained(&button2_clicks)));
+
+  const gfx::Point loc1 = View::ConvertPointToTarget(
+      button1, submenu, button1->GetLocalBounds().CenterPoint());
+  const gfx::Point loc2 = View::ConvertPointToTarget(
+      button2, submenu, button2->GetLocalBounds().CenterPoint());
+  const gfx::Point loc_item1 = item1->bounds().CenterPoint();
+
+  // 1. Drag from button1 to button2 and release: activates button2.
+  ProcessMousePressed(
+      submenu, ui::MouseEvent(ui::EventType::kMousePressed, loc1, loc1,
+                              ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON,
+                              ui::EF_LEFT_MOUSE_BUTTON));
+  EXPECT_EQ(button1, hot_button());
+
+  ProcessMouseDragged(
+      submenu, ui::MouseEvent(ui::EventType::kMouseDragged, loc2, loc2,
+                              ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON,
+                              ui::EF_LEFT_MOUSE_BUTTON));
+  EXPECT_EQ(button2, hot_button());
+
+  ProcessMouseReleased(
+      submenu, ui::MouseEvent(ui::EventType::kMouseReleased, loc2, loc2,
+                              ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON,
+                              ui::EF_LEFT_MOUSE_BUTTON));
+  EXPECT_EQ(0, button1_clicks);
+  EXPECT_EQ(1, button2_clicks);
+
+  // 2. Drag from item1 to button1 and release: activates button1.
+  ProcessMousePressed(
+      submenu,
+      ui::MouseEvent(ui::EventType::kMousePressed, loc_item1, loc_item1,
+                     ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON,
+                     ui::EF_LEFT_MOUSE_BUTTON));
+  EXPECT_EQ(item1, pending_state_item());
+
+  ProcessMouseDragged(
+      submenu, ui::MouseEvent(ui::EventType::kMouseDragged, loc1, loc1,
+                              ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON,
+                              ui::EF_LEFT_MOUSE_BUTTON));
+  EXPECT_EQ(button1, hot_button());
+
+  ProcessMouseReleased(
+      submenu, ui::MouseEvent(ui::EventType::kMouseReleased, loc1, loc1,
+                              ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON,
+                              ui::EF_LEFT_MOUSE_BUTTON));
+  EXPECT_EQ(1, button1_clicks);
+
+  // 3. Drag from button1 to item1 and release: activates item1.
+  ProcessMousePressed(
+      submenu, ui::MouseEvent(ui::EventType::kMousePressed, loc1, loc1,
+                              ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON,
+                              ui::EF_LEFT_MOUSE_BUTTON));
+  EXPECT_EQ(button1, hot_button());
+
+  ProcessMouseDragged(
+      submenu,
+      ui::MouseEvent(ui::EventType::kMouseDragged, loc_item1, loc_item1,
+                     ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON,
+                     ui::EF_LEFT_MOUSE_BUTTON));
+  EXPECT_EQ(nullptr, hot_button());
+  EXPECT_EQ(item1, pending_state_item());
+
+  ProcessMouseReleased(
+      submenu,
+      ui::MouseEvent(ui::EventType::kMouseReleased, loc_item1, loc_item1,
+                     ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON,
+                     ui::EF_LEFT_MOUSE_BUTTON));
+  EXPECT_EQ(1, menu_delegate()->execute_command_id());
+}
+
+TEST_F(MenuControllerTest, DragBetweenButtonsDefaultDoesNotActivate) {
+  MenuController::TurnOffMenuSelectionHoldForTest();
+  CreateMenu();
+  menu_delegate()->set_should_execute_command_without_closing_menu(true);
+  // Default is ShouldDragActivateChildButtons() == false.
+  ASSERT_FALSE(menu_delegate()->ShouldDragActivateChildButtons());
+  AddButtonMenuItems(/*single_child=*/false);
+  SubmenuView* const submenu = menu_item()->GetSubmenu();
+  const View* const buttons_view = submenu->children()[4];
+  ASSERT_NE(nullptr, buttons_view);
+  GET_CHILD_BUTTON(button1, buttons_view, 0);
+  GET_CHILD_BUTTON(button2, buttons_view, 1);
+
+  int button1_clicks = 0;
+  int button2_clicks = 0;
+  button1->SetCallback(base::BindRepeating([](int* count) { ++(*count); },
+                                           base::Unretained(&button1_clicks)));
+  button2->SetCallback(base::BindRepeating([](int* count) { ++(*count); },
+                                           base::Unretained(&button2_clicks)));
+
+  const gfx::Point loc1 = View::ConvertPointToTarget(
+      button1, submenu, button1->GetLocalBounds().CenterPoint());
+  const gfx::Point loc2 = View::ConvertPointToTarget(
+      button2, submenu, button2->GetLocalBounds().CenterPoint());
+
+  // Drag from button1 to button2 and release: button2 is NOT activated because
+  // the drag click was cancelled on button1, preserving default button
+  // behavior.
+  ProcessMousePressed(
+      submenu, ui::MouseEvent(ui::EventType::kMousePressed, loc1, loc1,
+                              ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON,
+                              ui::EF_LEFT_MOUSE_BUTTON));
+  ProcessMouseDragged(
+      submenu, ui::MouseEvent(ui::EventType::kMouseDragged, loc2, loc2,
+                              ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON,
+                              ui::EF_LEFT_MOUSE_BUTTON));
+  ProcessMouseReleased(
+      submenu, ui::MouseEvent(ui::EventType::kMouseReleased, loc2, loc2,
+                              ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON,
+                              ui::EF_LEFT_MOUSE_BUTTON));
+  EXPECT_EQ(0, button1_clicks);
+  EXPECT_EQ(0, button2_clicks);
+}
+
+TEST_F(MenuControllerTest, DragFromMenuItemToButtonDefaultDoesNotActivate) {
+  MenuController::TurnOffMenuSelectionHoldForTest();
+  CreateMenu();
+  menu_delegate()->set_should_execute_command_without_closing_menu(true);
+  // Default is ShouldDragActivateChildButtons() == false.
+  ASSERT_FALSE(menu_delegate()->ShouldDragActivateChildButtons());
+  AddButtonMenuItems(/*single_child=*/false);
+  SubmenuView* const submenu = menu_item()->GetSubmenu();
+  const View* const buttons_view = submenu->children()[4];
+  ASSERT_NE(nullptr, buttons_view);
+  GET_CHILD_BUTTON(button1, buttons_view, 0);
+  MenuItemView* const item1 = submenu->GetMenuItemAt(0);
+
+  int button1_clicks = 0;
+  button1->SetCallback(base::BindRepeating([](int* count) { ++(*count); },
+                                           base::Unretained(&button1_clicks)));
+
+  const gfx::Point loc_item1 = item1->bounds().CenterPoint();
+  const gfx::Point loc1 = View::ConvertPointToTarget(
+      button1, submenu, button1->GetLocalBounds().CenterPoint());
+
+  // Drag from item1 to button1 and release: button1 is NOT activated when
+  // ShouldDragActivateChildButtons is false, and this must not crash.
+  ProcessMousePressed(
+      submenu,
+      ui::MouseEvent(ui::EventType::kMousePressed, loc_item1, loc_item1,
+                     ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON,
+                     ui::EF_LEFT_MOUSE_BUTTON));
+  EXPECT_EQ(item1, pending_state_item());
+
+  ProcessMouseDragged(
+      submenu, ui::MouseEvent(ui::EventType::kMouseDragged, loc1, loc1,
+                              ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON,
+                              ui::EF_LEFT_MOUSE_BUTTON));
+  EXPECT_EQ(nullptr, hot_button());
+
+  ProcessMouseReleased(
+      submenu, ui::MouseEvent(ui::EventType::kMouseReleased, loc1, loc1,
+                              ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON,
+                              ui::EF_LEFT_MOUSE_BUTTON));
+  EXPECT_EQ(0, button1_clicks);
+}
+
+namespace {
+
+// Replaces the title of `item` with a focusable Textfield and returns it.
+Textfield* AddTextfieldToMenuItem(MenuItemView* item) {
+  item->SetTitle(std::u16string());
+  auto* const textfield = item->AddChildView(std::make_unique<Textfield>());
+  textfield->SetBoundsRect(gfx::Rect(0, 0, 80, 20));
+  textfield->GetViewAccessibility().SetName(u"Search");
+  return textfield;
+}
+
+}  // namespace
+
+// Keyboard focus, key routing, and traversal for a Textfield that shares a
+// menu item with a button.
+TEST_F(MenuControllerTest, MenuHostedTextfieldKeyboardNavigation) {
+  CreateMenu({.show = false});
+  SubmenuView* const submenu = menu_item()->GetSubmenu();
+  MenuItemView* const first_item = submenu->GetMenuItemAt(0);
+  MenuItemView* const last_item = submenu->GetMenuItemAt(3);
+  Textfield* const textfield = AddTextfieldToMenuItem(first_item);
+  auto* const sibling_button = first_item->AddChildView(
+      std::make_unique<LabelButton>(Button::PressedCallback(), u"Action"));
+  sibling_button->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+  menu_controller()->Run(owner(), /*button_controller=*/nullptr, menu_item(),
+                         gfx::Rect(), MenuAnchorPosition::kTopLeft,
+                         ui::mojom::MenuSourceType::kKeyboard);
+  const ui::ScopedAXModeSetter ax_mode_setter(ui::AXMode::kNativeAPIs);
+  const test::AXEventCounter ax_counter(views::AXUpdateNotifier::Get());
+  auto active_descendant_id = [&] {
+    ui::AXNodeData data;
+    submenu->GetViewAccessibility().GetAccessibleNodeData(&data);
+    return data.GetIntAttribute(ax::mojom::IntAttribute::kActivedescendantId);
+  };
+  // Returns true if the menu consumed `event`, false if it only marked it
+  // handled so the InputMethod can still insert or compose.
+  auto consumed = [&](ui::KeyEvent event) {
+    const ui::PostDispatchAction action =
+        menu_controller()->OnWillDispatchKeyEvent(&event);
+    EXPECT_TRUE(event.handled());
+    return action == ui::POST_DISPATCH_NONE && event.stopped_propagation();
+  };
+
+  // Opening from the keyboard never focuses the textfield, so mnemonics keep
+  // working; Windows pre-selects `first_item` for screen readers.
+  EXPECT_EQ(views::PlatformStyle::kAutoSelectFirstMenuItemFromKeyboard,
+            first_item->IsSelected());
+  EXPECT_FALSE(textfield->HasFocus());
+
+  DispatchKey(ui::VKEY_DOWN);
+  ASSERT_TRUE(textfield->HasFocus());
+  EXPECT_TRUE(menu_controller()->HasFocusedTextfield());
+  EXPECT_EQ(nullptr, hot_button());
+  EXPECT_EQ(1, ax_counter.GetCount(ax::mojom::Event::kFocus, textfield));
+  EXPECT_EQ(textfield->GetViewAccessibility().GetUniqueId(),
+            active_descendant_id());
+
+  // Editing keys, including Shift+Down, go to the textfield.
+  textfield->SetText(u"ab");
+  DispatchKey(ui::VKEY_BACK);
+  EXPECT_EQ(u"a", textfield->GetText());
+  DispatchKeyWithFlags(ui::VKEY_DOWN, /*alt=*/false, /*shift=*/true,
+                       /*control_or_command=*/false, /*caps_lock=*/false);
+  EXPECT_TRUE(textfield->HasFocus());
+  EXPECT_EQ(first_item, pending_state_item());
+
+  // Unconsumed Return and Tab stop at the menu; key presses stay available to
+  // the InputMethod without reaching the owner widget.
+  EXPECT_FALSE(consumed(
+      ui::KeyEvent(ui::EventType::kKeyPressed, ui::VKEY_PROCESSKEY, 0)));
+  EXPECT_FALSE(
+      consumed(ui::KeyEvent(ui::EventType::kKeyPressed, ui::VKEY_C, 0)));
+  EXPECT_TRUE(
+      consumed(ui::KeyEvent(ui::EventType::kKeyPressed, ui::VKEY_RETURN, 0)));
+  EXPECT_TRUE(
+      consumed(ui::KeyEvent(ui::EventType::kKeyPressed, ui::VKEY_TAB, 0)));
+
+  // Character events are typed into the textfield by the menu, once.
+  EXPECT_TRUE(consumed(
+      ui::KeyEvent::FromCharacter(u'c', ui::VKEY_C, ui::DomCode::NONE, 0)));
+  EXPECT_EQ(u"ac", textfield->GetText());
+
+  // Keys the IME passes through mid-composition are not consumed, since that
+  // resets the composition; Escape cancels the composition, not the menu.
+  ui::CompositionText composition;
+  composition.text = u"x";
+  textfield->SetCompositionText(composition);
+  for (const ui::KeyboardCode key :
+       {ui::VKEY_DOWN, ui::VKEY_UP, ui::VKEY_RETURN, ui::VKEY_TAB}) {
+    SCOPED_TRACE(key);
+    EXPECT_FALSE(consumed(ui::KeyEvent(ui::EventType::kKeyPressed, key, 0)));
+    EXPECT_TRUE(textfield->HasCompositionText());
+    EXPECT_EQ(first_item, pending_state_item());
+  }
+  DispatchKey(ui::VKEY_ESCAPE);
+  EXPECT_FALSE(textfield->HasCompositionText());
+  EXPECT_EQ(MenuController::ExitType::kNone, menu_exit_type());
+
+  // Down moves to the sibling button, then the next item; Up comes back.
+  DispatchKey(ui::VKEY_DOWN);
+  EXPECT_FALSE(textfield->HasFocus());
+  EXPECT_EQ(sibling_button, hot_button());
+  EXPECT_EQ(sibling_button->GetViewAccessibility().GetUniqueId(),
+            active_descendant_id());
+  DispatchKey(ui::VKEY_DOWN);
+  EXPECT_EQ(nullptr, hot_button());
+  EXPECT_EQ(submenu->GetMenuItemAt(1), pending_state_item());
+  EXPECT_EQ(submenu->GetMenuItemAt(1)->GetViewAccessibility().GetUniqueId(),
+            active_descendant_id());
+  DispatchKey(ui::VKEY_UP);
+  EXPECT_EQ(sibling_button, hot_button());
+  DispatchKey(ui::VKEY_UP);
+  EXPECT_TRUE(textfield->HasFocus());
+  EXPECT_EQ(nullptr, hot_button());
+
+  // Home that lands on the textfield does not also move its caret.
+  DispatchKey(ui::VKEY_DOWN);
+  DispatchKey(ui::VKEY_DOWN);
+  DispatchKey(ui::VKEY_END);
+  ASSERT_EQ(last_item, pending_state_item());
+  textfield->SetText(u"ab");
+  textfield->SetSelectedRange(gfx::Range(1));
+  DispatchKey(ui::VKEY_HOME);
+  ASSERT_TRUE(textfield->HasFocus());
+  EXPECT_EQ(gfx::Range(1), textfield->GetSelectedRange());
+
+  DispatchKey(ui::VKEY_ESCAPE);
+  EXPECT_EQ(MenuController::ExitType::kAll, menu_exit_type());
+  EXPECT_FALSE(textfield->HasFocus());
+}
+
+// Mouse, wheel, and visibility changes around a focused Textfield keep focus
+// and screen-reader focus consistent.
+TEST_F(MenuControllerTest, MenuHostedTextfieldMouseAndVisibility) {
+  MenuController::TurnOffMenuSelectionHoldForTest();
+  CreateMenu({.show = false});
+  SubmenuView* const submenu = menu_item()->GetSubmenu();
+  MenuItemView* const first_item = submenu->GetMenuItemAt(0);
+  MenuItemView* const second_item = submenu->GetMenuItemAt(1);
+  Textfield* const textfield = AddTextfieldToMenuItem(first_item);
+  // A non-focusable button inside the textfield, like a search field's clear
+  // button.
+  auto* const inline_button = textfield->AddChildView(
+      std::make_unique<LabelButton>(Button::PressedCallback(), u"X"));
+  inline_button->SetFocusBehavior(View::FocusBehavior::NEVER);
+  auto* const sibling_button = first_item->AddChildView(
+      std::make_unique<LabelButton>(Button::PressedCallback(), u"Action"));
+  sibling_button->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+  menu_controller()->Run(owner(), /*button_controller=*/nullptr, menu_item(),
+                         gfx::Rect(), MenuAnchorPosition::kTopLeft,
+                         ui::mojom::MenuSourceType::kMouse);
+  // After layout, so the button sits inside the textfield and clear of its
+  // center.
+  inline_button->SetBoundsRect(
+      gfx::Rect(0, 0, textfield->width() / 4, textfield->height()));
+  const ui::ScopedAXModeSetter ax_mode_setter(ui::AXMode::kNativeAPIs);
+  const test::AXEventCounter ax_counter(views::AXUpdateNotifier::Get());
+  // Reads the popup focus override from whichever store the platform uses
+  // (AXPlatformNode with native accessibility, AXAuraObjCache otherwise).
+  auto has_popup_focus = [](View* view) {
+    return view->GetViewAccessibility().IsFocusedForTesting();
+  };
+  auto move_to = [&](const gfx::Point& loc, int flags = 0) {
+    ProcessMouseMoved(submenu,
+                      ui::MouseEvent(ui::EventType::kMouseMoved, loc, loc,
+                                     ui::EventTimeForNow(), flags, 0));
+  };
+  const gfx::Point tf_loc = View::ConvertPointToTarget(
+      textfield, submenu, textfield->GetLocalBounds().CenterPoint());
+  const gfx::Point second_loc = second_item->bounds().CenterPoint();
+  const gfx::Point outside(-50, -50);
+
+  // Clicking the textfield focuses it and selects its item.
+  ProcessMousePressed(
+      submenu, ui::MouseEvent(ui::EventType::kMousePressed, tf_loc, tf_loc,
+                              ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON,
+                              ui::EF_LEFT_MOUSE_BUTTON));
+  ProcessMouseReleased(
+      submenu, ui::MouseEvent(ui::EventType::kMouseReleased, tf_loc, tf_loc,
+                              ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON,
+                              ui::EF_LEFT_MOUSE_BUTTON));
+  ASSERT_TRUE(textfield->HasFocus());
+  EXPECT_EQ(first_item, pending_state_item());
+  EXPECT_EQ(1, ax_counter.GetCount(ax::mojom::Event::kFocus, textfield));
+#if !BUILDFLAG(IS_MAC)
+  // macOS skips the override while the app is inactive, as in SetSelection().
+  EXPECT_TRUE(has_popup_focus(textfield));
+#endif
+
+  // Hovering the inline button, wheel-scrolling over another item, and
+  // synthesized moves (e.g. from relayout while typing) keep focus.
+  move_to(View::ConvertPointToTarget(
+      inline_button, submenu, inline_button->GetLocalBounds().CenterPoint()));
+  EXPECT_TRUE(textfield->HasFocus());
+  EXPECT_EQ(nullptr, hot_button());
+  ProcessMouseWheel(
+      submenu,
+      ui::MouseWheelEvent(gfx::Vector2d(0, -ui::MouseWheelEvent::kWheelDelta),
+                          second_loc, second_loc, ui::EventTimeForNow(), 0, 0));
+  EXPECT_TRUE(textfield->HasFocus());
+  EXPECT_EQ(first_item, pending_state_item());
+  move_to(second_loc, ui::EF_IS_SYNTHESIZED);
+  EXPECT_TRUE(textfield->HasFocus());
+  EXPECT_EQ(first_item, pending_state_item());
+
+  // Leaving the menu keeps focus, the selection, and the popup focus override
+  // on the textfield.
+  move_to(outside);
+  EXPECT_EQ(first_item, pending_state_item());
+  EXPECT_TRUE(textfield->HasFocus());
+#if !BUILDFLAG(IS_MAC)
+  EXPECT_TRUE(has_popup_focus(textfield));
+#endif
+
+  // A real move to another item clears focus; Return on the textfield's item
+  // focuses it instead of accepting.
+  move_to(second_loc);
+  EXPECT_FALSE(textfield->HasFocus());
+  EXPECT_EQ(second_item, pending_state_item());
+  move_to(tf_loc);
+  EXPECT_FALSE(textfield->HasFocus());
+  DispatchKey(ui::VKEY_RETURN);
+  EXPECT_NE(MenuController::ExitType::kAll, menu_exit_type());
+  EXPECT_TRUE(textfield->HasFocus());
+  EXPECT_EQ(2, ax_counter.GetCount(ax::mojom::Event::kFocus, textfield));
+
+  // Down moves from the textfield to the sibling button and Up returns, also
+  // after the pointer leaves the menu.
+  move_to(outside);
+  EXPECT_TRUE(textfield->HasFocus());
+  DispatchKey(ui::VKEY_DOWN);
+  EXPECT_EQ(first_item, pending_state_item());
+  EXPECT_EQ(sibling_button, hot_button());
+  EXPECT_FALSE(textfield->HasFocus());
+  DispatchKey(ui::VKEY_UP);
+  ASSERT_TRUE(textfield->HasFocus());
+
+  // Hiding the textfield clears focus and the override without moving focus to
+  // the sibling.
+  textfield->SetVisible(false);
+  EXPECT_FALSE(textfield->HasFocus());
+  EXPECT_FALSE(sibling_button->HasFocus());
+  EXPECT_FALSE(has_popup_focus(textfield));
+
+  // Focus requested directly (by the hosting view or a gesture tap) while
+  // another item is selected moves the selection to the textfield's item.
+  textfield->SetVisible(true);
+  move_to(second_loc);
+  ASSERT_EQ(second_item, pending_state_item());
+  textfield->RequestFocus();
+  ASSERT_TRUE(textfield->HasFocus());
+  EXPECT_EQ(first_item, pending_state_item());
+  EXPECT_EQ(4, ax_counter.GetCount(ax::mojom::Event::kFocus, textfield));
+#if !BUILDFLAG(IS_MAC)
+  EXPECT_TRUE(has_popup_focus(textfield));
+#endif
+
+  menu_controller()->Cancel(MenuController::ExitType::kAll);
+  EXPECT_FALSE(has_popup_focus(textfield));
+}
+
+// A Textfield in a nested submenu takes focus and input. With
+// arrow_key_selection_wraps off (the macOS default), its submenu stops at the
+// boundaries like any other submenu.
+TEST_F(MenuControllerTest, MenuHostedTextfieldInNestedSubmenu) {
+  base::AutoReset<bool> disable_wrap(
+      &const_cast<MenuConfig&>(MenuConfig::instance())
+           .arrow_key_selection_wraps,
+      false);
+  CreateMenu({.show = false});
+  MenuItemView* const parent_item = menu_item()->GetSubmenu()->GetMenuItemAt(0);
+  MenuItemView* const nested_first =
+      parent_item->AppendMenuItem(101, std::u16string());
+  Textfield* const nested_textfield = AddTextfieldToMenuItem(nested_first);
+  MenuItemView* const nested_second =
+      parent_item->AppendMenuItem(102, u"Nested Two");
+  menu_controller()->Run(owner(), /*button_controller=*/nullptr, menu_item(),
+                         gfx::Rect(), MenuAnchorPosition::kTopLeft,
+                         ui::mojom::MenuSourceType::kNone);
+
+  DispatchKey(ui::VKEY_DOWN);
+  ASSERT_EQ(parent_item, pending_state_item());
+  DispatchKey(ui::VKEY_RIGHT);
+  ASSERT_EQ(nested_first, pending_state_item());
+  DispatchKey(ui::VKEY_DOWN);
+  ASSERT_TRUE(nested_textfield->HasFocus());
+  EXPECT_TRUE(menu_controller()->HasFocusedTextfield());
+  nested_textfield->SetText(u"xy");
+  DispatchKey(ui::VKEY_BACK);
+  EXPECT_EQ(u"x", nested_textfield->GetText());
+
+  DispatchKey(ui::VKEY_UP);
+  EXPECT_EQ(nested_first, pending_state_item());
+  EXPECT_TRUE(nested_textfield->HasFocus());
+
+  DispatchKey(ui::VKEY_DOWN);
+  EXPECT_EQ(nested_second, pending_state_item());
+  EXPECT_FALSE(nested_textfield->HasFocus());
+  EXPECT_FALSE(menu_controller()->HasFocusedTextfield());
+  DispatchKey(ui::VKEY_DOWN);
+  EXPECT_EQ(nested_second, pending_state_item());
+
+  menu_controller()->Cancel(MenuController::ExitType::kAll);
+}
+
+// Right-clicking a menu-hosted Textfield neither closes the menu nor blurs the
+// textfield.
+TEST_F(MenuControllerTest, MenuHostedTextfieldRightClickKeepsMenuOpen) {
+  MenuController::TurnOffMenuSelectionHoldForTest();
+  CreateMenu({.show = false});
+  SubmenuView* const submenu = menu_item()->GetSubmenu();
+  Textfield* const textfield =
+      AddTextfieldToMenuItem(submenu->GetMenuItemAt(0));
+  menu_controller()->Run(owner(), /*button_controller=*/nullptr, menu_item(),
+                         gfx::Rect(), MenuAnchorPosition::kTopLeft,
+                         ui::mojom::MenuSourceType::kNone);
+  DispatchKey(ui::VKEY_DOWN);
+  ASSERT_TRUE(textfield->HasFocus());
+
+  const gfx::Point tf_loc = View::ConvertPointToTarget(
+      textfield, submenu, textfield->GetLocalBounds().CenterPoint());
+  ProcessMousePressed(
+      submenu, ui::MouseEvent(ui::EventType::kMousePressed, tf_loc, tf_loc,
+                              ui::EventTimeForNow(), ui::EF_RIGHT_MOUSE_BUTTON,
+                              ui::EF_RIGHT_MOUSE_BUTTON));
+  ProcessMouseReleased(
+      submenu, ui::MouseEvent(ui::EventType::kMouseReleased, tf_loc, tf_loc,
+                              ui::EventTimeForNow(), ui::EF_RIGHT_MOUSE_BUTTON,
+                              ui::EF_RIGHT_MOUSE_BUTTON));
+  EXPECT_EQ(MenuController::ExitType::kNone, menu_exit_type());
+  EXPECT_TRUE(textfield->HasFocus());
+
+  menu_controller()->Cancel(MenuController::ExitType::kAll);
+}
+
+// Up arrow from a hot-tracked button that became disabled selects the last
+// enabled button in the item, as it did before menu-hosted Textfield support.
+TEST_F(MenuControllerTest, DecrementSelectionFromDisabledHotButton) {
+  CreateMenu();
+  AddButtonMenuItems(/*single_child=*/false);
+  SelectByChar('f');
+  ASSERT_EQ(4, pending_state_item()->GetCommand());
+
+  const View* const buttons_view = menu_item()->GetSubmenu()->children()[4];
+  ASSERT_NE(nullptr, buttons_view);
+  GET_CHILD_BUTTON(button2, buttons_view, 1);
+  GET_CHILD_BUTTON(button3, buttons_view, 2);
+  IncrementSelection();
+  IncrementSelection();
+  ASSERT_EQ(button2, hot_button());
+
+  button2->SetEnabled(false);
+  DecrementSelection();
+  EXPECT_EQ(button3, hot_button());
+}
+
+TEST_F(MenuControllerTest, MenuHostedTextfieldOwnerWidgetDestruction) {
+  std::unique_ptr<Widget> active_owner =
+      CreateTestWidget(Widget::InitParams::CLIENT_OWNS_WIDGET);
+  auto* const owner_textfield =
+      active_owner->SetContentsView(std::make_unique<Textfield>());
+  active_owner->Show();
+  owner_textfield->RequestFocus();
+  ASSERT_TRUE(owner_textfield->HasFocus());
+  ASSERT_EQ(owner_textfield,
+            active_owner->GetInputMethod()->GetTextInputClient());
+
+  CreateMenu({.show = false});
+  SubmenuView* const submenu = menu_item()->GetSubmenu();
+  MenuItemView* const first_item = submenu->GetMenuItemAt(0);
+  first_item->SetTitle(std::u16string());
+  auto* const textfield =
+      first_item->AddChildView(std::make_unique<Textfield>());
+  textfield->GetViewAccessibility().SetName(u"Search");
+  auto* const sibling_button = first_item->AddChildView(
+      std::make_unique<LabelButton>(Button::PressedCallback(), u"Action"));
+  sibling_button->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+
+  menu_controller()->Run(active_owner.get(), /*button_controller=*/nullptr,
+                         menu_item(), gfx::Rect(), MenuAnchorPosition::kTopLeft,
+                         ui::mojom::MenuSourceType::kNone);
+
+  // Focusing a Textfield inside an open MenuHost succeeds without activating
+  // the MenuHost widget and attaches the Textfield to the owner's InputMethod.
+  textfield->RequestFocus();
+  EXPECT_TRUE(textfield->HasFocus());
+  EXPECT_FALSE(submenu->GetWidget()->IsActive());
+  EXPECT_EQ(textfield,
+            submenu->GetWidget()->GetInputMethod()->GetTextInputClient());
+  EXPECT_EQ(textfield, active_owner->GetInputMethod()->GetTextInputClient());
+
+  // Hiding the focused Textfield in an inactive MenuHost clears focus without
+  // advancing FocusManager focus to sibling_button, and re-attaches the owner
+  // widget's focused Textfield to the shared InputMethod.
+  textfield->SetVisible(false);
+  EXPECT_FALSE(textfield->HasFocus());
+  EXPECT_FALSE(sibling_button->HasFocus());
+  EXPECT_EQ(owner_textfield,
+            active_owner->GetInputMethod()->GetTextInputClient());
+
+  textfield->SetVisible(true);
+  textfield->RequestFocus();
+  ASSERT_TRUE(textfield->HasFocus());
+  ASSERT_EQ(textfield, active_owner->GetInputMethod()->GetTextInputClient());
+
+  // Destroying the owner widget while the menu-hosted textfield is focused
+  // cleanly clears focus and exits the menu without UAF.
+  active_owner.reset();
+  EXPECT_FALSE(textfield->HasFocus());
+}
+
+TEST_F(MenuControllerTest, MenuHostedTextfieldYieldsToOwnerFocusChange) {
+  std::unique_ptr<Widget> owner =
+      CreateTestWidget(Widget::InitParams::CLIENT_OWNS_WIDGET);
+  auto* const contents = owner->SetContentsView(std::make_unique<View>());
+  auto* const owner_textfield =
+      contents->AddChildView(std::make_unique<Textfield>());
+  auto* const other_owner_textfield =
+      contents->AddChildView(std::make_unique<Textfield>());
+  owner->Show();
+  owner_textfield->RequestFocus();
+  ASSERT_TRUE(owner_textfield->HasFocus());
+
+  CreateMenu({.show = false});
+  auto* const textfield =
+      menu_item()->GetSubmenu()->GetMenuItemAt(0)->AddChildView(
+          std::make_unique<Textfield>());
+  textfield->GetViewAccessibility().SetName(u"Search");
+  menu_controller()->Run(owner.get(), /*button_controller=*/nullptr,
+                         menu_item(), gfx::Rect(), MenuAnchorPosition::kTopLeft,
+                         ui::mojom::MenuSourceType::kNone);
+  ui::InputMethod* const input_method = owner->GetInputMethod();
+
+  // Moving the owner's focus takes the shared InputMethod back from the menu.
+  textfield->RequestFocus();
+  ASSERT_EQ(textfield, input_method->GetTextInputClient());
+  other_owner_textfield->RequestFocus();
+  EXPECT_FALSE(textfield->HasFocus());
+  EXPECT_TRUE(other_owner_textfield->HasFocus());
+  EXPECT_EQ(other_owner_textfield, input_method->GetTextInputClient());
+
+  // Clearing the owner's focus leaves no menu client on the InputMethod.
+  textfield->RequestFocus();
+  ASSERT_EQ(textfield, input_method->GetTextInputClient());
+  owner->GetFocusManager()->ClearFocus();
+  EXPECT_FALSE(textfield->HasFocus());
+  EXPECT_FALSE(input_method->GetTextInputClient());
+}
+
+namespace {
+
+class MultiDisplayTestScreen : public display::ScreenBase {
+ public:
+  MultiDisplayTestScreen(const display::Display& primary_display,
+                         const display::Display& window_display,
+                         gfx::NativeWindow target_window)
+      : window_display_id_(window_display.id()),
+        target_window_(target_window),
+        previous_screen_(display::Screen::SetScreenInstance(nullptr)) {
+    display::Screen::SetScreenInstance(this);
+    ProcessDisplayChanged(primary_display, /*is_primary=*/true);
+    ProcessDisplayChanged(window_display, /*is_primary=*/false);
+  }
+
+  MultiDisplayTestScreen(const MultiDisplayTestScreen&) = delete;
+  MultiDisplayTestScreen& operator=(const MultiDisplayTestScreen&) = delete;
+
+  ~MultiDisplayTestScreen() override {
+    display::Screen::SetScreenInstance(nullptr);
+    display::Screen::SetScreenInstance(previous_screen_);
+  }
+
+  display::Display GetDisplayNearestWindow(
+      gfx::NativeWindow window) const override {
+    if (window && window == target_window_) {
+      display::Display display;
+      if (GetDisplayWithDisplayId(window_display_id_, &display)) {
+        return display;
+      }
+    }
+    return GetPrimaryDisplay();
+  }
+
+ private:
+  const int64_t window_display_id_;
+  const gfx::NativeWindow target_window_;
+  const raw_ptr<display::Screen> previous_screen_;
+};
+
+}  // namespace
+
+// Regression test for crbug.com/331956476: When the owning widget is on a
+// larger offset secondary display and global screen coordinates are not
+// supported (e.g. Ozone/Wayland), UpdateInitialLocation() must query the
+// display from the owning widget and normalize monitor_bounds to a (0, 0)
+// origin so tall menus are not clamped to the smaller primary display or
+// miscalculated against an offset work-area origin.
+TEST_F(MenuControllerTest,
+       UpdateInitialLocationUsesOwnerDisplayOnOffsetDisplays) {
+  display::Display primary_display(/*id=*/1, gfx::Rect(0, 0, 2048, 1152));
+  primary_display.set_work_area(gfx::Rect(0, 32, 2048, 1120));
+
+  constexpr gfx::Point kSecondaryOrigins[] = {
+      gfx::Point(2048, 0),
+      gfx::Point(0, -1440),
+  };
+
+  for (const gfx::Point& secondary_origin : kSecondaryOrigins) {
+    SCOPED_TRACE(secondary_origin.ToString());
+    display::Display secondary_display(
+        /*id=*/2, gfx::Rect(secondary_origin, gfx::Size(2560, 1440)));
+    secondary_display.set_work_area(gfx::Rect(
+        secondary_origin + gfx::Vector2d(0, 32), gfx::Size(2560, 1408)));
+
+    CreateMenu({.show = false});
+    constexpr gfx::Size kTallMenuSize(220, 1250);
+    menu_item()->GetSubmenu()->GetScrollViewContainer()->SetPreferredSize(
+        kTallMenuSize);
+
+    {
+      MultiDisplayTestScreen test_screen(primary_display, secondary_display,
+                                         owner()->GetNativeWindow());
+      const gfx::Rect anchor_bounds =
+          ShouldIgnoreScreenBoundsForMenus()
+              ? gfx::Rect(100, 85, 90, 28)
+              : gfx::Rect(secondary_display.work_area().origin() +
+                              gfx::Vector2d(100, 85),
+                          gfx::Size(90, 28));
+
+      menu_controller()->Run(
+          owner(), /*button_controller=*/nullptr, menu_item(), anchor_bounds,
+          MenuAnchorPosition::kTopLeft, ui::mojom::MenuSourceType::kNone);
+
+      const gfx::Rect expected_monitor_bounds =
+          ShouldIgnoreScreenBoundsForMenus()
+              ? gfx::Rect(gfx::Point(0, 0),
+                          secondary_display.work_area().size())
+              : secondary_display.work_area();
+      EXPECT_EQ(expected_monitor_bounds, state_monitor_bounds());
+      EXPECT_EQ(kTallMenuSize.height(),
+                menu_item()->GetSubmenu()->GetScrollViewContainer()->height());
+
+      ExitMenuRun();
+    }
+    DestroyMenuController();
+  }
 }
 
 }  // namespace views

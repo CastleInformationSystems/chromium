@@ -16,6 +16,7 @@
 #include "chrome/browser/sync/test/integration/sync_test.h"
 #include "chrome/browser/sync/test/integration/updated_progress_marker_checker.h"
 #include "components/bookmarks/browser/bookmark_model.h"
+#include "components/signin/public/base/signin_switches.h"
 #include "components/sync/base/data_type.h"
 #include "components/sync/base/features.h"
 #include "components/sync/base/user_selectable_type.h"
@@ -126,8 +127,9 @@ class EnableDisableSingleClientTest
     if (GetSetupSyncMode() == SetupSyncMode::kSyncTransportOnly) {
       scoped_feature_list_.InitWithFeatures(
           /*enabled_features=*/
-          {syncer::kReplaceSyncPromosWithSignInPromos,
-           syncer::kSpellcheckSeparateLocalAndAccountDictionaries},
+          {switches::kEnablePreferencesAccountStorage,
+           syncer::kSpellcheckSeparateLocalAndAccountDictionaries,
+           switches::kSyncEnableBookmarksInTransportMode},
           /*disabled_features=*/{});
     }
   }
@@ -179,18 +181,16 @@ class EnableDisableSingleClientTest
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
     if (GetSetupSyncMode() == SyncTest::SetupSyncMode::kSyncTheFeature) {
-      ASSERT_TRUE(GetClient(0)->SetupSyncWithCustomSettings(
-          base::BindLambdaForTesting([all_types_enabled](
-                                         syncer::SyncUserSettings*
-                                             user_settings) {
-            user_settings->SetSelectedTypes(all_types_enabled, {});
+      ASSERT_TRUE(
+          GetClient(0)->SetupSyncWithCustomSettings(base::BindLambdaForTesting(
+              [all_types_enabled](syncer::SyncUserSettings* user_settings) {
+                user_settings->SetSelectedTypes(all_types_enabled, {});
 #if !BUILDFLAG(IS_CHROMEOS)
-            user_settings->SetInitialSyncFeatureSetupComplete(
-                syncer::SyncFirstSetupCompleteSource::ADVANCED_FLOW_CONFIRM);
+                user_settings->SetInitialSyncFeatureSetupComplete();
 #endif  // !BUILDFLAG(IS_CHROMEOS)
-          })));
+              })));
     } else {
-      ASSERT_TRUE(GetClient(0)->SignInPrimaryAccount());
+      ASSERT_TRUE(GetClient(0)->SignInNoWaitForCompletion());
       GetSyncService(0)->GetUserSettings()->SetSelectedTypes(all_types_enabled,
                                                              {});
       ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
@@ -219,8 +219,11 @@ class EnableDisableSingleClientTest
     // Some data types are intentionally not supported in transport mode.
     // TODO(crbug.com/40066949): Simplify (fully removes these types) once
     // Sync-the-feature is gone.
-    return {syncer::AUTOFILL, syncer::AUTOFILL_PROFILE, syncer::APPS,
-            syncer::APP_SETTINGS};
+    DataTypeSet unsupported = {syncer::AUTOFILL, syncer::AUTOFILL_PROFILE};
+#if !BUILDFLAG(IS_CHROMEOS)
+    unsupported.PutAll({syncer::APPS, syncer::APP_SETTINGS});
+#endif
+    return unsupported;
   }
 
   DataTypeSet registered_data_types_;
@@ -247,11 +250,9 @@ IN_PROC_BROWSER_TEST_P(EnableDisableSingleClientTest, PRE_EnableAndRestart) {
   // user types are also excluded in this test, because the account being used
   // isn't supervised. Finally, a few types aren't launched so they should also
   // be excluded.
-  const DataTypeSet types_without_updates =
-      Union(Union(syncer::CommitOnlyTypes(),
-                  {syncer::SUPERVISED_USER_SETTINGS, syncer::PLUS_ADDRESS,
-                   syncer::PLUS_ADDRESS_SETTING}),
-            UnsupportedTypes());
+  const DataTypeSet types_without_updates = Union(
+      Union(syncer::CommitOnlyTypes(), {syncer::SUPERVISED_USER_SETTINGS}),
+      UnsupportedTypes());
 
   // High priority types in this test are a subset of
   // syncer::HighPriorityUserTypes(), excluding those identified earlier.
@@ -566,8 +567,7 @@ IN_PROC_BROWSER_TEST_P(EnableDisableSingleClientTest, RedownloadsAfterSignout) {
         types.Remove(syncer::UserSelectableType::kPasswords);
         settings->SetSelectedTypes(/*sync_everything=*/false, types);
 #if !BUILDFLAG(IS_CHROMEOS)
-        settings->SetInitialSyncFeatureSetupComplete(
-            syncer::SyncFirstSetupCompleteSource::ADVANCED_FLOW_CONFIRM);
+        settings->SetInitialSyncFeatureSetupComplete();
 #endif  // !BUILDFLAG(IS_CHROMEOS)
       })));
   ASSERT_TRUE(GetSyncService(0)->IsSyncFeatureActive());

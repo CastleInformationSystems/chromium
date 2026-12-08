@@ -5,7 +5,9 @@
 #include "chrome/browser/web_applications/commands/set_user_display_mode_command.h"
 
 #include "base/test/test_future.h"
+#include "base/threading/thread_restrictions.h"
 #include "chrome/browser/web_applications/mojom/user_display_mode.mojom-shared.h"
+#include "chrome/browser/web_applications/test/fake_web_app_origin_association_manager.h"
 #include "chrome/browser/web_applications/test/fake_web_app_provider.h"
 #include "chrome/browser/web_applications/test/os_integration_test_override_impl.h"
 #include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
@@ -27,6 +29,12 @@ class SetUserDisplayModeCommandTest : public WebAppTest {
 
   void SetUp() override {
     WebAppTest::SetUp();
+
+    auto origin_association_manager =
+        std::make_unique<FakeWebAppOriginAssociationManager>(*profile());
+    origin_association_manager->set_pass_through(true);
+    fake_provider().SetOriginAssociationManager(
+        std::move(origin_association_manager));
 
     base::ScopedAllowBlockingForTesting allow_blocking;
     test_override_ = OsIntegrationTestOverrideImpl::OverrideForTesting();

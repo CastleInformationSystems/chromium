@@ -3,30 +3,39 @@
 # found in the LICENSE file.
 
 import("//build/config/android/rules.gni")
+import("//third_party/protobuf/proto_library.gni")
 
 android_library("java") {
   sources = [
     "java/src/org/chromium/chrome/browser/multiwindow/CloseConfirmationDialogView.java",
-    "java/src/org/chromium/chrome/browser/multiwindow/DialogListItemDecoration.java",
+    "java/src/org/chromium/chrome/browser/multiwindow/CrashRecoveryWindowInfo.java",
     "java/src/org/chromium/chrome/browser/multiwindow/InstanceInfo.java",
     "java/src/org/chromium/chrome/browser/multiwindow/InstanceSwitcherActionsDelegate.java",
     "java/src/org/chromium/chrome/browser/multiwindow/InstanceSwitcherCoordinator.java",
+    "java/src/org/chromium/chrome/browser/multiwindow/InstanceSwitcherFaviconHelper.java",
     "java/src/org/chromium/chrome/browser/multiwindow/InstanceSwitcherItemProperties.java",
     "java/src/org/chromium/chrome/browser/multiwindow/InstanceSwitcherItemViewBinder.java",
     "java/src/org/chromium/chrome/browser/multiwindow/MultiInstanceIphController.java",
     "java/src/org/chromium/chrome/browser/multiwindow/MultiInstanceManager.java",
+    "java/src/org/chromium/chrome/browser/multiwindow/MultiInstanceOrchestrator.java",
+    "java/src/org/chromium/chrome/browser/multiwindow/MultiInstanceOrchestratorFactory.java",
+    "java/src/org/chromium/chrome/browser/multiwindow/MultiInstancePersistentStore.java",
     "java/src/org/chromium/chrome/browser/multiwindow/MultiInstanceState.java",
     "java/src/org/chromium/chrome/browser/multiwindow/MultiWindowMetricsUtils.java",
+    "java/src/org/chromium/chrome/browser/multiwindow/MultiWindowModeStateDispatcher.java",
     "java/src/org/chromium/chrome/browser/multiwindow/RenameWindowDialogView.java",
     "java/src/org/chromium/chrome/browser/multiwindow/TargetSelectorCoordinator.java",
     "java/src/org/chromium/chrome/browser/multiwindow/TargetSelectorItemProperties.java",
     "java/src/org/chromium/chrome/browser/multiwindow/TargetSelectorItemViewBinder.java",
     "java/src/org/chromium/chrome/browser/multiwindow/UiUtils.java",
+    "java/src/org/chromium/chrome/browser/multiwindow/WindowOcclusionMetrics.java",
+    "java/src/org/chromium/chrome/browser/multiwindow/WindowOcclusionTracker.java",
+    "java/src/org/chromium/chrome/browser/multiwindow/WindowZOrderTracker.java",
   ]
   deps = [
     ":java_resources",
+    ":multi_instance_data_proto_java",
     "//base:base_java",
-    "//chrome/browser/feature_engagement:java",
     "//chrome/browser/flags:java",
     "//chrome/browser/incognito:incognito_utils_java",
     "//chrome/browser/preferences:java",
@@ -42,15 +51,16 @@ android_library("java") {
     "//components/browser_ui/util/android:java",
     "//components/browser_ui/widget/android:java",
     "//components/favicon/android:java",
-    "//components/feature_engagement/public:public_java",
     "//components/messages/android:java",
     "//content/public/android:content_java",
     "//third_party/android_deps:material_design_java",
+    "//third_party/android_deps:protobuf_lite_runtime_java",
     "//third_party/androidx:androidx_annotation_annotation_java",
     "//third_party/androidx:androidx_appcompat_appcompat_resources_java",
     "//third_party/androidx:androidx_constraintlayout_constraintlayout_java",
     "//third_party/androidx:androidx_core_core_java",
     "//third_party/androidx:androidx_recyclerview_recyclerview_java__classes",
+    "//ui/android:ui_android_features_java",
     "//ui/android:ui_no_recycler_view_java",
     "//ui/android:ui_recycler_view_java",
     "//ui/android:ui_utils_java",
@@ -59,12 +69,15 @@ android_library("java") {
   resources_package = "org.chromium.chrome.browser.multiwindow"
 }
 
+proto_java_library("multi_instance_data_proto_java") {
+  proto_path = "proto"
+  sources = [ "proto/multi_instance_data.proto" ]
+}
+
 android_resources("java_resources") {
   sources = [
     "java/res/color/instance_switcher_item_foreground_color_list.xml",
     "java/res/color/instance_switcher_item_secondary_text_color_list.xml",
-    "java/res/drawable/checkmark_circle_24dp.xml",
-    "java/res/drawable/single_list_item_background.xml",
     "java/res/layout/close_confirmation_dialog.xml",
     "java/res/layout/instance_switcher_cmd_item.xml",
     "java/res/layout/instance_switcher_dialog.xml",
@@ -90,6 +103,8 @@ robolectric_library("junit") {
   resources_package = "org.chromium.chrome.browser.multiwindow"
   sources = [
     "java/src/org/chromium/chrome/browser/multiwindow/InstanceSwitcherCoordinatorUnitTest.java",
+    "java/src/org/chromium/chrome/browser/multiwindow/MultiInstanceOrchestratorFactoryUnitTest.java",
+    "java/src/org/chromium/chrome/browser/multiwindow/MultiInstancePersistentStoreUnitTest.java",
     "java/src/org/chromium/chrome/browser/multiwindow/MultiInstanceStateUnitTest.java",
     "java/src/org/chromium/chrome/browser/multiwindow/MultiWindowMetricsUtilsUnitTest.java",
     "java/src/org/chromium/chrome/browser/multiwindow/UiUtilsUnitTest.java",
@@ -98,6 +113,7 @@ robolectric_library("junit") {
   deps = [
     ":java",
     ":java_resources",
+    ":multi_instance_data_proto_java",
     "//base:base_java",
     "//base:base_java_test_support",
     "//base:base_java_test_support_uncommon",
@@ -107,15 +123,20 @@ robolectric_library("junit") {
     "//chrome/browser/incognito:java",
     "//chrome/browser/preferences:java",
     "//chrome/browser/profiles/android:java",
+    "//chrome/browser/tabmodel:java",
     "//chrome/browser/util:java",
+    "//components/browser_ui/theme/android:java_resources",
+    "//components/browser_ui/widget/android:java",
     "//components/favicon/android:java",
     "//third_party/android_deps:material_design_java",
+    "//third_party/android_deps:protobuf_lite_runtime_java",
     "//third_party/androidx:androidx_recyclerview_recyclerview_java",
     "//third_party/androidx:androidx_test_core_java",
     "//third_party/hamcrest:hamcrest_library_java",
     "//third_party/junit",
     "//third_party/mockito:mockito_java",
     "//ui/android:ui_java",
+    "//ui/android:ui_java_test_support",
   ]
 }
 
@@ -133,6 +154,7 @@ android_library("javatests") {
     ":java_resources",
     "//base:base_java",
     "//base:base_java_test_support",
+    "//base/test:public_transit_java",
     "//chrome/browser/flags:java",
     "//chrome/browser/preferences:java",
     "//chrome/test/android:chrome_java_unit_test_support",

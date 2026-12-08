@@ -13,7 +13,6 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "gin/converter.h"
@@ -124,6 +123,10 @@ bool WebViewPlugin::Initialize(WebPluginContainer* container) {
       blink::ZoomFactorToZoomLevel(container_->LayoutZoomFactor()));
 
   return true;
+}
+
+void WebViewPlugin::DetachDelegate() {
+  delegate_ = nullptr;
 }
 
 void WebViewPlugin::Destroy() {
@@ -292,7 +295,7 @@ WebViewPlugin::WebViewHelper::WebViewHelper(
 
   WebLocalFrame* web_frame = WebLocalFrame::CreateMainFrame(
       web_view_, this, nullptr, mojo::NullRemote(), blink::LocalFrameToken(),
-      blink::DocumentToken(), nullptr);
+      blink::DocumentToken(), blink::InitiatorStateToken(), nullptr);
   blink::WebFrameWidget* frame_widget = web_frame->InitializeFrameWidget(
       blink::CrossVariantMojoAssociatedRemote<
           blink::mojom::FrameWidgetHostInterfaceBase>(),
@@ -338,7 +341,7 @@ void WebViewPlugin::WebViewHelper::UpdateTooltip(
     const std::u16string& tooltip_text) {
   if (plugin_->container_) {
     plugin_->container_->GetElement().SetAttribute(
-        "title", WebString::FromUTF16(tooltip_text));
+        "title", WebString::FromUtf16(tooltip_text));
   }
 }
 

@@ -8,16 +8,22 @@
 #include <optional>
 
 #include "base/functional/callback.h"
+#include "base/memory/safe_ref.h"
 #include "base/supports_user_data.h"
 #include "content/common/content_export.h"
 #include "content/public/browser/render_frame_host.h"
 #include "third_party/blink/public/mojom/manifest/manifest.mojom-forward.h"
+#include "third_party/blink/public/mojom/media/capture_handle_config.mojom.h"
 #include "third_party/perfetto/include/perfetto/tracing/traced_value_forward.h"
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/scoped_java_ref.h"
 #endif
+
+namespace blink {
+class Manifest;
+}  // namespace blink
 
 namespace content {
 
@@ -70,13 +76,17 @@ class CONTENT_EXPORT Page : public base::SupportsUserData {
   // See https://w3c.github.io/manifest/#web-application-manifest
   virtual const std::optional<GURL>& GetManifestUrl() const = 0;
 
-  // The callback invoked when the renderer responds to a request for the main
-  // frame document's manifest. The url will be empty if the document specifies
-  // no manifest, and the manifest will be empty if any other failures occurred.
+  // Callback for `GetManifest()`. The `result` field determines the reason for
+  // step failures, the `GURL` is the URL of the manifest, and the
+  // `std::optional<blink::Manifest>` is the parsed (or default) manifest. If
+  // the document specifies no manifest or fetching/parsing fails, `manifest` is
+  // the default manifest for the document URL; `manifest` is `std::nullopt`
+  // when no manifest is allowed (e.g. opaque origin) or an unexpected failure
+  // occurs.
   using GetManifestCallback =
       base::OnceCallback<void(blink::mojom::ManifestRequestResult,
                               const GURL&,
-                              blink::mojom::ManifestPtr)>;
+                              std::optional<blink::Manifest>)>;
 
   // Requests the manifest URL and the Manifest of the main frame's document.
   // |callback| may be called after the WebContents has been destroyed.
@@ -101,12 +111,22 @@ class CONTENT_EXPORT Page : public base::SupportsUserData {
 
   virtual base::WeakPtr<Page> GetWeakPtr() = 0;
 
+  // Returns a SafeRef to this Page.
+  virtual base::SafeRef<Page> GetSafeRef() = 0;
+
   // Whether the most recent page scale factor sent by the main frame's renderer
   // is 1 (i.e. no magnification).
   virtual bool IsPageScaleFactorOne() = 0;
 
   // Returns the MIME type bound to the Page contents after a navigation.
   virtual const std::string& GetContentsMimeType() const = 0;
+
+  // Returns the capture handle configuration for this page.
+  virtual const blink::mojom::CaptureHandleConfig& GetCaptureHandleConfig() = 0;
+
+  // Sets the capture handle configuration for this page.
+  virtual void SetCaptureHandleConfig(
+      blink::mojom::CaptureHandleConfigPtr config) = 0;
 
 #if BUILDFLAG(IS_ANDROID)
   // Returns a reference to Page Java counterpart.

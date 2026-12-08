@@ -6,9 +6,7 @@
 
 #include "chrome/browser/ui/url_identity.h"
 #include "chrome/grit/generated_resources.h"
-#include "components/permissions/features.h"
 #include "components/strings/grit/components_strings.h"
-#include "components/vector_icons/vector_icons.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
@@ -19,9 +17,9 @@ DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(EmbeddedPermissionPromptAskView,
                                       kAllowThisTimeId);
 
 EmbeddedPermissionPromptAskView::EmbeddedPermissionPromptAskView(
-    Browser* browser,
+    content::WebContents* web_contents,
     base::WeakPtr<EmbeddedPermissionPromptViewDelegate> delegate)
-    : EmbeddedPermissionPromptBaseView(browser, delegate) {}
+    : EmbeddedPermissionPromptBaseView(web_contents, delegate) {}
 
 EmbeddedPermissionPromptAskView::~EmbeddedPermissionPromptAskView() = default;
 
@@ -40,8 +38,10 @@ void EmbeddedPermissionPromptAskView::RunButtonCallback(int button_id) {
 
   if (delegate()) {
     if (button == ButtonType::kAllowThisTime) {
+      UpdateMediaDevicePreferenceRanking();
       delegate()->AllowThisTime();
     } else if (button == ButtonType::kAllow) {
+      UpdateMediaDevicePreferenceRanking();
       delegate()->Allow();
     }
   }
@@ -73,6 +73,10 @@ EmbeddedPermissionPromptAskView::GetButtonsConfiguration() const {
   buttons.push_back(allow_once);
 
   return buttons;
+}
+
+bool EmbeddedPermissionPromptAskView::ShouldShowMediaPreview() const {
+  return true;
 }
 
 std::u16string EmbeddedPermissionPromptAskView::GetMessageText() const {

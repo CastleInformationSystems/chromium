@@ -13,16 +13,13 @@ import android.view.View;
 import androidx.annotation.Nullable;
 import androidx.recyclerview.widget.RecyclerView;
 
-import org.hamcrest.Matcher;
-
 import org.chromium.base.test.transit.ViewElement;
 import org.chromium.base.test.transit.ViewSpec;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.hub.HubUtils;
 import org.chromium.chrome.browser.hub.PaneId;
-import org.chromium.chrome.test.R;
 import org.chromium.chrome.test.transit.Journeys;
 import org.chromium.chrome.test.transit.SoftKeyboardFacility;
-import org.chromium.components.omnibox.OmniboxFeatures;
 
 /** The tab groups pane station. */
 public class TabGroupPaneStation extends HubBaseStation {
@@ -46,23 +43,23 @@ public class TabGroupPaneStation extends HubBaseStation {
         newTabGroupButtonElement =
                 declareView(toolbarElement.descendant(withId(R.id.toolbar_action_button)));
 
-        if (OmniboxFeatures.sAndroidHubSearchTabGroups.isEnabled()
-                && OmniboxFeatures.sAndroidHubSearchEnableOnTabGroupsPane.getValue()) {
-            declareElementFactory(
-                    mActivityElement,
-                    delayedElements -> {
-                        Matcher<View> searchBox = withId(R.id.search_box);
-                        ViewSpec<View> searchLoupe =
-                                toolbarElement.descendant(withId(R.id.search_loupe));
-                        if (shouldHubSearchBoxBeVisible()) {
-                            searchElement = delayedElements.declareView(searchLoupe);
-                            delayedElements.declareNoView(searchBox);
-                        } else {
-                            searchElement = delayedElements.declareView(searchBox);
-                            delayedElements.declareNoView(searchLoupe);
-                        }
-                    });
-        }
+        declareElementFactory(
+                mActivityElement,
+                delayedElements -> {
+                    // Scoped to the Hub toolbar for the same reason as in
+                    // TabSwitcherStation, and identically to it, so that the Element is
+                    // recognized as shared when moving between Hub panes.
+                    ViewSpec<View> searchBox = toolbarElement.descendant(withId(R.id.search_box));
+                    ViewSpec<View> searchLoupe =
+                            toolbarElement.descendant(withId(R.id.search_loupe));
+                    if (shouldHubSearchBoxBeVisible()) {
+                        searchElement = delayedElements.declareView(searchLoupe);
+                        delayedElements.declareNoView(searchBox);
+                    } else {
+                        searchElement = delayedElements.declareView(searchBox);
+                        delayedElements.declareNoView(searchLoupe);
+                    }
+                });
     }
 
     @Override

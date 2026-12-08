@@ -1,7 +1,6 @@
 <?xml version="1.0" ?>
 <!DOCTYPE translationbundle>
 <translationbundle lang="ar">
-<translation id="1028699632127661925">جارٍ الإرسال إلى <ph name="DEVICE_NAME" />...</translation>
 <translation id="111910763555783249">إعدادات الإشعارات</translation>
 <translation id="1127811143501539442">{DAYS,plural, =1{قبل يوم واحد}zero{قبل # من الأيام}two{قبل يومين (#)}few{قبل # أيام}many{قبل # يومًا}other{قبل # من الأيام}}</translation>
 <translation id="1156623771253174079">{SECONDS,plural, =1{قبل دقيقة واحدة}zero{قبل # دقيقة}two{قبل دقيقتين (#)}few{قبل # دقائق}many{قبل # دقيقة}other{قبل # دقيقة}}</translation>
@@ -12,7 +11,6 @@
 <translation id="1253734725326687145">تم نقل مساحة اللمس إلى أعلى يمين الشاشة. يُرجى النقر هنا.</translation>
 <translation id="1266864766717917324">تعذَّرت مشاركة <ph name="CONTENT_TYPE" />.</translation>
 <translation id="1269641567813814718">Win</translation>
-<translation id="1291104554099683393">يُرجى تجربة مشاركة النص في مجموعات أصغر.</translation>
 <translation id="1293699935367580298">Esc</translation>
 <translation id="1368832886055348810">من اليسار لليمين</translation>
 <translation id="1383876407941801731">البحث</translation>
@@ -39,13 +37,11 @@
 <translation id="1901303067676059328">تح&amp;ديد الكلّ</translation>
 <translation id="19085484004813472">هذه ميزة جديدة</translation>
 <translation id="2006524834898217237">عليك التأكّد من اتصال الجهاز بالإنترنت.</translation>
-<translation id="208586643495776849">يُرجى إعادة المحاولة</translation>
 <translation id="2111134541987263231">تفعيل <ph name="BEGIN_BOLD" />السماح بالإضافة في وضع التصفّح المتخفي<ph name="END_BOLD" /></translation>
 <translation id="2141853158323869627">{DAYS,plural, =1{يوم واحد}zero{# يوم}two{يومان (#)}few{# أيام}many{# يومًا}other{# يوم}}</translation>
 <translation id="2148716181193084225">اليوم</translation>
 <translation id="2168039046890040389">صفحة  إلى أعلى</translation>
 <translation id="2190355936436201913">(فارغ)</translation>
-<translation id="2192232475740621500">استخدام كثافة منخفضة</translation>
 <translation id="2267918077332197517">حظر جميع الإشعارات الواردة من هذا الموقع</translation>
 <translation id="2283117145434822734">F6</translation>
 <translation id="2289052229480071835">انقر على أهداف اللمس على شاشتك.</translation>
@@ -57,7 +53,6 @@
 <translation id="2388990488038464401">هل تريد الاتصال بهذا الرقم من هاتفك؟</translation>
 <translation id="2435457462613246316">عرض كلمة المرور</translation>
 <translation id="24452542372838207">توسيع الإشعار</translation>
-<translation id="2445449901874883781">استخدام كثافة عالية</translation>
 <translation id="2448407890032181691">تم نقل مساحة اللمس إلى أسفل يمين الشاشة. يُرجى النقر هنا.</translation>
 <translation id="2482878487686419369">الإشعارات</translation>
 <translation id="2497284189126895209">الملفّات كلّها</translation>
@@ -69,8 +64,7 @@
 <translation id="2583543531130364912">معايرة الشاشة التي تعمل باللمس</translation>
 <translation id="2586657967955657006">الحافظة</translation>
 <translation id="2653844658857826081">جديد</translation>
-<translation id="2666092431469916601">أعلى</translation>
-<translation id="2701330563083355633">تمت المشاركة من <ph name="DEVICE_NAME" /></translation>
+<translation id="2666092431469916601">في الأعلى</translation>
 <translation id="2824719307700604149">{YEARS,plural, =1{قبل عام واحد}zero{قبل # عام}two{قبل عامين (#)}few{قبل # أعوام}many{قبل # عامًا}other{قبل # عام}}</translation>
 <translation id="2878511608894704031">حذف الكل</translation>
 <translation id="2907671656515444832">{DAYS,plural, =1{خلال يوم واحد}zero{خلال # يوم}two{خلال يومين (#)}few{خلال # أيام}many{خلال # يومًا}other{خلال # يوم}}</translation>
@@ -89,7 +83,6 @@
 <translation id="3306688585798492231">عرض مُضمَّن</translation>
 <translation id="335581015389089642">الحديث</translation>
 <translation id="3372635229069101468">النقر على <ph name="BEGIN_BOLD" />التفاصيل<ph name="END_BOLD" /></translation>
-<translation id="3389286852084373014">النص كبير جدًا</translation>
 <translation id="3406306243914553062">‏محتوى HTML</translation>
 <translation id="3600566671520689681">{DAYS,plural, =1{يتبقى يوم واحد}zero{يتبقى عدد # من الأيام}two{يتبقى يومان (#)}few{يتبقى # أيام}many{يتبقى # يومًا}other{يتبقى # من الأيام}}</translation>
 <translation id="3600969208114796418">ملف <ph name="SAVEAS_EXTENSION_TYPE" /></translation>
@@ -110,6 +103,7 @@
 <translation id="4031910098617850788">F5</translation>
 <translation id="40579289237549812">{UNREAD_NOTIFICATIONS,plural, =1{إشعار واحد غير مقروء}zero{ما مِن إشعارات غير مقروءة}two{إشعاران غير مقروءين}few{# إشعارات غير مقروءة}many{# إشعارًا غير مقروء}other{# إشعار غير مقروء}}</translation>
 <translation id="41501027364808384">{COUNT,plural, =1{يجب تفعيل الإضافة التالية في وضع التصفّح المتخفي:}zero{يجب تفعيل الإضافات التالية في وضع التصفّح المتخفي:}two{يجب تفعيل الإضافتَين التاليتَين في وضع التصفّح المتخفي:}few{يجب تفعيل الإضافات التالية في وضع التصفّح المتخفي:}many{يجب تفعيل الإضافات التالية في وضع التصفّح المتخفي:}other{يجب تفعيل الإضافات التالية في وضع التصفّح المتخفي:}}</translation>
+<translation id="4230098358142093034">الصفحة الرئيسية</translation>
 <translation id="4266252015790371705">{MONTHS,plural, =1{قبل شهر واحد}zero{قبل # شهر}two{قبل شهرين (#)}few{قبل # أشهر}many{قبل # شهرًا}other{قبل # شهر}}</translation>
 <translation id="4277033906326892359">تم ترتيب العمود "<ph name="COLUMN_NAME" />" تصاعديًا</translation>
 <translation id="4289300219472526559">بدء التحدث</translation>
@@ -131,7 +125,6 @@
 <translation id="5046499563572181734">انقر هنا</translation>
 <translation id="5076340679995252485">ل&amp;صق</translation>
 <translation id="520299402983819650"><ph name="QUANTITY" /> بيتابايت</translation>
-<translation id="5278860589123563674">تعذّر الإرسال</translation>
 <translation id="5283101102242354279">لتفعيل إضافة في وضع التصفّح المتخفي، يُرجى اتّباع الخطوات الآتية:</translation>
 <translation id="528468243742722775">‏مفتاح End</translation>
 <translation id="5329858601952122676">&amp;حذف</translation>
@@ -150,7 +143,6 @@
 <translation id="5768079895599174203">{DAYS,plural, =1{يوم واحد و }zero{# من الأيام و }two{يومان (#) و }few{# أيام و }many{# يومًا و }other{# من الأيام و }}</translation>
 <translation id="5789643057113097023">.</translation>
 <translation id="5843690142429128814">صورة</translation>
-<translation id="5860491529813859533">تفعيل</translation>
 <translation id="5866104238061687188">{YEARS,plural, =1{خلال عام واحد}zero{خلال # عام}two{خلال عامين (#)}few{خلال # أعوام}many{خلال # عامًا}other{خلال # عام}}</translation>
 <translation id="588258955323874662">ملء الشاشة</translation>
 <translation id="5906667377645263094">{SECONDS,plural, =1{يتبقى ثانية واحدة}zero{يتبقى # من الثواني}two{يتبقى ثانيتان (#)}few{يتبقى # ثانية}many{يتبقى # ثانية}other{يتبقى # من الثواني}}</translation>
@@ -187,11 +179,10 @@
 <translation id="6902419395050653510">‏محتوى HTML</translation>
 <translation id="6907759265145635167"><ph name="QUANTITY" /> بيتابايت/ثانية</translation>
 <translation id="6917971086528278418">{YEARS,plural, =1{تتبقى سنة واحدة}zero{تتبقى # سنة}two{تتبقى سنتين (#)}few{تتبقى # سنوات}many{تتبقى # سنةً}other{تتبقى # سنة}}</translation>
-<translation id="6945221475159498467">تحديد</translation>
+<translation id="6945221475159498467">اختيار</translation>
 <translation id="6965382102122355670">حسنًا</translation>
 <translation id="6974053822202609517">من اليمين لليسار</translation>
 <translation id="7052633198403197513">F1</translation>
-<translation id="7170202025028120564">ستدخل إعدادات عرض التطبيق حيز التنفيذ عند إعادة تشغيله.</translation>
 <translation id="7222373446505536781">F11</translation>
 <translation id="7238427729722629793">{MINUTES,plural, =1{يتبقى دقيقة واحدة}zero{يتبقى # من الدقائق}two{يتبقى دقيقتان (#)}few{يتبقى # دقائق}many{يتبقى # دقيقة}other{يتبقى # من الدقائق}}</translation>
 <translation id="7252604552361840748">البحث عن الإضافات الموضَّحة أعلاه</translation>
@@ -201,6 +192,7 @@
 <translation id="7410957453383678442">{MINUTES,plural, =1{يتبقى دقيقة واحدة}zero{يتبقى # من الدقائق}two{يتبقى دقيقتان (#)}few{يتبقى # دقائق}many{يتبقى # دقيقة}other{يتبقى # من الدقائق}}</translation>
 <translation id="7437971918971306061">العمود <ph name="COLUMN_NAME" /> غير مرتَّب.</translation>
 <translation id="7460907917090416791"><ph name="QUANTITY" /> تيرابايت</translation>
+<translation id="7485236722522518129">F4</translation>
 <translation id="7507604095951736240">رموز الإيموجي</translation>
 <translation id="7620655452534002301">تمت الإزالة.</translation>
 <translation id="7658239707568436148">إلغاء</translation>
@@ -247,7 +239,6 @@
 <translation id="9170848237812810038">&amp;إلغاء</translation>
 <translation id="9195990613383871904">غدًا</translation>
 <translation id="928628199082367701">‏مفتاح Super</translation>
-<translation id="932327136139879170">المنزل</translation>
 <translation id="944069440740578670">إشعارات غير مقروءة</translation>
 <translation id="966963601246348639">{SECONDS,plural, =1{قبل ثانية واحدة}zero{قبل # ثانية}two{قبل ثانيتَين}few{قبل # ثوانٍ}many{قبل # ثانية}other{قبل # ثانية}}</translation>
 </translationbundle>

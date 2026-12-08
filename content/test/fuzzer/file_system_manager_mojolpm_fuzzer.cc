@@ -2,15 +2,11 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/342213636): Remove this and spanify to fix the errors.
-#pragma allow_unsafe_buffers
-#endif
-
 #include <stdint.h>
 
 #include <utility>
 
+#include "base/compiler_specific.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/callback_helpers.h"
 #include "base/no_destructor.h"
@@ -24,7 +20,6 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/common/child_process_id.h"
 #include "content/public/test/browser_task_environment.h"
-#include "content/public/test/test_browser_context.h"
 #include "content/public/test/test_content_client_initializer.h"
 #include "content/test/fuzzer/file_system_manager_mojolpm_fuzzer.pb.h"
 #include "content/test/fuzzer/mojolpm_fuzzer_support.h"
@@ -66,10 +61,9 @@ scoped_refptr<base::SequencedTaskRunner> GetFuzzerTaskRunner() {
 // The lifetime of this is scoped to a single testcase, and it is created and
 // destroyed from the fuzzer sequence.
 //
-// For FileSystemManager, this needs the basic common Browser process state
-// provided by TestBrowserContext, and to set up the storage contexts that will
-// be used. The filesystem APIs also depend on the Blob subsystem, so in
-// addition to the FileSystemContext we also need a BlobStorageContext.
+// For FileSystemManager, this needs to set up the storage contexts that will be
+// used. The filesystem APIs also depend on the Blob subsystem, so in addition
+// to the FileSystemContext we also need a BlobStorageContext.
 //
 // Since the Browser process will host one FileSystemManagerImpl per
 // RenderProcessHost, we emulate this by allowing the fuzzer to create (and
@@ -117,7 +111,6 @@ class FileSystemManagerTestcase
       base::OnceClosure done_closure);
 
   // Prerequisite state
-  TestBrowserContext browser_context_;
   base::ScopedTempDir temp_dir_;
   scoped_refptr<storage::FileSystemContext> file_system_context_;
   scoped_refptr<ChromeBlobStorageContext> blob_storage_context_;
@@ -130,7 +123,7 @@ class FileSystemManagerTestcase
 
 FileSystemManagerTestcase::FileSystemManagerTestcase(
     const content::fuzzing::file_system_manager::proto::Testcase& testcase)
-    : Testcase<ProtoTestcase, ProtoAction>(testcase), browser_context_() {
+    : Testcase<ProtoTestcase, ProtoAction>(testcase) {
   // FileSystemManagerTestcase is created on the main thread, but the actions
   // that we want to validate the sequencing of take place on the fuzzer
   // sequence.
@@ -176,12 +169,13 @@ void FileSystemManagerTestcase::SetUpOnUIThread(
   // content/browser/file_system/file_system_manager_impl.h
   for (size_t i = 0; i < kNumRenderers; i++) {
     // Process IDs must be greater than 0.
-    uint32_t process_id = i + 1;
+    content::ChildProcessId process_id(i + 1);
 
-    p->Add(process_id, &browser_context_);
-    file_system_manager_impls_[i] = std::make_unique<FileSystemManagerImpl>(
-        p->CreateHandle(process_id), file_system_context_,
-        blob_storage_context_);
+    p->Add(process_id);
+    UNSAFE_TODO(file_system_manager_impls_[i]) =
+        std::make_unique<FileSystemManagerImpl>(p->CreateHandle(process_id),
+                                                file_system_context_,
+                                                blob_storage_context_);
   }
 
   GetFuzzerTaskRunner()->PostTask(FROM_HERE, std::move(done_closure));
@@ -199,7 +193,7 @@ void FileSystemManagerTestcase::TearDown(base::OnceClosure done_closure) {
 void FileSystemManagerTestcase::TearDownOnIOThread(
     base::OnceClosure done_closure) {
   for (size_t i = 0; i < kNumRenderers; i++) {
-    file_system_manager_impls_[i].reset();
+    UNSAFE_TODO(file_system_manager_impls_[i]).reset();
   }
 
   GetFuzzerTaskRunner()->PostTask(FROM_HERE, std::move(done_closure));
@@ -211,7 +205,7 @@ void FileSystemManagerTestcase::TearDownOnUIThread(
       ChildProcessSecurityPolicyImpl::GetInstance();
 
   for (size_t process_id = 1; process_id <= kNumRenderers; process_id++) {
-    p->Remove(process_id);
+    p->Remove(content::ChildProcessId(process_id));
   }
 
   GetIOThreadTaskRunner({})->PostTask(
@@ -271,8 +265,9 @@ void FileSystemManagerTestcase::AddFileSystemManagerImpl(
     mojo::PendingReceiver<::blink::mojom::FileSystemManager>&& receiver) {
   // Int value of `RenderProcessId` corresponds to the index of that process in
   // the array.
-  file_system_manager_impls_[static_cast<int>(render_process_id)]->BindReceiver(
-      storage_key_proto::Convert(storage_key), std::move(receiver));
+  UNSAFE_TODO(file_system_manager_impls_[static_cast<int>(render_process_id)])
+      ->BindReceiver(storage_key_proto::Convert(storage_key),
+                     std::move(receiver));
 }
 
 static void AddFileSystemManagerInstance(

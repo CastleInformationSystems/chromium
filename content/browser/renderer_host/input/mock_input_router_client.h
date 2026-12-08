@@ -36,6 +36,7 @@ class MockInputRouterClient : public input::InputRouterClient,
   void DidOverscroll(blink::mojom::DidOverscrollParamsPtr params) override;
   void OnSetCompositorAllowedTouchAction(cc::TouchAction touch_action) override;
   void DidStartScrollingViewport() override;
+  void OnInputRouterActive() override;
   void ForwardWheelEventWithLatencyInfo(
       const blink::WebMouseWheelEvent& wheel_event,
       const ui::LatencyInfo& latency_info) override;
@@ -106,7 +107,7 @@ class MockInputRouterClient : public input::InputRouterClient,
       const gfx::PointF& position_in_screen) override;
 
  private:
-  raw_ptr<input::InputRouter, DanglingUntriaged> input_router_;
+  raw_ptr<input::InputRouter> input_router_;
   int in_flight_event_count_ = 0;
 
   blink::mojom::InputEventResultState filter_state_;

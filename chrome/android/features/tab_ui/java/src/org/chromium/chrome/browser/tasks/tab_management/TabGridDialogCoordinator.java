@@ -48,21 +48,23 @@ import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab_ui.RecyclerViewPosition;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tab_ui.TabContentManagerThumbnailProvider;
-import org.chromium.chrome.browser.tabmodel.TabGroupColorUtils;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
+import org.chromium.chrome.browser.tab_ui.TabListMode;
+import org.chromium.chrome.browser.tab_ui.undo_tab_close_snackbar.UndoBarThrottle;
+import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tasks.tab_management.TabGridDialogMediator.AnimationSourceViewProvider;
-import org.chromium.chrome.browser.tasks.tab_management.TabListCoordinator.TabListMode;
 import org.chromium.chrome.browser.tasks.tab_management.TabListEditorCoordinator.CreationMode;
 import org.chromium.chrome.browser.tasks.tab_management.TabListEditorCoordinator.TabListEditorController;
-import org.chromium.chrome.browser.tasks.tab_management.TabListMediator.GridCardOnClickListenerProvider;
+import org.chromium.chrome.browser.tasks.tab_management.TabListMediator.TabListItemOnClickListenerProvider;
+import org.chromium.chrome.browser.tasks.tab_management.TabListMediator.TabListLayoutType;
 import org.chromium.chrome.browser.tasks.tab_management.TabProperties.UiType;
 import org.chromium.chrome.browser.tasks.tab_management.TabSwitcherMessageManager.MessageType;
 import org.chromium.chrome.browser.tasks.tab_management.TabUiMetricsHelper.TabGroupColorChangeActionType;
-import org.chromium.chrome.browser.tasks.tab_management.color_picker.ColorPickerCoordinator;
-import org.chromium.chrome.browser.tasks.tab_management.color_picker.ColorPickerCoordinator.ColorPickerLayoutType;
-import org.chromium.chrome.browser.tasks.tab_management.color_picker.ColorPickerType;
+import org.chromium.chrome.browser.tasks.tab_management.color_picker.TabGroupColorPickerContainer;
+import org.chromium.chrome.browser.tasks.tab_management.color_picker.TabGroupColorPickerCoordinator;
+import org.chromium.chrome.browser.tasks.tab_management.color_picker.TabGroupColorPickerCoordinator.TabGroupColorPickerLayoutType;
+import org.chromium.chrome.browser.tasks.tab_management.color_picker.TabGroupColorPickerType;
+import org.chromium.chrome.browser.tasks.tab_management.labels.TabLabeller;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
-import org.chromium.chrome.browser.undo_tab_close_snackbar.UndoBarThrottle;
 import org.chromium.chrome.tab_ui.R;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateManager;
@@ -70,6 +72,7 @@ import org.chromium.components.browser_ui.widget.scrim.ScrimManager;
 import org.chromium.components.collaboration.CollaborationService;
 import org.chromium.components.collaboration.ServiceStatus;
 import org.chromium.components.data_sharing.DataSharingService;
+import org.chromium.components.tab_groups.TabGroupColorPickerUtils;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.modelutil.LayoutViewBuilder;
 import org.chromium.ui.modelutil.PropertyModel;
@@ -86,11 +89,6 @@ import java.util.function.Supplier;
  */
 @NullMarked
 public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogController {
-    static final String COMPONENT_NAME_PREFIX = "TabGridDialog";
-    private static final String FROM_STRIP_COMPONENT_NAME = COMPONENT_NAME_PREFIX + "FromStrip";
-    private static final String IN_SWITCHER_COMPONENT_NAME = COMPONENT_NAME_PREFIX + "InSwitcher";
-
-    private final String mComponentName;
     private final TabListCoordinator mTabListCoordinator;
     private final TabGridDialogMediator mMediator;
     private final PropertyModel mModel;
@@ -99,8 +97,7 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
             ObservableSuppliers.createNonNull(false);
 
     private final Activity mActivity;
-    private final NullableObservableSupplier<TabGroupModelFilter>
-            mCurrentTabGroupModelFilterSupplier;
+    private final NullableObservableSupplier<TabModel> mCurrentTabModelSupplier;
     private final BrowserControlsStateProvider mBrowserControlsStateProvider;
     private final ModalDialogManager mModalDialogManager;
     private final TabListOnScrollListener mTabListOnScrollListener = new TabListOnScrollListener();
@@ -113,12 +110,11 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
             ObservableSuppliers.createNullable();
     private final TabContentManager mTabContentManager;
     private final @Nullable SnackbarManager mSnackbarManager;
-    private final @Nullable TabSwitcherResetHandler mTabSwitcherResetHandler;
     private final TabGridDialogView mDialogView;
     private final Callback<@Nullable View> mAttachViewCallback;
 
     private @Nullable TabListEditorCoordinator mTabListEditorCoordinator;
-    private @Nullable ColorPickerCoordinator mColorPickerCoordinator;
+    private @Nullable TabGroupColorPickerCoordinator mTabGroupColorPickerCoordinator;
     private @Nullable SharedImageTilesCoordinator mSharedImageTilesCoordinator;
     private @Nullable AnchoredPopupWindow mColorIconPopupWindow;
     private @Nullable Integer mUndoBarThrottleToken;
@@ -128,10 +124,9 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
             BrowserControlsStateProvider browserControlsStateProvider,
             BottomSheetController bottomSheetController,
             DataSharingTabManager dataSharingTabManager,
-            NullableObservableSupplier<TabGroupModelFilter> currentTabGroupModelFilterSupplier,
+            NullableObservableSupplier<TabModel> currentTabModelSupplier,
             TabContentManager tabContentManager,
-            @Nullable TabSwitcherResetHandler resetHandler,
-            @Nullable GridCardOnClickListenerProvider gridCardOnClickListenerProvider,
+            @Nullable TabListItemOnClickListenerProvider tabListItemOnClickListenerProvider,
             @Nullable AnimationSourceViewProvider animationSourceViewProvider,
             ScrimManager scrimManager,
             ModalDialogManager modalDialogManager,
@@ -140,17 +135,16 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
             Supplier<@Nullable TabBookmarker> tabBookmarkerSupplier,
             Supplier<@Nullable ShareDelegate> shareDelegateSupplier,
             Callback<@Nullable View> attachViewCallback) {
-        try (TraceEvent e = TraceEvent.scoped("TabGridDialogCoordinator.constructor")) {
+        try (TraceEvent _ = TraceEvent.scoped("TabGridDialogCoordinator.constructor")) {
             mActivity = activity;
-            mComponentName =
+            int componentId =
                     animationSourceViewProvider == null
-                            ? FROM_STRIP_COMPONENT_NAME
-                            : IN_SWITCHER_COMPONENT_NAME;
+                            ? TabComponentId.TAB_GRID_DIALOG_FROM_STRIP
+                            : TabComponentId.TAB_GRID_DIALOG_IN_SWITCHER;
             mBrowserControlsStateProvider = browserControlsStateProvider;
             mModalDialogManager = modalDialogManager;
-            mCurrentTabGroupModelFilterSupplier = currentTabGroupModelFilterSupplier;
+            mCurrentTabModelSupplier = currentTabModelSupplier;
             mTabContentManager = tabContentManager;
-            mTabSwitcherResetHandler = resetHandler;
             mUndoBarThrottle = undoBarThrottle;
             mAttachViewCallback = attachViewCallback;
 
@@ -162,12 +156,10 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
                     new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
             mDialogView.setupScrimManager(scrimManager);
 
-            TabGroupModelFilter currentTabGroupModelFilter =
-                    mCurrentTabGroupModelFilterSupplier.get();
-            assumeNonNull(currentTabGroupModelFilter);
+            TabModel currentTabModel = mCurrentTabModelSupplier.get();
+            assumeNonNull(currentTabModel);
             Profile originalProfile =
-                    assumeNonNull(currentTabGroupModelFilter.getTabModel().getProfile())
-                            .getOriginalProfile();
+                    assumeNonNull(currentTabModel.getProfile()).getOriginalProfile();
 
             CollaborationService collaborationService =
                     CollaborationServiceFactory.getForProfile(originalProfile);
@@ -215,26 +207,25 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
                                 activity, config, dataSharingService, collaborationService);
             }
 
-            Runnable showColorPickerPopupRunnable =
-                    () -> {
-                        showColorPickerPopup(mDialogView.findViewById(R.id.tab_group_color_icon));
-                    };
+            Runnable showTabGroupColorPickerPopupRunnable =
+                    () ->
+                            showTabGroupColorPickerPopup(
+                                    mDialogView.findViewById(R.id.tab_group_color_icon));
 
             mMediator =
                     new TabGridDialogMediator(
                             activity,
                             this,
                             mModel,
-                            currentTabGroupModelFilterSupplier,
-                            resetHandler,
+                            currentTabModelSupplier,
                             this::getRecyclerViewPosition,
                             animationSourceViewProvider,
                             mSnackbarManager,
                             mBottomSheetController,
                             mSharedImageTilesCoordinator,
                             dataSharingTabManager,
-                            mComponentName,
-                            showColorPickerPopupRunnable,
+                            componentId,
+                            showTabGroupColorPickerPopupRunnable,
                             modalDialogManager,
                             desktopWindowStateManager,
                             tabBookmarkerSupplier,
@@ -248,18 +239,18 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
                             activity,
                             mBrowserControlsStateProvider,
                             mModalDialogManager,
-                            currentTabGroupModelFilterSupplier,
+                            currentTabModelSupplier,
                             new TabContentManagerThumbnailProvider(tabContentManager),
-                            /* actionOnRelatedTabs= */ false,
+                            TabListLayoutType.FLAT,
                             dataSharingTabManager,
-                            gridCardOnClickListenerProvider,
-                            mMediator.getTabGridDialogHandler(),
+                            tabListItemOnClickListenerProvider,
+                            mMediator::updateUngroupBarStatus,
                             TabProperties.TabActionState.CLOSABLE,
                             /* selectionDelegateProvider= */ null,
                             /* priceWelcomeMessageControllerSupplier= */ null,
                             mDialogView,
                             /* attachToParent= */ false,
-                            mComponentName,
+                            componentId,
                             /* onModelTokenChange= */ null,
                             /* emptyViewParent= */ null,
                             /* emptyImageResId= */ Resources.ID_NULL,
@@ -270,8 +261,7 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
                             /* tabSwitcherDragHandler= */ null,
                             /* undoBarExplicitTrigger= */ null,
                             mSnackbarManager,
-                            TabListEditorCoordinator.UNLIMITED_SELECTION,
-                            /* isSingleContextMode= */ false);
+                            TabListEditorCoordinator.UNLIMITED_SELECTION);
             mTabListCoordinator.setOnLongPressTabItemEventListener(mMediator);
             mTabListCoordinator.registerItemType(
                     UiType.COLLABORATION_ACTIVITY_MESSAGE,
@@ -312,7 +302,7 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
                                     toolbarView, recyclerView, mDialogView),
                             TabGridDialogViewBinder::bind);
             mBackPressChangedSupplier.set(isVisible());
-            mModel.addObserver((source, key) -> mBackPressChangedSupplier.set(isVisible()));
+            mModel.addObserver((_, _) -> mBackPressChangedSupplier.set(isVisible()));
 
             // This is always created post-native so calling these immediately is safe.
             // TODO(crbug.com/40894893): Consider inlining these behaviors in their respective
@@ -368,15 +358,14 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
                             container,
                             container,
                             mBrowserControlsStateProvider,
-                            mCurrentTabGroupModelFilterSupplier,
+                            mCurrentTabModelSupplier,
                             mTabContentManager,
                             mTabListCoordinator::setRecyclerViewPosition,
-                            TabListMode.GRID,
-                            /* displayGroups= */ false,
+                            TabListLayoutType.FLAT,
                             mSnackbarManager,
                             mBottomSheetController,
                             TabProperties.TabActionState.SELECTABLE,
-                            /* gridCardOnClickListenerProvider= */ null,
+                            /* tabListItemOnClickListenerProvider= */ null,
                             mModalDialogManager,
                             // Parent container handles desktop window state.
                             /* desktopWindowStateManager= */ null,
@@ -384,9 +373,8 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
                             CreationMode.DIALOG,
                             /* itemPickerSelectionHandler= */ null,
                             /* undoBarExplicitTrigger= */ null,
-                            /* componentName= */ null,
-                            TabListEditorCoordinator.UNLIMITED_SELECTION,
-                            /* isSingleContextMode= */ false);
+                            /* componentId= */ null,
+                            TabListEditorCoordinator.UNLIMITED_SELECTION);
         }
 
         return mTabListEditorCoordinator.getController();
@@ -394,47 +382,35 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
 
     private View.OnClickListener getColorIconClickListener() {
         return (view) -> {
-            showColorPickerPopup(view);
+            showTabGroupColorPickerPopup(view);
             TabUiMetricsHelper.recordTabGroupColorChangeActionMetrics(
                     TabGroupColorChangeActionType.VIA_COLOR_ICON);
         };
     }
 
-    private void showColorPickerPopup(View anchorView) {
+    private void showTabGroupColorPickerPopup(View anchorView) {
         PopupWindow.OnDismissListener onDismissListener =
-                new PopupWindow.OnDismissListener() {
-                    @Override
-                    public void onDismiss() {
-                        assumeNonNull(mColorPickerCoordinator);
-                        mMediator.setSelectedTabGroupColor(
-                                assertNonNull(
-                                        mColorPickerCoordinator.getSelectedColorSupplier().get()));
-
-                        // Only require a refresh of the tab list if accessed from the GTS,
-                        // skip if this is reached from the tab strip as the color will
-                        // refresh upon re-entering the tab switcher.
-                        if (mTabSwitcherResetHandler != null) {
-                            // Refresh the TabSwitcher's tab list to reflect the last
-                            // selected color in the color picker when it is dismissed. This
-                            // call will be invoked for both Grid and List modes on the GTS.
-                            TabGroupModelFilter filter = mCurrentTabGroupModelFilterSupplier.get();
-                            assumeNonNull(filter);
-                            mTabSwitcherResetHandler.resetWithListOfTabs(
-                                    filter.getRepresentativeTabList());
-                        }
-                    }
+                () -> {
+                    assumeNonNull(mTabGroupColorPickerCoordinator);
+                    mMediator.setSelectedTabGroupColor(
+                            assertNonNull(
+                                    mTabGroupColorPickerCoordinator
+                                            .getSelectedColorSupplier()
+                                            .get()));
                 };
 
-        List<Integer> colors = TabGroupColorUtils.getTabGroupColorIdList();
-        mColorPickerCoordinator =
-                new ColorPickerCoordinator(
-                        mActivity,
+        List<Integer> colors = TabGroupColorPickerUtils.getTabGroupColorIdList();
+        View root =
+                LayoutInflater.from(mActivity)
+                        .inflate(R.layout.tab_group_color_picker_container, null);
+        TabGroupColorPickerContainer container = root.findViewById(R.id.color_picker_container);
+        mTabGroupColorPickerCoordinator =
+                new TabGroupColorPickerCoordinator(
                         colors,
-                        LayoutInflater.from(mActivity)
-                                .inflate(R.layout.tab_group_color_picker_container, null),
-                        ColorPickerType.TAB_GROUP,
+                        container,
+                        TabGroupColorPickerType.TAB_GROUP,
                         mModel.get(TabGridDialogProperties.IS_INCOGNITO),
-                        ColorPickerLayoutType.DOUBLE_ROW,
+                        TabGroupColorPickerLayoutType.DOUBLE_ROW,
                         () -> {
                             if (mColorIconPopupWindow != null) {
                                 mColorIconPopupWindow.dismiss();
@@ -442,7 +418,7 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
                             }
                             onDismissListener.onDismiss();
                         });
-        mColorPickerCoordinator.setSelectedColorItem(
+        mTabGroupColorPickerCoordinator.setSelectedColorItem(
                 mModel.get(TabGridDialogProperties.TAB_GROUP_COLOR_ID));
 
         int popupMargin =
@@ -450,7 +426,7 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
                         .getResources()
                         .getDimensionPixelSize(R.dimen.tab_group_color_picker_popup_padding);
 
-        View contentView = mColorPickerCoordinator.getContainerView();
+        View contentView = mTabGroupColorPickerCoordinator.getContainerView();
         contentView.setPadding(popupMargin, popupMargin, popupMargin, popupMargin);
         View decorView = ((Activity) contentView.getContext()).getWindow().getDecorView();
 
@@ -462,16 +438,17 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
                         : R.drawable.menu_bg_tinted;
 
         mColorIconPopupWindow =
-                new AnchoredPopupWindow(
-                        mActivity,
-                        decorView,
-                        AppCompatResources.getDrawable(mActivity, bgDrawableId),
-                        contentView,
-                        new ViewRectProvider(anchorView));
-        mColorIconPopupWindow.addOnDismissListener(onDismissListener);
-        mColorIconPopupWindow.setFocusable(true);
-        mColorIconPopupWindow.setHorizontalOverlapAnchor(true);
-        mColorIconPopupWindow.setVerticalOverlapAnchor(true);
+                new AnchoredPopupWindow.Builder(
+                                mActivity,
+                                decorView,
+                                AppCompatResources.getDrawable(mActivity, bgDrawableId),
+                                () -> root,
+                                new ViewRectProvider(anchorView))
+                        .addOnDismissListener(onDismissListener)
+                        .setFocusable(true)
+                        .setHorizontalOverlapAnchor(true)
+                        .setVerticalOverlapAnchor(true)
+                        .build();
         mColorIconPopupWindow.show();
     }
 
@@ -491,6 +468,9 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
         }
         if (mTabLabeller != null) {
             mTabLabeller.destroy();
+        }
+        if (mSnackbarManager != null) {
+            mSnackbarManager.destroy();
         }
     }
 
@@ -514,13 +494,6 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
 
     void waitForLayoutWithTab(int tabId, Runnable r) {
         mTabListCoordinator.waitForLayoutWithTab(tabId, r);
-    }
-
-    Rect getGlobalLocationOfCurrentThumbnail() {
-        Rect thumbnail = mTabListCoordinator.getThumbnailLocationOfCurrentTab();
-        Rect recyclerViewLocation = mTabListCoordinator.getRecyclerViewLocation();
-        thumbnail.offset(recyclerViewLocation.left, recyclerViewLocation.top);
-        return thumbnail;
     }
 
     TabGridDialogMediator.DialogController getDialogController() {
@@ -566,7 +539,12 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
 
     @Override
     public void prepareDialog() {
-        mTabListCoordinator.prepareTabGridView();
+        mTabListCoordinator.prepareTabListView();
+    }
+
+    @Override
+    public void prepareHiding() {
+        mTabListCoordinator.prepareHiding();
     }
 
     @Override

@@ -50,9 +50,10 @@ class ScopedGeolocationOverrider::FakeGeolocationContext
   // The `has_precise_permission` parameter is ignored as approximate │
   // geolocation is not yet supported by this fake test class.
   void BindGeolocation(mojo::PendingReceiver<mojom::Geolocation> receiver,
-                       const GURL& requesting_url,
+                       const url::Origin& requesting_origin,
                        mojom::GeolocationClientId client_id,
                        bool has_precise_permission) override;
+  void QueryCachedPosition(QueryCachedPositionCallback callback) override;
   void OnPermissionUpdated(
       const url::Origin& origin,
       mojom::GeolocationPermissionLevel permission_level) override;
@@ -65,7 +66,14 @@ class ScopedGeolocationOverrider::FakeGeolocationContext
     close_callback_ = std::move(callback);
   }
 
+  size_t query_next_position_count() const {
+    return query_next_position_count_;
+  }
+
+  void IncrementQueryNextPositionCount() { ++query_next_position_count_; }
+
  private:
+  size_t query_next_position_count_ = 0;
   mojom::GeopositionResultPtr result_;
   // |override_result_| enables overriding the override set by this class, as
   // required by the mojom::GeolocationContext interface.
@@ -82,7 +90,7 @@ class ScopedGeolocationOverrider::FakeGeolocationContext
 class ScopedGeolocationOverrider::FakeGeolocation : public mojom::Geolocation {
  public:
   FakeGeolocation(mojo::PendingReceiver<mojom::Geolocation> receiver,
-                  const GURL& requesting_url,
+                  const url::Origin& requesting_origin,
                   FakeGeolocationContext* context);
   ~FakeGeolocation() override;
 
@@ -95,12 +103,12 @@ class ScopedGeolocationOverrider::FakeGeolocation : public mojom::Geolocation {
   // mojom::Geolocation implementation:
   void QueryNextPosition(QueryNextPositionCallback callback) override;
   void SetHighAccuracyHint(bool high_accuracy) override;
-  const GURL& url() { return url_; }
+  const url::Origin& origin() const { return origin_; }
 
  private:
   void RunPositionCallbackIfNeeded();
 
-  const GURL url_;
+  const url::Origin origin_;
   raw_ptr<FakeGeolocationContext> context_;
   bool needs_update_ = true;
   bool high_accuracy_hint_ = false;
@@ -169,6 +177,10 @@ size_t ScopedGeolocationOverrider::GetGeolocationInstanceCount() const {
   return geolocation_context_->GetGeolocationInstanceCount();
 }
 
+size_t ScopedGeolocationOverrider::GetQueryNextPositionCount() const {
+  return geolocation_context_->query_next_position_count();
+}
+
 void ScopedGeolocationOverrider::SetGeolocationCloseCallback(
     base::RepeatingClosure closure) {
   geolocation_context_->set_close_callback(std::move(closure));
@@ -202,8 +214,9 @@ void ScopedGeolocationOverrider::FakeGeolocationContext::OnDisconnect(
   auto it = impls_.find(impl);
   impls_.erase(it);
 
-  if (!close_callback_.is_null())
+  if (!close_callback_.is_null()) {
     close_callback_.Run();
+  }
 }
 
 const mojom::GeopositionResult*
@@ -226,13 +239,26 @@ void ScopedGeolocationOverrider::FakeGeolocationContext::BindForOverrideService(
 
 void ScopedGeolocationOverrider::FakeGeolocationContext::BindGeolocation(
     mojo::PendingReceiver<mojom::Geolocation> receiver,
-    const GURL& requesting_url,
+    const url::Origin& requesting_origin,
     mojom::GeolocationClientId client_id,
     bool has_precise_permission) {
   // The `has_precise_permission` parameter is ignored as approximate
   // geolocation is not yet supported by this fake test class.
   impls_.insert(std::make_unique<FakeGeolocation>(std::move(receiver),
-                                                  requesting_url, this));
+                                                  requesting_origin, this));
+}
+
+void ScopedGeolocationOverrider::FakeGeolocationContext::QueryCachedPosition(
+    QueryCachedPositionCallback callback) {
+  const mojom::GeopositionResult* result =
+      GetGeoposition(/*high_accuracy_hint=*/true);
+  if (result && result->is_position()) {
+    std::move(callback).Run(result->Clone());
+  } else {
+    std::move(callback).Run(
+        mojom::GeopositionResult::NewError(mojom::GeopositionError::New(
+            mojom::GeopositionErrorCode::kPositionUnavailable, "", "")));
+  }
 }
 
 void ScopedGeolocationOverrider::FakeGeolocationContext::OnPermissionUpdated(
@@ -242,7 +268,7 @@ void ScopedGeolocationOverrider::FakeGeolocationContext::OnPermissionUpdated(
   // should be updated to handle other permission levels if the fake needs to
   // support them.
   std::erase_if(impls_, [&origin, &permission_level](const auto& impl) {
-    if (!origin.IsSameOriginWith(impl->url())) {
+    if (origin != impl->origin()) {
       return false;
     }
     if (permission_level == mojom::GeolocationPermissionLevel::kDenied) {
@@ -293,9 +319,9 @@ size_t ScopedGeolocationOverrider::FakeGeolocationContext::
 
 ScopedGeolocationOverrider::FakeGeolocation::FakeGeolocation(
     mojo::PendingReceiver<mojom::Geolocation> receiver,
-    const GURL& requesting_url,
+    const url::Origin& requesting_origin,
     FakeGeolocationContext* context)
-    : url_(requesting_url), context_(context) {
+    : origin_(requesting_origin), context_(context) {
   receiver_.Bind(std::move(receiver));
   receiver_.set_disconnect_handler(
       base::BindOnce(&ScopedGeolocationOverrider::FakeGeolocation::OnDisconnect,
@@ -316,11 +342,13 @@ void ScopedGeolocationOverrider::FakeGeolocation::OnResume() {
 void ScopedGeolocationOverrider::FakeGeolocation::
     RunPositionCallbackIfNeeded() {
   // No need to run position callback if paused or no new position pending.
-  if (context_->is_paused() || !needs_update_)
+  if (context_->is_paused() || !needs_update_) {
     return;
+  }
 
-  if (position_callback_.is_null())
+  if (position_callback_.is_null()) {
     return;
+  }
 
   const mojom::GeopositionResult* result =
       context_->GetGeoposition(high_accuracy_hint_);
@@ -350,6 +378,7 @@ void ScopedGeolocationOverrider::FakeGeolocation::OnPermissionRevoked() {
 
 void ScopedGeolocationOverrider::FakeGeolocation::QueryNextPosition(
     QueryNextPositionCallback callback) {
+  context_->IncrementQueryNextPositionCount();
   // Pending callbacks might be overrided.
   position_callback_ = std::move(callback);
 

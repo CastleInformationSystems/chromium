@@ -4,6 +4,7 @@
 
 #include <string_view>
 
+#include "ash/constants/ash_pref_names.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
@@ -14,7 +15,6 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part.h"
 #include "chrome/browser/google/google_brand_code_map_chromeos.h"
-#include "chrome/common/pref_names.h"
 #include "chromeos/ash/components/system/statistics_provider.h"
 #include "components/policy/core/common/cloud/cloud_policy_constants.h"
 #include "components/prefs/pref_service.h"
@@ -49,7 +49,7 @@ void SetBrand(base::OnceClosure callback, const std::string& brand) {
   if (!IsBrandValid(brand)) {
     return;
   }
-  g_browser_process->local_state()->SetString(prefs::kRLZBrand, brand);
+  g_browser_process->local_state()->SetString(ash::prefs::kRLZBrand, brand);
   std::move(callback).Run();
 }
 
@@ -59,16 +59,18 @@ bool g_brand_empty = false;
 }  // namespace
 
 void ClearBrandForCurrentSession() {
-  DCHECK(!content::BrowserThread::IsThreadInitialized(
-             content::BrowserThread::UI) ||
-         content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
+  CHECK(!content::BrowserThread::IsThreadInitialized(
+            content::BrowserThread::UI) ||
+            content::BrowserThread::CurrentlyOn(content::BrowserThread::UI),
+        base::NotFatalUntil::M161);
   g_brand_empty = true;
 }
 
 std::string GetBrand() {
-  DCHECK(!content::BrowserThread::IsThreadInitialized(
-             content::BrowserThread::UI) ||
-         content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
+  CHECK(!content::BrowserThread::IsThreadInitialized(
+            content::BrowserThread::UI) ||
+            content::BrowserThread::CurrentlyOn(content::BrowserThread::UI),
+        base::NotFatalUntil::M161);
   if (g_brand_empty) {
     return std::string();
   }
@@ -76,7 +78,7 @@ std::string GetBrand() {
   if (!g_browser_process->local_state()) {
     return std::string();
   }
-  return g_browser_process->local_state()->GetString(prefs::kRLZBrand);
+  return g_browser_process->local_state()->GetString(ash::prefs::kRLZBrand);
 }
 
 std::string GetRlzBrand() {

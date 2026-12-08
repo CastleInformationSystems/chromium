@@ -13,9 +13,10 @@
 #include <vector>
 
 #include "base/containers/flat_map.h"
-#include "base/functional/callback_forward.h"
+#include "base/functional/function_ref.h"
 #include "base/memory/raw_ptr.h"
 #include "base/values.h"
+#include "content/public/common/child_process_id.h"
 #include "extensions/common/event_filter.h"
 #include "extensions/common/extension_id.h"
 #include "third_party/blink/public/mojom/service_worker/service_worker_database.mojom-forward.h"
@@ -94,6 +95,7 @@ class EventListener {
   ~EventListener();
 
   bool Equals(const EventListener* other) const;
+  bool EqualsIgnoringFilter(const EventListener* other) const;
 
   std::unique_ptr<EventListener> Copy() const;
 
@@ -162,13 +164,16 @@ class EventListenerMap {
  public:
   using ListenerList = std::vector<std::unique_ptr<EventListener>>;
   // The key here is an event name.
-  using ListenerMap = base::flat_map<std::string, ListenerList>;
+  // This is a std::map to guarantee iterator stability while entries are added
+  // or removed.
+  using ListenerMap = std::map<std::string, ListenerList>;
 
   class Delegate {
    public:
-    virtual ~Delegate() {}
+    virtual ~Delegate() = default;
     virtual void OnListenerAdded(const EventListener* listener) = 0;
     virtual void OnListenerRemoved(const EventListener* listener) = 0;
+    virtual void OnListenerUpdated(const EventListener* listener) = 0;
   };
 
   explicit EventListenerMap(Delegate* delegate);
@@ -189,21 +194,38 @@ class EventListenerMap {
   // Returns true if the listener was removed .
   bool RemoveListener(const EventListener* listener);
 
+  // Finds an existing listener that matches `listener` ignoring its filter
+  // (see `EqualsIgnoringFilter()`) and replaces that existing listener's filter
+  // with `listener`'s, re-parsing the event matcher. The same listener stays
+  // registered, so the delegate is notified via `OnListenerUpdated()` rather
+  // than `OnListenerRemoved()` / `OnListenerAdded()`.
+  //
+  // Returns true if such a listener was found (whether its filter was updated
+  // or already equal); false if there was none.
+  bool UpdateFilter(const EventListener& listener);
+
   // Get the map of all EventListeners.
   const ListenerMap& listeners() const { return listeners_; }
 
   // Returns the set of listeners that want to be notified of `event`.
   std::set<const EventListener*> GetEventListeners(const Event& event);
 
-  const ListenerList& GetEventListenersByName(const std::string& event_name) {
-    return listeners_[event_name];
-  }
+  const ListenerList& GetEventListenersByName(
+      const std::string& event_name) const;
 
   // Removes all listeners with process equal to `process`.
   void RemoveListenersForProcess(const content::RenderProcessHost* process);
 
   // Returns true if there are any listeners on the event named `event_name`.
   bool HasListenerForEvent(const std::string& event_name) const;
+
+  // Returns `true` if there are any listeners of `event_name` that are not
+  // associated with `process_id`. `process_id` must be valid
+  // (`!process_id.is_null()`).
+  bool HasListenerForEventOutsideProcess(
+      content::BrowserContext* browser_context,
+      const std::string& event_name,
+      content::ChildProcessId process_id) const;
 
   // Returns true if there are any listeners on `event_name` from
   // `extension_id`.
@@ -253,12 +275,21 @@ class EventListenerMap {
                                  bool is_for_service_worker,
                                  const base::DictValue& filtered);
 
- private:
-  // Removes all listeners for `extension_id` where `removal_predicate` is true.
-  void RemoveListenersForExtensionImpl(
+  // Replaces `extension_id`'s lazy service worker listeners with the unfiltered
+  // `event_names` and `filtered` listeners (same format as
+  // `LoadUnfilteredLazyListeners()` and `LoadFilteredLazyListeners()`).
+  // Unchanged listeners are left in place so `delegate_` is only notified of
+  // actual additions and removals.
+  void ReplaceLazyServiceWorkerListeners(
+      content::BrowserContext* browser_context,
       const ExtensionId& extension_id,
-      base::RepeatingCallback<bool(const ExtensionId&, EventListener*)>
-          removal_predicate);
+      const std::set<std::string>& event_names,
+      const base::DictValue& filtered);
+
+ private:
+  // Removes the listeners for which `removal_predicate` returns true.
+  void RemoveListenersIf(
+      base::FunctionRef<bool(const EventListener&)> removal_predicate);
 
   void CleanupListener(EventListener* listener);
   bool IsFilteredEvent(const Event& event) const;

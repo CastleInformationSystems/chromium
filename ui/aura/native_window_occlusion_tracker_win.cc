@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/memory/scoped_refptr.h"
@@ -22,6 +23,7 @@
 #include "base/task/thread_pool.h"
 #include "ui/aura/window_occlusion_tracker.h"
 #include "ui/aura/window_tree_host.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/gfx/geometry/skia_conversions.h"
 #include "ui/gfx/win/hwnd_util.h"
 
@@ -93,7 +95,7 @@ void NativeWindowOcclusionTrackerWin::DeleteInstanceForTesting() {
 }
 
 void NativeWindowOcclusionTrackerWin::Enable(Window* window) {
-  DCHECK(window->IsRootWindow());
+  CHECK(window->IsRootWindow(), base::NotFatalUntil::M163);
   if (window->HasObserver(this)) {
     NOTREACHED() << "window shouldn't already be observing occlusion tracker";
   }
@@ -114,10 +116,10 @@ void NativeWindowOcclusionTrackerWin::Enable(Window* window) {
 }
 
 void NativeWindowOcclusionTrackerWin::Disable(Window* window) {
-  DCHECK(window->IsRootWindow());
+  CHECK(window->IsRootWindow(), base::NotFatalUntil::M163);
   HWND root_window_hwnd = window->GetHost()->GetAcceleratedWidget();
   // Check that the root_window_hwnd doesn't get cleared before this is called.
-  DCHECK(root_window_hwnd);
+  CHECK(root_window_hwnd, base::NotFatalUntil::M163);
   hwnd_root_window_map_.erase(root_window_hwnd);
   window->RemoveObserver(this);
   update_occlusion_task_runner_->PostTask(
@@ -184,7 +186,7 @@ NativeWindowOcclusionTrackerWin::~NativeWindowOcclusionTrackerWin() {
   DCHECK(hwnd_root_window_map_.empty())
       << "Occlusion tracker torn down while a Window still exists";
 
-  // |occlusion_calculator_| must be deleted on its sequence because it needs
+  // `occlusion_calculator_` must be deleted on its sequence because it needs
   // to unregister event hooks on COMSTA thread.  This blocks the main thread.
   base::WaitableEvent done_event;
   update_occlusion_task_runner_->PostTask(
@@ -301,7 +303,7 @@ void NativeWindowOcclusionTrackerWin::MarkNonIconicWindowsOccluded() {
   // set them as hidden.
   for (const auto& root_window_hwnd_pair : hwnd_root_window_map_) {
     root_window_hwnd_pair.second->GetHost()->SetNativeWindowOcclusionState(
-        IsIconic(root_window_hwnd_pair.first)
+        ::IsIconic(root_window_hwnd_pair.first)
             ? Window::OcclusionState::HIDDEN
             : Window::OcclusionState::OCCLUDED,
         {});
@@ -315,7 +317,11 @@ NativeWindowOcclusionTrackerWin::WindowOcclusionCalculator::
         UpdateOcclusionStateCallback update_occlusion_state_callback)
     : task_runner_(task_runner),
       ui_thread_task_runner_(ui_thread_task_runner),
-      update_occlusion_state_callback_(update_occlusion_state_callback) {
+      update_occlusion_state_callback_(update_occlusion_state_callback),
+      recalculate_on_window_destroy_(base::FeatureList::IsEnabled(
+          features::kRecalculateNativeWinOcclusionOnWindowDestroy)),
+      filter_location_changes_(base::FeatureList::IsEnabled(
+          features::kFilterNativeWinOcclusionLocationChanges)) {
   DETACH_FROM_SEQUENCE(sequence_checker_);
 }
 
@@ -329,14 +335,14 @@ void NativeWindowOcclusionTrackerWin::WindowOcclusionCalculator::CreateInstance(
     scoped_refptr<base::SequencedTaskRunner> task_runner,
     scoped_refptr<base::SequencedTaskRunner> ui_thread_task_runner,
     UpdateOcclusionStateCallback update_occlusion_state_callback) {
-  DCHECK(!instance_);
+  CHECK(!instance_, base::NotFatalUntil::M163);
   instance_ = new WindowOcclusionCalculator(task_runner, ui_thread_task_runner,
                                             update_occlusion_state_callback);
 }
 
 void NativeWindowOcclusionTrackerWin::WindowOcclusionCalculator::
     DeleteInstanceForTesting(base::WaitableEvent* done_event) {
-  DCHECK(instance_);
+  CHECK(instance_, base::NotFatalUntil::M163);
   delete instance_;
   instance_ = nullptr;
   done_event->Signal();
@@ -441,7 +447,7 @@ void NativeWindowOcclusionTrackerWin::WindowOcclusionCalculator::
     UpdateVisibleWindowProcessIds() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   pids_for_location_change_hook_.clear();
-  EnumWindows(&UpdateVisibleWindowProcessIdsCallback, 0);
+  ::EnumWindows(&UpdateVisibleWindowProcessIdsCallback, 0);
 }
 
 void NativeWindowOcclusionTrackerWin::WindowOcclusionCalculator::
@@ -453,12 +459,12 @@ void NativeWindowOcclusionTrackerWin::WindowOcclusionCalculator::
   bool should_unregister_event_hooks = true;
 
   // Compute the SkRegion for the screen.
-  int screen_left = GetSystemMetrics(SM_XVIRTUALSCREEN);
-  int screen_top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+  int screen_left = ::GetSystemMetrics(SM_XVIRTUALSCREEN);
+  int screen_top = ::GetSystemMetrics(SM_YVIRTUALSCREEN);
   SkRegion screen_region = SkRegion(
       SkIRect::MakeLTRB(screen_left, screen_top,
-                        screen_left + GetSystemMetrics(SM_CXVIRTUALSCREEN),
-                        screen_top + GetSystemMetrics(SM_CYVIRTUALSCREEN)));
+                        screen_left + ::GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                        screen_top + ::GetSystemMetrics(SM_CYVIRTUALSCREEN)));
   num_root_windows_with_unknown_occlusion_state_ = 0;
 
   for (auto& root_window_pair : root_window_hwnds_occlusion_state_) {
@@ -470,7 +476,7 @@ void NativeWindowOcclusionTrackerWin::WindowOcclusionCalculator::
         IsWindowOnCurrentVirtualDesktop(hwnd);
     // IsIconic() checks for a minimized window. Immediately set the state of
     // minimized windows to HIDDEN.
-    if (IsIconic(hwnd)) {
+    if (::IsIconic(hwnd)) {
       root_window_pair.second.occlusion_state = Window::OcclusionState::HIDDEN;
     } else if (root_window_pair.second.on_current_workspace == false) {
       // If window is not on the current virtual desktop, immediately
@@ -492,15 +498,18 @@ void NativeWindowOcclusionTrackerWin::WindowOcclusionCalculator::
   } else {
     base::flat_set<DWORD> current_pids_with_visible_windows;
     unoccluded_desktop_region_ = screen_region;
+    // Reset the map of occluding top-level HWNDs, which will be repopulated
+    // by ProcessComputeNativeWindowOcclusionStatusCallback during enumeration.
+    occluding_window_rects_.clear();
     // Calculate unoccluded region if there is a non-minimized native window.
-    // Also compute |current_pids_with_visible_windows| as we enumerate
+    // Also compute `current_pids_with_visible_windows` as we enumerate
     // the windows.
-    EnumWindows(&ComputeNativeWindowOcclusionStatusCallback,
-                reinterpret_cast<LPARAM>(&current_pids_with_visible_windows));
-    // Check if |pids_for_location_change_hook_| has any pids of processes
+    ::EnumWindows(&ComputeNativeWindowOcclusionStatusCallback,
+                  reinterpret_cast<LPARAM>(&current_pids_with_visible_windows));
+    // Check if `pids_for_location_change_hook_` has any pids of processes
     // currently without visible windows. If so, unhook the win event,
-    // remove the pid from |pids_for_location_change_hook_| and remove
-    // the corresponding event hook from |process_event_hooks_|.
+    // remove the pid from `pids_for_location_change_hook_` and remove
+    // the corresponding event hook from `process_event_hooks_`.
     base::flat_set<DWORD> pids_to_remove;
     for (auto loc_change_pid : pids_for_location_change_hook_) {
       if (current_pids_with_visible_windows.find(loc_change_pid) ==
@@ -510,7 +519,7 @@ void NativeWindowOcclusionTrackerWin::WindowOcclusionCalculator::
         // unregister the event hook, a process that toggles between having
         // visible windows and not having visible windows could cause duplicate
         // event hooks to get registered for the process.
-        UnhookWinEvent(process_event_hooks_[loc_change_pid]);
+        ::UnhookWinEvent(process_event_hooks_[loc_change_pid]);
         process_event_hooks_.erase(loc_change_pid);
         pids_to_remove.insert(loc_change_pid);
       }
@@ -541,6 +550,35 @@ void NativeWindowOcclusionTrackerWin::WindowOcclusionCalculator::
   }
 }
 
+void NativeWindowOcclusionTrackerWin::WindowOcclusionCalculator::
+    HandleLocationChanged(HWND hwnd) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  // An already scheduled occlusion calculation will see the new location.
+  if (occlusion_update_timer_.IsRunning()) {
+    return;
+  }
+
+  // A tracked root window's own occlusion state depends on its bounds, even if
+  // it can't occlude other windows, so always recalculate when it moves.
+  if (!root_window_hwnds_occlusion_state_.contains(hwnd)) {
+    // Other windows affect occlusion only via whether they can occlude other
+    // windows and, if they can, their bounds (and z-order, but z-order-only
+    // changes don't raise location change events). Layered windows, e.g.,
+    // raise location change events whenever they update their contents,
+    // without changing either.
+    gfx::Rect window_rect;
+    const bool window_is_occluding =
+        WindowCanOccludeOtherWindowsOnCurrentVirtualDesktop(hwnd, &window_rect);
+    const auto it = occluding_window_rects_.find(hwnd);
+    const bool window_was_occluding = it != occluding_window_rects_.end();
+    if (window_is_occluding == window_was_occluding &&
+        (!window_is_occluding || it->second == window_rect)) {
+      return;
+    }
+  }
+  ScheduleOcclusionCalculationIfNeeded();
+}
+
 const base::TimeDelta NativeWindowOcclusionTrackerWin::
     WindowOcclusionCalculator::GetUpdateOcclusionDelay() {
   return moving_window_ ? kUpdateOcclusionDelayMax : kUpdateOcclusionDelayMin;
@@ -550,8 +588,8 @@ void NativeWindowOcclusionTrackerWin::WindowOcclusionCalculator::
     RegisterGlobalEventHook(UINT event_min, UINT event_max) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   HWINEVENTHOOK event_hook =
-      SetWinEventHook(event_min, event_max, nullptr, &EventHookCallback, 0, 0,
-                      WINEVENT_OUTOFCONTEXT);
+      ::SetWinEventHook(event_min, event_max, nullptr, &EventHookCallback, 0, 0,
+                        WINEVENT_OUTOFCONTEXT);
 
   global_event_hooks_.push_back(event_hook);
 }
@@ -560,7 +598,7 @@ void NativeWindowOcclusionTrackerWin::WindowOcclusionCalculator::
     RegisterEventHookForProcess(DWORD pid) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   pids_for_location_change_hook_.insert(pid);
-  process_event_hooks_[pid] = SetWinEventHook(
+  process_event_hooks_[pid] = ::SetWinEventHook(
       EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, nullptr,
       &EventHookCallback, pid, 0, WINEVENT_OUTOFCONTEXT);
 }
@@ -568,7 +606,7 @@ void NativeWindowOcclusionTrackerWin::WindowOcclusionCalculator::
 void NativeWindowOcclusionTrackerWin::WindowOcclusionCalculator::
     RegisterEventHooks() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(global_event_hooks_.empty());
+  CHECK(global_event_hooks_.empty(), base::NotFatalUntil::M163);
 
   // This helps with the case where an extension tried to foreground a window,
   // but Windows prevented it, and the user clicks on the task bar to bring the
@@ -590,8 +628,20 @@ void NativeWindowOcclusionTrackerWin::WindowOcclusionCalculator::
   RegisterGlobalEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND);
 
   // Detects objects getting shown and hidden. Used to know when the task bar
-  // and alt tab are showing preview windows so we can unocclude Chrome windows.
-  RegisterGlobalEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE);
+  // and alt tab are showing preview windows so we can unocclude Chrome
+  // windows. When `recalculate_on_window_destroy_` is enabled, the range is
+  // extended to also include EVENT_OBJECT_DESTROY so that we can recalculate
+  // occlusion when a previously-occluding window goes away (e.g., its
+  // process is forcibly terminated, in which case EVENT_OBJECT_HIDE and
+  // EVENT_SYSTEM_FOREGROUND don't reliably fire). The destroy events are
+  // filtered against `occluding_window_rects_` in ProcessEventHookCallback to
+  // avoid recalculating for unrelated window destruction (menus, tooltips,
+  // etc.).
+  if (recalculate_on_window_destroy_) {
+    RegisterGlobalEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE);
+  } else {
+    RegisterGlobalEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE);
+  }
 
   // Detects object state changes, e.g., enable/disable state, native window
   // maximize and native window restore events.
@@ -615,14 +665,15 @@ void NativeWindowOcclusionTrackerWin::WindowOcclusionCalculator::
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   window_is_moving_ = false;
   for (HWINEVENTHOOK event_hook : global_event_hooks_)
-    UnhookWinEvent(event_hook);
+    ::UnhookWinEvent(event_hook);
   global_event_hooks_.clear();
 
   for (DWORD pid : pids_for_location_change_hook_)
-    UnhookWinEvent(process_event_hooks_[pid]);
+    ::UnhookWinEvent(process_event_hooks_[pid]);
   process_event_hooks_.clear();
 
   pids_for_location_change_hook_.clear();
+  occluding_window_rects_.clear();
 }
 
 bool NativeWindowOcclusionTrackerWin::WindowOcclusionCalculator::
@@ -635,10 +686,19 @@ bool NativeWindowOcclusionTrackerWin::WindowOcclusionCalculator::
   const bool window_is_occluding =
       WindowCanOccludeOtherWindowsOnCurrentVirtualDesktop(hwnd, &window_rect);
   if (window_is_occluding) {
+    // Remember this HWND and the bounds used for it in this calculation, so
+    // that we can recompute occlusion if it gets destroyed, and ignore
+    // location changes that don't move or resize it. See
+    // ProcessEventHookCallback's EVENT_OBJECT_DESTROY handling and
+    // HandleLocationChanged. Skipped when both features are disabled to avoid
+    // the memory/CPU cost.
+    if (recalculate_on_window_destroy_ || filter_location_changes_) {
+      occluding_window_rects_[hwnd] = window_rect;
+    }
     // Hook this window's process with EVENT_OBJECT_LOCATION_CHANGE, if we are
     // not already doing so.
     DWORD pid;
-    GetWindowThreadProcessId(hwnd, &pid);
+    ::GetWindowThreadProcessId(hwnd, &pid);
     current_pids_with_visible_windows->insert(pid);
     if (!process_event_hooks_.contains(pid))
       RegisterEventHookForProcess(pid);
@@ -655,7 +715,7 @@ bool NativeWindowOcclusionTrackerWin::WindowOcclusionCalculator::
 
   auto it = root_window_hwnds_occlusion_state_.find(hwnd);
 
-  // Check if |hwnd| is a root window; if so, we're done figuring out
+  // Check if `hwnd` is a root window; if so, we're done figuring out
   // if it's occluded because we've seen all the windows "over" it.
   if (it == root_window_hwnds_occlusion_state_.end() ||
       it->second.occlusion_state != Window::OcclusionState::UNKNOWN) {
@@ -713,6 +773,44 @@ void NativeWindowOcclusionTrackerWin::WindowOcclusionCalculator::
   // about OBJID_CARET, which is spammy.
   if (id_object != OBJID_WINDOW)
     return;
+
+  // EVENT_OBJECT_DESTROY is used to detect when a previously-occluding
+  // top-level window goes away. This is the only reliable signal when the
+  // window's owning process is forcibly terminated (e.g., via
+  // TerminateProcess), since in that scenario EVENT_OBJECT_HIDE and
+  // EVENT_SYSTEM_FOREGROUND typically don't fire (the destroyed window
+  // wasn't the foreground window from the OS's perspective; it was just
+  // covering it as a topmost window). Filter on `occluding_window_rects_`
+  // rather than querying the HWND, because Win32 calls like GetWindowLong and
+  // GetWindowThreadProcessId can return zero for an already-destroyed HWND.
+  if (event == EVENT_OBJECT_DESTROY) {
+    if (!occluding_window_rects_.contains(hwnd)) {
+      return;
+    }
+    occluding_window_rects_.erase(hwnd);
+    // ProcessEventHookCallback runs on the COMSTA thread but outside of the
+    // task runner's sequence, so we have to schedule the timer start via a
+    // task. See the longer note before the PostTask below.
+    task_runner_->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            &WindowOcclusionCalculator::ScheduleOcclusionCalculationIfNeeded,
+            weak_factory_.GetWeakPtr()));
+    return;
+  }
+
+  // The location change event hook is per process, so it reports location
+  // changes of child windows too, e.g., every time a layered child window
+  // updates its contents. A child window can only move within its parent, so
+  // it can't change the occlusion state of the tracked root windows, which is
+  // computed from top-level windows only. A null top-level ancestor means
+  // `hwnd` has been destroyed; let HandleLocationChanged deal with that.
+  if (filter_location_changes_ && event == EVENT_OBJECT_LOCATIONCHANGE) {
+    HWND top_level_hwnd = ::GetAncestor(hwnd, GA_ROOT);
+    if (top_level_hwnd && top_level_hwnd != hwnd) {
+      return;
+    }
+  }
 
   // We generally ignore events for popup windows, except for when the taskbar
   // is hidden or when the popup is a Chrome Widget or Windows Taskbar, in
@@ -797,6 +895,13 @@ void NativeWindowOcclusionTrackerWin::WindowOcclusionCalculator::
   // |occlusion_update_timer_, we need to call
   // ScheduleOcclusionCalculationIfNeeded from a task.
   // See WorkerThreadCOMDelegate::GetWorkFromWindowsMessageQueue().
+  if (filter_location_changes_ && event == EVENT_OBJECT_LOCATIONCHANGE) {
+    task_runner_->PostTask(
+        FROM_HERE,
+        base::BindOnce(&WindowOcclusionCalculator::HandleLocationChanged,
+                       weak_factory_.GetWeakPtr(), hwnd));
+    return;
+  }
   task_runner_->PostTask(
       FROM_HERE,
       base::BindOnce(
@@ -810,7 +915,7 @@ void NativeWindowOcclusionTrackerWin::WindowOcclusionCalculator::
   gfx::Rect window_rect;
   if (WindowCanOccludeOtherWindowsOnCurrentVirtualDesktop(hwnd, &window_rect)) {
     DWORD pid;
-    GetWindowThreadProcessId(hwnd, &pid);
+    ::GetWindowThreadProcessId(hwnd, &pid);
     pids_for_location_change_hook_.insert(pid);
   }
 }

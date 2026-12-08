@@ -8,6 +8,7 @@
 #include "third_party/blink/renderer/bindings/core/v8/v8_object_builder.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/dom_node_ids.h"
+#include "third_party/blink/renderer/core/events/pointer_event_factory.h"
 #include "third_party/blink/renderer/core/frame/frame.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/loader/document_loader.h"
@@ -16,6 +17,7 @@
 #include "third_party/blink/renderer/core/timing/performance.h"
 #include "third_party/blink/renderer/core/timing/timing_utils.h"
 #include "third_party/blink/renderer/platform/instrumentation/tracing/traced_value.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 
 namespace blink {
 
@@ -24,14 +26,13 @@ PerformanceEventTiming* PerformanceEventTiming::Create(
     const AtomicString& event_type,
     EventTimingReportingInfo reporting_info,
     bool cancelable,
-    EventTarget* target,
     DOMWindow* source,
     uint64_t navigation_id,
     std::optional<PerformanceTimelineEntryIdInfo> interaction_id) {
   CHECK(source);
   return MakeGarbageCollected<PerformanceEventTiming>(
       event_type, performance_entry_names::kEvent, std::move(reporting_info),
-      cancelable, target, source, navigation_id, interaction_id);
+      cancelable, source, navigation_id, interaction_id);
 }
 
 // static
@@ -41,9 +42,11 @@ PerformanceEventTiming* PerformanceEventTiming::CreateFirstInputTiming(
       MakeGarbageCollected<PerformanceEventTiming>(
           entry->name(), performance_entry_names::kFirstInput,
           *entry->GetEventTimingReportingInfo(), entry->cancelable(),
-          entry->target(), entry->source(), entry->navigationId(),
+          entry->source(), entry->navigationId(),
           entry->GetInteractionIdInfo());
   first_input->SetDuration(entry->duration_);
+  first_input->SetTarget(entry->target_);
+  first_input->SetTargetSelector(entry->target_selector_);
   return first_input;
 }
 
@@ -78,7 +81,6 @@ PerformanceEventTiming::PerformanceEventTiming(
     const AtomicString& entry_type,
     EventTimingReportingInfo reporting_info,
     bool cancelable,
-    EventTarget* target,
     DOMWindow* source,
     uint64_t navigation_id,
     std::optional<PerformanceTimelineEntryIdInfo> interaction_id)
@@ -93,9 +95,7 @@ PerformanceEventTiming::PerformanceEventTiming(
       entry_type_(entry_type),
       cancelable_(cancelable),
       interaction_id_(interaction_id),
-      reporting_info_(reporting_info) {
-  SetTarget(target);
-}
+      reporting_info_(reporting_info) {}
 
 PerformanceEventTiming::~PerformanceEventTiming() = default;
 
@@ -126,23 +126,35 @@ DOMHighResTimeStamp PerformanceEventTiming::processingEnd() const {
 }
 
 Node* PerformanceEventTiming::target() const {
-  return Performance::CanExposeNode(target_) ? target_ : nullptr;
+  return Performance::CanExposeNode(target_, source()) ? target_ : nullptr;
 }
 
 void PerformanceEventTiming::SetTarget(EventTarget* target) {
-  target_selector_ = EventTargetToString(target);
   target_ = target ? target->ToNode() : nullptr;
+}
+
+void PerformanceEventTiming::SetTargetSelector(const AtomicString& selector) {
+  target_selector_ = selector;
 }
 
 uint64_t PerformanceEventTiming::interactionId() const {
   if (reporting_info_.prevent_counting_as_interaction) {
     return 0u;
   }
-  CHECK(HasKnownInteractionID());
-  return interaction_id_->id;
+  CHECK(HasInteractionId());
+  return interaction_id_->web_exposed_id;
 }
 
-bool PerformanceEventTiming::HasKnownInteractionID() const {
+UserInteractionType PerformanceEventTiming::InteractionType() const {
+  std::optional<PointerId> pointer_id =
+      GetEventTimingReportingInfo()->pointer_id;
+  return (pointer_id.has_value() &&
+          *pointer_id != PointerEventFactory::kReservedNonPointerId)
+             ? UserInteractionType::kTapOrClick
+             : UserInteractionType::kKeyboard;
+}
+
+bool PerformanceEventTiming::HasInteractionId() const {
   return interaction_id_.has_value();
 }
 
@@ -157,11 +169,7 @@ bool PerformanceEventTiming::HasKnownEndTime() const {
 
 bool PerformanceEventTiming::IsReadyForReporting() const {
   return !reporting_info_.processing_end_time.is_null() && HasKnownEndTime() &&
-         HasKnownInteractionID();
-}
-
-bool PerformanceEventTiming::IsReadyForReportingForIssue328902994() const {
-  return !reporting_info_.processing_end_time.is_null() && HasKnownEndTime();
+         HasInteractionId();
 }
 
 base::TimeTicks PerformanceEventTiming::GetStartTime() const {
@@ -187,7 +195,7 @@ void PerformanceEventTiming::UpdateFallbackTime(base::TimeTicks fallback_time,
 }
 
 void PerformanceEventTiming::SetDuration(double duration) {
-  // TODO(npm): enable this DCHECK once https://crbug.com/852846 is fixed.
+  // TODO: enable this DCHECK once https://crbug.com/852846 is fixed.
   // DCHECK_LE(0, duration);
   duration_ = duration;
 }
@@ -340,8 +348,10 @@ void PerformanceEventTiming::SetPerfettoData(
   event_timing->set_type(GetEventType(name()));
   event_timing->set_cancelable(cancelable());
   if (interaction_id_) {
-    event_timing->set_interaction_id(interaction_id_->id);
-    event_timing->set_interaction_offset(interaction_id_->offset);
+    event_timing->set_interaction_id(
+        static_cast<uint32_t>(interaction_id_->web_exposed_id));
+    event_timing->set_interaction_offset(
+        static_cast<uint32_t>(interaction_id_->non_web_exposed_id));
   }
   event_timing->set_node_id(target_ ? target_->GetDomNodeId()
                                     : kInvalidDOMNodeId);
@@ -370,9 +380,10 @@ std::unique_ptr<TracedValue> PerformanceEventTiming::ToTracedValue(
   // If int overflows occurs, the static_cast may not work correctly.
   if (interaction_id_) {
     traced_value->SetInteger("interactionId",
-                             static_cast<int>(interaction_id_->id));
-    traced_value->SetInteger("interactionOffset",
-                             static_cast<int>(interaction_id_->offset));
+                             static_cast<int>(interaction_id_->web_exposed_id));
+    traced_value->SetInteger(
+        "interactionOffset",
+        static_cast<int>(interaction_id_->non_web_exposed_id));
   }
   traced_value->SetInteger(
       "nodeId", target_ ? target_->GetDomNodeId() : kInvalidDOMNodeId);

@@ -8,22 +8,26 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.app.Activity;
 import android.content.Context;
-import android.os.Handler;
+import android.content.res.Configuration;
+import android.os.Build;
 import android.os.LocaleList;
-import android.os.Looper;
+import android.view.View;
+import android.view.ViewGroup;
 
+import androidx.annotation.IdRes;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.ApkInfo;
 import org.chromium.base.Callback;
 import org.chromium.base.Log;
-import org.chromium.base.metrics.RecordHistogram;
+import org.chromium.base.ResettersForTesting;
 import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.base.shared_preferences.SharedPreferencesManager;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.commerce.ShoppingServiceFactory;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.price_tracking.PriceDropNotificationManager;
@@ -35,7 +39,6 @@ import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager.SnackbarController;
 import org.chromium.chrome.browser.url_constants.UrlConstantResolver;
 import org.chromium.chrome.browser.url_constants.UrlConstantResolverFactory;
-import org.chromium.chrome.browser.user_education.UserEducationHelper;
 import org.chromium.components.bookmarks.BookmarkId;
 import org.chromium.components.bookmarks.BookmarkItem;
 import org.chromium.components.bookmarks.BookmarkType;
@@ -44,10 +47,13 @@ import org.chromium.components.commerce.core.ShoppingService;
 import org.chromium.components.embedder_support.util.UrlUtilities;
 import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.components.signin.identitymanager.IdentityManager;
+import org.chromium.ui.base.DeviceFormFactor;
+import org.chromium.ui.display.DisplayUtil;
 import org.chromium.url.GURL;
 
 import java.text.DateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -60,6 +66,7 @@ import java.util.concurrent.TimeUnit;
 public class BookmarkUtils {
     private static final String TAG = "BookmarkUtils";
     private static final int READING_LIST_SESSION_LENGTH_MS = (int) TimeUnit.HOURS.toMillis(1);
+    public static final int WIDE_DISPLAY_THRESHOLD_DP = 840;
 
     private static @Nullable Boolean sReadingListSupportedForTesting;
 
@@ -68,9 +75,10 @@ public class BookmarkUtils {
      * bookmark or show the reading list page for reading list bookmark. If not, add the bookmark to
      * {@link BookmarkModel}, and show a snackbar notifying the user.
      *
-     * @param existingBookmarkItem The {@link BookmarkItem} if the tab has already been bookmarked.
+     * @param existingBookmarkItems The {@link BookmarkItem} if the tab has already been bookmarked.
      * @param bookmarkModel The bookmark model.
-     * @param tab The tab to add or edit a bookmark.
+     * @param tabs A list of tabs to add or edit a bookmark.
+     * @param snackbarManager The {@link SnackbarManager} used to show the snack bar.
      * @param bottomSheetController The {@link BottomSheetController} used to show the bottom sheet.
      * @param activity Current activity.
      * @param bookmarkType Type of the added bookmark.
@@ -81,22 +89,80 @@ public class BookmarkUtils {
      * @param priceDropNotificationManager Manages price drop notifications.
      */
     public static void addOrEditBookmark(
+            @Nullable List<@Nullable BookmarkItem> existingBookmarkItems,
+            BookmarkModel bookmarkModel,
+            List<Tab> tabs,
+            @Nullable SnackbarManager snackbarManager,
+            @Nullable BottomSheetController bottomSheetController,
+            Activity activity,
+            @BookmarkType int bookmarkType,
+            Callback<List<@Nullable BookmarkId>> callback,
+            boolean fromExplicitTrackUi,
+            BookmarkManagerOpener bookmarkManagerOpener,
+            PriceDropNotificationManager priceDropNotificationManager,
+            boolean isBookmarkBarVisible) {
+        if (tabs.size() == 1) {
+            assert bottomSheetController != null;
+            BookmarkItem existingBookmarkItem =
+                    existingBookmarkItems != null && !existingBookmarkItems.isEmpty()
+                            ? existingBookmarkItems.get(0)
+                            : null;
+            addOrEditSingleBookmark(
+                    existingBookmarkItem,
+                    bookmarkModel,
+                    tabs.get(0),
+                    bottomSheetController,
+                    activity,
+                    bookmarkType,
+                    callback,
+                    fromExplicitTrackUi,
+                    bookmarkManagerOpener,
+                    priceDropNotificationManager,
+                    isBookmarkBarVisible);
+        } else {
+            assert snackbarManager != null : "Snackbar manager should never be null";
+            addOrEditMultipleBookmarks(
+                    bookmarkModel,
+                    tabs,
+                    snackbarManager,
+                    activity,
+                    bookmarkType,
+                    callback,
+                    bookmarkManagerOpener,
+                    isBookmarkBarVisible);
+        }
+    }
+
+    private static void addOrEditSingleBookmark(
             @Nullable BookmarkItem existingBookmarkItem,
             BookmarkModel bookmarkModel,
             Tab tab,
             BottomSheetController bottomSheetController,
             Activity activity,
             @BookmarkType int bookmarkType,
-            Callback<@Nullable BookmarkId> callback,
+            Callback<List<@Nullable BookmarkId>> callback,
             boolean fromExplicitTrackUi,
             BookmarkManagerOpener bookmarkManagerOpener,
             PriceDropNotificationManager priceDropNotificationManager,
             boolean isBookmarkBarVisible) {
         assert bookmarkModel.isBookmarkModelLoaded();
         if (existingBookmarkItem != null) {
-            bookmarkManagerOpener.startEditActivity(
-                    activity, tab.getProfile(), existingBookmarkItem.getId());
-            callback.onResult(existingBookmarkItem.getId());
+            if (shouldUseBookmarkPopup(activity)) {
+                showSaveFlow(
+                        activity,
+                        bottomSheetController,
+                        tab.getProfile(),
+                        existingBookmarkItem.getId(),
+                        fromExplicitTrackUi,
+                        /* wasBookmarkMoved= */ false,
+                        /* isNewBookmark= */ false,
+                        bookmarkManagerOpener,
+                        priceDropNotificationManager);
+            } else {
+                bookmarkManagerOpener.startEditActivity(
+                        activity, tab.getProfile(), existingBookmarkItem.getId());
+            }
+            callback.onResult(Collections.singletonList(existingBookmarkItem.getId()));
             return;
         }
 
@@ -106,10 +172,7 @@ public class BookmarkUtils {
             // back to the local-or-syncable mobile folder, e.g. for users that have
             // sync-the-feature enabled.
 
-            parent =
-                    bookmarkModel.areAccountBookmarkFoldersActive()
-                            ? bookmarkModel.getAccountMobileFolderId()
-                            : bookmarkModel.getMobileFolderId();
+            parent = bookmarkModel.getDefaultBookmarkFolder();
         }
 
         BookmarkId newBookmarkId =
@@ -132,7 +195,85 @@ public class BookmarkUtils {
                 /* isNewBookmark= */ true,
                 bookmarkManagerOpener,
                 priceDropNotificationManager);
-        callback.onResult(newBookmarkId);
+        callback.onResult(Collections.singletonList(newBookmarkId));
+    }
+
+    private static void addOrEditMultipleBookmarks(
+            BookmarkModel bookmarkModel,
+            List<Tab> tabs,
+            SnackbarManager snackbarManager,
+            Activity activity,
+            @BookmarkType int bookmarkType,
+            Callback<List<@Nullable BookmarkId>> callback,
+            BookmarkManagerOpener bookmarkManagerOpener,
+            boolean isBookmarkBarVisible) {
+        assert bookmarkModel.isBookmarkModelLoaded();
+        // Multi-Tab Reading List Logic
+        if (bookmarkType == BookmarkType.READING_LIST) {
+            bookmarkModel.finishLoadingBookmarkModel(
+                    () -> {
+                        List<@Nullable BookmarkId> createdIds = new ArrayList<>();
+                        Profile profile = null;
+                        for (Tab tab : tabs) {
+                            assert !tab.isClosing() && tab.isInitialized();
+                            if (profile == null) {
+                                profile = tab.getProfile();
+                            } else {
+                                assert profile == tab.getProfile();
+                            }
+
+                            BookmarkId bookmarkId =
+                                    addBookmarkInternal(
+                                            activity,
+                                            profile,
+                                            bookmarkModel,
+                                            tab.getTitle(),
+                                            tab.getOriginalUrl(),
+                                            bookmarkModel.getDefaultReadingListFolder(),
+                                            BookmarkType.READING_LIST,
+                                            isBookmarkBarVisible);
+                            createdIds.add(bookmarkId);
+                        }
+                        assert profile != null;
+
+                        int addedCount = 0;
+                        for (BookmarkId id : createdIds) {
+                            if (id != null) addedCount++;
+                        }
+
+                        if (addedCount > 0) {
+                            String snackbarMessage =
+                                    activity.getResources()
+                                            .getString(R.string.reading_list_saved_plural);
+                            Snackbar snackbar =
+                                    Snackbar.make(
+                                            snackbarMessage,
+                                            new SnackbarController() {},
+                                            Snackbar.TYPE_ACTION,
+                                            Snackbar.UMA_READING_LIST_BOOKMARK_ADDED);
+                            snackbarManager.showSnackbar(snackbar);
+
+                            TrackerFactory.getTrackerForProfile(profile)
+                                    .notifyEvent(EventConstants.READ_LATER_ARTICLE_SAVED);
+                        }
+                        callback.onResult(createdIds);
+                    });
+        } else if (bookmarkType == BookmarkType.NORMAL) {
+            // Multi-Tab Normal Bookmarks Logic (Timestamped Subfolder approach)
+            bookmarkModel.finishLoadingBookmarkModel(
+                    () -> {
+                        List<@Nullable BookmarkId> createdIds =
+                                addTabsToBookmarksFolder(
+                                        activity,
+                                        bookmarkModel,
+                                        tabs,
+                                        snackbarManager,
+                                        bookmarkManagerOpener);
+                        callback.onResult(createdIds);
+                    });
+        } else {
+            assert false : "Multi-tab bookmark is only supported for READING_LIST and NORMAL types";
+        }
     }
 
     /**
@@ -167,9 +308,36 @@ public class BookmarkUtils {
         }
 
         ShoppingService shoppingService = ShoppingServiceFactory.getForProfile(profile);
-        UserEducationHelper userEducationHelper =
-                new UserEducationHelper(
-                        activity, profile, new Handler(assumeNonNull(Looper.myLooper())));
+
+        if (shouldUseBookmarkPopup(activity)) {
+            View decorView =
+                    activity.getWindow() != null
+                            ? activity.getWindow().getDecorView()
+                            : activity.findViewById(android.R.id.content);
+            View anchor = findFirstShownView(decorView, R.id.bookmark_button);
+
+            // When the bookmark button isn't visible, fallback to the 3-dot menu.
+            if (anchor == null) {
+                anchor = findFirstShownView(decorView, R.id.menu_button_wrapper);
+            }
+
+            // As a last resort, anchor to the content view. This should be rare/never happen.
+            if (anchor == null) {
+                anchor = activity.findViewById(android.R.id.content);
+            }
+            assert anchor != null && anchor.isShown() : "Unable to find anchor for bookmark popup.";
+
+            BookmarkPopupCoordinator popupCoordinator =
+                    new BookmarkPopupCoordinator(
+                            activity,
+                            profile,
+                            anchor,
+                            bookmarkManagerOpener,
+                            shoppingService,
+                            priceDropNotificationManager);
+            popupCoordinator.show(bookmarkId, isNewBookmark);
+            return;
+        }
         // Redirect the original profile when getting the identity manager, it's not done
         // automatically in native.
         IdentityManager identityManager =
@@ -181,11 +349,11 @@ public class BookmarkUtils {
                         activity,
                         bottomSheetController,
                         shoppingService,
-                        userEducationHelper,
                         profile,
                         identityManager,
                         bookmarkManagerOpener,
                         priceDropNotificationManager);
+
         bookmarkSaveFlowCoordinator.show(
                 bookmarkId, fromExplicitTrackUi, wasBookmarkMoved, isNewBookmark);
     }
@@ -361,8 +529,9 @@ public class BookmarkUtils {
      * @param bookmarkModel The bookmark model.
      * @param tabList The list of all currently selected tabs from the TabListEditor menu.
      * @param snackbarManager The SnackbarManager used to show the snackbar.
+     * @return The number of bookmarks successfully created.
      */
-    public static void addBookmarksOnMultiSelect(
+    public static int addTabsToBookmarks(
             Activity activity,
             BookmarkModel bookmarkModel,
             List<Tab> tabList,
@@ -371,21 +540,39 @@ public class BookmarkUtils {
         // TODO(crbug.com/40879467): Refactor the bookmark folder select activity to allow for the
         // view to display in a dialog implementation approach.
         assert bookmarkModel != null && !tabList.isEmpty();
-
         // For a single selected bookmark, default to the single tab-to-bookmark approach.
         if (tabList.size() == 1) {
-            addBookmarkAndShowSnackbar(
-                    bookmarkModel,
-                    tabList.get(0),
-                    snackbarManager,
-                    activity,
-                    false,
-                    BookmarkType.NORMAL,
-                    bookmarkManagerOpener);
-            return;
+            BookmarkId id =
+                    addBookmarkAndShowSnackbar(
+                            bookmarkModel,
+                            tabList.get(0),
+                            snackbarManager,
+                            activity,
+                            false,
+                            BookmarkType.NORMAL,
+                            bookmarkManagerOpener);
+            return id != null ? 1 : 0;
         }
+        // Delegate to the unified bulk normal helper
+        List<@Nullable BookmarkId> createdIds =
+                addTabsToBookmarksFolder(
+                        activity, bookmarkModel, tabList, snackbarManager, bookmarkManagerOpener);
+        // Count successful additions
+        int tabsBookmarkedCount = 0;
+        for (@Nullable BookmarkId id : createdIds) {
+            if (id != null) {
+                tabsBookmarkedCount++;
+            }
+        }
+        return tabsBookmarkedCount;
+    }
 
-        // Current date time format with an example would be: Nov 17, 2022 4:34:20 PM PST
+    static List<@Nullable BookmarkId> addTabsToBookmarksFolder(
+            Activity activity,
+            BookmarkModel bookmarkModel,
+            List<Tab> tabList,
+            SnackbarManager snackbarManager,
+            BookmarkManagerOpener bookmarkManagerOpener) {
         DateFormat dateFormat =
                 DateFormat.getDateTimeInstance(
                         DateFormat.MEDIUM, DateFormat.LONG, getLocale(activity));
@@ -395,11 +582,8 @@ public class BookmarkUtils {
                         dateFormat.format(new Date(System.currentTimeMillis())));
         BookmarkId newFolder =
                 bookmarkModel.addFolder(bookmarkModel.getDefaultBookmarkFolder(), 0, fileName);
-
         assumeNonNull(newFolder);
-
-        int tabsBookmarkedCount = 0;
-
+        List<@Nullable BookmarkId> createdIds = new ArrayList<>();
         Profile profile = null;
         for (Tab tab : tabList) {
             if (profile == null) {
@@ -407,8 +591,7 @@ public class BookmarkUtils {
             } else {
                 assert profile == tab.getProfile();
             }
-
-            BookmarkId tabToBookmark =
+            BookmarkId bookmarkId =
                     addBookmarkInternal(
                             activity,
                             profile,
@@ -416,18 +599,15 @@ public class BookmarkUtils {
                             tab.getTitle(),
                             tab.getOriginalUrl(),
                             newFolder,
-                            BookmarkType.NORMAL);
-
-            if (bookmarkModel.doesBookmarkExist(tabToBookmark)) {
-                tabsBookmarkedCount++;
-            }
+                            BookmarkType.NORMAL,
+                            /* isBookmarkBarVisible= */ false);
+            createdIds.add(bookmarkId);
         }
-        RecordHistogram.recordCount100Histogram(
-                "Android.TabMultiSelectV2.BookmarkTabsCount", tabsBookmarkedCount);
+        assert profile != null;
 
         SnackbarController snackbarController =
                 createSnackbarControllerForBookmarkFolderEditButton(
-                        activity, assumeNonNull(profile), newFolder, bookmarkManagerOpener);
+                        activity, profile, newFolder, bookmarkManagerOpener);
         Snackbar snackbar =
                 Snackbar.make(
                         activity.getString(R.string.bookmark_page_saved_default),
@@ -437,6 +617,7 @@ public class BookmarkUtils {
         snackbar.setDefaultLines(false)
                 .setAction(activity.getString(R.string.bookmark_item_edit), null);
         snackbarManager.showSnackbar(snackbar);
+        return createdIds;
     }
 
     /**
@@ -448,10 +629,7 @@ public class BookmarkUtils {
      */
     public static @Nullable BookmarkId addBookmarkWithoutShowingSaveFlow(
             Context context, Tab tab, BookmarkModel bookmarkModel) {
-        BookmarkId parent =
-                bookmarkModel.areAccountBookmarkFoldersActive()
-                        ? bookmarkModel.getAccountMobileFolderId()
-                        : bookmarkModel.getMobileFolderId();
+        BookmarkId parent = bookmarkModel.getDefaultBookmarkFolder();
         return addBookmarkInternal(
                 context,
                 tab.getProfile(),
@@ -738,6 +916,138 @@ public class BookmarkUtils {
         return UrlUtilities.isHttpOrHttps(url);
     }
 
+    /**
+     * Gets the full list of top-level desktop BookmarkIds. This combines all account desktop
+     * bookmarks followed by the local desktop bookmarks, as both should be surfaced together in
+     * desktop-aligned UI surfaces.
+     *
+     * @param bookmarkModel The bookmark model to query.
+     * @return A list of BookmarkIds combining account and local desktop folders.
+     */
+    public static List<BookmarkId> getDesktopBookmarkIds(BookmarkModel bookmarkModel) {
+        List<BookmarkId> bookmarkIds = new ArrayList<>();
+
+        BookmarkId accountDesktopFolderId = bookmarkModel.getAccountDesktopFolderId();
+        if (accountDesktopFolderId != null) {
+            bookmarkIds.addAll(bookmarkModel.getChildIds(accountDesktopFolderId));
+        }
+
+        BookmarkId localFolderId = bookmarkModel.getDesktopFolderId();
+        if (localFolderId != null) {
+            bookmarkIds.addAll(bookmarkModel.getChildIds(localFolderId));
+        }
+
+        return bookmarkIds;
+    }
+
+    /**
+     * @return Whether the desktop bookmarks dialog is enabled.
+     */
+    public static boolean isDesktopBookmarksDialogEnabled() {
+        return ChromeFeatureList.isEnabled(ChromeFeatureList.ANDROID_DESKTOP_BOOKMARK_DIALOG);
+    }
+
+    /**
+     * Returns whether a bookmark activity uses the desktop dialog presentation: the desktop dialog
+     * flag is on and the activity's window floats (see {@link #isBookmarkDialog}). Otherwise it
+     * uses the full-screen presentation, e.g. on a folded foldable.
+     */
+    public static boolean shouldShowDesktopBookmarkDialog(Context context) {
+        return isDesktopBookmarksDialogEnabled() && isBookmarkDialog(context);
+    }
+
+    /**
+     * Returns whether the live display is tablet-width. Unlike {@link #isBookmarkDialog}, this is
+     * not affected by a smallestScreenWidthDp pinned for the activity's lifetime, so it detects a
+     * fold/unfold that should switch between the dialog and full-screen presentation. Mirrors
+     * {@code ChromeActivity#getTabletMode}.
+     */
+    public static boolean isCurrentDisplayTabletWidth(Context context) {
+        return DisplayUtil.getCurrentSmallestScreenWidth(context)
+                >= DeviceFormFactor.MINIMUM_TABLET_WIDTH_DP;
+    }
+
+    /**
+     * @return Whether the desktop bookmarks layout is enabled.
+     */
+    public static boolean isDesktopBookmarksLayoutEnabled() {
+        return ChromeFeatureList.isEnabled(ChromeFeatureList.ANDROID_DESKTOP_BOOKMARK_LAYOUT);
+    }
+
+    /**
+     * Returns whether a bookmark activity's {@code Theme.Chromium.DialogWhenLarge} window floats as
+     * a dialog ({@code values-large}, {@link Configuration#SCREENLAYOUT_SIZE_LARGE}) rather than
+     * filling the window.
+     */
+    public static boolean isBookmarkDialog(Context context) {
+        return context.getResources()
+                .getConfiguration()
+                .isLayoutSizeAtLeast(Configuration.SCREENLAYOUT_SIZE_LARGE);
+    }
+
+    /**
+     * Makes a bookmark activity translucent when its {@code Theme.Chromium.DialogWhenLarge} window
+     * floats ({@code values-large}), so the activity behind it stays visible under the scrim. In
+     * split-screen multi-window, {@code smallestScreenWidthDp} can remain pinned to {@code >= 600}
+     * while {@code screenLayout} is normal and the window does not float.
+     *
+     * <p>The theme already declares {@code windowIsTranslucent} under {@code values-large}, but on
+     * foldables the system can cache the theme as resolved for the posture at the first launch
+     * after an install. If that launch was folded, the floating dialog is later treated as opaque,
+     * the activity behind it is stopped and the scrim is drawn over black. Setting translucency at
+     * runtime corrects that for every instance, including ones recreated after a fold/unfold.
+     *
+     * <p>{@link Activity#setTranslucent} requires Android R. That excludes no foldable Chrome
+     * supports: Chrome only treats a device as foldable on Android R+ as well, since that is when
+     * the hinge angle sensor was added (see {@code DeviceInfo#isFoldable}).
+     *
+     * @param activity The bookmark activity to update.
+     */
+    public static void makeTranslucentIfFloating(Activity activity) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return;
+        if (!isBookmarkDialog(activity)) return;
+        activity.setTranslucent(/* translucent= */ true);
+    }
+
+    /**
+     * Returns whether the anchored bookmark popup should be used instead of the bottom sheet save
+     * flow and the bookmark edit activity. Tablet-sized displays are the ones that host the tab
+     * strip (desktop, tablets, unfolded foldables); phone-sized displays keep the mobile
+     * experience.
+     */
+    private static boolean shouldUseBookmarkPopup(Context context) {
+        return ChromeFeatureList.isEnabled(ChromeFeatureList.ANDROID_DESKTOP_BOOKMARK_POPUP)
+                && DeviceFormFactor.isNonMultiDisplayContextOnTablet(context);
+    }
+
+    /**
+     * Returns the 0-based display order index for top-level bookmark folders. Lower indices appear
+     * earlier in UI surfaces.
+     *
+     * @param bookmarkModel The bookmark model.
+     * @param id The ID of the folder.
+     * @return The 0-based display order index.
+     */
+    public static int getTopLevelFolderDisplayOrderIndex(
+            BookmarkModel bookmarkModel, BookmarkId id) {
+        // Check both local and account folder IDs. We can use the same index logic if we match
+        // either the local or account version of the folder.
+        if (Objects.equals(id, bookmarkModel.getDesktopFolderId())
+                || Objects.equals(id, bookmarkModel.getAccountDesktopFolderId())) {
+            return 0;
+        } else if (Objects.equals(id, bookmarkModel.getOtherFolderId())
+                || Objects.equals(id, bookmarkModel.getAccountOtherFolderId())) {
+            return 1;
+        } else if (Objects.equals(id, bookmarkModel.getLocalOrSyncableReadingListFolder())
+                || Objects.equals(id, bookmarkModel.getAccountReadingListFolder())) {
+            return 2;
+        } else if (Objects.equals(id, bookmarkModel.getMobileFolderId())
+                || Objects.equals(id, bookmarkModel.getAccountMobileFolderId())) {
+            return 3;
+        }
+        return 4;
+    }
+
     private static Locale getLocale(Activity activity) {
         LocaleList locales = activity.getResources().getConfiguration().getLocales();
         if (locales.size() > 0) {
@@ -746,5 +1056,50 @@ public class BookmarkUtils {
         @SuppressWarnings("deprecation")
         Locale locale = activity.getResources().getConfiguration().locale;
         return locale;
+    }
+
+    public static void setReadingListSupportedForTesting(Boolean supported) {
+        sReadingListSupportedForTesting = supported;
+        ResettersForTesting.register(() -> sReadingListSupportedForTesting = null);
+    }
+
+    /** Returns the number of non-folder bookmarks in the given list of bookmark IDs. */
+    public static int getNonFolderBookmarkCount(BookmarkModel bookmarkModel, List<BookmarkId> ids) {
+        int count = 0;
+        for (BookmarkId id : ids) {
+            BookmarkItem item = bookmarkModel.getBookmarkById(id);
+            if (item != null && !item.isFolder()) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /** Returns the number of non-folder bookmarks that are direct children of the given folder. */
+    public static int getChildNonFolderBookmarkCountForFolder(
+            BookmarkModel bookmarkModel, BookmarkId folderId) {
+        return getNonFolderBookmarkCount(bookmarkModel, bookmarkModel.getChildIds(folderId));
+    }
+
+    /**
+     * Finds the first view with the given resource ID that is currently shown in the view
+     * hierarchy. Prunes non-visible subtrees for efficiency.
+     */
+    private static @Nullable View findFirstShownView(@Nullable View root, @IdRes int id) {
+        if (root == null || root.getVisibility() != View.VISIBLE) {
+            return null;
+        }
+        if (root.getId() == id && root.isShown()) {
+            return root;
+        }
+        if (root instanceof ViewGroup viewGroup) {
+            for (int i = 0; i < viewGroup.getChildCount(); i++) {
+                View found = findFirstShownView(viewGroup.getChildAt(i), id);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 }

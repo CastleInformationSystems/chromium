@@ -14,6 +14,7 @@
 #include "components/variations/synthetic_trials.h"
 
 class ApplicationBreadcrumbsLogger;
+class BackendPromoService;
 class DiscoverFeedExperimentsTracker;
 class IOSChromeSyncClient;
 class OptimizationGuideService;
@@ -21,6 +22,10 @@ class CrashesDOMHandler;
 
 namespace segmentation_platform {
 class IOSFieldTrialRegisterImpl;
+}
+
+namespace subscription_eligibility {
+class IOSSubscriptionEligibilityMetricsProvider;
 }
 
 namespace tab_groups {
@@ -43,9 +48,14 @@ class IOSChromeMetricsServiceAccessor : public metrics::MetricsServiceAccessor {
   // reset to null here.
   static void SetMetricsAndCrashReportingForTesting(const bool* value);
 
+  // Sets whether `IsMetricsReportingEnabled()` checks the
+  // `kMetricsReportingEnabled` local state pref on non-branded builds.
+  static void SetForceIsMetricsReportingEnabledPrefLookupForTesting(bool value);
+
  private:
   friend class IOSChromeMetricsServicesManagerClient;
   friend class ApplicationBreadcrumbsLogger;
+  friend class BackendPromoService;
   friend class CrashesDOMHandler;
   friend class DiscoverFeedExperimentsTracker;
   friend class tab_groups::TabGroupSyncServiceFactory;
@@ -53,6 +63,8 @@ class IOSChromeMetricsServiceAccessor : public metrics::MetricsServiceAccessor {
   friend class IOSChromeSyncClient;
   friend class OptimizationGuideService;
   friend class segmentation_platform::IOSFieldTrialRegisterImpl;
+  friend class subscription_eligibility::
+      IOSSubscriptionEligibilityMetricsProvider;
 
   FRIEND_TEST_ALL_PREFIXES(IOSChromeMetricsServiceAccessorTest,
                            MetricsReportingEnabled);

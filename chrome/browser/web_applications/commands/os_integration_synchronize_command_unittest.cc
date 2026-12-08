@@ -4,15 +4,14 @@
 
 #include "chrome/browser/web_applications/commands/os_integration_synchronize_command.h"
 
-#include <map>
 #include <memory>
 
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/test_future.h"
+#include "base/threading/thread_restrictions.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/web_applications/manifest_update_utils.h"
 #include "chrome/browser/web_applications/os_integration/os_integration_manager.h"
 #include "chrome/browser/web_applications/os_integration/os_integration_sub_manager.h"
 #include "chrome/browser/web_applications/os_integration/web_app_file_handler_manager.h"
@@ -20,6 +19,7 @@
 #include "chrome/browser/web_applications/os_integration/web_app_protocol_handler_manager.h"
 #include "chrome/browser/web_applications/proto/web_app.pb.h"
 #include "chrome/browser/web_applications/proto/web_app_os_integration_state.pb.h"
+#include "chrome/browser/web_applications/test/fake_web_app_origin_association_manager.h"
 #include "chrome/browser/web_applications/test/fake_web_app_provider.h"
 #include "chrome/browser/web_applications/test/os_integration_test_override_impl.h"
 #include "chrome/browser/web_applications/test/web_app_icon_test_utils.h"
@@ -57,6 +57,12 @@ class OsIntegrationSynchronizeCommandTest : public WebAppTest {
       base::ScopedAllowBlockingForTesting allow_blocking;
       test_override_ = OsIntegrationTestOverrideImpl::OverrideForTesting();
     }
+
+    auto origin_association_manager =
+        std::make_unique<FakeWebAppOriginAssociationManager>(*profile());
+    origin_association_manager->set_pass_through(true);
+    fake_provider().SetOriginAssociationManager(
+        std::move(origin_association_manager));
 
     test::AwaitStartWebAppProviderAndSubsystems(profile());
   }
@@ -113,7 +119,7 @@ class OsIntegrationSynchronizeCommandTest : public WebAppTest {
       IconBitmaps menu_item_icon_map;
       for (const GeneratedIconsInfo& info : icons_info) {
         DCHECK_EQ(info.sizes_px.size(), info.colors.size());
-        std::map<SquareSizePx, SkBitmap> generated_bitmaps;
+        OrderedSizeToBitmap generated_bitmaps;
         for (size_t j = 0; j < info.sizes_px.size(); ++j) {
           AddGeneratedIcon(&generated_bitmaps, info.sizes_px[j],
                            info.colors[j]);
@@ -213,8 +219,6 @@ TEST_F(OsIntegrationSynchronizeCommandTest, ProtocolHandlers) {
   EXPECT_THAT(protocol_handler_state.url(), testing::Eq(protocol_handler.url));
 
   apps::ProtocolHandlerInfo protocol_handler2;
-  const std::string handler_url2 =
-      std::string(kWebAppUrl.spec()) + "/testing2=%s";
   protocol_handler2.url = GURL(handler_url);
   protocol_handler2.protocol = "web+test2";
 
@@ -382,7 +386,7 @@ TEST_F(OsIntegrationSynchronizeCommandTest, InstallSynchronizesShortcuts) {
       web_app::mojom::UserDisplayMode::kStandalone;
 
   // Add icons for shortcuts.
-  std::map<SquareSizePx, SkBitmap> icon_map;
+  OrderedSizeToBitmap icon_map;
   icon_map[icon_size::k16] = CreateSolidColorIcon(icon_size::k16, SK_ColorBLUE);
   icon_map[icon_size::k24] = CreateSolidColorIcon(icon_size::k24, SK_ColorRED);
   install_info->icon_bitmaps.any = std::move(icon_map);

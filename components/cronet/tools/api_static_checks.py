@@ -13,21 +13,25 @@ import sys
 import tempfile
 
 REPOSITORY_ROOT = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), os.pardir, os.pardir, os.pardir))
+    os.path.join(os.path.dirname(__file__), os.pardir, os.pardir, os.pardir)
+)
 
 sys.path.insert(0, REPOSITORY_ROOT)
-from components.cronet.tools import update_api  # pylint: disable=wrong-import-position
-from components.cronet.tools import utils  # pylint: disable=wrong-import-position
-from build.android.gyp.util import build_utils  # pylint: disable=wrong-import-position
+from components.cronet.tools import update_api  # noqa: E402
+from components.cronet.tools import utils  # noqa: E402
+from build.android.gyp.util import build_utils  # noqa: E402
 
 # These regular expressions catch the beginning of lines that declare classes
 # and methods.  The first group returned by a match is the class or method name.
-from components.cronet.tools.update_api import CLASS_RE  # pylint: disable=wrong-import-position
+from components.cronet.tools.update_api import CLASS_RE  # noqa: E402
 
 METHOD_RE = re.compile(r".* ([^ ]*)\(.*\)( .+)?;")
 
-# Adding anything to this list is dangerous: do so only if you deeply understand Cronet's API/IMPL layering.
-ALLOWED_EXCEPTIONS = [
+# urlconnection exemptions. PLEASE READ THE WARNING IN
+# //components/cronet/android/java/src/org/chromium/net/urlconnection/README.md
+# BEFORE ADDING TO THIS LIST. urlconnection code MUST NOT assume it is running
+# against a recent version of the Cronet API.
+ALLOWED_URLCONNECTION_EXCEPTIONS = [
     'org.chromium.net.urlconnection.CronetHttpURLConnection/disconnect -> org/chromium/net/UrlRequest/cancel:()V',
     'org.chromium.net.urlconnection.CronetHttpURLConnection/getResponseMessage -> org/chromium/net/UrlResponseInfo/getHttpStatusText:()Ljava/lang/String;',
     'org.chromium.net.urlconnection.CronetHttpURLConnection/getResponseCode -> org/chromium/net/UrlResponseInfo/getHttpStatusCode:()I',
@@ -55,6 +59,10 @@ ALLOWED_EXCEPTIONS = [
     'org.chromium.net.urlconnection.CronetHttpURLStreamHandler/openConnection -> org/chromium/net/ExperimentalCronetEngine/openConnection:(Ljava/net/URL;Ljava/net/Proxy;)Ljava/net/URLConnection;',
     'org.chromium.net.urlconnection.CronetBufferedOutputStream$UploadDataProviderImpl/read -> org/chromium/net/UploadDataSink/onReadSucceeded:(Z)V',
     'org.chromium.net.urlconnection.CronetBufferedOutputStream$UploadDataProviderImpl/rewind -> org/chromium/net/UploadDataSink/onRewindSucceeded:()V',
+]
+
+# Adding anything to this list is dangerous: do so only if you deeply understand Cronet's API/IMPL layering.
+ALLOWED_EXCEPTIONS = ALLOWED_URLCONNECTION_EXCEPTIONS + [
     'org.chromium.net.impl.CronetEngineBase/newBidirectionalStreamBuilder -> org/chromium/net/ExperimentalCronetEngine/newBidirectionalStreamBuilder:(Ljava/lang/String;Lorg/chromium/net/BidirectionalStream$Callback;Ljava/util/concurrent/Executor;)Lorg/chromium/net/ExperimentalBidirectionalStream$Builder;',
     'org.chromium.net.impl.NetworkExceptionImpl/getMessage -> org/chromium/net/NetworkException/getMessage:()Ljava/lang/String;',
     'org.chromium.net.VersionSafeProxyOptions/org.chromium.net.VersionSafeProxyOptions -> org/chromium/net/ProxyOptions/getProxyList:()Ljava/util/List;',
@@ -65,7 +73,13 @@ ALLOWED_EXCEPTIONS = [
     'org.chromium.net.VersionSafeProxyOptions/createProxyOptionsProto -> org/chromium/net/Proxy/getHost:()Ljava/lang/String;',
     'org.chromium.net.VersionSafeProxyOptions/createProxyOptionsProto -> org/chromium/net/Proxy/getPort:()I',
     'org.chromium.net.VersionSafeProxyOptions/createProxyOptionsProto -> org/chromium/net/Proxy/getScheme:()I',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnStreamReadyCallback/onFailed -> org/chromium/net/CronetException/getMessage:()Ljava/lang/String;',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnResponseHeadersReceivedCallback/onFailed -> org/chromium/net/CronetException/getMessage:()Ljava/lang/String;',
     'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream/maybeScheduleFastFailover -> org/chromium/net/ExperimentalBidirectionalStream/start:()V',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnStreamReadyCallback/onStreamReady -> org/chromium/net/BidirectionalStream/write:(Ljava/nio/ByteBuffer;Z)V',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnResponseHeadersReceivedCallback/onStreamReady -> org/chromium/net/BidirectionalStream/write:(Ljava/nio/ByteBuffer;Z)V',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnStreamReadyCallback/onStreamReady -> org/chromium/net/BidirectionalStream/flush:()V',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnResponseHeadersReceivedCallback/onStreamReady -> org/chromium/net/BidirectionalStream/flush:()V',
     'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream/start -> org/chromium/net/BidirectionalStream/start:()V',
     'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream/start -> org/chromium/net/ExperimentalBidirectionalStream/start:()V',
     'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream/read -> org/chromium/net/BidirectionalStream/read:(Ljava/nio/ByteBuffer;)V',
@@ -76,16 +90,26 @@ ALLOWED_EXCEPTIONS = [
     'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream/cancel -> org/chromium/net/ExperimentalBidirectionalStream/cancel:()V',
     'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream/isDone -> org/chromium/net/BidirectionalStream/isDone:()Z',
     'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream/isDone -> org/chromium/net/ExperimentalBidirectionalStream/isDone:()Z',
-    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$1/onStreamReady -> org/chromium/net/BidirectionalStream/cancel:()V',
-    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$1/onStreamReady -> org/chromium/net/BidirectionalStream$Callback/onStreamReady:(Lorg/chromium/net/BidirectionalStream;)V',
-    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$1/onStreamReady -> org/chromium/net/ExperimentalBidirectionalStream/cancel:()V',
-    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$1/onResponseHeadersReceived -> org/chromium/net/BidirectionalStream$Callback/onResponseHeadersReceived:(Lorg/chromium/net/BidirectionalStream;Lorg/chromium/net/UrlResponseInfo;)V',
-    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$1/onReadCompleted -> org/chromium/net/BidirectionalStream$Callback/onReadCompleted:(Lorg/chromium/net/BidirectionalStream;Lorg/chromium/net/UrlResponseInfo;Ljava/nio/ByteBuffer;Z)V',
-    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$1/onWriteCompleted -> org/chromium/net/BidirectionalStream$Callback/onWriteCompleted:(Lorg/chromium/net/BidirectionalStream;Lorg/chromium/net/UrlResponseInfo;Ljava/nio/ByteBuffer;Z)V',
-    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$1/onResponseTrailersReceived -> org/chromium/net/BidirectionalStream$Callback/onResponseTrailersReceived:(Lorg/chromium/net/BidirectionalStream;Lorg/chromium/net/UrlResponseInfo;Lorg/chromium/net/UrlResponseInfo$HeaderBlock;)V',
-    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$1/onSucceeded -> org/chromium/net/BidirectionalStream$Callback/onSucceeded:(Lorg/chromium/net/BidirectionalStream;Lorg/chromium/net/UrlResponseInfo;)V',
-    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$1/onFailed -> org/chromium/net/BidirectionalStream$Callback/onFailed:(Lorg/chromium/net/BidirectionalStream;Lorg/chromium/net/UrlResponseInfo;Lorg/chromium/net/CronetException;)V',
-    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$1/onCanceled -> org/chromium/net/BidirectionalStream$Callback/onCanceled:(Lorg/chromium/net/BidirectionalStream;Lorg/chromium/net/UrlResponseInfo;)V',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnStreamReadyCallback/onStreamReady -> org/chromium/net/BidirectionalStream/cancel:()V',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnResponseHeadersReceivedCallback/onStreamReady -> org/chromium/net/BidirectionalStream/cancel:()V',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnStreamReadyCallback/onStreamReady -> org/chromium/net/BidirectionalStream$Callback/onStreamReady:(Lorg/chromium/net/BidirectionalStream;)V',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnResponseHeadersReceivedCallback/onStreamReady -> org/chromium/net/BidirectionalStream$Callback/onStreamReady:(Lorg/chromium/net/BidirectionalStream;)V',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnStreamReadyCallback/onStreamReady -> org/chromium/net/ExperimentalBidirectionalStream/cancel:()V',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnResponseHeadersReceivedCallback/onStreamReady -> org/chromium/net/ExperimentalBidirectionalStream/cancel:()V',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnStreamReadyCallback/onResponseHeadersReceived -> org/chromium/net/BidirectionalStream$Callback/onResponseHeadersReceived:(Lorg/chromium/net/BidirectionalStream;Lorg/chromium/net/UrlResponseInfo;)V',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnResponseHeadersReceivedCallback/onResponseHeadersReceived -> org/chromium/net/BidirectionalStream$Callback/onResponseHeadersReceived:(Lorg/chromium/net/BidirectionalStream;Lorg/chromium/net/UrlResponseInfo;)V',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnStreamReadyCallback/onReadCompleted -> org/chromium/net/BidirectionalStream$Callback/onReadCompleted:(Lorg/chromium/net/BidirectionalStream;Lorg/chromium/net/UrlResponseInfo;Ljava/nio/ByteBuffer;Z)V',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnResponseHeadersReceivedCallback/onReadCompleted -> org/chromium/net/BidirectionalStream$Callback/onReadCompleted:(Lorg/chromium/net/BidirectionalStream;Lorg/chromium/net/UrlResponseInfo;Ljava/nio/ByteBuffer;Z)V',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnStreamReadyCallback/onWriteCompleted -> org/chromium/net/BidirectionalStream$Callback/onWriteCompleted:(Lorg/chromium/net/BidirectionalStream;Lorg/chromium/net/UrlResponseInfo;Ljava/nio/ByteBuffer;Z)V',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnResponseHeadersReceivedCallback/onWriteCompleted -> org/chromium/net/BidirectionalStream$Callback/onWriteCompleted:(Lorg/chromium/net/BidirectionalStream;Lorg/chromium/net/UrlResponseInfo;Ljava/nio/ByteBuffer;Z)V',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnStreamReadyCallback/onResponseTrailersReceived -> org/chromium/net/BidirectionalStream$Callback/onResponseTrailersReceived:(Lorg/chromium/net/BidirectionalStream;Lorg/chromium/net/UrlResponseInfo;Lorg/chromium/net/UrlResponseInfo$HeaderBlock;)V',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnResponseHeadersReceivedCallback/onResponseTrailersReceived -> org/chromium/net/BidirectionalStream$Callback/onResponseTrailersReceived:(Lorg/chromium/net/BidirectionalStream;Lorg/chromium/net/UrlResponseInfo;Lorg/chromium/net/UrlResponseInfo$HeaderBlock;)V',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnStreamReadyCallback/onSucceeded -> org/chromium/net/BidirectionalStream$Callback/onSucceeded:(Lorg/chromium/net/BidirectionalStream;Lorg/chromium/net/UrlResponseInfo;)V',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnResponseHeadersReceivedCallback/onSucceeded -> org/chromium/net/BidirectionalStream$Callback/onSucceeded:(Lorg/chromium/net/BidirectionalStream;Lorg/chromium/net/UrlResponseInfo;)V',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnStreamReadyCallback/onFailed -> org/chromium/net/BidirectionalStream$Callback/onFailed:(Lorg/chromium/net/BidirectionalStream;Lorg/chromium/net/UrlResponseInfo;Lorg/chromium/net/CronetException;)V',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnResponseHeadersReceivedCallback/onFailed -> org/chromium/net/BidirectionalStream$Callback/onFailed:(Lorg/chromium/net/BidirectionalStream;Lorg/chromium/net/UrlResponseInfo;Lorg/chromium/net/CronetException;)V',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnStreamReadyCallback/onCanceled -> org/chromium/net/BidirectionalStream$Callback/onCanceled:(Lorg/chromium/net/BidirectionalStream;Lorg/chromium/net/UrlResponseInfo;)V',
+    'org.chromium.net.impl.CronetAdaptiveNetworkBidirectionalStream$RaceUntilOnResponseHeadersReceivedCallback/onCanceled -> org/chromium/net/BidirectionalStream$Callback/onCanceled:(Lorg/chromium/net/BidirectionalStream;Lorg/chromium/net/UrlResponseInfo;)V',
     'org.chromium.net.impl.VersionSafeProxyCallback/onBeforeTunnelRequest -> org/chromium/net/Proxy$HttpConnectCallback/onBeforeRequest:(Lorg/chromium/net/Proxy$HttpConnectCallback$Request;)V',
     'org.chromium.net.impl.VersionSafeProxyCallback/onTunnelHeadersReceived -> org/chromium/net/Proxy$HttpConnectCallback/onResponseReceived:(Ljava/util/List;I)I',
     'org.chromium.net.impl.VersionSafeCallbacks$UrlRequestStatusListener/onStatus -> org/chromium/net/UrlRequest$StatusListener/onStatus:(I)V',
@@ -139,10 +163,11 @@ def find_api_calls(dump, api_classes, bad_calls):
                 caller_class = CLASS_RE.match(line).group(2)
             if METHOD_RE.match(line):
                 caller_method = METHOD_RE.match(line).group(1)
-            if line.startswith(': invoke',
-                               8) and not line.startswith('dynamic', 16):
-                callee = line.split(' // ')[1].split('Method ')[1].split(
-                    '\n')[0]
+            idx = line.find(': invoke')
+            if idx != -1 and not line.startswith('dynamic', idx + 8):
+                callee = (
+                    line.split(' // ')[1].split('Method ')[1].split('\n')[0]
+                )
                 callee_class = callee.split('.')[0]
                 assert callee_class
                 if callee_class in api_classes:
@@ -154,13 +179,17 @@ def find_api_calls(dump, api_classes, bad_calls):
                     # https://crbug.com/674975
                     if callee_method.startswith('"<init>"'):
                         continue
-                    bad_call = '%s/%s -> %s/%s' % (caller_class, caller_method,
-                                                   callee_class, callee_method)
+                    bad_call = '%s/%s -> %s/%s' % (
+                        caller_class,
+                        caller_method,
+                        callee_class,
+                        callee_method,
+                    )
                     if bad_call in ALLOWED_EXCEPTIONS:
                         continue
                     bad_calls += [bad_call]
         except Exception:
-            sys.stderr.write(f'Failed on line {i+1}: {line}')
+            sys.stderr.write(f'Failed on line {i + 1}: {line}')
             raise
 
 
@@ -182,7 +211,7 @@ def check_api_calls(opts):
         package = os.path.relpath(dirpath, temp_dir)
         for filename in filenames:
             if filename.endswith('.class'):
-                classname = filename[:-len('.class')]
+                classname = filename[: -len('.class')]
                 api_classes += [
                     os.path.normpath(os.path.join(package, classname))
                 ]
@@ -203,11 +232,13 @@ def check_api_calls(opts):
             continue
         # Dump classes
         dump_file = os.path.join(temp_dir, 'dump.txt')
-        javap_cmd = [JAVAP_PATH, '-private', '-c'
-                     ] + [os.path.join(dirpath, f) for f in filenames]
+        javap_cmd = [JAVAP_PATH, '-private', '-c'] + [
+            os.path.join(dirpath, f) for f in filenames
+        ]
         try:
-            dump_output = utils.run_and_get_stdout(javap_cmd,
-                                                   verbose=opts.verbose)
+            dump_output = utils.run_and_get_stdout(
+                javap_cmd, verbose=opts.verbose
+            )
             utils.write_file(dump_file, dump_output)
         except subprocess.CalledProcessError:
             print('ERROR: javap failed on ' + ' '.join(filenames))
@@ -219,10 +250,11 @@ def check_api_calls(opts):
     shutil.rmtree(temp_dir)
 
     if bad_api_calls:
-        print('ERROR: Found the following calls from implementation classes '
-              'through')
         print(
-            '       API classes.  These could fail if older API is used that')
+            'ERROR: Found the following calls from implementation classes '
+            'through'
+        )
+        print('       API classes.  These could fail if older API is used that')
         print('       does not contain newer methods.  Please call through a')
         print('       wrapper class from VersionSafeCallbacks.')
         print('\n'.join(bad_api_calls))
@@ -233,28 +265,34 @@ def check_api_version(opts):
     if update_api.check_up_to_date(opts.api_jar, verbose=opts.verbose):
         return True
     print('ERROR: API file out of date.  Please run this command:')
-    print('       components/cronet/tools/update_api.py --api_jar %s' %
-          (os.path.abspath(opts.api_jar)))
+    print(
+        '       components/cronet/tools/update_api.py --api_jar %s'
+        % (os.path.abspath(opts.api_jar))
+    )
     return False
 
 
 def main(args):
     parser = argparse.ArgumentParser(
-        description='Enforce Cronet API requirements.')
-    parser.add_argument('--api_jar',
-                        help='Path to API jar (i.e. cronet_api.jar)',
-                        required=True,
-                        metavar='path/to/cronet_api.jar')
-    parser.add_argument('--impl_jar',
-                        help='Path to implementation jar '
-                        '(i.e. cronet_impl_native_java.jar)',
-                        required=True,
-                        metavar='path/to/cronet_impl_native_java.jar',
-                        action='append')
+        description='Enforce Cronet API requirements.'
+    )
+    parser.add_argument(
+        '--api_jar',
+        help='Path to API jar (i.e. cronet_api.jar)',
+        required=True,
+        metavar='path/to/cronet_api.jar',
+    )
+    parser.add_argument(
+        '--impl_jar',
+        help='Path to implementation jar (i.e. cronet_impl_native_java.jar)',
+        required=True,
+        metavar='path/to/cronet_impl_native_java.jar',
+        action='append',
+    )
     parser.add_argument('--stamp', help='Path to touch on success.')
-    parser.add_argument('--verbose',
-                        help='Print verbose output.',
-                        action='store_true')
+    parser.add_argument(
+        '--verbose', help='Print verbose output.', action='store_true'
+    )
     opts = parser.parse_args(args)
 
     ret = True

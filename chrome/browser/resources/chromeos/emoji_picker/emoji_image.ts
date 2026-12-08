@@ -28,18 +28,19 @@ export class EmojiImageComponent extends PolymerElement {
 
       clearable: {type: Boolean, value: false},
       showClearButton: {type: Boolean, value: false},
+      loading: {type: Boolean, value: true},
     };
   }
 
-  index: number;
-  item: EmojiVariants;
-  loading: boolean = true;
+  declare index: number;
+  declare item: EmojiVariants;
+  declare loading: boolean;
 
-  showTooltip: (e: MouseEvent|FocusEvent) => void;
-  emojiClick: (e: MouseEvent) => void;
+  declare showTooltip: (e: MouseEvent|FocusEvent) => void;
+  declare emojiClick: (e: MouseEvent) => void;
 
-  clearable: boolean;
-  showClearButton: boolean;
+  declare clearable: boolean;
+  declare showClearButton: boolean;
 
   private handleMouseEnter(event: MouseEvent): void {
     this.showTooltip(event);
@@ -80,7 +81,7 @@ export class EmojiImageComponent extends PolymerElement {
 
     // Moves focus to the correct sibling.
     if (event.code === 'Tab') {
-      const siblingIndex = this.index + (event.shiftKey ? -1 : +1);
+      const siblingIndex = this.index + (event.shiftKey ? -1 : 1);
       const sibling = this.findSiblingEmojiImageByIndex(siblingIndex);
 
       if (sibling !== null) {

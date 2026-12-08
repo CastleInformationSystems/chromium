@@ -13,14 +13,13 @@
 #include <optional>
 #include <set>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "base/auto_reset.h"
 #include "base/cancelable_callback.h"
 #include "base/containers/flat_map.h"
-#include "base/functional/callback_forward.h"
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/read_only_shared_memory_region.h"
 #include "base/memory/scoped_refptr.h"
@@ -46,13 +45,14 @@
 #include "cc/metrics/begin_main_frame_metrics.h"
 #include "cc/metrics/events_metrics_manager.h"
 #include "cc/metrics/frame_sequence_tracker.h"
+#include "cc/paint/element_id.h"
 #include "cc/paint/node_id.h"
 #include "cc/resources/ui_resource_request.h"
 #include "cc/trees/browser_controls_params.h"
 #include "cc/trees/commit_state.h"
 #include "cc/trees/compositor_mode.h"
 #include "cc/trees/layer_tree_frame_sink.h"
-#include "cc/trees/layer_tree_host_client.h"
+#include "cc/trees/layer_tree_host_delegate.h"
 #include "cc/trees/layer_tree_settings.h"
 #include "cc/trees/mutator_host.h"
 #include "cc/trees/paint_holding_reason.h"
@@ -65,7 +65,7 @@
 #include "cc/trees/viewport_layers.h"
 #include "cc/trees/viewport_property_ids.h"
 #include "components/viz/common/surfaces/local_surface_id.h"
-#include "services/metrics/public/cpp/ukm_source_id.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 #include "ui/gfx/delegated_ink_metadata.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/overlay_transform.h"
@@ -76,8 +76,9 @@ class ViewTransitionRequest;
 class HeadsUpDisplayLayer;
 class PropertyTreeDelegate;
 class LayerTreeHostImpl;
-class LayerTreeHostImplClient;
-class LayerTreeHostSingleThreadClient;
+class ClientLayerTreeHostImpl;
+class LayerTreeHostImplDelegate;
+class LayerTreeHostSingleThreadDelegate;
 class LayerTreeMutator;
 class MutatorEvents;
 class MutatorHost;
@@ -85,9 +86,9 @@ class PaintWorkletLayerPainter;
 class RasterDarkModeFilter;
 class RenderFrameMetadataObserver;
 class RenderingStatsInstrumentation;
+class ScrollTimingBufferConsumer;
 class TaskGraphRunner;
 class UIResourceManager;
-class UkmRecorderFactory;
 
 struct CommitState;
 struct CompositorCommitData;
@@ -112,8 +113,13 @@ class CC_EXPORT ScopedPauseRendering {
   explicit ScopedPauseRendering(LayerTreeHost* host);
   ~ScopedPauseRendering();
 
+  void SetDelayUntilVisibilityChange() {
+    delay_until_visibility_change_ = true;
+  }
+
  private:
   base::WeakPtr<LayerTreeHost> host_;
+  bool delay_until_visibility_change_ = false;
 };
 
 class CC_EXPORT ScopedRequestHighFramerate {
@@ -139,7 +145,7 @@ class CC_EXPORT ScopedKeepSurfaceAlive {
   const viz::SurfaceRange range_;
 };
 
-class CC_EXPORT LayerTreeHost : public MutatorHostClient {
+class CC_EXPORT LayerTreeHost : public MutatorHostDelegate {
  public:
   struct CC_EXPORT InitParams {
     InitParams();
@@ -148,8 +154,8 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
     InitParams(InitParams&&);
     InitParams& operator=(InitParams&&);
 
-    raw_ptr<LayerTreeHostClient> client = nullptr;
-    raw_ptr<LayerTreeHostSchedulingClient> scheduling_client = nullptr;
+    raw_ptr<LayerTreeHostDelegate> client = nullptr;
+    raw_ptr<LayerTreeHostSchedulingDelegate> scheduling_delegate = nullptr;
     raw_ptr<TaskGraphRunner> task_graph_runner = nullptr;
     raw_ptr<const LayerTreeSettings> settings = nullptr;
     scoped_refptr<base::SingleThreadTaskRunner> main_task_runner;
@@ -160,8 +166,6 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
     // compositor thread may make sync calls to this thread, analogous to the
     // raster worker threads.
     scoped_refptr<base::SequencedTaskRunner> image_worker_task_runner;
-
-    std::unique_ptr<UkmRecorderFactory> ukm_recorder_factory;
 
     raw_ptr<PropertyTreeDelegate> property_tree_delegate = nullptr;
   };
@@ -180,7 +184,7 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
   // blocked, so moving work to another thread and the overhead it adds are not
   // required.
   static std::unique_ptr<LayerTreeHost> CreateSingleThreaded(
-      LayerTreeHostSingleThreadClient* single_thread_client,
+      LayerTreeHostSingleThreadDelegate* single_thread_delegate,
       InitParams params);
 
   LayerTreeHost(const LayerTreeHost&) = delete;
@@ -194,6 +198,10 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
   // The commit state for the frame being assembled by the compositor host.
   const CommitState* pending_commit_state() const {
     DCHECK(IsMainThread());
+    return pending_commit_state_.get();
+  }
+  CommitState* pending_commit_state() {
+    DCHECK(task_runner_provider_->IsMainThread());
     return pending_commit_state_.get();
   }
 
@@ -255,6 +263,18 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
       EventsMetricsManager::ScopedMonitor::DoneCallback done_callback);
   void ClearEventsMetrics();
 
+  // Called by the proxy during startup.
+  void InitializeScrollTimingBufferConsumer(
+      base::ReadOnlySharedMemoryRegion region);
+
+  // Owned by this host until destruction; main-thread only. Null when Scroll
+  // Timing is disabled, unsupported, or shared-memory setup fails. It has one
+  // read position, so only one client should call ReadRecords().
+  ScrollTimingBufferConsumer* scroll_timing_buffer_consumer() {
+    DCHECK(IsMainThread());
+    return scroll_timing_buffer_consumer_.get();
+  }
+
   size_t saved_events_metrics_count_for_testing() const {
     DCHECK(IsMainThread());
     return events_metrics_manager_.saved_events_metrics_count_for_testing();
@@ -282,7 +302,7 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
   bool ShouldWarmUp() const;
 
   // Called in response to a LayerTreeFrameSink request made to the client
-  // using LayerTreeHostClient::RequestNewLayerTreeFrameSink. The client will
+  // using LayerTreeHostDelegate::RequestNewLayerTreeFrameSink. The client will
   // be informed of the LayerTreeFrameSink initialization status using
   // DidInitializeLayerTreeFrameSink or DidFailToInitializeLayerTreeFrameSink.
   // The request is completed when the host successfully initializes an
@@ -303,10 +323,22 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
   // for instance in the case of RequestAnimationFrame from blink to ensure the
   // main frame update is run on the next tick without preemptively forcing a
   // full commit synchronization or layer updates.
-  void SetNeedsAnimate(bool urgent = false);
+  void SetNeedsAnimate(BeginMainFrameReason, bool urgent = false);
+  void SetNeedsAnimate(bool urgent = false) {
+    SetNeedsAnimate(BeginMainFrameReason::kOther, urgent);
+  }
 
   // Calls SetNeedsAnimate() if there is no main frame already in progress.
   void SetNeedsAnimateIfNotInsideMainFrame();
+
+  // Notifies that we received a frame that did not go through the main thread
+  // commit, such as from an offscreen canvas. This is used to make sure we do
+  // not throttle such frames.
+  void NotifyOutOfBandFrame();
+
+  bool TakeHasOutOfBandFrameForTesting() {
+    return std::exchange(has_out_of_band_frame_for_testing_, false);
+  }
 
   // Requests a main frame update and also ensure that the host pulls layer
   // updates from the client, even if no content might have changed, without
@@ -315,7 +347,7 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
 
   // Requests that the next main frame update performs a full commit
   // synchronization.
-  virtual void SetNeedsCommit();
+  virtual void SetNeedsCommit(bool urgent = false);
 
   // Invoked when a compositing update is first requested and scheduled.
   void OnCommitRequested();
@@ -365,7 +397,7 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
                              PaintHoldingReason reason);
 
   // Stop deferring commits immediately.
-  void StopDeferringCommits(PaintHoldingCommitTrigger);
+  void StopDeferringCommits();
 
   // Returns true if commits are currently deferred.
   bool IsDeferringCommits() const;
@@ -374,14 +406,8 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
   bool IsRenderingPaused() const;
 
   // Notification that the proxy started or stopped deferring commits.
-  void OnDeferCommitsChanged(bool defer_status,
-                             PaintHoldingReason reason,
-                             std::optional<PaintHoldingCommitTrigger> trigger);
+  void OnDeferCommitsChanged(bool defer_status, PaintHoldingReason reason);
 
-  // Several clients may call this independently. In this case, there is
-  // internal reference counting so that the the state is only exited when the
-  // last client removes its request.
-  void SetShouldThrottleFrameRate(bool flag);
   std::unique_ptr<ScopedRequestHighFramerate> RequestHighFramerate();
 
   // Returns whether there are any outstanding ScopedDeferMainFrameUpdate,
@@ -557,6 +583,11 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
   // because each compositor doesn't know its position relative to other
   // compositors. This is specified in device viewport coordinate space.
   void SetVisualDeviceViewportSize(const gfx::Size&);
+  void SetMemoryPolicy(const ManagedMemoryPolicy& policy);
+  const ManagedMemoryPolicy& memory_policy() const {
+    DCHECK(IsMainThread());
+    return memory_policy_;
+  }
 
   void SetMaxSafeAreaInsets(const gfx::InsetsF& max_safe_area_insets);
   gfx::Rect device_viewport_rect() const {
@@ -674,6 +705,9 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
   // calculations.
   void SetExternalPageScaleFactor(float page_scale_factor,
                                   bool is_external_pinch_gesture_active);
+  float external_page_scale_factor() const {
+    return pending_commit_state()->external_page_scale_factor;
+  }
   bool is_external_pinch_gesture_active_for_testing() {
     return pending_commit_state()->is_external_pinch_gesture_active;
   }
@@ -683,25 +717,14 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
     pending_commit_state()->force_send_metadata_request = true;
   }
 
-  // Requests a cap on CPU performance during idle periods. Forwarded
-  // to ADPF on Android, no-op on other platforms.
-  void RequestEfficientScheduling(bool prefer_efficient_scheduling) {
-    pending_commit_state()->prefer_efficient_scheduling =
-        prefer_efficient_scheduling;
-  }
-
   // Returns the state of |force_send_metadata_request_| and resets the
   // variable to false.
   bool TakeForceSendMetadataRequest();
 
   // Used externally by blink for setting the PropertyTrees when
   // UseLayerLists() is true.
-  PropertyTrees* property_trees() {
-    return &thread_unsafe_commit_state().property_trees;
-  }
-  const PropertyTrees* property_trees() const {
-    return &thread_unsafe_commit_state().property_trees;
-  }
+  PropertyTrees* property_trees() { return &property_trees_; }
+  const PropertyTrees* property_trees() const { return &property_trees_; }
   MutatorHost* mutator_host() {
     return thread_unsafe_commit_state().mutator_host;
   }
@@ -722,6 +745,10 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
     DCHECK(IsMainThread());
     return in_paint_layer_contents_;
   }
+
+  bool in_will_commit() const { return inside_will_commit_; }
+
+  void ScheduleLayerForPostCommitDisposal(scoped_refptr<Layer> layer);
 
   bool in_commit() const {
     return commit_completion_event_ && !commit_completion_event_->IsSignaled();
@@ -790,7 +817,6 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
 
   // LayerTreeHost interface to Proxy.
   void WillBeginMainFrame();
-  void WillBeginImplCommit();
   void DidBeginMainFrame();
   void BeginMainFrame(const viz::BeginFrameArgs& args);
   void BeginMainFrameNotExpectedSoon();
@@ -802,13 +828,12 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
   std::unique_ptr<CommitState> WillCommit(
       std::unique_ptr<CompletionEvent> completion,
       bool has_updates);
-  std::unique_ptr<CommitState> ActivateCommitState();
   void CommitComplete(int source_frame_number, const CommitTimestamps&);
   void RequestNewLayerTreeFrameSink();
   void DidInitializeLayerTreeFrameSink();
   void DidFailToInitializeLayerTreeFrameSink();
-  std::unique_ptr<LayerTreeHostImpl> CreateLayerTreeHostImpl(
-      LayerTreeHostImplClient* client);
+  std::unique_ptr<ClientLayerTreeHostImpl> CreateLayerTreeHostImpl(
+      LayerTreeHostImplDelegate* delegate);
   void DidLoseLayerTreeFrameSink();
   void DidCommitAndDrawFrame(int source_frame_number) {
     DCHECK(IsMainThread());
@@ -840,13 +865,13 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
       const uint32_t sequence_id,
       const viz::ViewTransitionElementResourceRects& rects);
 
-  LayerTreeHostClient* client() {
+  LayerTreeHostDelegate* client() {
     DCHECK(IsMainThread());
     return client_;
   }
-  LayerTreeHostSchedulingClient* scheduling_client() {
+  LayerTreeHostSchedulingDelegate* scheduling_delegate() {
     DCHECK(IsMainThread());
-    return scheduling_client_;
+    return scheduling_delegate_;
   }
 
   void CollectRenderingStats(RenderingStats* stats) const;
@@ -880,7 +905,7 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
     return !!commit_completion_event_;
   }
 
-  // MutatorHostClient implementation.
+  // MutatorHostDelegate implementation.
   bool IsElementInPropertyTrees(ElementId element_id,
                                 ElementListType list_type) const override;
   void SetMutatorsNeedCommit() override;
@@ -926,6 +951,11 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
                         bool speculative);
   void ImageDecodesFinished(const std::vector<std::pair<int, bool>>& results);
 
+  // Experimental feature implementation override for crbug.com/496610055
+  // which sends an early BeginMainFrame instead of waiting for the next
+  // vsync from Viz.
+  void RequestImmediateBeginMainFrame();
+
   void RequestBeginMainFrameNotExpected(bool new_state);
 
   float recording_scale_factor() const {
@@ -938,10 +968,18 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
   }
 
   void SetSourceURL(ukm::SourceId source_id, const GURL& url);
-  base::ReadOnlySharedMemoryRegion CreateSharedMemoryForDroppedFramesUkm();
 
   void SetRenderFrameObserver(
       std::unique_ptr<RenderFrameMetadataObserver> observer);
+
+  // Sets or dismisses the dedicated frame sink for unbounded element rendering.
+  void SetUnboundedFrameSink(
+      std::unique_ptr<LayerTreeFrameSink> unbounded_frame_sink,
+      const viz::LocalSurfaceId& local_surface_id);
+  void SetUnboundedFrameSinkId(const viz::FrameSinkId& frame_sink_id,
+                               const viz::LocalSurfaceId& local_surface_id);
+  void DismissUnboundedFrameSink();
+  void SetUnboundedLocalSurfaceId(const viz::LocalSurfaceId& local_surface_id);
 
   std::string LayersAsString() const;
 
@@ -992,7 +1030,7 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
       scoped_refptr<base::SingleThreadTaskRunner> main_task_runner,
       scoped_refptr<base::SingleThreadTaskRunner> impl_task_runner);
   void InitializeSingleThreaded(
-      LayerTreeHostSingleThreadClient* single_thread_client,
+      LayerTreeHostSingleThreadDelegate* single_thread_delegate,
       scoped_refptr<base::SingleThreadTaskRunner> main_task_runner);
   void InitializeForTesting(
       std::unique_ptr<TaskRunnerProvider> task_runner_provider,
@@ -1007,10 +1045,6 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
   TaskGraphRunner* task_graph_runner() const {
     DCHECK(IsMainThread());
     return task_graph_runner_;
-  }
-  CommitState* pending_commit_state() {
-    DCHECK(task_runner_provider_->IsMainThread());
-    return pending_commit_state_.get();
   }
   ThreadUnsafeCommitState& thread_unsafe_commit_state() {
     DCHECK(IsMainThread());
@@ -1029,7 +1063,6 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
   base::WeakPtr<CompositorDelegateForInput> compositor_delegate_weak_ptr_;
 
   scoped_refptr<base::SequencedTaskRunner> image_worker_task_runner_;
-  std::unique_ptr<UkmRecorderFactory> ukm_recorder_factory_;
 
  private:
   friend class LayerTreeHostSerializationTest;
@@ -1043,8 +1076,9 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
   // free of slow-paths before toggling the flag.
   enum { kNumFramesToConsiderBeforeRemovingSlowPathFlag = 60 };
 
-  virtual std::unique_ptr<LayerTreeHostImpl> CreateLayerTreeHostImplInternal(
-      LayerTreeHostImplClient* client,
+  virtual std::unique_ptr<ClientLayerTreeHostImpl>
+  CreateLayerTreeHostImplInternal(
+      LayerTreeHostImplDelegate* delegate,
       MutatorHost* mutator_host,
       const LayerTreeSettings& settings,
       TaskRunnerProvider* task_runner_provider,
@@ -1052,9 +1086,8 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
       int id,
       raw_ptr<TaskGraphRunner>& task_graph_runner,
       scoped_refptr<base::SequencedTaskRunner> image_worker_task_runner,
-      LayerTreeHostSchedulingClient* scheduling_client,
+      LayerTreeHostSchedulingDelegate* scheduling_delegate,
       RenderingStatsInstrumentation* rendering_stats_instrumentation,
-      std::unique_ptr<UkmRecorderFactory>& ukm_recorder_factory,
       base::WeakPtr<CompositorDelegateForInput>& compositor_delegate_weak_ptr);
 
   void ApplyViewportChanges(const CompositorCommitData& commit_data);
@@ -1062,8 +1095,9 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
   void InitializeProxy(std::unique_ptr<Proxy> proxy);
 
   bool DoUpdateLayers();
-
+  std::unique_ptr<CommitState> ActivateCommitState();
   void WaitForCommitCompletion(bool for_protected_sequence) const;
+  void DisposeLayersAfterCommit();
 
   void UpdateDeferMainFrameUpdateInternal();
   void UpdatePauseRenderingInternal();
@@ -1082,14 +1116,15 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
 
   std::unique_ptr<UIResourceManager> ui_resource_manager_;
 
-  raw_ptr<LayerTreeHostClient> client_;
-  raw_ptr<LayerTreeHostSchedulingClient> scheduling_client_;
+  raw_ptr<LayerTreeHostDelegate> client_;
+  raw_ptr<LayerTreeHostSchedulingDelegate> scheduling_delegate_;
   std::unique_ptr<Proxy> proxy_;
   std::unique_ptr<TaskRunnerProvider> task_runner_provider_;
 
   std::unique_ptr<RenderingStatsInstrumentation>
       rendering_stats_instrumentation_;
 
+  PropertyTrees property_trees_;
   std::unique_ptr<CommitState> pending_commit_state_;
   ThreadUnsafeCommitState thread_unsafe_commit_state_;
 
@@ -1104,6 +1139,7 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
   std::unique_ptr<LayerTreeFrameSink> current_layer_tree_frame_sink_;
 
   const LayerTreeSettings settings_;
+  ManagedMemoryPolicy memory_policy_;
 
   bool visible_ = false;
   bool should_warm_up_ = false;
@@ -1117,9 +1153,13 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
   // destroyed midway which causes a crash. crbug.com/654672
   bool inside_main_frame_ = false;
 
-  // Track when we're inside `WillBeginImplCommit` to ensure commit state is
-  // not modified.
-  bool inside_will_begin_impl_commit_ = false;
+  // Track when we're inside `WillCommit` to ensure commit state is not
+  // modified.
+  bool inside_will_commit_ = false;
+
+  // Layers queued during `WillCommit` to be detached and cleaned up once the
+  // commit completes.
+  LayerList layers_to_dispose_;
 
   // Set to force a commit during BeginMainFrame even if there are no actual
   // rendering changes, to ensure the bits in CommitState are propagated.
@@ -1139,10 +1179,7 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
 
   scoped_refptr<HeadsUpDisplayLayer> hud_layer_;
 
-  // Layer id to Layer map.
-  std::unordered_map<int, raw_ptr<Layer, CtnExperimental>> layer_id_map_;
-
-  std::unordered_map<ElementId, raw_ptr<Layer, CtnExperimental>, ElementIdHash>
+  absl::flat_hash_map<ElementId, raw_ptr<Layer, CtnExperimental>>
       element_layers_map_;
 
   bool in_paint_layer_contents_ = false;
@@ -1156,7 +1193,7 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
 
   raw_ptr<RasterDarkModeFilter> dark_mode_filter_;
 
-  std::unordered_map<int, std::pair<base::OnceCallback<void(bool)>, bool>>
+  absl::flat_hash_map<int, base::OnceCallback<void(bool)>>
       pending_image_decodes_;
 
   struct ScrollAnimationState {
@@ -1173,6 +1210,7 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
   mutable std::unique_ptr<CompletionEvent> commit_completion_event_;
 
   EventsMetricsManager events_metrics_manager_;
+  std::unique_ptr<ScrollTimingBufferConsumer> scroll_timing_buffer_consumer_;
 
   // A map from ViewTransition tokens to whether a new LocalSurfaceId is
   // needed for this ViewTransitionRequest.
@@ -1189,6 +1227,7 @@ class CC_EXPORT LayerTreeHost : public MutatorHostClient {
   bool in_composite_for_test_ = false;
 
   bool syncing_deltas_for_test_ = false;
+  bool has_out_of_band_frame_for_testing_ = false;
 
   std::unique_ptr<PropertyTreeDelegate> owned_property_tree_delegate_;
   raw_ptr<PropertyTreeDelegate> property_tree_delegate_;

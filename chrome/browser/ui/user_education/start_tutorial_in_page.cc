@@ -6,10 +6,10 @@
 
 #include "base/memory/weak_ptr.h"
 #include "base/threading/thread_checker.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_navigator.h"
-#include "chrome/browser/ui/browser_navigator_params.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/interaction/browser_elements.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/user_education/user_education_types.h"
 #include "chrome/browser/user_education/user_education_service.h"
 #include "chrome/browser/user_education/user_education_service_factory.h"
@@ -20,22 +20,43 @@ namespace {
 
 class StartTutorialInPageImpl : public StartTutorialInPage {
  public:
-  explicit StartTutorialInPageImpl(Browser* browser, Params params)
-      : browser_(browser->AsWeakPtr()), callback_(std::move(params.callback)) {
-    DCHECK(callback_);
-    DCHECK(browser_);
-    DCHECK(params.tutorial_id.has_value());
-    tutorial_id_ = params.tutorial_id.value();
+  explicit StartTutorialInPageImpl(BrowserWindowInterface* browser,
+                                   Params params)
+      : browser_(browser->GetWeakPtr()), params_(std::move(params)) {
+    CHECK(params_.callback, base::NotFatalUntil::M162);
+    CHECK(browser_, base::NotFatalUntil::M162);
+    CHECK(params_.tutorial_id.has_value(), base::NotFatalUntil::M162);
+  }
+
+  ~StartTutorialInPageImpl() override {
+    DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+  }
+
+  base::WeakPtr<StartTutorialInPageImpl> GetWeakPtr() {
+    return weak_ptr_factory_.GetWeakPtr();
+  }
+
+  void Start() {
+    DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+
+    // Because this object is self-deleting, all parameters should be handled on
+    // the stack or using weak pointers.
+    Params params = std::move(params_);
+    base::WeakPtr<BrowserWindowInterface> browser(browser_);
+    if (!browser) {
+      std::move(params.callback).Run(nullptr);
+      return;
+    }
 
     auto* tutorial_service = GetTutorialService();
     if (!tutorial_service) {
-      std::move(callback_).Run(tutorial_service);
+      std::move(params.callback).Run(tutorial_service);
       return;
     }
 
     auto context = GetUiElementContext();
     if (!context.has_value()) {
-      std::move(callback_).Run(tutorial_service);
+      std::move(params.callback).Run(tutorial_service);
       return;
     }
 
@@ -45,10 +66,10 @@ class StartTutorialInPageImpl : public StartTutorialInPage {
                        GetWeakPtr()),
         base::BindOnce(&StartTutorialInPageImpl::OnTutorialAborted,
                        GetWeakPtr()));
-    std::move(callback_).Run(tutorial_service);
+    std::move(params.callback).Run(tutorial_service);
 
     if (params.target_url.has_value()) {
-      NavigateParams navigate_params(browser, params.target_url.value(),
+      NavigateParams navigate_params(browser.get(), params.target_url.value(),
                                      ui::PAGE_TRANSITION_LINK);
       // This does not work
       // Try the handle stuff from show_promo_in_page?
@@ -56,14 +77,6 @@ class StartTutorialInPageImpl : public StartTutorialInPage {
               params.page_open_mode);
       Navigate(&navigate_params);
     }
-  }
-
-  ~StartTutorialInPageImpl() override {
-    DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-  }
-
-  base::WeakPtr<StartTutorialInPageImpl> GetWeakPtr() {
-    return weak_ptr_factory_.GetWeakPtr();
   }
 
  private:
@@ -78,9 +91,9 @@ class StartTutorialInPageImpl : public StartTutorialInPage {
     if (browser_) {
       UserEducationService* const service =
           UserEducationServiceFactory::GetForBrowserContext(
-              browser_->profile());
+              browser_->GetProfile());
       if (service) {
-        return &service->tutorial_service();
+        return service->tutorial_service();
       }
     }
     return nullptr;
@@ -89,9 +102,8 @@ class StartTutorialInPageImpl : public StartTutorialInPage {
   void OnTutorialCompleted() { delete this; }
   void OnTutorialAborted() { delete this; }
 
-  const base::WeakPtr<Browser> browser_;
-  user_education::TutorialIdentifier tutorial_id_;
-  Callback callback_;
+  const base::WeakPtr<BrowserWindowInterface> browser_;
+  Params params_;
   THREAD_CHECKER(thread_checker_);
   base::WeakPtrFactory<StartTutorialInPageImpl> weak_ptr_factory_{this};
 };
@@ -107,8 +119,11 @@ StartTutorialInPage::Params::~Params() = default;
 StartTutorialInPage::StartTutorialInPage() = default;
 StartTutorialInPage::~StartTutorialInPage() = default;
 
-base::WeakPtr<StartTutorialInPage> StartTutorialInPage::Start(Browser* browser,
-                                                              Params params) {
-  return (new StartTutorialInPageImpl(browser, std::move(params)))
-      ->GetWeakPtr();
+base::WeakPtr<StartTutorialInPage> StartTutorialInPage::Start(
+    BrowserWindowInterface* browser,
+    Params params) {
+  auto* const impl = new StartTutorialInPageImpl(browser, std::move(params));
+  auto result = impl->GetWeakPtr();
+  impl->Start();
+  return result;
 }

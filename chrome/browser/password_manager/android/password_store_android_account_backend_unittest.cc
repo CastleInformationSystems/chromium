@@ -7,12 +7,16 @@
 #include <memory>
 #include <vector>
 
+#include "base/android/device_info.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/strings/strcat.h"
 #include "base/strings/to_string.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/test/gmock_expected_support.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
+#include "base/test/protobuf_matchers.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/time/clock.h"
@@ -26,15 +30,21 @@
 #include "chrome/browser/password_manager/android/password_store_android_backend_receiver_bridge.h"
 #include "chrome/browser/password_manager/android/password_sync_controller_delegate_android.h"
 #include "components/affiliations/core/browser/fake_affiliation_service.h"
+#include "components/affiliations/core/browser/match_type.h"
 #include "components/affiliations/core/browser/mock_affiliation_service.h"
-#include "components/password_manager/core/browser/affiliation/mock_affiliated_match_helper.h"
 #include "components/password_manager/core/browser/affiliation/password_affiliation_source_adapter.h"
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_manager_metrics_util.h"
 #include "components/password_manager/core/browser/password_store/android_backend_error.h"
+#include "components/password_manager/core/browser/password_store/password_form_converters.h"
 #include "components/password_manager/core/browser/password_store/password_store_util.h"
+#include "components/password_manager/core/browser/password_string.h"
+#include "components/signin/public/identity_manager/account_info.h"
+#include "components/sync/base/deletion_origin.h"
+#include "components/sync/protocol/deletion_origin.pb.h"
 #include "components/sync/test/test_sync_service.h"
+#include "components/version_info/version_info.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -43,6 +53,8 @@ namespace {
 
 using affiliations::FakeAffiliationService;
 using affiliations::MockAffiliationService;
+using base::test::ErrorIs;
+using base::test::ValueIs;
 using testing::_;
 using testing::ElementsAre;
 using testing::ElementsAreArray;
@@ -53,11 +65,15 @@ using testing::Optional;
 using testing::Return;
 using testing::StrictMock;
 using testing::UnorderedElementsAre;
-using testing::VariantWith;
 using testing::WithArg;
 using JobId = PasswordStoreAndroidBackendDispatcherBridge::JobId;
 
+MATCHER_P(EqualsStoredCredential, expected_form, "") {
+  return arg == FromPasswordForm(expected_form);
+}
+
 constexpr char kTestAccount[] = "test@gmail.com";
+constexpr char kTestGaiaId[] = "test_gaia_id";
 const std::u16string kTestUsername(u"Todd Tester");
 const std::u16string kTestPassword(u"S3cr3t");
 constexpr char kTestUrl[] = "https://example.com";
@@ -82,14 +98,16 @@ constexpr AndroidBackendErrorType kCleanedUpWithoutResponseErrorType =
 constexpr JobId kJobId{1337};
 const int kNetworkErrorCode =
     static_cast<int>(AndroidBackendAPIErrorCode::kNetworkError);
+constexpr char kGmsVersionSupportingDeletionOrigin[] = "261730000";
+constexpr char kGmsVersionWithoutDeletionOriginSupport[] = "261530000";
 
 PasswordForm CreateEntry(const std::string& username,
                          const std::string& password,
                          const GURL& origin_url,
-                         PasswordForm::MatchType match_type) {
+                         affiliations::MatchType match_type) {
   PasswordForm form;
   form.username_value = base::ASCIIToUTF16(username);
-  form.password_value = base::ASCIIToUTF16(password);
+  form.password_value = PasswordString(base::ASCIIToUTF16(password));
   form.url = origin_url;
   form.signon_realm = origin_url.GetWithEmptyPath().spec();
   form.match_type = match_type;
@@ -100,20 +118,20 @@ std::vector<PasswordForm> CreateTestLogins() {
   std::vector<PasswordForm> forms;
   forms.push_back(CreateEntry("Todd Tester", "S3cr3t",
                               GURL(u"https://example.com"),
-                              PasswordForm::MatchType::kExact));
+                              affiliations::MatchType::kExact));
   forms.push_back(CreateEntry("Marcus McSpartanGregor", "S0m3th1ngCr34t1v3",
                               GURL(u"https://m.example.com"),
-                              PasswordForm::MatchType::kPSL));
+                              affiliations::MatchType::kPSL));
   return forms;
 }
 
 PasswordForm CreateTestLogin(const std::u16string& username_value,
-                             const std::u16string& password_value,
+                             std::u16string password_value,
                              const std::string& url,
                              base::Time date_created) {
   PasswordForm form;
   form.username_value = username_value;
-  form.password_value = password_value;
+  form.password_value = PasswordString(std::move(password_value));
   form.url = GURL(url);
   form.signon_realm = url;
   form.date_created = date_created;
@@ -170,6 +188,7 @@ class PasswordStoreAndroidAccountBackendTest : public testing::Test {
     lifecycle_helper_->UnregisterObserver();
     lifecycle_helper_ = nullptr;
     testing::Mock::VerifyAndClearExpectations(bridge_helper_);
+    base::android::device_info::set_gms_version_code_for_test("");
   }
 
   PasswordStoreBackend& backend() { return *backend_; }
@@ -194,12 +213,20 @@ class PasswordStoreAndroidAccountBackendTest : public testing::Test {
   }
   void RunUntilIdle() { task_environment_.RunUntilIdle(); }
 
+  void EnablePassDeletionOriginToAndroidBackend() {
+    feature_list_.InitAndEnableFeature(
+        features::kPassDeletionOriginToAndroidBackend);
+    base::android::device_info::set_gms_version_code_for_test(
+        kGmsVersionSupportingDeletionOrigin);
+  }
+
   void EnableSyncForTestAccount() {
     sync_service_.GetUserSettings()->SetSelectedTypes(
         /*sync_everything=*/false, {syncer::UserSelectableType::kPasswords});
-    AccountInfo account_info;
-    account_info.email = kTestAccount;
-    sync_service_.SetSignedIn(signin::ConsentLevel::kSync, account_info);
+    AccountInfo account_info =
+        AccountInfo::Builder(GaiaId(kTestGaiaId), kTestAccount).Build();
+    sync_service_.SetSignedIn(signin::ConsentLevel::kSignin,
+                              account_info.GetCoreAccountInfo());
   }
 
   void DisableSyncFeature() {
@@ -243,11 +270,11 @@ class PasswordStoreAndroidAccountBackendTest : public testing::Test {
   raw_ptr<FakePasswordManagerLifecycleHelper> lifecycle_helper_;
   raw_ptr<PasswordSyncControllerDelegateAndroid> sync_controller_delegate_;
   syncer::TestSyncService sync_service_;
+  base::test::ScopedFeatureList feature_list_;
 };
 
 TEST_F(PasswordStoreAndroidAccountBackendTest, GetErrorDependsOnSyncInit) {
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   EXPECT_EQ(backend().GetError(), ActionableError::kInactionable);
@@ -257,7 +284,6 @@ TEST_F(PasswordStoreAndroidAccountBackendTest, GetErrorDependsOnSyncInit) {
 
 TEST_F(PasswordStoreAndroidAccountBackendTest, CallsBridgeForLogins) {
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   EnableSyncForTestAccount();
@@ -268,17 +294,19 @@ TEST_F(PasswordStoreAndroidAccountBackendTest, CallsBridgeForLogins) {
       .WillOnce(Return(kJobId));
   backend().GetAllLoginsAsync(mock_reply.Get());
 
-  EXPECT_CALL(
-      mock_reply,
-      Run(VariantWith<LoginsResult>(ElementsAreArray(CreateTestLogins()))));
-  consumer().OnCompleteWithLogins(kJobId, CreateTestLogins());
+  EXPECT_CALL(mock_reply, Run(ValueIs(testing::ResultOf(
+                              [](const std::vector<StoredCredential>& creds) {
+                                return ToPasswordForms(creds);
+                              },
+                              ElementsAreArray(CreateTestLogins())))));
+  consumer().OnCompleteWithLogins(kJobId,
+                                  FromPasswordForms(CreateTestLogins()));
   RunUntilIdle();
 }
 
 TEST_F(PasswordStoreAndroidAccountBackendTest, FillMatchingLoginsNoPSL) {
   base::HistogramTester histogram_tester;
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -313,16 +341,21 @@ TEST_F(PasswordStoreAndroidAccountBackendTest, FillMatchingLoginsNoPSL) {
   EXPECT_CALL(*bridge_helper(), GetLoginsForSignonRealm)
       .WillOnce(Return(kSecondJobId));
   // Logins will be retrieved for forms from |forms| in a backwards order.
-  consumer().OnCompleteWithLogins(kFirstJobId,
-                                  {matching_federated, not_matching});
+  consumer().OnCompleteWithLogins(
+      kFirstJobId, FromPasswordForms({matching_federated, not_matching}));
   RunUntilIdle();
 
   // Retrieving logins for the last form should trigger the final callback.
-  EXPECT_CALL(mock_reply, Run(VariantWith<LoginsResult>(ElementsAre(
-                              matching_federated, matching_signon_realm))));
+  EXPECT_CALL(mock_reply,
+              Run(ValueIs(testing::ResultOf(
+                  [](const std::vector<StoredCredential>& creds) {
+                    return ToPasswordForms(creds);
+                  },
+                  ElementsAre(matching_federated, matching_signon_realm)))));
 
   task_environment_.FastForwardBy(kTestLatencyDelta);
-  consumer().OnCompleteWithLogins(kSecondJobId, {matching_signon_realm});
+  consumer().OnCompleteWithLogins(kSecondJobId,
+                                  FromPasswordForms({matching_signon_realm}));
   RunUntilIdle();
 
   histogram_tester.ExpectTimeBucketCount(
@@ -332,7 +365,6 @@ TEST_F(PasswordStoreAndroidAccountBackendTest, FillMatchingLoginsNoPSL) {
 TEST_F(PasswordStoreAndroidAccountBackendTest, FillMatchingLoginsPSL) {
   base::HistogramTester histogram_tester;
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -368,15 +400,22 @@ TEST_F(PasswordStoreAndroidAccountBackendTest, FillMatchingLoginsPSL) {
   EXPECT_CALL(*bridge_helper(), GetLoginsForSignonRealm)
       .WillOnce(Return(kSecondJobId));
   // Logins will be retrieved for forms from |forms| in a backwards order.
-  consumer().OnCompleteWithLogins(kFirstJobId, {psl_matching_federated});
+  consumer().OnCompleteWithLogins(kFirstJobId,
+                                  FromPasswordForms({psl_matching_federated}));
   RunUntilIdle();
 
   // Retrieving logins for the last form should trigger the final callback.
-  EXPECT_CALL(mock_reply, Run(VariantWith<LoginsResult>(UnorderedElementsAre(
-                              psl_matching, psl_matching_federated))));
+  EXPECT_CALL(
+      mock_reply,
+      Run(ValueIs(testing::ResultOf(
+          [](const std::vector<StoredCredential>& creds) {
+            return ToPasswordForms(creds);
+          },
+          UnorderedElementsAre(psl_matching, psl_matching_federated)))));
 
   task_environment_.FastForwardBy(kTestLatencyDelta);
-  consumer().OnCompleteWithLogins(kSecondJobId, {psl_matching, not_matching});
+  consumer().OnCompleteWithLogins(
+      kSecondJobId, FromPasswordForms({psl_matching, not_matching}));
   RunUntilIdle();
   histogram_tester.ExpectTimeBucketCount(
       DurationMetricName("FillMatchingLoginsAsync"), kTestLatencyDelta, 1);
@@ -386,7 +425,6 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
        FillMatchingLoginsGooglePSLMatch) {
   base::HistogramTester histogram_tester;
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -412,17 +450,20 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
                       "https://accounts.google.com/", kTestDateCreated);
 
   // Retrieving logins for the last form should trigger the final callback.
-  EXPECT_CALL(mock_reply,
-              Run(VariantWith<LoginsResult>(ElementsAre(exact_match))));
+  EXPECT_CALL(mock_reply, Run(ValueIs(testing::ResultOf(
+                              [](const std::vector<StoredCredential>& creds) {
+                                return ToPasswordForms(creds);
+                              },
+                              ElementsAre(exact_match)))));
 
-  consumer().OnCompleteWithLogins(kFirstJobId, {exact_match, psl_match});
+  consumer().OnCompleteWithLogins(kFirstJobId,
+                                  FromPasswordForms({exact_match, psl_match}));
   RunUntilIdle();
 }
 
 TEST_F(PasswordStoreAndroidAccountBackendTest,
        CallsBridgeForAutofillableLogins) {
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -430,17 +471,91 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   EXPECT_CALL(*bridge_helper(), GetAutofillableLogins).WillOnce(Return(kJobId));
   backend().GetAutofillableLoginsAsync(mock_reply.Get());
 
-  EXPECT_CALL(
-      mock_reply,
-      Run(VariantWith<LoginsResult>(ElementsAreArray(CreateTestLogins()))));
-  consumer().OnCompleteWithLogins(kJobId, CreateTestLogins());
+  EXPECT_CALL(mock_reply, Run(ValueIs(testing::ResultOf(
+                              [](const std::vector<StoredCredential>& creds) {
+                                return ToPasswordForms(creds);
+                              },
+                              ElementsAreArray(CreateTestLogins())))));
+  consumer().OnCompleteWithLogins(kJobId,
+                                  FromPasswordForms(CreateTestLogins()));
   RunUntilIdle();
 }
 
-TEST_F(PasswordStoreAndroidAccountBackendTest, CallsBridgeForRemoveLogin) {
+TEST_F(PasswordStoreAndroidAccountBackendTest,
+       RemoveLoginWithoutDeletionOriginIfFlagDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      features::kPassDeletionOriginToAndroidBackend);
+  base::android::device_info::set_gms_version_code_for_test(
+      kGmsVersionSupportingDeletionOrigin);
+
   EnableSyncForTestAccount();
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
+      PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
+      base::NullCallback(), base::DoNothing());
+  backend().OnSyncServiceInitialized(sync_service());
+
+  PasswordForm form =
+      CreateTestLogin(kTestUsername, kTestPassword, kTestUrl, kTestDateCreated);
+  EXPECT_CALL(*bridge_helper(),
+              RemoveLogin(EqualsStoredCredential(form), kTestAccount));
+  backend().RemoveLoginAsync(FROM_HERE, FromPasswordForm(form),
+                             base::DoNothing());
+}
+
+TEST_F(PasswordStoreAndroidAccountBackendTest,
+       RemoveLoginWithoutDeletionOriginIfGmsCoreOld) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      features::kPassDeletionOriginToAndroidBackend);
+  base::android::device_info::set_gms_version_code_for_test(
+      kGmsVersionWithoutDeletionOriginSupport);
+
+  EnableSyncForTestAccount();
+  backend().InitBackend(
+      PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
+      base::NullCallback(), base::DoNothing());
+  backend().OnSyncServiceInitialized(sync_service());
+
+  PasswordForm form =
+      CreateTestLogin(kTestUsername, kTestPassword, kTestUrl, kTestDateCreated);
+  EXPECT_CALL(*bridge_helper(),
+              RemoveLogin(EqualsStoredCredential(form), kTestAccount));
+  backend().RemoveLoginAsync(FROM_HERE, FromPasswordForm(form),
+                             base::DoNothing());
+}
+
+TEST_F(PasswordStoreAndroidAccountBackendTest,
+       RemoveLoginWithDeletionOriginIfFlagEnabledAndGmsCoreNew) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      features::kPassDeletionOriginToAndroidBackend);
+  base::android::device_info::set_gms_version_code_for_test(
+      kGmsVersionSupportingDeletionOrigin);
+
+  EnableSyncForTestAccount();
+  backend().InitBackend(
+      PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
+      base::NullCallback(), base::DoNothing());
+  backend().OnSyncServiceInitialized(sync_service());
+
+  PasswordForm form =
+      CreateTestLogin(kTestUsername, kTestPassword, kTestUrl, kTestDateCreated);
+  base::Location location = FROM_HERE;
+  sync_pb::DeletionOrigin expected_origin =
+      syncer::DeletionOrigin::FromLocation(location).ToProto(
+          version_info::GetVersionNumber());
+  EXPECT_CALL(*bridge_helper(),
+              RemoveLogin(EqualsStoredCredential(form), kTestAccount,
+                          base::test::EqualsProto(expected_origin)));
+  backend().RemoveLoginAsync(location, FromPasswordForm(form),
+                             base::DoNothing());
+}
+
+TEST_F(PasswordStoreAndroidAccountBackendTest, CallsBridgeForRemoveLogin) {
+  EnablePassDeletionOriginToAndroidBackend();
+  EnableSyncForTestAccount();
+  backend().InitBackend(
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -449,24 +564,25 @@ TEST_F(PasswordStoreAndroidAccountBackendTest, CallsBridgeForRemoveLogin) {
 
   PasswordForm form =
       CreateTestLogin(kTestUsername, kTestPassword, kTestUrl, kTestDateCreated);
-  EXPECT_CALL(*bridge_helper(), RemoveLogin(form, kTestAccount))
+  EXPECT_CALL(*bridge_helper(),
+              RemoveLogin(EqualsStoredCredential(form), kTestAccount, _))
       .WillOnce(Return(kRemoveLoginJobId));
-  backend().RemoveLoginAsync(FROM_HERE, form, mock_reply.Get());
+  backend().RemoveLoginAsync(FROM_HERE, FromPasswordForm(form),
+                             mock_reply.Get());
 
   PasswordStoreChangeList expected_changes;
-  expected_changes.emplace_back(
-      PasswordStoreChange(PasswordStoreChange::REMOVE, form));
-  EXPECT_CALL(mock_reply,
-              Run(VariantWith<PasswordChanges>(Optional(expected_changes))));
+  expected_changes.emplace_back(PasswordStoreChange::REMOVE,
+                                FromPasswordForm(std::move(form)));
+  EXPECT_CALL(mock_reply, Run(ValueIs(Optional(expected_changes))));
   consumer().OnLoginsChanged(kRemoveLoginJobId, expected_changes);
   RunUntilIdle();
 }
 
 TEST_F(PasswordStoreAndroidAccountBackendTest,
        CallsBridgeForRemoveLoginsCreatedBetween) {
+  EnablePassDeletionOriginToAndroidBackend();
   base::HistogramTester histogram_tester;
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -483,29 +599,27 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   const JobId kGetLoginsJobId{13387};
   EXPECT_CALL(*bridge_helper(), GetAllLogins).WillOnce(Return(kGetLoginsJobId));
   backend().RemoveLoginsCreatedBetweenAsync(FROM_HERE, delete_begin, delete_end,
-                                            base::OnceCallback<void(bool)>(),
                                             mock_deletion_reply.Get());
 
   // Imitate login retrieval and check that it triggers the removal of matching
   // forms.
   const JobId kRemoveLoginJobId{13388};
-  EXPECT_CALL(*bridge_helper(), RemoveLogin)
+  EXPECT_CALL(*bridge_helper(), RemoveLogin(_, _, _))
       .WillOnce(Return(kRemoveLoginJobId));
   PasswordForm form_to_delete = CreateTestLogin(
       kTestUsername, kTestPassword, kTestUrl, base::Time::FromTimeT(1500));
   PasswordForm form_to_keep = CreateTestLogin(
       kTestUsername, kTestPassword, kTestUrl, base::Time::FromTimeT(2500));
-  consumer().OnCompleteWithLogins(kGetLoginsJobId,
-                                  {form_to_delete, form_to_keep});
+  consumer().OnCompleteWithLogins(
+      kGetLoginsJobId, FromPasswordForms({form_to_delete, form_to_keep}));
   RunUntilIdle();
   task_environment_.FastForwardBy(kTestLatencyDelta);
 
   // Verify that the callback is called.
   PasswordStoreChangeList expected_changes;
-  expected_changes.emplace_back(
-      PasswordStoreChange(PasswordStoreChange::REMOVE, form_to_delete));
-  EXPECT_CALL(mock_deletion_reply,
-              Run(VariantWith<PasswordChanges>(Optional(expected_changes))));
+  expected_changes.emplace_back(PasswordStoreChange::REMOVE,
+                                FromPasswordForm(std::move(form_to_delete)));
+  EXPECT_CALL(mock_deletion_reply, Run(ValueIs(Optional(expected_changes))));
   consumer().OnLoginsChanged(kRemoveLoginJobId, expected_changes);
   RunUntilIdle();
 
@@ -516,7 +630,6 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
 
 TEST_F(PasswordStoreAndroidAccountBackendTest, CallsBridgeForAddLogin) {
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   EnableSyncForTestAccount();
@@ -526,15 +639,15 @@ TEST_F(PasswordStoreAndroidAccountBackendTest, CallsBridgeForAddLogin) {
   base::MockCallback<PasswordChangesOrErrorReply> mock_reply;
   PasswordForm form =
       CreateTestLogin(kTestUsername, kTestPassword, kTestUrl, kTestDateCreated);
-  EXPECT_CALL(*bridge_helper(), AddLogin(form, kTestAccount))
+  EXPECT_CALL(*bridge_helper(),
+              AddLogin(EqualsStoredCredential(form), kTestAccount))
       .WillOnce(Return(kAddLoginJobId));
-  backend().AddLoginAsync(form, mock_reply.Get());
+  backend().AddLoginAsync(FromPasswordForm(form), mock_reply.Get());
 
   PasswordStoreChangeList expected_changes;
-  expected_changes.emplace_back(
-      PasswordStoreChange(PasswordStoreChange::ADD, form));
-  EXPECT_CALL(mock_reply,
-              Run(VariantWith<PasswordChanges>(Optional(expected_changes))));
+  expected_changes.emplace_back(PasswordStoreChange::ADD,
+                                FromPasswordForm(std::move(form)));
+  EXPECT_CALL(mock_reply, Run(ValueIs(Optional(expected_changes))));
   consumer().OnLoginsChanged(kAddLoginJobId, expected_changes);
   RunUntilIdle();
 }
@@ -542,7 +655,6 @@ TEST_F(PasswordStoreAndroidAccountBackendTest, CallsBridgeForAddLogin) {
 TEST_F(PasswordStoreAndroidAccountBackendTest,
        SanitizedFormBeforeCallingBridgeAddLogin) {
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   EnableSyncForTestAccount();
@@ -558,15 +670,15 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   expected_form.username_value.clear();
   expected_form.password_value.clear();
 
-  EXPECT_CALL(*bridge_helper(), AddLogin(expected_form, kTestAccount))
+  EXPECT_CALL(*bridge_helper(),
+              AddLogin(EqualsStoredCredential(expected_form), kTestAccount))
       .WillOnce(Return(kAddLoginJobId));
-  backend().AddLoginAsync(form, mock_reply.Get());
+  backend().AddLoginAsync(FromPasswordForm(form), mock_reply.Get());
 
   PasswordStoreChangeList expected_changes;
-  expected_changes.emplace_back(
-      PasswordStoreChange(PasswordStoreChange::ADD, form));
-  EXPECT_CALL(mock_reply,
-              Run(VariantWith<PasswordChanges>(Optional(expected_changes))));
+  expected_changes.emplace_back(PasswordStoreChange::ADD,
+                                FromPasswordForm(std::move(form)));
+  EXPECT_CALL(mock_reply, Run(ValueIs(Optional(expected_changes))));
   consumer().OnLoginsChanged(kAddLoginJobId, expected_changes);
   RunUntilIdle();
 }
@@ -574,7 +686,6 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
 TEST_F(PasswordStoreAndroidAccountBackendTest, CallsBridgeForUpdateLogin) {
   EnableSyncForTestAccount();
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -582,15 +693,15 @@ TEST_F(PasswordStoreAndroidAccountBackendTest, CallsBridgeForUpdateLogin) {
   base::MockCallback<PasswordChangesOrErrorReply> mock_reply;
   PasswordForm form =
       CreateTestLogin(kTestUsername, kTestPassword, kTestUrl, kTestDateCreated);
-  EXPECT_CALL(*bridge_helper(), UpdateLogin(form, kTestAccount))
+  EXPECT_CALL(*bridge_helper(),
+              UpdateLogin(EqualsStoredCredential(form), kTestAccount))
       .WillOnce(Return(kUpdateLoginJobId));
-  backend().UpdateLoginAsync(form, mock_reply.Get());
+  backend().UpdateLoginAsync(FromPasswordForm(form), mock_reply.Get());
 
   PasswordStoreChangeList expected_changes;
-  expected_changes.emplace_back(
-      PasswordStoreChange(PasswordStoreChange::UPDATE, form));
-  EXPECT_CALL(mock_reply,
-              Run(VariantWith<PasswordChanges>(Optional(expected_changes))));
+  expected_changes.emplace_back(PasswordStoreChange::UPDATE,
+                                FromPasswordForm(std::move(form)));
+  EXPECT_CALL(mock_reply, Run(ValueIs(Optional(expected_changes))));
   consumer().OnLoginsChanged(kUpdateLoginJobId, expected_changes);
   RunUntilIdle();
 }
@@ -598,7 +709,6 @@ TEST_F(PasswordStoreAndroidAccountBackendTest, CallsBridgeForUpdateLogin) {
 TEST_F(PasswordStoreAndroidAccountBackendTest,
        SanitizedFormBeforeCallingBridgeUpdateLogin) {
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   EnableSyncForTestAccount();
@@ -614,15 +724,15 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   expected_form.username_value.clear();
   expected_form.password_value.clear();
 
-  EXPECT_CALL(*bridge_helper(), UpdateLogin(expected_form, kTestAccount))
+  EXPECT_CALL(*bridge_helper(),
+              UpdateLogin(EqualsStoredCredential(expected_form), kTestAccount))
       .WillOnce(Return(kUpdateLoginJobId));
-  backend().UpdateLoginAsync(form, mock_reply.Get());
+  backend().UpdateLoginAsync(FromPasswordForm(form), mock_reply.Get());
 
   PasswordStoreChangeList expected_changes;
-  expected_changes.emplace_back(
-      PasswordStoreChange(PasswordStoreChange::ADD, form));
-  EXPECT_CALL(mock_reply,
-              Run(VariantWith<PasswordChanges>(Optional(expected_changes))));
+  expected_changes.emplace_back(PasswordStoreChange::ADD,
+                                FromPasswordForm(std::move(form)));
+  EXPECT_CALL(mock_reply, Run(ValueIs(Optional(expected_changes))));
   consumer().OnLoginsChanged(kUpdateLoginJobId, expected_changes);
   RunUntilIdle();
 }
@@ -632,7 +742,6 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   base::HistogramTester histogram_tester;
 
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -656,8 +765,7 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   PasswordStoreBackendError expected_error{
       PasswordStoreBackendErrorType::kUncategorized};
   expected_error.android_backend_api_error = kNetworkErrorCode;
-  EXPECT_CALL(mock_reply,
-              Run(VariantWith<PasswordStoreBackendError>(expected_error)));
+  EXPECT_CALL(mock_reply, Run(ErrorIs(expected_error)));
   consumer().OnError(kJobId, CreateNetworkError());
 
   RunUntilIdle();
@@ -698,7 +806,6 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   base::HistogramTester histogram_tester;
 
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -727,10 +834,13 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   EXPECT_GE(after_retry_time - before_call_time, base::Seconds(1));
 
   // Answering the call with logins.
-  EXPECT_CALL(
-      mock_reply,
-      Run(VariantWith<LoginsResult>(ElementsAreArray(CreateTestLogins()))));
-  consumer().OnCompleteWithLogins(kSucceedJobId, CreateTestLogins());
+  EXPECT_CALL(mock_reply, Run(ValueIs(testing::ResultOf(
+                              [](const std::vector<StoredCredential>& creds) {
+                                return ToPasswordForms(creds);
+                              },
+                              ElementsAreArray(CreateTestLogins())))));
+  consumer().OnCompleteWithLogins(kSucceedJobId,
+                                  FromPasswordForms(CreateTestLogins()));
   task_environment_.FastForwardUntilNoTasksRemain();
 
   // Per-operation retry histograms
@@ -758,7 +868,6 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
        PostedDelayedRetryCancelledOnSyncStateChange) {
   base::HistogramTester histogram_tester;
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -783,8 +892,7 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   sync_service()->FireStateChanged();
   PasswordStoreBackendError expected_error{
       PasswordStoreBackendErrorType::kUncategorized};
-  EXPECT_CALL(mock_reply,
-              Run(VariantWith<PasswordStoreBackendError>(expected_error)));
+  EXPECT_CALL(mock_reply, Run(ErrorIs(expected_error)));
   RunUntilIdle();
 
   // Since the retry was cancelled, nothing should happen after the retry
@@ -826,7 +934,6 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
        OnSyncStateChangeHasNoEffectOnFinishedRetries) {
   base::HistogramTester histogram_tester;
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -880,7 +987,6 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
        PostedDelayedRetryCancelledOnSyncShutdown) {
   base::HistogramTester histogram_tester;
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -904,8 +1010,7 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   sync_service()->Shutdown();
   PasswordStoreBackendError expected_error{
       PasswordStoreBackendErrorType::kUncategorized};
-  EXPECT_CALL(mock_reply,
-              Run(VariantWith<PasswordStoreBackendError>(expected_error)));
+  EXPECT_CALL(mock_reply, Run(ErrorIs(expected_error)));
   RunUntilIdle();
 
   // Since the retry was cancelled, nothing should happen after the retry
@@ -945,7 +1050,6 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
        OnExternalAuthErrorNotCausingExperimentUnenrollmentButSuspendsSaving) {
   base::HistogramTester histogram_tester;
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -959,8 +1063,7 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   PasswordStoreBackendError expected_error{
       PasswordStoreBackendErrorType::kAuthErrorUnresolvable};
   expected_error.android_backend_api_error = kUnresolvableAuthErrorCode;
-  EXPECT_CALL(mock_reply,
-              Run(VariantWith<PasswordStoreBackendError>(expected_error)));
+  EXPECT_CALL(mock_reply, Run(ErrorIs(expected_error)));
   AndroidBackendError error{AndroidBackendErrorType::kExternalError};
   // Simulate receiving AUTH_ERROR_UNRESOLVABLE code.
   error.api_error_code = std::optional<int>(kUnresolvableAuthErrorCode);
@@ -975,7 +1078,6 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
 TEST_F(PasswordStoreAndroidAccountBackendTest,
        ResetTemporarySavingSuspensionAfterSuccessfulLogin) {
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -1011,7 +1113,6 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   EXPECT_CALL(send_passphrase_cb, Run());
   sync_service()->SetPassphrasePlatformClientCallback(send_passphrase_cb.Get());
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -1024,8 +1125,7 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   PasswordStoreBackendError expected_error{
       PasswordStoreBackendErrorType::kUncategorized};
   expected_error.android_backend_api_error = kPassphraseRequiredErrorCode;
-  EXPECT_CALL(mock_reply,
-              Run(VariantWith<PasswordStoreBackendError>(expected_error)));
+  EXPECT_CALL(mock_reply, Run(ErrorIs(expected_error)));
   // Simulate receiving PASSPHRASE_REQUIRED code.
   consumer().OnError(kJobId, {.type = AndroidBackendErrorType::kExternalError,
                               .api_error_code = kPassphraseRequiredErrorCode});
@@ -1041,7 +1141,6 @@ TEST_F(PasswordStoreAndroidAccountBackendTest, DisableAutoSignInForOrigins) {
   base::HistogramTester histogram_tester;
 
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   EnableSyncForTestAccount();
@@ -1072,15 +1171,16 @@ TEST_F(PasswordStoreAndroidAccountBackendTest, DisableAutoSignInForOrigins) {
 
   const JobId kUpdateJobId1{13388};
   // Forms are updated in reverse order.
-  EXPECT_CALL(
-      *bridge_helper(),
-      UpdateLogin(FormWithDisabledAutoSignIn(form_to_update2), kTestAccount))
+  EXPECT_CALL(*bridge_helper(),
+              UpdateLogin(EqualsStoredCredential(
+                              FormWithDisabledAutoSignIn(form_to_update2)),
+                          kTestAccount))
       .WillOnce(Return(kUpdateJobId1));
 
   consumer().OnCompleteWithLogins(
-      kGetLoginsJobId,
-      {form_to_update1, form_to_update2, form_with_autosignin_disabled,
-       form_with_different_origin});
+      kGetLoginsJobId, FromPasswordForms({form_to_update1, form_to_update2,
+                                          form_with_autosignin_disabled,
+                                          form_with_different_origin}));
   RunUntilIdle();
 
   // Fast forward to check latency metric recording.
@@ -1090,12 +1190,13 @@ TEST_F(PasswordStoreAndroidAccountBackendTest, DisableAutoSignInForOrigins) {
   // updating of the second login.
   PasswordStoreChangeList change1;
   change1.emplace_back(
-      PasswordStoreChange(PasswordStoreChange::UPDATE,
-                          FormWithDisabledAutoSignIn(form_to_update2)));
+      PasswordStoreChange::UPDATE,
+      FromPasswordForm(FormWithDisabledAutoSignIn(form_to_update2)));
   const JobId kUpdateJobId2{13389};
-  EXPECT_CALL(
-      *bridge_helper(),
-      UpdateLogin(FormWithDisabledAutoSignIn(form_to_update1), kTestAccount))
+  EXPECT_CALL(*bridge_helper(),
+              UpdateLogin(EqualsStoredCredential(
+                              FormWithDisabledAutoSignIn(form_to_update1)),
+                          kTestAccount))
       .WillOnce(Return(kUpdateJobId2));
   consumer().OnLoginsChanged(kUpdateJobId1, change1);
   RunUntilIdle();
@@ -1104,8 +1205,8 @@ TEST_F(PasswordStoreAndroidAccountBackendTest, DisableAutoSignInForOrigins) {
   EXPECT_CALL(mock_reply, Run());
   PasswordStoreChangeList change2;
   change2.emplace_back(
-      PasswordStoreChange(PasswordStoreChange::UPDATE,
-                          FormWithDisabledAutoSignIn(form_to_update1)));
+      PasswordStoreChange::UPDATE,
+      FromPasswordForm(FormWithDisabledAutoSignIn(form_to_update1)));
   consumer().OnLoginsChanged(kUpdateJobId2, change2);
   RunUntilIdle();
 
@@ -1122,7 +1223,6 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   base::MockCallback<PasswordStoreBackend::RemoteChangesReceived>
       store_notification_trigger;
   backend().InitBackend(
-      nullptr,
       /*remote_form_changes_received=*/store_notification_trigger.Get(),
       /*sync_enabled_or_disabled_cb=*/base::NullCallback(),
       /*completion=*/base::DoNothing());
@@ -1132,20 +1232,17 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   EXPECT_CALL(store_notification_trigger, Run(_)).Times(0);
   lifecycle_helper()->OnForegroundSessionStart();
 
-  EXPECT_CALL(store_notification_trigger,
-              Run(VariantWith<PasswordChanges>(Eq(std::nullopt))));
+  EXPECT_CALL(store_notification_trigger, Run(ValueIs(Eq(std::nullopt))));
   task_environment_.FastForwardBy(base::Seconds(5));
 
   // Subsequent foregroundings should issue immediate notifications.
-  EXPECT_CALL(store_notification_trigger,
-              Run(VariantWith<PasswordChanges>(Eq(std::nullopt))));
+  EXPECT_CALL(store_notification_trigger, Run(ValueIs(Eq(std::nullopt))));
   lifecycle_helper()->OnForegroundSessionStart();
 }
 
 TEST_F(PasswordStoreAndroidAccountBackendTest,
        AttachesObserverOnSyncServiceInitialized) {
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -1158,8 +1255,7 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   const std::string kSuccessMetric = SuccessMetricName("GetAllLoginsAsync");
   const std::string kDurationMetric = DurationMetricName("GetAllLoginsAsync");
   base::HistogramTester histogram_tester;
-  backend().InitBackend(/*affiliated_match_helper=*/nullptr,
-                        /*remote_form_changes_received=*/base::DoNothing(),
+  backend().InitBackend(/*remote_form_changes_received=*/base::DoNothing(),
                         /*sync_enabled_or_disabled_cb=*/base::NullCallback(),
                         /*completion=*/base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -1175,8 +1271,7 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   sync_service()->FireStateChanged();
   PasswordStoreBackendError expected_error{
       PasswordStoreBackendErrorType::kUncategorized};
-  EXPECT_CALL(mock_reply,
-              Run(VariantWith<PasswordStoreBackendError>(expected_error)));
+  EXPECT_CALL(mock_reply, Run(ErrorIs(expected_error)));
   RunUntilIdle();
   histogram_tester.ExpectUniqueSample(kSuccessMetric, false, 1);
   histogram_tester.ExpectUniqueSample(
@@ -1190,8 +1285,7 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   const std::string kSuccessMetric = SuccessMetricName("GetAllLoginsAsync");
   const std::string kDurationMetric = DurationMetricName("GetAllLoginsAsync");
   base::HistogramTester histogram_tester;
-  backend().InitBackend(/*affiliated_match_helper=*/nullptr,
-                        /*remote_form_changes_received=*/base::DoNothing(),
+  backend().InitBackend(/*remote_form_changes_received=*/base::DoNothing(),
                         /*sync_enabled_or_disabled_cb=*/base::NullCallback(),
                         /*completion=*/base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -1206,8 +1300,7 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   sync_service()->Shutdown();
   PasswordStoreBackendError expected_error{
       PasswordStoreBackendErrorType::kUncategorized};
-  EXPECT_CALL(mock_reply,
-              Run(VariantWith<PasswordStoreBackendError>(expected_error)));
+  EXPECT_CALL(mock_reply, Run(ErrorIs(expected_error)));
   RunUntilIdle();
   histogram_tester.ExpectUniqueSample(kSuccessMetric, false, 1);
   histogram_tester.ExpectUniqueSample(
@@ -1223,8 +1316,7 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   const std::string kDurationMetric = DurationMetricName("AddLoginAsync");
   const std::string kSuccessMetric = SuccessMetricName("AddLoginAsync");
   base::HistogramTester histogram_tester;
-  backend().InitBackend(/*affiliated_match_helper=*/nullptr,
-                        /*remote_form_changes_received=*/base::DoNothing(),
+  backend().InitBackend(/*remote_form_changes_received=*/base::DoNothing(),
                         /*sync_enabled_or_disabled_cb=*/base::NullCallback(),
                         /*completion=*/base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -1235,7 +1327,8 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   EXPECT_CALL(mock_reply, Run).Times(0);
 
   backend().AddLoginAsync(
-      CreateTestLogin(kTestUsername, kTestPassword, kTestUrl, kTestDateCreated),
+      FromPasswordForm(CreateTestLogin(kTestUsername, kTestPassword, kTestUrl,
+                                       kTestDateCreated)),
       mock_reply.Get());
 
   // If Chrome was only very briefly backgrounded, the task might still respond.
@@ -1272,8 +1365,7 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   const char kStartedMetric[] =
       "PasswordManager.PasswordStoreAndroidBackend.AddLoginAsync";
   base::HistogramTester histogram_tester;
-  backend().InitBackend(/*affiliated_match_helper=*/nullptr,
-                        /*remote_form_changes_received=*/base::DoNothing(),
+  backend().InitBackend(/*remote_form_changes_received=*/base::DoNothing(),
                         /*sync_enabled_or_disabled_cb=*/base::NullCallback(),
                         /*completion=*/base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -1284,7 +1376,8 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   EXPECT_CALL(mock_reply, Run).Times(0);
 
   backend().AddLoginAsync(
-      CreateTestLogin(kTestUsername, kTestPassword, kTestUrl, kTestDateCreated),
+      FromPasswordForm(CreateTestLogin(kTestUsername, kTestPassword, kTestUrl,
+                                       kTestDateCreated)),
       mock_reply.Get());
 
   // Don't wait for execution, check that request start is already logged.
@@ -1304,7 +1397,6 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
        FillMatchingLoginsWithSchemeMismatch) {
   base::HistogramTester histogram_tester;
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -1329,76 +1421,20 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   psl_match.scheme = PasswordForm::Scheme::kDigest;
 
   // Retrieving logins for the last form should trigger the final callback.
-  EXPECT_CALL(mock_reply,
-              Run(VariantWith<LoginsResult>(ElementsAre(exact_match))));
+  EXPECT_CALL(mock_reply, Run(ValueIs(testing::ResultOf(
+                              [](const std::vector<StoredCredential>& creds) {
+                                return ToPasswordForms(creds);
+                              },
+                              ElementsAre(exact_match)))));
 
-  consumer().OnCompleteWithLogins(kFirstJobId, {exact_match, psl_match});
-  RunUntilIdle();
-}
-
-TEST_F(PasswordStoreAndroidAccountBackendTest, GetGroupedMatchingLoginsAsync) {
-  FakeAffiliationService fake_affiliation_service;
-  MockAffiliatedMatchHelper mock_affiliated_match_helper(
-      &fake_affiliation_service);
-  backend().InitBackend(
-      &mock_affiliated_match_helper,
-      PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
-      base::NullCallback(), base::DoNothing());
-  backend().OnSyncServiceInitialized(sync_service());
-  base::MockCallback<LoginsOrErrorReply> mock_reply;
-
-  const JobId kFirstJobId{1337};
-  const JobId kSecondJobId{2903};
-  EXPECT_CALL(*bridge_helper(), GetLoginsForSignonRealm("test.com", _))
-      .WillOnce(Return(kFirstJobId));
-  EXPECT_CALL(*bridge_helper(), GetLoginsForSignonRealm(kTestAndroidRealm, _))
-      .WillOnce(Return(kSecondJobId));
-
-  std::string TestURL1("https://a.test.com/");
-  PasswordFormDigest form_digest(PasswordForm::Scheme::kHtml, TestURL1,
-                                 GURL(TestURL1));
-
-  EXPECT_CALL(*bridge_helper(), CanUseGetAffiliatedPasswordsAPI)
-      .WillOnce(Return(false));
-
-  std::vector<std::string> affiliated_android_realms;
-  affiliated_android_realms.push_back(kTestAndroidRealm);
-  mock_affiliated_match_helper.ExpectCallToGetAffiliatedAndGrouped(
-      form_digest, affiliated_android_realms);
-  mock_affiliated_match_helper
-      .ExpectCallToInjectAffiliationAndBrandingInformation({});
-  backend().GetGroupedMatchingLoginsAsync(form_digest, mock_reply.Get());
-
-  // Imitate login retrieval.
-  PasswordForm exact_match = CreateTestLogin(
-      kTestUsername, kTestPassword, "https://a.test.com/", kTestDateCreated);
-  PasswordForm psl_match = CreateTestLogin(
-      kTestUsername, kTestPassword, "https://b.test.com/", kTestDateCreated);
-  PasswordForm android_match = CreateTestLogin(
-      kTestUsername, kTestPassword, kTestAndroidRealm, kTestDateCreated);
-
-  // Retrieving logins for the last form should trigger the final callback.
-  LoginsResult expected_logins;
-  expected_logins.push_back(exact_match);
-  expected_logins.back().match_type = PasswordForm::MatchType::kExact;
-  expected_logins.push_back(psl_match);
-  expected_logins.back().match_type = PasswordForm::MatchType::kPSL;
-  expected_logins.push_back(android_match);
-  expected_logins.back().match_type = PasswordForm::MatchType::kAffiliated;
-
-  EXPECT_CALL(
-      mock_reply,
-      Run(VariantWith<LoginsResult>(ElementsAreArray(expected_logins))));
-
-  consumer().OnCompleteWithLogins(kFirstJobId, {exact_match, psl_match});
-  consumer().OnCompleteWithLogins(kSecondJobId, {android_match});
+  consumer().OnCompleteWithLogins(kFirstJobId,
+                                  FromPasswordForms({exact_match, psl_match}));
   RunUntilIdle();
 }
 
 TEST_F(PasswordStoreAndroidAccountBackendTest,
        CallsBridgeForGroupedMatchingLogins) {
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -1407,102 +1443,50 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   PasswordFormDigest form_digest(PasswordForm::Scheme::kHtml, TestURL1,
                                  GURL(TestURL1));
 
-  EXPECT_CALL(*bridge_helper(), CanUseGetAffiliatedPasswordsAPI)
-      .WillOnce(Return(true));
   EXPECT_CALL(*bridge_helper(), GetAffiliatedLoginsForSignonRealm(TestURL1, _))
       .WillOnce(Return(kJobId));
   backend().GetGroupedMatchingLoginsAsync(form_digest, mock_reply.Get());
 
-  LoginsResult returned_logins;
-  returned_logins.push_back(CreateEntry("Todd Tester", "S3cr3t",
-                                        GURL(u"https://example.com/"),
-                                        PasswordForm::MatchType::kAffiliated));
-  returned_logins.push_back(CreateEntry(
+  std::vector<StoredCredential> returned_logins;
+  returned_logins.push_back(FromPasswordForm(
+      CreateEntry("Todd Tester", "S3cr3t", GURL(u"https://example.com/"),
+                  affiliations::MatchType::kAffiliated)));
+  returned_logins.push_back(FromPasswordForm(CreateEntry(
       "Marcus McSpartanGregor", "S0m3th1ngCr34t1v3",
-      GURL(u"https://m.example.com/"), PasswordForm::MatchType::kGrouped));
-  returned_logins.push_back(CreateEntry(
+      GURL(u"https://m.example.com/"), affiliations::MatchType::kGrouped)));
+  returned_logins.push_back(FromPasswordForm(CreateEntry(
       "Marcus McSpartanGregor", "S0m3th1ngCr34t1v3",
-      GURL(u"https://example.org/"), PasswordForm::MatchType::kGrouped));
+      GURL(u"https://example.org/"), affiliations::MatchType::kGrouped)));
 
   std::vector<PasswordForm> expected_logins;
   // Exact match is defined as such even if it was marked as affiliated match
   // before.
   expected_logins.push_back(CreateEntry("Todd Tester", "S3cr3t",
                                         GURL(u"https://example.com/"),
-                                        PasswordForm::MatchType::kExact));
+                                        affiliations::MatchType::kExact));
   // Grouped match is also a PSL match.
   expected_logins.push_back(CreateEntry(
       "Marcus McSpartanGregor", "S0m3th1ngCr34t1v3",
       GURL(u"https://m.example.com/"),
-      PasswordForm::MatchType::kGrouped | PasswordForm::MatchType::kPSL));
+      affiliations::MatchType::kGrouped | affiliations::MatchType::kPSL));
   // Grouped only match.
   expected_logins.push_back(CreateEntry(
       "Marcus McSpartanGregor", "S0m3th1ngCr34t1v3",
-      GURL(u"https://example.org/"), PasswordForm::MatchType::kGrouped));
+      GURL(u"https://example.org/"), affiliations::MatchType::kGrouped));
 
   base::HistogramTester histogram_tester;
-  EXPECT_CALL(
-      mock_reply,
-      Run(VariantWith<LoginsResult>(ElementsAreArray(expected_logins))));
+  EXPECT_CALL(mock_reply, Run(ValueIs(testing::ResultOf(
+                              [](const std::vector<StoredCredential>& creds) {
+                                return ToPasswordForms(creds);
+                              },
+                              ElementsAreArray(expected_logins)))));
   consumer().OnCompleteWithLogins(kJobId, std::move(returned_logins));
-  RunUntilIdle();
-}
-
-TEST_F(PasswordStoreAndroidAccountBackendTest,
-       GetAllLoginsWithAffiliationAndBrandingInformation) {
-  FakeAffiliationService fake_affiliation_service;
-  MockAffiliatedMatchHelper mock_affiliated_match_helper(
-      &fake_affiliation_service);
-  backend().InitBackend(
-      &mock_affiliated_match_helper,
-      PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
-      base::NullCallback(), base::DoNothing());
-  backend().OnSyncServiceInitialized(sync_service());
-  std::vector<MockAffiliatedMatchHelper::AffiliationAndBrandingInformation>
-      affiliation_info_for_results = {
-          {kTestUrl, kTestAndroidName, GURL(kTestAndroidIconURL)},
-          {/* Pretend affiliation or branding info is unavailable. */}};
-
-  mock_affiliated_match_helper
-      .ExpectCallToInjectAffiliationAndBrandingInformation(
-          affiliation_info_for_results);
-
-  PasswordForm android_form = CreateTestLogin(
-      kTestUsername, kTestPassword, kTestAndroidRealm, kTestDateCreated);
-  PasswordForm form =
-      CreateTestLogin(kTestUsername, kTestPassword, kTestUrl, kTestDateCreated);
-
-  std::vector<PasswordForm> expected_results;
-  expected_results.push_back(android_form);
-  // Expect branding info for android credential.
-  expected_results.back().affiliated_web_realm = kTestUrl;
-  expected_results.back().app_display_name = kTestAndroidName;
-  expected_results.back().app_icon_url = GURL(kTestAndroidIconURL);
-  expected_results.push_back(form);
-
-  EXPECT_CALL(*bridge_helper(), GetAllLogins).WillOnce(Return(kJobId));
-
-  base::MockCallback<LoginsOrErrorReply> mock_reply;
-  EXPECT_CALL(*bridge_helper(), CanUseGetAllLoginsWithBrandingInfoAPI)
-      .WillOnce(Return(false));
-  backend().GetAllLoginsWithAffiliationAndBrandingAsync(mock_reply.Get());
-  RunUntilIdle();
-
-  std::vector<PasswordForm> returned_forms;
-  returned_forms.push_back(android_form);
-  returned_forms.push_back(form);
-  consumer().OnCompleteWithLogins(kJobId, std::move(returned_forms));
-
-  EXPECT_CALL(
-      mock_reply,
-      Run(VariantWith<LoginsResult>(ElementsAreArray(expected_results))));
   RunUntilIdle();
 }
 
 TEST_F(PasswordStoreAndroidAccountBackendTest,
        CallsBridgeForGetAllLoginsWithAffiliationAndBrandingInformation) {
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -1511,8 +1495,6 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   PasswordFormDigest form_digest(PasswordForm::Scheme::kHtml, TestURL1,
                                  GURL(TestURL1));
 
-  EXPECT_CALL(*bridge_helper(), CanUseGetAllLoginsWithBrandingInfoAPI)
-      .WillOnce(Return(true));
   EXPECT_CALL(*bridge_helper(), GetAllLoginsWithBrandingInfo(_))
       .WillOnce(Return(kJobId));
   backend().GetAllLoginsWithAffiliationAndBrandingAsync(mock_reply.Get());
@@ -1524,16 +1506,19 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   PasswordForm form =
       CreateTestLogin(kTestUsername, kTestPassword, kTestUrl, kTestDateCreated);
 
-  consumer().OnCompleteWithLogins(kJobId, {android_form, form});
-  EXPECT_CALL(mock_reply,
-              Run(VariantWith<LoginsResult>(ElementsAre(android_form, form))));
+  consumer().OnCompleteWithLogins(kJobId,
+                                  FromPasswordForms({android_form, form}));
+  EXPECT_CALL(mock_reply, Run(ValueIs(testing::ResultOf(
+                              [](const std::vector<StoredCredential>& creds) {
+                                return ToPasswordForms(creds);
+                              },
+                              ElementsAre(android_form, form)))));
   RunUntilIdle();
 }
 
 TEST_F(PasswordStoreAndroidAccountBackendTest,
        GetAllLoginsReturnsEmptyResultWhenSyncOff) {
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::RepeatingClosure(), base::DoNothing());
   DisableSyncFeature();
@@ -1543,14 +1528,13 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
 
   EXPECT_CALL(*bridge_helper(), GetAllLogins).Times(0);
   backend().GetAllLoginsAsync(mock_reply.Get());
-  EXPECT_CALL(mock_reply, Run(VariantWith<LoginsResult>(IsEmpty())));
+  EXPECT_CALL(mock_reply, Run(ValueIs(IsEmpty())));
   RunUntilIdle();
 }
 
 TEST_F(PasswordStoreAndroidAccountBackendTest,
        GetAllLoginsWithBrandingReturnsEmptyResultWhenSyncOff) {
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::RepeatingClosure(), base::DoNothing());
   DisableSyncFeature();
@@ -1561,14 +1545,13 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   EXPECT_CALL(*bridge_helper(), GetAllLoginsWithBrandingInfo).Times(0);
   backend().GetAllLoginsWithAffiliationAndBrandingAsync(mock_reply.Get());
 
-  EXPECT_CALL(mock_reply, Run(VariantWith<LoginsResult>(IsEmpty())));
+  EXPECT_CALL(mock_reply, Run(ValueIs(IsEmpty())));
   RunUntilIdle();
 }
 
 TEST_F(PasswordStoreAndroidAccountBackendTest,
        GetAutofillableLoginsReturnsEmptyResultWhenSyncOff) {
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::RepeatingClosure(), base::DoNothing());
   DisableSyncFeature();
@@ -1579,14 +1562,13 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   EXPECT_CALL(*bridge_helper(), GetAutofillableLogins).Times(0);
   backend().GetAutofillableLoginsAsync(mock_reply.Get());
 
-  EXPECT_CALL(mock_reply, Run(VariantWith<LoginsResult>(IsEmpty())));
+  EXPECT_CALL(mock_reply, Run(ValueIs(IsEmpty())));
   RunUntilIdle();
 }
 
 TEST_F(PasswordStoreAndroidAccountBackendTest,
        FillMatchingReturnsEmptyResultWhenSyncOff) {
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::RepeatingClosure(), base::DoNothing());
   DisableSyncFeature();
@@ -1600,14 +1582,13 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   backend().FillMatchingLoginsAsync(mock_reply.Get(), /*include_psl=*/false,
                                     forms);
 
-  EXPECT_CALL(mock_reply, Run(VariantWith<LoginsResult>(IsEmpty())));
+  EXPECT_CALL(mock_reply, Run(ValueIs(IsEmpty())));
   RunUntilIdle();
 }
 
 TEST_F(PasswordStoreAndroidAccountBackendTest,
        GetGroupedLoginsReturnsEmptyResultWhenSyncOff) {
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::RepeatingClosure(), base::DoNothing());
   DisableSyncFeature();
@@ -1620,14 +1601,14 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
       PasswordFormDigest(PasswordForm::Scheme::kHtml, kTestUrl, GURL(kTestUrl)),
       mock_reply.Get());
 
-  EXPECT_CALL(mock_reply, Run(VariantWith<LoginsResult>(IsEmpty())));
+  EXPECT_CALL(mock_reply, Run(ValueIs(IsEmpty())));
   RunUntilIdle();
 }
 
 TEST_F(PasswordStoreAndroidAccountBackendTest,
        RemoveLoginReturnsEmptyResultWhenSyncOff) {
+  EnablePassDeletionOriginToAndroidBackend();
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::RepeatingClosure(), base::DoNothing());
   DisableSyncFeature();
@@ -1636,18 +1617,19 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   base::MockCallback<PasswordChangesOrErrorReply> mock_reply;
   PasswordForm form =
       CreateTestLogin(kTestUsername, kTestPassword, kTestUrl, kTestDateCreated);
-  EXPECT_CALL(*bridge_helper(), RemoveLogin).Times(0);
-  backend().RemoveLoginAsync(FROM_HERE, form, mock_reply.Get());
+  EXPECT_CALL(*bridge_helper(), RemoveLogin(_, _)).Times(0);
+  EXPECT_CALL(*bridge_helper(), RemoveLogin(_, _, _)).Times(0);
+  backend().RemoveLoginAsync(FROM_HERE, FromPasswordForm(form),
+                             mock_reply.Get());
 
-  EXPECT_CALL(mock_reply,
-              Run(VariantWith<PasswordChanges>(Optional(IsEmpty()))));
+  EXPECT_CALL(mock_reply, Run(ValueIs(Optional(IsEmpty()))));
   RunUntilIdle();
 }
 
 TEST_F(PasswordStoreAndroidAccountBackendTest,
        RemoveLoginsCreatedBetweenReturnsEmptyResultWhenSyncOff) {
+  EnablePassDeletionOriginToAndroidBackend();
   backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::RepeatingClosure(), base::DoNothing());
   DisableSyncFeature();
@@ -1656,16 +1638,15 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   base::Time delete_begin = base::Time::FromTimeT(1000);
   base::Time delete_end = base::Time::FromTimeT(2000);
 
-  EXPECT_CALL(*bridge_helper(), RemoveLogin).Times(0);
+  EXPECT_CALL(*bridge_helper(), RemoveLogin(_, _)).Times(0);
+  EXPECT_CALL(*bridge_helper(), RemoveLogin(_, _, _)).Times(0);
   EXPECT_CALL(*bridge_helper(), GetAllLogins).Times(0);
 
   base::MockCallback<PasswordChangesOrErrorReply> mock_reply;
   backend().RemoveLoginsCreatedBetweenAsync(FROM_HERE, delete_begin, delete_end,
-                                            base::OnceCallback<void(bool)>(),
                                             mock_reply.Get());
 
-  EXPECT_CALL(mock_reply,
-              Run(VariantWith<PasswordChanges>(Optional(IsEmpty()))));
+  EXPECT_CALL(mock_reply, Run(ValueIs(Optional(IsEmpty()))));
   RunUntilIdle();
 }
 
@@ -1674,8 +1655,7 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   EnableSyncForTestAccount();
 
   base::MockRepeatingClosure mock_callback;
-  backend().InitBackend(/*affiliated_match_helper=*/nullptr,
-                        /*remote_form_changes_received=*/base::DoNothing(),
+  backend().InitBackend(/*remote_form_changes_received=*/base::DoNothing(),
                         /*sync_enabled_or_disabled_cb=*/mock_callback.Get(),
                         /*completion=*/base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -1697,7 +1677,6 @@ class PasswordStoreAndroidAccountBackendAbleToSaveTest
  protected:
   PasswordStoreAndroidAccountBackendAbleToSaveTest() {
     backend().InitBackend(
-        /*affiliated_match_helper=*/nullptr,
         PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
         base::NullCallback(), base::DoNothing());
     backend().OnSyncServiceInitialized(sync_service());
@@ -1743,7 +1722,7 @@ TEST_P(PasswordStoreAndroidAccountBackendAbleToSaveTest, GetAllLogins) {
   PasswordStoreBackendError error(GetBackendErrorType());
   error.android_backend_api_error = GetError().api_error_code;
 
-  EXPECT_CALL(mock_reply, Run(VariantWith<PasswordStoreBackendError>(error)));
+  EXPECT_CALL(mock_reply, Run(ErrorIs(error)));
   if (IsRetriableError()) {
     // Simulate failure on all replies.
     for (int i = 0; i < 6; i++) {
@@ -1779,7 +1758,7 @@ TEST_P(PasswordStoreAndroidAccountBackendAbleToSaveTest,
   PasswordStoreBackendError error(GetBackendErrorType());
   error.android_backend_api_error = GetError().api_error_code;
 
-  EXPECT_CALL(mock_reply, Run(VariantWith<PasswordStoreBackendError>(error)));
+  EXPECT_CALL(mock_reply, Run(ErrorIs(error)));
   if (IsRetriableError()) {
     // Simulate failure on all replies.
     for (int i = 0; i < 6; i++) {
@@ -1806,9 +1785,6 @@ TEST_P(PasswordStoreAndroidAccountBackendAbleToSaveTest,
 TEST_P(PasswordStoreAndroidAccountBackendAbleToSaveTest,
        GetAllLoginsWithAffiliationAndBrandingAsync) {
   base::MockCallback<LoginsOrErrorReply> mock_reply;
-  ON_CALL(*bridge_helper(), CanUseGetAllLoginsWithBrandingInfoAPI)
-      .WillByDefault(Return(true));
-
   EXPECT_CALL(*bridge_helper(), GetAllLoginsWithBrandingInfo)
       .WillRepeatedly(Return(kJobId));
   backend().GetAllLoginsWithAffiliationAndBrandingAsync(mock_reply.Get());
@@ -1817,7 +1793,7 @@ TEST_P(PasswordStoreAndroidAccountBackendAbleToSaveTest,
   PasswordStoreBackendError error(GetBackendErrorType());
   error.android_backend_api_error = GetError().api_error_code;
 
-  EXPECT_CALL(mock_reply, Run(VariantWith<PasswordStoreBackendError>(error)));
+  EXPECT_CALL(mock_reply, Run(ErrorIs(error)));
   consumer().OnError(kJobId, GetError());
   RunUntilIdle();
 
@@ -1842,7 +1818,7 @@ TEST_P(PasswordStoreAndroidAccountBackendAbleToSaveTest,
   PasswordStoreBackendError error(GetBackendErrorType());
   error.android_backend_api_error = GetError().api_error_code;
 
-  EXPECT_CALL(mock_reply, Run(VariantWith<PasswordStoreBackendError>(error)));
+  EXPECT_CALL(mock_reply, Run(ErrorIs(error)));
   consumer().OnError(kJobId, GetError());
   RunUntilIdle();
 
@@ -1851,8 +1827,6 @@ TEST_P(PasswordStoreAndroidAccountBackendAbleToSaveTest,
 
 TEST_P(PasswordStoreAndroidAccountBackendAbleToSaveTest,
        GetGroupedMatchingLoginsAsync) {
-  EXPECT_CALL(*bridge_helper(), CanUseGetAffiliatedPasswordsAPI)
-      .WillOnce(Return(true));
   base::MockCallback<LoginsOrErrorReply> mock_reply;
 
   EXPECT_CALL(*bridge_helper(), GetAffiliatedLoginsForSignonRealm)
@@ -1867,7 +1841,7 @@ TEST_P(PasswordStoreAndroidAccountBackendAbleToSaveTest,
   PasswordStoreBackendError error(GetBackendErrorType());
   error.android_backend_api_error = GetError().api_error_code;
 
-  EXPECT_CALL(mock_reply, Run(VariantWith<PasswordStoreBackendError>(error)));
+  EXPECT_CALL(mock_reply, Run(ErrorIs(error)));
   consumer().OnError(kJobId, GetError());
   RunUntilIdle();
 
@@ -1878,13 +1852,14 @@ TEST_P(PasswordStoreAndroidAccountBackendAbleToSaveTest, AddLogin) {
   base::MockCallback<PasswordChangesOrErrorReply> mock_reply;
   PasswordForm form =
       CreateTestLogin(kTestUsername, kTestPassword, kTestUrl, kTestDateCreated);
-  EXPECT_CALL(*bridge_helper(), AddLogin(form, _)).WillOnce(Return(kJobId));
-  backend().AddLoginAsync(form, mock_reply.Get());
+  EXPECT_CALL(*bridge_helper(), AddLogin(EqualsStoredCredential(form), _))
+      .WillOnce(Return(kJobId));
+  backend().AddLoginAsync(FromPasswordForm(form), mock_reply.Get());
 
   PasswordStoreBackendError error(GetBackendErrorType());
   error.android_backend_api_error = GetError().api_error_code;
 
-  EXPECT_CALL(mock_reply, Run(VariantWith<PasswordStoreBackendError>(error)));
+  EXPECT_CALL(mock_reply, Run(ErrorIs(error)));
   consumer().OnError(kJobId, GetError());
   RunUntilIdle();
 
@@ -1895,13 +1870,14 @@ TEST_P(PasswordStoreAndroidAccountBackendAbleToSaveTest, UpdateLogin) {
   base::MockCallback<PasswordChangesOrErrorReply> mock_reply;
   PasswordForm form =
       CreateTestLogin(kTestUsername, kTestPassword, kTestUrl, kTestDateCreated);
-  EXPECT_CALL(*bridge_helper(), UpdateLogin(form, _)).WillOnce(Return(kJobId));
-  backend().UpdateLoginAsync(form, mock_reply.Get());
+  EXPECT_CALL(*bridge_helper(), UpdateLogin(EqualsStoredCredential(form), _))
+      .WillOnce(Return(kJobId));
+  backend().UpdateLoginAsync(FromPasswordForm(form), mock_reply.Get());
 
   PasswordStoreBackendError error(GetBackendErrorType());
   error.android_backend_api_error = GetError().api_error_code;
 
-  EXPECT_CALL(mock_reply, Run(VariantWith<PasswordStoreBackendError>(error)));
+  EXPECT_CALL(mock_reply, Run(ErrorIs(error)));
   consumer().OnError(kJobId, GetError());
   RunUntilIdle();
 
@@ -1909,15 +1885,18 @@ TEST_P(PasswordStoreAndroidAccountBackendAbleToSaveTest, UpdateLogin) {
 }
 
 TEST_P(PasswordStoreAndroidAccountBackendAbleToSaveTest, RemoveLogin) {
+  EnablePassDeletionOriginToAndroidBackend();
   base::MockCallback<PasswordChangesOrErrorReply> mock_reply;
   PasswordForm form =
       CreateTestLogin(kTestUsername, kTestPassword, kTestUrl, kTestDateCreated);
-  EXPECT_CALL(*bridge_helper(), RemoveLogin(form, _)).WillOnce(Return(kJobId));
-  backend().RemoveLoginAsync(FROM_HERE, form, mock_reply.Get());
+  EXPECT_CALL(*bridge_helper(), RemoveLogin(EqualsStoredCredential(form), _, _))
+      .WillOnce(Return(kJobId));
+  backend().RemoveLoginAsync(FROM_HERE, FromPasswordForm(form),
+                             mock_reply.Get());
 
   PasswordStoreBackendError error(GetBackendErrorType());
   error.android_backend_api_error = GetError().api_error_code;
-  EXPECT_CALL(mock_reply, Run(VariantWith<PasswordStoreBackendError>(error)));
+  EXPECT_CALL(mock_reply, Run(ErrorIs(error)));
   consumer().OnError(kJobId, GetError());
   RunUntilIdle();
 
@@ -2007,7 +1986,7 @@ TEST_P(PasswordStoreAndroidAccountBackendTestForMetrics,
        GetAllLoginsAsyncMetrics) {
   base::HistogramTester histogram_tester;
   backend().InitBackend(
-      nullptr, PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
+      PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       /*sync_enabled_or_disabled_cb=*/base::NullCallback(),
       /*completion=*/base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -2054,7 +2033,7 @@ TEST_P(PasswordStoreAndroidAccountBackendTestForMetrics,
 TEST_P(PasswordStoreAndroidAccountBackendTestForMetrics, AddLoginAsyncMetrics) {
   base::HistogramTester histogram_tester;
   backend().InitBackend(
-      nullptr, PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
+      PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       /*sync_enabled_or_disabled_cb=*/base::NullCallback(),
       /*completion=*/base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -2070,7 +2049,7 @@ TEST_P(PasswordStoreAndroidAccountBackendTestForMetrics, AddLoginAsyncMetrics) {
   EXPECT_CALL(*bridge_helper(), AddLogin).WillOnce(Return(kJobId));
   PasswordForm form =
       CreateTestLogin(kTestUsername, kTestPassword, kTestUrl, kTestDateCreated);
-  backend().AddLoginAsync(form, mock_reply.Get());
+  backend().AddLoginAsync(FromPasswordForm(form), mock_reply.Get());
   EXPECT_CALL(mock_reply, Run);
   task_environment_.FastForwardBy(kTestLatencyDelta);
 
@@ -2102,7 +2081,7 @@ TEST_P(PasswordStoreAndroidAccountBackendTestForMetrics,
        UpdateLoginAsyncMetrics) {
   base::HistogramTester histogram_tester;
   backend().InitBackend(
-      nullptr, PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
+      PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       /*sync_enabled_or_disabled_cb=*/base::NullCallback(),
       /*completion=*/base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -2120,7 +2099,7 @@ TEST_P(PasswordStoreAndroidAccountBackendTestForMetrics,
   EXPECT_CALL(*bridge_helper(), UpdateLogin).WillOnce(Return(kJobId));
   PasswordForm form =
       CreateTestLogin(kTestUsername, kTestPassword, kTestUrl, kTestDateCreated);
-  backend().UpdateLoginAsync(form, mock_reply.Get());
+  backend().UpdateLoginAsync(FromPasswordForm(form), mock_reply.Get());
   EXPECT_CALL(mock_reply, Run);
   task_environment_.FastForwardBy(kTestLatencyDelta);
 
@@ -2150,9 +2129,10 @@ TEST_P(PasswordStoreAndroidAccountBackendTestForMetrics,
 // Tests the PasswordManager.PasswordStore.RemoveLoginAsync metric.
 TEST_P(PasswordStoreAndroidAccountBackendTestForMetrics,
        RemoveLoginAsyncMetrics) {
+  EnablePassDeletionOriginToAndroidBackend();
   base::HistogramTester histogram_tester;
   backend().InitBackend(
-      nullptr, PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
+      PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       /*sync_enabled_or_disabled_cb=*/base::NullCallback(),
       /*completion=*/base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
@@ -2167,10 +2147,11 @@ TEST_P(PasswordStoreAndroidAccountBackendTestForMetrics,
       ApiErrorMetricName(kRemoveLoginMethodName);
 
   base::MockCallback<PasswordChangesOrErrorReply> mock_reply;
-  EXPECT_CALL(*bridge_helper(), RemoveLogin).WillOnce(Return(kJobId));
+  EXPECT_CALL(*bridge_helper(), RemoveLogin(_, _, _)).WillOnce(Return(kJobId));
   PasswordForm form =
       CreateTestLogin(kTestUsername, kTestPassword, kTestUrl, kTestDateCreated);
-  backend().RemoveLoginAsync(FROM_HERE, form, mock_reply.Get());
+  backend().RemoveLoginAsync(FROM_HERE, FromPasswordForm(form),
+                             mock_reply.Get());
   EXPECT_CALL(mock_reply, Run);
   task_environment_.FastForwardBy(kTestLatencyDelta);
 
@@ -2201,7 +2182,7 @@ TEST_P(PasswordStoreAndroidAccountBackendTestForMetrics,
        GetAutofillableLoginsAsyncMetrics) {
   base::HistogramTester histogram_tester;
   backend().InitBackend(
-      nullptr, PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
+      PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       /*sync_enabled_or_disabled_cb=*/base::NullCallback(),
       /*completion=*/base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());

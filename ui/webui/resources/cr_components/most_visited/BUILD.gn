@@ -4,8 +4,9 @@
 
 import("//mojo/public/tools/bindings/mojom.gni")
 import("//ui/webui/resources/tools/build_webui.gni")
+import("//ui/webui/webui_features.gni")
 
-assert(!is_android && !is_ios)
+assert((!is_android && !is_ios) || is_desktop_android)
 
 mojom("mojom") {
   sources = [ "most_visited.mojom" ]
@@ -22,7 +23,6 @@ build_webui("build") {
   grd_prefix = "cr_components_most_visited"
 
   ts_files = [
-    "browser_proxy.ts",
     "most_visited.html.ts",
     "most_visited.ts",
     "window_proxy.ts",
@@ -31,7 +31,10 @@ build_webui("build") {
 
   static_files = [
     "collapse_content.svg",
+    "collapse_content_old.svg",
+    "drag_pan.svg",
     "expand_content.svg",
+    "expand_content_old.svg",
   ]
 
   mojo_files_deps = [
@@ -45,6 +48,7 @@ build_webui("build") {
 
   ts_out_dir = "$root_gen_dir/ui/webui/resources/tsc/cr_components/most_visited"
   ts_composite = true
+  ts_definitions = [ "//tools/typescript/definitions/metrics_private.d.ts" ]
   ts_deps = [
     "//third_party/lit/v3_0:build_ts",
     "//ui/webui/resources/cr_elements:build_ts",

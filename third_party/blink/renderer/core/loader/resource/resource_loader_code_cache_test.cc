@@ -8,6 +8,7 @@
 #include "third_party/blink/public/mojom/loader/code_cache.mojom-blink.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_testing.h"
 #include "third_party/blink/renderer/core/loader/resource/script_resource.h"
+#include "third_party/blink/renderer/platform/bindings/parkable_string.h"
 #include "third_party/blink/renderer/platform/exported/wrapped_resource_response.h"
 #include "third_party/blink/renderer/platform/loader/fetch/cached_metadata.h"
 #include "third_party/blink/renderer/platform/loader/fetch/code_cache_host.h"
@@ -21,7 +22,7 @@
 #include "third_party/blink/renderer/platform/testing/mock_context_lifecycle_notifier.h"
 #include "third_party/blink/renderer/platform/testing/noop_url_loader.h"
 #include "third_party/blink/renderer/platform/testing/task_environment.h"
-#include "third_party/blink/renderer/platform/testing/testing_platform_support_with_mock_scheduler.h"
+#include "third_party/blink/renderer/platform/testing/testing_platform_support.h"
 #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
 #include "third_party/blink/renderer/platform/weborigin/scheme_registry.h"
 
@@ -122,12 +123,10 @@ class ResourceLoaderCodeCacheTest : public testing::Test {
     outer_header->marker =
         CachedMetadataHandler::kSingleEntryWithHashAndPadding;
     if (source_text.has_value()) {
-      std::unique_ptr<ParkableStringImpl::SecureDigest> hash =
+      std::unique_ptr<SecureStringDigest> hash =
           ParkableStringImpl::HashString(source_text->Impl());
-      CHECK_EQ(hash->size(),
-               ScriptCachedMetadataHandlerWithHashing::kSha256Bytes);
-      UNSAFE_TODO(memcpy(outer_header->hash, hash->data(),
-                         ScriptCachedMetadataHandlerWithHashing::kSha256Bytes));
+      CHECK_EQ(hash->size(), kSha256Bytes);
+      UNSAFE_TODO(memcpy(outer_header->hash, hash->data(), kSha256Bytes));
     }
     CachedMetadataHeader* inner_header =
         reinterpret_cast<CachedMetadataHeader*>(
@@ -141,8 +140,7 @@ class ResourceLoaderCodeCacheTest : public testing::Test {
   }
 
   test::TaskEnvironment task_environment_;
-  ScopedTestingPlatformSupport<TestingPlatformSupportWithMockScheduler>
-      platform_;
+  ScopedTestingPlatformSupport<TestingPlatformSupport> platform_;
 
   // State initialized by CommonSetup().
   Persistent<ScriptResource> resource_;
@@ -211,6 +209,99 @@ TEST_F(ResourceLoaderCodeCacheTest, CodeCacheFullHttpsSchemeWithResponseFlag) {
   // Code cache data was present.
   EXPECT_EQ(resource_->CodeCacheSize(),
             cache_data.size() + sizeof(CachedMetadataHeader));
+}
+
+TEST_F(ResourceLoaderCodeCacheTest, CodeCacheFullServiceWorkerResponse) {
+  V8TestingScope scope;
+  CommonSetup(scope.GetIsolate(), "https://www.example.com/");
+
+  std::vector<uint8_t> cache_data{2, 3, 4, 5, 6};
+
+  // Nothing has changed yet because the content response hasn't arrived yet.
+  EXPECT_FALSE(resource_->CodeCacheSize());
+
+  response_.SetWasFetchedViaServiceWorker(true);
+  loader_->DidReceiveResponse(
+      WrappedResourceResponse(response_),
+      /*body=*/mojo::ScopedDataPipeConsumerHandle(),
+      mojo_base::BigBuffer(MakeSerializedCodeCacheDataWithHash(cache_data)));
+
+  // Code cache data was present.
+  EXPECT_EQ(resource_->CodeCacheSize(),
+            cache_data.size() + sizeof(CachedMetadataHeader));
+  EXPECT_TRUE(resource_->CacheHandler()->HashRequired());
+}
+
+TEST_F(ResourceLoaderCodeCacheTest,
+       ServiceWorkerResponseRejectsUnhashedCodeCache) {
+  V8TestingScope scope;
+  CommonSetup(scope.GetIsolate(), "https://www.example.com/");
+
+  std::vector<uint8_t> cache_data{2, 3, 4, 5, 6};
+
+  response_.SetWasFetchedViaServiceWorker(true);
+  loader_->DidReceiveResponse(
+      WrappedResourceResponse(response_),
+      /*body=*/mojo::ScopedDataPipeConsumerHandle(),
+      mojo_base::BigBuffer(MakeSerializedCodeCacheData(cache_data)));
+
+  // Unhashed code cache data is rejected because hash is required for SW
+  // responses.
+  EXPECT_FALSE(resource_->CodeCacheSize());
+}
+
+TEST_F(ResourceLoaderCodeCacheTest, ServiceWorkerResponseHashCheckSuccess) {
+  V8TestingScope scope;
+  CommonSetup(scope.GetIsolate(), "https://www.example.com/");
+
+  String source_text("alert('hello service worker');");
+  std::vector<uint8_t> cache_data{2, 3, 4, 5, 6};
+  response_.SetWasFetchedViaServiceWorker(true);
+  loader_->DidReceiveResponse(
+      WrappedResourceResponse(response_),
+      /*body=*/mojo::ScopedDataPipeConsumerHandle(),
+      mojo_base::BigBuffer(
+          MakeSerializedCodeCacheDataWithHash(cache_data, source_text)));
+
+  // Code cache data was present.
+  EXPECT_EQ(cache_data.size() + sizeof(CachedMetadataHeader),
+            resource_->CodeCacheSize());
+
+  // Successful check: source text matches.
+  resource_->CacheHandler()->Check(loader_factory_->GetCodeCacheHost(),
+                                   ParkableString(source_text.Impl()));
+
+  // Code cache remains available.
+  EXPECT_EQ(cache_data.size() + sizeof(CachedMetadataHeader),
+            resource_->CodeCacheSize());
+  EXPECT_TRUE(resource_->CacheHandler()->GetCachedMetadata(0));
+}
+
+TEST_F(ResourceLoaderCodeCacheTest, ServiceWorkerResponseHashCheckFailure) {
+  V8TestingScope scope;
+  CommonSetup(scope.GetIsolate(), "https://www.example.com/");
+
+  String source_text_1("alert('hello service worker');");
+  std::vector<uint8_t> cache_data{2, 3, 4, 5, 6};
+  response_.SetWasFetchedViaServiceWorker(true);
+  loader_->DidReceiveResponse(
+      WrappedResourceResponse(response_),
+      /*body=*/mojo::ScopedDataPipeConsumerHandle(),
+      mojo_base::BigBuffer(
+          MakeSerializedCodeCacheDataWithHash(cache_data, source_text_1)));
+
+  // Code cache data was present.
+  EXPECT_EQ(cache_data.size() + sizeof(CachedMetadataHeader),
+            resource_->CodeCacheSize());
+
+  // Failed check: source text is different.
+  String source_text_2("alert('goodbye service worker');");
+  resource_->CacheHandler()->Check(loader_factory_->GetCodeCacheHost(),
+                                   ParkableString(source_text_2.Impl()));
+
+  // The metadata has been cleared.
+  EXPECT_FALSE(resource_->CodeCacheSize());
+  EXPECT_FALSE(resource_->CacheHandler()->GetCachedMetadata(0));
 }
 
 TEST_F(ResourceLoaderCodeCacheTest, WebUICodeCacheInvalidOuterType) {

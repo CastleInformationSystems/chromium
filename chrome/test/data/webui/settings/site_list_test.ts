@@ -9,7 +9,7 @@ import {webUIListenerCallback} from 'chrome://resources/js/cr.js';
 import {flush} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 import type {AddSiteDialogElement, SettingsEditExceptionDialogElement, SiteException, SiteListElement} from 'chrome://settings/lazy_load.js';
 import {CookiesExceptionType, ContentSetting, ContentSettingsTypes, SITE_EXCEPTION_WILDCARD, SiteSettingSource, SiteSettingsBrowserProxyImpl} from 'chrome://settings/lazy_load.js';
-import {CrSettingsPrefs, loadTimeData, Router} from 'chrome://settings/settings.js';
+import {loadTimeData, Router} from 'chrome://settings/settings.js';
 import {assertEquals, assertFalse, assertNotEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {eventToPromise, isChildVisible, isVisible, microtasksFinished} from 'chrome://webui-test/test_util.js';
 import {flushTasks} from 'chrome://webui-test/polymer_test_util.js';
@@ -131,6 +131,15 @@ let prefsMixedCookiesExceptionTypes2: SiteSettingsPref;
  * this file. They are populated after test setup in order to access the
  * |settings| constants required.
  */
+/**
+ * Flushes the Polymer <iron-list> in <site-list> and then waits for the Lit
+ * <site-list-entry> children to finish their asynchronous render.
+ */
+async function flushList(): Promise<void> {
+  flush();
+  await microtasksFinished();
+}
+
 function populateTestExceptions() {
   prefsGeolocation = createSiteSettingsPrefs([], [
     createContentSettingTypeToValuePair(
@@ -458,14 +467,6 @@ suite('SiteListEmbargoedOrigin', function() {
    */
   let browserProxy: TestSiteSettingsBrowserProxy;
 
-  suiteSetup(function() {
-    CrSettingsPrefs.setInitialized();
-  });
-
-  suiteTeardown(function() {
-    CrSettingsPrefs.resetForTesting();
-  });
-
   // Initialize a site-list before each test.
   setup(function() {
     populateTestExceptions();
@@ -502,7 +503,7 @@ suite('SiteListEmbargoedOrigin', function() {
     const contentType = ContentSettingsTypes.GEOLOCATION;
     setUpCategory(contentType, ContentSetting.BLOCK, prefsEmbargo);
     const result = await browserProxy.whenCalled('getExceptionList');
-    flush();
+    await flushList();
 
     assertEquals(contentType, result);
 
@@ -513,10 +514,12 @@ suite('SiteListEmbargoedOrigin', function() {
         testElement.sites[0]!.origin);
     assertTrue(testElement.sites[0]!.isEmbargoed);
     // Validate that embargoed site has correct subtitle.
+    const siteListEntry =
+        testElement.$.listContainer.querySelector('site-list-entry');
+    assertTrue(!!siteListEntry);
     assertEquals(
         loadTimeData.getString('siteSettingsSourceEmbargo'),
-        testElement.$.listContainer.querySelectorAll('site-list-entry')[0]!
-            .shadowRoot!.querySelector('#siteDescription')!.innerHTML);
+        siteListEntry.$.siteDescription.textContent.trim());
   });
 });
 
@@ -530,14 +533,6 @@ suite('SiteListCookiesExceptionTypes', function() {
    * The mock proxy object to use during test.
    */
   let browserProxy: TestSiteSettingsBrowserProxy;
-
-  suiteSetup(function() {
-    CrSettingsPrefs.setInitialized();
-  });
-
-  suiteTeardown(function() {
-    CrSettingsPrefs.resetForTesting();
-  });
 
   // Initialize a site-list before each test.
   setup(function() {
@@ -611,7 +606,103 @@ suite('SiteListCookiesExceptionTypes', function() {
   });
 });
 
-// TODO(crbug.com/929455, crbug.com/1064002): Flaky test. When it is fixed,
+suite('SiteListPopulatedWhileHidden', function() {
+  /**
+   * A site list element created before each test.
+   */
+  let testElement: SiteListElement;
+
+  /**
+   * The container holding |testElement|, used to hide and show it.
+   */
+  let container: HTMLElement;
+
+  /**
+   * The mock proxy object to use during test.
+   */
+  let browserProxy: TestSiteSettingsBrowserProxy;
+
+  // Initialize a site-list inside a hidden container before each test. This
+  // mimics Settings stamping a view into a <cr-view-manager> view that has not
+  // been made visible yet.
+  setup(function() {
+    populateTestExceptions();
+
+    browserProxy = new TestSiteSettingsBrowserProxy();
+    SiteSettingsBrowserProxyImpl.setInstance(browserProxy);
+    document.body.innerHTML = window.trustedTypes!.emptyHTML;
+    container = document.createElement('div');
+    container.style.display = 'none';
+    document.body.appendChild(container);
+    testElement = document.createElement('site-list');
+    testElement.searchFilter = '';
+    container.appendChild(testElement);
+  });
+
+  teardown(function() {
+    Router.getInstance().resetRouteForTesting();
+  });
+
+  function getEntryCount(): number {
+    return testElement.$.listContainer.querySelectorAll('site-list-entry')
+        .length;
+  }
+
+  /**
+   * Waits for |count| site-list-entry elements to be rendered, then asserts
+   * that this actually happened. ResizeObserver delivery plus <iron-list>'s
+   * own rAF-debounced render take a few frames, so poll for a bounded number
+   * of frames rather than assuming an exact count.
+   */
+  async function waitForEntryCount(count: number): Promise<void> {
+    for (let i = 0; i < 10 && getEntryCount() !== count; i++) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+    }
+    assertEquals(count, getEntryCount());
+  }
+
+  // Regression test for crbug.com/555774396: third-party cookie exceptions
+  // fetched while the page was still hidden must be rendered once the page
+  // becomes visible, rather than staying invisible until the user edits the
+  // list.
+  test('third party cookie exceptions render once shown', async function() {
+    testElement.cookiesExceptionType = CookiesExceptionType.THIRD_PARTY;
+    browserProxy.setPrefs(prefsMixedCookiesExceptionTypes);
+    testElement.categorySubtype = ContentSetting.ALLOW;
+    testElement.category = ContentSettingsTypes.COOKIES;
+
+    await browserProxy.whenCalled('getExceptionList');
+    await flushTasks();
+
+    // The data has been fetched, but nothing is rendered while hidden.
+    assertEquals(1, testElement.sites.length);
+    assertEquals(0, getEntryCount());
+
+    // Showing the element must render the already-fetched exceptions, without
+    // any further changes to the exception list.
+    container.style.display = '';
+    await waitForEntryCount(1);
+    assertTrue(isChildVisible(testElement, 'site-list-entry'));
+  });
+
+  test('site data exceptions render once shown', async function() {
+    testElement.cookiesExceptionType = CookiesExceptionType.SITE_DATA;
+    browserProxy.setPrefs(prefsMixedCookiesExceptionTypes);
+    testElement.categorySubtype = ContentSetting.ALLOW;
+    testElement.category = ContentSettingsTypes.COOKIES;
+
+    await browserProxy.whenCalled('getExceptionList');
+    await flushTasks();
+
+    assertEquals(4, testElement.sites.length);
+    assertEquals(0, getEntryCount());
+
+    container.style.display = '';
+    await waitForEntryCount(4);
+  });
+});
+
+// TODO(crbug.com/41439813, crbug.com/40123519): Flaky test. When it is fixed,
 // merge SiteListDisabled back into SiteList.
 suite('DISABLED_SiteList', function() {
   /**
@@ -623,16 +714,6 @@ suite('DISABLED_SiteList', function() {
    * The mock proxy object to use during test.
    */
   let browserProxy: TestSiteSettingsBrowserProxy;
-
-  suiteSetup(function() {
-    // clang-format off
-    CrSettingsPrefs.setInitialized();
-    // clang-format on
-  });
-
-  suiteTeardown(function() {
-    CrSettingsPrefs.resetForTesting();
-  });
 
   // Initialize a site-list before each test.
   setup(function() {
@@ -674,7 +755,7 @@ suite('DISABLED_SiteList', function() {
     assertEquals(contentType, actualContentType);
 
     // Required for firstItem to be found below.
-    flush();
+    await flushList();
 
     // Validate that the sites gets populated from pre-canned prefs.
     assertEquals(2, testElement.sites.length);
@@ -687,7 +768,7 @@ suite('DISABLED_SiteList', function() {
 
     // Validate that the sites are shown in UI and can be selected.
     const clickable = testElement.shadowRoot!.querySelector('site-list-entry')!
-                          .shadowRoot!.querySelector<HTMLElement>('.middle');
+                          .shadowRoot.querySelector<HTMLElement>('.middle');
     assertTrue(!!clickable);
     clickable.click();
 
@@ -708,16 +789,6 @@ suite('SiteList', function() {
    * The mock proxy object to use during test.
    */
   let browserProxy: TestSiteSettingsBrowserProxy;
-
-  suiteSetup(function() {
-    // clang-format off
-    CrSettingsPrefs.setInitialized();
-    // clang-format on
-  });
-
-  suiteTeardown(function() {
-    CrSettingsPrefs.resetForTesting();
-  });
 
   // Initialize a site-list before each test.
   setup(function() {
@@ -743,15 +814,15 @@ suite('SiteList', function() {
    * @param index The index of the child element (which site) to
    *     open the action menu for.
    */
-  function openActionMenu(index: number) {
+  async function openActionMenu(index: number) {
     const siteListEntry =
         testElement.$.listContainer.querySelectorAll('site-list-entry')[index];
     assertTrue(!!siteListEntry);
     const actionMenuButton: HTMLElement|null =
-        siteListEntry.shadowRoot!.querySelector('#actionMenuButton');
+        siteListEntry.shadowRoot.querySelector('#actionMenuButton');
     assertTrue(!!actionMenuButton);
     actionMenuButton.click();
-    flush();
+    await flushList();
   }
 
   /** Closes the action menu. */
@@ -796,17 +867,17 @@ suite('SiteList', function() {
         ContentSettingsTypes.GEOLOCATION, ContentSetting.ALLOW, prefsVarious);
     await browserProxy.whenCalled('getExceptionList');
     // Flush to be sure list container is populated.
-    flush();
+    await flushList();
     const siteListEntry =
         testElement.shadowRoot!.querySelector('site-list-entry');
     assertTrue(!!siteListEntry);
 
     assertTrue(isChildVisible(siteListEntry, '#actionMenuButton'));
     testElement.toggleAttribute('read-only-list', true);
-    flush();
+    await flushList();
     assertFalse(isChildVisible(siteListEntry, '#actionMenuButton'));
     testElement.removeAttribute('read-only-list');
-    flush();
+    await flushList();
     assertTrue(isChildVisible(siteListEntry, '#actionMenuButton'));
   });
 
@@ -884,10 +955,9 @@ suite('SiteList', function() {
           linkElement.getAttribute('aria-label'));
 
       linkElement.dispatchEvent(new MouseEvent('click'));
-      await browserProxy.whenCalled('openSystemPermissionSettings')
-          .then((contentType: string) => {
-            assertEquals(category, contentType);
-          });
+      const contentTypeArg =
+          await browserProxy.whenCalled('openSystemPermissionSettings');
+      assertEquals(category, contentTypeArg);
     }
   }
 
@@ -930,8 +1000,8 @@ suite('SiteList', function() {
         prefsGeolocation.exceptions[contentType][1]!.origin,
         testElement.sites[1]!.origin);
     assertEquals(ContentSetting.ALLOW, testElement.categorySubtype);
-    flush();  // Populates action menu.
-    openActionMenu(0);
+    await flushList();  // Populates action menu.
+    await openActionMenu(0);
     assertMenu(['Block', 'Edit', 'Remove']);
     assertFalse(testElement.$.category.hidden);
   });
@@ -943,8 +1013,8 @@ suite('SiteList', function() {
     const actionMenu = testElement.shadowRoot!.querySelector('cr-action-menu')!;
 
     await browserProxy.whenCalled('getExceptionList');
-    flush();  // Populates action menu.
-    openActionMenu(0);
+    await flushList();  // Populates action menu.
+    await openActionMenu(0);
     assertTrue(actionMenu.open);
     browserProxy.resetResolver('getExceptionList');
 
@@ -982,50 +1052,46 @@ suite('SiteList', function() {
     }
   });
 
-  test('initial BLOCK state is correct', function() {
+  test('initial BLOCK state is correct', async function() {
     const contentType = ContentSettingsTypes.GEOLOCATION;
     const categorySubtype = ContentSetting.BLOCK;
     setUpCategory(contentType, categorySubtype, prefsGeolocation);
-    return browserProxy.whenCalled('getExceptionList')
-        .then(function(actualContentType) {
-          assertEquals(contentType, actualContentType);
-          assertEquals(categorySubtype, testElement.categorySubtype);
+    const actualContentType = await browserProxy.whenCalled('getExceptionList');
+    assertEquals(contentType, actualContentType);
+    assertEquals(categorySubtype, testElement.categorySubtype);
 
-          assertEquals(2, testElement.sites.length);
-          assertEquals(
-              prefsGeolocation.exceptions[contentType][2]!.origin,
-              testElement.sites[0]!.origin);
-          assertEquals(
-              prefsGeolocation.exceptions[contentType][3]!.origin,
-              testElement.sites[1]!.origin);
-          flush();  // Populates action menu.
-          openActionMenu(0);
-          assertMenu(['Allow', 'Edit', 'Remove']);
+    assertEquals(2, testElement.sites.length);
+    assertEquals(
+        prefsGeolocation.exceptions[contentType][2]!.origin,
+        testElement.sites[0]!.origin);
+    assertEquals(
+        prefsGeolocation.exceptions[contentType][3]!.origin,
+        testElement.sites[1]!.origin);
+    await flushList();  // Populates action menu.
+    await openActionMenu(0);
+    assertMenu(['Allow', 'Edit', 'Remove']);
 
-          assertFalse(testElement.$.category.hidden);
-        });
+    assertFalse(testElement.$.category.hidden);
   });
 
-  test('initial SESSION ONLY state is correct', function() {
+  test('initial SESSION ONLY state is correct', async function() {
     const contentType = ContentSettingsTypes.COOKIES;
     const categorySubtype = ContentSetting.SESSION_ONLY;
     setUpCategory(contentType, categorySubtype, prefsSessionOnly);
-    return browserProxy.whenCalled('getExceptionList')
-        .then(function(actualContentType) {
-          assertEquals(contentType, actualContentType);
-          assertEquals(categorySubtype, testElement.categorySubtype);
+    const actualContentType = await browserProxy.whenCalled('getExceptionList');
+    assertEquals(contentType, actualContentType);
+    assertEquals(categorySubtype, testElement.categorySubtype);
 
-          assertEquals(1, testElement.sites.length);
-          assertEquals(
-              prefsSessionOnly.exceptions[contentType][2]!.origin,
-              testElement.sites[0]!.origin);
+    assertEquals(1, testElement.sites.length);
+    assertEquals(
+        prefsSessionOnly.exceptions[contentType][2]!.origin,
+        testElement.sites[0]!.origin);
 
-          flush();  // Populates action menu.
-          openActionMenu(0);
-          assertMenu(['Allow', 'Block', 'Edit', 'Remove']);
+    await flushList();  // Populates action menu.
+    await openActionMenu(0);
+    assertMenu(['Allow', 'Block', 'Edit', 'Remove']);
 
-          assertFalse(testElement.$.category.hidden);
-        });
+    assertFalse(testElement.$.category.hidden);
   });
 
   test('initial INCOGNITO BLOCK state is correct', async function() {
@@ -1041,8 +1107,8 @@ suite('SiteList', function() {
         prefsIncognito.exceptions[contentType][0]!.origin,
         testElement.sites[0]!.origin);
 
-    flush();  // Populates action menu.
-    openActionMenu(0);
+    await flushList();  // Populates action menu.
+    await openActionMenu(0);
     // 'Clear on exit' is visible as this is not an incognito item.
     assertMenu(['Allow', 'Delete on exit', 'Edit', 'Remove']);
 
@@ -1074,14 +1140,14 @@ suite('SiteList', function() {
         prefsIncognito.exceptions[contentType][2]!.origin,
         testElement.sites[1]!.origin);
 
-    flush();  // Populates action menu.
-    openActionMenu(0);
+    await flushList();  // Populates action menu.
+    await openActionMenu(0);
     // 'Clear on exit' is hidden for incognito items.
     assertMenu(['Block', 'Edit', 'Remove']);
     closeActionMenu();
 
     // Select 'Remove' from menu on 'foo.com'.
-    openActionMenu(1);
+    await openActionMenu(1);
     const remove = testElement.shadowRoot!.querySelector<HTMLElement>('#reset');
     assertTrue(!!remove);
     remove.click();
@@ -1095,7 +1161,7 @@ suite('SiteList', function() {
 
   test('reset button works for read-only content types', async function() {
     testElement.readOnlyList = true;
-    flush();
+    await flushList();
 
     const contentType = ContentSettingsTypes.GEOLOCATION;
     const categorySubtype = ContentSetting.ALLOW;
@@ -1109,13 +1175,13 @@ suite('SiteList', function() {
         prefsOneEnabled.exceptions[contentType][0]!.origin,
         testElement.sites[0]!.origin);
 
-    flush();
+    await flushList();
 
     const item = testElement.shadowRoot!.querySelector('site-list-entry')!;
 
     assertFalse(isChildVisible(item, '#actionMenuButton'));
     const resetButton =
-        item.shadowRoot!.querySelector<HTMLElement>('#resetSite');
+        item.shadowRoot.querySelector<HTMLElement>('#resetSite');
     assertTrue(!!resetButton);
     assertTrue(isVisible(resetButton));
 
@@ -1133,16 +1199,16 @@ suite('SiteList', function() {
         prefsSessionOnly);
 
     await browserProxy.whenCalled('getExceptionList');
-    flush();  // Populates action menu.
+    await flushList();  // Populates action menu.
 
-    openActionMenu(0);
+    await openActionMenu(0);
     assertMenu(['Allow', 'Block', 'Edit', 'Remove']);
     const menu = testElement.shadowRoot!.querySelector('cr-action-menu')!;
     assertTrue(menu.open);
     const edit = testElement.shadowRoot!.querySelector<HTMLElement>('#edit');
     assertTrue(!!edit);
     edit.click();
-    flush();
+    await flushList();
     assertFalse(menu.open);
     assertTrue(!!testElement.shadowRoot!.querySelector(
         'settings-edit-exception-dialog'));
@@ -1153,11 +1219,11 @@ suite('SiteList', function() {
         ContentSettingsTypes.COOKIES, ContentSetting.BLOCK, prefsSessionOnly);
 
     await browserProxy.whenCalled('getExceptionList');
-    flush();  // Populates action menu.
+    await flushList();  // Populates action menu.
 
-    openActionMenu(0);
+    await openActionMenu(0);
     testElement.shadowRoot!.querySelector<HTMLElement>('#edit')!.click();
-    flush();
+    await flushList();
 
     const dialog =
         testElement.shadowRoot!.querySelector('settings-edit-exception-dialog');
@@ -1218,26 +1284,22 @@ suite('SiteList', function() {
     assertNotEquals(0, testElement.$.listContainer.offsetHeight);
   });
 
-  test('Block list not hidden when empty', function() {
+  test('Block list not hidden when empty', async function() {
     // Prefs: One item in Allow list, nothing in Block list.
     const contentType = ContentSettingsTypes.GEOLOCATION;
     setUpCategory(contentType, ContentSetting.BLOCK, prefsOneEnabled);
-    return browserProxy.whenCalled('getExceptionList')
-        .then(function(actualContentType) {
-          assertEquals(contentType, actualContentType);
-          assertFalse(testElement.$.category.hidden);
-        });
+    const actualContentType = await browserProxy.whenCalled('getExceptionList');
+    assertEquals(contentType, actualContentType);
+    assertFalse(testElement.$.category.hidden);
   });
 
-  test('Allow list not hidden when empty', function() {
+  test('Allow list not hidden when empty', async function() {
     // Prefs: One item in Block list, nothing in Allow list.
     const contentType = ContentSettingsTypes.GEOLOCATION;
     setUpCategory(contentType, ContentSetting.ALLOW, prefsOneDisabled);
-    return browserProxy.whenCalled('getExceptionList')
-        .then(function(actualContentType) {
-          assertEquals(contentType, actualContentType);
-          assertFalse(testElement.$.category.hidden);
-        });
+    const actualContentType = await browserProxy.whenCalled('getExceptionList');
+    assertEquals(contentType, actualContentType);
+    assertFalse(testElement.$.category.hidden);
   });
 
   test('Mixed embeddingOrigin', async function() {
@@ -1246,7 +1308,7 @@ suite('SiteList', function() {
         prefsMixedEmbeddingOrigin);
     await browserProxy.whenCalled('getExceptionList');
     // Required for firstItem to be found below.
-    flush();
+    await flushList();
     // Validate that embeddingOrigin sites cannot be edited.
     const entries = testElement.shadowRoot!.querySelectorAll('site-list-entry');
     const firstItem = entries[0]!;
@@ -1265,7 +1327,7 @@ suite('SiteList', function() {
     await browserProxy.whenCalled('getExceptionList');
 
     // Required for firstItem to be found below.
-    flush();
+    await flushList();
 
     // Validate that IWAs cannot be edited.
     const entries = testElement.shadowRoot!.querySelectorAll('site-list-entry');
@@ -1275,8 +1337,8 @@ suite('SiteList', function() {
 
     // Validate that IWA displays app name and not origin.
     assertEquals(
-        firstItem.shadowRoot!.querySelector<HTMLElement>(
-                                 '.url-directionality')!.textContent.trim(),
+        firstItem.shadowRoot.querySelector<HTMLElement>(
+                                '.url-directionality')!.textContent.trim(),
         prefsIsolatedWebApp!.exceptions.notifications[0]!.displayName);
 
     // Validate that non-IWAs can be edited.
@@ -1287,9 +1349,8 @@ suite('SiteList', function() {
     // Validate that non-IWA displays the displayName (in most cases same as
     // the origin).
     assertEquals(
-        secondItem.shadowRoot!
-            .querySelector<HTMLElement>(
-                '.url-directionality')!.textContent.trim(),
+        secondItem.shadowRoot.querySelector<HTMLElement>(
+                                 '.url-directionality')!.textContent.trim(),
         prefsIsolatedWebApp!.exceptions.notifications[1]!.displayName);
   });
 
@@ -1308,8 +1369,8 @@ suite('SiteList', function() {
         ContentSettingsTypes.GEOLOCATION, ContentSetting.ALLOW,
         prefsGeolocation);
     await browserProxy.whenCalled('getExceptionList');
-    flush();
-    openActionMenu(0);
+    await flushList();
+    await openActionMenu(0);
     const allow = testElement.shadowRoot!.querySelector<HTMLElement>('#allow');
     assertTrue(!!allow);
     allow.click();
@@ -1321,8 +1382,8 @@ suite('SiteList', function() {
         ContentSettingsTypes.JAVASCRIPT, ContentSetting.BLOCK,
         prefsChromeExtension);
     await browserProxy.whenCalled('getExceptionList');
-    flush();
-    openActionMenu(0);
+    await flushList();
+    await openActionMenu(0);
     assertMenu(['Allow', 'Edit', 'Remove']);
 
     const allow = testElement.shadowRoot!.querySelector<HTMLElement>('#allow');
@@ -1344,7 +1405,7 @@ suite('SiteList', function() {
             ContentSettingsTypes.GEOLOCATION, ContentSetting.ALLOW,
             prefsGeolocation);
         await browserProxy.whenCalled('getExceptionList');
-        flush();
+        await flushList();
         const entry =
             testElement.$.listContainer.querySelector('site-list-entry')!;
         const tooltip = testElement.$.tooltip;
@@ -1376,7 +1437,7 @@ suite('SiteList', function() {
             ContentSettingsTypes.FILE_SYSTEM_WRITE, ContentSetting.ALLOW,
             prefsFileSystemWrite);
         await browserProxy.whenCalled('getExceptionList');
-        flush();
+        await flushList();
         assertTrue(testElement.$.addSite.hidden);
       });
 
@@ -1387,8 +1448,8 @@ suite('SiteList', function() {
     await browserProxy.whenCalled('getExceptionList');
 
     await microtasksFinished();
-    flush();  // Populates action menu.
-    openActionMenu(0);
+    await flushList();  // Populates action menu.
+    await openActionMenu(0);
     await microtasksFinished();
 
     // Select 'Remove' from menu.
@@ -1410,8 +1471,8 @@ suite('SiteList', function() {
     await browserProxy.whenCalled('getExceptionList');
 
     await microtasksFinished();
-    flush();  // Populates action menu.
-    openActionMenu(0);
+    await flushList();  // Populates action menu.
+    await openActionMenu(0);
     await microtasksFinished();
 
     // Select 'block' from menu.
@@ -1433,8 +1494,8 @@ suite('SiteList', function() {
     await browserProxy.whenCalled('getExceptionList');
 
     await microtasksFinished();
-    flush();  // Populates action menu.
-    openActionMenu(0);
+    await flushList();  // Populates action menu.
+    await openActionMenu(0);
     await microtasksFinished();
 
     // Select 'allow' from menu.
@@ -1456,8 +1517,8 @@ suite('SiteList', function() {
     await browserProxy.whenCalled('getExceptionList');
 
     await microtasksFinished();
-    flush();  // Populates action menu.
-    openActionMenu(0);
+    await flushList();  // Populates action menu.
+    await openActionMenu(0);
     await microtasksFinished();
 
     // Select 'Remove' from menu.
@@ -1484,8 +1545,8 @@ suite('SiteList', function() {
         await browserProxy.whenCalled('getExceptionList');
 
         await microtasksFinished();
-        flush();  // Populates action menu.
-        openActionMenu(0);
+        await flushList();  // Populates action menu.
+        await openActionMenu(0);
         await microtasksFinished();
 
         // Select 'block' from menu.
@@ -1513,8 +1574,8 @@ suite('SiteList', function() {
         await browserProxy.whenCalled('getExceptionList');
 
         await microtasksFinished();
-        flush();  // Populates action menu.
-        openActionMenu(0);
+        await flushList();  // Populates action menu.
+        await openActionMenu(0);
         await microtasksFinished();
 
         // Select 'allow' from menu.
@@ -1535,18 +1596,18 @@ suite('SiteList', function() {
 
   test('Reset the last Geolocation entry moves focus', async function() {
     testElement.readOnlyList = true;
-    flush();
+    await flushList();
 
     setUpCategory(
         ContentSettingsTypes.GEOLOCATION, ContentSetting.ALLOW,
         prefsOneEnabled);
     await browserProxy.whenCalled('getExceptionList');
-    flush();
+    await flushList();
 
     const item = testElement.shadowRoot!.querySelector('site-list-entry')!;
 
     const resetButton =
-        item.shadowRoot!.querySelector<HTMLElement>('#resetSite');
+        item.shadowRoot.querySelector<HTMLElement>('#resetSite');
     assertTrue(!!resetButton);
     resetButton.click();
     await browserProxy.whenCalled('resetCategoryPermissionForPattern');
@@ -1564,14 +1625,6 @@ suite('SiteListSearchTests', function() {
 
   /** The mock proxy object to use during test. */
   let browserProxy: TestSiteSettingsBrowserProxy;
-
-  suiteSetup(function() {
-    CrSettingsPrefs.setInitialized();
-  });
-
-  suiteTeardown(function() {
-    CrSettingsPrefs.resetForTesting();
-  });
 
   // Initialize a site-list before each test.
   setup(function() {
@@ -1605,7 +1658,7 @@ suite('SiteListSearchTests', function() {
         ContentSettingsTypes.COOKIES, ContentSetting.ALLOW,
         prefsMixedCookiesExceptionTypes2);
     await browserProxy.whenCalled('getExceptionList');
-    flush();
+    await flushList();
 
     // The mock data contains 4 allow exceptions.
     assertEquals(
@@ -1620,7 +1673,7 @@ suite('SiteListSearchTests', function() {
         ContentSettingsTypes.COOKIES, ContentSetting.ALLOW,
         prefsMixedCookiesExceptionTypes2);
     await browserProxy.whenCalled('getExceptionList');
-    flush();
+    await flushList();
 
     // The mock data contains 2 foo allow exceptions.
     assertEquals(
@@ -1678,9 +1731,8 @@ suite('EditExceptionDialog', function() {
     // Simulate user input of whitespace only text.
     input.value = '  ';
     await input.updateComplete;
-    input.dispatchEvent(
-        new CustomEvent('input', {bubbles: true, composed: true}));
-    flush();
+    input.fire('input');
+    await flushList();
     assertTrue(actionButton.disabled);
     assertTrue(input.invalid);
 
@@ -1689,8 +1741,7 @@ suite('EditExceptionDialog', function() {
     const expectedPattern = '*';
     input.value = expectedPattern;
     await input.updateComplete;
-    input.dispatchEvent(
-        new CustomEvent('input', {bubbles: true, composed: true}));
+    input.fire('input');
 
     const [pattern, _category] =
         await browserProxy.whenCalled('isPatternValidForType');
@@ -1740,12 +1791,11 @@ suite('AddExceptionDialog', function() {
     assertTrue(!!actionButton);
     assertTrue(actionButton.disabled);
 
-    const input = dialog.shadowRoot!.querySelector('cr-input');
+    const input = dialog.shadowRoot.querySelector('cr-input');
     assertTrue(!!input);
     input.value = expectedPattern;
     await input.updateComplete;
-    input.dispatchEvent(
-        new CustomEvent('input', {bubbles: true, composed: true}));
+    input.fire('input');
 
     const [pattern, _category] =
         await browserProxy.whenCalled('isPatternValidForType');
@@ -1770,21 +1820,21 @@ suite('AddExceptionDialog', function() {
     dialog.remove();
   });
 
-  test('incognito', function() {
-    dialog.set('hasIncognito', true);
-    flush();
+  test('incognito', async function() {
+    dialog.hasIncognito = true;
+    await microtasksFinished();
     assertFalse(dialog.$.incognito.checked);
     dialog.$.incognito.checked = true;
     // Changing the incognito status will reset the checkbox.
-    dialog.set('hasIncognito', false);
-    flush();
+    dialog.hasIncognito = false;
+    await microtasksFinished();
     assertFalse(dialog.$.incognito.checked);
   });
 
   test('invalid input', async function() {
     // Initially the action button should be disabled, but the error warning
     // should not be shown for an empty input.
-    const input = dialog.shadowRoot!.querySelector('cr-input');
+    const input = dialog.shadowRoot.querySelector('cr-input');
     assertTrue(!!input);
     assertFalse(input.invalid);
 
@@ -1797,8 +1847,7 @@ suite('AddExceptionDialog', function() {
     const expectedPattern = 'foobarbaz';
     input.value = expectedPattern;
     await input.updateComplete;
-    input.dispatchEvent(
-        new CustomEvent('input', {bubbles: true, composed: true}));
+    input.fire('input');
 
     const [pattern, _category] =
         await browserProxy.whenCalled('isPatternValidForType');
@@ -1810,9 +1859,8 @@ suite('AddExceptionDialog', function() {
   test(
       'add cookie exception for combined cookie exception type',
       async function() {
-        dialog.set('category', ContentSettingsTypes.COOKIES);
-        dialog.set('cookiesExceptionType', CookiesExceptionType.COMBINED);
-        flush();
+        dialog.category = ContentSettingsTypes.COOKIES;
+        dialog.cookiesExceptionType = CookiesExceptionType.COMBINED;
 
         // Enter a pattern and click the button.
         const expectedPattern = 'foo-bar.com';
@@ -1828,9 +1876,8 @@ suite('AddExceptionDialog', function() {
       });
 
   test('add third party cookie exception', async function() {
-    dialog.set('category', ContentSettingsTypes.COOKIES);
-    dialog.set('cookiesExceptionType', CookiesExceptionType.THIRD_PARTY);
-    flush();
+    dialog.category = ContentSettingsTypes.COOKIES;
+    dialog.cookiesExceptionType = CookiesExceptionType.THIRD_PARTY;
 
     // Enter a pattern and click the button.
     const expectedPattern = 'foo-bar.com';
@@ -1846,9 +1893,8 @@ suite('AddExceptionDialog', function() {
   });
 
   test('add site data cookie exception', async function() {
-    dialog.set('category', ContentSettingsTypes.COOKIES);
-    dialog.set('cookiesExceptionType', CookiesExceptionType.SITE_DATA);
-    flush();
+    dialog.category = ContentSettingsTypes.COOKIES;
+    dialog.cookiesExceptionType = CookiesExceptionType.SITE_DATA;
 
     // Enter a pattern and click the button.
     const expectedPattern = 'foo-bar.com';

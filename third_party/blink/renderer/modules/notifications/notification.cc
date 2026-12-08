@@ -133,7 +133,7 @@ Notification* Notification::Create(ExecutionContext* context,
   // once persistent notifications have been mojofied too.
   if (notification->tag().IsNull() || notification->tag().empty()) {
     auto unguessable_token = base::UnguessableToken::Create();
-    notification->SetToken(unguessable_token.ToString().c_str());
+    notification->SetToken(String(unguessable_token.ToString()));
   } else {
     notification->SetToken(notification->tag());
   }
@@ -240,6 +240,9 @@ void Notification::close() {
   }
 
   state_ = State::kClosed;
+  if (notification_id_.empty()) {
+    return;
+  }
 
   NotificationManager::From(GetExecutionContext())
       ->ClosePersistentNotification(notification_id_);

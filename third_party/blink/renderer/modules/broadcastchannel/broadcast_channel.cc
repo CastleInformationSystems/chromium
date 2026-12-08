@@ -22,6 +22,7 @@
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/workers/worker_global_scope.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
+#include "third_party/blink/renderer/platform/wtf/thread_specific.h"
 
 namespace blink {
 
@@ -54,6 +55,14 @@ BroadcastChannel* BroadcastChannel::Create(ExecutionContext* execution_context,
   LocalDOMWindow* window = DynamicTo<LocalDOMWindow>(execution_context);
   if (window && window->IsCrossSiteSubframe())
     UseCounter::Count(window, WebFeature::kThirdPartyBroadcastChannel);
+
+  if (auto* worker_global_scope =
+          DynamicTo<WorkerGlobalScope>(execution_context)) {
+    if (worker_global_scope->Url().ProtocolIsData()) {
+      UseCounter::Count(worker_global_scope,
+                        WebFeature::kDataUrlWorkerBroadcastChannel);
+    }
+  }
 
   return MakeGarbageCollected<BroadcastChannel>(execution_context, name);
 }

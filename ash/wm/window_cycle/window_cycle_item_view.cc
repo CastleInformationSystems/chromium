@@ -22,7 +22,7 @@
 #include "ui/aura/window.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
-#include "ui/compositor/layer.h"
+#include "ui/compositor/layer_solid_color.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/rounded_corners_f.h"
@@ -276,10 +276,10 @@ void GroupContainerCycleView::OnChildFocusChanged() {
   GetViewAccessibility().SetIsIgnored(false);
 }
 
-void GroupContainerCycleView::UpdateAccessibleName(const std::string& name) {
+void GroupContainerCycleView::UpdateAccessibleName(std::string_view name) {
   if (name.empty()) {
     GetViewAccessibility().SetName(
-        std::string(), ax::mojom::NameFrom::kAttributeExplicitlyEmpty);
+        std::string_view(), ax::mojom::NameFrom::kAttributeExplicitlyEmpty);
   } else {
     GetViewAccessibility().SetName(name);
   }

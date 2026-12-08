@@ -51,6 +51,10 @@
   raw_ptr<const bookmarks::BookmarkNode> _originalFolder;
   // Authentication service for this mediator.
   base::WeakPtr<AuthenticationService> _authenticationService;
+  // BookmarkNode to edit.
+  raw_ptr<const bookmarks::BookmarkNode> _bookmark;
+  // Parent of `_bookmark` if the user tap on "save".
+  raw_ptr<const bookmarks::BookmarkNode> _folder;
 }
 
 @synthesize UIDisabled = _UIDisabled;
@@ -98,7 +102,7 @@
 }
 
 - (void)dealloc {
-  CHECK(!_bookmarkModel, base::NotFatalUntil::M152);
+  DUMP_WILL_BE_CHECK(!_bookmarkModel);
 }
 
 #pragma mark - Public
@@ -106,6 +110,18 @@
 - (void)manuallyChangeFolder:(const bookmarks::BookmarkNode*)folder {
   _manuallyChangedTheFolder = YES;
   [self changeFolder:folder];
+}
+
+- (const bookmarks::BookmarkNode*)bookmark {
+  return _bookmark;
+}
+
+- (const bookmarks::BookmarkNode*)folder {
+  return _folder;
+}
+
+- (void)setFolder:(const bookmarks::BookmarkNode*)folder {
+  _folder = folder;
 }
 
 #pragma mark - BookmarksEditorMutator
@@ -269,18 +285,21 @@
   // removes all matching nodes.
   std::vector<raw_ptr<const bookmarks::BookmarkNode, VectorExperimental>>
       nodesVector = _bookmarkModel->GetNodesByURL([self bookmark]->url());
-  std::set<const bookmarks::BookmarkNode*> nodes(nodesVector.begin(),
-                                                 nodesVector.end());
-  if (!nodesVector.empty()) {
-    // TODO (crbug.com/1445455): figure out why it is sometime empty and ensure
-    // it is not the case.
-    //  Temporary fix for crbug.com/1444667
-    [self.snackbarCommandsHandler
-        showSnackbarMessageOverBrowserToolbar:
-            bookmark_utils_ios::DeleteBookmarksWithUndoSnackbar(
-                nodes, _bookmarkModel.get(), self.profile, FROM_HERE)];
-    [self.delegate bookmarkEditorMediatorWantsDismissal:self];
+  if (nodesVector.empty()) {
+    return;
   }
+  bookmark_utils_ios::NodeSet nodes;
+  for (const bookmarks::BookmarkNode* node : nodesVector) {
+    nodes.insert(node);
+  }
+  // TODO (crbug.com/1445455): figure out why it is sometime empty and ensure
+  // it is not the case.
+  //  Temporary fix for crbug.com/1444667
+  [self.snackbarCommandsHandler
+      showSnackbarMessageOverBrowserToolbar:
+          bookmark_utils_ios::DeleteBookmarksWithUndoSnackbar(
+              nodes, _bookmarkModel.get(), self.profile, FROM_HERE)];
+  [self.delegate bookmarkEditorMediatorWantsDismissal:self];
 }
 
 #pragma mark - SyncObserverModelBridge

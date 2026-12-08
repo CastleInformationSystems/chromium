@@ -10,8 +10,11 @@
 #include "ash/test_shell_delegate.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/unguessable_token.h"
+#include "chrome/browser/media/router/chrome_media_router_factory.h"
 #include "chrome/browser/media/router/discovery/mdns/dns_sd_registry.h"
+#include "chrome/browser/media/router/media_router_feature.h"
 #include "chrome/browser/ui/global_media_controls/cast_media_notification_item.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "chrome/test/base/chrome_ash_test_base.h"
@@ -21,17 +24,27 @@
 #include "components/global_media_controls/public/constants.h"
 #include "components/global_media_controls/public/media_item_manager.h"
 #include "components/global_media_controls/public/media_session_item_producer.h"
+#include "components/global_media_controls/public/media_session_notification_item.h"
 #include "components/global_media_controls/public/mojom/device_service.mojom.h"
 #include "components/global_media_controls/public/test/mock_device_service.h"
+#include "components/global_media_controls/public/views/media_item_ui_detailed_view.h"
 #include "components/global_media_controls/public/views/media_item_ui_footer.h"
 #include "components/global_media_controls/public/views/media_item_ui_list_view.h"
 #include "components/global_media_controls/public/views/media_item_ui_view.h"
 #include "components/media_message_center/mock_media_notification_item.h"
 #include "components/media_message_center/notification_theme.h"
+#include "components/media_router/browser/test/mock_media_router.h"
 #include "components/media_router/common/media_route.h"
+#include "components/media_router/common/media_source.h"
 #include "components/session_manager/core/fake_session_manager_delegate.h"
 #include "components/session_manager/core/session_manager.h"
+#include "components/sessions/content/session_tab_helper.h"
+#include "content/public/browser/media_session.h"
 #include "content/public/test/browser_task_environment.h"
+#include "content/public/test/test_renderer_host.h"
+#include "content/public/test/web_contents_tester.h"
+#include "media/base/audio_codecs.h"
+#include "media/base/video_codecs.h"
 #include "services/media_session/public/cpp/media_session_service.h"
 #include "services/media_session/public/mojom/audio_focus.mojom.h"
 #include "services/media_session/public/mojom/media_session.mojom.h"
@@ -39,8 +52,11 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/events/base_event_utils.h"
 #include "ui/gfx/geometry/point.h"
+#include "ui/views/controls/label.h"
 #include "ui/views/test/button_test_api.h"
 #include "ui/views/view.h"
+#include "url/gurl.h"
+#include "url/origin.h"
 
 using global_media_controls::mojom::DeviceListClient;
 using global_media_controls::mojom::DeviceListHost;
@@ -131,12 +147,16 @@ class MediaNotificationProviderImplTest : public ChromeAshTestBase {
             content::BrowserTaskEnvironment::REAL_IO_THREAD)) {}
   ~MediaNotificationProviderImplTest() override = default;
 
+  void SetUpInitParams(ash::AshTestHelper::InitParams& init_params) override {
+    ChromeAshTestBase::SetUpInitParams(init_params);
+    auto shell_delegate = std::make_unique<MediaTestShellDelegate>();
+    shell_delegate_ = shell_delegate.get();
+    init_params.delegate = std::move(shell_delegate);
+  }
+
   void SetUp() override {
     ASSERT_TRUE(testing_profile_manager_.SetUp());
 
-    auto shell_delegate = std::make_unique<MediaTestShellDelegate>();
-    shell_delegate_ = shell_delegate.get();
-    set_shell_delegate(std::move(shell_delegate));
     ChromeAshTestBase::SetUp();
 
     provider_ = static_cast<MediaNotificationProviderImpl*>(
@@ -146,10 +166,18 @@ class MediaNotificationProviderImplTest : public ChromeAshTestBase {
     layout_provider_ = std::make_unique<ChromeLayoutProvider>();
 
     profile_ = testing_profile_manager_.CreateTestingProfile("Profile");
+    media_router_ = static_cast<media_router::MockMediaRouter*>(
+        media_router::ChromeMediaRouterFactory::GetInstance()
+            ->SetTestingFactoryAndUse(
+                profile_,
+                base::BindRepeating(&media_router::MockMediaRouter::Create)));
+    ON_CALL(*media_router_, RegisterMediaSinksObserver)
+        .WillByDefault(testing::Return(true));
     provider_->set_profile_for_testing(profile_);
   }
 
   void TearDown() override {
+    media_router_ = nullptr;
     profile_ = nullptr;
     // This is needed for avoiding a DCHECK failure caused by
     // TestNetworkConnectionTracker having an observer when it's destroyed.
@@ -160,9 +188,12 @@ class MediaNotificationProviderImplTest : public ChromeAshTestBase {
     ChromeAshTestBase::TearDown();
   }
 
-  void SimulateShowNotification(base::UnguessableToken id) {
-    MediaSessionInfoPtr session_info(MediaSessionInfo::New());
-    session_info->is_controllable = true;
+  void SimulateShowNotification(base::UnguessableToken id,
+                                MediaSessionInfoPtr session_info = nullptr) {
+    if (!session_info) {
+      session_info = MediaSessionInfo::New();
+      session_info->is_controllable = true;
+    }
 
     AudioFocusRequestStatePtr focus(AudioFocusRequestState::New());
     focus->request_id = id;
@@ -212,7 +243,9 @@ class MediaNotificationProviderImplTest : public ChromeAshTestBase {
   raw_ptr<MediaTestShellDelegate, DanglingUntriaged> shell_delegate_ = nullptr;
   TestingProfileManager testing_profile_manager_{
       TestingBrowserProcess::GetGlobal()};
+  content::RenderViewHostTestEnabler rvh_test_enabler_;
   raw_ptr<Profile> profile_ = nullptr;
+  raw_ptr<media_router::MockMediaRouter> media_router_ = nullptr;
 };
 
 TEST_F(MediaNotificationProviderImplTest, NotificationListTest) {
@@ -246,7 +279,7 @@ TEST_F(MediaNotificationProviderImplTest, NotifyObserverOnListChangeTest) {
   SimulateHideNotification(id);
 }
 
-// Regression test for https://crbug.com/1312419. This should not crash on ASan
+// Regression test for https://crbug.com/40059272. This should not crash on ASan
 // builds (or any other build of course).
 TEST_F(MediaNotificationProviderImplTest, DontUseDeletedListView) {
   // Simulate a media session item.
@@ -275,6 +308,24 @@ TEST_F(MediaNotificationProviderImplTest, RefreshMediaItem) {
   EXPECT_EQ(notification_list_view->items_for_testing().size(), 1u);
 }
 
+TEST_F(MediaNotificationProviderImplTest, UpdateMediaItemSourceOrigin) {
+  auto id = base::UnguessableToken::Create();
+  SimulateShowNotification(id);
+  auto notification_list_view = CreateNotificationListView();
+
+  url::Origin origin = url::Origin::Create(GURL("https://example.com"));
+  provider_->UpdateMediaItemSourceOrigin(id.ToString(), origin);
+
+  auto items = notification_list_view->items_for_testing();
+  ASSERT_EQ(1u, items.size());
+
+  auto media_item_ui_view = items.begin()->second;
+  EXPECT_EQ(media_item_ui_view->view_for_testing()
+                ->GetSourceLabelForTesting()
+                ->GetText(),
+            u"example.com");
+}
+
 TEST_F(MediaNotificationProviderImplTest, ShowCastFooterView) {
   auto notification_list_view = CreateNotificationListView();
   MockCastMediaNotificationItem item{
@@ -295,6 +346,240 @@ TEST_F(MediaNotificationProviderImplTest, ShowCastFooterView) {
       .NotifyClick(ui::MouseEvent(
           ui::EventType::kMousePressed, gfx::Point(0, 0), gfx::Point(0, 0),
           ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON, 0));
+}
+
+TEST_F(MediaNotificationProviderImplTest,
+       ShowCastFooterViewForLocalMediaSession) {
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContentsTester::CreateTestWebContents(profile_, nullptr);
+  sessions::SessionTabHelper::CreateForWebContents(web_contents.get(),
+                                                   base::NullCallback());
+  content::MediaSession::Get(web_contents.get());
+  int tab_id = sessions::SessionTabHelper::IdForTab(web_contents.get()).id();
+
+  const std::string route_id = "route_123";
+  media_router::MediaRoute route(route_id,
+                                 media_router::MediaSource::ForTab(tab_id),
+                                 "sink_1", "Test Cast Route", true);
+  route.set_media_sink_name("Living Room TV");
+  EXPECT_CALL(*media_router_, GetCurrentRoutes())
+      .WillRepeatedly(
+          testing::Return(std::vector<media_router::MediaRoute>{route}));
+
+  auto request_id =
+      content::MediaSession::GetRequestIdFromWebContents(web_contents.get());
+  SimulateShowNotification(request_id);
+
+  auto notification_list_view = CreateNotificationListView();
+  auto items = notification_list_view->items_for_testing();
+  ASSERT_EQ(1u, items.size());
+
+  global_media_controls::MediaItemUIView* media_item_ui_view =
+      items.begin()->second.get();
+  global_media_controls::MediaItemUIFooter* footer_view =
+      media_item_ui_view->footer_view_for_testing();
+  ASSERT_NE(nullptr, footer_view);
+  EXPECT_TRUE(footer_view->GetVisible());
+
+  // Click on the "Stop casting" button.
+  EXPECT_CALL(*media_router_, TerminateRoute(route_id));
+  views::Button* stop_casting_button =
+      static_cast<views::Button*>(footer_view->children()[0]);
+  views::test::ButtonTestApi(stop_casting_button)
+      .NotifyClick(ui::MouseEvent(
+          ui::EventType::kMousePressed, gfx::Point(0, 0), gfx::Point(0, 0),
+          ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON, 0));
+}
+
+TEST_F(MediaNotificationProviderImplTest,
+       NoCastFooterViewForLocalMediaSessionWithoutRoute) {
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContentsTester::CreateTestWebContents(profile_, nullptr);
+  sessions::SessionTabHelper::CreateForWebContents(web_contents.get(),
+                                                   base::NullCallback());
+  content::MediaSession::Get(web_contents.get());
+
+  EXPECT_CALL(*media_router_, GetCurrentRoutes())
+      .WillRepeatedly(testing::Return(std::vector<media_router::MediaRoute>{}));
+
+  auto request_id =
+      content::MediaSession::GetRequestIdFromWebContents(web_contents.get());
+  SimulateShowNotification(request_id);
+
+  auto notification_list_view = CreateNotificationListView();
+  auto items = notification_list_view->items_for_testing();
+  ASSERT_EQ(1u, items.size());
+
+  global_media_controls::MediaItemUIView* media_item_ui_view =
+      items.begin()->second.get();
+  EXPECT_EQ(nullptr, media_item_ui_view->footer_view_for_testing());
+}
+
+TEST_F(MediaNotificationProviderImplTest,
+       NoCastFooterViewForLocalMediaSessionWithUnrelatedRoute) {
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContentsTester::CreateTestWebContents(profile_, nullptr);
+  sessions::SessionTabHelper::CreateForWebContents(web_contents.get(),
+                                                   base::NullCallback());
+  content::MediaSession::Get(web_contents.get());
+  int tab_id = sessions::SessionTabHelper::IdForTab(web_contents.get()).id();
+
+  const std::string route_id = "route_123";
+  // Create route for a different tab ID.
+  media_router::MediaRoute route(route_id,
+                                 media_router::MediaSource::ForTab(tab_id + 1),
+                                 "sink_1", "Test Cast Route", true);
+  route.set_media_sink_name("Living Room TV");
+  EXPECT_CALL(*media_router_, GetCurrentRoutes())
+      .WillRepeatedly(
+          testing::Return(std::vector<media_router::MediaRoute>{route}));
+
+  auto request_id =
+      content::MediaSession::GetRequestIdFromWebContents(web_contents.get());
+  SimulateShowNotification(request_id);
+
+  auto notification_list_view = CreateNotificationListView();
+  auto items = notification_list_view->items_for_testing();
+  ASSERT_EQ(1u, items.size());
+
+  global_media_controls::MediaItemUIView* media_item_ui_view =
+      items.begin()->second.get();
+  EXPECT_EQ(nullptr, media_item_ui_view->footer_view_for_testing());
+}
+
+// Runs with default features to ensure that the "Stop casting" button is shown
+// for Remote Playback on ChromeOS, where kMediaRemotingWithoutFullscreen is
+// disabled by default.
+TEST_F(MediaNotificationProviderImplTest,
+       ShowCastFooterViewForLocalMediaSessionRemotePlayback) {
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContentsTester::CreateTestWebContents(profile_, nullptr);
+  sessions::SessionTabHelper::CreateForWebContents(web_contents.get(),
+                                                   base::NullCallback());
+  content::MediaSession::Get(web_contents.get());
+  int tab_id = sessions::SessionTabHelper::IdForTab(web_contents.get()).id();
+
+  const std::string route_id = "route_remote_playback";
+  media_router::MediaRoute route(
+      route_id,
+      media_router::MediaSource::ForRemotePlayback(
+          tab_id, media::VideoCodec::kVP8, media::AudioCodec::kOpus),
+      "sink_1", "Test Remote Playback Route", true);
+  route.set_media_sink_name("Living Room TV");
+  EXPECT_CALL(*media_router_, GetCurrentRoutes())
+      .WillRepeatedly(
+          testing::Return(std::vector<media_router::MediaRoute>{route}));
+
+  MediaSessionInfoPtr session_info(MediaSessionInfo::New());
+  session_info->is_controllable = true;
+  session_info->remote_playback_metadata =
+      media_session::mojom::RemotePlaybackMetadata::New(
+          "video/vp8", "audio/opus",
+          /*remote_playback_disabled=*/false,
+          /*remote_playback_started=*/true,
+          /*unused_field=*/std::nullopt,
+          /*is_encrypted_media=*/false);
+
+  auto request_id =
+      content::MediaSession::GetRequestIdFromWebContents(web_contents.get());
+  SimulateShowNotification(request_id, std::move(session_info));
+
+  auto notification_list_view = CreateNotificationListView();
+  auto items = notification_list_view->items_for_testing();
+  ASSERT_EQ(1u, items.size());
+
+  global_media_controls::MediaItemUIView* media_item_ui_view =
+      items.begin()->second.get();
+  global_media_controls::MediaItemUIFooter* footer_view =
+      media_item_ui_view->footer_view_for_testing();
+  ASSERT_NE(nullptr, footer_view);
+  EXPECT_TRUE(footer_view->GetVisible());
+
+  // Click on the "Stop casting" button.
+  EXPECT_CALL(*media_router_, TerminateRoute(route_id));
+  views::Button* stop_casting_button =
+      static_cast<views::Button*>(footer_view->children()[0]);
+  views::test::ButtonTestApi(stop_casting_button)
+      .NotifyClick(ui::MouseEvent(
+          ui::EventType::kMousePressed, gfx::Point(0, 0), gfx::Point(0, 0),
+          ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON, 0));
+}
+
+// The Remote Playback route alone is sufficient to show the "Stop casting"
+// button, even if the media session has not reported Remote Playback metadata.
+TEST_F(MediaNotificationProviderImplTest,
+       ShowCastFooterViewForLocalMediaSessionRemotePlaybackWithoutMetadata) {
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContentsTester::CreateTestWebContents(profile_, nullptr);
+  sessions::SessionTabHelper::CreateForWebContents(web_contents.get(),
+                                                   base::NullCallback());
+  content::MediaSession::Get(web_contents.get());
+  int tab_id = sessions::SessionTabHelper::IdForTab(web_contents.get()).id();
+
+  const std::string route_id = "route_remote_playback";
+  media_router::MediaRoute route(
+      route_id,
+      media_router::MediaSource::ForRemotePlayback(
+          tab_id, media::VideoCodec::kVP8, media::AudioCodec::kOpus),
+      "sink_1", "Test Remote Playback Route", true);
+  route.set_media_sink_name("Living Room TV");
+  EXPECT_CALL(*media_router_, GetCurrentRoutes())
+      .WillRepeatedly(
+          testing::Return(std::vector<media_router::MediaRoute>{route}));
+
+  auto request_id =
+      content::MediaSession::GetRequestIdFromWebContents(web_contents.get());
+  SimulateShowNotification(request_id);
+
+  auto notification_list_view = CreateNotificationListView();
+  auto items = notification_list_view->items_for_testing();
+  ASSERT_EQ(1u, items.size());
+
+  global_media_controls::MediaItemUIView* media_item_ui_view =
+      items.begin()->second.get();
+  global_media_controls::MediaItemUIFooter* footer_view =
+      media_item_ui_view->footer_view_for_testing();
+  ASSERT_NE(nullptr, footer_view);
+  EXPECT_TRUE(footer_view->GetVisible());
+}
+
+// Even if fallback to audio tab mirroring is disabled, an active Tab
+// Mirroring route must show the "Stop casting" button in the GMC.
+TEST_F(MediaNotificationProviderImplTest,
+       ShowCastFooterViewForLocalMediaSessionTabMirroringWithFallbackDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      media_router::kFallbackToAudioTabMirroring);
+
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContentsTester::CreateTestWebContents(profile_, nullptr);
+  sessions::SessionTabHelper::CreateForWebContents(web_contents.get(),
+                                                   base::NullCallback());
+  content::MediaSession::Get(web_contents.get());
+  int tab_id = sessions::SessionTabHelper::IdForTab(web_contents.get()).id();
+
+  media_router::MediaRoute route("route_123",
+                                 media_router::MediaSource::ForTab(tab_id),
+                                 "sink_1", "Test Cast Route", true);
+  route.set_media_sink_name("Living Room TV");
+  EXPECT_CALL(*media_router_, GetCurrentRoutes())
+      .WillRepeatedly(
+          testing::Return(std::vector<media_router::MediaRoute>{route}));
+
+  auto request_id =
+      content::MediaSession::GetRequestIdFromWebContents(web_contents.get());
+  SimulateShowNotification(request_id);
+
+  auto notification_list_view = CreateNotificationListView();
+  auto items = notification_list_view->items_for_testing();
+  ASSERT_EQ(1u, items.size());
+
+  global_media_controls::MediaItemUIView* media_item_ui_view =
+      items.begin()->second.get();
+  global_media_controls::MediaItemUIFooter* footer_view =
+      media_item_ui_view->footer_view_for_testing();
+  ASSERT_NE(nullptr, footer_view);
+  EXPECT_TRUE(footer_view->GetVisible());
 }
 
 TEST_F(MediaNotificationProviderImplTest, ShowDeviceSelectorView) {

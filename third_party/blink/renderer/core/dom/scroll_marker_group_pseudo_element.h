@@ -13,12 +13,17 @@
 
 namespace blink {
 
+class Element;
+
 // Represents ::scroll-marker-group pseudo-element and manages
 // implicit focus group, formed by ::scroll-marker pseudo-elements.
 // This focus group is needed to cycle through its element with
 // arrow keys.
 class ScrollMarkerGroupPseudoElement : public PseudoElement {
  public:
+  static mojom::blink::ScrollIntoViewParamsPtr
+  CreateScrollIntoViewParamsForScrollMarkerTarget(Element* scroll_target);
+
   // pseudo_id is needed, as ::scroll-marker-group can be after or before.
   ScrollMarkerGroupPseudoElement(Element* originating_element,
                                  PseudoId pseudo_id);
@@ -27,11 +32,11 @@ class ScrollMarkerGroupPseudoElement : public PseudoElement {
 
   void AddToFocusGroup(ScrollMarkerPseudoElement& scroll_marker);
   void RemoveFromFocusGroup(ScrollMarkerPseudoElement& scroll_marker);
-  void ClearFocusGroup();
+  CORE_EXPORT void ClearFocusGroup();
   // Set selected scroll marker. Returns true if the selected marker changed.
   CORE_EXPORT void SetSelected(ScrollMarkerPseudoElement& scroll_marker,
                                bool apply_snap_alignment = true);
-  ScrollMarkerPseudoElement* Selected() const;
+  CORE_EXPORT ScrollMarkerPseudoElement* Selected() const;
 
   ScrollMarkerPseudoElement* First() const;
   ScrollMarkerPseudoElement* Last() const;
@@ -50,9 +55,10 @@ class ScrollMarkerGroupPseudoElement : public PseudoElement {
 
   // When a "targeted" scroll occurs, we should consider the selected scroll
   // marker pinned until a non-targeted scroll occurs.
-  void PinSelectedMarker(ScrollMarkerPseudoElement* scroll_marker);
+  void PinSelectedMarker(ScrollMarkerPseudoElement* scroll_marker,
+                         bool apply_snap_alignment);
   void UnPinSelectedMarker();
-  bool SelectedMarkerIsPinned() const;
+  CORE_EXPORT bool SelectedMarkerIsPinned() const;
 
   void ScrollSelectedIntoView(bool apply_snap_alignment);
 

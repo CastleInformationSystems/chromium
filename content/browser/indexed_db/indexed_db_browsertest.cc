@@ -2,17 +2,23 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <inttypes.h>
 #include <stddef.h>
 #include <stdint.h>
 
 #include <functional>
+#include <string_view>
 #include <utility>
+#include <vector>
 
+#include "base/byte_size.h"
 #include "base/command_line.h"
+#include "base/containers/span.h"
 #include "base/files/file.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
+#include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/lazy_instance.h"
@@ -47,11 +53,14 @@
 #include "components/services/storage/sandboxed_vfs_file_impl.h"
 #include "content/browser/blob_storage/chrome_blob_storage_context.h"
 #include "content/browser/browser_main_loop.h"
+#include "content/browser/file_system_access/file_system_access.pb.h"
+#include "content/browser/file_system_access/file_system_access_manager_impl.h"
+#include "content/browser/indexed_db/file_path_util.h"
 #include "content/browser/indexed_db/indexed_db_leveldb_coding.h"
 #include "content/browser/indexed_db/instance/bucket_context.h"
 #include "content/browser/indexed_db/instance/leveldb/backing_store.h"
-#include "content/browser/indexed_db/instance/leveldb/cleanup_scheduler.h"
 #include "content/browser/indexed_db/instance/sqlite/database_connection.h"
+#include "content/browser/storage_partition_impl.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_task_traits.h"
@@ -84,6 +93,8 @@
 #include "storage/browser/quota/quota_manager.h"
 #include "storage/browser/quota/quota_manager_proxy.h"
 #include "storage/browser/quota/quota_settings.h"
+#include "third_party/abseil-cpp/absl/strings/str_format.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/blink/public/common/switches.h"
 #include "url/gurl.h"
@@ -250,7 +261,6 @@ class IndexedDBBrowserTestBase : public ContentBrowserTest {
         ->GetQuotaManager()
         ->proxy()
         ->DeleteBucket(storage_key, storage::kDefaultBucketName,
-                       base::SequencedTaskRunner::GetCurrentDefault(),
                        future.GetCallback());
     return future.Take() == blink::mojom::QuotaStatusCode::kOk;
   }
@@ -260,6 +270,29 @@ class IndexedDBBrowserTestBase : public ContentBrowserTest {
     auto control = GetControlTest(browser);
     control->GetUsageForTesting(future.GetCallback());
     return future.Take();
+  }
+
+  uint64_t GetConnectionCount(const blink::StorageKey& storage_key,
+                              const std::string& db_name) {
+    base::test::TestFuture<bool,
+                           std::vector<storage::mojom::IdbOriginMetadataPtr>>
+        future;
+    GetControl().GetAllBucketsDetails(future.GetCallback());
+    auto [incognito, details] = future.Take();
+    for (const auto& origin_metadata : details) {
+      for (const auto& key_metadata : origin_metadata->storage_keys) {
+        if (key_metadata->serialized_storage_key == storage_key.Serialize()) {
+          for (const auto& bucket_metadata : key_metadata->buckets) {
+            for (const auto& db_metadata : bucket_metadata->databases) {
+              if (base::UTF16ToUTF8(db_metadata->name) == db_name) {
+                return db_metadata->connection_count;
+              }
+            }
+          }
+        }
+      }
+    }
+    return 0;
   }
 
   base::FilePath PathForBlob(const storage::BucketLocator& bucket_locator,
@@ -297,9 +330,7 @@ class IndexedDBBrowserTestBase : public ContentBrowserTest {
         ->GetDefaultStoragePartition()
         ->GetQuotaManager()
         ->proxy()
-        ->UpdateOrCreateBucket(
-            params, base::SingleThreadTaskRunner::GetCurrentDefault(),
-            future.GetCallback());
+        ->UpdateOrCreateBucket(params, future.GetCallback());
     return future.Take();
   }
 
@@ -311,13 +342,27 @@ class IndexedDBBrowserTestBase : public ContentBrowserTest {
 
 // This browser test is aimed towards exercising the IndexedDB bindings and
 // the actual implementation that lives in the browser side.
-// The tests are parametrized to run with both the LevelDB (param = false) and
-// SQLite (param = true) backing stores.
-class IndexedDBBrowserTest : public IndexedDBBrowserTestBase,
-                             public ::testing::WithParamInterface<bool> {
+// The tests are parameterized to run with:
+// - Backing store: LevelDB (element 0 = false) and SQLite (element 0 = true).
+// - Connection Deduplication: Disabled (element 1 = false) and Enabled (element
+// 1 = true).
+class IndexedDBBrowserTest
+    : public IndexedDBBrowserTestBase,
+      public ::testing::WithParamInterface<std::tuple<bool, bool>> {
  public:
   IndexedDBBrowserTest()
-      : IndexedDBBrowserTestBase(/*use_sqlite=*/GetParam()) {}
+      : IndexedDBBrowserTestBase(/*use_sqlite=*/std::get<0>(GetParam())) {
+    if (std::get<1>(GetParam())) {
+      feature_list_.InitAndEnableFeature(
+          blink::features::kIndexedDBConnectionDeduplication);
+    } else {
+      feature_list_.InitAndDisableFeature(
+          blink::features::kIndexedDBConnectionDeduplication);
+    }
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
 };
 
 // Tests that are applicable only to the LevelDB backing store.
@@ -352,6 +397,20 @@ class IndexedDBIncognitoTest
 
  protected:
   raw_ptr<Shell> shell_ = nullptr;
+};
+
+class IndexedDBBrowserTestWithDeduplication
+    : public IndexedDBBrowserTestBase,
+      public ::testing::WithParamInterface<bool> {
+ public:
+  IndexedDBBrowserTestWithDeduplication()
+      : IndexedDBBrowserTestBase(/*use_sqlite=*/GetParam()) {
+    feature_list_.InitAndEnableFeature(
+        blink::features::kIndexedDBConnectionDeduplication);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
 };
 
 // See IndexedDBBrowserTestWithSqliteErrorInjector.
@@ -417,6 +476,66 @@ class VfsDelegateWithErrors : public storage::SandboxedVfsDelegate {
   }
 };
 
+class IndexedDBBrowserTestWithSqlite : public IndexedDBBrowserTestBase {
+ public:
+  IndexedDBBrowserTestWithSqlite()
+      : IndexedDBBrowserTestBase(/*use_sqlite=*/true) {}
+
+  base::FilePath DatabaseFilePath(const storage::BucketLocator& bucket_locator,
+                                  std::u16string_view db_name) {
+    base::test::TestFuture<base::FilePath> sqlite_dir;
+    mojo::Remote<storage::mojom::IndexedDBControlTest> control_test =
+        GetControlTest();
+    control_test->GetFilePathForTesting(
+        bucket_locator, /*for_sqlite=*/true,
+        sqlite_dir.GetCallback<const base::FilePath&>());
+    return sqlite_dir.Get().Append(DatabaseNameToFileName(db_name));
+  }
+
+  // Loads a page that builds a database with an index, then corrupts that index
+  // on disk, reloads the page and expects recovery. If `concurrent_rw_txn` is
+  // true, the page holds open a non-overlapping readwrite transaction while the
+  // corruption is detected, so that the corruption-triggering read executes in
+  // the context of a SQLite transaction.
+  void RunCorruptIndexRecoveryTest(bool concurrent_rw_txn) {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+
+    GURL url = GetTestUrl("indexeddb", "sqlite_corrupt_index.html");
+    if (concurrent_rw_txn) {
+      url = url.Resolve("?concurrent");
+    }
+    SimpleTest(url);
+
+    const blink::StorageKey storage_key =
+        blink::StorageKey::CreateFirstParty(url::Origin::Create(url));
+    ASSERT_OK_AND_ASSIGN(
+        const storage::BucketInfo bucket_info,
+        GetOrCreateBucket(
+            storage::BucketInitParams::ForDefaultBucket(storage_key)));
+    const storage::BucketLocator bucket_locator = bucket_info.ToBucketLocator();
+
+    // Ensures the database is read from disk on the next open.
+    {
+      base::RunLoop loop;
+      GetControl().ForceClose(bucket_locator.id, loop.QuitClosure());
+      loop.Run();
+    }
+
+    ASSERT_TRUE(sql::test::CorruptIndexRootPage(
+        DatabaseFilePath(bucket_locator, u"corrupt-index"),
+        "index_references_by_key"));
+
+    base::HistogramTester histograms;
+    SimpleTest(url);
+
+    histograms.ExpectBucketCount("IndexedDB.SQLite.SpecificEvent.OnDisk",
+                                 /*SpecificEvent::kDatabaseHadSqlError=*/1,
+                                 /*expected_count=*/1);
+    histograms.ExpectUniqueSample("Sql.Recovery.Result.IndexedDB",
+                                  /*sql::Recovery::Result::kSuccess=*/1, 1);
+  }
+};
+
 // This test fixture allows injecting errors into the SQLite VFS layer to test
 // various failure modes. It replaces `MockFailureSingleton` that is used for
 // LevelDB.
@@ -428,11 +547,8 @@ class VfsDelegateWithErrors : public storage::SandboxedVfsDelegate {
 // TODO(crbug.com/488755563): This doesn't work on Fuchsia. Understand why and
 // fix if possible.
 class IndexedDBBrowserTestWithSqliteErrorInjector
-    : public IndexedDBBrowserTestBase {
+    : public IndexedDBBrowserTestWithSqlite {
  public:
-  IndexedDBBrowserTestWithSqliteErrorInjector()
-      : IndexedDBBrowserTestBase(/*use_sqlite=*/true) {}
-
   void SetUp() override {
 #if BUILDFLAG(IS_FUCHSIA)
     GTEST_SKIP() << "TODO(crbug.com/488755563): test doesn't work on Fuchsia";
@@ -674,6 +790,12 @@ IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTest, Bug346955148Test) {
   SimpleTest(GetTestUrl("indexeddb", "bug_346955148.html"));
 }
 
+// Regression test for crbug.com/545736196: Tests that concurrent callers
+// probing an unversioned DB, aborting upgrade, and reopening do not hang.
+IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTest, AbortedUpgradeReopen) {
+  SimpleTest(GetTestUrl("indexeddb", "aborted_upgrade_reopen.html"));
+}
+
 // Regression test for crbug.com/392376370
 IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTest, NestedBlob) {
   SimpleTest(GetTestUrl("indexeddb", "nested_blob.html"));
@@ -818,130 +940,6 @@ IN_PROC_BROWSER_TEST_F(IndexedDBBrowserTestWithVersion987654SSVData,
   EXPECT_NE(original_size, new_size);
 }
 
-class IndexedDBBrowserTestsWithCleanupScheduler
-    : public IndexedDBLevelDBOnlyTest {
- public:
-  IndexedDBBrowserTestsWithCleanupScheduler() {
-    scoped_feature_list_.InitWithFeatures(
-        /*enabled_features=*/
-        {content::indexed_db::level_db::kIdbInSessionDbCleanup,
-         content::indexed_db::level_db::kIdbVerifyInSessionDbCleanup},
-        /*disabled_features=*/{});
-  }
-
- protected:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-// Regression test for crbug.com/413540372.
-// More details in `index_deletion_regression_tests.js`.
-IN_PROC_BROWSER_TEST_F(IndexedDBBrowserTestsWithCleanupScheduler,
-                       RollbackTrasactionDuringTombstoneSweep) {
-  base::HistogramTester histograms;
-  const GURL kTestUrl =
-      GetTestUrl("indexeddb", "index_deletion_regression_tests.html");
-  EXPECT_TRUE(NavigateToURL(shell(), kTestUrl));
-
-  int delay_for_sweeper_run =
-      content::indexed_db::level_db::LevelDBCleanupScheduler::kDeferTime
-          .InMilliseconds() +
-      100;
-  int num_entries = content::indexed_db::level_db::LevelDBCleanupScheduler::
-                        kTombstoneThreshold +
-                    1;
-  ASSERT_TRUE(
-      ExecJs(shell(), base::StringPrintf("runRollbackTest(%d, %d)", num_entries,
-                                         delay_for_sweeper_run)));
-
-  // The transaction rollback interrupts the cleanup, and cleanup will be
-  // completed after a short delay.
-  EXPECT_TRUE(base::test::RunUntil([&]() {
-    return histograms.GetBucketCount(
-               "IndexedDB.LevelDB.InSessionCleanupVerificationEvent",
-               level_db::BackingStore::InSessionCleanupVerificationEvent::
-                   kMatchedSnapshot) > 0;
-  }));
-}
-
-// Verifies behavior for when the IndexedDB metadata changes during in-session
-// tombstone sweeping.
-IN_PROC_BROWSER_TEST_F(IndexedDBBrowserTestsWithCleanupScheduler,
-                       UpdateMetadataDuringTombstoneSweep) {
-  base::HistogramTester histograms;
-  const GURL kTestUrl =
-      GetTestUrl("indexeddb", "index_deletion_regression_tests.html");
-  EXPECT_TRUE(NavigateToURL(shell(), kTestUrl));
-
-  int num_entries = content::indexed_db::level_db::LevelDBCleanupScheduler::
-                        kTombstoneThreshold +
-                    1;
-  ASSERT_TRUE(ExecJs(
-      shell(),
-      base::StringPrintf(
-          "deleteIndexBetweenRounds(%d, %d)", num_entries,
-          content::indexed_db::level_db::LevelDBCleanupScheduler::kDeferTime
-              .InMilliseconds())));
-
-  // Cleanup will be completed after a short delay.
-  EXPECT_TRUE(base::test::RunUntil([&]() {
-    return histograms.GetBucketCount(
-               "IndexedDB.LevelDB.InSessionCleanupVerificationEvent",
-               level_db::BackingStore::InSessionCleanupVerificationEvent::
-                   kMatchedSnapshot) > 0;
-  }));
-}
-
-// Regression test for crbug.com/413540372.
-// More details in `index_deletion_regression_tests.js`.
-IN_PROC_BROWSER_TEST_F(IndexedDBBrowserTestsWithCleanupScheduler,
-                       TransactionInterleavedWithSweeper) {
-  base::HistogramTester histograms;
-
-  const GURL kTestUrl =
-      GetTestUrl("indexeddb", "index_deletion_regression_tests.html");
-  EXPECT_TRUE(NavigateToURL(shell(), kTestUrl));
-
-  int num_entries = content::indexed_db::level_db::LevelDBCleanupScheduler::
-                        kTombstoneThreshold +
-                    1;
-  int delay_before_interleaved_updates =
-      content::indexed_db::level_db::LevelDBCleanupScheduler::kDeferTime
-          .InMilliseconds() +
-      100;
-  int delay_to_finish_sweeper =
-      content::indexed_db::level_db::LevelDBCleanupScheduler::kDeferTime
-          .InMilliseconds() *
-      5;
-
-  ASSERT_TRUE(ExecJs(
-      shell(), base::StringPrintf("runInterleavedTest(%d, %d, %d)", num_entries,
-                                  delay_before_interleaved_updates,
-                                  delay_to_finish_sweeper)));
-
-  // Make sure the clean up completes.
-  EXPECT_TRUE(base::test::RunUntil([&]() {
-    return histograms.GetBucketCount(
-               "IndexedDB.LevelDB.InSessionCleanupVerificationEvent",
-               level_db::BackingStore::InSessionCleanupVerificationEvent::
-                   kMatchedSnapshot) > 0;
-  }));
-
-  histograms.ExpectTotalCount("IndexedDB.LevelDB.InSessionCleanupSnapshotTime",
-                              2);
-  histograms.ExpectTotalCount(
-      "IndexedDB.LevelDB.InSessionCleanupVerificationEvent", 2);
-  histograms.ExpectBucketCount(
-      "IndexedDB.LevelDB.InSessionCleanupVerificationEvent",
-      level_db::BackingStore::InSessionCleanupVerificationEvent::
-          kCleanupStarted,
-      1);
-  histograms.ExpectBucketCount(
-      "IndexedDB.LevelDB.InSessionCleanupVerificationEvent",
-      level_db::BackingStore::InSessionCleanupVerificationEvent::
-          kMatchedSnapshot,
-      1);
-}
-
 class IndexedDBBrowserTestWithCorruptLevelDB : public
     IndexedDBBrowserTestWithPreexistingLevelDB {
   std::string EnclosingLevelDBDir() override { return "corrupt_leveldb"; }
@@ -1083,9 +1081,9 @@ IN_PROC_BROWSER_TEST_P(IndexedDBIncognitoTest, BlobHistograms) {
   const std::string_view suffix = IsIncognito() ? "InMemory" : "OnDisk";
 
   SimpleTest(GetTestUrl("indexeddb", "simple_blob_read.html"), shell_);
-  // LevelDB in-memory DBs don't log these histograms because they use a
-  // different code path for blobs.
-  int blob_event_count_expectation = (IsIncognito() && !using_sqlite_) ? 0 : 1;
+  // In-memory DBs don't log these histograms because they don't write blobs to
+  // the store.
+  int blob_event_count_expectation = IsIncognito() ? 0 : 1;
   histograms.ExpectBucketCount(
       base::StrCat({"IndexedDB.BackingStore.WriteBlobs.", suffix}),
       0 /*Status::Type::kOk*/, blob_event_count_expectation);
@@ -1166,6 +1164,29 @@ IN_PROC_BROWSER_TEST_F(IndexedDBBrowserTestWithSqliteErrorInjector,
   SqliteFileWithErrors::fail_values.get()->emplace("valueThatTriggersFailure",
                                                    SQLITE_FULL);
   SimpleTest(GetTestUrl("indexeddb", "disk_full_on_commit.html"));
+}
+
+// Fuchsia deletes the database rather than recovering it, so these recovery
+// tests are disabled there.
+#if BUILDFLAG(IS_FUCHSIA)
+#define MAYBE_CorruptIndexRecovers DISABLED_CorruptIndexRecovers
+#else
+#define MAYBE_CorruptIndexRecovers CorruptIndexRecovers
+#endif
+IN_PROC_BROWSER_TEST_F(IndexedDBBrowserTestWithSqlite,
+                       MAYBE_CorruptIndexRecovers) {
+  RunCorruptIndexRecoveryTest(/*concurrent_rw_txn=*/false);
+}
+#if BUILDFLAG(IS_FUCHSIA)
+#define MAYBE_CorruptIndexRecoversUnderConcurrentTransaction \
+  DISABLED_CorruptIndexRecoversUnderConcurrentTransaction
+#else
+#define MAYBE_CorruptIndexRecoversUnderConcurrentTransaction \
+  CorruptIndexRecoversUnderConcurrentTransaction
+#endif
+IN_PROC_BROWSER_TEST_F(IndexedDBBrowserTestWithSqlite,
+                       MAYBE_CorruptIndexRecoversUnderConcurrentTransaction) {
+  RunCorruptIndexRecoveryTest(/*concurrent_rw_txn=*/true);
 }
 
 std::unique_ptr<net::test_server::HttpResponse> ServePath(
@@ -1389,8 +1410,15 @@ INSTANTIATE_TEST_SUITE_P(/* no prefix */,
                                            "failTransactionCommit",
                                            "clearObjectStore"));
 
+// TODO(crbug.com/333921008): Flaky on Android.
+#if BUILDFLAG(IS_ANDROID)
+#define MAYBE_OperationOnCorruptedOpenDatabase \
+  DISABLED_OperationOnCorruptedOpenDatabase
+#else
+#define MAYBE_OperationOnCorruptedOpenDatabase OperationOnCorruptedOpenDatabase
+#endif
 IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTestWithCorruption,
-                       OperationOnCorruptedOpenDatabase) {
+                       MAYBE_OperationOnCorruptedOpenDatabase) {
   ASSERT_TRUE(embedded_test_server()->Started() ||
               embedded_test_server()->InitializeAndListen());
   const blink::StorageKey storage_key = blink::StorageKey::CreateFirstParty(
@@ -1405,7 +1433,6 @@ IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTestWithCorruption,
       ->proxy()
       ->UpdateOrCreateBucket(
           storage::BucketInitParams::ForDefaultBucket(storage_key),
-          base::SequencedTaskRunner::GetCurrentDefault(),
           base::BindLambdaForTesting(
               [&](storage::QuotaErrorOr<storage::BucketInfo> result) {
                 ASSERT_TRUE(result.has_value());
@@ -1557,10 +1584,19 @@ IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTest, ForceCloseReopen) {
   // Use IDB in the simplest way possible.
   GURL test_url = GetTestUrl("indexeddb", "database_test.html");
   SimpleTest(test_url);
+  ASSERT_TRUE(
+      ExecJs(shell(),
+             "window.dbClosed = new Promise(resolve => "
+             "db.addEventListener('close', () => setTimeout(resolve, 0), "
+             "{once: true}));",
+             EXECUTE_SCRIPT_NO_RESOLVE_PROMISES));
   // Forcibly close the bucket and delete the data while the page is still
   // active.
   DeleteBucketData(
       blink::StorageKey::CreateFirstParty(url::Origin::Create(test_url)));
+  // Wait for the renderer to process `ForcedClose()` and the subsequent
+  // `IDBFactory` Mojo disconnect before reopening.
+  ASSERT_TRUE(ExecJs(shell(), "window.dbClosed"));
   // Use IDB again through the same IDBFactory (`window.indexedDB`). This
   // re-creates the backing store.
   EXPECT_TRUE(ExecJs(shell(), "test()"));
@@ -1584,6 +1620,13 @@ IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTest, ShutdownWithRequests) {
 // Regression test for https://crbug.com/429974682
 IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTest, DeleteOpenUse) {
   SimpleTest(GetTestUrl("indexeddb", "delete_open_use.html"));
+}
+
+// Regression test for https://crbug.com/579841820
+IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTest,
+                       CursorPrefetchDeleteDuringUpgrade) {
+  SimpleTest(
+      GetTestUrl("indexeddb", "cursor_prefetch_delete_during_upgrade.html"));
 }
 
 // Regression test for https://crbug.com/475947902
@@ -1642,10 +1685,11 @@ IN_PROC_BROWSER_TEST_F(IndexedDBLevelDBOnlyTest, LargeValueReadBlobMissing) {
   histogram_tester.ExpectUniqueSample(
       "Storage.Blob.FileReaderLoader.FailureType2",
       kFailureTypeBackendReadError, kExpectedBucketCount);
-  histogram_tester.GetAllSamples("IndexedDB.LargeValueReadResult"),
+  EXPECT_THAT(
+      histogram_tester.GetAllSamples("IndexedDB.LargeValueReadResult"),
       testing::ElementsAre(
           base::Bucket(kFileErrorOK, kExpectedBucketCount),
-          base::Bucket(kFileErrorCodeNotFoundErr, kExpectedBucketCount));
+          base::Bucket(kFileErrorCodeNotFoundErr, kExpectedBucketCount)));
   histogram_tester.ExpectTotalCount("IndexedDB.WrappedBlobLoadTime", 1);
 }
 
@@ -1653,6 +1697,18 @@ IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTest, GetAllChunking) {
   GURL test_url = GetTestUrl("indexeddb", "get_all_chunking.html");
   SimpleTest(GURL(absl::StrFormat("%s?chunk_size=%i", test_url.spec(),
                                   blink::mojom::kIDBGetAllChunkSize)));
+}
+
+// Too slow on MSAN.
+#if defined(MEMORY_SANITIZER)
+#define MAYBE_GetAllLargeValues DISABLED_GetAllLargeValues
+#else
+#define MAYBE_GetAllLargeValues GetAllLargeValues
+#endif
+// Verifies that getAll() succeeds over an object store containing many large
+// values, testing platform limits. Regression test for crbug.com/523912081.
+IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTest, MAYBE_GetAllLargeValues) {
+  SimpleTest(GetTestUrl("indexeddb", "get_all_large_values.html"));
 }
 
 // Large values are NOT wrapped when using SQLite, but are wrapped when using
@@ -1688,18 +1744,13 @@ IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTest, LargeValueIsWrapped) {
     }
     ASSERT_FALSE(db_file.empty());
 
-    shell()->Close();
+    base::RunLoop closed;
+    GetControl().ForceClose(bucket_info.id, closed.QuitClosure());
+    closed.Run();
 
-    // We have to try to open the database multiple times because the files
-    // (both main DB file and -wal journal) may still be held open by the
-    // backing store.
-    std::unique_ptr<sql::Database> db;
-    ASSERT_TRUE(base::test::RunUntil([&db, &db_file]() {
-      db = std::make_unique<sql::Database>(sql::test::kTestTag);
-      return db->Open(db_file);
-    }));
-
-    sql::Statement s(db->GetUniqueStatement("SELECT COUNT(*) FROM blobs"));
+    sql::Database db(sql::test::kTestTag);
+    ASSERT_TRUE(db.Open(db_file));
+    sql::Statement s(db.GetUniqueStatement("SELECT COUNT(*) FROM blobs"));
     ASSERT_TRUE(s.Step());
     EXPECT_EQ(0, s.ColumnInt(0));
   } else {
@@ -1714,6 +1765,169 @@ IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTest, LargeValueIsWrapped) {
 // closed databases.
 IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTest, BucketDeletionDuringCleanup) {
   SimpleTest(GetTestUrl("indexeddb", "bucket_deletion_during_cleanup.html"));
+}
+
+// Regression test for crbug.com/588328253: FSA handle stored without origin
+// remains usable.
+IN_PROC_BROWSER_TEST_F(IndexedDBBrowserTestWithSqlite, ReadLegacyFsaHandle) {
+  base::ScopedAllowBlockingForTesting allow_blocking;
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath test_file = temp_dir.GetPath().AppendASCII("legacy.txt");
+  const std::string contents = "legacy file contents";
+  EXPECT_TRUE(base::WriteFile(test_file, contents));
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL test_url =
+      embedded_test_server()->GetURL("/indexeddb/legacy_fsa_handle.html");
+  EXPECT_TRUE(NavigateToURL(shell(), test_url));
+  StoragePartitionImpl* partition =
+      static_cast<StoragePartitionImpl*>(shell()
+                                             ->web_contents()
+                                             ->GetBrowserContext()
+                                             ->GetDefaultStoragePartition());
+  partition->GetFileSystemAccessManager()->SetFilePickerResultForTesting(
+      PathInfo(test_file));
+  EXPECT_TRUE(ExecJs(shell(), "storeHandle()"));
+
+  const blink::StorageKey storage_key =
+      blink::StorageKey::CreateFirstParty(url::Origin::Create(test_url));
+  ASSERT_OK_AND_ASSIGN(
+      const storage::BucketInfo bucket,
+      GetOrCreateBucket(
+          storage::BucketInitParams::ForDefaultBucket(storage_key)));
+  const base::FilePath database_path =
+      DatabaseFilePath(bucket.ToBucketLocator(), u"legacy-fsa");
+  base::test::TestFuture<void> closed;
+  GetControl().ForceClose(bucket.id, closed.GetCallback());
+  EXPECT_TRUE(closed.Wait());
+
+  // Rewrite the persisted token in the format used before origins were stored.
+  {
+    sql::Database database(
+        sql::DatabaseOptions().set_wal_mode(true).set_enable_triggers(true),
+        sql::test::kTestTag);
+    ASSERT_TRUE(database.Open(database_path));
+    int64_t row_id;
+    std::string serialized_handle;
+    {
+      sql::Statement statement(
+          database.GetUniqueStatement("SELECT row_id, bytes FROM blobs"));
+      ASSERT_TRUE(statement.Step());
+      row_id = statement.ColumnInt64(0);
+      FileSystemAccessHandleData data;
+      ASSERT_TRUE(
+          data.ParseFromString(base::as_string_view(statement.ColumnBlob(1))));
+      ASSERT_TRUE(data.has_local());
+      EXPECT_TRUE(data.local().has_origin());
+      data.mutable_local()->clear_origin();
+      EXPECT_TRUE(data.SerializeToString(&serialized_handle));
+      EXPECT_FALSE(statement.Step());
+      EXPECT_TRUE(statement.Succeeded());
+    }
+    sql::Statement statement(database.GetUniqueStatement(
+        "UPDATE blobs SET bytes = ? WHERE row_id = ?"));
+    statement.BindBlob(0, serialized_handle);
+    statement.BindInt64(1, row_id);
+    EXPECT_TRUE(statement.Run());
+    EXPECT_EQ(database.GetLastChangeCount(), 1);
+  }
+
+  // Reload to discard renderer-side handles, and read the legacy token from
+  // disk through IndexedDB and the real File System Access deserializer.
+  EXPECT_TRUE(NavigateToURL(shell(), test_url));
+  EXPECT_EQ(contents, EvalJs(shell(), "readFile()"));
+}
+
+// Regression test for https://crbug.com/576590782
+// Deleting a bucket while streaming from a Blob that was in an IndexedDB row
+// does not crash, and deletion completes (PathExists checks pass), and
+// throws a TypeError when script attempts to read from it again.
+IN_PROC_BROWSER_TEST_F(IndexedDBBrowserTestWithSqlite,
+                       BucketDeletionCancelsLegacyBlobRead) {
+  // Fit within one SQLite blob chunk, but exceed more than twice the streaming
+  // pipe's 2 MiB capacity so that reading the first chunk (which may drain up
+  // to 2 MiB from the pipe) still leaves the producer blocked on pipe capacity.
+  constexpr int kBlobSize = base::MiB(5).InBytes();
+  constexpr std::u16string_view kDatabaseName = u"legacy-blob-stream";
+  const GURL test_url =
+      GetTestUrl("indexeddb", "bucket_deletion_cancels_legacy_blob_read.html");
+  ASSERT_TRUE(NavigateToURL(shell(), test_url));
+  ASSERT_TRUE(ExecJs(
+      shell(), JsReplace("createDatabase($1, $2)", kDatabaseName, kBlobSize)));
+  const blink::StorageKey storage_key =
+      blink::StorageKey::CreateFirstParty(url::Origin::Create(test_url));
+  ASSERT_OK_AND_ASSIGN(
+      const storage::BucketInfo bucket,
+      GetOrCreateBucket(
+          storage::BucketInitParams::ForDefaultBucket(storage_key)));
+  const base::FilePath database_path =
+      DatabaseFilePath(bucket.ToBucketLocator(), kDatabaseName);
+  const base::FilePath sqlite_path = database_path.DirName();
+  const base::FilePath blob_directory =
+      sqlite::DatabaseConnection::GetLegacyBlobDirectory(database_path);
+
+  base::test::TestFuture<void> closed;
+  GetControl().ForceClose(bucket.id, closed.GetCallback());
+  ASSERT_TRUE(closed.Wait());
+
+  // Construct the on-disk state of a migrated store without relying on LevelDB
+  // or migration code: bytes live in a standalone file and the SQLite row has
+  // NULL bytes.
+  base::ScopedAllowBlockingForTesting allow_blocking;
+  base::FilePath blob_path;
+  {
+    sql::Database database(
+        sql::DatabaseOptions().set_wal_mode(true).set_enable_triggers(true),
+        sql::test::kTestTag);
+    ASSERT_TRUE(database.Open(database_path));
+    ASSERT_TRUE(base::CreateDirectory(blob_directory));
+    {
+      sql::Statement statement(
+          database.GetUniqueStatement("SELECT row_id, bytes FROM blobs"));
+      ASSERT_TRUE(statement.Step());
+      blob_path = blob_directory.AppendASCII(
+          absl::StrFormat("%" PRIx64, statement.ColumnInt64(0)));
+      base::span<const uint8_t> bytes = statement.ColumnBlob(1);
+      ASSERT_EQ(kBlobSize, bytes.size());
+      ASSERT_TRUE(base::WriteFile(blob_path, bytes));
+      ASSERT_FALSE(statement.Step());
+      ASSERT_TRUE(statement.Succeeded());
+    }
+    ASSERT_TRUE(database.Execute("UPDATE blobs SET bytes = NULL"));
+  }
+
+  base::HistogramTester histograms;
+  ASSERT_TRUE(NavigateToURL(shell(), test_url));
+  ASSERT_TRUE(ExecJs(shell(), JsReplace("openDatabase($1)", kDatabaseName)));
+  ASSERT_EQ(kBlobSize, base::GetFileSize(blob_path).value_or(-1));
+
+  // The blob exceeds twice the data pipe's capacity, so pausing the consumer
+  // after one chunk (at most 2 MiB), which can cause the browser to eagerly
+  // re-fill the pipe, still leaves the browser-side file read waiting for more
+  // pipe space.
+  const int first_chunk_size = EvalJs(shell(), "readFirstChunk()").ExtractInt();
+  ASSERT_GT(first_chunk_size, 0);
+  ASSERT_LT(first_chunk_size, kBlobSize);
+  histograms.ExpectUniqueSample("IndexedDB.SQLite.BlobServedFromLegacyFile",
+                                true, 1);
+  histograms.ExpectTotalCount("IndexedDB.BackingStore.ReadBlob.OnDisk", 0);
+
+  std::vector<base::FilePath> files;
+  base::FileEnumerator(sqlite_path, /*recursive=*/true,
+                       base::FileEnumerator::FILES)
+      .ForEach([&](const base::FilePath& path) { files.push_back(path); });
+
+  ASSERT_TRUE(DeleteBucketData(storage_key));
+  EXPECT_FALSE(base::PathExists(blob_path));
+  EXPECT_FALSE(base::PathExists(blob_directory));
+  EXPECT_FALSE(base::PathExists(sqlite_path));
+  for (const base::FilePath& path : files) {
+    EXPECT_FALSE(base::PathExists(path)) << path;
+  }
+
+  EXPECT_EQ("TypeError", EvalJs(shell(), "readUntilError()"));
+  EXPECT_LT(EvalJs(shell(), "getBytesRead()").ExtractInt(), kBlobSize);
 }
 
 // The blob key corruption test runs in a separate class to avoid corrupting
@@ -1800,20 +2014,58 @@ IN_PROC_BROWSER_TEST_P(IndexedDBIncognitoTest, DatabaseOutlivesConnection) {
              shell_);
 }
 
+IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTestWithDeduplication,
+                       SequentialDeduplication) {
+  NavigateToURLBlockUntilNavigationsComplete(
+      shell(), GetTestUrl("indexeddb", "dexie_leak_repro.html"), 1);
+
+  const blink::StorageKey kTestStorageKey = blink::StorageKey::CreateFirstParty(
+      url::Origin::Create(shell()->web_contents()->GetLastCommittedURL()));
+
+  // Run sequential leak of 5 connections
+  ASSERT_EQ("done", EvalJs(shell(), "runSequentialLeak(5)"));
+
+  uint64_t count = GetConnectionCount(kTestStorageKey, "repro_db_seq");
+  EXPECT_EQ(count, 1u);
+}
+
+IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTestWithDeduplication,
+                       ConcurrentDeduplication) {
+  NavigateToURLBlockUntilNavigationsComplete(
+      shell(), GetTestUrl("indexeddb", "dexie_leak_repro.html"), 1);
+
+  const blink::StorageKey kTestStorageKey = blink::StorageKey::CreateFirstParty(
+      url::Origin::Create(shell()->web_contents()->GetLastCommittedURL()));
+
+  // Run concurrent leak of 5 connections
+  ASSERT_EQ("done", EvalJs(shell(), "runConcurrentLeak(5)"));
+
+  uint64_t count = GetConnectionCount(kTestStorageKey, "repro_db_con");
+  EXPECT_EQ(count, 1u);
+}
+
 constexpr auto GetBackingStoreTestCaseName =
     [](const testing::TestParamInfo<bool>& info) {
       return info.param ? "WithSqlite" : "WithLevelDb";
     };
 
+constexpr auto GetDeduplicationTestCaseName =
+    [](const testing::TestParamInfo<std::tuple<bool, bool>>& info) {
+      return base::StrCat(
+          {std::get<0>(info.param) ? "WithSqlite" : "WithLevelDb", "_",
+           std::get<1>(info.param) ? "DeduplicationEnabled"
+                                   : "DeduplicationDisabled"});
+    };
+
 INSTANTIATE_TEST_SUITE_P(All,
                          IndexedDBBrowserTest,
-                         testing::Bool(),
-                         GetBackingStoreTestCaseName);
+                         testing::Combine(testing::Bool(), testing::Bool()),
+                         GetDeduplicationTestCaseName);
 
 INSTANTIATE_TEST_SUITE_P(All,
                          IndexedDBBrowserTestWithLowQuota,
-                         testing::Bool(),
-                         GetBackingStoreTestCaseName);
+                         testing::Combine(testing::Bool(), testing::Bool()),
+                         GetDeduplicationTestCaseName);
 
 INSTANTIATE_TEST_SUITE_P(
     All,
@@ -1824,6 +2076,11 @@ INSTANTIATE_TEST_SUITE_P(
           {std::get<0>(info.param) ? "WithSqlite" : "WithLevelDb", "_",
            std::get<1>(info.param) ? "Incognito" : "Regular"});
     });
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         IndexedDBBrowserTestWithDeduplication,
+                         testing::Bool(),
+                         GetBackingStoreTestCaseName);
 
 }  // namespace
 }  // namespace content::indexed_db

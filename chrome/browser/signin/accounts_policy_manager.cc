@@ -7,13 +7,15 @@
 #include <string>
 
 #include "base/auto_reset.h"
-#include "base/debug/stack_trace.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/notreached.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/policy/browser_signin_policy_handler.h"
+#include "chrome/browser/policy/profile_policy_connector.h"
 #include "chrome/browser/profiles/delete_profile_helper.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
@@ -24,8 +26,6 @@
 #include "chrome/browser/signin/chrome_signin_client_factory.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/signin/signin_util.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -38,6 +38,10 @@
 #include "chrome/browser/ui/webui/signin/signin_utils_desktop.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/policy/core/common/features.h"
+#include "components/policy/core/common/policy_map.h"
+#include "components/policy/core/common/policy_namespace.h"
+#include "components/policy/core/common/policy_service.h"
+#include "components/policy/policy_constants.h"
 #include "components/prefs/pref_service.h"
 #include "components/profile_metrics/browser_profile_type.h"
 #include "components/signin/public/base/consent_level.h"
@@ -69,8 +73,8 @@ class AccountsPolicyManager::DeleteProfileDialogManager
   void PresentDialogOnAllBrowserWindows(
       Profile* profile,
       bool auto_confirm_profile_deletion_for_testing) {
-    DCHECK(profile);
-    DCHECK(profile_path_.empty());
+    CHECK(profile, base::NotFatalUntil::M162);
+    CHECK(profile_path_.empty(), base::NotFatalUntil::M162);
     profile_path_ = profile->GetPath();
 
     if (auto_confirm_profile_deletion_for_testing) {
@@ -86,14 +90,16 @@ class AccountsPolicyManager::DeleteProfileDialogManager
         ProfileBrowserCollection::GetForProfile(profile);
     browser_collection_observation_.Observe(browser_collection);
     // Find the last active browser window for the profile.
-    Browser* active_browser = chrome::FindLastActiveWithProfile(profile);
+    BrowserWindowInterface* const active_browser =
+        ProfileBrowserCollection::GetForProfile(profile)
+            ->GetLastActiveBrowser();
     if (active_browser) {
       OnBrowserActivated(active_browser);
     }
   }
 
   void OnBrowserActivated(BrowserWindowInterface* browser) override {
-    DCHECK(!profile_path_.empty());
+    CHECK(!profile_path_.empty(), base::NotFatalUntil::M162);
     if (profile_path_ != browser->GetProfile()->GetPath()) {
       return;
     }
@@ -151,7 +157,8 @@ class AccountsPolicyManager::DeleteProfileDialogManager
     }
 
     // Show the dialog.
-    DCHECK(active_browser_->GetWindow()->GetNativeWindow());
+    CHECK(active_browser_->GetWindow()->GetNativeWindow(),
+          base::NotFatalUntil::M162);
     chrome::MessageBoxResult result = chrome::ShowWarningMessageBoxSync(
         active_browser_->GetWindow()->GetNativeWindow(),
         l10n_util::GetStringUTF16(IDS_PROFILE_WILL_BE_DELETED_DIALOG_TITLE),
@@ -200,8 +207,8 @@ class AccountsPolicyManager::DeleteProfileDialogManager
 
 AccountsPolicyManager::AccountsPolicyManager(Profile* profile)
     : profile_(profile) {
-  DCHECK(profile_);
-  DCHECK(!profile_->IsOffTheRecord());
+  CHECK(profile_, base::NotFatalUntil::M162);
+  CHECK(!profile_->IsOffTheRecord(), base::NotFatalUntil::M162);
   Initialize();
 }
 
@@ -270,8 +277,41 @@ void AccountsPolicyManager::EnsurePrimaryAccountAllowedForProfile(
     return;
   }
 
-  if (ChromeSigninClientFactory::GetForProfile(profile)
-          ->IsClearPrimaryAccountAllowed()) {
+  if (signin_ui_error.type() == SigninUIError::Type::kSigninCookiesDisallowed) {
+    // Ignore cookie errors for profile deletion. Deleting the profile because
+    // cookies are blocked would be very surprising for the user, and is not
+    // absolutely required. Even though new sign-ins are disallowed, existing
+    // sessions can remain.
+    return;
+  }
+
+  const bool is_clear_primary_account_allowed =
+      ChromeSigninClientFactory::GetForProfile(profile)
+          ->IsClearPrimaryAccountAllowed();
+
+  if (signin_ui_error.type() == SigninUIError::Type::kSigninDisallowed &&
+      profile->GetProfilePolicyConnector() &&
+      profile->GetProfilePolicyConnector()->policy_service()) {
+    const policy::PolicyMap& policies =
+        profile->GetProfilePolicyConnector()->policy_service()->GetPolicies(
+            policy::PolicyNamespace(policy::POLICY_DOMAIN_CHROME,
+                                    std::string()));
+    const policy::PolicyMap::Entry* entry =
+        policies.Get(policy::key::kBrowserSignin);
+    const base::Value* entry_value =
+        entry ? entry->value(base::Value::Type::INTEGER) : nullptr;
+    if (entry && entry->scope == policy::POLICY_SCOPE_USER && entry_value &&
+        entry_value->GetInt() ==
+            static_cast<int>(policy::BrowserSigninMode::kDisabled)) {
+      base::UmaHistogramEnumeration(
+          "Enterprise.BrowserSignin.UserScope.SignoutAction",
+          is_clear_primary_account_allowed
+              ? BrowserSigninUserScopeSignoutAction::kSignedOut
+              : BrowserSigninUserScopeSignoutAction::kDeleteProfilePrompted);
+    }
+  }
+
+  if (is_clear_primary_account_allowed) {
     // Force clear the primary account if it is no longer allowed and if sign
     // out is allowed.
     auto* primary_account_mutator =
@@ -315,7 +355,6 @@ void AccountsPolicyManager::EnsurePrimaryAccountAllowedForProfile(
           << profile->GetPrefs()->IsManagedPreference(prefs::kSigninAllowed)
           << "), SigninLevel=" << signin_level << ", ProfileType="
           << static_cast<int>(profile_metrics::GetBrowserProfileType(profile));
-      LOG(WARNING) << base::debug::StackTrace().ToString();
     }
 
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
@@ -342,10 +381,11 @@ void AccountsPolicyManager::ShowDeleteProfileDialog(Profile* profile,
 void AccountsPolicyManager::OnUserConfirmedProfileDeletion(
     DeleteProfileDialogManager* dialog_manager,
     base::FilePath profile_path) {
-  DCHECK_EQ(delete_profile_dialog_manager_.get(), dialog_manager);
+  CHECK_EQ(delete_profile_dialog_manager_.get(), dialog_manager,
+           base::NotFatalUntil::M162);
   delete_profile_dialog_manager_.reset();
 
-  DCHECK(profiles::IsMultipleProfilesEnabled());
+  CHECK(profiles::IsMultipleProfilesEnabled(), base::NotFatalUntil::M162);
 
   g_browser_process->profile_manager()
       ->GetDeleteProfileHelper()
@@ -379,10 +419,10 @@ void AccountsPolicyManager::RemoveUnallowedAccounts() {
   auto* accounts_mutator = identity_manager->GetAccountsMutator();
   for (const auto& account : accounts) {
     if (!signin_util::IsAccountExemptedFromEnterpriseProfileSeparation(
-            profile_, account.email) &&
-        account.account_id != primary_account_id) {
+            profile_, account.GetEmail()) &&
+        account.GetAccountId() != primary_account_id) {
       accounts_mutator->RemoveAccount(
-          account.account_id,
+          account.GetAccountId(),
           signin_metrics::SourceForRefreshTokenOperation::
               kEnterprisePolicy_AccountNotAllowedInContentArea);
     }

@@ -23,9 +23,11 @@
 #include "components/feed/core/v2/public/stream_type.h"
 #include "components/feed/core/v2/public/types.h"
 #include "components/variations/variations_ids_provider.h"
+#include "third_party/jni_zero/default_conversions.h"
+#include "third_party/jni_zero/jni_zero.h"
 #include "url/android/gurl_android.h"
 
-// Must come after all headers that specialize FromJniType() / ToJniType().
+// Must come after headers that provide symbols used by @JniType.
 #include "chrome/browser/feed/android/jni_headers/FeedSurfaceRendererBridge_jni.h"
 
 using base::android::JavaRef;
@@ -47,49 +49,25 @@ SurfaceId FromJavaSurfaceId(int32_t surface_id) {
 
 }  // namespace
 
-static int64_t JNI_FeedSurfaceRendererBridge_Init(
+static jni_zero::JniUniquePtr<FeedSurfaceRendererBridge>
+JNI_FeedSurfaceRendererBridge_Init(
     JNIEnv* env,
     const JavaRef<jobject>& j_this,
     Profile* profile,
     int32_t stream_kind,
-    int64_t native_feed_reliability_logging_bridge) {
-  return reinterpret_cast<intptr_t>(new FeedSurfaceRendererBridge(
-      j_this, profile, stream_kind, std::string(),
-      reinterpret_cast<FeedReliabilityLoggingBridge*>(
-          native_feed_reliability_logging_bridge),
-      (int)SingleWebFeedEntryPoint::kOther));
-}
-
-static int64_t JNI_FeedSurfaceRendererBridge_InitWebFeed(
-    JNIEnv* env,
-    const JavaRef<jobject>& j_this,
-    Profile* profile,
-    const JavaRef<jbyteArray>& j_web_feed_id,
-    int64_t native_feed_reliability_logging_bridge,
-    int32_t j_entry_point) {
-  std::string web_feed_id;
-  base::android::JavaByteArrayToString(env, j_web_feed_id, &web_feed_id);
-  return reinterpret_cast<intptr_t>(new FeedSurfaceRendererBridge(
-      j_this, profile, static_cast<int32_t>(StreamKind::kSingleWebFeed),
-      web_feed_id,
-      reinterpret_cast<FeedReliabilityLoggingBridge*>(
-          native_feed_reliability_logging_bridge),
-      j_entry_point));
+    FeedReliabilityLoggingBridge* reliability_logging_bridge) {
+  return jni_zero::MakeUnique<FeedSurfaceRendererBridge>(
+      j_this, profile, stream_kind, reliability_logging_bridge);
 }
 
 FeedSurfaceRendererBridge::FeedSurfaceRendererBridge(
     const JavaRef<jobject>& j_this,
     Profile* profile,
     int32_t stream_kind,
-    std::string web_feed_id,
-    FeedReliabilityLoggingBridge* reliability_logging_bridge,
-    int32_t feed_entry_point)
+    FeedReliabilityLoggingBridge* reliability_logging_bridge)
     : feed_stream_api_(nullptr),
       reliability_logging_bridge_(reliability_logging_bridge) {
   java_ref_.Reset(j_this);
-
-  auto single_web_feed_entry_point =
-      static_cast<SingleWebFeedEntryPoint>(feed_entry_point);
 
   feed_stream_api_ = GetFeedApi(profile);
   if (!feed_stream_api_) {
@@ -97,9 +75,7 @@ FeedSurfaceRendererBridge::FeedSurfaceRendererBridge(
   }
 
   surface_id_ = feed_stream_api_->CreateSurface(
-      StreamType(static_cast<StreamKind>(stream_kind), std::move(web_feed_id),
-                 single_web_feed_entry_point),
-      single_web_feed_entry_point);
+      StreamType(static_cast<StreamKind>(stream_kind)));
 }
 
 FeedSurfaceRendererBridge::~FeedSurfaceRendererBridge() {
@@ -109,10 +85,6 @@ FeedSurfaceRendererBridge::~FeedSurfaceRendererBridge() {
     }
     feed_stream_api_->DestroySurface(surface_id_);
   }
-}
-
-void FeedSurfaceRendererBridge::Destroy(JNIEnv* env) {
-  delete this;
 }
 
 ReliabilityLoggingBridge&
@@ -234,17 +206,15 @@ void FeedSurfaceRendererBridge::SurfaceClosed(JNIEnv* env) {
 }
 
 static void JNI_FeedSurfaceRendererBridge_ReportOpenAction(
-    JNIEnv* env,
     Profile* profile,
     int32_t surface_id,
-    const JavaRef<jobject>& j_url,
+    const GURL& url,
     const std::string& slice_id,
     int action_type) {
   FeedApi* feed_api = GetFeedApi(profile);
   if (!feed_api) {
     return;
   }
-  GURL url = url::GURLAndroid::ToNativeGURL(env, j_url);
   feed_api->ReportOpenAction(url, FromJavaSurfaceId(surface_id), slice_id,
                              static_cast<OpenActionType>(action_type));
 }
@@ -263,19 +233,14 @@ static void JNI_FeedSurfaceRendererBridge_ReportOpenVisitComplete(
 }
 
 static void JNI_FeedSurfaceRendererBridge_UpdateUserProfileOnLinkClick(
-    JNIEnv* env,
     Profile* profile,
-    const base::android::JavaRef<jobject>& j_url,
-    const base::android::JavaRef<jlongArray>& entity_mids) {
+    const GURL& url,
+    const std::vector<int64_t>& entity_mids) {
   FeedApi* feed_api = GetFeedApi(profile);
   if (!feed_api) {
     return;
   }
-  GURL url = url::GURLAndroid::ToNativeGURL(env, j_url);
-  std::vector<int64_t> entities_mids_vector;
-  base::android::JavaLongArrayToInt64Vector(env, entity_mids,
-                                            &entities_mids_vector);
-  feed_api->UpdateUserProfileOnLinkClick(url, entities_mids_vector);
+  feed_api->UpdateUserProfileOnLinkClick(url, entity_mids);
 }
 
 static void JNI_FeedSurfaceRendererBridge_ReportSliceViewed(

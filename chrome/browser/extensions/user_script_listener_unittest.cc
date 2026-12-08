@@ -17,6 +17,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/threading/thread.h"
 #include "build/chromeos_buildflags.h"
+#include "chrome/browser/extensions/extension_management.h"
 #include "chrome/browser/extensions/scoped_test_mv2_enabler.h"
 #include "chrome/browser/extensions/test_extension_system.h"
 #include "chrome/common/chrome_paths.h"
@@ -38,7 +39,7 @@
 #include "extensions/browser/scripting_utils.h"
 #include "extensions/browser/test_extension_registry_observer.h"
 #include "extensions/browser/unpacked_installer.h"
-#include "extensions/common/extension_features.h"
+#include "extensions/buildflags/buildflags.h"
 #include "extensions/common/url_pattern_set.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -47,16 +48,18 @@
 #include "components/user_manager/scoped_user_manager.h"
 #endif
 
-using content::NavigationThrottle;
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
 namespace extensions {
 
 namespace {
 
+using ::content::NavigationThrottle;
+
 const char kMatchingUrl[] = "http://google.com/";
 const char kMatchingPrefsUrl[] = "http://prefs.com/";
 const char kNotMatchingUrl[] = "http://example.com/";
-const ExtensionId kTestExtensionId = "behllobkkfkfnphdnhnkndlbkcpglgmj";
+const char kTestExtensionId[] = "behllobkkfkfnphdnhnkndlbkcpglgmj";
 
 // Yoinked from manifest_unittest.cc.
 std::optional<base::DictValue> LoadManifestFile(const base::FilePath path,
@@ -88,23 +91,17 @@ scoped_refptr<Extension> LoadExtension(const std::string& filename,
                            *manifest, Extension::NO_FLAGS, error);
 }
 
-}  // namespace
-
 class UserScriptListenerTest : public testing::Test {
  public:
   UserScriptListenerTest()
       : task_environment_(content::BrowserTaskEnvironment::IO_MAINLOOP),
-        profile_manager_(
-            new TestingProfileManager(TestingBrowserProcess::GetGlobal())) {
-    // Allow unpacked extensions without developer mode for testing.
-    scoped_feature_list_.InitAndDisableFeature(
-        extensions_features::kExtensionDisableUnsupportedDeveloper);
-  }
-
-  ~UserScriptListenerTest() override = default;
+        profile_manager_(std::make_unique<TestingProfileManager>(
+            TestingBrowserProcess::GetGlobal())) {}
 
   UserScriptListenerTest(const UserScriptListenerTest&) = delete;
   UserScriptListenerTest& operator=(const UserScriptListenerTest&) = delete;
+
+  ~UserScriptListenerTest() override = default;
 
   void SetUp() override {
 #if BUILDFLAG(IS_CHROMEOS)
@@ -117,6 +114,8 @@ class UserScriptListenerTest : public testing::Test {
     listener_ = std::make_unique<UserScriptListener>();
     profile_ = profile_manager_->CreateTestingProfile("test-profile");
     ASSERT_TRUE(profile_);
+    allow_unpacked_without_developer_mode_ =
+        ExtensionManagement::AllowUnpackedWithoutDeveloperModeForTesting();
     TestExtensionSystem* test_extension_system =
         static_cast<TestExtensionSystem*>(ExtensionSystem::Get(profile_));
     test_extension_system->CreateExtensionService(
@@ -179,7 +178,6 @@ class UserScriptListenerTest : public testing::Test {
                                               persistent_urls);
   }
 
-  base::test::ScopedFeatureList scoped_feature_list_;
   content::BrowserTaskEnvironment task_environment_;
   content::RenderViewHostTestEnabler rvh_test_enabler_;
   std::unique_ptr<TestingProfileManager> profile_manager_;
@@ -193,9 +191,8 @@ class UserScriptListenerTest : public testing::Test {
   // TODO(https://crbug.com/40804030): Migrate this to only rely on MV3
   // extensions.
   ScopedTestMV2Enabler mv2_enabler_;
+  std::optional<base::AutoReset<bool>> allow_unpacked_without_developer_mode_;
 };
-
-namespace {
 
 TEST_F(UserScriptListenerTest, DelayAndUpdate) {
   LoadTestExtension();

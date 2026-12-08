@@ -27,15 +27,6 @@ chromium-metrics-reviews@google.com.
   <variant name="PassthroughProgramCache"/>
 </variants>
 
-<variants name="ExoSurfaceCodePaths">
-  <variant name="AppendContentsToFrame"/>
-  <variant name="ForceRGBAForOpaque"/>
-  <variant name="Occluded"/>
-  <variant name="ProtectedVideoType"/>
-  <variant name="SolidColorDrawQuad"/>
-  <variant name="TextureDrawQuad"/>
-</variants>
-
 <variants name="GpuPersistentCacheType">
   <variant name="Ganesh"/>
   <variant name="GraphiteDawn"/>
@@ -60,6 +51,20 @@ chromium-metrics-reviews@google.com.
   <variant name="ThreeDisplays"/>
   <variant name="TwoDisplays"/>
 </variants>
+
+<!-- LINT.IfChange(PendingCommandsRange) -->
+
+<variants name="PendingCommandsRange">
+  <variant name="1KTo10K" summary="between 1,000 and 9,999 pending commands"/>
+  <variant name="10KTo100K"
+      summary="between 10,000 and 99,999 pending commands"/>
+  <variant name="100KTo500K"
+      summary="between 100,000 and 499,999 pending commands"/>
+  <variant name="Over500K" summary="500,000 or more pending commands"/>
+  <variant name="Under1K" summary="fewer than 1,000 pending commands"/>
+</variants>
+
+<!-- LINT.ThenChange(//gpu/command_buffer/service/graphite_shared_context.cc:PendingCommandsRange) -->
 
 <variants name="ShaderType">
   <variant name="Compute" summary="compute"/>
@@ -112,7 +117,7 @@ chromium-metrics-reviews@google.com.
 </variants>
 
 <histogram name="ConfigureDisplays.External.Modeset.AttemptSucceeded"
-    enum="BooleanSuccess" expires_after="2027-01-21">
+    enum="BooleanSuccess" expires_after="2027-03-28">
   <owner>gildekel@chromium.org</owner>
   <owner>chromeos-gfx-display@chromium.org</owner>
   <summary>
@@ -125,7 +130,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ConfigureDisplays.External.Modeset.FinalStatus"
-    enum="BooleanSuccess" expires_after="2027-01-21">
+    enum="BooleanSuccess" expires_after="2027-03-28">
   <owner>gildekel@chromium.org</owner>
   <owner>chromeos-gfx-display@chromium.org</owner>
   <summary>
@@ -137,7 +142,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ConfigureDisplays.Internal.Modeset.AttemptSucceeded"
-    enum="BooleanSuccess" expires_after="2027-01-21">
+    enum="BooleanSuccess" expires_after="2027-04-25">
   <owner>gildekel@chromium.org</owner>
   <owner>chromeos-gfx-display@chromium.org</owner>
   <summary>
@@ -151,7 +156,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ConfigureDisplays.Internal.Modeset.FinalStatus"
-    enum="BooleanSuccess" expires_after="2027-01-21">
+    enum="BooleanSuccess" expires_after="2027-03-28">
   <owner>gildekel@chromium.org</owner>
   <owner>chromeos-gfx-display@chromium.org</owner>
   <summary>
@@ -163,7 +168,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ConfigureDisplays.Modeset.FinalTaskStatus"
-    enum="ConfigureDisplaysTaskStatus" expires_after="2027-01-21">
+    enum="ConfigureDisplaysTaskStatus" expires_after="2027-03-28">
   <owner>gildekel@chromium.org</owner>
   <owner>chromeos-gfx-display@chromium.org</owner>
   <summary>
@@ -179,7 +184,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ConfigureDisplays.Modeset.MstExternalDisplaysCount"
-    units="count" expires_after="2027-01-21">
+    units="count" expires_after="2027-03-28">
   <owner>gildekel@chromium.org</owner>
   <owner>chromeos-gfx-display@chromium.org</owner>
   <summary>
@@ -190,7 +195,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ConfigureDisplays.Modeset.MstExternalDisplaysPercentage"
-    units="%" expires_after="2027-01-21">
+    units="%" expires_after="2027-03-28">
   <owner>gildekel@chromium.org</owner>
   <owner>chromeos-gfx-display@chromium.org</owner>
   <summary>
@@ -226,7 +231,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ConfigureDisplays.Modeset.TotalExternalDisplaysCount"
-    units="count" expires_after="2027-01-21">
+    units="count" expires_after="2027-03-28">
   <owner>gildekel@chromium.org</owner>
   <owner>chromeos-gfx-display@chromium.org</owner>
   <summary>
@@ -237,7 +242,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ConfigureDisplays.{Connection}.Modeset.Success.RefreshRate"
-    units="Hz" expires_after="2027-01-21">
+    units="Hz" expires_after="2027-03-28">
   <owner>gildekel@chromium.org</owner>
   <owner>chromeos-gfx-display@chromium.org</owner>
   <summary>
@@ -251,7 +256,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ConfigureDisplays.{Connection}.Modeset.{Report}.Resolution"
-    enum="DisplayResolution" expires_after="2027-01-21">
+    enum="DisplayResolution" expires_after="2027-03-28">
   <owner>gildekel@chromium.org</owner>
   <owner>chromeos-gfx-display@chromium.org</owner>
   <summary>{Connection} {Report}</summary>
@@ -323,7 +328,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.Android.HasEGLDupNativeFenceFunction" enum="Boolean"
-    expires_after="2026-08-09">
+    expires_after="2027-02-14">
   <owner>boliu@chromium.org</owner>
   <owner>vasilyt@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@google.com</owner>
@@ -347,7 +352,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.ANGLE.D3D11FeatureLevel" enum="D3DFeatureLevel"
-    expires_after="2026-07-05">
+    expires_after="2027-03-28">
   <owner>geofflang@google.com</owner>
   <owner>angle-team@google.com</owner>
   <summary>
@@ -394,14 +399,17 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.ANGLE.D3DShaderBlobSizeKB" units="KB"
-    expires_after="2025-01-05">
+    expires_after="2027-02-14">
   <owner>geofflang@chromium.org</owner>
   <owner>angle-team@google.com</owner>
-  <summary>The size of compiled D3D shader bytecode.</summary>
+  <summary>
+    The size of compiled D3D shader bytecode. NOTE: metric expired from
+    2025-01-05 to 2026-10-21.
+  </summary>
 </histogram>
 
 <histogram name="GPU.ANGLE.D3DShaderCompilationTimeUs" units="microseconds"
-    expires_after="2026-08-09">
+    expires_after="2027-04-18">
   <owner>geofflang@chromium.org</owner>
   <owner>angle-team@google.com</owner>
   <summary>
@@ -412,7 +420,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.ANGLE.MetalShaderCompilationTimeUs" units="microseconds"
-    expires_after="2026-07-26">
+    expires_after="2027-04-11">
   <owner>geofflang@chromium.org</owner>
   <owner>angle-team@google.com</owner>
   <summary>
@@ -439,7 +447,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.ANGLECanEmulateGLES3" enum="BooleanANGLECanEmulateGLES3"
-    expires_after="2026-07-12">
+    expires_after="2027-03-21">
   <owner>blundell@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@google.com</owner>
   <summary>
@@ -465,13 +473,17 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.BlocklistFeatureTestResults.{GPUBlocklistPerFeature}"
-    enum="GPUBlocklistFeatureTestResults" expires_after="2026-07-26">
+    enum="GPUBlocklistFeatureTestResults" expires_after="2028-04-27">
   <owner>vmiura@chromium.org</owner>
   <owner>kylechar@chromium.org</owner>
+  <owner>arthursonzogni@chromium.org</owner>
+  <owner>cwallez@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
-    Counts number of browser invocations for which a GPU feature is
-    allowed/blocklisted/disabled.
+    Status of {GPUBlocklistPerFeature}. Recorded once per feature after each GPU
+    process launch (including relaunches) or fallback to software compositing.
+    See gpu::ComputeGpuFeatureInfo() and UpdateFeatureStats() in
+    content/browser/gpu/gpu_data_manager_impl_private.cc for bucket precedence.
   </summary>
   <token key="GPUBlocklistPerFeature">
     <variant name="Accelerated2dCanvas" summary="Accelerated2dCanvas"/>
@@ -507,7 +519,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.CompoundImageBacking.ContentSync.DestBackingType"
-    enum="SharedImageBackingType" expires_after="2027-02-09">
+    enum="SharedImageBackingType" expires_after="2027-04-11">
   <owner>vikassoni@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -517,20 +529,8 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="GPU.CompoundImageBacking.ContentSync.InitialSharedImageUsage"
-    units="SharedImageUsage" expires_after="2027-02-09">
-  <owner>vikassoni@chromium.org</owner>
-  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
-  <summary>
-    Records the initial SharedImageUsage of the CompoundImageBacking when a
-    content synchronization (copy) occurs. This helps identify if specific
-    initial usage configurations are prone to excessive copying. Recorded as a
-    sparse histogram of the usage bitmask.
-  </summary>
-</histogram>
-
 <histogram name="GPU.CompoundImageBacking.ContentSync.Reason"
-    enum="ContentSyncReason" expires_after="2027-02-09">
+    enum="ContentSyncReason" expires_after="2027-04-11">
   <owner>vikassoni@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -541,7 +541,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.CompoundImageBacking.ContentSync.SourceBackingType"
-    enum="SharedImageBackingType" expires_after="2027-02-09">
+    enum="SharedImageBackingType" expires_after="2027-04-11">
   <owner>vikassoni@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -552,7 +552,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.CompoundImageBacking.ContentSync.Success"
-    enum="BooleanSuccess" expires_after="2027-02-09">
+    enum="BooleanSuccess" expires_after="2027-04-11">
   <owner>vikassoni@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -563,7 +563,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.CompoundImageBacking.ContentSync.TriggeringAccessStream"
-    enum="SharedImageAccessStream" expires_after="2027-02-09">
+    enum="SharedImageAccessStream" expires_after="2027-04-11">
   <owner>vikassoni@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -573,8 +573,50 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="GPU.CompoundImageBacking.ContentSync.{CopyType}.CopyInfo"
+    units="encoded_copy_info" expires_after="2027-04-11">
+  <owner>vikassoni@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <summary>
+    Records the combined source backing type, destination backing type, and
+    triggering access stream for a {CopyType} content synchronization (copy)
+    operation within CompoundImageBacking. Recorded as a sparse histogram of the
+    decimal value `src_type * 10000 + dst_type * 100 + stream` (`SSDDAA`), where
+    `SS` and `DD` are `SharedImageBackingType` values and `AA` is the
+    `SharedImageAccessStream` value.
+  </summary>
+  <token key="CopyType">
+    <variant name="Dynamic"
+        summary="copy where the source and/or destination backing was
+                 dynamically allocated"/>
+    <variant name="Static"
+        summary="copy solely between initial static or lazily created
+                 backings"/>
+  </token>
+</histogram>
+
+<histogram
+    name="GPU.CompoundImageBacking.ContentSync.{CopyType}.InitialSharedImageUsage"
+    units="SharedImageUsage" expires_after="2027-04-11">
+  <owner>vikassoni@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <summary>
+    Records the initial SharedImageUsage of the CompoundImageBacking when a
+    {CopyType} content synchronization (copy) occurs. Recorded as a sparse
+    histogram of the usage bitmask.
+  </summary>
+  <token key="CopyType">
+    <variant name="Dynamic"
+        summary="copy where the source and/or destination backing was
+                 dynamically allocated"/>
+    <variant name="Static"
+        summary="copy solely between initial static or lazily created
+                 backings"/>
+  </token>
+</histogram>
+
 <histogram name="GPU.CompoundImageBacking.DynamicAllocation.AccessStream"
-    enum="SharedImageAccessStream" expires_after="2027-02-09">
+    enum="SharedImageAccessStream" expires_after="2027-04-11">
   <owner>vikassoni@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -585,7 +627,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.CompoundImageBacking.DynamicAllocation.BackingType"
-    enum="SharedImageBackingType" expires_after="2027-02-09">
+    enum="SharedImageBackingType" expires_after="2027-04-11">
   <owner>vikassoni@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -596,8 +638,32 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram
+    name="GPU.CompoundImageBacking.DynamicAllocation.HasSharedMemoryBacking"
+    enum="Boolean" expires_after="2027-04-11">
+  <owner>vikassoni@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <summary>
+    Records whether the CompoundImageBacking was created with a shared memory
+    backing when a dynamic backing allocation occurs.
+  </summary>
+</histogram>
+
+<histogram
+    name="GPU.CompoundImageBacking.DynamicAllocation.IncompatibleExistingBackingType"
+    enum="SharedImageBackingType" expires_after="2027-04-11">
+  <owner>vikassoni@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <summary>
+    Records the SharedImageBackingType of the existing element in
+    CompoundImageBacking that was incompatible with the requested access stream
+    and parameters (returned false from SupportsAccess), triggering a dynamic
+    backing allocation.
+  </summary>
+</histogram>
+
+<histogram
     name="GPU.CompoundImageBacking.DynamicAllocation.InitialSharedImageUsage"
-    units="SharedImageUsage" expires_after="2027-02-09">
+    units="SharedImageUsage" expires_after="2027-04-11">
   <owner>vikassoni@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -608,8 +674,30 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="GPU.CompoundImageBacking.DynamicAllocation.IsTransientBacking"
+    enum="Boolean" expires_after="2027-04-11">
+  <owner>vikassoni@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <summary>
+    Records whether a dynamically allocated backing in CompoundImageBacking is
+    transient (owned by the representation and destroyed after access) or
+    retained permanently in the compound backing's elements list.
+  </summary>
+</histogram>
+
+<histogram name="GPU.CompoundImageBacking.DynamicAllocation.Success"
+    enum="BooleanSuccess" expires_after="2027-04-11">
+  <owner>vikassoni@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <summary>
+    Records whether dynamic backing allocation succeeded when
+    CompoundImageBacking attempted to allocate a new backing for an access
+    stream not supported by existing elements.
+  </summary>
+</histogram>
+
 <histogram name="GPU.CompoundImageBacking.TotalElementsAllocated"
-    units="elements" expires_after="2027-02-09">
+    units="elements" expires_after="2027-04-11">
   <owner>vikassoni@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -621,7 +709,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.ContextLost.{ContextType}" enum="ContextLostReason"
-    expires_after="2026-07-05">
+    expires_after="2027-04-11">
   <owner>jonross@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -644,6 +732,8 @@ chromium-metrics-reviews@google.com.
         summary="A renderer compositor GPU command buffer context"/>
     <variant name="RendererMainThread"
         summary="A renderer shared main thread GPU command buffer context"/>
+    <variant name="RendererMediaWorker"
+        summary="A renderer media worker GPU command buffer context"/>
     <variant name="RendererRasterWorker"
         summary="A renderer raster worker GPU command buffer context"/>
     <variant name="Unknown"
@@ -663,8 +753,25 @@ chromium-metrics-reviews@google.com.
   </token>
 </histogram>
 
+<histogram name="GPU.CreateSharedWorkerContextProvider.Duration.{Result}"
+    units="ms" expires_after="2027-04-24">
+  <owner>sisidovski@chromium.org</owner>
+  <owner>chrome-loading@google.com</owner>
+  <summary>
+    Measures the elapsed time taken to synchronously create and bind the shared
+    compositor raster worker context provider
+    (ContextProviderCommandBuffer::CreateForRaster and BindToCurrentSequence) in
+    the renderer. Recorded on the main thread with {Result} whenever a shared
+    worker context provider creation attempt finishes.
+  </summary>
+  <token key="Result">
+    <variant name="Failure" summary="failed to initialize or bind"/>
+    <variant name="Success" summary="successfully created and bound"/>
+  </token>
+</histogram>
+
 <histogram name="GPU.D3D11FeatureLevel" enum="D3D11FeatureLevel"
-    expires_after="2026-07-26">
+    expires_after="2027-04-11">
   <owner>zmo@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -674,7 +781,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.D3D12FeatureLevel" enum="D3D12FeatureLevel"
-    expires_after="2026-07-26">
+    expires_after="2027-05-02">
   <owner>magchen@chromium.org</owner>
   <owner>zmo@chromium.org</owner>
   <summary>
@@ -684,7 +791,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.D3D12HighestShaderModel2" enum="D3DShaderModel"
-    expires_after="2026-07-26">
+    expires_after="2027-04-11">
   <owner>magchen@chromium.org</owner>
   <owner>zmo@chromium.org</owner>
   <owner>amaiorano@google.com</owner>
@@ -711,7 +818,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.Dawn.AdapterFeatureLevel" enum="DawnAdapterFeatureLevel"
-    expires_after="2026-08-30">
+    expires_after="2027-03-07">
   <owner>kylechar@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -731,7 +838,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.DirectComposition.CommitAndClearPendingOverlaysDuration"
-    units="microseconds" expires_after="2026-08-23">
+    units="microseconds" expires_after="2027-05-02">
   <owner>vasilyt@chromium.org</owner>
   <owner>tangm@microsoft.com</owner>
   <summary>
@@ -746,7 +853,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram name="GPU.DirectComposition.CompositionMode2.VideoOrCanvas"
     enum="DxgiFramePresentationMode" expires_after="2025-02-04">
-  <owner>sunnyps@chromium.org</owner>
+  <owner>magchen@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
     How the Desktop Window Manager presented Chrome's DirectComposition layers
@@ -757,7 +864,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.DirectComposition.DCLayer.YUVOverlayCount"
-    units="overlays" expires_after="2026-08-09">
+    units="overlays" expires_after="2027-04-18">
   <owner>magchen@chromium.org</owner>
   <owner>zmo@chromium.org</owner>
   <summary>
@@ -768,8 +875,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.DirectComposition.DCLayerResult.Texture"
-    enum="DCLayerResult" expires_after="2026-07-26">
-  <owner>sunnyps@chromium.org</owner>
+    enum="DCLayerResult" expires_after="2027-04-11">
+  <owner>magchen@chromium.org</owner>
   <owner>zmo@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -782,18 +889,19 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="GPU.DirectComposition.DCLayerResult.Video.{GPUProtectedVideoType}"
-    enum="DCLayerResult" expires_after="2026-02-01">
+    enum="DCLayerResult" expires_after="2027-04-11">
   <owner>magchen@chromium.org</owner>
   <owner>zmo@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
     Recorded for each quad (on overlay processing) with protected video type the
-    reason it was or wasn't put in an overlay.
+    reason it was or wasn't put in an overlay. Warning: this histogram was
+    expired from 2026-02-01 to 2026-09-08; data may be missing.
   </summary>
 </histogram>
 
 <histogram name="GPU.DirectComposition.DCompCommitDuration"
-    units="microseconds" expires_after="2026-08-02">
+    units="microseconds" expires_after="2027-05-02">
   <owner>vasilyt@chromium.org</owner>
   <owner>tangm@microsoft.com</owner>
   <summary>
@@ -829,7 +937,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram name="GPU.DirectComposition.OverlayFormatUsed3" enum="DXGI_FORMAT"
     expires_after="2024-07-21">
-  <owner>sunnyps@chromium.org</owner>
+  <owner>magchen@chromium.org</owner>
   <owner>zmo@chromium.org</owner>
   <owner>magchen@chromium.org</owner>
   <summary>
@@ -841,8 +949,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.DirectComposition.OverlaysSupported"
-    enum="BooleanOverlaySupported" expires_after="2026-07-05">
-  <owner>sunnyps@chromium.org</owner>
+    enum="BooleanOverlaySupported" expires_after="2027-03-21">
+  <owner>magchen@chromium.org</owner>
   <owner>zmo@chromium.org</owner>
   <owner>magchen@chromium.org</owner>
   <summary>
@@ -853,7 +961,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.DirectComposition.Supported" enum="Boolean"
-    expires_after="2026-07-05">
+    expires_after="2027-03-21">
   <owner>lehoangquyen@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -892,7 +1000,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram name="GPU.DirectComposition.SwapChainFormat3" enum="DXGI_FORMAT"
     expires_after="2024-01-14">
-  <owner>sunnyps@chromium.org</owner>
+  <owner>magchen@chromium.org</owner>
   <owner>zmo@chromium.org</owner>
   <owner>magchen@chromium.org</owner>
   <summary>
@@ -904,7 +1012,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram name="GPU.DirectComposition.VideoPresentationMode"
     enum="DirectCompositionVideoPresentationMode" expires_after="2025-04-27">
-  <owner>sunnyps@chromium.org</owner>
+  <owner>magchen@chromium.org</owner>
   <owner>zmo@chromium.org</owner>
   <owner>magchen@chromium.org</owner>
   <summary>
@@ -914,7 +1022,7 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="GPU.DrDcEnabled" enum="Boolean" expires_after="2026-07-10">
+<histogram name="GPU.DrDcEnabled" enum="Boolean" expires_after="2026-11-15">
   <owner>magchen@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -938,8 +1046,20 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="GPU.EarlyInitialFrameSinkUsed" enum="Boolean"
+    expires_after="2027-04-24">
+  <owner>rakina@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Records whether the renderer's WidgetBase successfully used the initial
+    CompositorFrameSink pipes provided by the browser instead of requesting
+    creation of new pipes. Logged when WidgetBase initializes its
+    LayerTreeFrameSink.
+  </summary>
+</histogram>
+
 <histogram name="GPU.EGLDisplayType" enum="EGLDisplayType"
-    expires_after="2026-07-05">
+    expires_after="2027-03-21">
   <owner>zmo@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>The display type used to ask for an EGLDisplay.</summary>
@@ -985,8 +1105,70 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="GPU.EstablishGpuChannel.Browser.{InitOrRegular}AsyncLatency"
+    units="ms" expires_after="2027-04-24">
+  <owner>rakina@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    The time it takes for the browser process to establish the GPU channel for a
+    renderer (either via Mojo invitation or standard callback). Measured from
+    the start of the GpuClient request to when the channel is successfully
+    established with the GPU process.
+  </summary>
+  <token key="InitOrRegular">
+    <variant name="Init" summary="Initial channel for a new renderer process"/>
+    <variant name="Regular" summary="Standard channel request"/>
+  </token>
+</histogram>
+
+<histogram name="GPU.EstablishGpuChannel.EarliestRequestLatency" units="ms"
+    expires_after="2027-04-24">
+  <owner>rakina@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Measures the time from the earliest request in a batch until the channel is
+    established. Logged once per channel establishment upon successful
+    completion.
+  </summary>
+</histogram>
+
+<histogram name="GPU.EstablishGpuChannel.IndividualRequestLatency" units="ms"
+    expires_after="2027-04-24">
+  <owner>rakina@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Measures the wait time for each individual request in a batch to establish
+    the GPU channel. Logged for every request in the batch upon successful
+    completion.
+  </summary>
+</histogram>
+
+<histogram
+    name="GPU.EstablishGpuChannel.InitialChannelBrowserToRendererLatency"
+    units="ms" expires_after="2027-04-24">
+  <owner>rakina@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    The total time it takes to establish the initial GPU channel for a new
+    renderer process. Measured from the moment the browser process starts the
+    request (in GpuClient) to the moment the renderer process finishes
+    initializing the channel (including getting the GPU info).
+  </summary>
+</histogram>
+
+<histogram name="GPU.EstablishGpuChannel.InitialChannelLatency" units="ms"
+    expires_after="2027-04-24">
+  <owner>rakina@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Measures the total time from renderer initialization to GPU channel
+    establishment. Logged once per renderer process initialization when the
+    channel establishment completes successfully.
+  </summary>
+</histogram>
+
 <histogram name="GPU.EstablishGpuChannelSyncRetry" enum="BooleanSuccess"
-    expires_after="2026-07-05">
+    expires_after="2027-03-21">
   <owner>fangzhoug@chromium.org</owner>
   <owner>kylechar@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
@@ -997,7 +1179,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.EstablishGpuChannelSyncTime" units="ms"
-    expires_after="2026-07-26">
+    expires_after="2027-04-11">
   <owner>cduvall@chromium.org</owner>
   <owner>jam@chromium.org</owner>
   <summary>
@@ -1008,7 +1190,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.EstablishGpuChannelSyncTime.FirstRun" units="ms"
-    expires_after="2026-07-05">
+    expires_after="2027-03-21">
   <owner>chikamune@chromium.org</owner>
   <owner>kouhei@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
@@ -1020,7 +1202,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.FallbackEventCause" enum="GPUFallbackEventCauseType"
-    expires_after="2026-07-05">
+    expires_after="2027-04-11">
   <owner>blundell@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@google.com</owner>
   <summary>
@@ -1031,7 +1213,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram name="Gpu.FenceHandle.CloneCountsPerSubmit" units="clones"
     expires_after="2025-12-28">
-  <owner>petermcneeley@chromium.org</owner>
+  <owner>jonross@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
     Counts the number of GpuFenceHandle clone calls between (post) submits.
@@ -1041,7 +1223,6 @@ chromium-metrics-reviews@google.com.
 <histogram name="GPU.FenceSyncRelease.GraphValidation.ForceReleaseNamespace"
     enum="CommandBufferNamespace" expires_after="2027-01-18">
   <owner>vasilyt@chromium.org</owner>
-  <owner>sunnyps@chromium.org</owner>
   <owner>yzshen@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -1053,7 +1234,6 @@ chromium-metrics-reviews@google.com.
 <histogram name="GPU.FenceSyncRelease.{TaskGraphValidationType}.Cause"
     enum="ReleaseCause" expires_after="2027-01-18">
   <owner>vasilyt@chromium.org</owner>
-  <owner>sunnyps@chromium.org</owner>
   <owner>yzshen@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -1063,8 +1243,23 @@ chromium-metrics-reviews@google.com.
   <token key="TaskGraphValidationType" variants="TaskGraphValidationType"/>
 </histogram>
 
+<histogram name="GPU.FrameSink.BindToFirstFrameLatency.{PathType}" units="ms"
+    expires_after="2027-04-24">
+  <owner>rakina@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Measures the wait time from when the renderer is ready to establish the
+    frame sink (in FinishRequestNewLayerTreeFrameSink) until it receives the
+    first BeginMainFrame. Logged when the first frame arrives on the frame sink.
+  </summary>
+  <token key="PathType">
+    <variant name="Early" summary="Wait time for the early path"/>
+    <variant name="Standard" summary="Wait time for the standard path"/>
+  </token>
+</histogram>
+
 <histogram name="GPU.GLImplementation" enum="GLImplementation"
-    expires_after="2026-08-02">
+    expires_after="2027-04-11">
   <owner>magchen@chromium.org</owner>
   <owner>zmo@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
@@ -1075,7 +1270,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.GPUInitializationTime.V4" units="ms"
-    expires_after="2026-07-26">
+    expires_after="2027-04-11">
   <owner>magchen@chromium.org</owner>
   <owner>zmo@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
@@ -1094,8 +1289,8 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="GPU.GPUProcessExitCode" enum="GPUProcessExitCode"
-    expires_after="2026-07-05">
+<histogram name="GPU.GPUProcessExitCode" enum="CrashExitCodes"
+    expires_after="2027-03-21">
   <owner>zmo@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -1104,7 +1299,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.GPUProcessLaunchTime" units="ms"
-    expires_after="2026-07-05">
+    expires_after="2027-03-21">
   <owner>vmiura@chromium.org</owner>
   <summary>
     Startup time of the GPU process as measured by the GPU process host.
@@ -1129,7 +1324,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.GPUProcessTerminationStatus2" enum="GpuTerminationStatus"
-    expires_after="2026-07-05">
+    expires_after="2027-03-07">
   <owner>vmiura@chromium.org</owner>
   <summary>
     Counts for each time the GPU Process Host detects the process dies.
@@ -1139,7 +1334,7 @@ chromium-metrics-reviews@google.com.
 <histogram name="Gpu.Graphite.GraphiteImageProviderAccessHitInCache"
     enum="Boolean" expires_after="2026-03-22">
   <owner>blundell@chromium.org</owner>
-  <owner>sunnyps@chromium.org</owner>
+  <owner>kylechar@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
     For each request of an image from GraphiteImageProvider, records whether the
@@ -1147,9 +1342,9 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="Gpu.Graphite.InsertRecordingStatus"
-    enum="GraphiteInsertRecordingStatus" expires_after="2026-04-30">
-  <owner>sunnyps@chromium.org</owner>
+<histogram name="GPU.Graphite.InsertRecordingStatus"
+    enum="GraphiteInsertRecordingStatus" expires_after="2027-06-30">
+  <owner>kylechar@chromium.org</owner>
   <owner>michaelludwig@google.com</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -1157,10 +1352,150 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="GPU.Graphite.MaxPendingCommands" units="commands"
+    expires_after="2027-09-30">
+  <owner>lehoangquyen@google.com</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <summary>
+    The maximum number of pending commands in the Graphite context's command
+    buffer across all submit calls since the context was created, recorded at
+    the time of each Graphite context submit call. This counts low-level GPU
+    commands (draws, compute dispatches, copies, clears, etc.), not high-level
+    Skia draw calls. Submits skipped due to lack of pending GPU work are not
+    counted. This is subsampled at 1%.
+  </summary>
+</histogram>
+
+<histogram name="GPU.Graphite.NumPendingCommands" units="commands"
+    expires_after="2027-09-30">
+  <owner>lehoangquyen@google.com</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <summary>
+    The number of pending commands in the Graphite context's command buffer at
+    the time of each Graphite context submit call. This counts low-level GPU
+    commands (draws, compute dispatches, copies, clears, etc.), not high-level
+    Skia draw calls. Only recorded when the submit is not skipped due to lack of
+    pending GPU work. This is subsampled at 1%.
+  </summary>
+</histogram>
+
+<histogram name="GPU.Graphite.SkiaOutputDeviceSubmitDurationUs"
+    units="microseconds" expires_after="2027-06-30">
+  <owner>magchen@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
+  <summary>
+    The duration of each Graphite context submit call in SkiaOutputDevice in
+    microseconds. This is subsampled at 1%. Only reported on platforms
+    supporting high-resolution clocks.
+  </summary>
+</histogram>
+
+<histogram name="GPU.Graphite.SubmitDurationUs" units="microseconds"
+    expires_after="2027-06-30">
+  <owner>magchen@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
+  <summary>
+    The duration of each Graphite context submit call in microseconds. This is
+    subsampled at 1%. Only reported on platforms supporting high-resolution
+    clocks.
+  </summary>
+</histogram>
+
+<histogram name="GPU.Graphite.SubmitDurationUs.PendingCommands.{Range}"
+    units="microseconds" expires_after="2027-09-30">
+  <owner>lehoangquyen@google.com</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
+  <summary>
+    The duration of each Graphite context submit call in microseconds, when the
+    command buffer has {Range}. This counts low-level GPU commands (draws,
+    compute dispatches, copies, clears, etc.), not high-level Skia draw calls.
+    This is subsampled at 1%. Only reported on platforms supporting
+    high-resolution clocks.
+  </summary>
+  <token key="Range" variants="PendingCommandsRange"/>
+</histogram>
+
+<histogram name="GPU.GraphiteDawn.DeviceLockAcquireTimeAvgUs"
+    units="microseconds" expires_after="2027-06-01">
+  <owner>magchen@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
+  <summary>
+    Tracks the average lock acquisition time (in microseconds) for the Dawn
+    device lock. Computed and emitted on every 100th lock acquisition on each
+    Dawn device as the average of the previous 100 lock acquisition durations.
+    Only reported on platforms supporting high-resolution clocks.
+  </summary>
+</histogram>
+
+<histogram name="GPU.GraphiteDawn.DeviceLockAcquireTimeMaxUs"
+    units="microseconds" expires_after="2027-06-01">
+  <owner>magchen@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
+  <summary>
+    Tracks the maximum lock acquisition time (in microseconds) for the Dawn
+    device lock. Computed and emitted on every 100th lock acquisition for each
+    Dawn device as the maximum of the previous 100 lock acquisition durations.
+    Only reported on platforms supporting high-resolution clocks.
+  </summary>
+</histogram>
+
+<histogram name="GPU.GraphiteDawn.Error" enum="GraphiteDawnError"
+    expires_after="2027-09-01">
+  <owner>lehoangquyen@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <summary>
+    Reports the type of error encountered in DawnSharedContext::OnError.
+  </summary>
+</histogram>
+
+<histogram name="Gpu.GraphiteSharedContext.LockAcquireTimeUs"
+    units="microseconds" expires_after="2027-05-02">
+  <owner>magchen@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
+  <summary>
+    Records the time spent waiting to acquire the lock in GraphiteSharedContext.
+    Recorded when AutoLock is created. This is subsampled at 1%. Only reported
+    for platforms supporting high resolution clocks.
+  </summary>
+</histogram>
+
+<histogram
+    name="Gpu.GraphiteSharedContext.LockAcquireTimeUs.LockedThreadInInsertRecording"
+    units="microseconds" expires_after="2027-05-02">
+  <owner>magchen@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
+  <summary>
+    Records the time spent waiting to acquire the lock in GraphiteSharedContext
+    when the thread holding the lock was in insertRecording. Recorded when
+    AutoLock is created. This is subsampled at 1%. Only reported for platforms
+    supporting high resolution clocks.
+  </summary>
+</histogram>
+
+<histogram
+    name="Gpu.GraphiteSharedContext.LockAcquireTimeUs.LockedThreadInSubmit"
+    units="microseconds" expires_after="2027-05-02">
+  <owner>magchen@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
+  <summary>
+    Records the time spent waiting to acquire the lock in GraphiteSharedContext
+    when the thread holding the lock was in submit or submitAndFlushBackend.
+    Recorded when AutoLock is created. This is subsampled at 1%. Only reported
+    for platforms supporting high resolution clocks.
+  </summary>
+</histogram>
+
 <histogram name="GPU.GraphValidation.Duration" units="ms"
     expires_after="2025-11-15">
   <owner>vasilyt@chromium.org</owner>
-  <owner>sunnyps@chromium.org</owner>
   <owner>yzshen@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -1172,7 +1507,6 @@ chromium-metrics-reviews@google.com.
 <histogram name="GPU.GraphValidation.NeedsForceRelease" enum="Boolean"
     expires_after="2025-11-15">
   <owner>vasilyt@chromium.org</owner>
-  <owner>sunnyps@chromium.org</owner>
   <owner>yzshen@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -1182,7 +1516,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Gpu.GrCompileShaderUs" units="microseconds"
-    expires_after="2026-07-05">
+    expires_after="2027-03-14">
   <owner>geofflang@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -1193,7 +1527,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Gpu.GrLinkProgramUs" units="microseconds"
-    expires_after="2026-07-05">
+    expires_after="2027-03-14">
   <owner>geofflang@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -1204,7 +1538,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Gpu.GrShaderCacheEnabled" enum="Boolean"
-    expires_after="2026-07-05">
+    expires_after="2027-04-11">
   <owner>geofflang@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -1213,20 +1547,20 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.HardwareAccelerationModeEnabled" enum="BooleanEnabled"
-    expires_after="2024-06-30">
+    expires_after="2027-03-27">
   <owner>zmo@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
     Records if GPU hardware acceleration is explicitly disabled by the user.
     Recorded when the browser process launches.
 
-    Warning: this histogram was expired from 2022-01-30 to 2022-04-29; data may
-    be missing.
+    Warning: this histogram was expired from 2022-01-30 to 2022-04-29, and then
+    from 2024-06-30 to 2026-03-27; data may be missing.
   </summary>
 </histogram>
 
 <histogram name="GPU.HardwareSupportsVulkan" enum="Boolean"
-    expires_after="2026-08-09">
+    expires_after="2027-04-18">
   <owner>kylechar@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -1257,8 +1591,19 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="GPU.InitialChannelEstablishmentSucceeded" enum="Boolean"
+    expires_after="2027-04-24">
+  <owner>rakina@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Records whether the initial GPU channel was successfully established and
+    created the GpuChannelHost with correct GPU info. Logged once per renderer
+    process initialization when the channel establishment completes.
+  </summary>
+</histogram>
+
 <histogram name="GPU.IntelGpuGeneration" enum="IntelGpuGeneration"
-    expires_after="2026-07-05">
+    expires_after="2027-03-21">
   <owner>zmo@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -1269,7 +1614,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram name="GPU.IntelGpuSeriesType" enum="IntelGpuSeriesType"
     expires_after="2025-12-14">
-  <owner>sunnyps@chromium.org</owner>
+  <owner>magchen@chromium.org</owner>
   <owner>zmo@chromium.org</owner>
   <summary>
     Records user device's GPU series type. Only recorded on Windows platform at
@@ -1279,7 +1624,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram name="GPU.IOSurface.CreationTimeUs" units="microseconds"
     expires_after="2026-01-18">
-  <owner>sunnyps@chromium.org</owner>
+  <owner>vasilyt@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
     The time that it took to create an IOSurface. Recorded for every IOSurface
@@ -1288,53 +1633,11 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="GPU.IOSurface.WaitForCommandsToBeScheduledTimeUs"
-    units="microseconds" expires_after="2026-08-30">
-  <owner>magchen@chromium.org</owner>
-  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
-  <improvement direction="LOWER_IS_BETTER"/>
-  <summary>
-    The time that it took to wait for commands to be scheduled on every
-    WGPUDevice and EGLDisplay that's pending a flush except those using the same
-    MTLDevice as `waiting_device`. Recorded when
-    IOSurfaceImageBacking::WaitForCommandsToBeScheduled() is called in
-    BeginAccess, ReadBackToMemory or UploadFromMemory. This metric is only
-    collected on Mac, which only has high-resolution clocks.
-  </summary>
-</histogram>
-
-<histogram name="GPU.IOSurface.WaitForCommandsToBeScheduledTimeUs.ANGLE"
-    units="microseconds" expires_after="2026-08-30">
-  <owner>magchen@chromium.org</owner>
-  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
-  <improvement direction="LOWER_IS_BETTER"/>
-  <summary>
-    The time that it took to wait for commands to be scheduled on each
-    EGLDisplay pending a flush when synchronizing with another MTLDevice.
-    Recorded when IOSurfaceImageBacking::WaitForCommandsToBeScheduled() is
-    called in BeginAccess, ReadBackToMemory or UploadFromMemory. This metric is
-    only collected on Mac, which only has high-resolution clocks.
-  </summary>
-</histogram>
-
-<histogram name="GPU.IOSurface.WaitForCommandsToBeScheduledTimeUs.Dawn"
-    units="microseconds" expires_after="2026-08-30">
-  <owner>magchen@chromium.org</owner>
-  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
-  <improvement direction="LOWER_IS_BETTER"/>
-  <summary>
-    The time that it took to wait for commands to be scheduled on each
-    WGPUDevice pending a flush when synchronizing with another MTLDevice.
-    Recorded when IOSurfaceImageBacking::WaitForCommandsToBeScheduled() is
-    called in BeginAccess, ReadBackToMemory or UploadFromMemory. This metric is
-    only collected on Mac, which only has high-resolution clocks.
-  </summary>
-</histogram>
-
 <histogram name="Gpu.Mac.BackpressureUs" units="microseconds"
-    expires_after="2026-06-28">
+    expires_after="2027-06-28">
   <owner>magchen@chromium.org</owner>
   <owner>ccameron@chromium.org</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
   <summary>
     The time that the GPU's main CPU thread spends waiting for previous frames'
     GPU work to complete. Recorded at every frame. This metric is only collected
@@ -1354,7 +1657,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Gpu.Metal.FamilyMac" enum="MetalFamilyMac"
-    expires_after="2026-07-05">
+    expires_after="2027-03-14">
   <owner>cwallez@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -1379,16 +1682,6 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="GPU.MultiGpu.AMD" enum="AMDDeviceId"
-    expires_after="2023-01-01">
-  <owner>zmo@chromium.org</owner>
-  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
-  <summary>
-    AMD device IDs from multi-gpu devices. Recorded when GPU process launches
-    and sends GPUInfo to browser process.
-  </summary>
-</histogram>
-
 <histogram name="GPU.MultiGpu.Nvidia" enum="NvidiaDeviceId"
     expires_after="2023-04-16">
   <owner>zmo@chromium.org</owner>
@@ -1410,7 +1703,7 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="GPU.Output.HDR" enum="Boolean" expires_after="2026-08-23">
+<histogram name="GPU.Output.HDR" enum="Boolean" expires_after="2027-05-02">
   <owner>hubbe@chromium.org</owner>
   <owner>cassew@chromium.org</owner>
   <owner>media-dev-uma@chromium.org</owner>
@@ -1422,18 +1715,18 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.OutputSurface.InsertRenderPassRecording" enum="Boolean"
-    expires_after="2026-04-12">
+    expires_after="2027-02-14">
   <owner>kylechar@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
-    Records if graphite::Recording to draw a render pass was succesfully
+    Records if graphite::Recording to draw a render pass was successfully
     inserted into the graphite::Context. Recorded for each insertRecording()
     call made with a render pass recording.
   </summary>
 </histogram>
 
 <histogram name="Gpu.OutputSurface.ScheduleOverlaysUs" units="microseconds"
-    expires_after="2026-07-12">
+    expires_after="2027-03-21">
   <owner>magchen@chromium.org</owner>
   <owner>ccameron@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
@@ -1447,7 +1740,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.PaintOpReader.DeserializationError"
-    enum="PaintOpDeserializationError" expires_after="2027-02-22">
+    enum="PaintOpDeserializationError" expires_after="2027-04-25">
   <owner>jonross@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -1459,7 +1752,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.PersistentCache.StaleCacheDeleted" enum="Boolean"
-    expires_after="2026-08-23">
+    expires_after="2027-05-02">
   <owner>geofflang@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <owner>mdb.webgpu-dev-team@google.com</owner>
@@ -1469,8 +1762,21 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="GPU.PersistentCache.{GpuPersistentCacheType}.KeySize2"
+    units="bytes" expires_after="2027-05-02">
+  <owner>geofflang@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <owner>mdb.webgpu-dev-team@google.com</owner>
+  <summary>
+    Records the size of cache entry keys added to the cache.
+
+    Subsampled to 1/100.
+  </summary>
+  <token key="GpuPersistentCacheType" variants="GpuPersistentCacheType"/>
+</histogram>
+
 <histogram name="GPU.PersistentCache.{GpuPersistentCacheType}.Load"
-    units="microseconds" expires_after="2026-07-26">
+    units="microseconds" expires_after="2027-04-11">
   <owner>lehoangquyen@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <owner>mdb.webgpu-dev-team@google.com</owner>
@@ -1482,7 +1788,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.PersistentCache.{GpuPersistentCacheType}.LoadResult"
-    enum="GpuPersistentCacheLoadResult" expires_after="2026-08-23">
+    enum="GpuPersistentCacheLoadResult" expires_after="2027-03-07">
   <owner>geofflang@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <owner>mdb.webgpu-dev-team@google.com</owner>
@@ -1493,8 +1799,20 @@ chromium-metrics-reviews@google.com.
   <token key="GpuPersistentCacheType" variants="GpuPersistentCacheType"/>
 </histogram>
 
+<histogram name="GPU.PersistentCache.{GpuPersistentCacheType}.MetadataEvent"
+    enum="GpuPersistentCacheMetadataEvent" expires_after="2026-09-27">
+  <owner>geofflang@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <owner>mdb.webgpu-dev-team@google.com</owner>
+  <summary>
+    Records various usages of GpuPersistentCache metadata for calculating rates
+    of load and stores.
+  </summary>
+  <token key="GpuPersistentCacheType" variants="GpuPersistentCacheType"/>
+</histogram>
+
 <histogram name="GPU.PersistentCache.{GpuPersistentCacheType}.Store"
-    units="microseconds" expires_after="2026-07-26">
+    units="microseconds" expires_after="2027-04-04">
   <owner>kylechar@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <owner>mdb.webgpu-dev-team@google.com</owner>
@@ -1505,9 +1823,34 @@ chromium-metrics-reviews@google.com.
   <token key="GpuPersistentCacheType" variants="GpuPersistentCacheType"/>
 </histogram>
 
+<histogram name="GPU.PersistentCache.{GpuPersistentCacheType}.ValueSize2"
+    units="bytes" expires_after="2027-05-02">
+  <owner>geofflang@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <owner>mdb.webgpu-dev-team@google.com</owner>
+  <summary>
+    Records the size of cache entry values added to the cache.
+
+    Subsampled to 1/100.
+  </summary>
+  <token key="GpuPersistentCacheType" variants="GpuPersistentCacheType"/>
+</histogram>
+
+<histogram
+    name="GPU.PersistentCache.{GpuPersistentCacheType}.VkPipelineCache.LoadedSize"
+    units="KB" expires_after="2027-04-30">
+  <owner>kylechar@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <summary>
+    Records the size of the serialized VkPipelineCache that is loaded from the
+    cache.
+  </summary>
+  <token key="GpuPersistentCacheType" variants="GpuPersistentCacheType"/>
+</histogram>
+
 <histogram
     name="GPU.PersistentCache.{GpuPersistentCacheType}.{LoadStore}.CacheAvailable"
-    enum="Boolean" expires_after="2026-07-26">
+    enum="Boolean" expires_after="2027-04-11">
   <owner>lehoangquyen@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <owner>mdb.webgpu-dev-team@google.com</owner>
@@ -1523,7 +1866,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.Presentation.FrameHandlesAnimationOrInteraction"
-    enum="FrameHandlingType" expires_after="2026-07-19">
+    enum="FrameHandlingType" expires_after="2026-11-22">
   <owner>magchen@chromium.org</owner>
   <owner>vmiura@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
@@ -1534,10 +1877,11 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.Presentation.VSyncCallbackDelay" units="microseconds"
-    expires_after="2026-08-30">
+    expires_after="2027-03-07">
   <owner>magchen@chromium.org</owner>
   <owner>vmiura@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
   <summary>
     The VSync callback delay from the system CVDisplayLink or CADisplaylink
     source to CrGpuMain. Recorded once per frame when OnVSyncPresentation is
@@ -1549,14 +1893,14 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.ProcessLifetime2" units="seconds"
-    expires_after="2026-08-01">
+    expires_after="2027-04-11">
   <owner>kylechar@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>GPU process lifetime as measured by GPU process host.</summary>
 </histogram>
 
 <histogram name="GPU.ProcessLifetimeEvents.HardwareAccelerated"
-    enum="GPUProcessLifetimeEvent" expires_after="2026-07-05">
+    enum="GPUProcessLifetimeEvent" expires_after="2027-03-21">
   <owner>vmiura@chromium.org</owner>
   <summary>
     Recorded once for every GPU process launch and crash when GPU process is
@@ -1567,7 +1911,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.ProcessLifetimeEvents.SwiftShader"
-    enum="GPUProcessLifetimeEvent" expires_after="2026-07-05">
+    enum="GPUProcessLifetimeEvent" expires_after="2026-11-08">
   <owner>vmiura@chromium.org</owner>
   <summary>
     Recorded once for every GPU process launch and crash when GPU process is
@@ -1581,7 +1925,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram name="GPU.RasterDecoder.TimeToFlush" units="microseconds"
     expires_after="2024-04-28">
-  <owner>sunnyps@chromium.org</owner>
+  <owner>vasilyt@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
     Time it takes for RasterDecoderImpl::FlushSurfaces() to complete. Recorded
@@ -1590,7 +1934,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.RequestAdapterStatus.WebGPU"
-    enum="WebGPURequestAdapterStatus" expires_after="2026-09-03">
+    enum="WebGPURequestAdapterStatus" expires_after="2027-04-25">
   <owner>olivierli@chromium.org</owner>
   <owner>fdoray@chromium.org</owner>
   <summary>
@@ -1598,7 +1942,10 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="GPU.Sandboxed" enum="Boolean" expires_after="2027-02-01">
+<histogram name="GPU.Sandboxed" enum="Boolean" expires_after="never">
+<!-- expires-never: Needed to measure how often the GPU process sandbox fails
+     to engage across the ecosystem when making sandbox decisions. -->
+
   <owner>akhna@google.com</owner>
   <owner>chromeos-hardening@google.com</owner>
   <summary>
@@ -1606,6 +1953,124 @@ chromium-metrics-reviews@google.com.
     of true means the GPU is sandboxed. A value of false means the GPU is not
     sandboxed. Recorded once per GPU process start-up in gpu_init.cc.
   </summary>
+</histogram>
+
+<histogram name="GPU.Scheduler.PercentConcurrentTaskExecution{Priority}"
+    units="%" expires_after="2027-04-18">
+  <owner>magchen@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@google.com</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
+  <summary>
+    Records the percentage of time each GPU scheduler task spent executing while
+    at least one other task was also executing on another thread.
+  </summary>
+  <token key="Priority">
+    <variant name=""/>
+    <variant name=".HighPriority"/>
+    <variant name=".LowPriority"/>
+    <variant name=".NormalPriority"/>
+  </token>
+</histogram>
+
+<histogram name="GPU.Scheduler.{Stage}{Priority}" units="microseconds"
+    expires_after="2027-04-18">
+  <owner>vikassoni@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@google.com</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
+  <summary>
+    Records the wall time for GPU Scheduler task at various stages and with
+    various priorities. Only recorded for clients with high resolution clocks.
+    Note that the histograms for GPU.Scheduler.{Stage} was expired on 2022-08-07
+    and was re-enabled on 2023-11-17. It was then expired again on 2024-08-07
+    and was re-enable on 2026-04-15.
+  </summary>
+  <token key="Priority">
+    <variant name=""/>
+    <variant name=".HighPriority"/>
+    <variant name=".LowPriority"/>
+    <variant name=".NormalPriority"/>
+  </token>
+  <token key="Stage">
+    <variant name="TaskDependencyTime"
+        summary="Records the wall time taken spent by each GPU scheduler task
+                 waiting on it's dependencies to resolve. The time delta
+                 starts when the waiting fence is added and finishes when the
+                 last fence is removed"/>
+    <variant name="TaskSchedulingDelayTime"
+        summary="Records the wall time taken spent by each GPU scheduler task
+                 waiting on to be scheduled once all its dependencies have
+                 been resolved. The time delta starts when the last waiting
+                 fence is passed and stops when the tasks starts running. If
+                 the schedulers is working properly, for a high priority
+                 task, this metric should be minimal"/>
+    <variant name="TaskTotalDelayTime"
+        summary="Records the wall time taken spent by each GPU scheduler task
+                 waiting for it's execution from the time it was registered.
+                 This is a sum of TaskDependencyTime, TaskSchedulingDelayTime
+                 and ThreadSuspendedTime."/>
+    <variant name="ThreadSuspendedTime"
+        summary="Records the wall time taken between calls to schedule the
+                 task run and the actual run of the task. Ideally this should
+                 always be as close to 0 as possible"/>
+  </token>
+</histogram>
+
+<histogram name="GPU.ShaderCache.DiskSize.{GpuShaderCache}" units="KB"
+    expires_after="2027-10-07">
+  <owner>geofflang@chromium.org</owner>
+  <owner>chrdavis@microsoft.com</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <summary>
+    The total on-disk size of {GpuShaderCache}, including all files in its
+    subdirectories. Only recorded on Windows. Recorded in the browser process at
+    most once per cache directory per browser session, when the cache is first
+    used: when the browser opens the cache for the GPU process, or for the
+    Persistent* variants, when the browser passes the cache to the GPU process.
+    Caches that the GPU process doesn't use aren't reported, such as the cache
+    of the Skia backend that isn't running, or legacy cache directories left
+    behind when the persistent cache is used instead. The size is computed in a
+    BEST_EFFORT task, which usually doesn't run until browser startup completes,
+    so it can include data written during the current session, and sessions that
+    end before then don't report it. Nothing is recorded if the directory
+    doesn't exist. The Persistent* variants are also only reported if the cache
+    database already existed when the browser first opened it in the current
+    session, so caches created during the current session aren't reported. The
+    other variants only check whether the directory exists when the size is
+    computed, so a cache created during the current session can be reported with
+    the size of its initial files.
+  </summary>
+  <token key="GpuShaderCache">
+    <variant name="DawnGraphite"
+        summary="a per-storage-partition DawnGraphiteCache directory (one
+                 sample per storage partition)"/>
+    <variant name="DawnWebGPU"
+        summary="a per-storage-partition DawnWebGPUCache directory, used for
+                 WebGPU (Dawn) pipeline caching (one sample per storage
+                 partition)"/>
+    <variant name="DisplayCompositor"
+        summary="the ShaderCache directory in the user data directory, used
+                 by the display compositor in the GPU process"/>
+    <variant name="GlShaders"
+        summary="a per-storage-partition GPUCache directory, used for GL
+                 program caching by renderer clients such as WebGL (one
+                 sample per storage partition)"/>
+    <variant name="GraphiteDawn"
+        summary="the GraphiteDawnCache directory in the user data directory,
+                 used by Skia Graphite (Dawn) in the GPU process"/>
+    <variant name="GrShader"
+        summary="the GrShaderCache directory in the user data directory, used
+                 by Skia Ganesh in the GPU process"/>
+    <variant name="PersistentDawnGraphiteCache"
+        summary="the current version's GPUPersistentCache/DawnGraphiteCache
+                 directory in the user data directory, the SQLite-based
+                 persistent cache used by Skia Graphite (Dawn) when the
+                 SkiaGraphiteUsePersistentCache feature is enabled"/>
+    <variant name="PersistentGPUCache"
+        summary="the current version's GPUPersistentCache/GPUCache directory
+                 in the user data directory, the SQLite-based persistent
+                 cache used by the display compositor and Skia Ganesh when
+                 the GpuPersistentCache feature is enabled"/>
+  </token>
 </histogram>
 
 <histogram name="GPU.ShaderLoadPrefixOK" enum="BooleanMatched"
@@ -1620,7 +2085,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.SharedImage.BackingType" enum="SharedImageBackingType"
-    expires_after="2026-07-05">
+    expires_after="2027-03-21">
   <owner>kylechar@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@google.com</owner>
   <summary>
@@ -1629,7 +2094,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.SharedImage.SharedImageFormat" enum="SharedImageFormatUMA"
-    expires_after="2026-08-09">
+    expires_after="2027-04-18">
   <owner>hitawala@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -1639,7 +2104,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.SkiaBackendType" enum="SkiaBackendType"
-    expires_after="2026-08-30">
+    expires_after="2027-03-07">
   <owner>kylechar@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@google.com</owner>
   <summary>
@@ -1651,7 +2116,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.SoftwareRendering" enum="BooleanSoftwareRendering"
-    expires_after="2026-07-05">
+    expires_after="2027-03-21">
   <owner>zmo@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -1664,7 +2129,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.TransferCache.EntryFound" enum="BooleanYesNo"
-    expires_after="2026-03-01">
+    expires_after="2027-05-02">
   <owner>boliu@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -1674,7 +2139,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.TransferCache.MaxHistoricalTimeSinceLastUse" units="ms"
-    expires_after="2026-03-01">
+    expires_after="2027-05-02">
   <owner>boliu@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -1684,7 +2149,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.TransferCache.ReusedTimes" units="Reuses"
-    expires_after="2026-01-25">
+    expires_after="2027-05-02">
   <owner>boliu@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -1694,38 +2159,53 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.TransferCache.TimeSinceLastUse" units="ms"
-    expires_after="2025-06-22">
+    expires_after="2027-05-02">
   <owner>boliu@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
     When a transfer cache is found, record the time since last use. Recorded on
-    every successful transfer cache look up.
+    every successful transfer cache look up. Expired from 2025-06-22 to
+    2026-03-24.
   </summary>
 </histogram>
 
 <histogram name="GPU.TransferCache.TimeSinceLastUseOnDelete" units="ms"
-    expires_after="2025-06-22">
+    expires_after="2027-05-02">
   <owner>boliu@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
     When a transfer cache entry is deleted, record the last time the entry was
-    used. Recorded when an entry is deleted.
+    used. Recorded when an entry is deleted. Expired from 2025-06-22 to
+    2026-03-30.
   </summary>
 </histogram>
 
-<histogram name="GPU.Vulkan.PipelineCache.vkCreateGraphicsPipelines"
-    units="microseconds" expires_after="2026-07-05">
-  <owner>vasilyt@chromium.org</owner>
+<histogram name="GPU.Vulkan.SkiaContext.vkCreateGraphicsPipelinesUS"
+    units="microseconds" expires_after="2027-05-01">
+  <owner>hitawala@chromium.org</owner>
+  <owner>kylechar@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
-    Duration of vkCreateGraphicsPipelines call. Recorded every time Skia creates
-    graphics pipeline. Only reported for platforms supporting high resolution
-    clocks.
+    Duration of vkCreateGraphicsPipelines call. Recorded every time
+    Ganesh-Vulkan or Graphite-Dawn-Vulkan on Skia context creates graphics
+    pipeline. Only reported for platforms supporting high resolution clocks.
+  </summary>
+</histogram>
+
+<histogram name="GPU.Vulkan.SkiaContext.vkQueueSubmitUS" units="microseconds"
+    expires_after="2027-05-06">
+  <owner>hitawala@chromium.org</owner>
+  <owner>kylechar@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <summary>
+    Duration of vkQueueSubmit call. Recorded every time Ganesh-Vulkan or
+    Graphite-Dawn-Vulkan on Skia context submits to vulkan queue. Only reported
+    for platforms supporting high resolution clocks.
   </summary>
 </histogram>
 
 <histogram name="GPU.WatchdogThread.Event{ThreadType}"
-    enum="GpuWatchdogThreadEvent" expires_after="2026-08-30">
+    enum="GpuWatchdogThreadEvent" expires_after="2027-03-21">
   <owner>magchen@chromium.org</owner>
   <owner>zmo@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
@@ -1740,7 +2220,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.WatchdogThread.Timeout{WatchdogStage}{ThreadType}"
-    enum="GpuWatchdogTimeoutEvent" expires_after="2026-08-30">
+    enum="GpuWatchdogTimeoutEvent" expires_after="2027-04-11">
   <owner>magchen@chromium.org</owner>
   <owner>zmo@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
@@ -1773,7 +2253,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="GPU.{ANGLEOrGraphiteDawnOrWebGPU}.D3D11.Create{ShaderType}ShaderUs"
-    units="microseconds" expires_after="2026-09-30">
+    units="microseconds" expires_after="2027-04-11">
   <owner>lehoangquyen@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@google.com</owner>
   <summary>
@@ -1790,7 +2270,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Gpu.{CacheType}LoadHitInCache" enum="Boolean"
-    expires_after="2026-08-30">
+    expires_after="2027-04-11">
   <owner>blundell@chromium.org</owner>
   <owner>geofflang@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
@@ -1801,7 +2281,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.{GraphiteDawnOrWebGPU}.Create{Module}Success"
-    enum="Boolean" expires_after="2026-07-26">
+    enum="Boolean" expires_after="2027-04-04">
   <owner>enga@chromium.org</owner>
   <owner>mdb.webgpu-dev-team@google.com</owner>
   <summary>
@@ -1813,7 +2293,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.{GraphiteDawnOrWebGPU}.Create{Module}US"
-    units="microseconds" expires_after="2026-07-26">
+    units="microseconds" expires_after="2027-04-04">
   <owner>enga@chromium.org</owner>
   <owner>mdb.webgpu-dev-team@google.com</owner>
   <summary>
@@ -1875,7 +2355,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.{GraphiteDawnOrWebGPU}.Support" enum="WebGPUSupport"
-    expires_after="2026-07-26">
+    expires_after="2027-04-25">
   <owner>cwallez@google.com</owner>
   <owner>enga@google.com</owner>
   <owner>kainino@google.com</owner>
@@ -1893,8 +2373,21 @@ chromium-metrics-reviews@google.com.
   <token key="GraphiteDawnOrWebGPU" variants="GraphiteDawnOrWebGPU"/>
 </histogram>
 
+<histogram name="GPU.{GraphiteDawnOrWebGPU}.Vulkan.VkQueueSubmitUS"
+    units="microseconds" expires_after="2027-05-06">
+  <owner>hitawala@chromium.org</owner>
+  <owner>kylechar@chromium.org</owner>
+  <owner>mdb.webgpu-dev-team@google.com</owner>
+  <summary>
+    Tracks the amount of time in microseconds it takes for a call to
+    vkQueueSubmit to complete. Recorded only for clients that support
+    high-resolution clocks.
+  </summary>
+  <token key="GraphiteDawnOrWebGPU" variants="GraphiteDawnOrWebGPU"/>
+</histogram>
+
 <histogram name="GPU.{GraphiteDawnOrWebGPU}.{Cacheable}.CacheHit"
-    units="microseconds" expires_after="2026-07-05">
+    units="microseconds" expires_after="2027-04-11">
   <owner>lokokung@google.com</owner>
   <owner>mdb.webgpu-dev-team@google.com</owner>
   <summary>
@@ -1909,7 +2402,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="GPU.{GraphiteDawnOrWebGPU}.{Cacheable}.CacheHit.Counts.1stPresent"
-    units="%" expires_after="2026-07-19">
+    units="%" expires_after="2027-10-20">
   <owner>lehoangquyen@google.com</owner>
   <owner>mdb.webgpu-dev-team@google.com</owner>
   <summary>
@@ -1922,7 +2415,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="GPU.{GraphiteDawnOrWebGPU}.{Cacheable}.CacheHit.Percentage.1stPresent"
-    units="%" expires_after="2026-07-19">
+    units="%" expires_after="2027-04-11">
   <owner>lehoangquyen@google.com</owner>
   <owner>mdb.webgpu-dev-team@google.com</owner>
   <summary>
@@ -1935,7 +2428,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="GPU.{GraphiteDawnOrWebGPU}.{Cacheable}.CacheHit.Percentage.90SecondsPostStartup"
-    units="%" expires_after="2026-07-19">
+    units="%" expires_after="2027-04-11">
   <owner>lehoangquyen@google.com</owner>
   <owner>mdb.webgpu-dev-team@google.com</owner>
   <summary>
@@ -1948,7 +2441,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.{GraphiteDawnOrWebGPU}.{Cacheable}.CacheMiss"
-    units="microseconds" expires_after="2026-08-30">
+    units="microseconds" expires_after="2027-04-11">
   <owner>lokokung@google.com</owner>
   <owner>mdb.webgpu-dev-team@google.com</owner>
   <summary>
@@ -1964,7 +2457,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="GPU.{GraphiteDawnOrWebGPU}.{Cacheable}.{CacheHitMiss}.90SecondsPostStartup"
-    units="microseconds" expires_after="2026-07-19">
+    units="microseconds" expires_after="2027-04-11">
   <owner>hitawala@chromium.org</owner>
   <owner>mdb.webgpu-dev-team@google.com</owner>
   <summary>
@@ -1984,7 +2477,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="GPU.{GraphiteDawnOrWebGPU}.{Cacheable}.{CacheHitMiss}.Counts.90SecondsPostStartup"
-    units="count" expires_after="2026-07-19">
+    units="count" expires_after="2027-04-11">
   <owner>hitawala@chromium.org</owner>
   <owner>mdb.webgpu-dev-team@google.com</owner>
   <summary>
@@ -2001,8 +2494,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="GPU.{GraphiteDawnOrWebGPU}.{ShaderTiming}"
-    units="microseconds" expires_after="2026-08-09">
-  <owner>petermcneeley@google.com</owner>
+    units="microseconds" expires_after="2027-04-18">
+  <owner>hitawala@chromium.org</owner>
   <owner>mdb.webgpu-dev-team@google.com</owner>
   <summary>
     Tracks the amount of time in microseconds it takes for a call to
@@ -2013,64 +2506,18 @@ chromium-metrics-reviews@google.com.
   <token key="ShaderTiming" variants="WebGPUShaderTiming"/>
 </histogram>
 
-<histogram name="GPU.{SchedulerType}.{Stage}" units="microseconds"
-    expires_after="2024-08-07">
-  <owner>vikassoni@chromium.org</owner>
-  <owner>chrome-gpu-metric-alerts@google.com</owner>
-  <summary>
-    Records the wall time for GPU {SchedulerType} task at various stages.
-    {Stage}. Only recorded for clients with high resolution clocks. Note that
-    the histograms for GPU.Scheduler.* was expired on 2022-08-07 and is
-    re-enabled on 2023-11-17.
-  </summary>
-  <token key="SchedulerType">
-    <variant name="Scheduler"/>
-    <variant name="SchedulerDfs"/>
-  </token>
-  <token key="Stage">
-    <variant name="TaskDependencyTime"
-        summary="Records the wall time taken spent by each GPU scheduler task
-                 waiting on it's dependencies to resolve. The time delta
-                 starts when the waiting fence is added and finishes when the
-                 last fence is removed"/>
-    <variant name="TaskSchedulingDelayTime"
-        summary="Records the wall time taken spent by each GPU scheduler task
-                 waiting on to be scheduled once all its dependencies have
-                 been resolved. The time delta starts when the last waiting
-                 fence is passed and stops when the tasks starts running. If
-                 the schedulers is working properly, for a high priority
-                 task, this metric should be minimal"/>
-    <variant name="ThreadSuspendedTime"
-        summary="Records the wall time taken between calls to schedule the
-                 task run and the actual run of the task. Ideally this should
-                 always be as close to 0 as possible"/>
-  </token>
-</histogram>
-
-<histogram name="Graphics.Exo.Buffer.SharedImageFormat"
-    enum="SharedImageFormatUMA" expires_after="2026-06-01">
+<histogram name="Graphics.Gbm.SupportsZeroCopyWebGPUImport" enum="Boolean"
+    expires_after="2027-04-11">
   <owner>hitawala@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
-    Records the SharedImageFormat type for an Exo Buffer that is initialized
-    with a GpuMemoryBufferHandle. Logged once per Exo Buffer creation.
+    Records whether zero-copy WebGPU import is supported for a GBM buffer.
+    Logged on GbmBuffer creation and when checking compatibility.
   </summary>
-</histogram>
-
-<histogram name="Graphics.Exo.Surface.{ExoSurfaceCodePaths}" enum="Boolean"
-    expires_after="2026-04-26">
-  <owner>fangzhoug@chromium.org</owner>
-  <owner>petermcneeley@chromium.org</owner>
-  <owner>chrome-gpu-metric-alerts@google.com</owner>
-  <summary>
-    Track usage of different code paths in Exo surface code. We should monitor
-    and remove all deprecated code path if they have never been executed.
-  </summary>
-  <token key="ExoSurfaceCodePaths" variants="ExoSurfaceCodePaths"/>
 </histogram>
 
 <histogram name="NPU.Intel.DeviceId" enum="IntelNpuDeviceId"
-    expires_after="2026-06-27">
+    expires_after="2027-05-02">
   <owner>reillyg@chromium.org</owner>
   <owner>src/services/webnn/OWNERS</owner>
   <summary>
@@ -2094,7 +2541,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Skia.Graphite.PipelineCreationRace"
-    enum="SkiaPipelineCreationRace" expires_after="2026-07-19">
+    enum="SkiaPipelineCreationRace" expires_after="2026-12-20">
   <owner>robertphillips@google.com</owner>
   <owner>michaelludwig@google.com</owner>
   <owner>skia-gpu-team@google.com</owner>
@@ -2176,7 +2623,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Viz.BeginFrameSource.Accuracy.AverageDelta2"
-    units="microseconds" expires_after="2026-09-10">
+    units="microseconds" expires_after="2027-04-11">
   <owner>magchen@chromium.org</owner>
   <owner>ccameron@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
@@ -2193,6 +2640,37 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="Viz.BeginFrameSource.Accuracy.CallbackTimeError"
+    units="microseconds" expires_after="2027-04-11">
+  <owner>magchen@chromium.org</owner>
+  <owner>ccameron@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
+  <summary>
+    The time delta between the expected and actual BeginFrame callback times on
+    Mac. It's recorded during the BeginFrameSource callbacks using 0.1%
+    subsampling.
+
+    This metric is only for Mac clients with high-resolution clocks.
+  </summary>
+</histogram>
+
+<histogram name="Viz.BeginFrameSource.IPC.LatencyUs2" units="microseconds"
+    expires_after="2027-03-31">
+  <owner>magchen@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
+  <summary>
+    This metric tracks the IPC (Mojo) latency for forwarding CADisplayLink VSync
+    signals on Mac. The duration is measured from
+    DisplayLinkMacMojo::OnDisplayLinkVSyncCallback() within the Browser process
+    to ExternalBeginFrameSourceMojoMac::IssueExternalVSync() in the GPU process.
+    Recorded once per frame upon the invocation of IssueExternalVSync,
+
+    This metric is only for Mac clients with high-resolution clocks.
+  </summary>
+</histogram>
+
 <histogram name="Viz.BeginFrameSource.VrrFrameCount" units="frames"
     expires_after="2025-08-10">
   <owner>aswolfers@chromium.org</owner>
@@ -2205,10 +2683,11 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Viz.BeginFrameSource.VSyncCallbackDelay" units="microseconds"
-    expires_after="2026-08-30">
+    expires_after="2027-03-07">
   <owner>magchen@chromium.org</owner>
   <owner>vmiura@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
   <summary>
     The VSync callback delay from the system CVDisplayLink or CADisplaylink
     source to VizCompositorThread. Recorded once per frame when
@@ -2222,7 +2701,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Viz.CompositorFrameSinkSupport.HasSurfaceAnimationManagerOnAnimate"
-    enum="Boolean" expires_after="2026-10-30">
+    enum="Boolean" expires_after="2027-03-07">
   <owner>hitawala@chromium.org</owner>
   <owner>vasilyt@chromium.org</owner>
   <summary>
@@ -2235,7 +2714,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Viz.CreateFallbackImageResult"
-    enum="CreateFallbackImageResult" expires_after="2026-08-23">
+    enum="CreateFallbackImageResult" expires_after="2027-05-02">
   <owner>kylechar@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -2246,18 +2725,21 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Viz.DelegatedCompositing.Status" enum="DelegatedStatus"
-    expires_after="2025-07-13">
-  <owner>petermcneeley@chromium.org</owner>
+    expires_after="2027-04-07">
+  <owner>jonross@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
     An enum status result for attempted delegated compositing (success or
     failure reason) recorded every drawn frame.
+
+    Warning: this histogram was expired from 2025-07-13 to 2026-10-07; data may
+    be missing.
   </summary>
 </histogram>
 
 <histogram name="Viz.DisplayCompositor.OverlayNumProposedCandidates"
     units="units" expires_after="2025-08-24">
-  <owner>petermcneeley@chromium.org</owner>
+  <owner>jonross@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
     A count of the number of proposed overlay candidates available for overlay
@@ -2267,7 +2749,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Viz.DisplayCompositor.OverlayStrategy"
-    enum="OverlayStrategies" expires_after="2026-07-26">
+    enum="OverlayStrategies" expires_after="2027-04-11">
   <owner>kylechar@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -2278,7 +2760,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Viz.DisplayCompositor.RootDamageRect.Overlay"
-    enum="BooleanOverlayDamageRect" expires_after="2026-08-09">
+    enum="BooleanOverlayDamageRect" expires_after="2027-04-18">
   <owner>magchen@chromium.org</owner>
   <owner>zmo@chromium.org</owner>
   <summary>
@@ -2295,8 +2777,115 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="Viz.DisplayLink.CADisplayLink.CreationTimeUs.{Order}{Result}"
+    units="microseconds" expires_after="2027-05-18">
+  <owner>magchen@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
+  <summary>
+    The time elapsed in microseconds (up to 25 seconds) to create and configure
+    a CADisplayLink via SLSGetDisplayLink() in
+    CADisplayLinkMac::GetForDisplay(), recorded on {Order} that resulted in
+    {Result}. Recorded once per display. Only reported on Mac clients, which
+    always have high-resolution clocks.
+  </summary>
+  <token key="Order">
+    <variant name="First"
+        summary="the first creation attempt in the process (including initial
+                 SkyLight display-link setup)"/>
+    <variant name="Subsequent"
+        summary="the first creation attempt for each additional display in
+                 the process"/>
+  </token>
+  <token key="Result">
+    <variant name="" summary="either success or failure"/>
+    <variant name=".Failure" summary="failure"/>
+    <variant name=".Success" summary="success"/>
+  </token>
+</histogram>
+
+<histogram name="Viz.DisplayLink.Create.GPU.{Source}" enum="BooleanSuccess"
+    expires_after="2027-03-30">
+  <owner>magchen@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <summary>
+    The result of creating {Source} in the GPU process for each display.
+    Recorded whenever a DisplayLink is created in ExternalBeginFrameSourceMac or
+    ImageTransportSurfaceOverlayMacEGL within the GPU process.
+  </summary>
+  <token key="Source">
+    <variant name="CADisplayLinkV2"
+        summary="CADisplayLink using [screen displayLinkWithTarget]"/>
+    <variant name="CVDisplayLink"
+        summary="CVDisplayLink using CVDisplayLinkCreateWithCGDisplay"/>
+    <variant name="ExternalDisplayLink"
+        summary="ExternalDisplayLink using CADisplayLink in the Browser
+                 process"/>
+  </token>
+</histogram>
+
+<histogram name="Viz.DisplayLink.CVDisplayLink.CreationTimeUs{Result}"
+    units="microseconds" expires_after="2027-05-18">
+  <owner>magchen@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
+  <summary>
+    The time elapsed in microseconds (up to 25 seconds) to create and configure
+    a CVDisplayLink via CVDisplayLinkCreateWithCGDisplay() in
+    CVDisplayLinkMac::GetForDisplay(), recorded on the first creation attempt
+    for each display that resulted in {Result}. Only reported on Mac clients,
+    which always have high-resolution clocks.
+  </summary>
+  <token key="Result">
+    <variant name="" summary="either success or failure"/>
+    <variant name=".Failure" summary="failure"/>
+    <variant name=".Success" summary="success"/>
+  </token>
+</histogram>
+
+<histogram name="Viz.DisplayLink.DrainEventQueueUs" units="microseconds"
+    expires_after="2027-09-25">
+  <owner>magchen@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <summary>
+    The time elapsed to drain the WindowServer event queue in the
+    WindowServerEventPumpThread of the child (GPU) process. Recorded every time
+    messages arrive on the specific mach port and the pending display
+    reconfiguration and wake events are processed. Only reported on platforms
+    supporting high-resolution clocks.
+  </summary>
+</histogram>
+
+<histogram name="Viz.DisplayLink.IpcTimeFromNeedsBeginFramesToVSyncReceived"
+    units="ms" expires_after="2027-06-28">
+  <owner>magchen@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <summary>
+    The time elapsed from when a NeedsBeginFrames(true) request is sent via IPC
+    to the browser process until the first VSync signal is received by the GPU
+    process. This is recorded once per request cycle per display. This is
+    recorded only when the CADisplayLinkInBrowser feature is enabled (which uses
+    ExternalDisplayLink and VSyncProviderMac).
+  </summary>
+</histogram>
+
+<histogram name="Viz.DisplayLink.WindowServerEventPumpResult"
+    enum="WindowServerEventPumpResult" expires_after="2027-09-25">
+  <owner>magchen@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <summary>
+    The result of pumping WindowServer events on the WindowServerEventPumpThread
+    in the GPU process. Success is recorded once, after the WindowServer event
+    queue is drained for the first time. A failure reason is recorded once when
+    the thread fails to obtain the WindowServer connection or event port, or
+    when receiving from the event port fails; CADisplayLink creation is then
+    disabled and all root frame sinks fall back to a timer-based VSync source.
+    Only recorded when the CADisplayLinkInGpu feature is enabled.
+  </summary>
+</histogram>
+
 <histogram name="Viz.ExternalBeginFrameSource.Interval" units="ms"
-    expires_after="2026-09-18">
+    expires_after="2027-03-28">
   <owner>lizeb@chromium.org</owner>
   <owner>chromeos-gfx@chromium.org</owner>
   <summary>
@@ -2306,7 +2895,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Viz.ExternalBeginFrameSourceMac.DisplayLink"
-    enum="DisplayLinkCreateResult" expires_after="2026-12-15">
+    enum="DisplayLinkCreateResult" expires_after="2027-04-18">
   <owner>magchen@chromium.org</owner>
   <owner>ccameron@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
@@ -2320,22 +2909,61 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="Viz.ExternalBeginFrameSourceMac.DisplayLink.Create"
-    enum="BooleanSuccess" expires_after="2026-12-15">
+<histogram name="Viz.ExternalBeginFrameSourceMac.DisplayLink.Create2"
+    enum="BooleanSuccess" expires_after="2027-03-30">
   <owner>magchen@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
     The result of creating CVDisplaylink with CVDisplayLinkCreateWithCGDisplay
-    or CADisplayLink with [screen displayLinkWithTarget]. It does not track
-    ExternalDisplayLinkMac or Timer. This histogram is recorded each time a
-    DisplayLink is created in ExternalBeginFrameSourceMac,
+    or CADisplayLink with [screen displayLinkWithTarget] per display. It does
+    not track ExternalDisplayLinkMac or Timer. This histogram is recorded each
+    time a DisplayLink is created in ExternalBeginFrameSourceMac,
     ImageTransportSurfaceOverlayMacEGL, or DisplayLinkMacMojo.
   </summary>
 </histogram>
 
+<histogram
+    name="Viz.ExternalBeginFrameSourceMac.TimeFromConstructionToFirstFrame{Source}"
+    units="ms" expires_after="2027-05-14">
+  <owner>magchen@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
+  <summary>
+    The time elapsed from when ExternalBeginFrameSourceMac is constructed to
+    when the first OnDisplayLinkCallback or OnTimerTick is called. This measures
+    the latency to start the first frame using {Source}. This is not recorded if
+    a power event occurs before the first frame.
+  </summary>
+  <token key="Source">
+    <variant name="" summary="DisplayLink or Timer"/>
+    <variant name=".DisplayLink" summary="DisplayLink"/>
+    <variant name=".Timer" summary="Timer"/>
+  </token>
+</histogram>
+
+<histogram
+    name="Viz.ExternalBeginFrameSourceMac.TimeFromFirstNeedsBeginFramesToFirstFrame{Source}"
+    units="ms" expires_after="2027-05-14">
+  <owner>magchen@chromium.org</owner>
+  <owner>chrome-gpu-metric-alerts@chromium.org</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
+  <summary>
+    The time elapsed from when the first OnNeedsBeginFrames(true) is called to
+    when the first OnDisplayLinkCallback or OnTimerTick is called. This measures
+    the latency from the first request for frames to the first frame delivery
+    using {Source}. This is not recorded if a power event occurs before the
+    first frame.
+  </summary>
+  <token key="Source">
+    <variant name="" summary="DisplayLink or Timer"/>
+    <variant name=".DisplayLink" summary="DisplayLink"/>
+    <variant name=".Timer" summary="Timer"/>
+  </token>
+</histogram>
+
 <histogram name="Viz.FileDescriptorTracking.TimeToCompute" units="microseconds"
-    expires_after="2026-08-09">
-  <owner>petermcneeley@chromium.org</owner>
+    expires_after="2027-04-18">
+  <owner>jonross@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
     Time spent computing the number of active File Descriptors. This is logged
@@ -2348,8 +2976,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Viz.FileDescriptorTracking.{FdStat}" units="units"
-    expires_after="2026-08-09">
-  <owner>petermcneeley@chromium.org</owner>
+    expires_after="2027-04-18">
+  <owner>jonross@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
     {FdStat} File Descriptors for the GPU process. This is logged once every 5
@@ -2362,8 +2990,31 @@ chromium-metrics-reviews@google.com.
   </token>
 </histogram>
 
+<histogram name="Viz.FrameDeadlineDecider.SelectedSustainableDeadline2"
+    enum="Boolean" expires_after="2027-02-14">
+  <owner>kartarsingh@google.com</owner>
+  <owner>woa-performance-team@google.com</owner>
+  <summary>
+    Records whether the deadline selected by viz::FrameDeadlineDecider has a
+    presentation delta that is sustainable with the current number of allowed
+    buffers to avoid multiple-vsync swap throttling. Recorded every time a frame
+    is drawn and swapped (subsampled at 1%).
+  </summary>
+</histogram>
+
+<histogram name="Viz.FrameDeadlineDecider.SelectionReason2"
+    enum="FrameDeadlineDeciderSelectionReason" expires_after="2027-02-14">
+  <owner>kartarsingh@google.com</owner>
+  <owner>woa-performance-team@google.com</owner>
+  <summary>
+    Records the reason why a specific frame deadline was selected by
+    viz::FrameDeadlineDecider. Recorded every time a frame is drawn and swapped
+    (subsampled at 1%).
+  </summary>
+</histogram>
+
 <histogram name="Viz.FrameIntervalDecider.ActualIntervalDefault" units="ms"
-    expires_after="2026-08-02">
+    expires_after="2027-08-02">
   <owner>boliu@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -2380,25 +3031,35 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Viz.FrameIntervalDecider.ActualIntervalFor{DecidedHz}hz"
-    units="ms" expires_after="2026-08-02">
+    units="ms" expires_after="2027-08-02">
   <owner>boliu@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
     For a few common result intervals (named in hz), record the distribution of
-    actual frame intervals. Recorded every viz frame, sub-sampled with
+    actual frame intervals. Recorded regardless of which matcher produced the
+    result; for example, 60hz includes slow scroll throttling on devices with
+    adaptive refresh rate. Recorded every viz frame, sub-sampled with
     probability 0.001. Note this requires FrameIntervalDecider to be enabled as
     well as using an ExternalBeginFrameSource.
   </summary>
   <token key="DecidedHz">
+<!-- LINT.IfChange(ActualIntervalDecidedHz) -->
+
+    <variant name="10" summary="10hz"/>
+    <variant name="12" summary="12hz"/>
+    <variant name="15" summary="15hz"/>
     <variant name="20" summary="20hz"/>
     <variant name="24" summary="24hz"/>
     <variant name="25" summary="25hz"/>
     <variant name="30" summary="30hz"/>
+    <variant name="60" summary="60hz"/>
+<!-- LINT.ThenChange(//components/viz/service/display/frame_interval_decider.cc:ActualIntervalDecidedHz) -->
+
   </token>
 </histogram>
 
 <histogram name="Viz.FrameIntervalDecider.ResultMatcherType"
-    enum="FrameIntervalMatcherType" expires_after="2026-07-26">
+    enum="FrameIntervalMatcherType" expires_after="2027-08-02">
   <owner>boliu@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -2408,7 +3069,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Viz.FrameIntervalDecider.ResultTimeDelta" units="ms"
-    expires_after="2026-07-26">
+    expires_after="2027-04-11">
   <owner>boliu@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -2433,7 +3094,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Viz.FrameSinkVideoCapturer.CaptureDuration" units="ms"
-    expires_after="2023-07-15">
+    expires_after="2027-06-30">
   <owner>jophba@chromium.org</owner>
   <owner>media-capture-dev@chromium.org</owner>
   <summary>
@@ -2442,11 +3103,14 @@ chromium-metrics-reviews@google.com.
 
     Format-agnostic version of
     `Viz.FrameSinkVideoCapturer.[NV12/I420].CaptureDuration` histograms.
+
+    Warning: this histogram was expired from 2023-07-15 to 2026-06-10; data may
+    be missing.
   </summary>
 </histogram>
 
 <histogram name="Viz.FrameSinkVideoCapturer.CaptureSucceeded"
-    enum="BooleanSuccess" expires_after="2023-07-15">
+    enum="BooleanSuccess" expires_after="2027-06-30">
   <owner>jophba@chromium.org</owner>
   <owner>media-capture-dev@chromium.org</owner>
   <summary>
@@ -2454,21 +3118,27 @@ chromium-metrics-reviews@google.com.
 
     Format-agnostic version of
     `Viz.FrameSinkVideoCapturer.[NV12/I420].CaptureSucceeded` histograms.
+
+    Warning: this histogram was expired from 2023-07-15 to 2026-06-10; data may
+    be missing.
   </summary>
 </histogram>
 
 <histogram name="Viz.FrameSinkVideoCapturer.FrameResurrected" enum="Boolean"
-    expires_after="2023-07-15">
+    expires_after="2027-06-30">
   <owner>jophba@chromium.org</owner>
   <owner>media-capture-dev@chromium.org</owner>
   <summary>
     True if the capturer has used a resurrected video frame, thus avoiding
     having to reserve it from a frame pool, false otherwise.
+
+    Warning: this histogram was expired from 2023-07-15 to 2026-06-10; data may
+    be missing.
   </summary>
 </histogram>
 
 <histogram name="Viz.FrameSinkVideoCapturer.I420.CaptureDuration" units="ms"
-    expires_after="2024-09-29">
+    expires_after="2027-06-30">
   <owner>jophba@chromium.org</owner>
   <owner>media-capture-dev@chromium.org</owner>
   <summary>
@@ -2478,11 +3148,14 @@ chromium-metrics-reviews@google.com.
 
     Warning: this histogram was expired from 2021-03-07 to 2022-03-10; data may
     be missing.
+
+    Warning: this histogram was expired from 2024-09-29 to 2026-06-10; data may
+    be missing.
   </summary>
 </histogram>
 
 <histogram name="Viz.FrameSinkVideoCapturer.I420.CaptureSucceeded"
-    enum="BooleanSuccess" expires_after="2025-05-26">
+    enum="BooleanSuccess" expires_after="2027-06-30">
   <owner>jophba@chromium.org</owner>
   <owner>media-capture-dev@chromium.org</owner>
   <summary>
@@ -2490,11 +3163,14 @@ chromium-metrics-reviews@google.com.
 
     Warning: this histogram was expired from 2020-12-31 to 2022-03-10; data may
     be missing.
+
+    Warning: this histogram was expired from 2025-05-26 to 2026-06-10; data may
+    be missing.
   </summary>
 </histogram>
 
 <histogram name="Viz.FrameSinkVideoCapturer.I420.TotalDuration" units="ms"
-    expires_after="2024-09-29">
+    expires_after="2027-06-30">
   <owner>jophba@chromium.org</owner>
   <owner>media-capture-dev@chromium.org</owner>
   <summary>
@@ -2502,11 +3178,14 @@ chromium-metrics-reviews@google.com.
     I420 frame needs to be produced to the moment when it was ready to deliver
     it. This encompasses the `Viz.FrameSinkVideoCapturer.I420.CaptureDuration`
     time, but also includes time taken to render video capture overlays.
+
+    Warning: this histogram was expired from 2024-09-29 to 2026-06-10; data may
+    be missing.
   </summary>
 </histogram>
 
 <histogram name="Viz.FrameSinkVideoCapturer.NV12.CaptureDuration" units="ms"
-    expires_after="2023-07-15">
+    expires_after="2027-06-30">
   <owner>jophba@chromium.org</owner>
   <owner>media-capture-dev@chromium.org</owner>
   <summary>
@@ -2517,20 +3196,26 @@ chromium-metrics-reviews@google.com.
     `Viz.FrameSinkVideoCapturer.[RGBA/I420].CaptureDuration` histograms behave.
     After the change, this histogram also started including the time taken to
     set the color space on a video frame.
+
+    Warning: this histogram was expired from 2023-07-15 to 2026-06-10; data may
+    be missing.
   </summary>
 </histogram>
 
 <histogram name="Viz.FrameSinkVideoCapturer.NV12.CaptureSucceeded"
-    enum="BooleanSuccess" expires_after="2023-07-15">
+    enum="BooleanSuccess" expires_after="2027-06-30">
   <owner>jophba@chromium.org</owner>
   <owner>media-capture-dev@chromium.org</owner>
   <summary>
     Whether an NV12 capture initiated by FrameSinkVideoCapturerImpl succeeded.
+
+    Warning: this histogram was expired from 2023-07-15 to 2026-06-10; data may
+    be missing.
   </summary>
 </histogram>
 
 <histogram name="Viz.FrameSinkVideoCapturer.NV12.TotalDuration" units="ms"
-    expires_after="2023-07-15">
+    expires_after="2027-06-30">
   <owner>jophba@chromium.org</owner>
   <owner>media-capture-dev@chromium.org</owner>
   <summary>
@@ -2538,17 +3223,9 @@ chromium-metrics-reviews@google.com.
     NV12 frame needs to be produced to the moment when it was ready to deliver
     it. This encompasses the `Viz.FrameSinkVideoCapturer.NV12.CaptureDuration`
     time.
-  </summary>
-</histogram>
 
-<histogram name="Viz.FrameSinkVideoCapturer.ReserveFrameDuration" units="ms"
-    expires_after="2023-07-15">
-  <owner>jophba@chromium.org</owner>
-  <owner>media-capture-dev@chromium.org</owner>
-  <summary>
-    The time it took for a frame pool to reserve a video frame that would then
-    have its contents populated by the capturer. Will be logged only when
-    `Viz.FrameSinkVideoCapturer.FrameResurrected` is false.
+    Warning: this histogram was expired from 2023-07-15 to 2026-06-10; data may
+    be missing.
   </summary>
 </histogram>
 

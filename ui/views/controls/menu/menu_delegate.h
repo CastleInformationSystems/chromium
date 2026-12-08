@@ -120,6 +120,11 @@ class VIEWS_EXPORT MenuDelegate {
   virtual bool ShouldExecuteCommandWithoutClosingMenu(int id,
                                                       const ui::Event& e);
 
+  // Returns true if child buttons embedded in menu items should support
+  // mouse click-and-drag highlighting and release activation across buttons and
+  // menu items. Defaults to false.
+  virtual bool ShouldDragActivateChildButtons() const;
+
   // Returns true if the specified event is one the user can use to trigger, or
   // accept, the item. Defaults to left or right mouse buttons or tap.
   virtual bool IsTriggerableEvent(MenuItemView* view, const ui::Event& e);
@@ -184,7 +189,7 @@ class VIEWS_EXPORT MenuDelegate {
   // Returns true if the menu should close upon a drag completing. Defaults to
   // true. This is only invoked for drag and drop operations performed on child
   // Views that are not MenuItemViews.
-  virtual bool ShouldCloseOnDragComplete();
+  virtual bool ShouldCloseOnDragDropCompleted();
 
   // Notification the menu has closed. This will not be called if MenuRunner is
   // deleted during calls to ExecuteCommand().

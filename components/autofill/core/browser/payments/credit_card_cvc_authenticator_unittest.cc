@@ -40,7 +40,7 @@
 #include "components/autofill/core/browser/payments/test_authentication_requester.h"
 #include "components/autofill/core/browser/payments/test_payments_network_interface.h"
 #include "components/autofill/core/browser/single_field_fillers/autocomplete/autocomplete_history_manager.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/autofill/core/browser/test_utils/test_autofill_clock.h"
 #include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
 #include "components/autofill/core/common/autofill_clock.h"
@@ -204,7 +204,7 @@ TEST_F(CreditCardCvcAuthenticatorTest, AuthenticateVirtualCardSuccess) {
                                    cvc_challenge_option);
 
   payments::FullCardRequest* full_card_request = GetFullCardRequest();
-  ASSERT_TRUE(full_card_request->GetShouldUnmaskCardForTesting());
+  ASSERT_TRUE(full_card_request->GetUnmaskRequestDetailsForTesting());
   std::optional<CardUnmaskChallengeOption> challenge_option =
       full_card_request->GetUnmaskRequestDetailsForTesting()
           ->selected_challenge_option;
@@ -242,7 +242,7 @@ TEST_F(CreditCardCvcAuthenticatorTest, AuthenticateVirtualCard_InvalidURL) {
                                    "test_vcn_context_token",
                                    cvc_challenge_option);
 
-  ASSERT_FALSE(GetFullCardRequest()->GetShouldUnmaskCardForTesting());
+  ASSERT_FALSE(GetFullCardRequest()->GetUnmaskRequestDetailsForTesting());
   EXPECT_FALSE(*requester_->did_succeed());
   histogram_tester.ExpectUniqueSample("Autofill.CvcAuth.VirtualCard.Attempt",
                                       /*sample=*/true,

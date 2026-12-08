@@ -36,11 +36,6 @@ namespace tabs {
 
 class StorageRestoreOrchestrator;
 
-// Standardizes the underlying types backing the TabInterface to ensure
-// consistent handles.
-using TabCanonicalizer =
-    base::RepeatingCallback<const TabInterface*(const TabInterface*)>;
-
 // Constructs an associater using the specified callbacks. This indirection is
 // required to minimize OS-specific coupling.
 using RestoreEntityTrackerFactory = base::RepeatingCallback<std::unique_ptr<
@@ -50,19 +45,39 @@ class TabStateStorageService : public KeyedService,
                                public base::SupportsUserData,
                                public StorageIdMapping {
  public:
-  using LoadDataCallback =
-      base::OnceCallback<void(std::unique_ptr<StorageLoadedData>)>;
+  using LoadDataCallback = TabStateStorageBackend::OnStorageLoadedData;
   using CountTabsForWindowCallback = base::OnceCallback<void(int)>;
 
   // A scoped helper to batch storage operations. All operations performed on
   // the service while this object is alive will be batched and committed
   // when all ScopedBatches are destroyed.
-  using ScopedBatch = base::ScopedClosureRunner;
+  class ScopedBatch {
+   public:
+    ScopedBatch();
+    ~ScopedBatch();
+
+    ScopedBatch(ScopedBatch&&);
+    ScopedBatch& operator=(ScopedBatch&&);
+
+    ScopedBatch(const ScopedBatch&) = delete;
+    ScopedBatch& operator=(const ScopedBatch&) = delete;
+
+    // Registers a callback to be invoked upon the changes in this ScopedBatch
+    // being committed.
+    void AddCallback(base::OnceClosure callback);
+
+   private:
+    friend class TabStateStorageService;
+    explicit ScopedBatch(base::ScopedClosureRunner runner,
+                         TabStateStorageUpdaterBuilder* builder);
+
+    base::ScopedClosureRunner runner_;
+    raw_ptr<TabStateStorageUpdaterBuilder> builder_;
+  };
 
   TabStateStorageService(const base::FilePath& profile_path,
                          bool support_off_the_record_data,
                          std::unique_ptr<TabStoragePackager> packager,
-                         TabCanonicalizer tab_canonicalizer,
                          RestoreEntityTrackerFactory builder_factory);
   ~TabStateStorageService() override;
 
@@ -88,6 +103,13 @@ class TabStateStorageService : public KeyedService,
   void Save(const TabInterface* tab);
   void Save(const TabCollection* collection);
 
+  // Saves the tab state directly using an explicit window_tag and
+  // off-the-record status. This is used when a Tab lacks a parent
+  // TabCollection.
+  void Save(std::string window_tag,
+            bool is_off_the_record,
+            const TabInterface* tab);
+
   // These will silently fail if the collection has not already been saved to
   // the database.
   void SavePayload(const TabCollection* collection);
@@ -102,6 +124,9 @@ class TabStateStorageService : public KeyedService,
   void Remove(const TabCollection* collection);
   void Remove(StorageId id);
 
+  // Loads all nodes for `window_tag` and `is_off_the_record`. `callback` runs
+  // on the background DB sequence to package the loaded data and returns a
+  // closure that runs on the UI sequence once loading completes.
   void LoadAllNodes(std::string_view window_tag,
                     bool is_off_the_record,
                     LoadDataCallback callback);
@@ -120,9 +145,15 @@ class TabStateStorageService : public KeyedService,
 
   void ClearDivergenceWindow(std::string_view window_tag);
 
+  void ClearAllWindowsExcept(std::vector<std::string> window_tags);
+
   void ClearNodesForWindowExcept(std::string_view window_tag,
                                  bool is_off_the_record,
                                  std::vector<StorageId> ids);
+
+  // Helper methods to query window tag and OTR status from packager.
+  std::string GetWindowTag(const TabCollection* collection) const;
+  bool IsOffTheRecord(const TabCollection* collection) const;
 
   // Sets the key for encryption.
   void SetKey(std::string_view window_tag, std::vector<uint8_t> key);
@@ -132,8 +163,6 @@ class TabStateStorageService : public KeyedService,
 
   // Generates a new key for encryption.
   std::vector<uint8_t> GenerateKey(std::string_view window_tag);
-
-  TabCanonicalizer GetCanonicalizer() const;
 
 #if defined(NDEBUG)
   void PrintAll();
@@ -156,6 +185,7 @@ class TabStateStorageService : public KeyedService,
 
     TabStateStorageUpdaterBuilder builder;
     int batch_cnt = 0;
+    std::vector<base::OnceClosure> pending_idle_callbacks;
   };
 
   void OnTabCreated(StorageId storage_id, const TabInterface* tab);
@@ -174,7 +204,6 @@ class TabStateStorageService : public KeyedService,
   TabStateStorageBackend tab_backend_;
   std::unique_ptr<TabStoragePackager> packager_;
 
-  TabCanonicalizer tab_canonicalizer_;
   RestoreEntityTrackerFactory tracker_factory_;
 
   // Storage ids need to be unique across tabs and collections, but the handles

@@ -17,7 +17,6 @@
 #include "components/sync/model/client_tag_based_data_type_processor.h"
 #include "components/sync/model/conflict_resolution.h"
 #include "components/sync/model/entity_change.h"
-#include "components/sync/model/in_memory_metadata_change_list.h"
 #include "components/sync/model/metadata_batch.h"
 #include "components/sync/model/metadata_change_list.h"
 #include "components/sync/model/model_error.h"
@@ -161,11 +160,6 @@ void PersonalCollaborationDataSyncBridge::RemoveObserver(Observer* observer) {
   observers_.RemoveObserver(observer);
 }
 
-std::unique_ptr<syncer::MetadataChangeList>
-PersonalCollaborationDataSyncBridge::CreateMetadataChangeList() {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  return std::make_unique<syncer::InMemoryMetadataChangeList>();
-}
 
 std::optional<syncer::ModelError>
 PersonalCollaborationDataSyncBridge::MergeFullSyncData(
@@ -188,7 +182,7 @@ PersonalCollaborationDataSyncBridge::ApplyIncrementalSyncChanges(
   MaybeNotifyObserversInitialized();
 
   std::unique_ptr<syncer::DataTypeStore::WriteBatch> batch =
-      store_->CreateWriteBatch();
+      store_->CreateWriteBatch(std::move(metadata_change_list));
 
   for (const std::unique_ptr<syncer::EntityChange>& change :
        entity_change_list) {
@@ -219,7 +213,6 @@ PersonalCollaborationDataSyncBridge::ApplyIncrementalSyncChanges(
     }
   }
 
-  batch->TakeMetadataChangesFrom(std::move(metadata_change_list));
   store_->CommitWriteBatch(
       std::move(batch),
       base::BindOnce(
@@ -236,9 +229,10 @@ PersonalCollaborationDataSyncBridge::GetDataForCommit(
 
   auto batch = std::make_unique<syncer::MutableDataBatch>();
   for (const std::string& storage_key : storage_keys) {
-    if (specifics_.contains(storage_key)) {
-      batch->Put(storage_key, CreateEntityDataFromSpecifics(
-                                  storage_key, specifics_[storage_key]));
+    auto it = specifics_.find(storage_key);
+    if (it != specifics_.end()) {
+      batch->Put(storage_key,
+                 CreateEntityDataFromSpecifics(storage_key, it->second));
     }
   }
   return batch;
@@ -285,7 +279,8 @@ void PersonalCollaborationDataSyncBridge::ApplyDisableSyncChanges(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   specifics_.clear();
-  store_->DeleteAllDataAndMetadata(base::DoNothing());
+  store_->DeleteAllDataAndMetadata(std::move(delete_metadata_change_list),
+                                   base::DoNothing());
   weak_ptr_factory_.InvalidateWeakPtrs();
 }
 
@@ -331,13 +326,14 @@ syncer::ConflictResolution PersonalCollaborationDataSyncBridge::ResolveConflict(
     const syncer::EntityData& remote_data) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
+  auto it = specifics_.find(storage_key);
   // If we are not tracking this storage_key, accept the remote change.
-  if (!specifics_.contains(storage_key)) {
+  if (it == specifics_.end()) {
     return syncer::ConflictResolution::kUseRemote;
   }
 
   const sync_pb::SharedTabGroupAccountDataSpecifics local_specifics =
-      specifics_.at(storage_key);
+      it->second;
   const sync_pb::SharedTabGroupAccountDataSpecifics remote_specifics =
       remote_data.specifics.shared_tab_group_account_data();
 
@@ -376,9 +372,9 @@ bool PersonalCollaborationDataSyncBridge::IsInitialized() const {
 std::optional<sync_pb::SharedTabGroupAccountDataSpecifics>
 PersonalCollaborationDataSyncBridge::GetSpecificsForStorageKey(
     const std::string& storage_key) const {
-  return specifics_.contains(storage_key)
-             ? std::make_optional<>(specifics_.at(storage_key))
-             : std::nullopt;
+  auto it = specifics_.find(storage_key);
+  return it != specifics_.end() ? std::make_optional<>(it->second)
+                                : std::nullopt;
 }
 
 std::optional<sync_pb::SharedTabGroupAccountDataSpecifics>

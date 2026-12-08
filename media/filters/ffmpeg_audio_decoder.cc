@@ -10,8 +10,11 @@
 #include <memory>
 
 #include "base/compiler_specific.h"
+#include "base/containers/span.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
 #include "media/base/audio_buffer.h"
@@ -27,29 +30,76 @@
 #include "media/ffmpeg/ffmpeg_decoding_loop.h"
 #include "media/filters/ffmpeg_glue.h"
 
+// Used to check static IsCodecSupported().
+#if BUILDFLAG(ENABLE_SYMPHONIA)
+#include "media/filters/symphonia_audio_decoder.h"
+#endif
+
 namespace media {
 
+namespace {
+
 // Return the number of channels from the data in |frame|.
-static inline int DetermineChannels(AVFrame* frame) {
+inline int DetermineChannels(AVFrame* frame) {
   return frame->ch_layout.nb_channels;
 }
 
 // Called by FFmpeg's allocation routine to allocate a buffer. Uses
 // AVCodecContext.opaque to get the object reference in order to call
 // GetAudioBuffer() to do the actual allocation.
-static int GetAudioBufferImpl(struct AVCodecContext* s,
-                              AVFrame* frame,
-                              int flags) {
+int GetAudioBufferImpl(struct AVCodecContext* s, AVFrame* frame, int flags) {
   FFmpegAudioDecoder* decoder = static_cast<FFmpegAudioDecoder*>(s->opaque);
   return decoder->GetAudioBuffer(s, frame, flags);
 }
 
 // Called by FFmpeg's allocation routine to free a buffer. |opaque| is the
 // AudioBuffer allocated, so unref it.
-static void ReleaseAudioBufferImpl(void* opaque, uint8_t* data) {
+void ReleaseAudioBufferImpl(void* opaque, uint8_t* data) {
   if (opaque)
     static_cast<AudioBuffer*>(opaque)->Release();
 }
+
+void InitializePlanarFrameData(const AudioBuffer& buffer, AVFrame* frame) {
+  auto planes = buffer.planar_data();
+  const size_t number_of_planes = planes.size();
+  base::span frame_data(frame->data);
+  if (number_of_planes <= frame_data.size()) {
+    DCHECK_EQ(frame->extended_data, frame->data);
+    for (size_t i = 0; i < number_of_planes; ++i) {
+      frame_data[i] = planes[i].data();
+    }
+    return;
+  }
+
+  // There are more channels than can fit into `data[]`, so allocate
+  // `extended_data[]` and fill appropriately.
+  frame->extended_data = static_cast<uint8_t**>(
+      av_malloc(number_of_planes * sizeof(*frame->extended_data)));
+  size_t i = 0;
+  for (; i < frame_data.size(); ++i) {
+    UNSAFE_TODO(frame->extended_data[i]) = frame_data[i] = planes[i].data();
+  }
+  for (; i < number_of_planes; ++i) {
+    UNSAFE_TODO(frame->extended_data[i]) = planes[i].data();
+  }
+}
+
+// Returns true iff the FFmpegAudioDecoder should be disabled because current
+// base::Features have a different decoder enabled.
+bool IsCodecDisabledByFeatures(AudioCodec codec) {
+  // FFmpegAudioDecoder does not support Opus when this flag is enabled.
+  // OpusAudioDecoder should be used instead.
+  if (codec == AudioCodec::kOpus) {
+    return base::FeatureList::IsEnabled(kDirectOpusAudioDecoding);
+  }
+
+#if BUILDFLAG(ENABLE_SYMPHONIA)
+  return SymphoniaAudioDecoder::IsCodecSupported(codec);
+#else
+  return false;
+#endif
+}
+}  // namespace
 
 FFmpegAudioDecoder::FFmpegAudioDecoder(
     const scoped_refptr<base::SequencedTaskRunner>& task_runner,
@@ -88,11 +138,19 @@ void FFmpegAudioDecoder::Initialize(const AudioDecoderConfig& config,
 
   InitCB bound_init_cb = BindCallbackIfNeeded(std::move(init_cb));
 
+  // This decoder does not support encrypted content.
   if (config.is_encrypted()) {
+    // FFmpegAudioDecoder does not support encrypted content.
     std::move(bound_init_cb)
-        .Run(DecoderStatus(
-            DecoderStatus::Codes::kUnsupportedEncryptionMode,
-            "FFmpegAudioDecoder does not support encrypted content"));
+        .Run(DecoderStatus(DecoderStatus::Codes::kUnsupportedEncryptionMode));
+    return;
+  }
+
+  // If another decoder is enabled in features for this codec, FFmpeg should
+  // not be enabled.
+  if (IsCodecDisabledByFeatures(config.codec())) {
+    std::move(bound_init_cb)
+        .Run(DecoderStatus(DecoderStatus::Codes::kUnsupportedCodec));
     return;
   }
 
@@ -194,7 +252,7 @@ bool FFmpegAudioDecoder::FFmpegDecode(const DecoderBuffer& buffer) {
   } else {
     auto buffer_span = base::span(buffer);
     packet->data = const_cast<uint8_t*>(buffer_span.data());
-    packet->size = buffer_span.size();
+    packet->size = base::checked_cast<int>(buffer_span.size());
     packet->pts =
         ConvertToTimeBase(codec_context_->time_base, buffer.timestamp());
 
@@ -286,10 +344,15 @@ bool FFmpegAudioDecoder::OnNewFrame(const DecoderBuffer& buffer,
         << config_.samples_per_second() << ", ChannelLayout: " << channel_layout
         << " vs " << config_.channel_layout() << ", Channels: " << channels
         << " vs " << config_.channels();
+    const bool should_discard_decoder_delay =
+        config_.should_discard_decoder_delay();
     config_.Initialize(config_.codec(), config_.sample_format(),
                        {channel_layout, channels}, frame->sample_rate,
                        config_.extra_data(), config_.encryption_scheme(),
                        config_.seek_preroll(), config_.codec_delay());
+    if (!should_discard_decoder_delay) {
+      config_.disable_discard_decoder_delay();
+    }
 
     if (is_sample_rate_change)
       ResetTimestampState(config_);
@@ -306,9 +369,17 @@ bool FFmpegAudioDecoder::OnNewFrame(const DecoderBuffer& buffer,
   if (unread_frames > 0)
     output->TrimEnd(unread_frames);
 
+  // FFmpeg will silently discard opus preroll without providing an updated
+  // timestamp. To avoid double discard, we clamp to zero here.
+  auto time_info = AudioDiscardHelper::TimeInfo::FromBuffer(buffer);
+  if (config_.should_discard_decoder_delay() &&
+      config_.codec() == AudioCodec::kOpus &&
+      time_info.timestamp < base::TimeDelta()) {
+    time_info.timestamp = base::TimeDelta();
+  }
+
   *decoded_frame_this_loop = true;
-  if (discard_helper_->ProcessBuffers(
-          AudioDiscardHelper::TimeInfo::FromBuffer(buffer), output.get())) {
+  if (discard_helper_->ProcessBuffers(time_info, output.get())) {
     if (is_config_change &&
         output->sample_rate() != config_.samples_per_second()) {
       // At the boundary of the config change, FFmpeg's AAC decoder gives the
@@ -351,7 +422,7 @@ bool FFmpegAudioDecoder::ConfigureDecoder(const AudioDecoderConfig& config) {
 
     // Disable phase inversion to avoid artifacts in mono downmix. See
     // http://crbug.com/806219
-    if (config.target_output_channel_layout() == CHANNEL_LAYOUT_MONO) {
+    if (config.target_output_channel_layout() == ChannelLayoutConfig::Mono()) {
       int result = av_dict_set(&codec_options, "apply_phase_inv", "0", 0);
       DCHECK_GE(result, 0);
     }
@@ -387,9 +458,10 @@ void FFmpegAudioDecoder::ResetTimestampState(const AudioDecoderConfig& config) {
   // Opus codec delay is handled by ffmpeg.
   const int codec_delay =
       config.codec() == AudioCodec::kOpus ? 0 : config.codec_delay();
+  // TODO(crbug.com/498560799): Remove delayed discard functionality now that
+  // it's no loner used.
   discard_helper_ = std::make_unique<AudioDiscardHelper>(
-      config.samples_per_second(), codec_delay,
-      config.codec() == AudioCodec::kVorbis);
+      config.samples_per_second(), codec_delay, /*delayed_discard=*/false);
   discard_helper_->Reset(codec_delay);
 }
 
@@ -411,7 +483,7 @@ int FFmpegAudioDecoder::GetAudioBuffer(struct AVCodecContext* s,
   }
 
   int channels = DetermineChannels(frame);
-  if (channels <= 0 || channels >= limits::kMaxChannels) {
+  if (channels <= 0 || channels > limits::kMaxChannels) {
     DLOG(ERROR) << "Requested number of channels (" << channels
                 << ") exceeds limit.";
     return AVERROR(EINVAL);
@@ -465,25 +537,15 @@ int FFmpegAudioDecoder::GetAudioBuffer(struct AVCodecContext* s,
       AudioBuffer::CreateBuffer(sample_format, channel_layout, channels,
                                 s->sample_rate, frames_required, pool_);
 
-  // Initialize the data[] and extended_data[] fields to point into the memory
-  // allocated for AudioBuffer. |number_of_planes| will be 1 for interleaved
-  // audio and equal to |channels| for planar audio.
-  int number_of_planes = buffer->channel_data().size();
-  if (number_of_planes <= AV_NUM_DATA_POINTERS) {
-    DCHECK_EQ(frame->extended_data, frame->data);
-    for (int i = 0; i < number_of_planes; ++i)
-      UNSAFE_TODO(frame->data[i]) = buffer->channel_data()[i];
+  // Initialize the `data[]` and `extended_data[]` fields to point into the
+  // memory allocated for `AudioBuffer`.
+  if (IsPlanar(sample_format)) {
+    InitializePlanarFrameData(*buffer, frame);
   } else {
-    // There are more channels than can fit into data[], so allocate
-    // extended_data[] and fill appropriately.
-    frame->extended_data = static_cast<uint8_t**>(
-        av_malloc(number_of_planes * sizeof(*frame->extended_data)));
-    int i = 0;
-    for (; i < AV_NUM_DATA_POINTERS; ++i)
-      UNSAFE_TODO(frame->extended_data[i]) = UNSAFE_TODO(frame->data[i]) =
-          buffer->channel_data()[i];
-    for (; i < number_of_planes; ++i)
-      UNSAFE_TODO(frame->extended_data[i]) = buffer->channel_data()[i];
+    // Bitstreams should not reach here, and `interleaved_data()` will `CHECK`
+    // if they do.
+    DCHECK_EQ(frame->extended_data, frame->data);
+    frame->data[0] = buffer->interleaved_data().data();
   }
 
   // Now create an AVBufferRef for the data just allocated. It will own the

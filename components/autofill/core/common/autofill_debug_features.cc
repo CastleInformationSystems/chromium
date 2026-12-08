@@ -11,6 +11,30 @@
 
 namespace autofill::features::debug {
 
+// When enabled, SPII data is not removed from AtMemory search results when the
+// client does not support device reauth.
+BASE_FEATURE(kAtMemoryNoDeviceReauthCheck, base::FEATURE_DISABLED_BY_DEFAULT);
+
+// When enabled, `AtMemoryQueryService` resets the shortcut settings promo
+// preference on startup.
+BASE_FEATURE(kAtMemoryResetShortcutPromoPrefOnStartup,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Bypasses the eligibility checks (PersonalContext, Gemini subscription tier
+// and other) for local testing and teamfooding.
+BASE_FEATURE(kAtMemorySkipEnablementChecks, base::FEATURE_DISABLED_BY_DEFAULT);
+
+// If enabled, all checks in ShouldShowPrivateInferenceNotice are skipped
+// (except triggering field being an Autofill AI type and
+// kAutofillAiUsePrivateAi being enabled) and the notice is forced to show for
+// testing.
+BASE_FEATURE(kAutofillAiAlwaysShowPrivateAiNotice,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// When enabled, Wallet private passes are supported on devices without re-auth.
+BASE_FEATURE(kAutofillAiDisableReauthRequirement,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
 // When enabled, the user will be considered to be opted-in to Autofill AI by
 // default. Used for development purposes.
 BASE_FEATURE(kAutofillAiForceOptIn, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -68,7 +92,13 @@ BASE_FEATURE(kAutofillDisableSuggestionStrikeDatabase,
 
 // When enabled `ChromeAutofillClient` will always behave as if there is an
 // active `ActorTask`.
-BASE_FEATURE(kAutofillForceActorMode, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kAutofillForceActorMode,
+// Use the iOS build flag to prevent a cross-platform default.
+#if BUILDFLAG(IS_IOS)
+             base::FEATURE_DISABLED_BY_DEFAULT);
+#else
+             base::FEATURE_DISABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(IS_IOS)
 
 // Enables logging the content of chrome://autofill-internals to the terminal.
 BASE_FEATURE(kAutofillLogToTerminal, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -111,6 +141,18 @@ BASE_FEATURE_PARAM(std::string,
 // "upload" resources.
 // i.e., https://other.autofill.server:port/tbproxy/af/
 BASE_FEATURE(kAutofillServerCommunication, base::FEATURE_ENABLED_BY_DEFAULT);
+
+// When set to a non-zero value, the value is attached as an experiment ID to
+// all predictions requests to the Autofill server, as if it were an active GWS
+// experiment. Note that the same result can be archived using
+// --force-variation-ids. Using this flag parameter has the advantage that it
+// can be tied to Chrome flags and that it can be rolled out without a
+// GWS-visible experiment.
+BASE_FEATURE_PARAM(int,
+                   kAutofillServerCommunicationExperimentId,
+                   &kAutofillServerCommunication,
+                   "experiment_id",
+                   0);
 
 // Controls attaching the autofill type predictions to their respective
 // element in the DOM.

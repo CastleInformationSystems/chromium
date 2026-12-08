@@ -23,6 +23,7 @@
 #include "base/time/time.h"
 #include "base/values.h"
 #include "chrome/test/chromedriver/basic_types.h"
+#include "chrome/test/chromedriver/chrome/browser_info.h"
 #include "chrome/test/chromedriver/chrome/chrome.h"
 #include "chrome/test/chromedriver/chrome/js.h"
 #include "chrome/test/chromedriver/chrome/status.h"
@@ -94,6 +95,30 @@ constexpr auto kBooleanAttributes =
 
 namespace {
 
+Status IsElementCssVisible(Session* session,
+                           WebView* web_view,
+                           const std::string& element_id,
+                           bool* is_css_visible) {
+  std::string display;
+  Status status = GetElementEffectiveStyle(session, web_view, element_id,
+                                           "display", &display);
+  if (status.IsError()) {
+    return status;
+  }
+
+  std::string visibility;
+  status = GetElementEffectiveStyle(session, web_view, element_id, "visibility",
+                                    &visibility);
+  if (status.IsError()) {
+    return status;
+  }
+
+  *is_css_visible = !base::EqualsCaseInsensitiveASCII(display, "none") &&
+                    !base::EqualsCaseInsensitiveASCII(visibility, "hidden") &&
+                    !base::EqualsCaseInsensitiveASCII(visibility, "collapse");
+  return Status(kOk);
+}
+
 Status FocusToElement(
     Session* session,
     WebView* web_view,
@@ -107,15 +132,38 @@ Status FocusToElement(
         session, web_view, element_id, true, &is_displayed);
     if (status.IsError())
       return status;
-    if (is_displayed)
+    if (is_displayed) {
+      // Check if the element is already the active element so we can
+      // skip the unnecessary kFocusScript call below, which disrupts
+      // selection state in contenteditable elements.
+      // We compare against document.activeElement directly rather than
+      // using IsElementFocused(), because the latter gates on
+      // document.hasFocus() which returns false in headless mode.
+      status = IsElementActive(session, web_view, element_id, &is_focused);
+      if (status.IsError()) {
+        return status;
+      }
       break;
+    }
     status = IsElementFocused(session, web_view, element_id, &is_focused);
     if (status.IsError())
       return status;
     if (is_focused)
       break;
     if (base::TimeTicks::Now() - start_time >= session->implicit_wait) {
-      return Status(kElementNotVisible);
+      // IS_DISPLAYED fails for off-screen elements. Keyboard input does not
+      // require viewport position, but CSS-hidden elements must not run
+      // kFocusScript because it can blur the current active element.
+      bool is_css_visible = false;
+      status =
+          IsElementCssVisible(session, web_view, element_id, &is_css_visible);
+      if (status.IsError()) {
+        return status;
+      }
+      if (!is_css_visible) {
+        return Status(kElementNotVisible);
+      }
+      break;
     }
     base::PlatformThread::Sleep(base::Milliseconds(100));
   }
@@ -130,6 +178,7 @@ Status FocusToElement(
   if (!is_focused) {
     base::ListValue args;
     args.Append(CreateElement(element_id, session->w3c_compliant));
+    args.Append(session->chrome->GetBrowserInfo()->is_android);
     std::unique_ptr<base::Value> unused;
     status = web_view->CallFunction(session->GetCurrentFrameId(), kFocusScript,
                                     args, &unused);
@@ -320,6 +369,16 @@ Status ExecuteClickElement(Session* session,
     return Status{kAbortedByNavigation,
                   "frame was destroyed before click completion"};
   }
+
+  // `containing_web_view` may be a child OOPIF WebViewImpl owned by the
+  // page's FrameTracker. The outer ExecuteWindowCommand holder only locks the
+  // page-level view and its ancestors, so the inner WebViewImplHolder created
+  // by each CallFunctionWithTimeout below would be the *first* lock on the
+  // child and could free it in its destructor if the target detaches
+  // mid-call, leaving this raw pointer dangling. Hold it explicitly for the
+  // remainder of this function.
+  std::unique_ptr<WebViewHolder> containing_holder =
+      containing_web_view->GetHolder();
 
   WebPoint relative_location;
   status = GetElementClickableLocation(session, containing_web_view, element_id,
@@ -674,13 +733,14 @@ Status ExecuteSendKeysToElement(Session* session,
   bool is_text = is_text_control_type || is_textarea;
 
   if (get_content_editable->is_bool() && get_content_editable->GetBool()) {
-    // If element is contentEditable
-    // check if element is focused
+    // If element is contentEditable check if element is focused.
+    // We check against the active element directly rather than using
+    // IsElementFocused(), because the latter gates on document.hasFocus() which
+    // returns false in headless mode.
     bool is_focused = false;
-    status = IsElementFocused(session, web_view, element_id, &is_focused);
+    status = IsElementActive(session, web_view, element_id, &is_focused);
     if (status.IsError())
       return status;
-
     // Get top level contentEditable element
     std::unique_ptr<base::Value> result;
     status = web_view->CallFunction(session->GetCurrentFrameId(),
@@ -705,7 +765,7 @@ Status ExecuteSendKeysToElement(Session* session,
     // check if top level contentEditable element is focused
     bool is_top_focused = false;
     status =
-        IsElementFocused(session, web_view, *top_element_id, &is_top_focused);
+        IsElementActive(session, web_view, *top_element_id, &is_top_focused);
     if (status.IsError())
       return status;
     // If is_text we want to send keys to the element
@@ -810,9 +870,11 @@ Status ExecuteGetElementTagName(Session* session,
   args.Append(CreateElement(element_id, session->w3c_compliant));
   return web_view->CallFunction(
       session->GetCurrentFrameId(),
-      "function(elem) { return elem.tagName.toLowerCase() }",
-      args,
-      value);
+      "function(elem) {"
+      "  return elem.prefix ? elem.prefix + ':' + elem.localName"
+      "                     : elem.localName;"
+      "}",
+      args, value);
 }
 
 Status ExecuteIsElementSelected(Session* session,

@@ -34,7 +34,7 @@
 #include "ui/display/mac/screen_mac_headless.h"
 #include "ui/display/util/display_util.h"
 #include "ui/gfx/geometry/point.h"
-#include "ui/gfx/icc_profile.h"
+#include "skia/ext/color_profile.h"
 #include "ui/gfx/mac/coordinate_conversion.h"
 #include "ui/gfx/native_ui_types.h"
 #include "ui/gfx/switches.h"
@@ -133,21 +133,23 @@ DisplayMac BuildDisplayForScreen(NSScreen* screen) {
   }
 
   // Compute DisplayColorSpaces.
-  gfx::ICCProfile icc_profile;
+  gfx::ColorSpace display_color_space;
   {
     CGColorSpaceRef cg_color_space = screen.colorSpace.CGColorSpace;
     if (cg_color_space) {
       base::apple::ScopedCFTypeRef<CFDataRef> cf_icc_profile(
           CGColorSpaceCopyICCData(cg_color_space));
       if (cf_icc_profile) {
-        icc_profile =
-            gfx::ICCProfile::FromData(CFDataGetBytePtr(cf_icc_profile.get()),
-                                      CFDataGetLength(cf_icc_profile.get()));
+        if (auto color_profile = skia::ColorProfile::Make(
+                base::apple::CFDataToSpan(cf_icc_profile.get()))) {
+          display_color_space =
+              gfx::ColorSpace(color_profile->GetDisplaySkColorSpace().get());
+        }
       }
     }
   }
   gfx::DisplayColorSpaces display_color_spaces(
-      icc_profile.GetColorSpace(), viz::SinglePlaneFormat::kBGRA_8888);
+      display_color_space, viz::SinglePlaneFormat::kBGRA_8888);
   if (HasForceDisplayColorProfile()) {
     if (Display::HasEnsureForcedColorProfile()) {
       if (display_color_spaces != display.GetColorSpaces()) {
@@ -181,8 +183,13 @@ DisplayMac BuildDisplayForScreen(NSScreen* screen) {
   }
   display.set_is_monochrome(CGDisplayUsesForceToGray());
 
-  // Query the display's refresh rate.
-  display.set_display_frequency(screen.maximumFramesPerSecond);
+  // Query the display's refresh rate. To get a float number such as 59.95Hz,
+  // use 1.0/screen.minimumRefreshInterval instead of
+  // screen.maximumFramesPerSecond, which is an integer.
+  float refresh_rate = (screen.minimumRefreshInterval > 0)
+                           ? (1.0 / screen.minimumRefreshInterval)
+                           : screen.maximumFramesPerSecond;
+  display.set_display_frequency(refresh_rate);
 
   // CGDisplayRotation returns a double. Display::SetRotationAsDegree will
   // handle the unexpected situations were the angle is not a multiple of 90.
@@ -482,10 +489,12 @@ class ScreenMac : public Screen {
   void OnDelayedNotification() {
     // This can only be called `delayed_notification_new_displays_` is identical
     // to `displays_` except for HDR headroom.
-    DCHECK_EQ(delayed_notification_new_displays_.size(), displays_.size());
+    CHECK_EQ(delayed_notification_new_displays_.size(), displays_.size(),
+             base::NotFatalUntil::M163);
     for (size_t i = 0; i < displays_.size(); ++i) {
-      DCHECK(display::Display::EqualExceptForHdrHeadroom(
-          displays_[i], delayed_notification_new_displays_[i]));
+      CHECK(display::Display::EqualExceptForHdrHeadroom(
+                displays_[i], delayed_notification_new_displays_[i]),
+            base::NotFatalUntil::M163);
     }
 
     // Update `displays_` and send the notification.

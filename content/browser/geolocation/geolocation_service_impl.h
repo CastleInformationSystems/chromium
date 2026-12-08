@@ -77,6 +77,9 @@ class CONTENT_EXPORT GeolocationServiceImpl
   void OnDisconnected();
 
  private:
+  // Private helper to manage connection lifetimes.
+  class GeolocationProxy;
+
   // Creates the Geolocation Service.
   void CreateGeolocationWithPermissionResult(
       mojo::PendingReceiver<device::mojom::Geolocation> receiver,
@@ -88,8 +91,12 @@ class CONTENT_EXPORT GeolocationServiceImpl
 
   device::mojom::GeolocationContext* GetGeolocationContext();
 
-  // Used to subscribe to permission status changes.
-  PermissionController::SubscriptionId subscription_id_;
+  void OnProxyDisconnected(GeolocationProxy* proxy);
+
+  // Used to subscribe to permission status changes. Assigning a new
+  // subscription releases the previous one.
+  std::unique_ptr<PermissionController::PermissionSubscription>
+      permission_subscription_;
 
   // Tracks the origin for which a granted permission is being observed. Used to
   // terminate access upon permission revocation.
@@ -110,6 +117,10 @@ class CONTENT_EXPORT GeolocationServiceImpl
   // the frame is updating the geolocation information. However, it can also be
   // stopped because the permission status changed.
   bool is_sending_updates_ = false;
+
+  // Active proxies managing connections between the renderer and the backing
+  // GeolocationImpl.
+  std::vector<std::unique_ptr<GeolocationProxy>> active_proxies_;
 
   base::WeakPtrFactory<GeolocationServiceImpl> weak_factory_{this};
 };

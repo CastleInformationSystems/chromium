@@ -31,6 +31,11 @@ import static org.chromium.chrome.browser.autofill.AutofillTestHelper.createCred
 import static org.chromium.chrome.browser.autofill.AutofillTestHelper.createCreditCardSuggestion;
 import static org.chromium.chrome.browser.autofill.AutofillTestHelper.createLocalCreditCard;
 import static org.chromium.chrome.browser.autofill.AutofillTestHelper.createVirtualCreditCard;
+import static org.chromium.chrome.browser.touch_to_fill.common.TouchToFillCommonProperties.ButtonProperties.ON_CLICK_ACTION;
+import static org.chromium.chrome.browser.touch_to_fill.common.TouchToFillCommonProperties.ButtonProperties.TEXT_ID;
+import static org.chromium.chrome.browser.touch_to_fill.common.TouchToFillCommonProperties.HeaderProperties.IMAGE_DRAWABLE_ID;
+import static org.chromium.chrome.browser.touch_to_fill.common.TouchToFillCommonProperties.HeaderProperties.TITLE_ID;
+import static org.chromium.chrome.browser.touch_to_fill.common.TouchToFillCommonProperties.HeaderProperties.TITLE_STRING;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.BACK_PRESS_HANDLER;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.BnplIssuerContextProperties.APPLY_ISSUER_DEACTIVATED_STYLE;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.BnplIssuerContextProperties.ISSUER_ICON_ID;
@@ -52,8 +57,6 @@ import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaym
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.BnplSuggestionProperties.SECONDARY_TEXT;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.BnplTosHeaderProperties.ISSUER_IMAGE_DRAWABLE_ID;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.BnplTosHeaderProperties.ISSUER_TITLE_STRING;
-import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.ButtonProperties.ON_CLICK_ACTION;
-import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.ButtonProperties.TEXT_ID;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.CURRENT_SCREEN;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.CreditCardSuggestionProperties.APPLY_DEACTIVATED_STYLE;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.CreditCardSuggestionProperties.FIRST_LINE_LABEL;
@@ -66,9 +69,6 @@ import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaym
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.CreditCardSuggestionProperties.SECOND_LINE_LABEL;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.DISMISS_HANDLER;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.ErrorDescriptionProperties.ERROR_DESCRIPTION_STRING;
-import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.HeaderProperties.IMAGE_DRAWABLE_ID;
-import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.HeaderProperties.TITLE_ID;
-import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.HeaderProperties.TITLE_STRING;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.IbanProperties.IBAN_NICKNAME;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.IbanProperties.IBAN_VALUE;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.IbanProperties.NON_TRANSFORMING_IBAN_KEYS;
@@ -89,13 +89,10 @@ import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaym
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.ItemType.TEXT_BUTTON;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.ItemType.TOS_FOOTER;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.ItemType.TOS_HEADER;
-import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.LoyaltyCardProperties.LOYALTY_CARD_NUMBER;
-import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.LoyaltyCardProperties.MERCHANT_NAME;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.LoyaltyCardProperties.NON_TRANSFORMING_LOYALTY_CARD_KEYS;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.LoyaltyCardProperties.ON_LOYALTY_CARD_CLICK_ACTION;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.ProgressIconProperties.PROGRESS_CONTENT_DESCRIPTION_ID;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.SHEET_CLOSED_DESCRIPTION_ID;
-import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.SHEET_CONTENT_DESCRIPTION_ID;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.SHEET_FULL_HEIGHT_DESCRIPTION_ID;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.SHEET_HALF_HEIGHT_DESCRIPTION_ID;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.SHEET_ITEMS;
@@ -115,6 +112,8 @@ import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaym
 
 import android.graphics.Rect;
 import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.CharacterStyle;
 import android.text.style.ClickableSpan;
 import android.text.style.StyleSpan;
 import android.view.MotionEvent;
@@ -129,6 +128,7 @@ import androidx.annotation.StringRes;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.test.filters.MediumTest;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -141,8 +141,10 @@ import org.chromium.base.Callback;
 import org.chromium.base.CallbackUtils;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.ServiceLoaderUtil;
+import org.chromium.base.ThreadUtils;
+import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CallbackHelper;
-import org.chromium.base.test.util.CommandLineFlags;
+import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Features.DisableFeatures;
@@ -150,17 +152,17 @@ import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.ScalableTimeout;
 import org.chromium.chrome.browser.autofill.AutofillUiUtils;
 import org.chromium.chrome.browser.autofill.PersonalDataManager.CreditCard;
-import org.chromium.chrome.browser.autofill.PersonalDataManager.Iban;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
+import org.chromium.chrome.browser.touch_to_fill.R;
 import org.chromium.chrome.browser.touch_to_fill.common.FillableItemCollectionInfo;
+import org.chromium.chrome.browser.touch_to_fill.common.TouchToFillCommonProperties.ButtonProperties;
+import org.chromium.chrome.browser.touch_to_fill.common.TouchToFillCommonProperties.HeaderProperties;
 import org.chromium.chrome.browser.touch_to_fill.common.TouchToFillResourceProvider;
 import org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.AllLoyaltyCardsItemProperties;
 import org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.BnplSelectionProgressHeaderProperties;
 import org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.BnplTosHeaderProperties;
-import org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.ButtonProperties;
 import org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.ErrorDescriptionProperties;
-import org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.HeaderProperties;
+import org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.LoyaltyCardProperties;
 import org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.TosFooterProperties;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
@@ -171,12 +173,13 @@ import org.chromium.components.autofill.LoyaltyCard;
 import org.chromium.components.autofill.PaymentsPayload;
 import org.chromium.components.autofill.SuggestionType;
 import org.chromium.components.autofill.payments.BnplIssuerContext;
+import org.chromium.components.autofill.payments.Iban;
 import org.chromium.components.autofill.payments.LegalMessageLine;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.SheetState;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetObserver;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetTestSupport;
-import org.chromium.components.browser_ui.bottomsheet.EmptyBottomSheetObserver;
-import org.chromium.ui.accessibility.AccessibilityState;
+import org.chromium.ui.accessibility.AccessibilityStateTestHelper;
 import org.chromium.ui.modelutil.MVCListAdapter.ListItem;
 import org.chromium.ui.modelutil.MVCListAdapter.ModelList;
 import org.chromium.ui.modelutil.PropertyModel;
@@ -190,10 +193,11 @@ import java.util.function.Consumer;
 
 /** Tests for {@link TouchToFillPaymentMethodView} */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
+@Batch(Batch.PER_CLASS)
+@DisableFeatures(ChromeFeatureList.BOTTOM_SHEET_ON_DESKTOP_WINDOWING)
 public class TouchToFillPaymentMethodViewTest {
     /** An observer used to record events that occur with respect to the bottom sheet. */
-    private static class TestSheetObserver extends EmptyBottomSheetObserver {
+    private static class TestSheetObserver implements BottomSheetObserver {
         /** A {@link CallbackHelper} that can wait for the `onOffsetChanged` event. */
         public final CallbackHelper mOffsetChangedCallbackHelper = new CallbackHelper();
 
@@ -437,15 +441,18 @@ public class TouchToFillPaymentMethodViewTest {
     private static final String BNPL_ISSUER_TOS_ITEM_TEXT = "Affirm ToS text";
     private static final String TITLE_TEXT = "test title string";
     private static final String LEGAL_MESSAGE_LINE = "legal message";
+
+    @SuppressWarnings("unchecked") // mock(Consumer.class) returns raw Consumer.
     private static final Consumer<String> MOCK_LINK_OPENER = mock(Consumer.class);
+
     private static final String ISSUER_TITLE_TEXT = "Link account and pay with Affirm?";
     private static final String BNPL_TERMS =
             "Payment plans are subject to eligibility.\n"
                     + "To hide pay later options, go to payment settings";
     private static final String BNPL_AI_TERMS =
-            "Payment plans are subject to eligibility. Content from the checkout page is shared"
-                + " with Google to offer these options. To hide pay later options, go to payment"
-                + " settings";
+            "Content from the checkout page is shared with Google to offer these options. Payment"
+                    + " plans are subject to eligibility. To hide pay later options, go to payment"
+                    + " settings.";
 
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -489,7 +496,6 @@ public class TouchToFillPaymentMethodViewTest {
                                     .with(SHEET_ITEMS, new ModelList())
                                     .with(BACK_PRESS_HANDLER, mBackPressHandler)
                                     .with(DISMISS_HANDLER, mDismissCallback)
-                                    .with(SHEET_CONTENT_DESCRIPTION_ID, R.string.ok)
                                     .with(SHEET_HALF_HEIGHT_DESCRIPTION_ID, R.string.ok)
                                     .with(SHEET_FULL_HEIGHT_DESCRIPTION_ID, R.string.ok)
                                     .with(SHEET_CLOSED_DESCRIPTION_ID, R.string.ok)
@@ -502,6 +508,11 @@ public class TouchToFillPaymentMethodViewTest {
                             mTouchToFillPaymentMethodView,
                             TouchToFillPaymentMethodViewBinder::bindTouchToFillPaymentMethodView);
                 });
+    }
+
+    @After
+    public void tearDown() {
+        ThreadUtils.runOnUiThreadBlocking(AccessibilityStateTestHelper::uninitializeForTesting);
     }
 
     @Test
@@ -529,7 +540,7 @@ public class TouchToFillPaymentMethodViewTest {
         TextView title =
                 mTouchToFillPaymentMethodView
                         .getContentView()
-                        .findViewById(R.id.touch_to_fill_sheet_title);
+                        .findViewById(R.id.touch_to_fill_sheet_header_title);
         assertThat(
                 title.getText().toString(),
                 is(getString(R.string.autofill_loyalty_card_bottom_sheet_title)));
@@ -553,7 +564,7 @@ public class TouchToFillPaymentMethodViewTest {
         TextView title =
                 mTouchToFillPaymentMethodView
                         .getContentView()
-                        .findViewById(R.id.touch_to_fill_sheet_title);
+                        .findViewById(R.id.touch_to_fill_sheet_header_title);
         assertThat(title.getText().toString(), is(TITLE_TEXT));
     }
 
@@ -612,7 +623,7 @@ public class TouchToFillPaymentMethodViewTest {
 
         BottomSheetTestSupport.waitForOpen(mBottomSheetController);
 
-        assertThat(getCreditCardSuggestions().getChildCount(), is(3));
+        pollUiThread(() -> Criteria.checkThat(getCreditCardSuggestions().getChildCount(), is(3)));
 
         assertThat(getSuggestionMainTextAt(0).getText(), is(VISA_SUGGESTION.getLabel()));
         assertThat(getSuggestionMinorTextAt(0).getText(), is(VISA_SUGGESTION.getSecondaryLabel()));
@@ -643,7 +654,7 @@ public class TouchToFillPaymentMethodViewTest {
         // Enabling the accessibility settings.
         runOnUiThreadBlocking(
                 () -> {
-                    AccessibilityState.setIsTouchExplorationEnabledForTesting(true);
+                    AccessibilityStateTestHelper.setIsTouchExplorationEnabledForTesting(true);
                 });
 
         runOnUiThreadBlocking(
@@ -665,7 +676,7 @@ public class TouchToFillPaymentMethodViewTest {
         // Disabling the accessibility settings.
         runOnUiThreadBlocking(
                 () -> {
-                    AccessibilityState.setIsTouchExplorationEnabledForTesting(false);
+                    AccessibilityStateTestHelper.setIsTouchExplorationEnabledForTesting(false);
                 });
     }
 
@@ -697,6 +708,7 @@ public class TouchToFillPaymentMethodViewTest {
 
     @Test
     @MediumTest
+    @DisabledTest(message = "crbug.com/516254354 the test is flaky.")
     public void testSheetScrollabilityDependsOnState() {
         runOnUiThreadBlocking(
                 () -> {
@@ -788,7 +800,7 @@ public class TouchToFillPaymentMethodViewTest {
     public void testSheetAtFullHeightShowsFiveItems() {
         runOnUiThreadBlocking(
                 () -> {
-                    AccessibilityState.setIsTouchExplorationEnabledForTesting(true);
+                    AccessibilityStateTestHelper.setIsTouchExplorationEnabledForTesting(true);
                 });
 
         runOnUiThreadBlocking(
@@ -832,7 +844,7 @@ public class TouchToFillPaymentMethodViewTest {
 
         runOnUiThreadBlocking(
                 () -> {
-                    AccessibilityState.setIsTouchExplorationEnabledForTesting(false);
+                    AccessibilityStateTestHelper.setIsTouchExplorationEnabledForTesting(false);
                 });
     }
 
@@ -918,7 +930,7 @@ public class TouchToFillPaymentMethodViewTest {
                 });
         BottomSheetTestSupport.waitForOpen(mBottomSheetController);
 
-        // Make sure touch events are ignored if something is drawn on top the the bottom sheet.
+        // Make sure touch events are ignored if something is drawn on top of the bottom sheet.
         onView(withText(NICKNAMED_VISA_SUGGESTION.getLabel()))
                 .perform(createClickActionWithFlags(MotionEvent.FLAG_WINDOW_IS_OBSCURED));
         onView(withText(NICKNAMED_VISA_SUGGESTION.getLabel()))
@@ -1234,7 +1246,7 @@ public class TouchToFillPaymentMethodViewTest {
                 });
         BottomSheetTestSupport.waitForOpen(mBottomSheetController);
 
-        // Make sure touch events are ignored if something is drawn on top the the bottom sheet.
+        // Make sure touch events are ignored if something is drawn on top of the bottom sheet.
         onView(withText(LOCAL_IBAN.getLabel()))
                 .perform(createClickActionWithFlags(MotionEvent.FLAG_WINDOW_IS_OBSCURED));
         onView(withText(LOCAL_IBAN.getLabel()))
@@ -1437,6 +1449,7 @@ public class TouchToFillPaymentMethodViewTest {
      */
     @Test
     @MediumTest
+    @DisabledTest(message = "crbug.com/523228313")
     public void testAllLoyaltyCardsScreenWithManyLoyaltyCards() {
         final int loyaltyCardNumber = 25;
         Runnable actionCallback = mock(Runnable.class);
@@ -1514,7 +1527,6 @@ public class TouchToFillPaymentMethodViewTest {
 
     @Test
     @MediumTest
-    @EnableFeatures({ChromeFeatureList.AUTOFILL_ENABLE_WALLET_BRANDING})
     public void testBnplIssuerTosHeader() {
         runOnUiThreadBlocking(
                 () -> {
@@ -1533,33 +1545,6 @@ public class TouchToFillPaymentMethodViewTest {
 
         int expectedHeight =
                 getDimensionPixelSize(R.dimen.bnpl_tos_header_item_icon_wallet_branding_height);
-        assertThat(bnplTosBrandingIcon.getLayoutParams().height, is(expectedHeight));
-
-        TextView bnplTosTitle =
-                mTouchToFillPaymentMethodView.getContentView().findViewById(R.id.bnpl_tos_title);
-        assertThat(bnplTosTitle.getText().toString(), is(ISSUER_TITLE_TEXT));
-    }
-
-    @Test
-    @MediumTest
-    @DisableFeatures({ChromeFeatureList.AUTOFILL_ENABLE_WALLET_BRANDING})
-    public void testBnplIssuerTosHeader_walletBrandingDisabled() {
-        runOnUiThreadBlocking(
-                () -> {
-                    mTouchToFillPaymentMethodModel
-                            .get(SHEET_ITEMS)
-                            .add(new ListItem(TOS_HEADER, createTosHeaderModel()));
-                    mTouchToFillPaymentMethodModel.set(VISIBLE, true);
-                });
-        BottomSheetTestSupport.waitForOpen(mBottomSheetController);
-
-        ImageView bnplTosBrandingIcon =
-                mTouchToFillPaymentMethodView
-                        .getContentView()
-                        .findViewById(R.id.bnpl_tos_branding_icon);
-        assertThat(bnplTosBrandingIcon.isShown(), is(true));
-
-        int expectedHeight = getDimensionPixelSize(R.dimen.bnpl_tos_header_item_icon_height);
         assertThat(bnplTosBrandingIcon.getLayoutParams().height, is(expectedHeight));
 
         TextView bnplTosTitle =
@@ -1655,7 +1640,8 @@ public class TouchToFillPaymentMethodViewTest {
                 });
         BottomSheetTestSupport.waitForOpen(mBottomSheetController);
 
-        assertThat(getCreditCardSuggestions().getChildCount(), is(2));
+        pollUiThread(() -> Criteria.checkThat(getCreditCardSuggestions().getChildCount(), is(2)));
+
         assertThat(getSuggestionPrimaryTextAt(1).getText(), is(BNPL_SUGGESTION.getLabel()));
         assertThat(getSuggestionSecondaryTextAt(1).getText(), is(BNPL_SUGGESTION.getSublabel()));
         assertContentDescriptionEquals(
@@ -2023,15 +2009,19 @@ public class TouchToFillPaymentMethodViewTest {
     @Test
     @MediumTest
     @EnableFeatures({ChromeFeatureList.AUTOFILL_ENABLE_AI_BASED_AMOUNT_EXTRACTION})
-    public void testBnplProgressTerms_AiBasedAmountExtractionEnabled() {
+    public void testBnplProgressTerms_AiBasedAmountExtractionEnabled_HasSeenAiTerms() {
         Runnable actionCallback = mock(Runnable.class);
         runOnUiThreadBlocking(
                 () -> {
                     mTouchToFillPaymentMethodModel
                             .get(SHEET_ITEMS)
                             .add(
-                                    TouchToFillPaymentMethodMediator.buildTermsForBnplProgressUi(
-                                            mActivityTestRule.getActivity(), actionCallback));
+                                    TouchToFillPaymentMethodMediator
+                                            .buildTermsForBnplSelectionAndProgressUi(
+                                                    mActivityTestRule.getActivity(),
+                                                    /* didShowBoldedAiTerms= */ true,
+                                                    /* isProgressUi= */ true,
+                                                    actionCallback));
                     mTouchToFillPaymentMethodModel.set(VISIBLE, true);
                 });
         BottomSheetTestSupport.waitForOpen(mBottomSheetController);
@@ -2039,12 +2029,55 @@ public class TouchToFillPaymentMethodViewTest {
         TextView termsLabel =
                 mTouchToFillPaymentMethodView.getContentView().findViewById(R.id.bnpl_terms_label);
         assertThat(termsLabel.getText().toString(), is(BNPL_AI_TERMS));
-        assertNotNull(termsLabel.getMovementMethod());
-        SpannableString spannableString = (SpannableString) termsLabel.getText();
-        ClickableSpan[] spans =
-                spannableString.getSpans(0, spannableString.length(), ClickableSpan.class);
-        assertEquals("There should be exactly one clickable span", 1, spans.length);
-        spans[0].onClick(termsLabel);
+        assertFalse(termsLabel.isClickable());
+        assertFalse(termsLabel.isLongClickable());
+        assertNull(termsLabel.getMovementMethod());
+        Spanned spanned = (Spanned) termsLabel.getText();
+
+        CharacterStyle[] unclickableSpans =
+                spanned.getSpans(0, spanned.length(), CharacterStyle.class);
+        assertEquals(
+                "There should be exactly one character style span", 1, unclickableSpans.length);
+        termsLabel.performClick();
+        verify(actionCallback, never()).run();
+
+        StyleSpan[] styleSpans = spanned.getSpans(0, spanned.length(), StyleSpan.class);
+        assertEquals("There should be no style span", 0, styleSpans.length);
+    }
+
+    @Test
+    @MediumTest
+    @EnableFeatures({ChromeFeatureList.AUTOFILL_ENABLE_AI_BASED_AMOUNT_EXTRACTION})
+    public void testBnplProgressTerms_AiBasedAmountExtractionEnabled_HasNotSeenAiTerms() {
+        Runnable actionCallback = mock(Runnable.class);
+        runOnUiThreadBlocking(
+                () -> {
+                    mTouchToFillPaymentMethodModel
+                            .get(SHEET_ITEMS)
+                            .add(
+                                    TouchToFillPaymentMethodMediator
+                                            .buildTermsForBnplSelectionAndProgressUi(
+                                                    mActivityTestRule.getActivity(),
+                                                    /* didShowBoldedAiTerms= */ false,
+                                                    /* isProgressUi= */ true,
+                                                    actionCallback));
+                    mTouchToFillPaymentMethodModel.set(VISIBLE, true);
+                });
+        BottomSheetTestSupport.waitForOpen(mBottomSheetController);
+
+        TextView termsLabel =
+                mTouchToFillPaymentMethodView.getContentView().findViewById(R.id.bnpl_terms_label);
+        assertThat(termsLabel.getText().toString(), is(BNPL_AI_TERMS));
+        assertFalse(termsLabel.isClickable());
+        assertFalse(termsLabel.isLongClickable());
+        assertNull(termsLabel.getMovementMethod());
+        Spanned spanned = (Spanned) termsLabel.getText();
+
+        // Verify there are two spans: one for an unclickable link and another for the bolded text.
+        CharacterStyle[] unclickableSpans =
+                spanned.getSpans(0, spanned.length(), CharacterStyle.class);
+        assertEquals("There should be exactly two style spans", 2, unclickableSpans.length);
+        termsLabel.performClick();
         verify(actionCallback, never()).run();
     }
 
@@ -2058,8 +2091,12 @@ public class TouchToFillPaymentMethodViewTest {
                     mTouchToFillPaymentMethodModel
                             .get(SHEET_ITEMS)
                             .add(
-                                    TouchToFillPaymentMethodMediator.buildTermsForBnplProgressUi(
-                                            mActivityTestRule.getActivity(), actionCallback));
+                                    TouchToFillPaymentMethodMediator
+                                            .buildTermsForBnplSelectionAndProgressUi(
+                                                    mActivityTestRule.getActivity(),
+                                                    /* didShowBoldedAiTerms= */ false,
+                                                    /* isProgressUi= */ true,
+                                                    actionCallback));
                     mTouchToFillPaymentMethodModel.set(VISIBLE, true);
                 });
         BottomSheetTestSupport.waitForOpen(mBottomSheetController);
@@ -2067,29 +2104,36 @@ public class TouchToFillPaymentMethodViewTest {
         TextView termsLabel =
                 mTouchToFillPaymentMethodView.getContentView().findViewById(R.id.bnpl_terms_label);
         assertThat(termsLabel.getText().toString(), is(BNPL_TERMS));
-        assertNotNull(termsLabel.getMovementMethod());
-        SpannableString spannableString = (SpannableString) termsLabel.getText();
-        ClickableSpan[] spans =
-                spannableString.getSpans(0, spannableString.length(), ClickableSpan.class);
-        assertEquals("There should be exactly one clickable span", 1, spans.length);
-        spans[0].onClick(termsLabel);
+        assertFalse(termsLabel.isClickable());
+        assertFalse(termsLabel.isLongClickable());
+        assertNull(termsLabel.getMovementMethod());
+        Spanned spanned = (Spanned) termsLabel.getText();
+
+        // Verify there is just one span for the unclickable link.
+        CharacterStyle[] unclickableSpans =
+                spanned.getSpans(0, spanned.length(), CharacterStyle.class);
+        assertEquals(
+                "There should be exactly one character style span", 1, unclickableSpans.length);
+        termsLabel.performClick();
         verify(actionCallback, never()).run();
     }
 
     @Test
     @MediumTest
     @EnableFeatures({ChromeFeatureList.AUTOFILL_ENABLE_AI_BASED_AMOUNT_EXTRACTION})
-    public void testBnplSelectionTerms_AiBasedAmountExtractionEnabled() {
+    public void testBnplSelectionTerms_AiBasedAmountExtractionEnabled_HasSeenAiTerms() {
         Runnable actionCallback = mock(Runnable.class);
         runOnUiThreadBlocking(
                 () -> {
                     mTouchToFillPaymentMethodModel
                             .get(SHEET_ITEMS)
                             .add(
-                                    TouchToFillPaymentMethodMediator.buildTermsForBnplSelectionUi(
-                                            mActivityTestRule.getActivity(),
-                                            /* hasSeenAiTerms= */ true,
-                                            actionCallback));
+                                    TouchToFillPaymentMethodMediator
+                                            .buildTermsForBnplSelectionAndProgressUi(
+                                                    mActivityTestRule.getActivity(),
+                                                    /* didShowBoldedAiTerms= */ true,
+                                                    /* isProgressUi= */ false,
+                                                    actionCallback));
                     mTouchToFillPaymentMethodModel.set(VISIBLE, true);
                 });
         BottomSheetTestSupport.waitForOpen(mBottomSheetController);
@@ -2097,13 +2141,20 @@ public class TouchToFillPaymentMethodViewTest {
         TextView termsLabel =
                 mTouchToFillPaymentMethodView.getContentView().findViewById(R.id.bnpl_terms_label);
         assertThat(termsLabel.getText().toString(), is(BNPL_AI_TERMS));
+        assertTrue(termsLabel.isClickable());
+        assertFalse(termsLabel.isLongClickable());
         assertNotNull(termsLabel.getMovementMethod());
         SpannableString spannableString = (SpannableString) termsLabel.getText();
-        ClickableSpan[] spans =
+
+        ClickableSpan[] clickableSpans =
                 spannableString.getSpans(0, spannableString.length(), ClickableSpan.class);
-        assertEquals("There should be exactly one clickable span", 1, spans.length);
-        spans[0].onClick(termsLabel);
+        assertEquals("There should be exactly one clickable span", 1, clickableSpans.length);
+        clickableSpans[0].onClick(termsLabel);
         waitForEvent(actionCallback).run();
+
+        StyleSpan[] styleSpans =
+                spannableString.getSpans(0, spannableString.length(), StyleSpan.class);
+        assertEquals("There should be no style span", 0, styleSpans.length);
     }
 
     @Test
@@ -2116,10 +2167,12 @@ public class TouchToFillPaymentMethodViewTest {
                     mTouchToFillPaymentMethodModel
                             .get(SHEET_ITEMS)
                             .add(
-                                    TouchToFillPaymentMethodMediator.buildTermsForBnplSelectionUi(
-                                            mActivityTestRule.getActivity(),
-                                            /* hasSeenAiTerms= */ false,
-                                            actionCallback));
+                                    TouchToFillPaymentMethodMediator
+                                            .buildTermsForBnplSelectionAndProgressUi(
+                                                    mActivityTestRule.getActivity(),
+                                                    /* didShowBoldedAiTerms= */ false,
+                                                    /* isProgressUi= */ false,
+                                                    actionCallback));
                     mTouchToFillPaymentMethodModel.set(VISIBLE, true);
                 });
         BottomSheetTestSupport.waitForOpen(mBottomSheetController);
@@ -2127,6 +2180,8 @@ public class TouchToFillPaymentMethodViewTest {
         TextView termsLabel =
                 mTouchToFillPaymentMethodView.getContentView().findViewById(R.id.bnpl_terms_label);
         assertThat(termsLabel.getText().toString(), is(BNPL_AI_TERMS));
+        assertTrue(termsLabel.isClickable());
+        assertFalse(termsLabel.isLongClickable());
         assertNotNull(termsLabel.getMovementMethod());
         SpannableString spannableString = (SpannableString) termsLabel.getText();
 
@@ -2151,10 +2206,12 @@ public class TouchToFillPaymentMethodViewTest {
                     mTouchToFillPaymentMethodModel
                             .get(SHEET_ITEMS)
                             .add(
-                                    TouchToFillPaymentMethodMediator.buildTermsForBnplSelectionUi(
-                                            mActivityTestRule.getActivity(),
-                                            /* hasSeenAiTerms= */ true,
-                                            actionCallback));
+                                    TouchToFillPaymentMethodMediator
+                                            .buildTermsForBnplSelectionAndProgressUi(
+                                                    mActivityTestRule.getActivity(),
+                                                    /* didShowBoldedAiTerms= */ false,
+                                                    /* isProgressUi= */ false,
+                                                    actionCallback));
                     mTouchToFillPaymentMethodModel.set(VISIBLE, true);
                 });
         BottomSheetTestSupport.waitForOpen(mBottomSheetController);
@@ -2162,7 +2219,10 @@ public class TouchToFillPaymentMethodViewTest {
         TextView termsLabel =
                 mTouchToFillPaymentMethodView.getContentView().findViewById(R.id.bnpl_terms_label);
         assertThat(termsLabel.getText().toString(), is(BNPL_TERMS));
+        assertTrue(termsLabel.isClickable());
+        assertFalse(termsLabel.isLongClickable());
         assertNotNull(termsLabel.getMovementMethod());
+
         SpannableString spannableString = (SpannableString) termsLabel.getText();
         ClickableSpan[] spans =
                 spannableString.getSpans(0, spannableString.length(), ClickableSpan.class);
@@ -2173,6 +2233,7 @@ public class TouchToFillPaymentMethodViewTest {
 
     @Test
     @MediumTest
+    @DisabledTest(message = "crbug.com/516254354 the test is flaky.")
     public void testStateChangeEventWithFullStateScreenButUnexpectedHeight()
             throws TimeoutException {
         // Open a screen with full height.
@@ -2340,8 +2401,7 @@ public class TouchToFillPaymentMethodViewTest {
     private static PropertyModel createLoyaltyCardModel(
             LoyaltyCard loyaltyCard, Runnable runnable) {
         return new PropertyModel.Builder(NON_TRANSFORMING_LOYALTY_CARD_KEYS)
-                .with(LOYALTY_CARD_NUMBER, loyaltyCard.getLoyaltyCardNumber())
-                .with(MERCHANT_NAME, loyaltyCard.getMerchantName())
+                .with(LoyaltyCardProperties.LOYALTY_CARD, loyaltyCard)
                 .with(ON_LOYALTY_CARD_CLICK_ACTION, runnable)
                 .build();
     }

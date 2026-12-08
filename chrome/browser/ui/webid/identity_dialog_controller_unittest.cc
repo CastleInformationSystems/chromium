@@ -5,15 +5,26 @@
 #include "chrome/browser/ui/webid/identity_dialog_controller.h"
 
 #include <memory>
+#include <optional>
 #include <utility>
 
+#include "base/containers/to_vector.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/run_loop.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
+#include "chrome/browser/ui/hats/hats_service_factory.h"
+#include "chrome/browser/ui/hats/mock_hats_service.h"
+#include "chrome/browser/ui/hats/survey_config.h"
 #include "chrome/browser/ui/webid/account_selection_view.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
+#include "components/autofill/core/common/autofill_features.h"
 #include "components/optimization_guide/core/hints/mock_optimization_guide_decider.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
 #include "components/optimization_guide/core/optimization_guide_proto_util.h"
@@ -31,12 +42,19 @@
 #include "content/public/browser/webid/identity_request_dialog_controller.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "third_party/blink/public/mojom/webid/federated_auth_request.mojom.h"
+#include "third_party/blink/public/mojom/webid/federated_request.mojom.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
 using testing::_;
+using testing::An;
+using testing::DoAll;
+using testing::ElementsAre;
+using testing::Field;
+using testing::NiceMock;
+using testing::Return;
 using testing::SaveArg;
+using testing::UnorderedElementsAreArray;
 
 namespace {
 
@@ -65,6 +83,8 @@ class MockAccountSelectionView : public AccountSelectionView {
 
   MockAccountSelectionView(const MockAccountSelectionView&) = delete;
   MockAccountSelectionView& operator=(const MockAccountSelectionView&) = delete;
+
+  MOCK_METHOD(void, OnPageActionClicked, (), (override));
 
   MOCK_METHOD(
       bool,
@@ -112,6 +132,11 @@ class MockAccountSelectionView : public AccountSelectionView {
                blink::mojom::RpMode),
               (override));
 
+  MOCK_METHOD(bool,
+              ShowNativeAppUi,
+              (const content::NativeAppRequestOptions&),
+              (override));
+
   MOCK_METHOD(std::string, GetTitle, (), (const, override));
 
   MOCK_METHOD(std::optional<std::string>, GetSubtitle, (), (const, override));
@@ -120,12 +145,17 @@ class MockAccountSelectionView : public AccountSelectionView {
 
   MOCK_METHOD(content::WebContents*,
               ShowModalDialog,
-              (const GURL& url, blink::mojom::RpMode rp_mode),
+              (const GURL& url,
+               blink::mojom::RpMode rp_mode,
+               content::IdentityRequestDialogController::ShownModalAsyncCallback
+                   on_shown_async),
               (override));
 
   MOCK_METHOD(void, CloseModalDialog, (), (override));
 
   MOCK_METHOD(content::WebContents*, GetRpWebContents, (), (override));
+
+  MOCK_METHOD(void, SetCanShowUi, (bool), (override));
 };
 
 class IdentityDialogControllerTest : public ChromeRenderViewHostTestHarness {
@@ -168,17 +198,29 @@ class IdentityDialogControllerTest : public ChromeRenderViewHostTestHarness {
     task_environment()->RunUntilIdle();
   }
 
+  std::vector<IdentityRequestAccountPtr> CreateAccounts(size_t count) {
+    std::vector<IdentityRequestAccountPtr> accounts;
+    accounts.reserve(count);
+    for (size_t i = 1; i <= count; ++i) {
+      accounts.push_back(base::MakeRefCounted<Account>(
+          /*id=*/base::StrCat({"account_id", base::NumberToString(i)}),
+          /*display_identifier=*/"", /*display_name=*/"", /*email=*/"", "", "",
+          /*picture=*/GURL(), /*phone=*/"",
+          /*username=*/"",
+          /*potentially_approved_origin_hashes=*/std::vector<std::string>(),
+          /*login_hints=*/std::vector<std::string>(),
+          /*domain_hints=*/std::vector<std::string>(),
+          /*labels=*/std::vector<std::string>(),
+          /*idp_claimed_login_state=*/
+          content::IdentityRequestAccount::LoginState::kSignIn,
+          /*browser_trusted_login_state=*/
+          content::IdentityRequestAccount::LoginState::kSignUp));
+    }
+    return accounts;
+  }
+
   std::vector<IdentityRequestAccountPtr> CreateAccount() {
-    return {base::MakeRefCounted<Account>(
-        kAccountId, "", "", "", "", "", GURL(), "", "",
-        /*potentially_approved_origin_hashes=*/std::vector<std::string>(),
-        /*login_hints=*/std::vector<std::string>(),
-        /*domain_hints=*/std::vector<std::string>(),
-        /*labels=*/std::vector<std::string>(),
-        /*idp_claimed_login_state=*/
-        content::IdentityRequestAccount::LoginState::kSignUp,
-        /*browser_trusted_login_state=*/
-        content::IdentityRequestAccount::LoginState::kSignUp)};
+    return CreateAccounts(1);
   }
 
   IdentityProviderDataPtr CreateIdentityProviderData(
@@ -199,8 +241,9 @@ class IdentityDialogControllerTest : public ChromeRenderViewHostTestHarness {
   void ShowAccountsDialog(
       IdentityDialogController* controller,
       blink::mojom::RpMode rp_mode,
+      std::vector<IdentityRequestAccountPtr> accounts,
       DismissCallback dismiss_callback = base::DoNothing()) {
-    accounts_ = CreateAccount();
+    accounts_ = std::move(accounts);
     IdentityProviderDataPtr idp_data = CreateIdentityProviderData(accounts_);
     controller->ShowAccountsDialog(
         content::RelyingPartyData(kTopFrameEtldPlusOne,
@@ -209,6 +252,14 @@ class IdentityDialogControllerTest : public ChromeRenderViewHostTestHarness {
         /*on_selected=*/base::DoNothing(),
         /*on_add_account=*/base::DoNothing(), std::move(dismiss_callback),
         /*accounts_displayed_callback=*/base::DoNothing());
+  }
+
+  void ShowAccountsDialog(
+      IdentityDialogController* controller,
+      blink::mojom::RpMode rp_mode,
+      DismissCallback dismiss_callback = base::DoNothing()) {
+    ShowAccountsDialog(controller, rp_mode, CreateAccount(),
+                       std::move(dismiss_callback));
   }
 
   segmentation_platform::MockSegmentationPlatformService*
@@ -281,15 +332,15 @@ class IdentityDialogControllerTest : public ChromeRenderViewHostTestHarness {
     optimization_guide_decider_ =
         std::make_unique<optimization_guide::MockOptimizationGuideDecider>();
     EXPECT_CALL(*optimization_guide_decider_,
-                RegisterOptimizationTypes(testing::ElementsAre(
+                RegisterOptimizationTypes(ElementsAre(
                     optimization_guide::proto::FEDCM_CLICKTHROUGH_RATE)))
         .Times(1);
-    ON_CALL(*optimization_guide_decider_,
-            CanApplyOptimization(
-                _,
-                optimization_guide::proto::OptimizationType::
-                    FEDCM_CLICKTHROUGH_RATE,
-                testing::An<optimization_guide::OptimizationMetadata*>()))
+    ON_CALL(
+        *optimization_guide_decider_,
+        CanApplyOptimization(_,
+                             optimization_guide::proto::OptimizationType::
+                                 FEDCM_CLICKTHROUGH_RATE,
+                             An<optimization_guide::OptimizationMetadata*>()))
         .WillByDefault(
             [](const GURL& url,
                optimization_guide::proto::OptimizationType optimization_type,
@@ -328,7 +379,7 @@ TEST_F(IdentityDialogControllerTest, Accept) {
       std::make_unique<IdentityDialogController>(web_contents());
 
   base::MockCallback<base::OnceCallback<void(bool accepted)>> callback;
-  EXPECT_CALL(callback, Run(true)).WillOnce(testing::Return());
+  EXPECT_CALL(callback, Run(true)).WillOnce(Return());
   controller->RequestIdPRegistrationPermision(
       url::Origin::Create(GURL("https://idp.example")), callback.Get());
 
@@ -347,12 +398,32 @@ TEST_F(IdentityDialogControllerTest, Accept) {
   EXPECT_FALSE(prompt_factory->is_visible());
 }
 
+TEST_F(IdentityDialogControllerTest, ActorTaskSuppressesUi) {
+  std::unique_ptr<IdentityDialogController> controller =
+      std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<MockAccountSelectionView>();
+  MockAccountSelectionView* view_ptr = mock_view.get();
+
+  // 1. Simulate an active actor task. This should call SetCanShowUi(false).
+  EXPECT_CALL(*view_ptr, SetCanShowUi(false));
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+  controller->SetActingTaskIdForTesting(actor::TaskId::FromUnsafeValue(1));
+
+  // 2. If there is an active task, ShowLoadingDialog should NOT be called.
+  EXPECT_CALL(*view_ptr, ShowLoadingDialog).Times(0);
+
+  EXPECT_TRUE(controller->ShowLoadingDialog(
+      content::RelyingPartyData(kTopFrameEtldPlusOne, u""), kIdpEtldPlusOne,
+      blink::mojom::RpContext::kSignIn, blink::mojom::RpMode::kActive,
+      base::DoNothing()));
+}
+
 TEST_F(IdentityDialogControllerTest, Deny) {
   std::unique_ptr<IdentityDialogController> controller =
       std::make_unique<IdentityDialogController>(web_contents());
 
   base::MockCallback<base::OnceCallback<void(bool accepted)>> callback;
-  EXPECT_CALL(callback, Run(false)).WillOnce(testing::Return());
+  EXPECT_CALL(callback, Run(false)).WillOnce(Return());
   controller->RequestIdPRegistrationPermision(
       url::Origin::Create(GURL("https://idp.example")), callback.Get());
 
@@ -376,7 +447,7 @@ TEST_F(IdentityDialogControllerTest, Dismiss) {
       std::make_unique<IdentityDialogController>(web_contents());
 
   base::MockCallback<base::OnceCallback<void(bool accepted)>> callback;
-  EXPECT_CALL(callback, Run(false)).WillOnce(testing::Return());
+  EXPECT_CALL(callback, Run(false)).WillOnce(Return());
   controller->RequestIdPRegistrationPermision(
       url::Origin::Create(GURL("https://idp.example")), callback.Get());
 
@@ -408,7 +479,7 @@ TEST_F(IdentityDialogControllerTest, OnAccountSelectedButtonCallsDismiss) {
 
   // Dismiss callback should run once.
   base::MockCallback<DismissCallback> dismiss_callback;
-  EXPECT_CALL(dismiss_callback, Run).WillOnce(testing::Return());
+  EXPECT_CALL(dismiss_callback, Run).WillOnce(Return());
 
   ShowAccountsDialog(controller.get(), blink::mojom::RpMode::kActive,
                      dismiss_callback.Get());
@@ -455,7 +526,7 @@ TEST_F(IdentityDialogControllerTest, NoTabDoesNotCrash) {
   ShowAccountsDialog(controller.get(), blink::mojom::RpMode::kActive);
 }
 
-TEST_F(IdentityDialogControllerTest, SegmentationPlatformShowUi) {
+TEST_F(IdentityDialogControllerTest, SegmentationPlatformLoudUi) {
   base::test::ScopedFeatureList list;
   list.InitAndEnableFeature(
       segmentation_platform::features::kSegmentationPlatformFedCmUser);
@@ -468,19 +539,20 @@ TEST_F(IdentityDialogControllerTest, SegmentationPlatformShowUi) {
           CreateMockSegmentationPlatformService("FedCmUserLoud", run_loop),
           CreateMockOptimizationGuideDecider());
 
-  base::MockCallback<
-      IdentityDialogController::ShouldShowAccountsPassiveDialogCallback>
-      should_show_callback;
-  bool value = false;
-  EXPECT_CALL(should_show_callback, Run).WillOnce(SaveArg<0>(&value));
+  base::MockCallback<IdentityDialogController::GetPassiveDialogVolumeCallback>
+      callback;
+  content::IdentityRequestDialogController::PassiveDialogVolume value;
+  EXPECT_CALL(callback, Run).WillOnce(SaveArg<0>(&value));
 
-  controller->ShouldShowAccountsPassiveDialog(should_show_callback.Get());
+  controller->GetPassiveDialogVolume(callback.Get());
 
   run_loop.Run();
-  EXPECT_EQ(true, value);
+  EXPECT_EQ(
+      content::IdentityRequestDialogController::PassiveDialogVolume::kDefault,
+      value);
 }
 
-TEST_F(IdentityDialogControllerTest, SegmentationPlatformDontShowUi) {
+TEST_F(IdentityDialogControllerTest, SegmentationPlatformAmbientUi) {
   base::test::ScopedFeatureList list;
   list.InitAndEnableFeature(
       segmentation_platform::features::kSegmentationPlatformFedCmUser);
@@ -493,16 +565,17 @@ TEST_F(IdentityDialogControllerTest, SegmentationPlatformDontShowUi) {
           CreateMockSegmentationPlatformService("FedCmUserQuiet", run_loop),
           CreateMockOptimizationGuideDecider());
 
-  base::MockCallback<
-      IdentityDialogController::ShouldShowAccountsPassiveDialogCallback>
-      should_show_callback;
-  bool value = true;
-  EXPECT_CALL(should_show_callback, Run).WillOnce(SaveArg<0>(&value));
+  base::MockCallback<IdentityDialogController::GetPassiveDialogVolumeCallback>
+      callback;
+  content::IdentityRequestDialogController::PassiveDialogVolume value;
+  EXPECT_CALL(callback, Run).WillOnce(SaveArg<0>(&value));
 
-  controller->ShouldShowAccountsPassiveDialog(should_show_callback.Get());
+  controller->GetPassiveDialogVolume(callback.Get());
 
   run_loop.Run();
-  EXPECT_EQ(false, value);
+  EXPECT_EQ(
+      content::IdentityRequestDialogController::PassiveDialogVolume::kAmbient,
+      value);
 }
 
 TEST_F(IdentityDialogControllerTest,
@@ -528,14 +601,14 @@ TEST_F(IdentityDialogControllerTest,
             CreateMockOptimizationGuideDecider());
 
     auto mock_view = std::make_unique<MockAccountSelectionView>();
-    EXPECT_CALL(*mock_view, Show).WillOnce(testing::Return(true));
+    EXPECT_CALL(*mock_view, Show).WillOnce(Return(true));
     controller->SetAccountSelectionViewForTesting(std::move(mock_view));
 
     EXPECT_CALL(*segmentation_platform_service_,
                 CollectTrainingData(_, _, _, _, _))
         .Times(1);
 
-    controller->ShouldShowAccountsPassiveDialog(base::DoNothing());
+    controller->GetPassiveDialogVolume(base::DoNothing());
     run_loop.Run();
     ShowAccountsDialog(controller.get(), blink::mojom::RpMode::kPassive);
 
@@ -555,14 +628,14 @@ TEST_F(IdentityDialogControllerTest,
             CreateMockOptimizationGuideDecider());
 
     auto mock_view = std::make_unique<MockAccountSelectionView>();
-    EXPECT_CALL(*mock_view, Show).WillOnce(testing::Return(true));
+    EXPECT_CALL(*mock_view, Show).WillOnce(Return(true));
     controller->SetAccountSelectionViewForTesting(std::move(mock_view));
 
     EXPECT_CALL(*segmentation_platform_service_,
                 CollectTrainingData(_, _, _, _, _))
         .Times(1);
 
-    controller->ShouldShowAccountsPassiveDialog(base::DoNothing());
+    controller->GetPassiveDialogVolume(base::DoNothing());
     run_loop.Run();
     ShowAccountsDialog(controller.get(), blink::mojom::RpMode::kPassive);
 
@@ -582,14 +655,14 @@ TEST_F(IdentityDialogControllerTest,
             CreateMockOptimizationGuideDecider());
 
     auto mock_view = std::make_unique<MockAccountSelectionView>();
-    EXPECT_CALL(*mock_view, Show).WillOnce(testing::Return(true));
+    EXPECT_CALL(*mock_view, Show).WillOnce(Return(true));
     controller->SetAccountSelectionViewForTesting(std::move(mock_view));
 
     EXPECT_CALL(*segmentation_platform_service_,
                 CollectTrainingData(_, _, _, _, _))
         .Times(1);
 
-    controller->ShouldShowAccountsPassiveDialog(base::DoNothing());
+    controller->GetPassiveDialogVolume(base::DoNothing());
     run_loop.Run();
     ShowAccountsDialog(controller.get(), blink::mojom::RpMode::kPassive);
 
@@ -612,13 +685,13 @@ TEST_F(IdentityDialogControllerTest,
           CreateMockSegmentationPlatformService("FedCmUserLoud", run_loop),
           CreateMockOptimizationGuideDecider());
   auto mock_view = std::make_unique<MockAccountSelectionView>();
-  EXPECT_CALL(*mock_view, Show).WillOnce(testing::Return(false));
+  EXPECT_CALL(*mock_view, Show).WillOnce(Return(false));
   controller->SetAccountSelectionViewForTesting(std::move(mock_view));
   EXPECT_CALL(*segmentation_platform_service_,
               CollectTrainingData(_, _, _, _, _))
       .Times(0);
 
-  controller->ShouldShowAccountsPassiveDialog(base::DoNothing());
+  controller->GetPassiveDialogVolume(base::DoNothing());
   run_loop.Run();
   ShowAccountsDialog(controller.get(), blink::mojom::RpMode::kPassive);
 
@@ -642,7 +715,7 @@ TEST_F(IdentityDialogControllerTest,
   controller->SetAccountSelectionViewForTesting(
       std::make_unique<MockAccountSelectionView>());
 
-  controller->ShouldShowAccountsPassiveDialog(base::DoNothing());
+  controller->GetPassiveDialogVolume(base::DoNothing());
 
   // Reset the controller before running
   // `segmentation_platform_service_callback_`. This should not crash.
@@ -830,167 +903,125 @@ TEST_F(IdentityDialogControllerTest,
   }
 }
 
-struct FederatedLoginResultTestParam {
-  content::webid::FederatedLoginResult login_result;
-  std::string test_name;
-};
-
-class IdentityDialogControllerOnFlowCompletedTest
-    : public IdentityDialogControllerTest,
-      public testing::WithParamInterface<FederatedLoginResultTestParam> {};
-
-TEST_P(IdentityDialogControllerOnFlowCompletedTest, OnFlowCompleted) {
+TEST_F(IdentityDialogControllerTest, EmbedderNotifiedOfContinuation) {
   std::unique_ptr<IdentityDialogController> controller =
       std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<MockAccountSelectionView>();
+  MockAccountSelectionView* mock_view_ptr = mock_view.get();
+
+  // 1. Set task ID. Should call SetCanShowUi(false).
+  EXPECT_CALL(*mock_view_ptr, SetCanShowUi(false));
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+  controller->SetActingTaskIdForTesting(actor::TaskId::FromUnsafeValue(1));
 
   GURL idp_url("https://idp.example");
   url::Origin idp_origin = url::Origin::Create(idp_url);
   std::string account_id = "account_id123";
 
+  accounts_ = CreateAccount();
+  IdentityProviderDataPtr idp_data = CreateIdentityProviderData(accounts_);
+
+  // 2. ShowFailureDialog notifies kAccountNotLoggedIn.
+  {
+    base::MockCallback<
+        base::RepeatingCallback<void(content::webid::FederatedLoginResult)>>
+        callback;
+    EXPECT_CALL(callback,
+                Run(content::webid::FederatedLoginResult::kAccountNotLoggedIn))
+        .Times(1);
+    content::webid::FederatedEmbedderLoginRequest::Set(
+        web_contents(), idp_origin, account_id, callback.Get());
+
+    EXPECT_CALL(*mock_view_ptr, ShowFailureDialog).WillOnce(Return(true));
+    controller->ShowFailureDialog(
+        content::RelyingPartyData(kTopFrameEtldPlusOne, u""), kIdpEtldPlusOne,
+        blink::mojom::RpContext::kSignIn, blink::mojom::RpMode::kActive,
+        content::IdentityProviderMetadata(), {}, base::DoNothing(),
+        base::DoNothing());
+  }
+
+  // 3. ShowErrorDialog notifies kIdpReturnedError.
+  {
+    base::MockCallback<
+        base::RepeatingCallback<void(content::webid::FederatedLoginResult)>>
+        callback;
+    EXPECT_CALL(callback,
+                Run(content::webid::FederatedLoginResult::kIdpReturnedError))
+        .Times(1);
+    content::webid::FederatedEmbedderLoginRequest::Set(
+        web_contents(), idp_origin, account_id, callback.Get());
+
+    // ShowErrorDialog not triggered in active mode when there is an embedder
+    // login request.
+    EXPECT_CALL(*mock_view_ptr, ShowErrorDialog).Times(0);
+    controller->ShowErrorDialog(
+        content::RelyingPartyData(kTopFrameEtldPlusOne, u""), kIdpEtldPlusOne,
+        blink::mojom::RpContext::kSignIn, blink::mojom::RpMode::kActive,
+        content::IdentityProviderMetadata(), std::nullopt, base::DoNothing(),
+        base::DoNothing());
+  }
+
+  // 4. ShowLoadingDialog does NOT notify on success.
+  {
+    base::MockCallback<
+        base::RepeatingCallback<void(content::webid::FederatedLoginResult)>>
+        callback;
+    EXPECT_CALL(callback, Run).Times(0);
+    content::webid::FederatedEmbedderLoginRequest::Set(
+        web_contents(), idp_origin, account_id, callback.Get());
+
+    // ShowLoadingDialog not triggered in active mode when there is an embedder
+    // login request.
+    EXPECT_CALL(*mock_view_ptr, ShowLoadingDialog).Times(0);
+    controller->ShowLoadingDialog(
+        content::RelyingPartyData(kTopFrameEtldPlusOne, u""), kIdpEtldPlusOne,
+        blink::mojom::RpContext::kSignIn, blink::mojom::RpMode::kActive,
+        base::DoNothing());
+  }
+
+  // 5. ShowVerifyingDialog does NOT notify on success.
+  {
+    base::MockCallback<
+        base::RepeatingCallback<void(content::webid::FederatedLoginResult)>>
+        callback;
+    EXPECT_CALL(callback, Run).Times(0);
+    content::webid::FederatedEmbedderLoginRequest::Set(
+        web_contents(), idp_origin, account_id, callback.Get());
+
+    // ShowVerifyingDialog not triggered in active mode when there is an
+    // embedder login request.
+    EXPECT_CALL(*mock_view_ptr, ShowVerifyingDialog).Times(0);
+    controller->ShowVerifyingDialog(
+        content::RelyingPartyData(kTopFrameEtldPlusOne, u""), idp_data,
+        accounts_[0], content::IdentityRequestAccount::SignInMode::kExplicit,
+        blink::mojom::RpMode::kActive, base::DoNothing());
+  }
+}
+
+TEST_F(IdentityDialogControllerTest, ActorLoginContinuation) {
+  std::unique_ptr<IdentityDialogController> controller =
+      std::make_unique<IdentityDialogController>(web_contents());
+  controller->SetAccountSelectionViewForTesting(
+      std::make_unique<MockAccountSelectionView>());
+
+  GURL idp_url("https://idp.example");
+  url::Origin idp_origin = url::Origin::Create(idp_url);
+  std::string account_id = "account_id123";
+
+  // Test that showing modal dialog results in kContinuation.
   base::MockCallback<
       base::RepeatingCallback<void(content::webid::FederatedLoginResult)>>
       result_callback;
-  EXPECT_CALL(result_callback, Run(GetParam().login_result)).Times(1);
+  EXPECT_CALL(result_callback,
+              Run(content::webid::FederatedLoginResult::kContinuation))
+      .Times(1);
 
   content::webid::FederatedEmbedderLoginRequest::Set(
       web_contents(), idp_origin, account_id, result_callback.Get());
 
-  controller->OnFlowCompleted(GetParam().login_result);
-}
-
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    IdentityDialogControllerOnFlowCompletedTest,
-    testing::Values(
-        FederatedLoginResultTestParam{
-            content::webid::FederatedLoginResult::kSuccess, "Success"},
-        FederatedLoginResultTestParam{
-            content::webid::FederatedLoginResult::kContinuation,
-            "Continuation"},
-        FederatedLoginResultTestParam{
-            content::webid::FederatedLoginResult::kAccountNotLoggedIn,
-            "AccountNotLoggedIn"},
-        FederatedLoginResultTestParam{
-            content::webid::FederatedLoginResult::kAccountIsSignUp,
-            "AccountIsSignUp"},
-        FederatedLoginResultTestParam{
-            content::webid::FederatedLoginResult::kAccountNotAvailable,
-            "AccountNotAvailable"},
-        FederatedLoginResultTestParam{
-            content::webid::FederatedLoginResult::kIdpReturnedError,
-            "IdpReturnedError"},
-        FederatedLoginResultTestParam{
-            content::webid::FederatedLoginResult::kIdpNetworkError,
-            "IdpNetworkError"},
-        FederatedLoginResultTestParam{
-            content::webid::FederatedLoginResult::kTokenRequestAborted,
-            "TokenRequestAborted"},
-        FederatedLoginResultTestParam{
-            content::webid::FederatedLoginResult::kFrameNotActive,
-            "FrameNotActive"},
-        FederatedLoginResultTestParam{
-            content::webid::FederatedLoginResult::kExpectedAccountNotPresent,
-            "ExpectedAccountNotPresent"}),
-    [](const testing::TestParamInfo<
-        IdentityDialogControllerOnFlowCompletedTest::ParamType>& info) {
-      return info.param.test_name;
-    });
-
-TEST_F(IdentityDialogControllerTest, OnFlowCompletedNoActorLoginRequest) {
-  std::unique_ptr<IdentityDialogController> controller =
-      std::make_unique<IdentityDialogController>(web_contents());
-
-  // Test that it does not crash if there is no actor login request.
-  controller->OnFlowCompleted(content::webid::FederatedLoginResult::kSuccess);
-}
-
-TEST_F(IdentityDialogControllerTest, ActorLoginContinuationAndSuccess) {
-  std::unique_ptr<IdentityDialogController> controller =
-      std::make_unique<IdentityDialogController>(web_contents());
-  controller->SetAccountSelectionViewForTesting(
-      std::make_unique<MockAccountSelectionView>());
-
-  GURL idp_url("https://idp.example");
-  url::Origin idp_origin = url::Origin::Create(idp_url);
-  std::string account_id = "account_id123";
-
-  // Test that showing modal dialog results in kContinuation.
-  {
-    base::MockCallback<
-        base::RepeatingCallback<void(content::webid::FederatedLoginResult)>>
-        result_callback;
-    EXPECT_CALL(result_callback,
-                Run(content::webid::FederatedLoginResult::kContinuation))
-        .Times(1);
-
-    content::webid::FederatedEmbedderLoginRequest::Set(
-        web_contents(), idp_origin, account_id, result_callback.Get());
-
-    controller->ShowModalDialog(GURL("https://idp.example/login"),
-                                blink::mojom::RpMode::kActive,
-                                base::DoNothing());
-  }
-
-  // Test Continuation -> Success.
-  {
-    base::MockCallback<
-        base::RepeatingCallback<void(content::webid::FederatedLoginResult)>>
-        result_callback;
-    EXPECT_CALL(result_callback,
-                Run(content::webid::FederatedLoginResult::kSuccess))
-        .Times(1);
-
-    // After a continuation, the callback has been consumed. For the test, we
-    // set a new request to verify that the flow can complete.
-    content::webid::FederatedEmbedderLoginRequest::Set(
-        web_contents(), idp_origin, account_id, result_callback.Get());
-
-    controller->OnFlowCompleted(content::webid::FederatedLoginResult::kSuccess);
-  }
-}
-
-TEST_F(IdentityDialogControllerTest, ActorLoginContinuationAndFailure) {
-  std::unique_ptr<IdentityDialogController> controller =
-      std::make_unique<IdentityDialogController>(web_contents());
-  controller->SetAccountSelectionViewForTesting(
-      std::make_unique<MockAccountSelectionView>());
-
-  GURL idp_url("https://idp.example");
-  url::Origin idp_origin = url::Origin::Create(idp_url);
-  std::string account_id = "account_id123";
-
-  // Test that showing modal dialog results in kContinuation.
-  {
-    base::MockCallback<
-        base::RepeatingCallback<void(content::webid::FederatedLoginResult)>>
-        result_callback;
-    EXPECT_CALL(result_callback,
-                Run(content::webid::FederatedLoginResult::kContinuation))
-        .Times(1);
-
-    content::webid::FederatedEmbedderLoginRequest::Set(
-        web_contents(), idp_origin, account_id, result_callback.Get());
-
-    controller->ShowModalDialog(GURL("https://idp.example/login"),
-                                blink::mojom::RpMode::kActive,
-                                base::DoNothing());
-  }
-
-  // Test Continuation -> Failure.
-  {
-    base::MockCallback<
-        base::RepeatingCallback<void(content::webid::FederatedLoginResult)>>
-        result_callback;
-    EXPECT_CALL(result_callback,
-                Run(content::webid::FederatedLoginResult::kIdpNetworkError))
-        .Times(1);
-
-    content::webid::FederatedEmbedderLoginRequest::Set(
-        web_contents(), idp_origin, account_id, result_callback.Get());
-
-    controller->OnFlowCompleted(
-        content::webid::FederatedLoginResult::kIdpNetworkError);
-  }
+  controller->ShowModalDialog(GURL("https://idp.example/login"),
+                              blink::mojom::RpMode::kActive, base::DoNothing(),
+                              base::DoNothing(), base::DoNothing());
 }
 
 class IdentityDialogControllerTestWithOptimizationDisabled
@@ -1015,7 +1046,7 @@ TEST_F(IdentityDialogControllerTestWithOptimizationDisabled, NoCrash) {
       std::make_unique<IdentityDialogController>(web_contents());
 
   base::MockCallback<base::OnceCallback<void(bool accepted)>> callback;
-  EXPECT_CALL(callback, Run(true)).WillOnce(testing::Return());
+  EXPECT_CALL(callback, Run(true)).WillOnce(Return());
   controller->RequestIdPRegistrationPermision(
       url::Origin::Create(GURL("https://idp.example")), callback.Get());
 
@@ -1032,4 +1063,898 @@ TEST_F(IdentityDialogControllerTestWithOptimizationDisabled, NoCrash) {
   Accept(manager);
 
   EXPECT_FALSE(prompt_factory->is_visible());
+}
+
+TEST_F(IdentityDialogControllerTest,
+       PassiveAccountSelectionWithEmbedderLoginRequest) {
+  std::unique_ptr<IdentityDialogController> controller =
+      std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<MockAccountSelectionView>();
+  MockAccountSelectionView* mock_view_ptr = mock_view.get();
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+
+  GURL idp_url("https://idp.example");
+  url::Origin idp_origin = url::Origin::Create(idp_url);
+  content::webid::FederatedEmbedderLoginRequest::Set(
+      web_contents(), idp_origin, kAccountId, base::DoNothing());
+
+  accounts_ = CreateAccount();
+  IdentityProviderDataPtr idp_data = CreateIdentityProviderData(accounts_);
+  idp_data->idp_metadata.config_url = idp_url;
+
+  // Should auto select and not show UI.
+  EXPECT_CALL(*mock_view_ptr, Show).Times(0);
+
+  base::MockCallback<AccountSelectionCallback> on_selected;
+  EXPECT_CALL(on_selected, Run(idp_url, kAccountId, true)).Times(1);
+
+  EXPECT_TRUE(controller->ShowAccountsDialog(
+      content::RelyingPartyData(kTopFrameEtldPlusOne,
+                                /*iframe_for_display=*/u""),
+      {idp_data}, accounts_, /*filtered_accounts=*/{},
+      blink::mojom::RpMode::kPassive, on_selected.Get(),
+      /*on_add_account=*/base::DoNothing(),
+      /*dismiss_callback=*/base::DoNothing(),
+      /*accounts_displayed_callback=*/base::DoNothing()));
+}
+
+TEST_F(IdentityDialogControllerTest, ActiveModeGuardedByActorTask) {
+  std::unique_ptr<IdentityDialogController> controller =
+      std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<MockAccountSelectionView>();
+  MockAccountSelectionView* mock_view_ptr = mock_view.get();
+
+  // 1. Set task ID. Should call SetCanShowUi(false).
+  EXPECT_CALL(*mock_view_ptr, SetCanShowUi(false));
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+  controller->SetActingTaskIdForTesting(actor::TaskId::FromUnsafeValue(1));
+
+  accounts_ = CreateAccount();
+  IdentityProviderDataPtr idp_data = CreateIdentityProviderData(accounts_);
+
+  // 2. ShowAccountsDialog should NOT show UI and return false in active mode.
+  EXPECT_CALL(*mock_view_ptr, Show).Times(0);
+  base::MockCallback<AccountSelectionCallback> on_selected;
+  EXPECT_CALL(on_selected, Run).Times(0);
+
+  EXPECT_FALSE(controller->ShowAccountsDialog(
+      content::RelyingPartyData(kTopFrameEtldPlusOne, u""), {idp_data},
+      accounts_, {}, blink::mojom::RpMode::kActive, on_selected.Get(),
+      base::DoNothing(), base::DoNothing(), base::DoNothing()));
+
+  // 3. ShowVerifyingDialog should NOT show UI and return true in active mode.
+  EXPECT_CALL(*mock_view_ptr, ShowVerifyingDialog).Times(0);
+  EXPECT_TRUE(controller->ShowVerifyingDialog(
+      content::RelyingPartyData(kTopFrameEtldPlusOne, u""), idp_data,
+      accounts_[0], content::IdentityRequestAccount::SignInMode::kExplicit,
+      blink::mojom::RpMode::kActive, base::DoNothing()));
+}
+
+TEST_F(IdentityDialogControllerTest, ShowModalDialogNotGuardedByActorTask) {
+  std::unique_ptr<IdentityDialogController> controller =
+      std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<MockAccountSelectionView>();
+  MockAccountSelectionView* mock_view_ptr = mock_view.get();
+
+  // 1. Set task ID. Should call SetCanShowUi(false).
+  EXPECT_CALL(*mock_view_ptr, SetCanShowUi(false));
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+  controller->SetActingTaskIdForTesting(actor::TaskId::FromUnsafeValue(1));
+
+  // 2. Should STILL show modal UI.
+  EXPECT_CALL(*mock_view_ptr, ShowModalDialog).WillOnce(Return(nullptr));
+
+  controller->ShowModalDialog(GURL("https://idp.example/login"),
+                              blink::mojom::RpMode::kActive, base::DoNothing(),
+                              base::DoNothing(), base::DoNothing());
+}
+
+TEST_F(IdentityDialogControllerTest, PassiveModeNotGuardedByActorTask) {
+  std::unique_ptr<IdentityDialogController> controller =
+      std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<MockAccountSelectionView>();
+  MockAccountSelectionView* mock_view_ptr = mock_view.get();
+
+  // 1. Set task ID. Should call SetCanShowUi(false).
+  EXPECT_CALL(*mock_view_ptr, SetCanShowUi(false));
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+  controller->SetActingTaskIdForTesting(actor::TaskId::FromUnsafeValue(1));
+
+  accounts_ = CreateAccount();
+  IdentityProviderDataPtr idp_data = CreateIdentityProviderData(accounts_);
+
+  // 2. ShowAccountsDialog should STILL show UI in passive mode.
+  EXPECT_CALL(*mock_view_ptr, Show).WillOnce(Return(true));
+  base::MockCallback<AccountSelectionCallback> on_selected;
+  EXPECT_CALL(on_selected, Run).Times(0);
+
+  EXPECT_TRUE(controller->ShowAccountsDialog(
+      content::RelyingPartyData(kTopFrameEtldPlusOne, u""), {idp_data},
+      accounts_, {}, blink::mojom::RpMode::kPassive, on_selected.Get(),
+      base::DoNothing(), base::DoNothing(), base::DoNothing()));
+
+  // 3. ShowVerifyingDialog should STILL show UI in passive mode.
+  EXPECT_CALL(*mock_view_ptr, ShowVerifyingDialog).WillOnce(Return(true));
+  EXPECT_TRUE(controller->ShowVerifyingDialog(
+      content::RelyingPartyData(kTopFrameEtldPlusOne, u""), idp_data,
+      accounts_[0], content::IdentityRequestAccount::SignInMode::kExplicit,
+      blink::mojom::RpMode::kPassive, base::DoNothing()));
+}
+
+TEST_F(IdentityDialogControllerTest, ActiveModeDismissedWhenActorStopsActing) {
+  std::unique_ptr<IdentityDialogController> controller =
+      std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<MockAccountSelectionView>();
+  MockAccountSelectionView* mock_view_ptr = mock_view.get();
+
+  // 1. Simulate an active actor task.
+  EXPECT_CALL(*mock_view_ptr, SetCanShowUi(false));
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+  controller->SetActingTaskIdForTesting(actor::TaskId::FromUnsafeValue(1));
+
+  accounts_ = CreateAccount();
+  IdentityProviderDataPtr idp_data = CreateIdentityProviderData(accounts_);
+
+  base::MockCallback<DismissCallback> dismiss_callback;
+  // 2. Call ShowAccountsDialog in active mode while task is active.
+  // It should return false and not show any UI.
+  EXPECT_CALL(*mock_view_ptr, Show).Times(0);
+  EXPECT_FALSE(controller->ShowAccountsDialog(
+      content::RelyingPartyData(kTopFrameEtldPlusOne, u""), {idp_data},
+      accounts_, {}, blink::mojom::RpMode::kActive, base::DoNothing(),
+      base::DoNothing(), dismiss_callback.Get(), base::DoNothing()));
+
+  // 3. Simulate the actor task finishing.
+  // This should trigger the dismiss callback because we are in active mode
+  // and we previously suppressed the UI.
+  EXPECT_CALL(*mock_view_ptr, SetCanShowUi(true));
+  EXPECT_CALL(dismiss_callback,
+              Run(IdentityDialogController::DismissReason::kOther))
+      .Times(1);
+  controller->SetActingTaskIdForTesting(actor::TaskId());
+}
+
+TEST_F(IdentityDialogControllerTest, ShowNativeAppUiSuccess) {
+  std::unique_ptr<IdentityDialogController> controller =
+      std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<MockAccountSelectionView>();
+  MockAccountSelectionView* mock_view_ptr = mock_view.get();
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+
+  base::MockCallback<IdentityDialogController::DismissCallback>
+      dismiss_callback;
+  base::MockCallback<IdentityDialogController::NativeAppResultCallback>
+      native_result_callback;
+
+  EXPECT_CALL(*mock_view_ptr, ShowNativeAppUi).WillOnce(Return(true));
+  EXPECT_TRUE(controller->ShowNativeAppUi(content::NativeAppRequestOptions(),
+                                          dismiss_callback.Get(),
+                                          native_result_callback.Get()));
+
+  EXPECT_CALL(
+      native_result_callback,
+      Run(Field(
+          &content::IdentityRequestDialogController::NativeAppResult::type,
+          content::IdentityRequestDialogController::NativeAppResult::Type::
+              kToken)))
+      .Times(1);
+  EXPECT_CALL(dismiss_callback, Run).Times(0);
+  controller->OnNativeAppResult("token123");
+
+  controller->OnDismiss(IdentityDialogController::DismissReason::kOther);
+}
+
+// Launching a native application is a UI surface, so it must be suppressed for
+// the same reason the active mode dialog is: an actor task driving the tab
+// means there is no user present to interact with the application.
+TEST_F(IdentityDialogControllerTest, ShowNativeAppUiGuardedByActorTask) {
+  std::unique_ptr<IdentityDialogController> controller =
+      std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<MockAccountSelectionView>();
+  MockAccountSelectionView* mock_view_ptr = mock_view.get();
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+  controller->SetActingTaskIdForTesting(actor::TaskId::FromUnsafeValue(1));
+
+  base::MockCallback<IdentityDialogController::DismissCallback>
+      dismiss_callback;
+  base::MockCallback<IdentityDialogController::NativeAppResultCallback>
+      native_result_callback;
+
+  EXPECT_CALL(*mock_view_ptr, ShowNativeAppUi).Times(0);
+  EXPECT_FALSE(controller->ShowNativeAppUi(content::NativeAppRequestOptions(),
+                                           dismiss_callback.Get(),
+                                           native_result_callback.Get()));
+}
+
+TEST_F(IdentityDialogControllerTest, ShowNativeAppUiErrorResult) {
+  std::unique_ptr<IdentityDialogController> controller =
+      std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<MockAccountSelectionView>();
+  MockAccountSelectionView* mock_view_ptr = mock_view.get();
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+
+  base::MockCallback<IdentityDialogController::DismissCallback>
+      dismiss_callback;
+  base::MockCallback<IdentityDialogController::NativeAppResultCallback>
+      native_result_callback;
+
+  EXPECT_CALL(*mock_view_ptr, ShowNativeAppUi).WillOnce(Return(true));
+  EXPECT_TRUE(controller->ShowNativeAppUi(content::NativeAppRequestOptions(),
+                                          dismiss_callback.Get(),
+                                          native_result_callback.Get()));
+
+  EXPECT_CALL(
+      native_result_callback,
+      Run(Field(
+          &content::IdentityRequestDialogController::NativeAppResult::type,
+          content::IdentityRequestDialogController::NativeAppResult::Type::
+              kError)))
+      .Times(1);
+  EXPECT_CALL(dismiss_callback, Run).Times(0);
+  controller->OnNativeAppError(content::IdentityCredentialTokenError{
+      "error_code", GURL("https://idp.example/error")});
+}
+
+TEST_F(IdentityDialogControllerTest, ShowNativeAppUiDismissed) {
+  std::unique_ptr<IdentityDialogController> controller =
+      std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<MockAccountSelectionView>();
+  MockAccountSelectionView* mock_view_ptr = mock_view.get();
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+
+  base::MockCallback<IdentityDialogController::DismissCallback>
+      dismiss_callback;
+  base::MockCallback<IdentityDialogController::NativeAppResultCallback>
+      native_result_callback;
+
+  EXPECT_CALL(*mock_view_ptr, ShowNativeAppUi).WillOnce(Return(true));
+  EXPECT_TRUE(controller->ShowNativeAppUi(content::NativeAppRequestOptions(),
+                                          dismiss_callback.Get(),
+                                          native_result_callback.Get()));
+
+  EXPECT_CALL(dismiss_callback,
+              Run(IdentityDialogController::DismissReason::kOther))
+      .Times(1);
+  EXPECT_CALL(native_result_callback, Run).Times(0);
+  controller->OnDismiss(IdentityDialogController::DismissReason::kOther);
+}
+
+// Tests that a HaT survey about personalization and trust is launched when the
+// user accepts an account in FedCM and login succeeds.
+TEST_F(IdentityDialogControllerTest, PersonalizationAndTrustSurvey_Accept) {
+  base::test::ScopedFeatureList feature_list{
+      autofill::features::kAutofillPersonalizationAndTrustFedCmSurvey};
+  MockHatsService* mock_hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          profile(), base::BindRepeating(&BuildMockHatsService)));
+
+  auto controller = std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<NiceMock<MockAccountSelectionView>>();
+  ON_CALL(*mock_view, Show).WillByDefault(Return(true));
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+  ShowAccountsDialog(controller.get(), blink::mojom::RpMode::kPassive);
+
+  EXPECT_CALL(
+      *mock_hats_service,
+      LaunchDelayedSurveyForWebContents(
+          kHatsSurveyTriggerAutofillPersonalizationAndTrustFedCmAccepted,
+          web_contents(), 0, _,
+          SurveyStringData{
+              {"FedCM UI mode", "passive"},
+              {"FedCM interaction type", "sign-in"},
+              {"Number of accounts shown", "1"},
+              {"Origin of the website (eTLD+1)", "google.com"},
+          },
+          _, _, _, _, _));
+  controller->OnAccountSelected(
+      GURL(kIdpEtldPlusOne), kAccountId,
+      content::IdentityRequestAccount::LoginState::kSignIn);
+  controller->OnFedCmFederatedLogin(/*success=*/true);
+}
+
+// Tests that no HaT survey is launched when login fails after account
+// selection.
+TEST_F(IdentityDialogControllerTest,
+       PersonalizationAndTrustSurvey_DoNotTrigger_AcceptFailed) {
+  base::test::ScopedFeatureList feature_list{
+      autofill::features::kAutofillPersonalizationAndTrustFedCmSurvey};
+  MockHatsService* mock_hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          profile(), base::BindRepeating(&BuildMockHatsService)));
+
+  auto controller = std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<NiceMock<MockAccountSelectionView>>();
+  ON_CALL(*mock_view, Show).WillByDefault(Return(true));
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+  ShowAccountsDialog(controller.get(), blink::mojom::RpMode::kPassive);
+
+  EXPECT_CALL(*mock_hats_service, LaunchDelayedSurveyForWebContents).Times(0);
+  controller->OnAccountSelected(
+      GURL(kIdpEtldPlusOne), kAccountId,
+      content::IdentityRequestAccount::LoginState::kSignIn);
+  controller->OnFedCmFederatedLogin(/*success=*/false);
+}
+
+// Tests that the survey PSD specifies "active" mode and "sign-up" when FedCM
+// runs in active mode with a sign-up account.
+TEST_F(IdentityDialogControllerTest,
+       PersonalizationAndTrustSurvey_Accept_ActiveMode) {
+  base::test::ScopedFeatureList feature_list{
+      autofill::features::kAutofillPersonalizationAndTrustFedCmSurvey};
+  MockHatsService* mock_hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          profile(), base::BindRepeating(&BuildMockHatsService)));
+
+  auto controller = std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<NiceMock<MockAccountSelectionView>>();
+  ON_CALL(*mock_view, Show).WillByDefault(Return(true));
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+  ShowAccountsDialog(controller.get(), blink::mojom::RpMode::kActive);
+
+  EXPECT_CALL(
+      *mock_hats_service,
+      LaunchDelayedSurveyForWebContents(
+          kHatsSurveyTriggerAutofillPersonalizationAndTrustFedCmAccepted,
+          web_contents(), 0, _,
+          SurveyStringData{
+              {"FedCM UI mode", "active"},
+              {"FedCM interaction type", "sign-up"},
+              {"Number of accounts shown", "1"},
+              {"Origin of the website (eTLD+1)", "google.com"},
+          },
+          _, _, _, _, _));
+  controller->OnAccountSelected(
+      GURL(kIdpEtldPlusOne), kAccountId,
+      content::IdentityRequestAccount::LoginState::kSignUp);
+  controller->OnFedCmFederatedLogin(/*success=*/true);
+}
+
+// Tests that a HaT survey for auto-reauthn is launched when the verifying
+// dialog is shown in auto sign-in mode and login succeeds.
+TEST_F(IdentityDialogControllerTest,
+       PersonalizationAndTrustSurvey_AutoReauthn) {
+  base::test::ScopedFeatureList feature_list{
+      autofill::features::kAutofillPersonalizationAndTrustFedCmSurvey};
+  MockHatsService* mock_hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          profile(), base::BindRepeating(&BuildMockHatsService)));
+
+  auto controller = std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<NiceMock<MockAccountSelectionView>>();
+  ON_CALL(*mock_view, ShowVerifyingDialog).WillByDefault(Return(true));
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+
+  std::vector<IdentityRequestAccountPtr> accounts = CreateAccount();
+  IdentityProviderDataPtr idp_data = CreateIdentityProviderData(accounts);
+  controller->ShowVerifyingDialog(
+      content::RelyingPartyData(kTopFrameEtldPlusOne,
+                                /*iframe_for_display=*/u""),
+      idp_data, accounts[0], content::IdentityRequestAccount::SignInMode::kAuto,
+      blink::mojom::RpMode::kPassive, base::DoNothing());
+
+  EXPECT_CALL(
+      *mock_hats_service,
+      LaunchDelayedSurveyForWebContents(
+          kHatsSurveyTriggerAutofillPersonalizationAndTrustFedCmAutoReauthn,
+          web_contents(), 0, _,
+          SurveyStringData{
+              {"FedCM UI mode", "passive"},
+              {"FedCM interaction type", "sign-in"},
+              {"Number of accounts shown", "1"},
+              {"Origin of the website (eTLD+1)", "google.com"},
+          },
+          _, _, _, _, _));
+  controller->OnFedCmFederatedLogin(/*success=*/true);
+}
+
+// Tests that a HaT survey for auto-reauthn is launched in active mode when
+// auto sign-in succeeds even if the desktop view does not update the loading
+// dialog.
+TEST_F(IdentityDialogControllerTest,
+       PersonalizationAndTrustSurvey_AutoReauthn_ActiveMode) {
+  base::test::ScopedFeatureList feature_list{
+      autofill::features::kAutofillPersonalizationAndTrustFedCmSurvey};
+  MockHatsService* mock_hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          profile(), base::BindRepeating(&BuildMockHatsService)));
+
+  auto controller = std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<NiceMock<MockAccountSelectionView>>();
+  ON_CALL(*mock_view, ShowLoadingDialog).WillByDefault(Return(true));
+  // On desktop in active mode, `ShowVerifyingDialog()` returns false because
+  // the modal loading dialog is already showing and is not updated.
+  ON_CALL(*mock_view, ShowVerifyingDialog).WillByDefault(Return(false));
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+
+  EXPECT_TRUE(controller->ShowLoadingDialog(
+      content::RelyingPartyData(kTopFrameEtldPlusOne, u""), kIdpEtldPlusOne,
+      blink::mojom::RpContext::kSignIn, blink::mojom::RpMode::kActive,
+      base::DoNothing()));
+
+  std::vector<IdentityRequestAccountPtr> accounts = CreateAccount();
+  IdentityProviderDataPtr idp_data = CreateIdentityProviderData(accounts);
+  EXPECT_FALSE(controller->ShowVerifyingDialog(
+      content::RelyingPartyData(kTopFrameEtldPlusOne,
+                                /*iframe_for_display=*/u""),
+      idp_data, accounts[0], content::IdentityRequestAccount::SignInMode::kAuto,
+      blink::mojom::RpMode::kActive, base::DoNothing()));
+
+  EXPECT_CALL(
+      *mock_hats_service,
+      LaunchDelayedSurveyForWebContents(
+          kHatsSurveyTriggerAutofillPersonalizationAndTrustFedCmAutoReauthn,
+          web_contents(), 0, _,
+          SurveyStringData{
+              {"FedCM UI mode", "active"},
+              {"FedCM interaction type", "sign-in"},
+              {"Number of accounts shown", "1"},
+              {"Origin of the website (eTLD+1)", "google.com"},
+          },
+          _, _, _, _, _));
+  controller->OnFedCmFederatedLogin(/*success=*/true);
+}
+
+// Tests that a HaT survey about personalization and trust is launched when the
+// user dismisses a FedCM dialog. If both sign-up and sign-in accounts are
+// present, the interaction type is estimated as sign-in.
+TEST_F(IdentityDialogControllerTest, PersonalizationAndTrustSurvey_Dismiss) {
+  base::test::ScopedFeatureList feature_list{
+      autofill::features::kAutofillPersonalizationAndTrustFedCmSurvey};
+  MockHatsService* mock_hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          profile(), base::BindRepeating(&BuildMockHatsService)));
+
+  auto controller = std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<NiceMock<MockAccountSelectionView>>();
+  ON_CALL(*mock_view, Show).WillByDefault(Return(true));
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+  std::vector<IdentityRequestAccountPtr> accounts = CreateAccounts(2);
+  accounts[0]->idp_claimed_login_state =
+      content::IdentityRequestAccount::LoginState::kSignUp;
+  accounts[1]->idp_claimed_login_state =
+      content::IdentityRequestAccount::LoginState::kSignIn;
+  ShowAccountsDialog(controller.get(), blink::mojom::RpMode::kPassive,
+                     accounts);
+
+  EXPECT_CALL(
+      *mock_hats_service,
+      LaunchDelayedSurveyForWebContents(
+          kHatsSurveyTriggerAutofillPersonalizationAndTrustFedCmDismissed,
+          web_contents(), 0, _,
+          SurveyStringData{
+              {"FedCM UI mode", "passive"},
+              {"FedCM interaction type", "sign-in"},
+              {"Number of accounts shown", "2"},
+              {"Origin of the website (eTLD+1)", "google.com"},
+          },
+          _, _, _, _, _));
+  controller->OnDismiss(IdentityDialogController::DismissReason::kCloseButton);
+}
+
+// Tests that the survey PSD specifies "sign-in" when the user dismisses an
+// accounts dialog where only the browser-trusted state is sign-in.
+TEST_F(IdentityDialogControllerTest,
+       PersonalizationAndTrustSurvey_Dismiss_BrowserTrustedSignIn) {
+  base::test::ScopedFeatureList feature_list{
+      autofill::features::kAutofillPersonalizationAndTrustFedCmSurvey};
+  MockHatsService* mock_hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          profile(), base::BindRepeating(&BuildMockHatsService)));
+
+  auto controller = std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<NiceMock<MockAccountSelectionView>>();
+  ON_CALL(*mock_view, Show).WillByDefault(Return(true));
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+  std::vector<IdentityRequestAccountPtr> accounts = CreateAccount();
+  accounts[0]->idp_claimed_login_state = std::nullopt;
+  accounts[0]->browser_trusted_login_state =
+      content::IdentityRequestAccount::LoginState::kSignIn;
+  ShowAccountsDialog(controller.get(), blink::mojom::RpMode::kPassive,
+                     accounts);
+
+  EXPECT_CALL(
+      *mock_hats_service,
+      LaunchDelayedSurveyForWebContents(
+          kHatsSurveyTriggerAutofillPersonalizationAndTrustFedCmDismissed,
+          web_contents(), 0, _,
+          SurveyStringData{
+              {"FedCM UI mode", "passive"},
+              {"FedCM interaction type", "sign-in"},
+              {"Number of accounts shown", "1"},
+              {"Origin of the website (eTLD+1)", "google.com"},
+          },
+          _, _, _, _, _));
+  controller->OnDismiss(IdentityDialogController::DismissReason::kCloseButton);
+}
+
+// Tests that the survey PSD specifies "sign-up" when the user dismisses an
+// accounts dialog with sign-up accounts.
+TEST_F(IdentityDialogControllerTest,
+       PersonalizationAndTrustSurvey_Dismiss_SignUp) {
+  base::test::ScopedFeatureList feature_list{
+      autofill::features::kAutofillPersonalizationAndTrustFedCmSurvey};
+  MockHatsService* mock_hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          profile(), base::BindRepeating(&BuildMockHatsService)));
+
+  auto controller = std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<NiceMock<MockAccountSelectionView>>();
+  ON_CALL(*mock_view, Show).WillByDefault(Return(true));
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+  std::vector<IdentityRequestAccountPtr> accounts = CreateAccount();
+  accounts[0]->idp_claimed_login_state =
+      content::IdentityRequestAccount::LoginState::kSignUp;
+  ShowAccountsDialog(controller.get(), blink::mojom::RpMode::kPassive,
+                     accounts);
+
+  EXPECT_CALL(
+      *mock_hats_service,
+      LaunchDelayedSurveyForWebContents(
+          kHatsSurveyTriggerAutofillPersonalizationAndTrustFedCmDismissed,
+          web_contents(), 0, _,
+          SurveyStringData{
+              {"FedCM UI mode", "passive"},
+              {"FedCM interaction type", "sign-up"},
+              {"Number of accounts shown", "1"},
+              {"Origin of the website (eTLD+1)", "google.com"},
+          },
+          _, _, _, _, _));
+  controller->OnDismiss(IdentityDialogController::DismissReason::kCloseButton);
+}
+
+// Tests that the HaT survey PSDs cap the number of accounts shown at "5+".
+TEST_F(IdentityDialogControllerTest,
+       PersonalizationAndTrustSurvey_Dismiss_AccountsCountCap) {
+  base::test::ScopedFeatureList feature_list{
+      autofill::features::kAutofillPersonalizationAndTrustFedCmSurvey};
+  MockHatsService* mock_hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          profile(), base::BindRepeating(&BuildMockHatsService)));
+
+  auto controller = std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<NiceMock<MockAccountSelectionView>>();
+  ON_CALL(*mock_view, Show).WillByDefault(Return(true));
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+  ShowAccountsDialog(controller.get(), blink::mojom::RpMode::kPassive,
+                     CreateAccounts(6));
+
+  EXPECT_CALL(
+      *mock_hats_service,
+      LaunchDelayedSurveyForWebContents(
+          kHatsSurveyTriggerAutofillPersonalizationAndTrustFedCmDismissed,
+          web_contents(), 0, _,
+          SurveyStringData{
+              {"FedCM UI mode", "passive"},
+              {"FedCM interaction type", "sign-in"},
+              {"Number of accounts shown", "5+"},
+              {"Origin of the website (eTLD+1)", "google.com"},
+          },
+          _, _, _, _, _));
+  controller->OnDismiss(IdentityDialogController::DismissReason::kCloseButton);
+}
+
+// Tests that the survey PSD specifies "0" when no accounts are shown.
+TEST_F(IdentityDialogControllerTest,
+       PersonalizationAndTrustSurvey_Dismiss_NoAccounts) {
+  base::test::ScopedFeatureList feature_list{
+      autofill::features::kAutofillPersonalizationAndTrustFedCmSurvey};
+  MockHatsService* mock_hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          profile(), base::BindRepeating(&BuildMockHatsService)));
+
+  auto controller = std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<NiceMock<MockAccountSelectionView>>();
+  ON_CALL(*mock_view, Show).WillByDefault(Return(true));
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+  ShowAccountsDialog(controller.get(), blink::mojom::RpMode::kPassive,
+                     /*accounts=*/std::vector<IdentityRequestAccountPtr>{});
+
+  EXPECT_CALL(
+      *mock_hats_service,
+      LaunchDelayedSurveyForWebContents(
+          kHatsSurveyTriggerAutofillPersonalizationAndTrustFedCmDismissed,
+          web_contents(), 0, _,
+          SurveyStringData{
+              {"FedCM UI mode", "passive"},
+              {"FedCM interaction type", "sign-up"},
+              {"Number of accounts shown", "0"},
+              {"Origin of the website (eTLD+1)", "google.com"},
+          },
+          _, _, _, _, _));
+  controller->OnDismiss(IdentityDialogController::DismissReason::kCloseButton);
+}
+
+// Tests that no HaT survey is launched when the dialog is dismissed for reasons
+// other than explicit user dismissal (such as being ignored).
+TEST_F(IdentityDialogControllerTest,
+       PersonalizationAndTrustSurvey_DoNotTrigger_DismissIgnored) {
+  base::test::ScopedFeatureList feature_list{
+      autofill::features::kAutofillPersonalizationAndTrustFedCmSurvey};
+  MockHatsService* mock_hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          profile(), base::BindRepeating(&BuildMockHatsService)));
+
+  auto controller = std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<NiceMock<MockAccountSelectionView>>();
+  ON_CALL(*mock_view, Show).WillByDefault(Return(true));
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+  ShowAccountsDialog(controller.get(), blink::mojom::RpMode::kPassive);
+
+  EXPECT_CALL(*mock_hats_service, LaunchDelayedSurveyForWebContents).Times(0);
+  controller->OnDismiss(IdentityDialogController::DismissReason::kOther);
+}
+
+// Tests that no HaT survey is launched when the user closes FedCM error
+// dialogs.
+TEST_F(IdentityDialogControllerTest,
+       PersonalizationAndTrustSurvey_DoNotTrigger_DismissError) {
+  base::test::ScopedFeatureList feature_list{
+      autofill::features::kAutofillPersonalizationAndTrustFedCmSurvey};
+  MockHatsService* mock_hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          profile(), base::BindRepeating(&BuildMockHatsService)));
+
+  auto controller = std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<NiceMock<MockAccountSelectionView>>();
+  ON_CALL(*mock_view, ShowErrorDialog).WillByDefault(Return(true));
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+  controller->ShowErrorDialog(
+      content::RelyingPartyData(kTopFrameEtldPlusOne,
+                                /*iframe_for_display=*/u""),
+      kIdpEtldPlusOne, blink::mojom::RpContext::kSignIn,
+      blink::mojom::RpMode::kPassive, content::IdentityProviderMetadata(),
+      /*error=*/std::nullopt,
+      /*dismiss_callback=*/base::DoNothing(),
+      /*more_details_callback=*/base::DoNothing());
+
+  EXPECT_CALL(*mock_hats_service, LaunchDelayedSurveyForWebContents).Times(0);
+  controller->OnDismiss(IdentityDialogController::DismissReason::kCloseButton);
+}
+
+// Tests that no HaT survey is launched when auto-reauthn login fails.
+TEST_F(IdentityDialogControllerTest,
+       PersonalizationAndTrustSurvey_DoNotTrigger_AutoReauthnFailed) {
+  base::test::ScopedFeatureList feature_list{
+      autofill::features::kAutofillPersonalizationAndTrustFedCmSurvey};
+  MockHatsService* mock_hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          profile(), base::BindRepeating(&BuildMockHatsService)));
+
+  auto controller = std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<NiceMock<MockAccountSelectionView>>();
+  ON_CALL(*mock_view, ShowVerifyingDialog).WillByDefault(Return(true));
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+
+  std::vector<IdentityRequestAccountPtr> accounts = CreateAccount();
+  IdentityProviderDataPtr idp_data = CreateIdentityProviderData(accounts);
+  controller->ShowVerifyingDialog(
+      content::RelyingPartyData(kTopFrameEtldPlusOne,
+                                /*iframe_for_display=*/u""),
+      idp_data, accounts[0], content::IdentityRequestAccount::SignInMode::kAuto,
+      blink::mojom::RpMode::kPassive, base::DoNothing());
+
+  EXPECT_CALL(*mock_hats_service, LaunchDelayedSurveyForWebContents).Times(0);
+  controller->OnFedCmFederatedLogin(/*success=*/false);
+}
+
+// Tests that no HaT survey is launched for auto-reauthn when an actor task
+// suppresses the UI.
+TEST_F(IdentityDialogControllerTest,
+       PersonalizationAndTrustSurvey_DoNotTrigger_AutoReauthn_ActorTask) {
+  base::test::ScopedFeatureList feature_list{
+      autofill::features::kAutofillPersonalizationAndTrustFedCmSurvey};
+  MockHatsService* mock_hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          profile(), base::BindRepeating(&BuildMockHatsService)));
+
+  auto controller = std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<NiceMock<MockAccountSelectionView>>();
+  ON_CALL(*mock_view, ShowVerifyingDialog).WillByDefault(Return(true));
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+  controller->SetActingTaskIdForTesting(actor::TaskId::FromUnsafeValue(1));
+
+  std::vector<IdentityRequestAccountPtr> accounts = CreateAccount();
+  IdentityProviderDataPtr idp_data = CreateIdentityProviderData(accounts);
+  controller->ShowVerifyingDialog(
+      content::RelyingPartyData(kTopFrameEtldPlusOne,
+                                /*iframe_for_display=*/u""),
+      idp_data, accounts[0], content::IdentityRequestAccount::SignInMode::kAuto,
+      blink::mojom::RpMode::kPassive, base::DoNothing());
+
+  EXPECT_CALL(*mock_hats_service, LaunchDelayedSurveyForWebContents).Times(0);
+  controller->OnFedCmFederatedLogin(/*success=*/true);
+}
+
+// Tests that no HaT survey is launched on account acceptance when the survey
+// feature is disabled.
+TEST_F(IdentityDialogControllerTest,
+       PersonalizationAndTrustSurvey_DoNotTrigger_FeatureDisabled_Accept) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      autofill::features::kAutofillPersonalizationAndTrustFedCmSurvey);
+  MockHatsService* mock_hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          profile(), base::BindRepeating(&BuildMockHatsService)));
+
+  auto controller = std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<NiceMock<MockAccountSelectionView>>();
+  ON_CALL(*mock_view, Show).WillByDefault(Return(true));
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+  ShowAccountsDialog(controller.get(), blink::mojom::RpMode::kPassive);
+
+  EXPECT_CALL(*mock_hats_service, LaunchDelayedSurveyForWebContents).Times(0);
+  controller->OnAccountSelected(
+      GURL(kIdpEtldPlusOne), kAccountId,
+      content::IdentityRequestAccount::LoginState::kSignIn);
+  controller->OnFedCmFederatedLogin(/*success=*/true);
+}
+
+// Tests that no HaT survey is launched on dialog dismissal when the survey
+// feature is disabled.
+TEST_F(IdentityDialogControllerTest,
+       PersonalizationAndTrustSurvey_DoNotTrigger_FeatureDisabled_Dismiss) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      autofill::features::kAutofillPersonalizationAndTrustFedCmSurvey);
+  MockHatsService* mock_hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          profile(), base::BindRepeating(&BuildMockHatsService)));
+
+  auto controller = std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<NiceMock<MockAccountSelectionView>>();
+  ON_CALL(*mock_view, Show).WillByDefault(Return(true));
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+  ShowAccountsDialog(controller.get(), blink::mojom::RpMode::kPassive);
+
+  EXPECT_CALL(*mock_hats_service, LaunchDelayedSurveyForWebContents).Times(0);
+  controller->OnDismiss(IdentityDialogController::DismissReason::kCloseButton);
+}
+
+// Tests that the product-specific string data keys supplied to HaTS match the
+// fields configured in the survey configs.
+TEST_F(IdentityDialogControllerTest,
+       PersonalizationAndTrustSurvey_PsdKeysMatchSurveyConfig) {
+  base::test::ScopedFeatureList feature_list{
+      autofill::features::kAutofillPersonalizationAndTrustFedCmSurvey};
+  MockHatsService* mock_hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          profile(), base::BindRepeating(&BuildMockHatsService)));
+
+  SurveyStringData psd;
+  EXPECT_CALL(*mock_hats_service, LaunchDelayedSurveyForWebContents)
+      .WillOnce(
+          DoAll(SaveArg<4>(&psd), Return(HatsService::LaunchError::kNone)));
+
+  auto controller = std::make_unique<IdentityDialogController>(web_contents());
+  auto mock_view = std::make_unique<NiceMock<MockAccountSelectionView>>();
+  ON_CALL(*mock_view, Show).WillByDefault(Return(true));
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+  ShowAccountsDialog(controller.get(), blink::mojom::RpMode::kPassive);
+  controller->OnDismiss(IdentityDialogController::DismissReason::kCloseButton);
+
+  hats::SurveyConfigs survey_configs;
+  hats::GetActiveSurveyConfigs(survey_configs);
+  const std::vector<std::string>& accepted_keys =
+      survey_configs
+          [kHatsSurveyTriggerAutofillPersonalizationAndTrustFedCmAccepted]
+              .product_specific_string_data_fields;
+  const std::vector<std::string>& auto_reauthn_keys =
+      survey_configs
+          [kHatsSurveyTriggerAutofillPersonalizationAndTrustFedCmAutoReauthn]
+              .product_specific_string_data_fields;
+  const std::vector<std::string>& dismissed_keys =
+      survey_configs
+          [kHatsSurveyTriggerAutofillPersonalizationAndTrustFedCmDismissed]
+              .product_specific_string_data_fields;
+
+  // Confirm all survey triggers require the same PSD schema.
+  EXPECT_EQ(accepted_keys, auto_reauthn_keys);
+  EXPECT_EQ(accepted_keys, dismissed_keys);
+
+  const std::vector<std::string> actual_keys =
+      base::ToVector(psd, &std::pair<const std::string, std::string>::first);
+  EXPECT_THAT(actual_keys, UnorderedElementsAreArray(accepted_keys));
+}
+
+// Tests that the controller does not access its members when it gets destroyed
+// while showing the verifying dialog, e.g. because the view dismissed the
+// dialog synchronously and the request completed.
+TEST_F(IdentityDialogControllerTest,
+       ControllerDestroyedDuringShowVerifyingDialog) {
+  auto controller = std::make_unique<IdentityDialogController>(web_contents());
+  IdentityDialogController* controller_ptr = controller.get();
+  auto mock_view = std::make_unique<MockAccountSelectionView>();
+  MockAccountSelectionView* mock_view_ptr = mock_view.get();
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+
+  accounts_ = CreateAccount();
+  IdentityProviderDataPtr idp_data = CreateIdentityProviderData(accounts_);
+
+  // The view reports that the dialog was shown even though the controller was
+  // destroyed. The controller should report that the dialog was not shown.
+  EXPECT_CALL(*mock_view_ptr, ShowVerifyingDialog).WillOnce([&controller]() {
+    controller.reset();
+    return true;
+  });
+  EXPECT_FALSE(controller_ptr->ShowVerifyingDialog(
+      content::RelyingPartyData(kTopFrameEtldPlusOne,
+                                /*iframe_for_display=*/u""),
+      idp_data, accounts_[0],
+      content::IdentityRequestAccount::SignInMode::kAuto,
+      blink::mojom::RpMode::kPassive, base::DoNothing()));
+  EXPECT_FALSE(controller);
+}
+
+// Tests that the controller does not access its members when it gets destroyed
+// while letting the view show UI again after an actor task stops acting.
+TEST_F(IdentityDialogControllerTest, ControllerDestroyedDuringSetCanShowUi) {
+  auto controller = std::make_unique<IdentityDialogController>(web_contents());
+  IdentityDialogController* controller_ptr = controller.get();
+  auto mock_view = std::make_unique<MockAccountSelectionView>();
+  MockAccountSelectionView* mock_view_ptr = mock_view.get();
+
+  // Simulate an active actor task.
+  EXPECT_CALL(*mock_view_ptr, SetCanShowUi(false));
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+  controller->SetActingTaskIdForTesting(actor::TaskId::FromUnsafeValue(1));
+
+  accounts_ = CreateAccount();
+  IdentityProviderDataPtr idp_data = CreateIdentityProviderData(accounts_);
+
+  // Store a dismiss callback for an active mode request while the UI is
+  // suppressed.
+  base::MockCallback<DismissCallback> dismiss_callback;
+  EXPECT_CALL(*mock_view_ptr, Show).Times(0);
+  EXPECT_FALSE(controller->ShowAccountsDialog(
+      content::RelyingPartyData(kTopFrameEtldPlusOne, u""), {idp_data},
+      accounts_, {}, blink::mojom::RpMode::kActive, base::DoNothing(),
+      base::DoNothing(), dismiss_callback.Get(), base::DoNothing()));
+
+  // The actor task stops acting. Letting the view show UI again destroys the
+  // controller, so the controller must not run the dismiss callback afterwards.
+  EXPECT_CALL(*mock_view_ptr, SetCanShowUi(true)).WillOnce([&controller]() {
+    controller.reset();
+  });
+  EXPECT_CALL(dismiss_callback, Run).Times(0);
+  controller_ptr->SetActingTaskIdForTesting(actor::TaskId());
+  EXPECT_FALSE(controller);
+}
+
+// Tests that the controller does not access its members or notify the embedder
+// when it gets destroyed while showing the error dialog, e.g. because the view
+// dismissed the dialog synchronously and the request completed.
+TEST_F(IdentityDialogControllerTest, ControllerDestroyedDuringShowErrorDialog) {
+  auto controller = std::make_unique<IdentityDialogController>(web_contents());
+  IdentityDialogController* controller_ptr = controller.get();
+  auto mock_view = std::make_unique<MockAccountSelectionView>();
+  MockAccountSelectionView* mock_view_ptr = mock_view.get();
+  controller->SetAccountSelectionViewForTesting(std::move(mock_view));
+
+  base::MockCallback<
+      base::OnceCallback<void(content::webid::FederatedLoginResult)>>
+      embedder_callback;
+  content::webid::FederatedEmbedderLoginRequest::Set(
+      web_contents(), url::Origin::Create(GURL("https://idp.example")),
+      kAccountId, embedder_callback.Get());
+  base::ScopedClosureRunner remove_embedder_request(
+      base::BindOnce(&content::webid::FederatedEmbedderLoginRequest::Remove,
+                     base::Unretained(web_contents())));
+
+  // The view reports that the dialog was shown even though the controller was
+  // destroyed. The controller should report that the dialog was not shown and
+  // must not notify the embedder afterwards.
+  EXPECT_CALL(*mock_view_ptr, ShowErrorDialog).WillOnce([&controller]() {
+    controller.reset();
+    return true;
+  });
+  EXPECT_CALL(embedder_callback, Run).Times(0);
+  EXPECT_FALSE(controller_ptr->ShowErrorDialog(
+      content::RelyingPartyData(kTopFrameEtldPlusOne,
+                                /*iframe_for_display=*/u""),
+      kIdpEtldPlusOne, blink::mojom::RpContext::kSignIn,
+      blink::mojom::RpMode::kActive, content::IdentityProviderMetadata(),
+      /*error=*/std::nullopt,
+      /*dismiss_callback=*/base::DoNothing(),
+      /*more_details_callback=*/base::NullCallback()));
+  EXPECT_FALSE(controller);
 }

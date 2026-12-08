@@ -11,6 +11,7 @@
 #include "media/base/decoder_buffer.h"
 #include "media/base/media_export.h"
 #include "media/base/status.h"
+#include "third_party/perfetto/include/perfetto/tracing/track.h"
 
 namespace media {
 
@@ -18,6 +19,7 @@ struct DecoderStatusTraits {
   // These values are persisted to logs. Entries should not be renumbered and
   // numeric values should never be reused. Please keep the consistency with
   // DecoderStatus in tools/metrics/histograms/metadata/media/enums.xml.
+  // LINT.IfChange(Codes)
   enum class Codes : StatusCodeType {
     // Shared & General errors
     kOk = 0,
@@ -55,6 +57,7 @@ struct DecoderStatusTraits {
 
     kMaxValue = kElidedEndOfStreamForConfigChange
   };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/media/enums.xml:DecoderStatus)
   static constexpr StatusGroupType Group() { return "DecoderStatus"; }
 };
 
@@ -87,9 +90,12 @@ class MEDIA_EXPORT ScopedDecodeTrace {
   // Completes the Decode() trace with the given status.
   void EndTrace(const DecoderStatus& status);
 
+  const perfetto::Track& track() const { return trace_track_; }
+
  private:
   const char* trace_name_;
   bool closed_ = false;
+  const perfetto::Track trace_track_;
 };
 
 }  // namespace media

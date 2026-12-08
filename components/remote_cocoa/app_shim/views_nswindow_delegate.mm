@@ -4,6 +4,7 @@
 
 #import "components/remote_cocoa/app_shim/views_nswindow_delegate.h"
 
+#include <cmath>
 #include <optional>
 
 #include "base/check.h"
@@ -11,11 +12,17 @@
 #include "base/mac/mac_util.h"
 #include "base/task/single_thread_task_runner.h"
 #import "components/remote_cocoa/app_shim/bridged_content_view.h"
+#import "components/remote_cocoa/app_shim/native_widget_mac_nswindow.h"
 #import "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h"
 #include "components/remote_cocoa/app_shim/native_widget_ns_window_fullscreen_controller.h"
 #include "components/remote_cocoa/app_shim/native_widget_ns_window_host_helper.h"
 #include "components/remote_cocoa/common/native_widget_ns_window_host.mojom.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/gfx/geometry/resize_utils.h"
+
+@interface NSWindow (SPI)
+- (NSWindowLiveResizeEdges)liveResizeEdges;
+@end
 
 @implementation ViewsNSWindowDelegate {
  @private
@@ -37,6 +44,13 @@
   // to keep the aspect ratio fixed we override one window dimension with a
   // value computed from the other dimension.
   std::optional<bool> _resizingHorizontally;
+
+  // Used to keep track of whether the window is currently being moved.
+  BOOL _isMoving;
+
+  // Holds the local event monitor used to detect when the user releases
+  // the mouse to finish dragging the window.
+  id __strong _mouseUpMonitor;
 }
 
 - (instancetype)initWithBridgedNativeWidget:
@@ -92,6 +106,14 @@
       }
     }
   }
+
+  // Separately, if a descendant that opted in is key, -cursorUpdate: is never
+  // sent to this window either, so set the cursor here too. A window can't have
+  // both a key ancestor and a key descendant, so at most one of these two cases
+  // applies.
+  if (remote_cocoa::KeyWindowDelegatesCursorTo(window)) {
+    [(newCursor ? newCursor : [NSCursor arrowCursor]) set];
+  }
 }
 
 - (void)onWindowOrderChanged:(NSNotification*)notification {
@@ -135,31 +157,83 @@
 }
 
 - (NSSize)windowWillResize:(NSWindow*)window toSize:(NSSize)size {
-  if (!_aspectRatio)
-    return size;
+  const NSRect windowFrame = [window frame];
+  if (_aspectRatio) {
+    if (!_resizingHorizontally) {
+      const auto widthDelta = size.width - windowFrame.size.width;
+      const auto heightDelta = size.height - windowFrame.size.height;
+      _resizingHorizontally = std::abs(widthDelta) > std::abs(heightDelta);
+    }
 
-  if (!_resizingHorizontally) {
-    const auto widthDelta = size.width - [window frame].size.width;
-    const auto heightDelta = size.height - [window frame].size.height;
-    _resizingHorizontally = std::abs(widthDelta) > std::abs(heightDelta);
+    gfx::Rect resizedWindowRect(gfx::Point(windowFrame.origin),
+                                gfx::Size(size));
+
+    std::optional<gfx::Size> maxSizeParam;
+    gfx::Size maxSize([window maxSize]);
+    if (!maxSize.IsEmpty()) {
+      maxSizeParam = maxSize;
+    }
+
+    gfx::SizeRectToAspectRatioWithExcludedMargin(
+        *_resizingHorizontally ? gfx::ResizeEdge::kRight
+                               : gfx::ResizeEdge::kBottom,
+        *_aspectRatio, gfx::Size([window minSize]), maxSizeParam,
+        _excludedMargin, resizedWindowRect);
+    // Discard any updates to |resizedWindowRect| origin as Cocoa takes care of
+    // that.
+    size = resizedWindowRect.size().ToCGSize();
   }
 
-  gfx::Rect resizedWindowRect(gfx::Point([window frame].origin),
-                              gfx::Size(size));
+  // For live-resize, reject the automatic resize. Instead, tell the compositor
+  // to produce a frame of the new size, and then call -[NSWindow setFrame:]
+  // when the new frame is ready.
+  if (base::FeatureList::IsEnabled(features::kAsyncLiveResize) &&
+      [_parent->ns_window() inLiveResize]) {
+    NSWindowLiveResizeEdges edge = [_parent->ns_window() liveResizeEdges];
 
-  std::optional<gfx::Size> maxSizeParam;
-  gfx::Size maxSize([window maxSize]);
-  if (!maxSize.IsEmpty())
-    maxSizeParam = maxSize;
+    // If the user is resizing the window interactively without directly
+    // manipulating the window itself, e.g., through native window tiling,
+    // `liveResizeEdges` will report that no edges are being live resized. In
+    // that case, simply accept the proposed size so as not to break resizing
+    // (see https://crbug.com/583338534).
+    if (edge == NSWindowLiveResizeEdgesNone) {
+      return size;
+    }
 
-  gfx::SizeRectToAspectRatioWithExcludedMargin(
-      *_resizingHorizontally ? gfx::ResizeEdge::kRight
-                             : gfx::ResizeEdge::kBottom,
-      *_aspectRatio, gfx::Size([window minSize]), maxSizeParam, _excludedMargin,
-      resizedWindowRect);
-  // Discard any updates to |resizedWindowRect| origin as Cocoa takes care of
-  // that.
-  return resizedWindowRect.size().ToCGSize();
+    NSRect newWindowFrame = windowFrame;
+    newWindowFrame.size = size;
+
+    const CGFloat width_delta =
+        newWindowFrame.size.width - windowFrame.size.width;
+    const CGFloat height_delta =
+        newWindowFrame.size.height - windowFrame.size.height;
+    // Holding down the Option key while resizing a window causes the window to
+    // resize symmetrically around its center instead of anchoring the opposite
+    // edge or corner. In that case, the window's height and width values will
+    // change at double the rate of the origin shift along the active axes
+    // (e.g., a 100px change in width causes a 50px shift to the x origin).
+    const bool is_resizing_from_horizontal_center =
+        (edge & NSWindowLiveResizeEdgesHorizontal) ==
+        NSWindowLiveResizeEdgesHorizontal;
+    const bool is_resizing_from_vertical_center =
+        (edge & NSWindowLiveResizeEdgesVertical) ==
+        NSWindowLiveResizeEdgesVertical;
+    const CGFloat horizontal_divisor =
+        is_resizing_from_horizontal_center ? 2.0 : 1.0;
+    const CGFloat vertical_divisor =
+        is_resizing_from_vertical_center ? 2.0 : 1.0;
+
+    if (edge & NSWindowLiveResizeEdgesLeft) {
+      newWindowFrame.origin.x -= std::round(width_delta / horizontal_divisor);
+    }
+    if (edge & NSWindowLiveResizeEdgesBottom) {
+      newWindowFrame.origin.y -= std::round(height_delta / vertical_divisor);
+    }
+
+    _parent->OnLiveResizeToFrame(newWindowFrame);
+    return windowFrame.size;
+  }
+  return size;
 }
 
 - (void)windowWillStartLiveResize:(NSNotification*)notification {
@@ -175,11 +249,45 @@
   _parent->OnSizeChanged();
 }
 
+- (void)windowWillMove:(NSNotification*)notification {
+  _parent->OnWindowWillMove();
+  _isMoving = YES;
+
+  // We set a local event monitor here to listen for `.leftMouseUp`.
+  // AppKit intercepts standard events during a window drag, so we need
+  // this monitor to detect exactly when the user finishes moving the window.
+  if (!_mouseUpMonitor) {
+    __weak ViewsNSWindowDelegate* weakSelf = self;
+    _mouseUpMonitor = [NSEvent
+        addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseUp
+                                     handler:^NSEvent*(NSEvent* event) {
+                                       [weakSelf windowEndMove];
+                                       return event;
+                                     }];
+  }
+}
+
 - (void)windowDidMove:(NSNotification*)notification {
-  // Note: windowDidMove: is sent only once at the end of a window drag. There
-  // is also windowWillMove: sent at the start, also once. When the window is
-  // being moved by the WindowServer live updates are not provided.
   _parent->OnPositionChanged();
+
+  // `windowDidMove` will be called multiple times during a drag.
+  // Only signal the end of the move when the left mouse button is released.
+  BOOL left_button_pressed = ([NSEvent pressedMouseButtons] & 1) != 0;
+  if (!left_button_pressed) {
+    [self windowEndMove];
+  }
+}
+
+- (void)windowEndMove {
+  if (_isMoving) {
+    _isMoving = NO;
+    _parent->OnWindowDidEndMove();
+  }
+
+  if (_mouseUpMonitor) {
+    [NSEvent removeMonitor:_mouseUpMonitor];
+    _mouseUpMonitor = nil;
+  }
 }
 
 - (void)windowDidBecomeKey:(NSNotification*)notification {
@@ -215,6 +323,8 @@
 }
 
 - (void)windowWillClose:(NSNotification*)notification {
+  [self windowEndMove];
+
   NSWindow* window = _parent->ns_window();
   if (NSWindow* sheetParent = [window sheetParent]) {
     // On no! Something called -[NSWindow close] on a sheet rather than calling

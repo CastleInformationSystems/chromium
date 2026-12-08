@@ -5,11 +5,7 @@
 #ifndef UI_VIEWS_ACCESSIBILITY_VIEW_AX_PLATFORM_NODE_DELEGATE_WIN_H_
 #define UI_VIEWS_ACCESSIBILITY_VIEW_AX_PLATFORM_NODE_DELEGATE_WIN_H_
 
-#include <wrl/client.h>
-
 #include "ui/views/accessibility/view_ax_platform_node_delegate.h"
-
-struct IAccessible;
 
 namespace views {
 
@@ -39,9 +35,8 @@ class ViewAXPlatformNodeDelegateWin : public ViewAXPlatformNodeDelegate {
   gfx::Point ScreenToDIPPoint(const gfx::Point& screen_point) const override;
 
  private:
-  // The IAccessible of the parent HWND if this corresponds to the RootView.
-  // Recreated on each request for the parent.
-  mutable Microsoft::WRL::ComPtr<IAccessible> parent_;
+  // ViewAXPlatformNodeDelegate overrides.
+  bool ShouldIncludeChildWidget(const Widget& child_widget) const override;
 };
 
 }  // namespace views

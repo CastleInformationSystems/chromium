@@ -28,6 +28,7 @@
 #include "third_party/blink/renderer/platform/scheduler/worker/non_main_thread_scheduler_helper.h"
 #include "third_party/blink/renderer/platform/scheduler/worker/worker_scheduler_impl.h"
 #include "third_party/blink/renderer/platform/scheduler/worker/worker_scheduler_proxy.h"
+#include "third_party/perfetto/include/perfetto/tracing/track_event_args.h"
 
 namespace blink {
 namespace scheduler {
@@ -54,8 +55,9 @@ std::optional<base::TimeDelta> GetMaxBudgetLevel() {
           &max_budget_level_ms)) {
     return kDefaultMaxBudget;
   }
-  if (max_budget_level_ms < 0)
+  if (max_budget_level_ms < 0) {
     return std::nullopt;
+  }
   return base::Milliseconds(max_budget_level_ms);
 }
 
@@ -78,8 +80,9 @@ std::optional<base::TimeDelta> GetMaxThrottlingDelay() {
           &max_throttling_delay_ms)) {
     return kDefaultMaxThrottlingDelay;
   }
-  if (max_throttling_delay_ms < 0)
+  if (max_throttling_delay_ms < 0) {
     return std::nullopt;
+  }
   return base::Milliseconds(max_throttling_delay_ms);
 }
 
@@ -91,7 +94,6 @@ WorkerThreadScheduler::WorkerThreadScheduler(
     WorkerSchedulerProxy* proxy)
     : NonMainThreadSchedulerBase(sequence_manager,
                                  TaskType::kWorkerThreadTaskQueueDefault),
-      thread_type_(thread_type),
       idle_helper_queue_(GetHelper().NewTaskQueue(
           TaskQueue::Spec(base::sequence_manager::QueueName::WORKER_IDLE_TQ))),
       idle_helper_(&GetHelper(),
@@ -108,13 +110,15 @@ WorkerThreadScheduler::WorkerThreadScheduler(
 
   GetHelper().SetObserver(this);
 
-  TRACE_EVENT_OBJECT_CREATED_WITH_ID(
-      TRACE_DISABLED_BY_DEFAULT("worker.scheduler"), "WorkerScheduler", this);
+  TRACE_EVENT_INSTANT(
+      TRACE_DISABLED_BY_DEFAULT("worker.scheduler"), "WorkerScheduler:created",
+      perfetto::Flow::FromPointer(this, "WorkerThreadScheduler"));
 }
 
 WorkerThreadScheduler::~WorkerThreadScheduler() {
-  TRACE_EVENT_OBJECT_DELETED_WITH_ID(
-      TRACE_DISABLED_BY_DEFAULT("worker.scheduler"), "WorkerScheduler", this);
+  TRACE_EVENT_INSTANT(
+      TRACE_DISABLED_BY_DEFAULT("worker.scheduler"), "WorkerScheduler:deleted",
+      perfetto::TerminatingFlow::FromPointer(this, "WorkerThreadScheduler"));
 
   DCHECK(worker_schedulers_.empty());
 }
@@ -213,12 +217,14 @@ base::TimeTicks WorkerThreadScheduler::CurrentIdleTaskDeadlineForTesting()
 
 void WorkerThreadScheduler::OnLifecycleStateChanged(
     SchedulingLifecycleState lifecycle_state) {
-  if (lifecycle_state_ == lifecycle_state)
+  if (lifecycle_state_ == lifecycle_state) {
     return;
+  }
   lifecycle_state_ = lifecycle_state;
 
-  for (WorkerScheduler* worker_scheduler : worker_schedulers_)
+  for (WorkerScheduler* worker_scheduler : worker_schedulers_) {
     worker_scheduler->OnLifecycleStateChanged(lifecycle_state);
+  }
 }
 
 void WorkerThreadScheduler::RegisterWorkerScheduler(
@@ -239,13 +245,15 @@ WorkerThreadScheduler::ControlTaskQueue() {
 }
 
 void WorkerThreadScheduler::CreateBudgetPools() {
-  if (wake_up_budget_pool_ && cpu_time_budget_pool_)
+  if (wake_up_budget_pool_ && cpu_time_budget_pool_) {
     return;
+  }
   base::TimeTicks now = GetTickClock()->NowTicks();
   wake_up_budget_pool_ =
       std::make_unique<WakeUpBudgetPool>("worker_wake_up_pool");
   cpu_time_budget_pool_ = std::make_unique<CPUTimeBudgetPool>(
-      "worker_cpu_time_pool", &traceable_variable_controller_, now);
+      "worker_cpu_time_pool", &traceable_variable_controller_, now,
+      "Scheduler.WorkerBudgetMs");
 
   cpu_time_budget_pool_->SetMaxBudgetLevel(now, GetMaxBudgetLevel());
   cpu_time_budget_pool_->SetTimeBudgetRecoveryRate(now,
@@ -264,8 +272,9 @@ WorkerThreadScheduler::GetWorkerSchedulersForTesting() {
 }
 
 void WorkerThreadScheduler::PerformMicrotaskCheckpoint() {
-  if (isolate())
+  if (isolate()) {
     EventLoop::PerformIsolateGlobalMicrotasksCheckpoint(isolate());
+  }
 }
 
 base::SequencedTaskRunner* WorkerThreadScheduler::GetVirtualTimeTaskRunner() {

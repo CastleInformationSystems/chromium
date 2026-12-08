@@ -40,14 +40,17 @@
 #include "base/version_info/channel.h"
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
+#include "components/enterprise/browser/groups/groups_prefs.h"
 #include "components/metrics/clean_exit_beacon.h"
 #include "components/metrics/client_info.h"
 #include "components/metrics/field_trials_provider.h"
 #include "components/metrics/metrics_service.h"
 #include "components/metrics/metrics_state_manager.h"
+#include "components/metrics/startup_visibility.h"
 #include "components/metrics/test/test_enabled_state_provider.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/variations/field_trial_config/field_trial_util.h"
+#include "components/variations/field_trial_config/fieldtrial_testing_config.h"
 #include "components/variations/platform_field_trials.h"
 #include "components/variations/pref_names.h"
 #include "components/variations/proto/variations_seed.pb.h"
@@ -56,7 +59,7 @@
 #include "components/variations/service/safe_seed_manager.h"
 #include "components/variations/service/variations_service.h"
 #include "components/variations/service/variations_service_client.h"
-#include "components/variations/variations_safe_seed_store_local_state.h"
+#include "components/variations/variations_safe_seed_store.h"
 #include "components/variations/variations_seed_store.h"
 #include "components/variations/variations_switches.h"
 #include "components/variations/variations_test_utils.h"
@@ -105,10 +108,11 @@ std::unique_ptr<VariationsSeedStore> CreateSeedStore(
     const base::FilePath& seed_file_dir) {
   return std::make_unique<VariationsSeedStore>(
       local_state, /*initial_seed=*/nullptr,
-      /*signature_verification_enabled=*/true,
-      std::make_unique<VariationsSafeSeedStoreLocalState>(
-          local_state, seed_file_dir, version_info::Channel::UNKNOWN,
-          /*entropy_providers=*/nullptr),
+      /*signature_verification_enabled_on_load=*/true,
+      /*signature_verification_enabled_on_receive=*/true,
+      std::make_unique<VariationsSafeSeedStore>(local_state, seed_file_dir,
+                                                version_info::Channel::UNKNOWN,
+                                                /*entropy_providers=*/nullptr),
       version_info::Channel::UNKNOWN, seed_file_dir);
 }
 
@@ -198,7 +202,9 @@ VariationsSeed CreateTestSeedWithLimitedEntropyLayerUsingExcessiveEntropy() {
   auto* platforms = study->mutable_filter()->mutable_platform();
   for (int p = static_cast<int>(Study_Platform_Platform_MIN);
        p <= static_cast<int>(Study_Platform_Platform_MAX); ++p) {
-    platforms->Add(static_cast<Study_Platform>(p));
+    if (Study_Platform_IsValid(p)) {
+      platforms->Add(static_cast<Study_Platform>(p));
+    }
   }
 
   // Add 256 experiment arms, this uses an additional 8 bits of entropy. This
@@ -247,6 +253,7 @@ VariationsSeed CreateTestSeedWithCountryFilter() {
   Study::Filter* filter = study->mutable_filter();
   filter->add_country(kTestSeedCountry);
   filter->add_platform(Study::PLATFORM_ANDROID);
+  filter->add_platform(Study::PLATFORM_ANDROID_DESKTOP);
   return seed;
 }
 
@@ -277,8 +284,8 @@ class MockSafeSeedManager : public SafeSeedManager {
                     base::Time seed_fetch_time));
 
   void SetActiveSeedState(
-      const std::string& seed_data,
-      const std::string& base64_seed_signature,
+      std::string seed_data,
+      std::string base64_seed_signature,
       int seed_milestone,
       std::unique_ptr<ClientFilterableState> client_filterable_state,
       base::Time seed_fetch_time) override {
@@ -315,8 +322,7 @@ class TestVariationsServiceClient : public VariationsServiceClient {
     return true;
   }
   bool IsEnterprise() override { return false; }
-  void RemoveGoogleGroupsFromPrefsForDeletedProfiles(
-      PrefService* local_state) override {}
+  bool IsChromeEnterpriseCoreSupported() override { return true; }
 
  private:
   // VariationsServiceClient:
@@ -329,11 +335,27 @@ class TestVariationsServiceClient : public VariationsServiceClient {
 
 class MockVariationsServiceClient : public TestVariationsServiceClient {
  public:
-  MOCK_METHOD(void,
-              RemoveGoogleGroupsFromPrefsForDeletedProfiles,
+  MOCK_METHOD(std::optional<base::flat_set<std::string>>,
+              GetAllProfilesKeys,
               (PrefService*),
               (override));
   MOCK_METHOD(Study::FormFactor, GetCurrentFormFactor, (), (override));
+};
+
+class TestVariationsServiceClientWithoutEnterpriseSupport
+    : public TestVariationsServiceClient {
+ public:
+  TestVariationsServiceClientWithoutEnterpriseSupport() = default;
+
+  TestVariationsServiceClientWithoutEnterpriseSupport(
+      const TestVariationsServiceClientWithoutEnterpriseSupport&) = delete;
+  TestVariationsServiceClientWithoutEnterpriseSupport& operator=(
+      const TestVariationsServiceClientWithoutEnterpriseSupport&) = delete;
+
+  ~TestVariationsServiceClientWithoutEnterpriseSupport() override = default;
+
+  // VariationsServiceClient:
+  bool IsChromeEnterpriseCoreSupported() override { return false; }
 };
 
 class TestVariationsSeedStore : public VariationsSeedStore {
@@ -341,8 +363,9 @@ class TestVariationsSeedStore : public VariationsSeedStore {
   explicit TestVariationsSeedStore(PrefService* local_state)
       : VariationsSeedStore(local_state,
                             /*initial_seed=*/nullptr,
-                            /*signature_verification_enabled=*/true,
-                            std::make_unique<VariationsSafeSeedStoreLocalState>(
+                            /*signature_verification_enabled_on_load=*/true,
+                            /*signature_verification_enabled_on_receive=*/true,
+                            std::make_unique<VariationsSafeSeedStore>(
                                 local_state,
                                 /*seed_file_dir=*/base::FilePath(),
                                 version_info::Channel::UNKNOWN,
@@ -384,6 +407,23 @@ class TestVariationsSeedStore : public VariationsSeedStore {
   bool has_unloadable_safe_seed_ = false;
 };
 
+#if BUILDFLAG(FIELDTRIAL_TESTING_ENABLED)
+// Associates a mock testing config, instead of the one defined in
+// fieldtrial_testing_config.json.
+void AssociateMockTestingConfig(Study::Platform platform,
+                                Study::FormFactor form_factor,
+                                base::FeatureList* feature_list) {
+  AssociateParamsFromFieldTrialConfig(
+      {.studies =
+           {{.name = "UnitTest",
+             .experiments = {{.name = "Enabled",
+                              .platforms = {platform},
+                              .params = {{"x", "1"}},
+                              .enable_features = {"UnitTestEnabled"}}}}}},
+      platform, form_factor, feature_list);
+}
+#endif  // BUILDFLAG(FIELDTRIAL_TESTING_ENABLED)
+
 class TestVariationsFieldTrialCreator : public VariationsFieldTrialCreator {
  public:
   TestVariationsFieldTrialCreator(
@@ -420,12 +460,10 @@ class TestVariationsFieldTrialCreator : public VariationsFieldTrialCreator {
     PlatformFieldTrials platform_field_trials;
     return VariationsFieldTrialCreator::SetUpFieldTrials(
         /*variation_ids=*/std::vector<std::string>(),
-        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
-            switches::kForceVariationIds),
         std::vector<base::FeatureList::FeatureOverrideInfo>(),
         std::make_unique<base::FeatureList>(), metrics_state_manager_.get(),
         &platform_field_trials, safe_seed_manager_,
-        /*add_entropy_source_to_variations_ids=*/true,
+        metrics_state_manager_->GetLowEntropySource(),
         *metrics_state_manager_->CreateEntropyProviders(
             /*enable_limited_entropy_mode=*/false));
   }
@@ -436,6 +474,10 @@ class TestVariationsFieldTrialCreator : public VariationsFieldTrialCreator {
     return VariationsFieldTrialCreator::GetGoogleGroupsFromPrefs();
   }
 
+  base::flat_set<std::string> GetEnterpriseGroupsFromPrefs() {
+    return VariationsFieldTrialCreator::GetEnterpriseGroupsFromPrefs();
+  }
+
   TestVariationsSeedStore* seed_store() { return &seed_store_; }
 
  protected:
@@ -443,9 +485,8 @@ class TestVariationsFieldTrialCreator : public VariationsFieldTrialCreator {
   // We override this method so that a mock testing config is used instead of
   // the one defined in fieldtrial_testing_config.json.
   void ApplyFieldTrialTestingConfig(base::FeatureList* feature_list) override {
-    AssociateParamsFromFieldTrialConfig(
-        kTestingConfig,
-        GetPlatform(), GetCurrentFormFactor(), feature_list);
+    AssociateMockTestingConfig(GetPlatform(), GetCurrentFormFactor(),
+                               feature_list);
   }
 #endif  // BUILDFLAG(FIELDTRIAL_TESTING_ENABLED)
 
@@ -469,6 +510,7 @@ class FieldTrialCreatorTest : public ::testing::Test {
     // Register the prefs used by the metrics and variations services.
     metrics::MetricsService::RegisterPrefs(local_state_.registry());
     VariationsService::RegisterPrefs(local_state_.registry());
+    enterprise_groups::RegisterLocalStatePrefs(local_state_.registry());
 
     // Create a new temp dir for each test, to avoid cross test contamination.
     ASSERT_TRUE(temp_dir_.CreateUniqueTempDir());
@@ -616,7 +658,8 @@ TEST_F(FieldTrialCreatorTest, SetUpFieldTrials_ValidSeed_NoLastFetchTime) {
       user_data_dir_path());
 
   // Simulate a first run by leaving fetch time empty.
-  EXPECT_EQ(base::Time(), field_trial_creator.GetLatestSeedFetchTime());
+  EXPECT_EQ(base::Time(),
+            field_trial_creator.seed_store()->GetLatestSeedFetchTime());
 
   // Check that field trials are created from the seed. Since the test study has
   // only one experiment with 100% probability weight, we must be part of it.
@@ -712,7 +755,8 @@ TEST_F(FieldTrialCreatorTest, SetUpFieldTrials_ExpiredSeed) {
 // Verify that a regular seed is not used when the milestone with which it was
 // fetched is greater than the client's milestone.
 TEST_F(FieldTrialCreatorTest, SetUpFieldTrials_FutureMilestone) {
-  const int future_seed_milestone = 7890;
+  const int future_seed_milestone =
+      version_info::GetMajorVersionNumberAsInt() + 5;
 
   // When the seed is associated with a future milestone (relative to the
   // client's milestone), no field trials should be created from the seed.
@@ -895,7 +939,8 @@ TEST_F(FieldTrialCreatorTest, SetUpFieldTrials_ExpiredSafeSeed) {
 // Verify that no seed is applied when (i) safe mode is triggered and (ii) the
 // loaded safe seed was fetched with a future milestone.
 TEST_F(FieldTrialCreatorTest, SetUpFieldTrials_SafeSeedForFutureMilestone) {
-  const int future_seed_milestone = 7890;
+  const int future_seed_milestone =
+      version_info::GetMajorVersionNumberAsInt() + 5;
 
   // The safe seed manager should not be informed of the active seed state.
   NiceMock<MockSafeSeedManager> safe_seed_manager(local_state());
@@ -982,11 +1027,10 @@ TEST_F(FieldTrialCreatorTest, LoadSeedFromTestSeedJsonPath) {
 
   EXPECT_TRUE(field_trial_creator.SetUpFieldTrials(
       /*variation_ids=*/{},
-      /*command_line_variation_ids=*/std::string(),
       std::vector<base::FeatureList::FeatureOverrideInfo>(),
       std::make_unique<base::FeatureList>(), metrics_state_manager.get(),
       &platform_field_trials, &safe_seed_manager,
-      /*add_entropy_source_to_variations_ids=*/true,
+      metrics_state_manager->GetLowEntropySource(),
       *metrics_state_manager->CreateEntropyProviders(
           /*enable_limited_entropy_mode=*/false)));
 
@@ -1116,6 +1160,23 @@ TEST_F(FieldTrialCreatorTest, LoadPermanentConsistencyCountry) {
   }
 }
 
+TEST_F(FieldTrialCreatorTest, GetClientFilterableState_HardwareManufacturer) {
+  NiceMock<MockSafeSeedManager> safe_seed_manager(local_state());
+
+  TestVariationsServiceClient variations_service_client;
+  TestVariationsFieldTrialCreator field_trial_creator(
+      local_state(), &variations_service_client, &safe_seed_manager,
+      user_data_dir_path());
+
+  const base::Version& current_version = version_info::GetVersion();
+  EXPECT_TRUE(current_version.IsValid());
+
+  std::unique_ptr<ClientFilterableState> client_filterable_state =
+      field_trial_creator.GetClientFilterableStateForVersion(current_version);
+  EXPECT_EQ(client_filterable_state->hardware_manufacturer,
+            ClientFilterableState::GetHardwareManufacturer());
+}
+
 #if BUILDFLAG(IS_ANDROID)
 // This is a regression test for crbug/829527.
 TEST_F(FieldTrialCreatorTest, SetUpFieldTrials_LoadsCountryOnFirstRun) {
@@ -1136,8 +1197,9 @@ TEST_F(FieldTrialCreatorTest, SetUpFieldTrials_LoadsCountryOnFirstRun) {
   // the interaction between these two classes is what's being tested.
   auto seed_store = std::make_unique<VariationsSeedStore>(
       local_state(), std::move(initial_seed),
-      /*signature_verification_enabled=*/false,
-      std::make_unique<VariationsSafeSeedStoreLocalState>(
+      /*signature_verification_enabled_on_load=*/false,
+      /*signature_verification_enabled_on_receive=*/false,
+      std::make_unique<VariationsSafeSeedStore>(
           local_state(),
           /*seed_file_dir=*/base::FilePath(), version_info::Channel::UNKNOWN,
           /*entropy_providers=*/nullptr),
@@ -1157,12 +1219,10 @@ TEST_F(FieldTrialCreatorTest, SetUpFieldTrials_LoadsCountryOnFirstRun) {
   // active.
   EXPECT_TRUE(field_trial_creator.SetUpFieldTrials(
       /*variation_ids=*/std::vector<std::string>(),
-      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
-          switches::kForceVariationIds),
       std::vector<base::FeatureList::FeatureOverrideInfo>(),
       std::make_unique<base::FeatureList>(), metrics_state_manager.get(),
       &platform_field_trials, &safe_seed_manager,
-      /*add_entropy_source_to_variations_ids=*/true,
+      metrics_state_manager->GetLowEntropySource(),
       *metrics_state_manager->CreateEntropyProviders(
           /*enable_limited_entropy_mode=*/false)));
 
@@ -1677,9 +1737,165 @@ TEST_F(FieldTrialCreatorTest, GetGoogleGroupsFromPrefsClearsDeletedProfiles) {
       local_state(), &variations_service_client, &safe_seed_manager,
       user_data_dir_path());
 
-  EXPECT_CALL(variations_service_client,
-              RemoveGoogleGroupsFromPrefsForDeletedProfiles(local_state()));
-  field_trial_creator.GetGoogleGroupsFromPrefs();
+  base::DictValue google_groups_dict;
+  google_groups_dict.Set("Profile 1", base::ListValue().Append("123"));
+  google_groups_dict.Set("Profile 2", base::ListValue().Append("456"));
+  local_state()->SetDict(prefs::kVariationsGoogleGroups,
+                         std::move(google_groups_dict));
+
+  EXPECT_CALL(variations_service_client, GetAllProfilesKeys(local_state()))
+      .WillOnce(Return(base::flat_set<std::string>({"Profile 2"})));
+  EXPECT_EQ(field_trial_creator.GetGoogleGroupsFromPrefs(),
+            base::flat_set<uint64_t>({456}));
+  EXPECT_THAT(local_state()
+                  ->GetDict(prefs::kVariationsGoogleGroups)
+                  .FindList("Profile 1"),
+              ::testing::IsNull());
+}
+
+TEST_F(FieldTrialCreatorTest, GetEnterpriseGroupsFromPrefsWhenPrefNotPresent) {
+  TestVariationsServiceClient variations_service_client;
+  NiceMock<MockSafeSeedManager> safe_seed_manager(local_state());
+  TestVariationsFieldTrialCreator field_trial_creator(
+      local_state(), &variations_service_client, &safe_seed_manager,
+      user_data_dir_path());
+
+  ASSERT_EQ(field_trial_creator.GetEnterpriseGroupsFromPrefs(),
+            base::flat_set<std::string>());
+}
+
+TEST_F(FieldTrialCreatorTest, GetEnterpriseGroupsFromPrefsWhenEmptyDict) {
+  TestVariationsServiceClient variations_service_client;
+  NiceMock<MockSafeSeedManager> safe_seed_manager(local_state());
+  TestVariationsFieldTrialCreator field_trial_creator(
+      local_state(), &variations_service_client, &safe_seed_manager,
+      user_data_dir_path());
+
+  base::DictValue enterprise_groups_dict;
+  local_state()->SetDict(enterprise_groups::kEnterpriseGroupsProfilePref,
+                         std::move(enterprise_groups_dict));
+
+  ASSERT_EQ(field_trial_creator.GetEnterpriseGroupsFromPrefs(),
+            base::flat_set<std::string>());
+}
+
+TEST_F(FieldTrialCreatorTest, GetEnterpriseGroupsFromPrefsWhenEmptyLists) {
+  TestVariationsServiceClient variations_service_client;
+  NiceMock<MockSafeSeedManager> safe_seed_manager(local_state());
+  TestVariationsFieldTrialCreator field_trial_creator(
+      local_state(), &variations_service_client, &safe_seed_manager,
+      user_data_dir_path());
+
+  base::DictValue enterprise_groups_dict;
+  enterprise_groups_dict.Set("Profile 1", base::ListValue());
+  local_state()->SetDict(enterprise_groups::kEnterpriseGroupsProfilePref,
+                         std::move(enterprise_groups_dict));
+  local_state()->SetList(enterprise_groups::kEnterpriseGroupsBrowserPref,
+                         base::ListValue());
+
+  ASSERT_EQ(field_trial_creator.GetEnterpriseGroupsFromPrefs(),
+            base::flat_set<std::string>());
+}
+
+TEST_F(FieldTrialCreatorTest,
+       GetEnterpriseGroupsFromPrefsWhenProfileWithNonEmptyList) {
+  TestVariationsServiceClient variations_service_client;
+  NiceMock<MockSafeSeedManager> safe_seed_manager(local_state());
+  TestVariationsFieldTrialCreator field_trial_creator(
+      local_state(), &variations_service_client, &safe_seed_manager,
+      user_data_dir_path());
+
+  base::DictValue enterprise_groups_dict;
+  enterprise_groups_dict.Set(
+      "Profile 1", base::ListValue().Append("123").Append("experiment"));
+  local_state()->SetDict(enterprise_groups::kEnterpriseGroupsProfilePref,
+                         std::move(enterprise_groups_dict));
+
+  ASSERT_EQ(field_trial_creator.GetEnterpriseGroupsFromPrefs(),
+            base::flat_set<std::string>({"123", "experiment"}));
+}
+
+TEST_F(FieldTrialCreatorTest,
+       GetEnterpriseGroupsFromPrefsWhenBrowserWithNonEmptyList) {
+  TestVariationsServiceClient variations_service_client;
+  NiceMock<MockSafeSeedManager> safe_seed_manager(local_state());
+  TestVariationsFieldTrialCreator field_trial_creator(
+      local_state(), &variations_service_client, &safe_seed_manager,
+      user_data_dir_path());
+
+  local_state()->SetList(enterprise_groups::kEnterpriseGroupsBrowserPref,
+                         base::ListValue().Append("123").Append("experiment"));
+
+  ASSERT_EQ(field_trial_creator.GetEnterpriseGroupsFromPrefs(),
+            base::flat_set<std::string>({"123", "experiment"}));
+}
+
+TEST_F(FieldTrialCreatorTest,
+       GetEnterpriseGroupsFromPrefsCombinesProfileAndBrowserPrefs) {
+  TestVariationsServiceClient variations_service_client;
+  NiceMock<MockSafeSeedManager> safe_seed_manager(local_state());
+  TestVariationsFieldTrialCreator field_trial_creator(
+      local_state(), &variations_service_client, &safe_seed_manager,
+      user_data_dir_path());
+
+  base::DictValue enterprise_groups_dict;
+  enterprise_groups_dict.Set(
+      "Profile 1", base::ListValue().Append("123").Append("profiles"));
+  enterprise_groups_dict.Set(
+      "Profile 2", base::ListValue().Append("456").Append("profiles"));
+  local_state()->SetDict(enterprise_groups::kEnterpriseGroupsProfilePref,
+                         std::move(enterprise_groups_dict));
+  local_state()->SetList(enterprise_groups::kEnterpriseGroupsBrowserPref,
+                         base::ListValue().Append("456").Append("browser"));
+
+  ASSERT_EQ(field_trial_creator.GetEnterpriseGroupsFromPrefs(),
+            base::flat_set<std::string>({"123", "456", "browser", "profiles"}));
+}
+
+TEST_F(FieldTrialCreatorTest,
+       GetEnterpriseGroupsFromPrefsClearsDeletedProfiles) {
+  NiceMock<MockVariationsServiceClient> variations_service_client;
+  NiceMock<MockSafeSeedManager> safe_seed_manager(local_state());
+  TestVariationsFieldTrialCreator field_trial_creator(
+      local_state(), &variations_service_client, &safe_seed_manager,
+      user_data_dir_path());
+
+  base::DictValue enterprise_groups_dict;
+  enterprise_groups_dict.Set("Profile 1", base::ListValue().Append("123"));
+  enterprise_groups_dict.Set("Profile 2", base::ListValue().Append("456"));
+  local_state()->SetDict(enterprise_groups::kEnterpriseGroupsProfilePref,
+                         std::move(enterprise_groups_dict));
+
+  EXPECT_CALL(variations_service_client, GetAllProfilesKeys(local_state()))
+      .WillOnce(Return(base::flat_set<std::string>({"Profile 2"})));
+  EXPECT_EQ(field_trial_creator.GetEnterpriseGroupsFromPrefs(),
+            base::flat_set<std::string>({"456"}));
+  EXPECT_THAT(local_state()
+                  ->GetDict(enterprise_groups::kEnterpriseGroupsProfilePref)
+                  .FindList("Profile 1"),
+              ::testing::IsNull());
+}
+
+TEST_F(FieldTrialCreatorTest,
+       GetEnterpriseGroupsFromPrefsReturnsEmptyForUnsupportedPlatform) {
+  TestVariationsServiceClientWithoutEnterpriseSupport variations_service_client;
+  NiceMock<MockSafeSeedManager> safe_seed_manager(local_state());
+  TestVariationsFieldTrialCreator field_trial_creator(
+      local_state(), &variations_service_client, &safe_seed_manager,
+      user_data_dir_path());
+
+  base::DictValue enterprise_groups_dict;
+  enterprise_groups_dict.Set(
+      "Profile 1", base::ListValue().Append("123").Append("profiles"));
+  enterprise_groups_dict.Set(
+      "Profile 2", base::ListValue().Append("456").Append("profiles"));
+  local_state()->SetDict(enterprise_groups::kEnterpriseGroupsProfilePref,
+                         std::move(enterprise_groups_dict));
+  local_state()->SetList(enterprise_groups::kEnterpriseGroupsBrowserPref,
+                         base::ListValue().Append("456").Append("browser"));
+
+  EXPECT_THAT(field_trial_creator.GetEnterpriseGroupsFromPrefs(),
+              ::testing::IsEmpty());
 }
 
 struct SeedWithLimitedLayerTestParams {
@@ -1742,11 +1958,10 @@ TEST_P(LimitedLayerFieldTrialCreatorTest, SetUpFieldTrials) {
   EXPECT_EQ(
       field_trial_creator.SetUpFieldTrials(
           /*variation_ids=*/{},
-          /*command_line_variation_ids=*/std::string(),
           std::vector<base::FeatureList::FeatureOverrideInfo>(),
           std::make_unique<base::FeatureList>(), metrics_state_manager.get(),
           &platform_field_trials, &safe_seed_manager,
-          /*add_entropy_source_to_variations_ids=*/true,
+          metrics_state_manager->GetLowEntropySource(),
           *metrics_state_manager->CreateEntropyProviders(
               /*enable_limited_entropy_mode=*/true)),
       params.apply_seed);
@@ -1778,17 +1993,136 @@ constexpr Study::FormFactor kAllFormFactors[] = {
     Study::DESKTOP,     Study::PHONE, Study::TABLET,    Study::KIOSK,
     Study::MEET_DEVICE, Study::TV,    Study::AUTOMOTIVE};
 
-// A test seed that enables form-factor specific features across all platforms
-// and channels. I.e. the __Desktop feature is enabled only on the Desktop form
-// factor, the __Phone feature is enabled only on the Phone form factor, and so
-// forth.  The seed applies to all platforms and all channels, except "unknown".
+// A gzipped, base64-encoded VariationsSeed that enables form-factor-specific
+// features across all platforms and channels (except "unknown"). I.e. the
+// __Desktop feature is enabled only on the Desktop form factor, the __Phone
+// feature is enabled only on the Phone form factor, and so forth:
+//
+// study: {
+//   name: "Auto"
+//   consistency: PERMANENT
+//   experiment: {
+//     name: "EnabledLaunch"
+//     probability_weight: 1
+//     feature_association: { enable_feature: "__Auto" }
+//   }
+//   filter: {
+//     channel: [CANARY, DEV, BETA, STABLE]
+//     platform: [PLATFORM_WINDOWS, PLATFORM_MAC, PLATFORM_LINUX,
+//                PLATFORM_CHROMEOS, PLATFORM_ANDROID, PLATFORM_IOS,
+//                PLATFORM_ANDROID_WEBVIEW, PLATFORM_FUCHSIA,
+//                PLATFORM_ANDROID_DESKTOP]
+//     form_factor: AUTOMOTIVE
+//   }
+// }
+// study: {
+//   name: "Desktop"
+//   consistency: PERMANENT
+//   experiment: {
+//     name: "EnabledLaunch"
+//     probability_weight: 1
+//     feature_association: { enable_feature: "__Desktop" }
+//   }
+//   filter: {
+//     channel: [CANARY, DEV, BETA, STABLE]
+//     platform: [PLATFORM_WINDOWS, PLATFORM_MAC, PLATFORM_LINUX,
+//                PLATFORM_CHROMEOS, PLATFORM_ANDROID, PLATFORM_IOS,
+//                PLATFORM_ANDROID_WEBVIEW, PLATFORM_FUCHSIA,
+//                PLATFORM_ANDROID_DESKTOP]
+//     form_factor: DESKTOP
+//   }
+// }
+// study: {
+//   name: "Kiosk"
+//   consistency: PERMANENT
+//   experiment: {
+//     name: "EnabledLaunch"
+//     probability_weight: 1
+//     feature_association: { enable_feature: "__Kiosk" }
+//   }
+//   filter: {
+//     channel: [CANARY, DEV, BETA, STABLE]
+//     platform: [PLATFORM_WINDOWS, PLATFORM_MAC, PLATFORM_LINUX,
+//                PLATFORM_CHROMEOS, PLATFORM_ANDROID, PLATFORM_IOS,
+//                PLATFORM_ANDROID_WEBVIEW, PLATFORM_FUCHSIA,
+//                PLATFORM_ANDROID_DESKTOP]
+//     form_factor: KIOSK
+//   }
+// }
+// study: {
+//   name: "Meet"
+//   consistency: PERMANENT
+//   experiment: {
+//     name: "EnabledLaunch"
+//     probability_weight: 1
+//     feature_association: { enable_feature: "__Meet" }
+//   }
+//   filter: {
+//     channel: [CANARY, DEV, BETA, STABLE]
+//     platform: [PLATFORM_WINDOWS, PLATFORM_MAC, PLATFORM_LINUX,
+//                PLATFORM_CHROMEOS, PLATFORM_ANDROID, PLATFORM_IOS,
+//                PLATFORM_ANDROID_WEBVIEW, PLATFORM_FUCHSIA,
+//                PLATFORM_ANDROID_DESKTOP]
+//     form_factor: MEET_DEVICE
+//   }
+// }
+// study: {
+//   name: "Phone"
+//   consistency: PERMANENT
+//   experiment: {
+//     name: "EnabledLaunch"
+//     probability_weight: 1
+//     feature_association: { enable_feature: "__Phone" }
+//   }
+//   filter: {
+//     channel: [CANARY, DEV, BETA, STABLE]
+//     platform: [PLATFORM_WINDOWS, PLATFORM_MAC, PLATFORM_LINUX,
+//                PLATFORM_CHROMEOS, PLATFORM_ANDROID, PLATFORM_IOS,
+//                PLATFORM_ANDROID_WEBVIEW, PLATFORM_FUCHSIA,
+//                PLATFORM_ANDROID_DESKTOP]
+//     form_factor: PHONE
+//   }
+// }
+// study: {
+//   name: "TV"
+//   consistency: PERMANENT
+//   experiment: {
+//     name: "EnabledLaunch"
+//     probability_weight: 1
+//     feature_association: { enable_feature: "__TV" }
+//   }
+//   filter: {
+//     channel: [CANARY, DEV, BETA, STABLE]
+//     platform: [PLATFORM_WINDOWS, PLATFORM_MAC, PLATFORM_LINUX,
+//                PLATFORM_CHROMEOS, PLATFORM_ANDROID, PLATFORM_IOS,
+//                PLATFORM_ANDROID_WEBVIEW, PLATFORM_FUCHSIA,
+//                PLATFORM_ANDROID_DESKTOP]
+//     form_factor: TV
+//   }
+// }
+// study: {
+//   name: "Tablet"
+//   consistency: PERMANENT
+//   experiment: {
+//     name: "EnabledLaunch"
+//     probability_weight: 1
+//     feature_association: { enable_feature: "__Tablet" }
+//   }
+//   filter: {
+//     channel: [CANARY, DEV, BETA, STABLE]
+//     platform: [PLATFORM_WINDOWS, PLATFORM_MAC, PLATFORM_LINUX,
+//                PLATFORM_CHROMEOS, PLATFORM_ANDROID, PLATFORM_IOS,
+//                PLATFORM_ANDROID_WEBVIEW, PLATFORM_FUCHSIA,
+//                PLATFORM_ANDROID_DESKTOP]
+//     form_factor: TABLET
+//   }
+// }
 constexpr char kFormFactorTestSeedData[] =
-    "H4sIAAAAAAAA/4TPT2vCQBAF8Gz+Z0qh7K20lVAvcxdkLzksVmRjLVqDPQ6xXTQoSakJ/"
-    "fplrbeAe34zP96D4Xox2b115cfvWlZSqp1ScpVlw/FsLCfL0Wj1ozI+BV92bSNY/"
-    "gC307rcHvXXa9nVn/s7to0hJDLx+yB1Upa6qYcOMnTRwwR9DDDECGMR8jlEL/"
-    "p0aJtvwfJBX7qBhOhyYcEcPoNgXjWng2D5Y59KICI65xbIM+"
-    "MWWrdXxpnYwvimz3Lf1PpKn3NugRiX4BYbwfL7vhKCT1RsLETAFYSF+"
-    "TSjnvoMQEz0f2Ch3Gevro5/AQAA//8RFDdTJQIAAA==";
+    "H4sIAAAAAAAC/33PS2vCQBQF4EweE72lUGYnWgm6uXtB3IQyRAnT1uIj6HKI7aBBSUQT+vfN"
+    "BHeBWZ97P86B8XYZHX+qdP+/5Rnn4igEX4fheBpPebSaTNY3EbIIXF6VxYx89uF1kaeHi/r7"
+    "Tqv89/RGDh2gUup4MwisgAR24KCFBG100EUPKfoIM8oE+HN1P5fFtXaGbecFulI+L4yUxRbg"
+    "fWXF/VxDgzbUBV/KJjcyjp61VKo0zNKxEXF1l9WpyJWhS5MbGcI+wE52tdFrGxRcKZOdEfBY"
+    "DDTRf3rOexsB6NRIc2CE7JGTZ5cHWiLSixcCAAA=";
 constexpr char kFormFactorTestSeedSignature[] = "";  // Deliberately empty.
 
 INSTANTIATE_TEST_SUITE_P(All,
@@ -1833,11 +2167,10 @@ TEST_P(FieldTrialCreatorFormFactorTest, FilterByFormFactor) {
       CreateSeedStore(local_state(), seed_file_path())};
   EXPECT_TRUE(field_trial_creator.SetUpFieldTrials(
       /*variation_ids=*/{},
-      /*command_line_variation_ids=*/std::string(),
       std::vector<base::FeatureList::FeatureOverrideInfo>(),
       std::make_unique<base::FeatureList>(), metrics_state_manager.get(),
       &platform_field_trials, &safe_seed_manager,
-      /*add_entropy_source_to_variations_ids=*/true,
+      metrics_state_manager->GetLowEntropySource(),
       *metrics_state_manager->CreateEntropyProviders(
           /*enable_limited_entropy_mode=*/false)));
 

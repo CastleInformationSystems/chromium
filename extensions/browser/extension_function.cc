@@ -9,6 +9,7 @@
 #include <tuple>
 #include <utility>
 
+#include "base/check.h"
 #include "base/dcheck_is_on.h"
 #include "base/debug/crash_logging.h"
 #include "base/feature_list.h"
@@ -505,6 +506,7 @@ void ExtensionFunction::OnQuotaExceeded(std::string violation_error) {
 void ExtensionFunction::SetArgs(base::ListValue args) {
   DCHECK(!args_.has_value());
   args_ = std::move(args);
+  args_modified_ = false;
 }
 
 const base::ListValue* ExtensionFunction::GetResultListForTest() const {
@@ -575,9 +577,21 @@ void ExtensionFunction::SetDispatcher(
 }
 
 void ExtensionFunction::Shutdown() {
-  // Wait until the end of this function to delete |this|, in case
-  // OnBrowserContextShutdown() decrements the refcount.
-  scoped_refptr<ExtensionFunction> keep_alive{this};
+  // Keep `this` alive until the end of the function, in case
+  // OnBrowserContextShutdown() drops the last reference.
+  //
+  // The keep-alive is taken only when the refcount is non-zero. A zero refcount
+  // means the last reference was already released off the UI thread, so the
+  // DeleteOnUIThread deleter has scheduled deletion via DeleteSoon (which will
+  // delete `this` via a raw pointer) and RefCountedThreadSafe has marked `this`
+  // as being destroyed. Taking another reference here would cause a double free
+  // in production builds (and a DCHECK failure with DCHECKs enabled); there is
+  // no last reference left for OnBrowserContextShutdown() to drop, so it can
+  // run safely without the keep-alive.
+  scoped_refptr<ExtensionFunction> keep_alive;
+  if (HasAtLeastOneRef()) {
+    keep_alive = this;
+  }
 
   // Allow the extension function to perform any cleanup before nulling out
   // `browser_context_`.
@@ -610,18 +624,14 @@ bool ExtensionFunction::ShouldKeepWorkerAliveIndefinitely() {
 }
 
 const base::ListValue& ExtensionFunction::GetOriginalArgs() const {
-  CHECK(base::FeatureList::IsEnabled(
-      extensions_features::kAvoidCloneArgsOnExtensionFunctionDispatch));
-
   if (original_args_.has_value()) {
     // Return `original_args_`, which were copied from `args_` on the first call
     // to GetMutableArgs().
     return *original_args_;
   }
 
-  // Return `args_`, which haven't been modified since they were set by
-  // SetArgs(), since GetMutableArgs() was never called.
-  DCHECK(args_.has_value());
+  CHECK(!args_modified_);
+  CHECK(args_.has_value());
   return *args_;
 }
 
@@ -719,13 +729,12 @@ void ExtensionFunction::SetTransferredBlobs(
 base::ListValue& ExtensionFunction::GetMutableArgs() {
   DCHECK(args_);
   if (!original_args_.has_value() &&
-      base::FeatureList::IsEnabled(
-          extensions_features::kAvoidCloneArgsOnExtensionFunctionDispatch)) {
-    // Preserve original args before allowing modification of `args_`. Not
-    // needed when `kAvoidCloneArgsOnExtensionFunctionDispatch` is disabled
-    // since GetOriginalArgs() is disallowed in that configuration.
+      !base::FeatureList::IsEnabled(
+          extensions_features::kAvoidCloneMutableExtensionFunctionArgs)) {
+    // Preserve original args before allowing modification of `args_`.
     original_args_ = args_->Clone();
   }
+  args_modified_ = true;
   return *args_;
 }
 

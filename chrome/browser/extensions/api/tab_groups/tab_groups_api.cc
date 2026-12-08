@@ -25,6 +25,7 @@
 #include "chrome/common/extensions/api/tabs.h"
 #include "chrome/common/extensions/api/windows.h"
 #include "chrome/common/extensions/extension_constants.h"
+#include "components/sessions/core/session_id.h"
 #include "components/tab_groups/tab_group_color.h"
 #include "components/tab_groups/tab_group_id.h"
 #include "components/tab_groups/tab_group_visual_data.h"
@@ -49,6 +50,7 @@ constexpr char kCannotMoveGroupIntoMiddleOfOtherGroupError[] =
     "Cannot move the group to an index that is in the middle of another group.";
 constexpr char kCannotMoveGroupIntoMiddleOfPinnedTabsError[] =
     "Cannot move the group to an index that is in the middle of pinned tabs.";
+constexpr char kFailedToMoveGroupError[] = "Failed to move group.";
 
 // Returns true if a group could be moved into the |target_index| of the given
 // |tab_strip|. Sets the |error| string otherwise.
@@ -93,7 +95,7 @@ bool IndexSupportsGroupMove(TabListInterface* tab_list,
 ExtensionFunction::ResponseAction TabGroupsGetFunction::Run() {
   std::optional<api::tab_groups::Get::Params> params =
       api::tab_groups::Get::Params::Create(args());
-  DCHECK(params.has_value());
+  CHECK(params.has_value(), base::NotFatalUntil::M161);
 
   EXTENSION_FUNCTION_VALIDATE(params);
   int group_id = params->group_id;
@@ -107,7 +109,7 @@ ExtensionFunction::ResponseAction TabGroupsGetFunction::Run() {
     return RespondNow(Error(std::move(error)));
   }
 
-  DCHECK(!id.is_empty());
+  CHECK(!id.is_empty(), base::NotFatalUntil::M161);
 
   return RespondNow(ArgumentList(api::tab_groups::Get::Results::Create(
       ExtensionTabUtil::CreateTabGroupObject(id, visual_data))));
@@ -234,7 +236,7 @@ ExtensionFunction::ResponseAction TabGroupsUpdateFunction::Run() {
   // window).
   CHECK(window);
 
-  DCHECK(!id.is_empty());
+  CHECK(!id.is_empty(), base::NotFatalUntil::M161);
 
   bool collapsed = visual_data.is_collapsed();
   if (params->update_properties.collapsed) {
@@ -334,6 +336,7 @@ ExtensionFunction::ResponseAction TabGroupsMoveFunction::Run() {
   if (cross_window) {
     // Cross window group moves are asynchronous on Android. OnTabGroupCreated()
     // will be called later when the group is created in the new window.
+    AddRef();  // Balanced in OnTabGroupCreated().
     return RespondLater();
   }
 #endif  // BUILDFLAG(IS_ANDROID)
@@ -403,8 +406,9 @@ bool TabGroupsMoveFunction::MoveGroup(int group_id,
       return false;
     }
 
-    // TODO(crbug.com/40638654): Rather than calling is_type_normal(), should
-    // this call SupportsWindowFeature(Browser::kFeatureTabstrip)?
+    // TODO(crbug.com/40638654): Rather than calling GetType() ==
+    // BrowserWindowInterface::Type::TYPE_NORMAL, should this call
+    // SupportsWindowFeature(Browser::kFeatureTabstrip)?
     if (target_browser->GetType() != BrowserWindowInterface::TYPE_NORMAL) {
       *error = ExtensionTabUtil::kCanOnlyMoveTabsWithinNormalWindowsError;
       return false;
@@ -504,8 +508,11 @@ bool TabGroupsMoveFunction::MoveTabGroupBetweenBrowsers(
 
   // Pausing Saved Tab Groups is handled in TabListBridge on Win/Mac/Linux and
   // in MultiInstanceManagerApi31 on Android.
-  source_tab_list->MoveTabGroupToWindow(group, target_browser->GetSessionID(),
-                                        new_index);
+  if (!source_tab_list->MoveTabGroupToWindow(
+          group, target_browser->GetSessionID(), new_index)) {
+    *error = kFailedToMoveGroupError;
+    return false;
+  }
 
   return true;
 }
@@ -517,6 +524,8 @@ void TabGroupsMoveFunction::OnTabGroupCreated(tab_groups::TabGroupId group_id) {
   auto group_object = ExtensionTabUtil::CreateTabGroupObject(group_id);
   CHECK(group_object);
   Respond(ArgumentList(api::tab_groups::Get::Results::Create(*group_object)));
+
+  Release();  // Balanced in MoveGroup().
 }
 #endif  // BUILDFLAG(IS_ANDROID)
 

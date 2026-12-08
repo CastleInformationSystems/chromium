@@ -5,7 +5,6 @@
 #include "chrome/browser/content_settings/page_specific_content_settings_delegate.h"
 
 #include "base/feature_list.h"
-#include "chrome/browser/browsing_data/browsing_data_file_system_util.h"
 #include "chrome/browser/browsing_data/chrome_browsing_data_model_delegate.h"
 #include "chrome/browser/content_settings/chrome_content_settings_utils.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
@@ -38,25 +37,49 @@
 #endif  // BUILDFLAG(ENABLE_GUEST_VIEW)
 
 #if BUILDFLAG(ENABLE_PDF)
-#include "chrome/browser/pdf/pdf_viewer_stream_manager.h"
+#include "extensions/browser/mime_handler/mime_handler_stream_manager.h"  // nogncheck
 #include "pdf/pdf_features.h"
 #endif  // BUILDFLAG(ENABLE_PDF)
 
 #if !BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "components/permissions/permission_indicators_tab_data.h"
 #include "components/tabs/public/tab_interface.h"
 #endif  // !BUILDFLAG(IS_ANDROID)
 
 using content_settings::PageSpecificContentSettings;
 
+class PageSpecificContentSettingsDelegate::MediaObserver
+    : public MediaStreamCaptureIndicator::Observer {
+ public:
+  explicit MediaObserver(PageSpecificContentSettingsDelegate* delegate)
+      : delegate_(delegate) {
+    observation_.Observe(MediaCaptureDevicesDispatcher::GetInstance()
+                             ->GetMediaStreamCaptureIndicator()
+                             .get());
+  }
+  ~MediaObserver() override = default;
+
+  // MediaStreamCaptureIndicator::Observer
+  void OnIsCapturingVideoChanged(content::WebContents* web_contents,
+                                 bool is_capturing_video) override {
+    delegate_->OnIsCapturingVideoChanged(web_contents, is_capturing_video);
+  }
+  void OnIsCapturingAudioChanged(content::WebContents* web_contents,
+                                 bool is_capturing_audio) override {
+    delegate_->OnIsCapturingAudioChanged(web_contents, is_capturing_audio);
+  }
+
+ private:
+  raw_ptr<PageSpecificContentSettingsDelegate> delegate_;
+  base::ScopedObservation<MediaStreamCaptureIndicator,
+                          MediaStreamCaptureIndicator::Observer>
+      observation_{this};
+};
+
 PageSpecificContentSettingsDelegate::PageSpecificContentSettingsDelegate(
     content::WebContents* web_contents)
-    : WebContentsObserver(web_contents) {
-  media_observation_.Observe(MediaCaptureDevicesDispatcher::GetInstance()
-                                 ->GetMediaStreamCaptureIndicator()
-                                 .get());
-}
+    : WebContentsObserver(web_contents),
+      media_observer_(std::make_unique<MediaObserver>(this)) {}
 
 PageSpecificContentSettingsDelegate::~PageSpecificContentSettingsDelegate() =
     default;
@@ -80,7 +103,7 @@ void IndicatorUsageHistogramHelper(content::WebContents* web_contents,
     return;
   }
   permissions::PermissionIndicatorsTabData* permission_indicators_tab_data =
-      tab_model->GetTabFeatures()->permission_indicators_tab_data();
+      permissions::PermissionIndicatorsTabData::From(tab_model);
   if (permission_indicators_tab_data) {
     permission_indicators_tab_data->OnMediaCaptureChanged(request_type,
                                                           is_capturing);
@@ -113,7 +136,7 @@ void PageSpecificContentSettingsDelegate::OnCapturingStateChanged(
     content::WebContents* web_contents,
     ContentSettingsType type,
     bool is_capturing) {
-  DCHECK(web_contents);
+  CHECK(web_contents, base::NotFatalUntil::M161);
 
   PageSpecificContentSettings* pscs = PageSpecificContentSettings::GetForFrame(
       web_contents->GetPrimaryMainFrame());
@@ -134,6 +157,9 @@ void PageSpecificContentSettingsDelegate::OnCapturingStateChanged(
 }
 
 void PageSpecificContentSettingsDelegate::UpdateLocationBar() {
+  if (!web_contents()) {
+    return;
+  }
   content_settings::UpdateLocationBarUiForWebContents(web_contents());
 
   PageSpecificContentSettings* pscs = PageSpecificContentSettings::GetForFrame(
@@ -150,16 +176,16 @@ void PageSpecificContentSettingsDelegate::UpdateLocationBar() {
 
   if (state.Has(PageSpecificContentSettings::kCameraAccessed) ||
       state.Has(PageSpecificContentSettings::kMicrophoneAccessed)) {
-    auto* permission_tracker =
-        permissions::PermissionRecoverySuccessRateTracker::FromWebContents(
-            web_contents());
+    if (auto* permission_tracker =
+            permissions::PermissionRecoverySuccessRateTracker::FromWebContents(
+                web_contents())) {
+      if (state.Has(PageSpecificContentSettings::kMicrophoneAccessed)) {
+        permission_tracker->TrackUsage(ContentSettingsType::MEDIASTREAM_MIC);
+      }
 
-    if (state.Has(PageSpecificContentSettings::kMicrophoneAccessed)) {
-      permission_tracker->TrackUsage(ContentSettingsType::MEDIASTREAM_MIC);
-    }
-
-    if (state.Has(PageSpecificContentSettings::kCameraAccessed)) {
-      permission_tracker->TrackUsage(ContentSettingsType::MEDIASTREAM_CAMERA);
+      if (state.Has(PageSpecificContentSettings::kCameraAccessed)) {
+        permission_tracker->TrackUsage(ContentSettingsType::MEDIASTREAM_CAMERA);
+      }
     }
   }
 }
@@ -238,7 +264,7 @@ PageSpecificContentSettingsDelegate::GetMicrophoneCameraState() {
 content::WebContents* PageSpecificContentSettingsDelegate::
     MaybeGetSyncedWebContentsForPictureInPicture(
         content::WebContents* web_contents) {
-  DCHECK(web_contents);
+  CHECK(web_contents, base::NotFatalUntil::M161);
   content::WebContents* parent_web_contents =
       PictureInPictureWindowManager::GetInstance()->GetWebContents();
   content::WebContents* child_web_contents =
@@ -246,7 +272,7 @@ content::WebContents* PageSpecificContentSettingsDelegate::
 
   // For document picture-in-picture window, return the opener web contents.
   if (web_contents == child_web_contents) {
-    DCHECK(parent_web_contents);
+    CHECK(parent_web_contents, base::NotFatalUntil::M161);
     return parent_web_contents;
   }
 
@@ -293,8 +319,9 @@ void PageSpecificContentSettingsDelegate::OnContentBlocked(
 
 bool PageSpecificContentSettingsDelegate::IsBlockedOnSystemLevel(
     ContentSettingsType type) {
-  DCHECK(type == ContentSettingsType::MEDIASTREAM_MIC ||
-         type == ContentSettingsType::MEDIASTREAM_CAMERA);
+  CHECK(type == ContentSettingsType::MEDIASTREAM_MIC ||
+            type == ContentSettingsType::MEDIASTREAM_CAMERA,
+        base::NotFatalUntil::M161);
 
   return system_permission_settings::IsDenied(type);
 }
@@ -307,17 +334,18 @@ bool PageSpecificContentSettingsDelegate::IsFrameAllowlistedForJavaScript(
     return false;
   }
 
-  // There should be a `pdf::PdfViewerStreamManager` if `render_frame_host`'s
+  // There should be a `MimeHandlerStreamManager` if `render_frame_host`'s
   // `content::WebContents` has a PDF.
-  auto* pdf_viewer_stream_manager =
-      pdf::PdfViewerStreamManager::FromRenderFrameHost(render_frame_host);
-  if (!pdf_viewer_stream_manager) {
+  auto* mime_handler_stream_manager =
+      extensions::mime_handler::MimeHandlerStreamManager::FromRenderFrameHost(
+          render_frame_host);
+  if (!mime_handler_stream_manager) {
     return false;
   }
 
-  // Allow the PDF extension frame and PDF content frame to use JavaScript.
-  if (pdf_viewer_stream_manager->IsPdfExtensionHost(render_frame_host) ||
-      pdf_viewer_stream_manager->IsPdfContentHost(render_frame_host)) {
+  // Allow the MIME handler extension frame and content frame to use JavaScript.
+  if (mime_handler_stream_manager->IsExtensionHost(render_frame_host) ||
+      mime_handler_stream_manager->IsContentHost(render_frame_host)) {
     return true;
   }
 #endif  // BUILDFLAG(ENABLE_PDF)
@@ -327,7 +355,7 @@ bool PageSpecificContentSettingsDelegate::IsFrameAllowlistedForJavaScript(
 
 bool PageSpecificContentSettingsDelegate::IsPiPWindow(
     content::WebContents* web_contents) {
-  DCHECK(web_contents);
+  CHECK(web_contents, base::NotFatalUntil::M161);
   content::WebContents* child_web_contents =
       PictureInPictureWindowManager::GetInstance()->GetChildWebContents();
 

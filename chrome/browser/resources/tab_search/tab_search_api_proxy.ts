@@ -2,108 +2,38 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import type {ProfileData, SwitchToTabInfo, TabSearchSection} from './tab_search.mojom-webui.js';
-import {PageCallbackRouter, PageHandlerFactory, PageHandlerRemote} from './tab_search.mojom-webui.js';
+import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 
+// LINT.IfChange(TabSearchRecentlyClosedItemOpenAction)
 /**
- * These values are persisted to logs and should not be renumbered or re-used.
- * See tools/metrics/histograms/enums.xml.
+ * These values are persisted to logs and should not be renumbered or reused.
+ * See tools/metrics/histograms/metadata/tab/enums.xml.
  */
 export enum RecentlyClosedItemOpenAction {
   WITHOUT_SEARCH = 0,
   WITH_SEARCH = 1,
+  COUNT = WITH_SEARCH + 1,
 }
+// LINT.ThenChange(//tools/metrics/histograms/metadata/tab/enums.xml:TabSearchRecentlyClosedItemOpenAction)
 
 export interface TabSearchApiProxy {
-  closeTab(tabId: number): void;
+  recordRecentlyClosedItemOpenAction(withSearch: boolean, isTab: boolean): void;
 
-  closeWebUiTab(): void;
-
-  getProfileData(): Promise<{profileData: ProfileData}>;
-
-  getTabSearchSection(): Promise<{section: TabSearchSection}>;
-
-  getIsSplit(): Promise<{isSplit: boolean}>;
-
-  openRecentlyClosedEntry(
-      id: number, withSearch: boolean, isTab: boolean, index: number): void;
-
-  switchToTab(info: SwitchToTabInfo): void;
-
-  getCallbackRouter(): PageCallbackRouter;
-
-  replaceActiveSplitTab(replacementTabId: number): void;
-
-  saveRecentlyClosedExpandedPref(expanded: boolean): void;
-
-  maybeShowUi(): void;
+  redirectToNtp(): void;
 }
 
 export class TabSearchApiProxyImpl implements TabSearchApiProxy {
-  callbackRouter: PageCallbackRouter = new PageCallbackRouter();
-  handler: PageHandlerRemote = new PageHandlerRemote();
-
-  constructor() {
-    const factory = PageHandlerFactory.getRemote();
-    factory.createPageHandler(
-        this.callbackRouter.$.bindNewPipeAndPassRemote(),
-        this.handler.$.bindNewPipeAndPassReceiver());
-  }
-
-  closeTab(tabId: number) {
-    this.handler.closeTab(tabId);
-  }
-
-  closeWebUiTab() {
-    this.handler.closeWebUiTab();
-  }
-
-  getProfileData() {
-    return this.handler.getProfileData();
-  }
-
-  getTabSearchSection() {
-    return this.handler.getTabSearchSection();
-  }
-
-  getIsSplit() {
-    return this.handler.getIsSplit();
-  }
-
-  openRecentlyClosedEntry(
-      id: number, withSearch: boolean, isTab: boolean, index: number) {
+  recordRecentlyClosedItemOpenAction(withSearch: boolean, isTab: boolean) {
     chrome.metricsPrivate.recordEnumerationValue(
         isTab ? 'Tabs.TabSearch.WebUI.RecentlyClosedTabOpenAction' :
                 'Tabs.TabSearch.WebUI.RecentlyClosedGroupOpenAction',
         withSearch ? RecentlyClosedItemOpenAction.WITH_SEARCH :
                      RecentlyClosedItemOpenAction.WITHOUT_SEARCH,
-        Object.keys(RecentlyClosedItemOpenAction).length);
-    chrome.metricsPrivate.recordSmallCount(
-        withSearch ?
-            'Tabs.TabSearch.WebUI.IndexOfOpenRecentlyClosedEntryInFilteredList' :
-            'Tabs.TabSearch.WebUI.IndexOfOpenRecentlyClosedEntryInUnfilteredList',
-        index);
-    this.handler.openRecentlyClosedEntry(id);
+        RecentlyClosedItemOpenAction.COUNT);
   }
 
-  switchToTab(info: SwitchToTabInfo) {
-    this.handler.switchToTab(info);
-  }
-
-  getCallbackRouter() {
-    return this.callbackRouter;
-  }
-
-  replaceActiveSplitTab(replacementSplitTabId: number) {
-    this.handler.replaceActiveSplitTab(replacementSplitTabId);
-  }
-
-  saveRecentlyClosedExpandedPref(expanded: boolean) {
-    this.handler.saveRecentlyClosedExpandedPref(expanded);
-  }
-
-  maybeShowUi() {
-    this.handler.maybeShowUI();
+  redirectToNtp() {
+    window.location.replace(loadTimeData.getString('newTabPageUrl'));
   }
 
   static getInstance(): TabSearchApiProxy {

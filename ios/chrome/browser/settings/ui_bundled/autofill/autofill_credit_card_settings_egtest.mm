@@ -7,13 +7,15 @@
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/ios/wait_util.h"
 #import "components/autofill/core/browser/metrics/payments/mandatory_reauth_metrics.h"
-#import "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#import "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #import "components/autofill/core/common/autofill_payments_features.h"
 #import "components/strings/grit/components_strings.h"
 #import "ios/chrome/browser/autofill/ui_bundled/autofill_app_interface.h"
+#import "ios/chrome/browser/device_reauth/test/reauthentication_app_interface.h"
 #import "ios/chrome/browser/metrics/model/metrics_app_interface.h"
 #import "ios/chrome/browser/settings/ui_bundled/autofill/autofill_settings_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/settings_root_table_constants.h"
+#import "ios/chrome/browser/settings/ui_bundled/settings_table_view_controller_constants.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/chrome/test/earl_grey/chrome_actions.h"
 #import "ios/chrome/test/earl_grey/chrome_earl_grey.h"
@@ -25,15 +27,17 @@
 #import "ios/testing/earl_grey/earl_grey_test.h"
 #import "ui/base/l10n/l10n_util.h"
 
+using chrome_test_util::AutofillCreditCardEditTableView;
+using chrome_test_util::AutofillCreditCardTableView;
 using chrome_test_util::ButtonWithAccessibilityLabel;
 using chrome_test_util::ButtonWithAccessibilityLabelId;
 using chrome_test_util::NavigationBarCancelButton;
 using chrome_test_util::NavigationBarDoneButton;
+using chrome_test_util::NavigationBarEditButton;
 using chrome_test_util::PaymentMethodsButton;
 using chrome_test_util::SettingsDoneButton;
 using chrome_test_util::SettingsMenuBackButton;
 using chrome_test_util::SettingsToolbarAddButton;
-using chrome_test_util::TabGridEditButton;
 
 namespace {
 
@@ -70,14 +74,6 @@ NSString* const kMandatoryReauthDeleteCardHistogramName =
     @"Autofill.PaymentMethods.MandatoryReauth.AuthEvent.SettingsPage."
     @"DeleteCard";
 
-// Return the edit button from the navigation bar.
-id<GREYMatcher> NavigationBarEditButton() {
-  return grey_allOf(
-      ButtonWithAccessibilityLabelId(IDS_IOS_NAVIGATION_BAR_EDIT_BUTTON),
-      grey_not(TabGridEditButton()),
-      grey_not(grey_accessibilityTrait(UIAccessibilityTraitNotEnabled)), nil);
-}
-
 // Matcher for the Delete button in the list view, located at the bottom of the
 // screen.
 id<GREYMatcher> BottomToolbar() {
@@ -96,8 +92,7 @@ id<GREYMatcher> BottomToolbar() {
   [super setUp];
 
   [AutofillAppInterface clearCreditCardStore];
-  [AutofillAppInterface setUpMockReauthenticationModule];
-  [AutofillAppInterface mockReauthenticationModuleCanAttempt:YES];
+  [ReauthenticationAppInterface mockReauthenticationModuleCanAttempt:YES];
   [AutofillAppInterface setMandatoryReauthEnabled:YES];
 
   chrome_test_util::GREYAssertErrorNil(
@@ -107,7 +102,6 @@ id<GREYMatcher> BottomToolbar() {
 
 - (void)tearDownHelper {
   [AutofillAppInterface clearCreditCardStore];
-  [AutofillAppInterface clearMockReauthenticationModule];
 
   [MetricsAppInterface stopOverridingMetricsAndCrashReportingForTesting];
   chrome_test_util::GREYAssertErrorNil(
@@ -125,7 +119,20 @@ id<GREYMatcher> BottomToolbar() {
 // Helper to open the settings page for Autofill credit cards.
 - (void)openCreditCardsSettings {
   [ChromeEarlGreyUI openSettingsMenu];
-  [ChromeEarlGreyUI tapSettingsMenuButton:PaymentMethodsButton()];
+  [ChromeEarlGreyUI
+      tapSettingsMenuButton:grey_accessibilityID(
+                                kSettingsAutofillAndPasswordsCellId)];
+  // Wait for the push of the "Your saved info" page to complete.
+  [ChromeEarlGrey
+      waitForUIElementToDisappearWithMatcher:grey_accessibilityID(
+                                                 kSettingsTableViewId)];
+  [[EarlGrey selectElementWithMatcher:PaymentMethodsButton()]
+      performAction:grey_tap()];
+  // Wait for the push of the "Payments" page to complete.
+  [ChromeEarlGrey
+      waitForUIElementToDisappearWithMatcher:PaymentMethodsButton()];
+  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
+                      AutofillCreditCardTableView()];
 }
 
 // Helper to open the settings page for the Autofill credit card with `label`.
@@ -134,6 +141,22 @@ id<GREYMatcher> BottomToolbar() {
 
   [[EarlGrey selectElementWithMatcher:grey_accessibilityLabel(label)]
       performAction:grey_tap()];
+}
+
+// Waits for `AutofillCreditCardTableView()` to disappear from the view
+// hierarchy, for `AutofillCreditCardEditTableView()` to appear, and for the
+// first expected field cell (`kExpectedFields[0]`) to become visible.
+- (void)waitForCreditCardDetailsPageToAppear {
+  [ChromeEarlGrey
+      waitForUIElementToDisappearWithMatcher:AutofillCreditCardTableView()];
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:AutofillCreditCardEditTableView()];
+  id<GREYMatcher> firstFieldMatcher = grey_accessibilityLabel(
+      [NSString stringWithFormat:@"%@, %@",
+                                 l10n_util::GetNSString(
+                                     kExpectedFields[0].display_string_id),
+                                 kExpectedFields[0].expected_result]);
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:firstFieldMatcher];
 }
 
 // Helper to open the settings page for the Autofill credit card list in edit
@@ -167,6 +190,10 @@ id<GREYMatcher> BottomToolbar() {
 - (void)exitSettingsMenu {
   [[EarlGrey selectElementWithMatcher:SettingsMenuBackButton(0)]
       performAction:grey_tap()];
+  [ChromeEarlGrey
+      waitForUIElementToDisappearWithMatcher:AutofillCreditCardTableView()];
+  [ChromeEarlGrey
+      waitForSufficientlyVisibleElementWithMatcher:SettingsDoneButton()];
   [[EarlGrey selectElementWithMatcher:SettingsDoneButton()]
       performAction:grey_tap()];
   // Wait for UI components to finish loading.
@@ -176,8 +203,8 @@ id<GREYMatcher> BottomToolbar() {
 // Test that the page for viewing Autofill credit card details is as expected
 // when Mandatory Reauth is enabled.
 - (void)testCreditCardViewPageMandatoryReauthEnabled {
-  [AutofillAppInterface mockReauthenticationModuleExpectedResult:
-                            ReauthenticationResult::kSuccess];
+  [ReauthenticationAppInterface mockReauthenticationModuleExpectedResult:
+                                    ReauthenticationResult::kSuccess];
   NSString* lastDigits = [AutofillAppInterface saveLocalCreditCard];
   [self openEditCreditCard:[self creditCardLabel:lastDigits]];
 
@@ -222,11 +249,11 @@ id<GREYMatcher> BottomToolbar() {
 
 // Test that the page for viewing Autofill credit card details is as expected
 // when Mandatory Reauth is disabled.
-// TODO(crbug.com/395854842): Deflake test.
-- (void)FLAKY_testCreditCardViewPageMandatoryReauthDisabled {
+- (void)testCreditCardViewPageMandatoryReauthDisabled {
   [AutofillAppInterface setMandatoryReauthEnabled:FALSE];
   NSString* lastDigits = [AutofillAppInterface saveLocalCreditCard];
   [self openEditCreditCard:[self creditCardLabel:lastDigits]];
+  [self waitForCreditCardDetailsPageToAppear];
 
   // Check that all fields and values match the expectations.
   for (const DisplayStringIDToExpectedResult& expectation : kExpectedFields) {
@@ -242,6 +269,8 @@ id<GREYMatcher> BottomToolbar() {
   // Go back to the list view page.
   [[EarlGrey selectElementWithMatcher:SettingsMenuBackButton(0)]
       performAction:grey_tap()];
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:AutofillCreditCardTableView()];
 
   [self exitSettingsMenu];
 }
@@ -250,8 +279,8 @@ id<GREYMatcher> BottomToolbar() {
 // if the Mandatory Reauth feature is enabled and the user fails the
 // authentication prompt.
 - (void)testCreditCardViewPageMandatoryReauthFailed {
-  [AutofillAppInterface mockReauthenticationModuleExpectedResult:
-                            ReauthenticationResult::kFailure];
+  [ReauthenticationAppInterface mockReauthenticationModuleExpectedResult:
+                                    ReauthenticationResult::kFailure];
   NSString* lastDigits = [AutofillAppInterface saveLocalCreditCard];
   [self openEditCreditCard:[self creditCardLabel:lastDigits]];
 
@@ -300,15 +329,7 @@ id<GREYMatcher> BottomToolbar() {
 
 // Test that reaching the credit card details page for a server card does not
 // require reauthentication.
-// TODO(crbug.com/485239638): Test is flaky on device.
-#if !TARGET_OS_SIMULATOR
-#define MAYBE_testServerCardViewSkipsMandatoryReauth \
-  FLAKY_testServerCardViewSkipsMandatoryReauth
-#else
-#define MAYBE_testServerCardViewSkipsMandatoryReauth \
-  testServerCardViewSkipsMandatoryReauth
-#endif
-- (void)MAYBE_testServerCardViewSkipsMandatoryReauth {
+- (void)testServerCardViewSkipsMandatoryReauth {
   [AutofillAppInterface saveMaskedCreditCard];
   [self openEditCreditCard:kServerCardHolderName];
 
@@ -331,42 +352,50 @@ id<GREYMatcher> BottomToolbar() {
 }
 
 // Test that the page for viewing Autofill credit card details is accessible.
-// TODO(crbug.com/366085550): Re-enable the test.
-- (void)DISABLED_testAccessibilityOnCreditCardViewPage {
+- (void)testAccessibilityOnCreditCardViewPage {
   NSString* lastDigits = [AutofillAppInterface saveLocalCreditCard];
-  [AutofillAppInterface mockReauthenticationModuleExpectedResult:
-                            ReauthenticationResult::kSuccess];
+  [ReauthenticationAppInterface mockReauthenticationModuleExpectedResult:
+                                    ReauthenticationResult::kSuccess];
   [self openEditCreditCard:[self creditCardLabel:lastDigits]];
+  [self waitForCreditCardDetailsPageToAppear];
 
   [ChromeEarlGrey verifyAccessibilityForCurrentScreen];
 
   // Go back to the list view page.
   [[EarlGrey selectElementWithMatcher:SettingsMenuBackButton(0)]
       performAction:grey_tap()];
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:AutofillCreditCardTableView()];
 
   [self exitSettingsMenu];
 }
 
 // Test that the page for editing Autofill credit card details is accessible.
-// TODO(crbug.com/379736649): Re-enable this test.
-- (void)FLAKY_testAccessibilityOnCreditCardEditPage {
+- (void)testAccessibilityOnCreditCardEditPage {
   NSString* lastDigits = [AutofillAppInterface saveLocalCreditCard];
-  [AutofillAppInterface mockReauthenticationModuleExpectedResult:
-                            ReauthenticationResult::kSuccess];
+  [ReauthenticationAppInterface mockReauthenticationModuleExpectedResult:
+                                    ReauthenticationResult::kSuccess];
   [self openEditCreditCard:[self creditCardLabel:lastDigits]];
+  [self waitForCreditCardDetailsPageToAppear];
 
   // Switch on edit mode.
   [[EarlGrey selectElementWithMatcher:NavigationBarEditButton()]
       performAction:grey_tap()];
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:NavigationBarCancelButton()];
   [ChromeEarlGrey verifyAccessibilityForCurrentScreen];
 
   // Leave edit mode.
   [[EarlGrey selectElementWithMatcher:NavigationBarCancelButton()]
       performAction:grey_tap()];
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:NavigationBarEditButton()];
 
   // Go back to the list view page.
   [[EarlGrey selectElementWithMatcher:SettingsMenuBackButton(0)]
       performAction:grey_tap()];
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:AutofillCreditCardTableView()];
 
   [self exitSettingsMenu];
 }
@@ -386,7 +415,8 @@ id<GREYMatcher> BottomToolbar() {
 
     [self openCreditCardsSettings];
 
-    [AutofillAppInterface mockReauthenticationModuleExpectedResult:result];
+    [ReauthenticationAppInterface
+        mockReauthenticationModuleExpectedResult:result];
 
     // Switch on edit mode.
     [[EarlGrey selectElementWithMatcher:NavigationBarEditButton()]
@@ -518,8 +548,8 @@ id<GREYMatcher> BottomToolbar() {
                                    kAutofillCreditCardSwitchViewId, YES, YES)]
       performAction:chrome_test_util::TurnTableViewSwitchOn(NO)];
 
-  [AutofillAppInterface mockReauthenticationModuleExpectedResult:
-                            ReauthenticationResult::kSuccess];
+  [ReauthenticationAppInterface mockReauthenticationModuleExpectedResult:
+                                    ReauthenticationResult::kSuccess];
 
   // Open Edit Mode.
   [[EarlGrey selectElementWithMatcher:NavigationBarEditButton()]
@@ -534,8 +564,8 @@ id<GREYMatcher> BottomToolbar() {
 // Checks that the toolbar always appears in edit mode.
 - (void)testToolbarInEditModeAddPaymentMethodFeatureEnabled {
   NSString* lastDigits = [AutofillAppInterface saveLocalCreditCard];
-  [AutofillAppInterface mockReauthenticationModuleExpectedResult:
-                            ReauthenticationResult::kSuccess];
+  [ReauthenticationAppInterface mockReauthenticationModuleExpectedResult:
+                                    ReauthenticationResult::kSuccess];
   [self openCreditCardListInEditMode];
   [self assertToolbarIsVisible];
 
@@ -555,44 +585,50 @@ id<GREYMatcher> BottomToolbar() {
 // selected.
 - (void)testToolbarDeleteButtonWithAddPaymentMethodFeatureEnabled {
   NSString* lastDigits = [AutofillAppInterface saveLocalCreditCard];
-  [AutofillAppInterface mockReauthenticationModuleExpectedResult:
-                            ReauthenticationResult::kSuccess];
+  [ReauthenticationAppInterface mockReauthenticationModuleExpectedResult:
+                                    ReauthenticationResult::kSuccess];
   [self openCreditCardListInEditMode];
 
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::
-                                          SettingsBottomToolbarDeleteButton()]
-      assertWithMatcher:grey_not(grey_enabled())];
+  [ChromeEarlGrey
+      waitForMatcher:grey_allOf(
+                         chrome_test_util::SettingsBottomToolbarDeleteButton(),
+                         grey_not(grey_enabled()), nil)];
   [[EarlGrey selectElementWithMatcher:grey_accessibilityLabel(
                                           [self creditCardLabel:lastDigits])]
       performAction:grey_tap()];
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::
-                                          SettingsBottomToolbarDeleteButton()]
-      assertWithMatcher:grey_enabled()];
+  [ChromeEarlGrey
+      waitForMatcher:grey_allOf(
+                         chrome_test_util::SettingsBottomToolbarDeleteButton(),
+                         grey_enabled(), nil)];
   [[EarlGrey selectElementWithMatcher:grey_accessibilityLabel(
                                           [self creditCardLabel:lastDigits])]
       performAction:grey_tap()];
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::
-                                          SettingsBottomToolbarDeleteButton()]
-      assertWithMatcher:grey_not(grey_enabled())];
+  [ChromeEarlGrey
+      waitForMatcher:grey_allOf(
+                         chrome_test_util::SettingsBottomToolbarDeleteButton(),
+                         grey_not(grey_enabled()), nil)];
 }
 
 // Checks that deleting a card from the secondary edit card table works
 // correctly.
 - (void)testDeletingCreditCardInEditMode {
   NSString* lastDigits = [AutofillAppInterface saveLocalCreditCard];
-  [AutofillAppInterface mockReauthenticationModuleExpectedResult:
-                            ReauthenticationResult::kSuccess];
+  [ReauthenticationAppInterface mockReauthenticationModuleExpectedResult:
+                                    ReauthenticationResult::kSuccess];
   [self openCreditCardListInEditMode];
 
   [[EarlGrey selectElementWithMatcher:grey_accessibilityLabel(
                                           [self creditCardLabel:lastDigits])]
       performAction:grey_tap()];
+  [ChromeEarlGrey
+      waitForMatcher:grey_allOf(
+                         chrome_test_util::SettingsBottomToolbarDeleteButton(),
+                         grey_enabled(), nil)];
   [[EarlGrey selectElementWithMatcher:chrome_test_util::
                                           SettingsBottomToolbarDeleteButton()]
       performAction:grey_tap()];
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::
-                                          SettingsBottomToolbarDeleteButton()]
-      assertWithMatcher:grey_nil()];
+  [ChromeEarlGrey waitForUIElementToDisappearWithMatcher:
+                      chrome_test_util::SettingsBottomToolbarDeleteButton()];
   // If the done button in the nav bar is enabled it is no longer in edit
   // mode.
   [[EarlGrey selectElementWithMatcher:SettingsDoneButton()]
@@ -603,8 +639,8 @@ id<GREYMatcher> BottomToolbar() {
 // not delete the card eventually if the reauth attempt failed.
 - (void)testDeletingCreditCardViaTableRowEditingReauthFailed {
   NSString* lastDigits = [AutofillAppInterface saveLocalCreditCard];
-  [AutofillAppInterface mockReauthenticationModuleExpectedResult:
-                            ReauthenticationResult::kFailure];
+  [ReauthenticationAppInterface mockReauthenticationModuleExpectedResult:
+                                    ReauthenticationResult::kFailure];
 
   [self openCreditCardsSettings];
   [[EarlGrey selectElementWithMatcher:grey_accessibilityLabel(
@@ -622,8 +658,8 @@ id<GREYMatcher> BottomToolbar() {
 // succeeded if the reauth attempt succeeded.
 - (void)testDeletingCreditCardViaTableRowEditingReauthSucceeded {
   NSString* lastDigits = [AutofillAppInterface saveLocalCreditCard];
-  [AutofillAppInterface mockReauthenticationModuleExpectedResult:
-                            ReauthenticationResult::kSuccess];
+  [ReauthenticationAppInterface mockReauthenticationModuleExpectedResult:
+                                    ReauthenticationResult::kSuccess];
 
   [self openCreditCardsSettings];
   [[EarlGrey selectElementWithMatcher:grey_accessibilityLabel(
@@ -641,7 +677,7 @@ id<GREYMatcher> BottomToolbar() {
 // reauth succeeded, reauth preference and the toggle state are updated.
 - (void)testUpdateReauthToggle {
   [AutofillAppInterface setMandatoryReauthEnabled:YES];
-  [AutofillAppInterface mockReauthenticationModuleCanAttempt:YES];
+  [ReauthenticationAppInterface mockReauthenticationModuleCanAttempt:YES];
 
   [self openCreditCardsSettings];
 
@@ -652,8 +688,8 @@ id<GREYMatcher> BottomToolbar() {
       assertWithMatcher:grey_notNil()];
 
   // Config the next reauth attempt's result to failure.
-  [AutofillAppInterface mockReauthenticationModuleExpectedResult:
-                            ReauthenticationResult::kFailure];
+  [ReauthenticationAppInterface mockReauthenticationModuleExpectedResult:
+                                    ReauthenticationResult::kFailure];
 
   // Switch off the reauth toggle.
   [[EarlGrey selectElementWithMatcher:chrome_test_util::TableViewSwitchCell(
@@ -687,8 +723,8 @@ id<GREYMatcher> BottomToolbar() {
       @"Mandatory reauth toggle flow result event count incorrect");
 
   // Config the next reauth attempt's result to success.
-  [AutofillAppInterface mockReauthenticationModuleExpectedResult:
-                            ReauthenticationResult::kSuccess];
+  [ReauthenticationAppInterface mockReauthenticationModuleExpectedResult:
+                                    ReauthenticationResult::kSuccess];
 
   // Switch off the reauth toggle.
   [[EarlGrey selectElementWithMatcher:chrome_test_util::TableViewSwitchCell(
@@ -768,7 +804,7 @@ id<GREYMatcher> BottomToolbar() {
 // available will disable the toggle and set it to switched-off state.
 - (void)testDisableReauthToggle {
   [AutofillAppInterface setMandatoryReauthEnabled:YES];
-  [AutofillAppInterface mockReauthenticationModuleCanAttempt:YES];
+  [ReauthenticationAppInterface mockReauthenticationModuleCanAttempt:YES];
   [self openCreditCardsSettings];
 
   // Check the reauth switch is there.
@@ -778,7 +814,7 @@ id<GREYMatcher> BottomToolbar() {
       assertWithMatcher:grey_notNil()];
 
   // Mock that reauth is disabled.
-  [AutofillAppInterface mockReauthenticationModuleCanAttempt:NO];
+  [ReauthenticationAppInterface mockReauthenticationModuleCanAttempt:NO];
 
   // Try to switch off reauth toggle.
   [[EarlGrey selectElementWithMatcher:chrome_test_util::TableViewSwitchCell(

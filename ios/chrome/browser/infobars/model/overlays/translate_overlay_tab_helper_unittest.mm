@@ -16,7 +16,7 @@
 #import "ios/chrome/browser/overlays/model/public/overlay_request_config.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_request_queue.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_request_queue_util.h"
-#import "ios/chrome/browser/passwords/model/test/mock_ios_chrome_save_passwords_infobar_delegate.h"
+#import "ios/chrome/browser/passwords/infobars/test/mock_ios_chrome_save_passwords_infobar_delegate.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/tips_manager/model/tips_manager_ios_factory.h"
 #import "ios/chrome/browser/translate/model/fake_translate_infobar_delegate.h"
@@ -93,8 +93,8 @@ class TranslateInfobarOverlayTranslateOverlayTabHelperTest
   std::unique_ptr<TestProfileIOS> profile_;
   web::FakeWebState web_state_;
   FakeTranslateInfoBarDelegateFactory delegate_factory_;
-  raw_ptr<FakeTranslateInfoBarDelegate, DanglingUntriaged> delegate_ = nullptr;
-  raw_ptr<InfoBarIOS, DanglingUntriaged> infobar_ = nullptr;
+  raw_ptr<FakeTranslateInfoBarDelegate> delegate_ = nullptr;
+  raw_ptr<InfoBarIOS> infobar_ = nullptr;
 };
 
 // Tests that the inserter adds a placeholder request when Translate begins.

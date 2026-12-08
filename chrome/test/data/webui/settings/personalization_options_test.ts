@@ -5,12 +5,15 @@
 // clang-format off
 import 'chrome://settings/lazy_load.js';
 
-import {flush} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 import type {SettingsPersonalizationOptionsElement} from 'chrome://settings/lazy_load.js';
-import type {SettingsPrefsElement} from 'chrome://settings/settings.js';
-import {CrSettingsPrefs, loadTimeData, PrivacyPageBrowserProxyImpl, resetPageVisibilityForTesting, SignedInState, StatusAction, SyncBrowserProxyImpl} from 'chrome://settings/settings.js';
+import {loadTimeData, PrefService, PrefsBrowserProxy, PrivacyPageBrowserProxyImpl, resetPageVisibilityForTesting, SignedInState, StatusAction, SyncBrowserProxyImpl} from 'chrome://settings/settings.js';
 import {assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
-import {isVisible} from 'chrome://webui-test/test_util.js';
+import {isVisible, microtasksFinished} from 'chrome://webui-test/test_util.js';
+// <if expr="_google_chrome and is_chromeos">
+import {OpenWindowProxyImpl} from 'chrome://settings/settings.js';
+import {TestOpenWindowProxy} from 'chrome://webui-test/test_open_window_proxy.js';
+import {isChildVisible} from 'chrome://webui-test/test_util.js';
+// </if>
 // <if expr="_google_chrome or not is_chromeos">
 import {assertEquals} from 'chrome://webui-test/chai_assert.js';
 // </if>
@@ -24,34 +27,63 @@ import {webUIListenerCallback} from 'chrome://resources/js/cr.js';
 
 import {TestPrivacyPageBrowserProxy} from './test_privacy_page_browser_proxy.js';
 import {TestSyncBrowserProxy} from './test_sync_browser_proxy.js';
+import {TestPrefsBrowserProxy} from './test_prefs_browser_proxy.js';
 
 // clang-format on
+
+function createBooleanPref(
+    name: string, value: boolean): chrome.settingsPrivate.PrefObject {
+  return {
+    key: name,
+    type: chrome.settingsPrivate.PrefType.BOOLEAN,
+    value: value,
+  };
+}
+
+function getInitialPrefs(): chrome.settingsPrivate.PrefObject[] {
+  return [
+    createBooleanPref('search.suggest_enabled', true),
+    createBooleanPref('url_keyed_anonymized_data_collection.enabled', true),
+    createBooleanPref('page_content_collection.enabled', false),
+    createBooleanPref('price_tracking.email_notifications_enabled', true),
+    createBooleanPref('signin.allowed_on_next_startup', true),
+    createBooleanPref('spellcheck.use_spelling_service', false),
+    createBooleanPref('browser.enable_spellchecking', true),
+    {
+      key: 'spellcheck.dictionaries',
+      type: chrome.settingsPrivate.PrefType.LIST,
+      value: ['en-US'],
+    },
+  ];
+}
 
 suite('AllBuilds', function() {
   let testBrowserProxy: TestPrivacyPageBrowserProxy;
   let syncBrowserProxy: TestSyncBrowserProxy;
   let testElement: SettingsPersonalizationOptionsElement;
-  let settingsPrefs: SettingsPrefsElement;
+  let prefService: PrefService;
 
   suiteSetup(function() {
     loadTimeData.overrideValues({
       signinAvailable: true,
       changePriceEmailNotificationsEnabled: true,
+      shouldUseMetricsConsentRestructure: true,
     });
-    settingsPrefs = document.createElement('settings-prefs');
-    return CrSettingsPrefs.initialized;
   });
 
   function buildTestElement() {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
     testElement = document.createElement('settings-personalization-options');
-    testElement.prefs = settingsPrefs.prefs!;
-    testElement.set('prefs.page_content_collection.enabled.value', false);
     document.body.appendChild(testElement);
-    flush();
   }
 
-  setup(function() {
+  setup(async function() {
+    const prefsBrowserProxy = new TestPrefsBrowserProxy(getInitialPrefs());
+    PrefsBrowserProxy.setInstance(prefsBrowserProxy);
+    PrefService.resetInstanceForTesting();
+    prefService = PrefService.getInstance();
+    await prefService.whenInitialized();
+
     testBrowserProxy = new TestPrivacyPageBrowserProxy();
     PrivacyPageBrowserProxyImpl.setInstance(testBrowserProxy);
     syncBrowserProxy = new TestSyncBrowserProxy();
@@ -77,10 +109,11 @@ suite('AllBuilds', function() {
 
     buildTestElement();  // Rebuild the element simulating a fresh start.
     await syncBrowserProxy.whenCalled('getChromeSigninUserChoiceInfo');
+    await microtasksFinished();
     assertTrue(isVisible(testElement.$.chromeSigninUserChoiceSelection));
     const descriptionText =
-        testElement.shadowRoot!.querySelector(
-                                   '#chromeSigninChoiceDescription')!.innerHTML;
+        testElement.shadowRoot.querySelector(
+                                  '#chromeSigninChoiceDescription')!.innerHTML;
     assertTrue(descriptionText.includes(infoResponse.signedInEmail));
   });
 
@@ -94,6 +127,7 @@ suite('AllBuilds', function() {
 
     buildTestElement();  // Rebuild the element simulating a fresh start.
     await syncBrowserProxy.whenCalled('getChromeSigninUserChoiceInfo');
+    await microtasksFinished();
     assertTrue(isVisible(testElement.$.chromeSigninUserChoiceSelection));
 
     // New response to return should not show.
@@ -105,11 +139,13 @@ suite('AllBuilds', function() {
 
     webUIListenerCallback(
         'chrome-signin-user-choice-info-change', infoResponse_hide);
+    await microtasksFinished();
     assertFalse(isVisible(testElement.$.chromeSigninUserChoiceSelection));
 
     // Original response to return should show again.
     webUIListenerCallback(
         'chrome-signin-user-choice-info-change', infoResponse);
+    await microtasksFinished();
     assertTrue(isVisible(testElement.$.chromeSigninUserChoiceSelection));
   });
 
@@ -123,6 +159,7 @@ suite('AllBuilds', function() {
 
     buildTestElement();  // Rebuild the element simulating a fresh start.
     await syncBrowserProxy.whenCalled('getChromeSigninUserChoiceInfo');
+    await microtasksFinished();
     assertTrue(isVisible(testElement.$.chromeSigninUserChoiceSelection));
 
     // `ChromeSigninUserChoice.NO_CHOICE` leads to no value set.
@@ -133,6 +170,7 @@ suite('AllBuilds', function() {
     infoResponse.choice = ChromeSigninUserChoice.SIGNIN;
     webUIListenerCallback(
         'chrome-signin-user-choice-info-change', infoResponse);
+    await microtasksFinished();
     assertEquals(
         Number(testElement.$.chromeSigninUserChoiceSelection.value),
         ChromeSigninUserChoice.SIGNIN);
@@ -149,21 +187,23 @@ suite('AllBuilds', function() {
         syncBrowserProxy.setGetUserChromeSigninUserChoiceInfoResponse(
             infoResponse);
 
-        buildTestElement();  // Rebuild the element simulating a fresh start.
+        // Rebuild the element simulating a fresh start.
+        buildTestElement();
         await syncBrowserProxy.whenCalled('getChromeSigninUserChoiceInfo');
+        await microtasksFinished();
         assertTrue(isVisible(testElement.$.chromeSigninUserChoiceSelection));
 
         // Update user selection
         const menu = testElement.$.chromeSigninUserChoiceSelection;
         menu.value = ChromeSigninUserChoice.SIGNIN.toString();
         menu.dispatchEvent(new CustomEvent('change'));
-        flush();
+        await microtasksFinished();
 
         assertTrue(isVisible(testElement.$.chromeSigninUserChoiceSelection));
         assertTrue(testElement.$.chromeSigninUserChoiceToast.open);
       });
 
-  test('signinAllowedToggle', function() {
+  test('signinAllowedToggle', async function() {
     const toggle = testElement.$.signinAllowedToggle;
     assertTrue(isVisible(toggle));
 
@@ -171,23 +211,29 @@ suite('AllBuilds', function() {
       signedInState: SignedInState.SIGNED_OUT,
       statusAction: StatusAction.NO_ACTION,
     };
+    await microtasksFinished();
     // Check initial setup.
     assertTrue(toggle.checked);
-    assertTrue(testElement.prefs.signin.allowed_on_next_startup.value);
-    assertFalse(!!testElement.$.toast.open);
+    assertTrue(
+        prefService.getPref<boolean>('signin.allowed_on_next_startup').value);
+    assertFalse(testElement.$.toast.open);
 
     // When the user is signed out, clicking the toggle should work
     // normally and the restart toast should be opened.
     toggle.click();
+    await microtasksFinished();
     assertFalse(toggle.checked);
-    assertFalse(testElement.prefs.signin.allowed_on_next_startup.value);
+    assertFalse(
+        prefService.getPref<boolean>('signin.allowed_on_next_startup').value);
     assertTrue(testElement.$.toast.open);
 
     // Clicking it again, turns the toggle back on. The toast remains
     // open.
     toggle.click();
+    await microtasksFinished();
     assertTrue(toggle.checked);
-    assertTrue(testElement.prefs.signin.allowed_on_next_startup.value);
+    assertTrue(
+        prefService.getPref<boolean>('signin.allowed_on_next_startup').value);
     assertTrue(testElement.$.toast.open);
 
     // Reset toast.
@@ -199,6 +245,7 @@ suite('AllBuilds', function() {
       firstSetupInProgress: true,
       statusAction: StatusAction.NO_ACTION,
     };
+    await microtasksFinished();
     assertTrue(toggle.disabled);
     assertTrue(toggle.checked);
 
@@ -206,68 +253,63 @@ suite('AllBuilds', function() {
       signedInState: SignedInState.SYNCING,
       statusAction: StatusAction.NO_ACTION,
     };
+    await microtasksFinished();
     // When the user is signed in, clicking the toggle should open the
     // sign-out dialog.
     assertFalse(
-        !!testElement.shadowRoot!.querySelector('settings-signout-dialog'));
+        !!testElement.shadowRoot.querySelector('settings-signout-dialog'));
     toggle.click();
-    return eventToPromise('cr-dialog-open', testElement)
-        .then(function() {
-          flush();
-          // The toggle remains on.
-          assertTrue(toggle.checked);
-          assertTrue(testElement.prefs.signin.allowed_on_next_startup.value);
-          assertFalse(testElement.$.toast.open);
 
-          const signoutDialog =
-              testElement.shadowRoot!.querySelector('settings-signout-dialog');
-          assertTrue(!!signoutDialog);
-          assertTrue(signoutDialog.$.dialog.open);
+    await eventToPromise('cr-dialog-open', testElement);
+    await microtasksFinished();
+    // The toggle remains on.
+    assertTrue(toggle.checked);
+    assertTrue(
+        prefService.getPref<boolean>('signin.allowed_on_next_startup').value);
+    assertFalse(testElement.$.toast.open);
 
-          // The user clicks cancel.
-          const cancel = signoutDialog.shadowRoot!.querySelector<HTMLElement>(
-              '#disconnectCancel')!;
-          cancel.click();
+    let signoutDialog =
+        testElement.shadowRoot.querySelector('settings-signout-dialog');
+    assertTrue(!!signoutDialog);
+    assertTrue(signoutDialog.$.dialog.open);
 
-          return eventToPromise('close', signoutDialog);
-        })
-        .then(function() {
-          flush();
-          assertFalse(!!testElement.shadowRoot!.querySelector(
-              'settings-signout-dialog'));
+    // The user clicks cancel.
+    const cancel = signoutDialog.shadowRoot.querySelector<HTMLElement>(
+        '#disconnectCancel')!;
+    cancel.click();
 
-          // After the dialog is closed, the toggle remains turned on.
-          assertTrue(toggle.checked);
-          assertTrue(testElement.prefs.signin.allowed_on_next_startup.value);
-          assertFalse(testElement.$.toast.open);
+    await eventToPromise('close', signoutDialog);
+    await microtasksFinished();
+    assertFalse(
+        !!testElement.shadowRoot.querySelector('settings-signout-dialog'));
 
-          // The user clicks the toggle again.
-          toggle.click();
-          return eventToPromise('cr-dialog-open', testElement);
-        })
-        .then(function() {
-          flush();
-          const signoutDialog =
-              testElement.shadowRoot!.querySelector('settings-signout-dialog');
-          assertTrue(!!signoutDialog);
-          assertTrue(signoutDialog.$.dialog.open);
+    // After the dialog is closed, the toggle remains turned on.
+    assertTrue(toggle.checked);
+    assertTrue(
+        prefService.getPref<boolean>('signin.allowed_on_next_startup').value);
+    assertFalse(testElement.$.toast.open);
 
-          // The user clicks confirm, which signs them out.
-          const disconnectConfirm =
-              signoutDialog.shadowRoot!.querySelector<HTMLElement>(
-                  '#disconnectConfirm')!;
-          disconnectConfirm.click();
+    // The user clicks the toggle again.
+    toggle.click();
+    await eventToPromise('cr-dialog-open', testElement);
+    await microtasksFinished();
+    signoutDialog =
+        testElement.shadowRoot.querySelector('settings-signout-dialog');
+    assertTrue(!!signoutDialog);
+    assertTrue(signoutDialog.$.dialog.open);
 
-          return eventToPromise('close', signoutDialog);
-        })
-        .then(function() {
-          flush();
-          // After the dialog is closed, the toggle is turned off and the
-          // toast is shown.
-          assertFalse(toggle.checked);
-          assertFalse(testElement.prefs.signin.allowed_on_next_startup.value);
-          assertTrue(testElement.$.toast.open);
-        });
+    // The user clicks confirm, which signs them out.
+    const disconnectConfirm = signoutDialog.$.disconnectConfirm;
+    disconnectConfirm.click();
+
+    await eventToPromise('close', signoutDialog);
+    await microtasksFinished();
+    // After the dialog is closed, the toggle is turned off and the
+    // toast is shown.
+    assertFalse(toggle.checked);
+    assertFalse(
+        prefService.getPref<boolean>('signin.allowed_on_next_startup').value);
+    assertTrue(testElement.$.toast.open);
   });
 
   // Tests that the "Allow sign-in" toggle is hidden when signin is not
@@ -282,7 +324,7 @@ suite('AllBuilds', function() {
     // This is the most common case, as in non-Guest profiles on Desktop
     // platforms pageVisibility is undefined.
     assertTrue(isVisible(
-        testElement.shadowRoot!.querySelector('#searchSuggestToggle')));
+        testElement.shadowRoot.querySelector('#searchSuggestToggle')));
   });
 
   test('searchSuggestToggleHiddenByPageVisibility', function() {
@@ -294,7 +336,7 @@ suite('AllBuilds', function() {
     });
     buildTestElement();
     assertFalse(isVisible(
-        testElement.shadowRoot!.querySelector('#searchSuggestToggle')));
+        testElement.shadowRoot.querySelector('#searchSuggestToggle')));
   });
 
   test('searchSuggestToggleShownByPageVisibility', function() {
@@ -306,121 +348,154 @@ suite('AllBuilds', function() {
     });
     buildTestElement();
     assertTrue(isVisible(
-        testElement.shadowRoot!.querySelector('#searchSuggestToggle')));
+        testElement.shadowRoot.querySelector('#searchSuggestToggle')));
   });
   // </if>
 
   test('searchAggregatorSuggestNotShown', function() {
     loadTimeData.overrideValues({showSearchAggregatorSuggest: false});
     buildTestElement();  // Rebuild the element after modifying loadTimeData.
-    assertFalse(isVisible(
-      testElement.shadowRoot!.querySelector('#searchAggregatorSuggestToggle')));
+    assertFalse(isVisible(testElement.shadowRoot.querySelector(
+        '#searchAggregatorSuggestToggle')));
   });
 
   test('searchAggregatorSuggestShown', function() {
     loadTimeData.overrideValues({showSearchAggregatorSuggest: true});
     buildTestElement();  // Rebuild the element after modifying loadTimeData.
-    assertTrue(isVisible(
-      testElement.shadowRoot!.querySelector('#searchAggregatorSuggestToggle')));
+    assertTrue(isVisible(testElement.shadowRoot.querySelector(
+        '#searchAggregatorSuggestToggle')));
   });
 
-  test('priceEmailNotificationsToggleHidden', function() {
+  test('priceEmailNotificationsToggleHidden', async function() {
     loadTimeData.overrideValues(
         {'changePriceEmailNotificationsEnabled': false});
     buildTestElement();  // Rebuild the element after modifying loadTimeData.
 
-    assertFalse(!!testElement.shadowRoot!.querySelector(
+    assertFalse(!!testElement.shadowRoot.querySelector(
         '#priceEmailNotificationsToggle'));
 
     testElement.syncStatus = {
       signedInState: SignedInState.SYNCING,
       statusAction: StatusAction.NO_ACTION,
     };
-    flush();
-    assertFalse(!!testElement.shadowRoot!.querySelector(
+    await microtasksFinished();
+    assertFalse(!!testElement.shadowRoot.querySelector(
         '#priceEmailNotificationsToggle'));
   });
 
-  test('priceEmailNotificationsToggleShownForSignedInUsersWithFlag', function() {
-    loadTimeData.overrideValues({
-      'changePriceEmailNotificationsEnabled': true,
-      // Flag is enabled.
-      'replaceSyncPromosWithSignInPromos': true,
-    });
-    buildTestElement();  // Rebuild the element after modifying loadTimeData.
+  test(
+      'priceEmailNotificationsToggleShownForSignedInUsersWithFlag',
+      async function() {
+        loadTimeData.overrideValues({
+          'changePriceEmailNotificationsEnabled': true,
+          // Flag is enabled.
+          'replaceSyncPromosWithSignInPromos': true,
+        });
+        // Rebuild the element after modifying loadTimeData.
+        buildTestElement();
 
-    testElement.syncStatus = {
-      signedInState: SignedInState.SIGNED_IN,
-      statusAction: StatusAction.NO_ACTION,
-    };
-    flush();
-    assertTrue(!!testElement.shadowRoot!.querySelector(
-        '#priceEmailNotificationsToggle'));
-  });
+        testElement.syncStatus = {
+          signedInState: SignedInState.SIGNED_IN,
+          statusAction: StatusAction.NO_ACTION,
+        };
+        await microtasksFinished();
+        assertTrue(!!testElement.shadowRoot.querySelector(
+            '#priceEmailNotificationsToggle'));
+      });
 
-  test('priceEmailNotificationsToggleShownForSyncingUsersWithFlag', function() {
-    loadTimeData.overrideValues({
-      'changePriceEmailNotificationsEnabled': true,
-      // Flag is enabled.
-      'replaceSyncPromosWithSignInPromos': true,
-    });
-    buildTestElement();  // Rebuild the element after modifying loadTimeData.
+  test(
+      'priceEmailNotificationsToggleShownForSyncingUsersWithFlag',
+      async function() {
+        loadTimeData.overrideValues({
+          'changePriceEmailNotificationsEnabled': true,
+          // Flag is enabled.
+          'replaceSyncPromosWithSignInPromos': true,
+        });
+        // Rebuild the element after modifying loadTimeData.
+        buildTestElement();
 
-    testElement.syncStatus = {
-      signedInState: SignedInState.SYNCING,
-      statusAction: StatusAction.NO_ACTION,
-    };
-    flush();
-    assertTrue(!!testElement.shadowRoot!.querySelector(
-        '#priceEmailNotificationsToggle'));
-  });
+        testElement.syncStatus = {
+          signedInState: SignedInState.SYNCING,
+          statusAction: StatusAction.NO_ACTION,
+        };
+        await microtasksFinished();
+        assertTrue(!!testElement.shadowRoot.querySelector(
+            '#priceEmailNotificationsToggle'));
+      });
 
-  test('priceEmailNotificationsToggleHiddenForSignedInUsersWithoutFlag', function() {
-    loadTimeData.overrideValues({
-      'changePriceEmailNotificationsEnabled': true,
-      // Flag is disabled.
-      'replaceSyncPromosWithSignInPromos': false,
-    });
-    buildTestElement();  // Rebuild the element after modifying loadTimeData.
+  // <if expr="is_chromeos">
+  test(
+      'priceEmailNotificationsToggleHiddenForSignedInUsersWithoutFlag',
+      async function() {
+        loadTimeData.overrideValues({
+          'changePriceEmailNotificationsEnabled': true,
+          // Flag is disabled.
+          'replaceSyncPromosWithSignInPromos': false,
+        });
+        // Rebuild the element after modifying loadTimeData.
+        buildTestElement();
 
-    testElement.syncStatus = {
-      signedInState: SignedInState.SIGNED_IN,
-      statusAction: StatusAction.NO_ACTION,
-    };
-    flush();
-    assertFalse(!!testElement.shadowRoot!.querySelector(
-        '#priceEmailNotificationsToggle'));
-  });
+        testElement.syncStatus = {
+          signedInState: SignedInState.SIGNED_IN,
+          statusAction: StatusAction.NO_ACTION,
+        };
+        await microtasksFinished();
+        assertFalse(!!testElement.shadowRoot.querySelector(
+            '#priceEmailNotificationsToggle'));
+      });
 
-  test('priceEmailNotificationsToggleShownForSyncingUsersWithoutFlag', function() {
-    loadTimeData.overrideValues({
-      'changePriceEmailNotificationsEnabled': true,
-      // Flag is disabled.
-      'replaceSyncPromosWithSignInPromos': false,
-    });
-    buildTestElement();  // Rebuild the element after modifying loadTimeData.
+  test(
+      'priceEmailNotificationsToggleShownForSyncingUsersWithoutFlag',
+      async function() {
+        loadTimeData.overrideValues({
+          'changePriceEmailNotificationsEnabled': true,
+          // Flag is disabled.
+          'replaceSyncPromosWithSignInPromos': false,
+        });
+        // Rebuild the element after modifying loadTimeData.
+        buildTestElement();
 
-    testElement.syncStatus = {
-      signedInState: SignedInState.SYNCING,
-      statusAction: StatusAction.NO_ACTION,
-    };
-    flush();
-    assertTrue(!!testElement.shadowRoot!.querySelector(
-        '#priceEmailNotificationsToggle'));
-  });
+        testElement.syncStatus = {
+          signedInState: SignedInState.SYNCING,
+          statusAction: StatusAction.NO_ACTION,
+        };
+        await microtasksFinished();
+        assertTrue(!!testElement.shadowRoot.querySelector(
+            '#priceEmailNotificationsToggle'));
+      });
+  // </if>
 });
 
 // <if expr="_google_chrome">
 suite('OfficialBuild', function() {
   let testBrowserProxy: TestPrivacyPageBrowserProxy;
   let testElement: SettingsPersonalizationOptionsElement;
+  let prefService: PrefService;
 
-  setup(function() {
-    testBrowserProxy = new TestPrivacyPageBrowserProxy();
-    PrivacyPageBrowserProxyImpl.setInstance(testBrowserProxy);
+  suiteSetup(function() {
+    loadTimeData.overrideValues({
+      signinAvailable: true,
+      changePriceEmailNotificationsEnabled: true,
+      shouldUseMetricsConsentRestructure: true,
+    });
+  });
+
+  function buildTestElement() {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
     testElement = document.createElement('settings-personalization-options');
     document.body.appendChild(testElement);
+  }
+
+  setup(async function() {
+    const prefsBrowserProxy = new TestPrefsBrowserProxy(getInitialPrefs());
+    PrefsBrowserProxy.setInstance(prefsBrowserProxy);
+    PrefService.resetInstanceForTesting();
+    prefService = PrefService.getInstance();
+    await prefService.whenInitialized();
+
+    testBrowserProxy = new TestPrivacyPageBrowserProxy();
+    PrivacyPageBrowserProxyImpl.setInstance(testBrowserProxy);
+    buildTestElement();
   });
 
   teardown(function() {
@@ -432,87 +507,67 @@ suite('OfficialBuild', function() {
   // settings test for the OS version of personalization options, once OS
   // Settings supports TypeScript tests.
   // <if expr="not is_chromeos">
-  test('Spellcheck toggle', function() {
-    testElement.prefs = {
-      profile: {password_manager_leak_detection: {value: true}},
-      safebrowsing:
-          {enabled: {value: true}, scout_reporting_enabled: {value: true}},
-      page_content_collection: {enabled: {value: true}},
-      spellcheck: {dictionaries: {value: ['en-US']}},
-    };
-    flush();
-    const shadowRoot = testElement.shadowRoot!;
+  test('Spellcheck toggle', async function() {
+    prefService.setPrefValue('spellcheck.dictionaries', ['en-US']);
+    await microtasksFinished();
+    const shadowRoot = testElement.shadowRoot;
     assertFalse(
         shadowRoot.querySelector<HTMLElement>('#spellCheckControl')!.hidden);
 
-    testElement.prefs = {
-      profile: {password_manager_leak_detection: {value: true}},
-      safebrowsing:
-          {enabled: {value: true}, scout_reporting_enabled: {value: true}},
-      page_content_collection: {enabled: {value: true}},
-      spellcheck: {dictionaries: {value: []}},
-    };
-    flush();
+    prefService.setPrefValue('spellcheck.dictionaries', []);
+    await microtasksFinished();
     assertTrue(
         shadowRoot.querySelector<HTMLElement>('#spellCheckControl')!.hidden);
 
-    testElement.prefs = {
-      profile: {password_manager_leak_detection: {value: true}},
-      safebrowsing:
-          {enabled: {value: true}, scout_reporting_enabled: {value: true}},
-      page_content_collection: {enabled: {value: true}},
-      browser: {enable_spellchecking: {value: false}},
-      spellcheck: {
-        dictionaries: {value: ['en-US']},
-        use_spelling_service: {value: false},
-      },
-    };
-    flush();
+    prefService.setPrefValue('spellcheck.dictionaries', ['en-US']);
+    prefService.setPrefValue('spellcheck.use_spelling_service', false);
+    await microtasksFinished();
     shadowRoot.querySelector<HTMLElement>('#spellCheckControl')!.click();
-    assertTrue(testElement.prefs.spellcheck.use_spelling_service.value);
+    await microtasksFinished();
+    assertTrue(
+        prefService.getPref<boolean>('spellcheck.use_spelling_service').value);
   });
   // </if>
 
   // Only the spellcheck link is shown on Chrome OS in Browser settings.
   // <if expr="is_chromeos">
-  test('Spellcheck link', function() {
-    testElement.prefs = {
-      profile: {password_manager_leak_detection: {value: true}},
-      safebrowsing:
-          {enabled: {value: true}, scout_reporting_enabled: {value: true}},
-      page_content_collection: {enabled: {value: true}},
-      spellcheck: {dictionaries: {value: ['en-US']}},
-    };
-    flush();
-    const shadowRoot = testElement.shadowRoot!;
+  test('Spellcheck link', async function() {
+    prefService.setPrefValue('spellcheck.dictionaries', ['en-US']);
+    await microtasksFinished();
+    const shadowRoot = testElement.shadowRoot;
     assertFalse(
         shadowRoot.querySelector<HTMLElement>('#spellCheckLink')!.hidden);
 
-    testElement.prefs = {
-      profile: {password_manager_leak_detection: {value: true}},
-      safebrowsing:
-          {enabled: {value: true}, scout_reporting_enabled: {value: true}},
-      page_content_collection: {enabled: {value: true}},
-      spellcheck: {dictionaries: {value: []}},
-    };
-    flush();
+    prefService.setPrefValue('spellcheck.dictionaries', []);
+    await microtasksFinished();
     assertTrue(
         shadowRoot.querySelector<HTMLElement>('#spellCheckLink')!.hidden);
   });
-  // </if>
 
-  // <if expr="is_chromeos">
-  test('Metrics row links to OS Settings Privacy Hub subpage', function() {
-    let targetUrl: string = '';
-    testElement['navigateTo_'] = (url: string) => {
-      targetUrl = url;
-    };
+  test(
+      'Metrics row hidden when metrics consent restructure is enabled',
+      function() {
+        assertFalse(isChildVisible(testElement, '#metricsReportingLink'));
+      });
 
-    testElement.$.metricsReportingLink.click();
-    const expectedUrl =
-        loadTimeData.getString('osSettingsPrivacyHubSubpageUrl');
-    assertEquals(expectedUrl, targetUrl);
-  });
+  test(
+      'Metrics row links to OS Settings Privacy Hub subpage', async function() {
+        const openWindowProxy = new TestOpenWindowProxy();
+        OpenWindowProxyImpl.setInstance(openWindowProxy);
+
+        loadTimeData.overrideValues(
+            {shouldUseMetricsConsentRestructure: false});
+        buildTestElement();
+
+        assertTrue(isChildVisible(testElement, '#metricsReportingLink'));
+
+        testElement.shadowRoot
+            .querySelector<HTMLElement>('#metricsReportingLink')!.click();
+        const url = await openWindowProxy.whenCalled('openUrl');
+        const expectedUrl =
+            loadTimeData.getString('osSettingsPrivacyHubSubpageUrl');
+        assertEquals(expectedUrl, url);
+      });
   // </if>
 });
 // </if>

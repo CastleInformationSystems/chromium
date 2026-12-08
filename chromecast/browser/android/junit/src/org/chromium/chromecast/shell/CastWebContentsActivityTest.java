@@ -20,11 +20,8 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.Application;
-import android.app.PictureInPictureParams;
-import android.app.UiModeManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -34,6 +31,7 @@ import android.content.res.Configuration;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.PatternMatcher;
+import android.os.PowerManager;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Window;
@@ -57,16 +55,14 @@ import org.robolectric.Robolectric;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
-import org.robolectric.annotation.Config;
-import org.robolectric.annotation.Implementation;
-import org.robolectric.annotation.Implements;
-import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowActivity;
 import org.robolectric.shadows.ShadowActivityManager;
+import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowPackageManager;
-import org.robolectric.shadows.ShadowUIModeManager;
+import org.robolectric.shadows.ShadowPowerManager;
 
 import org.chromium.base.ContextUtils;
+import org.chromium.base.DeviceInfo;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.chromecast.base.Cell;
 import org.chromium.chromecast.base.Observer;
@@ -74,6 +70,7 @@ import org.chromium.chromecast.base.OwnedScope;
 import org.chromium.chromecast.base.Scope;
 import org.chromium.chromecast.base.Unit;
 import org.chromium.chromecast.shell.CastWebContentsActivity.MediaPlaying;
+import org.chromium.content_public.browser.JavaScriptCallback;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.WebContentsObserver;
 
@@ -83,60 +80,48 @@ import org.chromium.content_public.browser.WebContentsObserver;
  * <p>TODO(sanfin): Add more tests.
  */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 public class CastWebContentsActivityTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
-    /** ShadowActivity that allows us to intercept calls to setTurnScreenOn. */
-    @Implements(Activity.class)
-    public static class ExtendedShadowActivity extends ShadowActivity {
-        private boolean mTurnScreenOn;
-        private boolean mShowWhenLocked;
-        private boolean mInPipMode;
-        private MotionEvent mLastTouchEvent;
-
-        @Override
-        public boolean getTurnScreenOn() {
-            return mTurnScreenOn;
+    /**
+     * A custom Resources wrapper that intentionally throws NotFoundException for back_pressed.js.
+     */
+    private static class BrokenResources extends android.content.res.Resources {
+        public BrokenResources(android.content.res.Resources res) {
+            super(res.getAssets(), res.getDisplayMetrics(), res.getConfiguration());
         }
 
         @Override
-        public boolean getShowWhenLocked() {
-            return mShowWhenLocked;
+        public java.io.InputStream openRawResource(int id)
+                throws android.content.res.Resources.NotFoundException {
+            if (id == R.raw.back_pressed) {
+                throw new android.content.res.Resources.NotFoundException(
+                        "Intentional failure for testing");
+            }
+            return super.openRawResource(id);
         }
+    }
 
-        public boolean getInPictureInPictureMode() {
-            return mInPipMode;
-        }
-
-        public MotionEvent popLastTouchEvent() {
-            MotionEvent result = mLastTouchEvent;
-            mLastTouchEvent = null;
-            return result;
-        }
-
-        @Implementation
+    /** Activity test subclass that provides our BrokenResources. */
+    public static class CastWebContentsActivityWithBrokenResources extends CastWebContentsActivity {
         @Override
-        public void setTurnScreenOn(boolean turnScreenOn) {
-            mTurnScreenOn = turnScreenOn;
+        public android.content.res.Resources getResources() {
+            return new BrokenResources(super.getResources());
         }
+    }
 
-        @Implementation
-        @Override
-        public void setShowWhenLocked(boolean showWhenLocked) {
-            mShowWhenLocked = showWhenLocked;
-        }
-
-        @Implementation
-        public boolean dispatchTouchEvent(MotionEvent ev) {
-            mLastTouchEvent = ev;
-            return true;
-        }
+    /** Activity test subclass that counts calls to finishAndRemoveTask. */
+    public static class CastWebContentsActivityWithFinishCounter extends CastWebContentsActivity {
+        private int mFinishAndRemoveTaskCount;
 
         @Override
-        public boolean enterPictureInPictureMode(PictureInPictureParams params) {
-            mInPipMode = true;
-            return true;
+        public void finishAndRemoveTask() {
+            mFinishAndRemoveTaskCount++;
+            super.finishAndRemoveTask();
+        }
+
+        public int getFinishAndRemoveTaskCount() {
+            return mFinishAndRemoveTaskCount;
         }
     }
 
@@ -148,7 +133,7 @@ public class CastWebContentsActivityTest {
     private int mNextMediaId;
     private Application mApplication;
     private ShadowActivityManager mShadowActivityManager;
-    private ShadowUIModeManager mShadowUIModeManager;
+    private ShadowPowerManager mShadowPowerManager;
     private ShadowPackageManager mShadowPackageManager;
     private ActivityController<CastWebContentsActivity> mActivityLifecycle;
     private CastWebContentsActivity mActivity;
@@ -171,15 +156,15 @@ public class CastWebContentsActivityTest {
         mShadowActivityManager =
                 Shadows.shadowOf(
                         (ActivityManager)
-                                RuntimeEnvironment.application.getSystemService(
-                                        Context.ACTIVITY_SERVICE));
-        mShadowUIModeManager =
+                                RuntimeEnvironment.getApplication()
+                                        .getSystemService(Context.ACTIVITY_SERVICE));
+        mShadowPowerManager =
                 Shadows.shadowOf(
-                        (UiModeManager)
-                                RuntimeEnvironment.application.getSystemService(
-                                        Context.UI_MODE_SERVICE));
+                        (PowerManager)
+                                RuntimeEnvironment.getApplication()
+                                        .getSystemService(Context.POWER_SERVICE));
         mShadowPackageManager =
-                Shadows.shadowOf(RuntimeEnvironment.application.getPackageManager());
+                Shadows.shadowOf(RuntimeEnvironment.getApplication().getPackageManager());
         mActivityLifecycle =
                 Robolectric.buildActivity(CastWebContentsActivity.class, defaultIntent);
         mActivity = mActivityLifecycle.get();
@@ -224,7 +209,7 @@ public class CastWebContentsActivityTest {
                 new Intent(
                         Intent.ACTION_VIEW,
                         null,
-                        RuntimeEnvironment.application,
+                        RuntimeEnvironment.getApplication(),
                         CastWebContentsActivity.class);
         mActivityLifecycle.newIntent(intent);
         Intent next = mShadowActivity.getNextStartedActivity();
@@ -237,6 +222,21 @@ public class CastWebContentsActivityTest {
         mActivity.finishForTesting();
         Intent intent = mShadowActivity.getNextStartedActivity();
         assertNull(intent);
+    }
+
+    @Test
+    public void testMultipleFinishRequestsCallFinishAndRemoveTaskOnce() {
+        ActivityController<CastWebContentsActivityWithFinishCounter> lifecycle =
+                Robolectric.buildActivity(
+                        CastWebContentsActivityWithFinishCounter.class,
+                        defaultIntentForCastWebContentsActivity(mWebContents));
+        CastWebContentsActivityWithFinishCounter activity = lifecycle.get();
+        activity.testingModeForTesting();
+        lifecycle.create().start().resume();
+
+        activity.finishForTesting();
+        lifecycle.pause().stop();
+        assertEquals(1, activity.getFinishAndRemoveTaskCount());
     }
 
     @Test
@@ -300,7 +300,6 @@ public class CastWebContentsActivityTest {
     }
 
     @Test
-    @Config(shadows = {ExtendedShadowActivity.class})
     public void testTurnsScreenOnIfTurnOnScreen() {
         mActivityLifecycle =
                 Robolectric.buildActivity(
@@ -309,7 +308,7 @@ public class CastWebContentsActivityTest {
                                 mWebContents, true, false, true, false, "0"));
         mActivity = mActivityLifecycle.get();
         mActivity.testingModeForTesting();
-        ExtendedShadowActivity shadowActivity = (ExtendedShadowActivity) Shadow.extract(mActivity);
+        ShadowActivity shadowActivity = Shadows.shadowOf(mActivity);
         mActivityLifecycle.create();
 
         Assert.assertTrue(shadowActivity.getTurnScreenOn());
@@ -317,7 +316,29 @@ public class CastWebContentsActivityTest {
     }
 
     @Test
-    @Config(shadows = {ExtendedShadowActivity.class})
+    public void testRemovesTurnScreenOnFlagsOnScreenOff() {
+        mActivityLifecycle =
+                Robolectric.buildActivity(
+                        CastWebContentsActivity.class,
+                        CastWebContentsIntentUtils.requestStartCastActivity(
+                                mWebContents, true, false, true, false, "0"));
+        mActivity = mActivityLifecycle.get();
+        mActivity.testingModeForTesting();
+        ShadowActivity shadowActivity = Shadows.shadowOf(mActivity);
+        mActivityLifecycle.create();
+
+        Assert.assertTrue(shadowActivity.getTurnScreenOn());
+        Assert.assertTrue(shadowActivity.getShowWhenLocked());
+
+        Intent intent = new Intent(Intent.ACTION_SCREEN_OFF);
+        RuntimeEnvironment.getApplication().sendBroadcast(intent);
+        ShadowLooper.idleMainLooper();
+
+        Assert.assertFalse(shadowActivity.getTurnScreenOn());
+        Assert.assertFalse(shadowActivity.getShowWhenLocked());
+    }
+
+    @Test
     public void testDoesNotTurnScreenOnIfNotTurnOnScreen() {
         mActivityLifecycle =
                 Robolectric.buildActivity(
@@ -326,11 +347,12 @@ public class CastWebContentsActivityTest {
                                 mWebContents, true, false, false, false, "0"));
         mActivity = mActivityLifecycle.get();
         mActivity.testingModeForTesting();
-        ExtendedShadowActivity shadowActivity = (ExtendedShadowActivity) Shadow.extract(mActivity);
+        ShadowActivity shadowActivity = Shadows.shadowOf(mActivity);
         mActivityLifecycle.create();
 
         Assert.assertFalse(shadowActivity.getTurnScreenOn());
-        Assert.assertFalse(shadowActivity.getShowWhenLocked());
+        // CastWebContentsActivity declares android:showWhenLocked="true" in AndroidManifest.xml.
+        Assert.assertTrue(shadowActivity.getShowWhenLocked());
     }
 
     @Test
@@ -439,34 +461,32 @@ public class CastWebContentsActivityTest {
     }
 
     @Test
-    @Config(shadows = {ExtendedShadowActivity.class})
     public void testDispatchTouchEventInPipMode() {
         CastWebContentsSurfaceHelper surfaceHelper = mock(CastWebContentsSurfaceHelper.class);
-        ExtendedShadowActivity shadowActivity = (ExtendedShadowActivity) Shadow.extract(mActivity);
         when(surfaceHelper.isTouchInputEnabled()).thenReturn(true);
         mActivity.setSurfaceHelperForTesting(surfaceHelper);
         Window window = mock(Window.class);
         mActivityLifecycle.create().start().resume();
-        shadowActivity.setWindow(window);
+        mShadowActivity.setWindow(window);
         updateMediaState(true, true);
         MotionEvent event = mock(MotionEvent.class);
         when(event.getAction()).thenReturn(MotionEvent.ACTION_DOWN);
         when(window.superDispatchTouchEvent(event)).thenReturn(true);
         // Touch is enabled before entering PiP mode.
         assertTrue(mActivity.dispatchTouchEvent(event));
-        assertEquals(shadowActivity.popLastTouchEvent(), event);
+        verify(window, times(1)).superDispatchTouchEvent(event);
         mActivity.onUserLeaveHint();
-        mActivity.onPictureInPictureModeChanged(true, null);
+        mActivity.onPictureInPictureModeChanged(true, new Configuration());
         // Touch is disabled while in PiP mode.
         assertFalse(mActivity.dispatchTouchEvent(event));
-        assertNull(shadowActivity.popLastTouchEvent());
-        mActivity.onPictureInPictureModeChanged(false, null);
+        verify(window, times(1)).superDispatchTouchEvent(event);
+        mActivity.onPictureInPictureModeChanged(false, new Configuration());
         // Touch is re-enabled after leaving PiP mode.
         assertTrue(mActivity.dispatchTouchEvent(event));
+        verify(window, times(2)).superDispatchTouchEvent(event);
     }
 
     @Test
-    @Config(shadows = {ExtendedShadowActivity.class})
     public void testStopWhileNotInPipModeDoesNotCloseActivity() {
         mShadowActivityManager.setLockTaskModeState(ActivityManager.LOCK_TASK_MODE_NONE);
         mActivityLifecycle.create().start().resume();
@@ -480,14 +500,14 @@ public class CastWebContentsActivityTest {
     }
 
     @Test
-    @Config(shadows = {ExtendedShadowActivity.class})
     public void testStopWhileInPipModeDoesNotCloseActivity() {
         mShadowPackageManager.setSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE, true);
         mShadowActivityManager.setLockTaskModeState(ActivityManager.LOCK_TASK_MODE_NONE);
+        mShadowPowerManager.setIsInteractive(false);
         mActivityLifecycle.create().start().resume();
         updateMediaState(true, true);
         mActivity.onUserLeaveHint();
-        mActivity.onPictureInPictureModeChanged(true, null);
+        mActivity.onPictureInPictureModeChanged(true, new Configuration());
         verifyBroadcastedIntent(
                 filterFor(CastWebContentsIntentUtils.ACTION_ACTIVITY_STOPPED),
                 () -> {
@@ -498,7 +518,26 @@ public class CastWebContentsActivityTest {
     }
 
     @Test
-    public void testStopWhileNoMediaPlayingClosesActivity() {
+    public void testStopWhileInPipModeWithScreenOnClosesActivity() {
+        mShadowPackageManager.setSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE, true);
+        mShadowActivityManager.setLockTaskModeState(ActivityManager.LOCK_TASK_MODE_NONE);
+        mShadowPowerManager.setIsInteractive(true);
+        mActivityLifecycle.create().start().resume();
+        updateMediaState(true, true);
+        mActivity.onUserLeaveHint();
+        mActivity.onPictureInPictureModeChanged(true, null);
+        verifyBroadcastedIntent(
+                filterFor(CastWebContentsIntentUtils.ACTION_ACTIVITY_STOPPED),
+                () -> {
+                    mActivityLifecycle.pause().stop();
+                    assertTrue(mActivity.isFinishing());
+                },
+                true);
+    }
+
+    @Test
+    public void testStopWhileNoMediaPlayingOnTvClosesActivity() {
+        DeviceInfo.setIsTVForTesting(true);
         mShadowActivityManager.setLockTaskModeState(ActivityManager.LOCK_TASK_MODE_NONE);
         mActivityLifecycle.create().start().resume();
         updateMediaState(false, false);
@@ -512,8 +551,23 @@ public class CastWebContentsActivityTest {
     }
 
     @Test
+    public void testStopWhileNoMediaPlayingOnNonTvDoesNotCloseActivity() {
+        DeviceInfo.setIsTVForTesting(false);
+        mShadowActivityManager.setLockTaskModeState(ActivityManager.LOCK_TASK_MODE_NONE);
+        mActivityLifecycle.create().start().resume();
+        updateMediaState(false, false);
+        verifyBroadcastedIntent(
+                filterFor(CastWebContentsIntentUtils.ACTION_ACTIVITY_STOPPED),
+                () -> {
+                    mActivity.onUserLeaveHint();
+                    assertFalse(mActivity.isFinishing());
+                },
+                false);
+    }
+
+    @Test
     public void testStopWhileAudioIsPlayingOnNonTvDoesNotCloseActivity() {
-        mShadowUIModeManager.setCurrentModeType(Configuration.UI_MODE_TYPE_NORMAL);
+        DeviceInfo.setIsTVForTesting(false);
         mShadowActivityManager.setLockTaskModeState(ActivityManager.LOCK_TASK_MODE_NONE);
         mActivityLifecycle.create().start().resume();
         updateMediaState(true, false);
@@ -528,7 +582,7 @@ public class CastWebContentsActivityTest {
 
     @Test
     public void testStopWhileAudioIsPlayingOnTvClosesActivity() {
-        mShadowUIModeManager.setCurrentModeType(Configuration.UI_MODE_TYPE_TELEVISION);
+        DeviceInfo.setIsTVForTesting(true);
         mShadowActivityManager.setLockTaskModeState(ActivityManager.LOCK_TASK_MODE_NONE);
         mActivityLifecycle.create().start().resume();
         updateMediaState(true, false);
@@ -537,6 +591,19 @@ public class CastWebContentsActivityTest {
                 () -> {
                     mActivity.onUserLeaveHint();
                     assertTrue(mActivity.isFinishing());
+                },
+                true);
+    }
+
+    @Test
+    public void testStopWhenIsFinishingClosesActivity() {
+        mShadowActivityManager.setLockTaskModeState(ActivityManager.LOCK_TASK_MODE_NONE);
+        mActivityLifecycle.create().start().resume();
+        verifyBroadcastedIntent(
+                filterFor(CastWebContentsIntentUtils.ACTION_ACTIVITY_STOPPED),
+                () -> {
+                    mActivity.finish();
+                    mActivityLifecycle.pause().stop();
                 },
                 true);
     }
@@ -601,7 +668,8 @@ public class CastWebContentsActivityTest {
     }
 
     @Test
-    public void testKeepsScreenOnInLockTaskMode() {
+    public void testKeepsScreenOnInLockTaskModeOnTv() {
+        DeviceInfo.setIsTVForTesting(true);
         mShadowActivityManager.setLockTaskModeState(ActivityManager.LOCK_TASK_MODE_PINNED);
         mActivityLifecycle.create().start().resume();
 
@@ -611,7 +679,17 @@ public class CastWebContentsActivityTest {
     }
 
     @Test
-    @Config(shadows = {ExtendedShadowActivity.class})
+    public void testDoesNotKeepScreenOnInLockTaskModeOnNonTv() {
+        DeviceInfo.setIsTVForTesting(false);
+        mShadowActivityManager.setLockTaskModeState(ActivityManager.LOCK_TASK_MODE_PINNED);
+        mActivityLifecycle.create().start().resume();
+
+        Assert.assertFalse(
+                Shadows.shadowOf(mActivityLifecycle.get().getWindow())
+                        .getFlag(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
+    }
+
+    @Test
     public void testEntersPipWhenPlayingVideo() {
         mShadowPackageManager.setSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE, true);
         mActivityLifecycle.create().start().resume();
@@ -619,12 +697,10 @@ public class CastWebContentsActivityTest {
         updateMediaState(true, true);
         mActivity.onUserLeaveHint();
 
-        ExtendedShadowActivity shadowActivity = (ExtendedShadowActivity) Shadow.extract(mActivity);
-        assertTrue(shadowActivity.getInPictureInPictureMode());
+        assertTrue(mActivity.isInPictureInPictureMode());
     }
 
     @Test
-    @Config(shadows = {ExtendedShadowActivity.class})
     public void testDoesNotenterPipWhenOnlyPlayingAudio() {
         mShadowPackageManager.setSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE, true);
         mActivityLifecycle.create().start().resume();
@@ -632,42 +708,39 @@ public class CastWebContentsActivityTest {
         updateMediaState(true, false);
         mActivity.onUserLeaveHint();
 
-        ExtendedShadowActivity shadowActivity = (ExtendedShadowActivity) Shadow.extract(mActivity);
-        assertFalse(shadowActivity.getInPictureInPictureMode());
+        assertFalse(mActivity.isInPictureInPictureMode());
     }
 
     @Test
-    @Config(shadows = {ExtendedShadowActivity.class})
     public void testEntersPipWhenVideoIsPlayingOnUserPresent() {
         mShadowPackageManager.setSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE, true);
         mActivityLifecycle.create().start().resume();
 
         updateMediaState(true, true);
-        RuntimeEnvironment.application.sendBroadcast(new Intent(Intent.ACTION_USER_PRESENT));
+        RuntimeEnvironment.getApplication().sendBroadcast(new Intent(Intent.ACTION_USER_PRESENT));
 
-        ExtendedShadowActivity shadowActivity = (ExtendedShadowActivity) Shadow.extract(mActivity);
         Shadows.shadowOf(getMainLooper()).idle();
 
-        assertTrue(shadowActivity.getInPictureInPictureMode());
+        assertTrue(mActivity.isInPictureInPictureMode());
     }
 
     @Test
-    @Config(shadows = {ExtendedShadowActivity.class})
     public void testDoesNotenterPipWhenVideoNotPlayingOnUserPresent() {
         mShadowPackageManager.setSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE, true);
         mActivityLifecycle.create().start().resume();
 
         updateMediaState(false, false);
-        RuntimeEnvironment.application.sendBroadcast(new Intent(Intent.ACTION_USER_PRESENT));
+        RuntimeEnvironment.getApplication().sendBroadcast(new Intent(Intent.ACTION_USER_PRESENT));
 
-        ExtendedShadowActivity shadowActivity = (ExtendedShadowActivity) Shadow.extract(mActivity);
         Shadows.shadowOf(getMainLooper()).idle();
 
-        assertFalse(shadowActivity.getInPictureInPictureMode());
+        assertFalse(mActivity.isInPictureInPictureMode());
     }
 
     @Test
+    @SuppressWarnings("unchecked") // mock(Observer.class) returns raw Observer.
     public void testSurfaceAvailable() {
+        DeviceInfo.setIsTVForTesting(true);
         Observer<Unit> observer = mock(Observer.class);
         Scope scope = mock(Scope.class);
         when(observer.open(any())).thenReturn(scope);
@@ -691,7 +764,7 @@ public class CastWebContentsActivityTest {
         mActivity = mActivityLifecycle.get();
         mActivity.testingModeForTesting();
         mActivityLifecycle.create();
-        // RuntimeEnvironment.application
+        // RuntimeEnvironment.getApplication()
         updateDockState(false);
         updateMediaState(false, false);
         // State: Undocked & No Media Playing
@@ -722,6 +795,32 @@ public class CastWebContentsActivityTest {
     }
 
     @Test
+    public void testDoesNotAddRequiredFlagsForDockedAndAudioPlaying() {
+        DeviceInfo.setIsTVForTesting(false);
+        mActivityLifecycle =
+                Robolectric.buildActivity(
+                        CastWebContentsActivity.class,
+                        CastWebContentsIntentUtils.requestStartCastActivity(
+                                mWebContents, true, false, true, /* keepScreenOn= */ false, "0"));
+        mActivity = mActivityLifecycle.get();
+        mActivity.testingModeForTesting();
+        mActivityLifecycle.create();
+        // RuntimeEnvironment.getApplication()
+        updateDockState(false);
+        updateMediaState(false, false);
+        // State: Undocked & No Media Playing
+        assertWakeLockFlags(false, false);
+        // Audio Starts playing
+        updateMediaState(true, false);
+        // State: Undocked & Audio Playing
+        assertWakeLockFlags(false, false);
+        // Device docked
+        updateDockState(true);
+        // State: Docked & Audio Playing (Should NOT keep screen on, but should allow lock)
+        assertWakeLockFlags(false, true);
+    }
+
+    @Test
     public void testEnsureDockStateAndMediaStateDoNotImpactKeepScreenOnFlagIfAlwaysKeepScreenOn() {
         mActivityLifecycle =
                 Robolectric.buildActivity(
@@ -744,7 +843,7 @@ public class CastWebContentsActivityTest {
 
     @Test
     public void testKeepsScreenOnWhenAudioIsPlayingOnTv() {
-        mShadowUIModeManager.setCurrentModeType(Configuration.UI_MODE_TYPE_TELEVISION);
+        DeviceInfo.setIsTVForTesting(true);
         mActivityLifecycle =
                 Robolectric.buildActivity(
                         CastWebContentsActivity.class,
@@ -760,7 +859,7 @@ public class CastWebContentsActivityTest {
 
     @Test
     public void testDoesNotKeepScreenOnWhenAudioIsPlayingOnNonTv() {
-        mShadowUIModeManager.setCurrentModeType(Configuration.UI_MODE_TYPE_NORMAL);
+        DeviceInfo.setIsTVForTesting(false);
         mActivityLifecycle =
                 Robolectric.buildActivity(
                         CastWebContentsActivity.class,
@@ -779,9 +878,10 @@ public class CastWebContentsActivityTest {
         BroadcastReceiver mockReceiver = mock(BroadcastReceiver.class);
         IntentFilter filter = new IntentFilter();
         filter.addAction(CastWebContentsIntentUtils.ACTION_ON_ACTIVITY_STARTED_BY_CAST_CORE);
-        LocalBroadcastManager.getInstance(RuntimeEnvironment.application)
+        LocalBroadcastManager.getInstance(RuntimeEnvironment.getApplication())
                 .registerReceiver(mockReceiver, filter);
-        Intent intent = new Intent(RuntimeEnvironment.application, CastWebContentsActivity.class);
+        Intent intent =
+                new Intent(RuntimeEnvironment.getApplication(), CastWebContentsActivity.class);
         intent.putExtra(CastWebContentsIntentUtils.INTENT_EXTRA_FROM_CAST_CORE, true);
         mActivityLifecycle = Robolectric.buildActivity(CastWebContentsActivity.class, intent);
         mActivity = mActivityLifecycle.get();
@@ -799,7 +899,7 @@ public class CastWebContentsActivityTest {
         BroadcastReceiver mockReceiver = mock(BroadcastReceiver.class);
         IntentFilter filter = new IntentFilter();
         filter.addAction(CastWebContentsIntentUtils.ACTION_ON_ACTIVITY_STARTED_BY_CAST_CORE);
-        LocalBroadcastManager.getInstance(RuntimeEnvironment.application)
+        LocalBroadcastManager.getInstance(RuntimeEnvironment.getApplication())
                 .registerReceiver(mockReceiver, filter);
         mActivityLifecycle.create().start().resume();
 
@@ -809,7 +909,7 @@ public class CastWebContentsActivityTest {
         verify(mockReceiver, times(0)).onReceive(any(Context.class), any(Intent.class));
 
         Intent castCoreIntent =
-                new Intent(RuntimeEnvironment.application, CastWebContentsActivity.class);
+                new Intent(RuntimeEnvironment.getApplication(), CastWebContentsActivity.class);
         castCoreIntent.putExtra(CastWebContentsIntentUtils.INTENT_EXTRA_FROM_CAST_CORE, true);
         mActivityLifecycle.newIntent(castCoreIntent);
         verify(mockReceiver, times(1)).onReceive(any(Context.class), mIntentCaptor.capture());
@@ -829,9 +929,9 @@ public class CastWebContentsActivityTest {
         mActivity = mActivityLifecycle.get();
         mActivity.testingModeForTesting();
         mActivityLifecycle.create();
-        //  RuntimeEnvironment.application
+        //  RuntimeEnvironment.getApplication()
         Intent serviceIntent =
-                Shadows.shadowOf(RuntimeEnvironment.application).getNextStartedService();
+                Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService();
         assertNotNull(serviceIntent);
         assertEquals(
                 TaskRemovedMonitorService.class.getName(),
@@ -853,9 +953,9 @@ public class CastWebContentsActivityTest {
         mActivity = mActivityLifecycle.get();
         mActivity.testingModeForTesting();
         mActivityLifecycle.create();
-        //  RuntimeEnvironment.application
+        //  RuntimeEnvironment.getApplication()
         Intent serviceIntent =
-                Shadows.shadowOf(RuntimeEnvironment.application).getNextStartedService();
+                Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService();
         assertNotNull(serviceIntent);
         assertEquals(
                 TaskRemovedMonitorService.class.getName(),
@@ -870,7 +970,8 @@ public class CastWebContentsActivityTest {
                 CastWebContentsIntentUtils.requestStartCastActivity(
                         mWebContents, true, false, true, false, newSessionId);
         mActivityLifecycle.newIntent(newIntent);
-        serviceIntent = Shadows.shadowOf(RuntimeEnvironment.application).getNextStartedService();
+        serviceIntent =
+                Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService();
         assertNotNull(serviceIntent);
         assertEquals(
                 TaskRemovedMonitorService.class.getName(),
@@ -887,7 +988,7 @@ public class CastWebContentsActivityTest {
         mActivityLifecycle.create();
         mActivity.finishForTesting();
         Intent serviceIntent =
-                Shadows.shadowOf(RuntimeEnvironment.application).getNextStoppedService();
+                Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStoppedService();
         assertNotNull(serviceIntent);
         assertEquals(
                 TaskRemovedMonitorService.class.getName(),
@@ -938,7 +1039,7 @@ public class CastWebContentsActivityTest {
         Intent intent = new Intent(Intent.ACTION_DOCK_EVENT);
         intent.putExtra(
                 Intent.EXTRA_DOCK_STATE, Intent.EXTRA_DOCK_STATE_UNDOCKED + (docked ? 1 : 0));
-        RuntimeEnvironment.application.sendStickyBroadcast(intent);
+        RuntimeEnvironment.getApplication().sendStickyBroadcast(intent);
         Shadows.shadowOf(getMainLooper()).idle();
     }
 
@@ -959,12 +1060,12 @@ public class CastWebContentsActivityTest {
     private void verifyBroadcastedIntent(
             IntentFilter filter, Runnable runnable, boolean shouldExpect) {
         BroadcastReceiver receiver = mock(BroadcastReceiver.class);
-        LocalBroadcastManager.getInstance(RuntimeEnvironment.application)
+        LocalBroadcastManager.getInstance(RuntimeEnvironment.getApplication())
                 .registerReceiver(receiver, filter);
         try {
             runnable.run();
         } finally {
-            LocalBroadcastManager.getInstance(RuntimeEnvironment.application)
+            LocalBroadcastManager.getInstance(RuntimeEnvironment.getApplication())
                     .unregisterReceiver(receiver);
             if (shouldExpect) {
                 verify(receiver).onReceive(any(Context.class), any(Intent.class));
@@ -972,5 +1073,100 @@ public class CastWebContentsActivityTest {
                 verify(receiver, times(0)).onReceive(any(Context.class), any(Intent.class));
             }
         }
+    }
+
+    @Test
+    public void testBackPressDelegatesToWebContentsAndPreventsDefault() {
+        mActivityLifecycle.create().start().resume();
+        doAnswer(
+                        invocation -> {
+                            JavaScriptCallback callback = invocation.getArgument(1);
+                            callback.handleJavaScriptResult("true");
+                            return null;
+                        })
+                .when(mWebContents)
+                .evaluateJavaScript(any(), any());
+
+        mActivity.getOnBackPressedDispatcher().onBackPressed();
+
+        Assert.assertFalse(mActivity.isFinishing());
+    }
+
+    @Test
+    public void testBackPressDelegatesToWebContentsAndDoesNotPreventDefault() {
+        mActivityLifecycle.create().start().resume();
+        doAnswer(
+                        invocation -> {
+                            JavaScriptCallback callback = invocation.getArgument(1);
+                            callback.handleJavaScriptResult("false");
+                            return null;
+                        })
+                .when(mWebContents)
+                .evaluateJavaScript(any(), any());
+
+        mActivity.getOnBackPressedDispatcher().onBackPressed();
+
+        Assert.assertTrue(mActivity.isFinishing());
+    }
+
+    @Test
+    public void testBackPressWithoutWebContentsFinishesActivity() {
+        Intent intent =
+                CastWebContentsIntentUtils.requestStartCastActivity(
+                        null, true, false, true, false, "0");
+        ActivityController<CastWebContentsActivity> lifecycle =
+                Robolectric.buildActivity(CastWebContentsActivity.class, intent);
+        CastWebContentsActivity activity = lifecycle.get();
+        activity.testingModeForTesting();
+        lifecycle.create().start().resume();
+
+        activity.getOnBackPressedDispatcher().onBackPressed();
+
+        Assert.assertTrue(activity.isFinishing());
+    }
+
+    @Test
+    public void testBackPressWhenJsFailsToLoadFinishesActivity() {
+        Intent intent =
+                CastWebContentsIntentUtils.requestStartCastActivity(
+                        mWebContents, true, false, true, false, "0");
+        ActivityController<CastWebContentsActivityWithBrokenResources> lifecycle =
+                Robolectric.buildActivity(CastWebContentsActivityWithBrokenResources.class, intent);
+        CastWebContentsActivityWithBrokenResources activity = lifecycle.get();
+        activity.testingModeForTesting();
+        lifecycle.create().start().resume();
+
+        activity.getOnBackPressedDispatcher().onBackPressed();
+
+        Assert.assertTrue(activity.isFinishing());
+    }
+
+    @Test
+    public void testPipDelayedExpansionOnNewIntent() {
+        mShadowPackageManager.setSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE, true);
+        mShadowActivityManager.setLockTaskModeState(ActivityManager.LOCK_TASK_MODE_NONE);
+        mActivityLifecycle.create().start().resume();
+        updateMediaState(true, true);
+        mActivity.onUserLeaveHint();
+        mActivity.onPictureInPictureModeChanged(true, new Configuration());
+
+        Intent newIntent = new Intent(mActivity.getIntent());
+        mActivity.onNewIntent(newIntent);
+
+        // Initially, startActivity shouldn't have been called yet because of the 300ms delay.
+        assertNull(mShadowActivity.getNextStartedActivity());
+
+        // Run delayed tasks.
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+
+        // Now startActivity should have been called to expand the Activity.
+        Intent startedIntent = mShadowActivity.getNextStartedActivity();
+        assertNotNull(startedIntent);
+        assertEquals(
+                CastWebContentsActivity.class.getName(),
+                startedIntent.getComponent().getClassName());
+        assertTrue(
+                startedIntent.getBooleanExtra(
+                        "com.google.android.apps.castshell.extra.IS_DELAYED_EXPANSION", false));
     }
 }

@@ -19,13 +19,14 @@ String ToPlatformString(const v8_inspector::StringView& string) {
   if (string.is8Bit()) {
     // SAFETY: v8_inspector::StringView guarantees characters8() and length()
     // are safe.
-    return String(
-        UNSAFE_BUFFERS(base::span(string.characters8(), string.length())));
+    return String(UNSAFE_BUFFERS(
+        base::span(base::unchecked, string.characters8(), string.length())));
   }
   // SAFETY: v8_inspector::StringView guarantees characters16() and length()
   // are safe.
   return String(UNSAFE_BUFFERS(base::span(
-      reinterpret_cast<const UChar*>(string.characters16()), string.length())));
+      base::unchecked, reinterpret_cast<const UChar*>(string.characters16()),
+      string.length())));
 }
 
 String ToPlatformString(std::unique_ptr<v8_inspector::StringBuffer> buffer) {
@@ -102,7 +103,9 @@ SourceLocation::SourceLocation(
       column_number_(column_number),
       char_position_(-1),
       stack_trace_(std::move(stack_trace)),
-      script_id_(script_id) {}
+      script_id_(script_id),
+      is_opaque_(stack_trace_ && !stack_trace_->isEmpty() &&
+                 stack_trace_->isTopScriptOpaque()) {}
 
 SourceLocation::~SourceLocation() = default;
 

@@ -5,6 +5,7 @@
 #import "ios/chrome/browser/reader_mode/model/reader_mode_browser_agent.h"
 
 #import "ios/chrome/browser/reader_mode/model/reader_mode_browser_agent_delegate.h"
+#import "ios/chrome/browser/reader_mode/model/reader_mode_browser_agent_observer_bridge.h"
 #import "ios/chrome/browser/reader_mode/model/reader_mode_tab_helper.h"
 #import "ios/chrome/browser/reader_mode/model/reader_mode_test.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
@@ -63,15 +64,18 @@ class ReaderModeBrowserAgentTest : public ReaderModeTest {
     InsertWebState();
     GetWebStateList()->ActivateWebStateAt(0);
 
+    bool success;
     EnableReaderMode(GetWebStateList()->GetWebStateAt(1),
                      ReaderModeAccessPoint::kContextualChip);
-    WaitForAvailableReaderModeContentInWebState(
+    success = WaitForAvailableReaderModeContentInWebState(
         GetWebStateList()->GetWebStateAt(1));
+    DCHECK(success);
 
     EnableReaderMode(GetWebStateList()->GetWebStateAt(3),
                      ReaderModeAccessPoint::kContextualChip);
-    WaitForAvailableReaderModeContentInWebState(
+    success = WaitForAvailableReaderModeContentInWebState(
         GetWebStateList()->GetWebStateAt(3));
+    DCHECK(success);
   }
 
   void TearDown() override { GetReaderModeBrowserAgent()->SetDelegate(nil); }
@@ -104,8 +108,9 @@ class ReaderModeBrowserAgentTest : public ReaderModeTest {
   // Activates a web state that expects Reader mode to be displayed.
   void ActivateWebStateWithReaderModeAt(int index) {
     GetWebStateList()->ActivateWebStateAt(index);
-    WaitForAvailableReaderModeContentInWebState(
+    bool success = WaitForAvailableReaderModeContentInWebState(
         GetWebStateList()->GetWebStateAt(index));
+    DCHECK(success);
   }
 
  protected:
@@ -183,7 +188,7 @@ TEST_F(ReaderModeBrowserAgentTest, ChangingReaderModeStatus) {
   OCMExpect([contextual_panel_entrypoint_handler_
       cancelContextualPanelEntrypointLoudMoment]);
   EnableReaderMode(GetActiveWebState(), ReaderModeAccessPoint::kContextualChip);
-  WaitForAvailableReaderModeContentInWebState(GetActiveWebState());
+  EXPECT_TRUE(WaitForAvailableReaderModeContentInWebState(GetActiveWebState()));
   EXPECT_OCMOCK_VERIFY(delegate_);
   EXPECT_OCMOCK_VERIFY(fake_reader_mode_chip_handler_);
   EXPECT_OCMOCK_VERIFY(contextual_panel_entrypoint_handler_);
@@ -220,4 +225,28 @@ TEST_F(ReaderModeBrowserAgentTest, NavigationInActiveWebState) {
 
   EXPECT_OCMOCK_VERIFY(delegate_);
   EXPECT_OCMOCK_VERIFY(fake_reader_mode_chip_handler_);
+}
+
+// Tests that ObserverBridge receives notifications when Reader mode is shown or
+// hidden.
+TEST_F(ReaderModeBrowserAgentTest, ObserverBridgeNotifications) {
+  id observer_mock =
+      OCMProtocolMock(@protocol(ReaderModeBrowserAgentObserving));
+  auto bridge =
+      std::make_unique<ReaderModeBrowserAgentObserverBridge>(observer_mock);
+  base::ScopedObservation<ReaderModeBrowserAgent,
+                          ReaderModeBrowserAgent::Observer>
+      scoped_observation{bridge.get()};
+  scoped_observation.Observe(GetReaderModeBrowserAgent());
+
+  OCMExpect([observer_mock readerModeBrowserAgent:GetReaderModeBrowserAgent()
+                               didShowModeContent:YES]);
+  EnableReaderMode(GetActiveWebState(), ReaderModeAccessPoint::kContextualChip);
+  EXPECT_TRUE(WaitForAvailableReaderModeContentInWebState(GetActiveWebState()));
+  EXPECT_OCMOCK_VERIFY(observer_mock);
+
+  OCMExpect([observer_mock readerModeBrowserAgent:GetReaderModeBrowserAgent()
+                               didHideModeContent:YES]);
+  DisableReaderMode(GetActiveWebState());
+  EXPECT_OCMOCK_VERIFY(observer_mock);
 }

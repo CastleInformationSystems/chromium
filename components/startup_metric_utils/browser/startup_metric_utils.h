@@ -9,6 +9,7 @@
 
 #include "base/component_export.h"
 #include "base/time/time.h"
+#include "base/timer/elapsed_timer.h"
 #include "components/startup_metric_utils/common/startup_metric_utils.h"
 
 // Utility functions to support metric collection for browser-process-specific
@@ -93,18 +94,6 @@ class COMPONENT_EXPORT(STARTUP_METRIC_UTILS)
   // Call this with the time when the first browser window became visible.
   void RecordBrowserWindowDisplay(base::TimeTicks ticks);
 
-  // Call this with the time when the browser window paints its children for the
-  // first time.
-  void RecordBrowserWindowFirstPaintTicks(base::TimeTicks ticks);
-
-  // Call this with the time when the Privacy Sandbox Attestations component
-  // becomes ready for the first time.
-  void RecordPrivacySandboxAttestationsFirstReady(base::TimeTicks ticks);
-
-  // Call this with the time when a Privacy Sandbox API attestation is checked
-  // for the first time.
-  void RecordPrivacySandboxAttestationFirstCheck(base::TimeTicks ticks);
-
   // Call this with the time when the first web contents had a non-empty paint,
   // only if the first web contents was unimpeded in its attempt to do so. Must
   // be called after RecordApplicationStartTime(), because it computes time
@@ -112,6 +101,27 @@ class COMPONENT_EXPORT(STARTUP_METRIC_UTILS)
   void RecordFirstWebContentsNonEmptyPaint(
       base::TimeTicks now,
       base::TimeTicks render_process_host_init_time);
+
+  // Similar to `RecordFirstWebContentsNonEmptyPaint`, but only for auto
+  // launches by the OS.
+  void RecordFirstWebContentsNonEmptyPaintForOsLaunch(base::TimeTicks now);
+
+  // Call this with the time when the first web contents had a first contentful
+  // paint. Records at most once per session.
+  void RecordFirstWebContentsFirstContentfulPaint(base::TimeTicks fcp_ticks);
+
+  // Call this with the time when the first web contents had a largest
+  // contentful paint. Only recorded if the first contentful paint was already
+  // recorded for this session. Records at most once per session.
+  void RecordFirstWebContentsLargestContentfulPaint(base::TimeTicks lcp_ticks);
+
+  // Call this with the time when the PDF plugin in the first web contents
+  // painted document content for the first time. This is the PDF analogue of
+  // the first contentful paint: a full-page PDF never reports FCP or LCP
+  // because its content is painted by the plugin rather than by Blink layout.
+  // Records at most once per session.
+  void RecordFirstWebContentsPdfFirstContentPaint(
+      base::TimeTicks pdf_paint_ticks);
 
   // Call this with the time when the first web contents began navigating its
   // main frame / successfully committed its navigation for the main frame.
@@ -127,9 +137,9 @@ class COMPONENT_EXPORT(STARTUP_METRIC_UTILS)
 
   void RecordFirstRunSentinelCreation(FirstRunSentinelCreationResult result);
 
-  // On Windows, records the number of hard-faults that have occurred in the
-  // current chrome.exe process since it was started. This is a nop on other
-  // platforms.
+  // On Windows, macOS, and Linux, records the number of hard-faults that have
+  // occurred in the current chrome process since it was started. This is a nop
+  // on other platforms.
   void RecordHardFaultHistogram();
 
   // Call this to record an arbitrary startup timing histogram with startup
@@ -182,9 +192,9 @@ class COMPONENT_EXPORT(STARTUP_METRIC_UTILS)
       BrowserStartupMetricRecorder& GetBrowser();
 
   // Only permit construction from within GetBrowser().
-  BrowserStartupMetricRecorder() = default;
+  BrowserStartupMetricRecorder();
 
-#if BUILDFLAG(IS_WIN)
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
   // Returns the hard fault count of the current process, or nullopt if it can't
   // be determined.
   std::optional<uint32_t> GetHardFaultCountForCurrentProcess();
@@ -207,22 +217,21 @@ class COMPONENT_EXPORT(STARTUP_METRIC_UTILS)
   volatile bool main_window_startup_interrupted_ = false;
 
   base::TimeTicks message_loop_start_ticks_;
+  std::optional<base::ElapsedNoSleepTimer> message_loop_start_no_sleep_timer_;
 
   base::TimeTicks browser_window_display_ticks_;
-
-  base::TimeTicks browser_window_first_paint_ticks_;
 
   // May be null, in which case, fall back to
   // `CommonStartupMetricRecorder.application_start_ticks_`.
   base::TimeTicks web_contents_start_ticks_;
 
-  bool is_privacy_sandbox_attestations_component_ready_recorded_ = false;
-
-  bool is_privacy_sandbox_attestations_first_check_recorded_ = false;
-
   bool is_first_run_ = false;
 
   bool is_browser_window_display_metric_emitted_ = false;
+
+  bool did_record_startup_fcp_ = false;
+  bool did_record_startup_lcp_ = false;
+  bool did_record_startup_pdf_first_content_paint_ = false;
 };
 
 COMPONENT_EXPORT(STARTUP_METRIC_UTILS)

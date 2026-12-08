@@ -73,6 +73,7 @@ class CORE_EXPORT CSSPrimitiveValue : public CSSValue {
   // order.
   enum class UnitType {
     kUnknown,
+    kMinValue = kUnknown,
     kNumber,
     kPercentage,
     // Length units
@@ -162,6 +163,7 @@ class CORE_EXPORT CSSPrimitiveValue : public CSSValue {
     // This quirk is specified in the HTML spec but our impl is different.
     // TODO: Remove this. crbug.com/443952
     kQuirkyEms,
+    kMaxValue = kQuirkyEms,
   };
 
   enum LengthUnitType {
@@ -263,6 +265,8 @@ class CORE_EXPORT CSSPrimitiveValue : public CSSValue {
   using LengthTypeFlags = std::bitset<kLengthUnitTypeCount>;
   void AccumulateLengthUnitTypes(LengthTypeFlags& types) const;
 
+  // cq*
+  static bool HasContainerRelativeUnits(const LengthTypeFlags&);
   // v*, sv*, lv*
   static bool HasStaticViewportUnits(const LengthTypeFlags&);
   // dv*
@@ -307,6 +311,21 @@ class CORE_EXPORT CSSPrimitiveValue : public CSSValue {
   static bool IsLength(UnitType type) {
     return (type >= UnitType::kEms && type <= UnitType::kUserUnits) ||
            type == UnitType::kQuirkyEms;
+  }
+  // https://drafts.csswg.org/css-values/#absolute-lengths
+  static bool IsAbsoluteLengthUnit(UnitType unit) {
+    switch (unit) {
+      case UnitType::kPixels:
+      case UnitType::kCentimeters:
+      case UnitType::kMillimeters:
+      case UnitType::kQuarterMillimeters:
+      case UnitType::kInches:
+      case UnitType::kPoints:
+      case UnitType::kPicas:
+        return true;
+      default:
+        return false;
+    }
   }
   static inline bool IsRelativeUnit(UnitType type) {
     return type == UnitType::kPercentage || type == UnitType::kEms ||

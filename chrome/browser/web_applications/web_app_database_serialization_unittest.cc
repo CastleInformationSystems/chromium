@@ -10,8 +10,8 @@
 #include <vector>
 
 #include "base/test/metrics/histogram_tester.h"
-#include "chrome/browser/web_applications/isolated_web_apps/isolation_data.h"
 #include "chrome/browser/web_applications/model/display_override.h"
+#include "chrome/browser/web_applications/model/isolation_data.h"
 #include "chrome/browser/web_applications/proto/web_app.pb.h"
 #include "chrome/browser/web_applications/proto/web_app_url_pattern.pb.h"
 #include "chrome/browser/web_applications/test/web_app_test.h"
@@ -320,6 +320,57 @@ TEST_F(WebAppDatabaseSerializationTest, ParseWebAppProto_InvalidFileHandler) {
   // Missing mimetype
   accept->add_file_extensions(".txt");
   EXPECT_THAT(ParseWebAppProto(proto4, app_id4), IsNull());
+
+  // Invalid/pseudo-MIME types in accept entries are filtered out when loading
+  // from disk while retaining valid accept entries.
+  proto::WebApp proto5;
+  webapps::AppId app_id5;
+  std::tie(proto5, app_id5) =
+      CreateWebAppProtoForTesting("Test App 5", GURL("https://example5.com/"));
+  auto* handler5 = proto5.add_file_handlers();
+  handler5->set_action("https://example5.com/handle");
+  handler5->set_launch_type(
+      proto::WebAppFileHandler::LAUNCH_TYPE_SINGLE_CLIENT);
+  for (const char* invalid_mime :
+       {"x-scheme-handler/mailto", "x-content/image-dcf", "x-directory/normal",
+        "x-special/socket", "x-custom/foo"}) {
+    auto* invalid_accept = handler5->add_accept();
+    invalid_accept->set_mimetype(invalid_mime);
+    invalid_accept->add_file_extensions(".bad");
+  }
+  auto* valid_accept = handler5->add_accept();
+  valid_accept->set_mimetype("application/foo");
+  valid_accept->add_file_extensions(".foo");
+
+  // A file handler whose accept entries are all invalid is omitted entirely.
+  auto* handler5_invalid_only = proto5.add_file_handlers();
+  handler5_invalid_only->set_action("https://example5.com/handle_invalid");
+  handler5_invalid_only->set_launch_type(
+      proto::WebAppFileHandler::LAUNCH_TYPE_SINGLE_CLIENT);
+  auto* invalid_only_accept = handler5_invalid_only->add_accept();
+  invalid_only_accept->set_mimetype("x-scheme-handler/mailto");
+  invalid_only_accept->add_file_extensions(".bad");
+
+  // An extension-only file handler with an empty mimetype (used by ChromeOS
+  // System Web Apps like the Files app) is preserved.
+  auto* handler5_extension_only = proto5.add_file_handlers();
+  handler5_extension_only->set_action("https://example5.com/mount_archive");
+  handler5_extension_only->set_launch_type(
+      proto::WebAppFileHandler::LAUNCH_TYPE_SINGLE_CLIENT);
+  auto* extension_only_accept = handler5_extension_only->add_accept();
+  extension_only_accept->set_mimetype("");
+  extension_only_accept->add_file_extensions(".zip");
+
+  std::unique_ptr<WebApp> parsed_app5 = ParseWebAppProto(proto5, app_id5);
+  ASSERT_NE(parsed_app5, nullptr);
+  ASSERT_EQ(parsed_app5->file_handlers().size(), 2u);
+  ASSERT_EQ(parsed_app5->file_handlers()[0].accept.size(), 1u);
+  EXPECT_EQ(parsed_app5->file_handlers()[0].accept[0].mime_type,
+            "application/foo");
+  ASSERT_EQ(parsed_app5->file_handlers()[1].accept.size(), 1u);
+  EXPECT_EQ(parsed_app5->file_handlers()[1].accept[0].mime_type, "");
+  EXPECT_THAT(parsed_app5->file_handlers()[1].accept[0].file_extensions,
+              testing::ElementsAre(".zip"));
 }
 
 TEST_F(WebAppDatabaseSerializationTest, ParseWebAppProto_InvalidShareTarget) {
@@ -622,6 +673,26 @@ TEST_F(WebAppDatabaseSerializationTest,
   isolation_data->mutable_proxy()->set_proxy_url("https://proxy.com");
   isolation_data->set_update_channel("");  // Invalid channel
   EXPECT_THAT(ParseWebAppProto(proto, app_id), IsNull());
+}
+
+TEST_F(WebAppDatabaseSerializationTest,
+       ParseWebAppProto_IsolationData_NonDevModeUpdateChannel) {
+  proto::WebApp proto;
+  webapps::AppId app_id;
+  std::tie(proto, app_id) =
+      CreateWebAppProtoForTesting("Test App", GURL("isolated-app://random_name"));
+  auto* isolation_data = proto.mutable_isolation_data();
+  isolation_data->set_version("1.0.0");
+  isolation_data->mutable_owned_bundle()->set_dir_name_ascii("bundle");
+  isolation_data->mutable_owned_bundle()->set_dev_mode(false);
+  isolation_data->set_update_channel("beta");
+
+  std::unique_ptr<WebApp> web_app = ParseWebAppProto(proto, app_id);
+  ASSERT_THAT(web_app, NotNull());
+  ASSERT_TRUE(web_app->isolation_data().has_value());
+  EXPECT_FALSE(web_app->isolation_data()->location().dev_mode());
+  EXPECT_EQ(*UpdateChannel::Create("beta"),
+            web_app->isolation_data()->update_channel());
 }
 
 // --- Tests for GeneratedIconFix ---
@@ -1562,7 +1633,7 @@ TEST_F(WebAppDatabaseSerializationTest,
       CreateWebAppProtoForTesting("Test App", GURL("https://example.com/"));
 
   auto* override_item = proto.add_display_overrides();
-  override_item->set_display_mode(proto::WebApp::DISPLAY_MODE_BORDERLESS);
+  override_item->set_display_mode(proto::WebApp::DISPLAY_MODE_UNFRAMED);
 
   proto.add_display_mode_override_deprecated(
       proto::WebApp::DISPLAY_MODE_MINIMAL_UI);
@@ -1581,7 +1652,7 @@ TEST_F(WebAppDatabaseSerializationTest,
       CreateWebAppProtoForTesting("Test App", GURL("https://example.com/"));
 
   auto* override_item = proto.add_display_overrides();
-  override_item->set_display_mode(proto::WebApp::DISPLAY_MODE_BORDERLESS);
+  override_item->set_display_mode(proto::WebApp::DISPLAY_MODE_UNFRAMED);
   auto* pattern = override_item->add_url_patterns();
   auto* part = pattern->add_pathname();
   // `PART_TYPE_UNSPECIFIED` causes `ToUrlPattern` to fail.
@@ -1608,7 +1679,7 @@ TEST_F(WebAppDatabaseSerializationTest,
       CreateWebAppProtoForTesting("Test App", GURL("https://example.com/"));
 
   auto* override_item = proto.add_display_overrides();
-  override_item->set_display_mode(proto::WebApp::DISPLAY_MODE_BORDERLESS);
+  override_item->set_display_mode(proto::WebApp::DISPLAY_MODE_UNFRAMED);
   auto* pattern_proto = override_item->add_url_patterns();
   auto* part = pattern_proto->add_pathname();
   part->set_part_type(proto::UrlPatternPart::PART_TYPE_FULL_WILDCARD);
@@ -1627,7 +1698,7 @@ TEST_F(WebAppDatabaseSerializationTest,
   std::unique_ptr<proto::WebApp> round_trip_proto = WebAppToProto(*web_app);
   ASSERT_THAT(round_trip_proto, NotNull());
   ASSERT_EQ(1, round_trip_proto->display_overrides_size());
-  EXPECT_EQ(proto::WebApp::DISPLAY_MODE_BORDERLESS,
+  EXPECT_EQ(proto::WebApp::DISPLAY_MODE_UNFRAMED,
             round_trip_proto->display_overrides(0).display_mode());
   ASSERT_EQ(1, round_trip_proto->display_overrides(0).url_patterns_size());
 }

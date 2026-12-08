@@ -7,15 +7,13 @@
 
 #import "ios/chrome/app/profile/first_run_profile_agent.h"
 
-enum class GuidedTourStep;
-
 @interface FirstRunProfileAgent (Testing)
 
-- (void)dismissGuidedTourPromo;
-- (void)nextTappedForStep:(GuidedTourStep)step;
 - (void)showSyncedSetUp;
 - (void)showFirstRunUI;
+- (void)showGuidedTourPrompt;
 - (void)performNextPostFirstRunAction;
+- (void)maybePresentPostFREPromos;
 
 @end
 

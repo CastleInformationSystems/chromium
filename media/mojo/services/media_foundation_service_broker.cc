@@ -40,8 +40,8 @@ void MediaFoundationServiceBroker::GetService(
   bool success = MediaFoundationCdmModule::GetInstance()->Initialize(cdm_path);
   std::move(ensure_sandboxed_cb_).Run();
 
-  media_foundation_service_ = std::make_unique<MediaFoundationService>(
-      /*is_os_cdm=*/cdm_path.empty(), std::move(service_receiver));
+  media_foundation_service_ =
+      std::make_unique<MediaFoundationService>(std::move(service_receiver));
 
   DVLOG(1) << __func__ << ": success=" << success;
   if (!success) {
@@ -68,7 +68,7 @@ void MediaFoundationServiceBroker::OnGpuInfoUpdate(
 
 void MediaFoundationServiceBroker::TerminateService() {
   DVLOG(1) << __func__;
-  DCHECK(media_foundation_service_);
+  CHECK(media_foundation_service_, base::NotFatalUntil::M163);
   media_foundation_service_.reset();
 }
 

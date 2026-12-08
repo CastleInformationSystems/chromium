@@ -6,22 +6,23 @@
 
 #include <memory>
 #include <optional>
-#include <set>
 #include <string>
 
 #include "base/functional/callback.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/sequence_checker.h"
 #include "base/time/time.h"
-#include "base/types/expected.h"
-#include "components/optimization_guide/core/model_execution/feature_keys.h"
+#include "components/optimization_guide/core/feature_registry/feature_keys.h"
 #include "components/optimization_guide/core/model_execution/model_execution_fetcher.h"
-#include "components/optimization_guide/core/model_execution/optimization_guide_model_execution_error.h"
-#include "components/optimization_guide/proto/model_execution.pb.h"
 #include "url/gurl.h"
 
 class OptimizationGuideLogger;
+
+namespace google::protobuf {
+class MessageLite;
+}  // namespace google::protobuf
 
 namespace network {
 class SharedURLLoaderFactory;
@@ -38,7 +39,6 @@ class ModelExecutionFetcherImpl : public ModelExecutionFetcher {
  public:
   ModelExecutionFetcherImpl(
       scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
-      const GURL& optimization_guide_service_url,
       OptimizationGuideLogger* optimization_guide_logger);
 
   ModelExecutionFetcherImpl(const ModelExecutionFetcherImpl&) = delete;
@@ -59,6 +59,7 @@ class ModelExecutionFetcherImpl : public ModelExecutionFetcher {
   void OnAccessTokenReceived(ModelBasedCapabilityKey feature,
                              const std::string& serialized_request,
                              std::optional<base::TimeDelta> timeout,
+                             base::TimeTicks access_token_request_start_time,
                              const std::string& access_token);
 
   // URL loader completion callback.
@@ -76,10 +77,6 @@ class ModelExecutionFetcherImpl : public ModelExecutionFetcher {
 
   // Used for creating an `active_url_loader_` when needed for request hints.
   scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory_;
-
-  // The start time of the current fetch, used to determine the latency in
-  // retrieving from the remote Optimization Guide Service.
-  base::TimeTicks fetch_start_time_;
 
   // The model execution feature the fetch is happening for.
   std::optional<ModelBasedCapabilityKey> model_execution_feature_;

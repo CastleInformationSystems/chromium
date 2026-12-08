@@ -47,6 +47,8 @@ import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.UrlUtils;
 import org.chromium.blink_public.common.BlinkFeatures;
 import org.chromium.content_public.browser.Visibility;
+import org.chromium.content_public.browser.test.util.NavigationControllerUtil;
+import org.chromium.content_public.browser.test.util.NavigationEntrySimple;
 import org.chromium.content_public.browser.test.util.TestCallbackHelperContainer.OnPageStartedHelper;
 import org.chromium.content_public.common.ContentSwitches;
 import org.chromium.net.test.ServerCertificate;
@@ -70,9 +72,7 @@ public class AwPrerenderTest extends AwParameterizedTest {
     private enum ActivationBy {
         LOAD_URL,
         JAVASCRIPT,
-    };
-
-    private static final String TAG = "AwPrerenderTest";
+    }
 
     @Rule public FakeTimeTestRule mFakeTimeTestRule = new FakeTimeTestRule();
 
@@ -325,6 +325,12 @@ public class AwPrerenderTest extends AwParameterizedTest {
     // Triggers prefetching for `url` and then waits until response completion.
     private void startPrefetchingAndWait(String url, AwPrefetchParameters prefetchParameters)
             throws Exception {
+        startPrefetchingAndWait(url, prefetchParameters, true);
+    }
+
+    private void startPrefetchingAndWait(
+            String url, AwPrefetchParameters prefetchParameters, boolean shouldCheckSuccess)
+            throws Exception {
         CallbackHelper prefetchCallbackHelper = new CallbackHelper();
         AwPrefetchCallback callback =
                 new AwPrefetchCallback() {
@@ -336,7 +342,9 @@ public class AwPrerenderTest extends AwParameterizedTest {
                                 prefetchCallbackHelper.notifyCalled();
                                 break;
                             default:
-                                Assert.assertFalse(true);
+                                if (shouldCheckSuccess) {
+                                    Assert.assertFalse(true);
+                                }
                                 prefetchCallbackHelper.notifyFailed("Failed");
                                 break;
                         }
@@ -439,6 +447,13 @@ public class AwPrerenderTest extends AwParameterizedTest {
                 });
     }
 
+    private void clearMaxPrerenders() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mActivityTestRule.getAwBrowserContext().clearMaxPrerenders();
+                });
+    }
+
     private void testPrerenderingWithInvalidAdditionalHeaders(
             Map<String, String> invalidAdditionalHeaders) {
         AwPrefetchParameters prefetchParameters =
@@ -466,7 +481,7 @@ public class AwPrerenderTest extends AwParameterizedTest {
                         }));
     }
 
-    private final String encodeUrl(String url) {
+    private String encodeUrl(String url) {
         try {
             return URLEncoder.encode(url, "UTF-8");
         } catch (UnsupportedEncodingException e) {
@@ -731,14 +746,21 @@ public class AwPrerenderTest extends AwParameterizedTest {
         Assert.assertEquals("prefetch;prerender", redirectedHeaders.get("Sec-Purpose"));
     }
 
-    // Tests prerendering navigation that is redirected to cross-site. Cross-site redirection should
-    // cancel prerendering.
+    // Tests cross-site redirection during prerendering navigation with prefetch ahead of prerender
+    // disabled.
+    //
+    // - Prerendering is triggered with an initial URL that redirects to a cross-site URL.
+    // - Prerendering is canceled due to the cross-site redirection.
+    // - The cross-site redirected request is not sent to the server.
     @Test
     @LargeTest
     @Feature({"AndroidWebView"})
-    @Features.DisableFeatures({BlinkFeatures.PRERENDER2_MEMORY_CONTROLS})
+    @Features.DisableFeatures({
+        BlinkFeatures.PRERENDER2_MEMORY_CONTROLS,
+        AwFeatures.WEBVIEW_PREFETCH_AHEAD_OF_PRERENDER
+    })
     @CommandLineFlags.Add({ContentSwitches.HOST_RESOLVER_RULES + "=MAP * 127.0.0.1"})
-    public void testCrossSiteRedirection() throws Throwable {
+    public void testCrossSiteRedirection_PrefetchAheadOfPrerenderDisabled() throws Throwable {
         loadInitialPage();
 
         // Construct an initial prerendering URL that is redirected to `mPrerenderingUrl`.
@@ -770,6 +792,58 @@ public class AwPrerenderTest extends AwParameterizedTest {
         // On the other hand, the redirected request should not be sent to the server for the
         // cross-site restriction.
         Assert.assertEquals(0, mTestServer.getRequestCountForUrl(PRERENDER_URL));
+    }
+
+    // Tests cross-site redirection during prerendering navigation with prefetch ahead of prerender
+    // enabled.
+    //
+    // - Prerendering is triggered with an initial URL that redirects to a cross-site URL.
+    // - Prerendering is canceled due to the cross-site redirection.
+    // - However, prefetch ahead of prerender follows the redirection and sends a request to the
+    //   cross-site URL.
+    @Test
+    @LargeTest
+    @Feature({"AndroidWebView"})
+    @Features.EnableFeatures({AwFeatures.WEBVIEW_PREFETCH_AHEAD_OF_PRERENDER})
+    @Features.DisableFeatures({BlinkFeatures.PRERENDER2_MEMORY_CONTROLS})
+    @CommandLineFlags.Add({ContentSwitches.HOST_RESOLVER_RULES + "=MAP * 127.0.0.1"})
+    public void testCrossSiteRedirection_PrefetchAheadOfPrerenderEnabled() throws Throwable {
+        loadInitialPage();
+
+        // Construct an initial prerendering URL that is redirected to `mPrerenderingUrl`.
+        final String initialPrerenderingPath =
+                "/server-redirect-echoheader?url=" + encodeUrl(getCrossSiteUrl(PRERENDER_URL));
+        final String initialPrerenderingUrl = getUrl(initialPrerenderingPath);
+
+        int currentCallCount = mPrerenderErrorCallbackHelper.getCallCount();
+        var histogramWatcher =
+                createFinalStatusHistogramWatcher(/*kCrossSiteRedirectInInitialNavigation */ 44);
+
+        // Don't use startPrerenderingAndWait(), as the waiting logic requires that both the
+        // initiator page and the prerendered page are in the same origin.
+        startPrerendering(
+                initialPrerenderingUrl,
+                /* prefetchParameters= */ null,
+                /* cancellationSignal= */ null,
+                mActivationCallbackHelper.getCallback(),
+                mPrerenderErrorCallbackHelper.getCallback());
+
+        // Wait until prerendering is canceled, as cross-site prerendering is disallowed.
+        mPrerenderErrorCallbackHelper.waitForCallback(currentCallCount);
+        histogramWatcher.pollInstrumentationThreadUntilSatisfied();
+
+        // Make sure that prerendering navigation has the Sec-Purpose header.
+        HashMap<String, String> initialHeaders =
+                mTestServer.getRequestHeadersForUrl(initialPrerenderingPath);
+        Assert.assertEquals("prefetch;prerender", initialHeaders.get("Sec-Purpose"));
+
+        // While prerendering is canceled due to the cross-site redirect, the prefetch ahead of
+        // prerender follows the redirect and sends a request to the cross-site URL.
+        AwActivityTestRule.pollInstrumentationThread(
+                () -> mTestServer.getRequestCountForUrl(PRERENDER_URL) == 1);
+        HashMap<String, String> redirectedHeaders =
+                mTestServer.getRequestHeadersForUrl(PRERENDER_URL);
+        Assert.assertEquals("prefetch;prerender", redirectedHeaders.get("Sec-Purpose"));
     }
 
     // Tests additional request headers on WebView prerendering trigger.
@@ -839,6 +913,132 @@ public class AwPrerenderTest extends AwParameterizedTest {
         Assert.assertNull(scriptHeaders.get("Test-Header1"));
         Assert.assertNull(scriptHeaders.get("Test-Header2"));
         Assert.assertEquals("prefetch;prerender", scriptHeaders.get("Sec-Purpose"));
+    }
+
+    // Tests `saveState` and `restoreState` with prerendering.
+    //
+    // - While prerendering is ongoing, navigation history only contains the initial page load.
+    // - After activation, navigation history contains both pages and preserves extra headers.
+    @Test
+    @LargeTest
+    @Feature({"AndroidWebView"})
+    @Features.DisableFeatures({BlinkFeatures.PRERENDER2_MEMORY_CONTROLS})
+    @CommandLineFlags.Add({
+        ContentSwitches.HOST_RESOLVER_RULES + "=MAP * 127.0.0.1",
+        "enable-features=WebViewSaveStateIncludeHeaders"
+    })
+    public void testPrerenderAndSaveState() throws Throwable {
+        loadInitialPage();
+
+        var histogramWatcher = createFinalStatusHistogramWatcher(/*kActivated*/ 0);
+
+        // --- 1. Prepare Prerender Parameters ---
+        Map<String, String> prerenderExtraHeaders =
+                Map.of("Test-Header1", "1", "Test-Header2", "2");
+        AwPrefetchParameters prerenderParameters =
+                new AwPrefetchParameters(prerenderExtraHeaders, null, false);
+
+        // --- 2. Start Prerendering and Wait for Load ---
+        startPrerenderingAndWait(
+                mPrerenderingUrl,
+                prerenderParameters,
+                /* cancellationSignal= */ null,
+                mActivationCallbackHelper.getCallback(),
+                mPrerenderErrorCallbackHelper.getCallback());
+
+        // --- 3. FIRST CHECK: State before activation ---
+        // Verify that while prerendering is ongoing, the navigation history only
+        // contains the initial page load and NOT the prerendering URL.
+        TestAwContentsClient restoredStateClientBefore = new TestAwContentsClient();
+        AwTestContainerView restoredStateViewBefore =
+                mActivityTestRule.createAwTestContainerViewOnMainSync(restoredStateClientBefore);
+
+        InstrumentationRegistry.getInstrumentation()
+                .runOnMainSync(
+                        () -> {
+                            Bundle bundle = new Bundle();
+                            boolean saved = mAwContents.saveState(bundle);
+                            Assert.assertTrue("Expected state to be saved", saved);
+
+                            boolean restored =
+                                    restoredStateViewBefore.getAwContents().restoreState(bundle);
+                            Assert.assertTrue("Expected state to be restored", restored);
+
+                            NavigationEntrySimple[] navHistory =
+                                    NavigationControllerUtil.getNavigationHistorySimple(
+                                            restoredStateViewBefore
+                                                    .getAwContents()
+                                                    .getWebContents());
+                            // Should only contain the initial page load (mPageUrl)
+                            Assert.assertEquals(
+                                    "History should only have 1 entry before activation",
+                                    1,
+                                    navHistory.length);
+                            Assert.assertEquals(
+                                    "The entry should be the initial page",
+                                    mPageUrl,
+                                    navHistory[0].getUrl());
+                        });
+
+        // --- 4. Activate the Prerendered Page ---
+        activatePage(
+                mPrerenderingUrl, mPrerenderingUrl, ActivationBy.LOAD_URL, prerenderExtraHeaders);
+        histogramWatcher.pollInstrumentationThreadUntilSatisfied();
+
+        // --- 5. Verify Server only received one request from the prerender and that request
+        // headers are present ---
+        Assert.assertEquals(1, mTestServer.getRequestCountForUrl(PRERENDER_URL));
+        Map<String, String> receivedHeaders = mTestServer.getRequestHeadersForUrl(PRERENDER_URL);
+        Assert.assertFalse(receivedHeaders.isEmpty());
+        Assert.assertEquals("1", receivedHeaders.get("Test-Header1"));
+        Assert.assertEquals("2", receivedHeaders.get("Test-Header2"));
+        Assert.assertEquals("prefetch;prerender", receivedHeaders.get("Sec-Purpose"));
+
+        // --- 6. SECOND CHECK: State after activation ---
+        // Verify that after activation, the navigation history is correctly updated.
+        TestAwContentsClient restoredStateClientAfter = new TestAwContentsClient();
+        AwTestContainerView restoredStateViewAfter =
+                mActivityTestRule.createAwTestContainerViewOnMainSync(restoredStateClientAfter);
+
+        InstrumentationRegistry.getInstrumentation()
+                .runOnMainSync(
+                        () -> {
+                            Bundle bundle = new Bundle();
+                            boolean saved = mAwContents.saveState(bundle);
+                            Assert.assertTrue("Expected state to be saved after activation", saved);
+
+                            boolean restored =
+                                    restoredStateViewAfter.getAwContents().restoreState(bundle);
+                            Assert.assertTrue(
+                                    "Expected state to be restored after activation", restored);
+
+                            NavigationEntrySimple[] navHistory =
+                                    NavigationControllerUtil.getNavigationHistorySimple(
+                                            restoredStateViewAfter
+                                                    .getAwContents()
+                                                    .getWebContents());
+
+                            // Should now contain both the initial page load AND the newly activated
+                            // page
+                            Assert.assertEquals(
+                                    "History should have 2 entries after activation",
+                                    2,
+                                    navHistory.length);
+                            Assert.assertEquals(
+                                    "The first entry should be the initial page",
+                                    mPageUrl,
+                                    navHistory[0].getUrl());
+
+                            NavigationEntrySimple restoredEntry = navHistory[1];
+                            Assert.assertEquals(
+                                    "The second entry should be the activated prerendered page",
+                                    mPrerenderingUrl,
+                                    restoredEntry.getUrl());
+                            Assert.assertEquals(
+                                    "Prerender should have preserved headers",
+                                    prerenderExtraHeaders,
+                                    restoredEntry.getExtraHeaders());
+                        });
     }
 
     // Tests additional request headers that contain an invalid key or value on WebView prerendering
@@ -1827,21 +2027,26 @@ public class AwPrerenderTest extends AwParameterizedTest {
         Assert.assertEquals(1, mTestServer.getRequestCountForUrl(PRERENDER_URL));
     }
 
-    // Tests the following scenario:
-    // 1) Prefetching sends a request to "?a=12". This response allows to ignore the parameter for
-    //    the No-Vary-Search header.
-    // 2) Prerendering starts for "?a=124". Thanks to the header, this should be able to consume the
-    //    prefetched response, the parameter is different though.
-    // 3) Navigation starts for "?a=91". Thanks to the header, this should be able to activate the
-    //    prerendered page.
+    // Tests prefetch and prerender with No-Vary-Search header with prefetch ahead of prerender
+    // disabled.
     //
-    // In the end, a request should be sent only to "?a=12" one time.
+    // - Prefetching sends a request to "?a=12". This response allows to ignore the parameter for
+    //   the No-Vary-Search header.
+    // - Prerendering starts for "?a=124". Thanks to the header, this should be able to consume the
+    //   prefetched response, the parameter is different though.
+    // - Navigation starts for "?a=91". Thanks to the header, this should be able to activate the
+    //   prerendered page.
+    // - In the end, a request should be sent only to "?a=12" one time.
     @Test
     @LargeTest
     @Feature({"AndroidWebView"})
-    @Features.DisableFeatures({BlinkFeatures.PRERENDER2_MEMORY_CONTROLS})
+    @Features.DisableFeatures({
+        BlinkFeatures.PRERENDER2_MEMORY_CONTROLS,
+        AwFeatures.WEBVIEW_PREFETCH_AHEAD_OF_PRERENDER
+    })
     @CommandLineFlags.Add({ContentSwitches.HOST_RESOLVER_RULES + "=MAP * 127.0.0.1"})
-    public void testPrefetchAndPrerenderWithNoVarySearchHeader() throws Throwable {
+    public void testPrefetchAndPrerenderWithNoVarySearchHeader_PrefetchAheadOfPrerenderDisabled()
+            throws Throwable {
         loadInitialPage();
 
         // Start prefetching and wait until response completion. This response will have
@@ -1884,6 +2089,263 @@ public class AwPrerenderTest extends AwParameterizedTest {
         Assert.assertEquals(1, mTestServer.getRequestCountForUrl(prefetchPath));
         Assert.assertEquals(0, mTestServer.getRequestCountForUrl(prerenderPath));
         Assert.assertEquals(0, mTestServer.getRequestCountForUrl(navigationPath));
+    }
+
+    // Tests prefetch and prerender with No-Vary-Search header with prefetch ahead of prerender
+    // enabled.
+    //
+    // - Prefetching sends a request to "?a=12". This response allows to ignore the parameter for
+    //   the No-Vary-Search header.
+    // - Prerendering starts for "?a=124". Because no No-Vary-Search hint is given to deduplicate,
+    //   prefetch ahead of prerender sends another request to "?a=124".
+    // - Navigation starts for "?a=91". Thanks to the No-Vary-Search header, this activates the
+    //   prerendered page.
+    // - In the end, requests should be sent to "?a=12" and "?a=124" once each.
+    @Test
+    @LargeTest
+    @Feature({"AndroidWebView"})
+    @Features.EnableFeatures({AwFeatures.WEBVIEW_PREFETCH_AHEAD_OF_PRERENDER})
+    @Features.DisableFeatures({BlinkFeatures.PRERENDER2_MEMORY_CONTROLS})
+    @CommandLineFlags.Add({ContentSwitches.HOST_RESOLVER_RULES + "=MAP * 127.0.0.1"})
+    public void testPrefetchAndPrerenderWithNoVarySearchHeader_PrefetchAheadOfPrerenderEnabled()
+            throws Throwable {
+        loadInitialPage();
+
+        // Start prefetching and wait until response completion. This response will have
+        // `No-Vary-Search: params=("a")` header.
+        String prefetchPath = PRERENDER_URL.concat("?a=12");
+        String prefetchUrl = getUrl(prefetchPath);
+        startPrefetchingAndWait(prefetchUrl, /* prefetchParameters= */ null);
+
+        // Prefetching should send a request to "?a=12".
+        Assert.assertEquals(1, mTestServer.getRequestCountForUrl(prefetchPath));
+
+        var histogramWatcher = createFinalStatusHistogramWatcher(/*kActivated*/ 0);
+
+        // Start prerendering and wait until completion. This has the different query parameter
+        // and no No-Vary-Search hint, so prefetch ahead of prerender sends a request to "?a=124".
+        String prerenderPath = PRERENDER_URL.concat("?a=124");
+        String prerenderUrl = getUrl(prerenderPath);
+        startPrerenderingAndWait(
+                prerenderUrl,
+                /* prefetchParameters= */ null,
+                /* cancellationSignal= */ null,
+                mActivationCallbackHelper.getCallback(),
+                mPrerenderErrorCallbackHelper.getCallback());
+
+        Assert.assertEquals(1, mTestServer.getRequestCountForUrl(prefetchPath));
+        Assert.assertEquals(1, mTestServer.getRequestCountForUrl(prerenderPath));
+
+        // Start navigation to the URL with yet another parameter. This should activate the
+        // prerendered page.
+        String navigationPath = PRERENDER_URL.concat("?a=91");
+        String navigationUrl = getUrl(navigationPath);
+        activatePage(navigationUrl, ActivationBy.LOAD_URL);
+
+        // Wait until the navigation activates the prerendered page.
+        mActivationCallbackHelper.waitForNext();
+        histogramWatcher.pollInstrumentationThreadUntilSatisfied();
+
+        // Activation shouldn't send a request to "?a=12", "?a=124", or "?a=91".
+        Assert.assertEquals(1, mTestServer.getRequestCountForUrl(prefetchPath));
+        Assert.assertEquals(1, mTestServer.getRequestCountForUrl(prerenderPath));
+        Assert.assertEquals(0, mTestServer.getRequestCountForUrl(navigationPath));
+    }
+
+    // Tests that prefetch ahead of prerender is triggered.
+    @Test
+    @LargeTest
+    @Feature({"AndroidWebView"})
+    @Features.EnableFeatures({AwFeatures.WEBVIEW_PREFETCH_AHEAD_OF_PRERENDER})
+    @Features.DisableFeatures({BlinkFeatures.PRERENDER2_MEMORY_CONTROLS})
+    @CommandLineFlags.Add({ContentSwitches.HOST_RESOLVER_RULES + "=MAP * 127.0.0.1"})
+    @DisabledTest(message = "Flaky, see crbug.com/506930789")
+    public void testHogePrefetchAheadOfPrerenderTriggered_PrefetchAheadOfPrerender()
+            throws Throwable {
+        loadInitialPage();
+
+        var histogramWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(FINAL_STATUS_UMA, /*kActivated*/ 0)
+                        .expectIntRecords(
+                                "Prefetch.PrefetchPotentialCandidateServingResult.PerMatchingCandidate.Embedder_WebView",
+                                0)
+                        .build();
+
+        startPrerenderingAndWait(
+                mPrerenderingUrl,
+                /* prefetchParameters= */ null,
+                /* cancellationSignal= */ null,
+                mActivationCallbackHelper.getCallback(),
+                mPrerenderErrorCallbackHelper.getCallback());
+        // `AwContents::StartPrerendering()` triggers prefetch ahead of prerender, which has a
+        // header `Sec-Purpose: prefetch;prerender`. And prerender uses it.
+        Assert.assertEquals(1, mTestServer.getRequestCountForUrl(PRERENDER_URL));
+        HashMap<String, String> headers = mTestServer.getRequestHeadersForUrl(PRERENDER_URL);
+        Assert.assertEquals("prefetch;prerender", headers.get("Sec-Purpose"));
+
+        // The following prefetch request is suppressed as there already exists.
+        startPrefetchingAndWait(
+                mPrerenderingUrl, /* prefetchParameters= */ null, /* shouldCheckSuccess= */ false);
+        Assert.assertEquals(1, mTestServer.getRequestCountForUrl(PRERENDER_URL));
+
+        activatePage(mPrerenderingUrl, ActivationBy.LOAD_URL);
+        mActivationCallbackHelper.waitForNext();
+        histogramWatcher.pollInstrumentationThreadUntilSatisfied();
+
+        // Activation shouldn't send a request.
+        Assert.assertEquals(1, mTestServer.getRequestCountForUrl(PRERENDER_URL));
+    }
+
+    // Tests that prefetch ahead of prerender is not triggered if the feature is disabled.
+    @Test
+    @LargeTest
+    @Feature({"AndroidWebView"})
+    @Features.DisableFeatures({
+        BlinkFeatures.PRERENDER2_MEMORY_CONTROLS,
+        AwFeatures.WEBVIEW_PREFETCH_AHEAD_OF_PRERENDER
+    })
+    @CommandLineFlags.Add({ContentSwitches.HOST_RESOLVER_RULES + "=MAP * 127.0.0.1"})
+    public void testHogePrefetchAheadOfPrerenderIsNotTriggered_PrefetchAheadOfPrerenderDisabled()
+            throws Throwable {
+        loadInitialPage();
+
+        var histogramWatcher = createFinalStatusHistogramWatcher(/*kActivated*/ 0);
+
+        startPrerenderingAndWait(
+                mPrerenderingUrl,
+                /* prefetchParameters= */ null,
+                /* cancellationSignal= */ null,
+                mActivationCallbackHelper.getCallback(),
+                mPrerenderErrorCallbackHelper.getCallback());
+        Assert.assertEquals(1, mTestServer.getRequestCountForUrl(PRERENDER_URL));
+        HashMap<String, String> headers = mTestServer.getRequestHeadersForUrl(PRERENDER_URL);
+        Assert.assertEquals("prefetch;prerender", headers.get("Sec-Purpose"));
+
+        // If a prefetch request follows, it sends a duplicate request as prefetch ahead of
+        // prerender is not triggered.
+        startPrefetchingAndWait(mPrerenderingUrl, /* prefetchParameters= */ null);
+        Assert.assertEquals(2, mTestServer.getRequestCountForUrl(PRERENDER_URL));
+
+        activatePage(mPrerenderingUrl, ActivationBy.LOAD_URL);
+        mActivationCallbackHelper.waitForNext();
+        histogramWatcher.pollInstrumentationThreadUntilSatisfied();
+
+        // Activation shouldn't send a request.
+        Assert.assertEquals(2, mTestServer.getRequestCountForUrl(PRERENDER_URL));
+    }
+
+    // Tests that prefetch ahead of prerender is available even if prerender is cancelled.
+    @Test
+    @LargeTest
+    @Feature({"AndroidWebView"})
+    @Features.EnableFeatures({AwFeatures.WEBVIEW_PREFETCH_AHEAD_OF_PRERENDER})
+    @Features.DisableFeatures({BlinkFeatures.PRERENDER2_MEMORY_CONTROLS})
+    @CommandLineFlags.Add({ContentSwitches.HOST_RESOLVER_RULES + "=MAP * 127.0.0.1"})
+    public void
+            testHogePrefetchAheadOfPrerenderIsAvailableAfterCancel_PrefetchAheadOfPrerenderEnabled()
+                    throws Throwable {
+        loadInitialPage();
+
+        var histogramWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(FINAL_STATUS_UMA, /*kAllPrerenderingCanceled*/ 81)
+                        .expectIntRecords(
+                                "Prefetch.PrefetchPotentialCandidateServingResult.PerMatchingCandidate.Embedder_WebView",
+                                0,
+                                0)
+                        .build();
+
+        startPrerenderingAndWait(
+                mPrerenderingUrl,
+                /* prefetchParameters= */ null,
+                /* cancellationSignal= */ null,
+                mActivationCallbackHelper.getCallback(),
+                mPrerenderErrorCallbackHelper.getCallback());
+        Assert.assertEquals(1, mTestServer.getRequestCountForUrl(PRERENDER_URL));
+        HashMap<String, String> headers = mTestServer.getRequestHeadersForUrl(PRERENDER_URL);
+        Assert.assertEquals("prefetch;prerender", headers.get("Sec-Purpose"));
+
+        // Manually cancel the prerendered pages.
+        ThreadUtils.runOnUiThreadBlocking(() -> mAwContents.cancelAllPrerendering());
+
+        mActivityTestRule.loadUrlSync(
+                mAwContents, mContentsClient.getOnPageFinishedHelper(), mPrerenderingUrl);
+
+        histogramWatcher.pollInstrumentationThreadUntilSatisfied();
+
+        // The navigation used prefetch.
+        Assert.assertEquals(1, mTestServer.getRequestCountForUrl(PRERENDER_URL));
+    }
+
+    // A variant of `testAdditionalHeaders` with prefetch ahead of prerender enabled.
+    @Test
+    @LargeTest
+    @Feature({"AndroidWebView"})
+    @Features.EnableFeatures({AwFeatures.WEBVIEW_PREFETCH_AHEAD_OF_PRERENDER})
+    @Features.DisableFeatures({BlinkFeatures.PRERENDER2_MEMORY_CONTROLS})
+    @CommandLineFlags.Add({ContentSwitches.HOST_RESOLVER_RULES + "=MAP * 127.0.0.1"})
+    public void testHogeAdditionalHeaders_PrefetchAheadOfPrerenderEnabled() throws Throwable {
+        loadInitialPage();
+
+        var histogramWatcher = createFinalStatusHistogramWatcher(/*kActivated*/ 0);
+
+        final TestAwContentsClient.ShouldInterceptRequestHelper shouldInterceptRequestHelper =
+                mContentsClient.getShouldInterceptRequestHelper();
+        int currentShouldInterceptRequestCallCount = shouldInterceptRequestHelper.getCallCount();
+
+        HashMap<String, String> additionalHeaders = new HashMap<>();
+        additionalHeaders.put("Test-Header1", "1");
+        additionalHeaders.put("Test-Header2", "2");
+
+        // Prerender with the additional headers.
+        AwPrefetchParameters prefetchParameters =
+                new AwPrefetchParameters(
+                        additionalHeaders,
+                        /* expectedNoVarySearch= */ null,
+                        /* isJavascriptEnabled= */ true);
+        startPrerendering(
+                mPrerenderingUrl,
+                prefetchParameters,
+                /* cancellationSignal= */ null,
+                mActivationCallbackHelper.getCallback(),
+                mPrerenderErrorCallbackHelper.getCallback());
+
+        // shouldInterceptRequest should see the additional headers on prerendering navigation.
+        shouldInterceptRequestHelper.waitForCallback(currentShouldInterceptRequestCallCount);
+        AwWebResourceRequest mainRequest =
+                shouldInterceptRequestHelper.getRequestsForUrl(mPrerenderingUrl);
+        Assert.assertNotNull(mainRequest);
+        Map<String, String> mainHeaders = mainRequest.getRequestHeaders();
+        Assert.assertNotNull(mainHeaders);
+        Assert.assertEquals("1", mainHeaders.get("Test-Header1"));
+        Assert.assertEquals("2", mainHeaders.get("Test-Header2"));
+        // But shouldInterceptRequest should not see the headers on subresource requests.
+        shouldInterceptRequestHelper.waitForNext();
+        String scriptUrl = getUrl(PRERENDER_SETUP_SCRIPT_URL);
+        AwWebResourceRequest scriptRequest =
+                shouldInterceptRequestHelper.getRequestsForUrl(scriptUrl);
+        Assert.assertNotNull(scriptRequest);
+        Map<String, String> scriptHeaders = scriptRequest.getRequestHeaders();
+        Assert.assertNotNull(scriptHeaders);
+        Assert.assertNull(scriptHeaders.get("Test-Header1"));
+        Assert.assertNull(scriptHeaders.get("Test-Header2"));
+
+        activatePage(mPrerenderingUrl, mPrerenderingUrl, ActivationBy.LOAD_URL, additionalHeaders);
+        histogramWatcher.pollInstrumentationThreadUntilSatisfied();
+
+        // The server should also see the additional headers on prerendering navigation.
+        mainHeaders = mTestServer.getRequestHeadersForUrl(PRERENDER_URL);
+        Assert.assertFalse(mainHeaders.isEmpty());
+        Assert.assertEquals("1", mainHeaders.get("Test-Header1"));
+        Assert.assertEquals("2", mainHeaders.get("Test-Header2"));
+        Assert.assertEquals("prefetch;prerender", mainHeaders.get("Sec-Purpose"));
+        // But the server should not see the headers on subresource requests.
+        scriptHeaders = mTestServer.getRequestHeadersForUrl(PRERENDER_SETUP_SCRIPT_URL);
+        Assert.assertFalse(scriptHeaders.isEmpty());
+        Assert.assertNull(scriptHeaders.get("Test-Header1"));
+        Assert.assertNull(scriptHeaders.get("Test-Header2"));
+        Assert.assertEquals("prefetch;prerender", scriptHeaders.get("Sec-Purpose"));
     }
 
     // Tests the case where prerendering is triggered for the same URL multiple times. Only one
@@ -1930,15 +2392,24 @@ public class AwPrerenderTest extends AwParameterizedTest {
         Assert.assertEquals(1, mTestServer.getRequestCountForUrl(PRERENDER_URL));
     }
 
-    // Tests the case where prerendering is triggered for the same URL but different No-Vary-Search
-    // hint. The first attempt should be canceled in favor of the second attempt, so the request
-    // should be sent twice.
+    // Tests duplicate prerender for the same URL with different No-Vary-Search hint when prefetch
+    // ahead of prerender is disabled.
+    //
+    // - The first prerendering attempt is started with no No-Vary-Search hint.
+    // - The second prerendering attempt is started with a No-Vary-Search hint.
+    // - The first attempt is canceled in favor of the second attempt, and both attempts send
+    //   requests separately.
     @Test
     @LargeTest
     @Feature({"AndroidWebView"})
-    @Features.DisableFeatures({BlinkFeatures.PRERENDER2_MEMORY_CONTROLS})
+    @Features.DisableFeatures({
+        BlinkFeatures.PRERENDER2_MEMORY_CONTROLS,
+        AwFeatures.WEBVIEW_PREFETCH_AHEAD_OF_PRERENDER
+    })
     @CommandLineFlags.Add({ContentSwitches.HOST_RESOLVER_RULES + "=MAP * 127.0.0.1"})
-    public void testDuplicatePrerender_SameUrlButDifferentNoVarySearchHint() throws Throwable {
+    public void
+            testDuplicatePrerender_SameUrlButDifferentNoVarySearchHint_PrefetchAheadOfPrerenderDisabled()
+                    throws Throwable {
         loadInitialPage();
 
         // Expect kActivated(0) and kTriggerDestroyed(16).
@@ -1982,6 +2453,69 @@ public class AwPrerenderTest extends AwParameterizedTest {
         // Both the attempts have the same URL but different No-Vary-Search hints, so they should
         // send the request separately.
         Assert.assertEquals(2, mTestServer.getRequestCountForUrl(PRERENDER_URL));
+
+        histogramWatcher.pollInstrumentationThreadUntilSatisfied();
+    }
+
+    // Tests duplicate prerender for the same URL with different No-Vary-Search hint when prefetch
+    // ahead of prerender is enabled.
+    //
+    // - The first prerendering attempt is started with no No-Vary-Search hint.
+    // - The second prerendering attempt is started with a No-Vary-Search hint.
+    // - While the first prerendering attempt is canceled in favor of the second attempt, the
+    //   prefetched response is reused for the same URL, so the request is sent only once.
+    @Test
+    @LargeTest
+    @Feature({"AndroidWebView"})
+    @Features.EnableFeatures({AwFeatures.WEBVIEW_PREFETCH_AHEAD_OF_PRERENDER})
+    @Features.DisableFeatures({BlinkFeatures.PRERENDER2_MEMORY_CONTROLS})
+    @CommandLineFlags.Add({ContentSwitches.HOST_RESOLVER_RULES + "=MAP * 127.0.0.1"})
+    public void
+            testDuplicatePrerender_SameUrlButDifferentNoVarySearchHint_PrefetchAheadOfPrerenderEnabled()
+                    throws Throwable {
+        loadInitialPage();
+
+        // Expect kActivated(0) and kTriggerDestroyed(16).
+        var histogramWatcher = createFinalStatusHistogramWatcher(new int[] {0, 16});
+
+        var activationCallbackHelper1 = new ActivationCallbackHelper();
+        var activationCallbackHelper2 = new ActivationCallbackHelper();
+        var errorCallbackHelper1 = new PrerenderErrorCallbackHelper();
+        var errorCallbackHelper2 = new PrerenderErrorCallbackHelper();
+
+        startPrerenderingAndWait(
+                mPrerenderingUrl,
+                /* prefetchParameters= */ null,
+                /* cancellationSignal= */ null,
+                activationCallbackHelper1.getCallback(),
+                errorCallbackHelper1.getCallback());
+
+        String[] ignoredQueryParameters = {"a"};
+        AwNoVarySearchData noVarySearchData =
+                new AwNoVarySearchData(true, true, ignoredQueryParameters, null);
+        AwPrefetchParameters prefetchParameters =
+                new AwPrefetchParameters(
+                        /* additionalHeaders= */ null,
+                        noVarySearchData,
+                        /* isJavascriptEnabled= */ true);
+
+        startPrerenderingAndWait(
+                mPrerenderingUrl,
+                prefetchParameters,
+                /* cancellationSignal= */ null,
+                activationCallbackHelper2.getCallback(),
+                errorCallbackHelper2.getCallback());
+
+        activatePage(mPrerenderingUrl, ActivationBy.LOAD_URL);
+
+        // Wait until the navigation activates the prerendered page. The second attempt should be
+        // activated.
+        activationCallbackHelper2.waitForNext();
+        Assert.assertEquals(0, activationCallbackHelper1.getCallCount());
+
+        // With prefetch ahead of prerender enabled, the prefetched response is reused for the
+        // second attempt, so only one request is sent to the server.
+        Assert.assertEquals(1, mTestServer.getRequestCountForUrl(PRERENDER_URL));
 
         histogramWatcher.pollInstrumentationThreadUntilSatisfied();
     }
@@ -2288,6 +2822,20 @@ public class AwPrerenderTest extends AwParameterizedTest {
             histogramWatcher.assertExpected();
         }
 
+        {
+            // Set max prerenders to 2 by calling clearMaxPrerenders. This is smaller than the
+            // number of ongoing prerendering (3),
+            // but it doesn't cancel them now and instead defers it until startPrerendering() is
+            // called.
+            var histogramWatcher =
+                    HistogramWatcher.newBuilder().expectNoRecords(FINAL_STATUS_UMA).build();
+
+            // Call clearMaxPrerenders to make sure it's not crashing.
+            clearMaxPrerenders();
+
+            histogramWatcher.assertExpected();
+        }
+
         // Current status:
         //   MaxPrerenders = 2
         //   Prerendered   = [1, 2, 3]
@@ -2339,5 +2887,195 @@ public class AwPrerenderTest extends AwParameterizedTest {
         //   Activated    = [3]       (kActivated = 0)
 
         histogramWatcherAll.assertExpected();
+    }
+
+    // Tests that re-entering startPrerendering from within an error callback does not cause a
+    // use-after-free in PrerenderInfo::OnLifecycleStateChanged (crbug.com/574513367).
+    @Test
+    @LargeTest
+    @Feature({"AndroidWebView"})
+    @Features.DisableFeatures({BlinkFeatures.PRERENDER2_MEMORY_CONTROLS})
+    @CommandLineFlags.Add({ContentSwitches.HOST_RESOLVER_RULES + "=MAP * 127.0.0.1"})
+    public void testReenterStartFromErrorCallback() throws Throwable {
+        loadInitialPage();
+
+        String failingUrl = getUrl("/missing.html");
+        String fallbackUrl = mPrerenderingUrl;
+
+        var failingErrorCallbackHelper = new CallbackHelper();
+        var fallbackActivationCallbackHelper = new ActivationCallbackHelper();
+        var fallbackErrorCallbackHelper = new PrerenderErrorCallbackHelper();
+
+        startPrerendering(
+                failingUrl,
+                /* prefetchParameters= */ null,
+                /* cancellationSignal= */ null,
+                /* activationCallback= */ (Void v) -> {},
+                /* errorCallback= */ (Throwable t) -> {
+                    failingErrorCallbackHelper.notifyCalled();
+                    try {
+                        startPrerendering(
+                                fallbackUrl,
+                                /* prefetchParameters= */ null,
+                                /* cancellationSignal= */ null,
+                                fallbackActivationCallbackHelper.getCallback(),
+                                fallbackErrorCallbackHelper.getCallback());
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                });
+
+        // The error callback should fire for the failing URL and re-enter startPrerendering.
+        failingErrorCallbackHelper.waitForNext();
+
+        // The fallback prerender should proceed normally and be activatable.
+        mPrerenderLifecycleWebMessageListener.waitForOnPostMessage();
+        activatePage(fallbackUrl, ActivationBy.LOAD_URL);
+        fallbackActivationCallbackHelper.waitForNext();
+        Assert.assertEquals(0, fallbackErrorCallbackHelper.getCallCount());
+    }
+
+    // Tests that re-entering startPrerendering from within an error callback when multiple
+    // callbacks
+    // are registered does not cause use-after-free or a crash (crbug.com/574513367).
+    @Test
+    @LargeTest
+    @Feature({"AndroidWebView"})
+    @Features.DisableFeatures({BlinkFeatures.PRERENDER2_MEMORY_CONTROLS})
+    @CommandLineFlags.Add({ContentSwitches.HOST_RESOLVER_RULES + "=MAP * 127.0.0.1"})
+    public void testReenterStartFromErrorCallback_MultipleCallbacks() throws Throwable {
+        loadInitialPage();
+
+        String failingUrl = getUrl("/missing.html");
+        String fallbackUrl = mPrerenderingUrl;
+
+        var failingErrorCallbackHelper1 = new CallbackHelper();
+        var failingErrorCallbackHelper2 = new CallbackHelper();
+        var fallbackActivationCallbackHelper = new ActivationCallbackHelper();
+        var fallbackErrorCallbackHelper = new PrerenderErrorCallbackHelper();
+
+        // Register the first prerender request for failingUrl.
+        startPrerendering(
+                failingUrl,
+                /* prefetchParameters= */ null,
+                /* cancellationSignal= */ null,
+                /* activationCallback= */ (Void v) -> {},
+                /* errorCallback= */ (Throwable t) -> {
+                    failingErrorCallbackHelper1.notifyCalled();
+                    try {
+                        startPrerendering(
+                                fallbackUrl,
+                                /* prefetchParameters= */ null,
+                                /* cancellationSignal= */ null,
+                                fallbackActivationCallbackHelper.getCallback(),
+                                fallbackErrorCallbackHelper.getCallback());
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                });
+
+        // Register a second prerender request for the same failingUrl, adding a second error
+        // callback.
+        startPrerendering(
+                failingUrl,
+                /* prefetchParameters= */ null,
+                /* cancellationSignal= */ null,
+                /* activationCallback= */ (Void v) -> {},
+                /* errorCallback= */ (Throwable t) -> {
+                    failingErrorCallbackHelper2.notifyCalled();
+                });
+
+        // Both error callbacks should be called without crashing or UAF.
+        failingErrorCallbackHelper1.waitForNext();
+        failingErrorCallbackHelper2.waitForNext();
+
+        // The fallback prerender should succeed and be activatable.
+        mPrerenderLifecycleWebMessageListener.waitForOnPostMessage();
+        activatePage(fallbackUrl, ActivationBy.LOAD_URL);
+        fallbackActivationCallbackHelper.waitForNext();
+        Assert.assertEquals(0, fallbackErrorCallbackHelper.getCallCount());
+    }
+
+    // Tests that calling CancellationSignal.cancel() from within an error callback does not cause
+    // a use-after-free in PrerenderInfo::OnLifecycleStateChanged (crbug.com/574513367).
+    @Test
+    @LargeTest
+    @Feature({"AndroidWebView"})
+    @Features.DisableFeatures({BlinkFeatures.PRERENDER2_MEMORY_CONTROLS})
+    @CommandLineFlags.Add({ContentSwitches.HOST_RESOLVER_RULES + "=MAP * 127.0.0.1"})
+    public void testCancelFromErrorCallback() throws Throwable {
+        loadInitialPage();
+
+        String failingUrl = getUrl("/missing.html");
+        var cancellationSignal = new CancellationSignal();
+        var failingErrorCallbackHelper = new CallbackHelper();
+
+        startPrerendering(
+                failingUrl,
+                /* prefetchParameters= */ null,
+                cancellationSignal,
+                /* activationCallback= */ (Void v) -> {},
+                /* errorCallback= */ (Throwable t) -> {
+                    cancellationSignal.cancel();
+                    failingErrorCallbackHelper.notifyCalled();
+                });
+
+        failingErrorCallbackHelper.waitForNext();
+        Assert.assertTrue(cancellationSignal.isCanceled());
+    }
+
+    // Tests that re-entering startPrerendering from within an activation callback does not cause a
+    // use-after-free in PrerenderInfo::OnLifecycleStateChanged (crbug.com/574513367).
+    @Test
+    @LargeTest
+    @Feature({"AndroidWebView"})
+    @Features.DisableFeatures({BlinkFeatures.PRERENDER2_MEMORY_CONTROLS})
+    @CommandLineFlags.Add({ContentSwitches.HOST_RESOLVER_RULES + "=MAP * 127.0.0.1"})
+    public void testReenterStartFromActivationCallback() throws Throwable {
+        loadInitialPage();
+
+        String fallbackUrl = getUrl("/missing.html");
+
+        var activationCallbackHelper1 = new CallbackHelper();
+        var activationCallbackHelper2 = new CallbackHelper();
+
+        // Register first activation callback.
+        startPrerendering(
+                mPrerenderingUrl,
+                /* prefetchParameters= */ null,
+                /* cancellationSignal= */ null,
+                /* activationCallback= */ (Void v) -> {
+                    activationCallbackHelper1.notifyCalled();
+                    try {
+                        startPrerendering(
+                                fallbackUrl,
+                                /* prefetchParameters= */ null,
+                                /* cancellationSignal= */ null,
+                                /* activationCallback= */ (Void v2) -> {},
+                                /* errorCallback= */ (Throwable t) -> {});
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                },
+                /* errorCallback= */ (Throwable t) -> {});
+
+        // Register second activation callback on the same prerender.
+        startPrerendering(
+                mPrerenderingUrl,
+                /* prefetchParameters= */ null,
+                /* cancellationSignal= */ null,
+                /* activationCallback= */ (Void v) -> {
+                    activationCallbackHelper2.notifyCalled();
+                },
+                /* errorCallback= */ (Throwable t) -> {});
+
+        // Wait until the prerender is ready, then activate it.
+        mPrerenderLifecycleWebMessageListener.waitForOnPostMessage();
+        activatePage(mPrerenderingUrl, ActivationBy.LOAD_URL);
+
+        // Both activation callbacks should run without crashing or UAF even though the first
+        // callback re-entered startPrerendering and destroyed the dispatching PrerenderInfo.
+        activationCallbackHelper1.waitForNext();
+        activationCallbackHelper2.waitForNext();
     }
 }

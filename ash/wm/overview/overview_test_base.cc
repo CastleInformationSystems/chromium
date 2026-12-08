@@ -7,12 +7,13 @@
 #include <algorithm>
 #include <tuple>
 
+#include "ash/public/cpp/tablet_mode.h"
 #include "ash/public/cpp/test/test_saved_desk_delegate.h"
 #include "ash/shelf/shelf.h"
 #include "ash/shell.h"
 #include "ash/style/close_button.h"
 #include "ash/style/rounded_label_widget.h"
-#include "ash/style/system_shadow.h"
+#include "ash/style/system_decoration.h"
 #include "ash/wm/overview/overview_controller.h"
 #include "ash/wm/overview/overview_drop_target.h"
 #include "ash/wm/overview/overview_grid.h"
@@ -29,6 +30,7 @@
 #include "ui/compositor/layer.h"
 #include "ui/compositor/presentation_time_recorder.h"
 #include "ui/compositor/test/test_utils.h"
+#include "ui/display/screen.h"
 #include "ui/gfx/geometry/transform_util.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/wm/core/coordinate_conversion.h"
@@ -42,8 +44,13 @@ void OverviewTestBase::EnterTabletMode() {
   // we detach all mouse devices.
   TabletModeControllerTestApi test_api;
   test_api.DetachAllMice();
+  if (display::Screen::Get()->InTabletMode()) {
+    return;
+  }
+
+  TabletMode::Waiter waiter(/*enable=*/true);
   test_api.EnterTabletMode();
-  base::RunLoop().RunUntilIdle();
+  waiter.Wait();
 }
 
 void OverviewTestBase::LeaveTabletMode() {
@@ -63,7 +70,8 @@ bool OverviewTestBase::WindowsOverlapping(aura::Window* window1,
 
 std::unique_ptr<aura::Window> OverviewTestBase::CreateUnsnappableWindow(
     const gfx::Rect& bounds) {
-  std::unique_ptr<aura::Window> window = CreateTestWindow(bounds);
+  std::unique_ptr<aura::Window> window =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, bounds);
   window->SetProperty(aura::client::kResizeBehaviorKey,
                       aura::client::kResizeBehaviorNone);
   return window;
@@ -145,7 +153,7 @@ WindowPreviewView* OverviewTestBase::GetPreviewView(OverviewItemBase* item) {
 
 gfx::Rect OverviewTestBase::GetShadowBounds(
     const OverviewItemBase* item) const {
-  SystemShadow* shadow = item->shadow_.get();
+  SystemDecoration* shadow = item->shadow_.get();
   if (!shadow || !shadow->GetLayer()->visible()) {
     return gfx::Rect();
   }

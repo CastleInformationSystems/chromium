@@ -3,7 +3,6 @@
 // found in the LICENSE file.
 
 #import "base/test/ios/wait_util.h"
-#import "components/autofill/core/common/autofill_payments_features.h"
 #import "components/strings/grit/components_strings.h"
 #import "ios/chrome/browser/autofill/authentication/public/otp_input_dialog_view_constants.h"
 #import "ios/chrome/browser/autofill/authentication/test/authentication_egtest_util.h"
@@ -14,9 +13,7 @@
 #import "ios/chrome/test/earl_grey/chrome_matchers.h"
 #import "ios/chrome/test/earl_grey/chrome_test_case.h"
 #import "ios/testing/earl_grey/earl_grey_test.h"
-#import "ios/testing/earl_grey/matchers.h"
 #import "net/test/embedded_test_server/default_handlers.h"
-#import "ui/base/l10n/l10n_util.h"
 
 namespace {
 
@@ -37,6 +34,7 @@ id<GREYMatcher> CardUnmaskAuthenticationSelectionSendButton() {
   return grey_allOf(
       chrome_test_util::ButtonWithAccessibilityLabelId(
           IDS_AUTOFILL_CARD_UNMASK_AUTHENTICATION_SELECTION_DIALOG_OK_BUTTON_LABEL_SEND),
+      grey_userInteractionEnabled(),
       grey_not(grey_accessibilityTrait(UIAccessibilityTraitNotEnabled)), nil);
 }
 
@@ -59,7 +57,7 @@ id<GREYMatcher> OtpInputDialogPendingButton() {
 // Matcher for the "Cancel" button.
 id<GREYMatcher> CancelButton() {
   return grey_allOf(
-      chrome_test_util::CancelButton(),
+      chrome_test_util::CancelButton(), grey_userInteractionEnabled(),
       grey_not(grey_accessibilityTrait(UIAccessibilityTraitNotEnabled)), nil);
 }
 
@@ -216,21 +214,22 @@ id<GREYMatcher> ActivityIndicatorMatcher() {
 }
 
 // Test to ensure the dialog goes away once the cancel button is clicked.
-// TODO(crbug.com/444093961): Test is flaky.
-- (void)FLAKY_testOtpInputDialogCancel {
+- (void)testOtpInputDialogCancel {
   [self showOtpInputDialog];
 
+  // Wait for the card unmask OTP input dialog view to appear.
+  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
+                      CardUnmaskPromptNavigationBarTitle()];
   // Tap the cancel button.
   [[EarlGrey selectElementWithMatcher:CancelButton()] performAction:grey_tap()];
 
-  // Expect the card unmask OTP inpud dialog view to disappear.
+  // Expect the card unmask OTP input dialog view to disappear.
   [ChromeEarlGrey waitForUIElementToDisappearWithMatcher:
                       CardUnmaskPromptNavigationBarTitle()];
 }
 
 // Test to ensure the dialog's confirm button works correctly.
-// TODO(crbug.com/444045960): Test is flaky.
-- (void)DISABLED_testOtpInputDialogConfirm {
+- (void)testOtpInputDialogConfirm {
   [self showOtpInputDialog];
 
   [[EarlGrey selectElementWithMatcher:OtpInputDialogConfirmButton()]
@@ -242,9 +241,8 @@ id<GREYMatcher> ActivityIndicatorMatcher() {
   [[EarlGrey selectElementWithMatcher:OtpTextfield()]
       performAction:grey_replaceText(@"123456")];
   [[EarlGrey selectElementWithMatcher:OtpInputDialogConfirmButton()]
-      assertWithMatcher:grey_allOf(grey_not(grey_accessibilityTrait(
-                                       UIAccessibilityTraitNotEnabled)),
-                                   grey_sufficientlyVisible(), nil)];
+      assertWithMatcher:grey_allOf(grey_enabled(), grey_sufficientlyVisible(),
+                                   nil)];
 
   [AutofillAppInterface setAccessToken];
   // Reset payments response so that outdated unmask card response is not used.
@@ -252,10 +250,10 @@ id<GREYMatcher> ActivityIndicatorMatcher() {
   // Tap the confirm button, it should be updated to an activity indicator.
   [[EarlGrey selectElementWithMatcher:OtpInputDialogConfirmButton()]
       performAction:grey_tap()];
-  [[EarlGrey selectElementWithMatcher:OtpInputDialogConfirmButton()]
-      assertWithMatcher:grey_not(grey_sufficientlyVisible())];
-  [[EarlGrey selectElementWithMatcher:OtpInputDialogPendingButton()]
-      assertWithMatcher:grey_sufficientlyVisible()];
+  [ChromeEarlGrey
+      waitForUIElementToDisappearWithMatcher:OtpInputDialogConfirmButton()];
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:OtpInputDialogPendingButton()];
   [[EarlGrey selectElementWithMatcher:ActivityIndicatorMatcher()]
       assertWithMatcher:grey_sufficientlyVisible()];
 }

@@ -164,20 +164,6 @@ class MockSurfaceEmbedder : public mojom::blink::SurfaceEmbedder {
   mojo::Receiver<mojom::blink::SurfaceEmbedder> receiver_{this};
 };
 
-class TestClientSharedImageInterface : public gpu::ClientSharedImageInterface {
- public:
-  TestClientSharedImageInterface()
-      : gpu::ClientSharedImageInterface(
-            nullptr,
-            base::MakeRefCounted<gpu::GpuChannelHost>(
-                0 /* channel_id */,
-                gpu::GPUInfo(),
-                gpu::GpuFeatureInfo(),
-                gpu::SharedImageCapabilities(),
-                mojo::ScopedMessagePipeHandle(
-                    mojo::MessagePipeHandle(mojo::kInvalidHandleValue)))) {}
-};
-
 }  // namespace
 
 // Supports testing features::OnBeginFrameAcks, which changes the expectations
@@ -187,22 +173,30 @@ class TestClientSharedImageInterface : public gpu::ClientSharedImageInterface {
 class VideoFrameSubmitterTest : public testing::Test {
  public:
   VideoFrameSubmitterTest()
-      : now_src_(new base::SimpleTestTickClock()),
+      : VideoFrameSubmitterTest(
+            base::test::TaskEnvironment::TimeSource::DEFAULT) {}
+
+ protected:
+  explicit VideoFrameSubmitterTest(
+      base::test::TaskEnvironment::TimeSource time_source)
+      : task_environment_(time_source),
+        now_src_(new base::SimpleTestTickClock()),
         begin_frame_source_(new viz::FakeExternalBeginFrameSource(0.f, false)),
         video_frame_provider_(new StrictMock<MockVideoFrameProvider>()),
         context_provider_(viz::TestContextProvider::CreateRaster()),
-        client_shared_image_interface_(
-            base::MakeRefCounted<TestClientSharedImageInterface>()) {
+        shared_image_interface_(
+            base::MakeRefCounted<gpu::TestSharedImageInterface>()) {
     context_provider_->BindToCurrentSequence();
     MakeSubmitter();
     task_environment_.RunUntilIdle();
   }
 
+ public:
   void TearDown() override {
     // Make sure GpuChannelHost is completely destroyed to avoid ASAN memory
     // leak errors.
     resource_provider_ = nullptr;
-    client_shared_image_interface_.reset();
+    shared_image_interface_.reset();
     submitter_.reset();
     task_environment_.RunUntilIdle();
   }
@@ -259,6 +253,13 @@ class VideoFrameSubmitterTest : public testing::Test {
 
   gfx::Size frame_size() const { return submitter_->frame_size_; }
 
+  size_t PendingFramesSize() const {
+    return submitter_->pending_frames_.size();
+  }
+
+  static constexpr size_t kMaxPendingFrames =
+      VideoFrameSubmitter::kMaxPendingFrames;
+
   // Replacement for RunUntilIdle().  Post a quit closure to the end of the main
   // thread queue and wait for it.
   void DrainMainThread() {
@@ -270,7 +271,7 @@ class VideoFrameSubmitterTest : public testing::Test {
   void OnReceivedContextProvider(
       bool use_gpu_compositing,
       scoped_refptr<viz::RasterContextProvider> context_provider,
-      scoped_refptr<gpu::ClientSharedImageInterface> shared_image_interface) {
+      scoped_refptr<gpu::SharedImageInterface> shared_image_interface) {
     submitter_->OnReceivedContextProvider(use_gpu_compositing,
                                           std::move(context_provider),
                                           std::move(shared_image_interface));
@@ -290,6 +291,7 @@ class VideoFrameSubmitterTest : public testing::Test {
   }
 
  protected:
+  base::test::ScopedFeatureList scoped_feature_list_;
   base::test::TaskEnvironment task_environment_;
   std::unique_ptr<base::SimpleTestTickClock> now_src_;
   std::unique_ptr<viz::FakeExternalBeginFrameSource> begin_frame_source_;
@@ -297,12 +299,9 @@ class VideoFrameSubmitterTest : public testing::Test {
   std::unique_ptr<StrictMock<MockVideoFrameProvider>> video_frame_provider_;
   std::unique_ptr<StrictMock<MockSurfaceEmbedder>> surface_embedder_;
   scoped_refptr<viz::TestContextProvider> context_provider_;
-  scoped_refptr<TestClientSharedImageInterface> client_shared_image_interface_;
+  scoped_refptr<gpu::TestSharedImageInterface> shared_image_interface_;
   std::unique_ptr<VideoFrameSubmitter> submitter_;
   raw_ptr<StrictMock<MockVideoFrameResourceProvider>> resource_provider_;
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 enum class SubmissionType {
@@ -642,6 +641,34 @@ TEST_F(VideoFrameSubmitterTest, OnBeginFrameSubmitsFrame) {
   task_environment_.RunUntilIdle();
 }
 
+TEST_F(VideoFrameSubmitterTest, OnBeginFrameThrottledDeadlines) {
+  EXPECT_CALL(*sink_, SetNeedsBeginFrame(true));
+
+  submitter_->StartRendering();
+  task_environment_.RunUntilIdle();
+
+  viz::BeginFrameArgs args = begin_frame_source_->CreateBeginFrameArgs(
+      BEGINFRAME_FROM_HERE, now_src_.get());
+  const base::TimeDelta vsync_interval = args.interval;
+  const base::TimeDelta throttled_interval = base::Seconds(2);
+  args.interval = throttled_interval;
+  args.unthrottled_interval = vsync_interval;
+
+  EXPECT_CALL(
+      *video_frame_provider_,
+      UpdateCurrentFrame(args.frame_time + vsync_interval,
+                         args.frame_time + throttled_interval + vsync_interval))
+      .WillOnce(Return(true));
+  EXPECT_GET_PUT_FRAME();
+  EXPECT_CALL(*sink_, DoSubmitCompositorFrame(_, _));
+  EXPECT_CALL(*resource_provider_, AppendQuads(_, _, _, _));
+  EXPECT_CALL(*resource_provider_, PrepareSendToParent(_));
+  EXPECT_CALL(*resource_provider_, ReleaseFrameResources());
+
+  OnBeginFrame(args, {}, Vector<viz::ReturnedResource>());
+  task_environment_.RunUntilIdle();
+}
+
 TEST_F(VideoFrameSubmitterTest, MissedFrameArgDoesNotProduceFrame) {
   EXPECT_CALL(*sink_, DidNotProduceFrame(_));
 
@@ -786,7 +813,7 @@ TEST_F(VideoFrameSubmitterTest,
       .Times(1);
   EXPECT_CALL(*video_frame_provider_, OnContextLost()).Times(1);
   submitter_->OnContextLost();
-  OnReceivedContextProvider(false, nullptr, client_shared_image_interface_);
+  OnReceivedContextProvider(false, nullptr, shared_image_interface_);
   task_environment_.RunUntilIdle();
 }
 
@@ -830,8 +857,8 @@ TEST_F(VideoFrameSubmitterTest,
       .Times(0);
   EXPECT_CALL(*video_frame_provider_, OnContextLost()).Times(1);
   submitter_->OnContextLost();
-  client_shared_image_interface_->gpu_channel()->DestroyChannel();
-  OnReceivedContextProvider(false, nullptr, client_shared_image_interface_);
+  shared_image_interface_->MarkAsLost();
+  OnReceivedContextProvider(false, nullptr, shared_image_interface_);
   task_environment_.RunUntilIdle();
 }
 
@@ -1325,6 +1352,226 @@ TEST_F(VideoFrameSubmitterTest, OpaqueFramesNotifyEmbedder) {
   EXPECT_CALL(*surface_embedder_, OnOpacityChanged(false)).Times(0);
   submitter_->DidReceiveFrame();
   DrainMainThread();
+}
+
+TEST_F(VideoFrameSubmitterTest, PendingFramesBoundedAndDrainedOnBeginFrame) {
+  constexpr size_t kFramesToSubmit = kMaxPendingFrames * 2;
+  HashMap<uint32_t, viz::FrameTimingDetails> timing_details;
+
+  EXPECT_CALL(*sink_, SetNeedsBeginFrame(true));
+  submitter_->StartRendering();
+  DrainMainThread();
+
+  EXPECT_CALL(*video_frame_provider_, PutCurrentFrame()).Times(kFramesToSubmit);
+  EXPECT_CALL(*resource_provider_, AppendQuads(_, _, _, _))
+      .Times(kFramesToSubmit);
+  EXPECT_CALL(*resource_provider_, PrepareSendToParent(_))
+      .Times(kFramesToSubmit);
+  EXPECT_CALL(*resource_provider_, ReleaseFrameResources())
+      .Times(kFramesToSubmit);
+  EXPECT_CALL(*sink_, DoSubmitCompositorFrame(_, _))
+      .WillRepeatedly([&](const viz::LocalSurfaceId&,
+                          viz::CompositorFrame* frame) {
+        viz::FrameTimingDetails details;
+        details.received_compositor_frame_timestamp =
+            base::TimeTicks() + base::Milliseconds(100);
+        details.presentation_feedback = gfx::PresentationFeedback::Failure();
+        timing_details.Set(frame->metadata.frame_token, details);
+      });
+
+  // Simulate background rendering submitting manual frames while OnBeginFrame
+  // is not firing.
+  for (size_t i = 0; i < kFramesToSubmit; ++i) {
+    EXPECT_CALL(*video_frame_provider_, GetCurrentFrame())
+        .WillOnce(Return(media::VideoFrame::CreateFrame(
+            media::PIXEL_FORMAT_YV12, gfx::Size(8, 8),
+            gfx::Rect(gfx::Size(8, 8)), gfx::Size(8, 8),
+            base::Milliseconds(i))));
+    submitter_->DidReceiveFrame();
+    DrainMainThread();
+    AckSubmittedFrame();
+    EXPECT_LE(PendingFramesSize(), kMaxPendingFrames);
+  }
+
+  EXPECT_EQ(PendingFramesSize(), kMaxPendingFrames);
+  EXPECT_EQ(timing_details.size(), kFramesToSubmit);
+
+  // When OnBeginFrame finally fires with all accumulated timing details,
+  // pending_frames_ should be drained and evicted manual frames must not
+  // pollute the expected display time EMA.
+  EXPECT_CALL(*video_frame_provider_, OnFramePresented(_, _, _))
+      .Times(AnyNumber());
+  EXPECT_CALL(*video_frame_provider_, UpdateCurrentFrame(_, _))
+      .WillOnce(Return(false));
+  EXPECT_CALL(*sink_, DidNotProduceFrame(_));
+
+  viz::BeginFrameArgs args = begin_frame_source_->CreateBeginFrameArgs(
+      BEGINFRAME_FROM_HERE, now_src_.get());
+  OnBeginFrame(args, timing_details, Vector<viz::ReturnedResource>());
+  DrainMainThread();
+
+  EXPECT_EQ(PendingFramesSize(), 0u);
+  EXPECT_EQ(submitter_->GetExpectedDisplayTime(), std::nullopt);
+}
+
+// Uses MOCK_TIME so base::TimeTicks::Now() is controlled for display-time and
+// vsync tests. Friendship with VideoFrameSubmitter is not inherited from the
+// base fixture, so this derived type remains a friend in
+// video_frame_submitter.h for SnapToNearestVsync / last_begin_frame_args_ test
+// hooks.
+class VideoFrameSubmitterMockTimeTest : public VideoFrameSubmitterTest {
+ public:
+  VideoFrameSubmitterMockTimeTest()
+      : VideoFrameSubmitterTest(
+            base::test::TaskEnvironment::TimeSource::MOCK_TIME) {}
+
+  base::TimeTicks SnapToNearestVsync(base::TimeTicks estimate) {
+    return submitter_->SnapToNearestVsync(estimate);
+  }
+  void SetLastBeginFrameArgs(const viz::BeginFrameArgs& args) {
+    submitter_->last_begin_frame_args_ = args;
+  }
+};
+
+// Before any frame has been presented, the EMEA is uninitialised and the
+// method must return nullopt rather than a bogus estimate.
+TEST_F(VideoFrameSubmitterMockTimeTest,
+       GetExpectedDisplayTimeReturnsNulloptInitially) {
+  EXPECT_EQ(submitter_->GetExpectedDisplayTime(), std::nullopt);
+}
+
+// Validates that GetExpectedDisplayTime() returns a vsync-snapped estimate
+// based on the observed receive-to-present timing.
+TEST_F(VideoFrameSubmitterMockTimeTest,
+       GetExpectedDisplayTimeReturnsAdaptiveEstimateAfterFeedback) {
+  EXPECT_CALL(*sink_, SetNeedsBeginFrame(true));
+  submitter_->StartRendering();
+  DrainMainThread();
+
+  uint32_t submitted_token = 0;
+  EXPECT_CALL(*video_frame_provider_, UpdateCurrentFrame(_, _))
+      .WillOnce(Return(true));
+  EXPECT_CALL(*video_frame_provider_, OnFramePresented).Times(1);
+
+  EXPECT_GET_PUT_FRAME();
+  EXPECT_CALL(*sink_, DoSubmitCompositorFrame(_, _))
+      .WillOnce([&submitted_token](const viz::LocalSurfaceId&,
+                                   viz::CompositorFrame* frame) {
+        submitted_token = frame->metadata.frame_token;
+      });
+  EXPECT_CALL(*resource_provider_, AppendQuads(_, _, _, _));
+  EXPECT_CALL(*resource_provider_, PrepareSendToParent(_));
+  EXPECT_CALL(*resource_provider_, ReleaseFrameResources());
+
+  auto args = begin_frame_source_->CreateBeginFrameArgs(BEGINFRAME_FROM_HERE,
+                                                        now_src_.get());
+  OnBeginFrame(args, HashMap<uint32_t, viz::FrameTimingDetails>(),
+               Vector<viz::ReturnedResource>());
+  DrainMainThread();
+
+  // Provide presentation feedback with a known receive-to-present delta.
+  constexpr base::TimeDelta kReceiveToPresent = base::Milliseconds(8);
+  const base::TimeTicks receive_time =
+      base::TimeTicks() + base::Milliseconds(100);
+  const base::TimeTicks present_time = receive_time + kReceiveToPresent;
+
+  HashMap<uint32_t, viz::FrameTimingDetails> timing_details;
+  viz::FrameTimingDetails details;
+  details.received_compositor_frame_timestamp = receive_time;
+  details.presentation_feedback.timestamp = present_time;
+  details.presentation_feedback.flags =
+      gfx::PresentationFeedback::kHWCompletion;
+  timing_details.Set(submitted_token, details);
+
+  EXPECT_CALL(*video_frame_provider_, UpdateCurrentFrame(_, _))
+      .WillOnce(Return(false));
+  EXPECT_CALL(*sink_, DidNotProduceFrame(_));
+
+  // Sync now_src_ to base::TimeTicks::Now() so that args2.frame_time equals
+  // Now(), making offset = kReceiveToPresent and the expected snap
+  // deterministic.
+  now_src_->SetNowTicks(base::TimeTicks::Now());
+  auto args2 = begin_frame_source_->CreateBeginFrameArgs(BEGINFRAME_FROM_HERE,
+                                                         now_src_.get());
+  OnBeginFrame(args2, timing_details, Vector<viz::ReturnedResource>());
+  DrainMainThread();
+
+  auto expected = submitter_->GetExpectedDisplayTime();
+  ASSERT_TRUE(expected.has_value());
+  // kReceiveToPresent (8ms) < half of DefaultInterval (~8.33ms), so the raw
+  // estimate rounds to the same BeginFrame boundary as args2.frame_time (snap
+  // to nearest on the vsync grid).
+  EXPECT_EQ(expected.value(), args2.frame_time);
+  // EMA comes only from (presentation_time - receive_time) in feedback, not
+  // from deadline_max. deadline_max is only the pre-EMA default for the trace
+  // field |frame_expected_display_time|; GetExpectedDisplayTime() is nullopt
+  // until EMA is initialized, then uses Now()+EMA (snapped)—so it must not
+  // coincide with deadline_max here.
+  const base::TimeTicks deadline_max_for_args2 =
+      args2.frame_time + 2 * args2.interval;
+  EXPECT_NE(expected.value(), deadline_max_for_args2);
+}
+
+// SnapToNearestVsync returns the estimate unchanged when no valid BeginFrame
+// has been received (default interval is -1µs, not positive).
+TEST_F(VideoFrameSubmitterMockTimeTest,
+       SnapToNearestVsync_UnknownIntervalReturnsEstimateUnchanged) {
+  const base::TimeTicks estimate = base::TimeTicks() + base::Milliseconds(42);
+  EXPECT_EQ(SnapToNearestVsync(estimate), estimate);
+}
+
+// An estimate halfway between two boundaries rounds to the upper boundary
+// (std::llround half-away-from-zero).
+TEST_F(VideoFrameSubmitterMockTimeTest,
+       SnapToNearestVsync_MidpointRoundsToUpperBoundary) {
+  const base::TimeDelta kInterval = base::Milliseconds(16);
+  const base::TimeTicks kPhase = base::TimeTicks() + base::Milliseconds(100);
+  SetLastBeginFrameArgs(viz::BeginFrameArgs::Create(
+      BEGINFRAME_FROM_HERE, 1u, 1u, kPhase, kPhase + kInterval, kInterval,
+      viz::BeginFrameArgs::NORMAL));
+
+  EXPECT_EQ(SnapToNearestVsync(kPhase + kInterval / 2), kPhase + kInterval);
+}
+
+// An estimate before the phase snaps to the nearest boundary (here, kPhase).
+TEST_F(VideoFrameSubmitterMockTimeTest,
+       SnapToNearestVsync_EstimateBeforePhaseSnapsToNearestBoundary) {
+  const base::TimeDelta kInterval = base::Milliseconds(16);
+  const base::TimeTicks kPhase = base::TimeTicks() + base::Milliseconds(100);
+  SetLastBeginFrameArgs(viz::BeginFrameArgs::Create(
+      BEGINFRAME_FROM_HERE, 1u, 1u, kPhase, kPhase + kInterval, kInterval,
+      viz::BeginFrameArgs::NORMAL));
+
+  EXPECT_EQ(SnapToNearestVsync(kPhase - base::Milliseconds(1)), kPhase);
+}
+
+// An estimate that falls exactly on a vsync boundary is returned as-is.
+TEST_F(VideoFrameSubmitterMockTimeTest,
+       SnapToNearestVsync_ExactBoundaryReturnedUnchanged) {
+  const base::TimeDelta kInterval = base::Milliseconds(16);
+  const base::TimeTicks kPhase = base::TimeTicks() + base::Milliseconds(100);
+  SetLastBeginFrameArgs(viz::BeginFrameArgs::Create(
+      BEGINFRAME_FROM_HERE, 1u, 1u, kPhase, kPhase + kInterval, kInterval,
+      viz::BeginFrameArgs::NORMAL));
+
+  const base::TimeTicks on_boundary = kPhase + 2 * kInterval;
+  EXPECT_EQ(SnapToNearestVsync(on_boundary), on_boundary);
+}
+
+// ε past an exact boundary still maps to that boundary under snap-to-nearest
+// (contrast with strict ceiling, which would add a full interval).
+TEST_F(VideoFrameSubmitterMockTimeTest,
+       SnapToNearestVsync_JustPastBoundaryStaysOnBoundary) {
+  const base::TimeDelta kInterval = base::Milliseconds(16);
+  const base::TimeTicks kPhase = base::TimeTicks() + base::Milliseconds(100);
+  SetLastBeginFrameArgs(viz::BeginFrameArgs::Create(
+      BEGINFRAME_FROM_HERE, 1u, 1u, kPhase, kPhase + kInterval, kInterval,
+      viz::BeginFrameArgs::NORMAL));
+
+  const base::TimeTicks kBoundary = kPhase + kInterval;
+  const base::TimeTicks estimate = kBoundary + base::Microseconds(1);
+
+  EXPECT_EQ(SnapToNearestVsync(estimate), kBoundary);
 }
 
 }  // namespace blink

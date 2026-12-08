@@ -19,16 +19,17 @@
 #include "chrome/browser/lens/core/mojom/overlay_object.mojom.h"
 #include "chrome/browser/lens/core/mojom/text.mojom.h"
 #include "chrome/browser/ui/lens/lens_overlay_gen204_controller.h"
+#include "chrome/browser/ui/lens/lens_overlay_query_controller_types.h"
 #include "components/endpoint_fetcher/endpoint_fetcher.h"
 #include "components/lens/lens_overlay_invocation_source.h"
 #include "components/lens/lens_overlay_mime_type.h"
 #include "components/lens/lens_overlay_request_id_generator.h"
+#include "components/lens/lens_upload_chunker.h"
 #include "components/lens/proto/server/lens_overlay_response.pb.h"
 #include "components/lens/ref_counted_lens_overlay_client_logs.h"
 #include "services/network/public/cpp/simple_url_loader.h"
 #include "third_party/lens_server_proto/lens_overlay_client_context.pb.h"
 #include "third_party/lens_server_proto/lens_overlay_cluster_info.pb.h"
-#include "third_party/lens_server_proto/lens_overlay_selection_type.pb.h"
 #include "third_party/lens_server_proto/lens_overlay_server.pb.h"
 #include "third_party/lens_server_proto/lens_overlay_service_deps.pb.h"
 #include "third_party/lens_server_proto/lens_overlay_visual_search_interaction_data.pb.h"
@@ -50,42 +51,11 @@ namespace lens {
 class ImageCrop;
 class ImageData;
 class LensComposeboxController;
+enum LensOverlaySelectionType : int;
 struct ImageCropAndBitmap;
 
-// Data struct representing content data to be sent to the Lens server.
-struct PageContent {
-  PageContent();
-  PageContent(std::vector<uint8_t> bytes, lens::MimeType content_type);
-  PageContent(const PageContent& other);
-  ~PageContent();
-
- public:
-  std::vector<uint8_t> bytes_;
-  lens::MimeType content_type_;
-};
-
-// Callback type alias for the lens overlay full image response.
-using LensOverlayFullImageResponseCallback =
-    base::RepeatingCallback<void(std::vector<lens::mojom::OverlayObjectPtr>,
-                                 lens::mojom::TextPtr,
-                                 bool)>;
-// Callback type alias for the lens overlay url response.
-using LensOverlayUrlResponseCallback =
-    base::RepeatingCallback<void(lens::proto::LensOverlayUrlResponse)>;
-// Callback type alias for the lens overlay interaction response.
-using LensOverlayInteractionResponseCallback =
-    base::RepeatingCallback<void(lens::mojom::TextPtr)>;
-// Callback type alias for the thumbnail image creation.
-using LensOverlayThumbnailCreatedCallback =
-    base::RepeatingCallback<void(const std::string&, const SkBitmap&)>;
-// Callback type alias for the OAuth headers created.
-using OAuthHeadersCreatedCallback =
-    base::OnceCallback<void(std::vector<std::string>)>;
-using UploadProgressCallback =
-    base::RepeatingCallback<void(uint64_t position, uint64_t total)>;
-
 // Manages queries on behalf of a Lens overlay.
-class LensOverlayQueryController {
+class LensOverlayQueryController : public lens::LensUploadChunker::Delegate {
  public:
   LensOverlayQueryController(
       LensOverlayFullImageResponseCallback full_image_callback,
@@ -99,7 +69,7 @@ class LensOverlayQueryController {
       lens::LensOverlayInvocationSource invocation_source,
       bool use_dark_mode,
       lens::LensOverlayGen204Controller* gen204_controller);
-  virtual ~LensOverlayQueryController();
+  ~LensOverlayQueryController() override;
 
   // Starts a query flow by sending a request to Lens using the screenshot,
   // returning the response to the full image callback. Should be called
@@ -107,6 +77,7 @@ class LensOverlayQueryController {
   // testing.
   virtual void StartQueryFlow(
       const SkBitmap& screenshot,
+      const SkBitmap& initial_image,
       GURL page_url,
       std::optional<std::string> page_title,
       std::vector<lens::mojom::CenterRotatedBoxPtr> significant_region_boxes,
@@ -199,7 +170,9 @@ class LensOverlayQueryController {
       lens::mojom::SemanticEvent event);
 
   bool IsPageContentUploadInProgress() const {
-    return page_content_endpoint_fetcher_.get() != nullptr;
+    return page_content_request_in_progress_ ||
+           page_content_endpoint_fetcher_.get() != nullptr ||
+           upload_chunker_.get() != nullptr;
   }
 
   // Returns whether the query controller is off.
@@ -215,9 +188,7 @@ class LensOverlayQueryController {
   uint64_t gen204_id() const { return gen204_id_; }
 
   // Returns the search session id for the current query flow.
-  std::string search_session_id() const {
-    return cluster_info_->search_session_id();
-  }
+  virtual std::string search_session_id() const;
 
   // Testing method to reset the cluster info state.
   void ResetRequestClusterInfoStateForTesting();
@@ -230,10 +201,15 @@ class LensOverlayQueryController {
   // Returns the latest visual search interaction data sent to the server.
   // This does not take into account whether the selection was cleared by the
   // user.
-  std::optional<lens::LensOverlayVisualSearchInteractionData>
-  GetVisualSearchInteractionData() {
-    return visual_search_interaction_data_;
-  }
+  virtual std::optional<lens::LensOverlayVisualSearchInteractionData>
+  GetVisualSearchInteractionData();
+
+  // Updates the request id based on the given update mode and returns the
+  // request id proto. Also updates the suggest signals with the new request id
+  // and runs the suggest inputs callback.
+  virtual std::unique_ptr<lens::LensOverlayRequestId> GetNextRequestId(
+      lens::RequestIdUpdateMode update_mode,
+      lens::LensOverlayRequestId::MediaType media_type);
 
   // After this is called, for the remainder of the current session, requests do
   // not need to check prefs for whether the user has granted permissions
@@ -299,17 +275,17 @@ class LensOverlayQueryController {
       lens::mojom::SemanticEvent event,
       std::optional<lens::LensOverlayRequestId> request_id);
 
-  // Updates the request id based on the given update mode and returns the
-  // request id proto. Also updates the suggest signals with the new request id
-  // and runs the suggest inputs callback.
-  std::unique_ptr<lens::LensOverlayRequestId> GetNextRequestId(
-      lens::RequestIdUpdateMode update_mode,
-      lens::LensOverlayRequestId::MediaType media_type);
-
   // Updates the suggest inputs with the feature params and latest cluster info
   // response, then runs the callback. The request id in the suggest inputs will
   // if the parameter is not null.
   virtual void RunSuggestInputsCallback();
+
+  // Fetches the OAuth headers and calls the callback with the headers. If the
+  // OAuth cannot be retrieve (like if the user is not logged in), the callback
+  // will be called with an empty vector. Returns the access token fetcher
+  // making the request so it can be kept alive.
+  virtual std::unique_ptr<signin::PrimaryAccountAccessTokenFetcher>
+  CreateOAuthHeadersAndContinue(OAuthHeadersCreatedCallback callback);
 
   // The callback for full image requests, including upon query flow start
   // and interaction retries.
@@ -328,6 +304,21 @@ class LensOverlayQueryController {
   UploadProgressCallback page_content_upload_progress_callback_;
 
  private:
+  // lens::LensUploadChunker::Delegate:
+  void UploadChunk(
+      const lens::LensOverlayUploadChunkRequest& request,
+      base::RepeatingCallback<void(uint64_t position, uint64_t total)>
+          progress_callback,
+      base::OnceCallback<
+          void(std::unique_ptr<endpoint_fetcher::EndpointResponse>)>
+          completion_callback) override;
+  void OnPageContentPayloadReady(const lens::LensOverlayRequestId& request_id,
+                                 lens::Payload payload) override;
+  void OnChunkUploadError(
+      lens::LensUploadChunker::ErrorType error_type) override;
+  void OnUploadProgress(uint64_t position, uint64_t total) override;
+  lens::LensOverlayClientContext GetClientContext() override;
+
   enum class QueryControllerState {
     // StartQueryFlow has not been called and the query controller is
     // inactive.
@@ -400,6 +391,7 @@ class LensOverlayQueryController {
   // tried, just without the server session id.
   void ClusterInfoFetchResponseHandler(
       base::TimeTicks query_start_time,
+      std::vector<std::string> request_headers,
       std::unique_ptr<endpoint_fetcher::EndpointResponse> response);
 
   // Processes the screenshot and fetches a full image request.
@@ -458,29 +450,9 @@ class LensOverlayQueryController {
   // then sends the request.
   void PrepareAndFetchPageContentRequest();
 
-  // Creates chunk upload requests for the given chunks.
-  void PrepareAndFetchUploadChunkRequests(lens::LensOverlayRequestId request_id,
-                                          std::vector<std::string> chunks);
-
-  // Performs the chunk upload requests.
-  void PrepareAndFetchUploadChunkRequestsPart2(
-      std::vector<std::string> headers);
-
-  // Retries the upload chunks with the given ids.
-  void RetryUploadChunkRequests(
-      const google::protobuf::RepeatedField<int64_t>& chunk_ids,
-      std::vector<std::string> headers);
-
-  // Performs the chunk upload request with the given index.
-  void FetchUploadChunkRequest(size_t chunk_request_index);
-
-  // Handles the endpoint fetch response for chunk upload requests. When a
-  // response is received for the last chunk, initiates the page content
-  // request.
-  void UploadChunkResponseHandler(
-      lens::LensOverlayRequestId request_id,
-      size_t total_chunks,
-      std::unique_ptr<endpoint_fetcher::EndpointResponse> response);
+  // Starts the chunked upload flow after OAuth headers are fetched.
+  void StartChunkedUpload(lens::LensOverlayRequestId request_id,
+                          std::vector<std::string> headers);
 
   // Creates the PageContentRequest that is sent to the server and performs the
   // request. Prefer to use PrepareAndFetchPageContentRequest() directly since
@@ -515,11 +487,6 @@ class LensOverlayQueryController {
   // Handles the prgress of the page content upload request.
   void PageContentUploadProgressHandler(uint64_t position, uint64_t total);
 
-  // Handles the progress of chunk upload requests by calculating the total
-  // progress across all chunks.
-  void UploadChunkProgressHandler(size_t chunk_request_index,
-                                  uint64_t position,
-                                  uint64_t total);
 
   // Marks that the page content upload is no longer in progress and sends the
   // pending contextual query.
@@ -629,7 +596,7 @@ class LensOverlayQueryController {
       lens::LensOverlayServerRequest* request,
       std::vector<std::string>* request_headers,
       base::TimeDelta timeout,
-      base::OnceCallback<
+      base::RepeatingCallback<
           void(std::unique_ptr<endpoint_fetcher::EndpointFetcher>)>
           fetcher_created_callback,
       endpoint_fetcher::EndpointFetcherCallback response_received_callback,
@@ -643,22 +610,31 @@ class LensOverlayQueryController {
       std::string request_string,
       std::vector<std::string>* request_headers,
       base::TimeDelta timeout,
-      base::OnceCallback<
+      base::RepeatingCallback<
           void(std::unique_ptr<endpoint_fetcher::EndpointFetcher>)>
           fetcher_created_callback,
       endpoint_fetcher::EndpointFetcherCallback response_received_callback,
       UploadProgressCallback upload_progress_callback,
       GURL fetch_url);
 
+  // Handles the response from a fetch request, retrying once without the
+  // Authorization header if identity delegation is enabled and the server
+  // returns HTTP 401.
+  void OnFetchResponseReceived(
+      std::string request_string,
+      std::vector<std::string> request_headers,
+      std::vector<std::string> cors_exempt_headers,
+      GURL fetch_url,
+      base::TimeDelta timeout,
+      base::RepeatingCallback<
+          void(std::unique_ptr<endpoint_fetcher::EndpointFetcher>)>
+          fetcher_created_callback,
+      endpoint_fetcher::EndpointFetcherCallback response_received_callback,
+      UploadProgressCallback upload_progress_callback,
+      std::unique_ptr<endpoint_fetcher::EndpointResponse> response);
+
   // Creates a client context proto to be attached to a server request.
   lens::LensOverlayClientContext CreateClientContext();
-
-  // Fetches the OAuth headers and calls the callback with the headers. If the
-  // OAuth cannot be retrieve (like if the user is not logged in), the callback
-  // will be called with an empty vector. Returns the access token fetcher
-  // making the request so it can be kept alive.
-  std::unique_ptr<signin::PrimaryAccountAccessTokenFetcher>
-  CreateOAuthHeadersAndContinue(OAuthHeadersCreatedCallback callback);
 
   // Builds the LensOverlayVisualSearchInteractionData proto from the given
   // parameters.
@@ -729,6 +705,11 @@ class LensOverlayQueryController {
 
   // The original screenshot image.
   SkBitmap original_screenshot_;
+
+  // Screenshot to be sent for the initial query, which may differ from
+  // `original_screenshot_` during the non-blocking context menu image search
+  // flow.
+  SkBitmap initial_image_;
 
   // The dimensions of the resized bitmap. Needed in case geometry needs to be
   // recaclulated. For example, in the case of translated words.
@@ -852,6 +833,8 @@ class LensOverlayQueryController {
   // The endpoint fetchers used for the chunk upload requests.
   std::vector<std::unique_ptr<endpoint_fetcher::EndpointFetcher>>
       chunk_upload_endpoint_fetchers_;
+  // Headers to be sent with each upload chunk request.
+  std::vector<std::string> pending_upload_chunk_headers_;
 
   // Task runner used to compress page content bytes on a separate thread.
   scoped_refptr<base::TaskRunner> compression_task_runner_;
@@ -867,30 +850,6 @@ class LensOverlayQueryController {
   // because it is assumed this request will finish, never need to be
   // cancelled, and all other tasks will wait on it if needed.
   std::unique_ptr<base::CancelableTaskTracker> encoding_task_tracker_;
-
-  // Upload chunk requests being sent.
-  std::vector<lens::LensOverlayUploadChunkRequest>
-      pending_upload_chunk_requests_;
-
-  // Headers to be sent with each upload chunk request.
-  std::vector<std::string> pending_upload_chunk_headers_;
-
-  // Number of upload chunk responses expected. Set to
-  // pending_upload_chunk_requests_.size() when starting to send requests, and
-  // decremented each time a request receives a response.
-  size_t remaining_upload_chunk_responses_;
-
-  // The sequence ID for the upload chunk requests that were last started. Used
-  // to verify that the responses received correspond to the latest upload.
-  int upload_chunk_sequence_id;
-
-  // A copy of the page content request being sent, in case it needs to be
-  // resent.
-  lens::LensOverlayServerRequest pending_page_content_request_;
-
-  // Number of times to retry after receiving a missing chunks error. If this
-  // happens when the value is zero, proceed without attempting to resend.
-  size_t remaining_chunk_retries;
 
   // The current suggest inputs. The fields in this proto are updated
   // whenever new data is available (i.e. after an objects or interaction
@@ -912,18 +871,17 @@ class LensOverlayQueryController {
 
   const raw_ptr<Profile> profile_;
 
-  // The data of the content the user is viewing. Owned by
-  // LensOverlayController. Will be empty if no data to the underlying page
-  // could be provided.
-  base::raw_span<const PageContent> underlying_page_contents_;
+  // The data of the content the user is viewing. Will be empty if no data to
+  // the underlying page could be provided.
+  std::vector<PageContent> underlying_page_contents_;
 
   // The primary content type the underlying_page_contents_ is associated with.
   // This MimeType is used for generating the request type and vit param.
   lens::MimeType primary_content_type_;
 
-  // A span of text that represents a part of the content held in underlying
-  // content bytes.
-  base::raw_span<const std::u16string> partial_content_;
+  // Text that represents a part of the content held in underlying content
+  // bytes.
+  std::vector<std::u16string> partial_content_;
 
   // Whether or not the parent interaction query has been sent. This should
   // always be the first interaction in a query flow.
@@ -932,15 +890,8 @@ class LensOverlayQueryController {
   // Whether or not a page content upload request is in progress.
   bool page_content_request_in_progress_ = false;
 
-  // Whether or not the upload is being chunked.
-  bool chunk_upload_in_progress_ = false;
-
-  // True if a page content upload is being retried due to missing chunk errors.
-  bool retrying_page_content_upload_ = false;
-
-  // Stores the last reported upload progress position for each chunk, indexed
-  // by chunk id.
-  std::vector<size_t> chunk_progress;
+  // Chunker helper for uploading large page contents (like PDFs).
+  std::unique_ptr<lens::LensUploadChunker> upload_chunker_;
 
   // The sum of the last reported upload progress position of each chunk.
   size_t total_chunk_progress_ = 0;
@@ -1006,6 +957,10 @@ class LensOverlayQueryController {
   // not need to check prefs for whether the user has granted permissions
   // permanently.
   bool has_permission_for_session_ = false;
+
+  // True if the session is in a flow requiring restricted uploads (e.g. image
+  // context menu search).
+  bool initial_query_restricted_ = false;
 
   base::WeakPtrFactory<LensOverlayQueryController> weak_ptr_factory_{this};
 };

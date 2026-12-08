@@ -6,7 +6,6 @@
 #define UI_GTK_GTK_UI_H_
 
 #include <array>
-#include <map>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -36,8 +35,6 @@ typedef struct _GtkSettings GtkSettings;
 typedef struct _GtkStyle GtkStyle;
 
 namespace gtk {
-using ColorMap = std::map<int, SkColor>;
-
 class GtkKeyBindingsHandler;
 class NativeThemeGtk;
 class OsSettingsProviderGtk;
@@ -92,6 +89,7 @@ class GtkUi : public ui::LinuxUiAndTheme {
   bool PrimaryPasteEnabled() const override;
   int GetWindowDragThresholdPx() const override;
   std::vector<std::string> GetCmdLineFlagsForCopy() const override;
+  void SetShutdownCb(base::OnceClosure shutdown_cb) override;
 
   // ui::LinuxUiTheme:
   ui::NativeTheme* GetNativeTheme() const override;
@@ -104,9 +102,12 @@ class GtkUi : public ui::LinuxUiAndTheme {
   void GetInactiveSelectionFgColor(SkColor* color) const override;
   bool PreferDarkTheme() const override;
   void SetDarkTheme(bool dark) override;
+  void SetColorScheme(std::optional<bool> prefer_dark) override;
   void SetAccentColor(std::optional<SkColor> accent_color) override;
-  std::unique_ptr<ui::NavButtonProvider> CreateNavButtonProvider() override;
-  ui::WindowFrameProvider* GetWindowFrameProvider(bool solid_frame,
+  std::unique_ptr<ui::NavButtonProvider> CreateNavButtonProvider(
+      ui::FrameType type) override;
+  ui::WindowFrameProvider* GetWindowFrameProvider(ui::FrameType type,
+                                                  bool solid_frame,
                                                   bool tiled,
                                                   bool maximized) override;
 
@@ -138,9 +139,6 @@ class GtkUi : public ui::LinuxUiAndTheme {
                          guint removed,
                          guint added);
 
-  // Loads all GTK-provided settings.
-  void LoadGtkValues();
-
   // Listen for scale factor changes on `monitor`.
   void TrackMonitor(GdkMonitor* monitor);
 
@@ -161,26 +159,6 @@ class GtkUi : public ui::LinuxUiAndTheme {
 
   raw_ptr<NativeThemeGtk> native_theme_;
 
-  // Colors calculated by LoadGtkValues() that are given to the
-  // caller while |use_gtk_| is true.
-  ColorMap colors_;
-
-  // Frame colors (and colors that depend on frame colors) when using
-  // Chrome-rendered borders and titlebar.
-  ColorMap custom_frame_colors_;
-
-  // Frame colors (and colors that depend on frame colors) when using
-  // system-rendered borders and titlebar.
-  ColorMap native_frame_colors_;
-
-  // Colors that we pass to Blink. These are generated each time the theme
-  // changes.
-  SkColor focus_ring_color_;
-  SkColor active_selection_bg_color_;
-  SkColor active_selection_fg_color_;
-  SkColor inactive_selection_bg_color_;
-  SkColor inactive_selection_fg_color_;
-
   std::optional<SkColor> accent_color_;
 
   std::optional<gfx::FontRenderParams> default_font_render_params_;
@@ -196,11 +174,13 @@ class GtkUi : public ui::LinuxUiAndTheme {
 
   // Paints a native window frame.  Typically only one of these will be
   // non-null.  The exception is when the user starts or stops their compositor
-  // while Chrome is running.  This 3D array is indexed first by whether the
-  // frame is translucent (0) or solid(1), then by whether the frame is normal
-  // (0) or tiled (1), then by whether the frame is maximized (0) or not (1).
+  // while Chrome is running.  This 4D array is indexed by
+  // [type][solid_frame][tiled][maximized].
   std::array<
-      std::array<std::array<std::unique_ptr<ui::WindowFrameProvider>, 2>, 2>,
+      std::array<
+          std::array<std::array<std::unique_ptr<ui::WindowFrameProvider>, 2>,
+                     2>,
+          2>,
       2>
       frame_providers_;
 

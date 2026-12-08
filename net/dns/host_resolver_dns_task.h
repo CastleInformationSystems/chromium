@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "base/containers/circular_deque.h"
+#include "base/containers/unique_ptr_adapters.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/safe_ref.h"
 #include "base/memory/weak_ptr.h"
@@ -20,9 +21,12 @@
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "base/values.h"
+#include "net/base/ech_mode.h"
 #include "net/base/ip_endpoint.h"
 #include "net/base/net_export.h"
+#include "net/base/network_handle.h"
 #include "net/base/request_priority.h"
+#include "net/dns/dns_transaction.h"
 #include "net/dns/host_resolver.h"
 #include "net/dns/httpssvc_metrics.h"
 #include "net/dns/public/secure_dns_mode.h"
@@ -32,7 +36,6 @@
 namespace net {
 
 class DnsClient;
-class DnsTransaction;
 class DnsResponse;
 class HostResolverInternalResult;
 class HostResolverInternalErrorResult;
@@ -44,11 +47,14 @@ class HostResolverInternalErrorResult;
 class NET_EXPORT_PRIVATE HostResolverDnsTask final {
  public:
   using Results = std::set<std::unique_ptr<HostResolverInternalResult>>;
-  using ResultRefs = std::set<const HostResolverInternalResult*>;
+  using ResultRefs =
+      std::set<raw_ptr<const HostResolverInternalResult, DanglingUntriaged>>;
 
   // Represents a single transaction results.
-  struct SingleTransactionResults {
-    SingleTransactionResults(DnsQueryType query_type, ResultRefs results);
+  struct NET_EXPORT_PRIVATE SingleTransactionResults {
+    SingleTransactionResults(DnsQueryType query_type,
+                             ResultRefs results,
+                             bool received_response);
     ~SingleTransactionResults();
 
     SingleTransactionResults(SingleTransactionResults&&);
@@ -60,26 +66,32 @@ class NET_EXPORT_PRIVATE HostResolverDnsTask final {
 
     DnsQueryType query_type;
     ResultRefs results;
+    // False when the transaction failed without receiving a valid DNS response,
+    // e.g. when an empty response was synthesized after a network error.
+    bool received_response;
   };
 
   class Delegate {
    public:
-    virtual void OnDnsTaskComplete(base::TimeTicks start_time,
-                                   bool allow_fallback,
-                                   Results results,
-                                   bool secure) = 0;
+    virtual void OnDnsTaskComplete(
+        base::TimeTicks start_time,
+        bool allow_fallback,
+        Results results,
+        DnsTransactionFactory::AttemptMode attempt_mode) = 0;
 
-    // Called when one transaction completes successfully, or one more
-    // transactions get cancelled, but only if more transactions are
-    // needed. If no more transactions are needed, expect `OnDnsTaskComplete()`
-    // to be called instead. `single_transaction_results` is passed only when
-    // one transaction completes successfully.
+    // Called when a transaction completes (successfully or with a non-fatal
+    // address failure), or when one or more transactions get cancelled, but
+    // only if more transactions are needed. If no more transactions are
+    // needed, expect `OnDnsTaskComplete()` to be called instead.
+    // `single_transaction_results` is passed when a transaction completes
+    // (with empty `results` on non-fatal address failure), and is
+    // `std::nullopt` when transactions are cancelled.
     virtual void OnIntermediateTransactionsComplete(
         std::optional<SingleTransactionResults> single_transaction_results) = 0;
 
     virtual RequestPriority priority() const = 0;
 
-    virtual bool IsHappyEyeballsV3Enabled() const = 0;
+    virtual bool ShouldSortTransactionsIndividually() const = 0;
 
     virtual void AddTransactionTimeQueued(base::TimeDelta time_queued) = 0;
 
@@ -93,8 +105,9 @@ class NET_EXPORT_PRIVATE HostResolverDnsTask final {
                       NetworkAnonymizationKey anonymization_key,
                       DnsQueryTypeSet query_types,
                       ResolveContext* resolve_context,
-                      bool secure,
+                      DnsTransactionFactory::AttemptMode attempt_mode,
                       SecureDnsMode secure_dns_mode,
+                      handles::NetworkHandle target_network,
                       Delegate* delegate,
                       const NetLogWithSource& job_net_log,
                       const base::TickClock* tick_clock,
@@ -113,21 +126,61 @@ class NET_EXPORT_PRIVATE HostResolverDnsTask final {
     return base::checked_cast<int>(transactions_in_progress_.size());
   }
 
-  bool secure() const { return secure_; }
+  bool secure() const {
+    switch (attempt_mode_) {
+      case DnsTransactionFactory::AttemptMode::kHttp:
+        return true;
+      case DnsTransactionFactory::AttemptMode::kClassic:
+      case DnsTransactionFactory::AttemptMode::kPlatform:
+        return false;
+    }
+  }
 
   bool https_disabled() const { return https_disabled_; }
 
   void StartNextTransaction();
 
+  // Returns the DoH resolution details (such as connection protocol and
+  // session source) for this task, if DoH was used. Returns std::nullopt
+  // otherwise. If multiple transactions (e.g., A, AAAA, HTTPS) are executed
+  // concurrently, this retains the details from the first successfully
+  // completed DoH transaction to prevent overwriting.
+  std::optional<DohResolutionDetails> GetDohResolutionDetails() const {
+    return doh_details_;
+  }
+
   base::WeakPtr<HostResolverDnsTask> AsWeakPtr() {
     return weak_ptr_factory_.GetWeakPtr();
   }
 
+  // Selects which non-fatal address transaction failure to retain when both
+  // address transactions fail. Keeps `existing` (the first failure) unless:
+  // - `existing` carries a TTL and `candidate` does not, preventing `HostCache`
+  //   from negatively caching a failure (e.g. `ERR_DNS_SORT_ERROR` from
+  //   `OnTransactionSorted()`) when the sibling transaction failed with an
+  //   uncacheable transient error (e.g. `ERR_DNS_SERVER_FAILURE`), or
+  // - both carry a TTL and `candidate` has a shorter TTL, to avoid caching the
+  //   failure for longer than the authoritative server intended.
+  static std::unique_ptr<HostResolverInternalErrorResult> SelectAddressFailure(
+      std::unique_ptr<HostResolverInternalErrorResult> existing,
+      std::unique_ptr<HostResolverInternalErrorResult> candidate);
+
+  // There are some complex circumstances when some in-progress transactions
+  // may be cancelled without cancelling the entire task. This trigger allows
+  // testing that logic can correctly respond to being cancelled, regardless of
+  // the reason for the cancellation.
+  void CancelInProgressTransactionsForTest();
+
  private:
   enum class TransactionErrorBehavior {
-    // Errors lead to task fallback (immediately unless another pending/started
+    // Errors lead to task failure (immediately unless another pending/started
     // transaction has the `kFatalOrEmpty` behavior).
-    kFallback,
+    kFailTask,
+
+    // Transaction errors are ignored if another address transaction resolves
+    // usable address results; otherwise they lead to task failure once all
+    // address transactions have finished.
+    kIgnoreIfOtherTransactionResolves,
 
     // Transaction errors are treated as if a NOERROR response were received,
     // allowing task success if other transactions complete successfully.
@@ -144,17 +197,27 @@ class NET_EXPORT_PRIVATE HostResolverDnsTask final {
   struct TransactionInfo {
     explicit TransactionInfo(DnsQueryType type,
                              TransactionErrorBehavior error_behavior =
-                                 TransactionErrorBehavior::kFallback);
+                                 TransactionErrorBehavior::kFailTask);
     ~TransactionInfo();
-
-    TransactionInfo(TransactionInfo&&);
-    TransactionInfo& operator=(TransactionInfo&&);
-
-    bool operator<(const TransactionInfo& other) const;
 
     DnsQueryType type;
     TransactionErrorBehavior error_behavior;
     std::unique_ptr<DnsTransaction> transaction;
+    // Set when a valid DNS response was received and its results extracted.
+    bool received_response = false;
+    base::WeakPtrFactory<TransactionInfo> weak_ptr_factory{this};
+  };
+
+  // Holds the TTL expiration timestamps for a failure result. Both clocks are
+  // tracked to match `HostResolverInternalResult` (which requires
+  // `timed_expiration` whenever `expiration` is set).
+  struct ExpirationTtls {
+    // Monotonic-clock expiration (`base::TimeTicks`), preferred for in-memory
+    // cache expiration checks as it is unaffected by system clock adjustments.
+    base::TimeTicks expiration;
+    // Wall-clock expiration (`base::Time`), used when serializing results (e.g.
+    // to NetLog or persistent cache storage).
+    base::Time timed_expiration;
   };
 
   base::DictValue NetLogDnsTaskCreationParams();
@@ -165,15 +228,22 @@ class NET_EXPORT_PRIVATE HostResolverDnsTask final {
 
   void PushTransactionsNeeded(DnsQueryTypeSet query_types);
 
-  void CreateAndStartTransaction(TransactionInfo transaction_info);
+  void CreateAndStartTransaction(
+      std::unique_ptr<TransactionInfo> transaction_info);
 
   void OnTimeout();
 
   // Called on completion of a `DnsTransaction`, but not necessarily completion
   // of all work for the individual transaction in this task (see
   // `OnTransactionsFinished()`).
+  //
+  // Takes the TransactionInfo reference as a WeakPtr only for added safety and
+  // conformity with similar code. Not expected to actually be possible for this
+  // callback to be called after cancellation of a transaction and deletion of
+  // the TransactionInfo because the info itself owns the DnsTransaction, which
+  // cancels the async call on destruction.
   void OnDnsTransactionComplete(
-      std::set<TransactionInfo>::iterator transaction_info_it,
+      base::WeakPtr<TransactionInfo> transaction_info_ptr,
       uint16_t request_port,
       int net_error,
       const DnsResponse* response);
@@ -182,15 +252,16 @@ class NET_EXPORT_PRIVATE HostResolverDnsTask final {
                                  const TransactionInfo& transaction_info,
                                  const DnsResponse* response);
 
-  void SortTransactionAndHandleResults(TransactionInfo transaction_info,
-                                       Results transaction_results);
-  void OnTransactionSorted(
-      std::set<TransactionInfo>::iterator transaction_info_it,
-      Results transaction_results,
-      bool success,
-      std::vector<IPEndPoint> sorted);
-  void HandleTransactionResults(TransactionInfo transaction_info,
-                                Results transaction_results);
+  void SortTransactionAndHandleResults(
+      std::unique_ptr<TransactionInfo> transaction_info,
+      Results transaction_results);
+  void OnTransactionSorted(base::WeakPtr<TransactionInfo> transaction_info_ptr,
+                           Results transaction_results,
+                           bool success,
+                           std::vector<IPEndPoint> sorted);
+  void HandleTransactionResults(
+      std::unique_ptr<TransactionInfo> transaction_info,
+      Results transaction_results);
 
   void OnTransactionsFinished(
       std::optional<SingleTransactionResults> single_transaction_results);
@@ -205,16 +276,33 @@ class NET_EXPORT_PRIVATE HostResolverDnsTask final {
 
   void CancelNonFatalTransactions();
 
+  bool HasSavedAddressResults() const;
+
+  static std::optional<ExpirationTtls> GetMinExpirations(
+      const Results& results);
+
+  // Creates an error result for `net_error` with the given optional TTL
+  // expiration timestamps.
+  std::unique_ptr<HostResolverInternalErrorResult> CreateFailureResult(
+      int net_error,
+      std::optional<ExpirationTtls> expiration_ttls) const;
+
+  void OnNonFatalAddressTransactionFailure(
+      std::unique_ptr<TransactionInfo> transaction_info,
+      int net_error,
+      std::optional<ExpirationTtls> expiration_ttls);
+
   void OnFailure(int net_error,
                  bool allow_fallback,
-                 const Results* base_results = nullptr);
+                 std::optional<ExpirationTtls> expiration_ttls);
   void OnDeferredFailure(bool allow_fallback = true);
 
   void OnSuccess(Results results);
 
-  // Returns whether any transactions left to finish are of a transaction type
-  // in `types`. Used for logging and starting the timeout timer (see
-  // MaybeStartTimeoutTimer()).
+  // Returns whether any queued or in-progress transactions are of a transaction
+  // type in `types` (returns false if no transactions remain at all). Used by
+  // `OnTransactionsFinished()` to check if any address transactions remain and
+  // by `MaybeStartTimeoutTimer()` to decide whether to start the timeout timer.
   bool AnyOfTypeTransactionsRemain(
       std::initializer_list<DnsQueryType> types) const;
 
@@ -229,27 +317,39 @@ class NET_EXPORT_PRIVATE HostResolverDnsTask final {
 
   base::SafeRef<ResolveContext> resolve_context_;
 
-  // Whether lookups in this DnsTask should occur using DoH or plaintext.
-  const bool secure_;
+  const DnsTransactionFactory::AttemptMode attempt_mode_;
   const SecureDnsMode secure_dns_mode_;
+
+  const handles::NetworkHandle target_network_ = handles::kInvalidNetworkHandle;
 
   // The listener to the results of this DnsTask.
   const raw_ptr<Delegate> delegate_;
   const NetLogWithSource net_log_;
 
   bool any_transaction_started_ = false;
-  base::circular_deque<TransactionInfo> transactions_needed_;
+  base::circular_deque<std::unique_ptr<TransactionInfo>> transactions_needed_;
   // Active transactions have iterators pointing to their entry in this set, so
   // individual entries should not be modified or removed until completion or
   // cancellation of the transaction.
-  std::set<TransactionInfo> transactions_in_progress_;
+  std::set<std::unique_ptr<TransactionInfo>, base::UniquePtrComparator>
+      transactions_in_progress_;
 
   // For histograms.
   base::TimeTicks a_record_end_time_;
   base::TimeTicks aaaa_record_end_time_;
+  base::TimeTicks https_record_end_time_;
 
   Results saved_results_;
+  // Set when the task is guaranteed to fail, but completion may need to wait
+  // for in-progress `kFatalOrEmpty` transactions to determine whether fallback
+  // should be disallowed.
   std::unique_ptr<HostResolverInternalErrorResult> deferred_failure_;
+  // Holds a non-`ERR_NAME_NOT_RESOLVED` failure from an address transaction
+  // while waiting to see if the sibling address transaction resolves usable
+  // endpoints. Kept separate from `saved_results_` (which `HostCache::Entry`
+  // requires to contain no real errors on task success) and from
+  // `deferred_failure_` (which cancels remaining non-fatal transactions).
+  std::unique_ptr<HostResolverInternalErrorResult> pending_address_failure_;
 
   const raw_ptr<const base::TickClock> tick_clock_;
   base::TimeTicks task_start_time_;
@@ -266,9 +366,16 @@ class NET_EXPORT_PRIVATE HostResolverDnsTask final {
   bool fallback_available_;
 
   const HostResolver::HttpsSvcbOptions https_svcb_options_;
+  const EchMode ech_mode_;
+
+  // If true, the task will wait for the pending HTTPS query and treat
+  // certain HTTPS query errors as fatal.
+  const bool https_svcb_required_;
 
   // Set to true when HTTPS query is disabled.
   bool https_disabled_ = false;
+
+  std::optional<DohResolutionDetails> doh_details_;
 
   base::WeakPtrFactory<HostResolverDnsTask> weak_ptr_factory_{this};
 };

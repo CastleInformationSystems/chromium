@@ -19,6 +19,7 @@
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 
+class SearchHandler;
 class TabSearchPageHandler;
 class TabSearchUI;
 
@@ -44,6 +45,8 @@ class TabSearchUI : public TopChromeWebUIController,
   // interface passing the pending receiver that will be internally bound.
   void BindInterface(
       mojo::PendingReceiver<tab_search::mojom::PageHandlerFactory> receiver);
+  void BindInterface(
+      mojo::PendingReceiver<tab_search::mojom::SearchHandler> receiver);
 
   void BeforeBubbleWidgetShowed();
 
@@ -64,9 +67,8 @@ class TabSearchUI : public TopChromeWebUIController,
       mojo::PendingRemote<tab_search::mojom::Page> page,
       mojo::PendingReceiver<tab_search::mojom::PageHandler> receiver) override;
 
-  bool ShowTabOrganizationFRE();
-
   std::unique_ptr<TabSearchPageHandler> page_handler_;
+  std::unique_ptr<SearchHandler> search_handler_;
 
   mojo::Receiver<tab_search::mojom::PageHandlerFactory> page_factory_receiver_{
       this};

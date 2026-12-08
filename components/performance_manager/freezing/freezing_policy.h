@@ -5,6 +5,7 @@
 #ifndef COMPONENTS_PERFORMANCE_MANAGER_FREEZING_FREEZING_POLICY_H_
 #define COMPONENTS_PERFORMANCE_MANAGER_FREEZING_FREEZING_POLICY_H_
 
+#include <cstdint>
 #include <deque>
 #include <map>
 #include <memory>
@@ -84,8 +85,21 @@ class FreezingPolicy : public PageNodeObserver,
     freezer_ = std::move(freezer);
   }
 
+  bool IsPeriodicUnfreezeTimerRunningForTesting(
+      const PageNode* page_node) const;
+
+  // Updates infinite-tab freezing state from a sampled available physical
+  // memory percentage (`[0, 100]`).
+  void UpdateStateFromAvailableMemoryPercentForTesting(
+      int available_memory_percent);
+
+  void StopMemoryCheckTimerForTesting() { memory_check_timer_.Stop(); }
+
   // Invoked freezing on battery saver is enabled or disabled.
   void ToggleFreezingOnBatterySaverMode(bool is_enabled);
+
+  // Invoked when tab freezing is enabled or disabled by user settings.
+  void SetFreezingEnabledByUser(bool enabled);
 
   // Add or remove a freezing vote for `page_node`. A browsing instance is
   // frozen if all its pages have a freezing vote and none have a
@@ -100,9 +114,20 @@ class FreezingPolicy : public PageNodeObserver,
   static freezing::CannotFreezeReasonSet CannotFreezeReasonsForType(
       FreezingPolicy::FreezingType type);
 
+ protected:
+  // Returns the Windows OS build number, or 0 on non-Windows platforms. Virtual
+  // for testing.
+  virtual uint32_t GetWindowsBuildVersion() const;
+
  private:
   FRIEND_TEST_ALL_PREFIXES(FreezingPolicyBatterySaverTest,
                            RecordFreezingEligibilityUKMForPageStatic);
+
+  enum class InfiniteTabFreezingStatus {
+    kInactive,
+    kActiveWithPeriodicUnfreezing,
+    kActiveWithoutPeriodicUnfreezing,
+  };
 
   class CanFreezePerTypeTracker;
 
@@ -120,7 +145,7 @@ class FreezingPolicy : public PageNodeObserver,
     // Pages that have frames in this browsing instance (typically only 1 page,
     // but may contain an unbounded amount of pages connected via opener
     // relationship).
-    base::flat_set<const PageNode*> pages;
+    base::flat_set<raw_ptr<const PageNode>> pages;
     // Highest CPU measurement for a group of same-origin frames/workers
     // associated with this browsing instance, over the last measurement period.
     // (1.0 = 100% of 1 core)
@@ -156,7 +181,7 @@ class FreezingPolicy : public PageNodeObserver,
   // (including `page_node`) are added to `connected_pages_out` if not nullptr.
   void UpdateFrozenState(
       const PageNode* page_node,
-      base::TimeTicks now = base::TimeTicks::Now(),
+      base::LiveTicks now = base::LiveTicks::Now(),
       base::flat_set<raw_ptr<const PageNode>>* connected_pages_out = nullptr);
 
   // Helper to add or remove a `CannotFreezeReason` for `page_node`.
@@ -190,7 +215,8 @@ class FreezingPolicy : public PageNodeObserver,
   void OnPageNotificationPermissionStatusChange(
       const PageNode* page_node,
       std::optional<blink::mojom::PermissionStatus> previous_status) override;
-  void OnMainFrameUrlChanged(const PageNode* page_node) override;
+  void OnMainFrameUrlChanged(const PageNode* page_node,
+                             const GURL& previous_url) override;
   void OnLoadingStateChanged(const PageNode* page_node,
                              PageNode::LoadingState previous_state) override;
 
@@ -235,7 +261,7 @@ class FreezingPolicy : public PageNodeObserver,
 
   // Invoked by the OptOutChecker when the opt-out policy for
   // `browser_context_id` changes.
-  void OnOptOutPolicyChanged(std::string_view browser_context_id);
+  void OnOptOutPolicyChanged(const base::UnguessableToken& browser_context_id);
 
   // Removes the last page from the most recently used list if needed, to keep
   // its size below the limit.
@@ -244,12 +270,23 @@ class FreezingPolicy : public PageNodeObserver,
   // Checks that the size of the most recently used list respects the limit.
   void CheckMostRecentlyUsedListSize();
 
+  // Returns true if a policy that uses periodic unfreezing is active.
+  bool IsPeriodicUnfreezingActive() const;
+
+  // Starts or stops the periodic unfreeze timer for `page_node` based on its
+  // eligibility and the active policies.
+  void UpdatePeriodicUnfreezeTimer(const PageNode* page_node,
+                                   base::LiveTicks now);
+
+  // Updates periodic unfreeze timers for all pages in the graph.
+  void UpdateAllPeriodicUnfreezeTimers(base::LiveTicks now);
+
   // Starts a timer to manage periodic unfreezing of a tab frozen for
   // `FreezingContext::kInfiniteTabs`. The timer is scheduled to invoke
   // OnPeriodicUnfreezeTimer() at the next time when the tab must be unfrozen or
   // re-frozen.
   void StartPeriodicUnfreezeTimer(const PageNode* page_node,
-                                  base::TimeTicks now);
+                                  base::LiveTicks now);
 
   // Method invoked when when it's time to unfreeze or re-freeze a tab frozen
   // for `FreezingContext::kInfiniteTabs`.
@@ -279,14 +316,29 @@ class FreezingPolicy : public PageNodeObserver,
 
   // Returns a random periodic unfreeze phase. Can be overridden in test to
   // eliminate randomness.
-  virtual base::TimeTicks GenerateRandomPeriodicUnfreezePhase() const;
+  virtual base::LiveTicks GenerateRandomPeriodicUnfreezePhase() const;
 
-  // Called when the memory pressure state of the system is updated. Triggers a
-  // policy-wide re-evaluation of page freezing.
-  void CheckMemoryPressureForFreezing();
+  // Returns true if `total_physical_memory` and the Windows OS build match the
+  // criteria for using the low-RAM enter and exit memory thresholds.
+  bool ShouldUseLowRamThresholds(base::ByteSize total_physical_memory) const;
+
+  // Periodically invoked by `memory_check_timer_` to sample available physical
+  // memory and update infinite-tab freezing state.
+  void CheckAvailableMemory();
+
+  // Computes the new `InfiniteTabFreezingStatus` from
+  // `available_memory_percent` (`[0, 100]`) and `total_physical_memory`, and
+  // updates policy state.
+  void UpdateStateFromAvailableMemoryPercent(
+      int available_memory_percent,
+      base::ByteSize total_physical_memory);
+
+  // Updates the cached infinite-tab freezing status and reconciles policy
+  // state.
+  void SetInfiniteTabFreezingStatus(InfiniteTabFreezingStatus status);
 
   // Triggers a re-evaluation of the frozen state for all pages in the graph.
-  void UpdateAllPagesFrozenState();
+  void UpdateAllPagesFrozenState(base::LiveTicks now);
 
   // Used to freeze pages.
   std::unique_ptr<Freezer> freezer_;
@@ -304,6 +356,9 @@ class FreezingPolicy : public PageNodeObserver,
   // Whether Battery Saver is currently active.
   bool is_battery_saver_active_ = false;
 
+  // Whether Tab Freezing is enabled by the user in settings.
+  bool is_freezing_enabled_by_user_ = true;
+
   // Measures cumulative CPU usage per group of frames/workers that belong to
   // the same [browsing instance, origin]. Engaged when the
   // "CPUMeasurementInFreezingPolicy" feature is enabled.
@@ -319,9 +374,6 @@ class FreezingPolicy : public PageNodeObserver,
   // cumulative measurements from `resource_usage_query_`.
   resource_attribution::CPUProportionTracker cpu_proportion_tracker_;
 
-  // Used to subsample the emission of UKM events.
-  base::MetricsSubSampler metrics_subsampler_;
-
   // List of most recently used hidden tabs. A tab becomes the most recently
   // used when it transitions from visible to hidden, or when it's created in a
   // hidden state.
@@ -333,9 +385,8 @@ class FreezingPolicy : public PageNodeObserver,
   // Timer to periodically check system memory.
   base::RepeatingTimer memory_check_timer_;
 
-  // True if the system is considered to be under memory pressure by our
-  // internal check.
-  bool is_under_memory_pressure_ = false;
+  // Current status of infinite-tabs freezing.
+  InfiniteTabFreezingStatus infinite_tab_freezing_status_;
 
   base::WeakPtrFactory<FreezingPolicy> weak_factory_{this};
 };

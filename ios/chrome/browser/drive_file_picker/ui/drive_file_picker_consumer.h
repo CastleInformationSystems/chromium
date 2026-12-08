@@ -16,7 +16,9 @@
 // Consumer interface for the Drive file picker.
 @protocol DriveFilePickerConsumer <NSObject>
 
-// Sets the consumer's selected user identity email.
+// Sets the consumer's selected user identity email. `selectedUserIdentityEmail`
+// corresponds to an account on the device that matches
+// `kRestrictAccountsToPatterns`.
 - (void)setSelectedUserIdentityEmail:(NSString*)selectedUserIdentityEmail;
 
 // Sets the title in the navigation bar to `title`.
@@ -100,6 +102,9 @@
 
 // Sets whether the file picker should let the user select multiple files.
 - (void)setAllowsMultipleSelection:(BOOL)allowsMultipleSelection;
+
+// Sets whether the Account button should be hidden.
+- (void)setAccountButtonHidden:(BOOL)hidden;
 
 @end
 

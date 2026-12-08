@@ -15,7 +15,6 @@
 #include "base/files/file_path.h"
 #include "base/functional/function_ref.h"
 #include "base/memory/ref_counted.h"
-#include "base/memory/scoped_refptr.h"
 
 namespace base {
 class CommandLine;
@@ -81,10 +80,10 @@ class TaskScheduler : public base::RefCountedThreadSafe<TaskScheduler> {
   struct TaskInfo {
     TaskInfo();
     TaskInfo(const TaskInfo&);
-    TaskInfo(TaskInfo&&);
+    TaskInfo(TaskInfo&&) noexcept;
     ~TaskInfo();
     TaskInfo& operator=(const TaskInfo&);
-    TaskInfo& operator=(TaskInfo&&);
+    TaskInfo& operator=(TaskInfo&&) noexcept;
 
     std::wstring name;
 

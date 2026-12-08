@@ -83,14 +83,14 @@ public class CustomTabCookiesFetcher extends CookiesFetcher {
         if (deletableFiles.isEmpty()) return;
         for (File deletableFile : deletableFiles) {
             if (!deletableFile.delete()) {
-                Log.e(TAG, "Failed to delete file: " + deletableFile);
+                Log.e(TAG, "Failed to delete file: %s", deletableFile);
             }
         }
     }
 
     @VisibleForTesting
     static List<File> getCctCookieFiles(File cookieDirectory) {
-        List<java.io.File> cctCookieFiles = new ArrayList<>();
+        List<File> cctCookieFiles = new ArrayList<>();
         if (!cookieDirectory.exists()) return cctCookieFiles;
 
         File[] cookieFiles = cookieDirectory.listFiles();

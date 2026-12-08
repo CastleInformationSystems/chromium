@@ -9,13 +9,12 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "build/build_config.h"
 #include "chrome/browser/password_manager/chrome_password_manager_client.h"
+#include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/password_manager/password_manager_interactive_test_base.h"
 #include "chrome/browser/password_manager/password_manager_test_util.h"
 #include "chrome/browser/password_manager/password_manager_uitest_util.h"
 #include "chrome/browser/password_manager/passwords_navigation_observer.h"
-#include "chrome/browser/password_manager/profile_password_store_factory.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/passwords/password_generation_popup_observer.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/test/base/in_process_browser_test.h"
@@ -23,14 +22,16 @@
 #include "components/autofill/content/browser/content_autofill_client.h"
 #include "components/autofill/content/browser/test_autofill_client_injector.h"
 #include "components/autofill/core/browser/foundations/test_autofill_client.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/password_manager/content/browser/content_password_manager_driver.h"
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/password_form_manager.h"
 #include "components/password_manager/core/browser/password_generation_frame_helper.h"
 #include "components/password_manager/core/browser/password_manager_util.h"
+#include "components/password_manager/core/browser/password_store/password_form_converters.h"
 #include "components/password_manager/core/browser/password_store/test_password_store.h"
+#include "components/password_manager/core/browser/password_string.h"
 #include "content/public/browser/render_view_host.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/web_contents.h"
@@ -41,7 +42,6 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/events/base_event_utils.h"
 #include "ui/events/keycodes/keyboard_codes.h"
-#include "ui/gfx/geometry/point_f.h"
 
 namespace {
 
@@ -171,9 +171,7 @@ class PasswordGenerationInteractiveTest
   }
 
   void NavigateToAndAcceptSuggestedPassword() {
-    // Cancel button is the first focusable element, hence two down button
-    // presses to reach the accept button.
-    SendKeyToPopup(ui::VKEY_DOWN);
+    // Down arrow from the unentered state selects the accept button first.
     SendKeyToPopup(ui::VKEY_DOWN);
     SendKeyToPopup(ui::VKEY_RETURN);
   }
@@ -257,10 +255,8 @@ IN_PROC_BROWSER_TEST_F(PasswordGenerationInteractiveTest,
       1);
 }
 
-// TODO(http://crbug.com/382272011): Re-enable this test after flakiness is
-// resolved.
 IN_PROC_BROWSER_TEST_F(PasswordGenerationInteractiveTest,
-                       DISABLED_PopupShownAutomaticallyAndPasswordErased) {
+                       PopupShownAutomaticallyAndPasswordErased) {
   FocusPasswordField();
   WaitForGenerationPopupShowing();
   NavigateToAndAcceptSuggestedPassword();
@@ -297,7 +293,9 @@ IN_PROC_BROWSER_TEST_F(PasswordGenerationInteractiveTest,
       autofill::ContentAutofillClient::FromWebContents(WebContents()));
   WaitForStatus(TestGenerationPopupObserver::GenerationPopup::kShown);
   EXPECT_TRUE(GenerationPopupShowing());
-  NavigateToAndAcceptSuggestedPassword();
+  // When manually triggered, Accept button is selected on show; accept
+  // directly.
+  SendKeyToPopup(ui::VKEY_RETURN);
 
   // Wait until the password is filled.
   WaitForNonEmptyFieldValue("password_field");
@@ -322,13 +320,13 @@ IN_PROC_BROWSER_TEST_F(PasswordGenerationInteractiveTest,
   // password suggestion would not appear without stored passwords.
   password_manager::PasswordStoreInterface* password_store =
       ProfilePasswordStoreFactory::GetForProfile(
-          browser()->profile(), ServiceAccessType::IMPLICIT_ACCESS)
+          browser()->GetProfile(), ServiceAccessType::IMPLICIT_ACCESS)
           .get();
   password_manager::PasswordForm signin_form;
   signin_form.signon_realm = embedded_test_server()->base_url().spec();
   signin_form.username_value = u"temp";
-  signin_form.password_value = u"random123";
-  password_store->AddLogin(signin_form);
+  signin_form.password_value = password_manager::PasswordString(u"random123");
+  password_store->AddLogin(password_manager::FromPasswordForm(signin_form));
   WaitForPasswordStore();
   NavigateToFile("/password/signup_form_new_password.html");
 
@@ -356,13 +354,13 @@ IN_PROC_BROWSER_TEST_F(
   // password suggestion would not appear otherwise.
   password_manager::PasswordStoreInterface* password_store =
       ProfilePasswordStoreFactory::GetForProfile(
-          browser()->profile(), ServiceAccessType::IMPLICIT_ACCESS)
+          browser()->GetProfile(), ServiceAccessType::IMPLICIT_ACCESS)
           .get();
   password_manager::PasswordForm signin_form;
   signin_form.signon_realm = embedded_test_server()->base_url().spec();
   signin_form.username_value = u"temp";
-  signin_form.password_value = u"random123";
-  password_store->AddLogin(signin_form);
+  signin_form.password_value = password_manager::PasswordString(u"random123");
+  password_store->AddLogin(password_manager::FromPasswordForm(signin_form));
   WaitForPasswordStore();
 
   NavigateToFile("/password/signup_form_new_password.html");
@@ -371,6 +369,8 @@ IN_PROC_BROWSER_TEST_F(
   password_manager_util::UserTriggeredManualGenerationFromContextMenu(
       ChromePasswordManagerClient::FromWebContents(WebContents()),
       autofill::ContentAutofillClient::FromWebContents(WebContents()));
+  // When manually triggered, the Accept button is pre-selected on show.
+  // A single Down arrow press moves selection to the Cancel button.
   SendKeyToPopup(ui::VKEY_DOWN);
   SendKeyToPopup(ui::VKEY_RETURN);
   WaitForStatus(TestGenerationPopupObserver::GenerationPopup::kHidden);
@@ -475,7 +475,7 @@ IN_PROC_BROWSER_TEST_F(PasswordGenerationInteractiveTest,
 IN_PROC_BROWSER_TEST_F(PasswordGenerationInteractiveTest,
                        AutoSavingGeneratedPassword) {
   scoped_refptr<password_manager::TestPasswordStore> password_store =
-      GetDefaultPasswordStore(browser()->profile());
+      GetDefaultPasswordStore(browser()->GetProfile());
 
   FocusPasswordField();
   WaitForGenerationPopupShowing();
@@ -494,11 +494,11 @@ IN_PROC_BROWSER_TEST_F(PasswordGenerationInteractiveTest,
   ASSERT_TRUE(observer.Wait());
 
   WaitForPasswordStore();
-  EXPECT_FALSE(password_store->IsEmpty());
+  EXPECT_FALSE(GetAllLoginsSync(password_store.get()).empty());
 
   // Make sure the username is correct.
   password_manager::TestPasswordStore::PasswordMap stored_passwords =
-      password_store->stored_passwords();
+      GetAllLoginsSync(password_store.get());
   EXPECT_EQ(1u, stored_passwords.size());
   EXPECT_EQ(1u, stored_passwords.begin()->second.size());
   EXPECT_EQ(u"UN", (stored_passwords.begin()->second)[0].username_value);
@@ -524,6 +524,9 @@ IN_PROC_BROWSER_TEST_F(PasswordGenerationInteractiveTest,
   WaitForGenerationPopupShowing();
 
   // Reject generation by navigating to "Cancel" button.
+  // When automatically triggered, 1st Down arrow enters and selects Accept,
+  // 2nd Down arrow moves selection to Cancel.
+  SendKeyToPopup(ui::VKEY_DOWN);
   SendKeyToPopup(ui::VKEY_DOWN);
   SendKeyToPopup(ui::VKEY_RETURN);
 

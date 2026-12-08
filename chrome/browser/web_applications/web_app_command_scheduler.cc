@@ -10,12 +10,12 @@
 #include "base/barrier_closure.h"
 #include "base/check_is_test.h"
 #include "base/command_line.h"
-#include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
+#include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
@@ -39,15 +39,15 @@
 #include "chrome/browser/web_applications/commands/fetch_installability_for_chrome_management.h"
 #include "chrome/browser/web_applications/commands/fetch_manifest_and_install_command.h"
 #include "chrome/browser/web_applications/commands/fetch_manifest_and_update_command.h"
+#include "chrome/browser/web_applications/commands/garbage_collect_storage_partitions_command.h"
 #include "chrome/browser/web_applications/commands/install_app_locally_command.h"
 #include "chrome/browser/web_applications/commands/install_from_info_command.h"
 #include "chrome/browser/web_applications/commands/install_from_sync_command.h"
 #include "chrome/browser/web_applications/commands/install_migrate_to_app_command.h"
 #include "chrome/browser/web_applications/commands/internal/callback_command.h"
+#include "chrome/browser/web_applications/commands/launch_or_reparent_web_contents_into_app_command.h"
 #include "chrome/browser/web_applications/commands/launch_web_app_command.h"
 #include "chrome/browser/web_applications/commands/manifest_silent_update_command.h"
-#include "chrome/browser/web_applications/commands/manifest_update_check_command.h"
-#include "chrome/browser/web_applications/commands/manifest_update_finalize_command.h"
 #include "chrome/browser/web_applications/commands/navigate_and_trigger_install_dialog_command.h"
 #include "chrome/browser/web_applications/commands/os_integration_synchronize_command.h"
 #include "chrome/browser/web_applications/commands/resolve_web_app_pending_migration_info_command.h"
@@ -56,17 +56,16 @@
 #include "chrome/browser/web_applications/commands/uninstall_all_user_installed_web_apps_command.h"
 #include "chrome/browser/web_applications/commands/update_file_handler_command.h"
 #include "chrome/browser/web_applications/commands/update_protocol_handler_approval_command.h"
+#include "chrome/browser/web_applications/commands/update_validated_origin_associations_command.h"
 #include "chrome/browser/web_applications/commands/web_app_icon_diagnostic_command.h"
 #include "chrome/browser/web_applications/commands/web_app_install_from_migrate_from_field_command.h"
 #include "chrome/browser/web_applications/commands/web_app_uninstall_command.h"
-#include "chrome/browser/web_applications/commands/web_install_from_url_command.h"
+#include "chrome/browser/web_applications/commands/web_install_from_manifest_command.h"
 #include "chrome/browser/web_applications/isolated_web_apps/commands/check_isolated_web_app_bundle_user_installability_command.h"
 #include "chrome/browser/web_applications/isolated_web_apps/commands/cleanup_orphaned_isolated_web_apps_command.h"
 #include "chrome/browser/web_applications/isolated_web_apps/commands/get_controlled_frame_partition_command.h"
-#include "chrome/browser/web_applications/isolated_web_apps/commands/get_isolated_web_app_browsing_data_command.h"
 #include "chrome/browser/web_applications/isolated_web_apps/commands/install_isolated_web_app_command.h"
 #include "chrome/browser/web_applications/isolated_web_apps/commands/isolated_web_app_apply_update_command.h"
-#include "chrome/browser/web_applications/isolated_web_apps/commands/isolated_web_app_install_command_helper.h"
 #include "chrome/browser/web_applications/isolated_web_apps/commands/isolated_web_app_prepare_and_store_update_command.h"
 #include "chrome/browser/web_applications/isolated_web_apps/install/isolated_web_app_install_source.h"
 #include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_url_info.h"
@@ -83,12 +82,16 @@
 #include "chrome/browser/web_applications/scheduler/apply_pending_manifest_update_result.h"
 #include "chrome/browser/web_applications/scheduler/fetch_install_info_from_install_url_result.h"
 #include "chrome/browser/web_applications/scheduler/manifest_silent_update_result.h"
+#include "chrome/browser/web_applications/scheduler/update_validated_origin_associations_result.h"
+#include "chrome/browser/web_applications/web_app.h"
 #include "chrome/browser/web_applications/web_app_command_manager.h"
 #include "chrome/browser/web_applications/web_app_constants.h"
 #include "chrome/browser/web_applications/web_app_install_params.h"
 #include "chrome/browser/web_applications/web_app_management_type.h"
 #include "chrome/browser/web_applications/web_app_proto_utils.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
+#include "chrome/browser/web_applications/web_app_registrar.h"
+#include "chrome/browser/web_applications/web_app_registry_update.h"
 #include "chrome/browser/web_applications/web_app_sync_bridge.h"
 #include "chrome/browser/web_applications/web_app_ui_manager.h"
 #include "chrome/browser/web_applications/web_app_utils.h"
@@ -102,6 +105,7 @@
 #include "components/webapps/browser/web_contents/web_app_url_loader.h"
 #include "content/public/browser/storage_partition_config.h"
 #include "content/public/browser/web_contents.h"
+#include "third_party/blink/public/common/manifest/manifest.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/web_applications/isolated_web_apps/commands/cleanup_bundle_cache_command.h"
@@ -115,6 +119,7 @@
 
 #if BUILDFLAG(IS_MAC)
 #include "chrome/browser/web_applications/commands/rewrite_diy_icons_command.h"
+#include "chrome/browser/web_applications/scheduler/rewrite_diy_icons_result.h"
 #endif  // BUILDFLAG(IS_MAC)
 
 namespace web_app {
@@ -227,21 +232,6 @@ void WebAppCommandScheduler::PersistFileHandlersUserChoice(
       location);
 }
 
-void WebAppCommandScheduler::ScheduleManifestUpdateCheck(
-    const GURL& url,
-    const webapps::AppId& app_id,
-    base::Time check_time,
-    base::WeakPtr<content::WebContents> contents,
-    ManifestUpdateCheckCommand::CompletedCallback callback,
-    const base::Location& location) {
-  provider_->command_manager().ScheduleCommand(
-      std::make_unique<ManifestUpdateCheckCommand>(
-          url, app_id, check_time, contents, std::move(callback),
-          provider_->web_contents_manager().CreateDataRetriever(),
-          provider_->web_contents_manager().CreateIconDownloader()),
-      location);
-}
-
 void WebAppCommandScheduler::ScheduleManifestSilentUpdate(
     content::WebContents& contents,
     std::optional<base::Time> previous_time_for_silent_icon_update,
@@ -263,23 +253,6 @@ void WebAppCommandScheduler::ScheduleApplyPendingManifestUpdate(
       std::make_unique<ApplyPendingManifestUpdateCommand>(
           app_id, std::move(keep_alive), std::move(profile_keep_alive),
           std::move(callback)),
-      location);
-}
-
-void WebAppCommandScheduler::ScheduleManifestUpdateFinalize(
-    const GURL& url,
-    const webapps::AppId& app_id,
-    std::unique_ptr<WebAppInstallInfo> install_info,
-    std::unique_ptr<ScopedKeepAlive> optional_keep_alive,
-    std::unique_ptr<ScopedProfileKeepAlive> optional_profile_keep_alive,
-    ManifestWriteCallback callback,
-    const base::Location& location) {
-  CHECK(install_info);
-  provider_->command_manager().ScheduleCommand(
-      std::make_unique<ManifestUpdateFinalizeCommand>(
-          url, app_id, std::move(install_info), std::move(callback),
-          std::move(optional_keep_alive),
-          std::move(optional_profile_keep_alive)),
       location);
 }
 
@@ -322,19 +295,16 @@ void WebAppCommandScheduler::InstallIsolatedWebApp(
     std::unique_ptr<ScopedKeepAlive> optional_keep_alive,
     std::unique_ptr<ScopedProfileKeepAlive> optional_profile_keep_alive,
     InstallIsolatedWebAppCallback callback,
+    std::optional<IwaUpdateInfo> optional_update_info,
     const base::Location& call_location) {
   CHECK(optional_profile_keep_alive == nullptr ||
         optional_profile_keep_alive->profile() == &*profile_);
   provider_->command_manager().ScheduleCommand(
       std::make_unique<InstallIsolatedWebAppCommand>(
-          url_info, install_source, expected_version,
-          IsolatedWebAppInstallCommandHelper::CreateIsolatedWebAppWebContents(
-              *profile_),
+          url_info, install_source, expected_version, *profile_,
           std::move(optional_keep_alive),
           std::move(optional_profile_keep_alive), std::move(callback),
-          std::make_unique<IsolatedWebAppInstallCommandHelper>(
-              url_info,
-              provider_->web_contents_manager().CreateDataRetriever())),
+          std::move(optional_update_info)),
       call_location);
 }
 
@@ -344,6 +314,17 @@ void WebAppCommandScheduler::CleanupOrphanedIsolatedApps(
   provider_->command_manager().ScheduleCommand(
       std::make_unique<CleanupOrphanedIsolatedWebAppsCommand>(
           *profile_, std::move(callback)),
+      call_location);
+}
+
+void WebAppCommandScheduler::LaunchOrReparentWebContentsIntoApp(
+    const webapps::AppId& app_id,
+    base::WeakPtr<content::WebContents> web_contents,
+    base::OnceCallback<void(LaunchOrReparentResult)> callback,
+    const base::Location& call_location) {
+  provider_->command_manager().ScheduleCommand(
+      std::make_unique<LaunchOrReparentWebContentsIntoAppCommand>(
+          app_id, web_contents, std::move(callback)),
       call_location);
 }
 
@@ -357,14 +338,8 @@ void WebAppCommandScheduler::PrepareAndStoreIsolatedWebAppUpdate(
     const base::Location& call_location) {
   provider_->command_manager().ScheduleCommand(
       std::make_unique<IsolatedWebAppUpdatePrepareAndStoreCommand>(
-          update_info, url_info,
-          IsolatedWebAppInstallCommandHelper::CreateIsolatedWebAppWebContents(
-              *profile_),
-          std::move(optional_keep_alive),
-          std::move(optional_profile_keep_alive), std::move(callback),
-          std::make_unique<IsolatedWebAppInstallCommandHelper>(
-              url_info,
-              provider_->web_contents_manager().CreateDataRetriever())),
+          update_info, url_info, *profile_, std::move(optional_keep_alive),
+          std::move(optional_profile_keep_alive), std::move(callback)),
       call_location);
 }
 
@@ -376,14 +351,8 @@ void WebAppCommandScheduler::ApplyPendingIsolatedWebAppUpdate(
     const base::Location& call_location) {
   provider_->command_manager().ScheduleCommand(
       std::make_unique<IsolatedWebAppApplyUpdateCommand>(
-          url_info,
-          IsolatedWebAppInstallCommandHelper::CreateIsolatedWebAppWebContents(
-              *profile_),
-          std::move(optional_keep_alive),
-          std::move(optional_profile_keep_alive), std::move(callback),
-          std::make_unique<IsolatedWebAppInstallCommandHelper>(
-              url_info,
-              provider_->web_contents_manager().CreateDataRetriever())),
+          url_info, *profile_, std::move(optional_keep_alive),
+          std::move(optional_profile_keep_alive), std::move(callback)),
       call_location);
 }
 
@@ -449,15 +418,6 @@ void WebAppCommandScheduler::RemoveObsoleteIsolatedWebAppVersionsCache(
 
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
-void WebAppCommandScheduler::GetIsolatedWebAppBrowsingData(
-    base::OnceCallback<void(base::flat_map<url::Origin, uint64_t>)> callback,
-    const base::Location& call_location) {
-  provider_->command_manager().ScheduleCommand(
-      std::make_unique<GetIsolatedWebAppBrowsingDataCommand>(
-          &profile_.get(), std::move(callback)),
-      call_location);
-}
-
 void WebAppCommandScheduler::GetControlledFramePartition(
     const IsolatedWebAppUrlInfo& url_info,
     const std::string& partition_name,
@@ -476,7 +436,8 @@ void WebAppCommandScheduler::GetControlledFramePartition(
 void WebAppCommandScheduler::InstallFromSync(const WebApp& web_app,
                                              OnceInstallCallback callback,
                                              const base::Location& location) {
-  DCHECK(web_app.is_from_sync_and_pending_installation());
+  CHECK(web_app.is_from_sync_and_pending_installation(),
+        base::NotFatalUntil::M162);
   std::vector<apps::IconInfo> manifest_icon_infos =
       ParseAppIconInfos("InstallFromSyncManifestIcons",
                         web_app.sync_proto().icon_infos())
@@ -490,10 +451,8 @@ void WebAppCommandScheduler::InstallFromSync(const WebApp& web_app,
     theme_color = web_app.sync_proto().theme_color();
   }
   std::optional<webapps::ManifestId> migrated_from_manifest_id;
-  if (base::FeatureList::IsEnabled(
-          features::kWebAppHandleAppMigrationViaSync) &&
-      web_app.sync_proto().has_migrated_from_manifest_id()) {
-    migrated_from_manifest_id = webapps::ManifestId(
+  if (web_app.sync_proto().has_migrated_from_manifest_id()) {
+    migrated_from_manifest_id = webapps::ManifestId::Create(
         GURL(web_app.sync_proto().migrated_from_manifest_id()));
   }
   InstallFromSyncCommand::Params params = InstallFromSyncCommand::Params(
@@ -636,7 +595,7 @@ void WebAppCommandScheduler::ComputeAppSize(
                                               std::move(callback)));
 }
 
-void WebAppCommandScheduler::LaunchApp(
+void WebAppCommandScheduler::LaunchAppFromCommandLine(
     const webapps::AppId& app_id,
     const base::CommandLine& command_line,
     const base::FilePath& current_directory,
@@ -652,10 +611,12 @@ void WebAppCommandScheduler::LaunchApp(
             std::move(callback), location);
 }
 
-void WebAppCommandScheduler::LaunchApp(const webapps::AppId& app_id,
-                                       const std::optional<GURL>& url,
-                                       LaunchWebAppCallback callback,
-                                       const base::Location& location) {
+void WebAppCommandScheduler::LaunchApp(
+    const webapps::AppId& app_id,
+    const std::optional<GURL>& url,
+    LaunchWebAppCallback callback,
+    std::optional<apps::LaunchSource> launch_source,
+    const base::Location& location) {
   CHECK(!url || url->is_valid());
   apps::AppLaunchParams params =
       WebAppUiManager::CreateAppLaunchParamsWithoutWindowConfig(
@@ -664,6 +625,9 @@ void WebAppCommandScheduler::LaunchApp(const webapps::AppId& app_id,
           /*protocol_handler_launch_url=*/std::nullopt,
           /*file_launch_url=*/std::nullopt, /*launch_files=*/{});
   params.override_url = url.value_or(GURL());
+  if (launch_source) {
+    params.launch_source = *launch_source;
+  }
 
   LaunchApp(std::move(params),
             LaunchWebAppWindowSetting::kOverrideWithWebAppConfig,
@@ -717,10 +681,9 @@ void WebAppCommandScheduler::SetUserDisplayMode(
 }
 
 #if BUILDFLAG(IS_MAC)
-void WebAppCommandScheduler::RewriteDiyIcons(
-    const webapps::AppId& app_id,
-    base::OnceCallback<void(RewriteIconResult)> callback,
-    const base::Location& from_here) {
+void WebAppCommandScheduler::RewriteDiyIcons(const webapps::AppId& app_id,
+                                             RewriteIconResultCallback callback,
+                                             const base::Location& from_here) {
   provider_->command_manager().ScheduleCommand(
       std::make_unique<RewriteDiyIconsCommand>(app_id, std::move(callback)),
       from_here);
@@ -755,6 +718,45 @@ void WebAppCommandScheduler::SetAppCapturesSupportedLinksDisableOverlapping(
 #endif
 }
 
+#if BUILDFLAG(IS_CHROMEOS)
+void WebAppCommandScheduler::SetUserLinkCapturingChoiceOnChromeOs(
+    const webapps::AppId& app_id,
+    bool open_in_app,
+    base::OnceClosure done,
+    const base::Location& location) {
+  CHECK(!app_id.empty());
+  ScheduleCallback(
+      "SetUserLinkCapturingChoiceOnChromeOs", AppLockDescription(app_id),
+      base::BindOnce(
+          [](const webapps::AppId& app_id, bool open_in_app, AppLock& lock,
+             base::DictValue& debug_value) {
+            debug_value.Set("app_id", app_id);
+            debug_value.Set("open_in_app", open_in_app);
+            // App Service publishes apps in both installed states as ready,
+            // so the user can make a choice for both.
+            if (!lock.registrar().IsInstallState(
+                    app_id,
+                    {proto::InstallState::INSTALLED_WITH_OS_INTEGRATION,
+                     proto::InstallState::INSTALLED_WITHOUT_OS_INTEGRATION})) {
+              debug_value.Set("result", "App not installed.");
+              return;
+            }
+            if (lock.registrar().IsSystemApp(app_id)) {
+              debug_value.Set("result", "System web app.");
+              return;
+            }
+            ScopedRegistryUpdate update = lock.sync_bridge().BeginUpdate();
+            update->UpdateApp(app_id)->SetLinkCapturingUserPreference(
+                open_in_app
+                    ? proto::NAVIGATION_CAPTURING_PREFERENCE_CAPTURE
+                    : proto::NAVIGATION_CAPTURING_PREFERENCE_DO_NOT_CAPTURE);
+            debug_value.Set("result", "Recorded.");
+          },
+          app_id, open_in_app),
+      std::move(done), location);
+}
+#endif  // BUILDFLAG(IS_CHROMEOS)
+
 void WebAppCommandScheduler::RunIconDiagnosticsForApp(
     const webapps::AppId& app_id,
     WebAppIconDiagnosticResultCallback result_callback,
@@ -765,18 +767,20 @@ void WebAppCommandScheduler::RunIconDiagnosticsForApp(
       location);
 }
 
-void WebAppCommandScheduler::InstallAppFromUrl(
-    const GURL& install_url,
-    const std::optional<GURL>& manifest_id,
-    base::WeakPtr<content::WebContents> web_contents,
-    const GURL& last_committed_url,
+void WebAppCommandScheduler::InstallAppFromManifest(
+    blink::Manifest manifest,
+    const GURL& manifest_url,
+    base::WeakPtr<content::WebContents> initiating_web_contents,
+    base::WeakPtr<content::Page> initiating_page,
+    const GURL& requesting_page_url,
     WebAppInstallDialogCallback dialog_callback,
-    WebInstallFromUrlCommandCallback installed_callback,
+    WebInstallFromManifestCommandCallback installed_callback,
     const base::Location& location) {
   provider_->command_manager().ScheduleCommand(
-      std::make_unique<WebInstallFromUrlCommand>(
-          profile_.get(), install_url, manifest_id, web_contents,
-          last_committed_url, std::move(dialog_callback),
+      std::make_unique<WebInstallFromManifestCommand>(
+          profile_.get(), std::move(manifest), manifest_url,
+          std::move(initiating_web_contents), std::move(initiating_page),
+          requesting_page_url, std::move(dialog_callback),
           std::move(installed_callback)),
       location);
 }
@@ -859,7 +863,8 @@ void WebAppCommandScheduler::ReadAppUpdateDataFromDisk(
     base::OnceCallback<void(std::optional<WebAppIdentityUpdate>)> callback,
     const base::Location& location) {
   provider_->command_manager().ScheduleCommand(
-      std::make_unique<AppUpdateDataReadCommand>(app_id, std::move(callback)),
+      std::make_unique<AppUpdateDataReadCommand>(app_id, &profile_.get(),
+                                                 std::move(callback)),
       location);
 }
 
@@ -887,6 +892,17 @@ void WebAppCommandScheduler::MarkAppPendingUpdateAsIgnored(
       std::move(done), location);
 }
 
+void WebAppCommandScheduler::MarkAppPendingMigrationAsIgnored(
+    const webapps::AppId& app_id,
+    base::OnceClosure done,
+    const base::Location& location) {
+  ScheduleCallback(
+      "MarkAppPendingMigrationAsIgnored", AppLockDescription(app_id),
+      base::BindOnce(::web_app::SetWebAppPendingMigrationAsIgnored,
+                     base::PassKey<WebAppCommandScheduler>(), app_id),
+      std::move(done), location);
+}
+
 void WebAppCommandScheduler::ScheduleResolveWebAppPendingMigrationInfo(
     base::OnceClosure callback,
     const base::Location& location) {
@@ -896,9 +912,20 @@ void WebAppCommandScheduler::ScheduleResolveWebAppPendingMigrationInfo(
       location);
 }
 
+void WebAppCommandScheduler::UpdateValidatedOriginAssociations(
+    const webapps::AppId& app_id,
+    base::OnceCallback<void(UpdateValidatedOriginAssociationsResult)> callback,
+    bool revalidate_migration_destination,
+    const base::Location& location) {
+  provider_->command_manager().ScheduleCommand(
+      std::make_unique<UpdateValidatedOriginAssociationsCommand>(
+          app_id, std::move(callback), revalidate_migration_destination),
+      location);
+}
+
 void WebAppCommandScheduler::ScheduleWebAppInstallFromMigrateFromField(
     base::WeakPtr<content::WebContents> web_contents,
-    blink::mojom::ManifestPtr manifest,
+    blink::Manifest manifest,
     WebAppInstallFromMigrateFromFieldCallback callback,
     const base::Location& location) {
   provider_->command_manager().ScheduleCommand(
@@ -934,6 +961,14 @@ void WebAppCommandScheduler::ApplyManifestMigration(
           &profile_.get(), std::move(keep_alive), std::move(profile_keep_alive),
           std::move(callback)),
       location);
+}
+
+void WebAppCommandScheduler::GarbageCollectStoragePartitions(
+    base::OnceClosure callback,
+    const base::Location& location) {
+  provider_->command_manager().ScheduleCommand(
+      std::make_unique<GarbageCollectStoragePartitionsCommand>(
+          &profile_.get(), base::DoNothing()));
 }
 
 void WebAppCommandScheduler::LaunchApp(apps::AppLaunchParams params,
@@ -980,7 +1015,16 @@ void WebAppCommandScheduler::LaunchAppWithKeepAlives(
     std::unique_ptr<ScopedProfileKeepAlive> profile_keep_alive,
     std::unique_ptr<ScopedKeepAlive> browser_keep_alive,
     const base::Location& location) {
-  DCHECK(provider_->is_registry_ready());
+  // TODO(crbug.com/crbug.com/506131577): `WebAppProvider::on_registry_ready()`
+  // may fire in the case database reads fail, `WebAppProvider` is not
+  // initialized and `WebAppProvider::is_registry_ready()` reports false. Either
+  // `on_registry_ready()` should be renamed to indicate it is independent of
+  // init success or better error handling is implemented.
+  if (!provider_->is_registry_ready()) {
+    std::move(callback).Run(nullptr, nullptr,
+                            apps::LaunchContainer::kLaunchContainerNone);
+    return;
+  }
 
   // Decorate the callback to ensure the keep alives are kept alive during the
   // execution of the launch.
@@ -989,7 +1033,6 @@ void WebAppCommandScheduler::LaunchAppWithKeepAlives(
          std::unique_ptr<ScopedKeepAlive> browser_keep_alive) {},
       std::move(profile_keep_alive), std::move(browser_keep_alive)));
 
-  webapps::AppId app_id = params.app_id;
   provider_->command_manager().ScheduleCommand(
       std::make_unique<LaunchWebAppCommand>(&profile_.get(), provider_.get(),
                                             std::move(params), launch_setting,

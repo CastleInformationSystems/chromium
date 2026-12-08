@@ -13,6 +13,7 @@
 #include "base/test/bind.h"
 #include "base/test/gmock_callback_support.h"
 #include "content/browser/webid/identity_provider_info.h"
+#include "content/browser/webid/request_handler.h"
 #include "content/browser/webid/request_page_data.h"
 #include "content/browser/webid/request_service.h"
 #include "content/browser/webid/test/mock_api_permission_delegate.h"
@@ -30,45 +31,46 @@
 #include "url/gurl.h"
 #include "url/origin.h"
 
+namespace content::webid {
+
 using ::testing::_;
 using ::testing::DoAll;
 using ::testing::NiceMock;
 using ::testing::Return;
 using ::testing::WithArg;
-
-namespace content::webid {
+using IdentityRequestAccountPtr = scoped_refptr<IdentityRequestAccount>;
 
 class TestIdentityCredentialSourceImpl : public IdentityCredentialSourceImpl {
  public:
   explicit TestIdentityCredentialSourceImpl(RenderFrameHost* rfh)
       : IdentityCredentialSourceImpl(rfh) {}
 
-  static void InitializeRequestService(
-      RequestService* request_service,
+  static void InitializeRequest(
+      RequestHandler* request_handler,
       std::unique_ptr<IdpNetworkRequestManager> network_manager) {
-    if (!request_service->fedcm_metrics_) {
-      request_service->fedcm_metrics_ = request_service->CreateFedCmMetrics();
+    if (!request_handler->fedcm_metrics_) {
+      request_handler->fedcm_metrics_ = request_handler->CreateFedCmMetrics();
     }
-    request_service->network_manager_ = std::move(network_manager);
-    request_service->accounts_dialog_display_time_ = base::TimeTicks::Now();
+    request_handler->network_manager_ = std::move(network_manager);
+    request_handler->accounts_dialog_display_time_ = base::TimeTicks::Now();
   }
 
   static void SetAccounts(
-      RequestService* request_service,
+      RequestHandler* request_handler,
       std::vector<scoped_refptr<IdentityRequestAccount>> accounts) {
-    request_service->accounts_ = std::move(accounts);
+    request_handler->accounts_ = std::move(accounts);
   }
 
-  static void SetIdpInfo(RequestService* request_service,
+  static void SetIdpInfo(RequestHandler* request_handler,
                          const GURL& idp_config_url,
                          std::unique_ptr<IdentityProviderInfo> idp_info) {
-    request_service->idp_infos_[idp_config_url] = std::move(idp_info);
+    request_handler->idp_infos_[idp_config_url] = std::move(idp_info);
   }
 
   static void SetIdentitySelectionType(
-      RequestService* request_service,
-      RequestService::IdentitySelectionType type) {
-    request_service->identity_selection_type_ = type;
+      RequestHandler* request_handler,
+      RequestHandler::IdentitySelectionType type) {
+    request_handler->identity_selection_type_ = type;
   }
 };
 
@@ -147,16 +149,15 @@ TEST_F(IdentityCredentialSourceImplTest, SuccessfulFetching) {
       std::vector<std::string>{
           "870f48f3c28efb5dbf46d14881d802a4c34141a36ef9e66d28cec211b1969f7d"},
       std::vector<std::string>(), std::vector<std::string>(),
-      std::vector<std::string>(),
-      content::IdentityRequestAccount::LoginState::kSignIn);
+      std::vector<std::string>(), IdentityRequestAccount::LoginState::kSignIn);
 
   IdpNetworkRequestManager::AccountsResponse accounts_response;
   accounts_response.site_salt = "fc432178f9155c4e24762de5b9505f2e";
   accounts_response.accounts.push_back(account);
 
-  EXPECT_CALL(*network_manager_, SendAccountsRequest(_, accounts_url, _, _))
+  EXPECT_CALL(*network_manager_, SendAccountsRequest(_, accounts_url, _))
       .WillOnce(
-          [&](const url::Origin&, const GURL&, const std::string&,
+          [&](const url::Origin&, const GURL&,
               IdpNetworkRequestManager::AccountsRequestCallback callback) {
             base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
                 FROM_HERE,
@@ -190,7 +191,7 @@ TEST_F(IdentityCredentialSourceImplTest, UserNotSignedInToIdP) {
 
   // Should NOT call FetchWellKnown or anything else.
   EXPECT_CALL(*network_manager_, FetchWellKnown(_, _)).Times(0);
-  EXPECT_CALL(*network_manager_, SendAccountsRequest(_, _, _, _)).Times(0);
+  EXPECT_CALL(*network_manager_, SendAccountsRequest(_, _, _)).Times(0);
 
   base::RunLoop run_loop;
   source_->GetIdentityCredentialSuggestions(
@@ -256,9 +257,9 @@ TEST_F(IdentityCredentialSourceImplTest, FilterOutSignupAccount) {
   accounts_response.accounts.push_back(account_matching);
   accounts_response.accounts.push_back(account_not_matching);
 
-  EXPECT_CALL(*network_manager_, SendAccountsRequest(_, accounts_url, _, _))
+  EXPECT_CALL(*network_manager_, SendAccountsRequest(_, accounts_url, _))
       .WillOnce(
-          [&](const url::Origin&, const GURL&, const std::string&,
+          [&](const url::Origin&, const GURL&,
               IdpNetworkRequestManager::AccountsRequestCallback callback) {
             base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
                 FROM_HERE,
@@ -298,21 +299,20 @@ TEST_F(IdentityCredentialSourceImplTest, SelectAccountSameSite) {
 
   MockIdentityRegistry identity_registry(web_contents(), nullptr,
                                          idp_origin.GetURL());
-  mojo::Remote<blink::mojom::FederatedAuthRequest> remote;
+  auto* service = RequestService::GetOrCreateForCurrentDocument(main_rfh());
+  service->SetDelegatesForTesting(
+      &api_permission_delegate, &auto_reauthn_permission_delegate,
+      permission_delegate_.get(), &identity_registry);
+  RequestHandler& request_handler = *service->GetOrCreateActiveRequestHandler();
 
-  RequestService& request_service = RequestService::CreateForTesting(
-      *main_rfh(), &api_permission_delegate, &auto_reauthn_permission_delegate,
-      permission_delegate_.get(), &identity_registry,
-      remote.BindNewPipeAndPassReceiver());
-
-  TestIdentityCredentialSourceImpl::InitializeRequestService(
-      &request_service,
+  TestIdentityCredentialSourceImpl::InitializeRequest(
+      &request_handler,
       std::make_unique<NiceMock<MockIdpNetworkRequestManager>>());
-  request_service.SetDialogControllerForTests(
+  service->SetDialogControllerForTests(
       std::make_unique<NiceMock<MockIdentityRequestDialogController>>());
 
   RequestPageData::GetOrCreateForPage(main_rfh()->GetPage())
-      ->SetPendingWebIdentityRequest(&request_service);
+      ->SetPendingRequestHandler(&request_handler);
 
   blink::mojom::IdentityProviderRequestOptionsPtr options =
       blink::mojom::IdentityProviderRequestOptions::New();
@@ -338,24 +338,24 @@ TEST_F(IdentityCredentialSourceImplTest, SelectAccountSameSite) {
           "Test User", "Test", GURL(), "", "", std::vector<std::string>(),
           std::vector<std::string>(), std::vector<std::string>(),
           std::vector<std::string>(),
-          content::IdentityRequestAccount::LoginState::kSignIn);
+          IdentityRequestAccount::LoginState::kSignIn);
   account->identity_provider = idp_info->data;
 
   IdpNetworkRequestManager::AccountsResponse accounts_response;
   accounts_response.accounts.push_back(account);
 
   TestIdentityCredentialSourceImpl::SetAccounts(
-      &request_service, std::move(accounts_response.accounts));
-  TestIdentityCredentialSourceImpl::SetIdpInfo(&request_service, config_url,
+      &request_handler, std::move(accounts_response.accounts));
+  TestIdentityCredentialSourceImpl::SetIdpInfo(&request_handler, config_url,
                                                std::move(idp_info));
   TestIdentityCredentialSourceImpl::SetIdentitySelectionType(
-      &request_service, RequestService::kAutoPassive);
+      &request_handler, RequestHandler::kAutoPassive);
 
   // Should succeed because it is same-site (main frame)
   EXPECT_TRUE(source_->SelectAccount(idp_origin, kAccountId));
 
   RequestPageData::GetOrCreateForPage(main_rfh()->GetPage())
-      ->SetPendingWebIdentityRequest(nullptr);
+      ->SetPendingRequestHandler(nullptr);
 }
 
 TEST_F(IdentityCredentialSourceImplTest, SelectAccountCrossSiteFail) {
@@ -378,21 +378,20 @@ TEST_F(IdentityCredentialSourceImplTest, SelectAccountCrossSiteFail) {
 
   MockIdentityRegistry identity_registry(web_contents(), nullptr,
                                          idp_origin.GetURL());
-  mojo::Remote<blink::mojom::FederatedAuthRequest> remote;
+  auto* service = RequestService::GetOrCreateForCurrentDocument(subframe);
+  service->SetDelegatesForTesting(
+      &api_permission_delegate, &auto_reauthn_permission_delegate,
+      permission_delegate_.get(), &identity_registry);
+  RequestHandler& request_handler = *service->GetOrCreateActiveRequestHandler();
 
-  RequestService& request_service = RequestService::CreateForTesting(
-      *subframe, &api_permission_delegate, &auto_reauthn_permission_delegate,
-      permission_delegate_.get(), &identity_registry,
-      remote.BindNewPipeAndPassReceiver());
-
-  TestIdentityCredentialSourceImpl::InitializeRequestService(
-      &request_service,
+  TestIdentityCredentialSourceImpl::InitializeRequest(
+      &request_handler,
       std::make_unique<NiceMock<MockIdpNetworkRequestManager>>());
-  request_service.SetDialogControllerForTests(
+  service->SetDialogControllerForTests(
       std::make_unique<NiceMock<MockIdentityRequestDialogController>>());
 
   RequestPageData::GetOrCreateForPage(main_rfh()->GetPage())
-      ->SetPendingWebIdentityRequest(&request_service);
+      ->SetPendingRequestHandler(&request_handler);
 
   blink::mojom::IdentityProviderRequestOptionsPtr options =
       blink::mojom::IdentityProviderRequestOptions::New();
@@ -418,24 +417,24 @@ TEST_F(IdentityCredentialSourceImplTest, SelectAccountCrossSiteFail) {
           "Test User", "Test", GURL(), "", "", std::vector<std::string>(),
           std::vector<std::string>(), std::vector<std::string>(),
           std::vector<std::string>(),
-          content::IdentityRequestAccount::LoginState::kSignIn);
+          IdentityRequestAccount::LoginState::kSignIn);
   account->identity_provider = idp_info->data;
 
   IdpNetworkRequestManager::AccountsResponse accounts_response;
   accounts_response.accounts.push_back(account);
 
   TestIdentityCredentialSourceImpl::SetAccounts(
-      &request_service, std::move(accounts_response.accounts));
-  TestIdentityCredentialSourceImpl::SetIdpInfo(&request_service, config_url,
+      &request_handler, std::move(accounts_response.accounts));
+  TestIdentityCredentialSourceImpl::SetIdpInfo(&request_handler, config_url,
                                                std::move(idp_info));
   TestIdentityCredentialSourceImpl::SetIdentitySelectionType(
-      &request_service, RequestService::kAutoPassive);
+      &request_handler, RequestHandler::kAutoPassive);
 
   // Should fail because it is cross-site and third party.
   EXPECT_FALSE(source_->SelectAccount(idp_origin, kAccountId));
 
   RequestPageData::GetOrCreateForPage(main_rfh()->GetPage())
-      ->SetPendingWebIdentityRequest(nullptr);
+      ->SetPendingRequestHandler(nullptr);
 }
 
 TEST_F(IdentityCredentialSourceImplTest,
@@ -459,21 +458,20 @@ TEST_F(IdentityCredentialSourceImplTest,
 
   MockIdentityRegistry identity_registry(web_contents(), nullptr,
                                          idp_origin.GetURL());
-  mojo::Remote<blink::mojom::FederatedAuthRequest> remote;
+  auto* service = RequestService::GetOrCreateForCurrentDocument(subframe);
+  service->SetDelegatesForTesting(
+      &api_permission_delegate, &auto_reauthn_permission_delegate,
+      permission_delegate_.get(), &identity_registry);
+  RequestHandler& request_handler = *service->GetOrCreateActiveRequestHandler();
 
-  RequestService& request_service = RequestService::CreateForTesting(
-      *subframe, &api_permission_delegate, &auto_reauthn_permission_delegate,
-      permission_delegate_.get(), &identity_registry,
-      remote.BindNewPipeAndPassReceiver());
-
-  TestIdentityCredentialSourceImpl::InitializeRequestService(
-      &request_service,
+  TestIdentityCredentialSourceImpl::InitializeRequest(
+      &request_handler,
       std::make_unique<NiceMock<MockIdpNetworkRequestManager>>());
-  request_service.SetDialogControllerForTests(
+  service->SetDialogControllerForTests(
       std::make_unique<NiceMock<MockIdentityRequestDialogController>>());
 
   RequestPageData::GetOrCreateForPage(main_rfh()->GetPage())
-      ->SetPendingWebIdentityRequest(&request_service);
+      ->SetPendingRequestHandler(&request_handler);
 
   blink::mojom::IdentityProviderRequestOptionsPtr options =
       blink::mojom::IdentityProviderRequestOptions::New();
@@ -499,24 +497,173 @@ TEST_F(IdentityCredentialSourceImplTest,
           "Test User", "Test", GURL(), "", "", std::vector<std::string>(),
           std::vector<std::string>(), std::vector<std::string>(),
           std::vector<std::string>(),
-          content::IdentityRequestAccount::LoginState::kSignIn);
+          IdentityRequestAccount::LoginState::kSignIn);
   account->identity_provider = idp_info->data;
 
   IdpNetworkRequestManager::AccountsResponse accounts_response;
   accounts_response.accounts.push_back(account);
 
   TestIdentityCredentialSourceImpl::SetAccounts(
-      &request_service, std::move(accounts_response.accounts));
-  TestIdentityCredentialSourceImpl::SetIdpInfo(&request_service, config_url,
+      &request_handler, std::move(accounts_response.accounts));
+  TestIdentityCredentialSourceImpl::SetIdpInfo(&request_handler, config_url,
                                                std::move(idp_info));
   TestIdentityCredentialSourceImpl::SetIdentitySelectionType(
-      &request_service, RequestService::kAutoPassive);
+      &request_handler, RequestHandler::kAutoPassive);
 
   // Should succeed because it is cross site but same party.
   EXPECT_TRUE(source_->SelectAccount(idp_origin, kAccountId));
 
   RequestPageData::GetOrCreateForPage(main_rfh()->GetPage())
-      ->SetPendingWebIdentityRequest(nullptr);
+      ->SetPendingRequestHandler(nullptr);
+}
+
+// Tests that GetIdentityCredentialSuggestions() filters out accounts from an
+// existing pending request if the iframe is third-party to the top-frame
+// origin.
+TEST_F(IdentityCredentialSourceImplTest,
+       GetIdentityCredentialSuggestionsFilterCrossSiteThirdParty) {
+  GURL config_url(kConfigUrl);
+
+  RenderFrameHost* subframe =
+      RenderFrameHostTester::For(main_rfh())->AppendChild("subframe");
+  subframe = NavigationSimulator::NavigateAndCommitFromDocument(
+      GURL("https://other.com"), subframe);
+
+  IdentityCredentialSourceImpl* subframe_source =
+      IdentityCredentialSourceImpl::GetOrCreateForCurrentDocument(subframe);
+
+  auto subframe_network_manager =
+      std::make_unique<NiceMock<MockIdpNetworkRequestManager>>();
+  MockIdpNetworkRequestManager* subframe_network_manager_ptr =
+      subframe_network_manager.get();
+  subframe_source->SetNetworkManagerForTests(
+      std::move(subframe_network_manager));
+
+  MockApiPermissionDelegate api_permission_delegate;
+  EXPECT_CALL(api_permission_delegate, GetApiPermissionStatus)
+      .WillRepeatedly(Return(FederatedIdentityApiPermissionContextDelegate::
+                                 PermissionStatus::GRANTED));
+
+  MockAutoReauthnPermissionDelegate auto_reauthn_permission_delegate;
+  EXPECT_CALL(auto_reauthn_permission_delegate, IsAutoReauthnSettingEnabled)
+      .WillRepeatedly(Return(false));
+
+  MockIdentityRegistry identity_registry(web_contents(), nullptr, config_url);
+  auto* service = RequestService::GetOrCreateForCurrentDocument(subframe);
+  service->SetDelegatesForTesting(
+      &api_permission_delegate, &auto_reauthn_permission_delegate,
+      permission_delegate_.get(), &identity_registry);
+  RequestHandler& request_handler = *service->GetOrCreateActiveRequestHandler();
+
+  TestIdentityCredentialSourceImpl::InitializeRequest(
+      &request_handler,
+      std::make_unique<NiceMock<MockIdpNetworkRequestManager>>());
+  service->SetDialogControllerForTests(
+      std::make_unique<NiceMock<MockIdentityRequestDialogController>>());
+
+  RequestPageData::GetOrCreateForPage(subframe->GetPage())
+      ->SetPendingRequestHandler(&request_handler);
+
+  blink::mojom::IdentityProviderRequestOptionsPtr options =
+      blink::mojom::IdentityProviderRequestOptions::New();
+  options->config = blink::mojom::IdentityProviderConfig::New();
+  options->config->config_url = config_url;
+
+  auto idp_info = std::make_unique<IdentityProviderInfo>(
+      options, IdpNetworkRequestManager::Endpoints(),
+      IdentityProviderMetadata(), blink::mojom::RpContext::kSignIn,
+      blink::mojom::RpMode::kPassive, std::nullopt);
+  idp_info->client_is_third_party_to_top_frame_origin = true;
+  IdentityProviderMetadata idp_metadata;
+  idp_metadata.config_url = config_url;
+  idp_info->data = base::MakeRefCounted<IdentityProviderData>(
+      "idp", idp_metadata, ClientMetadata(GURL(), GURL(), GURL(), gfx::Image()),
+      blink::mojom::RpContext::kSignIn, std::nullopt,
+      std::vector<IdentityRequestDialogDisclosureField>(),
+      /*has_login_status_mismatch=*/false);
+
+  IdentityRequestAccountPtr account =
+      base::MakeRefCounted<IdentityRequestAccount>(
+          kAccountId, "test@example.com", "Test User", "test@example.com",
+          "Test User", "Test", GURL(), "", "", std::vector<std::string>(),
+          std::vector<std::string>(), std::vector<std::string>(),
+          std::vector<std::string>(),
+          IdentityRequestAccount::LoginState::kSignIn);
+  account->identity_provider = idp_info->data;
+
+  IdpNetworkRequestManager::AccountsResponse accounts_response;
+  accounts_response.site_salt = "fc432178f9155c4e24762de5b9505f2e";
+  accounts_response.accounts.push_back(account);
+
+  IdpNetworkRequestManager::AccountsResponse accounts_response_copy;
+  accounts_response_copy.site_salt = accounts_response.site_salt;
+  accounts_response_copy.accounts.push_back(account);
+
+  TestIdentityCredentialSourceImpl::SetAccounts(
+      &request_handler, std::move(accounts_response.accounts));
+  TestIdentityCredentialSourceImpl::SetIdpInfo(&request_handler, config_url,
+                                               std::move(idp_info));
+
+  // If the accounts are filtered out from the pending request, it will
+  // proceed to fetch. We mock the fetch here.
+  EXPECT_CALL(*permission_delegate_,
+              GetIdpSigninStatus(url::Origin::Create(config_url)))
+      .WillRepeatedly(Return(true));
+
+  IdpNetworkRequestManager::WellKnown well_known;
+  well_known.provider_urls = std::set<GURL>{config_url};
+  EXPECT_CALL(*subframe_network_manager_ptr, FetchWellKnown(config_url, _))
+      .WillOnce(base::test::RunOnceCallback<1>(
+          FetchStatus{ParseStatus::kSuccess, 200}, well_known));
+
+  IdpNetworkRequestManager::Endpoints endpoints;
+  endpoints.token = GURL(kTokenUrl);
+  endpoints.accounts = GURL(kAccountsUrl);
+  endpoints.client_metadata = GURL("https://idp.example/client_metadata");
+  IdentityProviderMetadata idp_metadata_fetch;
+  idp_metadata_fetch.idp_login_url = GURL("https://idp.example/login");
+  EXPECT_CALL(*subframe_network_manager_ptr, FetchConfig(config_url, _, _, _))
+      .WillOnce(base::test::RunOnceCallback<3>(
+          FetchStatus{ParseStatus::kSuccess, 200}, endpoints,
+          idp_metadata_fetch));
+
+  // Mock SendAccountsRequest returning an account that will be filtered out
+  // in OnAccountsFetchCompleted.
+  EXPECT_CALL(*subframe_network_manager_ptr,
+              SendAccountsRequest(_, GURL(kAccountsUrl), _))
+      .WillOnce(
+          [&](const url::Origin&, const GURL&,
+              IdpNetworkRequestManager::AccountsRequestCallback callback) {
+            base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+                FROM_HERE,
+                base::BindOnce(std::move(callback),
+                               FetchStatus{ParseStatus::kSuccess, 200},
+                               std::move(accounts_response_copy)));
+            return true;
+          });
+
+  // Mock FetchClientMetadata
+  IdpNetworkRequestManager::ClientMetadata client_metadata;
+  client_metadata.client_is_third_party_to_top_frame_origin = true;
+  EXPECT_CALL(*subframe_network_manager_ptr, FetchClientMetadata)
+      .WillOnce(base::test::RunOnceCallback<4>(
+          FetchStatus{ParseStatus::kSuccess, 200}, client_metadata));
+
+  base::RunLoop run_loop;
+  subframe_source->GetIdentityCredentialSuggestions(
+      {config_url},
+      base::BindLambdaForTesting(
+          [&](const std::optional<std::vector<IdentityRequestAccountPtr>>&
+                  accounts) {
+            ASSERT_TRUE(accounts.has_value());
+            // Should be empty because it was filtered out.
+            EXPECT_TRUE(accounts->empty());
+            run_loop.Quit();
+          }));
+  run_loop.Run();
+
+  RequestPageData::GetOrCreateForPage(subframe->GetPage())
+      ->SetPendingRequestHandler(nullptr);
 }
 
 }  // namespace content::webid

@@ -23,8 +23,14 @@ enum class Destination {
   WhatsNew = 8,
   SpotlightDebugger = 9,
   PriceNotifications = 10,
+  Cobalt = 11,
+  LevelUp = 12,
+  DefaultBrowser = 13,
 };
-// LINT.ThenChange(overflow_menu_metrics.h:destination)
+// LINT.ThenChange(
+// /ios/chrome/browser/popup_menu/overflow_menu/ui/overflow_menu_metrics.h:destination,
+// /tools/metrics/histograms/metadata/ios/enums.xml:IOSOverflowMenuDestination
+// )
 
 // Represents a type of action (i.e. a row). For example, both the Stop and
 // Reload actions have an `actionType` of `Reload` as they would both take
@@ -32,31 +38,36 @@ enum class Destination {
 // LINT.IfChange(actionType)
 enum class ActionType {
   Reload = 0,
-  NewTab,
-  NewIncognitoTab,
-  NewWindow,
-  Bookmark,
-  ReadingList,
-  ClearBrowsingData,
-  Translate,
-  ReaderMode,
-  DesktopSite,
-  FindInPage,
-  TextZoom,
-  ReportAnIssue,
-  Help,
-  ShareChrome,
-  EditActions,
-  LensOverlay,
-  AIPrototype,
-  SetTabReminder,
+  NewTab = 1,
+  NewIncognitoTab = 2,
+  NewWindow = 3,
+  // Follow = 4, Deprecated in M143.
+  Bookmark = 5,
+  ReadingList = 6,
+  ClearBrowsingData = 7,
+  Translate = 8,
+  DesktopSite = 9,
+  FindInPage = 10,
+  TextZoom = 11,
+  ReportAnIssue = 12,
+  Help = 13,
+  ShareChrome = 14,
+  EditActions = 15,
+  LensOverlay = 16,
+  AIPrototype = 17,
+  SetTabReminder = 18,
+  ReaderMode = 19,
   // TODO(crbug.com/416002705): Rename reference to BWG.
-  AskBWG,
-  HideToolbars,
-  TabGroup,
-  ShareThisPage,
+  AskBWG = 20,
+  // HideToolbars = 21, Deprecated in M154.
+  // TabGroup = 22, Deprecated in M150.
+  // ShareThisPage = 23, Deprecated in M155.
+  // Signin = 24, Deprecated in M152.
+  Identity = 25,
+  CustomizeHomePage = 26,
+  DefaultBrowser = 27,
 };
-// LINT.ThenChange(ios/chrome/browser/popup_menu/overflow_menu/ui/overflow_menu_metrics.h:actionType)
+// LINT.ThenChange(/ios/chrome/browser/popup_menu/overflow_menu/ui/overflow_menu_metrics.h:actionType)
 
 // Ingests `destination` string representation and returns corresponding
 // overflow_menu::Destination enum.
@@ -75,8 +86,8 @@ std::optional<ActionType> ActionTypeForStringName(std::string action);
 std::string StringNameForActionType(ActionType action);
 
 // Ingests overflow_menu::Destination `destination` and records the
-// corresponding UMA action.
-void RecordUmaActionForDestination(Destination destination);
+// corresponding UMA action based on whether it is the NTP or not.
+void RecordUmaActionForDestination(Destination destination, bool on_ntp);
 
 // `kNewDestinationsInsertionIndex` represents the index new destinations are
 // inserted into the current ranking.

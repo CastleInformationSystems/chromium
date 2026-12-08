@@ -10,11 +10,14 @@
 #import "base/notreached.h"
 #import "base/strings/utf_string_conversions.h"
 #import "base/test/ios/wait_util.h"
-#import "components/dom_distiller/core/extraction_utils.h"
 #import "components/feature_engagement/test/mock_tracker.h"
 #import "components/language/ios/browser/language_detection_java_script_feature.h"
+#import "components/optimization_guide/proto/hints.pb.h"
+#import "components/sync/test/test_sync_service.h"
 #import "components/translate/core/browser/translate_pref_names.h"
-#import "ios/chrome/browser/dom_distiller/model/distiller_service_factory.h"
+#import "components/translate/ios/browser/translate_java_script_feature.h"
+#import "components/web_distiller/core/distiller_options.h"
+#import "components/web_distiller/core/extraction_utils.h"
 #import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
 #import "ios/chrome/browser/infobars/model/infobar_manager_impl.h"
 #import "ios/chrome/browser/infobars/model/overlays/fake_infobar_overlay_request_factory.h"
@@ -22,13 +25,17 @@
 #import "ios/chrome/browser/optimization_guide/model/optimization_guide_service.h"
 #import "ios/chrome/browser/optimization_guide/model/optimization_guide_service_factory.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_request_queue.h"
-#import "ios/chrome/browser/reader_mode/model/features.h"
+#import "ios/chrome/browser/reader_mode/model/constants.h"
 #import "ios/chrome/browser/reader_mode/model/reader_mode_java_script_feature.h"
 #import "ios/chrome/browser/reader_mode/model/reader_mode_scroll_anchor_java_script_feature.h"
 #import "ios/chrome/browser/reader_mode/model/reader_mode_tab_helper.h"
 #import "ios/chrome/browser/safe_browsing/model/safe_browsing_client_factory.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/snapshots/model/snapshot_source_tab_helper.h"
+#import "ios/chrome/browser/sync/model/sync_service_factory.h"
+#import "ios/chrome/browser/sync/model/test_sync_service_utils.h"
+#import "ios/chrome/browser/web_distiller/model/constants.h"
+#import "ios/chrome/browser/web_distiller/model/distiller_service_factory.h"
 #import "ios/components/security_interstitials/safe_browsing/fake_safe_browsing_client.h"
 #import "ios/web/public/js_messaging/web_frame.h"
 #import "ios/web/public/js_messaging/web_frames_manager.h"
@@ -37,14 +44,11 @@
 #import "ios/web/public/test/fakes/fake_web_state.h"
 #import "ios/web/public/test/js_test_util.h"
 #import "ios/web/public/web_state.h"
-#import "third_party/dom_distiller_js/dom_distiller.pb.h"
-#import "third_party/dom_distiller_js/dom_distiller_json_converter.h"
 
 namespace {
 
 std::unique_ptr<KeyedService> BuildSafeBrowsingClient(ProfileIOS* profile) {
-  return std::make_unique<FakeSafeBrowsingClient>(
-      GetApplicationContext()->GetLocalState());
+  return std::make_unique<FakeSafeBrowsingClient>(profile->GetPrefs());
 }
 
 std::unique_ptr<KeyedService> BuildFeatureEngagementMockTracker(
@@ -61,7 +65,6 @@ ReaderModeTest::ReaderModeTest()
 ReaderModeTest::~ReaderModeTest() = default;
 
 void ReaderModeTest::SetUp() {
-  scoped_feature_list_.InitAndEnableFeature(kEnableReaderModeInUS);
   TestProfileIOS::Builder builder;
   builder.AddTestingFactory(
       OptimizationGuideServiceFactory::GetInstance(),
@@ -71,6 +74,8 @@ void ReaderModeTest::SetUp() {
   builder.AddTestingFactory(
       feature_engagement::TrackerFactory::GetInstance(),
       base::BindRepeating(&BuildFeatureEngagementMockTracker));
+  builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
+                            base::BindRepeating(&CreateTestSyncService));
   profile_ = std::move(builder).Build();
 
   // Ensure that kOfferTranslateEnabled is enabled.
@@ -81,7 +86,8 @@ void ReaderModeTest::SetUp() {
       profile_.get(),
       {ReaderModeJavaScriptFeature::GetInstance(),
        ReaderModeScrollAnchorJavaScriptFeature::GetInstance(),
-       language::LanguageDetectionJavaScriptFeature::GetInstance()});
+       language::LanguageDetectionJavaScriptFeature::GetInstance(),
+       translate::TranslateJavaScriptFeature::GetInstance()});
 }
 
 void ReaderModeTest::TearDown() {
@@ -132,7 +138,8 @@ void ReaderModeTest::LoadWebpage(web::FakeWebState* web_state,
 void ReaderModeTest::SetReaderModeState(web::FakeWebState* web_state,
                                         const GURL& url,
                                         ReaderModeHeuristicResult result,
-                                        std::string distilled_content) {
+                                        std::string distilled_content,
+                                        bool mock_opt_guide) {
   // Set up the fake web frame to return a custom result after executing
   // the heuristic Javascript callback.
   auto main_frame = web::FakeWebFrame::CreateMainWebFrame(url);
@@ -153,21 +160,23 @@ void ReaderModeTest::SetReaderModeState(web::FakeWebState* web_state,
       web_state, /*url_language_histogram=*/nullptr, &language_detection_model_,
       profile_->GetPrefs());
 
-  if (base::FeatureList::IsEnabled(kEnableReadabilityHeuristic)) {
-    AddReadabilityHeuristicResultToFrame(result, web_frame);
-  }
+  AddHeuristicResultToFrame(result, web_frame);
 
   // Set up the fake web frame to return a custom result after executing
-  // the Readability Javascript.
-  std::u16string readability_script =
-      base::UTF8ToUTF16(dom_distiller::GetReadabilityDistillerScript());
-  base::DictValue readability_result;
-  readability_result.Set("content", distilled_content);
-  readability_result.Set("title", "fake title");
+  // the distiller JavaScript.
+  web_distiller::DistillerOptions options;
+  options.allowed_video_regex = kAllowedVideoRegex;
+  std::u16string distiller_script =
+      base::UTF8ToUTF16(web_distiller::GetDistillerScript(options));
+  base::DictValue distiller_result;
+  distiller_result.Set(web_distiller::kDistilledContentKey, distilled_content);
+  distiller_result.Set(web_distiller::kDistilledTitleKey, "fake title");
+  distiller_result.Set(web_distiller::kDistilledTextContentKey,
+                       distilled_content);
   distiller_result_values_.push_back(
-      std::make_unique<base::Value>(std::move(readability_result)));
+      std::make_unique<base::Value>(std::move(distiller_result)));
   web_frame->AddResultForExecutedJs(distiller_result_values_.back().get(),
-                                    readability_script);
+                                    distiller_script);
 
   web_frame->SetJavaScriptFunctionCallback(
       "readerMode.retrieveDOMFeatures",
@@ -175,6 +184,19 @@ void ReaderModeTest::SetReaderModeState(web::FakeWebState* web_state,
                           weak_ptr_factory_.GetWeakPtr(),
                           web_state->GetWeakPtr(), web_frame->AsWeakPtr(),
                           result));
+
+  if (mock_opt_guide &&
+      result == ReaderModeHeuristicResult::kReaderModeEligible) {
+    OptimizationGuideService* optimization_guide_service =
+        OptimizationGuideServiceFactory::GetForProfile(profile());
+    if (optimization_guide_service) {
+      optimization_guide::proto::Any any_metadata;
+      optimization_guide::OptimizationMetadata metadata;
+      metadata.set_any_metadata(any_metadata);
+      optimization_guide_service->AddHintForTesting(
+          url, optimization_guide::proto::READER_MODE_ELIGIBLE, metadata);
+    }
+  }
 }
 
 void ReaderModeTest::WaitForPageLoadDelayAndRunUntilIdle() {
@@ -192,11 +214,10 @@ bool ReaderModeTest::WaitForAvailableReaderModeContentInWebState(
   constexpr base::TimeDelta timeout =
       base::test::ios::kWaitForJSCompletionTimeout +
       base::test::ios::kWaitForPageLoadTimeout;
-  return base::test::ios::WaitUntilConditionOrTimeout(
-      timeout, true, ^{
-        return ReaderModeTabHelper::FromWebState(web_state)
-                   ->GetReaderModeWebState() != nullptr;
-      });
+  return base::test::ios::WaitUntilConditionOrTimeout(timeout, true, ^{
+    return ReaderModeTabHelper::FromWebState(web_state)
+               ->GetReaderModeWebState() != nullptr;
+  });
 }
 
 void ReaderModeTest::OnDomFeaturesRetrieved(
@@ -217,31 +238,29 @@ void ReaderModeTest::OnDomFeaturesRetrieved(
   tab_helper->HandleReaderModeHeuristicResult(result);
 }
 
-void ReaderModeTest::AddReadabilityHeuristicResultToFrame(
-    ReaderModeHeuristicResult result,
-    web::FakeWebFrame* web_frame) {
-  std::u16string readability_heuristic_script =
-      base::UTF8ToUTF16(dom_distiller::GetReadabilityTriggeringScript());
+void ReaderModeTest::AddHeuristicResultToFrame(ReaderModeHeuristicResult result,
+                                               web::FakeWebFrame* web_frame) {
+  std::u16string heuristic_script =
+      base::UTF8ToUTF16(web_distiller::GetDistillerTriggeringScript());
   switch (result) {
     case ReaderModeHeuristicResult::kReaderModeEligible:
-      readability_heuristic_value_ = std::make_unique<base::Value>(true);
-      break;
-    case ReaderModeHeuristicResult::kMalformedResponse:
-      readability_heuristic_value_ = std::make_unique<base::Value>();
-      break;
-    case ReaderModeHeuristicResult::kReaderModeNotEligibleContentAndLength:
-      readability_heuristic_value_ = std::make_unique<base::Value>(false);
-      break;
-    case ReaderModeHeuristicResult::kReaderModeNotEligibleContentOnly:
-    case ReaderModeHeuristicResult::kReaderModeNotEligibleContentLength:
     case ReaderModeHeuristicResult::
         kReaderModeNotEligibleOptimizationGuideIneligible:
     case ReaderModeHeuristicResult::
         kReaderModeNotEligibleOptimizationGuideUnknown:
+      heuristic_value_ = std::make_unique<base::Value>(true);
+      break;
+    case ReaderModeHeuristicResult::kMalformedResponse:
+      heuristic_value_ = std::make_unique<base::Value>();
+      break;
+    case ReaderModeHeuristicResult::kReaderModeNotEligibleContentAndLength:
+      heuristic_value_ = std::make_unique<base::Value>(false);
+      break;
+    case ReaderModeHeuristicResult::kReaderModeNotEligibleContentOnly:
+    case ReaderModeHeuristicResult::kReaderModeNotEligibleContentLength:
       NOTREACHED();
   }
-  web_frame->AddResultForExecutedJs(readability_heuristic_value_.get(),
-                                    readability_heuristic_script);
+  web_frame->AddResultForExecutedJs(heuristic_value_.get(), heuristic_script);
 }
 
 // static

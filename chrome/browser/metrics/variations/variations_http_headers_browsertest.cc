@@ -36,7 +36,6 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
-#include "chrome/browser/ui/browser_commands.h"
 #include "chrome/common/chrome_constants.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/test/base/chrome_test_utils.h"
@@ -61,6 +60,7 @@
 #include "components/variations/variations_switches.h"
 #include "components/variations/variations_test_utils.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
@@ -75,17 +75,28 @@
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/simple_url_loader.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/zlib/google/compression_utils.h"
+#include "ui/base/page_transition_types.h"
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_ANDROID)
+#include "base/memory/raw_ptr.h"
+#include "base/test/test_future.h"
 #include "chrome/browser/android/tab_android.h"
+#include "chrome/browser/incognito/android/incognito_utils_android.h"
+#include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/ui/android/tab_model/tab_model.h"
 #include "chrome/browser/ui/android/tab_model/tab_model_list.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
 #include "chrome/test/base/android/android_ui_test_utils.h"
+#include "components/tabs/public/tab_interface.h"
+#include "ui/base/base_window.h"
 #else
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/test/base/ui_test_utils.h"
 #endif
 
@@ -160,6 +171,7 @@ VariationsSeed CreateTestSeedWithLimitedEntropyLayer(
   filter->add_platform(Study::PLATFORM_LINUX);
   filter->add_platform(Study::PLATFORM_CHROMEOS);
   filter->add_platform(Study::PLATFORM_ANDROID);
+  filter->add_platform(Study::PLATFORM_ANDROID_DESKTOP);
 
   Study some_study = base_study;
   some_study.set_name(kSomeStudyName);
@@ -184,12 +196,13 @@ VariationsSeed CreateTestSeedWithLimitedEntropyLayer(
 
 #if BUILDFLAG(IS_ANDROID)
 TabModel* FindTabModelForProfile(content::BrowserContext* context) {
-  for (TabModel* model : TabModelList::models()) {
-    if (model->GetProfile() == context) {
-      return model;
-    }
-  }
-  return nullptr;
+  TabModel* found = nullptr;
+  TabModelList::ForEach(Profile::FromBrowserContext(context),
+                        [&found](TabModel* model) {
+                          found = model;
+                          return false;
+                        });
+  return found;
 }
 
 void OpenUrlInNewTab(content::BrowserContext* context,
@@ -359,7 +372,12 @@ class VariationHeaderSetter : public ChromeBrowserMainExtraParts {
 class VariationsHttpHeadersBrowserTest : public PlatformBrowserTest {
  public:
   VariationsHttpHeadersBrowserTest()
-      : https_server_(net::test_server::EmbeddedTestServer::TYPE_HTTPS) {}
+      : https_server_(net::test_server::EmbeddedTestServer::TYPE_HTTPS) {
+#if BUILDFLAG(IS_ANDROID)
+    // SetUpOnMainThread() uses NetworkConnectionChangeSimulator.
+    set_use_test_network_connection_tracker(false);
+#endif
+  }
 
   VariationsHttpHeadersBrowserTest(const VariationsHttpHeadersBrowserTest&) =
       delete;
@@ -368,44 +386,43 @@ class VariationsHttpHeadersBrowserTest : public PlatformBrowserTest {
 
   ~VariationsHttpHeadersBrowserTest() override = default;
 
-  void TearDownOnMainThread() override {
-    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-
 #if BUILDFLAG(IS_ANDROID)
-    // TODO(crbug.com/480962318): Remove this workaround when fixed.
-    // On Android there seems to be a race between deinitialization of the
-    // FeatureList through the browsertest and Android actual UI thread.
-    // This results in rare crash in
-    // BluetoothNotificationManager.clearBluetoothNotifications().
-    // The workaround is to drain the RunLoop before allowing the test
-    // to tear down.
-    base::RunLoop run_loop;
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, run_loop.QuitClosure());
-    run_loop.Run();
-    sync();
-#endif
-    PlatformBrowserTest::TearDownOnMainThread();
+  void SetUpDefaultCommandLine(base::CommandLine* command_line) override {
+    PlatformBrowserTest::SetUpDefaultCommandLine(command_line);
+    // Disable the first-run experience (FRE) so launching a separate Incognito
+    // ChromeTabbedActivity window does not redirect to FirstRunActivity.
+    command_line->AppendSwitch("disable-fre");
   }
+#endif
 
   // TODO(crbug.com/452922329): Share the helpers around Android Incognito in
   // more general helper library if it actually doesn't flake for a while.
   void CreateIncognitoTab() {
-    CHECK(!chrome_test_utils::GetProfile(this)->IsIncognitoProfile());
+    CHECK(!GetTestProfile()->IsIncognitoProfile());
     const GURL url("about:blank");
 
 #if BUILDFLAG(IS_ANDROID)
     Profile* otr_profile =
-        chrome_test_utils::GetProfile(this)->GetPrimaryOTRProfile(
-            /*create_if_needed=*/true);
-    OpenUrlInNewTab(otr_profile, GetWebContents(), url);
+        GetTestProfile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+    if (chrome::android::ShouldOpenIncognitoAsWindow()) {
+      BrowserWindowCreateParams create_params(
+          BrowserWindowInterface::Type::TYPE_NORMAL, *otr_profile,
+          /*from_user_gesture=*/false);
+      base::test::TestFuture<BrowserWindowInterface*> future;
+      CreateBrowserWindow(std::move(create_params), future.GetCallback());
+      android_incognito_window_ = future.Get();
+      ASSERT_NE(android_incognito_window_, nullptr);
+      ASSERT_TRUE(NavigateToURL(url));
+    } else {
+      OpenUrlInNewTab(otr_profile, GetWebContents(), url);
+    }
 #else
-    Browser* incognito =
-        CreateIncognitoBrowser(chrome_test_utils::GetProfile(this));
+    BrowserWindowInterface* incognito =
+        CreateIncognitoBrowser(GetTestProfile());
     SetBrowser(incognito);
     NavigateToURL(url);
 #endif
-    ASSERT_TRUE(chrome_test_utils::GetProfile(this)->IsIncognitoProfile());
+    ASSERT_TRUE(GetTestProfile()->IsIncognitoProfile());
   }
 
   bool NavigateToURL(const GURL& url) {
@@ -460,6 +477,15 @@ class VariationsHttpHeadersBrowserTest : public PlatformBrowserTest {
             base::Unretained(this))));
 
     server()->StartAcceptingConnections();
+  }
+
+  void TearDownOnMainThread() override {
+#if BUILDFLAG(IS_ANDROID)
+    if (android_incognito_window_) {
+      android_incognito_window_.ExtractAsDangling()->GetWindow()->Close();
+    }
+#endif
+    PlatformBrowserTest::TearDownOnMainThread();
   }
 
   const net::EmbeddedTestServer* server() const { return &https_server_; }
@@ -559,7 +585,25 @@ class VariationsHttpHeadersBrowserTest : public PlatformBrowserTest {
         .ExtractBool();
   }
 
+  Profile* GetTestProfile() {
+#if BUILDFLAG(IS_ANDROID)
+    if (android_incognito_window_) {
+      return android_incognito_window_->GetProfile();
+    }
+#endif
+    return chrome_test_utils::GetProfile(this);
+  }
+
   content::WebContents* GetWebContents() {
+#if BUILDFLAG(IS_ANDROID)
+    if (android_incognito_window_) {
+      auto* tab_list = TabListInterface::From(android_incognito_window_);
+      CHECK(tab_list);
+      tabs::TabInterface* active_tab = tab_list->GetActiveTab();
+      CHECK(active_tab);
+      return active_tab->GetContents();
+    }
+#endif
     return chrome_test_utils::GetActiveWebContents(this);
   }
 
@@ -672,6 +716,10 @@ class VariationsHttpHeadersBrowserTest : public PlatformBrowserTest {
   // Holds the subscription to ensure the callback remains active during setup.
   base::CallbackListSubscription create_services_subscription_;
 
+#if BUILDFLAG(IS_ANDROID)
+  raw_ptr<BrowserWindowInterface> android_incognito_window_ = nullptr;
+#endif
+
   SEQUENCE_CHECKER(sequence_checker_);
 };
 
@@ -708,27 +756,9 @@ class VariationsHttpHeadersBrowserTestWithLimitedLayerBase
   }
 
   bool SetUpUserDataDirectoryWithGroup(std::optional<Study::Experiment> group) {
-    const base::FilePath user_data_dir =
-        base::PathService::CheckedGet(chrome::DIR_USER_DATA);
-    const base::FilePath seed_file_path =
-        user_data_dir.AppendASCII("VariationsSeedV1");
-    const base::FilePath local_state_path =
-        user_data_dir.Append(chrome::kLocalStateFilename);
-
-    std::string serialized_seed = CreateTestSeedWithLimitedEntropyLayer(
-                                      /*limited_layer_study_group=*/group)
-                                      .SerializeAsString();
-    std::string compressed_seed;
-    compression::GzipCompress(serialized_seed, &compressed_seed);
-
-    // Write the seed for the seed file experiment's treatment-group clients.
-    CHECK(base::WriteFile(seed_file_path, compressed_seed));
-
-    // Write the seed for the seed file experiment's control-group clients.
-    base::DictValue local_state;
-    local_state.SetByDottedPath(prefs::kVariationsCompressedSeed,
-                                base::Base64Encode(compressed_seed));
-    CHECK(JSONFileValueSerializer(local_state_path).Serialize(local_state));
+    WriteSeedData(base::PathService::CheckedGet(chrome::DIR_USER_DATA),
+                  CreateTestSeedWithLimitedEntropyLayer(
+                      /*limited_layer_study_group=*/group));
     return true;
   }
 
@@ -769,12 +799,12 @@ class VariationsHttpHeadersBrowserTestWithInactiveLimitedLayer
   }
 };
 
-class VariationsHttpHeadersBrowserTestWithSetLowEntropyRandomizationSource
+class VariationsHttpHeadersBrowserTestWithSetLimitedEntropyRandomizationSource
     : public VariationsHttpHeadersBrowserTest {
  public:
-  VariationsHttpHeadersBrowserTestWithSetLowEntropyRandomizationSource() =
+  VariationsHttpHeadersBrowserTestWithSetLimitedEntropyRandomizationSource() =
       default;
-  ~VariationsHttpHeadersBrowserTestWithSetLowEntropyRandomizationSource()
+  ~VariationsHttpHeadersBrowserTestWithSetLimitedEntropyRandomizationSource()
       override = default;
 
  protected:
@@ -920,7 +950,7 @@ IN_PROC_BROWSER_TEST_F(VariationsHttpHeadersBrowserTest,
 
 IN_PROC_BROWSER_TEST_F(VariationsHttpHeadersBrowserTest, Incognito) {
   CreateIncognitoTab();
-  ASSERT_TRUE(chrome_test_utils::GetProfile(this)->IsIncognitoProfile());
+  ASSERT_TRUE(GetTestProfile()->IsIncognitoProfile());
   ASSERT_TRUE(NavigateToURL(GetGoogleUrl(server())));
 
   EXPECT_FALSE(HasReceivedHeader(GetGoogleUrl(server()), "X-Client-Data"));
@@ -942,7 +972,7 @@ IN_PROC_BROWSER_TEST_F(VariationsHttpHeadersBrowserTest, UserSignedIn) {
 
   adaptor.identity_test_env()->MakePrimaryAccountAvailable(
       "main_email@gmail.com",
-      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos)
+      syncer::IsReplaceSyncPromosWithSignInPromosEnabled()
           ? signin::ConsentLevel::kSignin
           : signin::ConsentLevel::kSync);
 
@@ -1029,7 +1059,7 @@ IN_PROC_BROWSER_TEST_F(VariationsHttpHeadersBrowserTest, UserNotSignedIn) {
 }
 
 IN_PROC_BROWSER_TEST_F(VariationsHttpHeadersBrowserTestWithSetLowEntropySource,
-                       CheckLowEntropySourceValue) {
+                       OmitLowEntropySourceValue) {
   auto entropy_providers = g_browser_process->GetMetricsServicesManager()
                                ->CreateEntropyProvidersForTesting();
   // `with_google_web_experiment_ids` is true so that the low entropy provider
@@ -1047,13 +1077,18 @@ IN_PROC_BROWSER_TEST_F(VariationsHttpHeadersBrowserTestWithSetLowEntropySource,
   ASSERT_TRUE(
       ExtractVariationIds(header.value(), &variation_ids, &trigger_ids));
 
-  // 3320983 is the offset value of kLowEntropySourceVariationIdRangeMin + 5.
-  EXPECT_TRUE(variation_ids.contains(3320983));
-
-  // Check that the reported group in the header is consistent with the low
-  // entropy source. 33 is the group that is derived from the low entropy source
-  // value of 5.
-  EXPECT_TRUE(variation_ids.contains(33));
+  // Check that the header contains only experiment IDs and trigger experiment
+  // IDs associated with FieldTrials. Notably, there should be no ID
+  // representing an offset low entropy source value.
+  //
+  // Also, check that the reported group in the header is consistent with the
+  // low entropy source. 33 is the group that is derived from the low entropy
+  // source value of 5.
+  EXPECT_THAT(variation_ids, ::testing::ContainerEq(
+                                 std::set<int>{33, kGenericExperimentGroupId}));
+  EXPECT_THAT(
+      trigger_ids,
+      ::testing::ContainerEq(std::set<int>{kGenericExperimentGroupTriggerId}));
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -1129,48 +1164,8 @@ IN_PROC_BROWSER_TEST_P(VariationsHttpHeadersBrowserTestWithActiveLimitedLayer,
               ::testing::UnorderedElementsAreArray(expected_trigger_ids));
 }
 
-// Verifies that a client's low entropy source value is included in the
-// X-Client-Data header when a seed with an inactive limited layer is applied. A
-// limited layer is inactive when the seed contains a limited layer but no
-// limited-layer-constrained studies apply to the client's channel, platform,
-// and Chrome version.
-IN_PROC_BROWSER_TEST_F(VariationsHttpHeadersBrowserTestWithInactiveLimitedLayer,
-                       SendLowEntropySource) {
-  // Check that both the low and limited entropy sources have been generated.
-  ASSERT_FALSE(IsPrefDefaultValue(
-      metrics::prefs::kMetricsLimitedEntropyRandomizationSource));
-  ASSERT_FALSE(IsPrefDefaultValue((metrics::prefs::kMetricsLowEntropySource)));
-
-  // Check that the seed was applied by checking that the generic study was
-  // registered.
-  ASSERT_TRUE(base::FieldTrialList::TrialExists(kSomeStudyName));
-
-  // Check that the limited-layer-constrained study was not registered.
-  ASSERT_FALSE(base::FieldTrialList::TrialExists(kLimitedLayerStudyName));
-
-  // Make a request and get its VariationIDs.
-  ASSERT_TRUE(NavigateToURL(GetGoogleUrl(server())));
-  std::optional<std::string> header =
-      GetReceivedHeader(GetGoogleUrl(server()), "X-Client-Data");
-  ASSERT_FALSE(header == std::nullopt);
-  std::set<VariationID> ids;
-  std::set<VariationID> trigger_ids;
-  ASSERT_TRUE(ExtractVariationIds(header.value(), &ids, &trigger_ids));
-
-  // Check that the client's offset low entropy source value was included in
-  // the X-Client-Data header.
-  const int low_entropy_source =
-      local_state()->GetInteger(metrics::prefs::kMetricsLowEntropySource);
-  const int offset_low_entropy_source =
-      low_entropy_source + internal::kLowEntropySourceVariationIdRangeMin;
-  EXPECT_THAT(ids, ::testing::UnorderedElementsAreArray(
-                       {kGenericExperimentGroupId, offset_low_entropy_source}));
-  EXPECT_THAT(trigger_ids, ::testing::UnorderedElementsAreArray(
-                               {kGenericExperimentGroupTriggerId}));
-}
-
 IN_PROC_BROWSER_TEST_F(
-    VariationsHttpHeadersBrowserTestWithSetLowEntropyRandomizationSource,
+    VariationsHttpHeadersBrowserTestWithSetLimitedEntropyRandomizationSource,
     LimitedEntropyRandomization_ExperimentLogging) {
   // CreateEntropyProvidersForTesting() ensures a limited entropy provider is
   // created.
@@ -1201,7 +1196,7 @@ IN_PROC_BROWSER_TEST_F(
 }
 
 IN_PROC_BROWSER_TEST_F(
-    VariationsHttpHeadersBrowserTestWithSetLowEntropyRandomizationSource,
+    VariationsHttpHeadersBrowserTestWithSetLimitedEntropyRandomizationSource,
     LimitedEntropyRandomization_ExperimentLoggingWithoutGoogleWebExperimentationId) {
   // CreateEntropyProvidersForTesting() ensures a limited entropy provider is
   // created.
@@ -1441,16 +1436,12 @@ IN_PROC_BROWSER_TEST_F(VariationsHttpHeadersBrowserTest, ServiceWorkerScript) {
   EXPECT_FALSE(HasReceivedHeader(absolute_import, "X-Client-Data"));
 }
 
-#if !BUILDFLAG(IS_ANDROID)
-// Shared workers are not available on Android.
-
 // Verify in an integration test that the variations header (X-Client-Data) is
 // attached to requests for shared worker scripts.
 IN_PROC_BROWSER_TEST_F(VariationsHttpHeadersBrowserTest, SharedWorkerScript) {
   WorkerScriptTest("/workers/create_shared_worker.html",
                    "/workers/import_scripts_shared_worker.js");
 }
-#endif
 
 // Verify in an integration test that the variations header (X-Client-Data) is
 // attached to requests for dedicated worker scripts.

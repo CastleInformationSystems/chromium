@@ -6,11 +6,13 @@
 #define CHROME_BROWSER_UI_WEBUI_ASH_SETTINGS_PAGES_A11Y_ACCESSIBILITY_HANDLER_H_
 
 #include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ref.h"
 #include "base/scoped_observation.h"
 #include "base/timer/timer.h"
 #include "components/soda/soda_installer.h"
 #include "content/public/browser/web_ui_message_handler.h"
 
+class ApplicationLocaleStorage;
 class Profile;
 
 namespace ash::settings {
@@ -18,7 +20,10 @@ namespace ash::settings {
 class AccessibilityHandler : public content::WebUIMessageHandler,
                              public speech::SodaInstaller::Observer {
  public:
-  explicit AccessibilityHandler(Profile* profile);
+  // `application_locale_storage` must be non-null and must outlive `this`.
+  AccessibilityHandler(
+      const ApplicationLocaleStorage* application_locale_storage,
+      Profile* profile);
 
   AccessibilityHandler(const AccessibilityHandler&) = delete;
   AccessibilityHandler& operator=(const AccessibilityHandler&) = delete;
@@ -36,8 +41,6 @@ class AccessibilityHandler : public content::WebUIMessageHandler,
  private:
   friend class AccessibilityHandlerTest;
 
-  void HandleRecordSelectedShowShelfNavigationButtonsValue(
-      const base::ListValue& args);
   void HandleShowBrowserAppearanceSettings(const base::ListValue& args);
   void HandleShowChromeVoxTutorial(const base::ListValue& args);
   void HandleSetStartupSoundEnabled(const base::ListValue& args);
@@ -60,13 +63,8 @@ class AccessibilityHandler : public content::WebUIMessageHandler,
   speech::LanguageCode GetDictationLocale();
   std::u16string GetDictationLocaleDisplayName();
 
+  const raw_ref<const ApplicationLocaleStorage> application_locale_storage_;
   raw_ptr<Profile> profile_;  // Weak pointer.
-
-  // Timer to record user changed value for the accessibility setting to turn
-  // shelf navigation buttons on in tablet mode. The metric is recorded with 10
-  // second delay to avoid overreporting when the user keeps toggling the
-  // setting value in the screen UI.
-  base::OneShotTimer a11y_nav_buttons_toggle_metrics_reporter_timer_;
 
   base::ScopedObservation<speech::SodaInstaller,
                           speech::SodaInstaller::Observer>

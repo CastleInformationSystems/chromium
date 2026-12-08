@@ -10,7 +10,6 @@
 #include "base/atomic_sequence_num.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "build/build_config.h"
 #include "build/chromecast_buildflags.h"
 #include "media/base/key_systems.h"
@@ -28,6 +27,7 @@
 
 #if BUILDFLAG(ENABLE_CAST_RECEIVER) && \
     (BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_ANDROID))
+#include "base/time/time.h"
 #include "media/mojo/services/playback_events_recorder.h"
 #endif
 
@@ -290,6 +290,7 @@ void MediaMetricsProvider::Initialize(
     mojom::MediaURLScheme url_scheme,
     mojom::MediaStreamType media_stream_type) {
   if (IsInitialized()) {
+    CHECK(mojo::IsInMessageDispatch());
     mojo::ReportBadMessage(kInvalidInitialize);
     return;
   }
@@ -299,11 +300,11 @@ void MediaMetricsProvider::Initialize(
       .url_scheme = url_scheme,
       .media_stream_type = media_stream_type,
   });
-  DCHECK(IsInitialized());
+  CHECK(IsInitialized(), base::NotFatalUntil::M163);
 }
 
 void MediaMetricsProvider::OnStarted(const PipelineStatus& status) {
-  DCHECK(IsInitialized());
+  CHECK(IsInitialized(), base::NotFatalUntil::M163);
   if (is_shutting_down_cb_.Run()) {
     DVLOG(1) << __func__ << ": Start status " << PipelineStatusToString(status)
              << " ignored since it is reported during shutdown.";
@@ -314,7 +315,7 @@ void MediaMetricsProvider::OnStarted(const PipelineStatus& status) {
 }
 
 void MediaMetricsProvider::OnError(const PipelineStatus& status) {
-  DCHECK(IsInitialized());
+  CHECK(IsInitialized(), base::NotFatalUntil::M163);
   if (is_shutting_down_cb_.Run()) {
     DVLOG(1) << __func__ << ": Error " << PipelineStatusToString(status)
              << " ignored since it is reported during shutdown.";
@@ -325,7 +326,7 @@ void MediaMetricsProvider::OnError(const PipelineStatus& status) {
 }
 
 void MediaMetricsProvider::OnFallback(const PipelineStatus& status) {
-  DCHECK(IsInitialized());
+  CHECK(IsInitialized(), base::NotFatalUntil::M163);
   if (is_shutting_down_cb_.Run()) {
     DVLOG(1) << __func__ << ": Error " << PipelineStatusToString(status)
              << " ignored since it is reported during shutdown.";
@@ -344,20 +345,20 @@ void MediaMetricsProvider::SetHasTrackChange() {
 }
 
 void MediaMetricsProvider::SetTimeToMetadata(base::TimeDelta elapsed) {
-  DCHECK(IsInitialized());
-  DCHECK_EQ(time_to_metadata_, kNoTimestamp);
+  CHECK(IsInitialized(), base::NotFatalUntil::M163);
+  CHECK_EQ(time_to_metadata_, kNoTimestamp, base::NotFatalUntil::M163);
   time_to_metadata_ = elapsed;
 }
 
 void MediaMetricsProvider::SetTimeToFirstFrame(base::TimeDelta elapsed) {
-  DCHECK(IsInitialized());
-  DCHECK_EQ(time_to_first_frame_, kNoTimestamp);
+  CHECK(IsInitialized(), base::NotFatalUntil::M163);
+  CHECK_EQ(time_to_first_frame_, kNoTimestamp, base::NotFatalUntil::M163);
   time_to_first_frame_ = elapsed;
 }
 
 void MediaMetricsProvider::SetTimeToPlayReady(base::TimeDelta elapsed) {
-  DCHECK(IsInitialized());
-  DCHECK_EQ(time_to_play_ready_, kNoTimestamp);
+  CHECK(IsInitialized(), base::NotFatalUntil::M163);
+  CHECK_EQ(time_to_play_ready_, kNoTimestamp, base::NotFatalUntil::M163);
   time_to_play_ready_ = elapsed;
 }
 
@@ -367,8 +368,8 @@ void MediaMetricsProvider::SetVisibilityRatioAtPlaybackStart(double ratio) {
 
 void MediaMetricsProvider::SetContainerName(
     container_names::MediaContainerName container_name) {
-  DCHECK(IsInitialized());
-  DCHECK(!container_name_.has_value());
+  CHECK(IsInitialized(), base::NotFatalUntil::M163);
+  CHECK(!container_name_.has_value(), base::NotFatalUntil::M163);
   container_name_ = container_name;
 }
 
@@ -396,6 +397,7 @@ void MediaMetricsProvider::AcquireWatchTimeRecorder(
     mojom::PlaybackPropertiesPtr properties,
     mojo::PendingReceiver<mojom::WatchTimeRecorder> receiver) {
   if (!IsInitialized()) {
+    CHECK(mojo::IsInMessageDispatch());
     mojo::ReportBadMessage(kInvalidInitialize);
     return;
   }
@@ -409,6 +411,7 @@ void MediaMetricsProvider::AcquireWatchTimeRecorder(
 void MediaMetricsProvider::AcquireVideoDecodeStatsRecorder(
     mojo::PendingReceiver<mojom::VideoDecodeStatsRecorder> receiver) {
   if (!IsInitialized()) {
+    CHECK(mojo::IsInMessageDispatch());
     mojo::ReportBadMessage(kInvalidInitialize);
     return;
   }

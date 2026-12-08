@@ -43,6 +43,7 @@ targets.builder_defaults.set(
 
 ci.builder(
     name = "fuchsia-x64-accessibility-rel",
+    description_html = "Runs Fuchsia accessibility browser tests on x64 release builds.",
     builder_spec = builder_config.builder_spec(
         gclient_config = builder_config.gclient_config(
             config = "chromium",
@@ -73,7 +74,8 @@ ci.builder(
         targets = "fuchsia_accessibility_browsertests",
         additional_compile_targets = "content_browsertests",
         mixins = [
-            "linux-jammy",
+            "fuchsia-large-device-spec",
+            "linux-ubuntu",
             targets.mixin(
                 swarming = targets.swarming(
                     dimensions = {
@@ -83,6 +85,7 @@ ci.builder(
             ),
         ],
     ),
+    ssd = None,
     console_view_entry = [
         consoles.console_view_entry(
             category = "rel",
@@ -99,6 +102,7 @@ ci.builder(
 
 ci.builder(
     name = "linux-blink-web-tests-force-accessibility-rel",
+    description_html = "Runs Blink web tests and accessibility gtests on Linux with --force-renderer-accessibility enabled.",
     builder_spec = builder_config.builder_spec(
         gclient_config = builder_config.gclient_config(
             config = "chromium",
@@ -123,7 +127,7 @@ ci.builder(
     targets = targets.bundle(
         targets = [
             "linux_force_accessibility_gtests",
-            "chromium_webkit_isolated_scripts",
+            "chromium_blink_isolated_scripts",
         ],
         additional_compile_targets = [
             "blink_tests",
@@ -157,6 +161,7 @@ ci.builder(
             ),
         },
     ),
+    ssd = None,
     gardener_rotations = gardener_rotations.CHROMIUM,
     console_view_entry = consoles.console_view_entry(
         category = "rel",

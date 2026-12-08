@@ -26,6 +26,8 @@ static_library("engine") {
     "commit_util.cc",
     "commit_util.h",
     "configure_reason.h",
+    "cryptographer.cc",
+    "cryptographer.h",
     "cycle/commit_quota.cc",
     "cycle/commit_quota.h",
     "cycle/data_type_tracker.cc",
@@ -89,10 +91,13 @@ static_library("engine") {
     "get_updates_delegate.h",
     "get_updates_processor.cc",
     "get_updates_processor.h",
+    "keystore_keys_handler.h",
     "loopback_server/loopback_connection_manager.cc",
     "loopback_server/loopback_connection_manager.h",
     "loopback_server/loopback_server.cc",
     "loopback_server/loopback_server.h",
+    "loopback_server/loopback_server_bookmark_migration.cc",
+    "loopback_server/loopback_server_bookmark_migration.h",
     "loopback_server/loopback_server_entity.cc",
     "loopback_server/loopback_server_entity.h",
     "loopback_server/persistent_bookmark_entity.cc",
@@ -113,21 +118,12 @@ static_library("engine") {
     "net/sync_server_connection_manager.h",
     "net/url_translator.cc",
     "net/url_translator.h",
-    "nigori/cross_user_sharing_public_key.cc",
-    "nigori/cross_user_sharing_public_key.h",
-    "nigori/cross_user_sharing_public_private_key_pair.cc",
-    "nigori/cross_user_sharing_public_private_key_pair.h",
-    "nigori/cryptographer.cc",
-    "nigori/cryptographer.h",
-    "nigori/key_derivation_params.cc",
-    "nigori/key_derivation_params.h",
-    "nigori/keystore_keys_handler.h",
-    "nigori/nigori.cc",
-    "nigori/nigori.h",
     "nudge_handler.h",
     "polling_constants.h",
+    "required_passphrase_verifier.h",
     "shutdown_reason.cc",
     "shutdown_reason.h",
+    "sync_access_token_fetcher.h",
     "sync_credentials.h",
     "sync_cycle_event.cc",
     "sync_cycle_event.h",
@@ -168,7 +164,6 @@ static_library("engine") {
     # The target has >50 .cc files, so speed up the build with
     # precompiled_headers.
     "//build/config:precompiled_headers",
-    "//build/config/compiler:wexit_time_destructors",
   ]
 
   public_deps = [
@@ -186,7 +181,7 @@ static_library("engine") {
     "//base:i18n",
     "//build:branding_buildflags",
     "//components/autofill/core/browser:payments_sync_utils",
-    "//components/os_crypt/async/common",
+    "//components/os_crypt/common",
     "//components/variations/net",
 
     # For engine/nigori.

@@ -35,6 +35,46 @@ size_t GetFormatPlaneCount(DXGI_FORMAT format) {
   }
 }
 
+// Returns the bit depth of the given DXGI format. Used by the D3D12 encoder to
+// determine the bit depth used for bitstream syntax elements. Monochrome
+// formats are not added since they are currently not used by the D3D12
+// encoders.
+uint8_t GetDxgiFormatBitDepth(DXGI_FORMAT format) {
+  switch (format) {
+    case DXGI_FORMAT_NV12:
+    case DXGI_FORMAT_AYUV:
+    case DXGI_FORMAT_YUY2:
+      return 8;
+    case DXGI_FORMAT_P010:
+    case DXGI_FORMAT_Y410:
+    case DXGI_FORMAT_Y210:
+      return 10;
+    case DXGI_FORMAT_P016:
+    case DXGI_FORMAT_Y216:
+    case DXGI_FORMAT_Y416:
+      return 12;
+    default:
+      NOTREACHED();
+  }
+}
+
+bool IsYuvDxgiFormat(DXGI_FORMAT format) {
+  switch (format) {
+    case DXGI_FORMAT_AYUV:
+    case DXGI_FORMAT_Y410:
+    case DXGI_FORMAT_Y416:
+    case DXGI_FORMAT_NV12:
+    case DXGI_FORMAT_P010:
+    case DXGI_FORMAT_P016:
+    case DXGI_FORMAT_YUY2:
+    case DXGI_FORMAT_Y210:
+    case DXGI_FORMAT_Y216:
+      return true;
+    default:
+      return false;
+  }
+}
+
 const char* DxgiFormatToString(DXGI_FORMAT format) {
   switch (format) {
     case DXGI_FORMAT_Y416:
@@ -70,6 +110,8 @@ DXGI_FORMAT VideoPixelFormatToDxgiFormat(VideoPixelFormat format) {
       return DXGI_FORMAT_B8G8R8A8_UNORM;
     case PIXEL_FORMAT_P010LE:
       return DXGI_FORMAT_P010;
+    case PIXEL_FORMAT_Y410:
+      return DXGI_FORMAT_Y410;
     default:
       return DXGI_FORMAT_UNKNOWN;
   }
@@ -88,20 +130,10 @@ DXGI_FORMAT SharedImageFormatToDXGIFormat(viz::SharedImageFormat format) {
   if (format == viz::SinglePlaneFormat::kRGBA_1010102) {
     return DXGI_FORMAT_R10G10B10A2_UNORM;
   }
+  if (format == viz::SinglePlaneFormat::kY410) {
+    return DXGI_FORMAT_Y410;
+  }
   return DXGI_FORMAT_UNKNOWN;
-}
-
-bool IsRec709(const gfx::ColorSpace& color_space) {
-  return color_space.GetPrimaryID() == gfx::ColorSpace::PrimaryID::BT709 &&
-         color_space.GetTransferID() == gfx::ColorSpace::TransferID::BT709 &&
-         color_space.GetMatrixID() == gfx::ColorSpace::MatrixID::BT709;
-}
-
-bool IsRec601(const gfx::ColorSpace& color_space) {
-  return color_space.GetPrimaryID() == gfx::ColorSpace::PrimaryID::SMPTE170M &&
-         color_space.GetTransferID() ==
-             gfx::ColorSpace::TransferID::SMPTE170M &&
-         color_space.GetMatrixID() == gfx::ColorSpace::MatrixID::SMPTE170M;
 }
 
 gfx::ColorSpace GetEncoderOutputColorSpaceFromInputColorSpace(

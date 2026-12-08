@@ -79,6 +79,8 @@ SimpleFontData::SimpleFontData(const FontPlatformData* platform_data,
       shape_cache_(MakeGarbageCollected<NGShapeCache>(this)),
       font_(platform_data->size() ? platform_data->CreateSkFont()
                                   : skia::DefaultFont()),
+      is_fixed_pitch_(platform_data->Typeface() &&
+                      platform_data->Typeface()->isFixedPitch()),
       custom_font_data_(custom_data) {
   // Every time new SimpleFontData instance is created, Skia will ask
   // FreeType to get the metrics for glyphs by invoking
@@ -171,7 +173,6 @@ void SimpleFontData::PlatformInit(bool subpixel_ascent_descent,
   } else {
     line_gap = metrics.fLeading;
   }
-  font_metrics_.SetLineGap(line_gap);
   font_metrics_.SetLineSpacing(lroundf(ascent) + lroundf(descent) +
                                lroundf(line_gap));
 
@@ -338,7 +339,7 @@ SimpleFontData* SimpleFontData::MetricsOverriddenFontData(
 // -------------------------------------------
 FontHeight SimpleFontData::NormalizedTypoAscentAndDescent(
     FontBaseline baseline_type) const {
-  if (baseline_type == kAlphabeticBaseline) {
+  if (baseline_type == FontBaseline::kAlphabetic) {
     if (!normalized_typo_ascent_descent_.ascent)
       ComputeNormalizedTypoAscentAndDescent();
     return normalized_typo_ascent_descent_;
@@ -508,6 +509,32 @@ gfx::RectF SimpleFontData::PlatformBoundsForGlyph(Glyph glyph) const {
   return gfx::SkRectToRectF(bounds);
 }
 
+gfx::RectF SimpleFontData::PreciseBoundsForGlyph(Glyph glyph) const {
+  if (!platform_data_->size()) {
+    return gfx::RectF();
+  }
+
+  if (glyph_to_precise_bounds_map_) {
+    if (std::optional<gfx::RectF> cached =
+            glyph_to_precise_bounds_map_->MetricsForGlyph(glyph)) {
+      return *cached;
+    }
+  }
+
+  static_assert(sizeof(glyph) == 2, "Glyph id should not be truncated.");
+
+  SkRect bounds;
+  SkFontGetPreciseBoundsForGlyph(font_, glyph, &bounds);
+  gfx::RectF result = gfx::SkRectToRectF(bounds);
+
+  if (!glyph_to_precise_bounds_map_) {
+    glyph_to_precise_bounds_map_ =
+        std::make_unique<GlyphMetricsMap<gfx::RectF>>();
+  }
+  glyph_to_precise_bounds_map_->SetMetricsForGlyph(glyph, result);
+  return result;
+}
+
 void SimpleFontData::BoundsForGlyphs(const Vector<Glyph, 256>& glyphs,
                                      Vector<SkRect, 256>* bounds) const {
   DCHECK_EQ(glyphs.size(), bounds->size());
@@ -554,7 +581,7 @@ inline float SimpleFontData::ZeroInlineSize() const {
   // 1em when it would be typeset upright (i.e. writing-mode is vertical-rl or
   // vertical-lr and text-orientation is upright).
   SkScalar size = font_.getSize();
-  if (!platform_data_->IsVerticalNonCJKUpright()) {
+  if (!platform_data_->IsVerticalNonCjkUpright()) {
     if (RuntimeEnabledFeatures::CSSChUnitSpecCompliantFallbackEnabled()) {
       return size * 0.5f;
     }

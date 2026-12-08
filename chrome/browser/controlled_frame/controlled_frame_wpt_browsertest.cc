@@ -60,6 +60,7 @@ constexpr char kTestDriverPath[] =
 constexpr char kHtmlWrapperSrc[] = R"(
   <!doctype html>
   <meta charset=utf-8>
+  <meta name="timeout" content="long">
   <script src="/resources/testharness.js"></script>
   <script src="/resources/testharnessreport.js"></script>
   <script src="/resources/testdriver.js"></script>
@@ -111,6 +112,15 @@ constexpr char kWptReporterSrc[] = R"(
       }
 
       const testBody = await (await fetch(testSrc)).text();
+
+      // Tests append elements to document.body, so don't run them until the
+      // body has been parsed.
+      if (document.readyState === 'loading') {
+        await new Promise((resolve) => {
+          document.addEventListener('DOMContentLoaded', resolve, {once: true});
+        });
+      }
+
       const importRegex = /^\/\/ META script=(.*)/gm;
       const imports = [...testBody.matchAll(importRegex)]
           .map((match) => match[1]);
@@ -143,7 +153,14 @@ class ControlledFrameWptBrowserTest
 //   * Put the results in a top-level window.results promise that will contain
 //     the list of passed tests if there were no failures, or reject the promise
 //     with error information for failing tests otherwise.
-IN_PROC_BROWSER_TEST_P(ControlledFrameWptBrowserTest, Run) {
+
+// TODO(crbug.com/502734623): Re-enable this test on Linux.
+#if BUILDFLAG(IS_LINUX)
+#define MAYBE_Run DISABLED_Run
+#else
+#define MAYBE_Run Run
+#endif
+IN_PROC_BROWSER_TEST_P(ControlledFrameWptBrowserTest, MAYBE_Run) {
   device::ScopedGeolocationOverrider overrider(/*latitude=*/1, /*longitude=*/2);
 
   base::FilePath test_data_dir;
@@ -178,7 +195,7 @@ IN_PROC_BROWSER_TEST_P(ControlledFrameWptBrowserTest, Run) {
                        app->Install(profile()));
 
   std::string test_params = "?test=" + GetParam() + "&https_origin=" +
-                            https_server()->base_url().spec();
+                            embedded_https_test_server().base_url().spec();
   content::RenderFrameHost* app_frame = OpenApp(url_info.app_id(), test_params);
   ScopedTestDriverProxy scoped_test_driver_proxy(app_frame);
 

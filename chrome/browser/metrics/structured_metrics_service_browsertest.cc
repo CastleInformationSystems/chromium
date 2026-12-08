@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "components/metrics/structured/structured_metrics_service.h"
+
 #include <memory>
 #include <utility>
 
@@ -21,7 +23,6 @@
 #include "components/metrics/log_decoder.h"
 #include "components/metrics/metrics_service_client.h"
 #include "components/metrics/structured/structured_events.h"
-#include "components/metrics/structured/structured_metrics_service.h"
 #include "components/metrics/unsent_log_store.h"
 #include "components/metrics_services_manager/metrics_services_manager.h"
 #include "components/sync/test/fake_server_network_resources.h"
@@ -311,6 +312,10 @@ IN_PROC_BROWSER_TEST_F(TestStructuredMetricsService, CreateLogs) {
   structured_metrics_mixin_.UpdateRecordingState(true);
   WaitForConsentChanges();
 
+  // Keys must be ready for events to be recorded actively. Otherwise, they will
+  // be queued to be recorded and the test may fail.
+  WaitUntilKeysReady();
+
   structured::StructuredMetricsClient::Record(
       structured::events::v2::test_project_seven::TestEventEight());
 
@@ -326,10 +331,10 @@ IN_PROC_BROWSER_TEST_F(TestStructuredMetricsService, CreateLogs) {
       /*notify_scheduler=*/false);
   run_loop.Run();
 
-  EXPECT_TRUE(HasUnsentLogs());
+  ASSERT_TRUE(HasUnsentLogs());
 
   std::unique_ptr<ChromeUserMetricsExtension> uma_proto = GetStagedLog();
-  EXPECT_NE(uma_proto.get(), nullptr);
+  ASSERT_NE(uma_proto.get(), nullptr);
 
   EXPECT_EQ(uma_proto->structured_data().events_size(), 1);
 }

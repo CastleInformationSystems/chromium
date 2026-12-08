@@ -12,15 +12,7 @@
 #include "build/build_config.h"
 #include "components/country_codes/country_codes.h"
 
-#if BUILDFLAG(IS_ANDROID)
-#include "components/sync/base/features.h"
-#endif  // BUILDFLAG(IS_ANDROID)
-
 namespace feed {
-
-const char kFeedHeaderRemovalTreatmentParam[] = "treatment";
-const char kFeedHeaderRemovalTreatmentValue1[] = "label";
-const char kFeedHeaderRemovalTreatmentValue2[] = "none";
 
 // InterestFeedV2 takes precedence over InterestFeedContentSuggestions.
 // InterestFeedV2 is cached in ChromeCachedFlags. If the default value here is
@@ -32,16 +24,6 @@ BASE_FEATURE(kXsurfaceMetricsReporting, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kFeedLoadingPlaceholder, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kFeedImageMemoryCacheSizePercentage,
              base::FEATURE_DISABLED_BY_DEFAULT);
-
-BASE_FEATURE(kWebFeedAwareness, base::FEATURE_ENABLED_BY_DEFAULT);
-
-BASE_FEATURE(kWebFeedOnboarding, base::FEATURE_ENABLED_BY_DEFAULT);
-
-BASE_FEATURE(kWebFeedSort, base::FEATURE_DISABLED_BY_DEFAULT);
-
-bool IsCormorantEnabledForLocale(std::string country) {
-  return IsWebFeedEnabledForLocale(country);
-}
 
 BASE_FEATURE(kPersonalizeFeedUnsignedUsers, base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -60,30 +42,30 @@ BASE_FEATURE(kSyntheticCapabilities,
 
 BASE_FEATURE(kFeedSignedOutViewDemotion, base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kFeedFollowUiUpdate, base::FEATURE_DISABLED_BY_DEFAULT);
-
 BASE_FEATURE(kRefreshFeedOnRestart, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kFeedContainment, base::FEATURE_ENABLED_BY_DEFAULT);
 
-BASE_FEATURE(kWebFeedKillSwitch, base::FEATURE_ENABLED_BY_DEFAULT);
+// See b/577835384.
+BASE_FEATURE(kFeedContainmentClipFirstCard, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kFeedRecyclerBinderUnmountOnDetach,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kFeedStreaming, base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kFeedHeaderRemoval, base::FEATURE_ENABLED_BY_DEFAULT);
-
 BASE_FEATURE(kFeedAudioOverviews, base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kAndroidOpenIncognitoAsWindow, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kAndroidOpenIncognitoAsWindow, base::FEATURE_ENABLED_BY_DEFAULT);
 
-bool IsWebFeedEnabledForLocale(const std::string& country) {
-  const std::vector<std::string> launched_countries = {"AU", "CA", "GB",
-                                                       "NZ", "US", "ZA"};
-  return std::ranges::contains(launched_countries, country) &&
-         !base::FeatureList::IsEnabled(kWebFeedKillSwitch);
-}
+BASE_FEATURE(kWideScreenFeedForFoldables, base::FEATURE_DISABLED_BY_DEFAULT);
 
+// TODO(b/517926260): Remove this feature flag once the change has made it
+// through a stable channel revision.
+// See b/517926260.
+BASE_FEATURE(kFeedNullItemAnimatorOnScrollRestore,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE_PARAM(base::TimeDelta, kFeedCloseRefreshDelay, &kInterestFeedV2,
+                    "feed_close_refresh_delay", base::Minutes(30));
 }  // namespace feed

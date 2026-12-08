@@ -14,6 +14,7 @@
 #include <optional>
 #include <vector>
 
+#include "base/containers/span.h"
 #include "base/memory/raw_ptr.h"
 #include "base/message_loop/message_pump_for_io.h"
 #include "base/run_loop.h"
@@ -44,7 +45,7 @@ class FakeCameraStream final
 
   // Verifies that the I420 image stored at |data| matches the frame produced
   // by ProduceFrame().
-  static void ValidateFrameData(const uint8_t* data,
+  static void ValidateFrameData(base::span<const uint8_t> data,
                                 gfx::Size size,
                                 uint8_t salt);
 
@@ -82,11 +83,7 @@ class FakeCameraStream final
   void SetBufferCollection2(
       fidl::InterfaceHandle<fuchsia::sysmem2::BufferCollectionToken>
           token_handle) override;
-  void SetBufferCollection(
-      fidl::InterfaceHandle<fuchsia::sysmem::BufferCollectionToken>
-          token_handle) override;
   void WatchBufferCollection2(WatchBufferCollection2Callback callback) override;
-  void WatchBufferCollection(WatchBufferCollectionCallback callback) override;
   void GetNextFrame(GetNextFrameCallback callback) override;
 
   // fuchsia::camera3::testing::Stream_TestBase override.
@@ -179,6 +176,8 @@ class FakeCameraDevice final
       base::RepeatingCallback<void(GetIdentifierCallback)>
           get_identifier_handler);
 
+  void SetMuteState(bool sw_muted, bool hw_muted);
+
  private:
   // fuchsia::camera3::Device implementation.
   void GetIdentifier(GetIdentifierCallback callback) override;
@@ -186,15 +185,24 @@ class FakeCameraDevice final
   void ConnectToStream(
       uint32_t index,
       fidl::InterfaceRequest<fuchsia::camera3::Stream> request) override;
+  void WatchMuteState(WatchMuteStateCallback callback) override;
 
   // fuchsia::camera3::testing::Device_TestBase override.
   void NotImplemented_(const std::string& name) override;
+
+  void SendMuteState();
 
   fidl::BindingSet<fuchsia::camera3::Device> bindings_;
 
   FakeCameraStream stream_;
 
   base::RepeatingCallback<void(GetIdentifierCallback)> get_identifier_handler_;
+
+  WatchMuteStateCallback watch_mute_state_callback_;
+  bool sw_muted_ = false;
+  bool hw_muted_ = false;
+  bool initial_mute_state_sent_ = false;
+  bool mute_state_changed_ = false;
 };
 
 class FakeCameraDeviceWatcher {

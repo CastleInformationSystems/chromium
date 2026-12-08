@@ -4,15 +4,22 @@
 
 package org.chromium.chrome.browser.omnibox.suggestions;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import android.content.Context;
+import android.os.Build;
 import android.view.ContextThemeWrapper;
 import android.view.KeyEvent;
+import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 
 import androidx.test.core.app.ApplicationProvider;
 
@@ -23,26 +30,22 @@ import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
+import org.mockito.quality.Strictness;
+import org.robolectric.annotation.Config;
 
-import org.chromium.base.Callback;
 import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.base.supplier.ObservableSuppliers;
-import org.chromium.base.supplier.SettableNonNullObservableSupplier;
+import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider.ControlsPosition;
-import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
-import org.chromium.chrome.browser.omnibox.DeferredIMEWindowInsetApplicationCallback;
-import org.chromium.chrome.browser.omnibox.LocationBarDataProvider;
-import org.chromium.chrome.browser.omnibox.UrlBarEditingTextStateProvider;
-import org.chromium.chrome.browser.omnibox.fusebox.FuseboxCoordinator;
-import org.chromium.chrome.browser.omnibox.fusebox.FuseboxCoordinator.FuseboxState;
-import org.chromium.chrome.browser.omnibox.suggestions.action.OmniboxActionDelegateImpl;
-import org.chromium.chrome.browser.omnibox.suggestions.basic.BasicSuggestionProcessor;
-import org.chromium.chrome.browser.omnibox.test.R;
+import org.chromium.base.test.RobolectricUtil;
+import org.chromium.base.test.util.Features.DisableFeatures;
+import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.chrome.browser.omnibox.LocationBarEmbedder;
+import org.chromium.chrome.browser.omnibox.R;
+import org.chromium.chrome.browser.omnibox.styles.OmniboxResourceProvider;
 import org.chromium.chrome.browser.profiles.Profile;
-import org.chromium.chrome.browser.share.ShareDelegate;
-import org.chromium.chrome.browser.tab.Tab;
-import org.chromium.ui.base.WindowAndroid;
+import org.chromium.components.omnibox.OmniboxFeatureList;
+import org.chromium.ui.AsyncViewStub;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 
 import java.util.function.Supplier;
@@ -50,119 +53,228 @@ import java.util.function.Supplier;
 /** Unit tests for {@link AutocompleteCoordinator}. */
 @RunWith(BaseRobolectricTestRunner.class)
 public class AutocompleteCoordinatorUnitTest {
-    public @Rule MockitoRule mMockitoRule = MockitoJUnit.rule();
+    private static class TestOmniboxSuggestionsContainer extends OmniboxSuggestionsContainer {
+        private boolean mIsShown;
+        private boolean mHandleKeyDown;
+        private int mLastKeyDownKeyCode;
 
+        TestOmniboxSuggestionsContainer(Context context) {
+            super(context, null);
+        }
+
+        @Override
+        public boolean isShown() {
+            return mIsShown;
+        }
+
+        @Override
+        public boolean onKeyDown(int keyCode, KeyEvent event) {
+            mLastKeyDownKeyCode = keyCode;
+            return mHandleKeyDown;
+        }
+    }
+
+    private static class TestOmniboxSuggestionsDropdown extends OmniboxSuggestionsDropdown {
+        private boolean mIsShown = true;
+
+        TestOmniboxSuggestionsDropdown(Context context) {
+            super(context, null);
+        }
+
+        @Override
+        public boolean isShown() {
+            return mIsShown;
+        }
+    }
+
+    @Rule
+    public final MockitoRule mMockitoRule = MockitoJUnit.rule().strictness(Strictness.STRICT_STUBS);
+
+    private Context mContext;
     private AutocompleteCoordinator mAutocompleteCoordinator;
-    private final SettableNonNullObservableSupplier<@ControlsPosition Integer>
-            mControlsPositionSupplier = ObservableSuppliers.createNonNull(ControlsPosition.TOP);
-    private final SettableNonNullObservableSupplier<@FuseboxState Integer> mFuseboxStateSupplier =
-            ObservableSuppliers.createNonNull(FuseboxState.DISABLED);
     private final MonotonicObservableSupplier<Profile> mProfileObservableSupplier =
             ObservableSuppliers.alwaysNull();
 
-    @Mock private AutocompleteDelegate mAutocompleteDelegate;
-    @Mock private OmniboxSuggestionsDropdownEmbedder mDropdownEmbedder;
-    @Mock private UrlBarEditingTextStateProvider mUrlBarEditingTextProvider;
+    @Mock private AutocompleteMediator mAutocompleteMediator;
     @Mock private Supplier<ModalDialogManager> mModalDialogManagerSupplier;
-    @Mock private Supplier<Tab> mActivityTabSupplier;
-    @Mock private Supplier<ShareDelegate> mShareDelegateSupplier;
-    @Mock private LocationBarDataProvider mLocationBarDataProvider;
-    @Mock private Callback<String> mBringToForegroundCallback;
-    @Mock private BasicSuggestionProcessor.BookmarkState mBookmarkState;
-    @Mock private OmniboxActionDelegateImpl mOmniboxActionDelegate;
-    @Mock private ActivityLifecycleDispatcher mLifecycleDispatcher;
-    @Mock private WindowAndroid mWindowAndroid;
-    @Mock private DeferredIMEWindowInsetApplicationCallback mDeferredImeInsetCb;
-    @Mock private FuseboxCoordinator mFuseboxCoordinator;
-    @Mock private OmniboxSuggestionsContainer mSuggestionsContainer;
-    @Mock private ViewGroup mParentView;
+    @Mock private LocationBarEmbedder mLocationBarEmbedder;
+    @Mock private OmniboxResourceProvider mResourceProvider;
+    @Mock private Profile mProfile;
+
+    private TestOmniboxSuggestionsContainer mSuggestionsContainer;
+    private TestOmniboxSuggestionsDropdown mSuggestionsDropdown;
+    private ViewGroup mParentView;
 
     @Before
     public void setUp() {
-        Context context =
+        mContext =
                 new ContextThemeWrapper(
                         ApplicationProvider.getApplicationContext(),
                         R.style.Theme_BrowserUI_DayNight);
 
-        lenient().when(mParentView.getContext()).thenReturn(context);
-        lenient()
-                .when(mLocationBarDataProvider.getToolbarPositionSupplier())
-                .thenReturn(mControlsPositionSupplier);
-
-        lenient()
-                .doReturn(mFuseboxStateSupplier)
-                .when(mFuseboxCoordinator)
-                .getFuseboxStateSupplier();
+        mParentView = new FrameLayout(mContext);
+        mSuggestionsContainer = new TestOmniboxSuggestionsContainer(mContext);
+        mSuggestionsDropdown = new TestOmniboxSuggestionsDropdown(mContext);
 
         mAutocompleteCoordinator =
                 new AutocompleteCoordinator(
                         mParentView,
-                        mAutocompleteDelegate,
-                        mDropdownEmbedder,
-                        mUrlBarEditingTextProvider,
-                        mModalDialogManagerSupplier,
-                        mActivityTabSupplier,
-                        mShareDelegateSupplier,
-                        mLocationBarDataProvider,
+                        mAutocompleteMediator,
                         mProfileObservableSupplier,
-                        mBringToForegroundCallback,
-                        mBookmarkState,
-                        mOmniboxActionDelegate,
-                        null,
-                        mLifecycleDispatcher,
-                        false,
-                        mWindowAndroid,
-                        mDeferredImeInsetCb,
-                        mFuseboxCoordinator);
+                        mLocationBarEmbedder,
+                        mModalDialogManagerSupplier,
+                        mResourceProvider);
 
         mAutocompleteCoordinator.setSuggestionsContainerForTest(mSuggestionsContainer);
+        mAutocompleteCoordinator.setSuggestionsDropdownForTest(mSuggestionsDropdown);
     }
 
     @Test
     public void testHandleKeyEvent() {
         // Suggestions are shown.
-        doReturn(true).when(mSuggestionsContainer).isShown();
+        mSuggestionsContainer.mIsShown = true;
+        mSuggestionsContainer.mHandleKeyDown = true;
 
         // Tab navigation is handled.
-        assertTrue(
-                mAutocompleteCoordinator.handleKeyEvent(
-                        KeyEvent.KEYCODE_TAB,
-                        new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB)));
+        assertTrue(sendKeyDownEvent(KeyEvent.KEYCODE_TAB, 0));
 
         // Shift+Tab navigation is handled.
-        assertTrue(
-                mAutocompleteCoordinator.handleKeyEvent(
-                        KeyEvent.KEYCODE_TAB,
-                        new KeyEvent(
-                                0,
-                                0,
-                                KeyEvent.ACTION_DOWN,
-                                KeyEvent.KEYCODE_TAB,
-                                0,
-                                KeyEvent.META_SHIFT_ON)));
+        assertTrue(sendKeyDownEvent(KeyEvent.KEYCODE_TAB, KeyEvent.META_SHIFT_ON));
 
         // Ctrl+Tab is not handled.
-        assertFalse(
-                mAutocompleteCoordinator.handleKeyEvent(
-                        KeyEvent.KEYCODE_TAB,
-                        new KeyEvent(
-                                0,
-                                0,
-                                KeyEvent.ACTION_DOWN,
-                                KeyEvent.KEYCODE_TAB,
-                                0,
-                                KeyEvent.META_CTRL_ON)));
+        assertFalse(sendKeyDownEvent(KeyEvent.KEYCODE_TAB, KeyEvent.META_CTRL_ON));
 
         // Alt+Tab is not handled.
-        assertFalse(
-                mAutocompleteCoordinator.handleKeyEvent(
-                        KeyEvent.KEYCODE_TAB,
-                        new KeyEvent(
-                                0,
-                                0,
-                                KeyEvent.ACTION_DOWN,
-                                KeyEvent.KEYCODE_TAB,
-                                0,
-                                KeyEvent.META_ALT_ON)));
+        assertFalse(sendKeyDownEvent(KeyEvent.KEYCODE_TAB, KeyEvent.META_ALT_ON));
+    }
+
+    @Test
+    public void testHandleKeyEvent_enter_delegatesToContainer() {
+        mSuggestionsContainer.mIsShown = true;
+
+        // Container handles Enter.
+        mSuggestionsContainer.mHandleKeyDown = true;
+        assertTrue(sendKeyDownEvent(KeyEvent.KEYCODE_ENTER, 0));
+        assertEquals(KeyEvent.KEYCODE_ENTER, mSuggestionsContainer.mLastKeyDownKeyCode);
+
+        // Container does not handle Enter.
+        mSuggestionsContainer.mHandleKeyDown = false;
+        assertFalse(sendKeyDownEvent(KeyEvent.KEYCODE_ENTER, 0));
+    }
+
+    @Test
+    public void testHandleKeyEvent_altEnter_delegatesToContainer() {
+        mSuggestionsContainer.mIsShown = true;
+        mSuggestionsContainer.mHandleKeyDown = true;
+        assertTrue(sendKeyDownEvent(KeyEvent.KEYCODE_ENTER, KeyEvent.META_ALT_ON));
+        assertEquals(KeyEvent.KEYCODE_ENTER, mSuggestionsContainer.mLastKeyDownKeyCode);
+    }
+
+    @Test
+    public void testHandleKeyEvent_shiftEnter_delegatesToContainer() {
+        mSuggestionsContainer.mIsShown = true;
+        mSuggestionsContainer.mHandleKeyDown = false;
+        assertFalse(sendKeyDownEvent(KeyEvent.KEYCODE_ENTER, KeyEvent.META_SHIFT_ON));
+        assertEquals(KeyEvent.KEYCODE_ENTER, mSuggestionsContainer.mLastKeyDownKeyCode);
+    }
+
+    @Test
+    public void testProfileObserver_synchronousBindingWhenNonNull() {
+        SettableMonotonicObservableSupplier<Profile> profileSupplier =
+                ObservableSuppliers.createMonotonic();
+        profileSupplier.set(mProfile);
+
+        new AutocompleteCoordinator(
+                mParentView,
+                mAutocompleteMediator,
+                profileSupplier,
+                mLocationBarEmbedder,
+                mModalDialogManagerSupplier,
+                mResourceProvider);
+
+        verify(mAutocompleteMediator).setAutocompleteProfile(mProfile);
+    }
+
+    @Test
+    public void testIsServingSuggestions_requiresContainerAndDropdownShown() {
+        doReturn(true).when(mAutocompleteMediator).isInInputSession();
+        doReturn(2).when(mAutocompleteMediator).getSuggestionCount();
+        mSuggestionsContainer.mIsShown = true;
+
+        mSuggestionsDropdown.mIsShown = false;
+        assertFalse(mAutocompleteCoordinator.isServingSuggestions());
+
+        mSuggestionsDropdown.mIsShown = true;
+        assertTrue(mAutocompleteCoordinator.isServingSuggestions());
+    }
+
+    @Test
+    @Config(sdk = Build.VERSION_CODES.BAKLAVA)
+    @DisableFeatures(OmniboxFeatureList.OMNIBOX_PREFETCH_SELECTED_SUGGESTIONS_OMT_ANDROID)
+    public void testOmtOverlay_notCreatedWhenFeatureDisabled() {
+        AutocompleteCoordinator coordinator = createCoordinatorWithSuggestionsStub();
+
+        RobolectricUtil.runAllBackgroundAndUi();
+        OmniboxSuggestionsContainer container = coordinator.getSuggestionsContainer();
+
+        assertNotNull(container);
+        OmniboxSuggestionsDropdown dropdown =
+                (OmniboxSuggestionsDropdown) coordinator.getSuggestionsDropdown();
+        assertNotNull(dropdown);
+        assertNull(dropdown.getOmtOverlayViewForTesting());
+        assertEquals(1, container.getChildCount());
+        assertEquals(dropdown, container.getChildAt(0));
+
+        coordinator.destroy();
+    }
+
+    @Test
+    @Config(sdk = Build.VERSION_CODES.BAKLAVA)
+    @EnableFeatures(OmniboxFeatureList.OMNIBOX_PREFETCH_SELECTED_SUGGESTIONS_OMT_ANDROID)
+    public void testOmtOverlay_createdAndDestroyedWhenFeatureEnabled() throws Exception {
+        AutocompleteCoordinator coordinator = createCoordinatorWithSuggestionsStub();
+
+        RobolectricUtil.runAllBackgroundAndUi();
+        OmniboxSuggestionsContainer container = coordinator.getSuggestionsContainer();
+
+        assertNotNull(container);
+        OmniboxSuggestionsDropdown dropdown =
+                (OmniboxSuggestionsDropdown) coordinator.getSuggestionsDropdown();
+        assertNotNull(dropdown);
+        SuggestionsOmtOverlayView overlay = dropdown.getOmtOverlayViewForTesting();
+        assertNotNull(overlay);
+        assertEquals(container, overlay.getParent());
+        assertEquals(2, container.getChildCount());
+        assertTrue(overlay.getInputThreadForTesting().isAlive());
+
+        coordinator.destroy();
+
+        assertNull(coordinator.getSuggestionsContainerForTest());
+        assertNull(dropdown.getOmtOverlayViewForTesting());
+        assertNull(overlay.getParent());
+        overlay.getInputThreadForTesting().join();
+        assertFalse(overlay.getInputThreadForTesting().isAlive());
+    }
+
+    private AutocompleteCoordinator createCoordinatorWithSuggestionsStub() {
+        int inflatedId = View.generateViewId();
+        AsyncViewStub stub = new AsyncViewStub(mContext, null);
+        stub.setLayoutResource(R.layout.suggestions_result_container);
+        stub.setInflatedId(inflatedId);
+        mParentView.addView(stub);
+        when(mLocationBarEmbedder.getSuggestionsContainerStub()).thenReturn(stub);
+        when(mLocationBarEmbedder.getSuggestionsContainerInflatedViewId()).thenReturn(inflatedId);
+        return new AutocompleteCoordinator(
+                mParentView,
+                mAutocompleteMediator,
+                mProfileObservableSupplier,
+                mLocationBarEmbedder,
+                mModalDialogManagerSupplier,
+                mResourceProvider);
+    }
+
+    private boolean sendKeyDownEvent(int keyCode, int metaState) {
+        return mAutocompleteCoordinator.handleKeyEvent(
+                keyCode, new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, keyCode, 0, metaState));
     }
 }

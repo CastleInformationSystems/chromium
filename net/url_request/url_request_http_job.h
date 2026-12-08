@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "base/byte_size.h"
 #include "base/compiler_specific.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
@@ -25,8 +26,6 @@
 #include "net/base/privacy_mode.h"
 #include "net/cookies/cookie_inclusion_status.h"
 #include "net/cookies/cookie_util.h"
-#include "net/first_party_sets/first_party_set_metadata.h"
-#include "net/first_party_sets/first_party_sets_cache_filter.h"
 #include "net/http/http_request_info.h"
 #include "net/socket/connection_attempts.h"
 #include "net/url_request/url_request_job.h"
@@ -66,20 +65,6 @@ class NET_EXPORT_PRIVATE URLRequestHttpJob : public URLRequestJob {
   void SetResponseHeadersCallback(ResponseHeadersCallback callback) override;
   void SetIsSharedDictionaryReadAllowedCallback(
       base::RepeatingCallback<bool()> callback) override;
-
-  // An enumeration of the results of a request with respect to IP Protection.
-  // These values are persisted to logs. Entries should not be renumbered and
-  // numeric values should never be reused.
-  enum class IpProtectionJobResult {
-    // Request was not IP Protected.
-    kProtectionNotAttempted = 0,
-    // Request was IP Protected and carried via IP Protection proxies or, if
-    // the direct-only parameter is true, made directly.
-    kProtectionSuccess = 1,
-    // Request was IP Protected, but fell back to direct.
-    kDirectFallback = 2,
-    kMaxValue = kDirectFallback,
-  };
 
  protected:
   URLRequestHttpJob(URLRequest* request,
@@ -157,9 +142,11 @@ class NET_EXPORT_PRIVATE URLRequestHttpJob : public URLRequestJob {
       const std::optional<HttpRequestHeaders>& headers);
   // This just forwards the call to URLRequestJob::NotifyConnected().
   // We need it because that method is protected and cannot be bound in a
-  // callback in this class.
-  int NotifyConnectedCallback(const TransportInfo& info,
-                              CompletionOnceCallback callback);
+  // callback in this class. It is static because base::BindRepeating only
+  // supports binding WeakPtr directly to methods with a void return type.
+  static int NotifyConnectedCallback(base::WeakPtr<URLRequestHttpJob> job,
+                                     const TransportInfo& info,
+                                     CompletionOnceCallback callback);
 
   void RestartTransaction();
 #if BUILDFLAG(ENABLE_DEVICE_BOUND_SESSIONS)
@@ -194,11 +181,13 @@ class NET_EXPORT_PRIVATE URLRequestHttpJob : public URLRequestJob {
   void ContinueWithCertificate(
       scoped_refptr<X509Certificate> client_cert,
       scoped_refptr<SSLPrivateKey> client_private_key) override;
+  void SetPlatformLocalNetworkAccessGranted() override;
+  void CancelPlatformLocalNetworkAccessRequest() override;
   void ContinueDespiteLastError() override;
   int ReadRawData(IOBuffer* buf, int buf_size) override;
-  int64_t GetTotalReceivedBytes() const override;
-  int64_t GetTotalSentBytes() const override;
-  int64_t GetReceivedBodyBytes() const override;
+  base::ByteSize GetTotalReceivedBytes() const override;
+  base::ByteSize GetTotalSentBytes() const override;
+  base::ByteSize GetReceivedBodyBytes() const override;
   void DoneReading() override;
   void DoneReadingRedirectResponse() override;
   void DoneReadingRetryResponse() override;
@@ -247,11 +236,6 @@ class NET_EXPORT_PRIVATE URLRequestHttpJob : public URLRequestJob {
   // overridden by `override_response_headers_` or
   // `override_response_info_::headers`.
   HttpResponseHeaders* GetResponseHeaders() const;
-
-  // Called after getting the FirstPartySetMetadata during Start for this job.
-  void OnGotFirstPartySetMetadata(
-      FirstPartySetMetadata first_party_set_metadata,
-      FirstPartySetsCacheFilter::MatchInfo match_info);
 
   // Returns true iff this request leg should include the Cookie header. Note
   // that cookies may still be eventually blocked by the CookieAccessDelegate
@@ -323,20 +307,16 @@ class NET_EXPORT_PRIVATE URLRequestHttpJob : public URLRequestJob {
 
   // Keeps track of total received bytes over the network from transactions used
   // by this job that have already been destroyed.
-  int64_t total_received_bytes_from_previous_transactions_ = 0;
+  base::ByteSize total_received_bytes_from_previous_transactions_;
   // Keeps track of total sent bytes over the network from transactions used by
   // this job that have already been destroyed.
-  int64_t total_sent_bytes_from_previous_transactions_ = 0;
+  base::ByteSize total_sent_bytes_from_previous_transactions_;
 
   RequestHeadersCallback request_headers_callback_;
   ResponseHeadersCallback early_response_headers_callback_;
   ResponseHeadersCallback response_headers_callback_;
 
   base::RepeatingCallback<bool()> is_shared_dictionary_read_allowed_callback_;
-
-  // The First-Party Set metadata associated with this job. Set when the job is
-  // started.
-  FirstPartySetMetadata first_party_set_metadata_;
 
   // The number of times this request was deferred due to a Device Bound
   // Session.

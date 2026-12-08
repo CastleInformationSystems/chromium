@@ -9,11 +9,13 @@
 
 #include "base/functional/callback.h"
 #include "base/memory/weak_ptr.h"
+#include "base/types/id_type.h"
 #include "base/types/strong_alias.h"
 #include "components/autofill/core/common/aliases.h"
 #include "components/autofill/core/common/form_field_data.h"
 #include "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
 #include "components/autofill/core/common/unique_ids.h"
+#include "components/password_manager/core/common/driver_id.h"
 #include "ui/accessibility/ax_tree_id.h"
 #include "url/origin.h"
 
@@ -25,17 +27,15 @@ struct ParsingResult;
 struct PasswordFormGenerationData;
 struct PasswordFormFillData;
 class AutofillDriver;
+class PasswordManagerDelegate;
 }  // namespace autofill
-
-namespace gfx {
-class RectF;
-}  // namespace gfx
 
 namespace password_manager {
 
 class PasswordAutofillManager;
 class PasswordGenerationFrameHelper;
 class PasswordManagerInterface;
+class PasswordString;
 
 // Interface that allows PasswordManager core code to interact with its driver
 // (i.e., obtain information from it and give information to it).
@@ -49,7 +49,7 @@ class PasswordManagerDriver {
   virtual ~PasswordManagerDriver() = default;
 
   // Returns driver id which is unique in the current tab.
-  virtual int GetId() const = 0;
+  virtual DriverId GetId() const = 0;
 
   // Propagates `form_data` to the renderer, in order to store values for
   // filling on account select, or fill on pageload if appliccable.
@@ -68,9 +68,10 @@ class PasswordManagerDriver {
       const autofill::PasswordFormGenerationData& form) {}
 
   // Notifies the driver that the user has accepted a generated password.
+  // Keep the password protected until serializing it for the renderer.
   // TODO(crbug.com/40615624): delete this method. The UI should call the one
   // below.
-  virtual void GeneratedPasswordAccepted(const std::u16string& password) = 0;
+  virtual void GeneratedPasswordAccepted(const PasswordString& password) = 0;
 
   // Notifies the password manager that the user has accepted a generated
   // password. The password manager can bring up some disambiguation UI in
@@ -78,7 +79,7 @@ class PasswordManagerDriver {
   virtual void GeneratedPasswordAccepted(
       const autofill::FormData& form_data,
       autofill::FieldRendererId generation_element_id,
-      const std::u16string& password) {}
+      const PasswordString& password) {}
 
   // Notifies the driver that the user has rejected the generated password by
   // clicking cancel button.
@@ -107,12 +108,13 @@ class PasswordManagerDriver {
   // `password_element_id` with `old_password` and `new_password_element_id`,
   // `confirm_password_element_id` with `new_password`. Upon completion
   // asynchronously returns `form_data` with filled values.
+  // Keep the passwords protected until serializing them for the renderer.
   virtual void FillChangePasswordForm(
       autofill::FieldRendererId password_element_id,
       autofill::FieldRendererId new_password_element_id,
       autofill::FieldRendererId confirm_password_element_id,
-      const std::u16string& old_password,
-      const std::u16string& new_password,
+      const PasswordString& old_password,
+      const PasswordString& new_password,
       base::OnceCallback<void(const std::optional<autofill::FormData>&)>
           form_data_callback) {}
 
@@ -164,7 +166,8 @@ class PasswordManagerDriver {
       const std::u16string& password) = 0;
 
   // Tells the driver to preview a password generation suggestion.
-  virtual void PreviewGenerationSuggestion(const std::u16string& password) = 0;
+  // Keep the password protected until serializing it for the renderer.
+  virtual void PreviewGenerationSuggestion(const PasswordString& password) = 0;
 
   // Tells the driver to clear previewed password and username fields.
   virtual void ClearPreviewedForm() = 0;
@@ -185,6 +188,13 @@ class PasswordManagerDriver {
 
   // Returns the PasswordAutofillManager associated with this instance.
   virtual PasswordAutofillManager* GetPasswordAutofillManager() = 0;
+
+  // Returns the PasswordManagerDelegate associated with this instance. Unlike
+  // `GetPasswordAutofillManager`, this method returns a less concrete class for
+  // the callers that do not need a full `PasswordAutofillManager`.
+  // TODO: crbug.com/519154771 - Try to find a better split between the
+  // `PasswordAutofillManager` and `PasswordManagerDelegate`.
+  virtual autofill::PasswordManagerDelegate* GetPasswordManagerDelegate() = 0;
 
   // Sends a message to the renderer whether logging to
   // chrome://password-manager-internals is available.
@@ -217,17 +227,26 @@ class PasswordManagerDriver {
   // Returns the last committed origin of the frame.
   virtual const url::Origin& GetLastCommittedOrigin() const = 0;
 
+  // Returns true if the frame has any ancestor that is cross-origin relative to
+  // this frame.
+  virtual bool HasCrossOriginAncestor() const = 0;
+
   // Annotate password related (username, password) DOM input elements with
   // corresponding HTML attributes. It is used only for debugging.
   virtual void AnnotateFieldsWithParsingResult(
       const autofill::ParsingResult& parsing_result) {}
 
-  virtual gfx::RectF TransformToRootCoordinates(
-      const gfx::RectF& bounds_in_frame_coordinates) = 0;
-
   // Checks if the view area of the field is visible.
   virtual void CheckViewAreaVisible(autofill::FieldRendererId field_id,
                                     base::OnceCallback<void(bool)>) = 0;
+
+  // Checks if the current URL is safe to share password data with. Kills the
+  // current renderer process if the URL is not safe and `may_kill_renderer` is
+  // `true`.
+  virtual bool HasValidURL(bool may_kill_renderer) = 0;
+
+  // Performs a number of security checks for the current frame.
+  virtual bool IsRenderFrameHostSupported() = 0;
 
   virtual autofill::AutofillDriver* GetAutofillDriver() const = 0;
 

@@ -5,10 +5,10 @@
 
 #include "{{this_include_path}}"
 
-#include "base/containers/span.h"
+#include "base/check_op.h"
 #include "third_party/blink/renderer/platform/wtf/static_constructors.h"
 #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
-#include "third_party/blink/renderer/platform/wtf/text/string_hasher.h"
+#include "third_party/blink/renderer/platform/wtf/text/string_impl.h"
 
 namespace blink {
 namespace {{cpp_namespace}} {
@@ -27,7 +27,7 @@ const {{namespace}}QualifiedName& {{tag|symbol}}Tag = reinterpret_cast<{{namespa
 base::HeapArray<const QualifiedName*> GetTags() {
   auto tags = base::HeapArray<const QualifiedName*>::Uninit(kTagsCount);
   for (size_t i = 0; i < kTagsCount; ++i) {
-    tags[i] = reinterpret_cast<QualifiedName*>(&tag_storage) + i;
+    tags[i] = reinterpret_cast<QualifiedNameWithHash*>(&tag_storage) + i;
   }
   return tags;
 }
@@ -35,65 +35,81 @@ base::HeapArray<const QualifiedName*> GetTags() {
 {% endif %}
 // Attributes
 
-void* attr_storage[kAttrsCount * ((sizeof(QualifiedName) + sizeof(void *) - 1) / sizeof(void *))];
+void* attr_storage[kAttrsCount * ((sizeof(QualifiedNameWithHash) + sizeof(void *) - 1) / sizeof(void *))];
 
 {% for attr in attrs|sort(attribute='name', case_sensitive=True) %}
-const QualifiedName& {{attr|symbol}}Attr = reinterpret_cast<QualifiedName*>(&attr_storage)[{{loop.index0}}];
+const QualifiedNameWithHash& {{attr|symbol}}Attr = reinterpret_cast<QualifiedNameWithHash*>(&attr_storage)[{{loop.index0}}];
 {% endfor %}
 
 base::HeapArray<const QualifiedName*> GetAttrs() {
   auto attrs = base::HeapArray<const QualifiedName*>::Uninit(kAttrsCount);
   for (size_t i = 0; i < kAttrsCount; ++i) {
-    attrs[i] = reinterpret_cast<QualifiedName*>(&attr_storage) + i;
+    attrs[i] = reinterpret_cast<QualifiedNameWithHash*>(&attr_storage) + i;
   }
   return attrs;
 }
 
 
 void Init() {
-  struct NameEntry {
-    const char* name;
-    unsigned char length;
-    unsigned char is_tag;
-    unsigned char is_attr;
-  };
-
   // Namespace
   // Use placement new to initialize the globals.
-  new ((void*)&{{namespace_prefix}}NamespaceURI) AtomicString("{{namespace_uri}}");
+  static constexpr auto kNamespaceURIImpl =
+      MakeStaticAtomicStringImpl("{{namespace_uri}}");
+  new ((void*)&{{namespace_prefix}}NamespaceURI)
+      AtomicString(StringImpl::CreateStatic(kNamespaceURIImpl.AsStringImpl()));
 
   {% set tagnames = tags|map(attribute='name')|list() %}
   {% set attrnames = attrs|map(attribute='name')|list() %}
-  static constexpr NameEntry kNames[] = {
+  struct NamesTable {
   {% for name, tag_list in (tags + attrs)|groupby('name')|sort(attribute=0, case_sensitive=True) %}
-    { "{{name}}", {{name.original|length}}, {{ (name in tagnames)|int }}, {{ (name in attrnames)|int }} },
+    StaticAsciiStringImpl<sizeof("{{name}}") - 1> impl{{loop.index0}} =
+        MakeStaticAtomicStringImpl("{{name}}");
+  {% endfor %}
+  };
+  static constexpr NamesTable kStringImpls;
+
+  {% if tags %}
+  // Bit 0 (1) indicates the name is a tag; bit 1 (2) indicates it is an
+  // attribute.
+  static constexpr uint8_t kNameFlags[] = {
+  {% for name, tag_list in (tags + attrs)|groupby('name')|sort(attribute=0, case_sensitive=True) %}
+    {{ ((name in tagnames)|int) + ((name in attrnames)|int) * 2 }},
   {% endfor %}
   };
 
-  {% if tags %}
   size_t tag_i = 0;
   {% endif %}
   size_t attr_i = 0;
-  for (size_t i = 0; i < std::size(kNames); ++i) {
-    StringImpl* impl = StringImpl::CreateStatic(base::span(kNames[i].name, kNames[i].length));
+  const StringImpl* current = reinterpret_cast<const StringImpl*>(&kStringImpls);
+  {% if tags %}
+  for (uint8_t flags : kNameFlags) {
+  {% else %}
+  for (; attr_i < kAttrsCount; ++attr_i) {
+  {% endif %}
+    StringImpl* impl = StringImpl::CreateStatic(current);
+    current = StringImpl::NextStaticStringImpl(current);
+
     {% if tags %}
-    if (kNames[i].is_tag) {
+    if (flags & 1) {
       void* address = reinterpret_cast<{{namespace}}QualifiedName*>(&tag_storage) + tag_i;
-      QualifiedName::CreateStatic(address, impl, {{namespace_prefix}}NamespaceURI);
+      QualifiedNameWithHash::CreateStatic(address, impl, {{namespace_prefix}}NamespaceURI);
       ++tag_i;
     }
 
-    if (!kNames[i].is_attr)
+    if (!(flags & 2))
       continue;
     {% endif %}
-    void* address = reinterpret_cast<QualifiedName*>(&attr_storage) + attr_i;
+    void* address = reinterpret_cast<QualifiedNameWithHash*>(&attr_storage) + attr_i;
     {% if use_namespace_for_attrs %}
-    QualifiedName::CreateStatic(address, impl, {{namespace_prefix}}NamespaceURI);
+    QualifiedNameWithHash::CreateStatic(address, impl, {{namespace_prefix}}NamespaceURI);
     {% else %}
-    QualifiedName::CreateStatic(address, impl);
+    QualifiedNameWithHash::CreateStatic(address, impl);
     {% endif %}
+    {% if tags %}
     ++attr_i;
+    {% endif %}
   }
+  DCHECK_EQ(current, reinterpret_cast<const StringImpl*>(&kStringImpls + 1));
   {% if tags %}
   DCHECK_EQ(tag_i, kTagsCount);
   {% endif %}

@@ -8,6 +8,8 @@ import android.app.Application;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.os.Bundle;
 import android.os.Process;
@@ -24,6 +26,7 @@ import org.chromium.base.EarlyTraceEvent;
 import org.chromium.base.IntentUtils;
 import org.chromium.base.LocaleUtils;
 import org.chromium.base.Log;
+import org.chromium.base.PackageUtils;
 import org.chromium.base.PathUtils;
 import org.chromium.base.ServiceLoaderUtil;
 import org.chromium.base.TraceEvent;
@@ -31,13 +34,11 @@ import org.chromium.base.library_loader.LibraryLoader;
 import org.chromium.base.library_loader.LibraryProcessType;
 import org.chromium.base.memory.MemoryPressureMonitor;
 import org.chromium.base.task.AsyncTask;
-import org.chromium.base.version_info.VersionConstants;
 import org.chromium.build.BuildConfig;
 import org.chromium.build.NativeLibraries;
 import org.chromium.build.annotations.Initializer;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.chrome.browser.ProductConfig;
 import org.chromium.chrome.browser.crash.ApplicationStatusTracker;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.language.AppLocaleUtils;
@@ -47,9 +48,8 @@ import org.chromium.components.crash.CustomAssertionHandler;
 import org.chromium.components.crash.PureJavaExceptionHandler;
 import org.chromium.components.crash.PureJavaExceptionHandler.JavaExceptionReporter;
 import org.chromium.components.crash.PureJavaExceptionHandler.JavaExceptionReporterFactory;
-import org.chromium.components.embedder_support.application.FontPreloadingWorkaround;
 import org.chromium.components.module_installer.util.ModuleUtil;
-import org.chromium.ui.base.ResourceBundle;
+import org.chromium.components.policy.PolicyCache;
 
 import java.util.function.Supplier;
 
@@ -155,11 +155,28 @@ public class SplitCompatApplication extends Application {
         // Perform initialization of globals common to all processes.
         ContextUtils.initApplicationContext(this);
 
+        // Do not call ApkInfo here, as child processes do not receive ApkInfo from the parent
+        // process until later.
+        String versionName = "";
+        long versionCode = BuildConfig.ORIGINAL_VERSION_CODE;
+        if (!isIsolatedProcess) {
+            try {
+                PackageInfo pi =
+                        context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+                if (pi != null) {
+                    versionName = pi.versionName != null ? pi.versionName : "";
+                    versionCode = PackageUtils.packageVersionCode(pi);
+                }
+            } catch (PackageManager.NameNotFoundException e) {
+                // Ignore.
+            }
+        }
+
         Log.i(
                 TAG,
                 "version=%s (%s) minSdkVersion=%s processName=%s isIsolatedProcess=%s splits=%s",
-                VersionConstants.PRODUCT_VERSION,
-                BuildConfig.VERSION_CODE,
+                versionName,
+                versionCode,
                 BuildConfig.MIN_SDK_VERSION,
                 ContextUtils.getProcessName(),
                 isIsolatedProcess,
@@ -183,7 +200,7 @@ public class SplitCompatApplication extends Application {
                             throw new RuntimeException(
                                     "Starting in 64-bit mode requires the 64-bit native library. If"
                                             + " the device is 64-bit only, see alternatives here: "
-                                            + "https://crbug.com/1303857#c7.",
+                                            + "https://crbug.com/40217494#comment8.",
                                     unsatisfiedLinkError);
                         } else if (cannotLoadIn32Bit()) {
                             throw new RuntimeException(
@@ -192,30 +209,31 @@ public class SplitCompatApplication extends Application {
                         }
                         throw unsatisfiedLinkError;
                     };
+
+            // These shared preference objects are needed later when we initialize the feature list.
+            // Constructing the objects now will kick start a background thread to read the relevant
+            // file on disk, which will speed up the feature list initialization later.
+            ContextUtils.getAppSharedPreferences();
+            PolicyCache.get().getSharedPreferences();
         }
 
         maybeInitProcessType();
-        LibraryLoader.getInstance().setLinkerImplementation(ProductConfig.USE_CHROMIUM_LINKER);
-        ResourceBundle.setAvailablePakLocales(ProductConfig.LOCALES);
 
-        // Renderer and GPU processes have command line passed to them via IPC
-        // (see ChildProcessService.java).
-        if (isBrowserProcess && ChromeFeatureList.sLoadNativeEarly.isEnabled()) {
+        if (isBrowserProcess) {
+            // Renderer and GPU processes have command line passed to them via IPC
+            // (see ChildProcessService.java).
             CommandLineInitUtil.initCommandLine(
                     COMMAND_LINE_FILE, SplitCompatApplication::shouldUseDebugFlags);
-        }
-
-        if (isBrowserProcess
-                && ChromeFeatureList.sLoadNativeEarly.isEnabled()
-                && ChromeFeatureList.sInitFeatureListEarly.getValue()) {
             PathUtils.setPrivateDataDirectorySuffix(PRIVATE_DATA_DIRECTORY_SUFFIX);
             // Register for activity lifecycle callbacks. Must be done before any activities are
             // created and is needed only by processes that use the ApplicationStatus api (which
             // for Chrome is just the browser process).
             ApplicationStatus.initialize(this);
-        }
-
-        if (isBrowserProcess) {
+            // Feature list initialization depends on locale, so do this before the feature list
+            // initialization in performBrowserProcessPreloading().
+            if (AppLocaleUtils.shouldUseSystemManagedLocale()) {
+                AppLocaleUtils.maybeMigrateOverrideLanguage();
+            }
             performBrowserProcessPreloading(context);
         }
 
@@ -228,28 +246,8 @@ public class SplitCompatApplication extends Application {
             checkAppBeingReplaced();
             DexFixer.scheduleDexFix();
 
-            if (!ChromeFeatureList.sLoadNativeEarly.isEnabled()
-                    || !ChromeFeatureList.sInitFeatureListEarly.getValue()) {
-                PathUtils.setPrivateDataDirectorySuffix(PRIVATE_DATA_DIRECTORY_SUFFIX);
-            }
-
-            // Renderer and GPU processes have command line passed to them via IPC
-            // (see ChildProcessService.java).
-            if (!ChromeFeatureList.sLoadNativeEarly.isEnabled()) {
-                CommandLineInitUtil.initCommandLine(
-                        COMMAND_LINE_FILE, SplitCompatApplication::shouldUseDebugFlags);
-            }
-
             TraceEvent.maybeEnableEarlyTracing(/* readCommandLine= */ true);
             TraceEvent.begin(ATTACH_BASE_CONTEXT_EVENT);
-
-            // Register for activity lifecycle callbacks. Must be done before any activities are
-            // created and is needed only by processes that use the ApplicationStatus api (which
-            // for Chrome is just the browser process).
-            if (!ChromeFeatureList.sLoadNativeEarly.isEnabled()
-                    || !ChromeFeatureList.sInitFeatureListEarly.getValue()) {
-                ApplicationStatus.initialize(this);
-            }
 
             ColdStartTracker.initialize();
 
@@ -263,30 +261,21 @@ public class SplitCompatApplication extends Application {
             // Disable MemoryPressureMonitor polling when Chrome goes to the background.
             ApplicationStatus.registerApplicationStateListener(
                     SplitCompatApplication::updateMemoryPressurePolling);
-
-            if (AppLocaleUtils.shouldUseSystemManagedLocale()) {
-                AppLocaleUtils.maybeMigrateOverrideLanguage();
-            }
         }
 
         // Write installed modules to crash keys.
         ModuleUtil.updateCrashKeys();
 
         // WebView installs its own PureJavaExceptionHandler.
-        // Incremental install disables process isolation, so things in this block will
-        // actually be run for incremental apks, but not normal apks.
         if (!isIsolatedProcess && !isWebViewProcess()) {
             JavaExceptionReporterFactory factory =
-                    new JavaExceptionReporterFactory() {
-                        @Override
-                        public JavaExceptionReporter createJavaExceptionReporter() {
-                            // ChromePureJavaExceptionReporter may be in the chrome module, so load
-                            // by reflection from there.
-                            return (JavaExceptionReporter)
-                                    BundleUtils.newInstance(
-                                            "org.chromium.chrome.browser.crash.ChromePureJavaExceptionReporter",
-                                            CHROME_SPLIT_NAME);
-                        }
+                    () -> {
+                        // ChromePureJavaExceptionReporter may be in the chrome module, so load
+                        // by reflection from there.
+                        return (JavaExceptionReporter)
+                                BundleUtils.newInstance(
+                                        "org.chromium.chrome.browser.crash.ChromePureJavaExceptionReporter",
+                                        CHROME_SPLIT_NAME);
                     };
             PureJavaExceptionHandler.installHandler(factory);
             CustomAssertionHandler.installPreNativeHandler(factory);
@@ -305,7 +294,6 @@ public class SplitCompatApplication extends Application {
         super.onCreate();
         // These can't go in attachBaseContext because Context.getApplicationContext() (which
         // they use under-the-hood) does not work until after it returns.
-        FontPreloadingWorkaround.maybeInstallWorkaround(this);
         MemoryPressureMonitor.INSTANCE.registerComponentCallbacks();
         getImpl().onCreate();
     }
@@ -383,8 +371,7 @@ public class SplitCompatApplication extends Application {
 
     private static void updateMemoryPressurePolling(@ApplicationState int newState) {
         if (newState == ApplicationState.HAS_RUNNING_ACTIVITIES) {
-            MemoryPressureMonitor.INSTANCE.enablePolling(
-                    ChromeFeatureList.sPostGetMyMemoryStateToBackground.isEnabled());
+            MemoryPressureMonitor.INSTANCE.enablePolling();
         } else if (newState == ApplicationState.HAS_STOPPED_ACTIVITIES) {
             MemoryPressureMonitor.INSTANCE.disablePolling();
         }
@@ -394,7 +381,7 @@ public class SplitCompatApplication extends Application {
     private static void checkAppBeingReplaced() {
         // During app update the old apk can still be triggered by broadcasts and spin up an
         // out-of-date application. Kill old applications in this bad state. See
-        // http://crbug.com/658130 for more context and http://b.android.com/56296 for the bug.
+        // http://crbug.com/41282225 for more context and http://b.android.com/56296 for the bug.
         if (ContextUtils.getApplicationContext().getAssets() == null) {
             throw new RuntimeException("App out of date, getResources() null, closing app.");
         }

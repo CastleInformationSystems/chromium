@@ -4,6 +4,7 @@
 
 package org.chromium.components.signin.test.util;
 
+
 import androidx.annotation.MainThread;
 
 import org.chromium.base.ThreadUtils;
@@ -11,13 +12,12 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.components.signin.base.AccountInfo;
 import org.chromium.components.signin.base.CoreAccountInfo;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.identitymanager.PrimaryAccountChangeEvent;
 import org.chromium.google_apis.gaia.CoreAccountId;
 
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -25,11 +25,12 @@ import java.util.Map;
 @NullMarked
 public class FakeIdentityManager implements IdentityManager {
     private final List<Observer> mObservers = new ArrayList<>();
-    private final Map<CoreAccountId, AccountInfo> mExtendedAccountInfos = new HashMap<>();
+    private final Map<CoreAccountId, AccountInfo> mExtendedAccountInfos = new LinkedHashMap<>();
     private @Nullable CoreAccountInfo mPrimaryAccount;
     private boolean mIsOnExtendedAccountInfoUpdatedBlocked;
     private boolean mIsClearPrimaryAccountAllowed;
-    private boolean mAreRefreshTokensLoaded = true;
+    private @RefreshTokensLoadingState int mRefreshTokensLoadingState =
+            RefreshTokensLoadingState.SUCCEEDED;
 
     @Override
     public void addObserver(Observer observer) {
@@ -42,13 +43,18 @@ public class FakeIdentityManager implements IdentityManager {
     }
 
     @Override
-    public boolean hasPrimaryAccount(@ConsentLevel int consentLevel) {
+    public boolean hasPrimaryAccount() {
         return mPrimaryAccount != null;
     }
 
     @Override
-    public @Nullable CoreAccountInfo getPrimaryAccountInfo(@ConsentLevel int consentLevel) {
-        return mPrimaryAccount;
+    public @Nullable AccountInfo getPrimaryAccountInfo() {
+        if (mPrimaryAccount == null) return null;
+        AccountInfo accountInfo = mExtendedAccountInfos.get(mPrimaryAccount.getId());
+        if (accountInfo != null) {
+            return accountInfo;
+        }
+        return new AccountInfo.Builder(mPrimaryAccount).build();
     }
 
     @Override
@@ -84,8 +90,8 @@ public class FakeIdentityManager implements IdentityManager {
     }
 
     @Override
-    public boolean areRefreshTokensLoaded() {
-        return mAreRefreshTokensLoaded;
+    public @RefreshTokensLoadingState int getRefreshTokensLoadingState() {
+        return mRefreshTokensLoadingState;
     }
 
     /**
@@ -97,6 +103,11 @@ public class FakeIdentityManager implements IdentityManager {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mExtendedAccountInfos.put(accountInfo.getId(), accountInfo);
+                    if (mRefreshTokensLoadingState == RefreshTokensLoadingState.SUCCEEDED) {
+                        for (Observer observer : mObservers) {
+                            observer.onRefreshTokenUpdatedForAccount(accountInfo);
+                        }
+                    }
                     if (!mIsOnExtendedAccountInfoUpdatedBlocked) {
                         for (Observer observer : mObservers) {
                             observer.onExtendedAccountInfoUpdated(accountInfo);
@@ -116,15 +127,13 @@ public class FakeIdentityManager implements IdentityManager {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mPrimaryAccount = accountInfo;
+                    @PrimaryAccountChangeEvent.Type
+                    int eventType =
+                            mPrimaryAccount != null
+                                    ? PrimaryAccountChangeEvent.Type.SET
+                                    : PrimaryAccountChangeEvent.Type.CLEARED;
                     for (Observer observer : mObservers) {
-                        @PrimaryAccountChangeEvent.Type
-                        int type =
-                                mPrimaryAccount == null
-                                        ? PrimaryAccountChangeEvent.Type.SET
-                                        : PrimaryAccountChangeEvent.Type.CLEARED;
-                        observer.onPrimaryAccountChanged(
-                                new PrimaryAccountChangeEvent(
-                                        type, PrimaryAccountChangeEvent.Type.NONE));
+                        observer.onPrimaryAccountChanged(new PrimaryAccountChangeEvent(eventType));
                     }
                 });
     }
@@ -133,15 +142,51 @@ public class FakeIdentityManager implements IdentityManager {
     public void removeAccount(CoreAccountId accountId) {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    mExtendedAccountInfos.remove(accountId);
+                    var removedAccountInfo = mExtendedAccountInfos.remove(accountId);
                     if (mPrimaryAccount != null && mPrimaryAccount.getId().equals(accountId)) {
                         mPrimaryAccount = null;
+                    }
+                    if (mRefreshTokensLoadingState == RefreshTokensLoadingState.SUCCEEDED) {
+                        for (Observer observer : mObservers) {
+                            observer.onRefreshTokenRemovedForAccount(accountId);
+                        }
+                    }
+                    if (!mIsOnExtendedAccountInfoUpdatedBlocked && removedAccountInfo != null) {
+                        for (Observer observer : mObservers) {
+                            observer.onExtendedAccountInfoUpdated(removedAccountInfo);
+                        }
                     }
                 });
     }
 
-    public void setAreRefreshTokensLoaded(boolean areRefreshTokensLoaded) {
-        mAreRefreshTokensLoaded = areRefreshTokensLoaded;
+    /** Removes all accounts from the fake IdentityManager. */
+    public void removeAllAccounts() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    List<CoreAccountId> accountIds =
+                            new ArrayList<>(mExtendedAccountInfos.keySet());
+                    for (CoreAccountId accountId : accountIds) {
+                        removeAccount(accountId);
+                    }
+                });
+    }
+
+    /**
+     * Sets the refresh tokens loading state.
+     *
+     * @param refreshTokensLoadingState The refresh tokens loading state.
+     */
+    public void setRefreshTokensLoadingState(
+            @RefreshTokensLoadingState int refreshTokensLoadingState) {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mRefreshTokensLoadingState = refreshTokensLoadingState;
+                    if (mRefreshTokensLoadingState != RefreshTokensLoadingState.IN_PROGRESS) {
+                        for (Observer observer : mObservers) {
+                            observer.onRefreshTokensLoaded(mRefreshTokensLoadingState);
+                        }
+                    }
+                });
     }
 
     public void setIsClearPrimaryAccountAllowed(boolean isAllowed) {

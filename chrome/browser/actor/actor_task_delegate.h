@@ -8,8 +8,8 @@
 #include "base/containers/flat_map.h"
 #include "base/functional/callback.h"
 #include "base/memory/weak_ptr.h"
-#include "chrome/common/actor/task_id.h"
 #include "chrome/common/actor_webui.mojom-forward.h"
+#include "components/actor/core/task_id.h"
 #include "components/autofill/core/browser/integrators/actor/actor_form_filling_types.h"
 #include "components/password_manager/core/browser/actor_login/actor_login_types.h"
 #include "components/tabs/public/tab_interface.h"
@@ -29,6 +29,10 @@ class ActorTaskDelegate {
   virtual void OnTabAddedToTask(
       TaskId task_id,
       const tabs::TabInterface::Handle& tab_handle) = 0;
+
+  // Called when the visibility of the controlled tabs changes.
+  virtual void OnTaskTabsVisibilityChanged(TaskId task_id,
+                                           bool has_visible_tab) = 0;
 
   using CredentialSelectedCallback =
       base::OnceCallback<void(webui::mojom::SelectCredentialDialogResponsePtr)>;
@@ -60,6 +64,19 @@ class ActorTaskDelegate {
       std::vector<autofill::ActorFormFillingRequest> requests,
       base::WeakPtr<AutofillSelectionDialogEventHandler> event_handler,
       AutofillSuggestionSelectedCallback callback) = 0;
+
+  using GmailOtpOptInCallback = base::OnceCallback<void(
+      webui::mojom::GmailOtpOptInResultPtr)>;
+  virtual void RequestToShowGmailOtpOptInDialog(
+      TaskId task_id,
+      GmailOtpOptInCallback callback) = 0;
+
+  using GmailOtpConfirmationCallback =
+      base::OnceCallback<void(webui::mojom::GmailOtpConfirmationResultPtr)>;
+  virtual void RequestToShowGmailOtpConfirmationDialog(
+      TaskId task_id,
+      const std::string& verification_code,
+      GmailOtpConfirmationCallback callback) = 0;
 };
 
 }  // namespace actor

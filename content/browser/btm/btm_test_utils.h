@@ -27,6 +27,7 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/test/browser_test_utils.h"
 #include "services/network/public/mojom/cookie_access_observer.mojom.h"
+#include "ui/base/mojom/window_open_disposition.mojom-forward.h"
 #include "url/gurl.h"
 
 namespace testing {
@@ -277,8 +278,9 @@ class ScopedInitBtmFeature {
 // Waits for a window to open.
 class OpenedWindowObserver : public WebContentsObserver {
  public:
-  explicit OpenedWindowObserver(WebContents* web_contents,
-                                WindowOpenDisposition open_disposition);
+  explicit OpenedWindowObserver(
+      WebContents* web_contents,
+      ui::mojom::WindowOpenDisposition open_disposition);
 
   void Wait() { run_loop_.Run(); }
   WebContents* window() { return window_; }
@@ -289,12 +291,12 @@ class OpenedWindowObserver : public WebContentsObserver {
                            RenderFrameHost* source_render_frame_host,
                            const GURL& url,
                            const Referrer& referrer,
-                           WindowOpenDisposition disposition,
+                           ui::mojom::WindowOpenDisposition disposition,
                            ui::PageTransition transition,
                            bool started_from_context_menu,
                            bool renderer_initiated) override;
 
-  const WindowOpenDisposition open_disposition_;
+  const ui::mojom::WindowOpenDisposition open_disposition_;
   raw_ptr<WebContents> window_ = nullptr;
   base::RunLoop run_loop_;
 };
@@ -328,12 +330,6 @@ class TpcBlockingBrowserClient : public ContentBrowserClient,
       const blink::StorageKey& storage_key,
       net::CookieSettingOverrides overrides) override;
 
-  void GrantCookieAccessDueToHeuristic(BrowserContext* browser_context,
-                                       const net::SchemefulSite& top_frame_site,
-                                       const net::SchemefulSite& accessing_site,
-                                       base::TimeDelta ttl,
-                                       bool ignore_schemes) override;
-
   bool AreThirdPartyCookiesGenerallyAllowed(BrowserContext* browser_context,
                                             WebContents* web_contents) override;
 
@@ -343,13 +339,16 @@ class TpcBlockingBrowserClient : public ContentBrowserClient,
   void GrantCookieAccessTo3pSite(const GURL& url);
 
   void BlockThirdPartyCookiesOnSite(const GURL& url);
-  void BlockThirdPartyCookies(const GURL& url, const GURL& first_party_url);
+  void SetThirdPartyCookieAccess(const GURL& url,
+                                 const GURL& first_party_url,
+                                 ContentSetting setting);
 
   // Overrides for content_settings::CookieSettingsBase
 
   bool ShouldIgnoreSameSiteRestrictions(
       const GURL& url,
-      const net::SiteForCookies& site_for_cookies) const override;
+      const net::SiteForCookies& site_for_cookies,
+      const url::Origin& top_level_origin) const override;
 
   ContentSetting GetContentSetting(
       const GURL& primary_url,
@@ -363,8 +362,6 @@ class TpcBlockingBrowserClient : public ContentBrowserClient,
   bool ShouldBlockThirdPartyCookies(
       base::optional_ref<const url::Origin> top_frame_origin,
       net::CookieSettingOverrides overrides) const override;
-
-  bool MitigationsEnabledFor3pcd() const override;
 
   bool IsThirdPartyCookiesAllowedScheme(std::string_view scheme) const override;
 

@@ -1,9 +1,9 @@
 use crate::builder::IntoResettable;
 use crate::builder::Str;
 use crate::builder::StyledStr;
-use crate::util::eq_ignore_case;
 #[cfg(feature = "help")]
 use crate::util::Escape;
+use crate::util::eq_ignore_case;
 
 /// A possible value of an argument.
 ///
@@ -70,7 +70,7 @@ impl PossibleValue {
     /// [possible value]: crate::builder::PossibleValuesParser
     /// [`Arg::hide_possible_values(true)`]: crate::Arg::hide_possible_values()
     pub fn new(name: impl Into<Str>) -> Self {
-        PossibleValue {
+        Self {
             name: name.into(),
             ..Default::default()
         }

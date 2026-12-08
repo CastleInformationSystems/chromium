@@ -12,6 +12,7 @@
 #include "ash/constants/chrome_webui_url_constants.h"
 #include "ash/constants/url_constants.h"
 #include "ash/edusumer/graduation_utils.h"
+#include "ash/strings/grit/ash_strings.h"
 #include "base/check.h"
 #include "base/check_deref.h"
 #include "base/check_op.h"
@@ -29,8 +30,6 @@
 #include "chrome/browser/ash/account_manager/account_manager_util.h"
 #include "chrome/browser/ash/login/quick_unlock/quick_unlock_utils.h"
 #include "chrome/browser/ash/profiles/profile_helper.h"
-#include "chrome/browser/browser_process.h"
-#include "chrome/browser/browser_process_platform_part.h"
 #include "chrome/browser/policy/profile_policy_connector.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/ui_features.h"
@@ -49,9 +48,8 @@
 #include "chromeos/ash/components/account_manager/account_manager_factory.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/dbus/userdataauth/userdataauth_client.h"
-#include "components/account_manager_core/account_manager_facade.h"
-#include "components/account_manager_core/pref_names.h"
 #include "components/omnibox/common/omnibox_features.h"
+#include "components/policy/core/common/policy_pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/user_manager/user.h"
@@ -184,7 +182,7 @@ void AddAccountManagerPageStrings(content::WebUIDataSource* html_source,
       "accountListDescription", IDS_SETTINGS_ACCOUNT_MANAGER_LIST_DESCRIPTION);
 
   user_manager::User* user = ProfileHelper::Get()->GetUserByProfile(profile);
-  DCHECK(user);
+  CHECK(user, base::NotFatalUntil::M162);
   html_source->AddString(
       "accountListChildDescription",
       l10n_util::GetStringFUTF16(
@@ -208,23 +206,23 @@ void AddAccountManagerPageStrings(content::WebUIDataSource* html_source,
 void AddLockScreenPageStrings(content::WebUIDataSource* html_source,
                               Profile* profile) {
   static constexpr webui::LocalizedString kLocalizedStrings[] = {
-      {"lockScreenNotificationTitle",
-       IDS_ASH_SETTINGS_LOCK_SCREEN_NOTIFICATION_TITLE},
-      {"lockScreenNotificationHideSensitive",
-       IDS_ASH_SETTINGS_LOCK_SCREEN_NOTIFICATION_HIDE_SENSITIVE},
       {"enableScreenlock", IDS_SETTINGS_PEOPLE_ENABLE_SCREENLOCK},
-      {"lockScreenNotificationShow",
-       IDS_ASH_SETTINGS_LOCK_SCREEN_NOTIFICATION_SHOW},
       {"lockScreenPinOrPassword",
        IDS_SETTINGS_PEOPLE_LOCK_SCREEN_PIN_OR_PASSWORD},
+      {"lockScreenPinOnly", IDS_SETTINGS_PEOPLE_LOCK_SCREEN_PIN_ONLY},
+      {"lockScreenPasswordOrFingerprint",
+       IDS_SETTINGS_PEOPLE_LOCK_SCREEN_PASSWORD_OR_FINGERPRINT},
+      {"lockScreenPinOrFingerprint",
+       IDS_SETTINGS_PEOPLE_LOCK_SCREEN_PIN_OR_FINGERPRINT},
+      {"lockScreenPasswordOrPinOrFingerprint",
+       IDS_SETTINGS_PEOPLE_LOCK_SCREEN_PASSWORD_OR_PIN_OR_FINGERPRINT},
+      {"lockScreenNoAuthFactor", IDS_SETTINGS_PEOPLE_LOCK_SCREEN_NO_AUTH},
       {"lockScreenPinMoreButtonAriaLabel",
        IDS_SETTINGS_PEOPLE_LOCK_SCREEN_PIN_MORE_BUTTON_ARIA_LABEL},
       {"lockScreenPinAutoSubmit",
        IDS_SETTINGS_PEOPLE_LOCK_SCREEN_PIN_AUTOSUBMIT},
       {"lockScreenSetupFingerprintButton",
        IDS_SETTINGS_PEOPLE_LOCK_SCREEN_FINGERPRINT_SETUP_BUTTON},
-      {"lockScreenNotificationHide",
-       IDS_ASH_SETTINGS_LOCK_SCREEN_NOTIFICATION_HIDE},
       {"lockScreenEditFingerprints",
        IDS_SETTINGS_PEOPLE_LOCK_SCREEN_EDIT_FINGERPRINTS},
       {"lockScreenPasswordOnly", IDS_SETTINGS_PEOPLE_LOCK_SCREEN_PASSWORD_ONLY},
@@ -288,6 +286,16 @@ void AddLockScreenPageStrings(content::WebUIDataSource* html_source,
        IDS_AUTH_SETUP_SET_LOCAL_PASSWORD_CONFIRM_PLACEHOLDER},
       {"setLocalPasswordMinCharsHint",
        IDS_AUTH_SETUP_SET_LOCAL_PASSWORD_MIN_CHARS_HINT},
+      {"setLocalPasswordErrorTooShort",
+       IDS_AUTH_SETUP_SET_LOCAL_PASSWORD_ERROR_TOO_SHORT},
+      {"setLocalPasswordErrorContainsTrivialSequence",
+       IDS_AUTH_SETUP_SET_LOCAL_PASSWORD_ERROR_CONTAINS_TRIVIAL_SEQUENCE},
+      {"setLocalPasswordReqLetterOrSymbol",
+       IDS_AUTH_SETUP_SET_LOCAL_PASSWORD_REQ_LETTER_OR_SYMBOL},
+      {"setLocalPasswordReqTwoClasses",
+       IDS_AUTH_SETUP_SET_LOCAL_PASSWORD_REQ_TWO_CLASSES},
+      {"setLocalPasswordReqFourClasses",
+       IDS_AUTH_SETUP_SET_LOCAL_PASSWORD_REQ_FOUR_CLASSES},
       {"setLocalPasswordComplexityErrorNone",
        IDS_AUTH_SETUP_SET_LOCAL_PASSWORD_COMPLEXITY_ERROR_NONE},
       {"setLocalPasswordComplexityErrorLow",
@@ -306,11 +314,6 @@ void AddLockScreenPageStrings(content::WebUIDataSource* html_source,
       "quickUnlockDisabledByPolicy",
       quick_unlock::IsPinDisabledByPolicy(profile->GetPrefs(),
                                           quick_unlock::Purpose::kAny));
-  html_source->AddBoolean("lockScreenNotificationsEnabled",
-                          ash::features::IsLockScreenNotificationsEnabled());
-  html_source->AddBoolean(
-      "lockScreenHideSensitiveNotificationsSupported",
-      ash::features::IsLockScreenHideSensitiveNotificationsSupported());
   html_source->AddString(
       "lockScreenSwitchLocalPasswordDescription",
       l10n_util::GetStringFUTF16(
@@ -388,13 +391,26 @@ void AddSetupPinDialogStrings(content::WebUIDataSource* html_source) {
        IDS_SETTINGS_PEOPLE_CONFIGURE_PIN_CHOOSE_PIN_TITLE},
       {"configurePinConfirmPinTitle",
        IDS_SETTINGS_PEOPLE_CONFIGURE_PIN_CONFIRM_PIN_TITLE},
-      {"invalidPin", IDS_SETTINGS_PEOPLE_PIN_PROMPT_INVALID_PIN},
       {"configurePinMismatched", IDS_SETTINGS_PEOPLE_CONFIGURE_PIN_MISMATCHED},
       {"configurePinTooShort", IDS_SETTINGS_PEOPLE_CONFIGURE_PIN_TOO_SHORT},
       {"configurePinTooLong", IDS_SETTINGS_PEOPLE_CONFIGURE_PIN_TOO_LONG},
       {"configurePinWeakPin", IDS_SETTINGS_PEOPLE_CONFIGURE_PIN_WEAK_PIN},
       {"configurePinNondigit", IDS_SETTINGS_PEOPLE_CONFIGURE_PIN_NONDIGIT},
       {"internalError", IDS_SETTINGS_PEOPLE_CONFIGURE_PIN_INTERNAL_ERROR},
+      {"configurePinComplexityErrorNone",
+       IDS_SETTINGS_PEOPLE_CONFIGURE_PIN_COMPLEXITY_ERROR_NONE},
+      {"configurePinComplexityErrorLow",
+       IDS_SETTINGS_PEOPLE_CONFIGURE_PIN_COMPLEXITY_ERROR_LOW},
+      {"configurePinComplexityErrorMedium",
+       IDS_SETTINGS_PEOPLE_CONFIGURE_PIN_COMPLEXITY_ERROR_MEDIUM},
+      {"configurePinComplexityErrorHigh",
+       IDS_SETTINGS_PEOPLE_CONFIGURE_PIN_COMPLEXITY_ERROR_HIGH},
+      {"configurePinComplexityRepeating",
+       IDS_SETTINGS_PEOPLE_CONFIGURE_PIN_REPEATING_DIGITS},
+      {"configurePinComplexityOrdered",
+       IDS_SETTINGS_PEOPLE_CONFIGURE_PIN_ORDERED_SEQUENCE},
+      {"configurePinComplexityTooShort",
+       IDS_SETTINGS_PEOPLE_CONFIGURE_PIN_COMPLEXITY_TOO_SHORT},
       {"pinKeyboardPlaceholderPin", IDS_PIN_KEYBOARD_HINT_TEXT_PIN},
       {"pinKeyboardPlaceholderPinPassword",
        IDS_PIN_KEYBOARD_HINT_TEXT_PIN_PASSWORD},
@@ -502,15 +518,14 @@ PeopleSection::PeopleSection(Profile* profile,
   // OS and browser settings.
   if (IsAccountManagerAvailable(profile)) {
     // Some Account Manager search tags are added/removed dynamically.
-    auto* factory =
-        g_browser_process->platform_part()->GetAccountManagerFactory();
-    account_manager_ = factory->GetAccountManager(profile->GetPath().value());
-    DCHECK(account_manager_);
+    account_manager_ = AccountManagerFactory::Get()->GetAccountManager(
+        profile->GetPath().value());
+    CHECK(account_manager_, base::NotFatalUntil::M162);
     account_manager_facade_ =
         AccountManagerFactory::Get()->GetAccountManagerFacade(
             profile->GetPath().value());
-    DCHECK(account_manager_facade_);
-    account_manager_facade_observation_.Observe(account_manager_facade_.get());
+    CHECK(account_manager_facade_, base::NotFatalUntil::M162);
+    account_manager_observation_.Observe(account_manager_.get());
     account_apps_availability_ =
         AccountAppsAvailabilityFactory::GetForProfile(profile);
     FetchAccounts();
@@ -544,7 +559,7 @@ void PeopleSection::AddLoadTimeData(content::WebUIDataSource* html_source) {
   html_source->AddLocalizedStrings(kLocalizedStrings);
 
   user_manager::User* user = ProfileHelper::Get()->GetUserByProfile(profile());
-  DCHECK(user);
+  CHECK(user, base::NotFatalUntil::M162);
 
   html_source->AddString(
       "osProfileName", l10n_util::GetStringFUTF16(IDS_OS_SETTINGS_PROFILE_NAME,
@@ -556,14 +571,14 @@ void PeopleSection::AddLoadTimeData(content::WebUIDataSource* html_source) {
 
   // Toggles the ChromeOS Account Manager submenu in the People section.
   html_source->AddBoolean("isAccountManagerEnabled",
-                          account_manager_facade_ != nullptr);
+                          account_manager_ != nullptr);
   html_source->AddBoolean("isDeviceAccountManaged",
                           profile()->GetProfilePolicyConnector()->IsManaged());
 
   html_source->AddBoolean(
       "secondaryGoogleAccountSigninAllowed",
       pref_service_->GetBoolean(
-          ::account_manager::prefs::kSecondaryGoogleAccountSigninAllowed));
+          policy::policy_prefs::kSecondaryGoogleAccountSigninAllowed));
 
   html_source->AddBoolean(
       "driveSuggestAvailable",
@@ -648,13 +663,13 @@ void PeopleSection::RegisterHierarchy(HierarchyGenerator* generator) const {
 }
 
 void PeopleSection::FetchAccounts() {
-  account_manager_facade_->GetAccounts(
+  CHECK(account_manager_);
+  account_manager_->GetAccounts(
       base::BindOnce(&PeopleSection::UpdateAccountManagerSearchTags,
                      weak_factory_.GetWeakPtr()));
 }
 
-void PeopleSection::OnAccountUpserted(
-    const ::account_manager::Account& account) {
+void PeopleSection::OnTokenUpserted(const ::account_manager::Account& account) {
   FetchAccounts();
 }
 
@@ -663,22 +678,16 @@ void PeopleSection::OnAccountRemoved(
   FetchAccounts();
 }
 
-void PeopleSection::OnAuthErrorChanged(
-    const account_manager::AccountKey& account,
-    const GoogleServiceAuthError& error) {
-  // Nothing to do.
-}
-
 void PeopleSection::UpdateAccountManagerSearchTags(
     const std::vector<::account_manager::Account>& accounts) {
-  DCHECK(IsAccountManagerAvailable(profile()));
+  CHECK(IsAccountManagerAvailable(profile()), base::NotFatalUntil::M162);
 
   // Start with no Account Manager search tags.
   SearchTagRegistry::ScopedTagUpdater updater = registry()->StartUpdate();
   updater.RemoveSearchTags(GetRemoveAccountSearchConcepts());
 
   user_manager::User* user = ProfileHelper::Get()->GetUserByProfile(profile());
-  DCHECK(user);
+  CHECK(user, base::NotFatalUntil::M162);
 
   for (const ::account_manager::Account& account : accounts) {
     if (IsSameAccount(account.key, user->GetAccountId())) {

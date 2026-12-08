@@ -18,13 +18,26 @@ namespace {
 std::unique_ptr<UnexportableKeyProvider> (*g_mock_provider)() = nullptr;
 }  // namespace
 
-UnexportableSigningKey::~UnexportableSigningKey() = default;
 UnexportableKeyProvider::~UnexportableKeyProvider() = default;
-VirtualUnexportableSigningKey::~VirtualUnexportableSigningKey() = default;
-VirtualUnexportableKeyProvider::~VirtualUnexportableKeyProvider() = default;
+
+std::unique_ptr<UnexportableAttestationKey>
+UnexportableKeyProvider::GenerateAttestationKeySlowly(
+    base::span<const sign::SignatureKind> acceptable_algorithms) {
+  return nullptr;
+}
+
+std::unique_ptr<UnexportableAttestationKey>
+UnexportableKeyProvider::FromWrappedAttestationKeySlowly(
+    base::span<const uint8_t> wrapped_key) {
+  return nullptr;
+}
 
 bool UnexportableSigningKey::IsHardwareBacked() const {
   return false;
+}
+
+const StatefulKey* UnexportableSigningKey::AsStatefulKey() const {
+  return nullptr;
 }
 
 std::unique_ptr<UnexportableKeyProvider> GetUnexportableKeyProvider(
@@ -49,15 +62,6 @@ GetMicrosoftSoftwareUnexportableKeyProvider() {
   }
 #if BUILDFLAG(IS_WIN)
   return GetMicrosoftSoftwareUnexportableKeyProviderWin();
-#else
-  return nullptr;
-#endif
-}
-
-std::unique_ptr<VirtualUnexportableKeyProvider>
-GetVirtualUnexportableKeyProvider_DO_NOT_USE_METRICS_ONLY() {
-#if BUILDFLAG(IS_WIN)
-  return GetVirtualUnexportableKeyProviderWin();
 #else
   return nullptr;
 #endif

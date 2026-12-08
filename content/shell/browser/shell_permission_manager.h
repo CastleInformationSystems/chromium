@@ -25,11 +25,6 @@ class ShellPermissionManager : public PermissionControllerDelegate {
   ~ShellPermissionManager() override;
 
   // PermissionManager implementation.
-  void RequestPermissions(
-      RenderFrameHost* render_frame_host,
-      const PermissionRequestDescription& request_description,
-      base::OnceCallback<void(const std::vector<PermissionResult>&)> callback)
-      override;
   void ResetPermission(blink::PermissionType permission,
                        const GURL& requesting_origin,
                        const GURL& embedding_origin) override;
@@ -54,10 +49,6 @@ class ShellPermissionManager : public PermissionControllerDelegate {
       const blink::mojom::PermissionDescriptorPtr& permission_descriptor,
       content::RenderProcessHost* render_process_host,
       const GURL& worker_origin) override;
-  PermissionResult GetPermissionResultForEmbeddedRequester(
-      const blink::mojom::PermissionDescriptorPtr& permission_descriptor,
-      content::RenderFrameHost* render_frame_host,
-      const url::Origin& overridden_origin) override;
 };
 
 }  // namespace content

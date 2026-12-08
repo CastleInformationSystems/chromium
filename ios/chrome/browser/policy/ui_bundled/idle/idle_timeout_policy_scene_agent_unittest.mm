@@ -4,7 +4,9 @@
 
 #import "ios/chrome/browser/policy/ui_bundled/idle/idle_timeout_policy_scene_agent.h"
 
+#import "components/enterprise/idle/action_type.h"
 #import "components/enterprise/idle/idle_pref_names.h"
+#import "components/prefs/pref_service.h"
 #import "ios/chrome/app/application_delegate/app_state.h"
 #import "ios/chrome/app/profile/profile_init_stage.h"
 #import "ios/chrome/app/profile/profile_state.h"
@@ -14,9 +16,9 @@
 #import "ios/chrome/browser/policy/ui_bundled/idle/idle_timeout_confirmation_coordinator_delegate.h"
 #import "ios/chrome/browser/scoped_ui_blocker/ui_bundled/scoped_ui_blocker.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_ui_provider.h"
+#import "ios/chrome/browser/shared/coordinator/scene/state/scene_ui_blocker_state.h"
 #import "ios/chrome/browser/shared/coordinator/scene/test/fake_scene_state.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
-#import "ios/chrome/browser/shared/model/browser/browser_provider.h"
 #import "ios/chrome/browser/shared/model/browser/browser_provider_interface.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
@@ -102,15 +104,13 @@ class IdleTimeoutPolicySceneAgentTest : public PlatformTest {
 
   void InitSceneWithAgent() {
     CHECK(!scene_state_);
-    scene_state_ = [[FakeSceneState alloc] initWithAppState:app_state_
-                                                    profile:profile_.get()];
+    scene_state_ = [[FakeSceneState alloc] initWithProfile:profile_.get()];
     scene_state_.scene = static_cast<UIWindowScene*>(
         [[[UIApplication sharedApplication] connectedScenes] anyObject]);
     scene_state_.profileState = profile_state_;
 
     // Set up the idle timeout scene agent.
-    Browser* browser =
-        scene_state_.browserProviderInterface.mainBrowserProvider.browser;
+    Browser* browser = scene_state_.browserProviderInterface.mainBrowser;
     id<SceneUIProvider> fake_provider =
         OCMStrictProtocolMock(@protocol(SceneUIProvider));
 
@@ -155,65 +155,82 @@ class IdleTimeoutPolicySceneAgentTest : public PlatformTest {
   id mock_settings_handler_;
 };
 
-// The UI should not be showing the dialog or blocking other scenes if the app
+// Tests that the UI does not show the dialog or block other scenes if the app
 // state has not reached its final init stage.
 TEST_F(IdleTimeoutPolicySceneAgentTest, DialogDoesNotShowWhenAppStateNotReady) {
   scene_state_.activationLevel = SceneActivationLevelForegroundActive;
   OCMReject([mock_application_handler_
-      dismissModalDialogsWithCompletion:[OCMArg any]]);
+      dismissModalDialogsWithCompletion:[OCMArg any]
+                         dismissOmnibox:YES
+                       dismissSnackbars:YES
+                geminiDismissalBehavior:GeminiDismissalBehavior::kDismiss]);
   idle_service_->RunActionsForStateForTesting(
       enterprise_idle::IdleService::LastState::kIdleOnForeground);
   EXPECT_NE(app_state_.currentUIBlocker, scene_state_);
   EXPECT_OCMOCK_VERIFY(mock_application_handler_);
 }
 
-// The UI should show the dialog and block other scenes if the app state has
-// reached its final init stage.
+// Tests that the UI shows the dialog, dismisses Gemini, and blocks other
+// scenes if the app state has reached its final init stage.
 TEST_F(IdleTimeoutPolicySceneAgentTest, DialogShowsWhenAppStateReady) {
   scene_state_.activationLevel = SceneActivationLevelForegroundActive;
   SetProfileStateInitStage(profile_state_, ProfileInitStage::kFinal);
   OCMExpect([mock_application_handler_
-      dismissModalDialogsWithCompletion:[OCMArg any]]);
+      dismissModalDialogsWithCompletion:[OCMArg any]
+                         dismissOmnibox:YES
+                       dismissSnackbars:YES
+                geminiDismissalBehavior:GeminiDismissalBehavior::kDismiss]);
   idle_service_->RunActionsForStateForTesting(
       enterprise_idle::IdleService::LastState::kIdleOnForeground);
   EXPECT_EQ(app_state_.currentUIBlocker, scene_state_);
   EXPECT_OCMOCK_VERIFY(mock_application_handler_);
 }
 
-// The UI should not show the dialog when the scene is not foregrounded.
-// This case will likely never happen.
+// Tests that the UI does not show the dialog when the scene is not
+// foregrounded.
 TEST_F(IdleTimeoutPolicySceneAgentTest,
        DialogDoesNotShowWhenSceneStateNotInForeground) {
   SetProfileStateInitStage(profile_state_, ProfileInitStage::kFinal);
   scene_state_.activationLevel = SceneActivationLevelForegroundInactive;
   OCMReject([mock_application_handler_
-      dismissModalDialogsWithCompletion:[OCMArg any]]);
+      dismissModalDialogsWithCompletion:[OCMArg any]
+                         dismissOmnibox:YES
+                       dismissSnackbars:YES
+                geminiDismissalBehavior:GeminiDismissalBehavior::kDismiss]);
   idle_service_->RunActionsForStateForTesting(
       enterprise_idle::IdleService::LastState::kIdleOnForeground);
   EXPECT_NE(app_state_.currentUIBlocker, scene_state_);
   EXPECT_OCMOCK_VERIFY(mock_application_handler_);
 }
 
-// The UI should show the dialog when the scene is foregrounded.
+// Tests that the UI shows the dialog and dismisses Gemini when the scene is
+// foregrounded.
 TEST_F(IdleTimeoutPolicySceneAgentTest, DialogShowsWhenSceneStateInForeground) {
   SetProfileStateInitStage(profile_state_, ProfileInitStage::kFinal);
   scene_state_.activationLevel = SceneActivationLevelForegroundActive;
   OCMExpect([mock_application_handler_
-      dismissModalDialogsWithCompletion:[OCMArg any]]);
+      dismissModalDialogsWithCompletion:[OCMArg any]
+                         dismissOmnibox:YES
+                       dismissSnackbars:YES
+                geminiDismissalBehavior:GeminiDismissalBehavior::kDismiss]);
   idle_service_->RunActionsForStateForTesting(
       enterprise_idle::IdleService::LastState::kIdleOnForeground);
   EXPECT_EQ(app_state_.currentUIBlocker, scene_state_);
   EXPECT_OCMOCK_VERIFY(mock_application_handler_);
 }
 
-// The UI should not show on a scene that is blocked by an overlay modal.
+// Tests that the UI does not show on a scene that is blocked by an overlay
+// modal.
 TEST_F(IdleTimeoutPolicySceneAgentTest,
        DialogDoesNotShowWhenSceneStateBlockedByOtherScene) {
   SetProfileStateInitStage(profile_state_, ProfileInitStage::kFinal);
   scene_state_.activationLevel = SceneActivationLevelForegroundActive;
-  scene_state_.presentingModalOverlay = true;
+  scene_state_.uiBlockerState.presentingModalOverlay = true;
   OCMReject([mock_application_handler_
-      dismissModalDialogsWithCompletion:[OCMArg any]]);
+      dismissModalDialogsWithCompletion:[OCMArg any]
+                         dismissOmnibox:YES
+                       dismissSnackbars:YES
+                geminiDismissalBehavior:GeminiDismissalBehavior::kDismiss]);
   idle_service_->RunActionsForStateForTesting(
       enterprise_idle::IdleService::LastState::kIdleOnForeground);
   EXPECT_NE(app_state_.currentUIBlocker, scene_state_);

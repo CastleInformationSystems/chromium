@@ -17,11 +17,14 @@
 #include "components/omnibox/browser/omnibox_popup_selection.h"
 #include "ui/accessibility/ax_node_data.h"
 #include "ui/base/metadata/metadata_header_macros.h"
-#include "ui/base/window_open_disposition.h"
 #include "ui/gfx/font_list.h"
 #include "ui/gfx/image/image.h"
 #include "ui/views/view.h"
 #include "ui/views/widget/widget_observer.h"
+
+namespace viz {
+class FrameTimingDetails;
+}
 
 class LocationBarView;
 class OmniboxController;
@@ -90,7 +93,6 @@ class OmniboxPopupViewViews : public views::View,
                           OmniboxPopupSelection new_selection) override;
   void OnMatchIconUpdated(size_t match_index) override;
   void OnContentsChanged() override;
-  void OnKeywordStateChanged(bool is_keyword_selected) override {}
   void OnCharTyped(base::TimeTicks timestamp) override {}
 
   void FireAXEventsForNewActiveDescendant(View* descendant_view);
@@ -172,6 +174,12 @@ class OmniboxPopupViewViews : public views::View,
   // OmniboxPopupView:
   bool IsOpen() const override;
 
+  // Callback to log presentation metrics.
+  void OnPopupFirstPaintPresented(
+      base::TimeTicks request_start_time,
+      std::optional<base::TimeTicks> popup_create_start_time,
+      const viz::FrameTimingDetails& frame_timing_details);
+
   // The popup widget that contains this View. Created and closed by `this`;
   // owned and destroyed by the OS. This is a WeakPtr because it's possible for
   // the OS to destroy the window and thus delete this object before `this` is
@@ -208,7 +216,15 @@ class OmniboxPopupViewViews : public views::View,
   // its lifetime, which is 1 per window.
   bool recorded_first_paint_ = false;
 
-  base::WeakPtrFactory<OmniboxPopupViewViews> weak_ptr_factory_{this};
+  // Whether the first content ready metric of this popup has been logged.
+  bool has_logged_first_content_ready_ = false;
+
+  // Whether the content ready metric has been logged since the popup was
+  // opened. This is used to ensure that we only record the metric for the
+  // first results that are ready after the popup is opened.
+  bool has_logged_content_ready_since_open_ = false;
+
+  base::WeakPtrFactory<OmniboxPopupViewViews> metrics_weak_factory_{this};
 };
 
 #endif  // CHROME_BROWSER_UI_VIEWS_OMNIBOX_OMNIBOX_POPUP_VIEW_VIEWS_H_

@@ -10,8 +10,8 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/sync/local_or_syncable_bookmark_sync_service_factory.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_list.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/webui/feedback/feedback_dialog.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/chrome_test_utils.h"
@@ -27,6 +27,7 @@
 #include "components/sync_bookmarks/bookmark_sync_service.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/test_navigation_observer.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 
 namespace {
 const char kExampleUrl[] = "https://example.com/";
@@ -40,7 +41,7 @@ class ShoppingUiHandlerDelegateBrowserTest : public InProcessBrowserTest {
 
     profile_ = Profile::FromBrowserContext(web_contents()->GetBrowserContext());
     signin::ConsentLevel consent_level =
-        base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos)
+        syncer::IsReplaceSyncPromosWithSignInPromosEnabled()
             ? signin::ConsentLevel::kSignin
             : signin::ConsentLevel::kSync;
     signin::MakePrimaryAccountAvailable(
@@ -56,7 +57,7 @@ class ShoppingUiHandlerDelegateBrowserTest : public InProcessBrowserTest {
       bookmark_model_->CreateAccountPermanentFolders();
     } else {
       LocalOrSyncableBookmarkSyncServiceFactory::GetForProfile(
-          browser()->profile())
+          browser()->GetProfile())
           ->SetIsTrackingMetadataForTesting();
     }
   }
@@ -68,7 +69,7 @@ class ShoppingUiHandlerDelegateBrowserTest : public InProcessBrowserTest {
 
   void NavigateToURL(const GURL& url) {
     ui_test_utils::NavigateToURLWithDisposition(
-        browser(), url, WindowOpenDisposition::CURRENT_TAB,
+        browser(), url, ui::mojom::WindowOpenDisposition::kCurrentTab,
         ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
     base::PlatformThread::Sleep(base::Seconds(2));
     base::RunLoop().RunUntilIdle();
@@ -76,7 +77,7 @@ class ShoppingUiHandlerDelegateBrowserTest : public InProcessBrowserTest {
 
   void OpenURLInNewTab(const GURL& url) {
     ui_test_utils::NavigateToURLWithDisposition(
-        browser(), url, WindowOpenDisposition::NEW_FOREGROUND_TAB,
+        browser(), url, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
         ui_test_utils::BROWSER_TEST_WAIT_FOR_TAB |
             ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
     base::PlatformThread::Sleep(base::Seconds(2));
@@ -85,10 +86,6 @@ class ShoppingUiHandlerDelegateBrowserTest : public InProcessBrowserTest {
 
   raw_ptr<Profile, DanglingUntriaged> profile_;
   raw_ptr<bookmarks::BookmarkModel, DanglingUntriaged> bookmark_model_;
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
-  base::test::ScopedFeatureList feature_list_{
-      syncer::kReplaceSyncPromosWithSignInPromos};
-#endif
 };
 
 IN_PROC_BROWSER_TEST_F(ShoppingUiHandlerDelegateBrowserTest,
@@ -110,7 +107,7 @@ IN_PROC_BROWSER_TEST_F(ShoppingUiHandlerDelegateBrowserTest,
   NavigateToURL(url);
 
   const bookmarks::BookmarkNode* parent =
-      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos)
+      syncer::IsReplaceSyncPromosWithSignInPromosEnabled()
           ? bookmark_model_->account_other_node()
           : bookmark_model_->other_node();
   auto* existing_node = bookmark_model_->AddNewURL(
@@ -130,7 +127,7 @@ IN_PROC_BROWSER_TEST_F(ShoppingUiHandlerDelegateBrowserTest,
   NavigateToURL(url);
 
   const bookmarks::BookmarkNode* parent =
-      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos)
+      syncer::IsReplaceSyncPromosWithSignInPromosEnabled()
           ? bookmark_model_->account_other_node()
           : bookmark_model_->other_node();
   size_t bookmark_count = parent->children().size();
@@ -151,12 +148,12 @@ IN_PROC_BROWSER_TEST_F(ShoppingUiHandlerDelegateBrowserTest,
   const GURL url_2 = GURL("https://www.google.com");
   OpenURLInNewTab(url_2);
 
-  ASSERT_EQ(2, browser()->tab_strip_model()->count());
+  ASSERT_EQ(2, browser()->GetTabStripModel()->count());
   ASSERT_NE(web_contents(), web_contents_1);
   ASSERT_EQ(url_2, web_contents()->GetLastCommittedURL());
   delegate->SwitchToOrOpenTab(url_1);
 
-  EXPECT_EQ(2, browser()->tab_strip_model()->count());
+  EXPECT_EQ(2, browser()->GetTabStripModel()->count());
   EXPECT_EQ(web_contents_1, web_contents());
   EXPECT_EQ(url_1, web_contents()->GetLastCommittedURL());
 }
@@ -171,12 +168,12 @@ IN_PROC_BROWSER_TEST_F(ShoppingUiHandlerDelegateBrowserTest,
   content::TestNavigationObserver observer(url_2);
   observer.StartWatchingNewWebContents();
 
-  ASSERT_EQ(1, browser()->tab_strip_model()->count());
+  ASSERT_EQ(1, browser()->GetTabStripModel()->count());
   ASSERT_EQ(url, web_contents()->GetLastCommittedURL());
   delegate->SwitchToOrOpenTab(url_2);
   observer.WaitForNavigationFinished();
 
-  EXPECT_EQ(2, browser()->tab_strip_model()->count());
+  EXPECT_EQ(2, browser()->GetTabStripModel()->count());
   EXPECT_EQ(url_2, web_contents()->GetLastCommittedURL());
 }
 
@@ -192,12 +189,12 @@ IN_PROC_BROWSER_TEST_F(ShoppingUiHandlerDelegateBrowserTest,
   OpenURLInNewTab(valid_url);
   const auto* valid_web_contents = web_contents();
 
-  ASSERT_EQ(3, browser()->tab_strip_model()->count());
+  ASSERT_EQ(3, browser()->GetTabStripModel()->count());
   ASSERT_EQ(valid_web_contents, web_contents());
   ASSERT_EQ(valid_url, web_contents()->GetLastCommittedURL());
   delegate->SwitchToOrOpenTab(invalid_url_1);
 
-  EXPECT_EQ(3, browser()->tab_strip_model()->count());
+  EXPECT_EQ(3, browser()->GetTabStripModel()->count());
   // Ensure that the web contents remain the same, since `SwitchToOrOpenTab`
   // shouldn't work for non-HTTP(S) urls.
   EXPECT_EQ(valid_web_contents, web_contents());
@@ -205,7 +202,7 @@ IN_PROC_BROWSER_TEST_F(ShoppingUiHandlerDelegateBrowserTest,
 
   delegate->SwitchToOrOpenTab(invalid_url_2);
 
-  EXPECT_EQ(3, browser()->tab_strip_model()->count());
+  EXPECT_EQ(3, browser()->GetTabStripModel()->count());
   EXPECT_EQ(valid_web_contents, web_contents());
   EXPECT_EQ(valid_url, web_contents()->GetLastCommittedURL());
 }

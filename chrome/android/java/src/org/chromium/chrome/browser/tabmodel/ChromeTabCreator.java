@@ -16,7 +16,7 @@ import org.chromium.base.SysUtils;
 import org.chromium.base.TraceEvent;
 import org.chromium.base.metrics.TimingMetric;
 import org.chromium.base.supplier.OneshotSupplier;
-import org.chromium.build.annotations.Initializer;
+import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.ServiceTabLauncher;
@@ -25,6 +25,7 @@ import org.chromium.chrome.browser.app.tab_activity_glue.ReparentingDelegateFact
 import org.chromium.chrome.browser.app.tab_activity_glue.ReparentingTask;
 import org.chromium.chrome.browser.compositor.CompositorViewHolder;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.incognito.IncognitoUtils;
 import org.chromium.chrome.browser.prefetch.settings.PreloadPagesSettingsBridge;
 import org.chromium.chrome.browser.prefetch.settings.PreloadPagesState;
 import org.chromium.chrome.browser.profiles.Profile;
@@ -35,7 +36,9 @@ import org.chromium.chrome.browser.tab.TabAssociatedApp;
 import org.chromium.chrome.browser.tab.TabBuilder;
 import org.chromium.chrome.browser.tab.TabCreationState;
 import org.chromium.chrome.browser.tab.TabDelegateFactory;
+import org.chromium.chrome.browser.tab.TabId;
 import org.chromium.chrome.browser.tab.TabLaunchType;
+import org.chromium.chrome.browser.tab.TabLaunchTypeUtils;
 import org.chromium.chrome.browser.tab.TabParentIntent;
 import org.chromium.chrome.browser.tab.TabResolver;
 import org.chromium.chrome.browser.tab.TabState;
@@ -51,10 +54,13 @@ import org.chromium.ui.base.PageTransition;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.url.GURL;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
 
 /** This class creates various kinds of new tabs and adds them to the right {@link TabModel}. */
+@NullMarked
 public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabModelOrderController {
     /**
      * The application ID used for tabs opened from an application that does not specify an app ID
@@ -68,11 +74,11 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
     private final OneshotSupplier<ProfileProvider> mProfileProviderSupplier;
     protected final boolean mIncognito;
     protected final AsyncTabParamsManager mAsyncTabParamsManager;
-    private final Supplier<TabModelSelector> mTabModelSelectorSupplier;
+    private final Supplier<@Nullable TabModelSelector> mTabModelSelectorSupplier;
     private final Supplier<@Nullable CompositorViewHolder> mCompositorViewHolderSupplier;
 
-    private TabModel mTabModel;
-    private TabModelOrderController mOrderController;
+    private @Nullable TabModel mTabModel;
+    private @Nullable TabModelOrderController mOrderController;
 
     public ChromeTabCreator(
             Activity activity,
@@ -81,7 +87,7 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
             OneshotSupplier<ProfileProvider> profileProviderSupplier,
             boolean incognito,
             AsyncTabParamsManager asyncTabParamsManager,
-            Supplier<TabModelSelector> tabModelSelectorSupplier,
+            Supplier<@Nullable TabModelSelector> tabModelSelectorSupplier,
             Supplier<@Nullable CompositorViewHolder> compositorViewHolderSupplier) {
         mActivity = activity;
         mNativeWindow = nativeWindow;
@@ -91,86 +97,6 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
         mAsyncTabParamsManager = asyncTabParamsManager;
         mTabModelSelectorSupplier = tabModelSelectorSupplier;
         mCompositorViewHolderSupplier = compositorViewHolderSupplier;
-    }
-
-    /**
-     * Converts a tabLaunchType to a histogram TabLaunchType key used in
-     * Android.Tab.CreateNewTabDuration.{TabLaunchType} histogram. These must be kept in sync.
-     */
-    private static String tabLaunchTypeToHistogramKey(@TabLaunchType Integer tabLaunchType) {
-        switch (tabLaunchType) {
-            case TabLaunchType.FROM_LINK:
-                return "Link";
-            case TabLaunchType.FROM_EXTERNAL_APP:
-                return "ExternalApp";
-            case TabLaunchType.FROM_CHROME_UI:
-                return "ChromeUI";
-            case TabLaunchType.FROM_RESTORE:
-                return "Restore";
-            case TabLaunchType.FROM_LONGPRESS_FOREGROUND:
-                return "LongressForeground";
-            case TabLaunchType.FROM_LONGPRESS_BACKGROUND:
-                return "LongpressBackground";
-            case TabLaunchType.FROM_REPARENTING:
-                return "Reparenting";
-            case TabLaunchType.FROM_LAUNCHER_SHORTCUT:
-                return "LauncherShortcut";
-            case TabLaunchType.FROM_SPECULATIVE_BACKGROUND_CREATION:
-                return "SpeculativeBackgroundCreation";
-            case TabLaunchType.FROM_BROWSER_ACTIONS:
-                return "BrowserActions";
-            case TabLaunchType.FROM_LAUNCH_NEW_INCOGNITO_TAB:
-                return "NewIncognitoTab";
-            case TabLaunchType.FROM_STARTUP:
-                return "Startup";
-            case TabLaunchType.FROM_START_SURFACE:
-                return "StartSurface";
-            case TabLaunchType.FROM_TAB_GROUP_UI:
-                return "TabGroupUI";
-            case TabLaunchType.FROM_LONGPRESS_BACKGROUND_IN_GROUP:
-                return "LongpressBackgroundInGroup";
-            case TabLaunchType.FROM_APP_WIDGET:
-                return "AppWidget";
-            case TabLaunchType.FROM_LONGPRESS_INCOGNITO:
-                return "LongpressIncognito";
-            case TabLaunchType.FROM_RECENT_TABS:
-                return "RecentTabs";
-            case TabLaunchType.FROM_READING_LIST:
-                return "ReadingList";
-            case TabLaunchType.FROM_TAB_SWITCHER_UI:
-                return "TabSwitcherUI";
-            case TabLaunchType.FROM_RESTORE_TABS_UI:
-                return "RestoreTabsUI";
-            case TabLaunchType.FROM_OMNIBOX:
-                return "Omnibox";
-            case TabLaunchType.UNSET:
-                return "Unset";
-            case TabLaunchType.FROM_SYNC_BACKGROUND:
-                return "SyncBackground";
-            case TabLaunchType.FROM_RECENT_TABS_FOREGROUND:
-                return "RecentTabsForeground";
-            case TabLaunchType.FROM_COLLABORATION_BACKGROUND_IN_GROUP:
-                return "CollaborationBackgroundInGroup";
-            case TabLaunchType.FROM_BOOKMARK_BAR_BACKGROUND:
-                return "BookmarkBarBackground";
-            case TabLaunchType.FROM_REPARENTING_BACKGROUND:
-                return "ReparentingBackground";
-            case TabLaunchType.FROM_HISTORY_NAVIGATION_BACKGROUND:
-                return "HistoryNavigationBackground";
-            case TabLaunchType.FROM_HISTORY_NAVIGATION_FOREGROUND:
-                return "HistoryNavigationBackground";
-            case TabLaunchType.FROM_LONGPRESS_FOREGROUND_IN_GROUP:
-                return "LongpressForegroundInGroup";
-            case TabLaunchType.FROM_TAB_LIST_INTERFACE:
-                return "TabListInterface";
-            case TabLaunchType.FROM_LINK_CREATING_NEW_WINDOW:
-                return "LinkToNewWindow";
-            case TabLaunchType.FROM_TIPS_NOTIFICATIONS:
-                return "TipsNotifications";
-            default:
-                assert false : "Unexpected serialization of tabLaunchType: " + tabLaunchType;
-                return "TypeUnknown";
-        }
     }
 
     @Override
@@ -185,6 +111,7 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
 
     /**
      * Preconnect to the URL and its subresources as the tab is being created.
+     *
      * @param url URL to be preconnected to.
      */
     private void maybePreconnectUrlAndSubResources(GURL url) {
@@ -273,6 +200,7 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
             @TabLaunchType int type,
             @Nullable Tab parent,
             @Nullable Intent intent) {
+        if (mTabModel == null) return null;
         int position =
                 (intent == null || !IntentUtils.isTrustedIntentFromSelf(intent))
                         ? TabModel.INVALID_TAB_INDEX
@@ -285,7 +213,94 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
         }
 
         return createNewTab(
-                loadUrlParams, null, type, parent, position, intent, /* copyHistory= */ false);
+                loadUrlParams,
+                /* title= */ null,
+                type,
+                parent,
+                position,
+                intent,
+                /* copyHistory= */ false);
+    }
+
+    /**
+     * Creates multiple tabs from a primary URL and an optional list of additional URLs.
+     *
+     * <p>The primary tab is opened first using {@code type}, followed immediately by {@code
+     * additionalUrls} opened in the background in list order (resulting in {@code [firstTab,
+     * additionalUrls.get(0), additionalUrls.get(1), ...]}). {@code firstTabParams} is
+     * shallow-copied via {@link LoadUrlParams#copy} for each additional URL with its URL replaced.
+     * If creating the primary tab fails (returns {@code null}) or {@code mTabModel} is {@code
+     * null}, this returns immediately without opening {@code additionalUrls}.
+     *
+     * @param firstTabParams Parameters of the primary URL load.
+     * @param additionalUrls Optional list of additional URLs to open in the background after the
+     *     primary tab, ordered as they should appear in the tab strip.
+     * @param type Information about how the primary tab was launched.
+     * @param parent The parent tab for the primary tab, if present.
+     * @param openInTabGroup Whether additional URLs should be opened in a tab group with the first
+     *     tab.
+     * @param intent The source intent if present.
+     * @return The primary tab created, or null if no tab was created.
+     */
+    public @Nullable Tab createNewTabs(
+            LoadUrlParams firstTabParams,
+            @Nullable List<String> additionalUrls,
+            @TabLaunchType int type,
+            @Nullable Tab parent,
+            boolean openInTabGroup,
+            @Nullable Intent intent) {
+        Tab firstTab = createNewTab(firstTabParams, type, parent, intent);
+        if (firstTab == null || mTabModel == null) return firstTab;
+
+        if (additionalUrls != null && !additionalUrls.isEmpty()) {
+            @TabLaunchType
+            int additionalUrlLaunchType =
+                    type == TabLaunchType.FROM_BOOKMARK_BAR_BACKGROUND
+                            ? TabLaunchType.FROM_BOOKMARK_BAR_BACKGROUND
+                            : (openInTabGroup
+                                    ? TabLaunchType.FROM_LONGPRESS_BACKGROUND_IN_GROUP
+                                    : TabLaunchType.FROM_LONGPRESS_BACKGROUND);
+            int firstTabIndex = mTabModel.indexOf(firstTab);
+            int position =
+                    firstTabIndex != TabModel.INVALID_TAB_INDEX
+                            ? firstTabIndex + 1
+                            : TabModel.INVALID_TAB_INDEX;
+            List<Tab> additionalTabs = new ArrayList<>();
+            for (String url : additionalUrls) {
+                LoadUrlParams copy = LoadUrlParams.copy(firstTabParams);
+                copy.setUrl(url);
+                // Do not pass a parent tab for additional URLs; establishing a parent relationship
+                // causes issues during subsequent tab reparenting (e.g. crashing when dragging a
+                // tab group into a new window), and passing firstTab's parent would resolve every
+                // additional tab to the same insertion index. Tabs are grouped explicitly below.
+                Tab tab =
+                        createNewTab(
+                                copy,
+                                /* title= */ null,
+                                additionalUrlLaunchType,
+                                /* parent= */ null,
+                                position,
+                                intent,
+                                /* copyHistory= */ false);
+                if (tab != null) {
+                    additionalTabs.add(tab);
+                    if (position != TabModel.INVALID_TAB_INDEX) {
+                        position++;
+                    }
+                }
+            }
+            if (openInTabGroup) {
+                if (additionalTabs.isEmpty()) {
+                    mTabModel.createSingleTabGroup(firstTab);
+                } else {
+                    mTabModel.mergeListOfTabsToGroup(
+                            additionalTabs, firstTab, TabGroupMergeNotificationType.DONT_NOTIFY);
+                }
+            }
+        } else if (openInTabGroup) {
+            mTabModel.createSingleTabGroup(firstTab);
+        }
+        return firstTab;
     }
 
     /**
@@ -297,7 +312,7 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
      * @param parent the parent tab, if present.
      * @param position the requested position (index in the tab model)
      * @param intent the source of the url if it isn't null.
-     * @param copyHistory Whether the new tab should have the same history stack as {@param parent}.
+     * @param copyHistory Whether the new tab should have the same history stack as {@code parent}.
      * @return The new tab or null if the tab is not created in current window.
      */
     @Nullable Tab createNewTab(
@@ -308,13 +323,16 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
             int position,
             @Nullable Intent intent,
             boolean copyHistory) {
+        if (mTabModel == null || mTabModel instanceof StubTabModel || mOrderController == null) {
+            return null;
+        }
         // Measure tab creation duration for different launch types to understand tab creation
         // performance.
         try (TraceEvent te = TraceEvent.scoped("ChromeTabCreator.createNewTab");
-                TimingMetric unused =
+                var _ =
                         TimingMetric.mediumUptime(
                                 "Android.Tab.CreateNewTabDuration."
-                                        + tabLaunchTypeToHistogramKey(type)
+                                        + TabLaunchTypeUtils.tabLaunchTypeToHistogramKey(type)
                                         + "2")) {
             int parentId = parent != null ? parent.getId() : Tab.INVALID_TAB_ID;
 
@@ -330,15 +348,25 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
 
             // Check if the tab is being created asynchronously.
             int assignedTabId = IntentHandler.getTabId(intent);
-            AsyncTabParams asyncParams = mAsyncTabParamsManager.remove(assignedTabId);
+            boolean isReparenting = isReparenting(assignedTabId);
+            AsyncTabParams asyncParams =
+                    mAsyncTabParamsManager.getAsyncTabParams().get(assignedTabId);
+            if (TabLaunchTypeUtils.isReparentingLaunch(type) && asyncParams == null) {
+                return null;
+            }
 
             boolean openInForeground = mOrderController.willOpenInForeground(type, mIncognito);
+            boolean disableRenderer =
+                    intent != null
+                            && IntentUtils.safeGetBooleanExtra(
+                                    intent, IntentHandler.EXTRA_DISABLE_INITIALIZE_RENDERER, false);
             TabDelegateFactory delegateFactory =
                     parent == null ? createDefaultTabDelegateFactory() : null;
             Tab tab;
             @TabCreationState int creationState = TabCreationState.LIVE_IN_FOREGROUND;
-            if (asyncParams != null && asyncParams.getTabToReparent() != null) {
+            if (isReparenting) {
                 TabReparentingParams params = (TabReparentingParams) asyncParams;
+                assert params != null;
                 tab = params.getTabToReparent();
 
                 assert intent != null;
@@ -372,8 +400,7 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
                                 intent, IntentHandler.EXTRA_PARENT_TAB_ID, parentId);
                 TabModelSelector selector = mTabModelSelectorSupplier.get();
                 parent = selector != null ? selector.getTabById(parentId) : null;
-                assert TabModelUtils.getTabIndexById(mTabModel, assignedTabId)
-                        == TabModel.INVALID_TAB_INDEX;
+                assert mTabModel.getTabById(assignedTabId) == null;
                 tab =
                         TabBuilder.createLiveTab(getProfile(), !openInForeground)
                                 .setId(assignedTabId)
@@ -385,10 +412,12 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
                                 .setInitiallyHidden(!openInForeground)
                                 .build();
                 assumeNonNull(parentIntent);
+                assumeNonNull(selector);
                 TabParentIntent.from(tab).set(parentIntent).setCurrentTab(selector::getCurrentTab);
                 webContents.resumeLoadingCreatedWebContents();
             } else if ((!openInForeground && SysUtils.isLowEndDevice())
-                    || type == TabLaunchType.FROM_SYNC_BACKGROUND) {
+                    || type == TabLaunchType.FROM_SYNC_BACKGROUND
+                    || disableRenderer) {
                 // For tab group sync we don't want to trigger a navigation until the user opens the
                 // tab so use the lazy load mechanism for this.
 
@@ -397,6 +426,9 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
                 // tab.
                 tab =
                         TabBuilder.createForLazyLoad(getProfile(), loadUrlParams, title)
+                                .setContentViewDeferred(
+                                        ChromeFeatureList.sLoadAllTabsAtStartup.isEnabled()
+                                                || disableRenderer)
                                 .setParent(parent)
                                 .setWindow(mNativeWindow)
                                 .setLaunchType(type)
@@ -413,7 +445,7 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
                 // created beforehand. The creation of a spare tab is a costly operation that should
                 // not be performed without testing. Spare tab is only used for navigations in the
                 // foreground and for high-end devices.
-                TraceEvent.end("ChromeTabCreator.loadUrlWithSpareTab");
+                TraceEvent.begin("ChromeTabCreator.loadUrlWithSpareTab");
 
                 tab =
                         WarmupManager.getInstance()
@@ -469,6 +501,7 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
                 creationState = TabCreationState.LIVE_IN_BACKGROUND;
             }
             mTabModel.addTab(tab, position, type, creationState);
+            mAsyncTabParamsManager.remove(assignedTabId);
             return tab;
         }
     }
@@ -479,9 +512,11 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
             boolean shouldPin,
             WebContents webContents,
             @TabLaunchType int type,
-            GURL url,
             int suggestedPosition,
             CompletableFuture<Boolean> futureAddTabToModel) {
+        if (mTabModel == null || mTabModel instanceof StubTabModel || mOrderController == null) {
+            return null;
+        }
         assert webContents != null;
 
         // The parent tab was already closed. Do not open child tabs.
@@ -492,6 +527,7 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
         // performance using an existing WebContents.
         try (TraceEvent te = TraceEvent.scoped("ChromeTabCreator.createTabWithWebContents")) {
             final int position = evaluateNewTabPosition(suggestedPosition, parentId);
+            Profile tabProfile = assumeNonNull(Profile.fromWebContents(webContents));
 
             boolean openInForeground = mOrderController.willOpenInForeground(type, mIncognito);
             TabDelegateFactory delegateFactory =
@@ -503,7 +539,7 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
                 // The webContents may not have a renderer. Treat it as FROZEN_FOR_LAZY_LOAD
                 // so that the TabStateAttribute forces an immediate write.
                 tab =
-                        TabBuilder.createLazyTabWithWebContents(getProfile())
+                        TabBuilder.createLazyTabWithWebContents(tabProfile)
                                 .setParent(parent)
                                 .setWindow(mNativeWindow)
                                 .setLaunchType(type)
@@ -515,7 +551,7 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
                 creationState = TabCreationState.FROZEN_FOR_LAZY_LOAD;
             } else {
                 tab =
-                        TabBuilder.createLiveTab(getProfile(), !openInForeground)
+                        TabBuilder.createLiveTab(tabProfile, !openInForeground)
                                 .setParent(parent)
                                 .setWindow(mNativeWindow)
                                 .setLaunchType(type)
@@ -532,6 +568,7 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
             futureAddTabToModel.thenAccept(
                     addTabToModel -> {
                         if (addTabToModel) {
+                            assumeNonNull(mTabModel);
                             mTabModel.addTab(tab, position, type, creationState);
                         }
                     });
@@ -541,6 +578,7 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
 
     @Override
     public @Nullable Tab createTabWithHistory(Tab parent, @TabLaunchType int tabLaunchType) {
+        if (mTabModel == null) return null;
         int position = TabModel.INVALID_TAB_INDEX;
         int index = mTabModel.indexOf(parent);
         if (index != TabModel.INVALID_TAB_INDEX) position = index + 1;
@@ -590,8 +628,18 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
      */
     // TODO(crbug.com/40691614): Clean up the launches from SearchActivity/Chrome.
     public @Nullable Tab launchUrlFromExternalApp(
-            LoadUrlParams loadUrlParams, String appId, boolean forceNewTab, Intent intent) {
-        assert !mIncognito;
+            LoadUrlParams loadUrlParams,
+            @Nullable String appId,
+            boolean forceNewTab,
+            Intent intent) {
+        if (mTabModel == null) return null;
+        assert !mIncognito || isIncognitoForced();
+
+        if (mIncognito) {
+            forceNewTab = true;
+            appId = null;
+        }
+
         // Don't re-use tabs for intents from Chrome. Note that this can be spoofed so shouldn't be
         // relied on for anything security sensitive.
         boolean isLaunchedFromChrome = TextUtils.equals(appId, mActivity.getPackageName());
@@ -633,7 +681,7 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
                                 i,
                                 intent,
                                 /* copyHistory= */ false);
-                assert newTab != null;
+                if (newTab == null) return null;
                 TabAssociatedApp.from(newTab).setAppId(appId);
                 mTabModel
                         .getTabRemover()
@@ -647,13 +695,18 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
 
         // No tab for that app, we'll have to create a new one.
         Tab tab = createNewTab(loadUrlParams, TabLaunchType.FROM_EXTERNAL_APP, null, intent);
-        assert tab != null;
+        // #createNewTab could return null if the tab is created in another window due to profile
+        // restriction.
+        if (tab == null) return null;
         TabAssociatedApp.from(tab).setAppId(appId);
         return tab;
     }
 
     @Override
     public @Nullable Tab createFrozenTab(TabState state, int id, int index) {
+        if (mTabModel == null || mTabModel instanceof StubTabModel || mOrderController == null) {
+            return null;
+        }
         TabModelSelector selector = mTabModelSelectorSupplier.get();
         TabResolver resolver =
                 (tabId) -> {
@@ -661,14 +714,15 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
                 };
         boolean selectTab =
                 mOrderController.willOpenInForeground(TabLaunchType.FROM_RESTORE, mIncognito);
-        AsyncTabParams asyncParams = mAsyncTabParamsManager.remove(id);
+        boolean isReparenting = isReparenting(id);
+        AsyncTabParams asyncParams = mAsyncTabParamsManager.getAsyncTabParams().get(id);
         Tab tab = null;
         @TabLaunchType int launchType = TabLaunchType.FROM_RESTORE;
         @TabCreationState int creationState = TabCreationState.FROZEN_ON_RESTORE;
-        if (asyncParams != null && asyncParams.getTabToReparent() != null) {
+        if (isReparenting) {
             creationState = TabCreationState.LIVE_IN_BACKGROUND;
 
-            TabReparentingParams params = (TabReparentingParams) asyncParams;
+            TabReparentingParams params = (TabReparentingParams) assumeNonNull(asyncParams);
             tab = params.getTabToReparent();
             if (tab.isIncognito() != mIncognito) {
                 throw new IllegalStateException(
@@ -685,7 +739,7 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
                                     createDefaultTabDelegateFactory()),
                             params.getFinalizeCallback());
             // TODO(crbug.com/40141359): Photos/videos viewed in custom tabs aren't displayed
-            // properly after reparenting. This is a temporary fix for RBS issue crbug.com/1105810,
+            // properly after reparenting. This is a temporary fix for RBS issue crbug.com/40706018,
             // investigate and fix the root cause.
             if (tab.getUrl().getScheme().equals(UrlConstants.FILE_SCHEME)) {
                 tab.reloadIgnoringCache();
@@ -696,6 +750,8 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
         if (tab == null) {
             tab =
                     TabBuilder.createFromFrozenState(getProfile())
+                            .setContentViewDeferred(
+                                    ChromeFeatureList.sLoadAllTabsAtStartup.isEnabled())
                             .setId(id)
                             .setTabResolver(resolver)
                             .setWindow(mNativeWindow)
@@ -706,7 +762,14 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
         }
 
         mTabModel.addTab(tab, index, launchType, creationState);
+        mAsyncTabParamsManager.remove(id);
         return tab;
+    }
+
+    @Override
+    public boolean isReparenting(@TabId int id) {
+        AsyncTabParams params = mAsyncTabParamsManager.getAsyncTabParams().get(id);
+        return params != null && params.getTabToReparent() != null;
     }
 
     /**
@@ -720,79 +783,31 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
             @TabLaunchType int tabLaunchType,
             @Nullable Intent intent,
             @PageTransition int originalTransitionType) {
-        int transition = PageTransition.LINK;
-        switch (tabLaunchType) {
-            case TabLaunchType.FROM_OMNIBOX:
-                transition = originalTransitionType;
-                break;
-            case TabLaunchType.FROM_RESTORE:
-            case TabLaunchType.FROM_LINK:
-            case TabLaunchType.FROM_LINK_CREATING_NEW_WINDOW:
-            case TabLaunchType.FROM_EXTERNAL_APP:
-            case TabLaunchType.FROM_BROWSER_ACTIONS:
-                // FROM_API ensures intent handling isn't used.
-                transition = PageTransition.LINK | PageTransition.FROM_API;
-                break;
-            case TabLaunchType.FROM_CHROME_UI:
-            case TabLaunchType.FROM_TAB_SWITCHER_UI:
-            case TabLaunchType.FROM_RESTORE_TABS_UI:
-            case TabLaunchType.FROM_TAB_GROUP_UI:
-            case TabLaunchType.FROM_STARTUP:
-            case TabLaunchType.FROM_LAUNCHER_SHORTCUT:
-            case TabLaunchType.FROM_LAUNCH_NEW_INCOGNITO_TAB:
-            case TabLaunchType.FROM_APP_WIDGET:
-            case TabLaunchType.FROM_READING_LIST:
-            case TabLaunchType.FROM_SYNC_BACKGROUND:
-            case TabLaunchType.FROM_REPARENTING:
-            case TabLaunchType.FROM_START_SURFACE:
-                transition = PageTransition.AUTO_TOPLEVEL;
-                break;
-            case TabLaunchType.FROM_LONGPRESS_FOREGROUND:
-            case TabLaunchType.FROM_LONGPRESS_FOREGROUND_IN_GROUP:
-            case TabLaunchType.FROM_LONGPRESS_INCOGNITO:
-            case TabLaunchType.FROM_HISTORY_NAVIGATION_FOREGROUND:
-                transition = PageTransition.LINK;
-                break;
-            case TabLaunchType.FROM_LONGPRESS_BACKGROUND:
-            case TabLaunchType.FROM_LONGPRESS_BACKGROUND_IN_GROUP:
-            case TabLaunchType.FROM_COLLABORATION_BACKGROUND_IN_GROUP:
-            case TabLaunchType.FROM_RECENT_TABS:
-            case TabLaunchType.FROM_RECENT_TABS_FOREGROUND:
-            case TabLaunchType.FROM_BOOKMARK_BAR_BACKGROUND:
-            case TabLaunchType.FROM_HISTORY_NAVIGATION_BACKGROUND:
-            case TabLaunchType.FROM_REPARENTING_BACKGROUND:
-            case TabLaunchType.FROM_SPECULATIVE_BACKGROUND_CREATION:
-            case TabLaunchType.FROM_TAB_LIST_INTERFACE:
-            case TabLaunchType.FROM_TIPS_NOTIFICATIONS:
-                // On low end devices tabs are backgrounded in a frozen state, so we set the
-                // transition type to RELOAD to avoid handling intents when the tab is foregrounded.
-                // (https://crbug.com/758027)
-                transition =
-                        SysUtils.isLowEndDevice() ? PageTransition.RELOAD : PageTransition.LINK;
-                break;
-            case TabLaunchType.UNSET: // Fall through.
-            default:
-                assert false;
-                break;
-        }
+        int transition =
+                TabLaunchTypeUtils.getDefaultPageTransition(tabLaunchType, originalTransitionType);
 
         return IntentHandler.getTransitionTypeFromIntent(assumeNonNull(intent), transition);
     }
 
-    @Initializer
     @Override
     public void setTabModel(TabModel tabModel) {
         mTabModel = tabModel;
     }
 
-    @Initializer
     @Override
     public void setTabModelOrderController(TabModelOrderController tabModelOrderController) {
         mOrderController = tabModelOrderController;
     }
 
+    private boolean isIncognitoForced() {
+        ProfileProvider profileProvider = mProfileProviderSupplier.get();
+        if (profileProvider == null) return false;
+        return IncognitoUtils.isIncognitoModeForced(profileProvider.getOriginalProfile());
+    }
+
     /** Returns the default tab delegate factory to be used if creating new tabs w/o parents. */
-    private @Nullable TabDelegateFactory createDefaultTabDelegateFactory() {
+    @Override
+    public @Nullable TabDelegateFactory createDefaultTabDelegateFactory() {
         return mTabDelegateFactorySupplier != null ? mTabDelegateFactorySupplier.get() : null;
     }
 
@@ -801,6 +816,7 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
      * suggested position and, if not provided, on whereabouts of its parent tab.
      */
     private int evaluateNewTabPosition(int suggestedPosition, int parentId) {
+        if (mTabModel == null) return TabModel.INVALID_TAB_INDEX;
         if (suggestedPosition != TabModel.INVALID_TAB_INDEX) {
             return suggestedPosition;
         }

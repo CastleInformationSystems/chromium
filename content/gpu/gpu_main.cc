@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <fcntl.h>
 #include <stddef.h>
 #include <stdlib.h>
 
@@ -10,6 +11,7 @@
 #include <utility>
 
 #include "base/allocator/partition_alloc_support.h"
+#include "base/byte_size.h"
 #include "base/check.h"
 #include "base/command_line.h"
 #include "base/feature_list.h"
@@ -17,14 +19,15 @@
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/message_loop/message_pump_type.h"
+#include "base/message_loop/message_pump_wakeup_counter.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/numerics/clamped_math.h"
 #include "base/process/current_process.h"
 #include "base/process/process_metrics.h"
 #include "base/rand_util.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/synchronization/lock_metrics_recorder.h"
 #include "base/system/sys_info.h"
 #include "base/task/current_thread.h"
 #include "base/task/single_thread_task_executor.h"
@@ -55,6 +58,7 @@
 #include "content/public/gpu/content_gpu_client.h"
 #include "gpu/command_buffer/service/gpu_switches.h"
 #include "gpu/config/gpu_driver_bug_list.h"
+#include "gpu/config/gpu_driver_bug_workarounds.h"
 #include "gpu/config/gpu_finch_features.h"
 #include "gpu/config/gpu_info_collector.h"
 #include "gpu/config/gpu_preferences.h"
@@ -79,7 +83,6 @@
 #include "ui/gl/gl_implementation.h"
 #include "ui/gl/gl_surface.h"
 #include "ui/gl/gl_switches.h"
-#include "ui/gl/gpu_switching_manager.h"
 #include "ui/gl/init/gl_factory.h"
 
 #if BUILDFLAG(IS_WIN)
@@ -89,14 +92,23 @@
 #endif
 
 #if BUILDFLAG(IS_ANDROID)
+#include <android/hardware_buffer.h>
+#include <dlfcn.h>
+
+#include "base/android/android_info.h"
 #include "base/android/meminfo_dump_provider.h"
 #include "base/posix/eintr_wrapper.h"
 #include "base/trace_event/memory_dump_manager.h"
 #include "components/tracing/common/graphics_memory_dump_provider_android.h"
-#include "sandbox/linux/services/thread_helpers.h" // nogncheck
+#include "media/base/android/media_codec_bridge_impl.h"
+#include "sandbox/linux/seccomp-bpf-helpers/seccomp_starter_android.h"
+#include "sandbox/linux/services/thread_helpers.h"  // nogncheck
 #include "sandbox/policy/features.h"
+#include "sandbox/policy/linux/bpf_gpu_policy_android.h"
 #include "sandbox/policy/linux/landlock_gpu_policy_android.h"
 #include "sandbox/policy/sandbox_type.h"
+#include "sandbox/policy/switches.h"
+#include "sandbox/sandbox_buildflags.h"
 #endif
 
 #if BUILDFLAG(IS_WIN)
@@ -106,6 +118,10 @@
 #include "media/base/win/mf_initializer.h"
 #include "sandbox/policy/win/sandbox_warmup.h"
 #include "sandbox/win/src/sandbox.h"
+#endif
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
+#include "services/webnn/public/cpp/webnn_sandbox_init.h"
 #endif
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
@@ -135,6 +151,9 @@ bool StartSandboxLinux(gpu::GpuWatchdogThread*,
                        const gpu::GpuPreferences&);
 #elif BUILDFLAG(IS_ANDROID)
 bool StartSandboxAndroid(gpu::GpuWatchdogThread*);
+#if BUILDFLAG(USE_SECCOMP_BPF)
+bool StartSeccompSandboxAndroid();
+#endif
 #elif BUILDFLAG(IS_WIN)
 bool StartSandboxWindows(const sandbox::SandboxInterfaceInfo*);
 #endif
@@ -156,7 +175,9 @@ class ContentSandboxHelper : public gpu::GpuSandboxHelper {
 
  private:
   // SandboxHelper:
-  void PreSandboxStartup(const gpu::GpuPreferences& gpu_prefs) override {
+  void PreSandboxStartup(const gpu::GpuPreferences& gpu_prefs,
+                         const gpu::GpuDriverBugWorkarounds& workarounds,
+                         const gpu::GPUInfo* gpu_info) override {
     TRACE_EVENT("gpu,startup", "gpu_main::PreSandboxStartup");
     // Warm up resources that don't need access to GPUInfo.
     {
@@ -172,19 +193,25 @@ class ContentSandboxHelper : public gpu::GpuSandboxHelper {
 
 #if BUILDFLAG(USE_VAAPI)
 #if BUILDFLAG(IS_CHROMEOS)
-    media::VaapiWrapper::PreSandboxInitialization();
+    media::VaapiWrapper::PreSandboxInitialization(
+        /*allow_disabling_global_lock=*/false, &workarounds, gpu_info);
 #else  // For Linux with VA-API support.
-    if (!gpu_prefs.disable_accelerated_video_decode)
-      media::VaapiWrapper::PreSandboxInitialization();
+    if (!gpu_prefs.disable_accelerated_video_decode) {
+      media::VaapiWrapper::PreSandboxInitialization(
+          /*allow_disabling_global_lock=*/false, &workarounds, gpu_info);
+    }
 #endif
 #endif  // BUILDFLAG(USE_VAAPI)
 #if BUILDFLAG(IS_WIN)
     media::PreSandboxMediaFoundationInitialization();
 #endif
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
+    webnn::PreSandboxWebNNInitialization(/*is_gpu_process=*/true);
+#endif
 
     // On Linux, reading system memory doesn't work through the GPU sandbox.
     // This value is cached, so access it here to populate the cache.
-    base::SysInfo::AmountOfPhysicalMemory();
+    base::SysInfo::AmountOfTotalPhysicalMemory();
   }
 
   bool EnsureSandboxInitialized(gpu::GpuWatchdogThread* watchdog_thread,
@@ -198,11 +225,24 @@ class ContentSandboxHelper : public gpu::GpuSandboxHelper {
 #elif BUILDFLAG(IS_MAC)
     return sandbox::Seatbelt::IsSandboxed();
 #elif BUILDFLAG(IS_ANDROID)
+    bool landlock_res = true;
     if (base::FeatureList::IsEnabled(
             sandbox::policy::features::kAndroidGpuSandbox)) {
-      return StartSandboxAndroid(watchdog_thread);
+      landlock_res = StartSandboxAndroid(watchdog_thread);
     }
-    return false;
+    bool seccomp_res = true;
+#if BUILDFLAG(USE_SECCOMP_BPF)
+    const base::CommandLine& command_line =
+        *base::CommandLine::ForCurrentProcess();
+    if (!command_line.HasSwitch(sandbox::policy::switches::kNoSandbox) &&
+        !command_line.HasSwitch(
+            sandbox::policy::switches::kDisableSeccompFilterSandbox) &&
+        base::FeatureList::IsEnabled(
+            sandbox::policy::features::kSeccompFilterGpuSandbox)) {
+      seccomp_res = StartSeccompSandboxAndroid();
+    }
+#endif
+    return landlock_res && seccomp_res;
 #else
     return false;
 #endif
@@ -331,6 +371,8 @@ int GpuMain(MainFunctionParams parameters) {
 
   base::PlatformThread::SetName("CrGpuMain");
   mojo::InterfaceEndpointClient::SetThreadNameSuffixForMetrics("GpuMain");
+  base::MessagePumpWakeupCounter::InitializeForCurrentThread("GpuMain");
+  base::LockMetricsRecorder::EnableRecordingOnCurrentThread("CrGpuMain");
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
   // Thread type delegate of the process should be registered before
@@ -342,9 +384,11 @@ int GpuMain(MainFunctionParams parameters) {
   SandboxedProcessThreadTypeHandler::Create();
 #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 
-  base::PlatformThread::SetCurrentThreadType(base::ThreadType::kPresentation);
+  base::PlatformThread::SetDefaultThreadType(base::ThreadType::kPresentation);
 
-  auto gpu_init = std::make_unique<gpu::GpuInit>();
+  // Picks GpuInitLegacy or GpuInit2 based on features::kGpuInitOptimization.
+  auto gpu_init = gpu::GpuInit::Create();
+
   ContentSandboxHelper sandbox_helper;
 #if BUILDFLAG(IS_WIN)
   sandbox_helper.set_sandbox_info(parameters.sandbox_info);
@@ -584,6 +628,51 @@ bool StartSandboxAndroid(gpu::GpuWatchdogThread* watchdog_thread) {
 
   return res;
 }
+
+#if BUILDFLAG(USE_SECCOMP_BPF)
+// Once the Seccomp-BPF sandbox is installed, mprotect() and mmap() with
+// PROT_EXEC are disallowed, so dynamic libraries can no longer be loaded.
+// Warm up any Android libraries that are lazily loaded via dlopen() at
+// runtime.
+void WarmUpSeccompSandbox() {
+  // 1. Allocate and release a 1x1 AHardwareBuffer to ensure the Gralloc
+  //    passthrough HAL library is loaded by libui.so / libvndksupport.so.
+  AHardwareBuffer_Desc ahb_desc = {};
+  ahb_desc.width = 1;
+  ahb_desc.height = 1;
+  ahb_desc.layers = 1;
+  ahb_desc.format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
+  ahb_desc.usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
+  AHardwareBuffer* ahb = nullptr;
+  if (AHardwareBuffer_allocate(&ahb_desc, &ahb) == 0 && ahb) {
+    AHardwareBuffer_release(ahb);
+  }
+
+  // 2. Load the ApexCodecs library and create/release a dummy MediaCodec video
+  //    decoder to ensure libcodec2_client.so and Codec2 client stores are
+  //    initialized.
+  dlopen("libcom.android.media.swcodec.apexcodecs.so", RTLD_NOW);
+  media::VideoCodecConfig codec_config;
+  codec_config.codec = media::VideoCodec::kVP8;
+  codec_config.profile = media::VP8PROFILE_ANY;
+  codec_config.initial_expected_coded_size = gfx::Size(64, 64);
+  std::ignore = media::MediaCodecBridgeImpl::CreateVideoDecoder(codec_config);
+}
+
+bool StartSeccompSandboxAndroid() {
+  WarmUpSeccompSandbox();
+
+  sandbox::SeccompStarterAndroid starter(
+      base::android::android_info::sdk_int());
+  starter.set_policy(
+      std::make_unique<sandbox::policy::GpuProcessPolicyAndroid>());
+  if (starter.StartSandbox()) {
+    LOG(WARNING) << "Seccomp-BPF sandbox enabled for Android GPU process.";
+    return true;
+  }
+  return false;
+}
+#endif  // BUILDFLAG(USE_SECCOMP_BPF)
 #endif  // BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(IS_WIN)

@@ -2,15 +2,14 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include "base/task/current_thread.h"
 #include "build/build_config.h"
 #include "chrome/browser/actor/actor_test_util.h"
 #include "chrome/browser/glic/host/glic_actor_interactive_uitest_common.h"
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_list.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
+#include "components/sessions/core/session_id.h"
 #include "content/public/test/browser_test.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/ozone/public/ozone_platform.h"
@@ -85,8 +84,8 @@ IN_PROC_BROWSER_TEST_F(GlicActorWindowManagementUiTest, WindowManagementTools) {
   }
 #endif
 
-  const GURL task_url =
-      embedded_test_server()->GetURL("/actor/page_with_clickable_element.html");
+  const GURL task_url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/page_with_clickable_element.html");
 
   size_t initial_window_count = 0;
   BrowserWindowInterface* initial_window = browser();
@@ -108,13 +107,20 @@ IN_PROC_BROWSER_TEST_F(GlicActorWindowManagementUiTest, WindowManagementTools) {
       Do([&]() {
         initial_window = GetLastActiveBrowserWindowInterfaceWithAnyProfile();
         initial_window_session_id = initial_window->GetSessionID();
-        initial_window_count = chrome::GetTotalBrowserCount();
+        initial_window_count = GlobalBrowserCollection::GetInstance()->GetSize();
       }),
+
+      // Below, only the window that a tool activated is checked, not the
+      // window that lost activation. On the Mac bots, IsActive() of the
+      // previously active window intermittently stays true after another
+      // window has been activated, which also breaks other activation tests in
+      // the same runs (crbug.com/578939176), so checking it is flaky there
+      // (crbug.com/581527667).
 
       // Create a new window
       CreateWindowAction(task_id_),
       Check([&]() {
-              return chrome::GetTotalBrowserCount() ==
+              return GlobalBrowserCollection::GetInstance()->GetSize() ==
                   initial_window_count + 1;
           },
           "New window was created"),
@@ -128,29 +134,20 @@ IN_PROC_BROWSER_TEST_F(GlicActorWindowManagementUiTest, WindowManagementTools) {
       }),
       Check([&]() { return created_window->IsActive(); },
           "New window is active"),
-      // TODO(b/460113906): Since this change, the initial window never leaves
-      // the active state despite the new window also being active. The comments
-      // on IsActive mention potential inconsistency. I suspect the previous
-      // NavigateTool-causes-window-activate/show behavior was somehow resolving
-      // this.
-      // Check([&]() { return !initial_window->IsActive(); },
-      //     "Initial window is inactive"),
 
       // Activate the initial window
       ActivateWindowAction(task_id_, initial_window_session_id),
       CheckResult(
           []() { return GetLastActiveBrowserWindowInterfaceWithAnyProfile(); },
           initial_window,
-          "Initial window becomes last actived"),
+          "Initial window becomes last active"),
       Check([&]() { return initial_window->IsActive(); },
           "Initial window is active"),
-      Check([&]() { return !created_window->IsActive(); },
-          "New window is inactive"),
 
       // Close the new window
       CloseWindowAction(task_id_, created_window_session_id),
       Check([&]() {
-              return chrome::GetTotalBrowserCount() == initial_window_count;
+              return GlobalBrowserCollection::GetInstance()->GetSize() == initial_window_count;
           },
           "Created window was closed"),
       CheckResult(

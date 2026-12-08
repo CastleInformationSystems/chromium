@@ -10,6 +10,7 @@
 
 #include "base/check.h"
 #include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/metrics/metrics_hashes.h"
 #include "base/strings/strcat.h"
 #include "components/segmentation_platform/public/constants.h"
@@ -133,9 +134,8 @@ proto::SqlFeature* MetadataWriter::AddSqlFeature(const SqlFeature& feature) {
   return proto;
 }
 
-proto::SqlFeature* MetadataWriter::AddSqlFeature(
-    const SqlFeature& feature,
-    const BindValues& bind_values) {
+proto::SqlFeature* MetadataWriter::AddSqlFeature(const SqlFeature& feature,
+                                                 BindValues bind_values) {
   auto* proto = AddSqlFeature(feature);
 
   unsigned index = 0;

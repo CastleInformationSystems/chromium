@@ -14,7 +14,6 @@ import android.content.Intent;
 import android.provider.Settings;
 
 import androidx.annotation.IntDef;
-import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.Callback;
 import org.chromium.base.CommandLine;
@@ -77,7 +76,8 @@ public class DefaultBrowserPromoUtils {
         DefaultBrowserPromoEntryPoint.SETTINGS,
         DefaultBrowserPromoEntryPoint.SET_UP_LIST,
         DefaultBrowserPromoEntryPoint.CHROME_STARTUP,
-        DefaultBrowserPromoEntryPoint.FRE
+        DefaultBrowserPromoEntryPoint.FRE,
+        DefaultBrowserPromoEntryPoint.APP_MENU_RMD,
     })
     @Retention(RetentionPolicy.SOURCE)
     public @interface DefaultBrowserPromoEntryPoint {
@@ -86,6 +86,8 @@ public class DefaultBrowserPromoUtils {
         int SET_UP_LIST = 2;
         int CHROME_STARTUP = 3;
         int FRE = 4;
+        int APP_MENU_RMD = 5;
+        int APP_MENU_DEEP_LINK = 6;
     }
 
     DefaultBrowserPromoUtils(
@@ -379,6 +381,13 @@ public class DefaultBrowserPromoUtils {
 
                     if (windowAndroid != null && shouldShowRoleManagerPromo(activity, source)) {
                         mImpressionCounter.onPromoShown();
+
+                        // Record how many people saw the RMD through the app menu item.
+                        if (source == DefaultBrowserPromoEntryPoint.APP_MENU) {
+                            DefaultBrowserPromoMetrics.recordEntrypointClick(
+                                    DefaultBrowserPromoEntryPoint.APP_MENU_RMD, currentState);
+                        }
+
                         DefaultBrowserPromoManager manager =
                                 new DefaultBrowserPromoManager(
                                         activity,
@@ -389,12 +398,70 @@ public class DefaultBrowserPromoUtils {
                         manager.promoByRoleManager();
                     } else {
                         // Fallback: show the default apps page in Android settings.
+
+                        // Save the source to SharedPreferences so we can check it upon returning to
+                        // Chrome.
+                        ChromeSharedPreferences.getInstance()
+                                .writeInt(
+                                        ChromePreferenceKeys
+                                                .DEFAULT_BROWSER_PROMO_DEEP_LINK_COMPARE_OUTCOME_SOURCE,
+                                        source);
+
+                        // Record the specific deep-link source.
+                        if (source == DefaultBrowserPromoEntryPoint.APP_MENU) {
+                            DefaultBrowserPromoMetrics.recordPromoClick(
+                                    DefaultBrowserPromoMetrics.DefaultBrowserPromoSourceType
+                                            .APP_MENU_DEEPLINK);
+                        } else if (source == DefaultBrowserPromoEntryPoint.SETTINGS) {
+                            DefaultBrowserPromoMetrics.recordPromoClick(
+                                    DefaultBrowserPromoMetrics.DefaultBrowserPromoSourceType
+                                            .SETTINGS_ROW_DEEPLINK);
+                        }
+
                         openSystemDefaultAppsSettings(activity);
                     }
                 });
     }
 
-    @VisibleForTesting
+    /**
+     * Checks if there is an outcome to record from a previous deep-link. Called from
+     * ChromeTabbedActivity#onResumeWithNative.
+     */
+    public void maybeRecordDeepLinkOutcome() {
+        SharedPreferencesManager prefs = ChromeSharedPreferences.getInstance();
+        // 0 for AppMenu, 1 for Settings.
+        int beforeSource =
+                prefs.readInt(
+                        ChromePreferenceKeys.DEFAULT_BROWSER_PROMO_DEEP_LINK_COMPARE_OUTCOME_SOURCE,
+                        -1);
+
+        if (beforeSource == -1) return;
+
+        // Clear the SharedPreference immediately.
+        prefs.removeKey(
+                ChromePreferenceKeys.DEFAULT_BROWSER_PROMO_DEEP_LINK_COMPARE_OUTCOME_SOURCE);
+
+        int outcomeSource;
+        if (beforeSource == DefaultBrowserPromoEntryPoint.APP_MENU) {
+            // Promo in App Menu can either show the RMD or deep-link. This method only records
+            // deep-links.
+            outcomeSource = DefaultBrowserPromoEntryPoint.APP_MENU_DEEP_LINK;
+        } else {
+            // Promo in Main Settings always deep links.
+            outcomeSource = beforeSource;
+        }
+
+        // We need to fetch the default browser info again to make sure the state is
+        // updated before recording the outcome.
+        fetchDefaultBrowserInfo(
+                info -> {
+                    if (info != null) {
+                        DefaultBrowserPromoMetrics.recordOutcome(
+                                info.defaultBrowserState, outcomeSource);
+                    }
+                });
+    }
+
     protected void fetchDefaultBrowserInfo(
             Callback<DefaultBrowserInfo.@Nullable DefaultInfo> callback) {
         // Force clear the old cached value and generate a fresh DefaultInfoTask.

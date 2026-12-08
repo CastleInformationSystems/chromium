@@ -65,7 +65,7 @@ std::list<BundleInfoPlist> BundleInfoPlist::SearchForBundlesById(
 
   // LaunchServices can fail to locate a recently-created bundle. Search
   // for an app in the applications folder to handle this case.
-  // https://crbug.com/937703
+  // https://crbug.com/41444624
   infos = GetAllInPath(apps_path,
                        /*recursive=*/true);
   for (auto it = infos.begin(); it != infos.end();) {
@@ -94,7 +94,7 @@ BundleInfoPlist::~BundleInfoPlist() = default;
 bool BundleInfoPlist::IsForCurrentUserDataDir() const {
   base::FilePath user_data_dir;
   base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir);
-  DCHECK(!user_data_dir.empty());
+  CHECK(!user_data_dir.empty(), base::NotFatalUntil::M162);
   return base::StartsWith(
       base::SysNSStringToUTF8(
           objc_storage_->plist[app_mode::kCrAppModeUserDataDirKey]),

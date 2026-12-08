@@ -27,6 +27,8 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_DOM_PSEUDO_ELEMENT_H_
 #define THIRD_PARTY_BLINK_RENDERER_CORE_DOM_PSEUDO_ELEMENT_H_
 
+#include <utility>
+
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/platform/wtf/casting.h"
@@ -59,7 +61,11 @@ class CORE_EXPORT PseudoElement : public Element {
   void AttachLayoutTree(AttachContext&) override;
   bool LayoutObjectIsNeeded(const DisplayStyle&) const override;
   bool CanGeneratePseudoElement(PseudoId) const override;
+  static bool CanGeneratePseudoElement(PseudoId parent_pseudo_id,
+                                       PseudoId pseudo_id);
 
+  // Returns true if the PseudoElement can generates child boxes based on the
+  // CSS content property.
   bool CanGenerateContent() const;
   bool CanHaveNestedPseudoElement() const;
   bool CanStartSelection() const override { return false; }
@@ -69,14 +75,20 @@ class CORE_EXPORT PseudoElement : public Element {
   // unresolved = alias, kPseudoScrollMarkerGroup is resolved.
   // For styling and selector matching, return resolved version.
   PseudoId GetPseudoIdForStyling() const override;
+  void DefaultEventHandler(Event&) override;
   const AtomicString& GetPseudoArgument() const { return pseudo_argument_; }
+  // Returns the pseudo id and argument of the pseudo-element selector that
+  // refers to this pseudo-element, e.g. {kPseudoIdScrollButton, "block-start"}
+  // for ::scroll-button(block-start).
+  virtual std::pair<PseudoId, AtomicString> GetSelectorPseudoIdAndArgument()
+      const;
 
   // Return the adjusted style needed by layout. In some cases computed style
   // cannot be used as-is by layout. display:contents needs to be adjusted to
   // display:inline. Scroll marker pseudo-elements may need to blockify the
   // display type (depending on the parent). Returns nullptr if no adjustment is
   // necessary.
-  const ComputedStyle* AdjustedLayoutStyle(
+  virtual const ComputedStyle* AdjustedLayoutStyle(
       const ComputedStyle& style,
       const ComputedStyle& layout_parent_style);
 
@@ -87,8 +99,8 @@ class CORE_EXPORT PseudoElement : public Element {
   //
   // Always resolves to the originating DOM element, for every pseudo-element
   // including those with activation behavior (::scroll-marker, ::scroll-button,
-  // ::interest-hint). This enforces the invariant that |inner_node_| is always
-  // a real (non-pseudo) Element, which is required for:
+  // ::interest-button). This enforces the invariant that |inner_node_| is
+  // always a real (non-pseudo) Element, which is required for:
   //   - SelectionController: IsEditable / CanStartSelection / GetPosition
   //
   // Dispatch targets the pseudo via InnerPossiblyPseudoElement() instead:
@@ -120,6 +132,8 @@ class CORE_EXPORT PseudoElement : public Element {
   bool IsLayoutSiblingOfOriginatingElement() const;
 
   bool IsInertRoot() const override;
+
+  void RetargetAnimations();
 
  protected:
   void SetIsGeneratedName(bool generated) { is_generated_name_ = generated; }

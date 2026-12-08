@@ -32,6 +32,12 @@ static_library("webcrypto") {
     "algorithms/ed25519.h",
     "algorithms/hkdf.cc",
     "algorithms/hmac.cc",
+    "algorithms/ml_dsa.cc",
+    "algorithms/ml_dsa.h",
+    "algorithms/ml_kem.cc",
+    "algorithms/ml_kem.h",
+    "algorithms/mlkem768_x25519.cc",
+    "algorithms/mlkem768_x25519.h",
     "algorithms/pbkdf2.cc",
     "algorithms/rsa.cc",
     "algorithms/rsa.h",
@@ -49,6 +55,8 @@ static_library("webcrypto") {
     "algorithms/x25519.h",
     "blink_key_handle.cc",
     "blink_key_handle.h",
+    "encapsulate_result.cc",
+    "encapsulate_result.h",
     "generate_key_result.cc",
     "generate_key_result.h",
     "jwk.cc",
@@ -77,6 +85,8 @@ source_set("unit_tests") {
     "algorithms/ecdh_unittest.cc",
     "algorithms/ecdsa_unittest.cc",
     "algorithms/hmac_unittest.cc",
+    "algorithms/ml_dsa_unittest.cc",
+    "algorithms/mlkem768_x25519_unittest.cc",
     "algorithms/rsa_oaep_unittest.cc",
     "algorithms/rsa_pss_unittest.cc",
     "algorithms/rsa_ssa_unittest.cc",
@@ -127,6 +137,8 @@ fuzzer_test("webcrypto_ec_import_key_pkcs8_fuzzer") {
   deps = [
     ":fuzzer_support",
     ":webcrypto",
+    "//base",
+    "//testing/libfuzzer:libfuzzer_base_wrappers",
     "//third_party/blink/public:blink_headers",
   ]
 }
@@ -137,6 +149,8 @@ fuzzer_test("webcrypto_ec_import_key_spki_fuzzer") {
   deps = [
     ":fuzzer_support",
     ":webcrypto",
+    "//base",
+    "//testing/libfuzzer:libfuzzer_base_wrappers",
     "//third_party/blink/public:blink_headers",
   ]
 }
@@ -147,6 +161,8 @@ fuzzer_test("webcrypto_ec_import_key_raw_fuzzer") {
   deps = [
     ":fuzzer_support",
     ":webcrypto",
+    "//base",
+    "//testing/libfuzzer:libfuzzer_base_wrappers",
     "//third_party/blink/public:blink_headers",
   ]
 }
@@ -157,6 +173,8 @@ fuzzer_test("webcrypto_rsa_import_key_pkcs8_fuzzer") {
   deps = [
     ":fuzzer_support",
     ":webcrypto",
+    "//base",
+    "//testing/libfuzzer:libfuzzer_base_wrappers",
     "//third_party/blink/public:blink_headers",
   ]
 }
@@ -167,6 +185,8 @@ fuzzer_test("webcrypto_rsa_import_key_spki_fuzzer") {
   deps = [
     ":fuzzer_support",
     ":webcrypto",
+    "//base",
+    "//testing/libfuzzer:libfuzzer_base_wrappers",
     "//third_party/blink/public:blink_headers",
   ]
 }

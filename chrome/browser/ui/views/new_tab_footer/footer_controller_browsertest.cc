@@ -4,8 +4,6 @@
 
 #include "chrome/browser/ui/views/new_tab_footer/footer_controller.h"
 
-#include <memory>
-
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
@@ -13,10 +11,11 @@
 #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
 #include "chrome/browser/extensions/extension_browsertest.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/split_tab_metrics.h"
-#include "chrome/browser/ui/ui_features.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/contents_container_view.h"
 #include "chrome/browser/ui/views/new_tab_footer/footer_web_view.h"
@@ -30,11 +29,13 @@
 #include "components/search/ntp_features.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "content/public/test/test_navigation_observer.h"
 #include "extensions/common/extension.h"
 #include "extensions/test/test_extension_dir.h"
 #include "net/base/url_util.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+#include "ui/base/page_transition_types.h"
 #include "url/gurl.h"
 
 namespace {
@@ -47,9 +48,7 @@ class FooterControllerExtensionTestBase
   void SetUpOnMainThread() override {
     extensions::ExtensionBrowserTest::SetUpOnMainThread();
     profile()->GetPrefs()->SetBoolean(prefs::kNtpFooterVisible, true);
-    browser()
-        ->GetFeatures()
-        .new_tab_footer_controller()
+    new_tab_footer::NewTabFooterController::From(browser())
         ->SkipErrorPageCheckForTesting(true);
   }
 
@@ -74,13 +73,13 @@ class FooterControllerExtensionTestBase
 
   void NavigateCurrentTab(const GURL& url) {
     ui_test_utils::NavigateToURLWithDisposition(
-        browser(), url, WindowOpenDisposition::CURRENT_TAB,
+        browser(), url, ui::mojom::WindowOpenDisposition::kCurrentTab,
         ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
   }
 
   void OpenNewTab(const GURL& url) {
     ui_test_utils::NavigateToURLWithDisposition(
-        browser(), url, WindowOpenDisposition::NEW_FOREGROUND_TAB,
+        browser(), url, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
         ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
   }
 
@@ -202,7 +201,7 @@ IN_PROC_BROWSER_TEST_F(FooterControllerExtensionTest, TabChanged) {
   NavigateCurrentTab(extension->url());
   EXPECT_TRUE(footer()->GetVisible());
 
-  OpenNewTab(GURL(chrome::kChromeUINewTabPageURL));
+  OpenNewTab(chrome::ChromeUINewTabPageURLAsGURL());
   EXPECT_FALSE(footer()->GetVisible());
 }
 
@@ -249,11 +248,11 @@ IN_PROC_BROWSER_TEST_P(FooterControllerEnterpriseTest, NoticePolicyEnabled) {
   ASSERT_FALSE(footer()->GetVisible());
 
   // Default NTP
-  NavigateCurrentTab(GURL(chrome::kChromeUINewTabURL));
+  NavigateCurrentTab(chrome::ChromeUINewTabURLAsGURL());
   EXPECT_EQ(managed(), footer()->GetVisible());
 
   // 1P NTP
-  NavigateCurrentTab(GURL(chrome::kChromeUINewTabPageURL));
+  NavigateCurrentTab(chrome::ChromeUINewTabPageURLAsGURL());
   EXPECT_EQ(managed(), footer()->GetVisible());
 
   // 3P NTP
@@ -277,7 +276,7 @@ IN_PROC_BROWSER_TEST_P(FooterControllerEnterpriseTest, NoticePolicyDisabled) {
                 : policy::EnterpriseManagementAuthority::NONE);
   local_state()->SetBoolean(prefs::kNTPFooterManagementNoticeEnabled, false);
 
-  NavigateCurrentTab(GURL(chrome::kChromeUINewTabPageURL));
+  NavigateCurrentTab(chrome::ChromeUINewTabPageURLAsGURL());
   EXPECT_FALSE(footer()->GetVisible());
 }
 
@@ -288,7 +287,7 @@ IN_PROC_BROWSER_TEST_P(FooterControllerEnterpriseTest, NoticePolicyChanged) {
                 : policy::EnterpriseManagementAuthority::NONE);
   ASSERT_FALSE(footer()->GetVisible());
 
-  NavigateCurrentTab(GURL(chrome::kChromeUINewTabURL));
+  NavigateCurrentTab(chrome::ChromeUINewTabURLAsGURL());
   EXPECT_EQ(managed(), footer()->GetVisible());
 
   local_state()->SetBoolean(prefs::kNTPFooterManagementNoticeEnabled, false);
@@ -310,7 +309,7 @@ IN_PROC_BROWSER_TEST_P(FooterControllerEnterpriseTest,
       policy::EnterpriseManagementAuthority::DOMAIN_LOCAL);
   VerifyNoticeMetricsRecorded(0);
 
-  NavigateCurrentTab(GURL(chrome::kChromeUINewTabURL));
+  NavigateCurrentTab(chrome::ChromeUINewTabURLAsGURL());
   ASSERT_EQ(managed(), footer()->GetVisible());
   VerifyNoticeMetricsRecorded(/*total_count= */ 1, /*management_count= */ 1);
 
@@ -346,7 +345,7 @@ class FooterControllerSplitViewTest : public FooterControllerExtensionTestBase {
         split_tabs::SplitTabCreatedSource::kToolbarButton);
   }
 
-  TabStripModel* tab_strip_model() { return browser()->tab_strip_model(); }
+  TabStripModel* tab_strip_model() { return browser()->GetTabStripModel(); }
 };
 
 class FooterControllerSplitViewSingleTabTest
@@ -369,7 +368,7 @@ IN_PROC_BROWSER_TEST_F(FooterControllerSplitViewSingleTabTest, TabChanged) {
   NavigateCurrentTab(GURL(kNonNtpUrl));
   EXPECT_FALSE(footer()->GetVisible());
 
-  NavigateCurrentTab(GURL(chrome::kChromeUINewTabPageURL));
+  NavigateCurrentTab(chrome::ChromeUINewTabPageURLAsGURL());
   EXPECT_FALSE(footer()->GetVisible());
 
   OpenNewTab(GURL(extension->url()));
@@ -409,14 +408,16 @@ IN_PROC_BROWSER_TEST_F(FooterControllerSplitViewTest, SwapTabInSplit) {
 
     ASSERT_FALSE(footer()->GetVisible());
 
-    tab_strip_model()->UpdateTabInSplit(tab_strip_model()->GetActiveTab(),
-                                        non_split_tab_index,
-                                        TabStripModel::SplitUpdateType::kSwap);
+    tab_strip_model()->UpdateTabInSplit(
+        tab_strip_model()->GetActiveTab()->GetHandle(),
+        tab_strip_model()->GetTabAtIndex(non_split_tab_index)->GetHandle(),
+        TabStripModel::SplitUpdateType::kSwap);
     EXPECT_TRUE(footer()->GetVisible());
 
-    tab_strip_model()->UpdateTabInSplit(tab_strip_model()->GetActiveTab(),
-                                        non_split_tab_index,
-                                        TabStripModel::SplitUpdateType::kSwap);
+    tab_strip_model()->UpdateTabInSplit(
+        tab_strip_model()->GetActiveTab()->GetHandle(),
+        tab_strip_model()->GetTabAtIndex(non_split_tab_index)->GetHandle(),
+        TabStripModel::SplitUpdateType::kSwap);
     EXPECT_FALSE(footer()->GetVisible());
   }
 }
@@ -466,4 +467,36 @@ IN_PROC_BROWSER_TEST_F(FooterControllerSplitViewTest, CloseRightTabInSplit) {
       1, TabCloseTypes::CLOSE_USER_GESTURE |
              TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
   EXPECT_FALSE(footer()->GetVisible());
+}
+
+IN_PROC_BROWSER_TEST_F(FooterControllerSplitViewTest, OpenUrlFromTabInSplit) {
+  auto extension = LoadNtpExtension();
+
+  tab_strip_model()->ActivateTabAt(0);
+  NavigateCurrentTab(GURL(extension->url()));
+  content::WebContents* ntp_tab_contents =
+      tab_strip_model()->GetWebContentsAt(0);
+
+  tab_strip_model()->ActivateTabAt(1);
+  content::WebContents* active_tab_contents =
+      tab_strip_model()->GetActiveWebContents();
+  ASSERT_NE(ntp_tab_contents, active_tab_contents);
+
+  auto* ntp_container = BrowserView::GetBrowserViewForBrowser(browser())
+                            ->GetContentsContainerViewFor(ntp_tab_contents);
+  ASSERT_TRUE(ntp_container);
+  auto* ntp_footer = ntp_container->new_tab_footer_view();
+  ASSERT_TRUE(ntp_footer);
+
+  const GURL kTargetUrl("https://www.google.com/");
+  content::OpenURLParams params =
+      content::OpenURLParams::CreateBrowserInitiated(
+          kTargetUrl, ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PAGE_TRANSITION_LINK);
+  content::TestNavigationObserver nav_observer(ntp_tab_contents);
+  ntp_footer->OpenURLFromTab(ntp_footer->GetWebContents(), params, {});
+  nav_observer.Wait();
+
+  EXPECT_EQ(kTargetUrl, ntp_tab_contents->GetLastCommittedURL());
+  EXPECT_EQ(GURL(kNonNtpUrl), active_tab_contents->GetLastCommittedURL());
 }

@@ -94,7 +94,8 @@ void TestOptionsProvider::PushFonts() {
 ImageProvider::ScopedResult TestOptionsProvider::GetRasterContent(
     const DrawImage& draw_image) {
   DCHECK(!draw_image.paint_image().IsPaintWorklet());
-  uint32_t image_id = draw_image.paint_image().GetSwSkImage()->uniqueID();
+  uint32_t image_id = static_cast<uint32_t>(
+      draw_image.paint_image().GetSwSkImage()->uniqueID());
   // Lock and reuse the entry if possible.
   const EntryKey entry_key(TransferCacheEntryType::kImage, image_id);
   if (LockEntryDirect(entry_key)) {
@@ -113,16 +114,14 @@ ImageProvider::ScopedResult TestOptionsProvider::GetRasterContent(
   // Create a transfer cache entry for this image.
   ClientImageTransferCacheEntry cache_entry(
       ClientImageTransferCacheEntry::Image(&bitmap.pixmap()),
-      false /* needs_mips */, gfx::HDRMetadata());
+      false /* needs_mips */);
   const uint32_t data_size = cache_entry.SerializedSize();
-  auto data = PaintOpWriter::AllocateAlignedBuffer<uint8_t>(data_size);
-  if (!cache_entry.Serialize(
-          UNSAFE_TODO(base::span<uint8_t>(data.get(), data_size)))) {
+  auto data = PaintOpWriter::AllocateAlignedBuffer(data_size);
+  if (!cache_entry.Serialize(data.as_span())) {
     return ScopedResult();
   }
 
-  CreateEntryDirect(entry_key,
-                    UNSAFE_TODO(base::span<uint8_t>(data.get(), data_size)));
+  CreateEntryDirect(entry_key, data.as_span());
 
   return ScopedResult(DecodedDrawImage(
       image_id, nullptr, SkSize::MakeEmpty(), draw_image.scale(),

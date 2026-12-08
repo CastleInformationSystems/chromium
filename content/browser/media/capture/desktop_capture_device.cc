@@ -22,6 +22,8 @@
 #include "base/message_loop/message_pump_type.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/notreached.h"
+#include "base/numerics/checked_math.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/synchronization/lock.h"
 #include "base/task/single_thread_task_runner.h"
@@ -31,19 +33,31 @@
 #include "base/timer/timer.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
+#include "content/browser/gpu/browser_gpu_channel_host_factory.h"
 #include "content/browser/media/capture/desktop_capture_device_uma_types.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/desktop_capture.h"
 #include "content/public/browser/desktop_media_id.h"
 #include "content/public/browser/device_service.h"
+#include "content/public/browser/gpu_data_manager.h"
 #include "content/public/common/content_switches.h"
+#include "gpu/command_buffer/client/client_shared_image.h"
+#include "gpu/command_buffer/client/shared_image_interface.h"
+#include "gpu/command_buffer/common/shared_image_usage.h"
+#include "gpu/config/gpu_info.h"
+#include "gpu/ipc/client/gpu_channel_host.h"
+#include "media/base/format_utils.h"
+#include "media/base/media_switches.h"
+#include "media/base/video_frame.h"
+#include "media/base/video_frame_converter.h"
 #include "media/base/video_util.h"
 #include "media/capture/content/capture_resolution_chooser.h"
 #include "media/webrtc/webrtc_features.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "services/device/public/mojom/wake_lock.mojom.h"
 #include "services/device/public/mojom/wake_lock_provider.mojom.h"
+#include "skia/ext/color_profile.h"
 #include "third_party/libyuv/include/libyuv/convert.h"
 #include "third_party/libyuv/include/libyuv/scale.h"
 #include "third_party/webrtc/modules/desktop_capture/cropped_desktop_frame.h"
@@ -55,9 +69,10 @@
 #include "third_party/webrtc/modules/desktop_capture/fake_desktop_capturer.h"
 #include "third_party/webrtc/modules/desktop_capture/mouse_cursor_monitor.h"
 #include "third_party/webrtc_overrides/rtc_base/diagnostic_logging.h"
-#include "ui/gfx/icc_profile.h"
 
 #if BUILDFLAG(IS_WIN)
+#include <windows.h>
+
 #include "base/win/windows_version.h"
 #endif
 
@@ -90,24 +105,9 @@ const char* DesktopMediaTypeToString(DesktopMediaID::Type type) {
   }
 }
 
-webrtc::DesktopRect ComputeLetterboxRect(
-    const webrtc::DesktopSize& max_size,
-    const webrtc::DesktopSize& source_size) {
-  gfx::Rect result = media::ComputeLetterboxRegion(
-      gfx::Rect(0, 0, max_size.width(), max_size.height()),
-      gfx::Size(source_size.width(), source_size.height()));
-  return webrtc::DesktopRect::MakeLTRB(
-      result.x(), result.y(), result.right(), result.bottom());
-}
-
-bool IsFrameUnpackedOrInverted(webrtc::DesktopFrame* frame) {
-  return frame->stride() !=
-      frame->size().width() * webrtc::DesktopFrame::kBytesPerPixel;
-}
-
 void BindWakeLockProvider(
     mojo::PendingReceiver<device::mojom::WakeLockProvider> receiver) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
   GetDeviceService().BindWakeLockProvider(std::move(receiver));
 }
 
@@ -144,43 +144,6 @@ void LogDesktopCaptureRequestRefreshRate(DesktopMediaID::Type capturer_type,
   }
 }
 
-#if BUILDFLAG(IS_WIN)
-bool IsWgcEnabledForScreenCapture() {
-  bool enabled =
-      base::FeatureList::IsEnabled(features::kWebRtcAllowWgcScreenCapturer);
-  if (enabled) {
-    return true;
-  }
-
-  if (base::FeatureList::GetInstance() &&
-      base::FeatureList::GetInstance()->IsFeatureOverridden(
-          features::kWebRtcAllowWgcScreenCapturer.name)) {
-    return enabled;
-  }
-
-  // Starting from WIN11 24H2 (build 26100), the Capture API returns empty
-  // frame when the captured content is unchanged, helping to maintain
-  // performance for 0Hz capture scenarios.
-  enabled = (base::win::GetVersion() >= base::win::Version::WIN11_24H2);
-  return enabled;
-}
-
-bool IsWgcZeroHzEnabledForScreenCapture() {
-  bool enabled =
-      base::FeatureList::IsEnabled(features::kWebRtcAllowWgcScreenZeroHz);
-  if (enabled) {
-    return true;
-  }
-
-  if (base::FeatureList::GetInstance() &&
-      base::FeatureList::GetInstance()->IsFeatureOverridden(
-          features::kWebRtcAllowWgcScreenZeroHz.name)) {
-    return enabled;
-  }
-  return IsWgcEnabledForScreenCapture();
-}
-#endif  // BUILDFLAG(IS_WIN)
-
 // Helper class which request that the system-global Windows timer interrupt
 // frequency be raised at construction. The corresponding deactivation is done
 // at destruction. How high the frequency is raised depends on the system's
@@ -215,27 +178,119 @@ class ScopedHighResolutionTimer {
 class ScopedWebrtcDebugLogging {
  public:
   explicit ScopedWebrtcDebugLogging(DesktopCaptureDevice::Client* client) {
-    g_client_ = client;
+    {
+      base::AutoLock auto_lock(GetClientLock());
+      g_client_ = client;
+    }
     webrtc::InitDiagnosticLoggingDelegateFunction(
         &ScopedWebrtcDebugLogging::OnLog);
   }
 
   static void OnLog(const std::string& s) {
-    CHECK(g_client_);
-    g_client_->OnLog(s);
+    base::AutoLock auto_lock(GetClientLock());
+    // g_client_ may be nullptr here because this is
+    // called via RTC_LOG macro by some background thread,
+    // which didn't set up ScopedWebrtcDebugLogging.
+    if (g_client_) {
+      g_client_->OnLog(s);
+    }
   }
 
   ~ScopedWebrtcDebugLogging() {
-    g_client_ = nullptr;
+    {
+      base::AutoLock auto_lock(GetClientLock());
+      g_client_ = nullptr;
+    }
     webrtc::ResetDiagnosticLoggingDelegateFunction();
   }
 
  private:
   static DesktopCaptureDevice::Client* g_client_;
+
+  // Need to lock access to g_client_ because there might be some
+  // other thread already running capture and it may also invoke RTC_LOG macro.
+  static base::Lock& GetClientLock() {
+    static base::NoDestructor<base::Lock> lock;
+    return *lock;
+  }
 };
 
 DesktopCaptureDevice::Client* ScopedWebrtcDebugLogging::g_client_ = nullptr;
+
+webrtc::DesktopRect ComputeLetterboxRect(
+    const webrtc::DesktopSize& max_size,
+    const webrtc::DesktopSize& source_size) {
+  gfx::Rect result = media::ComputeLetterboxRegion(
+      gfx::Rect(0, 0, max_size.width(), max_size.height()),
+      gfx::Size(source_size.width(), source_size.height()));
+  return webrtc::DesktopRect::MakeLTRB(result.x(), result.y(), result.right(),
+                                       result.bottom());
+}
+
+bool IsFrameUnpackedOrInverted(webrtc::DesktopFrame* frame) {
+  return frame->stride() !=
+         frame->size().width() * webrtc::DesktopFrame::kBytesPerPixel;
+}
+
+// Creates a GpuMemoryBufferHandle from the platform-specific texture handle
+// of a captured frame. Returns std::nullopt on failure.
+std::optional<gfx::GpuMemoryBufferHandle> CreateGmbHandleFromTexture(
+    const webrtc::DesktopFrame* frame) {
+#if BUILDFLAG(IS_WIN)
+  HANDLE shared_handle = frame->texture()->handle();
+  if (shared_handle == INVALID_HANDLE_VALUE || !shared_handle) {
+    LOG(ERROR) << "Invalid texture handle.";
+    return std::nullopt;
+  }
+
+  HANDLE duplicated_handle = INVALID_HANDLE_VALUE;
+  if (!DuplicateHandle(GetCurrentProcess(), shared_handle, GetCurrentProcess(),
+                       &duplicated_handle, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+    LOG(ERROR) << "Failed to duplicate texture handle.";
+    return std::nullopt;
+  }
+
+  return gfx::GpuMemoryBufferHandle{
+      gfx::DXGIHandle(base::win::ScopedHandle(duplicated_handle))};
+#else
+  NOTREACHED();  // Texture capture is not implemented on this platform.
+#endif
+}
+
+scoped_refptr<gpu::SharedImageInterface>
+CreateSharedImageInterfaceOnUIThread() {
+  CHECK_CURRENTLY_ON(BrowserThread::UI);
+  auto* factory = BrowserGpuChannelHostFactory::instance();
+  if (!factory) {
+    LOG(ERROR) << "BrowserGpuChannelHostFactory is not available.";
+    return nullptr;
+  }
+
+  // TODO(crbug.com/40929600): Consider using EstablishGpuChannel() so capture
+  // does not fail if GPU channel establishment is currently in flight.
+  auto* gpu_channel_host = factory->GetGpuChannel();
+  if (!gpu_channel_host) {
+    LOG(ERROR) << "Failed to get GpuChannelHost.";
+    return nullptr;
+  }
+
+  auto sii = gpu_channel_host->CreateClientSharedImageInterface();
+  if (!sii) {
+    LOG(ERROR) << "Failed to get SharedImageInterface.";
+  }
+  return sii;
+}
+
 }  // namespace
+
+#if BUILDFLAG(IS_WIN)
+bool IsWgcEnabledForScreenCapture() {
+  // Starting from WIN11 24H2 (build 26100), the Capture API returns empty
+  // frame when the captured content is unchanged, helping to maintain
+  // performance for 0Hz capture scenarios.
+  return base::win::GetVersion() >= base::win::Version::WIN11_24H2;
+}
+#endif  // BUILDFLAG(IS_WIN)
 
 media::VideoPixelFormat FourCCToVideoPixelFormat(webrtc::FourCC fourcc) {
   switch (fourcc) {
@@ -271,20 +326,61 @@ class DesktopCaptureDevice::Core : public webrtc::DesktopCapturer::Callback {
 
   base::TimeDelta GetDelayBeforeNextRefreshAttempt() const;
 
-  void SetNotificationWindowId(gfx::NativeViewId window_id);
-
   void SetMockTimeForTesting(
       scoped_refptr<base::SingleThreadTaskRunner> task_runner,
       const base::TickClock* tick_clock);
+  void SetSharedImageInterfaceGetterForTesting(
+      SharedImageInterfaceGetter getter) {
+    CHECK(task_runner_->BelongsToCurrentThread(), base::NotFatalUntil::M160);
+    sii_getter_for_testing_ = std::move(getter);
+  }
+  void SetWakeLockForTesting(
+      mojo::PendingRemote<device::mojom::WakeLock> wake_lock) {
+    CHECK(task_runner_->BelongsToCurrentThread(), base::NotFatalUntil::M160);
+    wake_lock_.Bind(std::move(wake_lock));
+  }
+  void InvalidateBuffers();
 
   base::WeakPtr<Core> GetWeakPtr() { return weak_factory_.GetWeakPtr(); }
 
+#if BUILDFLAG(IS_WIN)
+  void SetGpuLuid(CHROME_LUID luid) { active_gpu_luid_ = luid; }
+#endif
+
  private:
+  enum class TextureDeliveryResult {
+    kDelivered,
+    kNotReady,
+    kFailed,
+  };
+
+  enum class SharedImageInterfaceState {
+    kNotRequested,
+    kPending,
+    kReady,
+    kFailed,
+  };
+
   // webrtc::DesktopCapturer::Callback interface.
   // A side-effect of this method is to schedule the next frame.
   void OnCaptureResult(
     webrtc::DesktopCapturer::Result result,
     std::unique_ptr<webrtc::DesktopFrame> frame) override;
+
+  void OnCaptureResultZeroCopy(const bool frame_is_refresh,
+                               std::unique_ptr<webrtc::DesktopFrame> frame);
+  void OnCaptureResultLegacy(const bool frame_is_refresh,
+                             std::unique_ptr<webrtc::DesktopFrame> frame);
+
+  // Delivers the texture of `frame` to the client. Returns `kNotReady` while
+  // `SharedImageInterface` creation is still pending on the UI thread, or
+  // `kFailed` on a permanent error (e.g. GPU crash or adapter LUID change).
+  TextureDeliveryResult DeliverTextureToClient(
+      const webrtc::DesktopFrame* frame);
+
+  void RequestSharedImageInterface();
+  void OnSharedImageInterfaceCreated(
+      scoped_refptr<gpu::SharedImageInterface> sii);
 
   // Method that is scheduled on |task_runner_| to be called on regular interval
   // to capture a frame.
@@ -340,26 +436,27 @@ class DesktopCaptureDevice::Core : public webrtc::DesktopCapturer::Callback {
   // Records time of last call to CaptureFrame.
   base::TimeTicks capture_start_time_;
 
-  // Size of frame most recently captured from the source.
-  webrtc::DesktopSize last_frame_size_;
+  // Size of frame most recently captured from the source (zero-copy path).
+  gfx::Size last_frame_size_;
+
+  // Size of frame most recently captured from the source (legacy path).
+  webrtc::DesktopSize legacy_last_frame_size_;
 
   // DesktopFrame into which captured frames are down-scaled and/or letterboxed,
-  // depending upon the caller's requested capture capabilities. If frames can
-  // be returned to the caller directly then this is NULL.
-  // TODO(https://crbug.com/1444340): should NOT be used to store frames
-  // received from the underlying capturer since it can cause cursor flickering
-  // if the frame is a DesktopFrameWithCursor. The output frame is black when
-  // |output_frame_is_black_| is set. This can happen when a minimized window
-  // is shared.
+  // depending upon the caller's requested capture capabilities (legacy path).
   std::unique_ptr<webrtc::DesktopFrame> output_frame_;
 
-  // True when the |output_frame_->data()| contains only zeros. Tracking this is
-  // an optimization to avoid re-clearing |output_frame_| during stretches where
-  // we are only sending black frames.
+  // True when the |output_frame_->data()| contains only zeros (legacy path).
   bool output_frame_is_black_ = false;
 
-  // Used for conversion to I420 before scaling.
+  // Used for conversion to I420 before scaling (legacy path).
   std::vector<uint8_t> temp_buffer_;
+
+  // Used for conversion to I420 and scaling (zero-copy path).
+  media::VideoFrameConverter video_frame_converter_;
+
+  // Used as a fallback if the original frame cannot be wrapped directly.
+  std::unique_ptr<webrtc::BasicDesktopFrame> unpacked_frame_;
 
   // Determines the size of frames to deliver to the |client_|.
   media::CaptureResolutionChooser resolution_chooser_;
@@ -409,11 +506,26 @@ class DesktopCaptureDevice::Core : public webrtc::DesktopCapturer::Callback {
   // filter which results in an average refresh rate in `rrf_rate_`.
   base::TimeTicks last_rrf_time_;
 
-  std::unique_ptr<webrtc::BasicDesktopFrame> black_frame_;
-
   // TODO(jiayl): Remove wake_lock_ when there is an API to keep the
   // screen from sleeping for the drive-by web.
   mojo::Remote<device::mojom::WakeLock> wake_lock_;
+
+  // Cached SharedImageInterface used to create shared images from DXGI
+  // texture handles in texture capture mode. Created on the UI thread and kept
+  // alive as a member so that the shared images it creates remain valid in the
+  // GPU process until the consumer (e.g. video encoder) has finished using
+  // them.
+  scoped_refptr<gpu::SharedImageInterface> sii_;
+  SharedImageInterfaceState sii_state_ =
+      SharedImageInterfaceState::kNotRequested;
+  SharedImageInterfaceGetter sii_getter_for_testing_;
+
+#if BUILDFLAG(IS_WIN)
+  // The GPU adapter LUID that was passed to the WGC capturer at creation
+  // time. Set in Create() via SetGpuLuid(). If the active LUID changes
+  // mid-capture (e.g. GPU process crash), texture delivery must fail.
+  CHROME_LUID active_gpu_luid_ = {};
+#endif
 
   base::WeakPtrFactory<Core> weak_factory_{this};
 };
@@ -434,22 +546,26 @@ DesktopCaptureDevice::Core::Core(
       zero_hertz_is_supported_(zero_hertz_is_supported) {}
 
 DesktopCaptureDevice::Core::~Core() {
-  DCHECK(task_runner_->BelongsToCurrentThread());
+  CHECK(task_runner_->BelongsToCurrentThread(), base::NotFatalUntil::M160);
   client_.reset();
   output_frame_.reset();
-  last_frame_size_.set(0, 0);
+  last_frame_size_.SetSize(0, 0);
+  legacy_last_frame_size_.set(0, 0);
   desktop_capturer_.reset();
 }
 
 void DesktopCaptureDevice::Core::AllocateAndStart(
     const media::VideoCaptureParams& params,
     std::unique_ptr<Client> client) {
-  DCHECK(task_runner_->BelongsToCurrentThread());
-  DCHECK_GT(params.requested_format.frame_size.GetArea(), 0);
+  CHECK(task_runner_->BelongsToCurrentThread(), base::NotFatalUntil::M160);
+  CHECK_GT(params.requested_format.frame_size.GetArea(), 0,
+           base::NotFatalUntil::M160);
+  // TODO(crbug.com/578932753): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK_GT(params.requested_format.frame_rate, 0);
-  DCHECK(desktop_capturer_);
-  DCHECK(client);
-  DCHECK(!client_);
+  CHECK(desktop_capturer_, base::NotFatalUntil::M160);
+  CHECK(client, base::NotFatalUntil::M160);
+  CHECK(!client_, base::NotFatalUntil::M160);
 
   scoped_high_res_timer_ = std::make_unique<ScopedHighResolutionTimer>();
   client_ = std::move(client);
@@ -474,8 +590,9 @@ void DesktopCaptureDevice::Core::AllocateAndStart(
           << ", max_cpu_consumption_percentage="
           << max_cpu_consumption_percentage_ << ")";
 
-  DCHECK(!wake_lock_);
-  RequestWakeLock();
+  if (!wake_lock_) {
+    RequestWakeLock();
+  }
 
   desktop_capturer_->Start(this);
   // Assume it will be always started successfully for now.
@@ -485,7 +602,7 @@ void DesktopCaptureDevice::Core::AllocateAndStart(
 }
 
 void DesktopCaptureDevice::Core::RequestRefreshFrame() {
-  DCHECK(task_runner_->BelongsToCurrentThread());
+  CHECK(task_runner_->BelongsToCurrentThread(), base::NotFatalUntil::M160);
   TRACE_EVENT0("webrtc", __func__);
   VLOG(2) << __func__;
 
@@ -514,13 +631,6 @@ void DesktopCaptureDevice::Core::RequestRefreshFrame() {
   }
 }
 
-void DesktopCaptureDevice::Core::SetNotificationWindowId(
-    gfx::NativeViewId window_id) {
-  DCHECK(task_runner_->BelongsToCurrentThread());
-  DCHECK(window_id);
-  desktop_capturer_->SetExcludedWindow(window_id);
-}
-
 void DesktopCaptureDevice::Core::SetMockTimeForTesting(
     scoped_refptr<base::SingleThreadTaskRunner> task_runner,
     const base::TickClock* tick_clock) {
@@ -529,12 +639,18 @@ void DesktopCaptureDevice::Core::SetMockTimeForTesting(
   capture_timer_->SetTaskRunner(task_runner);
 }
 
+void DesktopCaptureDevice::Core::InvalidateBuffers() {
+  CHECK(client_);
+  client_->InvalidateBuffers();
+}
+
 void DesktopCaptureDevice::Core::OnCaptureResult(
     webrtc::DesktopCapturer::Result result,
     std::unique_ptr<webrtc::DesktopFrame> frame) {
-  DCHECK(task_runner_->BelongsToCurrentThread());
-  DCHECK(client_);
-  DCHECK(capture_in_progress_ || refresh_in_progress_);
+  CHECK(task_runner_->BelongsToCurrentThread(), base::NotFatalUntil::M160);
+  CHECK(client_, base::NotFatalUntil::M160);
+  CHECK(capture_in_progress_ || refresh_in_progress_,
+        base::NotFatalUntil::M160);
   capture_in_progress_ = false;
   const bool frame_is_refresh = refresh_in_progress_;
   refresh_in_progress_ = false;
@@ -573,7 +689,7 @@ void DesktopCaptureDevice::Core::OnCaptureResult(
     ScheduleNextCaptureFrame();
     return;
   }
-  DCHECK(frame);
+  CHECK(frame, base::NotFatalUntil::M160);
 
   // Continue capturing frames when there are no changes in updated regions
   // since the last captured frame but don't send the same frame again to the
@@ -593,13 +709,227 @@ void DesktopCaptureDevice::Core::OnCaptureResult(
     return;
   }
 
+  if (frame->texture()) {
+    switch (DeliverTextureToClient(frame.get())) {
+      case TextureDeliveryResult::kDelivered:
+      case TextureDeliveryResult::kNotReady:
+        ScheduleNextCaptureFrame();
+        return;
+      case TextureDeliveryResult::kFailed:
+        // Texture delivery failed. This is typically caused by a GPU process
+        // crash or GPU adapter LUID change, which means the WGC capturer's
+        // D3D11 device may be on the wrong adapter and future texture frames
+        // cannot be delivered. Report a permanent error so the capture
+        // pipeline can restart cleanly.
+        // TODO(crbug.com/40929600): Instead of failing, read back the texture
+        // to system memory and deliver as a software YUV frame to survive GPU
+        // crashes like non-texture capture does.
+        client_->OnError(
+            media::VideoCaptureError::kDesktopCaptureDeviceGpuAdapterChanged,
+            FROM_HERE,
+            "Texture delivery failed (GPU adapter may have changed).");
+        return;
+    }
+  }
+
+  if (base::FeatureList::IsEnabled(media::kZeroCopyDesktopCapture)) {
+    OnCaptureResultZeroCopy(frame_is_refresh, std::move(frame));
+  } else {
+    OnCaptureResultLegacy(frame_is_refresh, std::move(frame));
+  }
+}
+
+void DesktopCaptureDevice::Core::OnCaptureResultZeroCopy(
+    const bool frame_is_refresh,
+    std::unique_ptr<webrtc::DesktopFrame> frame) {
+  // If the frame size has changed, determine the new output size.
+  const gfx::Size frame_size =
+      gfx::Size(frame->size().width(), frame->size().height());
+  if (last_frame_size_ != frame_size) {
+    resolution_chooser_.SetSourceSize(frame_size);
+    last_frame_size_ = frame_size;
+  }
+  // Align to 2x2 pixel boundaries, as required by OnIncomingCapturedData() so
+  // it can convert the frame to I420 format.
+  gfx::Size output_size(resolution_chooser_.capture_size().width() & ~1,
+                        resolution_chooser_.capture_size().height() & ~1);
+  if (output_size.IsEmpty()) {
+    // Even RESOLUTION_POLICY_ANY_WITHIN_LIMIT is used, a non-empty size should
+    // be guaranteed.
+    output_size = gfx::Size(2, 2);
+  }
+  Client::Buffer buffer;
+  auto reservation_result_code = client_->ReserveOutputBuffer(
+      output_size, media::PIXEL_FORMAT_I420, 0, &buffer, nullptr, nullptr);
+
+  if (reservation_result_code != Client::ReserveResult::kSucceeded) {
+    client_->OnError(media::VideoCaptureError::
+                         kDesktopCaptureDeviceWebrtcDesktopCapturerHasFailed,
+                     FROM_HERE, "Failed to reserve output buffer.");
+    return;
+  }
+
+  base::TimeTicks now = NowTicks();
+  if (first_ref_time_.is_null()) {
+    first_ref_time_ = now;
+  }
+
+  // I420 requires frames to have even dimensions. While we can crop larger
+  // frames (e.g. 1281x767) to an even amount and output them with valid
+  // content, frames that have 1 or 0 as a dimension do not have valid content
+  // and we thus leave output_rect empty.
+  // While we still want to send these zero area frames downstream to keep the
+  // video stream alive, they do not have valid content and we can skip scaling.
+  const bool has_valid_content =
+      frame->size().width() > 1 && frame->size().height() > 1;
+  gfx::Rect output_rect;
+  if (has_valid_content) {
+    output_rect = media::ComputeLetterboxRegionForI420(gfx::Rect(output_size),
+                                                       frame_size);
+  }
+
+  std::unique_ptr<media::VideoCaptureBufferHandle> buffer_access =
+      buffer.handle_provider->GetHandleForInProcessAccess();
+  scoped_refptr<media::VideoFrame> dest_frame =
+      media::VideoFrame::WrapExternalData(
+          media::PIXEL_FORMAT_I420, output_size,
+          output_rect.IsEmpty()
+              ? gfx::Rect(output_size.width(), output_size.height())
+              : output_rect,
+          output_size, buffer_access->data(), now - first_ref_time_);
+
+  if (!dest_frame) {
+    client_->OnError(media::VideoCaptureError::
+                         kDesktopCaptureDeviceWebrtcDesktopCapturerHasFailed,
+                     FROM_HERE, "Failed to wrap output buffer.");
+    return;
+  }
+
+  // Clear the whole frame (or letterboxed areas) to I420 black.
+  media::LetterboxVideoFrame(dest_frame.get(), output_rect);
+
+  // If the output rect is empty, we can completely skip scaling and cropping.
+  if (!output_rect.IsEmpty()) {
+    // Scaling frame with odd dimensions to even dimensions will cause
+    // blurring. See https://crbug.com/737278.
+    // Since chromium always requests frames to be with even dimensions,
+    // i.e. for I420 format and video codec, always cropping captured frame
+    // to even dimensions.
+    if (frame_size.width() % 2 == 1 || frame_size.height() % 2 == 1) {
+      frame = webrtc::CreateCroppedDesktopFrame(
+          std::move(frame),
+          webrtc::DesktopRect::MakeWH(frame_size.width() & ~1,
+                                      frame_size.height() & ~1));
+    }
+    CHECK(frame, base::NotFatalUntil::M160);
+
+    const gfx::Size src_size(frame->size().width(), frame->size().height());
+    // A negative stride means the frame is inverted (bottom-to-top). We handle
+    // unpacked or inverted frames by making a fallback copy. CopyPixelsFrom
+    // will properly invert the frame and remove padding.
+    // Ideally WebRTC would return frames in a consistent pixel order.
+    int32_t src_stride = frame->stride();
+    base::span<const uint8_t> src_data;
+
+    // TODO(bugs.webrtc.org/519632883): Add span accessors for
+    // webrtc::DesktopFrame and friends.
+    if (src_stride < 0) {
+      if (!unpacked_frame_ || !unpacked_frame_->size().equals(frame->size())) {
+        unpacked_frame_ = std::make_unique<webrtc::BasicDesktopFrame>(
+            frame->size(), frame->pixel_format());
+      }
+      unpacked_frame_->CopyPixelsFrom(
+          *frame, webrtc::DesktopVector(),
+          webrtc::DesktopRect::MakeSize(frame->size()));
+      src_stride = unpacked_frame_->stride();
+      // SAFETY: unpacked_frame_ is guaranteed to have a positive stride and
+      // hold stride * height bytes.
+      src_data = UNSAFE_BUFFERS(base::span<const uint8_t>(
+          unpacked_frame_->data(),
+          base::checked_cast<size_t>(src_stride * src_size.height())));
+    } else {
+      // SAFETY: frame has a positive stride and holds stride * height bytes.
+      src_data = UNSAFE_BUFFERS(base::span<const uint8_t>(
+          frame->data(),
+          base::checked_cast<size_t>(src_stride * src_size.height())));
+    }
+
+    scoped_refptr<media::VideoFrame> src_frame;
+    if (src_stride == src_size.width() * webrtc::DesktopFrame::kBytesPerPixel) {
+      src_frame = media::VideoFrame::WrapExternalData(
+          FourCCToVideoPixelFormat(frame->pixel_format()), src_size,
+          gfx::Rect(src_size), src_size, src_data, base::TimeDelta());
+    } else {
+      const std::optional<media::VideoFrameLayout> layout =
+          media::VideoFrameLayout::CreateWithStrides(
+              FourCCToVideoPixelFormat(frame->pixel_format()), src_size,
+              {base::checked_cast<size_t>(src_stride)});
+      if (layout) {
+        src_frame = media::VideoFrame::WrapExternalDataWithLayout(
+            *layout, gfx::Rect(src_size), src_size, src_data,
+            base::TimeDelta());
+      }
+    }
+
+    if (src_frame) {
+      media::EncoderStatus status =
+          video_frame_converter_.ConvertAndScale(*src_frame, *dest_frame);
+      if (!status.is_ok()) {
+        DLOG(ERROR) << "ConvertAndScale failed: " << status.message();
+      }
+    }
+  }
+
+  // Set color space correctly.
+  gfx::ColorSpace frame_color_space;
+  if (!frame->icc_profile().empty()) {
+    if (auto color_profile =
+            skia::ColorProfile::Make(base::as_byte_span(frame->icc_profile()))) {
+      frame_color_space =
+          gfx::ColorSpace(color_profile->GetSkColorSpace().get());
+    }
+    // Conversion ARGB->I420 will switch the color space.
+    frame_color_space = frame_color_space.GetWithMatrixAndRange(
+        gfx::ColorSpace::MatrixID::SMPTE170M,
+        gfx::ColorSpace::RangeID::LIMITED);
+  } else {
+    frame_color_space = dest_frame->ColorSpace();
+  }
+
+  // Note: `metadata` is only populated for "additional fields" here since
+  // OnIncomingCapturedBufferExt() takes color space and several other
+  // video frame properties as explicit, separate parameters.
+  media::VideoFrameMetadata metadata;
+  metadata.capture.source_size =
+      gfx::Size(frame->size().width(), frame->size().height());
+  metadata.device_scale_factor = frame->device_scale_factor();
+
+  // Explicitly reset dest_frame and buffer_access before moving buffer to
+  // avoid dangling pointers.
+  dest_frame.reset();
+  buffer_access.reset();
+
+  client_->OnIncomingCapturedBufferExt(
+      std::move(buffer),
+      media::VideoCaptureFormat(
+          gfx::Size(output_size.width(), output_size.height()),
+          requested_frame_rate_, media::PIXEL_FORMAT_I420),
+      frame_color_space, now, now - first_ref_time_, std::nullopt,
+      gfx::Rect(output_size.width(), output_size.height()), metadata);
+
+  ScheduleNextCaptureFrame();
+}
+
+void DesktopCaptureDevice::Core::OnCaptureResultLegacy(
+    const bool frame_is_refresh,
+    std::unique_ptr<webrtc::DesktopFrame> frame) {
   // If the frame size has changed, drop the output frame (if any), and
   // determine the new output size.
-  if (!last_frame_size_.equals(frame->size())) {
+  if (!legacy_last_frame_size_.equals(frame->size())) {
     output_frame_.reset();
     resolution_chooser_.SetSourceSize(
         gfx::Size(frame->size().width(), frame->size().height()));
-    last_frame_size_ = frame->size();
+    legacy_last_frame_size_ = frame->size();
   }
   // Align to 2x2 pixel boundaries, as required by OnIncomingCapturedData() so
   // it can convert the frame to I420 format.
@@ -614,10 +944,7 @@ void DesktopCaptureDevice::Core::OnCaptureResult(
   VLOG(2) << __func__ << " [output_size=(" << output_size.width() << "x"
           << output_size.height() << ")]";
 
-  size_t output_bytes = output_size.width() * output_size.height() *
-                        webrtc::DesktopFrame::kBytesPerPixel;
-  const uint8_t* output_data = nullptr;
-  webrtc::FourCC output_format = frame->pixel_format();
+  webrtc::DesktopFrame* returned_frame = nullptr;
 
   if (frame->size().width() <= 1 || frame->size().height() <= 1) {
     // On OSX We receive a 1x1 frame when the shared window is minimized. It
@@ -634,6 +961,7 @@ void DesktopCaptureDevice::Core::OnCaptureResult(
       output_frame_->SetFrameDataToBlack();
       output_frame_is_black_ = true;
     }
+    returned_frame = output_frame_.get();
   } else {
     // Scaling frame with odd dimensions to even dimensions will cause
     // blurring. See https://crbug.com/737278.
@@ -649,8 +977,8 @@ void DesktopCaptureDevice::Core::OnCaptureResult(
           std::move(frame),
           webrtc::DesktopRect::MakeWH(frame_width & ~1, frame_height & ~1));
     }
-    DCHECK(frame);
-    DCHECK(!frame->size().is_empty());
+    CHECK(frame, base::NotFatalUntil::M160);
+    CHECK(!frame->size().is_empty(), base::NotFatalUntil::M160);
 
     if (!frame->size().equals(output_size)) {
       VLOG(2) << "  Downscaling: frame->size=(" << frame->size().width() << "x"
@@ -666,7 +994,8 @@ void DesktopCaptureDevice::Core::OnCaptureResult(
         output_frame_ = std::make_unique<webrtc::BasicDesktopFrame>(
             output_size, webrtc::FOURCC_I420);
       }
-      DCHECK(output_frame_->size().equals(output_size));
+      CHECK(output_frame_->size().equals(output_size),
+            base::NotFatalUntil::M160);
 
       const int temp_width_y = frame->size().width();
       const int temp_height_y = frame->size().height();
@@ -768,8 +1097,7 @@ void DesktopCaptureDevice::Core::OnCaptureResult(
                         output_stride_v, output_rect.width(),
                         output_rect.height(), libyuv::kFilterBox);
 
-      output_data = output_frame_->data();
-      output_format = output_frame_->pixel_format();
+      returned_frame = output_frame_.get();
       output_frame_is_black_ = false;
     } else if (IsFrameUnpackedOrInverted(frame.get())) {
       // If |frame| is not packed top-to-bottom then create a packed
@@ -783,23 +1111,32 @@ void DesktopCaptureDevice::Core::OnCaptureResult(
       output_frame_->CopyPixelsFrom(
           *frame, webrtc::DesktopVector(),
           webrtc::DesktopRect::MakeSize(frame->size()));
-      output_data = output_frame_->data();
-      output_format = output_frame_->pixel_format();
+      returned_frame = output_frame_.get();
       output_frame_is_black_ = false;
     } else {
       // If the captured frame matches the output size, we can return the pixel
       // data directly.
-      output_data = frame->data();
-      output_format = frame->pixel_format();
+      returned_frame = frame.get();
       output_frame_is_black_ = false;
     }
   }
 
+  CHECK(returned_frame);
+  const webrtc::FourCC output_format = returned_frame->pixel_format();
+  // SAFETY: DesktopFrame is backed by a contiguous buffer of stride * height
+  // bytes.
+  base::span<const uint8_t> output_data = UNSAFE_BUFFERS(base::span(
+      returned_frame->data(),
+      base::CheckMul(returned_frame->stride(), returned_frame->size().height())
+          .ValueOrDie<size_t>()));
+
   gfx::ColorSpace frame_color_space;
   if (!frame->icc_profile().empty()) {
-    gfx::ICCProfile icc_profile = gfx::ICCProfile::FromData(
-        frame->icc_profile().data(), frame->icc_profile().size());
-    frame_color_space = icc_profile.GetColorSpace();
+    if (auto color_profile =
+            skia::ColorProfile::Make(base::as_byte_span(frame->icc_profile()))) {
+      frame_color_space =
+          gfx::ColorSpace(color_profile->GetSkColorSpace().get());
+    }
     if (frame->pixel_format() != output_format &&
         output_format == webrtc::FOURCC_I420) {
       // Conversion ARGB->I420 will switch the color space.
@@ -816,12 +1153,12 @@ void DesktopCaptureDevice::Core::OnCaptureResult(
   // This passes the information to the frame metadata for screen and non-chrome
   // window captures.
   media::VideoFrameMetadata metadata;
-  metadata.source_size =
+  metadata.capture.source_size =
       gfx::Size(frame->size().width(), frame->size().height());
   metadata.device_scale_factor = frame->device_scale_factor();
 
   client_->OnIncomingCapturedData(
-      output_data, output_bytes,
+      output_data,
       media::VideoCaptureFormat(
           gfx::Size(output_size.width(), output_size.height()),
           requested_frame_rate_, FourCCToVideoPixelFormat(output_format)),
@@ -832,8 +1169,151 @@ void DesktopCaptureDevice::Core::OnCaptureResult(
   ScheduleNextCaptureFrame();
 }
 
+DesktopCaptureDevice::Core::TextureDeliveryResult
+DesktopCaptureDevice::Core::DeliverTextureToClient(
+    const webrtc::DesktopFrame* frame) {
+  CHECK(frame->texture(), base::NotFatalUntil::M160);
+  TRACE_EVENT0(TRACE_DISABLED_BY_DEFAULT("video_and_image_capture"),
+               "DesktopCaptureDevice::DeliverTextureToClient");
+
+  // Check if the active GPU adapter LUID has changed (e.g. after GPU process
+  // crash). The WGC capturer's D3D11 device (and thus all its textures) is
+  // bound to the adapter that was active at creation time. If the active
+  // adapter changes mid-capture, the textures are no longer usable by the
+  // new GPU process.
+#if BUILDFLAG(IS_WIN)
+  if (GpuDataManager::Initialized()) {
+    auto current_luid =
+        GpuDataManager::GetInstance()->GetGPUInfo().active_gpu().luid;
+    if (current_luid != active_gpu_luid_) {
+      LOG(WARNING) << "Active GPU LUID changed, texture is on wrong adapter.";
+      sii_.reset();
+      sii_state_ = SharedImageInterfaceState::kFailed;
+      return TextureDeliveryResult::kFailed;
+    }
+  }
+#endif
+
+  if (sii_state_ == SharedImageInterfaceState::kNotRequested) {
+    RequestSharedImageInterface();
+    return TextureDeliveryResult::kNotReady;
+  }
+  if (sii_state_ == SharedImageInterfaceState::kPending) {
+    return TextureDeliveryResult::kNotReady;
+  }
+  if (sii_state_ == SharedImageInterfaceState::kFailed || !sii_ ||
+      sii_->IsLost()) {
+    LOG(ERROR) << "SharedImageInterface is unavailable or lost.";
+    sii_.reset();
+    sii_state_ = SharedImageInterfaceState::kFailed;
+    return TextureDeliveryResult::kFailed;
+  }
+
+  gfx::Size texture_size(frame->size().width(), frame->size().height());
+
+  CHECK_EQ(frame->pixel_format(), webrtc::FOURCC_ARGB,
+           base::NotFatalUntil::M160);
+  media::VideoPixelFormat pixel_format = media::PIXEL_FORMAT_ARGB;
+
+  auto gmb_handle = CreateGmbHandleFromTexture(frame);
+  if (!gmb_handle.has_value()) {
+    return TextureDeliveryResult::kFailed;
+  }
+
+  auto si_format = media::VideoPixelFormatToSharedImageFormat(pixel_format);
+  if (!si_format.has_value()) {
+    LOG(ERROR) << "Unsupported pixel format for shared image.";
+    return TextureDeliveryResult::kFailed;
+  }
+
+  constexpr auto kSharedImageUsage =
+      gpu::SHARED_IMAGE_USAGE_DISPLAY_READ | gpu::SHARED_IMAGE_USAGE_SCANOUT |
+      gpu::SHARED_IMAGE_USAGE_RASTER_READ |
+      gpu::SHARED_IMAGE_USAGE_VIDEO_ENCODE_ACCELERATOR;
+  auto shared_image = sii_->CreateSharedImage(
+      {*si_format, texture_size, gfx::ColorSpace(),
+       gpu::SharedImageUsageSet(kSharedImageUsage), "DesktopCaptureDevice"},
+      std::move(*gmb_handle));
+  if (!shared_image) {
+    LOG(ERROR) << "Failed to create shared image.";
+    return TextureDeliveryResult::kFailed;
+  }
+
+  // Trigger sync token verification on the capture thread by calling Export().
+  // This ensures downstream Export() calls (e.g. in
+  // SharedImageBufferTracker::GetVideoBufferHandle()) see a verified token
+  // and do not trigger a synchronous IPC.
+  shared_image->Export();
+
+  base::TimeTicks now = NowTicks();
+  if (first_ref_time_.is_null()) {
+    first_ref_time_ = now;
+  }
+
+  // Update the resolution chooser with the source size so it can compute the
+  // target output size based on constraints.
+  const gfx::Size frame_size(frame->size().width(), frame->size().height());
+  if (last_frame_size_ != frame_size) {
+    resolution_chooser_.SetSourceSize(frame_size);
+    last_frame_size_ = frame_size;
+  }
+
+  // Use the resolution chooser's capture size as natural_size so that
+  // downstream consumers (e.g. video encoder) can scale the texture to the
+  // target resolution on the GPU.
+  gfx::Size natural_size = resolution_chooser_.capture_size();
+  if (natural_size.IsEmpty()) {
+    natural_size = texture_size;
+  }
+
+  client_->OnIncomingCapturedImage(
+      std::move(shared_image),
+      media::VideoCaptureFormat(texture_size, requested_frame_rate_,
+                                pixel_format),
+      0 /* clockwise_rotation */, now, now - first_ref_time_,
+      /*capture_begin_timestamp=*/std::nullopt, natural_size,
+      media::VideoFrameMetadata());
+  return TextureDeliveryResult::kDelivered;
+}
+
+void DesktopCaptureDevice::Core::RequestSharedImageInterface() {
+  CHECK(task_runner_->BelongsToCurrentThread(), base::NotFatalUntil::M160);
+  if (sii_state_ != SharedImageInterfaceState::kNotRequested) {
+    return;
+  }
+
+  sii_state_ = SharedImageInterfaceState::kPending;
+  auto getter = sii_getter_for_testing_
+                    ? std::move(sii_getter_for_testing_)
+                    : base::BindOnce(&CreateSharedImageInterfaceOnUIThread);
+  GetUIThreadTaskRunner({})->PostTaskAndReplyWithResult(
+      FROM_HERE, std::move(getter),
+      base::BindOnce(&Core::OnSharedImageInterfaceCreated, GetWeakPtr()));
+}
+
+void DesktopCaptureDevice::Core::OnSharedImageInterfaceCreated(
+    scoped_refptr<gpu::SharedImageInterface> sii) {
+  CHECK(task_runner_->BelongsToCurrentThread(), base::NotFatalUntil::M160);
+  if (sii_state_ == SharedImageInterfaceState::kFailed) {
+    // A permanent failure (e.g. GPU adapter LUID change) occurred while the
+    // UI-thread request was in flight.
+    return;
+  }
+  CHECK_EQ(sii_state_, SharedImageInterfaceState::kPending);
+  if (!sii || sii->IsLost()) {
+    sii_state_ = SharedImageInterfaceState::kFailed;
+    return;
+  }
+  sii_ = std::move(sii);
+  sii_state_ = SharedImageInterfaceState::kReady;
+
+  if (!capture_in_progress_ && !refresh_in_progress_) {
+    CaptureFrame(/*is_refresh_frame=*/true);
+  }
+}
+
 void DesktopCaptureDevice::Core::OnCaptureTimer() {
-  DCHECK(task_runner_->BelongsToCurrentThread());
+  CHECK(task_runner_->BelongsToCurrentThread(), base::NotFatalUntil::M160);
 
   if (!client_)
     return;
@@ -842,8 +1322,8 @@ void DesktopCaptureDevice::Core::OnCaptureTimer() {
 }
 
 void DesktopCaptureDevice::Core::CaptureFrame(bool is_refresh_frame) {
-  DCHECK(task_runner_->BelongsToCurrentThread());
-  DCHECK(!capture_in_progress_);
+  CHECK(task_runner_->BelongsToCurrentThread(), base::NotFatalUntil::M160);
+  CHECK(!capture_in_progress_, base::NotFatalUntil::M160);
   TRACE_EVENT1("webrtc", __func__, "is_refresh_frame", is_refresh_frame);
   VLOG(2) << __func__ << "(is_refresh_frame=" << is_refresh_frame << ")";
   LogDesktopCaptureFrameIsRefresh(capturer_type_, is_refresh_frame);
@@ -889,7 +1369,7 @@ void DesktopCaptureDevice::Core::CaptureFrame(bool is_refresh_frame) {
 
 void DesktopCaptureDevice::Core::ScheduleNextCaptureFrame() {
   // Make sure CaptureFrame() was called at least once before.
-  DCHECK(!capture_start_time_.is_null());
+  CHECK(!capture_start_time_.is_null(), base::NotFatalUntil::M160);
 
   base::TimeDelta last_capture_duration = NowTicks() - capture_start_time_;
   VLOG(2) << __func__ << " [last_capture_duration="
@@ -955,39 +1435,57 @@ std::unique_ptr<media::VideoCaptureDevice> DesktopCaptureDevice::Create(
   // set to true. GDI does not use this option.
   options.set_prefer_cursor_embedded(true);
 
+#if defined(RTC_ENABLE_WIN_WGC)
   if (IsWgcEnabledForScreenCapture()) {
     options.set_allow_wgc_screen_capturer(true);
-
-    // 0Hz support is enabled for WGC window capture but disabled by default for
-    // screen capture through the `kWebRtcAllowWgcScreenZeroHz` feature flag.
-    // When 0Hz is enabled, the WGC capturer will compare the pixel values of
-    // the new frame and the previous frame and update the DesktopRegion part of
-    // the frame to reflect if the content has changed or not.
-    // DesktopFrame::updated_region() will be empty if nothing has changed and
-    // contain one (damage) region corresponding to the complete screen or
-    // window being captured if any change is detected.
+    // 0Hz support is enabled for WGC window capture and screen capture (on
+    // compatible OS versions). When 0Hz is enabled, the WGC capturer will
+    // compare the pixel values of the new frame and the previous frame and
+    // update the DesktopRegion part of the frame to reflect if the content has
+    // changed or not. DesktopFrame::updated_region() will be empty if nothing
+    // has changed and contain one (damage) region corresponding to the complete
+    // screen or window being captured if any change is detected.
     if (source.type == DesktopMediaID::TYPE_SCREEN) {
-      options.set_allow_wgc_zero_hertz(IsWgcZeroHzEnabledForScreenCapture());
+      options.set_allow_wgc_zero_hertz(true);
     }
   }
   options.set_allow_wgc_window_capturer(true);
+  options.set_allow_fallback_for_wgc_window_capturer(
+      base::FeatureList::IsEnabled(features::kWebRtcWgcWindowCroppingFallback));
   if (source.type == DesktopMediaID::TYPE_WINDOW) {
     options.set_allow_wgc_zero_hertz(true);
   }
+  options.set_allow_wgc_using_texture(
+      base::FeatureList::IsEnabled(features::kWebRtcAllowWgcUsingTexture));
 
   options.set_wgc_require_border(
       base::FeatureList::IsEnabled(features::kWebRtcWgcRequireBorder));
 
+  // Set the GPU adapter LUID so the WGC capturer creates its D3D11 device on
+  // the same adapter as the GPU process. This is required for DXGI shared
+  // handle interop in texture capture mode.
+  if (GpuDataManager::Initialized()) {
+    auto luid = GpuDataManager::GetInstance()->GetGPUInfo().active_gpu().luid;
+    options.set_d3d_device_luid({luid.LowPart, luid.HighPart});
+  }
+#endif
+
   std::ostringstream string_stream;
   string_stream << "DesktopCaptureOptions: options={prefer_cursor_embedded: "
-                << options.prefer_cursor_embedded()
-                << ", allow_wgc_screen_capturer: "
+                << options.prefer_cursor_embedded();
+#if defined(RTC_ENABLE_WIN_WGC)
+  string_stream << ", allow_wgc_screen_capturer: "
                 << options.allow_wgc_screen_capturer()
                 << ", allow_wgc_window_capturer: "
                 << options.allow_wgc_window_capturer()
                 << ", allow_wgc_zero_hertz: " << options.allow_wgc_zero_hertz()
                 << ", wgc_require_border: " << options.wgc_require_border()
-                << "}";
+                << ", allow_fallback_for_wgc_window_capturer: "
+                << options.allow_fallback_for_wgc_window_capturer()
+                << ", allow_wgc_using_texture: "
+                << options.allow_wgc_using_texture();
+#endif
+  string_stream << "}";
   VLOG(1) << string_stream.str();
   if (device_client) {
     device_client->OnLog(string_stream.str());
@@ -1048,6 +1546,15 @@ std::unique_ptr<media::VideoCaptureDevice> DesktopCaptureDevice::Create(
   if (capturer)
     result.reset(new DesktopCaptureDevice(std::move(capturer), source.type));
 
+#if defined(RTC_ENABLE_WIN_WGC)
+  // Pass the LUID to Core so it can detect adapter changes during capture.
+  if (result) {
+    auto luid = options.d3d_device_luid();
+    static_cast<DesktopCaptureDevice*>(result.get())
+        ->core_->SetGpuLuid({luid.LowPart, luid.HighPart});
+  }
+#endif
+
   return result;
 }
 
@@ -1087,14 +1594,12 @@ void DesktopCaptureDevice::RequestRefreshFrame() {
       base::BindOnce(&Core::RequestRefreshFrame, core_->GetWeakPtr()));
 }
 
-void DesktopCaptureDevice::SetNotificationWindowId(
-    gfx::NativeViewId window_id) {
-  // This may be called after the capturer has been stopped.
-  if (!core_)
+void DesktopCaptureDevice::InvalidateBuffers() {
+  if (!core_) {
     return;
+  }
   thread_.task_runner()->PostTask(
-      FROM_HERE, base::BindOnce(&Core::SetNotificationWindowId,
-                                core_->GetWeakPtr(), window_id));
+      FROM_HERE, base::BindOnce(&Core::InvalidateBuffers, core_->GetWeakPtr()));
 }
 
 DesktopCaptureDevice::DesktopCaptureDevice(
@@ -1104,16 +1609,6 @@ DesktopCaptureDevice::DesktopCaptureDevice(
   DVLOG(1) << __func__ << "(type=" << DesktopMediaTypeToString(type) << ")";
 
   bool zero_hertz_is_supported = true;
-#if BUILDFLAG(IS_WIN)
-  // On Windows, 0Hz might be disabled for screen capture when using the
-  // Windows.Graphics.Capture (WGC) API.  See comment in
-  // `DesktopCaptureDevice::Create()` above for details.
-  if (IsWgcEnabledForScreenCapture()) {
-    zero_hertz_is_supported = IsWgcZeroHzEnabledForScreenCapture();
-  }
-  VLOG(1) << __func__ << " [zero_hertz_is_supported=" << zero_hertz_is_supported
-          << "]";
-#endif
 
 #if BUILDFLAG(IS_ANDROID)
   thread_.Start();
@@ -1136,5 +1631,28 @@ void DesktopCaptureDevice::SetMockTimeForTesting(
     const base::TickClock* tick_clock) {
   core_->SetMockTimeForTesting(task_runner, tick_clock);  // IN-TEST
 }
+
+void DesktopCaptureDevice::SetSharedImageInterfaceGetterForTesting(
+    SharedImageInterfaceGetter getter) {
+  thread_.task_runner()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&Core::SetSharedImageInterfaceGetterForTesting,  // IN-TEST
+                     core_->GetWeakPtr(), std::move(getter)));
+}
+
+void DesktopCaptureDevice::SetWakeLockForTesting(
+    mojo::PendingRemote<device::mojom::WakeLock> wake_lock) {
+  thread_.task_runner()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&Core::SetWakeLockForTesting,  // IN-TEST
+                     core_->GetWeakPtr(), std::move(wake_lock)));
+}
+
+#if BUILDFLAG(IS_WIN)
+void DesktopCaptureDevice::SetGpuLuidForTesting(CHROME_LUID luid) {
+  thread_.task_runner()->PostTask(
+      FROM_HERE, base::BindOnce(&Core::SetGpuLuid, core_->GetWeakPtr(), luid));
+}
+#endif
 
 }  // namespace content

@@ -9,28 +9,57 @@
 #include <string>
 
 #include "base/auto_reset.h"
-#include "base/callback_list.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
-#include "base/no_destructor.h"
 #include "base/time/time.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
-#include "chrome/browser/profiles/profile_keyed_service_factory.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
+#include "chrome/browser/ui/views/profiles/avatar_toolbar_button_types.h"
+#include "chrome/browser/ui/views/toolbar/avatar_toolbar_button_interface.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
+#include "components/subscription_eligibility/subscription_eligibility_service.h"
 #include "google_apis/gaia/gaia_id.h"
 #include "ui/base/models/image_model.h"
+#include "ui/gfx/geometry/insets.h"
 
-class Browser;
+class BrowserWindowInterface;
 class Profile;
-class AvatarToolbarButton;
-enum class AvatarDelayType;
 
 namespace ui {
 class ColorProvider;
 }
 
 class StateObserver;
+
+// States of the button ordered in priority of getting displayed.
+// The order of those values is used with the `StateManager` to make sure the
+// active state with the highest priority is shown.
+// The lower the value of the enum, the higher the priority.
+enum class AvatarToolbarButtonState {
+  kGuestSession,
+  kIncognitoProfile,
+  kEnterpriseIsolatedProfile,
+  kExplicitTextShowing,
+  kOnSignin,
+  kShowIdentityName,
+  kSigninPending,
+  kSyncPaused,
+  kUpgradeClientError,
+  kPassphraseError,
+  kBookmarksLimitExceeded,
+  // Catch-all for remaining errors in sync-the-feature or sync-the-transport
+  // (this includes Trusted Vault locked Sync error).
+  kSyncError,
+  kPasskeysLockedError,
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+  // Any promo presented through expanding the button. This includes any promo
+  // listed in `signin::ProfileMenuAvatarButtonPromoInfo::Type`.
+  kPromo,
+#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
+  // Includes Work and School.
+  kManagement,
+  kNormal
+};
 
 // Provides the information needed to display a specific button state.
 // This class provides a default implementation for button appearance/behavior,
@@ -47,7 +76,14 @@ class StateProvider {
   // Consider overriding `Init()` if you need to add a potential code to
   // `RequestUpdate()`. The init method will be
   // called right after all the main states are created.
-  explicit StateProvider(Profile* profile, StateObserver* state_observer);
+  // `should_consider_avatar_ring` specifies if this state may display
+  // the linear gradient ring to eligible users (subject to other conditions).
+  // The default behavior is to show it, but some error states that manipulate
+  // the avatar (e.g. they add a dotted ring around it) should set this to
+  // false.
+  explicit StateProvider(Profile* profile,
+                         StateObserver* state_observer,
+                         bool should_consider_avatar_ring);
 
   virtual ~StateProvider();
 
@@ -76,10 +112,14 @@ class StateProvider {
       const ui::ColorProvider& color_provider) const;
 
   // Returns the avatar icon and its type.
+  // Note: If you are overriding this method to show a custom icon that
+  // doesn't support the avatar ring, make sure to pass `false` for
+  // `should_consider_avatar_ring` in the constructor.
   virtual std::pair<ui::ImageModel, AvatarIconType> GetAvatarIcon(
       int icon_size,
       SkColor /*icon_color*/,
       const ui::ColorProvider& color_provider) const;
+
 
   // Returns the tooltip text of the avatar button.
   virtual std::u16string GetAvatarTooltipText() const;
@@ -94,15 +134,40 @@ class StateProvider {
   // Returns the accessibility label of the button.
   virtual std::optional<std::u16string> GetAccessibilityLabel() const;
 
+  // Action run when the button is pressed. `keep_anchor_visible` keeps the
+  // button from being hidden (e.g., due to WebUI toolbar overflow) while alive.
+  // Actions that show a bubble anchored to the avatar button should keep it
+  // alive while that bubble is open; otherwise it should be destroyed.
+  using ButtonAction = base::RepeatingCallback<void(
+      bool is_source_accelerator,
+      base::ScopedClosureRunner keep_anchor_visible)>;
+
   // Returns the action to be used when the button is pressed. This is used to
   // override the default action of the button (defined by
   // `AvatarToolbarButtonDelegate`) when it is pressed.
-  virtual std::optional<base::RepeatingCallback<void(bool)>>
-  GetButtonActionOverride();
+  virtual std::optional<ButtonAction> GetButtonActionOverride();
+
+  virtual void OnButtonPressed();
+  virtual void OnIconUpdated();
+  virtual void OnMouseExited();
+  virtual void OnBlur();
+  virtual void OnIPHPromoChanged(bool has_promo);
+
+  virtual void OnButtonStateChanged(
+      std::optional<AvatarToolbarButtonState> old_state,
+      AvatarToolbarButtonState new_state);
 
   // Clears the state (makes it inactive). Should be used only for testing
   // purposes.
   virtual void ClearForTesting();
+
+  // Returns whether we should show the avatar ring.
+  bool ShouldShowGradientAvatarRing() const;
+
+  // Returns the layout insets for the button.
+  virtual gfx::Insets GetLayoutInsets(int total_size,
+                                      int avatar_size,
+                                      bool is_label_visible) const;
 
  protected:
   // This update request will attempt to update the text shown on the button.
@@ -117,6 +182,7 @@ class StateProvider {
  private:
   const raw_ref<Profile> profile_;
   const raw_ref<StateObserver> state_observer_;
+  const bool should_consider_avatar_ring_;
 };
 
 class StateObserver {
@@ -139,36 +205,11 @@ class StateObserver {
 class AvatarToolbarButtonStateManager
     : public StateObserver,
       public signin::IdentityManager::Observer,
-      public ProfileAttributesStorage::Observer {
+      public ProfileAttributesStorage::Observer,
+      public subscription_eligibility::SubscriptionEligibilityService::
+          Observer {
  public:
-  // States of the button ordered in priority of getting displayed.
-  // The order of those values is used with the `StateManager` to make sure the
-  // active state with the highest priority is shown.
-  // The lower the value of the enum, the higher the priority.
-  enum class ButtonState {
-    kGuestSession,
-    kIncognitoProfile,
-    kExplicitTextShowing,
-    kOnSignin,
-    kShowIdentityName,
-    kSigninPending,
-    kSyncPaused,
-    kUpgradeClientError,
-    kPassphraseError,
-    kBookmarksLimitExceeded,
-    // Catch-all for remaining errors in sync-the-feature or sync-the-transport
-    // (this includes Trusted Vault locked Sync error).
-    kSyncError,
-    kPasskeysLockedError,
-#if BUILDFLAG(ENABLE_DICE_SUPPORT)
-    // Any promo presented through expanding the button. This includes any promo
-    // listed in `signin::ProfileMenuAvatarButtonPromoInfo::Type`.
-    kPromo,
-#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
-    // Includes Work and School.
-    kManagement,
-    kNormal
-  };
+  using ButtonState = AvatarToolbarButtonState;
 
   // Observer is used to observe changes in the active button state.
   //
@@ -180,22 +221,41 @@ class AvatarToolbarButtonStateManager
     // Called by `StateManager` when the active button state changes.
     // `old_state` will be `std::nullopt` if there was no active state before
     // (i.e. initialization).
-    virtual void OnButtonStateChanged(std::optional<ButtonState> old_state,
-                                      ButtonState new_state) = 0;
+    virtual void OnButtonStateChanged(
+        std::optional<AvatarToolbarButtonState> old_state,
+        ButtonState new_state) = 0;
 
     virtual ~Observer() = default;
   };
 
   explicit AvatarToolbarButtonStateManager(
-      AvatarToolbarButton& avatar_toolbar_button,
-      Browser* browser);
+      AvatarToolbarButtonInterface& avatar_control,
+      BrowserWindowInterface* browser);
   ~AvatarToolbarButtonStateManager() override;
 
   // This needs to be separated from the constructor since it might call
   // updates, which will try to access the `StateManager`.
   void InitializeStates();
 
+  BrowserWindowInterface* browser() const { return browser_; }
+
+  // Returns the active state provider. This is guaranteed to be non-null after
+  // initialization.
   StateProvider* GetActiveStateProvider() const;
+  ::AvatarToolbarButtonState GetActiveState() const;
+
+  // Methods to register or remove observers of the button.
+  void AddObserver(AvatarToolbarButtonInterface::Observer* observer);
+  void RemoveObserver(AvatarToolbarButtonInterface::Observer* observer);
+
+  // Methods to register observers of the button state.
+  void RegisterObserver(Observer* observer);
+
+  void NotifyMouseExited();
+  void NotifyBlur();
+  void NotifyButtonPressed();
+  void NotifyIconUpdated();
+  void NotifyIPHPromoChanged(bool has_promo);
 
   // Special setter for the explicit state as it is controlled externally.
   base::ScopedClosureRunner SetExplicitState(
@@ -207,10 +267,30 @@ class AvatarToolbarButtonStateManager
   // Returns whether the explicit state is set.
   bool HasExplicitButtonState() const;
 
+  // Returns the layout insets for the button based on the active state.
+  gfx::Insets GetLayoutInsets(int total_size,
+                              int avatar_size,
+                              bool is_label_visible) const;
+
+  // Shared button press logic. Callers should make the button visible first,
+  // where possible. `keep_anchor_visible` keeps the button from being hidden
+  // (e.g., due to WebUI toolbar overflow) while alive. It is passed along to
+  // whatever action is taken, which will keep it alive as long as it shows a
+  // bubble anchored to the button.
+  void HandleButtonPressed(bool is_source_accelerator,
+                           base::ScopedClosureRunner keep_anchor_visible);
+
+  void MaybeShowExplicitBrowserSigninPreferenceRememberedIPH(
+      const AccountInfo& account_info);
+
+  // Shared accessibility logic. Returns the name and description.
+  std::pair<std::u16string, std::u16string> GetAccessibilityLabels(
+      std::u16string_view button_text) const;
+
   // Testing functions: check `AvatarToolbarButton` equivalent functions.
   [[nodiscard]] static base::AutoReset<std::optional<base::TimeDelta>>
   CreateScopedInfiniteDelayOverrideForTesting(AvatarDelayType delay_type);
-  void ClearActiveStateForTesting();
+
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
   [[nodiscard]] static base::AutoReset<std::optional<base::TimeDelta>>
   CreateScopedZeroDelayOverrideSigninPendingTextForTesting();
@@ -218,15 +298,11 @@ class AvatarToolbarButtonStateManager
   // WARNING: Check `AvatarToolbarButton::ForceShowingPromoForTesting()` before
   // using.
   void ForceShowingPromoForTesting();
-
-  // Returns whether the delay timer was running or not.
-  // Stops the timer if it is running.
-  bool GetStateAndFireSignedOutTriggerDelayTimerForTesting();
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
  private:
   // Creates all main states and attach listeners.
-  void CreateStatesAndListeners(Browser* browser);
+  void CreateStatesAndListeners(BrowserWindowInterface* browser);
 
   // StateObserver:
   void OnStateProviderUpdateRequest(StateProvider* requesting_state) override;
@@ -235,8 +311,8 @@ class AvatarToolbarButtonStateManager
   // Multiple states could be active at the same time.
   void ComputeButtonActiveState();
 
-  // `AvatarToolbarButton::UpdateIcon()` will notify observers, the
-  // `ShowIdentityNameStateProvider` being one of the observers.
+  // `AvatarToolbarButtonInterface::UpdateIcon()` will notify observers,
+  // the `ShowIdentityNameStateProvider` being one of the observers.
   void UpdateButtonIcon();
 
   void UpdateButtonText();
@@ -245,6 +321,9 @@ class AvatarToolbarButtonStateManager
   // state transitions update all of the button properties. Consider adding a
   // filter if this is impacting performance.
   void UpdateAvatarButton();
+
+  // subscription_eligibility::SubscriptionEligibilityService::Observer:
+  void OnAiSubscriptionTierUpdated(int32_t new_subscription_tier) override;
 
   // signin::IdentityManager::Observer:
   void OnIdentityManagerShutdown(signin::IdentityManager*) override;
@@ -258,6 +337,9 @@ class AvatarToolbarButtonStateManager
 
   void OnExtendedAccountInfoRemoved(const AccountInfo&) override;
 
+  void OnPrimaryAccountChanged(
+      const signin::PrimaryAccountChangeEvent& event_details) override;
+
   //  ProfileAttributesStorage::Observer:
   void OnProfileAvatarChanged(const base::FilePath&) override;
 
@@ -266,13 +348,24 @@ class AvatarToolbarButtonStateManager
   void OnProfileNameChanged(const base::FilePath&,
                             const std::u16string&) override;
 
+  base::ObserverList<
+      AvatarToolbarButtonInterface::Observer,
+      /*check_empty=*/true,
+      base::ObserverListReentrancyPolicy::kAllowReentrancyUntriaged>
+      observer_list_;
+
   base::flat_map<ButtonState, std::unique_ptr<StateProvider>> states_;
-  raw_ref<AvatarToolbarButton> avatar_toolbar_button_;
+  raw_ref<AvatarToolbarButtonInterface> avatar_control_;
+  const raw_ptr<BrowserWindowInterface> browser_;
 
   // Active state per the last request to `ComputeButtonActiveState()`.
   // Pointer to the active element of `states_` with the highest priority.
   raw_ptr<std::pair<ButtonState, std::unique_ptr<StateProvider>>>
       current_active_state_pair_ = nullptr;
+
+  bool is_updating_ = false;
+  bool is_initializing_ = false;
+  bool was_update_requested_ = false;
 
   base::ScopedObservation<signin::IdentityManager,
                           signin::IdentityManager::Observer>
@@ -280,10 +373,21 @@ class AvatarToolbarButtonStateManager
   base::ScopedObservation<ProfileAttributesStorage,
                           ProfileAttributesStorage::Observer>
       profile_observation_{this};
+  base::ScopedObservation<
+      subscription_eligibility::SubscriptionEligibilityService,
+      subscription_eligibility::SubscriptionEligibilityService::Observer>
+      subscription_service_observation_{this};
 
   const raw_ref<Profile> profile_;
 
+  // Gaia Id of the account that was signed in from having it's choice
+  // remembered following a web sign-in event but waiting for the available
+  // account information to be fetched in order to show the sign in IPH.
+  GaiaId gaia_id_for_signin_choice_remembered_;
+
   std::vector<raw_ref<Observer>> state_manager_observers_;
+
+  base::WeakPtrFactory<AvatarToolbarButtonStateManager> weak_ptr_factory_{this};
 };
 
 void SigninDetectionServiceFactoryEnsureFactoryBuilt();

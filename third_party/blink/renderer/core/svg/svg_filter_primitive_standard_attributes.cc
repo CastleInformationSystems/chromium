@@ -21,8 +21,10 @@
 
 #include "third_party/blink/renderer/core/svg/svg_filter_primitive_standard_attributes.h"
 
+#include "third_party/blink/renderer/core/css/properties/longhand.h"
 #include "third_party/blink/renderer/core/layout/svg/layout_svg_filter_primitive.h"
 #include "third_party/blink/renderer/core/layout/svg/layout_svg_resource_container.h"
+#include "third_party/blink/renderer/core/style/computed_style.h"
 #include "third_party/blink/renderer/core/svg/graphics/filters/svg_filter_builder.h"
 #include "third_party/blink/renderer/core/svg/svg_animated_length.h"
 #include "third_party/blink/renderer/core/svg/svg_animated_string.h"
@@ -82,13 +84,51 @@ bool SVGFilterPrimitiveStandardAttributes::SetFilterEffectAttribute(
   DCHECK(attr_name == svg_names::kColorInterpolationFiltersAttr);
   DCHECK(GetLayoutObject());
   EColorInterpolation color_interpolation =
-      GetLayoutObject()->StyleRef().ColorInterpolationFilters();
+      GetLayoutObject()->Style().ColorInterpolationFilters();
   InterpolationSpace resolved_interpolation_space =
       SVGFilterBuilder::ResolveInterpolationSpace(color_interpolation);
   if (resolved_interpolation_space == effect->OperatingInterpolationSpace())
     return false;
   effect->SetOperatingInterpolationSpace(resolved_interpolation_space);
   return true;
+}
+
+bool SVGFilterPrimitiveStandardAttributes::StyleColorTaintsOrigin(
+    const ComputedStyle& style,
+    const Longhand& color_property) const {
+  StyleColor color;
+  StyleColor visited_color;
+  switch (color_property.PropertyID()) {
+    case CSSPropertyID::kFloodColor:
+      color = style.FloodColor();
+      visited_color = style.InternalVisitedFloodColor();
+      break;
+    case CSSPropertyID::kLightingColor:
+      color = style.LightingColor();
+      visited_color = style.InternalVisitedLightingColor();
+      break;
+    default:
+      NOTREACHED();
+  }
+  // Inside a <canvas> subtree, StyleResolverState::InsideLink() clamps
+  // kInsideVisitedLink to kInsideUnvisitedLink so :visited colors never apply,
+  // even though InternalVisited*Color() is still populated for links.
+  return color.DependsOnCurrentColor() ||
+         (!IsInCanvasSubtree() &&
+          style.InsideLink() != EInsideLink::kNotInsideLink &&
+          color != visited_color);
+}
+
+bool SVGFilterPrimitiveStandardAttributes::StyleColorTaintsOrigin(
+    const Longhand& color_property) const {
+  const LayoutObject* layout_object = GetLayoutObject();
+  // TaintsOrigin() is only called after a successful call to Build(), so we
+  // should have a LayoutObject here.
+  DCHECK(layout_object);
+  const ComputedStyle& style = layout_object->Style();
+  DCHECK(!IsInCanvasSubtree() ||
+         style.InsideLink() != EInsideLink::kInsideVisitedLink);
+  return StyleColorTaintsOrigin(style, color_property);
 }
 
 void SVGFilterPrimitiveStandardAttributes::SvgAttributeChanged(
@@ -133,8 +173,12 @@ static gfx::RectF DefaultFilterPrimitiveSubregion(FilterEffect* filter_effect) {
     // ... the default subregion is 0%, 0%, 100%, 100%, where as a
     // special-case the percentages are relative to the dimensions of the
     // filter region..."
-    if (input_effect->GetFilterEffectType() == kFilterEffectTypeSourceInput)
+    // A non-clipping input (e.g. a CSS filter function) has no real
+    // subregion either, so treat it like a standard input too.
+    if (input_effect->GetFilterEffectType() == kFilterEffectTypeSourceInput ||
+        !input_effect->ClipsToBounds()) {
       return filter_effect->GetFilter()->FilterRegion();
+    }
     subregion_union.Union(input_effect->FilterPrimitiveSubregion());
   }
   return subregion_union;
@@ -143,13 +187,14 @@ static gfx::RectF DefaultFilterPrimitiveSubregion(FilterEffect* filter_effect) {
 void SVGFilterPrimitiveStandardAttributes::SetStandardAttributes(
     FilterEffect* filter_effect,
     SVGUnitTypes::SVGUnitType primitive_units,
-    const gfx::RectF& reference_box) const {
+    const gfx::RectF& reference_box,
+    const std::optional<gfx::SizeF>& override_viewport) const {
   DCHECK(filter_effect);
 
   gfx::RectF subregion = DefaultFilterPrimitiveSubregion(filter_effect);
   gfx::RectF primitive_boundaries =
-      LayoutSVGResourceContainer::ResolveRectangle(*this, primitive_units,
-                                                   reference_box);
+      LayoutSVGResourceContainer::ResolveRectangle(
+          *this, primitive_units, reference_box, override_viewport);
 
   if (x()->IsSpecified())
     subregion.set_x(primitive_boundaries.x());

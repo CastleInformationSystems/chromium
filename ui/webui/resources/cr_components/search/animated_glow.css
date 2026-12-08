@@ -7,6 +7,21 @@
  * #scheme=relative
  * #css_wrapper_metadata_end */
 
+@property --gradient-angle {
+  syntax: '<angle>';
+  inherits: true;
+  initial-value: 0deg;
+}
+
+@property --mask-angle {
+  syntax: '<angle>';
+  inherits: true;
+  initial-value: 0deg;
+}
+
+/* Do not adjust height of ':host'. All children of ':host'
+ * inherit from the searchbox/composebox parent's height and width.
+ */
 :host {
   --color-dragging-opaque-frost-backup_: rgba(240, 242, 245, 1);
   --color-drag-placeholder-font: rgba(86, 89, 94, 1);
@@ -17,8 +32,6 @@
   --drag-placeholder-font-size: 16px;
 
   --end-angle-expand_: 250deg;
-  --end-angle-listen_: 210deg;
-  --end-angle-submit_: 330deg;
 
   --expand-timing_: var(--glif-rotation-duration_)
       var(--standard-curve, var(--search-animated-glow-standard-curve));
@@ -33,6 +46,15 @@
    * per surface.
    */
   --glow-stroke-width_: var(--animated-glow-stroke-width, 2px);
+
+  /* Gradient burst duration */
+  --gradient-burst-duration: 650ms;
+
+  /* Gradient burst rotation angles. */
+  --gradient-angle-start: 170deg;
+  --gradient-angle-end: 225deg;
+  --mask-angle-start: -90deg;
+  --mask-angle-end: 200deg;
 
   --search-animated-glow-background-z-index: 103;
   --search-animated-glow-drag-drop-placeholder-z-index: 104;
@@ -57,9 +79,23 @@
   --search-animated-glow-standard-curve: cubic-bezier(0.4, 0, 0.2, 1);
 
   --start-angle-expand_: 90deg;
-  --start-angle-submit_: 200deg;
-  --start-angle-listen_: 35deg;
+
   border-radius: inherit;
+
+  display: contents;
+
+  --glow-animation-delay: 0ms;
+}
+
+:host([animation-state='expanding'][glow-mode='outer-glow']) {
+  /* Keep playGlowAnimation() default timeout in
+   * omnibox_everywhere/composebox.ts in sync if changed. */
+  --glow-animation-delay: 150ms;
+}
+
+.audio-animation {
+  opacity: 1;
+  transition: opacity 300ms ease-in-out;
 }
 
 #dragDropPlaceholder {
@@ -81,6 +117,11 @@
   display: block;
   opacity: 1;
   z-index: var(--search-animated-glow-drag-drop-placeholder-z-index, 4);
+}
+
+:host([glow-mode='outer-glow']) .gradient-blur-wrapper {
+  display: contents;
+  border-radius: inherit;
 }
 
 .gradient,
@@ -150,48 +191,58 @@
   width: 145%;
 }
 
-:host([entrypoint-name='Omnibox'][animation-state='expanding']) .double-gradient::before,
-:host(:not([entrypoint-name='Omnibox'])[animation-state='expanding']) .gradient::before {
+:host([glow-mode='inner-glow'][animation-state='expanding'])
+    .double-gradient::before,
+:host([animation-state='expanding'])
+    .gradient::before {
   animation: gradient-spin-expand var(--glif-rotation-duration_)
     var(--search-animated-glow-gradient-curve) forwards;
 }
 
-:host([entrypoint-name='Omnibox'][animation-state='expanding']) .gradient::before {
+:host([glow-mode='inner-glow'][animation-state='expanding'])
+    .gradient::before {
    --gradient-spin-expand-peak-opacity_: 0.4;
-  animation: gradient-spin-expand var(--glif-rotation-duration_)
-    var(--search-animated-glow-gradient-curve) forwards;
 }
 
 @media (prefers-color-scheme: dark) {
-  :host([entrypoint-name='Omnibox'][animation-state='expanding']) .gradient::before {
+  :host([glow-mode='inner-glow'][animation-state='expanding'])
+      .gradient::before {
     --gradient-spin-expand-peak-opacity_: 0.3;
-  }
-  :host([entrypoint-name='ContextualTasks']) {
-    --color-composebox-scrim-background: rgba(16, 18, 24, 1);
-    --color-drag-placeholder-font:  rgba(230, 232, 240, 1);
-    --color-dragging-opaque-frost-backup_: rgba(44, 45, 53, 1);
-    --color-search-animated-glow-background:  rgba(31, 31, 31, 1);
   }
 }
 
-:host([entrypoint-name='Omnibox'][animation-state='expanding']) .background,
-:host([entrypoint-name='Omnibox'][animation-state='expanding']) .gradient {
+:host([glow-mode='inner-glow'][animation-state='expanding']) .background,
+:host([glow-mode='inner-glow'][animation-state='expanding']) .gradient {
   border: var(--glow-stroke-width_) solid transparent;
 }
 
 :host([animation-state='dragging']) .gradient,
-:host(:not([entrypoint-name='Omnibox'])) .double-gradient {
+:host(:not([glow-mode='inner-glow'])) .double-gradient {
   pointer-events: none;
   z-index: var(--search-animated-glow-gradient-z-index, 2);
 }
 
-:host([animation-state='listening']) {
-  --search-animated-glif-rotation-duration: 1.5s;
-}
-
-:host([animation-state='listening']) .gradient::before {
-  animation: gradient-spin-listen var(--glif-rotation-duration_)
-    var(--search-animated-glow-gradient-curve) forwards;
+:host([animation-state='dragging'][glow-mode='outer-glow']),
+:host([animation-state='expanding'][glow-mode='outer-glow']),
+:host([animation-state='submitting'][glow-mode='outer-glow']) {
+  --dragging-glow-gradient: conic-gradient(
+    #3186ff 34%,
+    #9378ff 37%,
+    #f96bd6 39%,
+    #fc413d 41%,
+    #fc413d 48%,
+    #ff6b2b 50%,
+    #fec700 52%,
+    #ffdb0f 56%,
+    #88de42 58%,
+    #0ebc5f 61%,
+    #0ebc5f 65%,
+    #2eaab2 70%,
+    #00a9bb 72%,
+    #3186ff 73%,
+    #3186ff 83%,
+    #3186ff 100%
+  );
 }
 
 :host([animation-state='dragging']) .gradient::before,
@@ -199,19 +250,31 @@
   animation: ambient-spin 6s linear infinite;
   filter: blur(20px);
   opacity: 1;
+  z-index: var(--search-animated-glow-gradient-z-index, 2);
+}
+
+:host([animation-state='dragging'][glow-mode='outer-glow']) .gradient-blur-wrapper .gradient::before,
+:host([animation-state='dragging'][glow-mode='outer-glow']) .gradient-sharp-wrapper .double-gradient::before,
+:host([animation-state='expanding'][glow-mode='outer-glow']) .gradient-blur-wrapper .gradient::before,
+:host([animation-state='expanding'][glow-mode='outer-glow']) .gradient-sharp-wrapper .double-gradient::before,
+:host([animation-state='submitting'][glow-mode='outer-glow']) .gradient-blur-wrapper .gradient::before,
+:host([animation-state='submitting'][glow-mode='outer-glow']) .gradient-sharp-wrapper .double-gradient::before {
+  animation: none;
+  background: var(--dragging-glow-gradient);
+  opacity: 1;
+  rotate: var(--gradient-angle, 0deg);
   scale: 1 0.8;
   z-index: var(--search-animated-glow-gradient-z-index, 2);
 }
 
 :host([animation-state='submitting']) .gradient::before,
 :host([animation-state='submitting']) .gradient.gradient-outer-glow::before {
-  animation: gradient-spin-submit var(--glif-rotation-duration_)
+  animation: gradient-spin-expand var(--glif-rotation-duration_)
     var(--search-animated-glow-gradient-curve) forwards;
 }
 
 :host([animation-state='submitting']) .gradient.gradient-outer-glow {
-  animation: blur-close var(--glif-rotation-duration_)
-    var(--search-animated-glow-gradient-curve);
+  animation: blur-expand var(--expand-timing_);
 }
 
 .gradient::after {
@@ -244,13 +307,6 @@
   }
 }
 
-@keyframes blur-close {
-  17% {
-    filter: blur(30px);
-    opacity: 17.5%;
-  }
-}
-
 @keyframes gradient-spin-expand {
   0% {
     opacity: 0;
@@ -262,37 +318,6 @@
   100% {
     opacity: 0;
     transform: rotate(var(--end-angle-expand_));
-  }
-}
-
-/* So can go from "expanding" to "submit" and still trigger gradient-spin
- * (same animation not run twice unless it's a new animation or class). */
-@keyframes gradient-spin-submit {
-  0% {
-    opacity: 0;
-    transform: rotate(var(--start-angle-submit_));
-  }
-  17% {
-    opacity: 1;
-  }
-  100% {
-    opacity: 0;
-    transform: rotate(var(--end-angle-submit_));
-  }
-}
-
-/* So can go from "expanding" to "listen" and still trigger gradient-spin. */
-@keyframes gradient-spin-listen {
-  0% {
-    opacity: 0;
-    transform: rotate(var(--start-angle-listen_));
-  }
-  8% {
-    opacity: 1;
-  }
-  100% {
-    opacity: 0;
-    transform: rotate(var(--end-angle-listen_));
   }
 }
 
@@ -369,32 +394,12 @@
       var(--standard-curve, var(--search-animated-glow-standard-curve));
 }
 
-:host([animation-state='listening']) .background::before {
-  animation:
-      plate-background-blur-on-listen var(--expand-timing_);
-}
-
 @keyframes plate-background-blur-on-expand {
   0% {
     filter: blur(0);
   }
   11% {
     filter: blur(7px);
-  }
-  100% {
-    filter: blur(0);
-  }
-}
-
-@keyframes plate-background-blur-on-listen {
-  0% {
-    filter: blur(0);
-  }
-  12% {
-    filter: blur(7px);
-  }
-  30% {
-    filter: blur(0.5px);
   }
   100% {
     filter: blur(0);
@@ -410,20 +415,185 @@
   }
 }
 
-:host([entrypoint-name='Omnibox'][animation-state='expanding']) .background::before {
+:host([glow-mode='inner-glow'][animation-state='expanding'])
+    .background::before {
   animation: none;
   filter: blur(8px);
 }
 
+:host([animation-state='dragging'][glow-mode='outer-glow']) .gradient-blur-wrapper,
+:host([animation-state='expanding'][glow-mode='outer-glow']) .gradient-blur-wrapper,
+:host([animation-state='submitting'][glow-mode='outer-glow']) .gradient-blur-wrapper {
+  border-radius: inherit;
+  display: block;
+  filter: blur(8px);
+  inset: -2px;
+  overflow: hidden;
+  position: absolute;
+}
+
+:host([animation-state='expanding'][glow-mode='outer-glow']) .gradient-blur-wrapper,
+:host([animation-state='submitting'][glow-mode='outer-glow']) .gradient-blur-wrapper {
+  animation:
+    animateOpacity var(--gradient-burst-duration) var(--glow-animation-delay) both,
+    animateAngles var(--gradient-burst-duration)
+      var(--standard-decelerate-curve) var(--glow-animation-delay) both,
+    animateBlur var(--gradient-burst-duration) linear var(--glow-animation-delay) both;
+}
+
+@keyframes animateOpacity {
+  0% {
+    animation-timing-function: var(--standard-decelerate-curve);
+    opacity: 0;
+  }
+  25% {
+    opacity: 1;
+  }
+  50% {
+    animation-timing-function: var(--emphasized-accelerate-curve);
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes animateAngles {
+  0% {
+    --gradient-angle: var(--gradient-angle-start);
+    --mask-angle: var(--mask-angle-start);
+  }
+  100% {
+    --gradient-angle: var(--gradient-angle-end);
+    --mask-angle: var(--mask-angle-end);
+  }
+}
+
+@keyframes animateBlur {
+  0% {
+    filter: blur(1px);
+  }
+  15% {
+    filter: blur(20px);
+  }
+  25% {
+    filter: blur(5px);
+  }
+  45% {
+    filter: blur(7px);
+  }
+  100% {
+    filter: blur(1px);
+  }
+}
+
+:host([animation-state='dragging'][glow-mode='outer-glow']) .gradient-sharp-wrapper,
+:host([animation-state='expanding'][glow-mode='outer-glow']) .gradient-sharp-wrapper,
+:host([animation-state='submitting'][glow-mode='outer-glow']) .gradient-sharp-wrapper {
+  border-radius: inherit;
+  display: block;
+  filter: blur(2px);
+  inset: 0;
+  overflow: hidden;
+  position: absolute;
+}
+
+:host([animation-state='expanding'][glow-mode='outer-glow']) .gradient-sharp-wrapper,
+:host([animation-state='submitting'][glow-mode='outer-glow']) .gradient-sharp-wrapper {
+  animation:
+    animateOpacity var(--gradient-burst-duration) var(--glow-animation-delay) both,
+    animateAngles var(--gradient-burst-duration)
+      var(--standard-decelerate-curve) var(--glow-animation-delay) both;
+}
+
+:host([animation-state='dragging'][glow-mode='outer-glow']) .gradient-blur-wrapper .gradient,
+:host([animation-state='expanding'][glow-mode='outer-glow']) .gradient-blur-wrapper .gradient,
+:host([animation-state='submitting'][glow-mode='outer-glow']) .gradient-blur-wrapper .gradient {
+  scale: 7 1.5;
+  -webkit-mask-image: conic-gradient(
+    from var(--mask-angle, 0deg),
+    transparent 0%,
+    transparent 50%,
+    black 68%,
+    black 75%,
+    transparent 89%,
+    transparent 100%
+  );
+  mask-image: conic-gradient(
+    from var(--mask-angle, 0deg),
+    transparent 0%,
+    transparent 50%,
+    black 68%,
+    black 75%,
+    transparent 89%,
+    transparent 100%
+  );
+}
+
+:host([animation-state='dragging'][glow-mode='outer-glow']) .double-gradient,
+:host([animation-state='expanding'][glow-mode='outer-glow']) .double-gradient,
+:host([animation-state='submitting'][glow-mode='outer-glow']) .double-gradient {
+  scale: 7 1.5;
+  -webkit-mask-image: conic-gradient(
+    from var(--mask-angle, 0deg),
+    transparent 0%,
+    transparent 65%,
+    black 70%,
+    transparent 89%,
+    transparent 100%
+  );
+  mask-image: conic-gradient(
+    from var(--mask-angle, 0deg),
+    transparent 0%,
+    transparent 65%,
+    black 70%,
+    transparent 89%,
+    transparent 100%
+  );
+  position: absolute;
+  inset: 0;
+}
+
+:host([animation-state='dragging'][glow-mode='outer-glow']) .gradient-sharp-wrapper .double-gradient::before,
+:host([animation-state='expanding'][glow-mode='outer-glow']) .gradient-sharp-wrapper .double-gradient::before,
+:host([animation-state='submitting'][glow-mode='outer-glow']) .gradient-sharp-wrapper .double-gradient::before {
+  animation: none;
+  background: var(--dragging-glow-gradient);
+  filter: none;
+  opacity: 1;
+  rotate: var(--gradient-angle, 0deg);
+  scale: 1.2;
+}
+
+:host([animation-state='dragging'][glow-mode='outer-glow']) .gradient-sharp-wrapper .double-gradient::before {
+  z-index: var(--search-animated-glow-gradient-z-index, 2);
+}
+
 :host([animation-state='dragging']) .background {
-  /*
-  * Set transparent border to let gradient
-  * pop out. Make it static compared to animated to make
-  * border more slow/steady with stable thickness.
-  */
   animation: none;
   border-width: 2px;
   pointer-events: none;
+  z-index: var(--search-animated-glow-background-z-index, 3);
+}
+
+:host([animation-state='dragging'][glow-mode='outer-glow']) .background,
+:host([animation-state='expanding'][glow-mode='outer-glow']) .background,
+:host([animation-state='submitting'][glow-mode='outer-glow']) .background {
+  /*
+  * Remove transparent border and inset by 2px so background covers
+  * the center up to the composebox border, letting the gradient
+  * (which is at inset: 0 relative to host, so -1px relative to composebox)
+  * show as an outer glow.
+  * Set background-color to be opaque to cover the gradient inside the box.
+  */
+  animation: none;
+  background-color: var(--cr-composebox-background-color, var(--color-search-animated-glow-background));
+  border-width: 0;
+  inset: 1px;
+  pointer-events: none;
+}
+
+:host([animation-state='dragging'][glow-mode='outer-glow']) .background {
   z-index: var(--search-animated-glow-background-z-index, 3);
 }
 
@@ -435,8 +605,25 @@
   animation: gradient-border-width-close-submit var(--expand-timing_);
 }
 
-:host([animation-state='listening']) .background {
-  animation: gradient-border-width-close-listen var(--expand-timing_);
+:host([animation-state='listening']) .background,
+:host([animation-state='voice-exited']) .background {
+  animation: none;
+}
+
+/* Outer-glow uses ::part(composebox-background) for its border gap; keep the
+ * legacy inner-glow gradient-border-width animation disabled across all
+ * outer-glow states so resetting animation-state to none does not trigger a
+ * transient border flicker. */
+:host([glow-mode='outer-glow']) .background {
+  animation: none;
+  border-width: 0;
+}
+
+:host([glow-mode='none']) .background,
+:host([glow-mode='none']) .background::before {
+  animation: none;
+  border-width: 0;
+  filter: none;
 }
 
 :host([animation-state='dragging']) .background::before {
@@ -460,18 +647,6 @@
   }
 }
 
-@keyframes gradient-border-width-close-listen {
-  0% {
-    border-width: 0;
-  }
-  11% {
-    border-width: var(--glow-stroke-width_);
-  }
-  100% {
-    border-width: 0;
-  }
-}
-
 @keyframes gradient-border-width-close-submit {
   0% {
     border-width: 0;
@@ -482,4 +657,60 @@
   100% {
     border-width: 0;
   }
+}
+
+/* Use opacity and pointer-events to utilize fade transition. */
+:host(:not([is-listening])) .audio-animation {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Hide audio animation via fade if permission prompt is showing. */
+:host(.permission-prompt-showing) .audio-animation {
+  opacity: 0;
+  pointer-events: none;
+}
+
+#recordingWave {
+  block-size: 48px;
+  order: 1;  /* Always middle item. */
+}
+
+/* Overlay that goes over any of the above effects
+ * (background, etc.). Hide during non listening mode. Flex-display otherwise.
+ */
+#fullContainerOverlay {
+  align-items: flex-start;
+  display: none;
+  flex-direction: column;
+  justify-content: flex-start;
+  /* Since ':host' has no size or position, this is sized and
+   * positioned relative to their nearest positioned ancestor, which
+   * is from the parent 'composebox' or 'searchbox'.
+   */
+  inset: 0;
+  padding-top: 6px;
+  padding-bottom: var(--animated-search-padding-bottom, 10px);
+  pointer-events: auto;
+  /* Ensure it does not take up space in composebox/searchbox layout,
+   * but takes height and width from closest relative parent, which is
+   * from composebox component.
+   */
+}
+
+:host([is-listening]) #fullContainerOverlay {
+  display: flex;
+  min-block-size: 112px;
+  position: relative;
+  width: 100%;
+}
+
+/* Only when the file carousel is above the recording wave,
+ * and only the file carousel is showing, is the recording wave
+ * overlapping with the submit/stop button. To avoid that, add
+ * padding bottom only in this mode.
+ */
+:host([showing-only-carousel-on-top-of-input]) #fullContainerOverlay {
+  padding-bottom: calc(var(--voice-bottom-actions-height, 40px) +
+      var(--voice-bottom-actions-bottom, 12px));
 }

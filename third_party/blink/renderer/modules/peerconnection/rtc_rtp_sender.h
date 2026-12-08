@@ -6,17 +6,30 @@
 #define THIRD_PARTY_BLINK_RENDERER_MODULES_PEERCONNECTION_RTC_RTP_SENDER_H_
 
 #include <memory>
+#include <string>
 
+#include "base/memory/scoped_refptr.h"
+#include "base/synchronization/lock.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/thread_annotations.h"
 #include "base/threading/thread_checker.h"
+#include "third_party/blink/renderer/bindings/core/v8/idl_types.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
+#include "third_party/blink/renderer/bindings/core/v8/script_value.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_rtp_encoding_parameters.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_rtp_parameters.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_rtp_send_parameters.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_set_parameter_options.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context_lifecycle_observer.h"
+#include "third_party/blink/renderer/core/workers/dedicated_worker.h"
 #include "third_party/blink/renderer/modules/mediastream/media_stream.h"
+#include "third_party/blink/renderer/modules/modules_export.h"
 #include "third_party/blink/renderer/modules/peerconnection/rtc_rtp_script_transform.h"
+#include "third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender_encoded_source.h"
 #include "third_party/blink/renderer/platform/bindings/script_wrappable.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
+#include "third_party/blink/renderer/platform/heap/cross_thread_persistent.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/heap/member.h"
 #include "third_party/blink/renderer/platform/heap/visitor.h"
@@ -24,7 +37,9 @@
 #include "third_party/blink/renderer/platform/peerconnection/rtc_encoded_video_stream_transformer.h"
 #include "third_party/blink/renderer/platform/peerconnection/rtc_rtp_sender_platform.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
-#include "third_party/webrtc/api/rtp_transceiver_interface.h"
+#include "third_party/webrtc/api/encoded_audio_frame_injector_interface.h"
+#include "third_party/webrtc/api/encoded_video_frame_injector_interface.h"
+#include "third_party/webrtc/api/rtp_parameters.h"
 
 namespace blink {
 
@@ -54,8 +69,9 @@ RTCRtpCodecParameters* ToRtpCodecParameters(
     const webrtc::RtpCodecParameters& codecs);
 
 // https://w3c.github.io/webrtc-pc/#rtcrtpsender-interface
-class RTCRtpSender final : public ScriptWrappable,
-                           public ExecutionContextLifecycleObserver {
+class MODULES_EXPORT RTCRtpSender final
+    : public ScriptWrappable,
+      public ExecutionContextLifecycleObserver {
   DEFINE_WRAPPERTYPEINFO();
 
  public:
@@ -96,6 +112,28 @@ class RTCRtpSender final : public ScriptWrappable,
   void setStreams(HeapVector<Member<MediaStream>> streams, ExceptionState&);
   RTCInsertableStreams* createEncodedStreams(ScriptState*, ExceptionState&);
 
+  ScriptPromise<IDLUndefined> createEncodedSource(
+      ScriptState* state,
+      DedicatedWorker* worker,
+      ExceptionState& exception_state);
+  ScriptPromise<IDLUndefined> createEncodedSource(
+      ScriptState* state,
+      DedicatedWorker* worker,
+      const ScriptValue& options,
+      ExceptionState& exception_state);
+  ScriptPromise<IDLUndefined> createEncodedSource(
+      ScriptState* state,
+      DedicatedWorker* worker,
+      const ScriptValue& options,
+      const HeapVector<ScriptObject>& transfer,
+      ExceptionState& exception_state);
+  scoped_refptr<webrtc::EncodedVideoFrameInjectorInterface>
+  CreateEncodedVideoFrameInjector(webrtc::KeyFrameCallback keyframe_callback,
+                                  webrtc::BitrateInfoCallback bitrate_callback);
+  scoped_refptr<webrtc::EncodedAudioFrameInjectorInterface>
+  CreateEncodedAudioFrameInjector(
+      webrtc::TargetBitrateCallback bitrate_callback);
+
   RTCRtpScriptTransform* transform() { return transform_; }
   void setTransform(RTCRtpScriptTransform*, ExceptionState& exception_state);
 
@@ -118,7 +156,6 @@ class RTCRtpSender final : public ScriptWrappable,
  private:
   // Insertable Streams audio support methods
   RTCInsertableStreams* CreateEncodedAudioStreams(ScriptState*);
-  void UnregisterEncodedAudioStreamCallback();
   void SetAudioUnderlyingSource(
       RTCEncodedAudioUnderlyingSource* new_underlying_source,
       scoped_refptr<base::SingleThreadTaskRunner> task_runner);
@@ -127,7 +164,6 @@ class RTCRtpSender final : public ScriptWrappable,
 
   // Insertable Streams video support methods
   RTCInsertableStreams* CreateEncodedVideoStreams(ScriptState*);
-  void UnregisterEncodedVideoStreamCallback();
   void SetVideoUnderlyingSource(
       RTCEncodedVideoUnderlyingSource* new_underlying_source,
       scoped_refptr<base::SingleThreadTaskRunner> task_runner);
@@ -140,6 +176,15 @@ class RTCRtpSender final : public ScriptWrappable,
   // encoded transform to 'short circuit', skipping calling the transform.
   void MaybeShortCircuitEncodedStreams();
 
+  // Tell the webrtc encoded transform to start or stop skipping calls to the
+  // transform.
+  void StartShortCircuiting();
+  void StopShortCircuiting();
+
+  // Returns true if frames should skip the transform, i.e. if the short circuit
+  // task has run and neither encoded streams nor a transform are set.
+  bool ShouldShortCircuit() const;
+
   Member<RTCPeerConnection> pc_;
   std::unique_ptr<RTCRtpSenderPlatform> sender_;
   String kind_;
@@ -150,6 +195,9 @@ class RTCRtpSender final : public ScriptWrappable,
   Member<RTCRtpSendParameters> last_returned_parameters_;
   Member<RTCRtpTransceiver> transceiver_;
   bool transform_shortcircuited_ = false;
+  // Set when MaybeShortCircuitEncodedStreams() runs. From then on, frames skip
+  // the transform whenever neither encoded streams nor a transform are set.
+  bool short_circuit_allowed_ = false;
   Member<RTCInsertableStreams> encoded_streams_;
   Member<RTCRtpScriptTransform> transform_;
 

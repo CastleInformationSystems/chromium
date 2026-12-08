@@ -10,20 +10,21 @@ static_library("drive_internals") {
     "drive_internals_ui.h",
   ]
 
-  public_deps = [ "//chrome/browser:browser_public_dependencies" ]
-
   deps = [
     "//ash/constants",
     "//base",
+    "//chrome/browser:file_util_service",
     "//chrome/browser/ash/drive",
     "//chrome/browser/ash/file_manager",
     "//chrome/browser/profiles:profile",
-    "//chrome/common",
+    "//chrome/browser/resources/chromeos/drive_internals:resources",
     "//chrome/services/file_util/public/cpp",
     "//chromeos/ash/components/drivefs",
+    "//components/download/content/public",
     "//components/drive",
     "//components/prefs",
     "//content/public/browser",
+    "//google_apis/common",
     "//google_apis/drive",
     "//net",
   ]

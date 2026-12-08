@@ -6,15 +6,16 @@
 #include <optional>
 #include <string>
 
-#include "ash/constants/ash_features.h"
+#include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
+#include "ash/login/resources/grit/ash_login_strings.h"
 #include "ash/public/cpp/login_screen_test_api.h"
 #include "base/check.h"
 #include "base/check_deref.h"
 #include "base/command_line.h"
 #include "base/test/gtest_util.h"
-#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/threading/thread_restrictions.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "chrome/browser/ash/app_mode/consumer_kiosk_test_helper.h"
@@ -26,7 +27,6 @@
 #include "chrome/browser/ash/login/enrollment/auto_enrollment_check_screen.h"
 #include "chrome/browser/ash/login/enrollment/enrollment_screen.h"
 #include "chrome/browser/ash/login/enrollment/enrollment_screen_view.h"
-#include "chrome/browser/ash/login/enrollment/mock_oauth2_token_revoker.h"
 #include "chrome/browser/ash/login/startup_utils.h"
 #include "chrome/browser/ash/login/test/device_state_mixin.h"
 #include "chrome/browser/ash/login/test/enrollment_ui_mixin.h"
@@ -53,13 +53,10 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part.h"
 #include "chrome/browser/ui/ash/login/login_display_host.h"
-#include "chrome/browser/ui/webui/ash/login/account_selection_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/device_disabled_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/error_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/gaia_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/online_login_utils.h"
-#include "chrome/common/pref_names.h"
-#include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/fake_gaia_mixin.h"
 #include "chromeos/ash/components/attestation/mock_attestation_flow.h"
 #include "chromeos/ash/components/attestation/stub_attestation_features.h"
@@ -179,7 +176,8 @@ class EnrollmentEmbeddedPolicyServerBase : public OobeBaseTest {
     host()->HandleAccelerator(LoginAcceleratorAction::kStartEnrollment);
     OobeScreenWaiter(EnrollmentScreenView::kScreenId).Wait();
 
-    ASSERT_FALSE(StartupUtils::IsDeviceRegistered());
+    ASSERT_FALSE(StartupUtils::IsDeviceRegistered(
+        CHECK_DEREF(g_browser_process->local_state())));
     ASSERT_FALSE(InstallAttributes::Get()->IsEnterpriseManaged());
     WaitForGaiaPageBackButtonUpdate();
 
@@ -306,17 +304,17 @@ class InitialEnrollmentTest : public EnrollmentEmbeddedPolicyServerBase {
   int GetPsmExecutionResultPref() const {
     const PrefService& local_state = *g_browser_process->local_state();
     const PrefService::Preference* has_psm_execution_result_pref =
-        local_state.FindPreference(prefs::kEnrollmentPsmResult);
+        local_state.FindPreference(ash::prefs::kEnrollmentPsmResult);
 
     // Verify the existence of an integer pref value
-    // `prefs::kEnrollmentPsmResult`.
+    // `ash::prefs::kEnrollmentPsmResult`.
     if (!has_psm_execution_result_pref) {
-      ADD_FAILURE() << "kEnrollmentPsmResult pref not found";
+      ADD_FAILURE() << "ash::prefs::kEnrollmentPsmResult pref not found";
       return -1;
     }
     if (!has_psm_execution_result_pref->GetValue()->is_int()) {
-      ADD_FAILURE()
-          << "kEnrollmentPsmResult pref does not have an integer value";
+      ADD_FAILURE() << "ash::prefs::kEnrollmentPsmResult pref does not have an "
+                       "integer value";
       return -1;
     }
     EXPECT_FALSE(has_psm_execution_result_pref->IsDefaultValue());
@@ -335,18 +333,19 @@ class InitialEnrollmentTest : public EnrollmentEmbeddedPolicyServerBase {
   int64_t GetPsmDeterminationTimestampPref() const {
     const PrefService& local_state = *g_browser_process->local_state();
     const PrefService::Preference* has_psm_determination_timestamp_pref =
-        local_state.FindPreference(prefs::kEnrollmentPsmDeterminationTime);
+        local_state.FindPreference(ash::prefs::kEnrollmentPsmDeterminationTime);
 
     // Verify the existence of non-default value pref
-    // `prefs::kEnrollmentPsmDeterminationTime`.
+    // `ash::prefs::kEnrollmentPsmDeterminationTime`.
     if (!has_psm_determination_timestamp_pref) {
-      ADD_FAILURE() << "kEnrollmentPsmDeterminationTime pref not found";
+      ADD_FAILURE()
+          << "ash::prefs::kEnrollmentPsmDeterminationTime pref not found";
       return -1;
     }
     EXPECT_FALSE(has_psm_determination_timestamp_pref->IsDefaultValue());
 
     const base::Time psm_determination_timestamp =
-        local_state.GetTime(prefs::kEnrollmentPsmDeterminationTime);
+        local_state.GetTime(ash::prefs::kEnrollmentPsmDeterminationTime);
 
     // The PSM determination timestamp should exist at this stage. Because
     // we already checked the existence of the pref with non-default value.
@@ -366,7 +365,8 @@ IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase, ManualEnrollment) {
 
   enrollment_ui_.WaitForStep(test::ui::kEnrollmentStepSuccess);
   test::OobeJS().ExpectTrue("Oobe.isEnrollmentSuccessfulForTest()");
-  EXPECT_TRUE(StartupUtils::IsDeviceRegistered());
+  EXPECT_TRUE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_TRUE(InstallAttributes::Get()->IsCloudManaged());
 }
 
@@ -395,7 +395,8 @@ IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
 
   enrollment_ui_.WaitForStep(test::ui::kEnrollmentStepSuccess);
   test::OobeJS().ExpectTrue("Oobe.isEnrollmentSuccessfulForTest()");
-  EXPECT_TRUE(StartupUtils::IsDeviceRegistered());
+  EXPECT_TRUE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_TRUE(InstallAttributes::Get()->IsCloudManaged());
 }
 
@@ -430,7 +431,8 @@ IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
   enrollment_ui_.SubmitDeviceAttributes(test::values::kAssetId,
                                         test::values::kLocation);
   enrollment_ui_.WaitForStep(test::ui::kEnrollmentStepSuccess);
-  EXPECT_TRUE(StartupUtils::IsDeviceRegistered());
+  EXPECT_TRUE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_TRUE(InstallAttributes::Get()->IsCloudManaged());
 }
 
@@ -449,14 +451,15 @@ IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
   enrollment_ui_.ExpectErrorMessage(
       IDS_ENTERPRISE_ENROLLMENT_MISSING_LICENSES_ERROR, /*can_retry=*/true);
   enrollment_ui_.RetryAndWaitForSigninStep();
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_FALSE(InstallAttributes::Get()->IsEnterpriseManaged());
 }
 
 IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
                        EnrollmentErrorNoLicensesMeets) {
   policy::EnrollmentRequisitionManager::SetDeviceRequisition(
-      kRemoraRequisition);
+      CHECK_DEREF(g_browser_process->local_state()), kRemoraRequisition);
   policy_server_.SetDeviceEnrollmentError(
       policy::DeviceManagementService::kMissingLicenses);
 
@@ -467,7 +470,8 @@ IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
       IDS_ENTERPRISE_ENROLLMENT_MISSING_LICENSES_ERROR_MEETS,
       /*can_retry=*/true);
   enrollment_ui_.RetryAndWaitForSigninStep();
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_FALSE(InstallAttributes::Get()->IsEnterpriseManaged());
 }
 
@@ -483,14 +487,15 @@ IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
   enrollment_ui_.ExpectErrorMessage(
       IDS_ENTERPRISE_ENROLLMENT_AUTH_ACCOUNT_ERROR, /*can_retry=*/true);
   enrollment_ui_.RetryAndWaitForSigninStep();
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_FALSE(InstallAttributes::Get()->IsEnterpriseManaged());
 }
 
 IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
                        EnrollmentErrorManagementNotAllowedMeets) {
   policy::EnrollmentRequisitionManager::SetDeviceRequisition(
-      kRemoraRequisition);
+      CHECK_DEREF(g_browser_process->local_state()), kRemoraRequisition);
   policy_server_.SetDeviceEnrollmentError(
       policy::DeviceManagementService::kDeviceManagementNotAllowed);
 
@@ -500,7 +505,8 @@ IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
   enrollment_ui_.ExpectErrorMessage(
       IDS_ENTERPRISE_ENROLLMENT_ACCOUNT_ERROR_MEETS, /*can_retry=*/true);
   enrollment_ui_.RetryAndWaitForSigninStep();
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_FALSE(InstallAttributes::Get()->IsEnterpriseManaged());
 }
 
@@ -518,7 +524,8 @@ IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
       IDS_POLICY_DM_STATUS_SERVICE_INVALID_SERIAL_NUMBER,
       /*can_retry=*/true);
   enrollment_ui_.RetryAndWaitForSigninStep();
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_FALSE(InstallAttributes::Get()->IsEnterpriseManaged());
 }
 
@@ -534,7 +541,8 @@ IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
   enrollment_ui_.ExpectErrorMessage(
       IDS_ENTERPRISE_ENROLLMENT_DOMAIN_MISMATCH_ERROR, /*can_retry=*/true);
   enrollment_ui_.RetryAndWaitForSigninStep();
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_FALSE(InstallAttributes::Get()->IsEnterpriseManaged());
 }
 
@@ -551,7 +559,8 @@ IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
   enrollment_ui_.ExpectErrorMessage(
       IDS_POLICY_DM_STATUS_SERVICE_DEVICE_ID_CONFLICT, /*can_retry=*/true);
   enrollment_ui_.RetryAndWaitForSigninStep();
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_FALSE(InstallAttributes::Get()->IsEnterpriseManaged());
 }
 
@@ -567,7 +576,8 @@ IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
   enrollment_ui_.ExpectErrorMessage(
       IDS_POLICY_DM_STATUS_SERVICE_ACTIVATION_PENDING, /*can_retry=*/true);
   enrollment_ui_.RetryAndWaitForSigninStep();
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_FALSE(InstallAttributes::Get()->IsEnterpriseManaged());
 }
 
@@ -584,7 +594,8 @@ IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
       IDS_ENTERPRISE_ENROLLMENT_CONSUMER_ACCOUNT_WITH_PACKAGED_LICENSE,
       /*can_retry=*/true);
   enrollment_ui_.RetryAndWaitForSigninStep();
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_FALSE(InstallAttributes::Get()->IsEnterpriseManaged());
 }
 
@@ -600,7 +611,8 @@ IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
   enrollment_ui_.ExpectErrorMessage(IDS_POLICY_DM_STATUS_TEMPORARY_UNAVAILABLE,
                                     /*can_retry=*/true);
   enrollment_ui_.RetryAndWaitForSigninStep();
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_FALSE(InstallAttributes::Get()->IsEnterpriseManaged());
 }
 
@@ -617,7 +629,8 @@ IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
       IDS_ENTERPRISE_ENROLLMENT_ENTERPRISE_ACCOUNT_IS_NOT_ELIGIBLE_TO_ENROLL,
       /*can_retry=*/true);
   enrollment_ui_.RetryAndWaitForSigninStep();
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_FALSE(InstallAttributes::Get()->IsEnterpriseManaged());
 }
 
@@ -633,14 +646,15 @@ IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
       IDS_ENTERPRISE_ENROLLMENT_ENTERPRISE_TOS_HAS_NOT_BEEN_ACCEPTED,
       /*can_retry=*/true);
   enrollment_ui_.RetryAndWaitForSigninStep();
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_FALSE(InstallAttributes::Get()->IsEnterpriseManaged());
 }
 
 IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
                        EnrollmentErrorEnterpriseTosHasNotBeenAcceptedMeets) {
   policy::EnrollmentRequisitionManager::SetDeviceRequisition(
-      kRemoraRequisition);
+      CHECK_DEREF(g_browser_process->local_state()), kRemoraRequisition);
   policy_server_.SetDeviceEnrollmentError(
       policy::DeviceManagementService::kTosHasNotBeenAccepted);
 
@@ -651,7 +665,8 @@ IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
       IDS_ENTERPRISE_ENROLLMENT_ENTERPRISE_TOS_HAS_NOT_BEEN_ACCEPTED_MEETS,
       /*can_retry=*/true);
   enrollment_ui_.RetryAndWaitForSigninStep();
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_FALSE(InstallAttributes::Get()->IsEnterpriseManaged());
 }
 
@@ -667,7 +682,8 @@ IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
       IDS_ENTERPRISE_ENROLLMENT_ILLEGAL_ACCOUNT_FOR_PACKAGED_EDU_LICENSE,
       /*can_retry=*/true);
   enrollment_ui_.RetryAndWaitForSigninStep();
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_FALSE(InstallAttributes::Get()->IsEnterpriseManaged());
 }
 
@@ -682,7 +698,8 @@ IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
   enrollment_ui_.ExpectErrorMessage(IDS_POLICY_DM_STATUS_HTTP_STATUS_ERROR,
                                     /*can_retry=*/true);
   enrollment_ui_.RetryAndWaitForSigninStep();
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_FALSE(InstallAttributes::Get()->IsEnterpriseManaged());
 }
 
@@ -701,7 +718,8 @@ IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
                                         test::values::kLocation);
 
   enrollment_ui_.WaitForStep(test::ui::kEnrollmentStepError);
-  EXPECT_TRUE(StartupUtils::IsDeviceRegistered());
+  EXPECT_TRUE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_TRUE(InstallAttributes::Get()->IsCloudManaged());
   auto login_waiter = CreateLoginVisibleWaiter();
   enrollment_ui_.LeaveDeviceAttributeErrorScreen();
@@ -721,7 +739,8 @@ IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
   enrollment_ui_.WaitForStep(test::ui::kEnrollmentStepError);
   enrollment_ui_.ExpectErrorMessage(IDS_POLICY_DM_STATUS_TEMPORARY_UNAVAILABLE,
                                     /*can_retry=*/true);
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_FALSE(InstallAttributes::Get()->IsEnterpriseManaged());
   enrollment_ui_.RetryAndWaitForSigninStep();
 }
@@ -739,7 +758,8 @@ IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
       IDS_ENTERPRISE_ENROLLMENT_INVALID_PACKAGED_DEVICE_FOR_KIOSK,
       /*can_retry=*/true);
   enrollment_ui_.RetryAndWaitForSigninStep();
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_FALSE(InstallAttributes::Get()->IsEnterpriseManaged());
 }
 
@@ -756,7 +776,8 @@ IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
       IDS_ENTERPRISE_ENROLLMENT_ORG_UNIT_ENROLLMENT_LIMIT_EXCEEDED,
       /*can_retry=*/true);
   enrollment_ui_.RetryAndWaitForSigninStep();
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_FALSE(InstallAttributes::Get()->IsEnterpriseManaged());
 }
 
@@ -772,7 +793,8 @@ IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
   enrollment_ui_.ExpectErrorMessage(
       IDS_POLICY_DM_STATUS_SERVICE_POLICY_NOT_FOUND,
       /*can_retry=*/true);
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_FALSE(InstallAttributes::Get()->IsEnterpriseManaged());
   enrollment_ui_.RetryAndWaitForSigninStep();
 }
@@ -788,7 +810,8 @@ IN_PROC_BROWSER_TEST_F(EnrollmentEmbeddedPolicyServerBase,
   enrollment_ui_.WaitForStep(test::ui::kEnrollmentStepError);
   enrollment_ui_.ExpectErrorMessage(IDS_POLICY_DM_STATUS_SERVICE_DEPROVISIONED,
                                     /*can_retry=*/true);
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_FALSE(InstallAttributes::Get()->IsEnterpriseManaged());
   enrollment_ui_.RetryAndWaitForSigninStep();
 }
@@ -927,7 +950,8 @@ IN_PROC_BROWSER_TEST_F(AutoEnrollmentEmbeddedPolicyServer, Attestation) {
       AutoEnrollmentCheckScreenView::kScreenId);
 
   enrollment_ui_.WaitForStep(test::ui::kEnrollmentStepSuccess);
-  EXPECT_TRUE(StartupUtils::IsDeviceRegistered());
+  EXPECT_TRUE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_TRUE(InstallAttributes::Get()->IsCloudManaged());
 }
 
@@ -977,7 +1001,8 @@ IN_PROC_BROWSER_TEST_F(EnrollmentRecoveryTest, Success) {
   base::ScopedAllowBlockingForTesting allow_io;
   test::SkipToEnrollmentOnRecovery();
 
-  ASSERT_TRUE(StartupUtils::IsDeviceRegistered());
+  ASSERT_TRUE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   ASSERT_TRUE(InstallAttributes::Get()->IsEnterpriseManaged());
   // No DM Token
   ASSERT_TRUE(
@@ -1005,7 +1030,8 @@ IN_PROC_BROWSER_TEST_F(EnrollmentRecoveryTest, Success) {
 IN_PROC_BROWSER_TEST_F(EnrollmentRecoveryTest, DifferentDomain) {
   test::SkipToEnrollmentOnRecovery();
 
-  ASSERT_TRUE(StartupUtils::IsDeviceRegistered());
+  ASSERT_TRUE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   ASSERT_TRUE(InstallAttributes::Get()->IsEnterpriseManaged());
 
   login::OnlineSigninArtifacts signin_artifacts;
@@ -1065,13 +1091,14 @@ IN_PROC_BROWSER_TEST_F(InitialEnrollmentTest, MAYBE_EnrollmentForced) {
       static_cast<int>(policy::LicenseType::kEnterprise),
       FakeGaiaMixin::kFakeAuthCode);
   enrollment_ui_.WaitForStep(test::ui::kEnrollmentStepSuccess);
-  EXPECT_TRUE(StartupUtils::IsDeviceRegistered());
+  EXPECT_TRUE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_TRUE(InstallAttributes::Get()->IsEnterpriseManaged());
 }
 
 // Zero touch with attestation authentication fail. Attestation fails because we
 // send empty cert request. Should switch to interactive authentication.
-// This test is flaky on ChromeOS. https://crbug.com/1231472
+// This test is flaky on ChromeOS. https://crbug.com/40779686
 IN_PROC_BROWSER_TEST_F(InitialEnrollmentTest,
                        DISABLED_ZeroTouchForcedAttestationFail) {
   auto initial_enrollment =
@@ -1111,7 +1138,8 @@ IN_PROC_BROWSER_TEST_F(InitialEnrollmentTest,
       static_cast<int>(policy::LicenseType::kEnterprise),
       FakeGaiaMixin::kFakeAuthCode);
   enrollment_ui_.WaitForStep(test::ui::kEnrollmentStepSuccess);
-  EXPECT_TRUE(StartupUtils::IsDeviceRegistered());
+  EXPECT_TRUE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_TRUE(InstallAttributes::Get()->IsEnterpriseManaged());
 }
 
@@ -1129,7 +1157,8 @@ IN_PROC_BROWSER_TEST_F(InitialEnrollmentTest,
   enrollment_ui_.SubmitDeviceAttributes(test::values::kAssetId,
                                         test::values::kLocation);
   enrollment_ui_.WaitForStep(test::ui::kEnrollmentStepSuccess);
-  EXPECT_TRUE(StartupUtils::IsDeviceRegistered());
+  EXPECT_TRUE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_TRUE(InstallAttributes::Get()->IsCloudManaged());
 }
 
@@ -1208,7 +1237,8 @@ class KioskEnrollmentPolicyServerTest
     host()->HandleAccelerator(LoginAcceleratorAction::kStartKioskEnrollment);
     OobeScreenWaiter(EnrollmentScreenView::kScreenId).Wait();
 
-    ASSERT_FALSE(StartupUtils::IsDeviceRegistered());
+    ASSERT_FALSE(StartupUtils::IsDeviceRegistered(
+        CHECK_DEREF(g_browser_process->local_state())));
     ASSERT_FALSE(InstallAttributes::Get()->IsEnterpriseManaged());
     WaitForGaiaPageBackButtonUpdate();
 
@@ -1240,7 +1270,8 @@ IN_PROC_BROWSER_TEST_F(KioskEnrollmentPolicyServerTest, KioskEnrollment) {
   enrollment_ui_.SubmitDeviceAttributes(test::values::kAssetId,
                                         test::values::kLocation);
   enrollment_ui_.WaitForStep(test::ui::kEnrollmentStepSuccess);
-  EXPECT_TRUE(StartupUtils::IsDeviceRegistered());
+  EXPECT_TRUE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_TRUE(InstallAttributes::Get()->IsCloudManaged());
 }
 
@@ -1259,7 +1290,8 @@ IN_PROC_BROWSER_TEST_F(KioskEnrollmentPolicyServerTest,
   enrollment_ui_.ExpectErrorMessage(
       IDS_ENTERPRISE_ENROLLMENT_MISSING_LICENSES_ERROR, /*can_retry=*/true);
   enrollment_ui_.RetryAndWaitForSigninStep();
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_FALSE(InstallAttributes::Get()->IsEnterpriseManaged());
 }
 
@@ -1275,7 +1307,8 @@ IN_PROC_BROWSER_TEST_F(KioskEnrollmentPolicyServerTest, EnterpriseEnrollment) {
   enrollment_ui_.SubmitDeviceAttributes(test::values::kAssetId,
                                         test::values::kLocation);
   enrollment_ui_.WaitForStep(test::ui::kEnrollmentStepSuccess);
-  EXPECT_TRUE(StartupUtils::IsDeviceRegistered());
+  EXPECT_TRUE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_TRUE(InstallAttributes::Get()->IsCloudManaged());
 }
 
@@ -1291,7 +1324,8 @@ IN_PROC_BROWSER_TEST_F(KioskEnrollmentPolicyServerTest,
   enrollment_ui_.ExpectErrorMessage(
       IDS_ENTERPRISE_ENROLLMENT_MISSING_LICENSES_ERROR, /*can_retry=*/true);
   enrollment_ui_.RetryAndWaitForSigninStep();
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_FALSE(InstallAttributes::Get()->IsEnterpriseManaged());
 }
 
@@ -1331,7 +1365,8 @@ IN_PROC_BROWSER_TEST_F(KioskEnrollmentTest,
   TriggerEnrollmentAndSignInSuccessfully();
 
   enrollment_ui_.WaitForStep(test::ui::kEnrollmentStepSuccess);
-  EXPECT_TRUE(StartupUtils::IsDeviceRegistered());
+  EXPECT_TRUE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   EXPECT_TRUE(InstallAttributes::Get()->IsCloudManaged());
 
   ScopedDeviceSettings settings;
@@ -1341,218 +1376,6 @@ IN_PROC_BROWSER_TEST_F(KioskEnrollmentTest,
 
   // Wait for app to be launched.
   ASSERT_TRUE(WaitKioskLaunched());
-}
-
-// Making sure the Kiosk flow still works when configured together with the
-// feature that allows to skip the gaia screen by reusing the credentials used
-// during the enrollment.
-class KioskEnrollmentTestWithAddUserFlowEnabled : public KioskEnrollmentTest {
- public:
-  KioskEnrollmentTestWithAddUserFlowEnabled() {
-    feature_list_.InitAndEnableFeature(features::kOobeAddUserDuringEnrollment);
-  }
-
-  void ExpectCachedTokenRevoked() {
-    std::unique_ptr<MockOAuth2TokenRevoker> mock_token_revoker =
-        std::make_unique<MockOAuth2TokenRevoker>();
-    EXPECT_CALL(*mock_token_revoker, Start(FakeGaiaMixin::kFakeRefreshToken))
-        .Times(::testing::Exactly(1));
-    TimeboundUserContextHolder* holder =
-        host()->GetWizardContext()->timebound_user_context_holder.get();
-    EXPECT_TRUE(holder);
-    holder->InjectTokenRevokerForTesting(std::move(mock_token_revoker));
-  }
-
- protected:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_F(
-    KioskEnrollmentTestWithAddUserFlowEnabled,
-    ManualEnrollmentAutolaunchKioskAppWithAddUserAfterEnrollment) {
-  base::ScopedAllowBlockingForTesting allow_io;
-  TriggerEnrollmentAndSignInSuccessfully();
-
-  enrollment_ui_.WaitForStep(test::ui::kEnrollmentStepSuccess);
-  EXPECT_TRUE(StartupUtils::IsDeviceRegistered());
-  EXPECT_TRUE(InstallAttributes::Get()->IsCloudManaged());
-  // The tokens should be revoked when the Kiosk session starts.
-  ExpectCachedTokenRevoked();
-
-  ScopedDeviceSettings settings;
-
-  SetupAutoLaunchApp(settings.owner_settings_service());
-  enrollment_screen()->OnConfirmationClosed();
-  enrollment_ui_.LeaveSuccessScreen();
-
-  // Wait for app to be launched.
-  ASSERT_TRUE(WaitKioskLaunched());
-}
-
-// Test suite for a feature that allows to skip the Gaia screen by reusing the
-// credentials saved during enrollment. It depends on the
-// EnrollmentEmbeddedPolicyServerBase for a successful enrollment and the fake
-// Gaia server setup.
-class EnrollmentAddUserTest : public EnrollmentEmbeddedPolicyServerBase {
- public:
-  EnrollmentAddUserTest() {
-    feature_list_.InitAndEnableFeature(features::kOobeAddUserDuringEnrollment);
-  }
-
- protected:
-  static constexpr test::UIPath kReuseAccountButtonPath = {
-      "account-selection", "reuseAccountButton"};
-  static constexpr test::UIPath kSigninAgainButtonPath = {"account-selection",
-                                                          "signinAgainButton"};
-  static constexpr test::UIPath kNextButtonPath = {"account-selection",
-                                                   "nextButton"};
-  static constexpr test::UIPath kDialogPath = {"account-selection",
-                                               "accountSelectionDialog"};
-  static constexpr test::UIPath kReuseAccountCardLabel = {
-      "account-selection", "reuseAccountCardLabel"};
-  void WaitForLDHSwitch() {
-    // After the enrollment, the current LoginDisplayHost is destroyed, and a
-    // new one is created in its place. During this switch the session state is
-    // changed to LOGIN_PRIMARY, hence we use RunUntil to wait for the state to
-    // change, signaling that the LDH switch is done.
-    EXPECT_TRUE(base::test::RunUntil([]() {
-      return session_manager::SessionManager::Get()->session_state() ==
-             session_manager::SessionState::LOGIN_PRIMARY;
-    }));
-  }
-
-  void WaitForAccountSelectionDialog() {
-    test::OobeJS().CreateVisibilityWaiter(true, kDialogPath)->Wait();
-  }
-
-  void ExpectAccountSelectionDialog() {
-    test::OobeJS().ExpectVisiblePath(kReuseAccountButtonPath);
-    test::OobeJS().ExpectVisiblePath(kSigninAgainButtonPath);
-    test::OobeJS().ExpectVisiblePath(kNextButtonPath);
-    // Make sure that the UI is displaying the correct email address.
-    test::OobeJS().ExpectElementText(
-        "Use " + std::string(FakeGaiaMixin::kFakeUserEmail),
-        kReuseAccountCardLabel);
-  }
-
-  void WaitForAndExpectAccountSelectionScreen() {
-    OobeScreenWaiter(AccountSelectionScreenView::kScreenId).Wait();
-    WaitForAccountSelectionDialog();
-    ExpectAccountSelectionDialog();
-  }
-
-  void ExpectCredentialsCleared() {
-    EXPECT_FALSE(host()->GetWizardContext()->timebound_user_context_holder);
-  }
-
-  void ExpectCredentials() {
-    EXPECT_TRUE(host()->GetWizardContext()->timebound_user_context_holder);
-  }
-
-  void TriggerCredentialsTimeout() {
-    host()
-        ->GetWizardContext()
-        ->timebound_user_context_holder->TriggerTimeoutForTesting();
-  }
-
-  void EnrollAndWaitForAccountSelectionScreen() {
-    base::ScopedAllowBlockingForTesting allow_io;
-    TriggerEnrollmentAndSignInSuccessfully();
-    enrollment_ui_.WaitForStep(test::ui::kEnrollmentStepSuccess);
-    enrollment_ui_.LeaveSuccessScreen();
-
-    // Wait for the creation of the new LDH before attaching an event observer.
-    WaitForLDHSwitch();
-    host()->GetWizardController()->SkipPostLoginScreensForTesting();
-    WaitForAndExpectAccountSelectionScreen();
-  }
-
-  void ExpectTokenRevocation(bool expect_token_revoked) {
-    std::unique_ptr<MockOAuth2TokenRevoker> mock_token_revoker =
-        std::make_unique<MockOAuth2TokenRevoker>();
-    EXPECT_CALL(*mock_token_revoker, Start(FakeGaiaMixin::kFakeRefreshToken))
-        .Times(::testing::Exactly(expect_token_revoked ? 1 : 0));
-    TimeboundUserContextHolder* holder =
-        host()->GetWizardContext()->timebound_user_context_holder.get();
-    CHECK(holder);
-    holder->InjectTokenRevokerForTesting(std::move(mock_token_revoker));
-  }
-
-  base::test::ScopedFeatureList feature_list_;
-};
-
-// By default the option for reusing the account from enrollment should be
-// selected. Just pressing the next button should result in a sign in.
-IN_PROC_BROWSER_TEST_F(EnrollmentAddUserTest, NoSelection) {
-  EnrollAndWaitForAccountSelectionScreen();
-  ExpectTokenRevocation(/*expect_token_revoked=*/false);
-  test::OobeJS().ExpectHasAttribute("checked", kReuseAccountButtonPath);
-  test::OobeJS().ClickOnPath(kNextButtonPath);
-  test::WaitForPrimaryUserSessionStart();
-}
-
-// Testing the button for continuing with the enrollment account. Make sure that
-// that swtiching back and forth between options works.
-IN_PROC_BROWSER_TEST_F(EnrollmentAddUserTest, SelectReuseAccount) {
-  EnrollAndWaitForAccountSelectionScreen();
-  ExpectTokenRevocation(/*expect_token_revoked=*/false);
-  test::OobeJS().ExpectHasAttribute("checked", kReuseAccountButtonPath);
-  test::OobeJS().ClickOnPath(kSigninAgainButtonPath);
-  test::OobeJS().ExpectHasAttribute("checked", kSigninAgainButtonPath);
-  test::OobeJS().ClickOnPath(kReuseAccountButtonPath);
-  test::OobeJS().ExpectHasAttribute("checked", kReuseAccountButtonPath);
-  test::OobeJS().ClickOnPath(kNextButtonPath);
-  test::WaitForPrimaryUserSessionStart();
-}
-
-// Testing the button for signing in again.
-IN_PROC_BROWSER_TEST_F(EnrollmentAddUserTest, SelectDifferentAccount) {
-  EnrollAndWaitForAccountSelectionScreen();
-  ExpectTokenRevocation(/*expect_token_revoked=*/true);
-  test::OobeJS().ClickOnPath(kSigninAgainButtonPath);
-  test::OobeJS().ClickOnPath(kNextButtonPath);
-  OobeScreenWaiter(GaiaView::kScreenId).Wait();
-}
-
-// If the tokens expire while the account selection screen is shown, it should
-// advance to the gaia screen.
-IN_PROC_BROWSER_TEST_F(EnrollmentAddUserTest,
-                       TokenExpirationOnAccountSelectionScreen) {
-  EnrollAndWaitForAccountSelectionScreen();
-  ExpectTokenRevocation(/*expect_token_revoked=*/true);
-  TriggerCredentialsTimeout();
-  ExpectCredentialsCleared();
-  OobeScreenWaiter(GaiaView::kScreenId).Wait();
-}
-
-// If the tokens expire while the gaia scren is shown, it should have no impact.
-IN_PROC_BROWSER_TEST_F(EnrollmentAddUserTest, TokenExpirationOnGaiaScreen) {
-  EnrollAndWaitForAccountSelectionScreen();
-  ExpectTokenRevocation(/*expect_token_revoked=*/true);
-  test::OobeJS().ClickOnPath(kSigninAgainButtonPath);
-  test::OobeJS().ClickOnPath(kNextButtonPath);
-  OobeScreenWaiter(GaiaView::kScreenId).Wait();
-  TriggerCredentialsTimeout();
-  ExpectCredentialsCleared();
-  EXPECT_EQ(host()->GetWizardController()->current_screen()->screen_id(),
-            GaiaView::kScreenId);
-}
-
-// If the tokens expire while the enrollment done screen is shown the account
-// selection screen shouldn't be shown.
-IN_PROC_BROWSER_TEST_F(EnrollmentAddUserTest,
-                       TokenExpirationOnEnrollmentDoneScreen) {
-  base::ScopedAllowBlockingForTesting allow_io;
-  TriggerEnrollmentAndSignInSuccessfully();
-  enrollment_ui_.WaitForStep(test::ui::kEnrollmentStepSuccess);
-  ExpectCredentials();
-  ExpectTokenRevocation(/*expect_token_revoked=*/true);
-  TriggerCredentialsTimeout();
-  ExpectCredentialsCleared();
-  enrollment_ui_.LeaveSuccessScreen();
-
-  WaitForLDHSwitch();
-  OobeScreenWaiter(GaiaView::kScreenId).Wait();
 }
 
 }  // namespace

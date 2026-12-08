@@ -5,7 +5,6 @@
 #include "ash/system/channel_indicator/channel_indicator.h"
 
 #include "ash/public/cpp/shelf_types.h"
-#include "ash/resources/vector_icons/vector_icons.h"
 #include "ash/session/session_controller_impl.h"
 #include "ash/shelf/shelf.h"
 #include "ash/shell.h"
@@ -42,13 +41,13 @@ class ChannelIndicatorViewTest
   ~ChannelIndicatorViewTest() override = default;
 
   // AshTestBase:
-  void SetUp() override {
+  void SetUpInitParams(AshTestHelper::InitParams& init_params) override {
+    AshTestBase::SetUpInitParams(init_params);
     // Instantiate a `TestShellDelegate` with the channel set to our param.
     std::unique_ptr<TestShellDelegate> shell_delegate =
         std::make_unique<TestShellDelegate>();
     shell_delegate->set_channel(static_cast<version_info::Channel>(GetParam()));
-    set_shell_delegate(std::move(shell_delegate));
-    AshTestBase::SetUp();
+    init_params.delegate = std::move(shell_delegate);
   }
 
   void SetSessionState(session_manager::SessionState state) {

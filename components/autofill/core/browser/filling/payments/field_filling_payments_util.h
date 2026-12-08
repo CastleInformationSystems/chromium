@@ -5,11 +5,13 @@
 #ifndef COMPONENTS_AUTOFILL_CORE_BROWSER_FILLING_PAYMENTS_FIELD_FILLING_PAYMENTS_UTIL_H_
 #define COMPONENTS_AUTOFILL_CORE_BROWSER_FILLING_PAYMENTS_FIELD_FILLING_PAYMENTS_UTIL_H_
 
+#include <memory>
 #include <string>
-#include <vector>
 
+#include "base/containers/span.h"
 #include "components/autofill/core/browser/autofill_trigger_source.h"
 #include "components/autofill/core/browser/filling/field_filling_util.h"
+#include "components/autofill/core/browser/filling/filling_product.h"
 #include "components/autofill/core/browser/suggestions/suggestion_util.h"
 #include "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
 
@@ -17,7 +19,6 @@ namespace autofill {
 
 class AutofillField;
 class CreditCard;
-class FormFieldData;
 
 // Returns the appropriate `credit_card` value based on `field_type` to fill
 // into `field`, and an empty string if no value could be found for the given
@@ -30,23 +31,39 @@ FillingValueAndType GetFillingValueAndTypeForCreditCard(
     bool is_cvc_filling_supported,
     std::string* failure_to_fill = nullptr);
 
-// Determines whether the `autofill_fields` or `trigger_autofill_field` is
-// either a credit card number or a CVC field. If either, is the
-// `trigger_autofill_field`, then return true otherwise check if the field is
-// empty and haven't been autofilled before, to return true.
-// `fields` represents the fields obtained from the renderer. They are the most
-// up to date version of the form and can be different from the
-// `autofill_fields`. `fields` are used to check if the cached field is still
-// present in the form on the renderer side. When `card_has_cvc` is false,
-// ignore the CVC field.
-// TODO(crbug.com/40227496): Remove FormFieldData parameter.
+// Determines whether a CC filling operation triggered on `trigger_field` will
+// fill any of `fields` with a CCN or CVC.
 bool WillFillCreditCardNumberOrCvc(
-    base::span<const FormFieldData> fields,
-    base::span<const std::unique_ptr<AutofillField>> autofill_fields,
-    const AutofillField& trigger_autofill_field,
+    base::span<const std::unique_ptr<AutofillField>> fields,
+    const AutofillField& trigger_field,
     AutofillTriggerSource trigger_source,
     bool card_has_cvc,
     AutocompleteUnrecognizedBehavior ac_unrecognized_behavior);
+
+// Payments field swapping (`kAutofillPaymentsFieldSwapping`) lets the user
+// replace a credit card that Autofill already filled into a form by selecting
+// a different card from the Autofill popup. Without swapping, Autofill never
+// overwrites fields it filled before, so the new card would only be filled into
+// the remaining empty fields and the form would mix data from two cards.
+
+// Returns whether `field` holds a credit card value that Autofill filled and
+// that a later credit card fill may therefore replace. This is the case if
+// payments field swapping is enabled, `field` is a credit card field other than
+// a standalone CVC field, and the current, non-empty value of `field` was last
+// set by Autofill from a credit card. Values that the user typed or that
+// Autofill filled from another source (e.g. an address) are never swapped.
+bool AllowPaymentsSwappingOnField(const AutofillField& field);
+
+// Returns whether a fill of `filling_product` triggered from `trigger_field`
+// may replace the values of fields for which `AllowPaymentsSwappingOnField()`
+// holds. This is the case if payments field swapping is enabled and the fill is
+// a credit card fill (not a refill) triggered from a credit card field other
+// than a standalone CVC field. A standalone CVC field only asks for the CVC of
+// a card the merchant already has on file, so selecting a card there must not
+// change other card fields.
+bool AllowPaymentsSwappingFill(const AutofillField& trigger_field,
+                               bool is_refill,
+                               FillingProduct filling_product);
 
 }  // namespace autofill
 

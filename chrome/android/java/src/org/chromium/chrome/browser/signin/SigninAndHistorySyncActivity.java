@@ -30,6 +30,7 @@ import org.chromium.chrome.R;
 import org.chromium.chrome.browser.back_press.BackPressHelper;
 import org.chromium.chrome.browser.device_lock.DeviceLockActivityLauncherImpl;
 import org.chromium.chrome.browser.firstrun.FirstRunActivityBase;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.init.ActivityProfileProvider;
 import org.chromium.chrome.browser.init.ChromeBrowserInitializer;
 import org.chromium.chrome.browser.privacy.settings.PrivacyPreferencesManagerImpl;
@@ -173,7 +174,7 @@ public class SigninAndHistorySyncActivity extends FullscreenSigninAndHistorySync
                         DeviceLockActivityLauncherImpl.get(),
                         getProfileProviderSupplier(),
                         getBottomSheetController(containerView),
-                        getModalDialogManagerSupplier().asNonNull().get(),
+                        getModalDialogManagerSupplier().asNonNull(),
                         config,
                         signinAccessPoint);
 
@@ -208,7 +209,7 @@ public class SigninAndHistorySyncActivity extends FullscreenSigninAndHistorySync
                 /* listenToActivityState= */ true,
                 getIntentRequestTracker(),
                 getInsetObserver(),
-                /* trackOcclusion= */ true);
+                /* occlusionTrackingAllowed= */ true);
     }
 
     @Override
@@ -332,16 +333,19 @@ public class SigninAndHistorySyncActivity extends FullscreenSigninAndHistorySync
         return intent;
     }
 
-    /**
-     * Implements {@link FullscreenSigninAndHistorySyncCoordinator.Delegate} and {@link
-     * BottomSheetSigninAndHistorySyncCoordinator.ActivityDelegate}
-     */
+    /** Implements {@link BottomSheetSigninAndHistorySyncCoordinator.ActivityDelegate} */
     @Override
     public void addAccount() {
+        addAccount(null);
+    }
+
+    /** Implements {@link FullscreenSigninAndHistorySyncCoordinator.Delegate} */
+    @Override
+    public void addAccount(@Nullable String accountEmail) {
         SigninMetricsUtils.logAddAccountStateHistogram(State.REQUESTED);
         AccountManagerFacadeProvider.getInstance()
                 .createAddAccountIntent(
-                        null,
+                        accountEmail,
                         intent -> {
                             final ActivityWindowAndroid windowAndroid = getWindowAndroid();
                             if (windowAndroid == null) {
@@ -354,6 +358,8 @@ public class SigninAndHistorySyncActivity extends FullscreenSigninAndHistorySync
                                 // to open settings instead.
                                 SigninMetricsUtils.logAddAccountStateHistogram(State.FAILED);
                                 SigninUtils.openSettingsForAllAccounts(this);
+                                assumeNonNull(mCoordinator);
+                                mCoordinator.onAddAccountCanceled();
                                 return;
                             }
                             SigninMetricsUtils.logAddAccountStateHistogram(State.STARTED);
@@ -412,12 +418,15 @@ public class SigninAndHistorySyncActivity extends FullscreenSigninAndHistorySync
         BottomSheetController bottomSheetController =
                 BottomSheetControllerFactory.createBottomSheetController(
                         () -> scrimManager,
-                        (sheet) -> {},
                         getWindow(),
                         KeyboardVisibilityDelegate.getInstance(),
                         () -> sheetContainer,
                         () -> 0,
-                        /* desktopWindowStateManager= */ null);
+                        /* desktopWindowStateManager= */ null,
+                        getInsetObserver(),
+                        /* enableLargeFormFactorUi= */ ChromeFeatureList
+                                .sBottomSheetOnDesktopWindowing
+                                .isEnabled());
         BackPressHandler bottomSheetBackPressHandler =
                 bottomSheetController.getBottomSheetBackPressHandler();
         BackPressHelper.create(this, getOnBackPressedDispatcher(), bottomSheetBackPressHandler);

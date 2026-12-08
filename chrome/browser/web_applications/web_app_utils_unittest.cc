@@ -5,18 +5,18 @@
 #include "chrome/browser/web_applications/web_app_utils.h"
 
 #include <memory>
+#include <ranges>
 
 #include "ash/constants/web_app_id_constants.h"
-#include "base/containers/adapters.h"
 #include "base/files/file_path.h"
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/web_applications/model/web_app_icon_types.h"
 #include "chrome/browser/web_applications/mojom/user_display_mode.mojom.h"
 #include "chrome/browser/web_applications/test/web_app_test.h"
 #include "chrome/browser/web_applications/test/web_app_test_utils.h"
-#include "chrome/browser/web_applications/web_app_install_info.h"
 #include "chrome/browser/web_applications/web_app_management_type.h"
 #include "chrome/common/chrome_constants.h"
 #include "components/content_settings/core/browser/content_settings_utils.h"
@@ -52,8 +52,8 @@ TEST(WebAppTest, SortedSizesPxIsAscending) {
   std::vector<SquareSizePx> reversed(sorted.rbegin(), sorted.rend());
   ASSERT_THAT(reversed, ElementsAre(512, 256, 64, 32, 16));
 
-  std::vector<SquareSizePx> base_reversed(base::Reversed(sorted).begin(),
-                                          base::Reversed(sorted).end());
+  std::vector<SquareSizePx> base_reversed(std::views::reverse(sorted).begin(),
+                                          std::views::reverse(sorted).end());
   ASSERT_THAT(base_reversed, ElementsAre(512, 256, 64, 32, 16));
 }
 
@@ -113,6 +113,23 @@ TEST_F(WebAppUtilsTest, AreWebAppsEnabled) {
     EXPECT_TRUE(AreWebAppsEnabled(regular_profile));
   }
 #endif
+}
+
+TEST_F(WebAppUtilsTest, TransformFileExtensionsForDisplay_StripsBidiControls) {
+  std::set<std::string> extensions = {
+      ".aa\xE2\x80\x8E",  // LRM (Format)
+      ".bb\xE2\x80\xAE",  // RLO (Format)
+      ".cc\x01",          // SOH (Control)
+      ".dd\x7F",          // DEL (Control)
+      ".ee\xC2\x9F",      // APC (Control)
+      ".bat",             // Safe
+      ""                  // Empty
+  };
+  std::vector<std::u16string> transformed =
+      TransformFileExtensionsForDisplay(extensions);
+
+  EXPECT_THAT(transformed, ::testing::UnorderedElementsAre(
+                               u"", u"AA", u"BB", u"CC", u"DD", u"EE", u"BAT"));
 }
 
 TEST_F(WebAppUtilsTest, AreWebAppsUserInstallable) {
@@ -242,30 +259,5 @@ TEST_F(WebAppUtilsTest, GeminiAppWillBeSystemWebApp) {
 }
 #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING) && BUILDFLAG(IS_CHROMEOS)
 
-TEST_F(WebAppUtilsTest, ResetAllContentSettings) {
-  HostContentSettingsMap* host_content_settings_map =
-      HostContentSettingsMapFactory::GetForProfile(profile());
-  GURL url("isolated-app://abcdef");
-  host_content_settings_map->SetPermissionSettingDefaultScope(
-      url, url, ContentSettingsType::GEOLOCATION_WITH_OPTIONS,
-      GeolocationSetting{.approximate = PermissionOption::kAllowed,
-                         .precise = PermissionOption::kDenied});
-  host_content_settings_map->SetContentSettingDefaultScope(
-      url, url, ContentSettingsType::NOTIFICATIONS,
-      ContentSetting::CONTENT_SETTING_ALLOW);
-
-  ResetAllContentSettingsForWebApp(profile(), url);
-
-  EXPECT_EQ(host_content_settings_map->GetPermissionSetting(
-                url, url, ContentSettingsType::GEOLOCATION_WITH_OPTIONS),
-            content_settings::PermissionSettingsRegistry::GetInstance()
-                ->Get(ContentSettingsType::GEOLOCATION_WITH_OPTIONS)
-                ->GetInitialDefaultSetting());
-  EXPECT_EQ(host_content_settings_map->GetPermissionSetting(
-                url, url, ContentSettingsType::NOTIFICATIONS),
-            content_settings::PermissionSettingsRegistry::GetInstance()
-                ->Get(ContentSettingsType::NOTIFICATIONS)
-                ->GetInitialDefaultSetting());
-}
 
 }  // namespace web_app

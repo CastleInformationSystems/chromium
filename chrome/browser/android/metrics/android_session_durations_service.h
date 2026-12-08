@@ -27,28 +27,37 @@ namespace {
 class IncognitoSessionDurationsMetricsRecorder;
 }
 
+namespace metrics {
+class ProfileMetricsService;
+}
+
 // Tracks the duration of a browsing session.
 // For regular profiles, tracks the active browsing time that the user spends
 // signed in and/or syncing as fraction of their total browsing time. A session
 // is defined as the time spent with the application in foreground (the time
 // duration between the application enters foreground until the application
 // enters background).
-// For Incognito profiles, the session is defined as the time between the
-// Incognito profile is created and when it is closed by the user or Chrome is
-// closed. In cases that an Incognito profile exists and the application dies in
-// the background, the time between the last time it went to background and the
-// dying time is not covered.
+// For Incognito and Isolated profiles, the session is defined as the time
+// between the profile is created and when it is closed by the user or Chrome
+// is closed. In cases that the profile exists and the application dies
+// in the background, the time between the last time it went to background and
+// the dying time is not covered.
 class AndroidSessionDurationsService : public KeyedService {
  public:
   AndroidSessionDurationsService();
   ~AndroidSessionDurationsService() override;
 
   // Callers must ensure that the parameters outlive this object.
-  void InitializeForRegularProfile(PrefService* pref_service,
-                                   syncer::SyncService* sync_service,
-                                   signin::IdentityManager* identity_manager);
+  void InitializeForRegularProfile(
+      PrefService* pref_service,
+      syncer::SyncService* sync_service,
+      signin::IdentityManager* identity_manager,
+      metrics::ProfileMetricsService* profile_metrics_service);
 
-  void InitializeForIncognitoProfile();
+  enum class OffTheRecordProfileType { kIncognito, kIsolated };
+
+  void InitializeForIncognitoAndIsolatedProfile(
+      OffTheRecordProfileType off_the_record_profile_type);
 
   AndroidSessionDurationsService(const AndroidSessionDurationsService&) =
       delete;

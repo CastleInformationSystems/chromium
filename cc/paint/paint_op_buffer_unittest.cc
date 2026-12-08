@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
@@ -40,6 +41,7 @@
 #include "cc/test/test_paint_worklet_input.h"
 #include "cc/test/test_skcanvas.h"
 #include "cc/test/transfer_cache_test_helper.h"
+#include "gpu/command_buffer/common/mailbox.h"
 #include "skia/buildflags.h"
 #include "skia/ext/font_utils.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -93,17 +95,15 @@ using ::testing::StrictMock;
 static constexpr size_t kSerializedBytesPerOp = 1000 + sizeof(LargestPaintOp);
 
 static constexpr size_t kDefaultSerializedBufferSize = 4096;
-std::unique_ptr<char, base::AlignedFreeDeleter> AllocateSerializedBuffer(
+base::AlignedHeapArray<uint8_t> AllocateSerializedBuffer(
     size_t size = kDefaultSerializedBufferSize) {
   return PaintOpWriter::AllocateAlignedBuffer(size);
 }
 
-bool ReadAndValidateOpHeader(const void* memory,
-                             size_t size,
+bool ReadAndValidateOpHeader(base::span<const uint8_t> memory,
                              uint8_t* op_type,
                              size_t* serialized_size) {
-  return PaintOpReader(memory, size,
-                       TestOptionsProvider().deserialize_options())
+  return PaintOpReader(memory, TestOptionsProvider().deserialize_options())
       .ReadAndValidateOpHeader(op_type, serialized_size);
 }
 
@@ -136,6 +136,19 @@ class PaintOpSerializationTestUtils {
                        {0.05f, 0.15f, 0.25f, 0.35f},
                        {0.0f, 0.5f, 0.9f, 0.1f}};
     shader->positions_ = {0.f, 0.4f, 1.f};
+  }
+
+  static void ResetShaderType(PaintShader* shader, PaintShader::Type type) {
+    shader->shader_type_ = type;
+  }
+
+  static void SetRecordShaderId(PaintShader* shader,
+                                PaintShader::RecordShaderId id) {
+    shader->id_ = id;
+  }
+
+  static sk_sp<SkPicture> GetCachedPicture(const PaintShader* shader) {
+    return shader->sk_cached_picture_;
   }
 };
 
@@ -185,7 +198,6 @@ class PaintOpAppendTest : public ::testing::Test {
 
   void CheckInitialState(PaintOpBuffer* buffer, bool expect_empty_buffer) {
     EXPECT_FALSE(buffer->has_draw_ops());
-    EXPECT_FALSE(buffer->has_save_layer_ops());
     EXPECT_EQ(0u, buffer->size());
     EXPECT_EQ(0u, buffer->total_op_count());
     EXPECT_EQ(0u, buffer->next_op_offset());
@@ -567,6 +579,457 @@ TEST(PaintOpBufferTest, DiscardableImagesTracking_OpWithFlags) {
                                          SkTileMode::kClamp, nullptr));
   buffer.push<DrawRectOp>(SkRect::MakeWH(100, 100), flags);
   EXPECT_TRUE(buffer.has_discardable_images());
+}
+
+TEST(PaintOpBufferTest, ReadBackDisallowedContentTracking) {
+  PaintImage allowed_image = CreateDiscardablePaintImage(gfx::Size(100, 100));
+  PaintImage disallowed_image = PaintImageBuilder::WithCopy(allowed_image)
+                                    .set_is_read_back_disallowed(true)
+                                    .TakePaintImage();
+
+  // Empty buffer and non-image ops do not set the bit.
+  {
+    PaintOpBuffer buffer;
+    EXPECT_FALSE(buffer.has_read_back_disallowed_content());
+    buffer.push<DrawRectOp>(SkRect::MakeWH(100, 100), PaintFlags());
+    buffer.push<DrawImageOp>(allowed_image, 0.f, 0.f);
+    EXPECT_FALSE(buffer.has_read_back_disallowed_content());
+  }
+
+  // DrawImageOp and DrawImageRectOp set the bit when disallowed.
+  {
+    PaintOpBuffer buffer;
+    buffer.push<DrawImageOp>(disallowed_image, 0.f, 0.f);
+    EXPECT_TRUE(buffer.has_read_back_disallowed_content());
+    buffer.Reset();
+    EXPECT_FALSE(buffer.has_read_back_disallowed_content());
+
+    buffer.push<DrawImageRectOp>(disallowed_image, SkRect::MakeWH(100, 100),
+                                 SkRect::MakeWH(100, 100),
+                                 SkCanvas::kFast_SrcRectConstraint);
+    EXPECT_TRUE(buffer.has_read_back_disallowed_content());
+  }
+
+  // Image and PaintRecord shaders in PaintFlags propagate the bit.
+  {
+    PaintOpBuffer buffer;
+    PaintFlags flags;
+    flags.setShader(PaintShader::MakeImage(disallowed_image, SkTileMode::kClamp,
+                                           SkTileMode::kClamp, nullptr));
+    buffer.push<DrawRectOp>(SkRect::MakeWH(100, 100), flags);
+    PaintRecord record = buffer.ReleaseAsRecord();
+    EXPECT_TRUE(record.has_read_back_disallowed_content());
+
+    PaintOpBuffer outer;
+    PaintFlags record_shader_flags;
+    record_shader_flags.setShader(PaintShader::MakePaintRecord(
+        record, SkRect::MakeWH(100, 100), SkTileMode::kClamp,
+        SkTileMode::kClamp, nullptr));
+    outer.push<DrawRectOp>(SkRect::MakeWH(100, 100), record_shader_flags);
+    EXPECT_TRUE(outer.has_read_back_disallowed_content());
+  }
+
+  // Filters in PaintFlags and SaveLayerFiltersOp propagate the bit.
+  {
+    auto filter = sk_make_sp<ImagePaintFilter>(
+        disallowed_image, SkRect::MakeWH(100, 100), SkRect::MakeWH(100, 100),
+        PaintFlags::FilterQuality::kNone);
+    PaintOpBuffer buffer;
+    PaintFlags flags;
+    flags.setImageFilter(filter);
+    buffer.push<SaveLayerOp>(SkRect::MakeWH(100, 100), flags);
+    EXPECT_TRUE(buffer.has_read_back_disallowed_content());
+
+    PaintOpBuffer layer_filters_buffer;
+    sk_sp<PaintFilter> filters[] = {filter};
+    layer_filters_buffer.push<SaveLayerFiltersOp>(filters, nullptr,
+                                                  PaintFlags());
+    EXPECT_TRUE(layer_filters_buffer.has_read_back_disallowed_content());
+  }
+
+  // PaintRecord::SetIsReadBackDisallowed(), DrawRecordOp,
+  // DeepCopyAsRecord(), and ReplaceCustomData() preserve the bit without
+  // mutating the shared empty PaintRecord singleton.
+  {
+    PaintRecord empty_record;
+    empty_record.SetIsReadBackDisallowed();
+    EXPECT_TRUE(empty_record.has_read_back_disallowed_content());
+    EXPECT_FALSE(PaintRecord().has_read_back_disallowed_content());
+
+    PaintOpBuffer vector_only;
+    vector_only.push<DrawRectOp>(SkRect::MakeWH(10, 10), PaintFlags());
+    PaintRecord disallowed_vector_record = vector_only.ReleaseAsRecord();
+    disallowed_vector_record.SetIsReadBackDisallowed();
+    PaintRecord copied_vector_record =
+        disallowed_vector_record.buffer().DeepCopyAsRecord();
+    EXPECT_TRUE(copied_vector_record.is_read_back_disallowed());
+    EXPECT_TRUE(copied_vector_record.has_read_back_disallowed_content());
+
+    PaintOpBuffer placeholder_buffer;
+    placeholder_buffer.push<CustomDataOp>(42u);
+    PaintRecord placeholder_record = placeholder_buffer.ReleaseAsRecord();
+    EXPECT_FALSE(placeholder_record.has_read_back_disallowed_content());
+
+    base::flat_map<uint32_t, PaintRecord> replacements;
+    replacements[42u] = disallowed_vector_record;
+    PaintRecord replaced = placeholder_record.ReplaceCustomData(replacements);
+    EXPECT_TRUE(replaced.has_read_back_disallowed_content());
+
+    // PaintImageBuilder::set_paint_record propagates the bit from PaintRecord
+    // and PaintImageBuilder::WithProperties preserves it.
+    PaintImage record_image =
+        PaintImageBuilder::WithDefault()
+            .set_id(PaintImage::GetNextId())
+            .set_paint_record(disallowed_vector_record, gfx::Rect(10, 10),
+                              PaintImage::GetNextContentId())
+            .TakePaintImage();
+    EXPECT_TRUE(record_image.is_read_back_disallowed());
+
+    SkBitmap bitmap;
+    bitmap.allocN32Pixels(10, 10);
+    PaintImage derived_image =
+        PaintImageBuilder::WithProperties(std::move(record_image))
+            .set_image(SkImages::RasterFromBitmap(bitmap),
+                       PaintImage::GetNextContentId())
+            .TakePaintImage();
+    EXPECT_TRUE(derived_image.is_read_back_disallowed());
+  }
+}
+
+TEST(PaintOpBufferTest, DeepCopyAsRecordStripReadBackDisallowedOps) {
+  auto make_solid_image = [](SkColor color, bool disallow_read_back) {
+    SkBitmap bitmap;
+    bitmap.allocN32Pixels(10, 10);
+    bitmap.eraseColor(color);
+    return PaintImageBuilder::WithDefault()
+        .set_id(PaintImage::GetNextId())
+        .set_image(SkImages::RasterFromBitmap(bitmap),
+                   PaintImage::GetNextContentId())
+        .set_is_read_back_disallowed(disallow_read_back)
+        .TakePaintImage();
+  };
+
+  PaintImage allowed_blue = make_solid_image(SK_ColorBLUE, false);
+  PaintImage disallowed_red = make_solid_image(SK_ColorRED, true);
+
+  // 1. Leaf draw ops and shaders: allowed ops are preserved, disallowed ops are
+  // omitted.
+  {
+    PaintOpBuffer buffer;
+    PaintFlags green_flags;
+    green_flags.setColor(SK_ColorGREEN);
+    buffer.push<DrawRectOp>(SkRect::MakeXYWH(0, 0, 10, 10), green_flags);
+    buffer.push<DrawImageOp>(disallowed_red, 0.f, 0.f);
+    buffer.push<DrawImageRectOp>(
+        disallowed_red, SkRect::MakeWH(10, 10), SkRect::MakeXYWH(0, 0, 10, 10),
+        SkSamplingOptions(), nullptr, SkCanvas::kFast_SrcRectConstraint);
+
+    PaintFlags disallowed_shader_flags;
+    disallowed_shader_flags.setShader(PaintShader::MakeImage(
+        disallowed_red, SkTileMode::kClamp, SkTileMode::kClamp, nullptr));
+    buffer.push<DrawRectOp>(SkRect::MakeXYWH(0, 0, 10, 10),
+                            disallowed_shader_flags);
+
+    buffer.push<DrawImageOp>(allowed_blue, 10.f, 0.f);
+
+    EXPECT_TRUE(buffer.has_read_back_disallowed_content());
+    EXPECT_TRUE(buffer.DeepCopyAsRecord().has_read_back_disallowed_content());
+
+    PaintRecord filtered =
+        buffer.DeepCopyAsRecord(/*strip_read_back_disallowed_ops=*/true);
+    EXPECT_FALSE(filtered.has_read_back_disallowed_content());
+    EXPECT_EQ(filtered.size(), 2u);
+
+    SkBitmap out;
+    out.allocN32Pixels(20, 10);
+    out.eraseColor(SK_ColorTRANSPARENT);
+    SkCanvas canvas(out);
+    filtered.Playback(&canvas);
+    EXPECT_EQ(out.getColor(5, 5), SK_ColorGREEN);
+    EXPECT_EQ(out.getColor(15, 5), SK_ColorBLUE);
+  }
+
+  // 2. Nested DrawRecordOp: mixed records keep allowed ops and omit disallowed
+  // ops, whereas records explicitly marked via SetIsReadBackDisallowed
+  // (even if they already had a disallowed child op) are omitted as a unit.
+  {
+    PaintOpBuffer mixed_sub;
+    PaintFlags green_flags;
+    green_flags.setColor(SK_ColorGREEN);
+    mixed_sub.push<DrawRectOp>(SkRect::MakeXYWH(0, 0, 10, 10), green_flags);
+    mixed_sub.push<DrawImageOp>(disallowed_red, 0.f, 0.f);
+
+    PaintOpBuffer vector_disallowed_sub;
+    PaintFlags red_flags;
+    red_flags.setColor(SK_ColorRED);
+    vector_disallowed_sub.push<DrawRectOp>(SkRect::MakeXYWH(0, 0, 10, 10),
+                                           red_flags);
+    PaintRecord vector_disallowed_record =
+        vector_disallowed_sub.ReleaseAsRecord();
+    vector_disallowed_record.SetIsReadBackDisallowed();
+
+    PaintOpBuffer mixed_then_disallowed_sub;
+    mixed_then_disallowed_sub.push<DrawImageOp>(disallowed_red, 0.f, 0.f);
+    mixed_then_disallowed_sub.push<DrawRectOp>(SkRect::MakeXYWH(0, 0, 10, 10),
+                                               red_flags);
+    PaintRecord mixed_then_disallowed_record =
+        mixed_then_disallowed_sub.ReleaseAsRecord();
+    ASSERT_TRUE(
+        mixed_then_disallowed_record.has_read_back_disallowed_content());
+    mixed_then_disallowed_record.SetIsReadBackDisallowed();
+
+    PaintOpBuffer outer;
+    outer.push<DrawRecordOp>(mixed_sub.ReleaseAsRecord());
+    outer.push<DrawRecordOp>(std::move(vector_disallowed_record));
+    outer.push<DrawRecordOp>(std::move(mixed_then_disallowed_record));
+
+    PaintRecord filtered =
+        outer.DeepCopyAsRecord(/*strip_read_back_disallowed_ops=*/true);
+    EXPECT_FALSE(filtered.has_read_back_disallowed_content());
+    EXPECT_EQ(filtered.size(), 1u);
+
+    SkBitmap out;
+    out.allocN32Pixels(10, 10);
+    out.eraseColor(SK_ColorTRANSPARENT);
+    SkCanvas canvas(out);
+    filtered.Playback(&canvas);
+    EXPECT_EQ(out.getColor(5, 5), SK_ColorGREEN);
+  }
+
+  // 3. Disallowed SaveLayerOp and SaveLayerFiltersOp omit their balanced
+  // SaveLayer..Restore scope (including nested Save..Restore pairs) without
+  // corrupting the outer save stack or dropping sibling ops.
+  {
+    auto disallowed_filter = sk_make_sp<ImagePaintFilter>(
+        disallowed_red, SkRect::MakeWH(10, 10), SkRect::MakeWH(10, 10),
+        PaintFlags::FilterQuality::kNone);
+
+    PaintOpBuffer buffer;
+    buffer.push<SaveOp>();
+
+    PaintFlags filter_flags;
+    filter_flags.setImageFilter(disallowed_filter);
+    buffer.push<SaveLayerOp>(SkRect::MakeWH(10, 10), filter_flags);
+    buffer.push<SaveOp>();
+    PaintFlags red_flags;
+    red_flags.setColor(SK_ColorRED);
+    buffer.push<DrawRectOp>(SkRect::MakeWH(10, 10), red_flags);
+    buffer.push<RestoreOp>();
+    buffer.push<RestoreOp>();
+
+    sk_sp<PaintFilter> filters[] = {disallowed_filter};
+    buffer.push<SaveLayerFiltersOp>(filters, /*backdrop_filter=*/nullptr,
+                                    PaintFlags());
+    buffer.push<DrawColorOp>(SkColors::kTransparent, SkBlendMode::kSrc);
+    buffer.push<RestoreOp>();
+
+    PaintFlags green_flags;
+    green_flags.setColor(SK_ColorGREEN);
+    buffer.push<DrawRectOp>(SkRect::MakeXYWH(0, 0, 10, 10), green_flags);
+    buffer.push<RestoreOp>();
+
+    PaintRecord filtered =
+        buffer.DeepCopyAsRecord(/*strip_read_back_disallowed_ops=*/true);
+    EXPECT_FALSE(filtered.has_read_back_disallowed_content());
+    EXPECT_EQ(filtered.size(), 3u);  // SaveOp, DrawRectOp(green), RestoreOp
+
+    SkBitmap out;
+    out.allocN32Pixels(10, 10);
+    out.eraseColor(SK_ColorBLUE);
+    SkCanvas canvas(out);
+    EXPECT_EQ(canvas.getSaveCount(), 1);
+    filtered.Playback(&canvas);
+    EXPECT_EQ(canvas.getSaveCount(), 1);
+    EXPECT_EQ(out.getColor(5, 5), SK_ColorGREEN);
+  }
+
+  // 4. ReplaceCustomData with strip_read_back_disallowed_ops=true filters
+  // replacement records as well.
+  {
+    PaintOpBuffer placeholder_buffer;
+    placeholder_buffer.push<CustomDataOp>(1u);
+    placeholder_buffer.push<CustomDataOp>(2u);
+    PaintRecord placeholder_record = placeholder_buffer.ReleaseAsRecord();
+
+    PaintOpBuffer replacement1;
+    PaintFlags green_flags;
+    green_flags.setColor(SK_ColorGREEN);
+    replacement1.push<DrawRectOp>(SkRect::MakeWH(10, 10), green_flags);
+    replacement1.push<DrawImageOp>(disallowed_red, 0.f, 0.f);
+
+    PaintOpBuffer replacement2;
+    PaintFlags red_flags;
+    red_flags.setColor(SK_ColorRED);
+    replacement2.push<DrawRectOp>(SkRect::MakeWH(10, 10), red_flags);
+    PaintRecord disallowed_replacement2 = replacement2.ReleaseAsRecord();
+    disallowed_replacement2.SetIsReadBackDisallowed();
+
+    base::flat_map<uint32_t, PaintRecord> replacements;
+    replacements[1u] = replacement1.ReleaseAsRecord();
+    replacements[2u] = std::move(disallowed_replacement2);
+
+    PaintRecord replaced = placeholder_record.ReplaceCustomData(
+        replacements, /*strip_read_back_disallowed_ops=*/true);
+    EXPECT_FALSE(replaced.has_read_back_disallowed_content());
+    EXPECT_EQ(replaced.size(), 1u);
+
+    SkBitmap out;
+    out.allocN32Pixels(10, 10);
+    out.eraseColor(SK_ColorTRANSPARENT);
+    SkCanvas canvas(out);
+    replaced.Playback(&canvas);
+    EXPECT_EQ(out.getColor(5, 5), SK_ColorGREEN);
+  }
+
+  // 5. DeepCopyAsRecord(false) and ReplaceCustomData(..., false) preserve
+  // whole-record read-back disallowed state so a subsequent strip omits the
+  // entire record; and embedding a whole-record-disallowed PaintRecord in
+  // another PaintOpBuffer (including when that outer buffer is appended via
+  // operator+=) does not mark unrelated ops in the destination buffer as
+  // disallowed.
+  {
+    PaintOpBuffer disallowed_sub;
+    PaintFlags red_flags;
+    red_flags.setColor(SK_ColorRED);
+    disallowed_sub.push<DrawRectOp>(SkRect::MakeXYWH(10, 0, 10, 10), red_flags);
+    PaintRecord disallowed_record = disallowed_sub.ReleaseAsRecord();
+    disallowed_record.SetIsReadBackDisallowed();
+
+    PaintRecord unstripped_copy = disallowed_record.buffer().DeepCopyAsRecord(
+        /*strip_read_back_disallowed_ops=*/false);
+    EXPECT_TRUE(unstripped_copy.is_read_back_disallowed());
+    EXPECT_TRUE(unstripped_copy.buffer()
+                    .DeepCopyAsRecord(/*strip_read_back_disallowed_ops=*/true)
+                    .empty());
+
+    PaintOpBuffer allowed_sub;
+    allowed_sub.push<DrawImageOp>(allowed_blue, 0.f, 0.f);
+    base::flat_map<uint32_t, PaintRecord> replacements;
+    replacements[99u] = allowed_sub.ReleaseAsRecord();
+
+    PaintOpBuffer disallowed_with_custom_data_buffer;
+    disallowed_with_custom_data_buffer.push<CustomDataOp>(99u);
+    disallowed_with_custom_data_buffer.push<DrawRectOp>(
+        SkRect::MakeXYWH(10, 0, 10, 10), red_flags);
+    PaintRecord disallowed_with_custom_data =
+        disallowed_with_custom_data_buffer.ReleaseAsRecord();
+    disallowed_with_custom_data.SetIsReadBackDisallowed();
+    PaintRecord unstripped_replaced =
+        disallowed_with_custom_data.ReplaceCustomData(
+            replacements, /*strip_read_back_disallowed_ops=*/false);
+    EXPECT_TRUE(unstripped_replaced.is_read_back_disallowed());
+    EXPECT_TRUE(disallowed_with_custom_data
+                    .ReplaceCustomData(replacements,
+                                       /*strip_read_back_disallowed_ops=*/true)
+                    .empty());
+    EXPECT_TRUE(unstripped_replaced.buffer()
+                    .DeepCopyAsRecord(/*strip_read_back_disallowed_ops=*/true)
+                    .empty());
+
+    PaintOpBuffer sub_layer_buffer;
+    sub_layer_buffer.push<DrawRecordOp>(disallowed_record);
+    sub_layer_buffer.push<DrawImageOp>(allowed_blue, 20.f, 0.f);
+    EXPECT_TRUE(sub_layer_buffer.has_read_back_disallowed_content());
+
+    PaintOpBuffer buffer;
+    PaintFlags green_flags;
+    green_flags.setColor(SK_ColorGREEN);
+    buffer.push<DrawRectOp>(SkRect::MakeXYWH(0, 0, 10, 10), green_flags);
+    buffer += sub_layer_buffer;
+
+    EXPECT_TRUE(buffer.has_read_back_disallowed_content());
+
+    SkBitmap unstripped_out;
+    unstripped_out.allocN32Pixels(30, 10);
+    unstripped_out.eraseColor(SK_ColorTRANSPARENT);
+    SkCanvas unstripped_canvas(unstripped_out);
+    buffer.Playback(&unstripped_canvas);
+    EXPECT_EQ(unstripped_out.getColor(5, 5), SK_ColorGREEN);
+    EXPECT_EQ(unstripped_out.getColor(15, 5), SK_ColorRED);
+    EXPECT_EQ(unstripped_out.getColor(25, 5), SK_ColorBLUE);
+
+    PaintRecord filtered =
+        buffer.DeepCopyAsRecord(/*strip_read_back_disallowed_ops=*/true);
+    EXPECT_FALSE(filtered.is_read_back_disallowed());
+    EXPECT_FALSE(filtered.has_read_back_disallowed_content());
+    EXPECT_EQ(filtered.size(), 2u);
+
+    SkBitmap stripped_out;
+    stripped_out.allocN32Pixels(30, 10);
+    stripped_out.eraseColor(SK_ColorTRANSPARENT);
+    SkCanvas stripped_canvas(stripped_out);
+    filtered.Playback(&stripped_canvas);
+    EXPECT_EQ(stripped_out.getColor(5, 5), SK_ColorGREEN);
+    EXPECT_EQ(stripped_out.getColor(15, 5), SK_ColorTRANSPARENT);
+    EXPECT_EQ(stripped_out.getColor(25, 5), SK_ColorBLUE);
+  }
+
+  // 6. DrawScrollingContentsOp strips disallowed ops inside its DisplayItemList
+  // (omitting the DrawScrollingContentsOp entirely if nothing remains) and
+  // replaces CustomDataOp placeholders inside scrolling contents.
+  {
+    PaintFlags green_flags;
+    green_flags.setColor(SK_ColorGREEN);
+    PaintFlags red_flags;
+    red_flags.setColor(SK_ColorRED);
+
+    auto mixed_list = base::MakeRefCounted<DisplayItemList>();
+    mixed_list->StartPaint();
+    mixed_list->push<DrawRectOp>(SkRect::MakeXYWH(0, 0, 10, 10), green_flags);
+    mixed_list->push<DrawImageOp>(disallowed_red, 0.f, 0.f);
+    mixed_list->push<CustomDataOp>(7u);
+    mixed_list->EndPaintOfUnpaired(gfx::Rect(0, 0, 20, 10));
+    mixed_list->Finalize();
+    EXPECT_TRUE(mixed_list->has_read_back_disallowed_content());
+
+    auto all_disallowed_list = base::MakeRefCounted<DisplayItemList>();
+    all_disallowed_list->StartPaint();
+    all_disallowed_list->push<DrawImageOp>(disallowed_red, 0.f, 0.f);
+    all_disallowed_list->EndPaintOfUnpaired(gfx::Rect(0, 0, 10, 10));
+    all_disallowed_list->Finalize();
+    EXPECT_TRUE(all_disallowed_list->has_read_back_disallowed_content());
+
+    PaintOpBuffer outer;
+    outer.push<DrawScrollingContentsOp>(ElementId(10), mixed_list);
+    outer.push<DrawScrollingContentsOp>(ElementId(20), all_disallowed_list);
+    EXPECT_TRUE(outer.has_read_back_disallowed_content());
+
+    PaintRecord stripped =
+        outer.DeepCopyAsRecord(/*strip_read_back_disallowed_ops=*/true);
+    EXPECT_FALSE(stripped.has_read_back_disallowed_content());
+    EXPECT_EQ(stripped.size(), 1u);
+
+    PaintOpBuffer allowed_blue_replacement;
+    PaintFlags blue_flags;
+    blue_flags.setColor(SK_ColorBLUE);
+    allowed_blue_replacement.push<DrawRectOp>(SkRect::MakeXYWH(10, 0, 10, 10),
+                                              blue_flags);
+    allowed_blue_replacement.push<DrawImageOp>(disallowed_red, 10.f, 0.f);
+
+    PaintRecord outer_record = outer.ReleaseAsRecord();
+    base::flat_map<uint32_t, PaintRecord> replacements;
+    replacements[7u] = allowed_blue_replacement.ReleaseAsRecord();
+
+    PaintRecord replaced = outer_record.ReplaceCustomData(
+        replacements, /*strip_read_back_disallowed_ops=*/true);
+    EXPECT_FALSE(replaced.has_read_back_disallowed_content());
+    ASSERT_EQ(replaced.size(), 1u);
+    ASSERT_EQ(replaced.GetFirstOp().GetType(),
+              PaintOpType::kDrawScrollingContents);
+    const auto& scrolling_op =
+        static_cast<const DrawScrollingContentsOp&>(replaced.GetFirstOp());
+    EXPECT_EQ(scrolling_op.scroll_element_id, ElementId(10));
+    EXPECT_FALSE(
+        scrolling_op.display_item_list->has_read_back_disallowed_content());
+
+    SkBitmap out;
+    out.allocN32Pixels(20, 10);
+    out.eraseColor(SK_ColorTRANSPARENT);
+    SkCanvas canvas(out);
+    scrolling_op.display_item_list->Raster(&canvas);
+    EXPECT_EQ(out.getColor(5, 5), SK_ColorGREEN);
+    EXPECT_EQ(out.getColor(15, 5), SK_ColorBLUE);
+  }
 }
 
 TEST(PaintOpBufferTest, SlowPaths) {
@@ -1303,10 +1766,8 @@ class SimpleSerializer {
   STACK_ALLOCATED();
 
  public:
-  SimpleSerializer(void* output, size_t output_size)
-      : current_(static_cast<char*>(output)),
-        output_size_(output_size),
-        remaining_(output_size) {}
+  explicit SimpleSerializer(base::span<uint8_t> output)
+      : remaining_span_(output), output_size_(output.size()) {}
 
   void Serialize(const PaintOpBuffer& buffer) {
     bytes_written_.resize(buffer.size());
@@ -1315,16 +1776,16 @@ class SimpleSerializer {
 
     size_t op_idx = 0;
     for (const PaintOp& op : buffer) {
-      size_t bytes_written = op.Serialize(current_, remaining_,
-                                          options_provider_.serialize_options(),
-                                          nullptr, SkM44(), SkM44());
+      size_t bytes_written =
+          op.Serialize(remaining_span_, options_provider_.serialize_options(),
+                       nullptr, SkM44(), SkM44());
       if (!bytes_written)
         return;
 
       uint8_t type = 0;
       size_t bytes_to_read = 0;
       EXPECT_TRUE(
-          ReadAndValidateOpHeader(current_, remaining_, &type, &bytes_to_read));
+          ReadAndValidateOpHeader(remaining_span_, &type, &bytes_to_read));
       if (op.GetType() == PaintOpType::kDrawTextBlob) {
         EXPECT_EQ(type, static_cast<int>(PaintOpType::kDrawSlug));
       } else {
@@ -1334,13 +1795,12 @@ class SimpleSerializer {
 
       bytes_written_[op_idx] = bytes_written;
       op_idx++;
-      UNSAFE_TODO(current_ += bytes_written);
-      remaining_ -= bytes_written;
+      remaining_span_ = remaining_span_.subspan(bytes_written);
 
       // Number of bytes bytes_written must be a multiple of
       // PaintOpWriter::kMaxAlignment unless the buffer is filled
       // entirely.
-      if (remaining_ != 0u) {
+      if (!remaining_span_.empty()) {
         EXPECT_EQ(
             bytes_written,
             base::bits::AlignUp(bytes_written, PaintOpWriter::kMaxAlignment));
@@ -1349,13 +1809,14 @@ class SimpleSerializer {
   }
 
   const std::vector<size_t>& bytes_written() const { return bytes_written_; }
-  size_t TotalBytesWritten() const { return output_size_ - remaining_; }
+  size_t TotalBytesWritten() const {
+    return output_size_ - remaining_span_.size();
+  }
   TestOptionsProvider* options_provider() { return &options_provider_; }
 
  private:
-  char* current_ = nullptr;
+  base::span<uint8_t> remaining_span_;
   size_t output_size_ = 0u;
-  size_t remaining_ = 0u;
   std::vector<size_t> bytes_written_;
   TestOptionsProvider options_provider_;
 };
@@ -1364,58 +1825,46 @@ class DeserializerIterator {
   STACK_ALLOCATED();
 
  public:
-  DeserializerIterator(const void* input,
-                       size_t input_size,
+  DeserializerIterator(base::span<const uint8_t> input,
                        const PaintOp::DeserializeOptions& options)
-      : DeserializerIterator(input,
-                             static_cast<const char*>(input),
-                             input_size,
-                             input_size,
-                             options) {}
+      : DeserializerIterator(input, input, options) {}
 
   ~DeserializerIterator() { DestroyDeserializedOp(); }
 
   DeserializerIterator begin() {
-    return DeserializerIterator(input_, static_cast<const char*>(input_),
-                                input_size_, input_size_, options_);
+    return DeserializerIterator(full_input_, full_input_, options_);
   }
   DeserializerIterator end() {
-    return DeserializerIterator(
-        input_, UNSAFE_TODO(static_cast<const char*>(input_) + input_size_),
-        input_size_, 0, options_);
+    return DeserializerIterator(full_input_, full_input_.last(0u), options_);
   }
   bool operator!=(const DeserializerIterator& other) {
-    return input_ != other.input_ || current_ != other.current_ ||
-           input_size_ != other.input_size_ || remaining_ != other.remaining_;
+    return full_input_.data() != other.full_input_.data() ||
+           remaining_.data() != other.remaining_.data() ||
+           full_input_.size() != other.full_input_.size() ||
+           remaining_.size() != other.remaining_.size();
   }
   DeserializerIterator& operator++() {
-    CHECK_GE(remaining_, last_bytes_read_);
-    UNSAFE_TODO(current_ += last_bytes_read_);
-    remaining_ -= last_bytes_read_;
+    CHECK_GE(remaining_.size(), last_bytes_read_);
+    remaining_ = remaining_.subspan(last_bytes_read_);
 
-    if (remaining_ > 0)
-      CHECK_GE(remaining_, 4u);
+    if (!remaining_.empty()) {
+      CHECK_GE(remaining_.size(), 4u);
+    }
 
     DeserializeCurrentOp();
 
     return *this;
   }
 
-  explicit operator bool() const { return remaining_ > 0u; }
+  explicit operator bool() const { return !remaining_.empty(); }
   const PaintOp* operator->() const { return deserialized_op_; }
   const PaintOp& operator*() const { return *deserialized_op_; }
 
  private:
-  DeserializerIterator(const void* input,
-                       const char* current,
-                       size_t input_size,
-                       size_t remaining,
+  DeserializerIterator(base::span<const uint8_t> full_input,
+                       base::span<const uint8_t> remaining,
                        const PaintOp::DeserializeOptions& options)
-      : input_(input),
-        current_(current),
-        input_size_(input_size),
-        remaining_(remaining),
-        options_(options) {
+      : full_input_(full_input), remaining_(remaining), options_(options) {
     DeserializeCurrentOp();
   }
 
@@ -1429,21 +1878,19 @@ class DeserializerIterator {
   void DeserializeCurrentOp() {
     DestroyDeserializedOp();
 
-    if (!remaining_)
+    if (remaining_.empty()) {
       return;
-    deserialized_op_ = PaintOp::Deserialize(
-        current_, remaining_, paint_op_buffer_data_,
-        std::size(paint_op_buffer_data_), &last_bytes_read_, options_);
+    }
+    deserialized_op_ = PaintOp::Deserialize(remaining_, paint_op_buffer_data_,
+                                            &last_bytes_read_, options_);
   }
 
-  raw_ptr<const void> input_ = nullptr;
-  const char* current_ = nullptr;
-  size_t input_size_ = 0u;
-  size_t remaining_ = 0u;
+  base::span<const uint8_t> full_input_;
+  base::span<const uint8_t> remaining_;
   size_t last_bytes_read_ = 0u;
   PaintOp::DeserializeOptions options_;
-  alignas(PaintOpBuffer::kPaintOpAlign) char paint_op_buffer_data_
-      [kLargestPaintOpAlignedSize];
+  alignas(PaintOpBuffer::kPaintOpAlign) uint8_t
+      paint_op_buffer_data_[kLargestPaintOpAlignedSize];
   raw_ptr<PaintOp> deserialized_op_ = nullptr;
 };
 
@@ -1992,6 +2439,8 @@ class PaintOpSerializationTest : public ::testing::TestWithParam<uint8_t> {
         // TODO(crbug.com/40223786): fix the test for kDrawtextblobs
         // PushDrawTextBlobOps(&buffer_);
         break;
+      case PaintOpType::kDrawTextSlugs:
+        break;
       case PaintOpType::kDrawVertices:
         PushDrawVerticesOps(&buffer_);
         break;
@@ -2033,13 +2482,14 @@ class PaintOpSerializationTest : public ::testing::TestWithParam<uint8_t> {
 
   void ResizeOutputBuffer() {
     // An serialization buffer size that should fit all the ops in the buffer_.
-    output_size_ = kSerializedBytesPerOp * buffer_.size();
-    output_ = AllocateSerializedBuffer(output_size_);
+    size_t size = kSerializedBytesPerOp * buffer_.size();
+    output_ = AllocateSerializedBuffer(size);
   }
 
   bool IsTypeSupported() {
     // TODO(crbug.com/40223786): fix the test for kDrawTextBlobs
     if (GetParamType() == PaintOpType::kDrawTextBlob ||
+        GetParamType() == PaintOpType::kDrawTextSlugs ||
         GetParamType() == PaintOpType::kDrawSlug) {
       return false;
     }
@@ -2053,8 +2503,7 @@ class PaintOpSerializationTest : public ::testing::TestWithParam<uint8_t> {
   }
 
  protected:
-  std::unique_ptr<char, base::AlignedFreeDeleter> output_;
-  size_t output_size_ = 0u;
+  base::AlignedHeapArray<uint8_t> output_;
   PaintOpBuffer buffer_;
 };
 
@@ -2063,7 +2512,7 @@ sk_sp<PaintOpBuffer> SerializeAndDeserialize(
     const PaintOpBufferSerializer::Preamble* preamble = nullptr) {
   auto memory = AllocateSerializedBuffer();
   TestOptionsProvider options_provider;
-  SimpleBufferSerializer serializer(memory.get(), kDefaultSerializedBufferSize,
+  SimpleBufferSerializer serializer(memory.as_span(),
                                     options_provider.serialize_options());
   if (preamble) {
     serializer.Serialize(buffer, nullptr, *preamble);
@@ -2073,9 +2522,9 @@ sk_sp<PaintOpBuffer> SerializeAndDeserialize(
   CHECK(serializer.valid());
   CHECK_GT(serializer.written(), 0u);
 
-  sk_sp<PaintOpBuffer> deserialized_buffer =
-      PaintOpBuffer::MakeFromMemory(memory.get(), serializer.written(),
-                                    options_provider.deserialize_options());
+  sk_sp<PaintOpBuffer> deserialized_buffer = PaintOpBuffer::MakeFromMemory(
+      memory.as_span().first(serializer.written()),
+      options_provider.deserialize_options());
   return deserialized_buffer;
 }
 
@@ -2095,7 +2544,7 @@ TEST_P(PaintOpSerializationTest, SmokeTest) {
 
   ResizeOutputBuffer();
 
-  SimpleSerializer serializer(output_.get(), output_size_);
+  SimpleSerializer serializer(output_);
 
   auto canvas =
       serializer.options_provider()->strike_server()->makeAnalysisCanvas(
@@ -2123,7 +2572,7 @@ TEST_P(PaintOpSerializationTest, SmokeTest) {
   PaintOpBuffer::Iterator iter(buffer_);
   size_t i = 0;
   for (const PaintOp& base_written : DeserializerIterator(
-           output_.get(), serializer.TotalBytesWritten(),
+           output_.first(serializer.TotalBytesWritten()),
            serializer.options_provider()->deserialize_options())) {
     ASSERT_TRUE(iter);
     EXPECT_TRUE(base_written.EqualsForTesting(*iter))
@@ -2151,7 +2600,7 @@ TEST_P(PaintOpSerializationTest, SerializationFailures) {
 
   ResizeOutputBuffer();
 
-  SimpleSerializer serializer(output_.get(), output_size_);
+  SimpleSerializer serializer(output_);
   serializer.Serialize(buffer_);
   std::vector<size_t> bytes_written = serializer.bytes_written();
 
@@ -2173,7 +2622,7 @@ TEST_P(PaintOpSerializationTest, SerializationFailures) {
       options_provider.ClearPaintCache();
       options_provider.ForcePurgeSkottieSerializationHistory();
       size_t written_bytes =
-          op.Serialize(output_.get(), i, options_provider.serialize_options(),
+          op.Serialize(output_.first(i), options_provider.serialize_options(),
                        nullptr, SkM44(), SkM44());
       if (i >= expected_bytes) {
         EXPECT_EQ(expected_bytes, written_bytes) << "i: " << i;
@@ -2199,12 +2648,11 @@ TEST_P(PaintOpSerializationTest, DeserializationFailures) {
 
   ResizeOutputBuffer();
 
-  SimpleSerializer serializer(output_.get(), output_size_);
+  SimpleSerializer serializer(output_);
   serializer.Serialize(buffer_);
   TestOptionsProvider* options_provider = serializer.options_provider();
 
-  char* first = static_cast<char*>(output_.get());
-  char* current = first;
+  base::span<const uint8_t> full_span = output_;
 
   static constexpr size_t kAlign = PaintOpWriter::kMaxAlignment;
   static constexpr size_t kOutputOpSize = kSerializedBytesPerOp;
@@ -2212,10 +2660,12 @@ TEST_P(PaintOpSerializationTest, DeserializationFailures) {
 
   size_t total_read = 0;
   for (size_t op_idx = 0; op_idx < buffer_.size(); ++op_idx) {
+    size_t current_offset = total_read;
     uint8_t serialized_type = 0;
     size_t serialized_size = 0;
-    ReadAndValidateOpHeader(current, PaintOpWriter::kHeaderBytes,
-                            &serialized_type, &serialized_size);
+    ReadAndValidateOpHeader(
+        full_span.subspan(current_offset, PaintOpWriter::kHeaderBytes),
+        &serialized_type, &serialized_size);
     EXPECT_EQ(static_cast<uint8_t>(GetParamType()), serialized_type);
 
     // Read from buffers of various sizes to make sure that having a serialized
@@ -2232,17 +2682,19 @@ TEST_P(PaintOpSerializationTest, DeserializationFailures) {
       // serialized_size, here deliberately lie about the serialized_size.
       // This will verify that individual op deserializing code behaves properly
       // when presented with invalid offsets.
-      PaintOpWriter::WriteHeaderForTesting(current, serialized_type, read_size);
+      PaintOpWriter::WriteHeaderForTesting(output_.subspan(current_offset),
+                                           serialized_type, read_size);
       size_t bytes_read = 0;
-      PaintOp* written = PaintOp::Deserialize(
-          current, read_size, deserialize_buffer.get(), kOutputOpSize,
-          &bytes_read, options_provider->deserialize_options());
+      PaintOp* written =
+          PaintOp::Deserialize(full_span.subspan(current_offset, read_size),
+                               deserialize_buffer.as_span(), &bytes_read,
+                               options_provider->deserialize_options());
 
       // Deserialize buffers with valid ops until the last op. This verifies
       // that the complete buffer is invalidated on encountering the first
       // corrupted op.
       auto deserialized_buffer = PaintOpBuffer::MakeFromMemory(
-          first, total_read + read_size,
+          full_span.first(total_read + read_size),
           options_provider->deserialize_options());
 
       // Serizlized sizes are only valid if they are aligned.
@@ -2282,9 +2734,8 @@ TEST_P(PaintOpSerializationTest, DeserializationFailures) {
     }
 
     // Restore the correct serialized_size.
-    PaintOpWriter::WriteHeaderForTesting(current, serialized_type,
-                                         serialized_size);
-    UNSAFE_TODO(current += serialized_size);
+    PaintOpWriter::WriteHeaderForTesting(output_.subspan(current_offset),
+                                         serialized_type, serialized_size);
     total_read += serialized_size;
   }
 }
@@ -2296,6 +2747,7 @@ TEST_P(PaintOpSerializationTest, UsesOverridenFlags) {
 
   // See https://crbug.com/1321150#c3.
   if (GetParamType() == PaintOpType::kDrawTextBlob ||
+      GetParamType() == PaintOpType::kDrawTextSlugs ||
       GetParamType() == PaintOpType::kDrawSlug) {
     return;
   }
@@ -2304,16 +2756,16 @@ TEST_P(PaintOpSerializationTest, UsesOverridenFlags) {
   ResizeOutputBuffer();
 
   TestOptionsProvider options_provider;
-  alignas(PaintOpBuffer::kPaintOpAlign) char
-      deserialized[kLargestPaintOpAlignedSize];
+  alignas(PaintOpBuffer::kPaintOpAlign)
+      uint8_t deserialized[kLargestPaintOpAlignedSize];
   for (const PaintOp& op : buffer_) {
-    size_t bytes_written = op.Serialize(output_.get(), output_size_,
-                                        options_provider.serialize_options(),
-                                        nullptr, SkM44(), SkM44());
+    size_t bytes_written =
+        op.Serialize(output_, options_provider.serialize_options(), nullptr,
+                     SkM44(), SkM44());
     size_t bytes_read = 0u;
     PaintOp* written = PaintOp::Deserialize(
-        output_.get(), bytes_written, deserialized, std::size(deserialized),
-        &bytes_read, options_provider.deserialize_options());
+        output_.first(bytes_written), deserialized, &bytes_read,
+        options_provider.deserialize_options());
     ASSERT_TRUE(written) << PaintOpTypeToString(GetParamType());
     EXPECT_TRUE(op.EqualsForTesting(*written))
         << "\n    Written:  " << PaintOpHelper::ToString(*written)
@@ -2324,11 +2776,10 @@ TEST_P(PaintOpSerializationTest, UsesOverridenFlags) {
 
     PaintFlags override_flags = static_cast<const PaintOpWithFlags&>(op).flags;
     override_flags.setAlphaf(override_flags.getAlphaf() * 0.5f);
-    bytes_written = op.Serialize(output_.get(), output_size_,
-                                 options_provider.serialize_options(),
+    bytes_written = op.Serialize(output_, options_provider.serialize_options(),
                                  &override_flags, SkM44(), SkM44());
-    written = PaintOp::Deserialize(output_.get(), bytes_written, deserialized,
-                                   std::size(deserialized), &bytes_read,
+    written = PaintOp::Deserialize(output_.first(bytes_written), deserialized,
+                                   &bytes_read,
                                    options_provider.deserialize_options());
     ASSERT_TRUE(written);
     ASSERT_TRUE(written->IsPaintOpWithFlags());
@@ -2405,31 +2856,22 @@ TEST(PaintOpSerializationTest,
   EXPECT_EQ(op->GetType(), PaintOpType::kDrawTextBlob);
 
   size_t output_size = kSerializedBytesPerOp * buffer.size();
-  std::unique_ptr<char, base::AlignedFreeDeleter> output =
-      AllocateSerializedBuffer(output_size);
-  SimpleSerializer serializer(output.get(), output_size);
-
-  auto canvas =
-      serializer.options_provider()->strike_server()->makeAnalysisCanvas(
-          1024, 768, {}, nullptr, true);
-  PlaybackParams params(nullptr, canvas->getLocalToDevice());
-  params.is_analyzing = true;
-  buffer.Playback(canvas.get(), params);
-
-  std::vector<uint8_t> strike_data;
-  serializer.options_provider()->strike_server()->writeStrikeData(&strike_data);
-
-  if (!strike_data.empty()) {
-    serializer.options_provider()->strike_client()->readStrikeData(
-        strike_data.data(), strike_data.size());
-  }
-
+  auto output = AllocateSerializedBuffer(output_size);
+  base::span<uint8_t> output_span = output.as_span();
+  TestOptionsProvider options_provider;
+  SimpleBufferSerializer serializer(output_span,
+                                    options_provider.serialize_options());
   serializer.Serialize(buffer);
 
+  std::vector<uint8_t> strike_data;
+  options_provider.strike_server()->writeStrikeData(&strike_data);
+  ASSERT_FALSE(strike_data.empty());
+  options_provider.strike_client()->readStrikeData(strike_data.data(),
+                                                   strike_data.size());
   size_t i = 0;
-  for (const PaintOp& base_written : DeserializerIterator(
-           output.get(), serializer.TotalBytesWritten(),
-           serializer.options_provider()->deserialize_options())) {
+  for (const PaintOp& base_written :
+       DeserializerIterator(output_span.first(serializer.written()),
+                            options_provider.deserialize_options())) {
     ASSERT_TRUE(iter);
     EXPECT_EQ(PaintOpType::kDrawSlug, base_written.GetType());
     ++iter;
@@ -2437,6 +2879,59 @@ TEST(PaintOpSerializationTest,
   }
 
   EXPECT_EQ(buffer.size(), i);
+}
+
+TEST(PaintOpSerializationTest, DrawSlugDeserializationUsesScratchBuffer) {
+  PaintOpBuffer buffer;
+  SkFont font;
+  font.setTypeface(skia::DefaultTypeface());
+  SkTextBlobBuilder builder;
+  constexpr size_t kGlyphCount = 5u;
+  const auto& run = builder.allocRun(font, kGlyphCount, 1.2f, 2.3f);
+  // allocRun() allocates only the glyph buffer.
+  // SAFETY: SkTextBlobBuilder::allocRun allocates a glyph buffer of size
+  // kGlyphCount.
+  std::ranges::fill(UNSAFE_BUFFERS(base::span(run.glyphs, kGlyphCount)), 0);
+  buffer.push<DrawTextBlobOp>(builder.make(), 0.f, 0.f, PaintFlags());
+
+  size_t output_size = kSerializedBytesPerOp * buffer.size();
+  auto output = AllocateSerializedBuffer(output_size);
+  base::span<uint8_t> output_span = output.as_span();
+  TestOptionsProvider options_provider;
+  SimpleBufferSerializer serializer(output_span,
+                                    options_provider.serialize_options());
+  serializer.Serialize(buffer);
+
+  std::vector<uint8_t> strike_data;
+  options_provider.strike_server()->writeStrikeData(&strike_data);
+  if (!strike_data.empty()) {
+    options_provider.strike_client()->readStrikeData(strike_data.data(),
+                                                     strike_data.size());
+  }
+
+  // Deserialize with a caller-owned scratch buffer. Serialized slug data must
+  // be staged into the scratch buffer and parsed from there, like other
+  // externally-defined complex types (e.g. SkPath, SkColorSpace), rather than
+  // being parsed in place from the input buffer, whose backing memory may
+  // change while it is being parsed.
+  std::vector<uint8_t> scratch_buffer;
+  PaintOp::DeserializeOptions options{
+      .transfer_cache = options_provider.transfer_cache_helper(),
+      .paint_cache = options_provider.service_paint_cache(),
+      .strike_client = options_provider.strike_client(),
+      .scratch_buffer = scratch_buffer,
+      .is_privileged = true};
+
+  size_t deserialized_count = 0;
+  for (const PaintOp& base_written :
+       DeserializerIterator(output_span.first(serializer.written()), options)) {
+    ASSERT_EQ(PaintOpType::kDrawSlug, base_written.GetType());
+    EXPECT_TRUE(static_cast<const DrawSlugOp&>(base_written).slug);
+    ++deserialized_count;
+  }
+
+  EXPECT_EQ(buffer.size(), deserialized_count);
+  EXPECT_FALSE(scratch_buffer.empty());
 }
 
 TEST(PaintOpSerializationTest, SerializesNestedRecords) {
@@ -2537,7 +3032,8 @@ TEST(PaintOpBufferSerializationTest, AlphaFoldingDuringSerialization) {
 // Test generic PaintOp deserializing failure cases.
 TEST(PaintOpBufferTest, PaintOpDeserialize) {
   auto input = AllocateSerializedBuffer(kSerializedBytesPerOp);
-  alignas(PaintOpBuffer::kPaintOpAlign) char output[kLargestPaintOpAlignedSize];
+  alignas(PaintOpBuffer::kPaintOpAlign)
+      uint8_t output[kLargestPaintOpAlignedSize];
 
   PaintOpBuffer buffer;
   buffer.push<DrawColorOp>(SkColors::kMagenta, SkBlendMode::kSrc);
@@ -2547,16 +3043,18 @@ TEST(PaintOpBufferTest, PaintOpDeserialize) {
   ASSERT_TRUE(op);
 
   TestOptionsProvider options_provider;
-  size_t bytes_written = op->Serialize(input.get(), kSerializedBytesPerOp,
+  size_t bytes_written = op->Serialize(input.first(kSerializedBytesPerOp),
                                        options_provider.serialize_options(),
                                        nullptr, SkM44(), SkM44());
   ASSERT_GT(bytes_written, 0u);
 
+  base::span<const uint8_t> input_span = input.as_span();
+
   // Can deserialize from exactly the right size.
   size_t bytes_read = 0;
-  PaintOp* success = PaintOp::Deserialize(
-      input.get(), bytes_written, output, std::size(output), &bytes_read,
-      options_provider.deserialize_options());
+  PaintOp* success =
+      PaintOp::Deserialize(input_span.first(bytes_written), output, &bytes_read,
+                           options_provider.deserialize_options());
   ASSERT_TRUE(success);
   EXPECT_EQ(bytes_written, bytes_read);
   success->DestroyThis();
@@ -2564,30 +3062,29 @@ TEST(PaintOpBufferTest, PaintOpDeserialize) {
   // Fail to deserialize if serialized_size goes past input size (the
   // DeserializationFailures test above tests if the serialized_size is lying).
   for (size_t i = 0; i < bytes_written - 1; ++i) {
-    EXPECT_FALSE(PaintOp::Deserialize(input.get(), i, output, std::size(output),
-                                      &bytes_read,
+    EXPECT_FALSE(PaintOp::Deserialize(input_span.first(i), output, &bytes_read,
                                       options_provider.deserialize_options()));
   }
 
   // Unaligned serialized_size should fail to deserialize.
   uint8_t serialized_type = 0;
   size_t serialized_size = 0;
-  ReadAndValidateOpHeader(input.get(), bytes_written, &serialized_type,
+  ReadAndValidateOpHeader(input_span.first(bytes_written), &serialized_type,
                           &serialized_size);
   EXPECT_EQ(serialized_size,
             base::bits::AlignUp(serialized_size, PaintOpWriter::kMaxAlignment));
-  PaintOpWriter::WriteHeaderForTesting(input.get(), serialized_type,
+  PaintOpWriter::WriteHeaderForTesting(input, serialized_type,
                                        serialized_size - 1);
-  EXPECT_FALSE(PaintOp::Deserialize(input.get(), bytes_written, output,
-                                    std::size(output), &bytes_read,
+  EXPECT_FALSE(PaintOp::Deserialize(input_span.first(bytes_written), output,
+                                    &bytes_read,
                                     options_provider.deserialize_options()));
 
   // Bogus types fail to deserialize.
   PaintOpWriter::WriteHeaderForTesting(
-      input.get(), static_cast<uint8_t>(PaintOpType::kLastPaintOpType) + 1,
+      input, static_cast<uint8_t>(PaintOpType::kLastPaintOpType) + 1,
       serialized_size);
-  EXPECT_FALSE(PaintOp::Deserialize(input.get(), bytes_written, output,
-                                    std::size(output), &bytes_read,
+  EXPECT_FALSE(PaintOp::Deserialize(input_span.first(bytes_written), output,
+                                    &bytes_read,
                                     options_provider.deserialize_options()));
 }
 
@@ -2596,12 +3093,13 @@ TEST(PaintOpBufferTest, PaintOpDeserialize) {
 // them to the SkCanvas API.
 TEST(PaintOpBufferTest, ValidateRects) {
   auto serialized = AllocateSerializedBuffer(kSerializedBytesPerOp);
-  alignas(PaintOpBuffer::kPaintOpAlign) char
-      deserialized[kLargestPaintOpAlignedSize];
+  alignas(PaintOpBuffer::kPaintOpAlign)
+      uint8_t deserialized[kLargestPaintOpAlignedSize];
   // We may read uninitialized gaps in this test. Initialize the buffer with a
   // special value to avoid MSAN errors.
-  UNSAFE_TODO(memset(serialized.get(), 0xA5, kSerializedBytesPerOp));
-  UNSAFE_TODO(memset(deserialized, 0x5A, std::size(deserialized)));
+  base::span<uint8_t> serialized_span = serialized.as_span();
+  std::ranges::fill(serialized_span, 0xA5);
+  std::ranges::fill(deserialized, 0x5A);
 
   float rect_size = 0x8.765432p1;
   SkRect rect = SkRect::MakeWH(rect_size, rect_size);
@@ -2626,30 +3124,32 @@ TEST(PaintOpBufferTest, ValidateRects) {
   // Every op should serialize but fail to deserialize due to the bad rect.
   int op_idx = 0;
   for (const PaintOp& op : buffer) {
-    size_t bytes_written = op.Serialize(serialized.get(), kSerializedBytesPerOp,
+    size_t bytes_written = op.Serialize(serialized.first(kSerializedBytesPerOp),
                                         options_provider.serialize_options(),
                                         nullptr, SkM44(), SkM44());
     ASSERT_GT(bytes_written, sizeof(float));
 
     size_t bytes_read = 0;
-    PaintOp* deserialized_op = PaintOp::Deserialize(
-        serialized.get(), bytes_written, deserialized, std::size(deserialized),
-        &bytes_read, options_provider.deserialize_options());
+    base::span<const uint8_t> written_span =
+        serialized_span.first(bytes_written);
+    PaintOp* deserialized_op =
+        PaintOp::Deserialize(written_span, deserialized, &bytes_read,
+                             options_provider.deserialize_options());
     EXPECT_TRUE(deserialized_op) << op_idx;
     deserialized_op->DestroyThis();
 
     // Replace the first occurrence of rect_size with NaN to make the ClipRectOp
     // invalid.
     for (size_t i = 0; i < bytes_written; i += sizeof(float)) {
-      float* f = reinterpret_cast<float*>(UNSAFE_TODO(serialized.get() + i));
+      float* f = reinterpret_cast<float*>(&serialized_span[i]);
       if (*f == rect_size) {
         *f = std::numeric_limits<float>::quiet_NaN();
         break;
       }
     }
-    deserialized_op = PaintOp::Deserialize(
-        serialized.get(), bytes_written, deserialized, std::size(deserialized),
-        &bytes_read, options_provider.deserialize_options());
+    deserialized_op =
+        PaintOp::Deserialize(written_span, deserialized, &bytes_read,
+                             options_provider.deserialize_options());
     EXPECT_FALSE(deserialized_op) << op_idx;
 
     ++op_idx;
@@ -3462,13 +3962,13 @@ TEST_P(PaintFilterSerializationTest, Basic) {
                              : PaintOpWriter::SerializedSize(filter.get());
     auto memory = AllocateSerializedBuffer(buffer_size);
 
-    PaintOpWriter writer(memory.get(), buffer_size,
+    PaintOpWriter writer(memory.first(buffer_size),
                          options_provider.serialize_options(), GetParam());
     writer.Write(filter.get(), ctm);
     ASSERT_GT(writer.size(), 0u) << PaintFilter::TypeToString(filter->type());
 
     sk_sp<PaintFilter> deserialized_filter;
-    PaintOpReader reader(memory.get(), writer.size(),
+    PaintOpReader reader(memory.as_span().first(writer.size()),
                          options_provider.deserialize_options(), GetParam());
     reader.Read(&deserialized_filter);
     ASSERT_TRUE(deserialized_filter);
@@ -3519,8 +4019,9 @@ TEST(PaintOpBufferTest, RecordPaintFilterDeserializationInvalidPaintOp) {
   TestOptionsProvider options_provider;
   const size_t memory_size = kDefaultSerializedBufferSize;
   auto memory = AllocateSerializedBuffer(memory_size);
-  UNSAFE_TODO(std::memset(memory.get(), 0x5A, memory_size));
-  PaintOpWriter writer(memory.get(), memory_size,
+  base::span<uint8_t> memory_span = memory.as_span();
+  std::ranges::fill(memory_span, 0x5A);
+  PaintOpWriter writer(memory_span.first(memory_size),
                        options_provider.serialize_options(), false);
   writer.Write(filter.get(), SkM44());
   ASSERT_GT(writer.size(), sizeof(float));
@@ -3528,14 +4029,14 @@ TEST(PaintOpBufferTest, RecordPaintFilterDeserializationInvalidPaintOp) {
   // Replace the first occurrence of rect_size with NaN to make the ClipRectOp
   // invalid.
   for (size_t i = 0; i < writer.size(); i += sizeof(float)) {
-    float* f = reinterpret_cast<float*>(UNSAFE_TODO(memory.get() + i));
+    float* f = reinterpret_cast<float*>(&memory_span[i]);
     if (*f == rect_size) {
       *f = std::numeric_limits<float>::quiet_NaN();
       break;
     }
   }
   sk_sp<PaintFilter> deserialized_filter;
-  PaintOpReader reader(memory.get(), writer.size(),
+  PaintOpReader reader(memory.as_span().first(writer.size()),
                        options_provider.deserialize_options(), false);
   reader.Read(&deserialized_filter);
   EXPECT_FALSE(deserialized_filter);
@@ -3624,7 +4125,7 @@ TEST(PaintOpBufferTest,
 
   // Serialize
   TestOptionsProvider options_provider;
-  SimpleBufferSerializer serializer(memory.get(), kDefaultSerializedBufferSize,
+  SimpleBufferSerializer serializer(memory.as_span(),
                                     options_provider.serialize_options());
   serializer.Serialize(buffer);
   ASSERT_TRUE(serializer.valid());
@@ -3637,7 +4138,7 @@ TEST(PaintOpBufferTest,
   d_options.is_privileged = false;
 
   auto deserialized_buffer = PaintOpBuffer::MakeFromMemory(
-      memory.get(), serializer.written(), d_options);
+      memory.as_span().first(serializer.written()), d_options);
   ASSERT_FALSE(deserialized_buffer);
 }
 
@@ -3830,6 +4331,29 @@ TEST(PaintOpBufferTest, CustomData) {
   }
 }
 
+TEST(PaintOpBufferTest, CustomDataSerializationCallback) {
+  PaintOpBuffer buffer;
+  buffer.push<CustomDataOp>(42u);
+
+  bool callback_called = false;
+  auto callback = base::BindRepeating(
+      [](bool* called, SkCanvas* canvas, uint32_t id) {
+        *called = true;
+        EXPECT_EQ(id, 42u);
+      },
+      base::Unretained(&callback_called));
+
+  TestOptionsProvider options_provider;
+  options_provider.mutable_serialize_options().custom_callback = callback;
+
+  auto memory = AllocateSerializedBuffer();
+  SimpleBufferSerializer serializer(memory.as_span(),
+                                    options_provider.serialize_options());
+  serializer.Serialize(buffer);
+
+  EXPECT_TRUE(callback_called);
+}
+
 TEST(PaintOpBufferTest, SecurityConstrainedImageSerialization) {
   auto image = CreateDiscardablePaintImage(gfx::Size(10, 10));
   sk_sp<PaintFilter> filter = sk_make_sp<ImagePaintFilter>(
@@ -3839,13 +4363,13 @@ TEST(PaintOpBufferTest, SecurityConstrainedImageSerialization) {
 
   auto memory = AllocateSerializedBuffer();
   TestOptionsProvider options_provider;
-  PaintOpWriter writer(memory.get(), kDefaultSerializedBufferSize,
+  PaintOpWriter writer(memory.first(kDefaultSerializedBufferSize),
                        options_provider.serialize_options(),
                        enable_security_constraints);
   writer.Write(filter.get(), SkM44());
 
   sk_sp<PaintFilter> out_filter;
-  PaintOpReader reader(memory.get(), writer.size(),
+  PaintOpReader reader(memory.as_span().first(writer.size()),
                        options_provider.deserialize_options(),
                        enable_security_constraints);
   reader.Read(&out_filter);
@@ -3871,7 +4395,7 @@ TEST(PaintOpBufferTest, DrawImageRectSerializeScaledImages) {
                                src, dst, SkCanvas::kStrict_SrcRectConstraint);
   auto memory = AllocateSerializedBuffer();
   TestOptionsProvider options_provider;
-  SimpleBufferSerializer serializer(memory.get(), kDefaultSerializedBufferSize,
+  SimpleBufferSerializer serializer(memory.as_span(),
                                     options_provider.serialize_options());
   serializer.Serialize(buffer);
 
@@ -3898,7 +4422,7 @@ TEST(PaintOpBufferTest, RecordShadersSerializeScaledImages) {
 
   auto memory = AllocateSerializedBuffer();
   TestOptionsProvider options_provider;
-  SimpleBufferSerializer serializer(memory.get(), kDefaultSerializedBufferSize,
+  SimpleBufferSerializer serializer(memory.as_span(),
                                     options_provider.serialize_options());
   serializer.Serialize(buffer);
 
@@ -3929,8 +4453,7 @@ TEST(PaintOpBufferTest, RecordShadersCached) {
     flags.setShader(shader);
     buffer.push<DrawRectOp>(SkRect::MakeWH(10.f, 10.f), flags);
 
-    SimpleBufferSerializer serializer(memory.get(),
-                                      kDefaultSerializedBufferSize,
+    SimpleBufferSerializer serializer(memory.as_span(),
                                       options_provider.serialize_options());
     serializer.Serialize(buffer);
     memory_written = serializer.written();
@@ -3948,8 +4471,7 @@ TEST(PaintOpBufferTest, RecordShadersCached) {
     buffer.push<ScaleOp>(2.0f, 3.7f);
     buffer.push<DrawRectOp>(SkRect::MakeWH(10.f, 10.f), flags);
 
-    SimpleBufferSerializer serializer(memory_scaled.get(),
-                                      kDefaultSerializedBufferSize,
+    SimpleBufferSerializer serializer(memory_scaled.as_span(),
                                       options_provider.serialize_options());
     serializer.Serialize(buffer);
     memory_scaled_written = serializer.written();
@@ -3973,11 +4495,12 @@ TEST(PaintOpBufferTest, RecordShadersCached) {
   // (3) sanity check, same new scale + same new colorspace, shader is reused.
   for (size_t i = 0; i < 4; ++i) {
     if (i < 2) {
-      buffers[i] = PaintOpBuffer::MakeFromMemory(memory.get(), memory_written,
-                                                 deserialize_options);
+      buffers[i] = PaintOpBuffer::MakeFromMemory(
+          memory.as_span().first(memory_written), deserialize_options);
     } else {
       buffers[i] = PaintOpBuffer::MakeFromMemory(
-          memory_scaled.get(), memory_scaled_written, deserialize_options);
+          memory_scaled.as_span().first(memory_scaled_written),
+          deserialize_options);
     }
 
     auto* entry =
@@ -4037,7 +4560,7 @@ TEST(PaintOpBufferTest, RecordShadersCachedSize) {
   flags.setShader(shader);
   buffer.push<DrawRectOp>(SkRect::MakeWH(10.f, 10.f), flags);
 
-  SimpleBufferSerializer serializer(memory.get(), kDefaultSerializedBufferSize,
+  SimpleBufferSerializer serializer(memory.as_span(),
                                     options_provider.serialize_options());
   options_provider.context_supports_distance_field_text();
   serializer.Serialize(buffer);
@@ -4050,7 +4573,7 @@ TEST(PaintOpBufferTest, RecordShadersCachedSize) {
       .scratch_buffer = scratch_buffer,
       .is_privileged = true};
   auto deserialized = PaintOpBuffer::MakeFromMemory(
-      memory.get(), serializer.written(), deserialize_options);
+      memory.as_span().first(serializer.written()), deserialize_options);
   auto* shader_entry =
       transfer_cache->GetEntryAs<ServiceShaderTransferCacheEntry>(shader_id);
   ASSERT_TRUE(shader_entry);
@@ -4060,6 +4583,421 @@ TEST(PaintOpBufferTest, RecordShadersCachedSize) {
   size_t shader_size = shader_entry->CachedSize();
   EXPECT_GT(estimated_image_size, serializer.written());
   EXPECT_GT(shader_size, estimated_image_size);
+}
+
+namespace {
+
+// Serializes every image as a SharedImage mailbox, like PlaybackImageProvider
+// does for texture-backed images.
+class MailboxImageProvider : public ImageProvider {
+ public:
+  explicit MailboxImageProvider(const gpu::Mailbox& mailbox)
+      : mailbox_(mailbox) {}
+
+  ScopedResult GetRasterContent(const DrawImage& draw_image) override {
+    return ScopedResult(
+        DecodedDrawImage(mailbox_, PaintFlags::FilterQuality::kNone));
+  }
+
+ private:
+  const gpu::Mailbox mailbox_;
+};
+
+class CountingSharedImageProvider : public SharedImageProvider {
+ public:
+  sk_sp<SkImage> OpenSharedImageForRead(const gpu::Mailbox& mailbox,
+                                        Error& error) override {
+    ++open_count_;
+    error = Error::kNoError;
+    SkBitmap bitmap;
+    bitmap.allocN32Pixels(10, 10);
+    bitmap.eraseColor(SK_ColorGREEN);
+    return SkImages::RasterFromBitmap(bitmap);
+  }
+
+  int open_count() const { return open_count_; }
+
+ private:
+  int open_count_ = 0;
+};
+
+sk_sp<PaintShader> MakeImageRecordShader() {
+  PaintOpBuffer shader_buffer;
+  shader_buffer.push<DrawImageOp>(CreateBitmapImage(gfx::Size(10, 10)), 0.f,
+                                  0.f);
+  auto shader = PaintShader::MakePaintRecord(
+      shader_buffer.ReleaseAsRecord(), SkRect::MakeWH(10.f, 10.f),
+      SkTileMode::kRepeat, SkTileMode::kRepeat, nullptr);
+  shader->set_has_animated_images(false);
+  return shader;
+}
+
+size_t SerializeDrawRectWithShader(sk_sp<PaintShader> shader,
+                                   const PaintOp::SerializeOptions& options,
+                                   base::span<uint8_t> memory) {
+  PaintOpBuffer buffer;
+  PaintFlags flags;
+  flags.setShader(std::move(shader));
+  buffer.push<DrawRectOp>(SkRect::MakeWH(10.f, 10.f), flags);
+  SimpleBufferSerializer serializer(memory, options);
+  serializer.Serialize(buffer);
+  return serializer.written();
+}
+
+const PaintShader* GetDrawRectShader(const PaintOpBuffer& buffer) {
+  for (const PaintOp& op : buffer) {
+    if (op.GetType() == PaintOpType::kDrawRect) {
+      return static_cast<const DrawRectOp&>(op).flags.getShader();
+    }
+  }
+  return nullptr;
+}
+
+}  // namespace
+
+// SkImages opened through the SharedImageProvider are only valid during the
+// current deserialization's raster pass. A record shader that opens one must
+// not be stored in the transfer cache, where it would outlive the pass.
+TEST(PaintOpBufferTest, RecordShadersWithSharedImagesNotCached) {
+  auto shader = MakeImageRecordShader();
+  auto shader_id = shader->paint_record_shader_id();
+
+  TestOptionsProvider options_provider;
+  MailboxImageProvider image_provider(gpu::Mailbox::Generate());
+  options_provider.mutable_serialize_options().image_provider = &image_provider;
+  auto memory = AllocateSerializedBuffer();
+  size_t written = SerializeDrawRectWithShader(
+      shader, options_provider.serialize_options(), memory.as_span());
+
+  auto* transfer_cache = options_provider.transfer_cache_helper();
+  CountingSharedImageProvider shared_image_provider;
+  std::vector<uint8_t> scratch_buffer;
+  PaintOp::DeserializeOptions deserialize_options{
+      .transfer_cache = transfer_cache,
+      .paint_cache = options_provider.service_paint_cache(),
+      .strike_client = options_provider.strike_client(),
+      .scratch_buffer = scratch_buffer,
+      .shared_image_provider = &shared_image_provider};
+
+  // Every deserialization opens the SharedImage again and resolves a new
+  // picture, instead of reusing a cached one.
+  std::array<sk_sp<PaintOpBuffer>, 2> buffers;
+  for (size_t i = 0; i < buffers.size(); ++i) {
+    buffers[i] = PaintOpBuffer::MakeFromMemory(memory.as_span().first(written),
+                                               deserialize_options);
+    ASSERT_TRUE(buffers[i]);
+    EXPECT_EQ(shared_image_provider.open_count(), static_cast<int>(i + 1));
+    EXPECT_FALSE(
+        transfer_cache->GetEntryAs<ServiceShaderTransferCacheEntry>(shader_id));
+    const PaintShader* deserialized_shader = GetDrawRectShader(*buffers[i]);
+    ASSERT_TRUE(deserialized_shader);
+    EXPECT_TRUE(
+        PaintOpSerializationTestUtils::GetCachedPicture(deserialized_shader));
+  }
+  EXPECT_NE(PaintOpSerializationTestUtils::GetCachedPicture(
+                GetDrawRectShader(*buffers[0])),
+            PaintOpSerializationTestUtils::GetCachedPicture(
+                GetDrawRectShader(*buffers[1])));
+}
+
+// A cached entry for a record shader must not replace a record that opens a
+// SharedImage, even if the shader id and tile match.
+TEST(PaintOpBufferTest, RecordShadersWithSharedImagesIgnoreCachedEntry) {
+  auto shader = MakeImageRecordShader();
+  auto shader_id = shader->paint_record_shader_id();
+
+  // Serialize the shader once with the image in the transfer cache, which is
+  // cached, and once with the image as a SharedImage.
+  TestOptionsProvider options_provider;
+  auto cached_memory = AllocateSerializedBuffer();
+  size_t cached_written = SerializeDrawRectWithShader(
+      shader, options_provider.serialize_options(), cached_memory.as_span());
+  MailboxImageProvider image_provider(gpu::Mailbox::Generate());
+  PaintOp::SerializeOptions mailbox_options =
+      options_provider.serialize_options();
+  mailbox_options.image_provider = &image_provider;
+  auto mailbox_memory = AllocateSerializedBuffer();
+  size_t mailbox_written = SerializeDrawRectWithShader(
+      shader, mailbox_options, mailbox_memory.as_span());
+
+  auto* transfer_cache = options_provider.transfer_cache_helper();
+  CountingSharedImageProvider shared_image_provider;
+  std::vector<uint8_t> scratch_buffer;
+  PaintOp::DeserializeOptions deserialize_options{
+      .transfer_cache = transfer_cache,
+      .paint_cache = options_provider.service_paint_cache(),
+      .strike_client = options_provider.strike_client(),
+      .scratch_buffer = scratch_buffer,
+      .shared_image_provider = &shared_image_provider};
+
+  auto cached_buffer = PaintOpBuffer::MakeFromMemory(
+      cached_memory.as_span().first(cached_written), deserialize_options);
+  ASSERT_TRUE(cached_buffer);
+  auto* entry =
+      transfer_cache->GetEntryAs<ServiceShaderTransferCacheEntry>(shader_id);
+  ASSERT_TRUE(entry);
+  EXPECT_EQ(shared_image_provider.open_count(), 0);
+
+  auto mailbox_buffer = PaintOpBuffer::MakeFromMemory(
+      mailbox_memory.as_span().first(mailbox_written), deserialize_options);
+  ASSERT_TRUE(mailbox_buffer);
+  EXPECT_EQ(shared_image_provider.open_count(), 1);
+  const PaintShader* deserialized_shader = GetDrawRectShader(*mailbox_buffer);
+  ASSERT_TRUE(deserialized_shader);
+  EXPECT_TRUE(
+      PaintOpSerializationTestUtils::GetCachedPicture(deserialized_shader));
+  EXPECT_NE(
+      PaintOpSerializationTestUtils::GetCachedPicture(deserialized_shader),
+      PaintOpSerializationTestUtils::GetCachedPicture(entry->shader().get()));
+}
+
+// SharedImages opened by a nested record shader also keep the enclosing record
+// shader out of the transfer cache.
+TEST(PaintOpBufferTest, NestedRecordShadersWithSharedImagesNotCached) {
+  auto inner_shader = MakeImageRecordShader();
+  auto inner_shader_id = inner_shader->paint_record_shader_id();
+  PaintOpBuffer outer_buffer;
+  PaintFlags inner_flags;
+  inner_flags.setShader(inner_shader);
+  outer_buffer.push<DrawRectOp>(SkRect::MakeWH(10.f, 10.f), inner_flags);
+  auto outer_shader = PaintShader::MakePaintRecord(
+      outer_buffer.ReleaseAsRecord(), SkRect::MakeWH(10.f, 10.f),
+      SkTileMode::kRepeat, SkTileMode::kRepeat, nullptr);
+  outer_shader->set_has_animated_images(false);
+  auto outer_shader_id = outer_shader->paint_record_shader_id();
+
+  TestOptionsProvider options_provider;
+  MailboxImageProvider image_provider(gpu::Mailbox::Generate());
+  options_provider.mutable_serialize_options().image_provider = &image_provider;
+  auto memory = AllocateSerializedBuffer();
+  size_t written = SerializeDrawRectWithShader(
+      outer_shader, options_provider.serialize_options(), memory.as_span());
+
+  auto* transfer_cache = options_provider.transfer_cache_helper();
+  CountingSharedImageProvider shared_image_provider;
+  std::vector<uint8_t> scratch_buffer;
+  PaintOp::DeserializeOptions deserialize_options{
+      .transfer_cache = transfer_cache,
+      .paint_cache = options_provider.service_paint_cache(),
+      .strike_client = options_provider.strike_client(),
+      .scratch_buffer = scratch_buffer,
+      .shared_image_provider = &shared_image_provider};
+
+  auto buffer = PaintOpBuffer::MakeFromMemory(memory.as_span().first(written),
+                                              deserialize_options);
+  ASSERT_TRUE(buffer);
+  EXPECT_EQ(shared_image_provider.open_count(), 1);
+  EXPECT_FALSE(transfer_cache->GetEntryAs<ServiceShaderTransferCacheEntry>(
+      inner_shader_id));
+  EXPECT_FALSE(transfer_cache->GetEntryAs<ServiceShaderTransferCacheEntry>(
+      outer_shader_id));
+}
+
+// Only SharedImages opened by the shader's own record matter. One opened by an
+// image filter on the same flags doesn't keep the record shader out of the
+// transfer cache.
+TEST(PaintOpBufferTest, RecordShaderCachedWithSharedImageInImageFilter) {
+  PaintOpBuffer shader_buffer;
+  PaintFlags shader_record_flags;
+  shader_record_flags.setColor(SkColors::kBlue);
+  shader_buffer.push<DrawRectOp>(SkRect::MakeWH(10.f, 10.f),
+                                 shader_record_flags);
+  auto shader = PaintShader::MakePaintRecord(
+      shader_buffer.ReleaseAsRecord(), SkRect::MakeWH(10.f, 10.f),
+      SkTileMode::kClamp, SkTileMode::kClamp, nullptr);
+  shader->set_has_animated_images(false);
+  auto shader_id = shader->paint_record_shader_id();
+
+  PaintOpBuffer buffer;
+  PaintFlags flags;
+  flags.setImageFilter(sk_make_sp<ImagePaintFilter>(
+      CreateBitmapImage(gfx::Size(10, 10)), SkRect::MakeWH(10, 10),
+      SkRect::MakeWH(10, 10), PaintFlags::FilterQuality::kNone));
+  flags.setShader(std::move(shader));
+  buffer.push<DrawRectOp>(SkRect::MakeWH(10.f, 10.f), flags);
+
+  TestOptionsProvider options_provider;
+  MailboxImageProvider image_provider(gpu::Mailbox::Generate());
+  options_provider.mutable_serialize_options().image_provider = &image_provider;
+  auto memory = AllocateSerializedBuffer();
+  SimpleBufferSerializer serializer(memory.as_span(),
+                                    options_provider.serialize_options());
+  serializer.Serialize(buffer);
+  ASSERT_TRUE(serializer.valid());
+
+  auto* transfer_cache = options_provider.transfer_cache_helper();
+  CountingSharedImageProvider shared_image_provider;
+  std::vector<uint8_t> scratch_buffer;
+  PaintOp::DeserializeOptions deserialize_options{
+      .transfer_cache = transfer_cache,
+      .paint_cache = options_provider.service_paint_cache(),
+      .strike_client = options_provider.strike_client(),
+      .scratch_buffer = scratch_buffer,
+      .shared_image_provider = &shared_image_provider};
+
+  auto deserialized = PaintOpBuffer::MakeFromMemory(
+      memory.as_span().first(serializer.written()), deserialize_options);
+  ASSERT_TRUE(deserialized);
+  EXPECT_EQ(shared_image_provider.open_count(), 1);
+  EXPECT_TRUE(
+      transfer_cache->GetEntryAs<ServiceShaderTransferCacheEntry>(shader_id));
+}
+
+// Clients only serialize an image for image shaders, so an image on any other
+// shader type is rejected.
+TEST(PaintOpBufferTest, NonImageShaderWithImageRejected) {
+  auto shader =
+      PaintShader::MakeImage(CreateBitmapImage(gfx::Size(10, 10)),
+                             SkTileMode::kClamp, SkTileMode::kClamp, nullptr);
+  PaintOpSerializationTestUtils::ResetShaderType(shader.get(),
+                                                 PaintShader::Type::kColor);
+
+  // Security constrained serialization inlines the image, so it doesn't need
+  // an image provider.
+  constexpr bool kEnableSecurityConstraints = true;
+  auto memory = AllocateSerializedBuffer();
+  TestOptionsProvider options_provider;
+  PaintOpWriter writer(memory.first(kDefaultSerializedBufferSize),
+                       options_provider.serialize_options(),
+                       kEnableSecurityConstraints);
+  writer.Write(shader.get(), PaintFlags::FilterQuality::kLow, SkM44());
+  ASSERT_GT(writer.size(), 0u);
+
+  sk_sp<PaintShader> deserialized_shader;
+  PaintOpReader reader(memory.as_span().first(writer.size()),
+                       options_provider.deserialize_options(),
+                       kEnableSecurityConstraints);
+  reader.Read(&deserialized_shader);
+  EXPECT_FALSE(reader.valid());
+}
+
+TEST(PaintOpBufferTest, RecordShaderIdSerialization) {
+  PaintOpBuffer shader_buffer;
+  shader_buffer.push<DrawRectOp>(SkRect::MakeWH(10.f, 10.f), PaintFlags());
+  auto shader = PaintShader::MakePaintRecord(
+      shader_buffer.ReleaseAsRecord(), SkRect::MakeWH(10.f, 10.f),
+      SkTileMode::kClamp, SkTileMode::kClamp, nullptr);
+  // Record shader ids are minted by a 64-bit counter, so ids wider than 32
+  // bits must round-trip through serialization at full width.
+  const uint64_t shader_id =
+      uint64_t{shader->paint_record_shader_id()} + (uint64_t{1} << 32);
+  PaintOpSerializationTestUtils::SetRecordShaderId(shader.get(), shader_id);
+
+  PaintOpBuffer buffer;
+  PaintFlags flags;
+  flags.setShader(shader);
+  buffer.push<DrawRectOp>(SkRect::MakeWH(10.f, 10.f), flags);
+
+  auto deserialized = SerializeAndDeserialize(buffer);
+  ASSERT_TRUE(deserialized);
+  bool found_draw_rect = false;
+  for (const PaintOp& base_op : *deserialized) {
+    if (base_op.GetType() != PaintOpType::kDrawRect) {
+      continue;
+    }
+    found_draw_rect = true;
+    const auto& op = static_cast<const DrawRectOp&>(base_op);
+    ASSERT_TRUE(op.flags.getShader());
+    EXPECT_EQ(shader_id, op.flags.getShader()->paint_record_shader_id());
+  }
+  EXPECT_TRUE(found_draw_rect);
+}
+
+TEST(PaintOpBufferTest, RecordShadersWithDistinctIdsCachedSeparately) {
+  auto make_solid_color_record_shader = [](SkColor4f color) {
+    PaintOpBuffer shader_buffer;
+    PaintFlags record_flags;
+    record_flags.setColor(color);
+    shader_buffer.push<DrawRectOp>(SkRect::MakeWH(10.f, 10.f), record_flags);
+    return PaintShader::MakePaintRecord(
+        shader_buffer.ReleaseAsRecord(), SkRect::MakeWH(10.f, 10.f),
+        SkTileMode::kClamp, SkTileMode::kClamp, nullptr);
+  };
+
+  auto shader1 = make_solid_color_record_shader(SkColors::kRed);
+  auto shader2 = make_solid_color_record_shader(SkColors::kBlue);
+  const uint64_t shader1_id = shader1->paint_record_shader_id();
+  // Give the second shader an id that matches the first shader's id in the
+  // low 32 bits. The shaders have different contents, so they must not share
+  // cached pictures.
+  const uint64_t shader2_id = shader1_id + (uint64_t{1} << 32);
+  PaintOpSerializationTestUtils::SetRecordShaderId(shader2.get(), shader2_id);
+
+  TestOptionsProvider options_provider;
+  auto* transfer_cache = options_provider.transfer_cache_helper();
+
+  auto serialize_draw_rect_with_shader = [&](sk_sp<PaintShader> shader) {
+    PaintOpBuffer buffer;
+    PaintFlags flags;
+    flags.setShader(std::move(shader));
+    buffer.push<DrawRectOp>(SkRect::MakeWH(10.f, 10.f), flags);
+    auto memory = AllocateSerializedBuffer();
+    SimpleBufferSerializer serializer(memory.as_span(),
+                                      options_provider.serialize_options());
+    serializer.Serialize(buffer);
+    CHECK(serializer.valid());
+    CHECK_GT(serializer.written(), 0u);
+    return std::make_pair(std::move(memory), serializer.written());
+  };
+
+  auto [memory1, written1] = serialize_draw_rect_with_shader(shader1);
+  auto [memory2, written2] = serialize_draw_rect_with_shader(shader2);
+
+  auto deserialized1 =
+      PaintOpBuffer::MakeFromMemory(memory1.as_span().first(written1),
+                                    options_provider.deserialize_options());
+  auto deserialized2 =
+      PaintOpBuffer::MakeFromMemory(memory2.as_span().first(written2),
+                                    options_provider.deserialize_options());
+  ASSERT_TRUE(deserialized1);
+  ASSERT_TRUE(deserialized2);
+
+  auto find_draw_rect_shader =
+      [](const PaintOpBuffer& buffer) -> const PaintShader* {
+    for (const PaintOp& base_op : buffer) {
+      if (base_op.GetType() != PaintOpType::kDrawRect) {
+        continue;
+      }
+      return static_cast<const DrawRectOp&>(base_op).flags.getShader();
+    }
+    return nullptr;
+  };
+
+  const PaintShader* deserialized_shader1 =
+      find_draw_rect_shader(*deserialized1);
+  const PaintShader* deserialized_shader2 =
+      find_draw_rect_shader(*deserialized2);
+  ASSERT_TRUE(deserialized_shader1);
+  ASSERT_TRUE(deserialized_shader2);
+
+  // Each shader gets its own transfer cache entry.
+  auto* entry1 =
+      transfer_cache->GetEntryAs<ServiceShaderTransferCacheEntry>(shader1_id);
+  auto* entry2 =
+      transfer_cache->GetEntryAs<ServiceShaderTransferCacheEntry>(shader2_id);
+  ASSERT_TRUE(entry1);
+  ASSERT_TRUE(entry2);
+  EXPECT_NE(entry1, entry2);
+
+  sk_sp<SkPicture> picture1 =
+      PaintOpSerializationTestUtils::GetCachedPicture(deserialized_shader1);
+  sk_sp<SkPicture> picture2 =
+      PaintOpSerializationTestUtils::GetCachedPicture(deserialized_shader2);
+  ASSERT_TRUE(picture1);
+  ASSERT_TRUE(picture2);
+  EXPECT_NE(picture1.get(), picture2.get());
+
+  // Each deserialized shader draws its own contents.
+  auto center_pixel_color = [](const sk_sp<SkPicture>& picture) {
+    SkBitmap bitmap;
+    bitmap.allocN32Pixels(10, 10);
+    bitmap.eraseColor(SK_ColorTRANSPARENT);
+    SkCanvas canvas(bitmap);
+    canvas.drawPicture(picture);
+    return bitmap.getColor(5, 5);
+  };
+  EXPECT_EQ(SK_ColorRED, center_pixel_color(picture1));
+  EXPECT_EQ(SK_ColorBLUE, center_pixel_color(picture2));
 }
 
 TEST(PaintOpBufferTest, RecordFilterSerializeScaledImages) {
@@ -4077,7 +5015,7 @@ TEST(PaintOpBufferTest, RecordFilterSerializeScaledImages) {
 
   auto memory = AllocateSerializedBuffer();
   TestOptionsProvider options_provider;
-  SimpleBufferSerializer serializer(memory.get(), kDefaultSerializedBufferSize,
+  SimpleBufferSerializer serializer(memory.as_span(),
                                     options_provider.serialize_options());
   serializer.Serialize(buffer);
 
@@ -4450,16 +5388,16 @@ TEST(PaintOpBufferTest, PathCaching) {
   auto memory = AllocateSerializedBuffer();
   PaintOpBuffer buffer;
   buffer.push<DrawPathOp>(path, flags, UsePaintCache::kEnabled);
-  SimpleBufferSerializer serializer(memory.get(), kDefaultSerializedBufferSize,
+  SimpleBufferSerializer serializer(memory.as_span(),
                                     options_provider.serialize_options());
   serializer.Serialize(buffer);
 
   EXPECT_TRUE(options_provider.client_paint_cache()->Get(
       PaintCacheDataType::kPath, path.getGenerationID()));
 
-  sk_sp<PaintOpBuffer> deserialized_buffer =
-      PaintOpBuffer::MakeFromMemory(memory.get(), serializer.written(),
-                                    options_provider.deserialize_options());
+  sk_sp<PaintOpBuffer> deserialized_buffer = PaintOpBuffer::MakeFromMemory(
+      memory.as_span().first(serializer.written()),
+      options_provider.deserialize_options());
   EXPECT_THAT(*deserialized_buffer, ElementsAre(PaintOpIs<DrawPathOp>()));
 
   SkPath cached_path;
@@ -4676,14 +5614,16 @@ TEST(IteratorTest, PlaybackFoldingIteratorEmptyDrawRecordInSaveLayerAlpha) {
 
 TEST(PaintOpBufferTest, ContentColorUsageFromImages) {
   PaintOpBuffer buffer;
-  EXPECT_EQ(gfx::ContentColorUsage::kSRGB, buffer.content_color_usage());
+  EXPECT_FALSE(buffer.content_color_volume().is_wide_color_gamut);
+  EXPECT_EQ(0.f, buffer.content_color_volume().hdr_headroom);
 
   // Adding a SRGB image should remain SRGB.
   PaintImage srgb = CreateDiscardablePaintImage(
       gfx::Size(1, 1), gfx::ColorSpace::CreateSRGB().ToSkColorSpace());
   ASSERT_EQ(gfx::ContentColorUsage::kSRGB, srgb.GetContentColorUsage());
   buffer.push<DrawImageOp>(srgb, 0.f, 0.f);
-  EXPECT_EQ(gfx::ContentColorUsage::kSRGB, buffer.content_color_usage());
+  EXPECT_FALSE(buffer.content_color_volume().is_wide_color_gamut);
+  EXPECT_EQ(0.f, buffer.content_color_volume().hdr_headroom);
 
   // Adding a WCG image should switch to WCG.
   PaintImage wcg = CreateDiscardablePaintImage(
@@ -4691,8 +5631,8 @@ TEST(PaintOpBufferTest, ContentColorUsageFromImages) {
   ASSERT_EQ(gfx::ContentColorUsage::kWideColorGamut,
             wcg.GetContentColorUsage());
   buffer.push<DrawImageOp>(wcg, 0.f, 0.f);
-  EXPECT_EQ(gfx::ContentColorUsage::kWideColorGamut,
-            buffer.content_color_usage());
+  EXPECT_TRUE(buffer.content_color_volume().is_wide_color_gamut);
+  EXPECT_EQ(0.f, buffer.content_color_volume().hdr_headroom);
 
   // Adding a HDR image should switch to HDR.
   PaintOpBuffer sub_buffer;
@@ -4702,9 +5642,11 @@ TEST(PaintOpBufferTest, ContentColorUsageFromImages) {
   sub_buffer.push<DrawImageRectOp>(hdr, SkRect::MakeWH(10, 10),
                                    SkRect::MakeWH(20, 20),
                                    SkCanvas::kStrict_SrcRectConstraint);
-  EXPECT_EQ(gfx::ContentColorUsage::kHDR, sub_buffer.content_color_usage());
+  EXPECT_TRUE(sub_buffer.content_color_volume().is_wide_color_gamut);
+  EXPECT_GT(sub_buffer.content_color_volume().hdr_headroom, 0.f);
   buffer.push<DrawRecordOp>(sub_buffer.ReleaseAsRecord());
-  EXPECT_EQ(gfx::ContentColorUsage::kHDR, buffer.content_color_usage());
+  EXPECT_TRUE(buffer.content_color_volume().is_wide_color_gamut);
+  EXPECT_GT(buffer.content_color_volume().hdr_headroom, 0.f);
 }
 
 TEST(PaintOpBufferTest, ContentColorUsageFromShader) {
@@ -4718,8 +5660,8 @@ TEST(PaintOpBufferTest, ContentColorUsageFromShader) {
                                         SkTileMode::kClamp, nullptr);
   flags1.setShader(std::move(shader1));
   buffer1.push<DrawRectOp>(SkRect::MakeWH(10, 20), flags1);
-  EXPECT_EQ(gfx::ContentColorUsage::kWideColorGamut,
-            buffer1.content_color_usage());
+  EXPECT_TRUE(buffer1.content_color_volume().is_wide_color_gamut);
+  EXPECT_EQ(0.f, buffer1.content_color_volume().hdr_headroom);
 
   PaintOpBuffer buffer2;
   PaintFlags flags2;
@@ -4728,8 +5670,8 @@ TEST(PaintOpBufferTest, ContentColorUsageFromShader) {
       SkTileMode::kClamp, nullptr);
   flags2.setShader(std::move(shader2));
   buffer2.push<DrawRectOp>(SkRect::MakeWH(10, 20), flags2);
-  EXPECT_EQ(gfx::ContentColorUsage::kWideColorGamut,
-            buffer2.content_color_usage());
+  EXPECT_TRUE(buffer2.content_color_volume().is_wide_color_gamut);
+  EXPECT_EQ(0.f, buffer2.content_color_volume().hdr_headroom);
 }
 
 TEST(PaintOpBufferTest, ContentColorUsageFromFilter) {
@@ -4744,8 +5686,8 @@ TEST(PaintOpBufferTest, ContentColorUsageFromFilter) {
                                               PaintFlags::FilterQuality::kNone);
   flags1.setImageFilter(std::move(filter1));
   buffer1.push<DrawRectOp>(SkRect::MakeWH(10, 20), flags1);
-  EXPECT_EQ(gfx::ContentColorUsage::kWideColorGamut,
-            buffer1.content_color_usage());
+  EXPECT_TRUE(buffer1.content_color_volume().is_wide_color_gamut);
+  EXPECT_EQ(0.f, buffer1.content_color_volume().hdr_headroom);
 
   PaintOpBuffer buffer2;
   PaintFlags flags2;
@@ -4755,8 +5697,41 @@ TEST(PaintOpBufferTest, ContentColorUsageFromFilter) {
                                     SkRect::MakeWH(5, 5)));
   flags2.setImageFilter(std::move(filter2));
   buffer2.push<DrawRectOp>(SkRect::MakeWH(10, 20), flags2);
-  EXPECT_EQ(gfx::ContentColorUsage::kWideColorGamut,
-            buffer2.content_color_usage());
+  EXPECT_TRUE(buffer2.content_color_volume().is_wide_color_gamut);
+  EXPECT_EQ(0.f, buffer2.content_color_volume().hdr_headroom);
+}
+
+TEST(PaintOpBufferTest, SkSLShaderPrivilegeEnforcement) {
+  // Create an sksl shader masquerading as a different type.
+  static constexpr char kSkSLCommand[] =
+      "half4 main(float2 coord) { return half4(0.5); }";
+  auto shader =
+      PaintShader::MakeSkSLCommand(kSkSLCommand, {}, {}, {}, {}, nullptr);
+  PaintOpSerializationTestUtils::ResetShaderType(shader.get(),
+                                                 PaintShader::Type::kColor);
+
+  PaintFlags flags;
+  flags.setShader(std::move(shader));
+
+  PaintOpBuffer buffer;
+  buffer.push<DrawRectOp>(SkRect::MakeXYWH(1, 2, 3, 4), flags);
+
+  auto memory = AllocateSerializedBuffer();
+  TestOptionsProvider options_provider;
+  SimpleBufferSerializer serializer(memory.as_span(),
+                                    options_provider.serialize_options());
+  serializer.Serialize(buffer);
+  ASSERT_TRUE(serializer.valid());
+
+  PaintOp::DeserializeOptions d_options(options_provider.deserialize_options());
+  // Simulation of unprivileged renderer process.
+  d_options.is_privileged = false;
+
+  auto deserialized_buffer = PaintOpBuffer::MakeFromMemory(
+      memory.first(serializer.written()), d_options);
+
+  // SkSL deserialization should always fail for unprivileged processes.
+  EXPECT_FALSE(deserialized_buffer);
 }
 
 }  // namespace cc

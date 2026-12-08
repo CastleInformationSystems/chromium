@@ -16,26 +16,31 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
 #include "base/test/simple_test_clock.h"
-#include "chrome/browser/password_manager/profile_password_store_factory.h"
+#include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/signin/chrome_signin_client_factory.h"
 #include "chrome/browser/signin/test_signin_client_builder.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/ui/passwords/passwords_model_delegate_mock.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
 #include "chrome/test/base/testing_profile.h"
+#include "components/metrics/profile_metrics_service.h"
 #include "components/password_manager/core/browser/features/password_manager_features_util.h"
 #include "components/password_manager/core/browser/mock_password_feature_manager.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_form_metrics_recorder.h"
 #include "components/password_manager/core/browser/password_manager_metrics_util.h"
 #include "components/password_manager/core/browser/password_manager_test_utils.h"
+#include "components/password_manager/core/browser/password_store/actionable_error.h"
 #include "components/password_manager/core/browser/password_store/interactions_stats.h"
 #include "components/password_manager/core/browser/password_store/mock_smart_bubble_stats_store.h"
+#include "components/password_manager/core/browser/password_store/password_form_converters.h"
 #include "components/password_manager/core/browser/password_store/test_password_store.h"
+#include "components/password_manager/core/browser/password_string.h"
 #include "components/password_manager/core/common/credential_manager_types.h"
 #include "components/password_manager/core/common/password_manager_ui.h"
 #include "components/sync/test/test_sync_service.h"
 #include "components/ukm/test_ukm_recorder.h"
+#include "components/url_formatter/elide_url.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_renderer_host.h"
@@ -119,7 +124,8 @@ class SaveUpdateBubbleControllerTest : public ChromeRenderViewHostTestHarness {
     pending_password_.url = GURL(kSiteOrigin);
     pending_password_.signon_realm = kSiteOrigin;
     pending_password_.username_value = kUsername;
-    pending_password_.password_value = kPassword;
+    pending_password_.password_value =
+        password_manager::PasswordString(kPassword);
   }
 
   void TearDown() override {
@@ -234,7 +240,8 @@ void SaveUpdateBubbleControllerTest::PretendUpdatePasswordWaiting() {
       GetCurrentForms();
   auto current_form =
       std::make_unique<password_manager::PasswordForm>(pending_password());
-  current_form->password_value = u"old_password";
+  current_form->password_value =
+      password_manager::PasswordString(u"old_password");
   forms.push_back(std::move(current_form));
   EXPECT_CALL(*delegate(), GetCurrentForms()).WillOnce(ReturnRef(forms));
   SetUpWithState(password_manager::ui::PENDING_PASSWORD_UPDATE_STATE,
@@ -278,11 +285,11 @@ std::vector<std::unique_ptr<password_manager::PasswordForm>>
 SaveUpdateBubbleControllerTest::GetCurrentForms() const {
   password_manager::PasswordForm form(pending_password());
   form.username_value = kUsernameExisting;
-  form.password_value = u"123456";
+  form.password_value = password_manager::PasswordString(u"123456");
 
   password_manager::PasswordForm preferred_form(pending_password());
   preferred_form.username_value = u"preferred_username";
-  preferred_form.password_value = u"654321";
+  preferred_form.password_value = password_manager::PasswordString(u"654321");
 
   std::vector<std::unique_ptr<password_manager::PasswordForm>> forms;
   forms.push_back(std::make_unique<password_manager::PasswordForm>(form));
@@ -309,6 +316,28 @@ TEST_F(SaveUpdateBubbleControllerTest, CloseWithoutInteraction) {
   EXPECT_CALL(*delegate(), NeverSavePassword()).Times(0);
   DestroyModelExpectReason(
       password_manager::metrics_util::NO_DIRECT_INTERACTION);
+}
+
+TEST_F(SaveUpdateBubbleControllerTest, GetDomainForSubhead_SameDomain) {
+  const url::Origin origin = url::Origin::Create(GURL(kSiteOrigin));
+  content::WebContentsTester::For(web_contents())
+      ->NavigateAndCommit(GURL(kSiteOrigin));
+  PretendPasswordWaiting();
+  EXPECT_CALL(*delegate(), GetOrigin()).WillRepeatedly(Return(origin));
+
+  EXPECT_EQ(std::nullopt, controller()->GetDomainForSubhead());
+  DestroyModelAndVerifyControllerExpectations();
+}
+
+TEST_F(SaveUpdateBubbleControllerTest, GetDomainForSubhead_DifferentDomain) {
+  const url::Origin origin = url::Origin::Create(GURL(kSiteOrigin));
+  content::WebContentsTester::For(web_contents())
+      ->NavigateAndCommit(GURL("http://different.com/login"));
+  PretendPasswordWaiting();
+  EXPECT_CALL(*delegate(), GetOrigin()).WillRepeatedly(Return(origin));
+
+  EXPECT_EQ(u"example.com", controller()->GetDomainForSubhead());
+  DestroyModelAndVerifyControllerExpectations();
 }
 
 TEST_F(SaveUpdateBubbleControllerTest, ClickSaveWithAccountStorageDisabled) {
@@ -368,7 +397,8 @@ TEST_F(SaveUpdateBubbleControllerTest, ClickSaveInUpdateState) {
   PretendUpdatePasswordWaiting();
 
   // Edit username, now it's a new credential.
-  controller()->OnCredentialEdited(kUsernameNew, kPasswordEdited);
+  controller()->OnCredentialEdited(
+      kUsernameNew, password_manager::PasswordString(kPasswordEdited));
   EXPECT_FALSE(controller()->IsCurrentStateUpdate());
 
   EXPECT_CALL(*mock_smart_bubble_stats_store(),
@@ -425,7 +455,8 @@ TEST_F(SaveUpdateBubbleControllerTest, ClickUpdateInSaveState) {
   PretendPasswordWaiting();
 
   // Edit username, now it's an existing credential.
-  controller()->OnCredentialEdited(kUsernameExisting, kPasswordEdited);
+  controller()->OnCredentialEdited(
+      kUsernameExisting, password_manager::PasswordString(kPasswordEdited));
   EXPECT_TRUE(controller()->IsCurrentStateUpdate());
 
   EXPECT_CALL(*mock_smart_bubble_stats_store(),
@@ -460,10 +491,10 @@ TEST_F(SaveUpdateBubbleControllerTest, ClickSaveWhenCredentialsExisted) {
   password_manager::PasswordStoreWaiter add_waiter(GetStore());
   password_manager::PasswordForm form;
   form.username_value = u"user";
-  form.password_value = u"password";
+  form.password_value = password_manager::PasswordString(u"password");
   form.signon_realm = "https://google.com";
   form.url = GURL(form.signon_realm);
-  GetStore()->AddLogin(form);
+  GetStore()->AddLogin(password_manager::FromPasswordForm(form));
   add_waiter.WaitOrReturn();
 
   base::HistogramTester histogram_tester;
@@ -503,12 +534,13 @@ TEST_P(SaveUpdateBubbleControllerUKMTest, RecordUKMs) {
                << ", interaction = " << static_cast<int64_t>(interaction)
                << ", credential management api =" << credential_management_api);
   ukm::TestAutoSetUkmRecorder test_ukm_recorder;
+  metrics::ProfileMetricsService profile_metrics_service;
   {
     // Setup metrics recorder
     auto recorder =
         base::MakeRefCounted<password_manager::PasswordFormMetricsRecorder>(
             true /*is_main_frame_secure*/, kTestSourceId,
-            /*pref_service=*/nullptr);
+            /*pref_service=*/nullptr, &profile_metrics_service);
 
     // Exercise bubble.
     ON_CALL(*delegate(), GetPasswordFormMetricsRecorder())
@@ -694,7 +726,7 @@ TEST_F(SaveUpdateBubbleControllerTest,
   std::vector<std::unique_ptr<password_manager::PasswordForm>> forms;
   auto form =
       std::make_unique<password_manager::PasswordForm>(pending_password());
-  form->password_value = u"old_password";
+  form->password_value = password_manager::PasswordString(u"old_password");
   form->in_store = password_manager::PasswordForm::Store::kAccountStore;
   forms.push_back(std::move(form));
   EXPECT_CALL(*delegate(), GetCurrentForms()).WillOnce(ReturnRef(forms));
@@ -713,7 +745,7 @@ TEST_F(SaveUpdateBubbleControllerTest,
   std::vector<std::unique_ptr<password_manager::PasswordForm>> forms;
   auto form =
       std::make_unique<password_manager::PasswordForm>(pending_password());
-  form->password_value = u"old_password";
+  form->password_value = password_manager::PasswordString(u"old_password");
   form->in_store = password_manager::PasswordForm::Store::kProfileStore;
   forms.push_back(std::move(form));
   EXPECT_CALL(*delegate(), GetCurrentForms()).WillOnce(ReturnRef(forms));
@@ -731,13 +763,15 @@ TEST_F(SaveUpdateBubbleControllerTest, UpdateBothStoresAffectsTheAccountStore) {
   std::vector<std::unique_ptr<password_manager::PasswordForm>> forms;
   auto profile_form =
       std::make_unique<password_manager::PasswordForm>(pending_password());
-  profile_form->password_value = u"old_password";
+  profile_form->password_value =
+      password_manager::PasswordString(u"old_password");
   profile_form->in_store = password_manager::PasswordForm::Store::kProfileStore;
   forms.push_back(std::move(profile_form));
 
   auto account_form =
       std::make_unique<password_manager::PasswordForm>(pending_password());
-  account_form->password_value = u"old_password";
+  account_form->password_value =
+      password_manager::PasswordString(u"old_password");
   account_form->in_store = password_manager::PasswordForm::Store::kAccountStore;
   forms.push_back(std::move(account_form));
 
@@ -804,4 +838,105 @@ TEST_F(SaveUpdateBubbleControllerTest, ShowsUpdateEvenIfNoExistingCredential) {
                  PasswordBubbleControllerBase::DisplayReason::kAutomatic);
 
   EXPECT_TRUE(controller()->IsCurrentStateUpdate());
+}
+
+TEST_F(SaveUpdateBubbleControllerTest, GetErrorBlockingSaving) {
+  PretendPasswordWaiting();
+  EXPECT_CALL(*delegate(), GetErrorBlockingSaving())
+      .WillOnce(
+          Return(password_manager::ActionableError::kTrustedVaultKeyNeeded));
+  EXPECT_EQ(controller()->GetErrorBlockingSaving(),
+            password_manager::ActionableError::kTrustedVaultKeyNeeded);
+
+  EXPECT_CALL(*delegate(), GetErrorBlockingSaving())
+      .WillOnce(Return(password_manager::ActionableError::kNoError));
+  EXPECT_EQ(controller()->GetErrorBlockingSaving(),
+            password_manager::ActionableError::kNoError);
+}
+
+TEST_F(SaveUpdateBubbleControllerTest, OnErrorResolutionClicked) {
+  PretendPasswordWaiting();
+  EXPECT_CALL(*delegate(), GetErrorBlockingSaving())
+      .WillOnce(
+          Return(password_manager::ActionableError::kTrustedVaultKeyNeeded));
+  EXPECT_CALL(*delegate(),
+              StartErrorResolutionFlow(
+                  password_manager::ActionableError::kTrustedVaultKeyNeeded));
+  EXPECT_CALL(*delegate(), SavePasswordAfterErrorResolution(
+                               pending_password().username_value,
+                               pending_password().password_value));
+  controller()->OnErrorResolutionClicked();
+}
+
+TEST_F(SaveUpdateBubbleControllerTest, OnErrorResolutionClicked_Edited) {
+  PretendPasswordWaiting();
+  const std::u16string kNewUsername = u"new_user";
+  const password_manager::PasswordString kNewPassword =
+      password_manager::PasswordString(u"new_password");
+  controller()->OnCredentialEdited(kNewUsername, kNewPassword);
+
+  EXPECT_CALL(*delegate(), GetErrorBlockingSaving())
+      .WillOnce(
+          Return(password_manager::ActionableError::kTrustedVaultKeyNeeded));
+  EXPECT_CALL(*delegate(),
+              StartErrorResolutionFlow(
+                  password_manager::ActionableError::kTrustedVaultKeyNeeded));
+  EXPECT_CALL(*delegate(),
+              SavePasswordAfterErrorResolution(kNewUsername, kNewPassword));
+  controller()->OnErrorResolutionClicked();
+}
+
+TEST_F(SaveUpdateBubbleControllerTest,
+       OnErrorResolutionClickedWhenErrorAlreadyResolved) {
+  PretendPasswordWaiting();
+  EXPECT_CALL(*delegate(), GetErrorBlockingSaving())
+      .WillOnce(Return(password_manager::ActionableError::kNoError));
+  EXPECT_CALL(*delegate(), StartErrorResolutionFlow(
+                               password_manager::ActionableError::kNoError));
+  EXPECT_CALL(*delegate(), SavePasswordAfterErrorResolution(
+                               pending_password().username_value,
+                               pending_password().password_value));
+  controller()->OnErrorResolutionClicked();
+}
+
+TEST_F(SaveUpdateBubbleControllerTest,
+       OnErrorResolutionClickedWithNullDelegate) {
+  PretendPasswordWaiting();
+  controller()->OnBubbleClosing();
+
+  EXPECT_CALL(*delegate(), SavePasswordAfterErrorResolution(_, _)).Times(0);
+  EXPECT_CALL(*delegate(), StartErrorResolutionFlow(_)).Times(0);
+  controller()->OnErrorResolutionClicked();
+}
+
+TEST_F(SaveUpdateBubbleControllerTest,
+       OnErrorResolutionClickedWhenSavingClosesBubble) {
+  PretendPasswordWaiting();
+  EXPECT_CALL(*delegate(), GetErrorBlockingSaving())
+      .WillRepeatedly(Return(password_manager::ActionableError::kNoError));
+  EXPECT_CALL(*delegate(), SavePasswordAfterErrorResolution(
+                               pending_password().username_value,
+                               pending_password().password_value))
+      .WillOnce([this] { controller()->OnBubbleClosing(); });
+  EXPECT_CALL(*delegate(), StartErrorResolutionFlow(_)).Times(0);
+  controller()->OnErrorResolutionClicked();
+}
+
+TEST_F(SaveUpdateBubbleControllerTest,
+       LogSaveUIDismissalReasonWhenBlockedByTrustedVaultError) {
+  base::HistogramTester histogram_tester;
+  PretendPasswordWaiting();
+  EXPECT_CALL(*delegate(), GetErrorBlockingSaving())
+      .WillRepeatedly(
+          Return(password_manager::ActionableError::kTrustedVaultKeyNeeded));
+  EXPECT_CALL(*mock_smart_bubble_stats_store(), AddSiteStats).Times(0);
+  EXPECT_CALL(*delegate(), OnNoInteraction()).Times(0);
+
+  controller()->OnErrorResolutionClicked();
+  DestroyModelAndVerifyControllerExpectations();
+
+  histogram_tester.ExpectUniqueSample(
+      "PasswordManager.SaveUIDismissalReason.TrustedVaultError",
+      static_cast<int>(password_manager::metrics_util::CLICKED_RESOLVE_ERROR),
+      1);
 }

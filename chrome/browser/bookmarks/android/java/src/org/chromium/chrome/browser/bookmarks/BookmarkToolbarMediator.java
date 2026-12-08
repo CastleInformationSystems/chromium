@@ -19,6 +19,7 @@ import org.chromium.base.supplier.OneshotSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.build.annotations.RequiresNonNull;
+import org.chromium.chrome.browser.bookmarks.BookmarkModel.BookmarkDeleteObserver;
 import org.chromium.chrome.browser.bookmarks.BookmarkUiPrefs.BookmarkRowDisplayPref;
 import org.chromium.chrome.browser.bookmarks.BookmarkUiPrefs.BookmarkRowSortOrder;
 import org.chromium.chrome.browser.bookmarks.BookmarkUiPrefs.Observer;
@@ -36,7 +37,6 @@ import org.chromium.components.browser_ui.widget.selectable_list.SelectionDelega
 import org.chromium.ui.base.Clipboard;
 import org.chromium.ui.modelutil.PropertyModel;
 
-import java.util.Arrays;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 
@@ -46,15 +46,7 @@ class BookmarkToolbarMediator
         implements BookmarkUiObserver,
                 DragListener,
                 SelectionDelegate.SelectionObserver<BookmarkId> {
-    @VisibleForTesting
-    static final List<Integer> SORT_MENU_IDS =
-            Arrays.asList(
-                    R.id.sort_by_manual,
-                    R.id.sort_by_newest,
-                    R.id.sort_by_oldest,
-                    R.id.sort_by_last_opened,
-                    R.id.sort_by_alpha,
-                    R.id.sort_by_reverse_alpha);
+    @VisibleForTesting static final List<Integer> SORT_MENU_IDS = BookmarkToolbar.SORT_MENU_IDS;
 
     private final BookmarkUiPrefs.Observer mBookmarkUiPrefsObserver =
             new Observer() {
@@ -78,7 +70,7 @@ class BookmarkToolbarMediator
     private final Profile mProfile;
     private final PropertyModel mModel;
     private final DragTouchHandler mDragTouchHandler;
-    private final SelectionDelegate mSelectionDelegate;
+    private final SelectionDelegate<BookmarkId> mSelectionDelegate;
     private final BookmarkModel mBookmarkModel;
     private final BookmarkOpener mBookmarkOpener;
     private final BookmarkUiPrefs mBookmarkUiPrefs;
@@ -88,12 +80,14 @@ class BookmarkToolbarMediator
     private final BookmarkManagerOpener mBookmarkManagerOpener;
     private final SnackbarManager mSnackbarManager;
     private final Clipboard mClipboard;
+    private final @Nullable BookmarkDeleteObserver mBookmarkDeleteObserver;
 
     // TODO(crbug.com/40255666): Remove reference to BookmarkDelegate if possible.
     private @Nullable BookmarkDelegate mBookmarkDelegate;
 
     private @Nullable BookmarkId mCurrentFolder;
     private @BookmarkUiMode int mCurrentUiMode;
+    private boolean mIsSmallScreen;
 
     BookmarkToolbarMediator(
             Context context,
@@ -110,10 +104,14 @@ class BookmarkToolbarMediator
             BooleanSupplier incognitoEnabledSupplier,
             BookmarkManagerOpener bookmarkManagerOpener,
             SnackbarManager snackbarManager,
-            Clipboard clipboard) {
+            Clipboard clipboard,
+            @Nullable BookmarkDeleteObserver bookmarkDeleteObserver) {
         mContext = context;
         mProfile = profile;
         mModel = model;
+        mIsSmallScreen =
+                mContext.getResources().getConfiguration().screenWidthDp
+                        < BookmarkUtils.WIDE_DISPLAY_THRESHOLD_DP;
 
         mModel.set(BookmarkToolbarProperties.MENU_ID_CLICKED_FUNCTION, this::onMenuIdClick);
         mDragTouchHandler = dragTouchHandler;
@@ -130,6 +128,7 @@ class BookmarkToolbarMediator
         mBookmarkManagerOpener = bookmarkManagerOpener;
         mSnackbarManager = snackbarManager;
         mClipboard = clipboard;
+        mBookmarkDeleteObserver = bookmarkDeleteObserver;
 
         mModel.set(BookmarkToolbarProperties.SORT_MENU_IDS, SORT_MENU_IDS);
         mModel.set(
@@ -151,6 +150,22 @@ class BookmarkToolbarMediator
                     mBookmarkDelegate.addUiObserver(this);
                     mBookmarkDelegate.notifyStateChange(this);
                 });
+    }
+
+    void setSmallScreen(boolean isSmallScreen) {
+        if (mIsSmallScreen == isSmallScreen) {
+            return;
+        }
+        mIsSmallScreen = isSmallScreen;
+
+        if (mCurrentUiMode != BookmarkUiMode.SEARCHING
+                && mCurrentUiMode != BookmarkUiMode.LOADING) {
+            onFolderStateSet(mCurrentFolder);
+        }
+    }
+
+    boolean isSmallScreenForTesting() {
+        return mIsSmallScreen;
     }
 
     boolean onMenuIdClick(@IdRes int id) {
@@ -223,7 +238,8 @@ class BookmarkToolbarMediator
         } else if (id == R.id.selection_mode_delete_menu_id) {
             List<BookmarkId> list = mSelectionDelegate.getSelectedItemsAsList();
             if (list.size() >= 1) {
-                mBookmarkModel.deleteBookmarks(list.toArray(new BookmarkId[0]));
+                mBookmarkModel.deleteBookmarks(
+                        mBookmarkDeleteObserver, list.toArray(new BookmarkId[0]));
                 RecordUserAction.record("MobileBookmarkManagerDeleteBulk");
             }
             return true;
@@ -302,6 +318,7 @@ class BookmarkToolbarMediator
             mModel.set(BookmarkToolbarProperties.NAVIGATION_BUTTON_STATE, NavigationButton.NONE);
             mModel.set(BookmarkToolbarProperties.TITLE, null);
             mModel.set(BookmarkToolbarProperties.EDIT_BUTTON_VISIBLE, false);
+            mModel.set(BookmarkToolbarProperties.CHROME_ICON_VISIBLE, false);
         } else if (mode == BookmarkUiMode.SEARCHING) {
             mModel.set(
                     BookmarkToolbarProperties.NAVIGATION_BUTTON_STATE,
@@ -313,6 +330,7 @@ class BookmarkToolbarMediator
             }
             mModel.set(BookmarkToolbarProperties.EDIT_BUTTON_VISIBLE, false);
             mModel.set(BookmarkToolbarProperties.NEW_FOLDER_BUTTON_ENABLED, false);
+            mModel.set(BookmarkToolbarProperties.CHROME_ICON_VISIBLE, false);
         } else {
             // All modes besides LOADING require a folder to be set. If there's none available,
             // then the button visibilities will be updated accordingly. Additionally, it's
@@ -338,8 +356,20 @@ class BookmarkToolbarMediator
         String title;
         @NavigationButton int navigationButton;
         Resources res = mContext.getResources();
-        if (mCurrentFolder.equals(mBookmarkModel.getRootFolderId())) {
+        boolean isDesktopLayout = BookmarkUtils.isDesktopBookmarksLayoutEnabled();
+        boolean isRootFolder = mCurrentFolder.equals(mBookmarkModel.getRootFolderId());
+        boolean isTopLevelFolder =
+                (folderItem.getParentId() != null
+                                && folderItem
+                                        .getParentId()
+                                        .equals(mBookmarkModel.getRootFolderId()))
+                        || mBookmarkModel.isReadingListFolder(mCurrentFolder);
+
+        if (isRootFolder) {
             title = res.getString(R.string.bookmarks);
+            navigationButton = NavigationButton.NONE;
+        } else if (isDesktopLayout && isTopLevelFolder && !mIsSmallScreen) {
+            title = folderItem.getTitle();
             navigationButton = NavigationButton.NONE;
         } else if (mBookmarkModel.getTopLevelFolderIds().contains(folderItem.getParentId())
                 && TextUtils.isEmpty(folderItem.getTitle())) {
@@ -351,6 +381,15 @@ class BookmarkToolbarMediator
         }
         // This doesn't handle selection state correctly, must be before we fake a selection change.
         mModel.set(BookmarkToolbarProperties.TITLE, title);
+
+        boolean showChromeIcon =
+                isDesktopLayout
+                        && mIsSmallScreen
+                        && isRootFolder
+                        && mCurrentUiMode != BookmarkUiMode.SEARCHING
+                        && mCurrentUiMode != BookmarkUiMode.LOADING
+                        && !mSelectionDelegate.isSelectionEnabled();
+        mModel.set(BookmarkToolbarProperties.CHROME_ICON_VISIBLE, showChromeIcon);
 
         // Selection state isn't routed through MVC, but instead the View directly subscribes to
         // events. The view then changes/ignores/overrides properties that were set above, based on
@@ -400,6 +439,8 @@ class BookmarkToolbarMediator
             onUiModeChanged(mCurrentUiMode);
 
             assert selectedItems.isEmpty();
+        } else {
+            mModel.set(BookmarkToolbarProperties.CHROME_ICON_VISIBLE, false);
         }
         updateSelectedMenuItemVisibility(selectedItems);
 

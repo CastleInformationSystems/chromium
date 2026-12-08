@@ -5,9 +5,11 @@
 #ifndef UI_GTK_WINDOW_FRAME_PROVIDER_GTK_H_
 #define UI_GTK_WINDOW_FRAME_PROVIDER_GTK_H_
 
+#include <map>
 #include <optional>
 
-#include "base/containers/flat_map.h"
+#include "base/component_export.h"
+#include "base/gtest_prod_util.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/glib/scoped_gsignal.h"
 #include "ui/gfx/geometry/insets.h"
@@ -18,9 +20,13 @@ typedef struct _GtkSettings GtkSettings;
 
 namespace gtk {
 
-class WindowFrameProviderGtk : public ui::WindowFrameProvider {
+class COMPONENT_EXPORT(GTK) WindowFrameProviderGtk
+    : public ui::WindowFrameProvider {
  public:
-  WindowFrameProviderGtk(bool solid_frame, bool tiled, bool maximized);
+  WindowFrameProviderGtk(ui::FrameType type,
+                         bool solid_frame,
+                         bool tiled,
+                         bool maximized);
 
   WindowFrameProviderGtk(const WindowFrameProviderGtk&) = delete;
   WindowFrameProviderGtk& operator=(const WindowFrameProviderGtk&) = delete;
@@ -31,6 +37,9 @@ class WindowFrameProviderGtk : public ui::WindowFrameProvider {
   int GetTopCornerRadiusDip() override;
   bool IsTopFrameTranslucent() override;
   gfx::Insets GetFrameThicknessDip() override;
+  int GetTopAreaMinHeightDip() override;
+  gfx::Insets GetTopAreaPaddingDip() override;
+  gfx::Insets GetTopAreaBorderDip() override;
   void PaintWindowFrame(gfx::Canvas* canvas,
                         const gfx::Rect& rect,
                         int top_area_height,
@@ -38,6 +47,9 @@ class WindowFrameProviderGtk : public ui::WindowFrameProvider {
                         const gfx::Insets& input_insets) override;
 
  private:
+  FRIEND_TEST_ALL_PREFIXES(WindowFrameProviderGtkTest,
+                           AssetReferencesStayValid);
+
   // Data and metrics that depend on the scale.
   struct Asset {
     Asset();
@@ -63,17 +75,22 @@ class WindowFrameProviderGtk : public ui::WindowFrameProvider {
   void OnThemeChanged(GtkSettings* settings, GtkParamSpec* param);
 
   // Input parameters used for drawing.
+  const ui::FrameType type_;
   const bool solid_frame_;
   const bool tiled_;
   const bool maximized_;
 
-  // Scale-independent metric calculated based on the bitmaps.
+  // Scale-independent metrics calculated based on the bitmaps or CSS.
   std::optional<gfx::Insets> frame_thickness_dip_;
   std::optional<int> top_corner_radius_dip_;
   std::optional<bool> top_frame_is_translucent_;
+  std::optional<int> top_area_min_height_dip_;
+  std::optional<gfx::Insets> top_area_padding_dip_;
+  std::optional<gfx::Insets> top_area_border_dip_;
 
-  // Cached bitmaps and metrics.
-  base::flat_map<float, Asset> assets_;
+  // Cached bitmaps and metrics. A node-based map keeps references returned by
+  // GetOrCreateAsset() valid when other scales are added.
+  std::map<float, Asset> assets_;
 
   // These signals invalidate the cache on change.
   ScopedGSignal theme_name_signal_;

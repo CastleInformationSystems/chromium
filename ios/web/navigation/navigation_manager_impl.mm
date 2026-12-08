@@ -30,6 +30,7 @@
 #import "ios/web/navigation/back_forward_navigation_type.h"
 #import "ios/web/navigation/crw_navigation_item_holder.h"
 #import "ios/web/navigation/navigation_manager_delegate.h"
+#import "ios/web/navigation/wk_back_forward_list_item_holder.h"
 #import "ios/web/navigation/wk_navigation_util.h"
 #import "ios/web/public/browser_state.h"
 #import "ios/web/public/navigation/navigation_item.h"
@@ -39,6 +40,7 @@
 #import "ios/web/web_state/ui/crw_web_view_navigation_proxy.h"
 #import "net/base/apple/url_conversions.h"
 #import "ui/base/page_transition_types.h"
+#import "url/origin.h"
 
 namespace {
 
@@ -48,6 +50,8 @@ void SetNavigationItemInWKItem(WKBackForwardListItem* wk_item,
   if (item) {
     item->SetWasCreatedAutomatically(
         web::provider::WasCreatedAutomatically(wk_item));
+    web::WKBackForwardListItemHolder::FromNavigationItem(item.get())
+        ->set_back_forward_list_item(wk_item);
   }
   [[CRWNavigationItemHolder holderForBackForwardListItem:wk_item]
       setNavigationItem:std::move(item)];
@@ -205,7 +209,7 @@ NavigationManagerImpl::~NavigationManagerImpl() = default;
 
 void NavigationManagerImpl::RestoreFromProto(
     const proto::NavigationStorage& storage) {
-  std::vector<std::unique_ptr<NavigationItem>> items;
+  std::vector<std::unique_ptr<NavigationItemImpl>> items;
   items.reserve(storage.items_size());
 
   for (const auto& item_storage : storage.items()) {
@@ -214,7 +218,7 @@ void NavigationManagerImpl::RestoreFromProto(
     items.push_back(std::move(item));
   }
 
-  Restore(storage.last_committed_item_index(), std::move(items));
+  RestoreImpl(storage.last_committed_item_index(), std::move(items));
 }
 
 void NavigationManagerImpl::SerializeToProto(
@@ -286,6 +290,16 @@ void NavigationManagerImpl::SerializeToProto(
   for (const auto* item : base::span(items).subspan(offset, length)) {
     item->SerializeToProto(*storage.add_items());
   }
+
+  // If the navigation history is empty but there is a pending navigation item,
+  // serialize the pending item as the initial committed item.
+  if (storage.items_size() == 0) {
+    const NavigationItemImpl* pending_item = GetPendingItemImpl();
+    if (pending_item) {
+      pending_item->SerializeToProto(*storage.add_items());
+      storage.set_last_committed_item_index(0);
+    }
+  }
 }
 
 void NavigationManagerImpl::SetNativeSessionFetcher(
@@ -335,6 +349,13 @@ void NavigationManagerImpl::AddPendingItem(
       &transient_url_rewriters_);
   RemoveTransientURLRewriters();
 
+  if (ui::PageTransitionCoreTypeIs(navigation_type,
+                                   ui::PAGE_TRANSITION_RELOAD) &&
+      last_committed_item && last_committed_item->GetURL() == url) {
+    pending_item_->SetInternalScrollToTextFragment(
+        last_committed_item->GetInternalScrollToTextFragment());
+  }
+
   if (!next_pending_url_should_skip_serialization_.is_empty() &&
       url == next_pending_url_should_skip_serialization_) {
     pending_item_->SetShouldSkipSerialization(true);
@@ -369,10 +390,19 @@ void NavigationManagerImpl::AddPendingItem(
 
   bool is_form_post =
       is_post_navigation &&
-      (navigation_type & ui::PageTransition::PAGE_TRANSITION_FORM_SUBMIT);
+      ui::PageTransitionCoreTypeIs(
+          navigation_type, ui::PageTransition::PAGE_TRANSITION_FORM_SUBMIT);
   if (proxy.backForwardList.currentItem && isCurrentURLSameAsPending &&
       !is_form_post && !is_error_navigation) {
     pending_item_index_ = web_view_cache_.GetCurrentItemIndex();
+    // For non-back/forward navigations (e.g. reloads or loading the current
+    // URL), `currentItem` has not moved to a different history entry and is
+    // still the last committed item.
+    if ((last_committed_item_index_ == -1 ||
+         !(navigation_type & ui::PAGE_TRANSITION_FORWARD_BACK)) &&
+        !empty_window_open_item_) {
+      last_committed_item_index_ = pending_item_index_;
+    }
 
     // If `currentItem` is not already associated with a NavigationItemImpl,
     // associate the newly created item with it. Otherwise, discard the new item
@@ -642,8 +672,7 @@ void NavigationManagerImpl::GoTo(GoToParams params) {
   if (!web_view_cache_.IsAttachedToWebView()) {
     // GoTo(...) from detached mode is equivalent to restoring history with
     // `last_committed_item_index` updated to `index`.
-    Restore(index, web_view_cache_.ReleaseCachedItems());
-    DCHECK(web_view_cache_.IsAttachedToWebView());
+    RestoreImpl(index, web_view_cache_.ReleaseCachedItems());
     return;
   }
 
@@ -805,14 +834,17 @@ NavigationItem* NavigationManagerImpl::GetVisibleItem() const {
   }
 
   // Only return pending_item_ for new (non-history), user-initiated
-  // navigations in order to prevent URL spoof attacks.
+  // navigations in order to prevent URL spoof attacks. The pending item is
+  // also ignored while the last committed item is the empty window open item,
+  // because the initial empty document remains the current document and can
+  // still be scripted by its opener until the pending navigation commits.
   NavigationItemImpl* pending_item = GetPendingItemImpl();
   if (pending_item) {
     bool is_user_initiated = pending_item->NavigationInitiationType() ==
                              NavigationInitiationType::BROWSER_INITIATED;
-    bool safe_to_show_pending = is_user_initiated &&
-                                pending_item_index_ == -1 &&
-                                GetWebState()->IsLoading();
+    bool safe_to_show_pending =
+        is_user_initiated && pending_item_index_ == -1 &&
+        GetWebState()->IsLoading() && !empty_window_open_item_;
     if (safe_to_show_pending) {
       return pending_item;
     }
@@ -828,6 +860,10 @@ NavigationItem* NavigationManagerImpl::GetVisibleItem() const {
 
 NavigationItem* NavigationManagerImpl::GetLastCommittedItem() const {
   return GetLastCommittedItemImpl();
+}
+
+bool NavigationManagerImpl::IsRestoreSessionInProgress() const {
+  return native_restore_in_progress_;
 }
 
 NavigationItemImpl* NavigationManagerImpl::GetLastCommittedItemImpl() const {
@@ -913,18 +949,18 @@ void NavigationManagerImpl::LoadURLWithParams(
                  initiation_type, /*is_post_navigation=*/false,
                  /*is_error_navigation=*/false, params.https_upgrade_type);
 
-  // Mark pending item as created from hash change if necessary. This is needed
-  // because window.hashchange message may not arrive on time.
+  // Mark pending item as created from hash change if necessary, or reset the
+  // flag when reloading an existing item. This is needed because
+  // `window.hashchange` message may not arrive on time.
   NavigationItemImpl* pending_item = GetPendingItemImpl();
   if (pending_item) {
     NavigationItem* last_committed_item = GetLastCommittedItem();
     GURL last_committed_url =
         last_committed_item ? last_committed_item->GetVirtualURL() : GURL();
     GURL pending_url = pending_item->GetURL();
-    if (last_committed_url != pending_url &&
-        last_committed_url.EqualsIgnoringRef(pending_url)) {
-      pending_item->SetIsCreatedFromHashChange(true);
-    }
+    pending_item->SetIsCreatedFromHashChange(
+        last_committed_url != pending_url &&
+        last_committed_url.EqualsIgnoringRef(pending_url));
 
     if (params.virtual_url.is_valid()) {
       pending_item->SetVirtualURL(params.virtual_url);
@@ -942,6 +978,9 @@ void NavigationManagerImpl::LoadURLWithParams(
     added_item->AddHttpRequestHeaders(params.extra_headers);
   }
 
+  added_item->SetInternalScrollToTextFragment(
+      params.internal_scroll_to_text_fragment);
+
   added_item->SetHttpsUpgradeType(params.https_upgrade_type);
 
   if (params.post_data) {
@@ -956,14 +995,13 @@ void NavigationManagerImpl::LoadURLWithParams(
       // Loading a pending item from detached state is equivalent to replacing
       // all forward history after the cached current item with the new pending
       // item.
-      std::vector<std::unique_ptr<NavigationItem>> cached_items =
+      std::vector<std::unique_ptr<NavigationItemImpl>> cached_items =
           web_view_cache_.ReleaseCachedItems();
       int next_item_index = web_view_cache_.GetCurrentItemIndex() + 1;
       DCHECK_GT(next_item_index, 0);
       cached_items.resize(next_item_index + 1);
       cached_items[next_item_index] = std::move(pending_item_);
-      Restore(next_item_index, std::move(cached_items));
-      DCHECK(web_view_cache_.IsAttachedToWebView());
+      RestoreImpl(next_item_index, std::move(cached_items));
       return;
     }
     web_view_cache_.ResetToAttached();
@@ -976,9 +1014,8 @@ void NavigationManagerImpl::LoadIfNecessary() {
   if (!web_view_cache_.IsAttachedToWebView()) {
     // Loading from detached mode is equivalent to restoring cached history.
     // This can happen after clearing browsing data by removing the web view.
-    Restore(web_view_cache_.GetCurrentItemIndex(),
-            web_view_cache_.ReleaseCachedItems());
-    DCHECK(web_view_cache_.IsAttachedToWebView());
+    RestoreImpl(web_view_cache_.GetCurrentItemIndex(),
+                web_view_cache_.ReleaseCachedItems());
   } else if (!native_restore_in_progress_) {
     delegate_->LoadIfNecessary();
   }
@@ -1080,9 +1117,8 @@ void NavigationManagerImpl::Reload(ReloadType reload_type,
 
   if (!web_view_cache_.IsAttachedToWebView()) {
     // Reload from detached mode is equivalent to restoring history unchanged.
-    Restore(web_view_cache_.GetCurrentItemIndex(),
-            web_view_cache_.ReleaseCachedItems());
-    DCHECK(web_view_cache_.IsAttachedToWebView());
+    RestoreImpl(web_view_cache_.GetCurrentItemIndex(),
+                web_view_cache_.ReleaseCachedItems());
     return;
   }
 
@@ -1115,6 +1151,8 @@ void NavigationManagerImpl::ReloadWithUserAgentType(
   if (item_to_reload->GetVirtualURL() != reload_url) {
     params.virtual_url = item_to_reload->GetVirtualURL();
   }
+  params.internal_scroll_to_text_fragment =
+      item_to_reload->GetInternalScrollToTextFragment();
   params.referrer = item_to_reload->GetReferrer();
   params.transition_type = ui::PAGE_TRANSITION_RELOAD;
 
@@ -1126,19 +1164,37 @@ void NavigationManagerImpl::ReloadWithUserAgentType(
 
 std::vector<NavigationItem*> NavigationManagerImpl::GetBackwardItems() const {
   std::vector<NavigationItem*> items;
-  int current_back_forward_item_index = web_view_cache_.GetCurrentItemIndex();
-  for (int index = current_back_forward_item_index - 1; index >= 0; index--) {
-    items.push_back(GetItemAtIndex(index));
+  // Consistent with `CanGoToOffset()` for the empty window open item.
+  if (empty_window_open_item_) {
+    return items;
   }
 
+  for (int index = web_view_cache_.GetCurrentItemIndex() - 1; index >= 0;
+       index--) {
+    NavigationItem* item = GetItemAtIndex(index);
+    if (!item) {
+      break;
+    }
+    items.push_back(item);
+  }
   return items;
 }
 
 std::vector<NavigationItem*> NavigationManagerImpl::GetForwardItems() const {
   std::vector<NavigationItem*> items;
+  // Consistent with `CanGoToOffset()` for the empty window open item.
+  if (empty_window_open_item_) {
+    return items;
+  }
+
+  const int item_count = GetItemCount();
   for (int index = web_view_cache_.GetCurrentItemIndex() + 1;
-       index < GetItemCount(); index++) {
-    items.push_back(GetItemAtIndex(index));
+       index < item_count; index++) {
+    NavigationItem* item = GetItemAtIndex(index);
+    if (!item) {
+      break;
+    }
+    items.push_back(item);
   }
   return items;
 }
@@ -1146,6 +1202,36 @@ std::vector<NavigationItem*> NavigationManagerImpl::GetForwardItems() const {
 void NavigationManagerImpl::Restore(
     int last_committed_item_index,
     std::vector<std::unique_ptr<NavigationItem>> items) {
+  std::vector<std::unique_ptr<NavigationItemImpl>> impl_items;
+  impl_items.reserve(items.size());
+
+  for (std::unique_ptr<NavigationItem>& item : items) {
+    // SAFETY: NavigationItemImpl is the only sub-class of NavigationItem,
+    // so the down-cast of the pointer is valid.
+    impl_items.emplace_back(static_cast<NavigationItemImpl*>(item.release()));
+  }
+
+  RestoreImpl(last_committed_item_index, std::move(impl_items));
+}
+
+void NavigationManagerImpl::RestoreImpl(
+    int last_committed_item_index,
+    std::vector<std::unique_ptr<NavigationItemImpl>> items) {
+  if (!web_view_cache_.IsAttachedToWebView() &&
+      !delegate_->GetWebState()->IsWebUsageEnabled()) {
+    // If web usage is disabled, it is not possible to create the
+    // web view. However the embedder will call LoadIfNecessary()
+    // after re-enabling the web usage, which will call Restore().
+    // So saving the items in the WKWebViewCache is equivalent to
+    // scheduling the Restore(...) on the next load.
+    //
+    // This is a fix for https://crbug.com/532898037 (which is a
+    // crash in CRWWebController when attempting to create the
+    // web view while web usage is disabled).
+    web_view_cache_.SetCachedItems(last_committed_item_index, std::move(items));
+    return;
+  }
+
   WillRestore(items.size());
 
   // Ensure that last_committed_item_index is in range [0; items.size()-1]
@@ -1196,12 +1282,12 @@ void NavigationManagerImpl::Restore(
     restored_visible_item_ = std::move(items[last_committed_item_index]);
   }
 
-  std::vector<std::unique_ptr<NavigationItem>> back_items;
+  std::vector<std::unique_ptr<NavigationItemImpl>> back_items;
   for (int index = 0; index < last_committed_item_index; index++) {
     back_items.push_back(std::move(items[index]));
   }
 
-  std::vector<std::unique_ptr<NavigationItem>> forward_items;
+  std::vector<std::unique_ptr<NavigationItemImpl>> forward_items;
   for (size_t index = last_committed_item_index + 1; index < items.size();
        index++) {
     forward_items.push_back(std::move(items[index]));
@@ -1239,7 +1325,7 @@ void NavigationManagerImpl::AppendSessionDataBlobFetcher(
 
 void NavigationManagerImpl::RestoreItemsState(
     RestoreItemListType list_type,
-    std::vector<std::unique_ptr<NavigationItem>> items_restored) {
+    std::vector<std::unique_ptr<NavigationItemImpl>> items_restored) {
   bool back_list = list_type == RestoreItemListType::kBackList;
   size_t current_item_index = web_view_cache_.GetCurrentItemIndex();
   size_t cache_offset = back_list ? 0 : current_item_index + 1;
@@ -1343,18 +1429,6 @@ NavigationManagerImpl::CreateNavigationItemWithRewriters(
   return item;
 }
 
-NavigationItem* NavigationManagerImpl::GetLastCommittedItemWithUserAgentType()
-    const {
-  for (int index = GetLastCommittedItemIndex(); index >= 0; index--) {
-    NavigationItem* item = GetItemAtIndex(index);
-    if (wk_navigation_util::URLNeedsUserAgentType(item->GetURL())) {
-      DCHECK_NE(item->GetUserAgentType(), UserAgentType::NONE);
-      return item;
-    }
-  }
-  return nullptr;
-}
-
 bool NavigationManagerImpl::CanTrustLastCommittedItem(
     const NavigationItem* last_committed_item) const {
   DCHECK(last_committed_item);
@@ -1390,7 +1464,7 @@ bool NavigationManagerImpl::CanTrustLastCommittedItem(
   // visible.
   const GURL& web_view_origin_url =
       web_view_cache_.GetVisibleWebViewOriginURL();
-  if (web_view_origin_url == last_committed_url.DeprecatedGetOriginAsURL()) {
+  if (url::IsSameOriginWith(web_view_origin_url, last_committed_url)) {
     return true;
   }
 
@@ -1440,15 +1514,20 @@ void NavigationManagerImpl::WKWebViewCache::ResetToAttached() {
   attached_to_web_view_ = true;
 }
 
-std::vector<std::unique_ptr<NavigationItem>>
+void NavigationManagerImpl::WKWebViewCache::SetCachedItems(
+    int current_item_index,
+    std::vector<std::unique_ptr<NavigationItemImpl>> cached_items) {
+  DCHECK(!IsAttachedToWebView());
+  CHECK_GE(current_item_index, 0);
+  CHECK_LT(current_item_index, static_cast<int>(cached_items.size()));
+  cached_current_item_index_ = current_item_index;
+  cached_items_ = std::move(cached_items);
+}
+
+std::vector<std::unique_ptr<NavigationItemImpl>>
 NavigationManagerImpl::WKWebViewCache::ReleaseCachedItems() {
   DCHECK(!IsAttachedToWebView());
-  std::vector<std::unique_ptr<NavigationItem>> result(cached_items_.size());
-  for (size_t index = 0; index < cached_items_.size(); index++) {
-    result[index] = std::move(cached_items_[index]);
-  }
-  cached_items_.clear();
-  return result;
+  return std::exchange(cached_items_, {});
 }
 
 size_t NavigationManagerImpl::WKWebViewCache::GetBackForwardListItemCount()
@@ -1481,12 +1560,14 @@ const GURL& NavigationManagerImpl::WKWebViewCache::GetVisibleWebViewOriginURL()
     // Retain the url to reduce the number of calls to `proxy.URL` which may be
     // very expensive after being called hundreds of time for one navigation.
     NSURL* url = proxy.URL;
-    if (![cached_visible_host_nsstring_ isEqualToString:url.host] ||
+    if (![cached_visible_port_nsnumber_ isEqual:url.port] ||
+        ![cached_visible_host_nsstring_ isEqualToString:url.host] ||
         ![cached_visible_scheme_nsstring_ isEqualToString:url.scheme]) {
       cached_visible_origin_url_ =
-          net::GURLWithNSURL(url).DeprecatedGetOriginAsURL();
+          url::Origin::Create(net::GURLWithNSURL(url)).GetURL();
       cached_visible_host_nsstring_ = url.host;
       cached_visible_scheme_nsstring_ = url.scheme;
+      cached_visible_port_nsnumber_ = url.port;
     }
     return cached_visible_origin_url_;
   }
@@ -1530,9 +1611,10 @@ NavigationManagerImpl::WKWebViewCache::GetNavigationItemImplAtIndex(
   std::unique_ptr<web::NavigationItemImpl> new_item =
       navigation_manager_->CreateNavigationItemWithRewriters(
           net::GURLWithNSURL(wk_item.URL),
-          (prev_wk_item ? web::Referrer(net::GURLWithNSURL(prev_wk_item.URL),
-                                        web::ReferrerPolicyAlways)
-                        : web::Referrer()),
+          (prev_wk_item
+               ? web::Referrer(net::GURLWithNSURL(prev_wk_item.URL),
+                               web::ReferrerPolicyStrictOriginWhenCrossOrigin)
+               : web::Referrer()),
           ui::PageTransition::PAGE_TRANSITION_LINK,
           NavigationInitiationType::RENDERER_INITIATED, HttpsUpgradeType::kNone,
           // Not using GetLastCommittedItem()->GetURL() in case the last

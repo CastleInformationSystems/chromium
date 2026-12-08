@@ -2,13 +2,13 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-
 #include "media/base/vector_math.h"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <ranges>
 
 #include "base/containers/span_reader.h"
 #include "base/containers/span_writer.h"
@@ -16,7 +16,6 @@
 #include "base/memory/aligned_memory.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/stringize_macros.h"
-#include "base/types/zip.h"
 #include "build/build_config.h"
 #include "media/base/vector_math_testing.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -30,7 +29,7 @@ static constexpr float kOutputFillValue = 3.0;
 static constexpr int kVectorSize = 8192;
 
 // List of unclamped values that are out of bounds and within bounds.
-static const float kUnclampedInputValues[] = {
+static constexpr float kUnclampedInputValues[] = {
     std::numeric_limits<float>::quiet_NaN(),
     std::numeric_limits<float>::signaling_NaN(),
     -std::numeric_limits<float>::infinity(),
@@ -45,8 +44,8 @@ static const float kUnclampedInputValues[] = {
 };
 
 // Expected result of clamping `kUnclampedInputValues`.
-static const float kClampedOutputValues[] = {0,    0,   -1.0, 1.0, -1.0, -1.0,
-                                             -0.5, 0.0, 0.5,  1.0, 1.0};
+static constexpr float kClampedOutputValues[] = {
+    0, 0, -1.0, 1.0, -1.0, -1.0, -0.5, 0.0, 0.5, 1.0, 1.0};
 
 static_assert(std::size(kUnclampedInputValues) ==
               std::size(kClampedOutputValues));
@@ -118,7 +117,7 @@ class VectorMathTest : public testing::Test {
 
 // Ensure each optimized vector_math::FMAC() method returns the same value.
 TEST_F(VectorMathTest, FMAC) {
-  static const float kResult = kInputFillValue * kScale + kOutputFillValue;
+  static constexpr float kResult = kInputFillValue * kScale + kOutputFillValue;
 
   {
     SCOPED_TRACE("FMAC");
@@ -130,8 +129,7 @@ TEST_F(VectorMathTest, FMAC) {
   {
     SCOPED_TRACE("FMAC_C");
     FillTestVectors(kInputFillValue, kOutputFillValue);
-    vector_math::FMAC_C(input_array_.data(), kScale, kVectorSize,
-                        output_array_.data());
+    vector_math::FMAC_C(input_array_, kScale, output_array_);
     VerifyOutput(kResult);
   }
 
@@ -139,8 +137,7 @@ TEST_F(VectorMathTest, FMAC) {
   {
     SCOPED_TRACE("FMAC_SSE");
     FillTestVectors(kInputFillValue, kOutputFillValue);
-    vector_math::FMAC_SSE(input_array_.data(), kScale, kVectorSize,
-                          output_array_.data());
+    vector_math::FMAC_SSE(input_array_, kScale, output_array_);
     VerifyOutput(kResult);
   }
   {
@@ -148,8 +145,7 @@ TEST_F(VectorMathTest, FMAC) {
     if (cpu.has_avx2() && cpu.has_fma3()) {
       SCOPED_TRACE("FMAC_AVX2");
       FillTestVectors(kInputFillValue, kOutputFillValue);
-      vector_math::FMAC_AVX2(input_array_.data(), kScale, kVectorSize,
-                             output_array_.data());
+      vector_math::FMAC_AVX2(input_array_, kScale, output_array_);
       VerifyOutput(kResult);
     }
   }
@@ -159,8 +155,7 @@ TEST_F(VectorMathTest, FMAC) {
   {
     SCOPED_TRACE("FMAC_NEON");
     FillTestVectors(kInputFillValue, kOutputFillValue);
-    vector_math::FMAC_NEON(input_array_.data(), kScale, kVectorSize,
-                           output_array_.data());
+    vector_math::FMAC_NEON(input_array_, kScale, output_array_);
     VerifyOutput(kResult);
   }
 #endif
@@ -168,7 +163,7 @@ TEST_F(VectorMathTest, FMAC) {
 
 // Ensure each optimized vector_math::FMUL() method returns the same value.
 TEST_F(VectorMathTest, FMUL) {
-  static const float kResult = kInputFillValue * kScale;
+  static constexpr float kResult = kInputFillValue * kScale;
 
   {
     SCOPED_TRACE("FMUL");
@@ -180,8 +175,7 @@ TEST_F(VectorMathTest, FMUL) {
   {
     SCOPED_TRACE("FMUL_C");
     FillTestVectors(kInputFillValue, kOutputFillValue);
-    vector_math::FMUL_C(input_array_.data(), kScale, kVectorSize,
-                        output_array_.data());
+    vector_math::FMUL_C(input_array_, kScale, output_array_);
     VerifyOutput(kResult);
   }
 
@@ -189,8 +183,7 @@ TEST_F(VectorMathTest, FMUL) {
   {
     SCOPED_TRACE("FMUL_SSE");
     FillTestVectors(kInputFillValue, kOutputFillValue);
-    vector_math::FMUL_SSE(input_array_.data(), kScale, kVectorSize,
-                          output_array_.data());
+    vector_math::FMUL_SSE(input_array_, kScale, output_array_);
     VerifyOutput(kResult);
   }
   {
@@ -198,8 +191,7 @@ TEST_F(VectorMathTest, FMUL) {
     if (cpu.has_avx2()) {
       SCOPED_TRACE("FMUL_AVX2");
       FillTestVectors(kInputFillValue, kOutputFillValue);
-      vector_math::FMUL_AVX2(input_array_.data(), kScale, kVectorSize,
-                             output_array_.data());
+      vector_math::FMUL_AVX2(input_array_, kScale, output_array_);
       VerifyOutput(kResult);
     }
   }
@@ -209,8 +201,7 @@ TEST_F(VectorMathTest, FMUL) {
   {
     SCOPED_TRACE("FMUL_NEON");
     FillTestVectors(kInputFillValue, kOutputFillValue);
-    vector_math::FMUL_NEON(input_array_.data(), kScale, kVectorSize,
-                           output_array_.data());
+    vector_math::FMUL_NEON(input_array_, kScale, output_array_);
     VerifyOutput(kResult);
   }
 #endif
@@ -228,8 +219,7 @@ TEST_F(VectorMathTest, FCLAMP) {
   {
     SCOPED_TRACE("FCLAMP_C");
     FillTestClampingVectors(kUnclampedInputValues, kOutputFillValue);
-    vector_math::FCLAMP_C(input_array_.data(), kVectorSize,
-                          output_array_.data());
+    vector_math::FCLAMP_C(input_array_, output_array_);
     VerifyClampOutput(kClampedOutputValues);
   }
 
@@ -237,8 +227,7 @@ TEST_F(VectorMathTest, FCLAMP) {
   {
     SCOPED_TRACE("FCLAMP_SSE");
     FillTestClampingVectors(kUnclampedInputValues, kOutputFillValue);
-    vector_math::FCLAMP_SSE(input_array_.data(), kVectorSize,
-                            output_array_.data());
+    vector_math::FCLAMP_SSE(input_array_, output_array_);
     VerifyClampOutput(kClampedOutputValues);
   }
   {
@@ -246,8 +235,7 @@ TEST_F(VectorMathTest, FCLAMP) {
     if (cpu.has_avx()) {
       SCOPED_TRACE("FCLAMP_AVX");
       FillTestClampingVectors(kUnclampedInputValues, kOutputFillValue);
-      vector_math::FCLAMP_AVX(input_array_.data(), kVectorSize,
-                              output_array_.data());
+      vector_math::FCLAMP_AVX(input_array_, output_array_);
       VerifyClampOutput(kClampedOutputValues);
     }
   }
@@ -257,8 +245,7 @@ TEST_F(VectorMathTest, FCLAMP) {
   {
     SCOPED_TRACE("FCLAMP_NEON");
     FillTestClampingVectors(kUnclampedInputValues, kOutputFillValue);
-    vector_math::FCLAMP_NEON(input_array_.data(), kVectorSize,
-                             output_array_.data());
+    vector_math::FCLAMP_NEON(input_array_, output_array_);
     VerifyClampOutput(kClampedOutputValues);
   }
 #endif
@@ -272,12 +259,13 @@ TEST_F(VectorMathTest, FCLAMP_remainder_data) {
   static constexpr float kGuardValue = 123.0f;
 
   const auto run_per_value_clamp_test =
-      [&](void (*fn)(const float[], int, float[])) {
+      [&](void (*fn)(base::span<const float>, base::span<float>)) {
         for (auto [input, output] :
-             base::zip(kUnclampedInputValues, kClampedOutputValues)) {
+             std::views::zip(kUnclampedInputValues, kClampedOutputValues)) {
           input_array_[0] = input;
           output_array_[0] = kGuardValue;
-          fn(input_array_.data(), kSmallVectorSize, output_array_.data());
+          fn(input_array_.as_span().first<kSmallVectorSize>(),
+             output_array_.as_span().first<kSmallVectorSize>());
           EXPECT_EQ(output_array_[0], output);
         }
       };
@@ -327,7 +315,7 @@ TEST_F(VectorMathTest, EmptyInputs) {
   {
     SCOPED_TRACE("FCLAMP");
     FillTestVectors(kInputFillValue, kOutputFillValue);
-    vector_math::FMAC(base::span<float>(), kScale, output_array_);
+    vector_math::FCLAMP(base::span<float>(), output_array_);
     VerifyOutput(kOutputFillValue);
   }
 }
@@ -387,7 +375,7 @@ class EWMATestScenario {
     {
       SCOPED_TRACE("EWMAAndMaxPower_C");
       const std::pair<float, float>& result = vector_math::EWMAAndMaxPower_C(
-          initial_value_, data_.data(), data_.size(), smoothing_factor_);
+          initial_value_, data_, smoothing_factor_);
       EXPECT_NEAR(expected_final_avg_, result.first, 0.0000001f);
       EXPECT_NEAR(expected_max_, result.second, 0.0000001f);
     }
@@ -396,7 +384,7 @@ class EWMATestScenario {
     {
       SCOPED_TRACE("EWMAAndMaxPower_SSE");
       const std::pair<float, float>& result = vector_math::EWMAAndMaxPower_SSE(
-          initial_value_, data_.data(), data_.size(), smoothing_factor_);
+          initial_value_, data_, smoothing_factor_);
       EXPECT_NEAR(expected_final_avg_, result.first, 0.0000001f);
       EXPECT_NEAR(expected_max_, result.second, 0.0000001f);
     }
@@ -405,8 +393,8 @@ class EWMATestScenario {
       if (cpu.has_avx2() && cpu.has_fma3()) {
         SCOPED_TRACE("EWMAAndMaxPower_AVX2");
         const std::pair<float, float>& result =
-            vector_math::EWMAAndMaxPower_AVX2(initial_value_, data_.data(),
-                                              data_.size(), smoothing_factor_);
+            vector_math::EWMAAndMaxPower_AVX2(initial_value_, data_,
+                                              smoothing_factor_);
         EXPECT_NEAR(expected_final_avg_, result.first, 0.0000001f);
         EXPECT_NEAR(expected_max_, result.second, 0.0000001f);
       }
@@ -417,7 +405,7 @@ class EWMATestScenario {
     {
       SCOPED_TRACE("EWMAAndMaxPower_NEON");
       const std::pair<float, float>& result = vector_math::EWMAAndMaxPower_NEON(
-          initial_value_, data_.data(), data_.size(), smoothing_factor_);
+          initial_value_, data_, smoothing_factor_);
       EXPECT_NEAR(expected_final_avg_, result.first, 0.0000001f);
       EXPECT_NEAR(expected_max_, result.second, 0.0000001f);
     }
@@ -449,25 +437,21 @@ TEST_P(VectorMathEWMAAndMaxPowerTest, Correctness) {
   GetParam().RunTest();
 }
 
-static const float kZeros[] = {  // 32 zeros
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-};
+static constexpr float kZeros[] = {  // 32 zeros
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 
-static const float kOnes[] = {  // 32 ones
-  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
-};
+static constexpr float kOnes[] = {  // 32 ones
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
 
-static const float kCheckerboard[] = {  // 32 alternating 0, 1
-  0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1,
-  0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1
-};
+static constexpr float kCheckerboard[] = {  // 32 alternating 0, 1
+    0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1,
+    0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1};
 
-static const float kInverseCheckerboard[] = {  // 32 alternating 1, 0
-  1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0,
-  1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0
-};
+static constexpr float kInverseCheckerboard[] = {  // 32 alternating 1, 0
+    1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0,
+    1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0};
 
 INSTANTIATE_TEST_SUITE_P(
     Scenarios,

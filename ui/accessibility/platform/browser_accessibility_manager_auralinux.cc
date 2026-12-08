@@ -18,6 +18,16 @@
 
 namespace ui {
 
+namespace {
+
+// Returns the ATK node of `node`, or nullptr when `node` owns no platform node.
+// An ATK event needs an ATK node, thus each caller drops the event instead.
+AXPlatformNodeAuraLinux* GetAtkNode(BrowserAccessibility* node) {
+  return node ? ToBrowserAccessibilityAuraLinux(node)->GetNode() : nullptr;
+}
+
+}  // namespace
+
 // static
 BrowserAccessibilityManager* BrowserAccessibilityManager::Create(
     const AXTreeUpdate& initial_tree,
@@ -61,7 +71,7 @@ BrowserAccessibilityManagerAuraLinux::~BrowserAccessibilityManagerAuraLinux() {
         << "We should never get here in non-web content sourced managers.";
   }
 
-  DCHECK(GetBrowserAccessibilityRoot());
+  CHECK(GetBrowserAccessibilityRoot(), base::NotFatalUntil::M163);
   gfx::NativeViewAccessible obj =
       GetBrowserAccessibilityRoot()->GetNativeViewAccessible();
   // We don't fire state:changed:defunct on every object in order to reduce
@@ -84,10 +94,11 @@ AXTreeUpdate BrowserAccessibilityManagerAuraLinux::GetEmptyDocument() {
 
 void BrowserAccessibilityManagerAuraLinux::SetPrimaryWebContentsForWindow(
     AXNodeID node_id) {
-  DCHECK_NE(node_id, kInvalidAXNodeID);
-  DCHECK(GetFromID(node_id));
-  DCHECK(primary_web_contents_for_window_id_ == node_id ||
-         primary_web_contents_for_window_id_ == kInvalidAXNodeID);
+  CHECK_NE(node_id, kInvalidAXNodeID, base::NotFatalUntil::M163);
+  CHECK(GetFromID(node_id), base::NotFatalUntil::M163);
+  CHECK(primary_web_contents_for_window_id_ == node_id ||
+            primary_web_contents_for_window_id_ == kInvalidAXNodeID,
+        base::NotFatalUntil::M163);
   primary_web_contents_for_window_id_ = node_id;
 }
 
@@ -103,14 +114,9 @@ void BrowserAccessibilityManagerAuraLinux::FireFocusEvent(AXNode* node) {
 
 void BrowserAccessibilityManagerAuraLinux::FireSelectedEvent(
     BrowserAccessibility* node) {
-  // Some browser UI widgets, such as the omnibox popup, only send notifications
-  // when they become selected. In contrast elements in a page, such as options
-  // in the select element, also send notifications when they become unselected.
-  // Since AXPlatformNodeAuraLinux must handle firing a platform event for the
-  // unselected case, we can safely ignore the unselected case for rendered
-  // elements.
-  if (!node->GetBoolAttribute(ax::mojom::BoolAttribute::kSelected))
+  if (!node->HasBoolAttribute(ax::mojom::BoolAttribute::kSelected)) {
     return;
+  }
 
   FireEvent(node, ax::mojom::Event::kSelection);
 }
@@ -164,8 +170,9 @@ void BrowserAccessibilityManagerAuraLinux::FireAriaCurrentChangedEvent(
 
 void BrowserAccessibilityManagerAuraLinux::FireEvent(BrowserAccessibility* node,
                                                      ax::mojom::Event event) {
-  ToBrowserAccessibilityAuraLinux(node)->GetNode()->NotifyAccessibilityEvent(
-      event);
+  if (AXPlatformNodeAuraLinux* atk_node = GetAtkNode(node)) {
+    atk_node->NotifyAccessibilityEvent(event);
+  }
 }
 
 void BrowserAccessibilityManagerAuraLinux::FireSourceEvent(
@@ -174,6 +181,10 @@ void BrowserAccessibilityManagerAuraLinux::FireSourceEvent(
     int action_request_id) {
   BrowserAccessibilityManager::FireSourceEvent(event_type, node,
                                                action_request_id);
+
+  if (!GetAtkNode(node)) {
+    return;
+  }
 
   switch (event_type) {
     case ax::mojom::Event::kScrolledToAnchor:
@@ -258,7 +269,10 @@ void BrowserAccessibilityManagerAuraLinux::FireGeneratedEvent(
   BrowserAccessibilityManager::FireGeneratedEvent(event_type, node);
 
   BrowserAccessibility* wrapper = GetFromAXNode(node);
-  DCHECK(wrapper);
+  CHECK(wrapper, base::NotFatalUntil::M163);
+  if (!GetAtkNode(wrapper)) {
+    return;
+  }
   switch (event_type) {
     case AXEventGenerator::Event::ACTIVE_DESCENDANT_CHANGED:
       FireEvent(wrapper, ax::mojom::Event::kActiveDescendantChanged);
@@ -357,7 +371,7 @@ void BrowserAccessibilityManagerAuraLinux::FireGeneratedEvent(
       FireSelectedEvent(wrapper);
       break;
     case AXEventGenerator::Event::SELECTED_VALUE_CHANGED:
-      DCHECK(IsSelectElement(wrapper->GetRole()));
+      CHECK(IsSelectElement(wrapper->GetRole()), base::NotFatalUntil::M163);
       FireEvent(wrapper, ax::mojom::Event::kValueChanged);
       break;
     case AXEventGenerator::Event::SORT_CHANGED:
@@ -369,7 +383,14 @@ void BrowserAccessibilityManagerAuraLinux::FireGeneratedEvent(
     case AXEventGenerator::Event::TEXT_ATTRIBUTE_CHANGED:
       FireTextAttributesChangedEvent(wrapper);
       break;
+    case AXEventGenerator::Event::TEXT_SELECTION_CHANGED:
+      if (delegate() && !delegate()->AccessibilityIsWebContentSource()) {
+        FireEvent(wrapper, ax::mojom::Event::kTextSelectionChanged);
+      }
+      break;
     case AXEventGenerator::Event::VALUE_IN_TEXT_FIELD_CHANGED:
+    case AXEventGenerator::Event::VALUE_IN_SPIN_BUTTON_DECREMENTED:
+    case AXEventGenerator::Event::VALUE_IN_SPIN_BUTTON_INCREMENTED:
       if (!wrapper->IsTextField())
         return;  // node no longer editable since event originally fired.
       FireEvent(wrapper, ax::mojom::Event::kValueChanged);
@@ -425,7 +446,6 @@ void BrowserAccessibilityManagerAuraLinux::FireGeneratedEvent(
     case AXEventGenerator::Event::SET_SIZE_CHANGED:
     case AXEventGenerator::Event::SPELLING_MARKER_CHANGED:
     case AXEventGenerator::Event::STATE_CHANGED:
-    case AXEventGenerator::Event::TEXT_SELECTION_CHANGED:
     case AXEventGenerator::Event::WIN_IACCESSIBLE_STATE_CHANGED:
       break;
   }
@@ -437,17 +457,15 @@ void BrowserAccessibilityManagerAuraLinux::FireAriaNotificationEvent(
     ax::mojom::AriaNotificationPriority priority_property,
     ax::mojom::AriaNotificationInterrupt interrupt_property,
     const std::string& type) {
-  DCHECK(node);
+  CHECK(node, base::NotFatalUntil::M163);
 
   // Only newer Atk versions support the notification signal type.
-  if (ShouldExposeExtraAnnouncementNodes()) {
-    ToBrowserAccessibilityAuraLinux(
-        node->GetExtraAnnouncementNode(priority_property))
-        ->GetNode()
-        ->OnAriaNotificationPosted(announcement, priority_property);
-  } else {
-    ToBrowserAccessibilityAuraLinux(node)->GetNode()->OnAriaNotificationPosted(
-        announcement, priority_property);
+  BrowserAccessibility* target =
+      ShouldExposeExtraAnnouncementNodes()
+          ? node->GetExtraAnnouncementNode(priority_property)
+          : node;
+  if (AXPlatformNodeAuraLinux* atk_node = GetAtkNode(target)) {
+    atk_node->OnAriaNotificationPosted(announcement, priority_property);
   }
 }
 
@@ -499,7 +517,7 @@ void BrowserAccessibilityManagerAuraLinux::OnIgnoredWillChange(
     AXNode* node,
     bool is_ignored_new_value,
     bool is_changing_unignored_parents_children) {
-  DCHECK_EQ(ax_tree(), tree);
+  CHECK_EQ(ax_tree(), tree, base::NotFatalUntil::M163);
 
   // Since AuraLinux needs to send the children-changed::remove event with the
   // index in parent, the event must be fired before the node becomes ignored.
@@ -507,7 +525,7 @@ void BrowserAccessibilityManagerAuraLinux::OnIgnoredWillChange(
   if (is_ignored_new_value && is_changing_unignored_parents_children) {
     BrowserAccessibility* obj = GetFromID(node->id());
     if (obj && obj->GetParent()) {
-      DCHECK(!obj->IsIgnored());
+      CHECK(!obj->IsIgnored(), base::NotFatalUntil::M163);
       if (!CanEmitChildrenChanged(obj))
         return;
       g_signal_emit_by_name(obj->GetParent(), "children-changed::remove",
@@ -523,7 +541,9 @@ void BrowserAccessibilityManagerAuraLinux::OnSubtreeWillBeDeleted(
   BrowserAccessibility* obj = GetFromAXNode(node);
   if (!CanEmitChildrenChanged(obj))
     return;
-  ToBrowserAccessibilityAuraLinux(obj)->GetNode()->OnSubtreeWillBeDeleted();
+  if (AXPlatformNodeAuraLinux* atk_node = GetAtkNode(obj)) {
+    atk_node->OnSubtreeWillBeDeleted();
+  }
 }
 
 void BrowserAccessibilityManagerAuraLinux::OnAtomicUpdateFinished(

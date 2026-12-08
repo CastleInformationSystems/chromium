@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "base/types/expected.h"
+#include "base/unguessable_token.h"
 #include "net/cookies/site_for_cookies.h"
 #include "net/storage_access_api/status.h"
 #include "net/url_request/referrer_policy.h"
@@ -125,12 +126,6 @@ class BLINK_EXPORT WebDocument : public WebNode {
   // cookie blocking.
   net::SiteForCookies SiteForCookies() const;
 
-  // `StorageAccessApiStatus` is used to describe how/if this document has opted
-  // into accessing cross-site cookies using the Storage Access API. This is
-  // relevant when attempting to access cookies in a context where third-party
-  // cookies may be blocked.
-  net::StorageAccessApiStatus StorageAccessApiStatus() const;
-
   WebSecurityOrigin TopFrameOrigin() const;
   WebElement DocumentElement() const;
   WebElement Body() const;
@@ -141,9 +136,9 @@ class BLINK_EXPORT WebDocument : public WebNode {
   std::vector<WebFormElement> Forms() const;
   WebElement ScrollingElement();
 
-  // Returns all form elements that have no shadow-tree including ancestor that
-  // is also a form element. This includes form elements inside shadow trees.
-  std::vector<WebFormElement> GetTopLevelForms() const;
+  // Returns all form elements that have no shadow-including ancestor that is
+  // also a form element. This includes form elements inside shadow trees.
+  std::vector<WebFormElement> GetOutermostForms() const;
 
   WebURL CompleteURL(const WebString&) const;
   WebElement GetElementById(const WebString&) const;
@@ -201,11 +196,6 @@ class BLINK_EXPORT WebDocument : public WebNode {
   // Returns the referrer for this document.
   WebString OutgoingReferrer() const;
 
-  // (Experimental) Initiates Link Preview for `url`.
-  //
-  // It is intended to be used in WebLinkPreviewTriggerer.
-  void InitiatePreview(const WebURL& url);
-
   void SnapshotAccessibilityTree(
       size_t max_nodes,
       base::TimeDelta timeout,
@@ -217,30 +207,40 @@ class BLINK_EXPORT WebDocument : public WebNode {
   // document's ResourceFetcher.
   size_t ActiveResourceRequestCount() const;
 
-  // Executes a script tool with the given `name` and `input_arguments`.
+  // Returns the number of times the document's cookies have been modified.
+  uint64_t CookieModificationCount() const;
+
+  // Executes exactly the script tool with the internal ID `tool_id`, with the
+  // given `input_arguments`. If that tool is no longer registered, this fails,
+  // even if a different tool has since been registered under the same name.
   //
   // The associated callback is invoked once the async execution of the tool is
   // finished along with the result of the execution and the tool declaration.
-  // A null response indicates a navigation was triggered and the response will
-  // be on the next Document.
-  // An error is returned if the execution failed.
-  //
-  // The return value is a document-scoped execution ID which can be used to
-  // cancel the tool execution.
-  std::optional<uint32_t> ExecuteScriptTool(
-      const WebString& name,
-      const WebString& input_arguments,
-      WebScriptToolResultCallback tool_result_cb);
+  // Returns true for success.
+  bool ExecuteScriptTool(const ToolInvocationToken& invocation_id,
+                         const ScriptToolToken& tool_id,
+                         const WebString& input_arguments,
+                         WebScriptToolResultCallback tool_result_cb);
+
+  // Like `ExecuteScriptTool()`, but executes whichever tool is registered under
+  // `name` at the time of the call. Only for callers that don't have a tool ID:
+  // if the tool the caller saw has been replaced by another tool with the same
+  // name, this executes the new tool.
+  bool ExecuteScriptToolByName(const ToolInvocationToken& invocation_id,
+                               const WebString& name,
+                               const WebString& input_arguments,
+                               WebScriptToolResultCallback tool_result_cb);
 
   // Provides the result of a script tool execution initiated on an old
   // Document.
   using CrossDocumentScriptToolResultCallback =
       base::OnceCallback<void(WebString)>;
   void GetCrossDocumentScriptToolResult(
+      const ToolInvocationToken& invocation_id,
       CrossDocumentScriptToolResultCallback result_callback);
 
   // Cancels a script tool with the given execution ID.
-  void CancelScriptTool(uint32_t execution_id);
+  void CancelScriptTool(const ToolInvocationToken& invocation_id);
 
   // Returns whether the AutofillEvent runtime feature is enabled for this
   // document's execution context (including origin trial tokens).

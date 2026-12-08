@@ -16,7 +16,9 @@ android_library("base_module_java") {
     "$google_play_services_package:google_play_services_tasks_java",
     "//base:base_java",
     "//build/android:build_java",
+    "//chrome/browser/lifetime/android:java",
     "//chrome/browser/preferences:java",
+    "//chrome/browser/settings:settings_in_tab_java",
     "//components/language/android:java",
     "//third_party/android_deps:playcore_java",
     "//third_party/androidx:androidx_annotation_annotation_java",
@@ -42,7 +44,7 @@ android_library("java") {
     "java/src/org/chromium/chrome/browser/language/settings/NeverTranslateListFragment.java",
     "java/src/org/chromium/chrome/browser/language/settings/SelectLanguageFragment.java",
 
-    # Todo(https://crbug.com/1176981): Remove cyclical dependancy with Translate bridge.
+    # Todo(https://crbug.com/40168592): Remove cyclical dependancy with Translate bridge.
     "java/src/org/chromium/chrome/browser/translate/TranslateBridge.java",
     "java/src/org/chromium/chrome/browser/translate/TranslationObserver.java",
   ]
@@ -58,6 +60,7 @@ android_library("java") {
     "//chrome/browser/preferences:pref_service_java",
     "//chrome/browser/profiles/android:java",
     "//chrome/browser/settings:java",
+    "//chrome/browser/settings:settings_in_tab_java",
     "//chrome/browser/tab:java",
     "//chrome/browser/ui/messages/android:java",
     "//chrome/browser/util:java",
@@ -105,7 +108,6 @@ android_resources("java_resources") {
     "java/res/layout/language_ask_prompt_row_separator.xml",
     "java/res/layout/language_list_with_add_button.xml",
     "java/res/layout/languages_preference.xml",
-    "java/res/layout/preference_category_no_title_or_padding.xml",
     "java/res/menu/languages_action_bar_menu.xml",
     "java/res/xml/languages_detailed_preferences.xml",
     "java/res/xml/languages_preferences.xml",
@@ -140,6 +142,7 @@ android_library("javatests") {
     "//chrome/browser/preferences:java",
     "//chrome/browser/profiles/android:java",
     "//chrome/browser/settings:java",
+    "//chrome/browser/settings:settings_in_tab_java",
     "//chrome/browser/settings:test_support_java",
     "//chrome/browser/tab:java",
     "//chrome/browser/ui/messages/android:java",
@@ -180,6 +183,7 @@ robolectric_library("junit") {
     "java/src/org/chromium/chrome/browser/language/LanguageBridgeTest.java",
     "java/src/org/chromium/chrome/browser/language/LanguageTestUtils.java",
     "java/src/org/chromium/chrome/browser/language/settings/LanguagesManagerTest.java",
+    "java/src/org/chromium/chrome/browser/language/settings/SelectLanguageFragmentTest.java",
     "java/src/org/chromium/chrome/browser/translate/FakeTranslateBridgeJni.java",
   ]
 
@@ -197,10 +201,24 @@ robolectric_library("junit") {
     "//chrome/test/android:chrome_java_unit_test_support",
     "//content/public/android:content_java",
     "//content/public/test/android:content_java_test_support",
-    "//third_party/androidx:androidx_test_runner_java",
+    "//third_party/androidx:androidx_fragment_fragment_java",
     "//third_party/jni_zero:jni_zero_java",
     "//third_party/junit",
     "//third_party/mockito:mockito_java",
     "//ui/android:ui_no_recycler_view_java",
+  ]
+}
+
+source_set("bridge") {
+  sources = [
+    "language_bridge.cc",
+    "language_bridge.h",
+  ]
+  deps = [
+    ":jni_headers",
+    "//base",
+    "//chrome/browser/language",
+    "//chrome/browser/profiles:profile",
+    "//components/language/core/browser",
   ]
 }

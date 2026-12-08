@@ -7,25 +7,35 @@
 
 #import <UIKit/UIKit.h>
 
+@class ContentEntryPointUnavailabilityItem;
 @class PageActionMenuFeature;
+@class PageActionMenuContentEntryPoint;
 
 // Page Menu Action Feature types.
 typedef NS_ENUM(NSInteger, PageActionMenuFeatureType);
 
+// Page Menu Action permission settings.
+enum class PageActionMenuPermissionSetting;
+
 // The mutator for the page action menu.
 @protocol PageActionMenuMutator
 
-// Returns whether the Lens overlay is currently available.
-- (BOOL)isLensAvailableForTraitCollection:(UITraitCollection*)traitCollection;
-
-// Returns whether the Gemini floaty is currently available.
-- (BOOL)isGeminiAvailable;
-
-// Returns whether Reader mode is currently available.
-- (BOOL)isReaderModeAvailable;
-
 // Returns whether Reader mode is currently active.
 - (BOOL)isReaderModeActive;
+
+// Returns Gemini floaty entry point configuration item.
+- (PageActionMenuContentEntryPoint*)geminiEntryPoint;
+
+// Returns Lens overlay entry point configuration item.
+- (PageActionMenuContentEntryPoint*)lensEntryPointForTraitCollection:
+    (UITraitCollection*)traitCollection;
+
+// Returns Reader mode entry point configuration item.
+- (PageActionMenuContentEntryPoint*)readerModeEntryPoint;
+
+// Returns the ordered list of unavalability items to display in the footer.
+- (NSArray<ContentEntryPointUnavailabilityItem*>*)
+    unavailabilityItemsForTraitCollection:(UITraitCollection*)traitCollection;
 
 // Returns whether a page action menu feature is currently available.
 - (BOOL)isFeatureAvailable:(PageActionMenuFeatureType)featureType;
@@ -43,6 +53,12 @@ typedef NS_ENUM(NSInteger, PageActionMenuFeatureType);
 - (void)updatePermission:(BOOL)granted
               forFeature:(PageActionMenuFeatureType)featureType;
 
+// Updates the specified permission for the current site to `setting`. In
+// addition to the session permission state, this persists the site's content
+// setting, except for `kAllowOnce` which clears it.
+- (void)updatePermissionSetting:(PageActionMenuPermissionSetting)setting
+                     forFeature:(PageActionMenuFeatureType)featureType;
+
 // Returns array of currently active features to display.
 - (NSArray<PageActionMenuFeature*>*)activeFeatures;
 
@@ -52,14 +68,14 @@ typedef NS_ENUM(NSInteger, PageActionMenuFeatureType);
 // Reverts the page translation to show the original language.
 - (void)revertTranslation;
 
-// Opens the price insights contextual panel.
-- (void)openPriceInsightsPanel;
-
 // Opens the translation settings modal.
 - (void)openTranslateOptions;
 
 // Returns whether the AI entry points should be shown.
 - (BOOL)shouldShowFeatureEntryPoints;
+
+// Returns YES if the user is signed in.
+- (BOOL)isUserSignedIn;
 
 @end
 

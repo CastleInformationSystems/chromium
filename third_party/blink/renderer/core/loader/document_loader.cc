@@ -40,6 +40,7 @@
 #include "base/debug/crash_logging.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/feature_list.h"
+#include "base/memory/raw_ptr.h"
 #include "base/metrics/field_trial_params.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
@@ -54,8 +55,10 @@
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "services/network/public/cpp/client_hints.h"
 #include "services/network/public/cpp/header_util.h"
+#include "services/network/public/cpp/no_vary_search_header_parser.h"
 #include "services/network/public/cpp/permissions_policy/permissions_policy_declaration.h"
 #include "services/network/public/cpp/web_sandbox_flags.h"
+#include "services/network/public/mojom/timing_allow_origin.mojom-blink.h"
 #include "services/network/public/mojom/url_response_head.mojom-shared.h"
 #include "services/network/public/mojom/web_sandbox_flags.mojom-blink.h"
 #include "third_party/blink/public/common/client_hints/client_hints.h"
@@ -82,6 +85,7 @@
 #include "third_party/blink/public/web/blink.h"
 #include "third_party/blink/public/web/web_navigation_type.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_controller.h"
+#include "third_party/blink/renderer/core/ad_tracker/ad_tracker.h"
 #include "third_party/blink/renderer/core/css/style_engine.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/document_init.h"
@@ -99,6 +103,7 @@
 #include "third_party/blink/renderer/core/frame/csp/content_security_policy.h"
 #include "third_party/blink/renderer/core/frame/deprecation/deprecation.h"
 #include "third_party/blink/renderer/core/frame/frame_console.h"
+#include "third_party/blink/renderer/core/frame/frame_owner.h"
 #include "third_party/blink/renderer/core/frame/intervention.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
@@ -118,6 +123,7 @@
 #include "third_party/blink/renderer/core/inspector/console_message.h"
 #include "third_party/blink/renderer/core/inspector/inspector_trace_events.h"
 #include "third_party/blink/renderer/core/inspector/main_thread_debugger.h"
+#include "third_party/blink/renderer/core/layout/layout_replaced.h"
 #include "third_party/blink/renderer/core/lcp_critical_path_predictor/lcp_critical_path_predictor.h"
 #include "third_party/blink/renderer/core/loader/alternate_signed_exchange_resource_info.h"
 #include "third_party/blink/renderer/core/loader/frame_client_hints_preferences_context.h"
@@ -150,6 +156,7 @@
 #include "third_party/blink/renderer/core/timing/window_performance.h"
 #include "third_party/blink/renderer/core/view_transition/view_transition_supplement.h"
 #include "third_party/blink/renderer/core/xml/document_xslt.h"
+#include "third_party/blink/renderer/core/xml/xslt_processor.h"
 #include "third_party/blink/renderer/platform/bindings/script_forbidden_scope.h"
 #include "third_party/blink/renderer/platform/bindings/v8_per_isolate_data.h"
 #include "third_party/blink/renderer/platform/fonts/font_performance.h"
@@ -169,6 +176,7 @@
 #include "third_party/blink/renderer/platform/loader/static_data_navigation_body_loader.h"
 #include "third_party/blink/renderer/platform/mhtml/archive_resource.h"
 #include "third_party/blink/renderer/platform/mhtml/mhtml_archive.h"
+#include "third_party/blink/renderer/platform/network/blink_schemeful_site.h"
 #include "third_party/blink/renderer/platform/network/content_security_policy_response_headers.h"
 #include "third_party/blink/renderer/platform/network/encoded_form_data.h"
 #include "third_party/blink/renderer/platform/network/http_names.h"
@@ -237,6 +245,16 @@ Vector<String> CopyForceEnabledOriginTrials(
 std::vector<WebString> CopyForceEnabledOriginTrials(
     const Vector<String>& force_enabled_origin_trials) {
   return base::ToVector(force_enabled_origin_trials, ToWebString);
+}
+
+HeapVector<Member<HistoryItem>> CopyWebHistoryItems(
+    const std::vector<WebHistoryItem>& items) {
+  HeapVector<Member<HistoryItem>> result;
+  result.ReserveInitialCapacity(base::checked_cast<wtf_size_t>(items.size()));
+  for (const auto& item : items) {
+    result.push_back(static_cast<HistoryItem*>(item));
+  }
+  return result;
 }
 
 bool IsPagePopupRunningInWebTest(LocalFrame* frame) {
@@ -364,6 +382,7 @@ struct SameSizeAsDocumentLoader
   std::optional<blink::mojom::FetchCacheMode> force_fetch_cache_mode;
   FramePolicy frame_policy;
   std::optional<uint64_t> visited_link_salt;
+  const InitiatorStateToken initiator_state_token;
   Member<LocalFrame> frame;
   Member<HistoryItem> history_item;
   Member<DocumentParser> parser;
@@ -403,11 +422,15 @@ struct SameSizeAsDocumentLoader
   LoaderFreezeMode defers_loading;
   bool last_navigation_had_transient_user_activation;
   bool last_navigation_had_trusted_initiator;
+  bool is_secure_context_root;
+  bool can_use_device_bound_session_js_api;
+  mojom::blink::ScriptInjectionPolicy script_injection_policy;
   bool had_sticky_activation;
   bool is_browser_initiated;
   bool is_prerendering;
   bool has_text_fragment_token;
-  std::optional<String> internal_scroll_to_text_fragment;
+  bool text_fragment_token_had_trusted_initiator;
+  String internal_scroll_to_text_fragment;
   bool was_discarded;
   bool loading_main_document_from_mhtml_archive;
   bool loading_srcdoc;
@@ -421,7 +444,8 @@ struct SameSizeAsDocumentLoader
   Member<PrefetchedSignedExchangeManager> prefetched_signed_exchange_manager;
   ukm::SourceId ukm_source_id;
   UseCounterImpl use_counter;
-  const base::TickClock* clock;
+  raw_ptr<const base::TickClock, UnprotectedInRelease | DanglingUntriaged>
+      clock;
   const Vector<mojom::blink::OriginTrialFeature>
       initiator_origin_trial_features;
   const Vector<String> force_enabled_origin_trials;
@@ -429,18 +453,16 @@ struct SameSizeAsDocumentLoader
   AgentClusterKey agent_cluster_key;
   bool is_cross_site_cross_browsing_context_group;
   bool should_have_sticky_user_activation;
-  std::vector<WebHistoryItem> navigation_api_back_entries
-      ALLOW_DISCOURAGED_TYPE("For same size");
-  std::vector<WebHistoryItem> navigation_api_forward_entries
-      ALLOW_DISCOURAGED_TYPE("For same size");
+  HeapVector<Member<HistoryItem>> navigation_api_back_entries;
+  HeapVector<Member<HistoryItem>> navigation_api_forward_entries;
   Member<HistoryItem> navigation_api_previous_entry;
   std::unique_ptr<CodeCacheHost> code_cache_host;
   mojo::PendingRemote<mojom::blink::CodeCacheHost>
       pending_code_cache_host_for_background;
   HashMap<KURL, EarlyHintsPreloadEntry> early_hints_preloaded_resources;
+  Vector<DocumentLoader::Preconnect> preconnects;
   std::optional<Vector<KURL>> ad_auction_components;
   std::unique_ptr<ExtraData> extra_data;
-  AtomicString reduced_accept_language;
   network::mojom::NavigationDeliveryType navigation_delivery_type;
   std::optional<ViewTransitionState> view_transition_state;
   std::optional<FencedFrame::RedactedFencedFrameProperties>
@@ -553,6 +575,7 @@ DocumentLoader::DocumentLoader(
       force_fetch_cache_mode_(params_->force_fetch_cache_mode),
       frame_policy_(params_->frame_policy.value_or(FramePolicy())),
       visited_link_salt_(params_->visited_link_salt),
+      initiator_state_token_(params_->initiator_state_token),
       frame_(frame),
       // For back/forward navigations, the browser passed a history item to use
       // at commit time in |params_|. Set it as the current history item of this
@@ -607,11 +630,12 @@ DocumentLoader::DocumentLoader(
           params_->is_cross_site_cross_browsing_context_group),
       should_have_sticky_user_activation_(
           params_->should_have_sticky_user_activation),
-      navigation_api_back_entries_(params_->navigation_api_back_entries),
-      navigation_api_forward_entries_(params_->navigation_api_forward_entries),
+      navigation_api_back_entries_(
+          CopyWebHistoryItems(params_->navigation_api_back_entries)),
+      navigation_api_forward_entries_(
+          CopyWebHistoryItems(params_->navigation_api_forward_entries)),
       navigation_api_previous_entry_(params_->navigation_api_previous_entry),
       extra_data_(std::move(extra_data)),
-      reduced_accept_language_(params_->reduced_accept_language),
       navigation_delivery_type_(params_->navigation_delivery_type),
       view_transition_state_(std::move(params_->view_transition_state)),
       storage_access_api_status_(params_->load_with_storage_access),
@@ -627,6 +651,10 @@ DocumentLoader::DocumentLoader(
               perfetto::Flow::FromPointer(this));
   DCHECK(frame_);
   DCHECK(params_);
+  is_secure_context_root_ = params_->is_secure_context_root;
+  can_use_device_bound_session_js_api_ =
+      params_->can_use_device_bound_session_js_api;
+  script_injection_policy_ = params_->script_injection_policy;
 
   // See `archive_` attribute documentation.
   if (!frame_->IsMainFrame()) {
@@ -640,6 +668,10 @@ DocumentLoader::DocumentLoader(
   // consume its token.
   has_text_fragment_token_ = TextFragmentAnchor::GenerateNewToken(*this) ||
                              params_->has_text_fragment_token;
+  if (params_->has_text_fragment_token) {
+    text_fragment_token_had_trusted_initiator_ =
+        params_->text_fragment_token_had_trusted_initiator;
+  }
 
   if (params_->internal_scroll_to_text_fragment) {
     // We store this in a separate member because params_ is cleared after
@@ -678,8 +710,16 @@ DocumentLoader::DocumentLoader(
   if (was_blocked_by_document_policy_)
     ReplaceWithEmptyDocument();
 
-  for (const auto& resource : params_->early_hints_preloaded_resources)
-    early_hints_preloaded_resources_.insert(resource, EarlyHintsPreloadEntry());
+  for (const auto& resource : params_->early_hints_preloaded_resources) {
+    early_hints_preloaded_resources_.insert(
+        KURL(resource.url),
+        EarlyHintsPreloadEntry(resource.as, resource.cross_origin));
+  }
+
+  for (const auto& preconnect : params_->preconnects) {
+    preconnects_.push_back(Preconnect{
+        KURL(preconnect.url), preconnect.cross_origin, preconnect.early_hint});
+  }
 
   CHECK_EQ(IsBackForwardOrRestore(params_->frame_load_type), !!history_item_);
 
@@ -751,12 +791,14 @@ DocumentLoader::CreateWebNavigationParamsToCloneDocument() {
   params->service_worker_network_provider =
       std::move(service_worker_network_provider_);
   params->devtools_navigation_token = devtools_navigation_token_;
+  params->initiator_state_token = frame_->DomWindow()->GetInitiatorStateToken();
   params->base_auction_nonce = base_auction_nonce_;
   params->is_user_activated = had_sticky_activation_;
   params->had_transient_user_activation =
       last_navigation_had_transient_user_activation_;
   params->is_browser_initiated = is_browser_initiated_;
   params->was_discarded = was_discarded_;
+  params->script_injection_policy = script_injection_policy_;
   params->document_ukm_source_id = ukm_source_id_;
   params->is_cross_site_cross_browsing_context_group =
       is_cross_site_cross_browsing_context_group_;
@@ -764,26 +806,34 @@ DocumentLoader::CreateWebNavigationParamsToCloneDocument() {
   params->should_have_sticky_user_activation =
       frame_->HasStickyUserActivation() && !frame_->IsMainFrame();
   params->has_text_fragment_token = has_text_fragment_token_;
-  if (internal_scroll_to_text_fragment_) {
+  params->text_fragment_token_had_trusted_initiator =
+      text_fragment_token_had_trusted_initiator_;
+  if (!internal_scroll_to_text_fragment_.IsNull()) {
     params->internal_scroll_to_text_fragment =
-        WebString(*internal_scroll_to_text_fragment_);
+        WebString(internal_scroll_to_text_fragment_);
   }
   // Origin trials must still work on the cloned document.
   params->initiator_origin_trial_features =
       CopyInitiatorOriginTrials(initiator_origin_trial_features_);
   params->force_enabled_origin_trials =
       CopyForceEnabledOriginTrials(force_enabled_origin_trials_);
-  for (const auto& pair : early_hints_preloaded_resources_)
-    params->early_hints_preloaded_resources.push_back(pair.key);
+  for (const auto& pair : early_hints_preloaded_resources_) {
+    WebEarlyHintsPreloadInfo info;
+    info.url = pair.key;
+    info.as = pair.value.as;
+    info.cross_origin = pair.value.cross_origin;
+    params->early_hints_preloaded_resources.push_back(std::move(info));
+  }
   if (ad_auction_components_) {
     params->ad_auction_components.emplace();
     for (const KURL& url : *ad_auction_components_) {
       params->ad_auction_components->emplace_back(KURL(url));
     }
   }
-  params->reduced_accept_language = reduced_accept_language_;
   params->navigation_delivery_type = navigation_delivery_type_;
   params->load_with_storage_access = storage_access_api_status_;
+  params->can_use_device_bound_session_js_api =
+      can_use_device_bound_session_js_api_;
   params->modified_runtime_features = modified_runtime_features_;
   params->visited_link_salt = visited_link_salt_;
   params->content_settings = content_settings_->Clone();
@@ -847,6 +897,8 @@ void DocumentLoader::Trace(Visitor* visitor) const {
   visitor->Trace(document_load_timing_);
   visitor->Trace(prefetched_signed_exchange_manager_);
   visitor->Trace(use_counter_);
+  visitor->Trace(navigation_api_back_entries_);
+  visitor->Trace(navigation_api_forward_entries_);
   visitor->Trace(navigation_api_previous_entry_);
 }
 
@@ -1008,15 +1060,20 @@ void DocumentLoader::RunURLAndHistoryUpdateSteps(
     UserNavigationInvolvement involvement,
     PerformanceTimelineEntryIdInfo interaction_id,
     bool is_browser_initiated,
-    bool is_synchronously_committed) {
-  // We use the security origin of this frame since callers of this method must
-  // already have performed same origin checks.
+    bool is_synchronously_committed,
+    const SecurityOrigin* initiator_origin) {
+  // Unless the caller has explicitly provided an initiator (e.g. when
+  // committing an intercepted navigate event that was started by a different
+  // frame), use the security origin of this frame since callers of this
+  // method must already have performed same origin checks.
   // is_browser_initiated is false and is_synchronously_committed is true
   // because anything invoking this algorithm is a renderer-initiated navigation
   // in this process.
   UpdateForSameDocumentNavigation(
       new_url, history_item, same_document_navigation_type, std::move(data),
-      type, fire_popstate, frame_->DomWindow()->GetSecurityOrigin(),
+      type, fire_popstate,
+      initiator_origin ? initiator_origin
+                       : frame_->DomWindow()->GetSecurityOrigin(),
       is_browser_initiated, is_synchronously_committed,
       LocalFrame::HasTransientUserActivation(frame_), involvement,
       /*has_ua_visual_transition*/ false, should_skip_screenshot,
@@ -1082,7 +1139,12 @@ void DocumentLoader::UpdateForSameDocumentNavigation(
     http_method_ = http_names::kGET;
     http_body_ = nullptr;
   }
-
+  // Same-document text fragment navigations are restricted to same-origin or
+  // browser-initiated navigations for security. We must use the original
+  // initiator origin (which might be passed from an intercepted navigate event)
+  // rather than the target frame's origin.
+  // See
+  // https://wicg.github.io/scroll-to-text-fragment/#restricting-the-text-fragment
   last_navigation_had_trusted_initiator_ =
       !initiator_origin || (initiator_origin->IsSameOriginWith(
                                 frame_->DomWindow()->GetSecurityOrigin()) &&
@@ -1097,10 +1159,16 @@ void DocumentLoader::UpdateForSameDocumentNavigation(
   // history API.
   if (type == WebFrameLoadType::kStandard ||
       same_document_navigation_type ==
-          mojom::blink::SameDocumentNavigationType::kFragment) {
+          mojom::blink::SameDocumentNavigationType::kFragment ||
+      same_document_navigation_type ==
+          mojom::blink::SameDocumentNavigationType::kNavigationApiIntercept) {
     has_text_fragment_token_ =
         TextFragmentAnchor::GenerateNewTokenForSameDocument(
             *this, type, same_document_navigation_type);
+    if (has_text_fragment_token_) {
+      text_fragment_token_had_trusted_initiator_ =
+          last_navigation_had_trusted_initiator_;
+    }
   }
 
   SetHistoryItemStateForCommit(history_item_.Get(), type,
@@ -1122,10 +1190,44 @@ void DocumentLoader::UpdateForSameDocumentNavigation(
   // soft navigation as well. To make this work, we also pass this token to
   // heuristics->SameDocumentNavigationCommitted (see below).
   auto same_document_metrics_token = base::UnguessableToken::Create();
+
+  bool caused_by_ad = false;
+  if (frame_->IsAdFrame()) {
+    caused_by_ad = true;
+  } else if (auto* ad_tracker = frame_->GetAdTracker()) {
+    // Apply a heuristic to mitigate inaccurate stack tagging caused by common
+    // API monkey patches (e.g., pushState or replaceState). This ensures the
+    // execution is attributed to the true originator of the call.
+    AdTracker::MonkeyPatchableApi monkey_patchable_api =
+        AdTracker::MonkeyPatchableApi::kNone;
+    if (same_document_navigation_type ==
+        mojom::blink::SameDocumentNavigationType::kHistoryApi) {
+      if (type == WebFrameLoadType::kStandard) {
+        monkey_patchable_api = AdTracker::MonkeyPatchableApi::kHistoryPushState;
+      } else if (type == WebFrameLoadType::kReplaceCurrentItem) {
+        monkey_patchable_api =
+            AdTracker::MonkeyPatchableApi::kHistoryReplaceState;
+      }
+    }
+
+    caused_by_ad = ad_tracker->IsAdScriptInStack(
+        /*ignore_monkey_patch=*/monkey_patchable_api);
+  }
+
+  if (frame_->DomWindow() &&
+      same_document_navigation_type ==
+          mojom::blink::SameDocumentNavigationType::kHistoryApi &&
+      type == WebFrameLoadType::kStandard) {
+    ukm::builders::HistoryApi_PushState(frame_->DomWindow()->UkmSourceID())
+        .SetHasStickyUserActivation(frame_->HasStickyUserActivation())
+        .SetFromAd(caused_by_ad)
+        .Record(frame_->DomWindow()->UkmRecorder());
+  }
+
   GetLocalFrameClient().DidFinishSameDocumentNavigation(
       commit_type, is_synchronously_committed, same_document_navigation_type,
       is_client_redirect_, is_browser_initiated, should_skip_screenshot,
-      same_document_metrics_token);
+      same_document_metrics_token, caused_by_ad);
   probe::DidNavigateWithinDocument(frame_, same_document_navigation_type);
 
   // If intercept() was called during this same-document navigation's
@@ -1178,9 +1280,6 @@ void DocumentLoader::UpdateForSameDocumentNavigation(
   if (SoftNavigationHeuristics* heuristics =
           frame_->DomWindow()->GetSoftNavigationHeuristics()) {
     // if `heuristics` exists it means we're in an outermost main frame.
-    //
-    // TODO(crbug.com/41494072): `heuristics` existing does not imply this
-    // navigation was initiated in the main world.
     heuristics->SameDocumentNavigationCommitted(
         old_url, new_url, type, same_document_metrics_token, interaction_id);
   }
@@ -1207,6 +1306,7 @@ void DocumentLoader::SetHistoryItemStateForCommit(
 
   history_item_->SetURL(UrlForHistory());
   history_item_->SetReferrer(referrer_.GetString());
+  history_item_->SetRequestorOrigin(requestor_origin_);
   if (EqualIgnoringAsciiCase(http_method_, "POST")) {
     // FIXME: Eventually we have to make this smart enough to handle the case
     // where we have a stream for the body to handle the "data interspersed with
@@ -1349,9 +1449,6 @@ void DocumentLoader::BodyLoadingFinished(
   DCHECK(frame_);
   if (!error) {
     GetFrameLoader().Progress().CompleteProgress(main_resource_identifier_);
-    probe::DidFinishLoading(
-        probe::ToCoreProbeSink(GetFrame()), main_resource_identifier_, this,
-        completion_time, total_encoded_data_length, total_decoded_body_length);
 
     if (response_.WasFetchedViaServiceWorker()) {
       // See https://w3c.github.io/ServiceWorker/#dom-fetchevent-respondwith
@@ -1360,6 +1457,11 @@ void DocumentLoader::BodyLoadingFinished(
       total_encoded_body_length = total_body_size_from_service_worker_;
       total_decoded_body_length = total_body_size_from_service_worker_;
     }
+
+    probe::DidFinishLoading(
+        probe::ToCoreProbeSink(GetFrame()), main_resource_identifier_, this,
+        completion_time, total_encoded_data_length, total_encoded_body_length,
+        total_decoded_body_length);
 
     DOMWindowPerformance::performance(*frame_->DomWindow())
         ->OnBodyLoadFinished(total_encoded_body_length,
@@ -1506,6 +1608,19 @@ void DocumentLoader::HandleRedirect(
 
   DCHECK(!GetTiming().FetchStart().is_null());
   GetTiming().AddRedirect(url_before_redirect, url_after_redirect);
+
+  // Record this redirect response's `Timing-Allow-Origin` values in the
+  // navigation's "navigation timing allow check list". This is later used,
+  // together with the navigation's destination origin, to decide whether
+  // redirect timing is exposed for cross-origin redirect chains.
+  // https://fetch.spec.whatwg.org/#append-to-a-requests-navigation-timing-allow-check-list
+  network::mojom::blink::TimingAllowOriginPtr tao;
+  const AtomicString& tao_header =
+      redirect_response.HttpHeaderField(http_names::kTimingAllowOrigin);
+  if (!tao_header.IsNull()) {
+    tao = ParseTimingAllowOrigin(tao_header);
+  }
+  GetTiming().AppendToNavigationTimingAllowCheckList(std::move(tao));
 }
 
 void DocumentLoader::ConsoleError(const String& message) {
@@ -1586,7 +1701,12 @@ DocumentPolicy::ParsedDocumentPolicy DocumentLoader::CreateDocumentPolicy() {
 void DocumentLoader::HandleResponse() {
   DCHECK(frame_);
 
-  if (response_.IsHTTP() &&
+  // Non-2xx HTTP responses in <object> frames are intercepted by browser-side
+  // navigation to render fallback content. Static data commits (e.g.
+  // javascript: URLs after document.open(), MHTML subframes, or synthetic test
+  // responses) can have an HTTP(S) URL with status code 0 without going through
+  // browser-side HTTP response handling.
+  if (!is_static_data_ && response_.IsHTTP() &&
       !network::IsSuccessfulStatus(response_.HttpStatusCode())) {
     DCHECK(!IsA<HTMLObjectElement>(frame_->Owner()));
   }
@@ -1679,6 +1799,22 @@ mojom::CommitResult DocumentLoader::CommitSameDocumentNavigation(
     }
   }
 
+  const SecurityOrigin* current_origin =
+      frame_->DomWindow()->GetSecurityOrigin();
+  if (is_synchronously_committed && initiator_origin &&
+      !initiator_origin->IsSameOriginWith(current_origin)) {
+    // Record `SameDocumentCrossOriginInitiator` metrics for cross-origin
+    // same-document navigations that commit synchronously in the renderer
+    // without going through a browser-side `NavigationRequest` before commit
+    // (e.g., when a same-process cross-origin frame navigates this frame's
+    // fragment).
+    CountUse(WebFeature::kSameDocumentCrossOriginInitiator);
+    CountUse(BlinkSchemefulSite(initiator_origin) ==
+                     BlinkSchemefulSite(current_origin)
+                 ? WebFeature::kSameDocumentSameSiteCrossOriginInitiator
+                 : WebFeature::kSameDocumentCrossSiteInitiator);
+  }
+
   // If this is a continuation of a script-initiated navigation, e.g.
   // history.back(), restore that task state now so it's active for all events
   // that are dispatched.
@@ -1713,6 +1849,7 @@ mojom::CommitResult DocumentLoader::CommitSameDocumentNavigation(
     params->involvement = involvement;
     params->source_element = source_element;
     params->destination_item = history_item;
+    params->initiator_origin = initiator_origin;
     params->is_browser_initiated = is_browser_initiated;
     params->has_ua_visual_transition = has_ua_visual_transition;
     params->is_synchronously_committed_same_document =
@@ -1858,8 +1995,8 @@ void DocumentLoader::CommitSameDocumentNavigationInternal(
             [](Frame* frame) {
               // The delay might mean the frame is no longer attached to the
               // owner (e.g., iframe detach).
-              if (auto* owner = frame->Owner()) {
-                owner->DispatchLoad();
+              if (frame && frame->Owner()) {
+                frame->Owner()->DispatchLoad();
               }
             },
             WrapWeakPersistent(frame_.Get())),
@@ -1892,20 +2029,27 @@ void DocumentLoader::ProcessDataBuffer(BodyData* data) {
   if (data)
     CommitData(*data);
 
-  // Process data received in reentrant invocations. Note that the invocations
-  // of CommitData() may queue more data in reentrant invocations, so iterate
-  // until it's empty.
+  // Process data received in reentrant invocations. Note that
+  // - invocations of `CommitData()` may queue more data in reentrant
+  //   invocations, so iterate until the buffers are completely consumed
+  // - for any given instance of `DocumentLoader`, only one of `data_buffer_`
+  //   or `decoded_data_buffer_` will ever be used.
   DCHECK(data_buffer_->empty() || decoded_data_buffer_.empty());
-  for (const auto& span : *data_buffer_) {
-    EncodedBodyData body_data(span);
-    CommitData(body_data);
+  while (!data_buffer_->empty()) {
+    scoped_refptr<SharedBuffer> data_buffer =
+        std::exchange(data_buffer_, SharedBuffer::Create());
+    for (const auto& span : *data_buffer) {
+      EncodedBodyData body_data(span);
+      CommitData(body_data);
+    }
   }
-  for (auto& decoded_data : decoded_data_buffer_)
-    CommitData(decoded_data);
-
-  // All data has been consumed, so flush the buffer.
-  data_buffer_->Clear();
-  decoded_data_buffer_.clear();
+  while (!decoded_data_buffer_.empty()) {
+    Vector<DecodedBodyData> decoded_data_buffer =
+        std::move(decoded_data_buffer_);
+    for (const auto& decoded_data : decoded_data_buffer) {
+      CommitData(const_cast<DecodedBodyData&>(decoded_data));
+    }
+  }
 }
 
 void DocumentLoader::StopLoading() {
@@ -2195,8 +2339,6 @@ void DocumentLoader::DidInstallNewDocument(Document* document) {
   document->GetFrame()->GetClientHintsPreferences().UpdateFrom(
       client_hints_preferences_);
 
-  document->GetFrame()->SetReducedAcceptLanguage(reduced_accept_language_);
-
   const AtomicString& dns_prefetch_control =
       response_.HttpHeaderField(http_names::kXDNSPrefetchControl);
   if (!dns_prefetch_control.empty())
@@ -2231,9 +2373,7 @@ void DocumentLoader::DidInstallNewDocument(Document* document) {
   // render opportunity after activation) since the event is fired as part of
   // updating the rendering which is suppressed until the prerender is
   // activated.
-  if (RuntimeEnabledFeatures::PageRevealEventEnabled()) {
-    document->EnqueuePageRevealEvent();
-  }
+  document->EnqueuePageRevealEvent();
 }
 
 void DocumentLoader::WillCommitNavigation() {
@@ -2256,11 +2396,19 @@ void DocumentLoader::DidCommitNavigation() {
   // same frame.
   base::TimeDelta previous_document_unreported_task_time =
       frame_->GetFrameScheduler()->UnreportedTaskTime();
+  base::TimeDelta previous_document_unreported_ad_task_time =
+      frame_->UnreportedAdTaskTime();
   if (OldDocumentInfoForCommit* old_document_info =
           ScopedOldDocumentInfoForCommitCapturer::CurrentInfo()) {
     previous_document_unreported_task_time =
         old_document_info->frame_scheduler_unreported_task_time;
+    previous_document_unreported_ad_task_time =
+        old_document_info->unreported_ad_task_time;
   }
+  frame_->SetUnreportedAdTaskTime(
+      frame_->IsOutermostMainFrame()
+          ? base::TimeDelta()
+          : previous_document_unreported_ad_task_time);
   WebHistoryCommitType commit_type = LoadTypeToCommitType(load_type_);
   frame_->GetFrameScheduler()->DidCommitProvisionalLoad(
       commit_type == kWebHistoryInertCommit,
@@ -2407,27 +2555,21 @@ scoped_refptr<SecurityOrigin> DocumentLoader::CalculateOrigin(
     // use `origin_to_commit_`, which is already opaque.
     scoped_refptr<SecurityOrigin> sandbox_origin;
 
-    if (base::FeatureList::IsEnabled(
-            blink::features::kUseSandboxTokenForOriginDerivation)) {
-      if (origin_to_commit_) {
-        sandbox_origin = origin_to_commit_;
-      } else {
-        // The token is only set for the initial empty document of sandboxed
-        // frames/windows, so verify we're in that state.
-        CHECK(GetFrameLoader().IsOnInitialEmptyDocument());
-        CHECK(url_.IsAboutBlankUrl() || url_.IsEmpty());
-        // Create a new opaque origin using the provided nonce token for
-        // sandboxed frames that require specific origin generation.
-        auto sandbox_origin_token = std::move(sandbox_origin_token_);
-        CHECK(sandbox_origin_token);
-        sandbox_origin =
-            SandboxedOpaqueSecurityOriginCreator::CreateOriginForSandboxedFrame(
-                base::PassKey<DocumentLoader>(), *sandbox_origin_token,
-                origin.get());
-      }
+    if (origin_to_commit_) {
+      sandbox_origin = origin_to_commit_;
     } else {
-      sandbox_origin = origin_to_commit_ ? origin_to_commit_
-                                         : origin->DeriveNewOpaqueOrigin();
+      // The token is only set for the initial empty document of sandboxed
+      // frames/windows, so verify we're in that state.
+      CHECK(GetFrameLoader().IsOnInitialEmptyDocument());
+      CHECK(url_.IsAboutBlankUrl() || url_.IsEmpty());
+      // Create a new opaque origin using the provided nonce token for
+      // sandboxed frames that require specific origin generation.
+      auto sandbox_origin_token = std::move(sandbox_origin_token_);
+      CHECK(sandbox_origin_token);
+      sandbox_origin =
+          SandboxedOpaqueSecurityOriginCreator::CreateOriginForSandboxedFrame(
+              base::PassKey<DocumentLoader>(), *sandbox_origin_token,
+              origin.get());
     }
 
     CHECK(sandbox_origin->IsOpaque());
@@ -2557,7 +2699,8 @@ scoped_refptr<SecurityOrigin> DocumentLoader::CalculateOrigin(
 
 bool ShouldReuseDOMWindow(LocalDOMWindow* window,
                           SecurityOrigin* security_origin,
-                          bool window_anonymous_matching) {
+                          bool window_anonymous_matching,
+                          const AgentClusterKey& agent_cluster_key) {
   if (!window) {
     return false;
   }
@@ -2573,7 +2716,27 @@ bool ShouldReuseDOMWindow(LocalDOMWindow* window,
   }
 
   // The new origin must match the origin of the initial empty document.
-  return window->GetSecurityOrigin()->CanAccess(security_origin);
+  if (!window->GetSecurityOrigin()->CanAccess(security_origin)) {
+    return false;
+  }
+
+  // The cross-origin isolation status of the window and the navigation should
+  // match.
+  const auto* window_coi_key =
+      window->GetAgent()->GetAgentClusterKey().GetCrossOriginIsolationKey();
+  const auto* navigation_coi_key =
+      agent_cluster_key.GetCrossOriginIsolationKey();
+
+  // If both are null, they match.
+  if (!window_coi_key && !navigation_coi_key) {
+    return true;
+  }
+  // If only one is null, they do not match.
+  if (!window_coi_key || !navigation_coi_key) {
+    return false;
+  }
+  // If both are present, compare their underlying values.
+  return *window_coi_key == *navigation_coi_key;
 }
 
 namespace {
@@ -2732,16 +2895,12 @@ void DocumentLoader::InitializeWindow(Document* owner_document) {
   // LocalDOMWindow to the Document that results from the network load. See also
   // Document::IsSecureTransitionTo.
   if (!ShouldReuseDOMWindow(frame_->DomWindow(), security_origin.get(),
-                            window_anonymous_matching)) {
+                            window_anonymous_matching, agent_cluster_key)) {
     auto* agent =
         GetWindowAgentForAgentClusterKey(frame_.Get(), agent_cluster_key);
     frame_->SetDOMWindow(MakeGarbageCollected<LocalDOMWindow>(*frame_, agent));
 
-    // No need to sync this back to the browser, since it just came from the
-    // browser.
-    frame_->DomWindow()->SetStorageAccessApiStatus(
-        storage_access_api_status_,
-        LocalDOMWindow::StorageAccessApiNotifyEmbedder::kNone);
+    frame_->DomWindow()->SetStorageAccessApiStatus(storage_access_api_status_);
     inherited_has_storage_access = [this]() -> bool {
       switch (storage_access_api_status_) {
         case net::StorageAccessApiStatus::kNone:
@@ -2806,22 +2965,29 @@ void DocumentLoader::InitializeWindow(Document* owner_document) {
     }
   }
 
+  // A plugin-intercepted response commits a browser-generated wrapper
+  // document; wrappers that style themselves do so via UA-inserted inline
+  // style attributes, which the intercepted resource's CSP would drop.
+  // Exempt inline style, as `TextDocument` does for the same reason: all
+  // rendered content is inserted by the UA. Everything else the policy
+  // expresses stays enforced.
+  if (response_.InterceptedByPlugin()) {
+    csp->SetOverrideAllowInlineStyle(true);
+  }
+
   content_security_notifier_ =
       HeapMojoRemote<mojom::blink::ContentSecurityNotifier>(
           frame_->DomWindow());
 
-  base::UmaHistogramBoolean("API.StorageAccess.DocumentLoadedWithStorageAccess",
-                            [this]() -> bool {
-                              switch (storage_access_api_status_) {
-                                case net::StorageAccessApiStatus::kNone:
-                                  return false;
-                                case net::StorageAccessApiStatus::kAccessViaAPI:
-                                  return true;
-                              }
-                              NOTREACHED();
-                            }());
   base::UmaHistogramBoolean("API.StorageAccess.DocumentInheritedStorageAccess",
                             inherited_has_storage_access);
+
+  frame_->DomWindow()->SetInitiatorStateToken(initiator_state_token_);
+
+  // Set after the window is chosen, because a same-origin commit from the
+  // initial empty document keeps the old window.
+  frame_->DomWindow()->SetCanUseDeviceBoundSessionJsApi(
+      can_use_device_bound_session_js_api_);
 
   frame_->DomWindow()->SetPolicyContainer(std::move(policy_container_));
   frame_->DomWindow()->SetContentSecurityPolicy(csp);
@@ -2851,16 +3017,29 @@ void DocumentLoader::InitializeWindow(Document* owner_document) {
   // wants to inspect sandbox flags.
   SecurityContext& security_context = frame_->DomWindow()->GetSecurityContext();
   security_context.SetSecurityOrigin(std::move(security_origin));
+  // Mirror the browser's `IsSecureContextRoot()` verdict onto this frame's
+  // SecurityContext so same-process descendants see it in
+  // HasInsecureContextInAncestors().
+  security_context.SetIsSecureContextRoot(is_secure_context_root_);
   // Requires SecurityOrigin to be initialized.
   OriginTrialContext::AddTokensFromHeader(
       frame_->DomWindow(), response_.HttpHeaderField(http_names::kOriginTrial));
 
-  if (auto* parent = frame_->Tree().Parent()) {
-    const SecurityContext* parent_context = parent->GetSecurityContext();
+  Frame* parent_or_opener = frame_->Tree().Parent();
+  // Only the initial empty document inherits insecure request state from an
+  // opener. Later navigations must use the new document's own policy.
+  if (!parent_or_opener && commit_reason_ == CommitReason::kInitialization) {
+    parent_or_opener = frame_->Opener();
+  }
+  if (parent_or_opener) {
+    const SecurityContext* parent_or_opener_context =
+        parent_or_opener->GetSecurityContext();
     security_context.SetInsecureRequestPolicy(
-        parent_context->GetInsecureRequestPolicy());
-    for (auto to_upgrade : parent_context->InsecureNavigationsToUpgrade())
+        parent_or_opener_context->GetInsecureRequestPolicy());
+    for (auto to_upgrade :
+         parent_or_opener_context->InsecureNavigationsToUpgrade()) {
       security_context.AddInsecureNavigationUpgrade(to_upgrade);
+    }
   }
 
   String referrer_policy_header =
@@ -2885,6 +3064,9 @@ void DocumentLoader::CommitNavigation() {
   DCHECK(!frame_->GetDocument() ||
          frame_->GetDocument()->ConnectedSubframeCount() == 0);
   state_ = kCommitted;
+  if (frame_->IsLocalRoot()) {
+    frame_->UpdateExtensionScriptTracking();
+  }
 
   // Prepare a DocumentInit before clearing the frame, because it may need to
   // inherit an aliased security context.
@@ -2900,6 +3082,52 @@ void DocumentLoader::CommitNavigation() {
 
   LocalDOMWindow* previous_window = frame_->DomWindow();
   InitializeWindow(owner_document);
+
+  // If the navigation is cross-origin, clear the natural size.
+  if (frame_->Owner()) {
+    if (const OldDocumentInfoForCommit* info =
+            ScopedOldDocumentInfoForCommitCapturer::CurrentInfo();
+        info && info->old_document_origin) {
+      const SecurityOrigin* old_origin = info->old_document_origin.get();
+      const SecurityOrigin* new_origin =
+          frame_->DomWindow()->GetSecurityOrigin();
+      if (!old_origin->IsSameOriginWith(new_origin)) {
+        // In addition to clearing the natural size, resize the view to the
+        // default size, to prevent leaking the previous size.
+        // 1. Ideally this is needed only if the previous `Document` had
+        //    `responsive_embedded_sizing_`. Getting the value involves multiple
+        //    IPCs, so we only check the value of the `frame-sizing` CSS
+        //    property of the frame owner (`<iframe>`).
+        // 2. Ideally the view should be resized to the size of the frame owner
+        //    without the natural size. Use the default size because getting it
+        //    would block until the parent layout is complete.
+        switch (frame_->Owner()->GetResponsiveSizing()) {
+          case mojom::blink::FrameResponsiveSizing::kNone:
+            break;
+          case mojom::blink::FrameResponsiveSizing::kWidth:
+            if (LocalFrameView* frame_view = frame_->View()) {
+              const double zoom = frame_->LayoutZoomFactor();
+              const int height = frame_view->Size().height();
+              const int width =
+                  static_cast<int>(LayoutReplaced::kDefaultWidth * zoom);
+              frame_view->Resize(width, height);
+            }
+            frame_->Owner()->ClearAllNaturalSizingInfo();
+            break;
+          case mojom::blink::FrameResponsiveSizing::kHeight:
+            if (LocalFrameView* frame_view = frame_->View()) {
+              const double zoom = frame_->LayoutZoomFactor();
+              const int width = frame_view->Size().width();
+              const int height =
+                  static_cast<int>(LayoutReplaced::kDefaultHeight * zoom);
+              frame_view->Resize(width, height);
+            }
+            frame_->Owner()->ClearAllNaturalSizingInfo();
+            break;
+        }
+      }
+    }
+  }
 
   frame_->DomWindow()
       ->GetRuntimeFeatureStateOverrideContext()
@@ -3102,7 +3330,7 @@ void DocumentLoader::CommitNavigation() {
     // to retain the state from which it was initialized.
     navigation_api_back_entries_.clear();
     navigation_api_forward_entries_.clear();
-    navigation_api_previous_entry_ = WebHistoryItem();
+    navigation_api_previous_entry_ = nullptr;
   }
 
   if (commit_reason_ == CommitReason::kXSLT)
@@ -3138,12 +3366,22 @@ void DocumentLoader::CommitNavigation() {
   // API).
   last_navigation_had_trusted_initiator_ =
       !requestor_origin_ || is_same_origin_initiator;
+  if (has_text_fragment_token_) {
+    text_fragment_token_had_trusted_initiator_ =
+        last_navigation_had_trusted_initiator_;
+  }
 
   // The PaintHolding feature defers compositor commits until content has been
   // painted or 500ms have passed, whichever comes first. We require that this
   // be an html document served via http.
-  if (base::FeatureList::IsEnabled(blink::features::kPaintHolding) &&
-      IsA<HTMLDocument>(document) && Url().ProtocolIsInHttpFamily()) {
+  // Additionally, when the client signals an initial WebUI frame load, we allow
+  // deferred compositor commits to coordinate synchronous initial UI present
+  // with embedders.
+  if ((base::FeatureList::IsEnabled(blink::features::kPaintHolding) &&
+       IsA<HTMLDocument>(document) && Url().ProtocolIsInHttpFamily()) ||
+      (base::FeatureList::IsEnabled(
+           blink::features::kInitialWebUISurfaceSync) &&
+       frame_->Client()->IsForInitialWebUI())) {
     document->SetDeferredCompositorCommitIsAllowed(true);
   } else {
     document->SetDeferredCompositorCommitIsAllowed(false);
@@ -3287,9 +3525,14 @@ void DocumentLoader::CreateParserPostCommit() {
 
   // Links with media values need more information (like viewport information).
   // This happens after the first chunk is parsed in HTMLDocumentParser.
-  DispatchLinkHeaderPreloads(nullptr /* viewport */,
-                             PreloadHelper::LoadLinksFromHeaderMode::
-                                 kDocumentAfterCommitWithoutViewport);
+  // Skip for MediaDocument: StopLoading() is called immediately after, which
+  // cancels and removes these preloads. Dispatching them serves no purpose.
+  // See https://crbug.com/482088906 for the discussion behind this change.
+  if (!frame_->GetDocument()->IsMediaDocument()) {
+    DispatchLinkHeaderPreloads(nullptr /* viewport */,
+                               PreloadHelper::LoadLinksFromHeaderMode::
+                                   kDocumentAfterCommitWithoutViewport);
+  }
 
   // Initializing origin trials might force window proxy initialization,
   // which later triggers CHECK when swapping in via WebFrame::Swap().
@@ -3394,6 +3637,13 @@ void DocumentLoader::ResumeParser() {
     finish_loading_when_parser_resumed_ = false;
     parser_->Finish();
     parser_.Clear();
+  }
+}
+
+void DocumentLoader::InheritXsltUseCountersFrom(DocumentLoader* other) {
+  DCHECK(XSLTProcessor::IsXSLTEnabled(frame_ ? frame_->DomWindow() : nullptr));
+  if (other) {
+    use_counter_.InheritXsltUseCountersFrom(other->use_counter_);
   }
 }
 
@@ -3538,8 +3788,17 @@ void DocumentLoader::RecordUseCountersForCommit() {
     CountUse(WebFeature::kRequireDocumentPolicyHeader);
   }
 
-  if (!response_.HttpHeaderField(http_names::kNoVarySearch).IsNull()) {
+  if (const AtomicString& value =
+          response_.HttpHeaderField(http_names::kNoVarySearch);
+      !value.IsNull()) {
     CountUse(WebFeature::kNoVarySearch);
+    // Structured headers are actually required to be ASCII, but converting a
+    // String to Latin1() is cheaper and the structured headers parser will do
+    // the ASCII check for us.
+    if (value.contains("params") &&
+        network::NoVarySearchHasBooleanParamsMember(value.Latin1())) {
+      CountUse(WebFeature::kNoVarySearchWithBooleanParams);
+    }
   }
 
   if (frame_->IsOutermostMainFrame() &&
@@ -3558,7 +3817,7 @@ void DocumentLoader::RecordUseCountersForCommit() {
   }
 
   FrameClientHintsPreferencesContext hints_context(frame_);
-  for (const auto& elem : network::GetClientHintToNameMap()) {
+  for (const auto& elem : network::kClientHintToNameMap) {
     const auto& type = elem.first;
     if (client_hints_preferences_.ShouldSend(type)) {
       hints_context.CountClientHints(type);
@@ -3606,6 +3865,17 @@ void DocumentLoader::RecordUseCountersForCommit() {
     case network::mojom::DeviceBoundSessionUsage::kSiteMatchNotInScope:
     case network::mojom::DeviceBoundSessionUsage::kUnknown:
       break;
+  }
+
+  // At this point, the policy_container_ member has already been moved into the
+  // window, so we need to retrieve it from its new location.
+  PolicyContainer* policy_container = frame_->DomWindow()->GetPolicyContainer();
+  if (policy_container &&
+      (policy_container->GetPolicies()
+           .connection_allowlists.enforced.has_value() ||
+       policy_container->GetPolicies()
+           .connection_allowlists.report_only.has_value())) {
+    CountUse(WebFeature::kConnectionAllowlist);
   }
 }
 
@@ -3675,13 +3945,12 @@ base::TimeDelta DocumentLoader::RemainingTimeToLCPLimit() const {
 
 base::TimeDelta
 DocumentLoader::RemainingTimeToRenderBlockingFontMaxBlockingTime() const {
-  DCHECK(base::FeatureList::IsEnabled(features::kRenderBlockingFonts));
   // We shouldn't call this function before navigation start
   DCHECK(!document_load_timing_.NavigationStart().is_null());
-  base::TimeTicks max_blocking_time =
-      document_load_timing_.NavigationStart() +
-      base::Milliseconds(
-          features::kMaxBlockingTimeMsForRenderBlockingFonts.Get());
+  static constexpr base::TimeDelta kMaxBlockingTimeForRenderBlockingFonts =
+      base::Milliseconds(1500);
+  base::TimeTicks max_blocking_time = document_load_timing_.NavigationStart() +
+                                      kMaxBlockingTimeForRenderBlockingFonts;
   base::TimeTicks now = clock_->NowTicks();
   if (now < max_blocking_time) {
     return max_blocking_time - now;
@@ -3707,9 +3976,9 @@ bool DocumentLoader::ConsumeTextFragmentToken() {
   return token_value;
 }
 
-std::optional<String> DocumentLoader::TakeInternalScrollToTextFragment() {
-  std::optional<String> result = std::move(internal_scroll_to_text_fragment_);
-  internal_scroll_to_text_fragment_.reset();
+String DocumentLoader::TakeInternalScrollToTextFragment() {
+  String result = std::move(internal_scroll_to_text_fragment_);
+  internal_scroll_to_text_fragment_ = String();
   return result;
 }
 
@@ -3825,8 +4094,16 @@ ContentSecurityPolicy* DocumentLoader::CreateCSP() {
     Vector<network::mojom::blink::ContentSecurityPolicyPtr>
         parsed_embedder_policies = ParseContentSecurityPolicies(
             header.header_value, header.type, header.source, Url());
+    // TODO(crbug.com/510258191): Consider setting the InitiatorStateToken on
+    // the window at this point, instead on relying on the fact that this
+    // function is called from InitializeWindow which will set the
+    // InitiatorStateToken on the window after calling this function. Also
+    // consider refactoring the function so that we do not call
+    // PolicyContainer::AddContentSecurityPolicies if the policies passed by the
+    // browser process have not been modified.
+    initiator_state_token_ = InitiatorStateToken();
     policy_container_->AddContentSecurityPolicies(
-        mojo::Clone(parsed_embedder_policies));
+        mojo::Clone(parsed_embedder_policies), initiator_state_token_);
     csp->AddPolicies(std::move(parsed_embedder_policies));
   }
 

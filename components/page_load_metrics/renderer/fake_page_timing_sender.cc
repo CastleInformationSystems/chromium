@@ -31,15 +31,13 @@ void FakePageTimingSender::SendTiming(
     std::vector<mojom::SoftNavigationMetricsPtr> soft_navigation_metrics,
     std::vector<mojom::LargestContentfulPaintTimingPtr>
         soft_largest_contentful_paint,
-    std::vector<mojom::CustomUserTimingMarkPtr> user_timings) {
+    std::vector<mojom::CustomUserTimingMarkPtr> user_timings,
+    const mojom::FontLoadingMetricsPtr& font_loading_metrics) {
   validator_->UpdateTiming(timing, metadata, new_features, resources,
                            render_data, cpu_timing, event_timings,
                            subresource_load_metrics, soft_navigation_metrics,
-                           soft_largest_contentful_paint);
+                           soft_largest_contentful_paint, font_loading_metrics);
 }
-
-void FakePageTimingSender::SetUpDroppedFramesReporting(
-    base::ReadOnlySharedMemoryRegion dropped_frames_memory) {}
 
 void FakePageTimingSender::SendCustomUserTiming(
     mojom::CustomUserTimingMarkPtr timing) {}
@@ -57,9 +55,10 @@ void FakePageTimingSender::PageTimingValidator::ExpectPageLoadTiming(
 }
 
 void FakePageTimingSender::PageTimingValidator::ExpectCpuTiming(
-    const base::TimeDelta& timing) {
+    const base::TimeDelta& timing,
+    const base::TimeDelta& ad_timing) {
   VerifyExpectedCpuTimings();
-  expected_cpu_timings_.push_back(mojom::CpuTiming(timing).Clone());
+  expected_cpu_timings_.push_back(mojom::CpuTiming(timing, ad_timing).Clone());
 }
 
 void FakePageTimingSender::PageTimingValidator::VerifyExpectedTimings() const {
@@ -128,9 +127,12 @@ void FakePageTimingSender::PageTimingValidator::
 void FakePageTimingSender::PageTimingValidator::UpdateExpectedInteractionTiming(
     const base::TimeDelta interaction_duration,
     uint64_t interaction_offset,
-    const base::TimeTicks interaction_time) {
+    const base::TimeTicks interaction_time,
+    const base::TimeTicks processing_start,
+    uint64_t performance_timeline_navigation_id) {
   expected_event_timings_.push_back(mojom::EventTiming::New(
-      interaction_duration, interaction_offset, interaction_time));
+      interaction_duration, interaction_offset, interaction_time,
+      processing_start, performance_timeline_navigation_id));
 }
 void FakePageTimingSender::PageTimingValidator::
     VerifyExpectedInteractionTiming() const {
@@ -158,8 +160,11 @@ void FakePageTimingSender::PageTimingValidator::VerifyExpectedCpuTimings()
   ASSERT_EQ(actual_cpu_timings_.size(), expected_cpu_timings_.size());
   for (size_t i = 0; i < actual_cpu_timings_.size(); ++i) {
     if (actual_cpu_timings_.at(i)->task_time ==
-        expected_cpu_timings_.at(i)->task_time)
+            expected_cpu_timings_.at(i)->task_time &&
+        actual_cpu_timings_.at(i)->ad_task_time ==
+            expected_cpu_timings_.at(i)->ad_task_time) {
       continue;
+    }
     ADD_FAILURE() << "Actual cpu timing != expected cpu timing at index " << i;
   }
 }
@@ -192,10 +197,9 @@ void FakePageTimingSender::PageTimingValidator::VerifyExpectedRenderData()
   }
 }
 
-void FakePageTimingSender::PageTimingValidator::
-    VerifyExpectedMainFrameIntersectionRect() const {
-  EXPECT_EQ(expected_main_frame_intersection_rect_,
-            actual_main_frame_intersection_rect_);
+void FakePageTimingSender::PageTimingValidator::VerifyExpectedMainFrameRect()
+    const {
+  EXPECT_EQ(expected_main_frame_rect_, actual_main_frame_rect_);
 }
 
 void FakePageTimingSender::PageTimingValidator::
@@ -216,7 +220,8 @@ void FakePageTimingSender::PageTimingValidator::UpdateTiming(
         subresource_load_metrics,
     const std::vector<mojom::SoftNavigationMetricsPtr>& soft_navigation_metrics,
     const std::vector<mojom::LargestContentfulPaintTimingPtr>&
-        soft_largest_contentful_paint) {
+        soft_largest_contentful_paint,
+    const mojom::FontLoadingMetricsPtr& font_loading_metrics) {
   actual_timings_.push_back(timing.Clone());
   for (const auto& s : soft_navigation_metrics) {
     actual_soft_navigation_metrics_.push_back(s->Clone());
@@ -239,13 +244,11 @@ void FakePageTimingSender::PageTimingValidator::UpdateTiming(
     actual_render_data_.new_layout_shifts.emplace_back(entry.Clone());
   }
 
-  actual_main_frame_intersection_rect_ = metadata->main_frame_intersection_rect;
+  actual_main_frame_rect_ = metadata->main_frame_rect;
   actual_main_frame_viewport_rect_ = metadata->main_frame_viewport_rect;
 
   for (const mojom::EventTimingPtr& user_interaction : event_timings) {
-    actual_event_timings_.emplace_back(mojom::EventTiming::New(
-        user_interaction->duration, user_interaction->interaction_id,
-        user_interaction->start_time));
+    actual_event_timings_.emplace_back(user_interaction.Clone());
   }
 
   actual_subresource_load_metrics_ = subresource_load_metrics;
@@ -254,7 +257,7 @@ void FakePageTimingSender::PageTimingValidator::UpdateTiming(
   VerifyExpectedCpuTimings();
   VerifyExpectedFeatures();
   VerifyExpectedRenderData();
-  VerifyExpectedMainFrameIntersectionRect();
+  VerifyExpectedMainFrameRect();
   VerifyExpectedMainFrameViewportRect();
   VerifyExpectedSubresourceLoadMetrics();
   VerifyExpectedSoftNavigationMetrics();

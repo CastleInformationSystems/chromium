@@ -10,7 +10,9 @@
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
 #include "base/files/file_path.h"
+#include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
 #include "base/path_service.h"
@@ -23,6 +25,7 @@
 #include "base/values.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/extensions/extension_features_unittest.h"
+#include "extensions/buildflags/buildflags.h"
 #include "extensions/common/api/extension_action/action_info.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_api.h"
@@ -35,6 +38,8 @@
 #include "extensions/common/mojom/feature_session_type.mojom.h"
 #include "extensions/test/test_context_data.h"
 #include "testing/gtest/include/gtest/gtest.h"
+
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
 namespace extensions {
 
@@ -656,6 +661,7 @@ TEST(ExtensionAPITest, HostedAppPermissions) {
                    .is_available());
 }
 
+#if BUILDFLAG(ENABLE_PLATFORM_APPS)
 TEST(ExtensionAPITest, AppAndFriendsAvailability) {
   std::unique_ptr<ExtensionAPI> extension_api(
       ExtensionAPI::CreateWithDefaultConfiguration());
@@ -719,6 +725,7 @@ TEST(ExtensionAPITest, AppAndFriendsAvailability) {
                      .is_available());
   }
 }
+#endif  // BUILDFLAG(ENABLE_PLATFORM_APPS)
 
 TEST(ExtensionAPITest, ExtensionWithDependencies) {
   // Extension with the "ttsEngine" permission but not the "tts" permission; it
@@ -812,8 +819,8 @@ TEST(ExtensionAPITest, GetAPINameFromFullName) {
       {"bookmarks.create", "bookmarks", "create"},
       {"bookmarks.create.", "bookmarks", "create."},
       {"bookmarks.create.monkey", "bookmarks", "create.monkey"},
-      {"bookmarkManagerPrivate", "bookmarkManagerPrivate", ""},
-      {"bookmarkManagerPrivate.copy", "bookmarkManagerPrivate", "copy"},
+      {"runtime", "runtime", ""},
+      {"runtime.connect", "runtime", "connect"},
   });
 
   std::unique_ptr<ExtensionAPI> api(
@@ -831,18 +838,16 @@ TEST(ExtensionAPITest, DefaultConfigurationFeatures) {
   std::unique_ptr<ExtensionAPI> api(
       ExtensionAPI::CreateWithDefaultConfiguration());
 
-  const SimpleFeature* browser_action = static_cast<const SimpleFeature*>(
-      api->GetFeatureDependency("api:browserAction"));
-  const SimpleFeature* browser_action_set_title =
-      static_cast<const SimpleFeature*>(
-          api->GetFeatureDependency("api:browserAction.setTitle"));
+  const SimpleFeature* action = static_cast<const SimpleFeature*>(
+      api->GetFeatureDependency("api:action"));
+  const SimpleFeature* action_set_title = static_cast<const SimpleFeature*>(
+      api->GetFeatureDependency("api:action.setTitle"));
 
   struct TestData {
     raw_ptr<const SimpleFeature> feature;
     // TODO(aa): More stuff to test over time.
   };
-  auto test_data =
-      std::to_array<TestData>({{browser_action}, {browser_action_set_title}});
+  auto test_data = std::to_array<TestData>({{action}, {action_set_title}});
 
   for (size_t i = 0; i < std::size(test_data); ++i) {
     const SimpleFeature* feature = test_data[i].feature;
@@ -1008,6 +1013,65 @@ TEST(ExtensionAPITest, NoPermissions) {
                                 kUnspecifiedContextId, TestContextData())
                   .is_available())
         << "Permission being tested: " << kTests[i].permission_name;
+  }
+}
+
+// Tests that the internal `events` namespace and its declarative rule functions
+// are only available to privileged contexts of extensions and platform apps.
+TEST(ExtensionAPITest, EventsRulesAvailabilityByContext) {
+  std::unique_ptr<ExtensionAPI> extension_api(
+      ExtensionAPI::CreateWithDefaultConfiguration());
+
+  scoped_refptr<const Extension> extension =
+      ExtensionBuilder("Extension").SetManifestVersion(3).Build();
+  scoped_refptr<const Extension> platform_app =
+      ExtensionBuilder("Platform App", ExtensionBuilder::Type::PLATFORM_APP)
+          .Build();
+  scoped_refptr<const Extension> hosted_app =
+      ExtensionBuilder()
+          .SetManifest(
+              base::DictValue()
+                  .Set("name", "Hosted App")
+                  .Set("version", "1.0")
+                  .Set("manifest_version", 2)
+                  .Set("app",
+                       base::DictValue().Set(
+                           "launch", base::DictValue().Set(
+                                         "web_url", "https://example.com/"))))
+          .Build();
+  ASSERT_TRUE(hosted_app->is_hosted_app());
+
+  struct {
+    raw_ptr<const Extension> ext;
+    mojom::ContextType context;
+    const char* url;
+    bool expected_available;
+  } const kCases[] = {
+      {extension.get(), mojom::ContextType::kPrivilegedExtension, "", true},
+      {platform_app.get(), mojom::ContextType::kPrivilegedExtension, "", true},
+      {extension.get(), mojom::ContextType::kContentScript, "", false},
+      {extension.get(), mojom::ContextType::kUserScript, "", false},
+      {extension.get(), mojom::ContextType::kUnprivilegedExtension, "", false},
+      {extension.get(), mojom::ContextType::kOffscreenExtension, "", false},
+      {hosted_app.get(), mojom::ContextType::kPrivilegedExtension, "", false},
+      {hosted_app.get(), mojom::ContextType::kPrivilegedWebPage,
+       "https://example.com/", false},
+      {nullptr, mojom::ContextType::kWebPage, "https://example.com/", false},
+      {nullptr, mojom::ContextType::kWebUi, "chrome://extensions/", false},
+      {nullptr, mojom::ContextType::kUntrustedWebUi, "chrome-untrusted://test/",
+       false},
+  };
+
+  for (const char* api : {"events", "events.addRules"}) {
+    for (const auto& tc : kCases) {
+      EXPECT_EQ(tc.expected_available,
+                extension_api
+                    ->IsAvailable(api, tc.ext, tc.context, GURL(tc.url),
+                                  CheckAliasStatus::NOT_ALLOWED,
+                                  kUnspecifiedContextId, TestContextData())
+                    .is_available())
+          << api << " context=" << static_cast<int>(tc.context);
+    }
   }
 }
 

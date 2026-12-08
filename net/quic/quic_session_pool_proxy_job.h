@@ -6,8 +6,10 @@
 #define NET_QUIC_QUIC_SESSION_POOL_PROXY_JOB_H_
 
 #include <memory>
+#include <vector>
 
 #include "net/base/http_user_agent_settings.h"
+#include "net/base/ip_endpoint.h"
 #include "net/base/request_priority.h"
 #include "net/log/net_log_with_source.h"
 #include "net/quic/quic_session_attempt.h"
@@ -29,6 +31,7 @@ class QuicSessionPool::ProxyJob : public QuicSessionPool::Job {
       QuicSessionAliasKey key,
       NetworkTrafficAnnotationTag proxy_annotation_tag,
       MultiplexedSessionCreationInitiator session_creation_initiator,
+      QuicConnectionReuseDetails quic_connection_reuse_details,
       std::optional<ConnectionManagementConfig> connection_management_config,
       const HttpUserAgentSettings* http_user_agent_settings,
       std::unique_ptr<CryptoClientConfigHandle> client_config_handle,
@@ -42,6 +45,10 @@ class QuicSessionPool::ProxyJob : public QuicSessionPool::Job {
   int Run(CompletionOnceCallback callback) override;
   void SetRequestExpectations(QuicSessionRequest* request) override;
   void PopulateNetErrorDetails(NetErrorDetails* details) const override;
+  void OnSessionActivatedForIp(const IPEndPoint& peer_address) override;
+
+  // QuicSessionAttempt::Delegate implementation.
+  std::vector<IPEndPoint> GetResolvedIpEndpoints() const override;
 
  private:
   int DoLoop(int rv);
@@ -77,7 +84,6 @@ class QuicSessionPool::ProxyJob : public QuicSessionPool::Job {
   quic::ParsedQuicVersion target_quic_version_;
 
   NetworkTrafficAnnotationTag proxy_annotation_tag_;
-  MultiplexedSessionCreationInitiator session_creation_initiator_;
   std::optional<ConnectionManagementConfig> connection_management_config_;
   const int cert_verify_flags_;
   raw_ptr<const HttpUserAgentSettings> http_user_agent_settings_;

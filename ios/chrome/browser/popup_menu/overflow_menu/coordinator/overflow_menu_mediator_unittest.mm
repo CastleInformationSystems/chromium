@@ -5,18 +5,22 @@
 #import "ios/chrome/browser/popup_menu/overflow_menu/coordinator/overflow_menu_mediator.h"
 
 #import "base/files/scoped_temp_dir.h"
-#import "base/ios/ios_util.h"
+#import "base/ios/block_types.h"
 #import "base/memory/raw_ptr.h"
 #import "base/strings/string_number_conversions.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/ios/wait_util.h"
 #import "base/test/metrics/histogram_tester.h"
+#import "base/test/scoped_feature_list.h"
 #import "base/time/default_clock.h"
 #import "components/bookmarks/browser/bookmark_model.h"
 #import "components/bookmarks/browser/bookmark_utils.h"
 #import "components/bookmarks/common/bookmark_pref_names.h"
 #import "components/bookmarks/test/bookmark_test_helpers.h"
 #import "components/feature_engagement/test/mock_tracker.h"
+#import "components/image_fetcher/core/image_fetcher_service.h"
+#import "components/image_fetcher/core/mock_image_fetcher.h"
+#import "components/image_fetcher/core/request_metadata.h"
 #import "components/language/ios/browser/ios_language_detection_tab_helper.h"
 #import "components/language/ios/browser/language_detection_java_script_feature.h"
 #import "components/language_detection/core/language_detection_model.h"
@@ -30,22 +34,32 @@
 #import "components/reading_list/core/fake_reading_list_model_storage.h"
 #import "components/reading_list/core/reading_list_model.h"
 #import "components/reading_list/core/reading_list_model_impl.h"
+#import "components/send_tab_to_self/features.h"
 #import "components/signin/public/base/consent_level.h"
 #import "components/signin/public/base/signin_metrics.h"
+#import "components/signin/public/base/signin_pref_names.h"
+#import "components/signin/public/identity_manager/account_capabilities_test_mutator.h"
 #import "components/signin/public/identity_manager/identity_manager.h"
 #import "components/signin/public/identity_manager/identity_test_utils.h"
+#import "components/subscription_eligibility/subscription_eligibility_prefs.h"
+#import "components/subscription_eligibility/subscription_eligibility_service.h"
 #import "components/supervised_user/test_support/supervised_user_signin_test_utils.h"
 #import "components/sync/service/sync_service.h"
 #import "components/sync/service/sync_user_settings.h"
 #import "components/sync/test/mock_sync_service.h"
+#import "components/sync/test/test_sync_service.h"
 #import "components/sync_preferences/pref_service_mock_factory.h"
 #import "components/sync_preferences/pref_service_syncable.h"
 #import "components/translate/core/browser/translate_pref_names.h"
 #import "components/translate/core/browser/translate_prefs.h"
 #import "components/translate/core/language_detection/language_detection_model.h"
 #import "ios/chrome/browser/bookmarks/model/bookmark_model_factory.h"
-#import "ios/chrome/browser/dom_distiller/model/distiller_service_factory.h"
-#import "ios/chrome/browser/lens_overlay/coordinator/lens_overlay_availability.h"
+#import "ios/chrome/browser/home_customization/model/home_background_customization_service.h"
+#import "ios/chrome/browser/home_customization/model/home_background_customization_service_factory.h"
+#import "ios/chrome/browser/home_customization/model/user_uploaded_image_manager_factory.h"
+#import "ios/chrome/browser/intelligence/bwg/utils/gemini_constants.h"
+#import "ios/chrome/browser/intelligence/features/features.h"
+#import "ios/chrome/browser/lens_overlay/public/lens_overlay_availability.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_presenter.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_request.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_request_queue.h"
@@ -55,42 +69,52 @@
 #import "ios/chrome/browser/policy/model/cloud/user_policy_constants.h"
 #import "ios/chrome/browser/policy/model/enterprise_policy_test_helper.h"
 #import "ios/chrome/browser/popup_menu/overflow_menu/coordinator/overflow_menu_orderer.h"
+#import "ios/chrome/browser/popup_menu/overflow_menu/public/features.h"
 #import "ios/chrome/browser/popup_menu/overflow_menu/public/overflow_menu_constants.h"
 #import "ios/chrome/browser/popup_menu/overflow_menu/ui/ui_swift.h"
 #import "ios/chrome/browser/popup_menu/public/popup_menu_constants.h"
 #import "ios/chrome/browser/promos_manager/model/mock_promos_manager.h"
-#import "ios/chrome/browser/reader_mode/model/features.h"
 #import "ios/chrome/browser/reader_mode/model/reader_mode_tab_helper.h"
 #import "ios/chrome/browser/reading_list/model/reading_list_model_factory.h"
 #import "ios/chrome/browser/reading_list/model/reading_list_test_utils.h"
 #import "ios/chrome/browser/search_engines/model/template_url_service_factory.h"
+#import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 #import "ios/chrome/browser/shared/model/prefs/browser_prefs.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
+#import "ios/chrome/browser/shared/model/profile/test/test_profile_manager_ios.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list_observer_bridge.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_opener.h"
+#import "ios/chrome/browser/shared/public/commands/gemini_commands.h"
+#import "ios/chrome/browser/shared/public/commands/popup_menu_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service_factory.h"
-#import "ios/chrome/browser/signin/model/fake_authentication_service_delegate.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity_manager.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
+#import "ios/chrome/browser/signin/model/signin_test_util.h"
 #import "ios/chrome/browser/signin/model/system_identity.h"
 #import "ios/chrome/browser/signin/model/system_identity_manager.h"
 #import "ios/chrome/browser/snapshots/model/snapshot_source_tab_helper.h"
+#import "ios/chrome/browser/subscription_eligibility/model/subscription_eligibility_service_factory.h"
 #import "ios/chrome/browser/supervised_user/model/supervised_user_service_factory.h"
+#import "ios/chrome/browser/sync/model/sync_service_factory.h"
+#import "ios/chrome/browser/sync/model/test_sync_service_utils.h"
 #import "ios/chrome/browser/toolbar/legacy/ui_bundled/test/toolbar_test_navigation_manager.h"
 #import "ios/chrome/browser/web/model/font_size/font_size_java_script_feature.h"
 #import "ios/chrome/browser/web/model/font_size/font_size_tab_helper.h"
+#import "ios/chrome/browser/web_distiller/model/distiller_service_factory.h"
 #import "ios/chrome/browser/whats_new/coordinator/whats_new_util.h"
 #import "ios/chrome/browser/whats_new/public/constants.h"
+#import "ios/chrome/grit/ios_branded_strings.h"
+#import "ios/chrome/grit/ios_strings.h"
 #import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
 #import "ios/public/provider/chrome/browser/text_zoom/text_zoom_api.h"
 #import "ios/public/provider/chrome/browser/user_feedback/user_feedback_api.h"
@@ -103,14 +127,24 @@
 #import "ios/web/public/test/js_test_util.h"
 #import "ios/web/public/test/web_task_environment.h"
 #import "ios/web/public/web_state_observer_bridge.h"
+#import "testing/gmock/include/gmock/gmock.h"
 #import "testing/gtest_mac.h"
 #import "testing/platform_test.h"
+#import "third_party/ocmock/OCMock/OCMock.h"
 #import "ui/base/device_form_factor.h"
+#import "ui/base/l10n/l10n_util.h"
+#import "ui/base/l10n/l10n_util_mac.h"
+#import "ui/gfx/image/image.h"
 
 using sync_preferences::PrefServiceMockFactory;
 using sync_preferences::PrefServiceSyncable;
+using testing::_;
 using testing::Return;
 using user_prefs::PrefRegistrySyncable;
+
+@interface OverflowMenuMediator (Testing)
+- (void)startAskGemini;
+@end
 
 namespace {
 
@@ -178,17 +212,20 @@ class OverflowMenuMediatorTest : public PlatformTest {
                 ProfileIOS, password_manager::MockPasswordStoreInterface>));
     builder.AddTestingFactory(
         AuthenticationServiceFactory::GetInstance(),
-        AuthenticationServiceFactory::GetFactoryWithDelegate(
-            std::make_unique<FakeAuthenticationServiceDelegate>()));
+        AuthenticationServiceFactory::GetDefaultFactory());
+    builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
+                              base::BindRepeating(&CreateTestSyncService));
 
-    profile_ = std::move(builder).Build();
+    personal_profile_ =
+        profile_manager_.AddProfileWithBuilder(std::move(builder));
 
     web::test::OverrideJavaScriptFeatures(
-        profile_.get(),
+        personal_profile_,
         {language::LanguageDetectionJavaScriptFeature::GetInstance()});
 
     // Set up the TestBrowser.
-    browser_ = std::make_unique<TestBrowser>(profile_.get());
+    scene_state_ = [[SceneState alloc] init];
+    browser_ = std::make_unique<TestBrowser>(personal_profile_);
 
     // Set up the WebStateList.
     auto navigation_manager = std::make_unique<ToolbarTestNavigationManager>();
@@ -203,13 +240,13 @@ class OverflowMenuMediatorTest : public PlatformTest {
         std::make_unique<web::FakeWebState>();
     test_web_state->SetNavigationManager(std::move(navigation_manager));
     test_web_state->SetLoading(true);
-    test_web_state->SetBrowserState(profile_.get());
+    test_web_state->SetBrowserState(personal_profile_);
     web_state_ = test_web_state.get();
 
     auto frames_manager = std::make_unique<web::FakeWebFramesManager>();
     auto main_frame = web::FakeWebFrame::CreateMainWebFrame(
         /*security_origin=*/url);
-    main_frame->set_browser_state(profile_.get());
+    main_frame->set_browser_state(personal_profile_);
     frames_manager->AddWebFrame(std::move(main_frame));
     web::ContentWorld content_world =
         language::LanguageDetectionJavaScriptFeature::GetInstance()
@@ -241,9 +278,19 @@ class OverflowMenuMediatorTest : public PlatformTest {
     // observers when browser_ gets destroyed.
     [mediator_ disconnect];
     [orderer_ disconnect];
+    mediator_ = nil;
+    orderer_ = nil;
+    model_ = nil;
+    baseViewController_ = nil;
     overlay_presenter_->SetPresentationContext(nullptr);
     overlay_presenter_ = nullptr;
+    web_state_ = nullptr;
+    navigation_item_.reset();
+    reading_list_model_.reset();
+    bookmark_model_ = nullptr;
     browser_.reset();
+    scene_state_ = nil;
+    personal_profile_ = nullptr;
 
     CleanupNSUserDefaults();
 
@@ -259,9 +306,12 @@ class OverflowMenuMediatorTest : public PlatformTest {
     mediator_ = [[OverflowMenuMediator alloc] init];
     mediator_.incognito = incognito;
     mediator_.menuOrderer = orderer_;
+    mediator_.sceneState = scene_state_;
     mediator_.baseViewController = baseViewController_;
     mediator_.localStatePrefs = localStatePrefs_.get();
     mediator_.profilePrefs = profilePrefs_.get();
+    mediator_.identityAvatarProvider =
+        GetApplicationContext()->GetIdentityAvatarProvider();
     SetUpReadingList();
     return mediator_;
   }
@@ -304,7 +354,8 @@ class OverflowMenuMediatorTest : public PlatformTest {
   }
 
   void SetUpBookmarks() {
-    bookmark_model_ = ios::BookmarkModelFactory::GetForProfile(profile_.get());
+    bookmark_model_ =
+        ios::BookmarkModelFactory::GetForProfile(personal_profile_);
     DCHECK(bookmark_model_);
     bookmarks::test::WaitForBookmarkModelToLoad(bookmark_model_);
     mediator_.bookmarkModel = bookmark_model_;
@@ -331,7 +382,8 @@ class OverflowMenuMediatorTest : public PlatformTest {
         ReaderModeTabHelper::FromWebState(web_state_);
     if (!tab_helper) {
       ReaderModeTabHelper::CreateForWebState(
-          web_state_, DistillerServiceFactory::GetForProfile(profile_.get()));
+          web_state_,
+          DistillerServiceFactory::GetForProfile(personal_profile_));
       SnapshotSourceTabHelper::CreateForWebState(web_state_);
       tab_helper = ReaderModeTabHelper::FromWebState(web_state_);
     }
@@ -350,7 +402,7 @@ class OverflowMenuMediatorTest : public PlatformTest {
     auto frames_manager = std::make_unique<web::FakeWebFramesManager>();
     auto main_frame = web::FakeWebFrame::CreateMainWebFrame(
         /*security_origin=*/url);
-    main_frame->set_browser_state(profile_.get());
+    main_frame->set_browser_state(personal_profile_);
     frames_manager->AddWebFrame(std::move(main_frame));
     web::ContentWorld content_world =
         language::LanguageDetectionJavaScriptFeature::GetInstance()
@@ -439,8 +491,27 @@ class OverflowMenuMediatorTest : public PlatformTest {
     return found_destination;
   }
 
+  // Returns the mediator’s action with the given `accessibility_identifier`, or
+  // `nil` if none is found. Expects at most one matching action across all
+  // action groups.
+  OverflowMenuAction* GetAction(NSString* accessibility_identifier) {
+    OverflowMenuAction* found_action = nil;
+    for (OverflowMenuActionGroup* group in mediator_.model.actionGroups) {
+      for (OverflowMenuAction* action in group.actions) {
+        if ([action.accessibilityIdentifier
+                isEqualToString:accessibility_identifier]) {
+          EXPECT_EQ(nil, found_action)
+              << "there shouldn't be more than one action with the \""
+              << accessibility_identifier << "\" accessibility identifier";
+          found_action = action;
+        }
+      }
+    }
+    return found_action;
+  }
+
   signin::IdentityManager* identity_manager() {
-    return IdentityManagerFactory::GetForProfile(profile_.get());
+    return IdentityManagerFactory::GetForProfile(personal_profile_);
   }
 
   FakeSystemIdentityManager* fake_system_identity_manager() {
@@ -452,7 +523,7 @@ class OverflowMenuMediatorTest : public PlatformTest {
     const FakeSystemIdentity* identity = [FakeSystemIdentity fakeIdentity1];
     fake_system_identity_manager()->AddIdentityWithUnknownCapabilities(
         identity);
-    AuthenticationServiceFactory::GetForProfile(profile_.get())
+    AuthenticationServiceFactory::GetForProfile(personal_profile_)
         ->SignIn(identity, signin_metrics::AccessPoint::kStartPage);
     CoreAccountInfo core_account_info =
         identity_manager()->GetPrimaryAccountInfo(
@@ -470,24 +541,27 @@ class OverflowMenuMediatorTest : public PlatformTest {
   // AuthenticationServiceFactory. Valid local state prefs for testing the
   // mediator are usually hosted in `localStatePrefs_`.
   IOSChromeScopedTestingLocalState scoped_testing_local_state_;
-  std::unique_ptr<TestProfileIOS> profile_;
+  TestProfileManagerIOS profile_manager_;
+  raw_ptr<TestProfileIOS> personal_profile_ = nullptr;
+  SceneState* scene_state_ = nil;
   std::unique_ptr<Browser> browser_;
   raw_ptr<OverlayPresenter> overlay_presenter_ = nullptr;
 
   FakeOverlayPresentationContext presentation_context_;
-  OverflowMenuModel* model_;
-  OverflowMenuMediator* mediator_;
-  OverflowMenuOrderer* orderer_;
-  raw_ptr<bookmarks::BookmarkModel> bookmark_model_;
+  OverflowMenuModel* model_ = nil;
+  OverflowMenuMediator* mediator_ = nil;
+  OverflowMenuOrderer* orderer_ = nil;
+  raw_ptr<bookmarks::BookmarkModel> bookmark_model_ = nullptr;
   std::unique_ptr<ReadingListModel> reading_list_model_;
   std::unique_ptr<TestingPrefServiceSimple> profilePrefs_;
   std::unique_ptr<TestingPrefServiceSimple> localStatePrefs_;
-  raw_ptr<web::FakeWebState, DanglingUntriaged> web_state_;
+  raw_ptr<web::FakeWebState> web_state_ = nullptr;
   std::unique_ptr<web::NavigationItem> navigation_item_;
-  UIViewController* baseViewController_;
+  UIViewController* baseViewController_ = nil;
   translate::LanguageDetectionModel language_detection_model_;
   TestingPrefServiceSimple pref_service_;
   feature_engagement::test::MockTracker tracker_;
+  syncer::MockSyncService sync_service_;
 };
 
 // Tests that the feature engagement tracker get notified when the mediator is
@@ -508,22 +582,34 @@ TEST_F(OverflowMenuMediatorTest, TestFeatureEngagementDisconnect) {
 // Tests that the mediator is returning the right number of items and sections
 // for the Tools Menu type.
 TEST_F(OverflowMenuMediatorTest, TestMenuItemsCount) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(send_tab_to_self::kIOSTabReminders);
+
   CreateMediator(/*incognito=*/NO);
   mediator_.model = model_;
 
-  NSUInteger number_of_action_items = 6;
+  NSUInteger number_of_action_items = 7;
 
   if (ios::provider::IsTextZoomEnabled()) {
     number_of_action_items++;
   }
 
+  if (send_tab_to_self::AreIOSTabRemindersEnabled() && !mediator_.incognito) {
+    number_of_action_items++;
+  }
   // New Tab, New Incognito Tab.
   NSUInteger number_of_tab_actions = 2;
-  if (IsSplitToolbarMode(mediator_.baseViewController)) {
+  BOOL showReloadStopAction;
+  if (IsChromeNextIaEnabled()) {
+    showReloadStopAction = !CanShowTabStrip(mediator_.baseViewController);
+  } else {
     // Stop/Reload only shows in split toolbar mode.
+    showReloadStopAction = IsSplitToolbarMode(mediator_.baseViewController);
+  }
+  if (showReloadStopAction) {
     number_of_tab_actions++;
   }
-  if (base::ios::IsMultipleScenesSupported()) {
+  if (scene_state_.multipleScenesAvailable) {
     // New Window option is added in this case.
     number_of_tab_actions++;
   }
@@ -546,6 +632,136 @@ TEST_F(OverflowMenuMediatorTest, TestMenuItemsCount) {
   ]);
 }
 
+// Tests that the New Window action is shown only when multiple scenes are
+// available, and updates dynamically when availability changes.
+TEST_F(OverflowMenuMediatorTest, TestNewWindowActionAvailability) {
+  CreateMediator(/*incognito=*/NO);
+  SetUpActiveWebState();
+  mediator_.webStateList = browser_->GetWebStateList();
+  mediator_.model = model_;
+
+  EXPECT_FALSE(HasItem(kToolsMenuNewWindowId, /*enabled=*/YES));
+
+  scene_state_.multipleScenesAvailable = YES;
+  EXPECT_TRUE(HasItem(kToolsMenuNewWindowId, /*enabled=*/YES));
+
+  scene_state_.multipleScenesAvailable = NO;
+  EXPECT_FALSE(HasItem(kToolsMenuNewWindowId, /*enabled=*/YES));
+}
+
+// Tests that the Report an Issue item is hidden when the capability is false.
+TEST_F(OverflowMenuMediatorTest, FeedbackItemHiddenWhenCapabilityFalse) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      kFeedbackEntryPointsRequireCanSubmitFeedbackCapability);
+
+  FakeSystemIdentity* identity = [FakeSystemIdentity fakeIdentity1];
+  fake_system_identity_manager()->AddIdentityWithUnknownCapabilities(identity);
+  AuthenticationServiceFactory::GetForProfile(personal_profile_)
+      ->SignIn(identity, signin_metrics::AccessPoint::kStartPage);
+
+  CoreAccountInfo core_account_info =
+      identity_manager()->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin);
+  AccountInfo account_info =
+      identity_manager()->FindExtendedAccountInfo(core_account_info);
+
+  AccountCapabilitiesTestMutator mutator(&account_info);
+  mutator.set_can_submit_feedback(false);
+
+  signin::UpdateAccountInfoForAccount(identity_manager(), account_info);
+
+  CreateMediator(/*incognito=*/NO);
+  mediator_.identityManager = identity_manager();
+  SetUpActiveWebState();
+  mediator_.webStateList = browser_->GetWebStateList();
+
+  // Force model update.
+  mediator_.model = model_;
+
+  bool found = false;
+  for (OverflowMenuActionGroup* group in model_.actionGroups) {
+    for (OverflowMenuAction* action in group.actions) {
+      if (action.accessibilityIdentifier == kToolsMenuReportAnIssueId) {
+        found = true;
+      }
+    }
+  }
+  EXPECT_FALSE(found);
+}
+
+// Tests that the Report an Issue item is shown when the capability is true.
+TEST_F(OverflowMenuMediatorTest, TestFeedbackItemShownWhenCapabilityTrue) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      kFeedbackEntryPointsRequireCanSubmitFeedbackCapability);
+
+  const FakeSystemIdentity* identity = [FakeSystemIdentity fakeIdentity1];
+  fake_system_identity_manager()->AddIdentityWithUnknownCapabilities(identity);
+  AuthenticationServiceFactory::GetForProfile(personal_profile_)
+      ->SignIn(identity, signin_metrics::AccessPoint::kStartPage);
+
+  CoreAccountInfo core_account_info =
+      identity_manager()->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin);
+  AccountInfo account_info =
+      identity_manager()->FindExtendedAccountInfo(core_account_info);
+
+  AccountCapabilitiesTestMutator mutator(&account_info);
+  mutator.set_can_submit_feedback(true);
+
+  signin::UpdateAccountInfoForAccount(identity_manager(), account_info);
+
+  CreateMediator(/*incognito=*/NO);
+  mediator_.identityManager = identity_manager();
+  SetUpActiveWebState();
+  mediator_.webStateList = browser_->GetWebStateList();
+
+  // Force model update.
+  mediator_.model = model_;
+
+  bool found = false;
+  for (OverflowMenuActionGroup* group in model_.actionGroups) {
+    for (OverflowMenuAction* action in group.actions) {
+      if (action.accessibilityIdentifier == kToolsMenuReportAnIssueId) {
+        found = true;
+      }
+    }
+  }
+  EXPECT_TRUE(found);
+}
+
+// Tests that the Report an Issue item is shown when the user is signed out
+// but has an identity with the capability set to true.
+TEST_F(OverflowMenuMediatorTest,
+       TestFeedbackItemShownWhenSignedOutAndCapabilityTrue) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      kFeedbackEntryPointsRequireCanSubmitFeedbackCapability);
+
+  const FakeSystemIdentity* identity = [FakeSystemIdentity fakeIdentity1];
+  fake_system_identity_manager()->AddIdentityWithUnknownCapabilities(identity);
+  fake_system_identity_manager()
+      ->GetPendingCapabilitiesMutator(identity)
+      ->set_can_submit_feedback(true);
+
+  CreateMediator(/*incognito=*/NO);
+  mediator_.identityManager = identity_manager();
+  SetUpActiveWebState();
+  mediator_.webStateList = browser_->GetWebStateList();
+
+  // Force model update.
+  mediator_.model = model_;
+
+  bool found = false;
+  for (OverflowMenuActionGroup* group in model_.actionGroups) {
+    for (OverflowMenuAction* action in group.actions) {
+      if (action.accessibilityIdentifier == kToolsMenuReportAnIssueId) {
+        found = true;
+      }
+    }
+  }
+  EXPECT_TRUE(found);
+}
+
 // Tests that the items returned by the mediator are correctly enabled on a
 // WebPage.
 TEST_F(OverflowMenuMediatorTest, TestItemsStatusOnWebPage) {
@@ -561,6 +777,40 @@ TEST_F(OverflowMenuMediatorTest, TestItemsStatusOnWebPage) {
 
   EXPECT_TRUE(HasItem(kToolsMenuNewTabId, /*enabled=*/YES));
   EXPECT_TRUE(HasItem(kToolsMenuSiteInformation, /*enabled=*/YES));
+}
+
+// Tests that the "Set Reminder" action is visible in regular mode.
+TEST_F(OverflowMenuMediatorTest, SetReminderIsVisibleInRegularMode) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(send_tab_to_self::kIOSTabReminders);
+
+  const GURL kUrl("https://chromium.test");
+  web_state_->SetCurrentURL(kUrl);
+  CreateMediator(/*incognito=*/NO);
+  SetUpActiveWebState();
+  mediator_.webStateList = browser_->GetWebStateList();
+
+  // Force model update.
+  mediator_.model = model_;
+
+  EXPECT_TRUE(HasItem(kToolsMenuSetTabReminder, /*enabled=*/YES));
+}
+
+// Tests that the "Set Reminder" action is hidden in incognito mode.
+TEST_F(OverflowMenuMediatorTest, SetReminderIsHiddenInIncognitoMode) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(send_tab_to_self::kIOSTabReminders);
+
+  const GURL kUrl("https://chromium.test");
+  web_state_->SetCurrentURL(kUrl);
+  CreateMediator(/*incognito=*/YES);
+  SetUpActiveWebState();
+  mediator_.webStateList = browser_->GetWebStateList();
+
+  // Force model update.
+  mediator_.model = model_;
+
+  EXPECT_FALSE(HasItem(kToolsMenuSetTabReminder, /*enabled=*/YES));
 }
 
 // Tests that the items returned by the mediator are correctly enabled on the
@@ -656,22 +906,25 @@ TEST_F(OverflowMenuMediatorTest, TestEnterpriseInfoShownForUserLevelPolicies) {
   // Add managed account to sign in with.
   FakeSystemIdentity* fake_system_identity =
       [FakeSystemIdentity fakeManagedIdentity];
-  fake_system_identity_manager()->AddIdentity(fake_system_identity);
+  TestProfileIOS::Builder builder;
+  builder.SetPrefService(CreatePrefServiceForProfile());
+  builder.AddTestingFactory(AuthenticationServiceFactory::GetInstance(),
+                            AuthenticationServiceFactory::GetDefaultFactory());
+  builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
+                            base::BindRepeating(&CreateTestSyncService));
+  TestProfileIOS* managed_profile = AddManagedProfileWithBuilder(
+      profile_manager_, fake_system_identity, std::move(builder));
 
   // Emulate signing in with managed account.
   AuthenticationService* authentication_service =
-      AuthenticationServiceFactory::GetForProfile(profile_.get());
-  ChromeAccountManagerService* account_manager =
-      ChromeAccountManagerServiceFactory::GetForProfile(profile_.get());
-  authentication_service->SignIn(account_manager->GetDefaultIdentity(),
+      AuthenticationServiceFactory::GetForProfile(managed_profile);
+  authentication_service->SignIn(fake_system_identity,
                                  signin_metrics::AccessPoint::kStartPage);
-  EXPECT_TRUE(authentication_service->HasPrimaryIdentityManaged(
-      signin::ConsentLevel::kSignin));
+  EXPECT_TRUE(authentication_service->HasPrimaryIdentityManaged());
 
   CreateMediator(/*incognito=*/NO);
   // Set the objects needed to detect the signed in managed account.
-  mediator_.authenticationService =
-      AuthenticationServiceFactory::GetForProfile(profile_.get());
+  mediator_.authenticationService = authentication_service;
 
   // Force model update.
   mediator_.model = model_;
@@ -743,6 +996,93 @@ TEST_F(OverflowMenuMediatorTest, TestFamilyLinkInfoShown) {
   ASSERT_TRUE(HasFamilyLinkInfoItem());
 }
 
+// Tests that the identity button is not shown when user is signed out.
+TEST_F(OverflowMenuMediatorTest, TestIdentityButtonHiddenWhenSignedOut) {
+  // Setup the mediator.
+  CreateMediator(/*incognito=*/NO);
+  mediator_.authenticationService =
+      AuthenticationServiceFactory::GetForProfile(personal_profile_);
+  mediator_.model = model_;
+
+  // Check the identity item is not there.
+  EXPECT_FALSE(HasItem(kToolsMenuIdentityId, /*enabled=*/YES));
+}
+
+// Tests that the identity button is shown in its own group when user is signed
+// in.
+TEST_F(OverflowMenuMediatorTest, TestIdentityButtonVisibleWhenSignedIn) {
+  // Sign in user.
+  const FakeSystemIdentity* identity = [FakeSystemIdentity fakeIdentity1];
+  fake_system_identity_manager()->AddIdentity(identity);
+  AuthenticationServiceFactory::GetForProfile(personal_profile_)
+      ->SignIn(identity, signin_metrics::AccessPoint::kStartPage);
+
+  // Check the identity group.
+  CreateMediator(/*incognito=*/NO);
+  mediator_.authenticationService =
+      AuthenticationServiceFactory::GetForProfile(personal_profile_);
+  mediator_.model = model_;
+
+  // Check the identity group.
+  EXPECT_TRUE(HasItem(kToolsMenuIdentityId, /*enabled=*/YES));
+  EXPECT_EQ(5u, mediator_.model.actionGroups.count);
+  OverflowMenuActionGroup* identity_group = mediator_.model.actionGroups[0];
+  EXPECT_NSEQ(kIdentityGroupName, identity_group.groupName);
+  EXPECT_EQ(1u, identity_group.actions.count);
+
+  // Check the identity action button.
+  OverflowMenuAction* identity_action = identity_group.actions[0];
+  EXPECT_NSEQ(kToolsMenuIdentityId, identity_action.accessibilityIdentifier);
+  NSString* expectedName = identity.userFullName;
+  EXPECT_NSEQ(expectedName, identity_action.name);
+  NSString* expectedSubtitle = identity.userEmail;
+  EXPECT_NSEQ(expectedSubtitle, identity_action.subtitle);
+}
+
+// Tests that the identity button is hidden in incognito mode even when signed
+// in.
+TEST_F(OverflowMenuMediatorTest, TestIdentityButtonHiddenInIncognitoMode) {
+  // Sign in user.
+  const FakeSystemIdentity* identity = [FakeSystemIdentity fakeIdentity1];
+  fake_system_identity_manager()->AddIdentity(identity);
+  AuthenticationServiceFactory::GetForProfile(personal_profile_)
+      ->SignIn(identity, signin_metrics::AccessPoint::kStartPage);
+
+  // Create mediator in incognito mode.
+  CreateMediator(/*incognito=*/YES);
+  mediator_.authenticationService =
+      AuthenticationServiceFactory::GetForProfile(personal_profile_);
+  mediator_.model = model_;
+
+  // Check the identity item and action are not present.
+  EXPECT_FALSE(HasItem(kToolsMenuIdentityId, /*enabled=*/YES));
+  EXPECT_EQ(
+      nil, [mediator_ actionForActionType:overflow_menu::ActionType::Identity]);
+}
+
+// Tests that the identity button is hidden when sign-in is disabled, even when
+// the user is signed in.
+TEST_F(OverflowMenuMediatorTest, TestIdentityButtonHiddenWhenSigninDisabled) {
+  // Sign in user.
+  const FakeSystemIdentity* identity = [FakeSystemIdentity fakeIdentity1];
+  fake_system_identity_manager()->AddIdentity(identity);
+  AuthenticationServiceFactory::GetForProfile(personal_profile_)
+      ->SignIn(identity, signin_metrics::AccessPoint::kStartPage);
+
+  // Disable sign-in.
+  GetApplicationContext()->GetLocalState()->SetBoolean(
+      prefs::kSigninAllowedOnDevice, false);
+
+  // Setup the mediator.
+  CreateMediator(/*incognito=*/NO);
+  mediator_.authenticationService =
+      AuthenticationServiceFactory::GetForProfile(personal_profile_);
+  mediator_.model = model_;
+
+  // Check the identity item is not present.
+  EXPECT_FALSE(HasItem(kToolsMenuIdentityId, /*enabled=*/YES));
+}
+
 // Tests that 1) the tools menu has an enabled 'Add to Bookmarks' button when
 // the current URL is not in bookmarks 2) the bookmark button changes to an
 // enabled 'Edit bookmark' button when navigating to a bookmarked URL, 3) the
@@ -774,8 +1114,87 @@ TEST_F(OverflowMenuMediatorTest, TestBookmarksToolsMenuButtons) {
   EXPECT_FALSE(HasItem(kToolsMenuAddToBookmarks, /*enabled=*/YES));
   EXPECT_TRUE(HasItem(kToolsMenuEditBookmark, /*enabled=*/YES));
 
-  ios::BookmarkModelFactory::GetForProfile(profile_.get())
+  ios::BookmarkModelFactory::GetForProfile(personal_profile_)
       ->RemoveAllUserBookmarks(FROM_HERE);
+  EXPECT_TRUE(HasItem(kToolsMenuAddToBookmarks, /*enabled=*/YES));
+  EXPECT_FALSE(HasItem(kToolsMenuEditBookmark, /*enabled=*/YES));
+}
+
+// Tests that 1) the tools menu has an enabled 'Add to Bookmarks' button when
+// the current URL is not in bookmarks, 2) the bookmark button changes to an
+// enabled 'Edit bookmark' button when navigating to a URL bookmarked in account
+// storage (`account_mobile_node()`), and 3) the bookmark button changes back to
+// 'Add to Bookmarks' when the account bookmark is removed.
+TEST_F(OverflowMenuMediatorTest, TestBookmarksToolsMenuButtonsAccountStorage) {
+  const GURL nonBookmarkedURL("https://nonbookmarked.url");
+  const GURL bookmarkedURL("https://bookmarked.url");
+
+  web_state_->SetCurrentURL(nonBookmarkedURL);
+  SetUpActiveWebState();
+
+  CreateMediator(/*incognito=*/NO);
+  SetUpBookmarks();
+  bookmark_model_->CreateAccountPermanentFolders();
+  bookmark_model_->AddURL(bookmark_model_->account_mobile_node(), 0,
+                          base::SysNSStringToUTF16(@"Test account bookmark"),
+                          bookmarkedURL);
+  mediator_.webStateList = browser_->GetWebStateList();
+
+  // Force model update.
+  mediator_.model = model_;
+
+  EXPECT_TRUE(HasItem(kToolsMenuAddToBookmarks, /*enabled=*/YES));
+  EXPECT_FALSE(HasItem(kToolsMenuEditBookmark, /*enabled=*/YES));
+
+  // Navigate to bookmarked url.
+  web_state_->SetCurrentURL(bookmarkedURL);
+  web::FakeNavigationContext context;
+  web_state_->OnNavigationFinished(&context);
+
+  EXPECT_FALSE(HasItem(kToolsMenuAddToBookmarks, /*enabled=*/YES));
+  EXPECT_TRUE(HasItem(kToolsMenuEditBookmark, /*enabled=*/YES));
+
+  bookmark_model_->RemoveAllUserBookmarks(FROM_HERE);
+  EXPECT_TRUE(HasItem(kToolsMenuAddToBookmarks, /*enabled=*/YES));
+  EXPECT_FALSE(HasItem(kToolsMenuEditBookmark, /*enabled=*/YES));
+}
+
+// Tests that when a URL is bookmarked in both local storage (`mobile_node()`)
+// and account storage (`account_mobile_node()`), removing the local bookmark
+// keeps 'Edit bookmark' enabled until the account bookmark is also removed.
+TEST_F(OverflowMenuMediatorTest, TestBookmarksToolsMenuButtonsBothStorages) {
+  const GURL bookmarkedURL("https://bookmarked.url");
+
+  web_state_->SetCurrentURL(bookmarkedURL);
+  SetUpActiveWebState();
+
+  CreateMediator(/*incognito=*/NO);
+  SetUpBookmarks();
+  bookmark_model_->CreateAccountPermanentFolders();
+  const bookmarks::BookmarkNode* localNode = bookmark_model_->AddURL(
+      bookmark_model_->mobile_node(), 0,
+      base::SysNSStringToUTF16(@"Test local bookmark"), bookmarkedURL);
+  bookmark_model_->AddURL(bookmark_model_->account_mobile_node(), 0,
+                          base::SysNSStringToUTF16(@"Test account bookmark"),
+                          bookmarkedURL);
+  mediator_.webStateList = browser_->GetWebStateList();
+
+  // Force model update.
+  mediator_.model = model_;
+
+  EXPECT_FALSE(HasItem(kToolsMenuAddToBookmarks, /*enabled=*/YES));
+  EXPECT_TRUE(HasItem(kToolsMenuEditBookmark, /*enabled=*/YES));
+
+  // Removing only the local bookmark should keep 'Edit bookmark' enabled
+  // because the URL is still bookmarked in account storage.
+  bookmark_model_->Remove(
+      localNode, bookmarks::metrics::BookmarkEditSource::kOther, FROM_HERE);
+  EXPECT_FALSE(HasItem(kToolsMenuAddToBookmarks, /*enabled=*/YES));
+  EXPECT_TRUE(HasItem(kToolsMenuEditBookmark, /*enabled=*/YES));
+
+  // Removing account permanent folders removes the remaining bookmark and
+  // switches the button back to 'Add to Bookmarks'.
+  bookmark_model_->RemoveAccountPermanentFolders();
   EXPECT_TRUE(HasItem(kToolsMenuAddToBookmarks, /*enabled=*/YES));
   EXPECT_FALSE(HasItem(kToolsMenuEditBookmark, /*enabled=*/YES));
 }
@@ -847,11 +1266,10 @@ TEST_F(OverflowMenuMediatorTest, TestOpenWhatsNewDoesntCrashWithNoTracker) {
 TEST_F(OverflowMenuMediatorTest, TestEligibleIdentityErrorWhenSyncOff) {
   CreateMediator(/*incognito=*/NO);
 
-  syncer::MockSyncService syncService;
   // Inject eligible identity error in Sync Service.
-  ON_CALL(syncService, GetUserActionableError())
+  ON_CALL(sync_service_, GetUserActionableError())
       .WillByDefault(Return(kEligibleIdentityErrorWhenSyncOff));
-  mediator_.syncService = &syncService;
+  mediator_.syncService = &sync_service_;
   mediator_.model = model_;
 
   // Verify that the Settings destination is put at
@@ -870,10 +1288,9 @@ TEST_F(OverflowMenuMediatorTest, TestEligibleIdentityErrorWhenSyncOff) {
 TEST_F(OverflowMenuMediatorTest, TestNoEligibleIdentityErrorWhenSyncOff) {
   CreateMediator(/*incognito=*/NO);
 
-  syncer::MockSyncService syncService;
-  ON_CALL(syncService, GetUserActionableError())
+  ON_CALL(sync_service_, GetUserActionableError())
       .WillByDefault(Return(kIneligibleIdentityErrorWhenSyncOff));
-  mediator_.syncService = &syncService;
+  mediator_.syncService = &sync_service_;
   mediator_.model = model_;
 
   // Verify that the Settings destination it still there and does not have the
@@ -884,18 +1301,25 @@ TEST_F(OverflowMenuMediatorTest, TestNoEligibleIdentityErrorWhenSyncOff) {
   EXPECT_EQ(BadgeTypeNone, settingsDestination.badge);
 }
 
+// Verifies that the Level Up walkthrough target item (Settings destination)
+// exists in OverflowMenuMediator.
+TEST_F(OverflowMenuMediatorTest, HasSettingsLevelUpDestination) {
+  CreateMediator(/*incognito=*/NO);
+  mediator_.model = model_;
+  EXPECT_NE(GetDestination(kToolsMenuSettingsId), nil);
+}
+
 // Tests that there is an error badge on the Settings destination when there is
 // an account error that will be indicated in the Settings menu. The account is
 // signed.
 TEST_F(OverflowMenuMediatorTest, TestSyncError) {
   CreateMediator(/*incognito=*/NO);
 
-  syncer::MockSyncService syncService;
   // Inject Sync error in Sync Service.
-  ON_CALL(syncService, GetUserActionableError())
+  ON_CALL(sync_service_, GetUserActionableError())
       .WillByDefault(
           Return(syncer::SyncService::UserActionableError::kNeedsPassphrase));
-  mediator_.syncService = &syncService;
+  mediator_.syncService = &sync_service_;
   mediator_.model = model_;
 
   // Verify that the Settings destination is put at the front of the
@@ -914,12 +1338,11 @@ TEST_F(OverflowMenuMediatorTest,
        TestTrustedVaultKeyMissingForPreferredDataTypes) {
   CreateMediator(/*incognito=*/NO);
 
-  syncer::MockSyncService syncService;
   // Mock IsTrustedVaultKeyRequiredForPreferredDataTypes to return true.
-  ON_CALL(*(syncService.GetMockUserSettings()),
+  ON_CALL(*(sync_service_.GetMockUserSettings()),
           IsTrustedVaultKeyRequiredForPreferredDataTypes())
       .WillByDefault(Return(true));
-  mediator_.syncService = &syncService;
+  mediator_.syncService = &sync_service_;
   mediator_.model = model_;
 
   // Verify that the Passwords destination has the red dot badge to indicate the
@@ -937,12 +1360,11 @@ TEST_F(OverflowMenuMediatorTest,
        TestNoErrorBadgeWhenTrustedVaultKeyIsNotMissingForPreferredDataTypes) {
   CreateMediator(/*incognito=*/NO);
 
-  syncer::MockSyncService syncService;
   // Mock IsTrustedVaultKeyRequiredForPreferredDataTypes to return false.
-  ON_CALL(*(syncService.GetMockUserSettings()),
+  ON_CALL(*(sync_service_.GetMockUserSettings()),
           IsTrustedVaultKeyRequiredForPreferredDataTypes())
       .WillByDefault(Return(false));
-  mediator_.syncService = &syncService;
+  mediator_.syncService = &sync_service_;
   mediator_.model = model_;
 
   // Verify that the Passwords destination does not have the error badge.
@@ -957,10 +1379,9 @@ TEST_F(OverflowMenuMediatorTest,
 TEST_F(OverflowMenuMediatorTest, TestNoIdentityError) {
   CreateMediator(/*incognito=*/NO);
 
-  syncer::MockSyncService syncService;
-  ON_CALL(syncService, GetUserActionableError())
+  ON_CALL(sync_service_, GetUserActionableError())
       .WillByDefault(Return(syncer::SyncService::UserActionableError::kNone));
-  mediator_.syncService = &syncService;
+  mediator_.syncService = &sync_service_;
   mediator_.model = model_;
 
   // Verify that the Settings destination it still there and does not have the
@@ -987,11 +1408,10 @@ TEST_F(OverflowMenuMediatorTest, TestIdentityErrorWithWhatsNewPromo) {
   mediator_.webContentAreaOverlayPresenter = OverlayPresenter::FromBrowser(
       browser_.get(), OverlayModality::kWebContentArea);
 
-  syncer::MockSyncService syncService;
-  ON_CALL(syncService, GetUserActionableError())
+  ON_CALL(sync_service_, GetUserActionableError())
       .WillByDefault(
           Return(syncer::SyncService::UserActionableError::kNeedsPassphrase));
-  mediator_.syncService = &syncService;
+  mediator_.syncService = &sync_service_;
 
   mediator_.model = model_;
 
@@ -1013,10 +1433,9 @@ TEST_F(OverflowMenuMediatorTest, TestIdentityErrorWithWhatsNewPromo) {
 TEST_F(OverflowMenuMediatorTest, TestSettingsBlueDotBadge) {
   CreateMediator(/*incognito=*/NO);
 
-  syncer::MockSyncService syncService;
-  ON_CALL(syncService, GetUserActionableError())
+  ON_CALL(sync_service_, GetUserActionableError())
       .WillByDefault(Return(syncer::SyncService::UserActionableError::kNone));
-  mediator_.syncService = &syncService;
+  mediator_.syncService = &sync_service_;
   mediator_.hasSettingsBlueDot = YES;
   mediator_.model = model_;
 
@@ -1039,11 +1458,10 @@ TEST_F(OverflowMenuMediatorTest,
                         feature_engagement::kIPHWhatsNewUpdatedFeature)))
       .WillByDefault(testing::Return(true));
   mediator_.engagementTracker = &tracker_;
-  syncer::MockSyncService syncService;
-  ON_CALL(syncService, GetUserActionableError())
+  ON_CALL(sync_service_, GetUserActionableError())
       .WillByDefault(
           Return(syncer::SyncService::UserActionableError::kNeedsPassphrase));
-  mediator_.syncService = &syncService;
+  mediator_.syncService = &sync_service_;
   mediator_.model = model_;
 
   // Verify the destinations to be promoted are put in the right rank and have
@@ -1218,4 +1636,263 @@ TEST_F(OverflowMenuMediatorTest, TestReadingModeMenu) {
   ASSERT_TRUE(HasItem(kToolsMenuRequestDesktopId, /*enabled=*/YES));
   ASSERT_TRUE(HasItem(kToolsMenuAddToBookmarks, /*enabled=*/YES));
   ASSERT_TRUE(HasItem(kToolsMenuReadingListId, /*enabled=*/YES));
+}
+
+// Tests that the Customize Home Page item is shown on the NTP when the
+// kOverflowMenuHomeCustomizationEntrypoint feature is enabled.
+TEST_F(OverflowMenuMediatorTest, TestCustomizeHomePageShownOnNTP) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      /*enabled_features=*/{kChromeNextIa, kOverflowMenuNTPRefactor,
+                            kOverflowMenuHomeCustomizationEntrypoint},
+      /*disabled_features=*/{});
+
+  navigation_item_->SetURL(GURL("chrome://newtab"));
+
+  CreateMediator(/*incognito=*/NO);
+  SetUpActiveWebState();
+  mediator_.webStateList = browser_->GetWebStateList();
+
+  // Force model update.
+  mediator_.model = model_;
+
+  EXPECT_TRUE(HasItem(kToolsMenuCustomizeHomePageId, /*enabled=*/YES));
+}
+
+// Tests that the Customize Home Page item has a preview image.
+TEST_F(OverflowMenuMediatorTest, TestCustomizeHomePageHasPreviewImage) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      /*enabled_features=*/{kChromeNextIa, kOverflowMenuNTPRefactor,
+                            kOverflowMenuHomeCustomizationEntrypoint},
+      /*disabled_features=*/{});
+
+  navigation_item_->SetURL(GURL("chrome://newtab"));
+
+  CreateMediator(/*incognito=*/NO);
+  SetUpActiveWebState();
+  mediator_.webStateList = browser_->GetWebStateList();
+  mediator_.backgroundCustomizationService =
+      HomeBackgroundCustomizationServiceFactory::GetForProfile(
+          personal_profile_);
+
+  // Force model update.
+  mediator_.model = model_;
+
+  OverflowMenuAction* customizeAction = nil;
+  for (OverflowMenuActionGroup* group in mediator_.model.actionGroups) {
+    for (OverflowMenuAction* action in group.actions) {
+      if ([action.accessibilityIdentifier
+              isEqualToString:kToolsMenuCustomizeHomePageId]) {
+        customizeAction = action;
+        break;
+      }
+    }
+  }
+
+  ASSERT_NE(nil, customizeAction);
+  EXPECT_NE(nil, customizeAction.previewImage);
+  EXPECT_NE(nil, customizeAction.fallbackPreviewImage);
+}
+
+// Tests that the Customize Home Page item has a fallback preview image when the
+// custom background has a value but cache is empty.
+TEST_F(OverflowMenuMediatorTest,
+       TestCustomizeHomePageHasPreviewImageWithCustomBackgroundFallback) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      /*enabled_features=*/{kChromeNextIa, kOverflowMenuNTPRefactor,
+                            kOverflowMenuHomeCustomizationEntrypoint},
+      /*disabled_features=*/{});
+
+  navigation_item_->SetURL(GURL("chrome://newtab"));
+
+  CreateMediator(/*incognito=*/NO);
+  SetUpActiveWebState();
+  mediator_.webStateList = browser_->GetWebStateList();
+
+  HomeBackgroundCustomizationService* backgroundCustomizationService =
+      HomeBackgroundCustomizationServiceFactory::GetForProfile(
+          personal_profile_);
+  backgroundCustomizationService->SetCurrentBackground(
+      GURL("https://example.com/bg.jpg"), GURL("https://example.com/thumb.jpg"),
+      "attribution1", "attribution2", GURL("https://example.com/action"),
+      "collection");
+
+  mediator_.backgroundCustomizationService = backgroundCustomizationService;
+  mediator_.userUploadedImageManager =
+      UserUploadedImageManagerFactory::GetForProfile(personal_profile_);
+  image_fetcher::MockImageFetcher mockImageFetcher;
+  EXPECT_CALL(mockImageFetcher, FetchImageAndData_(_, _, _, _))
+      .Times(testing::AtLeast(1))
+      .WillRepeatedly(
+          [](const GURL& image_url,
+             image_fetcher::ImageDataFetcherCallback* image_data_callback,
+             image_fetcher::ImageFetcherCallback* image_callback,
+             image_fetcher::ImageFetcherParams params) {
+            std::move(*image_callback)
+                .Run(gfx::Image(), image_fetcher::RequestMetadata());
+          });
+  mediator_.imageFetcher = &mockImageFetcher;
+
+  // Force model update.
+  mediator_.model = model_;
+
+  OverflowMenuAction* customizeAction = nil;
+  for (OverflowMenuActionGroup* group in mediator_.model.actionGroups) {
+    for (OverflowMenuAction* action in group.actions) {
+      if ([action.accessibilityIdentifier
+              isEqualToString:kToolsMenuCustomizeHomePageId]) {
+        customizeAction = action;
+        break;
+      }
+    }
+  }
+
+  ASSERT_NE(nil, customizeAction);
+  EXPECT_EQ(nil, customizeAction.previewImage);
+}
+
+// Tests that the Customize Home Page item is NOT shown on a regular web page
+// even when the kOverflowMenuHomeCustomizationEntrypoint feature is enabled.
+TEST_F(OverflowMenuMediatorTest, TestCustomizeHomePageNotShownOnWebPage) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      /*enabled_features=*/{kChromeNextIa, kOverflowMenuNTPRefactor,
+                            kOverflowMenuHomeCustomizationEntrypoint},
+      /*disabled_features=*/{});
+
+  navigation_item_->SetURL(GURL("https://chromium.org"));
+
+  CreateMediator(/*incognito=*/NO);
+  SetUpActiveWebState();
+  mediator_.webStateList = browser_->GetWebStateList();
+
+  // Force model update.
+  mediator_.model = model_;
+
+  EXPECT_FALSE(HasItem(kToolsMenuCustomizeHomePageId, /*enabled=*/YES));
+}
+
+// Tests that the Customize Home Page item is NOT shown on an incognito NTP.
+TEST_F(OverflowMenuMediatorTest, TestCustomizeHomePageNotShownInIncognito) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      /*enabled_features=*/{kChromeNextIa, kOverflowMenuNTPRefactor,
+                            kOverflowMenuHomeCustomizationEntrypoint},
+      /*disabled_features=*/{});
+
+  navigation_item_->SetURL(GURL("chrome://newtab"));
+
+  CreateMediator(/*incognito=*/YES);
+  SetUpActiveWebState();
+  mediator_.webStateList = browser_->GetWebStateList();
+
+  // Force model update.
+  mediator_.model = model_;
+
+  EXPECT_FALSE(HasItem(kToolsMenuCustomizeHomePageId, /*enabled=*/YES));
+}
+
+// Tests that startAskGemini triggers the generalized Gemini entry flow command.
+TEST_F(OverflowMenuMediatorTest,
+       TestStartAskGeminiTriggersGeneralizedEntryFlow) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      /*enabled_features=*/{kPageActionMenu, kGeneralizedGeminiEntryFlow},
+      /*disabled_features=*/{});
+
+  CreateMediator(/*incognito=*/NO);
+  id mockGeminiHandler = OCMProtocolMock(@protocol(GeminiCommands));
+  id mockPopupMenuHandler = OCMProtocolMock(@protocol(PopupMenuCommands));
+  mediator_.geminiHandler = mockGeminiHandler;
+  mediator_.popupMenuHandler = mockPopupMenuHandler;
+
+  OCMExpect([mockPopupMenuHandler
+      dismissPopupMenuAnimated:YES
+                    completion:[OCMArg checkWithBlock:^BOOL(
+                                           ProceduralBlock completion) {
+                      if (completion) {
+                        completion();
+                      }
+                      return YES;
+                    }]]);
+  OCMExpect([mockGeminiHandler
+      startGeminiEntryFlowWithStartupState:[OCMArg checkWithBlock:^BOOL(
+                                                       GeminiStartupState*
+                                                           state) {
+        return state.entryPoint == gemini::EntryPoint::OverflowMenu;
+      }]
+                        baseViewController:baseViewController_
+                  showSnackbarOnCompletion:YES
+                                completion:nil]);
+
+  [mediator_ startAskGemini];
+
+  [mockPopupMenuHandler verify];
+  [mockGeminiHandler verify];
+}
+
+// Test that the identity action displays the AI tier ring and Google
+// membership accessibility label when the user is signed in, eligible for AI
+// subscription, and has no account error, and updates when the tier or sync
+// error state changes.
+TEST_F(OverflowMenuMediatorTest,
+       TestIdentityActionShowsAITierRingWhenEligibleAndNoError) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      kAiSubscriptionAvatarRingFollowupIOS);
+
+  personal_profile_->GetPrefs()->SetInteger(
+      subscription_eligibility::prefs::kAiSubscriptionTier, 1);
+  SignInPrimaryAccountWithSupervisionStatus(/*is_supervised=*/false);
+
+  syncer::TestSyncService* sync_service = static_cast<syncer::TestSyncService*>(
+      SyncServiceFactory::GetForProfile(personal_profile_));
+  sync_service->SetSignedIn(signin::ConsentLevel::kSignin);
+
+  CreateMediator(/*incognito=*/NO);
+  mediator_.syncService = sync_service;
+  mediator_.authenticationService =
+      AuthenticationServiceFactory::GetForProfile(personal_profile_);
+  mediator_.subscriptionEligibilityService =
+      SubscriptionEligibilityServiceFactory::GetForProfile(personal_profile_);
+  mediator_.model = model_;
+
+  OverflowMenuAction* identity_action = GetAction(kToolsMenuIdentityId);
+  ASSERT_NE(nil, identity_action);
+  EXPECT_TRUE(identity_action.showsAITierRing);
+  const FakeSystemIdentity* identity = [FakeSystemIdentity fakeIdentity1];
+  NSString* expected_label = l10n_util::GetNSStringF(
+      IDS_IOS_ACCOUNT_TABLE_VIEW_ITEM_WITH_NAME_AND_EMAIL_GOOGLE_MEMBERSHIP,
+      base::SysNSStringToUTF16(identity.userFullName),
+      base::SysNSStringToUTF16(identity.userEmail));
+  EXPECT_NSEQ(expected_label, identity_action.customAccessibilityLabel);
+
+  // Updating the AI subscription tier to 0 should remove the ring and custom
+  // accessibility label.
+  personal_profile_->GetPrefs()->SetInteger(
+      subscription_eligibility::prefs::kAiSubscriptionTier, 0);
+  EXPECT_FALSE(identity_action.showsAITierRing);
+  EXPECT_NSEQ(nil, identity_action.customAccessibilityLabel);
+
+  // Updating the AI subscription tier back to 1 should restore the ring and
+  // custom accessibility label.
+  personal_profile_->GetPrefs()->SetInteger(
+      subscription_eligibility::prefs::kAiSubscriptionTier, 1);
+  EXPECT_TRUE(identity_action.showsAITierRing);
+  EXPECT_NSEQ(expected_label, identity_action.customAccessibilityLabel);
+
+  // Introducing a sync error should remove the ring and custom accessibility
+  // label.
+  sync_service->SetPersistentAuthError();
+  sync_service->FireStateChanged();
+  EXPECT_FALSE(identity_action.showsAITierRing);
+  EXPECT_NSEQ(nil, identity_action.customAccessibilityLabel);
+
+  // Resolving the sync error should restore the ring and custom accessibility
+  // label.
+  sync_service->ClearAuthError();
+  sync_service->FireStateChanged();
+  EXPECT_TRUE(identity_action.showsAITierRing);
+  EXPECT_NSEQ(expected_label, identity_action.customAccessibilityLabel);
 }

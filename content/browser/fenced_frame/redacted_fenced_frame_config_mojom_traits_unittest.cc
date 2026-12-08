@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <functional>
 #include <optional>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -16,7 +15,6 @@
 #include "content/browser/fenced_frame/fenced_frame_reporter.h"
 #include "content/public/test/test_renderer_host.h"
 #include "mojo/public/cpp/test_support/test_utils.h"
-#include "net/base/schemeful_site.h"
 #include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/fenced_frame/redacted_fenced_frame_config.h"
@@ -325,25 +323,19 @@ TEST_F(FencedFrameConfigMojomTraitsTest, ConfigMojomTraitsNullInternalUrnTest) {
       "");
 }
 
-// C++23: Can replace AndThen(opt, acc) with opt.and_then(acc).
-template <typename Opt, typename Acc>
-std::optional<GURL> AndThen(const Opt& opt, Acc acc) {
-  return opt ? std::invoke(acc, *opt) : std::nullopt;
-}
-
 // Projections for [un]redacted fenced frame configs to allow comparisons. These
 // only compare the `mapped_url` field for convenience. (We don't need an
 // equality operator for configs outside of tests, so it would be wasteful to
 // declare it as default in the class declaration.)
 std::optional<GURL> Project(const FencedFrameConfig& config) {
-  return AndThen(config.mapped_url(), [](const FencedFrameProperty<GURL>& url) {
+  return config.mapped_url().and_then([](const FencedFrameProperty<GURL>& url) {
     return url.GetValueForEntity(Entity::kEmbedder);
   });
 }
 std::optional<GURL> Project(const RedactedFencedFrameConfig& config) {
-  return AndThen(config.mapped_url(),
-                 &blink::FencedFrame::RedactedFencedFrameProperty<
-                     GURL>::potentially_opaque_value);
+  return config.mapped_url().and_then(
+      &blink::FencedFrame::RedactedFencedFrameProperty<
+          GURL>::potentially_opaque_value);
 }
 
 TEST_F(FencedFrameConfigMojomTraitsTest, ConfigMojomTraitsTest) {
@@ -451,70 +443,6 @@ TEST_F(FencedFrameConfigMojomTraitsTest, ConfigMojomTraitsTest) {
                    test_nested_urn_config_pairs, eq, eq);
     }
   }
-
-  // Test `shared_storage_budget_metadata`.
-  {
-    SharedStorageBudgetMetadata test_shared_storage_budget_metadata = {
-        net::SchemefulSite(test_url), 0.5, /*top_navigated=*/true};
-    const auto eq = [](const SharedStorageBudgetMetadata& a,
-                       const SharedStorageBudgetMetadata& b) {
-      return std::tie(a.site, a.budget_to_charge, a.top_navigated) ==
-             std::tie(b.site, b.budget_to_charge, b.top_navigated);
-    };
-    TestProperty(&FencedFrameConfig::shared_storage_budget_metadata_,
-                 &RedactedFencedFrameConfig::shared_storage_budget_metadata,
-                 test_shared_storage_budget_metadata, eq, eq);
-
-    const auto ptr_eq = [&](const SharedStorageBudgetMetadata* a,
-                            const SharedStorageBudgetMetadata& b) {
-      return eq(*a, b);
-    };
-    TestProperty(&FencedFrameProperties::shared_storage_budget_metadata_,
-                 &RedactedFencedFrameProperties::shared_storage_budget_metadata,
-                 static_cast<raw_ptr<const SharedStorageBudgetMetadata>>(
-                     &test_shared_storage_budget_metadata),
-                 ptr_eq, eq);
-  }
-}
-
-// Test `can_disable_untrusted_network`, which only appears in
-// FencedFrameProperties, and does not use the redacted mechanism used by other
-// fields.
-TEST_F(FencedFrameConfigMojomTraitsTest,
-       PropertiesCanDisableUntrustedNetworkTest) {
-  FencedFrameProperties properties;
-  RedactedFencedFrameProperties input_properties;
-  RedactedFencedFrameProperties output_properties;
-
-  properties.can_disable_untrusted_network_ = true;
-  input_properties =
-      properties.RedactFor(FencedFrameEntity::kSameOriginContent);
-  EXPECT_TRUE(input_properties.can_disable_untrusted_network());
-  mojo::test::SerializeAndDeserialize<blink::mojom::FencedFrameProperties>(
-      input_properties, output_properties);
-  EXPECT_TRUE(output_properties.can_disable_untrusted_network());
-  // `can_disable_untrusted_network` is always redacted to false for
-  // cross-origin contexts.
-  input_properties =
-      properties.RedactFor(FencedFrameEntity::kCrossOriginContent);
-  EXPECT_FALSE(input_properties.can_disable_untrusted_network());
-  mojo::test::SerializeAndDeserialize<blink::mojom::FencedFrameProperties>(
-      input_properties, output_properties);
-  EXPECT_FALSE(output_properties.can_disable_untrusted_network());
-
-  properties.can_disable_untrusted_network_ = false;
-  input_properties =
-      properties.RedactFor(FencedFrameEntity::kSameOriginContent);
-  EXPECT_FALSE(input_properties.can_disable_untrusted_network());
-  mojo::test::SerializeAndDeserialize<blink::mojom::FencedFrameProperties>(
-      input_properties, output_properties);
-  EXPECT_FALSE(output_properties.can_disable_untrusted_network());
-  input_properties =
-      properties.RedactFor(FencedFrameEntity::kCrossOriginContent);
-  EXPECT_FALSE(input_properties.can_disable_untrusted_network());
-  mojo::test::SerializeAndDeserialize<blink::mojom::FencedFrameProperties>(
-      input_properties, output_properties);
-  EXPECT_FALSE(output_properties.can_disable_untrusted_network());
 }
 
 }  // namespace content

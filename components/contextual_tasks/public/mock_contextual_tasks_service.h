@@ -52,7 +52,6 @@ class MockContextualTasksService : public ContextualTasksService {
               RemoveObserver,
               (ContextualTasksService::Observer*),
               (override));
-  MOCK_METHOD(FeatureEligibility, GetFeatureEligibility, (), (override));
   MOCK_METHOD(bool, IsInitialized, (), (override));
   MOCK_METHOD(ContextualTask, CreateTask, (), (override));
   MOCK_METHOD(ContextualTask, CreateTaskFromUrl, (const GURL&), (override));
@@ -111,6 +110,7 @@ class MockContextualTasksService : public ContextualTasksService {
               GetTabsAssociatedWithTask,
               (const base::Uuid&),
               (const, override));
+  MOCK_METHOD(void, SetLastActiveTask, (const base::Uuid&), (override));
   MOCK_METHOD(base::WeakPtr<syncer::DataTypeControllerDelegate>,
               GetAiThreadControllerDelegate,
               (),
@@ -126,6 +126,7 @@ class MockContextualTasksService : public ContextualTasksService {
                omnibox::ChromeAimEntryPoint entry_point,
                base::OnceCallback<void(GURL)> callback),
               (override));
+  MOCK_METHOD(bool, IsGeminiThreadsEligible, (), (override));
 };
 
 }  // namespace contextual_tasks

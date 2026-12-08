@@ -18,6 +18,7 @@
 #import "components/policy/core/common/mock_policy_service.h"
 #import "components/policy/core/common/policy_map.h"
 #import "components/policy/core/common/schema_registry.h"
+#import "components/signin/public/base/consent_level.h"
 #import "components/signin/public/identity_manager/identity_test_utils.h"
 #import "ios/chrome/browser/enterprise/identifiers/profile_id_service_factory_ios.h"
 #import "ios/chrome/browser/policy/model/profile_policy_connector_mock.h"
@@ -28,7 +29,6 @@
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_manager_ios.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
-#import "ios/chrome/browser/signin/model/fake_authentication_service_delegate.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity_manager.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
@@ -64,8 +64,7 @@ class ReportGeneratorIOSTest : public PlatformTest,
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(
         AuthenticationServiceFactory::GetInstance(),
-        AuthenticationServiceFactory::GetFactoryWithDelegate(
-            std::make_unique<FakeAuthenticationServiceDelegate>()));
+        AuthenticationServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(
         IdentityManagerFactory::GetInstance(),
         base::BindRepeating(IdentityTestEnvironmentBrowserStateAdaptor::
@@ -79,9 +78,9 @@ class ReportGeneratorIOSTest : public PlatformTest,
     AccountInfo account_info = signin::MakePrimaryAccountAvailable(
         identity_manager, kFakeEmail, signin::ConsentLevel::kSignin);
     signin::SimulateSuccessfulFetchOfAccountInfo(
-        identity_manager, account_info.account_id, account_info.email,
-        account_info.gaia, kFakeHostedDomain, kFakeFullName, kFakeGivenName,
-        kFakeLocale, "");
+        identity_manager, account_info.GetAccountId(), account_info.GetEmail(),
+        account_info.GetGaiaId(), kFakeHostedDomain, kFakeFullName,
+        kFakeGivenName, kFakeLocale, "");
   }
 
   ReportGeneratorIOSTest(const ReportGeneratorIOSTest&) = delete;
@@ -114,7 +113,7 @@ class ReportGeneratorIOSTest : public PlatformTest,
     std::vector<std::unique_ptr<ReportRequest>> reqs;
 
     generator_.Generate(
-        ReportType::kFull,
+        ReportType::kBrowser,
         base::BindLambdaForTesting(
             [&run_loop, &reqs](base::expected<ReportRequestQueue,
                                               ReportGenerationError> result) {

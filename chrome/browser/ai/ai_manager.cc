@@ -4,44 +4,57 @@
 
 #include "chrome/browser/ai/ai_manager.h"
 
+#include <algorithm>
 #include <memory>
 #include <optional>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 #include "base/check.h"
 #include "base/containers/fixed_flat_set.h"
 #include "base/containers/flat_set.h"
 #include "base/feature_list.h"
-#include "base/files/file_path.h"
-#include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/weak_ptr.h"
+#include "base/metrics/field_trial_params.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/notreached.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_split.h"
 #include "base/strings/stringprintf.h"
-#include "base/task/task_traits.h"
-#include "base/task/thread_pool.h"
 #include "base/types/expected.h"
+#include "base/types/optional_ref.h"
 #include "base/types/pass_key.h"
+#include "build/build_config.h"
 #include "chrome/browser/ai/ai_context_bound_object.h"
 #include "chrome/browser/ai/ai_context_bound_object_set.h"
 #include "chrome/browser/ai/ai_language_model.h"
 #include "chrome/browser/ai/ai_proofreader.h"
 #include "chrome/browser/ai/ai_rewriter.h"
+#include "chrome/browser/ai/ai_semantic_embedder.h"
+#include "chrome/browser/ai/ai_semantic_embedder_service_launcher.h"
 #include "chrome/browser/ai/ai_summarizer.h"
 #include "chrome/browser/ai/ai_writer.h"
 #include "chrome/browser/ai/features.h"
-#include "chrome/browser/component_updater/optimization_guide_on_device_model_installer.h"
+#include "chrome/browser/ai/semantic_embedder_spaces.h"
+#include "chrome/browser/browser_process.h"
+#include "chrome/browser/optimization_guide/model_execution/optimization_guide_global_state.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/language/core/common/locale_util.h"
 #include "components/on_device_ai/ai_utils.h"
 #include "components/optimization_guide/core/delivery/model_util.h"
-#include "components/optimization_guide/core/model_execution/feature_keys.h"
+#include "components/optimization_guide/core/feature_registry/feature_keys.h"
 #include "components/optimization_guide/core/model_execution/on_device_capability.h"
-#include "components/optimization_guide/core/optimization_guide_enums.h"
+#include "components/optimization_guide/core/model_execution/on_device_features.h"
+#include "components/optimization_guide/core/model_execution/on_device_prefs.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
-#include "components/optimization_guide/core/optimization_guide_switches.h"
+#include "components/optimization_guide/proto/common_types.pb.h"
+#include "components/optimization_guide/proto/feature_configs.pb.h"
+#include "components/optimization_guide/proto/features/prompt_api.pb.h"
 #include "components/optimization_guide/public/mojom/model_broker.mojom-shared.h"
 #include "components/policy/core/common/policy_pref_names.h"
 #include "components/prefs/pref_service.h"
@@ -49,26 +62,59 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/common/page_visibility_state.h"
+#include "mojo/public/cpp/base/proto_wrapper.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/remote_set.h"
+#include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom.h"
 #include "services/on_device_model/public/cpp/capabilities.h"
+#include "services/on_device_model/public/cpp/features.h"
 #include "services/on_device_model/public/mojom/download_observer.mojom.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 #include "third_party/blink/public/common/features_generated.h"
 #include "third_party/blink/public/mojom/ai/ai_common.mojom.h"
+#include "third_party/blink/public/mojom/ai/ai_decision_model.mojom.h"
 #include "third_party/blink/public/mojom/ai/ai_language_model.mojom.h"
 #include "third_party/blink/public/mojom/ai/ai_manager.mojom.h"
 #include "third_party/blink/public/mojom/ai/ai_proofreader.mojom.h"
 #include "third_party/blink/public/mojom/ai/ai_rewriter.mojom.h"
+#include "third_party/blink/public/mojom/ai/ai_semantic_embedder.mojom.h"
 #include "third_party/blink/public/mojom/ai/ai_writer.mojom.h"
 #include "third_party/blink/public/mojom/ai/model_streaming_responder.mojom.h"
 #include "third_party/blink/public/mojom/devtools/console_message.mojom-shared.h"
+
+#if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/ai/ai_embedding_gemma_v1_decision_model.h"
+#include "chrome/browser/ai/ai_language_model_decision_model.h"
+#endif  // !BUILDFLAG(IS_ANDROID)
+
+using blink::mojom::AILanguageCodePtr;
 
 namespace {
 
 constexpr float kDefaultMaxTemperature = 2.0f;
 constexpr uint32_t kMinTopK = 1;
 constexpr float kMinTemperature = 0.0f;
+
+constexpr float kMostPredictableTemperature = 0.0f;
+constexpr uint32_t kMostPredictableTopK = 1;
+
+constexpr float kPredictableTemperature = 0.3f;
+constexpr uint32_t kPredictableTopK = 32;
+
+constexpr float kSlightlyPredictableTemperature = 0.7f;
+constexpr uint32_t kSlightlyPredictableTopK = 64;
+
+constexpr float kBalancedTemperature = 1.0f;
+constexpr uint32_t kBalancedTopK = 64;
+
+constexpr float kSlightlyCreativeTemperature = 1.1f;
+constexpr uint32_t kSlightlyCreativeTopK = 72;
+
+constexpr float kCreativeTemperature = 1.15f;
+constexpr uint32_t kCreativeTopK = 80;
+
+constexpr float kMostCreativeTemperature = 1.2f;
+constexpr uint32_t kMostCreativeTopK = 100;
 
 const char kUnsupportedLanguageError[] =
     "Unsupported %s API languages were specified, and the request was aborted. "
@@ -82,95 +128,136 @@ const char kEmptyOutputLanguageWarning[] =
 const char kExperimentalLanguageWarning[] =
     "The specified languages are experimental in %s API and output quality "
     "cannot be guaranteed. The supported language codes are: [%s]";
+const char kSpeedPreferenceMarkdownWarning[] =
+    "The 'speed' performance preference utilizes a model with limited support "
+    "for 'markdown' format.";
+const char kOnDeviceAiSettingsDisabledWarning[] =
+    "On-device AI is disabled in Chrome settings. To use Built-In AI APIs, "
+    "enable \"On-device AI\" in chrome://settings/ai.";
+
+const char kModelVersionParam[] = "model_version";
 
 // Eagerly initializes other downloadable APIs when any session type is created.
 BASE_FEATURE(kBuiltInAIEagerInit, base::FEATURE_ENABLED_BY_DEFAULT);
 
 blink::mojom::ModelAvailabilityCheckResult
-ConvertOnDeviceModelEligibilityReasonToModelAvailabilityCheckResult(
-    optimization_guide::OnDeviceModelEligibilityReason
-        on_device_model_eligibility_reason) {
-  auto availability = optimization_guide::AvailabilityFromEligibilityReason(
-      on_device_model_eligibility_reason);
-  if (availability ==
-      optimization_guide::mojom::ModelUnavailableReason::kPendingAssets) {
-    return blink::mojom::ModelAvailabilityCheckResult::kDownloading;
-  }
-  if (availability ==
-      optimization_guide::mojom::ModelUnavailableReason::kPendingUsage) {
-    return blink::mojom::ModelAvailabilityCheckResult::kDownloadable;
+ConvertModelNotSupportedReasonToModelAvailabilityCheckResult(
+    std::optional<optimization_guide::mojom::ModelNotSupportedDetailedReason>
+        reason) {
+  if (!reason.has_value()) {
+    return blink::mojom::ModelAvailabilityCheckResult::kUnavailableUnknown;
   }
 
-  switch (on_device_model_eligibility_reason) {
-    case optimization_guide::OnDeviceModelEligibilityReason::kUnknown:
-      return blink::mojom::ModelAvailabilityCheckResult::kUnavailableUnknown;
-    case optimization_guide::OnDeviceModelEligibilityReason::kFeatureNotEnabled:
+  switch (reason.value()) {
+    case optimization_guide::mojom::ModelNotSupportedDetailedReason::
+        kFeatureNotEnabled:
       return blink::mojom::ModelAvailabilityCheckResult::
           kUnavailableFeatureNotEnabled;
-    case optimization_guide::OnDeviceModelEligibilityReason::
-        kConfigNotAvailableForFeature:
-      return blink::mojom::ModelAvailabilityCheckResult::
-          kUnavailableConfigNotAvailableForFeature;
-    case optimization_guide::OnDeviceModelEligibilityReason::kGpuBlocked:
+    case optimization_guide::mojom::ModelNotSupportedDetailedReason::
+        kGpuBlocked:
       return blink::mojom::ModelAvailabilityCheckResult::kUnavailableGpuBlocked;
-    case optimization_guide::OnDeviceModelEligibilityReason::
+    case optimization_guide::mojom::ModelNotSupportedDetailedReason::
         kTooManyRecentCrashes:
       return blink::mojom::ModelAvailabilityCheckResult::
           kUnavailableTooManyRecentCrashes;
-    case optimization_guide::OnDeviceModelEligibilityReason::
-        kSafetyModelNotAvailable:
-      return blink::mojom::ModelAvailabilityCheckResult::
-          kUnavailableSafetyModelNotAvailable;
-    case optimization_guide::OnDeviceModelEligibilityReason::
+    case optimization_guide::mojom::ModelNotSupportedDetailedReason::
         kSafetyConfigNotAvailableForFeature:
       return blink::mojom::ModelAvailabilityCheckResult::
           kUnavailableSafetyConfigNotAvailableForFeature;
-    case optimization_guide::OnDeviceModelEligibilityReason::
-        kLanguageDetectionModelNotAvailable:
-      return blink::mojom::ModelAvailabilityCheckResult::
-          kUnavailableLanguageDetectionModelNotAvailable;
-    case optimization_guide::OnDeviceModelEligibilityReason::
+    case optimization_guide::mojom::ModelNotSupportedDetailedReason::
         kFeatureExecutionNotEnabled:
       return blink::mojom::ModelAvailabilityCheckResult::
           kUnavailableFeatureExecutionNotEnabled;
-    case optimization_guide::OnDeviceModelEligibilityReason::
-        kModelAdaptationNotAvailable:
-      return blink::mojom::ModelAvailabilityCheckResult::
-          kUnavailableModelAdaptationNotAvailable;
-    case optimization_guide::OnDeviceModelEligibilityReason::kModelNotEligible:
-      return blink::mojom::ModelAvailabilityCheckResult::
-          kUnavailableModelNotEligible;
-    case optimization_guide::OnDeviceModelEligibilityReason::kValidationPending:
-      return blink::mojom::ModelAvailabilityCheckResult::
-          kUnavailableValidationPending;
-    case optimization_guide::OnDeviceModelEligibilityReason::kValidationFailed:
+    case optimization_guide::mojom::ModelNotSupportedDetailedReason::
+        kValidationFailed:
       return blink::mojom::ModelAvailabilityCheckResult::
           kUnavailableValidationFailed;
-    case optimization_guide::OnDeviceModelEligibilityReason::
+    case optimization_guide::mojom::ModelNotSupportedDetailedReason::
+        kModelNotEligible:
+      return blink::mojom::ModelAvailabilityCheckResult::
+          kUnavailableModelNotEligible;
+    case optimization_guide::mojom::ModelNotSupportedDetailedReason::
         kInsufficientDiskSpace:
       return blink::mojom::ModelAvailabilityCheckResult::
           kUnavailableInsufficientDiskSpace;
-    case optimization_guide::OnDeviceModelEligibilityReason::
-        kModelToBeInstalled:
-    case optimization_guide::OnDeviceModelEligibilityReason::
-        kNoOnDeviceFeatureUsed:
-      // Shouldn't reach here since it's handled by checking `availability`.
-      NOTREACHED();
-    case optimization_guide::OnDeviceModelEligibilityReason::
-        kDeprecatedModelNotAvailable:
-    case optimization_guide::OnDeviceModelEligibilityReason::kSuccess:
-      NOTREACHED();
+    case optimization_guide::mojom::ModelNotSupportedDetailedReason::
+        kInsufficientDiskSpaceForCaches:
+      return blink::mojom::ModelAvailabilityCheckResult::
+          kUnavailableInsufficientDiskSpaceForCaches;
+    case optimization_guide::mojom::ModelNotSupportedDetailedReason::
+        kModelAdaptationNotAvailable:
+      return blink::mojom::ModelAvailabilityCheckResult::
+          kUnavailableModelAdaptationNotAvailable;
   }
+
   NOTREACHED();
 }
 
-// Get the capabilities specified from the expected input or output types.
-on_device_model::Capabilities GetExpectedCapabilities(
-    const std::optional<std::vector<blink::mojom::AILanguageModelExpectedPtr>>&
-        expected_vector) {
+blink::mojom::ModelAvailabilityCheckResult
+ConvertModelEligibilityReasonToModelAvailabilityCheckResult(
+    std::optional<optimization_guide::mojom::ModelUnavailableReason> reason,
+    std::optional<optimization_guide::mojom::ModelNotSupportedDetailedReason>
+        detailed_reason) {
+  if (!reason.has_value()) {
+    return blink::mojom::ModelAvailabilityCheckResult::kAvailable;
+  }
+
+  switch (reason.value()) {
+    case optimization_guide::mojom::ModelUnavailableReason::kUnknown:
+      return blink::mojom::ModelAvailabilityCheckResult::kUnavailableUnknown;
+    case optimization_guide::mojom::ModelUnavailableReason::kPendingAssets:
+      return blink::mojom::ModelAvailabilityCheckResult::kDownloading;
+    case optimization_guide::mojom::ModelUnavailableReason::kPendingUsage:
+      return blink::mojom::ModelAvailabilityCheckResult::kDownloadable;
+    case optimization_guide::mojom::ModelUnavailableReason::kNotSupported:
+      return ConvertModelNotSupportedReasonToModelAvailabilityCheckResult(
+          detailed_reason);
+  }
+
+  NOTREACHED();
+}
+
+// Checks if capabilities contain image or audio input (multimodal
+// capabilities).
+bool HasMultimodalInputCapabilities(
+    const on_device_model::Capabilities& capabilities) {
+  return capabilities.Has(on_device_model::CapabilityFlags::kImageInput) ||
+         capabilities.Has(on_device_model::CapabilityFlags::kAudioInput);
+}
+
+// Checks if the expected outputs contain any invalid types.
+// Models can generate text and tool calls, but not images, audio, or tool
+// responses.
+bool HasInvalidOutputTypes(
+    base::optional_ref<
+        const std::vector<blink::mojom::AILanguageModelExpectedPtr>>
+        expected_outputs) {
+  if (!expected_outputs.has_value()) {
+    return false;
+  }
+  for (const auto& expected_entry : expected_outputs.value()) {
+    switch (expected_entry->type) {
+      case blink::mojom::AILanguageModelPromptType::kText:
+      case blink::mojom::AILanguageModelPromptType::kToolCall:
+        // Valid output types.
+        break;
+      case blink::mojom::AILanguageModelPromptType::kImage:
+      case blink::mojom::AILanguageModelPromptType::kAudio:
+      case blink::mojom::AILanguageModelPromptType::kToolResponse:
+        // Invalid output types - models don't generate these.
+        return true;
+    }
+  }
+  return false;
+}
+
+on_device_model::Capabilities GetExpectedInputCapabilities(
+    base::optional_ref<
+        const std::vector<blink::mojom::AILanguageModelExpectedPtr>>
+        expected_inputs) {
   on_device_model::Capabilities capabilities;
-  if (expected_vector) {
-    for (const auto& expected_entry : expected_vector.value()) {
+  if (expected_inputs.has_value()) {
+    for (const auto& expected_entry : expected_inputs.value()) {
       switch (expected_entry->type) {
         case blink::mojom::AILanguageModelPromptType::kText:
           // Text capabilities are included by default.
@@ -183,7 +270,8 @@ on_device_model::Capabilities GetExpectedCapabilities(
           break;
         case blink::mojom::AILanguageModelPromptType::kToolCall:
         case blink::mojom::AILanguageModelPromptType::kToolResponse:
-          // TODO(crbug.com/422803232): Implement tool capabilities.
+          // Tool use capability is signaled by the presence of tool
+          // declarations, not by expected input/output types.
           break;
       }
     }
@@ -226,6 +314,136 @@ void Insert(LanguageSet& set, const std::vector<AILanguageCodePtr>& languages) {
   for (const AILanguageCodePtr& language : languages) {
     Insert(set, language);
   }
+}
+
+// Returns the use case name based on the `model_version` param from the
+// `experimental_use_cases` field of the config.
+template <typename FeatureConfigProto>
+std::optional<std::string> GetExperimentalUseCaseByModelVersion(
+    const FeatureConfigProto& feature_config) {
+  if (base::FeatureList::IsEnabled(kAIApiFoundationalModel)) {
+    std::string model_version = base::GetFieldTrialParamValueByFeature(
+        kAIApiFoundationalModel, kModelVersionParam);
+    auto it = feature_config.experimental_use_cases().find(model_version);
+    if (it != feature_config.experimental_use_cases().end()) {
+      return it->second;
+    }
+  }
+  return std::nullopt;
+}
+
+template <typename FeatureConfigProto>
+std::optional<FeatureConfigProto> ParseFeatureConfig(
+    const std::optional<mojo_base::ProtoWrapper>& wrapper) {
+  if (!wrapper.has_value()) {
+    return std::nullopt;
+  }
+  auto any_config = wrapper->As<optimization_guide::proto::Any>();
+  if (!any_config.has_value()) {
+    return std::nullopt;
+  }
+
+  FeatureConfigProto feature_config;
+  if (!feature_config.ParseFromString(any_config->value())) {
+    return std::nullopt;
+  }
+
+  return feature_config;
+}
+
+template <typename FeatureConfigProto>
+std::optional<std::string> GetUseCaseFromFeatureConfig(
+    const std::optional<mojo_base::ProtoWrapper>& wrapper) {
+  auto feature_config = ParseFeatureConfig<FeatureConfigProto>(wrapper);
+  if (!feature_config) {
+    return std::nullopt;
+  }
+
+  if (std::optional<std::string> experimental_use_case =
+          GetExperimentalUseCaseByModelVersion(*feature_config)) {
+    return experimental_use_case;
+  }
+
+  return feature_config->default_use_case();
+}
+
+// Creates a session for a feature by determining the correct model use case
+// (e.g. default, performance preference, or experimental use case) via the
+// provided `UseCaseResolver` and the feature configuration.
+void CreateSessionWithConfigAndResolver(
+    optimization_guide::ModelBrokerClient* broker_client,
+    mojo::PendingRemote<on_device_model::mojom::DownloadObserver> monitor,
+    base::OnceCallback<
+        void(std::unique_ptr<optimization_guide::OnDeviceSession>)> callback,
+    AIManager::UseCaseResolver resolver,
+    optimization_guide::SessionConfigParams config_params,
+    std::optional<mojo_base::ProtoWrapper> wrapper) {
+  std::optional<std::string> use_case = std::move(resolver).Run(wrapper);
+
+  if (!use_case.has_value() || use_case->empty()) {
+    std::move(callback).Run(nullptr);
+    return;
+  }
+
+  if (monitor) {
+    broker_client->AddModelDownloadProgressObserver(*use_case,
+                                                    std::move(monitor));
+  }
+
+  broker_client->CreateSession(*use_case, std::move(config_params),
+                               std::move(callback));
+}
+
+// Convenience template that creates a session using the default use case
+// resolution logic derived from `FeatureConfigProto`.
+template <typename FeatureConfigProto>
+void CreateSessionWithConfig(
+    optimization_guide::ModelBrokerClient* broker_client,
+    mojo::PendingRemote<on_device_model::mojom::DownloadObserver> monitor,
+    base::OnceCallback<
+        void(std::unique_ptr<optimization_guide::OnDeviceSession>)> callback,
+    std::optional<mojo_base::ProtoWrapper> wrapper) {
+  CreateSessionWithConfigAndResolver(
+      broker_client, std::move(monitor), std::move(callback),
+      base::BindOnce(&GetUseCaseFromFeatureConfig<FeatureConfigProto>),
+      ::optimization_guide::SessionConfigParams{}, std::move(wrapper));
+}
+
+void RequestAssetsAndWaitForClient(
+    optimization_guide::ModelBrokerClient* broker_client,
+    const std::string& use_case,
+    mojo::PendingRemote<on_device_model::mojom::DownloadObserver> monitor,
+    base::OnceCallback<void(base::WeakPtr<optimization_guide::ModelClient>)>
+        callback) {
+  if (monitor) {
+    broker_client->AddModelDownloadProgressObserver(use_case,
+                                                    std::move(monitor));
+  }
+
+  broker_client->RequestAssetsFor(use_case);
+  broker_client->GetSubscriber(use_case).WaitForClient(std::move(callback));
+}
+
+// Request assets and wait for the model broker client to become
+// available by reading the use case from the use case config provided by the
+// model broker.
+template <typename FeatureConfigProto>
+void RequestAssetsAndWaitForClientWithConfig(
+    optimization_guide::ModelBrokerClient* broker_client,
+    mojo::PendingRemote<on_device_model::mojom::DownloadObserver> monitor,
+    base::OnceCallback<void(base::WeakPtr<optimization_guide::ModelClient>)>
+        callback,
+    std::optional<mojo_base::ProtoWrapper> wrapper) {
+  std::optional<std::string> use_case =
+      GetUseCaseFromFeatureConfig<FeatureConfigProto>(wrapper);
+
+  if (!use_case.has_value() || use_case->empty()) {
+    std::move(callback).Run(nullptr);
+    return;
+  }
+
+  RequestAssetsAndWaitForClient(broker_client, *use_case, std::move(monitor),
+                                std::move(callback));
 }
 
 template <typename OptionsPtr>
@@ -275,17 +493,30 @@ LanguageSet GetLanguages(
   return languages;
 }
 
+template <typename Range>
 bool AreLanguagesEnabled(
-    const LanguageSet& requested,
+    const Range& requested,
     const std::optional<base::flat_set<std::string>>& enabled) {
   // If `enabled` is nullopt, then all languages are considered available.
   if (!enabled) {
     return true;
   }
-  return std::ranges::all_of(requested, [&](const AILanguageCodePtr& lang) {
+  return std::ranges::all_of(requested, [&](const auto& lang) {
     return enabled->contains(language::ExtractBaseLanguage(lang->code));
   });
 }
+
+#if !BUILDFLAG(IS_ANDROID)
+template <>
+LanguageSet GetLanguages(
+    const blink::mojom::AIDecisionModelCreateOptionsPtr& options) {
+  LanguageSet languages;
+  if (options && options->expected_input_languages.has_value()) {
+    Insert(languages, options->expected_input_languages.value());
+  }
+  return languages;
+}
+#endif
 
 // Returns whether an output language was specified or initialized here using an
 // inferred language, i.e. when all input languages use the same base language.
@@ -332,7 +563,245 @@ bool CheckAndFixOutputLanguage(
   return false;
 }
 
+#if !BUILDFLAG(IS_ANDROID)
+// The Decisions API has no output language.
+template <>
+bool CheckAndFixOutputLanguage(
+    blink::mojom::AIDecisionModelCreateOptionsPtr& options,
+    const LanguageSet& languages) {
+  return true;
+}
+#endif
+
+bool IsLanguageInSet(const blink::mojom::AILanguageCodePtr& language,
+                     const base::flat_set<std::string>& set) {
+  return language &&
+         set.contains(language::ExtractBaseLanguage(language->code));
+}
+
+// Checks if the provided options satisfy the requirements for the 'speed'
+// performance preference:
+// 1. Languages must be supported for speed preference.
+// 2. Type must be TLDR or KeyPoints. 3. Length must be short or medium.
+// 4. `shared_context` must not be specified.
+// TODO(crbug.com/508631503): In the long term, model configs should express
+// the subset of supported options, and this matching code should be more
+// generalized.
+enum class SpeedPreferenceIncompatibilityReason {
+  kOutputLanguageNotSupported,
+  kInputLanguageNotSupported,
+  kContextLanguageNotSupported,
+  kSharedContextNotSupported,
+  kTypeNotSupported,
+  kLengthNotSupported,
+  kManifestBrokerDisabled,
+};
+
+base::expected<void, SpeedPreferenceIncompatibilityReason>
+IsSpeedPreferenceCompatible(
+    const blink::mojom::AISummarizerCreateOptionsPtr& options) {
+  if (!base::FeatureList::IsEnabled(
+          optimization_guide::kOptimizationGuideManifestBroker)) {
+    return base::unexpected(
+        SpeedPreferenceIncompatibilityReason::kManifestBrokerDisabled);
+  }
+
+  auto supported_langs =
+      AISummarizer::GetSupportedLanguagesForSpeedPreference();
+
+  if (options->output_language &&
+      !IsLanguageInSet(options->output_language, supported_langs)) {
+    return base::unexpected(
+        SpeedPreferenceIncompatibilityReason::kOutputLanguageNotSupported);
+  }
+  if (!AreLanguagesEnabled(options->expected_input_languages,
+                           supported_langs)) {
+    return base::unexpected(
+        SpeedPreferenceIncompatibilityReason::kInputLanguageNotSupported);
+  }
+  if (!AreLanguagesEnabled(options->expected_context_languages,
+                           supported_langs)) {
+    return base::unexpected(
+        SpeedPreferenceIncompatibilityReason::kContextLanguageNotSupported);
+  }
+  if (options->shared_context.has_value() &&
+      !options->shared_context.value().empty()) {
+    return base::unexpected(
+        SpeedPreferenceIncompatibilityReason::kSharedContextNotSupported);
+  }
+
+  if (options->type != blink::mojom::AISummarizerType::kTLDR &&
+      options->type != blink::mojom::AISummarizerType::kKeyPoints) {
+    return base::unexpected(
+        SpeedPreferenceIncompatibilityReason::kTypeNotSupported);
+  }
+
+  if (options->length != blink::mojom::AISummarizerLength::kShort &&
+      options->length != blink::mojom::AISummarizerLength::kMedium) {
+    return base::unexpected(
+        SpeedPreferenceIncompatibilityReason::kLengthNotSupported);
+  }
+
+  return base::ok();
+}
+
+std::optional<std::string> ResolveSummarizerUseCaseName(
+    const blink::mojom::AISummarizerCreateOptionsPtr& options,
+    const std::optional<mojo_base::ProtoWrapper>& config_wrapper) {
+  // Keys used in the preference_use_cases map in the manifest.
+  constexpr char kPreferenceSpeed[] = "speed";
+
+  auto metadata =
+      ParseFeatureConfig<optimization_guide::proto::SummarizerFeatureConfig>(
+          config_wrapper);
+  if (!metadata) {
+    return std::nullopt;
+  }
+
+  std::optional<std::string> use_case =
+      GetExperimentalUseCaseByModelVersion(*metadata).value_or(
+          metadata->default_use_case());
+  if (!options) {
+    return use_case;
+  }
+
+  const char* pref_str = nullptr;
+  switch (options->preference) {
+    case blink::mojom::PerformancePreference::kAuto:
+    case blink::mojom::PerformancePreference::kCapability:
+      return use_case;
+    case blink::mojom::PerformancePreference::kSpeed:
+      pref_str = kPreferenceSpeed;
+      break;
+  }
+
+  auto it = metadata->preference_use_cases().find(pref_str);
+  if (it != metadata->preference_use_cases().end()) {
+    return it->second;
+  }
+  VLOG(1) << "Manifest missing preference use case mapping for: " << pref_str;
+  return std::nullopt;
+}
+
+void CheckAndLogEligibility(
+    content::BrowserContext* browser_context,
+    optimization_guide::mojom::OnDeviceFeature feature) {
+  auto* service = OptimizationGuideKeyedServiceFactory::GetForProfile(
+      Profile::FromBrowserContext(browser_context));
+  if (service) {
+    base::UmaHistogramEnumeration(
+        base::StrCat(
+            {"OptimizationGuide.ModelExecution.OnDeviceModelEligibilityReason.",
+             optimization_guide::GetVariantName(feature)}),
+        service->GetOnDeviceModelEligibility(feature));
+  }
+}
+
+template <typename OptionsPtr>
+uint32_t GetInputContextLimit(
+    const OptionsPtr& options,
+    const optimization_guide::OnDeviceSession* session = nullptr) {
+  if (session && session->GetTokenLimits().max_execute_tokens > 0) {
+    return session->GetTokenLimits().max_execute_tokens;
+  }
+  if constexpr (std::is_same_v<OptionsPtr,
+                               blink::mojom::AISummarizerCreateOptionsPtr>) {
+    return AISummarizer::GetInputContextLimit(options);
+  }
+  if constexpr (std::is_same_v<OptionsPtr,
+                               blink::mojom::AIProofreaderCreateOptionsPtr>) {
+    return AIProofreader::GetInputContextLimit(options);
+  }
+  return blink::mojom::kWritingAssistanceMaxInputTokenSize;
+}
+
+std::string_view AILanguageModelSamplingModeToString(
+    blink::mojom::AILanguageModelSamplingMode sampling_mode) {
+  switch (sampling_mode) {
+    case blink::mojom::AILanguageModelSamplingMode::kMostPredictable:
+      return "most-predictable";
+    case blink::mojom::AILanguageModelSamplingMode::kPredictable:
+      return "predictable";
+    case blink::mojom::AILanguageModelSamplingMode::kSlightlyPredictable:
+      return "slightly-predictable";
+    case blink::mojom::AILanguageModelSamplingMode::kBalanced:
+      return "balanced";
+    case blink::mojom::AILanguageModelSamplingMode::kSlightlyCreative:
+      return "slightly-creative";
+    case blink::mojom::AILanguageModelSamplingMode::kCreative:
+      return "creative";
+    case blink::mojom::AILanguageModelSamplingMode::kMostCreative:
+      return "most-creative";
+  }
+  NOTREACHED();
+}
+
+#if !BUILDFLAG(IS_ANDROID)
+std::string GetLayaUseCase(AIManager::DecisionModelBackend backend) {
+  using Backend = AIManager::DecisionModelBackend;
+  switch (backend) {
+    case Backend::kLayaEnWint8:
+      return "laya_en_wint8";
+    case Backend::kLayaMlWint8:
+      return "laya_ml_wint8";
+    case Backend::kEmbeddingGemmaV1:
+    case Backend::kLanguageModel:
+      NOTREACHED();
+  }
+}
+
+// Only the manifest broker resolves the Prompt API's model from its feature
+// config. Also requires the CPU backend as a temporary workaround for GPU
+// backend scoring issues: on GPU, scoring options back to back on session
+// clones can return wrong scores or crash the model service. Since `AIManager`
+// cannot inspect which backend a model uses, requiring
+// `kOnDeviceModelForceCpuBackend` also makes the API unavailable on devices
+// that would already run the model on CPU by default.
+// TODO(crbug.com/571218294): Stop requiring `kOnDeviceModelForceCpuBackend`
+// once scoring works on GPU, or check the loaded model's backend once it is
+// exposed.
+bool AreLanguageModelDecisionModelFeaturesEnabled() {
+  return base::FeatureList::IsEnabled(
+             optimization_guide::kOptimizationGuideManifestBroker) &&
+         base::FeatureList::IsEnabled(
+             on_device_model::features::kOnDeviceModelForceCpuBackend);
+}
+
+// Returns backends enabled by `backend` (`"*"` or `,`-separated names; use
+// `%2C` on `--enable-features`); the first enabled backend is the default.
+std::vector<AIManager::DecisionModelBackend> GetEnabledDecisionModelBackends() {
+  using Backend = AIManager::DecisionModelBackend;
+  static constexpr std::pair<std::string_view, Backend> kBackends[] = {
+      {"embedding_gemma_v1", Backend::kEmbeddingGemmaV1},
+      {"language_model", Backend::kLanguageModel},
+      {"laya_en_wint8", Backend::kLayaEnWint8},
+      {"laya_ml_wint8", Backend::kLayaMlWint8},
+  };
+  const base::FeatureParam<std::string> kBackend{
+      &blink::features::kAIDecisionModelAPI, "backend", "*"};
+  std::vector<Backend> enabled;
+  for (const std::string& token :
+       base::SplitString(kBackend.Get(), ",", base::TRIM_WHITESPACE,
+                         base::SPLIT_WANT_NONEMPTY)) {
+    for (const auto& [name, backend] : kBackends) {
+      if ((token == "*" || token == name) &&
+          (backend != Backend::kLanguageModel ||
+           AreLanguageModelDecisionModelFeaturesEnabled()) &&
+          !std::ranges::contains(enabled, backend)) {
+        enabled.push_back(backend);
+      }
+    }
+  }
+  return enabled;
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
+
 }  // namespace
+
+// Feature flag for enabling foundational models in the AI API, requires the
+// field param kModelVersionParam to specify the model version. Example:
+// --enable-features=AIApiFoundationalModel:model_version/v4
+BASE_FEATURE(kAIApiFoundationalModel, base::FEATURE_DISABLED_BY_DEFAULT);
 
 AIManager::AIManager(content::BrowserContext* browser_context,
                      content::RenderFrameHost* rfh)
@@ -346,42 +815,74 @@ AIManager::AIManager(content::BrowserContext* browser_context,
       Profile::FromBrowserContext(browser_context_));
   if (service) {
     model_broker_client_ = service->CreateModelBrokerClient();
+    profile_has_optimization_guide_keyed_service_ = true;
   }
 }
 
 AIManager::~AIManager() = default;
-
-bool AIManager::IsBuiltInAIAPIsEnabledByPolicy() {
-  PrefService* prefs =
-      Profile::FromBrowserContext(browser_context_)->GetPrefs();
-  return !prefs->HasPrefPath(policy::policy_prefs::kBuiltInAIAPIsEnabled) ||
-         prefs->GetBoolean(policy::policy_prefs::kBuiltInAIAPIsEnabled);
-}
 
 void AIManager::AddReceiver(
     mojo::PendingReceiver<blink::mojom::AIManager> receiver) {
   receivers_.Add(this, std::move(receiver));
 }
 
+bool AIManager::IsPromptApiEnabled() const {
+  if (base::FeatureList::IsEnabled(blink::features::kAIPromptAPI)) {
+    return true;
+  }
+  if (base::FeatureList::IsEnabled(
+          blink::features::kAIPromptAPIMultimodalInput)) {
+    return true;
+  }
+  return false;
+}
+
 void AIManager::CanCreateLanguageModel(
     blink::mojom::AILanguageModelCreateOptionsPtr options,
     CanCreateLanguageModelCallback callback) {
-  if (!IsBuiltInAIAPIsEnabledByPolicy()) {
+  if (!IsPromptApiEnabled()) {
     std::move(callback).Run(blink::mojom::ModelAvailabilityCheckResult::
-                                kUnavailableEnterprisePolicyDisabled);
+                                kUnavailableFeatureNotEnabled);
+    return;
+  }
+  if (IsPermissionsPolicyBlocked(
+          network::mojom::PermissionsPolicyFeature::kLanguageModel)) {
+    receivers_.ReportBadMessage("Permissions policy disabled");
+    return;
+  }
+  if (auto pref_blocked_result = GetPrefBlockedResult()) {
+    std::move(callback).Run(*pref_blocked_result);
     return;
   }
 
   on_device_model::Capabilities input_capabilities;
   if (options) {
-    input_capabilities = GetExpectedCapabilities(options->expected_inputs);
-    if (!GetExpectedCapabilities(options->expected_outputs).empty() ||
-        (!input_capabilities.empty() &&
-         !base::FeatureList::IsEnabled(
-             blink::features::kAIPromptAPIMultimodalInput))) {
+    input_capabilities = GetExpectedInputCapabilities(options->expected_inputs);
+    // Check if outputs request invalid types (image/audio/tool response).
+    // Models can generate text and tool calls, but not multimodal content or
+    // tool responses.
+    if (HasInvalidOutputTypes(options->expected_outputs)) {
       std::move(callback).Run(blink::mojom::ModelAvailabilityCheckResult::
                                   kUnavailableModelAdaptationNotAvailable);
       return;
+    }
+    // Check if multimodal input (image/audio) is used without the feature flag.
+    if (HasMultimodalInputCapabilities(input_capabilities) &&
+        !base::FeatureList::IsEnabled(
+            blink::features::kAIPromptAPIMultimodalInput)) {
+      std::move(callback).Run(blink::mojom::ModelAvailabilityCheckResult::
+                                  kUnavailableModelAdaptationNotAvailable);
+      return;
+    }
+    // Tool use capability is signaled by the presence of tool declarations.
+    if (options->tools.has_value() && !options->tools->empty()) {
+      // Check if tool declarations are used without the feature flag.
+      if (!base::FeatureList::IsEnabled(blink::features::kAIPromptAPIToolUse)) {
+        std::move(callback).Run(blink::mojom::ModelAvailabilityCheckResult::
+                                    kUnavailableModelAdaptationNotAvailable);
+        return;
+      }
+      input_capabilities.Put(on_device_model::CapabilityFlags::kToolUse);
     }
   }
 
@@ -394,26 +895,42 @@ void AIManager::CanCreateLanguageModel(
     return;
   }
 
-  CanCreateSession(optimization_guide::mojom::OnDeviceFeature::kPromptApi,
-                   input_capabilities, std::move(callback));
+  if (base::FeatureList::IsEnabled(
+          optimization_guide::kOptimizationGuideManifestBroker)) {
+    CanCreateSessionWithConfig<
+        optimization_guide::proto::PromptApiFeatureConfig>(
+        optimization_guide::mojom::OnDeviceFeature::kPromptApi,
+        input_capabilities, std::move(callback));
+  } else {
+    CanCreateSession(optimization_guide::mojom::OnDeviceFeature::kPromptApi,
+                     input_capabilities, std::move(callback));
+  }
 }
 
 void AIManager::CreateLanguageModel(
     mojo::PendingRemote<blink::mojom::AIManagerCreateLanguageModelClient>
         client,
-    blink::mojom::AILanguageModelCreateOptionsPtr options) {
+    blink::mojom::AILanguageModelCreateOptionsPtr options,
+    mojo::PendingRemote<on_device_model::mojom::DownloadObserver> monitor) {
   CHECK(options);
+  if (!IsPromptApiEnabled()) {
+    receivers_.ReportBadMessage("Feature not enabled");
+    return;
+  }
+  if (IsBlocked(network::mojom::PermissionsPolicyFeature::kLanguageModel)) {
+    receivers_.ReportBadMessage("Policy or user setting disabled");
+    return;
+  }
   if (!CheckAndFixLanguages(
           options, "LanguageModel",
           AILanguageModel::GetEnabledLanguageBaseCodes(),
           AILanguageModel::GetDefaultSupportedLanguageBaseCodes())) {
-    mojo::Remote<blink::mojom::AIManagerCreateLanguageModelClient>
-        client_remote(std::move(client));
-    on_device_ai::SendClientRemoteError(
-        client_remote,
-        blink::mojom::AIManagerCreateClientError::kUnsupportedLanguage);
+    receivers_.ReportBadMessage("Unsupported language options");
     return;
   }
+
+  CheckAndLogEligibility(
+      browser_context_, optimization_guide::mojom::OnDeviceFeature::kPromptApi);
 
   if (!model_broker_client_) {
     mojo::Remote<blink::mojom::AIManagerCreateLanguageModelClient>
@@ -423,13 +940,27 @@ void AIManager::CreateLanguageModel(
         blink::mojom::AIManagerCreateClientError::kUnableToCreateSession);
     return;
   }
-  model_broker_client_->RequestAssetsFor(
-      optimization_guide::mojom::OnDeviceFeature::kPromptApi);
-  model_broker_client_
-      ->GetSubscriber(optimization_guide::mojom::OnDeviceFeature::kPromptApi)
-      .WaitForClient(base::BindOnce(&AIManager::CreateLanguageModelInternal,
-                                    weak_factory_.GetWeakPtr(),
-                                    std::move(client), std::move(options)));
+
+  if (base::FeatureList::IsEnabled(
+          optimization_guide::kOptimizationGuideManifestBroker)) {
+    model_broker_client_->GetConfig(
+        optimization_guide::mojom::OnDeviceFeature::kPromptApi,
+        base::BindOnce(&RequestAssetsAndWaitForClientWithConfig<
+                           optimization_guide::proto::PromptApiFeatureConfig>,
+                       model_broker_client_.get(), std::move(monitor),
+                       base::BindOnce(&AIManager::CreateLanguageModelInternal,
+                                      weak_factory_.GetWeakPtr(),
+                                      std::move(client), std::move(options))));
+  } else {
+    RequestAssetsAndWaitForClient(
+        model_broker_client_.get(),
+        optimization_guide::ToUseCaseName(
+            optimization_guide::mojom::OnDeviceFeature::kPromptApi),
+        std::move(monitor),
+        base::BindOnce(&AIManager::CreateLanguageModelInternal,
+                       weak_factory_.GetWeakPtr(), std::move(client),
+                       std::move(options)));
+  }
 }
 
 void AIManager::CreateLanguageModelInternal(
@@ -447,32 +978,116 @@ void AIManager::CreateLanguageModelInternal(
   }
 
   blink::mojom::AILanguageModelParamsPtr language_model_params =
-      GetLanguageModelParams();
+      GetLanguageModelParams(model_client.get());
   blink::mojom::AILanguageModelSamplingParamsPtr sampling_params =
       std::move(options->sampling_params);
   auto params = on_device_model::mojom::SessionParams::New();
-  if (sampling_params) {
-    params->top_k = std::min(std::max(kMinTopK, sampling_params->top_k),
-                             language_model_params->max_sampling_params->top_k);
-    params->temperature =
-        std::min(std::max(kMinTemperature, sampling_params->temperature),
-                 language_model_params->max_sampling_params->temperature);
+
+  // Get sampling mode params values from model metadata, or use fallbacks.
+  if (options->sampling_mode.has_value()) {
+    switch (options->sampling_mode.value()) {
+      case blink::mojom::AILanguageModelSamplingMode::kMostPredictable:
+        params->temperature = kMostPredictableTemperature;
+        params->top_k = kMostPredictableTopK;
+        break;
+      case blink::mojom::AILanguageModelSamplingMode::kPredictable:
+        params->temperature = kPredictableTemperature;
+        params->top_k = kPredictableTopK;
+        break;
+      case blink::mojom::AILanguageModelSamplingMode::kSlightlyPredictable:
+        params->temperature = kSlightlyPredictableTemperature;
+        params->top_k = kSlightlyPredictableTopK;
+        break;
+      case blink::mojom::AILanguageModelSamplingMode::kBalanced:
+        params->temperature = kBalancedTemperature;
+        params->top_k = kBalancedTopK;
+        break;
+      case blink::mojom::AILanguageModelSamplingMode::kSlightlyCreative:
+        params->temperature = kSlightlyCreativeTemperature;
+        params->top_k = kSlightlyCreativeTopK;
+        break;
+      case blink::mojom::AILanguageModelSamplingMode::kCreative:
+        params->temperature = kCreativeTemperature;
+        params->top_k = kCreativeTopK;
+        break;
+      case blink::mojom::AILanguageModelSamplingMode::kMostCreative:
+        params->temperature = kMostCreativeTemperature;
+        params->top_k = kMostCreativeTopK;
+        break;
+    }
+
+    std::string_view mode_str =
+        AILanguageModelSamplingModeToString(options->sampling_mode.value());
+    auto metadata = model_client->GetFeatureMetadata();
+    if (!metadata.has_value()) {
+      VLOG(1)
+          << "Manifest metadata missing when resolving sampling preset for: "
+          << mode_str;
+    } else {
+      auto parsed_metadata = AILanguageModel::ParseMetadata(metadata.value());
+      bool preset_found = false;
+      for (const auto& preset : parsed_metadata.sampling_presets()) {
+        if (preset.name() == mode_str) {
+          preset_found = true;
+          if (preset.has_temperature()) {
+            params->temperature = preset.temperature();
+          } else {
+            VLOG(1) << "Sampling preset '" << mode_str
+                    << "' missing temperature in manifest metadata.";
+          }
+          if (preset.has_top_k()) {
+            params->top_k = preset.top_k();
+          } else {
+            VLOG(1) << "Sampling preset '" << mode_str
+                    << "' missing top_k in manifest metadata.";
+          }
+          break;
+        }
+      }
+      if (!preset_found) {
+        VLOG(1) << "Manifest metadata missing sampling preset for: "
+                << mode_str;
+      }
+    }
+  } else if (sampling_params) {
+    params->temperature = sampling_params->temperature;
+    params->top_k = sampling_params->top_k;
   } else {
-    params->top_k = language_model_params->default_sampling_params->top_k;
     params->temperature =
         language_model_params->default_sampling_params->temperature;
+    params->top_k = language_model_params->default_sampling_params->top_k;
   }
+
+  // Clamp the values against the model's actual capabilities
+  params->top_k = std::min(std::max(kMinTopK, params->top_k),
+                           language_model_params->max_sampling_params->top_k);
+  params->temperature =
+      std::min(std::max(kMinTemperature, params->temperature),
+               language_model_params->max_sampling_params->temperature);
 
   auto* service = OptimizationGuideKeyedServiceFactory::GetForProfile(
       Profile::FromBrowserContext(browser_context_));
-  params->capabilities = GetExpectedCapabilities(options->expected_inputs);
-  on_device_model::Capabilities output_capabilities =
-      GetExpectedCapabilities(options->expected_outputs);
-  if (!params->capabilities.empty() || !output_capabilities.empty()) {
-    if (!output_capabilities.empty() ||
-        !base::FeatureList::IsEnabled(
-            blink::features::kAIPromptAPIMultimodalInput) ||
-        !service->GetOnDeviceCapabilities().HasAll(params->capabilities)) {
+  params->capabilities = GetExpectedInputCapabilities(options->expected_inputs);
+  // Tool use capability is signaled by the presence of tool declarations.
+  if (options->tools.has_value() && !options->tools->empty()) {
+    params->capabilities.Put(on_device_model::CapabilityFlags::kToolUse);
+  }
+  // Check if outputs request invalid types (image/audio/tool response).
+  // Models can generate text and tool calls, but not multimodal content or
+  // tool responses.
+  if (HasInvalidOutputTypes(options->expected_outputs)) {
+    receivers_.ReportBadMessage("Invalid output types");
+    return;
+  }
+  if (!params->capabilities.empty()) {
+    // Check if image/audio/tool input types are used without feature flags, or
+    // the model doesn't support the requested capabilities.
+    if ((HasMultimodalInputCapabilities(params->capabilities) &&
+         !base::FeatureList::IsEnabled(
+             blink::features::kAIPromptAPIMultimodalInput)) ||
+        (params->capabilities.Has(on_device_model::CapabilityFlags::kToolUse) &&
+         !base::FeatureList::IsEnabled(blink::features::kAIPromptAPIToolUse)) ||
+        !model_client->capabilities().HasAll(params->capabilities)) {
       mojo::Remote<blink::mojom::AIManagerCreateLanguageModelClient>
           client_remote(std::move(client));
       on_device_ai::SendClientRemoteError(
@@ -492,7 +1107,12 @@ void AIManager::CreateLanguageModelInternal(
       service->GetOptimizationGuideLogger()
           ? service->GetOptimizationGuideLogger()->GetWeakPtr()
           : nullptr);
-  model->Initialize(std::move(options->initial_prompts), std::move(client));
+  std::vector<blink::mojom::AILanguageModelToolDeclarationPtr> tools;
+  if (options->tools.has_value()) {
+    tools = std::move(options->tools.value());
+  }
+  model->Initialize(std::move(options->initial_prompts), std::move(tools),
+                    std::move(client));
 
   context_bound_object_set_.AddContextBoundObject(std::move(model));
 
@@ -504,9 +1124,18 @@ void AIManager::CreateLanguageModelInternal(
 void AIManager::CanCreateSummarizer(
     blink::mojom::AISummarizerCreateOptionsPtr options,
     CanCreateSummarizerCallback callback) {
-  if (!IsBuiltInAIAPIsEnabledByPolicy()) {
+  if (!base::FeatureList::IsEnabled(blink::features::kAISummarizationAPI)) {
     std::move(callback).Run(blink::mojom::ModelAvailabilityCheckResult::
-                                kUnavailableEnterprisePolicyDisabled);
+                                kUnavailableFeatureNotEnabled);
+    return;
+  }
+  if (IsPermissionsPolicyBlocked(
+          network::mojom::PermissionsPolicyFeature::kSummarizer)) {
+    receivers_.ReportBadMessage("Permissions policy disabled");
+    return;
+  }
+  if (auto pref_blocked_result = GetPrefBlockedResult()) {
+    std::move(callback).Run(*pref_blocked_result);
     return;
   }
   if (!CheckAndFixLanguages(
@@ -517,49 +1146,77 @@ void AIManager::CanCreateSummarizer(
     return;
   }
 
-  // TODO(crbug.com/488092645): Support capability and speed preference for
-  // summarizer. This is currently a No-Op.
   if (options &&
       options->preference == blink::mojom::PerformancePreference::kSpeed) {
-    std::move(callback).Run(blink::mojom::ModelAvailabilityCheckResult::
-                                kUnavailableUnsupportedPerformancePreference);
-    return;
+    if (!base::FeatureList::IsEnabled(
+            blink::features::kAISummarizationPerformancePreference)) {
+      receivers_.ReportBadMessage(
+          "Speed preference requested but feature disabled");
+      return;
+    }
+    auto result = IsSpeedPreferenceCompatible(options);
+    if (!result.has_value()) {
+      std::move(callback).Run(blink::mojom::ModelAvailabilityCheckResult::
+                                  kUnavailableIncompatiblePreferenceOptions);
+      return;
+    }
+    if (options->format == blink::mojom::AISummarizerFormat::kMarkDown) {
+      MaybeLogSpeedPreferenceMarkdownWarning();
+    }
   }
 
-  CanCreateSession(optimization_guide::mojom::OnDeviceFeature::kSummarize,
-                   on_device_model::Capabilities(), std::move(callback));
+  if (base::FeatureList::IsEnabled(
+          optimization_guide::kOptimizationGuideManifestBroker)) {
+    CanCreateSessionWithConfig<
+        optimization_guide::proto::SummarizerFeatureConfig>(
+        optimization_guide::mojom::OnDeviceFeature::kSummarize,
+        on_device_model::Capabilities(), std::move(callback),
+        base::BindOnce(&ResolveSummarizerUseCaseName, std::move(options)));
+  } else {
+    CanCreateSession(optimization_guide::mojom::OnDeviceFeature::kSummarize,
+                     on_device_model::Capabilities(), std::move(callback));
+  }
 }
 
 void AIManager::CreateSummarizer(
     mojo::PendingRemote<blink::mojom::AIManagerCreateSummarizerClient> client,
-    blink::mojom::AISummarizerCreateOptionsPtr options) {
+    blink::mojom::AISummarizerCreateOptionsPtr options,
+    mojo::PendingRemote<on_device_model::mojom::DownloadObserver> monitor) {
+  if (!base::FeatureList::IsEnabled(blink::features::kAISummarizationAPI)) {
+    receivers_.ReportBadMessage("Feature not enabled");
+    return;
+  }
+  if (IsBlocked(network::mojom::PermissionsPolicyFeature::kSummarizer)) {
+    receivers_.ReportBadMessage("Policy or user setting disabled");
+    return;
+  }
   if (!CheckAndFixLanguages(
           options, "Summarizer", AISummarizer::GetEnabledLanguageBaseCodes(),
           AISummarizer::GetDefaultSupportedLanguageBaseCodes())) {
-    mojo::Remote<blink::mojom::AIManagerCreateSummarizerClient> client_remote(
-        std::move(client));
-    on_device_ai::SendClientRemoteError(
-        client_remote,
-        blink::mojom::AIManagerCreateClientError::kUnsupportedLanguage);
+    receivers_.ReportBadMessage("Unsupported language options");
     return;
   }
 
-  // TODO(crbug.com/488092645): Support capability and speed preference for
-  // summarizer. This is currently a No-Op.
-
-  // CanCreateSummarizer should have been called which has already verified
-  // that the preference is supported, but if the renderer is compromised, the
-  // CreateSummarizer mojo function could be called directly with invalid
-  // values.
   if (options &&
       options->preference == blink::mojom::PerformancePreference::kSpeed) {
-    mojo::Remote<blink::mojom::AIManagerCreateSummarizerClient> client_remote(
-        std::move(client));
-    on_device_ai::SendClientRemoteError(
-        client_remote, blink::mojom::AIManagerCreateClientError::
-                           kUnsupportedPerformancePreference);
-    return;
+    if (!base::FeatureList::IsEnabled(
+            blink::features::kAISummarizationPerformancePreference)) {
+      receivers_.ReportBadMessage(
+          "Speed preference requested but feature disabled");
+      return;
+    }
+    auto result = IsSpeedPreferenceCompatible(options);
+    if (!result.has_value()) {
+      receivers_.ReportBadMessage("Incompatible speed preference options");
+      return;
+    }
+    if (options->format == blink::mojom::AISummarizerFormat::kMarkDown) {
+      MaybeLogSpeedPreferenceMarkdownWarning();
+    }
   }
+
+  CheckAndLogEligibility(
+      browser_context_, optimization_guide::mojom::OnDeviceFeature::kSummarize);
 
   if (!model_broker_client_) {
     mojo::Remote<blink::mojom::AIManagerCreateSummarizerClient> client_remote(
@@ -570,32 +1227,94 @@ void AIManager::CreateSummarizer(
     return;
   }
 
-  std::optional<optimization_guide::MultimodalMessage> initial_request;
-  if (options->shared_context.has_value() &&
-      !options->shared_context.value().empty()) {
-    optimization_guide::proto::SummarizeRequest request;
-    request.set_context(options->shared_context.value());
-    initial_request = optimization_guide::MultimodalMessage(request);
+  if (options &&
+      options->preference == blink::mojom::PerformancePreference::kSpeed) {
+    auto* rfh = rfh_.AsRenderFrameHostIfValid();
+    if (rfh) {
+      rfh->AddMessageToConsole(
+          blink::mojom::ConsoleMessageLevel::kWarning,
+          "We're rapidly iterating on the training set for the smaller expert "
+          "model used with the 'speed' preference, and welcome your feedback "
+          "here: https://issues.chromium.org/issues/new?component=1617227");
+    }
   }
+
+  // Clone because `options` is move-only but needed by both
+  // `CreateSummarizerSessionCallback` and the use case resolver.
+  auto options_clone = options ? options.Clone() : nullptr;
   auto callback =
-      base::BindOnce(&AIManager::OnSessionCreated<
-                         AISummarizer, blink::mojom::AISummarizer,
-                         blink::mojom::AIManagerCreateSummarizerClient,
-                         blink::mojom::AISummarizerCreateOptionsPtr>,
-                     weak_factory_.GetWeakPtr(), std::move(options),
-                     std::move(initial_request), std::move(client));
+      CreateSummarizerSessionCallback(std::move(options), std::move(client));
+
+  optimization_guide::SessionConfigParams config_params;
+  if (base::FeatureList::IsEnabled(
+          on_device_model::features::kOnDeviceModelSpeculativeDecoding) &&
+      (!options_clone ||
+       options_clone->preference ==
+           blink::mojom::PerformancePreference::kAuto ||
+       options_clone->preference ==
+           blink::mojom::PerformancePreference::kCapability)) {
+    config_params.sampling_params = optimization_guide::SamplingParams{
+        .top_k = 1,
+        .temperature = 0.0f,
+    };
+  }
+
+  if (base::FeatureList::IsEnabled(
+          optimization_guide::kOptimizationGuideManifestBroker)) {
+    model_broker_client_->GetConfig(
+        optimization_guide::mojom::OnDeviceFeature::kSummarize,
+        base::BindOnce(&CreateSessionWithConfigAndResolver,
+                       model_broker_client_.get(), std::move(monitor),
+                       std::move(callback),
+                       base::BindOnce(&ResolveSummarizerUseCaseName,
+                                      std::move(options_clone)),
+                       std::move(config_params)));
+  } else {
+    if (monitor) {
+      model_broker_client_->AddModelDownloadProgressObserver(
+          optimization_guide::ToUseCaseName(
+              optimization_guide::mojom::OnDeviceFeature::kSummarize),
+          std::move(monitor));
+    }
+    model_broker_client_->CreateSession(
+        optimization_guide::mojom::OnDeviceFeature::kSummarize,
+        std::move(config_params), std::move(callback));
+  }
+}
+
+// Returns a callback to handle session creation for the summarizer.
+base::OnceCallback<void(std::unique_ptr<optimization_guide::OnDeviceSession>)>
+AIManager::CreateSummarizerSessionCallback(
+    blink::mojom::AISummarizerCreateOptionsPtr options,
+    mojo::PendingRemote<blink::mojom::AIManagerCreateSummarizerClient> client) {
+  optimization_guide::MultimodalMessage initial_request =
+      AISummarizer::ToInitialRequest(options);
   tried_init_.insert(optimization_guide::mojom::OnDeviceFeature::kSummarize);
-  model_broker_client_->CreateSession(
-      optimization_guide::mojom::OnDeviceFeature::kSummarize,
-      ::optimization_guide::SessionConfigParams{}, std::move(callback));
+
+  return base::BindOnce(&AIManager::OnSessionCreated<
+                            AISummarizer, blink::mojom::AISummarizer,
+                            blink::mojom::AIManagerCreateSummarizerClient,
+                            blink::mojom::AISummarizerCreateOptionsPtr>,
+                        weak_factory_.GetWeakPtr(), std::move(options),
+                        std::move(initial_request), std::move(client));
 }
 
 void AIManager::CanCreateProofreader(
     blink::mojom::AIProofreaderCreateOptionsPtr options,
     CanCreateProofreaderCallback callback) {
+  if (!base::FeatureList::IsEnabled(blink::features::kAIProofreadingAPI)) {
+    std::move(callback).Run(blink::mojom::ModelAvailabilityCheckResult::
+                                kUnavailableFeatureNotEnabled);
+    return;
+  }
+  // TODO(crbug.com/466425250): Enforce permissions policy.
   // TODO(crbug.com/424673180): Add a warning message when options
   // `includeCorrectionTypes` and `includeCorrectionExplanations` are set to
   // true as those features are not yet supported by the API.
+  if (auto pref_blocked_result = GetPrefBlockedResult()) {
+    std::move(callback).Run(*pref_blocked_result);
+    return;
+  }
   if (!CheckAndFixLanguages(
           options, "Proofreader", AIProofreader::GetEnabledLanguageBaseCodes(),
           AIProofreader::GetDefaultSupportedLanguageBaseCodes())) {
@@ -609,17 +1328,27 @@ void AIManager::CanCreateProofreader(
 
 void AIManager::CreateProofreader(
     mojo::PendingRemote<blink::mojom::AIManagerCreateProofreaderClient> client,
-    blink::mojom::AIProofreaderCreateOptionsPtr options) {
+    blink::mojom::AIProofreaderCreateOptionsPtr options,
+    mojo::PendingRemote<on_device_model::mojom::DownloadObserver> monitor) {
+  if (!base::FeatureList::IsEnabled(blink::features::kAIProofreadingAPI)) {
+    receivers_.ReportBadMessage("Feature not enabled");
+    return;
+  }
+  // TODO(crbug.com/466425250): Enforce permissions policy.
+  if (IsBlocked()) {
+    receivers_.ReportBadMessage("Policy or user setting disabled");
+    return;
+  }
   if (!CheckAndFixLanguages(
           options, "Proofreader", AIProofreader::GetEnabledLanguageBaseCodes(),
           AIProofreader::GetDefaultSupportedLanguageBaseCodes())) {
-    mojo::Remote<blink::mojom::AIManagerCreateProofreaderClient> client_remote(
-        std::move(client));
-    on_device_ai::SendClientRemoteError(
-        client_remote,
-        blink::mojom::AIManagerCreateClientError::kUnsupportedLanguage);
+    receivers_.ReportBadMessage("Unsupported language options");
     return;
   }
+
+  CheckAndLogEligibility(
+      browser_context_,
+      optimization_guide::mojom::OnDeviceFeature::kProofreaderApi);
 
   if (!model_broker_client_) {
     mojo::Remote<blink::mojom::AIManagerCreateProofreaderClient> client_remote(
@@ -628,6 +1357,13 @@ void AIManager::CreateProofreader(
         client_remote,
         blink::mojom::AIManagerCreateClientError::kUnableToCreateSession);
     return;
+  }
+
+  if (monitor) {
+    model_broker_client_->AddModelDownloadProgressObserver(
+        optimization_guide::ToUseCaseName(
+            optimization_guide::mojom::OnDeviceFeature::kProofreaderApi),
+        std::move(monitor));
   }
 
   auto callback =
@@ -644,15 +1380,12 @@ void AIManager::CreateProofreader(
       ::optimization_guide::SessionConfigParams{}, std::move(callback));
 }
 
-blink::mojom::AILanguageModelParamsPtr AIManager::GetLanguageModelParams() {
-  auto* service = OptimizationGuideKeyedServiceFactory::GetForProfile(
-      Profile::FromBrowserContext(browser_context_));
-  if (!service) {
+blink::mojom::AILanguageModelParamsPtr AIManager::GetLanguageModelParams(
+    optimization_guide::ModelClient* model_client) {
+  if (!model_client) {
     return nullptr;
   }
-  auto sampling_params_config = service->GetSamplingParamsConfig(
-      optimization_guide::mojom::OnDeviceFeature::kPromptApi);
-
+  auto sampling_params_config = model_client->GetSamplingParamsConfig();
   if (!sampling_params_config.has_value()) {
     return nullptr;
   }
@@ -670,8 +1403,7 @@ blink::mojom::AILanguageModelParamsPtr AIManager::GetLanguageModelParams() {
       optimization_guide::features::GetOnDeviceModelMaxTopK();
   model_info->max_sampling_params->temperature = kDefaultMaxTemperature;
 
-  auto metadata = service->GetFeatureMetadata(
-      optimization_guide::mojom::OnDeviceFeature::kPromptApi);
+  auto metadata = model_client->GetFeatureMetadata();
   if (metadata.has_value()) {
     auto parsed_metadata = AILanguageModel::ParseMetadata(metadata.value());
     if (parsed_metadata.has_max_sampling_params()) {
@@ -692,14 +1424,32 @@ blink::mojom::AILanguageModelParamsPtr AIManager::GetLanguageModelParams() {
 // This is the method to get the info for AILanguageModel.
 void AIManager::GetLanguageModelParams(
     GetLanguageModelParamsCallback callback) {
-  std::move(callback).Run(GetLanguageModelParams());
+  if (!model_broker_client_) {
+    std::move(callback).Run(nullptr);
+    return;
+  }
+
+  auto& subscriber = model_broker_client_->GetSubscriber(
+      optimization_guide::mojom::OnDeviceFeature::kPromptApi);
+  optimization_guide::ModelClient* client =
+      subscriber.client().has_value() ? &subscriber.client().value() : nullptr;
+  std::move(callback).Run(GetLanguageModelParams(client));
 }
 
 void AIManager::CanCreateWriter(blink::mojom::AIWriterCreateOptionsPtr options,
                                 CanCreateWriterCallback callback) {
-  if (!IsBuiltInAIAPIsEnabledByPolicy()) {
+  if (!base::FeatureList::IsEnabled(blink::features::kAIWriterAPI)) {
     std::move(callback).Run(blink::mojom::ModelAvailabilityCheckResult::
-                                kUnavailableEnterprisePolicyDisabled);
+                                kUnavailableFeatureNotEnabled);
+    return;
+  }
+  if (IsPermissionsPolicyBlocked(
+          network::mojom::PermissionsPolicyFeature::kWriter)) {
+    receivers_.ReportBadMessage("Permissions policy disabled");
+    return;
+  }
+  if (auto pref_blocked_result = GetPrefBlockedResult()) {
+    std::move(callback).Run(*pref_blocked_result);
     return;
   }
   if (!CheckAndFixLanguages(options, "Writer",
@@ -709,24 +1459,42 @@ void AIManager::CanCreateWriter(blink::mojom::AIWriterCreateOptionsPtr options,
                                 kUnavailableUnsupportedLanguage);
     return;
   }
-  CanCreateSession(
-      optimization_guide::mojom::OnDeviceFeature::kWritingAssistanceApi,
-      on_device_model::Capabilities(), std::move(callback));
+
+  if (base::FeatureList::IsEnabled(
+          optimization_guide::kOptimizationGuideManifestBroker)) {
+    CanCreateSessionWithConfig<
+        optimization_guide::proto::WritingAssistanceApiFeatureConfig>(
+        optimization_guide::mojom::OnDeviceFeature::kWritingAssistanceApi,
+        on_device_model::Capabilities(), std::move(callback));
+  } else {
+    CanCreateSession(
+        optimization_guide::mojom::OnDeviceFeature::kWritingAssistanceApi,
+        on_device_model::Capabilities(), std::move(callback));
+  }
 }
 
 void AIManager::CreateWriter(
     mojo::PendingRemote<blink::mojom::AIManagerCreateWriterClient> client,
-    blink::mojom::AIWriterCreateOptionsPtr options) {
+    blink::mojom::AIWriterCreateOptionsPtr options,
+    mojo::PendingRemote<on_device_model::mojom::DownloadObserver> monitor) {
+  if (!base::FeatureList::IsEnabled(blink::features::kAIWriterAPI)) {
+    receivers_.ReportBadMessage("Feature not enabled");
+    return;
+  }
+  if (IsBlocked(network::mojom::PermissionsPolicyFeature::kWriter)) {
+    receivers_.ReportBadMessage("Policy or user setting disabled");
+    return;
+  }
   if (!CheckAndFixLanguages(options, "Writer",
                             AIWriter::GetEnabledLanguageBaseCodes(),
                             AIWriter::GetDefaultSupportedLanguageBaseCodes())) {
-    mojo::Remote<blink::mojom::AIManagerCreateWriterClient> client_remote(
-        std::move(client));
-    on_device_ai::SendClientRemoteError(
-        client_remote,
-        blink::mojom::AIManagerCreateClientError::kUnsupportedLanguage);
+    receivers_.ReportBadMessage("Unsupported language options");
     return;
   }
+
+  CheckAndLogEligibility(
+      browser_context_,
+      optimization_guide::mojom::OnDeviceFeature::kWritingAssistanceApi);
 
   if (!model_broker_client_) {
     mojo::Remote<blink::mojom::AIManagerCreateWriterClient> client_remote(
@@ -737,13 +1505,8 @@ void AIManager::CreateWriter(
     return;
   }
 
-  std::optional<optimization_guide::MultimodalMessage> initial_request;
-  if (options->shared_context.has_value() &&
-      !options->shared_context.value().empty()) {
-    optimization_guide::proto::WritingAssistanceApiRequest request;
-    request.set_shared_context(options->shared_context.value());
-    initial_request = optimization_guide::MultimodalMessage(request);
-  }
+  optimization_guide::MultimodalMessage initial_request =
+      AIWriter::ToInitialRequest(options);
   auto callback = base::BindOnce(
       &AIManager::OnSessionCreated<AIWriter, blink::mojom::AIWriter,
                                    blink::mojom::AIManagerCreateWriterClient,
@@ -752,17 +1515,44 @@ void AIManager::CreateWriter(
       std::move(initial_request), std::move(client));
   tried_init_.insert(
       optimization_guide::mojom::OnDeviceFeature::kWritingAssistanceApi);
-  model_broker_client_->CreateSession(
-      optimization_guide::mojom::OnDeviceFeature::kWritingAssistanceApi,
-      ::optimization_guide::SessionConfigParams{}, std::move(callback));
+  if (base::FeatureList::IsEnabled(
+          optimization_guide::kOptimizationGuideManifestBroker)) {
+    model_broker_client_->GetConfig(
+        optimization_guide::mojom::OnDeviceFeature::kWritingAssistanceApi,
+        base::BindOnce(
+            &CreateSessionWithConfig<
+                optimization_guide::proto::WritingAssistanceApiFeatureConfig>,
+            model_broker_client_.get(), std::move(monitor),
+            std::move(callback)));
+  } else {
+    if (monitor) {
+      model_broker_client_->AddModelDownloadProgressObserver(
+          optimization_guide::ToUseCaseName(
+              optimization_guide::mojom::OnDeviceFeature::
+                  kWritingAssistanceApi),
+          std::move(monitor));
+    }
+    model_broker_client_->CreateSession(
+        optimization_guide::mojom::OnDeviceFeature::kWritingAssistanceApi,
+        ::optimization_guide::SessionConfigParams{}, std::move(callback));
+  }
 }
 
 void AIManager::CanCreateRewriter(
     blink::mojom::AIRewriterCreateOptionsPtr options,
     CanCreateRewriterCallback callback) {
-  if (!IsBuiltInAIAPIsEnabledByPolicy()) {
+  if (!base::FeatureList::IsEnabled(blink::features::kAIRewriterAPI)) {
     std::move(callback).Run(blink::mojom::ModelAvailabilityCheckResult::
-                                kUnavailableEnterprisePolicyDisabled);
+                                kUnavailableFeatureNotEnabled);
+    return;
+  }
+  if (IsPermissionsPolicyBlocked(
+          network::mojom::PermissionsPolicyFeature::kRewriter)) {
+    receivers_.ReportBadMessage("Permissions policy disabled");
+    return;
+  }
+  if (auto pref_blocked_result = GetPrefBlockedResult()) {
+    std::move(callback).Run(*pref_blocked_result);
     return;
   }
   if (!CheckAndFixLanguages(
@@ -772,24 +1562,41 @@ void AIManager::CanCreateRewriter(
                                 kUnavailableUnsupportedLanguage);
     return;
   }
-  CanCreateSession(
-      optimization_guide::mojom::OnDeviceFeature::kWritingAssistanceApi,
-      on_device_model::Capabilities(), std::move(callback));
+  if (base::FeatureList::IsEnabled(
+          optimization_guide::kOptimizationGuideManifestBroker)) {
+    CanCreateSessionWithConfig<
+        optimization_guide::proto::WritingAssistanceApiFeatureConfig>(
+        optimization_guide::mojom::OnDeviceFeature::kWritingAssistanceApi,
+        on_device_model::Capabilities(), std::move(callback));
+  } else {
+    CanCreateSession(
+        optimization_guide::mojom::OnDeviceFeature::kWritingAssistanceApi,
+        on_device_model::Capabilities(), std::move(callback));
+  }
 }
 
 void AIManager::CreateRewriter(
     mojo::PendingRemote<blink::mojom::AIManagerCreateRewriterClient> client,
-    blink::mojom::AIRewriterCreateOptionsPtr options) {
+    blink::mojom::AIRewriterCreateOptionsPtr options,
+    mojo::PendingRemote<on_device_model::mojom::DownloadObserver> monitor) {
+  if (!base::FeatureList::IsEnabled(blink::features::kAIRewriterAPI)) {
+    receivers_.ReportBadMessage("Feature not enabled");
+    return;
+  }
+  if (IsBlocked(network::mojom::PermissionsPolicyFeature::kRewriter)) {
+    receivers_.ReportBadMessage("Policy or user setting disabled");
+    return;
+  }
   if (!CheckAndFixLanguages(
           options, "Rewriter", AIRewriter::GetEnabledLanguageBaseCodes(),
           AIRewriter::GetDefaultSupportedLanguageBaseCodes())) {
-    mojo::Remote<blink::mojom::AIManagerCreateRewriterClient> client_remote(
-        std::move(client));
-    on_device_ai::SendClientRemoteError(
-        client_remote,
-        blink::mojom::AIManagerCreateClientError::kUnsupportedLanguage);
+    receivers_.ReportBadMessage("Unsupported language options");
     return;
   }
+
+  CheckAndLogEligibility(
+      browser_context_,
+      optimization_guide::mojom::OnDeviceFeature::kWritingAssistanceApi);
 
   if (!model_broker_client_) {
     mojo::Remote<blink::mojom::AIManagerCreateRewriterClient> client_remote(
@@ -800,13 +1607,8 @@ void AIManager::CreateRewriter(
     return;
   }
 
-  std::optional<optimization_guide::MultimodalMessage> initial_request;
-  if (options->shared_context.has_value() &&
-      !options->shared_context.value().empty()) {
-    optimization_guide::proto::WritingAssistanceApiRequest request;
-    request.set_shared_context(options->shared_context.value());
-    initial_request = optimization_guide::MultimodalMessage(request);
-  }
+  optimization_guide::MultimodalMessage initial_request =
+      AIRewriter::ToInitialRequest(options);
   auto callback = base::BindOnce(
       &AIManager::OnSessionCreated<AIRewriter, blink::mojom::AIRewriter,
                                    blink::mojom::AIManagerCreateRewriterClient,
@@ -815,75 +1617,115 @@ void AIManager::CreateRewriter(
       std::move(initial_request), std::move(client));
   tried_init_.insert(
       optimization_guide::mojom::OnDeviceFeature::kWritingAssistanceApi);
-  model_broker_client_->CreateSession(
-      optimization_guide::mojom::OnDeviceFeature::kWritingAssistanceApi,
-      ::optimization_guide::SessionConfigParams{}, std::move(callback));
+  if (base::FeatureList::IsEnabled(
+          optimization_guide::kOptimizationGuideManifestBroker)) {
+    model_broker_client_->GetConfig(
+        optimization_guide::mojom::OnDeviceFeature::kWritingAssistanceApi,
+        base::BindOnce(
+            &CreateSessionWithConfig<
+                optimization_guide::proto::WritingAssistanceApiFeatureConfig>,
+            model_broker_client_.get(), std::move(monitor),
+            std::move(callback)));
+  } else {
+    if (monitor) {
+      model_broker_client_->AddModelDownloadProgressObserver(
+          optimization_guide::ToUseCaseName(
+              optimization_guide::mojom::OnDeviceFeature::
+                  kWritingAssistanceApi),
+          std::move(monitor));
+    }
+    model_broker_client_->CreateSession(
+        optimization_guide::mojom::OnDeviceFeature::kWritingAssistanceApi,
+        ::optimization_guide::SessionConfigParams{}, std::move(callback));
+  }
 }
 
 void AIManager::CanCreateSession(
     optimization_guide::mojom::OnDeviceFeature capability,
     on_device_model::Capabilities capabilities,
     CanCreateLanguageModelCallback callback) {
-  auto model_path =
-      optimization_guide::switches::GetOnDeviceModelExecutionOverride();
-  if (model_path.has_value()) {
-    // If the model path is provided, we do this additional check and post a
-    // warning message to dev tools if it does not exist.
-    // This needs to be done in a task runner with `MayBlock` trait.
-    base::ThreadPool::PostTaskAndReplyWithResult(
-        FROM_HERE, {base::MayBlock()},
-        base::BindOnce(base::PathExists, model_path.value()),
-        base::BindOnce(&AIManager::OnModelPathValidationComplete,
-                       weak_factory_.GetWeakPtr(), model_path.value()));
-  }
-
-  // Check if the optimization guide service can create session.
-  OptimizationGuideKeyedService* service =
-      OptimizationGuideKeyedServiceFactory::GetForProfile(
-          Profile::FromBrowserContext(browser_context_));
-
-  // If the `OptimizationGuideKeyedService` cannot be retrieved, return false.
-  if (!service) {
+  if (!model_broker_client_) {
     std::move(callback).Run(blink::mojom::ModelAvailabilityCheckResult::
                                 kUnavailableServiceNotRunning);
     return;
   }
 
-  service->GetOnDeviceModelEligibilityAsync(
-      capability, capabilities,
-      base::BindOnce(&AIManager::FinishCanCreateSession,
-                     weak_factory_.GetWeakPtr(), capability, capabilities,
-                     std::move(callback)));
+  model_broker_client_->GetSubscriber(capability)
+      .CanCreateSession(
+          capabilities,
+          base::BindOnce(&AIManager::FinishCanCreateSession,
+                         weak_factory_.GetWeakPtr(), std::move(callback)));
 }
 
-void AIManager::FinishCanCreateSession(
+void AIManager::CanCreateSession(const std::string& use_case_string,
+                                 on_device_model::Capabilities capabilities,
+                                 CanCreateLanguageModelCallback callback) {
+  if (!model_broker_client_) {
+    std::move(callback).Run(blink::mojom::ModelAvailabilityCheckResult::
+                                kUnavailableServiceNotRunning);
+    return;
+  }
+
+  model_broker_client_->GetSubscriber(use_case_string)
+      .CanCreateSession(
+          capabilities,
+          base::BindOnce(&AIManager::FinishCanCreateSession,
+                         weak_factory_.GetWeakPtr(), std::move(callback)));
+}
+
+void AIManager::FinishCanCreateSessionWithConfig(
+    on_device_model::Capabilities capabilities,
+    CanCreateLanguageModelCallback callback,
+    UseCaseResolver resolver,
+    std::optional<mojo_base::ProtoWrapper> wrapper) {
+  std::optional<std::string> use_case = std::move(resolver).Run(wrapper);
+  if (!use_case.has_value() || use_case->empty()) {
+    std::move(callback).Run(blink::mojom::ModelAvailabilityCheckResult::
+                                kUnavailableConfigNotAvailableForFeature);
+    return;
+  }
+  model_broker_client_->GetSubscriber(*use_case).CanCreateSession(
+      capabilities,
+      base::BindOnce(&AIManager::FinishCanCreateSession,
+                     weak_factory_.GetWeakPtr(), std::move(callback)));
+}
+
+template <typename FeatureConfigProto>
+void AIManager::CanCreateSessionWithConfig(
     optimization_guide::mojom::OnDeviceFeature capability,
     on_device_model::Capabilities capabilities,
     CanCreateLanguageModelCallback callback,
-    optimization_guide::OnDeviceModelEligibilityReason eligibility) {
-  OptimizationGuideKeyedService* service =
-      OptimizationGuideKeyedServiceFactory::GetForProfile(
-          Profile::FromBrowserContext(browser_context_));
-
-  // If the `OptimizationGuideKeyedService` cannot create new session, return
-  // the reason.
-  if (eligibility !=
-      optimization_guide::OnDeviceModelEligibilityReason::kSuccess) {
-    std::move(callback).Run(
-        ConvertOnDeviceModelEligibilityReasonToModelAvailabilityCheckResult(
-            eligibility));
-    return;
-  }
-
-  if (!capabilities.empty() &&
-      !service->GetOnDeviceCapabilities().HasAll(capabilities)) {
+    UseCaseResolver resolver) {
+  if (!model_broker_client_) {
     std::move(callback).Run(blink::mojom::ModelAvailabilityCheckResult::
-                                kUnavailableModelAdaptationNotAvailable);
+                                kUnavailableServiceNotRunning);
     return;
   }
 
+  model_broker_client_->GetConfig(
+      capability, base::BindOnce(&AIManager::FinishCanCreateSessionWithConfig,
+                                 weak_factory_.GetWeakPtr(), capabilities,
+                                 std::move(callback), std::move(resolver)));
+}
+
+template <typename FeatureConfigProto>
+void AIManager::CanCreateSessionWithConfig(
+    optimization_guide::mojom::OnDeviceFeature capability,
+    on_device_model::Capabilities capabilities,
+    CanCreateLanguageModelCallback callback) {
+  CanCreateSessionWithConfig<FeatureConfigProto>(
+      capability, capabilities, std::move(callback),
+      base::BindOnce(&GetUseCaseFromFeatureConfig<FeatureConfigProto>));
+}
+
+void AIManager::FinishCanCreateSession(
+    CanCreateLanguageModelCallback callback,
+    std::optional<optimization_guide::mojom::ModelUnavailableReason> reason,
+    std::optional<optimization_guide::mojom::ModelNotSupportedDetailedReason>
+        detailed_reason) {
   std::move(callback).Run(
-      blink::mojom::ModelAvailabilityCheckResult::kAvailable);
+      ConvertModelEligibilityReasonToModelAvailabilityCheckResult(
+          reason, detailed_reason));
 }
 
 template <typename ContextBoundObjectType,
@@ -908,54 +1750,94 @@ void AIManager::OnSessionCreated(
   MaybeTryEagerInit();
 
   if (initial_request.has_value()) {
-    session->GetExecutionInputSizeInTokens(
+    auto initial_request_copy = initial_request.value().Clone();
+    session->GetInputSizeInTokens(
         initial_request.value().read(),
         base::BindOnce(
-            &AIManager::OnGotExecutionInputSizeInTokens<
+            &AIManager::OnGotInitialInputSizeInTokens<
                 ContextBoundObjectType, ContextBoundObjectReceiverInterface,
                 ClientRemoteInterface, CreateOptionsPtrType>,
             weak_factory_.GetWeakPtr(), std::move(options),
-            std::move(client_remote), std::move(session)));
+            std::move(initial_request_copy), std::move(client_remote),
+            std::move(session)));
     return;
   }
 
   mojo::PendingRemote<ContextBoundObjectReceiverInterface> pending_remote;
+  const uint32_t context_window = GetInputContextLimit(options, session.get());
   context_bound_object_set_.AddContextBoundObject(
       std::make_unique<ContextBoundObjectType>(
           context_bound_object_set_, std::move(session), std::move(options),
           pending_remote.InitWithNewPipeAndPassReceiver()));
-  client_remote->OnResult(std::move(pending_remote));
+  client_remote->OnResult(std::move(pending_remote), context_window);
 }
 
 template <typename ContextBoundObjectType,
           typename ContextBoundObjectReceiverInterface,
           typename ClientRemoteInterface,
           typename CreateOptionsPtrType>
-void AIManager::OnGotExecutionInputSizeInTokens(
+void AIManager::OnGotInitialInputSizeInTokens(
     CreateOptionsPtrType options,
+    optimization_guide::MultimodalMessage initial_request,
     mojo::Remote<ClientRemoteInterface> client_remote,
     std::unique_ptr<optimization_guide::OnDeviceSession> session,
-    std::optional<uint32_t> result) {
-  if (!result.has_value()) {
+    std::optional<optimization_guide::InputSizeInTokens> initial_input_size) {
+  if (!initial_input_size.has_value()) {
     on_device_ai::SendClientRemoteError(
         client_remote,
         blink::mojom::AIManagerCreateClientError::kUnableToCalculateTokenSize);
     return;
   }
-  uint32_t quota = blink::mojom::kWritingAssistanceMaxInputTokenSize;
-  if (result.value() > quota) {
+  // Both the input context (prefilled via SetInput() below) and any execution
+  // input known now (but sent with each execution later) count toward the
+  // context window.
+  const uint32_t initial_input_tokens = initial_input_size->total();
+  const uint32_t context_window = GetInputContextLimit(options, session.get());
+  if (initial_input_tokens > context_window) {
     on_device_ai::SendClientRemoteError(
         client_remote,
         blink::mojom::AIManagerCreateClientError::kInitialInputTooLarge,
-        blink::mojom::QuotaErrorInfo::New(result.value(), quota));
+        blink::mojom::QuotaErrorInfo::New(initial_input_tokens,
+                                          context_window));
     return;
   }
+
+  // Pre-append the prompt template / shared context to initialize the backend
+  // session and cache the static prefix in the KV cache.
+  auto* raw_session = session.get();
+  raw_session->SetInput(
+      std::move(initial_request),
+      base::BindOnce(
+          &AIManager::OnInitialInputSet<
+              ContextBoundObjectType, ContextBoundObjectReceiverInterface,
+              ClientRemoteInterface, CreateOptionsPtrType>,
+          weak_factory_.GetWeakPtr(), std::move(options),
+          std::move(client_remote), std::move(session)));
+}
+
+template <typename ContextBoundObjectType,
+          typename ContextBoundObjectReceiverInterface,
+          typename ClientRemoteInterface,
+          typename CreateOptionsPtrType>
+void AIManager::OnInitialInputSet(
+    CreateOptionsPtrType options,
+    mojo::Remote<ClientRemoteInterface> client_remote,
+    std::unique_ptr<optimization_guide::OnDeviceSession> session,
+    base::expected<size_t, optimization_guide::OnDeviceError> result) {
+  if (!result.has_value()) {
+    on_device_ai::SendClientRemoteError(
+        client_remote,
+        blink::mojom::AIManagerCreateClientError::kUnableToCreateSession);
+    return;
+  }
+
   mojo::PendingRemote<ContextBoundObjectReceiverInterface> pending_remote;
+  const uint32_t context_window = GetInputContextLimit(options, session.get());
   context_bound_object_set_.AddContextBoundObject(
       std::make_unique<ContextBoundObjectType>(
           context_bound_object_set_, std::move(session), std::move(options),
           pending_remote.InitWithNewPipeAndPassReceiver()));
-  client_remote->OnResult(std::move(pending_remote));
+  client_remote->OnResult(std::move(pending_remote), context_window);
 }
 
 void AIManager::MaybeTryEagerInit() {
@@ -972,28 +1854,9 @@ void AIManager::MaybeTryEagerInit() {
         optimization_guide::mojom::OnDeviceFeature::kSummarize,
         optimization_guide::mojom::OnDeviceFeature::kWritingAssistanceApi}) {
     // TODO(crbug.com/447192715): Gate on runtime determined component size.
-    if (tried_init_.insert(feature).second) {
-      OptimizationGuideKeyedService* service =
-          OptimizationGuideKeyedServiceFactory::GetForProfile(
-              Profile::FromBrowserContext(browser_context_));
-      service->GetOnDeviceModelEligibilityAsync(
-          feature, on_device_model::Capabilities{},
-          base::BindOnce(&AIManager::MaybeTryEagerInitWithEligibility,
-                         weak_factory_.GetWeakPtr(), feature));
+    if (tried_init_.insert(feature).second && model_broker_client_) {
+      model_broker_client_->RequestAssetsFor(feature);
     }
-  }
-}
-
-void AIManager::MaybeTryEagerInitWithEligibility(
-    optimization_guide::mojom::OnDeviceFeature feature,
-    optimization_guide::OnDeviceModelEligibilityReason eligibility) {
-  if (optimization_guide::AvailabilityFromEligibilityReason(eligibility) ==
-      optimization_guide::mojom::ModelUnavailableReason::kPendingUsage) {
-    // TODO(crbug.com/447174556): Init features without creating sessions.
-    VLOG(1) << "Eagerly initializing " << base::ToString(feature);
-    model_broker_client_->CreateSession(
-        feature, ::optimization_guide::SessionConfigParams{},
-        base::DoNothing());
   }
 }
 
@@ -1017,24 +1880,504 @@ bool AIManager::CheckAndFixLanguages(
   return true;
 }
 
-void AIManager::OnModelPathValidationComplete(const base::FilePath& model_path,
-                                              bool is_valid_path) {
-  // TODO(crbug.com/346491542): Remove this when the error page is implemented.
-  if (!is_valid_path) {
-    VLOG(1) << base::StringPrintf(
-        "Unable to create a session because the model path ('%s') is invalid.",
-        model_path.AsUTF8Unsafe());
+std::optional<blink::mojom::ModelAvailabilityCheckResult>
+AIManager::GetPrefBlockedResult() {
+  PrefService* local_state = g_browser_process->local_state();
+  // chromeenterprise.google/policies/#GenAILocalFoundationalModelSettings
+  if (optimization_guide::model_execution::prefs::
+          GetGenAILocalFoundationalModelEnterprisePolicySettings(local_state) ==
+      optimization_guide::model_execution::prefs::
+          GenAILocalFoundationalModelEnterprisePolicySettings::kDisallowed) {
+    return blink::mojom::ModelAvailabilityCheckResult::
+        kUnavailableEnterprisePolicyDisabled;
   }
+
+  PrefService* profile_prefs =
+      Profile::FromBrowserContext(browser_context_)->GetPrefs();
+  // chromeenterprise.google/policies/#BuiltInAIAPIsEnabled
+  if (!profile_prefs->GetBoolean(policy::policy_prefs::kBuiltInAIAPIsEnabled)) {
+    return blink::mojom::ModelAvailabilityCheckResult::
+        kUnavailableEnterprisePolicyDisabled;
+  }
+
+  // chrome://settings/ai "On-device AI" user toggle.
+  if (!local_state->GetBoolean(
+          optimization_guide::model_execution::prefs::localstate::
+              kOnDeviceAiUserSettingsEnabled)) {
+    MaybeLogOnDeviceAiSettingsDisabledWarning();
+    return blink::mojom::ModelAvailabilityCheckResult::
+        kUnavailableFeatureNotEnabled;
+  }
+
+  return std::nullopt;
 }
 
-void AIManager::AddModelDownloadProgressObserver(
-    mojo::PendingRemote<on_device_model::mojom::DownloadObserver>
-        observer_remote) {
-  if (model_broker_client_) {
-    model_broker_client_->AddModelDownloadProgressObserver(
-        std::move(observer_remote));
-  }
+bool AIManager::IsPermissionsPolicyBlocked(
+    network::mojom::PermissionsPolicyFeature feature) {
+  auto* rfh = rfh_.AsRenderFrameHostIfValid();
+  return rfh && !rfh->IsFeatureEnabled(feature);
 }
+
+bool AIManager::IsBlocked(
+    std::optional<network::mojom::PermissionsPolicyFeature> feature) {
+  if (feature.has_value() && IsPermissionsPolicyBlocked(feature.value())) {
+    return true;
+  }
+  return GetPrefBlockedResult().has_value();
+}
+
+void AIManager::CanCreateSemanticEmbedder(
+    blink::mojom::AISemanticEmbedderCreateOptionsPtr options,
+    CanCreateSemanticEmbedderCallback callback) {
+  if (!base::FeatureList::IsEnabled(blink::features::kAIEmbeddingsAPI)) {
+    std::move(callback).Run(blink::mojom::ModelAvailabilityCheckResult::
+                                kUnavailableFeatureNotEnabled);
+    return;
+  }
+
+  if (IsPermissionsPolicyBlocked(
+          network::mojom::PermissionsPolicyFeature::kSemanticEmbedder)) {
+    receivers_.ReportBadMessage("Permissions policy disabled");
+    return;
+  }
+
+  if (auto pref_blocked_result = GetPrefBlockedResult()) {
+    std::move(callback).Run(*pref_blocked_result);
+    return;
+  }
+
+  if (!profile_has_optimization_guide_keyed_service_) {
+    std::move(callback).Run(blink::mojom::ModelAvailabilityCheckResult::
+                                kUnavailableServiceNotRunning);
+    return;
+  }
+
+  if (!semantic_embedder::SupportsEmbeddingSpace(options->embedding_space)) {
+    std::move(callback).Run(blink::mojom::ModelAvailabilityCheckResult::
+                                kUnavailableUnsupportedEmbeddingSpace);
+    return;
+  }
+
+  auto* service_launcher = AISemanticEmbedderServiceLauncher::Get();
+
+  if (!service_launcher->controller()->IsModelAvailable()) {
+    std::move(callback).Run(
+        blink::mojom::ModelAvailabilityCheckResult::kDownloadable);
+    return;
+  }
+
+  // Reject if the crash limit is reached
+  if (!service_launcher->AllowedToLaunch()) {
+    std::move(callback).Run(blink::mojom::ModelAvailabilityCheckResult::
+                                kUnavailableTooManyRecentCrashes);
+    return;
+  }
+
+  std::move(callback).Run(
+      blink::mojom::ModelAvailabilityCheckResult::kAvailable);
+}
+
+void AIManager::CreateSemanticEmbedder(
+    mojo::PendingRemote<blink::mojom::AIManagerCreateSemanticEmbedderClient>
+        client,
+    blink::mojom::AISemanticEmbedderCreateOptionsPtr options,
+    mojo::PendingRemote<on_device_model::mojom::DownloadObserver> monitor) {
+  if (!base::FeatureList::IsEnabled(blink::features::kAIEmbeddingsAPI)) {
+    receivers_.ReportBadMessage("Feature not enabled");
+    return;
+  }
+
+  if (IsBlocked(network::mojom::PermissionsPolicyFeature::kSemanticEmbedder)) {
+    receivers_.ReportBadMessage("Policy or user setting disabled");
+    return;
+  }
+
+  if (!semantic_embedder::SupportsEmbeddingSpace(options->embedding_space)) {
+    receivers_.ReportBadMessage("Unsupported embedding space");
+    return;
+  }
+
+  if (!profile_has_optimization_guide_keyed_service_ ||
+      !AISemanticEmbedderServiceLauncher::Get()->AllowedToLaunch()) {
+    mojo::Remote<blink::mojom::AIManagerCreateSemanticEmbedderClient>
+        client_remote(std::move(client));
+    client_remote->OnError(
+        blink::mojom::AIManagerCreateClientError::kUnableToCreateSession);
+    return;
+  }
+
+  if (monitor) {
+    AISemanticEmbedderServiceLauncher::Get()->AddDownloadObserver(
+        std::move(monitor));
+  }
+
+  AISemanticEmbedderServiceLauncher::Get()->WaitForModelAvailable(
+      base::BindOnce(&AIManager::OnSemanticEmbedderModelReady,
+                     weak_factory_.GetWeakPtr(), std::move(client)));
+}
+
+void AIManager::OnSemanticEmbedderModelReady(
+    mojo::PendingRemote<blink::mojom::AIManagerCreateSemanticEmbedderClient>
+        client) {
+  mojo::Remote<blink::mojom::AIManagerCreateSemanticEmbedderClient>
+      client_remote(std::move(client));
+  auto* service_launcher = AISemanticEmbedderServiceLauncher::Get();
+
+  if (!service_launcher->controller()->IsModelAvailable()) {
+    client_remote->OnError(
+        blink::mojom::AIManagerCreateClientError::kUnableToCreateSession);
+    return;
+  }
+
+  if (!service_launcher->AllowedToLaunch()) {
+    client_remote->OnError(
+        blink::mojom::AIManagerCreateClientError::kUnableToCreateSession);
+    return;
+  }
+
+  mojo::PendingRemote<blink::mojom::AISemanticEmbedder> pending_remote;
+  context_bound_object_set_.AddContextBoundObject(
+      std::make_unique<AISemanticEmbedder>(
+          context_bound_object_set_,
+          pending_remote.InitWithNewPipeAndPassReceiver()));
+  client_remote->OnResult(std::move(pending_remote));
+}
+
+void AIManager::GetSupportedEmbeddingSpaces(
+    GetSupportedEmbeddingSpacesCallback callback) {
+  // Unlike CanCreateSemanticEmbedder(), ignores the crash limit and the
+  // download state: they affect availability(), not the list of spaces.
+  if (!base::FeatureList::IsEnabled(blink::features::kAIEmbeddingsAPI)) {
+    std::move(callback).Run({});
+    return;
+  }
+
+  if (IsPermissionsPolicyBlocked(
+          network::mojom::PermissionsPolicyFeature::kSemanticEmbedder)) {
+    receivers_.ReportBadMessage("Permissions policy disabled");
+    return;
+  }
+
+  if (GetPrefBlockedResult().has_value() ||
+      !profile_has_optimization_guide_keyed_service_) {
+    std::move(callback).Run({});
+    return;
+  }
+
+  std::vector<blink::mojom::AISemanticEmbedderSpaceInfoPtr> supported_spaces;
+  for (const auto& space : semantic_embedder::GetSupportedEmbeddingSpaces()) {
+    supported_spaces.push_back(blink::mojom::AISemanticEmbedderSpaceInfo::New(
+        std::string(space.name), space.shutdown_date));
+  }
+  std::move(callback).Run(std::move(supported_spaces));
+}
+
+#if !BUILDFLAG(IS_ANDROID)
+base::expected<DecisionModelSchemaCompiler::CompiledSchema,
+               blink::mojom::ModelAvailabilityCheckResult>
+AIManager::CheckDecisionModelOptions(
+    blink::mojom::AIDecisionModelCreateOptionsPtr& options,
+    bool require_questions) {
+  CHECK(options);
+  const std::vector<DecisionModelBackend> enabled =
+      GetEnabledDecisionModelBackends();
+  if (!options->backend && !enabled.empty()) {
+    options->backend = enabled.front();
+  }
+  if (!options->backend || !std::ranges::contains(enabled, *options->backend)) {
+    // Blink only creates after `CanCreateDecisionModel()` reports the API as
+    // available, which it never does when the backend is disabled.
+    if (require_questions) {
+      receivers_.ReportBadMessage("Decisions API backend unavailable");
+    }
+    return base::unexpected(blink::mojom::ModelAvailabilityCheckResult::
+                                kUnavailableFeatureNotEnabled);
+  }
+  // TODO(crbug.com/565849508): Track supported languages for DecisionModel.
+  if (!CheckAndFixLanguages(
+          options, "DecisionModel",
+          AILanguageModel::GetEnabledLanguageBaseCodes(),
+          AILanguageModel::GetDefaultSupportedLanguageBaseCodes())) {
+    if (require_questions) {
+      receivers_.ReportBadMessage("Unsupported language options");
+    }
+    return base::unexpected(blink::mojom::ModelAvailabilityCheckResult::
+                                kUnavailableUnsupportedLanguage);
+  }
+  // `availability()` may be called without a schema.
+  if (!require_questions && options->questions.empty()) {
+    return DecisionModelSchemaCompiler::CompiledSchema();
+  }
+  auto schema = DecisionModelSchemaCompiler::Compile(options->context,
+                                                     options->questions);
+  if (!schema.has_value()) {
+    // The renderer enforces the same rules before calling into the browser.
+    receivers_.ReportBadMessage(schema.error());
+    return base::unexpected(
+        blink::mojom::ModelAvailabilityCheckResult::kUnavailableUnknown);
+  }
+  return std::move(schema).value();
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
+
+void AIManager::CanCreateDecisionModel(
+    blink::mojom::AIDecisionModelCreateOptionsPtr options,
+    CanCreateDecisionModelCallback callback) {
+#if !BUILDFLAG(IS_ANDROID)
+  if (!base::FeatureList::IsEnabled(blink::features::kAIDecisionModelAPI)) {
+    std::move(callback).Run(blink::mojom::ModelAvailabilityCheckResult::
+                                kUnavailableFeatureNotEnabled);
+    return;
+  }
+  // TODO(crbug.com/565849508): Use a decision-specific permissions policy.
+  if (IsPermissionsPolicyBlocked(
+          network::mojom::PermissionsPolicyFeature::kLanguageModel)) {
+    receivers_.ReportBadMessage("Permissions policy disabled");
+    return;
+  }
+  if (auto pref_blocked_result = GetPrefBlockedResult()) {
+    std::move(callback).Run(*pref_blocked_result);
+    return;
+  }
+  if (auto schema =
+          CheckDecisionModelOptions(options, /*require_questions=*/false);
+      !schema.has_value()) {
+    std::move(callback).Run(schema.error());
+    return;
+  }
+  switch (*options->backend) {
+    case DecisionModelBackend::kLanguageModel:
+      // Same foundation model and use case as the Prompt API, resolved from its
+      // feature config, which is also what picks the model version (e.g. Gemma
+      // 4).
+      CanCreateSessionWithConfig<
+          optimization_guide::proto::PromptApiFeatureConfig>(
+          optimization_guide::mojom::OnDeviceFeature::kPromptApi,
+          on_device_model::Capabilities(), std::move(callback));
+      return;
+    case DecisionModelBackend::kEmbeddingGemmaV1: {
+      auto* service_launcher = AISemanticEmbedderServiceLauncher::Get();
+      if (!service_launcher->AllowedToLaunch()) {
+        std::move(callback).Run(blink::mojom::ModelAvailabilityCheckResult::
+                                    kUnavailableTooManyRecentCrashes);
+        return;
+      }
+      if (!service_launcher->controller()->IsModelAvailable()) {
+        std::move(callback).Run(
+            blink::mojom::ModelAvailabilityCheckResult::kDownloadable);
+        return;
+      }
+      std::move(callback).Run(
+          blink::mojom::ModelAvailabilityCheckResult::kAvailable);
+      return;
+    }
+    case DecisionModelBackend::kLayaEnWint8:
+    case DecisionModelBackend::kLayaMlWint8:
+      CanCreateSession(GetLayaUseCase(*options->backend),
+                       on_device_model::Capabilities(), std::move(callback));
+      return;
+  }
+#else
+  std::move(callback).Run(blink::mojom::ModelAvailabilityCheckResult::
+                              kUnavailableFeatureNotEnabled);
+#endif  // !BUILDFLAG(IS_ANDROID)
+}
+
+void AIManager::CreateDecisionModel(
+    mojo::PendingRemote<blink::mojom::AIManagerCreateDecisionModelClient>
+        client,
+    blink::mojom::AIDecisionModelCreateOptionsPtr options,
+    mojo::PendingRemote<on_device_model::mojom::DownloadObserver> monitor) {
+#if !BUILDFLAG(IS_ANDROID)
+  CHECK(options);
+  if (!base::FeatureList::IsEnabled(blink::features::kAIDecisionModelAPI)) {
+    receivers_.ReportBadMessage("Feature not enabled");
+    return;
+  }
+  // TODO(crbug.com/565849508): Use a decision-specific permissions policy.
+  if (IsBlocked(network::mojom::PermissionsPolicyFeature::kLanguageModel)) {
+    receivers_.ReportBadMessage("Policy or user setting disabled");
+    return;
+  }
+  auto schema = CheckDecisionModelOptions(options, /*require_questions=*/true);
+  if (!schema.has_value()) {
+    return;
+  }
+  const DecisionModelBackend backend = *options->backend;
+  switch (backend) {
+    case DecisionModelBackend::kLanguageModel:
+      CreateLanguageModelDecisionModel(
+          std::move(client), std::move(schema).value(), std::move(monitor));
+      return;
+    case DecisionModelBackend::kEmbeddingGemmaV1:
+      CreateEmbeddingGemmaV1DecisionModel(
+          std::move(client), std::move(schema).value(), std::move(monitor));
+      return;
+    case DecisionModelBackend::kLayaEnWint8:
+    case DecisionModelBackend::kLayaMlWint8:
+      CreateLayaDecisionModel(backend, std::move(client), std::move(options),
+                              std::move(monitor));
+      return;
+  }
+#else
+  on_device_ai::SendClientRemoteError(
+      mojo::Remote<blink::mojom::AIManagerCreateDecisionModelClient>(
+          std::move(client)),
+      blink::mojom::AIManagerCreateClientError::kUnableToCreateSession);
+#endif  // !BUILDFLAG(IS_ANDROID)
+}
+
+#if !BUILDFLAG(IS_ANDROID)
+void AIManager::CreateLanguageModelDecisionModel(
+    mojo::PendingRemote<blink::mojom::AIManagerCreateDecisionModelClient>
+        client,
+    DecisionModelSchemaCompiler::CompiledSchema schema,
+    mojo::PendingRemote<on_device_model::mojom::DownloadObserver> monitor) {
+  if (!model_broker_client_) {
+    on_device_ai::SendClientRemoteError(
+        mojo::Remote<blink::mojom::AIManagerCreateDecisionModelClient>(
+            std::move(client)),
+        blink::mojom::AIManagerCreateClientError::kUnableToCreateSession);
+    return;
+  }
+
+  // TODO(crbug.com/565849508): Use a Decisions API `OnDeviceFeature` instead of
+  // the Prompt API's, here and in `CanCreateDecisionModel()`.
+  CheckAndLogEligibility(
+      browser_context_, optimization_guide::mojom::OnDeviceFeature::kPromptApi);
+
+  // Same foundation model and use case as the Prompt API.
+  model_broker_client_->GetConfig(
+      optimization_guide::mojom::OnDeviceFeature::kPromptApi,
+      base::BindOnce(
+          &RequestAssetsAndWaitForClientWithConfig<
+              optimization_guide::proto::PromptApiFeatureConfig>,
+          model_broker_client_.get(), std::move(monitor),
+          base::BindOnce(&AIManager::OnDecisionModelLanguageModelReady,
+                         weak_factory_.GetWeakPtr(), std::move(client),
+                         std::move(schema))));
+}
+
+void AIManager::OnDecisionModelLanguageModelReady(
+    mojo::PendingRemote<blink::mojom::AIManagerCreateDecisionModelClient>
+        client,
+    DecisionModelSchemaCompiler::CompiledSchema schema,
+    base::WeakPtr<optimization_guide::ModelClient> model_client) {
+  mojo::Remote<blink::mojom::AIManagerCreateDecisionModelClient> client_remote(
+      std::move(client));
+  if (!model_client) {
+    on_device_ai::SendClientRemoteError(
+        client_remote,
+        blink::mojom::AIManagerCreateClientError::kUnableToCreateSession);
+    return;
+  }
+
+  mojo::PendingRemote<blink::mojom::AIDecisionModel> pending_remote;
+  auto receiver = pending_remote.InitWithNewPipeAndPassReceiver();
+  // Replies to the client once the model is ready, or with its create error.
+  auto on_ready = base::BindOnce(
+      [](mojo::Remote<blink::mojom::AIManagerCreateDecisionModelClient>
+             client_remote,
+         mojo::PendingRemote<blink::mojom::AIDecisionModel> pending_remote,
+         std::optional<blink::mojom::AIManagerCreateClientError> error,
+         blink::mojom::QuotaErrorInfoPtr quota_error_info) {
+        if (error) {
+          on_device_ai::SendClientRemoteError(client_remote, *error,
+                                              std::move(quota_error_info));
+          return;
+        }
+        client_remote->OnSessionCreated(std::move(pending_remote));
+      },
+      std::move(client_remote), std::move(pending_remote));
+  context_bound_object_set_.AddContextBoundObject(
+      std::make_unique<AILanguageModelDecisionModel>(
+          context_bound_object_set_, std::move(schema), model_client,
+          std::move(receiver), std::move(on_ready)));
+
+  tried_init_.insert(optimization_guide::mojom::OnDeviceFeature::kPromptApi);
+  // Eagerly initialize other features, now that one successfully initialized.
+  MaybeTryEagerInit();
+}
+
+void AIManager::CreateEmbeddingGemmaV1DecisionModel(
+    mojo::PendingRemote<blink::mojom::AIManagerCreateDecisionModelClient>
+        client,
+    DecisionModelSchemaCompiler::CompiledSchema schema,
+    mojo::PendingRemote<on_device_model::mojom::DownloadObserver> monitor) {
+  auto* service_launcher = AISemanticEmbedderServiceLauncher::Get();
+  if (!service_launcher->AllowedToLaunch()) {
+    on_device_ai::SendClientRemoteError(
+        mojo::Remote<blink::mojom::AIManagerCreateDecisionModelClient>(
+            std::move(client)),
+        blink::mojom::AIManagerCreateClientError::kUnableToCreateSession);
+    return;
+  }
+
+  if (monitor) {
+    service_launcher->AddDownloadObserver(std::move(monitor));
+  }
+
+  service_launcher->WaitForModelAvailable(base::BindOnce(
+      &AIManager::OnDecisionModelEmbedderReady, weak_factory_.GetWeakPtr(),
+      std::move(client), std::move(schema)));
+}
+
+void AIManager::OnDecisionModelEmbedderReady(
+    mojo::PendingRemote<blink::mojom::AIManagerCreateDecisionModelClient>
+        client,
+    DecisionModelSchemaCompiler::CompiledSchema schema) {
+  auto* service_launcher = AISemanticEmbedderServiceLauncher::Get();
+  if (!service_launcher->controller()->IsModelAvailable() ||
+      !service_launcher->AllowedToLaunch() ||
+      !service_launcher->controller()->GetEmbedder()) {
+    on_device_ai::SendClientRemoteError(
+        mojo::Remote<blink::mojom::AIManagerCreateDecisionModelClient>(
+            std::move(client)),
+        blink::mojom::AIManagerCreateClientError::kUnableToCreateSession);
+    return;
+  }
+
+  context_bound_object_set_.AddContextBoundObject(
+      std::make_unique<AIEmbeddingGemmaV1DecisionModel>(
+          context_bound_object_set_, std::move(schema),
+          *service_launcher->controller()->GetEmbedder(), std::move(client)));
+}
+
+void AIManager::CreateLayaDecisionModel(
+    DecisionModelBackend backend,
+    mojo::PendingRemote<blink::mojom::AIManagerCreateDecisionModelClient>
+        client,
+    blink::mojom::AIDecisionModelCreateOptionsPtr options,
+    mojo::PendingRemote<on_device_model::mojom::DownloadObserver> monitor) {
+  if (!model_broker_client_) {
+    on_device_ai::SendClientRemoteError(
+        mojo::Remote<blink::mojom::AIManagerCreateDecisionModelClient>(
+            std::move(client)),
+        blink::mojom::AIManagerCreateClientError::kUnableToCreateSession);
+    return;
+  }
+
+  RequestAssetsAndWaitForClient(
+      model_broker_client_.get(), GetLayaUseCase(backend), std::move(monitor),
+      base::BindOnce(&AIManager::OnDecisionModelLayaReady,
+                     weak_factory_.GetWeakPtr(), std::move(client),
+                     std::move(options)));
+}
+
+void AIManager::OnDecisionModelLayaReady(
+    mojo::PendingRemote<blink::mojom::AIManagerCreateDecisionModelClient>
+        client,
+    blink::mojom::AIDecisionModelCreateOptionsPtr options,
+    base::WeakPtr<optimization_guide::ModelClient> model_client) {
+  // TODO(crbug.com/565849508): Implement the Laya DecisionModel backend using
+  // `model_client`.
+  mojo::Remote<blink::mojom::AIManagerCreateDecisionModelClient> client_remote(
+      std::move(client));
+  on_device_ai::SendClientRemoteError(
+      client_remote,
+      blink::mojom::AIManagerCreateClientError::kUnableToCreateSession);
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 void AIManager::RenderWidgetHostVisibilityChanged(
     content::RenderWidgetHost* widget_host,
@@ -1046,7 +2389,8 @@ void AIManager::RenderWidgetHostVisibilityChanged(
 
 void AIManager::RenderWidgetHostDestroyed(
     content::RenderWidgetHost* widget_host) {
-  DCHECK(widget_observer_.IsObservingSource(widget_host));
+  CHECK(widget_observer_.IsObservingSource(widget_host),
+        base::NotFatalUntil::M161);
   widget_observer_.Reset();
 }
 
@@ -1092,4 +2436,24 @@ void AIManager::MaybeLogExperimentalLanguageWarning(
   rfh->AddMessageToConsole(
       blink::mojom::ConsoleMessageLevel::kWarning,
       base::StringPrintf(kExperimentalLanguageWarning, api_name, list));
+}
+
+void AIManager::MaybeLogSpeedPreferenceMarkdownWarning() {
+  auto* rfh = rfh_.AsRenderFrameHostIfValid();
+  if (!rfh || did_log_speed_preference_markdown_warning_) {
+    return;
+  }
+  did_log_speed_preference_markdown_warning_ = true;
+  rfh->AddMessageToConsole(blink::mojom::ConsoleMessageLevel::kWarning,
+                           kSpeedPreferenceMarkdownWarning);
+}
+
+void AIManager::MaybeLogOnDeviceAiSettingsDisabledWarning() {
+  auto* rfh = rfh_.AsRenderFrameHostIfValid();
+  if (!rfh || did_log_on_device_ai_settings_disabled_warning_) {
+    return;
+  }
+  did_log_on_device_ai_settings_disabled_warning_ = true;
+  rfh->AddMessageToConsole(blink::mojom::ConsoleMessageLevel::kWarning,
+                           kOnDeviceAiSettingsDisabledWarning);
 }

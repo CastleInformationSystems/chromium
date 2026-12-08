@@ -7,7 +7,6 @@
 <translation id="1049926623896334335">Документ во Word</translation>
 <translation id="1056775291175587022">Нема мрежи</translation>
 <translation id="1056898198331236512">Предупредување</translation>
-<translation id="1060368002126861100">За да отворате датотеки со <ph name="APP_NAME" />, прво преместете ги во папката со датотеки на Windows.</translation>
 <translation id="1062407476771304334">Замени</translation>
 <translation id="1119383441774809183">Прикажи ги текстуалните пораки</translation>
 <translation id="1119447706177454957">Внатрешна грешка</translation>
@@ -30,6 +29,7 @@
 <translation id="1209796539517632982">Сервери за автоматско име</translation>
 <translation id="1210831758834677569">лаошки</translation>
 <translation id="1221555006497674479">Просторот е речиси полн. Преостануваат <ph name="REMAINING_PERCENTAGE" /> % од вашиот капацитет во споделениот простор на <ph name="TOTAL_SPACE" />.</translation>
+<translation id="1239594683407221485">Истражувајте ги содржините на уредот во апликацијата „Датотеки“.</translation>
 <translation id="1243314992276662751">Постави</translation>
 <translation id="1249250836236328755">Жанр</translation>
 <translation id="1254593899333212300">Директна интернет-врска</translation>
@@ -41,6 +41,7 @@
 <translation id="1306130176943817227">Не може да се избрише. Ставката се користи.</translation>
 <translation id="1307931752636661898">Не може да се прикажат датотеките на Linux</translation>
 <translation id="1313405956111467313">Автоматска конфигурација на прокси</translation>
+<translation id="1340527397989195812">Направете резервни копии на медиумите од уредот со користење на апликацијата Датотеки.</translation>
 <translation id="134645005685694099">Вашиот уред нема доволно простор за складирање за да остане вклучена синхронизацијата на датотеките. Новите датотеки веќе нема да се синхронизираат автоматски.</translation>
 <translation id="1353686479385938207"><ph name="PROVIDER_NAME" />: <ph name="NETWORK_NAME" /></translation>
 <translation id="1358735829858566124">Датотеката или директориумот не може да се користат.</translation>
@@ -53,17 +54,18 @@
 <translation id="1399511500114202393">Нема сертификат на корисник</translation>
 <translation id="1403008701842173542">Насекаде</translation>
 <translation id="1404323374378969387">норвешки</translation>
-<translation id="1433628812591023318">За да пуштите датотеки во Parallels Desktop, датотеката мора да се премести во датотеките на Windows.</translation>
-<translation id="1435838927755162558">Споделете папка со Parallels Desktop</translation>
+<translation id="1408504635543854729">Истражувајте ја содржината на уредот во апликацијата Датотеки. Администраторот ја ограничил содржината и таа не може да се менува.</translation>
+<translation id="1412476183660741812">Потпишан веб-пакет</translation>
 <translation id="1439919885608649279">Човек со цвеќиња</translation>
 <translation id="1458457385801829801">Отстранете <ph name="TARGET_NAME" /></translation>
+<translation id="1464781208867302907">За поставки за уредот, одете во „Поставки“.</translation>
 <translation id="146691674290220697"><ph name="NUMBER_OF_FILES" /> датотеки не можеше да се копираат бидејќи се шифрирани.</translation>
 <translation id="1471718551822868769">словачки</translation>
 <translation id="1482884275703521657">фински</translation>
 <translation id="1497522201463361063">Не може да преименува „<ph name="FILE_NAME" />“. <ph name="ERROR_MESSAGE" /></translation>
 <translation id="1499943022354839699">англиски (САД) со тастатура Dvorak</translation>
 <translation id="1515909359182093592"><ph name="INPUT_LABEL" /> - домаќин</translation>
-<translation id="1521655867290435174">Табели на Google</translation>
+<translation id="1521655867290435174">Google Sheets</translation>
 <translation id="1556189134700913550">Примени на сите</translation>
 <translation id="1561842594491319104">Уреди со Chrome</translation>
 <translation id="1572585716423026576">Постави како тапет</translation>
@@ -71,6 +73,7 @@
 <translation id="1577977504532381335">Прегледајте го администраторското правило</translation>
 <translation id="158849752021629804">Потребна е домашна мрежа</translation>
 <translation id="1589128298353575783"><ph name="NUMBER_OF_PB" /> PB</translation>
+<translation id="1593594475886691512">Се форматира...</translation>
 <translation id="1601786938618212857">Zip</translation>
 <translation id="1620510694547887537">Камера</translation>
 <translation id="162175252992296058">португалски со американска меѓународна тастатура</translation>
@@ -126,6 +129,7 @@
 <translation id="2001796770603320721">Управување во Drive</translation>
 <translation id="2004942826429452291">Датотеките ќе се складираат во облакот и на овој Chromebook.</translation>
 <translation id="2009067268969781306">Форматирањето на USB-дискот ќе ги избрише сите податоци складирани во него. Дејството не може да се врати.</translation>
+<translation id="2018352199541442911">За жал, во моментов не го поддржуваме надворешниот уред за складирање.</translation>
 <translation id="2025955442973426285">тигрејски</translation>
 <translation id="2029385776150020336">американска проширена</translation>
 <translation id="2037845485764049925">руски</translation>
@@ -148,6 +152,7 @@
 <translation id="2142680004883808240">руски со фонетска тастатура YaZHert</translation>
 <translation id="2143778271340628265">Рачна конфигурација на прокси</translation>
 <translation id="2148716181193084225">Денес</translation>
+<translation id="2148756636027685713">Форматирањето заврши</translation>
 <translation id="2161573825856688200">Проект на Google</translation>
 <translation id="2163152940313951844">Неважечки знак: <ph name="CHARACTER_NAME" /></translation>
 <translation id="2178056538281447670">Microsoft 365</translation>
@@ -193,6 +198,7 @@
 <translation id="2468402215065996499">Тамагочи</translation>
 <translation id="2468470447085858632">Пристап со вашите датотеки на Google Drive офлајн со синхронизација на датотеки</translation>
 <translation id="2470939964922472929">Внесовте погрешен PIN премногу пати. За да поставите нов PIN, внесете го 8-цифрениот личен клуч за одблокирање (PUK) обезбеден од операторот.</translation>
+<translation id="249113932447298600">Извинете. Во моментов не се поддржува уредот <ph name="DEVICE_LABEL" />.</translation>
 <translation id="2500392669976258912">фонетски гуџарати</translation>
 <translation id="2515586267016047495">Alt</translation>
 <translation id="2517472476991765520">Скенирај</translation>
@@ -215,17 +221,19 @@
 <translation id="2653059201992392941">Имате уште <ph name="RETRIES" /> обиди.</translation>
 <translation id="2663066752008346276">бурмански (Мјанмар) со тастатура Myansan</translation>
 <translation id="2664412712123763093">Локација на датотеката</translation>
+<translation id="2665919335226618153">Аман! Имаше грешка за време на форматирањето.</translation>
 <translation id="2672394942808662069">канадска повеќејазична</translation>
 <translation id="2707357721402813583">ирска</translation>
 <translation id="2708477391501452176">француска BÉPO</translation>
 <translation id="2719020180254996569">Мрежа <ph name="NETWORK_INDEX" /> од <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="CONNECTION_STATUS" />, детали</translation>
 <translation id="2724954091494693138">турски со F-тастатура</translation>
+<translation id="2727633948226935816">Не потсетувај ме повторно</translation>
 <translation id="2728450421877450246">француска</translation>
 <translation id="2732288874651063549">Управувајте со споделувањето со <ph name="VM_NAME" /></translation>
 <translation id="2732839045120506979">виетнамски VNI</translation>
-<translation id="2735623501230989521">Дајте ѝ дозвола на Parallels Desktop да пристапува до датотеките во папката „<ph name="FOLDER_NAME" />“</translation>
 <translation id="2764206540577097904">Го искористивте целиот ваш индивидуален капацитет на Google Workspace.</translation>
 <translation id="2771816809568414714">Сирење</translation>
+<translation id="2783909841122647548">Инсталирањата пакети Debian веќе не се поддржани. <ph name="BEGIN_LINK" />Дознајте повеќе<ph name="END_LINK" /></translation>
 <translation id="2802583107108007218">Дознајте повеќе за ограничувањава</translation>
 <translation id="2803375539583399270">Внесете PIN.</translation>
 <translation id="2817444452774702982">грузиска</translation>
@@ -255,7 +263,6 @@
 <translation id="303198083543495566">Географија</translation>
 <translation id="3044404008258011032">За да ги вратите ставкиве, повлечете ги во нова папка надвор од корпата. Оригиналната папка „<ph name="PARENT_FOLDER_NAME" />“ за ставкава е избришана.</translation>
 <translation id="3047197340186497470">кинески даји</translation>
-<translation id="3067790092342515856">Датотеки на Windows</translation>
 <translation id="3083975830683400843">Уреди Chromebit</translation>
 <translation id="3085752524577180175">Хост на SOCKS</translation>
 <translation id="3091469289665833668">романска</translation>
@@ -287,9 +294,11 @@
 <translation id="3293023191599135697">WEP-мрежите не се поддржани</translation>
 <translation id="3295006446256079333">Овој диск</translation>
 <translation id="3295357220137379386">Уредот е зафатен</translation>
+<translation id="3305389145870741612">Процесот на форматирање може да потрае неколку секунди. Почекајте.</translation>
 <translation id="3307875152560779385">украински</translation>
 <translation id="3326821416087822643"><ph name="FILE_NAME" /> се пакува...</translation>
 <translation id="3335337277364016868">Година на снимање</translation>
+<translation id="3348038390189153836">Откриен пренослив уред</translation>
 <translation id="3353984535370177728">Избери папка за поставување</translation>
 <translation id="3356580349448036450">Завршено</translation>
 <translation id="3358452157379365236">Гитара</translation>
@@ -315,7 +324,6 @@
 <translation id="3529424493985988200">За детали, контактирајте со администраторот.</translation>
 <translation id="3548125359243647069">Внесовте погрешен PIN премногу пати.</translation>
 <translation id="3549797760399244642">Одете на drive.google.com...</translation>
-<translation id="3553048479571901246">За да отворате датотеки со <ph name="APP_NAME" />, прво копирајте ги во папката со датотеки на Windows.</translation>
 <translation id="3556731189587832921">англиски (САД) со меѓународна компјутерска тастатура</translation>
 <translation id="3557414470514932909">Се преместува <ph name="FILE_NAME" /> во корпата</translation>
 <translation id="3560848236447534728">ерменска фонетска</translation>
@@ -369,6 +377,7 @@
 <translation id="3971140002794351170">Преземи го профилот на мобилниот уред, мрежа <ph name="NETWORK_INDEX" /> од <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="NETWORK_PROVIDER_NAME" /></translation>
 <translation id="3973925058222872294">англиски (ОК)</translation>
 <translation id="3975895378829046965">фонетски бангла</translation>
+<translation id="3983764759749072418">Апликации од Play Store имаат пристап до уредов</translation>
 <translation id="3999574733850440202">Неодамна отворените датотеки на Microsoft се преместени на OneDrive</translation>
 <translation id="4002066346123236978">Наслов</translation>
 <translation id="4017788180641807848">англиски (САД) со тастатура Workman</translation>
@@ -394,6 +403,7 @@
 <translation id="421017592316736757">Мора да сте поврзани на интернет за да пристапите до оваа датотека.</translation>
 <translation id="4212740939091998969">Веќе постои папка со име „<ph name="FOLDER_NAME" />“. Одберете друго име.</translation>
 <translation id="4218274196133425560">Отстранете го исклучокот за <ph name="HOST_NAME" /></translation>
+<translation id="4242533952199664413">Отвори ги поставките</translation>
 <translation id="4261901459838235729">Google презентација</translation>
 <translation id="4277536868133419688">Филтерот <ph name="FILTER_NAME" /> е вклучен.</translation>
 <translation id="4290535918735525311">1 папка е споделена со Linux</translation>
@@ -434,7 +444,6 @@
 <translation id="4477002475007461989">романски</translation>
 <translation id="4508265954913339219">Активирањето не успеа</translation>
 <translation id="4509667233588080747">англиски (САД) со меѓународна тастатура Workman</translation>
-<translation id="4527800702232535228">Папкава е споделена со Parallels Desktop</translation>
 <translation id="4552678318981539154">Купете поголем простор за складирање</translation>
 <translation id="4552759165874948005">Мрежа со <ph name="NETWORK_TYPE" />, јачина на сигнал <ph name="SIGNAL_STRENGTH" /> %</translation>
 <translation id="4559767610552730302">Боке</translation>
@@ -468,8 +477,8 @@
 <translation id="4779136857077979611">Онигири</translation>
 <translation id="4784330909746505604">PowerPoint-презентација</translation>
 <translation id="4788401404269709922"><ph name="NUMBER_OF_KB" /> KB</translation>
-<translation id="4789067489790477934">Дајте ѝ дозвола на Parallels Desktop да пристапува до датотеките во вашиот Google Drive. Промените ќе се синхронизираат со другите уреди.</translation>
 <translation id="4790766916287588578">Хинди со тастатура InScript</translation>
+<translation id="4798645114741131062">Вашиот уред со ChromeOS Flex наскоро ќе престане да прима ажурирања. Размислете да надградите на уред со ChromeOS.</translation>
 <translation id="4801956050125744859">Задржи ги двете</translation>
 <translation id="4802185962157240723">унгарска</translation>
 <translation id="4804827417948292437">Авокадо</translation>
@@ -487,12 +496,10 @@
 <translation id="4880214202172289027">Лизгач за јачина на звук</translation>
 <translation id="4881695831933465202">Отвори</translation>
 <translation id="4891091358278567964">За да ги вратите ставкиве, повлечете ги во нова папка надвор од корпата. Оригиналните папки за ставкиве се избришани.</translation>
-<translation id="4900532980794411603">Сподели со Parallels Desktop</translation>
 <translation id="4902546322522096650">Мрежа <ph name="NETWORK_INDEX" /> од <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="SECURITY_STATUS" />, јачина на сигналот: <ph name="SIGNAL_STRENGTH" /> %, поврзи</translation>
 <translation id="4906580650526544301">Мрежа <ph name="NETWORK_INDEX" /> од <ph name="NETWORK_COUNT" />, <ph name="PHONE_NAME" />, <ph name="PROVIDER_NAME" />, <ph name="CONNECTION_STATUS" />, јачина на сигналот: <ph name="SIGNAL_STRENGTH" /> %, батерија на телефонот: <ph name="BATTERY_STATUS" /> %, детали</translation>
 <translation id="4935975195727477204">Цвет од газанија</translation>
 <translation id="4943368462779413526">Фудбал</translation>
-<translation id="4961158930123534723">1 папка е споделена со Parallels Desktop</translation>
 <translation id="4965874878399872778">Датотеките се проверуваат согласно со безбедносните правила на вашата организација…</translation>
 <translation id="496656650103537022"><ph name="FILE_NAME" /> вратени</translation>
 <translation id="4969785127455456148">Албум</translation>
@@ -507,16 +514,15 @@
 <translation id="5011233892417813670">Chromebook</translation>
 <translation id="5024856940085636730">Операцијата трае подолго од очекуваното. Дали сакате да ја прекинете?</translation>
 <translation id="5036141350290856713">руска фонетска</translation>
-<translation id="5036159836254554629">Управувајте со споделувањето со Parallels Desktop</translation>
 <translation id="5038625366300922036">Види повеќе...</translation>
 <translation id="5044852990838351217">ерменски</translation>
 <translation id="5045550434625856497">Погрешна лозинка</translation>
 <translation id="5059127710849015030">транслитерација на непалски</translation>
 <translation id="5068919226082848014">Пица</translation>
+<translation id="5075336522277785691"><ph name="EXTENSION_NAME" /> постави правила за отфрлање прокси</translation>
 <translation id="5081517858322016911"><ph name="TOTAL_FILE_SIZE" /> датотеки ќе се избришат</translation>
 <translation id="508423945471810158">Се преместуваат <ph name="NUMBER_OF_ITEMS" /> ставки во <ph name="FOLDER_NAME" /></translation>
 <translation id="509429900233858213">Настана грешка.</translation>
-<translation id="5102922915594634436">Управувајте со синхронизирани папки</translation>
 <translation id="5109254780565519649">Грешка. Некои ставки можеби не се вратени.</translation>
 <translation id="5110329002213341433">англиски (Канада)</translation>
 <translation id="5119780910075847424">Синхронизацијата е паузирана</translation>
@@ -547,6 +553,7 @@
 <translation id="5275973617553375938">Повратени датотеки од Google Диск</translation>
 <translation id="5278111733643988471">За да ја вратите ставкава, повлечете ја во нова папка надвор од корпата. Оригиналната папка „<ph name="PARENT_FOLDER_NAME" />“ за ставкава е избришана.</translation>
 <translation id="5288441970121584418">Хамбургер</translation>
+<translation id="529175790091471945">Форматирај го овој уред</translation>
 <translation id="5293615890992542006">Администраторското правило го блокира преместувањето на датотекава</translation>
 <translation id="5305688511332277257">Нема инсталирано</translation>
 <translation id="5317780077021120954">Зачувај</translation>
@@ -562,6 +569,7 @@
 <translation id="5411472733320185105">Не користете ги поставките за прокси на овие домаќини и домени:</translation>
 <translation id="541890217011173530">сорани курдски со тастатура заснована на англиски</translation>
 <translation id="5422221874247253874">Пристапна точка</translation>
+<translation id="5422781158178868512">Извинете, надворешниот уред не може да се препознае.</translation>
 <translation id="5438282218546237410">Нема резултати за <ph name="SEARCH_TERM" />.</translation>
 <translation id="5447680084201416734">Нема доволно простор.</translation>
 <translation id="5449551289610225147">Погрешна лозинка</translation>
@@ -582,6 +590,7 @@
 <translation id="5580591966435005537">виртуелна машина</translation>
 <translation id="5583640892426849032">Backspace-копче</translation>
 <translation id="5583664733673201137">Ширината на интерпункцијата е полна</translation>
+<translation id="5585912436068747822">Форматирањето не успеа</translation>
 <translation id="5596627076506792578">Повеќе опции</translation>
 <translation id="5602622065581044566">бугарски со фонетска тастатура</translation>
 <translation id="5604409170937514933">шведска</translation>
@@ -608,10 +617,12 @@
 <translation id="5760252553414789727">Избрани се <ph name="SELECTED_FILES_COUNT" /> ставки</translation>
 <translation id="5763377084591234761">германски (Швајцарија)</translation>
 <translation id="5769519078756170258">Хост или домен за исклучување</translation>
+<translation id="5774295353725270860">Отвори ја апликацијата Датотеки</translation>
 <translation id="5775750595919327203">урду</translation>
 <translation id="5776325638577448643">Избриши и форматирај</translation>
 <translation id="57838592816432529">Исклучи звук</translation>
 <translation id="5788127256798019331">Датотеки на Play</translation>
+<translation id="5788367137662787332">Извинете, најмалку една партиција на уредот <ph name="DEVICE_LABEL" /> не може да се постави.</translation>
 <translation id="5804245609861364054">транслитерација на канада</translation>
 <translation id="5814126672212206791">Тип врска</translation>
 <translation id="5817397429773072584">традиционален кинески</translation>
@@ -619,6 +630,7 @@
 <translation id="5819442873484330149">хангул, 3-делна (финално)</translation>
 <translation id="5832976493438355584">Заклучено</translation>
 <translation id="5833610766403489739">Датотеката отиде некаде. Проверете ја поставката во локацијата на преземање и обидете се повторно.</translation>
+<translation id="5833859326857395309">Последно ажурирање</translation>
 <translation id="5838451609423551646">Ги отстранивте сите записи од изборот.</translation>
 <translation id="5845721951356578987">Медицинска сестра</translation>
 <translation id="5858478190805449225">Режимот „Штедач на батерија“ е вклучен. Обидете се повторно кога режимот „Штедач на батерија“ е исклучен.</translation>
@@ -667,6 +679,7 @@
 <translation id="6220423280121890987">пенџапски</translation>
 <translation id="6224240818060029162">дански</translation>
 <translation id="6224253798271602650">Форматирање на <ph name="DRIVE_NAME" /></translation>
+<translation id="6224481128663248237">Форматирањето успешно заврши!</translation>
 <translation id="6241349547798190358">холандски (Белгија)</translation>
 <translation id="6267547857941397424">Мрежа <ph name="NETWORK_INDEX" /> од <ph name="NETWORK_COUNT" />, <ph name="PHONE_NAME" />, јачина на сигналот: <ph name="SIGNAL_STRENGTH" /> %, батерија на телефонот: <ph name="BATTERY_STATUS" /> %, поврзи</translation>
 <translation id="6269630227984243955">малајски</translation>
@@ -712,9 +725,7 @@
 <translation id="656398493051028875">Се брише „<ph name="FILENAME" />“...</translation>
 <translation id="6581162200855843583">Врска на Google Диск</translation>
 <translation id="6588648400954570689">Поставки за синхронизација на датотеки</translation>
-<translation id="6594855146910089723">Папкава е споделена со Linux и Parallels Desktop</translation>
 <translation id="6607272825297743757">Информации за датотека</translation>
-<translation id="6609332149380188670"><ph name="NUMBER_OF_ITEMS" /> папки се споделени со Parallels Desktop</translation>
 <translation id="6629518321609546825">Внесете барем четири бројки</translation>
 <translation id="6643016212128521049">Исчисти</translation>
 <translation id="6650726141019353908">Розова пеперутка</translation>
@@ -802,9 +813,11 @@
 <translation id="7224162581405244205">исландска</translation>
 <translation id="7229570126336867161">Треба EVDO</translation>
 <translation id="7230898482850090046">Вашиот администратор побара да ја исклучите поставката „Заклучи SIM"</translation>
+<translation id="7232750842195536390">Преименувањето не успеа</translation>
 <translation id="7238097264433196391">Име на USB-диск</translation>
 <translation id="7238643356913091553"><ph name="NETWORK_NAME" />, детали</translation>
 <translation id="7246947237293279874">FTP прокси</translation>
+<translation id="725109152065019550">За жал, администраторот оневозможил надворешно складирање на сметката.</translation>
 <translation id="7256405249507348194">Непрепознаена грешка: <ph name="DESC" /></translation>
 <translation id="7268659760406822741">Достапни услуги</translation>
 <translation id="7291818353625820805">Дали сакате да се повторуваат копчињата? Исклучете ги ознаките за акцент во поставките за тастатурата</translation>
@@ -827,9 +840,9 @@
 <translation id="7417705661718309329">Карта на Google</translation>
 <translation id="7419668828140929293">Се враќа „<ph name="FILENAME" />“</translation>
 <translation id="7435577899926900307">американска Dvorak</translation>
+<translation id="7436921188514130341">Да му се сневиди! Настана грешка за време на форматирањето.</translation>
 <translation id="7458955835361612701">Нема неодамнешни слики</translation>
 <translation id="7469894403370665791">Автоматски поврзи се на мрежава</translation>
-<translation id="7486315294984620427">За да пуштите датотеки во Parallels Desktop, датотеката мора да се копира во датотеките на Windows.</translation>
 <translation id="749452993132003881">хирагана</translation>
 <translation id="7495372004724182530">фонетски малајалски</translation>
 <translation id="7505167922889582512">Прикажи скриени датотеки</translation>
@@ -842,6 +855,7 @@
 <translation id="7551643184018910560">Прикачи на полицата</translation>
 <translation id="7553492409867692754">Дајте им дозвола на апликациите на Linux да пристапуваат до датотеки во папката „<ph name="FOLDER_NAME" />“</translation>
 <translation id="7555339735447658365">Во моментов сте офлајн. Синхронизацијата на датотеките ќе продолжи кога ќе се поврзете на интернет</translation>
+<translation id="7589461650300748890">Полека. Внимателно.</translation>
 <translation id="7589661784326793847">Почекајте малку</translation>
 <translation id="7600126690270271294">српски</translation>
 <translation id="7603724359189955920">Мрежи</translation>
@@ -855,7 +869,6 @@
 <translation id="7663224033570512922">хинди</translation>
 <translation id="7665680517722058469">Обидете се со друго пребарување</translation>
 <translation id="7689532716264131859"><ph name="NUMBER_OF_ITEMS" /> ставки се преместени во корпата</translation>
-<translation id="7693909743393669729">Форматирањето на дискот ќе ги избрише сите податоци што се зачувани на него и ќе ги отстрани сите постојни партиции, вклучително и партициите што можеби не се видливи. Дејството не може да се врати.</translation>
 <translation id="7695430100978772476">Не може да се форматира <ph name="DRIVE_NAME" /></translation>
 <translation id="76959938259365003">Не успеа да се испразни корпата за отпадоци.</translation>
 <translation id="7705251383879779343">Копирано: <ph name="FILE_NAME" />.</translation>
@@ -887,6 +900,7 @@
 <translation id="7814857791038398352">Microsoft OneDrive</translation>
 <translation id="7827012282502221009"><ph name="NUMBER_OF_TB" /> TB</translation>
 <translation id="7831491651892296503">Грешка при конфигурирање на мрежата</translation>
+<translation id="7839051173341654115">Прикажи/Направи резервни копии на медиуми</translation>
 <translation id="7839804798877833423">Земањето на овие датотеки ќе користи приближно <ph name="FILE_SIZE" /> од мобилните податоци.</translation>
 <translation id="7846076177841592234">Откажи избор</translation>
 <translation id="7857117644404132472">Додајте исклучок</translation>
@@ -894,9 +908,10 @@
 <translation id="7868774406711971383">полски</translation>
 <translation id="7874321682039004450">филипински</translation>
 <translation id="78946041517601018">Споделени простори</translation>
+<translation id="7897900149154324287">Во иднина, погрижете се да го извадите преносливиот уред во апликацијата Датотеки пред да го исклучите. Во спротивно, може да изгубите податоци.</translation>
 <translation id="7901567919203965902">американска меѓународна Workman</translation>
 <translation id="7903984238293908205">Катакана</translation>
-<translation id="7908793776359722643">Форматирањето на партицијата ќе ги избрише сите податоци што се зачувани на неа. Дејството не може да се врати.</translation>
+<translation id="7908378463497120834">Извинете, најмалку една партиција на надворешниот уред не може да се постави.</translation>
 <translation id="7911118814695487383">Linux</translation>
 <translation id="7920501309908018401">Вашите датотеки во „Мој Drive“ автоматски ќе се синхронизираат на вашиот Chromebook за да може да пристапувате до нив без интернет-врска.</translation>
 <translation id="7925247922861151263">AAA-проверката не успеа</translation>
@@ -1029,6 +1044,7 @@
 <translation id="8873014196523807561">За да ги вратите ставкиве, повлечете ги во нова папка. Оригиналните папки за некои од ставкиве се избришани.</translation>
 <translation id="8874184842967597500">Не е поврзано</translation>
 <translation id="8876368061475701452">Чека на ред</translation>
+<translation id="8893928184421379330">Уредот <ph name="DEVICE_LABEL" /> не може да се препознае.</translation>
 <translation id="8902208737522818687">американска меѓународна (PC)</translation>
 <translation id="8903931173357132290">Дипломец</translation>
 <translation id="8912078710089354287">Куче што мавта со опашката</translation>

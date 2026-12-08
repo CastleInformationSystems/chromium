@@ -18,11 +18,19 @@
 #include "base/base64url.h"
 #include "base/check_is_test.h"
 #include "base/check_op.h"
+#include "base/debug/crash_logging.h"
+#include "base/debug/dump_without_crashing.h"
+#include "base/i18n/case_conversion.h"
+#include "base/metrics/histogram_functions.h"
+#include "base/not_fatal_until.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
+#include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "components/country_codes/country_codes.h"
 #include "components/google/core/common/google_util.h"
+#include "components/lens/lens_features.h"
 #include "components/lens/lens_overlay_invocation_source.h"
 #include "components/lens/lens_overlay_mime_type.h"
 #include "components/lens/lens_url_utils.h"
@@ -33,6 +41,7 @@
 #include "components/search_engines/search_engine_choice/search_engine_choice_service.h"
 #include "components/search_engines/search_engine_choice/search_engine_choice_utils.h"
 #include "components/search_engines/search_engines_pref_names.h"
+#include "components/search_engines/search_engines_switches.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_data_util.h"
 #include "components/search_engines/template_url_prepopulate_data.h"
@@ -43,8 +52,11 @@
 #include "net/base/url_util.h"
 #include "third_party/lens_server_proto/lens_overlay_contextual_inputs.pb.h"
 #include "third_party/lens_server_proto/lens_overlay_request_id.pb.h"
+#include "third_party/search_engines_data/resources/definitions/prepopulated_engines.h"
 
 namespace {
+
+using ::TemplateURLPrepopulateData::PrepopulatedEngine;
 
 constexpr char kContextualInputsParameterKey[] = "cinpts";
 constexpr char kSearchSessionIdParameterKey[] = "gsessionid";
@@ -77,6 +89,8 @@ WDKeywordsResult::Metadata ComputeMergeEnginesRequirements(
         builtin_keywords_metadata->data_version;
     out_metadata.builtin_keyword_country =
         builtin_keywords_metadata->country_id;
+    out_metadata.prepopulated_engines_migration_state =
+        builtin_keywords_metadata->prepopulated_engines_migration_state;
   }
 
   const int starter_pack_data_version =
@@ -93,11 +107,13 @@ GURL GetBaseSearchUrl(TemplateURLService* turl_service,
                       bool is_aim_search,
                       const base::Time& query_start_time,
                       const std::u16string& query_text,
-                      std::map<std::string, std::string> additional_params) {
+                      std::map<std::string, std::string> additional_params,
+                      bool append_multimodal_udm_if_not_aim = true) {
   const TemplateURLRef& url_ref =
       turl_service->GetDefaultSearchProvider()->url_ref();
   TemplateURLRef::SearchTermsArgs search_term_args =
       TemplateURLRef::SearchTermsArgs(query_text);
+  search_term_args.append_extra_query_params_from_command_line = true;
   GURL result_url = GURL(url_ref.ReplaceSearchTerms(
       search_term_args, turl_service->search_terms_data()));
 
@@ -116,7 +132,7 @@ GURL GetBaseSearchUrl(TemplateURLService* turl_service,
                                                     param.second);
   }
 
-  if (!is_aim_search) {
+  if (!is_aim_search && append_multimodal_udm_if_not_aim) {
     std::string udm_value = query_text.empty()
                                 ? kUnimodalUdmQueryParameterValue
                                 : kMultimodalUdmQueryParameterValue;
@@ -137,11 +153,126 @@ GURL GetBaseSearchUrl(TemplateURLService* turl_service,
       result_url, kClientUploadDurationQueryParameter,
       base::NumberToString(
           (query_submission_time - query_start_time).InMilliseconds()));
-  result_url = net::AppendOrReplaceQueryParameter(
-      result_url, kQuerySubmissionTimeQueryParameter,
-      base::NumberToString(
-          query_submission_time.InMillisecondsSinceUnixEpoch()));
+  if (base::FeatureList::IsEnabled(
+          lens::features::kLensSendQuerySubmissionTime)) {
+    result_url = net::AppendOrReplaceQueryParameter(
+        result_url, kQuerySubmissionTimeQueryParameter,
+        base::NumberToString(
+            query_submission_time.InMillisecondsSinceUnixEpoch()));
+  }
   return result_url;
+}
+
+std::string StringifyDuplicates(
+    const std::map<int, size_t>& duplicate_counts_by_id) {
+  if (duplicate_counts_by_id.empty()) {
+    return "none";
+  }
+  std::vector<std::string> pieces;
+  for (const auto& [id, count] : duplicate_counts_by_id) {
+    pieces.push_back(base::StringPrintf("%d:%zu", id, count + 1));
+  }
+  return base::JoinString(pieces, ", ");
+}
+
+const PrepopulatedEngine* GetMigrationSource(int migrated_engine_id) {
+  if (!base::FeatureList::IsEnabled(switches::kPrepopulatedEnginesMigration)) {
+    return nullptr;
+  }
+
+  const regional_capabilities::MigratingEngines& migrating_engines =
+      regional_capabilities::GetMigratingPrepopulatedEngines();
+  if (auto migrating_engine_it = migrating_engines.find(migrated_engine_id);
+      migrating_engine_it != migrating_engines.end()) {
+    return migrating_engine_it->second;
+  }
+
+  return nullptr;
+}
+
+// Checks `template_url` against `default_search_provider`
+//
+// Assumptions:
+// - `template_url` is coming from the previous run's keywords database, so its
+// data might be corresponding to prepopulated data from a different region.
+// - `default_search_provider` is coming from prefs, and already got through a
+// reconciliation step with the current region's prepopulated engines.
+//
+// `template_url` is considered as matching the DSP if its `prepopulate_id`
+// matches the DSP's or the DSP's pre-migration engine's ID. Stricter matching
+// that includes the keyword may be done when `check_keyword` is set or when the
+// DSP is not derived from a prepopulated engine.
+bool MatchesDefaultSearchProvider(const TemplateURL* template_url,
+                                  const TemplateURL* default_search_provider,
+                                  bool check_keyword) {
+  if (!default_search_provider) {
+    return false;
+  }
+
+  if (template_url->keyword() != default_search_provider->keyword()) {
+    if (template_url->safe_for_autoreplace() && check_keyword) {
+      // User modifications can't explain the keyword mismatch, so count this as
+      // not matching.
+      return false;
+    }
+
+    if (template_url->prepopulate_id() == 0) {
+      // Custom engines need to rely on keywords for matching, regardless of
+      // `check_keyword`.
+      return false;
+    }
+  }
+
+  if (template_url->prepopulate_id() ==
+      default_search_provider->prepopulate_id()) {
+    return true;
+  }
+
+  if (const PrepopulatedEngine* pre_migration_engine =
+          GetMigrationSource(default_search_provider->prepopulate_id());
+      pre_migration_engine &&
+      pre_migration_engine->id == template_url->prepopulate_id()) {
+    return true;
+  }
+
+  return false;
+}
+
+// LINT.IfChange(EntryPreservationReason)
+enum class EntryPreservationReason {
+  kMatchesDefaultSearchProvider = 1,
+  kMatchesOtherDefaultSearchProvider = 2,
+  kNotSafeForAutoreplace = 3,
+  kNonPrepopulatedFromRegulatoryProgram = 4,
+  kMaxValue = kNonPrepopulatedFromRegulatoryProgram,
+};
+// LINT.ThenChange(/tools/metrics/histograms/metadata/omnibox/enums.xml:EntryPreservationReason)
+
+void RecordEntryPreservationReason(EntryPreservationReason reason) {
+  base::UmaHistogramEnumeration(
+      "Omnibox.TemplateUrl.DBRefresh.EntryPreservationReason", reason);
+}
+
+// LINT.IfChange(PrepopulatedEngineMigrationAction)
+enum class PrepopulatedEngineMigrationAction {
+  kMigratedDefaultProvider = 0,
+  kMigratedNonDefault = 1,
+  kMaxValue = kMigratedNonDefault,
+};
+// LINT.ThenChange(/tools/metrics/histograms/metadata/omnibox/enums.xml:PrepopulatedEngineMigrationAction)
+
+void RecordMigrationAction(PrepopulatedEngineMigrationAction action) {
+  base::UmaHistogramEnumeration("Omnibox.TemplateUrl.DBRefresh.MigrationAction",
+                                action);
+}
+
+void RecordDefaultSearchMatchCount(int entries_matching_dsp_to_reconcile,
+                                   bool is_unreconciled_count) {
+  base::UmaHistogramCounts100(
+      is_unreconciled_count
+          ? "Omnibox.TemplateUrl.DBRefresh.UnmatchedDefaultSearchCount"
+          : "Omnibox.TemplateUrl.DBRefresh.DefaultSearchMatchCountById",
+      entries_matching_dsp_to_reconcile);
 }
 
 }  // namespace
@@ -166,8 +297,11 @@ bool IsSearchEngineKeywordValidToUse(const std::u16string& keyword_input,
     return false;
   }
 
+  std::u16string normalized_keyword =
+      base::i18n::ToLower(keyword_input_trimmed);
+
   const TemplateURL* turl_with_keyword =
-      service->GetTemplateURLForKeyword(keyword_input_trimmed);
+      service->GetTemplateURLForKeyword(normalized_keyword);
   return (!turl_with_keyword || turl_with_keyword == existing_url);
 }
 
@@ -376,7 +510,7 @@ void RemoveDuplicatePrepopulateIDs(
 // If not found, returns NULL.
 TemplateURL* GetTemplateURLByID(
     const TemplateURLService::TemplateURLVector& template_urls,
-    int64_t id) {
+    TemplateURLID id) {
   for (auto i(template_urls.begin()); i != template_urls.end(); ++i) {
     if ((*i)->id() == id) {
       return *i;
@@ -452,6 +586,11 @@ void MergeIntoEngineData(const TemplateURLData& original_turl,
   }
 
   if (is_id_migration) {
+    RecordMigrationAction(
+        merge_option == TemplateURLMergeOption::kSettingAsDefaultProvider
+            ? PrepopulatedEngineMigrationAction::kMigratedDefaultProvider
+            : PrepopulatedEngineMigrationAction::kMigratedNonDefault);
+
     // The data from `original_turl` has been merged into `data_to_update`, but
     // `data_to_update` has a different `prepopulate_id`. This could lead to
     // reconciliation issues on clients which don't have the latest data yet,
@@ -500,47 +639,54 @@ void MergeEnginesFromPrepopulateData(
                               default_search_provider, removed_keyword_guids);
 }
 
-std::pair<int, TemplateURLMergeOption> MatchIncomingPrepopulatedEntry(
+// Returns 2 values:
+// - an iterator to `id_to_existing_turl`, indicating which entry was matched,
+// or `id_to_existing_turl.end()` if none was matched.
+// - The type of merging to be applied between `prepopulated_url` and the match
+// entry.
+std::pair<std::map<int, TemplateURL*>::iterator, TemplateURLMergeOption>
+MatchIncomingPrepopulatedEntry(
     const TemplateURLPrepopulateData::Resolver& template_url_data_resolver,
-    const std::unique_ptr<TemplateURLData>& prepopulated_url,
-    std::map<int, TemplateURL*> id_to_existing_turl) {
-  const int prepopulated_id = prepopulated_url->prepopulate_id;
+    const TemplateURLData& prepopulated_url,
+    std::map<int, TemplateURL*>& id_to_existing_turl,
+    const TemplateURL* existing_turl_matching_default_search_provider) {
+  const int prepopulated_id = prepopulated_url.prepopulate_id;
   DCHECK_NE(0, prepopulated_id);
 
-  if (auto existing_url_iter = id_to_existing_turl.find(prepopulated_id);
-      existing_url_iter != id_to_existing_turl.end()) {
-    // `prepopulated_url` matches one of the existing Template URLs. Ensure the
-    // entries are merged.
-    return {existing_url_iter->first, TemplateURLMergeOption::kDefault};
-  }
+  if (const PrepopulatedEngine* pre_migration_engine =
+          GetMigrationSource(prepopulated_id)) {
+    // `prepopulated_url` is a migrated engine. Find whether there is an
+    // existing Template URL matching the old version of the engine.
+    if (auto existing_url_iter =
+            id_to_existing_turl.find(pre_migration_engine->id);
+        existing_url_iter != id_to_existing_turl.end()) {
+      // Some existing entry matched. Verify we're matching fully, not just on
+      // prepopulated ID.
 
-  if (base::FeatureList::IsEnabled(switches::kPrepopulatedEnginesMigration)) {
-    // `prepopulated_url` does not match, but if the prepopulated engines
-    // migration feature was enabled, it's possible that it represents a newer
-    // version of the same entry.
-    const auto& migrated_engines =
-        regional_capabilities::GetMigratingPrepopulatedEngines();
-    if (migrated_engines.contains(prepopulated_id)) {
-      // Confirmed that `prepopulated_url` is a migration target. Find whether
-      // there is an existing Template URL matching the old version of the
-      // engine.
-      const auto* deprecated_engine = migrated_engines.at(prepopulated_id);
+      const TemplateURL* existing_url = existing_url_iter->second;
+      TemplateURLPrepopulateData::Resolver::MigrationMatch match =
+          template_url_data_resolver.CompareEngineUnderMigration(
+              existing_url->data(), pre_migration_engine);
+      base::UmaHistogramEnumeration(
+          "Omnibox.TemplateUrl.DBRefresh.MigrationMatch", match);
+      if (TemplateURLPrepopulateData::Resolver::IsMatch(match)) {
+        return {existing_url_iter,
+                TemplateURLMergeOption::kSplitPrepopulatedEntry};
+      }
 
-      auto existing_url_iter = id_to_existing_turl.find(deprecated_engine->id);
-      if (existing_url_iter != id_to_existing_turl.end() &&
-          template_url_data_resolver.MatchesEngineUnderMigration(
-              existing_url_iter->second->data(), deprecated_engine)) {
-        // The old variant has some matching local data, return the ID for this
-        // matching entry that will be merged with `prepopulated_url`.
-        return {existing_url_iter->first,
+      // The existing engine does not fully match, but it was picked as closest
+      // to the current DSP, per logic from `MatchesDefaultSearchProvider`.
+      if (existing_url == existing_turl_matching_default_search_provider) {
+        return {existing_url_iter,
                 TemplateURLMergeOption::kSplitPrepopulatedEntry};
       }
     }
   }
 
-  // `prepopulated_url` does not match anything in the local data. It can then
-  // me added as net new engine.
-  return {0, TemplateURLMergeOption::kDefault};
+  // The found entry will be matched, and `end()` will indicate that nothing was
+  // found.
+  return {id_to_existing_turl.find(prepopulated_id),
+          TemplateURLMergeOption::kDefault};
 }
 
 ActionsFromCurrentData CreateActionsFromCurrentPrepopulateData(
@@ -548,17 +694,135 @@ ActionsFromCurrentData CreateActionsFromCurrentPrepopulateData(
     const TemplateURLService::OwnedTemplateURLVector& existing_urls,
     const TemplateURL* default_search_provider,
     const TemplateURLPrepopulateData::Resolver& template_url_data_resolver) {
-  // Create a map to hold all provided |template_urls| that originally came from
-  // prepopulate data (i.e. have a non-zero prepopulate_id()).
+  // Tracking variables to improve the efficiency of the reconciliation.
+
+  // Keyword and entry for the existing engine created through a device choice
+  // program.
   std::map<std::u16string_view, TemplateURL*> regulatory_entries;
+
+  // All existing Template URLs that originally came from prepopulate data (i.e.
+  // have a non-zero prepopulate_id()).
   std::map<int, TemplateURL*> id_to_turl;
+
+  std::map<int, size_t> duplicate_counts_by_id;
+
+  // Tracking of existing entries that match the DSP, and of the one that is
+  // selected as best representative for it.
+  int entries_matching_dsp_to_reconcile = 0;
+  TemplateURL* dsp_match = nullptr;
+
+  size_t raw_regulatory_count = 0;
   for (auto& turl : existing_urls) {
     if (turl->CreatedByRegulatoryProgram()) {
+      // This might be a deprecated keyword, as variants for some engines have
+      // changed since programs were introduced. See
+      // `ReconcilingTemplateURLDataHolder::GetOrComputeKeyword()`.
+      ++raw_regulatory_count;
       regulatory_entries.insert({turl->keyword(), turl.get()});
     }
     int prepopulate_id = turl->prepopulate_id();
     if (prepopulate_id > 0) {
+      if (id_to_turl.contains(prepopulate_id)) {
+        ++duplicate_counts_by_id[prepopulate_id];
+      }
       id_to_turl[prepopulate_id] = turl.get();
+    }
+    if (MatchesDefaultSearchProvider(turl.get(), default_search_provider,
+                                     /*check_keyword=*/false)) {
+      if (!dsp_match ||
+          // Keep the one with the higher `prepopulate_id`, which will
+          // prioritise the post-migration entry.
+          prepopulate_id > dsp_match->prepopulate_id()) {
+        dsp_match = turl.get();
+      }
+
+      ++entries_matching_dsp_to_reconcile;
+    }
+  }
+
+  if (raw_regulatory_count > 1) {
+    bool all_regulatory_same_keyword = (regulatory_entries.size() == 1);
+    base::UmaHistogramBoolean(
+        "Omnibox.TemplateUrl.DBRefresh.RegulatoryDuplicatesSameKeyword",
+        all_regulatory_same_keyword);
+
+    if (base::FeatureList::IsEnabled(switches::kKwdbRefreshDebugging) &&
+        regulatory_entries.size() > 1) {
+      // We expect to only have one regulatory program engine at a time, see
+      // `TemplateURLService::ResetPlayAPISearchEngine()`.
+      base::debug::DumpWithoutCrashing();
+    }
+  }
+
+  RecordDefaultSearchMatchCount(entries_matching_dsp_to_reconcile,
+                                /*is_unreconciled_count=*/false);
+
+  if (base::FeatureList::IsEnabled(switches::kKwdbRefreshDebugging)) {
+    size_t total_duplicates = 0;
+    for (const auto& [id, count] : duplicate_counts_by_id) {
+      total_duplicates += count;
+    }
+    base::UmaHistogramCounts100("Omnibox.TemplateUrl.DBRefresh.TotalDuplicates",
+                                total_duplicates);
+
+    // Debugging https://crbug.com/507355138
+    SCOPED_CRASH_KEY_BOOL("KwdbRefresh", "has_dsp_match", dsp_match != nullptr);
+
+    // Breakdown of the accepted explanations for a DSP mismatch.
+    bool has_mismatch_explanation =
+        // There is no DSP.
+        !default_search_provider ||
+        // There is no set of existing turls to get a match from.
+        existing_urls.empty();
+
+    // - Confirmed and expected reasons:
+    //   * No DSP preloaded from prefs.
+    SCOPED_CRASH_KEY_BOOL("KwdbRefresh", "has_no_preloaded_dsp",
+                          default_search_provider == nullptr);
+    //   * No existing URLs to get a match from.
+    SCOPED_CRASH_KEY_NUMBER("KwdbRefresh", "existing_urls_count",
+                            existing_urls.size());
+
+    // - Other hypotheses
+    //   Not confirmed because they should normally not be brought up through
+    //   pre-loading DSP, or their first appearance should come after the
+    //   keywords DB is loaded, and then they should have been added to it.
+    SCOPED_CRASH_KEY_BOOL("KwdbRefresh", "is_dsp_prepopulated",
+                          default_search_provider &&
+                              default_search_provider->prepopulate_id() > 0);
+
+    SCOPED_CRASH_KEY_BOOL("KwdbRefresh", "is_dsp_from_policy",
+                          default_search_provider &&
+                              default_search_provider->enforced_by_policy());
+
+    SCOPED_CRASH_KEY_BOOL(
+        "KwdbRefresh", "is_dsp_from_extension",
+        default_search_provider &&
+            (default_search_provider->type() ==
+                 TemplateURL::OMNIBOX_API_EXTENSION ||
+             default_search_provider->type() ==
+                 TemplateURL::NORMAL_CONTROLLED_BY_EXTENSION));
+
+    SCOPED_CRASH_KEY_BOOL(
+        "KwdbRefresh", "is_from_reg_program",
+        default_search_provider &&
+            default_search_provider->CreatedByRegulatoryProgram());
+
+    SCOPED_CRASH_KEY_NUMBER("KwdbRefresh", "entries_matching_dsp",
+                            entries_matching_dsp_to_reconcile);
+
+    SCOPED_CRASH_KEY_STRING256("KwdbRefresh", "prepop_duplicates",
+                               StringifyDuplicates(duplicate_counts_by_id));
+
+    if (!dsp_match && !has_mismatch_explanation) {
+      // This is not implemented with a `CHECK` for various reasons:
+      // - It's a pre-existing behaviour
+      // - Some of the ways to trigger it are explicitly not blocked upstream on
+      //   some platforms, during prefs loading.
+      // So we keep this as a `DumpWithoutCrashing` to avoid causing test
+      // failures, while still allowing to collect data, validating the logic in
+      // this function and following-up with some defensive checks.
+      base::debug::DumpWithoutCrashing();
     }
   }
 
@@ -573,20 +837,30 @@ ActionsFromCurrentData CreateActionsFromCurrentPrepopulateData(
 
     TemplateURL* existing_url = nullptr;
     TemplateURLMergeOption merge_option;
-    if (auto [matched_existing_id, computed_merge_option] =
+    if (auto [existing_url_it, computed_merge_option] =
             MatchIncomingPrepopulatedEntry(template_url_data_resolver,
-                                           prepopulated_url, id_to_turl);
-        matched_existing_id > 0) {
-      existing_url = id_to_turl.at(matched_existing_id);
+                                           *prepopulated_url.get(), id_to_turl,
+                                           dsp_match);
+        existing_url_it != id_to_turl.end()) {
+      existing_url = existing_url_it->second;
       merge_option = computed_merge_option;
-      id_to_turl.erase(matched_existing_id);
+      id_to_turl.erase(existing_url_it);
     } else if (auto iter = regulatory_entries.find(prepopulated_url->keyword());
                iter != regulatory_entries.end()) {
+      // TODO(crbug.com/490069353): Investigate whether we should remove the
+      // entry from the maps.
       existing_url = iter->second;
       merge_option = TemplateURLMergeOption::kDefault;
     }
 
     if (existing_url != nullptr) {
+      if (existing_url == dsp_match) {
+        // DSP matched and processed. This tracking variable is not needed
+        // anymore and can be cleared.
+        dsp_match = nullptr;
+        --entries_matching_dsp_to_reconcile;
+      }
+
       // Update the data store with the new prepopulated data. Preserve user
       // edits to the name and keyword.
       MergeIntoEngineData(existing_url->data(), *prepopulated_url.get(),
@@ -601,30 +875,47 @@ ActionsFromCurrentData CreateActionsFromCurrentPrepopulateData(
     }
   }
 
-  // The block above removed all the URLs from the |id_to_turl| map that were
-  // found in the prepopulate data.  Any remaining URLs that haven't been
+  // The block above removed all the URLs from the `id_to_turl` map that were
+  // found in the prepopulate data. Any remaining URLs that haven't been
   // user-edited or made default can be removed from the data store.
-  // We assume that this entry is equivalent to the DSE if its prepopulate ID
-  // and keyword both match. If the prepopulate ID _does_ match all properties
-  // will be replaced with those from |default_search_provider| anyway.
-  for (auto& i : id_to_turl) {
-    TemplateURL* template_url = i.second;
-    if ((template_url->safe_for_autoreplace()) &&
-        (!default_search_provider ||
-         (template_url->prepopulate_id() !=
-          default_search_provider->prepopulate_id()) ||
-         (template_url->keyword() != default_search_provider->keyword()))) {
-      if (template_url->CreatedByRegulatoryProgram()) {
-        // Don't remove the entry created from regulatory extensions. Just reset
-        // prepopulate_id for it.
-        TemplateURLData data = template_url->data();
-        data.prepopulate_id = 0;
-        actions.edited_engines.emplace_back(template_url, data);
-      } else {
-        actions.removed_engines.push_back(template_url);
-      }
+  for (const auto& [id, template_url] : id_to_turl) {
+    if (entries_matching_dsp_to_reconcile > 0 &&
+        MatchesDefaultSearchProvider(template_url, default_search_provider,
+                                     /*check_keyword=*/true)) {
+      --entries_matching_dsp_to_reconcile;
+
+      RecordEntryPreservationReason(
+          template_url == dsp_match
+              ? EntryPreservationReason::kMatchesDefaultSearchProvider
+              : EntryPreservationReason::kMatchesOtherDefaultSearchProvider);
+      continue;  // Preserve the not-yet-matched default search provider.
     }
+
+    if (!template_url->safe_for_autoreplace()) {
+      RecordEntryPreservationReason(
+          EntryPreservationReason::kNotSafeForAutoreplace);
+      continue;  // Preserve user modified entries.
+    }
+
+    if (template_url->CreatedByRegulatoryProgram()) {
+      RecordEntryPreservationReason(
+          EntryPreservationReason::kNonPrepopulatedFromRegulatoryProgram);
+      // Preserve the entry created from regulatory extensions, but reset its
+      // `prepopulate_id`.
+      // TODO(crbug.com/480856411): Revisit whether clearing the
+      // `prepopulate_id` is still desirable.
+      TemplateURLData data = template_url->data();
+      data.prepopulate_id = 0;
+      actions.edited_engines.emplace_back(template_url, data);
+      continue;
+    }
+
+    // Remove all other entries.
+    actions.removed_engines.push_back(template_url);
   }
+
+  RecordDefaultSearchMatchCount(entries_matching_dsp_to_reconcile,
+                                /*is_unreconciled_count=*/true);
 
   return actions;
 }
@@ -784,6 +1075,8 @@ void GetSearchProvidersUsingKeywordResult(
   GetSearchProvidersUsingLoadedEngines(
       service, prefs, template_url_data_resolver, template_urls,
       default_search_provider, search_terms_data, out_updated_keywords_metadata,
+      keyword_result.had_prepopulated_decryption_failure,
+      keyword_result.had_starter_pack_decryption_failure,
       removed_keyword_guids);
 
   // If a data change happened, it should not cause a version downgrade.
@@ -802,6 +1095,8 @@ void GetSearchProvidersUsingLoadedEngines(
     TemplateURL* default_search_provider,
     const SearchTermsData& search_terms_data,
     WDKeywordsResult::Metadata& in_out_keywords_metadata,
+    bool had_prepopulated_decryption_failure,
+    bool had_starter_pack_decryption_failure,
     std::set<std::string>* removed_keyword_guids) {
   DCHECK(template_urls);
   std::vector<std::unique_ptr<TemplateURLData>> prepopulated_urls =
@@ -814,13 +1109,17 @@ void GetSearchProvidersUsingLoadedEngines(
       ComputeMergeEnginesRequirements(template_url_data_resolver,
                                       in_out_keywords_metadata);
 
-  if (required_metadata.HasBuiltinKeywordData()) {
+  // A prepopulated row discarded after a decryption failure requires regional
+  // reconciliation independently of any version or country update.
+  if (required_metadata.HasBuiltinKeywordData() ||
+      had_prepopulated_decryption_failure) {
     MergeEnginesFromPrepopulateData(
         service, &prepopulated_urls, template_urls, default_search_provider,
         template_url_data_resolver, removed_keyword_guids);
   }
 
-  if (required_metadata.HasStarterPackData()) {
+  if (required_metadata.HasStarterPackData() ||
+      had_starter_pack_decryption_failure) {
     bool overwrite_user_edits =
         (in_out_keywords_metadata.starter_pack_version <
          template_url_starter_pack_data::GetFirstCompatibleDataVersion());
@@ -863,10 +1162,16 @@ bool IsAimURL(const GURL& url) {
 
 bool IsAimZeroStateURL(const GURL& url) {
   if (!google_util::IsGoogleDomainUrl(
-          url, google_util::ALLOW_SUBDOMAIN,
+          url, google_util::DISALLOW_SUBDOMAIN,
           google_util::DISALLOW_NON_STANDARD_PORTS)) {
     return false;
   }
+
+  std::string_view path = url.path();
+  if (path != "/search" && !google_util::IsGoogleHomePageUrl(url)) {
+    return false;
+  }
+
   std::string udm;
   bool has_udm = net::GetValueForKeyInQuery(url, "udm", &udm);
   return has_udm && udm == kAimUdmQueryParameterValue &&
@@ -907,9 +1212,10 @@ GURL GetUrlForMultimodalSearch(
     const std::string& lns_surface,
     const std::u16string& query_text,
     std::map<std::string, std::string> additional_params) {
-  GURL result_url =
-      GetBaseSearchUrl(turl_service, aim_entrypoint, is_aim_search,
-                       query_start_time, query_text, additional_params);
+  GURL result_url = GetBaseSearchUrl(
+      turl_service, aim_entrypoint, is_aim_search, query_start_time, query_text,
+      additional_params,
+      /*append_multimodal_udm_if_not_aim=*/request_id != nullptr);
   if (request_id) {
     std::string serialized_request_id;
     CHECK(request_id->SerializeToString(&serialized_request_id));

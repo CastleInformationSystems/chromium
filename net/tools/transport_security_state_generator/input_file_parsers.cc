@@ -307,23 +307,14 @@ bool ParseCertificatesFile(std::string_view certs_input,
   return true;
 }
 
-bool ParseJSON(std::string_view hsts_json,
-               std::string_view pins_json,
-               TransportSecurityStateEntries* entries,
-               Pinsets* pinsets) {
+bool ParseHstsJson(std::string_view hsts_json,
+                   TransportSecurityStateEntries* entries) {
   static constexpr auto valid_hsts_keys =
       base::MakeFixedFlatSet<std::string_view>({
           kNameJSONKey,
           kPolicyJSONKey,
           kIncludeSubdomainsJSONKey,
           kModeJSONKey,
-          kPinsJSONKey,
-      });
-
-  static constexpr auto valid_pins_keys =
-      base::MakeFixedFlatSet<std::string_view>({
-          kNameJSONKey,
-          kIncludeSubdomainsJSONKey,
           kPinsJSONKey,
       });
 
@@ -339,65 +330,6 @@ bool ParseJSON(std::string_view hsts_json,
   if (!hsts_dict) {
     LOG(ERROR) << "Could not parse the input HSTS JSON file";
     return false;
-  }
-
-  std::optional<base::DictValue> pins_dict = base::JSONReader::ReadDict(
-      pins_json, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
-  if (!pins_dict) {
-    LOG(ERROR) << "Could not parse the input pins JSON file";
-    return false;
-  }
-
-  const base::ListValue* pinning_entries_list = pins_dict->FindList("entries");
-  if (!pinning_entries_list) {
-    LOG(ERROR) << "Could not parse the entries in the input pins JSON";
-    return false;
-  }
-  std::map<std::string, std::pair<std::string, bool>> pins_map;
-  for (size_t i = 0; i < pinning_entries_list->size(); ++i) {
-    const base::DictValue* parsed = (*pinning_entries_list)[i].GetIfDict();
-    if (!parsed) {
-      LOG(ERROR) << "Could not parse entry " << base::NumberToString(i)
-                 << " in the input pins JSON";
-      return false;
-    }
-    const std::string* maybe_hostname = parsed->FindString(kNameJSONKey);
-    if (!maybe_hostname) {
-      LOG(ERROR) << "Could not extract the hostname for entry "
-                 << base::NumberToString(i) << " from the input pins JSON";
-      return false;
-    }
-
-    if (maybe_hostname->empty()) {
-      LOG(ERROR) << "The hostname for entry " << base::NumberToString(i)
-                 << " is empty";
-      return false;
-    }
-
-    for (auto entry_value : *parsed) {
-      if (!valid_pins_keys.contains(entry_value.first)) {
-        LOG(ERROR) << "The entry for " << *maybe_hostname
-                   << " contains an unknown " << entry_value.first << " field";
-        return false;
-      }
-    }
-
-    const std::string* maybe_pinset = parsed->FindString(kPinsJSONKey);
-    if (!maybe_pinset) {
-      LOG(ERROR) << "Could not extract the pinset for entry "
-                 << base::NumberToString(i) << " from the input pins JSON";
-      return false;
-    }
-
-    if (pins_map.find(*maybe_hostname) != pins_map.end()) {
-      LOG(ERROR) << *maybe_hostname
-                 << " has duplicate entries in the input pins JSON";
-      return false;
-    }
-
-    pins_map[*maybe_hostname] =
-        std::pair(*maybe_pinset,
-                  parsed->FindBool(kIncludeSubdomainsJSONKey).value_or(false));
   }
 
   const base::ListValue* preload_entries_list = hsts_dict->FindList("entries");
@@ -457,25 +389,72 @@ bool ParseJSON(std::string_view hsts_json,
     entry->include_subdomains =
         parsed->FindBool(kIncludeSubdomainsJSONKey).value_or(false);
 
-    auto pins_it = pins_map.find(entry->hostname);
-    if (pins_it != pins_map.end()) {
-      entry->pinset = pins_it->second.first;
-      entry->hpkp_include_subdomains = pins_it->second.second;
-      pins_map.erase(entry->hostname);
-    }
-
     entries->push_back(std::move(entry));
   }
 
-  // Any remaining entries in pins_map have pinning information, but are not
-  // HSTS preloaded.
-  for (auto const& pins_entry : pins_map) {
-    auto entry = std::make_unique<TransportSecurityStateEntry>();
-    entry->hostname = pins_entry.first;
-    entry->force_https = false;
-    entry->pinset = pins_entry.second.first;
-    entry->hpkp_include_subdomains = pins_entry.second.second;
-    entries->push_back(std::move(entry));
+  return true;
+}
+
+bool ParsePkpJson(std::string_view pins_json,
+                  PinEntries* pin_entries,
+                  Pinsets* pinsets) {
+  static constexpr auto valid_pins_keys =
+      base::MakeFixedFlatSet<std::string_view>({
+          kNameJSONKey,
+          kIncludeSubdomainsJSONKey,
+          kPinsJSONKey,
+      });
+
+  std::optional<base::DictValue> pins_dict = base::JSONReader::ReadDict(
+      pins_json, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
+  if (!pins_dict) {
+    LOG(ERROR) << "Could not parse the input pins JSON file";
+    return false;
+  }
+
+  const base::ListValue* pinning_entries_list = pins_dict->FindList("entries");
+  if (!pinning_entries_list) {
+    LOG(ERROR) << "Could not parse the entries in the input pins JSON";
+    return false;
+  }
+  for (size_t i = 0; i < pinning_entries_list->size(); ++i) {
+    const base::DictValue* parsed = (*pinning_entries_list)[i].GetIfDict();
+    if (!parsed) {
+      LOG(ERROR) << "Could not parse entry " << base::NumberToString(i)
+                 << " in the input pins JSON";
+      return false;
+    }
+    const std::string* maybe_hostname = parsed->FindString(kNameJSONKey);
+    if (!maybe_hostname) {
+      LOG(ERROR) << "Could not extract the hostname for entry "
+                 << base::NumberToString(i) << " from the input pins JSON";
+      return false;
+    }
+
+    if (maybe_hostname->empty()) {
+      LOG(ERROR) << "The hostname for entry " << base::NumberToString(i)
+                 << " is empty";
+      return false;
+    }
+
+    for (auto entry_value : *parsed) {
+      if (!valid_pins_keys.contains(entry_value.first)) {
+        LOG(ERROR) << "The entry for " << *maybe_hostname
+                   << " contains an unknown " << entry_value.first << " field";
+        return false;
+      }
+    }
+
+    const std::string* maybe_pinset = parsed->FindString(kPinsJSONKey);
+    if (!maybe_pinset) {
+      LOG(ERROR) << "Could not extract the pinset for entry "
+                 << base::NumberToString(i) << " from the input pins JSON";
+      return false;
+    }
+
+    pin_entries->push_back(std::make_unique<PinEntry>(
+        *maybe_hostname, *maybe_pinset,
+        parsed->FindBool(kIncludeSubdomainsJSONKey).value_or(false)));
   }
 
   base::ListValue* pinsets_list = pins_dict->FindList("pinsets");

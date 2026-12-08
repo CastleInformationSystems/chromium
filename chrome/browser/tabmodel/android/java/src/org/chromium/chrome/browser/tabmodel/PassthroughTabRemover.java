@@ -13,6 +13,7 @@ import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabModelActionListener.DialogType;
 import org.chromium.components.browser_ui.widget.ActionConfirmationResult;
 
+import java.util.List;
 import java.util.function.Supplier;
 
 /**
@@ -22,13 +23,21 @@ import java.util.function.Supplier;
 @VisibleForTesting(otherwise = VisibleForTesting.PACKAGE_PRIVATE)
 @NullMarked
 public class PassthroughTabRemover implements TabRemover {
-    private final Supplier<TabGroupModelFilter> mTabGroupModelFilterSupplier;
+    private final Supplier<@Nullable TabModel> mTabModelSupplier;
+    private final TabClosePrompter mTabClosePrompter;
 
     /**
-     * @param tabGroupModelFilterSupplier The supplier of the {@link TabGroupModelFilter}.
+     * @param tabModelSupplier The supplier of the {@link TabModel}.
      */
-    public PassthroughTabRemover(Supplier<TabGroupModelFilter> tabGroupModelFilterSupplier) {
-        mTabGroupModelFilterSupplier = tabGroupModelFilterSupplier;
+    public PassthroughTabRemover(Supplier<@Nullable TabModel> tabModelSupplier) {
+        this(tabModelSupplier, new BeforeUnloadTabClosePrompter());
+    }
+
+    @VisibleForTesting
+    PassthroughTabRemover(
+            Supplier<@Nullable TabModel> tabModelSupplier, TabClosePrompter tabClosePrompter) {
+        mTabModelSupplier = tabModelSupplier;
+        mTabClosePrompter = tabClosePrompter;
     }
 
     @Override
@@ -45,19 +54,52 @@ public class PassthroughTabRemover implements TabRemover {
             boolean allowDialog,
             @Nullable TabModelActionListener listener,
             Callback<TabClosureParams> onPreparedCallback) {
-        if (listener != null) {
-            listener.willPerformActionOrShowDialog(DialogType.NONE, /* willSkipDialog= */ true);
+        Callback<TabClosureParams> proceedWithClose =
+                params -> {
+                    if (listener != null) {
+                        listener.willPerformActionOrShowDialog(
+                                DialogType.NONE, /* willSkipDialog= */ true);
+                    }
+                    onPreparedCallback.onResult(params);
+                    if (listener != null) {
+                        listener.onConfirmationDialogResult(
+                                DialogType.NONE, ActionConfirmationResult.IMMEDIATE_CONTINUE);
+                    }
+                };
+
+        if (!allowDialog) {
+            proceedWithClose.onResult(tabClosureParams);
+            return;
         }
-        onPreparedCallback.onResult(tabClosureParams);
-        if (listener != null) {
-            listener.onConfirmationDialogResult(
-                    DialogType.NONE, ActionConfirmationResult.IMMEDIATE_CONTINUE);
+
+        List<Tab> tabsToClose =
+                tabClosureParams.isAllTabs
+                        ? TabModelUtils.convertTabListToListOfTabs(getTabModel())
+                        : tabClosureParams.tabs;
+        if (tabsToClose == null) {
+            proceedWithClose.onResult(tabClosureParams);
+            return;
         }
+
+        TabRemover.checkBeforeUnloadAndProceed(
+                tabClosureParams,
+                tabsToClose,
+                mTabClosePrompter,
+                /* abandonBatchOnCancel= */ tabClosureParams.isAllTabs,
+                listener,
+                confirmedTabs ->
+                        TabRemover.proceedWithConfirmedTabs(
+                                tabClosureParams,
+                                getTabModel(),
+                                tabsToClose,
+                                confirmedTabs,
+                                listener,
+                                proceedWithClose));
     }
 
     @Override
     public void forceCloseTabs(TabClosureParams tabClosureParams) {
-        doCloseTabs(getTabGroupModelFilter().getTabModel(), tabClosureParams);
+        doCloseTabs(getTabModel(), tabClosureParams);
     }
 
     @Override
@@ -65,21 +107,20 @@ public class PassthroughTabRemover implements TabRemover {
         if (listener != null) {
             listener.willPerformActionOrShowDialog(DialogType.NONE, /* willSkipDialog= */ true);
         }
-        doRemoveTab(getTabGroupModelFilter().getTabModel(), tab);
+        doRemoveTab(getTabModel(), tab);
         if (listener != null) {
             listener.onConfirmationDialogResult(
                     DialogType.NONE, ActionConfirmationResult.IMMEDIATE_CONTINUE);
         }
     }
 
-    private TabGroupModelFilter getTabGroupModelFilter() {
-        TabGroupModelFilter tabGroupModelFilter = mTabGroupModelFilterSupplier.get();
-        assert tabGroupModelFilter != null;
-        return tabGroupModelFilter;
+    private TabModel getTabModel() {
+        TabModel tabModel = mTabModelSupplier.get();
+        assert tabModel != null;
+        return tabModel;
     }
 
-    static boolean doCloseTabs(
-            TabModel tabModel, TabClosureParams tabClosureParams) {
+    static boolean doCloseTabs(TabModel tabModel, TabClosureParams tabClosureParams) {
         return ((TabModelInternal) tabModel).closeTabs(tabClosureParams);
     }
 

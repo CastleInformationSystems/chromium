@@ -4,35 +4,47 @@
 
 #include "components/autofill/core/browser/crowdsourcing/autofill_crowdsourcing_manager.h"
 
+#include <stddef.h>
+#include <stdint.h>
+
 #include <algorithm>
+#include <deque>
 #include <functional>
+#include <list>
+#include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "base/base64url.h"
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/command_line.h"
+#include "base/containers/to_vector.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
+#include "base/functional/callback_forward.h"
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/field_trial_params.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/no_destructor.h"
-#include "base/numerics/safe_conversions.h"
-#include "base/rand_util.h"
+#include "base/notreached.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
-#include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
 #include "build/build_config.h"
 #include "components/autofill/core/browser/crowdsourcing/autofill_crowdsourcing_encoding.h"
+#include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/foundations/autofill_client.h"
 #include "components/autofill/core/browser/logging/log_manager.h"
-#include "components/autofill/core/browser/logging/log_protobufs.h"
 #include "components/autofill/core/browser/metrics/autofill_metrics.h"
 #include "components/autofill/core/browser/proto/api_v1.pb.h"
 #include "components/autofill/core/browser/proto/server.pb.h"
@@ -45,6 +57,7 @@
 #include "components/autofill/core/common/autofill_switches.h"
 #include "components/autofill/core/common/autofill_util.h"
 #include "components/autofill/core/common/logging/log_buffer.h"
+#include "components/autofill/core/common/logging/log_macros.h"
 #include "components/autofill/core/common/mojom/autofill_types.mojom.h"
 #include "components/autofill/core/common/signatures.h"
 #include "components/google/core/common/google_util.h"
@@ -52,20 +65,25 @@
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/variations/net/variations_http_headers.h"
+#include "components/variations/variations_associated_data.h"
 #include "components/variations/variations_ids_provider.h"
 #include "google_apis/common/api_key_request_util.h"
 #include "google_apis/google_api_keys.h"
-#include "net/base/load_flags.h"
+#include "net/base/backoff_entry.h"
+#include "net/base/isolation_info.h"
+#include "net/base/net_errors.h"
+#include "net/base/url_util.h"
 #include "net/http/http_request_headers.h"
 #include "net/http/http_response_headers.h"
-#include "net/http/http_status_code.h"
 #include "net/http/http_util.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/simple_url_loader.h"
+#include "services/network/public/mojom/fetch_api.mojom-shared.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
 #include "url/gurl.h"
+#include "url/url_constants.h"
 
 namespace autofill {
 
@@ -219,6 +237,7 @@ net::NetworkTrafficAnnotationTag GetNetworkTrafficAnnotation(
             "Hashed descriptions of the form and its fields. User data is not "
             "sent."
           destination: GOOGLE_OWNED_SERVICE
+          api_service_name: "autofill.googleapis.com"
           internal {
             contacts {
               owners: "//components/autofill/OWNERS"
@@ -272,6 +291,7 @@ net::NetworkTrafficAnnotationTag GetNetworkTrafficAnnotation(
           "data given to each field, if recognized from the user's "
           "profile(s). User data is not sent."
         destination: GOOGLE_OWNED_SERVICE
+        api_service_name: "autofill.googleapis.com"
         internal {
           contacts {
             owners: "//components/autofill/OWNERS"
@@ -310,10 +330,7 @@ net::NetworkTrafficAnnotationTag GetNetworkTrafficAnnotation(
 size_t CountActiveFieldsInForms(const std::vector<FormData>& forms) {
   size_t active_field_count = 0;
   for (const FormData& form : forms) {
-    active_field_count +=
-        std::ranges::count_if(form.fields(), [](const FormFieldData& field) {
-          return !IsCheckable(field.check_status());
-        });
+    active_field_count += form.fields().size();
   }
   return active_field_count;
 }
@@ -321,7 +338,7 @@ size_t CountActiveFieldsInForms(const std::vector<FormData>& forms) {
 std::string FieldTypeToString(uint32_t type) {
   return base::StrCat(
       {base::NumberToString(type), "/",
-       FieldTypeToStringView(ToSafeFieldType(type, UNKNOWN_TYPE))});
+       FieldTypeToStringView(ToSafeFieldType(type).value_or(UNKNOWN_TYPE))});
 }
 
 LogBuffer& operator<<(LogBuffer& out, const AutofillPageQueryRequest& query) {
@@ -330,8 +347,11 @@ LogBuffer& operator<<(LogBuffer& out, const AutofillPageQueryRequest& query) {
   out << Tr{} << "client_version:" << query.client_version();
   for (const auto& form : query.forms()) {
     LogBuffer form_buffer(LogBuffer::IsActive(true));
+    bool is_first = true;
     for (const auto& field : form.fields()) {
-      form_buffer << "Signature: " << field.signature();
+      form_buffer << (is_first ? "" : ", ")
+                  << "Signature: " << field.signature();
+      is_first = false;
     }
     out << Tr{} << ("Form " + base::NumberToString(form.signature()))
         << std::move(form_buffer);
@@ -386,12 +406,8 @@ LogBuffer& operator<<(LogBuffer& out, const AutofillUploadContents& upload) {
     out << Tr{} << Attrib{"style", "font-weight: bold"}
         << "field_signature:" << field.signature();
 
-    std::vector<std::string> types_as_strings;
-    types_as_strings.reserve(field.autofill_type_size());
-    for (uint32_t type : field.autofill_type()) {
-      types_as_strings.emplace_back(FieldTypeToString(type));
-    }
-    out << Tr{} << "autofill_type:" << types_as_strings;
+    out << Tr{} << "autofill_type:"
+        << base::ToVector(field.autofill_type(), &FieldTypeToString);
 
     if (field.generation_type()) {
       out << Tr{}
@@ -592,10 +608,14 @@ void InitActiveExperiments() {
           {variations::GOOGLE_WEB_PROPERTIES_TRIGGER_ANY_CONTEXT,
            variations::GOOGLE_WEB_PROPERTIES_TRIGGER_FIRST_PARTY});
   std::erase_if(active_experiments, std::not_fn(&IsAutofillExperimentId));
-  std::sort(active_experiments.begin(), active_experiments.end());
-  active_experiments.erase(
-      std::unique(active_experiments.begin(), active_experiments.end()),
-      active_experiments.end());
+  std::ranges::sort(active_experiments);
+  auto duplicates = std::ranges::unique(active_experiments);
+  active_experiments.erase(duplicates.begin(), duplicates.end());
+
+  if (features::debug::kAutofillServerCommunicationExperimentId.Get()) {
+    active_experiments.push_back(
+        features::debug::kAutofillServerCommunicationExperimentId.Get());
+  }
 
   GetActiveExperiments() = std::move(active_experiments);
 }
@@ -745,17 +765,15 @@ bool AutofillCrowdsourcingManager::StartQueryRequest(
     return false;
   }
 
-  AutofillMetrics::LogServerQueryMetric(AutofillMetrics::QUERY_SENT);
-
-  std::string query_data;
-  if (CheckCacheForQueryRequest(queried_form_signatures, &query_data)) {
+  if (std::optional<std::string> query_data =
+          CheckCacheForQueryRequest(*payload)) {
     LOG_AF(client_->GetCurrentLogManager())
         << LoggingScope::kAutofillServer << LogMessage::kCachedAutofillQuery
         << Br{} << query;
     if (scoped_callback_runner) {
       std::move(scoped_callback_runner)
           .Release()
-          .Run(QueryResponse(std::move(query_data),
+          .Run(QueryResponse(std::move(*query_data),
                              std::move(queried_form_signatures)));
     }
     return true;
@@ -878,6 +896,8 @@ bool AutofillCrowdsourcingManager::StartUploadRequest(
 void AutofillCrowdsourcingManager::ClearUploadHistory(PrefService* pref_service) {
   if (pref_service) {
     pref_service->ClearPref(prefs::kAutofillVoteUploadEvents);
+    pref_service->ClearPref(
+        prefs::kAutofillVoteSecondaryFormSignatureUploadEvents);
     pref_service->ClearPref(prefs::kAutofillMetadataUploadEvents);
     pref_service->SetTime(prefs::kAutofillUploadEventsLastResetTimestamp,
                           AutofillClock::Now());
@@ -1008,33 +1028,31 @@ bool AutofillCrowdsourcingManager::StartRequest(FormRequestData request_data) {
 }
 
 void AutofillCrowdsourcingManager::CacheQueryRequest(
-    const std::vector<FormSignature>& forms_in_query,
-    const std::string& query_data) {
+    std::string payload,
+    std::string_view query_data) {
   for (auto it = cached_forms_.begin(); it != cached_forms_.end(); ++it) {
-    if (it->first == forms_in_query) {
+    if (it->payload == payload) {
       // We hit the cache, move to the first position and return.
-      auto data = *it;
-      cached_forms_.erase(it);
-      cached_forms_.push_front(data);
+      cached_forms_.splice(cached_forms_.begin(), cached_forms_, it);
       return;
     }
   }
-  cached_forms_.emplace_front(forms_in_query, query_data);
+  cached_forms_.push_front(
+      CachedQuery{.payload = std::move(payload),
+                  .response = std::string(query_data)});
   while (cached_forms_.size() > max_form_cache_size_)
     cached_forms_.pop_back();
 }
 
-bool AutofillCrowdsourcingManager::CheckCacheForQueryRequest(
-    const std::vector<FormSignature>& forms_in_query,
-    std::string* query_data) const {
-  for (const auto& [signatures, cached_data] : cached_forms_) {
-    if (signatures == forms_in_query) {
-      // We hit the cache, fill the data and return.
-      *query_data = cached_data;
-      return true;
+std::optional<std::string>
+AutofillCrowdsourcingManager::CheckCacheForQueryRequest(
+    std::string_view payload) const {
+  for (const CachedQuery& entry : cached_forms_) {
+    if (entry.payload == payload) {
+      return entry.response;
     }
   }
-  return false;
+  return std::nullopt;
 }
 
 // static
@@ -1090,6 +1108,21 @@ void AutofillCrowdsourcingManager::OnSimpleLoaderComplete(
         GetMetricName(request_data.request_type, "FailingPayloadSize"),
         request_data.payload.length());
 
+#if !BUILDFLAG(IS_ANDROID)
+    if (base::FeatureList::IsEnabled(
+            features::debug::kAutofillOverridePredictions) &&
+        request_data.callback) {
+      // When overriding server predictions, the callback requires a non null
+      // response, so sending an empty (non null) response is enough to allow
+      // server prediction overrides to be applied.
+      std::move(request_data.callback)
+          .Release()
+          .Run(QueryResponse(/*response=*/"",
+                             std::move(request_data.form_signatures)));
+      return;
+    }
+#endif
+
     // If the failure was a client error don't retry.
     if (response_code >= 400 && response_code <= 499) {
       return;
@@ -1118,7 +1151,7 @@ void AutofillCrowdsourcingManager::OnSimpleLoaderComplete(
     return;
   }
 
-  CacheQueryRequest(request_data.form_signatures, *response_body);
+  CacheQueryRequest(std::move(request_data.payload), *response_body);
   base::UmaHistogramBoolean(kUmaWasInCache, simple_loader->LoadedFromCache());
   if (request_data.callback) {
     std::move(request_data.callback)

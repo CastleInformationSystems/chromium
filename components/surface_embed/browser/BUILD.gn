@@ -2,10 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//components/surface_embed/buildflags/buildflags.gni")
-
-assert(enable_surface_embed)
-
 # This is a static_library instead of a component.
 # The `mojom` target generated code is linked into this target. If this were a
 # component (shared library), the mojom symbols would be hidden within it
@@ -14,14 +10,14 @@ assert(enable_surface_embed)
 # executable can see the mojom symbols directly.
 static_library("browser") {
   sources = [
-    "dummy_surface_provider.cc",
-    "dummy_surface_provider.h",
+    "surface_embed_handle.h",
     "surface_embed_host.cc",
     "surface_embed_host.h",
   ]
 
   public_deps = [
     "//base",
+    "//components/guest_contents/browser",
     "//components/surface_embed/common:mojom",
     "//components/viz/host",
     "//mojo/public/cpp/bindings",
@@ -33,6 +29,7 @@ static_library("browser") {
     "//components/viz/common",
     "//content/public/browser",
     "//skia",
+    "//ui/accessibility",
     "//ui/compositor",
     "//ui/gfx/geometry",
   ]

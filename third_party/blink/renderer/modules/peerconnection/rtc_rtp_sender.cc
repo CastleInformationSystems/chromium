@@ -6,32 +6,58 @@
 
 #include <inttypes.h>
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
 
+#include "base/check.h"
+#include "base/check_op.h"
+#include "base/feature_list.h"
+#include "base/location.h"
+#include "base/logging.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/notreached.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/to_string.h"
+#include "base/synchronization/lock.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/threading/thread_checker.h"
 #include "third_party/blink/public/platform/modules/webrtc/webrtc_logging.h"
+#include "third_party/blink/public/platform/task_type.h"
+#include "third_party/blink/renderer/bindings/core/v8/idl_types.h"
+#include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+#include "third_party/blink/renderer/bindings/core/v8/script_value.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_degradation_preference.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_encoding_options.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_insertable_streams.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_priority_type.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_resolution_restriction.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_rtcp_parameters.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_rtp_capabilities.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_rtp_codec.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_rtp_codec_parameters.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_rtp_encoding_parameters.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_rtp_header_extension_capability.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_rtp_header_extension_parameters.h"
-#include "third_party/blink/renderer/core/dom/dom_exception.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_rtp_send_parameters.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_set_parameter_options.h"
+#include "third_party/blink/renderer/core/dom/events/event.h"
+#include "third_party/blink/renderer/core/execution_context/execution_context.h"
+#include "third_party/blink/renderer/core/execution_context/execution_context_lifecycle_observer.h"
 #include "third_party/blink/renderer/core/streams/readable_stream.h"
+#include "third_party/blink/renderer/core/streams/transferable_streams.h"
 #include "third_party/blink/renderer/core/streams/writable_stream.h"
+#include "third_party/blink/renderer/core/workers/dedicated_worker.h"
+#include "third_party/blink/renderer/modules/mediastream/media_stream.h"
 #include "third_party/blink/renderer/modules/mediastream/media_stream_track.h"
 #include "third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h"
-#include "third_party/blink/renderer/modules/peerconnection/peer_connection_features.h"
 #include "third_party/blink/renderer/modules/peerconnection/rtc_dtls_transport.h"
 #include "third_party/blink/renderer/modules/peerconnection/rtc_dtmf_sender.h"
 #include "third_party/blink/renderer/modules/peerconnection/rtc_encoded_audio_sender_sink_optimizer.h"
@@ -46,21 +72,45 @@
 #include "third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.h"
 #include "third_party/blink/renderer/modules/peerconnection/rtc_stats_report.h"
 #include "third_party/blink/renderer/modules/peerconnection/web_rtc_stats_report_callback_resolver.h"
+#include "third_party/blink/renderer/platform/bindings/exception_code.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+#include "third_party/blink/renderer/platform/bindings/script_wrappable.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
+#include "third_party/blink/renderer/platform/heap/cross_thread_handle.h"
+#include "third_party/blink/renderer/platform/heap/cross_thread_persistent.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/heap/member.h"
 #include "third_party/blink/renderer/platform/heap/persistent.h"
+#include "third_party/blink/renderer/platform/mediastream/media_stream_component.h"
 #include "third_party/blink/renderer/platform/peerconnection/rtc_dtmf_sender_handler.h"
 #include "third_party/blink/renderer/platform/peerconnection/rtc_encoded_audio_stream_transformer.h"
 #include "third_party/blink/renderer/platform/peerconnection/rtc_encoded_video_stream_transformer.h"
+#include "third_party/blink/renderer/platform/peerconnection/rtc_rtp_sender_platform.h"
 #include "third_party/blink/renderer/platform/peerconnection/rtc_stats.h"
 #include "third_party/blink/renderer/platform/peerconnection/rtc_void_request.h"
+#include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
 #include "third_party/blink/renderer/platform/wtf/math_extras.h"
+#include "third_party/blink/renderer/platform/wtf/text/string_view.h"
+#include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
+#include "third_party/blink/renderer/platform/wtf/vector.h"
+#include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
+#include "third_party/webrtc/api/encoded_audio_frame_injector_interface.h"
+#include "third_party/webrtc/api/encoded_video_frame_injector_interface.h"
+#include "third_party/webrtc/api/media_types.h"
+#include "third_party/webrtc/api/priority.h"
+#include "third_party/webrtc/api/rtc_error.h"
+#include "third_party/webrtc/api/rtp_parameters.h"
 #include "third_party/webrtc/api/video/resolution.h"
 
 namespace blink {
 
 namespace {
+
+// TODO(crbug.com/488071544): Remove this kill switch after the new behavior
+// has been stable by M156 or M157 without regressions.
+BASE_FEATURE(kWebRtcRejectSetParametersOnStoppedTransceiver,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 webrtc::RtpCodec ToWebrtcRtpCodec(const RTCRtpCodec* codec);
 
@@ -480,7 +530,6 @@ ToRtpParameters(ExecutionContext* context,
 
 webrtc::RtpCodec ToWebrtcRtpCodec(const RTCRtpCodec* codec) {
   webrtc::RtpCodec webrtc_codec;
-  std::string mime_type = codec->mimeType().Utf8();
   auto slash_index = codec->mimeType().find('/');
   if (slash_index == kNotFound) {
     webrtc_codec.kind = webrtc::MediaType::UNSUPPORTED;
@@ -580,16 +629,15 @@ webrtc::RtpEncodingParameters ToRtpEncodingParameters(
 
 RTCRtpHeaderExtensionParameters* ToRtpHeaderExtensionParameters(
     const webrtc::RtpExtension& webrtc_header) {
-  RTCRtpHeaderExtensionParameters* header =
-      RTCRtpHeaderExtensionParameters::Create();
-  header->setUri(webrtc_header.uri.c_str());
-  header->setId(webrtc_header.id);
+  auto* header = RTCRtpHeaderExtensionParameters::Create();
+  header->setUri(String(webrtc_header.uri));
+  header->setId(webrtc_header.id.value());
   header->setEncrypted(webrtc_header.encrypt);
   return header;
 }
 
 void SetRtpCodec(RTCRtpCodec& codec, const webrtc::RtpCodec& webrtc_codec) {
-  codec.setMimeType(String::FromUTF8(webrtc_codec.mime_type()));
+  codec.setMimeType(String::FromUtf8(webrtc_codec.mime_type()));
   if (webrtc_codec.clock_rate)
     codec.setClockRate(webrtc_codec.clock_rate.value());
   if (webrtc_codec.num_channels)
@@ -605,7 +653,7 @@ void SetRtpCodec(RTCRtpCodec& codec, const webrtc::RtpCodec& webrtc_codec) {
         sdp_fmtp_line += parameter.first + "=" + parameter.second;
       }
     }
-    codec.setSdpFmtpLine(sdp_fmtp_line.c_str());
+    codec.setSdpFmtpLine(String(sdp_fmtp_line));
   }
 }
 
@@ -719,7 +767,7 @@ RTCRtpSendParameters* RTCRtpSender::getParameters() {
   std::unique_ptr<webrtc::RtpParameters> webrtc_parameters =
       sender_->GetParameters();
 
-  parameters->setTransactionId(webrtc_parameters->transaction_id.c_str());
+  parameters->setTransactionId(String(webrtc_parameters->transaction_id));
 
   if (webrtc_parameters->degradation_preference.has_value()) {
     V8RTCDegradationPreference::Enum degradation_preference_enum;
@@ -743,8 +791,8 @@ RTCRtpSendParameters* RTCRtpSender::getParameters() {
     }
     parameters->setDegradationPreference(degradation_preference_enum);
   }
-  RTCRtcpParameters* rtcp = RTCRtcpParameters::Create();
-  rtcp->setCname(webrtc_parameters->rtcp.cname.c_str());
+  auto* rtcp = RTCRtcpParameters::Create();
+  rtcp->setCname(String(webrtc_parameters->rtcp.cname));
   rtcp->setReducedSize(webrtc_parameters->rtcp.reduced_size);
   parameters->setRtcp(rtcp);
 
@@ -754,7 +802,7 @@ RTCRtpSendParameters* RTCRtpSender::getParameters() {
   for (const auto& webrtc_encoding : webrtc_parameters->encodings) {
     RTCRtpEncodingParameters* encoding = RTCRtpEncodingParameters::Create();
     if (!webrtc_encoding.rid.empty()) {
-      encoding->setRid(String::FromUTF8(webrtc_encoding.rid));
+      encoding->setRid(String::FromUtf8(webrtc_encoding.rid));
     }
     encoding->setActive(webrtc_encoding.active);
     if (webrtc_encoding.max_bitrate_bps) {
@@ -785,7 +833,7 @@ RTCRtpSendParameters* RTCRtpSender::getParameters() {
       }
       if (webrtc_encoding.scalability_mode) {
         encoding->setScalabilityMode(
-            webrtc_encoding.scalability_mode.value().c_str());
+            String(webrtc_encoding.scalability_mode.value()));
       }
     } else if (kind_ == "audio") {
       encoding->setAdaptivePtime(webrtc_encoding.adaptive_ptime);
@@ -825,6 +873,15 @@ ScriptPromise<IDLUndefined> RTCRtpSender::setParameters(
       script_state, exception_state.GetContext());
   auto promise = resolver->Promise();
 
+  if (base::FeatureList::IsEnabled(
+          kWebRtcRejectSetParametersOnStoppedTransceiver) &&
+      transceiver_ && transceiver_->stopped()) {
+    resolver->RejectWithDOMException(
+        DOMExceptionCode::kInvalidStateError,
+        "setParameters cannot be called on a stopped sender.");
+    return promise;
+  }
+
   if (!last_returned_parameters_) {
     resolver->RejectWithDOMException(
         DOMExceptionCode::kInvalidStateError,
@@ -859,6 +916,7 @@ ScriptPromise<IDLUndefined> RTCRtpSender::setParameters(
       resolver->RejectWithDOMException(
           DOMExceptionCode::kInvalidModificationError,
           "encodingOptions size must match number of encodings.");
+      return promise;
     }
     for (wtf_size_t i = 0; i < encoding_options.size(); i++) {
       encodings[i].request_key_frame = encoding_options[i]->keyFrame();
@@ -881,8 +939,8 @@ ScriptPromise<RTCStatsReport> RTCRtpSender::getStats(
   auto* resolver =
       MakeGarbageCollected<ScriptPromiseResolver<RTCStatsReport>>(script_state);
   auto promise = resolver->Promise();
-  sender_->GetStats(
-      BindOnce(WebRTCStatsReportCallbackResolver, WrapPersistent(resolver)));
+  sender_->GetStats(CrossThreadBindOnce(WebRTCStatsReportCallbackResolver,
+                                        WrapCrossThreadPersistent(resolver)));
   return promise;
 }
 
@@ -1033,7 +1091,7 @@ RTCRtpCapabilities* RTCRtpSender::getCapabilities(ScriptState* state,
       base::checked_cast<wtf_size_t>(rtc_capabilities->codecs.size()));
   for (const auto& rtc_codec : rtc_capabilities->codecs) {
     auto* codec = RTCRtpCodecCapability::Create();
-    codec->setMimeType(String::FromUTF8(rtc_codec.mime_type()));
+    codec->setMimeType(String::FromUtf8(rtc_codec.mime_type()));
     if (rtc_codec.clock_rate)
       codec->setClockRate(rtc_codec.clock_rate.value());
 
@@ -1050,7 +1108,7 @@ RTCRtpCapabilities* RTCRtpSender::getCapabilities(ScriptState* state,
           sdp_fmtp_line += parameter.first + "=" + parameter.second;
         }
       }
-      codec->setSdpFmtpLine(sdp_fmtp_line.c_str());
+      codec->setSdpFmtpLine(String(sdp_fmtp_line));
     }
     codecs.push_back(codec);
   }
@@ -1061,7 +1119,7 @@ RTCRtpCapabilities* RTCRtpSender::getCapabilities(ScriptState* state,
       rtc_capabilities->header_extensions.size()));
   for (const auto& rtc_header_extension : rtc_capabilities->header_extensions) {
     auto* header_extension = RTCRtpHeaderExtensionCapability::Create();
-    header_extension->setUri(String::FromUTF8(rtc_header_extension.uri));
+    header_extension->setUri(String::FromUtf8(rtc_header_extension.uri));
     header_extensions.push_back(header_extension);
   }
   capabilities->setHeaderExtensions(header_extensions);
@@ -1071,22 +1129,39 @@ RTCRtpCapabilities* RTCRtpSender::getCapabilities(ScriptState* state,
 
 void RTCRtpSender::MaybeShortCircuitEncodedStreams() {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-  if (!encoded_streams_ && !transform_) {
-    transform_shortcircuited_ = true;
-    LogMessage("Starting short circuiting of encoded transform");
-    if (kind_ == "video") {
-      encoded_video_transformer_->StartShortCircuiting();
-    } else {
-      CHECK_EQ(kind_, "audio");
-      encoded_audio_transformer_->StartShortCircuiting();
-    }
+  short_circuit_allowed_ = true;
+  if (ShouldShortCircuit()) {
+    StartShortCircuiting();
   }
 }
 
-void RTCRtpSender::UnregisterEncodedAudioStreamCallback() {
-  // Threadsafe as this might be called from the realm to which a stream has
-  // been transferred.
-  encoded_audio_transformer_->ResetTransformerCallback();
+void RTCRtpSender::StartShortCircuiting() {
+  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+  // Encoded streams created after this point would never get any frames.
+  transform_shortcircuited_ = true;
+  LogMessage("Starting short circuiting of encoded transform");
+  if (kind_ == "video") {
+    encoded_video_transformer_->StartShortCircuiting();
+  } else {
+    CHECK_EQ(kind_, "audio");
+    encoded_audio_transformer_->StartShortCircuiting();
+  }
+}
+
+void RTCRtpSender::StopShortCircuiting() {
+  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+  LogMessage("Stopping short circuiting of encoded transform");
+  if (kind_ == "video") {
+    encoded_video_transformer_->StopShortCircuiting();
+  } else {
+    CHECK_EQ(kind_, "audio");
+    encoded_audio_transformer_->StopShortCircuiting();
+  }
+}
+
+bool RTCRtpSender::ShouldShortCircuit() const {
+  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+  return short_circuit_allowed_ && !encoded_streams_ && !transform_;
 }
 
 void RTCRtpSender::SetAudioUnderlyingSource(
@@ -1135,19 +1210,19 @@ RTCInsertableStreams* RTCRtpSender::CreateEncodedAudioStreams(
     DCHECK(!audio_from_encoder_underlying_source_);
 
     // Set up readable.
-    audio_from_encoder_underlying_source_ =
-        MakeGarbageCollected<RTCEncodedAudioUnderlyingSource>(
-            script_state,
-            CrossThreadBindOnce(
-                &RTCRtpSender::UnregisterEncodedAudioStreamCallback,
-                WrapCrossThreadWeakPersistent(this)));
+    audio_from_encoder_underlying_source_ = MakeGarbageCollected<
+        RTCEncodedAudioUnderlyingSource>(
+        script_state,
+        CrossThreadBindOnce(
+            &RTCEncodedAudioStreamTransformer::Broker::ResetTransformerCallback,
+            encoded_audio_transformer_));
 
     auto set_underlying_source =
         CrossThreadBindRepeating(&RTCRtpSender::SetAudioUnderlyingSource,
                                  WrapCrossThreadWeakPersistent(this));
-    auto disconnect_callback =
-        CrossThreadBindOnce(&RTCRtpSender::UnregisterEncodedAudioStreamCallback,
-                            WrapCrossThreadWeakPersistent(this));
+    auto disconnect_callback = CrossThreadBindOnce(
+        &RTCEncodedAudioStreamTransformer::Broker::ResetTransformerCallback,
+        encoded_audio_transformer_);
     // The high water mark for the readable stream is set to 0 so that frames
     // are removed from the queue right away, without introducing a new buffer.
     ReadableStream* readable_stream =
@@ -1192,12 +1267,6 @@ RTCInsertableStreams* RTCRtpSender::CreateEncodedAudioStreams(
   return encoded_streams_;
 }
 
-void RTCRtpSender::UnregisterEncodedVideoStreamCallback() {
-  // Threadsafe as this might be called from the realm to which a stream has
-  // been transferred.
-  encoded_video_transformer_->ResetTransformerCallback();
-}
-
 void RTCRtpSender::SetVideoUnderlyingSource(
     RTCEncodedVideoUnderlyingSource* new_underlying_source,
     scoped_refptr<base::SingleThreadTaskRunner> new_source_task_runner) {
@@ -1232,6 +1301,66 @@ void RTCRtpSender::SetVideoUnderlyingSink(
   video_to_packetizer_underlying_sink_ = new_underlying_sink;
 }
 
+ScriptPromise<IDLUndefined> RTCRtpSender::createEncodedSource(
+    ScriptState* script_state,
+    DedicatedWorker* worker,
+    ExceptionState& exception_state) {
+  return createEncodedSource(script_state, worker, ScriptValue(),
+                             HeapVector<ScriptObject>(), exception_state);
+}
+
+ScriptPromise<IDLUndefined> RTCRtpSender::createEncodedSource(
+    ScriptState* script_state,
+    DedicatedWorker* worker,
+    const ScriptValue& options,
+    ExceptionState& exception_state) {
+  return createEncodedSource(script_state, worker, options,
+                             HeapVector<ScriptObject>(), exception_state);
+}
+
+ScriptPromise<IDLUndefined> RTCRtpSender::createEncodedSource(
+    ScriptState* script_state,
+    DedicatedWorker* worker,
+    const ScriptValue& options,
+    const HeapVector<ScriptObject>& transfer,
+    ExceptionState& exception_state) {
+  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+
+  auto* resolver =
+      MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(script_state);
+  ScriptPromise<IDLUndefined> promise = resolver->Promise();
+
+  scoped_refptr<base::SingleThreadTaskRunner> main_task_runner =
+      ExecutionContext::From(script_state)
+          ->GetTaskRunner(TaskType::kInternalMediaRealTime);
+
+  if (kind_ == "video") {
+    worker->PostCustomEvent(
+        TaskType::kInternalMediaRealTime, script_state,
+        CrossThreadBindRepeating(
+            &RTCRtpSenderEncodedSource::CreateVideoEncodedSource,
+            MakeCrossThreadWeakHandle(this), main_task_runner,
+            MakeCrossThreadHandle(resolver)),
+        CrossThreadFunction<Event*(ScriptState*)>(), options, transfer,
+        exception_state);
+  } else if (kind_ == "audio") {
+    worker->PostCustomEvent(
+        TaskType::kInternalMediaRealTime, script_state,
+        CrossThreadBindRepeating(
+            &RTCRtpSenderEncodedSource::CreateAudioEncodedSource,
+            MakeCrossThreadWeakHandle(this), main_task_runner,
+            MakeCrossThreadHandle(resolver)),
+        CrossThreadFunction<Event*(ScriptState*)>(), options, transfer,
+        exception_state);
+  }
+
+  if (exception_state.HadException()) {
+    return ScriptPromise<IDLUndefined>();
+  }
+
+  return promise;
+}
+
 RTCInsertableStreams* RTCRtpSender::CreateEncodedVideoStreams(
     ScriptState* script_state) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
@@ -1244,19 +1373,19 @@ RTCInsertableStreams* RTCRtpSender::CreateEncodedVideoStreams(
     DCHECK(!video_from_encoder_underlying_source_);
 
     // Set up readable.
-    video_from_encoder_underlying_source_ =
-        MakeGarbageCollected<RTCEncodedVideoUnderlyingSource>(
-            script_state,
-            CrossThreadBindOnce(
-                &RTCRtpSender::UnregisterEncodedVideoStreamCallback,
-                WrapCrossThreadWeakPersistent(this)));
+    video_from_encoder_underlying_source_ = MakeGarbageCollected<
+        RTCEncodedVideoUnderlyingSource>(
+        script_state,
+        CrossThreadBindOnce(
+            &RTCEncodedVideoStreamTransformer::Broker::ResetTransformerCallback,
+            encoded_video_transformer_));
 
     auto set_underlying_source =
         CrossThreadBindRepeating(&RTCRtpSender::SetVideoUnderlyingSource,
                                  WrapCrossThreadWeakPersistent(this));
-    auto disconnect_callback =
-        CrossThreadBindOnce(&RTCRtpSender::UnregisterEncodedVideoStreamCallback,
-                            WrapCrossThreadWeakPersistent(this));
+    auto disconnect_callback = CrossThreadBindOnce(
+        &RTCEncodedVideoStreamTransformer::Broker::ResetTransformerCallback,
+        encoded_video_transformer_);
     // The high water mark for the readable stream is set to 0 so that frames
     // are removed from the queue right away, without introducing a new buffer.
     ReadableStream* readable_stream =
@@ -1301,6 +1430,29 @@ RTCInsertableStreams* RTCRtpSender::CreateEncodedVideoStreams(
   return encoded_streams_;
 }
 
+scoped_refptr<webrtc::EncodedVideoFrameInjectorInterface>
+RTCRtpSender::CreateEncodedVideoFrameInjector(
+    webrtc::KeyFrameCallback keyframe_callback,
+    webrtc::BitrateInfoCallback bitrate_callback) {
+  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+  if (sender_) {
+    return sender_->CreateEncodedVideoFrameInjector(
+        std::move(keyframe_callback), std::move(bitrate_callback));
+  }
+  return nullptr;
+}
+
+scoped_refptr<webrtc::EncodedAudioFrameInjectorInterface>
+RTCRtpSender::CreateEncodedAudioFrameInjector(
+    webrtc::TargetBitrateCallback bitrate_callback) {
+  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+  if (sender_) {
+    return sender_->CreateEncodedAudioFrameInjector(
+        std::move(bitrate_callback));
+  }
+  return nullptr;
+}
+
 void RTCRtpSender::setTransform(RTCRtpScriptTransform* transform,
                                 ExceptionState& exception_state) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
@@ -1310,6 +1462,10 @@ void RTCRtpSender::setTransform(RTCRtpScriptTransform* transform,
   if (!transform) {
     transform_->Detach();
     transform_ = nullptr;
+    // Pass frames through untransformed instead of dropping them.
+    if (ShouldShortCircuit()) {
+      StartShortCircuiting();
+    }
     return;
   }
   if (transform->HasBeenUsed()) {
@@ -1319,20 +1475,26 @@ void RTCRtpSender::setTransform(RTCRtpScriptTransform* transform,
   }
   if (transform_) {
     transform_->Detach();
+  } else if (ShouldShortCircuit()) {
+    // Frames currently skip the transform. Without this, they would bypass the
+    // new transform too.
+    StopShortCircuiting();
   }
   transform_ = transform;
   transform_->Attach();
   if (kind_ == "audio") {
     transform_->CreateAudioUnderlyingSourceAndSink(
-        CrossThreadBindOnce(&RTCRtpSender::UnregisterEncodedAudioStreamCallback,
-                            WrapCrossThreadWeakPersistent(this)),
+        CrossThreadBindOnce(
+            &RTCEncodedAudioStreamTransformer::Broker::ResetTransformerCallback,
+            encoded_audio_transformer_),
         encoded_audio_transformer_);
     return;
   }
   CHECK_EQ(kind_, "video");
   transform_->CreateVideoUnderlyingSourceAndSink(
-      CrossThreadBindOnce(&RTCRtpSender::UnregisterEncodedVideoStreamCallback,
-                          WrapCrossThreadWeakPersistent(this)),
+      CrossThreadBindOnce(
+          &RTCEncodedVideoStreamTransformer::Broker::ResetTransformerCallback,
+          encoded_video_transformer_),
       encoded_video_transformer_);
 }
 

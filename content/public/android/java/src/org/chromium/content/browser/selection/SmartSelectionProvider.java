@@ -26,6 +26,7 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.content.browser.WindowEventObserver;
 import org.chromium.content.browser.WindowEventObserverManager;
+import org.chromium.content_public.browser.ContentFeatureList;
 import org.chromium.content_public.browser.SelectionClient;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.ui.base.WindowAndroid;
@@ -34,6 +35,7 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Executor;
 
 /** Controls Smart Text selection. Talks to the Android TextClassificationManager API. */
 @NullMarked
@@ -48,6 +50,7 @@ public class SmartSelectionProvider {
     }
 
     private final SelectionClient.ResultCallback mResultCallback;
+    private @Nullable WebContents mWebContents;
     private @Nullable WindowAndroid mWindowAndroid;
     private @Nullable ClassificationTask mClassificationTask;
     private @Nullable TextClassifier mTextClassifier;
@@ -56,11 +59,23 @@ public class SmartSelectionProvider {
     private final Runnable mFailureResponseRunnable;
     private final @Nullable SmartSelectionEventProcessor mSelectionEventProcessor;
 
+    private Executor mExecutor = AsyncTask.SERIAL_EXECUTOR;
+
+    private final Runnable mClassificationTimeoutRunnable =
+            new Runnable() {
+                @Override
+                public void run() {
+                    stopWaitingForClassificationResult();
+                    mResultCallback.onClassified(new SelectionClient.Result());
+                }
+            };
+
     public SmartSelectionProvider(
             SelectionClient.ResultCallback callback,
             WebContents webContents,
             @Nullable SmartSelectionEventProcessor selectionEventProcessor) {
         mResultCallback = callback;
+        mWebContents = webContents;
         mWindowAndroid = webContents.getTopLevelNativeWindow();
         WindowEventObserverManager manager = WindowEventObserverManager.maybeFrom(webContents);
         if (manager != null) {
@@ -85,6 +100,15 @@ public class SmartSelectionProvider {
         mSelectionEventProcessor = selectionEventProcessor;
     }
 
+    /**
+     * Sets the executor to be used for running the classification tasks.
+     *
+     * @param executor The executor to use.
+     */
+    public void setExecutorForTesting(Executor executor) {
+        mExecutor = executor;
+    }
+
     public void sendSuggestAndClassifyRequest(CharSequence text, int start, int end) {
         sendSmartSelectionRequest(RequestType.SUGGEST_AND_CLASSIFY, text, start, end);
     }
@@ -94,13 +118,28 @@ public class SmartSelectionProvider {
     }
 
     public void cancelAllRequests() {
+        stopWaitingForClassificationResult();
+        mHandler.removeCallbacks(mClassificationTimeoutRunnable);
+    }
+
+    public void destroy() {
+        cancelAllRequests();
+        mWebContents = null;
+    }
+
+    /**
+     * Stop waiting for the classification task result. We cancel the task with
+     * mayInterruptIfRunning=false to allow the background OS classification to complete and cache
+     * its result on the platform side, while we discard the result when it arrives.
+     */
+    private void stopWaitingForClassificationResult() {
         if (mClassificationTask != null) {
-            mClassificationTask.cancel(false);
+            mClassificationTask.cancel(/* mayInterruptIfRunning= */ false);
             mClassificationTask = null;
         }
     }
 
-    public void setTextClassifier(TextClassifier textClassifier) {
+    public void setTextClassifier(@Nullable TextClassifier textClassifier) {
         assumeNonNull(mWindowAndroid);
         mTextClassifier = textClassifier;
 
@@ -150,8 +189,30 @@ public class SmartSelectionProvider {
         return textClassifierSession;
     }
 
+    private boolean shouldForwardTextSelectionToSystemUi() {
+        WebContents webContents = mWebContents;
+        if (webContents == null || webContents.isDestroyed()) {
+            mWebContents = null;
+            return false;
+        }
+        return SelectionPopupControllerImpl.shouldForwardTextSelectionToSystemUi(
+                SelectionPopupControllerImpl.fromWebContentsNoCreate(webContents), mTextClassifier);
+    }
+
     private void sendSmartSelectionRequest(
             @RequestType int requestType, CharSequence text, int start, int end) {
+        boolean skipTextClassification = shouldForwardTextSelectionToSystemUi();
+        if (skipTextClassification && requestType == RequestType.CLASSIFY) {
+            stopWaitingForClassificationResult();
+            mHandler.removeCallbacks(mClassificationTimeoutRunnable);
+            SelectionClient.Result result = new SelectionClient.Result();
+            result.text = text.toString();
+            result.start = start;
+            result.end = end;
+            mResultCallback.onClassified(result);
+            return;
+        }
+
         TextClassifier classifier = getTextClassificationSession();
         if (classifier == null || classifier == TextClassifier.NO_OP) {
             mHandler.post(mFailureResponseRunnable);
@@ -159,10 +220,8 @@ public class SmartSelectionProvider {
         }
         assumeNonNull(mWindowAndroid);
 
-        if (mClassificationTask != null) {
-            mClassificationTask.cancel(false);
-            mClassificationTask = null;
-        }
+        stopWaitingForClassificationResult();
+        mHandler.removeCallbacks(mClassificationTimeoutRunnable);
 
         // We checked mWindowAndroid.getContext().get() is not null in getTextClassifier(), so pass
         // the value directly here.
@@ -173,8 +232,13 @@ public class SmartSelectionProvider {
                         text,
                         start,
                         end,
-                        mWindowAndroid.getContext().get());
-        mClassificationTask.executeOnExecutor(AsyncTask.SERIAL_EXECUTOR);
+                        mWindowAndroid.getContext().get(),
+                        skipTextClassification);
+        mClassificationTask.executeOnExecutor(mExecutor);
+        if (ContentFeatureList.sTextClassifierTimeout.isEnabled()) {
+            int timeoutMs = ContentFeatureList.sTextClassifierTimeoutMs.getValue();
+            mHandler.postDelayed(mClassificationTimeoutRunnable, timeoutMs);
+        }
     }
 
     private class ClassificationTask extends AsyncTask<SelectionClient.Result> {
@@ -184,6 +248,7 @@ public class SmartSelectionProvider {
         private final int mOriginalStart;
         private final int mOriginalEnd;
         private final @Nullable Context mContext;
+        private final boolean mSkipTextClassification;
 
         ClassificationTask(
                 TextClassifier classifier,
@@ -191,13 +256,15 @@ public class SmartSelectionProvider {
                 CharSequence text,
                 int start,
                 int end,
-                @Nullable Context context) {
+                @Nullable Context context,
+                boolean skipTextClassification) {
             mTextClassifier = classifier;
             mRequestType = requestType;
             mText = text;
             mOriginalStart = start;
             mOriginalEnd = end;
             mContext = context;
+            mSkipTextClassification = skipTextClassification;
         }
 
         @Override
@@ -213,12 +280,14 @@ public class SmartSelectionProvider {
                     textSelection = suggestSelection(start, end);
                     start = Math.max(0, textSelection.getSelectionStartIndex());
                     end = Math.min(mText.length(), textSelection.getSelectionEndIndex());
-                    if (isCancelled()) {
-                        return new SelectionClient.Result();
-                    }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        textClassification = textSelection.getTextClassification();
-                    }
+                }
+
+                if (mSkipTextClassification) {
+                    return makeResult(start, end, null, textSelection);
+                }
+
+                if (textSelection != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    textClassification = textSelection.getTextClassification();
                 }
 
                 if (textClassification == null) {
@@ -241,7 +310,7 @@ public class SmartSelectionProvider {
                 return mTextClassifier.suggestSelection(
                         new TextSelection.Request.Builder(mText, start, end)
                                 .setDefaultLocales(LocaleList.getAdjustedDefault())
-                                .setIncludeTextClassification(true)
+                                .setIncludeTextClassification(!mSkipTextClassification)
                                 .build());
             }
             return mTextClassifier.suggestSelection(
@@ -249,7 +318,7 @@ public class SmartSelectionProvider {
         }
 
         private SelectionClient.Result makeResult(
-                int start, int end, TextClassification tc, @Nullable TextSelection ts) {
+                int start, int end, @Nullable TextClassification tc, @Nullable TextSelection ts) {
             SelectionClient.Result result = new SelectionClient.Result();
 
             result.text = mText.toString();
@@ -269,7 +338,7 @@ public class SmartSelectionProvider {
         // SmartSelectionProvider. TextClassification#getActions() is only available on P and above,
         // so
         private @Nullable List<Drawable> loadIconDrawables(
-                @Nullable Context context, TextClassification tc) {
+                @Nullable Context context, @Nullable TextClassification tc) {
             if (context == null || tc == null) return null;
 
             ArrayList<Drawable> res = new ArrayList<>();
@@ -281,7 +350,15 @@ public class SmartSelectionProvider {
 
         @Override
         protected void onPostExecute(SelectionClient.Result result) {
+            mHandler.removeCallbacks(mClassificationTimeoutRunnable);
             mResultCallback.onClassified(result);
+        }
+
+        @Override
+        protected void onCancelled(SelectionClient.@Nullable Result result) {
+            if (result != null) {
+                mResultCallback.onClassifiedLate(result);
+            }
         }
     }
 }

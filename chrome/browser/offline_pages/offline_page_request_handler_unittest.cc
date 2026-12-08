@@ -19,11 +19,13 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/test_future.h"
 #include "base/time/default_clock.h"
 #include "build/build_config.h"
 #include "chrome/browser/offline_pages/offline_page_model_factory.h"
 #include "chrome/browser/offline_pages/offline_page_tab_helper.h"
 #include "chrome/browser/offline_pages/offline_page_url_loader.h"
+#include "chrome/browser/offline_pages/offline_page_utils.h"
 #include "chrome/browser/profiles/profile_key.h"
 #include "chrome/browser/renderer_host/chrome_navigation_ui_data.h"
 #include "chrome/common/chrome_constants.h"
@@ -34,11 +36,13 @@
 #include "components/offline_pages/core/archive_validator.h"
 #include "components/offline_pages/core/client_namespace_constants.h"
 #include "components/offline_pages/core/model/offline_page_model_taskified.h"
-#include "components/offline_pages/core/offline_page_feature.h"
 #include "components/offline_pages/core/offline_page_metadata_store.h"
 #include "components/offline_pages/core/offline_page_test_archive_publisher.h"
 #include "components/offline_pages/core/offline_page_test_archiver.h"
+#include "components/offline_pages/core/page_criteria.h"
 #include "components/offline_pages/core/request_header/offline_page_navigation_ui_data.h"
+#include "components/tabs/public/mock_tab_interface.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/web_contents.h"
@@ -67,24 +71,14 @@ namespace {
 constexpr char kPrivateOfflineFileDir[] = "offline_pages";
 constexpr char kPublicOfflineFileDir[] = "public_offline_pages";
 
-const base::FilePath kFilename1(FILE_PATH_LITERAL("hello.mhtml"));
-const base::FilePath kFilename2(FILE_PATH_LITERAL("welcome.mhtml"));
-const base::FilePath kNonexistentFilename(
-    FILE_PATH_LITERAL("nonexistent.mhtml"));
+constexpr base::FilePath::CharType kFilename1[] =
+    FILE_PATH_LITERAL("hello.mhtml");
+
+constexpr base::FilePath::CharType kFilename2[] =
+    FILE_PATH_LITERAL("welcome.mhtml");
+
 constexpr int kFileSize1 = 471;  // Real size of hello.mhtml.
 constexpr int kFileSize2 = 461;  // Real size of welcome.mhtml.
-const std::string kDigest1(
-    "\x43\x60\x62\x02\x06\x15\x0f\x3e\x77\x99\x3d\xed\xdc\xd4\xe2\x0d\xbe\xbd"
-    "\x77\x1a\xfb\x32\x00\x51\x7e\x63\x7d\x3b\x2e\x46\x63\xf6",
-    32);  // SHA256 Hash of hello.mhtml.
-const std::string kDigest2(
-    "\xBD\xD3\x37\x79\xDA\x7F\x4E\x6A\x16\x66\xED\x49\x67\x18\x54\x48\xC6\x8E"
-    "\xA1\x47\x16\xA5\x44\x45\x43\xD0\x0E\x04\x9F\x4C\x45\xDC",
-    32);  // SHA256 Hash of welcome.mhtml.
-const std::string kMismatchedDigest(
-    "\xff\x64\xF9\x7C\x94\xE5\x9E\x91\x83\x3D\x41\xB0\x36\x90\x0A\xDF\xB3\xB1"
-    "\x5C\x13\xBE\xB8\x35\x8C\xF6\x5B\xC4\xB5\x5A\xFC\x3A\xCC",
-    32);  // Wrong SHA256 Hash.
 
 constexpr int kTabId = 1;
 
@@ -244,6 +238,7 @@ class OfflinePageRequestHandlerTest;
 class OfflinePageURLLoaderBuilder : public TestURLLoaderClient::Observer {
  public:
   explicit OfflinePageURLLoaderBuilder(OfflinePageRequestHandlerTest* test);
+  ~OfflinePageURLLoaderBuilder() override;
 
   void OnReceiveRedirect(const GURL& redirected_url) override;
   void OnReceiveResponse(
@@ -256,6 +251,12 @@ class OfflinePageURLLoaderBuilder : public TestURLLoaderClient::Observer {
                         bool is_outermost_main_frame);
 
   OfflinePageRequestHandlerTest* test() { return test_; }
+  const GURL& last_redirected_url() const {
+    return redirected_urls_.empty() ? GURL::EmptyGURL()
+                                    : redirected_urls_.back();
+  }
+  const std::vector<GURL>& redirected_urls() const { return redirected_urls_; }
+  const GURL& last_request_url() const { return last_request_url_; }
 
   void Quit() { std::move(quit_closure_).Run(); }
 
@@ -277,6 +278,8 @@ class OfflinePageURLLoaderBuilder : public TestURLLoaderClient::Observer {
   std::unique_ptr<TestURLLoaderClient> client_;
   std::unique_ptr<mojo::SimpleWatcher> handle_watcher_;
   mojo::Remote<network::mojom::URLLoader> loader_;
+  std::vector<GURL> redirected_urls_;
+  GURL last_request_url_;
   std::string mime_type_;
   std::string body_;
   base::OnceClosure quit_closure_;
@@ -350,7 +353,7 @@ class OfflinePageRequestHandlerTest : public testing::Test {
   Profile* profile() { return profile_; }
   content::WebContents* web_contents() const { return web_contents_.get(); }
   OfflinePageTabHelper* offline_page_tab_helper() const {
-    return offline_page_tab_helper_;
+    return offline_page_tab_helper_.get();
   }
   int request_status() const { return response_.request_status; }
   int bytes_read() const { return response_.data_received.length(); }
@@ -358,6 +361,15 @@ class OfflinePageRequestHandlerTest : public testing::Test {
   const std::string& mime_type() const { return response_.mime_type; }
   bool is_offline_page_set_in_navigation_data() const {
     return is_offline_page_set_in_navigation_data_;
+  }
+  const GURL& last_redirected_url() const {
+    return interceptor_factory_.last_redirected_url();
+  }
+  const std::vector<GURL>& redirected_urls() const {
+    return interceptor_factory_.redirected_urls();
+  }
+  const GURL& last_request_url() const {
+    return interceptor_factory_.last_request_url();
   }
 
   bool is_connected_with_good_network() {
@@ -373,8 +385,8 @@ class OfflinePageRequestHandlerTest : public testing::Test {
   // TODO(crbug.com/40561648): The static members below will be removed
   // once the reference to BuildTestOfflinePageModel in SetUp is converted to a
   // base::OnceCallback.
-  static base::FilePath private_archives_dir_;
-  static base::FilePath public_archives_dir_;
+  static base::NoDestructor<base::FilePath> private_archives_dir_;
+  static base::NoDestructor<base::FilePath> public_archives_dir_;
 
   void OnSavePageDone(SavePageResult result, int64_t offline_id);
   void OnGetPageByOfflineIdDone(const OfflinePageItem* pages);
@@ -386,9 +398,10 @@ class OfflinePageRequestHandlerTest : public testing::Test {
   content::BrowserTaskEnvironment task_environment_;
   TestingProfileManager profile_manager_;
   raw_ptr<TestingProfile> profile_;
+  tabs::MockTabInterface mock_tab_;
   std::unique_ptr<content::WebContents> web_contents_;
   std::unique_ptr<base::HistogramTester> histogram_tester_;
-  raw_ptr<OfflinePageTabHelper> offline_page_tab_helper_;  // Not owned.
+  std::unique_ptr<OfflinePageTabHelper> offline_page_tab_helper_;
   int64_t last_offline_id_;
   ResponseInfo response_;
   bool is_offline_page_set_in_navigation_data_;
@@ -438,9 +451,10 @@ void OfflinePageRequestHandlerTest::SetUp() {
 
   web_contents_ = content::WebContents::Create(
       content::WebContents::CreateParams(profile_));
-  OfflinePageTabHelper::CreateForWebContents(web_contents_.get());
+  tabs::TabLookupFromWebContents::CreateForWebContents(web_contents_.get(),
+                                                       &mock_tab_);
   offline_page_tab_helper_ =
-      OfflinePageTabHelper::FromWebContents(web_contents_.get());
+      std::make_unique<OfflinePageTabHelper>(mock_tab_, web_contents_.get());
 
   // Set up the factory for testing.
   // Note: The extra dir into the temp folder is needed so that the helper
@@ -451,10 +465,11 @@ void OfflinePageRequestHandlerTest::SetUp() {
   // TODO(romax): add the more recent "temporary" dir here instead of reusing
   // the private one.
   ASSERT_TRUE(private_archives_temp_base_dir_.CreateUniqueTempDir());
-  private_archives_dir_ = private_archives_temp_base_dir_.GetPath().AppendASCII(
-      kPrivateOfflineFileDir);
+  *private_archives_dir_ =
+      private_archives_temp_base_dir_.GetPath().AppendASCII(
+          kPrivateOfflineFileDir);
   ASSERT_TRUE(public_archives_temp_base_dir_.CreateUniqueTempDir());
-  public_archives_dir_ = public_archives_temp_base_dir_.GetPath().AppendASCII(
+  *public_archives_dir_ = public_archives_temp_base_dir_.GetPath().AppendASCII(
       kPublicOfflineFileDir);
   OfflinePageModelFactory::GetInstance()->SetTestingFactoryAndUse(
       profile()->GetProfileKey(),
@@ -482,16 +497,17 @@ void OfflinePageRequestHandlerTest::SetUp() {
   base::FilePath test_data_private_archives_dir =
       test_data_dir_path.AppendASCII(kPrivateOfflineFileDir);
   ASSERT_TRUE(base::CopyDirectory(test_data_private_archives_dir,
-                                  private_archives_dir_.DirName(), true));
+                                  private_archives_dir_->DirName(), true));
   base::FilePath test_data_public_archives_dir =
       test_data_dir_path.AppendASCII(kPublicOfflineFileDir);
   ASSERT_TRUE(base::CopyDirectory(test_data_public_archives_dir,
-                                  public_archives_dir_.DirName(), true));
+                                  public_archives_dir_->DirName(), true));
 
   histogram_tester_ = std::make_unique<base::HistogramTester>();
 }
 
 void OfflinePageRequestHandlerTest::TearDown() {
+  offline_page_tab_helper_.reset();
   EXPECT_TRUE(private_archives_temp_base_dir_.Delete());
   EXPECT_TRUE(public_archives_temp_base_dir_.Delete());
 }
@@ -574,7 +590,7 @@ void OfflinePageRequestHandlerTest::ExpectOfflinePageServed(
   EXPECT_EQ(expected_offline_id,
             offline_page_tab_helper()->GetOfflinePageForTest()->offline_id);
   OfflinePageTrustedState expected_trusted_state =
-      private_archives_dir_.IsParent(
+      private_archives_dir_->IsParent(
           offline_page_tab_helper()->GetOfflinePageForTest()->file_path)
           ? OfflinePageTrustedState::TRUSTED_AS_IN_INTERNAL_DIR
           : OfflinePageTrustedState::TRUSTED_AS_UNMODIFIED_AND_IN_PUBLIC_DIR;
@@ -615,7 +631,7 @@ int64_t OfflinePageRequestHandlerTest::SavePublicPage(
   if (file_path.IsAbsolute()) {
     final_path = file_path;
   } else {
-    final_path = public_archives_dir_.Append(file_path);
+    final_path = public_archives_dir_->Append(file_path);
   }
 
   return SavePage(url, original_url, final_path, file_size, digest);
@@ -631,7 +647,7 @@ int64_t OfflinePageRequestHandlerTest::SaveInternalPage(
   if (file_path.IsAbsolute()) {
     final_path = file_path;
   } else {
-    final_path = private_archives_dir_.Append(file_path);
+    final_path = private_archives_dir_->Append(file_path);
   }
 
   return SavePage(url, original_url, final_path, file_size, digest);
@@ -682,7 +698,7 @@ OfflinePageRequestHandlerTest::BuildTestOfflinePageModel(
   // Since we're not saving page into temporary dir, it's set the same as the
   // private dir.
   auto archive_manager = std::make_unique<ArchiveManager>(
-      private_archives_dir_, private_archives_dir_, public_archives_dir_,
+      *private_archives_dir_, *private_archives_dir_, *public_archives_dir_,
       task_runner);
 
   auto archive_publisher = std::make_unique<OfflinePageTestArchivePublisher>(
@@ -696,8 +712,10 @@ OfflinePageRequestHandlerTest::BuildTestOfflinePageModel(
 }
 
 // static
-base::FilePath OfflinePageRequestHandlerTest::private_archives_dir_;
-base::FilePath OfflinePageRequestHandlerTest::public_archives_dir_;
+base::NoDestructor<base::FilePath>
+    OfflinePageRequestHandlerTest::private_archives_dir_;
+base::NoDestructor<base::FilePath>
+    OfflinePageRequestHandlerTest::public_archives_dir_;
 
 void OfflinePageRequestHandlerTest::OnSavePageDone(SavePageResult result,
                                                    int64_t offline_id) {
@@ -755,10 +773,21 @@ OfflinePageURLLoaderBuilder::OfflinePageURLLoaderBuilder(
   navigation_ui_data_ = std::make_unique<ChromeNavigationUIData>();
 }
 
+OfflinePageURLLoaderBuilder::~OfflinePageURLLoaderBuilder() = default;
+
 void OfflinePageURLLoaderBuilder::OnReceiveRedirect(
     const GURL& redirected_url) {
-  InterceptRequestInternal(redirected_url, "GET", net::HttpRequestHeaders(),
-                           true);
+  // Copy `redirected_url` before InterceptRequestInternal() replaces `client_`
+  // (which owns the incoming reference), and bound redirect hops so a redirect
+  // loop regression fails deterministically instead of hanging.
+  constexpr size_t kMaxRedirects = 20;
+  const GURL target_url = redirected_url;
+  redirected_urls_.push_back(target_url);
+  if (redirected_urls_.size() > kMaxRedirects) {
+    ReadCompleted(ResponseInfo(net::ERR_TOO_MANY_REDIRECTS));
+    return;
+  }
+  InterceptRequestInternal(target_url, "GET", net::HttpRequestHeaders(), true);
 }
 
 void OfflinePageURLLoaderBuilder::OnReceiveResponse(
@@ -768,10 +797,6 @@ void OfflinePageURLLoaderBuilder::OnReceiveResponse(
 }
 
 void OfflinePageURLLoaderBuilder::OnComplete() {
-  if (client_->completion_status().error_code != net::OK) {
-    mime_type_.clear();
-    body_.clear();
-  }
   ReadCompleted(
       ResponseInfo(client_->completion_status().error_code, mime_type_, body_));
   // Clear intermediate data in preparation for next potential page loading.
@@ -786,6 +811,7 @@ void OfflinePageURLLoaderBuilder::InterceptRequestInternal(
     bool is_outermost_main_frame) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
 
+  last_request_url_ = url;
   client_ = std::make_unique<TestURLLoaderClient>(this);
 
   network::ResourceRequest request = CreateResourceRequest(
@@ -813,6 +839,11 @@ void OfflinePageURLLoaderBuilder::InterceptRequest(
     bool is_outermost_main_frame) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
 
+  // Reset per-navigation state so sequential LoadPage() calls within a single
+  // test do not carry offline navigation data or redirect history across loads.
+  navigation_ui_data_ = std::make_unique<ChromeNavigationUIData>();
+  redirected_urls_.clear();
+  last_request_url_ = GURL();
   base::RunLoop loop;
   quit_closure_ = loop.QuitWhenIdleClosure();
   InterceptRequestInternal(url, method, extra_headers, is_outermost_main_frame);
@@ -937,40 +968,20 @@ TEST_F(OfflinePageRequestHandlerTest, LoadOfflinePageOnDisconnectedNetwork) {
   SimulateHasNetworkConnectivity(false);
 
   const GURL test_url(kTestUrl);
-  int64_t offline_id =
-      SaveInternalPage(test_url, GURL(), kFilename1, kFileSize1, std::string());
+  int64_t offline_id = SaveInternalPage(
+      test_url, GURL(), base::FilePath(kFilename1), kFileSize1, std::string());
 
   LoadPage(test_url);
 
   ExpectOfflinePageServed(offline_id, kFileSize1);
 }
 
-TEST_F(OfflinePageRequestHandlerTest,
-       DoNotLoadOfflinePageOnDisconnectedNetworkWhenNetworkStateLikelyUnknown) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
-      offline_pages::kOfflinePagesNetworkStateLikelyUnknown);
-
-  this->SimulateHasNetworkConnectivity(false);
-
-  const GURL test_url(kTestUrl);
-  int64_t offline_id = this->SaveInternalPage(test_url, GURL(), kFilename1,
-                                              kFileSize1, std::string());
-
-  this->LoadPage(test_url);
-
-  // When the network is good, we will fall back to the default handling
-  // immediately. So no request result should be reported. Passing
-  // AGGREGATED_REQUEST_RESULT_MAX to skip checking request result in
-  // the helper function.
-  this->ExpectNoOfflinePageServed(offline_id);
-}
-
 TEST_F(OfflinePageRequestHandlerTest, PageNotFoundOnDisconnectedNetwork) {
   SimulateHasNetworkConnectivity(false);
 
-  int64_t offline_id = SaveInternalPage(GURL(kTestUrl), GURL(), kFilename1,
-                                        kFileSize1, std::string());
+  int64_t offline_id =
+      SaveInternalPage(GURL(kTestUrl), GURL(), base::FilePath(kFilename1),
+                       kFileSize1, std::string());
 
   LoadPage(GURL(kTestUrl2));
 
@@ -982,8 +993,8 @@ TEST_F(OfflinePageRequestHandlerTest,
   SimulateHasNetworkConnectivity(false);
 
   const GURL test_url(kTestUrl);
-  int64_t offline_id =
-      SaveInternalPage(test_url, GURL(), kFilename1, kFileSize1, std::string());
+  int64_t offline_id = SaveInternalPage(
+      test_url, GURL(), base::FilePath(kFilename1), kFileSize1, std::string());
 
   net::HttpRequestHeaders extra_headers;
   extra_headers.AddHeaderFromString(
@@ -997,8 +1008,8 @@ TEST_F(OfflinePageRequestHandlerTest, LoadOfflinePageOnFlakyNetwork) {
   SimulateHasNetworkConnectivity(true);
 
   const GURL test_url(kTestUrl);
-  int64_t offline_id =
-      SaveInternalPage(test_url, GURL(), kFilename1, kFileSize1, std::string());
+  int64_t offline_id = SaveInternalPage(
+      test_url, GURL(), base::FilePath(kFilename1), kFileSize1, std::string());
 
   // When custom offline header exists and contains "reason=error", it means
   // that net error is hit in last request due to flaky network.
@@ -1013,8 +1024,9 @@ TEST_F(OfflinePageRequestHandlerTest, LoadOfflinePageOnFlakyNetwork) {
 TEST_F(OfflinePageRequestHandlerTest, PageNotFoundOnFlakyNetwork) {
   SimulateHasNetworkConnectivity(true);
 
-  int64_t offline_id = SaveInternalPage(GURL(kTestUrl), GURL(), kFilename1,
-                                        kFileSize1, std::string());
+  int64_t offline_id =
+      SaveInternalPage(GURL(kTestUrl), GURL(), base::FilePath(kFilename1),
+                       kFileSize1, std::string());
 
   // When custom offline header exists and contains "reason=error", it means
   // that net error is hit in last request due to flaky network.
@@ -1030,8 +1042,8 @@ TEST_F(OfflinePageRequestHandlerTest, ForceLoadOfflinePageOnConnectedNetwork) {
   SimulateHasNetworkConnectivity(true);
 
   const GURL test_url(kTestUrl);
-  int64_t offline_id =
-      SaveInternalPage(test_url, GURL(), kFilename1, kFileSize1, std::string());
+  int64_t offline_id = SaveInternalPage(
+      test_url, GURL(), base::FilePath(kFilename1), kFileSize1, std::string());
 
   // When custom offline header exists and contains value other than
   // "reason=error", it means that offline page is forced to load.
@@ -1047,8 +1059,9 @@ TEST_F(OfflinePageRequestHandlerTest, PageNotFoundOnConnectedNetwork) {
   SimulateHasNetworkConnectivity(true);
 
   // Save an offline page.
-  int64_t offline_id = SaveInternalPage(GURL(kTestUrl), GURL(), kFilename1,
-                                        kFileSize1, std::string());
+  int64_t offline_id =
+      SaveInternalPage(GURL(kTestUrl), GURL(), base::FilePath(kFilename1),
+                       kFileSize1, std::string());
 
   // When custom offline header exists and contains value other than
   // "reason=error", it means that offline page is forced to load.
@@ -1064,8 +1077,8 @@ TEST_F(OfflinePageRequestHandlerTest, DoNotLoadOfflinePageOnConnectedNetwork) {
   SimulateHasNetworkConnectivity(true);
 
   const GURL test_url(kTestUrl);
-  int64_t offline_id =
-      SaveInternalPage(test_url, GURL(), kFilename1, kFileSize1, std::string());
+  int64_t offline_id = SaveInternalPage(
+      test_url, GURL(), base::FilePath(kFilename1), kFileSize1, std::string());
 
   LoadPage(test_url);
 
@@ -1082,8 +1095,8 @@ TEST_F(OfflinePageRequestHandlerTest, LoadMostRecentlyCreatedOfflinePage) {
   // Save 2 offline pages associated with same online URL, but pointing to
   // different archive file.
   const GURL test_url(kTestUrl);
-  int64_t offline_id2 =
-      SaveInternalPage(test_url, GURL(), kFilename2, kFileSize2, std::string());
+  int64_t offline_id2 = SaveInternalPage(
+      test_url, GURL(), base::FilePath(kFilename2), kFileSize2, std::string());
 
   // Load an URL that matches multiple offline pages. Expect that the most
   // recently created offline page is fetched.
@@ -1098,8 +1111,8 @@ TEST_F(OfflinePageRequestHandlerTest, LoadOfflinePageByOfflineID) {
   // Save 2 offline pages associated with same online URL, but pointing to
   // different archive file.
   const GURL test_url(kTestUrl);
-  int64_t offline_id1 =
-      SaveInternalPage(test_url, GURL(), kFilename1, kFileSize1, std::string());
+  int64_t offline_id1 = SaveInternalPage(
+      test_url, GURL(), base::FilePath(kFilename1), kFileSize1, std::string());
 
   // Load an URL with a specific offline ID designated in the custom header.
   // Expect the offline page matching the offline id is fetched.
@@ -1114,8 +1127,9 @@ TEST_F(OfflinePageRequestHandlerTest, LoadOfflinePageByOfflineID) {
 TEST_F(OfflinePageRequestHandlerTest, FailToLoadByOfflineIDOnUrlMismatch) {
   SimulateHasNetworkConnectivity(true);
 
-  int64_t offline_id = SaveInternalPage(GURL(kTestUrl), GURL(), kFilename1,
-                                        kFileSize1, std::string());
+  int64_t offline_id =
+      SaveInternalPage(GURL(kTestUrl), GURL(), base::FilePath(kFilename1),
+                       kFileSize1, std::string());
 
   // The offline page found with specific offline ID does not match the passed
   // online URL. Should fall back to find the offline page based on the online
@@ -1133,14 +1147,15 @@ TEST_F(OfflinePageRequestHandlerTest, LoadOfflinePageForUrlWithFragment) {
 
   // Save an offline page associated with online URL without fragment.
   const GURL test_url(kTestUrl);
-  int64_t offline_id1 =
-      SaveInternalPage(test_url, GURL(), kFilename1, kFileSize1, std::string());
+  int64_t offline_id1 = SaveInternalPage(
+      test_url, GURL(), base::FilePath(kFilename1), kFileSize1, std::string());
 
   // Save another offline page associated with online URL that has a fragment.
   const GURL test_url2(kTestUrl2);
   GURL url2_with_fragment(test_url2.spec() + "#ref");
-  int64_t offline_id2 = SaveInternalPage(url2_with_fragment, GURL(), kFilename2,
-                                         kFileSize2, std::string());
+  int64_t offline_id2 =
+      SaveInternalPage(url2_with_fragment, GURL(), base::FilePath(kFilename2),
+                       kFileSize2, std::string());
 
   // Loads an url with fragment, that will match the offline URL without the
   // fragment.
@@ -1169,14 +1184,63 @@ TEST_F(OfflinePageRequestHandlerTest, LoadOfflinePageForUrlWithFragment) {
             offline_page_tab_helper()->GetOfflinePageForTest()->offline_id);
 }
 
+TEST_F(OfflinePageRequestHandlerTest, RedirectOriginalUrlWithFragment) {
+  SimulateHasNetworkConnectivity(false);
+
+  const GURL test_url1(kTestUrl);
+  const GURL original_url("http://other.site/redirect");
+  int64_t offline_id =
+      SaveInternalPage(test_url1, original_url, base::FilePath(kFilename1),
+                       kFileSize1, std::string());
+
+  // Loading the original URL with a fragment should redirect to the final saved
+  // URL rather than serving the archive under the original URL.
+  GURL original_url_with_fragment(original_url.spec() + "#ref");
+  LoadPage(original_url_with_fragment);
+
+  EXPECT_EQ(test_url1, last_redirected_url());
+  ExpectOfflinePageServed(offline_id, kFileSize1);
+
+  // Public archives validated via stream_ should also close stream_ cleanly and
+  // redirect when matched via original_url with a fragment.
+  const GURL test_url2(kTestUrl2);
+  const std::string expected_data(MakeContentOfSize(2 * 1024));
+  base::FilePath temp_file_path = CreateFileWithContent(expected_data);
+  ArchiveValidator archive_validator;
+  archive_validator.Update(expected_data);
+  const std::string expected_digest = archive_validator.Finish();
+  const int expected_size = expected_data.length();
+  const GURL public_original_url("http://shortener.site/link");
+  int64_t public_offline_id =
+      SavePublicPage(test_url2, public_original_url, temp_file_path,
+                     expected_size, expected_digest);
+
+  LoadPage(GURL(public_original_url.spec() + "#ref"));
+  EXPECT_EQ(test_url2, last_redirected_url());
+  ExpectOfflinePageServed(public_offline_id, expected_size);
+  EXPECT_EQ(expected_data, data_received());
+
+  // When original_url only differs from the final URL by a fragment, serving
+  // should proceed directly without redirecting.
+  const GURL test_url3("http://test.org/page3");
+  GURL test_url3_with_fragment(test_url3.spec() + "#ref");
+  int64_t same_url_offline_id =
+      SaveInternalPage(test_url3, test_url3_with_fragment,
+                       base::FilePath(kFilename1), kFileSize1, std::string());
+  LoadPage(test_url3_with_fragment);
+
+  EXPECT_TRUE(last_redirected_url().is_empty());
+  ExpectOfflinePageServed(same_url_offline_id, kFileSize1);
+}
+
 TEST_F(OfflinePageRequestHandlerTest, LoadOtherPageOnDigestMismatch) {
   SimulateHasNetworkConnectivity(false);
 
   // Save 2 offline pages associated with same online URL, one in internal
   // location, while another in public location with mismatched digest.
   const GURL test_url(kTestUrl);
-  int64_t offline_id1 =
-      SaveInternalPage(test_url, GURL(), kFilename1, kFileSize1, std::string());
+  int64_t offline_id1 = SaveInternalPage(
+      test_url, GURL(), base::FilePath(kFilename1), kFileSize1, std::string());
 
   // There are 2 offline pages matching |test_url|. The most recently created
   // one should fail on mistmatched digest. The second most recently created
@@ -1368,10 +1432,7 @@ TEST_F(OfflinePageRequestHandlerTest, IntentFileModifiedInTheMiddle) {
   EXPECT_EQ(net::ERR_FAILED, request_status());
   EXPECT_NE("multipart/related", mime_type());
   EXPECT_EQ(0, bytes_read());
-  // Note that the offline bit is not cleared on purpose due to the fact that
-  // other flag, like request status, should already indicate that the offline
-  // page fails to load.
-  EXPECT_TRUE(is_offline_page_set_in_navigation_data());
+  EXPECT_FALSE(is_offline_page_set_in_navigation_data());
   EXPECT_FALSE(offline_page_tab_helper()->GetOfflinePageForTest());
 }
 
@@ -1406,10 +1467,224 @@ TEST_F(OfflinePageRequestHandlerTest, IntentFileModifiedWithMoreDataAppended) {
   EXPECT_EQ(net::ERR_FAILED, request_status());
   EXPECT_NE("multipart/related", mime_type());
   EXPECT_EQ(0, bytes_read());
-  // Note that the offline bit is not cleared on purpose due to the fact that
-  // other flag, like request status, should already indicate that the offline
-  // page fails to load.
-  EXPECT_TRUE(is_offline_page_set_in_navigation_data());
+  EXPECT_FALSE(is_offline_page_set_in_navigation_data());
+  EXPECT_FALSE(offline_page_tab_helper()->GetOfflinePageForTest());
+}
+
+TEST_F(OfflinePageRequestHandlerTest, FailOnIntentFileMismatchForInternalPage) {
+  SimulateHasNetworkConnectivity(true);
+
+  std::string expected_data(MakeContentOfSize(2 * 1024));
+  ArchiveValidator archive_validator;
+  archive_validator.Update(expected_data);
+  std::string expected_digest = archive_validator.Finish();
+  int expected_size = expected_data.length();
+
+  // Save an offline page whose archive lives in the internal directory.
+  const GURL test_url(kTestUrl);
+  int64_t offline_id =
+      SaveInternalPage(test_url, GURL(), base::FilePath(kFilename1),
+                       expected_size, expected_digest);
+
+  // Create a file with unrelated content. The path to this file will be fed
+  // into "intent_url" of extra headers.
+  std::string unrelated_data(MakeContentOfSize(3 * 1024));
+  base::FilePath unrelated_file_path = CreateFileWithContent(unrelated_data);
+
+  // Load an URL with custom header that contains "intent_url" pointing to the
+  // unrelated file. Expect the request fails without serving any data.
+  net::HttpRequestHeaders extra_headers;
+  extra_headers.AddHeaderFromString(UseOfflinePageHeaderForIntent(
+      OfflinePageHeader::Reason::FILE_URL_INTENT, offline_id,
+      net::FilePathToFileURL(unrelated_file_path)));
+  LoadPageWithHeaders(test_url, extra_headers);
+
+  EXPECT_EQ(net::ERR_FAILED, request_status());
+  EXPECT_NE("multipart/related", mime_type());
+  EXPECT_EQ(0, bytes_read());
+  EXPECT_FALSE(is_offline_page_set_in_navigation_data());
+  EXPECT_FALSE(offline_page_tab_helper()->GetOfflinePageForTest());
+}
+
+TEST_F(OfflinePageRequestHandlerTest, RedirectOriginalUrlWithFragmentMismatch) {
+  SimulateHasNetworkConnectivity(false);
+
+  // Saved original_url with a fragment must redirect when navigated without a
+  // fragment or with a different fragment.
+  const GURL original_url_with_ref("http://first.example.com/from_ref#initial");
+  const GURL destination_url("https://second.example.org/destination");
+  int64_t offline_id =
+      SaveInternalPage(destination_url, original_url_with_ref,
+                       base::FilePath(kFilename1), kFileSize1, std::string());
+
+  LoadPage(GURL("http://first.example.com/from_ref"));
+  EXPECT_EQ(std::vector<GURL>({destination_url}), redirected_urls());
+  EXPECT_EQ(destination_url, last_request_url());
+  ExpectOfflinePageServed(offline_id, kFileSize1);
+
+  LoadPage(GURL("http://first.example.com/from_ref#different"));
+  EXPECT_EQ(std::vector<GURL>({destination_url}), redirected_urls());
+  EXPECT_EQ(destination_url, last_request_url());
+  ExpectOfflinePageServed(offline_id, kFileSize1);
+
+  // On a flaky network (online, but carrying X-Chrome-offline reason=error),
+  // navigating to original_url with a fragment must still redirect to
+  // destination_url rather than serving destination_url's archive under
+  // original_url's origin. Because X-Chrome-offline is not forwarded across
+  // redirects, the redirected leg falls back to the live network.
+  offline_page_tab_helper()->ClearOfflinePage();
+  SimulateHasNetworkConnectivity(true);
+  net::HttpRequestHeaders extra_headers;
+  extra_headers.AddHeaderFromString(
+      UseOfflinePageHeader(OfflinePageHeader::Reason::NET_ERROR, 0));
+  LoadPageWithHeaders(GURL("http://first.example.com/from_ref#flaky"),
+                      extra_headers);
+  EXPECT_EQ(std::vector<GURL>({destination_url}), redirected_urls());
+  EXPECT_EQ(destination_url, last_request_url());
+  EXPECT_EQ(net::ERR_FAILED, request_status());
+  EXPECT_FALSE(is_offline_page_set_in_navigation_data());
+  EXPECT_FALSE(offline_page_tab_helper()->GetOfflinePageForTest());
+}
+
+TEST_F(OfflinePageRequestHandlerTest, NoRedirectWhenOriginalUrlEqualsFinalUrl) {
+  SimulateHasNetworkConnectivity(false);
+
+  // SetUp() calls SetSkipClearingOriginalUrlForTesting(), so saving with
+  // original_url == test_url persists original_url_if_different == test_url.
+  // Verify both exact and fragment-bearing loads of that legacy row serve
+  // directly without redirecting.
+  const GURL test_url(kTestUrl);
+  int64_t offline_id =
+      SaveInternalPage(test_url, test_url, base::FilePath(kFilename1),
+                       kFileSize1, std::string());
+
+  LoadPage(test_url);
+  EXPECT_TRUE(redirected_urls().empty());
+  EXPECT_EQ(test_url, last_request_url());
+  ExpectOfflinePageServed(offline_id, kFileSize1);
+
+  const GURL test_url_with_ref("http://test.org/page#section");
+  LoadPage(test_url_with_ref);
+  EXPECT_TRUE(redirected_urls().empty());
+  EXPECT_EQ(test_url_with_ref, last_request_url());
+  ExpectOfflinePageServed(offline_id, kFileSize1);
+}
+
+TEST_F(OfflinePageRequestHandlerTest,
+       RejectOfflinePageWithUnsaveableDestinationUrl) {
+  SimulateHasNetworkConnectivity(false);
+
+  // Insert a corrupted metadata row whose final URL fails
+  // OfflinePageModel::CanSaveURL() (non-http/https scheme). Navigating to its
+  // pre-redirect URL must neither redirect to chrome:// nor serve the file.
+  OfflinePageItem corrupted_item;
+  corrupted_item.offline_id = 777777;
+  corrupted_item.url = GURL("chrome://version");
+  corrupted_item.original_url_if_different =
+      GURL("http://first.example.com/redirect");
+  corrupted_item.client_id = ClientId(kAsyncNamespace, "corrupted");
+  corrupted_item.file_path =
+      OfflinePageModelFactory::GetForBrowserContext(profile())
+          ->GetArchiveDirectory(kAsyncNamespace)
+          .Append(kFilename1);
+  corrupted_item.file_size = kFileSize1;
+  corrupted_item.creation_time = base::Time::Now();
+
+  base::test::TestFuture<AddPageResult, int64_t> add_future;
+  OfflinePageModelFactory::GetForBrowserContext(profile())->AddPage(
+      corrupted_item, add_future.GetCallback());
+  ASSERT_EQ(AddPageResult::SUCCESS, add_future.Get<0>());
+
+  LoadPage(GURL("http://first.example.com/redirect#frag"));
+  EXPECT_TRUE(redirected_urls().empty());
+  EXPECT_EQ(net::ERR_FAILED, request_status());
+  EXPECT_EQ(0, bytes_read());
+  EXPECT_FALSE(offline_page_tab_helper()->GetOfflinePageForTest());
+}
+
+TEST_F(OfflinePageRequestHandlerTest,
+       SelectPagesWithCriteriaSkipsUnsaveableNewerRow) {
+  OfflinePageModel* model =
+      OfflinePageModelFactory::GetForBrowserContext(profile());
+  const base::FilePath archive_path =
+      model->GetArchiveDirectory(kAsyncNamespace).Append(kFilename1);
+  const base::Time now = base::Time::Now();
+
+  // Insert a newer corrupted row with a non-HTTP/HTTPS final URL alongside an
+  // older valid candidate sharing the same pre-redirect URL. A
+  // `maximum_matches = 1` lookup (such as OfflinePageTabHelper's net-error
+  // reload query) must skip the corrupted row and return the valid candidate.
+  OfflinePageItem corrupted_newer_item;
+  corrupted_newer_item.offline_id = 777777;
+  corrupted_newer_item.url = GURL("chrome://version");
+  corrupted_newer_item.original_url_if_different =
+      GURL("http://first.example.com/redirect");
+  corrupted_newer_item.client_id = ClientId(kAsyncNamespace, "corrupted_newer");
+  corrupted_newer_item.file_path = archive_path;
+  corrupted_newer_item.file_size = kFileSize1;
+  corrupted_newer_item.creation_time = now;
+
+  base::test::TestFuture<AddPageResult, int64_t> add_corrupted_future;
+  model->AddPage(corrupted_newer_item, add_corrupted_future.GetCallback());
+  ASSERT_EQ(AddPageResult::SUCCESS, add_corrupted_future.Get<0>());
+
+  OfflinePageItem valid_older_item;
+  valid_older_item.offline_id = 777776;
+  valid_older_item.url = GURL(kTestUrl);
+  valid_older_item.original_url_if_different =
+      GURL("http://first.example.com/redirect");
+  valid_older_item.client_id = ClientId(kAsyncNamespace, "valid_older");
+  valid_older_item.file_path = archive_path;
+  valid_older_item.file_size = kFileSize1;
+  valid_older_item.creation_time = now - base::Days(1);
+
+  base::test::TestFuture<AddPageResult, int64_t> add_valid_future;
+  model->AddPage(valid_older_item, add_valid_future.GetCallback());
+  ASSERT_EQ(AddPageResult::SUCCESS, add_valid_future.Get<0>());
+
+  PageCriteria single_match_criteria;
+  single_match_criteria.url = GURL("http://first.example.com/redirect");
+  single_match_criteria.maximum_matches = 1;
+  base::test::TestFuture<const std::vector<OfflinePageItem>&> select_future;
+  OfflinePageUtils::SelectPagesWithCriteria(profile()->GetProfileKey(),
+                                            single_match_criteria,
+                                            select_future.GetCallback());
+  const std::vector<OfflinePageItem>& matched_pages = select_future.Get();
+  ASSERT_EQ(1u, matched_pages.size());
+  EXPECT_EQ(valid_older_item.offline_id, matched_pages.front().offline_id);
+}
+
+TEST_F(OfflinePageRequestHandlerTest,
+       FailFileUrlIntentMatchingOnlyOriginalUrl) {
+  SimulateHasNetworkConnectivity(true);
+
+  const std::string expected_data(MakeContentOfSize(2 * 1024));
+  base::FilePath temp_file_path = CreateFileWithContent(expected_data);
+  ArchiveValidator archive_validator;
+  archive_validator.Update(expected_data);
+  const std::string expected_digest = archive_validator.Finish();
+  const int expected_size = expected_data.length();
+
+  const GURL original_url("http://first.example.com/redirect");
+  const GURL destination_url("https://second.example.org/destination");
+  SavePublicPage(destination_url, original_url, temp_file_path, expected_size,
+                 expected_digest);
+
+  // Omit `id` so candidate lookup routes through SelectPagesForURL() (matching
+  // `original_url_if_different`) and reaches OnTrustedOfflinePageFound(). File
+  // URL intents must fail validation rather than redirecting or serving the
+  // archive under `original_url`.
+  OfflinePageHeader intent_header;
+  intent_header.reason = OfflinePageHeader::Reason::FILE_URL_INTENT;
+  intent_header.intent_url = net::FilePathToFileURL(temp_file_path);
+  net::HttpRequestHeaders extra_headers;
+  extra_headers.AddHeaderFromString(intent_header.GetCompleteHeaderString());
+  LoadPageWithHeaders(original_url, extra_headers);
+
+  EXPECT_TRUE(redirected_urls().empty());
+  EXPECT_EQ(net::ERR_FAILED, request_status());
+  EXPECT_EQ(0, bytes_read());
+  EXPECT_FALSE(is_offline_page_set_in_navigation_data());
   EXPECT_FALSE(offline_page_tab_helper()->GetOfflinePageForTest());
 }
 

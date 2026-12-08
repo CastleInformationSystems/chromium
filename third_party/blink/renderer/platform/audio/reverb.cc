@@ -34,6 +34,8 @@
 #include <memory>
 #include <utility>
 
+#include "base/memory/ptr_util.h"
+
 #include "build/build_config.h"
 #include "media/base/audio_bus.h"
 #include "third_party/blink/renderer/platform/audio/audio_bus.h"
@@ -45,12 +47,12 @@ namespace blink {
 
 // Empirical gain calibration tested across many impulse responses to ensure
 // perceived volume is same as dry (unprocessed) signal
-const float kGainCalibration = -58;
-const float kGainCalibrationSampleRate = 44100;
+constexpr float kGainCalibration = -58;
+constexpr float kGainCalibrationSampleRate = 44100;
 
 // A minimum power value to when normalizing a silent (or very quiet) impulse
 // response
-const float kMinPower = 0.000125f;
+constexpr float kMinPower = 0.000125f;
 
 static float CalculateNormalizationScale(AudioBus* response) {
   // Normalize by RMS power
@@ -60,9 +62,7 @@ static float CalculateNormalizationScale(AudioBus* response) {
   float power = 0;
 
   for (unsigned i = 0; i < number_of_channels; ++i) {
-    float channel_power = 0;
-    vector_math::Vsvesq(response->Channel(i)->Data(), 1, &channel_power,
-                        length);
+    float channel_power = vector_math::Vsvesq(response->Channel(i)->Span());
     power += channel_power;
   }
 
@@ -92,25 +92,29 @@ static float CalculateNormalizationScale(AudioBus* response) {
   return scale;
 }
 
-Reverb::Reverb(AudioBus* impulse_response,
-               unsigned render_slice_size,
-               unsigned max_fft_size,
-               bool use_background_threads,
-               bool normalize) {
+std::unique_ptr<Reverb> Reverb::TryCreate(AudioBus* impulse_response,
+                                          unsigned render_slice_size,
+                                          unsigned max_fft_size,
+                                          bool normalize) {
   float scale = 1;
 
   if (normalize) {
     scale = CalculateNormalizationScale(impulse_response);
   }
 
-  Initialize(impulse_response, render_slice_size, max_fft_size,
-             use_background_threads, scale);
+  auto reverb = base::WrapUnique(new Reverb());
+
+  if (!reverb->Initialize(impulse_response, render_slice_size, max_fft_size,
+                          scale)) {
+    return nullptr;
+  }
+
+  return reverb;
 }
 
-void Reverb::Initialize(AudioBus* impulse_response_buffer,
+bool Reverb::Initialize(AudioBus* impulse_response_buffer,
                         unsigned render_slice_size,
                         unsigned max_fft_size,
-                        bool use_background_threads,
                         float scale) {
   impulse_response_length_ = impulse_response_buffer->length();
   number_of_response_channels_ = impulse_response_buffer->NumberOfChannels();
@@ -125,10 +129,12 @@ void Reverb::Initialize(AudioBus* impulse_response_buffer,
     AudioChannel* channel = impulse_response_buffer->Channel(
         std::min(i, number_of_response_channels_ - 1));
 
-    std::unique_ptr<ReverbConvolver> convolver =
-        std::make_unique<ReverbConvolver>(channel, render_slice_size,
-                                          max_fft_size, convolver_render_phase,
-                                          use_background_threads, scale);
+    auto convolver = ReverbConvolver::TryCreate(
+        channel, render_slice_size, max_fft_size, convolver_render_phase,
+        scale);
+    if (!convolver) {
+      return false;
+    }
     convolvers_.push_back(std::move(convolver));
 
     convolver_render_phase += render_slice_size;
@@ -138,8 +144,13 @@ void Reverb::Initialize(AudioBus* impulse_response_buffer,
   // repeatedly allocating it in the process() method.  It can be bad to
   // allocate memory in a real-time thread.
   if (number_of_response_channels_ == 4) {
-    temp_buffer_ = AudioBus::Create(2, render_slice_size);
+    temp_buffer_ = AudioBus::TryCreate(2, render_slice_size);
+    if (!temp_buffer_) {
+      return false;
+    }
   }
+
+  return true;
 }
 
 void Reverb::Process(const AudioBus* source_bus,
@@ -217,9 +228,9 @@ void Reverb::Process(const AudioBus* source_bus,
       convolvers_[i]->Process(source_channel_l, destination_channel,
                               frames_to_process);
     }
-  } else if (num_input_channels == 1 && number_of_response_channels == 1) {
+  } else if (num_input_channels == 1 && number_of_response_channels == 1 &&
+             num_output_channels == 1) {
     // Case 1: 1 -> 1 -> 1
-    DCHECK_EQ(num_output_channels, 1ul);
     convolvers_[0]->Process(source_channel_l, destination_channel_l,
                             frames_to_process);
   } else if (num_input_channels == 2 && number_of_response_channels == 4 &&
@@ -268,14 +279,11 @@ void Reverb::Process(const AudioBus* source_bus,
 
     destination_bus->SumFrom(*temp_buffer_);
   } else {
-    DUMP_WILL_BE_NOTREACHED();
+    // All valid (input, response, output) channel combinations are handled
+    // above. Assert in debug builds to catch channel synchronization bugs,
+    // and output silence in production rather than crashing the audio thread.
+    DCHECK(false);
     destination_bus->Zero();
-  }
-}
-
-void Reverb::Reset() {
-  for (auto& convolver : convolvers_) {
-    convolver->Reset();
   }
 }
 

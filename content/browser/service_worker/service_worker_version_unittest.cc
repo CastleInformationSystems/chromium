@@ -20,38 +20,56 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/simple_test_tick_clock.h"
+#include "base/test/test_future.h"
 #include "base/time/time.h"
 #include "base/uuid.h"
 #include "content/browser/renderer_host/frame_tree_node.h"
+#include "content/browser/renderer_host/policy_container_host.h"
 #include "content/browser/service_worker/embedded_worker_test_helper.h"
 #include "content/browser/service_worker/fake_embedded_worker_instance_client.h"
 #include "content/browser/service_worker/fake_service_worker.h"
 #include "content/browser/service_worker/service_worker_client.h"
 #include "content/browser/service_worker/service_worker_context_core.h"
+#include "content/browser/service_worker/service_worker_context_wrapper_test_api.h"
 #include "content/browser/service_worker/service_worker_info.h"
+#include "content/browser/service_worker/service_worker_metrics.h"
 #include "content/browser/service_worker/service_worker_ping_controller.h"
 #include "content/browser/service_worker/service_worker_registration.h"
+#include "content/browser/service_worker/service_worker_security_utils.h"
 #include "content/browser/service_worker/service_worker_test_utils.h"
-#include "content/public/common/content_features.h"
+#include "content/browser/storage_partition_impl.h"
+#include "content/common/features.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/mock_render_process_host.h"
 #include "content/public/test/test_browser_context.h"
+#include "content/public/test/test_content_browser_client.h"
 #include "content/public/test/test_service.mojom.h"
 #include "content/public/test/test_utils.h"
+#include "mojo/public/cpp/bindings/pending_receiver.h"
+#include "mojo/public/cpp/bindings/pending_remote.h"
+#include "mojo/public/cpp/test_support/test_utils.h"
 #include "net/base/test_completion_callback.h"
+#include "net/cookies/site_for_cookies.h"
 #include "services/metrics/public/cpp/ukm_recorder.h"
+#include "services/network/public/mojom/network_context.mojom.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/common/features_generated.h"
 #include "third_party/blink/public/common/service_worker/embedded_worker_status.h"
 #include "third_party/blink/public/common/service_worker/service_worker_router_rule.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
+#include "third_party/blink/public/common/tokens/tokens.h"
 #include "third_party/blink/public/mojom/service_worker/service_worker.mojom.h"
+#include "third_party/blink/public/mojom/service_worker/service_worker_ancestor_frame_type.mojom.h"
 #include "third_party/blink/public/mojom/service_worker/service_worker_event_status.mojom.h"
 #include "third_party/blink/public/mojom/service_worker/service_worker_installed_scripts_manager.mojom.h"
 #include "third_party/blink/public/mojom/service_worker/service_worker_registration.mojom.h"
 #include "third_party/blink/public/mojom/service_worker/service_worker_registration_options.mojom.h"
+#include "ui/gfx/geometry/size.h"
 
 namespace content {
 namespace service_worker_version_unittest {
+
+using ::blink::mojom::ServiceWorkerClientInfoPtr;
 
 constexpr base::TimeDelta kTestTimeoutBeyondRequestTimeout =
     // Value of kRequestTimeout in service_worker_version.cc
@@ -87,6 +105,48 @@ enum class StorageKeyTestCase {
   kThirdParty,
 };
 
+class DisallowServiceWorkerWithLogsContentBrowserClient
+    : public TestContentBrowserClient {
+ public:
+  struct AllowServiceWorkerCallLog {
+    AllowServiceWorkerCallLog(
+        const GURL& scope,
+        const net::SiteForCookies& site_for_cookies,
+        const std::optional<url::Origin>& top_frame_origin,
+        const blink::StorageKey& storage_key,
+        const GURL& script_url)
+        : scope(scope),
+          site_for_cookies(site_for_cookies),
+          top_frame_origin(top_frame_origin),
+          storage_key(storage_key),
+          script_url(script_url) {}
+    const GURL scope;
+    const net::SiteForCookies site_for_cookies;
+    const std::optional<url::Origin> top_frame_origin;
+    const blink::StorageKey storage_key;
+    const GURL script_url;
+  };
+
+  DisallowServiceWorkerWithLogsContentBrowserClient() = default;
+
+  AllowServiceWorkerResult AllowServiceWorker(
+      const GURL& scope,
+      const net::SiteForCookies& site_for_cookies,
+      const std::optional<url::Origin>& top_frame_origin,
+      const blink::StorageKey& storage_key,
+      const GURL& script_url,
+      content::BrowserContext* context) override {
+    logs_.emplace_back(scope, site_for_cookies, top_frame_origin, storage_key,
+                       script_url);
+    return AllowServiceWorkerResult::No();
+  }
+
+  const std::vector<AllowServiceWorkerCallLog>& logs() const { return logs_; }
+
+ private:
+  std::vector<AllowServiceWorkerCallLog> logs_;
+};
+
 class ServiceWorkerVersionTest
     : public testing::Test,
       public testing::WithParamInterface<StorageKeyTestCase> {
@@ -96,6 +156,10 @@ class ServiceWorkerVersionTest
 
  protected:
   using FetchHandlerExistence = blink::mojom::FetchHandlerExistence;
+
+  virtual blink::mojom::AncestorFrameType GetAncestorFrameType() const {
+    return blink::mojom::AncestorFrameType::kNormalFrame;
+  }
 
   struct CachedMetadataUpdateListener : public ServiceWorkerVersion::Observer {
     CachedMetadataUpdateListener() = default;
@@ -113,12 +177,18 @@ class ServiceWorkerVersionTest
 
   void SetUp() override {
     helper_ = GetHelper();
-
     scope_ = GURL("https://www.example.com/test/");
+
+    auto* storage_partition = static_cast<StoragePartitionImpl*>(
+        helper_->browser_context()->GetStoragePartitionForUrl(scope_));
+    ServiceWorkerContextWrapperTestApi(helper_->context_wrapper())
+        .set_storage_partition(storage_partition);
+
     blink::mojom::ServiceWorkerRegistrationOptions options;
     options.scope = scope_;
     registration_ = CreateNewServiceWorkerRegistration(
-        helper_->context()->registry(), options, GetTestStorageKey(scope_));
+        helper_->context()->registry(), options, GetTestStorageKey(scope_),
+        GetAncestorFrameType());
     version_ = CreateNewServiceWorkerVersion(
         helper_->context()->registry(), registration_.get(),
         GURL("https://www.example.com/test/service_worker.js"),
@@ -160,8 +230,21 @@ class ServiceWorkerVersionTest
     return version->ping_controller_.IsActivated();
   }
 
+  void StopTimeoutTimer(ServiceWorkerVersion* version) const {
+    version->StopTimeoutTimer();
+  }
+
+  void ResetWorkerHost(ServiceWorkerVersion* version) const {
+    version->worker_host_.reset();
+  }
+
   void NotifyScriptEvaluationStart(ServiceWorkerVersion* version) {
     version->OnScriptEvaluationStart();
+  }
+
+  bool RequestTermination(ServiceWorkerVersion* version) {
+    return version->OnRequestTermination(
+        /*observed_keepalive_sequence_number=*/0);
   }
 
   void SimulateDispatchEvent(ServiceWorkerMetrics::EventType event_type) {
@@ -185,6 +268,37 @@ class ServiceWorkerVersionTest
     EXPECT_TRUE(version_->FinishRequest(request_id, /*was_handled=*/true));
   }
 
+  // Like SimulateDispatchEvent, but uses the functional event code path:
+  // RunAfterStartWorkerForFunctionalEvent (step 5) and
+  // StartRequestForFunctionalEvent (step 8).
+  void SimulateDispatchFunctionalEvent(
+      ServiceWorkerMetrics::EventType event_type,
+      bool was_handled = true) {
+    std::optional<blink::ServiceWorkerStatusCode> status;
+    base::RunLoop run_loop;
+
+    // Start worker via the functional event entrance.
+    version_->RunAfterStartWorkerForFunctionalEvent(
+        event_type,
+        ReceiveServiceWorkerStatus(&status, run_loop.QuitClosure()));
+    run_loop.Run();
+    EXPECT_EQ(blink::ServiceWorkerStatusCode::kOk, status.value());
+    EXPECT_EQ(blink::EmbeddedWorkerStatus::kRunning,
+              version_->running_status());
+
+    // Start request with soft_update_on_completion flag.
+    int request_id =
+        version_->StartRequestForFunctionalEvent(event_type, base::DoNothing());
+
+    // And finish request, as if a response to the event was received.
+    EXPECT_TRUE(version_->FinishRequest(request_id, was_handled));
+  }
+
+  // Accessors for private members — needed because TEST_P generates subclasses
+  // and friend access doesn't inherit in C++.
+  bool is_update_scheduled() const { return version_->is_update_scheduled_; }
+  bool IsRegistrationStale() { return version_->IsRegistrationStale(); }
+
   void SetupTestTickClock() { version_->SetTickClockForTesting(&tick_clock_); }
 
   virtual std::optional<ServiceWorkerVersion::FetchHandlerType>
@@ -198,12 +312,12 @@ class ServiceWorkerVersionTest
       bool in_different_process = false) {
     version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
     registration_->SetActiveVersion(version_);
-    int controllee_process_id = ChildProcessHost::kInvalidUniqueID;
+    ChildProcessId controllee_process_id;
 
     if (in_different_process) {
       auto client_render_process_host =
           std::make_unique<MockRenderProcessHost>(helper_->browser_context());
-      controllee_process_id = client_render_process_host->GetDeprecatedID();
+      controllee_process_id = client_render_process_host->GetID();
       client_render_process_hosts_.push_back(
           std::move(client_render_process_host));
     } else {
@@ -651,8 +765,8 @@ TEST_P(ServiceWorkerVersionTest, DevToolsAttachThenDetach) {
         version_->timeout_timer_.user_task().Run();
         base::RunLoop().RunUntilIdle();
 
-        const bool worker_stopped_or_stopping =
-            version_->OnRequestTermination();
+        const bool worker_stopped_or_stopping = version_->OnRequestTermination(
+            version_->GetLatestExternalKeepaliveSequenceNumberForTest());
 
         EXPECT_EQ(!expect_running, worker_stopped_or_stopping);
         const bool worker_running =
@@ -708,7 +822,7 @@ TEST_P(ServiceWorkerVersionTest, RequestTerminationWithDevToolsAttached) {
   // worker's idle timeout is set to the default value forcefully because the
   // worker needs to be running until DevTools is detached even if there's no
   // inflight event.
-  version_->OnRequestTermination();
+  version_->OnRequestTermination(0);
   service_worker->FlushForTesting();
   EXPECT_EQ(blink::mojom::kServiceWorkerDefaultIdleDelayInSeconds,
             service_worker->idle_delay()->InSeconds());
@@ -1027,9 +1141,9 @@ TEST_P(ServiceWorkerVersionTest, RequestNowTimeout) {
   EXPECT_EQ(blink::ServiceWorkerStatusCode::kErrorTimeout, status.value());
 
   service_worker->FlushForTesting();
-  // Should try to set idle timeout if the last request has expired and is
-  // CONTINUE_ON_TIMEOUT.
-  EXPECT_TRUE(service_worker->idle_delay().has_value());
+  // Non-external CONTINUE_ON_TIMEOUT requests do not call AddKeepAlive(), so
+  // ClearKeepAlive() should not be sent when they expire.
+  EXPECT_FALSE(service_worker->idle_delay().has_value());
 
   EXPECT_FALSE(version_->FinishRequest(request_id, /*was_handled=*/true));
 
@@ -1312,6 +1426,48 @@ TEST_P(ServiceWorkerVersionTest, StallInStopping_DetachThenRestart) {
   EXPECT_EQ(blink::ServiceWorkerStatusCode::kOk, start_status.value());
 }
 
+// When the browser issues `Stop` on a worker that is still `kStarting`,
+// `installed_scripts_sender_` must be torn down promptly so a renderer wedged
+// in `ThreadSafeScriptContainer::WaitOnWorkerThread` can wake before
+// `kStopWorkerTimeout` expires. Regression test for crbug.com/484218883.
+TEST_P(ServiceWorkerVersionTest, InstalledScriptsSenderResetOnStopping) {
+  // `installed_scripts_sender_` is only created for installed versions.
+  version_->SetStatus(ServiceWorkerVersion::INSTALLED);
+
+  // Stall in starting; the `StopWorker` IPC is left unanswered so the worker
+  // remains in `kStopping` and `OnStoppedInternal` does not run.
+  helper_->AddNewPendingInstanceClient<DelayedFakeEmbeddedWorkerInstanceClient>(
+      helper_.get());
+  std::optional<blink::ServiceWorkerStatusCode> status;
+  base::RunLoop run_loop;
+  version_->StartWorker(
+      ServiceWorkerMetrics::EventType::UNKNOWN,
+      ReceiveServiceWorkerStatus(&status, run_loop.QuitClosure()));
+  base::RunLoop().RunUntilIdle();
+
+  ASSERT_EQ(blink::EmbeddedWorkerStatus::kStarting, version_->running_status());
+  ASSERT_NE(nullptr, version_->installed_scripts_sender_);
+
+  // Trigger the start timeout to force a `Stop` while still `kStarting`.
+  // `kStartNewWorkerTimeout` (5m) exceeds `kStartInstalledWorkerTimeout` (60s),
+  // so backdating by it triggers the timeout regardless of installed state.
+  EXPECT_TRUE(version_->timeout_timer_.IsRunning());
+  version_->start_time_ = base::TimeTicks::Now() -
+                          ServiceWorkerVersion::kStartNewWorkerTimeout -
+                          base::Minutes(1);
+  version_->timeout_timer_.user_task().Run();
+  run_loop.Run();
+  EXPECT_EQ(blink::ServiceWorkerStatusCode::kErrorTimeout, status.value());
+  base::RunLoop().RunUntilIdle();
+
+  // The worker is still `kStopping` (the renderer never acked `StopWorker`),
+  // but `installed_scripts_sender_` has already been dropped by `OnStopping`.
+  // Without this, a renderer wedged in `WaitOnWorkerThread` could not wake
+  // until `OnStoppedInternal` ran after `kStopWorkerTimeout`.
+  EXPECT_EQ(blink::EmbeddedWorkerStatus::kStopping, version_->running_status());
+  EXPECT_EQ(nullptr, version_->installed_scripts_sender_);
+}
+
 TEST_P(ServiceWorkerVersionTest, RendererCrashDuringEvent) {
   version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
 
@@ -1377,6 +1533,106 @@ TEST_P(ServiceWorkerVersionTest, BadOrigin) {
       blink::mojom::ScriptType::kClassic);
   ASSERT_EQ(blink::ServiceWorkerStatusCode::kErrorDisallowed,
             StartServiceWorker(version.get()));
+}
+
+// Test that GetClient() returns null when requested for a client with the same
+// origin but a different storage key.
+TEST_P(ServiceWorkerVersionTest, GetClientWithDifferentStorageKey) {
+  auto* service_worker =
+      helper_->AddNewPendingServiceWorker<FakeServiceWorker>(helper_.get());
+  ASSERT_EQ(blink::ServiceWorkerStatusCode::kOk,
+            StartServiceWorker(version_.get()));
+  service_worker->RunUntilInitializeGlobalScope();
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+
+  ScopedServiceWorkerClient service_worker_client =
+      helper_->context()
+          ->service_worker_client_owner()
+          .CreateServiceWorkerClientForWorker(
+              helper_->mock_render_process_id(),
+              ServiceWorkerClientInfo(blink::SharedWorkerToken()));
+
+  GURL client_url = scope_.Resolve("shared_worker.js");
+  auto client_origin = url::Origin::Create(client_url);
+  auto different_top_level_origin =
+      url::Origin::Create(GURL("https://www.different.com/"));
+  auto different_storage_key = blink::StorageKey::Create(
+      client_origin, net::SchemefulSite(different_top_level_origin),
+      blink::mojom::AncestorChainBit::kCrossSite,
+      /*third_party_partitioning_allowed=*/true);
+
+  service_worker_client->UpdateUrls(client_url, different_top_level_origin,
+                                    different_storage_key);
+
+  CommittedServiceWorkerClient committed_client(
+      std::move(service_worker_client));
+  committed_client->SetExecutionReady();
+
+  base::test::TestFuture<blink::mojom::ServiceWorkerClientInfoPtr> future;
+  service_worker->host()->GetClient(committed_client->client_uuid(),
+                                    future.GetCallback());
+
+  EXPECT_TRUE(future.Get().is_null());
+}
+
+TEST_P(ServiceWorkerVersionTest,
+       StartWorker_ContentSettingsDisallowsServiceWorker_FeatureEnabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      features::kServiceWorkerStrictContextValidation);
+
+  base::HistogramTester histogram_tester;
+  DisallowServiceWorkerWithLogsContentBrowserClient test_browser_client;
+  ContentBrowserClient* old_browser_client =
+      SetBrowserClientForTesting(&test_browser_client);
+
+  ASSERT_EQ(blink::ServiceWorkerStatusCode::kErrorDisallowed,
+            StartServiceWorker(version_.get()));
+
+  ASSERT_EQ(2ul, test_browser_client.logs().size());
+  EXPECT_EQ(version_->scope(), test_browser_client.logs()[1].scope);
+  EXPECT_TRUE(test_browser_client.logs()[1].site_for_cookies.IsEquivalent(
+      service_worker_security_utils::site_for_cookies(version_->key())));
+  EXPECT_EQ(url::Origin::Create(version_->key().top_level_site().GetURL()),
+            test_browser_client.logs()[1].top_frame_origin);
+  EXPECT_EQ(version_->key(), test_browser_client.logs()[1].storage_key);
+  EXPECT_EQ(version_->script_url(), test_browser_client.logs()[1].script_url);
+
+  histogram_tester.ExpectUniqueSample(
+      "ServiceWorker.StartWorker.ContextValidationDifference",
+      ServiceWorkerStartWorkerContextValidationDifference::kBothDisallowed, 1);
+
+  SetBrowserClientForTesting(old_browser_client);
+}
+
+TEST_P(ServiceWorkerVersionTest,
+       StartWorker_ContentSettingsDisallowsServiceWorker_FeatureDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      features::kServiceWorkerStrictContextValidation);
+
+  base::HistogramTester histogram_tester;
+  DisallowServiceWorkerWithLogsContentBrowserClient test_browser_client;
+  ContentBrowserClient* old_browser_client =
+      SetBrowserClientForTesting(&test_browser_client);
+
+  ASSERT_EQ(blink::ServiceWorkerStatusCode::kErrorDisallowed,
+            StartServiceWorker(version_.get()));
+
+  ASSERT_EQ(2ul, test_browser_client.logs().size());
+  EXPECT_EQ(version_->scope(), test_browser_client.logs()[0].scope);
+  EXPECT_TRUE(test_browser_client.logs()[0].site_for_cookies.IsEquivalent(
+      net::SiteForCookies::FromUrl(version_->scope())));
+  EXPECT_EQ(url::Origin::Create(version_->scope()),
+            test_browser_client.logs()[0].top_frame_origin);
+  EXPECT_EQ(version_->key(), test_browser_client.logs()[0].storage_key);
+  EXPECT_EQ(version_->script_url(), test_browser_client.logs()[0].script_url);
+
+  histogram_tester.ExpectUniqueSample(
+      "ServiceWorker.StartWorker.ContextValidationDifference",
+      ServiceWorkerStartWorkerContextValidationDifference::kBothDisallowed, 1);
+
+  SetBrowserClientForTesting(old_browser_client);
 }
 
 TEST_P(ServiceWorkerVersionTest,
@@ -1700,6 +1956,30 @@ TEST_P(ServiceWorkerVersionTest, FailToStart_RestartStalledWorker) {
       version_->version_id()));
 }
 
+// Like FailToStart_RestartStalledWorker, but starting the worker is disallowed
+// by the time it stops, so it must not be restarted (crbug.com/531900625).
+TEST_P(ServiceWorkerVersionTest, FailToStart_DoNotRestartDisallowedWorker) {
+  std::optional<blink::ServiceWorkerStatusCode> status;
+  base::RunLoop run_loop;
+  // Stall in starting.
+  auto* client = helper_->AddNewPendingInstanceClient<
+      DelayedFakeEmbeddedWorkerInstanceClient>(helper_.get());
+  client->UnblockStopWorker();
+  version_->StartWorker(
+      ServiceWorkerMetrics::EventType::FETCH_MAIN_FRAME,
+      ReceiveServiceWorkerStatus(&status, run_loop.QuitClosure()));
+  base::RunLoop().RunUntilIdle();
+
+  DisallowServiceWorkerWithLogsContentBrowserClient test_browser_client;
+  ScopedContentBrowserClientSetting browser_client_setting(
+      &test_browser_client);
+  version_->StopWorker(base::DoNothing());
+  run_loop.Run();
+
+  EXPECT_EQ(blink::ServiceWorkerStatusCode::kErrorDisallowed, status.value());
+  EXPECT_EQ(blink::EmbeddedWorkerStatus::kStopped, version_->running_status());
+}
+
 TEST_P(ServiceWorkerVersionTest, InstalledFetchEventHandlerExists) {
   auto* service_worker =
       helper_->AddNewPendingServiceWorker<FakeServiceWorker>(helper_.get());
@@ -1870,6 +2150,101 @@ TEST_P(ServiceWorkerVersionTest, PendingExternalRequest) {
   run_loop.Run();
 }
 
+TEST_P(ServiceWorkerVersionTest, StaleRequestTerminationWithExternalKeepalive) {
+  using Result = ServiceWorkerExternalRequestResult;
+  using TimeoutType = ServiceWorkerExternalRequestTimeoutType;
+
+  std::optional<blink::ServiceWorkerStatusCode> status;
+  base::RunLoop run_loop;
+  version_->StartWorker(
+      ServiceWorkerMetrics::EventType::UNKNOWN,
+      ReceiveServiceWorkerStatus(&status, run_loop.QuitClosure()));
+  run_loop.Run();
+  ASSERT_EQ(blink::ServiceWorkerStatusCode::kOk, status.value());
+  ASSERT_EQ(blink::EmbeddedWorkerStatus::kRunning, version_->running_status());
+
+  // Simulate the browser dispatching a new event/request to the worker.
+  // Internally increments browser's latest_external_keepalive_sequence_number_.
+  const base::Uuid uuid = base::Uuid::GenerateRandomV4();
+  EXPECT_EQ(Result::kOk,
+            version_->StartExternalRequest(uuid, TimeoutType::kDefault));
+
+  // Verify that the browser advanced the keepalive sequence number to 1.
+  const uint64_t keepalive_sequence_number =
+      version_->GetLatestExternalKeepaliveSequenceNumberForTest();
+  EXPECT_EQ(1u, keepalive_sequence_number);
+
+  // Finish the request. The worker has no active requests now and is
+  // technically eligible to be terminated if it has been idle long enough.
+  EXPECT_EQ(Result::kOk, version_->FinishExternalRequest(uuid));
+  EXPECT_EQ(0u, version_->GetExternalRequestCountForTest());
+
+  // Simulate a delayed message arriving from the renderer. The renderer says:
+  // "I was idle, can I terminate? My sequence number is 0." Because the browser
+  // knows it recently dispatched a request that pushed the sequence number to
+  // 1, it recognizes this request as stale.
+  EXPECT_FALSE(version_->OnRequestTermination(keepalive_sequence_number - 1));
+
+  // The browser rejects the termination. The worker stays alive to handle
+  // the (potentially still arriving) events of sequence number 1.
+  EXPECT_EQ(blink::EmbeddedWorkerStatus::kRunning, version_->running_status());
+
+  // Simulate the proper, up-to-date message arriving from the renderer.
+  // The renderer says: "I finished sequence number 1, and I'm idle. Can I
+  // terminate?" Because the sequence number matches the browser's current
+  // sequence number, it is accepted.
+  EXPECT_TRUE(version_->OnRequestTermination(keepalive_sequence_number));
+  EXPECT_NE(blink::EmbeddedWorkerStatus::kRunning, version_->running_status());
+}
+
+TEST_P(ServiceWorkerVersionTest,
+       ClearKeepAliveAfterNonExternalRequestFinishes) {
+  using Result = ServiceWorkerExternalRequestResult;
+  using TimeoutType = ServiceWorkerExternalRequestTimeoutType;
+
+  auto* service_worker =
+      helper_->AddNewPendingServiceWorker<FakeServiceWorker>(helper_.get());
+  ASSERT_EQ(blink::ServiceWorkerStatusCode::kOk,
+            StartServiceWorker(version_.get()));
+  service_worker->RunUntilInitializeGlobalScope();
+  ASSERT_EQ(blink::EmbeddedWorkerStatus::kRunning, version_->running_status());
+  version_->endpoint()->SetIdleDelay(base::Seconds(30));
+
+  // Start a standard (non-external) request such as ACTIVATE.
+  int request_id = version_->StartRequest(
+      ServiceWorkerMetrics::EventType::ACTIVATE, base::DoNothing());
+
+  // Start an external request, which sends AddKeepAlive() and clears the
+  // worker's idle delay.
+  const base::Uuid uuid = base::Uuid::GenerateRandomV4();
+  EXPECT_EQ(Result::kOk,
+            version_->StartExternalRequest(uuid, TimeoutType::kDefault));
+  service_worker->FlushForTesting();
+  EXPECT_FALSE(service_worker->idle_delay().has_value());
+
+  // Finish the external request while the ACTIVATE request is still in flight.
+  // ClearKeepAlive() should not be sent yet because HasWorkInBrowser() is true.
+  EXPECT_EQ(Result::kOk, version_->FinishExternalRequest(uuid));
+  service_worker->FlushForTesting();
+  EXPECT_FALSE(service_worker->idle_delay().has_value());
+
+  // When the remaining non-external request finishes and HasWorkInBrowser()
+  // becomes false, ClearKeepAlive() must be sent so the renderer schedules its
+  // idle timer.
+  EXPECT_TRUE(version_->FinishRequest(request_id, /*was_handled=*/true));
+  service_worker->FlushForTesting();
+  EXPECT_EQ(base::Seconds(30), service_worker->idle_delay());
+
+  // Subsequent non-external requests finishing should not re-send
+  // ClearKeepAlive().
+  version_->endpoint()->SetIdleDelay(base::Seconds(0));
+  int next_request_id = version_->StartRequest(
+      ServiceWorkerMetrics::EventType::ACTIVATE, base::DoNothing());
+  EXPECT_TRUE(version_->FinishRequest(next_request_id, /*was_handled=*/true));
+  service_worker->FlushForTesting();
+  EXPECT_EQ(base::Seconds(0), service_worker->idle_delay());
+}
+
 // Tests worker lifetime with ServiceWorkerVersion::StartExternalRequest.
 TEST_P(ServiceWorkerVersionTest, WorkerLifetimeWithExternalRequest) {
   SetupTestTickClock();
@@ -1880,6 +2255,9 @@ TEST_P(ServiceWorkerVersionTest, WorkerLifetimeWithExternalRequest) {
           bool expect_running) {
         SCOPED_TRACE(testing::Message()
                      << std::boolalpha << "expect_running: " << expect_running);
+        auto* service_worker =
+            helper_->AddNewPendingServiceWorker<FakeServiceWorker>(
+                helper_.get());
         {
           // Start worker.
           base::RunLoop run_loop;
@@ -1903,10 +2281,12 @@ TEST_P(ServiceWorkerVersionTest, WorkerLifetimeWithExternalRequest) {
         tick_clock_.Advance(kTestTimeoutBeyondRequestTimeout);
         version_->timeout_timer_.user_task().Run();
         base::RunLoop().RunUntilIdle();
+        service_worker->FlushForTesting();
+        EXPECT_EQ(!expect_running, service_worker->idle_delay().has_value());
 
         version_->OnPongFromWorker();  // Avoids ping timeout.
-        const bool worker_stopped_or_stopping =
-            version_->OnRequestTermination();
+        const bool worker_stopped_or_stopping = version_->OnRequestTermination(
+            version_->GetLatestExternalKeepaliveSequenceNumberForTest());
 
         EXPECT_EQ(!expect_running, worker_stopped_or_stopping);
         const bool worker_running =
@@ -1980,7 +2360,8 @@ TEST_P(ServiceWorkerVersionTest,
   base::RunLoop().RunUntilIdle();
 
   // Expect the worker to be still running.
-  const bool worker_stopped_or_stopping = version_->OnRequestTermination();
+  const bool worker_stopped_or_stopping = version_->OnRequestTermination(
+      version_->GetLatestExternalKeepaliveSequenceNumberForTest());
   EXPECT_FALSE(worker_stopped_or_stopping);
   EXPECT_EQ(blink::EmbeddedWorkerStatus::kRunning, version_->running_status());
 }
@@ -2208,6 +2589,966 @@ TEST_P(ServiceWorkerVersionTest, GetInfoCustomNavigationPreloadState) {
   ServiceWorkerVersionInfo info = version_->GetInfo();
   EXPECT_TRUE(info.navigation_preload_state.enabled);
   EXPECT_EQ("custom-header-value", info.navigation_preload_state.header);
+}
+
+// Test that soft update is triggered after a functional event completes
+// when the registration is stale (step 8).
+TEST_P(ServiceWorkerVersionTest, SoftUpdate_StaleRegistration) {
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+  registration_->SetActiveVersion(version_);
+  registration_->set_last_update_check(GetYesterday());
+
+  SimulateDispatchFunctionalEvent(ServiceWorkerMetrics::EventType::PUSH);
+
+  EXPECT_TRUE(is_update_scheduled());
+}
+
+// Test that soft update is NOT triggered when the registration is fresh.
+TEST_P(ServiceWorkerVersionTest, SoftUpdate_FreshRegistration) {
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+  registration_->SetActiveVersion(version_);
+  registration_->set_last_update_check(base::Time::Now());
+
+  SimulateDispatchFunctionalEvent(ServiceWorkerMetrics::EventType::PUSH);
+
+  EXPECT_FALSE(is_update_scheduled());
+}
+
+// Test that soft update is NOT triggered for non-functional events.
+TEST_P(ServiceWorkerVersionTest, SoftUpdate_NonFunctionalEvent) {
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+  registration_->SetActiveVersion(version_);
+  registration_->set_last_update_check(GetYesterday());
+
+  SimulateDispatchEvent(ServiceWorkerMetrics::EventType::FETCH_MAIN_FRAME);
+
+  EXPECT_FALSE(is_update_scheduled());
+}
+
+// Test that soft update is NOT triggered when an installing version is present.
+TEST_P(ServiceWorkerVersionTest, SoftUpdate_InstallingVersionPresent) {
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+  registration_->SetActiveVersion(version_);
+  registration_->set_last_update_check(GetYesterday());
+
+  // Create and set an installing version.
+  scoped_refptr<ServiceWorkerVersion> installing_version =
+      CreateNewServiceWorkerVersion(
+          helper_->context()->registry(), registration_.get(),
+          GURL("https://www.example.com/test/service_worker2.js"),
+          blink::mojom::ScriptType::kClassic);
+  registration_->SetInstallingVersion(installing_version);
+
+  SimulateDispatchFunctionalEvent(ServiceWorkerMetrics::EventType::PUSH);
+
+  EXPECT_FALSE(is_update_scheduled());
+}
+
+// Test that soft update is still triggered when was_handled is false (the spec
+// says soft update is unconditional on handled status).
+TEST_P(ServiceWorkerVersionTest, SoftUpdate_NotHandled) {
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+  registration_->SetActiveVersion(version_);
+  registration_->set_last_update_check(GetYesterday());
+
+  SimulateDispatchFunctionalEvent(ServiceWorkerMetrics::EventType::PUSH,
+                                  /*was_handled=*/false);
+
+  EXPECT_TRUE(is_update_scheduled());
+}
+
+// Test that IsRegistrationStale doesn't crash when context_ is null.
+TEST_P(ServiceWorkerVersionTest, SoftUpdate_NullContext) {
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+  registration_->SetActiveVersion(version_);
+  registration_->set_last_update_check(GetYesterday());
+
+  // Simulate null context by clearing it.
+  StopServiceWorker(version_.get());
+  helper_.reset();
+
+  // Should not crash, and should return false (no context).
+  EXPECT_FALSE(IsRegistrationStale());
+}
+
+// Test that RunAfterStartWorkerForFunctionalEvent triggers soft update on
+// worker start failure when the registration is stale (step 5).
+TEST_P(ServiceWorkerVersionTest,
+       RunAfterStartWorkerForFunctionalEvent_WorkerStartFailure_StaleRegistration) {
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+  registration_->SetActiveVersion(version_);
+  registration_->set_last_update_check(GetYesterday());
+
+  // Set up the worker to fail to start.
+  helper_->AddPendingInstanceClient(
+      std::make_unique<FailStartInstanceClient>(helper_.get()));
+
+  std::optional<blink::ServiceWorkerStatusCode> status;
+  base::RunLoop run_loop;
+  version_->RunAfterStartWorkerForFunctionalEvent(
+      ServiceWorkerMetrics::EventType::PUSH,
+      ReceiveServiceWorkerStatus(&status, run_loop.QuitClosure()));
+  run_loop.Run();
+
+  EXPECT_NE(blink::ServiceWorkerStatusCode::kOk, status.value());
+  EXPECT_TRUE(is_update_scheduled());
+}
+
+// Test that RunAfterStartWorkerForFunctionalEvent does NOT trigger soft update
+// on worker start failure when the registration is fresh.
+TEST_P(ServiceWorkerVersionTest,
+       RunAfterStartWorkerForFunctionalEvent_WorkerStartFailure_FreshRegistration) {
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+  registration_->SetActiveVersion(version_);
+  registration_->set_last_update_check(base::Time::Now());
+
+  // Set up the worker to fail to start.
+  helper_->AddPendingInstanceClient(
+      std::make_unique<FailStartInstanceClient>(helper_.get()));
+
+  std::optional<blink::ServiceWorkerStatusCode> status;
+  base::RunLoop run_loop;
+  version_->RunAfterStartWorkerForFunctionalEvent(
+      ServiceWorkerMetrics::EventType::PUSH,
+      ReceiveServiceWorkerStatus(&status, run_loop.QuitClosure()));
+  run_loop.Run();
+
+  EXPECT_NE(blink::ServiceWorkerStatusCode::kOk, status.value());
+  EXPECT_FALSE(is_update_scheduled());
+}
+
+// A synchronous observer that checks whether the `ServiceWorkerVersion` is
+// still discoverable in `ServiceWorkerContextCore` while `OnStoppedSync()` is
+// executing. Part of the regression test for https://crbug.com/513424000.
+class SyncObserverForTest : public ServiceWorkerContextObserverSynchronous {
+ public:
+  SyncObserverForTest(ServiceWorkerContextWrapper* wrapper,
+                      int64_t expected_version_id)
+      : wrapper_(wrapper), expected_version_id_(expected_version_id) {}
+
+  void OnStoppedSync(
+      int64_t version_id,
+      const GURL& scope,
+      const blink::ServiceWorkerToken& service_worker_token) override {
+    if (version_id != expected_version_id_) {
+      return;
+    }
+
+    called_ = true;
+    // Verify that the version is erased from `live_versions_` before observers
+    // are notified. If it were still in the map, looking it up would wrap a raw
+    // pointer undergoing destruction into a new `scoped_refptr`, causing a
+    // double free.
+    EXPECT_FALSE(wrapper_->GetLiveVersion(version_id));
+  }
+
+  bool called() const { return called_; }
+
+ private:
+  raw_ptr<ServiceWorkerContextWrapper> wrapper_;
+  int64_t expected_version_id_;
+  bool called_ = false;
+};
+
+// Verifies that during the destruction of a `ServiceWorkerVersion`, synchronous
+// observers notified via `OnStoppedSync()` cannot re-acquire a reference to the
+// version being destroyed (e.g. via `GetLiveVersion()`). This ensures the
+// version is erased from the live map prior to observer notifications,
+// preventing double-free and use-after-free vulnerabilities.
+// Regression test for https://crbug.com/513424000.
+TEST_P(ServiceWorkerVersionTest, RemoveLiveVersion_NoResurrection) {
+  // Ensure the version starts with exactly 1 reference, representing the sole
+  // reference held by `version_`.
+  EXPECT_TRUE(version_->HasOneRef());
+
+  // Initiate starting the worker. This transitions `running_status` to
+  // `kStarting`, which ensures that when the version is destroyed,
+  // `RemoveLiveVersion()` will notify `OnStoppedSync()` observers.
+  version_->StartWorker(ServiceWorkerMetrics::EventType::UNKNOWN,
+                        base::DoNothing());
+  EXPECT_EQ(blink::EmbeddedWorkerStatus::kStarting, version_->running_status());
+
+  // Attach a synchronous observer to intercept `OnStoppedSync()`.
+  SyncObserverForTest sync_observer(helper_->context_wrapper(),
+                                    version_->version_id());
+  helper_->context_wrapper()->AddSyncObserver(&sync_observer);
+
+  // Drop all internal references (e.g., pending timer callbacks and worker
+  // hosts) that were created by `StartWorker()`, so that `version_` remains the
+  // only reference.
+  StopTimeoutTimer(version_.get());
+  ResetWorkerHost(version_.get());
+  registration_.reset();
+  EXPECT_TRUE(version_->HasOneRef());
+
+  // Trigger destruction of the version. As part of destruction,
+  // `RemoveLiveVersion()` is invoked. The observer verifies that the version is
+  // erased from the live map prior to the observer notification.
+  version_.reset();
+  EXPECT_TRUE(sync_observer.called());
+
+  // Unregister the observer before it goes out of scope to prevent dangling
+  // pointer crashes during fixture teardown.
+  helper_->context_wrapper()->RemoveSyncObserver(&sync_observer);
+}
+
+// Verifies that OpenPaymentHandlerWindow() accepts calls for a service worker
+// that has a pending PAYMENT_REQUEST event and opens a window.
+TEST_P(ServiceWorkerVersionTest, OpenPaymentHandlerWindow_WithPendingEvent) {
+  auto* service_worker =
+      helper_->AddNewPendingServiceWorker<FakeServiceWorker>(helper_.get());
+  ASSERT_EQ(blink::ServiceWorkerStatusCode::kOk,
+            StartServiceWorker(version_.get()));
+  service_worker->RunUntilInitializeGlobalScope();
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+
+  mojo::test::BadMessageObserver bad_message_observer;
+
+  // Simulate a pending PAYMENT_REQUEST event.
+  int request_id = version_->StartRequest(
+      ServiceWorkerMetrics::EventType::PAYMENT_REQUEST, base::DoNothing());
+
+  GURL url = scope_.Resolve("payment_handler.html");
+  base::test::TestFuture<bool, ServiceWorkerClientInfoPtr,
+                         const std::optional<std::string>&>
+      future;
+
+  service_worker->host()->OpenPaymentHandlerWindow(
+      url, blink::mojom::PaymentHandlerOpenWindowOptions::New(),
+      future.GetCallback());
+  EXPECT_TRUE(future.Wait());
+
+  EXPECT_FALSE(bad_message_observer.got_bad_message());
+
+  // Clean up the pending request.
+  version_->FinishRequest(request_id, /*was_handled=*/true);
+}
+
+// Verifies that OpenPaymentHandlerWindow() rejects cross-origin URLs and kills
+// the renderer.
+TEST_P(ServiceWorkerVersionTest, OpenPaymentHandlerWindow_CrossOrigin) {
+  auto* service_worker =
+      helper_->AddNewPendingServiceWorker<FakeServiceWorker>(helper_.get());
+  ASSERT_EQ(blink::ServiceWorkerStatusCode::kOk,
+            StartServiceWorker(version_.get()));
+  service_worker->RunUntilInitializeGlobalScope();
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+
+  mojo::test::BadMessageObserver bad_message_observer;
+
+  // Cross-origin URL.
+  GURL url("https://www.google.com/test/payment_handler.html");
+  base::test::TestFuture<bool, ServiceWorkerClientInfoPtr,
+                         const std::optional<std::string>&>
+      future;
+
+  service_worker->host()->OpenPaymentHandlerWindow(
+      url, blink::mojom::PaymentHandlerOpenWindowOptions::New(),
+      future.GetCallback());
+
+  EXPECT_EQ(
+      "Received PaymentRequestEvent#openWindow() request for a cross-origin "
+      "URL.",
+      bad_message_observer.WaitForBadMessage());
+}
+
+// Verifies that OpenPaymentHandlerWindow() rejects calls for a service worker
+// that doesn't have a pending PAYMENT_REQUEST event, and kills the renderer.
+TEST_P(ServiceWorkerVersionTest, OpenPaymentHandlerWindow_NoPendingEvent) {
+  auto* service_worker =
+      helper_->AddNewPendingServiceWorker<FakeServiceWorker>(helper_.get());
+  ASSERT_EQ(blink::ServiceWorkerStatusCode::kOk,
+            StartServiceWorker(version_.get()));
+  service_worker->RunUntilInitializeGlobalScope();
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+
+  mojo::test::BadMessageObserver bad_message_observer;
+
+  // Same-origin URL but no pending PAYMENT_REQUEST event.
+  GURL url = scope_.Resolve("payment_handler.html");
+  base::test::TestFuture<bool, ServiceWorkerClientInfoPtr,
+                         const std::optional<std::string>&>
+      future;
+
+  service_worker->host()->OpenPaymentHandlerWindow(
+      url, blink::mojom::PaymentHandlerOpenWindowOptions::New(),
+      future.GetCallback());
+
+  EXPECT_EQ(
+      "Received PaymentRequestEvent#openWindow() request without a pending "
+      "PaymentRequestEvent.",
+      bad_message_observer.WaitForBadMessage());
+}
+
+TEST_P(ServiceWorkerVersionTest,
+       OpenPaymentHandlerWindow_PreferredSizeWithFeatureEnabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      blink::features::kPaymentHandlerStaticCustomSize);
+
+  auto* service_worker =
+      helper_->AddNewPendingServiceWorker<FakeServiceWorker>(helper_.get());
+  ASSERT_EQ(blink::ServiceWorkerStatusCode::kOk,
+            StartServiceWorker(version_.get()));
+  service_worker->RunUntilInitializeGlobalScope();
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+
+  mojo::test::BadMessageObserver bad_message_observer;
+
+  // Simulate a pending PAYMENT_REQUEST event.
+  int request_id = version_->StartRequest(
+      ServiceWorkerMetrics::EventType::PAYMENT_REQUEST, base::DoNothing());
+
+  GURL url = scope_.Resolve("payment_handler.html");
+  auto options = blink::mojom::PaymentHandlerOpenWindowOptions::New();
+  options->preferred_inner_size = gfx::Size(400, 600);
+  base::test::TestFuture<bool, ServiceWorkerClientInfoPtr,
+                         const std::optional<std::string>&>
+      future;
+
+  service_worker->host()->OpenPaymentHandlerWindow(url, std::move(options),
+                                                   future.GetCallback());
+  EXPECT_TRUE(future.Wait());
+
+  EXPECT_FALSE(bad_message_observer.got_bad_message());
+
+  // Clean up the pending request.
+  version_->FinishRequest(request_id, /*was_handled=*/true);
+}
+
+TEST_P(ServiceWorkerVersionTest,
+       OpenPaymentHandlerWindow_PreferredSizeWithFeatureDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      blink::features::kPaymentHandlerStaticCustomSize);
+
+  auto* service_worker =
+      helper_->AddNewPendingServiceWorker<FakeServiceWorker>(helper_.get());
+  ASSERT_EQ(blink::ServiceWorkerStatusCode::kOk,
+            StartServiceWorker(version_.get()));
+  service_worker->RunUntilInitializeGlobalScope();
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+
+  mojo::test::BadMessageObserver bad_message_observer;
+
+  // Simulate a pending PAYMENT_REQUEST event, so that the request reaches the
+  // preferred size checks.
+  int request_id = version_->StartRequest(
+      ServiceWorkerMetrics::EventType::PAYMENT_REQUEST, base::DoNothing());
+
+  GURL url = scope_.Resolve("payment_handler.html");
+  auto options = blink::mojom::PaymentHandlerOpenWindowOptions::New();
+  options->preferred_inner_size = gfx::Size(400, 600);
+  base::test::TestFuture<bool, ServiceWorkerClientInfoPtr,
+                         const std::optional<std::string>&>
+      future;
+
+  service_worker->host()->OpenPaymentHandlerWindow(url, std::move(options),
+                                                   future.GetCallback());
+
+  EXPECT_EQ(
+      "Received PaymentRequestEvent#openWindow() request with a preferred "
+      "size while PaymentHandlerStaticCustomSize is disabled.",
+      bad_message_observer.WaitForBadMessage());
+
+  // Clean up the pending request.
+  version_->FinishRequest(request_id, /*was_handled=*/true);
+}
+
+TEST_P(ServiceWorkerVersionTest, OpenPaymentHandlerWindow_ZeroPreferredSize) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      blink::features::kPaymentHandlerStaticCustomSize);
+
+  auto* service_worker =
+      helper_->AddNewPendingServiceWorker<FakeServiceWorker>(helper_.get());
+  ASSERT_EQ(blink::ServiceWorkerStatusCode::kOk,
+            StartServiceWorker(version_.get()));
+  service_worker->RunUntilInitializeGlobalScope();
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+
+  mojo::test::BadMessageObserver bad_message_observer;
+
+  // Simulate a pending PAYMENT_REQUEST event, so that the request reaches the
+  // preferred size checks.
+  int request_id = version_->StartRequest(
+      ServiceWorkerMetrics::EventType::PAYMENT_REQUEST, base::DoNothing());
+
+  GURL url = scope_.Resolve("payment_handler.html");
+  auto options = blink::mojom::PaymentHandlerOpenWindowOptions::New();
+  options->preferred_inner_size = gfx::Size(0, 600);
+  base::test::TestFuture<bool, ServiceWorkerClientInfoPtr,
+                         const std::optional<std::string>&>
+      future;
+
+  service_worker->host()->OpenPaymentHandlerWindow(url, std::move(options),
+                                                   future.GetCallback());
+
+  EXPECT_EQ(
+      "Received PaymentRequestEvent#openWindow() request with a non-positive "
+      "preferred size.",
+      bad_message_observer.WaitForBadMessage());
+
+  // Clean up the pending request.
+  version_->FinishRequest(request_id, /*was_handled=*/true);
+}
+
+class ServiceWorkerVersionFencedFrameTest : public ServiceWorkerVersionTest {
+ protected:
+  blink::mojom::AncestorFrameType GetAncestorFrameType() const override {
+    return blink::mojom::AncestorFrameType::kFencedFrame;
+  }
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    ServiceWorkerVersionFencedFrameTest,
+    testing::ValuesIn({StorageKeyTestCase::kFirstParty,
+                       StorageKeyTestCase::kThirdParty}),
+    [](const testing::TestParamInfo<StorageKeyTestCase>& info) {
+      switch (info.param) {
+        case (StorageKeyTestCase::kFirstParty):
+          return "FirstPartyStorageKey";
+        case (StorageKeyTestCase::kThirdParty):
+          return "ThirdPartyStorageKey";
+      }
+    });
+
+// Verifies that FocusClient() rejects calls for a service worker registered
+// in a fenced frame and reports a bad message.
+TEST_P(ServiceWorkerVersionFencedFrameTest, FocusClient_Rejected) {
+  auto* service_worker =
+      helper_->AddNewPendingServiceWorker<FakeServiceWorker>(helper_.get());
+  ASSERT_EQ(blink::ServiceWorkerStatusCode::kOk,
+            StartServiceWorker(version_.get()));
+  service_worker->RunUntilInitializeGlobalScope();
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+
+  mojo::test::BadMessageObserver bad_message_observer;
+
+  base::test::TestFuture<blink::mojom::FocusResultPtr> future;
+  service_worker->host()->FocusClient("some-uuid", future.GetCallback());
+
+  EXPECT_EQ("Received WindowClient#focus() request from a fenced frame.",
+            bad_message_observer.WaitForBadMessage());
+}
+
+// Verifies that OpenNewTab() rejects calls for a service worker registered
+// in a fenced frame and reports a bad message.
+TEST_P(ServiceWorkerVersionFencedFrameTest, OpenNewTab_Rejected) {
+  auto* service_worker =
+      helper_->AddNewPendingServiceWorker<FakeServiceWorker>(helper_.get());
+  ASSERT_EQ(blink::ServiceWorkerStatusCode::kOk,
+            StartServiceWorker(version_.get()));
+  service_worker->RunUntilInitializeGlobalScope();
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+
+  mojo::test::BadMessageObserver bad_message_observer;
+
+  GURL url = scope_.Resolve("new_tab.html");
+  base::test::TestFuture<bool, blink::mojom::ServiceWorkerClientInfoPtr,
+                         const std::optional<std::string>&>
+      future;
+
+  service_worker->host()->OpenNewTab(url, future.GetCallback());
+
+  EXPECT_EQ("Received Clients#openWindow() request from a fenced frame.",
+            bad_message_observer.WaitForBadMessage());
+}
+
+// Verifies that OpenPaymentHandlerWindow() rejects calls for a service worker
+// registered in a fenced frame and reports a bad message.
+TEST_P(ServiceWorkerVersionFencedFrameTest, OpenPaymentHandlerWindow_Rejected) {
+  auto* service_worker =
+      helper_->AddNewPendingServiceWorker<FakeServiceWorker>(helper_.get());
+  ASSERT_EQ(blink::ServiceWorkerStatusCode::kOk,
+            StartServiceWorker(version_.get()));
+  service_worker->RunUntilInitializeGlobalScope();
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+
+  mojo::test::BadMessageObserver bad_message_observer;
+
+  GURL url = scope_.Resolve("payment_handler.html");
+  base::test::TestFuture<bool, blink::mojom::ServiceWorkerClientInfoPtr,
+                         const std::optional<std::string>&>
+      future;
+
+  service_worker->host()->OpenPaymentHandlerWindow(
+      url, blink::mojom::PaymentHandlerOpenWindowOptions::New(),
+      future.GetCallback());
+
+  EXPECT_EQ(
+      "Received PaymentRequestEvent#openWindow() request from a fenced frame.",
+      bad_message_observer.WaitForBadMessage());
+}
+
+// Verifies that OpenNewTab() rejects calls for a service worker that doesn't
+// have a pending event that allows window interaction, and kills the renderer.
+TEST_P(ServiceWorkerVersionTest, OpenNewTab_NoPendingEvent) {
+  auto* service_worker =
+      helper_->AddNewPendingServiceWorker<FakeServiceWorker>(helper_.get());
+  ASSERT_EQ(blink::ServiceWorkerStatusCode::kOk,
+            StartServiceWorker(version_.get()));
+  service_worker->RunUntilInitializeGlobalScope();
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+
+  mojo::test::BadMessageObserver bad_message_observer;
+
+  GURL url = scope_.Resolve("page.html");
+  base::test::TestFuture<bool, ServiceWorkerClientInfoPtr,
+                         const std::optional<std::string>&>
+      future;
+
+  service_worker->host()->OpenNewTab(url, future.GetCallback());
+
+  EXPECT_EQ(
+      "Received Clients#openWindow() request without a pending event that "
+      "allows window interaction.",
+      bad_message_observer.WaitForBadMessage());
+}
+
+// Verifies that OpenNewTab() accepts calls for a service worker that has a
+// pending NOTIFICATION_CLICK event.
+TEST_P(ServiceWorkerVersionTest, OpenNewTab_WithPendingNotificationClickEvent) {
+  auto* service_worker =
+      helper_->AddNewPendingServiceWorker<FakeServiceWorker>(helper_.get());
+  ASSERT_EQ(blink::ServiceWorkerStatusCode::kOk,
+            StartServiceWorker(version_.get()));
+  service_worker->RunUntilInitializeGlobalScope();
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+
+  mojo::test::BadMessageObserver bad_message_observer;
+
+  // Simulate a pending NOTIFICATION_CLICK event.
+  int request_id = version_->StartRequest(
+      ServiceWorkerMetrics::EventType::NOTIFICATION_CLICK, base::DoNothing());
+
+  GURL url = scope_.Resolve("page.html");
+  base::test::TestFuture<bool, ServiceWorkerClientInfoPtr,
+                         const std::optional<std::string>&>
+      future;
+
+  service_worker->host()->OpenNewTab(url, future.GetCallback());
+  EXPECT_TRUE(future.Wait());
+
+  EXPECT_FALSE(bad_message_observer.got_bad_message());
+
+  // Clean up the pending request.
+  version_->FinishRequest(request_id, /*was_handled=*/true);
+}
+
+// Verifies that OpenNewTab() accepts calls for a service worker that has a
+// pending BACKGROUND_FETCH_CLICK event.
+TEST_P(ServiceWorkerVersionTest,
+       OpenNewTab_WithPendingBackgroundFetchClickEvent) {
+  auto* service_worker =
+      helper_->AddNewPendingServiceWorker<FakeServiceWorker>(helper_.get());
+  ASSERT_EQ(blink::ServiceWorkerStatusCode::kOk,
+            StartServiceWorker(version_.get()));
+  service_worker->RunUntilInitializeGlobalScope();
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+
+  mojo::test::BadMessageObserver bad_message_observer;
+
+  // Simulate a pending BACKGROUND_FETCH_CLICK event.
+  int request_id = version_->StartRequest(
+      ServiceWorkerMetrics::EventType::BACKGROUND_FETCH_CLICK,
+      base::DoNothing());
+
+  GURL url = scope_.Resolve("page.html");
+  base::test::TestFuture<bool, ServiceWorkerClientInfoPtr,
+                         const std::optional<std::string>&>
+      future;
+
+  service_worker->host()->OpenNewTab(url, future.GetCallback());
+  EXPECT_TRUE(future.Wait());
+
+  EXPECT_FALSE(bad_message_observer.got_bad_message());
+
+  // Clean up the pending request.
+  version_->FinishRequest(request_id, /*was_handled=*/true);
+}
+
+// Verifies that FocusClient() rejects calls for a service worker that doesn't
+// have a pending event that allows window interaction, and kills the renderer.
+TEST_P(ServiceWorkerVersionTest, FocusClient_NoPendingEvent) {
+  auto* service_worker =
+      helper_->AddNewPendingServiceWorker<FakeServiceWorker>(helper_.get());
+  ASSERT_EQ(blink::ServiceWorkerStatusCode::kOk,
+            StartServiceWorker(version_.get()));
+  service_worker->RunUntilInitializeGlobalScope();
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+
+  mojo::test::BadMessageObserver bad_message_observer;
+
+  base::test::TestFuture<blink::mojom::FocusResultPtr> future;
+  service_worker->host()->FocusClient(
+      base::Uuid::GenerateRandomV4().AsLowercaseString(), future.GetCallback());
+
+  EXPECT_EQ(
+      "Received WindowClient#focus() request without a pending event that "
+      "allows window interaction.",
+      bad_message_observer.WaitForBadMessage());
+}
+
+TEST_P(ServiceWorkerVersionTest, SetStatus_ReentrantSkipWaiting) {
+  registration_->SetWaitingVersion(version_);
+  version_->SetStatus(ServiceWorkerVersion::INSTALLED);
+  bool callback1_called = false;
+  bool callback2_called = false;
+
+  version_->SkipWaiting(base::BindLambdaForTesting([&](bool success) {
+    EXPECT_TRUE(success);
+    callback1_called = true;
+    // Call SkipWaiting from inside the callback.
+    version_->SkipWaiting(base::BindLambdaForTesting([&](bool success2) {
+      EXPECT_TRUE(success2);
+      callback2_called = true;
+    }));
+  }));
+
+  // Transitioning to ACTIVATED resolves skip waiting promises.
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+  EXPECT_TRUE(callback1_called);
+  EXPECT_TRUE(callback2_called);
+}
+
+TEST_P(ServiceWorkerVersionTest, OnStopped_MultipleInflightRequests) {
+  ASSERT_EQ(blink::ServiceWorkerStatusCode::kOk,
+            StartServiceWorker(version_.get()));
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+
+  bool error_callback1_called = false;
+  bool error_callback2_called = false;
+  base::RunLoop run_loop;
+
+  version_->StartRequest(
+      ServiceWorkerMetrics::EventType::FETCH_MAIN_FRAME,
+      base::BindLambdaForTesting([&](blink::ServiceWorkerStatusCode status) {
+        EXPECT_EQ(blink::ServiceWorkerStatusCode::kErrorFailed, status);
+        error_callback1_called = true;
+      }));
+
+  version_->StartRequest(
+      ServiceWorkerMetrics::EventType::SYNC,
+      base::BindLambdaForTesting([&](blink::ServiceWorkerStatusCode status) {
+        EXPECT_EQ(blink::ServiceWorkerStatusCode::kErrorFailed, status);
+        error_callback2_called = true;
+      }));
+
+  version_->StopWorker(run_loop.QuitClosure());
+  run_loop.Run();
+
+  EXPECT_TRUE(error_callback1_called);
+  EXPECT_TRUE(error_callback2_called);
+}
+
+// Regression test for crbug.com/562219084: StartWorker() requests arriving
+// while the registration of network restrictions is in flight must wait for
+// it. If they started the worker themselves, the reply to the first request
+// would start it a second time.
+TEST_P(ServiceWorkerVersionTest,
+       StartWorker_ConcurrentWithNetworkRestrictions) {
+  PolicyContainerPolicies policies;
+  policies.connection_allowlists.enforced.emplace();
+  version_->SetPolicyContainerHost(
+      base::MakeRefCounted<PolicyContainerHost>(std::move(policies)));
+
+  std::optional<blink::ServiceWorkerStatusCode> status1;
+  std::optional<blink::ServiceWorkerStatusCode> status2;
+  base::RunLoop run_loop1;
+  base::RunLoop run_loop2;
+
+  version_->StartWorker(
+      ServiceWorkerMetrics::EventType::UNKNOWN,
+      ReceiveServiceWorkerStatus(&status1, run_loop1.QuitClosure()));
+  version_->StartWorker(
+      ServiceWorkerMetrics::EventType::UNKNOWN,
+      ReceiveServiceWorkerStatus(&status2, run_loop2.QuitClosure()));
+  EXPECT_EQ(blink::EmbeddedWorkerStatus::kStopped, version_->running_status());
+  // Requests waiting for the registration count as work in the browser.
+  EXPECT_FALSE(version_->HasNoWork());
+
+  run_loop1.Run();
+  run_loop2.Run();
+  ASSERT_TRUE(status1.has_value());
+  ASSERT_TRUE(status2.has_value());
+  EXPECT_EQ(blink::ServiceWorkerStatusCode::kOk, status1.value());
+  EXPECT_EQ(blink::ServiceWorkerStatusCode::kOk, status2.value());
+  EXPECT_EQ(blink::EmbeddedWorkerStatus::kRunning, version_->running_status());
+}
+
+// Verifies that WARM_UP and regular StartWorker() requests arriving while the
+// registration of network restrictions is in flight all complete and leave the
+// worker running. In particular they must not reach
+// EmbeddedWorkerInstance::SetPauseInitializingGlobalScope() twice, which
+// CHECKs.
+TEST_P(ServiceWorkerVersionTest,
+       StartWorker_WarmUpWhileRegisteringNetworkRestrictions) {
+  PolicyContainerPolicies policies;
+  policies.connection_allowlists.enforced.emplace();
+  version_->SetPolicyContainerHost(
+      base::MakeRefCounted<PolicyContainerHost>(std::move(policies)));
+
+  std::optional<blink::ServiceWorkerStatusCode> status1;
+  std::optional<blink::ServiceWorkerStatusCode> status2;
+  std::optional<blink::ServiceWorkerStatusCode> status3;
+  base::RunLoop run_loop1;
+  base::RunLoop run_loop2;
+  base::RunLoop run_loop3;
+
+  version_->StartWorker(
+      ServiceWorkerMetrics::EventType::WARM_UP,
+      ReceiveServiceWorkerStatus(&status1, run_loop1.QuitClosure()));
+  version_->StartWorker(
+      ServiceWorkerMetrics::EventType::WARM_UP,
+      ReceiveServiceWorkerStatus(&status2, run_loop2.QuitClosure()));
+  version_->StartWorker(
+      ServiceWorkerMetrics::EventType::FETCH_MAIN_FRAME,
+      ReceiveServiceWorkerStatus(&status3, run_loop3.QuitClosure()));
+  EXPECT_EQ(blink::EmbeddedWorkerStatus::kStopped, version_->running_status());
+
+  run_loop1.Run();
+  run_loop2.Run();
+  run_loop3.Run();
+
+  ASSERT_TRUE(status1.has_value());
+  ASSERT_TRUE(status2.has_value());
+  ASSERT_TRUE(status3.has_value());
+  EXPECT_EQ(blink::ServiceWorkerStatusCode::kOk, status1.value());
+  EXPECT_EQ(blink::ServiceWorkerStatusCode::kOk, status2.value());
+  EXPECT_EQ(blink::ServiceWorkerStatusCode::kOk, status3.value());
+  EXPECT_EQ(blink::EmbeddedWorkerStatus::kRunning, version_->running_status());
+}
+
+// Verifies that StartWorker() requests waiting for network restrictions
+// registration fail with kErrorRedundant, without starting the worker, if the
+// version is doomed in the meantime.
+TEST_P(ServiceWorkerVersionTest,
+       StartWorker_DoomWhileRegisteringNetworkRestrictions) {
+  PolicyContainerPolicies policies;
+  policies.connection_allowlists.enforced.emplace();
+  version_->SetPolicyContainerHost(
+      base::MakeRefCounted<PolicyContainerHost>(std::move(policies)));
+
+  std::optional<blink::ServiceWorkerStatusCode> status1;
+  std::optional<blink::ServiceWorkerStatusCode> status2;
+  base::RunLoop run_loop1;
+  base::RunLoop run_loop2;
+
+  version_->StartWorker(
+      ServiceWorkerMetrics::EventType::UNKNOWN,
+      ReceiveServiceWorkerStatus(&status1, run_loop1.QuitClosure()));
+  version_->StartWorker(
+      ServiceWorkerMetrics::EventType::UNKNOWN,
+      ReceiveServiceWorkerStatus(&status2, run_loop2.QuitClosure()));
+  EXPECT_EQ(blink::EmbeddedWorkerStatus::kStopped, version_->running_status());
+
+  version_->Doom();
+
+  run_loop1.Run();
+  run_loop2.Run();
+
+  ASSERT_TRUE(status1.has_value());
+  ASSERT_TRUE(status2.has_value());
+  EXPECT_EQ(blink::ServiceWorkerStatusCode::kErrorRedundant, status1.value());
+  EXPECT_EQ(blink::ServiceWorkerStatusCode::kErrorRedundant, status2.value());
+  EXPECT_EQ(blink::EmbeddedWorkerStatus::kStopped, version_->running_status());
+}
+
+// Verifies that destroying the version while network restrictions registration
+// is in flight aborts the waiting StartWorker() requests with kErrorAbort.
+TEST_P(ServiceWorkerVersionTest,
+       StartWorker_DestroyVersionWhileRegisteringNetworkRestrictions) {
+  PolicyContainerPolicies policies;
+  policies.connection_allowlists.enforced.emplace();
+  version_->SetPolicyContainerHost(
+      base::MakeRefCounted<PolicyContainerHost>(std::move(policies)));
+
+  std::optional<blink::ServiceWorkerStatusCode> status;
+  base::RunLoop run_loop;
+
+  version_->StartWorker(
+      ServiceWorkerMetrics::EventType::UNKNOWN,
+      ReceiveServiceWorkerStatus(&status, run_loop.QuitClosure()));
+  EXPECT_EQ(blink::EmbeddedWorkerStatus::kStopped, version_->running_status());
+
+  base::WeakPtr<ServiceWorkerVersion> weak_version = version_->GetWeakPtr();
+  registration_.reset();
+  version_.reset();
+  EXPECT_FALSE(weak_version);
+
+  run_loop.Run();
+  ASSERT_TRUE(status.has_value());
+  EXPECT_EQ(blink::ServiceWorkerStatusCode::kErrorAbort, status.value());
+}
+
+// Verifies that a StartWorker() request waiting for network restrictions
+// registration proceeds if the network context is disconnected before it
+// replies, rather than waiting forever.
+TEST_P(
+    ServiceWorkerVersionTest,
+    StartWorker_NetworkContextDisconnectedWhileRegisteringNetworkRestrictions) {
+  PolicyContainerPolicies policies;
+  policies.connection_allowlists.enforced.emplace();
+  version_->SetPolicyContainerHost(
+      base::MakeRefCounted<PolicyContainerHost>(std::move(policies)));
+
+  // Send the registration to a network context that never replies.
+  mojo::PendingRemote<network::mojom::NetworkContext> network_context;
+  mojo::PendingReceiver<network::mojom::NetworkContext> receiver =
+      network_context.InitWithNewPipeAndPassReceiver();
+  helper_->context_wrapper()->storage_partition()->SetNetworkContextForTesting(
+      std::move(network_context));
+
+  std::optional<blink::ServiceWorkerStatusCode> status;
+  base::RunLoop run_loop;
+
+  version_->StartWorker(
+      ServiceWorkerMetrics::EventType::UNKNOWN,
+      ReceiveServiceWorkerStatus(&status, run_loop.QuitClosure()));
+  EXPECT_EQ(blink::EmbeddedWorkerStatus::kStopped, version_->running_status());
+
+  receiver.reset();
+
+  run_loop.Run();
+  ASSERT_TRUE(status.has_value());
+  EXPECT_EQ(blink::ServiceWorkerStatusCode::kOk, status.value());
+}
+
+// Verifies that NavigateClient() keeps the version alive across
+// service_worker_client_utils::NavigateClient() when the last external
+// reference is dropped before NotifyClientNavigated() runs
+// (crbug.com/583907056).
+TEST_P(ServiceWorkerVersionTest,
+       NavigateClient_VersionDestroyedDuringNavigation) {
+  ASSERT_EQ(blink::ServiceWorkerStatusCode::kOk,
+            StartServiceWorker(version_.get()));
+  StopTimeoutTimer(version_.get());
+  ResetWorkerHost(version_.get());
+  std::optional<CommittedServiceWorkerClient> client = ActivateWithControllee();
+
+  ServiceWorkerVersion* raw_version = version_.get();
+  base::WeakPtr<ServiceWorkerVersion> weak_version = version_->GetWeakPtr();
+  bool callback_called = false;
+
+  static_cast<blink::mojom::ServiceWorkerHost*>(raw_version)
+      ->NavigateClient(
+          (*client)->client_uuid(), scope_.Resolve("page.html"),
+          base::BindLambdaForTesting(
+              [&](bool success,
+                  blink::mojom::ServiceWorkerClientInfoPtr client_info,
+                  const std::optional<std::string>& error_msg) {
+                callback_called = true;
+                (*client)->SetControllerRegistration(
+                    nullptr, /*notify_controllerchange=*/false);
+                registration_->SetActiveVersion(nullptr);
+                registration_.reset();
+                version_.reset();
+              }));
+
+  EXPECT_TRUE(callback_called);
+  EXPECT_FALSE(weak_version);
+}
+
+// Verifies that OpenWindow() keeps the version alive across
+// service_worker_client_utils::OpenWindow() when the last external reference is
+// dropped before NotifyWindowOpened() runs.
+TEST_P(ServiceWorkerVersionTest, OpenNewTab_VersionDestroyedDuringOpenWindow) {
+  ASSERT_EQ(blink::ServiceWorkerStatusCode::kOk,
+            StartServiceWorker(version_.get()));
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+  version_->StartRequest(ServiceWorkerMetrics::EventType::NOTIFICATION_CLICK,
+                         base::DoNothing());
+
+  StopTimeoutTimer(version_.get());
+  ResetWorkerHost(version_.get());
+  ServiceWorkerVersion* raw_version = version_.get();
+  base::WeakPtr<ServiceWorkerVersion> weak_version = version_->GetWeakPtr();
+  bool callback_called = false;
+
+  static_cast<blink::mojom::ServiceWorkerHost*>(raw_version)
+      ->OpenNewTab(scope_.Resolve("page.html"),
+                   base::BindLambdaForTesting(
+                       [&](bool success,
+                           blink::mojom::ServiceWorkerClientInfoPtr client_info,
+                           const std::optional<std::string>& error_msg) {
+                         callback_called = true;
+                         registration_.reset();
+                         version_.reset();
+                       }));
+
+  EXPECT_TRUE(callback_called);
+  EXPECT_FALSE(weak_version);
+}
+
+// Verifies that OnNoWorkInBrowser() keeps the version alive across
+// ServiceWorkerRegistration::OnNoWork() when synchronous activation of a
+// waiting version drops `registration_->active_version_` before `observers_`
+// are notified.
+TEST_P(ServiceWorkerVersionTest,
+       OnNoWorkInBrowser_VersionDestroyedDuringActivation) {
+  auto* client = helper_->AddNewPendingInstanceClient<
+      DelayedFakeEmbeddedWorkerInstanceClient>(helper_.get());
+  client->UnblockStartWorker();
+
+  ASSERT_EQ(blink::ServiceWorkerStatusCode::kOk,
+            StartServiceWorker(version_.get()));
+  ResetWorkerHost(version_.get());
+  version_->SetStatus(ServiceWorkerVersion::ACTIVATED);
+  registration_->SetActiveVersion(version_);
+
+  int request_id = version_->StartRequest(
+      ServiceWorkerMetrics::EventType::FETCH_MAIN_FRAME, base::DoNothing());
+
+  scoped_refptr<ServiceWorkerVersion> waiting_version =
+      CreateNewServiceWorkerVersion(
+          helper_->context()->registry(), registration_.get(),
+          GURL("https://www.example.com/test/service_worker_v2.js"),
+          blink::mojom::ScriptType::kClassic);
+  waiting_version->set_fetch_handler_type(
+      ServiceWorkerVersion::FetchHandlerType::kNotSkippable);
+  waiting_version->SetStatus(ServiceWorkerVersion::INSTALLED);
+  registration_->SetWaitingVersion(waiting_version);
+
+  // Calling SkipWaiting() while `version_` has an in-flight request marks
+  // `registration_` ready to activate once work finishes and requests idle
+  // termination ASAP (`needs_to_be_terminated_asap_ = true`).
+  static_cast<blink::mojom::ServiceWorkerHost*>(waiting_version.get())
+      ->SkipWaiting(base::DoNothing());
+  waiting_version.reset();
+
+  // With DevTools attached and `needs_to_be_terminated_asap_` set,
+  // OnRequestTermination() transitions `version_` to `kStopping` with
+  // `worker_is_idle_on_renderer_ = true` while `request_id` is still in-flight.
+  version_->SetDevToolsAttached(true);
+  EXPECT_TRUE(RequestTermination(version_.get()));
+  EXPECT_EQ(blink::EmbeddedWorkerStatus::kStopping, version_->running_status());
+
+  struct NoWorkObserver : public ServiceWorkerVersion::Observer {
+    void OnNoWork(ServiceWorkerVersion* version) override {
+      ++no_work_count;
+      version->RemoveObserver(this);
+    }
+    int no_work_count = 0;
+  } observer;
+  version_->AddObserver(&observer);
+
+  StopTimeoutTimer(version_.get());
+  ServiceWorkerVersion* raw_version = version_.get();
+  base::WeakPtr<ServiceWorkerVersion> weak_version = version_->GetWeakPtr();
+  // Drop the test's reference so `registration_->active_version_` holds the
+  // sole reference to `raw_version`.
+  version_.reset();
+  ASSERT_TRUE(weak_version);
+  EXPECT_TRUE(raw_version->HasOneRef());
+
+  // Finishing the last request calls OnNoWorkInBrowser(), which invokes
+  // registration_->OnNoWork() -> ActivateWaitingVersion(), replacing
+  // `registration_->active_version_` before `observers_` are notified.
+  EXPECT_TRUE(raw_version->FinishRequest(request_id, /*was_handled=*/true));
+  EXPECT_EQ(1, observer.no_work_count);
+  EXPECT_FALSE(weak_version);
 }
 
 }  // namespace service_worker_version_unittest

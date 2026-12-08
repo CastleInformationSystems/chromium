@@ -5,6 +5,7 @@
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
 
 #import <Accelerate/Accelerate.h>
+#import <CoreImage/CoreImage.h>
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
@@ -17,19 +18,21 @@
 #import "base/check.h"
 #import "base/check_op.h"
 #import "base/ios/ios_util.h"
+#import "base/metrics/histogram_functions.h"
 #import "base/notreached.h"
 #import "base/numerics/math_constants.h"
+#import "base/trace_event/trace_event.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/public/features/system_flags.h"
 #import "ios/chrome/browser/shared/ui/symbols/symbols.h"
-#import "ios/chrome/browser/shared/ui/util/dynamic_type_util.h"
 #import "ios/chrome/browser/shared/ui/util/rtl_geometry.h"
 #import "ios/chrome/common/ui/util/ui_util.h"
+#import "ios/web/public/thread/web_task_traits.h"
+#import "ios/web/public/thread/web_thread.h"
 #import "ui/base/device_form_factor.h"
 #import "ui/base/l10n/l10n_util.h"
 #import "ui/base/l10n/l10n_util_mac.h"
 #import "ui/base/resource/resource_bundle.h"
-#import "ui/gfx/ios/uikit_util.h"
 #import "ui/gfx/scoped_cg_context_save_gstate_mac.h"
 
 void SetA11yLabelAndUiAutomationName(
@@ -38,19 +41,6 @@ void SetA11yLabelAndUiAutomationName(
     NSString* englishUiAutomationName) {
   [element setAccessibilityLabel:l10n_util::GetNSString(idsAccessibilityLabel)];
   [element setAccessibilityIdentifier:englishUiAutomationName];
-}
-
-void SetUILabelScaledFont(UILabel* label, UIFont* font) {
-  label.font = [[UIFontMetrics defaultMetrics] scaledFontForFont:font];
-  label.adjustsFontForContentSizeCategory = YES;
-}
-
-void MaybeSetUILabelScaledFont(BOOL maybe, UILabel* label, UIFont* font) {
-  if (maybe) {
-    SetUILabelScaledFont(label, font);
-  } else {
-    label.font = font;
-  }
 }
 
 UIFont* PreferredFontForTextStyle(UIFontTextStyle style,
@@ -87,36 +77,6 @@ UIFont* PreferredFontForTextStyle(UIFontTextStyle style,
   return [metrics scaledFontForFont:base_font];
 }
 
-void SetUITextFieldScaledFont(UITextField* textField, UIFont* font) {
-  textField.font = [[UIFontMetrics defaultMetrics] scaledFontForFont:font];
-  textField.adjustsFontForContentSizeCategory = YES;
-}
-
-void MaybeSetUITextFieldScaledFont(BOOL maybe,
-                                   UITextField* textField,
-                                   UIFont* font) {
-  if (maybe) {
-    SetUITextFieldScaledFont(textField, font);
-  } else {
-    textField.font = font;
-  }
-}
-
-UIFont* CreateDynamicFont(UIFontTextStyle style, UIFontWeight weight) {
-  UIFontDescriptor* fontDescriptor =
-      [UIFontDescriptor preferredFontDescriptorWithTextStyle:style];
-  return [UIFont systemFontOfSize:fontDescriptor.pointSize weight:weight];
-}
-
-UIFont* CreateDynamicFont(UIFontTextStyle style,
-                          UIFontWeight weight,
-                          id<UITraitEnvironment> environment) {
-  UIFontDescriptor* fontDescriptor = [UIFontDescriptor
-      preferredFontDescriptorWithTextStyle:style
-             compatibleWithTraitCollection:environment.traitCollection];
-  return [UIFont systemFontOfSize:fontDescriptor.pointSize weight:weight];
-}
-
 UIImage* CaptureViewWithOption(UIView* view,
                                CGFloat scale,
                                CaptureViewOption option) {
@@ -139,10 +99,37 @@ UIImage* CaptureView(UIView* view, CGFloat scale) {
 }
 
 UIImage* GreyImage(UIImage* image) {
+  TRACE_EVENT("ui", "GreyImage");
   DCHECK(image);
+
+  if (IsGreyImageCIFilterEnabled()) {
+    static constexpr char kGreyImageCIFilterSuccessHistogram[] =
+        "IOS.Snapshots.GreyImageCIFilterSuccess";
+    CIImage* input_image = image.CIImage;
+    if (!input_image && image.CGImage) {
+      input_image = [CIImage imageWithCGImage:image.CGImage];
+    }
+    if (input_image) {
+      CIFilter* filter = [CIFilter filterWithName:@"CIColorControls"];
+      [filter setValue:input_image forKey:kCIInputImageKey];
+      [filter setValue:@0.0 forKey:kCIInputSaturationKey];
+      CIImage* output_image = filter.outputImage;
+      if (output_image) {
+        base::UmaHistogramBoolean(kGreyImageCIFilterSuccessHistogram, true);
+        return [UIImage imageWithCIImage:output_image
+                                   scale:image.scale
+                             orientation:image.imageOrientation];
+      }
+    }
+    // Falls back to the software implementation if the hardware filter approach
+    // fails for any reason.
+    base::UmaHistogramBoolean(kGreyImageCIFilterSuccessHistogram, false);
+  }
+
   UIGraphicsImageRendererFormat* format =
       [UIGraphicsImageRendererFormat preferredFormat];
-  // Grey images are always non-retina to improve memory performance.
+  // Grey images, when rendered on the CPU, are non-retina to improve memory
+  // usage.
   format.scale = 1;
   format.opaque = YES;
   CGRect greyImageRect = CGRectMake(0, 0, image.size.width, image.size.height);
@@ -172,7 +159,7 @@ UIImage* NativeImage(int imageID) {
 }
 
 UIInterfaceOrientation GetInterfaceOrientation(UIWindow* window) {
-  return window.windowScene.interfaceOrientation;
+  return window.windowScene.effectiveGeometry.interfaceOrientation;
 }
 
 UIActivityIndicatorView* GetMediumUIActivityIndicatorView() {
@@ -189,15 +176,34 @@ CGFloat CurrentKeyboardHeight(NSValue* keyboardFrameValue) {
   return [keyboardFrameValue CGRectValue].size.height;
 }
 
+CGFloat VisibleKeyboardHeightFromNotification(NSNotification* notification,
+                                              UIWindow* window) {
+  if (!window) {
+    return 0;
+  }
+  NSDictionary* user_info = notification.userInfo;
+  CGRect keyboard_frame =
+      [user_info[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+
+  id<UICoordinateSpace> from_coordinate_space =
+      ((UIScreen*)notification.object).coordinateSpace;
+
+  CGRect keyboard_frame_in_window =
+      [from_coordinate_space convertRect:keyboard_frame
+                       toCoordinateSpace:window.coordinateSpace];
+
+  return CGRectIntersection(keyboard_frame_in_window, window.bounds)
+      .size.height;
+}
+
 UIImage* ImageWithColor(UIColor* color) {
   CGRect rect = CGRectMake(0, 0, 1, 1);
-  UIGraphicsBeginImageContext(rect.size);
-  CGContextRef context = UIGraphicsGetCurrentContext();
-  CGContextSetFillColorWithColor(context, [color CGColor]);
-  CGContextFillRect(context, rect);
-  UIImage* image = UIGraphicsGetImageFromCurrentImageContext();
-  UIGraphicsEndImageContext();
-  return image;
+  UIGraphicsImageRenderer* renderer =
+      [[UIGraphicsImageRenderer alloc] initWithSize:rect.size];
+  return [renderer imageWithActions:^(UIGraphicsImageRendererContext* context) {
+    [color setFill];
+    [context fillRect:rect];
+  }];
 }
 
 UIImage* CircularImageFromImage(UIImage* image, CGFloat width) {
@@ -255,19 +261,31 @@ bool IsLandscape(UIWindow* window) {
   return UIInterfaceOrientationIsLandscape(GetInterfaceOrientation(window));
 }
 
-bool CanShowTabStrip(UITraitCollection* traitCollection) {
-  if (IsRegularXRegularSizeClass(traitCollection)) {
-    return true;
+bool IsWindowedMode(UIWindow* window) {
+  if (!window) {
+    return false;
   }
-  if (@available(iOS 26, *)) {
-    return ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET;
+  UIWindowScene* scene = window.windowScene;
+  if (!scene) {
+    return false;
   }
+  return !CGRectEqualToRect(window.bounds, scene.screen.bounds);
+}
 
-  return false;
+bool CanShowTabStrip(UITraitCollection* traitCollection) {
+  return IsRegularXRegularSizeClass(traitCollection);
 }
 
 bool CanShowTabStrip(id<UITraitEnvironment> environment) {
   return CanShowTabStrip(environment.traitCollection);
+}
+
+bool IsIPhoneLandscape(id<UITraitEnvironment> environment) {
+  return IsIPhoneLandscape(environment.traitCollection);
+}
+
+bool IsIPhoneLandscape(UITraitCollection* trait_collection) {
+  return IsCompactHeight(trait_collection);
 }
 
 bool IsCompactWidth(id<UITraitEnvironment> environment) {
@@ -335,7 +353,7 @@ UIResponder* GetFirstResponderInWindowScene(UIWindowScene* windowScene) {
   }
 
   for (UIWindow* window in windowScene.windows) {
-    if (window.isKeyWindow) {
+    if (window.keyWindow) {
       continue;
     }
     responder = GetFirstResponderSubview(window);
@@ -399,15 +417,21 @@ void TriggerHapticFeedbackForNotification(UINotificationFeedbackType type) {
 NSAttributedString* TextForTabCount(int count, CGFloat font_size) {
   NSString* string;
   if (count <= 0) {
-    string = @"";
+    string = IsChromeNextIaEnabled() ? @"0" : @"";
   } else if (count > 99) {
     string = @":)";
   } else {
     string = [NSString stringWithFormat:@"%d", count];
   }
 
-  UIFontWeight weight =
-      UIAccessibilityIsBoldTextEnabled() ? UIFontWeightHeavy : UIFontWeightBold;
+  UIFontWeight weight;
+  if (IsFiveButtonAppBarLayoutEnabled()) {
+    weight = UIAccessibilityIsBoldTextEnabled() ? UIFontWeightBlack
+                                                : UIFontWeightHeavy;
+  } else {
+    weight = UIAccessibilityIsBoldTextEnabled() ? UIFontWeightHeavy
+                                                : UIFontWeightBold;
+  }
   UIFont* font = [UIFont systemFontOfSize:font_size weight:weight];
   UIFontDescriptor* descriptor = [font.fontDescriptor
       fontDescriptorWithDesign:UIFontDescriptorSystemDesignRounded];
@@ -464,8 +488,6 @@ CGFloat RemainingScrollDistanceToBottom(UIScrollView* scroll_view) {
 }
 
 CGFloat DeviceCornerRadius() {
-  UIUserInterfaceIdiom idiom = [[UIDevice currentDevice] userInterfaceIdiom];
-
   UIWindow* window = nil;
   for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
     UIWindowScene* windowScene =
@@ -478,12 +500,14 @@ CGFloat DeviceCornerRadius() {
   }
 
   // Estimated iPhone rounded corners radii.
-  if (window.safeAreaInsets.bottom && idiom == UIUserInterfaceIdiomPhone) {
+  if (window.safeAreaInsets.bottom &&
+      ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_PHONE) {
     return 50.0;
   }
 
   // Estimated iPad rounded corners radii.
-  if (window.safeAreaInsets.bottom && idiom == UIUserInterfaceIdiomPad) {
+  if (window.safeAreaInsets.bottom &&
+      ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET) {
     return 18.0;
   }
 
@@ -517,15 +541,66 @@ NSArray<UITrait>* TraitCollectionSetForTraits(NSArray<UITrait>* traits) {
       UITraitSceneCaptureState.class, UITraitToolbarItemPresentationSize.class,
       UITraitTypesettingLanguage.class, UITraitUserInterfaceIdiom.class,
       UITraitUserInterfaceLevel.class, UITraitUserInterfaceStyle.class,
-      UITraitVerticalSizeClass.class
+      UITraitVerticalSizeClass.class, UITraitListEnvironment.class
     ] mutableCopy];
-
-    if (@available(iOS 18, *)) {
-      [mutableTraits addObject:UITraitListEnvironment.class];
-    }
 
     everyUIMutableTrait = [NSArray arrayWithArray:mutableTraits];
   });
 
   return everyUIMutableTrait;
+}
+
+size_t MemoryFootprintForImage(UIImage* image) {
+  CGImageRef cgImage = [image CGImage];
+  size_t bytesPerRow = CGImageGetBytesPerRow(cgImage);
+  size_t height = CGImageGetHeight(cgImage);
+  size_t totalBytes = bytesPerRow * height;
+  return totalBytes / 1024;
+}
+
+void ExecuteWhenTransitionsComplete(ProceduralBlock action,
+                                    UIViewController* viewController) {
+  if (!viewController) {
+    return;
+  }
+
+  // If there is another transition going on (e.g. dismissal/presentation),
+  // postpone the execution of the block to allow it to complete first.
+  id<UIViewControllerTransitionCoordinator> transitionCoordinator =
+      viewController.transitionCoordinator;
+  if (transitionCoordinator) {
+    __weak UIViewController* weakViewController = viewController;
+    [transitionCoordinator
+        animateAlongsideTransition:nil
+                        completion:^(
+                            id<UIViewControllerTransitionCoordinatorContext>
+                                context) {
+                          // Re-evaluate in the next run loop turn.
+                          web::GetUIThreadTaskRunner({})->PostTask(
+                              FROM_HERE, base::BindOnce(^{
+                                ExecuteWhenTransitionsComplete(
+                                    action, weakViewController);
+                              }));
+                        }];
+    return;
+  }
+
+  id<ContextMenuTransitionStateProviding> provider = nil;
+  if ([viewController
+          conformsToProtocol:@protocol(ContextMenuTransitionStateProviding)]) {
+    provider = (id<ContextMenuTransitionStateProviding>)viewController;
+  }
+
+  if (provider.activeContextMenuAnimator) {
+    __weak UIViewController* weakViewController = viewController;
+    [provider.activeContextMenuAnimator addCompletion:^{
+      // Re-evaluate in the next run loop turn.
+      web::GetUIThreadTaskRunner({})->PostTask(
+          FROM_HERE, base::BindOnce(^{
+            ExecuteWhenTransitionsComplete(action, weakViewController);
+          }));
+    }];
+  } else {
+    action();
+  }
 }

@@ -28,6 +28,8 @@
 
 #include <utility>
 
+#include "base/feature_list.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/numerics/checked_math.h"
@@ -43,6 +45,7 @@
 #include "third_party/blink/public/mojom/loader/request_context_frame_type.mojom-blink.h"
 #include "third_party/blink/renderer/platform/fonts/font_custom_platform_data.h"
 #include "third_party/blink/renderer/platform/fonts/font_platform_data.h"
+#include "third_party/blink/renderer/platform/fonts/ift/ift_patcher.h"
 #include "third_party/blink/renderer/platform/fonts/web_font_decoder.h"
 #include "third_party/blink/renderer/platform/heap/cross_thread_handle.h"
 #include "third_party/blink/renderer/platform/loader/fetch/fetch_parameters.h"
@@ -51,9 +54,6 @@
 #include "third_party/blink/renderer/platform/loader/fetch/resource_loader.h"
 #include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
 #include "third_party/blink/renderer/platform/scheduler/public/worker_pool.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_base.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_mojo.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
 #include "third_party/blink/renderer/platform/wtf/deque.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
@@ -65,12 +65,11 @@
 #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #endif  // IS_WIN
 
-using ResultOrError =
-    base::expected<blink::FontResource::DecodedResult, blink::String>;
 
 namespace blink {
 
 namespace {
+
 // Durations of font-display periods.
 // https://tabatkins.github.io/specs/css-font-display/#font-display-desc
 // TODO(toyoshim): Revisit short limit value once cache-aware font display is
@@ -78,23 +77,17 @@ namespace {
 constexpr base::TimeDelta kFontLoadWaitShort = base::Milliseconds(100);
 constexpr base::TimeDelta kFontLoadWaitLong = base::Milliseconds(3000);
 
-base::expected<FontResource::DecodedResult, String> DecodeFont(
-    SegmentedBuffer* buffer) {
+base::expected<DecodedWebFont, String> DecodeFont(SegmentedBuffer* buffer) {
   if (buffer->empty()) {
     // We don't have any data to decode. Just return an empty error string.
     return base::unexpected("");
   }
-  WebFontDecoder decoder;
   auto decode_start_time = base::TimeTicks::Now();
-  sk_sp<SkTypeface> typeface = decoder.Decode(buffer);
+  base::expected<DecodedWebFont, String> result = DecodeWebFont(buffer);
   base::UmaHistogramMicrosecondsTimes(
       "Blink.Fonts.BackgroundDecodeTime",
       base::TimeTicks::Now() - decode_start_time);
-  if (typeface) {
-    return FontResource::DecodedResult(std::move(typeface),
-                                       decoder.DecodedSize());
-  }
-  return base::unexpected(decoder.GetErrorString());
+  return result;
 }
 
 scoped_refptr<base::SequencedTaskRunner> GetFontDecodingTaskRunner() {
@@ -144,12 +137,15 @@ class FontResource::BackgroundFontProcessor final
       scoped_refptr<base::SequencedTaskRunner> background_task_runner,
       base::WeakPtr<BackgroundFontProcessor> weak_this);
 
-  void OnDecodeComplete(ResultOrError result_or_error, SegmentedBuffer data);
+  void OnDecodeComplete(base::expected<DecodedWebFont, String> result_or_error,
+                        SegmentedBuffer data);
 
   network::mojom::URLResponseHeadPtr head_;
   std::optional<mojo_base::BigBuffer> cached_metadata_buffer_;
   scoped_refptr<base::SequencedTaskRunner> background_task_runner_;
-  BackgroundResponseProcessor::Client* client_;
+  raw_ptr<BackgroundResponseProcessor::Client,
+          UnprotectedInRelease | DanglingUntriaged>
+      client_;
 
   std::unique_ptr<mojo::DataPipeDrainer> pipe_drainer_;
   SegmentedBuffer buffer_;
@@ -213,7 +209,7 @@ void FontResource::BackgroundFontProcessor::DecodeOnBackgroundThread(
     SegmentedBuffer data,
     scoped_refptr<base::SequencedTaskRunner> background_task_runner,
     base::WeakPtr<BackgroundFontProcessor> weak_this) {
-  base::expected<DecodedResult, String> result_or_error = DecodeFont(&data);
+  base::expected<DecodedWebFont, String> result_or_error = DecodeFont(&data);
   PostCrossThreadTask(
       *background_task_runner, FROM_HERE,
       CrossThreadBindOnce(
@@ -222,7 +218,7 @@ void FontResource::BackgroundFontProcessor::DecodeOnBackgroundThread(
 }
 
 void FontResource::BackgroundFontProcessor::OnDecodeComplete(
-    base::expected<DecodedResult, String> result_or_error,
+    base::expected<DecodedWebFont, String> result_or_error,
     SegmentedBuffer data) {
   DCHECK(background_task_runner_->RunsTasksInCurrentSequence());
   client_->PostTaskToMainThread(CrossThreadBindOnce(
@@ -313,24 +309,36 @@ const FontCustomPlatformData* FontResource::GetCustomFontData() {
     return font_data_;
   }
   if (Data()) {
-    if (background_decode_result_or_error_) {
-      if (background_decode_result_or_error_->has_value()) {
+    if (background_decode_result_.has_value()) {
+      if (background_decode_result_->decoded_size > 0) {
         font_data_ = FontCustomPlatformData::Create(
-            std::move((*background_decode_result_or_error_)->sk_typeface),
-            (*background_decode_result_or_error_)->decoded_size);
+            std::move(background_decode_result_->sk_typeface),
+            background_decode_result_->decoded_size);
+        ift_patcher_ = std::move(background_decode_result_->ift_patcher);
       } else {
-        ots_parsing_message_ = background_decode_result_or_error_->error();
+        auto decode_start_time = base::TimeTicks::Now();
+        base::expected<DecodedWebFont, String> decode_result =
+            DecodeWebFont(Data());
+        base::UmaHistogramMicrosecondsTimes(
+            "Blink.Fonts.DecodeTime",
+            base::TimeTicks::Now() - decode_start_time);
+        if (decode_result.has_value()) {
+          font_data_ = FontCustomPlatformData::Create(
+              std::move(decode_result->sk_typeface),
+              decode_result->decoded_size);
+          ift_patcher_ = std::move(decode_result->ift_patcher);
+        } else {
+          ots_parsing_message_ = std::move(decode_result).error();
+        }
       }
     } else {
-      auto decode_start_time = base::TimeTicks::Now();
-      font_data_ = FontCustomPlatformData::Create(Data(), ots_parsing_message_);
-      base::UmaHistogramMicrosecondsTimes(
-          "Blink.Fonts.DecodeTime", base::TimeTicks::Now() - decode_start_time);
+      ots_parsing_message_ = background_decode_result_.error();
     }
   }
 
   if (!font_data_) {
     SetStatus(ResourceStatus::kDecodeError);
+    ift_patcher_.reset();
   } else {
     // Call observers once and remove them.
     HeapHashSet<WeakMember<FontResourceClearDataObserver>> observers;
@@ -339,8 +347,16 @@ const FontCustomPlatformData* FontResource::GetCustomFontData() {
       observer->FontResourceDataWillBeCleared();
     }
     ClearData();
+    if (base::FeatureList::IsEnabled(
+            features::kFontResourceDecodedMemoryAccounting)) {
+      SetDecodedSize(font_data_->DataSize());
+    }
   }
   return font_data_;
+}
+
+std::unique_ptr<IftPatcher> FontResource::CloneIftPatcher() const {
+  return ift_patcher_ ? ift_patcher_->Clone() : nullptr;
 }
 
 void FontResource::WillReloadAfterDiskCacheMiss() {
@@ -442,8 +458,8 @@ FontResource::MaybeCreateBackgroundResponseProcessorFactory() {
 }
 
 void FontResource::OnBackgroundDecodeFinished(
-    base::expected<DecodedResult, String> result_or_error) {
-  background_decode_result_or_error_ = std::move(result_or_error);
+    base::expected<DecodedWebFont, String> result_or_error) {
+  background_decode_result_ = std::move(result_or_error);
 }
 
 void FontResource::Trace(Visitor* visitor) const {

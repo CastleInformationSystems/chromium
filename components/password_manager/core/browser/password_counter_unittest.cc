@@ -7,8 +7,10 @@
 #include <string_view>
 
 #include "base/location.h"
+#include "base/run_loop.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/task_environment.h"
+#include "build/build_config.h"
 #include "components/password_manager/core/browser/password_store/test_password_store.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -17,23 +19,25 @@
 namespace password_manager {
 namespace {
 
-password_manager::PasswordForm CreateTestPasswordForm(
+password_manager::StoredCredential CreateTestPasswordForm(
     std::string_view username,
     std::string_view password) {
-  password_manager::PasswordForm form;
-  form.url = GURL("https://example.com/login");
-  form.signon_realm = form.url.GetWithEmptyPath().spec();
-  form.username_value = base::UTF8ToUTF16(username);
-  form.password_value = base::UTF8ToUTF16(password);
-  return form;
+  password_manager::StoredCredential cred;
+  cred.url = GURL("https://example.com/login");
+  cred.signon_realm = cred.url.GetWithEmptyPath().spec();
+  cred.username_value = base::UTF8ToUTF16(username);
+  cred.password_value =
+      password_manager::PasswordString(base::UTF8ToUTF16(password));
+  return cred;
 }
 
-password_manager::PasswordForm CreateBlocklistedForm(std::string_view site) {
-  password_manager::PasswordForm form;
-  form.url = GURL(site);
-  form.signon_realm = form.url.GetWithEmptyPath().spec();
-  form.blocked_by_user = true;
-  return form;
+password_manager::StoredCredential CreateBlocklistedForm(
+    std::string_view site) {
+  password_manager::StoredCredential cred;
+  cred.url = GURL(site);
+  cred.signon_realm = cred.url.GetWithEmptyPath().spec();
+  cred.blocked_by_user = true;
+  return cred;
 }
 
 class MockObserver : public PasswordCounter::Observer {
@@ -44,8 +48,8 @@ class MockObserver : public PasswordCounter::Observer {
 class PasswordCounterTest : public testing::Test {
  public:
   PasswordCounterTest() {
-    store_->Init(/*affiliated_match_helper=*/nullptr);
-    account_store_->Init(/*affiliated_match_helper=*/nullptr);
+    store_->Init();
+    account_store_->Init();
   }
   ~PasswordCounterTest() override {
     store_->ShutdownOnUIThread();
@@ -76,8 +80,10 @@ TEST_F(PasswordCounterTest, Empty) {
 }
 
 TEST_F(PasswordCounterTest, PreexistingPasswords) {
-  profile_store()->AddLogins({CreateTestPasswordForm("user1", "123"),
-                              CreateTestPasswordForm("user2", "12325")});
+  std::vector<password_manager::StoredCredential> creds;
+  creds.push_back(CreateTestPasswordForm("user1", "123"));
+  creds.push_back(CreateTestPasswordForm("user2", "12325"));
+  profile_store()->AddLogins(std::move(creds));
   account_store()->AddLogin(CreateTestPasswordForm("user3", "123256"));
   RunUntilIdle();
   PasswordCounter counter(profile_store(), account_store());
@@ -240,6 +246,40 @@ TEST_F(PasswordCounterTest, IgnoreDeleteBlocklisted) {
   RunUntilIdle();
   EXPECT_EQ(counter.autofillable_passwords(), 1u);
 }
+
+#if BUILDFLAG(IS_ANDROID)
+TEST_F(PasswordCounterTest, OnLoginsRetained) {
+  PasswordCounter counter(profile_store(), account_store());
+  counter.AddObserver(&observer());
+  absl::Cleanup remove([&] { counter.RemoveObserver(&observer()); });
+  base::RunLoop init_run_loop;
+  EXPECT_CALL(observer(), OnPasswordCounterChanged)
+      .WillOnce(testing::Return())
+      .WillOnce([&init_run_loop] { init_run_loop.Quit(); });
+  init_run_loop.Run();
+  EXPECT_EQ(counter.autofillable_passwords(), 0u);
+
+  std::vector<StoredCredential> profile_creds;
+  profile_creds.push_back(CreateTestPasswordForm("user1", "123"));
+  profile_creds.push_back(CreateBlocklistedForm("https://abc.com/"));
+  base::RunLoop profile_run_loop;
+  EXPECT_CALL(observer(), OnPasswordCounterChanged)
+      .WillOnce([&profile_run_loop] { profile_run_loop.Quit(); });
+  profile_store()->TriggerOnLoginsRetainedForAndroid(profile_creds);
+  profile_run_loop.Run();
+  EXPECT_EQ(counter.autofillable_passwords(), 1u);
+
+  std::vector<StoredCredential> account_creds;
+  account_creds.push_back(CreateTestPasswordForm("user2", "456"));
+  account_creds.push_back(CreateTestPasswordForm("user3", "789"));
+  base::RunLoop account_run_loop;
+  EXPECT_CALL(observer(), OnPasswordCounterChanged)
+      .WillOnce([&account_run_loop] { account_run_loop.Quit(); });
+  account_store()->TriggerOnLoginsRetainedForAndroid(account_creds);
+  account_run_loop.Run();
+  EXPECT_EQ(counter.autofillable_passwords(), 3u);
+}
+#endif
 
 }  // namespace
 }  // namespace password_manager

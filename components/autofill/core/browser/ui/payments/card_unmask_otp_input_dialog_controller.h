@@ -5,6 +5,8 @@
 #ifndef COMPONENTS_AUTOFILL_CORE_BROWSER_UI_PAYMENTS_CARD_UNMASK_OTP_INPUT_DIALOG_CONTROLLER_H_
 #define COMPONENTS_AUTOFILL_CORE_BROWSER_UI_PAYMENTS_CARD_UNMASK_OTP_INPUT_DIALOG_CONTROLLER_H_
 
+#include <stddef.h>
+
 #include <string>
 
 #include "base/functional/callback_forward.h"
@@ -15,7 +17,7 @@ namespace autofill {
 
 struct FooterText {
   std::u16string text;
-  size_t link_offset_in_text;
+  size_t link_offset_in_text = 0;
 };
 
 class CardUnmaskOtpInputDialogView;

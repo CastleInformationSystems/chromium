@@ -10,7 +10,9 @@
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_feature_list.h"
 #include "chrome/browser/command_updater_impl.h"
+#include "chrome/browser/glic/public/features.h"
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/user_education/tutorial_identifiers.h"
 #include "chrome/common/webui_url_constants.h"
@@ -21,11 +23,14 @@
 #include "components/user_education/common/help_bubble/help_bubble_factory_registry.h"
 #include "components/user_education/common/tutorial/tutorial_identifier.h"
 #include "components/user_education/common/tutorial/tutorial_registry.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_task_environment.h"
+#include "content/public/test/test_web_contents_factory.h"
+#include "content/public/test/web_contents_tester.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/interaction/element_identifier.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/base/window_open_disposition_utils.h"
 #include "ui/webui/resources/js/browser_command/browser_command.mojom.h"
 
@@ -53,17 +58,20 @@ std::vector<Command> supported_commands = {
     Command::kOpenSafetyCheckFromWhatsNew,
     Command::kOpenPaymentsSettings,
     Command::kOpenGlic,
+    Command::kOpenGlicForQuizzes,
     Command::kOpenGlicSettings,
-    Command::kPrewarmGlicFre,
+    Command::kOpenSplitView,
+    Command::kEnableVerticalTabs,
 };
 
 class TestCommandHandler : public BrowserCommandHandler {
  public:
-  explicit TestCommandHandler(Profile* profile)
+  explicit TestCommandHandler(Profile* profile,
+                              content::WebContents* web_contents = nullptr)
       : BrowserCommandHandler(mojo::PendingReceiver<CommandHandler>(),
                               profile,
                               supported_commands,
-                              /*web_contents=*/nullptr) {}
+                              web_contents) {}
   ~TestCommandHandler() override = default;
 
   void NavigateToEnhancedProtectionSetting() override {
@@ -71,7 +79,7 @@ class TestCommandHandler : public BrowserCommandHandler {
     // in a unittest.
   }
 
-  void NavigateToURL(const GURL&, WindowOpenDisposition) override {
+  void NavigateToURL(const GURL&, ui::mojom::WindowOpenDisposition) override {
     // The functionality of opening a URL is removed, as it cannot be executed
     // in a unittest.
   }
@@ -88,11 +96,6 @@ class TestCommandHandler : public BrowserCommandHandler {
 
   void OpenAISettings() override {
     // The functionality of opening the AI settings is removed, as it
-    // cannot be executed in a unittest.
-  }
-
-  void OpenGlic() override {
-    // The functionality of opening Glic is removed, as it
     // cannot be executed in a unittest.
   }
 
@@ -202,14 +205,18 @@ class MockTutorialService : public TestTutorialService {
 
 class MockCommandHandler : public TestCommandHandler {
  public:
-  explicit MockCommandHandler(Profile* profile) : TestCommandHandler(profile) {}
+  explicit MockCommandHandler(Profile* profile,
+                              content::WebContents* web_contents = nullptr)
+      : TestCommandHandler(profile, web_contents) {}
   ~MockCommandHandler() override = default;
 
   MOCK_METHOD(void, StartTutorial, (StartTutorialInPage::Params params));
 
   MOCK_METHOD(void, NavigateToEnhancedProtectionSetting, ());
 
-  MOCK_METHOD(void, NavigateToURL, (const GURL&, WindowOpenDisposition));
+  MOCK_METHOD(void,
+              NavigateToURL,
+              (const GURL&, ui::mojom::WindowOpenDisposition));
 
   MOCK_METHOD(void, OpenFeedbackForm, ());
 
@@ -221,9 +228,24 @@ class MockCommandHandler : public TestCommandHandler {
 
   MOCK_METHOD(void, OpenGlic, ());
 
+  MOCK_METHOD(void, OpenGlicForQuizzes, ());
+
   MOCK_METHOD(void, OpenGlicSettings, ());
 
-  MOCK_METHOD(void, PrewarmGlicFre, ());
+  MOCK_METHOD(void, OpenSplitView, ());
+
+  MOCK_METHOD(void, EnableVerticalTabs, ());
+};
+
+class MockNavigationCommandHandler : public TestCommandHandler {
+ public:
+  using TestCommandHandler::TestCommandHandler;
+  ~MockNavigationCommandHandler() override = default;
+
+  MOCK_METHOD(void,
+              NavigateToURL,
+              (const GURL&, ui::mojom::WindowOpenDisposition),
+              (override));
 };
 
 class MockCommandUpdater : public CommandUpdaterImpl {
@@ -254,7 +276,7 @@ void ExecuteCommandCallback(base::OnceClosure quit_closure,
 }
 
 // A shorthand for conversion between ClickInfo and WindowOpenDisposition.
-WindowOpenDisposition DispositionFromClick(const ClickInfo& info) {
+ui::mojom::WindowOpenDisposition DispositionFromClick(const ClickInfo& info) {
   return ui::DispositionFromClick(info.middle_button, info.alt_key,
                                   info.ctrl_key, info.meta_key, info.shift_key);
 }
@@ -310,22 +332,18 @@ class BrowserCommandHandlerTest : public testing::Test {
 };
 
 TEST_F(BrowserCommandHandlerTest, SupportedCommands) {
-  base::HistogramTester histogram_tester;
-
   // Mock out the command updater to test enabling and disabling commands.
   command_handler_->SetCommandUpdater(
       std::make_unique<MockCommandUpdater>(command_handler_.get()));
 
-  // Unsupported commands do not get executed and no histogram is logged.
+  // Unsupported commands do not get executed.
   EXPECT_CALL(*mock_command_updater(),
               SupportsCommand(static_cast<int>(Command::kUnknownCommand)))
       .WillOnce(testing::Return(false));
 
   EXPECT_FALSE(ExecuteCommand(Command::kUnknownCommand, ClickInfo::New()));
-  histogram_tester.ExpectTotalCount(
-      BrowserCommandHandler::kPromoBrowserCommandHistogramName, 0);
 
-  // Disabled commands do not get executed and no histogram is logged.
+  // Disabled commands do not get executed.
   EXPECT_CALL(*mock_command_updater(),
               SupportsCommand(static_cast<int>(Command::kUnknownCommand)))
       .WillOnce(testing::Return(true));
@@ -334,11 +352,8 @@ TEST_F(BrowserCommandHandlerTest, SupportedCommands) {
       .WillOnce(testing::Return(false));
 
   EXPECT_FALSE(ExecuteCommand(Command::kUnknownCommand, ClickInfo::New()));
-  histogram_tester.ExpectTotalCount(
-      BrowserCommandHandler::kPromoBrowserCommandHistogramName, 0);
 
-  // Only supported and enabled commands get executed for which a histogram is
-  // logged.
+  // Only supported and enabled commands get executed.
   EXPECT_CALL(*mock_command_updater(),
               SupportsCommand(static_cast<int>(Command::kUnknownCommand)))
       .WillOnce(testing::Return(true));
@@ -347,8 +362,6 @@ TEST_F(BrowserCommandHandlerTest, SupportedCommands) {
       .WillOnce(testing::Return(true));
 
   EXPECT_TRUE(ExecuteCommand(Command::kUnknownCommand, ClickInfo::New()));
-  histogram_tester.ExpectBucketCount(
-      BrowserCommandHandler::kPromoBrowserCommandHistogramName, 0, 1);
 }
 
 TEST_F(BrowserCommandHandlerTest, CanExecuteCommand_OpenSafetyCheck) {
@@ -686,6 +699,65 @@ TEST_F(BrowserCommandHandlerTest, OpenGlicCommand) {
   EXPECT_TRUE(ExecuteCommand(Command::kOpenGlic, std::move(info)));
 }
 
+TEST_F(BrowserCommandHandlerTest, OpenGlicForQuizzesCommand) {
+  EXPECT_TRUE(CanExecuteCommand(Command::kOpenGlicForQuizzes));
+  ClickInfoPtr info = ClickInfo::New();
+  EXPECT_CALL(*command_handler_, OpenGlicForQuizzes());
+  EXPECT_TRUE(ExecuteCommand(Command::kOpenGlicForQuizzes, std::move(info)));
+}
+
+TEST_F(BrowserCommandHandlerTest, OpenGlicForQuizzesFallbackEnabledDefaultUrl) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(features::kGlicBrowserCommandFallback);
+
+  MockNavigationCommandHandler handler(&profile_);
+  EXPECT_CALL(
+      handler,
+      NavigateToURL(GURL("https://support.google.com/chrome/answer/17140089"),
+                    ui::mojom::WindowOpenDisposition::kNewForegroundTab));
+  handler.ExecuteCommand(Command::kOpenGlicForQuizzes, ClickInfo::New(),
+                         base::DoNothing());
+}
+
+TEST_F(BrowserCommandHandlerTest, OpenGlicFallbackDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(features::kGlicBrowserCommandFallback);
+
+  MockNavigationCommandHandler handler(&profile_);
+  EXPECT_CALL(handler, NavigateToURL).Times(0);
+  handler.ExecuteCommand(Command::kOpenGlic, ClickInfo::New(),
+                         base::DoNothing());
+}
+
+TEST_F(BrowserCommandHandlerTest, OpenGlicFallbackEnabledDefaultUrl) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(features::kGlicBrowserCommandFallback);
+
+  MockNavigationCommandHandler handler(&profile_);
+  EXPECT_CALL(
+      handler,
+      NavigateToURL(GURL("https://support.google.com/chrome/answer/17140089"),
+                    ui::mojom::WindowOpenDisposition::kNewForegroundTab));
+  handler.ExecuteCommand(Command::kOpenGlic, ClickInfo::New(),
+                         base::DoNothing());
+}
+
+TEST_F(BrowserCommandHandlerTest, OpenGlicFallbackEnabledCustomUrl) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      features::kGlicBrowserCommandFallback,
+      {{features::kGlicBrowserCommandFallbackUrl.name,
+        "https://example.com/fallback"}});
+
+  MockNavigationCommandHandler handler(&profile_);
+  EXPECT_CALL(
+      handler,
+      NavigateToURL(GURL("https://example.com/fallback"),
+                    ui::mojom::WindowOpenDisposition::kNewForegroundTab));
+  handler.ExecuteCommand(Command::kOpenGlic, ClickInfo::New(),
+                         base::DoNothing());
+}
+
 TEST_F(BrowserCommandHandlerTest, OpenGlicSettingsCommand) {
   // The OpenGlicSettings command opens a new settings window
   // with the Glic settings sub page, and the correct disposition.
@@ -695,4 +767,30 @@ TEST_F(BrowserCommandHandlerTest, OpenGlicSettingsCommand) {
   info->meta_key = true;
   EXPECT_CALL(*command_handler_, OpenGlicSettings());
   EXPECT_TRUE(ExecuteCommand(Command::kOpenGlicSettings, std::move(info)));
+}
+
+TEST_F(BrowserCommandHandlerTest, OpenSplitViewCommand) {
+  EXPECT_TRUE(CanExecuteCommand(Command::kOpenSplitView));
+  ClickInfoPtr info = ClickInfo::New();
+  EXPECT_CALL(*command_handler_, OpenSplitView());
+  EXPECT_TRUE(ExecuteCommand(Command::kOpenSplitView, std::move(info)));
+}
+
+TEST_F(BrowserCommandHandlerTest, EnableVerticalTabsCommand) {
+  EXPECT_TRUE(CanExecuteCommand(Command::kEnableVerticalTabs));
+  ClickInfoPtr info = ClickInfo::New();
+  EXPECT_CALL(*command_handler_, EnableVerticalTabs());
+  EXPECT_TRUE(ExecuteCommand(Command::kEnableVerticalTabs, std::move(info)));
+}
+
+TEST_F(BrowserCommandHandlerTest, EnableVerticalTabsActualImplementation) {
+  base::HistogramTester histogram_tester;
+
+  auto handler = std::make_unique<TestCommandHandler>(&profile_);
+  ClickInfoPtr info = ClickInfo::New();
+  handler->ExecuteCommand(Command::kEnableVerticalTabs, std::move(info),
+                          base::DoNothing());
+
+  histogram_tester.ExpectBucketCount("TabStrip.Vertical.EnteredMode",
+                                     5 /* kWhatsNew */, 1);
 }

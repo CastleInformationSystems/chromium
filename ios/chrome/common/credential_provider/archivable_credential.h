@@ -31,7 +31,8 @@
                     serviceName:(NSString*)serviceName
        registryControlledDomain:(NSString*)registryControlledDomain
                        username:(NSString*)username
-                           note:(NSString*)note NS_DESIGNATED_INITIALIZER;
+                           note:(NSString*)note
+                   lastUsedTime:(int64_t)lastUsedTime NS_DESIGNATED_INITIALIZER;
 
 // Initializer used for passkey credentials.
 - (instancetype)initWithFavicon:(NSString*)favicon
@@ -45,6 +46,8 @@
                            rpId:(NSString*)rpId
                      privateKey:(NSData*)privateKey
                       encrypted:(NSData*)encrypted
+        securityDomainEncrypted:(NSData*)securityDomainEncrypted
+           deviceAuthKeyVersion:(int32_t)deviceAuthKeyVersion
                    creationTime:(int64_t)creationTime
                    lastUsedTime:(int64_t)lastUsedTime
                          hidden:(BOOL)hidden

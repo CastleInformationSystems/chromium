@@ -11,51 +11,35 @@
 
 #include "base/functional/bind.h"
 #include "base/metrics/user_metrics.h"
-#include "base/task/sequenced_task_runner.h"
-#include "base/types/to_address.h"
 #include "base/uuid.h"
-#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/bookmarks/bookmark_bar_utils.h"
 #include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
 #include "chrome/browser/ui/bookmarks/bookmark_utils_desktop.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/layout_constants.h"
-#include "chrome/browser/ui/tabs/projects/projects_panel_state_controller.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_metrics.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
-#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
 #include "chrome/browser/ui/views/bookmarks/saved_tab_groups/saved_tab_group_button.h"
 #include "chrome/browser/ui/views/bookmarks/saved_tab_groups/saved_tab_group_drag_data.h"
 #include "chrome/browser/ui/views/bookmarks/saved_tab_groups/saved_tab_group_overflow_button.h"
-#include "chrome/browser/ui/views/chrome_layout_provider.h"
-#include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/feature_engagement/public/feature_constants.h"
-#include "components/feature_engagement/public/feature_list.h"
 #include "components/saved_tab_groups/public/features.h"
-#include "components/saved_tab_groups/public/saved_tab_group_tab.h"
 #include "components/saved_tab_groups/public/tab_group_sync_service.h"
 #include "components/saved_tab_groups/public/types.h"
 #include "ui/accessibility/ax_enums.mojom.h"
-#include "ui/accessibility/ax_node_data.h"
 #include "ui/base/dragdrop/drag_drop_types.h"
 #include "ui/base/dragdrop/drop_target_event.h"
 #include "ui/base/dragdrop/mojom/drag_drop_types.mojom-shared.h"
-#include "ui/base/interaction/element_tracker.h"
 #include "ui/base/l10n/l10n_util.h"
-#include "ui/base/models/dialog_model.h"
-#include "ui/base/mojom/dialog_button.mojom.h"
-#include "ui/base/ui_base_features.h"
-#include "ui/base/window_open_disposition.h"
 #include "ui/compositor/layer_tree_owner.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/geometry/insets.h"
-#include "ui/gfx/geometry/insets_outsets_base.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/views/accessibility/view_accessibility.h"
@@ -64,7 +48,7 @@
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/interaction/element_tracker_views.h"
 #include "ui/views/layout/box_layout.h"
-#include "ui/views/layout/layout_types.h"
+#include "ui/views/style/platform_style.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/view_utils.h"
 
@@ -86,7 +70,7 @@ SavedTabGroupBar::SavedTabGroupBar(BrowserWindowInterface* browser,
       tab_group_service_(tab_group_service),
       browser_(browser) {
   CHECK(tab_group_service_);
-  DCHECK(browser_);
+  CHECK(browser_, base::NotFatalUntil::M162);
   GetViewAccessibility().SetRole(ax::mojom::Role::kToolbar);
   GetViewAccessibility().SetName(
       l10n_util::GetStringUTF16(IDS_ACCNAME_SAVED_TAB_GROUPS));
@@ -167,7 +151,7 @@ void SavedTabGroupBar::UpdateDropIndex() {
   const std::optional<size_t> current_index =
       GetIndexOfGroup(dragged_group_guid);
 
-  std::optional<size_t> drop_index = std::nullopt;
+  std::optional<size_t> drop_index;
 
   if (!drop_index.has_value()) {
     drop_index = get_drop_index(this, cursor_location, false);
@@ -282,18 +266,6 @@ void SavedTabGroupBar::OnInitialized() {
   RemoveAllChildViews();
   everything_menu_button_ = AddChildView(CreateOverflowButton());
 
-  // Determine if the legacy Everything menu button should be shown.
-  // It should be removed once the user has successfully interacted with the
-  // new Projects button and dismissed the attached IPH promo.
-  if (tab_groups::IsProjectsPanelFeatureEnabled() &&
-      base::FeatureList::IsEnabled(
-          feature_engagement::kIPHResumptionRailFeature)) {
-    if (auto* interface = BrowserUserEducationInterface::From(browser_)) {
-      resumption_iph_dismissed_ = interface->HasFeaturePromoBeenDismissed(
-          feature_engagement::kIPHResumptionRailFeature);
-    }
-  }
-
   LoadAllButtonsFromModel();
   InvalidateLayout();
 }
@@ -355,6 +327,7 @@ void SavedTabGroupBar::Layout(PassKey) {
   const int last_visible_button_index = CalculateLastVisibleButtonIndexForWidth(
       stg_bar_width - everything_menu_button_width);
   UpdateButtonVisibilities(should_show_overflow, last_visible_button_index);
+  UpdateButtonFocusBehaviors();
 }
 
 int SavedTabGroupBar::CalculatePreferredWidthRestrictedBy(int max_width) const {
@@ -397,10 +370,6 @@ bool SavedTabGroupBar::IsOverflowButtonVisible() const {
 
 void SavedTabGroupBar::AddTabGroupButton(const SavedTabGroup& group,
                                          int index) {
-  if (tab_groups::IsProjectsPanelFeatureEnabled()) {
-    return;
-  }
-
   // Do not add unpinned tab group for v2.
   if (!group.is_pinned()) {
     return;
@@ -417,7 +386,7 @@ void SavedTabGroupBar::AddTabGroupButton(const SavedTabGroup& group,
           base::BindRepeating(&SavedTabGroupBar::OnTabGroupButtonPressed,
                               weak_ptr_factory_.GetWeakPtr(),
                               group.saved_guid()),
-          browser_->GetBrowserForMigrationOnly(), animations_enabled_),
+          browser_, animations_enabled_),
       clamped_index);
   view->SetProperty(views::kMarginsKey, gfx::Insets::VH(kButtonPadding, 0));
   if (group.saved_tabs().size() == 0) {
@@ -426,48 +395,9 @@ void SavedTabGroupBar::AddTabGroupButton(const SavedTabGroup& group,
 }
 
 void SavedTabGroupBar::ShowEverythingMenu() {
+  chrome::UpdateBookmarkBarVisibilityPrefOnUserAction(browser_->GetProfile());
   base::RecordAction(base::UserMetricsAction(
       "TabGroups_SavedTabGroups_EverythingButtonPressed"));
-
-  // Try to show the IPH promo (or queue it) unconditionally when the
-  // legacy everything button is clicked.
-  if (tab_groups::IsProjectsPanelFeatureEnabled()) {
-    if (auto* interface = BrowserUserEducationInterface::From(browser_)) {
-      user_education::FeaturePromoParams params(
-          feature_engagement::kIPHResumptionRailFeature);
-
-      // Determine the appropriate promo text based on the eligibility of AIM
-      // and Gemini threads. We default to a generic message if neither are
-      // available or if the controller itself isn't present.
-      int string_id = IDS_RESUMPTION_RAIL_IPH_BODY_NO_THREADS;
-      auto* projects_panel_state_controller =
-          ProjectsPanelStateController::From(browser_);
-      CHECK(projects_panel_state_controller);
-      const bool can_show_aim =
-          projects_panel_state_controller->CanShowAimThreads();
-      const bool can_show_gemini =
-          projects_panel_state_controller->CanShowGeminiThreads();
-
-      if (can_show_aim && can_show_gemini) {
-        string_id = IDS_RESUMPTION_RAIL_IPH_BODY;
-      } else if (can_show_aim) {
-        string_id = IDS_RESUMPTION_RAIL_IPH_BODY_ONLY_AI_MODE;
-      } else if (can_show_gemini) {
-        string_id = IDS_RESUMPTION_RAIL_IPH_BODY_ONLY_GEMINI;
-      }
-      params.body_params = l10n_util::GetStringUTF16(string_id);
-
-      params.close_callback =
-          base::BindOnce(&SavedTabGroupBar::OnResumptionRailPromoClosed,
-                         weak_ptr_factory_.GetWeakPtr());
-      interface->MaybeShowFeaturePromo(std::move(params));
-    }
-  }
-
-  // if other feature overrides the everything menu do nothing.
-  if (tab_groups::IsProjectsPanelFeatureEnabled()) {
-    return;
-  }
 
   ShowEverythingMenuInternal();
 }
@@ -478,8 +408,7 @@ void SavedTabGroupBar::ShowEverythingMenuInternal() {
   }
 
   everything_menu_ = std::make_unique<STGEverythingMenu>(
-      everything_menu_button_->button_controller(),
-      browser_->GetBrowserForMigrationOnly(),
+      everything_menu_button_->button_controller(), browser_,
       STGEverythingMenu::MenuContext::kSavedTabGroupBar);
 
   everything_menu_->RunMenu();
@@ -506,9 +435,8 @@ void SavedTabGroupBar::UpsertSavedTabGroupButton(const base::Uuid& guid) {
   SavedTabGroupButton* button =
       views::AsViewClass<SavedTabGroupButton>(GetButton(group->saved_guid()));
 
-  const bool should_show_button = group->is_pinned() &&
-                                  !group->saved_tabs().empty() &&
-                                  !tab_groups::IsProjectsPanelFeatureEnabled();
+  const bool should_show_button =
+      group->is_pinned() && !group->saved_tabs().empty();
 
   if (should_show_button) {
     if (button) {
@@ -554,18 +482,6 @@ void SavedTabGroupBar::SavedTabGroupReordered() {
   InvalidateLayout();
 }
 
-void SavedTabGroupBar::OnResumptionRailPromoClosed() {
-  if (auto* interface = BrowserUserEducationInterface::From(browser_)) {
-    if (interface->HasFeaturePromoBeenDismissed(
-            feature_engagement::kIPHResumptionRailFeature)) {
-      resumption_iph_dismissed_ = true;
-      if (everything_menu_button_) {
-        everything_menu_button_->SetVisible(!IsOverflowButtonHidden());
-      }
-    }
-  }
-}
-
 void SavedTabGroupBar::LoadAllButtonsFromModel() {
   const std::vector<const SavedTabGroup*> groups =
       tab_group_service_->ReadAllGroups();
@@ -602,7 +518,9 @@ views::View* SavedTabGroupBar::GetButton(const base::Uuid& guid) {
 
 void SavedTabGroupBar::OnTabGroupButtonPressed(const base::Uuid& id,
                                                const ui::Event& event) {
-  DCHECK(tab_group_service_ && tab_group_service_->GetGroup(id).has_value());
+  CHECK(tab_group_service_ && tab_group_service_->GetGroup(id).has_value(),
+        base::NotFatalUntil::M162);
+  chrome::UpdateBookmarkBarVisibilityPrefOnUserAction(browser_->GetProfile());
   const std::optional<SavedTabGroup> group = tab_group_service_->GetGroup(id);
 
   if (group->saved_tabs().empty()) {
@@ -615,44 +533,20 @@ void SavedTabGroupBar::OnTabGroupButtonPressed(const base::Uuid& id,
   bool left_mouse_button_pressed = event.flags() & ui::EF_LEFT_MOUSE_BUTTON;
 
   if (left_mouse_button_pressed || space_pressed) {
-    if (base::FeatureList::IsEnabled(features::kTabGroupMenuImprovements)) {
-      // Open the context menu.
-      SavedTabGroupButton* saved_tab_group_button =
-          views::AsViewClass<SavedTabGroupButton>(
-              GetButton(group->saved_guid()));
-      CHECK(saved_tab_group_button);
+    // Open the tab group on click or space.
 
-      gfx::Point coordinates;
-      ui::mojom::MenuSourceType source_type;
-      if (left_mouse_button_pressed) {
-        coordinates = ConvertPointToScreen(saved_tab_group_button,
-                                           event.AsLocatedEvent()->location());
-        source_type = ui::mojom::MenuSourceType::kMouse;
-      } else {
-        coordinates = saved_tab_group_button->GetKeyboardContextMenuLocation();
-        source_type = ui::mojom::MenuSourceType::kKeyboard;
-      }
+    const bool will_open_shared_group =
+        group->is_shared_tab_group() && !group->local_group_id().has_value();
 
-      saved_tab_group_button->ShowContextMenuForView(saved_tab_group_button,
-                                                     coordinates, source_type);
+    base::RecordAction(
+        base::UserMetricsAction("TabGroups_SavedTabGroups_Opened"));
+    tab_groups::SavedTabGroupUtils::OpenSavedTabGroup(
+        browser_, group->saved_guid(), OpeningSource::kOpenedFromRevisitUi);
 
-    } else {
-      // Open the tab group on click or space.
-
-      const bool will_open_shared_group =
-          group->is_shared_tab_group() && !group->local_group_id().has_value();
-
-      base::RecordAction(
-          base::UserMetricsAction("TabGroups_SavedTabGroups_Opened"));
-      tab_groups::SavedTabGroupUtils::OpenSavedTabGroup(
-          browser_->GetBrowserForMigrationOnly(), group->saved_guid(),
-          OpeningSource::kOpenedFromRevisitUi);
-
-      if (will_open_shared_group) {
-        saved_tab_groups::metrics::RecordSharedTabGroupRecallType(
-            saved_tab_groups::metrics::SharedTabGroupRecallTypeDesktop::
-                kOpenedFromBookmarksBar);
-      }
+    if (will_open_shared_group) {
+      saved_tab_groups::metrics::RecordSharedTabGroupRecallType(
+          saved_tab_groups::metrics::SharedTabGroupRecallTypeDesktop::
+              kOpenedFromBookmarksBar);
     }
   }
 }
@@ -683,18 +577,45 @@ void SavedTabGroupBar::UpdateButtonVisibilities(bool show_overflow,
   }
 }
 
-bool SavedTabGroupBar::IsOverflowButtonHidden() const {
-  if (tab_groups::IsProjectsPanelFeatureEnabled()) {
-    if (tab_group_service_->GetAllGroups().empty()) {
-      return true;
-    }
-    if (base::FeatureList::IsEnabled(
-            feature_engagement::kIPHResumptionRailFeature) &&
-        resumption_iph_dismissed_) {
-      return true;
+std::vector<views::View*>
+SavedTabGroupBar::GetVisibleKeyboardNavigationButtons() const {
+  std::vector<views::View*> buttons;
+  if (!GetVisible()) {
+    return buttons;
+  }
+  for (SavedTabGroupButton* button : GetSavedTabGroupButtons()) {
+    if (button->GetVisible()) {
+      buttons.push_back(button);
     }
   }
+  if (IsOverflowButtonVisible()) {
+    buttons.push_back(everything_menu_button_);
+  }
+  return buttons;
+}
 
+void SavedTabGroupBar::SetAreaKeyboardNavigationEnabled(bool enabled) {
+  if (area_keyboard_navigation_enabled_ == enabled) {
+    return;
+  }
+  area_keyboard_navigation_enabled_ = enabled;
+  InvalidateLayout();
+}
+
+void SavedTabGroupBar::UpdateButtonFocusBehaviors() {
+  if (!area_keyboard_navigation_enabled_) {
+    return;
+  }
+  const std::vector<views::View*> buttons =
+      GetVisibleKeyboardNavigationButtons();
+  for (size_t i = 0; i < buttons.size(); ++i) {
+    buttons[i]->SetFocusBehavior(
+        i == 0 ? views::PlatformStyle::kDefaultFocusBehavior
+               : views::View::FocusBehavior::ACCESSIBLE_ONLY);
+  }
+}
+
+bool SavedTabGroupBar::IsOverflowButtonHidden() const {
   return false;
 }
 

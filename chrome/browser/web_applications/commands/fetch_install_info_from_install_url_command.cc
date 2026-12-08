@@ -22,6 +22,7 @@
 #include "chrome/browser/web_applications/web_contents/web_contents_manager.h"
 #include "components/webapps/browser/web_contents/web_app_url_loader.h"
 #include "content/public/browser/web_contents.h"
+#include "third_party/blink/public/common/manifest/manifest.h"
 #include "url/origin.h"
 
 namespace web_app {
@@ -44,27 +45,28 @@ FetchInstallInfoFromInstallUrlCommand::FetchInstallInfoFromInstallUrlCommand(
           base::BindOnce([](FetchInstallInfoResult result,
                             std::unique_ptr<WebAppInstallInfo> install_info) {
             base::UmaHistogramEnumeration(
-                "WebApp.Install.FetchInstallInfoFromInstallUrlResult", result);
+                "WebApp.FetchInstallInfoFromInstallUrl.Result", result);
             return install_info;
           }).Then(std::move(callback)),
           /*args_for_shutdown=*/
           std::make_tuple(FetchInstallInfoResult::kShutdown, nullptr)),
       manifest_id_(manifest_id),
-      install_url_(install_url) {
+      install_url_(install_url),
+      parent_manifest_id_(parent_manifest_id) {
   CHECK(manifest_id_.is_valid());
   CHECK(install_url_.is_valid());
 
   if (parent_manifest_id_.has_value()) {
-    CHECK(parent_manifest_id_.value().is_valid());
-    CHECK(url::Origin::Create(manifest_id_)
-              .IsSameOriginWith(
-                  url::Origin::Create(parent_manifest_id_.value())));
-    CHECK_NE(parent_manifest_id_.value(), manifest_id_);
+    CHECK(parent_manifest_id_->is_valid());
+    CHECK(url::IsSameOriginWith(manifest_id_.value(),
+                                parent_manifest_id_->value()));
+    CHECK_NE(*parent_manifest_id_, manifest_id_);
   }
 
   GetMutableDebugValue().Set("manifest_id", manifest_id_.spec());
-  GetMutableDebugValue().Set("parent_manifest_id",
-                             parent_manifest_id_.value_or(GURL("")).spec());
+  GetMutableDebugValue().Set(
+      "parent_manifest_id",
+      parent_manifest_id_.has_value() ? parent_manifest_id_->spec() : "");
   GetMutableDebugValue().Set("install_url", install_url_.spec());
 }
 
@@ -131,7 +133,7 @@ void FetchInstallInfoFromInstallUrlCommand::OnGetWebAppInstallInfo(
 void FetchInstallInfoFromInstallUrlCommand::
     OnManifestRetrievedMaybeFetchInstallInfo(
         std::unique_ptr<WebAppInstallInfo> web_app_info,
-        blink::mojom::ManifestPtr opt_manifest,
+        std::optional<blink::Manifest> opt_manifest,
         bool valid_manifest_for_web_app,
         webapps::InstallableStatusCode error_code) {
   CHECK(web_app_info);
@@ -147,7 +149,7 @@ void FetchInstallInfoFromInstallUrlCommand::
   // create a WebAppInstallInfo from it.
   if (opt_manifest) {
     WebAppInstallInfoConstructOptions construct_options;
-    construct_options.download_page_favicons = opt_manifest->icons.empty();
+    construct_options.download_page_favicons = opt_manifest->icons().empty();
 
     manifest_to_install_info_job_ =
         ManifestToWebAppInstallInfoJob::CreateAndStart(
@@ -160,7 +162,6 @@ void FetchInstallInfoFromInstallUrlCommand::
                 &FetchInstallInfoFromInstallUrlCommand::OnInstallInfoFetched,
                 weak_ptr_factory_.GetWeakPtr()),
             construct_options, web_app_info->Clone());
-
     return;
   }
 

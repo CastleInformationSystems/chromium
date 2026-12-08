@@ -60,7 +60,6 @@
 #include "third_party/blink/renderer/core/layout/mathml/layout_mathml_block.h"
 #include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
 #include "third_party/blink/renderer/core/layout/svg/layout_svg_text.h"
-#include "third_party/blink/renderer/core/layout/text_autosizer.h"
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/page/scrolling/root_scroller_controller.h"
 #include "third_party/blink/renderer/core/paint/block_paint_invalidator.h"
@@ -69,6 +68,7 @@
 #include "third_party/blink/renderer/core/paint/paint_layer.h"
 #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
 #include "third_party/blink/renderer/core/style/computed_style.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/wtf/size_assertions.h"
 #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 
@@ -90,85 +90,26 @@ void LayoutBlock::Trace(Visitor* visitor) const {
   LayoutBox::Trace(visitor);
 }
 
-void LayoutBlock::WillBeDestroyed() {
+void LayoutBlock::WillBeDestroyed(const ComputedStyle* style) {
   NOT_DESTROYED();
 
   if (LocalFrame* frame = GetFrame()) {
     frame->Selection().LayoutBlockWillBeDestroyed(*this);
     frame->GetPage()->GetDragCaret().LayoutBlockWillBeDestroyed(*this);
   }
-
-  if (TextAutosizer* text_autosizer = GetDocument().GetTextAutosizer())
-    text_autosizer->Destroy(this);
-
-  LayoutBox::WillBeDestroyed();
-}
-
-// Compute a local version of the "font size scale factor" used by SVG
-// <text>. Squared to avoid computing the square root. See
-// SVGLayoutSupport::CalculateScreenFontSizeScalingFactor().
-static double ComputeSquaredLocalFontSizeScalingFactor(
-    const gfx::Transform* transform) {
-  if (!transform)
-    return 1;
-  const auto affine = AffineTransform::FromTransform(*transform);
-  return affine.XScaleSquared() + affine.YScaleSquared();
+  LayoutBox::WillBeDestroyed(style);
 }
 
 void LayoutBlock::StyleDidChange(
     StyleDifference diff,
     const ComputedStyle* old_style,
+    const ComputedStyle& new_style,
     const StyleChangeContext& style_change_context) {
   NOT_DESTROYED();
-  // Computes old scaling factor before PaintLayer::UpdateTransform()
-  // updates Layer()->Transform().
-  double old_squared_scale = 1;
-  if (Layer() && diff.transform_changed && HasSVGTextDescendants()) {
-    old_squared_scale =
-        ComputeSquaredLocalFontSizeScalingFactor(Layer()->Transform());
-  }
 
-  LayoutBox::StyleDidChange(diff, old_style, style_change_context);
-
-  const ComputedStyle& new_style = StyleRef();
-
-  if (old_style && Parent()) {
-    if (old_style->GetPosition() != new_style.GetPosition() &&
-        new_style.GetPosition() != EPosition::kStatic) {
-      // In LayoutObject::styleWillChange() we already removed ourself from our
-      // old containing block's positioned descendant list, and we will be
-      // inserted to the new containing block's list during layout. However the
-      // positioned descendant layout logic assumes layout objects to obey
-      // parent-child order in the list. Remove our descendants here so they
-      // will be re-inserted after us.
-      if (LayoutBlock* cb = ContainingBlock()) {
-        cb->RemovePositionedObjects(this);
-      }
-    }
-  }
-
-  if (TextAutosizer* text_autosizer = GetDocument().GetTextAutosizer())
-    text_autosizer->Record(this);
+  LayoutBox::StyleDidChange(diff, old_style, new_style, style_change_context);
 
   PropagateStyleToAnonymousChildren();
-
-  if (diff.transform_changed && HasSVGTextDescendants()) {
-    const double new_squared_scale = ComputeSquaredLocalFontSizeScalingFactor(
-        Layer() ? Layer()->Transform() : nullptr);
-    // Compare local scale before and after.
-    if (old_squared_scale != new_squared_scale) {
-      bool stacking_context_changed =
-          old_style &&
-          (IsStackingContext(*old_style) != IsStackingContext(new_style));
-      for (LayoutBox* box : *View()->SvgTextDescendantsMap().at(this)) {
-        To<LayoutSVGText>(box)->SetNeedsTextMetricsUpdate();
-        if (GetNode() == GetDocument().documentElement() ||
-            stacking_context_changed) {
-          box->SetNeedsLayout(layout_invalidation_reason::kStyleChange);
-        }
-      }
-    }
-  }
 }
 
 bool LayoutBlock::RespectsCSSOverflow() const {
@@ -177,90 +118,57 @@ bool LayoutBlock::RespectsCSSOverflow() const {
   return GetNode() != GetDocument().ViewportDefiningElement();
 }
 
-void LayoutBlock::AddChildBeforeDescendant(LayoutObject* new_child,
-                                           LayoutObject* before_descendant) {
-  NOT_DESTROYED();
-  DCHECK(!IsLayoutBlockFlow());
-  DCHECK(!new_child->IsTablePart());
-  DCHECK_NE(before_descendant->Parent(), this);
-
-  LayoutObject* before_descendant_container = before_descendant->Parent();
-  while (before_descendant_container->Parent() != this) {
-    before_descendant_container = before_descendant_container->Parent();
-  }
-  DCHECK(before_descendant_container);
-
-  // We really can't go on if what we have found isn't anonymous. We're not
-  // supposed to use some random non-anonymous object and put the child there.
-  // That's a recipe for security issues.
-  CHECK(before_descendant_container->IsAnonymous());
-
-  // Insert the child into the anonymous block box instead of here.
-  if (new_child->IsInline() &&
-      before_descendant_container->IsAnonymousBlockFlow()) {
-    before_descendant_container->AddChild(new_child, before_descendant);
-    return;
-  }
-
-  LayoutObject* before_child =
-      SplitAnonymousBoxesAroundChild(before_descendant);
-
-  DCHECK_EQ(before_child->Parent(), this);
-  AddChild(new_child, before_child);
-}
-
 void LayoutBlock::AddChild(LayoutObject* new_child,
                            LayoutObject* before_child) {
   NOT_DESTROYED();
-  if (before_child && before_child->Parent() != this) {
-    AddChildBeforeDescendant(new_child, before_child);
-    return;
-  }
-
-  // Only LayoutBlockFlow should have inline children, and then we shouldn't be
-  // here.
+  DCHECK(!IsLayoutBlockFlow() || IsLayoutCustom());
   DCHECK(!ChildrenInline());
 
-  if (new_child->IsInline()) {
-    // If we're inserting an inline child but all of our children are blocks,
-    // then we have to make sure it is put into an anomyous block box. We try to
-    // use an existing anonymous box if possible, otherwise a new one is created
-    // and inserted into our list of children in the appropriate position.
-    LayoutObject* after_child =
-        before_child ? before_child->PreviousSibling() : LastChild();
+  const bool is_before_child_a_direct_child =
+      !before_child || before_child->Parent() == this;
 
-    if (after_child && after_child->IsAnonymousBlockFlow()) {
-      after_child->AddChild(new_child);
-      return;
+  // First check if this child is allowed to be a direct child of `this`.
+  if (CanBeDirectChild(*new_child)) {
+    // If `before_child` is not a direct child (it's wrapped in some anonymous
+    // objects), split these anonymous objects so that we can insert
+    // `new_child` between them.
+    if (!is_before_child_a_direct_child) {
+      before_child = SplitAnonymousBoxesAroundChild(before_child);
+      DCHECK_EQ(before_child->Parent(), this);
     }
-
-    // No suitable existing anonymous box - create a new one.
-    LayoutBlock* new_box = CreateAnonymousBlock();
-    LayoutBox::AddChild(new_box, before_child);
-    new_box->AddChild(new_child);
+    LayoutBox::AddChild(new_child, before_child);
     return;
   }
 
-  LayoutBox::AddChild(new_child, before_child);
-}
+  // We are inserting a child which isn't allowed to be a direct child of
+  // `this`.
 
-void LayoutBlock::RemoveLeftoverAnonymousBlock(LayoutBlock* child) {
-  NOT_DESTROYED();
-  DCHECK(child->IsAnonymousBlockFlow());
-  DCHECK(!child->ChildrenInline());
-  DCHECK_EQ(child->Parent(), this);
+  if (!is_before_child_a_direct_child) {
+    // If `before_child` is not a direct child, find the anonymous wrapper
+    // which is a direct child of `this`, and insert `new_child`.
+    LayoutObject* before_child_container = before_child->Parent();
+    while (before_child_container->Parent() != this) {
+      before_child_container = before_child_container->Parent();
+    }
+    CHECK(before_child_container->IsAnonymous());
+    before_child_container->AddChild(new_child, before_child);
+    return;
+  }
 
-  // Promote all the leftover anonymous block's children (to become children of
-  // this block instead). We still want to keep the leftover block in the tree
-  // for a moment, for notification purposes done further below (grids).
-  child->MoveAllChildrenTo(this, child->NextSibling());
+  // We have to insert `new_child` within an anonymous wrapper. `before_child`
+  // is a direct child - so check if the object before it is anonymous, if so
+  // insert `new_child` within that wrapper.
+  LayoutObject* after_child =
+      before_child ? before_child->PreviousSibling() : LastChild();
+  if (after_child && after_child->IsAnonymous()) {
+    after_child->AddChild(new_child);
+    return;
+  }
 
-  // Now remove the leftover anonymous block from the tree, and destroy it.
-  // We'll rip it out manually from the tree before destroying it, because we
-  // don't want to trigger any tree adjustments with regards to anonymous blocks
-  // (or any other kind of undesired chain-reaction).
-  Children()->RemoveChildNode(this, child, false);
-  child->Destroy();
+  // We didn't find a suitable anonymous wrapper, create a new one.
+  LayoutBlock* anonymous = CreateAnonymousChild();
+  LayoutBox::AddChild(anonymous, before_child);
+  anonymous->AddChild(new_child);
 }
 
 void LayoutBlock::Paint(const PaintInfo& paint_info) const {
@@ -279,7 +187,6 @@ void LayoutBlock::Paint(const PaintInfo& paint_info) const {
 
   // Avoid painting dirty objects because descendants maybe already destroyed.
   if (NeedsLayout() && !ChildLayoutBlockedByDisplayLock()) [[unlikely]] {
-    DumpForBug478682594();
     DUMP_WILL_BE_NOTREACHED();
     return;
   }
@@ -305,16 +212,17 @@ void LayoutBlock::ImageChanged(WrappedImagePtr image,
   NOT_DESTROYED();
   LayoutBox::ImageChanged(image, defer);
 
-  if (!StyleRef().HasPseudoElementStyle(kPseudoIdFirstLine))
+  if (!Style().HasPseudoElementStyle(kPseudoIdFirstLine)) {
     return;
+  }
 
   const auto* first_line_style =
-      StyleRef().GetCachedPseudoElementStyle(kPseudoIdFirstLine);
+      Style().GetCachedPseudoElementStyle(kPseudoIdFirstLine);
   if (!first_line_style)
     return;
   if (auto* first_line_container = NearestInnerBlockWithFirstLine()) {
     for (const auto* layer = &first_line_style->BackgroundLayers(); layer;
-         layer = layer->Next()) {
+         layer = layer->NextForUsedValue()) {
       if (layer->GetImage() && image == layer->GetImage()->Data()) {
         first_line_container->SetShouldDoFullPaintInvalidationForFirstLine();
         break;
@@ -323,82 +231,9 @@ void LayoutBlock::ImageChanged(WrappedImagePtr image,
   }
 }
 
-void LayoutBlock::RemovePositionedObjects(LayoutObject* stay_within) {
-  NOT_DESTROYED();
-
-  auto ProcessPositionedObjectRemoval = [&](LayoutObject* positioned_object) {
-    if (stay_within && (!positioned_object->IsDescendantOf(stay_within) ||
-                        stay_within == positioned_object)) {
-      return false;
-    }
-
-    positioned_object->SetChildNeedsLayout(kMarkOnlyThis);
-
-    // It is parent blocks job to add positioned child to positioned objects
-    // list of its containing block.
-    // Parent layout needs to be invalidated to ensure this happens.
-    positioned_object->MarkParentForSpannerOrOutOfFlowPositionedChange();
-    return true;
-  };
-
-  bool has_positioned_children_in_fragment_tree = false;
-
-  // PositionedObjects() is populated in legacy, and in NG when inside a
-  // fragmentation context root. But in other NG cases it's empty as an
-  // optimization, since we can just look at the children in the fragment tree.
-  for (const PhysicalBoxFragment& fragment : PhysicalFragments()) {
-    if (!fragment.HasOutOfFlowFragmentChild()) {
-      continue;
-    }
-    for (const PhysicalFragmentLink& fragment_child : fragment.Children()) {
-      if (!fragment_child->IsOutOfFlowPositioned()) {
-        continue;
-      }
-      if (LayoutObject* child = fragment_child->GetMutableLayoutObject()) {
-        if (ProcessPositionedObjectRemoval(child)) {
-          has_positioned_children_in_fragment_tree = true;
-        }
-      }
-    }
-  }
-
-  // Invalidate the nearest OOF container to ensure it is marked for layout.
-  // Fixed containing blocks are always absolute containing blocks too,
-  // so we only need to look for absolute containing blocks.
-  if (has_positioned_children_in_fragment_tree) {
-    if (LayoutBlock* containing_block = ContainingBlockForAbsolutePosition())
-      containing_block->SetChildNeedsLayout(kMarkContainerChain);
-  }
-}
-
-void LayoutBlock::AddSvgTextDescendant(LayoutSVGText& svg_text) {
-  NOT_DESTROYED();
-  auto result = View()->SvgTextDescendantsMap().insert(this, nullptr);
-  if (result.is_new_entry) {
-    result.stored_value->value =
-        MakeGarbageCollected<GCedHeapHashSet<Member<LayoutSVGText>>>();
-  }
-  result.stored_value->value->insert(&svg_text);
-  SetHasSVGTextDescendants(true);
-}
-
-void LayoutBlock::RemoveSvgTextDescendant(LayoutSVGText& svg_text) {
-  NOT_DESTROYED();
-  auto& map = View()->SvgTextDescendantsMap();
-  auto it = map.find(this);
-  if (it == map.end())
-    return;
-  GCedHeapHashSet<Member<LayoutSVGText>>& descendants = *it->value;
-  descendants.erase(&svg_text);
-  if (descendants.empty()) {
-    map.erase(this);
-    SetHasSVGTextDescendants(false);
-  }
-}
-
 LayoutUnit LayoutBlock::TextIndentOffset() const {
   NOT_DESTROYED();
-  const ComputedStyle& style = StyleRef();
+  const ComputedStyle& style = Style();
   const Length& length = style.TextIndent();
   if (length.IsZero() || style.IsTextIndentHanging()) {
     return LayoutUnit();
@@ -435,23 +270,70 @@ bool LayoutBlock::NodeAtPoint(HitTestResult& result,
   return false;
 }
 
+namespace {
+
+// Returns true if the editability of |box| differs from that of its closest
+// ancestor that has a node, i.e. |box| is an editing boundary.
+bool IsEditingBoundary(const LayoutBox& box) {
+  const Node* node = box.NonPseudoNode();
+  if (!node) {
+    return false;
+  }
+  const LayoutObject* parent = box.Parent();
+  if (!parent) {
+    return false;
+  }
+  const Node* parent_node = parent->GeneratingNode();
+  if (!parent_node) {
+    return false;
+  }
+  return IsEditable(*node) != IsEditable(*parent_node);
+}
+
+}  // namespace
+
 PositionWithAffinity LayoutBlock::PositionForPointIfOutsideAtomicInlineLevel(
     const PhysicalOffset& point) const {
   NOT_DESTROYED();
   DCHECK(IsInline());
   LogicalOffset logical_offset =
-      WritingModeConverter({StyleRef().GetWritingMode(), ResolvedDirection()},
+      WritingModeConverter({Style().GetWritingMode(), ResolvedDirection()},
                            StitchedSize())
           .ToLogical(point, PhysicalSize());
-  if (logical_offset.inline_offset < 0)
-    return FirstPositionInOrBeforeThis();
-  if (logical_offset.inline_offset >= LogicalWidth())
-    return LastPositionInOrAfterThis();
-  if (logical_offset.block_offset < 0)
-    return FirstPositionInOrBeforeThis();
-  if (logical_offset.block_offset >= LogicalHeight())
-    return LastPositionInOrAfterThis();
-  return PositionWithAffinity();
+
+  // Which side did |point| miss on? The inline direction takes precedence over
+  // the block direction.
+  bool before;
+  if (logical_offset.inline_offset < 0) {
+    before = true;
+  } else if (logical_offset.inline_offset >= LogicalWidth()) {
+    before = false;
+  } else if (logical_offset.block_offset < 0) {
+    before = true;
+  } else if (logical_offset.block_offset >= LogicalHeight()) {
+    before = false;
+  } else {
+    // |point| is inside; let the caller resolve the position normally.
+    return PositionWithAffinity();
+  }
+
+  // At an editing boundary the position must stay outside, or clicking next to
+  // <div contenteditable style="display:inline-block"> pulls focus into it; the
+  // LayoutObject position helpers all resolve back inside, so anchor on the
+  // parent instead.
+  if (IsEditingBoundary(*this) &&
+      RuntimeEnabledFeatures::CaretOutsideEditableAtomicInlineEnabled()) {
+    const Node* node = NonPseudoNode();
+    DCHECK(node);
+    const Position position =
+        before ? Position::BeforeNode(*node) : Position::AfterNode(*node);
+    // Re-anchor onto the parent; this box itself is the editing boundary.
+    const Position position_in_parent = position.ToOffsetInAnchor();
+    if (position_in_parent.IsNotNull()) {
+      return PositionWithAffinity(position_in_parent);
+    }
+  }
+  return before ? FirstPositionInOrBeforeThis() : LastPositionInOrAfterThis();
 }
 
 PositionWithAffinity LayoutBlock::PositionForPoint(
@@ -482,27 +364,7 @@ bool LayoutBlock::HasLineIfEmpty() const {
     if (IsRootEditableElement(*GetNode()))
       return true;
   }
-  return FirstLineStyleRef().HasLineIfEmpty();
-}
-
-// This function should return the distance from the block-start, not from
-// the line-over.
-std::optional<LayoutUnit> LayoutBlock::BaselineForEmptyLine() const {
-  NOT_DESTROYED();
-  const ComputedStyle* style = FirstLineStyle();
-  const SimpleFontData* font_data = style->GetFont()->PrimaryFont();
-  if (!font_data)
-    return std::nullopt;
-  const auto& font_metrics = font_data->GetFontMetrics();
-  const auto baseline_type = style->GetFontBaseline();
-  const LayoutUnit line_height = style->ComputedLineHeightAsFixed();
-  int ascent_or_descent = IsFlippedLinesWritingMode(style->GetWritingMode())
-                              ? font_metrics.Descent(baseline_type)
-                              : font_metrics.Ascent(baseline_type);
-  return LayoutUnit((ascent_or_descent +
-                     (line_height - font_metrics.Height()) / 2 +
-                     BorderAndPaddingBlockStart())
-                        .ToInt());
+  return FirstLineStyle().HasLineIfEmpty();
 }
 
 const LayoutBlock* LayoutBlock::FirstLineStyleParentBlock() const {
@@ -518,8 +380,9 @@ const LayoutBlock* LayoutBlock::FirstLineStyleParentBlock() const {
     return nullptr;
 
   LayoutObject* parent_block = first_line_block->Parent();
-  if (!parent_block || !parent_block->BehavesLikeBlockContainer())
+  if (!parent_block || !parent_block->CanHaveFirstLineOrLetter()) {
     return nullptr;
+  }
 
   const LayoutBlock* parent_layout_block = To<LayoutBlock>(parent_block);
 
@@ -527,8 +390,7 @@ const LayoutBlock* LayoutBlock::FirstLineStyleParentBlock() const {
   // ::first-line style from our ancestors.
   const LayoutObject* first_child = parent_layout_block->FirstChild();
   while (first_child->IsFloatingOrOutOfFlowPositioned() ||
-         (RuntimeEnabledFeatures::FirstLineOnListItemEnabled() &&
-          first_child->IsListMarker())) {
+         first_child->IsListMarker()) {
     first_child = first_child->NextSibling();
   }
   if (first_child != first_line_block)
@@ -568,7 +430,7 @@ PhysicalRect LayoutBlock::LocalCaretRect(int caret_offset,
     return LayoutBox::LocalCaretRect(caret_offset, caret_shape);
   }
 
-  const ComputedStyle& style = StyleRef();
+  const ComputedStyle& style = Style();
   const bool is_horizontal = style.IsHorizontalWritingMode();
 
   PhysicalSize stitched_size = StitchedSize();
@@ -599,18 +461,18 @@ void LayoutBlock::AddOutlineRects(OutlineRectCollector& collector,
   }
 
   if (ShouldIncludeBlockInkOverflow(include_block_overflows) &&
-      !HasNonVisibleOverflow() && !HasControlClip()) {
+      !HasNonVisibleOverflow()) {
     AddOutlineRectsForNormalChildren(collector, additional_offset,
                                      include_block_overflows);
   }
   if (info)
-    *info = OutlineInfo::GetFromStyle(StyleRef());
+    *info = OutlineInfo::GetFromStyle(Style());
 }
 
 LayoutBox* LayoutBlock::CreateAnonymousBoxWithSameTypeAs(
     const LayoutObject* parent) const {
   NOT_DESTROYED();
-  return CreateAnonymousWithParentAndDisplay(parent, StyleRef().Display());
+  return CreateAnonymousWithParentAndDisplay(parent, Style().Display());
 }
 
 const char* LayoutBlock::GetName() const {
@@ -650,11 +512,10 @@ LayoutBlock* LayoutBlock::CreateAnonymousWithParentAndDisplay(
   ComputedStyleBuilder new_style_builder =
       parent->GetDocument()
           .GetStyleResolver()
-          .CreateAnonymousStyleBuilderWithDisplay(parent->StyleRef(),
-                                                  new_display);
+          .CreateAnonymousStyleBuilderWithDisplay(parent->Style(), new_display);
 
   parent->UpdateAnonymousChildStyle(nullptr, new_style_builder);
-  const ComputedStyle* new_style = new_style_builder.TakeStyle();
+  const ComputedStyle& new_style = *new_style_builder.TakeStyle();
 
   LayoutBlock* layout_block;
   if (new_display == EDisplay::kFlex) {
@@ -670,30 +531,9 @@ LayoutBlock* LayoutBlock::CreateAnonymousWithParentAndDisplay(
            new_display == EDisplay::kFlowRoot);
     layout_block = MakeGarbageCollected<LayoutBlockFlow>(nullptr);
   }
-  layout_block->SetDocumentForAnonymous(&parent->GetDocument());
+  layout_block->SetDocumentForAnonymous(parent->GetDocument());
   layout_block->SetStyle(new_style);
   return layout_block;
-}
-
-RecalcScrollableOverflowResult LayoutBlock::RecalcScrollableOverflow() {
-  NOT_DESTROYED();
-  DCHECK(!DisableLayoutSideEffectsScope::IsDisabled());
-  return RecalcScrollableOverflowNG();
-}
-
-void LayoutBlock::RecalcVisualOverflow() {
-  NOT_DESTROYED();
-  if (!PhysicalFragmentCount()) {
-    ClearVisualOverflow();
-    return;
-  }
-
-  DCHECK(CanUseFragmentsForVisualOverflow());
-  DCHECK(!DisplayLockUtilities::LockedAncestorPreventingPrePaint(*this));
-  for (const PhysicalBoxFragment& fragment : PhysicalFragments()) {
-    DCHECK(fragment.CanUseFragmentsForInkOverflow());
-    fragment.GetMutableForPainting().RecalcInkOverflow();
-  }
 }
 
 }  // namespace blink

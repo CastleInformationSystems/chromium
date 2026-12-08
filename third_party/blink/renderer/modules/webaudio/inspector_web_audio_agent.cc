@@ -19,13 +19,13 @@ namespace blink {
 
 namespace {
 
-String GetContextTypeEnum(BaseAudioContext* context) {
+const char* GetContextTypeEnum(BaseAudioContext* context) {
   return context->HasRealtimeConstraint()
       ? protocol::WebAudio::ContextTypeEnum::Realtime
       : protocol::WebAudio::ContextTypeEnum::Offline;
 }
 
-String GetContextStateEnum(BaseAudioContext* context) {
+const char* GetContextStateEnum(BaseAudioContext* context) {
   switch (context->ContextState()) {
     case V8AudioContextState::Enum::kSuspended:
       return protocol::WebAudio::ContextStateEnum::Suspended;
@@ -42,7 +42,7 @@ String GetContextStateEnum(BaseAudioContext* context) {
 // Strips "Node" from the node name string. For example, "GainNode" will return
 // "Gain".
 String StripNodeSuffix(const String& nodeName) {
-  return nodeName.ends_with("Node") ? nodeName.Left(nodeName.length() - 4)
+  return nodeName.ends_with("Node") ? nodeName.substr(0, nodeName.length() - 4)
                                     : "Unknown";
 }
 
@@ -244,6 +244,7 @@ InspectorWebAudioAgent::BuildProtocolContext(BaseAudioContext* context) {
       .setCallbackBufferSize(context->CallbackBufferSize())
       .setMaxOutputChannelCount(context->MaxChannelCount())
       .setSampleRate(context->sampleRate())
+      .setRenderQuantumSize(context->renderQuantumSize())
       .build();
 }
 

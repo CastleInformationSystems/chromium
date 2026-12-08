@@ -125,13 +125,15 @@ class LauncherNudgeControllerTest : public AshTestBase {
     AshTestBase::TearDown();
   }
 
-  // Advances the mock clock in the task environment and wait until it is idle.
+  // Advances the mock clock in the task environment and runs ready work.
   // Note that AdvanceClock is used here instead of FastForwardBy because
   // `delay` used in test cases are too long for FastForwardBy to process and
   // will cause timeout running the tests.
   void AdvanceClock(base::TimeDelta delay) {
     task_environment()->AdvanceClock(delay);
-    task_environment()->RunUntilIdle();
+    // Run timers that became due at the advanced mock time without moving past
+    // the long nudge intervals used by callers.
+    task_environment()->FastForwardBy(base::TimeDelta());
   }
 
   int GetNudgeShownCount() {
@@ -167,14 +169,14 @@ TEST_F(LauncherNudgeControllerTest, DisableNudgeForGuestSession) {
 TEST_F(LauncherNudgeControllerTest, NoNudgeWhenSkippedByCommandLineFlag) {
   // Unit tests run with a scoped command line, so directly set the flag.
   base::CommandLine::ForCurrentProcess()->AppendSwitch(switches::kAshNoNudges);
-  SimulateUserLogin({"user@gmail.com"});
+  SimulateUserLogin(AccountId::FromUserEmail("user@gmail.com"));
   EXPECT_FALSE(nudge_controller_->IsRecheckTimerRunningForTesting());
   EXPECT_EQ(0, GetNudgeShownCount());
 }
 
 TEST_F(LauncherNudgeControllerTest, DisableNudgeForExistingUser) {
   // Simulate a existing user logging in.
-  SimulateUserLogin({"user@gmail.com"});
+  SimulateUserLogin(AccountId::FromUserEmail("user@gmail.com"));
   ASSERT_FALSE(Shell::Get()->session_controller()->IsUserFirstLogin());
 
   // Do not show the nudge to an existing user.
@@ -324,7 +326,7 @@ TEST_F(LauncherNudgeControllerTest,
   ClearLogin();
 
   // Log in again.
-  SimulateUserLogin({"user@gmail.com"});
+  SimulateUserLogin(AccountId::FromUserEmail("user@gmail.com"));
   AdvanceClock(small_delta);
 
   // Even if the nudge interval has passed since the first log in, the nudge has

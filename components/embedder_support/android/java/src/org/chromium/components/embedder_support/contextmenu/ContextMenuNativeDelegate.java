@@ -69,4 +69,16 @@ public interface ContextMenuNativeDelegate {
      *     request exiting.
      */
     void setPictureInPicture(boolean enterPip);
+
+    /** Copies the current video frame to the clipboard. */
+    void copyVideoFrame();
+
+    /** Download the current video frame to the device. */
+    void downloadVideoFrame();
+
+    /**
+     * Instructs the initiating document to "show interest" in the Element that the context menu was
+     * triggered on.
+     */
+    void showInterestInElement();
 }

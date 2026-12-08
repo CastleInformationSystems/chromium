@@ -25,6 +25,13 @@ MathMLElement::MathMLElement(const QualifiedName& tagName,
 
 MathMLElement::~MathMLElement() {}
 
+Node::InsertionNotificationRequest MathMLElement::InsertedInto(
+    ContainerNode& root_parent) {
+  Element::InsertedInto(root_parent);
+  HideNonce();
+  return kInsertionDone;
+}
+
 static inline bool IsValidDirAttribute(const AtomicString& value) {
   return EqualIgnoringAsciiCase(value, "ltr") ||
          EqualIgnoringAsciiCase(value, "rtl");
@@ -120,12 +127,18 @@ void MathMLElement::CollectStyleForPresentationAttribute(
 }
 
 void MathMLElement::ParseAttribute(const AttributeModificationParams& param) {
+  // MathMLElement, HTMLElement and SVGElement handle "nonce" the same way.
+  if (param.name == html_names::kNonceAttr) {
+    if (param.new_value != g_empty_atom) {
+      setNonce(param.new_value);
+    }
+  }
+
   const AtomicString& event_name =
       HTMLElement::EventNameForAttributeName(param.name);
   if (!event_name.IsNull()) {
-    SetAttributeEventListener(
-        event_name, JSEventHandlerForContentAttribute::Create(
-                        GetExecutionContext(), param.name, param.new_value));
+    SetElementAttributeEventListenerFromScriptBody(
+        event_name, param.name, param.new_value, param.reason);
     return;
   }
 
@@ -156,8 +169,7 @@ const CSSPrimitiveValue* MathMLElement::ParseMathLength(
   // specified.
   CSSParserLocalContext local_context(
       CSSPropertyName(AtomicString(attr_name.ToString())),
-      CSSPropertyID::kInvalid,
-      /*custom_function_name=*/g_null_atom);
+      CSSPropertyID::kInvalid);
   const CSSPrimitiveValue* parsed_value = CSSParser::ParseLengthPercentage(
       value,
       StrictCSSParserContext(GetExecutionContext()->GetSecureContextMode()),

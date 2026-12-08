@@ -111,6 +111,7 @@ source_set("base") {
     "url_loader_factory_provider.cc",
     "url_loader_factory_provider.h",
   ]
+  public_deps = [ "//base" ]
   deps = [
     ":branding_header",
     ":client",
@@ -118,7 +119,6 @@ source_set("base") {
     ":installer_paths",
     ":version_header",
     "mojom/",
-    "//base",
     "//chrome/enterprise_companion/device_management_storage",
     "//chrome/enterprise_companion/proto",
     "//chrome/enterprise_companion/telemetry_logger",
@@ -172,6 +172,7 @@ source_set("base") {
       "//chrome/installer/util:work_item",
       "//third_party/boringssl",
     ]
+    libs = [ "wtsapi32.lib" ]
     if (icu_use_data_file) {
       defines = [ "ENTERPRISE_COMPANION_USE_ICU_DATA_FILE" ]
       deps += [ ":icu_file_checksum_header" ]
@@ -274,6 +275,8 @@ test("enterprise_companion_tests") {
 
   if (is_mac) {
     sources += [ "app/app_net_worker_unittest.cc" ]
+  } else if (is_win) {
+    sources += [ "ipc_security_win_unittest.cc" ]
   }
 }
 
@@ -372,7 +375,8 @@ static_library("installer_paths") {
 
   visibility = [
     ":*",
-    "//chrome/browser/ui:*",
+    "//chrome/browser:*",
+    "//chrome/browser/ui/webui/updater:*",
     "//chrome/updater:*",
   ]
 
@@ -397,7 +401,8 @@ static_library("constants_prod") {
   ]
   visibility = [
     ":*",
-    "//chrome/browser/ui:*",
+    "//chrome/browser:*",
+    "//chrome/browser/ui/webui/updater:*",
     "//chrome/enterprise_companion/mac:*",
     "//chrome/test:*",
     "//chrome/updater:*",
@@ -496,6 +501,7 @@ group("all") {
 
 if (is_mac && !is_component_build && enable_dsyms) {
   _symbols_sources = [ "$root_out_dir/$enterprise_companion_product_full_name.app/Contents/MacOS/$enterprise_companion_product_full_name" ]
+
   action("syms") {
     script = "//build/redirect_stdout.py"
     sources = _symbols_sources

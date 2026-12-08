@@ -4,10 +4,14 @@
 
 #include "media/base/channel_layout.h"
 
+#include <type_traits>
+
 #include "media/base/limits.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace media {
+
+static_assert(std::is_trivially_copyable_v<ChannelLayoutConfig>);
 
 TEST(ChannelLayoutTest, ChannelMaskToLayout_StandardLayouts) {
   // Test standard layouts.
@@ -56,7 +60,7 @@ TEST(ChannelLayoutTest, ChannelMaskToLayout_UnknownChannelsReturnDiscrete) {
                                 (1 << SIDE_RIGHT) | 1 << kUnknownSpeaker));
 }
 
-// Ensure the special case monst common constexpr value are valid
+// Ensure the special case most common constexpr value are valid
 TEST(ChannelLayoutTest, ChannelLayoutConfig_constexpr_constructors) {
   constexpr ChannelLayoutConfig empty = ChannelLayoutConfig();
   EXPECT_EQ(CHANNEL_LAYOUT_NONE, empty.channel_layout());
@@ -83,7 +87,7 @@ TEST(ChannelLayoutTest, ChannelLayoutConfig_Guess) {
   EXPECT_EQ(CHANNEL_LAYOUT_5_1, six_channels.channel_layout());
   EXPECT_EQ(6, six_channels.channels());
 
-  constexpr int kLargeChannelCount = kMaxConcurrentChannels + 1;
+  const int kLargeChannelCount = kMaxConcurrentChannels + 1;
   auto large_layout = ChannelLayoutConfig::Guess(kLargeChannelCount);
   EXPECT_EQ(CHANNEL_LAYOUT_DISCRETE, large_layout.channel_layout());
   EXPECT_EQ(kLargeChannelCount, large_layout.channels());
@@ -128,6 +132,10 @@ TEST(ChannelLayoutTest, ChannelLayoutConfig_basic_constructor) {
   auto bitstream_layout = ChannelLayoutConfig(CHANNEL_LAYOUT_BITSTREAM, 0);
   EXPECT_EQ(bitstream_layout.channel_layout(), CHANNEL_LAYOUT_BITSTREAM);
   EXPECT_EQ(0, bitstream_layout.channels());
+
+  auto downmix_layout = ChannelLayoutConfig(CHANNEL_LAYOUT_5_1_4_DOWNMIX, 6);
+  EXPECT_EQ(downmix_layout.channel_layout(), CHANNEL_LAYOUT_5_1_4_DOWNMIX);
+  EXPECT_EQ(6, downmix_layout.channels());
 }
 
 TEST(ChannelLayoutTest, ChannelLayoutConfig_FromLayout) {
@@ -142,7 +150,8 @@ TEST(ChannelLayoutTest, ChannelLayoutConfig_FromLayout) {
   EXPECT_EQ(CHANNEL_LAYOUT_QUAD, quad_layout.channel_layout());
   EXPECT_EQ(4, quad_layout.channels());
 
-  auto none_layout = ChannelLayoutConfig::FromLayout<CHANNEL_LAYOUT_NONE>();
+  constexpr auto none_layout =
+      ChannelLayoutConfig::FromLayout<CHANNEL_LAYOUT_NONE>();
   EXPECT_EQ(ChannelLayoutConfig(), none_layout);
 
   auto unsupported_layout =
@@ -154,6 +163,11 @@ TEST(ChannelLayoutTest, ChannelLayoutConfig_FromLayout) {
       ChannelLayoutConfig::FromLayout<CHANNEL_LAYOUT_BITSTREAM>();
   EXPECT_EQ(CHANNEL_LAYOUT_BITSTREAM, bitstream_layout.channel_layout());
   EXPECT_EQ(0, bitstream_layout.channels());
+
+  auto downmix_layout =
+      ChannelLayoutConfig::FromLayout<CHANNEL_LAYOUT_5_1_4_DOWNMIX>();
+  EXPECT_EQ(CHANNEL_LAYOUT_5_1_4_DOWNMIX, downmix_layout.channel_layout());
+  EXPECT_EQ(6, downmix_layout.channels());
 }
 
 TEST(ChannelLayoutTest, ChannelLayoutConfig_FromLayoutRuntime) {
@@ -181,6 +195,13 @@ TEST(ChannelLayoutTest, ChannelLayoutConfig_FromLayoutRuntime) {
   EXPECT_EQ(0, bitstream_layout.channels());
 }
 
+TEST(ChannelLayoutTest, GuessChannelLayout_HighChannelCount) {
+  EXPECT_EQ(CHANNEL_LAYOUT_DISCRETE, GuessChannelLayout(9));
+  EXPECT_EQ(CHANNEL_LAYOUT_5_1_4, GuessChannelLayout(10));
+  EXPECT_EQ(CHANNEL_LAYOUT_DISCRETE, GuessChannelLayout(11));
+  EXPECT_EQ(CHANNEL_LAYOUT_7_1_4, GuessChannelLayout(12));
+}
+
 #if GTEST_HAS_DEATH_TEST
 
 TEST(ChannelLayoutTest, ChannelLayoutConfig_death_tests) {
@@ -191,6 +212,8 @@ TEST(ChannelLayoutTest, ChannelLayoutConfig_death_tests) {
   EXPECT_DEATH(ChannelLayoutConfig(CHANNEL_LAYOUT_STEREO, 1), "");
 
   EXPECT_DEATH(ChannelLayoutConfig(CHANNEL_LAYOUT_BITSTREAM, 1), "");
+
+  EXPECT_DEATH(ChannelLayoutConfig(CHANNEL_LAYOUT_5_1_4_DOWNMIX, 3), "");
 }
 
 #endif  // GTEST_HAS_DEATH_TEST

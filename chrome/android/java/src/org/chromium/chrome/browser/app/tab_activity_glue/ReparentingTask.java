@@ -12,6 +12,7 @@ import android.os.Bundle;
 import android.provider.Browser;
 import android.text.TextUtils;
 
+import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.base.ContextUtils;
@@ -23,6 +24,7 @@ import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.app.tabmodel.AsyncTabParamsManagerSingleton;
 import org.chromium.chrome.browser.compositor.CompositorViewHolder;
+import org.chromium.chrome.browser.customtabs.PopupCreatorFactory;
 import org.chromium.chrome.browser.document.ChromeLauncherActivity;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabDelegateFactory;
@@ -109,7 +111,8 @@ public class ReparentingTask implements UserData {
         final WindowAndroid originalWindow = mTab.getWindowAndroidChecked();
         setupIntent(intent, finalizeCallback);
 
-        if (!PopupCreator.tryStartActivity(context, intent, startActivityOptions)) {
+        if (!PopupCreatorFactory.getInstance()
+                .tryStartActivity(context, intent, startActivityOptions)) {
             finishAsNoOp(originalWindow);
             return false;
         }
@@ -135,7 +138,7 @@ public class ReparentingTask implements UserData {
         if (TextUtils.isEmpty(intent.getDataString())) {
             intent.setData(Uri.parse(mTab.getUrl().getSpec()));
         }
-        if (mTab.isIncognito()) {
+        if (mTab.isIncognitoBranded()) {
             intent.putExtra(
                     Browser.EXTRA_APPLICATION_ID,
                     ContextUtils.getApplicationContext().getPackageName());
@@ -144,7 +147,7 @@ public class ReparentingTask implements UserData {
         IntentUtils.addTrustedIntentExtras(intent);
 
         // Add the tab to AsyncTabParamsManager before removing it from the current model to
-        // ensure the global count of tabs is correct. See https://crbug.com/611806.
+        // ensure the global count of tabs is correct. See https://crbug.com/40469243.
         IntentHandler.setTabId(intent, mTab.getId());
         IntentHandler.setPinnedState(intent, mTab.getIsPinned());
         AsyncTabParamsManagerSingleton.getInstance()
@@ -163,7 +166,7 @@ public class ReparentingTask implements UserData {
     public void detach() {
         // TODO(yusufo): We can't call tab.updateWindowAndroid that sets |mWindowAndroid| to null
         // because many code paths (including navigation) expect the tab to always be associated
-        // with an activity, and will crash. crbug.com/657007
+        // with an activity, and will crash. crbug.com/40489451
         WebContents webContents = mTab.getWebContents();
 
         // TODO(crbug.com/40067160): We shouldn't be detaching tabs with null WebContents as it can
@@ -213,7 +216,7 @@ public class ReparentingTask implements UserData {
         ReparentingTaskJni.get().attachTab(mTab.getWebContents());
     }
 
-    private void finishAsNoOp(WindowAndroid originalWindow) {
+    void finishAsNoOp(WindowAndroid originalWindow) {
         AsyncTabParamsManagerSingleton.getInstance().remove(mTab.getId());
         finish(
                 new Delegate() {
@@ -241,6 +244,6 @@ public class ReparentingTask implements UserData {
 
     @NativeMethods
     interface Natives {
-        void attachTab(WebContents webContents);
+        void attachTab(@JniType("content::WebContents*") WebContents webContents);
     }
 }

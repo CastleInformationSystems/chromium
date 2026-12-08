@@ -31,6 +31,16 @@ namespace media {
 
 namespace {
 
+perfetto::NamedTrack GetTracingTrack(
+    const DecoderSelector<DemuxerStream::VIDEO>* selector) {
+  return perfetto::NamedTrack::FromPointer("VideoDecoderSelector", selector);
+}
+
+perfetto::NamedTrack GetTracingTrack(
+    const DecoderSelector<DemuxerStream::AUDIO>* selector) {
+  return perfetto::NamedTrack::FromPointer("AudioDecoderSelector", selector);
+}
+
 constexpr char kSelectDecoderTrace[] = "DecoderSelector::SelectDecoder";
 
 enum class DecoderPriority {
@@ -78,7 +88,7 @@ DecoderSelector<StreamType>::DecoderSelector(
     bool enable_priority_based_selection)
     : task_runner_(std::move(task_runner)),
       create_decoders_cb_(std::move(create_decoders_cb)),
-      media_log_(media_log),
+      media_log_(MediaLog::CloneSafely(media_log)),
       enable_priority_based_selection_(enable_priority_based_selection) {
   DETACH_FROM_SEQUENCE(sequence_checker_);
 }
@@ -119,8 +129,7 @@ void DecoderSelector<StreamType>::SelectDecoderInternal(
   output_cb_ = std::move(output_cb);
   config_ = traits_->GetDecoderConfig(stream_);
 
-  TRACE_EVENT_BEGIN("media", kSelectDecoderTrace,
-                    perfetto::Track::FromPointer(this), "type",
+  TRACE_EVENT_BEGIN("media", kSelectDecoderTrace, GetTracingTrack(this), "type",
                     DemuxerStream::GetTypeName(StreamType), "config",
                     config_.AsHumanReadableString());
 
@@ -226,7 +235,7 @@ void DecoderSelector<StreamType>::GetAndInitializeNextDecoder() {
   TRACE_EVENT_BEGIN(
       "media",
       perfetto::StaticString(GetDecoderName(decoder_->GetDecoderType())),
-      perfetto::Track::FromPointer(this));
+      GetTracingTrack(this));
 
   DVLOG(2) << __func__ << ": initializing " << decoder_->GetDecoderType();
   const bool is_live = stream_->liveness() == StreamLiveness::kLive;
@@ -263,7 +272,14 @@ void DecoderSelector<StreamType>::OnDecoderInitializeDone(
     return;
   }
 
-  RunSelectDecoderCB(std::move(decoder_));
+  // Retain ownership of `decoder_` and `decrypting_demuxer_stream_` until the
+  // posted task runs. Moving them into the posted task would allow them to
+  // outlive `DecoderSelector` (and pipeline dependencies such as `CdmContext`
+  // or `DemuxerStream`) if `this` is destroyed before the task executes.
+  task_runner_->PostTask(
+      FROM_HERE,
+      base::BindOnce(&DecoderSelector<StreamType>::DeliverSelectedDecoder,
+                     weak_this_factory_.GetWeakPtr()));
 }
 
 template <DemuxerStream::Type StreamType>
@@ -271,11 +287,24 @@ void DecoderSelector<StreamType>::ReturnSelectionError(DecoderStatus error) {
   DVLOG(1) << __func__ << ": No decoder selected";
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK(!error.is_ok());
+  DCHECK(select_decoder_cb_);
 
+  // Cancel any pending initialization or delivery tasks before destroying
+  // `decoder_` and `decrypting_demuxer_stream_`.
+  weak_this_factory_.InvalidateWeakPtrs();
+
+  decoder_.reset();
+  if (stream_ == decrypting_demuxer_stream_.get()) {
+    stream_ = nullptr;
+  }
   decrypting_demuxer_stream_.reset();
   decoders_.clear();
   prefer_prepended_platform_decoder_ = false;
-  RunSelectDecoderCB(std::move(error));
+
+  EndSelectDecoderTrace("null", /*has_decrypting_demuxer_stream=*/false);
+  task_runner_->PostTask(
+      FROM_HERE, base::BindOnce(std::move(select_decoder_cb_),
+                                base::unexpected(std::move(error)), nullptr));
 }
 
 template <DemuxerStream::Type StreamType>
@@ -283,11 +312,10 @@ void DecoderSelector<StreamType>::InitializeDecryptingDemuxerStream() {
   DCHECK(decoders_.empty());
   DCHECK(config_.is_encrypted());
   DCHECK(cdm_context_);
-  TRACE_EVENT_BEGIN("media", "DecryptingDemuxerStream",
-                    perfetto::Track::FromPointer(this));
+  TRACE_EVENT_BEGIN("media", "DecryptingDemuxerStream", GetTracingTrack(this));
 
   decrypting_demuxer_stream_ = std::make_unique<DecryptingDemuxerStream>(
-      task_runner_, media_log_, waiting_cb_);
+      task_runner_, media_log_.get(), waiting_cb_);
 
   decrypting_demuxer_stream_->Initialize(
       stream_, cdm_context_,
@@ -324,25 +352,36 @@ void DecoderSelector<StreamType>::OnDecryptingDemuxerStreamInitializeDone(
 }
 
 template <DemuxerStream::Type StreamType>
-void DecoderSelector<StreamType>::RunSelectDecoderCB(
-    DecoderOrError decoder_or_error) {
+void DecoderSelector<StreamType>::DeliverSelectedDecoder() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK(select_decoder_cb_);
+  DCHECK(decoder_);
+
+  EndSelectDecoderTrace(GetDecoderName(decoder_->GetDecoderType()),
+                        !!decrypting_demuxer_stream_);
+
+  // Clear member state before running `select_decoder_cb_` in case it
+  // synchronously calls back into `this` (e.g. FinalizeDecoderSelection()) or
+  // destroys `this`.
+  auto select_decoder_cb = std::move(select_decoder_cb_);
+  auto decoder = std::move(decoder_);
+  auto decrypting_demuxer_stream = std::move(decrypting_demuxer_stream_);
+  std::move(select_decoder_cb)
+      .Run(std::move(decoder), std::move(decrypting_demuxer_stream));
+}
+
+template <DemuxerStream::Type StreamType>
+void DecoderSelector<StreamType>::EndSelectDecoderTrace(
+    const char* decoder_name,
+    bool has_decrypting_demuxer_stream) {
   TRACE_EVENT_END(
-      "media", perfetto::Track::FromPointer(this), "type",
+      "media", GetTracingTrack(this), "type",
       DemuxerStream::GetTypeName(StreamType), "decoder",
       base::StringPrintf(
-          "%s (%s)",
-          decoder_or_error.has_value()
-              ? GetDecoderName(decoder_or_error->GetDecoderType())
-              : "null",
-          decrypting_demuxer_stream_ ? "encrypted" : "unencrypted"));
+          "%s (%s)", decoder_name,
+          has_decrypting_demuxer_stream ? "encrypted" : "unencrypted"));
   TRACE_EVENT_END("media",
-                  /* kSelectDecoderTrace */ perfetto::Track::FromPointer(this));
-
-  task_runner_->PostTask(
-      FROM_HERE,
-      base::BindOnce(std::move(select_decoder_cb_), std::move(decoder_or_error),
-                     std::move(decrypting_demuxer_stream_)));
+                  /* kSelectDecoderTrace */ GetTracingTrack(this));
 }
 
 template <DemuxerStream::Type StreamType>

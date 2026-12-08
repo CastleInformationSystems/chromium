@@ -35,20 +35,21 @@ class WTF_EXPORT AtomicStringTable final {
 
   // Used by system initialization to preallocate enough storage for all of
   // the static strings.
-  void ReserveCapacity(unsigned size);
+  void ReserveCapacity(wtf_size_t size);
 
   // Inserting strings into the table. Note that the return value from adding
   // a UChar string may be an LChar string as the table will attempt to
   // convert the string to save memory if possible.
   String Add(StringImpl*);
   String Add(String&&);
+  String AddStaticLiteral(StringImpl*);
   String Add(base::span<const LChar> chars);
   String Add(base::span<const UChar> chars, AtomicStringUCharEncoding encoding);
   String Add(const StringView& string_view);
 
-  // Adding UTF8.
-  // Returns the null string if the characters contain invalid utf8 sequences.
-  String AddUTF8(base::span<const uint8_t> characters_span);
+  // Adding a UTF-8 string.
+  // Returns the null string if the characters contain invalid UTF-8 sequences.
+  String AddUtf8(base::span<const uint8_t> characters_span);
 
   // Returned as part of the WeakFind*() APIs below. Represents the result of
   // the non-creating lookup within the AtomicStringTable. See the WeakFind*()

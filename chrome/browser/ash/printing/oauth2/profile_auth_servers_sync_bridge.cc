@@ -69,7 +69,7 @@ std::unique_ptr<ProfileAuthServersSyncBridge>
 ProfileAuthServersSyncBridge::Create(
     Observer* observer,
     syncer::OnceDataTypeStoreFactory store_factory) {
-  DCHECK(observer);
+  CHECK(observer, base::NotFatalUntil::M160);
   return base::WrapUnique(new ProfileAuthServersSyncBridge(
       std::make_unique<syncer::ClientTagBasedDataTypeProcessor>(
           syncer::PRINTERS_AUTHORIZATION_SERVERS,
@@ -83,8 +83,8 @@ ProfileAuthServersSyncBridge::CreateForTesting(
     Observer* observer,
     std::unique_ptr<syncer::DataTypeLocalChangeProcessor> change_processor,
     syncer::OnceDataTypeStoreFactory store_factory) {
-  DCHECK(observer);
-  DCHECK(change_processor);
+  CHECK(observer, base::NotFatalUntil::M160);
+  CHECK(change_processor, base::NotFatalUntil::M160);
   return base::WrapUnique(new ProfileAuthServersSyncBridge(
       std::move(change_processor), std::move(store_factory), observer));
 }
@@ -93,9 +93,9 @@ ProfileAuthServersSyncBridge::~ProfileAuthServersSyncBridge() = default;
 
 void ProfileAuthServersSyncBridge::AddAuthorizationServer(
     const GURL& server_uri) {
-  DCHECK(initialization_completed_);
+  CHECK(initialization_completed_, base::NotFatalUntil::M160);
   const std::string key = server_uri.spec();
-  DCHECK(!key.empty());
+  CHECK(!key.empty(), base::NotFatalUntil::M160);
   servers_uris_.insert(key);
   auto batch = store_->CreateWriteBatch();
   batch->WriteData(key, ToSpecifics(key).SerializeAsString());
@@ -173,11 +173,6 @@ void ProfileAuthServersSyncBridge::OnReadAllMetadata(
   observer_->OnProfileAuthorizationServersInitialized();
 }
 
-std::unique_ptr<syncer::MetadataChangeList>
-ProfileAuthServersSyncBridge::CreateMetadataChangeList() {
-  return syncer::DataTypeStore::WriteBatch::CreateMetadataChangeList();
-}
-
 std::optional<syncer::ModelError>
 ProfileAuthServersSyncBridge::MergeFullSyncData(
     std::unique_ptr<syncer::MetadataChangeList> metadata_change_list,
@@ -187,13 +182,13 @@ ProfileAuthServersSyncBridge::MergeFullSyncData(
   std::set<std::string> unsynced_local_uris = servers_uris_;
   std::set<std::string> added_local_uris;
   std::unique_ptr<syncer::DataTypeStore::WriteBatch> batch =
-      store_->CreateWriteBatch();
+      store_->CreateWriteBatch(std::move(metadata_change_list));
 
   for (const std::unique_ptr<syncer::EntityChange>& change : entity_data) {
     const sync_pb::PrintersAuthorizationServerSpecifics& specifics =
         change->data().specifics.printers_authorization_server();
     const std::string& remote_uri = specifics.uri();
-    DCHECK_EQ(change->storage_key(), remote_uri);
+    CHECK_EQ(change->storage_key(), remote_uri, base::NotFatalUntil::M160);
     auto [unused, is_new] = servers_uris_.insert(remote_uri);
     if (is_new) {
       added_local_uris.insert(remote_uri);
@@ -206,11 +201,10 @@ ProfileAuthServersSyncBridge::MergeFullSyncData(
   // Send unmatched local URIs to the server.
   for (const std::string& uri : unsynced_local_uris) {
     change_processor()->Put(uri, ToEntityDataPtr(uri),
-                            metadata_change_list.get());
+                            batch->GetMetadataChangeList());
   }
 
   // Save new local URIs to the local store.
-  batch->TakeMetadataChangesFrom(std::move(metadata_change_list));
   store_->CommitWriteBatch(
       std::move(batch), base::BindOnce(&ProfileAuthServersSyncBridge::OnCommit,
                                        weak_ptr_factory_.GetWeakPtr()));
@@ -227,7 +221,7 @@ ProfileAuthServersSyncBridge::ApplyIncrementalSyncChanges(
   std::set<std::string> deleted_local_uris;
 
   std::unique_ptr<syncer::DataTypeStore::WriteBatch> batch =
-      store_->CreateWriteBatch();
+      store_->CreateWriteBatch(std::move(metadata_change_list));
   for (const std::unique_ptr<syncer::EntityChange>& change : entity_changes) {
     const std::string& uri = change->storage_key();
     if (change->type() == syncer::EntityChange::ACTION_DELETE) {
@@ -244,7 +238,6 @@ ProfileAuthServersSyncBridge::ApplyIncrementalSyncChanges(
       }
     }
   }
-  batch->TakeMetadataChangesFrom(std::move(metadata_change_list));
   store_->CommitWriteBatch(
       std::move(batch), base::BindOnce(&ProfileAuthServersSyncBridge::OnCommit,
                                        weak_ptr_factory_.GetWeakPtr()));
@@ -280,13 +273,23 @@ std::string ProfileAuthServersSyncBridge::GetClientTag(
 
 std::string ProfileAuthServersSyncBridge::GetStorageKey(
     const syncer::EntityData& entity_data) const {
-  DCHECK(entity_data.specifics.has_printers_authorization_server());
+  CHECK(entity_data.specifics.has_printers_authorization_server(),
+        base::NotFatalUntil::M160);
   return entity_data.specifics.printers_authorization_server().uri();
+}
+
+sync_pb::EntitySpecifics
+ProfileAuthServersSyncBridge::TrimAllSupportedFieldsFromRemoteSpecifics(
+    const sync_pb::EntitySpecifics& entity_specifics) const {
+  // Clears all fields by default to avoid the memory and I/O overhead of an
+  // additional copy of the data.
+  return sync_pb::EntitySpecifics();
 }
 
 bool ProfileAuthServersSyncBridge::IsEntityDataValid(
     const syncer::EntityData& entity_data) const {
-  DCHECK(entity_data.specifics.has_printers_authorization_server());
+  CHECK(entity_data.specifics.has_printers_authorization_server(),
+        base::NotFatalUntil::M160);
   return !entity_data.specifics.printers_authorization_server().uri().empty();
 }
 

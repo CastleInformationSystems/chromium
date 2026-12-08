@@ -63,6 +63,7 @@ static constexpr net::NetworkTrafficAnnotationTag kCertXmlTrafficAnnotation =
           "signs in Chrome profile."
         data: "None"
         destination: GOOGLE_OWNED_SERVICE
+        api_service_name: "securitydomain-pa.googleapis.com"
         last_reviewed: "2025-06-05"
         user_data {
           type: NONE
@@ -82,9 +83,8 @@ static constexpr net::NetworkTrafficAnnotationTag kCertXmlTrafficAnnotation =
           "This feature cannot be disabled in settings, but if user signs "
           "out of Chrome, this request would not be made."
         chrome_policy {
-          SigninAllowed {
-            policy_options {mode: MANDATORY}
-            SigninAllowed: false
+          BrowserSignin {
+            BrowserSignin: 0
           }
         }
       })");
@@ -141,8 +141,7 @@ class ListRecoveryKeyStoresRequest : public TrustedVaultConnection::Request {
             RecoveryKeyStoreURLFetchReasonForUMA::kListRecoveryKeyStores);
     GURL request_url(kListVaultsUrl);
     request_ = std::make_unique<TrustedVaultRequest>(
-        SecurityDomainId::kPasskeys, account_id_,
-        TrustedVaultRequest::HttpMethod::kGet,
+        account_id_, TrustedVaultRequest::HttpMethod::kGet,
         next_page_token ? net::AppendQueryParameter(request_url, "page_token",
                                                     *next_page_token)
                         : request_url,
@@ -335,9 +334,8 @@ RecoveryKeyStoreConnectionImpl::UpdateRecoveryKeyStore(
           &RecordRecoveryKeyStoreURLFetchResponse,
           RecoveryKeyStoreURLFetchReasonForUMA::kUpdateRecoveryKeyStore);
   auto request = std::make_unique<TrustedVaultRequest>(
-      SecurityDomainId::kPasskeys, account_info.account_id,
-      TrustedVaultRequest::HttpMethod::kPatch, GURL(kUpdateVaultUrl),
-      vault.SerializeAsString(),
+      account_info.account_id, TrustedVaultRequest::HttpMethod::kPatch,
+      GURL(kUpdateVaultUrl), vault.SerializeAsString(),
       /*max_retry_duration=*/base::Seconds(0), URLLoaderFactory(),
       access_token_fetcher_->Clone(), std::move(record_fetch_status_to_uma));
   request->FetchAccessTokenAndSendRequest(

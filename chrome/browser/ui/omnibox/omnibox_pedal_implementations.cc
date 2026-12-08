@@ -6,6 +6,7 @@
 
 #include "base/feature_list.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
@@ -14,7 +15,6 @@
 #include "components/omnibox/browser/actions/omnibox_pedal.h"
 #include "components/omnibox/browser/autocomplete_input.h"
 #include "components/omnibox/browser/autocomplete_provider_client.h"
-#include "components/omnibox/browser/buildflags.h"
 #include "components/omnibox/browser/omnibox_client.h"
 #include "components/omnibox/browser/vector_icons.h"
 #include "components/omnibox/common/omnibox_features.h"
@@ -24,6 +24,7 @@
 #include "components/strings/grit/components_strings.h"
 #include "components/sync/base/features.h"
 #include "components/vector_icons/vector_icons.h"
+#include "ui/base/ui_base_features.h"
 
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/device_info.h"
@@ -205,7 +206,8 @@ class OmniboxPedalUpdateCreditCard : public OmniboxPedal {
 
 class OmniboxPedalLaunchIncognito : public OmniboxPedal {
  public:
-  OmniboxPedalLaunchIncognito()
+  explicit OmniboxPedalLaunchIncognito(
+      OmniboxPedalOtrType otr_type = OmniboxPedalOtrType::kIncognito)
       : OmniboxPedal(
             OmniboxPedalId::LAUNCH_INCOGNITO,
 #if BUILDFLAG(IS_ANDROID)
@@ -215,10 +217,17 @@ class OmniboxPedalLaunchIncognito : public OmniboxPedal {
                 IDS_ANDROID_ACC_OMNIBOX_PEDAL_LAUNCH_INCOGNITO_SUFFIX,
                 IDS_ANDROID_ACC_OMNIBOX_PEDAL_LAUNCH_INCOGNITO),
 #else
-            LabelStrings(IDS_OMNIBOX_PEDAL_LAUNCH_INCOGNITO_HINT,
-                         IDS_OMNIBOX_PEDAL_LAUNCH_INCOGNITO_SUGGESTION_CONTENTS,
-                         IDS_ACC_OMNIBOX_PEDAL_LAUNCH_INCOGNITO_SUFFIX,
-                         IDS_ACC_OMNIBOX_PEDAL_LAUNCH_INCOGNITO),
+            otr_type == OmniboxPedalOtrType::kIsolated
+                ? LabelStrings(
+                      IDS_OMNIBOX_PEDAL_LAUNCH_ISOLATED_HINT,
+                      IDS_OMNIBOX_PEDAL_LAUNCH_ISOLATED_SUGGESTION_CONTENTS,
+                      IDS_ACC_OMNIBOX_PEDAL_LAUNCH_ISOLATED_SUFFIX,
+                      IDS_ACC_OMNIBOX_PEDAL_LAUNCH_ISOLATED)
+                : LabelStrings(
+                      IDS_OMNIBOX_PEDAL_LAUNCH_INCOGNITO_HINT,
+                      IDS_OMNIBOX_PEDAL_LAUNCH_INCOGNITO_SUGGESTION_CONTENTS,
+                      IDS_ACC_OMNIBOX_PEDAL_LAUNCH_INCOGNITO_SUFFIX,
+                      IDS_ACC_OMNIBOX_PEDAL_LAUNCH_INCOGNITO),
 #endif  // BUILDFLAG(IS_ANDROID)
         // Fake URL to distinguish matches.
             GURL("chrome://newtab?incognito=true")) {
@@ -325,7 +334,7 @@ class OmniboxPedalTranslate : public OmniboxPedal {
     // translate UI does not yet inform users with a clear helpful error message
     // when requesting translation for a page that doesn't support translation,
     // so this is a quick early-out to prevent bad message crashes.
-    // See: https://crbug.com/1131136
+    // See: https://crbug.com/40721236
     return !input.current_url().SchemeIs(
         client.GetEmbedderRepresentationOfAboutScheme());
   }
@@ -347,7 +356,8 @@ class OmniboxPedalUpdateChrome : public OmniboxPedal {
                          IDS_OMNIBOX_PEDAL_UPDATE_CHROME_SUGGESTION_CONTENTS,
                          IDS_ACC_OMNIBOX_PEDAL_UPDATE_CHROME_SUFFIX,
                          IDS_ACC_OMNIBOX_PEDAL_UPDATE_CHROME),
-            GURL("chrome://settings/help")) {}
+            GURL(base::StrCat(
+                {chrome::kChromeUISettingsURL, chrome::kHelpSubPage}))) {}
 
   std::vector<SynonymGroupSpec> SpecifySynonymGroups(
       bool locale_is_english) const override {
@@ -756,7 +766,7 @@ class OmniboxPedalCreateGoogleDoc : public OmniboxPedalAuthRequired {
                  "create?usp=chrome_actions")) {}
 
   const gfx::VectorIcon& GetVectorIcon() const override {
-    return omnibox::kDriveDocsIcon;
+    return omnibox::kDriveDocsCustomIcon;
   }
 
   std::vector<SynonymGroupSpec> SpecifySynonymGroups(
@@ -812,7 +822,7 @@ class OmniboxPedalCreateGoogleSheet : public OmniboxPedalAuthRequired {
                  "create?usp=chrome_actions")) {}
 
   const gfx::VectorIcon& GetVectorIcon() const override {
-    return omnibox::kDriveSheetsIcon;
+    return omnibox::kDriveSheetsCustomIcon;
   }
 
   std::vector<SynonymGroupSpec> SpecifySynonymGroups(
@@ -868,7 +878,7 @@ class OmniboxPedalCreateGoogleSlide : public OmniboxPedalAuthRequired {
                  "create?usp=chrome_actions")) {}
 
   const gfx::VectorIcon& GetVectorIcon() const override {
-    return omnibox::kDriveSlidesIcon;
+    return omnibox::kDriveSlidesCustomIcon;
   }
 
   std::vector<SynonymGroupSpec> SpecifySynonymGroups(
@@ -1095,7 +1105,7 @@ class OmniboxPedalCreateGoogleForm : public OmniboxPedalAuthRequired {
                  "create?usp=chrome_actions")) {}
 
   const gfx::VectorIcon& GetVectorIcon() const override {
-    return omnibox::kDriveFormsIcon;
+    return omnibox::kDriveFormsCustomIcon;
   }
 
   std::vector<SynonymGroupSpec> SpecifySynonymGroups(
@@ -1306,18 +1316,26 @@ class OmniboxPedalChangeGooglePassword : public OmniboxPedalAuthRequired {
 #if !BUILDFLAG(IS_ANDROID)
 class OmniboxPedalCloseIncognitoWindows : public OmniboxPedal {
  public:
-  OmniboxPedalCloseIncognitoWindows()
+  explicit OmniboxPedalCloseIncognitoWindows(
+      OmniboxPedalOtrType otr_type = OmniboxPedalOtrType::kIncognito)
       : OmniboxPedal(
             OmniboxPedalId::CLOSE_INCOGNITO_WINDOWS,
-            LabelStrings(
-                IDS_OMNIBOX_PEDAL_CLOSE_INCOGNITO_WINDOWS_HINT,
-                IDS_OMNIBOX_PEDAL_CLOSE_INCOGNITO_WINDOWS_SUGGESTION_CONTENTS,
-                IDS_ACC_OMNIBOX_PEDAL_CLOSE_INCOGNITO_WINDOWS_SUFFIX,
-                IDS_ACC_OMNIBOX_PEDAL_CLOSE_INCOGNITO_WINDOWS),
+            otr_type == OmniboxPedalOtrType::kIsolated
+                ? LabelStrings(
+                      IDS_OMNIBOX_PEDAL_CLOSE_ISOLATED_WINDOWS_HINT,
+                      IDS_OMNIBOX_PEDAL_CLOSE_ISOLATED_WINDOWS_SUGGESTION_CONTENTS,
+                      IDS_ACC_OMNIBOX_PEDAL_CLOSE_ISOLATED_WINDOWS_SUFFIX,
+                      IDS_ACC_OMNIBOX_PEDAL_CLOSE_ISOLATED_WINDOWS)
+                : LabelStrings(
+                      IDS_OMNIBOX_PEDAL_CLOSE_INCOGNITO_WINDOWS_HINT,
+                      IDS_OMNIBOX_PEDAL_CLOSE_INCOGNITO_WINDOWS_SUGGESTION_CONTENTS,
+                      IDS_ACC_OMNIBOX_PEDAL_CLOSE_INCOGNITO_WINDOWS_SUFFIX,
+                      IDS_ACC_OMNIBOX_PEDAL_CLOSE_INCOGNITO_WINDOWS),
             GURL()) {}
 
   const gfx::VectorIcon& GetVectorIcon() const override {
-    return omnibox::kIncognitoCr2023Icon;
+    return features::IsRoundedIconsEnabled() ? omnibox::kIncognitoIcon
+                                             : omnibox::kIncognitoCr2023OldIcon;
   }
 
   std::vector<SynonymGroupSpec> SpecifySynonymGroups(
@@ -1371,7 +1389,8 @@ class OmniboxPedalPlayChromeDinoGame : public OmniboxPedal {
 
 #if defined(SUPPORT_PEDALS_VECTOR_ICONS)
   const gfx::VectorIcon& GetVectorIcon() const override {
-    return omnibox::kDinoCr2023Icon;
+    return features::IsRoundedIconsEnabled() ? omnibox::kOfflineDinoIcon
+                                             : omnibox::kDinoCr2023OldIcon;
   }
 #endif
 
@@ -1705,7 +1724,8 @@ class OmniboxPedalManageChromeAccessibility : public OmniboxPedal {
                 IDS_OMNIBOX_PEDAL_MANAGE_CHROME_ACCESSIBILITY_SUGGESTION_CONTENTS,
                 IDS_ACC_OMNIBOX_PEDAL_MANAGE_CHROME_ACCESSIBILITY_SUFFIX,
                 IDS_ACC_OMNIBOX_PEDAL_MANAGE_CHROME_ACCESSIBILITY),
-            GURL("chrome://settings/accessibility")) {}
+            GURL(base::StrCat({chrome::kChromeUISettingsURL,
+                               chrome::kAccessibilitySubPage}))) {}
 
   std::vector<SynonymGroupSpec> SpecifySynonymGroups(
       bool locale_is_english) const override {
@@ -1800,7 +1820,8 @@ class OmniboxPedalCustomizeChromeFonts : public OmniboxPedal {
                 IDS_OMNIBOX_PEDAL_CUSTOMIZE_CHROME_FONTS_SUGGESTION_CONTENTS,
                 IDS_ACC_OMNIBOX_PEDAL_CUSTOMIZE_CHROME_FONTS_SUFFIX,
                 IDS_ACC_OMNIBOX_PEDAL_CUSTOMIZE_CHROME_FONTS),
-            GURL("chrome://settings/fonts")) {}
+            GURL(base::StrCat(
+                {chrome::kChromeUISettingsURL, chrome::kFontsSubPage}))) {}
 
   std::vector<SynonymGroupSpec> SpecifySynonymGroups(
       bool locale_is_english) const override {
@@ -1999,13 +2020,21 @@ class OmniboxPedalSetChromeAsDefaultBrowser : public OmniboxPedal {
 
 const gfx::VectorIcon& GetSharingHubVectorIcon() {
 #if BUILDFLAG(IS_MAC)
-  return omnibox::kShareMacChromeRefreshIcon;
+  return features::IsRoundedIconsEnabled()
+             ? omnibox::kIosShareIcon
+             : omnibox::kShareMacChromeRefreshOldIcon;
 #elif BUILDFLAG(IS_WIN)
-  return omnibox::kShareWinChromeRefreshIcon;
+  return features::IsRoundedIconsEnabled()
+             ? omnibox::kShareWindowsIcon
+             : omnibox::kShareWinChromeRefreshOldIcon;
 #elif BUILDFLAG(IS_LINUX)
-  return omnibox::kShareLinuxChromeRefreshIcon;
+  return features::IsRoundedIconsEnabled()
+             ? omnibox::kSendIcon
+             : omnibox::kShareLinuxChromeRefreshOldIcon;
 #else
-  return omnibox::kShareChromeRefreshIcon;
+  return features::IsRoundedIconsEnabled()
+             ? omnibox::kShareIcon
+             : omnibox::kShareChromeRefreshOldIcon;
 #endif
 }
 
@@ -2013,7 +2042,9 @@ const gfx::VectorIcon& GetSharingHubVectorIcon() {
 // instantiated so that realbox icon checks can detect missing icons for
 // pedals that may or may not be instantiated according to flag states.
 std::unordered_map<OmniboxPedalId, scoped_refptr<OmniboxPedal>>
-GetPedalImplementations(bool incognito, bool guest, bool testing) {
+GetPedalImplementations(OmniboxPedalProfileType profile_type,
+                        OmniboxPedalOtrType otr_type,
+                        bool testing) {
   std::unordered_map<OmniboxPedalId, scoped_refptr<OmniboxPedal>> pedals;
   const auto add = [&](OmniboxPedal* pedal) {
     const bool inserted =
@@ -2021,16 +2052,20 @@ GetPedalImplementations(bool incognito, bool guest, bool testing) {
             .insert(
                 std::make_pair(pedal->PedalId(), base::WrapRefCounted(pedal)))
             .second;
-    DCHECK(inserted);
+    CHECK(inserted, base::NotFatalUntil::M162);
   };
 
+  const bool otr =
+      profile_type == OmniboxPedalProfileType::kOtrWithRegularParent;
+  const bool guest = profile_type == OmniboxPedalProfileType::kGuest;
+
 #if BUILDFLAG(IS_ANDROID)
-  if (!incognito && !guest) {
+  if (!otr && !guest) {
     add(new OmniboxPedalClearBrowsingData(/*incognito=*/false));
   }
   add(new OmniboxPedalManagePasswords());
   add(new OmniboxPedalUpdateCreditCard());
-  add(new OmniboxPedalLaunchIncognito());
+  add(new OmniboxPedalLaunchIncognito(otr_type));
   if (!base::android::device_info::is_automotive()) {
     add(new OmniboxPedalRunChromeSafetyCheck());
   }
@@ -2043,11 +2078,11 @@ GetPedalImplementations(bool incognito, bool guest, bool testing) {
   // Clear Browsing Data functionality is disabled in guest mode, so
   // the pedal for accessing it should not be included.
   if (!guest) {
-    add(new OmniboxPedalClearBrowsingData(incognito));
+    add(new OmniboxPedalClearBrowsingData(otr));
   }
   add(new OmniboxPedalManagePasswords());
   add(new OmniboxPedalUpdateCreditCard());
-  add(new OmniboxPedalLaunchIncognito());
+  add(new OmniboxPedalLaunchIncognito(otr_type));
   add(new OmniboxPedalTranslate());
   add(new OmniboxPedalUpdateChrome());
   add(new OmniboxPedalRunChromeSafetyCheck());
@@ -2070,8 +2105,8 @@ GetPedalImplementations(bool incognito, bool guest, bool testing) {
     add(new OmniboxPedalChangeGooglePassword());
   }
 
-  if (incognito) {
-    add(new OmniboxPedalCloseIncognitoWindows());
+  if (otr) {
+    add(new OmniboxPedalCloseIncognitoWindows(otr_type));
   }
   add(new OmniboxPedalPlayChromeDinoGame());
   add(new OmniboxPedalFindMyPhone());

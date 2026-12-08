@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "base/check_op.h"
+#include "base/containers/span.h"
 #include "base/i18n/break_iterator.h"
 #include "base/notreached.h"
 #include "base/numerics/safe_conversions.h"
@@ -44,19 +45,17 @@ base::i18n::BreakIterator::BreakType ICUBreakTypeForBoundaryType(
 
 }  // namespace
 
-// line_breaks is a Misnomer. Blink provides the start offsets of each line
-// not the line breaks.
-// TODO(nektar): Rename line_breaks a11y attribute and variable references.
-size_t FindAccessibleTextBoundary(const std::u16string_view text,
-                                  const std::vector<int>& line_breaks,
+size_t FindAccessibleTextBoundary(std::u16string_view text,
+                                  base::span<const int> line_start_offsets,
                                   ax::mojom::TextBoundary boundary,
                                   size_t start_offset,
                                   ax::mojom::MoveDirection direction,
                                   ax::mojom::TextAffinity affinity) {
-  DCHECK_NE(boundary, ax::mojom::TextBoundary::kNone);
+  CHECK_NE(boundary, ax::mojom::TextBoundary::kNone, base::NotFatalUntil::M163);
   size_t text_size = text.size();
-  DCHECK_LE(start_offset, text_size);
-  DCHECK_NE(direction, ax::mojom::MoveDirection::kNone);
+  CHECK_LE(start_offset, text_size, base::NotFatalUntil::M163);
+  CHECK_NE(direction, ax::mojom::MoveDirection::kNone,
+           base::NotFatalUntil::M163);
 
   base::i18n::BreakIterator::BreakType break_type =
       ICUBreakTypeForBoundaryType(boundary);
@@ -71,25 +70,26 @@ size_t FindAccessibleTextBoundary(const std::u16string_view text,
 
   if (boundary == ax::mojom::TextBoundary::kLineStart) {
     if (direction == ax::mojom::MoveDirection::kForward) {
-      for (int line_break : line_breaks) {
-        size_t clamped_line_break =
-            static_cast<size_t>(std::max(0, line_break));
+      for (int line_start : line_start_offsets) {
+        size_t clamped_line_start =
+            static_cast<size_t>(std::max(0, line_start));
         if ((affinity == ax::mojom::TextAffinity::kDownstream &&
-             clamped_line_break > start_offset) ||
+             clamped_line_start > start_offset) ||
             (affinity == ax::mojom::TextAffinity::kUpstream &&
-             clamped_line_break >= start_offset)) {
-          return clamped_line_break;
+             clamped_line_start >= start_offset)) {
+          return clamped_line_start;
         }
       }
       return text_size;
     } else {
-      for (size_t j = line_breaks.size(); j != 0; --j) {
-        size_t line_break = line_breaks[j - 1] >= 0 ? line_breaks[j - 1] : 0;
+      for (size_t j = line_start_offsets.size(); j != 0; --j) {
+        size_t line_start =
+            line_start_offsets[j - 1] >= 0 ? line_start_offsets[j - 1] : 0;
         if ((affinity == ax::mojom::TextAffinity::kDownstream &&
-             line_break <= start_offset) ||
+             line_start <= start_offset) ||
             (affinity == ax::mojom::TextAffinity::kUpstream &&
-             line_break < start_offset)) {
-          return line_break;
+             line_start < start_offset)) {
+          return line_start;
         }
       }
       return 0;
@@ -125,7 +125,8 @@ size_t FindAccessibleTextBoundary(const std::u16string_view text,
         if (break_iter.IsStartOfWord(result)) {
           // If we are searching forward and we are still at the start offset,
           // we need to find the next word.
-          DCHECK_NE(direction, ax::mojom::MoveDirection::kNone);
+          CHECK_NE(direction, ax::mojom::MoveDirection::kNone,
+                   base::NotFatalUntil::M163);
           if (direction == ax::mojom::MoveDirection::kBackward ||
               result != start_offset)
             return result;
@@ -135,14 +136,16 @@ size_t FindAccessibleTextBoundary(const std::u16string_view text,
         if (break_iter.IsStartOfWord(result)) {
           // If we are searching forward and we are still at the start offset,
           // we need to find the next word.
-          DCHECK_NE(direction, ax::mojom::MoveDirection::kNone);
+          CHECK_NE(direction, ax::mojom::MoveDirection::kNone,
+                   base::NotFatalUntil::M163);
           if (direction == ax::mojom::MoveDirection::kBackward ||
               result != start_offset)
             return result;
         } else if (break_iter.IsEndOfWord(result)) {
           // If we are searching backward and we are still at the end offset, we
           // need to find the previous word.
-          DCHECK_NE(direction, ax::mojom::MoveDirection::kNone);
+          CHECK_NE(direction, ax::mojom::MoveDirection::kNone,
+                   base::NotFatalUntil::M163);
           if (direction == ax::mojom::MoveDirection::kForward ||
               result != start_offset)
             return result;

@@ -15,6 +15,7 @@
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/ash/accessibility/accessibility_manager.h"
+#include "device/bluetooth/public/cpp/bluetooth_address.h"
 #include "extensions/browser/extensions_browser_client.h"
 #endif
 
@@ -65,10 +66,11 @@ BrailleDisplayPrivateAPI::GetFactoryInstance() {
 
 void BrailleDisplayPrivateAPI::OnBrailleDisplayStateChanged(
     const DisplayState& display_state) {
-  std::unique_ptr<Event> event(
-      new Event(events::BRAILLE_DISPLAY_PRIVATE_ON_DISPLAY_STATE_CHANGED,
-                OnDisplayStateChanged::kEventName,
-                OnDisplayStateChanged::Create(display_state)));
+  auto event_args = base::MakeRefCounted<EventArgs>(
+      OnDisplayStateChanged::Create(display_state));
+  auto event = std::make_unique<Event>(
+      events::BRAILLE_DISPLAY_PRIVATE_ON_DISPLAY_STATE_CHANGED,
+      OnDisplayStateChanged::kEventName, std::move(event_args));
   event_delegate_->BroadcastEvent(std::move(event));
 }
 
@@ -77,9 +79,11 @@ void BrailleDisplayPrivateAPI::OnBrailleKeyEvent(const KeyEvent& key_event) {
   if (!IsProfileActive()) {
     return;
   }
-  std::unique_ptr<Event> event(
-      new Event(events::BRAILLE_DISPLAY_PRIVATE_ON_KEY_EVENT,
-                OnKeyEvent::kEventName, OnKeyEvent::Create(key_event)));
+  auto event_args =
+      base::MakeRefCounted<EventArgs>(OnKeyEvent::Create(key_event));
+  auto event =
+      std::make_unique<Event>(events::BRAILLE_DISPLAY_PRIVATE_ON_KEY_EVENT,
+                              OnKeyEvent::kEventName, std::move(event_args));
   event_delegate_->BroadcastEvent(std::move(event));
 }
 
@@ -149,7 +153,7 @@ BrailleDisplayPrivateGetDisplayStateFunction::Run() {
           base::BindOnce(
               &BrailleDisplayPrivateGetDisplayStateFunction::ReplyWithState,
               this));
-  DCHECK(did_post_task);
+  CHECK(did_post_task, base::NotFatalUntil::M161);
   return RespondLater();
 }
 
@@ -175,7 +179,7 @@ BrailleDisplayPrivateWriteDotsFunction::Run() {
                      this),
       base::BindOnce(&BrailleDisplayPrivateWriteDotsFunction::Respond, this,
                      NoArguments()));
-  DCHECK(did_post_task);
+  CHECK(did_post_task, base::NotFatalUntil::M161);
   return RespondLater();
 }
 
@@ -190,8 +194,14 @@ BrailleDisplayPrivateUpdateBluetoothBrailleDisplayAddressFunction::Run() {
   EXTENSION_FUNCTION_VALIDATE(args().size() >= 1);
   EXTENSION_FUNCTION_VALIDATE(args()[0].is_string());
   const std::string& address = args()[0].GetString();
+  // Validate that the address is a well-formed Bluetooth MAC address.
+  // CanonicalizeBluetoothAddress returns empty on invalid input.
+  std::string canonical = device::CanonicalizeBluetoothAddress(address);
+  if (canonical.empty()) {
+    return RespondNow(Error("Invalid Bluetooth address"));
+  }
   ash::AccessibilityManager::Get()->UpdateBluetoothBrailleDisplayAddress(
-      address);
+      canonical);
   return RespondNow(NoArguments());
 #else
   NOTREACHED();

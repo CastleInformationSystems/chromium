@@ -2,7 +2,38 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-//! FOR_RELASE: Docs
+//! This module defines the `MojomParse` trait, which allows a Rust type to be
+//! converted to/from the the Mojom binary format.
+//!
+//! It operates by providing the facilities to convert `Self` to and from a
+//! `MojomValue`, which is the type that's actually used by the parser. The
+//! trait has implementations for many builtin types; however, for structs it
+//! must be derived using a proc-macro defined in `parsing_attribute.rs`.
+//!
+//! This file also defines the `PrimitiveEnum` trait, which provides a way to
+//! implement `MojomParse` for enums whose variants don't carry any additional
+//! data (a C++-style enum). That trait is also derived via macro, and the
+//! derivation automatically provides `MojomParse` as well.
+//!
+//! # Typemapping
+//!
+//! This file contains direct definitions of `MojomParse` for primitive types;
+//! definitions for complex mojom-defined types are derived using
+//! `#[derive(MojomParse)]`. However, for user types, it's a little more
+//! complicated. At a high-level, we follow a two-step approach:
+//!
+//! 1. The message is parsed into the auto-generated Mojom struct (which
+//!    implements `MojomParse` via the derive macro).
+//! 2. The generated struct is then converted into the user's custom type using
+//!    standard `From` or `TryFrom` traits.
+//!
+//! This is done in the generated bindings code, via an implementation of
+//! `MojomParse<MojomTy> for UserTy` which calls `into()` internally.
+//!
+//! The traits are provided by the user in a separate file, which is compiled as
+//! a submodule of the generated bindings crate. This makes the implementations
+//! local to the generated crate, avoiding violations of the Rust orphan rule
+//! when custom types are in external crates.
 
 chromium::import! {
     "//mojo/public/rust/system";
@@ -10,28 +41,47 @@ chromium::import! {
 
 use crate::ast::*;
 use crate::pack::pack_mojom_type;
+use itertools::Itertools;
 use ordered_float::OrderedFloat;
 use std::collections::HashMap;
 
+use system::buffer::SharedBuffer;
+use system::data_pipe::{DataPipeConsumerHandle, DataPipeProducerHandle};
 use system::message_pipe::MessageEndpoint;
 use system::mojo_types::UntypedHandle;
 
 /// This trait allows a type to be serialized/deserialized into a Mojom message.
-pub trait MojomParse:
-    Into<MojomValue> + TryFrom<MojomValue, Error = anyhow::Error> + Sized + 'static
+///
+/// `impl MojomParse<MojomTy, _> for UserTy` can be read as "We can
+/// (de)serialize `UserTy` by converting it to `MojomTy`, and using `MojomTy`'s
+/// implementation of `MojomParse`.
+///
+/// In other words, the `WireAs` parameter, (when it isn't `Self`) allows types
+/// to delegate their parsing implementation to another type. This is used to
+/// support typemapping by implementing `MojomParse` for user type in generated
+/// binding code.
+///
+/// The `Context` parameter allows the trait to specify additional information
+/// that is needed for converting to/from `MojomValue`s. In practice, this
+/// context value is unused for all types except associated remotes and
+/// receivers.
+pub trait MojomParse<WireAs = Self, Context = ()>: Sized + 'static
+where
+    WireAs: 'static,
 {
     /// Returns the MojomType associated with this rust struct. This function
     /// should always return the same value.
     fn mojom_type() -> MojomType;
+
+    fn into_mojom_value(self, context: &Context) -> MojomValue;
+
+    fn try_from_mojom_value(value: MojomValue, context: &Context) -> anyhow::Result<Self>;
 
     /// Returns the packed format for this type.
     ///
     /// Logically, this just returns pack_mojom_type(T::mojom_type(), 0).
     /// However, since we call this for every parse/deparse call, it caches the
     /// results of every previous call.
-    ///
-    /// FOR_RELEASE: We could reduce our complexity by using the generic_static
-    /// crate
     fn wire_type() -> &'static MojomWireType {
         use std::any::TypeId;
         use std::collections::HashMap;
@@ -41,16 +91,19 @@ pub trait MojomParse:
         // TypeId to represent them at runtime.
         type WireTypeCache = HashMap<TypeId, &'static MojomWireType>;
 
-        // Sadly, we can't initialize an RwLock static directly because the initializer
-        // wouldn't be a constant expression, so have to wrap it in LazyLock.
+        // Sadly, we can't initialize an RwLock static directly because the
+        // initializer wouldn't be a constant expression, so have to
+        // wrap it in LazyLock.
         static WIRE_TYPE: LazyLock<RwLock<WireTypeCache>> =
             LazyLock::new(|| RwLock::new(WireTypeCache::new()));
 
-        // The read can only fail if a writer panicked at some point; packing never
-        // panics so we know it's safe to unwrap here.
-        // `cloned` transforms Option<&& MojomWireType> -> Option<& MojomWireType>
-        let contents: Option<&'static MojomWireType> =
-            WIRE_TYPE.read().unwrap().get(&TypeId::of::<Self>()).cloned();
+        let key = TypeId::of::<(Self, WireAs)>();
+
+        // The read can only fail if a writer panicked at some point; packing
+        // never panics so we know it's safe to unwrap here.
+        // `cloned` transforms Option<&& MojomWireType> -> Option<&
+        // MojomWireType>
+        let contents: Option<&'static MojomWireType> = WIRE_TYPE.read().unwrap().get(&key).cloned();
 
         match contents {
             Some(wire_type_ref) => {
@@ -61,25 +114,19 @@ pub trait MojomParse:
                 // No current entry, initialize it by packing the input type.
                 let wire_type_box = Box::new(pack_mojom_type(&Self::mojom_type()));
                 let wire_type_ref: &'static MojomWireType = Box::leak(wire_type_box);
-                WIRE_TYPE.write().unwrap().insert(TypeId::of::<Self>(), wire_type_ref);
+                WIRE_TYPE.write().unwrap().insert(key, wire_type_ref);
                 wire_type_ref
             }
         }
     }
 }
 
-// FOR_RELEASE: We could replace this with one of a number of crates. num_enum
-// seems closest, though it doesn't have quite the API we want (we want
-// from_primitive to return an option but respect default values if they exist)
-pub trait PrimitiveEnum: Into<u32> + TryFrom<u32, Error = anyhow::Error> + Sized {
-    fn is_valid(value: u32) -> bool {
+// We could _almost_ replace this with the `num_enum` crate, but it doesn't have
+// quite the API we want (we want `from_primitive` to return an option but
+// respect default values if they exist)
+pub trait PrimitiveEnum: Into<i32> + TryFrom<i32, Error = anyhow::Error> + Sized {
+    fn is_valid(value: i32) -> bool {
         Self::try_from(value).is_ok()
-    }
-}
-
-impl<T: PrimitiveEnum> From<T> for MojomValue {
-    fn from(value: T) -> MojomValue {
-        MojomValue::Enum(value.into())
     }
 }
 
@@ -92,22 +139,16 @@ impl<T: PrimitiveEnum> From<T> for MojomValue {
 /// MojomType and MojomValue use identically-named variants.
 macro_rules! mojomparse_leaf_impl {
     ($target_type:ty, $variant:ident) => {
-        impl MojomParse for $target_type {
+        impl<Context> MojomParse<$target_type, Context> for $target_type {
             fn mojom_type() -> MojomType {
                 MojomType::$variant
             }
-        }
 
-        impl From<$target_type> for MojomValue {
-            fn from(value: $target_type) -> MojomValue {
-                MojomValue::$variant(value.into())
+            fn into_mojom_value(self, _context: &Context) -> MojomValue {
+                MojomValue::$variant(self.into())
             }
-        }
 
-        impl TryFrom<MojomValue> for $target_type {
-            type Error = anyhow::Error;
-
-            fn try_from(value: MojomValue) -> anyhow::Result<$target_type> {
+            fn try_from_mojom_value(value: MojomValue, _context: &Context) -> anyhow::Result<Self> {
                 if let MojomValue::$variant(v) = value {
                     return Ok(v.into());
                 } else {
@@ -131,7 +172,7 @@ mojomparse_leaf_impl!(i16, Int16);
 mojomparse_leaf_impl!(i32, Int32);
 mojomparse_leaf_impl!(i64, Int64);
 // Floats can correspond either to themselves or their ordered version.
-// The latter is only generated by the bindings when used as keys in a map.
+// Generated bindings code will only use OrderedFloat though.
 mojomparse_leaf_impl!(f32, Float32);
 mojomparse_leaf_impl!(f64, Float64);
 mojomparse_leaf_impl!(OrderedFloat<f32>, Float32);
@@ -142,38 +183,42 @@ mojomparse_leaf_impl!(String, String);
 
 mojomparse_leaf_impl!(UntypedHandle, Handle);
 mojomparse_leaf_impl!(MessageEndpoint, Handle);
-
-// Implement MojomParse for any type that implements PrimitiveEnum and the other
-// requirements for MojomParse. All requirements are derived by
-// #[derive(PrimitiveEnum)]. Note that logically we could implement
-// TryFrom<MojomValue> for T here, but the compiler won't let us since T is
-// uncovered, so we derive it instead.
-impl<T> MojomParse for T
-where
-    T: PrimitiveEnum + TryFrom<MojomValue, Error = anyhow::Error> + 'static,
-{
-    fn mojom_type() -> MojomType {
-        MojomType::Enum { is_valid: Predicate::new::<T>(&(Self::is_valid as fn(u32) -> bool)) }
-    }
-}
+mojomparse_leaf_impl!(DataPipeConsumerHandle, Handle);
+mojomparse_leaf_impl!(DataPipeProducerHandle, Handle);
+mojomparse_leaf_impl!(SharedBuffer, Handle);
 
 // Implement MojomParse for arrays and vectors
 // It would be neat to do this more generally, e.g. anything that can be cast
 // to a slice, but rust doesn't have a way for us to prove that the different
 // implementations of the trait are disjoint.
 
-impl<T: MojomParse> From<Vec<T>> for MojomValue {
-    fn from(value: Vec<T>) -> MojomValue {
-        MojomValue::Array(value.into_iter().map(T::into).collect())
+// This can be read as "If T can be serialized by converting to a W,
+// then Vec<T> can be serialized by converting to Vec<W>"
+impl<Context, T, W> MojomParse<Vec<W>, Context> for Vec<T>
+where
+    T: MojomParse<W, Context>,
+    W: 'static,
+{
+    fn mojom_type() -> MojomType {
+        MojomType::Array {
+            element_type: Box::new(<T as MojomParse<W, Context>>::mojom_type()),
+            num_elements: None,
+        }
     }
-}
 
-impl<T: MojomParse> TryFrom<MojomValue> for Vec<T> {
-    type Error = anyhow::Error;
+    fn into_mojom_value(self, context: &Context) -> MojomValue {
+        MojomValue::Array(
+            self.into_iter()
+                .map(|v| <T as MojomParse<W, Context>>::into_mojom_value(v, context))
+                .collect(),
+        )
+    }
 
-    fn try_from(value: MojomValue) -> anyhow::Result<Self> {
+    fn try_from_mojom_value(value: MojomValue, context: &Context) -> anyhow::Result<Self> {
         if let MojomValue::Array(v) = value {
-            v.into_iter().map(T::try_from).collect::<anyhow::Result<_>>()
+            v.into_iter()
+                .map(|val| <T as MojomParse<W, Context>>::try_from_mojom_value(val, context))
+                .collect::<anyhow::Result<_>>()
         } else {
             anyhow::bail!(
                 "Cannot construct a value of type {} from this MojomValue: {:?}",
@@ -184,21 +229,27 @@ impl<T: MojomParse> TryFrom<MojomValue> for Vec<T> {
     }
 }
 
-impl<T: MojomParse> MojomParse for Vec<T> {
+impl<Context, T, W, const N: usize> MojomParse<[W; N], Context> for [T; N]
+where
+    T: MojomParse<W, Context>,
+    W: 'static,
+{
     fn mojom_type() -> MojomType {
-        MojomType::Array { element_type: Box::new(T::mojom_type()), num_elements: None }
+        MojomType::Array {
+            element_type: Box::new(<T as MojomParse<W, Context>>::mojom_type()),
+            num_elements: Some(N),
+        }
     }
-}
 
-impl<T: MojomParse, const N: usize> From<[T; N]> for MojomValue {
-    fn from(value: [T; N]) -> MojomValue {
-        MojomValue::Array(value.into_iter().map(T::into).collect())
+    fn into_mojom_value(self, context: &Context) -> MojomValue {
+        MojomValue::Array(
+            self.into_iter()
+                .map(|v| <T as MojomParse<W, Context>>::into_mojom_value(v, context))
+                .collect(),
+        )
     }
-}
-impl<T: MojomParse, const N: usize> TryFrom<MojomValue> for [T; N] {
-    type Error = anyhow::Error;
 
-    fn try_from(value: MojomValue) -> anyhow::Result<Self> {
+    fn try_from_mojom_value(value: MojomValue, context: &Context) -> anyhow::Result<Self> {
         let MojomValue::Array(v) = value else {
             anyhow::bail!(
                 "Cannot construct a value of type {} from this MojomValue: {:?}",
@@ -215,18 +266,14 @@ impl<T: MojomParse, const N: usize> TryFrom<MojomValue> for [T; N] {
             )
         };
 
-        // FOR_RELEASE: Get itertools approved and use collect_array here.
-        let vec_of_t: Vec<T> = v.into_iter().map(T::try_from).collect::<anyhow::Result<_>>()?;
-        // Unwrap will succeed because we just checked the length above.
-        // We can't just use `unwrap` because `T` may not be `Debug`.
-        let arr_of_t: [T; N] = Self::try_from(vec_of_t).unwrap_or_else(|_| unreachable!());
+        let arr_of_t: [T; N] = v
+            .into_iter()
+            .map(|val| <T as MojomParse<W, Context>>::try_from_mojom_value(val, context))
+            .process_results(|iter| {
+                // Unwrap will succeed because we just checked the length above.
+                iter.collect_array().unwrap()
+            })?;
         Ok(arr_of_t)
-    }
-}
-
-impl<T: MojomParse, const N: usize> MojomParse for [T; N] {
-    fn mojom_type() -> MojomType {
-        MojomType::Array { element_type: Box::new(T::mojom_type()), num_elements: Some(N) }
     }
 }
 
@@ -235,36 +282,44 @@ impl<T: MojomParse, const N: usize> MojomParse for [T; N] {
 // probably what most users will want, but we can extend it to
 // other map types if we need to.
 
-impl<K, V> From<HashMap<K, V>> for MojomValue
+impl<Context, K, V, WK, WV> MojomParse<HashMap<WK, WV>, Context> for HashMap<K, V>
 where
-    K: MojomParse + Eq + std::hash::Hash,
-    V: MojomParse,
+    K: MojomParse<WK, Context> + Eq + std::hash::Hash,
+    V: MojomParse<WV, Context>,
+    WK: 'static,
+    WV: 'static,
 {
-    fn from(value: HashMap<K, V>) -> MojomValue {
-        let hashmap = value.into_iter().map(|(k, v)| (k.into(), v.into())).collect();
+    fn mojom_type() -> MojomType {
+        MojomType::Map {
+            key_type: Box::new(<K as MojomParse<WK, Context>>::mojom_type()),
+            value_type: Box::new(<V as MojomParse<WV, Context>>::mojom_type()),
+        }
+    }
+
+    fn into_mojom_value(self, context: &Context) -> MojomValue {
+        let hashmap = self
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    <K as MojomParse<WK, Context>>::into_mojom_value(k, context),
+                    <V as MojomParse<WV, Context>>::into_mojom_value(v, context),
+                )
+            })
+            .collect();
         MojomValue::Map(hashmap)
     }
-}
 
-impl<K, V> TryFrom<MojomValue> for HashMap<K, V>
-where
-    K: MojomParse + Eq + std::hash::Hash,
-    V: MojomParse,
-{
-    type Error = anyhow::Error;
-
-    fn try_from(value: MojomValue) -> anyhow::Result<Self> {
+    fn try_from_mojom_value(value: MojomValue, context: &Context) -> anyhow::Result<Self> {
         if let MojomValue::Map(hashmap) = value {
             let converted_map: Self = hashmap
                 .into_iter()
-                // Map to Result<(K, V)>
-                .map(|(k, v)| {
-                    let ret: anyhow::Result<(K, V)> = Ok((k.try_into()?, v.try_into()?));
-                    ret
+                .map(|(k, v)| -> anyhow::Result<(K, V)> {
+                    Ok((
+                        <K as MojomParse<WK, Context>>::try_from_mojom_value(k, context)?,
+                        <V as MojomParse<WV, Context>>::try_from_mojom_value(v, context)?,
+                    ))
                 })
                 // Fail if any of the conversions failed
-                // FOR_RELEASE: It would be nice to use Itertools::process_results
-                // instead of collecting here
                 .collect::<Result<_, _>>()?;
             Ok(converted_map)
         } else {
@@ -277,33 +332,27 @@ where
     }
 }
 
-impl<K, V> MojomParse for HashMap<K, V>
-where
-    K: MojomParse + Eq + std::hash::Hash,
-    V: MojomParse,
-{
-    fn mojom_type() -> MojomType {
-        MojomType::Map {
-            key_type: Box::new(K::mojom_type()),
-            value_type: Box::new(V::mojom_type()),
-        }
-    }
-}
-
 // Implement MojomParse for Options
 
-impl<T: MojomParse> From<Option<T>> for MojomValue {
-    fn from(value: Option<T>) -> MojomValue {
-        MojomValue::Nullable(value.map(|v| Box::new(v.into())))
+impl<Context, T, W> MojomParse<Option<W>, Context> for Option<T>
+where
+    T: MojomParse<W, Context>,
+    W: 'static,
+{
+    fn mojom_type() -> MojomType {
+        MojomType::Nullable { inner_type: Box::new(<T as MojomParse<W, Context>>::mojom_type()) }
     }
-}
 
-impl<T: MojomParse> TryFrom<MojomValue> for Option<T> {
-    type Error = anyhow::Error;
+    fn into_mojom_value(self, context: &Context) -> MojomValue {
+        MojomValue::Nullable(
+            self.map(|v| Box::new(<T as MojomParse<W, Context>>::into_mojom_value(v, context))),
+        )
+    }
 
-    fn try_from(value: MojomValue) -> anyhow::Result<Self> {
+    fn try_from_mojom_value(value: MojomValue, context: &Context) -> anyhow::Result<Self> {
         if let MojomValue::Nullable(opt) = value {
-            opt.map(|v| (*v).try_into()).transpose()
+            opt.map(|v| <T as MojomParse<W, Context>>::try_from_mojom_value(*v, context))
+                .transpose()
         } else {
             anyhow::bail!(
                 "Cannot construct a value of type {} from this MojomValue: {:?}",
@@ -314,8 +363,20 @@ impl<T: MojomParse> TryFrom<MojomValue> for Option<T> {
     }
 }
 
-impl<T: MojomParse> MojomParse for Option<T> {
+impl<Context, T, W> MojomParse<Box<W>, Context> for Box<T>
+where
+    T: MojomParse<W, Context>,
+    W: 'static,
+{
     fn mojom_type() -> MojomType {
-        MojomType::Nullable { inner_type: Box::new(T::mojom_type()) }
+        <T as MojomParse<W, Context>>::mojom_type()
+    }
+
+    fn into_mojom_value(self, context: &Context) -> MojomValue {
+        <T as MojomParse<W, Context>>::into_mojom_value(*self, context)
+    }
+
+    fn try_from_mojom_value(value: MojomValue, context: &Context) -> anyhow::Result<Self> {
+        <T as MojomParse<W, Context>>::try_from_mojom_value(value, context).map(Box::new)
     }
 }

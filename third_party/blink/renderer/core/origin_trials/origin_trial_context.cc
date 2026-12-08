@@ -10,8 +10,6 @@
 #include "base/feature_list.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
-#include "components/attribution_reporting/features.h"
-#include "services/network/public/cpp/features.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/features_generated.h"
 #include "third_party/blink/public/common/origin_trials/origin_trials.h"
@@ -87,7 +85,7 @@ String ExtractTokenOrQuotedString(const String& header_value, unsigned& pos) {
     while (pos < len && !IsWhitespace(header_value[pos]) &&
            header_value[pos] != ',')
       pos++;
-    result = header_value.Substring(start_pos, pos - start_pos);
+    result = header_value.substr(start_pos, pos - start_pos);
   }
   SkipWhiteSpace(header_value, pos);
   return result;
@@ -286,7 +284,7 @@ OriginTrialContext::GetInheritedTrialFeatures() const {
       std::make_unique<Vector<mojom::blink::OriginTrialFeature>>();
   // TODO(crbug.com/1083407): Handle features from
   // |navigation_activated_features_| and |feature_expiry_times_| expiry.
-  for (const mojom::blink::OriginTrialFeature& feature : enabled_features_) {
+  for (mojom::blink::OriginTrialFeature feature : enabled_features_) {
     result->push_back(feature);
   }
   return result;
@@ -298,7 +296,7 @@ OriginTrialContext::GetEnabledNavigationFeatures() const {
     return nullptr;
   std::unique_ptr<Vector<mojom::blink::OriginTrialFeature>> result =
       std::make_unique<Vector<mojom::blink::OriginTrialFeature>>();
-  for (const mojom::blink::OriginTrialFeature& feature : enabled_features_) {
+  for (mojom::blink::OriginTrialFeature feature : enabled_features_) {
     if (IsCrossNavigationFeature(feature)) {
       result->push_back(feature);
     }
@@ -359,25 +357,26 @@ void OriginTrialContext::AddTokens(const Vector<String>& tokens) {
 
 void OriginTrialContext::ActivateWorkerInheritedFeatures(
     const Vector<mojom::blink::OriginTrialFeature>& features) {
-  for (const mojom::blink::OriginTrialFeature& feature : features) {
-    enabled_features_.insert(feature);
+  for (mojom::blink::OriginTrialFeature feature : features) {
+    enabled_features_.Put(feature);
   }
   InitializePendingFeatures();
 }
 
 void OriginTrialContext::ActivateNavigationFeaturesFromInitiator(
     const Vector<mojom::blink::OriginTrialFeature>& features) {
-  for (const mojom::blink::OriginTrialFeature& feature : features) {
+  for (mojom::blink::OriginTrialFeature feature : features) {
     if (IsCrossNavigationFeature(feature)) {
-      navigation_activated_features_.insert(feature);
+      navigation_activated_features_.Put(feature);
     }
   }
   InitializePendingFeatures();
 }
 
 void OriginTrialContext::InitializePendingFeatures() {
-  if (!enabled_features_.size() && !navigation_activated_features_.size())
+  if (enabled_features_.empty() && navigation_activated_features_.empty()) {
     return;
+  }
   auto* window = DynamicTo<LocalDOMWindow>(context_.Get());
   // Normally, LocalDOMWindow::document() doesn't need to be null-checked.
   // However, this is a rare function that can get called between when the
@@ -404,10 +403,9 @@ void OriginTrialContext::InitializePendingFeatures() {
   }
 }
 
-bool OriginTrialContext::InstallFeatures(
-    const HashSet<mojom::blink::OriginTrialFeature>& features,
-    Document& document,
-    ScriptState* script_state) {
+bool OriginTrialContext::InstallFeatures(const OriginTrialFeatureSet& features,
+                                         Document& document,
+                                         ScriptState* script_state) {
   bool added_binding_features = false;
   for (mojom::blink::OriginTrialFeature enabled_feature : features) {
     // TODO(https://crbug.com/40243430): add support for workers/non-frames that
@@ -421,10 +419,11 @@ bool OriginTrialContext::InstallFeatures(
               enabled_feature, feature_to_tokens_.find(enabled_feature)->value);
     }
 
-    if (installed_features_.Contains(enabled_feature))
+    if (installed_features_.Has(enabled_feature)) {
       continue;
+    }
 
-    installed_features_.insert(enabled_feature);
+    installed_features_.Put(enabled_feature);
 
     if (enabled_feature ==
         mojom::blink::OriginTrialFeature::kBackgroundPageFreezeOptOut) {
@@ -444,9 +443,6 @@ bool OriginTrialContext::InstallFeatures(
       }
     }
 
-    if (InstallSettingFeature(document, enabled_feature))
-      continue;
-
     InstallPropertiesPerFeature(script_state, enabled_feature);
     added_binding_features = true;
   }
@@ -454,28 +450,15 @@ bool OriginTrialContext::InstallFeatures(
   return added_binding_features;
 }
 
-bool OriginTrialContext::InstallSettingFeature(
-    Document& document,
-    mojom::blink::OriginTrialFeature enabled_feature) {
-  switch (enabled_feature) {
-    case mojom::blink::OriginTrialFeature::kAutoDarkMode:
-      if (document.GetSettings())
-        document.GetSettings()->SetForceDarkModeEnabled(true);
-      return true;
-    default:
-      return false;
-  }
-}
-
 void OriginTrialContext::AddFeature(mojom::blink::OriginTrialFeature feature) {
-  enabled_features_.insert(feature);
+  enabled_features_.Put(feature);
   InitializePendingFeatures();
 }
 
 bool OriginTrialContext::IsFeatureEnabled(
     mojom::blink::OriginTrialFeature feature) const {
-  return enabled_features_.Contains(feature) ||
-         navigation_activated_features_.Contains(feature);
+  return enabled_features_.Has(feature) ||
+         navigation_activated_features_.Has(feature);
 }
 
 base::Time OriginTrialContext::GetFeatureExpiry(
@@ -492,7 +475,7 @@ base::Time OriginTrialContext::GetFeatureExpiry(
 
 bool OriginTrialContext::IsNavigationFeatureActivated(
     mojom::blink::OriginTrialFeature feature) const {
-  return navigation_activated_features_.Contains(feature);
+  return navigation_activated_features_.Has(feature);
 }
 
 void OriginTrialContext::AddForceEnabledTrials(
@@ -513,28 +496,12 @@ void OriginTrialContext::AddForceEnabledTrials(
 }
 
 bool OriginTrialContext::CanEnableTrialFromName(const StringView& trial_name) {
-  if (trial_name == "FledgeBiddingAndAuctionServer") {
-    return base::FeatureList::IsEnabled(
-               network::features::kInterestGroupStorage) &&
-           base::FeatureList::IsEnabled(
-               features::kFledgeBiddingAndAuctionServer);
-  }
-
   if (trial_name == "FencedFrames")
     return base::FeatureList::IsEnabled(features::kFencedFrames);
-
-  if (trial_name == "AdInterestGroupAPI") {
-    return base::FeatureList::IsEnabled(
-        network::features::kInterestGroupStorage);
-  }
 
   if (trial_name == "BackForwardCacheSendNotRestoredReasons") {
     return base::FeatureList::IsEnabled(
         features::kBackForwardCacheSendNotRestoredReasons);
-  }
-
-  if (trial_name == "SoftNavigationHeuristics") {
-    return base::FeatureList::IsEnabled(features::kSoftNavigationDetection);
   }
 
   if (trial_name == "UserMediaElement") {
@@ -557,13 +524,24 @@ bool OriginTrialContext::CanEnableTrialFromName(const StringView& trial_name) {
     return base::FeatureList::IsEnabled(features::kAIProofreadingAPI);
   }
 
-  if (trial_name == "WebAppInstallation") {
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
-    BUILDFLAG(IS_CHROMEOS)
-    return base::FeatureList::IsEnabled(blink::features::kWebAppInstallation);
-#else
-    return false;
-#endif
+  if (trial_name == "AISemanticEmbedderAPI") {
+    return base::FeatureList::IsEnabled(features::kAIEmbeddingsAPI);
+  }
+
+  if (trial_name == "WebMCP") {
+    return base::FeatureList::IsEnabled(blink::features::kWebMCP);
+  }
+
+  if (trial_name == "ConnectionAllowlistEmbeddedEnforcement") {
+    return base::FeatureList::IsEnabled(
+        blink::features::kConnectionAllowlistEmbeddedEnforcement);
+  }
+
+  // The browser process rejects RTCLoggingDispatcher messages as bad messages
+  // when kRTCDiagnosticLogging is disabled (e.g., it is disabled by default on
+  // Android), so the trial must not expose the API in that case.
+  if (trial_name == "RTCDiagnosticLogging") {
+    return base::FeatureList::IsEnabled(blink::features::kRTCDiagnosticLogging);
   }
   return true;
 }
@@ -588,7 +566,7 @@ OriginTrialFeaturesEnabled OriginTrialContext::EnableTrialFromName(
     }
 
     did_enable_feature = true;
-    enabled_features_.insert(feature);
+    enabled_features_.Put(feature);
     origin_trial_features.push_back(feature);
 
     // Use the latest expiry time for the feature.
@@ -598,7 +576,7 @@ OriginTrialFeaturesEnabled OriginTrialContext::EnableTrialFromName(
     // Also enable any features implied by this feature.
     for (mojom::blink::OriginTrialFeature implied_feature :
          origin_trials::GetImpliedFeatures(feature)) {
-      enabled_features_.insert(implied_feature);
+      enabled_features_.Put(implied_feature);
       origin_trial_features.push_back(implied_feature);
 
       // Use the latest expiry time for the implied feature.
@@ -647,7 +625,7 @@ bool OriginTrialContext::EnableTrialFromToken(
 
   if (token_result.Status() == OriginTrialTokenStatus::kSuccess) {
     String trial_name =
-        String::FromUTF8(token_result.ParsedToken()->feature_name());
+        String::FromUtf8(token_result.ParsedToken()->feature_name());
     OriginTrialFeaturesEnabled result = EnableTrialFromName(
         trial_name, token_result.ParsedToken()->expiry_time());
     trial_status = result.status;
@@ -683,7 +661,7 @@ void OriginTrialContext::CacheToken(const String& raw_token,
   String trial_name =
       token_result.ParsedToken() &&
               token_result.Status() != OriginTrialTokenStatus::kUnknownTrial
-          ? String::FromUTF8(token_result.ParsedToken()->feature_name())
+          ? String::FromUtf8(token_result.ParsedToken()->feature_name())
           : kDefaultTrialName;
 
   // Does nothing if key already exists.

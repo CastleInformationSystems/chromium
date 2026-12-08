@@ -32,6 +32,13 @@ class BorderShapePainter {
                     const PhysicalRect& outer_reference_rect,
                     const PhysicalRect& inner_reference_rect);
 
+  // Paints the border-shape area as an opaque black mask, suitable for use
+  // as a DstIn compositing mask in background-clip: border-area.
+  static void PaintBorderArea(GraphicsContext&,
+                              const ComputedStyle&,
+                              const PhysicalRect& outer_reference_rect,
+                              const PhysicalRect& inner_reference_rect);
+
   // Paints an outline that follows the border-shape path.
   // Returns true if an outline was painted.
   static bool PaintOutline(GraphicsContext&,
@@ -45,22 +52,11 @@ class BorderShapePainter {
   static Path OuterPath(const ComputedStyle&,
                         const PhysicalRect& outer_reference_rect);
 
-  // Returns the inner path to use for overflow clipping. For single-shape
-  // border-shape, this contracts the path inward by half the border stroke
-  // width, since the border is drawn as a stroke centered on the path and
-  // children should not paint over the inner half of the border.
-  static Path OverflowClipInnerPath(const ComputedStyle&,
-                                    const PhysicalRect& inner_reference_rect);
 
   // Returns an outer path offset by the given amount (positive = outward).
   static Path OuterPathWithOffset(const ComputedStyle&,
                                   const PhysicalRect& outer_reference_rect,
                                   float offset);
-
-  // Returns the union of |path| and its stroke at |stroke_thickness|,
-  // matching the shape used when painting border-shape shadows. Shared
-  // between painting (BoxPainterBase) and ink overflow (VisualOutsets).
-  static Path ExpandPathWithStroke(const Path& path, float stroke_thickness);
 
   // Returns the complete ink overflow outsets for a border-shape element:
   // both the visual extent of the border path (where the border stroke/fill
@@ -68,8 +64,8 @@ class BorderShapePainter {
   // (non-inset) box-shadows.
   //
   // Shadow outsets are computed by replicating the exact path the painter
-  // builds — ExpandPathWithStroke(OuterPath, (spread+blur)*2) — then outset
-  // by sigma_3 = ceil(3*sigma), which is how Skia bounds a box blur.
+  // builds — OuterPathWithOffset(style, outer_reference_rect, spread) — then
+  // outset by sigma_3 = ceil(3*sigma), which is how Skia bounds a box blur.
   // This is more precise than BoxDecorationOutsets(), which omits the blur
   // term from the path expansion. Callers should Unite (not Expand/add) with
   // existing outsets so that these path-based shadow bounds supersede the

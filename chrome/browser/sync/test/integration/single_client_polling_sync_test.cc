@@ -17,9 +17,10 @@
 #include "net/base/features.h"
 #include "net/dns/mock_host_resolver.h"
 #include "testing/gmock/include/gmock/gmock.h"
+#include "url/gurl.h"
 
 using sessions_helper::CheckInitialState;
-using sessions_helper::OpenTab;
+using sessions_helper::NavigateTab;
 using testing::Eq;
 using testing::Ge;
 using testing::Le;
@@ -30,12 +31,7 @@ class SingleClientPollingSyncTest
     : public SyncTest,
       public testing::WithParamInterface<SyncTest::SetupSyncMode> {
  public:
-  SingleClientPollingSyncTest() : SyncTest(SINGLE_CLIENT) {
-    if (GetSetupSyncMode() == SetupSyncMode::kSyncTransportOnly) {
-      scoped_feature_list_.InitAndEnableFeature(
-          syncer::kReplaceSyncPromosWithSignInPromos);
-    }
-  }
+  SingleClientPollingSyncTest() : SyncTest(SINGLE_CLIENT) {}
 
   SingleClientPollingSyncTest(const SingleClientPollingSyncTest&) = delete;
   SingleClientPollingSyncTest& operator=(const SingleClientPollingSyncTest&) =
@@ -47,13 +43,18 @@ class SingleClientPollingSyncTest
     return GetParam();
   }
 
+  GURL GetInitialURL() const override {
+    // Return a lightweight unsynced WebUI URL so the initial tab is not synced
+    // (unlike the default about:blank). Avoid chrome://newtab/ because loading
+    // the full New Tab Page WebUI and its subframes significantly slows down
+    // test setup and teardown.
+    return GURL(chrome::kChromeUIVersionURL);
+  }
+
   void SetUpOnMainThread() override {
     host_resolver()->AddRule("*", "127.0.0.1");
     SyncTest::SetUpOnMainThread();
   }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 INSTANTIATE_TEST_SUITE_P(,
@@ -90,7 +91,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientPollingSyncTest,
   // Trigger a sync-cycle.
   ASSERT_TRUE(CheckInitialState(0));
   const GURL url = embedded_test_server()->GetURL("/sync/simple.html");
-  ASSERT_TRUE(OpenTab(0, url));
+  NavigateTab(0, url);
   SessionHierarchyMatchChecker checker(
       fake_server::SessionsHierarchy({{url.spec()}}), GetSyncService(0),
       GetFakeServer());
@@ -129,7 +130,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientPollingSyncTest,
   // Trigger a sync-cycle.
   ASSERT_TRUE(CheckInitialState(0));
   const GURL url = embedded_test_server()->GetURL("/sync/simple.html");
-  ASSERT_TRUE(OpenTab(0, url));
+  NavigateTab(0, url);
   ASSERT_TRUE(SessionHierarchyMatchChecker(
                   fake_server::SessionsHierarchy({{url.spec()}}),
                   GetSyncService(0), GetFakeServer())

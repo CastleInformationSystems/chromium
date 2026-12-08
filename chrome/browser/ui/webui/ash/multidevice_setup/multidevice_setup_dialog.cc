@@ -10,23 +10,29 @@
 #include "ash/public/cpp/window_backdrop.h"
 #include "ash/public/cpp/window_properties.h"
 #include "ash/webui/common/trusted_types_util.h"
+#include "base/check.h"
 #include "base/functional/bind.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/system/sys_info.h"
 #include "chrome/browser/ash/multidevice_setup/multidevice_setup_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/ash/login/oobe_dialog_size_utils.h"
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/webui/ash/multidevice_setup/multidevice_setup_handler.h"
 #include "chrome/browser/ui/webui/ash/multidevice_setup/multidevice_setup_localized_strings_provider.h"
 #include "chrome/browser/ui/webui/metrics_handler.h"
-#include "chrome/grit/generated_resources.h"
+#include "chrome/browser/ui/webui/theme_source.h"
 #include "chrome/grit/multidevice_setup_resources.h"
 #include "chrome/grit/multidevice_setup_resources_map.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_types.h"
 #include "chromeos/ash/services/multidevice_setup/multidevice_setup_service.h"
 #include "chromeos/ash/services/multidevice_setup/public/cpp/url_provider.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
 #include "components/strings/grit/components_strings.h"
+#include "content/public/browser/url_data_source.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
 #include "content/public/browser/web_ui_data_source.h"
 #include "ui/aura/window.h"
@@ -48,14 +54,20 @@ gfx::NativeWindow MultiDeviceSetupDialog::containing_window_ =
 void MultiDeviceSetupDialog::Show() {
   // Focus the window hosting the dialog that has already been created.
   if (containing_window_) {
-    DCHECK(current_instance_);
+    CHECK(current_instance_, base::NotFatalUntil::M162);
     containing_window_->Focus();
     return;
   }
 
+  // TODO(crbug.com/278643115): Take the account_id from the callers.
+  const auto* active_session =
+      session_manager::SessionManager::Get()->GetActiveSession();
+  CHECK(active_session);
   current_instance_ = new MultiDeviceSetupDialog();
   current_instance_->ShowSystemDialogForBrowserContext(
-      ProfileManager::GetActiveUserProfile(), nullptr);
+      BrowserContextHelper::Get()->GetBrowserContextByAccountId(
+          active_session->account_id()),
+      nullptr);
 
   containing_window_ = current_instance_->dialog_window();
 
@@ -96,7 +108,7 @@ void MultiDeviceSetupDialog::GetDialogSize(gfx::Size* size) const {
 }
 
 void MultiDeviceSetupDialog::OnDialogClosed(const std::string& json_retval) {
-  DCHECK(this == current_instance_);
+  CHECK(this == current_instance_, base::NotFatalUntil::M162);
   current_instance_ = nullptr;
   containing_window_ = nullptr;
 
@@ -112,10 +124,17 @@ void MultiDeviceSetupDialog::AdjustWidgetInitParams(
   params->shadow_elevation = wm::kShadowElevationActiveWindow;
 }
 
+bool MultiDeviceSetupDialogUIConfig::IsWebUIEnabled(
+    content::BrowserContext* browser_context) {
+  return ash::IsUserBrowserContext(browser_context);
+}
+
 MultiDeviceSetupDialogUI::MultiDeviceSetupDialogUI(content::WebUI* web_ui)
     : ui::MojoWebDialogUI(web_ui) {
+  Profile* profile = Profile::FromWebUI(web_ui);
   content::WebUIDataSource* source = content::WebUIDataSource::CreateAndAdd(
-      Profile::FromWebUI(web_ui), ash::kChromeUIMultiDeviceSetupHost);
+      profile, ash::kChromeUIMultiDeviceSetupHost);
+  content::URLDataSource::Add(profile, std::make_unique<ThemeSource>(profile));
 
   AddLocalizedStrings(source);
   source->UseStringsJs();
@@ -128,7 +147,9 @@ MultiDeviceSetupDialogUI::MultiDeviceSetupDialogUI(content::WebUI* web_ui)
   // policies for JS WebUIs.
   ash::EnableTrustedTypesCSP(source);
 
-  web_ui->AddMessageHandler(std::make_unique<MultideviceSetupHandler>());
+  web_ui->AddMessageHandler(std::make_unique<MultideviceSetupHandler>(
+      BrowserContextHelper::Get()->GetUserByBrowserContext(
+          web_ui->GetWebContents()->GetBrowserContext())));
   web_ui->AddMessageHandler(std::make_unique<MetricsHandler>());
 }
 

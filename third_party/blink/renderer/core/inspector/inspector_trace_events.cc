@@ -31,6 +31,7 @@
 #include "third_party/blink/renderer/core/html/html_frame_owner_element.h"
 #include "third_party/blink/renderer/core/html/html_image_element.h"
 #include "third_party/blink/renderer/core/html/html_picture_element.h"
+#include "third_party/blink/renderer/core/html/html_slot_element.h"
 #include "third_party/blink/renderer/core/html/parser/html_document_parser.h"
 #include "third_party/blink/renderer/core/inspector/identifiers_factory.h"
 #include "third_party/blink/renderer/core/inspector/inspector_animation_agent.h"
@@ -55,15 +56,16 @@
 #include "third_party/blink/renderer/platform/bindings/source_location.h"
 #include "third_party/blink/renderer/platform/bindings/thread_debugger.h"
 #include "third_party/blink/renderer/platform/instrumentation/instance_counters.h"
-#include "third_party/blink/renderer/platform/instrumentation/tracing/trace_event.h"
 #include "third_party/blink/renderer/platform/instrumentation/tracing/traced_value.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_load_priority.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_load_timing.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_request.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_response.h"
 #include "third_party/blink/renderer/platform/loader/fetch/service_worker_router_info.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "third_party/blink/renderer/platform/wtf/dynamic_annotations.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/text/text_position.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 #include "v8/include/v8-profiler.h"
@@ -115,8 +117,7 @@ int GetModifierFromEvent(const UIEventWithKeyState& event) {
 }  //  namespace
 
 String ToHexString(const void* p) {
-  return String::Format("0x%" PRIx64,
-                        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(p)));
+  return Format("0x{:x}", reinterpret_cast<uintptr_t>(p));
 }
 uint64_t InspectorTraceEvents::GetNextSampleTraceId() {
   uint64_t sample_trace_id = base::trace_event::GetNextGlobalTraceId();
@@ -157,9 +158,9 @@ void InspectorTraceEvents::WillSendRequest(
     RenderBlockingBehavior render_blocking_behavior,
     base::TimeTicks timestamp) {
   LocalFrame* frame = loader ? loader->GetFrame() : nullptr;
-  TRACE_EVENT_INSTANT_WITH_TIMESTAMP1(
-      "devtools.timeline", "ResourceSendRequest", TRACE_EVENT_SCOPE_THREAD,
-      timestamp, "data", [&](perfetto::TracedValue ctx) {
+  TRACE_EVENT_INSTANT(
+      "devtools.timeline", "ResourceSendRequest", timestamp, "data",
+      [&](perfetto::TracedValue ctx) {
         inspector_send_request_event::Data(
             std::move(ctx), execution_context, loader, request.InspectorId(),
             frame, request, resource_type, render_blocking_behavior,
@@ -204,6 +205,7 @@ void InspectorTraceEvents::DidFinishLoading(uint64_t identifier,
                                             DocumentLoader* loader,
                                             base::TimeTicks finish_time,
                                             int64_t encoded_data_length,
+                                            uint64_t,
                                             int64_t decoded_body_length) {
   DEVTOOLS_TIMELINE_TRACE_EVENT_INSTANT(
       "ResourceFinish", inspector_resource_finish_event::Data, loader,
@@ -231,34 +233,33 @@ void InspectorTraceEvents::MarkResourceAsCached(DocumentLoader* loader,
 void InspectorTraceEvents::Will(const probe::ExecuteScript&) {}
 
 void InspectorTraceEvents::Did(const probe::ExecuteScript& probe) {
-  TRACE_EVENT_INSTANT1(TRACE_DISABLED_BY_DEFAULT("devtools.timeline"),
-                       "UpdateCounters", TRACE_EVENT_SCOPE_THREAD, "data",
-                       [&](perfetto::TracedValue context) {
-                         inspector_update_counters_event::Data(
-                             std::move(context), probe.context->GetIsolate());
-                       });
+  TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("devtools.timeline"),
+                      "UpdateCounters", "data",
+                      [&](perfetto::TracedValue context) {
+                        inspector_update_counters_event::Data(
+                            std::move(context), probe.context->GetIsolate());
+                      });
 }
 
 void InspectorTraceEvents::Will(const probe::ParseHTML& probe) {
   // FIXME: Pass in current input length.
-  TRACE_EVENT_BEGIN1("devtools.timeline", "ParseHTML", "beginData",
-                     [&](perfetto::TracedValue context) {
-                       InspectorParseHtmlBeginData(
-                           std::move(context), probe.parser->GetDocument(),
-                           probe.parser->LineNumber().ZeroBasedInt());
-                     });
+  TRACE_EVENT_BEGIN("devtools.timeline", "ParseHTML", "beginData",
+                    [&](perfetto::TracedValue context) {
+                      InspectorParseHtmlBeginData(
+                          std::move(context), probe.parser->GetDocument(),
+                          probe.parser->LineNumber().ZeroBasedInt());
+                    });
 }
 
 void InspectorTraceEvents::Did(const probe::ParseHTML& probe) {
-  TRACE_EVENT_END1("devtools.timeline", "ParseHTML", "endData",
-                   [&](perfetto::TracedValue context) {
-                     InspectorParseHtmlEndData(
-                         std::move(context),
-                         probe.parser->LineNumber().ZeroBasedInt());
-                   });
-  TRACE_EVENT_INSTANT1(
-      TRACE_DISABLED_BY_DEFAULT("devtools.timeline"), "UpdateCounters",
-      TRACE_EVENT_SCOPE_THREAD, "data", [&](perfetto::TracedValue context) {
+  TRACE_EVENT_END(
+      "devtools.timeline", "endData", [&](perfetto::TracedValue context) {
+        InspectorParseHtmlEndData(std::move(context),
+                                  probe.parser->LineNumber().ZeroBasedInt());
+      });
+  TRACE_EVENT_INSTANT(
+      TRACE_DISABLED_BY_DEFAULT("devtools.timeline"), "UpdateCounters", "data",
+      [&](perfetto::TracedValue context) {
         inspector_update_counters_event::Data(
             std::move(context), probe.document->GetAgent().isolate());
       });
@@ -269,20 +270,19 @@ void InspectorTraceEvents::Will(const probe::CallFunction& probe) {}
 void InspectorTraceEvents::Did(const probe::CallFunction& probe) {
   if (probe.depth)
     return;
-  TRACE_EVENT_INSTANT1(TRACE_DISABLED_BY_DEFAULT("devtools.timeline"),
-                       "UpdateCounters", TRACE_EVENT_SCOPE_THREAD, "data",
-                       [&](perfetto::TracedValue context) {
-                         inspector_update_counters_event::Data(
-                             std::move(context), probe.context->GetIsolate());
-                       });
+  TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("devtools.timeline"),
+                      "UpdateCounters", "data",
+                      [&](perfetto::TracedValue context) {
+                        inspector_update_counters_event::Data(
+                            std::move(context), probe.context->GetIsolate());
+                      });
 }
 
 void InspectorTraceEvents::PaintTiming(Document* document,
                                        const char* name,
-                                       double timestamp) {
+                                       base::TimeTicks timestamp) {
   TRACE_EVENT_MARK_WITH_TIMESTAMP2("loading,rail,devtools.timeline", name,
-                                   trace_event::ToTraceTimestamp(timestamp),
-                                   "frame",
+                                   timestamp, "frame",
                                    GetFrameIdForTracing(document->GetFrame()),
                                    "data", [&](perfetto::TracedValue context) {
                                      GetNavigationTracingData(
@@ -291,9 +291,8 @@ void InspectorTraceEvents::PaintTiming(Document* document,
 }
 
 void InspectorTraceEvents::FrameStartedLoading(LocalFrame* frame) {
-  TRACE_EVENT_INSTANT1("devtools.timeline", "FrameStartedLoading",
-                       TRACE_EVENT_SCOPE_THREAD, "frame",
-                       GetFrameIdForTracing(frame));
+  TRACE_EVENT_INSTANT("devtools.timeline", "FrameStartedLoading", "frame",
+                      GetFrameIdForTracing(frame));
 }
 
 namespace {
@@ -500,6 +499,8 @@ const char inspector_style_invalidator_invalidate_event::
 const char inspector_style_invalidator_invalidate_event::
     kInvalidationSetMatchedPart[] = "Invalidation set matched part";
 const char inspector_style_invalidator_invalidate_event::
+    kInvalidationSetMatchedFocused[] = "Invalidation set matched focused";
+const char inspector_style_invalidator_invalidate_event::
     kInvalidationSetInvalidatesTreeCounting[] =
         "Invalidation set invalidates tree-counting";
 const char inspector_style_invalidator_invalidate_event::
@@ -524,16 +525,44 @@ void FillSelectors(
       InvalidationSetToSelectorMap::Lookup(&invalidation_set, feature_type,
                                            feature_value);
   if (selectors != nullptr && selectors->size() > 0) {
+    const InvalidationSetToSelectorMap::IndexedSelectorList* slotted_selectors =
+        nullptr;
+    bool looked_up_slotted_selectors = false;
+    auto is_slotted_selector = [&](const auto& selector) {
+      if (element.AssignedSlot() == nullptr) {
+        return false;
+      }
+      if (!looked_up_slotted_selectors) {
+        slotted_selectors = InvalidationSetToSelectorMap::Lookup(
+            &invalidation_set,
+            InvalidationSetToSelectorMap::SelectorFeatureType::kSlotted,
+            g_empty_atom);
+        looked_up_slotted_selectors = true;
+      }
+      return slotted_selectors != nullptr &&
+             slotted_selectors->Contains(selector);
+    };
     dict.Add("selectorCount", selectors->size());
     auto array = dict.AddArray("selectors");
     for (auto selector : *selectors) {
       auto selector_dict = array.AppendDictionary();
       selector_dict.Add("selector", selector->GetSelectorText());
       const StyleSheetContents* contents = selector->GetStyleSheetContents();
-      const CSSStyleSheet* style_sheet =
-          (contents != nullptr)
-              ? contents->ClientInTreeScope(element.GetTreeScope())
-              : nullptr;
+      const CSSStyleSheet* style_sheet = nullptr;
+      if (contents != nullptr) {
+        if (is_slotted_selector(selector)) {
+          for (HTMLSlotElement* slot = element.AssignedSlot(); slot != nullptr;
+               slot = slot->AssignedSlot()) {
+            style_sheet = contents->ClientInTreeScope(slot->GetTreeScope());
+            if (style_sheet != nullptr) {
+              break;
+            }
+          }
+        }
+        if (style_sheet == nullptr) {
+          style_sheet = contents->ClientInTreeScope(element.GetTreeScope());
+        }
+      }
       selector_dict.Add("style_sheet_id",
                         IdentifiersFactory::IdForCSSStyleSheet(style_sheet));
     }
@@ -573,6 +602,8 @@ void inspector_style_invalidator_invalidate_event::SelectorPart(
         InvalidationSetToSelectorMap::SelectorFeatureType::kAttribute;
   } else if (reason == kInvalidationSetMatchedPart) {
     feature_type = InvalidationSetToSelectorMap::SelectorFeatureType::kPart;
+  } else if (reason == kInvalidationSetMatchedFocused) {
+    feature_type = InvalidationSetToSelectorMap::SelectorFeatureType::kFocused;
   } else if (reason == kInvalidationSetInvalidatesSubtree) {
     feature_type =
         InvalidationSetToSelectorMap::SelectorFeatureType::kWholeSubtree;
@@ -1176,8 +1207,10 @@ void inspector_scroll_layer_event::Data(perfetto::TracedValue context,
 namespace {
 void FillLocation(perfetto::TracedDictionary& dict,
                   const String& url,
+                  int script_id,
                   const TextPosition& text_position) {
   dict.Add("url", url);
+  dict.Add("scriptId", script_id);
   dict.Add("lineNumber", text_position.line_.OneBasedInt());
   dict.Add("columnNumber", text_position.column_.OneBasedInt());
 }
@@ -1189,7 +1222,19 @@ void inspector_evaluate_script_event::Data(perfetto::TracedValue context,
                                            const String& url,
                                            const TextPosition& text_position) {
   auto dict = std::move(context).WriteDictionary();
-  FillLocation(dict, url, text_position);
+  FillLocation(dict, url, v8::UnboundScript::kNoScriptId, text_position);
+  dict.Add("frame", IdentifiersFactory::FrameId(frame));
+  SetCallStack(isolate, dict);
+}
+
+void inspector_evaluate_module_event::Data(perfetto::TracedValue context,
+                                           v8::Isolate* isolate,
+                                           LocalFrame* frame,
+                                           const String& url,
+                                           int script_id,
+                                           const TextPosition& text_position) {
+  auto dict = std::move(context).WriteDictionary();
+  FillLocation(dict, url, script_id, text_position);
   dict.Add("frame", IdentifiersFactory::FrameId(frame));
   SetCallStack(isolate, dict);
 }
@@ -1271,13 +1316,14 @@ inspector_compile_script_event::V8ConsumeCacheResult::V8ConsumeCacheResult(
 void inspector_compile_script_event::Data(
     perfetto::TracedValue context,
     const String& url,
+    int script_id,
     const TextPosition& text_position,
     std::optional<V8ConsumeCacheResult> consume_cache_result,
     bool eager,
     bool streamed,
     ScriptStreamer::NotStreamingReason not_streaming_reason) {
   auto dict = std::move(context).WriteDictionary();
-  FillLocation(dict, url, text_position);
+  FillLocation(dict, url, script_id, text_position);
 
   if (consume_cache_result) {
     dict.Add("consumedCacheSize", consume_cache_result->cache_size);
@@ -1298,10 +1344,11 @@ void inspector_compile_script_event::Data(
 void inspector_produce_script_cache_event::Data(
     perfetto::TracedValue context,
     const String& url,
+    int script_id,
     const TextPosition& text_position,
     int cache_size) {
   auto dict = std::move(context).WriteDictionary();
-  FillLocation(dict, url, text_position);
+  FillLocation(dict, url, script_id, text_position);
   dict.Add("producedCacheSize", cache_size);
 }
 
@@ -1710,14 +1757,33 @@ void inspector_animation_state_event::Data(perfetto::TracedValue context,
 void inspector_animation_compositor_event::Data(
     perfetto::TracedValue context,
     CompositorAnimations::FailureReasons failure_reasons,
-    const PropertyHandleSet& unsupported_properties_for_tracing) {
+    const CompositingDecisionDetailsMap& specific_reasons) {
   auto dict = std::move(context).WriteDictionary();
   dict.Add("compositeFailed", failure_reasons);
-  {
+  if (RuntimeEnabledFeatures::NewAnimationDispositionReportingEnabled()) {
+    auto addnl_reasons = dict.AddArray("additionalReasons");
+    for (const auto& bucket : specific_reasons.Map()) {
+      auto type = addnl_reasons.AppendDictionary();
+      type.Add("type", static_cast<uint32_t>(bucket.key));
+      // TODO(crbug.com/521921832): Implement this when V2 reasons are added.
+      type.Add("associatedReason", 0);
+      auto instances = type.AddArray("instances");
+      for (const SpecificCompositingDecisionDetail& entry : bucket.value) {
+        auto inst = instances.AppendDictionary();
+        if (const auto& prop = entry.property) {
+          inst.Add("property", prop->GetCSSPropertyName().ToAtomicString());
+        }
+      }
+    }
+  } else {
     auto unsupported_properties_array = dict.AddArray("unsupportedProperties");
-    for (const PropertyHandle& p : unsupported_properties_for_tracing) {
-      unsupported_properties_array.Append(
-          p.GetCSSPropertyName().ToAtomicString());
+    const auto it = specific_reasons.Map().find(
+        SpecificCompositingDecision::kUnsupportedPropertyName);
+    if (it != specific_reasons.Map().end()) {
+      for (const SpecificCompositingDecisionDetail& entry : it->value) {
+        unsupported_properties_array.Append(
+            entry.property->GetCSSPropertyName().ToAtomicString());
+      }
     }
   }
 }

@@ -6,6 +6,10 @@
 #define CHROME_BROWSER_UI_STARTUP_STARTUP_BROWSER_CREATOR_IMPL_H_
 
 #include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "base/files/file_path.h"
@@ -17,7 +21,6 @@
 #include "chrome/browser/ui/startup/startup_types.h"
 #include "url/gurl.h"
 
-class Browser;
 class BrowserWindowInterface;
 class Profile;
 class StartupBrowserCreator;
@@ -62,26 +65,45 @@ class StartupBrowserCreatorImpl {
   // launch another instance. `restore_tabbed_browser` should only be
   // flipped false by Ash full restore code path, suppressing restoring a normal
   // browser when there were only PWAs open in previous session. See
-  // crbug.com/1463906.
+  // crbug.com/40275406.
   void Launch(Profile* profile,
               chrome::startup::IsProcessStartup process_startup,
               bool restore_tabbed_browser);
 
+  enum class TabOverWrite {
+    kYes,  // If the tab needs to be overwritten
+    kNo,   // Default behavior
+  };
+
   // Convenience for OpenTabsInBrowser that converts |urls| into a set of
   // Tabs.
-  Browser* OpenURLsInBrowser(Browser* browser,
-                             chrome::startup::IsProcessStartup process_startup,
-                             const std::vector<GURL>& urls);
+  BrowserWindowInterface* OpenURLsInBrowser(
+      BrowserWindowInterface* browser,
+      chrome::startup::IsProcessStartup process_startup,
+      const std::vector<GURL>& urls);
+
+  // Creates a tab for each of the Tabs in |tabs|. If browser is non-null
+  // and a tabbed browser, the tabs are added to it. Otherwise a new tabbed
+  // browser is created and the tabs are added to it. The browser the tabs
+  // are added to is returned, which is either |browser|, the newly created
+  // browser, or nullptr if browser could not be created.
+  BrowserWindowInterface* OpenTabsInBrowser(
+      BrowserWindowInterface* browser,
+      chrome::startup::IsProcessStartup process_startup,
+      const StartupTabs& tabs,
+      TabOverWrite is_active_tab_overwrite = TabOverWrite::kNo);
 
   void SetCurrentChromeVersionStringForTesting(
-      const std::optional<std::string>& version) {
-    current_chrome_version_string_for_testing_ = version;
+      std::optional<std::string> version) {
+    current_chrome_version_string_for_testing_ = std::move(version);
   }
 
  private:
   FRIEND_TEST_ALL_PREFIXES(BrowserTest, RestorePinnedTabs);
   FRIEND_TEST_ALL_PREFIXES(BrowserTest, AppIdSwitch);
   FRIEND_TEST_ALL_PREFIXES(StartupBrowserCreatorImplTest, DetermineStartupTabs);
+  FRIEND_TEST_ALL_PREFIXES(StartupBrowserCreatorImplTest,
+                           DetermineStartupTabs_DeduplicatePinnedTabs);
   FRIEND_TEST_ALL_PREFIXES(StartupBrowserCreatorImplTest,
                            DetermineStartupTabs_Incognito);
   FRIEND_TEST_ALL_PREFIXES(StartupBrowserCreatorImplTest,
@@ -90,8 +112,6 @@ class StartupBrowserCreatorImpl {
                            DetermineStartupTabs_InitialPrefs);
   FRIEND_TEST_ALL_PREFIXES(StartupBrowserCreatorImplTest,
                            DetermineStartupTabs_CommandLine);
-  FRIEND_TEST_ALL_PREFIXES(StartupBrowserCreatorImplTest,
-                           DetermineStartupTabs_Crosapi);
   FRIEND_TEST_ALL_PREFIXES(StartupBrowserCreatorImplTest,
                            DetermineStartupTabs_NewTabPage);
   FRIEND_TEST_ALL_PREFIXES(StartupBrowserCreatorImplTest,
@@ -106,8 +126,6 @@ class StartupBrowserCreatorImpl {
                            DetermineBrowserOpenBehavior_NotStartup);
   FRIEND_TEST_ALL_PREFIXES(StartupBrowserCreatorImplTest,
                            DetermineStartupTabs_NewFeaturesPage);
-  FRIEND_TEST_ALL_PREFIXES(StartupBrowserCreatorImplTest,
-                           DetermineStartupTabs_PrivacySandbox);
   FRIEND_TEST_ALL_PREFIXES(StartupBrowserCreatorImplTest,
                            DetermineNonMilestoneUpdate);
 
@@ -144,29 +162,14 @@ class StartupBrowserCreatorImpl {
     HAS_SAME_TAB_SWITCH = (1 << 4)
   };
 
-  enum class TabOverWrite {
-    kYes,  // If the tab needs to be overwritten
-    kNo,   // Default behavior
-  };
-
   using BrowserOpenBehaviorOptions = uint32_t;
-
-  // Creates a tab for each of the Tabs in |tabs|. If browser is non-null
-  // and a tabbed browser, the tabs are added to it. Otherwise a new tabbed
-  // browser is created and the tabs are added to it. The browser the tabs
-  // are added to is returned, which is either |browser|, the newly created
-  // browser, or nullptr if browser could not be created.
-  Browser* OpenTabsInBrowser(Browser* browser,
-                             chrome::startup::IsProcessStartup process_startup,
-                             const StartupTabs& tabs,
-                             TabOverWrite is_active_tab_overwrite);
 
   // Determines the URLs to be shown at startup by way of various policies
   // (welcome, pinned tabs, etc.), determines whether a session restore
   // is necessary, and opens the URLs in a new or restored browser accordingly.
   // `restore_tabbed_browser` should only be flipped false by Ash full
   // restore code path, suppressing restoring a normal browser when there were
-  // only PWAs open in previous session. See crbug.com/1463906.
+  // only PWAs open in previous session. See crbug.com/40275406.
   void DetermineURLsAndLaunch(chrome::startup::IsProcessStartup process_startup,
                               bool restore_tabbed_browser);
 
@@ -181,8 +184,7 @@ class StartupBrowserCreatorImpl {
       bool is_ephemeral_profile,
       bool is_post_crash_launch,
       bool promotional_tabs_enabled,
-      bool whats_new_enabled,
-      bool privacy_sandbox_confirmation_required);
+      bool whats_new_enabled);
 
   // Begins an asynchronous session restore if current state allows it (e.g.,
   // this is not process startup) and SessionService indicates that one is
@@ -196,7 +198,7 @@ class StartupBrowserCreatorImpl {
   // Returns a browser displaying the contents of |tabs|. Based on |behavior|,
   // this may attempt a session restore or create a new browser. May also allow
   // DOM Storage to begin cleanup once it's clear it is not needed anymore.
-  Browser* RestoreOrCreateBrowser(
+  BrowserWindowInterface* RestoreOrCreateBrowser(
       const StartupTabs& tabs,
       BrowserOpenBehavior behavior,
       SessionRestore::BehaviorBitmask restore_options,
@@ -211,7 +213,7 @@ class StartupBrowserCreatorImpl {
   // Returns the relevant bitmask options which must be passed when restoring a
   // session. `restore_tabbed_browser` should only be flipped false by Ash
   // full restore code path, suppressing restoring a normal browser when there
-  // were only PWAs open in previous session. See crbug.com/1463906.
+  // were only PWAs open in previous session. See crbug.com/40275406.
   static SessionRestore::BehaviorBitmask DetermineSynchronousRestoreOptions(
       bool has_create_browser_default,
       bool has_create_browser_switch,
@@ -220,14 +222,14 @@ class StartupBrowserCreatorImpl {
 
   // Show a toast if a non milestone update is detected.
   static void MaybeShowNonMilestoneUpdateToast(
-      Browser* browser,
-      const std::string& current_version_string);
+      BrowserWindowInterface* browser,
+      std::string_view current_version_string);
 
   // Return whether the current version update is non milestone update.
   // e.g, from 140.0.7297.0 to 140.0.7297.3 should return true.
   // from 140.0.7297.0 to 141.0.7327.0 should return false.
-  static bool IsNonMilestoneUpdate(const std::string& last_version_string,
-                                   const std::string& current_version_string);
+  static bool IsNonMilestoneUpdate(std::string_view last_version_string,
+                                   std::string_view current_version_string);
 
   // Returns whether `switches::kKioskMode` is set on the command line of
   // the current process. This is a static method to avoid accidentally reading

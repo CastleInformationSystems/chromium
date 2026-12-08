@@ -26,48 +26,6 @@ chromium-metrics-reviews@google.com.
 
 <enums>
 
-<enum name="AMDDeviceId">
-  <int value="5592" label="0x15D8, Picasso"/>
-  <int value="5597"
-      label="0x15DD, Raven Ridge [Radeon Vega Series / Radeon Vega Mobile
-             Series]"/>
-  <int value="5686" label="0x1636, Renoir"/>
-  <int value="26112" label="0x6600, Mars [Radeon HD 8670A/8670M/8750M]"/>
-  <int value="26113" label="0x6601, Mars [Radeon HD 8730M]"/>
-  <int value="26129"
-      label="0x6611, Oland [Radeon HD 8570 / R5 430 OEM / R7 240/340 / Radeon
-             520 OEM]"/>
-  <int value="26208"
-      label="0x6660, Sun XT [Radeon HD 8670A/8670M/8690M / R5 M330 / M430 /
-             Radeon 520 Mobile]"/>
-  <int value="26213"
-      label="0x6665, Jet PRO [Radeon R5 M230 / R7 M260DX / Radeon 520 Mobile]"/>
-  <int value="26223" label="0x666F, Sun LE [Radeon HD 8550M / R5 M230]"/>
-  <int value="26464" label="0x6760, Seymour [Radeon HD 6400M/7400M Series]"/>
-  <int value="26591"
-      label="0x67DF, Ellesmere [Radeon RX 470/480/570/570X/580/580X/590]"/>
-  <int value="26607"
-      label="0x67EF, Baffin [Radeon RX 460/560D / Pro
-             450/455/460/555/555X/560/560X]"/>
-  <int value="26657"
-      label="0x6821, Venus XT [Radeon HD 8870M / R9 M270X/M370X]"/>
-  <int value="26688" label="0x6840, Thames [Radeon HD 7500M/7600M Series]"/>
-  <int value="26873"
-      label="0x68F9, Cedar [Radeon HD 5000/6000/7350/8350 Series]"/>
-  <int value="26880"
-      label="0x6900, Topaz XT [Radeon R7 M260/M265 / M340/M360 / M440/M445 /
-             530/535 / 620/625 Mobile]"/>
-  <int value="27015"
-      label="0x6987, Lexa [Radeon 540X/550X/630 / RX 640 / E9171 MCM]"/>
-  <int value="27039"
-      label="0x699F, Lexa PRO [Radeon 540/540X/550/550X / RX 540X/550/550X]"/>
-  <int value="27055" label="0x69AF, Vega 12 [Radeon Pro Vega 20]"/>
-  <int value="29471"
-      label="0x731F, Navi 10 [Radeon RX 5600 OEM/5600 XT / 5700/5700 XT]"/>
-  <int value="29504"
-      label="0x7340, Navi 14 [Radeon RX 5500/5500M / Pro 5500M]"/>
-</enum>
-
 <enum name="BlockZeroSerialNumberType">
   <int value="0" label="Normal serial number"/>
   <int value="1" label="Repeating pattern in serial number"/>
@@ -337,6 +295,8 @@ chromium-metrics-reviews@google.com.
   <int value="1" label="Failed Invalid Display Id"/>
   <int value="2" label="Failed Create Displaylink"/>
   <int value="3" label="Failed Register Callback"/>
+  <int value="4" label="Success Forced Update"/>
+  <int value="5" label="Failed Forced Update"/>
 </enum>
 
 <enum name="DisplayResolution">
@@ -430,7 +390,7 @@ chromium-metrics-reviews@google.com.
   <int value="0" label="Default"/>
   <int value="1" label="SwiftShader"/>
   <int value="2" label="ANGLE WARP"/>
-  <int value="3" label="ANGLE D3D9"/>
+  <int value="3" label="ANGLE D3D9 (deprecated)"/>
   <int value="4" label="ANGLE D3D11"/>
   <int value="5" label="ANGLE OpenGL"/>
   <int value="6" label="ANGLE OpenGL ES"/>
@@ -449,6 +409,18 @@ chromium-metrics-reviews@google.com.
   <int value="19" label="ANGLE D3D11 WARP"/>
 </enum>
 
+<!-- LINT.IfChange(FrameDeadlineDeciderSelectionReason) -->
+
+<enum name="FrameDeadlineDeciderSelectionReason">
+  <int value="0" label="PlatformPreferred"/>
+  <int value="1" label="OngoingSequence"/>
+  <int value="2" label="Chrome Preferred New Sequence"/>
+  <int value="3" label="kOsPreferredNoDeadlineWithinTarget"/>
+  <int value="4" label="kOsPreferredChromePreferredSooner"/>
+</enum>
+
+<!-- LINT.ThenChange(//components/viz/service/display/frame_deadline_decider.h:SelectionReason) -->
+
 <enum name="FrameIntervalMatcherType">
   <int value="0" label="kNone"/>
   <int value="1" label="kInputBoost"/>
@@ -458,6 +430,7 @@ chromium-metrics-reviews@google.com.
   <int value="5" label="kOnlyScrollBarFadeOut"/>
   <int value="6" label="kUserInputBoost"/>
   <int value="7" label="kSlowScrollThrottle"/>
+  <int value="8" label="kMixedFixedInterval"/>
 </enum>
 
 <enum name="GLImplementation">
@@ -557,14 +530,30 @@ chromium-metrics-reviews@google.com.
   <int value="75" label="Win/AMD_switchable/Texture_sharing"/>
 </enum>
 
+<!-- LINT.IfChange(GPUBlocklistFeatureTestResults) -->
+
 <enum name="GPUBlocklistFeatureTestResults">
   <summary>
     Results of testing against a GPU feature being allowed/blocklisted/disabled.
+    Values of gpu::GpuFeatureStatus.
   </summary>
-  <int value="0" label="Allowed"/>
-  <int value="1" label="Blocklisted"/>
-  <int value="2" label="User-disabled"/>
+  <int value="0" label="Allowed">The feature is enabled.</int>
+  <int value="1" label="Blocklisted">
+    The feature is disabled by the GPU blocklist.
+  </int>
+  <int value="2" label="Disabled">
+    The feature is disabled, e.g. via a command line flag or a disabled
+    base::Feature.
+  </int>
+  <int value="3" label="Software">
+    The feature is only available with software rendering.
+  </int>
+  <int value="4" label="Undefined">
+    The feature status is not determined yet.
+  </int>
 </enum>
+
+<!-- LINT.ThenChange(//gpu/config/gpu_feature_info.h:GpuFeatureStatus) -->
 
 <enum name="GpuDriverBugWorkaroundEntry">
 <!-- Generated from gpu/config/gpu_driver_bug_list.json.
@@ -1049,6 +1038,8 @@ Called by update_gpu_driver_bug_workaround_entries.py.-->
   <int value="1" label="GPU process crash limit reached"/>
 </enum>
 
+<!-- LINT.IfChange(GpuPersistentCacheLoadResult) -->
+
 <enum name="GpuPersistentCacheLoadResult">
   <summary>The cache hit/miss results of GpuPersistentCache.</summary>
   <int value="0" label="Miss"/>
@@ -1059,17 +1050,20 @@ Called by update_gpu_driver_bug_workaround_entries.py.-->
   <int value="11" label="Hit (disk)"/>
 </enum>
 
-<enum name="GPUProcessExitCode">
+<!-- LINT.ThenChange(//gpu/command_buffer/service/gpu_persistent_cache.h:CacheLoadResult) -->
+
+<!-- LINT.IfChange(GpuPersistentCacheMetadataEvent) -->
+
+<enum name="GpuPersistentCacheMetadataEvent">
   <summary>
-    The exit code returned by the GPU process when it terminated. These match
-    the enumeration in result_codes.h.
+    Metadata events used to calculate frequency of metadata reads/writes.
   </summary>
-  <int value="0" label="Normal"/>
-  <int value="1" label="Killed"/>
-  <int value="2" label="Hung"/>
-  <int value="3" label="KilledBadMessage"/>
-  <int value="4" label="DeadOnArrival"/>
+  <int value="0" label="Cache Initialized"/>
+  <int value="1" label="Metadata Loaded"/>
+  <int value="2" label="Metadata Flushed"/>
 </enum>
+
+<!-- LINT.ThenChange(//gpu/command_buffer/service/gpu_persistent_cache.h:MetadataEvent) -->
 
 <enum name="GPUProcessLifetimeEvent">
   <summary>
@@ -1129,6 +1123,17 @@ Called by update_gpu_driver_bug_workaround_entries.py.-->
   <int value="9" label="SlowWatchdogThread"/>
   <int value="10" label="NoKillForGpuProgressInCrashDump"/>
 </enum>
+
+<!-- LINT.IfChange(GraphiteDawnError) -->
+
+<enum name="GraphiteDawnError">
+  <int value="0" label="Other"/>
+  <int value="1" label="DXGIError"/>
+  <int value="2" label="OutOfMemory"/>
+  <int value="3" label="Validation"/>
+</enum>
+
+<!-- LINT.ThenChange(//gpu/command_buffer/service/dawn_context_provider.cc:GraphiteDawnError) -->
 
 <!-- LINT.IfChange(GraphiteInsertRecordingStatus) -->
 
@@ -1213,6 +1218,7 @@ Called by update_gpu_driver_bug_workaround_entries.py.-->
   <int value="32029" label="0x7d1d, Intel Meteorlake"/>
   <int value="44317" label="0xad1d, Intel Arrowlake"/>
   <int value="45118" label="0xb03e, Intel Pantherlake"/>
+  <int value="64830" label="0xfd3e, Intel Wildcatlake"/>
 </enum>
 
 <enum name="MaximumGLESVersion">
@@ -1414,10 +1420,10 @@ Called by update_gpu_driver_bug_workaround_entries.py.-->
   <int value="3" label="EGLImageBacking"/>
   <int value="4" label="AHardwareBufferImageBacking"/>
   <int value="5" label="AngleVulkanImageBacking"/>
-  <int value="6" label="GLImageBacking"/>
+  <int value="6" label="(Obsolete) GLImageBacking. Removed in 2023/07."/>
   <int value="7" label="GLTextureImageBacking"/>
   <int value="8" label="OzoneImageBacking"/>
-  <int value="9" label="RawDrawImageBacking"/>
+  <int value="9" label="(Obsolete) RawDrawImageBacking. Removed in 2026/10."/>
   <int value="10" label="SharedMemoryImageBacking"/>
   <int value="11" label="VideoImageBacking"/>
   <int value="12" label="WrappedSkImageBacking"/>
@@ -1427,6 +1433,7 @@ Called by update_gpu_driver_bug_workaround_entries.py.-->
   <int value="16" label="DCompSurfaceImageBacking"/>
   <int value="17" label="DXGISwapChainImageBacking"/>
   <int value="18" label="WrappedGraphiteTextureBacking"/>
+  <int value="19" label="DawnImageBacking"/>
 </enum>
 
 <enum name="SharedImageFormatUMA">
@@ -1471,6 +1478,7 @@ Called by update_gpu_driver_bug_workaround_entries.py.-->
   <int value="35" label="YUV422P16"/>
   <int value="36" label="YUV444P16"/>
   <int value="37" label="Other"/>
+  <int value="38" label="Y410"/>
 </enum>
 
 <!-- LINT.IfChange(SkiaBackendType) -->
@@ -1489,6 +1497,7 @@ Called by update_gpu_driver_bug_workaround_entries.py.-->
   <int value="7" label="GraphiteDawnD3D12"/>
   <int value="8" label="GraphiteMetal (Deprecated)"/>
   <int value="9" label="GraphiteDawnOpenGLES"/>
+  <int value="10" label="GraphiteVulkan"/>
 </enum>
 
 <!-- LINT.ThenChange(//gpu/config/gpu_preferences.h:SkiaBackendType) -->
@@ -1523,6 +1532,21 @@ Called by update_gpu_driver_bug_workaround_entries.py.-->
   <int value="5" label="Core Blocklisted, Compat Supported"/>
   <int value="6" label="Core Supported"/>
 </enum>
+
+<!-- LINT.IfChange(WindowServerEventPumpResult) -->
+
+<enum name="WindowServerEventPumpResult">
+  <summary>
+    The result of pumping WindowServer events for CADisplayLink on the
+    WindowServerEventPumpThread in the GPU process.
+  </summary>
+  <int value="0" label="Success"/>
+  <int value="1" label="Failed - Invalid connection"/>
+  <int value="2" label="Failed - Event port"/>
+  <int value="3" label="Failed - mach_msg"/>
+</enum>
+
+<!-- LINT.ThenChange(//ui/display/mac/ca_display_link_mac.h:WindowServerEventPumpResult) -->
 
 </enums>
 

@@ -7,7 +7,6 @@
 <translation id="1049926623896334335">Document Word</translation>
 <translation id="1056775291175587022">Nicio rețea</translation>
 <translation id="1056898198331236512">Avertisment</translation>
-<translation id="1060368002126861100">Pentru a deschide fișiere cu <ph name="APP_NAME" />, mai întâi mută-le în dosarul cu fișiere Windows.</translation>
 <translation id="1062407476771304334">Înlocuiți</translation>
 <translation id="1119383441774809183">Afișează mesaje text</translation>
 <translation id="1119447706177454957">Eroare internă</translation>
@@ -30,6 +29,7 @@
 <translation id="1209796539517632982">Servere de nume automate</translation>
 <translation id="1210831758834677569">Laoțiană</translation>
 <translation id="1221555006497674479">Spațiu de stocare limitat: <ph name="REMAINING_PERCENTAGE" /> % din spațiul de stocare Drive în comun de <ph name="TOTAL_SPACE" />.</translation>
+<translation id="1239594683407221485">Explorează conținutul dispozitivului în aplicația Fișiere.</translation>
 <translation id="1243314992276662751">Încărcați</translation>
 <translation id="1249250836236328755">Gen</translation>
 <translation id="1254593899333212300">Conexiune directă la internet</translation>
@@ -41,6 +41,7 @@
 <translation id="1306130176943817227">Nu se poate șterge. Articolul este în uz.</translation>
 <translation id="1307931752636661898">Fișierele Linux nu pot fi afișate</translation>
 <translation id="1313405956111467313">Configurare automată pentru proxy</translation>
+<translation id="1340527397989195812">Fă backup conținutului media de pe dispozitiv folosind aplicația Fișiere.</translation>
 <translation id="134645005685694099">Dispozitivul nu are suficient spațiu de stocare pentru a menține sincronizarea fișierelor activată. Fișierele noi nu vor mai fi sincronizate automat.</translation>
 <translation id="1353686479385938207"><ph name="PROVIDER_NAME" />: <ph name="NETWORK_NAME" /></translation>
 <translation id="1358735829858566124">Fișierul sau directorul nu este utilizabil.</translation>
@@ -53,10 +54,11 @@
 <translation id="1399511500114202393">Niciun certificat de utilizator</translation>
 <translation id="1403008701842173542">Pretutindeni</translation>
 <translation id="1404323374378969387">Norvegiană</translation>
-<translation id="1433628812591023318">Pentru a plasa fișiere în Parallels Desktop, trebuie să le muți în dosarul cu fișiere Windows.</translation>
-<translation id="1435838927755162558">Permite accesul Parallels Desktop la dosar</translation>
+<translation id="1408504635543854729">Explorează conținutul dispozitivului în aplicația Fișiere. Conținutul este restricționat de un administrator și nu poate fi modificat.</translation>
+<translation id="1412476183660741812">Web bundle semnat</translation>
 <translation id="1439919885608649279">Persoană cu flori</translation>
 <translation id="1458457385801829801">Exclude participantul <ph name="TARGET_NAME" /></translation>
+<translation id="1464781208867302907">Pentru preferințe privind dispozitivul, accesează Setările.</translation>
 <translation id="146691674290220697"><ph name="NUMBER_OF_FILES" /> fișiere nu s-au putut copia deoarece sunt criptate.</translation>
 <translation id="1471718551822868769">Slovacă</translation>
 <translation id="1482884275703521657">Finlandeză</translation>
@@ -71,6 +73,7 @@
 <translation id="1577977504532381335">Consultă politica implementată de administratori</translation>
 <translation id="158849752021629804">Este necesară rețeaua de domiciliu</translation>
 <translation id="1589128298353575783"><ph name="NUMBER_OF_PB" /> PB</translation>
+<translation id="1593594475886691512">Se formatează...</translation>
 <translation id="1601786938618212857">Zip</translation>
 <translation id="1620510694547887537">Cameră</translation>
 <translation id="162175252992296058">Portugheză cu tastatură S.U.A. internațională</translation>
@@ -126,6 +129,7 @@
 <translation id="2001796770603320721">Gestionează în Drive</translation>
 <translation id="2004942826429452291">Fișierele se vor stoca în cloud și pe acest Chromebook.</translation>
 <translation id="2009067268969781306">Formatarea unității va șterge toate datele stocate pe unitate. Această acțiune nu poate fi anulată.</translation>
+<translation id="2018352199541442911">Ne pare rău, dispozitivul de stocare extern nu este acceptat momentan.</translation>
 <translation id="2025955442973426285">Tigrinya</translation>
 <translation id="2029385776150020336">SUA extinsă</translation>
 <translation id="2037845485764049925">Rusă</translation>
@@ -148,6 +152,7 @@
 <translation id="2142680004883808240">Tastatură rusă fonetică YaZHert</translation>
 <translation id="2143778271340628265">Configurare proxy manuală</translation>
 <translation id="2148716181193084225">Astăzi</translation>
+<translation id="2148756636027685713">Formatarea a fost finalizată</translation>
 <translation id="2161573825856688200">Proiect Google</translation>
 <translation id="2163152940313951844">Caracter nevalid: <ph name="CHARACTER_NAME" /></translation>
 <translation id="2178056538281447670">Microsoft 365</translation>
@@ -193,6 +198,7 @@
 <translation id="2468402215065996499">Tamagotchi</translation>
 <translation id="2468470447085858632">Accesează fișierele Google Drive offline, folosind sincronizarea fișierelor</translation>
 <translation id="2470939964922472929">Codul PIN a fost introdus greșit de prea multe ori. Pentru a configura un nou PIN, introdu cheia personală de deblocare (PUK) din opt cifre oferită de operator.</translation>
+<translation id="249113932447298600">Ne pare rău, dispozitivul <ph name="DEVICE_LABEL" /> nu este acceptat în prezent.</translation>
 <translation id="2500392669976258912">Gujarati fonetică</translation>
 <translation id="2515586267016047495">Alt</translation>
 <translation id="2517472476991765520">Scanează</translation>
@@ -215,17 +221,19 @@
 <translation id="2653059201992392941">Mai ai <ph name="RETRIES" /> încercări.</translation>
 <translation id="2663066752008346276">Birmană/Myanmar cu tastatură Myansan</translation>
 <translation id="2664412712123763093">Locația fișierului</translation>
+<translation id="2665919335226618153">Of, nu mai merge! A apărut o eroare în timpul formatării.</translation>
 <translation id="2672394942808662069">Canadiană multilingvă</translation>
 <translation id="2707357721402813583">Irlandeză</translation>
 <translation id="2708477391501452176">Franceză BÉPO</translation>
 <translation id="2719020180254996569">Rețeaua <ph name="NETWORK_INDEX" /> din <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="CONNECTION_STATUS" />, detalii</translation>
 <translation id="2724954091494693138">Tastatură turcă F</translation>
+<translation id="2727633948226935816">Nu-mi mai reaminti</translation>
 <translation id="2728450421877450246">Franceză</translation>
 <translation id="2732288874651063549">Gestionează permiterea accesului pentru <ph name="VM_NAME" /></translation>
 <translation id="2732839045120506979">Vietnameză VNI</translation>
-<translation id="2735623501230989521">Acordă Parallels Desktop permisiunea de a accesa fișiere din dosarul <ph name="FOLDER_NAME" /></translation>
 <translation id="2764206540577097904">Ai folosit tot spațiul de stocare individual din Google Workspace.</translation>
 <translation id="2771816809568414714">Brânză</translation>
+<translation id="2783909841122647548">Instalările de pachete Debian nu mai sunt acceptate. <ph name="BEGIN_LINK" />Află mai multe<ph name="END_LINK" /></translation>
 <translation id="2802583107108007218">Află mai multe despre aceste restricții</translation>
 <translation id="2803375539583399270">Introdu codul PIN</translation>
 <translation id="2817444452774702982">Georgiană</translation>
@@ -255,7 +263,6 @@
 <translation id="303198083543495566">Geografie</translation>
 <translation id="3044404008258011032">Pentru a restabili elementele, trage-le într-un dosar nou în afara coșului de gunoi. Dosarul inițial <ph name="PARENT_FOLDER_NAME" /> pentru aceste elemente a fost șters.</translation>
 <translation id="3047197340186497470">Chineză Dayi</translation>
-<translation id="3067790092342515856">Fișiere Windows</translation>
 <translation id="3083975830683400843">Dispozitivele Chromebit</translation>
 <translation id="3085752524577180175">Gazdă SOCKS</translation>
 <translation id="3091469289665833668">Română</translation>
@@ -287,9 +294,11 @@
 <translation id="3293023191599135697">Rețelele WEP nu sunt acceptate</translation>
 <translation id="3295006446256079333">Acest volum</translation>
 <translation id="3295357220137379386">Dispozitivul este ocupat</translation>
+<translation id="3305389145870741612">Procesul de formatare poate dura câteva secunde. Așteptați.</translation>
 <translation id="3307875152560779385">Ucraineană</translation>
 <translation id="3326821416087822643">Se arhivează <ph name="FILE_NAME" />...</translation>
 <translation id="3335337277364016868">Anul înregistrării</translation>
+<translation id="3348038390189153836">S-a detectat un dispozitiv detașabil</translation>
 <translation id="3353984535370177728">Selectați un dosar de încărcat</translation>
 <translation id="3356580349448036450">Finalizat</translation>
 <translation id="3358452157379365236">Chitară</translation>
@@ -315,7 +324,6 @@
 <translation id="3529424493985988200">Contactează administratorul pentru detalii.</translation>
 <translation id="3548125359243647069">Codul PIN a fost introdus greșit de prea multe ori.</translation>
 <translation id="3549797760399244642">Accesați drive.google.com...</translation>
-<translation id="3553048479571901246">Pentru a deschide fișiere cu <ph name="APP_NAME" />, mai întâi copiază-le în dosarul cu fișiere Windows.</translation>
 <translation id="3556731189587832921">Engleză (S.U.A.) cu tastatură internațională pentru PC</translation>
 <translation id="3557414470514932909">Se mută <ph name="FILE_NAME" /> în coșul de gunoi</translation>
 <translation id="3560848236447534728">Armeană fonetică</translation>
@@ -369,6 +377,7 @@
 <translation id="3971140002794351170">Descarcă profilul mobil, Rețeaua <ph name="NETWORK_INDEX" /> din <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="NETWORK_PROVIDER_NAME" /></translation>
 <translation id="3973925058222872294">Engleză (Regatul Unit)</translation>
 <translation id="3975895378829046965">Bengaleză fonetică</translation>
+<translation id="3983764759749072418">Aplicațiile din Magazinul Play au acces la acest dispozitiv.</translation>
 <translation id="3999574733850440202">Fișierele Microsoft deschise recent au fost mutate în OneDrive</translation>
 <translation id="4002066346123236978">Titlu</translation>
 <translation id="4017788180641807848">Engleză (S.U.A.) cu tastatură Workman</translation>
@@ -394,6 +403,7 @@
 <translation id="421017592316736757">Trebuie să fii online pentru a accesa acest fișier.</translation>
 <translation id="4212740939091998969">Dosarul cu numele „<ph name="FOLDER_NAME" />” există deja. Alege un alt nume.</translation>
 <translation id="4218274196133425560">Elimină excepția pentru <ph name="HOST_NAME" /></translation>
+<translation id="4242533952199664413">Deschide setările</translation>
 <translation id="4261901459838235729">Prezentare Google</translation>
 <translation id="4277536868133419688">Filtrul <ph name="FILTER_NAME" /> este activat.</translation>
 <translation id="4290535918735525311">Un dosar cu accesul permis pentru Linux</translation>
@@ -434,7 +444,6 @@
 <translation id="4477002475007461989">Română</translation>
 <translation id="4508265954913339219">Activarea nu a reușit</translation>
 <translation id="4509667233588080747">Engleză (S.U.A.) cu tastatură Workman internațională</translation>
-<translation id="4527800702232535228">Parallels Desktop are acces la acest dosar</translation>
 <translation id="4552678318981539154">Cumpărați mai mult spațiu de stocare</translation>
 <translation id="4552759165874948005">Rețea <ph name="NETWORK_TYPE" />, puterea semnalului <ph name="SIGNAL_STRENGTH" /> %</translation>
 <translation id="4559767610552730302">Bokeh</translation>
@@ -468,8 +477,8 @@
 <translation id="4779136857077979611">Onigiri</translation>
 <translation id="4784330909746505604">Prezentare PowerPoint</translation>
 <translation id="4788401404269709922"><ph name="NUMBER_OF_KB" /> KB</translation>
-<translation id="4789067489790477934">Acordă Parallels Desktop permisiunea de a accesa fișiere din Google Drive. Modificările se vor sincroniza cu celelalte dispozitive care îți aparțin.</translation>
 <translation id="4790766916287588578">Tastatură hindi InScript</translation>
+<translation id="4798645114741131062">În curând, dispozitivul ChromeOS Flex nu va mai primi actualizări. Îți recomandăm să faci upgrade la un dispozitiv ChromeOS.</translation>
 <translation id="4801956050125744859">Păstrați-le pe amândouă</translation>
 <translation id="4802185962157240723">Maghiară</translation>
 <translation id="4804827417948292437">Avocado</translation>
@@ -487,12 +496,10 @@
 <translation id="4880214202172289027">Glisor de volum</translation>
 <translation id="4881695831933465202">Deschide</translation>
 <translation id="4891091358278567964">Pentru a restabili elementele, trage-le într-un dosar nou în afara coșului de gunoi. Dosarele inițiale pentru aceste elemente au fost șterse.</translation>
-<translation id="4900532980794411603">Permite accesul Parallels Desktop</translation>
 <translation id="4902546322522096650">Rețeaua <ph name="NETWORK_INDEX" /> din <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="SECURITY_STATUS" />, puterea semnalului: <ph name="SIGNAL_STRENGTH" /> %, conectează-te</translation>
 <translation id="4906580650526544301">Rețeaua <ph name="NETWORK_INDEX" /> din <ph name="NETWORK_COUNT" />, <ph name="PHONE_NAME" />, <ph name="PROVIDER_NAME" />, <ph name="CONNECTION_STATUS" />, puterea semnalului: <ph name="SIGNAL_STRENGTH" /> %, bateria telefonului: <ph name="BATTERY_STATUS" /> %, detalii</translation>
 <translation id="4935975195727477204">Floare</translation>
 <translation id="4943368462779413526">Minge de fotbal</translation>
-<translation id="4961158930123534723">Un dosar cu acces permis pentru Parallels Desktop</translation>
 <translation id="4965874878399872778">Se verifică fișierele în conformitate cu politicile de securitate ale organizației...</translation>
 <translation id="496656650103537022">S-a restabilit <ph name="FILE_NAME" /></translation>
 <translation id="4969785127455456148">Album</translation>
@@ -507,16 +514,15 @@
 <translation id="5011233892417813670">Chromebook</translation>
 <translation id="5024856940085636730">O operațiune durează mai mult decât ar trebui. Dorești să o anulezi?</translation>
 <translation id="5036141350290856713">Rusă fonetică</translation>
-<translation id="5036159836254554629">Gestionează permiterea accesului Parallels Desktop</translation>
 <translation id="5038625366300922036">Mai multe detalii...</translation>
 <translation id="5044852990838351217">Armeană</translation>
 <translation id="5045550434625856497">Parolă incorectă</translation>
 <translation id="5059127710849015030">Nepaleză, transliterație</translation>
 <translation id="5068919226082848014">Pizza</translation>
+<translation id="5075336522277785691"><ph name="EXTENSION_NAME" /> a setat reguli de modificare a proxy-ului</translation>
 <translation id="5081517858322016911"><ph name="TOTAL_FILE_SIZE" /> fișiere vor fi șterse</translation>
 <translation id="508423945471810158">Se mută <ph name="NUMBER_OF_ITEMS" /> elemente în <ph name="FOLDER_NAME" /></translation>
 <translation id="509429900233858213">A apărut o eroare.</translation>
-<translation id="5102922915594634436">Gestionează dosarele sincronizate</translation>
 <translation id="5109254780565519649">A apărut o eroare. Este posibil ca unele elemente să nu fi fost restabilite.</translation>
 <translation id="5110329002213341433">Engleză (Canada)</translation>
 <translation id="5119780910075847424">Sincronizarea a fost întreruptă</translation>
@@ -547,6 +553,7 @@
 <translation id="5275973617553375938">Fișiere recuperate din Google Drive</translation>
 <translation id="5278111733643988471">Pentru a restabili elementul, trage-l într-un dosar nou în afara coșului de gunoi. Dosarul inițial <ph name="PARENT_FOLDER_NAME" /> pentru acest element a fost șters.</translation>
 <translation id="5288441970121584418">Burger</translation>
+<translation id="529175790091471945">Formatează acest dispozitiv</translation>
 <translation id="5293615890992542006">Mutarea acestui fișier este blocată de politica implementată de administrator</translation>
 <translation id="5305688511332277257">Niciunul instalat</translation>
 <translation id="5317780077021120954">Salvează</translation>
@@ -562,6 +569,7 @@
 <translation id="5411472733320185105">Nu utiliza setările proxy pentru următoarele gazde și domenii:</translation>
 <translation id="541890217011173530">Tastatură kurdă sorani bazată pe engleză</translation>
 <translation id="5422221874247253874">Punct de acces</translation>
+<translation id="5422781158178868512">Ne pare rău, dispozitivul dvs. de stocare externă nu a putut fi recunoscut.</translation>
 <translation id="5438282218546237410">Nu există rezultate pentru <ph name="SEARCH_TERM" />.</translation>
 <translation id="5447680084201416734">Nu există suficient spațiu de stocare.</translation>
 <translation id="5449551289610225147">Parolă nevalidă</translation>
@@ -582,6 +590,7 @@
 <translation id="5580591966435005537">mașina virtuală</translation>
 <translation id="5583640892426849032">Backspace</translation>
 <translation id="5583664733673201137">Lățimea pentru punctuație este completă</translation>
+<translation id="5585912436068747822">Formatarea nu a reușit</translation>
 <translation id="5596627076506792578">Mai multe opțiuni</translation>
 <translation id="5602622065581044566">Tastatură bulgară fonetică</translation>
 <translation id="5604409170937514933">Suedeză</translation>
@@ -608,10 +617,12 @@
 <translation id="5760252553414789727"><ph name="SELECTED_FILES_COUNT" /> elemente selectate</translation>
 <translation id="5763377084591234761">Germană (Elveția)</translation>
 <translation id="5769519078756170258">Gazda sau domeniul de exclus</translation>
+<translation id="5774295353725270860">Deschideți aplicația Fișiere</translation>
 <translation id="5775750595919327203">Urdu</translation>
 <translation id="5776325638577448643">Șterge și formatează</translation>
 <translation id="57838592816432529">Dezactivează sunetul</translation>
 <translation id="5788127256798019331">Fișiere Play</translation>
+<translation id="5788367137662787332">Ne pare rău, cel puțin o partiție de pe dispozitivul <ph name="DEVICE_LABEL" /> nu a putut fi montată.</translation>
 <translation id="5804245609861364054">Kannada, transliterație</translation>
 <translation id="5814126672212206791">Tipul de conexiune</translation>
 <translation id="5817397429773072584">Chineză tradițională</translation>
@@ -619,6 +630,7 @@
 <translation id="5819442873484330149">Hangul setul 3 (Final)</translation>
 <translation id="5832976493438355584">Blocat</translation>
 <translation id="5833610766403489739">Fișierul nu poate fi găsit. Verificați setarea locației de descărcare și încercați din nou.</translation>
+<translation id="5833859326857395309">Actualizare finală</translation>
 <translation id="5838451609423551646">S-au eliminat toate intrările din selecție.</translation>
 <translation id="5845721951356578987">Asistentă medicală</translation>
 <translation id="5858478190805449225">Modul Economisirea bateriei este activat. Încearcă din nou când modul Economisirea bateriei este dezactivat.</translation>
@@ -667,13 +679,14 @@
 <translation id="6220423280121890987">Punjabi</translation>
 <translation id="6224240818060029162">Daneză</translation>
 <translation id="6224253798271602650">Formatează <ph name="DRIVE_NAME" /></translation>
+<translation id="6224481128663248237">Formatarea a fost finalizată!</translation>
 <translation id="6241349547798190358">Neerlandeză (Belgia)</translation>
 <translation id="6267547857941397424">Rețeaua <ph name="NETWORK_INDEX" /> din <ph name="NETWORK_COUNT" />, <ph name="PHONE_NAME" />, puterea semnalului: <ph name="SIGNAL_STRENGTH" /> %, bateria telefonului: <ph name="BATTERY_STATUS" /> %, conectează-te</translation>
 <translation id="6269630227984243955">Malaieză</translation>
 <translation id="6271903698064569429">Fișierele nu pot fi încărcate deoarece <ph name="SHARED_DRIVE_NAME" /> nu are suficient spațiu de stocare.</translation>
 <translation id="6279140785485544797">Este posibil ca planul de date mobile să fi expirat. Contactează operatorul de telefonie mobilă pentru asistență.</translation>
 <translation id="6287852322318138013">Selectați o aplicație pentru deschiderea acestui fișier</translation>
-<translation id="6295542640242147836">Blochează cardul SIM</translation>
+<translation id="6295542640242147836">Blochează cartela SIM</translation>
 <translation id="6296410173147755564">PUK nevalid</translation>
 <translation id="6308243004861726558">Fișierul este confidențial și se supune politicii implementată de administrator. Se aplică următoarele acțiuni pentru accesarea și transferul fișierelor.</translation>
 <translation id="6312403991423642364">Eroare de rețea necunoscută</translation>
@@ -712,9 +725,7 @@
 <translation id="656398493051028875">Se șterge „<ph name="FILENAME" />”...</translation>
 <translation id="6581162200855843583">Link Disc Google</translation>
 <translation id="6588648400954570689">Setări pentru sincronizarea fișierelor</translation>
-<translation id="6594855146910089723">Linux și Parallels Desktop au acces la acest dosar</translation>
 <translation id="6607272825297743757">Informațiile fișierului</translation>
-<translation id="6609332149380188670"><ph name="NUMBER_OF_ITEMS" /> dosare cu acces permis pentru Parallels Desktop</translation>
 <translation id="6629518321609546825">Introdu minimum patru cifre</translation>
 <translation id="6643016212128521049">Șterge</translation>
 <translation id="6650726141019353908">Fluture roz</translation>
@@ -802,9 +813,11 @@
 <translation id="7224162581405244205">Islandeză</translation>
 <translation id="7229570126336867161">Este necesar EVDO</translation>
 <translation id="7230898482850090046">Administratorul a solicitat să dezactivezi setarea Blochează cardul SIM</translation>
+<translation id="7232750842195536390">Redenumirea nu a reușit</translation>
 <translation id="7238097264433196391">Numele unității</translation>
 <translation id="7238643356913091553"><ph name="NETWORK_NAME" />, detalii</translation>
 <translation id="7246947237293279874">Proxy FTP</translation>
+<translation id="725109152065019550">Ne pare rău, administratorul a dezactivat stocarea externă pentru contul dvs.</translation>
 <translation id="7256405249507348194">Eroare nerecunoscută: <ph name="DESC" /></translation>
 <translation id="7268659760406822741">Servicii disponibile</translation>
 <translation id="7291818353625820805">Dorești ca tastele să se repete? Dezactivează accentele în Setările tastaturii</translation>
@@ -827,9 +840,9 @@
 <translation id="7417705661718309329">Hartă Google</translation>
 <translation id="7419668828140929293">Se restabilește <ph name="FILENAME" /></translation>
 <translation id="7435577899926900307">SUA Dvorak</translation>
+<translation id="7436921188514130341">Of, nu mai merge! A apărut o eroare la redenumire.</translation>
 <translation id="7458955835361612701">Nicio imagine recentă</translation>
 <translation id="7469894403370665791">Conectează-te automat la această rețea</translation>
-<translation id="7486315294984620427">Pentru a plasa fișiere în Parallels Desktop, trebuie să le copiezi în dosarul cu fișiere Windows.</translation>
 <translation id="749452993132003881">Hiragana</translation>
 <translation id="7495372004724182530">Malayalam fonetică</translation>
 <translation id="7505167922889582512">Afișează fișierele ascunse</translation>
@@ -842,6 +855,7 @@
 <translation id="7551643184018910560">Fixați în raft</translation>
 <translation id="7553492409867692754">Acordă aplicațiilor Linux permisiunea să acceseze fișiere din dosarul <ph name="FOLDER_NAME" /></translation>
 <translation id="7555339735447658365">Ești în modul offline. Sincronizarea fișierelor va fi reluată când te conectezi la internet.</translation>
+<translation id="7589461650300748890">Ușurel. Fiți atent(ă).</translation>
 <translation id="7589661784326793847">Așteptați puțin</translation>
 <translation id="7600126690270271294">Sârbă</translation>
 <translation id="7603724359189955920">Grile</translation>
@@ -855,7 +869,6 @@
 <translation id="7663224033570512922">Hindi</translation>
 <translation id="7665680517722058469">Încearcă altă căutare</translation>
 <translation id="7689532716264131859"><ph name="NUMBER_OF_ITEMS" /> articole au fost mutate în coșul de gunoi</translation>
-<translation id="7693909743393669729">Formatarea unității va șterge toate datele stocate pe unitate și va elimina toate partițiile existente, inclusiv partițiile care nu sunt vizibile. Această acțiune nu poate fi anulată.</translation>
 <translation id="7695430100978772476">Nu s-a putut formata <ph name="DRIVE_NAME" /></translation>
 <translation id="76959938259365003">Nu s-a golit coșul de gunoi.</translation>
 <translation id="7705251383879779343">Copiate: <ph name="FILE_NAME" />.</translation>
@@ -887,6 +900,7 @@
 <translation id="7814857791038398352">Microsoft OneDrive</translation>
 <translation id="7827012282502221009"><ph name="NUMBER_OF_TB" /> TB</translation>
 <translation id="7831491651892296503">Eroare la configurarea rețelei</translation>
+<translation id="7839051173341654115">Vezi/fă backup conținutului media</translation>
 <translation id="7839804798877833423">Preluarea acestor fișiere va utiliza aproximativ <ph name="FILE_SIZE" /> din datele mobile.</translation>
 <translation id="7846076177841592234">Anulează selecția</translation>
 <translation id="7857117644404132472">Adaugă o excepție</translation>
@@ -894,9 +908,10 @@
 <translation id="7868774406711971383">Poloneză</translation>
 <translation id="7874321682039004450">Filipineză</translation>
 <translation id="78946041517601018">Drive-uri în comun</translation>
+<translation id="7897900149154324287">Pe viitor, asigurați-vă că eliminați dispozitivul amovibil din aplicația Fișiere înainte să îl deconectați. În caz contrar, este posibil să pierdeți date.</translation>
 <translation id="7901567919203965902">Tastatură SUA Workman internațională</translation>
 <translation id="7903984238293908205">Katakana</translation>
-<translation id="7908793776359722643">Formatarea partiției va șterge toate datele stocate pe partiție. Această acțiune nu poate fi anulată.</translation>
+<translation id="7908378463497120834">Ne pare rău, cel puțin o partiție de pe dispozitivul de stocare externă nu a putut fi montată.</translation>
 <translation id="7911118814695487383">Linux</translation>
 <translation id="7920501309908018401">Fișierele din Contul meu Drive se vor sincroniza automat cu Chromebookul, ca să le poți accesa fără conexiune la internet.</translation>
 <translation id="7925247922861151263">Verificarea AAA nu a reușit</translation>
@@ -1029,6 +1044,7 @@
 <translation id="8873014196523807561">Pentru a restabili elementele, trage-le într-un dosar nou. Dosarele inițiale pentru unele dintre aceste elemente au fost șterse.</translation>
 <translation id="8874184842967597500">Neconectat</translation>
 <translation id="8876368061475701452">În coadă</translation>
+<translation id="8893928184421379330">Ne pare rău, dispozitivul <ph name="DEVICE_LABEL" /> nu a putut fi recunoscut.</translation>
 <translation id="8902208737522818687">SUA internațională (PC)</translation>
 <translation id="8903931173357132290">Absolvent</translation>
 <translation id="8912078710089354287">Câine care dă din coadă</translation>

@@ -7,6 +7,9 @@
 #include <atomic>
 #include <string>
 
+#if BUILDFLAG(IS_ANDROID)
+#include "base/android/android_info.h"
+#endif
 #include "base/feature_list.h"
 #include "build/build_config.h"
 
@@ -23,26 +26,27 @@ std::atomic<bool> s_is_eligible_for_throttle_main_frame_to_60hz = false;
 BASE_FEATURE(kComputeRasterTranslateForExternalScale,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-// Whether the compositor should attempt to sync with the scroll handlers before
-// submitting a frame.
-BASE_FEATURE(kSynchronizedScrolling, base::FEATURE_DISABLED_BY_DEFAULT);
+// When enabled, non-root effect render surfaces (opacity/filter/mask) inside an
+// OOPIF magnified by its embedder are allocated at the external page scale
+// factor, matching the raster (picture layer) resolution. Without this, such a
+// surface's backing is sized at the un-magnified resolution, so the crisp
+// raster tiles drawn into it are downsampled and then upsampled again when the
+// magnified surface is composited, making text inside the effect look blurry.
+// The OOPIF's root surface is intentionally left un-magnified.
+BASE_FEATURE(kSizeOopifEffectSurfacesAtExternalScale,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kOptimizeRemoveRenderPasses, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kDeferImplInvalidation, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // TODO(crbug.com/446920991): Reduce back to 1 frame delay once we have a
 // separate delay for handling latency sensitive input.
-const base::FeatureParam<int> kDeferImplInvalidationFrames{
-    &kDeferImplInvalidation, "frames", 4};
-
-// Note that kUseDMSAAForTiles only controls vulkan launch on android. We will
-// be using a separate flag to control the launch on GL.
-BASE_FEATURE(kUseDMSAAForTiles,
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_ANDROID)
-             base::FEATURE_ENABLED_BY_DEFAULT
-#else
-             base::FEATURE_DISABLED_BY_DEFAULT
-#endif
-);
+BASE_FEATURE_PARAM(int,
+                   kDeferImplInvalidationFrames,
+                   &kDeferImplInvalidation,
+                   "frames",
+                   4);
 
 BASE_FEATURE(kReclaimPrepaintTilesWhenIdle, base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -54,28 +58,54 @@ BASE_FEATURE(kReclaimPrepaintTilesWhenIdle, base::FEATURE_DISABLED_BY_DEFAULT);
 // to find a better balance between checkerboarding and memory.
 BASE_FEATURE(kSmallerInterestArea, base::FEATURE_DISABLED_BY_DEFAULT);
 
-const base::FeatureParam<int> kInterestAreaSizeInPixels{
-    &kSmallerInterestArea, "size_in_pixels", kDefaultInterestAreaSizeInPixels};
+BASE_FEATURE_PARAM(int,
+                   kInterestAreaSizeInPixels,
+                   &kSmallerInterestArea,
+                   "size_in_pixels",
+                   kDefaultInterestAreaSizeInPixels);
 
 BASE_FEATURE(kReclaimOldPrepaintTiles, base::FEATURE_DISABLED_BY_DEFAULT);
 
-const base::FeatureParam<int> kReclaimDelayInSeconds{&kSmallerInterestArea,
-                                                     "reclaim_delay_s", 30};
+BASE_FEATURE_PARAM(int,
+                   kReclaimDelayInSeconds,
+                   &kReclaimOldPrepaintTiles,
+                   "reclaim_delay_s",
+                   30);
 
 BASE_FEATURE(kTileOOMFreezeMitigation, base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kStopDeferringCommitsInCompositeForTest,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kClearCanvasResourcesInBackground,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kWaitForLateScrollEvents, base::FEATURE_ENABLED_BY_DEFAULT);
 
-const base::FeatureParam<double> kWaitForLateScrollEventsDeadlineRatio{
-    &kWaitForLateScrollEvents, "deadline_ratio", 0.333};
+BASE_FEATURE_PARAM(double,
+                   kWaitForLateScrollEventsDeadlineRatio,
+                   &kWaitForLateScrollEvents,
+                   "deadline_ratio",
+                   0.333);
 
 BASE_FEATURE(kPreserveDiscardableImageMapQuality,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kCCSlimming, base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kWebViewMemoryMultiplier, base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE_PARAM(int,
+                   kWebViewMemoryMultiplierParam,
+                   &kWebViewMemoryMultiplier,
+                   "MemoryMultiplier",
+                   20);
+
+BASE_FEATURE_PARAM(int,
+                   kWebViewMemoryMultiplierSoftPercentageParam,
+                   &kWebViewMemoryMultiplier,
+                   "MemoryMultiplierSoftPercentage",
+                   50);
 
 bool IsCCSlimmingEnabled() {
   static const bool enabled = base::FeatureList::IsEnabled(kCCSlimming);
@@ -91,10 +121,11 @@ constexpr const char kScrollEventDispatchModeUseScrollPredictorForDeadline[] =
 constexpr const char
     kScrollEventDispatchModeDispatchScrollEventsUntilDeadline[] =
         "DispatchScrollEventsUntilDeadline";
-const base::FeatureParam<std::string> kScrollEventDispatchMode(
-    &kWaitForLateScrollEvents,
-    "mode",
-    kScrollEventDispatchModeDispatchScrollEventsUntilDeadline);
+BASE_FEATURE_PARAM(std::string,
+                   kScrollEventDispatchMode,
+                   &kWaitForLateScrollEvents,
+                   "mode",
+                   kScrollEventDispatchModeDispatchScrollEventsUntilDeadline);
 
 BASE_FEATURE(kTreesInViz, base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -111,16 +142,50 @@ constexpr const char kNewContentForCheckerboardedScrollsPerScroll[] =
     "per_scroll";
 constexpr const char kNewContentForCheckerboardedScrollsPerFrame[] =
     "per_frame";
-const base::FeatureParam<std::string> kNewContentForCheckerboardedScrollsParam(
-    &kNewContentForCheckerboardedScrolls,
-    "mode",
-    kNewContentForCheckerboardedScrollsPerScroll);
-
-BASE_FEATURE(kAllowLCDTextWithFilter, base::FEATURE_ENABLED_BY_DEFAULT);
+constexpr base::FeatureParam<NewContentForCheckerboardedScrollsMode>::Option
+    kNewContentForCheckerboardedScrollsModeOptions[] = {
+        {NewContentForCheckerboardedScrollsMode::kPerScroll,
+         kNewContentForCheckerboardedScrollsPerScroll},
+        {NewContentForCheckerboardedScrollsMode::kPerFrame,
+         kNewContentForCheckerboardedScrollsPerFrame},
+};
+BASE_FEATURE_ENUM_PARAM(NewContentForCheckerboardedScrollsMode,
+                        kNewContentForCheckerboardedScrollsParam,
+                        &kNewContentForCheckerboardedScrolls,
+                        "mode",
+                        NewContentForCheckerboardedScrollsMode::kPerFrame,
+                        &kNewContentForCheckerboardedScrollsModeOptions);
 
 BASE_FEATURE(kPreventDuplicateImageDecodes, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kInitImageDecodeLastUseTime, base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kThrottleRepeatedNoDamageFrames,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE_PARAM(int,
+                   kThrottleRepeatedNoDamageFramesThreshold1,
+                   &kThrottleRepeatedNoDamageFrames,
+                   "repeated_no_damage_frame_throttling_threshold1",
+                   360);
+
+BASE_FEATURE_PARAM(int,
+                   kThrottleRepeatedNoDamageFramesThreshold2,
+                   &kThrottleRepeatedNoDamageFrames,
+                   "repeated_no_damage_frame_throttling_threshold2",
+                   60);
+
+BASE_FEATURE_PARAM(int,
+                   kThrottleRepeatedNoDamageFramesIntervalFactor1,
+                   &kThrottleRepeatedNoDamageFrames,
+                   "repeated_no_damage_frame_throttling_factor1",
+                   2);
+
+BASE_FEATURE_PARAM(int,
+                   kThrottleRepeatedNoDamageFramesIntervalFactor2,
+                   &kThrottleRepeatedNoDamageFrames,
+                   "repeated_no_damage_frame_throttling_factor2",
+                   2);
 
 // Enabled on Android, after a field trial showed improvements.
 BASE_FEATURE(kThrottleMainFrameTo60Hz,
@@ -131,13 +196,21 @@ BASE_FEATURE(kThrottleMainFrameTo60Hz,
 #endif
 );
 
+BASE_FEATURE(kThrottleOffscreenCanvasTo60Hz, base::FEATURE_DISABLED_BY_DEFAULT);
+
 #if BUILDFLAG(IS_ANDROID)
 BASE_FEATURE(kThrottleMainFrameTo60HzWebView,
              base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kThrottleMainFrameTo60HzDesktopAndroid,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kDesktopAndroidUnifiedCompositorLimits,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 #endif
 
 BASE_FEATURE(kHighFramerateRequestFromClient,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 void SetIsEligibleForThrottleMainFrameTo60Hz(bool is_eligible) {
   s_is_eligible_for_throttle_main_frame_to_60hz.store(
@@ -149,32 +222,18 @@ bool IsEligibleForThrottleMainFrameTo60Hz() {
       std::memory_order_relaxed);
 }
 
-BASE_FEATURE(kViewTransitionCaptureAndDisplay,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-BASE_FEATURE(kViewTransitionFloorTransform, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// The feature is the enabled for the cc infrastructure to set the frame rate
-// throttles from the main thread.
-// The experiment will be controlled by the feature flag
-// RenderBlockingFullFrameRate. Enabling the feature will not introduce any
-// behavioral change by itself.
-BASE_FEATURE(kRenderThrottleFrameRate, base::FEATURE_ENABLED_BY_DEFAULT);
-const base::FeatureParam<int> kRenderThrottledFrameIntervalHz{
-    &kRenderThrottleFrameRate, "render-throttled-frame-interval-hz", 30};
-
-BASE_FEATURE(kFastPathNoRaster, base::FEATURE_ENABLED_BY_DEFAULT);
-
-BASE_FEATURE(kInternalBeginFrameSourceOnManyDidNotProduceFrame,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
-// By default, internal begin frame source will be used when 4 consecutive
-// "did not produce frame" are observed. It stops using internal begin frame
-// source when there's a submitted compositor frame.
-const base::FeatureParam<int>
-    kNumDidNotProduceFrameBeforeInternalBeginFrameSource{
-        &kInternalBeginFrameSourceOnManyDidNotProduceFrame,
-        "num_did_not_produce_frame_before_internal_begin_frame_source", 4};
+bool IsThrottleMainFrameTo60HzEnabled(bool is_webview) {
+  if (!IsEligibleForThrottleMainFrameTo60Hz()) {
+    return false;
+  }
+#if BUILDFLAG(IS_ANDROID)
+  const base::Feature& feature =
+      is_webview ? kThrottleMainFrameTo60HzWebView : kThrottleMainFrameTo60Hz;
+#else
+  const base::Feature& feature = kThrottleMainFrameTo60Hz;
+#endif
+  return base::FeatureList::IsEnabled(feature);
+}
 
 BASE_FEATURE(kUseLayerListsByDefault, base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -207,16 +266,12 @@ PROGRAMMATIC_SCROLL_ANIMATION_CURVE(0.4, 0.0, 0.0, 1.0, 1500);
 #endif
 #undef PROGRAMMATIC_SCROLL_ANIMATION_CURVE
 
-BASE_FEATURE(kSlimDirectReceiverIpc, base::FEATURE_ENABLED_BY_DEFAULT);
-
-BASE_FEATURE(kOverscrollBehaviorRespectedOnAllScrollContainers,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
 BASE_FEATURE(kOverscrollEffectOnNonRootScrollers,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-BASE_FEATURE(kSkipFinishDuringReleaseLayerTreeFrameSink,
-             base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kSnapFlingNearExtremes, base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kSnapFlingDecayPrediction, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kScrollJankV4Metric, base::FEATURE_ENABLED_BY_DEFAULT);
 
@@ -244,30 +299,26 @@ BASE_FEATURE_PARAM(double,
                    "fling_continuity_threshold_pixels",
                    0.2);
 
-BASE_FEATURE(kHandleNonDamagingInputsInScrollJankV4Metric,
+BASE_FEATURE(kScrollJankV4MetricFastScrollContinuityRequiresSameDirection,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-constexpr const char kEmitForAllScrolls[] = "emit_for_all_scrolls";
-constexpr const char kEmitForDamagingScrolls[] = "emit_for_damaging_scrolls";
-const base::FeatureParam<std::string> kHistogramEmissionPolicy(
-    &kHandleNonDamagingInputsInScrollJankV4Metric,
-    "histogram_emission_policy",
-    kEmitForDamagingScrolls);
-
-BASE_FEATURE(kOrderScrollJankV4EventMetricsByArrivedInRendererCompositor,
+#if BUILDFLAG(IS_ANDROID)
+BASE_FEATURE(kScrollJankV4MetricReportAndroidAppJankStats,
              base::FEATURE_DISABLED_BY_DEFAULT);
+
+bool ShouldScrollJankV4MetricReportAndroidAppJankStats() {
+  if (base::android::android_info::sdk_int() <
+      base::android::android_info::SDK_VERSION_BAKLAVA) {
+    return false;
+  }
+  return base::FeatureList::IsEnabled(
+      features::kScrollJankV4MetricReportAndroidAppJankStats);
+}
+#endif
 
 BASE_FEATURE(kManualBeginFrame, base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kUnlockDuringGpuImageOperations,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
-BASE_FEATURE(kMainIdleBypassScheduler, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// When enabled, UKM will be reported for compositor frames.
-BASE_FEATURE(kReportUkm, base::FEATURE_DISABLED_BY_DEFAULT);
-
-BASE_FEATURE(kBrowserControlsSmoothScroll, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kUnlockDuringGpuImageOperations, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kBrowserControlsHeightChangeCancelAnimations,
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -276,6 +327,46 @@ BASE_FEATURE(kBrowserControlsHeightChangeCancelAnimations,
 BASE_FEATURE(kWebviewSchedulerStateMachine, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kBrowserControlsScrollSnapAnimation,
+#if BUILDFLAG(IS_ANDROID)
+             base::FEATURE_ENABLED_BY_DEFAULT
+#else
+             base::FEATURE_DISABLED_BY_DEFAULT
+#endif
+);
+
+BASE_FEATURE(kSelectionEdgeVisibilityUsesFullEdge,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kResourcePoolPreferExactSizeReuse,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Killswitch for disabling SendEarlyBeginMainFrame function in cc/scheduler.
+BASE_FEATURE(kSendEarlyFinalBeginMainFrame, base::FEATURE_DISABLED_BY_DEFAULT);
+
+bool SendEarlyFinalBeginMainFrameIsEnabled() {
+  return base::FeatureList::IsEnabled(kSendEarlyFinalBeginMainFrame);
+}
+
+BASE_FEATURE(kVizHitTestRoundedCorners, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kViewTransitionsNewRoundingChange,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kBrowserControlsExtraHideGestures,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kControlsInBrowser, base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kDeferMainFrameBeforeCommitWithPendingTree,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Kill switch for https://crbug.com/569098933.
+BASE_FEATURE(kOmitTransparentSolidQuadsForNoopBlendModes,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kViewTransitionsAvoidDuplicateCaptureRenderPass,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kViewTransitionEarlySnapshotRelease,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 }  // namespace features

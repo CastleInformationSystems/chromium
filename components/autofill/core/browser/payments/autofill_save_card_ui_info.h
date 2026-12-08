@@ -7,11 +7,12 @@
 
 #include <string>
 
+#include "build/buildflag.h"
 #include "components/autofill/core/browser/payments/legal_message_line.h"
 #include "components/autofill/core/browser/payments/payments_autofill_client.h"
 #include "ui/gfx/image/image.h"
 
-struct AccountInfo;
+class AccountInfo;
 
 namespace autofill {
 
@@ -51,6 +52,8 @@ struct AutofillSaveCardUiInfo {
   bool is_chrome_branding_enabled;
   // True if this UI info is for a bottom sheet on IOS.
   bool is_for_bottom_sheet = false;
+  // The resource ID for the Google Pay pill icon.
+  int google_pay_pill_logo_id;
 
   AutofillSaveCardUiInfo();
   ~AutofillSaveCardUiInfo();

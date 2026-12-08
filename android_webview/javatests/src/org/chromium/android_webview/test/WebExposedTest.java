@@ -49,6 +49,9 @@ import java.util.List;
 @RunWith(Parameterized.class)
 @UseParametersRunnerFactory(AwJUnit4ClassRunnerWithParameters.Factory.class)
 @Batch(Batch.PER_CLASS)
+// EyeDropperAPI is only enabled on Android 17+ by default; force-enable it here so expectations
+// remain consistent across all Android versions tested on bots.
+@CommandLineFlags.Add({"enable-blink-features=EyeDropperAPI"})
 public class WebExposedTest extends AwParameterizedTest {
     private static final String TAG = "WebExposedTest";
 
@@ -130,10 +133,10 @@ public class WebExposedTest extends AwParameterizedTest {
                     }
                 };
 
-        AwTestContainerView mTestContainerView =
+        AwTestContainerView testContainerView =
                 mRule.createAwTestContainerViewOnMainSync(
                         mContentsClient, false, new TestDependencyFactory());
-        mAwContents = mTestContainerView.getAwContents();
+        mAwContents = testContainerView.getAwContents();
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -215,7 +218,7 @@ public class WebExposedTest extends AwParameterizedTest {
      * @param testUri URI to load to execute the test.
      * @param deviceExpectationPath On-device expectation file to compare result to.
      * @param repoExpectationPath The path to use in any output unified diff headers.
-     * @returns If result matches expectation, empty string. If not, a unified diff that can be used
+     * @return If result matches expectation, empty string. If not, a unified diff that can be used
      *     to update the expectation file in a Chromium checkout.
      */
     private String runTestAndDiff(

@@ -5,11 +5,17 @@
 #ifndef COMPONENTS_AUTOFILL_CORE_BROWSER_FILLING_FORM_AUTOFILL_HISTORY_H_
 #define COMPONENTS_AUTOFILL_CORE_BROWSER_FILLING_FORM_AUTOFILL_HISTORY_H_
 
+#include <stddef.h>
+
 #include <list>
 #include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
+#include "base/containers/flat_set.h"
+#include "base/containers/span.h"
+#include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/filling/filling_product.h"
 #include "components/autofill/core/common/form_field_data.h"
 #include "components/autofill/core/common/unique_ids.h"
@@ -19,6 +25,10 @@ namespace autofill {
 class AutofillField;
 
 enum class FieldModifier;
+
+// Returns whether a filling action for `filling_product` should be included in
+// the form autofill history, in order to support Undo operations later.
+bool ShouldRecordFillingHistory(FillingProduct filling_product);
 
 // Holds history of Autofill filling operations so that they can be undone
 // later. The class is used to add, remove and access filling operations, which
@@ -53,9 +63,7 @@ class FormAutofillHistory {
     // because fields that are autofilled might be reset to still autofilled
     // field, considering cases where autofill is allowed to override autofilled
     // fields.
-    // TODO(crbug.com/393114125): Remove after launching
-    // `kAutofillFixIsAutofilled`.
-    bool is_autofilled_according_to_renderer;
+    bool is_autofilled_according_to_renderer = false;
 
     // The sequence of modifiers that have affected the field.
     std::vector<FieldModifier> field_modifiers;
@@ -74,13 +82,13 @@ class FormAutofillHistory {
     // Last product used to fill the field. This is stored so that Autofill
     // stores accurate information about the last modifier of the field,
     // especially since a single field can now be filled via different products.
-    FillingProduct filling_product;
+    FillingProduct filling_product = FillingProduct::kNone;
 
-    // The undo functionality is supposed to work only on autofilled fields.
-    // However when this boolean is enabled, this check is relaxed to include
-    // non-autofilled fields as well provided that the undo history contains a
-    // value for the field.
-    bool ignore_is_autofilled;
+    // Undo normally acts only on autofilled fields. When true (because the
+    // filling operation intentionally emptied the field, e.g. during payments
+    // suggestion swapping, leaving it non-autofilled), Undo also reverts the
+    // field as long as its value is still empty.
+    bool ignore_is_autofilled = false;
   };
 
   using FormFillingEntry = std::map<FieldGlobalId, FieldFillingEntry>;
@@ -94,21 +102,22 @@ class FormAutofillHistory {
   ~FormAutofillHistory();
 
   // Adds a new history entry in the beginning of the list.
-  // FormFieldData's are needed to get the most recent value of a field.
-  // AutofillField's are needed to get the type of a field.
-  // TODO(crbug.com/40232021): Only pass AutofillFields.
+  // `filled_fields` contains the state of the fields that were filled BEFORE
+  // the filling operation happened. `emptied_field_ids` contains the IDs of
+  // fields in `filled_fields` whose values were intentionally cleared by the
+  // filling operation (e.g. during payments suggestion swapping).
   void AddFormFillingEntry(
-      base::span<const FormFieldData* const> filled_fields,
-      base::span<const AutofillField* const> filled_autofill_fields,
+      base::span<const AutofillField* const> filled_fields,
+      const base::flat_set<FieldGlobalId>& emptied_field_ids,
       FillingProduct filling_product,
       bool is_refill);
 
-  // Erases the field history information corresponding to `field_id` in
-  // `fill_operation`. If the form filling entry becomes empty afterwards, the
-  // function also removes it from `history_`.
-  void EraseFieldFillingEntry(
-      std::list<FormFillingEntry>::iterator fill_operation,
-      FieldGlobalId field_id);
+  // Erases the field history information corresponding to all `field_ids` from
+  // `filling_entry`. If `filling_entry` becomes empty afterwards, the function
+  // also removes it from `history_`.
+  void EraseFieldFillingEntries(
+      std::list<FormFillingEntry>::iterator filling_entry,
+      base::span<const FieldGlobalId> field_ids);
 
   // Returns the first entry in `history_` (corresponding to the last
   // chronological entry) that has information about the field represented by

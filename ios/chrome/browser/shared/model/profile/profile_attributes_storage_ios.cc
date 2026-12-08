@@ -12,6 +12,7 @@
 
 #include "base/check_deref.h"
 #include "base/check_op.h"
+#include "base/containers/flat_set.h"
 #include "base/functional/callback.h"
 #include "base/strings/string_util.h"
 #include "base/values.h"
@@ -238,9 +239,27 @@ void ProfileAttributesStorageIOS::SetPersonalProfileName(
 }
 
 // static
+base::flat_set<std::string> ProfileAttributesStorageIOS::GetAllProfileNames(
+    PrefService* local_prefs) {
+  base::flat_set<std::string> profile_names;
+
+  const base::DictValue& attribute_storage =
+      local_prefs->GetDict(prefs::kProfileInfoCache);
+  for (const auto attribute_entry : attribute_storage) {
+    profile_names.insert(attribute_entry.first);
+  }
+
+  return profile_names;
+}
+
+// static
 void ProfileAttributesStorageIOS::RegisterPrefs(PrefRegistrySimple* registry) {
   registry->RegisterDictionaryPref(prefs::kProfileInfoCache);
   registry->RegisterDictionaryPref(prefs::kProfileForScene);
   registry->RegisterStringPref(prefs::kPersonalProfileName, std::string());
   registry->RegisterListPref(prefs::kProfilesToRemove);
+  // Stores `ProfileAttributesIOS` entries (including `GaiaId` and email) moved
+  // from `kProfileInfoCache`; cleared when the associated account is removed
+  // from the device. Privacy review: crbug.com/577577657.
+  registry->RegisterDictionaryPref(prefs::kAbandonedProfiles);
 }

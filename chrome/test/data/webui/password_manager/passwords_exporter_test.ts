@@ -5,38 +5,32 @@
 import 'chrome://password-manager/password_manager.js';
 
 import type {CrButtonElement, CrDialogElement, PasswordsExporterElement} from 'chrome://password-manager/password_manager.js';
-import {PasswordManagerImpl} from 'chrome://password-manager/password_manager.js';
-import {flush} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
+import {ExportPasswordsResult, ExportProgressStatus, PasswordManagerImpl} from 'chrome://password-manager/password_manager.js';
 import {assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
-import {MockTimer} from 'chrome://webui-test/mock_timer.js';
-import {isVisible} from 'chrome://webui-test/test_util.js';
+import {isVisible, microtasksFinished} from 'chrome://webui-test/test_util.js';
 
 import {TestPasswordManagerProxy} from './test_password_manager_proxy.js';
 
-const ExportProgressStatus = chrome.passwordsPrivate.ExportProgressStatus;
-
 // Checks the expected display of elements on PasswordsExporterElement creation.
 function verifyInitialUIState(exporter: PasswordsExporterElement) {
-  assertTrue(!!exporter.shadowRoot!.querySelector('#exportPasswordsButton'));
-  assertFalse(isVisible(exporter.shadowRoot!.querySelector('.spinner')));
-  assertFalse(!!exporter.shadowRoot!.querySelector('#dialogError'));
+  assertTrue(!!exporter.shadowRoot.querySelector('#exportPasswordsButton'));
+  assertFalse(isVisible(exporter.shadowRoot.querySelector('.spinner')));
+  assertFalse(!!exporter.shadowRoot.querySelector('#dialogError'));
 }
 
 function clickExportPasswordsButton(exporter: PasswordsExporterElement) {
   const exportPassswordsButton =
-      exporter.shadowRoot!.querySelector<HTMLElement>('#exportPasswordsButton');
+      exporter.shadowRoot.querySelector<HTMLElement>('#exportPasswordsButton');
   assertTrue(!!exportPassswordsButton);
   exportPassswordsButton.click();
-  flush();
 }
 
-function updateExportStatus(
-    passwordManager: TestPasswordManagerProxy,
-    progress: chrome.passwordsPrivate.PasswordExportProgress) {
-  const progressCallback =
-      passwordManager.listeners.passwordsFileExportProgressListener;
-  assertTrue(!!progressCallback);
-  progressCallback(progress);
+async function updateExportStatus(
+    passwordManager: TestPasswordManagerProxy, status: ExportProgressStatus,
+    folderName?: string) {
+  passwordManager.callbackRouterRemote.onPasswordsExportProgress(
+      status, folderName || null);
+  await passwordManager.callbackRouterRemote.$.flushForTesting();
 }
 
 suite('PasswordExporterTest', function() {
@@ -50,7 +44,6 @@ suite('PasswordExporterTest', function() {
 
     passwordsExporter = document.createElement('passwords-exporter');
     document.body.appendChild(passwordsExporter);
-    flush();
     verifyInitialUIState(passwordsExporter);
   });
 
@@ -61,20 +54,16 @@ suite('PasswordExporterTest', function() {
     clickExportPasswordsButton(passwordsExporter);
     await passwordManager.whenCalled('exportPasswords');
 
-    updateExportStatus(
-        passwordManager, {status: ExportProgressStatus.IN_PROGRESS});
-    flush();
+    await updateExportStatus(passwordManager, ExportProgressStatus.kInProgress);
+    await microtasksFinished();
     assertTrue(
-        isVisible(passwordsExporter.shadowRoot!.querySelector('.spinner')));
+        isVisible(passwordsExporter.shadowRoot.querySelector('.spinner')));
 
     const successToast = passwordsExporter.$.exportSuccessToast;
     assertFalse(successToast.open);
 
-    updateExportStatus(passwordManager, {
-      status: ExportProgressStatus.SUCCEEDED,
-      filePath: 'usr/testfolder/testfile.csv',
-    });
-    flush();
+    await updateExportStatus(passwordManager, ExportProgressStatus.kSucceeded);
+    await microtasksFinished();
     // On SUCCEEDED, the exporter UI is back to the initial state and the
     // success toast is shown.
     verifyInitialUIState(passwordsExporter);
@@ -84,7 +73,7 @@ suite('PasswordExporterTest', function() {
         successToast.querySelector<CrButtonElement>('#openInShellButton');
     assertTrue(!!openInShellButton);
     openInShellButton.click();
-    await passwordManager.whenCalled('showExportedFileInShell');
+    await passwordManager.whenCalled('showLastExportedFileInShell');
   });
 
   // The error view is shown when an error occurs.
@@ -92,15 +81,12 @@ suite('PasswordExporterTest', function() {
     clickExportPasswordsButton(passwordsExporter);
     await passwordManager.whenCalled('exportPasswords');
 
-    updateExportStatus(
-        passwordManager, {status: ExportProgressStatus.IN_PROGRESS});
-    updateExportStatus(passwordManager, {
-      status: ExportProgressStatus.FAILED_WRITE_FAILED,
-      folderName: 'tmp',
-    });
-    flush();
+    await updateExportStatus(passwordManager, ExportProgressStatus.kInProgress);
+    await updateExportStatus(
+        passwordManager, ExportProgressStatus.kFailedWrite, 'tmp');
+    await microtasksFinished();
     const errorDialog =
-        passwordsExporter.shadowRoot!.querySelector<CrDialogElement>(
+        passwordsExporter.shadowRoot.querySelector<CrDialogElement>(
             '#dialogError');
     assertTrue(!!errorDialog);
 
@@ -109,40 +95,47 @@ suite('PasswordExporterTest', function() {
         errorDialog.querySelector<CrButtonElement>('#cancelButton');
     assertTrue(!!cancelButton);
     cancelButton.click();
-    flush();
+    await microtasksFinished();
 
     verifyInitialUIState(passwordsExporter);
   });
 
   // The error view allows to retry.
   test('exportFlowErrorRetry', async function() {
-    // Use this to freeze the delayed progress spinner and avoid flakiness.
-    const mockTimer = new MockTimer();
-    mockTimer.install();
-
     clickExportPasswordsButton(passwordsExporter);
     await passwordManager.whenCalled('exportPasswords');
 
-    updateExportStatus(
-        passwordManager, {status: ExportProgressStatus.IN_PROGRESS});
-    updateExportStatus(passwordManager, {
-      status: ExportProgressStatus.FAILED_WRITE_FAILED,
-      folderName: 'tmp',
-    });
-    flush();
+    await updateExportStatus(passwordManager, ExportProgressStatus.kInProgress);
+    await updateExportStatus(
+        passwordManager, ExportProgressStatus.kFailedWrite, 'tmp');
+    await microtasksFinished();
     // Test that the error dialog is shown.
     const errorDialog =
-        passwordsExporter.shadowRoot!.querySelector<CrDialogElement>(
+        passwordsExporter.shadowRoot.querySelector<CrDialogElement>(
             '#dialogError');
     assertTrue(!!errorDialog);
 
+    passwordManager.resetResolver('exportPasswords');
     // Test that clicking retry will start a new export.
     const tryAgainButton =
         errorDialog.querySelector<CrButtonElement>('#tryAgainButton');
     assertTrue(!!tryAgainButton);
     tryAgainButton.click();
-    flush();
+    await microtasksFinished();
 
-    await passwordManager.whenCalled('requestExportProgressStatus');
+    await passwordManager.whenCalled('exportPasswords');
+  });
+
+  test('exportFlowErrorInProgress', async function() {
+    passwordManager.setExportPasswordsResult(ExportPasswordsResult.kInProgress);
+
+    clickExportPasswordsButton(passwordsExporter);
+    await passwordManager.whenCalled('exportPasswords');
+
+    // Wait for the .then block to execute.
+    await microtasksFinished();
+
+    assertTrue(
+        isVisible(passwordsExporter.shadowRoot.querySelector('.spinner')));
   });
 });

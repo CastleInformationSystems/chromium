@@ -26,10 +26,10 @@ class MockAutofillAgent : public mojom::AutofillAgent {
   void BindForTesting(content::RenderFrameHost* rfh);
   void BindPendingReceiver(mojo::ScopedInterfaceEndpointHandle handle);
 
-  MOCK_METHOD(void, TriggerFormExtraction, (), (override));
+  MOCK_METHOD(void, TriggerFormExtraction, (bool), (override));
   MOCK_METHOD(void,
               TriggerFormExtractionWithResponse,
-              (base::OnceCallback<void(bool)>),
+              (bool, base::OnceCallback<void(bool)>),
               (override));
   MOCK_METHOD(
       void,
@@ -58,10 +58,6 @@ class MockAutofillAgent : public mojom::AutofillAgent {
               (override));
   MOCK_METHOD(void, ExposeDomNodeIds, (), (override));
   MOCK_METHOD(void, ClearPreviewedForm, (), (override));
-  MOCK_METHOD(void,
-              FindPotentialSiwgButtons,
-              (FindPotentialSiwgButtonsCallback),
-              (override));
   MOCK_METHOD(void,
               TriggerSuggestions,
               (FieldRendererId field_id,
@@ -96,13 +92,11 @@ class MockAutofillAgent : public mojom::AutofillAgent {
                uint32_t number_of_ancestor_levels_to_search,
                base::OnceCallback<void(const std::string&)>),
               (override));
+  MOCK_METHOD(void, ScrollFieldIntoView, (FieldRendererId), (override));
   MOCK_METHOD(void,
-              DispatchEmailVerifiedEvent,
-              (::autofill::FieldRendererId, const std::string&),
-              (override));
-  MOCK_METHOD(void,
-              ScrollFieldIntoView,
-              (::autofill::FieldRendererId),
+              ObserveFieldVisibility,
+              (FieldRendererId,
+               mojo::PendingRemote<mojom::AutofillVisibilityObserver>),
               (override));
 
  private:

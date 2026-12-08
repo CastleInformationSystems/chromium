@@ -4,19 +4,29 @@
 
 #include "third_party/blink/renderer/modules/peerconnection/rtc_encoded_audio_frame_delegate.h"
 
+#include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <optional>
+#include <string>
 #include <utility>
+#include <variant>
 
+#include "base/check.h"
+#include "base/containers/span.h"
 #include "base/feature_list.h"
+#include "base/synchronization/lock.h"
 #include "base/time/time.h"
 #include "base/types/expected.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_encoded_audio_frame_metadata.h"
+#include "third_party/blink/renderer/core/execution_context/execution_context.h"
+#include "third_party/blink/renderer/core/typed_arrays/array_buffer/array_buffer_contents.h"
 #include "third_party/blink/renderer/core/typed_arrays/dom_array_buffer.h"
 #include "third_party/blink/renderer/modules/peerconnection/peer_connection_features.h"
 #include "third_party/blink/renderer/modules/peerconnection/peer_connection_util.h"
-#include "third_party/blink/renderer/platform/bindings/exception_code.h"
-#include "third_party/blink/renderer/platform/bindings/exception_state.h"
-#include "third_party/blink/renderer/platform/bindings/v8_binding.h"
 #include "third_party/blink/renderer/platform/peerconnection/webrtc_util.h"
+#include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
+#include "third_party/blink/renderer/platform/wtf/vector.h"
 #include "third_party/webrtc/api/frame_transformer_factory.h"
 #include "third_party/webrtc/api/frame_transformer_interface.h"
 #include "third_party/webrtc/api/units/time_delta.h"
@@ -24,58 +34,42 @@
 
 namespace blink {
 
-static constexpr char kRTCEncodedAudioFrameDetachKey[] = "RTCEncodedAudioFrame";
 static constexpr int kAcceptableCaptureTimeDeltaMs = 1;
 
-const void* RTCEncodedAudioFramesAttachment::kAttachmentKey;
+const void* const RTCEncodedAudioFramesAttachment::kAttachmentKey =
+    &RTCEncodedAudioFramesAttachment::kAttachmentKey;
 
 RTCEncodedAudioFrameDelegate::RTCEncodedAudioFrameDelegate(
     std::unique_ptr<webrtc::TransformableAudioFrameInterface> webrtc_frame,
-    webrtc::ArrayView<const unsigned int> contributing_sources,
+    base::span<const unsigned int> contributing_sources,
     std::optional<uint16_t> sequence_number)
     : webrtc_frame_(std::move(webrtc_frame)),
       contributing_sources_(contributing_sources),
       sequence_number_(sequence_number) {}
 
-uint32_t RTCEncodedAudioFrameDelegate::RtpTimestamp() const {
+std::optional<uint32_t> RTCEncodedAudioFrameDelegate::RtpTimestamp() const {
   base::AutoLock lock(lock_);
-  return webrtc_frame_ ? webrtc_frame_->GetTimestamp()
-                       : post_neuter_metadata_.rtp_timestamp;
+  std::optional<webrtc::RtpTimestampInfo> rtp_timestamp_info =
+      webrtc_frame_ ? std::make_optional(webrtc_frame_->GetRtpTimestampInfo())
+                    : post_neuter_metadata_.rtp_timestamp_info;
+  if (rtp_timestamp_info &&
+      std::holds_alternative<webrtc::RtpTimestampWithOffset>(
+          *rtp_timestamp_info)) {
+    return std::get<webrtc::RtpTimestampWithOffset>(*rtp_timestamp_info);
+  }
+  return std::nullopt;
 }
 
-DOMArrayBuffer* RTCEncodedAudioFrameDelegate::CreateDataBuffer(
-    v8::Isolate* isolate) const {
-  ArrayBufferContents contents;
-  {
-    base::AutoLock lock(lock_);
-    if (!webrtc_frame_) {
-      // WebRTC frame already passed, return a detached ArrayBuffer.
-      DOMArrayBuffer* buffer = DOMArrayBuffer::Create(
-          /*num_elements=*/static_cast<size_t>(0), /*element_byte_size=*/1);
-      ArrayBufferContents contents_to_drop;
-      NonThrowableExceptionState exception_state;
-      buffer->Transfer(isolate,
-                       V8AtomicString(isolate, kRTCEncodedAudioFrameDetachKey),
-                       contents_to_drop, exception_state);
-      return buffer;
-    }
-
-    auto data = webrtc_frame_->GetData();
-    contents = ArrayBufferContents(
-        data.size(), 1, ArrayBufferContents::kNotShared,
-        ArrayBufferContents::kDontInitialize,
-        ArrayBufferContents::AllocationFailureBehavior::kCrash);
-    CHECK(contents.IsValid());
-    contents.ByteSpan().copy_from(data);
-  }
-  return DOMArrayBuffer::Create(std::move(contents));
+DOMArrayBuffer* RTCEncodedAudioFrameDelegate::CreateDataBuffer() const {
+  base::AutoLock lock(lock_);
+  return webrtc_frame_ ? DOMArrayBuffer::Create(webrtc_frame_->GetData())
+                       : DOMArrayBuffer::Create(ArrayBufferContents());
 }
 
 void RTCEncodedAudioFrameDelegate::SetData(const DOMArrayBuffer* data) {
   base::AutoLock lock(lock_);
   if (webrtc_frame_ && data) {
-    webrtc_frame_->SetData(webrtc::ArrayView<const uint8_t>(
-        static_cast<const uint8_t*>(data->Data()), data->ByteLength()));
+    webrtc_frame_->SetData(data->ByteSpan());
   }
 }
 
@@ -172,8 +166,11 @@ std::optional<uint32_t> RTCEncodedAudioFrameDelegate::Ssrc() const {
 
 std::optional<uint8_t> RTCEncodedAudioFrameDelegate::PayloadType() const {
   base::AutoLock lock(lock_);
-  return webrtc_frame_ ? std::make_optional(webrtc_frame_->GetPayloadType())
-                       : post_neuter_metadata_.payload_type;
+  if (webrtc_frame_) {
+    return static_cast<uint8_t>(webrtc_frame_->GetPayloadType());
+  } else {
+    return post_neuter_metadata_.payload_type;
+  }
 }
 
 std::optional<std::string> RTCEncodedAudioFrameDelegate::MimeType() const {
@@ -260,14 +257,16 @@ RTCEncodedAudioFrameDelegate::PassWebRtcFrame() {
   if (base::FeatureList::IsEnabled(kWebRtcEncodedTransformRememberMetadata) &&
       webrtc_frame_) {
     post_neuter_metadata_.ssrc = webrtc_frame_->GetSsrc();
-    post_neuter_metadata_.payload_type = webrtc_frame_->GetPayloadType();
+    post_neuter_metadata_.payload_type =
+        static_cast<uint8_t>(webrtc_frame_->GetPayloadType());
     post_neuter_metadata_.mime_type = webrtc_frame_->GetMimeType();
     post_neuter_metadata_.receive_time = ComputeReceiveTime();
     post_neuter_metadata_.capture_time_info = ComputeCaptureTime();
     post_neuter_metadata_.sender_capture_time_offset =
         ComputeSenderCaptureTimeOffset();
     post_neuter_metadata_.audio_level = ComputeAudioLevel();
-    post_neuter_metadata_.rtp_timestamp = webrtc_frame_->GetTimestamp();
+    post_neuter_metadata_.rtp_timestamp_info =
+        webrtc_frame_->GetRtpTimestampInfo();
   }
   return std::move(webrtc_frame_);
 }

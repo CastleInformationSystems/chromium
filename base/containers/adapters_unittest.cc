@@ -101,20 +101,6 @@ class UnsizedVector {
         !std::ranges::sized_range<decltype(base::Reversed(make_vector()))>);
     static_assert(!std::ranges::borrowed_range<decltype(make_vector())>);
   }
-
-  {
-    std::vector<int> v;
-    static_assert(std::ranges::bidirectional_range<decltype(v)>);
-    static_assert(std::ranges::bidirectional_range<
-                  decltype(base::RangeAsRvalues(std::move(v)))>);
-  }
-
-  {
-    std::forward_list<int> l;
-    static_assert(!std::ranges::bidirectional_range<decltype(l)>);
-    static_assert(!std::ranges::bidirectional_range<
-                  decltype(base::RangeAsRvalues(std::move(l)))>);
-  }
 }
 
 TEST(AdaptersTest, Reversed) {
@@ -160,24 +146,6 @@ TEST(AdaptersTest, ReversedConst) {
   for (int i : base::Reversed(cv)) {
     EXPECT_EQ(++j, i);
   }
-}
-
-TEST(AdaptersTest, RangeAsRvalues) {
-  std::vector<std::unique_ptr<int>> v;
-  v.push_back(std::make_unique<int>(1));
-  v.push_back(std::make_unique<int>(2));
-  v.push_back(std::make_unique<int>(3));
-
-  auto v2 = base::ToVector(base::RangeAsRvalues(std::move(v)));
-  EXPECT_EQ(1, *v2[0]);
-  EXPECT_EQ(2, *v2[1]);
-  EXPECT_EQ(3, *v2[2]);
-
-  // The old vector should be consumed. The standard guarantees that a
-  // moved-from std::unique_ptr will be null.
-  EXPECT_EQ(nullptr, v[0]);  // NOLINT(bugprone-use-after-move)
-  EXPECT_EQ(nullptr, v[1]);  // NOLINT(bugprone-use-after-move)
-  EXPECT_EQ(nullptr, v[2]);  // NOLINT(bugprone-use-after-move)
 }
 
 }  // namespace

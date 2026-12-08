@@ -7,7 +7,6 @@
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/browser/signin/model/system_identity_manager_observer.h"
 #import "testing/gmock/include/gmock/gmock.h"
-#import "testing/gtest_mac.h"
 #import "testing/platform_test.h"
 
 namespace {
@@ -39,6 +38,18 @@ class TestSystemIdentityManager : public SystemIdentityManager {
     NOTREACHED();
   }
   void DismissDialogs() final {}
+  void RegisterExternalPrivacyContextProvider(
+      id<ExternalPrivacyContextUIProvider> provider) final {
+    NOTREACHED();
+  }
+  void UnregisterExternalPrivacyContextProvider(
+      id<ExternalPrivacyContextUIProvider> provider) final {
+    NOTREACHED();
+  }
+  void ExternalPrivacyContextProviderReady(
+      id<ExternalPrivacyContextUIProvider> provider) final {
+    NOTREACHED();
+  }
   id<SystemIdentityInteractionManager> CreateInteractionManager() final {
     NOTREACHED();
   }
@@ -77,13 +88,8 @@ class TestSystemIdentityManager : public SystemIdentityManager {
   }
   void FetchCapabilities(id<SystemIdentity> identity,
                          const std::vector<std::string>& names,
-                         FetchCapabilitiesCallback callback) final {
-    NOTREACHED();
-  }
-  void BuildExternalPrivacyContext(
-      id<SystemIdentity> identity,
-      UIViewController* view_controller,
-      BuildExternalPrivacyContextCallback callback) final {
+                         FetchPartialCapabilitiesCallback partial_callback,
+                         FetchCapabilitiesCompletion completion) final {
     NOTREACHED();
   }
   bool HandleMDMNotification(id<SystemIdentity> identity,
@@ -92,15 +98,15 @@ class TestSystemIdentityManager : public SystemIdentityManager {
                              HandleMDMCallback callback) final {
     NOTREACHED();
   }
+  bool DisplayMDMNotification(id<SystemIdentity> identity,
+                              const GoogleServiceAuthError& error,
+                              HandleMDMCallback callback) final {
+    NOTREACHED();
+  }
   bool IsScopeLimitedError(id<RefreshAccessTokenError> error) final {
     NOTREACHED();
   }
   bool IsMDMError(id<SystemIdentity> identity, NSError* error) final {
-    NOTREACHED();
-  }
-  void FetchTokenAuthURL(id<SystemIdentity> identity,
-                         NSURL* target_url,
-                         AuthenticatedURLCallback callback) final {
     NOTREACHED();
   }
   DismissViewCallback PresentAccountDetailsController(

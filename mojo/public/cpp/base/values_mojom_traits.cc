@@ -4,6 +4,7 @@
 
 #include "mojo/public/cpp/base/values_mojom_traits.h"
 
+#include <cmath>
 #include <memory>
 #include <utility>
 
@@ -16,9 +17,7 @@ bool StructTraits<mojo_base::mojom::DictionaryValueDataView, base::DictValue>::
   mojo::MapDataView<mojo::StringDataView, mojo_base::mojom::ValueDataView> view;
   data.GetStorageDataView(&view);
 
-  if (base::features::IsReducePPMsEnabled()) {
-    out->reserve(view.size());
-  }
+  out->reserve(view.size());
 
   for (size_t i = 0; i < view.size(); ++i) {
     std::string_view key;
@@ -26,11 +25,7 @@ bool StructTraits<mojo_base::mojom::DictionaryValueDataView, base::DictValue>::
     if (!view.keys().Read(i, &key) || !view.values().Read(i, &value)) {
       return false;
     }
-    if (base::features::IsReducePPMsEnabled()) {
-      out->Set_HintAtEnd(key, std::move(value));
-    } else {
-      out->Set(key, std::move(value));
-    }
+    out->Set_HintAtEnd(key, std::move(value));
   }
   return true;
 }
@@ -41,9 +36,7 @@ bool StructTraits<mojo_base::mojom::ListValueDataView, base::ListValue>::Read(
   mojo::ArrayDataView<mojo_base::mojom::ValueDataView> view;
   data.GetStorageDataView(&view);
 
-  if (base::features::IsReducePPMsEnabled()) {
-    out->reserve(view.size());
-  }
+  out->reserve(view.size());
 
   base::Value element;
   for (size_t i = 0; i < view.size(); ++i) {
@@ -72,6 +65,9 @@ bool UnionTraits<mojo_base::mojom::ValueDataView, base::Value>::Read(
       return true;
     }
     case mojo_base::mojom::ValueDataView::Tag::kDoubleValue: {
+      if (!std::isfinite(data.double_value())) {
+        return false;
+      }
       *value_out = base::Value(data.double_value());
       return true;
     }

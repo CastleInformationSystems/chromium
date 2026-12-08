@@ -4,6 +4,7 @@
 
 #include "chrome/browser/ui/color/chrome_color_mixer.h"
 
+#include <optional>
 #include <string>
 
 #include "base/feature_list.h"
@@ -13,6 +14,8 @@
 #include "chrome/browser/themes/theme_properties.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/color/chrome_color_provider_utils.h"
+#include "chrome/browser/ui/color/tab_group_color_ids.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "chrome_color_id.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/ui_base_features.h"
@@ -62,23 +65,27 @@ ui::ColorTransform SelectColorBasedOnDarkInputOrMode(
 }
 
 // Determines a color to use for Actor Ui components based on the tab frame
-// color used in custom themes. In the near-white case, we default to use an
-// accent color instead.
-ui::ColorTransform SelectActorUiColorBasedOnNearWhiteInput() {
+// color used in custom themes. In the near-white or near-black case, we default
+// to use `fallback_color_id` instead to ensure visibility.
+ui::ColorTransform SelectActorUiColor(ui::ColorId fallback_color_id) {
   return base::BindRepeating(
-      [](SkColor input_color, const ui::ColorMixer& mixer) {
+      [](ui::ColorId fallback_color_id, SkColor input_color,
+         const ui::ColorMixer& mixer) {
         const SkColor frame_color = mixer.GetResultColor(ui::kColorFrameActive);
 
-        // 1.0f is white. For near-white scenarios, we want to use the accent
-        // color to ensure visibility.
+        // 1.0f is identical contrast. For near-white or near-black scenarios,
+        // we want to use the fallback color to ensure visibility.
         constexpr float kThreshold = 1.1f;
         if (color_utils::GetContrastRatio(frame_color, SK_ColorWHITE) <
-            kThreshold) {
-          return mixer.GetResultColor(ui::kColorAccent);
+                kThreshold ||
+            color_utils::GetContrastRatio(frame_color, SK_ColorBLACK) <
+                kThreshold) {
+          return mixer.GetResultColor(fallback_color_id);
         }
 
         return frame_color;
-      });
+      },
+      fallback_color_id);
 }
 
 // Blend the custom color (based on the tab frame of a custom theme) on
@@ -129,6 +136,70 @@ void ApplyGM3OmniboxBackgroundColor(ui::ColorMixer& mixer,
   }
 }
 
+struct TabGroupColorParams {
+  ui::ColorId active_frame_id;
+  ui::ColorId inactive_frame_id;
+  ui::ColorId dialog_id;
+  ui::ColorId context_menu_id;
+  ui::ColorId saved_fg_id;
+  ui::ColorId saved_outline_id;
+  ui::ColorId bookmark_bar_id;
+
+  SkColor base_dark, base_light;
+  SkColor saved_fg_dark, saved_fg_light;
+  SkColor saved_outline_dark, saved_outline_light;
+  SkColor bookmark_bar_dark, bookmark_bar_light;
+};
+
+TabGroupColorParams CreateColorParams(
+    bool use_alternate_palette,
+    ui::ColorId active,
+    ui::ColorId inactive,
+    ui::ColorId dialog,
+    ui::ColorId context,
+    ui::ColorId saved_fg,
+    ui::ColorId saved_outline,
+    ui::ColorId bookmark,
+    // Glow up palette
+    SkColor alt_dark,
+    SkColor alt_light,
+    SkColor alt_chip_dark,
+    SkColor alt_chip_light,
+    SkColor alt_fg_dark,
+    // Classic palette
+    SkColor base_dark,
+    SkColor base_light,
+    SkColor fg_dark,
+    SkColor fg_light,
+    SkColor outline_dark,
+    SkColor outline_light,
+    SkColor bm_dark,
+    SkColor bm_light,
+    std::optional<SkColor> alt_fg_light = std::nullopt,
+    std::optional<SkColor> alt_outline_light = std::nullopt) {
+  if (use_alternate_palette) {
+    return {active,
+            inactive,
+            dialog,
+            context,
+            saved_fg,
+            saved_outline,
+            bookmark,
+            alt_dark,
+            alt_light,
+            alt_fg_dark,
+            alt_fg_light.value_or(alt_light),
+            alt_dark,
+            alt_outline_light.value_or(alt_light),
+            alt_chip_dark,
+            alt_chip_light};
+  } else {
+    return {active,        inactive,     dialog,        context,    saved_fg,
+            saved_outline, bookmark,     base_dark,     base_light, fg_dark,
+            fg_light,      outline_dark, outline_light, bm_dark,    bm_light};
+  }
+}
+
 }  // namespace
 
 void AddChromeColorMixer(ui::ColorProvider* provider,
@@ -137,18 +208,151 @@ void AddChromeColorMixer(ui::ColorProvider* provider,
       key.color_mode == ui::ColorProviderKey::ColorMode::kDark;
   ui::ColorMixer& mixer = provider->AddMixer();
 
+  const bool use_alternate_palette = features::IsTabGroupColorRefreshEnabled();
+
+  std::vector<TabGroupColorParams> tab_group_color_params_all = {
+      CreateColorParams(
+          use_alternate_palette, kColorTabGroupTabStripFrameActiveBlue,
+          kColorTabGroupTabStripFrameInactiveBlue, kColorTabGroupDialogBlue,
+          kColorTabGroupContextMenuBlue, kColorSavedTabGroupForegroundBlue,
+          kColorSavedTabGroupOutlineBlue, kColorTabGroupBookmarkBarBlue,
+          gfx::kTabGroupBlueDarkMode, gfx::kTabGroupBlueLightMode,
+          gfx::kTabGroupBlueChipDarkMode, gfx::kTabGroupBlueChipLightMode,
+          gfx::kTabGroupBlueTextDarkMode, gfx::kGoogleBlue300,
+          gfx::kGoogleBlue600, gfx::kGoogleBlue100, gfx::kGoogleBlue700,
+          gfx::kGoogleBlue300, gfx::kGoogleBlue700,
+          SkColorSetRGB(0x39, 0x43, 0x54), gfx::kGoogleBlue050),
+      CreateColorParams(
+          use_alternate_palette, kColorTabGroupTabStripFrameActiveCyan,
+          kColorTabGroupTabStripFrameInactiveCyan, kColorTabGroupDialogCyan,
+          kColorTabGroupContextMenuCyan, kColorSavedTabGroupForegroundCyan,
+          kColorSavedTabGroupOutlineCyan, kColorTabGroupBookmarkBarCyan,
+          gfx::kTabGroupCyanDarkMode, gfx::kTabGroupCyanLightMode,
+          gfx::kTabGroupCyanChipDarkMode, gfx::kTabGroupCyanChipLightMode,
+          gfx::kTabGroupCyanTextDarkMode, gfx::kGoogleCyan300,
+          gfx::kGoogleCyan900, gfx::kGoogleCyan100, gfx::kGoogleCyan900,
+          gfx::kGoogleCyan300, gfx::kGoogleCyan900,
+          SkColorSetRGB(0x35, 0x4C, 0x51), gfx::kGoogleCyan050),
+      CreateColorParams(
+          use_alternate_palette, kColorTabGroupTabStripFrameActiveGreen,
+          kColorTabGroupTabStripFrameInactiveGreen, kColorTabGroupDialogGreen,
+          kColorTabGroupContextMenuGreen, kColorSavedTabGroupForegroundGreen,
+          kColorSavedTabGroupOutlineGreen, kColorTabGroupBookmarkBarGreen,
+          gfx::kTabGroupGreenDarkMode, gfx::kTabGroupGreenLightMode,
+          gfx::kTabGroupGreenChipDarkMode, gfx::kTabGroupGreenChipLightMode,
+          gfx::kTabGroupGreenTextDarkMode, gfx::kGoogleGreen300,
+          gfx::kGoogleGreen700, gfx::kGoogleGreen100, gfx::kGoogleGreen800,
+          gfx::kGoogleGreen300, gfx::kGoogleGreen800,
+          SkColorSetRGB(0x37, 0x48, 0x3C), gfx::kGoogleGreen050),
+      CreateColorParams(
+          use_alternate_palette, kColorTabGroupTabStripFrameActiveGrey,
+          kColorTabGroupTabStripFrameInactiveGrey, kColorTabGroupDialogGrey,
+          kColorTabGroupContextMenuGrey, kColorSavedTabGroupForegroundGrey,
+          kColorSavedTabGroupOutlineGrey, kColorTabGroupBookmarkBarGrey,
+          gfx::kTabGroupGreyDarkMode, gfx::kTabGroupGreyLightMode,
+          gfx::kTabGroupGreyChipDarkMode, gfx::kTabGroupGreyChipLightMode,
+          gfx::kTabGroupGreyTextDarkMode, gfx::kGoogleGrey300,
+          gfx::kGoogleGrey700, gfx::kGoogleGrey100, gfx::kGoogleGrey700,
+          gfx::kGoogleGrey300, gfx::kGoogleGrey700,
+          SkColorSetRGB(0x4C, 0x4D, 0x4E), gfx::kGoogleGrey100),
+      CreateColorParams(
+          use_alternate_palette, kColorTabGroupTabStripFrameActiveOrange,
+          kColorTabGroupTabStripFrameInactiveOrange, kColorTabGroupDialogOrange,
+          kColorTabGroupContextMenuOrange, kColorSavedTabGroupForegroundOrange,
+          kColorSavedTabGroupOutlineOrange, kColorTabGroupBookmarkBarOrange,
+          gfx::kTabGroupOrangeDarkMode, gfx::kTabGroupOrangeLightMode,
+          gfx::kTabGroupOrangeChipDarkMode, gfx::kTabGroupOrangeChipLightMode,
+          gfx::kTabGroupOrangeTextDarkMode, gfx::kGoogleOrange300,
+          gfx::kGoogleOrange400, gfx::kGoogleOrange100, gfx::kGoogleGrey800,
+          gfx::kGoogleOrange300, gfx::kGoogleOrange800,
+          SkColorSetRGB(0x54, 0x42, 0x33), gfx::kGoogleOrange050,
+          gfx::kTabGroupOrangeTextLightMode),
+      CreateColorParams(
+          use_alternate_palette, kColorTabGroupTabStripFrameActivePink,
+          kColorTabGroupTabStripFrameInactivePink, kColorTabGroupDialogPink,
+          kColorTabGroupContextMenuPink, kColorSavedTabGroupForegroundPink,
+          kColorSavedTabGroupOutlinePink, kColorTabGroupBookmarkBarPink,
+          gfx::kTabGroupPinkDarkMode, gfx::kTabGroupPinkLightMode,
+          gfx::kTabGroupPinkChipDarkMode, gfx::kTabGroupPinkChipLightMode,
+          gfx::kTabGroupPinkTextDarkMode, gfx::kGooglePink300,
+          gfx::kGooglePink700, gfx::kGooglePink100, gfx::kGooglePink800,
+          gfx::kGooglePink300, gfx::kGooglePink700,
+          SkColorSetRGB(0x55, 0x39, 0x49), gfx::kGooglePink050),
+      CreateColorParams(
+          use_alternate_palette, kColorTabGroupTabStripFrameActivePurple,
+          kColorTabGroupTabStripFrameInactivePurple, kColorTabGroupDialogPurple,
+          kColorTabGroupContextMenuPurple, kColorSavedTabGroupForegroundPurple,
+          kColorSavedTabGroupOutlinePurple, kColorTabGroupBookmarkBarPurple,
+          gfx::kTabGroupPurpleDarkMode, gfx::kTabGroupPurpleLightMode,
+          gfx::kTabGroupPurpleChipDarkMode, gfx::kTabGroupPurpleChipLightMode,
+          gfx::kTabGroupPurpleTextDarkMode, gfx::kGooglePurple300,
+          gfx::kGooglePurple500, gfx::kGooglePurple100, gfx::kGooglePurple700,
+          gfx::kGooglePurple300, gfx::kGooglePurple700,
+          SkColorSetRGB(0x47, 0x39, 0x54), gfx::kGooglePurple050),
+      CreateColorParams(
+          use_alternate_palette, kColorTabGroupTabStripFrameActiveRed,
+          kColorTabGroupTabStripFrameInactiveRed, kColorTabGroupDialogRed,
+          kColorTabGroupContextMenuRed, kColorSavedTabGroupForegroundRed,
+          kColorSavedTabGroupOutlineRed, kColorTabGroupBookmarkBarRed,
+          gfx::kTabGroupRedDarkMode, gfx::kTabGroupRedLightMode,
+          gfx::kTabGroupRedChipDarkMode, gfx::kTabGroupRedChipLightMode,
+          gfx::kTabGroupRedTextDarkMode, gfx::kGoogleRed300, gfx::kGoogleRed600,
+          gfx::kGoogleRed100, gfx::kGoogleRed700, gfx::kGoogleRed300,
+          gfx::kGoogleRed700, SkColorSetRGB(0x52, 0x39, 0x37),
+          gfx::kGoogleRed050),
+      CreateColorParams(
+          use_alternate_palette, kColorTabGroupTabStripFrameActiveYellow,
+          kColorTabGroupTabStripFrameInactiveYellow, kColorTabGroupDialogYellow,
+          kColorTabGroupContextMenuYellow, kColorSavedTabGroupForegroundYellow,
+          kColorSavedTabGroupOutlineYellow, kColorTabGroupBookmarkBarYellow,
+          gfx::kTabGroupYellowDarkMode, gfx::kTabGroupYellowLightMode,
+          gfx::kTabGroupYellowChipDarkMode, gfx::kTabGroupYellowChipLightMode,
+          gfx::kTabGroupYellowTextDarkMode, gfx::kGoogleYellow300,
+          gfx::kGoogleYellow600, gfx::kGoogleYellow100, gfx::kGoogleGrey800,
+          gfx::kGoogleYellow300, gfx::kGoogleYellow600,
+          SkColorSetRGB(0x55, 0x4B, 0x30), gfx::kGoogleYellow050,
+          gfx::kTabGroupYellowTextLightMode,
+          gfx::kTabGroupYellowOutlineLightMode)};
+
+  for (const auto& params : tab_group_color_params_all) {
+    mixer[params.active_frame_id] =
+        ui::SelectBasedOnDarkInput(kColorTabBackgroundInactiveFrameActive,
+                                   params.base_dark, params.base_light);
+    mixer[params.inactive_frame_id] =
+        ui::SelectBasedOnDarkInput(kColorTabBackgroundInactiveFrameInactive,
+                                   params.base_dark, params.base_light);
+    mixer[params.context_menu_id] = SelectColorBasedOnDarkInputOrMode(
+        dark_mode, kColorBookmarkBarForeground, params.base_dark,
+        params.base_light);
+    mixer[params.saved_fg_id] =
+        ui::SelectBasedOnDarkInput(kColorBookmarkBarBackground,
+                                   params.saved_fg_dark, params.saved_fg_light);
+    mixer[params.saved_outline_id] = ui::SelectBasedOnDarkInput(
+        kColorBookmarkBarBackground, params.saved_outline_dark,
+        params.saved_outline_light);
+    mixer[params.bookmark_bar_id] = ui::SelectBasedOnDarkInput(
+        kColorBookmarkBarBackground, params.bookmark_bar_dark,
+        params.bookmark_bar_light);
+
+    mixer[params.dialog_id] = {params.context_menu_id};
+  }
+
+  mixer[kColorActorUiHandoffButtonBackground] = {ui::kColorSysSurface};
   mixer[kColorActorUiHandoffButtonBorder] =
-      SelectActorUiColorBasedOnNearWhiteInput();
-  mixer[kColorActorUiOverlayBorder] = SelectActorUiColorBasedOnNearWhiteInput();
+      SelectActorUiColor(ui::kColorSysActorUiBorder);
+  mixer[kColorActorUiHandoffButtonForeground] = {ui::kColorSysOnSurface};
+  mixer[kColorActorUiOverlayBorder] =
+      SelectActorUiColor(ui::kColorSysActorUiBorder);
   mixer[kColorActorUiOverlayBorderGlow] =
-      SelectActorUiColorBasedOnNearWhiteInput();
+      SelectActorUiColor(ui::kColorSysActorUiGradientEnd);
   mixer[kColorActorUiScrimStart] = GetActorUiScrimColor(
       /*alpha=*/0x66);
   mixer[kColorActorUiScrimMiddle] = GetActorUiScrimColor(
       /*alpha=*/0x00);
   mixer[kColorActorUiScrimEnd] = GetActorUiScrimColor(
       /*alpha=*/0x26);
-  mixer[kColorActorUiMagicCursor] = SelectActorUiColorBasedOnNearWhiteInput();
+  mixer[kColorActorUiMagicCursor] =
+      SelectActorUiColor(ui::kColorSysActorUiBorder);
   mixer[kColorAppMenuHighlightSeverityLow] = AdjustHighlightColorForContrast(
       ui::kColorAlertLowSeverity, kColorToolbar);
   mixer[kColorAppMenuHighlightSeverityHigh] = {
@@ -158,6 +362,25 @@ void AddChromeColorMixer(ui::ColorProvider* provider,
   mixer[kColorAppMenuHighlightPrimary] = {ui::kColorButtonBackgroundProminent};
   mixer[kColorAppMenuExpandedForegroundPrimary] = {
       ui::kColorButtonForegroundProminent};
+  mixer[kColorAppMenuChipBackground] = {ui::kColorSysTonalContainer};
+  mixer[kColorAppMenuChipBackgroundHovered] = {ui::GetResultingPaintColor(
+      ui::kColorSysStateHoverOnSubtle, kColorAppMenuChipBackground)};
+  mixer[kColorAppMenuChipForeground] = {ui::kColorSysOnTonalContainer};
+  mixer[kColorAppMenuYourChromeBackground] = {ui::kColorSysBaseContainer};
+  mixer[kColorAppMenuYourChromeForeground] = {
+      ui::kColorSysOnBaseTonalContainer};
+  mixer[kColorAppMenuToolsAndActionsBackground] = {
+      ui::kColorSysNeutralContainer};
+  mixer[kColorAppMenuToolsAndActionsForeground] = {ui::kColorSysOnSurface};
+  mixer[kColorAppMenuBlockButtonBackground] = {ui::kColorSysSurface};
+  mixer[kColorAppMenuBlockButtonBackgroundHovered] = {
+      ui::kColorSysStateHoverOnSubtle};
+  mixer[kColorAppMenuBlockButtonBorder] = {ui::kColorSysTonalOutline};
+  mixer[kColorAppMenuBlockButtonForeground] = {ui::kColorSysPrimary};
+  mixer[kColorAppMenuFooterButtonForeground] = {ui::kColorSysPrimary};
+  mixer[kColorAppMenuFooterButtonForegroundHovered] = {ui::kColorSysPrimary};
+  mixer[kColorAppMenuFooterButtonBackgroundHovered] = {
+      ui::kColorSysStateHoverOnSubtle};
   mixer[kColorAvatarButtonHighlightDefault] =
       AdjustHighlightColorForContrast(ui::kColorAccent, kColorToolbar);
   mixer[kColorAvatarButtonHighlightSyncError] = AdjustHighlightColorForContrast(
@@ -172,6 +395,21 @@ void AddChromeColorMixer(ui::ColorProvider* provider,
       kColorAvatarButtonHighlightDefault};
   mixer[kColorAvatarStroke] = {kColorToolbarButtonIcon};
   mixer[kColorAvatarFillForContrast] = {kColorToolbar};
+  mixer[kColorAvatarRingGradientStart] = {SkColorSetRGB(0x31, 0x86, 0xFF)};
+  mixer[kColorAvatarRingGradientEnd] = {SkColorSetRGB(0xA9, 0xA8, 0xFF)};
+  mixer[kColorAvatarBadgeWaveBase0] = {SkColorSetRGB(0xBB, 0xDF, 0xFF)};
+  mixer[kColorAvatarBadgeWaveBase1] = {SkColorSetRGB(0x7B, 0xC2, 0xFF)};
+  mixer[kColorAvatarBadgeWaveBase2] = {SkColorSetRGB(0xA3, 0xA6, 0xFF)};
+  mixer[kColorAvatarBadgeWaveBase3] = {SkColorSetRGB(0x36, 0x6C, 0xEC)};
+  mixer[kColorAvatarBadgeWaveOverlay0] = {SK_ColorWHITE};
+  mixer[kColorAvatarBadgeWaveOverlay1] = {SkColorSetRGB(0xA4, 0xA7, 0xFF)};
+  mixer[kColorAvatarBadgeWaveOverlay2] = {SkColorSetRGB(0x58, 0x9D, 0xFF)};
+  mixer[kColorAvatarBadgeWaveOverlay3] = {SkColorSetRGB(0x36, 0x6C, 0xEC)};
+  mixer[kColorAvatarBadgeShadow] = {
+      dark_mode ? SkColorSetARGB(0xFF, 0x58, 0x9D, 0xFF)
+                : SkColorSetARGB(0xD9, 0x31, 0x86, 0xFF)};
+  mixer[kColorAvatarBadgeBackground] = {
+      dark_mode ? SkColorSetRGB(0x13, 0x13, 0x14) : SK_ColorWHITE};
   mixer[kColorBookmarkBarBackground] = {kColorToolbar};
   mixer[kColorBookmarkBarForeground] = {kColorToolbarText};
   // Uses the alpha of kColorToolbarButtonIconInactive.
@@ -232,8 +470,6 @@ void AddChromeColorMixer(ui::ColorProvider* provider,
   mixer[kColorExtensionMenuPinButtonIconDisabled] = ui::SetAlpha(
       kColorExtensionMenuPinButtonIcon, gfx::kDisabledControlAlpha);
   mixer[kColorExtensionsMenuContainerBackground] = {ui::kColorSysSurface3};
-  mixer[kColorFeatureFirstRunInfoContainerBackground] = {ui::kColorSysSurface3};
-  mixer[kColorFeatureFirstRunIconColor] = {ui::kColorSysOnSurfaceSubtle};
   mixer[kColorFeaturePromoBubbleBackground] = {gfx::kGoogleBlue700};
   mixer[kColorFeaturePromoBubbleButtonBorder] = {gfx::kGoogleGrey300};
   mixer[kColorFeaturePromoBubbleCloseButtonInkDrop] = {gfx::kGoogleBlue300};
@@ -246,6 +482,12 @@ void AddChromeColorMixer(ui::ColorProvider* provider,
       kColorFeaturePromoBubbleBackground};
   mixer[kColorFeatureLensPromoBubbleForeground] = {
       kColorFeaturePromoBubbleForeground};
+  mixer[kColorFeatureShowcaseStepperCheck] = {ui::kColorAccent};
+  mixer[kColorFeatureShowcaseStepperDot] = {ui::kColorAccent};
+  mixer[kColorFeatureShowcaseThemePickerWrapperBackground] = {
+      ui::kColorSysSurface5};
+  mixer[kColorFeatureShowcaseThemePickerBackground] = {ui::kColorSysSurface};
+  mixer[kColorFeatureShowcaseThemeColorBorder] = {ui::kColorSysPrimary};
   mixer[kColorFindBarBackground] = {ui::kColorTextfieldBackground};
   mixer[kColorFindBarButtonIcon] =
       ui::DeriveDefaultIconColor(ui::kColorTextfieldForeground);
@@ -261,8 +503,8 @@ void AddChromeColorMixer(ui::ColorProvider* provider,
       ui::GetColorWithMaxContrast({ui::kColorFrameActive});
   mixer[kColorFrameCaptionInactive] =
       ui::GetColorWithMaxContrast({ui::kColorFrameInactive});
-
-  mixer[kColorGlicBackground] = {ui::kColorBubbleBackground};
+  mixer[kColorGlicBackground] = {dark_mode ? SK_ColorBLACK
+                                           : SkColorSetRGB(0xFD, 0xFC, 0xFC)};
   // Invert modal colors w.r.t. Chrome dark mode.
   mixer[kColorGlicModalBackground] = {dark_mode
                                           ? SkColorSetRGB(0xE3, 0xE3, 0xE3)
@@ -270,6 +512,9 @@ void AddChromeColorMixer(ui::ColorProvider* provider,
   mixer[kColorGlicModalForeground] = {dark_mode
                                           ? SkColorSetRGB(0x30, 0x30, 0x30)
                                           : SkColorSetRGB(0xF2, 0xF2, 0xF2)};
+  mixer[kColorGlicPlaceholderElem] = {dark_mode
+                                          ? SkColorSetRGB(0x33, 0x34, 0x38)
+                                          : SkColorSetRGB(0xEF, 0xF3, 0xFA)};
   // Gradient colors used for underlines on active tabs.
   constexpr color_utils::HSL start{-1.0, -1.0, 0.6};
   constexpr color_utils::HSL end{-1.0, -1.0, 0.4};
@@ -293,6 +538,10 @@ void AddChromeColorMixer(ui::ColorProvider* provider,
   mixer[kColorInfoBarContentAreaSeparator] =
       ui::AlphaBlend(kColorInfoBarButtonIcon, kColorInfoBarBackground, 0x3A);
   mixer[kColorInfoBarForeground] = {kColorToolbarText};
+  mixer[kColorInfoBarQueuedCountPillBackground] = ui::BlendTowardMaxContrast(
+      kColorInfoBarBackground, gfx::kGoogleGreyAlpha100);
+  mixer[kColorInfoBarQueuedCountPillForeground] = ui::AlphaBlend(
+      kColorInfoBarForeground, kColorInfoBarQueuedCountPillBackground, 0xB3);
   // kColorInfoBarIcon is referenced in //components/infobars, so
   // we can't use a color id from the chrome namespace. Here we're
   // overriding the default color with something more suitable.
@@ -432,6 +681,24 @@ void AddChromeColorMixer(ui::ColorProvider* provider,
       ui::GetResultingPaintColor(kColorQuickAnswersReportQueryButtonBackground,
                                  ui::kColorPrimaryBackground),
       color_utils::kMinimumReadableContrastRatio);
+  mixer[kColorOrganizerPanelBackground] = {ui::kColorFrameActive};
+  const ui::ColorTransform foreground = ui::SelectBasedOnDarkInput(
+      kColorOrganizerPanelBackground,
+      /*output_transform_for_dark_input=*/ui::kColorRefNeutral90,
+      /*output_transform_for_light_input=*/ui::kColorRefNeutral10);
+  const ui::ColorTransform foreground_subtle = ui::SelectBasedOnDarkInput(
+      kColorOrganizerPanelBackground,
+      /*output_transform_for_dark_input=*/ui::kColorRefNeutral80,
+      /*output_transform_for_light_input=*/ui::kColorRefNeutral30);
+  mixer[kColorOrganizerPanelForeground] = ui::BlendForMinContrast(
+      foreground, kColorOrganizerPanelBackground,
+      ui::GetColorWithMaxContrast(kColorOrganizerPanelBackground));
+  mixer[kColorOrganizerPanelForegroundSubtle] = ui::BlendForMinContrast(
+      foreground_subtle, kColorOrganizerPanelBackground,
+      ui::GetColorWithMaxContrast(kColorOrganizerPanelBackground));
+  mixer[kColorOrganizerPanelDivider] =
+      ui::AlphaBlend(kColorOrganizerPanelForeground,
+                     kColorOrganizerPanelBackground, 0.2f * SK_AlphaOPAQUE);
   mixer[kColorScreenshotCapturedImageBackground] = {ui::kColorBubbleBackground};
   mixer[kColorScreenshotCapturedImageBorder] = {ui::kColorMidground};
   mixer[kColorShareThisTabAudioToggleBackground] = {
@@ -516,169 +783,6 @@ void AddChromeColorMixer(ui::ColorProvider* provider,
   mixer[kColorSharingRecentActivityDialogFaviconContainer] = {
       ui::kColorSysSurface};
 
-  mixer[kColorTabGroupTabStripFrameActiveBlue] =
-      ui::SelectBasedOnDarkInput(kColorTabBackgroundInactiveFrameActive,
-                                 gfx::kGoogleBlue300, gfx::kGoogleBlue600);
-  mixer[kColorTabGroupTabStripFrameActiveCyan] =
-      ui::SelectBasedOnDarkInput(kColorTabBackgroundInactiveFrameActive,
-                                 gfx::kGoogleCyan300, gfx::kGoogleCyan900);
-  mixer[kColorTabGroupTabStripFrameActiveGreen] =
-      ui::SelectBasedOnDarkInput(kColorTabBackgroundInactiveFrameActive,
-                                 gfx::kGoogleGreen300, gfx::kGoogleGreen700);
-  mixer[kColorTabGroupTabStripFrameActiveGrey] =
-      ui::SelectBasedOnDarkInput(kColorTabBackgroundInactiveFrameActive,
-                                 gfx::kGoogleGrey300, gfx::kGoogleGrey700);
-  mixer[kColorTabGroupTabStripFrameActiveOrange] =
-      ui::SelectBasedOnDarkInput(kColorTabBackgroundInactiveFrameActive,
-                                 gfx::kGoogleOrange300, gfx::kGoogleOrange400);
-  mixer[kColorTabGroupTabStripFrameActivePink] =
-      ui::SelectBasedOnDarkInput(kColorTabBackgroundInactiveFrameActive,
-                                 gfx::kGooglePink300, gfx::kGooglePink700);
-  mixer[kColorTabGroupTabStripFrameActivePurple] =
-      ui::SelectBasedOnDarkInput(kColorTabBackgroundInactiveFrameActive,
-                                 gfx::kGooglePurple300, gfx::kGooglePurple500);
-  mixer[kColorTabGroupTabStripFrameActiveRed] =
-      ui::SelectBasedOnDarkInput(kColorTabBackgroundInactiveFrameActive,
-                                 gfx::kGoogleRed300, gfx::kGoogleRed600);
-  mixer[kColorTabGroupTabStripFrameActiveYellow] =
-      ui::SelectBasedOnDarkInput(kColorTabBackgroundInactiveFrameActive,
-                                 gfx::kGoogleYellow300, gfx::kGoogleYellow600);
-
-  mixer[kColorTabGroupTabStripFrameInactiveBlue] =
-      ui::SelectBasedOnDarkInput(kColorTabBackgroundInactiveFrameInactive,
-                                 gfx::kGoogleBlue300, gfx::kGoogleBlue600);
-  mixer[kColorTabGroupTabStripFrameInactiveCyan] =
-      ui::SelectBasedOnDarkInput(kColorTabBackgroundInactiveFrameInactive,
-                                 gfx::kGoogleCyan300, gfx::kGoogleCyan900);
-  mixer[kColorTabGroupTabStripFrameInactiveGreen] =
-      ui::SelectBasedOnDarkInput(kColorTabBackgroundInactiveFrameInactive,
-                                 gfx::kGoogleGreen300, gfx::kGoogleGreen700);
-  mixer[kColorTabGroupTabStripFrameInactiveGrey] =
-      ui::SelectBasedOnDarkInput(kColorTabBackgroundInactiveFrameInactive,
-                                 gfx::kGoogleGrey300, gfx::kGoogleGrey700);
-  mixer[kColorTabGroupTabStripFrameInactiveOrange] =
-      ui::SelectBasedOnDarkInput(kColorTabBackgroundInactiveFrameInactive,
-                                 gfx::kGoogleOrange300, gfx::kGoogleOrange400);
-  mixer[kColorTabGroupTabStripFrameInactivePink] =
-      ui::SelectBasedOnDarkInput(kColorTabBackgroundInactiveFrameInactive,
-                                 gfx::kGooglePink300, gfx::kGooglePink700);
-  mixer[kColorTabGroupTabStripFrameInactivePurple] =
-      ui::SelectBasedOnDarkInput(kColorTabBackgroundInactiveFrameInactive,
-                                 gfx::kGooglePurple300, gfx::kGooglePurple500);
-  mixer[kColorTabGroupTabStripFrameInactiveRed] =
-      ui::SelectBasedOnDarkInput(kColorTabBackgroundInactiveFrameInactive,
-                                 gfx::kGoogleRed300, gfx::kGoogleRed600);
-  mixer[kColorTabGroupTabStripFrameInactiveYellow] =
-      ui::SelectBasedOnDarkInput(kColorTabBackgroundInactiveFrameInactive,
-                                 gfx::kGoogleYellow300, gfx::kGoogleYellow600);
-
-  mixer[kColorTabGroupDialogBlue] = {kColorTabGroupContextMenuBlue};
-  mixer[kColorTabGroupDialogCyan] = {kColorTabGroupContextMenuCyan};
-  mixer[kColorTabGroupDialogGreen] = {kColorTabGroupContextMenuGreen};
-  mixer[kColorTabGroupDialogGrey] = {kColorTabGroupContextMenuGrey};
-  mixer[kColorTabGroupDialogOrange] = {kColorTabGroupContextMenuOrange};
-  mixer[kColorTabGroupDialogPink] = {kColorTabGroupContextMenuPink};
-  mixer[kColorTabGroupDialogPurple] = {kColorTabGroupContextMenuPurple};
-  mixer[kColorTabGroupDialogRed] = {kColorTabGroupContextMenuRed};
-  mixer[kColorTabGroupDialogYellow] = {kColorTabGroupContextMenuYellow};
-
-  mixer[kColorTabGroupContextMenuBlue] = SelectColorBasedOnDarkInputOrMode(
-      dark_mode, kColorBookmarkBarForeground, gfx::kGoogleBlue300,
-      gfx::kGoogleBlue600);
-  mixer[kColorTabGroupContextMenuCyan] = SelectColorBasedOnDarkInputOrMode(
-      dark_mode, kColorBookmarkBarForeground, gfx::kGoogleCyan300,
-      gfx::kGoogleCyan900);
-  mixer[kColorTabGroupContextMenuGreen] = SelectColorBasedOnDarkInputOrMode(
-      dark_mode, kColorBookmarkBarForeground, gfx::kGoogleGreen300,
-      gfx::kGoogleGreen700);
-  mixer[kColorTabGroupContextMenuGrey] = SelectColorBasedOnDarkInputOrMode(
-      dark_mode, kColorBookmarkBarForeground, gfx::kGoogleGrey300,
-      gfx::kGoogleGrey700);
-  mixer[kColorTabGroupContextMenuOrange] = SelectColorBasedOnDarkInputOrMode(
-      dark_mode, kColorBookmarkBarForeground, gfx::kGoogleOrange300,
-      gfx::kGoogleOrange400);
-  mixer[kColorTabGroupContextMenuPink] = SelectColorBasedOnDarkInputOrMode(
-      dark_mode, kColorBookmarkBarForeground, gfx::kGooglePink300,
-      gfx::kGooglePink700);
-  mixer[kColorTabGroupContextMenuPurple] = SelectColorBasedOnDarkInputOrMode(
-      dark_mode, kColorBookmarkBarForeground, gfx::kGooglePurple300,
-      gfx::kGooglePurple500);
-  mixer[kColorTabGroupContextMenuRed] =
-      SelectColorBasedOnDarkInputOrMode(dark_mode, kColorBookmarkBarForeground,
-                                        gfx::kGoogleRed300, gfx::kGoogleRed600);
-  mixer[kColorTabGroupContextMenuYellow] = SelectColorBasedOnDarkInputOrMode(
-      dark_mode, kColorBookmarkBarForeground, gfx::kGoogleYellow300,
-      gfx::kGoogleYellow600);
-
-  mixer[kColorSavedTabGroupForegroundBlue] = ui::SelectBasedOnDarkInput(
-      kColorBookmarkBarBackground, gfx::kGoogleBlue100, gfx::kGoogleBlue700);
-  mixer[kColorSavedTabGroupForegroundGrey] = ui::SelectBasedOnDarkInput(
-      kColorBookmarkBarBackground, gfx::kGoogleGrey100, gfx::kGoogleGrey700);
-  mixer[kColorSavedTabGroupForegroundRed] = ui::SelectBasedOnDarkInput(
-      kColorBookmarkBarBackground, gfx::kGoogleRed100, gfx::kGoogleRed700);
-  mixer[kColorSavedTabGroupForegroundGreen] = ui::SelectBasedOnDarkInput(
-      kColorBookmarkBarBackground, gfx::kGoogleGreen100, gfx::kGoogleGreen800);
-  mixer[kColorSavedTabGroupForegroundYellow] = ui::SelectBasedOnDarkInput(
-      kColorBookmarkBarBackground, gfx::kGoogleYellow100, gfx::kGoogleGrey800);
-  mixer[kColorSavedTabGroupForegroundCyan] = ui::SelectBasedOnDarkInput(
-      kColorBookmarkBarBackground, gfx::kGoogleCyan100, gfx::kGoogleCyan900);
-  mixer[kColorSavedTabGroupForegroundPurple] =
-      ui::SelectBasedOnDarkInput(kColorBookmarkBarBackground,
-                                 gfx::kGooglePurple100, gfx::kGooglePurple700);
-  mixer[kColorSavedTabGroupForegroundPink] = ui::SelectBasedOnDarkInput(
-      kColorBookmarkBarBackground, gfx::kGooglePink100, gfx::kGooglePink800);
-  mixer[kColorSavedTabGroupForegroundOrange] = ui::SelectBasedOnDarkInput(
-      kColorBookmarkBarBackground, gfx::kGoogleOrange100, gfx::kGoogleGrey800);
-
-  mixer[kColorSavedTabGroupOutlineBlue] = ui::SelectBasedOnDarkInput(
-      kColorBookmarkBarBackground, gfx::kGoogleBlue300, gfx::kGoogleBlue700);
-  mixer[kColorSavedTabGroupOutlineGrey] = ui::SelectBasedOnDarkInput(
-      kColorBookmarkBarBackground, gfx::kGoogleGrey300, gfx::kGoogleGrey700);
-  mixer[kColorSavedTabGroupOutlineRed] = ui::SelectBasedOnDarkInput(
-      kColorBookmarkBarBackground, gfx::kGoogleRed300, gfx::kGoogleRed700);
-  mixer[kColorSavedTabGroupOutlineGreen] = ui::SelectBasedOnDarkInput(
-      kColorBookmarkBarBackground, gfx::kGoogleGreen300, gfx::kGoogleGreen800);
-  mixer[kColorSavedTabGroupOutlineYellow] =
-      ui::SelectBasedOnDarkInput(kColorBookmarkBarBackground,
-                                 gfx::kGoogleYellow300, gfx::kGoogleYellow600);
-  mixer[kColorSavedTabGroupOutlineCyan] = ui::SelectBasedOnDarkInput(
-      kColorBookmarkBarBackground, gfx::kGoogleCyan300, gfx::kGoogleCyan900);
-  mixer[kColorSavedTabGroupOutlinePurple] =
-      ui::SelectBasedOnDarkInput(kColorBookmarkBarBackground,
-                                 gfx::kGooglePurple300, gfx::kGooglePurple700);
-  mixer[kColorSavedTabGroupOutlinePink] = ui::SelectBasedOnDarkInput(
-      kColorBookmarkBarBackground, gfx::kGooglePink300, gfx::kGooglePink700);
-  mixer[kColorSavedTabGroupOutlineOrange] =
-      ui::SelectBasedOnDarkInput(kColorBookmarkBarBackground,
-                                 gfx::kGoogleOrange300, gfx::kGoogleOrange800);
-  mixer[kColorTabGroupBookmarkBarBlue] = ui::SelectBasedOnDarkInput(
-      kColorBookmarkBarBackground, SkColorSetRGB(0x39, 0x43, 0x54),
-      gfx::kGoogleBlue050);
-  mixer[kColorTabGroupBookmarkBarCyan] = ui::SelectBasedOnDarkInput(
-      kColorBookmarkBarBackground, SkColorSetRGB(0x35, 0x4C, 0x51),
-      gfx::kGoogleCyan050);
-  mixer[kColorTabGroupBookmarkBarGreen] = ui::SelectBasedOnDarkInput(
-      kColorBookmarkBarBackground, SkColorSetRGB(0x37, 0x48, 0x3C),
-      gfx::kGoogleGreen050);
-  mixer[kColorTabGroupBookmarkBarGrey] = ui::SelectBasedOnDarkInput(
-      kColorBookmarkBarBackground, SkColorSetRGB(0x4C, 0x4D, 0x4E),
-      gfx::kGoogleGrey100);
-  mixer[kColorTabGroupBookmarkBarPink] = ui::SelectBasedOnDarkInput(
-      kColorBookmarkBarBackground, SkColorSetRGB(0x55, 0x39, 0x49),
-      gfx::kGooglePink050);
-  mixer[kColorTabGroupBookmarkBarPurple] = ui::SelectBasedOnDarkInput(
-      kColorBookmarkBarBackground, SkColorSetRGB(0x47, 0x39, 0x54),
-      gfx::kGooglePurple050);
-  mixer[kColorTabGroupBookmarkBarRed] = ui::SelectBasedOnDarkInput(
-      kColorBookmarkBarBackground, SkColorSetRGB(0x52, 0x39, 0x37),
-      gfx::kGoogleRed050);
-  mixer[kColorTabGroupBookmarkBarYellow] = ui::SelectBasedOnDarkInput(
-      kColorBookmarkBarBackground, SkColorSetRGB(0x55, 0x4B, 0x30),
-      gfx::kGoogleYellow050);
-  mixer[kColorTabGroupBookmarkBarOrange] = ui::SelectBasedOnDarkInput(
-      kColorBookmarkBarBackground, SkColorSetRGB(0x54, 0x42, 0x33),
-      gfx::kGoogleOrange050);
-
   mixer[kColorTabHoverCardBackground] = {dark_mode ? gfx::kGoogleGrey900
                                                    : gfx::kGoogleGrey050};
   mixer[kColorTabHoverCardForeground] = {dark_mode ? gfx::kGoogleGrey700
@@ -687,12 +791,6 @@ void AddChromeColorMixer(ui::ColorProvider* provider,
   mixer[kColorTabStrokeFrameActive] = {kColorToolbarTopSeparatorFrameActive};
   mixer[kColorTabStrokeFrameInactive] = {
       kColorToolbarTopSeparatorFrameInactive};
-  mixer[kColorTabstripLoadingProgressBackground] = ui::AlphaBlend(
-      kColorTabstripLoadingProgressForeground, kColorToolbar, 0x32);
-  // 4.5 and 6.0 approximate the default light and dark theme contrasts of
-  // accent-against-toolbar.
-  mixer[kColorTabstripLoadingProgressForeground] =
-      PickGoogleColor(ui::kColorAccent, kColorToolbar, 4.5f, 6.0f);
   mixer[kColorTabstripScrollContainerShadow] =
       ui::SetAlpha(ui::kColorShadowBase, 0x4D);
   mixer[kColorTabThrobber] = {ui::kColorThrobber};
@@ -727,61 +825,6 @@ void AddChromeColorMixer(ui::ColorProvider* provider,
       ui::GetColorWithMaxContrast(kColorThumbnailTabBackground);
   mixer[kColorThumbnailTabStripBackgroundActive] = {ui::kColorFrameActive};
   mixer[kColorThumbnailTabStripBackgroundInactive] = {ui::kColorFrameInactive};
-  mixer[kColorThumbnailTabStripTabGroupFrameActiveBlue] =
-      ui::SelectBasedOnDarkInput(kColorThumbnailTabStripBackgroundActive,
-                                 gfx::kGoogleBlue300, gfx::kGoogleBlue600);
-  mixer[kColorThumbnailTabStripTabGroupFrameActiveCyan] =
-      ui::SelectBasedOnDarkInput(kColorThumbnailTabStripBackgroundActive,
-                                 gfx::kGoogleCyan300, gfx::kGoogleCyan900);
-  mixer[kColorThumbnailTabStripTabGroupFrameActiveGreen] =
-      ui::SelectBasedOnDarkInput(kColorThumbnailTabStripBackgroundActive,
-                                 gfx::kGoogleGreen300, gfx::kGoogleGreen700);
-  mixer[kColorThumbnailTabStripTabGroupFrameActiveGrey] =
-      ui::SelectBasedOnDarkInput(kColorThumbnailTabStripBackgroundActive,
-                                 gfx::kGoogleGrey300, gfx::kGoogleGrey700);
-  mixer[kColorThumbnailTabStripTabGroupFrameActiveOrange] =
-      ui::SelectBasedOnDarkInput(kColorThumbnailTabStripBackgroundActive,
-                                 gfx::kGoogleOrange300, gfx::kGoogleOrange400);
-  mixer[kColorThumbnailTabStripTabGroupFrameActivePink] =
-      ui::SelectBasedOnDarkInput(kColorThumbnailTabStripBackgroundActive,
-                                 gfx::kGooglePink300, gfx::kGooglePink700);
-  mixer[kColorThumbnailTabStripTabGroupFrameActivePurple] =
-      ui::SelectBasedOnDarkInput(kColorThumbnailTabStripBackgroundActive,
-                                 gfx::kGooglePurple300, gfx::kGooglePurple500);
-  mixer[kColorThumbnailTabStripTabGroupFrameActiveRed] =
-      ui::SelectBasedOnDarkInput(kColorThumbnailTabStripBackgroundActive,
-                                 gfx::kGoogleRed300, gfx::kGoogleRed600);
-  mixer[kColorThumbnailTabStripTabGroupFrameActiveYellow] =
-      ui::SelectBasedOnDarkInput(kColorThumbnailTabStripBackgroundActive,
-                                 gfx::kGoogleYellow300, gfx::kGoogleYellow600);
-  mixer[kColorThumbnailTabStripTabGroupFrameInactiveBlue] =
-      ui::SelectBasedOnDarkInput(kColorThumbnailTabStripBackgroundInactive,
-                                 gfx::kGoogleBlue300, gfx::kGoogleBlue600);
-  mixer[kColorThumbnailTabStripTabGroupFrameInactiveCyan] =
-      ui::SelectBasedOnDarkInput(kColorThumbnailTabStripBackgroundInactive,
-                                 gfx::kGoogleCyan300, gfx::kGoogleCyan900);
-  mixer[kColorThumbnailTabStripTabGroupFrameInactiveGreen] =
-      ui::SelectBasedOnDarkInput(kColorThumbnailTabStripBackgroundInactive,
-                                 gfx::kGoogleGreen300, gfx::kGoogleGreen700);
-  mixer[kColorThumbnailTabStripTabGroupFrameInactiveGrey] =
-      ui::SelectBasedOnDarkInput(kColorThumbnailTabStripBackgroundInactive,
-                                 gfx::kGoogleGrey300, gfx::kGoogleGrey700);
-  mixer[kColorThumbnailTabStripTabGroupFrameInactiveOrange] =
-      ui::SelectBasedOnDarkInput(kColorThumbnailTabStripBackgroundInactive,
-                                 gfx::kGoogleOrange300, gfx::kGoogleOrange400);
-  mixer[kColorThumbnailTabStripTabGroupFrameInactivePink] =
-      ui::SelectBasedOnDarkInput(kColorThumbnailTabStripBackgroundInactive,
-                                 gfx::kGooglePink300, gfx::kGooglePink700);
-  mixer[kColorThumbnailTabStripTabGroupFrameInactivePurple] =
-      ui::SelectBasedOnDarkInput(kColorThumbnailTabStripBackgroundInactive,
-                                 gfx::kGooglePurple300, gfx::kGooglePurple500);
-  mixer[kColorThumbnailTabStripTabGroupFrameInactiveRed] =
-      ui::SelectBasedOnDarkInput(kColorThumbnailTabStripBackgroundInactive,
-                                 gfx::kGoogleRed300, gfx::kGoogleRed600);
-  mixer[kColorThumbnailTabStripTabGroupFrameInactiveYellow] =
-      ui::SelectBasedOnDarkInput(kColorThumbnailTabStripBackgroundInactive,
-                                 gfx::kGoogleYellow300, gfx::kGoogleYellow600);
-
   mixer[kColorToolbar] = {dark_mode ? SkColorSetRGB(0x35, 0x36, 0x3A)
                                     : SK_ColorWHITE};
   mixer[kColorToolbarButtonBackgroundHighlightedDefault] =
@@ -823,6 +866,10 @@ void AddChromeColorMixer(ui::ColorProvider* provider,
       ui::SetAlpha(kColorToolbarInkDrop, std::ceil(0.06f * 255.0f));
   mixer[kColorAppMenuChipInkDropHover] = {kColorToolbarInkDropHover};
   mixer[kColorAppMenuChipInkDropRipple] = {kColorToolbarInkDropRipple};
+  mixer[kColorAppMenuZoomButtonBackground] = {
+      ui::kColorSysBaseContainerElevated};
+  mixer[kColorAppMenuZoomButtonHover] = {ui::kColorSysStateHoverOnSubtle};
+  mixer[kColorAppMenuZoomSeparator] = {ui::kColorSysNeutralOutline};
   mixer[kColorToolbarCloseButtonBackgroundDefault] = {
       ui::kColorSysBaseContainer};
   mixer[kColorToolbarExtensionSeparatorEnabled] = {
@@ -830,7 +877,7 @@ void AddChromeColorMixer(ui::ColorProvider* provider,
   mixer[kColorToolbarExtensionSeparatorDisabled] = {
       kColorToolbarButtonIconInactive};
   mixer[kColorToolbarGlicButtonBackgroundDefault] = {
-      ui::kColorSysBaseContainer};
+      ui::kColorSysHeaderContainer};
   mixer[kColorToolbarSeparator] = {kColorToolbarSeparatorDefault};
   mixer[kColorToolbarActionItemEngaged] = {
       ui::PickGoogleColor(ui::kColorSysPrimary, kColorToolbar,
@@ -849,6 +896,7 @@ void AddChromeColorMixer(ui::ColorProvider* provider,
   mixer[kColorToolbarTopSeparatorFrameInactive] =
       GetToolbarTopSeparatorColorTransform(kColorToolbar,
                                            ui::kColorFrameInactive);
+  mixer[kColorSettingsWebuiPageBackground] = {ui::kColorSysSurface2};
   mixer[kColorWebContentsBackground] =
       ui::SetAlpha(kColorNewTabPageBackground, SK_AlphaOPAQUE);
   mixer[kColorWebContentsBackgroundLetterboxing] =
@@ -903,7 +951,7 @@ void AddChromeColorMixer(ui::ColorProvider* provider,
   mixer[kColorReadAnythingForegroundLowContrastDark] = {
       SkColorSetRGB(155, 149, 141)};
   mixer[kColorReadAnythingLineFocusScrim] =
-      ui::SetAlpha(ui::kColorSysShadow, 0xCC);
+      ui::SetAlpha(ui::kColorSysShadow, 0xE6);
   mixer[kColorReadAnythingLineFocus] = {dark_mode
                                             ? kColorReadAnythingLineFocusDark
                                             : kColorReadAnythingLineFocusLight};
@@ -945,6 +993,15 @@ void AddChromeColorMixer(ui::ColorProvider* provider,
       SkColorSetRGB(18, 74, 115)};
   mixer[kColorReadAnythingPreviousReadAloudHighlightLowContrastDark] = {
       SkColorSetRGB(91, 179, 240)};
+  mixer[kColorReadAnythingAiPlaybackBackground] = {
+      SkColorSetRGB(0xF0, 0xF4, 0xF9)};
+  mixer[kColorReadAnythingAiPlaybackHoverBackground] = {
+      SkColorSetRGB(0xE2, 0xE7, 0xEB)};
+  mixer[kColorReadAnythingAiPlaybackIcon] = {SkColorSetRGB(0x44, 0x47, 0x46)};
+  mixer[kColorReadAnythingAiPlaybackActiveBackground] = {
+      SkColorSetRGB(0x1E, 0x64, 0xD4)};
+  mixer[kColorReadAnythingAiPlaybackActiveIcon] = {
+      SkColorSetRGB(0xFF, 0xFF, 0xFF)};
   mixer[kColorReadAnythingAudioPlayerBackground] = {
       ui::kColorSysTonalContainer};
   mixer[kColorReadAnythingAudioPlayerBackgroundBlue] = {
@@ -1154,6 +1211,20 @@ void AddChromeColorMixer(ui::ColorProvider* provider,
       ui::PickGoogleColor(gfx::kGoogleBlue300,
                           kColorReadAnythingBackgroundLowContrastDark,
                           color_utils::kMinimumVisibleContrastRatio);
+  mixer[kColorReadAnythingFullPageScrollbarBlue] = {
+      SkColorSetARGB(0x66, 0x00, 0x00, 0x00)};
+  mixer[kColorReadAnythingFullPageScrollbarDark] = {
+      SkColorSetARGB(0x80, 0xFF, 0xFF, 0xFF)};
+  mixer[kColorReadAnythingFullPageScrollbarLight] = {
+      SkColorSetARGB(0x66, 0x00, 0x00, 0x00)};
+  mixer[kColorReadAnythingFullPageScrollbarYellow] = {
+      SkColorSetARGB(0x66, 0x00, 0x00, 0x00)};
+  mixer[kColorReadAnythingFullPageScrollbarHighContrast] = {
+      SkColorSetRGB(0xC7, 0xC7, 0xC7)};
+  mixer[kColorReadAnythingFullPageScrollbarLowContrastLight] = {
+      SkColorSetRGB(0x47, 0x47, 0x47)};
+  mixer[kColorReadAnythingFullPageScrollbarLowContrastDark] = {
+      SkColorSetRGB(0xC7, 0xC7, 0xC7)};
 
   // Apply high contrast recipes if necessary.
   if (!ShouldApplyHighContrastColors(key)) {

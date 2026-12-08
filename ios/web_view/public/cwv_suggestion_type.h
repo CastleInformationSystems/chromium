@@ -46,7 +46,7 @@ typedef NS_ENUM(NSInteger, CWVSuggestionType) {
   CWVSuggestionTypeManageAddress = 10,
   CWVSuggestionTypeManageCreditCard = 11,
   CWVSuggestionTypeManageIban = 12,
-  CWVSuggestionTypeManagePlusAddress = 13,
+  // CWVSuggestionTypeManagePlusAddress = 13, // DEPRECATED
 
   // Compose popup suggestion shown when no Compose session exists.
   CWVSuggestionTypeComposeProactiveNudge = 14,
@@ -84,13 +84,12 @@ typedef NS_ENUM(NSInteger, CWVSuggestionType) {
   CWVSuggestionTypeCreditCardFieldByFieldFilling = 37,
   CWVSuggestionTypeIbanEntry = 38,
 
-  // Plus address suggestions.
-  CWVSuggestionTypeCreateNewPlusAddress = 39,
-  CWVSuggestionTypeFillExistingPlusAddress = 40,
+  // CWVSuggestionTypeCreateNewPlusAddress = 39, // DEPRECATED
+  // CWVSuggestionTypeFillExistingPlusAddress = 40,
 
   // Promotion suggestions.
   CWVSuggestionTypeMerchantPromoCodeEntry = 41,
-  CWVSuggestionTypeSeePromoCodeDetails = 42,
+  // CWVSuggestionTypeSeePromoCodeDetails = 42, // DEPRECATED
 
   // Webauthn suggestions.
   CWVSuggestionTypeWebauthnCredential = 43,
@@ -99,8 +98,8 @@ typedef NS_ENUM(NSInteger, CWVSuggestionType) {
   // Other suggestions.
   CWVSuggestionTypeTitle = 45,
   CWVSuggestionTypeSeparator = 46,
-  CWVSuggestionTypeUndoOrClear = 47,
-  CWVSuggestionTypeMixedFormMessage = 48,
+  CWVSuggestionTypeUndo = 47,
+  // CWVSuggestionTypeMixedFormMessage = 48, // DEPRECATED
 
   // Top level suggestion rendered when test addresses are available. Shown only
   // when DevTools is open.

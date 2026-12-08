@@ -5,13 +5,18 @@
 #include "device/fido/enclave/enclave_protocol_utils.h"
 
 #include <array>
+#include <string_view>
 #include <variant>
 
+#include "base/check.h"
 #include "base/compiler_specific.h"
+#include "base/containers/span_writer.h"
+#include "base/containers/to_vector.h"
 #include "base/feature_list.h"
 #include "base/functional/callback.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "base/notreached.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/rand_util.h"
 #include "base/strings/strcat.h"
@@ -29,11 +34,10 @@
 #include "device/fido/attestation_statement.h"
 #include "device/fido/authenticator_data.h"
 #include "device/fido/authenticator_make_credential_response.h"
+#include "device/fido/cbor_util.h"
 #include "device/fido/enclave/constants.h"
 #include "device/fido/enclave/types.h"
-#include "device/fido/fido_parsing_utils.h"
 #include "device/fido/json_request.h"
-#include "device/fido/p256_public_key.h"
 #include "device/fido/public/features.h"
 #include "device/fido/public/fido_constants.h"
 #include "device/fido/public/fido_transport_protocol.h"
@@ -58,6 +62,7 @@ const size_t kCredentialIdSize = 16;
 const char kRequestDataKey[] = "request";
 const char kRequestClientDataJSONHashKey[] = "client_data_json_hash";
 const char kRequestClaimedPINKey[] = "claimed_pin";
+const char kRequestUserPresentKey[] = "up";
 
 // JSON keys for GetAssertion request fields.
 const char kGetAssertionRequestProtobufKey[] = "protobuf";
@@ -72,6 +77,7 @@ const char kGetAssertionResponsePrfKey[] = "prf";
 // JSON keys for MakeCredential response fields.
 const char kMakeCredentialResponseEncryptedKey[] = "encrypted";
 const char kMakeCredentialResponsePubKeyKey[] = "pub_key";
+const char kMakeCredentialResponseAuthenticatorDataKey[] = "authenticator_data";
 const char kMakeCredentialResponsePrfKey[] = "prf";
 const char kMakeCredentialResponseLargeBlobSupportedKey[] =
     "largeBlobSupported";
@@ -92,8 +98,15 @@ const char kLargeBlobSizeKey[] = "largeBlobSize";
 const char kLargeBlobWrittenKey[] = "largeBlobWritten";
 const char kEncryptedKey[] = "encrypted";
 
-const cbor::Value::MapValue* cborFindMap(const cbor::Value::MapValue& map,
-                                         std::string key) {
+// JSON request keys to copy into requests to the cloud enclave.
+constexpr std::array<std::string_view, 2> kGetAssertionKeys = {"rpId",
+                                                               "extensions"};
+constexpr std::array<std::string_view, 2> kMakeCredentialKeys = {
+    "pubKeyCredParams", "extensions"};
+
+const cbor::Value::MapValue* cborFindMap(const cbor::Value::MapValue& map
+                                             LIFETIME_BOUND,
+                                         std::string_view key) {
   auto value_it = map.find(cbor::Value(key));
   if (value_it == map.end() || !value_it->second.is_map()) {
     return nullptr;
@@ -101,8 +114,9 @@ const cbor::Value::MapValue* cborFindMap(const cbor::Value::MapValue& map,
   return &value_it->second.GetMap();
 }
 
-const std::vector<uint8_t>* cborFindBytestring(const cbor::Value::MapValue& map,
-                                               std::string key) {
+const std::vector<uint8_t>* cborFindBytestring(const cbor::Value::MapValue& map
+                                                   LIFETIME_BOUND,
+                                               std::string_view key) {
   auto value_it = map.find(cbor::Value(key));
   if (value_it == map.end() || !value_it->second.is_bytestring()) {
     return nullptr;
@@ -110,16 +124,35 @@ const std::vector<uint8_t>* cborFindBytestring(const cbor::Value::MapValue& map,
   return &value_it->second.GetBytestring();
 }
 
+// Killswitch for the `NOTREACHED()` in `toCbor` below. Remove in or after
+// M156.
+BASE_FEATURE(kWebAuthnEnclaveAssertNoJsonNull,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 cbor::Value toCbor(const base::Value& json) {
   switch (json.type()) {
     case base::Value::Type::NONE:
-      return cbor::Value();
+      // `base::Value::Type::NONE` is JSON `null`, which the enclave cannot
+      // represent: its CBOR parser has no null, and rejecting the simple
+      // value aborts the entire request. Nothing that reaches this function
+      // produces a null today, so crash instead.
+      //
+      // TODO(crbug.com/454485901): Remove the fallback once the crash has
+      // ridden the trains. Until then, keep emitting the empty byte string
+      // that `cbor::Writer` used to encode `Type::NONE` as.
+      if (base::FeatureList::IsEnabled(kWebAuthnEnclaveAssertNoJsonNull)) {
+        NOTREACHED();
+      }
+      return cbor::Value(cbor::Value::BinaryValue());
     case base::Value::Type::BOOLEAN:
       return cbor::Value(json.GetBool());
     case base::Value::Type::INTEGER:
       return cbor::Value(json.GetInt());
     case base::Value::Type::DOUBLE:
-      return cbor::Value(json.GetDouble());
+      // CBOR doesn't support floating-point values, and no inputs to this
+      // function currently contain them:
+      // http://crrev.com/c/8249404/comment/2632dca4_e363144e/.
+      NOTREACHED();
     case base::Value::Type::STRING:
       return cbor::Value(json.GetString());
     case base::Value::Type::BINARY:
@@ -200,7 +233,7 @@ AuthenticatorGetAssertionResponseFromValue(const cbor::Value::MapValue& map) {
         PublicKeyCredentialUserEntity(std::move(*user_handle));
   }
 
-  return std::move(response);
+  return response;
 }
 
 std::optional<std::vector<uint8_t>> ParsePrfResponse(const cbor::Value& v) {
@@ -208,18 +241,14 @@ std::optional<std::vector<uint8_t>> ParsePrfResponse(const cbor::Value& v) {
     return std::nullopt;
   }
   const cbor::Value::MapValue& map = v.GetMap();
-  auto it = map.find(cbor::Value(kPrfFirst));
-  if (it == map.end() || !it->second.is_bytestring()) {
-    return std::nullopt;
-  }
-  const std::vector<uint8_t>& first = it->second.GetBytestring();
-  if (first.size() != 32) {
-    return std::nullopt;
-  }
-  std::vector<uint8_t> ret = first;
 
-  it = map.find(cbor::Value(kPrfSecond));
-  if (it != map.end()) {
+  const std::vector<uint8_t>* first = cborFindBytestring(map, kPrfFirst);
+  if (!first || first->size() != 32) {
+    return std::nullopt;
+  }
+  std::vector<uint8_t> ret = *first;
+
+  if (auto it = map.find(cbor::Value(kPrfSecond)); it != map.end()) {
     if (!it->second.is_bytestring()) {
       return std::nullopt;
     }
@@ -276,8 +305,7 @@ ParseGetAssertionResponse(cbor::Value response_value,
         return ErrorResponse("Command response contained invalid error field.");
       }
     }
-    if (response_map.find(cbor::Value(kResponseSuccessKey)) ==
-        response_map.end()) {
+    if (!response_map.contains(cbor::Value(kResponseSuccessKey))) {
       return ErrorResponse(
           "Command response did not contain a successful "
           "response or an error.");
@@ -315,13 +343,16 @@ ParseGetAssertionResponse(cbor::Value response_value,
   }
 
   response->credential = PublicKeyCredentialDescriptor(
-      CredentialType::kPublicKey,
-      fido_parsing_utils::Materialize(credential_id));
+      CredentialType::kPublicKey, base::ToVector(credential_id));
   response->hmac_secret = std::move(prf_results);
-  const cbor::Value::MapValue* large_blob_map =
-      cborFindMap(*last_response, kLargeBlobKey);
 
-  if (large_blob_map) {
+  if (const std::vector<uint8_t>* updated_encrypted_passkey =
+          cborFindBytestring(*last_response, kEncryptedKey)) {
+    response->updated_encrypted_passkey = *updated_encrypted_passkey;
+  }
+
+  if (const cbor::Value::MapValue* large_blob_map =
+          cborFindMap(*last_response, kLargeBlobKey)) {
     const auto* data = cborFindBytestring(*large_blob_map, kLargeBlobDataKey);
     auto size_it = large_blob_map->find(cbor::Value(kLargeBlobSizeKey));
     const bool has_data = data != nullptr;
@@ -360,13 +391,26 @@ ParseGetAssertionResponse(cbor::Value response_value,
     if (it_written != large_blob_map->end()) {
       response->large_blob_written = it_written->second.GetBool();
       if (response->large_blob_written) {
+        // TODO(crbug.com/485889513): Remove this once the enclave binary is
+        // updated to unconditionally return the encrypted key at the top level.
         response->updated_encrypted_passkey =
             *cborFindBytestring(*large_blob_map, kEncryptedKey);
       }
     }
   }
 
-  return std::move(*response);
+  if (const cbor::Value::MapValue* cmtg_map =
+          cborFindMap(*last_response, kResponseCmtgKey)) {
+    const std::vector<uint8_t>* key =
+        cborFindBytestring(*cmtg_map, kResponseCmtgKey);
+    const std::vector<uint8_t>* sig =
+        cborFindBytestring(*cmtg_map, kResponseCmtgSignature);
+    if (key && sig) {
+      response->cmtg_key.emplace(*key, *sig);
+    }
+  }
+
+  return *std::move(response);
 }
 
 std::variant<std::pair<AuthenticatorMakeCredentialResponse,
@@ -400,8 +444,7 @@ ParseMakeCredentialResponse(cbor::Value response_value,
         return ErrorResponse("Command response contained invalid error field.");
       }
     }
-    if (response_map.find(cbor::Value(kResponseSuccessKey)) ==
-        response_map.end()) {
+    if (!response_map.contains(cbor::Value(kResponseSuccessKey))) {
       return ErrorResponse(
           "Command response did not contain a successful "
           "response or an error.");
@@ -452,19 +495,67 @@ ParseMakeCredentialResponse(cbor::Value response_value,
     large_blob_supported = it->second.GetBool();
   }
 
-  std::vector<uint8_t> credential_id =
-      crypto::RandBytesAsVector(kCredentialIdSize);
+  std::optional<AuthenticatorData> authenticator_data;
+  if (base::FeatureList::IsEnabled(
+          device::kWebAuthnEnclaveUseAuthDataFromEnclave)) {
+    const std::vector<uint8_t>* auth_data_field = cborFindBytestring(
+        *last_response, kMakeCredentialResponseAuthenticatorDataKey);
+    if (!auth_data_field) {
+      return ErrorResponse(
+          "MakeCredential response missing required authenticator_data field.");
+    }
+    authenticator_data =
+        AuthenticatorData::DecodeAuthenticatorData(*auth_data_field);
+    if (!authenticator_data || !authenticator_data->attested_data()) {
+      return ErrorResponse("Response contained invalid authenticatorData.");
+    }
+  } else {
+    std::vector<uint8_t> credential_id =
+        crypto::RandBytesAsVector(kCredentialIdSize);
+    auto public_key = PublicKey::FromRawP256UncompressedPoint(
+        static_cast<int32_t>(CoseAlgorithmIdentifier::kEs256), *pubkey_field);
+    std::array<uint8_t, 2> encoded_credential_id_length = {
+        0, static_cast<uint8_t>(credential_id.size())};
+    AttestedCredentialData credential_data(
+        kAaguid, encoded_credential_id_length, std::move(credential_id),
+        std::move(public_key));
+
+    uint8_t flags =
+        static_cast<uint8_t>(AuthenticatorData::Flag::kAttestation) |
+        static_cast<uint8_t>(AuthenticatorData::Flag::kBackupEligible) |
+        static_cast<uint8_t>(AuthenticatorData::Flag::kBackupState);
+    switch (up_and_uv) {
+      case UserPresentAndVerifiedBits::kNeither:
+        break;
+      case UserPresentAndVerifiedBits::kPresentOnly:
+        flags |=
+            static_cast<uint8_t>(AuthenticatorData::Flag::kTestOfUserPresence);
+        break;
+      case UserPresentAndVerifiedBits::kPresentAndVerified:
+        flags |=
+            static_cast<uint8_t>(AuthenticatorData::Flag::kTestOfUserPresence) |
+            static_cast<uint8_t>(
+                AuthenticatorData::Flag::kTestOfUserVerification);
+        break;
+    }
+    authenticator_data.emplace(crypto::hash::Sha256(request.rp.id), flags,
+                               std::array<uint8_t, 4>({0, 0, 0, 0}),
+                               std::move(credential_data));
+  }
+
   std::vector<uint8_t> sync_id = crypto::RandBytesAsVector(kSyncIdSize);
 
   sync_pb::WebauthnCredentialSpecifics entity;
 
   entity.set_sync_id(std::string(sync_id.begin(), sync_id.end()));
+  const std::vector<uint8_t>& response_cred_id =
+      authenticator_data->attested_data()->credential_id();
   entity.set_credential_id(
-      std::string(credential_id.begin(), credential_id.end()));
+      std::string(response_cred_id.begin(), response_cred_id.end()));
   entity.set_rp_id(request.rp.id);
   entity.set_user_id(
       std::string(request.user.id.begin(), request.user.id.end()));
-  entity.set_creation_time(base::Time::Now().ToTimeT() * 1000);
+  entity.set_creation_time(base::Time::Now().InMillisecondsSinceUnixEpoch());
   entity.set_user_name(request.user.name ? *request.user.name : std::string());
   entity.set_user_display_name(
       request.user.display_name ? *request.user.display_name : std::string());
@@ -472,38 +563,8 @@ ParseMakeCredentialResponse(cbor::Value response_value,
   entity.set_encrypted(
       std::string(encrypted_field->begin(), encrypted_field->end()));
 
-  auto public_key = P256PublicKey::ParseX962Uncompressed(
-      static_cast<int32_t>(CoseAlgorithmIdentifier::kEs256), *pubkey_field);
-
-  std::array<uint8_t, 2> encoded_credential_id_length = {
-      0, static_cast<uint8_t>(credential_id.size())};
-  AttestedCredentialData credential_data(kAaguid, encoded_credential_id_length,
-                                         std::move(credential_id),
-                                         std::move(public_key));
-
-  uint8_t flags =
-      static_cast<uint8_t>(AuthenticatorData::Flag::kAttestation) |
-      static_cast<uint8_t>(AuthenticatorData::Flag::kBackupEligible) |
-      static_cast<uint8_t>(AuthenticatorData::Flag::kBackupState);
-  switch (up_and_uv) {
-    case UserPresentAndVerifiedBits::kNeither:
-      break;
-    case UserPresentAndVerifiedBits::kPresentOnly:
-      flags |=
-          static_cast<uint8_t>(AuthenticatorData::Flag::kTestOfUserPresence);
-      break;
-    case UserPresentAndVerifiedBits::kPresentAndVerified:
-      flags |=
-          static_cast<uint8_t>(AuthenticatorData::Flag::kTestOfUserPresence) |
-          static_cast<uint8_t>(
-              AuthenticatorData::Flag::kTestOfUserVerification);
-      break;
-  }
-  AuthenticatorData authenticator_data(
-      crypto::hash::Sha256(request.rp.id), flags,
-      std::array<uint8_t, 4>({0, 0, 0, 0}), std::move(credential_data));
   AttestationObject attestation_object(
-      std::move(authenticator_data),
+      std::move(*authenticator_data),
       std::make_unique<NoneAttestationStatement>());
 
   AuthenticatorMakeCredentialResponse response(FidoTransportProtocol::kInternal,
@@ -518,6 +579,17 @@ ParseMakeCredentialResponse(cbor::Value response_value,
   response.prf_enabled = prf_enabled;
   response.prf_results = std::move(prf_results);
 
+  if (const cbor::Value::MapValue* cmtg_map =
+          cborFindMap(*last_response, kResponseCmtgKey)) {
+    const std::vector<uint8_t>* key =
+        cborFindBytestring(*cmtg_map, kResponseCmtgKey);
+    const std::vector<uint8_t>* sig =
+        cborFindBytestring(*cmtg_map, kResponseCmtgSignature);
+    if (key && sig) {
+      response.cmtg_key.emplace(*key, *sig);
+    }
+  }
+
   return std::make_pair(std::move(response), std::move(entity));
 }
 
@@ -527,13 +599,22 @@ cbor::Value BuildGetAssertionCommand(
     std::string client_data_json,
     std::unique_ptr<ClaimedPIN> claimed_pin,
     std::optional<std::vector<uint8_t>> wrapped_secret,
-    std::optional<std::vector<uint8_t>> secret) {
+    std::optional<std::vector<uint8_t>> secret,
+    std::optional<std::vector<std::vector<uint8_t>>> cmtg_device_keys) {
   CHECK(wrapped_secret.has_value() ^ secret.has_value());
   cbor::Value::MapValue entry_map;
 
   entry_map.emplace(cbor::Value(kRequestCommandKey),
                     cbor::Value(kGetAssertionCommandName));
-  entry_map.emplace(cbor::Value(kRequestDataKey), toCbor(*request->value));
+  base::DictValue request_dict;
+  const base::DictValue& original_dict = request->value->GetDict();
+  for (std::string_view key : kGetAssertionKeys) {
+    if (const base::Value* val = original_dict.Find(key)) {
+      request_dict.Set(key, val->Clone());
+    }
+  }
+  entry_map.emplace(cbor::Value(kRequestDataKey),
+                    toCbor(base::Value(std::move(request_dict))));
 
   if (wrapped_secret.has_value()) {
     entry_map.emplace(cbor::Value(kRequestWrappedSecretKey),
@@ -553,26 +634,62 @@ cbor::Value BuildGetAssertionCommand(
   entry_map.emplace(cbor::Value(kRequestClientDataJSONHashKey),
                     cbor::Value(crypto::hash::Sha256(client_data_json)));
 
+  if (cmtg_device_keys.has_value()) {
+    cbor::Value::ArrayValue array_val;
+    for (auto& key : *cmtg_device_keys) {
+      array_val.emplace_back(std::move(key));
+    }
+    entry_map.emplace(cbor::Value(kRequestCmtgDeviceKeys),
+                      cbor::Value(std::move(array_val)));
+  }
+
   if (claimed_pin) {
     entry_map.emplace(kRequestClaimedPINKey, std::move(claimed_pin->pin_claim));
     entry_map.emplace(kRequestWrappedPINDataKey,
                       std::move(claimed_pin->wrapped_pin));
   }
 
-  return cbor::Value(entry_map);
+  return cbor::Value(std::move(entry_map));
 }
 
 cbor::Value BuildMakeCredentialCommand(
     scoped_refptr<JSONRequest> request,
     std::unique_ptr<ClaimedPIN> claimed_pin,
     std::optional<std::vector<uint8_t>> wrapped_secret,
-    std::optional<std::vector<uint8_t>> secret) {
+    std::optional<std::vector<uint8_t>> secret,
+    UserPresentAndVerifiedBits up_and_uv_bits,
+    base::span<const uint8_t> client_data_json,
+    std::optional<std::vector<uint8_t>> cmtg_device_key) {
   CHECK(wrapped_secret.has_value() ^ secret.has_value());
   cbor::Value::MapValue entry_map;
 
   entry_map.emplace(cbor::Value(kRequestCommandKey),
                     cbor::Value(kMakeCredentialCommandName));
-  entry_map.emplace(cbor::Value(kRequestDataKey), toCbor(*request->value));
+
+  std::vector<std::string_view> keys(kMakeCredentialKeys.begin(),
+                                     kMakeCredentialKeys.end());
+  if (base::FeatureList::IsEnabled(
+          device::kWebAuthnEnclaveUseAuthDataFromEnclave)) {
+    keys.push_back("rp");
+  }
+
+  base::DictValue request_dict;
+  const base::DictValue& original_dict = request->value->GetDict();
+  for (std::string_view key : keys) {
+    if (const base::Value* val = original_dict.Find(key)) {
+      request_dict.Set(key, val->Clone());
+    }
+  }
+  entry_map.emplace(cbor::Value(kRequestDataKey),
+                    toCbor(base::Value(std::move(request_dict))));
+
+  if (base::FeatureList::IsEnabled(
+          device::kWebAuthnEnclaveUseAuthDataFromEnclave)) {
+    entry_map.emplace(
+        cbor::Value(kRequestUserPresentKey),
+        cbor::Value(up_and_uv_bits != UserPresentAndVerifiedBits::kNeither));
+  }
+
   if (wrapped_secret.has_value()) {
     entry_map.emplace(cbor::Value(kRequestWrappedSecretKey),
                       cbor::Value(std::move(*wrapped_secret)));
@@ -586,7 +703,17 @@ cbor::Value BuildMakeCredentialCommand(
                       std::move(claimed_pin->wrapped_pin));
   }
 
-  return cbor::Value(entry_map);
+  if (!client_data_json.empty()) {
+    entry_map.emplace(cbor::Value(kRequestClientDataJSONHashKey),
+                      cbor::Value(crypto::hash::Sha256(client_data_json)));
+  }
+
+  if (cmtg_device_key.has_value()) {
+    entry_map.emplace(cbor::Value(kRequestCmtgDeviceKey),
+                      cbor::Value(std::move(*cmtg_device_key)));
+  }
+
+  return cbor::Value(std::move(entry_map));
 }
 
 cbor::Value BuildAddUVKeyCommand(base::span<const uint8_t> uv_public_key) {
@@ -596,13 +723,13 @@ cbor::Value BuildAddUVKeyCommand(base::span<const uint8_t> uv_public_key) {
                     cbor::Value(kAddUVKeyCommandName));
   entry_map.emplace(cbor::Value(kAddUVKeyPubKey), cbor::Value(uv_public_key));
 
-  return cbor::Value(entry_map);
+  return cbor::Value(std::move(entry_map));
 }
 
 void BuildCommandRequestBody(
     cbor::Value command,
     SigningCallback signing_callback,
-    base::span<const uint8_t, crypto::kSHA256Length> handshake_hash,
+    base::span<const uint8_t, crypto::hash::kSha256Size> handshake_hash,
     base::OnceCallback<void(std::optional<std::vector<uint8_t>>)>
         complete_callback) {
   if (!command.is_array()) {
@@ -613,9 +740,9 @@ void BuildCommandRequestBody(
 
   std::optional<std::vector<uint8_t>> serialized_requests =
       cbor::Writer::Write(command);
-  std::array<uint8_t, crypto::kSHA256Length> serialized_requests_hash;
+  std::array<uint8_t, crypto::hash::kSha256Size> serialized_requests_hash;
   if (!signing_callback.is_null()) {
-    serialized_requests_hash = crypto::SHA256Hash(*serialized_requests);
+    serialized_requests_hash = crypto::hash::Sha256(*serialized_requests);
   }
 
   cbor::Value::MapValue request_body_map;
@@ -623,16 +750,14 @@ void BuildCommandRequestBody(
                            cbor::Value(std::move(*serialized_requests)));
 
   if (signing_callback.is_null()) {
-    std::move(complete_callback)
-        .Run(*cbor::Writer::Write(cbor::Value(std::move(request_body_map))));
+    std::move(complete_callback).Run(*cbor::Writer::Write(request_body_map));
     return;
   }
 
   SignedMessage signed_message;
-  UNSAFE_TODO(memcpy(signed_message.data(), handshake_hash.data(),
-                     crypto::kSHA256Length));
-  UNSAFE_TODO(memcpy(signed_message.data() + crypto::kSHA256Length,
-                     serialized_requests_hash.data(), crypto::kSHA256Length));
+  base::SpanWriter<uint8_t> writer(signed_message);
+  CHECK(writer.Write(handshake_hash));
+  CHECK(writer.Write(serialized_requests_hash));
 
   auto append_signature_and_finish =
       [](cbor::Value::MapValue request_body_map,
@@ -655,8 +780,8 @@ void BuildCommandRequestBody(
             cbor::Value(kCommandSigKey),
             cbor::Value(std::move(client_signature->signature)));
         std::optional<std::vector<uint8_t>> serialized_request =
-            cbor::Writer::Write(cbor::Value(std::move(request_body_map)));
-        std::move(complete_callback).Run(*serialized_request);
+            cbor::Writer::Write(request_body_map);
+        std::move(complete_callback).Run(*std::move(serialized_request));
       };
 
   std::move(signing_callback)
@@ -667,17 +792,17 @@ void BuildCommandRequestBody(
 }
 
 cbor::Value RedactEnclaveRequest(const cbor::Value& cbor) {
-  return fido_parsing_utils::RedactCbor(
-      cbor, std::array{fido_parsing_utils::ToCborVector(kRequestSecretKey),
-                       fido_parsing_utils::ToCborVector(kWrappingKeyToWrap),
-                       fido_parsing_utils::ToCborVector(kClaimKey)});
+  using fido_cbor_util::Path;
+  return fido_cbor_util::RedactValueAtPaths(
+      cbor, Path(kRequestSecretKey), Path(kWrappingKeyToWrap), Path(kClaimKey),
+      Path(kRequestCmtgDeviceKeys), Path(kRequestCmtgDeviceKey));
 }
 
 cbor::Value RedactEnclaveResponse(const cbor::Value& cbor) {
-  return fido_parsing_utils::RedactCbor(
-      cbor,
-      std::array{fido_parsing_utils::ToCborVector("ok", "ok", "largeBlob"),
-                 fido_parsing_utils::ToCborVector("ok", "ok", "prf")});
+  using fido_cbor_util::Path;
+  return fido_cbor_util::RedactValueAtPaths(
+      cbor, Path("ok", "ok", "largeBlob"), Path("ok", "ok", "prf"),
+      Path("ok", "ok", "wrapped", "certs_in_path"));
 }
 
 }  // namespace device::enclave

@@ -16,7 +16,6 @@
 #include "base/json/json_string_value_serializer.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/path_service.h"
 #include "base/scoped_observation.h"
 #include "base/strings/string_util.h"
@@ -36,14 +35,12 @@
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
-#include "chrome/browser/prefs/pref_service_syncable_util.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "components/prefs/pref_change_registrar.h"
+#include "components/sync/base/data_type.h"
 #include "components/sync/service/sync_service.h"
 #include "components/sync/service/sync_service_observer.h"
 #include "components/sync/service/sync_user_settings.h"
-#include "components/sync_preferences/pref_service_syncable.h"
-#include "components/sync_preferences/pref_service_syncable_observer.h"
 #endif
 
 static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
@@ -122,11 +119,10 @@ namespace extensions {
 #if BUILDFLAG(IS_CHROMEOS)
 // Helper class to wait for priority pref sync to be ready.
 class ExternalPrefLoader::PrioritySyncReadyWaiter
-    : public sync_preferences::PrefServiceSyncableObserver,
-      public syncer::SyncServiceObserver {
+    : public syncer::SyncServiceObserver {
  public:
   explicit PrioritySyncReadyWaiter(Profile* profile) : profile_(profile) {
-    DCHECK(profile_);
+    CHECK(profile_, base::NotFatalUntil::M161);
   }
 
   PrioritySyncReadyWaiter(const PrioritySyncReadyWaiter&) = delete;
@@ -135,63 +131,36 @@ class ExternalPrefLoader::PrioritySyncReadyWaiter
   ~PrioritySyncReadyWaiter() override = default;
 
   void Start(base::OnceClosure done_closure) {
-    if (IsPrioritySyncing()) {
+    syncer::SyncService* service = SyncServiceFactory::GetForProfile(profile_);
+    if (!IsWaitingForPrioritySync(service)) {
       std::move(done_closure).Run();
       // Note: |this| is deleted here.
       return;
     }
-    DCHECK(!done_closure_);
+    CHECK(!done_closure_, base::NotFatalUntil::M161);
     done_closure_ = std::move(done_closure);
-    MaybeObserveSyncStart();
+    sync_service_observation_.Observe(service);
   }
 
  private:
-  void MaybeObserveSyncStart() {
-    syncer::SyncService* service = SyncServiceFactory::GetForProfile(profile_);
-    if (!service || !service->IsSyncFeatureEnabled()) {
-      Finish();
-      // Note: |this| is deleted.
-      return;
-    }
-    AddObservers();
-  }
-
-  // sync_preferences::PrefServiceSyncableObserver:
-  void OnIsSyncingChanged() override {
-    DCHECK(profile_);
-    if (!IsPrioritySyncing())
-      return;
-
-    Finish();
-    // Note: |this| is deleted here.
+  // Returns whether OS priority prefs are still expected to be downloaded.
+  static bool IsWaitingForPrioritySync(const syncer::SyncService* service) {
+    return service->GetDownloadStatusFor(syncer::OS_PRIORITY_PREFERENCES) ==
+           syncer::SyncService::DataTypeDownloadStatus::kWaitingForUpdates;
   }
 
   // syncer::SyncServiceObserver
   void OnStateChanged(syncer::SyncService* sync) override {
-    if (!sync->IsSyncFeatureEnabled()) {
+    if (!IsWaitingForPrioritySync(sync)) {
       Finish();
+      // Note: |this| is deleted here.
     }
   }
 
   void OnSyncShutdown(syncer::SyncService* sync) override {
-    DCHECK(sync_service_observation_.IsObservingSource(sync));
+    CHECK(sync_service_observation_.IsObservingSource(sync),
+          base::NotFatalUntil::M161);
     sync_service_observation_.Reset();
-  }
-
-  bool IsPrioritySyncing() {
-    sync_preferences::PrefServiceSyncable* prefs =
-        PrefServiceSyncableFromProfile(profile_);
-    return prefs->AreOsPriorityPrefsSyncing();
-  }
-
-  void AddObservers() {
-    sync_preferences::PrefServiceSyncable* prefs =
-        PrefServiceSyncableFromProfile(profile_);
-    DCHECK(prefs);
-    syncable_pref_observation_.Observe(prefs);
-
-    syncer::SyncService* service = SyncServiceFactory::GetForProfile(profile_);
-    sync_service_observation_.Observe(service);
   }
 
   void Finish() { std::move(done_closure_).Run(); }
@@ -200,10 +169,6 @@ class ExternalPrefLoader::PrioritySyncReadyWaiter
 
   base::OnceClosure done_closure_;
 
-  // Used for registering observer for sync_preferences::PrefServiceSyncable.
-  base::ScopedObservation<sync_preferences::PrefServiceSyncable,
-                          sync_preferences::PrefServiceSyncableObserver>
-      syncable_pref_observation_{this};
   base::ScopedObservation<syncer::SyncService, syncer::SyncServiceObserver>
       sync_service_observation_{this};
 };
@@ -216,20 +181,20 @@ ExternalPrefLoader::ExternalPrefLoader(int base_path_id,
       options_(options),
       profile_(profile),
       user_type_(profile ? apps::DetermineUserType(profile) : std::string()) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
 }
 
 ExternalPrefLoader::~ExternalPrefLoader() = default;
 
 const base::FilePath ExternalPrefLoader::GetBaseCrxFilePath() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
 
   // |base_path_| was set in LoadOnFileThread().
   return base_path_;
 }
 
 void ExternalPrefLoader::StartLoading() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
 #if BUILDFLAG(IS_CHROMEOS)
   if ((options_ & DELAY_LOAD_UNTIL_PRIORITY_SYNC) &&
       (profile_ && SyncServiceFactory::IsSyncAllowed(profile_))) {
@@ -287,7 +252,7 @@ void ExternalPrefLoader::LoadOnFileThread() {
   // not exist.  Find and fix the build/install scripts so that
   // this can become a CHECK().  Known examples include chrome
   // OS developer builds and linux install packages.
-  // Tracked as crbug.com/70402 .
+  // Tracked as crbug.com/41308810 .
   if (base::PathService::Get(base_path_id_, &base_path_)) {
     ReadExternalExtensionPrefFile(prefs);
 

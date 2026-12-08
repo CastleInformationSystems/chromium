@@ -7,7 +7,6 @@
 #include <atomic>
 #include <utility>
 
-#include "base/containers/enum_set.h"
 #include "base/memory/scoped_refptr.h"
 #include "components/performance_manager/scenario_api/performance_scenario_memory.h"
 
@@ -44,9 +43,11 @@ SharedAtomicRef<InputScenario> GetInputScenario(ScenarioScope scope) {
 }
 
 bool CurrentScenariosMatch(ScenarioScope scope, ScenarioPattern pattern) {
-  return ScenariosMatch(
-      GetLoadingScenario(scope)->load(std::memory_order_relaxed),
-      GetInputScenario(scope)->load(std::memory_order_relaxed), pattern);
+  scoped_refptr<RefCountedScenarioMapping> mapping =
+      GetScenarioMappingForScope(scope);
+  const ScenarioState& state = GetScenarioStateFromMapping(mapping.get());
+  return ScenariosMatch(state.loading.load(std::memory_order_relaxed),
+                        state.input.load(std::memory_order_relaxed), pattern);
 }
 
 bool ScenariosMatch(LoadingScenario loading_scenario,

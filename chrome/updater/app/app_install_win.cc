@@ -10,6 +10,7 @@
 #include <olectl.h>
 #include <shldisp.h>
 #include <shlobj.h>
+#include <stdint.h>
 #include <winhttp.h>
 #include <wrl/client.h>
 
@@ -23,17 +24,16 @@
 
 #include "base/check_op.h"
 #include "base/files/file_path.h"
+#include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/json/json_string_value_serializer.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/notreached.h"
 #include "base/sequence_checker.h"
 #include "base/strings/escape.h"
 #include "base/strings/strcat.h"
-#include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/synchronization/waitable_event.h"
 #include "base/task/sequenced_task_runner.h"
@@ -47,18 +47,20 @@
 #include "base/win/elevation_util.h"
 #include "base/win/registry.h"
 #include "base/win/scoped_com_initializer.h"
+#include "base/win/scoped_gdi_object.h"
+#include "base/win/win_util.h"
 #include "chrome/updater/app/app_install_progress.h"
 #include "chrome/updater/app/app_install_util_win.h"
 #include "chrome/updater/app/app_install_win_internal.h"
 #include "chrome/updater/branded_constants.h"
 #include "chrome/updater/constants.h"
 #include "chrome/updater/external_constants.h"
+#include "chrome/updater/get_updater_scope.h"
 #include "chrome/updater/registration_data.h"
 #include "chrome/updater/service_proxy_factory.h"
 #include "chrome/updater/update_service.h"
 #include "chrome/updater/update_service_internal.h"
 #include "chrome/updater/updater_branding.h"
-#include "chrome/updater/updater_scope.h"
 #include "chrome/updater/util/progress_sampler.h"
 #include "chrome/updater/util/util.h"
 #include "chrome/updater/util/win_util.h"
@@ -67,12 +69,15 @@
 #include "chrome/updater/win/manifest_util.h"
 #include "chrome/updater/win/protocol_parser_xml.h"
 #include "chrome/updater/win/ui/l10n_util.h"
+#include "chrome/updater/win/ui/message_loop.h"
 #include "chrome/updater/win/ui/progress_wnd.h"
 #include "chrome/updater/win/ui/resources/resources.grh"
 #include "chrome/updater/win/ui/resources/updater_installer_strings.h"
-#include "chrome/updater/win/ui/webview_progress_wnd.h"
+#include "chrome/updater/win/ui/ui_util.h"
+#include "chrome/updater/win/ui/webview2_progress_wnd.h"
 #include "chrome/updater/win/win_constants.h"
 #include "components/update_client/update_client_errors.h"
+#include "third_party/abseil-cpp/absl/strings/str_format.h"
 #include "url/gurl.h"
 
 namespace updater {
@@ -235,8 +240,7 @@ class AppInstallProgressIPC : public AppInstallProgress {
   }
 
   void OnWaitingToDownload(const std::string& app_id,
-                           const std::u16string& app_name) override {
-  }
+                           const std::u16string& app_name) override {}
 
   void OnDownloading(const std::string& app_id,
                      const std::u16string& app_name,
@@ -251,8 +255,7 @@ class AppInstallProgressIPC : public AppInstallProgress {
 
   void OnWaitingRetryDownload(const std::string& app_id,
                               const std::u16string& app_name,
-                              base::Time next_retry_time) override {
-  }
+                              base::Time next_retry_time) override {}
 
   void OnWaitingToInstall(const std::string& app_id,
                           const std::u16string& app_name) override {
@@ -337,12 +340,11 @@ void SetUsageStats(UpdaterScope scope,
 //
 // The UI code can't run in a thread where the message loop is an instance of
 // |base::MessageLoop|. |base::MessageLoop| does not handle all the messages
-// needed by the UI, since the UI is written in terms of WTL, and it requires
-// a |WTL::MessageLoop| to work, for example, accelerators, dialog messages,
-// TAB key, etc are all handled by WTL. Therefore, the UI code runs on its own
-// thread. This thread owns all the UI objects, which must be created and
-// destroyed on this thread. The rest of the code in this class runs on
-// the updater main thread.
+// needed by the UI, since the UI uses custom |ui::MessageLoop| with filters
+// for accelerators, dialog messages, TAB key, etc. Therefore, the UI code
+// runs on its own thread. This thread owns all the UI objects, which must be
+// created and destroyed on this thread. The rest of the code in this class
+// runs on the updater main thread.
 //
 // This class controls the lifetime of the UI thread. Once the UI thread is
 // created, it is going to run a message loop until the main thread initiates
@@ -354,7 +356,7 @@ void SetUsageStats(UpdaterScope scope,
 // and destructs its class members.
 class AppInstallControllerImpl : public AppInstallController,
                                  public ui::ProgressWndEvents,
-                                 public WTL::CMessageFilter {
+                                 public ui::MessageFilter {
  public:
   explicit AppInstallControllerImpl(bool is_silent_install);
   AppInstallControllerImpl();
@@ -380,8 +382,6 @@ class AppInstallControllerImpl : public AppInstallController,
   }
 
  private:
-  friend class base::RefCountedThreadSafe<AppInstallControllerImpl>;
-
   ~AppInstallControllerImpl() override;
 
   // Overrides for OmahaWndEvents. These functions are called on the UI thread.
@@ -398,7 +398,7 @@ class AppInstallControllerImpl : public AppInstallController,
   bool DoReboot() override;
   void DoCancel() override;
 
-  // Overrides for WTL::CMessageFilter.
+  // Overrides for ui::MessageFilter.
   BOOL PreTranslateMessage(MSG* msg) override;
 
   // This function is called on a dedicated COM STA thread.
@@ -408,10 +408,40 @@ class AppInstallControllerImpl : public AppInstallController,
   void InitializeUI();
   void RunUI();
 
+  // Sets up `progress_wnd` as the UI of this install and initializes it.
+  // Returns the result of initializing the window.
+  template <typename ProgressWndType>
+  HRESULT InitializeProgressWnd(ProgressWndType& progress_wnd);
+
+  // Shows `progress_wnd` and makes it the target of the progress
+  // notifications. Returns the window handle.
+  template <typename ProgressWndType>
+  HWND ShowProgressWnd(std::unique_ptr<ProgressWndType> progress_wnd);
+
+  // Makes `observer` the UI of this install and the target of the progress
+  // notifications.
+  void SetObserver(std::unique_ptr<AppInstallProgress> observer);
+
+  // Creates and shows the native progress window, and makes it the target of
+  // the progress notifications. Returns the window handle. If the window can't
+  // be created, the install proceeds silently, and null is returned.
+  HWND ShowNativeProgressWnd();
+
+  // Called when the WebView2 UI fails after it has been shown.
+  // Falls back to the native UI.
+  void OnWebViewUIFailed();
+
   // These functions are called on the main updater sequence.
   void PreInstallApp(const std::string& app_id,
                      const std::string& app_name,
                      base::OnceCallback<void(int)> callback);
+
+  // Loads the app logo, if any, and sets it on `observer_hwnd_`.
+  void PostLoadLogo();
+
+  // Called after the native UI has replaced the WebView2 UI, with the handle
+  // of the native progress window.
+  void OnFallbackUIShown(HWND progress_hwnd);
   void DoInstallAppOffline(
       const OfflineManifestSystemRequirements& requirements,
       const std::string& installer_version,
@@ -445,9 +475,25 @@ class AppInstallControllerImpl : public AppInstallController,
   scoped_refptr<UpdateService> update_service_;
 
   // The message loop associated with the UI.
-  std::unique_ptr<WTL::CMessageLoop> ui_message_loop_;
+  std::unique_ptr<ui::MessageLoop> ui_message_loop_;
 
+  // Receives the progress notifications from `install_progress_observer_ipc_`
+  // on the UI thread and forwards them to `observer_`. Its address is stable
+  // for the lifetime of the UI thread, so the UI can be replaced without
+  // touching the IPC adapter. Owned by the UI thread.
+  std::unique_ptr<AppInstallProgressForwarder> progress_forwarder_;
+
+  // The UI. Owned by the UI thread: created, replaced, and destroyed there.
   std::unique_ptr<AppInstallProgress> observer_;
+
+  // The WebView2 UI replaced by the native UI after a failure. Replacement
+  // runs from its window message handler, so keep it alive until the UI
+  // thread tears down.
+  std::unique_ptr<AppInstallProgress> superseded_observer_;
+
+  // The window handle of the UI, used by the main updater sequence to set the
+  // app logo. Written on the UI thread only before `Initialize()` returns.
+  // Later updates come through `OnFallbackUIShown` on the main sequence.
   HWND observer_hwnd_ = nullptr;
   DWORD ui_thread_id_ = 0u;
 
@@ -496,9 +542,9 @@ void AppInstallControllerImpl::Initialize() {
 
   ui_initialized_event.Wait();
 
-  // The UI thread runs the observer.
-  install_progress_observer_ipc_ =
-      std::make_unique<AppInstallProgressIPC>(observer_.get(), ui_thread_id_);
+  // The UI thread runs the observer, through the forwarder.
+  install_progress_observer_ipc_ = std::make_unique<AppInstallProgressIPC>(
+      progress_forwarder_.get(), ui_thread_id_);
 
   // At this point, the UI has been initialized, which means the UI
   // can be used from now on as an observer of the application
@@ -561,6 +607,12 @@ void AppInstallControllerImpl::PreInstallApp(
   app_name_ = base::UTF8ToUTF16(app_name);
   callback_ = std::move(callback);
 
+  PostLoadLogo();
+}
+
+void AppInstallControllerImpl::PostLoadLogo() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
   // The app logo is expected to be hosted at `{AppLogoURL}{url escaped
   // app_id_}.bmp`. If `{url escaped app_id_}.bmp` exists, a logo is shown in
   // the updater UI for that app install.
@@ -573,6 +625,20 @@ void AppInstallControllerImpl::PreInstallApp(
   base::ThreadPool::CreateCOMSTATaskRunner({base::MayBlock()})
       ->PostTask(FROM_HERE, base::BindOnce(&AppInstallControllerImpl::LoadLogo,
                                            this, app_id_, observer_hwnd_));
+}
+
+void AppInstallControllerImpl::OnFallbackUIShown(HWND progress_hwnd) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  observer_hwnd_ = progress_hwnd;
+
+  // If the install has already started, the logo was loaded for the WebView2
+  // window, which is gone. Load it again for the native window, if there is
+  // one. Otherwise, `PreInstallApp` loads it for the native window when the
+  // install starts.
+  if (!app_id_.empty() && progress_hwnd) {
+    PostLoadLogo();
+  }
 }
 
 void AppInstallControllerImpl::InstallAppOffline(
@@ -608,18 +674,8 @@ void AppInstallControllerImpl::InstallAppOffline(
                                             : client_install_data);
           },
           app_id_),
-      base::BindOnce(
-          [](scoped_refptr<AppInstallControllerImpl> self,
-             const std::tuple<
-                 OfflineManifestSystemRequirements /*requirements*/,
-                 std::string /*installer_version*/,
-                 base::FilePath /*installer_path*/, std::string /*arguments*/,
-                 std::string /*install_data*/>& result) {
-            self->DoInstallAppOffline(std::get<0>(result), std::get<1>(result),
-                                      std::get<2>(result), std::get<3>(result),
-                                      std::get<4>(result));
-          },
-          base::WrapRefCounted(this)));
+      base::BindOnce(&AppInstallControllerImpl::DoInstallAppOffline,
+                     base::WrapRefCounted(this)));
 }
 
 void AppInstallControllerImpl::DoInstallAppOffline(
@@ -735,7 +791,7 @@ void AppInstallControllerImpl::InstallComplete(UpdateService::Result result) {
     UpdateService::UpdateState update_state;
     update_state.app_id = app_id_;
     update_state.state = UpdateService::UpdateState::State::kUpdateError;
-    update_state.error_code = static_cast<int>(result);
+    update_state.error_code = std::to_underlying(result);
     update_state.error_category = [result] {
       switch (result) {
         case UpdateService::Result::kUpdateCheckFailed:
@@ -839,46 +895,158 @@ void AppInstallControllerImpl::StateChange(
   }
 }
 
-// Loads the logo in BMP format if it exists for the provided `app_id`, and sets
-// the resultant image onto the app bitmap for the progress window.
+// Loads the logos in BMP format if they exist for the provided `app_id`, and
+// sets the resultant images onto the app bitmap for the progress window.
+// It attempts to load both theme-specific square logos (`{app_id}_light.bmp`
+// and `{app_id}_dark.bmp`).
+// Fallback priority:
+// 1. Active theme logo first: Queries the active theme's logo first based on
+//    `ui::IsDarkModeOn()` (`_dark.bmp` in dark mode, `_light.bmp` in light
+//    mode).
+// 2. Dual-themed logos: If the active theme's logo exists, queries the
+//    alternate theme's logo and passes both to the UI window to support dynamic
+//    theme switching.
+// 3. Single-themed logo fallback: If the active theme's logo exists but the
+//    alternate theme is missing, the active logo is used for both themes.
+// 4. Unthemed legacy logo: If the active theme's logo is not found, the server
+//    is assumed to not support themed logo pairs. Querying the alternate theme
+//    is skipped to avoid an extra blocking 404 roundtrip, and the legacy
+//    `{app_id}.bmp` logo is fetched directly as the fallback for all themes.
 void AppInstallControllerImpl::LoadLogo(const std::string& app_id,
                                         HWND progress_hwnd) {
-  std::wstring url = base::UTF8ToWide(base::StringPrintf(
-      "%s%s.bmp?lang=%s",
-      CreateExternalConstants()->AppLogoURL().possibly_invalid_spec().c_str(),
-      base::EscapeUrlEncodedData(app_id, false).c_str(),
-      base::WideToUTF8(GetPreferredLanguage()).c_str()));
-  if (url.empty()) {
-    VLOG(1) << __func__ << "No url specified";
+  const GURL raw_logo_base_url = CreateExternalConstants()->AppLogoURL();
+  if (!raw_logo_base_url.is_valid()) {
+    VLOG(1) << __func__ << "No valid app logo URL specified";
+    return;
+  }
+  // `AppLogoURL` represents a directory and must end with a trailing slash
+  // (e.g. "https://dl.google.com/.../icons/"). `GURL::Resolve` treats base
+  // URLs without a trailing slash as filenames and will replace the final path
+  // component instead of appending to it. We enforce the trailing slash here
+  // defensively to guard against override configurations omitting it.
+  GURL logo_base_url = raw_logo_base_url;
+  if (!logo_base_url.path().empty() && !logo_base_url.path().ends_with('/')) {
+    const std::string new_path = base::StrCat({logo_base_url.path(), "/"});
+    GURL::Replacements replacements;
+    replacements.SetPathStr(new_path);
+    logo_base_url = logo_base_url.ReplaceComponents(replacements);
+  }
+
+  const std::string escaped_app_id = base::EscapeUrlEncodedData(app_id, false);
+  const std::string lang = base::WideToUTF8(GetPreferredLanguage());
+
+  auto get_logo_url = [&logo_base_url, &escaped_app_id,
+                       &lang](const std::string& suffix) {
+    const GURL resolved_url = logo_base_url.Resolve(
+        absl::StrFormat("%s%s.bmp?lang=%s", escaped_app_id, suffix, lang));
+    return resolved_url.is_valid() ? base::UTF8ToWide(resolved_url.spec())
+                                   : std::wstring();
+  };
+
+  auto load_picture =
+      [](const std::wstring& url) -> Microsoft::WRL::ComPtr<IPicture> {
+    if (url.empty()) {
+      return nullptr;
+    }
+
+    // `OleLoadPicturePath` expects a mutable `LPOLESTR`.
+    std::wstring mutable_url = url;
+    Microsoft::WRL::ComPtr<IPicture> picture;
+    const HRESULT hr = ::OleLoadPicturePath(mutable_url.data(), nullptr, 0, 0,
+                                            IID_PPV_ARGS(&picture));
+    if (FAILED(hr)) {
+      VLOG(1) << "::OleLoadPicturePath failed for logo: " << url << ": "
+              << std::hex << hr << ": " << logging::SystemErrorCodeToString(hr);
+      return nullptr;
+    }
+    return picture;
+  };
+
+  const bool is_dark_mode = ui::IsDarkModeOn();
+  const std::string primary_suffix = is_dark_mode ? "_dark" : "_light";
+  const std::string secondary_suffix = is_dark_mode ? "_light" : "_dark";
+
+  // Query the active theme's logo first to prioritize the user's active theme.
+  // If the active theme's logo is found, query the alternate theme's logo to
+  // support dynamic theme switching. If the active theme's logo is not found,
+  // assume the server lacks themed pairs, skip querying the alternate theme to
+  // avoid an unnecessary blocking 404 network roundtrip, and fetch the legacy
+  // unthemed fallback logo directly.
+  Microsoft::WRL::ComPtr<IPicture> primary_picture =
+      load_picture(get_logo_url(primary_suffix));
+  Microsoft::WRL::ComPtr<IPicture> secondary_picture;
+  Microsoft::WRL::ComPtr<IPicture> fallback_picture;
+
+  if (primary_picture) {
+    secondary_picture = load_picture(get_logo_url(secondary_suffix));
+  } else {
+    fallback_picture = load_picture(get_logo_url(""));
+  }
+
+  Microsoft::WRL::ComPtr<IPicture> light_picture =
+      fallback_picture ? fallback_picture
+                       : (is_dark_mode ? secondary_picture : primary_picture);
+  Microsoft::WRL::ComPtr<IPicture> dark_picture =
+      fallback_picture ? nullptr
+                       : (is_dark_mode ? primary_picture : secondary_picture);
+
+  auto create_standalone_bitmap =
+      [](const Microsoft::WRL::ComPtr<IPicture>& picture)
+      -> base::win::ScopedGDIObject<HBITMAP> {
+    if (!picture) {
+      return {};
+    }
+    OLE_HANDLE ole_handle = 0;
+    const HRESULT hr = picture->get_Handle(&ole_handle);
+    if (FAILED(hr)) {
+      VLOG(1) << "picture->get_Handle failed: " << std::hex << hr << ": "
+              << logging::SystemErrorCodeToString(hr);
+      return {};
+    }
+    // Explicitly cast through `LONG` and `intptr_t` to guarantee correct
+    // sign-extension for 64-bit GDI handles on Win64 regardless of whether the
+    // SDK toolchain defines `OLE_HANDLE` as signed (`LONG`) or unsigned
+    // (`UINT`).
+    const HBITMAP bitmap = reinterpret_cast<HBITMAP>(
+        static_cast<intptr_t>(static_cast<LONG>(ole_handle)));
+    base::win::ScopedGDIObject<HBITMAP> standalone_bitmap(
+        reinterpret_cast<HBITMAP>(::CopyImage(bitmap, IMAGE_BITMAP, 0, 0, 0)));
+    if (!standalone_bitmap.is_valid()) {
+      VLOG(1) << "::CopyImage failed";
+      return {};
+    }
+    return standalone_bitmap;
+  };
+
+  base::win::ScopedGDIObject<HBITMAP> light_bitmap =
+      create_standalone_bitmap(light_picture);
+  base::win::ScopedGDIObject<HBITMAP> dark_bitmap =
+      create_standalone_bitmap(dark_picture);
+
+  if (!light_bitmap.is_valid() && !dark_bitmap.is_valid()) {
+    VLOG(1) << __func__ << "No valid app logo bitmaps could be loaded";
     return;
   }
 
-  Microsoft::WRL::ComPtr<IPicture> picture;
-  HRESULT hr =
-      ::OleLoadPicturePath(&url[0], nullptr, 0, 0, IID_PPV_ARGS(&picture));
-  if (FAILED(hr)) {
-    VLOG(1) << __func__ << "::OleLoadPicturePath failed: " << url << ": "
-            << std::hex << hr << ": " << logging::SystemErrorCodeToString(hr);
-    return;
+  // Transfer ownership of the bitmap handles to the UI thread via `WPARAM`
+  // (light logo) and `LPARAM` (dark logo).
+  // The UI window takes ownership upon receiving WM_SET_APP_LOGO; if posting
+  // fails, clean up immediately. If `progress_hwnd` is destroyed before the
+  // posted message is dispatched (e.g. installer is cancelled), the message
+  // is purged from the queue and the handles are reclaimed upon process exit.
+  const HBITMAP light_bitmap_handle = light_bitmap.release();
+  const HBITMAP dark_bitmap_handle = dark_bitmap.release();
+  if (!::PostMessage(progress_hwnd, ui::WM_SET_APP_LOGO,
+                     reinterpret_cast<WPARAM>(light_bitmap_handle),
+                     reinterpret_cast<LPARAM>(dark_bitmap_handle))) {
+    VLOG(1) << __func__ << "::PostMessage WM_SET_APP_LOGO failed";
+    if (light_bitmap_handle) {
+      ::DeleteObject(light_bitmap_handle);
+    }
+    if (dark_bitmap_handle) {
+      ::DeleteObject(dark_bitmap_handle);
+    }
   }
-
-  HBITMAP bitmap = nullptr;
-  hr = picture->get_Handle(reinterpret_cast<UINT*>(&bitmap));
-  if (FAILED(hr)) {
-    VLOG(1) << __func__ << "picture->get_Handle failed: " << std::hex << hr
-            << ": " << logging::SystemErrorCodeToString(hr);
-    return;
-  }
-
-  if (!::IsWindow(progress_hwnd)) {
-    VLOG(1) << __func__ << "progress_hwnd not valid anymore";
-    return;
-  }
-
-  ::SendDlgItemMessage(progress_hwnd, IDC_APP_BITMAP, STM_SETIMAGE,
-                       IMAGE_BITMAP,
-                       reinterpret_cast<LPARAM>(::CopyImage(
-                           bitmap, IMAGE_BITMAP, 0, 0, LR_COPYRETURNORG)));
 }
 
 // Creates the install progress observer. The observer has thread affinity. It
@@ -888,36 +1056,103 @@ void AppInstallControllerImpl::InitializeUI() {
 
   base::ScopedDisallowBlocking no_blocking_allowed_on_ui_thread;
 
-  ui_message_loop_ = std::make_unique<WTL::CMessageLoop>();
+  ui_message_loop_ = std::make_unique<ui::MessageLoop>();
   ui_message_loop_->AddMessageFilter(this);
   ui_thread_id_ = ::GetCurrentThreadId();
+  progress_forwarder_ = std::make_unique<AppInstallProgressForwarder>();
 
   if (is_silent_install_) {
-    observer_ = std::make_unique<InstallProgressSilentObserver>(this);
-  } else {
-#define VISIT_PROGRESS_WND(progress_wnd)                                     \
-  std::optional<tagging::TagArgs> tag_args = GetTagArgs().tag_args;          \
-  if (tag_args) {                                                            \
-    progress_wnd->set_bundle_name(base::UTF8ToUTF16(tag_args->bundle_name)); \
-  }                                                                          \
-  progress_wnd->SetEventSink(this);                                          \
-  progress_wnd->Initialize();                                                \
-  progress_wnd->Show();                                                      \
-                                                                             \
-  observer_hwnd_ = progress_wnd->m_hWnd;                                     \
-  observer_.reset(progress_wnd.release());
+    SetObserver(std::make_unique<InstallProgressSilentObserver>(this));
+    return;
+  }
 
-    if (base::CommandLine::ForCurrentProcess()->HasSwitch(kWebViewUISwitch)) {
-      auto wnd = std::make_unique<ui::WebviewProgressWnd>();
-      VISIT_PROGRESS_WND(wnd);
+  if (base::CommandLine::ForCurrentProcess()->HasSwitch(kWebViewUISwitch)) {
+    auto wnd = std::make_unique<ui::WebView2ProgressWnd>();
+    const HRESULT hr = InitializeProgressWnd(*wnd);
+    if (SUCCEEDED(hr)) {
+      // The native UI takes over if asynchronous creation or runtime use of
+      // WebView2 fails.
+      wnd->set_creation_failed_callback(
+          base::BindOnce(&AppInstallControllerImpl::OnWebViewUIFailed, this));
+      observer_hwnd_ = ShowProgressWnd(std::move(wnd));
       return;
     }
-    auto wnd =
-        std::make_unique<ui::ProgressWnd>(ui_message_loop_.get(), nullptr);
-    VISIT_PROGRESS_WND(wnd);
-    return;
-#undef VISIT_PROGRESS_WND
+    LOG(WARNING) << "WebView2 UI is unavailable: " << std::hex << hr
+                 << ". Falling back to the native UI.";
   }
+
+  observer_hwnd_ = ShowNativeProgressWnd();
+}
+
+template <typename ProgressWndType>
+HRESULT AppInstallControllerImpl::InitializeProgressWnd(
+    ProgressWndType& progress_wnd) {
+  CHECK_EQ(GetUIThreadID(), GetCurrentThreadId());
+
+  std::optional<tagging::TagArgs> tag_args = GetTagArgs().tag_args;
+  if (tag_args) {
+    progress_wnd.set_bundle_name(base::UTF8ToUTF16(tag_args->bundle_name));
+  }
+  progress_wnd.SetEventSink(this);
+  return progress_wnd.Initialize();
+}
+
+template <typename ProgressWndType>
+HWND AppInstallControllerImpl::ShowProgressWnd(
+    std::unique_ptr<ProgressWndType> progress_wnd) {
+  CHECK_EQ(GetUIThreadID(), GetCurrentThreadId());
+
+  progress_wnd->Show();
+  const HWND hwnd = progress_wnd->hwnd();
+  SetObserver(std::move(progress_wnd));
+  return hwnd;
+}
+
+void AppInstallControllerImpl::SetObserver(
+    std::unique_ptr<AppInstallProgress> observer) {
+  CHECK_EQ(GetUIThreadID(), GetCurrentThreadId());
+
+  observer_ = std::move(observer);
+
+  // The forwarder replays the most recent progress notification, if any, so
+  // a UI which takes over mid-install shows the current state.
+  progress_forwarder_->SetTarget(observer_.get());
+}
+
+HWND AppInstallControllerImpl::ShowNativeProgressWnd() {
+  CHECK_EQ(GetUIThreadID(), GetCurrentThreadId());
+
+  auto wnd = std::make_unique<ui::ProgressWnd>(ui_message_loop_.get(), nullptr);
+  if (const HRESULT hr = InitializeProgressWnd(*wnd); FAILED(hr)) {
+    // Proceed as a silent install: the silent observer ends the UI message
+    // loop when the install completes, and runs the launch commands if
+    // requested, which a `ProgressWnd` without a window would not do.
+    LOG(ERROR) << "Failed to initialize the native UI: " << std::hex << hr
+               << ". The install proceeds silently.";
+    SetObserver(std::make_unique<InstallProgressSilentObserver>(this));
+    return nullptr;
+  }
+  return ShowProgressWnd(std::move(wnd));
+}
+
+void AppInstallControllerImpl::OnWebViewUIFailed() {
+  CHECK_EQ(GetUIThreadID(), GetCurrentThreadId());
+  CHECK(observer_);
+
+  // This runs from a posted message of the WebView2 window, which is still
+  // visible so that the native window can take the foreground, and which
+  // closes itself afterwards. The window can't be destroyed here, so keep it
+  // alive until the UI thread tears down.
+  superseded_observer_ = std::move(observer_);
+
+  // Makes the native window the target of the progress notifications. The
+  // handle is null if the native UI is unavailable too.
+  const HWND hwnd = ShowNativeProgressWnd();
+
+  // `observer_hwnd_` and the app logo are handled on the main sequence.
+  main_task_runner_->PostTask(
+      FROM_HERE,
+      base::BindOnce(&AppInstallControllerImpl::OnFallbackUIShown, this, hwnd));
 }
 
 void AppInstallControllerImpl::RunUI() {
@@ -927,8 +1162,11 @@ void AppInstallControllerImpl::RunUI() {
   ui_message_loop_->Run();
   ui_message_loop_->RemoveMessageFilter(this);
 
-  // This object is owned by the UI thread must be destroyed on this thread.
+  // These objects are owned by the UI thread and must be destroyed on this
+  // thread. The forwarder goes first, since it points to `observer_`.
+  progress_forwarder_ = nullptr;
   observer_ = nullptr;
+  superseded_observer_ = nullptr;
 
   if (!callback_) {
     return;
@@ -1027,6 +1265,121 @@ std::wstring GetTextForStartupError(int error_code, const std::wstring& lang) {
 
 }  // namespace
 
+AppInstallProgressForwarder::AppInstallProgressForwarder() = default;
+
+AppInstallProgressForwarder::~AppInstallProgressForwarder() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+}
+
+void AppInstallProgressForwarder::SetTarget(AppInstallProgress* target) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  target_ = target;
+  if (target_ && last_call_) {
+    last_call_.Run(target_);
+  }
+}
+
+void AppInstallProgressForwarder::OnCheckingForUpdate() {
+  Forward(base::BindRepeating(
+      [](AppInstallProgress* target) { target->OnCheckingForUpdate(); }));
+}
+
+void AppInstallProgressForwarder::OnUpdateAvailable(
+    const std::string& app_id,
+    const std::u16string& app_name,
+    const base::Version& version) {
+  Forward(base::BindRepeating(
+      [](const std::string& app_id, const std::u16string& app_name,
+         const base::Version& version, AppInstallProgress* target) {
+        target->OnUpdateAvailable(app_id, app_name, version);
+      },
+      app_id, app_name, version));
+}
+
+void AppInstallProgressForwarder::OnWaitingToDownload(
+    const std::string& app_id,
+    const std::u16string& app_name) {
+  Forward(base::BindRepeating(
+      [](const std::string& app_id, const std::u16string& app_name,
+         AppInstallProgress* target) {
+        target->OnWaitingToDownload(app_id, app_name);
+      },
+      app_id, app_name));
+}
+
+void AppInstallProgressForwarder::OnDownloading(
+    const std::string& app_id,
+    const std::u16string& app_name,
+    std::optional<base::TimeDelta> time_remaining,
+    int pos) {
+  Forward(base::BindRepeating(
+      [](const std::string& app_id, const std::u16string& app_name,
+         std::optional<base::TimeDelta> time_remaining, int pos,
+         AppInstallProgress* target) {
+        target->OnDownloading(app_id, app_name, time_remaining, pos);
+      },
+      app_id, app_name, time_remaining, pos));
+}
+
+void AppInstallProgressForwarder::OnWaitingRetryDownload(
+    const std::string& app_id,
+    const std::u16string& app_name,
+    base::Time next_retry_time) {
+  Forward(base::BindRepeating(
+      [](const std::string& app_id, const std::u16string& app_name,
+         base::Time next_retry_time, AppInstallProgress* target) {
+        target->OnWaitingRetryDownload(app_id, app_name, next_retry_time);
+      },
+      app_id, app_name, next_retry_time));
+}
+
+void AppInstallProgressForwarder::OnWaitingToInstall(
+    const std::string& app_id,
+    const std::u16string& app_name) {
+  Forward(base::BindRepeating(
+      [](const std::string& app_id, const std::u16string& app_name,
+         AppInstallProgress* target) {
+        target->OnWaitingToInstall(app_id, app_name);
+      },
+      app_id, app_name));
+}
+
+void AppInstallProgressForwarder::OnInstalling(
+    const std::string& app_id,
+    const std::u16string& app_name,
+    std::optional<base::TimeDelta> time_remaining,
+    int pos) {
+  Forward(base::BindRepeating(
+      [](const std::string& app_id, const std::u16string& app_name,
+         std::optional<base::TimeDelta> time_remaining, int pos,
+         AppInstallProgress* target) {
+        target->OnInstalling(app_id, app_name, time_remaining, pos);
+      },
+      app_id, app_name, time_remaining, pos));
+}
+
+void AppInstallProgressForwarder::OnPause() {
+  Forward(base::BindRepeating(
+      [](AppInstallProgress* target) { target->OnPause(); }));
+}
+
+void AppInstallProgressForwarder::OnComplete(
+    const ObserverCompletionInfo& observer_info) {
+  Forward(base::BindRepeating(
+      [](const ObserverCompletionInfo& observer_info,
+         AppInstallProgress* target) { target->OnComplete(observer_info); },
+      observer_info));
+}
+
+void AppInstallProgressForwarder::Forward(
+    base::RepeatingCallback<void(AppInstallProgress*)> call) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  last_call_ = std::move(call);
+  if (target_) {
+    last_call_.Run(target_);
+  }
+}
+
 [[nodiscard]] ObserverCompletionInfo HandleInstallResult(
     const UpdateService::UpdateState& update_state,
     const std::wstring& lang) {
@@ -1062,10 +1415,10 @@ std::wstring GetTextForStartupError(int error_code, const std::wstring& lang) {
   ObserverCompletionInfo observer_info;
   observer_info.completion_code = completion_code;
   observer_info.completion_text = base::WideToUTF16(completion_text);
-  observer_info.help_url = GURL(base::StringPrintf(
-      "%s?product=%s&error=%d", HELP_CENTER_URL,
-      base::EscapeUrlEncodedData(update_state.app_id, false).c_str(),
-      update_state.error_code));
+  observer_info.help_url = GURL(
+      absl::StrFormat("%s?product=%s&error=%d", HELP_CENTER_URL,
+                      base::EscapeUrlEncodedData(update_state.app_id, false),
+                      update_state.error_code));
 
   AppCompletionInfo app_info;
   if (update_state.state == UpdateService::UpdateState::State::kNotStarted) {
@@ -1110,6 +1463,10 @@ std::wstring GetTextForStartupError(int error_code, const std::wstring& lang) {
 }
 
 scoped_refptr<App> MakeAppInstall(bool is_silent_install) {
+  if (!is_silent_install) {
+    base::win::EnableHighDPISupport();
+  }
+
   if (IsSystemInstall()) {
     if (base::CommandLine::ForCurrentProcess()->HasSwitch(kOemSwitch)) {
       const bool success = SetOemInstallState();

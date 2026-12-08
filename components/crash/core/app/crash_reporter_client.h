@@ -7,8 +7,15 @@
 
 #include <stdint.h>
 
+#include <map>
 #include <string>
+#include <string_view>
+#include <type_traits>
+#include <vector>
 
+#include "base/containers/span.h"
+#include "base/memory/read_only_shared_memory_region.h"
+#include "base/strings/string_util.h"
 #include "build/build_config.h"
 
 #if !BUILDFLAG(IS_WIN)
@@ -19,14 +26,30 @@ class FilePath;
 
 namespace crash_reporter {
 
+// Structure used to pass product info across module boundaries without
+// allocating std::string across different module allocators.
 struct ProductInfo {
-  ProductInfo();
-  ~ProductInfo();
+ public:
+  ProductInfo() = default;
+  ProductInfo(std::string_view product_name,
+              std::string_view version,
+              std::string_view channel) {
+    base::strlcpy(product_name_, product_name);
+    base::strlcpy(version_, version);
+    base::strlcpy(channel_, channel);
+  }
 
-  std::string product_name;
-  std::string version;
-  std::string channel;
+  std::string_view product_name() const { return product_name_; }
+  std::string_view version() const { return version_; }
+  std::string_view channel() const { return channel_; }
+
+ private:
+  char product_name_[128] = {};
+  char version_[128] = {};
+  char channel_[128] = {};
 };
+static_assert(std::is_trivially_copyable_v<ProductInfo>);
+static_assert(std::is_trivially_destructible_v<ProductInfo>);
 
 class CrashReporterClient;
 
@@ -61,8 +84,9 @@ class CrashReporterClient {
   // |client_guid| may either be a full GUID or a GUID that was already stripped
   // from its dashes.
   //
-  // On macOS, Windows, and Android this is the responsibility of Crashpad, and
-  // can not be set directly by the client.
+  // When using Crashpad (all platforms except CastOS, which uses Breakpad),
+  // this is the responsibility of Crashpad and cannot be set directly by the
+  // client.
   virtual void SetCrashReporterClientIdFromGUID(const std::string& client_guid);
 #endif
 
@@ -174,6 +198,21 @@ class CrashReporterClient {
   // Returns the URL target for crash report uploads.
   virtual std::string GetUploadUrl();
 
+  // Returns true (the default) if the handler should rate limit uploads.
+  // Returning false passes --no-rate-limit to the Crashpad handler.
+  virtual bool ShouldRateLimitUploads();
+
+  // Returns true (the default) if the handler should gzip-compress uploads.
+  // Returning false passes --no-upload-gzip to the Crashpad handler, for
+  // collection servers that do not accept compressed bodies.
+  virtual bool ShouldCompressUploads();
+
+  // Returns process-wide ("simple") annotations to pass to the Crashpad
+  // handler in addition to the default prod/ver/channel/plat ones. Entries
+  // with the same key replace the defaults. The default implementation returns
+  // an empty map.
+  virtual std::map<std::string, std::string> GetExtraProcessAnnotations();
+
   // This method should return true to configure a crash reporter capable of
   // monitoring itself for its own crashes to do so, even if self-monitoring
   // would be expensive. "Expensive" self-monitoring dedicates an additional
@@ -188,8 +227,30 @@ class CrashReporterClient {
   // The default implementation returns false.
   virtual bool ShouldMonitorCrashHandlerExpensively();
 
-  // Returns true if breakpad should run in the given process type.
+  // Returns true if Breakpad should run in the given process type (used only on
+  // CastOS).
   virtual bool EnableBreakpadForProcess(const std::string& process_type);
+
+  // Returns a list of read-only shared memory regions containing user streams.
+  // These streams are extracted upon crash and attached to the minidump.
+  //
+  // This method is only ever called for the initial client during Crashpad
+  // handler startup to pass and inherit the shared memory handles/descriptors
+  // to the spawned handler process. It is not called for child processes.
+  //
+  // Each region must conform to the double-buffered binary layout defined in
+  // `components/crash/core/common/shared_memory_user_stream.h` (typically
+  // managed and written via `SharedMemoryUserStreamWriter`).
+  virtual std::vector<base::ReadOnlySharedMemoryRegion>
+  GetUserStreamSharedMemoryRegions();
+
+  // Writes `data` into one of the streams returned by
+  // `GetUserStreamSharedMemoryRegions()`. `data` must not exceed the stream's
+  // capacity. Returns true if the write succeeded, or false if this client has
+  // no stream of `user_stream_type`. The default implementation does nothing
+  // and returns false.
+  virtual bool WriteUserStreamData(uint32_t user_stream_type,
+                                   base::span<const uint8_t> data);
 };
 
 }  // namespace crash_reporter

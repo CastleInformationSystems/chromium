@@ -20,6 +20,7 @@
 #include "components/translate/core/browser/translate_driver.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
+#include "ui/base/mojom/window_open_disposition.mojom-forward.h"
 
 namespace history {
 struct HistoryAddPageArgs;
@@ -80,8 +81,6 @@ class HistoryTabHelper
                            CreateAddPageArgsHasLiveOriginalOpenerChain);
   FRIEND_TEST_ALL_PREFIXES(HistoryTabHelperTest,
                            CreateAddPageArgsHasOpenerWebContentsNotFirstPage);
-  FRIEND_TEST_ALL_PREFIXES(HistoryFencedFrameBrowserTest,
-                           FencedFrameDoesNotAffectLoadingState);
 
   // Updates history with the specified navigation. This is called by
   // DidFinishNavigation to update history state.
@@ -99,7 +98,7 @@ class HistoryTabHelper
                            content::RenderFrameHost* source_render_frame_host,
                            const GURL& url,
                            const content::Referrer& referrer,
-                           WindowOpenDisposition disposition,
+                           ui::mojom::WindowOpenDisposition disposition,
                            ui::PageTransition transition,
                            bool started_from_context_menu,
                            bool renderer_initiated) override;
@@ -145,7 +144,7 @@ class HistoryTabHelper
   std::optional<NavigationState> cached_navigation_state_;
 
   // The package name of an app that opens a Custom Tab and visits a URL.
-  std::optional<std::string> app_id_ = std::nullopt;
+  std::optional<std::string> app_id_;
 
   // Set to true in unit tests to avoid need for a Browser instance.
   bool force_eligible_tab_for_testing_ = false;

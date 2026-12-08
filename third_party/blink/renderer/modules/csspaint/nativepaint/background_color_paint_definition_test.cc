@@ -10,6 +10,7 @@
 #include "third_party/blink/renderer/bindings/core/v8/v8_optional_effect_timing.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_cssnumericvalue_double.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_cssnumericvalue_string_unrestricteddouble.h"
+#include "third_party/blink/renderer/core/animation/compositor_animation_color_curve.h"
 #include "third_party/blink/renderer/core/animation/document_timeline.h"
 #include "third_party/blink/renderer/core/animation/element_animations.h"
 #include "third_party/blink/renderer/core/animation/inert_effect.h"
@@ -18,21 +19,31 @@
 #include "third_party/blink/renderer/core/animation/string_keyframe.h"
 #include "third_party/blink/renderer/core/animation/timing.h"
 #include "third_party/blink/renderer/core/css/background_color_paint_image_generator.h"
+#include "third_party/blink/renderer/core/css/properties/longhands.h"
 #include "third_party/blink/renderer/core/css/resolver/style_resolver.h"
+#include "third_party/blink/renderer/core/dom/dom_token_list.h"
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/execution_context/security_context.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
 #include "third_party/blink/renderer/core/style/computed_style.h"
+#include "third_party/blink/renderer/core/testing/color_scheme_helper.h"
 #include "third_party/blink/renderer/core/testing/core_unit_test_helper.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/graphics/bitmap_image.h"
 #include "third_party/blink/renderer/platform/graphics/color.h"
 #include "third_party/blink/renderer/platform/graphics/platform_paint_worklet_layer_painter.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
-#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 
 namespace blink {
 
+#define EXPECT_COLORS_EQ(c1, c2)           \
+  EXPECT_FLOAT_EQ(c1.Red(), c2.Red());     \
+  EXPECT_FLOAT_EQ(c1.Green(), c2.Green()); \
+  EXPECT_FLOAT_EQ(c1.Blue(), c2.Blue());   \
+  EXPECT_FLOAT_EQ(c1.Alpha(), c2.Alpha())
+
+// TODO(kevers): Deprecate in favor of a setting to enable generators for
+// testing. Currently, the generator requires a compositor thread.
 class FakeBackgroundColorPaintImageGenerator
     : public BackgroundColorPaintImageGenerator {
  public:
@@ -42,7 +53,14 @@ class FakeBackgroundColorPaintImageGenerator
                              const Node* node) override {
     LayoutObject* layout_object = node->GetLayoutObject();
     layout_object->GetMutableForPainting().FirstFragment().EnsureId();
-    return BitmapImage::Create();
+    ElementAnimations* element_animations =
+        To<Element>(node)->GetElementAnimations();
+    NativePaintWorkletData* npw_data =
+        element_animations->GetBackgroundColorNpwData();
+    if (!npw_data || !npw_data->GetAnimationCurve()) {
+      return nullptr;
+    }
+    return BitmapImage::CreateForTesting();
   }
 
   Animation* GetAnimationIfCompositable(const Element* element) override {
@@ -66,15 +84,48 @@ class BackgroundColorPaintDefinitionTest : public RenderingTest {
         generator);
   }
 
-  // Crash testing of BackgroundColorPaintDefinition::Paint
-  void RunPaintForTest(const Vector<Color>& animated_colors,
-                       const Vector<double>& offsets,
-                       const CompositorPaintWorkletJob::AnimatedPropertyValues&
-                           property_values) {
+  Color SampleForTest(const Vector<Color>& animated_colors,
+                      const Vector<double>& offsets,
+                      const Color& main_thread_value,
+                      const CompositorPaintWorkletJob::AnimatedPropertyValues&
+                          property_values) {
     BackgroundColorPaintDefinition* definition =
         MakeGarbageCollected<BackgroundColorPaintDefinition>(
             BackgroundColorPaintDefinition::KeyForTest());
-    definition->PaintForTest(animated_colors, offsets, property_values);
+    return definition->SampleForTest(animated_colors, offsets,
+                                     main_thread_value, property_values);
+  }
+
+  Animation* GetAnimation(Element* element) {
+    ElementAnimations* element_animations = element->GetElementAnimations();
+    for (auto& entry : element_animations->Animations()) {
+      if (entry.key->CalculateAnimationPlayState() ==
+          V8AnimationPlayState::Enum::kIdle) {
+        continue;
+      }
+      return entry.key;
+    }
+    return nullptr;
+  }
+
+  scoped_refptr<CompositorAnimationColorCurve> ColorCurve(
+      Animation* animation) {
+    Element* element = To<KeyframeEffect>(animation->effect())->EffectTarget();
+    ElementAnimations* element_animations = element->GetElementAnimations();
+    NativePaintWorkletData* npw_data =
+        element_animations->GetBackgroundColorNpwData();
+    scoped_refptr<CompositorAnimationCurve> curve =
+        npw_data->GetAnimationCurve();
+    if (!curve) {
+      return nullptr;
+    }
+    return base::WrapRefCounted(
+        static_cast<CompositorAnimationColorCurve*>(curve.get()));
+  }
+
+  Color CurrentColor(Element* element) {
+    const ComputedStyle* style = element->GetComputedStyle();
+    return style->VisitedDependentColor(GetCSSPropertyColor());
   }
 
  private:
@@ -84,7 +135,6 @@ class BackgroundColorPaintDefinitionTest : public RenderingTest {
 // Test the case where there is a background-color animation with two simple
 // keyframes that will not fall back to main.
 TEST_F(BackgroundColorPaintDefinitionTest, SimpleBGColorAnimationNotFallback) {
-  ScopedCompositeBGColorAnimationForTest composite_bgcolor_animation(true);
   SetBodyInnerHTML(R"HTML(
     <div id ="target" style="width: 100px; height: 100px">
     </div>
@@ -131,7 +181,6 @@ TEST_F(BackgroundColorPaintDefinitionTest, SimpleBGColorAnimationNotFallback) {
 }
 
 TEST_F(BackgroundColorPaintDefinitionTest, FallbackWithPixelMovingFilter) {
-  ScopedCompositeBGColorAnimationForTest composite_bgcolor_animation(true);
   SetBodyInnerHTML(R"HTML(
     <div id="grandparent">
       <div id="parent">
@@ -258,7 +307,6 @@ TEST_F(BackgroundColorPaintDefinitionTest, FallbackWithPixelMovingFilter) {
 
 // Test the case when there is no animation attached to the element.
 TEST_F(BackgroundColorPaintDefinitionTest, FallbackToMainNoAnimation) {
-  ScopedCompositeBGColorAnimationForTest composite_bgcolor_animation(true);
   SetBodyInnerHTML(R"HTML(
     <div id ="target" style="width: 100px; height: 100px">
     </div>
@@ -269,7 +317,6 @@ TEST_F(BackgroundColorPaintDefinitionTest, FallbackToMainNoAnimation) {
 
 // Test the case where the composite mode is not replace.
 TEST_F(BackgroundColorPaintDefinitionTest, FallbackToMainCompositeAccumulate) {
-  ScopedCompositeBGColorAnimationForTest composite_bgcolor_animation(true);
   SetBodyInnerHTML(R"HTML(
     <div id ="target" style="width: 100px; height: 100px">
     </div>
@@ -315,7 +362,6 @@ TEST_F(BackgroundColorPaintDefinitionTest, FallbackToMainCompositeAccumulate) {
 }
 
 TEST_F(BackgroundColorPaintDefinitionTest, MultipleAnimationsFallback) {
-  ScopedCompositeBGColorAnimationForTest composite_bgcolor_animation(true);
   SetBodyInnerHTML(R"HTML(
     <div id ="target" style="width: 100px; height: 100px">
     </div>
@@ -372,25 +418,35 @@ TEST_F(BackgroundColorPaintDefinitionTest, MultipleAnimationsFallback) {
             ElementAnimations::CompositedPaintStatus::kNotComposited);
 }
 
-// Lack mechanism to re-snapshot keyframes on a change to current color.
-TEST_F(BackgroundColorPaintDefinitionTest, FallbackToMainCurrentColor) {
+TEST_F(BackgroundColorPaintDefinitionTest, FallbackToMainForcedDarkMode) {
   SetBodyInnerHTML(R"HTML(
     <style>
-      @keyframes text-reveal {
-        from { background-color: currentcolor; }
-        to { background-color: transparent; }
+      @keyframes fade-in {
+        from { background-color: transparent; }
+        to { background-color: #ffe; }
       }
       #target {
-        animation: text-reveal 1s forwards;
+        height: 100px;
+        width: 100px;
+        animation: fade-in 1s forwards;
       }
     </style>
-    <div id ="target" style="width: 100px; height: 100px">
+    <div id ="target">
     </div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
   Element* element = GetElementById("target");
   EXPECT_TRUE(element->GetElementAnimations());
   EXPECT_EQ(element->GetElementAnimations()->Animations().size(), 1u);
+  EXPECT_EQ(element->GetElementAnimations()->CompositedBackgroundColorStatus(),
+            ElementAnimations::CompositedPaintStatus::kComposited);
+  EXPECT_TRUE(element->GetElementAnimations()
+                  ->Animations()
+                  .begin()
+                  ->key->HasActiveAnimationsOnCompositor());
+
+  GetDocument().GetSettings()->SetForceDarkModeEnabled(true);
+  UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ(element->GetElementAnimations()->CompositedBackgroundColorStatus(),
             ElementAnimations::CompositedPaintStatus::kNotComposited);
   EXPECT_FALSE(element->GetElementAnimations()
@@ -399,13 +455,56 @@ TEST_F(BackgroundColorPaintDefinitionTest, FallbackToMainCurrentColor) {
                    ->key->HasActiveAnimationsOnCompositor());
 }
 
-// System colors depend on theme. Presently lack mechanism to re-snapshot the
-// keyframes on a change to the color scheme.
-TEST_F(BackgroundColorPaintDefinitionTest, FallbackToMainSystemColor) {
+TEST_F(BackgroundColorPaintDefinitionTest, UpdateCurrentColor) {
   SetBodyInnerHTML(R"HTML(
     <style>
+      @keyframes text-reveal {
+        from { background-color: currentcolor; }
+        to { background-color: transparent; }
+      }
+      #target {
+        height: 100px;
+        width: 100px;
+        color: yellow;
+        animation: text-reveal 1s forwards;
+      }
+      #target.update {
+        color: blue;
+      }
+    </style>
+    <div id ="target">
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  Element* element = GetElementById("target");
+  ElementAnimations* element_animations = element->GetElementAnimations();
+  ASSERT_TRUE(element_animations);
+  Animation* animation = GetAnimation(element);
+  ASSERT_TRUE(animation);
+  EXPECT_EQ(element_animations->CompositedBackgroundColorStatus(),
+            ElementAnimations::CompositedPaintStatus::kComposited);
+  EXPECT_TRUE(animation->HasActiveAnimationsOnCompositor());
+  scoped_refptr<CompositorAnimationColorCurve> color_curve =
+      ColorCurve(animation);
+  ASSERT_TRUE(color_curve);
+  EXPECT_EQ(color_curve->GetTypedKeyframe(0).value, Color(255, 255, 0));
+  EXPECT_TRUE(color_curve->HasStyleDependency());
+  element->classList().add({"update"}, ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+  color_curve = ColorCurve(GetAnimation(element));
+  ASSERT_TRUE(color_curve);
+  EXPECT_EQ(color_curve->GetTypedKeyframe(0).value, Color(0, 0, 255));
+}
+
+TEST_F(BackgroundColorPaintDefinitionTest, UpdateColorScheme) {
+  ColorSchemeHelper color_scheme_helper(GetDocument());
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      :root {
+        color-scheme: light dark;
+      }
       @keyframes fade-background {
-        from { background-color: ButtonFace; }
+        from { background-color: Canvas; }
         to { background-color: transparent; }
       }
       #target {
@@ -415,16 +514,27 @@ TEST_F(BackgroundColorPaintDefinitionTest, FallbackToMainSystemColor) {
     <div id ="target" style="width: 100px; height: 100px">
     </div>
   )HTML");
+  color_scheme_helper.SetPreferredColorScheme(
+      mojom::blink::PreferredColorScheme::kDark);
   UpdateAllLifecyclePhasesForTest();
   Element* element = GetElementById("target");
-  EXPECT_TRUE(element->GetElementAnimations());
-  EXPECT_EQ(element->GetElementAnimations()->Animations().size(), 1u);
+  ElementAnimations* element_animations = element->GetElementAnimations();
+  ASSERT_TRUE(element_animations);
+  Animation* animation = GetAnimation(element);
+  ASSERT_TRUE(animation);
   EXPECT_EQ(element->GetElementAnimations()->CompositedBackgroundColorStatus(),
-            ElementAnimations::CompositedPaintStatus::kNotComposited);
-  EXPECT_FALSE(element->GetElementAnimations()
-                   ->Animations()
-                   .begin()
-                   ->key->HasActiveAnimationsOnCompositor());
+            ElementAnimations::CompositedPaintStatus::kComposited);
+  EXPECT_TRUE(animation->HasActiveAnimationsOnCompositor());
+  scoped_refptr<CompositorAnimationColorCurve> color_curve =
+      ColorCurve(animation);
+  ASSERT_TRUE(color_curve);
+  // See StyleEngine::UpdateColorSchemeBackground
+  ASSERT_EQ(color_curve->GetTypedKeyframe(0).value, Color(18, 18, 18));
+  color_scheme_helper.SetPreferredColorScheme(
+      mojom::blink::PreferredColorScheme::kLight);
+  UpdateAllLifecyclePhasesForTest();
+  color_curve = ColorCurve(GetAnimation(element));
+  ASSERT_EQ(color_curve->GetTypedKeyframe(0).value, Color(255, 255, 255));
 }
 
 // Composite even with a complex color expression provided it evaluates to
@@ -438,6 +548,7 @@ TEST_F(BackgroundColorPaintDefinitionTest, CompositeColorMix) {
       }
       #target {
         animation: colorize 1s forwards;
+        color: color-mix(in lch, plum, pink);
       }
     </style>
     <div id ="target" style="width: 100px; height: 100px">
@@ -449,22 +560,29 @@ TEST_F(BackgroundColorPaintDefinitionTest, CompositeColorMix) {
   EXPECT_EQ(element->GetElementAnimations()->Animations().size(), 1u);
   EXPECT_EQ(element->GetElementAnimations()->CompositedBackgroundColorStatus(),
             ElementAnimations::CompositedPaintStatus::kComposited);
-  EXPECT_TRUE(element->GetElementAnimations()
-                  ->Animations()
-                  .begin()
-                  ->key->HasActiveAnimationsOnCompositor());
+  Animation* animation = GetAnimation(element);
+  EXPECT_TRUE(animation->HasActiveAnimationsOnCompositor());
+  scoped_refptr<CompositorAnimationColorCurve> color_curve =
+      ColorCurve(animation);
+  EXPECT_FALSE(color_curve->HasStyleDependency());
+  EXPECT_EQ(color_curve->GetTypedKeyframe(0).value, CurrentColor(element));
 }
 
-TEST_F(BackgroundColorPaintDefinitionTest, FallbackToMainOnUnresolvedColorMix) {
+TEST_F(BackgroundColorPaintDefinitionTest, UnresolvedColorMix) {
   SetBodyInnerHTML(R"HTML(
     <style>
       @keyframes colorize {
-        from { background-color: color-mix(in lch, currentcolor, pink); }
+        from { background-color: color-mix(in srgb, currentcolor, red); }
         to { background-color: transparent; }
       }
       #target {
         animation: colorize 1s forwards;
+        color: black;
       }
+      #target.update {
+        color: white;
+      }
+    }
     </style>
     <div id ="target" style="width: 100px; height: 100px">
     </div>
@@ -474,18 +592,25 @@ TEST_F(BackgroundColorPaintDefinitionTest, FallbackToMainOnUnresolvedColorMix) {
   EXPECT_TRUE(element->GetElementAnimations());
   EXPECT_EQ(element->GetElementAnimations()->Animations().size(), 1u);
   EXPECT_EQ(element->GetElementAnimations()->CompositedBackgroundColorStatus(),
-            ElementAnimations::CompositedPaintStatus::kNotComposited);
-  EXPECT_FALSE(element->GetElementAnimations()
-                   ->Animations()
-                   .begin()
-                   ->key->HasActiveAnimationsOnCompositor());
+            ElementAnimations::CompositedPaintStatus::kComposited);
+  Animation* animation = GetAnimation(element);
+  ASSERT_TRUE(animation);
+  EXPECT_TRUE(animation->HasActiveAnimationsOnCompositor());
+  scoped_refptr<CompositorAnimationColorCurve> color_curve =
+      ColorCurve(animation);
+  ASSERT_TRUE(color_curve);
+  EXPECT_TRUE(color_curve->HasStyleDependency());
+  EXPECT_EQ(color_curve->GetTypedKeyframe(0).value.Rgb(), 0xFF800000);
+  element->classList().add({"update"}, ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+  color_curve = ColorCurve(animation);
+  EXPECT_EQ(color_curve->GetTypedKeyframe(0).value.Rgb(), 0xFFFF8080);
 }
 
 // Test that paint is invalidated in the case that a second background color
 // animation is added.
 TEST_F(BackgroundColorPaintDefinitionTest,
        TriggerRepaintCompositedToNonComposited) {
-  ScopedCompositeBGColorAnimationForTest composite_bgcolor_animation(true);
   SetBodyInnerHTML(R"HTML(
     <div id ="target" style="width: 100px; height: 100px">
     </div>
@@ -555,7 +680,6 @@ TEST_F(BackgroundColorPaintDefinitionTest,
 
 // Test that paint is invalidated when an animation's keyframe is changed
 TEST_F(BackgroundColorPaintDefinitionTest, TriggerRepaintChangedKeyframe) {
-  ScopedCompositeBGColorAnimationForTest composite_bgcolor_animation(true);
   SetBodyInnerHTML(R"HTML(
     <div id ="target" style="width: 100px; height: 100px">
     </div>
@@ -621,7 +745,6 @@ TEST_F(BackgroundColorPaintDefinitionTest, TriggerRepaintChangedKeyframe) {
 // Test that an animation can be properly recovered as compositable after
 // previously been non-composited and then cancelled.
 TEST_F(BackgroundColorPaintDefinitionTest, NotStuckOnKNotComposited) {
-  ScopedCompositeBGColorAnimationForTest composite_bgcolor_animation(true);
   SetBodyInnerHTML(R"HTML(
     <div id ="target" style="width: 100px; height: 100px">
     </div>
@@ -748,7 +871,6 @@ TEST_F(BackgroundColorPaintDefinitionTest, NotStuckOnKNotComposited) {
 // Test that an animation has its status properly set after updating the
 // animation keyframes to a non-compositable property.
 TEST_F(BackgroundColorPaintDefinitionTest, Rep) {
-  ScopedCompositeBGColorAnimationForTest composite_bgcolor_animation(true);
   SetBodyInnerHTML(R"HTML(
     <div id ="target" style="width: 100px; height: 100px">
     </div>
@@ -861,7 +983,6 @@ TEST_F(BackgroundColorPaintDefinitionTest, Rep) {
 }
 
 TEST_F(BackgroundColorPaintDefinitionTest, TriggerRepaintNewStartTime) {
-  ScopedCompositeBGColorAnimationForTest composite_bgcolor_animation(true);
   SetBodyInnerHTML("<div id=target></div>");
 
   Element* element = GetElementById("target");
@@ -911,40 +1032,65 @@ TEST_F(BackgroundColorPaintDefinitionTest, TriggerRepaintNewStartTime) {
   EXPECT_FALSE(animation->CompositorPending());
 }
 
-// Test that calling BackgroundColorPaintDefinition::Paint won't crash
-// when the animated property value is empty.
-TEST_F(BackgroundColorPaintDefinitionTest,
-       ProxyClientPaintWithNoPropertyValue) {
-  ScopedCompositeBGColorAnimationForTest composite_bgcolor_animation(true);
+// WHen the animated property value is empty use the main thread value.
+// This condition occurs when when animation has not had a chance to tick
+// on the compositor thread.
+TEST_F(BackgroundColorPaintDefinitionTest, SampleWithNoPropertyValue) {
   Vector<Color> animated_colors = {Color(0, 255, 0), Color(255, 0, 0)};
+  Color main_thread_value = Color::kBlack;
   Vector<double> offsets = {0, 1};
   CompositorPaintWorkletJob::AnimatedPropertyValues property_values;
-  RunPaintForTest(animated_colors, offsets, property_values);
+  Color value = SampleForTest(animated_colors, offsets, main_thread_value,
+                              property_values);
+  EXPECT_EQ(value, main_thread_value);
 }
 
-// Test that BackgroundColorPaintDefinition::Paint won't crash if the
-// progress of the animation is a negative number.
-TEST_F(BackgroundColorPaintDefinitionTest,
-       ProxyClientPaintWithNegativeProgress) {
-  ScopedCompositeBGColorAnimationForTest composite_bgcolor_animation(true);
+// Sample when there is an property value, but it's value is empty. This
+// condition occurs when the animation is not in effect. In this case,
+// the main thread value is correct.
+TEST_F(BackgroundColorPaintDefinitionTest, SampleWithEmptyPropertyValue) {
   Vector<Color> animated_colors = {Color(0, 255, 0), Color(255, 0, 0)};
+  Color main_thread_value = Color::kBlack;
   Vector<double> offsets = {0, 1};
+  CompositorPaintWorkletJob::AnimatedPropertyValues property_values;
+  CompositorPaintWorkletInput::PropertyKey property_key(
+      CompositorPaintWorkletInput::NativePropertyType::kBackgroundColor,
+      CompositorElementId(1u));
+  CompositorPaintWorkletInput::PropertyValue property_value;
+  property_values.insert(std::make_pair(property_key, property_value));
+  Color value = SampleForTest(animated_colors, offsets, main_thread_value,
+                              property_values);
+  EXPECT_EQ(value, main_thread_value);
+}
+
+// Sample with negative progress.
+TEST_F(BackgroundColorPaintDefinitionTest, SampleWithNegativeProgress) {
+  Vector<Color> animated_colors = {Color(0, 128, 0), Color(255, 0, 0)};
+  Vector<double> offsets = {0, 1};
+  Color main_thread_value = Color::kBlack;
   CompositorPaintWorkletJob::AnimatedPropertyValues property_values;
   CompositorPaintWorkletInput::PropertyKey property_key(
       CompositorPaintWorkletInput::NativePropertyType::kBackgroundColor,
       CompositorElementId(1u));
   CompositorPaintWorkletInput::PropertyValue property_value(-0.0f);
   property_values.insert(std::make_pair(property_key, property_value));
-  RunPaintForTest(animated_colors, offsets, property_values);
+  Color value = SampleForTest(animated_colors, offsets, main_thread_value,
+                              property_values);
+  EXPECT_COLORS_EQ(value, Color(0, 128, 0));
+
+  // Update the progress to -1, and resample.
+  const auto& entry = property_values.begin();
+  entry->second.float_value = -1;
+  value = SampleForTest(animated_colors, offsets, main_thread_value,
+                        property_values);
+  EXPECT_COLORS_EQ(value, Color(0, 255, 0));
 }
 
-// Test that BackgroundColorPaintDefinition::Paint won't crash if the
-// progress of the animation is > 1.
-TEST_F(BackgroundColorPaintDefinitionTest,
-       ProxyClientPaintWithLargerThanOneProgress) {
-  ScopedCompositeBGColorAnimationForTest composite_bgcolor_animation(true);
-  Vector<Color> animated_colors = {Color(0, 255, 0), Color(255, 0, 0)};
+// Sample when the progress of the animation is > 1.
+TEST_F(BackgroundColorPaintDefinitionTest, SampleWithLargerThanOneProgress) {
+  Vector<Color> animated_colors = {Color(0, 255, 0), Color(128, 0, 0)};
   Vector<double> offsets = {0, 1};
+  Color main_thread_value = Color::kBlack;
   CompositorPaintWorkletJob::AnimatedPropertyValues property_values;
   CompositorPaintWorkletInput::PropertyKey property_key(
       CompositorPaintWorkletInput::NativePropertyType::kBackgroundColor,
@@ -952,17 +1098,24 @@ TEST_F(BackgroundColorPaintDefinitionTest,
   float progress = 1 + std::numeric_limits<float>::epsilon();
   CompositorPaintWorkletInput::PropertyValue property_value(progress);
   property_values.insert(std::make_pair(property_key, property_value));
-  RunPaintForTest(animated_colors, offsets, property_values);
+  Color value = SampleForTest(animated_colors, offsets, main_thread_value,
+                              property_values);
+  EXPECT_COLORS_EQ(value, Color(128, 0, 0));
+
+  // Update progress to 2, and resample.
+  const auto& entry = property_values.begin();
+  entry->second.float_value = 2;
+  value = SampleForTest(animated_colors, offsets, main_thread_value,
+                        property_values);
+  EXPECT_COLORS_EQ(value, Color(255, 0, 0));
 }
 
-// Test that BackgroundColorPaintDefinition::Paint won't crash when the
-// largest offset is not exactly one.
-TEST_F(BackgroundColorPaintDefinitionTest,
-       ProxyClientPaintWithCloseToOneOffset) {
-  ScopedCompositeBGColorAnimationForTest composite_bgcolor_animation(true);
+// Sample when largest offset < 1.
+TEST_F(BackgroundColorPaintDefinitionTest, SamplewithCloseToOneOffset) {
   Vector<Color> animated_colors = {Color(0, 255, 0), Color(0, 255, 255),
                                    Color(255, 0, 0)};
   Vector<double> offsets = {0, 0.6, 0.99999};
+  Color main_thread_value = Color::kBlack;
   CompositorPaintWorkletJob::AnimatedPropertyValues property_values;
   CompositorPaintWorkletInput::PropertyKey property_key(
       CompositorPaintWorkletInput::NativePropertyType::kBackgroundColor,
@@ -970,19 +1123,19 @@ TEST_F(BackgroundColorPaintDefinitionTest,
   float progress = 1 - std::numeric_limits<float>::epsilon();
   CompositorPaintWorkletInput::PropertyValue property_value(progress);
   property_values.insert(std::make_pair(property_key, property_value));
-  RunPaintForTest(animated_colors, offsets, property_values);
+  Color value = SampleForTest(animated_colors, offsets, main_thread_value,
+                              property_values);
+  EXPECT_COLORS_EQ(value, Color(255, 0, 0));
 }
 
-// Test that BackgroundColorPaintDefinition::Paint handles colors with
-// differing color spaces - i.e won't crash/DCHECK.
-TEST_F(BackgroundColorPaintDefinitionTest,
-       ProxyClientPaintWithColorOfDifferingColorSpaces) {
-  ScopedCompositeBGColorAnimationForTest composite_bgcolor_animation(true);
+// Sample when keyframes have different color spaces.
+TEST_F(BackgroundColorPaintDefinitionTest, SampleWithDifferingColorSpaces) {
   Vector<Color> animated_colors = {
-      Color::FromColorSpace(Color::ColorSpace::kSRGBLegacy, 1, 0, 0, 1),
+      Color::FromColorSpace(Color::ColorSpace::kSRGBLegacy, 255, 0, 0, 1),
       Color::FromColorSpace(Color::ColorSpace::kSRGB, 0, 0.5, 0, 1),
   };
   Vector<double> offsets = {0, 1};
+  Color main_thread_value = Color::kBlack;
   CompositorPaintWorkletJob::AnimatedPropertyValues property_values;
   CompositorPaintWorkletInput::PropertyKey property_key(
       CompositorPaintWorkletInput::NativePropertyType::kBackgroundColor,
@@ -990,27 +1143,21 @@ TEST_F(BackgroundColorPaintDefinitionTest,
   float progress = 0.5f;
   CompositorPaintWorkletInput::PropertyValue property_value(progress);
   property_values.insert(std::make_pair(property_key, property_value));
-  RunPaintForTest(animated_colors, offsets, property_values);
-}
+  Color value = SampleForTest(animated_colors, offsets, main_thread_value,
+                              property_values);
 
-// Test that BackgroundColorPaintDefinition::Paint handles colors with
-// differing color spaces - i.e won't crash/DCHECK.
-TEST_F(BackgroundColorPaintDefinitionTest,
-       ProxyClientPaintWithColorOfDifferingColorSpacesReverse) {
-  ScopedCompositeBGColorAnimationForTest composite_bgcolor_animation(true);
-  Vector<Color> animated_colors = {
-      Color::FromColorSpace(Color::ColorSpace::kSRGB, 1, 0, 0, 1),
-      Color::FromColorSpace(Color::ColorSpace::kSRGBLegacy, 0, 0.5, 0, 1),
+  // Interpolation is in OKlab color space and not RGB, which is why we
+  // don't get Color(128, 64, 0), which would the result if interpolating in
+  // legacy RGB.
+  EXPECT_COLORS_EQ(value, Color(166, 105, 0));
+
+  animated_colors = {
+      Color::FromColorSpace(Color::ColorSpace::kSRGB, 0, 0.5, 0, 1),
+      Color::FromColorSpace(Color::ColorSpace::kSRGBLegacy, 255, 0, 0, 1),
   };
-  Vector<double> offsets = {0, 1};
-  CompositorPaintWorkletJob::AnimatedPropertyValues property_values;
-  CompositorPaintWorkletInput::PropertyKey property_key(
-      CompositorPaintWorkletInput::NativePropertyType::kBackgroundColor,
-      CompositorElementId(1u));
-  float progress = 0.5f;
-  CompositorPaintWorkletInput::PropertyValue property_value(progress);
-  property_values.insert(std::make_pair(property_key, property_value));
-  RunPaintForTest(animated_colors, offsets, property_values);
+  Color reversed_value = SampleForTest(animated_colors, offsets,
+                                       main_thread_value, property_values);
+  EXPECT_COLORS_EQ(value, reversed_value);
 }
 
 TEST_F(BackgroundColorPaintDefinitionTest, OffscreenToOnScreen) {
@@ -1049,6 +1196,284 @@ TEST_F(BackgroundColorPaintDefinitionTest, OffscreenToOnScreen) {
   EXPECT_EQ(element->GetElementAnimations()->CompositedBackgroundColorStatus(),
             ElementAnimations::CompositedPaintStatus::kComposited);
   EXPECT_TRUE(animation->HasActiveAnimationsOnCompositor());
+}
+
+TEST_F(BackgroundColorPaintDefinitionTest, AnimationCurve) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      @keyframes colorize {
+        from { background-color: red; }
+        to   { background-color: green; }
+      }
+      @keyframes colorize-2 {
+        from { background-color: var(--color1); }
+        to   { background-color: var(--color2); }
+      }
+      #target {
+        animation: colorize 1s forwards;
+        height: 100px;
+        width: 100px;
+        --color1: black;
+        --color2: white;
+        --color3: blue;
+      }
+      #target.update-1 {
+        animation-name: colorize-2;
+      }
+      #target.update-2 {
+        --color3: yellow;
+      }
+      #target.update-3 {
+        --color1: maroon;
+    }
+    }
+    </style>
+    <div id ="target"></div>
+  )HTML");
+
+  // Initial animation has non-style-dependent keyframes.
+  UpdateAllLifecyclePhasesForTest();
+  Element* element = GetElementById("target");
+  ElementAnimations* element_animations = element->GetElementAnimations();
+  ASSERT_TRUE(element_animations);
+  Animation* animation = GetAnimation(element);
+  KeyframeEffect* original_effect = To<KeyframeEffect>(animation->effect());
+  scoped_refptr<CompositorAnimationColorCurve> color_curve =
+      ColorCurve(animation);
+  ASSERT_TRUE(color_curve.get());
+  EXPECT_FALSE(color_curve->HasStyleDependency());
+  EXPECT_EQ(color_curve->GetTypedKeyframe(0).value, Color(255, 0, 0));
+  EXPECT_EQ(color_curve->GetTypedKeyframe(1).value, Color(0, 128, 0));
+  EXPECT_TRUE(animation->HasActiveAnimationsOnCompositor());
+  EXPECT_EQ(element_animations->CompositedBackgroundColorStatus(),
+            ElementAnimations::CompositedPaintStatus::kComposited);
+  // Reuse the same animation curve on next Paint call.
+  animation->SetCompositorPending(
+      Animation::CompositorPendingReason::kPendingRestart);
+  EXPECT_EQ(element_animations->CompositedBackgroundColorStatus(),
+            ElementAnimations::CompositedPaintStatus::kNeedsRepaint);
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(element_animations->CompositedBackgroundColorStatus(),
+            ElementAnimations::CompositedPaintStatus::kComposited);
+  EXPECT_EQ(color_curve.get(), ColorCurve(animation).get());
+
+  // Rinse repeat with style dependent keyframes.
+  element->classList().add({"update-1"}, ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+  animation = GetAnimation(element);
+  color_curve = ColorCurve(animation);
+  ASSERT_TRUE(color_curve.get());
+  EXPECT_TRUE(color_curve->HasStyleDependency());
+  EXPECT_TRUE(animation->HasActiveAnimationsOnCompositor());
+  EXPECT_EQ(element_animations->CompositedBackgroundColorStatus(),
+            ElementAnimations::CompositedPaintStatus::kComposited);
+  EXPECT_EQ(color_curve->GetTypedKeyframe(0).value, Color::kBlack);
+  EXPECT_EQ(color_curve->GetTypedKeyframe(1).value, Color::kWhite);
+  // Keyframes resolve to the same values. Reuse the same animation curve on
+  // next Paint call.
+  element->classList().add({"update-2"}, ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(element_animations->CompositedBackgroundColorStatus(),
+            ElementAnimations::CompositedPaintStatus::kComposited);
+  EXPECT_EQ(color_curve.get(), ColorCurve(animation).get());
+  // Next change affects a keyframe's value. A new animation curve is required.
+  EXPECT_EQ(color_curve.get(), ColorCurve(animation).get());
+  element->classList().add({"update-3"}, ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(element_animations->CompositedBackgroundColorStatus(),
+            ElementAnimations::CompositedPaintStatus::kComposited);
+  scoped_refptr<CompositorAnimationColorCurve> updated_color_curve =
+      ColorCurve(animation);
+  EXPECT_NE(color_curve.get(), updated_color_curve.get());
+  EXPECT_EQ(color_curve->GetTypedKeyframe(0).value, Color::kBlack);
+  EXPECT_EQ(color_curve->GetTypedKeyframe(1).value, Color::kWhite);
+  EXPECT_EQ(updated_color_curve->GetTypedKeyframe(0).value, Color(128, 0, 0));
+  EXPECT_EQ(updated_color_curve->GetTypedKeyframe(1).value, Color::kWhite);
+
+  // Invalidate the keyframe effect.
+  animation->setEffect(nullptr);
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(element_animations->CompositedBackgroundColorStatus(),
+            ElementAnimations::CompositedPaintStatus::kNoAnimation);
+
+  // Reset to original effect.
+  animation->setEffect(original_effect);
+  UpdateAllLifecyclePhasesForTest();
+  color_curve = ColorCurve(animation);
+  EXPECT_EQ(element_animations->CompositedBackgroundColorStatus(),
+            ElementAnimations::CompositedPaintStatus::kComposited);
+  EXPECT_EQ(color_curve->GetTypedKeyframe(0).value, Color(255, 0, 0));
+  EXPECT_EQ(color_curve->GetTypedKeyframe(1).value, Color(0, 128, 0));
+}
+
+TEST_F(BackgroundColorPaintDefinitionTest, EnforceCompositingDecision) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+     @keyframes fade-bg {
+       from { background-color: black; }
+       to { background-color: transparent; }
+     }
+     #target {
+      width: 100px;
+      height: 100px;
+      animation: fade-bg 1s forwards;
+    }
+    #ancestor {
+      filter: blur(5px);
+    }
+    @keyframes blur-filter {
+        to { filter: blur(0px); }
+    }
+    #ancestor.update {
+      animation: blur-filter 1s forwards;
+    }
+    </style>
+    <div id="ancestor">
+      <div id="target"></div>
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  Element* target = GetElementById("target");
+  Element* ancestor = GetElementById("ancestor");
+  ElementAnimations* element_animations = target->GetElementAnimations();
+  // Not compositable due to a blur animation on a non-composited ancestor.
+  Animation* fade_animation = GetAnimation(target);
+  ASSERT_TRUE(fade_animation);
+  EXPECT_EQ(element_animations->CompositedBackgroundColorStatus(),
+            ElementAnimations::CompositedPaintStatus::kNotComposited);
+  EXPECT_TRUE(fade_animation->GetCompositingDecisionState().disposition &
+              CompositorAnimations::kUnsupportedCSSProperty);
+  EXPECT_FALSE(fade_animation->HasActiveAnimationsOnCompositor());
+
+  ancestor->classList().add({"update"}, ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+
+  Animation* blur_animation = GetAnimation(ancestor);
+  ASSERT_TRUE(blur_animation);
+
+  // The blur is now in a composited layer and the background fade animation
+  // could be composited. Nonetheless, until the animation is marked as
+  // compositor pending, the decision sticks.
+  EXPECT_EQ(element_animations->CompositedBackgroundColorStatus(),
+            ElementAnimations::CompositedPaintStatus::kNotComposited);
+  EXPECT_TRUE(fade_animation->GetCompositingDecisionState().disposition &
+              CompositorAnimations::kUnsupportedCSSProperty);
+  EXPECT_FALSE(fade_animation->HasActiveAnimationsOnCompositor());
+
+  fade_animation->SetCompositorPending(
+      Animation::CompositorPendingReason::kPendingRestart);
+  EXPECT_EQ(element_animations->CompositedBackgroundColorStatus(),
+            ElementAnimations::CompositedPaintStatus::kNeedsRepaint);
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(element_animations->CompositedBackgroundColorStatus(),
+            ElementAnimations::CompositedPaintStatus::kComposited);
+  EXPECT_EQ(fade_animation->GetCompositingDecisionState().disposition,
+            CompositorAnimations::kNoFailure);
+  EXPECT_TRUE(fade_animation->HasActiveAnimationsOnCompositor());
+
+  // Once cancelled the fade animation can no longer be composited.
+  // The background fade animation gets downgraded in the next Paint call.
+  // Though a "no" decision is sticky, a "yes" decision is not.
+  blur_animation->cancel();
+  EXPECT_TRUE(fade_animation->HasActiveAnimationsOnCompositor());
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(element_animations->CompositedBackgroundColorStatus(),
+            ElementAnimations::CompositedPaintStatus::kNotComposited);
+  EXPECT_FALSE(fade_animation->HasActiveAnimationsOnCompositor());
+}
+
+TEST_F(BackgroundColorPaintDefinitionTest,
+       DeferredKeyframeSnapshotUpdateAcrossStyleRecalcs) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      @keyframes colorize {
+        from { background-color: currentcolor; }
+        to   { background-color: white; }
+      }
+      #target {
+        animation: colorize 1s forwards;
+        height: 100px;
+        width: 100px;
+        color: rgb(10, 20, 30);
+      }
+    </style>
+    <div id="target"></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  Element* element = GetElementById("target");
+  ElementAnimations* element_animations = element->GetElementAnimations();
+  ASSERT_TRUE(element_animations);
+  NativePaintWorkletData* npw_data =
+      element_animations->GetBackgroundColorNpwData();
+  ASSERT_TRUE(npw_data);
+  EXPECT_FALSE(npw_data->NeedsKeyframeSnapshotUpdate());
+
+  // First style recalc changes color without running paint. The keyframe
+  // snapshot update should remain deferred until paint / curve retrieval.
+  element->style()->setProperty(
+      element->GetExecutionContext(),
+      CSSPropertyName(CSSPropertyID::kColor).ToAtomicString(), "rgb(1, 2, 3)",
+      "", ASSERT_NO_EXCEPTION);
+  GetDocument().UpdateStyleAndLayoutTree();
+  EXPECT_TRUE(npw_data->NeedsKeyframeSnapshotUpdate());
+
+  // A subsequent style recalc for another property before paint must not
+  // prematurely evaluate or clear the deferred keyframe snapshot update.
+  element->style()->setProperty(
+      element->GetExecutionContext(),
+      CSSPropertyName(CSSPropertyID::kWidth).ToAtomicString(), "120px", "",
+      ASSERT_NO_EXCEPTION);
+  GetDocument().UpdateStyleAndLayoutTree();
+  EXPECT_TRUE(npw_data->NeedsKeyframeSnapshotUpdate());
+
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(npw_data->NeedsKeyframeSnapshotUpdate());
+  Animation* animation = GetAnimation(element);
+  ASSERT_TRUE(animation);
+  scoped_refptr<CompositorAnimationColorCurve> curve = ColorCurve(animation);
+  ASSERT_TRUE(curve);
+  EXPECT_EQ(curve->GetTypedKeyframe(0).value, Color(1, 2, 3));
+}
+
+TEST_F(BackgroundColorPaintDefinitionTest, FinishOffscreen) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      @keyframes colorize {
+        from { background-color: red; }
+        to { background-color: green; }
+      }
+      #target {
+        animation: colorize 1s forwards;
+        height: 100px;
+        width: 100px;
+      }
+      #spacer {
+        height: 10000px;
+      }
+    </style>
+    <div id="target"></div>
+    <div id="spacer"></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  Element* element = GetElementById("target");
+  ElementAnimations* element_animations = element->GetElementAnimations();
+  ASSERT_TRUE(element_animations);
+  EXPECT_EQ(element_animations->Animations().size(), 1u);
+  EXPECT_EQ(element_animations->CompositedBackgroundColorStatus(),
+            ElementAnimations::CompositedPaintStatus::kComposited);
+  Animation* animation = GetAnimation(element);
+  ASSERT_TRUE(animation);
+  EXPECT_TRUE(animation->HasActiveAnimationsOnCompositor());
+
+  // Scroll the animation far off-screen and finish it.
+  GetDocument().scrollingElement()->setScrollTop(10000);
+  UpdateAllLifecyclePhasesForTest();
+  animation->finish(ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+
+  EXPECT_EQ(element_animations->CompositedBackgroundColorStatus(),
+            ElementAnimations::CompositedPaintStatus::kNotComposited);
+  EXPECT_FALSE(animation->HasActiveAnimationsOnCompositor());
 }
 
 }  // namespace blink

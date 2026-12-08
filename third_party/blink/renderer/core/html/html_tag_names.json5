@@ -93,6 +93,12 @@
       interfaceHeaderDir: "third_party/blink/renderer/core/html/forms",
     },
     {
+      name: "camera",
+      interfaceName: "HTMLCameraElement",
+      runtimeEnabled: "CameraAndMicrophoneElements",
+      noTypeHelpers: true,
+    },
+    {
       name: "canvas",
       interfaceHeaderDir: "third_party/blink/renderer/core/html/canvas",
     },
@@ -120,6 +126,8 @@
       name: "colgroup",
       interfaceName: "HTMLTableColElement",
     },
+    // TODO(crbug.com/491158089): This should be removed in M150, once the
+    // HTMLCommandElementRemoval flag was removed.
     {
       name: "command",
       interfaceName: "HTMLUnknownElement",
@@ -286,6 +294,9 @@
       name: "install",
       interfaceName: "HTMLInstallElement",
       runtimeEnabled: "InstallElement",
+      // TODO(crbug.com/483423896): Remove this with the obsolete custom type
+      // helpers.
+      noTypeHelpers: true,
     },
     {
       name: "kbd",
@@ -338,19 +349,26 @@
     {
       name: "menubar",
       interfaceName: "HTMLMenuBarElement",
-      interfaceHeaderDir: "third_party/blink/renderer/core/html",
       runtimeEnabled: "MenuElements",
     },
     {
       name: "menuitem",
       interfaceName: "HTMLMenuItemElement",
-      interfaceHeaderDir: "third_party/blink/renderer/core/html",
+      runtimeEnabled: "MenuElements",
+    },
+    {
+      name: "menuitemcheckbox",
+      interfaceName: "HTMLMenuItemCheckboxElement",
+      runtimeEnabled: "MenuElements",
+    },
+    {
+      name: "menuitemradio",
+      interfaceName: "HTMLMenuItemRadioElement",
       runtimeEnabled: "MenuElements",
     },
     {
       name: "menulist",
       interfaceName: "HTMLMenuListElement",
-      interfaceHeaderDir: "third_party/blink/renderer/core/html",
       runtimeEnabled: "MenuElements",
     },
     {
@@ -360,6 +378,12 @@
     {
       name: "meter",
       interfaceName: "HTMLMeterElement",
+    },
+    {
+      name: "microphone",
+      interfaceName: "HTMLMicrophoneElement",
+      runtimeEnabled: "CameraAndMicrophoneElements",
+      noTypeHelpers: true,
     },
     {
       name: "nav",
@@ -409,6 +433,12 @@
       interfaceName: "HTMLParagraphElement",
     },
     "param",
+    {
+      name: "persistentwidget",
+      interfaceName: "HTMLPersistentWidgetElement",
+      interfaceHeaderDir: "third_party/blink/renderer/core/html/persistent_widgets",
+      runtimeEnabled: "PersistentWidgetAPI",
+    },
     {
       name: "picture",
       interfaceName: "HTMLPictureElement",
@@ -500,6 +530,11 @@
     {
       name: "sub",
       interfaceName: "HTMLElement",
+    },
+    {
+      name: "submenu",
+      interfaceName: "HTMLSubMenuElement",
+      runtimeEnabled: "MenuElements",
     },
     {
       name: "summary",

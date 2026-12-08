@@ -139,7 +139,9 @@ class FakeDesktopSessionAgent : public mojom::DesktopSessionControl {
   // mojom::DesktopSessionControl implementation.
   void CreateVideoCapturer(int64_t desktop_display_id,
                            CreateVideoCapturerCallback callback) override;
-  void SetScreenResolution(const ScreenResolution& resolution) override;
+  void SetScreenResolution(const ScreenResolution& resolution,
+                           std::optional<int64_t> screen_id) override;
+  void SetVideoLayout(const protocol::VideoLayout& video_layout) override;
   void LockWorkstation() override;
   void InjectSendAttentionSequence() override;
   void InjectClipboardEvent(const protocol::ClipboardEvent& event) override;
@@ -152,7 +154,13 @@ class FakeDesktopSessionAgent : public mojom::DesktopSessionControl {
   void BeginFileRead(BeginFileReadCallback callback) override;
   void BeginFileWrite(const base::FilePath& file_path,
                       BeginFileWriteCallback callback) override;
-  void SetHostCursorRenderedByClient() override;
+  void StartAudioInjector(
+      std::unique_ptr<IpcFifoBufferReader> audio_reader) override {}
+  void SetAudioInjectorSampleInfo(
+      const protocol::AudioSampleInfo& info,
+      SetAudioInjectorSampleInfoCallback callback) override {
+    std::move(callback).Run(true);
+  }
 
   // Binds the pending DesktopSessionControl receiver to |receiver_|.
   void Bind(
@@ -192,7 +200,11 @@ void FakeDesktopSessionAgent::CreateVideoCapturer(
     CreateVideoCapturerCallback callback) {}
 
 void FakeDesktopSessionAgent::SetScreenResolution(
-    const ScreenResolution& resolution) {}
+    const ScreenResolution& resolution,
+    std::optional<int64_t> screen_id) {}
+
+void FakeDesktopSessionAgent::SetVideoLayout(
+    const protocol::VideoLayout& video_layout) {}
 
 void FakeDesktopSessionAgent::LockWorkstation() {}
 
@@ -245,8 +257,6 @@ void FakeDesktopSessionAgent::BeginFileWrite(const base::FilePath& file_path,
   session_file_operations_handler_.BeginFileWrite(file_path,
                                                   std::move(callback));
 }
-
-void FakeDesktopSessionAgent::SetHostCursorRenderedByClient() {}
 
 void FakeDesktopSessionAgent::Bind(
     mojo::PendingAssociatedReceiver<mojom::DesktopSessionControl> receiver) {
@@ -682,9 +692,6 @@ TEST_F(IpcFileOperationsTest, ConcurrentWriteOperationsSupported) {
       base_path.InsertBeforeExtension(FILE_PATH_LITERAL("(2)")),
       base_path.InsertBeforeExtension(FILE_PATH_LITERAL("(3)")),
       base_path.InsertBeforeExtension(FILE_PATH_LITERAL("(4)"))};
-
-  std::vector<std::uint8_t> contents =
-      ByteArrayFrom(kTestDataOne, kTestDataTwo, kTestDataThree);
 
   std::vector<std::unique_ptr<FileOperations::Writer>> writers;
   for (size_t i = 0; i < paths.size(); i++) {

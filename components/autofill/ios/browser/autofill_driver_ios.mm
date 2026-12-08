@@ -4,14 +4,17 @@
 
 #import "components/autofill/ios/browser/autofill_driver_ios.h"
 
-#include <algorithm>
+#import <algorithm>
 #import <concepts>
 #import <functional>
 #import <optional>
+#import <ranges>
 #import <type_traits>
 #import <utility>
 #import <variant>
+#import <vector>
 
+#import "base/barrier_callback.h"
 #import "base/check_deref.h"
 #import "base/containers/to_vector.h"
 #import "base/feature_list.h"
@@ -28,7 +31,6 @@
 #import "components/autofill/core/browser/form_structure.h"
 #import "components/autofill/core/browser/foundations/autofill_driver_router.h"
 #import "components/autofill/core/common/autofill_debug_features.h"
-#import "components/autofill/core/common/autofill_features.h"
 #import "components/autofill/core/common/field_data_manager.h"
 #import "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
 #import "components/autofill/core/common/unique_ids.h"
@@ -47,6 +49,7 @@
 #import "ios/web/public/js_messaging/web_frame.h"
 #import "ios/web/public/js_messaging/web_frames_manager.h"
 #import "ios/web/public/web_state.h"
+#import "mojo/public/cpp/bindings/pending_remote.h"
 #import "services/network/public/cpp/shared_url_loader_factory.h"
 #import "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 #import "url/origin.h"
@@ -101,11 +104,6 @@ base::OnceCallback<void(Args...)> WithNewVersion(
 // AutofillDriverIOS, so this cast is safe.
 AutofillDriverIOS* cast(AutofillDriver* driver) {
   return static_cast<AutofillDriverIOS*>(driver);
-}
-
-bool IsAcrossIframesEnabled() {
-  return base::FeatureList::IsEnabled(
-      autofill::features::kAutofillAcrossIframesIos);
 }
 
 base::TimeDelta GetDocumentFormScanPeriod() {
@@ -164,12 +162,10 @@ AutofillDriverIOS::AutofillDriverIOS(
           GetFilteredDocumentFormScanPeriod()) {
   manager_observation_.Observe(manager_.get());
 
-  if (IsAcrossIframesEnabled()) {
-    std::optional<base::UnguessableToken> token_temp =
-        DeserializeJavaScriptFrameId(web_frame_id_);
-    if (token_temp) {
-      local_frame_token_ = LocalFrameToken(*token_temp);
-    }
+  std::optional<base::UnguessableToken> token_temp =
+      DeserializeJavaScriptFrameId(web_frame_id_);
+  if (token_temp) {
+    local_frame_token_ = LocalFrameToken(*token_temp);
   }
 }
 
@@ -183,10 +179,8 @@ LocalFrameToken AutofillDriverIOS::GetFrameToken() const {
 }
 
 std::optional<LocalFrameToken> AutofillDriverIOS::Resolve(FrameToken query) {
-  if (!IsAcrossIframesEnabled()) {
-    return std::nullopt;
-  }
-
+  // TODO(crbug.com/503264715): Resolve() should returns std::nullopt if `query`
+  // does not refer to a child frame of `web_frame()`.
   if (std::holds_alternative<LocalFrameToken>(query)) {
     return std::get<LocalFrameToken>(query);
   }
@@ -254,21 +248,18 @@ base::flat_set<FieldGlobalId> AutofillDriverIOS::ApplyFormAction(
     const FillId& fill_id,
     bool supports_refill,
     const url::Origin& triggered_origin,
-    const absl::flat_hash_map<FieldGlobalId, FieldType>& field_type_map,
-    const Section& section_for_clear_form_on_ios) {
+    const absl::flat_hash_map<FieldGlobalId, FieldType>& field_type_map) {
   switch (action_type) {
     case mojom::FormActionType::kUndo:
     case mojom::FormActionType::kFill: {
-      auto callback = [&section_for_clear_form_on_ios](
-                          AutofillDriver& driver,
-                          mojom::FormActionType action_type,
-                          mojom::ActionPersistence action_persistence,
-                          const std::vector<FormFieldData::FillData>& fields,
-                          const FillId& fill_id, bool supports_refill) {
+      auto callback = [](AutofillDriver& driver,
+                         mojom::FormActionType action_type,
+                         mojom::ActionPersistence action_persistence,
+                         const std::vector<FormFieldData::FillData>& fields,
+                         const FillId& fill_id, bool supports_refill) {
         web::WebFrame* frame = cast(&driver)->web_frame();
         if (frame) {
           [cast(&driver)->bridge_ fillData:fields
-                                   section:section_for_clear_form_on_ios
                                    inFrame:frame
                             withActionType:action_type];
         }
@@ -276,19 +267,9 @@ base::flat_set<FieldGlobalId> AutofillDriverIOS::ApplyFormAction(
 
       const url::Origin main_origin =
           client_->GetLastCommittedPrimaryMainFrameOrigin();
-      if (IsAcrossIframesEnabled()) {
-        return router_->ApplyFormAction(
-            callback, action_type, action_persistence, fields, fill_id,
-            supports_refill, main_origin, triggered_origin, field_type_map);
-      } else {
-        callback(*this, action_type, action_persistence,
-                 base::ToVector(fields,
-                                [](const FormFieldData& field) {
-                                  return FormFieldData::FillData(field);
-                                }),
-                 fill_id, supports_refill);
-        return base::ToVector(fields, &FormFieldData::global_id);
-      }
+      return router_->ApplyFormAction(
+          callback, action_type, action_persistence, fields, fill_id,
+          supports_refill, main_origin, triggered_origin, field_type_map);
     }
   }
 }
@@ -298,15 +279,20 @@ void AutofillDriverIOS::ApplyFieldAction(
     mojom::ActionPersistence action_persistence,
     const FieldGlobalId& field_id,
     const std::u16string& value) {
-  auto callback = [](AutofillDriver& driver, mojom::FieldActionType action_type,
-                     mojom::ActionPersistence action_persistence,
-                     FieldRendererId field, const std::u16string& value) {
+  bool handled = false;
+  auto callback = [&handled](AutofillDriver& driver,
+                             mojom::FieldActionType action_type,
+                             mojom::ActionPersistence action_persistence,
+                             FieldRendererId field,
+                             const std::u16string& value) {
+    handled = true;
     // For now, only support filling.
     switch (action_persistence) {
       case mojom::ActionPersistence::kFill: {
         [cast(&driver)->bridge_
             fillSpecificFormField:field
                         withValue:value
+                       actionType:action_type
                           inFrame:cast(&driver)->web_frame()];
         break;
       }
@@ -314,12 +300,23 @@ void AutofillDriverIOS::ApplyFieldAction(
         return;
     }
   };
-  if (IsAcrossIframesEnabled()) {
-    router_->ApplyFieldAction(callback, action_type, action_persistence,
-                              field_id, value);
-  } else {
-    callback(*this, action_type, action_persistence, field_id.renderer_id,
-             value);
+  router_->ApplyFieldAction(callback, action_type, action_persistence, field_id,
+                            value);
+  // If the frame was not registered in `FormForest` (e.g. for standalone
+  // contenteditable elements without standard HTML forms), find the matching
+  // driver and apply the action directly.
+  if (!handled &&
+      action_type == mojom::FieldActionType::kReplaceSelectionForAtMemory &&
+      base::FeatureList::IsEnabled(kAutofillSupportContentEditableIos)) {
+    if (field_id.frame_token == GetFrameToken()) {
+      callback(*this, action_type, action_persistence, field_id.renderer_id,
+               value);
+    } else if (AutofillDriverIOS* driver =
+                   AutofillDriverIOS::FromWebStateAndLocalFrameToken(
+                       web_state_, field_id.frame_token)) {
+      callback(*driver, action_type, action_persistence, field_id.renderer_id,
+               value);
+    }
   }
 }
 
@@ -332,44 +329,36 @@ void AutofillDriverIOS::ExtractFormWithField(
     return;
   }
 
-  if (IsAcrossIframesEnabled()) {
-    // TODO(crbug.com/455870070): Introduce a `fetchForm` method in the agent
-    // that would extract a single form only given the renderer id and replace
-    // the call to `fetchFormsFiltered()` with it.
-    router_->ExtractFormWithField(
-        [](autofill::AutofillDriver& request_target,
-           FieldRendererId field_renderer_id,
-           AutofillDriverRouter::RendererFormHandler renderer_form_handler) {
-          auto completion_handler = base::BindOnce(
-              [&](FieldRendererId field_renderer_id,
-                  AutofillDriverRouter::RendererFormHandler
-                      renderer_form_handler,
-                  std::optional<std::vector<FormData>> forms) {
-                if (!forms) {
-                  std::move(renderer_form_handler).Run(std::nullopt);
-                  return;
-                }
-                auto it =
-                    std::ranges::find_if(*forms, [&](const FormData& form) {
-                      return std::ranges::contains(form.fields(),
-                                                   field_renderer_id,
-                                                   &FormFieldData::renderer_id);
-                    });
-                std::move(renderer_form_handler)
-                    .Run(it == forms->end() ? std::nullopt
-                                            : std::optional(std::move(*it)));
-              },
-              field_renderer_id, std::move(renderer_form_handler));
+  // TODO(crbug.com/455870070): Introduce a `fetchForm` method in the agent
+  // that would extract a single form only given the renderer id and replace
+  // the call to `fetchFormsFiltered()` with it.
+  router_->ExtractFormWithField(
+      [](AutofillDriver& request_target, FieldRendererId field_renderer_id,
+         AutofillDriverRouter::RendererFormHandler renderer_form_handler) {
+        auto completion_handler = base::BindOnce(
+            [](FieldRendererId field_renderer_id,
+               AutofillDriverRouter::RendererFormHandler renderer_form_handler,
+               std::optional<std::vector<FormData>> forms) {
+              if (!forms) {
+                std::move(renderer_form_handler).Run(std::nullopt);
+                return;
+              }
+              auto it = std::ranges::find_if(*forms, [&](const FormData& form) {
+                return std::ranges::contains(form.fields(), field_renderer_id,
+                                             &FormFieldData::renderer_id);
+              });
+              std::move(renderer_form_handler)
+                  .Run(it == forms->end() ? std::nullopt
+                                          : std::optional(std::move(*it)));
+            },
+            field_renderer_id, std::move(renderer_form_handler));
 
-          auto& source = static_cast<AutofillDriverIOS&>(request_target);
-          [source.bridge_ fetchFormsFiltered:std::nullopt
-                                     inFrame:source.web_frame()
-                           completionHandler:std::move(completion_handler)];
-        },
-        field_id, WithNewVersion(std::move(final_handler)));
-  } else {
-    std::move(final_handler).Run(nullptr, std::nullopt);
-  }
+        auto& source = static_cast<AutofillDriverIOS&>(request_target);
+        [source.bridge_ fetchFormsFiltered:std::nullopt
+                                   inFrame:source.web_frame()
+                         completionHandler:std::move(completion_handler)];
+      },
+      field_id, WithNewVersion(std::move(final_handler)));
 }
 
 void AutofillDriverIOS::ExposeDomNodeIdsInAllFrames() {}
@@ -387,12 +376,8 @@ void AutofillDriverIOS::SendTypePredictionsToRenderer(
     [cast(&driver)->bridge_ fillFormDataPredictions:preds inFrame:frame];
   };
 
-  if (IsAcrossIframesEnabled()) {
-    router_->SendTypePredictionsToRenderer(callback,
-                                           form.GetFieldTypePredictions());
-  } else {
-    callback(*this, {form.GetFieldTypePredictions()});
-  }
+  router_->SendTypePredictionsToRenderer(callback,
+                                         form.GetFieldTypePredictions());
 }
 
 void AutofillDriverIOS::RendererShouldAcceptDataListSuggestion(
@@ -400,41 +385,48 @@ void AutofillDriverIOS::RendererShouldAcceptDataListSuggestion(
     const std::u16string& value) {}
 
 void AutofillDriverIOS::TriggerFormExtractionInDriverFrame(
-    AutofillDriverRouterAndFormForestPassKey pass_key) {
+    AutofillDriverRouterAndFormForestPassKey pass_key,
+    bool force) {
   if (!is_processed()) {
     return;
   }
 
-  if (base::FeatureList::IsEnabled(
-          features::kAutofillAcrossIframesIosTriggerFormExtraction)) {
-    ScanForms();
-  }
+  ScanForms();
 }
 
-void AutofillDriverIOS::ScanForms(bool immediately) {
+void AutofillDriverIOS::ScanForms(bool immediately,
+                                  base::OnceCallback<void(bool)> callback) {
   if (!web_frame()) {
+    std::move(callback).Run(false);
     return;
   }
 
-  const auto callback =
-      [](id<AutofillDriverIOSBridge> bridge, base::WeakPtr<web::WebFrame> frame,
-         std::optional<std::vector<autofill::FormData>> forms) {
-        if (!frame || !forms || forms->empty()) {
-          return;
-        }
-        [bridge notifyFormsSeen:*std::move(forms) inFrame:frame.get()];
-      };
+  FormFetchCompletion form_fetch_completion_handler =
+      base::BindOnce(
+          [](id<AutofillDriverIOSBridge> bridge,
+             base::WeakPtr<web::WebFrame> frame,
+             std::optional<std::vector<FormData>> forms) {
+            bool success = forms.has_value();
+            if (frame && forms && !forms->empty()) {
+              [bridge notifyFormsSeen:*std::move(forms) inFrame:frame.get()];
+            }
+            return success;
+          },
+          bridge_, web_frame()->AsWeakPtr())
+          .Then(std::move(callback));
 
   if (base::FeatureList::IsEnabled(kAutofillThrottleDocumentFormScanIos)) {
-    immediately ? document_scan_batcher_.PushRequestAndRun(base::BindOnce(
-                      callback, bridge_, web_frame()->AsWeakPtr()))
-                : document_scan_batcher_.PushRequest(base::BindOnce(
-                      callback, bridge_, web_frame()->AsWeakPtr()));
+    if (immediately) {
+      document_scan_batcher_.PushRequestAndRun(
+          std::move(form_fetch_completion_handler));
+    } else {
+      document_scan_batcher_.PushRequest(
+          std::move(form_fetch_completion_handler));
+    }
   } else {
     [bridge_ fetchFormsFiltered:std::nullopt
                         inFrame:web_frame()
-              completionHandler:base::BindOnce(callback, bridge_,
-                                               web_frame()->AsWeakPtr())];
+              completionHandler:std::move(form_fetch_completion_handler)];
   }
 }
 
@@ -442,6 +434,11 @@ void AutofillDriverIOS::FetchFormsFilteredByName(
     const std::u16string& form_name,
     FormFetchCompletion completion) {
   if (!web_frame()) {
+    // Report the failed lookup instead of dropping `completion` so callers
+    // querying suggestion availability (e.g. `AutofillAgent`, on behalf of
+    // `FormSuggestionController`'s provider loop) don't stall waiting for a
+    // reply.
+    std::move(completion).Run(std::nullopt);
     return;
   }
 
@@ -457,7 +454,28 @@ void AutofillDriverIOS::FetchFormsFilteredByName(
 }
 
 void AutofillDriverIOS::TriggerFormExtractionInAllFrames(
+    bool force,
     base::OnceCallback<void(bool)> form_extraction_finished_callback) {
+  std::vector<AutofillDriver*> drivers =
+      client_->GetAutofillDriverFactory().GetExistingDrivers();
+  std::erase_if(drivers, [](const AutofillDriver* driver) {
+    return !driver->IsActive();
+  });
+
+  auto barrier_callback = base::BarrierCallback<bool>(
+      drivers.size(), base::BindOnce([](const std::vector<bool>& successes) {
+                        return std::ranges::all_of(successes, std::identity());
+                      }).Then(std::move(form_extraction_finished_callback)));
+
+  for (AutofillDriver* driver : drivers) {
+    cast(driver)->ScanForms(/*immediately=*/false, barrier_callback);
+  }
+}
+
+void AutofillDriverIOS::ObserveFieldVisibility(
+    const FieldGlobalId& field_id,
+    mojo::PendingRemote<mojom::AutofillVisibilityObserver> observer) {
+  // iOS doesn't support this yet.
   NOTIMPLEMENTED();
 }
 
@@ -513,19 +531,15 @@ void AutofillDriverIOS::AskForValuesToFill(const FormData& form,
          std::optional<PasswordSuggestionRequest> password_request) {
         driver.GetAutofillManager().OnAskForValuesToFill(
             form, field_id, bounding_box, trigger_source,
-            std::move(password_request));
+            std::move(password_request),
+            /*pass_key=*/{});
       };
   // The caret position is currently not extracted on iOS.
   gfx::Rect caret_bounds;
-  if (IsAcrossIframesEnabled()) {
-    // TODO(crbug.com/40269303): Distinguish between different trigger sources.
-    router_->AskForValuesToFill(callback, *this, form, field_id, caret_bounds,
-                                autofill::AutofillSuggestionTriggerSource::kiOS,
-                                std::nullopt);
-  } else {
-    callback(*this, form, field_id, caret_bounds,
-             autofill::AutofillSuggestionTriggerSource::kiOS, std::nullopt);
-  }
+  // TODO(crbug.com/40269303): Distinguish between different trigger sources.
+  router_->AskForValuesToFill(callback, *this, form, field_id, caret_bounds,
+                              AutofillSuggestionTriggerSource::kiOS,
+                              std::nullopt);
 }
 
 void AutofillDriverIOS::DidAutofillForm(const FormData& form) {
@@ -538,48 +552,40 @@ void AutofillDriverIOS::DidAutofillForm(const FormData& form) {
     if (!UseXhrFix()) {
       cast(&driver)->UpdateLastInteractedForm(/*form_data=*/form);
     }
-    driver.GetAutofillManager().OnDidAutofillForm(form);
+    driver.GetAutofillManager().OnDidAutofillForm(form, /*pass_key=*/{});
   };
-  if (IsAcrossIframesEnabled()) {
-    router_->DidAutofillForm(callback, *this, form);
-  } else {
-    callback(*this, form);
-  }
+  router_->DidAutofillForm(callback, *this, form);
 }
 
 void AutofillDriverIOS::FormsSeen(
-    const std::vector<FormData>& updated_forms,
+    std::vector<FormData> updated_forms,
     const std::vector<FormGlobalId>& removed_forms) {
   auto callback = [](AutofillDriver& driver,
-                     const std::vector<FormData>& updated_forms,
-                     const std::vector<FormGlobalId>& removed_forms) {
-    driver.GetAutofillManager().OnFormsSeen(updated_forms, removed_forms);
+                     std::vector<FormData> updated_forms,
+                     std::vector<FormGlobalId> removed_forms) {
+    driver.GetAutofillManager().OnFormsSeen(std::move(updated_forms),
+                                            std::move(removed_forms),
+                                            /*pass_key=*/{});
   };
 
-  if (IsAcrossIframesEnabled()) {
-    // Any RemoteFrameTokens encountered for the first time should be posted to
-    // the registrar, which allows this driver to be established as the parent
-    // of the child frame.
-    for (const autofill::FormData& form : updated_forms) {
-      for (const autofill::FrameTokenWithPredecessor& child_frame :
-           form.child_frames()) {
-        // This std::get is safe because on iOS, FormData::child_frames is
-        // only ever populated with RemoteFrameTokens. std::get will fail a
-        // CHECK if this assumption is ever wrong.
-        auto token = std::get<autofill::RemoteFrameToken>(child_frame.token);
-        auto* registrar =
-            ChildFrameRegistrar::GetOrCreateForWebState(web_state_);
-        if (registrar && known_child_frames_.insert(token).second) {
-          registrar->DeclareNewRemoteToken(
-              token, base::BindOnce(&AutofillDriverIOS::SetSelfAsParent,
-                                    weak_ptr_factory_.GetWeakPtr(), form));
-        }
+  // Any RemoteFrameTokens encountered for the first time should be posted to
+  // the registrar, which allows this driver to be established as the parent
+  // of the child frame.
+  for (const FormData& form : updated_forms) {
+    for (const FrameTokenWithPredecessor& child_frame : form.child_frames()) {
+      // This std::get is safe because on iOS, FormData::child_frames is
+      // only ever populated with RemoteFrameTokens. std::get will fail a
+      // CHECK if this assumption is ever wrong.
+      auto token = std::get<RemoteFrameToken>(child_frame.token);
+      auto* registrar = ChildFrameRegistrar::GetOrCreateForWebState(web_state_);
+      if (registrar && known_child_frames_.insert(token).second) {
+        registrar->DeclareNewRemoteToken(
+            token, base::BindOnce(&AutofillDriverIOS::SetSelfAsParent,
+                                  weak_ptr_factory_.GetWeakPtr(), form));
       }
     }
-    router_->FormsSeen(callback, *this, updated_forms, removed_forms);
-  } else {
-    callback(*this, updated_forms, removed_forms);
   }
+  router_->FormsSeen(callback, *this, std::move(updated_forms), removed_forms);
 }
 
 void AutofillDriverIOS::FormSubmitted(
@@ -591,7 +597,8 @@ void AutofillDriverIOS::FormSubmitted(
     CHECK(webstate_ptr);
     base::UmaHistogramEnumeration(kAutofillSubmissionDetectionSourceHistogram,
                                   submission_source);
-    driver.GetAutofillManager().OnFormSubmitted(form, submission_source);
+    driver.GetAutofillManager().OnFormSubmitted(form, submission_source,
+                                                /*pass_key=*/{});
     if (UseXhrFix()) {
       // Clear the last interacted form on the child frames to not trigger
       // XHR again in case there were some interactions with forms in these
@@ -608,11 +615,7 @@ void AutofillDriverIOS::FormSubmitted(
     }
     cast(&driver)->ClearLastInteractedForm();
   };
-  if (IsAcrossIframesEnabled()) {
-    router_->FormSubmitted(callback, *this, form, submission_source);
-  } else {
-    callback(*this, form, submission_source);
-  }
+  router_->FormSubmitted(callback, *this, form, submission_source);
   if (UseXhrFix()) {
     ClearLastInteractedForm();
   }
@@ -621,7 +624,8 @@ void AutofillDriverIOS::FormSubmitted(
 void AutofillDriverIOS::CaretMovedInFormField(const FormData& form,
                                               const FieldGlobalId& field_id,
                                               const gfx::Rect& caret_bounds) {
-  GetAutofillManager().OnCaretMovedInFormField(form, field_id, caret_bounds);
+  GetAutofillManager().OnCaretMovedInFormField(form, field_id, caret_bounds,
+                                               /*pass_key=*/{});
 }
 
 void AutofillDriverIOS::TextFieldValueChanged(const FormData& form,
@@ -644,15 +648,11 @@ void AutofillDriverIOS::TextFieldValueChanged(const FormData& form,
           /*formless_field=*/form.renderer_id() ? FieldRendererId()
                                                 : field_global_id.renderer_id);
     }
-    driver.GetAutofillManager().OnTextFieldValueChanged(form, field_id,
-                                                        timestamp);
+    driver.GetAutofillManager().OnTextFieldValueChanged(
+        form, field_id, timestamp, /*pass_key=*/{});
   };
 
-  if (IsAcrossIframesEnabled()) {
-    router_->TextFieldValueChanged(callback, *this, form, field_id, timestamp);
-  } else {
-    callback(*this, form, field_id, timestamp);
-  }
+  router_->TextFieldValueChanged(callback, *this, form, field_id, timestamp);
 }
 
 void AutofillDriverIOS::SetParent(base::WeakPtr<AutofillDriverIOS> parent) {
@@ -666,8 +666,12 @@ void AutofillDriverIOS::SetParent(base::WeakPtr<AutofillDriverIOS> parent) {
   parent_ = std::move(parent);
 }
 
-void AutofillDriverIOS::SetSelfAsParent(const autofill::FormData& form,
+void AutofillDriverIOS::SetSelfAsParent(const FormData& form,
                                         LocalFrameToken token) {
+  if (unregistered_) {
+    return;
+  }
+
   AutofillDriverIOS* child_driver =
       FromWebStateAndLocalFrameToken(web_state_, token);
   if (child_driver) {
@@ -677,9 +681,11 @@ void AutofillDriverIOS::SetSelfAsParent(const autofill::FormData& form,
   // establish the relation between the child frames and their host form in the
   // forms tree.
   auto callback = [](AutofillDriver& driver,
-                     const std::vector<FormData>& updated_forms,
-                     const std::vector<FormGlobalId>& removed_forms) {
-    driver.GetAutofillManager().OnFormsSeen(updated_forms, removed_forms);
+                     std::vector<FormData> updated_forms,
+                     std::vector<FormGlobalId> removed_forms) {
+    driver.GetAutofillManager().OnFormsSeen(std::move(updated_forms),
+                                            std::move(removed_forms),
+                                            /*pass_key=*/{});
   };
   router_->FormsSeen(callback, *this, {form}, {});
 }
@@ -811,6 +817,8 @@ bool AutofillDriverIOS::DetectFormSubmissionAfterFormRemoval(
 void AutofillDriverIOS::Unregister() {
   router_->UnregisterDriver(*this, /*driver_is_dying=*/true);
   unregistered_ = true;
+  parent_ = nullptr;
+  weak_ptr_factory_.InvalidateWeakPtrs();
 }
 
 void AutofillDriverIOS::OnDidTriggerFormFetch() {
@@ -876,16 +884,36 @@ void AutofillDriverIOS::RecordTriggeredFormExtractionMetrics() {
       form_extraction_trigger_count_);
 }
 
-void AutofillDriverIOS::DispatchEmailVerifiedEvent(
-    FieldGlobalId field_id,
-    const std::string& presentation_token) {
+void AutofillDriverIOS::GetNonceForEmailVerification(
+    FieldGlobalId email_field_id,
+    base::OnceCallback<void(const std::optional<std::string>&)> callback) {
+  // TODO(crbug.com/380367784): Implement email verification on iOS.
+  NOTIMPLEMENTED();
+  std::move(callback).Run(std::nullopt);
+}
+
+void AutofillDriverIOS::SendEmailVerificationToken(FieldGlobalId email_field_id,
+                                                   const std::string& email,
+                                                   const std::string& token) {
   // TODO(crbug.com/380367784): Implement email verification on iOS.
   NOTIMPLEMENTED();
 }
 
+bool AutofillDriverIOS::IsSafeToFill(const FormFieldData& field,
+                                     FieldType filled_type,
+                                     const url::Origin& main_origin,
+                                     const url::Origin& trigger_origin) const {
+  return router_->IsSafeToFill(field, filled_type, main_origin, trigger_origin);
+}
+
 void AutofillDriverIOS::ScrollFieldIntoView(FieldGlobalId field_id) {
-  // TODO(crbug.com/481379667): Implement scrolling logic on iOS.
-  NOTIMPLEMENTED();
+  auto callback = [](AutofillDriver& driver, FieldRendererId field) {
+    web::WebFrame* frame = cast(&driver)->web_frame();
+    if (frame) {
+      [cast(&driver)->bridge_ scrollFieldIntoView:field inFrame:frame];
+    }
+  };
+  router_->ScrollFieldIntoView(callback, field_id);
 }
 
 }  // namespace autofill

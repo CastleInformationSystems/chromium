@@ -65,6 +65,11 @@ class FakePartialTranslateBubbleModel : public PartialTranslateBubbleModel {
     return target_name_;
   }
 
+  std::optional<size_t> GetTargetLanguageIndexForCode(
+      const std::string& language_code) const override {
+    return 1;
+  }
+
   int GetSourceLanguageIndex() const override { return 1; }
 
   void UpdateSourceLanguageIndex(int index) override {}
@@ -116,9 +121,9 @@ class PartialTranslateBubbleViewTest : public ChromeViewsTestBase {
 
   void CreateAndShowBubble() {
     std::unique_ptr<PartialTranslateBubbleModel> model(mock_model_);
-    bubble_ = new PartialTranslateBubbleView(anchor_widget_->GetContentsView(),
-                                             std::move(model), nullptr,
-                                             base::DoNothing());
+    bubble_ = new PartialTranslateBubbleView(
+        views::BubbleAnchor(anchor_widget_->GetContentsView()),
+        std::move(model), nullptr, base::DoNothing());
     views::BubbleDialogDelegateView::CreateBubble(bubble_)->Show();
   }
 

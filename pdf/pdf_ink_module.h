@@ -28,11 +28,10 @@
 #include "pdf/ui/thumbnail.h"
 #include "third_party/ink/src/ink/geometry/affine_transform.h"
 #include "third_party/ink/src/ink/geometry/partitioned_mesh.h"
-#include "third_party/ink/src/ink/rendering/skia/native/skia_renderer.h"
 #include "third_party/ink/src/ink/strokes/in_progress_stroke.h"
 #include "third_party/ink/src/ink/strokes/input/stroke_input.h"
-#include "third_party/ink/src/ink/strokes/input/stroke_input_batch.h"
 #include "third_party/ink/src/ink/strokes/stroke.h"
+#include "third_party/skia/include/core/SkRect.h"
 #include "ui/gfx/geometry/point_f.h"
 #include "ui/gfx/geometry/transform.h"
 
@@ -65,20 +64,13 @@ class PdfInkModule {
   // prevent modifying the clipboard content.
   bool ShouldBlockTextSelectionChanged();
 
-  // Determines if there are any in-progress inputs to be drawn.
+  // Determines if there are any in-progress strokes to be drawn.
   bool HasInputsToDraw() const;
 
-  // Draws any in-progress inputs into `canvas`.  Must either be in text
+  // Draws any in-progress strokes into `canvas`.  Must either be in text
   // highlighting state or in drawing stroke state with non-empty
-  // `drawing_stroke_state().inputs`.
+  // `drawing_stroke_state().in_progress_strokes`.
   void Draw(SkCanvas& canvas);
-
-  // Generates a thumbnail of `thumbnail_size` for the page at `page_index`
-  // using DrawThumbnail(). Sends the result to the WebUI if successful.
-  // Otherwise, do not send anything to the WebUI.
-  // `thumbnail_size` must be non-empty.
-  void GenerateAndSendInkThumbnail(int page_index,
-                                   const gfx::Size& thumbnail_size);
 
   // Returns whether the event was handled or not.
   bool HandleInputEvent(const blink::WebInputEvent& event);
@@ -88,6 +80,10 @@ class PdfInkModule {
 
   // Informs PdfInkModule that the plugin geometry changed.
   void OnGeometryChanged();
+
+  // Reports session metrics (e.g. net text annotation count change) when the
+  // PDF is being saved.
+  void RecordMetricsOnSave();
 
   // For testing only. Returns the current `PdfInkBrush` used to draw strokes,
   // or nullptr if there is no brush because `PdfInkModule` is not in the
@@ -185,27 +181,41 @@ class PdfInkModule {
     // PdfInkModule finally sees input events again.
     std::optional<EventDetails> input_last_event;
 
-    // The points that make up the current stroke, divided into segments.
-    // A new segment will be necessary each time the input leaves the page
-    // during collection and then returns back into the original starting page.
-    // The coordinates added into each segment are stored in a canonical format
-    // specified in pdf_ink_transform.h.
-    std::vector<ink::StrokeInputBatch> inputs;
+    // The in-progress strokes for the current stroking action. A new stroke
+    // will be necessary each time the input leaves the page during collection
+    // and then returns back into the original starting page. The coordinates
+    // added into each stroke are stored in a canonical format specified in
+    // pdf_ink_transform.h.
+    std::vector<ink::InProgressStroke> in_progress_strokes;
   };
 
-  class StrokeIdGenerator {
+  // Generates globally unique, monotonically increasing IDs for all user-added
+  // annotations (e.g., strokes and text).
+  //
+  // All user-added annotation types must share this single ID sequence.
+  // `PdfInkUndoRedoModel` relies on the underlying numerical value representing
+  // the chronological order of creation across all types to efficiently
+  // truncate the redo stack.
+  class IdGenerator {
    public:
-    StrokeIdGenerator();
-    ~StrokeIdGenerator();
+    IdGenerator();
+    ~IdGenerator();
 
-    // Returns an available ID and advance the next available ID internally.
-    InkStrokeId GetIdAndAdvance();
+    // Returns an available stroke ID and advance the next available ID
+    // internally.
+    InkStrokeId GetStrokeIdAndAdvance();
 
-    void ResetIdTo(InkStrokeId id);
+    // Returns an available text ID and advance the next available ID
+    // internally.
+    InkTextId GetTextIdAndAdvance();
+
+    void ResetIdTo(size_t id);
 
    private:
-    // The next available ID for use in FinishedStrokeState.
-    InkStrokeId next_stroke_id_ = InkStrokeId(0);
+    size_t GetIdAndAdvance();
+
+    // The next available ID.
+    size_t next_id_ = 0;
   };
 
   struct EraserState {
@@ -215,8 +225,7 @@ class PdfInkModule {
     ~EraserState();
 
     bool erasing = false;
-    base::flat_set<int> page_indices_with_stroke_erasures;
-    base::flat_set<int> page_indices_with_partitioned_mesh_erasures;
+    base::flat_set<int> page_indices_to_update;
 
     // The event position for the last input, similar to what is stored in
     // `DrawingStrokeState` for compensating for missed input events.
@@ -288,16 +297,16 @@ class PdfInkModule {
   // Event handlers. Returns whether the event was handled or not.
   bool OnKeyDown(const blink::WebKeyboardEvent& event);
   bool OnMouseDown(const blink::WebMouseEvent& event);
-  bool OnMouseUp(const blink::WebMouseEvent& event);
   bool OnMouseMove(const blink::WebMouseEvent& event);
+  bool OnMouseUp(const blink::WebMouseEvent& event);
   bool OnTouchStart(const blink::WebTouchEvent& event);
-  bool OnTouchEnd(const blink::WebTouchEvent& event);
   bool OnTouchMove(const blink::WebTouchEvent& event);
+  bool OnTouchEnd(const blink::WebTouchEvent& event);
 
   // Dedicated handlers for eraser tip events from stylus devices.
   bool OnEraserTipTouchStart(const blink::WebTouchEvent& event);
-  bool OnEraserTipTouchEnd(const blink::WebTouchEvent& event);
   bool OnEraserTipTouchMove(const blink::WebTouchEvent& event);
+  bool OnEraserTipTouchEnd(const blink::WebTouchEvent& event);
 
   // Helper for event handlers above that deals with potentially missing events.
   // Can only be called when is_drawing_stroke() returns true.
@@ -371,6 +380,7 @@ class PdfInkModule {
 
   void HandleAnnotationRedoMessage(const base::DictValue& message);
   void HandleAnnotationUndoMessage(const base::DictValue& message);
+  void HandleDeleteTextAnnotationMessage(const base::DictValue& message);
   void HandleEditTextAnnotationMessage(const base::DictValue& message);
   void HandleFinishTextAnnotationMessage(const base::DictValue& message);
   void HandleGetAllTextAnnotationsMessage(const base::DictValue& message);
@@ -419,13 +429,6 @@ class PdfInkModule {
   // Returns the brush with type `brush_type`.
   const PdfInkBrush& GetBrush(PdfInkBrush::Type brush_type) const;
 
-  // Converts `current_tool_state_` into segments of `ink::InProgressStroke`.
-  // Requires `current_tool_state_` to hold a `DrawingStrokeState`. If there is
-  // no `DrawingStrokeState`, or the state currently has no inputs, then the
-  // segments will be empty.
-  std::vector<ink::InProgressStroke> CreateInProgressStrokeSegmentsFromInputs()
-      const;
-
   // Wrapper around GetEventToCanonicalTransform(). `page_index` is the page
   // that the to-be-transformed position is on. The page must be visible.
   gfx::Transform GetEventToCanonicalTransformForPage(int page_index);
@@ -443,11 +446,17 @@ class PdfInkModule {
                             const blink::WebPointerProperties* properties);
 
   void ApplyUndoRedoCommands(const PdfInkUndoRedoModel::Commands& commands);
-  void ApplyUndoRedoCommandsHelper(std::set<PdfInkUndoRedoModel::IdType> ids,
+  void ApplyUndoRedoCommandsHelper(const PdfInkUndoRedoModel::IdSet& ids,
                                    bool should_draw);
 
-  void ApplyUndoRedoDiscards(
-      const PdfInkUndoRedoModel::DiscardedDrawCommands& discards);
+  // Discards annotations with IDs >= `lowest_discard` and resets the ID
+  // generator so those IDs can be reused. Does nothing if `lowest_discard` is
+  // nullopt.
+  void ApplyUndoRedoDiscards(std::optional<IdType> lowest_discard);
+
+  // Removes the text annotation with `frontend_id`, if it exists. Returns
+  // the ID of the removed annotation, or std::nullopt if it does not exist.
+  std::optional<TextId> MaybeDeleteExistingTextAnnotation(int frontend_id);
 
   // Sets the cursor to a drawing/erasing brush cursor when necessary.
   void MaybeSetCursor();
@@ -460,35 +469,17 @@ class PdfInkModule {
   // Returns whether the drawing brush was set or not.
   bool MaybeSetDrawingBrush();
 
-  void DrawStrokeInRenderer(ink::SkiaRenderer& skia_renderer,
-                            SkCanvas& canvas,
-                            int page_index,
-                            const ink::Stroke& stroke);
-
-  void DrawInProgressStrokeInRenderer(ink::SkiaRenderer& skia_renderer,
-                                      SkCanvas& canvas,
-                                      int page_index,
-                                      const ink::InProgressStroke& stroke);
+  // Returns whether there are any active brush/highlighter strokes in the
+  // document, including shapes loaded from the PDF.
+  bool HasStrokes() const;
 
   // Returns the transform and the clip page rect needed to render strokes on
   // page `page_index`.
   TransformAndClipRect GetTransformAndClipRect(int page_index);
 
-  // Helper that calls GenerateAndSendInkThumbnail() without needing to specify
-  // the thumbnail size. This helper determines the size by asking
-  // PdfInkModuleClient.
-  void GenerateAndSendInkThumbnailInternal(int page_index);
-
-  // Draws `strokes_` for `page_index` into `canvas`. Here, `canvas` only covers
-  // the region for the page at `page_index`, so this only draws strokes for
-  // that page, regardless of page visibility.
-  bool DrawThumbnail(SkCanvas& canvas, int page_index);
-
-  // Updates the page indices in `ink_updates` using
-  // GenerateAndSendInkThumbnailInternal(), and updates the page indices in
-  // `pdf_updates` using PdfInkModuleClient::RequestThumbnail().
-  void RequestThumbnailUpdates(const base::flat_set<int>& ink_updates,
-                               const base::flat_set<int>& pdf_updates);
+  // Updates the page indices in `page_indices` using
+  // PdfInkModuleClient::RequestThumbnail().
+  void RequestThumbnailUpdates(const base::flat_set<int>& page_indices);
 
   // Handles the callback for PDF thumbnail generation requests. Sends
   // `thumbnail` to the WebUI.
@@ -505,8 +496,9 @@ class PdfInkModule {
   // Shapes loaded from the PDF.
   DocumentV2InkPathShapesMap loaded_v2_shapes_;
 
-  // Generates IDs for use in FinishedStrokeState and PdfInkUndoRedoModel.
-  StrokeIdGenerator stroke_id_generator_;
+  // Generates InkStrokeIds and InkTextIds for use in FinishedStrokeState and
+  // PdfInkUndoRedoModel.
+  IdGenerator id_generator_;
 
   // Store a PdfInkBrush for each brush type so that the brush parameters are
   // saved when swapping between brushes.  The PdfInkBrushes should not be
@@ -533,6 +525,15 @@ class PdfInkModule {
 
   // A timer used for reporting metrics during multi-click text selection.
   base::OneShotTimer text_selection_click_timer_;
+
+  // Key: Frontend text annotation ID.
+  // Value: Backend text annotation ID.
+  std::map<int, TextId> text_id_map_;
+
+  // The baseline `text_id_map_` size, initially based on the text annotations
+  // loaded from the PDF, or std::nullopt if text annotations never got loaded.
+  // Updated after each save operation.
+  std::optional<size_t> baseline_text_annotation_count_;
 
   base::WeakPtrFactory<PdfInkModule> weak_factory_{this};
 };

@@ -9,16 +9,16 @@
 
 #include "base/base64.h"
 #include "base/check_op.h"
-#include "base/feature_list.h"
 #include "base/containers/to_vector.h"
+#include "base/feature_list.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/notreached.h"
 #include "components/sync/base/data_type.h"
 #include "components/sync/base/features.h"
 #include "components/sync/base/time.h"
-#include "components/sync/engine/nigori/cross_user_sharing_public_key.h"
-#include "components/sync/engine/nigori/key_derivation_params.h"
 #include "components/sync/engine/sync_encryption_handler.h"
+#include "components/sync/model/crypto/key_derivation_params.h"
+#include "components/sync/nigori/cross_user_sharing_public_key.h"
 #include "components/sync/nigori/cryptographer_impl.h"
 #include "components/sync/nigori/keystore_keys_cryptographer.h"
 #include "components/sync/protocol/nigori_local_data.pb.h"
@@ -52,25 +52,6 @@ KeyDerivationParams CustomPassphraseKeyDerivationParamsFromProto(
   }
 
   NOTREACHED();
-}
-
-// `encrypted` must not be null.
-bool EncryptEncryptionKeys(const CryptographerImpl& cryptographer,
-                           sync_pb::EncryptedData* encrypted) {
-  DCHECK(encrypted);
-  DCHECK(cryptographer.CanEncrypt());
-
-  sync_pb::CryptographerData proto = cryptographer.ToProto();
-  DCHECK(!proto.key_bag().key().empty());
-
-  sync_pb::EncryptionKeys keys_for_encryption;
-
-  keys_for_encryption.mutable_key()->CopyFrom(proto.key_bag().key());
-  keys_for_encryption.mutable_cross_user_sharing_private_key()->CopyFrom(
-      proto.cross_user_sharing_keys().private_key());
-
-  // Encrypt the bag with the default Nigori.
-  return cryptographer.Encrypt(keys_for_encryption, encrypted);
 }
 
 void UpdateSpecificsFromKeyDerivationParams(
@@ -122,7 +103,7 @@ bool IsValidKeyPairState(const NigoriState& state) {
   // Key version existence is guaranteed by NigoriState::CreateFromLocalProto().
   CHECK(state.cross_user_sharing_key_pair_version);
 
-  if (!state.cryptographer->HasKeyPair(
+  if (!state.cryptographer->HasCrossUserSharingKeyPair(
           state.cross_user_sharing_key_pair_version.value())) {
     // The private key does not exist for the current public key version.
     return false;
@@ -152,8 +133,10 @@ NigoriState NigoriState::CreateFromLocalProto(
     const sync_pb::NigoriModel& proto) {
   NigoriState state;
 
-  state.cryptographer =
-      CryptographerImpl::FromProto(proto.cryptographer_data());
+  state.cryptographer = CryptographerImpl::FromLocalProto(
+      proto.cryptographer_data(),
+      /*primary_encryption_key_invalidated=*/proto.has_pending_keys());
+  CHECK(state.cryptographer);
 
   if (proto.has_pending_keys()) {
     state.pending_keys = proto.pending_keys();
@@ -172,22 +155,13 @@ NigoriState NigoriState::CreateFromLocalProto(
   state.encrypt_everything = proto.encrypt_everything();
 
   state.keystore_keys_cryptographer =
-      KeystoreKeysCryptographer::FromKeystoreKeys(base::ToVector(proto.keystore_key()));
-  if (!state.keystore_keys_cryptographer) {
-    // Crypto error occurs, create empty `keystore_keys_cryptographer`.
-    // Effectively it resets keystore keys.
-    state.keystore_keys_cryptographer =
-        KeystoreKeysCryptographer::CreateEmpty();
-  }
+      KeystoreKeysCryptographer::FromKeystoreKeys(
+          base::ToVector(proto.keystore_key()));
+  CHECK(state.keystore_keys_cryptographer, base::NotFatalUntil::M162);
 
   if (proto.has_pending_keystore_decryptor_token()) {
     state.pending_keystore_decryptor_token =
         proto.pending_keystore_decryptor_token();
-  }
-
-  if (proto.has_last_default_trusted_vault_key_name()) {
-    state.last_default_trusted_vault_key_name =
-        proto.last_default_trusted_vault_key_name();
   }
 
   state.trusted_vault_debug_info = proto.trusted_vault_debug_info();
@@ -198,7 +172,7 @@ NigoriState NigoriState::CreateFromLocalProto(
     if (state.cross_user_sharing_public_key) {
       state.cross_user_sharing_key_pair_version =
           proto.cross_user_sharing_public_key().version();
-      state.cryptographer->SelectDefaultCrossUserSharingKey(
+      state.cryptographer->SelectPrimaryCrossUserSharingKey(
           proto.cross_user_sharing_public_key().version());
     }
   }
@@ -220,14 +194,11 @@ NigoriState& NigoriState::operator=(NigoriState&& other) = default;
 
 sync_pb::NigoriModel NigoriState::ToLocalProto() const {
   sync_pb::NigoriModel proto;
-  *proto.mutable_cryptographer_data() = cryptographer->ToProto();
+  *proto.mutable_cryptographer_data() = cryptographer->ToLocalProto();
   if (pending_keys.has_value()) {
     *proto.mutable_pending_keys() = *pending_keys;
   }
-  if (!keystore_keys_cryptographer->IsEmpty()) {
-    proto.set_current_keystore_key_name(
-        keystore_keys_cryptographer->GetLastKeystoreKeyName());
-  }
+
   proto.set_passphrase_type(passphrase_type);
   if (!keystore_migration_time.is_null()) {
     proto.set_keystore_migration_time(TimeToProtoTime(keystore_migration_time));
@@ -249,10 +220,6 @@ sync_pb::NigoriModel NigoriState::ToLocalProto() const {
     proto.add_encrypted_types_specifics_field_number(
         GetSpecificsFieldNumberFromDataType(data_type));
   }
-  // TODO(crbug.com/41462727): we currently store keystore keys in proto only to
-  // allow rollback of USS Nigori. Having keybag with all keystore keys and
-  // `current_keystore_key_name` is enough to support all logic. We should
-  // remove them few milestones after USS migration completed.
   for (const std::string& keystore_key :
        keystore_keys_cryptographer->keystore_keys()) {
     proto.add_keystore_key(keystore_key);
@@ -260,10 +227,6 @@ sync_pb::NigoriModel NigoriState::ToLocalProto() const {
   if (pending_keystore_decryptor_token.has_value()) {
     *proto.mutable_pending_keystore_decryptor_token() =
         *pending_keystore_decryptor_token;
-  }
-  if (last_default_trusted_vault_key_name.has_value()) {
-    proto.set_last_default_trusted_vault_key_name(
-        *last_default_trusted_vault_key_name);
   }
   *proto.mutable_trusted_vault_debug_info() = trusted_vault_debug_info;
   if (cross_user_sharing_public_key.has_value() &&
@@ -278,8 +241,8 @@ sync_pb::NigoriModel NigoriState::ToLocalProto() const {
 sync_pb::NigoriSpecifics NigoriState::ToSpecificsProto() const {
   sync_pb::NigoriSpecifics specifics;
   if (cryptographer->CanEncrypt()) {
-    EncryptEncryptionKeys(*cryptographer,
-                          specifics.mutable_encryption_keybag());
+    *specifics.mutable_encryption_keybag() =
+        cryptographer->ExportEncryptedKeyBag();
   } else if (pending_keys.has_value()) {
     // This case is reachable only from bridge's GetDataForDebugging(),
     // since currently commit is never issued while bridge has `pending_keys_`.
@@ -306,12 +269,16 @@ sync_pb::NigoriSpecifics NigoriState::ToSpecificsProto() const {
       DCHECK(pending_keys.has_value());
       *specifics.mutable_keystore_decryptor_token() =
           *pending_keystore_decryptor_token;
-    } else {
+    } else if (!pending_keys.has_value()) {
+      // Absence of `pending_keys` is required to backfill
+      // `keystore_decryptor_token`, because otherwise the primary encryption
+      // key in `cryptographer` is invalidated and `ExportPrimaryKey()` cannot
+      // be called.
       // TODO(crbug.com/40868132): ensure correct error handling, e.g. in case
       // of empty `keystore_keys_cryptographer` or crypto errors (should be
       // impossible, but code doesn't yet guarantee that).
       keystore_keys_cryptographer->EncryptKeystoreDecryptorToken(
-          cryptographer->ExportDefaultKey(),
+          cryptographer->ExportPrimaryKey(),
           specifics.mutable_keystore_decryptor_token());
     }
   }
@@ -347,8 +314,6 @@ NigoriState NigoriState::Clone() const {
   result.encrypt_everything = encrypt_everything;
   result.keystore_keys_cryptographer = keystore_keys_cryptographer->Clone();
   result.pending_keystore_decryptor_token = pending_keystore_decryptor_token;
-  result.last_default_trusted_vault_key_name =
-      last_default_trusted_vault_key_name;
   result.trusted_vault_debug_info = trusted_vault_debug_info;
   if (cross_user_sharing_public_key.has_value()) {
     result.cross_user_sharing_public_key =
@@ -357,20 +322,6 @@ NigoriState NigoriState::Clone() const {
   result.cross_user_sharing_key_pair_version =
       cross_user_sharing_key_pair_version;
   return result;
-}
-
-bool NigoriState::NeedsKeystoreReencryption() const {
-  if (keystore_keys_cryptographer->IsEmpty() ||
-      passphrase_type != sync_pb::NigoriSpecifics::KEYSTORE_PASSPHRASE ||
-      pending_keys.has_value() ||
-      cryptographer->GetDefaultEncryptionKeyName() ==
-          keystore_keys_cryptographer->GetLastKeystoreKeyName()) {
-    return false;
-  }
-  // Either keystore key rotation or full keystore migration should be
-  // triggered, since default encryption key is not the last keystore key, while
-  // it should be.
-  return true;
 }
 
 DataTypeSet NigoriState::GetEncryptedTypes() const {
@@ -398,6 +349,17 @@ bool NigoriState::NeedsGenerateCrossUserSharingKeyPair() const {
   }
 
   return !IsValidKeyPairState(*this);
+}
+
+bool NigoriState::NeedsImplicitPassphraseMigration() const {
+  if (passphrase_type != sync_pb::NigoriSpecifics::IMPLICIT_PASSPHRASE ||
+      pending_keys.has_value() || !cryptographer->CanEncrypt()) {
+    return false;
+  }
+  if (!encrypt_everything && keystore_keys_cryptographer->IsEmpty()) {
+    return false;
+  }
+  return base::FeatureList::IsEnabled(kSyncMigrateFromImplicitPassphrase);
 }
 
 }  // namespace syncer

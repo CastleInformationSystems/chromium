@@ -74,6 +74,24 @@ INSTANTIATE_TEST_SUITE_P(
                     "a channel name can even have emoji 🚂",
                     "日本"));
 
+TEST(UpdateManifestTest, ErrorToString) {
+  EXPECT_EQ(UpdateManifest::ErrorToString(
+                UpdateManifest::JsonFormatError::kRootNotADictionary),
+            "Root is not a dictionary");
+  EXPECT_EQ(UpdateManifest::ErrorToString(
+                UpdateManifest::JsonFormatError::kChannelsNotADictionary),
+            "'channels' field is not a dictionary");
+  EXPECT_EQ(UpdateManifest::ErrorToString(
+                UpdateManifest::JsonFormatError::kChannelNotADictionary),
+            "Channel entry is not a dictionary");
+  EXPECT_EQ(UpdateManifest::ErrorToString(
+                UpdateManifest::JsonFormatError::kVersionsNotAnArray),
+            "'versions' field is not an array");
+  EXPECT_EQ(UpdateManifest::ErrorToString(
+                UpdateManifest::JsonFormatError::kVersionEntryNotADictionary),
+            "Version entry is not a dictionary");
+}
+
 TEST(UpdateManifestTest, FailsToParseManifestWithoutKeys) {
   auto update_manifest = UpdateManifest::CreateFromJson(
       base::Value(base::DictValue()), GURL("https://c.de/um.json"));
@@ -340,13 +358,14 @@ TEST(UpdateManifestTest, ParsesManifestWithMultipleVersions) {
       auto update_manifest,
       UpdateManifest::CreateFromJson(
           base::Value(base::DictValue().Set(
-              "versions", base::ListValue()
-                              .Append(base::DictValue()
-                                          .Set("version", "1.2.3")
-                                          .Set("src", "https://example.com"))
-                              .Append(base::DictValue()
-                                          .Set("version", "3.0.0")
-                                          .Set("src", "http://localhost")))),
+              "versions",
+              base::ListValue()
+                  .Append(base::DictValue()
+                              .Set("version", "1.2.3")
+                              .Set("src", "https://example.com"))
+                  .Append(base::DictValue()
+                              .Set("version", "3.0.0")
+                              .Set("src", "https://example2.com")))),
           GURL("https://c.de/um.json")));
 
   EXPECT_THAT(
@@ -355,7 +374,7 @@ TEST(UpdateManifestTest, ParsesManifestWithMultipleVersions) {
           UpdateManifest::VersionEntry{GURL("https://example.com"),
                                        *IwaVersion::Create("1.2.3"),
                                        {*UpdateChannel::Create("default")}},
-          UpdateManifest::VersionEntry{GURL("http://localhost"),
+          UpdateManifest::VersionEntry{GURL("https://example2.com"),
                                        *IwaVersion::Create("3.0.0"),
                                        {*UpdateChannel::Create("default")}}));
 }
@@ -467,10 +486,49 @@ TEST_P(UpdateManifestValidSrcTest, ParsesValidSrc) {
 
 INSTANTIATE_TEST_SUITE_P(/* no prefix */,
                          UpdateManifestValidSrcTest,
-                         ::testing::Values("https://localhost",
-                                           "http://localhost",
-                                           "https://example.com",
+                         ::testing::Values("https://example.com",
                                            "https://example.com:1234"));
+
+TEST(UpdateManifestTest, AllowsSameOriginLocalhostSrc) {
+  // localhost/loopback src entries remain valid when they are same-origin
+  // with the update manifest itself (e.g. local development), even though
+  // they are not "public" address spaces.
+  ASSERT_OK_AND_ASSIGN(
+      auto update_manifest,
+      UpdateManifest::CreateFromJson(
+          base::Value(base::DictValue().Set(
+              "versions",
+              base::ListValue().Append(
+                  base::DictValue()
+                      .Set("version", "1.0.0")
+                      .Set("src", "https://localhost/other.swbn")))),
+          GURL("https://localhost/um.json")));
+
+  ASSERT_EQ(update_manifest.versions().size(), 1u);
+}
+
+TEST(UpdateManifestTest, RejectsCrossOriginLocalBundleFromPublicManifest) {
+  ASSERT_OK_AND_ASSIGN(
+      auto update_manifest,
+      UpdateManifest::CreateFromJson(
+          base::Value(base::DictValue().Set(
+              "versions",
+              base::ListValue()
+                  .Append(base::DictValue()
+                              .Set("version", "1.0.0")
+                              .Set("src", "http://127.0.0.1:8080/a.swbn"))
+                  .Append(base::DictValue()
+                              .Set("version", "2.0.0")
+                              .Set("src", "http://localhost:8080/b.swbn"))
+                  .Append(
+                      base::DictValue()
+                          .Set("version", "3.0.0")
+                          .Set("src", "https://downloads.example/a.swbn")))),
+          GURL("https://updates.example/manifest.json")));
+
+  ASSERT_EQ(update_manifest.versions().size(), 1u);
+  EXPECT_EQ(update_manifest.versions()[0].version().GetString(), "3.0.0");
+}
 
 using UpdateManifestInvalidSrcTest = testing::TestWithParam<std::string>;
 
@@ -792,6 +850,97 @@ TEST(UpdateManifestParsesChannelMetadataTest, ChannelName) {
                                       /*display_name=*/std::nullopt)));
     EXPECT_THAT(channel_metadata.GetDisplayName(), Eq("another_name"));
   }
+}
+
+TEST(UpdateManifestParsesChannelMetadataTest, ChannelNameInvalidNotAString) {
+  ASSERT_OK_AND_ASSIGN(base::Value json,
+                       base::JSONReader::ReadAndReturnValueWithError(
+                           R"({
+    "channels": {
+      "default": {
+        "name": []
+      }
+    },
+    "versions": []
+  })",
+                           base::JSON_PARSE_CHROMIUM_EXTENSIONS));
+  ASSERT_OK_AND_ASSIGN(
+      auto update_manifest,
+      UpdateManifest::CreateFromJson(json, GURL("https://c.de/um.json")));
+
+  auto channel_metadata =
+      update_manifest.GetChannelMetadata(UpdateChannel::default_channel());
+  EXPECT_THAT(channel_metadata,
+              Eq(UpdateManifest::ChannelMetadata(
+                  /*update_channel=*/UpdateChannel::default_channel(),
+                  /*display_name=*/std::nullopt)));
+  EXPECT_THAT(channel_metadata.GetDisplayName(), Eq("default"));
+}
+
+TEST(UpdateManifestParsesChannelMetadataTest, ChannelNameInvalidEmpty) {
+  ASSERT_OK_AND_ASSIGN(base::Value json,
+                       base::JSONReader::ReadAndReturnValueWithError(
+                           R"({
+    "channels": {
+      "default": {
+        "name": ""
+      }
+    },
+    "versions": []
+  })",
+                           base::JSON_PARSE_CHROMIUM_EXTENSIONS));
+  ASSERT_OK_AND_ASSIGN(
+      auto update_manifest,
+      UpdateManifest::CreateFromJson(json, GURL("https://c.de/um.json")));
+
+  auto channel_metadata =
+      update_manifest.GetChannelMetadata(UpdateChannel::default_channel());
+  EXPECT_THAT(channel_metadata,
+              Eq(UpdateManifest::ChannelMetadata(
+                  /*update_channel=*/UpdateChannel::default_channel(),
+                  /*display_name=*/std::nullopt)));
+}
+
+TEST(UpdateManifestParsesChannelMetadataTest, ChannelNameInvalidTooLong) {
+  std::string too_long_name(257, 'a');
+  ASSERT_OK_AND_ASSIGN(
+      auto update_manifest,
+      UpdateManifest::CreateFromJson(
+          base::Value(
+              base::DictValue()
+                  .Set("versions", base::ListValue())
+                  .Set("channels", base::DictValue().Set(
+                                       "default", base::DictValue().Set(
+                                                      "name", too_long_name)))),
+          GURL("https://c.de/um.json")));
+
+  auto channel_metadata =
+      update_manifest.GetChannelMetadata(UpdateChannel::default_channel());
+  EXPECT_THAT(channel_metadata,
+              Eq(UpdateManifest::ChannelMetadata(
+                  /*update_channel=*/UpdateChannel::default_channel(),
+                  /*display_name=*/std::nullopt)));
+}
+
+TEST(UpdateManifestParsesChannelMetadataTest, ChannelNameValidMaxLength) {
+  std::string max_length_name(256, 'a');
+  ASSERT_OK_AND_ASSIGN(
+      auto update_manifest,
+      UpdateManifest::CreateFromJson(
+          base::Value(base::DictValue()
+                          .Set("versions", base::ListValue())
+                          .Set("channels",
+                               base::DictValue().Set(
+                                   "default", base::DictValue().Set(
+                                                  "name", max_length_name)))),
+          GURL("https://c.de/um.json")));
+
+  auto channel_metadata =
+      update_manifest.GetChannelMetadata(UpdateChannel::default_channel());
+  EXPECT_THAT(channel_metadata,
+              Eq(UpdateManifest::ChannelMetadata(
+                  /*update_channel=*/UpdateChannel::default_channel(),
+                  /*display_name=*/max_length_name)));
 }
 
 }  // namespace

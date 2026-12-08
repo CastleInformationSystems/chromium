@@ -6,15 +6,17 @@
 
 #include <algorithm>
 #include <memory>
+#include <ranges>
 #include <vector>
 
 #include "base/auto_reset.h"
-#include "base/containers/adapters.h"
+#include "base/logging.h"
 #include "base/metrics/histogram.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/rand_util.h"
 #include "base/strings/stringprintf.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/timer/elapsed_timer.h"
 #include "base/trace_event/trace_event.h"
 #include "base/trace_event/typed_macros.h"
@@ -25,6 +27,7 @@
 #include "cc/slim/layer.h"
 #include "cc/slim/layer_tree_client.h"
 #include "cc/slim/surface_layer.h"
+#include "components/viz/common/features.h"
 #include "components/viz/common/frame_sinks/begin_frame_args.h"
 #include "components/viz/common/hit_test/hit_test_region_list.h"
 #include "components/viz/common/quads/compositor_frame.h"
@@ -294,7 +297,7 @@ bool LayerTreeImpl::BeginFrame(
   // Skip any delayed BeginFrame messages that arrive even after we no longer
   // need it.
   if (!NeedsDraw()) {
-    TRACE_EVENT_INSTANT0("cc", "EarlyOut_NotNeeded", TRACE_EVENT_SCOPE_THREAD);
+    TRACE_EVENT_INSTANT("cc", "EarlyOut_NotNeeded");
     ++begin_frame_not_needed_count_;
     num_begin_frames_with_no_draw_++;
     frame_sink_->SetNeedsBeginFrame(NeedsBeginFrames());
@@ -348,7 +351,7 @@ void LayerTreeImpl::DidPresentCompositorFrame(
   const bool success = !details.presentation_feedback.failed();
   for (auto itr = pending_presentation_callbacks_.begin();
        itr != pending_presentation_callbacks_.end();) {
-    if (viz::FrameTokenGT(itr->frame_token, frame_token)) {
+    if (itr->frame_token > frame_token) {
       break;
     }
     for (auto& callback : itr->presentation_callbacks) {
@@ -376,7 +379,6 @@ void LayerTreeImpl::DidPresentCompositorFrame(
 void LayerTreeImpl::DidLoseLayerTreeFrameSink() {
   client_->DidLoseLayerTreeFrameSink();
   MaybeReleaseResources();
-  frame_sink_.reset();
   MaybeRequestFrameSink();
 }
 
@@ -577,7 +579,8 @@ void LayerTreeImpl::GenerateCompositorFrame(
        /*parent_transform_to_target=*/gfx::Transform(),
        /*parent_clip_in_target=*/nullptr, gfx::RectF(device_viewport_rect_),
        /*opacity=*/1.0f);
-  render_pass->filters = root_->GetFilters();
+  // The root layer should not have any filters applied.
+  CHECK(root_->GetFilters().IsEmpty());
 
   bool background_opaque = background_color_.isOpaque();
   bool viewport_fully_occluded =
@@ -620,8 +623,7 @@ void LayerTreeImpl::GenerateCompositorFrame(
   copy_requests_for_next_frame_.clear();
   out_frame.render_pass_list.push_back(std::move(render_pass));
   out_frame.metadata.activation_dependencies =
-      std::vector<viz::SurfaceId>(frame_data.activation_dependencies.begin(),
-                                  frame_data.activation_dependencies.end());
+      std::move(frame_data.activation_dependencies);
   out_frame.metadata.deadline = viz::FrameDeadline(
       args.frame_time, frame_data.deadline_in_frames.value_or(0u),
       args.interval, frame_data.use_default_lower_bound_deadline);
@@ -741,8 +743,7 @@ void LayerTreeImpl::Draw(Layer& layer,
   {
     const int num_drawing_layers_in_subtree =
         layer.GetNumDrawingLayersInSubtree();
-    const bool is_root = root_.get() == &layer;
-    const bool filters_needs_pass = layer.HasFilters() && !is_root;
+    const bool filters_needs_pass = layer.HasFilters();
     // There is no way to merge 2 rounded corners, so create a render pass so
     // existing rounded corners can go into RenderPassDrawQuad, and the layer's
     // rounded corners can go into quad its own pass.
@@ -750,6 +751,7 @@ void LayerTreeImpl::Draw(Layer& layer,
         layer.HasNonTrivialMaskFilterInfo() &&
         (data.mask_filter_info_in_target.HasRoundedCorners() ||
          data.mask_filter_info_in_target.HasGradientMask());
+    const bool is_root = root_.get() == &layer;
     const bool clip_needs_pass =
         !is_root && mask_to_bounds &&
         !transform_to_target.Preserves2dAxisAlignment();
@@ -910,20 +912,21 @@ void LayerTreeImpl::Draw(Layer& layer,
   auto* quad =
       parent_pass.CreateAndAppendDrawQuad<viz::CompositorRenderPassDrawQuad>();
 
-  gfx::RectF tex_coord_rect(gfx::Rect(content_rect.size()));
   quad->SetAll(shared_quad_state, content_rect, content_rect,
                /*needs_blending=*/true, new_pass->id,
                /*mask_resource_id=*/viz::kInvalidResourceId,
                /*mask_uv_rect=*/gfx::RectF(),
                /*mask_texture_size=*/gfx::Size(),
                /*filters_scale=*/scale_to_new_pass,
-               /*filters_origin=*/gfx::PointF(), tex_coord_rect,
+               /*filters_origin=*/gfx::PointF(),
                /*force_anti_aliasing_off=*/false,
                /*backdrop_filter_quality=*/1.f,
-               /*intersects_damage_under=*/true);
+               /*intersects_damage_under=*/true,
+               /*pass_filters=*/layer.GetFilters(),
+               /*pass_backdrop_filters=*/cc::FilterOperations(),
+               /*pass_backdrop_filter_bounds=*/std::nullopt);
 
   new_pass->output_rect = content_rect;
-  new_pass->filters = layer.GetFilters();
 
   ProcessDamageForRenderPass(*new_pass, data);
   parent_pass_damage.emplace_back(
@@ -960,7 +963,7 @@ void LayerTreeImpl::DrawChildrenAndAppendQuads(
   {
     base::AutoReset reset(&data.subtree_property_changed_from_parent,
                           subtree_property_changed);
-    for (auto& child : base::Reversed(layer.children())) {
+    for (auto& child : std::views::reverse(layer.children())) {
       Draw(*child, render_pass, data, transform_to_root, transform_to_target,
            clip_in_target, clip_in_layer, opacity);
     }

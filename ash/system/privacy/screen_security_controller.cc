@@ -43,10 +43,12 @@ ScreenSecurityController::~ScreenSecurityController() {
 }
 
 void ScreenSecurityController::StopAllSessions(bool is_screen_access) {
-  message_center::MessageCenter::Get()->RemoveNotification(
-      is_screen_access ? kScreenAccessNotificationId
-                       : kRemotingScreenShareNotificationId,
-      /*by_user=*/false);
+  if (!features::IsVideoConferenceEnabled() || !is_screen_access) {
+    message_center::MessageCenter::Get()->RemoveNotification(
+        is_screen_access ? kScreenAccessNotificationId
+                         : kRemotingScreenShareNotificationId,
+        /*by_user=*/false);
+  }
 
   std::vector<base::OnceClosure> callbacks;
   std::swap(callbacks, is_screen_access ? screen_access_stop_callbacks_
@@ -103,7 +105,7 @@ void ScreenSecurityController::CreateNotification(
       is_screen_access_notification ? kScreenAccessNotificationId
                                     : kRemotingScreenShareNotificationId,
       l10n_util::GetStringUTF16(IDS_ASH_STATUS_TRAY_SCREEN_SHARE_TITLE),
-      message, std::u16string() /* display_source */, GURL(),
+      message, std::u16string() /* display_source */,
       message_center::NotifierId(message_center::NotifierType::SYSTEM_COMPONENT,
                                  kPrivacyIndicatorsNotifierId,
                                  NotificationCatalogName::kPrivacyIndicators),
@@ -155,11 +157,12 @@ void ScreenSecurityController::OnScreenAccessStart(
 }
 
 void ScreenSecurityController::OnScreenAccessStop() {
+  StopAllSessions(/*is_screen_access=*/true);
+
   if (features::IsVideoConferenceEnabled()) {
     return;
   }
 
-  StopAllSessions(/*is_screen_access=*/true);
   UpdatePrivacyIndicatorsScreenShareStatus(
       /*is_screen_sharing=*/false,
       /*is_remote_screen_sharing_notification=*/false);

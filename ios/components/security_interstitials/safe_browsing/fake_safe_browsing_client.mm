@@ -4,6 +4,7 @@
 
 #import "ios/components/security_interstitials/safe_browsing/fake_safe_browsing_client.h"
 
+#import "components/security_interstitials/core/unsafe_resource.h"
 #import "ios/components/security_interstitials/safe_browsing/fake_safe_browsing_service.h"
 #import "ios/web/public/web_state.h"
 
@@ -32,7 +33,12 @@ FakeSafeBrowsingClient::GetRealTimeUrlLookupService() {
 
 safe_browsing::HashRealTimeService*
 FakeSafeBrowsingClient::GetHashRealTimeService() {
-  return nullptr;
+  return hash_real_time_service_;
+}
+
+safe_browsing::V5GetHashProtocolManager*
+FakeSafeBrowsingClient::GetV5GetHashProtocolManager() {
+  return v5_get_hash_protocol_manager_;
 }
 
 variations::VariationsService* FakeSafeBrowsingClient::GetVariationsService() {
@@ -53,4 +59,22 @@ bool FakeSafeBrowsingClient::OnMainFrameUrlQueryCancellationDecided(
 
 bool FakeSafeBrowsingClient::ShouldForceSyncRealTimeUrlChecks() const {
   return should_force_sync_real_time_url_checks_;
+}
+
+void FakeSafeBrowsingClient::OnSecurityInterstitialShown(
+    web::WebState* web_state,
+    const security_interstitials::UnsafeResource& resource) {
+  on_security_interstitial_shown_called_ = true;
+}
+
+std::unique_ptr<safe_browsing::ClientSideDetectionHostBase>
+FakeSafeBrowsingClient::CreateClientSideDetectionHost(
+    web::WebState* web_state) {
+  return nullptr;
+}
+
+void FakeSafeBrowsingClient::OnSuspiciousSiteWarningTriggered(
+    const security_interstitials::UnsafeResource& resource) {
+  on_suspicious_site_warning_triggered_called_ = true;
+  last_suspicious_site_url_ = resource.url;
 }

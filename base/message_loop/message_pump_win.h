@@ -5,6 +5,8 @@
 #ifndef BASE_MESSAGE_LOOP_MESSAGE_PUMP_WIN_H_
 #define BASE_MESSAGE_LOOP_MESSAGE_PUMP_WIN_H_
 
+#include <stdint.h>
+
 #include <atomic>
 #include <memory>
 #include <optional>
@@ -13,6 +15,7 @@
 #include "base/compiler_specific.h"
 #include "base/location.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/stack_allocated.h"
 #include "base/message_loop/message_pump.h"
 #include "base/observer_list.h"
 #include "base/synchronization/waitable_event.h"
@@ -36,8 +39,6 @@ class BASE_EXPORT MessagePumpWin : public MessagePump {
   void Run(Delegate* delegate) override;
   void Quit() override;
 
-  static void InitializeFeatures();
-
  protected:
   struct RunState {
     explicit RunState(Delegate* delegate_in) : delegate(delegate_in) {}
@@ -56,14 +57,12 @@ class BASE_EXPORT MessagePumpWin : public MessagePump {
   // True iff:
   //   * MessagePumpForUI: there's a kMsgDoWork message pending in the Windows
   //     Message queue. i.e. when:
-  //      a. The pump is about to wakeup from idle and kUIPumpImprovementsWin
-  //         is not enabled.
-  //      b. The pump is about to enter a nested native loop and a
+  //      a. The pump is about to enter a nested native loop and a
   //         `ScopedAllowApplicationTasksInNativeNestedLoop` was instantiated to
   //         allow application tasks to execute in that nested loop
   //         (`ScopedAllowApplicationTasksInNativeNestedLoop` invokes
   //         ScheduleWork()).
-  //      c. While in a native (nested) loop : HandleWorkMessage() =>
+  //      b. While in a native (nested) loop : HandleWorkMessage() =>
   //         ProcessPumpReplacementMessage() invokes ScheduleWork() before
   //         processing a native message to guarantee this pump will get another
   //         time slice if it goes into native Windows code and enters a native
@@ -146,14 +145,20 @@ class BASE_EXPORT MessagePumpForUI : public MessagePumpWin {
 
   // An observer interface to give the scheduler an opportunity to log
   // information about MSGs before and after they are dispatched.
-  class BASE_EXPORT Observer {
+  // There is at most one observer at a time.
+  class BASE_EXPORT NativeEventObserver {
    public:
-    virtual void WillDispatchMSG(const MSG& msg) = 0;
-    virtual void DidDispatchMSG(const MSG& msg) = 0;
+    virtual void WillRunNativeEvent(uintptr_t identifier) = 0;
+    virtual void DidRunNativeEvent(uintptr_t identifier) = 0;
   };
 
-  void AddObserver(Observer* observer);
-  void RemoveObserver(Observer* obseerver);
+  void RegisterNativeEventObserver(NativeEventObserver* observer);
+  void UnregisterNativeEventObserver(NativeEventObserver* observer);
+
+  // For testing only, allows overriding the current observer.
+  // Returns the previous observer.
+  NativeEventObserver* ResetNativeEventObserverForTesting(
+      NativeEventObserver* observer);
 
  private:
   bool MessageCallback(UINT message,
@@ -178,8 +183,7 @@ class BASE_EXPORT MessagePumpForUI : public MessagePumpWin {
   // redundant timers.
   std::optional<TimeTicks> installed_native_timer_;
 
-  // This is used to wake up the pump when the UIPumpImprovementsWin experiment
-  // is enabled.
+  // This is used to wake up the pump.
   WaitableEvent event_{WaitableEvent::ResetPolicy::AUTOMATIC};
 
   // This is set when HandleNestedNativeLoopWithApplicationTasks(true) was
@@ -203,11 +207,13 @@ class BASE_EXPORT MessagePumpForUI : public MessagePumpWin {
     kInactive,
   };
   // Used to keep track of what the pump knows about the state of its work
-  // sources at wakeup for the experiment 'UIPumpImprovementsWin'. Its value is
-  // `kInactive` at construction, but set to `kRunning` on entry to DoRunLoop().
+  // sources at wakeup. Its value is `kInactive` at construction, but set to
+  // `kRunning` on entry to DoRunLoop().
   WakeupState wakeup_state_ = WakeupState::kInactive;
 
-  ObserverList<Observer>::Unchecked observers_;
+  raw_ptr<NativeEventObserver> native_event_observer_ = nullptr;
+
+  uintptr_t next_peek_message_event_id_ = reinterpret_cast<uintptr_t>(this);
 };
 
 //-----------------------------------------------------------------------------
@@ -297,6 +303,13 @@ class BASE_EXPORT MessagePumpForIO : public MessagePumpWin {
     // |context| completes. |error| is the Win32 error code of the IO operation
     // (ERROR_SUCCESS if there was no error). |bytes_transfered| will be zero
     // on error.
+    //
+    // |context| is the raw OVERLAPPED* from the completion packet. It does not
+    // necessarily belong to this handler, or even point into this process:
+    // another handle to the same file object, possibly in another process, may
+    // have started the IO, and job notifications (see RegisterJobObject())
+    // carry a message-specific value such as a process id instead. Do not
+    // dereference it without checking that it is one of this handler's.
     virtual void OnIOCompleted(IOContext* context,
                                DWORD bytes_transfered,
                                DWORD error) = 0;
@@ -316,9 +329,11 @@ class BASE_EXPORT MessagePumpForIO : public MessagePumpWin {
       const Delegate::NextWorkInfo& next_work_info) override;
 
   // Register the handler to be used when asynchronous IO for the given file
-  // completes. The registration persists as long as |file_handle| is valid, so
-  // |handler| must be valid as long as there is pending IO for the given file.
-  // Returns true iff the registration succeeds.
+  // completes. The registration is attached to the kernel file object behind
+  // |file_handle| and lasts as long as that object does. Other handles or
+  // pending IO, possibly from another process, can keep it alive after
+  // |file_handle| is closed, so |handler| must stay valid as long as any IO on
+  // the file can complete. Returns true iff the registration succeeds.
   [[nodiscard]] bool RegisterIOHandler(HANDLE file_handle, IOHandler* handler);
 
   // Register the handler to be used to process job events. The registration
@@ -329,10 +344,14 @@ class BASE_EXPORT MessagePumpForIO : public MessagePumpWin {
 
  private:
   struct IOItem {
+    STACK_ALLOCATED();
+
+   public:
     raw_ptr<IOHandler> handler;
-    raw_ptr<IOContext> context;
-    DWORD bytes_transfered;
-    DWORD error;
+    // Not necessarily a valid pointer in this process.
+    IOContext* context = nullptr;
+    DWORD bytes_transfered = 0;
+    DWORD error = 0;
   };
 
   void DoRunLoop() override;

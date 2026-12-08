@@ -5,8 +5,12 @@
 #include "chrome/browser/web_applications/commands/apply_pending_manifest_update_command.h"
 
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/gmock_expected_support.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
+#include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_url_info.h"
+#include "chrome/browser/web_applications/isolated_web_apps/test/isolated_web_app_builder.h"
 #include "chrome/browser/web_applications/scheduler/apply_pending_manifest_update_result.h"
 #include "chrome/browser/web_applications/scheduler/manifest_silent_update_result.h"
 #include "chrome/browser/web_applications/test/fake_web_app_origin_association_manager.h"
@@ -20,10 +24,18 @@
 #include "chrome/browser/web_applications/web_app_icon_manager.h"
 #include "chrome/browser/web_applications/web_app_install_info.h"
 #include "chrome/browser/web_applications/web_app_registrar.h"
+#include "chrome/browser/web_applications/web_app_registry_update.h"
+#include "chrome/browser/web_applications/web_app_sync_bridge.h"
 #include "chrome/browser/web_applications/web_app_utils.h"
+#include "components/ukm/test_ukm_recorder.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/content_features.h"
+#include "services/data_decoder/public/cpp/test_support/in_process_data_decoder.h"
+#include "services/metrics/public/cpp/ukm_builders.h"
+#include "third_party/blink/public/common/manifest/manifest.h"
 #include "ui/gfx/image/image_unittest_util.h"
 #include "ui/gfx/test/sk_gmock_support.h"
+#include "url/origin.h"
 
 namespace web_app {
 namespace {
@@ -74,20 +86,20 @@ class ApplyPendingManifestUpdateCommandTest : public WebAppTest {
         gfx::test::CreateBitmap(kAppIconSize, kAppIconColor)};
 
     // Set up manifest.
-    auto manifest = blink::mojom::Manifest::New();
-    manifest->start_url = kAppUrl;
-    manifest->id = GenerateManifestIdFromStartUrlOnly(kAppUrl);
-    manifest->name = u"Foo App";
-    manifest->icons = {icon};
-    manifest->has_valid_specified_start_url = true;
-
-    page_state.manifest_before_default_processing = std::move(manifest);
+    page_state.opt_manifest = blink::Manifest::Builder(kAppUrl)
+                                  .SetName(u"Foo App")
+                                  .SetIcons({icon})
+                                  .SetHasValidSpecifiedStartUrl(true)
+                                  .BuildChecked();
   }
 
-  blink::mojom::ManifestPtr& GetPageManifest() {
-    return web_contents_manager()
-        .GetOrCreatePageState(kAppUrl)
-        .manifest_before_default_processing;
+  void UpdatePageManifest(
+      base::FunctionRef<void(blink::Manifest::Builder&)> update_fn) {
+    auto& page_state = web_contents_manager().GetOrCreatePageState(kAppUrl);
+    CHECK(page_state.opt_manifest.has_value());
+    blink::Manifest::Builder builder = page_state.opt_manifest->ToBuilder();
+    update_fn(builder);
+    page_state.opt_manifest = std::move(builder).BuildChecked();
   }
 
   ManifestSilentUpdateCheckResult RunManifestSilentUpdateAndGetResult() {
@@ -113,13 +125,15 @@ class ApplyPendingManifestUpdateCommandTest : public WebAppTest {
     return manifest_apply_pending_update_future.Get();
   }
 
-  SkBitmap ChangePageIconAndGetBitmap(blink::mojom::ManifestPtr& manifest) {
+  SkBitmap ChangePageIconAndGetBitmap() {
     blink::Manifest::ImageResource new_icon;
     const GURL new_icon_url = GURL("https://example2.com/path/def_icon.png");
     new_icon.src = new_icon_url;
     new_icon.sizes = {{kUpdatedAppIconSize, kUpdatedAppIconSize}};
     new_icon.purpose = {blink::mojom::ManifestImageResource_Purpose::ANY};
-    manifest->icons = {new_icon};
+    UpdatePageManifest([&](blink::Manifest::Builder& builder) {
+      builder.SetIcons({new_icon});
+    });
 
     // Set icon in content. Setting the icon color to YELLOW to trigger a more
     // than 10% image diff to create a pending update info when updating.
@@ -156,6 +170,9 @@ class ApplyPendingManifestUpdateCommandTest : public WebAppTest {
         .has_value();
   }
 
+  base::test::ScopedFeatureList scoped_feature_list_{
+      features::kIsolatedWebApps};
+  data_decoder::test::InProcessDataDecoder in_process_data_decoder_;
   base::HistogramTester histogram_tester_;
   const GURL kAppUrl = GURL("https://www.foo.bar/web_apps/basic.html");
 };
@@ -171,8 +188,8 @@ TEST_F(ApplyPendingManifestUpdateCommandTest, VerifyNameUpdatedSuccessfully) {
   EXPECT_EQ(provider().registrar_unsafe().GetAppShortName(app_id),
             base::UTF16ToUTF8(u"Foo App"));
 
-  auto& new_manifest = GetPageManifest();
-  new_manifest->name = u"New Name";
+  UpdatePageManifest(
+      [](blink::Manifest::Builder& builder) { builder.SetName(u"New Name"); });
 
   EXPECT_EQ(RunManifestSilentUpdateAndGetResult(),
             ManifestSilentUpdateCheckResult::kAppOnlyHasSecurityUpdate);
@@ -208,8 +225,7 @@ TEST_F(ApplyPendingManifestUpdateCommandTest,
   EXPECT_EQ(provider().registrar_unsafe().GetAppIconInfos(app_id).begin()->url,
             GURL("https://example.com/path/def_icon.png"));
   EXPECT_EQ(provider().registrar_unsafe().GetAppIconInfos(app_id).size(), 1u);
-  auto& new_manifest = GetPageManifest();
-  SkBitmap updated_bitmap = ChangePageIconAndGetBitmap(new_manifest);
+  SkBitmap updated_bitmap = ChangePageIconAndGetBitmap();
 
   EXPECT_EQ(RunManifestSilentUpdateAndGetResult(),
             ManifestSilentUpdateCheckResult::kAppOnlyHasSecurityUpdate);
@@ -305,9 +321,9 @@ TEST_F(ApplyPendingManifestUpdateCommandTest,
   EXPECT_EQ(provider().registrar_unsafe().GetAppShortName(app_id),
             base::UTF16ToUTF8(u"Foo App"));
 
-  auto& new_manifest = GetPageManifest();
-  new_manifest->name = u"New Name";
-  SkBitmap updated_bitmap = ChangePageIconAndGetBitmap(new_manifest);
+  UpdatePageManifest(
+      [](blink::Manifest::Builder& builder) { builder.SetName(u"New Name"); });
+  SkBitmap updated_bitmap = ChangePageIconAndGetBitmap();
 
   EXPECT_EQ(RunManifestSilentUpdateAndGetResult(),
             ManifestSilentUpdateCheckResult::kAppOnlyHasSecurityUpdate);
@@ -423,19 +439,21 @@ TEST_F(ApplyPendingManifestUpdateCommandTest,
   updated_any_icon.purpose = {blink::mojom::ManifestImageResource_Purpose::ANY};
 #endif
 
-  auto& new_manifest = GetPageManifest();
-
   // Adding the ANY icon that will be chosen as the trusted icon on windows and
   // linux.
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
-  new_manifest->icons = {updated_icon, updated_any_icon};
+  UpdatePageManifest([&](blink::Manifest::Builder& builder) {
+    builder.SetIcons({updated_icon, updated_any_icon});
+  });
   // Make icon diff larger than 10% by changing the color to RED.
   const SkBitmap updated_any_bitmaps =
       gfx::test::CreateBitmap(icon_size_any, kUpdatedAppIconColor);
   web_contents_manager().GetOrCreateIconState(icon_any_url).bitmaps = {
       updated_any_bitmaps};
 #else  // Mac and ChromeOS should get MASKABLE
-  new_manifest->icons = {updated_icon};
+  UpdatePageManifest([&](blink::Manifest::Builder& builder) {
+    builder.SetIcons({updated_icon});
+  });
 #endif
 
   // Make icon diff larger than 10% by changing the color to RED.
@@ -534,6 +552,73 @@ TEST_F(ApplyPendingManifestUpdateCommandTest,
       provider().icon_manager().GetAppPendingManifestIconDirForTesting(
           app_id)));
   EXPECT_FALSE(web_app->pending_update_info().has_value());
+}
+
+TEST_F(ApplyPendingManifestUpdateCommandTest, VerifyIwaSubAppLogsUkmAndUma) {
+  auto iwa = IsolatedWebAppBuilder(ManifestBuilder().SetName("Parent App"))
+                 .BuildBundle();
+  iwa->TrustSigningKey();
+  iwa->FakeInstallPageState(profile());
+  ASSERT_OK_AND_ASSIGN(auto url_info, iwa->Install(profile()));
+  webapps::AppId parent_app_id = url_info.app_id();
+  GURL parent_url = url_info.origin().GetURL();
+
+  auto install_info = WebAppInstallInfo::CreateWithStartUrlForTesting(
+      parent_url.Resolve("/sub-app"));
+  install_info->parent_app_id = parent_app_id;
+  install_info->title = u"Sub App";
+  webapps::AppId sub_app_id =
+      test::InstallWebApp(profile(), std::move(install_info));
+  GURL sub_app_url = parent_url.Resolve("/sub-app");
+
+  {
+    ScopedRegistryUpdate update = provider().sync_bridge_unsafe().BeginUpdate();
+    WebApp* app = update->UpdateApp(sub_app_id);
+
+    // Manually set pending update info.
+    proto::PendingUpdateInfo pending_update_info;
+    pending_update_info.set_name("New Name");
+    pending_update_info.set_was_ignored(false);
+    app->SetPendingUpdateInfo(std::move(pending_update_info));
+  }
+
+  // Verify that it is indeed recognized as IWA sub-app.
+  ASSERT_TRUE(provider().registrar_unsafe().AppMatches(
+      sub_app_id, WebAppFilter::IsIsolatedSubApp()));
+  ASSERT_TRUE(provider()
+                  .registrar_unsafe()
+                  .GetAppById(sub_app_id)
+                  ->pending_update_info());
+
+  // Setup UKM recorder.
+  ukm::TestAutoSetUkmRecorder test_ukm_recorder;
+
+  EXPECT_EQ(RunManifestApplyPendingUpdateAndGetResult(sub_app_id),
+            ApplyPendingManifestUpdateResult::kAppNameUpdatedSuccessfully);
+
+  // Verify UMA IS logged.
+  EXPECT_THAT(histogram_tester_.GetAllSamples(
+                  "WebApp.Update.ApplyPendingManifestUpdateResult"),
+              BucketsAre(base::Bucket(
+                  ApplyPendingManifestUpdateResult::kAppNameUpdatedSuccessfully,
+                  /*count=*/1)));
+
+  // Verify UKM IS logged.
+  auto entries = test_ukm_recorder.GetEntriesByName(
+      ukm::builders::SubApp_Update_ApplyPendingManifestUpdateResult::
+          kEntryName);
+  ASSERT_EQ(entries.size(), 1u);
+  const auto* entry = entries[0].get();
+  test_ukm_recorder.ExpectEntryMetric(
+      entry,
+      ukm::builders::SubApp_Update_ApplyPendingManifestUpdateResult::
+          kResultName,
+      static_cast<int>(
+          ApplyPendingManifestUpdateResult::kAppNameUpdatedSuccessfully));
+
+  // The UKM metric is send per parent app url.
+  test_ukm_recorder.ExpectEntrySourceHasUrl(
+      entry, url::Origin::Create(sub_app_url).GetURL());
 }
 
 }  // namespace web_app

@@ -4,11 +4,12 @@
 
 #import "ui/accessibility/platform/browser_accessibility_cocoa.h"
 
+#include <ApplicationServices/ApplicationServices.h>
 #include <Availability.h>
+#import <Foundation/Foundation.h>
 #include <execinfo.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <string.h>
 
 #include <algorithm>
 #include <iterator>
@@ -17,19 +18,22 @@
 #include <optional>
 #include <utility>
 
+#include "base/apple/bridging.h"
 #include "base/apple/foundation_util.h"
 #include "base/apple/scoped_cftyperef.h"
-#include "base/auto_reset.h"
-#include "base/compiler_specific.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/timer/elapsed_timer.h"
 #include "base/trace_event/trace_event.h"
+#include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "ui/accessibility/accessibility_features.h"
 #include "ui/accessibility/ax_common.h"
 #include "ui/accessibility/ax_enum_util.h"
 #include "ui/accessibility/ax_range.h"
@@ -41,6 +45,7 @@
 #import "ui/accessibility/platform/ax_private_attributes_mac.h"
 #import "ui/accessibility/platform/ax_private_webkit_constants_mac.h"
 #include "ui/accessibility/platform/ax_utils_mac.h"
+#include "ui/accessibility/platform/browser_accessibility_cocoa_test_helpers.h"
 #include "ui/accessibility/platform/browser_accessibility_mac.h"
 #include "ui/accessibility/platform/browser_accessibility_manager.h"
 #include "ui/accessibility/platform/browser_accessibility_manager_mac.h"
@@ -52,6 +57,9 @@
 using AXPosition = ui::AXPlatformNodeDelegate::AXPosition;
 using AXRange = ui::AXPlatformNodeDelegate::AXRange;
 using StringAttribute = ax::mojom::StringAttribute;
+using base::apple::CFToNSPtrCast;
+using base::apple::ObjCCast;
+using base::apple::ObjCCastStrict;
 using ui::AccessibilityMatchPredicate;
 using ui::AXActionHandlerRegistry;
 using ui::AXNodeData;
@@ -65,12 +73,45 @@ using ui::BrowserAccessibilityManager;
 using ui::BrowserAccessibilityManagerMac;
 using ui::OneShotAccessibilityTreeSearch;
 
+@interface AXPlatformNodeCocoa (PrivateMethods)
+- (NSString*)getAXValueAsString;
+@end
+
 static_assert(
     std::is_trivially_copyable<BrowserAccessibility::SerializedPosition>::value,
     "BrowserAccessibility::SerializedPosition must be POD because it's used to "
     "back an AXTextMarker");
 
 namespace {
+// Test-only attribute name used by accessibility dump tests to read
+// aria-actions custom-action names across the AXUIElementCopyAttributeValue
+// marshaling boundary (NSAccessibilityCustomAction is not marshalable).
+//
+// The attribute is gated by a process-wide runtime flag. Production code
+// never sets the flag; only the dump-test base class
+// (DumpAccessibilityTestBase::SetUp) flips it on Mac. With the flag
+// unset:
+//   - the attribute is NOT advertised by -accessibilityAttributeNames, so
+//     assistive technologies cannot discover it by enumeration, and
+//   - the -customActionNamesForTesting selector short-circuits to nil, so
+//     direct -accessibilityAttributeValue: queries by same-process callers
+//     also receive nil.
+//
+// Avoids compile-time build-flag gating per the //PRESUBMIT.py banned-
+// pattern check (gating the attribute plumbing on a shipping-build macro
+// would leave it effectively untested per Chromium policy).
+NSString* const kAXCustomActionNamesForTestingAttribute =
+    @"AXCustomActionNamesForTesting";
+
+// Set to true by ui::EnableAXCustomActionNamesForTestingProjection().
+// Gates both:
+//  - advertisement of the test attribute in
+//    -internalAccessibilityAttributeNames, and
+//  - the body of the -customActionNamesForTesting selector.
+// Without the opt-in, direct -accessibilityAttributeValue: queries by
+// same-process callers receive nil.
+bool g_enable_ax_custom_action_names_for_testing_projection = false;
+
 // A mapping from an accessibility attribute to its method name.
 NSDictionary* gAttributeToMethodNameMap = nil;
 
@@ -115,8 +156,8 @@ AXRange GetSelectedRange(BrowserAccessibility& owner) {
   // <input>, <textarea> and Views-based text fields.
   int anchor_offset = unignored_selection.anchor_offset;
   int focus_offset = unignored_selection.focus_offset;
-  DCHECK_GE(anchor_offset, 0);
-  DCHECK_GE(focus_offset, 0);
+  CHECK_GE(anchor_offset, 0, base::NotFatalUntil::M163);
+  CHECK_GE(focus_offset, 0, base::NotFatalUntil::M163);
 
   ax::mojom::TextAffinity anchor_affinity = unignored_selection.anchor_affinity;
   ax::mojom::TextAffinity focus_affinity = unignored_selection.focus_affinity;
@@ -142,99 +183,112 @@ bool GetState(BrowserAccessibility* accessibility, ax::mojom::State state) {
 // AXUIElementsForSearchPredicate, return a predicate that can be added
 // to OneShotAccessibilityTreeSearch.
 AccessibilityMatchPredicate PredicateForSearchKey(NSString* searchKey) {
-  if ([searchKey isEqualToString:@"AXAnyTypeSearchKey"]) {
+  if ([searchKey isEqualToString:NSAccessibilityAnyTypeSearchKey]) {
     return [](BrowserAccessibility* start, BrowserAccessibility* current) {
       return true;
     };
-  } else if ([searchKey isEqualToString:@"AXBlockquoteSameLevelSearchKey"]) {
+  } else if ([searchKey
+                 isEqualToString:NSAccessibilityBlockquoteSameLevelSearchKey]) {
     // TODO(dmazzoni): implement the "same level" part.
     return ui::AccessibilityBlockquotePredicate;
-  } else if ([searchKey isEqualToString:@"AXBlockquoteSearchKey"]) {
+  } else if ([searchKey isEqualToString:NSAccessibilityBlockquoteSearchKey]) {
     return ui::AccessibilityBlockquotePredicate;
-  } else if ([searchKey isEqualToString:@"AXBoldFontSearchKey"]) {
+  } else if ([searchKey isEqualToString:NSAccessibilityBoldFontSearchKey]) {
     return ui::AccessibilityTextStyleBoldPredicate;
-  } else if ([searchKey isEqualToString:@"AXButtonSearchKey"]) {
+  } else if ([searchKey isEqualToString:NSAccessibilityButtonSearchKey]) {
     return ui::AccessibilityButtonPredicate;
-  } else if ([searchKey isEqualToString:@"AXCheckBoxSearchKey"]) {
+  } else if ([searchKey isEqualToString:NSAccessibilityCheckBoxSearchKey]) {
     return ui::AccessibilityCheckboxPredicate;
-  } else if ([searchKey isEqualToString:@"AXControlSearchKey"]) {
+  } else if ([searchKey isEqualToString:NSAccessibilityControlSearchKey]) {
     return ui::AccessibilityControlPredicate;
-  } else if ([searchKey isEqualToString:@"AXDifferentTypeSearchKey"]) {
+  } else if ([searchKey
+                 isEqualToString:NSAccessibilityDifferentTypeSearchKey]) {
     return [](BrowserAccessibility* start, BrowserAccessibility* current) {
       return current->GetRole() != start->GetRole();
     };
-  } else if ([searchKey isEqualToString:@"AXFontChangeSearchKey"]) {
+  } else if ([searchKey isEqualToString:NSAccessibilityFontChangeSearchKey]) {
     // TODO(dmazzoni): implement this.
     return nullptr;
-  } else if ([searchKey isEqualToString:@"AXFontColorChangeSearchKey"]) {
+  } else if ([searchKey
+                 isEqualToString:NSAccessibilityFontColorChangeSearchKey]) {
     // TODO(dmazzoni): implement this.
     return nullptr;
-  } else if ([searchKey isEqualToString:@"AXFrameSearchKey"]) {
+  } else if ([searchKey isEqualToString:NSAccessibilityFrameSearchKey]) {
     return ui::AccessibilityFramePredicate;
-  } else if ([searchKey isEqualToString:@"AXGraphicSearchKey"]) {
+  } else if ([searchKey isEqualToString:NSAccessibilityGraphicSearchKey]) {
     return ui::AccessibilityGraphicPredicate;
-  } else if ([searchKey isEqualToString:@"AXHeadingLevel1SearchKey"]) {
+  } else if ([searchKey
+                 isEqualToString:NSAccessibilityHeadingLevel1SearchKey]) {
     return ui::AccessibilityH1Predicate;
-  } else if ([searchKey isEqualToString:@"AXHeadingLevel2SearchKey"]) {
+  } else if ([searchKey
+                 isEqualToString:NSAccessibilityHeadingLevel2SearchKey]) {
     return ui::AccessibilityH2Predicate;
-  } else if ([searchKey isEqualToString:@"AXHeadingLevel3SearchKey"]) {
+  } else if ([searchKey
+                 isEqualToString:NSAccessibilityHeadingLevel3SearchKey]) {
     return ui::AccessibilityH3Predicate;
-  } else if ([searchKey isEqualToString:@"AXHeadingLevel4SearchKey"]) {
+  } else if ([searchKey
+                 isEqualToString:NSAccessibilityHeadingLevel4SearchKey]) {
     return ui::AccessibilityH4Predicate;
-  } else if ([searchKey isEqualToString:@"AXHeadingLevel5SearchKey"]) {
+  } else if ([searchKey
+                 isEqualToString:NSAccessibilityHeadingLevel5SearchKey]) {
     return ui::AccessibilityH5Predicate;
-  } else if ([searchKey isEqualToString:@"AXHeadingLevel6SearchKey"]) {
+  } else if ([searchKey
+                 isEqualToString:NSAccessibilityHeadingLevel6SearchKey]) {
     return ui::AccessibilityH6Predicate;
-  } else if ([searchKey isEqualToString:@"AXHeadingSameLevelSearchKey"]) {
+  } else if ([searchKey
+                 isEqualToString:NSAccessibilityHeadingSameLevelSearchKey]) {
     return ui::AccessibilityHeadingSameLevelPredicate;
-  } else if ([searchKey isEqualToString:@"AXHeadingSearchKey"]) {
+  } else if ([searchKey isEqualToString:NSAccessibilityHeadingSearchKey]) {
     return ui::AccessibilityHeadingPredicate;
   } else if ([searchKey isEqualToString:@"AXHighlightedSearchKey"]) {
     // TODO(dmazzoni): implement this.
     return nullptr;
-  } else if ([searchKey isEqualToString:@"AXItalicFontSearchKey"]) {
+  } else if ([searchKey isEqualToString:NSAccessibilityItalicFontSearchKey]) {
     return ui::AccessibilityTextStyleItalicPredicate;
-  } else if ([searchKey isEqualToString:@"AXLandmarkSearchKey"]) {
+  } else if ([searchKey isEqualToString:NSAccessibilityLandmarkSearchKey]) {
     return ui::AccessibilityLandmarkPredicate;
-  } else if ([searchKey isEqualToString:@"AXLinkSearchKey"]) {
+  } else if ([searchKey isEqualToString:NSAccessibilityLinkSearchKey]) {
     return ui::AccessibilityLinkPredicate;
-  } else if ([searchKey isEqualToString:@"AXListSearchKey"]) {
+  } else if ([searchKey isEqualToString:NSAccessibilityListSearchKey]) {
     return ui::AccessibilityListPredicate;
-  } else if ([searchKey isEqualToString:@"AXLiveRegionSearchKey"]) {
+  } else if ([searchKey isEqualToString:NSAccessibilityLiveRegionSearchKey]) {
     return ui::AccessibilityLiveRegionPredicate;
-  } else if ([searchKey isEqualToString:@"AXMisspelledWordSearchKey"]) {
+  } else if ([searchKey
+                 isEqualToString:NSAccessibilityMisspelledWordSearchKey]) {
     // TODO(dmazzoni): implement this.
     return nullptr;
-  } else if ([searchKey isEqualToString:@"AXOutlineSearchKey"]) {
+  } else if ([searchKey isEqualToString:NSAccessibilityOutlineSearchKey]) {
     return ui::AccessibilityTreePredicate;
-  } else if ([searchKey isEqualToString:@"AXPlainTextSearchKey"]) {
+  } else if ([searchKey isEqualToString:NSAccessibilityPlainTextSearchKey]) {
     // TODO(dmazzoni): implement this.
     return nullptr;
-  } else if ([searchKey isEqualToString:@"AXRadioGroupSearchKey"]) {
+  } else if ([searchKey isEqualToString:NSAccessibilityRadioGroupSearchKey]) {
     return ui::AccessibilityRadioGroupPredicate;
-  } else if ([searchKey isEqualToString:@"AXSameTypeSearchKey"]) {
+  } else if ([searchKey isEqualToString:NSAccessibilitySameTypeSearchKey]) {
     return [](BrowserAccessibility* start, BrowserAccessibility* current) {
       return current->GetRole() == start->GetRole();
     };
-  } else if ([searchKey isEqualToString:@"AXStaticTextSearchKey"]) {
+  } else if ([searchKey isEqualToString:NSAccessibilityStaticTextSearchKey]) {
     return [](BrowserAccessibility* start, BrowserAccessibility* current) {
       return current->IsText();
     };
-  } else if ([searchKey isEqualToString:@"AXStyleChangeSearchKey"]) {
+  } else if ([searchKey isEqualToString:NSAccessibilityStyleChangeSearchKey]) {
     // TODO(dmazzoni): implement this.
     return nullptr;
-  } else if ([searchKey isEqualToString:@"AXTableSameLevelSearchKey"]) {
+  } else if ([searchKey
+                 isEqualToString:NSAccessibilityTableSameLevelSearchKey]) {
     // TODO(dmazzoni): implement the "same level" part.
     return ui::AccessibilityTablePredicate;
-  } else if ([searchKey isEqualToString:@"AXTableSearchKey"]) {
+  } else if ([searchKey isEqualToString:NSAccessibilityTableSearchKey]) {
     return ui::AccessibilityTablePredicate;
-  } else if ([searchKey isEqualToString:@"AXTextFieldSearchKey"]) {
+  } else if ([searchKey isEqualToString:NSAccessibilityTextFieldSearchKey]) {
     return ui::AccessibilityTextfieldPredicate;
-  } else if ([searchKey isEqualToString:@"AXUnderlineSearchKey"]) {
+  } else if ([searchKey isEqualToString:NSAccessibilityUnderlineSearchKey]) {
     return ui::AccessibilityTextStyleUnderlinePredicate;
-  } else if ([searchKey isEqualToString:@"AXUnvisitedLinkSearchKey"]) {
+  } else if ([searchKey
+                 isEqualToString:NSAccessibilityUnvisitedLinkSearchKey]) {
     return ui::AccessibilityUnvisitedLinkPredicate;
-  } else if ([searchKey isEqualToString:@"AXVisitedLinkSearchKey"]) {
+  } else if ([searchKey isEqualToString:NSAccessibilityVisitedLinkSearchKey]) {
     return ui::AccessibilityVisitedLinkPredicate;
   }
 
@@ -246,48 +300,55 @@ AccessibilityMatchPredicate PredicateForSearchKey(NSString* searchKey) {
 // AXUIElementsForSearchPredicate. Return true on success.
 bool InitializeAccessibilityTreeSearch(OneShotAccessibilityTreeSearch* search,
                                        id parameter) {
-  if (![parameter isKindOfClass:[NSDictionary class]])
+  NSDictionary* dictionary = ObjCCast<NSDictionary>(parameter);
+  if (!dictionary) {
     return false;
-  NSDictionary* dictionary = parameter;
+  }
 
-  id startElementParameter = [dictionary objectForKey:@"AXStartElement"];
-  if ([startElementParameter isKindOfClass:[BrowserAccessibilityCocoa class]]) {
-    BrowserAccessibilityCocoa* startNodeCocoa =
-        (BrowserAccessibilityCocoa*)startElementParameter;
-    search->SetStartNode([startNodeCocoa owner]);
+  BrowserAccessibilityCocoa* startElementParameter =
+      ObjCCast<BrowserAccessibilityCocoa>(
+          dictionary[NSAccessibilitySearchCurrentElementKey]);
+  if (startElementParameter) {
+    search->SetStartNode([startElementParameter owner]);
   }
 
   bool immediateDescendantsOnly = false;
-  NSNumber* immediateDescendantsOnlyParameter =
-      [dictionary objectForKey:@"AXImmediateDescendantsOnly"];
-  if ([immediateDescendantsOnlyParameter isKindOfClass:[NSNumber class]])
-    immediateDescendantsOnly = [immediateDescendantsOnlyParameter boolValue];
+  if (NSNumber* immediateDescendantsOnlyParameter =
+          ObjCCast<NSNumber>(dictionary[@"AXImmediateDescendantsOnly"])) {
+    immediateDescendantsOnly = immediateDescendantsOnlyParameter.boolValue;
+  }
 
   bool onscreenOnly = false;
   // AXVisibleOnly actually means onscreen objects only -- nothing scrolled off.
-  NSNumber* onscreenOnlyParameter = [dictionary objectForKey:@"AXVisibleOnly"];
-  if ([onscreenOnlyParameter isKindOfClass:[NSNumber class]])
-    onscreenOnly = [onscreenOnlyParameter boolValue];
+  if (NSNumber* onscreenOnlyParameter =
+          ObjCCast<NSNumber>(dictionary[@"AXVisibleOnly"])) {
+    onscreenOnly = onscreenOnlyParameter.boolValue;
+  }
 
   ui::OneShotAccessibilityTreeSearch::Direction direction =
       ui::OneShotAccessibilityTreeSearch::FORWARDS;
-  NSString* directionParameter = [dictionary objectForKey:@"AXDirection"];
-  if ([directionParameter isKindOfClass:[NSString class]]) {
-    if ([directionParameter isEqualToString:@"AXDirectionNext"])
+  if (NSString* directionParameter =
+          ObjCCast<NSString>(dictionary[NSAccessibilitySearchDirectionKey])) {
+    if ([directionParameter
+            isEqualToString:NSAccessibilitySearchDirectionNext]) {
       direction = ui::OneShotAccessibilityTreeSearch::FORWARDS;
-    else if ([directionParameter isEqualToString:@"AXDirectionPrevious"])
+    } else if ([directionParameter
+                   isEqualToString:NSAccessibilitySearchDirectionPrevious]) {
       direction = ui::OneShotAccessibilityTreeSearch::BACKWARDS;
+    }
   }
 
   int resultsLimit = kAXResultsLimitNoLimit;
-  NSNumber* resultsLimitParameter = [dictionary objectForKey:@"AXResultsLimit"];
-  if ([resultsLimitParameter isKindOfClass:[NSNumber class]])
-    resultsLimit = [resultsLimitParameter intValue];
+  if (NSNumber* resultsLimitParameter = ObjCCast<NSNumber>(
+          dictionary[NSAccessibilitySearchResultsLimitKey])) {
+    resultsLimit = resultsLimitParameter.intValue;
+  }
 
   std::string searchText;
-  NSString* searchTextParameter = [dictionary objectForKey:@"AXSearchText"];
-  if ([searchTextParameter isKindOfClass:[NSString class]])
+  if (NSString* searchTextParameter =
+          ObjCCast<NSString>(dictionary[NSAccessibilitySearchTextKey])) {
     searchText = base::SysNSStringToUTF8(searchTextParameter);
+  }
 
   search->SetDirection(direction);
   search->SetImmediateDescendantsOnly(immediateDescendantsOnly);
@@ -297,24 +358,25 @@ bool InitializeAccessibilityTreeSearch(OneShotAccessibilityTreeSearch* search,
   // Mac uses resultsLimit == -1 for unlimited, that that's
   // the default for OneShotAccessibilityTreeSearch already.
   // Only set the results limit if it's nonnegative.
-  if (resultsLimit >= 0)
+  if (resultsLimit >= 0) {
     search->SetResultLimit(resultsLimit);
+  }
 
-  id searchKey = [dictionary objectForKey:@"AXSearchKey"];
-  if ([searchKey isKindOfClass:[NSString class]]) {
+  id searchKey = [dictionary objectForKey:NSAccessibilitySearchIdentifiersKey];
+  if (NSString* searchKeyString = ObjCCast<NSString>(searchKey)) {
     AccessibilityMatchPredicate predicate =
-        PredicateForSearchKey((NSString*)searchKey);
-    if (predicate)
+        PredicateForSearchKey(searchKeyString);
+    if (predicate) {
       search->AddPredicate(predicate);
-  } else if ([searchKey isKindOfClass:[NSArray class]]) {
-    size_t searchKeyCount = static_cast<size_t>([searchKey count]);
-    for (size_t i = 0; i < searchKeyCount; ++i) {
-      id key = [searchKey objectAtIndex:i];
-      if ([key isKindOfClass:[NSString class]]) {
+    }
+  } else if (NSArray* searchKeyArray = ObjCCast<NSArray>(searchKey)) {
+    for (id searchItem in searchKeyArray) {
+      if (NSString* searchItemString = ObjCCast<NSString>(searchItem)) {
         AccessibilityMatchPredicate predicate =
-            PredicateForSearchKey((NSString*)key);
-        if (predicate)
+            PredicateForSearchKey(searchItemString);
+        if (predicate) {
           search->AddPredicate(predicate);
+        }
       }
     }
   }
@@ -322,31 +384,32 @@ bool InitializeAccessibilityTreeSearch(OneShotAccessibilityTreeSearch* search,
   return true;
 }
 
-bool IsSelectedStateRelevant(BrowserAccessibility* item) {
-  if (!item->HasBoolAttribute(ax::mojom::BoolAttribute::kSelected))
-    return false;  // Does not have selected state -> not relevant.
+// Tri-state value stored in BrowserAccessibilityCocoa's `emptyGroupCache`
+// bitfield (2 bits). Keeps the predicate's per-node result memoized across
+// repeated -subrole queries from VoiceOver's hit-test and linear-navigation
+// passes; cleared by -childrenChanged (structural) and
+// -invalidateEmptyGroupCacheUpwards (attribute) along the parent chain.
+//
+// DO NOT add new enumerators without updating the static_assert below and
+// BrowserAccessibilityCocoaBitfields::emptyGroupCache width.
+enum EmptyGroupCache : uint8_t {
+  kEmptyGroupCacheUnknown = 0,
+  kEmptyGroupCacheEmpty = 1,
+  kEmptyGroupCacheNonEmpty = 2,
+};
+static_assert(kEmptyGroupCacheNonEmpty < (1u << 2),
+              "EmptyGroupCache enumerators must fit in the 2-bit "
+              "emptyGroupCache field in BrowserAccessibilityCocoaBitfields.");
 
-  BrowserAccessibility* container = item->PlatformGetSelectionContainer();
-  if (!container)
-    return false;  // No container -> not relevant.
-
-  if (container->HasState(ax::mojom::State::kMultiselectable))
-    return true;  // In a multiselectable -> is relevant.
-
-  // Single selection AND not selected - > is relevant.
-  // Single selection containers can explicitly set the focused item as not
-  // selected, for example via aria-selectable="false". It's useful for the user
-  // to know that it's not selected in this case.
-  // Only do this for the focused item -- that is the only item where explicitly
-  // setting the item to unselected is relevant, as the focused item is the only
-  // item that could have been selected anyway.
-  // Therefore, if the user navigates to other items by detaching accessibility
-  // focus from the input focus via VO+Shift+F3, those items will not be
-  // redundantly reported as not selected.
-  return item->manager()->GetFocus() == item &&
-         !item->GetBoolAttribute(ax::mojom::BoolAttribute::kSelected);
-}
-
+// 1-byte bitfield bundle (1+2+5). Used as the @implementation ivar so layout
+// is defined once; static_assert below locks the size.
+struct BrowserAccessibilityCocoaBitfields {
+  uint8_t gettingChildren : 1;
+  uint8_t emptyGroupCache : 2;
+  uint8_t reserved : 5;
+};
+static_assert(sizeof(BrowserAccessibilityCocoaBitfields) == 1,
+              "BrowserAccessibilityCocoaBitfields must pack into one byte.");
 }  // namespace
 
 namespace ui {
@@ -363,18 +426,133 @@ AXTextEdit::~AXTextEdit() = default;
 
 }  // namespace ui
 
-bool ui::IsNSRange(id value) {
-  return [value isKindOfClass:[NSValue class]] &&
-         0 == UNSAFE_TODO(strcmp([value objCType], @encode(NSRange)));
+// Per-node half of WebKit's `AXCoreObject::isEmptyGroup()` parity (the group
+// role and subtree-walk halves live in -subrole / -isEmptyGroupSubtree):
+// https://github.com/WebKit/WebKit/blob/98a71680bf36199e257bd8e195b4205c3fcd5fe9/Source/WebCore/accessibility/cocoa/AXCoreObjectCocoa.mm#L474
+//
+// WebKit evaluates emptiness on an already-pruned tree; Blink keeps the
+// layout-only wrappers, so child-count accessors can't tell "has child nodes"
+// from "has announceable content". We close that gap by having
+// -isEmptyGroupSubtree walk every descendant, with this returning whether a
+// single node is content-bearing (WebKit's "unignored child" /
+// "renderWidgetChildren" notion). kChildTreeId covers all embedded-content
+// hosts (iframe / plugin / PDF / OOPIF), matching WebKit's isRemoteFrame()
+// early-out.
+//
+// This is the per-DESCENDANT test. The group whose subrole is being computed
+// does NOT run it on itself (WebKit's isEmptyGroup() ignores the group's own
+// name etc.); see -isEmptyGroupSubtree.
+bool ui::HasNonEmptyGroupSemantics(const ui::AXNodeData& data) {
+  // `aria-label=""` is intentionally NOT a signal: per accname-1.2 it produces
+  // an empty accessible name, and WebKit consults no name signal at all here.
+  if (!data.GetStringAttribute(ax::mojom::StringAttribute::kName).empty()) {
+    return true;
+  }
+  if (!data.GetStringAttribute(ax::mojom::StringAttribute::kValue).empty()) {
+    return true;
+  }
+  if (!data.GetStringAttribute(ax::mojom::StringAttribute::kDescription)
+           .empty()) {
+    return true;
+  }
+  // Embedded content (iframe, plugin, PDF) hangs off kChildTreeId. Such a host
+  // is announceable even when its local subtree looks empty in this process.
+  if (data.HasStringAttribute(ax::mojom::StringAttribute::kChildTreeId)) {
+    return true;
+  }
+  // Range roles expose value via kValueForRange, not the string kValue
+  // attribute checked above. This is the meaningful signal for non-focusable
+  // range roles (meter, progress); focusable ones (slider, scrollbar,
+  // spinbutton) are also caught by the kFocusable check below.
+  if (data.IsRangeValueSupported()) {
+    return true;
+  }
+  // IsClickable() already folds in kDefaultActionVerb and the role, so this one
+  // call covers both the click-handler and role-driven clickable axes.
+  if (data.IsClickable() || data.HasState(ax::mojom::State::kFocusable)) {
+    return true;
+  }
+  return false;
 }
 
+namespace {
+
+bool UsesShowMenuForDefaultAction(const ui::BrowserAccessibility& node) {
+  // TODO(accessibility): Add a primary-menu action so macOS pop-up buttons and
+  // select comboboxes can serialize AXShowMenu directly.
+  return !node.manager()->IsWebContentSource() && node.HasDefaultAction() &&
+         !node.HasAction(ax::mojom::Action::kShowContextMenu) &&
+         (node.GetRole() == ax::mojom::Role::kPopUpButton ||
+          node.GetRole() == ax::mojom::Role::kComboBoxSelect);
+}
+
+bool SupportsShowMenuAction(const ui::BrowserAccessibility& node) {
+  return node.manager()->IsWebContentSource() ||
+         node.HasAction(ax::mojom::Action::kShowContextMenu) ||
+         UsesShowMenuForDefaultAction(node);
+}
+
+void PerformShowMenuAction(ui::BrowserAccessibility& node) {
+  if (UsesShowMenuForDefaultAction(node)) {
+    node.manager()->DoDefaultAction(node);
+  } else {
+    node.manager()->ShowContextMenu(node);
+  }
+}
+
+// Returns true if `node` is a spin button that's part of a date or
+// date/time control, e.g. the month, day, or year field of an
+// <input type=date> or <input type=datetime-local>.
+bool IsDateOrDateTimeSpinButton(const ui::BrowserAccessibility& node) {
+  if (node.GetRole() != ax::mojom::Role::kSpinButton) {
+    return false;
+  }
+  for (ui::BrowserAccessibility* ancestor = node.PlatformGetParent(); ancestor;
+       ancestor = ancestor->PlatformGetParent()) {
+    if (ancestor->GetRole() == ax::mojom::Role::kDate ||
+        ancestor->GetRole() == ax::mojom::Role::kInputTime ||
+        ancestor->GetRole() == ax::mojom::Role::kDateTime) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+namespace ui {
+void EnableAXCustomActionNamesForTestingProjection() {
+  g_enable_ax_custom_action_names_for_testing_projection = true;
+}
+
+bool IsAXCustomActionNamesForTestingProjectionEnabled() {
+  return g_enable_ax_custom_action_names_for_testing_projection;
+}
+}  // namespace ui
+
+@interface BrowserAccessibilityCocoa ()
+- (NSArray<NSString*>*)customActionNamesForTesting;
+@end
+
+@interface BrowserAccessibilityCocoa (Private)
+- (BOOL)resolveEmptyGroupSubtree;
+- (BOOL)resolveChildrenEmptyGroupSubtrees:(NSArray*)children;
+@end
+
 @implementation BrowserAccessibilityCocoa {
-  // Dangling pointer https://crbug.com/1475830.
+  // Dangling pointer https://crbug.com/40928052.
   raw_ptr<ui::BrowserAccessibility, DanglingUntriaged> _owner;
+
+  // The global unique ID of the `_owner`. Cached because this value might be
+  // needed for comparisons/hashing after the owner value is reset.
+  ui::AXPlatformNodeId _uniqueId;
+
   // An array of children of this object. Cached to avoid re-computing.
   NSMutableArray* __strong _children;
-  // Whether _children is currently being computed.
-  bool _gettingChildren;
+
+  // 1-byte bitfield bundle. Main thread only (AppKit / NSAccessibility).
+  BrowserAccessibilityCocoaBitfields _bitfields;
+
   // Stores the previous value of an edit field.
   std::u16string _oldValue;
 }
@@ -384,12 +562,13 @@ bool ui::IsNSRange(id value) {
     NSAccessibilityColumnsAttribute : @"columns",
     NSAccessibilityColumnIndexRangeAttribute : @"columnIndexRange",
     NSAccessibilityContentsAttribute : @"contents",
+    kAXCustomActionNamesForTestingAttribute : @"customActionNamesForTesting",
     NSAccessibilityDisclosingAttribute : @"disclosing",
     NSAccessibilityDisclosedByRowAttribute : @"disclosedByRow",
     NSAccessibilityDisclosureLevelAttribute : @"disclosureLevel",
     NSAccessibilityDisclosedRowsAttribute : @"disclosedRows",
     NSAccessibilityEnabledAttribute : @"enabled",
-    NSAccessibilityEndTextMarkerAttribute : @"endTextMarker",
+    CFToNSPtrCast(kAXEndTextMarkerAttribute) : @"endTextMarker",
     NSAccessibilityExpandedAttribute : @"expanded",
     NSAccessibilityHeaderAttribute : @"header",
     NSAccessibilityIndexAttribute : @"index",
@@ -405,16 +584,17 @@ bool ui::IsNSRange(id value) {
     NSAccessibilityRowsAttribute : @"accessibilityRows",
     // TODO(aboxhall): expose
     // NSAccessibilityServesAsTitleForUIElementsAttribute
-    NSAccessibilityStartTextMarkerAttribute : @"startTextMarker",
+    CFToNSPtrCast(kAXStartTextMarkerAttribute) : @"startTextMarker",
     NSAccessibilitySelectedChildrenAttribute : @"selectedChildren",
-    NSAccessibilitySelectedTextMarkerRangeAttribute :
+    CFToNSPtrCast(kAXSelectedTextMarkerRangeAttribute) :
         @"selectedTextMarkerRange",
     NSAccessibilitySortDirectionAttribute : @"sortDirection",
     NSAccessibilitySubroleAttribute : @"subrole",
     NSAccessibilityTabsAttribute : @"tabs",
     NSAccessibilityTopLevelUIElementAttribute : @"window",
     NSAccessibilityValueAttribute : @"value",
-    NSAccessibilityValueAutofillAvailableAttribute : @"valueAutofillAvailable",
+    CFToNSPtrCast(kAXValueAutofillAvailableAttribute) :
+        @"valueAutofillAvailable",
     // Not currently supported by Chrome -- information not stored:
     // NSAccessibilityValueAutofilledAttribute: @"valueAutofilled",
     // Not currently supported by Chrome -- mismatch of types supported:
@@ -432,7 +612,9 @@ bool ui::IsNSRange(id value) {
               withPlatformNode:(ui::AXPlatformNodeMac*)platform_node {
   if ((self = [super initWithNode:platform_node])) {
     _owner = accessibility;
-    _gettingChildren = false;
+    _uniqueId = static_cast<ui::AXPlatformNodeDelegate*>(_owner)->GetUniqueId();
+    _bitfields.gettingChildren = 0;
+    _bitfields.emptyGroupCache = kEmptyGroupCacheUnknown;
   }
   return self;
 }
@@ -463,7 +645,7 @@ bool ui::IsNSRange(id value) {
   // wrappers.
   BrowserAccessibility* browserAccessibility =
       static_cast<BrowserAccessibility*>([self nodeDelegate]);
-  const std::vector<int32_t>& indirectChildIds = _owner->GetIntListAttribute(
+  base::span<const int32_t> indirectChildIds = _owner->GetIntListAttribute(
       ax::mojom::IntListAttribute::kIndirectChildIds);
 
   if (_children) {
@@ -495,15 +677,19 @@ bool ui::IsNSRange(id value) {
   }
 
   if (!_children) {
-    base::AutoReset<bool> set_getting_children(&_gettingChildren, true);
+    // `gettingChildren` lives in a bitfield; taking its address is ill-formed,
+    // so use absl::Cleanup instead of base::AutoReset.
+    _bitfields.gettingChildren = 1;
+    absl::Cleanup resetGettingChildren = [self] {
+      self->_bitfields.gettingChildren = 0;
+    };
     // PlatformChildCount adds extra mac nodes if the node requires them.
     uint32_t childCount = _owner->PlatformChildCount();
     _children = [[NSMutableArray alloc] initWithCapacity:childCount];
     for (auto it = _owner->PlatformChildrenBegin();
          it != _owner->PlatformChildrenEnd(); ++it) {
-      AXPlatformNodeCocoa* cocoa_child =
-          base::apple::ObjCCastStrict<AXPlatformNodeCocoa>(
-              it->GetNativeViewAccessible().Get());
+      AXPlatformNodeCocoa* cocoa_child = ObjCCastStrict<AXPlatformNodeCocoa>(
+          it->GetNativeViewAccessible().Get());
       if (![cocoa_child instanceActive]) {
         // TODO(crbug.com/425758499): change to CHECK once root cause addressed.
         DCHECK(false) << "Tried to add destroyed child, parent = "
@@ -529,9 +715,8 @@ bool ui::IsNSRange(id value) {
                       << _owner->ToString();
         continue;
       }
-      AXPlatformNodeCocoa* cocoa_child =
-          base::apple::ObjCCastStrict<AXPlatformNodeCocoa>(
-              child->GetNativeViewAccessible().Get());
+      AXPlatformNodeCocoa* cocoa_child = ObjCCastStrict<AXPlatformNodeCocoa>(
+          child->GetNativeViewAccessible().Get());
       if (![cocoa_child instanceActive]) {
         // TODO(crbug.com/425758499): change to CHECK once root cause addressed.
         DCHECK(false) << "Tried to add destroyed indirect child, parent = "
@@ -553,18 +738,145 @@ bool ui::IsNSRange(id value) {
 - (void)childrenChanged {
   // This function may be called in the middle of -accessibilityChildren if
   // this node adds extra mac nodes while its children are being requested. If
-  // _gettingChildren is true, we don't need to do anything here.
-  if (![self instanceActive] || _gettingChildren) {
+  if (![self instanceActive] || _bitfields.gettingChildren) {
     return;
   }
   _children = nil;
+  // Structural change: the AXEmptyGroup result for this node depends on its
+  // descendants, so drop the memoized verdict here and walk to the root.
+  _bitfields.emptyGroupCache = kEmptyGroupCacheUnknown;
   BrowserAccessibility* parent = _owner->PlatformGetParent();
   if (parent) {
     BrowserAccessibilityCocoa* parentCocoa =
-        base::apple::ObjCCastStrict<BrowserAccessibilityCocoa>(
+        ObjCCastStrict<BrowserAccessibilityCocoa>(
             parent->GetNativeViewAccessible().Get());
     [parentCocoa childrenChanged];
   }
+}
+
+- (void)invalidateEmptyGroupCacheUpwards {
+  // Own-data signal changed on a descendant: drop cache here and walk to the
+  // root. Siblings keep their caches (O(depth), not O(tree size)).
+  if (![self instanceActive]) {
+    return;
+  }
+  _bitfields.emptyGroupCache = kEmptyGroupCacheUnknown;
+  BrowserAccessibility* parent = _owner->PlatformGetParent();
+  if (parent) {
+    BrowserAccessibilityCocoa* parentCocoa =
+        ObjCCastStrict<BrowserAccessibilityCocoa>(
+            parent->GetNativeViewAccessible().Get());
+    [parentCocoa invalidateEmptyGroupCacheUpwards];
+  }
+}
+
+// AXEmptyGroup root predicate. Largely WebKit `isEmptyGroup()` parity: the
+// group does NOT count its own name/description (a label on empty content is a
+// dead-end; this is why a named-but-childless group still flattens). It is
+// empty unless it has an announceable descendant or carries its OWN importance:
+//   - an embedded child tree (kChildTreeId == WebKit renderWidgetChildren),
+//   - it is focusable (a tab stop; skipping it in linear nav while it stays a
+//     tab stop is inconsistent), or
+//   - it is a live region (alert / status / log), which must not be hidden from
+//     linear navigation.
+// Descendants use the full per-node predicate (-resolveEmptyGroupSubtree),
+// which is how named / text leaves stay reachable.
+- (BOOL)isEmptyGroupSubtree {
+  base::ElapsedTimer timer;
+  absl::Cleanup record_latency = [&] {
+    base::UmaHistogramMicrosecondsTimes(
+        "Accessibility.AXEmptyGroupSubrolePredicate.Latency", timer.Elapsed());
+  };
+  if (!_owner) {
+    return YES;
+  }
+  // Own-node importance: never an empty wrapper regardless of descendants.
+  // Checked before the cache fast-path because that cache is keyed on
+  // -resolveEmptyGroupSubtree, which does not consult the live-region role.
+  const ui::AXNodeData& data = _owner->GetData();
+  if (data.HasState(ax::mojom::State::kFocusable) ||
+      data.HasStringAttribute(ax::mojom::StringAttribute::kChildTreeId) ||
+      ui::IsLiveRegion(data.role)) {
+    return NO;
+  }
+  // Fast path: a cached descendant "empty" implies root-empty too (the root
+  // additionally ignores the node's own name/description). "non-empty" is not
+  // conclusive here -- it may be only the node's own name -- so fall through.
+  if (_bitfields.emptyGroupCache == kEmptyGroupCacheEmpty) {
+    return YES;
+  }
+  // Empty iff no child subtree carries announceable content.
+  NSArray* children = [self accessibilityChildren];
+  if (!children) {
+    // nil only for an inactive wrapper; can't evaluate, so don't claim empty.
+    return NO;
+  }
+  return [self resolveChildrenEmptyGroupSubtrees:children];
+}
+
+// Descendant verdict: returns whether this node's subtree carries no
+// announceable content AND memoizes the result in _bitfields.emptyGroupCache
+// (hence the verb name -- this mutates cache state, unlike the read-only root
+// query -isEmptyGroupSubtree).
+- (BOOL)resolveEmptyGroupSubtree {
+  if (!_owner) {
+    return YES;
+  }
+  if (_bitfields.emptyGroupCache == kEmptyGroupCacheEmpty) {
+    return YES;
+  }
+  if (_bitfields.emptyGroupCache == kEmptyGroupCacheNonEmpty) {
+    return NO;
+  }
+
+  // Unlike the root, a descendant DOES count its own announceable signals: that
+  // is how a named / text leaf keeps itself (and its ancestors) reachable.
+  if (ui::HasNonEmptyGroupSemantics(_owner->GetData())) {
+    _bitfields.emptyGroupCache = kEmptyGroupCacheNonEmpty;
+    return NO;
+  }
+
+  // Use the same child list as VoiceOver and dump tests
+  // (-accessibilityChildren), not PlatformGetChild alone. Table header
+  // containers and similar Mac-only wrappers expose cells via
+  // indirect_child_ids with zero platform children.
+  NSArray* children = [self accessibilityChildren];
+  if (!children) {
+    // -accessibilityChildren only returns nil for an inactive wrapper; a live
+    // group with no children yields an empty array, not nil. We can't evaluate
+    // the subtree, so report non-empty (avoid hiding content) and do NOT cache
+    // the verdict, so a later active query re-evaluates.
+    return NO;
+  }
+
+  BOOL empty = [self resolveChildrenEmptyGroupSubtrees:children];
+  _bitfields.emptyGroupCache =
+      empty ? kEmptyGroupCacheEmpty : kEmptyGroupCacheNonEmpty;
+  return empty;
+}
+
+// Child-walk shared by -isEmptyGroupSubtree (root) and
+// -resolveEmptyGroupSubtree (descendant). Resolves (and memoizes) each child's
+// subtree and returns YES iff every child resolves to an empty group.
+// `children` must be non-nil. A child that is not a BrowserAccessibilityCocoa
+// can't be evaluated and is treated as non-empty -- never hide content behind
+// AXEmptyGroup.
+- (BOOL)resolveChildrenEmptyGroupSubtrees:(NSArray*)children {
+  for (id childObj in children) {
+    BrowserAccessibilityCocoa* childCocoa =
+        ObjCCast<BrowserAccessibilityCocoa>(childObj);
+    if (!childCocoa) {
+      return NO;
+    }
+    if (![childCocoa resolveEmptyGroupSubtree]) {
+      return NO;
+    }
+  }
+  return YES;
+}
+
+- (NSUInteger)emptyGroupCacheValueForTesting {
+  return _bitfields.emptyGroupCache;
 }
 
 - (NSValue*)columnIndexRange {
@@ -572,8 +884,8 @@ bool ui::IsNSRange(id value) {
   if (![self instanceActive])
     return nil;
 
-  std::optional<int> column = _owner->node()->GetTableCellColIndex();
-  std::optional<int> colspan = _owner->node()->GetTableCellColSpan();
+  std::optional<int> column = _owner->node()->GetTableCellDomColIndex();
+  std::optional<int> colspan = _owner->node()->GetTableCellDomColSpan();
   if (column && colspan)
     return [NSValue valueWithRange:NSMakeRange(*column, *colspan)];
   return nil;
@@ -689,12 +1001,12 @@ bool ui::IsNSRange(id value) {
   if ([self internalRole] == ax::mojom::Role::kTreeItem) {
     return [self treeItemRowIndex];
   } else if ([self internalRole] == ax::mojom::Role::kColumn) {
-    DCHECK(_owner->node());
+    CHECK(_owner->node(), base::NotFatalUntil::M163);
     std::optional<int> col_index = *_owner->node()->GetTableColColIndex();
     if (col_index)
       return @(*col_index);
   } else if ([self internalRole] == ax::mojom::Role::kRow) {
-    DCHECK(_owner->node());
+    CHECK(_owner->node(), base::NotFatalUntil::M163);
     std::optional<int> row_index = _owner->node()->GetTableRowRowIndex();
     if (row_index)
       return @(*row_index);
@@ -707,8 +1019,10 @@ bool ui::IsNSRange(id value) {
   if (![self instanceActive])
     return nil;
 
-  DCHECK([self internalRole] == ax::mojom::Role::kTreeItem);
-  DCHECK([[self role] isEqualToString:NSAccessibilityRowRole]);
+  CHECK([self internalRole] == ax::mojom::Role::kTreeItem,
+        base::NotFatalUntil::M163);
+  CHECK([[self role] isEqualToString:NSAccessibilityRowRole],
+        base::NotFatalUntil::M163);
 
   // First find an ancestor that establishes this tree or treegrid. We
   // will search in this ancestor to calculate our row index.
@@ -721,7 +1035,7 @@ bool ui::IsNSRange(id value) {
     return nil;
 
   const BrowserAccessibilityCocoa* cocoaContainer =
-      base::apple::ObjCCastStrict<BrowserAccessibilityCocoa>(
+      ObjCCastStrict<BrowserAccessibilityCocoa>(
           container->GetNativeViewAccessible().Get());
   int currentIndex = 0;
   if ([cocoaContainer findRowIndex:self withCurrentIndex:&currentIndex]) {
@@ -736,7 +1050,8 @@ bool ui::IsNSRange(id value) {
   if (![self instanceActive])
     return false;
 
-  DCHECK([[toFind accessibilityRole] isEqualToString:NSAccessibilityRowRole]);
+  CHECK([[toFind accessibilityRole] isEqualToString:NSAccessibilityRowRole],
+        base::NotFatalUntil::M163);
   for (BrowserAccessibilityCocoa* childToCheck in
        [self accessibilityChildren]) {
     if ([toFind isEqual:childToCheck]) {
@@ -758,6 +1073,9 @@ bool ui::IsNSRange(id value) {
 
 // LINT.IfChange
 - (NSInteger)accessibilityInsertionPointLineNumber {
+  // TODO(crbug.com/548552911): In a textarea created using `contenteditable`,
+  // this algorithm returns the wrong value.
+
   if (![self instanceActive]) {
     return NSNotFound;
   }
@@ -776,10 +1094,10 @@ bool ui::IsNSRange(id value) {
   // replacement characters in the accessibility tree. Mac is not one of them.
   const AXPosition caretPosition = range.focus()->LowestCommonAncestorPosition(
       *_owner->CreateTextPositionAt(0), ax::mojom::MoveDirection::kForward);
-  DCHECK(!caretPosition->IsNullPosition())
+  CHECK(!caretPosition->IsNullPosition(), base::NotFatalUntil::M163)
       << "Calling HasVisibleCaretOrSelection() should have ensured that there "
          "is a valid selection focus inside the current object.";
-  const std::vector<int> lineStarts =
+  base::span<const int> lineStarts =
       _owner->GetIntListAttribute(ax::mojom::IntListAttribute::kLineStarts);
 
   // Find the text offset that starts the next line after the current caret
@@ -801,6 +1119,9 @@ bool ui::IsNSRange(id value) {
 
 // LINT.IfChange
 - (NSNumber*)AXInsertionPointLineNumber {
+  // TODO(crbug.com/548552911): In a textarea created using `contenteditable`,
+  // this algorithm returns the wrong value.
+
   if (![self instanceActive])
     return nil;
   if (!_owner->HasVisibleCaretOrSelection())
@@ -816,10 +1137,10 @@ bool ui::IsNSRange(id value) {
   // replacement characters in the accessibility tree. Mac is not one of them.
   const AXPosition caretPosition = range.focus()->LowestCommonAncestorPosition(
       *_owner->CreateTextPositionAt(0), ax::mojom::MoveDirection::kForward);
-  DCHECK(!caretPosition->IsNullPosition())
+  CHECK(!caretPosition->IsNullPosition(), base::NotFatalUntil::M163)
       << "Calling HasVisibleCaretOrSelection() should have ensured that there "
          "is a valid selection focus inside the current object.";
-  const std::vector<int> lineStarts =
+  base::span<const int> lineStarts =
       _owner->GetIntListAttribute(ax::mojom::IntListAttribute::kLineStarts);
 
   // Find the text offset that starts the next line after the current caret
@@ -842,7 +1163,7 @@ bool ui::IsNSRange(id value) {
   if (![self instanceActive])
     return nil;
   ui::AXNode* node = _owner->node();
-  DCHECK(node);
+  CHECK(node, base::NotFatalUntil::M163);
   return base::SysUTF8ToNSString(node->GetLanguage());
 }
 
@@ -940,8 +1261,12 @@ bool ui::IsNSRange(id value) {
   if (_owner->PlatformGetParent()) {
     id unignored_parent = NSAccessibilityUnignoredAncestor(
         _owner->PlatformGetParent()->GetNativeViewAccessible().Get());
-    DCHECK(unignored_parent);
+    CHECK(unignored_parent, base::NotFatalUntil::M163);
     return unignored_parent;
+  }
+
+  if (!_owner->manager()->IsRootFrameManager()) {
+    return nil;
   }
 
   if (!_owner->IsWebContent()) {
@@ -958,10 +1283,9 @@ bool ui::IsNSRange(id value) {
           ->ToBrowserAccessibilityManagerMac();
   if (!manager) {
     // TODO(accessibility) Determine why this is happening.
-    DCHECK(false);
+    CHECK(false, base::NotFatalUntil::M163);
     return nil;
   }
-  SANITIZER_CHECK(manager->GetParentView());
   return manager->GetParentView();
 }
 
@@ -1011,8 +1335,8 @@ bool ui::IsNSRange(id value) {
          base::IsUnicodeWhitespace(newValue[newValue.length() - j - 1])));
        ++j) {
   }
-  DCHECK_LE(i + j, oldValue.length());
-  DCHECK_LE(i + j, newValue.length());
+  CHECK_LE(i + j, oldValue.length(), base::NotFatalUntil::M163);
+  CHECK_LE(i + j, newValue.length(), base::NotFatalUntil::M163);
 
   std::u16string deletedText = oldValue.substr(i, oldValue.length() - i - j);
   std::u16string insertedText = newValue.substr(i, newValue.length() - i - j);
@@ -1082,13 +1406,7 @@ bool ui::IsNSRange(id value) {
     cocoa_role = NSAccessibilityGroupRole;
   } else if (_owner->IsRootWebAreaForPresentationalIframe()) {
     cocoa_role = NSAccessibilityGroupRole;
-  } else if (role == ax::mojom::Role::kListBoxOption && _owner->IsWebContent()) {
-    // Short term solution that allows children until Mac gets a more
-    // appropriate role for options than AXStaticText, which can result
-    // truncation or incorrect announcements of the option text when there are
-    // children. For now, only do this for web content, and not UI, where
-    // there are not interesting descendants of list box options.
-    cocoa_role = NSAccessibilityMenuItemRole;
+
   } else if (role == ax::mojom::Role::kMenu && ![self hasMenuItemDescendant]) {
     // A menu without menu item descendants should be exposed as a group rather
     // than a menu to avoid confusing assistive technologies. This ensures
@@ -1101,7 +1419,7 @@ bool ui::IsNSRange(id value) {
 
   TRACE_EVENT1("accessibility", "BrowserAccessibilityCocoa::role",
                "role=", base::SysNSStringToUTF8(cocoa_role));
-  DCHECK(cocoa_role != NSAccessibilityUnknownRole);
+  CHECK(cocoa_role != NSAccessibilityUnknownRole, base::NotFatalUntil::M163);
   return cocoa_role;
 }
 
@@ -1114,12 +1432,13 @@ bool ui::IsNSRange(id value) {
   }
 
   // Check direct children for menu items.
-  for (id child in [self accessibilityChildren]) {
-    if (![child isKindOfClass:[BrowserAccessibilityCocoa class]]) {
+  for (id child in self.accessibilityChildren) {
+    BrowserAccessibilityCocoa* childCocoa =
+        ObjCCast<BrowserAccessibilityCocoa>(child);
+    if (!childCocoa) {
       continue;
     }
 
-    BrowserAccessibilityCocoa* childCocoa = (BrowserAccessibilityCocoa*)child;
     ax::mojom::Role childRole = [childCocoa internalRole];
     // Check if child is a menu item.
     if (ui::IsMenuItem(childRole)) {
@@ -1133,13 +1452,13 @@ bool ui::IsNSRange(id value) {
     }
 
     // Check grandchildren in groups for menu items.
-    for (id grandchild in [childCocoa accessibilityChildren]) {
-      if (![grandchild isKindOfClass:[BrowserAccessibilityCocoa class]]) {
+    for (id grandchild in childCocoa.accessibilityChildren) {
+      BrowserAccessibilityCocoa* grandchildCocoa =
+          ObjCCast<BrowserAccessibilityCocoa>(grandchild);
+      if (!grandchildCocoa) {
         continue;
       }
 
-      BrowserAccessibilityCocoa* grandchildCocoa =
-          (BrowserAccessibilityCocoa*)grandchild;
       if (ui::IsMenuItem([grandchildCocoa internalRole])) {
         return YES;
       }
@@ -1167,7 +1486,7 @@ bool ui::IsNSRange(id value) {
   }
 
   // A table with no row headers.
-  if (isTableLike && !table->GetTableRowCount().has_value()) {
+  if (isTableLike && !table->GetTableDomRowCount().has_value()) {
     return nil;
   }
 
@@ -1177,7 +1496,7 @@ bool ui::IsNSRange(id value) {
     // Return the table's row headers.
     std::set<int32_t> headerIds;
 
-    int numberOfRows = table->GetTableRowCount().value();
+    int numberOfRows = table->GetTableDomRowCount().value();
 
     // Rows can have more than one row header cell. Also, we apparently need
     // to guard against duplicate row header ids. Storing in a set dedups.
@@ -1198,7 +1517,7 @@ bool ui::IsNSRange(id value) {
     // Otherwise this is a cell, return the row headers for this cell.
     for (int32_t nodeId : _owner->node()->GetTableCellRowHeaderNodeIds()) {
       BrowserAccessibility* cell = _owner->manager()->GetFromID(nodeId);
-      if (cell) {
+      if (cell && cell != _owner) {
         [rowHeaders addObject:cell->GetNativeViewAccessible().Get()];
       }
     }
@@ -1213,8 +1532,8 @@ bool ui::IsNSRange(id value) {
   if (![self instanceActive])
     return nil;
 
-  std::optional<int> row = _owner->node()->GetTableCellRowIndex();
-  std::optional<int> rowspan = _owner->node()->GetTableCellRowSpan();
+  std::optional<int> row = _owner->node()->GetTableCellDomRowIndex();
+  std::optional<int> rowspan = _owner->node()->GetTableCellDomRowSpan();
   if (row && rowspan)
     return [NSValue valueWithRange:NSMakeRange(*row, *rowspan)];
   return nil;
@@ -1240,18 +1559,13 @@ bool ui::IsNSRange(id value) {
       return ret;
     }
 
-    // If this container is multi-selectable, the focused child should be
-    // the first item in the list of selected children regardless of whether
-    // it is selected or not, because this is how VoiceOver determines where to
-    // draw the focus ring around the active item.
-    //
-    // Not appending this item when focused but not selected would result in
-    // VoiceOver's focus ring jumping to the first selected item. It's unclear
-    // if this is by design or not, but VoiceOver folks confirmed offline that
-    // Safari always append the focused item, whether selected or not, to the
-    // list of selected items.
-    if (GetState(_owner, ax::mojom::State::kMultiselectable))
+    // If this container is multi-selectable, only append the focused child
+    // if it is actually selected. This avoids falsely announcing unselected
+    // focused items as selected.
+    if (GetState(_owner, ax::mojom::State::kMultiselectable) &&
+        focusedChild->GetBoolAttribute(ax::mojom::BoolAttribute::kSelected)) {
       [ret addObject:focusedChild->GetNativeViewAccessible().Get()];
+    }
   }
 
   // If this container is multi-selectable, we need to return any additional
@@ -1321,11 +1635,11 @@ bool ui::IsNSRange(id value) {
   // replacement characters in the accessibility tree. Mac is not one of them.
   const AXPosition startPosition = range.anchor()->LowestCommonAncestorPosition(
       *_owner->CreateTextPositionAt(0), ax::mojom::MoveDirection::kForward);
-  DCHECK(!startPosition->IsNullPosition())
+  CHECK(!startPosition->IsNullPosition(), base::NotFatalUntil::M163)
       << "Calling HasVisibleCaretOrSelection() should have ensured that there "
          "is a valid selection anchor inside the current object.";
   int selectionStart = startPosition->AsTextPosition()->text_offset();
-  DCHECK_GE(selectionStart, 0);
+  CHECK_GE(selectionStart, 0, base::NotFatalUntil::M163);
   int selectionLength = range.GetText().length();
   return NSMakeRange(selectionStart, selectionLength);
 }
@@ -1350,11 +1664,11 @@ bool ui::IsNSRange(id value) {
   // replacement characters in the accessibility tree. Mac is not one of them.
   const AXPosition startPosition = range.anchor()->LowestCommonAncestorPosition(
       *_owner->CreateTextPositionAt(0), ax::mojom::MoveDirection::kForward);
-  DCHECK(!startPosition->IsNullPosition())
+  CHECK(!startPosition->IsNullPosition(), base::NotFatalUntil::M163)
       << "Calling HasVisibleCaretOrSelection() should have ensured that there "
          "is a valid selection anchor inside the current object.";
   int selStart = startPosition->AsTextPosition()->text_offset();
-  DCHECK_GE(selStart, 0);
+  CHECK_GE(selStart, 0, base::NotFatalUntil::M163);
   int selLength = range.GetText().length();
   return [NSValue valueWithRange:NSMakeRange(selStart, selLength)];
 }
@@ -1436,12 +1750,44 @@ bool ui::IsNSRange(id value) {
     return NSAccessibilitySecureTextFieldSubrole;
   }
 
+  if ([self internalRole] == ax::mojom::Role::kForm &&
+      !_owner->HasStringAttribute(ax::mojom::StringAttribute::kName)) {
+    // Per HTML-AAM and Core-AAM, an unnamed <form> is not a landmark, so do not
+    // expose the AXLandmarkForm subrole. Only named forms get the landmark
+    // subrole below.
+    return nil;
+  }
+
   if ([self internalRole] == ax::mojom::Role::kDescriptionList)
     return NSAccessibilityDefinitionListSubrole;
 
   if ([self internalRole] == ax::mojom::Role::kDirectoryDeprecated ||
       [self internalRole] == ax::mojom::Role::kList) {
     return NSAccessibilityContentListSubrole;
+  }
+
+  if ([self internalRole] == ax::mojom::Role::kGroup &&
+      _owner->GetStringAttribute(ax::mojom::StringAttribute::kHtmlTag) ==
+          "fieldset") {
+    return CFToNSPtrCast(kAXFieldsetSubrole);
+  }
+
+  // Math nodes are exposed as AXGroup with a native math subrole; do not
+  // replace with AXEmptyGroup (unlike empty landmarks, which intentionally
+  // override their landmark subrole).
+  if (ui::IsMath([self internalRole])) {
+    return [AXPlatformNodeCocoa nativeSubroleFromAXRole:[self internalRole]];
+  }
+
+  // For wrappers exposed as plain groups, expose AXEmptyGroup when the
+  // subtree carries no information. VoiceOver uses this subrole to skip
+  // style-only/layout-only containers during linear navigation, matching
+  // WebKit's macOS behavior. The predicate is memoized per-Cocoa-wrapper
+  // and invalidated by -childrenChanged / -invalidateEmptyGroupCacheUpwards,
+  // so repeated -subrole queries against the same subtree share work.
+  if ([[self role] isEqualToString:NSAccessibilityGroupRole] &&
+      [self isEmptyGroupSubtree]) {
+    return CFToNSPtrCast(kAXEmptyGroupSubrole);
   }
 
   return [AXPlatformNodeCocoa nativeSubroleFromAXRole:[self internalRole]];
@@ -1474,23 +1820,11 @@ bool ui::IsNSRange(id value) {
   if (![self instanceActive])
     return nil;
 
-  DCHECK(_owner->node()->IsDataValid());
+  CHECK(_owner->node()->IsDataValid(), base::NotFatalUntil::M163);
 
   if (ui::IsNameExposedInAXValueForRole([self internalRole])) {
     std::u16string name = _owner->GetNameAsString16();
-    if (!IsSelectedStateRelevant(_owner)) {
-      return base::SysUTF16ToNSString(name);
-    }
-
-    // Append the selection state as a string, because VoiceOver will not
-    // automatically report selection state when an individual item is focused.
-    bool is_selected =
-        _owner->GetBoolAttribute(ax::mojom::BoolAttribute::kSelected);
-    int msg_id =
-        is_selected ? IDS_AX_OBJECT_SELECTED : IDS_AX_OBJECT_NOT_SELECTED;
-    std::u16string name_with_selection = base::ReplaceStringPlaceholders(
-        _owner->GetLocalizedString(msg_id), name, nullptr);
-    return base::SysUTF16ToNSString(name_with_selection);
+    return base::SysUTF16ToNSString(name);
   }
 
   NSString* role = [self role];
@@ -1567,10 +1901,26 @@ bool ui::IsNSRange(id value) {
 
   // This method is only for exposing aria-valuetext to VoiceOver if present.
   // Blink places the value of aria-valuetext in
-  // ax::mojom::StringAttribute::kValue for objects that support range values,
-  // i.e., progress bars, sliders and steppers.
-  return base::SysUTF8ToNSString(
-      _owner->GetStringAttribute(ax::mojom::StringAttribute::kValue));
+  // ax::mojom::StringAttribute::kAriaValueText for objects that support range
+  // values, i.e., progress bars, sliders and steppers.
+  if (_owner->HasStringAttribute(ax::mojom::StringAttribute::kAriaValueText)) {
+    return base::SysUTF8ToNSString(
+        _owner->GetStringAttribute(ax::mojom::StringAttribute::kAriaValueText));
+  }
+
+  // Date and date/time spin buttons might not have aria-valuetext set. If
+  // AXValueDescription is not exposed, VoiceOver will try to communicate a
+  // percentage, and percentages do not make sense for date spinners. As a
+  // fallback, surface a AXValueDescription equal to the kValueForRange to
+  // prevent this.
+  float value_for_range;
+  if (IsDateOrDateTimeSpinButton(*_owner) &&
+      _owner->GetFloatAttribute(ax::mojom::FloatAttribute::kValueForRange,
+                                &value_for_range)) {
+    return base::SysUTF8ToNSString(base::NumberToString(value_for_range));
+  }
+
+  return nil;
 }
 
 // LINT.IfChange
@@ -1706,6 +2056,14 @@ bool ui::IsNSRange(id value) {
     return nil;
   }
 
+  if (ui::IsNameExposedInAXValueForRole([self internalRole])) {
+    NSString* value = [self getAXValueAsString];
+    if (NSMaxRange(range) > [value length]) {
+      return nil;
+    }
+    return [value substringWithRange:range];
+  }
+
   std::u16string textContent = _owner->GetTextContentUTF16();
   if (NSMaxRange(range) > textContent.length()) {
     return nil;
@@ -1716,10 +2074,19 @@ bool ui::IsNSRange(id value) {
 }
 
 - (NSInteger)accessibilityLineForIndex:(NSInteger)index {
-  const std::vector<int> lineStarts =
+  if (index < 0 ||
+      index >= static_cast<int>(_owner->GetValueForControl().size())) {
+    return NSNotFound;
+  }
+
+  base::span<const int> lineStarts =
       _owner->GetIntListAttribute(ax::mojom::IntListAttribute::kLineStarts);
-  auto iterator = std::lower_bound(lineStarts.begin(), lineStarts.end(), index);
-  return std::distance(lineStarts.begin(), iterator);
+  auto iterator = std::upper_bound(lineStarts.begin(), lineStarts.end(), index);
+  if (iterator == lineStarts.begin()) {
+    return 0;
+  }
+
+  return std::distance(lineStarts.begin(), iterator) - 1;
 }
 
 - (NSRange)accessibilityRangeForLine:(NSInteger)lineIndex {
@@ -1727,7 +2094,7 @@ bool ui::IsNSRange(id value) {
     return NSMakeRange(0, 0);
   }
 
-  const std::vector<int> lineStarts =
+  base::span<const int> lineStarts =
       _owner->GetIntListAttribute(ax::mojom::IntListAttribute::kLineStarts);
   std::u16string value = _owner->GetValueForControl();
   int valueLength = static_cast<int>(value.size());
@@ -1802,7 +2169,7 @@ bool ui::IsNSRange(id value) {
 
   if ([attribute
           isEqualToString:
-              NSAccessibilityUIElementForTextMarkerParameterizedAttribute]) {
+              CFToNSPtrCast(kAXUIElementForTextMarkerParameterizedAttribute)]) {
     AXPosition position = AXTextMarkerToAXPosition(parameter);
     if (!position->IsNullPosition()) {
       BrowserAccessibility* ui_element =
@@ -1817,32 +2184,39 @@ bool ui::IsNSRange(id value) {
 
   if ([attribute
           isEqualToString:
-              NSAccessibilityTextMarkerRangeForUIElementParameterizedAttribute]) {
-    if (![parameter isKindOfClass:[AXPlatformNodeCocoa class]])
+              CFToNSPtrCast(
+                  kAXTextMarkerRangeForUIElementParameterizedAttribute)]) {
+    BrowserAccessibilityCocoa* parameterCocoa =
+        ObjCCast<BrowserAccessibilityCocoa>(parameter);
+    if (!parameterCocoa) {
       return nil;
+    }
 
-    BrowserAccessibility* parameter_owner =
-        [(BrowserAccessibilityCocoa*)parameter owner];
-    if (!parameter_owner)
+    BrowserAccessibility* parameterOwner = [parameterCocoa owner];
+    if (!parameterOwner) {
       return nil;
+    }
 
-    AXPosition startPosition = parameter_owner->CreateTextPositionAt(0);
+    AXPosition startPosition = parameterOwner->CreateTextPositionAt(0);
     AXPosition endPosition = startPosition->CreatePositionAtEndOfAnchor();
     AXRange range = AXRange(std::move(startPosition), std::move(endPosition));
     return AXRangeToAXTextMarkerRange(std::move(range));
   }
 
-  if ([attribute
-          isEqualToString:
-              NSAccessibilityStringForTextMarkerRangeParameterizedAttribute])
+  if ([attribute isEqualToString:
+                     CFToNSPtrCast(
+                         kAXStringForTextMarkerRangeParameterizedAttribute)]) {
     return GetTextForTextMarkerRange(parameter);
+  }
 
   if ([attribute
           isEqualToString:
-              NSAccessibilityNextTextMarkerForTextMarkerParameterizedAttribute]) {
+              CFToNSPtrCast(
+                  kAXNextTextMarkerForTextMarkerParameterizedAttribute)]) {
     AXPosition position = AXTextMarkerToAXPosition(parameter);
-    if (position->IsNullPosition())
+    if (position->IsNullPosition()) {
       return nil;
+    }
     return AXPositionToAXTextMarker(
         position->CreateNextCharacterPosition(ui::AXMovementOptions(
             ui::AXBoundaryBehavior::kCrossBoundary,
@@ -1851,10 +2225,12 @@ bool ui::IsNSRange(id value) {
 
   if ([attribute
           isEqualToString:
-              NSAccessibilityPreviousTextMarkerForTextMarkerParameterizedAttribute]) {
+              CFToNSPtrCast(
+                  kAXPreviousTextMarkerForTextMarkerParameterizedAttribute)]) {
     AXPosition position = AXTextMarkerToAXPosition(parameter);
-    if (position->IsNullPosition())
+    if (position->IsNullPosition()) {
       return nil;
+    }
     return AXPositionToAXTextMarker(
         position->CreatePreviousCharacterPosition(ui::AXMovementOptions(
             ui::AXBoundaryBehavior::kCrossBoundary,
@@ -1863,10 +2239,12 @@ bool ui::IsNSRange(id value) {
 
   if ([attribute
           isEqualToString:
-              NSAccessibilityLeftWordTextMarkerRangeForTextMarkerParameterizedAttribute]) {
+              CFToNSPtrCast(
+                  kAXLeftWordTextMarkerRangeForTextMarkerParameterizedAttribute)]) {
     AXPosition endPosition = AXTextMarkerToAXPosition(parameter);
-    if (endPosition->IsNullPosition())
+    if (endPosition->IsNullPosition()) {
       return nil;
+    }
 
     AXPosition startWordPosition =
         endPosition->CreatePreviousWordStartPosition(ui::AXMovementOptions(
@@ -1885,10 +2263,12 @@ bool ui::IsNSRange(id value) {
 
   if ([attribute
           isEqualToString:
-              NSAccessibilityRightWordTextMarkerRangeForTextMarkerParameterizedAttribute]) {
+              CFToNSPtrCast(
+                  kAXRightWordTextMarkerRangeForTextMarkerParameterizedAttribute)]) {
     AXPosition startPosition = AXTextMarkerToAXPosition(parameter);
-    if (startPosition->IsNullPosition())
+    if (startPosition->IsNullPosition()) {
       return nil;
+    }
 
     AXPosition endWordPosition =
         startPosition->CreateNextWordEndPosition(ui::AXMovementOptions(
@@ -1907,10 +2287,12 @@ bool ui::IsNSRange(id value) {
 
   if ([attribute
           isEqualToString:
-              NSAccessibilityNextWordEndTextMarkerForTextMarkerParameterizedAttribute]) {
+              CFToNSPtrCast(
+                  kAXNextWordEndTextMarkerForTextMarkerParameterizedAttribute)]) {
     AXPosition position = AXTextMarkerToAXPosition(parameter);
-    if (position->IsNullPosition())
+    if (position->IsNullPosition()) {
       return nil;
+    }
     return AXPositionToAXTextMarker(
         position->CreateNextWordEndPosition(ui::AXMovementOptions(
             ui::AXBoundaryBehavior::kCrossBoundary,
@@ -1919,24 +2301,28 @@ bool ui::IsNSRange(id value) {
 
   if ([attribute
           isEqualToString:
-              NSAccessibilityPreviousWordStartTextMarkerForTextMarkerParameterizedAttribute]) {
+              CFToNSPtrCast(
+                  kAXPreviousWordStartTextMarkerForTextMarkerParameterizedAttribute)]) {
     AXPosition position = AXTextMarkerToAXPosition(parameter);
-    if (position->IsNullPosition())
+    if (position->IsNullPosition()) {
       return nil;
+    }
     return AXPositionToAXTextMarker(
         position->CreatePreviousWordStartPosition(ui::AXMovementOptions(
             ui::AXBoundaryBehavior::kCrossBoundary,
             ui::AXBoundaryDetection::kDontCheckInitialPosition)));
   }
 
-  if ([attribute isEqualToString:
-                     NSAccessibilityLineForTextMarkerParameterizedAttribute]) {
+  if ([attribute
+          isEqualToString:CFToNSPtrCast(
+                              kAXLineForTextMarkerParameterizedAttribute)]) {
     AXPosition position = AXTextMarkerToAXPosition(parameter);
-    if (position->IsNullPosition())
+    if (position->IsNullPosition()) {
       return nil;
+    }
 
     int textOffset = position->AsTextPosition()->text_offset();
-    const std::vector<int> lineStarts =
+    base::span<const int> lineStarts =
         _owner->GetIntListAttribute(ax::mojom::IntListAttribute::kLineStarts);
     const auto iterator =
         std::lower_bound(lineStarts.begin(), lineStarts.end(), textOffset);
@@ -1945,19 +2331,21 @@ bool ui::IsNSRange(id value) {
 
   if ([attribute
           isEqualToString:
-              NSAccessibilityTextMarkerRangeForLineParameterizedAttribute]) {
+              CFToNSPtrCast(kAXTextMarkerRangeForLineParameterizedAttribute)]) {
     int lineIndex = [(NSNumber*)parameter intValue];
-    const std::vector<int> lineStarts =
+    base::span<const int> lineStarts =
         _owner->GetIntListAttribute(ax::mojom::IntListAttribute::kLineStarts);
     int lineCount = static_cast<int>(lineStarts.size());
-    if (lineIndex < 0 || lineIndex >= lineCount)
+    if (lineIndex < 0 || lineIndex >= lineCount) {
       return nil;
+    }
 
     int lineStartOffset = lineStarts[lineIndex];
     AXPosition lineStartPosition = _owner->CreateTextPositionAt(
         lineStartOffset, ax::mojom::TextAffinity::kDownstream);
-    if (lineStartPosition->IsNullPosition())
+    if (lineStartPosition->IsNullPosition()) {
       return nil;
+    }
 
     // Make sure that the line start position is really at the start of the
     // current line.
@@ -1974,10 +2362,12 @@ bool ui::IsNSRange(id value) {
 
   if ([attribute
           isEqualToString:
-              NSAccessibilityLeftLineTextMarkerRangeForTextMarkerParameterizedAttribute]) {
+              CFToNSPtrCast(
+                  kAXLeftLineTextMarkerRangeForTextMarkerParameterizedAttribute)]) {
     AXPosition endPosition = AXTextMarkerToAXPosition(parameter);
-    if (endPosition->IsNullPosition())
+    if (endPosition->IsNullPosition()) {
       return nil;
+    }
 
     AXPosition startLinePosition =
         endPosition->CreatePreviousLineStartPosition(ui::AXMovementOptions(
@@ -1996,10 +2386,12 @@ bool ui::IsNSRange(id value) {
 
   if ([attribute
           isEqualToString:
-              NSAccessibilityRightLineTextMarkerRangeForTextMarkerParameterizedAttribute]) {
+              CFToNSPtrCast(
+                  kAXRightLineTextMarkerRangeForTextMarkerParameterizedAttribute)]) {
     AXPosition startPosition = AXTextMarkerToAXPosition(parameter);
-    if (startPosition->IsNullPosition())
+    if (startPosition->IsNullPosition()) {
       return nil;
+    }
 
     AXPosition startLinePosition =
         startPosition->CreateNextLineStartPosition(ui::AXMovementOptions(
@@ -2018,10 +2410,12 @@ bool ui::IsNSRange(id value) {
 
   if ([attribute
           isEqualToString:
-              NSAccessibilityNextLineEndTextMarkerForTextMarkerParameterizedAttribute]) {
+              CFToNSPtrCast(
+                  kAXNextLineEndTextMarkerForTextMarkerParameterizedAttribute)]) {
     AXPosition position = AXTextMarkerToAXPosition(parameter);
-    if (position->IsNullPosition())
+    if (position->IsNullPosition()) {
       return nil;
+    }
     return AXPositionToAXTextMarker(
         position->CreateNextLineEndPosition(ui::AXMovementOptions(
             ui::AXBoundaryBehavior::kCrossBoundary,
@@ -2030,10 +2424,12 @@ bool ui::IsNSRange(id value) {
 
   if ([attribute
           isEqualToString:
-              NSAccessibilityPreviousLineStartTextMarkerForTextMarkerParameterizedAttribute]) {
+              CFToNSPtrCast(
+                  kAXPreviousLineStartTextMarkerForTextMarkerParameterizedAttribute)]) {
     AXPosition position = AXTextMarkerToAXPosition(parameter);
-    if (position->IsNullPosition())
+    if (position->IsNullPosition()) {
       return nil;
+    }
     return AXPositionToAXTextMarker(
         position->CreatePreviousLineStartPosition(ui::AXMovementOptions(
             ui::AXBoundaryBehavior::kCrossBoundary,
@@ -2042,10 +2438,12 @@ bool ui::IsNSRange(id value) {
 
   if ([attribute
           isEqualToString:
-              NSAccessibilitySentenceTextMarkerRangeForTextMarkerParameterizedAttribute]) {
+              CFToNSPtrCast(
+                  kAXSentenceTextMarkerRangeForTextMarkerParameterizedAttribute)]) {
     AXPosition position = AXTextMarkerToAXPosition(parameter);
-    if (position->IsNullPosition())
+    if (position->IsNullPosition()) {
       return nil;
+    }
 
     AXRange range = position->ExpandToEnclosingTextBoundary(
         ax::mojom::TextBoundary::kSentenceStartOrEnd,
@@ -2055,10 +2453,12 @@ bool ui::IsNSRange(id value) {
 
   if ([attribute
           isEqualToString:
-              NSAccessibilityParagraphTextMarkerRangeForTextMarkerParameterizedAttribute]) {
+              CFToNSPtrCast(
+                  kAXParagraphTextMarkerRangeForTextMarkerParameterizedAttribute)]) {
     AXPosition position = AXTextMarkerToAXPosition(parameter);
-    if (position->IsNullPosition())
+    if (position->IsNullPosition()) {
       return nil;
+    }
 
     AXRange range = position->ExpandToEnclosingTextBoundary(
         ax::mojom::TextBoundary::kParagraphStartOrEnd,
@@ -2068,10 +2468,12 @@ bool ui::IsNSRange(id value) {
 
   if ([attribute
           isEqualToString:
-              NSAccessibilityNextParagraphEndTextMarkerForTextMarkerParameterizedAttribute]) {
+              CFToNSPtrCast(
+                  kAXNextParagraphEndTextMarkerForTextMarkerParameterizedAttribute)]) {
     AXPosition position = AXTextMarkerToAXPosition(parameter);
-    if (position->IsNullPosition())
+    if (position->IsNullPosition()) {
       return nil;
+    }
     return AXPositionToAXTextMarker(
         position->CreateNextParagraphEndPosition(ui::AXMovementOptions(
             ui::AXBoundaryBehavior::kCrossBoundary,
@@ -2080,10 +2482,12 @@ bool ui::IsNSRange(id value) {
 
   if ([attribute
           isEqualToString:
-              NSAccessibilityPreviousParagraphStartTextMarkerForTextMarkerParameterizedAttribute]) {
+              CFToNSPtrCast(
+                  kAXPreviousParagraphStartTextMarkerForTextMarkerParameterizedAttribute)]) {
     AXPosition position = AXTextMarkerToAXPosition(parameter);
-    if (position->IsNullPosition())
+    if (position->IsNullPosition()) {
       return nil;
+    }
     return AXPositionToAXTextMarker(
         position->CreatePreviousParagraphStartPosition(ui::AXMovementOptions(
             ui::AXBoundaryBehavior::kCrossBoundary,
@@ -2092,10 +2496,12 @@ bool ui::IsNSRange(id value) {
 
   if ([attribute
           isEqualToString:
-              NSAccessibilityStyleTextMarkerRangeForTextMarkerParameterizedAttribute]) {
+              CFToNSPtrCast(
+                  kAXStyleTextMarkerRangeForTextMarkerParameterizedAttribute)]) {
     AXPosition position = AXTextMarkerToAXPosition(parameter);
-    if (position->IsNullPosition())
+    if (position->IsNullPosition()) {
       return nil;
+    }
 
     AXPosition startPosition = position->CreatePreviousFormatStartPosition(
         ui::AXMovementOptions(ui::AXBoundaryBehavior::kStopAtAnchorBoundary,
@@ -2107,36 +2513,42 @@ bool ui::IsNSRange(id value) {
     return AXRangeToAXTextMarkerRange(std::move(range));
   }
 
-  if ([attribute
-          isEqualToString:
-              NSAccessibilityLengthForTextMarkerRangeParameterizedAttribute]) {
+  if ([attribute isEqualToString:
+                     CFToNSPtrCast(
+                         kAXLengthForTextMarkerRangeParameterizedAttribute)]) {
     NSString* text = GetTextForTextMarkerRange(parameter);
     return @([text length]);
   }
 
-  if ([attribute isEqualToString:
-                     NSAccessibilityTextMarkerIsValidParameterizedAttribute]) {
+  if ([attribute
+          isEqualToString:CFToNSPtrCast(
+                              kAXTextMarkerIsValidParameterizedAttribute)]) {
     return @(AXTextMarkerToAXPosition(parameter)->IsNullPosition());
   }
 
-  if ([attribute isEqualToString:
-                     NSAccessibilityIndexForTextMarkerParameterizedAttribute]) {
+  if ([attribute
+          isEqualToString:CFToNSPtrCast(
+                              kAXIndexForTextMarkerParameterizedAttribute)]) {
     AXPosition position = AXTextMarkerToAXPosition(parameter);
-    if (position->IsNullPosition())
+    if (position->IsNullPosition()) {
       return nil;
+    }
     return @(position->AsTextPosition()->text_offset());
   }
 
-  if ([attribute isEqualToString:
-                     NSAccessibilityTextMarkerForIndexParameterizedAttribute]) {
+  if ([attribute
+          isEqualToString:CFToNSPtrCast(
+                              kAXTextMarkerForIndexParameterizedAttribute)]) {
     int index = [static_cast<NSNumber*>(parameter) intValue];
-    if (index < 0)
+    if (index < 0) {
       return nil;
+    }
 
     const BrowserAccessibility* root =
         _owner->manager()->GetBrowserAccessibilityRoot();
-    if (!root)
+    if (!root) {
       return nil;
+    }
 
     return AXPositionToAXTextMarker(root->CreateTextPositionAt(index));
   }
@@ -2174,7 +2586,8 @@ bool ui::IsNSRange(id value) {
 
   if ([attribute
           isEqualToString:
-              NSAccessibilityLineTextMarkerRangeForTextMarkerParameterizedAttribute]) {
+              CFToNSPtrCast(
+                  kAXLineTextMarkerRangeForTextMarkerParameterizedAttribute)]) {
     AXPosition position = AXTextMarkerToAXPosition(parameter);
     if (position->IsNullPosition())
       return nil;
@@ -2185,7 +2598,7 @@ bool ui::IsNSRange(id value) {
     //
     // Note that hard line breaks are on a line of their own.
     AXPosition startPosition = position->CreatePreviousLineStartPosition(
-        ui::AXMovementOptions(ui::AXBoundaryBehavior::kStopAtAnchorBoundary,
+        ui::AXMovementOptions(ui::AXBoundaryBehavior::kStopAtLastAnchorBoundary,
                               ui::AXBoundaryDetection::kCheckInitialPosition));
     AXPosition endPosition =
         startPosition->CreateNextLineStartPosition(ui::AXMovementOptions(
@@ -2195,9 +2608,9 @@ bool ui::IsNSRange(id value) {
     return AXRangeToAXTextMarkerRange(std::move(range));
   }
 
-  if ([attribute
-          isEqualToString:
-              NSAccessibilityBoundsForTextMarkerRangeParameterizedAttribute]) {
+  if ([attribute isEqualToString:
+                     CFToNSPtrCast(
+                         kAXBoundsForTextMarkerRangeParameterizedAttribute)]) {
     BrowserAccessibility* startObject;
     BrowserAccessibility* endObject;
     int startOffset, endOffset;
@@ -2215,9 +2628,9 @@ bool ui::IsNSRange(id value) {
     endObject = _owner->manager()->GetFromAXNode(focus->GetAnchor());
     startOffset = anchor->text_offset();
     endOffset = focus->text_offset();
-    DCHECK(startObject && endObject);
-    DCHECK_GE(startOffset, 0);
-    DCHECK_GE(endOffset, 0);
+    CHECK(startObject && endObject, base::NotFatalUntil::M163);
+    CHECK_GE(startOffset, 0, base::NotFatalUntil::M163);
+    CHECK_GE(endOffset, 0, base::NotFatalUntil::M163);
     if (!startObject || !endObject || startOffset < 0 || endOffset < 0)
       return nil;
 
@@ -2230,13 +2643,16 @@ bool ui::IsNSRange(id value) {
 
   if ([attribute
           isEqualToString:
-              NSAccessibilityTextMarkerRangeForUnorderedTextMarkersParameterizedAttribute]) {
-    if (![parameter isKindOfClass:[NSArray class]])
+              CFToNSPtrCast(
+                  kAXTextMarkerRangeForUnorderedTextMarkersParameterizedAttribute)]) {
+    if (![parameter isKindOfClass:[NSArray class]]) {
       return nil;
+    }
 
     NSArray* textMarkerArray = parameter;
-    if ([textMarkerArray count] != 2)
+    if ([textMarkerArray count] != 2) {
       return nil;
+    }
 
     AXPosition startPosition =
         AXTextMarkerToAXPosition([textMarkerArray objectAtIndex:0]);
@@ -2271,29 +2687,252 @@ bool ui::IsNSRange(id value) {
     AXPosition position = AXTextMarkerToAXPosition(parameter);
     if (position->IsNullPosition())
       return @"nil";
-    DCHECK(position->GetAnchor());
+    CHECK(position->GetAnchor(), base::NotFatalUntil::M163);
     return base::SysUTF8ToNSString(position->GetAnchor()->data().ToString());
   }
 
   if ([attribute
           isEqualToString:
               NSAccessibilityIndexForChildUIElementParameterizedAttribute]) {
-    if (![parameter isKindOfClass:[AXPlatformNodeCocoa class]])
+    BrowserAccessibilityCocoa* parameterCocoa =
+        ObjCCast<BrowserAccessibilityCocoa>(parameter);
+    if (!parameterCocoa) {
       return nil;
+    }
 
-    BrowserAccessibilityCocoa* childCocoaObj =
-        (BrowserAccessibilityCocoa*)parameter;
-    BrowserAccessibility* child = [childCocoaObj owner];
-    if (!child)
+    BrowserAccessibility* parameterOwner = [parameterCocoa owner];
+    if (!parameterOwner) {
       return nil;
+    }
 
-    if (child->PlatformGetParent() != _owner)
+    if (parameterOwner->PlatformGetParent() != _owner) {
       return nil;
+    }
 
-    return @(child->GetIndexInParent().value());
+    return @(parameterOwner->GetIndexInParent().value());
+  }
+
+  if (features::IsMacAccessibilityTextOperationEnabled()) {
+    if ([attribute isEqualToString:
+                       NSAccessibilityTextOperationParameterizedAttribute]) {
+      return [self handleTextOperation:parameter];
+    }
   }
 
   return [super accessibilityAttributeValue:attribute forParameter:parameter];
+}
+
+- (NSArray<NSString*>*)handleTextOperation:(id)parameter {
+  NSDictionary* dict = ObjCCast<NSDictionary>(parameter);
+  if (!dict) {
+    return nil;
+  }
+
+  NSString* operationType = ObjCCast<NSString>(dict[@"AXTextOperationType"]);
+  if (!operationType) {
+    return nil;
+  }
+
+  NSArray* ranges = ObjCCast<NSArray>(dict[@"AXTextOperationMarkerRanges"]);
+  if (!ranges.count) {
+    return nil;
+  }
+
+  NSUInteger count = ranges.count;
+  NSArray<NSString*>* replacementStrings;
+
+  if ([operationType isEqualToString:@"TextOperationReplace"] ||
+      [operationType isEqualToString:@"TextOperationReplacePreserveCase"]) {
+    replacementStrings =
+        ObjCCast<NSArray>(dict[@"AXTextOperationIndividualReplacementStrings"]);
+    if (replacementStrings) {
+      // The count of individual replacement strings must match the count of the
+      // provided ranges for a valid text operation request.
+      if (replacementStrings.count != count) {
+        return nil;
+      }
+
+      for (id item in replacementStrings) {
+        if (![item isKindOfClass:[NSString class]]) {
+          return nil;
+        }
+      }
+    } else {
+      // When individual replacement strings aren't provided, we check for a
+      // single replacement string that is applied to all of the ranges. This
+      // matches WebKit's behavior at the time of writing.
+      NSString* replacementString =
+          ObjCCast<NSString>(dict[@"AXTextOperationReplacementString"]);
+      if (!replacementString) {
+        return nil;
+      }
+
+      NSMutableArray<NSString*>* strings = [[NSMutableArray alloc] init];
+      for (NSUInteger i = 0; i < count; ++i) {
+        [strings addObject:replacementString];
+      }
+      replacementStrings = strings;
+    }
+  }
+
+  // Selects the text at the provided ranges. Unlike other operations it does
+  // not perform a text replacement.
+  if ([operationType isEqualToString:@"TextOperationSelect"]) {
+    NSMutableArray<NSString*>* resultStrings =
+        [[NSMutableArray alloc] initWithCapacity:count];
+    for (NSUInteger i = 0; i < count; ++i) {
+      NSString* text = GetTextForTextMarkerRange(ranges[i]);
+      if (text) {
+        // Based on WebKit's behavior at the time of writing; when multiple
+        // ranges are provided, we return the associated text for each of the
+        // ranges.
+        [resultStrings addObject:text];
+      }
+    }
+
+    // Only the last range is visually selected.
+    AXRange range = AXTextMarkerRangeToAXRange(ranges.lastObject);
+    if (range.IsNull()) {
+      return nil;
+    }
+
+    _owner->manager()->SetSelection(range);
+    return resultStrings;
+  }
+
+  // Replaces the text at the provided ranges, without modifying the provided
+  // replacement text (unlike TextOperationReplace below which attempts to
+  // match the case of the replaced string).
+  if ([operationType isEqualToString:@"TextOperationReplacePreserveCase"]) {
+    return [self applyTextOperationReplacementToRanges:ranges
+                                    computeReplacement:^(NSUInteger i) {
+      return replacementStrings[i];
+    }];
+  }
+
+  // Replaces the text at the provided ranges, while modifying the replacement
+  // text to match the case of the text being replaced.
+  if ([operationType isEqualToString:@"TextOperationReplace"]) {
+    return [self
+        applyTextOperationReplacementToRanges:ranges
+                           computeReplacement:^NSString*(NSUInteger i) {
+      NSString* text =
+         GetTextForTextMarkerRange(ranges[i]);
+      if (!text) {
+       return nil;
+      }
+
+      // Like in WebKit, we adjust the replacement string's case to match that
+      // of the text being replaced, unless the replacement string is all caps
+      // (assumed to be an acronym).
+      //
+      // This is useful for a find-and-replace style operation, where you have
+      // multiple case-insensitive occurrences of a string and want to replace
+      // them a new string.
+      //
+      // For example:
+      //   Original text -> Replacement String == Actual text after replacement
+      //   Hello         -> hey                == Hey           (capitalized)
+      //   Hello         -> hey there          == Hey there     (capitalized)
+      //   hello         -> Hey                == hey           (lowercased)
+      //   hello         -> HEY                == HEY           (unmodified)
+      //   hello         -> hey                == hey           (unmodified)
+      NSString* replacement = replacementStrings[i];
+      if (text.length && replacement.length > 2 &&
+          ![replacement isEqualTo:replacement.localizedUppercaseString]) {
+        NSString* firstChar = [text substringToIndex:1];
+        if ([firstChar isEqualTo:firstChar.localizedUppercaseString]) {
+          // Capitalize the first word when the first char of the existing
+          // text is uppercase.
+          // To correctly handle locale-aware capitalization, we should operate
+          // on grapheme clusters rather than raw UTF-16 code units.
+          // For simplicity, we capitalize the entire first word, which safely
+          // includes the first grapheme cluster.
+          NSRange firstSpace = [replacement
+              rangeOfCharacterFromSet:NSCharacterSet
+                                          .whitespaceAndNewlineCharacterSet];
+          NSUInteger wordEndIndex = (firstSpace.location != NSNotFound)
+                                        ? firstSpace.location
+                                        : replacement.length;
+          NSString* firstWord = [replacement substringToIndex:wordEndIndex];
+          NSString* capitalizedFirstWord = firstWord.localizedCapitalizedString;
+          NSString* rest = (wordEndIndex < replacement.length)
+                               ? [replacement substringFromIndex:wordEndIndex]
+                               : @"";
+          replacement = [capitalizedFirstWord stringByAppendingString:rest];
+        } else {
+          // Lowercase the entire string when the first letter is lowercase.
+          replacement = replacement.localizedLowercaseString;
+        }
+      }
+      return replacement;
+    }];
+  }
+
+  // Capitalizes the text at the provided ranges.
+  if ([operationType isEqualToString:@"Capitalize"]) {
+    return [self applyTextOperationReplacementToRanges:ranges
+                                    computeReplacement:^(NSUInteger i) {
+      return [GetTextForTextMarkerRange(ranges[i]) localizedCapitalizedString];
+    }];
+  }
+
+  // Lowercases the text at the provided ranges.
+  if ([operationType isEqualToString:@"Lowercase"]) {
+    return [self applyTextOperationReplacementToRanges:ranges
+                                    computeReplacement:^(NSUInteger i) {
+      return [GetTextForTextMarkerRange(ranges[i]) localizedLowercaseString];
+    }];
+  }
+
+  // Uppercases the text at the provided ranges.
+  if ([operationType isEqualToString:@"Uppercase"]) {
+    return [self applyTextOperationReplacementToRanges:ranges
+                                    computeReplacement:^(NSUInteger i) {
+      return [GetTextForTextMarkerRange(ranges[i]) localizedUppercaseString];
+    }];
+  }
+
+  return nil;
+}
+
+- (NSArray<NSString*>*)applyTextOperationReplacementToRanges:(NSArray*)ranges
+                                          computeReplacement:
+                                              (NSString* (^)(NSUInteger))
+                                                  computeReplacement {
+  NSUInteger count = ranges.count;
+
+  std::vector<AXRange> ranges_vector;
+  std::vector<std::string> replacement_strings_vector;
+  ranges_vector.reserve(count);
+  replacement_strings_vector.reserve(count);
+  NSMutableArray<NSString*>* resultStrings =
+      [[NSMutableArray alloc] initWithCapacity:count];
+
+  for (NSUInteger i = 0; i < count; ++i) {
+    AXRange range = AXTextMarkerRangeToAXRange(ranges[i]);
+    if (range.IsNull()) {
+      continue;
+    }
+
+    NSString* transformedText = computeReplacement(i);
+    if (!transformedText) {
+      continue;
+    }
+
+    ranges_vector.push_back(std::move(range));
+    [resultStrings addObject:transformedText];
+    replacement_strings_vector.push_back(
+        base::SysNSStringToUTF8(transformedText));
+  }
+
+  if (!ranges_vector.size() || !replacement_strings_vector.size()) {
+    return nil;
+  }
+
+  _owner->manager()->ReplaceRanges(*_owner, ranges_vector,
+                                   replacement_strings_vector);
+  return resultStrings;
 }
 
 // Returns an array of parameterized attributes names that this object will
@@ -2304,42 +2943,55 @@ bool ui::IsNSRange(id value) {
 
   // General attributes.
   NSMutableArray* attributeNames = [@[
-    NSAccessibilityUIElementForTextMarkerParameterizedAttribute,
-    NSAccessibilityTextMarkerRangeForUIElementParameterizedAttribute,
-    NSAccessibilityLineForTextMarkerParameterizedAttribute,
-    NSAccessibilityTextMarkerRangeForLineParameterizedAttribute,
-    NSAccessibilityStringForTextMarkerRangeParameterizedAttribute,
-    NSAccessibilityTextMarkerForPositionParameterizedAttribute,
-    NSAccessibilityBoundsForTextMarkerRangeParameterizedAttribute,
     NSAccessibilityAttributedStringForTextMarkerRangeWithOptionsParameterizedAttribute,
-    NSAccessibilityTextMarkerRangeForUnorderedTextMarkersParameterizedAttribute,
-    NSAccessibilityNextTextMarkerForTextMarkerParameterizedAttribute,
-    NSAccessibilityPreviousTextMarkerForTextMarkerParameterizedAttribute,
-    NSAccessibilityLeftWordTextMarkerRangeForTextMarkerParameterizedAttribute,
-    NSAccessibilityRightWordTextMarkerRangeForTextMarkerParameterizedAttribute,
-    NSAccessibilityLeftLineTextMarkerRangeForTextMarkerParameterizedAttribute,
-    NSAccessibilityRightLineTextMarkerRangeForTextMarkerParameterizedAttribute,
-    NSAccessibilitySentenceTextMarkerRangeForTextMarkerParameterizedAttribute,
-    NSAccessibilityParagraphTextMarkerRangeForTextMarkerParameterizedAttribute,
-    NSAccessibilityNextWordEndTextMarkerForTextMarkerParameterizedAttribute,
-    NSAccessibilityPreviousWordStartTextMarkerForTextMarkerParameterizedAttribute,
-    NSAccessibilityNextLineEndTextMarkerForTextMarkerParameterizedAttribute,
-    NSAccessibilityPreviousLineStartTextMarkerForTextMarkerParameterizedAttribute,
-    NSAccessibilityNextSentenceEndTextMarkerForTextMarkerParameterizedAttribute,
-    NSAccessibilityPreviousSentenceStartTextMarkerForTextMarkerParameterizedAttribute,
-    NSAccessibilityNextParagraphEndTextMarkerForTextMarkerParameterizedAttribute,
-    NSAccessibilityPreviousParagraphStartTextMarkerForTextMarkerParameterizedAttribute,
-    NSAccessibilityStyleTextMarkerRangeForTextMarkerParameterizedAttribute,
-    NSAccessibilityLengthForTextMarkerRangeParameterizedAttribute,
-    NSAccessibilityEndTextMarkerForBoundsParameterizedAttribute,
-    NSAccessibilityStartTextMarkerForBoundsParameterizedAttribute,
-    NSAccessibilityLineTextMarkerRangeForTextMarkerParameterizedAttribute,
-    NSAccessibilityIndexForChildUIElementParameterizedAttribute,
     NSAccessibilityBoundsForRangeParameterizedAttribute,
+    CFToNSPtrCast(kAXBoundsForTextMarkerRangeParameterizedAttribute),
+    NSAccessibilityEndTextMarkerForBoundsParameterizedAttribute,
+    NSAccessibilityIndexForChildUIElementParameterizedAttribute,
+    CFToNSPtrCast(
+        kAXLeftLineTextMarkerRangeForTextMarkerParameterizedAttribute),
+    CFToNSPtrCast(
+        kAXLeftWordTextMarkerRangeForTextMarkerParameterizedAttribute),
+    CFToNSPtrCast(kAXLengthForTextMarkerRangeParameterizedAttribute),
+    CFToNSPtrCast(kAXLineForTextMarkerParameterizedAttribute),
+    CFToNSPtrCast(kAXLineTextMarkerRangeForTextMarkerParameterizedAttribute),
+    CFToNSPtrCast(kAXNextLineEndTextMarkerForTextMarkerParameterizedAttribute),
+    CFToNSPtrCast(
+        kAXNextParagraphEndTextMarkerForTextMarkerParameterizedAttribute),
+    CFToNSPtrCast(
+        kAXNextSentenceEndTextMarkerForTextMarkerParameterizedAttribute),
+    CFToNSPtrCast(kAXNextTextMarkerForTextMarkerParameterizedAttribute),
+    CFToNSPtrCast(kAXNextWordEndTextMarkerForTextMarkerParameterizedAttribute),
+    CFToNSPtrCast(
+        kAXParagraphTextMarkerRangeForTextMarkerParameterizedAttribute),
+    CFToNSPtrCast(
+        kAXPreviousLineStartTextMarkerForTextMarkerParameterizedAttribute),
+    CFToNSPtrCast(
+        kAXPreviousParagraphStartTextMarkerForTextMarkerParameterizedAttribute),
+    CFToNSPtrCast(
+        kAXPreviousSentenceStartTextMarkerForTextMarkerParameterizedAttribute),
+    CFToNSPtrCast(kAXPreviousTextMarkerForTextMarkerParameterizedAttribute),
+    CFToNSPtrCast(
+        kAXPreviousWordStartTextMarkerForTextMarkerParameterizedAttribute),
+    CFToNSPtrCast(
+        kAXRightLineTextMarkerRangeForTextMarkerParameterizedAttribute),
+    CFToNSPtrCast(
+        kAXRightWordTextMarkerRangeForTextMarkerParameterizedAttribute),
+    NSAccessibilitySelectTextWithCriteriaParameterizedAttribute,
+    CFToNSPtrCast(
+        kAXSentenceTextMarkerRangeForTextMarkerParameterizedAttribute),
+    NSAccessibilityStartTextMarkerForBoundsParameterizedAttribute,
     NSAccessibilityStringForRangeParameterizedAttribute,
+    CFToNSPtrCast(kAXStringForTextMarkerRangeParameterizedAttribute),
+    CFToNSPtrCast(kAXStyleTextMarkerRangeForTextMarkerParameterizedAttribute),
+    CFToNSPtrCast(kAXTextMarkerForPositionParameterizedAttribute),
+    CFToNSPtrCast(kAXTextMarkerRangeForLineParameterizedAttribute),
+    CFToNSPtrCast(kAXTextMarkerRangeForUIElementParameterizedAttribute),
+    CFToNSPtrCast(
+        kAXTextMarkerRangeForUnorderedTextMarkersParameterizedAttribute),
     NSAccessibilityUIElementCountForSearchPredicateParameterizedAttribute,
-    NSAccessibilityUIElementsForSearchPredicateParameterizedAttribute,
-    NSAccessibilitySelectTextWithCriteriaParameterizedAttribute
+    CFToNSPtrCast(kAXUIElementForTextMarkerParameterizedAttribute),
+    NSAccessibilityUIElementsForSearchPredicateParameterizedAttribute
   ] mutableCopy];
 
   if ([[self role] isEqualToString:NSAccessibilityTableRole] ||
@@ -2366,10 +3018,15 @@ bool ui::IsNSRange(id value) {
 
   if (ui::IsPlatformDocument(_owner->GetRole())) {
     [attributeNames addObjectsFromArray:@[
-      NSAccessibilityTextMarkerIsValidParameterizedAttribute,
-      NSAccessibilityIndexForTextMarkerParameterizedAttribute,
-      NSAccessibilityTextMarkerForIndexParameterizedAttribute
+      CFToNSPtrCast(kAXTextMarkerIsValidParameterizedAttribute),
+      CFToNSPtrCast(kAXIndexForTextMarkerParameterizedAttribute),
+      CFToNSPtrCast(kAXTextMarkerForIndexParameterizedAttribute)
     ]];
+  }
+
+  if (features::IsMacAccessibilityTextOperationEnabled()) {
+    [attributeNames
+        addObject:NSAccessibilityTextOperationParameterizedAttribute];
   }
 
   NSArray* superclassAttributeNames =
@@ -2384,16 +3041,35 @@ bool ui::IsNSRange(id value) {
     return [NSMutableArray array];
   }
 
-  NSMutableArray* actions = [NSMutableArray
-      arrayWithObjects:NSAccessibilityShowMenuAction,
-                       NSAccessibilityScrollToVisibleAction, nil];
+  NSMutableArray* actions = [NSMutableArray array];
 
   // VoiceOver expects the "press" action to be first.
-  if (_owner->IsClickable())
+  // Don't advertise AXPress for ax::mojom::DefaultActionVerb::kClickAncestor.
+  // ax::mojom::DefaultActionVerb::kClickAncestor is used when an element with a
+  // click listener is present in its ancestry chain, so the node itself isn't
+  // clickable.
+  if (_owner->HasDefaultAction() &&
+      _owner->GetData().GetDefaultActionVerb() !=
+          ax::mojom::DefaultActionVerb::kClickAncestor) {
     [actions insertObject:NSAccessibilityPressAction atIndex:0];
+  }
 
-  if (ui::IsMenuRelated(_owner->GetRole()))
+  if (SupportsShowMenuAction(*_owner)) {
+    [actions addObject:NSAccessibilityShowMenuAction];
+  }
+
+  // TODO(accessibility): Should Views descendants of a scroll area support
+  // AXScrollToVisible?
+  if (_owner->manager()->IsWebContentSource()) {
+    [actions addObject:NSAccessibilityScrollToVisibleAction];
+  }
+
+  // TODO(accessibility): Views should probably support this action to dismiss
+  // a menu too.
+  if (_owner->manager()->IsWebContentSource() &&
+      ui::IsMenuRelated(_owner->GetRole())) {
     [actions addObject:NSAccessibilityCancelAction];
+  }
 
   if ([self internalRole] == ax::mojom::Role::kSlider ||
       [self internalRole] == ax::mojom::Role::kSpinButton) {
@@ -2413,12 +3089,12 @@ bool ui::IsNSRange(id value) {
   // General attributes.
   NSMutableArray* ret = [@[
     NSAccessibilityChildrenAttribute, NSAccessibilityEnabledAttribute,
-    NSAccessibilityEndTextMarkerAttribute, NSAccessibilityFocusedAttribute,
+    CFToNSPtrCast(kAXEndTextMarkerAttribute), NSAccessibilityFocusedAttribute,
     NSAccessibilityLinkedUIElementsAttribute, NSAccessibilityParentAttribute,
     NSAccessibilityPositionAttribute, NSAccessibilityRoleAttribute,
     NSAccessibilityRoleDescriptionAttribute,
-    NSAccessibilitySelectedTextMarkerRangeAttribute,
-    NSAccessibilityStartTextMarkerAttribute, NSAccessibilitySubroleAttribute,
+    CFToNSPtrCast(kAXSelectedTextMarkerRangeAttribute),
+    CFToNSPtrCast(kAXStartTextMarkerAttribute), NSAccessibilitySubroleAttribute,
     NSAccessibilityTopLevelUIElementAttribute, NSAccessibilityValueAttribute,
     NSAccessibilityWindowAttribute
   ] mutableCopy];
@@ -2455,7 +3131,7 @@ bool ui::IsNSRange(id value) {
                                   &sortDirection) &&
           static_cast<ax::mojom::SortDirection>(sortDirection) !=
               ax::mojom::SortDirection::kUnsorted) {
-        [ret addObject:@"AXSortDirection"];
+        [ret addObject:CFToNSPtrCast(kAXSortDirectionAttribute)];
       }
     }
     if ([self internalRole] != ax::mojom::Role::kRowHeader)
@@ -2509,7 +3185,7 @@ bool ui::IsNSRange(id value) {
       NSAccessibilitySelectedTextAttribute,
       NSAccessibilitySelectedTextRangeAttribute,
       NSAccessibilityVisibleCharacterRangeAttribute,
-      NSAccessibilityValueAutofillAvailableAttribute,
+      CFToNSPtrCast(kAXValueAutofillAvailableAttribute),
       // Not currently supported by Chrome:
       // NSAccessibilityValueAutofilledAttribute,
       // Not currently supported by Chrome:
@@ -2541,6 +3217,16 @@ bool ui::IsNSRange(id value) {
   // TODO(aboxhall): expose NSAccessibilityServesAsTitleForUIElementsAttribute
   // for elements which are referred to by labelledby or are labels
 
+  // Advertise the dump-test projection attribute only when test
+  // infrastructure has opted in AND the node actually has custom actions,
+  // so dump-test baselines stay focused on the nodes under test rather
+  // than emitting an empty AXCustomActionNamesForTesting=[] entry on
+  // every node in the tree.
+  if (ui::IsAXCustomActionNamesForTestingProjectionEnabled() && _owner &&
+      _owner->HasState(ax::mojom::State::kHasActions)) {
+    [ret addObject:kAXCustomActionNamesForTestingAttribute];
+  }
+
   [ret addObjectsFromArray:[super internalAccessibilityAttributeNames]];
   return ret;
 }
@@ -2570,22 +3256,25 @@ bool ui::IsNSRange(id value) {
                "BrowserAccessibilityCocoa::accessibilityIsAttributeSettable",
                "role=", ui::ToString([self internalRole]),
                "attribute=", base::SysNSStringToUTF8(attribute));
-  if (![self instanceActive])
+  if (![self instanceActive]) {
     return NO;
+  }
 
   if ([[self class] isAttributeAvailableThroughNewAccessibilityAPI:attribute]) {
     return NO;
   }
 
   if ([attribute isEqualToString:NSAccessibilityFocusedAttribute]) {
-    if ([self internalRole] == ax::mojom::Role::kDateTime)
+    if ([self internalRole] == ax::mojom::Role::kDateTime) {
       return NO;
+    }
 
     return _owner->IsFocusable();
   }
 
-  if ([attribute isEqualToString:NSAccessibilityValueAttribute])
+  if ([attribute isEqualToString:NSAccessibilityValueAttribute]) {
     return _owner->HasAction(ax::mojom::Action::kSetValue);
+  }
 
   if ([attribute isEqualToString:NSAccessibilitySelectedTextRangeAttribute] &&
       _owner->HasState(ax::mojom::State::kEditable)) {
@@ -2593,8 +3282,9 @@ bool ui::IsNSRange(id value) {
   }
 
   if ([attribute
-          isEqualToString:NSAccessibilitySelectedTextMarkerRangeAttribute])
+          isEqualToString:CFToNSPtrCast(kAXSelectedTextMarkerRangeAttribute)]) {
     return YES;
+  }
 
   return NO;
 }
@@ -2657,42 +3347,17 @@ bool ui::IsNSRange(id value) {
   BrowserAccessibility* actionTarget = [self actionTarget];
   BrowserAccessibilityManager* manager = actionTarget->manager();
   if ([action isEqualToString:NSAccessibilityPressAction]) {
-    // LINT.IfChange(NSAccessibilityPressAction)
-    ui::AXNode* node = actionTarget->node();
-    if (!node || !actionTarget->HasDefaultAction()) {
-      return;
-    }
-
-    manager->DoDefaultAction(*actionTarget);
-    if (actionTarget->GetData().GetRestriction() !=
-            ax::mojom::Restriction::kNone ||
-        ![self isCheckable]) {
-      return;
-    }
-
-    // Hack: preemptively set the checked state to what it should become,
-    // otherwise VoiceOver will very likely report the old, incorrect state to
-    // the user as it requests the value too quickly.
-    AXNodeData data(node->TakeData());  // Temporarily take data.
-    if (data.role == ax::mojom::Role::kRadioButton) {
-      data.SetCheckedState(ax::mojom::CheckedState::kTrue);
-    } else if (data.role == ax::mojom::Role::kCheckBox ||
-               data.role == ax::mojom::Role::kSwitch ||
-               data.role == ax::mojom::Role::kToggleButton) {
-      ax::mojom::CheckedState checkedState = data.GetCheckedState();
-      ax::mojom::CheckedState newCheckedState =
-          checkedState == ax::mojom::CheckedState::kFalse
-              ? ax::mojom::CheckedState::kTrue
-              : ax::mojom::CheckedState::kFalse;
-      data.SetCheckedState(newCheckedState);
-    }
-    node->SetData(data);  // Set the data back in the node.
-    // LINT.ThenChange(accessibilityPerformPress)
+    [self accessibilityPerformPress];
   } else if ([action isEqualToString:NSAccessibilityShowMenuAction]) {
-    manager->ShowContextMenu(*actionTarget);
+    if (SupportsShowMenuAction(*actionTarget)) {
+      PerformShowMenuAction(*actionTarget);
+    }
   } else if ([action isEqualToString:NSAccessibilityScrollToVisibleAction]) {
+    if (!actionTarget->manager()->IsWebContentSource()) {
+      return;
+    }
     ui::AXPlatformNodeBase* mac_obj =
-        [base::apple::ObjCCastStrict<BrowserAccessibilityCocoa>(
+        [ObjCCastStrict<BrowserAccessibilityCocoa>(
             actionTarget->GetNativeViewAccessible().Get()) node];
     mac_obj->ScrollToNode(ui::AXPlatformNodeMac::ScrollType::Anywhere);
   } else if ([action isEqualToString:NSAccessibilityIncrementAction]) {
@@ -2702,7 +3367,6 @@ bool ui::IsNSRange(id value) {
   }
 }
 
-// LINT.IfChange(accessibilityPerformPress)
 - (BOOL)accessibilityPerformPress {
   if (![self instanceActive]) {
     return NO;
@@ -2717,9 +3381,11 @@ bool ui::IsNSRange(id value) {
   BrowserAccessibilityManager* manager = actionTarget->manager();
   manager->DoDefaultAction(*actionTarget);
   if (actionTarget->GetData().GetRestriction() !=
-          ax::mojom::Restriction::kNone ||
-      ![self isCheckable]) {
+      ax::mojom::Restriction::kNone) {
     return NO;
+  }
+  if (![self isCheckable]) {
+    return YES;
   }
 
   // Hack: preemptively set the checked state to what it should become,
@@ -2747,8 +3413,10 @@ bool ui::IsNSRange(id value) {
     return NO;
   }
   BrowserAccessibility* actionTarget = [self actionTarget];
-  BrowserAccessibilityManager* manager = actionTarget->manager();
-  manager->ShowContextMenu(*actionTarget);
+  if (!SupportsShowMenuAction(*actionTarget)) {
+    return NO;
+  }
+  PerformShowMenuAction(*actionTarget);
   return YES;
 }
 
@@ -2763,7 +3431,100 @@ bool ui::IsNSRange(id value) {
 
   return NSAccessibilityActionDescription(action);
 }
-// LINT.ThenChange(NSAccessibilityPressAction)
+
+- (NSArray<NSAccessibilityCustomAction*>*)accessibilityCustomActions {
+  if (![self instanceActive]) {
+    return nil;
+  }
+
+  if (!_owner->HasState(ax::mojom::State::kHasActions)) {
+    return nil;
+  }
+
+  base::span<const int32_t> action_ids =
+      _owner->GetIntListAttribute(ax::mojom::IntListAttribute::kActionsIds);
+  if (action_ids.empty()) {
+    return nil;
+  }
+
+  NSMutableArray<NSAccessibilityCustomAction*>* custom_actions =
+      [NSMutableArray arrayWithCapacity:action_ids.size()];
+  BrowserAccessibilityManager* manager = _owner->manager();
+
+  for (int32_t target_id : action_ids) {
+    BrowserAccessibility* target = manager->GetFromID(target_id);
+    if (!target) {
+      continue;
+    }
+
+    std::u16string name = target->GetNameAsString16();
+    if (name.empty()) {
+      continue;
+    }
+
+    NSString* action_name = base::SysUTF16ToNSString(name);
+    // Capture target_id by value; re-resolve the target in the handler to
+    // handle tree mutations between action creation and invocation.
+    int32_t captured_target_id = target_id;
+    __weak BrowserAccessibilityCocoa* weak_self = self;
+    NSAccessibilityCustomAction* action = [[NSAccessibilityCustomAction alloc]
+        initWithName:action_name
+             handler:^BOOL {
+               BrowserAccessibilityCocoa* strong_self = weak_self;
+               if (!strong_self || ![strong_self instanceActive]) {
+                 return NO;
+               }
+               BrowserAccessibilityManager* mgr =
+                   strong_self->_owner->manager();
+               BrowserAccessibility* action_target =
+                   mgr->GetFromID(captured_target_id);
+               if (!action_target) {
+                 return NO;
+               }
+               mgr->DoDefaultAction(*action_target);
+               return YES;
+             }];
+    [custom_actions addObject:action];
+  }
+
+  return custom_actions.count > 0 ? custom_actions : nil;
+}
+
+// Projects the production -accessibilityCustomActions return value to a
+// flat NSArray<NSString*> of action names. Exists so dump tests can read
+// custom-action names through AXUIElementCopyAttributeValue, which cannot
+// marshal opaque NSAccessibilityCustomAction objects across processes.
+// See kAXCustomActionNamesForTestingAttribute for the surface-isolation
+// contract.
+//
+// Returns nil (rather than an empty array) when:
+//   - the test infrastructure has not called
+//     ui::EnableAXCustomActionNamesForTestingProjection() (i.e. the
+//     runtime opt-in is unset, which is the case in shipped Chrome and
+//     in any browsertest that has not explicitly opted in), so direct
+//     -accessibilityAttributeValue: queries by same-process callers
+//     see nothing, OR
+//   - the node has no custom actions.
+// The dump-test formatter's AXOptionalNSObject filter treats nil as
+// "not applicable" and omits it from baselines, in addition to the
+// enumeration gate.
+- (NSArray<NSString*>*)customActionNamesForTesting {
+  if (!ui::IsAXCustomActionNamesForTestingProjectionEnabled()) {
+    return nil;
+  }
+  NSArray<NSAccessibilityCustomAction*>* actions =
+      [self accessibilityCustomActions];
+  if (actions.count == 0) {
+    return nil;
+  }
+  NSMutableArray<NSString*>* names =
+      [NSMutableArray arrayWithCapacity:actions.count];
+  for (NSAccessibilityCustomAction* action in actions) {
+    CHECK(action.name);
+    [names addObject:action.name];
+  }
+  return names;
+}
 
 // Sets an override value for a specific accessibility attribute.
 // This class does not support this.
@@ -2797,20 +3558,21 @@ bool ui::IsNSRange(id value) {
     [self setAccessibilityFocused:[value boolValue]];
   }
   if ([attribute isEqualToString:NSAccessibilitySelectedTextRangeAttribute]) {
-    if (ui::IsNSRange(value)) {
-      [self setAccessibilitySelectedTextRange:[(NSValue*)value rangeValue]];
+    if (std::optional<NSRange> range = ui::NSValueGetRange(value)) {
+      [self setAccessibilitySelectedTextRange:range.value()];
     }
   }
   if ([attribute
-          isEqualToString:NSAccessibilitySelectedTextMarkerRangeAttribute] &&
+          isEqualToString:CFToNSPtrCast(kAXSelectedTextMarkerRangeAttribute)] &&
       // Condition also on when this node is editable. VoiceOver as of Mac 13
       // sets selections as users navigate on read only content. This has
       // adverse side effects on VoiceOver's a11y focus causing loops in
       // navigation.
       _owner->HasState(ax::mojom::State::kEditable)) {
     AXRange range = AXTextMarkerRangeToAXRange(value);
-    if (range.IsNull())
+    if (range.IsNull()) {
       return;
+    }
     BrowserAccessibilityManager* manager = _owner->manager();
     manager->SetSelection(AXRange(range.anchor()->AsDomSelectionPosition(),
                                   range.focus()->AsDomSelectionPosition()));
@@ -2867,16 +3629,16 @@ bool ui::IsNSRange(id value) {
 }
 
 - (BOOL)isEqual:(id)object {
-  if (![object isKindOfClass:[BrowserAccessibilityCocoa class]])
-    return NO;
-  return ([self hash] == [object hash]);
+  if (BrowserAccessibilityCocoa* objectAccessibility =
+          ObjCCast<BrowserAccessibilityCocoa>(object)) {
+    return _uniqueId == objectAccessibility->_uniqueId;
+  }
+
+  return NO;
 }
 
 - (NSUInteger)hash {
-  // Potentially called during dealloc.
-  if (![self instanceActive])
-    return [super hash];
-  return _owner->GetId();
+  return _uniqueId;
 }
 
 - (BOOL)accessibilityNotifiesWhenDestroyed {

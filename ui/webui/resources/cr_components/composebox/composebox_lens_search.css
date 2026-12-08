@@ -7,33 +7,49 @@
  * #scheme=relative
  * #css_wrapper_metadata_end */
 
-#lensSearch {
-  --cr-button-border-color:
-    var(--color-composebox-lens-search-button-border-color);
-  --cr-button-text-color: var(--composebox-lens-search-button-text-color);
-  --cr-button-disabled-text-color:
-      var(--color-composebox-context-entrypoint-text-disabled);
-  --cr-hover-background-color:
-      var(--color-composebox-context-entrypoint-hover-background);
-  --cr-button-height: 28px;
-
-  align-items: center;
-  border-radius: 8px;
-  display: inline-flex;
-  font-size: 12px;
-  justify-content: center;
-  padding: 6px 8px;
+/* Styling for the icon-only button version */
+#lensIcon {
+  --cr-icon-button-fill-color: var(--color-composebox-font-light);
+  --cr-icon-button-hover-background-color: var(--color-composebox-voice-button-hover-background);
+  --cr-icon-button-icon-size: 20px;
+  --cr-icon-button-size: 36px;
 }
 
-#content {
-  align-items: center;
-  display: flex;
-  gap: 4px;
-  justify-content: center;
+:host([has-virtual-focus]) #lensIcon,
+:host([has-virtual-focus]) #lensSearchPill {
+  box-shadow: inset 0 0 0 2px var(--cr-focus-outline-color);
 }
 
-#icon {
-  color: var(--composebox-lens-search-icon-color);
-  height: 16px;
-  width: 16px;
+#lensSearchPill {
+  background-color: var(--color-composebox-context-entrypoint-hover-background);
+  border: none;
+  border-radius: 100px;
+  color: var(--color-searchbox-results-foreground);
+  display: block;
+  flex-shrink: 1;
+  font-size: 13px;
+  height: var(--cr-icon-button-height, 32px);
+  line-height: 20px;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  padding: 6px 12px;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#lensSearchPill:focus {
+  outline-offset: -2px;
+}
+
+#content,
+#content > div {
+  display: block;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  width: 100%;
 }

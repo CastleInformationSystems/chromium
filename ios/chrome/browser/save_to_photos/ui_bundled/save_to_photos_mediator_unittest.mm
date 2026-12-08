@@ -6,14 +6,16 @@
 
 #import <UIKit/UIKit.h>
 
+#import <string>
+
 #import "base/functional/callback_helpers.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/metrics/histogram_tester.h"
 #import "base/test/scoped_feature_list.h"
 #import "components/prefs/pref_service.h"
-#import "components/signin/public/base/consent_level.h"
 #import "components/signin/public/identity_manager/identity_test_utils.h"
 #import "components/strings/grit/components_strings.h"
+#import "components/sync/test/test_sync_service.h"
 #import "components/variations/scoped_variations_ids_provider.h"
 #import "ios/chrome/browser/account_picker/ui_bundled/account_picker_configuration.h"
 #import "ios/chrome/browser/photos/model/photos_metrics.h"
@@ -24,18 +26,21 @@
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
+#import "ios/chrome/browser/shared/model/profile/test/test_profile_manager_ios.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/google_one_commands.h"
 #import "ios/chrome/browser/shared/public/commands/manage_storage_alert_commands.h"
 #import "ios/chrome/browser/shared/public/commands/scene_commands.h"
+#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service_factory.h"
-#import "ios/chrome/browser/signin/model/fake_authentication_service_delegate.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity_manager.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
 #import "ios/chrome/browser/signin/model/identity_test_environment_browser_state_adaptor.h"
+#import "ios/chrome/browser/sync/model/sync_service_factory.h"
+#import "ios/chrome/browser/sync/model/test_sync_service_utils.h"
 #import "ios/chrome/browser/web/model/image_fetch/image_fetch_tab_helper.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
@@ -47,6 +52,7 @@
 #import "third_party/ocmock/OCMock/OCMock.h"
 #import "third_party/ocmock/gtest_support.h"
 #import "ui/base/l10n/l10n_util_mac.h"
+#import "url/origin.h"
 
 namespace {
 
@@ -108,6 +114,8 @@ class FakeImageFetchTabHelper : public ImageFetchTabHelper {
   // ImageFetchTabHelper
   void GetImageData(const GURL& url,
                     const web::Referrer& referrer,
+                    const std::string& frame_id,
+                    const url::Origin& frame_origin,
                     ImageDataCallback callback) override {
     get_image_data_called_ = true;
     image_url_ = url;
@@ -131,21 +139,22 @@ class SaveToPhotosMediatorTest : public PlatformTest {
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(
         AuthenticationServiceFactory::GetInstance(),
-        AuthenticationServiceFactory::GetFactoryWithDelegate(
-            std::make_unique<FakeAuthenticationServiceDelegate>()));
+        AuthenticationServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(
         IdentityManagerFactory::GetInstance(),
         base::BindRepeating(IdentityTestEnvironmentBrowserStateAdaptor::
                                 BuildIdentityManagerForTests));
+    builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
+                              base::BindRepeating(&CreateTestSyncService));
     builder.AddTestingFactory(PhotosServiceFactory::GetInstance(),
                               PhotosServiceFactory::GetDefaultFactory());
-    profile_ = std::move(builder).Build();
+    profile_ = profile_manager_.AddProfileWithBuilder(std::move(builder));
     fake_system_identity_manager_ =
         FakeSystemIdentityManager::FromSystemIdentityManager(
             GetApplicationContext()->GetSystemIdentityManager());
     AuthenticationService* authentication_service =
-        AuthenticationServiceFactory::GetForProfile(profile_.get());
-    identity_manager_ = IdentityManagerFactory::GetForProfile(profile_.get());
+        AuthenticationServiceFactory::GetForProfile(profile_);
+    identity_manager_ = IdentityManagerFactory::GetForProfile(profile_);
     fake_system_identity_manager_->AddIdentity(fake_identity_);
     signin::MakeAccountAvailable(
         identity_manager_,
@@ -156,7 +165,7 @@ class SaveToPhotosMediatorTest : public PlatformTest {
                                    signin_metrics::AccessPoint::kStartPage);
     web_state_ = std::make_unique<web::FakeWebState>();
 
-    browser_ = std::make_unique<TestBrowser>(profile_.get());
+    browser_ = std::make_unique<TestBrowser>(profile_);
     FakeImageFetchTabHelper::CreateForWebState(web_state_.get());
     mock_application_handler_ = OCMStrictProtocolMock(@protocol(SceneCommands));
     [browser_->GetCommandDispatcher()
@@ -194,24 +203,33 @@ class SaveToPhotosMediatorTest : public PlatformTest {
     EXPECT_OCMOCK_VERIFY(mock_manage_storage_alert_handler_);
     EXPECT_OCMOCK_VERIFY(mock_google_one_handler_);
     EXPECT_OCMOCK_VERIFY(mock_application_);
+    browser_.reset();
+    web_state_.reset();
+    fake_system_identity_manager_ = nullptr;
+    identity_manager_ = nullptr;
+    mock_application_handler_ = nil;
+    mock_manage_storage_alert_handler_ = nil;
+    mock_google_one_handler_ = nil;
+    mock_application_ = nil;
+    profile_ = nullptr;
     PlatformTest::TearDown();
   }
 
   // Create a SaveToPhotosMediator with services from the test browser state.
   SaveToPhotosMediator* CreateSaveToPhotosMediator() {
     PhotosService* photos_service =
-        PhotosServiceFactory::GetForProfile(profile_.get());
+        PhotosServiceFactory::GetForProfile(profile_);
     PrefService* pref_service = profile_->GetPrefs();
     ChromeAccountManagerService* account_manager_service =
-        ChromeAccountManagerServiceFactory::GetForProfile(profile_.get());
+        ChromeAccountManagerServiceFactory::GetForProfile(profile_);
     signin::IdentityManager* identity_manager =
-        IdentityManagerFactory::GetForProfile(profile_.get());
+        IdentityManagerFactory::GetForProfile(profile_);
     return [[SaveToPhotosMediator alloc]
             initWithPhotosService:photos_service
                       prefService:pref_service
             accountManagerService:account_manager_service
             authenticationService:AuthenticationServiceFactory::GetForProfile(
-                                      profile_.get())
+                                      profile_)
                   identityManager:identity_manager
         manageStorageAlertHandler:mock_manage_storage_alert_handler_
                      sceneHandler:mock_application_handler_
@@ -221,7 +239,7 @@ class SaveToPhotosMediatorTest : public PlatformTest {
   // Returns the TestPhotosService tied to the browser state.
   TestPhotosService* GetTestPhotosService() {
     return static_cast<TestPhotosService*>(
-        PhotosServiceFactory::GetForProfile(profile_.get()));
+        PhotosServiceFactory::GetForProfile(profile_));
   }
 
   // Returns the FakeImageFetchTabHelper tied to the WebState.
@@ -230,13 +248,24 @@ class SaveToPhotosMediatorTest : public PlatformTest {
         ImageFetchTabHelper::FromWebState(web_state_.get()));
   }
 
+  // Starts the mediator with standard parameters.
+  void StartMediator(SaveToPhotosMediator* mediator) {
+    [mediator
+        startWithImageURL:GURL(kFakeImageUrl)
+                 referrer:web::Referrer()
+                 webState:web_state_.get()
+                  frameID:"fake_frame_id"
+              frameOrigin:url::Origin::Create(GURL("http://chromium.test/"))];
+  }
+
   web::WebTaskEnvironment task_environment_{
       web::WebTaskEnvironment::MainThreadType::IO};
   // ScopedTestingLocalState needed for the authentication service and profile
   // manager.
   base::test::ScopedFeatureList scoped_feature_list_;
-  std::unique_ptr<TestProfileIOS> profile_;
   IOSChromeScopedTestingLocalState scoped_testing_local_state_;
+  TestProfileManagerIOS profile_manager_;
+  raw_ptr<TestProfileIOS> profile_ = nullptr;
   std::unique_ptr<TestBrowser> browser_;
   std::unique_ptr<web::FakeWebState> web_state_;
   raw_ptr<FakeSystemIdentityManager> fake_system_identity_manager_;
@@ -255,9 +284,7 @@ class SaveToPhotosMediatorTest : public PlatformTest {
 TEST_F(SaveToPhotosMediatorTest, StartGetsImageData) {
   // Create and start mediator.
   SaveToPhotosMediator* mediator = CreateSaveToPhotosMediator();
-  [mediator startWithImageURL:GURL(kFakeImageUrl)
-                     referrer:web::Referrer()
-                     webState:web_state_.get()];
+  StartMediator(mediator);
 
   // Test that the image fetch tab helper was called with the given image URL.
   FakeImageFetchTabHelper* image_fetch_tab_helper =
@@ -306,9 +333,7 @@ TEST_F(SaveToPhotosMediatorTest, ShowsAccountPickerIfNoDefaultAccountInPrefs) {
   // Start the mediator and run until the image has been fetched and
   // processed by the mediator.
   SetUpImageFetchTabHelperQuitClosure();
-  [mediator startWithImageURL:GURL(kFakeImageUrl)
-                     referrer:web::Referrer()
-                     webState:web_state_.get()];
+  StartMediator(mediator);
   task_environment_.RunUntilQuit();
 
   EXPECT_OCMOCK_VERIFY(mock_save_to_photos_mediator_delegate);
@@ -318,7 +343,6 @@ TEST_F(SaveToPhotosMediatorTest, ShowsAccountPickerIfNoDefaultAccountInPrefs) {
 // default account choice for Save to Photos.
 TEST_F(SaveToPhotosMediatorTest,
        DoesNotShowAccountPickerIfDefaultAccountInPrefs) {
-
   // This test assumes there is a default account memorized for Save to Photos
   // and that the user opted-in skipping the account picker.
   profile_->GetPrefs()->SetString(prefs::kIosSaveToPhotosDefaultGaiaId,
@@ -340,9 +364,7 @@ TEST_F(SaveToPhotosMediatorTest,
   // Start the mediator and run until the image has been fetched and
   // processed by the mediator.
   SetUpImageFetchTabHelperQuitClosure();
-  [mediator startWithImageURL:GURL(kFakeImageUrl)
-                     referrer:web::Referrer()
-                     webState:web_state_.get()];
+  StartMediator(mediator);
   task_environment_.RunUntilQuit();
 
   histogram_tester_.ExpectUniqueSample(
@@ -363,7 +385,6 @@ TEST_F(SaveToPhotosMediatorTest,
 // snackbar message when the PhotosService reports upload completion.
 TEST_F(SaveToPhotosMediatorTest,
        DidSelectIdentityUploadsImageAndShowsSnackbarMessage) {
-
   // This test assumes there is no default account memorized for Save to Photos.
   profile_->GetPrefs()->ClearPref(prefs::kIosSaveToPhotosDefaultGaiaId);
   profile_->GetPrefs()->ClearPref(prefs::kIosSaveToPhotosSkipAccountPicker);
@@ -378,9 +399,7 @@ TEST_F(SaveToPhotosMediatorTest,
   // Start the mediator and run until the image has been fetched and processed
   // by the mediator.
   SetUpImageFetchTabHelperQuitClosure();
-  [mediator startWithImageURL:GURL(kFakeImageUrl)
-                     referrer:web::Referrer()
-                     webState:web_state_.get()];
+  StartMediator(mediator);
   task_environment_.RunUntilQuit();
 
   // Test that the PhotosService has not been used to upload an image yet.
@@ -433,7 +452,6 @@ TEST_F(SaveToPhotosMediatorTest,
 // Tests after the account picker has been displayed, the user can dismiss it
 // using the "Cancel" button.
 TEST_F(SaveToPhotosMediatorTest, DidCancelBeforeUploadDismissesAccountPicker) {
-
   // This test assumes there is no default account memorized for Save to Photos.
   profile_->GetPrefs()->ClearPref(prefs::kIosSaveToPhotosDefaultGaiaId);
   profile_->GetPrefs()->ClearPref(prefs::kIosSaveToPhotosSkipAccountPicker);
@@ -448,9 +466,7 @@ TEST_F(SaveToPhotosMediatorTest, DidCancelBeforeUploadDismissesAccountPicker) {
   // Start the mediator and run until the image has been fetched and processed
   // by the mediator.
   SetUpImageFetchTabHelperQuitClosure();
-  [mediator startWithImageURL:GURL(kFakeImageUrl)
-                     referrer:web::Referrer()
-                     webState:web_state_.get()];
+  StartMediator(mediator);
   task_environment_.RunUntilQuit();
 
   // Test that the PhotosService has not been used to upload an image yet.
@@ -483,7 +499,6 @@ TEST_F(SaveToPhotosMediatorTest, DidCancelBeforeUploadDismissesAccountPicker) {
 // detects that it is installed and the user taps "Open" in the success
 // snackbar.
 TEST_F(SaveToPhotosMediatorTest, SnackbarOpenButtonOpensPhotosAppIfInstalled) {
-
   // Create a mediator and set up with mock delegate.
   SaveToPhotosMediator* mediator = CreateSaveToPhotosMediator();
   id mock_save_to_photos_mediator_delegate =
@@ -494,9 +509,7 @@ TEST_F(SaveToPhotosMediatorTest, SnackbarOpenButtonOpensPhotosAppIfInstalled) {
   // Start the mediator and run until the image has been fetched and processed
   // by the mediator.
   SetUpImageFetchTabHelperQuitClosure();
-  [mediator startWithImageURL:GURL(kFakeImageUrl)
-                     referrer:web::Referrer()
-                     webState:web_state_.get()];
+  StartMediator(mediator);
   task_environment_.RunUntilQuit();
 
   // Expect the success snackbar (with a non-nil completion) is shown and save
@@ -573,7 +586,6 @@ TEST_F(SaveToPhotosMediatorTest, SnackbarOpenButtonOpensPhotosAppIfInstalled) {
 // success snackbar.
 TEST_F(SaveToPhotosMediatorTest,
        SnackbarOpenButtonOpensStoreKitIfAppNotInstalled) {
-
   // Create a mediator and set up with mock delegate.
   SaveToPhotosMediator* mediator = CreateSaveToPhotosMediator();
   id mock_save_to_photos_mediator_delegate =
@@ -584,9 +596,7 @@ TEST_F(SaveToPhotosMediatorTest,
   // Start the mediator and run until the image has been fetched and processed
   // by the mediator.
   SetUpImageFetchTabHelperQuitClosure();
-  [mediator startWithImageURL:GURL(kFakeImageUrl)
-                     referrer:web::Referrer()
-                     webState:web_state_.get()];
+  StartMediator(mediator);
   task_environment_.RunUntilQuit();
 
   // Expect the success snackbar (with a non-nil completion) is shown and save
@@ -656,6 +666,8 @@ TEST_F(SaveToPhotosMediatorTest,
 // Tests that the SaveToPhotosMediator shows an alert with Try Again and Cancel
 // options if the PhotosService fails to upload the image.
 TEST_F(SaveToPhotosMediatorTest, ShowsTryAgainOrCancelAlertIfUploadFails) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kIOSSaveToPhotosSignedOut);
 
   // Create a mediator and set up with mock delegate.
   SaveToPhotosMediator* mediator = CreateSaveToPhotosMediator();
@@ -667,9 +679,7 @@ TEST_F(SaveToPhotosMediatorTest, ShowsTryAgainOrCancelAlertIfUploadFails) {
   // Start the mediator and run until the image has been fetched and processed
   // by the mediator.
   SetUpImageFetchTabHelperQuitClosure();
-  [mediator startWithImageURL:GURL(kFakeImageUrl)
-                     referrer:web::Referrer()
-                     webState:web_state_.get()];
+  StartMediator(mediator);
   task_environment_.RunUntilQuit();
 
   // Set up the PhotosService to simulate upload failure.
@@ -701,6 +711,10 @@ TEST_F(SaveToPhotosMediatorTest, ShowsTryAgainOrCancelAlertIfUploadFails) {
 
   // Verify that the failure alert has been presented.
   EXPECT_OCMOCK_VERIFY(mock_save_to_photos_mediator_delegate);
+
+  histogram_tester_.ExpectUniqueSample(kSaveToPhotosSignInStatusHistogram,
+                                       SaveToPhotosSignInStatus::kSignedIn, 1);
+  [mediator disconnect];
 }
 
 // Tests that the mediator hides Save to Photos when the user signs out.
@@ -715,4 +729,138 @@ TEST_F(SaveToPhotosMediatorTest, HidesSaveToPhotosOnSignOut) {
   signin::ClearPrimaryAccount(
       IdentityManagerFactory::GetForProfile(profile_.get()));
   EXPECT_OCMOCK_VERIFY(mock_save_to_photos_mediator_delegate);
+}
+
+// Tests that the mediator shows reauth if preferences contain a default account
+// choice, but it has invalid auth.
+TEST_F(SaveToPhotosMediatorTest, ReauthIfInvalidAuth) {
+  profile_->GetPrefs()->SetString(prefs::kIosSaveToPhotosDefaultGaiaId,
+                                  fake_identity_.gaiaId.ToString());
+  profile_->GetPrefs()->SetBoolean(prefs::kIosSaveToPhotosSkipAccountPicker,
+                                   true);
+
+  [(FakeSystemIdentity*)fake_identity_ setHasValidAuth:NO];
+
+  SaveToPhotosMediator* mediator = CreateSaveToPhotosMediator();
+  id mock_save_to_photos_mediator_delegate =
+      OCMProtocolMock(@protocol(SaveToPhotosMediatorDelegate));
+  mediator.delegate = static_cast<id<SaveToPhotosMediatorDelegate>>(
+      mock_save_to_photos_mediator_delegate);
+
+  OCMExpect([mock_save_to_photos_mediator_delegate
+      showReauthForIdentity:fake_identity_]);
+
+  SetUpImageFetchTabHelperQuitClosure();
+  StartMediator(mediator);
+  task_environment_.RunUntilQuit();
+
+  EXPECT_OCMOCK_VERIFY(mock_save_to_photos_mediator_delegate);
+}
+
+// Tests that the mediator calls openSignIn when started while signed out and
+// the feature is enabled.
+TEST_F(SaveToPhotosMediatorTest, OpenSignInIfSignedOutAndFeatureEnabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kIOSSaveToPhotosSignedOut);
+
+  // Sign out the user.
+  signin::ClearPrimaryAccount(
+      IdentityManagerFactory::GetForProfile(profile_.get()));
+
+  // Create a mediator and set up with mock delegate.
+  SaveToPhotosMediator* mediator = CreateSaveToPhotosMediator();
+  id mock_save_to_photos_mediator_delegate =
+      OCMProtocolMock(@protocol(SaveToPhotosMediatorDelegate));
+  mediator.delegate = static_cast<id<SaveToPhotosMediatorDelegate>>(
+      mock_save_to_photos_mediator_delegate);
+
+  // Expect that the mediator will call openSignIn.
+  OCMExpect([mock_save_to_photos_mediator_delegate openSignIn]);
+
+  // Start the mediator and run until the image has been fetched and
+  // processed by the mediator.
+  SetUpImageFetchTabHelperQuitClosure();
+  StartMediator(mediator);
+  task_environment_.RunUntilQuit();
+
+  EXPECT_OCMOCK_VERIFY(mock_save_to_photos_mediator_delegate);
+
+  histogram_tester_.ExpectUniqueSample(
+      kSaveToPhotosSignInStatusHistogram,
+      SaveToPhotosSignInStatus::kSignedOutWithoutAccountOnDevice, 1);
+
+  // Expect that the success snackbar is shown once image is uploaded.
+  NSString* expected_message = l10n_util::GetNSStringF(
+      IDS_IOS_SAVE_TO_PHOTOS_SNACKBAR_IMAGE_SAVED_MESSAGE,
+      base::SysNSStringToUTF16(fake_identity_.userEmail));
+  NSString* expected_button_text = l10n_util::GetNSString(
+      IDS_IOS_SAVE_TO_PHOTOS_SNACKBAR_IMAGE_SAVED_OPEN_BUTTON);
+  OCMExpect([mock_save_to_photos_mediator_delegate
+      showSnackbarWithMessage:expected_message
+                   buttonText:expected_button_text
+                messageAction:[OCMArg isNotNil]
+             completionAction:[OCMArg isNotNil]]);
+
+  SetUpPhotosServiceQuitClosure();
+
+  [mediator userSignedInToSaveImageWithIdentity:fake_identity_];
+
+  // Test that the PhotosService is now unavailable and has been given an image
+  // to upload.
+  EXPECT_FALSE(GetTestPhotosService()->IsAvailable());
+  EXPECT_NSEQ(GetTestPhotosService()->GetImageName(),
+              base::SysUTF8ToNSString(GURL(kFakeImageUrl).ExtractFileName()));
+  EXPECT_NSEQ(GetTestPhotosService()->GetImageData(), GetFakeImageData());
+  EXPECT_EQ(GetTestPhotosService()->GetIdentity(), fake_identity_);
+
+  // Run until the PhotosService finishes to upload the image.
+  task_environment_.RunUntilQuit();
+
+  // Verify that the success snackbar has been shown.
+  EXPECT_OCMOCK_VERIFY(mock_save_to_photos_mediator_delegate);
+
+  [mediator disconnect];
+}
+
+// Tests that the mediator calls openSignIn when started while signed out and
+// there is an account on device.
+TEST_F(SaveToPhotosMediatorTest, OpenSignInIfSignedOutWithAccountOnDevice) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kIOSSaveToPhotosSignedOut);
+
+  // Sign out the user.
+  signin::ClearPrimaryAccount(
+      IdentityManagerFactory::GetForProfile(profile_.get()));
+
+  id<SystemIdentity> fake_identity2 = [FakeSystemIdentity fakeIdentity2];
+  fake_system_identity_manager_->AddIdentity(fake_identity2);
+  signin::MakeAccountAvailable(
+      identity_manager_,
+      signin::AccountAvailabilityOptionsBuilder()
+          .WithGaiaId(fake_identity2.gaiaId)
+          .Build(base::SysNSStringToUTF8(fake_identity2.userEmail)));
+
+  // Create a mediator and set up with mock delegate.
+  SaveToPhotosMediator* mediator = CreateSaveToPhotosMediator();
+  id mock_save_to_photos_mediator_delegate =
+      OCMProtocolMock(@protocol(SaveToPhotosMediatorDelegate));
+  mediator.delegate = static_cast<id<SaveToPhotosMediatorDelegate>>(
+      mock_save_to_photos_mediator_delegate);
+
+  // Expect that the mediator will call openSignIn.
+  OCMExpect([mock_save_to_photos_mediator_delegate openSignIn]);
+
+  // Start the mediator and run until the image has been fetched and
+  // processed by the mediator.
+  SetUpImageFetchTabHelperQuitClosure();
+  StartMediator(mediator);
+  task_environment_.RunUntilQuit();
+
+  EXPECT_OCMOCK_VERIFY(mock_save_to_photos_mediator_delegate);
+
+  histogram_tester_.ExpectUniqueSample(
+      kSaveToPhotosSignInStatusHistogram,
+      SaveToPhotosSignInStatus::kSignedOutWithAccountOnDevice, 1);
+
+  [mediator disconnect];
 }

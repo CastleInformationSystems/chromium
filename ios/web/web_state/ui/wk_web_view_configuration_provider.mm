@@ -19,9 +19,12 @@
 #import "base/strings/sys_string_conversions.h"
 #import "base/task/bind_post_task.h"
 #import "base/task/sequenced_task_runner.h"
+#import "base/trace_event/trace_event.h"
 #import "base/uuid.h"
 #import "components/safe_browsing/core/common/features.h"
+#import "ios/public/provider/web/cobalt_api.h"
 #import "ios/web/common/features.h"
+#import "ios/web/extension/extension_controller_impl.h"
 #import "ios/web/js_messaging/java_script_feature_manager.h"
 #import "ios/web/js_messaging/java_script_feature_util_impl.h"
 #import "ios/web/js_messaging/web_frames_manager_java_script_feature.h"
@@ -128,7 +131,7 @@ void WKWebViewConfigurationProvider::Initialize() {
   // 1. Create Block Local List
   content_rule_list_provider_->UpdateRuleList(
       kBlockLocalResourcesRuleListKey,
-      base::SysNSStringToUTF8(CreateLocalBlockingJsonRuleList()),
+      base::SysNSStringToUTF8(CreateAppSpecificURLsJsonRuleList()),
       base::DoNothing());
   // 2. Create Mixed Content Autoupgrade List
   content_rule_list_provider_->UpdateRuleList(
@@ -139,6 +142,8 @@ void WKWebViewConfigurationProvider::Initialize() {
 
 void WKWebViewConfigurationProvider::ResetWithWebViewConfiguration(
     WKWebViewConfiguration* configuration) {
+  TRACE_EVENT("ui",
+              "WKWebViewConfigurationProvider::ResetWithWebViewConfiguration");
   DCHECK_CALLED_ON_VALID_SEQUENCE(_sequence_checker_);
   if (configuration_) {
     Purge();
@@ -201,7 +206,22 @@ void WKWebViewConfigurationProvider::ResetWithWebViewConfiguration(
   UpdateScripts();
 
   if (web::features::IsCobaltEnabled()) {
-    // TODO(crbug.com/475806371): Update configuration for Cobalt.
+    web::CobaltController* controller =
+        GetWebClient()->GetCobaltController(browser_state_);
+    web::provider::InitializeCobaltInWKWebViewConfiguration(
+        configuration_, browser_state_->IsOffTheRecord(), controller);
+  }
+
+  if (@available(iOS 18.4, *)) {
+    web::ExtensionController* extension_controller =
+        GetWebClient()->GetExtensionController(browser_state_);
+    if (extension_controller) {
+      auto* extension_controller_impl =
+          static_cast<web::ExtensionControllerImpl*>(extension_controller);
+      [configuration_
+          setWebExtensionController:extension_controller_impl
+                                        ->GetWKWebExtensionController()];
+    }
   }
 
   if (!scheme_handler_) {
@@ -220,6 +240,29 @@ void WKWebViewConfigurationProvider::ResetWithWebViewConfiguration(
 
   content_rule_list_provider_->SetUserContentController(
       configuration_.userContentController);
+
+  if (@available(iOS 27, *)) {
+    // Materialize `defaultWebpagePreferences` before `configuration_` is copied
+    // by `GetWebViewConfiguration()`. `-[WKWebViewConfiguration
+    // defaultWebpagePreferences]` lazily allocates its `WKWebpagePreferences`
+    // instance on first access, and `-[WKWebViewConfiguration copyWithZone:]`
+    // copies the underlying ivar directly without invoking the getter. Ensuring
+    // `defaultWebpagePreferences` is initialized here guarantees that copied
+    // configurations share the same `WKWebpagePreferences` instance when
+    // `SetUniversalOptOutEnabled()` is called later in the session.
+    std::ignore = [configuration_ defaultWebpagePreferences];
+    bool is_universal_opt_out_enabled =
+        GetWebClient()->GetUniversalOptOutState(browser_state_) ==
+        UniversalOptOutState::kEnabled;
+    // On early versions of iOS 27 betas,
+    // `-[WKWebPagePreferences setGlobalPrivacyControlEnabled:]` was not defined
+    // correctly, causing crashes. As a workaround, only set the preference if
+    // Universal Opt-Out is enabled. Resetting the value to false using this
+    // method is not supported.
+    if (is_universal_opt_out_enabled) {
+      SetUniversalOptOutEnabled(true);
+    }
+  }
 }
 
 WKWebViewConfiguration*
@@ -234,9 +277,20 @@ WKWebViewConfigurationProvider::GetWebViewConfiguration() {
   return [configuration_ copy];
 }
 
+void WKWebViewConfigurationProvider::SetUniversalOptOutEnabled(bool enabled) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequence_checker_);
+#if defined(__IPHONE_27_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_27_0
+  if (@available(iOS 27, *)) {
+    [[configuration_ defaultWebpagePreferences]
+        setGlobalPrivacyControlEnabled:enabled];
+  }
+#endif
+}
+
 WKWebsiteDataStore* WKWebViewConfigurationProvider::GetWebsiteDataStore() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(_sequence_checker_);
   if (!website_data_store_) {
+    TRACE_EVENT("ui", "WKWebViewConfigurationProvider::GetWebsiteDataStore");
     if (browser_state_->IsOffTheRecord()) {
       // The data is stored in memory. A new non-persistent data store is
       // created for each incognito browser state.
@@ -275,6 +329,7 @@ WKWebsiteDataStore* WKWebViewConfigurationProvider::GetWebsiteDataStore() {
 }
 
 void WKWebViewConfigurationProvider::UpdateScripts() {
+  TRACE_EVENT("ui", "WKWebViewConfigurationProvider::UpdateScripts");
   DCHECK_CALLED_ON_VALID_SEQUENCE(_sequence_checker_);
   [configuration_.userContentController removeAllUserScripts];
 

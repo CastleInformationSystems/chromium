@@ -16,12 +16,13 @@ import com.google.android.gms.cast.framework.media.RemoteMediaClient;
 
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
-import org.robolectric.annotation.Config;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.components.browser_ui.media.MediaNotificationInfo;
@@ -32,8 +33,8 @@ import org.chromium.components.media_router.TestMediaRouterClient;
 
 /** Robolectric tests for BaseNotificationController. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 public class BaseNotificationControllerTest {
+    @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
     private static final String PRESENTATION_ID = "presentation-id";
     private static final String ORIGIN = "https://example.com/";
     private static final int TAB_ID = 1;
@@ -52,7 +53,6 @@ public class BaseNotificationControllerTest {
 
     @Before
     public void setUp() {
-        MockitoAnnotations.initMocks(this);
         mMediaRouterHelper = new MediaRouterTestHelper();
         MediaRouterClient.setInstance(mMediaRouterClient);
         mController = new TestNotificationController(mSessionController);
@@ -82,6 +82,9 @@ public class BaseNotificationControllerTest {
 
     @Test
     public void testOnSessionStarted() {
+        Intent tabIntent = new Intent();
+        doReturn(tabIntent).when(mMediaRouterClient).createBringTabToFrontIntent(TAB_ID);
+
         ArgumentCaptor<MediaNotificationInfo> notificationInfoCaptor =
                 ArgumentCaptor.forClass(MediaNotificationInfo.class);
         mController.onSessionStarted();
@@ -89,16 +92,12 @@ public class BaseNotificationControllerTest {
         verify(mMediaRouterClient).showNotification(notificationInfoCaptor.capture());
         MediaNotificationInfo notificationInfo = notificationInfoCaptor.getValue();
         assertEquals(DEVICE_NAME, notificationInfo.metadata.getTitle());
+        assertEquals(tabIntent, notificationInfo.contentIntent);
     }
 
     private static class TestNotificationController extends BaseNotificationController {
         public TestNotificationController(BaseSessionController sessionController) {
             super(sessionController);
-        }
-
-        @Override
-        public Intent createContentIntent() {
-            return null;
         }
 
         @Override

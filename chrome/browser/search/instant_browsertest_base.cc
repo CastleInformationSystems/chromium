@@ -5,8 +5,10 @@
 #include "chrome/browser/search/instant_browsertest_base.h"
 
 #include <string>
+#include <string_view>
 
 #include "base/functional/bind.h"
+#include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
 #include "chrome/browser/profiles/profile.h"
@@ -15,7 +17,7 @@
 #include "chrome/browser/search/search.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/search_engines/ui_thread_search_terms_data.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/search_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -35,11 +37,12 @@ void InstantBrowserTestBase::SetUpOnMainThread() {
   clock_ = new base::SimpleTestClock();
 
   template_url_service_ =
-      TemplateURLServiceFactory::GetForProfile(browser()->profile());
+      TemplateURLServiceFactory::GetForProfile(browser()->GetProfile());
   search_test_utils::WaitForTemplateURLServiceToLoad(template_url_service_);
 
   SetUserSelectedDefaultSearchProvider("{google:baseURL}");
-  instant_service_ = InstantServiceFactory::GetForProfile(browser()->profile());
+  instant_service_ =
+      InstantServiceFactory::GetForProfile(browser()->GetProfile());
 }
 
 void InstantBrowserTestBase::TearDownOnMainThread() {
@@ -54,13 +57,14 @@ ntp_tiles::MostVisitedSites* InstantBrowserTestBase::most_visited_sites() {
 }
 
 void InstantBrowserTestBase::SetUserSelectedDefaultSearchProvider(
-    const std::string& base_url) {
+    std::string_view base_url) {
   TemplateURLData data;
   data.SetShortName(base::UTF8ToUTF16(base_url));
   data.SetKeyword(base::UTF8ToUTF16(base_url));
-  data.SetURL(base_url + "url?bar={searchTerms}");
-  data.new_tab_url = base_url + "newtab";
-  data.alternate_urls.push_back(base_url + "alt#quux={searchTerms}");
+  data.SetURL(base::StrCat({base_url, "url?bar={searchTerms}"}));
+  data.new_tab_url = base::StrCat({base_url, "newtab"});
+  data.alternate_urls.push_back(
+      base::StrCat({base_url, "alt#quux={searchTerms}"}));
 
   TemplateURL* template_url =
       template_url_service_->Add(std::make_unique<TemplateURL>(data));
@@ -69,7 +73,7 @@ void InstantBrowserTestBase::SetUserSelectedDefaultSearchProvider(
 
 Profile* InstantBrowserTestBase::CreateProfile(
     const std::string& profile_name) {
-  Profile* profile = browser()->profile();
+  Profile* profile = browser()->GetProfile();
   TemplateURLServiceFactory::GetInstance()->SetTestingFactoryAndUse(
       profile,
       base::BindRepeating(&TemplateURLServiceFactory::BuildInstanceFor));

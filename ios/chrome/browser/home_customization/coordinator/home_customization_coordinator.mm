@@ -5,14 +5,18 @@
 #import "ios/chrome/browser/home_customization/coordinator/home_customization_coordinator.h"
 
 #import "base/feature_list.h"
+#import "components/feature_engagement/public/feature_constants.h"
 #import "components/feature_engagement/public/tracker.h"
 #import "components/image_fetcher/ios/ios_image_data_fetcher_wrapper.h"
 #import "components/prefs/pref_service.h"
+#import "components/segmentation_platform/embedder/home_modules/tips_manager/signal_constants.h"
+#import "components/sync/base/features.h"
 #import "ios/chrome/browser/commerce/model/shopping_service_factory.h"
 #import "ios/chrome/browser/discover_feed/model/discover_feed_visibility_browser_agent.h"
 #import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
 #import "ios/chrome/browser/google/model/google_logo_service_factory.h"
 #import "ios/chrome/browser/home_customization/coordinator/home_customization_background_configuration_mediator.h"
+#import "ios/chrome/browser/home_customization/coordinator/home_customization_background_photo_picker_coordinator.h"
 #import "ios/chrome/browser/home_customization/coordinator/home_customization_background_picker_action_sheet_coordinator.h"
 #import "ios/chrome/browser/home_customization/coordinator/home_customization_delegate.h"
 #import "ios/chrome/browser/home_customization/coordinator/home_customization_mediator.h"
@@ -27,10 +31,13 @@
 #import "ios/chrome/browser/home_customization/ui/home_customization_search_engine_logo_mediator_provider.h"
 #import "ios/chrome/browser/home_customization/utils/home_customization_constants.h"
 #import "ios/chrome/browser/image_fetcher/model/image_fetcher_service_factory.h"
+#import "ios/chrome/browser/intelligence/bwg/utils/gemini_constants.h"
+#import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/browser/ntp/model/set_up_list_item_type.h"
 #import "ios/chrome/browser/ntp/model/set_up_list_prefs.h"
 #import "ios/chrome/browser/ntp/search_engine_logo/mediator/search_engine_logo_mediator.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_color_palette_util.h"
+#import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_feature.h"
 #import "ios/chrome/browser/promos_manager/coordinator/promos_manager_ui_handler.h"
 #import "ios/chrome/browser/search_engines/model/template_url_service_factory.h"
 #import "ios/chrome/browser/shared/coordinator/alert/action_sheet_coordinator.h"
@@ -39,8 +46,11 @@
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
+#import "ios/chrome/browser/shared/public/commands/gemini_commands.h"
 #import "ios/chrome/browser/shared/public/commands/snackbar_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
+#import "ios/chrome/browser/tips_manager/model/tips_manager_ios.h"
+#import "ios/chrome/browser/tips_manager/model/tips_manager_ios_factory.h"
 #import "ios/chrome/browser/url_loading/model/url_loading_browser_agent.h"
 #import "ios/chrome/browser/url_loading/model/url_loading_params.h"
 #import "ios/chrome/common/ui/colors/semantic_color_names.h"
@@ -53,13 +63,17 @@ CGFloat const kSheetCornerRadius = 30;
 }  // namespace
 
 @interface HomeCustomizationCoordinator () <
-    UISheetPresentationControllerDelegate,
     HomeCustomizationBackgroundPickerPresentationDelegate,
     HomeCustomizationMainViewControllerDelegate,
-    HomeCustomizationSearchEngineLogoMediatorProvider> {
+    HomeCustomizationSearchEngineLogoMediatorProvider,
+    HomeCustomizationBackgroundPhotoPickerCoordinatorDelegate,
+    UISheetPresentationControllerDelegate> {
   // Displays the background picker action sheet.
   HomeCustomizationBackgroundPickerActionSheetCoordinator*
       _backgroundPickerActionSheetCoordinator;
+
+  // Displays the photo picker for user-uploaded backgrounds.
+  HomeCustomizationBackgroundPhotoPickerCoordinator* _photoPickerCoordinator;
 
   // Holds strong references to all active SearchEngineLogoMediator instances.
   // This ensures that each mediator remains alive long enough to complete its
@@ -70,8 +84,7 @@ CGFloat const kSheetCornerRadius = 30;
 
   // The Background customization service for getting current and recently used
   // backgrounds.
-  raw_ptr<HomeBackgroundCustomizationService, DanglingUntriaged>
-      _backgroundService;
+  raw_ptr<HomeBackgroundCustomizationService> _backgroundService;
 
   // The mediator for background configuration generation and interactions.
   HomeCustomizationBackgroundConfigurationMediator*
@@ -107,29 +120,40 @@ CGFloat const kSheetCornerRadius = 30;
 
 @end
 
-@implementation HomeCustomizationCoordinator
+@implementation HomeCustomizationCoordinator {
+  // Command handler for the gemini floaty.
+  __weak id<GeminiCommands> _geminiHandler;
+}
 
 #pragma mark - ChromeCoordinator
 
 - (void)start {
+  CommandDispatcher* dispatcher = self.browser->GetCommandDispatcher();
+  if (IsPageActionMenuEnabled()) {
+    if ([dispatcher dispatchingForProtocol:@protocol(GeminiCommands)]) {
+      _geminiHandler = HandlerForProtocol(dispatcher, GeminiCommands);
+    }
+  }
+  ProfileIOS* profile = self.profile;
   _activeSearchEngineLogoMediator = [NSMutableDictionary dictionary];
   _backgroundService =
-      HomeBackgroundCustomizationServiceFactory::GetForProfile(self.profile);
+      HomeBackgroundCustomizationServiceFactory::GetForProfile(profile);
 
   _mediator = [[HomeCustomizationMediator alloc]
                      initWithPrefService:self.profile->GetPrefs()
       discoverFeedVisibilityBrowserAgent:DiscoverFeedVisibilityBrowserAgent::
                                              FromBrowser(self.browser)
                          shoppingService:commerce::ShoppingServiceFactory::
-                                             GetForProfile(self.profile)];
+                                             GetForProfile(profile)
+                             tipsManager:TipsManagerIOSFactory::GetForProfile(
+                                             profile)];
   _mediator.navigationDelegate = self;
 
-  if (IsNTPBackgroundCustomizationEnabled() &&
-      !_backgroundService->IsCustomizationDisabledOrColorManagedByPolicy()) {
+  if (!_backgroundService->IsCustomizationDisabledOrColorManagedByPolicy()) {
     UserUploadedImageManager* userUploadedImageManager =
-        UserUploadedImageManagerFactory::GetForProfile(self.profile);
+        UserUploadedImageManagerFactory::GetForProfile(profile);
     image_fetcher::ImageFetcherService* imageFetcherService =
-        ImageFetcherServiceFactory::GetForProfile(self.profile);
+        ImageFetcherServiceFactory::GetForProfile(profile);
     image_fetcher::ImageFetcher* imageFetcher =
         imageFetcherService->GetImageFetcher(
             image_fetcher::ImageFetcherConfig::kDiskCacheOnly);
@@ -138,7 +162,11 @@ CGFloat const kSheetCornerRadius = 30;
             initWithBackgroundCustomizationService:_backgroundService
                                       imageFetcher:imageFetcher
                         homeBackgroundImageService:nil
-                          userUploadedImageManager:userUploadedImageManager];
+                          userUploadedImageManager:userUploadedImageManager
+                                       prefService:profile->GetPrefs()
+                          featureEngagementTracker:
+                              feature_engagement::TrackerFactory::GetForProfile(
+                                  profile)];
   }
 
   // The Customization menu consists of a stack of presenting view controllers.
@@ -146,24 +174,59 @@ CGFloat const kSheetCornerRadius = 30;
   // the first page.
   _currentPageViewController = self.baseViewController;
 
+  if (IsPageActionMenuEnabled()) {
+    [_geminiHandler
+        hideFloatyIfInvokedAnimated:YES
+                         fromSource:gemini::FloatyUpdateSource::ViewTransition];
+  }
+
   [super start];
 }
 
 - (void)stop {
+  // Notify `TipsManagerIOS` only when a non-default background or color theme
+  // was actually selected and kept during this session (ignoring sessions where
+  // no changes were made, a preview was canceled, or the background was reset
+  // to default). Must be checked before `saveCurrentTheme` resets
+  // `themeHasChanged`.
+  if (_backgroundConfigurationMediator.themeHasChanged &&
+      (_backgroundService->GetCurrentCustomBackground() ||
+       _backgroundService->GetCurrentColorTheme())) {
+    if (TipsManagerIOS* tipsManager =
+            TipsManagerIOSFactory::GetForProfile(self.profile)) {
+      tipsManager->NotifySignal(
+          segmentation_platform::tips_manager::signals::kNTPBackgroundSelected);
+    }
+  }
+
   [_backgroundConfigurationMediator saveCurrentTheme];
 
-  [self.baseViewController dismissViewControllerAnimated:YES completion:nil];
+  if (IsPageActionMenuEnabled()) {
+    __weak id<GeminiCommands> geminiHandler = _geminiHandler;
+    [self.baseViewController
+        dismissViewControllerAnimated:YES
+                           completion:^{
+                             [geminiHandler
+                                 updateFloatyVisibilityIfEligibleAnimated:NO
+                                                               fromSource:
+                                                                   gemini::FloatyUpdateSource::
+                                                                       ViewTransition];
+                           }];
+  } else {
+    [self.baseViewController dismissViewControllerAnimated:YES completion:nil];
+  }
 
   [self dismissBackgroundPickerActionSheet];
+  [_photoPickerCoordinator stop];
+  _photoPickerCoordinator = nil;
+
+  for (SearchEngineLogoMediator* mediator in _activeSearchEngineLogoMediator
+           .allValues) {
+    [mediator disconnect];
+  }
+  [_activeSearchEngineLogoMediator removeAllObjects];
 
   if (self.openedForUserEducation) {
-    feature_engagement::Tracker* tracker =
-        feature_engagement::TrackerFactory::GetForProfile(self.profile);
-    if (tracker) {
-      tracker->Dismissed(
-          feature_engagement::kIPHiOSPromoBackgroundCustomizationFeature);
-    }
-
     [self.promosManagerUIHandler promoWasDismissed];
   }
 
@@ -173,12 +236,16 @@ CGFloat const kSheetCornerRadius = 30;
         dismissAllSnackbars];
   }
 
+  [_mediator disconnect];
   _mediator = nil;
+  [_backgroundConfigurationMediator disconnect];
   _backgroundConfigurationMediator = nil;
+  _backgroundService = nullptr;
   _mainViewController = nil;
   _magicStackViewController = nil;
   _discoverViewController = nil;
   _dimView = nil;
+  _activeSearchEngineLogoMediator = nil;
 
   // Enable accessibility in the presenting view, as UIKit doesn't enable it
   // automatically.
@@ -205,18 +272,38 @@ CGFloat const kSheetCornerRadius = 30;
   }
 }
 
+- (void)scrollMainPageToBottom {
+  self.mainViewController.shouldScrollToBottomOnPresentation = YES;
+}
+
+- (void)presentPhotoPicker {
+  if (_photoPickerCoordinator) {
+    [_photoPickerCoordinator stop];
+  }
+  _photoPickerCoordinator =
+      [[HomeCustomizationBackgroundPhotoPickerCoordinator alloc]
+          initWithBaseViewController:self.currentPageViewController
+                             browser:self.browser];
+  _photoPickerCoordinator.delegate = self;
+  _photoPickerCoordinator.searchEngineLogoMediatorProvider = self;
+  [_photoPickerCoordinator start];
+}
+
 #pragma mark - HomeCustomizationNavigationDelegate
 
 - (void)presentCustomizationMenuPage:(CustomizationMenuPage)page {
   UIViewController* menuPage = [self createMenuPage:page];
 
-  if (IsNTPBackgroundCustomizationEnabled() &&
-      page == CustomizationMenuPage::kMain) {
+  if (page == CustomizationMenuPage::kMain) {
     feature_engagement::Tracker* tracker =
         feature_engagement::TrackerFactory::GetForProfile(self.profile);
     if (tracker) {
       tracker->NotifyUsedEvent(
           feature_engagement::kIPHiOSPromoBackgroundCustomizationFeature);
+      if (IsNTPEphemeralThemeEnabled()) {
+        tracker->NotifyUsedEvent(
+            feature_engagement::kIPHiOSPromoEphemeralThemeFeature);
+      }
     }
   }
 
@@ -303,6 +390,11 @@ CGFloat const kSheetCornerRadius = 30;
 
 // Creates a view controller for a page in the menu.
 - (UIViewController*)createMenuPage:(CustomizationMenuPage)page {
+  UITraitCollection* windowTraits =
+      self.baseViewController.view.window.traitCollection;
+  BOOL isRegularWidth =
+      windowTraits.horizontalSizeClass == UIUserInterfaceSizeClassRegular;
+
   auto detentResolver = ^CGFloat(
       id<UISheetPresentationControllerDetentResolutionContext> context) {
     return kBottomSheetDetentHeight;
@@ -340,8 +432,21 @@ CGFloat const kSheetCornerRadius = 30;
       menuPage = self.mainViewController;
 
       __weak __typeof(self) weakSelf = self;
+
+      // On iPad, use a single expanded detent so the sheet opens at full
+      // content height and cannot be resized shorter. The presenting view
+      // controller has compact traits inside a form sheet, so check the
+      // window's traits.
       auto expandedDetentResolver = ^CGFloat(
           id<UISheetPresentationControllerDetentResolutionContext> context) {
+        if (isRegularWidth) {
+          CGFloat height = weakSelf.mainViewController.viewContentHeight;
+          // Before layout completes, content height may be too small.
+          // Fall back to the maximum available height.
+          return (height < kBottomSheetDetentHeight)
+                     ? context.maximumDetentValue
+                     : height;
+        }
         return [weakSelf detentHeightForMainViewControllerExpanded];
       };
 
@@ -349,6 +454,10 @@ CGFloat const kSheetCornerRadius = 30;
           [UISheetPresentationControllerDetent
               customDetentWithIdentifier:kBottomSheetExpandedDetentIdentifier
                                 resolver:expandedDetentResolver];
+
+      if (isRegularWidth) {
+        [detents removeAllObjects];
+      }
       [detents addObject:expandedDetent];
 
       // Opening the Home Customization main page marks the
@@ -397,15 +506,23 @@ CGFloat const kSheetCornerRadius = 30;
   UISheetPresentationController* presentationController =
       navigationController.sheetPresentationController;
   presentationController.prefersEdgeAttachedInCompactHeight = YES;
-  presentationController.preferredCornerRadius = kSheetCornerRadius;
+  if (isRegularWidth) {
+    presentationController.preferredCornerRadius = kSheetCornerRadius;
+  }
   presentationController.delegate = self;
 
   presentationController.detents = detents;
   presentationController.prefersScrollingExpandsWhenScrolledToEdge = NO;
-  presentationController.selectedDetentIdentifier =
-      kBottomSheetDetentIdentifier;
-  presentationController.largestUndimmedDetentIdentifier =
-      [self currentLargestUndimmedDetentIdentifier];
+
+  // Only set the initial detent and undimmed identifier when the custom
+  // detents are in use (iPhone). On iPad with large-only detent, these
+  // identifiers don't exist in the detents array.
+  if (presentationController.detents.count > 1) {
+    presentationController.selectedDetentIdentifier =
+        kBottomSheetDetentIdentifier;
+    presentationController.largestUndimmedDetentIdentifier =
+        [self currentLargestUndimmedDetentIdentifier];
+  }
 
   return navigationController;
 }
@@ -441,6 +558,7 @@ CGFloat const kSheetCornerRadius = 30;
 
     // The presenting page should become interactable for voiceover.
     self.currentPageViewController.view.accessibilityViewIsModal = YES;
+    self.currentPageViewController.view.accessibilityElementsHidden = NO;
   }
 }
 
@@ -501,6 +619,13 @@ CGFloat const kSheetCornerRadius = 30;
   [self dismissBackgroundPickerActionSheet];
 }
 
+- (void)schedulePhotoNotSyncedSnackbarOnDismiss {
+  if (base::FeatureList::IsEnabled(syncer::kSyncThemesIos) &&
+      _backgroundService->IsThemeSyncActive()) {
+    _shouldShowPhotoNotSyncedSnackbarOnDismiss = YES;
+  }
+}
+
 #pragma mark - HomeCustomizationSearchEngineLogoMediator
 
 - (SearchEngineLogoMediator*)provideSearchEngineLogoMediatorForKey:
@@ -542,6 +667,25 @@ CGFloat const kSheetCornerRadius = 30;
   // largest could have changed activation state.
   viewController.sheetPresentationController.largestUndimmedDetentIdentifier =
       [self currentLargestUndimmedDetentIdentifier];
+}
+
+#pragma mark - HomeCustomizationBackgroundPhotoPickerCoordinatorDelegate
+
+- (void)photoPickerCoordinatorDidCancel:
+    (HomeCustomizationBackgroundPhotoPickerCoordinator*)coordinator {
+  [_photoPickerCoordinator stop];
+  _photoPickerCoordinator = nil;
+  [self.delegate dismissCustomizationMenu];
+}
+
+- (void)photoPickerCoordinatorDidFinish:
+    (HomeCustomizationBackgroundPhotoPickerCoordinator*)coordinator {
+  [_photoPickerCoordinator stop];
+  _photoPickerCoordinator = nil;
+  if (_backgroundConfigurationMediator.themeHasChanged) {
+    [self schedulePhotoNotSyncedSnackbarOnDismiss];
+  }
+  [self.delegate dismissCustomizationMenu];
 }
 
 @end

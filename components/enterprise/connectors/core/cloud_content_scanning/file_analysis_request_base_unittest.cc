@@ -4,6 +4,8 @@
 
 #include "components/enterprise/connectors/core/cloud_content_scanning/file_analysis_request_base.h"
 
+#include <optional>
+
 #include "base/containers/span.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
@@ -15,13 +17,25 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
+#include "base/test/with_feature_override.h"
 #include "build/build_config.h"
+#include "build/buildflag.h"
 #include "components/enterprise/connectors/core/cloud_content_scanning/binary_upload_service.h"
 #include "components/enterprise/connectors/core/features.h"
 #include "components/enterprise/obfuscation/core/download_obfuscator.h"
 #include "components/file_access/scoped_file_access.h"
 #include "components/file_access/test/mock_scoped_file_access_delegate.h"
 #include "testing/gtest/include/gtest/gtest.h"
+
+#if BUILDFLAG(IS_WIN)
+#include <windows.h>
+
+#include <winioctl.h>
+#endif  // BUILDFLAG(IS_WIN)
+
+#if BUILDFLAG(IS_ANDROID)
+#include "base/test/android/content_uri_test_utils.h"
+#endif  // BUILDFLAG(IS_ANDROID)
 
 namespace enterprise_connectors {
 
@@ -78,7 +92,7 @@ class FileAnalysisRequestBaseTest : public testing::Test {
     base::ScopedTempDir temp_dir;
     ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
     base::FilePath file_path = temp_dir.GetPath().AppendASCII("normal.doc");
-    base::WriteFile(file_path, file_contents);
+    ASSERT_TRUE(base::WriteFile(file_path, file_contents));
 
     auto request = MakeRequest(file_path, file_path.BaseName(),
                                /*delay_opening_file*/ false);
@@ -225,83 +239,86 @@ TEST_F(FileAnalysisRequestBaseTest, NormalFilesDataControls) {
 }
 
 class FileAnalysisRequestBaseHashInFinalInvariantTest
-    : public FileAnalysisRequestBaseTest,
-      public testing::WithParamInterface<bool> {
+    : public base::test::WithFeatureOverride,
+      public FileAnalysisRequestBaseTest {
  public:
-  bool is_content_hash_in_final_call_enabled() const { return GetParam(); }
+  FileAnalysisRequestBaseHashInFinalInvariantTest()
+      : base::test::WithFeatureOverride(
+            enterprise_connectors::kContentHashInFileUploadFinalCall) {}
 };
-
-INSTANTIATE_TEST_SUITE_P(,
-                         FileAnalysisRequestBaseHashInFinalInvariantTest,
-                         testing::Bool());
 
 TEST_P(FileAnalysisRequestBaseHashInFinalInvariantTest,
        LargeFileAlwaysHasHashWhenNotDelayOpen) {
+  // Keep the threshold above `BinaryUploadService::kMaxUploadSizeBytes`
+  // (50 MB) in case there is interaction with the large file upload limit.
+  static_assert(51 * 1024 * 1024 > BinaryUploadService::kMaxUploadSizeBytes);
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeatureWithParameters(
+      kEnableNewUploadSizeLimit, {{"max_file_size_mb", "51"}});
+
   enterprise_connectors::ScanRequestUploadResult result;
   BinaryUploadRequest::Data data;
-  base::test::ScopedFeatureList scoped_feature_list;
 
-  if (is_content_hash_in_final_call_enabled()) {
-    scoped_feature_list.InitAndEnableFeature(
-        enterprise_connectors::kContentHashInFileUploadFinalCall);
-  } else {
-    scoped_feature_list.InitAndDisableFeature(
-        enterprise_connectors::kContentHashInFileUploadFinalCall);
+  {
+    std::string large_file_contents(51 * 1024 * 1024 + 1, 'a');
+    GetResultsForFileContents(large_file_contents, &result, &data);
+    EXPECT_EQ(result, ScanRequestUploadResult::kFileTooLarge);
+    EXPECT_EQ(data.size, large_file_contents.size());
+    EXPECT_TRUE(data.contents.empty());
+    // python3 -c "print('a' * (51 * 1024 * 1024 + 1), end='')" |
+    // sha256sum | tr '[:lower:]' '[:upper:]'
+    EXPECT_EQ(
+        data.hash,
+        "432C15C6E49926D1385CADC79DDAC2FDA6FD8C0FFA0F7F7A042F616CDB519CDA");
+    EXPECT_TRUE(IsDocMimeType(data.mime_type))
+        << data.mime_type << " is not an expected mimetype";
   }
 
-  std::string large_file_contents(BinaryUploadService::kMaxUploadSizeBytes + 1,
-                                  'a');
-  GetResultsForFileContents(large_file_contents, &result, &data);
-  EXPECT_EQ(result, ScanRequestUploadResult::kFileTooLarge);
-  EXPECT_EQ(data.size, large_file_contents.size());
-  EXPECT_TRUE(data.contents.empty());
-  // python3 -c "print('a' * (50 * 1024 * 1024 + 1), end='')" | sha256sum | tr
-  // '[:lower:]' '[:upper:]'
-  EXPECT_EQ(data.hash,
-            "9EB56DB30C49E131459FE735BA6B9D38327376224EC8D5A1233F43A5B4A25942");
-  EXPECT_TRUE(IsDocMimeType(data.mime_type))
-      << data.mime_type << " is not an expected mimetype";
-
-  std::string very_large_file_contents(
-      2 * BinaryUploadService::kMaxUploadSizeBytes, 'a');
-  GetResultsForFileContents(very_large_file_contents, &result, &data);
-  EXPECT_EQ(result, ScanRequestUploadResult::kFileTooLarge);
-  EXPECT_EQ(data.size, very_large_file_contents.size());
-  EXPECT_TRUE(data.contents.empty());
-  // python3 -c "print('a' * (100 * 1024 * 1024), end='')" | sha256sum | tr
-  // '[:lower:]' '[:upper:]'
-  EXPECT_EQ(data.hash,
-            "CEE41E98D0A6AD65CC0EC77A2BA50BF26D64DC9007F7F1C7D7DF68B8B71291A6");
-  EXPECT_TRUE(IsDocMimeType(data.mime_type))
-      << data.mime_type << " is not an expected mimetype";
+  {
+    std::string very_large_file_contents(102 * 1024 * 1024, 'a');
+    GetResultsForFileContents(very_large_file_contents, &result, &data);
+    EXPECT_EQ(result, ScanRequestUploadResult::kFileTooLarge);
+    EXPECT_EQ(data.size, very_large_file_contents.size());
+    EXPECT_TRUE(data.contents.empty());
+    // python3 -c "print('a' * (102 * 1024 * 1024), end='')" | sha256sum | tr
+    // '[:lower:]' '[:upper:]'
+    EXPECT_EQ(
+        data.hash,
+        "756874F5544AC97D0002D88343687716BAED72FC6C8170D4DBA1D52E95B510FC");
+    EXPECT_TRUE(IsDocMimeType(data.mime_type))
+        << data.mime_type << " is not an expected mimetype";
+  }
 }
+
+INSTANTIATE_FEATURE_OVERRIDE_TEST_SUITE(
+    FileAnalysisRequestBaseHashInFinalInvariantTest);
 
 TEST_F(FileAnalysisRequestBaseTest, NewFileLimitSet) {
   base::test::ScopedFeatureList scoped_feature_list;
 
   scoped_feature_list.InitAndEnableFeatureWithParameters(
-      kEnableNewUploadSizeLimit, {{"max_file_size_mb", "100"}});
+      kEnableNewUploadSizeLimit, {{"max_file_size_mb", "250"}});
 
   ScanRequestUploadResult result;
   BinaryUploadRequest::Data data;
 
-  // Lower than the new limit of 100MB.
-  std::string small_file_contents(100 * 1024 * 1024 - 1, 'a');
+  // Lower than the new limit of 250MB.
+  std::string small_file_contents(250 * 1024 * 1024 - 1, 'a');
   GetResultsForFileContents(small_file_contents, &result, &data);
   EXPECT_EQ(result, ScanRequestUploadResult::kSuccess);
   EXPECT_EQ(data.size, small_file_contents.size());
   EXPECT_TRUE(data.contents.empty());
 
-  // Above the new limit of 100MB.
-  std::string large_file_contents(100 * 1024 * 1024 + 1, 'a');
+  // Above the new limit of 250MB.
+  std::string large_file_contents(250 * 1024 * 1024 + 1, 'a');
   GetResultsForFileContents(large_file_contents, &result, &data);
   EXPECT_EQ(result, ScanRequestUploadResult::kFileTooLarge);
   EXPECT_EQ(data.size, large_file_contents.size());
   EXPECT_TRUE(data.contents.empty());
-  // python3 -c "print('a' * (100 * 1024 * 1024 + 1), end='')" | sha256sum | tr
+  // python3 -c "print('a' * (250 * 1024 * 1024 + 1), end='')" | sha256sum | tr
   // '[:lower:]' '[:upper:]'
   EXPECT_EQ(data.hash,
-            "700A2A19FF7AE59E77BAE4E504371B6E5FF0F1698F02CF50F99AF3F20B02A6FB");
+            "1EAD1363BDB75A874D9730E97661672C5CDBAA2F3EBCE01611E06C835D12FE20");
   EXPECT_TRUE(IsDocMimeType(data.mime_type))
       << data.mime_type << " is not an expected mimetype";
 }
@@ -409,6 +426,56 @@ TEST_F(FileAnalysisRequestBaseTest, CachesResultsWithKnownMimetype) {
   EXPECT_EQ(request->file_size(), data.size);
 }
 
+TEST_F(FileAnalysisRequestBaseTest, Cancel) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+
+  base::FilePath path = temp_dir.GetPath().AppendASCII("normal.doc");
+  base::WriteFile(path, "Normal file contents");
+
+  auto request =
+      MakeRequest(path, path.BaseName(), /*delay_opening_file=*/true);
+
+  bool data_callback_called = false;
+  request->GetRequestData(base::BindLambdaForTesting(
+      [&data_callback_called](ScanRequestUploadResult result,
+                              BinaryUploadRequest::Data data) {
+        data_callback_called = true;
+      }));
+
+  request->Cancel();
+
+  EXPECT_FALSE(data_callback_called);
+}
+
+TEST_F(FileAnalysisRequestBaseTest, CancelledDuringHashComputation) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      enterprise_connectors::kEnableCancelUploadOnContentAnalysis);
+
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+
+  base::FilePath path = temp_dir.GetPath().AppendASCII("normal.doc");
+  base::WriteFile(path, "Normal file contents");
+
+  auto request =
+      MakeRequest(path, path.BaseName(), /*delay_opening_file=*/true);
+
+  base::RunLoop run_loop;
+  request->GetRequestData(
+      base::BindLambdaForTesting([&run_loop](ScanRequestUploadResult result,
+                                             BinaryUploadRequest::Data data) {
+        EXPECT_EQ(result, ScanRequestUploadResult::kUserCancelled);
+        run_loop.Quit();
+      }));
+
+  std::atomic<bool> is_cancelled{true};
+  request->OpenFile(&is_cancelled);
+
+  run_loop.Run();
+}
+
 TEST_F(FileAnalysisRequestBaseTest, DelayedFileOpening) {
   std::string file_contents = "Normal file contents";
   base::ScopedTempDir temp_dir;
@@ -441,7 +508,7 @@ TEST_F(FileAnalysisRequestBaseTest, DelayedFileOpening) {
       }));
 
   EXPECT_FALSE(run_loop.AnyQuitCalled());
-  request->OpenFile();
+  request->OpenFile(/*is_cancelled=*/nullptr);
   run_loop.Run();
 
   EXPECT_TRUE(run_loop.AnyQuitCalled());
@@ -484,11 +551,14 @@ TEST_F(FileAnalysisRequestBaseTest, ObfuscatedFile) {
 }
 
 TEST_F(FileAnalysisRequestBaseTest, FileHashComputesAsyncWhenEnabled) {
-  base::test::ScopedFeatureList scoped_feature_list(
-      enterprise_connectors::kContentHashInFileUploadFinalCall);
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeaturesAndParameters(
+      {{enterprise_connectors::kContentHashInFileUploadFinalCall, {}},
+       {enterprise_connectors::kEnableNewUploadSizeLimit,
+        {{"max_file_size_mb", "250"}}}},
+      {});
 
-  std::string large_file_contents(BinaryUploadService::kMaxUploadSizeBytes + 1,
-                                  'a');
+  std::string large_file_contents(250 * 1024 * 1024 + 1, 'a');
   base::ScopedTempDir temp_dir;
   ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
   base::FilePath file_path = temp_dir.GetPath().AppendASCII("foo.doc");
@@ -510,11 +580,11 @@ TEST_F(FileAnalysisRequestBaseTest, FileHashComputesAsyncWhenEnabled) {
         EXPECT_TRUE(request->register_on_got_hash_callback_);
         request->register_on_got_hash_callback_.Run(
             false, base::BindLambdaForTesting([&run_loop](std::string hash) {
-              // python3 -c "print('a' * (50 * 1024 * 1024 + 1), end='')" |
+              // python3 -c "print('a' * (250 * 1024 * 1024 + 1), end='')" |
               // sha256sum | tr '[:lower:]' '[:upper:]'
               EXPECT_EQ(hash,
-                        "9EB56DB30C49E131459FE735BA6B9D38327376224EC8D5A1233F43"
-                        "A5B4A25942");
+                        "1EAD1363BDB75A874D9730E97661672C5CDBAA2F3EBCE01611E06C"
+                        "835D12FE20");
               run_loop.Quit();
             }));
 
@@ -528,10 +598,240 @@ TEST_F(FileAnalysisRequestBaseTest, FileHashComputesAsyncWhenEnabled) {
             << data.mime_type << " is not an expected mimetype";
       }));
 
-  request->OpenFile();
+  request->OpenFile(/*is_cancelled=*/nullptr);
 
   run_loop.Run();
   EXPECT_TRUE(run_loop.AnyQuitCalled());
 }
+
+TEST_F(FileAnalysisRequestBaseTest,
+       NoHashForHugeFilesWhenAsyncHashComputationEnabled) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      enterprise_connectors::kContentHashInFileUploadFinalCall);
+
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  base::FilePath file_path = temp_dir.GetPath().AppendASCII("huge.doc");
+
+  // Create a sparse file that reports 25GB + 1 byte.
+  const uint64_t kHugeFileSize = 25ull * 1024 * 1024 * 1024 + 1;
+  {
+    base::File file(file_path,
+                    base::File::FLAG_CREATE | base::File::FLAG_WRITE);
+    ASSERT_TRUE(file.IsValid());
+#if BUILDFLAG(IS_WIN)
+    DWORD bytes_returned = 0;
+    ASSERT_TRUE(::DeviceIoControl(file.GetPlatformFile(), FSCTL_SET_SPARSE,
+                                  nullptr, 0, nullptr, 0, &bytes_returned,
+                                  nullptr));
+#endif
+    ASSERT_TRUE(file.SetLength(kHugeFileSize));
+  }
+
+  auto request = MakeRequest(file_path, file_path.BaseName(),
+                             /*delay_opening_file*/ true, "", false,
+                             /*force_sync_hash_computation=*/false);
+
+  base::RunLoop run_loop;
+
+  request->GetRequestData(base::BindLambdaForTesting(
+      [&request, &run_loop, &kHugeFileSize](
+          enterprise_connectors::ScanRequestUploadResult result,
+          BinaryUploadRequest::Data data) {
+        EXPECT_EQ(result, ScanRequestUploadResult::kFileTooLarge);
+        EXPECT_EQ(data.size, kHugeFileSize);
+        EXPECT_TRUE(data.hash.empty());
+        EXPECT_FALSE(request->register_on_got_hash_callback_);
+        EXPECT_TRUE(IsDocMimeType(data.mime_type))
+            << data.mime_type << " is not an expected mimetype";
+
+        run_loop.Quit();
+      }));
+
+  request->OpenFile(/*is_cancelled=*/nullptr);
+  run_loop.Run();
+  EXPECT_TRUE(run_loop.AnyQuitCalled());
+}
+
+TEST_F(FileAnalysisRequestBaseTest, VirtualFilesOnChromeOS) {
+#if BUILDFLAG(IS_CHROMEOS)
+  EXPECT_TRUE(FileAnalysisRequestBase::IsVirtualFile(
+      base::FilePath(FILE_PATH_LITERAL("/media/fuse/fusebox/odfs/large.doc"))));
+  EXPECT_FALSE(FileAnalysisRequestBase::IsVirtualFile(base::FilePath(
+      FILE_PATH_LITERAL("/home/chronos/user/Downloads/large.doc"))));
+#else
+  EXPECT_FALSE(FileAnalysisRequestBase::IsVirtualFile(
+      base::FilePath(FILE_PATH_LITERAL("/media/fuse/fusebox/odfs/large.doc"))));
+#endif
+}
+
+class FileAnalysisRequestBaseVirtualFileTest
+    : public FileAnalysisRequestBaseTest {
+ public:
+  void SetUp() override {
+    FileAnalysisRequestBaseTest::SetUp();
+    FileAnalysisRequestBase::SetIsVirtualFileForTesting(true);
+  }
+
+  void TearDown() override {
+    FileAnalysisRequestBase::SetIsVirtualFileForTesting(false);
+    FileAnalysisRequestBaseTest::TearDown();
+  }
+};
+
+TEST_F(FileAnalysisRequestBaseVirtualFileTest, LargeFileNoHashAndFileTooLarge) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+
+  constexpr uint64_t kLargeFileSize = 3ull * 1024 * 1024 * 1024;  // 3GB
+  base::FilePath file_path = temp_dir.GetPath().AppendASCII("large.pdf");
+  {
+    base::File file(file_path,
+                    base::File::FLAG_CREATE | base::File::FLAG_WRITE);
+    ASSERT_TRUE(file.SetLength(kLargeFileSize));
+  }
+
+  auto request = MakeRequest(file_path, file_path.BaseName(),
+                             /*delay_opening_file=*/false, "", false,
+                             /*force_sync_hash_computation=*/false);
+
+  base::test::TestFuture<ScanRequestUploadResult, BinaryUploadRequest::Data>
+      future;
+  request->GetRequestData(future.GetCallback());
+
+  auto [result, data] = future.Take();
+
+  EXPECT_EQ(result, ScanRequestUploadResult::kFileTooLarge);
+  EXPECT_EQ(data.size, kLargeFileSize);
+  EXPECT_TRUE(data.hash.empty());
+  EXPECT_EQ(data.mime_type, "application/pdf");
+}
+
+TEST_F(FileAnalysisRequestBaseVirtualFileTest,
+       SmallFileComputesHashAndSuccess) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+
+  std::string contents = "Small file content for scanning unit test.";
+  base::FilePath file_path = temp_dir.GetPath().AppendASCII("small.pdf");
+  ASSERT_TRUE(base::WriteFile(file_path, contents));
+
+  auto request = MakeRequest(file_path, file_path.BaseName(),
+                             /*delay_opening_file=*/false, "", false, true);
+
+  base::test::TestFuture<ScanRequestUploadResult, BinaryUploadRequest::Data>
+      future;
+  request->GetRequestData(future.GetCallback());
+
+  auto [result, data] = future.Take();
+
+  EXPECT_EQ(result, ScanRequestUploadResult::kSuccess);
+  EXPECT_EQ(data.size, contents.size());
+  EXPECT_FALSE(data.hash.empty());
+  EXPECT_EQ(data.mime_type, "application/pdf");
+}
+
+#if BUILDFLAG(IS_ANDROID)
+TEST_F(FileAnalysisRequestBaseTest, ContentUriFile) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+
+  std::string file_contents = "Normal file contents";
+  base::FilePath file_path = temp_dir.GetPath().AppendASCII("normal.doc");
+  ASSERT_TRUE(base::WriteFile(file_path, file_contents));
+
+  std::optional<base::FilePath> content_uri =
+      base::test::android::GetContentUriFromCacheDirFilePath(file_path);
+  ASSERT_TRUE(content_uri.has_value());
+  EXPECT_TRUE(content_uri->IsContentUri());
+
+  auto request = MakeRequest(*content_uri, file_path.BaseName(),
+                             /*delay_opening_file=*/false);
+
+  base::test::TestFuture<ScanRequestUploadResult, BinaryUploadRequest::Data>
+      future;
+  request->GetRequestData(future.GetCallback());
+
+  auto [result, data] = future.Take();
+  EXPECT_EQ(result, ScanRequestUploadResult::kSuccess);
+  EXPECT_EQ(data.size, file_contents.size());
+  EXPECT_TRUE(data.contents.empty());
+  EXPECT_EQ(data.path, *content_uri);
+  // printf "Normal file contents" | sha256sum | tr '[:lower:]' '[:upper:]'
+  EXPECT_EQ(data.hash,
+            "29644C10BD036866FCFD2BDACFF340DB5DE47A90002D6AB0C42DE6A22C26158B");
+  EXPECT_TRUE(IsDocMimeType(data.mime_type))
+      << data.mime_type << " is not an expected mimetype";
+}
+
+TEST_F(FileAnalysisRequestBaseTest, ContentUriUsesDisplayNameAsFilename) {
+  base::FilePath content_uri("content://authority/document/123");
+
+  auto request = MakeRequest(content_uri, base::FilePath("report.docx"),
+                             /*delay_opening_file=*/true);
+  EXPECT_EQ(request->content_analysis_request().request_data().filename(),
+            "report.docx");
+
+  // Without a display name, fall back to the content URI itself.
+  auto request_without_name =
+      MakeRequest(content_uri, base::FilePath(), /*delay_opening_file=*/true);
+  EXPECT_EQ(request_without_name->content_analysis_request()
+                .request_data()
+                .filename(),
+            content_uri.value());
+}
+
+TEST_F(FileAnalysisRequestBaseTest, ContentUriMimeTypeFromContentResolver) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+
+  // Plain text contents would sniff as "text/plain", and a content URI has no
+  // usable extension, so "application/pdf" can only come from the
+  // ContentResolver.
+  base::FilePath file_path = temp_dir.GetPath().AppendASCII("document.pdf");
+  ASSERT_TRUE(base::WriteFile(file_path, "Normal file contents"));
+
+  std::optional<base::FilePath> content_uri =
+      base::test::android::GetContentUriFromCacheDirFilePath(file_path);
+  ASSERT_TRUE(content_uri.has_value());
+
+  auto request = MakeRequest(*content_uri, file_path.BaseName(),
+                             /*delay_opening_file=*/false);
+
+  base::test::TestFuture<ScanRequestUploadResult, BinaryUploadRequest::Data>
+      future;
+  request->GetRequestData(future.GetCallback());
+
+  auto [result, data] = future.Take();
+  EXPECT_EQ(result, ScanRequestUploadResult::kSuccess);
+  EXPECT_EQ(data.mime_type, "application/pdf");
+}
+
+TEST_F(FileAnalysisRequestBaseTest, PipeBackedContentUriFails) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+
+  base::FilePath file_path = temp_dir.GetPath().AppendASCII("normal.doc");
+  ASSERT_TRUE(base::WriteFile(file_path, "Normal file contents"));
+
+  // The in-memory provider serves the contents through a pipe, which reports
+  // a size of 0. It must not be treated as an empty file that skips scanning.
+  std::optional<base::FilePath> content_uri =
+      base::test::android::GetInMemoryContentUriFromCacheDirFilePath(file_path);
+  ASSERT_TRUE(content_uri.has_value());
+
+  auto request = MakeRequest(*content_uri, file_path.BaseName(),
+                             /*delay_opening_file=*/false);
+
+  base::test::TestFuture<ScanRequestUploadResult, BinaryUploadRequest::Data>
+      future;
+  request->GetRequestData(future.GetCallback());
+
+  auto [result, data] = future.Take();
+  EXPECT_EQ(result, ScanRequestUploadResult::kUnknown);
+  EXPECT_EQ(data.size, 0u);
+  EXPECT_TRUE(data.hash.empty());
+}
+#endif  // BUILDFLAG(IS_ANDROID)
 
 }  // namespace enterprise_connectors

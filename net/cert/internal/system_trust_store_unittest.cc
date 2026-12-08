@@ -13,10 +13,12 @@
 #include "net/net_buildflags.h"
 #include "net/test/cert_builder.h"
 #include "net/test/cert_test_util.h"
+#include "net/test/chrome_root_store_test_util.h"
 #include "net/test/test_data_directory.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/boringssl/src/include/openssl/span.h"
 #include "third_party/boringssl/src/pki/parsed_certificate.h"
+#include "third_party/boringssl/src/pki/signature_algorithm.h"
 #include "third_party/boringssl/src/pki/trust_store.h"
 
 #if BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
@@ -25,6 +27,7 @@
 #include "net/cert/internal/platform_trust_store.h"
 #include "net/cert/internal/trust_store_chrome.h"
 #include "net/cert/root_store_proto_lite/root_store.pb.h"
+#include "net/cert/root_store_proto_lite/signer_set.pb.h"
 #endif  // CHROME_ROOT_STORE_SUPPORTED
 
 namespace net {
@@ -65,9 +68,8 @@ TEST(SystemTrustStoreChrome, SystemDistrustOverridesChromeTrust) {
   ASSERT_GE(certs.size(), 1u);
 
   std::shared_ptr<const bssl::ParsedCertificate> root =
-      bssl::ParsedCertificate::Create(
-          bssl::UpRef(certs[0]->cert_buffer()),
-          x509_util::DefaultParseCertificateOptions(), nullptr);
+      x509_util::CreateParsedCertificate(bssl::UpRef(certs[0]->cert_buffer()),
+                                         nullptr);
   ASSERT_TRUE(root);
 
   auto test_system_trust_store = std::make_unique<bssl::TrustStoreInMemory>();
@@ -109,9 +111,8 @@ TEST(SystemTrustStoreChrome, SystemLeafTrustDoesNotOverrideChromeTrust) {
   ASSERT_GE(certs.size(), 1u);
 
   std::shared_ptr<const bssl::ParsedCertificate> root =
-      bssl::ParsedCertificate::Create(
-          bssl::UpRef(certs[0]->cert_buffer()),
-          x509_util::DefaultParseCertificateOptions(), nullptr);
+      x509_util::CreateParsedCertificate(bssl::UpRef(certs[0]->cert_buffer()),
+                                         nullptr);
   ASSERT_TRUE(root);
 
   auto test_system_trust_store = std::make_unique<bssl::TrustStoreInMemory>();
@@ -162,88 +163,80 @@ TEST(SystemTrustStoreChrome, DefaultVersions) {
 TEST(SystemTrustStoreChrome, KnownRootsFromRootStoreProto) {
   base::test::ScopedFeatureList scoped_feature_list{features::kVerifyMTCs};
 
-  static constexpr uint8_t kMtcLogId[] = {0x09, 0x08, 0x07};
-  static constexpr uint8_t kMtcLogBaseId[] = {0x09, 0x08, 0x07, 0x01};
-  static constexpr uint8_t kMtcLogId2[] = {0x02, 0x03, 0x04};
+  static constexpr uint8_t kMtcCaId[] = {0x09, 0x08, 0x07};
+  static constexpr uint8_t kMtcCaPlants05Id[] = {0x09, 0x08, 0x08};
+  static constexpr uint8_t kUnknownMtcCaId[] = {0x02, 0x03, 0x04};
+  const std::vector<uint8_t> mtc_ca_key = test::MakeTestMtcCaKey();
   int64_t crs_version = net::CompiledChromeRootStoreVersion();
   auto [unused_leaf, root] = net::CertBuilder::CreateSimpleChain2();
 
   chrome_root_store::RootStore root_store_proto;
   root_store_proto.set_version_major(++crs_version);
 
-  chrome_root_store::MtcAnchor* proto_mtc_anchor =
-      root_store_proto.add_mtc_anchors();
-  proto_mtc_anchor->set_log_id(base::as_string_view(kMtcLogId));
-  proto_mtc_anchor->set_tls_trust_anchor(true);
   chrome_root_store::TrustAnchor* anchor = root_store_proto.add_trust_anchors();
   anchor->set_der(root->GetDER());
   std::optional<ChromeRootStoreData> root_store_data =
       ChromeRootStoreData::CreateFromRootStoreProto(root_store_proto);
   ASSERT_TRUE(root_store_data);
 
-  const int64_t update_time_sec =
-      base::Time::Now().InMillisecondsSinceUnixEpoch() / 1000;
-  chrome_root_store::MtcMetadata mtc_metadata_proto;
-  mtc_metadata_proto.set_update_time_seconds(update_time_sec);
-  chrome_root_store::MtcAnchorData* mtc_anchor_metadata =
-      mtc_metadata_proto.add_mtc_anchor_data();
-  mtc_anchor_metadata->set_log_id(base::as_string_view(kMtcLogId));
-  mtc_anchor_metadata->mutable_trusted_landmark_ids_range()->set_base_id(
-      base::as_string_view(kMtcLogBaseId));
-  mtc_anchor_metadata->mutable_trusted_landmark_ids_range()
-      ->set_min_active_landmark_inclusive(0);
-  mtc_anchor_metadata->mutable_trusted_landmark_ids_range()
-      ->set_last_landmark_inclusive(10);
-  auto* subtree = mtc_anchor_metadata->add_trusted_subtrees();
-  subtree->set_start_inclusive(0);
-  subtree->set_end_exclusive(1);
-  SHA256HashValue subtreehash;
-  subtreehash.fill(1);
-  subtree->set_hash(base::as_string_view(subtreehash));
-  std::optional<ChromeRootStoreMtcMetadata> mtc_metadata =
-      ChromeRootStoreMtcMetadata::CreateFromMtcMetadataProto(
-          mtc_metadata_proto);
-  ASSERT_TRUE(mtc_metadata);
+  chrome_root_store::SignerSet signer_set;
+  test::AddSignerSetIssuer(signer_set, kMtcCaId, "op1", std::nullopt)
+      ->set_spec_version(chrome_root_store::SPEC_VERSION_DRAFT07);
+  test::AddSignerSetIssuer(signer_set, kMtcCaPlants05Id, "op2", std::nullopt)
+      ->set_spec_version(chrome_root_store::SPEC_VERSION_DRAFT05);
+  std::optional<ChromeRootStoreSignerSet> parsed_set =
+      ChromeRootStoreSignerSet::CreateFromProto(signer_set);
+  ASSERT_TRUE(parsed_set);
+  root_store_data->SetSignerSet(*parsed_set);
 
   std::unique_ptr<SystemTrustStore> system_trust_store =
       CreateChromeOnlySystemTrustStore(std::make_unique<TrustStoreChrome>(
-          &*root_store_data, &*mtc_metadata));
+          &*root_store_data, /*mtc_metadata=*/nullptr));
 
   EXPECT_EQ(system_trust_store->chrome_root_store_version(), crs_version);
-  EXPECT_EQ(system_trust_store->mtc_metadata_update_time(),
-            base::Time::FromMillisecondsSinceUnixEpoch(update_time_sec * 1000));
 
+  // The traditional anchor and MTC anchor that were added from the protos
+  // should be recognized as known roots.
   {
-    // The traditional anchor and MTC anchor that were added from the protos
-    // should be recognized as known roots.
     std::shared_ptr<const bssl::ParsedCertificate> parsed_root =
-        bssl::ParsedCertificate::Create(
-            bssl::UpRef(root->GetCertBuffer()),
-            x509_util::DefaultParseCertificateOptions(), nullptr);
+        x509_util::CreateParsedCertificate(bssl::UpRef(root->GetCertBuffer()),
+                                           nullptr);
     ASSERT_TRUE(parsed_root);
     EXPECT_TRUE(system_trust_store->IsKnownRoot(parsed_root.get()));
-
+  }
+  {
     std::shared_ptr<const bssl::MTCAnchor> mtc_anchor =
-        std::make_shared<bssl::MTCAnchor>(
-            bssl::MakeSpan(kMtcLogId),
-            bssl::Span<const bssl::TrustedSubtree>());
+        bssl::MTCAnchor::CreatePlants07(
+            bssl::MakeSpan(kMtcCaId), bssl::SignatureAlgorithm::kMldsa44,
+            x509_util::CreateCryptoBuffer(mtc_ca_key),
+            std::vector<bssl::LogTrustedSubtrees>());
     EXPECT_TRUE(system_trust_store->IsKnownMtcAnchor(mtc_anchor.get()));
+  }
+  {
+    // The draft-05 issuer is ignored, since draft-05 is no longer supported.
+    std::shared_ptr<const bssl::MTCAnchor> mtc_anchor =
+        bssl::MTCAnchor::CreatePlants07(
+            bssl::MakeSpan(kMtcCaPlants05Id),
+            bssl::SignatureAlgorithm::kMldsa44,
+            x509_util::CreateCryptoBuffer(mtc_ca_key),
+            std::vector<bssl::LogTrustedSubtrees>());
+    EXPECT_FALSE(system_trust_store->IsKnownMtcAnchor(mtc_anchor.get()));
   }
 
   {
     // A different anchor and MTC anchor should not be known roots.
     auto [unused_leaf2, root2] = net::CertBuilder::CreateSimpleChain2();
     std::shared_ptr<const bssl::ParsedCertificate> parsed_root2 =
-        bssl::ParsedCertificate::Create(
-            bssl::UpRef(root2->GetCertBuffer()),
-            x509_util::DefaultParseCertificateOptions(), nullptr);
+        x509_util::CreateParsedCertificate(bssl::UpRef(root2->GetCertBuffer()),
+                                           nullptr);
     ASSERT_TRUE(parsed_root2);
     EXPECT_FALSE(system_trust_store->IsKnownRoot(parsed_root2.get()));
 
     std::shared_ptr<const bssl::MTCAnchor> mtc_anchor2 =
-        std::make_shared<bssl::MTCAnchor>(
-            bssl::MakeSpan(kMtcLogId2),
-            bssl::Span<const bssl::TrustedSubtree>());
+        bssl::MTCAnchor::CreatePlants07(
+            bssl::MakeSpan(kUnknownMtcCaId), bssl::SignatureAlgorithm::kMldsa44,
+            x509_util::CreateCryptoBuffer(mtc_ca_key),
+            std::vector<bssl::LogTrustedSubtrees>());
     EXPECT_FALSE(system_trust_store->IsKnownMtcAnchor(mtc_anchor2.get()));
   }
 }

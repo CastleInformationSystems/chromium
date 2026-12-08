@@ -5,6 +5,7 @@
 #ifndef CHROME_BROWSER_UI_VIEWS_TABS_SHARED_TAB_STRIP_COMBO_BUTTON_H_
 #define CHROME_BROWSER_UI_VIEWS_TABS_SHARED_TAB_STRIP_COMBO_BUTTON_H_
 
+#include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/timer/timer.h"
@@ -31,8 +32,10 @@ class MenuRunner;
 }  // namespace views
 
 class BrowserWindowInterface;
+class OrganizerPanelController;
 class TabSearchBubbleHost;
 class TabStripFlatEdgeButton;
+class ExpandOnHoverLock;
 
 // A container for two TabStripFlatEdgeButtons that manages their flat edges
 // based on visibility and the combo button's orientation.
@@ -43,11 +46,16 @@ class TabStripComboButton : public views::View,
                             public gfx::AnimationDelegate {
   METADATA_HEADER(TabStripComboButton, views::View)
  public:
+  enum class Context {
+    kHorizontalTabStrip,
+    kVerticalTabStrip,
+  };
+
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kTabSearchUnpinMenuItem);
-  DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kProjectsPanelUnpinMenuItem);
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kEverythingMenuUnpinMenuItem);
 
-  explicit TabStripComboButton(BrowserWindowInterface* browser);
+  explicit TabStripComboButton(BrowserWindowInterface* browser,
+                               Context context);
   TabStripComboButton(const TabStripComboButton&) = delete;
   TabStripComboButton& operator=(const TabStripComboButton&) = delete;
   ~TabStripComboButton() override;
@@ -72,7 +80,6 @@ class TabStripComboButton : public views::View,
   void OnHostDestroying() override;
 
   void SetTabSearchBubbleHost(TabSearchBubbleHost* host);
-  void MaybeShowIPH();
 
   // gfx::AnimationDelegate:
   void AnimationProgressed(const gfx::Animation* animation) override;
@@ -81,6 +88,15 @@ class TabStripComboButton : public views::View,
   gfx::Size GetPreferredSizeForOrientation(
       views::LayoutOrientation orientation);
 
+  void OnMenuClosedForTesting() { OnMenuClosed(); }
+  void ShowEverythingMenuForTesting() { ShowEverythingMenu(); }
+  tab_groups::STGEverythingMenu* everything_menu_for_testing() {
+    return everything_menu_.get();
+  }
+  const base::OneShotTimer& hide_tab_search_timer_for_testing() const {
+    return hide_tab_search_timer_;
+  }
+
  protected:
   // views::View:
   void ChildVisibilityChanged(views::View* child) override;
@@ -88,12 +104,10 @@ class TabStripComboButton : public views::View,
  private:
   void ShowEverythingMenu();
 
-  void OnProjectsPanelButtonPressed();
-
   void UpdateButtonsVisibility();
 
-  void OnTabSearchBubbleShown();
-
+  std::unique_ptr<TabStripFlatEdgeButton> CreateFlatEdgeButtonFor(
+      ui::ElementIdentifier element_id);
   std::unique_ptr<TabStripFlatEdgeButton> CreateFlatEdgeButtonFor(
       actions::ActionId action_id,
       ui::ElementIdentifier element_id);
@@ -104,10 +118,17 @@ class TabStripComboButton : public views::View,
 
   void MaybeHideTabSearchButton();
 
+  void OnOrganizerPanelStateChanged(OrganizerPanelController* controller);
+  bool IsOrganizerPanelEmbeddedInVerticalTabStrip() const;
+
+  bool IsTabSearchPinned();
+
+  actions::ActionId GetEndButtonActionId() const;
   actions::ActionItem* GetStartButtonActionItem();
   actions::ActionItem* GetEndButtonActionItem();
 
   const raw_ptr<BrowserWindowInterface> browser_;
+  const Context context_;
   raw_ptr<TabStripFlatEdgeButton> start_button_ = nullptr;
   raw_ptr<TabStripFlatEdgeButton> end_button_ = nullptr;
 
@@ -131,8 +152,9 @@ class TabStripComboButton : public views::View,
   base::OneShotTimer hide_tab_search_timer_;
   base::ScopedObservation<TabSearchBubbleHost, TabSearchBubbleHostObserver>
       tab_search_bubble_host_observation_{this};
+  base::CallbackListSubscription organizer_panel_subscription_;
 
-  base::CallbackListSubscription projects_panel_button_subscription_;
+  std::unique_ptr<ExpandOnHoverLock> expand_on_hover_lock_;
 };
 
 #endif  // CHROME_BROWSER_UI_VIEWS_TABS_SHARED_TAB_STRIP_COMBO_BUTTON_H_

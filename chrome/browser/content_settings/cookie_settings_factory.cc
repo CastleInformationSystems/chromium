@@ -9,7 +9,6 @@
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profiles_state.h"
-#include "chrome/browser/tpcd/metadata/manager_factory.h"
 #include "chrome/browser/webid/federated_identity_account_keyed_permission_context.h"
 #include "components/content_settings/core/browser/cookie_settings.h"
 #include "components/content_settings/core/common/pref_names.h"
@@ -20,7 +19,7 @@
 #include "extensions/buildflags/buildflags.h"
 #include "third_party/blink/public/common/features_generated.h"
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 #include "extensions/common/constants.h"
 #endif
 
@@ -29,7 +28,7 @@ using content_settings::CookieControlsMode;
 // static
 scoped_refptr<content_settings::CookieSettings>
 CookieSettingsFactory::GetForProfile(Profile* profile) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   return static_cast<content_settings::CookieSettings*>(
       GetInstance()->GetServiceForBrowserContext(profile, true).get());
 }
@@ -77,7 +76,7 @@ CookieSettingsFactory::BuildServiceInstanceFor(
   }
 
   const char* extension_scheme =
-#if BUILDFLAG(ENABLE_EXTENSIONS)
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
       extensions::kExtensionScheme;
 #else
       content_settings::kDummyExtensionScheme;
@@ -104,6 +103,6 @@ CookieSettingsFactory::BuildServiceInstanceFor(
 
   return new content_settings::CookieSettings(
       host_content_settings_map, prefs,
-      profile->IsIncognitoProfile(), compute_fedcm_sharing_permissions,
-      tpcd::metadata::ManagerFactory::GetForProfile(profile), extension_scheme);
+      profile->IsPrimaryOTRProfileWithRegularParent(),
+      compute_fedcm_sharing_permissions, extension_scheme);
 }

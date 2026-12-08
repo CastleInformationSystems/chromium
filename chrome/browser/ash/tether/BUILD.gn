@@ -2,8 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/config/chromeos/ui_mode.gni")
-
 assert(is_chromeos)
 
 static_library("tether") {
@@ -16,8 +14,6 @@ static_library("tether") {
     "tether_service_factory.h",
   ]
 
-  public_deps = [ "//chrome/browser:browser_public_dependencies" ]
-
   deps = [
     "//base",
     "//chrome/browser/ash/device_sync",
@@ -28,6 +24,7 @@ static_library("tether") {
     "//chrome/browser/profiles",
     "//chrome/browser/ui/ash/network",
     "//chrome/browser/ui/webui/ash/settings/pages/internet",
+    "//chromeos/ash/components/browser_context_helper",
     "//chromeos/ash/components/network",
     "//chromeos/ash/components/tether",
     "//chromeos/ash/services/device_sync/public/cpp",
@@ -61,6 +58,7 @@ source_set("unit_tests") {
     "//chrome/browser/prefs",
     "//chrome/browser/ui/ash/network",
     "//chrome/test:test_support",
+    "//chrome/test/base:testing_browser_process",
     "//chromeos/ash/components/dbus/shill",
     "//chromeos/ash/components/multidevice:test_support",
     "//chromeos/ash/components/network",

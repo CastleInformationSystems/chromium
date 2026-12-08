@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <concepts>
 #include <functional>
+#include <list>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -32,12 +33,13 @@
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/interaction/element_test_util.h"
 #include "ui/base/interaction/element_tracker.h"
-#include "ui/base/interaction/framework_specific_implementation.h"
-#include "ui/base/interaction/framework_specific_registration_list.h"
+#include "ui/base/interaction/implementation_list.h"
 #include "ui/base/interaction/interaction_sequence.h"
 #include "ui/base/interaction/interaction_test_util.h"
 #include "ui/base/interaction/interactive_test_definitions.h"
+#include "ui/base/interaction/interactive_test_temporary.h"
 #include "ui/base/interaction/polling_state_observer.h"
+#include "ui/base/interaction/safe_castable.h"
 #include "ui/base/interaction/state_observer.h"
 #include "ui/gfx/geometry/rect.h"
 
@@ -70,8 +72,7 @@ class StateObserverElement;
 
 // Represents a private test implementation for a particular framework or
 // platform.
-class InteractiveTestPrivateFrameworkBase
-    : public FrameworkSpecificImplementation {
+class InteractiveTestPrivateFrameworkBase : public SafeCastable {
  public:
   explicit InteractiveTestPrivateFrameworkBase(
       InteractiveTestPrivate& test_impl);
@@ -106,6 +107,9 @@ class InteractiveTestPrivateFrameworkBase
   // Call this method during test TearDown(), or TearDownOnMainThread() for
   // browser tests.
   virtual void DoTestTearDown() {}
+
+  // Called whenever the default context is updated.
+  virtual void OnDefaultContextSet() {}
 
   // Called when the sequence ends, but before we break out of the run loop
   // in RunTestSequenceImpl().
@@ -142,7 +146,7 @@ class InteractiveTestPrivateFrameworkBase
 
 // Class that implements functionality for InteractiveTest* that should be
 // hidden from tests that inherit the API.
-class InteractiveTestPrivate {
+class InteractiveTestPrivate : public InteractionSequence::TestDelegate {
  public:
   using MultiStep = internal::MultiStep;
 
@@ -237,18 +241,29 @@ class InteractiveTestPrivate {
 
   InteractionTestUtil& test_util() { return test_util_; }
 
+  InteractiveTestTemporaryStorage& temporary_storage() {
+    return *temporary_storage_;
+  }
+  const InteractiveTestTemporaryStorage& temporary_storage() const {
+    return *temporary_storage_;
+  }
+
   OnIncompatibleAction on_incompatible_action() const {
     return on_incompatible_action_;
   }
 
   bool sequence_skipped() const { return sequence_skipped_; }
 
+  void set_timed_out(bool timed_out) { timed_out_ = timed_out; }
+
   base::WeakPtr<InteractiveTestPrivate> GetAsWeakPtr();
 
-  void set_default_context(ElementContext default_context) {
-    default_context_ = default_context;
-  }
+  void SetDefaultContext(ElementContext default_context,
+                         gfx::NativeWindow default_context_window);
+
   ElementContext default_context() const { return default_context_; }
+
+  gfx::NativeWindow GetDefaultContextWindow() const;
 
   // Fetch the native window for the given element.
   gfx::NativeWindow GetNativeWindowFor(const ui::TrackedElement* el) const;
@@ -262,6 +277,30 @@ class InteractiveTestPrivate {
                           const std::string& operation_name,
                           ActionResult result,
                           bool defer_failure = false);
+
+  // Tries to determine if the current sequence executing a step is in "in any
+  // context" mode.
+  //
+  // In certain very specific cases, such as when there are two parallel
+  // branches and one is calling additional code through a message pump
+  // while the other executes, this may end up querying the wrong subsequence.
+  //
+  // Note: It is always better to call
+  // `InteractionSequence::IsCurrentStepInAnyContextForTesting()` directly; only
+  // use this if there is no way to directly access the sequence (and generally,
+  // do not use this directly from a step callback).
+  bool IsBestGuessExecutingSequenceInAnyContext() const;
+
+  // Attempts to fail the best-guess current executing sequence.
+  //
+  // In certain very specific cases, such as when there are two parallel
+  // branches and one is calling additional code through a message pump
+  // while the other executes, this may end up failing the wrong subsequence.
+  //
+  // Note: It is always better to call `InteractionSequence::FailForTesting()`
+  // directly; only use this if there is no way to directly access the sequence
+  // (and generally, do not use this directly from a step callback).
+  void FailBestGuessExecutingSequence();
 
   // Gets the pivot element for the specified context, which must exist.
   TrackedElement* GetPivotElement(ElementContext context) const;
@@ -355,6 +394,11 @@ class InteractiveTestPrivate {
   friend class ui::test::InteractiveTestTest;
   friend class ui::test::InteractiveTestApi;
 
+  // InteractionSequence::TestDelegate:
+  void OnStepStartCallbackWillRun(InteractionSequence* seq) override;
+  void OnStepStartCallbackDone(const InteractionSequence* seq) override;
+  void OnSequenceDestroying(const InteractionSequence* seq) override;
+
   // Prepare for a sequence to start.
   void Init(ElementContext initial_context);
 
@@ -366,6 +410,9 @@ class InteractiveTestPrivate {
 
   // Maybe adds a pivot element for the given context.
   void MaybeAddPivotElement(ElementContext context);
+
+  // Maintains a list of interaction sequences with active steps.
+  std::list<raw_ptr<InteractionSequence>> sequences_with_active_steps_;
 
   // Tracks whether a sequence succeeded or failed.
   bool success_ = false;
@@ -394,6 +441,9 @@ class InteractiveTestPrivate {
   // Used to relay events to trigger follow-up steps.
   std::map<ElementContext, std::unique_ptr<TrackedElement>> pivot_elements_;
 
+  // Test variables.
+  std::optional<InteractiveTestTemporaryStorage> temporary_storage_;
+
   // Failures to report at the end of a test.
   std::vector<std::string> deferred_failures_;
 
@@ -403,8 +453,20 @@ class InteractiveTestPrivate {
   intptr_t next_additional_context_handle_ = 1U;
   std::map<intptr_t, std::string> additional_context_data_;
 
-  FrameworkSpecificRegistrationList<InteractiveTestPrivateFrameworkBase>
+  ImplementationList<InteractiveTestPrivateFrameworkBase>
       framework_implementations_;
+
+  bool timed_out_ = false;
+
+  // Safely tracks the most recent native window targeted in each context.
+  // For actions like ClickMouse() or ReleaseMouse(), a pivot element is used
+  // so only the context is known; since there can be multiple native windows in
+  // a given context, this tracks the most recently used native window so the
+  // click (or other action) continues to target the most recently hit window.
+  class NativeWindowReference;
+  mutable std::map<ui::ElementContext, NativeWindowReference>
+      most_recent_windows_;
+  std::unique_ptr<NativeWindowReference> default_context_window_;
 
   base::WeakPtrFactory<InteractiveTestPrivate> weak_ptr_factory_{this};
 
@@ -418,7 +480,7 @@ class StateObserverElement : public TestElementBase {
   StateObserverElement(ElementIdentifier id, ElementContext context);
   ~StateObserverElement() override;
 
-  DECLARE_FRAMEWORK_SPECIFIC_METADATA()
+  DECLARE_SAFE_CAST_TARGET()
 };
 
 // Implements an element that is shown when an observed state matches a desired
@@ -575,6 +637,10 @@ bool InteractiveTestPrivate::AddStateObserver(
 inline ui::test::internal::MultiStep& operator+=(
     ui::test::internal::MultiStep& steps,
     ui::InteractionSequence::StepBuilder&& step) {
+  // Step numbering in step frames is 1-based to match Kombucha step indexes,
+  // so the newly appended step gets index `steps.size() + 1`.
+  const int step_number = static_cast<int>(steps.size()) + 1;
+  step.AddStepFrame(ui::InteractionSequence::StepFrame("", step_number));
   steps.push_back(std::move(step));
   return steps;
 }
@@ -582,7 +648,22 @@ inline ui::test::internal::MultiStep& operator+=(
 inline ui::test::internal::MultiStep& operator+=(
     ui::test::internal::MultiStep& steps,
     ui::test::internal::MultiStep&& other) {
-  std::ranges::move(other, std::back_inserter(steps));
+  const int offset = static_cast<int>(steps.size());
+  for (auto& step : other) {
+    auto& stack = step.step_stack();
+    if (!stack.empty() && stack.back().description.empty()) {
+      // Flatten anonymous steps: offset the existing step index so the
+      // incoming steps continue the parent sequence rather than adding a
+      // redundant anonymous nesting level.
+      stack.back().step_number += offset;
+    } else {
+      // Nest named steps: the incoming steps already have a description, so
+      // wrap them with a new parent frame at the current step index in `steps`.
+      step.AddStepFrame(ui::InteractionSequence::StepFrame(
+          "", static_cast<int>(steps.size()) + 1));
+    }
+    steps.push_back(std::move(step));
+  }
   return steps;
 }
 

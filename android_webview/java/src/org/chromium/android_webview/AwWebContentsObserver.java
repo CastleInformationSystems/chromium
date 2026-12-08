@@ -173,6 +173,19 @@ public class AwWebContentsObserver extends WebContentsObserver {
         if (navigation.errorCode() != NetError.OK && !navigation.isDownload()) {
             processFailedLoad(true, navigation.errorCode(), navigation.getUrl());
         }
+        AwContentsClient client = mAwContentsClient.get();
+
+        // Invoke synthetic onPageFinished callbacks for duplicate navigations ignored by the
+        // IgnoreDuplicateNavs optimization. Without this optimization, a duplicate request would
+        // cancel the ongoing navigation (net::ERR_ABORTED) and start a new navigation. We mimic
+        // that signal here to maintain backward compatibility for apps that expect a callback for
+        // every attempt, consistent with `processFailedLoad()`.
+        if (client != null) {
+            int ignoredCount = navigation.getIgnoredDuplicateNavigationCount();
+            for (int i = 0; i < ignoredCount; i++) {
+                client.getCallbackHelper().postOnPageFinished(url);
+            }
+        }
 
         if (navigation.isInPrimaryMainFrame()) {
             AwContents awContents = mAwContents.get();
@@ -187,7 +200,6 @@ public class AwWebContentsObserver extends WebContentsObserver {
 
         navigation.getCommittedPage().setUrl(navigation.getUrl());
 
-        AwContentsClient client = mAwContentsClient.get();
         if (client != null) {
             // OnPageStarted is not called for in-page navigations, which include fragment
             // navigations and navigation from history.push/replaceState.
@@ -205,27 +217,15 @@ public class AwWebContentsObserver extends WebContentsObserver {
             client.getCallbackHelper().postDoUpdateVisitedHistory(url, isReload);
         }
 
-        // Only invoke the onPageCommitVisible callback when navigating to a different document,
-        // but not when navigating to a different fragment within the same document.
-        if (!navigation.isSameDocument()) {
-            PostTask.postTask(
-                    TaskTraits.UI_DEFAULT,
-                    () -> {
-                        AwContents awContents2 = mAwContents.get();
-                        if (awContents2 != null) {
-                            awContents2.insertVisualStateCallbackIfNotDestroyed(
-                                    0,
-                                    new VisualStateCallback() {
-                                        @Override
-                                        public void onComplete(long requestId) {
-                                            AwContentsClient client1 = mAwContentsClient.get();
-                                            if (client1 == null) return;
-                                            client1.onPageCommitVisible(url);
-                                        }
-                                    });
-                        }
-                    });
-        }
+        PostTask.postTask(
+                TaskTraits.UI_DEFAULT,
+                () -> {
+                    AwContents awContents = mAwContents.get();
+                    if (awContents == null) return;
+
+                    awContents.insertVisualStateCallbackIfNotDestroyed(
+                            0, new PageCommitVisibleCallback(navigation));
+                });
 
         if (client != null && navigation.isPrimaryMainFrameFragmentNavigation()) {
             // Note fragment navigations do not have a matching onPageStarted.
@@ -247,5 +247,43 @@ public class AwWebContentsObserver extends WebContentsObserver {
 
     public boolean didEverCommitNavigation() {
         return mCommittedNavigation;
+    }
+
+    @Override
+    public void didChangeThemeColor() {
+        AwContents awContents = mAwContents.get();
+        if (awContents == null) return;
+
+        AwContentsClient client = mAwContentsClient.get();
+        if (client == null) return;
+
+        client.getCallbackHelper().postOnReceivedThemeColor(awContents.getThemeColor());
+    }
+
+    /** Callback that triggers {@code onPageCommitVisible} and {@code onNavigationVisible}. */
+    // Deliberately not static to capture the outer class members so we don't have to
+    // redeclare all the weakReferences.
+    private class PageCommitVisibleCallback extends VisualStateCallback {
+        private final NavigationHandle mNavigation;
+
+        PageCommitVisibleCallback(NavigationHandle navigation) {
+            mNavigation = navigation;
+        }
+
+        @Override
+        public void onComplete(long requestId) {
+            AwContents awContents = mAwContents.get();
+            if (awContents != null) {
+                awContents.getNavigationClient().onNavigationVisible(mNavigation);
+            }
+            // Only invoke the onPageCommitVisible callback when navigating to a different document,
+            // but not when navigating to a different fragment within the same document.
+            if (!mNavigation.isSameDocument()) {
+                AwContentsClient client = mAwContentsClient.get();
+                if (client != null) {
+                    client.onPageCommitVisible(mNavigation.getUrl().getPossiblyInvalidSpec());
+                }
+            }
+        }
     }
 }

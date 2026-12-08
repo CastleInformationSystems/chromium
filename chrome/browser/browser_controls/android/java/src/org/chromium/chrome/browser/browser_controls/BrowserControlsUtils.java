@@ -8,23 +8,52 @@ import android.content.Context;
 
 import org.chromium.base.DeviceInfo;
 import org.chromium.base.ResettersForTesting;
+import org.chromium.base.TriState;
+import org.chromium.base.TriStateUtils;
+import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.build.annotations.NullMarked;
-import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.ui.base.DeviceFormFactor;
+import org.chromium.ui.base.WindowAndroid;
+import org.chromium.ui.display.DisplayUtil;
 
 /** Static utilities related to browser controls interfaces. */
 @NullMarked
 public class BrowserControlsUtils {
 
-    private static @Nullable Boolean sSyncMinHeightWithTotalHeightForTesting;
+    private static final String HISTOGRAM_AVAILABLE_WINDOW_HEIGHT =
+            "Android.BrowserControls.AvailableWindowHeight";
+    private static final String HISTOGRAM_PERCENTAGE_MAX_HEIGHT =
+            "Android.BrowserControls.PercentageOfWindowUsedByBrowserControlsAtMaxHeight";
+    private static final String HISTOGRAM_PERCENTAGE_MIN_HEIGHT =
+            "Android.BrowserControls.PercentageOfWindowUsedByBrowserControlsAtMinHeight";
 
-    // Disallow top browser controls from scrolling off on large tablets by setting min height
-    // equal to overall height.
-    // TODO(https://crbug.com/450970998): Replace with doSyncMinHeightWithTotalHeightV2.
-    public static boolean doSyncMinHeightWithTotalHeight(Context context) {
-        return ChromeFeatureList.sLockTopControlsOnLargeTablets.isEnabled()
-                && DeviceFormFactor.isNonMultiDisplayContextOnLargeTablet(context);
+    private static @TriState int sSyncMinHeightWithTotalHeightForTesting;
+
+    /**
+     * Returns the height of the window in pixels based on the window's display and context
+     * configuration screenHeightDp.
+     *
+     * @param context The Context to retrieve screen configuration from.
+     * @param windowAndroid The WindowAndroid to retrieve the DisplayAndroid from.
+     * @return The height of the window in pixels.
+     */
+    public static int getWindowHeight(Context context, WindowAndroid windowAndroid) {
+        return DisplayUtil.dpToPx(
+                windowAndroid.getDisplay(),
+                context.getResources().getConfiguration().screenHeightDp);
+    }
+
+    /**
+     * Calculates the percentage of the window's total height used by a controls height [0, 100].
+     *
+     * @param controlsHeight The height of the controls in pixels.
+     * @param windowHeight The height of the window in pixels.
+     * @return The percentage of the window height used, rounded and clamped to [0, 100].
+     */
+    public static int calculatePercentageOfWindowUsed(int controlsHeight, int windowHeight) {
+        if (windowHeight <= 0 || controlsHeight < 0) return 0;
+        return Math.min(100, Math.round(100.f * controlsHeight / windowHeight));
     }
 
     /**
@@ -34,23 +63,16 @@ public class BrowserControlsUtils {
     // TODO(https://crbug.com/450970998): Move to TopControlsLockCoordinator after removing
     //  reference from BrowserControlsManager.
     public static boolean doSyncMinHeightWithTotalHeightV2(Context context) {
-        if (sSyncMinHeightWithTotalHeightForTesting != null) {
-            return sSyncMinHeightWithTotalHeightForTesting;
+        if (sSyncMinHeightWithTotalHeightForTesting != TriState.NOT_SET) {
+            return sSyncMinHeightWithTotalHeightForTesting == TriState.TRUE;
         }
 
-        if (!ChromeFeatureList.sLockTopControlsOnLargeTabletsV2.isEnabled()
-                || !ChromeFeatureList.sTopControlsRefactor.isEnabled()) {
+        if (!ChromeFeatureList.sLockTopControlsOnLargeTabletsV2.isEnabled()) {
             return false;
         }
 
         return DeviceInfo.isDesktop()
                 || DeviceFormFactor.isNonMultiDisplayContextOnLargeTablet(context);
-    }
-
-    /** Whether use TopControlsStacker to drive the y offset for top control layers. */
-    public static boolean isTopControlsRefactorOffsetEnabled() {
-        return ChromeFeatureList.sTopControlsRefactor.isEnabled()
-                && ChromeFeatureList.sTopControlsRefactorV2.isEnabled();
     }
 
     /** Whether force adjusting top chrome height is allowed based on feature flags. */
@@ -59,9 +81,57 @@ public class BrowserControlsUtils {
         // feature flag is launched. Once we are ready to cleanup the param
         // sLockTopControlsForceAdjustHeightOnStartup it's safe to assume this method to return
         // true always.
-        return isTopControlsRefactorOffsetEnabled()
-                && doSyncMinHeightWithTotalHeightV2(context)
+        return doSyncMinHeightWithTotalHeightV2(context)
                 && ChromeFeatureList.sLockTopControlsForceAdjustHeightOnStartup.getValue();
+    }
+
+    /**
+     * Returns whether Omnibox expansion is suppressed on same-origin navigations while scrolled
+     * down (Experiment A of {@link ChromeFeatureList#CLANK_OMNIBOX_MINIMIZATION}).
+     */
+    public static boolean isHideOmniboxOnSameOriginNavEnabled() {
+        return ChromeFeatureList.sClankOmniboxMinimization.isEnabled()
+                && "hide_on_same_origin_nav"
+                        .equals(ChromeFeatureList.sClankOmniboxMinimizationArm.getValue());
+    }
+
+    /**
+     * Returns whether the compact Mini-Omnibox toolbar is enabled (Experiment B of {@link
+     * ChromeFeatureList#CLANK_OMNIBOX_MINIMIZATION}).
+     */
+    public static boolean isMinimizeOmniboxEnabled() {
+        return ChromeFeatureList.sClankOmniboxMinimization.isEnabled()
+                && "minimize_omnibox"
+                        .equals(ChromeFeatureList.sClankOmniboxMinimizationArm.getValue());
+    }
+
+    /** Returns the slow-load fallback reveal delay in ms when Experiment A is enabled, or 0. */
+    public static int getSameOriginOmniboxFallbackShowAfterMs() {
+        if (!isHideOmniboxOnSameOriginNavEnabled()) return 0;
+        return ChromeFeatureList.sClankOmniboxMinimizationFallbackShowAfterMs.getValue();
+    }
+
+    /**
+     * Returns whether pull-to-refresh should be suppressed until the Omnibox is revealed when
+     * Experiment A is enabled.
+     */
+    public static boolean shouldSuppressPullToRefreshOnOmniboxReveal() {
+        return isHideOmniboxOnSameOriginNavEnabled()
+                && ChromeFeatureList.sClankOmniboxMinimizationSuppressPullToRefreshReveal
+                        .getValue();
+    }
+
+    /** Returns the compact toolbar height in dp when Experiment B is enabled, or 0 otherwise. */
+    public static int getMiniOmniboxHeightDp() {
+        if (!isMinimizeOmniboxEnabled()) return 0;
+        return ChromeFeatureList.sClankOmniboxMinimizationMiniToolbarHeightDp.getValue();
+    }
+
+    /** Returns whether the top-controls hairline needs an extra offset to stay hidden. */
+    public static boolean shouldContentOffsetHideTopControlsHairline(
+            int contentOffset, int topControlsMinHeight, int topControlsHairlineHeight) {
+        return contentOffset >= topControlsMinHeight
+                && contentOffset <= topControlsMinHeight + topControlsHairlineHeight;
     }
 
     /**
@@ -80,6 +150,35 @@ public class BrowserControlsUtils {
     }
 
     /**
+     * @return True if the top browser controls are completely off screen.
+     */
+    public static boolean areTopControlsOffScreen(BrowserControlsStateProvider stateProvider) {
+        return stateProvider.getTopControlHiddenRatio() == 1.0f;
+    }
+
+    /**
+     * @return True if the top browser controls are currently completely visible.
+     */
+    public static boolean areTopControlsFullyVisible(BrowserControlsStateProvider stateProvider) {
+        return stateProvider.getTopControlHiddenRatio() == 0.f;
+    }
+
+    /**
+     * @return True if the bottom browser controls are completely off screen.
+     */
+    public static boolean areBottomControlsOffScreen(BrowserControlsStateProvider stateProvider) {
+        return stateProvider.getBottomControlHiddenRatio() == 1.0f;
+    }
+
+    /**
+     * @return True if the bottom browser controls are currently completely visible.
+     */
+    public static boolean areBottomControlsFullyVisible(
+            BrowserControlsStateProvider stateProvider) {
+        return stateProvider.getBottomControlHiddenRatio() == 0.f;
+    }
+
+    /**
      * @return Whether the browser controls should be drawn as a texture.
      */
     public static boolean drawControlsAsTexture(BrowserControlsStateProvider stateProvider) {
@@ -88,9 +187,9 @@ public class BrowserControlsUtils {
 
     /**
      * TODO(jinsukkim): Move this to CompositorViewHolder.
-     * @return {@code true} if browser controls shrink Blink view's size. Note that this
-     *         is valid only when the browser controls are in idle state i.e. not scrolling
-     *         or animating.
+     *
+     * @return {@code true} if browser controls shrink Blink view's size. Note that this is valid
+     *     only when the browser controls are in idle state i.e. not scrolling or animating.
      */
     public static boolean controlsResizeView(BrowserControlsStateProvider stateProvider) {
         return stateProvider.getContentOffset() > stateProvider.getTopControlsMinHeight()
@@ -100,7 +199,7 @@ public class BrowserControlsUtils {
 
     /**
      * @return The content offset from the bottom of the screen, or the visible height of the bottom
-     *         controls, in px.
+     *     controls, in px.
      */
     public static int getBottomContentOffset(BrowserControlsStateProvider stateProvider) {
         return stateProvider.getBottomControlsHeight() - stateProvider.getBottomControlOffset();
@@ -118,8 +217,39 @@ public class BrowserControlsUtils {
                                 == provider.getBottomControlsHeight());
     }
 
+    /**
+     * Records metrics for combined top and bottom browser controls, including the available window
+     * height in pixels and the percentage of the window's total height used by controls.
+     */
+    public static void recordCombinedControlsMetrics(
+            BrowserControlsStateProvider stateProvider,
+            Context context,
+            WindowAndroid windowAndroid) {
+        int windowHeight = getWindowHeight(context, windowAndroid);
+        int totalHeight =
+                stateProvider.getTopControlsHeight() + stateProvider.getBottomControlsHeight();
+        int minHeight =
+                stateProvider.getTopControlsMinHeight()
+                        + stateProvider.getBottomControlsMinHeight();
+        if (windowHeight <= 0 || totalHeight < 0 || minHeight < 0) return;
+
+        RecordHistogram.recordCustomCountHistogram(
+                HISTOGRAM_AVAILABLE_WINDOW_HEIGHT,
+                windowHeight,
+                /* min= */ 100,
+                /* max= */ 10000,
+                /* numBuckets= */ 50);
+        RecordHistogram.recordPercentageHistogram(
+                HISTOGRAM_PERCENTAGE_MAX_HEIGHT,
+                calculatePercentageOfWindowUsed(totalHeight, windowHeight));
+        RecordHistogram.recordPercentageHistogram(
+                HISTOGRAM_PERCENTAGE_MIN_HEIGHT,
+                calculatePercentageOfWindowUsed(minHeight, windowHeight));
+    }
+
     public static void setsSyncMinHeightWithTotalHeightForTesting(boolean override) {
-        sSyncMinHeightWithTotalHeightForTesting = override;
-        ResettersForTesting.register(() -> sSyncMinHeightWithTotalHeightForTesting = null);
+        sSyncMinHeightWithTotalHeightForTesting = TriStateUtils.from(override);
+        ResettersForTesting.register(
+                () -> sSyncMinHeightWithTotalHeightForTesting = TriState.NOT_SET);
     }
 }

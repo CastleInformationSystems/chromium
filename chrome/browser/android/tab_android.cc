@@ -11,26 +11,31 @@
 #include <utility>
 #include <vector>
 
+#include "base/android/callback_android.h"
 #include "base/android/jni_android.h"
 #include "base/android/jni_string.h"
-#include "base/android/token_android.h"
+#include "base/android/token_android.h"  // IWYU pragma: keep
 #include "base/check_is_test.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/user_metrics.h"
 #include "base/notimplemented.h"
+#include "base/scoped_observation.h"
 #include "base/token.h"
 #include "base/trace_event/trace_event.h"
 #include "cc/slim/layer.h"
 #include "chrome/browser/android/background_tab_manager.h"
 #include "chrome/browser/android/compositor/tab_content_manager.h"
-#include "chrome/browser/android/media_state_observer.h"
 #include "chrome/browser/android/selection/chrome_selection_dropdown_menu_delegate.h"
 #include "chrome/browser/android/tab_features.h"
 #include "chrome/browser/android/tab_web_contents_delegate_android.h"
+#include "chrome/browser/android/tab_web_contents_destroyer.h"
+#include "chrome/browser/android/web_contents_theme_client.h"
 #include "chrome/browser/browser_about_handler.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/flags/android/chrome_feature_list.h"
+#include "chrome/browser/glic/browser_ui/glic_tab_indicator_helper.h"
+#include "chrome/browser/glic/public/glic_enabling.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/notifications/notification_permission_context.h"
 #include "chrome/browser/profiles/profile.h"
@@ -43,11 +48,11 @@
 #include "chrome/browser/ui/android/context_menu_helper.h"
 #include "chrome/browser/ui/android/tab_model/tab_model.h"
 #include "chrome/browser/ui/android/tab_model/tab_model_list.h"
-#include "chrome/browser/ui/browser_navigator_params.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/startup/bad_flags_prompt.h"
-#include "chrome/browser/ui/tab_helpers.h"
+#include "chrome/browser/ui/tabs/alert/tab_alert_controller.h"
 #include "components/android_autofill/browser/android_autofill_client.h"
 #include "components/android_autofill/browser/android_autofill_manager.h"
 #include "components/android_autofill/browser/android_autofill_provider.h"
@@ -56,22 +61,28 @@
 #include "components/autofill/content/browser/content_autofill_driver.h"
 #include "components/infobars/content/content_infobar_manager.h"
 #include "components/no_state_prefetch/browser/no_state_prefetch_manager.h"
+#include "components/performance_manager/public/resource_attribution/page_context.h"
+#include "components/performance_manager/public/resource_attribution/queries.h"
+#include "components/performance_manager/public/resource_attribution/resource_types.h"
 #include "components/sessions/content/session_tab_helper.h"
+#include "components/sessions/core/session_id.h"
 #include "components/tab_groups/tab_group_id.h"
 #include "components/tabs/public/supports_handles.h"
+#include "components/tabs/public/tab_alert.h"
 #include "components/tabs/public/tab_collection.h"
 #include "components/tabs/public/tab_group_tab_collection.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/devtools_agent_host.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
-#include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_view_host.h"
+#include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
-#include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
 #include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
 #include "ui/android/view_android.h"
 #include "url/android/gurl_android.h"
@@ -81,8 +92,6 @@
 #include "chrome/android/chrome_jni_headers/TabImpl_jni.h"
 
 using base::android::AttachCurrentThread;
-using base::android::ConvertJavaStringToUTF8;
-using base::android::JavaLongArrayToLongVector;
 using base::android::JavaRef;
 using base::android::ScopedJavaLocalRef;
 
@@ -121,41 +130,24 @@ TabAndroid* TabAndroid::FromWebContents(content::WebContents* web_contents) {
 }
 
 // static
+TabAndroid* TabAndroid::FromTabInterface(tabs::TabInterface* tab_interface) {
+  return static_cast<TabAndroid*>(tab_interface);
+}
+
+// static
+const TabAndroid* TabAndroid::FromTabInterface(
+    const tabs::TabInterface* tab_interface) {
+  return static_cast<const TabAndroid*>(tab_interface);
+}
+
+// static
 TabAndroid* TabAndroid::FromTabHandle(tabs::TabHandle handle) {
-  return static_cast<TabAndroid*>(handle.Get());
+  return FromTabInterface(handle.Get());
 }
 
 // static
 TabAndroid* TabAndroid::GetNativeTab(JNIEnv* env, const JavaRef<jobject>& obj) {
   return reinterpret_cast<TabAndroid*>(Java_TabImpl_getNativePtr(env, obj));
-}
-
-// static
-std::vector<raw_ptr<TabAndroid, VectorExperimental>>
-TabAndroid::GetAllNativeTabs(
-    JNIEnv* env,
-    const ScopedJavaLocalRef<jobjectArray>& obj_array) {
-  std::vector<raw_ptr<TabAndroid, VectorExperimental>> tab_native_ptrs;
-  ScopedJavaLocalRef<jlongArray> j_tabs_ptr =
-      Java_TabImpl_getAllNativePtrs(env, obj_array);
-  if (j_tabs_ptr.is_null()) {
-    return tab_native_ptrs;
-  }
-
-  std::vector<int64_t> tab_ptr;
-  JavaLongArrayToLongVector(env, j_tabs_ptr, &tab_ptr);
-
-  for (size_t i = 0; i < tab_ptr.size(); ++i) {
-    tab_native_ptrs.push_back(reinterpret_cast<TabAndroid*>(tab_ptr[i]));
-  }
-
-  return tab_native_ptrs;
-}
-
-// static
-void TabAndroid::AttachTabHelpers(content::WebContents* web_contents) {
-  DCHECK(web_contents);
-  TabHelpers::AttachTabHelpers(web_contents);
 }
 
 TabAndroid::TabAndroid(JNIEnv* env,
@@ -164,15 +156,17 @@ TabAndroid::TabAndroid(JNIEnv* env,
                        int tab_id)
     : tab_id_(tab_id),
       session_window_id_(SessionID::InvalidValue()),
-      content_layer_(cc::slim::Layer::Create()),
-      synced_tab_delegate_(new browser_sync::SyncedTabDelegateAndroid(this)),
       profile_(profile->GetWeakPtr()) {
   Java_TabImpl_setNativePtr(env, obj, reinterpret_cast<intptr_t>(this));
 }
 
 TabAndroid::~TabAndroid() {
+  CHECK(!parent_collection_)
+      << "TabAndroid destroyed while still in a TabCollection!";
   JNIEnv* env = AttachCurrentThread();
-  GetContentLayer()->RemoveAllChildren();
+  if (content_layer_) {
+    content_layer_->RemoveAllChildren();
+  }
   const jni_zero::JavaRef<jobject>& obj = GetJavaObject(env);
   if (obj) {
     Java_TabImpl_clearNativePtr(env, obj);
@@ -184,8 +178,16 @@ std::unique_ptr<TabAndroid> TabAndroid::CreateForTesting(
     Profile* profile,
     int tab_id,
     std::unique_ptr<content::WebContents> web_contents) {
-  std::unique_ptr<TabAndroid> tab(new TabAndroid(profile, tab_id));
+  if (web_contents) {
+    night_mode::WebContentsThemeClient::CreateForWebContents(
+        web_contents.get());
+  }
+  auto tab = base::WrapUnique(new TabAndroid(profile, tab_id));
   tab->web_contents_ = std::move(web_contents);
+  if (tab->web_contents_) {
+    tabs::TabLookupFromWebContents::CreateForWebContents(
+        tab->web_contents_.get(), tab.get());
+  }
   return tab;
 }
 
@@ -201,13 +203,21 @@ std::unique_ptr<WebContentsStateByteBuffer>
 TabAndroid::GetWebContentsByteBuffer() const {
   JNIEnv* env = AttachCurrentThread();
   auto tab = GetJavaObject(env);
+  if (!tab) {
+    return nullptr;
+  }
+
   ScopedJavaLocalRef<jobject> state =
       Java_TabImpl_getWebContentsStateByteBuffer(env, tab);
+  if (!state) {
+    return nullptr;
+  }
+
   int version = Java_TabImpl_getWebContentsStateSavedStateVersion(env, tab);
 
-  // If the web contents is null (denoted by saved_state_version being -1),
-  // return a nullptr.
-  if (version == -1) {
+  // If the web contents is null (denoted by saved_state_version being
+  // WebContentsState::kInvalidBufferVersion), return a nullptr.
+  if (version == WebContentsState::kInvalidBufferVersion) {
     return nullptr;
   }
 
@@ -222,7 +232,14 @@ base::android::ScopedJavaLocalRef<jobject> TabAndroid::GetJavaObject() const {
   return GetJavaObject(AttachCurrentThread());
 }
 
-scoped_refptr<cc::slim::Layer> TabAndroid::GetContentLayer() const {
+scoped_refptr<cc::slim::Layer> TabAndroid::GetContentLayer() {
+  if (!content_layer_) {
+    content_layer_ = cc::slim::Layer::Create();
+    if (web_contents_) {
+      content_layer_->InsertChild(web_contents_->GetNativeView()->GetLayer(),
+                                  0);
+    }
+  }
   return content_layer_;
 }
 
@@ -236,37 +253,72 @@ int TabAndroid::GetUserAgent() const {
   return Java_TabImpl_getUserAgent(env, GetJavaObject(env));
 }
 
+content::NavigationController::UserAgentOverrideOption
+TabAndroid::CalculateUserAgentOverrideOption(const GURL& url) const {
+  JNIEnv* env = AttachCurrentThread();
+  auto j_obj = GetJavaObject(env);
+  if (!j_obj) {
+    return content::NavigationController::UA_OVERRIDE_INHERIT;
+  }
+  return Java_TabImpl_calculateUserAgentOverrideOption(env, j_obj, url);
+}
+
 bool TabAndroid::IsNativePage() const {
   JNIEnv* env = AttachCurrentThread();
   return Java_TabImpl_isNativePage(env, GetJavaObject(env));
 }
 
-std::u16string TabAndroid::GetTitle() const {
+bool TabAndroid::IsPdf() const {
   JNIEnv* env = AttachCurrentThread();
-  return Java_TabImpl_getTitle(env, GetJavaObject(env));
+  return Java_TabImpl_isPdf(env, GetJavaObject(env));
 }
 
-GURL TabAndroid::GetURL() const {
+std::string TabAndroid::GetCanonicalFilepath() const {
   JNIEnv* env = AttachCurrentThread();
-  return Java_TabImpl_getUrl(env, GetJavaObject(env));
+  return Java_TabImpl_getCanonicalFilepath(env, GetJavaObject(env));
+}
+
+void TabAndroid::SetPdfNativePageForTesting(const std::string& url,
+                                            const std::string& filepath) {
+  JNIEnv* env = AttachCurrentThread();
+  Java_TabImpl_setPdfNativePageForTesting(  // IN-TEST
+      env, GetJavaObject(env), url, filepath);
 }
 
 bool TabAndroid::IsUserInteractable() const {
   JNIEnv* env = AttachCurrentThread();
-  return Java_TabImpl_isUserInteractable(env, GetJavaObject(env));
+  auto j_obj = GetJavaObject(env);
+  if (!j_obj) {
+    return false;
+  }
+  return Java_TabImpl_isUserInteractable(env, j_obj);
 }
 
-sync_sessions::SyncedTabDelegate* TabAndroid::GetSyncedTabDelegate() const {
+bool TabAndroid::IsOffscreenRendering() const {
+  JNIEnv* env = AttachCurrentThread();
+  return Java_TabImpl_isOffscreenRendering(env, GetJavaObject(env));
+}
+
+sync_sessions::SyncedTabDelegate* TabAndroid::GetSyncedTabDelegate() {
+  if (!synced_tab_delegate_) {
+    synced_tab_delegate_ = std::make_unique<SyncedTabDelegateAndroid>(this);
+    if (web_contents_) {
+      synced_tab_delegate_->SetWebContents(
+          web_contents_.get(),
+          tab_features_ ? tab_features_->task_tab_helper() : nullptr,
+          tab_features_ ? tab_features_->supervised_user_navigation_observer()
+                        : nullptr);
+    }
+  }
   return synced_tab_delegate_.get();
 }
 
 bool TabAndroid::IsIncognito() const {
-  JNIEnv* env = AttachCurrentThread();
-  const bool is_incognito = Java_TabImpl_isIncognito(env, GetJavaObject(env));
   if (Profile* p = profile()) {
-    CHECK_EQ(is_incognito, p->IsOffTheRecord());
+    return p->IsOffTheRecord();
   }
-  return is_incognito;
+  JNIEnv* env = AttachCurrentThread();
+  return Java_TabImpl_isIncognito(env, GetJavaObject(env));
 }
 
 base::Time TabAndroid::GetLastShownTimestamp() const {
@@ -307,6 +359,11 @@ void TabAndroid::SetWindowSessionID(SessionID window_id) {
   session_tab_helper->SetWindowID(session_window_id_);
 }
 
+bool TabAndroid::IsClosing() const {
+  JNIEnv* env = AttachCurrentThread();
+  return Java_TabImpl_isClosing(env, GetJavaObject(env));
+}
+
 bool TabAndroid::IsCustomTab() const {
   JNIEnv* env = AttachCurrentThread();
   return Java_TabImpl_isCustomTab(env, GetJavaObject(env));
@@ -322,6 +379,10 @@ void TabAndroid::SetMediaState(int media_state) {
   Java_TabImpl_setMediaState(env, GetJavaObject(env), media_state);
 }
 
+void TabAndroid::DeleteSelf() {
+  // No-op: Java TabImpl owns the lifetime of TabAndroid.
+}
+
 void TabAndroid::AddObserver(Observer* observer) {
   observers_.AddObserver(observer);
 }
@@ -334,6 +395,12 @@ void TabAndroid::Destroy() {
   delete this;
 }
 
+void TabAndroid::AttachWebContentsToContentLayer(
+    content::WebContents* web_contents) {
+  CHECK(web_contents);
+  GetContentLayer()->InsertChild(web_contents->GetNativeView()->GetLayer(), 0);
+}
+
 bool TabAndroid::HasParentCollection() {
   return parent_collection_ != nullptr;
 }
@@ -342,26 +409,31 @@ void TabAndroid::InitWebContents(
     JNIEnv* env,
     bool incognito,
     bool is_background_tab,
-    const JavaRef<jobject>& jweb_contents,
+    content::WebContents* web_contents,
     const JavaRef<jobject>& jweb_contents_delegate,
     const JavaRef<jobject>& jcontext_menu_populator_factory) {
-  web_contents_.reset(content::WebContents::FromJavaWebContents(jweb_contents));
-  DCHECK(web_contents_.get());
+  web_contents_.reset(web_contents);
+  CHECK(web_contents_.get(), base::NotFatalUntil::M161);
 
-  renderer_preferences_util::UpdateFromSystemSettings(
-      web_contents_->GetMutableRendererPrefs(),
-      Profile::FromBrowserContext(web_contents_->GetBrowserContext()));
+  night_mode::WebContentsThemeClient::CreateForWebContents(web_contents_.get());
+
+  if (!base::FeatureList::IsEnabled(
+          chrome::android::kClankStartupTabOptimizations)) {
+    renderer_preferences_util::UpdateFromSystemSettings(
+        web_contents_->GetMutableRendererPrefs(),
+        Profile::FromBrowserContext(web_contents_->GetBrowserContext()));
+  }
   web_contents_->SetOwnerLocationForDebug(FROM_HERE);
 
-  tabs::TabLookupFromWebContents::CreateForWebContents(web_contents(), this);
+  tabs::TabLookupFromWebContents::CreateForWebContents(web_contents_.get(),
+                                                       this);
   web_contents_delegate_ =
       std::make_unique<android::TabWebContentsDelegateAndroid>(
-          env, jweb_contents_delegate);
-  web_contents()->SetDelegate(web_contents_delegate_.get());
-  web_contents()->SetSelectionPopupDelegate(
+          env, jweb_contents_delegate, web_contents_.get());
+  web_contents_->SetDelegate(web_contents_delegate_.get());
+  web_contents_->SetSelectionPopupDelegate(
       std::make_unique<android::ChromeSelectionDropdownMenuDelegate>());
 
-  AttachTabHelpers(web_contents_.get());
   tab_features_ =
       std::make_unique<tabs::TabFeatures>(web_contents_.get(), profile());
   // When restoring a frame that was unloaded we re-create the TabAndroid and
@@ -369,11 +441,18 @@ void TabAndroid::InitWebContents(
   // Renderer. We need to start tracking the content-to-visible time now. On
   // Android the tab controller does not send a visibility change until later
   // on, at which point it is too late to attempt to track tab changes for
-  // unloaded frames.
-  web_contents_->SetTabSwitchStartTime(
-      base::TimeTicks::Now(),
-      resource_coordinator::ResourceCoordinatorTabHelper::IsLoaded(
-          web_contents_.get()));
+  // unloaded frames. If the tab is created in the background, its visibility
+  // will be HIDDEN and the tab switch start time will be recorded when it's
+  // made visible in OnShow.
+  if (web_contents_->GetVisibility() != content::Visibility::HIDDEN) {
+    web_contents_->SetTabSwitchStartTime(
+        base::TimeTicks::Now(),
+        resource_coordinator::ResourceCoordinatorTabHelper::IsLoaded(
+            web_contents_.get()),
+        /*had_saved_frame_at_start=*/false,
+        resource_coordinator::ResourceCoordinatorTabHelper::IsFrozen(
+            web_contents_.get()));
+  }
 
   const SessionID session_id =
       sessions::SessionTabHelper::IdForTab(web_contents_.get());
@@ -381,25 +460,43 @@ void TabAndroid::InitWebContents(
   SetSessionId(session_id.id());
   SetWindowSessionID(session_window_id_);
 
-  ContextMenuHelper::FromWebContents(web_contents())
+  ContextMenuHelper::FromWebContents(web_contents_.get())
       ->SetPopulatorFactory(jcontext_menu_populator_factory);
 
-  synced_tab_delegate_->SetWebContents(web_contents());
+  if (synced_tab_delegate_) {
+    synced_tab_delegate_->SetWebContents(
+        web_contents_.get(), tab_features_->task_tab_helper(),
+        tab_features_->supervised_user_navigation_observer());
+  }
 
   // Verify that the WebContents this tab represents matches the expected
   // off the record state.
   CHECK_EQ(profile()->IsOffTheRecord(), incognito);
 
   if (is_background_tab) {
-    BackgroundTabManager::CreateForWebContents(web_contents(), profile());
+    BackgroundTabManager::CreateForWebContents(web_contents_.get(), profile());
   }
-  content_layer_->InsertChild(web_contents_->GetNativeView()->GetLayer(), 0);
+  if (content_layer_) {
+    content_layer_->InsertChild(web_contents_->GetNativeView()->GetLayer(), 0);
+  }
 
   // Shows a warning notification for dangerous flags in about:flags.
-  ShowBadFlagsPrompt(web_contents());
+  ShowBadFlagsPrompt(web_contents_.get());
 
-  if (base::FeatureList::IsEnabled(chrome::android::kMediaIndicatorsAndroid)) {
-    MediaStateObserver::CreateForWebContents(web_contents_.get());
+  if (glic::GlicEnabling::IsProfileEligible(profile())) {
+    glic_tab_indicator_helper_ =
+        std::make_unique<glic::GlicTabIndicatorHelper>(this);
+  }
+  tab_alert_controller_ = std::make_unique<tabs::TabAlertController>(*this);
+  alert_to_show_subscription_ =
+      tab_alert_controller_->AddAlertToShowChangedCallback(base::BindRepeating(
+          &TabAndroid::OnAlertStateChanged, base::Unretained(this)));
+  std::optional<tabs::TabAlert> initial_alert =
+      tab_alert_controller_->GetAlertToShow();
+  if (initial_alert.has_value() ||
+      !base::FeatureList::IsEnabled(
+          chrome::android::kClankStartupTabOptimizations)) {
+    OnAlertStateChanged(initial_alert);
   }
 
   for (Observer& observer : observers_) {
@@ -407,9 +504,52 @@ void TabAndroid::InitWebContents(
   }
 }
 
+void TabAndroid::OnAlertStateChanged(
+    std::optional<tabs::TabAlert> alert_state) {
+  JNIEnv* env = AttachCurrentThread();
+  int32_t alert_val =
+      std::to_underlying(alert_state.value_or(tabs::TabAlert::kNone));
+  Java_TabImpl_onAlertStateChanged(env, GetJavaObject(env), alert_val);
+}
+
+void TabAndroid::GetMemoryUsageBytes(
+    base::OnceCallback<void(int64_t)> callback) {
+  if (!web_contents_) {
+    std::move(callback).Run(0);
+    return;
+  }
+
+  std::optional<resource_attribution::PageContext> page_context =
+      resource_attribution::PageContext::FromWebContents(web_contents_.get());
+
+  if (!page_context.has_value()) {
+    std::move(callback).Run(0);
+    return;
+  }
+
+  resource_attribution::QueryBuilder()
+      .AddResourceType(resource_attribution::ResourceType::kMemorySummary)
+      .AddResourceContext(page_context.value())
+      .QueryOnce(base::BindOnce(
+          [](base::OnceCallback<void(int64_t)> callback,
+             const resource_attribution::QueryResultMap& results) {
+            int64_t bytes_used = 0;
+            for (const auto& [context, result] : results) {
+              if (result.memory_summary_result.has_value()) {
+                bytes_used =
+                    result.memory_summary_result->private_footprint.InBytes();
+                break;
+              }
+            }
+            std::move(callback).Run(bytes_used);
+          },
+          std::move(callback)));
+}
+
 void TabAndroid::InitializeAutofillIfNecessary() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  DCHECK(autofill::AutofillProvider::FromWebContents(web_contents_.get()));
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
+  CHECK(autofill::AutofillProvider::FromWebContents(web_contents_.get()),
+        base::NotFatalUntil::M161);
   if (autofill::ContentAutofillClient::FromWebContents(web_contents_.get())) {
     // We need to initialize the keyboard suppressor before creating any
     // AutofillManagers and after the autofill client is available.
@@ -437,27 +577,27 @@ void TabAndroid::UpdateDelegates(
       ->SetPopulatorFactory(jcontext_menu_populator_factory);
   web_contents_delegate_ =
       std::make_unique<android::TabWebContentsDelegateAndroid>(
-          env, jweb_contents_delegate);
+          env, jweb_contents_delegate, web_contents());
   web_contents()->SetDelegate(web_contents_delegate_.get());
 }
 
-void TabAndroid::SendDidActivateUpdate(JNIEnv* env) {
+void TabAndroid::SendDidActivateUpdate() {
   // On Android, visibility and activation are currently synonymous.
   did_become_visible_callback_list_.Notify(this);
   did_activate_callback_list_.Notify(this);
 }
 
-void TabAndroid::SendWillDeactivateUpdate(JNIEnv* env) {
+void TabAndroid::SendWillDeactivateUpdate() {
   // On Android, visibility and activation are currently synonymous.
   will_become_hidden_callback_list_.Notify(this);
   will_deactivate_callback_list_.Notify(this);
 }
 
-void TabAndroid::SendDidInsertUpdate(JNIEnv* env) {
+void TabAndroid::SendDidInsertUpdate() {
   did_insert_callback_list_.Notify(this);
 }
 
-void TabAndroid::SendWillDetachUpdate(JNIEnv* env, int32_t detach_reason) {
+void TabAndroid::SendWillDetachUpdate(int32_t detach_reason) {
   will_detach_callback_list_.Notify(
       this, static_cast<tabs::TabInterface::DetachReason>(detach_reason));
 }
@@ -465,96 +605,153 @@ void TabAndroid::SendWillDetachUpdate(JNIEnv* env, int32_t detach_reason) {
 namespace {
 void WillRemoveWebContentsFromTab(content::WebContents* contents,
                                   bool clear_delegate) {
-  DCHECK(contents);
-
-  if (contents->GetNativeView()) {
-    contents->GetNativeView()->GetLayer()->RemoveFromParent();
+  if (!contents) {
+    return;
   }
 
+  contents->GetNativeView()->GetLayer()->RemoveFromParent();
+
   if (clear_delegate) {
+    // A beforeunload auto-close suppression mark belongs to a closure of the
+    // tab this WebContents is leaving, and the delegate being detached here is
+    // the only thing that consumes one. Dropping it keeps it from being spent
+    // on a later closure under a different delegate. A completion arriving
+    // while there is no delegate closes nothing either way.
+    android::TabWebContentsDelegateAndroid::SetSuppressBeforeUnloadAutoClose(
+        contents, /*suppress=*/false);
     contents->SetDelegate(nullptr);
   }
 }
+
 }  // namespace
 
-void TabAndroid::DestroyWebContents() {
+void TabAndroid::ResetTabAlertController() {
+  glic_tab_indicator_helper_.reset();
+  alert_to_show_subscription_ = {};
+  if (tab_alert_controller_ &&
+      tab_alert_controller_->GetAlertToShow().has_value()) {
+    OnAlertStateChanged(std::nullopt);
+  }
+  tab_alert_controller_.reset();
+}
+
+tabs::TabDestroyStatus TabAndroid::DestroyWebContents() {
   WillRemoveWebContentsFromTab(web_contents(), /*clear_delegate=*/false);
 
-  // Terminate the renderer process if this is the last tab.
-  // If there's no unload listener, FastShutdownIfPossible kills the
-  // renderer process. Otherwise, we go with the slow path where renderer
-  // process shuts down itself when ref count becomes 0.
-  // This helps the render process exit quickly which avoids some issues
-  // during shutdown. See https://codereview.chromium.org/146693011/
-  // and http://crbug.com/41086630 for details.
   content::RenderProcessHost* process =
-      web_contents()->GetPrimaryMainFrame()->GetProcess();
-  if (process) {
-    process->FastShutdownIfPossible(1, false);
+      web_contents() ? web_contents()->GetPrimaryMainFrame()->GetProcess()
+                     : nullptr;
+  bool enable_graceful_shutdown = base::FeatureList::IsEnabled(
+      chrome::android::kTabAndroidGracefulShutdown);
+  bool fast_shutdown_succeeded =
+      process && process->FastShutdownIfPossible(1, false);
+
+  if (!fast_shutdown_succeeded && enable_graceful_shutdown && web_contents() &&
+      !web_contents()->GetBrowserContext()->ShutdownStarted()) {
+    return DestroyWebContentsSlowShutdown();
   }
 
+  ResetTabAlertController();
+  if (synced_tab_delegate_) {
+    synced_tab_delegate_->ResetWebContents();
+  }
   tab_features_.reset();
   web_contents_.reset();
+  content_layer_.reset();
 
-  synced_tab_delegate_->ResetWebContents();
+  return tabs::TabDestroyStatus::FAST_SHUTDOWN;
+}
+
+tabs::TabDestroyStatus TabAndroid::DestroyWebContentsSlowShutdown() {
+  std::unique_ptr<content::WebContents> contents =
+      ReleaseWebContentsInternal(/*keep_session_id=*/true,
+                                 /*clear_delegate=*/true);
+  tabs::TabWebContentsDestroyer::DestroyWebContents(std::move(contents));
+  return tabs::TabDestroyStatus::SLOW_SHUTDOWN;
 }
 
 void TabAndroid::ReleaseWebContents() {
-  WillRemoveWebContentsFromTab(web_contents(), /*clear_delegate=*/true);
+  ReleaseWebContentsInternal(/*keep_session_id=*/false,
+                             /*clear_delegate=*/true)
+      .release();
+}
 
-  // Ownership of |released_contents| is assumed by the code that initiated the
-  // release.
+std::unique_ptr<content::WebContents>
+TabAndroid::ReleaseWebContentsForTesting() {
+  return ReleaseWebContentsInternal(/*keep_session_id=*/false,
+                                    /*clear_delegate=*/true);
+}
+
+std::unique_ptr<content::WebContents> TabAndroid::ReleaseWebContentsInternal(
+    bool keep_session_id,
+    bool clear_delegate) {
+  WillRemoveWebContentsFromTab(web_contents(), clear_delegate);
+
+  ResetTabAlertController();
+  if (synced_tab_delegate_) {
+    synced_tab_delegate_->ResetWebContents();
+  }
   tab_features_.reset();
-  content::WebContents* released_contents = web_contents_.release();
+  std::unique_ptr<content::WebContents> released_contents =
+      std::move(web_contents_);
   if (released_contents) {
     released_contents->SetOwnerLocationForDebug(std::nullopt);
+    released_contents->RemoveUserData(
+        tabs::TabLookupFromWebContents::UserDataKey());
   }
 
-  // Remove the link from the native WebContents to |this|, since the
-  // lifetimes of the two objects are no longer intertwined.
-  released_contents->RemoveUserData(
-      tabs::TabLookupFromWebContents::UserDataKey());
-  ClearSessionId();
+  if (!keep_session_id) {
+    ClearSessionId();
+  }
 
-  synced_tab_delegate_->ResetWebContents();
+  content_layer_.reset();
+  return released_contents;
+}
+
+// static
+std::unique_ptr<content::WebContents> TabAndroid::TakeWebContentsAndDestroyTab(
+    TabAndroid* tab,
+    base::PassKey<TabModelJniBridge>) {
+  CHECK(tab, base::NotFatalUntil::M161);
+  content::WebContents* raw_contents = tab->web_contents();
+  JNIEnv* env = base::android::AttachCurrentThread();
+  // WARNING: This call synchronously deletes `tab`. Do not access `tab` after
+  // this line.
+  Java_TabImpl_destroyInternal(env, tab->GetJavaObject(),
+                               /*deleteNativeWebContents=*/false);
+
+  // Wrap and return the WebContents as a unique_ptr.
+  return base::WrapUnique(raw_contents);
 }
 
 bool TabAndroid::IsPhysicalBackingSizeEmpty(
-    const JavaRef<jobject>& jweb_contents) {
-  content::WebContents* web_contents =
-      content::WebContents::FromJavaWebContents(jweb_contents);
+    content::WebContents* web_contents) {
   auto size = web_contents->GetNativeView()->GetPhysicalBackingSize();
   return size.IsEmpty();
 }
 
 void TabAndroid::OnPhysicalBackingSizeChanged(
-    const JavaRef<jobject>& jweb_contents,
+    content::WebContents* web_contents,
     int32_t width,
     int32_t height) {
-  content::WebContents* web_contents =
-      content::WebContents::FromJavaWebContents(jweb_contents);
   gfx::Size size(width, height);
   web_contents->GetNativeView()->OnPhysicalBackingSizeChanged(size);
 }
 
-void TabAndroid::SetActiveNavigationEntryTitleForUrl(
-    const std::string& url,
-    const std::u16string& title) {
-  DCHECK(web_contents());
+void TabAndroid::SetActiveNavigationEntryTitleForUrl(const std::string& url,
+                                                     std::u16string title) {
+  CHECK(web_contents(), base::NotFatalUntil::M161);
 
   content::NavigationEntry* entry =
       web_contents()->GetController().GetVisibleEntry();
-  if (entry && url == entry->GetVirtualURL().spec()) {
+  // Some native pages are shown for an entry whose virtual URL differs from the
+  // native page URL, e.g. a PdfPage for a web PDF has the internal
+  // chrome-native://pdf URL, while the virtual URL is the PDF URL. Accept a
+  // match against either URL.
+  if (entry &&
+      (url == entry->GetVirtualURL().spec() || url == entry->GetURL().spec())) {
     entry->SetTitle(std::move(title));
   }
-}
-
-void TabAndroid::LoadOriginalImage() {
-  content::RenderFrameHost* render_frame_host =
-      web_contents()->GetFocusedFrame();
-  mojo::AssociatedRemote<chrome::mojom::ChromeRenderFrame> renderer;
-  render_frame_host->GetRemoteAssociatedInterfaces()->GetInterface(&renderer);
-  renderer->RequestReloadImageForContextNode();
 }
 
 void TabAndroid::OnShow() {
@@ -577,7 +774,12 @@ void TabAndroid::OnShow() {
       resource_coordinator::TabLoadTracker::Get()->GetLoadingState(
           web_contents_.get()) != mojom::LifecycleUnitLoadingState::UNLOADED &&
       !web_contents_->IsLoading();
-  web_contents_->SetTabSwitchStartTime(base::TimeTicks::Now(), loaded);
+  const content::RenderWidgetHostView* view =
+      web_contents_->GetRenderWidgetHostView();
+  web_contents_->SetTabSwitchStartTime(
+      base::TimeTicks::Now(), loaded, view && view->HasSavedCompositorFrame(),
+      resource_coordinator::ResourceCoordinatorTabHelper::IsFrozen(
+          web_contents_.get()));
 }
 
 void TabAndroid::NotifyPinnedStateChanged(bool is_pinned) {
@@ -600,7 +802,7 @@ void TabAndroid::OnDraggingStateChanged(bool is_dragging) {
 }
 
 base::CallbackListSubscription TabAndroid::RegisterDraggingChanged(
-    base::RepeatingCallback<void(TabInterface*, bool)> callback) {
+    DraggingChangedCallback callback) {
   return dragging_changed_callback_list_.Add(std::move(callback));
 }
 
@@ -634,6 +836,35 @@ content::WebContents* TabAndroid::GetContents() const {
   return web_contents_.get();
 }
 
+void TabAndroid::LoadIfNeeded() {
+  JNIEnv* env = AttachCurrentThread();
+  // This ensures that screenshots of tabs that haven't been foregrounded at
+  // least have an approximation of the correct size.
+  bool force_backing_size = true;
+  Java_TabImpl_loadIfNeeded(env, GetJavaObject(env), force_backing_size);
+}
+
+std::u16string TabAndroid::GetTitle() const {
+  JNIEnv* env = AttachCurrentThread();
+  return Java_TabImpl_getTitle(env, GetJavaObject(env));
+}
+
+GURL TabAndroid::GetURL() const {
+  JNIEnv* env = AttachCurrentThread();
+  return Java_TabImpl_getUrl(env, GetJavaObject(env));
+}
+
+base::Time TabAndroid::GetLastActiveTime() const {
+  if (web_contents()) {
+    return web_contents()->GetLastActiveTime();
+  }
+  return GetLastShownTimestamp();
+}
+
+Profile* TabAndroid::GetProfile() const {
+  return profile();
+}
+
 void TabAndroid::Close() {
   JNIEnv* env = AttachCurrentThread();
   Java_TabImpl_closeTabFromNative(env, GetJavaObject(env));
@@ -647,7 +878,12 @@ base::CallbackListSubscription TabAndroid::RegisterWillDiscardContents(
 
 bool TabAndroid::IsActivated() const {
   JNIEnv* env = AttachCurrentThread();
-  return Java_TabImpl_isActivated(env, GetJavaObject(env));
+  auto j_obj = GetJavaObject(env);
+  // May be null in C++ unit tests.
+  if (!j_obj) {
+    return false;
+  }
+  return Java_TabImpl_isActivated(env, j_obj);
 }
 
 base::CallbackListSubscription TabAndroid::RegisterDidActivate(
@@ -811,15 +1047,13 @@ const ui::UnownedUserDataHost& TabAndroid::GetUnownedUserDataHost() const {
 TabAndroid::TabAndroid(Profile* profile, int tab_id)
     : tab_id_(tab_id),
       session_window_id_(SessionID::InvalidValue()),
-      content_layer_(cc::slim::Layer::Create()),
-      synced_tab_delegate_(new browser_sync::SyncedTabDelegateAndroid(this)),
       profile_(profile->GetWeakPtr()) {
   CHECK_IS_TEST();
 }
 
 void TabAndroid::UpdateProperties() {
   bool pinned = false;
-  std::optional<tab_groups::TabGroupId> tab_group_id = std::nullopt;
+  std::optional<tab_groups::TabGroupId> tab_group_id;
 
   tabs::TabCollection* ancestor = parent_collection_;
   while (ancestor) {
@@ -840,49 +1074,23 @@ void TabAndroid::UpdateProperties() {
     ancestor = ancestor->GetParentCollection();
   }
 
-  SetIsPinned(pinned);
-  SetTabGroupId(tab_group_id);
-}
-
-void TabAndroid::SetIsPinned(bool is_pinned) {
   JNIEnv* env = AttachCurrentThread();
-  Java_TabImpl_setIsPinned(env, GetJavaObject(env), is_pinned);
-}
-
-void TabAndroid::SetTabGroupId(
-    std::optional<tab_groups::TabGroupId> tab_group_id) {
-  JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> java_token;
-  if (tab_group_id) {
-    java_token =
-        base::android::TokenAndroid::Create(env, tab_group_id->token());
-  }
-  Java_TabImpl_setTabGroupId(env, GetJavaObject(env), java_token);
+  std::optional<base::Token> tab_group_token =
+      tab_groups::TabGroupId::ToOptionalToken(tab_group_id);
+  Java_TabImpl_updateParentCollectionProperties(env, GetJavaObject(env), pinned,
+                                                tab_group_token);
 }
 
 ScopedJavaLocalRef<jobject> TabAndroid::GetJavaObject(JNIEnv* env) const {
   return Java_TabImpl_getJavaObject(env, reinterpret_cast<intptr_t>(this));
 }
 
-static ScopedJavaLocalRef<jobject> JNI_TabImpl_FromWebContents(
-    JNIEnv* env,
-    const JavaRef<jobject>& jweb_contents) {
-  ScopedJavaLocalRef<jobject> jtab;
-
-  content::WebContents* web_contents =
-      content::WebContents::FromJavaWebContents(jweb_contents);
-  TabAndroid* tab =
-      web_contents ? TabAndroid::FromWebContents(web_contents) : nullptr;
-  if (tab) {
-    jtab = tab->GetJavaObject();
-  }
-  return jtab;
+static TabAndroid* JNI_TabImpl_FromWebContents(
+    content::WebContents* web_contents) {
+  return web_contents ? TabAndroid::FromWebContents(web_contents) : nullptr;
 }
 
-static bool JNI_TabImpl_HandleNonNavigationAboutURL(
-    JNIEnv* env,
-    const JavaRef<jobject>& jurl) {
-  GURL url = url::GURLAndroid::ToNativeGURL(env, jurl);
+static bool JNI_TabImpl_HandleNonNavigationAboutURL(const GURL& url) {
   // TODO(crbug.com/418187845): Set browser context to support URL block policy.
   return HandleNonNavigationAboutURL(url, /*context=*/nullptr);
 }

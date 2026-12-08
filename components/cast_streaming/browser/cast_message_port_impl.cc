@@ -60,7 +60,7 @@ class CastMessagePortConverterImpl : public CastMessagePortConverter {
 
   openscreen::cast::MessagePort& GetMessagePort() override {
     if (!openscreen_port_) {
-      DCHECK(message_port_);
+      CHECK(message_port_, base::NotFatalUntil::M163);
       openscreen_port_ = std::make_unique<CastMessagePortImpl>(
           std::move(message_port_), std::move(on_close_));
     }
@@ -97,6 +97,7 @@ CastMessagePortImpl::CastMessagePortImpl(
 CastMessagePortImpl::~CastMessagePortImpl() = default;
 
 void CastMessagePortImpl::MaybeClose() {
+  base::WeakPtr<CastMessagePortImpl> weak_this = weak_factory_.GetWeakPtr();
   if (message_port_) {
     message_port_.reset();
   }
@@ -104,10 +105,10 @@ void CastMessagePortImpl::MaybeClose() {
     client_->OnError(
         openscreen::Error(openscreen::Error::Code::kCastV2CastSocketError));
   }
-  if (on_close_) {
+  if (weak_this && weak_this->on_close_) {
     // |this| might be deleted as part of |on_close_| being run. Do not add any
     // code after running the closure.
-    std::move(on_close_).Run();
+    std::move(weak_this->on_close_).Run();
   }
 }
 
@@ -231,7 +232,7 @@ bool CastMessagePortImpl::OnMessage(
   DVLOG(3) << __func__;
 
   // If |client_| was cleared, |message_port_| should have been reset.
-  DCHECK(client_);
+  CHECK(client_, base::NotFatalUntil::M163);
 
   if (!ports.empty()) {
     // We should never receive any ports for Cast Streaming.

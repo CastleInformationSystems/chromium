@@ -11,11 +11,9 @@
 #include "android_webview/browser/aw_contents_io_thread_client.h"
 #include "android_webview/browser/aw_javascript_dialog_manager.h"
 #include "android_webview/browser/aw_permission_manager.h"
-#include "android_webview/browser/find_helper.h"
 #include "android_webview/browser/permission/media_access_permission_request.h"
 #include "android_webview/browser/permission/permission_request_handler.h"
 #include "android_webview/common/aw_features.h"
-#include "base/android/jni_array.h"
 #include "base/android/jni_string.h"
 #include "base/android/scoped_java_ref.h"
 #include "base/check.h"
@@ -39,6 +37,8 @@
 #include "third_party/blink/public/common/mediastream/media_stream_request.h"
 #include "third_party/blink/public/common/permissions/permission_utils.h"
 #include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
+#include "third_party/jni_zero/default_conversions.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "url/gurl.h"
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
@@ -52,6 +52,7 @@ using base::android::ScopedJavaLocalRef;
 using blink::mojom::FileChooserFileInfo;
 using blink::mojom::FileChooserFileInfoPtr;
 using blink::mojom::FileChooserParams;
+using content::GlobalRenderFrameHostId;
 using content::WebContents;
 
 namespace android_webview {
@@ -59,7 +60,7 @@ namespace android_webview {
 AwWebContentsDelegate::AwWebContentsDelegate(
     JNIEnv* env,
     const jni_zero::JavaRef<jobject>& obj)
-    : WebContentsDelegateAndroid(env, obj), is_fullscreen_(false) {}
+    : WebContentsDelegateAndroid(env, obj) {}
 
 AwWebContentsDelegate::~AwWebContentsDelegate() = default;
 
@@ -100,20 +101,6 @@ AwWebContentsDelegate::GetJavaScriptDialogManager(WebContents* source) {
   return javascript_dialog_manager.get();
 }
 
-void AwWebContentsDelegate::FindReply(WebContents* web_contents,
-                                      int request_id,
-                                      int number_of_matches,
-                                      const gfx::Rect& selection_rect,
-                                      int active_match_ordinal,
-                                      bool final_update) {
-  CHECK(web_contents);
-  FindHelper* find_helper = FindHelper::FromWebContents(web_contents);
-
-  CHECK(find_helper);
-  find_helper->HandleFindReply(request_id, number_of_matches,
-                               active_match_ordinal, final_update);
-}
-
 void AwWebContentsDelegate::RunFileChooser(
     content::RenderFrameHost* render_frame_host,
     scoped_refptr<content::FileSelectListener> listener,
@@ -139,8 +126,7 @@ void AwWebContentsDelegate::RunFileChooser(
   Java_AwWebContentsDelegate_runFileChooser(
       env, java_delegate, render_frame_host->GetProcess()->GetDeprecatedID(),
       render_frame_host->GetRoutingID(), params.mode, params.open_writable,
-      ConvertUTF16ToJavaString(env,
-                               base::JoinString(params.accept_types, u",")),
+      base::JoinString(params.accept_types, u","),
       params.title.empty() ? nullptr
                            : ConvertUTF16ToJavaString(env, params.title),
       params.default_file_name.empty()
@@ -157,13 +143,13 @@ WebContents* AwWebContentsDelegate::AddNewContents(
     WebContents* source,
     std::unique_ptr<WebContents> new_contents,
     const GURL& target_url,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     const blink::mojom::WindowFeatures& window_features,
     bool user_gesture,
     bool* was_blocked) {
   JNIEnv* env = AttachCurrentThread();
 
-  bool is_dialog = disposition == WindowOpenDisposition::NEW_POPUP;
+  bool is_dialog = disposition == ui::mojom::WindowOpenDisposition::kNewPopup;
   ScopedJavaLocalRef<jobject> java_delegate = GetJavaDelegate(env);
   bool create_popup = false;
 
@@ -223,8 +209,7 @@ void AwWebContentsDelegate::NavigationStateChanged(
 // typically happens when popups are created.
 void AwWebContentsDelegate::WebContentsCreated(
     WebContents* source_contents,
-    int opener_render_process_id,
-    int opener_render_frame_id,
+    const GlobalRenderFrameHostId& opener_id,
     const std::string& frame_name,
     const GURL& target_url,
     content::WebContents* new_contents) {
@@ -276,7 +261,7 @@ void AwWebContentsDelegate::RequestMediaAccessPermission(
   if (!aw_contents) {
     std::move(callback).Run(
         blink::mojom::StreamDevicesSet(),
-        blink::mojom::MediaStreamRequestResult::FAILED_DUE_TO_SHUTDOWN,
+        blink::mojom::MediaStreamRequestResult::FAILED_DUE_TO_SHUTDOWN_OTHER,
         nullptr);
     return;
   }
@@ -391,8 +376,10 @@ bool AwWebContentsDelegate::ShouldAllowPartialParamMismatchOfPrerender2(
   // TODO(https://crbug.com/340416082): Relax initiator check for all platforms.
 
   // `ui::PAGE_TRANSITION_FROM_API` bit distinguishes that the activation
-  // navigation is triggered by `WebView.loadUrl()`.
-  return navigation_handle.GetPageTransition() & ui::PAGE_TRANSITION_FROM_API;
+  // navigation is triggered by `WebView.loadUrl()`, which is always
+  // browser-initiated.
+  return !navigation_handle.IsRendererInitiated() &&
+         (navigation_handle.GetPageTransition() & ui::PAGE_TRANSITION_FROM_API);
 }
 
 bool AwWebContentsDelegate::isModalContextMenu() const {
@@ -418,12 +405,11 @@ AwWebContentsDelegate::TakeFileSelectListener() {
 }
 
 static void JNI_AwWebContentsDelegate_FilesSelectedInChooser(
-    JNIEnv* env,
     int32_t process_id,
     int32_t render_id,
     int32_t mode_flags,
-    const JavaRef<jobjectArray>& file_paths,
-    const JavaRef<jobjectArray>& display_names) {
+    const std::vector<std::string>& file_paths,
+    const std::vector<std::u16string>& display_names) {
   content::RenderFrameHost* rfh =
       content::RenderFrameHost::FromID(process_id, render_id);
   auto* web_contents = WebContents::FromRenderFrameHost(rfh);
@@ -436,25 +422,18 @@ static void JNI_AwWebContentsDelegate_FilesSelectedInChooser(
   scoped_refptr<content::FileSelectListener> listener =
       delegate->TakeFileSelectListener();
 
-  if (!file_paths.obj()) {
+  if (file_paths.empty()) {
     listener->FileSelectionCanceled();
     return;
   }
 
-  std::vector<std::string> file_path_str;
-  std::vector<std::u16string> display_name_str;
-  // Note file_paths maybe NULL, but this will just yield a zero-length vector.
-  base::android::AppendJavaStringArrayToStringVector(env, file_paths,
-                                                     &file_path_str);
-  base::android::AppendJavaStringArrayToStringVector(env, display_names,
-                                                     &display_name_str);
   std::vector<FileChooserFileInfoPtr> files;
-  files.reserve(file_path_str.size());
-  for (size_t i = 0; i < file_path_str.size(); ++i) {
-    GURL url(file_path_str[i]);
+  files.reserve(file_paths.size());
+  for (size_t i = 0; i < file_paths.size(); ++i) {
+    GURL url(file_paths[i]);
     if (!url.is_valid()) {
       LOG(ERROR) << "The file choice request has an invalid Uri: "
-                 << file_path_str[i];
+                 << file_paths[i];
       continue;
     }
     base::FilePath path;
@@ -462,12 +441,13 @@ static void JNI_AwWebContentsDelegate_FilesSelectedInChooser(
       if (!net::FileURLToFilePath(url, &path))
         continue;
     } else {
-      path = base::FilePath(file_path_str[i]);
+      path = base::FilePath(file_paths[i]);
     }
     auto file_info = blink::mojom::NativeFileInfo::New();
     file_info->file_path = path;
-    if (!display_name_str[i].empty())
-      file_info->display_name = display_name_str[i];
+    if (!display_names[i].empty()) {
+      file_info->display_name = display_names[i];
+    }
     files.push_back(FileChooserFileInfo::NewNativeFile(std::move(file_info)));
   }
   base::FilePath base_dir;
@@ -480,7 +460,7 @@ static void JNI_AwWebContentsDelegate_FilesSelectedInChooser(
     mode = FileChooserParams::Mode::kOpen;
   }
   DVLOG(0) << "File Chooser result: mode = " << mode
-           << ", file paths = " << base::JoinString(file_path_str, ":");
+           << ", file paths = " << base::JoinString(file_paths, ":");
   listener->FileSelected(std::move(files), base_dir, mode);
 }
 

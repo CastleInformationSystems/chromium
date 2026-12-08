@@ -36,7 +36,8 @@
 #include "base/strings/stringprintf.h"
 #include "base/synchronization/waitable_event.h"
 #include "base/task/single_thread_task_runner.h"
-#include "base/test/trace_test_utils.h"
+#include "base/test/task_environment.h"
+#include "base/test/tracing/trace_test_utils.h"
 #include "base/threading/platform_thread.h"
 #include "base/threading/thread.h"
 #include "base/time/time.h"
@@ -69,7 +70,6 @@ const int kAsyncId2 = 6;
 const char kAsyncId2Str[] = "0x6";
 
 constexpr const char kRecordAllCategoryFilter[] = "*";
-constexpr const char kAllCategory[] = "test_all";
 
 bool IsCategoryEnabled(const char* name) {
   bool result;
@@ -179,6 +179,7 @@ class TraceEventTestFixture : public testing::Test {
 
  private:
   // We want our singleton torn down after each test.
+  base::test::TaskEnvironment task_environment_;
   base::test::TracingEnvironment tracing_environment_;
   ShadowingAtExitManager at_exit_manager_;
   Lock lock_;
@@ -384,16 +385,14 @@ void TraceWithAllMacroVariants(WaitableEvent* task_complete_event) {
                          TRACE_EVENT_SCOPE_THREAD, "name1", "value1", "name2",
                          "value2");
 
-    TRACE_EVENT_BEGIN0("test_all", "TRACE_EVENT_BEGIN0 call");
-    TRACE_EVENT_BEGIN1("test_all", "TRACE_EVENT_BEGIN1 call", "name1",
-                       "value1");
-    TRACE_EVENT_BEGIN2("test_all", "TRACE_EVENT_BEGIN2 call", "name1", "value1",
-                       "name2", "value2");
+    TRACE_EVENT_BEGIN("test_all", "TRACE_EVENT_BEGIN call");
+    TRACE_EVENT_BEGIN("test_all", "TRACE_EVENT_BEGIN call", "name1", "value1");
+    TRACE_EVENT_BEGIN("test_all", "TRACE_EVENT_BEGIN call", "name1", "value1",
+                      "name2", "value2");
 
-    TRACE_EVENT_END0("test_all", "TRACE_EVENT_BEGIN2 call");
-    TRACE_EVENT_END1("test_all", "TRACE_EVENT_BEGIN1 call", "name1", "value1");
-    TRACE_EVENT_END2("test_all", "TRACE_EVENT_BEGIN0 call", "name1", "value1",
-                     "name2", "value2");
+    TRACE_EVENT_END("test_all");
+    TRACE_EVENT_END("test_all", "name1", "value1");
+    TRACE_EVENT_END("test_all", "name1", "value1", "name2", "value2");
 
     TRACE_EVENT_ASYNC_BEGIN0("test_all", "TRACE_EVENT_ASYNC_BEGIN0 call",
                              kAsyncId);
@@ -440,10 +439,6 @@ void TraceWithAllMacroVariants(WaitableEvent* task_complete_event) {
     TRACE_EVENT_OBJECT_SNAPSHOT_WITH_ID("test_all", "tracked object 1", 0x42,
                                         "hello");
     TRACE_EVENT_OBJECT_DELETED_WITH_ID("test_all", "tracked object 1", 0x42);
-
-    TraceScopedTrackableObject<int, kAllCategory> trackable("tracked object 2",
-                                                            0x2128506);
-    trackable.snapshot("world");
 
     TRACE_EVENT_OBJECT_CREATED_WITH_ID("test_all", "tracked object 3",
                                        TRACE_ID_WITH_SCOPE("scope", 0x42));
@@ -513,11 +508,11 @@ void ValidateAllTraceMacrosCreatedData(const ListValue& trace_parsed) {
   EXPECT_SUB_FIND_("name2");
   EXPECT_SUB_FIND_("value2");
 
-  EXPECT_FIND_("TRACE_EVENT_BEGIN0 call");
-  EXPECT_FIND_("TRACE_EVENT_BEGIN1 call");
+  EXPECT_FIND_("TRACE_EVENT_BEGIN call");
+  EXPECT_FIND_("TRACE_EVENT_BEGIN call");
   EXPECT_SUB_FIND_("name1");
   EXPECT_SUB_FIND_("value1");
-  EXPECT_FIND_("TRACE_EVENT_BEGIN2 call");
+  EXPECT_FIND_("TRACE_EVENT_BEGIN call");
   EXPECT_SUB_FIND_("name1");
   EXPECT_SUB_FIND_("value1");
   EXPECT_SUB_FIND_("name2");
@@ -637,23 +632,6 @@ void ValidateAllTraceMacrosCreatedData(const ListValue& trace_parsed) {
     EXPECT_EQ(*item->FindString("ph"), "D");
     EXPECT_FALSE(item->contains("scope"));
     EXPECT_EQ(*item->FindString("id"), "0x42");
-  }
-
-  EXPECT_FIND_("tracked object 2");
-  {
-    EXPECT_EQ(*item->FindString("ph"), "N");
-    EXPECT_EQ(*item->FindString("id"), "0x2128506");
-
-    item = FindTraceEntry(trace_parsed, "tracked object 2", item);
-    EXPECT_TRUE(item);
-    EXPECT_EQ(*item->FindString("ph"), "O");
-    EXPECT_EQ(*item->FindString("id"), "0x2128506");
-    EXPECT_EQ(*item->FindStringByDottedPath("args.snapshot"), "world");
-
-    item = FindTraceEntry(trace_parsed, "tracked object 2", item);
-    EXPECT_TRUE(item);
-    EXPECT_EQ(*item->FindString("ph"), "D");
-    EXPECT_EQ(*item->FindString("id"), "0x2128506");
   }
 
   EXPECT_FIND_("tracked object 3");
@@ -829,9 +807,7 @@ TEST_F(TraceEventTestFixture, NewTraceRecording) {
 
 // Test that categories work.
 TEST_F(TraceEventTestFixture, Categories) {
-  const std::vector<std::string> empty_categories;
   std::vector<std::string> included_categories;
-  std::vector<std::string> excluded_categories;
 
   // Test that category filtering works.
 
@@ -914,7 +890,7 @@ TEST_F(TraceEventTestFixture, AsyncBeginEndEvents) {
   TRACE_EVENT_ASYNC_BEGIN0("cat", "name1", id);
   TRACE_EVENT_ASYNC_STEP_INTO0("cat", "name1", id, "step1");
   TRACE_EVENT_ASYNC_END0("cat", "name1", id);
-  TRACE_EVENT_BEGIN0("cat", "name2");
+  TRACE_EVENT_BEGIN("cat", "name2");
   TRACE_EVENT_ASYNC_BEGIN0("cat", "name3", 0);
   TRACE_EVENT_ASYNC_STEP_PAST0("cat", "name3", 0, "step2");
 
@@ -941,13 +917,11 @@ TEST_F(TraceEventTestFixture, AsyncBeginEndEvents) {
 TEST_F(TraceEventTestFixture, AsyncBeginEndPointerNotMangled) {
   void* ptr = this;
 
-  TraceLog::GetInstance()->SetProcessID(100);
   BeginTrace();
   TRACE_EVENT_ASYNC_BEGIN0("cat", "name1", ptr);
   TRACE_EVENT_ASYNC_BEGIN0("cat", "name2", ptr);
   EndTraceAndFlush();
 
-  TraceLog::GetInstance()->SetProcessID(200);
   BeginTrace();
   TRACE_EVENT_ASYNC_BEGIN0("cat", "name1", ptr);
   TRACE_EVENT_ASYNC_END0("cat", "name1", ptr);
@@ -1216,13 +1190,7 @@ class MyData : public ConvertableToTraceFormat {
   }
 };
 
-// crbug.com/325641473: Flaky on Mac due to missing last event.
-#if BUILDFLAG(IS_APPLE)
-#define MAYBE_ConvertableTypes DISABLED_ConvertableTypes
-#else
-#define MAYBE_ConvertableTypes ConvertableTypes
-#endif
-TEST_F(TraceEventTestFixture, MAYBE_ConvertableTypes) {
+TEST_F(TraceEventTestFixture, ConvertableTypes) {
   TraceLog::GetInstance()->SetEnabled(
       TraceConfig(kRecordAllCategoryFilter, ""));
 
@@ -1235,6 +1203,10 @@ TEST_F(TraceEventTestFixture, MAYBE_ConvertableTypes) {
     TRACE_EVENT1("foo", "bar", "data", std::move(data));
     TRACE_EVENT2("foo", "baz", "data1", std::move(data1), "data2",
                  std::move(data2));
+    // Perfetto's legacy JSON exporter exports zero-duration slices with phase
+    // "I" instead of "X". Ensure the clock advances by at least one tick before
+    // the innermost scope closes.
+    PlatformThread::Sleep(Microseconds(1));
   }
 
   // Check that std::unique_ptr<DerivedClassOfConvertable> are properly treated
@@ -1250,6 +1222,7 @@ TEST_F(TraceEventTestFixture, MAYBE_ConvertableTypes) {
                  "str", "string value 2");
     TRACE_EVENT2("foo", "both_conv", "convert1", std::move(convertData3),
                  "convert2", std::move(convertData4));
+    PlatformThread::Sleep(Microseconds(1));
   }
   EndTraceAndFlush();
 
@@ -1317,13 +1290,7 @@ TEST_F(TraceEventTestFixture, MAYBE_ConvertableTypes) {
   ASSERT_TRUE(convertable_dict);
 }
 
-// crbug.com/325641473: Flaky on Mac due to missing last event.
-#if BUILDFLAG(IS_APPLE)
-#define MAYBE_PrimitiveArgs DISABLED_PrimitiveArgs
-#else
-#define MAYBE_PrimitiveArgs PrimitiveArgs
-#endif
-TEST_F(TraceEventTestFixture, MAYBE_PrimitiveArgs) {
+TEST_F(TraceEventTestFixture, PrimitiveArgs) {
   TraceLog::GetInstance()->SetEnabled(
       TraceConfig(kRecordAllCategoryFilter, ""));
 
@@ -1351,12 +1318,15 @@ TEST_F(TraceEventTestFixture, MAYBE_PrimitiveArgs) {
     TRACE_EVENT1("foo", "event14", "timeticks_null", base::TimeTicks());
     TRACE_EVENT1("foo", "event15", "timeticks_one",
                  base::TimeTicks::FromInternalValue(1));
+    // Perfetto's legacy JSON exporter exports zero-duration slices with phase
+    // "I" instead of "X". Ensure the clock advances by at least one tick before
+    // the innermost scope closes.
+    PlatformThread::Sleep(Microseconds(1));
   }
   EndTraceAndFlush();
 
   const DictValue* args_dict = nullptr;
   const DictValue* dict = nullptr;
-  std::string str_value;
 
   dict = FindNamePhase("event1", "X");
   ASSERT_TRUE(dict);
@@ -1544,13 +1514,13 @@ TEST_F(TraceEventTestFixture, EchoToConsole) {
 
   TraceLog::GetInstance()->SetEnabled(
       TraceConfig(kRecordAllCategoryFilter, ECHO_TO_CONSOLE));
-  TRACE_EVENT_BEGIN0("test_a", "begin_end");
+  TRACE_EVENT_BEGIN("test_a", "begin_end");
   {
     TRACE_EVENT0("test_b", "duration");
     TRACE_EVENT0("test_b1", "duration1");
   }
   TRACE_EVENT_INSTANT0("test_c", "instant", TRACE_EVENT_SCOPE_GLOBAL);
-  TRACE_EVENT_END0("test_a", "begin_end");
+  TRACE_EVENT_END("test_a");
 
   EndTraceAndFlush();
   delete g_log_buffer;

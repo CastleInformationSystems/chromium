@@ -15,10 +15,14 @@
 #include "base/logging.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/strings/pattern.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
+#include "base/time/time.h"
+#include "components/contextual_tasks/public/features.h"
 #include "components/omnibox/browser/omnibox_prefs.h"
+#include "components/omnibox/common/logger.h"
 #include "components/omnibox/common/omnibox_feature_configs.h"
 #include "components/omnibox/common/omnibox_features.h"
 #include "components/prefs/pref_registry_simple.h"
@@ -32,6 +36,7 @@
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/primary_account_access_token_fetcher.h"
 #include "components/variations/net/variations_http_headers.h"
+#include "components/variations/service/variations_service_utils.h"
 #include "google_apis/gaia/google_service_auth_error.h"
 #include "net/base/load_flags.h"
 #include "net/base/url_util.h"
@@ -113,6 +118,12 @@ constexpr int kMaxRetries = 3;
 constexpr char kResponsePrefName[] =
     "aim_eligibility_service.aim_eligibility_response";
 
+constexpr char kManualOverridePrefName[] =
+    "aim_eligibility_service.aim_eligibility_manual_override";
+
+constexpr char kManualOverrideTimestampPrefName[] =
+    "aim_eligibility_service.aim_eligibility_manual_override_timestamp";
+
 // Returns a non-empty account info if the primary account exists.
 CoreAccountInfo GetPrimaryAccountInfo(
     signin::IdentityManager* identity_manager) {
@@ -120,27 +131,6 @@ CoreAccountInfo GetPrimaryAccountInfo(
     return CoreAccountInfo();
   }
   return identity_manager->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin);
-}
-
-// Returns the index of the primary account in the cookie jar or std::nullopt if
-// the primary account does not exist or is not found in the cookie jar.
-std::optional<size_t> GetSessionIndexForPrimaryAccount(
-    signin::IdentityManager* identity_manager) {
-  CoreAccountInfo primary_account_info =
-      GetPrimaryAccountInfo(identity_manager);
-  if (primary_account_info.gaia.empty()) {
-    return std::nullopt;
-  }
-
-  auto accounts_in_cookie_jar = identity_manager->GetAccountsInCookieJar();
-  const auto& accounts = accounts_in_cookie_jar.GetAllAccounts();
-  for (size_t i = 0; i < accounts.size(); ++i) {
-    if (accounts[i].gaia_id == primary_account_info.gaia) {
-      return i;
-    }
-  }
-
-  return std::nullopt;
 }
 
 const net::NetworkTrafficAnnotationTag kRequestTrafficAnnotation =
@@ -207,80 +197,27 @@ bool GetResponseFromPrefs(const PrefService* prefs,
 }
 
 // Determines whether the specified tool mode is permitted based on the
-// allowed tools list within the `SearchboxConfig` rule set.
+// allowed tools list within the `SearchboxConfig`.
 bool IsToolAllowed(const omnibox::SearchboxConfig& config,
                    omnibox::ToolMode tool_mode) {
-  if (config.has_rule_set()) {
-    for (const auto& allowed_tool : config.rule_set().allowed_tools()) {
-      if (allowed_tool == tool_mode) {
-        return true;
-      }
+  for (const auto& tool_config : config.tool_configs()) {
+    if (tool_config.tool() == tool_mode) {
+      return true;
     }
   }
   return false;
 }
 
 // Determines whether the specified input type is permitted based on the
-// allowed input types list within the `SearchboxConfig` rule set.
+// allowed input types list within the `SearchboxConfig`.
 bool IsInputTypeAllowed(const omnibox::SearchboxConfig& config,
                         omnibox::InputType input_type) {
-  if (config.has_rule_set()) {
-    for (const auto& allowed_type : config.rule_set().allowed_input_types()) {
-      if (allowed_type == input_type) {
-        return true;
-      }
+  for (const auto& type_config : config.input_type_configs()) {
+    if (type_config.input_type() == input_type) {
+      return true;
     }
   }
   return false;
-}
-
-// Builds a fallback `SearchboxConfig` from the legacy eligibility fields in
-// `response`.
-void BuildFallbackConfig(const omnibox::AimEligibilityResponse& response,
-                         omnibox::SearchboxConfig& fallback_config) {
-  fallback_config.Clear();
-  auto* rule_set = fallback_config.mutable_rule_set();
-  rule_set->set_max_total_inputs(10);
-
-  auto* lens_image_rule = rule_set->add_input_type_rules();
-  lens_image_rule->set_input_type(omnibox::InputType::INPUT_TYPE_LENS_IMAGE);
-  lens_image_rule->set_max_instance(10);
-
-  auto* lens_file_rule = rule_set->add_input_type_rules();
-  lens_file_rule->set_input_type(omnibox::InputType::INPUT_TYPE_LENS_FILE);
-  lens_file_rule->set_max_instance(10);
-
-  auto* browser_tab_rule = rule_set->add_input_type_rules();
-  browser_tab_rule->set_input_type(omnibox::InputType::INPUT_TYPE_BROWSER_TAB);
-  browser_tab_rule->set_max_instance(10);
-
-  if (response.is_deep_search_eligible()) {
-    rule_set->add_allowed_tools(omnibox::ToolMode::TOOL_MODE_DEEP_SEARCH);
-    auto* tool_config = fallback_config.add_tool_configs();
-    tool_config->set_tool(omnibox::ToolMode::TOOL_MODE_DEEP_SEARCH);
-    auto* deep_search_rule = rule_set->add_tool_rules();
-    deep_search_rule->set_tool(omnibox::ToolMode::TOOL_MODE_DEEP_SEARCH);
-    deep_search_rule->set_allow_all_input_types(false);
-  }
-  if (response.is_canvas_eligible()) {
-    rule_set->add_allowed_tools(omnibox::ToolMode::TOOL_MODE_CANVAS);
-  }
-  if (response.is_image_generation_eligible()) {
-    rule_set->add_allowed_tools(omnibox::ToolMode::TOOL_MODE_IMAGE_GEN);
-    auto* tool_config = fallback_config.add_tool_configs();
-    tool_config->set_tool(omnibox::ToolMode::TOOL_MODE_IMAGE_GEN);
-    auto* image_gen_rule = rule_set->add_tool_rules();
-    image_gen_rule->set_tool(omnibox::ToolMode::TOOL_MODE_IMAGE_GEN);
-    image_gen_rule->add_allowed_input_types(
-        omnibox::InputType::INPUT_TYPE_LENS_IMAGE);
-  }
-  if (response.is_pdf_upload_eligible()) {
-    rule_set->add_allowed_input_types(omnibox::InputType::INPUT_TYPE_LENS_FILE);
-    rule_set->add_allowed_input_types(
-        omnibox::InputType::INPUT_TYPE_LENS_IMAGE);
-    rule_set->add_allowed_input_types(
-        omnibox::InputType::INPUT_TYPE_BROWSER_TAB);
-  }
 }
 
 }  // namespace
@@ -288,9 +225,7 @@ void BuildFallbackConfig(const omnibox::AimEligibilityResponse& response,
 // static
 bool AimEligibilityService::GenericKillSwitchFeatureCheck(
     const AimEligibilityService* aim_eligibility_service,
-    const base::Feature& feature,
-    const std::optional<std::reference_wrapper<const base::Feature>>
-        feature_en_us) {
+    const base::Feature& feature) {
   if (!aim_eligibility_service) {
     return false;
   }
@@ -314,23 +249,30 @@ bool AimEligibilityService::GenericKillSwitchFeatureCheck(
   }
 
   // Otherwise, check the generic entrypoint feature default value.
-  return base::FeatureList::IsEnabled(feature) ||
-         (feature_en_us &&
-          base::FeatureList::IsEnabled(feature_en_us.value()) &&
-          aim_eligibility_service->IsLanguage("en") &&
-          aim_eligibility_service->IsCountry("us"));
+  return base::FeatureList::IsEnabled(feature);
 }
 
 // static
 void AimEligibilityService::RegisterProfilePrefs(PrefRegistrySimple* registry) {
   registry->RegisterStringPref(kResponsePrefName, "");
+  registry->RegisterBooleanPref(kManualOverridePrefName, false);
+  registry->RegisterTimePref(kManualOverrideTimestampPrefName, base::Time());
   registry->RegisterIntegerPref(omnibox::kAIModeSettings,
+                                kAiModeAllowedDefault);
+  registry->RegisterIntegerPref(omnibox::kThirdPartyAiChatSettings,
                                 kAiModeAllowedDefault);
 }
 
 // static
 bool AimEligibilityService::IsAimAllowedByPolicy(const PrefService* prefs) {
   return prefs->GetInteger(omnibox::kAIModeSettings) == kAiModeAllowedDefault;
+}
+
+// static
+bool AimEligibilityService::IsAimAllowedByThirdPartyPolicy(
+    const PrefService* prefs) {
+  return prefs->GetInteger(omnibox::kThirdPartyAiChatSettings) ==
+         kAiModeAllowedDefault;
 }
 
 // static
@@ -398,12 +340,23 @@ AimEligibilityService::AimEligibilityService(
       omnibox::kAIModeSettings,
       base::BindRepeating(&AimEligibilityService::OnPolicyChanged,
                           weak_factory_.GetWeakPtr()));
+  pref_change_registrar_.Add(
+      omnibox::kThirdPartyAiChatSettings,
+      base::BindRepeating(&AimEligibilityService::OnPolicyChanged,
+                          weak_factory_.GetWeakPtr()));
 
   is_dse_google_ = search::DefaultSearchProviderIsGoogle(template_url_service_);
   template_url_service_->AddObserver(this);
 
   LoadMostRecentResponse();
-  UpdateFallbackConfig();
+
+  if (IsManualOverrideActive()) {
+    base::Time override_time =
+        pref_service_->GetTime(kManualOverrideTimestampPrefName);
+    LOG(WARNING) << "AIM eligibility manual override is active. "
+                 << "Automatic background requests are disabled. "
+                 << "It will expire on " << (override_time + base::Hours(24));
+  }
 
   bool startup_request_enabled =
       base::FeatureList::IsEnabled(omnibox::kAimServerRequestOnStartupEnabled);
@@ -435,10 +388,33 @@ AimEligibilityService::~AimEligibilityService() {
   }
 }
 
-bool AimEligibilityService::IsCountry(const std::string& country) const {
-  // Country codes are in lowercase ISO 3166-1 alpha-2 format; e.g., us, br, in.
-  // See components/variations/service/variations_service.h
-  return GetCountryCode() == country;
+// static
+bool AimEligibilityService::IsIetfBcp47(const std::string& locale) {
+  return locale.find('_') == std::string::npos;
+}
+
+std::string AimEligibilityService::GetLocale() const {
+  std::string locale = GetLocaleImpl();
+  DCHECK(IsIetfBcp47(locale))
+      << "GetLocaleImpl() must return a BCP 47 formatted locale with hyphens, "
+         "not underscores: "
+      << locale;
+  return locale;
+}
+
+std::string AimEligibilityService::GetCountryCode() const {
+  variations::VariationsService* variations = GetVariationsService();
+  std::string country_code = variations::GetCurrentCountryCode(variations);
+  base::UmaHistogramBoolean("Omnibox.AimEligibility.CountryCodeEmpty",
+                            country_code.empty());
+  // The server side sanitizer expects ZZ to be capitalized, so ZZ is capital
+  // while the rest of the country codes are converted to lower case.
+  if (country_code.empty() ||
+      base::EqualsCaseInsensitiveASCII(country_code, "zz")) {
+    return "ZZ";
+  }
+
+  return base::ToLowerASCII(country_code);
 }
 
 bool AimEligibilityService::IsLanguage(const std::string& language) const {
@@ -461,18 +437,27 @@ bool AimEligibilityService::IsAimAllowedByDse() const {
   return search::DefaultSearchProviderIsGoogle(template_url_service_);
 }
 
-bool AimEligibilityService::IsAimLocallyEligible() const {
+bool AimEligibilityService::IsAimAllowedByFeatureAndPolicy() const {
   // Kill switch: If AIM is completely disabled, return false.
   if (!base::FeatureList::IsEnabled(omnibox::kAimEnabled)) {
     return false;
   }
 
-  // Always check Google DSE and Policy requirements.
-  if (!IsAimAllowedByDse() || !IsAimAllowedByPolicy(&pref_service_.get())) {
+  // Check Policy requirements.
+  if (!IsAimAllowedByPolicy(&pref_service_.get())) {
     return false;
   }
 
   return true;
+}
+
+bool AimEligibilityService::IsAimAllowedByThirdPartyPolicy() const {
+  return IsAimAllowedByThirdPartyPolicy(&pref_service_.get());
+}
+
+bool AimEligibilityService::IsAimLocallyEligible() const {
+  // Check core baseline eligibility and Google DSE requirement.
+  return IsAimAllowedByFeatureAndPolicy() && IsAimAllowedByDse();
 }
 
 bool AimEligibilityService::IsAimEligible() const {
@@ -518,20 +503,74 @@ bool AimEligibilityService::IsCanvasEligible() const {
   return IsEligibleByServer(server_eligible);
 }
 
-bool AimEligibilityService::IsCobrowseEligible() const {
+bool AimEligibilityService::IsCobrowseServerEligible() const {
   if (!base::FeatureList::IsEnabled(
           omnibox::kAimCoBrowseEligibilityCheckEnabled)) {
-    return true;
+    return IsEligibleByServer(true);
   }
-  return IsAimEligible() && GetMostRecentResponse().is_cobrowse_eligible();
+  return IsEligibleByServer(GetMostRecentResponse().is_cobrowse_eligible());
+}
+
+bool AimEligibilityService::IsCobrowseEligible() const {
+  if (!base::FeatureList::IsEnabled(contextual_tasks::kContextualTasks)) {
+    return false;
+  }
+  return IsCobrowseServerEligible();
 }
 
 bool AimEligibilityService::IsFuseboxEligible() const {
   if (!base::FeatureList::IsEnabled(
           omnibox::kAimFuseboxEligibilityCheckEnabled)) {
-    return IsAimEligible();
+    return IsEligibleByServer(true);
   }
-  return IsAimEligible() && GetMostRecentResponse().is_fusebox_eligible();
+  return IsEligibleByServer(GetMostRecentResponse().is_fusebox_eligible());
+}
+
+bool AimEligibilityService::IsCsbEligible() const {
+  if (!GetMostRecentResponse().has_is_contextual_searchbox_eligible()) {
+    return IsFuseboxEligible();
+  }
+  return IsEligibleByServer(
+      GetMostRecentResponse().is_contextual_searchbox_eligible());
+}
+
+bool AimEligibilityService::IsAimUrl(
+    const GURL& url,
+    std::optional<contextual_tasks::HostOverride> host_override) const {
+  OMNIBOX_LOG("aim_url_check")
+      << "IsAimUrl: Checking " << url
+      << " override: " << (host_override ? host_override->ToString() : "");
+  bool is_aim_url =
+      url.is_valid() && url.SchemeIsHTTPOrHTTPS() &&
+      ((url.host() == "g.ai" || url.host() == "www.g.ai") ||
+       (IsAimHost(url, host_override) && IsAimPath(url) &&
+        HasAimUrlParams(url)));
+  OMNIBOX_LOG("aim_url_check") << "IsAimUrl: " << (is_aim_url ? "yes" : "no");
+  return is_aim_url;
+}
+
+bool AimEligibilityService::IsAimHost(
+    const GURL& url,
+    std::optional<contextual_tasks::HostOverride> host_override) const {
+  OMNIBOX_LOG("aim_url_check") << "IsAimHost: Checking host...";
+  if (host_override && host_override->Matches(url)) {
+    OMNIBOX_LOG("aim_url_check") << "Found overridden host!";
+    return true;
+  }
+  OMNIBOX_LOG("aim_url_check")
+      << "IsAimHost: Available hosts: "
+      << GetMostRecentResponse().interception_allowed_hosts().size();
+  std::string lower_url_host = base::ToLowerASCII(url.host());
+  for (const auto& host_pattern :
+       GetMostRecentResponse().interception_allowed_hosts()) {
+    if (base::MatchPattern(lower_url_host, base::ToLowerASCII(host_pattern))) {
+      OMNIBOX_LOG("aim_url_check") << "IsAimHost: Matched : " << host_pattern;
+      return true;
+    }
+  }
+
+  OMNIBOX_LOG("aim_url_check") << "IsAimHost: No host matched";
+  return false;
 }
 
 bool AimEligibilityService::HasAimUrlParams(const GURL& url) const {
@@ -551,6 +590,23 @@ bool AimEligibilityService::HasAimUrlParams(const GURL& url) const {
     }
   }
 
+  return false;
+}
+
+bool AimEligibilityService::HasNoCobrowseParams(const GURL& url) const {
+  OMNIBOX_LOG("aim_url_check")
+      << "HasNoCobrowseParams: Testing for no-cobrowse params";
+  std::string param_value;
+  for (const auto& param : GetMostRecentResponse().no_cobrowse_params()) {
+    if (net::GetValueForKeyInQuery(url, param.key(), &param_value) &&
+        param_value.find(param.value()) != std::string::npos) {
+      OMNIBOX_LOG("aim_url_check")
+          << "HasNoCobrowseParams: Found " << param.key() << " with value "
+          << param_value;
+      return true;
+    }
+  }
+  OMNIBOX_LOG("aim_url_check") << "HasNoCobrowseParams: No params detected";
   return false;
 }
 
@@ -665,7 +721,15 @@ const omnibox::SearchboxConfig* AimEligibilityService::GetSearchboxConfig()
     return &most_recent_response_.searchbox_config();
   }
 
-  return &fallback_config_;
+  return &omnibox::SearchboxConfig::default_instance();
+}
+
+const omnibox::LhsRailConfig* AimEligibilityService::GetLhsRailConfig() const {
+  if (most_recent_response_.has_lhs_rail_config()) {
+    return &most_recent_response_.lhs_rail_config();
+  }
+
+  return nullptr;
 }
 
 AimEligibilityService::AuthenticationMethod
@@ -674,6 +738,8 @@ AimEligibilityService::GetMostRecentResponseAuthMethod() const {
 }
 
 void AimEligibilityService::StartServerEligibilityRequestForDebugging() {
+  pref_service_->SetBoolean(kManualOverridePrefName, false);
+  pref_service_->SetTime(kManualOverrideTimestampPrefName, base::Time());
   StartServerEligibilityRequest(RequestSource::kUser, GetLocale());
 }
 
@@ -693,6 +759,8 @@ bool AimEligibilityService::SetEligibilityResponseForDebugging(
   }
   UpdateMostRecentResponse(response_proto, EligibilityResponseSource::kUser,
                            AuthenticationMethod::kNone);
+  pref_service_->SetBoolean(kManualOverridePrefName, true);
+  pref_service_->SetTime(kManualOverrideTimestampPrefName, base::Time::Now());
   return true;
 }
 
@@ -807,9 +875,10 @@ void AimEligibilityService::OnAccountsInCookieUpdated(
       base::FeatureList::IsEnabled(
           omnibox::kAimEligibilityServiceIdentityImprovements) &&
       omnibox::kAimIdentityRefreshOnCookieChanges.Get();
-  // Refresh on cookie changes if the primary account is not valid (i.e. no
-  // OAuth token is available).
-  bool should_refresh_on_cookie_changes = !HasValidPrimaryAccount();
+  // Refresh on cookie changes if OAuth is disabled or the primary account is
+  // not valid (i.e. no OAuth token is available).
+  bool should_refresh_on_cookie_changes =
+      !omnibox::kAimIdentityOauthEnabled.Get() || !HasValidPrimaryAccount();
   if (refresh_on_cookie_changes_enabled && should_refresh_on_cookie_changes) {
     ScheduleServerEligibilityRequestIfNeeded(
         RequestSource::kOAuthFallbackCookieChange);
@@ -874,6 +943,19 @@ void AimEligibilityService::OnPolicyChanged() {
   eligibility_changed_callbacks_.Notify();
 }
 
+bool AimEligibilityService::IsAimPath(const GURL& url) const {
+  OMNIBOX_LOG("aim_url_check") << "IsAimPath: Testing path...";
+  for (const auto& path :
+       GetMostRecentResponse().interception_allowed_paths()) {
+    if (url.path() == path) {
+      OMNIBOX_LOG("aim_url_check") << "IsAimPath: Is an AIM path";
+      return true;
+    }
+  }
+  OMNIBOX_LOG("aim_url_check") << "IsAimPath: Not an AIM path";
+  return false;
+}
+
 void AimEligibilityService::OnEligibilityResponseChanged() {
   eligibility_changed_callbacks_.Notify();
 }
@@ -892,7 +974,6 @@ void AimEligibilityService::UpdateMostRecentResponse(
   most_recent_response_ = response_proto;
   most_recent_response_source_ = response_source;
   most_recent_response_auth_method_ = auth_method;
-  UpdateFallbackConfig();
 
   // Update the prefs.
   std::string response_string;
@@ -904,6 +985,20 @@ void AimEligibilityService::UpdateMostRecentResponse(
   LogEligibilityResponseChanges(old_response, response_proto);
 }
 
+bool AimEligibilityService::IsManualOverrideActive() {
+  if (!pref_service_->GetBoolean(kManualOverridePrefName)) {
+    return false;
+  }
+  base::Time override_time =
+      pref_service_->GetTime(kManualOverrideTimestampPrefName);
+  if (base::Time::Now() - override_time > base::Hours(24)) {
+    pref_service_->SetBoolean(kManualOverridePrefName, false);
+    pref_service_->SetTime(kManualOverrideTimestampPrefName, base::Time());
+    return false;
+  }
+  return true;
+}
+
 void AimEligibilityService::LoadMostRecentResponse() {
   omnibox::AimEligibilityResponse prefs_response;
   if (!GetResponseFromPrefs(&pref_service_.get(), &prefs_response)) {
@@ -912,22 +1007,6 @@ void AimEligibilityService::LoadMostRecentResponse() {
 
   most_recent_response_ = prefs_response;
   most_recent_response_source_ = EligibilityResponseSource::kPrefs;
-}
-
-void AimEligibilityService::UpdateFallbackConfig() {
-  if (IsServerEligibilityEnabled()) {
-    BuildFallbackConfig(most_recent_response_, fallback_config_);
-  } else {
-    // If server check is disabled, assume full eligibility. Prevents an empty
-    // config from hiding tools.
-    omnibox::AimEligibilityResponse full_response;
-    full_response.set_is_eligible(true);
-    full_response.set_is_pdf_upload_eligible(true);
-    full_response.set_is_deep_search_eligible(true);
-    full_response.set_is_canvas_eligible(true);
-    full_response.set_is_image_generation_eligible(true);
-    BuildFallbackConfig(full_response, fallback_config_);
-  }
 }
 
 GURL AimEligibilityService::GetRequestUrl(
@@ -951,6 +1030,9 @@ GURL AimEligibilityService::GetRequestUrl(
   GURL url = base_gurl.ReplaceComponents(replacements);
 
   url = net::AppendQueryParameter(url, "udm", "50");
+  if (base::FeatureList::IsEnabled(omnibox::kAimEligibilityForceUsCountryCode)) {
+    url = net::AppendQueryParameter(url, "gl", "us");
+  }
 
   if (base::FeatureList::IsEnabled(omnibox::kAimUrlInterceptPassthrough) &&
       !omnibox::kAimUrlInterceptionParams.Get().empty()) {
@@ -964,9 +1046,20 @@ GURL AimEligibilityService::GetRequestUrl(
     url = net::AppendQueryParameter(url, "client_locale", locale);
   }
 
+  if (base::FeatureList::IsEnabled(
+          omnibox::kAimEligibilityForceUsCountryCode)) {
+    url = net::AppendQueryParameter(url, "client_country", "us");
+  } else if (base::FeatureList::IsEnabled(
+          omnibox::kAimServerEligibilityIncludeClientCountry)) {
+    std::string country_code = GetCountryCode();
+    url = net::AppendQueryParameter(url, "client_country", country_code);
+  }
+
   // Get the index of the primary account in the cookie jar.
-  std::optional<size_t> session_index =
-      GetSessionIndexForPrimaryAccount(identity_manager);
+  std::optional<size_t> session_index;
+  if (identity_manager) {
+    session_index = identity_manager->GetSessionIndexForPrimaryAccount();
+  }
   // Log whether the primary account exists, if so whether it was found in the
   // cookie jar, and if so its index in the cookie jar.
   auto primary_account_info = GetPrimaryAccountInfo(identity_manager);
@@ -1018,6 +1111,9 @@ void AimEligibilityService::ScheduleServerEligibilityRequest(
 void AimEligibilityService::StartServerEligibilityRequest(
     RequestSource request_source,
     const std::string& locale) {
+  if (IsManualOverrideActive() && request_source != RequestSource::kUser) {
+    return;
+  }
   // Cancel pending requests.
   active_loader_.reset();
 
@@ -1063,8 +1159,7 @@ void AimEligibilityService::StartServerEligibilityRequest(
     request->method = "POST";
   }
 
-  if (request_source == RequestSource::kAimUrlNavigation &&
-      base::FeatureList::IsEnabled(
+  if (base::FeatureList::IsEnabled(
           omnibox::kAimServerEligibilitySendCoBrowseUserAgentSuffixEnabled) &&
       !configuration_.user_agent_with_cobrowse_suffix.empty()) {
     request->headers.SetHeader("User-Agent",
@@ -1076,6 +1171,14 @@ void AimEligibilityService::StartServerEligibilityRequest(
       !configuration_.full_version_list.empty()) {
     request->headers.SetHeader("Sec-CH-UA-Full-Version-List",
                                configuration_.full_version_list);
+  }
+
+  if (base::FeatureList::IsEnabled(
+          omnibox::kAimServerEligibilitySendSearchCapabilitiesHeaderEnabled) &&
+      !configuration_.search_capabilities_version.empty()) {
+    request->headers.SetHeader(
+        contextual_tasks::kContextualTasksSearchCapabilitiesHeaderName,
+        configuration_.search_capabilities_version);
   }
 
   GaiaId pending_request_account = GetActiveAccount();
@@ -1383,6 +1486,11 @@ void AimEligibilityService::LogEligibilityResponse(
       most_recent_response_.is_cobrowse_eligible());
   base::UmaHistogramBoolean(base::StrCat({prefix, ".is_cobrowse_eligible"}),
                             most_recent_response_.is_cobrowse_eligible());
+  base::UmaHistogramBoolean(
+      base::StrCat({sliced_prefix, ".is_fusebox_eligible"}),
+      most_recent_response_.is_fusebox_eligible());
+  base::UmaHistogramBoolean(base::StrCat({prefix, ".is_fusebox_eligible"}),
+                            most_recent_response_.is_fusebox_eligible());
 }
 
 void AimEligibilityService::LogEligibilityResponseChanges(
@@ -1408,6 +1516,9 @@ void AimEligibilityService::LogEligibilityResponseChanges(
   base::UmaHistogramBoolean(base::StrCat({prefix, ".is_cobrowse_eligible"}),
                             old_response.is_cobrowse_eligible() !=
                                 new_response.is_cobrowse_eligible());
+  base::UmaHistogramBoolean(
+      base::StrCat({prefix, ".is_fusebox_eligible"}),
+      old_response.is_fusebox_eligible() != new_response.is_fusebox_eligible());
 }
 
 void AimEligibilityService::LogEligibilityRequestDebounced(

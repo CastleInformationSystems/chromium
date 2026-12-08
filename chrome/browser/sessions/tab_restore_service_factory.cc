@@ -6,6 +6,7 @@
 
 #include <utility>
 
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/chrome_tab_restore_service_client.h"
@@ -18,10 +19,11 @@ namespace {
 std::unique_ptr<KeyedService> BuildTemplateService(
     content::BrowserContext* browser_context) {
   Profile* profile = Profile::FromBrowserContext(browser_context);
-  DCHECK(!profile->IsOffTheRecord());
+  CHECK(!profile->IsOffTheRecord(), base::NotFatalUntil::M163);
   auto client = std::make_unique<ChromeTabRestoreServiceClient>(profile);
   return std::make_unique<sessions::TabRestoreServiceImpl>(
-      std::move(client), profile->GetPrefs(), nullptr);
+      std::move(client), profile->GetPrefs(), /*time_factory=*/nullptr,
+      g_browser_process->os_crypt_async());
 }
 
 }  // namespace

@@ -33,6 +33,7 @@ class AuxiliarySearchPromoTest : public testing::Test {
 
 TEST_F(AuxiliarySearchPromoTest, GetInputsReturnsExpectedInputs) {
   auto card = std::make_unique<AuxiliarySearchPromo>(&pref_service_);
+  STACK_ALLOCATED_IGNORE("https://crbug.com/350256130")
   std::map<SignalKey, FeatureQuery> inputs = card->GetInputs();
   EXPECT_EQ(inputs.size(), 1u);
   EXPECT_NE(inputs.find(kAuxiliarySearchAvailable), inputs.end());
@@ -54,6 +55,45 @@ TEST_F(AuxiliarySearchPromoTest, TestComputeCardResult_NotShown) {
   CardSelectionSignals card_signal(&all_signals, kAuxiliarySearch);
   CardSelectionInfo::ShowResult result = card->ComputeCardResult(card_signal);
   EXPECT_EQ(EphemeralHomeModuleRank::kNotShown, result.position);
+}
+
+TEST_F(AuxiliarySearchPromoTest, TestComputeCardResult_ShownOncePerSession) {
+  auto card = std::make_unique<AuxiliarySearchPromo>(&pref_service_);
+  AllCardSignals all_signals =
+      CreateAllCardSignals(card.get(), {/* kAuxiliarySearchAvailable */ 1});
+  CardSelectionSignals card_signal(&all_signals, kAuxiliarySearch);
+
+  // The card should be shown initially.
+  CardSelectionInfo::ShowResult result = card->ComputeCardResult(card_signal);
+  EXPECT_EQ(EphemeralHomeModuleRank::kTop, result.position);
+
+  // Record an impression for the card in this session.
+  card->OnShow(&pref_service_, nullptr);
+
+  // Subsequent calls in the same session should not show the card.
+  result = card->ComputeCardResult(card_signal);
+  EXPECT_EQ(EphemeralHomeModuleRank::kNotShown, result.position);
+}
+
+TEST_F(AuxiliarySearchPromoTest,
+       TestComputeCardResult_ForceShownOverridesSessionLimit) {
+  feature_list_.Reset();
+  feature_list_.InitWithFeaturesAndParameters(
+      {{features::kAndroidAppIntegrationModule,
+        {{"force_card_shown", "true"}}}},
+      {});
+
+  auto card = std::make_unique<AuxiliarySearchPromo>(&pref_service_);
+  AllCardSignals all_signals =
+      CreateAllCardSignals(card.get(), {/* kAuxiliarySearchAvailable */ 1});
+  CardSelectionSignals card_signal(&all_signals, kAuxiliarySearch);
+
+  // Record an impression in this session.
+  card->OnShow(&pref_service_, nullptr);
+
+  // The card should still be shown when force_card_shown is true.
+  CardSelectionInfo::ShowResult result = card->ComputeCardResult(card_signal);
+  EXPECT_EQ(EphemeralHomeModuleRank::kTop, result.position);
 }
 
 // Validates that `IsEnabled()` returns true when under the impression limit and

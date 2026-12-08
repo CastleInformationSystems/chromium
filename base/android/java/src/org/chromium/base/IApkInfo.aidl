@@ -31,6 +31,8 @@ parcelable IApkInfo {
    * In WebView, this refers to the host app.
    */
   boolean isDebugApp;
+  /** Check if the app is a system app. */
+  boolean isSystemApp;
   /**
    * The packageName of Chrome/WebView. Use application context for host app packageName. Same as
    * the host information within any child process.
@@ -40,7 +42,5 @@ parcelable IApkInfo {
   String packageVersionCode;
   /** The versionName of Chrome/WebView. Use application context for host app versionName. */
   String packageVersionName;
-  /** Product version as stored in Android resources. */
-  String resourcesVersion;
   int targetSdkVersion;
 }

@@ -4,7 +4,6 @@
 
 package org.chromium.chrome.browser.webauth;
 
-
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -41,6 +40,7 @@ import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.ContextUtils;
 import org.chromium.base.Log;
+import org.chromium.base.TriState;
 import org.chromium.base.test.params.ParameterAnnotations.UseMethodParameter;
 import org.chromium.base.test.params.ParameterAnnotations.UseRunnerDelegate;
 import org.chromium.base.test.params.ParameterProvider;
@@ -48,9 +48,10 @@ import org.chromium.base.test.params.ParameterSet;
 import org.chromium.base.test.params.ParameterizedRunner;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CommandLineFlags;
-import org.chromium.base.test.util.Features.DisableFeatures;
-import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.base.test.util.CriteriaHelper;
+import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.Restriction;
+import org.chromium.blink.mojom.AttestationConveyancePreference;
 import org.chromium.blink.mojom.AuthenticatorAttachment;
 import org.chromium.blink.mojom.AuthenticatorStatus;
 import org.chromium.blink.mojom.AuthenticatorTransport;
@@ -67,10 +68,8 @@ import org.chromium.blink.mojom.PublicKeyCredentialParameters;
 import org.chromium.blink.mojom.PublicKeyCredentialType;
 import org.chromium.blink.mojom.RemoteDesktopClientOverride;
 import org.chromium.blink.mojom.ResidentKeyRequirement;
-import org.chromium.blink_public.common.BlinkFeatures;
 import org.chromium.build.BuildConfig;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.test.ChromeJUnit4RunnerDelegate;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
@@ -95,8 +94,6 @@ import org.chromium.components.webauthn.WebauthnMode;
 import org.chromium.components.webauthn.WebauthnModeProvider;
 import org.chromium.components.webauthn.WebauthnRequestCallback;
 import org.chromium.components.webauthn.cred_man.CredManSupportProvider;
-import org.chromium.content.browser.ClientDataJsonImpl;
-import org.chromium.content.browser.ClientDataJsonImplJni;
 import org.chromium.content_public.browser.ClientDataRequestType;
 import org.chromium.content_public.browser.RenderFrameHost;
 import org.chromium.content_public.browser.WebContents;
@@ -104,6 +101,7 @@ import org.chromium.content_public.browser.test.mock.MockWebContents;
 import org.chromium.content_public.common.ContentSwitches;
 import org.chromium.mojo_base.mojom.String16;
 import org.chromium.net.test.EmbeddedTestServer;
+import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.test.util.GmsCoreVersionRestriction;
 import org.chromium.ui.util.RunnableTimer;
 import org.chromium.url.GURL;
@@ -118,12 +116,12 @@ import java.util.List;
 @RunWith(ParameterizedRunner.class)
 @UseRunnerDelegate(ChromeJUnit4RunnerDelegate.class)
 @CommandLineFlags.Add({
-    ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE,
     ContentSwitches.HOST_RESOLVER_RULES + "=MAP * 127.0.0.1",
-    "ignore-certificate-errors",
+    "ignore-certificate-errors"
 })
 @Batch(Batch.PER_CLASS)
 @Restriction(GmsCoreVersionRestriction.RESTRICTION_TYPE_VERSION_GE_19W13)
+@DisableIf.Device(DeviceFormFactor.AUTOMOTIVE) // crbug.com/1515446
 public class Fido2CredentialRequestTest {
     private static final String TAG = "Fido2CredentialRequestTest";
 
@@ -133,7 +131,7 @@ public class Fido2CredentialRequestTest {
     public final AutoResetCtaTransitTestRule mActivityTestRule =
             ChromeTransitTestRules.fastAutoResetCtaActivityRule();
 
-    @Mock ClientDataJsonImpl.Natives mClientDataJsonImplMock;
+    @Mock Fido2ApiTestHelper.ClientDataJsonMock mClientDataJsonMock;
     @Mock UkmRecorder.Natives mUkmRecorderJniMock;
 
     private WebPageStation mPage;
@@ -143,7 +141,7 @@ public class Fido2CredentialRequestTest {
     private WebauthnTestUtils.MockAuthenticatorRenderFrameHost mFrameHost;
     private MockWebContents mWebContents;
     private WebauthnTestUtils.MockBrowserBridge mMockBrowserBridge;
-    private WebauthnTestUtils.MockFido2ApiCallHelper mFido2ApiCallHelper;
+    private MockFido2ApiCallHelper mFido2ApiCallHelper;
     private AuthenticationContextProvider mAuthenticationContextProvider;
     private Origin mOrigin;
     private Bundle mBrowserOptions;
@@ -247,7 +245,6 @@ public class Fido2CredentialRequestTest {
     public void setUp() throws Exception {
         mPage = mActivityTestRule.startOnBlankPage();
         mContext = ContextUtils.getApplicationContext();
-        WebauthnTestUtils.applyFidoOverride(mContext);
         mIntentSender = new WebauthnTestUtils.MockIntentSender();
         mTestServer = mActivityTestRule.getTestServer();
         mCallback = Fido2ApiTestHelper.getAuthenticatorCallback();
@@ -306,13 +303,13 @@ public class Fido2CredentialRequestTest {
                         return mRequestCallback;
                     }
                 };
-        mRequest = new Fido2CredentialRequest(mAuthenticationContextProvider);
-        AuthenticatorImpl.overrideFido2CredentialRequestForTesting(mRequest);
-
-        mFido2ApiCallHelper = new WebauthnTestUtils.MockFido2ApiCallHelper();
+        mFido2ApiCallHelper = new MockFido2ApiCallHelper();
         mFido2ApiCallHelper.setReturnedCredentialDetails(
                 Arrays.asList(Fido2ApiTestHelper.getCredentialDetails()));
         Fido2ApiCallHelper.overrideInstanceForTesting(mFido2ApiCallHelper);
+
+        mRequest = new Fido2CredentialRequest(mAuthenticationContextProvider);
+        AuthenticatorImpl.overrideFido2CredentialRequestForTesting(mRequest);
 
         sPasswordCredUsername16 =
                 WebauthnBrowserBridge.stringToMojoString16(PASSWORD_CRED_USERNAME);
@@ -328,7 +325,7 @@ public class Fido2CredentialRequestTest {
 
         CredManSupportProvider.setupForTesting(
                 /* overrideAndroidVersion= */ Build.VERSION_CODES.TIRAMISU,
-                /* overrideForcesGpm= */ false);
+                /* overrideForcesGpm= */ TriState.FALSE);
     }
 
     private void handleMakeCredentialRequestTestHelper(
@@ -814,7 +811,7 @@ public class Fido2CredentialRequestTest {
                 Fido2ApiTestHelper.createSuccessfulMakeCredentialIntent());
 
         PublicKeyCredentialCreationOptions customOptions = mCreationOptions;
-        customOptions.attestation = org.chromium.blink.mojom.AttestationConveyancePreference.NONE;
+        customOptions.attestation = AttestationConveyancePreference.NONE;
         handleMakeCredentialRequestTestHelper(
                 customOptions, mBrowserOptions, mOrigin, mOrigin, /* paymentOptions= */ null);
         mCallback.blockUntilCalled();
@@ -831,8 +828,7 @@ public class Fido2CredentialRequestTest {
                 Fido2ApiTestHelper.createSuccessfulMakeCredentialIntent());
 
         PublicKeyCredentialCreationOptions customOptions = mCreationOptions;
-        customOptions.attestation =
-                org.chromium.blink.mojom.AttestationConveyancePreference.INDIRECT;
+        customOptions.attestation = AttestationConveyancePreference.INDIRECT;
         handleMakeCredentialRequestTestHelper(
                 customOptions, mBrowserOptions, mOrigin, mOrigin, /* paymentOptions= */ null);
         mCallback.blockUntilCalled();
@@ -849,7 +845,7 @@ public class Fido2CredentialRequestTest {
                 Fido2ApiTestHelper.createSuccessfulMakeCredentialIntent());
 
         PublicKeyCredentialCreationOptions customOptions = mCreationOptions;
-        customOptions.attestation = org.chromium.blink.mojom.AttestationConveyancePreference.DIRECT;
+        customOptions.attestation = AttestationConveyancePreference.DIRECT;
         handleMakeCredentialRequestTestHelper(
                 customOptions, mBrowserOptions, mOrigin, mOrigin, /* paymentOptions= */ null);
         mCallback.blockUntilCalled();
@@ -866,8 +862,7 @@ public class Fido2CredentialRequestTest {
                 Fido2ApiTestHelper.createSuccessfulMakeCredentialIntent());
 
         PublicKeyCredentialCreationOptions customOptions = mCreationOptions;
-        customOptions.attestation =
-                org.chromium.blink.mojom.AttestationConveyancePreference.ENTERPRISE;
+        customOptions.attestation = AttestationConveyancePreference.ENTERPRISE;
         handleMakeCredentialRequestTestHelper(
                 customOptions, mBrowserOptions, mOrigin, mOrigin, /* paymentOptions= */ null);
         mCallback.blockUntilCalled();
@@ -896,23 +891,6 @@ public class Fido2CredentialRequestTest {
 
     @Test
     @SmallTest
-    @DisableFeatures(BlinkFeatures.SECURE_PAYMENT_CONFIRMATION_BROWSER_BOUND_KEYS)
-    public void testMakeCredential_isPaymentCredentialCreationPassedToFrameHost() {
-        mIntentSender.setNextResultIntent(
-                Fido2ApiTestHelper.createErrorIntent(
-                        Fido2Api.INVALID_STATE_ERR,
-                        "One of the excluded credentials exists on the local device"));
-
-        mCreationOptions.isPaymentCredentialCreation = true;
-        Assert.assertFalse(mFrameHost.isPaymentCredentialCreation());
-        handleMakeCredentialRequestTestHelper(
-                mCreationOptions, mBrowserOptions, mOrigin, mOrigin, /* paymentOptions= */ null);
-        Assert.assertTrue(mFrameHost.isPaymentCredentialCreation());
-    }
-
-    @Test
-    @SmallTest
-    @EnableFeatures(BlinkFeatures.SECURE_PAYMENT_CONFIRMATION_BROWSER_BOUND_KEYS)
     public void
             testMakeCredential_isPaymentCredentialCreationPassedToFrameHostWithPaymentOptions() {
         mIntentSender.setNextResultIntent(
@@ -1126,10 +1104,8 @@ public class Fido2CredentialRequestTest {
 
         Origin topOrigin = Origin.create(new GURL("https://www.chromium.org/pay"));
 
-        // ClientDataJsonImplJni is mocked directly instead of using
-        // Fido2ApiTestHelper.mockClientDataJson so that it can be used to verify the call arguments
-        // below.
-        ClientDataJsonImplJni.setInstanceForTesting(mClientDataJsonImplMock);
+        // Use the callback mock to verify the arguments passed to ClientDataJson below.
+        Fido2ApiTestHelper.mockClientDataJsonWithCallback(mClientDataJsonMock);
 
         PaymentOptions payment = Fido2ApiTestHelper.createPaymentOptions();
         mRequestOptions.publicKey.challenge = new byte[3];
@@ -1138,7 +1114,7 @@ public class Fido2CredentialRequestTest {
         Fido2ApiTestHelper.verifyRespondedBeforeTimeout(mStartTimeMs);
 
         ArgumentCaptor<Origin> topOriginCaptor = ArgumentCaptor.forClass(Origin.class);
-        Mockito.verify(mClientDataJsonImplMock, Mockito.times(1))
+        Mockito.verify(mClientDataJsonMock, Mockito.times(1))
                 .buildClientDataJson(
                         eq(ClientDataRequestType.PAYMENT_GET),
                         eq(Fido2CredentialRequest.convertOriginToString(mOrigin)),
@@ -1217,7 +1193,8 @@ public class Fido2CredentialRequestTest {
         Assert.assertEquals(Integer.valueOf(AuthenticatorStatus.SUCCESS), mCallback.getStatus());
         Fido2ApiTestHelper.validateGetAssertionResponse(mCallback.getGetAssertionResponse());
         Fido2ApiTestHelper.verifyRespondedBeforeTimeout(mStartTimeMs);
-        Assert.assertEquals(1, mMockBrowserBridge.getCleanupCalledCount());
+        CriteriaHelper.pollInstrumentationThread(
+                () -> mMockBrowserBridge.getCleanupCalledCount() == 1);
         Assert.assertEquals(mCallback.getOutcome(), Integer.valueOf(GetAssertionOutcome.SUCCESS));
     }
 
@@ -1235,7 +1212,8 @@ public class Fido2CredentialRequestTest {
                 Integer.valueOf(AuthenticatorStatus.UNKNOWN_ERROR), mCallback.getStatus());
         Assert.assertNull(mCallback.getGetAssertionResponse());
         Fido2ApiTestHelper.verifyRespondedBeforeTimeout(mStartTimeMs);
-        Assert.assertEquals(1, mMockBrowserBridge.getCleanupCalledCount());
+        CriteriaHelper.pollInstrumentationThread(
+                () -> mMockBrowserBridge.getCleanupCalledCount() == 1);
     }
 
     @Test
@@ -1300,7 +1278,8 @@ public class Fido2CredentialRequestTest {
 
         Assert.assertEquals(
                 Integer.valueOf(AuthenticatorStatus.ABORT_ERROR), mCallback.getStatus());
-        Assert.assertEquals(1, mMockBrowserBridge.getCleanupCalledCount());
+        CriteriaHelper.pollInstrumentationThread(
+                () -> mMockBrowserBridge.getCleanupCalledCount() == 1);
     }
 
     @Test
@@ -1326,7 +1305,8 @@ public class Fido2CredentialRequestTest {
         mIntentSender.invokeCallback();
         Assert.assertEquals(Integer.valueOf(AuthenticatorStatus.SUCCESS), mCallback.getStatus());
         Fido2ApiTestHelper.validateGetAssertionResponse(mCallback.getGetAssertionResponse());
-        Assert.assertEquals(1, mMockBrowserBridge.getCleanupCalledCount());
+        CriteriaHelper.pollInstrumentationThread(
+                () -> mMockBrowserBridge.getCleanupCalledCount() == 1);
     }
 
     @Test
@@ -1352,7 +1332,8 @@ public class Fido2CredentialRequestTest {
         mIntentSender.invokeCallback();
         Assert.assertEquals(
                 Integer.valueOf(AuthenticatorStatus.ABORT_ERROR), mCallback.getStatus());
-        Assert.assertEquals(1, mMockBrowserBridge.getCleanupCalledCount());
+        CriteriaHelper.pollInstrumentationThread(
+                () -> mMockBrowserBridge.getCleanupCalledCount() == 1);
     }
 
     @Test
@@ -1405,7 +1386,8 @@ public class Fido2CredentialRequestTest {
         mCallback.blockUntilCalled();
         Assert.assertEquals(Integer.valueOf(AuthenticatorStatus.SUCCESS), mCallback.getStatus());
         Fido2ApiTestHelper.validateGetAssertionResponse(mCallback.getGetAssertionResponse());
-        Assert.assertEquals(1, mMockBrowserBridge.getCleanupCalledCount());
+        CriteriaHelper.pollInstrumentationThread(
+                () -> mMockBrowserBridge.getCleanupCalledCount() == 1);
     }
 
     @Test
@@ -1427,7 +1409,8 @@ public class Fido2CredentialRequestTest {
         Assert.assertEquals(Integer.valueOf(AuthenticatorStatus.SUCCESS), mCallback.getStatus());
         Fido2ApiTestHelper.validateGetAssertionResponse(mCallback.getGetAssertionResponse());
         Fido2ApiTestHelper.verifyRespondedBeforeTimeout(mStartTimeMs);
-        Assert.assertEquals(1, mMockBrowserBridge.getCleanupCalledCount());
+        CriteriaHelper.pollInstrumentationThread(
+                () -> mMockBrowserBridge.getCleanupCalledCount() == 1);
     }
 
     @Test
@@ -1645,7 +1628,7 @@ public class Fido2CredentialRequestTest {
         byte[][] encodings = new byte[2][];
         for (int i = 0; i < encodings.length; i++) {
             Parcel parcel = Parcel.obtain();
-            parcel.writeInt(16 /* VAL_PARCELABLEARRRAY */);
+            parcel.writeInt(16); // VAL_PARCELABLEARRRAY
             if (i > 0) {
                 // include length prefix
                 final int l = TestParcelable.CLASS_NAME.length();
@@ -1743,15 +1726,14 @@ public class Fido2CredentialRequestTest {
 
     @Test
     @SmallTest
-    @EnableFeatures(BlinkFeatures.SECURE_PAYMENT_CONFIRMATION_BROWSER_BOUND_KEYS)
     public void testMakeCredential_setsPaymentOptionsWhenPaymentCredential() {
         mIntentSender.setNextResultIntent(
                 Fido2ApiTestHelper.createSuccessfulMakeCredentialIntent());
 
         String clientDataJson = "fakeClientDataJson";
-        // Mock ClientDataJsonImplJni to verify the call arguments below.
-        ClientDataJsonImplJni.setInstanceForTesting(mClientDataJsonImplMock);
-        when(mClientDataJsonImplMock.buildClientDataJson(
+        // Mock ClientDataJson to verify the call arguments below.
+        Fido2ApiTestHelper.mockClientDataJsonWithCallback(mClientDataJsonMock);
+        when(mClientDataJsonMock.buildClientDataJson(
                         anyInt(), any(), any(), anyBoolean(), any(), any(), any()))
                 .thenReturn(clientDataJson);
         PaymentOptions payment = Fido2ApiTestHelper.createPaymentOptions();
@@ -1761,7 +1743,7 @@ public class Fido2CredentialRequestTest {
                 mCreationOptions, mBrowserOptions, mOrigin, mOrigin, payment);
         mCallback.blockUntilCalled();
 
-        Mockito.verify(mClientDataJsonImplMock, Mockito.times(1))
+        Mockito.verify(mClientDataJsonMock, Mockito.times(1))
                 .buildClientDataJson(
                         eq(ClientDataRequestType.WEB_AUTHN_CREATE),
                         eq(Fido2CredentialRequest.convertOriginToString(mOrigin)),
@@ -1780,16 +1762,15 @@ public class Fido2CredentialRequestTest {
 
     @Test
     @SmallTest
-    @EnableFeatures(BlinkFeatures.SECURE_PAYMENT_CONFIRMATION_BROWSER_BOUND_KEYS)
     public void testMakeCredential_doesNotSetPaymentOptionsWhenNonPaymentCredential() {
         Assume.assumeFalse(BuildConfig.ENABLE_ASSERTS);
         mIntentSender.setNextResultIntent(
                 Fido2ApiTestHelper.createSuccessfulMakeCredentialIntent());
 
         String clientDataJson = "fakeClientDataJson";
-        // Mock ClientDataJsonImplJni to verify the call arguments below.
-        ClientDataJsonImplJni.setInstanceForTesting(mClientDataJsonImplMock);
-        when(mClientDataJsonImplMock.buildClientDataJson(
+        // Mock ClientDataJson to verify the call arguments below.
+        Fido2ApiTestHelper.mockClientDataJsonWithCallback(mClientDataJsonMock);
+        when(mClientDataJsonMock.buildClientDataJson(
                         anyInt(), any(), any(), anyBoolean(), any(), any(), any()))
                 .thenReturn(clientDataJson);
         PaymentOptions payment = Fido2ApiTestHelper.createPaymentOptions();
@@ -1802,7 +1783,7 @@ public class Fido2CredentialRequestTest {
                 mCreationOptions, mBrowserOptions, mOrigin, mOrigin, payment);
         mCallback.blockUntilCalled();
 
-        Mockito.verify(mClientDataJsonImplMock, Mockito.times(1))
+        Mockito.verify(mClientDataJsonMock, Mockito.times(1))
                 .buildClientDataJson(
                         eq(ClientDataRequestType.WEB_AUTHN_CREATE),
                         eq(Fido2CredentialRequest.convertOriginToString(mOrigin)),
@@ -1827,10 +1808,10 @@ public class Fido2CredentialRequestTest {
         mIntentSender.setNextResultIntent(
                 Fido2ApiTestHelper.createSuccessfulMakeCredentialIntent());
 
-        // Mock ClientDataJsonImplJni to capture the call arguments.
-        ClientDataJsonImplJni.setInstanceForTesting(mClientDataJsonImplMock);
+        // Mock ClientDataJson to capture the call arguments.
+        Fido2ApiTestHelper.mockClientDataJsonWithCallback(mClientDataJsonMock);
         String clientDataJson = "fakeClientDataJson";
-        when(mClientDataJsonImplMock.buildClientDataJson(
+        when(mClientDataJsonMock.buildClientDataJson(
                         anyInt(), any(), any(), anyBoolean(), any(), any(), any()))
                 .thenReturn(clientDataJson);
 
@@ -1853,7 +1834,7 @@ public class Fido2CredentialRequestTest {
                 mCreationOptions, mBrowserOptions, mOrigin, mOrigin, /* paymentOptions= */ null);
         mCallback.blockUntilCalled();
 
-        Mockito.verify(mClientDataJsonImplMock, Mockito.times(1))
+        Mockito.verify(mClientDataJsonMock, Mockito.times(1))
                 .buildClientDataJson(
                         eq(ClientDataRequestType.WEB_AUTHN_CREATE),
                         // Verify that the origin used in buildClientDataJson is the
@@ -1882,10 +1863,10 @@ public class Fido2CredentialRequestTest {
             boolean sameOriginWithAncestors) {
         mIntentSender.setNextResultIntent(Fido2ApiTestHelper.createSuccessfulGetAssertionIntent());
 
-        // Mock ClientDataJsonImplJni to capture the call arguments.
-        ClientDataJsonImplJni.setInstanceForTesting(mClientDataJsonImplMock);
+        // Mock ClientDataJson to capture the call arguments.
+        Fido2ApiTestHelper.mockClientDataJsonWithCallback(mClientDataJsonMock);
         String clientDataJson = "fakeClientDataJson";
-        when(mClientDataJsonImplMock.buildClientDataJson(
+        when(mClientDataJsonMock.buildClientDataJson(
                         anyInt(), any(), any(), anyBoolean(), any(), any(), any()))
                 .thenReturn(clientDataJson);
 
@@ -1909,7 +1890,7 @@ public class Fido2CredentialRequestTest {
                 mRequestOptions, mOrigin, mOrigin, /* payment= */ null);
         mCallback.blockUntilCalled();
 
-        Mockito.verify(mClientDataJsonImplMock, Mockito.times(1))
+        Mockito.verify(mClientDataJsonMock, Mockito.times(1))
                 .buildClientDataJson(
                         eq(ClientDataRequestType.WEB_AUTHN_GET),
                         // Verify that the origin used in buildClientDataJson is the

@@ -25,7 +25,7 @@ import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.annotation.Config;
+import org.robolectric.Robolectric;
 
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.supplier.ObservableSuppliers;
@@ -40,7 +40,6 @@ import org.chromium.chrome.browser.privacy.settings.PrivacyPreferencesManager;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
-import org.chromium.chrome.browser.ui.hats.SurveyConfig.RequestedBrowserType;
 import org.chromium.components.prefs.PrefService;
 import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.components.user_prefs.UserPrefsJni;
@@ -49,7 +48,6 @@ import java.util.HashMap;
 import java.util.Map;
 
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 public class SurveyClientUnitTest {
     private static final String TEST_SURVEY_TRIGGER = "test_survey_trigger";
     private static final String TEST_TRIGGER_ID = "triggerId1234";
@@ -62,18 +60,22 @@ public class SurveyClientUnitTest {
     @Mock private ActivityLifecycleDispatcher mLifecycleDispatcher;
     @Mock private UserPrefs.Natives mUserPrefsJniMock;
     @Mock private PrefService mPrefServiceMock;
-    @Mock private Activity mActivity;
     @Mock private Profile mProfile;
     @Mock private PrivacyPreferencesManager mPrivacyPreferencesManager;
     @Mock private TabModelSelector mTabModelSelector;
     @Captor private ArgumentCaptor<PauseResumeWithNativeObserver> mLifecycleObserverCaptor;
 
+    private Activity mActivity;
+
     @Before
     public void setup() {
+        mActivity = Robolectric.buildActivity(Activity.class).get();
         ProfileManager.setLastUsedProfileForTesting(mProfile);
         UserPrefsJni.setInstanceForTesting(mUserPrefsJniMock);
         when(mUserPrefsJniMock.get(mProfile)).thenReturn(mPrefServiceMock);
         when(mPrefServiceMock.getBoolean(Pref.FEEDBACK_SURVEYS_ENABLED)).thenReturn(true);
+        when(mTabModelSelector.getCurrentTabModelSupplier())
+                .thenReturn(ObservableSuppliers.createMonotonic());
 
         mCrashUploadPermissionSupplier = ObservableSuppliers.createNonNull(true);
         doReturn(mCrashUploadPermissionSupplier)
@@ -202,8 +204,8 @@ public class SurveyClientUnitTest {
                         false,
                         new String[0],
                         new String[0],
-                        null,
-                        SurveyConfig.RequestedBrowserType.REGULAR);
+                        RequestedBrowserType.REGULAR,
+                        ProfileAgeRequirement.ANY_AGE);
         SurveyClientImpl client =
                 new SurveyClientImpl(
                         config,
@@ -425,8 +427,8 @@ public class SurveyClientUnitTest {
                         false,
                         new String[] {"bitField"},
                         new String[] {"stringField"},
-                        null,
-                        SurveyConfig.RequestedBrowserType.REGULAR);
+                        RequestedBrowserType.REGULAR,
+                        ProfileAgeRequirement.ANY_AGE);
         SurveyClientImpl client =
                 new SurveyClientImpl(
                         config,
@@ -438,15 +440,11 @@ public class SurveyClientUnitTest {
         assertThrows(
                 "Expected PSD(s) are missing.",
                 AssertionError.class,
-                () -> {
-                    client.showSurvey(mActivity, mLifecycleDispatcher);
-                });
+                () -> client.showSurvey(mActivity, mLifecycleDispatcher));
         assertThrows(
                 "Expected PSD(s) are missing.",
                 AssertionError.class,
-                () -> {
-                    client.showSurvey(mActivity, mLifecycleDispatcher, bitValues, stringValues);
-                });
+                () -> client.showSurvey(mActivity, mLifecycleDispatcher, bitValues, stringValues));
 
         // Provide bit values without strings values.
         stringValues.clear();
@@ -455,9 +453,7 @@ public class SurveyClientUnitTest {
         assertThrows(
                 "Expected PSD(s) are missing.",
                 AssertionError.class,
-                () -> {
-                    client.showSurvey(mActivity, mLifecycleDispatcher, bitValues, stringValues);
-                });
+                () -> client.showSurvey(mActivity, mLifecycleDispatcher, bitValues, stringValues));
 
         // Provide string values without bit values.
         stringValues.clear();
@@ -466,9 +462,7 @@ public class SurveyClientUnitTest {
         assertThrows(
                 "Expected PSD(s) are missing.",
                 AssertionError.class,
-                () -> {
-                    client.showSurvey(mActivity, mLifecycleDispatcher, bitValues, stringValues);
-                });
+                () -> client.showSurvey(mActivity, mLifecycleDispatcher, bitValues, stringValues));
 
         // Provide extra string values without bit values.
         stringValues.clear();
@@ -478,9 +472,7 @@ public class SurveyClientUnitTest {
         assertThrows(
                 "Extra string PSDs were provided.",
                 AssertionError.class,
-                () -> {
-                    client.showSurvey(mActivity, mLifecycleDispatcher, bitValues, stringValues);
-                });
+                () -> client.showSurvey(mActivity, mLifecycleDispatcher, bitValues, stringValues));
 
         // Provide both value.
         stringValues.clear();
@@ -503,7 +495,7 @@ public class SurveyClientUnitTest {
                 false,
                 new String[0],
                 new String[0],
-                null,
-                requestedBrowserType);
+                requestedBrowserType,
+                ProfileAgeRequirement.ANY_AGE);
     }
 }

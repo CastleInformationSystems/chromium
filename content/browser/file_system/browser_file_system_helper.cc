@@ -18,7 +18,7 @@
 #include "base/task/lazy_thread_pool_task_runner.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
-#include "content/browser/child_process_security_policy_impl.h"
+#include "content/browser/security/cpsp/child_process_security_policy_impl.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
@@ -70,7 +70,7 @@ bool CheckCanReadFileSystemFileOnUIThread(
     std::unique_ptr<ChildProcessSecurityPolicyImpl::Handle>
         security_policy_handle,
     const storage::FileSystemURL& url) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   return security_policy_handle->CanReadFileSystemFile(url);
 }
 
@@ -78,7 +78,8 @@ void GrantReadAccessOnUIThread(
     std::unique_ptr<ChildProcessSecurityPolicyImpl::Handle>
         security_policy_handle,
     const base::FilePath& platform_path) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  CHECK(!platform_path.empty());
 
   // It is only possible to grant new permissions if the RenderProcessHost still
   // exists by the time this task runs. If it does exist and doesn't yet have
@@ -101,15 +102,21 @@ void GetPlatformPathOnFileThread(
     const storage::FileSystemURL& url,
     DoGetPlatformPathCB callback,
     bool can_read_filesystem_file) {
-  DCHECK(context->default_file_task_runner()->RunsTasksInCurrentSequence());
+  CHECK(context->default_file_task_runner()->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M159);
 
-  if (!can_read_filesystem_file) {
+  if (!can_read_filesystem_file || context->is_incognito()) {
     std::move(callback).Run(base::FilePath());
     return;
   }
 
   base::FilePath platform_path;
-  context->operation_runner()->SyncGetPlatformPath(url, &platform_path);
+  if (context->operation_runner()->SyncGetPlatformPath(url, &platform_path) !=
+          base::File::FILE_OK ||
+      platform_path.empty()) {
+    std::move(callback).Run(base::FilePath());
+    return;
+  }
 
   GetUIThreadTaskRunner({})->PostTaskAndReply(
       FROM_HERE,
@@ -151,7 +158,7 @@ scoped_refptr<storage::FileSystemContext> CreateFileSystemContext(
   for (const storage::FileSystemType& type :
        file_system_context->GetFileSystemTypes()) {
     // This can safely be called without a ChildProcessSecurityPolicy::Handle
-    // because it does not involve per-process SecurityState.
+    // because it does not involve per-process ProcessState.
     ChildProcessSecurityPolicyImpl::GetInstance()
         ->RegisterFileSystemPermissionPolicy(
             type, storage::FileSystemContext::GetPermissionPolicy(type));
@@ -174,8 +181,9 @@ void DoGetPlatformPath(scoped_refptr<storage::FileSystemContext> context,
                        const GURL& path,
                        const blink::StorageKey& storage_key,
                        DoGetPlatformPathCB callback) {
-  DCHECK(context->default_file_task_runner()->RunsTasksInCurrentSequence());
-  DCHECK(callback);
+  CHECK(context->default_file_task_runner()->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M159);
+  CHECK(callback, base::NotFatalUntil::M159);
 
   storage::FileSystemURL url(context->CrackURL(path, storage_key));
   if (!FileSystemURLIsValid(context.get(), url)) {
@@ -191,7 +199,7 @@ void DoGetPlatformPath(scoped_refptr<storage::FileSystemContext> context,
   // path to the file).
   //
   // The access check for `url` runs on the UI thread using a duplicated
-  // ChildProcessSecurityPolicy::Handle, ensuring the SecurityState exists when
+  // ChildProcessSecurityPolicy::Handle, ensuring the ProcessState exists when
   // the task runs. If the access check passes, the file thread will determine
   // the platform path, then another Handle (which can be the one that was
   // passed to this function) is needed on the UI thread to check and grant
@@ -219,20 +227,19 @@ void PrepareDropDataForChildProcess(
   // TODO(crbug.com/482261047): Pass the RenderProcessHost instead of `child_id`
   // as proof that it still exists. This requires using a MockRenderProcessHost
   // in unit tests.
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
 #if BUILDFLAG(IS_CHROMEOS)
   // The externalfile:// scheme is used in Chrome OS to open external files in a
   // browser tab.
   // TODO(https://crbug.com/858972): This seems like it could be forged by the
   // renderer. This probably needs to check that this didn't originate from the
-  // renderer... Also, this probably can just be GrantRequestURL (which doesn't
-  // yet exist) instead of GrantCommitURL.
+  // renderer.
+  // We use GrantRequestOfExternalFileUrl to limit the permissions granted.
   if (!drop_data->url_infos.empty()) {
     const GURL& url = drop_data->url_infos.front().url;
     if (url.SchemeIs(content::kExternalFileScheme)) {
-      // TODO(crbug.com/379869738) Remove GetUnsafeValue.
-      security_policy->GrantCommitURL(child_id.GetUnsafeValue(), url);
+      security_policy->GrantRequestOfExternalFileUrl(child_id, url);
     }
   }
 #endif
@@ -243,7 +250,7 @@ void PrepareDropDataForChildProcess(
 
   storage::IsolatedContext* isolated_context =
       storage::IsolatedContext::GetInstance();
-  DCHECK(isolated_context);
+  CHECK(isolated_context, base::NotFatalUntil::M159);
 
   for (auto& file_system_file : drop_data->file_system_files) {
     storage::FileSystemURL file_system_url =
@@ -252,8 +259,10 @@ void PrepareDropDataForChildProcess(
     // Sandboxed filesystem files should never be handled via this path, so
     // assert that none are sent from the renderer (wrapping these won't work
     // anyway).
-    DCHECK(file_system_url.type() != storage::kFileSystemTypePersistent);
-    DCHECK(file_system_url.type() != storage::kFileSystemTypeTemporary);
+    CHECK(file_system_url.type() != storage::kFileSystemTypePersistent,
+          base::NotFatalUntil::M159);
+    CHECK(file_system_url.type() != storage::kFileSystemTypeTemporary,
+          base::NotFatalUntil::M159);
 
     std::string register_name;
     storage::IsolatedContext::ScopedFSHandle filesystem =
@@ -287,7 +296,7 @@ std::string PrepareDataTransferFilenamesForChildProcess(
   // TODO(crbug.com/482261047): Pass the RenderProcessHost instead of `child_id`
   // as proof that it still exists. This requires using a MockRenderProcessHost
   // in unit tests.
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
   // The filenames vector represents a capability to access the given files.
   storage::IsolatedContext::FileInfoSet files;
@@ -320,7 +329,7 @@ std::string PrepareDataTransferFilenamesForChildProcess(
 
   storage::IsolatedContext* isolated_context =
       storage::IsolatedContext::GetInstance();
-  DCHECK(isolated_context);
+  CHECK(isolated_context, base::NotFatalUntil::M159);
 
   std::string filesystem_id;
   if (!files.fileset().empty()) {

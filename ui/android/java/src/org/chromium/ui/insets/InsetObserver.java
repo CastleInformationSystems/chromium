@@ -16,6 +16,7 @@ import static androidx.core.view.WindowInsetsCompat.Type.tappableElement;
 
 import android.content.Context;
 import android.graphics.Rect;
+import android.os.Build;
 import android.view.View;
 
 import androidx.annotation.IntDef;
@@ -40,6 +41,7 @@ import org.chromium.base.ui.KeyboardUtils;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.ui.base.ImmutableWeakReference;
+import org.chromium.ui.base.UiAndroidFeatureList;
 import org.chromium.ui.insets.InsetObserver.WindowInsetsConsumer.InsetConsumerSource;
 
 import java.lang.annotation.Retention;
@@ -69,6 +71,7 @@ public class InsetObserver implements OnApplyWindowInsetsListener {
     private final ImmutableWeakReference<View> mRootViewReference;
     private final ImmutableWeakReference<Context> mContextReference;
     // Insets to be added to the current safe area.
+    private int mTopInsetsForEdgeToEdge;
     private int mBottomInsetsForEdgeToEdge;
     private final Rect mDisplayCutoutRect;
 
@@ -81,6 +84,10 @@ public class InsetObserver implements OnApplyWindowInsetsListener {
 
     // Cached state
     private @Nullable WindowInsetsCompat mLastSeenRawWindowInset;
+    // The last raw insets after status bar preservation was applied (see
+    // #onApplyWindowInsets). These are the insets forwarded to consumers and used for the safe
+    // area.
+    private @Nullable WindowInsetsCompat mLastAdjustedWindowInsets;
     private static @Nullable WindowInsetsCompat sInitialRawWindowInsetsForTesting;
 
     // Edge-to-edge investigations
@@ -95,6 +102,11 @@ public class InsetObserver implements OnApplyWindowInsetsListener {
     // Set to true when navbar insets are missing for the first time after non-zero navbar insets
     // were seen, indicating a regression in navbar insets being provided.
     private boolean mObservedNonZeroNavBarRegression;
+
+    // Whether the status bar was visible when the window last had focus. Used to ignore transient
+    // status bar hiding caused by translucent overlay activities (e.g. Samsung's ChooserActivity)
+    // taking window focus and hiding statusBars while Chrome remains visible underneath.
+    private boolean mStatusBarsVisibleWhenFocused = true;
 
     /** Allows observing changes to the window insets from Android system UI. */
     public interface WindowInsetObserver {
@@ -129,7 +141,7 @@ public class InsetObserver implements OnApplyWindowInsetsListener {
      * enable custom behavior, e.g. you want to shield a specific view from inset changes by
      * consuming them elsewhere.
      */
-    public interface WindowInsetsConsumer extends androidx.core.view.OnApplyWindowInsetsListener {
+    public interface WindowInsetsConsumer extends OnApplyWindowInsetsListener {
 
         // Consumers will be given the opportunity to process applied insets based on the priority
         // defined here. A lower value of the consumer source means that insets will be forwarded to
@@ -143,6 +155,8 @@ public class InsetObserver implements OnApplyWindowInsetsListener {
             InsetConsumerSource.EDGE_TO_EDGE_CONTROLLER_CREATOR,
             InsetConsumerSource.EDGE_TO_EDGE_CONTROLLER_IMPL,
             InsetConsumerSource.UPLOAD_IMAGE_PREVIEW_DIALOG,
+            InsetConsumerSource.WEBXR_OVERLAY,
+            InsetConsumerSource.WEB_APP_EDGE_TO_EDGE,
             InsetConsumerSource.EDGE_TO_EDGE_LAYOUT_COORDINATOR,
             InsetConsumerSource.APP_HEADER_COORDINATOR_BOTTOM,
             InsetConsumerSource.COUNT
@@ -170,11 +184,18 @@ public class InsetObserver implements OnApplyWindowInsetsListener {
             int EDGE_TO_EDGE_CONTROLLER_CREATOR = 4;
             int EDGE_TO_EDGE_CONTROLLER_IMPL = 5;
             int UPLOAD_IMAGE_PREVIEW_DIALOG = 6;
-            int EDGE_TO_EDGE_LAYOUT_COORDINATOR = 7;
-            int APP_HEADER_COORDINATOR_BOTTOM = 8;
+            int WEBXR_OVERLAY = 7;
+
+            // Consumes system bar and display cutout insets while an installed web app draws
+            // edge-to-edge, so the EdgeToEdgeLayoutCoordinator below draws zero-height system
+            // bars instead of padding the content. Must stay directly before
+            // EDGE_TO_EDGE_LAYOUT_COORDINATOR.
+            int WEB_APP_EDGE_TO_EDGE = 8;
+            int EDGE_TO_EDGE_LAYOUT_COORDINATOR = 9;
+            int APP_HEADER_COORDINATOR_BOTTOM = 10;
 
             // Update this whenever a consumer source is added or removed.
-            int COUNT = 9;
+            int COUNT = 11;
         }
     }
 
@@ -237,8 +258,8 @@ public class InsetObserver implements OnApplyWindowInsetsListener {
      * @param contextWeakRef A weak reference to the context.
      * @param enableKeyboardOverlayMode Whether the keyboard can be considered to be in "overlay"
      *     mode, where its inset shouldn't affect the size of the viewport.
-     * @param enableExtraEdgeToEdgeLogging Whether extra logs should be emitted related to
-           insets and edge-to-edge state.
+     * @param enableExtraEdgeToEdgeLogging Whether extra logs should be emitted related to insets
+     *     and edge-to-edge state.
      */
     public InsetObserver(
             ImmutableWeakReference<View> rootViewWeakRef,
@@ -308,6 +329,7 @@ public class InsetObserver implements OnApplyWindowInsetsListener {
         } else if (sInitialRawWindowInsetsForTesting != null) {
             mLastSeenRawWindowInset = sInitialRawWindowInsetsForTesting;
         }
+        mLastAdjustedWindowInsets = mLastSeenRawWindowInset;
         ViewCompat.setWindowInsetsAnimationCallback(rootView, mWindowInsetsAnimationProxyCallback);
         ViewCompat.setOnApplyWindowInsetsListener(rootView, this);
     }
@@ -533,6 +555,27 @@ public class InsetObserver implements OnApplyWindowInsetsListener {
         Log.i(TAG, "-----");
     }
 
+    /**
+     * Returns whether the status bars are hidden, i.e. they have no visible insets but would have
+     * non-zero insets if shown. Always false below R, where status bar visibility is not reliably
+     * reported.
+     */
+    private static boolean areStatusBarsHidden(WindowInsetsCompat insets) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false;
+        Insets statusBarInsetsIgnoringVisibility = insets.getInsetsIgnoringVisibility(statusBars());
+        return Insets.NONE.equals(insets.getInsets(statusBars()))
+                && statusBarInsetsIgnoringVisibility != null
+                && !Insets.NONE.equals(statusBarInsetsIgnoringVisibility);
+    }
+
+    /** Returns a copy of {@code insets} with the status bars marked visible at full size. */
+    private static WindowInsetsCompat withStatusBarsVisible(WindowInsetsCompat insets) {
+        return new WindowInsetsCompat.Builder(insets)
+                .setInsets(statusBars(), insets.getInsetsIgnoringVisibility(statusBars()))
+                .setVisible(statusBars(), /* visible= */ true)
+                .build();
+    }
+
     @Override
     public WindowInsetsCompat onApplyWindowInsets(View view, WindowInsetsCompat insets) {
         mLastSeenRawWindowInset = insets;
@@ -540,6 +583,19 @@ public class InsetObserver implements OnApplyWindowInsetsListener {
         if (mEnableExtraEdgeToEdgeLogging) emitExtraEdgeToEdgeLogs(insets);
 
         verifyInsetsForEdgeToEdge(insets);
+
+        // A translucent overlay activity (e.g. Samsung's ChooserActivity) can take window focus and
+        // hide the status bars while Chrome is still visible underneath. Keep the status bars
+        // visible for Chrome's layout unless they were already hidden while Chrome had focus
+        // (e.g. fullscreen).
+        boolean statusBarsHidden = areStatusBarsHidden(insets);
+        if (view.hasWindowFocus() || !statusBarsHidden) {
+            mStatusBarsVisibleWhenFocused = !statusBarsHidden;
+        } else if (mStatusBarsVisibleWhenFocused
+                && UiAndroidFeatureList.sAndroidPreserveStatusBarInsetsWhenUnfocused.isEnabled()) {
+            insets = withStatusBarsVisible(insets);
+        }
+        mLastAdjustedWindowInsets = insets;
 
         updateDisplayCutoutRect(insets);
         insets = forwardToInsetConsumers(insets);
@@ -608,8 +664,8 @@ public class InsetObserver implements OnApplyWindowInsetsListener {
 
         mKeyboardInset = keyboardInset;
         mKeyboardInsetSupplier.set(keyboardInset);
-        for (WindowInsetObserver mObserver : mObservers) {
-            mObserver.onKeyboardInsetChanged(keyboardInset);
+        for (WindowInsetObserver observer : mObservers) {
+            observer.onKeyboardInsetChanged(keyboardInset);
         }
     }
 
@@ -627,18 +683,17 @@ public class InsetObserver implements OnApplyWindowInsetsListener {
     /** Get the safe area from the WindowInsets, store it and notify any observers. */
     private void updateCurrentSafeArea() {
         // When display cutout already included in the system bar insets, do not consider it as safe
-        // area.
+        // area. Use the adjusted insets so that status bars hidden by an overlay activity while
+        // Chrome is unfocused are still considered to cover the display cutout.
         Insets extraInsets = Insets.NONE;
         Context context = mContextReference.get();
-        if (getLastRawWindowInsets() != null && context != null) {
+        WindowInsetsCompat insets = mLastAdjustedWindowInsets;
+        if (insets != null && context != null) {
             boolean shouldPadDisplayCutout =
-                    WindowInsetsUtils.shouldPadDisplayCutout(getLastRawWindowInsets(), context);
+                    WindowInsetsUtils.shouldPadDisplayCutout(insets, context);
             extraInsets =
-                    getLastRawWindowInsets()
-                            .getInsets(
-                                    shouldPadDisplayCutout
-                                            ? systemBars() + displayCutout()
-                                            : systemBars());
+                    insets.getInsets(
+                            shouldPadDisplayCutout ? systemBars() + displayCutout() : systemBars());
         }
         Rect newSafeArea =
                 new Rect(
@@ -646,6 +701,7 @@ public class InsetObserver implements OnApplyWindowInsetsListener {
                         Math.max(0, mDisplayCutoutRect.top - extraInsets.top),
                         Math.max(0, mDisplayCutoutRect.right - extraInsets.right),
                         Math.max(0, mDisplayCutoutRect.bottom - extraInsets.bottom));
+        newSafeArea.top += mTopInsetsForEdgeToEdge;
         newSafeArea.bottom += mBottomInsetsForEdgeToEdge;
         // If the safe area has not changed then we should stop now.
         if (newSafeArea.equals(mCurrentSafeArea)) {
@@ -654,8 +710,8 @@ public class InsetObserver implements OnApplyWindowInsetsListener {
 
         mCurrentSafeArea.set(newSafeArea);
         // Create a new rect to avoid rect being changed by observers.
-        for (WindowInsetObserver mObserver : mObservers) {
-            mObserver.onSafeAreaChanged(new Rect(mCurrentSafeArea));
+        for (WindowInsetObserver observer : mObservers) {
+            observer.onSafeAreaChanged(new Rect(mCurrentSafeArea));
         }
     }
 
@@ -691,6 +747,16 @@ public class InsetObserver implements OnApplyWindowInsetsListener {
                     displayCutout.getSafeInsetBottom());
         }
         mDisplayCutoutRect.set(rect);
+        updateCurrentSafeArea();
+    }
+
+    /**
+     * @param topInset The top system insets tracked in edge to edge.
+     */
+    public void updateTopInsetForEdgeToEdge(int topInset) {
+        if (mTopInsetsForEdgeToEdge == topInset) return;
+
+        mTopInsetsForEdgeToEdge = topInset;
         updateCurrentSafeArea();
     }
 

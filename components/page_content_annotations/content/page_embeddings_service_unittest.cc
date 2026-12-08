@@ -7,12 +7,18 @@
 #include <memory>
 #include <optional>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "base/check.h"
+#include "base/memory/scoped_refptr.h"
+#include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_feature_list.h"
 #include "components/optimization_guide/proto/features/common_quality_data.pb.h"
 #include "components/os_crypt/async/browser/test_utils.h"
 #include "components/page_content_annotations/content/page_content_extraction_service.h"
+#include "components/page_content_annotations/core/page_content_annotations_features.h"
+#include "components/passage_embeddings/core/passage_embeddings_test_util.h"
 #include "components/passage_embeddings/core/passage_embeddings_types.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/visibility.h"
@@ -20,9 +26,9 @@
 #include "content/public/test/navigation_simulator.h"
 #include "content/public/test/test_browser_context.h"
 #include "content/public/test/test_renderer_host.h"
-#include "testing/gmock/include/gmock/gmock-matchers.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/abseil-cpp/absl/functional/overload.h"
 
 using testing::AnyNumber;
 using testing::ElementsAre;
@@ -31,19 +37,39 @@ using testing::Return;
 
 namespace page_content_annotations {
 
-std::vector<std::pair<std::string, EmbeddingPassageType>> GenerateCandidates(
-    const optimization_guide::proto::AnnotatedPageContent& page_content,
-    int page_content_passages_to_generate) {
-  if (page_content.main_frame_data().title() == "EMPTY") {
-    return {};
+using Candidates = std::vector<std::pair<std::string, EmbeddingPassageType>>;
+
+Candidates GenerateCandidates(const PageContent& page_content,
+                              size_t page_content_passages_to_generate,
+                              const std::string& title,
+                              const std::string& url) {
+  if (!IsPageContentValid(page_content)) {
+    return Candidates{};
   }
-  return {std::make_pair(page_content.main_frame_data().title(),
-                         EmbeddingPassageType::kTitle)};
+
+  return std::visit(
+      absl::Overload{
+          [](RefCountedAnnotatedPageContentPtr annotated_page_content_ptr) {
+            if (annotated_page_content_ptr->data.main_frame_data().title() ==
+                "EMPTY") {
+              return Candidates{};
+            }
+
+            return Candidates{std::make_pair(
+                annotated_page_content_ptr->data.main_frame_data().title(),
+                EmbeddingPassageType::kTitle)};
+          },
+          [](RefCountedPDFTextPtr pdf_text_ptr) {
+            return Candidates{std::make_pair(
+                pdf_text_ptr->data, EmbeddingPassageType::kPageContent)};
+          },
+      },
+      page_content);
 }
 
-class EmbedderMock : public passage_embeddings::Embedder {
+class EmbedderMock : public passage_embeddings::TestEmbedder {
  public:
-  MOCK_METHOD(passage_embeddings::Embedder::TaskId,
+  MOCK_METHOD(passage_embeddings::Embedder::Job,
               ComputePassagesEmbeddings,
               (passage_embeddings::PassagePriority priority,
                std::vector<std::string> passages,
@@ -52,15 +78,12 @@ class EmbedderMock : public passage_embeddings::Embedder {
               (override));
 
   MOCK_METHOD(void,
-              ReprioritizeTasks,
+              ReprioritizeJobs,
               (passage_embeddings::PassagePriority priority,
-               const std::set<passage_embeddings::Embedder::TaskId>& tasks),
+               const std::set<uint64_t>& job_ids),
               (override));
 
-  MOCK_METHOD(bool,
-              TryCancel,
-              (passage_embeddings::Embedder::TaskId task_id),
-              (override));
+  MOCK_METHOD(bool, TryCancel, (uint64_t job_id), (override));
 };
 
 class ObserverMock : public PageEmbeddingsService::Observer {
@@ -79,6 +102,11 @@ class PageEmbeddingsServiceTest : public content::RenderViewHostTestHarness {
   void SetUp() override {
     RenderViewHostTestHarness::SetUp();
 
+    scoped_feature_list_.InitWithFeaturesAndParameters(
+        {{features::kPageContentCache,
+          {{"page_content_cache_use_user_engagement", "false"}}}},
+        {features::kAnnotatedPageContentExtraction});
+
     os_crypt_async_ = os_crypt_async::GetTestOSCryptAsyncForTesting();
     page_content_extraction_service_.emplace(os_crypt_async_.get(),
                                              GetBrowserContext()->GetPath(),
@@ -88,6 +116,20 @@ class PageEmbeddingsServiceTest : public content::RenderViewHostTestHarness {
                                      &page_content_extraction_service_.value(),
                                      &embedder_mock_,
                                      /*embedder_metadata_provider=*/nullptr);
+
+    ON_CALL(embedder_mock_, ComputePassagesEmbeddings)
+        .WillByDefault(
+            [this](
+                passage_embeddings::PassagePriority priority,
+                std::vector<std::string> passages,
+                passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
+                    callback) {
+              return embedder_mock_
+                  .passage_embeddings::TestEmbedder::ComputePassagesEmbeddings(
+                      priority, std::move(passages), std::move(callback));
+            });
+    EXPECT_CALL(embedder_mock_, TryCancel(testing::_))
+        .Times(testing::AnyNumber());
   }
 
   void TearDown() override {
@@ -115,17 +157,34 @@ class PageEmbeddingsServiceTest : public content::RenderViewHostTestHarness {
     return web_contents;
   }
 
+  PageContentExtractionService& page_content_extraction_service() {
+    CHECK(page_content_extraction_service_.has_value());
+    return *page_content_extraction_service_;
+  }
+
   PageEmbeddingsService& page_embeddings_service() {
     CHECK(page_embeddings_service_.has_value());
     return *page_embeddings_service_;
   }
 
+  void SimulateOnRestoredPageContentFetched(
+      base::WeakPtr<content::WebContents> web_contents,
+      std::optional<optimization_guide::proto::PageContext> page_context) {
+    page_embeddings_service().OnRestoredPageContentFetched(
+        web_contents,
+        web_contents ? web_contents->GetPrimaryPage().GetWeakPtr() : nullptr,
+        std::move(page_context));
+  }
+
   EmbedderMock& embedder_mock() { return embedder_mock_; }
 
+ protected:
+  testing::NiceMock<EmbedderMock> embedder_mock_;
+
  private:
+  base::test::ScopedFeatureList scoped_feature_list_;
   std::unique_ptr<os_crypt_async::OSCryptAsync> os_crypt_async_;
   std::optional<PageContentExtractionService> page_content_extraction_service_;
-  testing::NiceMock<EmbedderMock> embedder_mock_;
   std::optional<PageEmbeddingsService> page_embeddings_service_;
 };
 
@@ -139,12 +198,13 @@ TEST_F(PageEmbeddingsServiceTest, GeneratesCandidatePassages) {
 
   ON_CALL(embedder_mock(), ComputePassagesEmbeddings)
       .WillByDefault(
-          [](passage_embeddings::PassagePriority priority,
-             std::vector<std::string> passages,
-             passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
-                 callback) {
+          [this](passage_embeddings::PassagePriority priority,
+                 std::vector<std::string> passages,
+                 passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
+                     callback) {
             EXPECT_THAT(passages, ElementsAre("passage text"));
-            return 1;
+            return passage_embeddings::Embedder::Job(
+                embedder_mock_.GetWeakPtr(), 1);
           });
 
   EXPECT_CALL(embedder_mock(), ComputePassagesEmbeddings);
@@ -176,7 +236,8 @@ TEST_F(PageEmbeddingsServiceTest, NotifiesObserver) {
               passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
                   callback) {
             compute_passages_embeddings_callback = std::move(callback);
-            return 1;
+            return passage_embeddings::Embedder::Job(
+                embedder_mock_.GetWeakPtr(), 1);
           });
 
   EXPECT_CALL(embedder_mock(), ComputePassagesEmbeddings);
@@ -217,7 +278,8 @@ TEST_F(PageEmbeddingsServiceTest,
               passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
                   callback) {
             compute_passages_embeddings_callback = std::move(callback);
-            return 1;
+            return passage_embeddings::Embedder::Job(
+                embedder_mock_.GetWeakPtr(), 1);
           });
 
   EXPECT_CALL(embedder_mock(), ComputePassagesEmbeddings);
@@ -251,7 +313,8 @@ TEST_F(PageEmbeddingsServiceTest, GetEmbeddings) {
               passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
                   callback) {
             compute_passages_embeddings_callback = std::move(callback);
-            return 1;
+            return passage_embeddings::Embedder::Job(
+                embedder_mock_.GetWeakPtr(), 1);
           });
 
   EXPECT_CALL(embedder_mock(), ComputePassagesEmbeddings);
@@ -291,7 +354,8 @@ TEST_F(PageEmbeddingsServiceTest, EmbeddingsNotPresentOnError) {
               passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
                   callback) {
             compute_passages_embeddings_callback = std::move(callback);
-            return 1;
+            return passage_embeddings::Embedder::Job(
+                embedder_mock_.GetWeakPtr(), 1);
           });
 
   EXPECT_CALL(embedder_mock(), ComputePassagesEmbeddings);
@@ -314,13 +378,17 @@ TEST_F(PageEmbeddingsServiceTest, EmbeddingsNotPresentOnError) {
 }
 
 // Validates that seeing new page contents while embeddings are still pending
-// results in canceling the previous embedding computation.
-TEST_F(PageEmbeddingsServiceTest, NewPageContentCancelsExistingEmbeddingTask) {
+// results in canceling the previous embedding job.
+TEST_F(PageEmbeddingsServiceTest, NewPageContentCancelsExistingEmbeddingJob) {
   std::unique_ptr<content::WebContents> web_contents =
       CreateTestWebContentsWithVisibility(content::Visibility::HIDDEN);
 
-  // Return the task id and don't compute the embeddings.
-  ON_CALL(embedder_mock(), ComputePassagesEmbeddings).WillByDefault(Return(1));
+  // Return the job id and don't compute the embeddings.
+  ON_CALL(embedder_mock(), ComputePassagesEmbeddings)
+      .WillByDefault([this](auto, auto, auto) {
+        return passage_embeddings::Embedder::Job(embedder_mock_.GetWeakPtr(),
+                                                 1);
+      });
 
   EXPECT_CALL(embedder_mock(), ComputePassagesEmbeddings).Times(2);
 
@@ -332,7 +400,11 @@ TEST_F(PageEmbeddingsServiceTest, NewPageContentCancelsExistingEmbeddingTask) {
       web_contents->GetPrimaryPage(),
       base::MakeRefCounted<RefCountedAnnotatedPageContent>());
 
-  ON_CALL(embedder_mock(), ComputePassagesEmbeddings).WillByDefault(Return(2));
+  ON_CALL(embedder_mock(), ComputePassagesEmbeddings)
+      .WillByDefault([this](auto, auto, auto) {
+        return passage_embeddings::Embedder::Job(embedder_mock_.GetWeakPtr(),
+                                                 2);
+      });
   EXPECT_CALL(embedder_mock(), TryCancel(1));
 
   page_embeddings_service().OnPageContentExtracted(
@@ -356,7 +428,8 @@ TEST_F(PageEmbeddingsServiceTest, DoesNotCrashOnWebContentsDestroyed) {
               passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
                   callback) {
             compute_passages_embeddings_callback = std::move(callback);
-            return 1;
+            return passage_embeddings::Embedder::Job(
+                embedder_mock_.GetWeakPtr(), 1);
           });
 
   EXPECT_CALL(embedder_mock(), ComputePassagesEmbeddings);
@@ -402,7 +475,8 @@ TEST_F(PageEmbeddingsServiceTest, CancelledEmbeddingsAreIgnored) {
               passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
                   callback) {
             compute_passages_embeddings_callback1 = std::move(callback);
-            return 1;
+            return passage_embeddings::Embedder::Job(
+                embedder_mock_.GetWeakPtr(), 1);
           });
 
   page_embeddings_service().OnPageContentExtracted(
@@ -416,7 +490,8 @@ TEST_F(PageEmbeddingsServiceTest, CancelledEmbeddingsAreIgnored) {
               passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
                   callback) {
             compute_passages_embeddings_callback2 = std::move(callback);
-            return 2;
+            return passage_embeddings::Embedder::Job(
+                embedder_mock_.GetWeakPtr(), 2);
           });
 
   // Providing page content a second time should try to cancel the first
@@ -469,7 +544,8 @@ TEST_F(PageEmbeddingsServiceTest, DoesNotCrashOnCancel) {
               passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
                   callback) {
             compute_passages_embeddings_callback1 = std::move(callback);
-            return 1;
+            return passage_embeddings::Embedder::Job(
+                embedder_mock_.GetWeakPtr(), 1);
           });
 
   page_embeddings_service().OnPageContentExtracted(
@@ -483,7 +559,8 @@ TEST_F(PageEmbeddingsServiceTest, DoesNotCrashOnCancel) {
               passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
                   callback) {
             compute_passages_embeddings_callback2 = std::move(callback);
-            return 2;
+            return passage_embeddings::Embedder::Job(
+                embedder_mock_.GetWeakPtr(), 2);
           });
 
   // Providing page content a second time should try to cancel the first
@@ -533,18 +610,19 @@ TEST_F(PageEmbeddingsServiceTest, PrioritySetBasedOnHighestPriorityObserver) {
 
   EXPECT_CALL(embedder_mock(), ComputePassagesEmbeddings).Times(AnyNumber());
   EXPECT_CALL(embedder_mock(), TryCancel).Times(AnyNumber());
-  EXPECT_CALL(embedder_mock(), ReprioritizeTasks).Times(AnyNumber());
+  EXPECT_CALL(embedder_mock(), ReprioritizeJobs).Times(AnyNumber());
 
   const auto set_priority_expectation =
       [this](passage_embeddings::PassagePriority expected_priority) {
         ON_CALL(embedder_mock(), ComputePassagesEmbeddings)
-            .WillByDefault([expected_priority](
+            .WillByDefault([this, expected_priority](
                                passage_embeddings::PassagePriority priority,
                                std::vector<std::string> passages,
                                passage_embeddings::Embedder::
                                    ComputePassagesEmbeddingsCallback callback) {
               EXPECT_EQ(expected_priority, priority);
-              return 1;
+              return passage_embeddings::Embedder::Job(
+                  embedder_mock_.GetWeakPtr(), 1);
             });
       };
 
@@ -588,8 +666,8 @@ TEST_F(PageEmbeddingsServiceTest, PrioritySetBasedOnHighestPriorityObserver) {
       base::MakeRefCounted<RefCountedAnnotatedPageContent>());
 }
 
-// Validates that the embedder's tasks are reprioritized as expected.
-TEST_F(PageEmbeddingsServiceTest, TasksReprioritized) {
+// Validates that the embedder's jobs are reprioritized as expected.
+TEST_F(PageEmbeddingsServiceTest, JobsReprioritized) {
   std::unique_ptr<content::WebContents> web_contents1 =
       CreateTestWebContentsWithVisibility(content::Visibility::HIDDEN);
   std::unique_ptr<content::WebContents> web_contents2 =
@@ -615,14 +693,19 @@ TEST_F(PageEmbeddingsServiceTest, TasksReprioritized) {
               passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
                   callback) {
             compute_passages_embeddings_callback = std::move(callback);
-            return 1;
+            return passage_embeddings::Embedder::Job(
+                embedder_mock_.GetWeakPtr(), 1);
           });
 
   page_embeddings_service().OnPageContentExtracted(
       web_contents1->GetPrimaryPage(),
       base::MakeRefCounted<RefCountedAnnotatedPageContent>());
 
-  ON_CALL(embedder_mock(), ComputePassagesEmbeddings).WillByDefault(Return(2));
+  ON_CALL(embedder_mock(), ComputePassagesEmbeddings)
+      .WillByDefault([this](auto, auto, auto) {
+        return passage_embeddings::Embedder::Job(embedder_mock_.GetWeakPtr(),
+                                                 2);
+      });
   page_embeddings_service().OnPageContentExtracted(
       web_contents2->GetPrimaryPage(),
       base::MakeRefCounted<RefCountedAnnotatedPageContent>());
@@ -635,7 +718,7 @@ TEST_F(PageEmbeddingsServiceTest, TasksReprioritized) {
 
   EXPECT_CALL(
       embedder_mock(),
-      ReprioritizeTasks(passage_embeddings::kUserInitiated, ElementsAre(1, 2)));
+      ReprioritizeJobs(passage_embeddings::kUserInitiated, ElementsAre(1, 2)));
 
   page_embeddings_service().AddObserver(&observer_user_blocking);
 
@@ -644,12 +727,12 @@ TEST_F(PageEmbeddingsServiceTest, TasksReprioritized) {
            passage_embeddings::ComputeEmbeddingsStatus::kExecutionFailure);
 
   EXPECT_CALL(embedder_mock(),
-              ReprioritizeTasks(passage_embeddings::kUrgent, ElementsAre(2)));
+              ReprioritizeJobs(passage_embeddings::kUrgent, ElementsAre(2)));
 
   page_embeddings_service().RemoveObserver(&observer_user_blocking);
 
   EXPECT_CALL(embedder_mock(),
-              ReprioritizeTasks(passage_embeddings::kPassive, ElementsAre(2)));
+              ReprioritizeJobs(passage_embeddings::kPassive, ElementsAre(2)));
 
   page_embeddings_service().RemoveObserver(&observer_urgent);
 }
@@ -667,18 +750,19 @@ TEST_F(PageEmbeddingsServiceTest, ScopedPriority) {
 
   EXPECT_CALL(embedder_mock(), ComputePassagesEmbeddings).Times(AnyNumber());
   EXPECT_CALL(embedder_mock(), TryCancel).Times(AnyNumber());
-  EXPECT_CALL(embedder_mock(), ReprioritizeTasks).Times(AnyNumber());
+  EXPECT_CALL(embedder_mock(), ReprioritizeJobs).Times(AnyNumber());
 
   const auto set_priority_expectation =
       [this](passage_embeddings::PassagePriority expected_priority) {
         ON_CALL(embedder_mock(), ComputePassagesEmbeddings)
-            .WillByDefault([expected_priority](
+            .WillByDefault([this, expected_priority](
                                passage_embeddings::PassagePriority priority,
                                std::vector<std::string> passages,
                                passage_embeddings::Embedder::
                                    ComputePassagesEmbeddingsCallback callback) {
               EXPECT_EQ(expected_priority, priority);
-              return 1;
+              return passage_embeddings::Embedder::Job(
+                  embedder_mock_.GetWeakPtr(), 1);
             });
       };
 
@@ -725,18 +809,19 @@ TEST_F(PageEmbeddingsServiceTest, ScopedPriorityWithHigherPriorityObserver) {
 
   EXPECT_CALL(embedder_mock(), ComputePassagesEmbeddings).Times(AnyNumber());
   EXPECT_CALL(embedder_mock(), TryCancel).Times(AnyNumber());
-  EXPECT_CALL(embedder_mock(), ReprioritizeTasks).Times(AnyNumber());
+  EXPECT_CALL(embedder_mock(), ReprioritizeJobs).Times(AnyNumber());
 
   const auto set_priority_expectation =
       [this](passage_embeddings::PassagePriority expected_priority) {
         ON_CALL(embedder_mock(), ComputePassagesEmbeddings)
-            .WillByDefault([expected_priority](
+            .WillByDefault([this, expected_priority](
                                passage_embeddings::PassagePriority priority,
                                std::vector<std::string> passages,
                                passage_embeddings::Embedder::
                                    ComputePassagesEmbeddingsCallback callback) {
               EXPECT_EQ(expected_priority, priority);
-              return 1;
+              return passage_embeddings::Embedder::Job(
+                  embedder_mock_.GetWeakPtr(), 1);
             });
       };
 
@@ -808,7 +893,8 @@ TEST_F(PageEmbeddingsServiceTest,
               passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
                   callback) {
             compute_passages_embeddings_callback = std::move(callback);
-            return 1;
+            return passage_embeddings::Embedder::Job(
+                embedder_mock_.GetWeakPtr(), 1);
           });
   EXPECT_CALL(embedder_mock(), ComputePassagesEmbeddings).Times(1);
 
@@ -852,7 +938,8 @@ TEST_F(PageEmbeddingsServiceTest,
               passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
                   callback) {
             compute_passages_embeddings_callback = std::move(callback);
-            return 1;
+            return passage_embeddings::Embedder::Job(
+                embedder_mock_.GetWeakPtr(), 1);
           });
   EXPECT_CALL(embedder_mock(), ComputePassagesEmbeddings).Times(1);
 
@@ -910,7 +997,8 @@ TEST_F(PageEmbeddingsServiceTest,
               passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
                   callback) {
             compute_passages_embeddings_callback = std::move(callback);
-            return 1;
+            return passage_embeddings::Embedder::Job(
+                embedder_mock_.GetWeakPtr(), 1);
           });
   EXPECT_CALL(embedder_mock(), ComputePassagesEmbeddings).Times(1);
 
@@ -956,7 +1044,8 @@ TEST_F(PageEmbeddingsServiceTest,
               passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
                   callback) {
             compute_passages_embeddings_callback = std::move(callback);
-            return 1;
+            return passage_embeddings::Embedder::Job(
+                embedder_mock_.GetWeakPtr(), 1);
           });
   EXPECT_CALL(embedder_mock(), ComputePassagesEmbeddings).Times(1);
 
@@ -1087,7 +1176,8 @@ TEST_F(PageEmbeddingsServiceTest, NewPageWithNoPassagesClearsOldEmbeddings) {
               passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
                   callback) {
             compute_passages_embeddings_callback = std::move(callback);
-            return 1;
+            return passage_embeddings::Embedder::Job(
+                embedder_mock_.GetWeakPtr(), 1);
           });
 
   EXPECT_CALL(embedder_mock(), ComputePassagesEmbeddings);
@@ -1122,6 +1212,326 @@ TEST_F(PageEmbeddingsServiceTest, NewPageWithNoPassagesClearsOldEmbeddings) {
   EXPECT_TRUE(page_embeddings_service()
                   .GetEmbeddings(web_contents->GetPrimaryPage())
                   .empty());
+}
+
+// Validates that candidate passages are generated from PDF text.
+TEST_F(PageEmbeddingsServiceTest, GeneratesCandidatePassagesFromPDFText) {
+  std::unique_ptr<content::WebContents> web_contents =
+      CreateTestWebContentsWithVisibility(content::Visibility::HIDDEN);
+
+  ON_CALL(embedder_mock(), ComputePassagesEmbeddings)
+      .WillByDefault(
+          [this](passage_embeddings::PassagePriority priority,
+                 std::vector<std::string> passages,
+                 passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
+                     callback) {
+            EXPECT_THAT(passages, ElementsAre("pdf text content"));
+            return passage_embeddings::Embedder::Job(
+                embedder_mock_.GetWeakPtr(), 1);
+          });
+
+  EXPECT_CALL(embedder_mock(), ComputePassagesEmbeddings);
+
+  page_embeddings_service().OnPageContentExtracted(
+      web_contents->GetPrimaryPage(),
+      base::MakeRefCounted<RefCountedPDFText>("pdf text content"));
+}
+
+// Validates that embeddings computed for a page that is no longer the primary
+// page (e.g. it was navigated away from but is still alive in BFCache) are
+// ignored and do not notify observers.
+TEST_F(PageEmbeddingsServiceTest, BFCacheRaceReproduction) {
+  std::unique_ptr<content::WebContents> web_contents =
+      CreateTestWebContentsWithVisibility(content::Visibility::HIDDEN);
+
+  ObserverMock observer;
+  EXPECT_CALL(observer, GetDefaultPriority)
+      .WillRepeatedly(Return(PageEmbeddingsService::kDefault));
+  EXPECT_CALL(observer, GetUsageMode)
+      .WillRepeatedly(Return(PageEmbeddingsService::kOnDemand));
+  page_embeddings_service().AddObserver(&observer);
+
+  passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
+      compute_passages_embeddings_callback;
+
+  EXPECT_CALL(embedder_mock(), ComputePassagesEmbeddings)
+      .WillOnce(
+          [&](passage_embeddings::PassagePriority priority,
+              std::vector<std::string> passages,
+              passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
+                  callback) {
+            compute_passages_embeddings_callback = std::move(callback);
+            return passage_embeddings::Embedder::Job(
+                embedder_mock_.GetWeakPtr(), 1);
+          });
+
+  // 1. Initial page load (attacker.com).
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      web_contents.get(), GURL("https://attacker.com"));
+  content::Page& page1 = web_contents->GetPrimaryPage();
+  base::WeakPtr<content::Page> page1_weak = page1.GetWeakPtr();
+
+  // 2. Content extracted for page 1.
+  page_embeddings_service().OnPageContentExtracted(
+      page1, base::MakeRefCounted<RefCountedAnnotatedPageContent>());
+
+  ASSERT_FALSE(compute_passages_embeddings_callback.is_null());
+
+  // 3. Navigate to page 2 (victim.com).
+  EXPECT_CALL(embedder_mock(), TryCancel(1));
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      web_contents.get(), GURL("https://victim.com"));
+  ASSERT_NE(nullptr, page1_weak)
+      << "Page 1 was destroyed upon navigation. BFCache simulation failed.";
+
+  // 4. Complete embedding for page 1.
+  // OnPageEmbeddingsAvailable should NOT be called because
+  // PrimaryPageChanged cleared the state.
+  EXPECT_CALL(observer, OnPageEmbeddingsAvailable(testing::_)).Times(0);
+
+  std::move(compute_passages_embeddings_callback)
+      .Run({"passage"}, {passage_embeddings::Embedding({1.0f})}, 1,
+           passage_embeddings::ComputeEmbeddingsStatus::kSuccess);
+
+  page_embeddings_service().RemoveObserver(&observer);
+}
+
+TEST_F(PageEmbeddingsServiceTest, RecordsHistograms) {
+  base::HistogramTester histogram_tester;
+  std::unique_ptr<content::WebContents> web_contents =
+      CreateTestWebContentsWithVisibility(content::Visibility::HIDDEN);
+  scoped_refptr<RefCountedAnnotatedPageContent> page_content =
+      base::MakeRefCounted<RefCountedAnnotatedPageContent>();
+  page_content->data.mutable_main_frame_data()->set_title("passage text");
+
+  passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
+      compute_passages_embeddings_callback;
+
+  EXPECT_CALL(embedder_mock(), ComputePassagesEmbeddings)
+      .WillOnce(
+          [&](passage_embeddings::PassagePriority priority,
+              std::vector<std::string> passages,
+              passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
+                  callback) {
+            compute_passages_embeddings_callback = std::move(callback);
+            return passage_embeddings::Embedder::Job(
+                embedder_mock_.GetWeakPtr(), 1);
+          });
+
+  page_embeddings_service().OnPageContentExtracted(
+      web_contents->GetPrimaryPage(), page_content);
+
+  ASSERT_FALSE(compute_passages_embeddings_callback.is_null());
+
+  std::move(compute_passages_embeddings_callback)
+      .Run({"passage"}, {passage_embeddings::Embedding({1.0f})}, 1,
+           passage_embeddings::ComputeEmbeddingsStatus::kSuccess);
+
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.PageEmbeddings.Job.TotalDuration.OnDemand.Default", 1);
+}
+
+TEST_F(PageEmbeddingsServiceTest,
+       WarmupEmbeddingsForRestoredTabComputesImmediatelyIfHidden) {
+  std::unique_ptr<content::WebContents> web_contents =
+      CreateTestWebContentsWithVisibility(content::Visibility::HIDDEN);
+
+  int64_t tab_id = 123;
+  optimization_guide::proto::PageContext context;
+  context.set_title("restored tab title");
+  context.set_url("https://restored-example.com/");
+  auto* apc = context.mutable_annotated_page_content();
+  apc->mutable_main_frame_data()->set_title("restored tab title");
+
+  passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
+      compute_passages_embeddings_callback;
+  ON_CALL(embedder_mock(), ComputePassagesEmbeddings)
+      .WillByDefault(
+          [&](passage_embeddings::PassagePriority priority,
+              std::vector<std::string> passages,
+              passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
+                  callback) {
+            compute_passages_embeddings_callback = std::move(callback);
+            return passage_embeddings::Embedder::Job(
+                embedder_mock_.GetWeakPtr(), 1);
+          });
+  EXPECT_CALL(embedder_mock(), ComputePassagesEmbeddings).Times(1);
+
+  ObserverMock observer;
+  EXPECT_CALL(observer, GetDefaultPriority)
+      .WillRepeatedly(Return(PageEmbeddingsService::kDefault));
+  EXPECT_CALL(observer, GetUsageMode)
+      .WillRepeatedly(Return(PageEmbeddingsService::kOnDemand));
+  EXPECT_CALL(observer, OnPageEmbeddingsAvailable(
+                            testing::Ref(web_contents->GetPrimaryPage())))
+      .Times(1);
+
+  page_embeddings_service().AddObserver(&observer);
+
+  page_embeddings_service().WarmupEmbeddingsForRestoredTab(web_contents.get(),
+                                                           tab_id);
+  // Simulating the disk cache returning page context for a hidden tab computes
+  // embeddings immediately.
+  SimulateOnRestoredPageContentFetched(web_contents->GetWeakPtr(), context);
+  ASSERT_FALSE(compute_passages_embeddings_callback.is_null());
+
+  std::move(compute_passages_embeddings_callback)
+      .Run({"restored tab title"}, {passage_embeddings::Embedding({1.0f})}, 1,
+           passage_embeddings::ComputeEmbeddingsStatus::kSuccess);
+
+  EXPECT_EQ(1u, page_embeddings_service()
+                    .GetEmbeddings(web_contents->GetPrimaryPage())
+                    .size());
+
+  page_embeddings_service().RemoveObserver(&observer);
+}
+
+TEST_F(PageEmbeddingsServiceTest,
+       WarmupEmbeddingsForRestoredTabComputesImmediatelyIfVisible) {
+  std::unique_ptr<content::WebContents> web_contents =
+      CreateTestWebContentsWithVisibility(content::Visibility::VISIBLE);
+
+  int64_t tab_id = 456;
+  optimization_guide::proto::PageContext context;
+  context.set_title("restored visible tab");
+  context.set_url("https://restored-visible.com/");
+  auto* apc = context.mutable_annotated_page_content();
+  apc->mutable_main_frame_data()->set_title("restored visible tab");
+
+  passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
+      compute_passages_embeddings_callback;
+  ON_CALL(embedder_mock(), ComputePassagesEmbeddings)
+      .WillByDefault(
+          [&](passage_embeddings::PassagePriority priority,
+              std::vector<std::string> passages,
+              passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
+                  callback) {
+            compute_passages_embeddings_callback = std::move(callback);
+            return passage_embeddings::Embedder::Job(
+                embedder_mock_.GetWeakPtr(), 1);
+          });
+  EXPECT_CALL(embedder_mock(), ComputePassagesEmbeddings).Times(1);
+
+  ObserverMock observer;
+  EXPECT_CALL(observer, GetDefaultPriority)
+      .WillRepeatedly(Return(PageEmbeddingsService::kDefault));
+  EXPECT_CALL(observer, GetUsageMode)
+      .WillRepeatedly(Return(PageEmbeddingsService::kOnDemand));
+  EXPECT_CALL(observer, OnPageEmbeddingsAvailable(
+                            testing::Ref(web_contents->GetPrimaryPage())))
+      .Times(1);
+
+  page_embeddings_service().AddObserver(&observer);
+
+  page_embeddings_service().WarmupEmbeddingsForRestoredTab(web_contents.get(),
+                                                           tab_id);
+  SimulateOnRestoredPageContentFetched(web_contents->GetWeakPtr(), context);
+  ASSERT_FALSE(compute_passages_embeddings_callback.is_null());
+
+  std::move(compute_passages_embeddings_callback)
+      .Run({"restored visible tab"}, {passage_embeddings::Embedding({1.0f})}, 1,
+           passage_embeddings::ComputeEmbeddingsStatus::kSuccess);
+
+  EXPECT_EQ(1u, page_embeddings_service()
+                    .GetEmbeddings(web_contents->GetPrimaryPage())
+                    .size());
+
+  page_embeddings_service().RemoveObserver(&observer);
+}
+
+TEST_F(PageEmbeddingsServiceTest,
+       SubscriberReceivesEmbeddingsInContinuousMode) {
+  std::unique_ptr<content::WebContents> web_contents =
+      CreateTestWebContentsWithVisibility(content::Visibility::VISIBLE);
+
+  passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
+      compute_passages_embeddings_callback;
+  ON_CALL(embedder_mock(), ComputePassagesEmbeddings)
+      .WillByDefault(
+          [&](passage_embeddings::PassagePriority priority,
+              std::vector<std::string> passages,
+              passage_embeddings::Embedder::ComputePassagesEmbeddingsCallback
+                  callback) {
+            compute_passages_embeddings_callback = std::move(callback);
+            return passage_embeddings::Embedder::Job(
+                embedder_mock_.GetWeakPtr(), 1);
+          });
+  EXPECT_CALL(embedder_mock(), ComputePassagesEmbeddings).Times(1);
+
+  content::Page* notified_page = nullptr;
+  std::vector<PassageEmbedding> notified_embeddings;
+  base::CallbackListSubscription subscription =
+      page_embeddings_service().Subscribe(base::BindRepeating(
+          [](content::Page** out_page,
+             std::vector<PassageEmbedding>* out_embeddings, content::Page& page,
+             const std::vector<PassageEmbedding>& embeddings) {
+            *out_page = &page;
+            *out_embeddings = embeddings;
+          },
+          &notified_page, &notified_embeddings));
+
+  // Because a subscriber is active, visible tabs compute eagerly (kContinuous).
+  page_embeddings_service().OnPageContentExtracted(
+      web_contents->GetPrimaryPage(),
+      base::MakeRefCounted<RefCountedAnnotatedPageContent>());
+
+  ASSERT_FALSE(compute_passages_embeddings_callback.is_null());
+  std::move(compute_passages_embeddings_callback)
+      .Run({"passage text"}, {passage_embeddings::Embedding({1.0f})}, 1,
+           passage_embeddings::ComputeEmbeddingsStatus::kSuccess);
+
+  EXPECT_EQ(&web_contents->GetPrimaryPage(), notified_page);
+  ASSERT_EQ(1u, notified_embeddings.size());
+  EXPECT_EQ("passage text", notified_embeddings[0].passage.first);
+}
+
+TEST_F(
+    PageEmbeddingsServiceTest,
+    SubscribingTransitionsPendingVisibleTabToContinuousAndMaintainsSingleRegistration) {
+  std::unique_ptr<content::WebContents> web_contents =
+      CreateTestWebContentsWithVisibility(content::Visibility::VISIBLE);
+
+  EXPECT_FALSE(
+      page_content_extraction_service().ShouldEnablePageContentExtraction(
+          false));
+
+  ObserverMock on_demand_observer;
+  EXPECT_CALL(on_demand_observer, GetDefaultPriority)
+      .WillRepeatedly(Return(PageEmbeddingsService::kDefault));
+  EXPECT_CALL(on_demand_observer, GetUsageMode)
+      .WillRepeatedly(Return(PageEmbeddingsService::kOnDemand));
+  page_embeddings_service().AddObserver(&on_demand_observer);
+  EXPECT_TRUE(
+      page_content_extraction_service().ShouldEnablePageContentExtraction(
+          false));
+
+  // Extract content while only an on-demand observer is present; visible tab
+  // remains Pending.
+  EXPECT_CALL(embedder_mock(), ComputePassagesEmbeddings).Times(0);
+  page_embeddings_service().OnPageContentExtracted(
+      web_contents->GetPrimaryPage(),
+      base::MakeRefCounted<RefCountedAnnotatedPageContent>());
+
+  // Adding a subscriber transitions to kContinuous and triggers eager
+  // computation for the Pending visible tab.
+  EXPECT_CALL(embedder_mock(), ComputePassagesEmbeddings).Times(1);
+  std::optional<base::CallbackListSubscription> subscription =
+      page_embeddings_service().Subscribe(base::BindRepeating(
+          [](content::Page&, const std::vector<PassageEmbedding>&) {}));
+  EXPECT_TRUE(
+      page_content_extraction_service().ShouldEnablePageContentExtraction(
+          false));
+
+  // Unsubscribing keeps upstream extraction enabled while the observer remains.
+  subscription.reset();
+  EXPECT_TRUE(
+      page_content_extraction_service().ShouldEnablePageContentExtraction(
+          false));
+
+  page_embeddings_service().RemoveObserver(&on_demand_observer);
+  EXPECT_FALSE(
+      page_content_extraction_service().ShouldEnablePageContentExtraction(
+          false));
 }
 
 }  // namespace page_content_annotations

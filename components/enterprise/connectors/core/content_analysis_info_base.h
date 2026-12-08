@@ -5,9 +5,11 @@
 #ifndef COMPONENTS_ENTERPRISE_CONNECTORS_CORE_CONTENT_ANALYSIS_INFO_BASE_H_
 #define COMPONENTS_ENTERPRISE_CONNECTORS_CORE_CONTENT_ANALYSIS_INFO_BASE_H_
 
+#include <optional>
 #include <string>
 
 #include "components/enterprise/common/proto/connectors.pb.h"
+#include "components/safe_browsing/core/common/proto/csd.pb.h"
 
 class GURL;
 
@@ -18,6 +20,7 @@ class IdentityManager;
 namespace enterprise_connectors {
 
 struct AnalysisSettings;
+class BinaryUploadRequest;
 
 // Platform-agnostic interface providing data about a given content analysis
 // action. This should be used as an abstraction layer to access information
@@ -25,6 +28,13 @@ struct AnalysisSettings;
 // not important (ex. when populating protos).
 class ContentAnalysisInfoBase {
  public:
+  virtual ~ContentAnalysisInfoBase() = default;
+  // Adds shared fields to `request` before sending it to the binary upload
+  // service. Connector-specific fields need to be added to the request
+  // separately.
+  virtual void InitializeRequest(BinaryUploadRequest* request,
+                                 bool include_enterprise_only_fields) = 0;
+
   // The `AnalysisSettings` that should be applied to the content analysis scan.
   virtual const AnalysisSettings& settings() const = 0;
 
@@ -48,6 +58,11 @@ class ContentAnalysisInfoBase {
 
   // Method to compute and get the content area user email.
   virtual std::string GetContentAreaAccountEmail() const = 0;
+
+  // Returns info about the extension that initiated the action, if known.
+  virtual std::optional<
+      ::safe_browsing::ExtensionTelemetryReportRequest::ExtensionInfo>
+  extension_initiator() const = 0;
 };
 
 }  // namespace enterprise_connectors

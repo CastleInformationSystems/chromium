@@ -192,10 +192,10 @@ class ShellTest : public AshTestBase {
     widget->Close();
   }
 
-  void LockScreenAndVerifyMenuClosed() {
+  void LockScreenAndVerifyMenuClosed(views::Widget* menu_owner) {
     // Verify a menu is open before locking.
     views::MenuController* menu_controller =
-        views::MenuController::GetActiveInstance();
+        views::MenuController::GetForOwnerWidget(menu_owner);
     DCHECK(menu_controller);
     EXPECT_EQ(views::MenuController::ExitType::kNone,
               menu_controller->exit_type());
@@ -220,7 +220,7 @@ class ShellTest : public AshTestBase {
     EXPECT_TRUE(lock_widget->GetNativeView()->HasFocus());
 
     // Verify menu is closed.
-    EXPECT_EQ(nullptr, views::MenuController::GetActiveInstance());
+    EXPECT_FALSE(views::MenuController::GetActiveInstance());
     lock_widget->Close();
     GetSessionControllerClient()->UnlockScreen();
   }
@@ -413,7 +413,7 @@ TEST_F(ShellTest, LockScreenClosesActiveMenu) {
   menu_runner->RunMenuAt(widget, nullptr, gfx::Rect(),
                          views::MenuAnchorPosition::kTopLeft,
                          ui::mojom::MenuSourceType::kMouse);
-  LockScreenAndVerifyMenuClosed();
+  LockScreenAndVerifyMenuClosed(widget);
 }
 
 TEST_F(ShellTest, ManagedWindowModeBasics) {
@@ -643,7 +643,7 @@ TEST_F(ShellLoginTest, DragAndDropDisabledBeforeLogin) {
   DragDropControllerTestApi drag_drop_controller_test_api(drag_drop_controller);
   EXPECT_FALSE(drag_drop_controller_test_api.enabled());
 
-  SimulateUserLogin({"user1@test.com"});
+  SimulateUserLogin(AccountId::FromUserEmail("user1@test.com"));
   EXPECT_TRUE(drag_drop_controller_test_api.enabled());
 }
 
@@ -695,11 +695,12 @@ class ShellShutdownTest : public AshTestBase {
 
 TEST_F(ShellShutdownTest, ActivateWindow) {
   aura::Window* to_observe =
-      CreateTestWindowInShell({.bounds = {40, 0, 60, 40}, .window_id = 0});
+      CreateTestWindowInShell({.bounds = {40, 0, 60, 40}, .window_id = 0})
+          .release();
   to_observe->Show();
 
   aura::Window* to_activate =
-      CreateTestWindowInShell({.bounds = {30, 20}, .window_id = 0});
+      CreateTestWindowInShell({.bounds = {30, 20}, .window_id = 0}).release();
   // Put `to_activate` in a container after desks containers so that its
   // destruction (and activations of `to_activate`) comes after desk containers
   // destruction.

@@ -20,6 +20,7 @@
 #include "base/functional/callback_helpers.h"
 #include "base/functional/callback_tags.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/sanitized_object.h"
 #include "base/metrics/histogram_base.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
@@ -31,13 +32,11 @@
 #include "base/trace_event/trace_event.h"
 #include "components/services/storage/indexed_db/locks/partitioned_lock.h"
 #include "components/services/storage/indexed_db/locks/partitioned_lock_manager.h"
-#include "components/services/storage/privileged/mojom/indexed_db_client_state_checker.mojom.h"
 #include "content/browser/indexed_db/indexed_db_data_loss_info.h"
 #include "content/browser/indexed_db/indexed_db_database_error.h"
 #include "content/browser/indexed_db/indexed_db_reporting.h"
 #include "content/browser/indexed_db/instance/backing_store.h"
 #include "content/browser/indexed_db/instance/bucket_context.h"
-#include "content/browser/indexed_db/instance/bucket_context_handle.h"
 #include "content/browser/indexed_db/instance/callback_helpers.h"
 #include "content/browser/indexed_db/instance/connection.h"
 #include "content/browser/indexed_db/instance/database.h"
@@ -65,17 +64,21 @@ enum class RequestState {
 // This represents what script calls an 'IDBOpenDBRequest' - either a database
 // open or delete call. These may be blocked on other connections. After every
 // callback, the request must call
-// ConnectionCoordinator::RequestComplete() or be expecting a further
+// connection_coordinator_->RequestComplete() or be expecting a further
 // callback.
 class ConnectionCoordinator::ConnectionRequest {
+  // TODO(crbug.com/498738402): Remove this macro.
+  SANITIZED_OBJECT();
+
  public:
   ConnectionRequest(
+
       BucketContext& bucket_context,
       Database* db,
       ConnectionCoordinator* connection_coordinator,
       mojo::AssociatedRemote<blink::mojom::IDBFactoryClient> factory_client,
       base::TimeDelta synchronous_duration)
-      : bucket_context_handle_(bucket_context),
+      : bucket_context_(bucket_context),
         db_(db),
         connection_coordinator_(connection_coordinator),
         tasks_available_callback_(
@@ -106,14 +109,12 @@ class ConnectionCoordinator::ConnectionRequest {
   // Called when there are no connections to the database.
   virtual void OnNoConnections() = 0;
 
-  // Called when the transaction should be bound.
-  virtual void BindTransactionReceiver() = 0;
-
   // Called when the upgrade transaction has started executing.
-  virtual void UpgradeTransactionStarted(int64_t old_version) = 0;
+  virtual void UpgradeTransactionStarted(Transaction& transaction,
+                                         int64_t old_version) = 0;
 
   // Called when the upgrade transaction has finished.
-  virtual void UpgradeTransactionFinished(bool committed) = 0;
+  virtual void UpgradeTransactionFinished(const Transaction& transaction) = 0;
 
   // Called on each pending task during a force close, before the task is
   // removed from the queue.
@@ -144,7 +145,7 @@ class ConnectionCoordinator::ConnectionRequest {
 
   StatusOr<RequestState> state_ = RequestState::kNotStarted;
 
-  BucketContextHandle bucket_context_handle_;
+  raw_ref<BucketContext> bucket_context_;
   // This is safe because Database owns this object.
   raw_ptr<Database> db_;
 
@@ -173,6 +174,9 @@ class ConnectionCoordinator::ConnectionRequest {
 
 class ConnectionCoordinator::OpenRequest
     : public ConnectionCoordinator::ConnectionRequest {
+  // TODO(crbug.com/498738402): Remove this macro.
+  SANITIZED_OBJECT();
+
  public:
   OpenRequest(BucketContext& bucket_context,
               Database* db,
@@ -192,7 +196,7 @@ class ConnectionCoordinator::OpenRequest
     // a queue of outstanding lock requests to contend with.
     lock_receiver_.SetUserData(
         LockRequestData::kKey,
-        std::make_unique<LockRequestData>(pending_->client_token,
+        std::make_unique<LockRequestData>(pending_->client_token(),
                                           /*scheduling_priority=*/0));
   }
 
@@ -232,7 +236,7 @@ class ConnectionCoordinator::OpenRequest
     base::ElapsedTimer timer;
     Status open_status = db_->OpenInternal();
     if (open_status.ok()) {
-      if (bucket_context_handle_->IsUsingSqlite()) {
+      if (bucket_context_->IsUsingSqlite()) {
         // The SQLite backing store itself surfaces data loss info only at the
         // database level, but `pending_->data_loss_info` will already contain
         // backing-store-level data loss info in some cases such as when a
@@ -252,6 +256,8 @@ class ConnectionCoordinator::OpenRequest
             absl::StrFormat("Internal error opening database with version %i",
                             pending_->version));
       }
+      Log(DatabaseConnectionOpenResult::kErrorDatabaseOpenFailed,
+          bucket_context_->GetHistogramSuffix());
       TakeFactoryClient()->Error(blink::mojom::IDBException::kUnknownError,
                                  message);
       state_ = base::unexpected(open_status);
@@ -263,7 +269,7 @@ class ConnectionCoordinator::OpenRequest
                 db_->version() == IndexedDBDatabaseMetadata::NO_VERSION
                     ? "IndexedDB.BackendDuration.CreateDatabase"
                     : "IndexedDB.BackendDuration.OpenDatabase",
-                bucket_context_handle_->GetHistogramSuffix());
+                bucket_context_->GetHistogramSuffix());
     ContinueOpening(has_connections);
   }
 
@@ -278,12 +284,18 @@ class ConnectionCoordinator::OpenRequest
     if (!is_new_database &&
         (new_version == old_version ||
          new_version == IndexedDBDatabaseMetadata::NO_VERSION)) {
-      OnOpenSuccess(db_->CreateConnection(
-          std::move(pending_->database_callbacks),
-          std::move(pending_->client_state_checker), pending_->client_token,
-          pending_->scheduling_priority));
+      Log(DatabaseConnectionOpenResult::kSuccessDirectOpen,
+          bucket_context_->GetHistogramSuffix());
+      if (pending_->shared_connection_id &&
+          db_->HasShareableConnection(pending_->client_info,
+                                      *pending_->shared_connection_id)) {
+        OnOpenSuccess(nullptr);
+      } else {
+        OnOpenSuccess(db_->CreateConnection(
+            std::move(pending_->database_callbacks), pending_->client_info,
+            pending_->scheduling_priority));
+      }
       state_ = RequestState::kDone;
-      bucket_context_handle_.Release();
       return;
     }
 
@@ -295,6 +307,8 @@ class ConnectionCoordinator::OpenRequest
     } else if (new_version < old_version) {
       // Requested version is lower than current version - fail the request.
       CHECK(!is_new_database);
+      Log(DatabaseConnectionOpenResult::kErrorVersionTooLow,
+          bucket_context_->GetHistogramSuffix());
       TakeFactoryClient()->Error(blink::mojom::IDBException::kVersionError,
                                  base::ASCIIToUTF16(absl::StrFormat(
                                      "The requested version (%i) is less than "
@@ -306,6 +320,10 @@ class ConnectionCoordinator::OpenRequest
 
     // Requested version is higher than current version - upgrade needed.
     CHECK_GT(new_version, old_version);
+    Log(pending_->data_loss_info.status == blink::mojom::IDBDataLoss::None
+            ? DatabaseConnectionOpenResult::kSuccessUpgradeNeeded
+            : DatabaseConnectionOpenResult::kSuccessUpgradeNeededWithDataLoss,
+        bucket_context_->GetHistogramSuffix());
 
     if (!has_connections) {
       OnNoConnections();
@@ -340,8 +358,11 @@ class ConnectionCoordinator::OpenRequest
                        weak_factory_.GetWeakPtr()));
   }
 
-  // `connection` is null when the connection pipe was already established
-  // through OnUpgradeNeeded.
+  // `connection` is null when:
+  // 1. The connection pipe was already established through `UpgradeNeeded`
+  //    (during database upgrade), or
+  // 2. The request is sharing an existing connection (connection
+  //    deduplication).
   void OnOpenSuccess(std::unique_ptr<Connection> connection) {
     if (!factory_client_.is_connected()) {
       if (connection) {
@@ -353,8 +374,12 @@ class ConnectionCoordinator::OpenRequest
       return;
     }
 
+    // Once the client is told that this request succeeded, it holds the
+    // connection that the request created, so the client's later requests may
+    // share it.
     mojo::PendingAssociatedRemote<blink::mojom::IDBDatabase> pending_remote;
     if (connection) {
+      connection->set_open_request_transaction_id(pending_->transaction_id);
       pending_remote =
           Connection::MakeSelfOwnedReceiverAndBindRemote(std::move(connection));
     }
@@ -370,12 +395,10 @@ class ConnectionCoordinator::OpenRequest
 
     CHECK(!lock_receiver_.locks.empty());
     upgrade_connection_ = db_->CreateConnection(
-        std::move(pending_->database_callbacks),
-        std::move(pending_->client_state_checker), pending_->client_token,
+        std::move(pending_->database_callbacks), pending_->client_info,
         pending_->scheduling_priority,
         base::BindOnce(&OpenRequest::OnConnectionClosedDuringUpgrade,
                        weak_factory_.GetWeakPtr()));
-    bucket_context_handle_.Release();
 
     std::vector<int64_t> object_store_ids;
 
@@ -388,10 +411,6 @@ class ConnectionCoordinator::OpenRequest
                 blink::mojom::IDBTransactionDurability::Strict,
                 blink::mojom::IDBTransactionMode::VersionChange));
 
-    // Save a WeakPtr<Transaction> for the BindTransactionReceiver
-    // function to use later.
-    pending_->transaction = transaction->AsWeakPtr();
-
     transaction->ScheduleTask(
         "ChangeDatabaseVersion",
         BindWeakOperation(&Database::VersionChangeOperation, db_->AsWeakPtr(),
@@ -401,17 +420,12 @@ class ConnectionCoordinator::OpenRequest
     transaction->Start();
   }
 
-  void BindTransactionReceiver() override {
-    if (pending_->transaction) {
-      pending_->transaction->BindReceiver(
-          std::move(pending_->pending_mojo_receiver));
-    }
-  }
-
   // Called when the upgrade transaction has started executing.
-  void UpgradeTransactionStarted(int64_t old_version) override {
+  void UpgradeTransactionStarted(Transaction& transaction,
+                                 int64_t old_version) override {
     CHECK(state_ == RequestState::kPendingTransactionComplete);
     CHECK(upgrade_connection_);
+    transaction.BindReceiver(std::move(pending_->pending_mojo_receiver));
 
     if (!factory_client_.is_connected()) {
       // Don't destroy the connection while the current transaction task queue
@@ -428,11 +442,13 @@ class ConnectionCoordinator::OpenRequest
         pending_->data_loss_info.message, GenerateDbMetadata());
   }
 
-  void UpgradeTransactionFinished(bool committed) override {
+  void UpgradeTransactionFinished(const Transaction& transaction) override {
     CHECK(state_ == RequestState::kPendingTransactionComplete);
     // Ownership of connection was already passed along in `UpgradeNeeded`.
-    if (committed) {
+    if (!transaction.aborted()) {
       CHECK_EQ(pending_->version, db_->version());
+      transaction.connection().set_open_request_transaction_id(
+          pending_->transaction_id);
       OnOpenSuccess(nullptr);
     } else {
       CHECK_NE(pending_->version, db_->version());
@@ -480,6 +496,9 @@ class ConnectionCoordinator::OpenRequest
 
 class ConnectionCoordinator::DeleteRequest
     : public ConnectionCoordinator::ConnectionRequest {
+  // TODO(crbug.com/498738402): Remove this macro.
+  SANITIZED_OBJECT();
+
  public:
   DeleteRequest(
       BucketContext& bucket_context,
@@ -513,9 +532,6 @@ class ConnectionCoordinator::DeleteRequest
       TakeFactoryClient()->Error(blink::mojom::IDBException::kUnknownError,
                                  base::ASCIIToUTF16(error_message));
       state_ = base::unexpected(exists.error());
-      if (exists.error().IsCorruption()) {
-        bucket_context_handle_->HandleBackingStoreCorruption(error_message);
-      }
       return;
     }
     if (!*exists) {
@@ -581,11 +597,18 @@ class ConnectionCoordinator::DeleteRequest
 
     base::ScopedClosureRunner scoped_tasks_available(tasks_available_callback_);
     if (old_version.has_value()) {
-      TakeFactoryClient()->DeleteSuccess(old_version.value());
+      // `NO_VERSION` could occur if there was an error while opening the
+      // database, causing the database to be re-created. All we can do is
+      // pretend it never existed.
+      int64_t sanitized_old_value =
+          old_version.value() == IndexedDBDatabaseMetadata::NO_VERSION
+              ? IndexedDBDatabaseMetadata::DEFAULT_VERSION
+              : old_version.value();
+      TakeFactoryClient()->DeleteSuccess(sanitized_old_value);
       state_ = RequestState::kDone;
       LogDuration(synchronous_duration_ += timer.Elapsed(),
                   "IndexedDB.BackendDuration.DeleteDatabase",
-                  bucket_context_handle_->GetHistogramSuffix());
+                  bucket_context_->GetHistogramSuffix());
     } else {
       // TODO(jsbell): Consider including sanitized leveldb status
       // message.
@@ -595,11 +618,14 @@ class ConnectionCoordinator::DeleteRequest
     }
   }
 
-  void BindTransactionReceiver() override { NOTREACHED(); }
+  void UpgradeTransactionStarted(Transaction& transaction,
+                                 int64_t old_version) override {
+    NOTREACHED();
+  }
 
-  void UpgradeTransactionStarted(int64_t old_version) override { NOTREACHED(); }
-
-  void UpgradeTransactionFinished(bool committed) override { NOTREACHED(); }
+  void UpgradeTransactionFinished(const Transaction& transaction) override {
+    NOTREACHED();
+  }
 
   void OnForceClose(const std::string& message) && override {
     if (factory_client_) {
@@ -678,28 +704,23 @@ void ConnectionCoordinator::OnVersionChangeIgnored() {
   request_queue_.front()->OnVersionChangeIgnored();
 }
 
-void ConnectionCoordinator::OnUpgradeTransactionStarted(int64_t old_version) {
+void ConnectionCoordinator::OnUpgradeTransactionStarted(
+    Transaction& transaction,
+    int64_t old_version) {
   if (request_queue_.empty() || request_queue_.front()->state() !=
                                     RequestState::kPendingTransactionComplete) {
     return;
   }
-  request_queue_.front()->UpgradeTransactionStarted(old_version);
+  request_queue_.front()->UpgradeTransactionStarted(transaction, old_version);
 }
 
-void ConnectionCoordinator::BindVersionChangeTransactionReceiver() {
+void ConnectionCoordinator::OnUpgradeTransactionFinished(
+    const Transaction& transaction) {
   if (request_queue_.empty() || request_queue_.front()->state() !=
                                     RequestState::kPendingTransactionComplete) {
     return;
   }
-  request_queue_.front()->BindTransactionReceiver();
-}
-
-void ConnectionCoordinator::OnUpgradeTransactionFinished(bool committed) {
-  if (request_queue_.empty() || request_queue_.front()->state() !=
-                                    RequestState::kPendingTransactionComplete) {
-    return;
-  }
-  request_queue_.front()->UpgradeTransactionFinished(committed);
+  request_queue_.front()->UpgradeTransactionFinished(transaction);
 }
 
 StatusOr<ConnectionCoordinator::ExecuteTaskResult>
@@ -711,7 +732,8 @@ ConnectionCoordinator::ExecuteTask(bool has_connections) {
   auto& request = request_queue_.front();
   if (request->state() == RequestState::kNotStarted) {
     request->Perform(has_connections);
-    DCHECK(request->state() != RequestState::kNotStarted);
+    CHECK(request->state() != RequestState::kNotStarted,
+          base::NotFatalUntil::M158);
   }
 
   StatusOr<RequestState> state = request->state();

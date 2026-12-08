@@ -50,6 +50,7 @@ constexpr char kStubDevicePolicyFileNamePrefix[] = "stub_device_policy";
 constexpr char kStubPerAccountPolicyFileNamePrefix[] = "stub_policy";
 constexpr char kStubStateKeysFileName[] = "stub_state_keys";
 constexpr char kStubExtensionPolicyFileNameFragment[] = "_extension_";
+constexpr char kStubExtensionInstallPolicyFileName[] = "extension_install";
 constexpr char kStubSigninExtensionPolicyFileNameFragment[] =
     "_signin_extension_";
 constexpr char kStubPerAccountPolicyKeyFileName[] = "policy.pub";
@@ -93,15 +94,17 @@ void EnsureFilesDeleted(
 }
 
 // Creates a PolicyDescriptor object to store/retrieve Chrome policy.
-login_manager::PolicyDescriptor MakeChromePolicyDescriptor(
+login_manager::PolicyDescriptor MakePolicyDescriptor(
     login_manager::PolicyAccountType account_type,
+    login_manager::PolicyDomain domain,
     const std::string& account_id) {
   login_manager::PolicyDescriptor descriptor;
   descriptor.set_account_type(account_type);
   descriptor.set_account_id(account_id);
-  descriptor.set_domain(login_manager::POLICY_DOMAIN_CHROME);
+  descriptor.set_domain(domain);
   return descriptor;
 }
+
 
 // Returns true if the policy descriptor points to Chrome device policy.
 bool IsChromeDevicePolicy(const login_manager::PolicyDescriptor& descriptor) {
@@ -112,7 +115,8 @@ bool IsChromeDevicePolicy(const login_manager::PolicyDescriptor& descriptor) {
 }
 
 // Helper to asynchronously read (or if missing create) state key stubs.
-std::vector<std::string> ReadCreateStateKeysStub(const base::FilePath& path) {
+SessionManagerClient::StateKeysData ReadCreateStateKeysStub(
+    const base::FilePath& path) {
   std::string contents;
   if (base::PathExists(path)) {
     contents = GetFileContent(path);
@@ -128,9 +132,15 @@ std::vector<std::string> ReadCreateStateKeysStub(const base::FilePath& path) {
   }
 
   std::vector<std::string> state_keys;
-  for (size_t i = 0; i < contents.size() / 32; ++i)
+  for (size_t i = 0; i < contents.size() / 32; ++i) {
     state_keys.push_back(contents.substr(i * 32, 32));
-  return state_keys;
+  }
+  int64_t current_time_quantum_index =
+      state_keys.empty()
+          ? 0
+          : FakeSessionManagerClient::kDefaultCurrentTimeQuantumIndex;
+  return SessionManagerClient::StateKeysData{std::move(state_keys),
+                                             current_time_quantum_index};
 }
 
 // Gets the postfix of the stub policy filename, which is based the
@@ -149,6 +159,8 @@ std::string GetStubPolicyFilenamePostfix(
       DCHECK(descriptor.has_component_id());
       return kStubSigninExtensionPolicyFileNameFragment +
              descriptor.component_id();
+    case login_manager::POLICY_DOMAIN_EXTENSION_INSTALL:
+      return kStubExtensionInstallPolicyFileName;
   }
   NOTREACHED();
 }
@@ -275,10 +287,6 @@ FakeSessionManagerClient* FakeSessionManagerClient::Get() {
     return nullptr;
 }
 
-void FakeSessionManagerClient::SetStubDelegate(StubDelegate* delegate) {
-  delegate_ = delegate;
-}
-
 void FakeSessionManagerClient::AddObserver(Observer* observer) {
   observers_.AddObserver(observer);
 }
@@ -315,13 +323,24 @@ void FakeSessionManagerClient::RestartJob(
     chromeos::VoidDBusMethodCallback callback) {
   DCHECK(supports_browser_restart_);
 
+  ++restart_job_call_count_;
   restart_job_argv_ = argv;
   restart_job_reason_ = reason;
   if (restart_job_callback_)
     std::move(restart_job_callback_).Run();
 
+  if (defer_restart_job_reply_) {
+    deferred_restart_job_replies_.push_back(std::move(callback));
+    return;
+  }
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, base::BindOnce(std::move(callback), true));
+}
+
+void FakeSessionManagerClient::SendDeferredRestartJobReplies(bool result) {
+  for (auto& callback : std::exchange(deferred_restart_job_replies_, {})) {
+    std::move(callback).Run(result);
+  }
 }
 
 void FakeSessionManagerClient::SaveLoginPassword(const std::string& password) {
@@ -444,8 +463,9 @@ void FakeSessionManagerClient::StartTPMFirmwareUpdate(
 
 void FakeSessionManagerClient::RequestLockScreen() {
   request_lock_screen_call_count_++;
-  if (delegate_)
-    delegate_->LockScreenForStub();
+  if (on_request_lock_screen_callback_) {
+    on_request_lock_screen_callback_.Run();
+  }
 }
 
 void FakeSessionManagerClient::NotifyLockScreenShown() {
@@ -512,17 +532,19 @@ RetrievePolicyResponseType FakeSessionManagerClient::BlockingRetrievePolicy(
 void FakeSessionManagerClient::StoreDevicePolicy(
     const std::string& policy_blob,
     chromeos::VoidDBusMethodCallback callback) {
-  login_manager::PolicyDescriptor descriptor = MakeChromePolicyDescriptor(
-      login_manager::ACCOUNT_TYPE_DEVICE, kEmptyAccountId);
+  login_manager::PolicyDescriptor descriptor = MakePolicyDescriptor(
+      login_manager::ACCOUNT_TYPE_DEVICE, login_manager::POLICY_DOMAIN_CHROME,
+      kEmptyAccountId);
   StorePolicy(descriptor, policy_blob, std::move(callback));
 }
 
 void FakeSessionManagerClient::StorePolicyForUser(
     const cryptohome::AccountIdentifier& cryptohome_id,
+    login_manager::PolicyDomain domain,
     const std::string& policy_blob,
     chromeos::VoidDBusMethodCallback callback) {
-  login_manager::PolicyDescriptor descriptor = MakeChromePolicyDescriptor(
-      login_manager::ACCOUNT_TYPE_USER, cryptohome_id.account_id());
+  login_manager::PolicyDescriptor descriptor = MakePolicyDescriptor(
+      login_manager::ACCOUNT_TYPE_USER, domain, cryptohome_id.account_id());
   StorePolicy(descriptor, policy_blob, std::move(callback));
 }
 
@@ -530,8 +552,9 @@ void FakeSessionManagerClient::StoreDeviceLocalAccountPolicy(
     const std::string& account_id,
     const std::string& policy_blob,
     chromeos::VoidDBusMethodCallback callback) {
-  login_manager::PolicyDescriptor descriptor = MakeChromePolicyDescriptor(
-      login_manager::ACCOUNT_TYPE_DEVICE_LOCAL_ACCOUNT, account_id);
+  login_manager::PolicyDescriptor descriptor = MakePolicyDescriptor(
+      login_manager::ACCOUNT_TYPE_DEVICE_LOCAL_ACCOUNT,
+      login_manager::POLICY_DOMAIN_CHROME, account_id);
   StorePolicy(descriptor, policy_blob, std::move(callback));
 }
 
@@ -627,14 +650,15 @@ void FakeSessionManagerClient::SetFeatureFlagsForUser(
   state.origin_list_flags = origin_list_flags;
 }
 
-void FakeSessionManagerClient::GetServerBackedStateKeys(
+void FakeSessionManagerClient::GetStateKeysWithTimeQuantumIndex(
     StateKeysCallback callback) {
   if (state_keys_handling_ == ServerBackedStateKeysHandling::kNoResponse) {
     return;
   }
   if (state_keys_handling_ ==
       ServerBackedStateKeysHandling::kForceNotAvailable) {
-    PostReply(FROM_HERE, std::move(callback), std::vector<std::string>());
+    PostReply(FROM_HERE, std::move(callback),
+              SessionManagerClient::StateKeysData());
     return;
   }
   DCHECK_EQ(state_keys_handling_, ServerBackedStateKeysHandling::kRegular);
@@ -651,63 +675,22 @@ void FakeSessionManagerClient::GetServerBackedStateKeys(
         base::BindOnce(&ReadCreateStateKeysStub, state_keys_path),
         std::move(callback));
   } else {
-    PostReply(FROM_HERE, std::move(callback), server_backed_state_keys_);
+    if (server_backed_state_keys_.has_value()) {
+      PostReply(
+          FROM_HERE, std::move(callback),
+          SessionManagerClient::StateKeysData{
+              server_backed_state_keys_.value().state_keys,
+              server_backed_state_keys_.value().current_time_quantum_index});
+    } else {
+      PostReply(FROM_HERE, std::move(callback),
+                base::unexpected{server_backed_state_keys_.error()});
+    }
   }
 }
 
 void FakeSessionManagerClient::GetPsmDeviceActiveSecret(
     PsmDeviceActiveSecretCallback callback) {
   PostReply(FROM_HERE, std::move(callback), psm_device_active_secret_);
-}
-
-void FakeSessionManagerClient::StartArcMiniContainer(
-    const arc::StartArcMiniInstanceRequest& request,
-    chromeos::VoidDBusMethodCallback callback) {
-  last_start_arc_mini_container_request_ = request;
-
-  if (!arc_available_) {
-    PostReply(FROM_HERE, std::move(callback), false);
-    return;
-  }
-  // This is starting a new container.
-  container_running_ = true;
-  PostReply(FROM_HERE, std::move(callback), true);
-}
-
-void FakeSessionManagerClient::UpgradeArcContainer(
-    const arc::UpgradeArcContainerRequest& request,
-    chromeos::VoidDBusMethodCallback callback) {
-  last_upgrade_arc_request_ = request;
-
-  PostReply(FROM_HERE, std::move(callback), !force_upgrade_failure_);
-  if (force_upgrade_failure_) {
-    // Emulate ArcInstanceStopped signal propagation.
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE,
-        base::BindOnce(&FakeSessionManagerClient::NotifyArcInstanceStopped,
-                       weak_ptr_factory_.GetWeakPtr(),
-                       login_manager::ArcContainerStopReason::UPGRADE_FAILURE));
-  }
-}
-
-void FakeSessionManagerClient::StopArcInstance(
-    const std::string& account_id,
-    bool should_backup_log,
-    chromeos::VoidDBusMethodCallback callback) {
-  if (!arc_available_ || !container_running_) {
-    PostReply(FROM_HERE, std::move(callback), false /* result */);
-    return;
-  }
-
-  PostReply(FROM_HERE, std::move(callback), true /* result */);
-  // Emulate ArcInstanceStopped signal propagation.
-  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE,
-      base::BindOnce(&FakeSessionManagerClient::NotifyArcInstanceStopped,
-                     weak_ptr_factory_.GetWeakPtr(),
-                     login_manager::ArcContainerStopReason::USER_REQUEST));
-
-  container_running_ = false;
 }
 
 void FakeSessionManagerClient::SetArcCpuRestriction(
@@ -737,12 +720,6 @@ void FakeSessionManagerClient::QueryAdbSideload(
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, base::BindOnce(std::move(callback), adb_sideload_response_,
                                 adb_sideload_enabled_));
-}
-
-void FakeSessionManagerClient::NotifyArcInstanceStopped(
-    login_manager::ArcContainerStopReason reason) {
-  for (auto& observer : observers_)
-    observer.ArcInstanceStopped(reason);
 }
 
 bool FakeSessionManagerClient::GetFlagsForUser(
@@ -794,8 +771,9 @@ void FakeSessionManagerClient::SetServerBackedStateKeyError(
 }
 
 const std::string& FakeSessionManagerClient::device_policy() const {
-  login_manager::PolicyDescriptor descriptor = MakeChromePolicyDescriptor(
-      login_manager::ACCOUNT_TYPE_DEVICE, kEmptyAccountId);
+  login_manager::PolicyDescriptor descriptor = MakePolicyDescriptor(
+      login_manager::ACCOUNT_TYPE_DEVICE, login_manager::POLICY_DOMAIN_CHROME,
+      kEmptyAccountId);
   DCHECK(policy_storage_ == PolicyStorageType::kInMemory);
   auto it = policy_.find(GetMemoryStorageKey(descriptor));
   return it != policy_.end() ? it->second : base::EmptyString();
@@ -804,34 +782,38 @@ const std::string& FakeSessionManagerClient::device_policy() const {
 void FakeSessionManagerClient::set_device_policy(
     const std::string& policy_blob) {
   DCHECK(policy_storage_ == PolicyStorageType::kInMemory);
-  login_manager::PolicyDescriptor descriptor = MakeChromePolicyDescriptor(
-      login_manager::ACCOUNT_TYPE_DEVICE, kEmptyAccountId);
+  login_manager::PolicyDescriptor descriptor = MakePolicyDescriptor(
+      login_manager::ACCOUNT_TYPE_DEVICE, login_manager::POLICY_DOMAIN_CHROME,
+      kEmptyAccountId);
   policy_[GetMemoryStorageKey(descriptor)] = policy_blob;
 }
 
 const std::string& FakeSessionManagerClient::user_policy(
-    const cryptohome::AccountIdentifier& cryptohome_id) const {
+    const cryptohome::AccountIdentifier& cryptohome_id,
+    login_manager::PolicyDomain domain) const {
   DCHECK(policy_storage_ == PolicyStorageType::kInMemory);
-  login_manager::PolicyDescriptor descriptor = MakeChromePolicyDescriptor(
-      login_manager::ACCOUNT_TYPE_USER, cryptohome_id.account_id());
+  login_manager::PolicyDescriptor descriptor = MakePolicyDescriptor(
+      login_manager::ACCOUNT_TYPE_USER, domain, cryptohome_id.account_id());
   auto it = policy_.find(GetMemoryStorageKey(descriptor));
   return it != policy_.end() ? it->second : base::EmptyString();
 }
 
 void FakeSessionManagerClient::set_user_policy(
     const cryptohome::AccountIdentifier& cryptohome_id,
+    login_manager::PolicyDomain domain,
     const std::string& policy_blob) {
   DCHECK(policy_storage_ == PolicyStorageType::kInMemory);
-  login_manager::PolicyDescriptor descriptor = MakeChromePolicyDescriptor(
-      login_manager::ACCOUNT_TYPE_USER, cryptohome_id.account_id());
+  login_manager::PolicyDescriptor descriptor = MakePolicyDescriptor(
+      login_manager::ACCOUNT_TYPE_USER, domain, cryptohome_id.account_id());
   policy_[GetMemoryStorageKey(descriptor)] = policy_blob;
 }
 
 const std::string& FakeSessionManagerClient::device_local_account_policy(
     const std::string& account_id) const {
   DCHECK(policy_storage_ == PolicyStorageType::kInMemory);
-  login_manager::PolicyDescriptor descriptor = MakeChromePolicyDescriptor(
-      login_manager::ACCOUNT_TYPE_DEVICE_LOCAL_ACCOUNT, account_id);
+  login_manager::PolicyDescriptor descriptor = MakePolicyDescriptor(
+      login_manager::ACCOUNT_TYPE_DEVICE_LOCAL_ACCOUNT,
+      login_manager::POLICY_DOMAIN_CHROME, account_id);
   auto it = policy_.find(GetMemoryStorageKey(descriptor));
   return it != policy_.end() ? it->second : base::EmptyString();
 }
@@ -840,8 +822,9 @@ void FakeSessionManagerClient::set_device_local_account_policy(
     const std::string& account_id,
     const std::string& policy_blob) {
   DCHECK(policy_storage_ == PolicyStorageType::kInMemory);
-  login_manager::PolicyDescriptor descriptor = MakeChromePolicyDescriptor(
-      login_manager::ACCOUNT_TYPE_DEVICE_LOCAL_ACCOUNT, account_id);
+  login_manager::PolicyDescriptor descriptor = MakePolicyDescriptor(
+      login_manager::ACCOUNT_TYPE_DEVICE_LOCAL_ACCOUNT,
+      login_manager::POLICY_DOMAIN_CHROME, account_id);
   policy_[GetMemoryStorageKey(descriptor)] = policy_blob;
 }
 

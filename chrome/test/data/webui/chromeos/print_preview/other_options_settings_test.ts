@@ -74,8 +74,9 @@ suite('OtherOptionsSettingsTest', function() {
       assertFalse(optionSetting.setFromUi);
       element.checked = false;
       element.dispatchEvent(
-          new CustomEvent('change', {bubbles: true, composed: true}));
-      return eventToPromise('update-checkbox-setting', otherOptionsSection)
+          new CustomEvent('change', {composed: true, bubbles: true}));
+      return eventToPromise<CustomEvent<string>>(
+                 'update-checkbox-setting', otherOptionsSection)
           .then(function(event: CustomEvent<string>) {
             assertEquals(element.id, event.detail);
             assertFalse(optionSetting.value);

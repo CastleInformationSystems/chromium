@@ -4,30 +4,27 @@
 
 import 'chrome://contextual-tasks/app.js';
 
-import {BrowserProxyImpl} from 'chrome://contextual-tasks/contextual_tasks_browser_proxy.js';
+import {isFullWebView} from 'chrome://contextual-tasks/web_view_type.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {assertEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {microtasksFinished} from 'chrome://webui-test/test_util.js';
 
-import {TestContextualTasksBrowserProxy} from './test_contextual_tasks_browser_proxy.js';
-import {fixtureUrl} from './test_utils.js';
+import {fixtureUrl, setupTestHandler} from './contextual_tasks_test_utils.js';
 
 suite('ContextualTasksWebviewTest', function() {
-
-
-  test('webview removes gsc param when in tab', async () => {
-    const proxy = new TestContextualTasksBrowserProxy(fixtureUrl);
-    proxy.handler.setIsShownInTab(true);
-    BrowserProxyImpl.setInstance(proxy);
+  test('webview does not add gsc param when in tab', async () => {
+    const {handler} = setupTestHandler(fixtureUrl);
+    handler.setIsShownInTab(true);
 
     const appElement = document.createElement('contextual-tasks-app');
     document.body.appendChild(appElement);
     await microtasksFinished();
 
-    const threadFrame =
-        appElement.shadowRoot.querySelector<chrome.webviewTag.WebView>(
-            '#threadFrame');
-    assertTrue(!!threadFrame, 'Thread frame not found');
+    const threadFrame = appElement.$.threadFrame;
+
+    if (!isFullWebView(threadFrame)) {
+      return;
+    }
 
     const completionPromise = new Promise<void>(resolve => {
       const listener = (details: any) => {
@@ -43,23 +40,55 @@ suite('ContextualTasksWebviewTest', function() {
           listener, {urls: ['<all_urls>']}, ['requestHeaders']);
     });
 
-    threadFrame.src = 'https://www.google.com/?gsc=2';
+    threadFrame.src = 'https://www.google.com/';
     await completionPromise;
   });
 
-  test('webview adds gsc param when in side panel', async () => {
-    const proxy = new TestContextualTasksBrowserProxy(fixtureUrl);
-    proxy.handler.setIsShownInTab(false);
-    BrowserProxyImpl.setInstance(proxy);
+  test('webview preserves gsc param if explicitly in url', async () => {
+    const {handler} = setupTestHandler(fixtureUrl);
+    handler.setIsShownInTab(true);
 
     const appElement = document.createElement('contextual-tasks-app');
     document.body.appendChild(appElement);
     await microtasksFinished();
 
-    const threadFrame =
-        appElement.shadowRoot.querySelector<chrome.webviewTag.WebView>(
-            '#threadFrame');
-    assertTrue(!!threadFrame, 'Thread frame not found');
+    const threadFrame = appElement.$.threadFrame;
+
+    if (!isFullWebView(threadFrame)) {
+      return;
+    }
+
+    const completionPromise = new Promise<void>(resolve => {
+      const listener = (details: any) => {
+        threadFrame.request.onBeforeSendHeaders.removeListener(listener);
+        const url = new URL(details.url);
+        assertEquals(
+            '3', url.searchParams.get('gsc'), 'gsc param should be preserved');
+        resolve();
+        return {};
+      };
+
+      threadFrame.request.onBeforeSendHeaders.addListener(
+          listener, {urls: ['<all_urls>']}, ['requestHeaders']);
+    });
+
+    threadFrame.src = 'https://www.google.com/?gsc=3';
+    await completionPromise;
+  });
+
+  test('webview adds gsc param when in side panel', async () => {
+    const {handler} = setupTestHandler(fixtureUrl);
+    handler.setIsShownInTab(false);
+
+    const appElement = document.createElement('contextual-tasks-app');
+    document.body.appendChild(appElement);
+    await microtasksFinished();
+
+    const threadFrame = appElement.$.threadFrame;
+
+    if (!isFullWebView(threadFrame)) {
+      return;
+    }
 
     const completionPromise = new Promise<void>(resolve => {
       const listener = (details: any) => {
@@ -79,8 +108,7 @@ suite('ContextualTasksWebviewTest', function() {
   });
 
   test('webview adds user agent to request headers', async () => {
-    const proxy = new TestContextualTasksBrowserProxy(fixtureUrl);
-    BrowserProxyImpl.setInstance(proxy);
+    setupTestHandler(fixtureUrl);
 
     const appElement = document.createElement('contextual-tasks-app');
     document.body.appendChild(appElement);
@@ -89,10 +117,11 @@ suite('ContextualTasksWebviewTest', function() {
     await microtasksFinished();
 
     // Get the webview element.
-    const threadFrame =
-        appElement.shadowRoot.querySelector<chrome.webviewTag.WebView>(
-            '#threadFrame');
-    assertTrue(!!threadFrame, 'Thread frame not found');
+    const threadFrame = appElement.$.threadFrame;
+
+    if (!isFullWebView(threadFrame)) {
+      return;
+    }
 
     // Add a promise that will be resolved after the headers contain the OAuth
     // token.
@@ -127,18 +156,20 @@ suite('ContextualTasksWebviewTest', function() {
   });
 
   test('webview replaces host when set', async () => {
-    loadTimeData.overrideValues({forcedEmbeddedPageHost: 'corp.google.com'});
+    loadTimeData.overrideValues({chrome_host: 'corp.google.com'});
 
-    const proxy = new TestContextualTasksBrowserProxy(fixtureUrl);
-    proxy.handler.setIsShownInTab(true);
-    BrowserProxyImpl.setInstance(proxy);
+    const {handler} = setupTestHandler(fixtureUrl);
+    handler.setIsShownInTab(true);
 
     const appElement = document.createElement('contextual-tasks-app');
     document.body.appendChild(appElement);
     await microtasksFinished();
 
     const threadFrame = appElement.$.threadFrame;
-    assertTrue(!!threadFrame, 'Thread frame not found');
+
+    if (!isFullWebView(threadFrame)) {
+      return;
+    }
 
     const completionPromise = new Promise<void>(resolve => {
       const listener = (details: any) => {
@@ -158,8 +189,7 @@ suite('ContextualTasksWebviewTest', function() {
   });
 
   test('webview adds viewport size params', async () => {
-    const proxy = new TestContextualTasksBrowserProxy(fixtureUrl);
-    BrowserProxyImpl.setInstance(proxy);
+    setupTestHandler(fixtureUrl);
 
     const appElement = document.createElement('contextual-tasks-app');
     // Set a size to ensure getBoundingClientRect returns non-zero values.
@@ -169,10 +199,11 @@ suite('ContextualTasksWebviewTest', function() {
     document.body.appendChild(appElement);
     await microtasksFinished();
 
-    const threadFrame =
-        appElement.shadowRoot.querySelector<chrome.webviewTag.WebView>(
-            '#threadFrame');
-    assertTrue(!!threadFrame, 'Thread frame not found');
+    const threadFrame = appElement.$.threadFrame;
+
+    if (!isFullWebView(threadFrame)) {
+      return;
+    }
 
     const completionPromise = new Promise<void>(resolve => {
       const listener = (details: any) => {

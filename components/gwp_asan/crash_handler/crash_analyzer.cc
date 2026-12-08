@@ -2,22 +2,19 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "components/gwp_asan/crash_handler/crash_analyzer.h"
 
 #include <stddef.h>
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "base/compiler_specific.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/process/process_metrics.h"
@@ -59,7 +56,7 @@ class ReadToPointer : public crashpad::MemorySnapshot::Delegate {
   ReadToPointer(void* ptr) : ptr_(ptr) {}
 
   bool MemorySnapshotDelegateRead(void* data, size_t size) override {
-    memcpy(ptr_, data, size);
+    UNSAFE_TODO(memcpy(ptr_, data, size));
     return true;
   }
 
@@ -391,7 +388,8 @@ bool CrashAnalyzer::AnalyzeLightweightDetectorCrash(
       metadata.dealloc.trace_len) {
     ReadAllocationInfo(metadata.deallocation_stack_trace,
                        /* stack_trace_offset = */ 0, metadata.dealloc,
-                       proto->mutable_deallocation());
+                       proto->mutable_deallocation(),
+                       LightweightDetectorState::kMaxPackedTraceLength);
   }
 
   ReportHistogram(Crash_Allocator_PARTITIONALLOC,
@@ -525,7 +523,8 @@ bool CrashAnalyzer::AnalyzeCrashedAllocator(
   }
 
   if (ret == GetMetadataReturnType::kGwpAsanCrash) {
-    AllocatorState::SlotMetadata& metadata = metadata_arr[metadata_idx];
+    AllocatorState::SlotMetadata& metadata =
+        UNSAFE_TODO(metadata_arr[metadata_idx]);
     AllocatorState::ErrorType error_type =
         valid_state.GetErrorType(exception_addr, metadata.alloc.trace_collected,
                                  metadata.dealloc.trace_collected);
@@ -536,12 +535,14 @@ bool CrashAnalyzer::AnalyzeCrashedAllocator(
     if (metadata.alloc.tid != base::kInvalidThreadId ||
         metadata.alloc.trace_len) {
       ReadAllocationInfo(metadata.stack_trace_pool, 0, metadata.alloc,
-                         proto->mutable_allocation());
+                         proto->mutable_allocation(),
+                         AllocatorState::kMaxPackedTraceLength);
     }
     if (metadata.dealloc.tid != base::kInvalidThreadId ||
         metadata.dealloc.trace_len) {
       ReadAllocationInfo(metadata.stack_trace_pool, metadata.alloc.trace_len,
-                         metadata.dealloc, proto->mutable_deallocation());
+                         metadata.dealloc, proto->mutable_deallocation(),
+                         AllocatorState::kMaxPackedTraceLength);
     }
   }
 
@@ -553,7 +554,8 @@ void CrashAnalyzer::ReadAllocationInfo(
     const uint8_t* stack_trace,
     size_t stack_trace_offset,
     const AllocationInfo& slot_info,
-    gwp_asan::Crash_AllocationInfo* proto_info) {
+    gwp_asan::Crash_AllocationInfo* proto_info,
+    size_t max_trace_length) {
   if (slot_info.tid != base::kInvalidThreadId) {
     // The PlatformThreadId will match the Crashpad tid in terms of the bit
     // values, however it can differ in bitwidth and sign. To make this uniform,
@@ -567,17 +569,17 @@ void CrashAnalyzer::ReadAllocationInfo(
   if (!slot_info.trace_len || !slot_info.trace_collected)
     return;
 
-  if (slot_info.trace_len > AllocatorState::kMaxPackedTraceLength ||
-      stack_trace_offset + slot_info.trace_len >
-          AllocatorState::kMaxPackedTraceLength) {
+  if (slot_info.trace_len > max_trace_length ||
+      stack_trace_offset + slot_info.trace_len > max_trace_length) {
     DLOG(ERROR) << "Stack trace length is corrupted: " << slot_info.trace_len;
     return;
   }
 
-  uintptr_t unpacked_stack_trace[AllocatorState::kMaxPackedTraceLength];
-  size_t unpacked_len =
-      Unpack(stack_trace + stack_trace_offset, slot_info.trace_len,
-             unpacked_stack_trace, AllocatorState::kMaxPackedTraceLength);
+  std::array<uintptr_t, AllocatorState::kMaxPackedTraceLength>
+      unpacked_stack_trace;
+  size_t unpacked_len = Unpack(UNSAFE_TODO(stack_trace + stack_trace_offset),
+                               slot_info.trace_len, unpacked_stack_trace.data(),
+                               unpacked_stack_trace.size());
   if (!unpacked_len) {
     DLOG(ERROR) << "Failed to unpack stack trace.";
     return;
@@ -588,7 +590,7 @@ void CrashAnalyzer::ReadAllocationInfo(
   proto_info->mutable_stack_trace()->Resize(unpacked_len, 0);
   uint64_t* output = proto_info->mutable_stack_trace()->mutable_data();
   for (size_t i = 0; i < unpacked_len; i++)
-    output[i] = unpacked_stack_trace[i];
+    UNSAFE_TODO(output[i]) = UNSAFE_TODO(unpacked_stack_trace[i]);
 }
 
 Crash_Mode CrashAnalyzer::LightweightDetectorModeToGwpAsanMode(

@@ -189,16 +189,14 @@ void PaintController::RecordRegionCaptureData(
 
 void PaintController::RecordTrackedElementData(
     const DisplayItemClient& client,
-    const TrackedElementRect& tracked_element_rect,
-    const gfx::Rect& rect) {
-  DCHECK(!tracked_element_rect.id->is_zero());
+    const gfx::Rect& element_paint_rect,
+    const TrackedElementSubRects& tracked_element_sub_rects) {
   PaintChunk::Id id(client.Id(), DisplayItem::kTrackedElement,
                     current_fragment_);
   CheckNewChunkId(id);
   ValidateNewChunkClient(client);
   if (paint_chunker_.AddTrackedElementDataToCurrentChunk(
-          id, client, tracked_element_rect.id,
-          tracked_element_rect.GetEffectiveBounds(rect))) {
+          id, client, element_paint_rect, tracked_element_sub_rects)) {
     CheckNewChunk();
   }
 }
@@ -208,14 +206,13 @@ void PaintController::RecordScrollHitTestData(
     DisplayItem::Type type,
     const TransformPaintPropertyNode* scroll_translation,
     const gfx::Rect& scroll_hit_test_rect,
-    cc::HitTestOpaqueness hit_test_opaqueness,
-    const gfx::Rect& scrolling_contents_cull_rect) {
+    cc::HitTestOpaqueness hit_test_opaqueness) {
   PaintChunk::Id id(client.Id(), type, current_fragment_);
   CheckNewChunkId(id);
   ValidateNewChunkClient(client);
-  paint_chunker_.CreateScrollHitTestChunk(
-      id, client, scroll_translation, scroll_hit_test_rect, hit_test_opaqueness,
-      scrolling_contents_cull_rect);
+  paint_chunker_.CreateScrollHitTestChunk(id, client, scroll_translation,
+                                          scroll_hit_test_rect,
+                                          hit_test_opaqueness);
   CheckNewChunk();
 }
 
@@ -284,7 +281,7 @@ bool PaintController::UseCachedItemIfPossible(const DisplayItemClient& client,
 
   DisplayItem& new_item =
       new_paint_artifact_->GetDisplayItemList().AppendByMoving(
-          UNSAFE_TODO(CurrentDisplayItemList()[cached_item]));
+          CurrentDisplayItemList()[cached_item]);
   new_item.SetPaintInvalidationReason(PaintInvalidationReason::kNone);
   ProcessNewItem(client, new_item);
 
@@ -330,8 +327,7 @@ const DisplayItem* PaintController::MatchingCachedItemToBeRepainted() const {
   if (last_matching_item_ == kNotFound) {
     return nullptr;
   }
-  const DisplayItem& item =
-      UNSAFE_TODO(CurrentDisplayItemList()[last_matching_item_]);
+  const DisplayItem& item = CurrentDisplayItemList()[last_matching_item_];
   DCHECK(!item.IsTombstone());
   return &item;
 }
@@ -371,7 +367,7 @@ bool PaintController::UseCachedSubsequenceIfPossible(
   wtf_size_t end_item_index =
       CurrentPaintChunks()[markers.end_chunk_index - 1].end_index;
   if (end_item_index > start_item_index &&
-      UNSAFE_TODO(CurrentDisplayItemList()[start_item_index].IsTombstone())) {
+      CurrentDisplayItemList()[start_item_index].IsTombstone()) {
     // The subsequence has already been matched, indicating that the same client
     // created multiple subsequences. If DCHECK_IS_ON(), then we should have
     // encountered the DCHECK at the end of EndSubsequence() during the previous
@@ -499,7 +495,7 @@ void PaintController::CheckNewItem(DisplayItem& display_item) {
                  .ToString(*new_paint_artifact_, /*concise=*/true)
                  .Utf8()
           << ")\n has duplicated id with previous "
-          << UNSAFE_TODO(new_display_item_list[index])
+          << new_display_item_list[index]
                  .AsDebugString(*new_paint_artifact_)
                  .Utf8()
           << " (index=" << index << " in chunk "
@@ -648,7 +644,7 @@ wtf_size_t PaintController::FindItemFromIdIndexMap(
     return kNotFound;
 
   wtf_size_t index = it->value;
-  const DisplayItem& existing_item = UNSAFE_TODO(list[index]);
+  const DisplayItem& existing_item = list[index];
   if (existing_item.IsTombstone())
     return kNotFound;
   DCHECK_EQ(existing_item.GetId(), id);
@@ -670,8 +666,7 @@ wtf_size_t PaintController::FindCachedItem(const DisplayItemClient& client,
     // to update and lookup the index, which is fast. This is the common case
     // that the current list and the new list are in the same order around the
     // new item.
-    const DisplayItem& item =
-        UNSAFE_TODO(CurrentDisplayItemList()[next_item_to_match_]);
+    const DisplayItem& item = CurrentDisplayItemList()[next_item_to_match_];
     // We encounter an item that has already been moved which indicates we
     // can't do sequential matching.
     if (!item.IsTombstone() && id == item.GetId()) {
@@ -699,7 +694,7 @@ wtf_size_t PaintController::FindOutOfOrderCachedItemForward(
     const DisplayItemClient& client,
     const DisplayItem::Id& id) {
   for (auto i = next_item_to_index_; i < CurrentDisplayItemList().size(); ++i) {
-    const DisplayItem& item = UNSAFE_TODO(CurrentDisplayItemList()[i]);
+    const DisplayItem& item = CurrentDisplayItemList()[i];
     if (item.IsTombstone())
       continue;
     if (id == item.GetId()) {
@@ -774,8 +769,8 @@ void PaintController::AppendSubsequenceByMoving(const DisplayItemClient& client,
       current_chunks[end_chunk_index - 1].end_index);
 
   bool skip_cache = IsSkippingCache();
-  for (auto& item : UNSAFE_TODO(new_display_item_list.ItemsInRange(
-           new_item_start_index, new_display_item_list.size()))) {
+  for (auto& item : new_display_item_list.ItemsInRange(
+           new_item_start_index, new_display_item_list.size())) {
     DCHECK(!item.IsTombstone());
     // This item was copied from the cache, so client must already be valid,
     // hence we don't call MarkClientForValidation(client).

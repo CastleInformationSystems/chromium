@@ -5,6 +5,8 @@
 #include "chrome/browser/ash/login/oobe_quick_start/connectivity/connection.h"
 
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "base/base64.h"
 #include "base/command_line.h"
@@ -26,6 +28,7 @@
 #include "chrome/browser/ash/login/oobe_quick_start/connectivity/handshake_helpers.h"
 #include "chrome/browser/ash/login/oobe_quick_start/connectivity/session_context.h"
 #include "chrome/browser/ash/login/oobe_quick_start/connectivity/target_device_connection_broker.h"
+#include "chrome/test/base/testing_browser_process.h"
 #include "chromeos/ash/components/nearby/common/connections_manager/fake_nearby_connection.h"
 #include "chromeos/ash/components/nearby/common/connections_manager/nearby_connection.h"
 #include "chromeos/ash/components/quick_start/fake_quick_start_decoder.h"
@@ -39,14 +42,11 @@
 #include "components/cbor/reader.h"
 #include "components/cbor/values.h"
 #include "content/public/test/browser_task_environment.h"
-#include "fido_authentication_message_helper.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
 namespace ash::quick_start {
-
-using message_helper::BuildEncodedResponseData;
 
 namespace {
 
@@ -64,12 +64,9 @@ const char kPostTransferActionURIValue[] =
 
 const char kChallengeBase64[] = "aQ==";
 
-const std::vector<uint8_t> kTestBytes = {0x00, 0x01, 0x02};
-const std::vector<uint8_t> kExpectedGetInfoRequest = {0x04};
 constexpr base::TimeDelta kShortInterval = base::Milliseconds(20);
 
 const char kNotifySourceOfUpdateMessageKey[] = "forced_update_required";
-constexpr uint8_t kSuccess = 0x00;
 constexpr char kAuthToken[] = "auth_token";
 
 const char kBootstrapStateKey[] = "bootstrapState";
@@ -100,18 +97,18 @@ constexpr std::array<uint8_t, 12> kNonce = {0x60, 0x3e, 0x87, 0x69, 0xa3, 0x55,
 
 constexpr base::TimeDelta kResponseTimeout = base::Seconds(60);
 
-const char kDeviceNameKey[] = "deviceName";
+constexpr char kDeviceNameKey[] = "deviceName";
 // Device name values
-const char kChromebook[] = "Chromebook";
-const char kChromebox[] = "Chromebox";
-const char kChromebase[] = "Chromebase";
+constexpr char kChromebook[] = "Chromebook";
+constexpr char kChromebox[] = "Chromebox";
+constexpr char kChromebase[] = "Chromebase";
 
 struct DeviceNameTestCase {
   chromeos::DeviceType device_type;
-  std::string device_name;
+  std::string_view device_name;
 };
 
-const DeviceNameTestCase kDeviceNameTestCases[] = {
+constexpr DeviceNameTestCase kDeviceNameTestCases[] = {
     {chromeos::DeviceType::kChromebook, kChromebook},
     {chromeos::DeviceType::kChromebox, kChromebox},
     {chromeos::DeviceType::kChromebit, kChromebook},
@@ -229,7 +226,7 @@ class ConnectionTest : public testing::Test {
 
   void EmulateEmptyResponseReceived(QuickStartResponseType response_type) {
     base::test::TestFuture<std::optional<std::vector<uint8_t>>> future;
-    SendBytesAndReadResponse(std::vector<uint8_t>(kTestBytes),
+    SendBytesAndReadResponse(std::vector<uint8_t>(test_bytes_),
                              future.GetCallback(), kResponseTimeout,
                              response_type);
     connection_->OnResponseReceived(future.GetCallback(), response_type,
@@ -378,15 +375,20 @@ class ConnectionTest : public testing::Test {
                                        1);
   }
 
+  const std::vector<uint8_t> test_bytes_ = {0x00, 0x01, 0x02};
+  const std::vector<uint8_t> expected_get_info_request_ = {0x04};
+
   base::test::TaskEnvironment task_environment_{
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
   std::unique_ptr<FakeNearbyConnection> fake_nearby_connection_;
   std::unique_ptr<Connection> connection_;
   AdvertisingId advertising_id_ = AdvertisingId(kAdvertisingId);
-  SessionContext session_context_ = SessionContext(kSessionId,
-                                                   advertising_id_,
-                                                   kSharedSecret,
-                                                   kSecondarySharedSecret);
+  SessionContext session_context_ =
+      SessionContext(TestingBrowserProcess::GetGlobal()->local_state(),
+                     kSessionId,
+                     advertising_id_,
+                     kSharedSecret,
+                     kSecondarySharedSecret);
   bool ran_assertion_response_callback_ = false;
   bool ran_connection_authenticated_callback_ = false;
   base::WeakPtr<TargetDeviceConnectionBroker::AuthenticatedConnection>
@@ -526,7 +528,7 @@ TEST_F(ConnectionTest, RequestAccountInfo) {
   std::string email = "fake_email_value";
   fake_quick_start_decoder_->SetBootstrapConfigurationsResponse(
       expected_instance_id, /*is_supervised_account=*/false, email);
-  fake_nearby_connection_->AppendReadableData(kTestBytes);
+  fake_nearby_connection_->AppendReadableData(test_bytes_);
 
   ASSERT_EQ(future.Get(), email);
 
@@ -559,10 +561,10 @@ TEST_F(ConnectionTest, RequestAccountTransferAssertion) {
   std::optional<std::vector<uint8_t>> get_info_command =
       base::Base64Decode(get_info_message);
   EXPECT_TRUE(get_info_command);
-  EXPECT_EQ(*get_info_command, kExpectedGetInfoRequest);
+  EXPECT_EQ(*get_info_command, expected_get_info_request_);
 
   // Emulate a GetInfo response.
-  fake_nearby_connection_->AppendReadableData(kTestBytes);
+  fake_nearby_connection_->AppendReadableData(test_bytes_);
   TestMessageMetrics(
       /*should_succeed=*/true,
       /*message_type=*/QuickStartMetrics::MessageType::kGetInfo,
@@ -600,11 +602,6 @@ TEST_F(ConnectionTest, RequestAccountTransferAssertion) {
   std::vector<uint8_t> auth_data = {0x02, 0x03, 0x04};
   std::vector<uint8_t> signature = {0x03, 0x04, 0x05};
   std::string email = "testcase@google.com";
-  std::vector<uint8_t> user_id(email.begin(), email.end());
-  // kSuccess
-  uint8_t status = kSuccess;
-  std::vector<uint8_t> data = BuildEncodedResponseData(
-      credential_id, auth_data, signature, user_id, status);
 
   fake_quick_start_decoder_->SetAssertionResponse(
       mojom::FidoAssertionResponse::New(
@@ -613,7 +610,7 @@ TEST_F(ConnectionTest, RequestAccountTransferAssertion) {
           std::string(credential_id.begin(), credential_id.end()),
           /*auth_data=*/auth_data,
           /*signature=*/signature));
-  fake_nearby_connection_->AppendReadableData(data);
+  fake_nearby_connection_->AppendReadableData(test_bytes_);
   EXPECT_FALSE(fake_nearby_connection_->IsClosed());
   TestMessageMetrics(
       /*should_succeed=*/true,
@@ -640,7 +637,7 @@ TEST_F(ConnectionTest, RequestAccountTransferAssertion_UnexpectedMessage) {
       kChallenge_, future.GetCallback());
 
   // Emulate a GetInfo response.
-  fake_nearby_connection_->AppendReadableData(kTestBytes);
+  fake_nearby_connection_->AppendReadableData(test_bytes_);
 
   // Set an unexpected response.
   fake_quick_start_decoder_->SetNotifySourceOfUpdateResponse(
@@ -655,14 +652,13 @@ TEST_F(ConnectionTest, RequestAccountTransferAssertion_UnexpectedMessage) {
   std::vector<uint8_t> auth_data = {0x02, 0x03, 0x04};
   std::vector<uint8_t> signature = {0x03, 0x04, 0x05};
   std::string email = "testcase@google.com";
-  std::vector<uint8_t> user_id(email.begin(), email.end());
   fake_quick_start_decoder_->SetAssertionResponse(
       mojom::FidoAssertionResponse::New(
           /*email=*/email,
           /*credential_id=*/expected_credential_id,
           /*auth_data=*/auth_data,
           /*signature=*/signature));
-  fake_nearby_connection_->AppendReadableData(kTestBytes);
+  fake_nearby_connection_->AppendReadableData(test_bytes_);
 
   std::optional<FidoAssertionInfo> response = future.Get();
   EXPECT_TRUE(response.has_value());
@@ -676,7 +672,7 @@ TEST_F(ConnectionTest, NotifySourceOfUpdate_Success) {
 
   authenticated_connection_->NotifySourceOfUpdate(future.GetCallback());
 
-  fake_nearby_connection_->AppendReadableData(kTestBytes);
+  fake_nearby_connection_->AppendReadableData(test_bytes_);
   std::vector<uint8_t> notify_source_data =
       fake_nearby_connection_->GetWrittenData();
 
@@ -740,7 +736,7 @@ TEST_F(ConnectionTest, NotifySourceOfUpdate_UnexpectedMessage) {
 
   authenticated_connection_->NotifySourceOfUpdate(future.GetCallback());
 
-  fake_nearby_connection_->AppendReadableData(kTestBytes);
+  fake_nearby_connection_->AppendReadableData(test_bytes_);
   EXPECT_FALSE(future.Get());
 }
 
@@ -763,7 +759,7 @@ TEST_F(ConnectionTest, SendBytesAndReadResponse_TimedOut) {
   ASSERT_FALSE(IsResponseTimeoutTimerRunning());
 
   base::test::TestFuture<std::optional<std::vector<uint8_t>>> future;
-  SendBytesAndReadResponse(std::vector<uint8_t>(kTestBytes),
+  SendBytesAndReadResponse(std::vector<uint8_t>(test_bytes_),
                            future.GetCallback(), kResponseTimeout);
 
   EXPECT_TRUE(IsResponseTimeoutTimerRunning());
@@ -778,14 +774,14 @@ TEST_F(ConnectionTest, SendBytesAndReadResponse_SucceedsBeforeTimeout) {
   ASSERT_FALSE(IsResponseTimeoutTimerRunning());
 
   base::test::TestFuture<std::optional<std::vector<uint8_t>>> future;
-  SendBytesAndReadResponse(std::vector<uint8_t>(kTestBytes),
+  SendBytesAndReadResponse(std::vector<uint8_t>(test_bytes_),
                            future.GetCallback(), kResponseTimeout);
 
   EXPECT_TRUE(IsResponseTimeoutTimerRunning());
   EXPECT_EQ(connection_->GetState(), Connection::State::kOpen);
 
   task_environment_.FastForwardBy(kResponseTimeout - kShortInterval);
-  fake_nearby_connection_->AppendReadableData(kTestBytes);
+  fake_nearby_connection_->AppendReadableData(test_bytes_);
   EXPECT_TRUE(future.IsReady());
   EXPECT_EQ(connection_->GetState(), Connection::State::kOpen);
 
@@ -895,9 +891,9 @@ TEST_F(ConnectionTest, TestUserVerificationRequested_ReturnsResult) {
 
   base::test::TestFuture<std::optional<mojom::UserVerificationResponse>> future;
   authenticated_connection_->WaitForUserVerification(future.GetCallback());
-  fake_nearby_connection_->AppendReadableData(kTestBytes);
-  fake_nearby_connection_->AppendReadableData(kTestBytes);
-  fake_nearby_connection_->AppendReadableData(kTestBytes);
+  fake_nearby_connection_->AppendReadableData(test_bytes_);
+  fake_nearby_connection_->AppendReadableData(test_bytes_);
+  fake_nearby_connection_->AppendReadableData(test_bytes_);
 
   ASSERT_TRUE(future.Get().has_value());
   EXPECT_EQ(mojom::UserVerificationResult::kUserVerified, future.Get()->result);
@@ -914,9 +910,9 @@ TEST_F(ConnectionTest,
 
   base::test::TestFuture<std::optional<mojom::UserVerificationResponse>> future;
   authenticated_connection_->WaitForUserVerification(future.GetCallback());
-  fake_nearby_connection_->AppendReadableData(kTestBytes);
-  fake_nearby_connection_->AppendReadableData(kTestBytes);
-  fake_nearby_connection_->AppendReadableData(kTestBytes);
+  fake_nearby_connection_->AppendReadableData(test_bytes_);
+  fake_nearby_connection_->AppendReadableData(test_bytes_);
+  fake_nearby_connection_->AppendReadableData(test_bytes_);
 
   ASSERT_FALSE(future.Get().has_value());
 }
@@ -930,8 +926,8 @@ TEST_F(ConnectionTest,
 
   base::test::TestFuture<std::optional<mojom::UserVerificationResponse>> future;
   authenticated_connection_->WaitForUserVerification(future.GetCallback());
-  fake_nearby_connection_->AppendReadableData(kTestBytes);
-  fake_nearby_connection_->AppendReadableData(kTestBytes);
+  fake_nearby_connection_->AppendReadableData(test_bytes_);
+  fake_nearby_connection_->AppendReadableData(test_bytes_);
 
   ASSERT_FALSE(future.Get().has_value());
 }
@@ -946,7 +942,7 @@ TEST_F(ConnectionTest, TestUserVerificationRequested_UnexpectedMessage) {
 
   base::test::TestFuture<std::optional<mojom::UserVerificationResponse>> future;
   authenticated_connection_->WaitForUserVerification(future.GetCallback());
-  fake_nearby_connection_->AppendReadableData(kTestBytes);
+  fake_nearby_connection_->AppendReadableData(test_bytes_);
 
   ASSERT_FALSE(future.Get().has_value());
 }
@@ -962,7 +958,7 @@ TEST_F(ConnectionTest,
 
   base::test::TestFuture<std::optional<mojom::UserVerificationResponse>> future;
   authenticated_connection_->WaitForUserVerification(future.GetCallback());
-  fake_nearby_connection_->AppendReadableData(kTestBytes);
+  fake_nearby_connection_->AppendReadableData(test_bytes_);
 
   EXPECT_FALSE(future.Get().has_value());
 }
@@ -978,7 +974,7 @@ TEST_F(
 
   base::test::TestFuture<std::optional<mojom::UserVerificationResponse>> future;
   authenticated_connection_->WaitForUserVerification(future.GetCallback());
-  fake_nearby_connection_->AppendReadableData(kTestBytes);
+  fake_nearby_connection_->AppendReadableData(test_bytes_);
 
   EXPECT_FALSE(future.Get().has_value());
 }
@@ -991,10 +987,10 @@ TEST_F(ConnectionTest,
 
   base::test::TestFuture<std::optional<mojom::UserVerificationResponse>> future;
   authenticated_connection_->WaitForUserVerification(future.GetCallback());
-  fake_nearby_connection_->AppendReadableData(kTestBytes);
+  fake_nearby_connection_->AppendReadableData(test_bytes_);
   fake_quick_start_decoder_->SetDecoderError(
       mojom::QuickStartDecoderError::kMessageDoesNotMatchSchema);
-  fake_nearby_connection_->AppendReadableData(kTestBytes);
+  fake_nearby_connection_->AppendReadableData(test_bytes_);
 
   EXPECT_FALSE(future.Get().has_value());
 }
@@ -1103,7 +1099,7 @@ TEST_F(ConnectionTest, NoResponseAfterClose) {
   // callback is not invoked.
 
   base::test::TestFuture<std::optional<std::vector<uint8_t>>> future;
-  SendBytesAndReadResponse(std::vector<uint8_t>(kTestBytes),
+  SendBytesAndReadResponse(std::vector<uint8_t>(test_bytes_),
                            future.GetCallback(), kResponseTimeout);
   EXPECT_EQ(connection_->GetState(), Connection::State::kOpen);
   EXPECT_FALSE(future.IsReady());

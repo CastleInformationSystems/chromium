@@ -20,7 +20,7 @@
 #endif
 
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
-#include "components/safe_browsing/content/common/file_type_policies.h"
+#include "components/safe_browsing/content/common/file_type_policies/file_type_policies.h"
 #endif
 
 namespace {
@@ -41,6 +41,11 @@ std::string GetDangerPromptHistogramName(const std::string& suffix,
                             suffix.c_str());
 }
 #endif  // BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+
+#if BUILDFLAG(IS_ANDROID)
+// File suffix for APKs.
+constexpr base::FilePath::CharType kApkSuffix[] = FILE_PATH_LITERAL(".apk");
+#endif
 
 }  // namespace
 
@@ -98,13 +103,18 @@ void SendSafeBrowsingDownloadReport(
 #endif  // BUILDFLAG(SAFE_BROWSING_DOWNLOAD_PROTECTION)
 
 #if BUILDFLAG(IS_ANDROID)
-bool ShouldShowSafeBrowsingAndroidDownloadWarnings() {
+bool ShouldShowSafeBrowsingAndroidDownloadWarnings(bool enable_for_telemetry) {
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
   return base::FeatureList::IsEnabled(
              safe_browsing::kMaliciousApkDownloadCheck) &&
-         !safe_browsing::kMaliciousApkDownloadCheckTelemetryOnly.Get();
+         (enable_for_telemetry ||
+          !safe_browsing::kMaliciousApkDownloadCheckTelemetryOnly.Get());
 #else
   return false;
 #endif  // BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+}
+
+bool IsApkFile(download::DownloadItem* item) {
+  return item->GetFileNameToReportUser().MatchesExtension(kApkSuffix);
 }
 #endif

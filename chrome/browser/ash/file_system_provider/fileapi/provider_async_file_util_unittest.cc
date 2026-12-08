@@ -29,7 +29,7 @@
 #include "chrome/test/base/testing_profile_manager.h"
 #include "content/public/test/browser_task_environment.h"
 #include "extensions/browser/extension_registry.h"
-#include "storage/browser/blob/shareable_file_reference.h"
+#include "storage/browser/blob/scoped_file.h"
 #include "storage/browser/file_system/async_file_util.h"
 #include "storage/browser/file_system/external_mount_points.h"
 #include "storage/browser/file_system/file_system_context.h"
@@ -45,7 +45,6 @@ namespace {
 
 const char kExtensionId[] = "mbflcebpggnecokmikipoihdbecnjfoj";
 const char kFileSystemId[] = "testing-file-system";
-const ProviderId kProviderId = ProviderId::CreateFromExtensionId(kExtensionId);
 
 // Logs callbacks invocations on the tested operations.
 // TODO(mtomasz): Store and verify more arguments, once the operations return
@@ -89,11 +88,10 @@ class EventLogger {
     read_directory_list_ = std::move(file_list);
   }
 
-  void OnCreateSnapshotFile(
-      base::File::Error error,
-      const base::File::Info& file_info,
-      const base::FilePath& platform_path,
-      scoped_refptr<storage::ShareableFileReference> file_ref) {
+  void OnCreateSnapshotFile(base::File::Error error,
+                            const base::File::Info& file_info,
+                            const base::FilePath& platform_path,
+                            storage::ScopedFile temp_file) {
     result_ = std::make_unique<base::File::Error>(error);
   }
 
@@ -185,10 +183,10 @@ class FileSystemProviderProviderAsyncFileUtilTest : public testing::Test {
     service->RegisterProvider(FakeExtensionProvider::Create(kExtensionId));
 
     const base::File::Error result = service->MountFileSystem(
-        kProviderId, MountOptions(kFileSystemId, "Testing File System"));
+        provider_id_, MountOptions(kFileSystemId, "Testing File System"));
     ASSERT_EQ(base::File::FILE_OK, result);
     const ProvidedFileSystemInfo& file_system_info =
-        service->GetProvidedFileSystem(kProviderId, kFileSystemId)
+        service->GetProvidedFileSystem(provider_id_, kFileSystemId)
             ->GetFileSystemInfo();
     mount_point_name_ = file_system_info.mount_path().BaseName().AsUTF8Unsafe();
 
@@ -208,6 +206,9 @@ class FileSystemProviderProviderAsyncFileUtilTest : public testing::Test {
     return std::make_unique<storage::FileSystemOperationContext>(
         file_system_context_.get());
   }
+
+  const ProviderId provider_id_ =
+      ProviderId::CreateFromExtensionId(kExtensionId);
 
   content::BrowserTaskEnvironment task_environment_;
   base::ScopedTempDir data_dir_;

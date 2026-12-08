@@ -23,6 +23,7 @@
 #include "base/debug/alias.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/memory/stack_allocated.h"
 #include "base/notreached.h"
 #include "cc/base/math_util.h"
 #include "cc/paint/element_id.h"
@@ -61,18 +62,6 @@ class DisplayItemList;
 class PaintOpWriter;
 class PaintOpReader;
 
-class CC_PAINT_EXPORT ThreadsafePath : public SkPath {
- public:
-  explicit ThreadsafePath(const SkPath& path) : SkPath(path) {
-    updateBoundsCache();
-    getGenerationID();
-  }
-  ThreadsafePath() {
-    updateBoundsCache();
-    getGenerationID();
-  }
-};
-
 // See PaintOp::Serialize/Deserialize for comments.  Serialize() of derived
 // types don't write the type/serialized_size header because they don't know how
 // much data they will need to write. PaintOp::Serialize itself must update the
@@ -107,6 +96,7 @@ enum class PaintOpType : uint8_t {
   kDrawSkottie,
   kDrawSlug,
   kDrawTextBlob,
+  kDrawTextSlugs,
   kDrawVertices,
   kNoop,
   kRestore,
@@ -162,35 +152,31 @@ class CC_PAINT_EXPORT PaintOp {
   };
 
   // Subclasses should provide a Serialize() method called from here.
-  // If the op can be serialized to |memory| in no more than |size| bytes,
-  // then return the number of bytes written.  If it won't fit, return 0.
-  // If |flags_to_serialize| is non-null, it overrides any flags within the op.
-  // |current_ctm| is the transform that will affect the op when rasterized.
-  // |original_ctm| is the transform that SetMatrixOps must be made relative to.
-  size_t Serialize(void* memory,
-                   size_t size,
+  // If the op can be serialized to `memory`, then return the number of bytes
+  // written.  If it won't fit, return 0.
+  // If `flags_to_serialize` is non-null, it overrides any flags within the op.
+  // `current_ctm` is the transform that will affect the op when rasterized.
+  // `original_ctm` is the transform that SetMatrixOps must be made relative to.
+  size_t Serialize(base::span<uint8_t> memory,
                    const SerializeOptions& options,
                    const PaintFlags* flags_to_serialize,
                    const SkM44& current_ctm,
                    const SkM44& original_ctm) const;
 
-  // Deserializes a PaintOp of this type from a given buffer |input| of
-  // at most |input_size| bytes.  Returns null on any errors.
-  // The PaintOp is deserialized into the |output| buffer and returned
+  // Deserializes a PaintOp of this type from a given buffer `input`.
+  // Returns null on any errors.
+  // The PaintOp is deserialized into the `output` buffer and returned
   // if valid.  nullptr is returned if the deserialization fails.
-  // |output_size| must be at least ComputeOpAlignedSize<LargestPaintOp>(),
+  // `output` must be at least ComputeOpAlignedSize<LargestPaintOp>() bytes,
   // to fit all ops.  The caller is responsible for destroying these ops.
-  // After reading, it returns the number of bytes read in |read_bytes|.
-  static PaintOp* Deserialize(const volatile void* input,
-                              size_t input_size,
-                              void* output,
-                              size_t output_size,
+  // After reading, it returns the number of bytes read in `read_bytes`.
+  static PaintOp* Deserialize(base::span<const volatile uint8_t> input,
+                              base::span<uint8_t> output,
                               size_t* read_bytes,
                               const DeserializeOptions& options);
-  // Similar to the above, but deserializes into |buffer|.
+  // Similar to the above, but deserializes into `buffer`.
   static PaintOp* DeserializeIntoPaintOpBuffer(
-      const volatile void* input,
-      size_t input_size,
+      base::span<const volatile uint8_t> input,
       PaintOpBuffer* buffer,
       size_t* read_bytes,
       const DeserializeOptions& options);
@@ -213,6 +199,10 @@ class CC_PAINT_EXPORT PaintOp {
   // Returns true if executing this op will require decoding of any lazy
   // generated images.
   static bool OpHasDiscardableImages(const PaintOp& op);
+
+  // Returns true if the op or its flags contain content whose pixel readback is
+  // disallowed.
+  static bool OpHasReadBackDisallowedContent(const PaintOp& op);
 
   // Returns true if the op contains any draw text operations.
   static bool OpHasDrawTextOps(const PaintOp& op);
@@ -241,7 +231,7 @@ class CC_PAINT_EXPORT PaintOp {
   static constexpr bool kHasPaintFlags = false;
 
  protected:
-  explicit PaintOp(PaintOpType type) : type(static_cast<uint8_t>(type)) {}
+  explicit PaintOp(PaintOpType op_type) : type(static_cast<uint8_t>(op_type)) {}
   ~PaintOp() = default;
 
   int CountSlowPaths() const { return 0; }
@@ -249,22 +239,20 @@ class CC_PAINT_EXPORT PaintOp {
 
   bool HasNonAAPaint() const { return false; }
   bool HasDrawTextOps() const { return false; }
-  bool HasSaveLayerOps() const { return false; }
   bool HasSaveLayerAlphaOps() const { return false; }
   // Returns true if effects are present that would break LCD text or be broken
   // by the flags for kSaveLayerAlpha to preserving LCD text.
   bool HasEffectsPreventingLCDTextForSaveLayerAlpha() const { return false; }
 
-  // If `content_color_usage` is not null, the functions should update
-  // `*content_color_usage` to be
-  // max(*content_color_usage, max_content_color_usage_of_this_op).
-  bool HasDiscardableImages(gfx::ContentColorUsage* content_color_usage) const {
-    return false;
-  }
-  bool HasDiscardableImagesFromFlags(
-      gfx::ContentColorUsage* content_color_usage) const {
-    return false;
-  }
+  bool HasDiscardableImages() const { return false; }
+  bool HasDiscardableImagesFromFlags() const { return false; }
+
+  bool HasReadBackDisallowedContentIgnoringFlags() const { return false; }
+  bool HasReadBackDisallowedContentFromFlags() const { return false; }
+
+  void UnionColorVolumeInto(gfx::ContentColorVolume& color_volume) const {}
+  void UnionColorVolumeFromFlagsInto(
+      gfx::ContentColorVolume& color_volume) const {}
 
   // Returns the number of bytes used by this op in referenced sub records
   // and display lists.  This doesn't count other objects like paths or blobs.
@@ -300,8 +288,10 @@ class CC_PAINT_EXPORT PaintOpWithFlags : public PaintOp {
   static constexpr bool kHasPaintFlags = true;
 
   int CountSlowPathsFromFlags() const { return flags.getPathEffect() ? 1 : 0; }
-  bool HasDiscardableImagesFromFlags(
-      gfx::ContentColorUsage* content_color_usage) const;
+  bool HasDiscardableImagesFromFlags() const;
+  bool HasReadBackDisallowedContentFromFlags() const;
+  void UnionColorVolumeFromFlagsInto(
+      gfx::ContentColorVolume& color_volume) const;
 
   void RasterWithFlags(SkCanvas* canvas,
                        const PaintFlags* flags,
@@ -316,9 +306,9 @@ class CC_PAINT_EXPORT PaintOpWithFlags : public PaintOp {
   PaintFlags flags;
 
  protected:
-  PaintOpWithFlags(PaintOpType type, const PaintFlags& flags)
-      : PaintOp(type), flags(flags) {}
-  explicit PaintOpWithFlags(PaintOpType type) : PaintOp(type) {}
+  PaintOpWithFlags(PaintOpType op_type, const PaintFlags& paint_flags)
+      : PaintOp(op_type), flags(paint_flags) {}
+  explicit PaintOpWithFlags(PaintOpType op_type) : PaintOp(op_type) {}
   ~PaintOpWithFlags() = default;
 
   bool HasNonAAPaint() const { return !flags.isAntiAlias(); }
@@ -335,11 +325,14 @@ class CC_PAINT_EXPORT PaintOpWithFlags : public PaintOp {
     using super::CountSlowPathsFromFlags;                      \
     using super::HasNonAAPaint;                                \
     using super::HasDrawTextOps;                               \
-    using super::HasSaveLayerOps;                              \
     using super::HasSaveLayerAlphaOps;                         \
     using super::HasEffectsPreventingLCDTextForSaveLayerAlpha; \
     using super::HasDiscardableImages;                         \
     using super::HasDiscardableImagesFromFlags;                \
+    using super::HasReadBackDisallowedContentIgnoringFlags;    \
+    using super::HasReadBackDisallowedContentFromFlags;        \
+    using super::UnionColorVolumeInto;                         \
+    using super::UnionColorVolumeFromFlagsInto;                \
     using super::AdditionalBytesUsed;                          \
     using super::AdditionalOpCount;                            \
                                                                \
@@ -395,7 +388,7 @@ class CC_PAINT_EXPORT ClipPathOp final : public PaintOpBaseInternal {
   bool HasNonAAPaint() const { return !antialias; }
   HAS_SERIALIZATION_FUNCTIONS();
 
-  ThreadsafePath path;
+  SkPath path;
   SkClipOp op;
   bool antialias;
   UsePaintCache use_cache = UsePaintCache::kDisabled;
@@ -510,8 +503,8 @@ class CC_PAINT_EXPORT DrawDRRectOp final : public PaintOpWithFlagsBaseInternal {
   static constexpr bool kIsDrawOp = true;
   DrawDRRectOp(const SkRRect& outer,
                const SkRRect& inner,
-               const PaintFlags& flags)
-      : PaintOpWithFlagsBaseInternal(kType, flags),
+               const PaintFlags& paint_flags)
+      : PaintOpWithFlagsBaseInternal(kType, paint_flags),
         outer(outer),
         inner(inner) {}
   static void RasterWithFlags(const DrawDRRectOp* op,
@@ -551,7 +544,9 @@ class CC_PAINT_EXPORT DrawImageOp final : public PaintOpWithFlagsBaseInternal {
            std::isfinite(scale_adjustment.height());
   }
   bool EqualsForTesting(const DrawImageOp& other) const;
-  bool HasDiscardableImages(gfx::ContentColorUsage* content_color_usage) const;
+  bool HasDiscardableImages() const;
+  bool HasReadBackDisallowedContentIgnoringFlags() const;
+  void UnionColorVolumeInto(gfx::ContentColorVolume& color_volume) const;
   PaintFlags::FilterQuality GetImageQuality() const;
   bool HasNonAAPaint() const { return false; }
   HAS_SERIALIZATION_FUNCTIONS();
@@ -595,7 +590,9 @@ class CC_PAINT_EXPORT DrawImageRectOp final
            std::isfinite(scale_adjustment.height());
   }
   bool EqualsForTesting(const DrawImageRectOp& other) const;
-  bool HasDiscardableImages(gfx::ContentColorUsage* content_color_usage) const;
+  bool HasDiscardableImages() const;
+  bool HasReadBackDisallowedContentIgnoringFlags() const;
+  void UnionColorVolumeInto(gfx::ContentColorVolume& color_volume) const;
   PaintFlags::FilterQuality GetImageQuality() const;
   HAS_SERIALIZATION_FUNCTIONS();
 
@@ -617,8 +614,8 @@ class CC_PAINT_EXPORT DrawIRectOp final : public PaintOpWithFlagsBaseInternal {
  public:
   static constexpr PaintOpType kType = PaintOpType::kDrawIRect;
   static constexpr bool kIsDrawOp = true;
-  DrawIRectOp(const SkIRect& rect, const PaintFlags& flags)
-      : PaintOpWithFlagsBaseInternal(kType, flags), rect(rect) {}
+  DrawIRectOp(const SkIRect& rect, const PaintFlags& paint_flags)
+      : PaintOpWithFlagsBaseInternal(kType, paint_flags), rect(rect) {}
   static void RasterWithFlags(const DrawIRectOp* op,
                               const PaintFlags* flags,
                               SkCanvas* canvas,
@@ -642,9 +639,9 @@ class CC_PAINT_EXPORT DrawLineOp final : public PaintOpWithFlagsBaseInternal {
              SkScalar y0,
              SkScalar x1,
              SkScalar y1,
-             const PaintFlags& flags,
+             const PaintFlags& paint_flags,
              bool draw_as_path = false)
-      : PaintOpWithFlagsBaseInternal(kType, flags),
+      : PaintOpWithFlagsBaseInternal(kType, paint_flags),
         x0(x0),
         y0(y0),
         x1(x1),
@@ -749,8 +746,8 @@ class CC_PAINT_EXPORT DrawArcOp final : public PaintOpWithFlagsBaseInternal {
   DrawArcOp(const SkRect& oval,
             SkScalar start_angle_degrees,
             SkScalar sweep_angle_degrees,
-            const PaintFlags& flags)
-      : PaintOpWithFlagsBaseInternal(kType, flags),
+            const PaintFlags& paint_flags)
+      : PaintOpWithFlagsBaseInternal(kType, paint_flags),
         oval(oval),
         start_angle_degrees(start_angle_degrees),
         sweep_angle_degrees(sweep_angle_degrees) {}
@@ -780,8 +777,8 @@ class CC_PAINT_EXPORT DrawOvalOp final : public PaintOpWithFlagsBaseInternal {
  public:
   static constexpr PaintOpType kType = PaintOpType::kDrawOval;
   static constexpr bool kIsDrawOp = true;
-  DrawOvalOp(const SkRect& oval, const PaintFlags& flags)
-      : PaintOpWithFlagsBaseInternal(kType, flags), oval(oval) {}
+  DrawOvalOp(const SkRect& oval, const PaintFlags& paint_flags)
+      : PaintOpWithFlagsBaseInternal(kType, paint_flags), oval(oval) {}
   static void RasterWithFlags(const DrawOvalOp* op,
                               const PaintFlags* flags,
                               SkCanvas* canvas,
@@ -801,9 +798,9 @@ class CC_PAINT_EXPORT DrawPathOp final : public PaintOpWithFlagsBaseInternal {
   static constexpr PaintOpType kType = PaintOpType::kDrawPath;
   static constexpr bool kIsDrawOp = true;
   DrawPathOp(const SkPath& path,
-             const PaintFlags& flags,
+             const PaintFlags& paint_flags,
              UsePaintCache use_paint_cache = UsePaintCache::kEnabled)
-      : PaintOpWithFlagsBaseInternal(kType, flags),
+      : PaintOpWithFlagsBaseInternal(kType, paint_flags),
         path(path),
         sk_path_fill_type(path.getFillType()),
         use_cache(use_paint_cache) {}
@@ -816,7 +813,7 @@ class CC_PAINT_EXPORT DrawPathOp final : public PaintOpWithFlagsBaseInternal {
   int CountSlowPaths() const;
   HAS_SERIALIZATION_FUNCTIONS();
 
-  ThreadsafePath path;
+  SkPath path;
 
   // Changing the fill type on an SkPath does not change the
   // generation id. This can lead to caching issues so we explicitly
@@ -842,11 +839,12 @@ class CC_PAINT_EXPORT DrawRecordOp final : public PaintOpBaseInternal {
   bool EqualsForTesting(const DrawRecordOp& other) const;
   size_t AdditionalBytesUsed() const;
   size_t AdditionalOpCount() const;
-  bool HasDiscardableImages(gfx::ContentColorUsage* content_color_usage) const;
+  bool HasDiscardableImages() const;
+  bool HasReadBackDisallowedContentIgnoringFlags() const;
+  void UnionColorVolumeInto(gfx::ContentColorVolume& color_volume) const;
   int CountSlowPaths() const;
   bool HasNonAAPaint() const;
   bool HasDrawTextOps() const;
-  bool HasSaveLayerOps() const;
   bool HasSaveLayerAlphaOps() const;
   bool HasEffectsPreventingLCDTextForSaveLayerAlpha() const;
   HAS_SERIALIZATION_FUNCTIONS();
@@ -868,8 +866,8 @@ class CC_PAINT_EXPORT DrawRectOp final : public PaintOpWithFlagsBaseInternal {
  public:
   static constexpr PaintOpType kType = PaintOpType::kDrawRect;
   static constexpr bool kIsDrawOp = true;
-  DrawRectOp(const SkRect& rect, const PaintFlags& flags)
-      : PaintOpWithFlagsBaseInternal(kType, flags), rect(rect) {}
+  DrawRectOp(const SkRect& rect, const PaintFlags& paint_flags)
+      : PaintOpWithFlagsBaseInternal(kType, paint_flags), rect(rect) {}
   static void RasterWithFlags(const DrawRectOp* op,
                               const PaintFlags* flags,
                               SkCanvas* canvas,
@@ -888,8 +886,8 @@ class CC_PAINT_EXPORT DrawRRectOp final : public PaintOpWithFlagsBaseInternal {
  public:
   static constexpr PaintOpType kType = PaintOpType::kDrawRRect;
   static constexpr bool kIsDrawOp = true;
-  DrawRRectOp(const SkRRect& rrect, const PaintFlags& flags)
-      : PaintOpWithFlagsBaseInternal(kType, flags), rrect(rrect) {}
+  DrawRRectOp(const SkRRect& rrect, const PaintFlags& paint_flags)
+      : PaintOpWithFlagsBaseInternal(kType, paint_flags), rrect(rrect) {}
   static void RasterWithFlags(const DrawRRectOp* op,
                               const PaintFlags* flags,
                               SkCanvas* canvas,
@@ -925,11 +923,12 @@ class CC_PAINT_EXPORT DrawScrollingContentsOp final
   bool EqualsForTesting(const DrawScrollingContentsOp& other) const;
   size_t AdditionalBytesUsed() const;
   size_t AdditionalOpCount() const;
-  bool HasDiscardableImages(gfx::ContentColorUsage* content_color_usage) const;
+  bool HasDiscardableImages() const;
+  bool HasReadBackDisallowedContentIgnoringFlags() const;
+  void UnionColorVolumeInto(gfx::ContentColorVolume& color_volume) const;
   int CountSlowPaths() const;
   bool HasNonAAPaint() const;
   bool HasDrawTextOps() const;
-  bool HasSaveLayerOps() const;
   bool HasSaveLayerAlphaOps() const;
   bool HasEffectsPreventingLCDTextForSaveLayerAlpha() const;
   HAS_SERIALIZATION_FUNCTIONS();
@@ -992,7 +991,9 @@ class CC_PAINT_EXPORT DrawSkottieOp final : public PaintOpBaseInternal {
            t <= 1.f;
   }
   bool EqualsForTesting(const DrawSkottieOp& other) const;
-  bool HasDiscardableImages(gfx::ContentColorUsage* content_color_usage) const;
+  bool HasDiscardableImages() const;
+  bool HasReadBackDisallowedContentIgnoringFlags() const;
+  void UnionColorVolumeInto(gfx::ContentColorVolume& color_volume) const;
   HAS_SERIALIZATION_FUNCTIONS();
 
   scoped_refptr<SkottieWrapper> skottie;
@@ -1024,7 +1025,7 @@ class CC_PAINT_EXPORT DrawSlugOp final : public PaintOpWithFlagsBaseInternal {
  public:
   static constexpr PaintOpType kType = PaintOpType::kDrawSlug;
   static constexpr bool kIsDrawOp = true;
-  DrawSlugOp(sk_sp<sktext::gpu::Slug> slug, const PaintFlags& flags);
+  DrawSlugOp(sk_sp<sktext::gpu::Slug> slug, const PaintFlags& paint_flags);
   ~DrawSlugOp();
   static void SerializeSlugs(
       const sk_sp<sktext::gpu::Slug>& slug,
@@ -1056,12 +1057,12 @@ class CC_PAINT_EXPORT DrawTextBlobOp final
   DrawTextBlobOp(sk_sp<SkTextBlob> blob,
                  SkScalar x,
                  SkScalar y,
-                 const PaintFlags& flags);
+                 const PaintFlags& paint_flags);
   DrawTextBlobOp(sk_sp<SkTextBlob> blob,
                  SkScalar x,
                  SkScalar y,
                  NodeId node_id,
-                 const PaintFlags& flags);
+                 const PaintFlags& paint_flags);
   ~DrawTextBlobOp();
   static void RasterWithFlags(const DrawTextBlobOp* op,
                               const PaintFlags* flags,
@@ -1073,8 +1074,6 @@ class CC_PAINT_EXPORT DrawTextBlobOp final
   HAS_SERIALIZATION_FUNCTIONS();
 
   sk_sp<SkTextBlob> blob;
-  mutable sk_sp<sktext::gpu::Slug> slug;
-  mutable std::vector<sk_sp<sktext::gpu::Slug>> extra_slugs;
   SkScalar x;
   SkScalar y;
   // This field isn't serialized.
@@ -1082,6 +1081,35 @@ class CC_PAINT_EXPORT DrawTextBlobOp final
 
  private:
   DrawTextBlobOp();
+};
+
+class CC_PAINT_EXPORT DrawTextSlugsOp final
+    : public PaintOpWithFlagsBaseInternal {
+  STACK_ALLOCATED();
+
+ public:
+  static constexpr PaintOpType kType = PaintOpType::kDrawTextSlugs;
+  static constexpr bool kIsDrawOp = true;
+  DrawTextSlugsOp() = delete;
+  explicit DrawTextSlugsOp(const DrawTextBlobOp& op);
+  ~DrawTextSlugsOp();
+  static void RasterWithFlags(const DrawTextSlugsOp* op,
+                              const PaintFlags* flags,
+                              SkCanvas* canvas,
+                              const PlaybackParams& params);
+  bool IsValid() const { return flags.IsValid(); }
+  bool HasDrawTextOps() const { return true; }
+  bool EqualsForTesting(const DrawTextSlugsOp& other) const;
+  HAS_SERIALIZATION_FUNCTIONS();
+
+  // These fields copied from the DrawTextBlobOp given to the constructor.
+  sk_sp<SkTextBlob> blob;
+  SkScalar x;
+  SkScalar y;
+  NodeId node_id = kInvalidNodeId;
+  // These fields used only during serialization.
+  mutable sk_sp<sktext::gpu::Slug> slug;
+  mutable std::vector<sk_sp<sktext::gpu::Slug>> extra_slugs;
 };
 
 class CC_PAINT_EXPORT NoopOp final : public PaintOpBaseInternal {
@@ -1141,10 +1169,10 @@ class CC_PAINT_EXPORT SaveOp final : public PaintOpBaseInternal {
 class CC_PAINT_EXPORT SaveLayerOp final : public PaintOpWithFlagsBaseInternal {
  public:
   static constexpr PaintOpType kType = PaintOpType::kSaveLayer;
-  explicit SaveLayerOp(const PaintFlags& flags)
-      : PaintOpWithFlagsBaseInternal(kType, flags), bounds(kUnsetRect) {}
-  SaveLayerOp(const SkRect& bounds, const PaintFlags& flags)
-      : PaintOpWithFlagsBaseInternal(kType, flags), bounds(bounds) {}
+  explicit SaveLayerOp(const PaintFlags& paint_flags)
+      : PaintOpWithFlagsBaseInternal(kType, paint_flags), bounds(kUnsetRect) {}
+  SaveLayerOp(const SkRect& bounds, const PaintFlags& paint_flags)
+      : PaintOpWithFlagsBaseInternal(kType, paint_flags), bounds(bounds) {}
   static void RasterWithFlags(const SaveLayerOp* op,
                               const PaintFlags* flags,
                               SkCanvas* canvas,
@@ -1156,7 +1184,6 @@ class CC_PAINT_EXPORT SaveLayerOp final : public PaintOpWithFlagsBaseInternal {
   // transparent layer) would break LCD text or be broken by the flags for
   // kSaveLayerAlpha to preserve LCD text.
   bool HasEffectsPreventingLCDTextForSaveLayerAlpha() const { return true; }
-  bool HasSaveLayerOps() const { return true; }
   HAS_SERIALIZATION_FUNCTIONS();
 
   SkRect bounds;
@@ -1181,7 +1208,6 @@ class CC_PAINT_EXPORT SaveLayerAlphaOp final : public PaintOpBaseInternal {
                      const PlaybackParams& params);
   bool IsValid() const { return IsValidOrUnsetRect(bounds); }
   bool EqualsForTesting(const SaveLayerAlphaOp& other) const;
-  bool HasSaveLayerOps() const { return true; }
   bool HasSaveLayerAlphaOps() const { return true; }
   HAS_SERIALIZATION_FUNCTIONS();
 
@@ -1199,11 +1225,11 @@ class CC_PAINT_EXPORT SaveLayerFiltersOp final
   static constexpr int kMaxFiltersPerLayer = SkCanvas::kMaxFiltersPerLayer;
   explicit SaveLayerFiltersOp(base::span<const sk_sp<PaintFilter>> filters,
                               const sk_sp<PaintFilter> backdrop_filter,
-                              const PaintFlags& flags);
+                              const PaintFlags& paint_flags);
   explicit SaveLayerFiltersOp(const SkRect& bounds,
                               base::span<const sk_sp<PaintFilter>> filters,
                               const sk_sp<PaintFilter> backdrop_filter,
-                              const PaintFlags& flags);
+                              const PaintFlags& paint_flags);
   ~SaveLayerFiltersOp();
   static void RasterWithFlags(const SaveLayerFiltersOp* op,
                               const PaintFlags* flags,
@@ -1214,7 +1240,7 @@ class CC_PAINT_EXPORT SaveLayerFiltersOp final
            filters.size() <= kMaxFiltersPerLayer;
   }
   bool EqualsForTesting(const SaveLayerFiltersOp& other) const;
-  bool HasSaveLayerOps() const { return true; }
+  bool HasReadBackDisallowedContentIgnoringFlags() const;
   HAS_SERIALIZATION_FUNCTIONS();
 
   SkRect bounds;

@@ -13,12 +13,17 @@
 #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
 #include "third_party/blink/renderer/core/loader/modulescript/module_script_creation_params.h"
 #include "third_party/blink/renderer/core/loader/modulescript/module_script_fetch_request.h"
+#include "third_party/blink/renderer/core/probe/async_task_context.h"
+#include "third_party/blink/renderer/core/probe/core_probes.h"
+#include "third_party/blink/renderer/core/scheduler/task_attribution_util.h"
 #include "third_party/blink/renderer/core/script/modulator.h"
 #include "third_party/blink/renderer/core/script/module_script.h"
+#include "third_party/blink/renderer/core/timing/resource_timing_context.h"
 #include "third_party/blink/renderer/core/workers/worker_global_scope.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/bindings/v8_throw_exception.h"
 #include "third_party/blink/renderer/platform/loader/fetch/fetch_client_settings_object_snapshot.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "v8/include/v8.h"
 
 namespace blink {
@@ -34,7 +39,11 @@ class DynamicImportTreeClient final : public ModuleTreeClient {
       : url_(url),
         modulator_(modulator),
         promise_resolver_(promise_resolver),
-        import_phase_(import_phase) {}
+        import_phase_(import_phase) {
+    async_task_context_.Schedule(
+        ExecutionContext::From(modulator_->GetScriptState()), "DynamicImport",
+        probe::AsyncTaskContext::StackOptions::kScan);
+  }
 
   void Trace(Visitor*) const override;
 
@@ -46,6 +55,7 @@ class DynamicImportTreeClient final : public ModuleTreeClient {
   const Member<Modulator> modulator_;
   const Member<ScriptPromiseResolver<IDLAny>> promise_resolver_;
   const v8::ModuleImportPhase import_phase_;
+  probe::AsyncTaskContext async_task_context_;
 };
 
 // Abstract callback for modules resolution.
@@ -73,9 +83,11 @@ class ModuleResolutionSuccessCallback final : public ModuleResolutionCallback {
  public:
   ModuleResolutionSuccessCallback(
       ScriptPromiseResolver<IDLAny>* promise_resolver,
-      ModuleScript* module_script)
+      ModuleScript* module_script,
+      v8::ModuleImportPhase import_phase)
       : ModuleResolutionCallback(promise_resolver),
-        module_script_(module_script) {}
+        module_script_(module_script),
+        import_phase_(import_phase) {}
 
   void Trace(Visitor* visitor) const final {
     visitor->Trace(module_script_);
@@ -86,11 +98,13 @@ class ModuleResolutionSuccessCallback final : public ModuleResolutionCallback {
   void React(ScriptState* script_state, ScriptValue value) final {
     ScriptState::Scope scope(script_state);
     v8::Local<v8::Module> record = module_script_->V8Module();
-    v8::Local<v8::Value> module_namespace = ModuleRecord::V8Namespace(record);
+    v8::Local<v8::Value> module_namespace =
+        ModuleRecord::V8Namespace(record, import_phase_);
     promise_resolver_->Resolve(module_namespace);
   }
 
   Member<ModuleScript> module_script_;
+  v8::ModuleImportPhase import_phase_;
 };
 
 // Callback for modules with top-level await.
@@ -123,6 +137,8 @@ void DynamicImportTreeClient::NotifyModuleTreeLoadFinished(
   ScriptState* script_state = modulator_->GetScriptState();
   ScriptState::Scope scope(script_state);
   v8::Isolate* isolate = script_state->GetIsolate();
+  probe::AsyncTask async_task(ExecutionContext::From(script_state),
+                              &async_task_context_, "DynamicImportTreeClient");
 
   // <spec step="2">If settings object's ...</spec>
   if (!module_script) {
@@ -158,13 +174,22 @@ void DynamicImportTreeClient::NotifyModuleTreeLoadFinished(
     return;
   }
 
+  // https://github.com/MicrosoftEdge/MSEdgeExplainers/blob/main/ResourceTimingInitiatorInfo/explainer.md
+  std::optional<scheduler::TaskAttributionTracker::TaskScope>
+      task_attribution_resource_timing_scope;
+  if (RuntimeEnabledFeatures::ResourceTimingInitiatorEnabled()) {
+    ResourceTimingContext* resource_timing_context =
+        MakeGarbageCollected<ResourceTimingContext>(module_script->SourceUrl());
+    task_attribution_resource_timing_scope = SetTaskStateVariable(
+        resource_timing_context, ExecutionContext::From(script_state));
+  }
+
   // <spec step="9">Otherwise, set promise to the result of running a module
   // script given result and true.</spec>
   ScriptEvaluationResult result =
-      module_script->RunScriptOnScriptStateAndReturnValue(
-          script_state,
-          ExecuteScriptPolicy::kDoNotExecuteScriptWhenScriptsDisabled,
-          V8ScriptRunner::RethrowErrorsOption::Rethrow(String()));
+      module_script->RunScriptOnScriptStateAndReturnValueWithImportPhase(
+          script_state, V8ScriptRunner::RethrowErrorsOption::Rethrow(String()),
+          import_phase_);
 
   switch (result.GetResultType()) {
     case ScriptEvaluationResult::ResultType::kException:
@@ -186,7 +211,7 @@ void DynamicImportTreeClient::NotifyModuleTreeLoadFinished(
       result.GetPromise(script_state)
           .Then(script_state,
                 MakeGarbageCollected<ModuleResolutionSuccessCallback>(
-                    promise_resolver_, module_script),
+                    promise_resolver_, module_script, import_phase_),
                 MakeGarbageCollected<ModuleResolutionFailureCallback>(
                     promise_resolver_));
       break;

@@ -41,6 +41,7 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/strcat.h"
+#include "base/time/time.h"
 #include "base/trace_event/common/trace_event_common.h"
 #include "base/trace_event/trace_event.h"
 #include "base/trace_event/trace_id_helper.h"
@@ -50,12 +51,20 @@
 #include "services/network/public/mojom/load_timing_info.mojom-blink.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/frame/frame_owner_element_type.h"
+#include "third_party/blink/public/mojom/speculation_rules/speculation_rules.mojom-blink.h"
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/public/platform/task_type.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_value.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_cross_origin_mode.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_navigation_type.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_object_builder.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_preconnect_data.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_preload_data.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_speculation_data.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_speculation_eagerness_value.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_speculation_navigation_data.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_speculation_navigation_type.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/dom_high_res_time_stamp.h"
 #include "third_party/blink/renderer/core/dom/qualified_name.h"
@@ -63,6 +72,7 @@
 #include "third_party/blink/renderer/core/events/input_event.h"
 #include "third_party/blink/renderer/core/events/keyboard_event.h"
 #include "third_party/blink/renderer/core/events/pointer_event.h"
+#include "third_party/blink/renderer/core/events/ui_event.h"
 #include "third_party/blink/renderer/core/frame/dom_window.h"
 #include "third_party/blink/renderer/core/frame/frame.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
@@ -77,9 +87,13 @@
 #include "third_party/blink/renderer/core/page/chrome_client.h"
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/page/page_hidden_state.h"
-#include "third_party/blink/renderer/core/paint/timing/container_timing.h"
 #include "third_party/blink/renderer/core/performance_entry_names.h"
+#include "third_party/blink/renderer/core/speculation_rules/document_speculation_rules.h"
+#include "third_party/blink/renderer/core/speculation_rules/speculation_candidate.h"
 #include "third_party/blink/renderer/core/timing/animation_frame_timing_info.h"
+#include "third_party/blink/renderer/core/timing/cross_origin_mode_converter.h"
+#include "third_party/blink/renderer/core/timing/event_timing.h"
+#include "third_party/blink/renderer/core/timing/global_performance.h"
 #include "third_party/blink/renderer/core/timing/interaction_contentful_paint.h"
 #include "third_party/blink/renderer/core/timing/largest_contentful_paint.h"
 #include "third_party/blink/renderer/core/timing/layout_shift.h"
@@ -88,33 +102,39 @@
 #include "third_party/blink/renderer/core/timing/performance_entry.h"
 #include "third_party/blink/renderer/core/timing/performance_event_timing.h"
 #include "third_party/blink/renderer/core/timing/performance_long_animation_frame_timing.h"
+#include "third_party/blink/renderer/core/timing/performance_mark_conditional.h"
 #include "third_party/blink/renderer/core/timing/performance_navigation_timing.h"
 #include "third_party/blink/renderer/core/timing/performance_observer.h"
 #include "third_party/blink/renderer/core/timing/performance_paint_timing.h"
+#include "third_party/blink/renderer/core/timing/performance_scroll_timing.h"
+#include "third_party/blink/renderer/core/timing/performance_soft_navigation.h"
 #include "third_party/blink/renderer/core/timing/performance_timing.h"
 #include "third_party/blink/renderer/core/timing/performance_timing_for_reporting.h"
 #include "third_party/blink/renderer/core/timing/responsiveness_metrics.h"
 #include "third_party/blink/renderer/core/timing/soft_navigation_context.h"
-#include "third_party/blink/renderer/core/timing/soft_navigation_entry.h"
 #include "third_party/blink/renderer/core/timing/soft_navigation_heuristics.h"
+#include "third_party/blink/renderer/core/timing/timing_utils.h"
 #include "third_party/blink/renderer/core/timing/visibility_state_entry.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_deque.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
 #include "third_party/blink/renderer/platform/heap/forward.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/heap/persistent.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+#include "third_party/blink/renderer/platform/loader/fetch/cross_origin_attribute_value.h"
+#include "third_party/blink/renderer/platform/loader/fetch/resource.h"
+#include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/scheduler/public/thread_scheduler.h"
+#include "third_party/blink/renderer/platform/widget/frame_widget.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
+#include "third_party/blink/renderer/platform/wtf/hash_traits.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
 #include "third_party/perfetto/include/perfetto/tracing/track.h"
 
 namespace blink {
-
-BASE_FEATURE(kEventTimingReportingInStrictOrderOnly,
-             base::FEATURE_ENABLED_BY_DEFAULT);
 
 static constexpr base::TimeDelta kLongTaskObserverThreshold =
     base::Milliseconds(50);
@@ -144,6 +164,8 @@ AtomicString GetFrameOwnerType(HTMLFrameOwnerElement* frame_owner) {
       return html_names::kFrameTag.LocalName();
     case FrameOwnerElementType::kFencedframe:
       return html_names::kFencedframeTag.LocalName();
+    case FrameOwnerElementType::kPersistentwidget:
+      return html_names::kPersistentwidgetTag.LocalName();
   }
   NOTREACHED();
 }
@@ -158,25 +180,26 @@ AtomicString GetFrameSrc(HTMLFrameOwnerElement* frame_owner) {
 }
 
 const AtomicString& SelfKeyword() {
-  DEFINE_STATIC_LOCAL(const AtomicString, kSelfAttribution, ("self"));
+  DEFINE_STATIC_LOCAL(const AtomicString, kSelfAttribution,
+                      (AtomicString::FromLiteral<"self">()));
   return kSelfAttribution;
 }
 
 const AtomicString& SameOriginAncestorKeyword() {
   DEFINE_STATIC_LOCAL(const AtomicString, kSameOriginAncestorAttribution,
-                      ("same-origin-ancestor"));
+                      (AtomicString::FromLiteral<"same-origin-ancestor">()));
   return kSameOriginAncestorAttribution;
 }
 
 const AtomicString& SameOriginDescendantKeyword() {
   DEFINE_STATIC_LOCAL(const AtomicString, kSameOriginDescendantAttribution,
-                      ("same-origin-descendant"));
+                      (AtomicString::FromLiteral<"same-origin-descendant">()));
   return kSameOriginDescendantAttribution;
 }
 
 const AtomicString& SameOriginKeyword() {
   DEFINE_STATIC_LOCAL(const AtomicString, kSameOriginAttribution,
-                      ("same-origin"));
+                      (AtomicString::FromLiteral<"same-origin">()));
   return kSameOriginAttribution;
 }
 
@@ -206,6 +229,33 @@ base::TimeDelta TotalNonOverlappingProcessingDuration(
     }
   }
   return processing_duration;
+}
+
+bool ShouldLogEvent(const Event& event) {
+  return event.type() == event_type_names::kPointerdown ||
+         event.type() == event_type_names::kPointerup ||
+         event.type() == event_type_names::kClick ||
+         event.type() == event_type_names::kKeydown ||
+         event.type() == event_type_names::kMousedown ||
+         event.type() == event_type_names::kMouseup;
+}
+
+void HandleInputDelay(LocalDOMWindow* window,
+                      const Event& event,
+                      base::TimeTicks processing_start) {
+  auto* pointer_event = DynamicTo<PointerEvent>(&event);
+  base::TimeTicks event_timestamp =
+      pointer_event ? pointer_event->OldestPlatformTimeStamp()
+                    : event.PlatformTimeStamp();
+
+  if (ShouldLogEvent(event) && event.isTrusted()) {
+    InteractiveDetector* interactive_detector =
+        InteractiveDetector::From(*window->document());
+    if (interactive_detector) {
+      interactive_detector->HandleForInputDelay(event, event_timestamp,
+                                                processing_start);
+    }
+  }
 }
 
 }  // namespace
@@ -432,7 +482,8 @@ void WindowPerformance::CreateNavigationTimingInstance(
   }
 
   navigation_timing_ = MakeGarbageCollected<PerformanceNavigationTiming>(
-      *DomWindow(), std::move(info), time_origin_, NavigationId());
+      *DomWindow(), std::move(info), time_origin_,
+      NavigationId().web_exposed_id);
 }
 
 void WindowPerformance::OnBodyLoadFinished(int64_t encoded_body_size,
@@ -451,7 +502,6 @@ void WindowPerformance::BuildJSONValue(V8ObjectBuilder& builder) const {
 
 void WindowPerformance::Trace(Visitor* visitor) const {
   visitor->Trace(event_timing_entries_);
-  visitor->Trace(entries_waiting_for_interaction_id_for_issue328902994_);
   visitor->Trace(active_event_timing_entries_);
   visitor->Trace(first_pointer_down_event_timing_);
   visitor->Trace(event_counts_);
@@ -487,14 +537,15 @@ std::pair<AtomicString, DOMWindow*> WindowPerformance::SanitizedAttribution(
   if (has_multiple_contexts) {
     // Unable to attribute, multiple script execution contents were involved.
     DEFINE_STATIC_LOCAL(const AtomicString, kAmbiguousAttribution,
-                        ("multiple-contexts"));
+                        (AtomicString::FromLiteral<"multiple-contexts">()));
     return std::make_pair(kAmbiguousAttribution, nullptr);
   }
 
   LocalDOMWindow* window = DynamicTo<LocalDOMWindow>(task_context);
   if (!window || !window->GetFrame()) {
     // Unable to attribute as no script was involved.
-    DEFINE_STATIC_LOCAL(const AtomicString, kUnknownAttribution, ("unknown"));
+    DEFINE_STATIC_LOCAL(const AtomicString, kUnknownAttribution,
+                        (AtomicString::FromLiteral<"unknown">()));
     return std::make_pair(kUnknownAttribution, nullptr);
   }
 
@@ -521,19 +572,49 @@ std::pair<AtomicString, DOMWindow*> WindowPerformance::SanitizedAttribution(
         last_cross_origin_frame = frame;
       }
     }
-    DEFINE_STATIC_LOCAL(const AtomicString, kCrossOriginDescendantAttribution,
-                        ("cross-origin-descendant"));
+    DEFINE_STATIC_LOCAL(
+        const AtomicString, kCrossOriginDescendantAttribution,
+        (AtomicString::FromLiteral<"cross-origin-descendant">()));
     return std::make_pair(kCrossOriginDescendantAttribution,
                           last_cross_origin_frame->DomWindow());
   }
   if (observer_frame->Tree().IsDescendantOf(culprit_frame)) {
     DEFINE_STATIC_LOCAL(const AtomicString, kCrossOriginAncestorAttribution,
-                        ("cross-origin-ancestor"));
+                        (AtomicString::FromLiteral<"cross-origin-ancestor">()));
     return std::make_pair(kCrossOriginAncestorAttribution, nullptr);
   }
-  DEFINE_STATIC_LOCAL(const AtomicString, kCrossOriginAttribution,
-                      ("cross-origin-unreachable"));
+  DEFINE_STATIC_LOCAL(
+      const AtomicString, kCrossOriginAttribution,
+      (AtomicString::FromLiteral<"cross-origin-unreachable">()));
   return std::make_pair(kCrossOriginAttribution, nullptr);
+}
+
+void WindowPerformance::markConditional(ScriptState* script_state,
+                                        const AtomicString& mark_name) {
+  LocalDOMWindow* window = LocalDOMWindow::From(script_state);
+  if (!window || !window->GetFrame() ||
+      !window->GetFrame()->GetWidgetForLocalRoot()) {
+    return;
+  }
+
+  base::TimeTicks start_time = base::TimeTicks::Now();
+  window->GetFrame()->GetWidgetForLocalRoot()->MarkConditional(
+      mark_name, start_time, window);
+}
+
+void WindowPerformance::measureConditional(ScriptState* script_state,
+                                           const AtomicString& measure_name,
+                                           const AtomicString& start_mark,
+                                           const AtomicString& end_mark) {
+  LocalDOMWindow* window = LocalDOMWindow::From(script_state);
+  if (!window || !window->GetFrame() ||
+      !window->GetFrame()->GetWidgetForLocalRoot()) {
+    return;
+  }
+
+  base::TimeTicks end_time = base::TimeTicks::Now();
+  window->GetFrame()->GetWidgetForLocalRoot()->MeasureConditional(
+      measure_name, start_mark, end_mark, end_time, window);
 }
 
 void WindowPerformance::ReportLongTask(base::TimeTicks start_time,
@@ -548,6 +629,8 @@ void WindowPerformance::ReportLongTask(base::TimeTicks start_time,
           task_context, has_multiple_contexts, DomWindow()->GetFrame());
   DOMWindow* culprit_dom_window = attribution.second;
   if (!culprit_dom_window || !culprit_dom_window->GetFrame() ||
+      !CanAccessOrigin(DomWindow()->GetFrame(),
+                       culprit_dom_window->GetFrame()) ||
       !culprit_dom_window->GetFrame()->DeprecatedLocalOwner()) {
     AddLongTaskTiming(start_time, end_time, attribution.first,
                       performance_entry_names::kWindow, g_empty_atom,
@@ -563,12 +646,12 @@ void WindowPerformance::ReportLongTask(base::TimeTicks start_time,
 }
 
 PerformanceEventTiming* WindowPerformance::EventTimingProcessingStart(
-    const Event& event,
-    base::TimeTicks processing_start,
-    EventTarget* hit_test_target) {
+    const Event& event) {
   CHECK(DomWindow());
   CHECK(DomWindow()->GetFrame());
-  CHECK(!processing_start.is_null());
+  base::TimeTicks processing_start = base::TimeTicks::Now();
+
+  HandleInputDelay(DomWindow(), event, processing_start);
 
   const AtomicString& event_type = event.type();
 
@@ -583,10 +666,11 @@ PerformanceEventTiming* WindowPerformance::EventTimingProcessingStart(
   PerformanceEventTiming::EventTimingReportingInfo reporting_info{
       .frame_index = current_frame_index_,
       .enqueued_to_main_thread_time =
-          responsiveness_metrics_->CurrentInteractionEventQueuedTimestamp(),
+          EventQueuedTimestampScope::CurrentQueuedTimestamp(),
       .processing_start_time = processing_start,
       .is_processing_fully_nested_in_another_event =
           !active_event_timing_entries_.empty(),
+      .is_main_frame = DomWindow()->GetFrame()->IsMainFrame(),
   };
 
   if (pointer_event) {
@@ -605,6 +689,25 @@ PerformanceEventTiming* WindowPerformance::EventTimingProcessingStart(
     if (key_event) {
       reporting_info.key_code = key_event->keyCode();
     }
+  }
+
+  if (reporting_info.creation_time > processing_start) {
+    // TODO(crbug.com/503294875): Creation time can be in the future relative to
+    // processing start due to clock skew, faulty hardware timestamps, or bad
+    // test mocks. We cannot adjust creation_time to fake the expected invariant
+    // because it must match event.timeStamp exactly.
+    UseCounter::Count(GetExecutionContext(),
+                      WebFeature::kEventTimingCreationTimeInFuture);
+  }
+
+  if (reporting_info.enqueued_to_main_thread_time.is_null() ||
+      reporting_info.enqueued_to_main_thread_time <
+          reporting_info.creation_time) {
+    // TODO(crbug.com/503340988): Enqueued time can be missing or earlier than
+    // creation time due to synthetic events that skip normal input dispatch,
+    // clock skew, or bad test mocks. We can fallback to processing_start since
+    // this is only used for tracing/histograms.
+    reporting_info.enqueued_to_main_thread_time = processing_start;
   }
 
   // Set prevent_counting_as_interaction to true for all the event entries when
@@ -627,8 +730,8 @@ PerformanceEventTiming* WindowPerformance::EventTimingProcessingStart(
   // `target` can be non-null but detached from DOM and GC-ed before observer
   // fires.
   PerformanceEventTiming* entry = PerformanceEventTiming::Create(
-      event_type, reporting_info, event.cancelable(), hit_test_target,
-      DomWindow(), NavigationId());
+      event_type, reporting_info, event.cancelable(), DomWindow(),
+      NavigationId().web_exposed_id);
   active_event_timing_entries_.push_back(entry);
   event_timing_entries_.push_back(entry);
   current_event_ = &event;
@@ -638,13 +741,11 @@ PerformanceEventTiming* WindowPerformance::EventTimingProcessingStart(
   return entry;
 }
 
-void WindowPerformance::EventTimingProcessingEnd(
-    PerformanceEventTiming* entry,
-    const Event& event,
-    base::TimeTicks processing_end) {
+void WindowPerformance::EventTimingProcessingEnd(PerformanceEventTiming* entry,
+                                                 const Event& event) {
   // DomWindow()->GetFrame() may no longer be available, do not CHECK for it.
   current_event_ = nullptr;
-  CHECK(!processing_end.is_null());
+  base::TimeTicks processing_end = base::TimeTicks::Now();
 
   CHECK(entry);
   CHECK(!active_event_timing_entries_.empty());
@@ -682,11 +783,19 @@ void WindowPerformance::EventTimingProcessingEnd(
 #endif  // BUILDFLAG(IS_MAC)
   }
 
-  if (event.RawTarget()) {
+  if (event.target()) {
     // `event->target()` is assigned as part of EventDispatch, and will be unset
     // whenever we skip dispatch. (See: crbug.com/1367329).
     // Note: target may be dom detached, and even GC-ed, before Observer fires.
-    entry->SetTarget(event.RawTarget());
+    entry->SetTarget(event.target());
+  }
+
+  if (RuntimeEnabledFeatures::EventTimingTargetSelectorEnabled()) {
+    if (event.IsUIEvent() && event.HasEventPath()) {
+      entry->SetTargetSelector(EventPathToSelector(event.GetEventPath()));
+    } else {
+      entry->SetTargetSelector(EventTargetToString(event.target()));
+    }
   }
 
   // A context menu can prevent next paint.
@@ -783,9 +892,7 @@ void WindowPerformance::OnPresentationPromiseResolved(
   bool is_presentation_for_expected_source =
       !expected_frame_source_id || !actual_frame_source_id ||
       expected_frame_source_id == actual_frame_source_id;
-  if (base::FeatureList::IsEnabled(
-          ::features::kInternalBeginFrameSourceOnManyDidNotProduceFrame) ||
-      base::FeatureList::IsEnabled(::features::kManualBeginFrame)) {
+  if (base::FeatureList::IsEnabled(::features::kManualBeginFrame)) {
     // Switch to cc BeginFrameSource will generate kNotRestartable(0) begin
     // frame and submit compositor frame with kManualSourceId.
     if ((expected_frame_source_id >> 32) == 0 ||
@@ -922,23 +1029,20 @@ void WindowPerformance::ReportAllPendingEventTimingsOnPageHidden() {
 void WindowPerformance::TryFlushEventTimingQueue() {
   if (!DomWindow() || !DomWindow()->GetFrame()) {
     event_timing_entries_.clear();
-    entries_waiting_for_interaction_id_for_issue328902994_.clear();
     return;
   }
   CHECK(DomWindow()->document());
   InteractiveDetector* interactive_detector =
       InteractiveDetector::From(*(DomWindow()->document()));
 
-  ReportEntriesWaitingForInteractionIdForIssue328902994();
-
   bool tracing_enabled = TRACE_EVENT_CATEGORY_ENABLED("latency");
-  const auto parent_track =
-      perfetto::NamedTrack::ThreadScoped("EventTimingsByAnimationFrame", this);
 
   while (!event_timing_entries_.empty()) {
     auto all_entries = base::span(event_timing_entries_);
     uint64_t frame_index =
         all_entries[0]->GetEventTimingReportingInfo()->frame_index;
+    perfetto::NamedTrack parent_track("EventTimingsByAnimationFrame",
+                                      frame_index);
 
     const auto end_of_frame_it =
         std::ranges::find_if_not(all_entries, [frame_index](const auto& entry) {
@@ -949,13 +1053,8 @@ void WindowPerformance::TryFlushEventTimingQueue() {
         std::distance(all_entries.begin(), end_of_frame_it)));
 
     // Unless ALL events in this range are ready to be reported, break out.
-    // If we're not reporting in strict order, we only need to check if each
-    // event has an end time, even if its waiting for an interactionId.
-    bool strict_order =
-        base::FeatureList::IsEnabled(kEventTimingReportingInStrictOrderOnly);
-    if (!std::ranges::all_of(frame_entries, [strict_order](const auto& entry) {
-          return strict_order ? entry->IsReadyForReporting()
-                              : entry->IsReadyForReportingForIssue328902994();
+    if (!std::ranges::all_of(frame_entries, [](const auto& entry) {
+          return entry->IsReadyForReporting();
         })) {
       break;
     }
@@ -988,7 +1087,7 @@ void WindowPerformance::TryFlushEventTimingQueue() {
       TRACE_EVENT_BEGIN("latency", "EventsInAnimationFrame", parent_track,
                         first_event_processing_start, flowid);
 
-      TRACE_EVENT_INSTANT("latency", "EventCreation", parent_track,
+      TRACE_EVENT_INSTANT("latency", "FirstEventCreation", parent_track,
                           first_event_creation_time, flowid);
     }
 
@@ -996,11 +1095,24 @@ void WindowPerformance::TryFlushEventTimingQueue() {
     bool had_interaction_in_animation_frame = false;
     bool had_key_interaction = false;
     bool had_click_tap_interaction = false;
+    // Map to keep track of the primary event for each unique creation time.
+    HeapHashMap<int64_t, Member<PerformanceEventTiming>,
+                IntWithZeroKeyHashTraits<int64_t>>
+        primary_entries;
     for (const auto& entry : frame_entries) {
-      FlushEventTiming(interactive_detector, entry);
-      if (auto interaction_id = entry->GetInteractionIdInfo();
-          interaction_id &&
-          interaction_id->id != PerformanceTimelineEntryIdInfo::kNoId) {
+      int64_t creation_time_us = entry->GetEventTimingReportingInfo()
+                                     ->creation_time.since_origin()
+                                     .InMicroseconds();
+      // insert() keeps the existing entry when the key is present, so the
+      // first entry for a given creation time stays the primary one.
+      auto add_result = primary_entries.insert(creation_time_us, entry);
+      PerformanceEventTiming* primary_entry =
+          add_result.stored_value->value.Get();
+
+      FlushEventTiming(interactive_detector, entry, primary_entry);
+
+      if (entry->GetInteractionIdInfo() !=
+          PerformanceTimelineEntryIdInfo::kNone) {
         had_interaction_in_animation_frame = true;
         if (entry->GetEventTimingReportingInfo()->key_code.has_value()) {
           had_key_interaction = true;
@@ -1110,13 +1222,15 @@ void WindowPerformance::TryFlushEventTimingQueue() {
     }
 
     // Remove reported EventData objects.
-    event_timing_entries_.EraseAt(0, frame_entries.size());
+    event_timing_entries_.EraseAt(
+        0, base::checked_cast<wtf_size_t>(frame_entries.size()));
   }
 }
 
 void WindowPerformance::FlushEventTiming(
     InteractiveDetector* interactive_detector,
-    Member<PerformanceEventTiming> entry) {
+    Member<PerformanceEventTiming> entry,
+    PerformanceEventTiming* primary_entry) {
   CHECK(entry);
 
   // Some events (like `navigate` or `popstate`) are gated on a feature flag.
@@ -1126,11 +1240,7 @@ void WindowPerformance::FlushEventTiming(
     return;
   }
 
-  if (base::FeatureList::IsEnabled(kEventTimingReportingInStrictOrderOnly)) {
-    CHECK(entry->IsReadyForReporting());
-  } else {
-    CHECK(entry->IsReadyForReportingForIssue328902994());
-  }
+  CHECK(entry->IsReadyForReporting());
 
   auto* timings = entry->GetEventTimingReportingInfo();
   base::TimeTicks event_creation_time = timings->creation_time;
@@ -1174,29 +1284,16 @@ void WindowPerformance::FlushEventTiming(
 
   TryReportAsFirstInputTiming(entry);
 
-  // TODO(crbug.com/328902994): There are two paths to get here: with or without
-  // interactionID enforcement on this entry.  Either path has already reported
-  // it to tracing and certain UMA, but now we have to check again if we are
-  // fully ready for reporting.  If we aren't, move the event to a separate
-  // queue.  This previously would have been done in |responsiveness_metrics.cc|
-  // but now happens here.  This previously would have emitted each event as
-  // they are assigned an interactionid, but now just iterates the list and
-  // flushes it as it resolves.  We always try flushing events in all paths that
-  // might update interactionid (processing_start) so we will always immediately
-  // check and flush as interactionids are assigned.
-  if (entry->IsReadyForReporting()) {
-    responsiveness_metrics_->ReportToMetrics(entry);
-    ReportEventTimingToPerformanceTimeline(entry);
-  } else {
-    entries_waiting_for_interaction_id_for_issue328902994_.push_back(entry);
-  }
+  responsiveness_metrics_->ReportToMetrics(entry);
+  ReportEventTimingToPerformanceTimeline(entry, primary_entry);
 }
 
 // TODO(crbug.com/328902994): Delay creating the PerformanceEventTiming entry
 // until this method is called, rather than creating it at processingstart, by
 // using some sort of EventTimingRecord similar to Paint Timing Detectors.
 void WindowPerformance::ReportEventTimingToPerformanceTimeline(
-    PerformanceEventTiming* entry) {
+    PerformanceEventTiming* entry,
+    PerformanceEventTiming* primary_entry) {
   CHECK(DomWindow());
   // We may not have a Frame any more, e.g. during unload or detachment.
   // But if we can still report to performance timeline, still try to flush
@@ -1209,7 +1306,7 @@ void WindowPerformance::ReportEventTimingToPerformanceTimeline(
     NotifyObserversOfEntry(*entry);
   }
 
-  // TODO(npm): is 104 a reasonable buffering threshold or should it be
+  // TODO: is 104 a reasonable buffering threshold or should it be
   // relaxed?
   if (entry->duration() >= PerformanceObserver::kDefaultDurationThreshold) {
     AddToEventTimingBuffer(*entry);
@@ -1218,24 +1315,28 @@ void WindowPerformance::ReportEventTimingToPerformanceTimeline(
   bool latency_tracing_enabled = TRACE_EVENT_CATEGORY_ENABLED("latency");
   bool devtools_tracing_enabled =
       TRACE_EVENT_CATEGORY_ENABLED("devtools.timeline");
-  const auto parent_track =
-      perfetto::NamedTrack::ThreadScoped("EventTimingsByAnimationFrame", this);
 
   if (latency_tracing_enabled || devtools_tracing_enabled) {
     auto* entryInfo = entry->GetEventTimingReportingInfo();
-    auto flow_id = perfetto::Flow::FromPointer(entry);
+    perfetto::NamedTrack parent_track("EventTimingsByAnimationFrame",
+                                      entryInfo->frame_index);
+    auto flow_id = perfetto::Flow::FromPointer(primary_entry);
 
-    TRACE_EVENT_INSTANT("latency", "EventCreation", parent_track,
-                        entryInfo->creation_time, flow_id);
-    auto enqueued_to_main_thread_time = entryInfo->enqueued_to_main_thread_time;
-    if (!enqueued_to_main_thread_time.is_null()) {
-      TRACE_EVENT_INSTANT("latency", "EventEnqueuedToMainThread", parent_track,
-                          enqueued_to_main_thread_time, flow_id);
-    } else {
-      // TODO(crbug.com/422215352): Add a Histogram to report the event name
-      // when `enqueued_to_main_thread_time` is null.  All events should have
-      // this timestamp set-- but we're not observing some forms of event
-      // dispatch for which we support EventTiming.  This might be due to IME.
+    if (entry == primary_entry) {
+      TRACE_EVENT_INSTANT("latency", "EventCreation", parent_track,
+                          entryInfo->creation_time, flow_id);
+      auto enqueued_to_main_thread_time =
+          entryInfo->enqueued_to_main_thread_time;
+      if (!enqueued_to_main_thread_time.is_null()) {
+        TRACE_EVENT_INSTANT("latency", "EventEnqueuedToMainThread",
+                            parent_track, enqueued_to_main_thread_time,
+                            flow_id);
+      } else {
+        // TODO(crbug.com/422215352): Add a Histogram to report the event name
+        // when `enqueued_to_main_thread_time` is null.  All events should have
+        // this timestamp set-- but we're not observing some forms of event
+        // dispatch for which we support EventTiming.  This might be due to IME.
+      }
     }
 
     TRACE_EVENT_BEGIN(
@@ -1252,14 +1353,19 @@ void WindowPerformance::ReportEventTimingToPerformanceTimeline(
         });
     TRACE_EVENT_END("latency", parent_track, entryInfo->processing_end_time);
 
-    TRACE_EVENT_INSTANT("latency", "EventEndTime", parent_track,
-                        entry->GetEndTime(), flow_id);
+    if (entry == primary_entry) {
+      TRACE_EVENT_INSTANT("latency", "EventEndTime", parent_track,
+                          entry->GetEndTime(), flow_id);
 
-    // Add EventTimingMeasurementComplete trace event to report when Event
-    // Timing was measured and reported to the Performance Timeline. This helps
-    // track the delay between frame presentation and timeline reporting.
-    TRACE_EVENT_INSTANT("latency", "EventTimingMeasurementComplete",
-                        parent_track, base::TimeTicks::Now(), flow_id);
+      // Add EventTimingMeasurementComplete trace event to report when Event
+      // Timing was measured and reported to the Performance Timeline. This
+      // helps track the delay between frame presentation and timeline
+      // reporting.
+      TRACE_EVENT_INSTANT(
+          "latency", "EventTimingMeasurementComplete", parent_track,
+          base::TimeTicks::Now(),
+          perfetto::TerminatingFlow::FromPointer(primary_entry));
+    }
 
     // TODO(sullivan): Remove these events when DevTools migrates to the above
     // perfetto events.
@@ -1296,39 +1402,13 @@ void WindowPerformance::ApplyContextMenuFallbackToPendingEvents(
       });
 }
 
-void WindowPerformance::SetHasContainerTimingChanges() {
-  DCHECK(IsContainerTimingEnabled());
-
-  has_container_timing_changes_ = true;
-  NotifyObserversOfContainerTiming();
-}
-
-void WindowPerformance::PopulateContainerTimingEntries() {
-  if (!has_container_timing_changes_) {
-    return;
-  }
-
-  DCHECK(IsContainerTimingEnabled());
-
-  LocalDOMWindow* window = DomWindow();
-  if (!window) {
-    return;
-  }
-
-  ContainerTiming& container_timing = ContainerTiming::From(*window);
-
-  container_timing.EmitPerformanceEntries();
-
-  has_container_timing_changes_ = false;
-}
-
 void WindowPerformance::QueueLongAnimationFrameTiming(
     AnimationFrameTimingInfo* info,
     std::optional<DOMPaintTimingInfo> paint_timing_info) {
   if (auto* window = DomWindow()) {
     AddLongAnimationFrameEntry(PerformanceLongAnimationFrameTiming::Create(
         info, time_origin_, cross_origin_isolated_capability_, window,
-        paint_timing_info, NavigationId()));
+        paint_timing_info, NavigationId().web_exposed_id));
   }
 }
 
@@ -1346,38 +1426,22 @@ void WindowPerformance::AddFirstContentfulPaintTiming(
 
 void WindowPerformance::AddLongAnimationFrameEntry(PerformanceEntry* entry) {
   if (!IsLongAnimationFrameBufferFull()) {
-    InsertEntryIntoSortedBuffer(long_animation_frame_buffer_, *entry,
-                                kRecordSwaps);
+    InsertEntryIntoSortedBuffer(long_animation_frame_buffer_, *entry);
   }
 
   NotifyObserversOfEntry(*entry);
 }
 
-void WindowPerformance::AddElementTiming(
-    const AtomicString& name,
-    const String& url,
-    const gfx::RectF& rect,
-    const DOMPaintTimingInfo& paint_timing_info,
-    base::TimeTicks load_time,
-    const AtomicString& identifier,
-    const gfx::Size& intrinsic_size,
-    const AtomicString& id,
-    Element* element) {
+void WindowPerformance::AddElementTiming(PerformanceElementTiming* entry) {
   if (!DomWindow()) {
     return;
   }
 
-  DOMHighResTimeStamp coarsened_load_time =
-      MonotonicTimeToDOMHighResTimeStamp(load_time);
-
-  PerformanceElementTiming* entry = PerformanceElementTiming::Create(
-      name, url, rect, paint_timing_info.presentation_time, coarsened_load_time,
-      identifier, intrinsic_size.width(), intrinsic_size.height(), id, element,
-      DomWindow(), NavigationId());
   TRACE_EVENT2("loading", "PerformanceElementTiming", "data",
                entry->ToTracedValue(), "frame",
                GetFrameIdForTracing(DomWindow()->GetFrame()));
-  entry->SetPaintTimingInfo(paint_timing_info);
+  UseCounter::Count(GetExecutionContext(),
+                    WebFeature::kElementTimingEntryEmitted);
   if (HasObserverFor(PerformanceEntry::kElement)) {
     NotifyObserversOfEntry(*entry);
   }
@@ -1400,13 +1464,16 @@ void WindowPerformance::AddContainerTiming(
   }
 
   PerformanceContainerTiming* entry = PerformanceContainerTiming::Create(
-      AtomicString("container-paints"), paint_timing_info.presentation_time,
-      rect, size, root_element, identifier, last_painted_element,
-      first_paint_timing_info.presentation_time, DomWindow(), NavigationId());
+      g_empty_atom, paint_timing_info.presentation_time, rect, size,
+      root_element, identifier, last_painted_element,
+      first_paint_timing_info.presentation_time, DomWindow(),
+      NavigationId().web_exposed_id);
   TRACE_EVENT2("loading", "PerformanceContainerTiming", "data",
                entry->ToTracedValue(), "frame",
                GetFrameIdForTracing(DomWindow()->GetFrame()));
   entry->SetPaintTimingInfo(paint_timing_info);
+  UseCounter::Count(GetExecutionContext(),
+                    WebFeature::kContainerTimingEntryEmitted);
   if (HasObserverFor(PerformanceEntry::kContainer)) {
     NotifyObserversOfContainerEntry(*entry);
   }
@@ -1415,84 +1482,88 @@ void WindowPerformance::AddContainerTiming(
   }
 }
 
-void WindowPerformance::
-    ReportEntriesWaitingForInteractionIdForIssue328902994() {
-  if (base::FeatureList::IsEnabled(kEventTimingReportingInStrictOrderOnly)) {
-    CHECK(entries_waiting_for_interaction_id_for_issue328902994_.empty());
+namespace {
+
+// Performance Scroll Timing API: map a compositor scroll input type to the
+// `scrollSource` string defined by the API. Only touchscreen and wheel scrolls
+// emit entries; other input types return a null AtomicString and the caller
+// must skip emission.
+AtomicString ScrollInputTypeToScrollSource(ui::ScrollInputType input_type) {
+  switch (input_type) {
+    case ui::ScrollInputType::kTouchscreen:
+      return AtomicString("touch");
+    case ui::ScrollInputType::kWheel:
+      return AtomicString("wheel");
+    case ui::ScrollInputType::kAutoscroll:
+    case ui::ScrollInputType::kScrollbar:
+      return g_null_atom;
+  }
+}
+
+}  // namespace
+
+void WindowPerformance::AddScrollTiming(base::TimeTicks start_time,
+                                        base::TimeTicks end_time,
+                                        ui::ScrollInputType input_type,
+                                        Node* target) {
+  CHECK(RuntimeEnabledFeatures::ScrollPerformanceTimingEnabled(
+      GetExecutionContext()));
+  if (!DomWindow()) {
     return;
   }
-  EraseIf(entries_waiting_for_interaction_id_for_issue328902994_,
-          [&](const auto& entry) {
-            if (entry->IsReadyForReporting()) {
-              responsiveness_metrics_->ReportToMetrics(entry);
-              ReportEventTimingToPerformanceTimeline(entry);
-              return true;
-            }
-            return false;
-          });
+
+  const AtomicString scroll_source = ScrollInputTypeToScrollSource(input_type);
+  if (scroll_source.IsNull()) {
+    return;
+  }
+
+  const DOMHighResTimeStamp start_dom_time =
+      MonotonicTimeToDOMHighResTimeStamp(start_time);
+  CHECK(!start_time.is_null());
+  CHECK(!end_time.is_null());
+  CHECK_GE(end_time, start_time);
+  // Subtract clamped timestamps so duration inherits the Performance Timeline
+  // time resolution.
+  const DOMHighResTimeStamp duration =
+      MonotonicTimeToDOMHighResTimeStamp(end_time) - start_dom_time;
+
+  // Apply the documented exposure filter at write time. PerformanceScrollTiming
+  // also defends in its `target()` getter, but filtering here keeps the stored
+  // entry consistent with the intended design.
+  Node* exposable_target =
+      Performance::CanExposeNode(target, DomWindow()) ? target : nullptr;
+
+  PerformanceScrollTiming* entry =
+      MakeGarbageCollected<PerformanceScrollTiming>(
+          start_dom_time, duration, /*first_frame_time=*/0.0,
+          /*delta_x=*/0, /*delta_y=*/0, scroll_source,
+          /*frames_expected=*/0u, /*frames_produced=*/0u,
+          /*checkerboard_time=*/0.0, exposable_target, DomWindow(),
+          NavigationId().web_exposed_id);
+
+  if (HasObserverFor(PerformanceEntry::kScroll)) {
+    NotifyObserversOfEntry(*entry);
+  }
+  AddToScrollTimingBuffer(*entry);
 }
 
 void WindowPerformance::TryReportAsFirstInputTiming(
     PerformanceEventTiming* event_timing_entry) {
   CHECK(event_timing_entry);
+  CHECK(event_timing_entry->HasInteractionId());
 
   // If we have already emitted, bail out.
   if (first_input_timing_) {
     return;
   }
-
-  PerformanceEventTiming* new_first_input_entry = nullptr;
-
-  if (base::FeatureList::IsEnabled(kEventTimingReportingInStrictOrderOnly)) {
-    CHECK(event_timing_entry->HasKnownInteractionID());
-    // NEW: Now with 98% less complexity!
-    if (event_timing_entry->interactionId() != 0) {
-      new_first_input_entry =
-          PerformanceEventTiming::CreateFirstInputTiming(event_timing_entry);
-    }
-  } else {
-    CHECK(event_timing_entry->IsReadyForReportingForIssue328902994());
-
-    // TODO(crbug.com/487091601): Sequential pointer interactions are not
-    // guaranteed to have the same pointerid in multi-touch use cases.  Thus, a
-    // pending pointerdown may not match a pointerup or pointercancel signal.
-    // This little state machine tries not to overwrite or emit the very first
-    // pointerdown until it can or has to-- but may drop the "second" input to
-    // do so.  If the first pending pointerdown ends up cancelled, this can lead
-    // to inaccurate FID reporting-- which has always been true for mouse and
-    // keydown already.
-    // This will all be fixed with crbug.com/331806288!
-    // Update: Fixed, above, with |kEventTimingReportingInStrictOrderOnly|.
-    if (first_pointer_down_event_timing_) {
-      if (event_timing_entry->name() == event_type_names::kPointercancel) {
-        first_pointer_down_event_timing_ = nullptr;
-        return;
-      }
-
-      if (event_timing_entry->name() == event_type_names::kPointerup &&
-          first_pointer_down_event_timing_->HasKnownInteractionID()) {
-        new_first_input_entry = PerformanceEventTiming::CreateFirstInputTiming(
-            first_pointer_down_event_timing_);
-      }
-    } else {
-      if (event_timing_entry->name() == event_type_names::kPointerdown) {
-        first_pointer_down_event_timing_ = event_timing_entry;
-        return;
-      }
-
-      if (event_timing_entry->name() == event_type_names::kClick ||
-          event_timing_entry->name() == event_type_names::kKeydown) {
-        new_first_input_entry =
-            PerformanceEventTiming::CreateFirstInputTiming(event_timing_entry);
-      }
-    }
-  }
-
-  if (!new_first_input_entry) {
+  if (!event_timing_entry->IsInteraction()) {
     return;
   }
 
+  PerformanceEventTiming* new_first_input_entry =
+      PerformanceEventTiming::CreateFirstInputTiming(event_timing_entry);
   CHECK_EQ("first-input", new_first_input_entry->entryType());
+
   if (HasObserverFor(PerformanceEntry::kFirstInput)) {
     UseCounter::Count(GetExecutionContext(),
                       WebFeature::kEventTimingExplicitlyRequested);
@@ -1516,7 +1587,7 @@ void WindowPerformance::AddVisibilityStateEntry(bool is_visible,
   VisibilityStateEntry* entry = MakeGarbageCollected<VisibilityStateEntry>(
       PageHiddenStateString(!is_visible),
       MonotonicTimeToDOMHighResTimeStamp(timestamp), DomWindow(),
-      NavigationId());
+      NavigationId().web_exposed_id);
 
   if (HasObserverFor(PerformanceEntry::kVisibilityState)) {
     NotifyObserversOfEntry(*entry);
@@ -1527,28 +1598,28 @@ void WindowPerformance::AddVisibilityStateEntry(bool is_visible,
   }
 }
 
-void WindowPerformance::AddSoftNavigationEntry(
-    const AtomicString& name,
+PerformanceSoftNavigation* WindowPerformance::AddSoftNavigation(
     base::TimeTicks timestamp,
     const DOMPaintTimingInfo& paint_timing_info,
-    uint32_t navigation_id,
-    V8NavigationType::Enum navigation_type,
-    uint64_t interaction_id,
-    InteractionContentfulPaint* largest_interaction_contentful_paint) {
-  CHECK(RuntimeEnabledFeatures::SoftNavigationHeuristicsEnabled(
-      GetExecutionContext()));
-  SoftNavigationEntry* entry = MakeGarbageCollected<SoftNavigationEntry>(
-      name, MonotonicTimeToDOMHighResTimeStamp(timestamp), paint_timing_info,
-      DomWindow(), navigation_id, navigation_type, interaction_id,
-      largest_interaction_contentful_paint);
+    SoftNavigationContext* context) {
+  PerformanceSoftNavigation* entry =
+      MakeGarbageCollected<PerformanceSoftNavigation>(
+          MonotonicTimeToDOMHighResTimeStamp(timestamp), paint_timing_info,
+          context);
+
+  UseCounter::Count(GetExecutionContext(),
+                    WebFeature::kSoftNavigationEntryEmitted);
 
   if (HasObserverFor(PerformanceEntry::kSoftNavigation)) {
     UseCounter::Count(GetExecutionContext(),
                       WebFeature::kSoftNavigationHeuristics);
+    UseCounter::Count(GetExecutionContext(),
+                      WebFeature::kSoftNavigationObserved);
     NotifyObserversOfEntry(*entry);
   }
 
   AddSoftNavigationToPerformanceTimeline(entry);
+  return entry;
 }
 
 void WindowPerformance::PageVisibilityChanged() {
@@ -1562,6 +1633,9 @@ void WindowPerformance::PageVisibilityChangedWithTimestamp(
   if (!GetPage()->IsPageVisible()) {
     last_hidden_timestamp_ = visibility_change_timestamp;
     FlushEventTimingsOnPageHidden();
+    // Also flush any buffered performance entries immediately when the page
+    // becomes hidden, to ensure they are not lost if the page is discarded.
+    FlushPerformanceEntries();
   }
   AddVisibilityStateEntry(GetPage()->IsPageVisible(),
                           visibility_change_timestamp);
@@ -1578,24 +1652,130 @@ EventCounts* WindowPerformance::eventCounts() {
   return event_counts_.Get();
 }
 
+namespace {
+
+V8SpeculationNavigationType::Enum ToV8SpeculationNavigationType(
+    mojom::blink::SpeculationAction action) {
+  switch (action) {
+    case mojom::blink::SpeculationAction::kPrefetch:
+      return V8SpeculationNavigationType::Enum::kPrefetch;
+    case mojom::blink::SpeculationAction::kPrerender:
+      return V8SpeculationNavigationType::Enum::kPrerender;
+    case mojom::blink::SpeculationAction::kPrerenderUntilScript:
+      return V8SpeculationNavigationType::Enum::kPrerenderUntilScript;
+  }
+}
+
+V8SpeculationEagernessValue::Enum ToV8SpeculationEagernessValue(
+    mojom::blink::SpeculationEagerness eagerness) {
+  switch (eagerness) {
+    case mojom::blink::SpeculationEagerness::kConservative:
+      return V8SpeculationEagernessValue::Enum::kConservative;
+    case mojom::blink::SpeculationEagerness::kModerate:
+      return V8SpeculationEagernessValue::Enum::kModerate;
+    case mojom::blink::SpeculationEagerness::kImmediate:
+      return V8SpeculationEagernessValue::Enum::kImmediate;
+    case mojom::blink::SpeculationEagerness::kEager:
+      return V8SpeculationEagernessValue::Enum::kEager;
+  }
+}
+
+// The returned dictionaries are converted to plain JS objects, so the result
+// can be serialized (e.g. with JSON.stringify() or structuredClone()). All of
+// their members are required, so they're always present, even when empty or
+// null.
+SpeculationData* CreateSpeculationData(
+    HeapVector<Member<PreloadData>> preloads,
+    HeapVector<Member<PreconnectData>> preconnects,
+    HeapVector<Member<SpeculationNavigationData>> navigations,
+    const KURL& navigation_destination_url) {
+  auto* data = SpeculationData::Create();
+  data->setPreloads(std::move(preloads));
+  data->setPreconnects(std::move(preconnects));
+  data->setNavigations(std::move(navigations));
+  // A null KURL has a null string, which is exposed as `null`.
+  data->setNavigationDestinationURL(navigation_destination_url.GetString());
+  return data;
+}
+
+}  // namespace
+
+SpeculationData* WindowPerformance::getSpeculations() {
+  LocalDOMWindow* window = DomWindow();
+  if (!window || !window->document()) {
+    return CreateSpeculationData({}, {}, {}, KURL());
+  }
+
+  Document* document = window->document();
+
+  // Collect preloads.
+  HeapVector<Member<PreloadData>> preloads;
+  HeapVector<Member<PreconnectData>> preconnects;
+  if (document->Fetcher()) {
+    const auto& preload_records = document->Fetcher()->GetPreloadRecords();
+    for (const auto& [url, info] : preload_records) {
+      auto* preload = PreloadData::Create();
+      preload->setUrl(url.GetString());
+      preload->setAs(info.as);
+      preload->setCrossorigin(ToV8CrossOriginMode(info.crossorigin));
+      preload->setEarlyhint(info.early_hints);
+      std::optional<DOMHighResTimeStamp> used;
+      if (info.used_time.has_value()) {
+        used = MonotonicTimeToDOMHighResTimeStamp(info.used_time.value());
+      }
+      preload->setUsed(used);
+      preloads.push_back(preload);
+    }
+
+    // Collect preconnects.
+    const auto& preconnect_records =
+        document->Fetcher()->GetPreconnectRecords();
+    for (const auto& [key, info] : preconnect_records) {
+      auto* preconnect = PreconnectData::Create();
+      preconnect->setOrigin(info.origin);
+      preconnect->setCrossorigin(ToV8CrossOriginMode(info.crossorigin));
+      preconnect->setEarlyhint(info.early_hints);
+      preconnects.push_back(preconnect);
+    }
+  }
+
+  // Collect navigational speculations (prefetches and prerenders).
+  HeapVector<Member<SpeculationNavigationData>> navigations;
+  if (DocumentSpeculationRules* spec_rules =
+          DocumentSpeculationRules::FromIfExists(*document)) {
+    // The renderer knows exactly which candidates were activated (immediate
+    // ones plus those enacted by the pointerdown/hover/viewport heuristics),
+    // so report that enacted set instead of every proposed candidate.
+    const auto& candidates = spec_rules->activated_candidates();
+    for (const SpeculationCandidate* candidate : candidates) {
+      std::optional<Vector<String>> tags;
+      // When no tag is specified, the candidate has tags=[""]
+      // (a single null atom as default). Treat this as no tags.
+      const auto& candidate_tags = candidate->tags();
+      if (!(candidate_tags.size() == 1 && candidate_tags[0].empty())) {
+        tags = candidate_tags;
+      }
+      auto* navigation = SpeculationNavigationData::Create();
+      navigation->setType(ToV8SpeculationNavigationType(candidate->action()));
+      navigation->setUrl(candidate->url().GetString());
+      navigation->setTags(std::move(tags));
+      navigation->setEagerness(
+          ToV8SpeculationEagernessValue(candidate->eagerness()));
+      navigations.push_back(navigation);
+    }
+  }
+
+  return CreateSpeculationData(std::move(preloads), std::move(preconnects),
+                               std::move(navigations),
+                               navigation_destination_url_);
+}
+
 uint64_t WindowPerformance::interactionCount() const {
   return responsiveness_metrics_->GetInteractionCount();
 }
 
 void WindowPerformance::OnLargestContentfulPaintUpdated(
-    const DOMPaintTimingInfo& paint_timing_info,
-    uint64_t paint_size,
-    base::TimeTicks load_time,
-    const AtomicString& id,
-    const String& url,
-    Element* element) {
-  auto* entry = MakeGarbageCollected<LargestContentfulPaint>(
-      /*start_time=*/paint_timing_info.presentation_time,
-      /*render_time=*/paint_timing_info.presentation_time, paint_size,
-      MonotonicTimeToDOMHighResTimeStamp(load_time), id, url, element,
-      DomWindow(), NavigationId());
-  entry->SetPaintTimingInfo(paint_timing_info);
-
+    LargestContentfulPaint* entry) {
   if (HasObserverFor(PerformanceEntry::kLargestContentfulPaint)) {
     NotifyObserversOfEntry(*entry);
   }
@@ -1604,6 +1784,7 @@ void WindowPerformance::OnLargestContentfulPaintUpdated(
     window->document()->OnLargestContentfulPaintUpdated();
   }
 
+  Element* element = entry->element();
   if (HTMLImageElement* image_element = DynamicTo<HTMLImageElement>(element)) {
     image_element->SetIsLCPElement();
     if (image_element->HasLazyLoadingAttribute()) {
@@ -1615,8 +1796,8 @@ void WindowPerformance::OnLargestContentfulPaintUpdated(
     if (LocalFrame* local_frame = element->GetDocument().GetFrame()) {
       if (LCPCriticalPathPredictor* lcpp = local_frame->GetLCPP()) {
         std::optional<KURL> maybe_url = std::nullopt;
-        if (!url.empty()) {
-          maybe_url = KURL(url);
+        if (!entry->url().empty()) {
+          maybe_url = KURL(entry->url());
         }
         lcpp->OnLargestContentfulPaintUpdated(*element, maybe_url);
       }
@@ -1626,9 +1807,11 @@ void WindowPerformance::OnLargestContentfulPaintUpdated(
 
 void WindowPerformance::OnInteractionContentfulPaintUpdated(
     InteractionContentfulPaint* entry) {
-  CHECK(RuntimeEnabledFeatures::SoftNavigationHeuristicsEnabled(
-      GetExecutionContext()));
+  UseCounter::Count(GetExecutionContext(),
+                    WebFeature::kInteractionContentfulPaintEntryEmitted);
   if (HasObserverFor(PerformanceEntry::kInteractionContentfulPaint)) {
+    UseCounter::Count(GetExecutionContext(),
+                      WebFeature::kInteractionContentfulPaintObserved);
     NotifyObserversOfEntry(*entry);
   }
   AddInteractionContentfulPaint(entry);
@@ -1680,6 +1863,19 @@ void WindowPerformance::IterateEventTimingsByAnimationFrame(
       callback(entry);
     }
   }
+}
+
+void WindowPerformance::ClearForWindowReuse() {
+  // While `WindowPerformance` is per-`LocalDOMWindow`, metrics data is
+  // typically per-`Document`. Some data (e.g. first paint, first contentful
+  // paint, first input timestamp) can be captured and cached on the initially
+  // empty document, so we need to clear it if clearing that document so it
+  // doesn't leak to the new document.
+  // TODO(crbug.com/580495627): Evaluate encapsulating per-Document state on
+  // Performance / WindowPerformance so it cannot leak across LocalDOMWindow
+  // reuse.
+  Performance::ClearForWindowReuse();
+  timing_for_reporting_ = nullptr;
 }
 
 }  // namespace blink

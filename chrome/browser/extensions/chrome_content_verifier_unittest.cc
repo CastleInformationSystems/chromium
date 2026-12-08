@@ -14,9 +14,13 @@
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/test/base/testing_profile.h"
+#include "chrome/test/base/testing_profile_manager.h"
 #include "extensions/browser/content_verifier/test_utils.h"
 #include "extensions/browser/extension_system.h"
+#include "extensions/browser/management_policy.h"
 #include "extensions/buildflags/buildflags.h"
+#include "extensions/common/extension_builder.h"
+#include "extensions/common/extension_urls.h"
 #include "extensions/common/file_util.h"
 #include "extensions/common/switches.h"
 
@@ -56,7 +60,8 @@ class ChromeContentVerifierTest : public ExtensionServiceTestWithInstall {
     // Note: we need a separate TestingProfile (other than our base class)
     // because we need it to build |content_verifier_| below in
     // InitContentVerifier().
-    testing_profile_ = TestingProfile::Builder().Build();
+    testing_profile_ =
+        testing_profile_manager()->CreateTestingProfile("content_verifier");
 
     // Set up content verification.
     base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
@@ -68,6 +73,15 @@ class ChromeContentVerifierTest : public ExtensionServiceTestWithInstall {
   void TearDown() override {
     if (content_verifier_ != nullptr) {
       content_verifier_->Shutdown();
+      content_verifier_.reset();
+    }
+    if (testing_profile_) {
+      // Clear the raw_ptr before deleting the profile so it does not dangle.
+      testing_profile_ = nullptr;
+      // Explicitly delete the extra testing profile created in SetUp() before
+      // the base class tears down to ensure proper cleanup order and avoid
+      // multi-profile teardown races.
+      testing_profile_manager()->DeleteTestingProfile("content_verifier");
     }
     ExtensionServiceTestWithInstall::TearDown();
   }
@@ -135,7 +149,7 @@ class ChromeContentVerifierTest : public ExtensionServiceTestWithInstall {
   raw_ptr<ChromeContentVerifierDelegate> delegate_raw_ = nullptr;
 
   scoped_refptr<ContentVerifier> content_verifier_ = nullptr;
-  std::unique_ptr<TestingProfile> testing_profile_;
+  raw_ptr<TestingProfile> testing_profile_ = nullptr;
 };
 
 // Tests that an extension with mixed case resources specified in manifest.json
@@ -212,6 +226,34 @@ TEST_F(ChromeContentVerifierTest, VerifyFailedOnLoad) {
 
   // Expect a hash mismatch for tampered d.js file.
   EXPECT_TRUE(verifier_observer.did_hash_mismatch());
+}
+
+// Built-in component extensions should not undergo content verification even
+// though ManagementPolicy::ShouldRepairIfCorrupted() returns true for them and
+// even if their manifest specifies the webstore update URL.
+TEST_F(ChromeContentVerifierTest, ComponentExtensionsAreNotVerified) {
+  // Initialize the extension service on `profile()` so that
+  // StandardManagementPolicyProvider is registered on ManagementPolicy.
+  InitializeEmptyExtensionService();
+  ChromeContentVerifierDelegate delegate(profile());
+
+  scoped_refptr<const Extension> component_ext =
+      ExtensionBuilder("Component Extension")
+          .SetLocation(mojom::ManifestLocation::kComponent)
+          .SetManifestKey("update_url",
+                          extension_urls::GetWebstoreUpdateUrl().spec())
+          .Build();
+
+  // Component extensions cannot be disabled by users, so MustRemainEnabled()
+  // (and therefore ShouldRepairIfCorrupted()) returns true for them.
+  ASSERT_TRUE(
+      ExtensionSystem::Get(profile())->management_policy()->MustRemainEnabled(
+          component_ext.get(), nullptr));
+
+  // Despite MustRemainEnabled() being true, GetVerifierSourceType() should
+  // return NONE because built-in component extensions do not need verification.
+  EXPECT_EQ(ContentVerifierDelegate::VerifierSourceType::NONE,
+            delegate.GetVerifierSourceType(*component_ext));
 }
 
 #if BUILDFLAG(PLATFORM_CFM)

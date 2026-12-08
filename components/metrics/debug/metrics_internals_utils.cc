@@ -4,15 +4,19 @@
 
 #include "components/metrics/debug/metrics_internals_utils.h"
 
+#include <inttypes.h>
+
 #include <string>
 #include <string_view>
 
 #include "base/base64.h"
 #include "base/i18n/time_formatting.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/stringprintf.h"
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "components/metrics/metrics_pref_names.h"
+#include "components/ukm/ukm_service.h"
 #include "components/variations/client_filterable_state.h"
 #include "components/variations/proto/study.pb.h"
 #include "components/variations/seed_reader_writer.h"
@@ -49,16 +53,14 @@ std::string PlatformToString(variations::Study::Platform platform) {
       return "ChromeOS";
     case variations::Study::PLATFORM_ANDROID:
       return "Android";
+    case variations::Study::PLATFORM_ANDROID_DESKTOP:
+      return "Android Desktop";
     case variations::Study::PLATFORM_IOS:
       return "iOS";
     case variations::Study::PLATFORM_ANDROID_WEBVIEW:
       return "WebView";
     case variations::Study::PLATFORM_FUCHSIA:
       return "Fuchsia";
-    case variations::Study::PLATFORM_ANDROID_WEBLAYER:
-      return "WebLayer";
-    case variations::Study::PLATFORM_CHROMEOS_LACROS:
-      return "ChromeOS Lacros";
   }
   NOTREACHED();
 }
@@ -183,6 +185,33 @@ base::ListValue GetUmaSummary(MetricsService* metrics_service) {
   return list;
 }
 
+base::ListValue GetUkmSummary(ukm::UkmService* ukm_service) {
+  base::ListValue list;
+  if (!ukm_service) {
+    return list;
+  }
+  list.Append(CreateKeyValueDict(
+      "Client ID", base::NumberToString(ukm_service->client_id())));
+  list.Append(CreateKeyValueDict(
+      "Session ID", base::NumberToString(ukm_service->session_id())));
+  list.Append(CreateKeyValueDict(
+      "Recording Enabled", BoolToString(ukm_service->recording_enabled())));
+  list.Append(CreateKeyValueDict(
+      "Reporting Enabled",
+      BoolToString(ukm_service->reporting_service()->reporting_active())));
+  list.Append(CreateKeyValueDict(
+      "MSBB Consent", BoolToString(ukm_service->recording_enabled(ukm::MSBB))));
+  list.Append(CreateKeyValueDict(
+      "Extensions Consent",
+      BoolToString(ukm_service->recording_enabled(ukm::EXTENSIONS))));
+  list.Append(CreateKeyValueDict(
+      "Apps Consent", BoolToString(ukm_service->recording_enabled(ukm::APPS))));
+  list.Append(
+      CreateKeyValueDict("Event Sampling Configured",
+                         BoolToString(ukm_service->IsSamplingConfigured())));
+  return list;
+}
+
 base::ListValue GetVariationsSummary(
     metrics_services_manager::MetricsServicesManager* metrics_service_manager) {
   base::ListValue list;
@@ -203,6 +232,8 @@ base::ListValue GetVariationsSummary(
                                  BoolToString(state->is_low_end_device)));
   list.Append(CreateKeyValueDict("Country (Session Consistency)",
                                  state->session_consistency_country));
+  list.Append(CreateKeyValueDict("Administrative area (Session Consistency)",
+                                 state->session_consistency_geolevel1));
   list.Append(CreateKeyValueDict("Country (Permanent Consistency)",
                                  state->permanent_consistency_country));
   list.Append(CreateKeyValueDict("Locale", state->locale));

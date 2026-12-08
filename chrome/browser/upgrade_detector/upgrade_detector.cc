@@ -23,8 +23,8 @@
 #include "base/values.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_otr_state.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/upgrade_detector/version_history_client.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/pref_names.h"
@@ -87,7 +87,7 @@ base::Time ComputeRelaunchWindowStartForDay(
     // The adjusted time could still fail `Time::FromLocalExploded`. This
     // happens on ARM devices in ChromeOS. Once it happens, it could be sticky
     // and creates a crash loop. Return the unadjusted time in this case.
-    // See http://crbug/1307913
+    // See http://crbug.com/40828727
     if (!base::Time::FromLocalExploded(window_start_exploded, &window_start)) {
       LOG(ERROR) << "FromLocalExploded failed with time=" << time
                  << ", now=" << base::Time::Now()
@@ -198,7 +198,7 @@ UpgradeDetector::UpgradeDetector(const base::Clock* clock,
 UpgradeDetector::~UpgradeDetector() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   // Ensure that Shutdown() was called.
-  DCHECK(pref_change_registrar_.IsEmpty());
+  CHECK(pref_change_registrar_.IsEmpty(), base::NotFatalUntil::M163);
 }
 
 void UpgradeDetector::MonitorPrefChanges(const std::string& pref) {
@@ -244,7 +244,7 @@ bool UpgradeDetector::IsRelaunchNotificationPolicyEnabled() {
 // static
 base::Time UpgradeDetector::AdjustDeadline(base::Time deadline,
                                            const RelaunchWindow& window) {
-  DCHECK(window.IsValid());
+  CHECK(window.IsValid(), base::NotFatalUntil::M163);
   const base::TimeDelta duration = window.duration;
 
   // Window duration greater than equal to 24 hours means window covers the
@@ -315,12 +315,12 @@ UpgradeDetector::GetRelaunchWindowPolicyValue() {
     return std::nullopt;
 
   const auto* preference = local_state->FindPreference(prefs::kRelaunchWindow);
-  DCHECK(preference);
+  CHECK(preference, base::NotFatalUntil::M163);
   if (preference->IsDefaultValue())
     return std::nullopt;
 
   const base::Value* policy_value = preference->GetValue();
-  DCHECK(policy_value->is_dict());
+  CHECK(policy_value->is_dict(), base::NotFatalUntil::M163);
 
   const base::ListValue* entries = policy_value->GetDict().FindList("entries");
   if (!entries || entries->empty()) {
@@ -482,7 +482,8 @@ void UpgradeDetector::CheckIdle() {
   // Don't proceed while an off-the-record or Guest window is open. The timer
   // will still keep firing, so this function will get a chance to re-evaluate
   // this.
-  if (IsOffTheRecordSessionActive() || chrome::GetGuestBrowserCount()) {
+  if (IsOffTheRecordSessionActive() ||
+      GlobalBrowserCollection::GetInstance()->GetGuestBrowserCount()) {
     return;
   }
 

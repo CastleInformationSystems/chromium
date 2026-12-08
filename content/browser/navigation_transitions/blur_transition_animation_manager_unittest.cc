@@ -27,6 +27,7 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/android/view_android.h"
+#include "ui/android/window_android.h"
 #include "ui/gfx/geometry/size.h"
 
 namespace content {
@@ -91,6 +92,8 @@ class TestBlurTransitionAnimationManager
   }
 
   void OnBlurHoldTimerExpiredForTesting() { OnBlurHoldTimerExpired(); }
+
+  bool IsObservingWindow() const { return window_observation_.IsObserving(); }
 };
 
 class BlurTransitionAnimationManagerTest : public RenderViewHostTestHarness {
@@ -122,6 +125,8 @@ class BlurTransitionAnimationManagerTest : public RenderViewHostTestHarness {
         viz::LocalSurfaceId(1, base::UnguessableToken::Create()));
     ON_CALL(*mock_delegate_, GetCurrentSurfaceId())
         .WillByDefault(Return(fake_surface_id_));
+    ON_CALL(*mock_delegate_, GetThemeColor())
+        .WillByDefault(Return(std::nullopt));
 
     manager_->SetDelegate(std::move(mock_delegate));
     web_contents()->SetUserData(BlurTransitionAnimationManager::UserDataKey(),
@@ -147,6 +152,8 @@ class BlurTransitionAnimationManagerTest : public RenderViewHostTestHarness {
 
   base::HistogramTester histogram_tester_;
   std::unique_ptr<ui::ViewAndroid> view_android_;
+  std::unique_ptr<ui::WindowAndroid::ScopedWindowAndroidForTesting>
+      window_wrapper_;
   raw_ptr<MockWebContentsViewAndroidDelegate> mock_delegate_;
   raw_ptr<TestBlurTransitionAnimationManager> manager_;
   viz::SurfaceId fake_surface_id_;
@@ -412,6 +419,198 @@ TEST_F(BlurTransitionAnimationManagerTest,
 
   EXPECT_CALL(*mock_delegate_, GetCurrentSurfaceId()).Times(0);
   manager_->ReadyToCommitNavigation(&handle);
+}
+
+TEST_F(BlurTransitionAnimationManagerTest, SafeCleanupWhenTabIsClosed) {
+  auto simulator = NavigationSimulator::CreateBrowserInitiated(
+      GURL("https://example.com"), web_contents());
+  simulator->Start();
+
+  EXPECT_CALL(*mock_delegate_, ShouldShowBlurTransitionAnimation(_))
+      .WillOnce(Return(true));
+  simulator->ReadyToCommit();
+  SimulateRFHActivation(simulator.get());
+
+  window_wrapper_ = ui::WindowAndroid::CreateForTesting();
+  window_wrapper_->get()->AddChild(view_android_.get());
+  EXPECT_CALL(*mock_delegate_, GetWindowAndroid())
+      .WillRepeatedly(Return(window_wrapper_->get()));
+
+  manager_->SignalExit(TransitionExitReason::kFinished, true);
+  EXPECT_TRUE(manager_->IsObservingWindow());
+
+  // Pretend the tab was closed and the window is gone.
+  view_android_->RemoveFromParent();
+  EXPECT_CALL(*mock_delegate_, GetWindowAndroid())
+      .WillRepeatedly(Return(nullptr));
+
+  // When the view is removed from the parent window, OnDetachedFromWindow() is
+  // triggered and immediately resets the window observation.
+  EXPECT_FALSE(manager_->IsObservingWindow());
+
+  // Destroy the window now (simulating Activity/Window closure during graceful
+  // shutdown while WebContents is still alive).
+  window_wrapper_.reset();
+
+  // Stop the animation. This should work safely without crashing.
+  manager_->SignalExit(TransitionExitReason::kNavigationInterrupted,
+                       /*should_animate_out=*/false);
+  EXPECT_FALSE(manager_->IsObservingWindow());
+}
+
+TEST_F(BlurTransitionAnimationManagerTest,
+       WindowDestroyedWhileAttachedResetsObservation) {
+  auto simulator = NavigationSimulator::CreateBrowserInitiated(
+      GURL("https://example.com"), web_contents());
+  simulator->Start();
+
+  EXPECT_CALL(*mock_delegate_, ShouldShowBlurTransitionAnimation(_))
+      .WillOnce(Return(true));
+  simulator->ReadyToCommit();
+  SimulateRFHActivation(simulator.get());
+
+  window_wrapper_ = ui::WindowAndroid::CreateForTesting();
+  window_wrapper_->get()->AddChild(view_android_.get());
+  EXPECT_CALL(*mock_delegate_, GetWindowAndroid())
+      .WillRepeatedly(Return(window_wrapper_->get()));
+
+  manager_->SignalExit(TransitionExitReason::kFinished, true);
+  EXPECT_TRUE(manager_->IsObservingWindow());
+
+  // Destroy the WindowAndroid directly while the view is still attached.
+  // WindowAndroid's destructor detaches all children (calling
+  // OnDetachedFromWindow), which safely resets the window observation before
+  // WindowAndroid is freed.
+  window_wrapper_.reset();
+
+  EXPECT_FALSE(manager_->IsObservingWindow());
+}
+
+TEST_F(BlurTransitionAnimationManagerTest,
+       DetachFromWindowMidTransitionRecordsInterrupted) {
+  window_wrapper_ = ui::WindowAndroid::CreateForTesting();
+  window_wrapper_->get()->AddChild(view_android_.get());
+
+  auto simulator = NavigationSimulator::CreateBrowserInitiated(
+      GURL("https://example.com"), web_contents());
+  simulator->Start();
+
+  EXPECT_CALL(*mock_delegate_, ShouldShowBlurTransitionAnimation(_))
+      .WillOnce(Return(true));
+  simulator->ReadyToCommit();
+  SimulateRFHActivation(simulator.get());
+  EXPECT_EQ(GetAnimationState(), AnimationState::kBlurShown);
+
+  // Detaching mid-transition aborts it immediately.
+  view_android_->RemoveFromParent();
+  EXPECT_EQ(GetAnimationState(), AnimationState::kNone);
+  EXPECT_TRUE(view_android_->GetLayer()->children().empty());
+
+  // A later paint must not be reported as a finished transition.
+  manager_->DidFirstVisuallyNonEmptyPaint();
+  histogram_tester_.ExpectUniqueSample(
+      "Navigation.BlurTransitionAnimation.ExitReason",
+      TransitionExitReason::kNavigationInterrupted, 1);
+}
+
+TEST_F(BlurTransitionAnimationManagerTest, ViewDestroyedBeforeManagerIsSafe) {
+  auto simulator = NavigationSimulator::CreateBrowserInitiated(
+      GURL("https://example.com"), web_contents());
+  simulator->Start();
+
+  EXPECT_CALL(*mock_delegate_, ShouldShowBlurTransitionAnimation(_))
+      .WillOnce(Return(true));
+  simulator->ReadyToCommit();
+  SimulateRFHActivation(simulator.get());
+
+  window_wrapper_ = ui::WindowAndroid::CreateForTesting();
+  window_wrapper_->get()->AddChild(view_android_.get());
+  EXPECT_CALL(*mock_delegate_, GetWindowAndroid())
+      .WillRepeatedly(Return(window_wrapper_->get()));
+
+  manager_->SignalExit(TransitionExitReason::kFinished, true);
+  EXPECT_TRUE(manager_->IsObservingWindow());
+
+  // Mirror production teardown: WebContentsImpl destroys its view before the
+  // manager (SupportsUserData) is destroyed.
+  ON_CALL(*mock_delegate_, GetNativeView()).WillByDefault(Return(nullptr));
+  view_android_.reset();
+
+  EXPECT_FALSE(manager_->IsObservingWindow());
+  EXPECT_EQ(GetAnimationState(), AnimationState::kNone);
+  // TearDown() then destroys the manager, which must not touch the view or
+  // the window.
+}
+
+TEST_F(BlurTransitionAnimationManagerTest, StopWatchingWindowWhenTabIsHidden) {
+  auto simulator = NavigationSimulator::CreateBrowserInitiated(
+      GURL("https://example.com"), web_contents());
+  simulator->Start();
+  EXPECT_CALL(*mock_delegate_, ShouldShowBlurTransitionAnimation(_))
+      .WillOnce(Return(true));
+  simulator->ReadyToCommit();
+  SimulateRFHActivation(simulator.get());
+
+  window_wrapper_ = ui::WindowAndroid::CreateForTesting();
+  window_wrapper_->get()->AddChild(view_android_.get());
+  EXPECT_CALL(*mock_delegate_, GetWindowAndroid())
+      .WillRepeatedly(Return(window_wrapper_->get()));
+
+  manager_->SignalExit(TransitionExitReason::kFinished, true);
+  EXPECT_TRUE(manager_->IsObservingWindow());
+
+  // Pretend the user switched to another tab.
+  manager_->OnDetachCompositor();
+  EXPECT_FALSE(manager_->IsObservingWindow());
+}
+
+TEST_F(BlurTransitionAnimationManagerTest, InputSuppressionDuringTransition) {
+  auto simulator = NavigationSimulator::CreateBrowserInitiated(
+      GURL("https://example.com"), web_contents());
+  simulator->Start();
+
+  EXPECT_CALL(*mock_delegate_, ShouldShowBlurTransitionAnimation(_))
+      .WillOnce(Return(true));
+  EXPECT_CALL(*mock_delegate_, GetCurrentSurfaceId())
+      .WillOnce(Return(fake_surface_id_));
+
+  EXPECT_FALSE(web_contents()->ShouldIgnoreInputEventsForTesting());
+
+  simulator->ReadyToCommit();
+  EXPECT_FALSE(web_contents()->ShouldIgnoreInputEventsForTesting());
+
+  SimulateRFHActivation(simulator.get());
+  EXPECT_TRUE(web_contents()->ShouldIgnoreInputEventsForTesting());
+
+  manager_->DidFirstVisuallyNonEmptyPaint();
+  EXPECT_TRUE(web_contents()->ShouldIgnoreInputEventsForTesting());
+
+  manager_->OnAnimate(base::TimeTicks::Now());
+  manager_->OnAnimate(
+      base::TimeTicks::Now() +
+      base::Milliseconds(
+          features::kAndroidNavigationAnimationFadeOutDuration.Get()));
+
+  EXPECT_FALSE(web_contents()->ShouldIgnoreInputEventsForTesting());
+}
+
+TEST_F(BlurTransitionAnimationManagerTest,
+       InputSuppressionClearedOnCompositorDetach) {
+  auto simulator = NavigationSimulator::CreateBrowserInitiated(
+      GURL("https://example.com"), web_contents());
+  simulator->Start();
+
+  EXPECT_CALL(*mock_delegate_, ShouldShowBlurTransitionAnimation(_))
+      .WillOnce(Return(true));
+  EXPECT_CALL(*mock_delegate_, GetCurrentSurfaceId())
+      .WillOnce(Return(fake_surface_id_));
+
+  simulator->ReadyToCommit();
+  SimulateRFHActivation(simulator.get());
+  EXPECT_TRUE(web_contents()->ShouldIgnoreInputEventsForTesting());
+
+  manager_->OnDetachCompositor();
+  EXPECT_FALSE(web_contents()->ShouldIgnoreInputEventsForTesting());
 }
 
 }  // namespace content

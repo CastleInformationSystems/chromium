@@ -4,7 +4,6 @@
 
 #import "ios/chrome/browser/overlays/ui_bundled/infobar_banner/save_card/save_card_infobar_banner_overlay_mediator.h"
 
-#import "base/feature_list.h"
 #import "base/functional/bind.h"
 #import "base/memory/raw_ptr.h"
 #import "base/strings/strcat.h"
@@ -14,7 +13,7 @@
 #import "base/uuid.h"
 #import "components/autofill/core/browser/data_model/payments/credit_card.h"
 #import "components/autofill/core/browser/foundations/autofill_client.h"
-#import "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#import "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #import "components/signin/public/identity_manager/account_info.h"
 #import "ios/chrome/browser/infobars/model/infobar_ios.h"
 #import "ios/chrome/browser/infobars/model/infobar_type.h"
@@ -67,12 +66,8 @@ class SaveCardInfobarBannerOverlayMediatorTest : public PlatformTest {
       autofill::payments::PaymentsAutofillClient::CardSaveType card_save_type =
           autofill::payments::PaymentsAutofillClient::CardSaveType::
               kCardSaveOnly) {
-    feature_list_.InitAndEnableFeature(
-        autofill::features::kAutofillEnableCvcStorageAndFilling);
-
     autofill::CreditCard credit_card(
-        base::Uuid::GenerateRandomV4().AsLowercaseString(),
-        "https://www.example.com/");
+        base::Uuid::GenerateRandomV4().AsLowercaseString());
     std::unique_ptr<MockAutofillSaveCardInfoBarDelegateMobile> delegate =
         MockAutofillSaveCardInfoBarDelegateMobileFactory::
             CreateMockAutofillSaveCardInfoBarDelegateMobileFactory(
@@ -92,7 +87,7 @@ class SaveCardInfobarBannerOverlayMediatorTest : public PlatformTest {
     mediator_.consumer = consumer_;
     mock_snackbar_commands_handler_ =
         OCMProtocolMock(@protocol(SnackbarCommands));
-    mediator_.snackbarCommandsHandler = mock_snackbar_commands_handler_;
+    mediator_.snackbarHandler = mock_snackbar_commands_handler_;
   }
 
  protected:
@@ -112,7 +107,6 @@ class SaveCardInfobarBannerOverlayMediatorTest : public PlatformTest {
   FakeInfobarBannerConsumer* consumer_ = nil;
   SaveCardInfobarBannerOverlayMediator* mediator_ = nil;
   id mock_snackbar_commands_handler_ = nil;
-  base::test::ScopedFeatureList feature_list_;
   std::unique_ptr<base::test::TaskEnvironment> task_environment_;
 };
 
@@ -477,6 +471,8 @@ class SaveCardInfobarBannerOverlayMediatorMetricsTest
         break;
       case autofill::payments::PaymentsAutofillClient::CardSaveType::
           kCvcSaveOnly:
+      case autofill::payments::PaymentsAutofillClient::CardSaveType::
+          kCardholderNameUpdateOnly:
         ADD_FAILURE() << "This test case shouldn't exist for the banner UI.";
         break;
     }
@@ -504,6 +500,8 @@ TEST_P(SaveCardInfobarBannerOverlayMediatorMetricsTest, LogsOfferBannerShown) {
       suffix = ".SavingWithoutCvc";
       break;
     case autofill::payments::PaymentsAutofillClient::CardSaveType::kCvcSaveOnly:
+    case autofill::payments::PaymentsAutofillClient::CardSaveType::
+        kCardholderNameUpdateOnly:
       FAIL() << "This test case shouldn't exist for the banner UI.";
   }
 

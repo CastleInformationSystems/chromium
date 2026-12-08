@@ -6,11 +6,11 @@
  * @fileoverview Tests for the passkeys subpage.
  */
 
-import type {CrInputElement, Passkey, PasskeysBrowserProxy, SettingsPasskeysSubpageElement} from 'chrome://settings/lazy_load.js';
+import type {CrInputElement, Passkey, PasskeysBrowserProxy, SettingsPasskeysPageElement} from 'chrome://settings/lazy_load.js';
 import {PasskeysBrowserProxyImpl} from 'chrome://settings/lazy_load.js';
 import {assertDeepEquals, assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
-import {flushTasks} from 'chrome://webui-test/polymer_test_util.js';
 import {TestBrowserProxy} from 'chrome://webui-test/test_browser_proxy.js';
+import {microtasksFinished} from 'chrome://webui-test/test_util.js';
 
 class TestPasskeysBrowserProxy extends TestBrowserProxy implements
     PasskeysBrowserProxy {
@@ -82,12 +82,7 @@ function clickDots(page: HTMLElement, num: number) {
 function clickButton(page: HTMLElement, name: string) {
   const menu = page.shadowRoot!.querySelector<HTMLElement>('#menu')!;
   const button = menu.querySelector<HTMLElement>('#' + name);
-
-  assertTrue(button !== null, name + ' button missing');
-  if (button === null) {
-    return;
-  }
-
+  assertTrue(!!button, name + ' button missing');
   button.click();
 }
 
@@ -97,12 +92,7 @@ function clickButton(page: HTMLElement, name: string) {
 function clickDialogButton(dialog: HTMLElement, name: string) {
   const menu = dialog.shadowRoot!.querySelector<HTMLElement>('#dialog')!;
   const button = menu.querySelector<HTMLElement>('#' + name);
-
-  assertTrue(button !== null, name + ' button missing');
-  if (button === null) {
-    return;
-  }
-
+  assertTrue(!!button, name + ' button missing');
   button.click();
 }
 
@@ -135,13 +125,13 @@ function isShowingError(page: HTMLElement): boolean {
 
 suite('PasskeysEditDialog', function() {
   let browserProxy: TestPasskeysBrowserProxy;
-  let page: SettingsPasskeysSubpageElement;
+  let page: SettingsPasskeysPageElement;
 
   setup(function() {
     browserProxy = new TestPasskeysBrowserProxy();
     PasskeysBrowserProxyImpl.setInstance(browserProxy);
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
-    page = document.createElement('settings-passkeys-subpage');
+    page = document.createElement('settings-passkeys-page');
   });
 
   test('cancelClickedEditDialog', async function() {
@@ -155,25 +145,20 @@ suite('PasskeysEditDialog', function() {
     ];
     browserProxy.setNextPasskeys(passkeys);
     document.body.appendChild(page);
-    await flushTasks();
+    await microtasksFinished();
     assertEquals(1, browserProxy.getCallCount('enumerate'));
 
     assertFalse(isShowingError(page));
     assertDeepEquals(getUsernamesFromList(page), [passkeys[0].userName]);
 
-    browserProxy.whenCalled('edit').then((args) => {
-      assertEquals(args[0], passkeys[0].credentialId);
-      assertEquals(args[1], passkeys[0].userName);
-    });
-
     clickButton(page, 'edit');
-    await flushTasks();
+    await microtasksFinished();
 
-    const dialog = page.shadowRoot!.querySelector('passkey-edit-dialog');
+    const dialog = page.shadowRoot.querySelector('passkey-edit-dialog');
     assertTrue(!!dialog);
 
     clickDialogButton(dialog, 'cancel');
-    await flushTasks();
+    await microtasksFinished();
 
     assertEquals(0, browserProxy.getCallCount('edit'));
 
@@ -200,7 +185,7 @@ suite('PasskeysEditDialog', function() {
     ];
     browserProxy.setNextPasskeys(passkeys);
     document.body.appendChild(page);
-    await flushTasks();
+    await microtasksFinished();
     assertEquals(1, browserProxy.getCallCount('enumerate'));
 
     assertFalse(isShowingError(page));
@@ -208,22 +193,22 @@ suite('PasskeysEditDialog', function() {
 
     clickDots(page, 0);
 
-    browserProxy.whenCalled('edit').then((args) => {
-      assertEquals(args[0], passkeys[0].credentialId);
-      assertEquals(args[0], editedPasskeys[0].userName);
-    });
-
     clickButton(page, 'edit');
-    await flushTasks();
-    const dialog = page.shadowRoot!.querySelector('passkey-edit-dialog');
+    await microtasksFinished();
+    const dialog = page.shadowRoot.querySelector('passkey-edit-dialog');
     assertTrue(!!dialog);
 
-    await flushTasks();
+    await microtasksFinished();
     browserProxy.setNextPasskeys(editedPasskeys);
     setInputField(dialog, 'new-username');
-    await flushTasks();
+    await microtasksFinished();
     clickDialogButton(dialog, 'actionButton');
-    await flushTasks();
+
+    const args = await browserProxy.whenCalled('edit');
+    assertEquals(args[0], passkeys[0].credentialId);
+    assertEquals(args[1], editedPasskeys[0].userName);
+
+    await microtasksFinished();
 
     assertEquals(browserProxy.getCallCount('edit'), 1);
 
@@ -242,7 +227,7 @@ suite('PasskeysEditDialog', function() {
     ];
     browserProxy.setNextPasskeys(passkeys);
     document.body.appendChild(page);
-    await flushTasks();
+    await microtasksFinished();
     assertEquals(
         1, browserProxy.getCallCount('enumerate'),
         'Enumerate should have been called once');
@@ -252,21 +237,17 @@ suite('PasskeysEditDialog', function() {
 
     clickDots(page, 0);
 
-    browserProxy.whenCalled('edit').then((args) => {
-      assertEquals(args[0], passkeys[0].credentialId);
-    });
-
     clickButton(page, 'edit');
-    await flushTasks();
+    await microtasksFinished();
 
-    const dialog = page.shadowRoot!.querySelector('passkey-edit-dialog');
+    const dialog = page.shadowRoot.querySelector('passkey-edit-dialog');
     assertTrue(!!dialog);
 
     browserProxy.setNextPasskeys(passkeys);
     setInputField(dialog, '');
-    await flushTasks();
+    await microtasksFinished();
     clickDialogButton(dialog, 'actionButton');
-    await flushTasks();
+    await microtasksFinished();
 
     assertEquals('Enter your username', getErrorMessage(dialog));
 

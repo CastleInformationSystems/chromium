@@ -6,9 +6,9 @@
 
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_pref_names.h"
+#include "ash/constants/chrome_pref_names.h"
 #include "ash/system/media/media_notification_provider.h"
 #include "base/check_deref.h"
-#include "base/debug/crash_logging.h"
 #include "base/files/file_util.h"
 #include "base/path_service.h"
 #include "base/system/sys_info.h"
@@ -19,6 +19,9 @@
 #include "chrome/browser/ash/accessibility/live_caption/system_live_caption_service_factory.h"
 #include "chrome/browser/ash/arc/session/arc_service_launcher.h"
 #include "chrome/browser/ash/boca/boca_manager_factory.h"
+#include "chrome/browser/ash/borealis/borealis_disk_cleanup_manager.h"
+#include "chrome/browser/ash/borealis/borealis_service.h"
+#include "chrome/browser/ash/borealis/borealis_service_factory.h"
 #include "chrome/browser/ash/calendar/calendar_keyed_service_factory.h"
 #include "chrome/browser/ash/camera_mic/vm_camera_mic_manager.h"
 #include "chrome/browser/ash/child_accounts/child_status_reporting_service_factory.h"
@@ -31,15 +34,11 @@
 #include "chrome/browser/ash/guest_os/guest_os_session_tracker_factory.h"
 #include "chrome/browser/ash/login/startup_utils.h"
 #include "chrome/browser/ash/phonehub/phone_hub_manager_factory.h"
-#include "chrome/browser/ash/plugin_vm/plugin_vm_manager.h"
-#include "chrome/browser/ash/plugin_vm/plugin_vm_manager_factory.h"
 #include "chrome/browser/ash/policy/reporting/app_install_event_log_manager_wrapper.h"
 #include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part_ash.h"
-#include "chrome/browser/component_updater/crl_set_component_installer.h"
 #include "chrome/browser/google/google_brand_chromeos.h"
-#include "chrome/browser/manta/manta_service_factory.h"
 #include "chrome/browser/net/nss_service.h"
 #include "chrome/browser/net/nss_service_factory.h"
 #include "chrome/browser/net/server_certificate_database_service_factory.h"
@@ -50,15 +49,16 @@
 #include "chrome/browser/ui/ash/holding_space/holding_space_keyed_service_factory.h"
 #include "chrome/browser/ui/ash/media_client/media_client_impl.h"
 #include "chrome/browser/ui/webui/ash/settings/pages/privacy/peripheral_data_access_handler.h"
-#include "chrome/common/chrome_features.h"
-#include "chrome/common/pref_names.h"
 #include "chromeos/ash/components/audio/cras_audio_handler.h"
 #include "chromeos/ash/components/boca/boca_role_util.h"
+#include "chromeos/ash/components/browser_context_helper/annotated_account_id.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
+#include "chromeos/ash/components/consent_auditor/consent_auditor_provider.h"
 #include "chromeos/ash/components/cryptohome/cryptohome_parameters.h"
 #include "chromeos/ash/components/dbus/pciguard/pciguard_client.h"
 #include "chromeos/ash/components/dbus/session_manager/session_manager_client.h"
 #include "chromeos/ash/components/install_attributes/install_attributes.h"
+#include "chromeos/ash/components/manta/manta_service_provider.h"
 #include "chromeos/ash/components/network/network_cert_loader.h"
 #include "chromeos/ash/components/peripheral_notification/peripheral_notification_manager.h"
 #include "chromeos/ash/components/settings/cros_settings.h"
@@ -71,6 +71,7 @@
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "media/base/media_switches.h"
+#include "rlz/buildflags/buildflags.h"
 
 #if BUILDFLAG(ENABLE_RLZ)
 #include "chrome/browser/rlz/chrome_rlz_tracker_delegate.h"
@@ -106,7 +107,7 @@ UserSessionInitializer::RlzInitParams CollectRlzParams() {
 void GetCertDBOnIOThread(
     NssCertDatabaseGetter database_getter,
     base::OnceCallback<void(net::NSSCertDatabase*)> callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
+  CHECK_CURRENTLY_ON(content::BrowserThread::IO, base::NotFatalUntil::M161);
 
   auto split_callback = base::SplitOnceCallback(std::move(callback));
   net::NSSCertDatabase* cert_db =
@@ -136,13 +137,13 @@ UserSessionInitializer::UserSessionInitializer(
     session_manager::SessionManager* session_manager)
     : local_state_(CHECK_DEREF(local_state)) {
   CHECK(session_manager);
-  DCHECK(!g_instance);
+  CHECK(!g_instance, base::NotFatalUntil::M161);
   g_instance = this;
   session_manager_observation_.Observe(session_manager);
 }
 
 UserSessionInitializer::~UserSessionInitializer() {
-  DCHECK(g_instance);
+  CHECK(g_instance, base::NotFatalUntil::M161);
   session_manager_observation_.Reset();
   g_instance = nullptr;
 }
@@ -153,33 +154,8 @@ UserSessionInitializer* UserSessionInitializer::Get() {
 }
 
 void UserSessionInitializer::OnUserProfileLoaded(const AccountId& account_id) {
-  // TODO(b/371636008): Remove after fixing the crash.
-  using user_manager::UserManager;
-  SCOPED_CRASH_KEY_NUMBER("UserSessionInitializer", "LoggedInUsers",
-                          UserManager::Get()->GetLoggedInUsers().size());
-  SCOPED_CRASH_KEY_NUMBER(
-      "UserSessionInitializer", "LoadedProfiles",
-      g_browser_process->profile_manager()->GetLoadedProfiles().size());
-  SCOPED_CRASH_KEY_BOOL("UserSessionInitializer", "FindUser",
-                        UserManager::Get()->FindUser(account_id) != nullptr);
-  if (auto* found_user = UserManager::Get()->FindUser(account_id);
-      found_user != nullptr) {
-    SCOPED_CRASH_KEY_NUMBER("UserSessionInitializer", "UserType",
-                            static_cast<int>(found_user->GetType()));
-    SCOPED_CRASH_KEY_BOOL("UserSessionInitializer", "ProfileCreated",
-                          found_user->is_profile_created());
-    SCOPED_CRASH_KEY_BOOL("UserSessionInitializer", "IsPrimary",
-                          UserManager::Get()->GetPrimaryUser() == found_user);
-    SCOPED_CRASH_KEY_BOOL("UserSessionInitializer", "IsActive",
-                          UserManager::Get()->GetActiveUser() == found_user);
-    SCOPED_CRASH_KEY_NUMBER("UserSessionInitializer", "NameHashSize",
-                            found_user->username_hash().size());
-  }
-
   Profile* profile = ProfileHelper::Get()->GetProfileByAccountId(account_id);
-  CHECK(profile);
   user_manager::User* user = ProfileHelper::Get()->GetUserByProfile(profile);
-  CHECK(user);
 
   if (user_manager::UserManager::Get()->GetPrimaryUser() == user) {
     // TODO(https://crbug.com/1208416): Investigate why OnUserProfileLoaded
@@ -192,13 +168,12 @@ void UserSessionInitializer::OnUserProfileLoaded(const AccountId& account_id) {
 
     InitRlz(profile);
     InitializeCerts(profile);
-    InitializeCRLSetFetcher();
     InitializePrimaryProfileServices(profile, user);
 
     FamilyUserMetricsServiceFactory::GetForBrowserContext(profile);
     if (features::IsCrosSafetyServiceEnabled()) {
       cros_safety_service_ = std::make_unique<CrosSafetyService>(
-          manta::MantaServiceFactory::GetForProfile(profile));
+          MantaServiceProvider::Get().Find(account_id));
     }
   }
 
@@ -219,8 +194,8 @@ void UserSessionInitializer::InitRlz(Profile* profile) {
   // if it is empty.  The latter is to correct a problem in older builds where
   // an empty brand code would be persisted if the first login after OOBE was
   // a guest session.
-  if (!local_state_->HasPrefPath(::prefs::kRLZBrand) ||
-      local_state_->GetValue(::prefs::kRLZBrand).GetString().empty()) {
+  if (!local_state_->HasPrefPath(ash::prefs::kRLZBrand) ||
+      local_state_->GetValue(ash::prefs::kRLZBrand).GetString().empty()) {
     // Read brand code asynchronously from an OEM data and repost ourselves.
     google_brand::chromeos::InitBrand(base::BindOnce(
         &UserSessionInitializer::InitRlz, weak_factory_.GetWeakPtr(), profile));
@@ -261,13 +236,6 @@ void UserSessionInitializer::InitializeCerts(Profile* profile) {
   }
 }
 
-void UserSessionInitializer::InitializeCRLSetFetcher() {
-  component_updater::ComponentUpdateService* cus =
-      g_browser_process->component_updater();
-  if (cus)
-    component_updater::RegisterCRLSetComponent(cus);
-}
-
 void UserSessionInitializer::InitializePrimaryProfileServices(
     Profile* profile,
     const user_manager::User* user) {
@@ -283,11 +251,27 @@ void UserSessionInitializer::InitializePrimaryProfileServices(
     // regular users only. `AppInstallEventLogManagerWrapper` and
     // `ExtensionInstallEventLogManagerWrapper` manages their own lifetime and
     // self-destruct on logout.
-    policy::AppInstallEventLogManagerWrapper::CreateForProfile(profile);
+    policy::AppInstallEventLogManagerWrapper::CreateForProfile(
+        &local_state_.get(), profile);
   }
 
-  arc::ArcServiceLauncher::Get()->OnPrimaryUserProfilePrepared(profile);
+  // ConsentAuditor exists only for regular profiles: a guest session's profile
+  // is off the record, and ARC -- the only consumer of this instance -- is not
+  // available there either.
+  consent_auditor::ConsentAuditor* consent_auditor = nullptr;
+  if (profile->IsRegularProfile()) {
+    consent_auditor = ConsentAuditorProvider::Get().Find(
+        CHECK_DEREF(AnnotatedAccountId::Get(profile)));
+  }
+  arc::ArcServiceLauncher::Get()->OnPrimaryUserProfilePrepared(profile,
+                                                               consent_auditor);
   guest_os::GuestOsSessionTrackerFactory::GetForProfile(profile);
+
+  crostini::CrostiniManager* crostini_manager =
+      crostini::CrostiniManager::GetForProfile(profile);
+  if (crostini_manager) {
+    crostini_manager->OnUserProfilePrepared();
+  }
 
   if (::captions::IsLiveCaptionFeatureSupported()) {
     SystemLiveCaptionServiceFactory::GetInstance()->GetForProfile(profile);
@@ -298,7 +282,7 @@ void UserSessionInitializer::InitializePrimaryProfileServices(
 
 void UserSessionInitializer::OnUserSessionStarted(bool is_primary_user) {
   Profile* profile = ProfileManager::GetActiveUserProfile();
-  DCHECK(profile);
+  CHECK(profile, base::NotFatalUntil::M161);
 
   // Ensure that the `HoldingSpaceKeyedService` for `profile` is created.
   HoldingSpaceKeyedServiceFactory::GetInstance()->GetService(profile);
@@ -321,7 +305,7 @@ void UserSessionInitializer::OnUserSessionStarted(bool is_primary_user) {
   screen_ai::dlc_installer::ManageInstallation(&local_state_.get());
 
   if (is_primary_user) {
-    DCHECK_EQ(primary_profile_, profile);
+    CHECK_EQ(primary_profile_, profile, base::NotFatalUntil::M161);
 
     // Ensure that one `BirchKeyedService` is created for the primary profile.
     BirchKeyedServiceFactory::GetInstance()->GetService(profile);
@@ -331,23 +315,23 @@ void UserSessionInitializer::OnUserSessionStarted(bool is_primary_user) {
     phonehub::PhoneHubManagerFactory::GetForProfile(profile);
     eche_app::EcheAppManagerFactory::GetForProfile(profile);
 
-    plugin_vm::PluginVmManager* plugin_vm_manager =
-        plugin_vm::PluginVmManagerFactory::GetForProfile(primary_profile_);
-    if (plugin_vm_manager)
-      plugin_vm_manager->OnPrimaryUserSessionStarted();
+    VmCameraMicManager::Get()->OnPrimaryUserSessionStarted();
 
-    VmCameraMicManager::Get()->OnPrimaryUserSessionStarted(primary_profile_);
+    if (auto* borealis_service =
+            borealis::BorealisServiceFactory::GetForProfile(profile)) {
+      borealis_service->DiskCleanupManager().CheckDiskSpace();
+    }
 
     // Pciguard can only be set by non-guest, primary users. By default,
     // Pciguard is turned on.
+    const bool pref_state =
+        settings::PeripheralDataAccessHandler::GetPrefState(local_state_.get());
     if (PeripheralNotificationManager::IsInitialized()) {
       PeripheralNotificationManager::Get()->SetPcieTunnelingAllowedState(
-          settings::PeripheralDataAccessHandler::GetPrefState());
+          pref_state);
     }
-    PciguardClient::Get()->SendExternalPciDevicesPermissionState(
-        settings::PeripheralDataAccessHandler::GetPrefState());
-    TypecdClient::Get()->SetPeripheralDataAccessPermissionState(
-        settings::PeripheralDataAccessHandler::GetPrefState());
+    PciguardClient::Get()->SendExternalPciDevicesPermissionState(pref_state);
+    TypecdClient::Get()->SetPeripheralDataAccessPermissionState(pref_state);
 
     CrasAudioHandler::Get()->RefreshVoiceIsolationState();
     CrasAudioHandler::Get()->RefreshVoiceIsolationPreferredEffect();
@@ -422,21 +406,20 @@ void UserSessionInitializer::InitRlzImpl(Profile* profile,
     // Empty brand code means an organic install (no RLZ pings are sent).
     google_brand::chromeos::ClearBrandForCurrentSession();
   }
-  if (params.disabled != local_state_->GetBoolean(::prefs::kRLZDisabled)) {
+  if (params.disabled != local_state_->GetBoolean(ash::prefs::kRLZDisabled)) {
     // When switching to RLZ enabled/disabled state, clear all recorded events.
     rlz::RLZTracker::ClearRlzState();
-    local_state_->SetBoolean(::prefs::kRLZDisabled, params.disabled);
+    local_state_->SetBoolean(ash::prefs::kRLZDisabled, params.disabled);
   }
   // Init the RLZ library.
   int ping_delay =
-      profile->GetPrefs()->GetInteger(::prefs::kRlzPingDelaySeconds);
+      profile->GetPrefs()->GetInteger(ash::chrome_prefs::kRlzPingDelaySeconds);
   // Negative ping delay means to send ping immediately after a first search is
   // recorded.
   bool send_ping_immediately = ping_delay < 0;
   base::TimeDelta delay =
       base::Seconds(abs(ping_delay)) - params.time_since_oobe_completion;
-  rlz::RLZTracker::SetRlzDelegate(
-      base::WrapUnique(new ChromeRLZTrackerDelegate));
+  rlz::RLZTracker::SetRlzDelegate(std::make_unique<ChromeRLZTrackerDelegate>());
   rlz::RLZTracker::InitRlzDelayed(
       user_manager::UserManager::Get()->IsCurrentUserNew(),
       send_ping_immediately, delay,

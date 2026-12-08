@@ -7,29 +7,28 @@ package org.chromium.chrome.browser.contextmenu;
 import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.content.Context;
-import android.text.style.ForegroundColorSpan;
-import android.text.style.RelativeSizeSpan;
-import android.text.style.SuperscriptSpan;
 
 import androidx.annotation.IntDef;
 import androidx.annotation.StringRes;
 
+import org.chromium.base.DeviceInfo;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
-import org.chromium.chrome.browser.DefaultBrowserInfo;
+import org.chromium.chrome.browser.DefaultBrowserMenuUtils;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
-import org.chromium.components.browser_ui.styles.SemanticColorUtils;
+import org.chromium.chrome.browser.translate.TranslateBridge;
+import org.chromium.components.browser_ui.styles.NewLabelUtils;
 import org.chromium.components.search_engines.TemplateUrl;
-import org.chromium.ui.text.SpanApplier;
-import org.chromium.ui.text.SpanApplier.SpanInfo;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
+import java.util.Locale;
 
 /** List of all predefined Context Menu Items available in Chrome. */
 @NullMarked
@@ -58,7 +57,7 @@ class ChromeContextMenuItem {
         Item.OPEN_IMAGE_IN_EPHEMERAL_TAB,
         Item.COPY_IMAGE,
         Item.SEARCH_BY_IMAGE,
-        Item.SEARCH_WITH_GOOGLE_LENS,
+        Item.SEARCH_IMAGE_WITH_GOOGLE_LENS,
         Item.SHOP_IMAGE_WITH_GOOGLE_LENS,
         Item.SHARE_IMAGE,
         Item.DIRECT_SHARE_IMAGE,
@@ -76,8 +75,22 @@ class ChromeContextMenuItem {
         Item.SAVE_PAGE,
         Item.SHARE_PAGE,
         Item.PRINT_PAGE,
+        Item.SEARCH_TAB_WITH_GOOGLE_LENS,
         Item.VIEW_PAGE_SOURCE,
+        Item.BACK,
+        Item.FORWARD,
+        Item.RELOAD,
         Item.INSPECT_ELEMENT,
+        Item.COPY_VIDEO_FRAME,
+        Item.DOWNLOAD_VIDEO_FRAME,
+        Item.READING_MODE,
+        Item.SEND_TAB_TO_SELF,
+        Item.TRANSLATE,
+        Item.CREATE_QR_CODE,
+        Item.ASK_GEMINI,
+        Item.ASK_GEMINI_IMAGE,
+        Item.ASK_GOOGLE_ABOUT_PAGE,
+        Item.ASK_GOOGLE_ABOUT_IMAGE
     })
     @Retention(RetentionPolicy.SOURCE)
     public @interface Item {
@@ -110,7 +123,7 @@ class ChromeContextMenuItem {
         int OPEN_IMAGE_IN_EPHEMERAL_TAB = 21;
         int COPY_IMAGE = 22;
         int SEARCH_BY_IMAGE = 23;
-        int SEARCH_WITH_GOOGLE_LENS = 24;
+        int SEARCH_IMAGE_WITH_GOOGLE_LENS = 24;
         int SHOP_IMAGE_WITH_GOOGLE_LENS = 25;
         int SHARE_IMAGE = 26;
         int DIRECT_SHARE_IMAGE = 27;
@@ -132,11 +145,25 @@ class ChromeContextMenuItem {
         int SAVE_PAGE = 38;
         int SHARE_PAGE = 39;
         int PRINT_PAGE = 40;
+        int SEARCH_TAB_WITH_GOOGLE_LENS = 41;
+        int BACK = 42;
+        int FORWARD = 43;
+        int RELOAD = 44;
         // Developer Group
-        int VIEW_PAGE_SOURCE = 41;
-        int INSPECT_ELEMENT = 42;
+        int VIEW_PAGE_SOURCE = 45;
+        int INSPECT_ELEMENT = 46;
+        int COPY_VIDEO_FRAME = 47;
+        int DOWNLOAD_VIDEO_FRAME = 48;
+        int READING_MODE = 49;
+        int SEND_TAB_TO_SELF = 50;
+        int TRANSLATE = 51;
+        int CREATE_QR_CODE = 52;
+        int ASK_GEMINI = 53;
+        int ASK_GEMINI_IMAGE = 54;
+        int ASK_GOOGLE_ABOUT_PAGE = 55;
+        int ASK_GOOGLE_ABOUT_IMAGE = 56;
         // ALWAYS UPDATE!
-        int NUM_ENTRIES = 43;
+        int NUM_ENTRIES = 57;
     }
 
     /** Mapping from {@link Item} to the ID found in the ids.xml. */
@@ -165,7 +192,7 @@ class ChromeContextMenuItem {
         R.id.contextmenu_open_image_in_ephemeral_tab, // Item.OPEN_IMAGE_IN_EPHEMERAL_TAB
         R.id.contextmenu_copy_image, // Item.COPY_IMAGE
         R.id.contextmenu_search_by_image, // Item.SEARCH_BY_IMAGE
-        R.id.contextmenu_search_with_google_lens, // Item.SEARCH_WITH_GOOGLE_LENS
+        R.id.contextmenu_search_image_with_google_lens, // Item.SEARCH_IMAGE_WITH_GOOGLE_LENS
         R.id.contextmenu_shop_image_with_google_lens, // Item.SHOP_IMAGE_WITH_GOOGLE_LENS
         R.id.contextmenu_share_image, // Item.SHARE_IMAGE
         R.id.contextmenu_direct_share_image, // Item.DIRECT_SHARE_IMAGE
@@ -182,8 +209,22 @@ class ChromeContextMenuItem {
         R.id.contextmenu_save_page, // Item.SAVE_PAGE
         R.id.contextmenu_share_page, // Item.SHARE_PAGE
         R.id.contextmenu_print_page, // Item.PRINT_PAGE
+        R.id.contextmenu_search_tab_with_google_lens, // Item.SEARCH_TAB_WITH_GOOGLE_LENS
+        R.id.contextmenu_back, // Item.BACK
+        R.id.contextmenu_forward, // Item.FORWARD
+        R.id.contextmenu_reload, // Item.RELOAD
         R.id.contextmenu_view_page_source, // Item.VIEW_PAGE_SOURCE
         R.id.contextmenu_inspect_element, // Item.INSPECT_ELEMENT
+        R.id.contextmenu_copy_video_frame, // Item.COPY_VIDEO_FRAME
+        R.id.contextmenu_download_video_frame, // Item.DOWNLOAD_VIDEO_FRAME
+        R.id.contextmenu_open_in_reading_mode, // Item.READING_MODE
+        R.id.contextmenu_send_tab_to_self, // Item.SEND_TAB_TO_SELF
+        R.id.contextmenu_translate, // Item.TRANSLATE
+        R.id.contextmenu_create_qr_code, // Item.CREATE_QR_CODE
+        R.id.contextmenu_ask_gemini, // Item.ASK_GEMINI
+        R.id.contextmenu_ask_gemini_image, // Item.ASK_GEMINI_IMAGE
+        R.id.contextmenu_ask_google_about_page, // Item.ASK_GOOGLE_ABOUT_PAGE
+        R.id.contextmenu_ask_google_about_image, // Item.ASK_GOOGLE_ABOUT_IMAGE
     };
 
     /** Mapping from {@link Item} to the ID of the string that describes the action of the item. */
@@ -212,7 +253,7 @@ class ChromeContextMenuItem {
         R.string.contextmenu_open_image_in_ephemeral_tab, // Item.OPEN_IMAGE_IN_EPHEMERAL_TAB:
         R.string.contextmenu_copy_image, // Item.COPY_IMAGE:
         R.string.contextmenu_search_web_for_image, // Item.SEARCH_BY_IMAGE:
-        R.string.contextmenu_search_image_with_google_lens, // Item.SEARCH_WITH_GOOGLE_LENS:
+        R.string.contextmenu_search_image_with_google_lens, // Item.SEARCH_IMAGE_WITH_GOOGLE_LENS:
         R.string.contextmenu_shop_image_with_google_lens, // Item.SHOP_IMAGE_WITH_GOOGLE_LENS:
         R.string.contextmenu_share_image, // Item.SHARE_IMAGE
         0, // Item.DIRECT_SHARE_IMAGE is not handled by this mapping.
@@ -229,8 +270,22 @@ class ChromeContextMenuItem {
         R.string.contextmenu_save_page, // Item.SAVE_PAGE
         R.string.contextmenu_share_page, // Item.SHARE_PAGE
         R.string.contextmenu_print_page, // Item.PRINT_PAGE
+        R.string.contextmenu_search_tab_with_google_lens, // Item.SEARCH_TAB_WITH_GOOGLE_LENS
+        R.string.contextmenu_back, // Item.BACK
+        R.string.contextmenu_forward, // Item.FORWARD
+        R.string.contextmenu_reload, // Item.RELOAD
         R.string.contextmenu_view_page_source, // Item.VIEW_PAGE_SOURCE
         R.string.contextmenu_inspect_element, // Item.INSPECT_ELEMENT
+        R.string.contextmenu_copy_video_frame, // Item.COPY_VIDEO_FRAME
+        R.string.contextmenu_download_video_frame, // Item.DOWNLOAD_VIDEO_FRAME
+        R.string.contextmenu_open_in_reading_mode, // Item.READING_MODE
+        R.string.menu_send_to_devices, // Item.SEND_TAB_TO_SELF
+        R.string.contextmenu_translate, // Item.TRANSLATE
+        R.string.contextmenu_create_qr_code, // Item.CREATE_QR_CODE
+        R.string.glic_button_entrypoint_ask_gemini_label, // Item.ASK_GEMINI
+        R.string.glic_button_entrypoint_ask_gemini_label, // Item.ASK_GEMINI_IMAGE
+        R.string.contextual_search_open_lens_action_label, // Item.ASK_GOOGLE_ABOUT_PAGE
+        R.string.contextmenu_ask_google_about_image, // Item.ASK_GOOGLE_ABOUT_IMAGE
     };
 
     /**
@@ -255,6 +310,11 @@ class ChromeContextMenuItem {
         return STRING_IDS[item];
     }
 
+    private static boolean isSaveAsEnabled() {
+        return ChromeFeatureList.isEnabled(ChromeFeatureList.ENABLE_DOWNLOAD_SAVE_AS_CONTEXT_MENU)
+                || DeviceInfo.isDesktop();
+    }
+
     /**
      * Transforms the id of the item into a string. It manages special cases that need minor changes
      * due to templating.
@@ -262,45 +322,45 @@ class ChromeContextMenuItem {
      * @param context Requires to get the string resource related to the item.
      * @param profile The {@link Profile} associated with the current page.
      * @param item Context menu item id.
-     * @param showInProductHelp Whether the menu item should show the new superscript label.
+     * @param showInProductHelp Whether the menu item should show the "New" badge.
      * @return Returns a string for the menu item.
      */
     public static CharSequence getTitle(
             Context context, Profile profile, @Item int item, boolean showInProductHelp) {
         switch (item) {
+            case Item.SAVE_PAGE:
+                if (isSaveAsEnabled()) {
+                    return context.getString(R.string.contextmenu_save_page_as);
+                }
+                break;
+            case Item.SAVE_LINK_AS:
+                if (isSaveAsEnabled()) {
+                    return context.getString(R.string.contextmenu_save_link_as);
+                }
+                break;
+            case Item.SAVE_IMAGE:
+                if (isSaveAsEnabled()) {
+                    return context.getString(R.string.contextmenu_save_image_as);
+                }
+                break;
+            case Item.SAVE_VIDEO:
+                if (isSaveAsEnabled()) {
+                    return context.getString(R.string.contextmenu_save_video_as);
+                }
+                break;
             case Item.OPEN_IN_BROWSER_ID:
-                return DefaultBrowserInfo.getTitleOpenInDefaultBrowser(false);
+                return DefaultBrowserMenuUtils.getTitleOpenInDefaultBrowser(false);
             case Item.SEARCH_BY_IMAGE:
                 TemplateUrl templateUrl =
                         TemplateUrlServiceFactory.getForProfile(profile)
                                 .getDefaultSearchEngineTemplateUrl();
                 assumeNonNull(templateUrl);
                 return context.getString(getStringId(item), templateUrl.getShortName());
-            case Item.READ_LATER:
-                return addOrRemoveNewLabel(context, item, null, showInProductHelp);
-            case Item.OPEN_IN_EPHEMERAL_TAB:
+            case Item.SEARCH_TAB_WITH_GOOGLE_LENS:
                 return addOrRemoveNewLabel(
                         context,
                         item,
-                        ChromePreferenceKeys.CONTEXT_MENU_OPEN_IN_EPHEMERAL_TAB_CLICKED,
-                        showInProductHelp);
-            case Item.OPEN_IMAGE_IN_EPHEMERAL_TAB:
-                return addOrRemoveNewLabel(
-                        context,
-                        item,
-                        ChromePreferenceKeys.CONTEXT_MENU_OPEN_IMAGE_IN_EPHEMERAL_TAB_CLICKED,
-                        showInProductHelp);
-            case Item.SEARCH_WITH_GOOGLE_LENS:
-                return addOrRemoveNewLabel(
-                        context,
-                        item,
-                        ChromePreferenceKeys.CONTEXT_MENU_SEARCH_WITH_GOOGLE_LENS_CLICKED,
-                        showInProductHelp);
-            case Item.SHOP_IMAGE_WITH_GOOGLE_LENS:
-                return addOrRemoveNewLabel(
-                        context,
-                        item,
-                        ChromePreferenceKeys.CONTEXT_MENU_SHOP_IMAGE_WITH_GOOGLE_LENS_CLICKED,
+                        ChromePreferenceKeys.CONTEXT_MENU_SEARCH_TAB_WITH_GOOGLE_LENS_CLICKED,
                         showInProductHelp);
             case Item.OPEN_IN_CHROME_INCOGNITO_TAB:
                 if (IncognitoUtils.shouldOpenIncognitoAsWindow()) {
@@ -312,6 +372,18 @@ class ChromeContextMenuItem {
                     return context.getString(R.string.contextmenu_open_in_chrome_window);
                 }
                 break;
+            case Item.DOWNLOAD_VIDEO_FRAME:
+                if (isSaveAsEnabled()) {
+                    return context.getString(R.string.contextmenu_save_video_frame_as);
+                }
+                return context.getString(R.string.contextmenu_download_video_frame);
+            case Item.TRANSLATE:
+                // Language of the user's translate preference
+                String targetLanguage = TranslateBridge.getTargetLanguageForChromium(profile);
+                Locale uiLocale = context.getResources().getConfiguration().getLocales().get(0);
+                String languageName =
+                        Locale.forLanguageTag(targetLanguage).getDisplayName(uiLocale);
+                return context.getString(getStringId(item), languageName);
             default:
                 return context.getString(getStringId(item));
         }
@@ -319,8 +391,8 @@ class ChromeContextMenuItem {
     }
 
     /**
-     * Modify the menu title by applying span attributes or removing the 'New' label if the menu has
-     * already been selected before.
+     * Returns the menu title with a "New" badge on it, or with the badge text taken out if the item
+     * has already been used.
      */
     private static CharSequence addOrRemoveNewLabel(
             Context context, @Item int item, @Nullable String prefKey, boolean showNewLabel) {
@@ -328,16 +400,8 @@ class ChromeContextMenuItem {
         if (!showNewLabel
                 || (prefKey != null
                         && ChromeSharedPreferences.getInstance().readBoolean(prefKey, false))) {
-            return SpanApplier.removeSpanText(menuTitle, new SpanInfo("<new>", "</new>"));
+            return NewLabelUtils.withoutBadge(menuTitle);
         }
-        return SpanApplier.applySpans(
-                menuTitle,
-                new SpanInfo(
-                        "<new>",
-                        "</new>",
-                        new SuperscriptSpan(),
-                        new RelativeSizeSpan(0.75f),
-                        new ForegroundColorSpan(
-                                SemanticColorUtils.getDefaultTextColorAccent1(context))));
+        return NewLabelUtils.withBadge(context, menuTitle);
     }
 }

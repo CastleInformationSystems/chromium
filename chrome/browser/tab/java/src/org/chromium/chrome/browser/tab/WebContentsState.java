@@ -6,11 +6,10 @@ package org.chromium.chrome.browser.tab;
 
 import androidx.annotation.VisibleForTesting;
 
+import org.jni_zero.CalledByNative;
 import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
-import org.chromium.base.lifetime.Destroyable;
-import org.chromium.base.lifetime.LifetimeAssert;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.profiles.Profile;
@@ -24,8 +23,14 @@ import java.nio.ByteBuffer;
 /** Contains the state for a {@link WebContents}. */
 @NullMarked
 public class WebContentsState {
+    // LINT.IfChange(WebContentsStateVersion)
     /** Version number used to denote an invalid buffer. */
     public static final int INVALID_BUFFER_VERSION = -1;
+
+    /**
+     * Minimum supported version of WebContentsState (versions 0 and 1 are deprecated/unsupported).
+     */
+    public static final int MIN_SUPPORTED_VERSION = 2;
 
     /**
      * Version number of the format used to save the {@link WebContents} navigation history, as
@@ -40,76 +45,68 @@ public class WebContentsState {
      */
     public static final int CONTENTS_STATE_CURRENT_VERSION = 2;
 
+    // LINT.ThenChange(//chrome/browser/tab/web_contents_state.h:WebContentsStateVersion)
+
     private static @Nullable WebContentsState sEmptyWebContentsState;
 
-    /** A packed (pickle) representation of the navigation entries for a {@link WebContents}. */
-    private static class PackedData implements Destroyable {
-        private final @Nullable LifetimeAssert mLifetimeAssert = LifetimeAssert.create(this);
+    /**
+     * mBuffer should not be modified once it is set. Also, it is required to be a "direct" buffer
+     * which is allocated outside the JVM heap, so that it can be accessed via the JNI direct buffer
+     * methods, which means it has to be allocated with ByteBuffer.allocateDirect() or similar.
+     */
+    private final ByteBuffer mBuffer;
+
+    private final int mVersion;
+    private final boolean mLastEntryWasPending;
+    private boolean mMetadataLoaded;
+    // Cached metadata extracted from the buffer. Accessed only on the UI thread.
+    private @Nullable WebContentsStateMetadata mMetadata;
+    private @Nullable String mFallbackUrlForRestorationFailure;
+
+    /**
+     * Metadata extracted from the serialized WebContentsState buffer. Contains essential
+     * information needed to display the tab (title, URL, incognito status) without restoring the
+     * full WebContents.
+     */
+    public static class WebContentsStateMetadata {
+        /** The display title of the tab. */
+        public final String title;
+
+        /** The virtual URL of the tab. */
+        public final String virtualUrl;
+
+        /** Whether the tab is in incognito mode. */
+        public final boolean isOffTheRecord;
 
         /**
-         * mBuffer should not be modified once it is set. Also, it is required to be a "direct"
-         * buffer which is allocated outside the JVM heap, so that it can be accessed via the JNI
-         * direct buffer methods, which means it has to be allocated with
-         * ByteBuffer.allocateDirect() or similar.
+         * Creates an instance of WebContentsStateMetadata.
+         *
+         * @param title The display title.
+         * @param virtualUrl The virtual URL.
+         * @param isOffTheRecord Whether it is incognito.
          */
-        private final ByteBuffer mBuffer;
-        private final int mVersion;
-        private final boolean mLastEntryWasPending;
-        private long mNativeStringPointer;
-
-        /**
-         * @param buffer The buffer for the WebContentsState.
-         * @param version The version of the WebContentsState.
-         * @param nativeStringPointer The native string pointer for the buffer, may be 0 if the
-         *     buffer is allocated in Java.
-         * @param lastEntryWasPending Whether the last entry in the WebContentsState was for a
-         *     pending load.
-         */
-        public PackedData(
-                ByteBuffer buffer,
-                int version,
-                boolean lastEntryWasPending,
-                long nativeStringPointer) {
-            assert buffer.isDirect();
-            mBuffer = buffer;
-            mVersion = version;
-            mLastEntryWasPending = lastEntryWasPending;
-            mNativeStringPointer = nativeStringPointer;
-            // There is no need to assert here as the buffer is allocated in Java.
-            if (mNativeStringPointer == 0) {
-                LifetimeAssert.setSafeToGc(mLifetimeAssert, true);
-            }
-        }
-
-        /** Returns the buffer for the WebContentsState. */
-        public ByteBuffer buffer() {
-            return mBuffer;
-        }
-
-        /** Returns the version of the WebContentsState. */
-        public int version() {
-            return mVersion;
-        }
-
-        /** Returns whether the last entry in the WebContentsState was a pending load. */
-        public boolean lastEntryWasPending() {
-            return mLastEntryWasPending;
-        }
-
-        /** Destroys the native string pointer. */
-        @Override
-        public void destroy() {
-            if (mNativeStringPointer != 0) {
-                WebContentsStateJni.get().freeStringPointer(mNativeStringPointer);
-                mNativeStringPointer = 0;
-                LifetimeAssert.destroy(mLifetimeAssert);
-            }
+        public WebContentsStateMetadata(String title, String virtualUrl, boolean isOffTheRecord) {
+            this.title = title;
+            this.virtualUrl = virtualUrl;
+            this.isOffTheRecord = isOffTheRecord;
         }
     }
 
-    private PackedData mPackedData;
-
-    private @Nullable String mFallbackUrlForRestorationFailure;
+    /**
+     * Factory method called by native code to create a WebContentsStateMetadata instance.
+     *
+     * @param title The display title.
+     * @param virtualUrl The virtual URL.
+     * @param isOffTheRecord Whether it is incognito.
+     * @return A new WebContentsStateMetadata instance.
+     */
+    @CalledByNative
+    public static WebContentsStateMetadata createMetadata(
+            @JniType("std::u16string") String title,
+            @JniType("std::string") String virtualUrl,
+            boolean isOffTheRecord) {
+        return new WebContentsStateMetadata(title, virtualUrl, isOffTheRecord);
+    }
 
     /**
      * Returns the {@link WebContents}' state as a {@link WebContentsState}.
@@ -158,53 +155,68 @@ public class WebContentsState {
     }
 
     /**
-     * @param buffer The buffer to use for the {@link WebContentsState}.
+     * Creates a {@link WebContentsState} wrapping {@code buffer}.
+     *
+     * @param buffer The buffer to use for the {@link WebContentsState}. Must be a direct buffer
+     *     whose contents are never mutated in place once wrapped.
      * @param version The version of the {@link WebContentsState}.
      */
     public WebContentsState(ByteBuffer buffer, int version) {
-        mPackedData =
-                new PackedData(
-                        buffer,
-                        version,
-                        /* lastEntryWasPending= */ false,
-                        /* nativeStringPointer= */ 0);
+        this(buffer, version, /* lastEntryWasPending= */ false, /* fallbackUrl= */ null);
+    }
+
+    private WebContentsState(
+            ByteBuffer buffer,
+            int version,
+            boolean lastEntryWasPending,
+            @Nullable String fallbackUrl) {
+        assert buffer.isDirect();
+        mBuffer = buffer;
+        mVersion = version;
+        mLastEntryWasPending = lastEntryWasPending;
+        mFallbackUrlForRestorationFailure = fallbackUrl;
     }
 
     /**
-     * @param buffer The buffer to use for the {@link WebContentsState}.
-     * @param version The version of the {@link WebContentsState}.
-     * @param nativeStringPointer The native string pointer for the buffer, may be 0 if the buffer
-     *     is allocated in Java.
+     * Returns the direct buffer for the {@link WebContentsState}. Callers must treat the buffer as
+     * immutable, never mutating underlying bytes or cursor/order state ({@code position()}, {@code
+     * limit()}, {@code order()}), as background persistence threads read the backing memory
+     * concurrently via JNI ({@code asReadOnlyBuffer()} cannot be used because Android ART's {@code
+     * GetDirectBufferAddress} rejects read-only direct buffers).
      */
-    public WebContentsState(ByteBuffer buffer, int version, long nativeStringPointer) {
-        mPackedData =
-                new PackedData(
-                        buffer, version, /* lastEntryWasPending= */ false, nativeStringPointer);
-    }
-
-    /** Destroys the {@link WebContentsState}. */
-    public void destroy() {
-        mPackedData.destroy();
-    }
-
-    /** Returns the buffer for the {@link WebContentsState}. */
     public ByteBuffer buffer() {
-        return mPackedData.buffer();
+        return mBuffer;
     }
 
     /** Returns the version of the {@link WebContentsState}. */
     public int version() {
-        return mPackedData.version();
+        return mVersion;
+    }
+
+    /**
+     * Returns the metadata for the {@link WebContentsState}, or null if it fails to extract. The
+     * metadata is extracted lazily on the first call and cached (must be called on the UI thread).
+     *
+     * @return The extracted metadata, or null.
+     */
+    public @Nullable WebContentsStateMetadata getMetadata() {
+        if (!mMetadataLoaded && mVersion != INVALID_BUFFER_VERSION) {
+            mMetadata = WebContentsStateJni.get().getMetadata(mBuffer, mVersion);
+            mMetadataLoaded = true;
+        }
+        return mMetadata;
     }
 
     /** Returns the title currently being displayed in the saved state's current entry. */
     public @Nullable String getDisplayTitleFromState() {
-        return WebContentsStateJni.get().getDisplayTitleFromByteBuffer(buffer(), version());
+        WebContentsStateMetadata metadata = getMetadata();
+        return metadata != null ? metadata.title : null;
     }
 
     /** Returns the URL currently being displayed in the saved state's current entry. */
     public @Nullable String getVirtualUrlFromState() {
-        return WebContentsStateJni.get().getVirtualUrlFromByteBuffer(buffer(), version());
+        WebContentsStateMetadata metadata = getMetadata();
+        return metadata != null ? metadata.virtualUrl : null;
     }
 
     /** Get the URL to be loaded if restoring the serialized web content state fails. */
@@ -214,6 +226,7 @@ public class WebContentsState {
 
     /** Set the URL to be loaded if restoring the serialized web content state fails. */
     public void setFallbackUrlForRestorationFailure(String fallbackUrlForRestorationFailure) {
+        assert this != sEmptyWebContentsState;
         mFallbackUrlForRestorationFailure = fallbackUrlForRestorationFailure;
     }
 
@@ -242,32 +255,34 @@ public class WebContentsState {
     public @Nullable WebContents restoreWebContents(
             Profile profile, boolean isHidden, boolean noRenderer) {
         return WebContentsStateJni.get()
-                .restoreContentsFromByteBuffer(profile, buffer(), version(), isHidden, noRenderer);
+                .restoreContentsFromByteBuffer(profile, mBuffer, mVersion, isHidden, noRenderer);
     }
 
     /**
-     * Deletes navigation entries from this {@link WebContentsState} matching the predicate.
+     * Returns a new {@link WebContentsState} without navigation entries matching the predicate, or
+     * null if no deletions happened.
      *
      * @param predicate Handle for a deletion predicate interpreted by native code. Only valid
      *     during this call frame.
-     * @return Whether any deletions happened.
+     * @return The updated {@link WebContentsState}, or null if no entries were deleted.
      */
-    public boolean deleteNavigationEntries(long predicate) {
+    public @Nullable WebContentsState deleteNavigationEntries(long predicate) {
         ByteBuffer newBuffer =
-                WebContentsStateJni.get().deleteNavigationEntries(buffer(), version(), predicate);
-        return maybeSwapPackedData(newBuffer, mPackedData.lastEntryWasPending());
+                WebContentsStateJni.get().deleteNavigationEntries(mBuffer, mVersion, predicate);
+        return maybeCreateUpdatedState(newBuffer, mLastEntryWasPending);
     }
 
     /**
-     * Appends a pending navigation to the {@link WebContentsState}.
+     * Returns a new {@link WebContentsState} with a pending navigation appended, or null if the
+     * operation failed.
      *
      * @param profile The profile used for the tab.
      * @param title The title to display.
      * @param loadUrlParams The load url params to use.
-     * @param trackLastEntryWasPending Whether to track whether if the last entry was pending load.
-     * @return Whether the operation was successful.
+     * @param trackLastEntryWasPending Whether to track whether the last entry was pending load.
+     * @return The updated {@link WebContentsState}, or null if appending failed.
      */
-    public boolean appendPendingNavigation(
+    public @Nullable WebContentsState appendPendingNavigation(
             Profile profile,
             @Nullable String title,
             LoadUrlParams loadUrlParams,
@@ -283,27 +298,25 @@ public class WebContentsState {
                 WebContentsStateJni.get()
                         .appendPendingNavigation(
                                 profile,
-                                buffer(),
-                                version(),
-                                mPackedData.lastEntryWasPending() && trackLastEntryWasPending,
+                                mBuffer,
+                                mVersion,
+                                mLastEntryWasPending && trackLastEntryWasPending,
                                 title,
                                 url,
                                 referrerUrl,
                                 referrerPolicy,
                                 initiatorOrigin);
-        return maybeSwapPackedData(buffer, /* lastEntryWasPending= */ trackLastEntryWasPending);
+        return maybeCreateUpdatedState(buffer, /* lastEntryWasPending= */ trackLastEntryWasPending);
     }
 
-    private boolean maybeSwapPackedData(@Nullable ByteBuffer buffer, boolean lastEntryWasPending) {
-        if (buffer == null) return false;
-        mPackedData.destroy();
-        mPackedData =
-                new PackedData(
-                        buffer,
-                        CONTENTS_STATE_CURRENT_VERSION,
-                        lastEntryWasPending,
-                        /* nativeStringPointer= */ 0);
-        return true;
+    private @Nullable WebContentsState maybeCreateUpdatedState(
+            @Nullable ByteBuffer buffer, boolean lastEntryWasPending) {
+        if (buffer == null) return null;
+        return new WebContentsState(
+                buffer,
+                CONTENTS_STATE_CURRENT_VERSION,
+                lastEntryWasPending,
+                mFallbackUrlForRestorationFailure);
     }
 
     private static @Nullable WebContentsState maybeCreateNewWebContentsState(
@@ -315,6 +328,7 @@ public class WebContentsState {
     @NativeMethods
     @VisibleForTesting(otherwise = VisibleForTesting.PACKAGE_PRIVATE)
     public interface Natives {
+        @JniType("content::WebContents*")
         @Nullable WebContents restoreContentsFromByteBuffer(
                 @JniType("Profile*") Profile profile,
                 ByteBuffer buffer,
@@ -322,16 +336,17 @@ public class WebContentsState {
                 boolean initiallyHidden,
                 boolean noRenderer);
 
-        @Nullable ByteBuffer getContentsStateAsByteBuffer(WebContents webcontents);
+        @Nullable ByteBuffer getContentsStateAsByteBuffer(
+                @JniType("content::WebContents*") WebContents webcontents);
 
         @Nullable ByteBuffer deleteNavigationEntries(
-                ByteBuffer state, int saveStateVersion, long predicate);
+                ByteBuffer state, int savedStateVersion, long predicate);
 
         @Nullable ByteBuffer createSingleNavigationStateAsByteBuffer(
                 @JniType("Profile*") Profile profile,
-                @JniType("std::optional<std::u16string>") @Nullable String title,
+                @JniType("std::u16string") @Nullable String title,
                 @JniType("std::string") String url,
-                @JniType("std::optional<std::string>") @Nullable String referrerUrl,
+                @JniType("std::string") @Nullable String referrerUrl,
                 int referrerPolicy,
                 @JniType("std::optional<url::Origin>") @Nullable Origin initiatorOrigin);
 
@@ -340,18 +355,12 @@ public class WebContentsState {
                 ByteBuffer buffer,
                 int savedStateVersion,
                 boolean clobberCurrentEntry,
-                @JniType("std::optional<std::u16string>") @Nullable String title,
+                @JniType("std::u16string") @Nullable String title,
                 @JniType("std::string") String url,
-                @JniType("std::optional<std::string>") @Nullable String referrerUrl,
+                @JniType("std::string") @Nullable String referrerUrl,
                 int referrerPolicy,
                 @JniType("std::optional<url::Origin>") @Nullable Origin initiatorOrigin);
 
-        @JniType("std::optional<std::u16string>")
-        @Nullable String getDisplayTitleFromByteBuffer(ByteBuffer state, int savedStateVersion);
-
-        @JniType("std::optional<std::string>")
-        @Nullable String getVirtualUrlFromByteBuffer(ByteBuffer state, int savedStateVersion);
-
-        void freeStringPointer(long stringPointer);
+        @Nullable WebContentsStateMetadata getMetadata(ByteBuffer buffer, int version);
     }
 }

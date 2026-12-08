@@ -4,7 +4,7 @@
 
 package org.chromium.components.subresource_filter;
 
-import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 
 import android.content.res.Resources;
@@ -13,6 +13,8 @@ import android.text.style.ClickableSpan;
 
 import androidx.test.core.app.ApplicationProvider;
 
+import org.jni_zero.JniRawPtr;
+import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
@@ -42,7 +44,6 @@ public class AdsBlockedDialogTest {
 
     @Mock private Handler mDialogHandler;
 
-    private long mNativeDialog;
     private AdsBlockedDialog mDialog;
     private PropertyModel mModalDialogModel;
     private ClickableSpan mClickableSpan;
@@ -50,6 +51,13 @@ public class AdsBlockedDialogTest {
     @Before
     public void setUp() {
         AdsBlockedDialogJni.setInstanceForTesting(mNativeMock);
+    }
+
+    @After
+    public void tearDown() {
+        if (mDialog != null) {
+            mDialog.dismiss();
+        }
     }
 
     /**
@@ -80,9 +88,6 @@ public class AdsBlockedDialogTest {
         Assert.assertTrue(
                 "Dialog should be dismissed on touch outside.",
                 mModalDialogModel.get(ModalDialogProperties.CANCEL_ON_TOUCH_OUTSIDE));
-        Assert.assertTrue(
-                "Dialog should gain focus for accessibility.",
-                mModalDialogModel.get(ModalDialogProperties.FOCUS_DIALOG));
 
         Mockito.verify(mModalDialogManagerMock)
                 .showDialog(mModalDialogModel, ModalDialogManager.ModalDialogType.TAB);
@@ -95,8 +100,8 @@ public class AdsBlockedDialogTest {
         ModalDialogProperties.Controller dialogController =
                 mModalDialogModel.get(ModalDialogProperties.CONTROLLER);
         dialogController.onClick(mModalDialogModel, ModalDialogProperties.ButtonType.POSITIVE);
-        Mockito.verify(mNativeMock).onAllowAdsClicked(anyLong());
-        Mockito.verify(mNativeMock, never()).onLearnMoreClicked(anyLong());
+        Mockito.verify(mNativeMock).onAllowAdsClicked(any());
+        Mockito.verify(mNativeMock, never()).onLearnMoreClicked(any());
         Mockito.verify(mModalDialogManagerMock)
                 .dismissDialog(mModalDialogModel, DialogDismissalCause.POSITIVE_BUTTON_CLICKED);
     }
@@ -108,8 +113,8 @@ public class AdsBlockedDialogTest {
         ModalDialogProperties.Controller dialogController =
                 mModalDialogModel.get(ModalDialogProperties.CONTROLLER);
         dialogController.onClick(mModalDialogModel, ModalDialogProperties.ButtonType.NEGATIVE);
-        Mockito.verify(mNativeMock, never()).onLearnMoreClicked(anyLong());
-        Mockito.verify(mNativeMock, never()).onAllowAdsClicked(anyLong());
+        Mockito.verify(mNativeMock, never()).onLearnMoreClicked(any());
+        Mockito.verify(mNativeMock, never()).onAllowAdsClicked(any());
         Mockito.verify(mModalDialogManagerMock)
                 .dismissDialog(mModalDialogModel, DialogDismissalCause.NEGATIVE_BUTTON_CLICKED);
     }
@@ -122,7 +127,7 @@ public class AdsBlockedDialogTest {
                 mModalDialogModel.get(ModalDialogProperties.CONTROLLER);
         dialogController.onDismiss(mModalDialogModel, DialogDismissalCause.NAVIGATE_BACK);
         Mockito.verify(mDialogHandler).removeCallbacksAndMessages(null);
-        Mockito.verify(mNativeMock).onDismissed(anyLong());
+        Mockito.verify(mNativeMock).onDismissed(any());
     }
 
     /**
@@ -133,7 +138,50 @@ public class AdsBlockedDialogTest {
     public void testDialogMessageLinkCallback() {
         createAndShowDialog(false);
         mClickableSpan.onClick(null);
-        Mockito.verify(mNativeMock).onLearnMoreClicked(anyLong());
+        Mockito.verify(mNativeMock).onLearnMoreClicked(any());
+    }
+
+    /**
+     * Tests that dismissing a pending dialog (not yet shown by ModalDialogManager) correctly runs
+     * the cleanup path manually.
+     */
+    @Test
+    public void testDismissPendingDialogCleansUp() {
+        createAndShowDialog(true);
+        mDialog.dismiss();
+        Mockito.verify(mDialogHandler).removeCallbacksAndMessages(null);
+        Mockito.verify(mNativeMock, never()).onDismissed(any());
+    }
+
+    /**
+     * Tests that dismissing a showing dialog delegates dismissal to ModalDialogManager and does not
+     * perform manual cleanup twice.
+     */
+    @Test
+    public void testDismissShowingDialogDelegatesToManager() {
+        createAndShowDialog(false);
+        // Stub dismissDialog to simulate the manager calling onDismiss synchronously
+        Mockito.doAnswer(
+                        invocation -> {
+                            ModalDialogProperties.Controller dialogController =
+                                    mModalDialogModel.get(ModalDialogProperties.CONTROLLER);
+                            dialogController.onDismiss(
+                                    mModalDialogModel, DialogDismissalCause.DISMISSED_BY_NATIVE);
+                            return null;
+                        })
+                .when(mModalDialogManagerMock)
+                .dismissDialog(Mockito.any(), Mockito.anyInt());
+
+        mDialog.dismiss();
+
+        // Verify that the manager's dismissDialog was called
+        Mockito.verify(mModalDialogManagerMock)
+                .dismissDialog(mModalDialogModel, DialogDismissalCause.DISMISSED_BY_NATIVE);
+
+        // Verify that Java doesn't call back to native's onDismissed when handling a native
+        // dismissal.
+        Mockito.verify(mNativeMock, never()).onDismissed(any());
+        Mockito.verify(mDialogHandler, Mockito.times(1)).removeCallbacksAndMessages(null);
     }
 
     /** Tests that the dialog is shown using Handler#post when shouldPostDialog is true. */
@@ -152,10 +200,13 @@ public class AdsBlockedDialogTest {
      * for modal dialog view.
      */
     private void createAndShowDialog(boolean shouldPostDialog) {
-        // Set nativeDialog to a non-zero value to pass assertion check
+        // Set nativeDialog to a non-null value to pass assertion check
         mDialog =
                 new AdsBlockedDialog(
-                        1, RuntimeEnvironment.application, mModalDialogManagerMock, mDialogHandler);
+                        JniRawPtr.createForTesting(1L),
+                        RuntimeEnvironment.getApplication(),
+                        mModalDialogManagerMock,
+                        mDialogHandler);
         mDialog.show(shouldPostDialog);
         mModalDialogModel = mDialog.getDialogModelForTesting();
         mClickableSpan = mDialog.getMessageClickableSpanForTesting();

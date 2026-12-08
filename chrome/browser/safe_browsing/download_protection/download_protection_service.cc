@@ -22,16 +22,19 @@
 #include "chrome/browser/download/download_item_warning_data.h"
 #include "chrome/browser/enterprise/connectors/common.h"
 #include "chrome/browser/enterprise/connectors/connectors_manager.h"
+#include "chrome/browser/enterprise/connectors/reporting/event_initiator_utils.h"
+#include "chrome/browser/enterprise/connectors/reporting/reporting_event_router_factory.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/safe_browsing/advanced_protection_status_manager.h"
-#include "chrome/browser/safe_browsing/advanced_protection_status_manager_factory.h"
+#include "chrome/browser/safe_browsing/advanced_protection/advanced_protection_status_manager.h"
+#include "chrome/browser/safe_browsing/advanced_protection/advanced_protection_status_manager_factory.h"
+#include "chrome/browser/safe_browsing/db/v5_get_hash_protocol_manager_factory.h"
 #include "chrome/browser/safe_browsing/download_protection/check_client_download_request.h"
 #include "chrome/browser/safe_browsing/download_protection/check_file_system_access_write_request.h"
 #include "chrome/browser/safe_browsing/download_protection/download_item_metadata.h"
 #include "chrome/browser/safe_browsing/download_protection/download_protection_util.h"
 #include "chrome/browser/safe_browsing/download_protection/download_request_maker.h"
 #include "chrome/browser/safe_browsing/download_protection/download_url_sb_client.h"
-#include "chrome/browser/safe_browsing/safe_browsing_metrics_collector_factory.h"
+#include "chrome/browser/safe_browsing/metrics_collector/safe_browsing_metrics_collector_factory.h"
 #include "chrome/browser/safe_browsing/safe_browsing_service.h"
 #include "chrome/browser/safe_browsing/services_delegate.h"
 #include "chrome/common/safe_browsing/binary_feature_extractor.h"
@@ -39,12 +42,15 @@
 #include "chrome/common/url_constants.h"
 #include "components/download/public/common/download_danger_type.h"
 #include "components/download/public/common/download_item.h"
+#include "components/enterprise/connectors/core/cloud_content_scanning/binary_upload_service.h"
 #include "components/enterprise/connectors/core/reporting_constants.h"
+#include "components/enterprise/connectors/core/reporting_event_router.h"
 #include "components/enterprise/connectors/core/reporting_utils.h"
 #include "components/google/core/common/google_util.h"
 #include "components/prefs/pref_service.h"
-#include "components/safe_browsing/content/browser/ui_manager.h"
+#include "components/safe_browsing/content/browser/interstitials/ui_manager.h"
 #include "components/safe_browsing/content/browser/web_ui/safe_browsing_ui.h"
+#include "components/safe_browsing/core/browser/db/v5_get_hash_protocol_manager.h"
 #include "components/safe_browsing/core/common/features.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #include "components/safe_browsing/core/common/safebrowsing_switches.h"
@@ -55,9 +61,12 @@
 #include "content/public/browser/download_item_utils.h"
 #include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/web_contents.h"
+#include "extensions/buildflags/buildflags.h"
 #include "net/base/url_util.h"
 #include "net/cert/x509_util.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/base/page_transition_types.h"
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
 #include "chrome/browser/extensions/api/safe_browsing_private/safe_browsing_private_event_router.h"
@@ -68,12 +77,6 @@
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
 #include "chrome/browser/safe_browsing/download_protection/download_feedback_service.h"
-#include "components/enterprise/connectors/core/cloud_content_scanning/binary_upload_service.h"
-#endif
-
-#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
-#include "chrome/browser/enterprise/connectors/reporting/reporting_event_router_factory.h"
-#include "components/enterprise/connectors/core/reporting_event_router.h"
 #endif
 
 using content::BrowserThread;
@@ -84,8 +87,6 @@ namespace {
 
 constexpr int kDownloadAttributionUserGestureLimit = 2;
 constexpr int kDownloadAttributionUserGestureLimitForExtendedReporting = 5;
-
-constexpr base::TimeDelta kDownloadRequestTimeoutMs = base::Milliseconds(7000);
 
 bool IsDownloadSecuritySensitive(safe_browsing::DownloadCheckResult result) {
   using Result = safe_browsing::DownloadCheckResult;
@@ -167,12 +168,12 @@ DownloadProtectionService::DownloadProtectionService(
           DownloadProtectionDelegate::CreateForPlatform()) {}
 
 DownloadProtectionService::~DownloadProtectionService() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   CancelPendingRequests();
 }
 
 void DownloadProtectionService::SetEnabled(bool enabled) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   if (enabled == enabled_) {
     return;
   }
@@ -225,7 +226,6 @@ bool DownloadProtectionService::MaybeCheckClientDownload(
     CheckDownloadRepeatingCallback callback) {
   auto settings = ShouldUploadBinaryForDeepScanning(item);
 
-#if !BUILDFLAG(IS_ANDROID)
   bool report_only_scan =
       settings.has_value() &&
       settings.value().block_until_verdict ==
@@ -246,18 +246,14 @@ bool DownloadProtectionService::MaybeCheckClientDownload(
         /*password=*/std::nullopt);
     return true;
   }
-#else
-  CHECK(!settings.has_value());
-#endif
 
   if (delegate_->MayCheckClientDownload(item)) {
     CheckClientDownload(item, std::move(callback), /*password=*/std::nullopt);
     return true;
   }
 
-#if !BUILDFLAG(IS_ANDROID)
   if (settings.has_value()) {
-    DCHECK(report_only_scan);
+    CHECK(report_only_scan, base::NotFatalUntil::M162);
     // Since this branch implies that CheckClientDownload was not called, the
     // pre-deep scanning DownloadCheckResult is considered UNKNOWN.
     UploadForDeepScanning(
@@ -267,7 +263,6 @@ bool DownloadProtectionService::MaybeCheckClientDownload(
         /*password=*/std::nullopt);
     return true;
   }
-#endif
 
   return false;
 }
@@ -297,7 +292,7 @@ bool DownloadProtectionService::ShouldCheckDownloadUrl(
 void DownloadProtectionService::CheckDownloadUrl(
     download::DownloadItem* item,
     CheckDownloadCallback callback) {
-  DCHECK(!item->GetUrlChain().empty());
+  CHECK(!item->GetUrlChain().empty(), base::NotFatalUntil::M162);
   content::WebContents* web_contents =
       content::DownloadItemUtils::GetWebContents(item);
   // |web_contents| can be null in tests.
@@ -314,8 +309,17 @@ void DownloadProtectionService::CheckDownloadUrl(
     }
   }
 
+  content::BrowserContext* browser_context =
+      content::DownloadItemUtils::GetBrowserContext(item);
+  auto* v5_manager = browser_context
+                         ? safe_browsing::V5GetHashProtocolManagerFactory::
+                               GetForBrowserContext(browser_context)
+                         : nullptr;
+
   auto client = base::MakeRefCounted<DownloadUrlSBClient>(
-      item, this, std::move(callback), ui_manager_, database_manager_);
+      item, this, std::move(callback), ui_manager_, database_manager_,
+      v5_manager ? v5_manager->GetWeakPtr()
+                 : /*v5_get_hash_protocol_manager=*/nullptr);
   // The client will release itself once it is done.
   client->StartCheck();
 }
@@ -347,19 +351,19 @@ void DownloadProtectionService::CheckFileSystemAccessWrite(
 base::CallbackListSubscription
 DownloadProtectionService::RegisterClientDownloadRequestCallback(
     const ClientDownloadRequestCallback& callback) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   return client_download_request_callbacks_.Add(callback);
 }
 
 base::CallbackListSubscription
 DownloadProtectionService::RegisterFileSystemAccessWriteRequestCallback(
     const FileSystemAccessWriteRequestCallback& callback) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   return file_system_access_write_request_callbacks_.Add(callback);
 }
 
 void DownloadProtectionService::CancelPendingRequests() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   // It is sufficient to delete the list of CheckClientDownloadRequests.
   context_download_requests_.clear();
 }
@@ -368,10 +372,12 @@ void DownloadProtectionService::RequestFinished(
     CheckClientDownloadRequestBase* request,
     content::BrowserContext* browser_context,
     DownloadCheckResult result) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   MaybeLogSecuritySensitiveDownloadEvent(browser_context, result);
-  DCHECK(context_download_requests_.contains(browser_context));
-  DCHECK(context_download_requests_[browser_context].contains(request));
+  CHECK(context_download_requests_.contains(browser_context),
+        base::NotFatalUntil::M162);
+  CHECK(context_download_requests_[browser_context].contains(request),
+        base::NotFatalUntil::M162);
   context_download_requests_[browser_context].erase(request);
 }
 
@@ -398,9 +404,9 @@ void DownloadProtectionService::ShowDetailsForDownload(
   }
 
   navigator->OpenURL(
-      content::OpenURLParams(learn_more_url, content::Referrer(),
-                             WindowOpenDisposition::NEW_FOREGROUND_TAB,
-                             ui::PAGE_TRANSITION_LINK, false),
+      content::OpenURLParams::CreateBrowserInitiated(
+          learn_more_url, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+          ui::PAGE_TRANSITION_LINK),
       /*navigation_handle_callback=*/{});
 }
 
@@ -414,11 +420,13 @@ void DownloadProtectionService::SetDownloadProtectionData(
     download::DownloadItem* item,
     const std::string& token,
     const ClientDownloadResponse::Verdict& verdict,
-    const ClientDownloadResponse::TailoredVerdict& tailored_verdict) {
+    const ClientDownloadResponse::TailoredVerdict& tailored_verdict,
+    bool is_registered_app_store) {
   if (item) {
-    item->SetUserData(kDownloadProtectionDataKey,
-                      std::make_unique<DownloadProtectionData>(
-                          token, verdict, tailored_verdict));
+    item->SetUserData(
+        kDownloadProtectionDataKey,
+        std::make_unique<DownloadProtectionData>(
+            token, verdict, tailored_verdict, is_registered_app_store));
   }
 }
 
@@ -465,10 +473,25 @@ DownloadProtectionService::GetDownloadProtectionTailoredVerdict(
     return ClientDownloadResponse::TailoredVerdict();
 }
 
+// static
+bool DownloadProtectionService::WasFromRegisteredAppStore(
+    const download::DownloadItem* item) {
+  if (!item) {
+    return false;
+  }
+  const base::SupportsUserData::Data* protection_data =
+      item->GetUserData(kDownloadProtectionDataKey);
+  if (protection_data) {
+    return static_cast<const DownloadProtectionData*>(protection_data)
+        ->is_registered_app_store();
+  }
+  return false;
+}
+
 void DownloadProtectionService::MaybeSendDangerousDownloadOpenedReport(
     download::DownloadItem* item,
     bool show_download_in_folder) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   content::BrowserContext* browser_context =
       content::DownloadItemUtils::GetBrowserContext(item);
   Profile* profile = Profile::FromBrowserContext(browser_context);
@@ -511,7 +534,6 @@ void DownloadProtectionService::ReportSensitiveFileBypassEnterpriseEvent(
     const google::protobuf::RepeatedPtrField<ReferrerChainEntry>&
         referrer_chain,
     const google::protobuf::RepeatedPtrField<std::string>& frame_urls) {
-#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
   auto* reporting_event_router =
       enterprise_connectors::ReportingEventRouterFactory::GetForBrowserContext(
           profile);
@@ -524,13 +546,13 @@ void DownloadProtectionService::ReportSensitiveFileBypassEnterpriseEvent(
       item->GetURL(), item->GetTabUrl(), /*source=*/"",
       /*destination=*/"", metadata.filename, metadata.sha256,
       metadata.mime_type,
-      enterprise_connectors::kFileDownloadDataTransferEventTrigger,
+      enterprise_connectors::DataTransferEventTrigger::FILE_DOWNLOAD,
       metadata.scan_response.request_token(),
       /*content_transfer_method=*/"", /*source_email=*/"",
       info.GetContentAreaAccountEmail(),
       /*user_justification=*/std::nullopt, result, metadata.size,
-      referrer_chain, frame_urls, enterprise_connectors::EventResult::BYPASSED);
-#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+      referrer_chain, frame_urls, enterprise_connectors::EventResult::BYPASSED,
+      info.extension_initiator());
 }
 
 void DownloadProtectionService::ReportDangerousDownloadOpenedEnterpriseEvent(
@@ -540,7 +562,6 @@ void DownloadProtectionService::ReportDangerousDownloadOpenedEnterpriseEvent(
     const google::protobuf::RepeatedPtrField<ReferrerChainEntry>&
         referrer_chain,
     const google::protobuf::RepeatedPtrField<std::string>& frame_urls) {
-#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
   enterprise_connectors::ReportingEventRouter* reporting_event_router =
       enterprise_connectors::ReportingEventRouterFactory::GetForBrowserContext(
           profile);
@@ -551,10 +572,10 @@ void DownloadProtectionService::ReportDangerousDownloadOpenedEnterpriseEvent(
   reporting_event_router->OnDangerousDownloadEvent(
       item->GetURL(), item->GetTabUrl(), metadata.filename, metadata.sha256,
       item->GetDangerType(), metadata.mime_type,
-      enterprise_connectors::kFileDownloadDataTransferEventTrigger,
+      enterprise_connectors::DataTransferEventTrigger::FILE_DOWNLOAD,
       metadata.scan_response.request_token(), metadata.size, referrer_chain,
-      frame_urls, enterprise_connectors::EventResult::BYPASSED);
-#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+      frame_urls, enterprise_connectors::EventResult::BYPASSED,
+      enterprise_connectors::GetExtensionInitiatorInfo(item));
 }
 
 void DownloadProtectionService::ReportDangerousDownloadOpenedEnterpriseEvent(
@@ -563,7 +584,6 @@ void DownloadProtectionService::ReportDangerousDownloadOpenedEnterpriseEvent(
     const google::protobuf::RepeatedPtrField<ReferrerChainEntry>&
         referrer_chain,
     const google::protobuf::RepeatedPtrField<std::string>& frame_urls) {
-#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
   enterprise_connectors::ReportingEventRouter* reporting_event_router =
       enterprise_connectors::ReportingEventRouterFactory::GetForBrowserContext(
           profile);
@@ -576,10 +596,10 @@ void DownloadProtectionService::ReportDangerousDownloadOpenedEnterpriseEvent(
       item->GetTargetFilePath().AsUTF8Unsafe(),
       base::HexEncode(item->GetHash()), item->GetDangerType(),
       item->GetMimeType(),
-      enterprise_connectors::kFileDownloadDataTransferEventTrigger,
+      enterprise_connectors::DataTransferEventTrigger::FILE_DOWNLOAD,
       /*scan_id*/ "", item->GetTotalBytes(), referrer_chain, frame_urls,
-      enterprise_connectors::EventResult::BYPASSED);
-#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+      enterprise_connectors::EventResult::BYPASSED,
+      enterprise_connectors::GetExtensionInitiatorInfo(item));
 }
 
 void DownloadProtectionService::ReportDangerousDownloadOpenedSafeBrowsingEvent(
@@ -629,9 +649,11 @@ void DownloadProtectionService::OnDangerousDownloadOpened(
     referrer_chain = GetOrIdentifyReferrerChainForEnterprise(*item);
   }
 
-  google::protobuf::RepeatedPtrField<std::string> frame_urls =
-      CollectFrameUrls(content::DownloadItemUtils::GetWebContents(item),
-                       enterprise_connectors::DeepScanAccessPoint::DOWNLOAD);
+  google::protobuf::RepeatedPtrField<std::string> frame_urls = CollectFrameUrls(
+      content::DownloadItemUtils::GetWebContents(item),
+      enterprise_connectors::DeepScanAccessPoint::DOWNLOAD,
+      std::make_optional(
+          content::DownloadItemUtils::GetRenderFrameHostId(item)));
 
   // A download with a verdict of "sensitive data warning" can be opened and
   // |item->IsDangerous()| will return |true| for it but the reported event
@@ -672,8 +694,13 @@ const GURL& DownloadProtectionService::GetDownloadRequestUrl() const {
   return delegate_->GetDownloadRequestUrl();
 }
 
+void DownloadProtectionService::SetDownloadRequestTimeoutForTesting(
+    base::TimeDelta timeout) {
+  download_request_timeout_ = timeout;
+}
+
 base::TimeDelta DownloadProtectionService::GetDownloadRequestTimeout() const {
-  return kDownloadRequestTimeoutMs;
+  return download_request_timeout_;
 }
 
 bool DownloadProtectionService::MaybeBeginFeedbackForDownload(
@@ -693,7 +720,6 @@ bool DownloadProtectionService::MaybeBeginFeedbackForDownload(
   return false;
 }
 
-#if !BUILDFLAG(IS_ANDROID)
 void DownloadProtectionService::UploadForDeepScanning(
     std::unique_ptr<DeepScanningMetadata> metadata,
     CheckDownloadRepeatingCallback callback,
@@ -701,13 +727,13 @@ void DownloadProtectionService::UploadForDeepScanning(
     DownloadCheckResult download_check_result,
     enterprise_connectors::AnalysisSettings analysis_settings,
     base::optional_ref<const std::string> password) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   content::BrowserContext* browser_context = metadata->GetBrowserContext();
   auto request = std::make_unique<DeepScanningRequest>(
       std::move(metadata), trigger, download_check_result, callback, this,
       std::move(analysis_settings), password);
   auto insertion_result = deep_scanning_requests_.insert(std::move(request));
-  DCHECK(insertion_result.second);
+  CHECK(insertion_result.second, base::NotFatalUntil::M162);
   insertion_result.first->get()->Start();
 
   Profile* profile = Profile::FromBrowserContext(browser_context);
@@ -741,10 +767,10 @@ void DownloadProtectionService::UploadForConsumerDeepScanning(
   DownloadCoreService* download_core_service =
       DownloadCoreServiceFactory::GetForBrowserContext(
           content::DownloadItemUtils::GetBrowserContext(item));
-  DCHECK(download_core_service);
+  CHECK(download_core_service, base::NotFatalUntil::M162);
   ChromeDownloadManagerDelegate* delegate =
       download_core_service->GetDownloadManagerDelegate();
-  DCHECK(delegate);
+  CHECK(delegate, base::NotFatalUntil::M162);
 
   // Create an analysis settings object for UploadForDeepScanning().
   // Make sure it specifies a cloud analysis is required and does not
@@ -783,10 +809,10 @@ void DownloadProtectionService::CheckDownloadWithLocalDecryption(
   DownloadCoreService* download_core_service =
       DownloadCoreServiceFactory::GetForBrowserContext(
           content::DownloadItemUtils::GetBrowserContext(item));
-  DCHECK(download_core_service);
+  CHECK(download_core_service, base::NotFatalUntil::M162);
   ChromeDownloadManagerDelegate* delegate =
       download_core_service->GetDownloadManagerDelegate();
-  DCHECK(delegate);
+  CHECK(delegate, base::NotFatalUntil::M162);
 
   DownloadItemWarningData::SetHasShownLocalDecryptionPrompt(item, true);
 
@@ -806,16 +832,15 @@ void DownloadProtectionService::UploadSavePackageForDeepScanning(
     base::flat_map<base::FilePath, base::FilePath> save_package_files,
     CheckDownloadRepeatingCallback callback,
     enterprise_connectors::AnalysisSettings analysis_settings) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   auto request = std::make_unique<DeepScanningRequest>(
       std::make_unique<DownloadItemMetadata>(item),
       DownloadCheckResult::UNKNOWN, callback, this,
       std::move(analysis_settings), std::move(save_package_files));
   auto insertion_result = deep_scanning_requests_.insert(std::move(request));
-  DCHECK(insertion_result.second);
+  CHECK(insertion_result.second, base::NotFatalUntil::M162);
   insertion_result.first->get()->Start();
 }
-#endif  // !BUILDFLAG(IS_ANDROID)
 
 scoped_refptr<network::SharedURLLoaderFactory>
 DownloadProtectionService::GetURLLoaderFactory(

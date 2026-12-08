@@ -32,6 +32,7 @@
 #include "components/metrics/enabled_state_provider.h"
 #include "components/metrics/metrics_pref_names.h"
 #include "components/metrics/metrics_state_manager.h"
+#include "components/metrics/startup_visibility.h"
 #include "components/prefs/pref_service.h"
 #include "components/variations/service/variations_service.h"
 #include "components/variations/synthetic_trial_registry.h"
@@ -76,7 +77,7 @@ BASE_FEATURE(kMetricsReportingFeature,
 // different trial, which has different sampling rates. This is due to a bug
 // in which the old sampling rate was not being applied correctly. In order for
 // the fix to not affect the overall sampling rate, this new feature was
-// created. See crbug/1306481.
+// created. See crbug.com/40218371.
 BASE_FEATURE(kPostFREFixMetricsReportingFeature,
              "PostFREFixMetricsReporting",
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -140,9 +141,9 @@ bool IsClientInSampleImpl(PrefService* local_state) {
 // Callback to update the metrics reporting state when the Chrome OS metrics
 // reporting setting changes.
 void OnCrosMetricsReportingSettingChange(
-    ChangeMetricsReportingStateCalledFrom called_from) {
+    metrics::ChangeMetricsReportingStateCalledFrom called_from) {
   bool enable_metrics = ash::StatsReportingController::Get()->IsEnabled();
-  ChangeMetricsReportingState(enable_metrics, called_from);
+  metrics::ChangeMetricsReportingState(enable_metrics, called_from);
 }
 #endif
 
@@ -189,7 +190,7 @@ ChromeMetricsServicesManagerClient::ChromeMetricsServicesManagerClient(
     : enabled_state_provider_(
           std::make_unique<ChromeEnabledStateProvider>(local_state)),
       local_state_(local_state) {
-  DCHECK(local_state);
+  CHECK(local_state, base::NotFatalUntil::M161);
 }
 
 ChromeMetricsServicesManagerClient::~ChromeMetricsServicesManagerClient() =
@@ -212,7 +213,7 @@ bool ChromeMetricsServicesManagerClient::IsClientInSampleForCrashes() {
   // On Android, there are two field trials that, together, drive metrics and
   // crash reporting. The determination of which trial to use is based on
   // whether the client went through the FRE before or after the fix to
-  // crbug.com/1306481 was deployed.
+  // crbug.com/40218371 was deployed.
   //
   // The PostFREFixSamplingTrial controls crash and metrics sampling for clients
   // which went through the FRE after the FRE fix was deployed. These clients
@@ -262,11 +263,13 @@ bool ChromeMetricsServicesManagerClient::GetSamplingRatePerMille(int* rate) {
 #endif  // BUILDFLAG(IS_ANDROID)
   std::string rate_str = base::GetFieldTrialParamValueByFeature(
       feature, metrics::internal::kRateParamName);
-  if (rate_str.empty())
+  if (rate_str.empty()) {
     return false;
+  }
 
-  if (!base::StringToInt(rate_str, rate) || *rate > 1000)
+  if (!base::StringToInt(rate_str, rate) || *rate > 1000) {
     return false;
+  }
 
   return true;
 }
@@ -275,12 +278,14 @@ bool ChromeMetricsServicesManagerClient::GetSamplingRatePerMille(int* rate) {
 void ChromeMetricsServicesManagerClient::OnCrosSettingsCreated() {
   // Listen for changes to metrics reporting state.
   reporting_setting_subscription_ =
-      ash::StatsReportingController::Get()->AddObserver(base::BindRepeating(
-          &OnCrosMetricsReportingSettingChange,
-          ChangeMetricsReportingStateCalledFrom::kCrosMetricsSettingsChange));
+      ash::StatsReportingController::Get()->AddObserver(
+          base::BindRepeating(&OnCrosMetricsReportingSettingChange,
+                              metrics::ChangeMetricsReportingStateCalledFrom::
+                                  kCrosMetricsSettingsChange));
   // Invoke the callback once initially to set the metrics reporting state.
   OnCrosMetricsReportingSettingChange(
-      ChangeMetricsReportingStateCalledFrom::kCrosMetricsSettingsCreated);
+      metrics::ChangeMetricsReportingStateCalledFrom::
+          kCrosMetricsSettingsCreated);
 }
 #endif
 
@@ -355,8 +360,9 @@ bool ChromeMetricsServicesManagerClient::IsOffTheRecordSessionActive() {
   // TODO(crbug.com/40107157): This function should return true for Incognito
   // CCTs.
   for (const TabModel* model : TabModelList::models()) {
-    if (model->IsOffTheRecord())
+    if (model->IsOffTheRecord()) {
       return true;
+    }
   }
 
   return false;
@@ -365,26 +371,35 @@ bool ChromeMetricsServicesManagerClient::IsOffTheRecordSessionActive() {
 #endif
 }
 
+void ChromeMetricsServicesManagerClient::OnFieldTrialsInitialized() {
+  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+#if BUILDFLAG(IS_WIN)
+  // Set the registry value so that Crashpad will have the sampling state now
+  // and for subsequent runs. Note that Crashpad uses *both* the registry value
+  // and the value sent from SetUploadConsent() below.
+  // We use IsClientInSampleForCrashes() which checks the feature for whether
+  // crash reports should be sent.
+  install_static::SetCollectStatsInSample(IsClientInSampleForCrashes());
+#endif  // BUILDFLAG(IS_WIN)
+}
+
 #if BUILDFLAG(IS_WIN)
 void ChromeMetricsServicesManagerClient::UpdateRunningServices(
-    bool may_record,
-    bool may_upload) {
-  // First, set the registry value so that Crashpad will have the sampling state
-  // now and for subsequent runs. Note that Crashpad uses *both* the registry
-  // value and the value sent from SetUploadConsent below.
-  // We use IsClientInSampleForCrash() which checks the feature for if crashes
-  // are allowed.
-  install_static::SetCollectStatsInSample(IsClientInSampleForCrashes());
+    bool may_record_and_upload) {
+  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+  // Crashpad only tracks consent-to-upload, so tell it this if metrics services
+  // are both recording and uploading. The "MetricsReportingEnabled" enterprise
+  // policy takes precedence over any value provided here. Furthermore, the
+  // "disable_crashes" param of the "MetricsReporting" feature will suppress
+  // crash reporting for this client when set; see IsClientInSampleForCrashes.
+  if (base::FeatureList::IsEnabled(
+          metrics_services_manager::kOffloadUpdateRunningServicesWin)) {
+    GoogleUpdateSettings::CollectStatsConsentTaskRunner()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&SetUploadConsent_ExportThunk, may_record_and_upload));
+    return;
+  }
 
-  // The intent here is to set the value of the consent. However, since right
-  // now we have may_record which is based off both consent and the Feature
-  // state, this is redundant with the above value. This is pretty confusing
-  // right now, and we may want to rethink this. One extra complexity here is we
-  // currently check the disable_crashes parameter, which does not go
-  // into may_record. This is because this is specifically intending to test for
-  // consent, and as mentioned, on the crashpad side we check both. See
-  // SetUploadConsent() in components/crash/core/app/crashpad.cc for how this
-  // gets used.
-  SetUploadConsent_ExportThunk(may_record && may_upload);
+  SetUploadConsent_ExportThunk(may_record_and_upload);
 }
 #endif  // BUILDFLAG(IS_WIN)

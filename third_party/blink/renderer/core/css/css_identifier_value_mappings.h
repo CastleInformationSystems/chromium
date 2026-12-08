@@ -371,6 +371,12 @@ inline CSSIdentifierValue::CSSIdentifierValue(EFillBox e)
     case EFillBox::kText:
       value_id_ = CSSValueID::kText;
       break;
+    case EFillBox::kBorderArea:
+      value_id_ = CSSValueID::kBorderArea;
+      break;
+    case EFillBox::kBorderAreaText:
+      // Combined value is serialized as a list, not a single identifier.
+      NOTREACHED();
     case EFillBox::kFillBox:
       value_id_ = CSSValueID::kFillBox;
       break;
@@ -400,6 +406,8 @@ inline EFillBox CSSIdentifierValue::ConvertTo() const {
       return EFillBox::kContent;
     case CSSValueID::kText:
       return EFillBox::kText;
+    case CSSValueID::kBorderArea:
+      return EFillBox::kBorderArea;
     case CSSValueID::kFillBox:
       return EFillBox::kFillBox;
     case CSSValueID::kStrokeBox:
@@ -918,7 +926,6 @@ inline CSSIdentifierValue::CSSIdentifierValue(EFillSizeType fill_size)
     case EFillSizeType::kCover:
       value_id_ = CSSValueID::kCover;
       break;
-    case EFillSizeType::kSizeNone:
     case EFillSizeType::kSizeLength:
     default:
       NOTREACHED();
@@ -929,16 +936,16 @@ template <>
 inline CSSIdentifierValue::CSSIdentifierValue(FontSmoothingMode smoothing)
     : CSSValue(kIdentifierClass) {
   switch (smoothing) {
-    case kAutoSmoothing:
+    case FontSmoothingMode::kAuto:
       value_id_ = CSSValueID::kAuto;
       return;
-    case kNoSmoothing:
+    case FontSmoothingMode::kNone:
       value_id_ = CSSValueID::kNone;
       return;
-    case kAntialiased:
+    case FontSmoothingMode::kAntialiased:
       value_id_ = CSSValueID::kAntialiased;
       return;
-    case kSubpixelAntialiased:
+    case FontSmoothingMode::kSubpixelAntialiased:
       value_id_ = CSSValueID::kSubpixelAntialiased;
       return;
   }
@@ -950,13 +957,13 @@ template <>
 inline FontSmoothingMode CSSIdentifierValue::ConvertTo() const {
   switch (value_id_) {
     case CSSValueID::kAuto:
-      return kAutoSmoothing;
+      return FontSmoothingMode::kAuto;
     case CSSValueID::kNone:
-      return kNoSmoothing;
+      return FontSmoothingMode::kNone;
     case CSSValueID::kAntialiased:
-      return kAntialiased;
+      return FontSmoothingMode::kAntialiased;
     case CSSValueID::kSubpixelAntialiased:
-      return kSubpixelAntialiased;
+      return FontSmoothingMode::kSubpixelAntialiased;
     default:
       break;
   }
@@ -968,16 +975,16 @@ template <>
 inline CSSIdentifierValue::CSSIdentifierValue(FontVariantEmoji variant_emoji)
     : CSSValue(kIdentifierClass) {
   switch (variant_emoji) {
-    case kNormalVariantEmoji:
+    case FontVariantEmoji::kNormal:
       value_id_ = CSSValueID::kNormal;
       return;
-    case kTextVariantEmoji:
+    case FontVariantEmoji::kText:
       value_id_ = CSSValueID::kText;
       return;
-    case kEmojiVariantEmoji:
+    case FontVariantEmoji::kEmoji:
       value_id_ = CSSValueID::kEmoji;
       return;
-    case kUnicodeVariantEmoji:
+    case FontVariantEmoji::kUnicode:
       value_id_ = CSSValueID::kUnicode;
       return;
   }
@@ -989,13 +996,13 @@ template <>
 inline FontVariantEmoji CSSIdentifierValue::ConvertTo() const {
   switch (value_id_) {
     case CSSValueID::kNormal:
-      return kNormalVariantEmoji;
+      return FontVariantEmoji::kNormal;
     case CSSValueID::kText:
-      return kTextVariantEmoji;
+      return FontVariantEmoji::kText;
     case CSSValueID::kEmoji:
-      return kEmojiVariantEmoji;
+      return FontVariantEmoji::kEmoji;
     case CSSValueID::kUnicode:
-      return kUnicodeVariantEmoji;
+      return FontVariantEmoji::kUnicode;
     default:
       break;
   }
@@ -1223,38 +1230,35 @@ inline TouchAction CSSIdentifierValue::ConvertTo() const {
 }
 
 template <>
-inline CSSIdentifierValue::CSSIdentifierValue(CSSBoxType css_box)
+inline CSSIdentifierValue::CSSIdentifierValue(ShapeBox css_box)
     : CSSValue(kIdentifierClass) {
   switch (css_box) {
-    case CSSBoxType::kMargin:
+    case ShapeBox::kMarginBox:
       value_id_ = CSSValueID::kMarginBox;
       break;
-    case CSSBoxType::kBorder:
+    case ShapeBox::kBorderBox:
       value_id_ = CSSValueID::kBorderBox;
       break;
-    case CSSBoxType::kPadding:
+    case ShapeBox::kPaddingBox:
       value_id_ = CSSValueID::kPaddingBox;
       break;
-    case CSSBoxType::kContent:
+    case ShapeBox::kContentBox:
       value_id_ = CSSValueID::kContentBox;
       break;
-    case CSSBoxType::kMissing:
-      // The missing box should convert to a null value.
-      NOTREACHED();
   }
 }
 
 template <>
-inline CSSBoxType CSSIdentifierValue::ConvertTo() const {
+inline ShapeBox CSSIdentifierValue::ConvertTo() const {
   switch (GetValueID()) {
     case CSSValueID::kMarginBox:
-      return CSSBoxType::kMargin;
+      return ShapeBox::kMarginBox;
     case CSSValueID::kBorderBox:
-      return CSSBoxType::kBorder;
+      return ShapeBox::kBorderBox;
     case CSSValueID::kPaddingBox:
-      return CSSBoxType::kPadding;
+      return ShapeBox::kPaddingBox;
     case CSSValueID::kContentBox:
-      return CSSBoxType::kContent;
+      return ShapeBox::kContentBox;
     default:
       break;
   }
@@ -1294,6 +1298,12 @@ inline CSSIdentifierValue::CSSIdentifierValue(ItemPosition item_position)
       break;
     case ItemPosition::kEnd:
       value_id_ = CSSValueID::kEnd;
+      break;
+    case ItemPosition::kFlowStart:
+      value_id_ = CSSValueID::kFlowStart;
+      break;
+    case ItemPosition::kFlowEnd:
+      value_id_ = CSSValueID::kFlowEnd;
       break;
     case ItemPosition::kSelfStart:
       value_id_ = CSSValueID::kSelfStart;
@@ -1341,6 +1351,10 @@ inline ItemPosition CSSIdentifierValue::ConvertTo() const {
       return ItemPosition::kStart;
     case CSSValueID::kEnd:
       return ItemPosition::kEnd;
+    case CSSValueID::kFlowStart:
+      return ItemPosition::kFlowStart;
+    case CSSValueID::kFlowEnd:
+      return ItemPosition::kFlowEnd;
     case CSSValueID::kSelfStart:
       return ItemPosition::kSelfStart;
     case CSSValueID::kSelfEnd:
@@ -1381,6 +1395,12 @@ inline CSSIdentifierValue::CSSIdentifierValue(ContentPosition content_position)
     case ContentPosition::kEnd:
       value_id_ = CSSValueID::kEnd;
       break;
+    case ContentPosition::kFlowStart:
+      value_id_ = CSSValueID::kFlowStart;
+      break;
+    case ContentPosition::kFlowEnd:
+      value_id_ = CSSValueID::kFlowEnd;
+      break;
     case ContentPosition::kFlexStart:
       value_id_ = CSSValueID::kFlexStart;
       break;
@@ -1413,6 +1433,10 @@ inline ContentPosition CSSIdentifierValue::ConvertTo() const {
       return ContentPosition::kStart;
     case CSSValueID::kEnd:
       return ContentPosition::kEnd;
+    case CSSValueID::kFlowStart:
+      return ContentPosition::kFlowStart;
+    case CSSValueID::kFlowEnd:
+      return ContentPosition::kFlowEnd;
     case CSSValueID::kFlexStart:
       return ContentPosition::kFlexStart;
     case CSSValueID::kFlexEnd:
@@ -1547,6 +1571,9 @@ inline CSSIdentifierValue::CSSIdentifierValue(cc::SnapAxis axis)
     case cc::SnapAxis::kBoth:
       value_id_ = CSSValueID::kBoth;
       break;
+    case cc::SnapAxis::kPair:
+      value_id_ = CSSValueID::kPair;
+      break;
   }
 }
 
@@ -1563,6 +1590,8 @@ inline cc::SnapAxis CSSIdentifierValue::ConvertTo() const {
       return cc::SnapAxis::kInline;
     case CSSValueID::kBoth:
       return cc::SnapAxis::kBoth;
+    case CSSValueID::kPair:
+      return cc::SnapAxis::kPair;
     default:
       break;
   }
@@ -1632,6 +1661,37 @@ inline cc::SnapAlignment CSSIdentifierValue::ConvertTo() const {
 }
 
 template <>
+inline CSSIdentifierValue::CSSIdentifierValue(cc::SnapStop stop)
+    : CSSValue(kIdentifierClass) {
+  switch (stop) {
+    case cc::SnapStop::kNormal:
+      value_id_ = CSSValueID::kNormal;
+      break;
+    case cc::SnapStop::kAlways:
+      value_id_ = CSSValueID::kAlways;
+      break;
+    case cc::SnapStop::kBefore:
+      value_id_ = CSSValueID::kBefore;
+      break;
+  }
+}
+
+template <>
+inline cc::SnapStop CSSIdentifierValue::ConvertTo() const {
+  switch (GetValueID()) {
+    case CSSValueID::kNormal:
+      return cc::SnapStop::kNormal;
+    case CSSValueID::kAlways:
+      return cc::SnapStop::kAlways;
+    case CSSValueID::kBefore:
+      return cc::SnapStop::kBefore;
+    default:
+      break;
+  }
+  NOTREACHED();
+}
+
+template <>
 inline Containment CSSIdentifierValue::ConvertTo() const {
   switch (GetValueID()) {
     case CSSValueID::kNone:
@@ -1682,16 +1742,10 @@ inline EMarginTrim CSSIdentifierValue::ConvertTo() const {
       return kMarginTrimNone;
     case CSSValueID::kBlock:
       return kMarginTrimBlock;
-    case CSSValueID::kInline:
-      return kMarginTrimInline;
     case CSSValueID::kBlockStart:
       return kMarginTrimBlockStart;
-    case CSSValueID::kInlineStart:
-      return kMarginTrimInlineStart;
     case CSSValueID::kBlockEnd:
       return kMarginTrimBlockEnd;
-    case CSSValueID::kInlineEnd:
-      return kMarginTrimInlineEnd;
     default:
       NOTREACHED();
   }
@@ -2241,9 +2295,14 @@ inline CSSIdentifierValue::CSSIdentifierValue(PositionVisibility visibility)
     case PositionVisibility::kAlways:
       value_id_ = CSSValueID::kAlways;
       break;
-    // TODO(crbug.com/332933527): Support kAnchorsValid.
-    case PositionVisibility::kAnchorsVisible:
-      value_id_ = CSSValueID::kAnchorsVisible;
+    case PositionVisibility::kAnchorValid:
+      value_id_ = CSSValueID::kAnchorValid;
+      break;
+    case PositionVisibility::kAnchorVisible:
+      value_id_ =
+          RuntimeEnabledFeatures::PositionVisibilitySingularValuesEnabled()
+              ? CSSValueID::kAnchorVisible
+              : CSSValueID::kAnchorsVisible;
       break;
     case PositionVisibility::kNoOverflow:
       value_id_ = CSSValueID::kNoOverflow;
@@ -2256,9 +2315,11 @@ inline PositionVisibility CSSIdentifierValue::ConvertTo() const {
   switch (GetValueID()) {
     case CSSValueID::kAlways:
       return PositionVisibility::kAlways;
-    // TODO(crbug.com/332933527): Support kAnchorsValid.
+    case CSSValueID::kAnchorValid:
+      return PositionVisibility::kAnchorValid;
+    case CSSValueID::kAnchorVisible:
     case CSSValueID::kAnchorsVisible:
-      return PositionVisibility::kAnchorsVisible;
+      return PositionVisibility::kAnchorVisible;
     case CSSValueID::kNoOverflow:
       return PositionVisibility::kNoOverflow;
     default:

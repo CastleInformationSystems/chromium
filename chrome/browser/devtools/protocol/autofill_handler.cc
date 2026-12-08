@@ -9,18 +9,22 @@
 
 #include "base/check_deref.h"
 #include "base/containers/to_vector.h"
+#include "base/functional/bind.h"
+#include "base/i18n/language_tag.h"
+#include "base/i18n/tag_converters.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/devtools/protocol/autofill.h"
-#include "chrome/browser/ui/autofill/autofill_popup_controller_impl.h"
 #include "components/autofill/content/browser/content_autofill_client.h"
 #include "components/autofill/content/browser/content_autofill_driver.h"
 #include "components/autofill/content/browser/content_autofill_driver_factory.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_i18n_api.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
 #include "components/autofill/core/browser/data_model/payments/credit_card.h"
-#include "components/autofill/core/browser/field_type_utils.h"
+#include "components/autofill/core/browser/field_type_util.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/filling/addresses/field_filling_address_util.h"
+#include "components/autofill/core/browser/filling/filling_product.h"
 #include "components/autofill/core/browser/form_structure.h"
 #include "components/autofill/core/browser/foundations/autofill_manager.h"
 #include "components/autofill/core/browser/foundations/browser_autofill_manager.h"
@@ -39,7 +43,7 @@ namespace {
 
 using protocol::Response;
 
-std::optional<autofill::FormData> FindFormDataWithField(
+std::optional<autofill::FormGlobalId> FindFormIdForField(
     autofill::ContentAutofillDriver* driver,
     autofill::FieldGlobalId id) {
   if (!driver) {
@@ -50,7 +54,7 @@ std::optional<autofill::FormData> FindFormDataWithField(
   if (!form_structure) {
     return std::nullopt;
   }
-  return form_structure->ToFormData();
+  return form_structure->global_id();
 }
 
 std::optional<std::string> GetRenderFrameDevtoolsToken(
@@ -126,10 +130,10 @@ void AutofillHandler::Trigger(
   // not be finished yet, so we need to trigger it and to wait for it to finish
   // before continuing. See https://crbug.com/442016685.
   autofill_driver->GetAutofillManager().TriggerFormExtractionInAllFrames(
-      base::BindOnce(&AutofillHandler::ContinueTrigger,
-                     weak_ptr_factory_.GetWeakPtr(), frame_rfh, field_id,
-                     frame_id, std::move(card), std::move(address),
-                     std::move(callback)));
+      /*force=*/false, base::BindOnce(&AutofillHandler::ContinueTrigger,
+                                      weak_ptr_factory_.GetWeakPtr(), frame_rfh,
+                                      field_id, frame_id, std::move(card),
+                                      std::move(address), std::move(callback)));
 }
 
 void AutofillHandler::ContinueTrigger(
@@ -145,7 +149,7 @@ void AutofillHandler::ContinueTrigger(
       frame_token, autofill::FieldRendererId(field_id)};
 
   autofill::ContentAutofillDriver* autofill_driver = nullptr;
-  std::optional<autofill::FormData> form;
+  std::optional<autofill::FormGlobalId> form_id;
   while (frame_rfh) {
     autofill_driver =
         autofill::ContentAutofillDriver::GetForRenderFrameHost(frame_rfh);
@@ -154,15 +158,15 @@ void AutofillHandler::ContinueTrigger(
     // between the real Autofill flow triggered manually and Autofill triggered
     // over CDP. We should change how we find the form data and use the same
     // logic as used by AutofillDriverRouter.
-    if (std::optional<autofill::FormData> rfh_form_data =
-            FindFormDataWithField(autofill_driver, global_field_id)) {
-      form = std::move(rfh_form_data);
+    if (std::optional<autofill::FormGlobalId> rfh_form_id =
+            FindFormIdForField(autofill_driver, global_field_id)) {
+      form_id = std::move(rfh_form_id);
     }
 
     frame_rfh = frame_rfh->GetParent();
   }
 
-  if (!form.has_value()) {
+  if (!form_id.has_value()) {
     callback->sendFailure(Response::InvalidRequest("Field not found"));
     return;
   }
@@ -200,9 +204,12 @@ void AutofillHandler::ContinueTrigger(
                                  base::UTF8ToUTF16(card->GetCvc()));
     static_cast<autofill::BrowserAutofillManager&>(
         autofill_driver->GetAutofillManager())
-        .FillOrPreviewForm(autofill::mojom::ActionPersistence::kFill, *form,
-                           global_field_id, &tmp_autofill_card,
-                           autofill::AutofillTriggerSource::kDevtools);
+        .FillOrPreviewForm(
+            autofill::mojom::ActionPersistence::kFill, *form_id,
+            global_field_id, autofill::FillingProduct::kCreditCard,
+            &tmp_autofill_card, autofill::AutofillTriggerSource::kDevtools,
+            /*require_user_confirmation=*/false,
+            /*blocked_fields=*/{});
   }
   if (address) {
     std::string country_code =
@@ -232,12 +239,25 @@ void AutofillHandler::ContinueTrigger(
     }
     static_cast<autofill::BrowserAutofillManager&>(
         autofill_driver->GetAutofillManager())
-        .FillOrPreviewForm(autofill::mojom::ActionPersistence::kFill, *form,
-                           global_field_id, &tmp_autofill_profile,
-                           autofill::AutofillTriggerSource::kDevtools);
+        .FillOrPreviewForm(autofill::mojom::ActionPersistence::kFill, *form_id,
+                           global_field_id, autofill::FillingProduct::kAddress,
+                           &tmp_autofill_profile,
+                           autofill::AutofillTriggerSource::kDevtools,
+                           /*require_user_confirmation=*/false,
+                           /*blocked_fields=*/{});
   }
 
-  callback->sendSuccess();
+  // `FillOrPreviewForm()` has sent the values to the renderers over the same
+  // `mojom::AutofillAgent` pipes that form extraction uses. Hence, once form
+  // extraction has finished in all frames, the values have been applied to the
+  // fields. Only respond then, so that clients can read the filled values as
+  // soon as the command returns. Whether form extraction succeeded doesn't
+  // matter for that.
+  autofill_driver->GetAutofillManager().TriggerFormExtractionInAllFrames(
+      /*force=*/false,
+      base::BindOnce([](std::unique_ptr<TriggerCallback> callback,
+                        bool) { callback->sendSuccess(); },
+                     std::move(callback)));
 }
 
 void AutofillHandler::SetAddresses(
@@ -296,8 +316,11 @@ void AutofillHandler::SetAddresses(
 void AutofillHandler::OnFillOrPreviewForm(
     autofill::AutofillManager& manager,
     autofill::FormGlobalId form_id,
+    autofill::FieldGlobalId trigger_field_id,
     autofill::mojom::ActionPersistence action_persistence,
     const base::flat_set<autofill::FieldGlobalId>& filled_field_ids,
+    const base::flat_map<autofill::FieldGlobalId,
+                         autofill::DenseSet<autofill::FieldFillingSkipReason>>&,
     const autofill::FillingPayload& filling_payload) {
   // We only care about address forms that were filled.
   if (action_persistence != autofill::mojom::ActionPersistence::kFill ||
@@ -356,7 +379,8 @@ void AutofillHandler::OnFillOrPreviewForm(
       std::string failure_to_fill;
       filled_value =
           autofill::GetFillingValueAndTypeForProfile(
-              *profile_used_to_fill_form, locale, field->Type(), *field,
+              *profile_used_to_fill_form, locale,
+              field->Type().GetAddressType(), *field,
               manager.client().GetAddressNormalizer(), &failure_to_fill)
               .value;
     }
@@ -385,9 +409,10 @@ void AutofillHandler::OnFillOrPreviewForm(
   // We use the same format we see in the settings page.
   std::vector<std::vector<autofill::AutofillAddressUIComponent>> components;
   autofill::GetAddressComponents(
-      base::UTF16ToUTF8(profile_used_to_fill_form->GetInfo(
-          autofill::FieldType::ADDRESS_HOME_COUNTRY, locale)),
-      locale,
+      base::UTF16ToUTF8(profile_used_to_fill_form->GetRawInfo(
+          autofill::ADDRESS_HOME_COUNTRY)),
+      base::i18n::GetLanguageTagFromString(locale).value_or(
+          base::i18n::GetKnownLanguageTag("und")),
       /*include_literals=*/false, &components, nullptr);
 
   // `profile_address_fields` is used to represent a profile as seen in the

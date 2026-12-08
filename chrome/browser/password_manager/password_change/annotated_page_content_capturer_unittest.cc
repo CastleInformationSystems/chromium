@@ -2,14 +2,15 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include "chrome/browser/password_manager/password_change/annotated_page_content_capturer.h"
-
 #include "base/functional/callback.h"
 #include "base/test/gmock_callback_support.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
+#include "base/types/expected.h"
 #include "base/types/pass_key.h"
+#include "chrome/browser/password_manager/password_change/annotated_page_content_capturer_impl.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
 #include "components/optimization_guide/content/browser/page_content_proto_provider.h"
 #include "content/public/test/web_contents_tester.h"
@@ -26,12 +27,11 @@ class AnnotatedPageContentCapturerTest
   using MockGetAIPageContentFunction = base::MockCallback<
       AnnotatedPageContentCapturer::GetAIPageContentFunction>;
 
-  std::unique_ptr<AnnotatedPageContentCapturer> CreateCapturer(
+  std::unique_ptr<AnnotatedPageContentCapturerImpl> CreateCapturer(
       optimization_guide::OnAIPageContentDone callback) {
-    return std::make_unique<AnnotatedPageContentCapturer>(
-        base::PassKey<class AnnotatedPageContentCapturerTest>(), web_contents(),
-        blink::mojom::AIPageContentOptions::New(), std::move(callback),
-        mock_get_page_content_.Get());
+    return std::make_unique<AnnotatedPageContentCapturerImpl>(
+        web_contents(), blink::mojom::AIPageContentOptions::New(),
+        std::move(callback), mock_get_page_content_.Get());
   }
 
  protected:
@@ -41,7 +41,7 @@ class AnnotatedPageContentCapturerTest
 TEST_F(AnnotatedPageContentCapturerTest, CaptureEmptyPageContent) {
   base::test::TestFuture<optimization_guide::AIPageContentResultOrError>
       completion_future;
-  std::unique_ptr<AnnotatedPageContentCapturer> capturer =
+  std::unique_ptr<AnnotatedPageContentCapturerImpl> capturer =
       CreateCapturer(completion_future.GetCallback());
   optimization_guide::AIPageContentResult result;
   const char kEmptyPageContentData[] = "\n\002B\000\020\002";
@@ -49,14 +49,16 @@ TEST_F(AnnotatedPageContentCapturerTest, CaptureEmptyPageContent) {
                               sizeof(kEmptyPageContentData) - 1);
   EXPECT_CALL(mock_get_page_content_, Run)
       .WillOnce(RunOnceCallback<1>(std::move(result)));
+  content::WebContentsTester::For(web_contents())->TestSetIsLoading(false);
   capturer->DidStopLoading();
-  EXPECT_FALSE(completion_future.IsReady());
+  EXPECT_TRUE(completion_future.IsReady());
 }
 
 TEST_F(AnnotatedPageContentCapturerTest, CaptureSucceedsOnFirstLoad) {
+  base::HistogramTester histogram_tester;
   base::test::TestFuture<optimization_guide::AIPageContentResultOrError>
       completion_future;
-  std::unique_ptr<AnnotatedPageContentCapturer> capturer =
+  std::unique_ptr<AnnotatedPageContentCapturerImpl> capturer =
       CreateCapturer(completion_future.GetCallback());
   optimization_guide::AIPageContentResult page_content_result;
   page_content_result.proto.mutable_root_node()
@@ -64,14 +66,98 @@ TEST_F(AnnotatedPageContentCapturerTest, CaptureSucceedsOnFirstLoad) {
       ->set_common_ancestor_dom_node_id(3);
   EXPECT_CALL(mock_get_page_content_, Run)
       .WillOnce(RunOnceCallback<1>(std::move(page_content_result)));
+  content::WebContentsTester::For(web_contents())->TestSetIsLoading(false);
   capturer->DidStopLoading();
   EXPECT_TRUE(completion_future.IsReady());
+
+  histogram_tester.ExpectUniqueSample(
+      "PasswordManager.PasswordChange.PageContentCaptureResult", true, 1);
+  histogram_tester.ExpectTotalCount(
+      "PasswordManager.PasswordChange.PageContentCaptureDuration", 1);
+}
+
+TEST_F(AnnotatedPageContentCapturerTest, CaptureRetriesOnFailure) {
+  base::test::TestFuture<optimization_guide::AIPageContentResultOrError>
+      completion_future;
+  std::unique_ptr<AnnotatedPageContentCapturerImpl> capturer =
+      CreateCapturer(completion_future.GetCallback());
+
+  EXPECT_CALL(mock_get_page_content_, Run)
+      .WillOnce(RunOnceCallback<1>(
+          base::unexpected(optimization_guide::AIPageContentError{
+              optimization_guide::AIPageContentExtractionStatus::
+                  kMainFrameNotLive,
+              "Error 1"})))
+      .WillOnce(RunOnceCallback<1>(
+          base::unexpected(optimization_guide::AIPageContentError{
+              optimization_guide::AIPageContentExtractionStatus::
+                  kMainFrameNotLive,
+              "Error 2"})))
+      .WillOnce(RunOnceCallback<1>(
+          base::unexpected(optimization_guide::AIPageContentError{
+              optimization_guide::AIPageContentExtractionStatus::
+                  kMainFrameNotLive,
+              "Error 3"})))
+      .WillOnce([&](auto, optimization_guide::OnAIPageContentDone callback) {
+        optimization_guide::AIPageContentResult page_content_result;
+        page_content_result.proto.mutable_root_node()
+            ->mutable_content_attributes()
+            ->set_common_ancestor_dom_node_id(3);
+        std::move(callback).Run(std::move(page_content_result));
+      });
+
+  content::WebContentsTester::For(web_contents())->TestSetIsLoading(false);
+  capturer->DidStopLoading();
+
+  ASSERT_TRUE(completion_future.Wait());
+  EXPECT_TRUE(completion_future.Get().has_value());
+}
+
+TEST_F(AnnotatedPageContentCapturerTest, CaptureFailsAfterMaxRetries) {
+  base::HistogramTester histogram_tester;
+  base::test::TestFuture<optimization_guide::AIPageContentResultOrError>
+      completion_future;
+  std::unique_ptr<AnnotatedPageContentCapturerImpl> capturer =
+      CreateCapturer(completion_future.GetCallback());
+
+  EXPECT_CALL(mock_get_page_content_, Run)
+      .WillOnce(RunOnceCallback<1>(
+          base::unexpected(optimization_guide::AIPageContentError{
+              optimization_guide::AIPageContentExtractionStatus::
+                  kMainFrameNotLive,
+              "Error 1"})))
+      .WillOnce(RunOnceCallback<1>(
+          base::unexpected(optimization_guide::AIPageContentError{
+              optimization_guide::AIPageContentExtractionStatus::
+                  kMainFrameNotLive,
+              "Error 2"})))
+      .WillOnce(RunOnceCallback<1>(
+          base::unexpected(optimization_guide::AIPageContentError{
+              optimization_guide::AIPageContentExtractionStatus::
+                  kMainFrameNotLive,
+              "Error 3"})))
+      .WillOnce(RunOnceCallback<1>(
+          base::unexpected(optimization_guide::AIPageContentError{
+              optimization_guide::AIPageContentExtractionStatus::
+                  kMainFrameNotLive,
+              "Error 4"})));
+
+  content::WebContentsTester::For(web_contents())->TestSetIsLoading(false);
+  capturer->DidStopLoading();
+
+  ASSERT_TRUE(completion_future.Wait());
+  EXPECT_FALSE(completion_future.Get().has_value());
+
+  histogram_tester.ExpectUniqueSample(
+      "PasswordManager.PasswordChange.PageContentCaptureResult", false, 1);
+  histogram_tester.ExpectTotalCount(
+      "PasswordManager.PasswordChange.PageContentCaptureDuration", 1);
 }
 
 TEST_F(AnnotatedPageContentCapturerTest, NewLoadInvalidatesPreviousRequest) {
   base::test::TestFuture<optimization_guide::AIPageContentResultOrError>
       completion_future;
-  std::unique_ptr<AnnotatedPageContentCapturer> capturer =
+  std::unique_ptr<AnnotatedPageContentCapturerImpl> capturer =
       CreateCapturer(completion_future.GetCallback());
 
   optimization_guide::OnAIPageContentDone first_request_callback;
@@ -84,6 +170,8 @@ TEST_F(AnnotatedPageContentCapturerTest, NewLoadInvalidatesPreviousRequest) {
       .WillOnce([&](auto, optimization_guide::OnAIPageContentDone callback) {
         second_request_callback = std::move(callback);
       });
+
+  content::WebContentsTester::For(web_contents())->TestSetIsLoading(false);
 
   capturer->DidStopLoading();
   ASSERT_TRUE(first_request_callback);

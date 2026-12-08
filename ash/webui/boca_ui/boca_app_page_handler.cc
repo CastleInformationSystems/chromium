@@ -15,6 +15,7 @@
 #include "ash/session/session_controller_impl.h"
 #include "ash/shell.h"
 #include "ash/webui/boca_ui/boca_util.h"
+#include "ash/webui/boca_ui/mojom/boca.mojom-shared.h"
 #include "ash/webui/boca_ui/mojom/boca.mojom.h"
 #include "ash/webui/boca_ui/provider/classroom_page_handler_impl.h"
 #include "ash/webui/boca_ui/provider/content_settings_handler.h"
@@ -22,6 +23,7 @@
 #include "ash/wm/window_state.h"
 #include "ash/wm/wm_event.h"
 #include "base/check.h"
+#include "base/check_deref.h"
 #include "base/check_is_test.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -38,6 +40,7 @@
 #include "chromeos/ash/components/boca/boca_role_util.h"
 #include "chromeos/ash/components/boca/boca_session_manager.h"
 #include "chromeos/ash/components/boca/boca_session_util.h"
+#include "chromeos/ash/components/boca/gemini/gemini_status_fetcher.h"
 #include "chromeos/ash/components/boca/on_task/on_task_system_web_app_manager.h"
 #include "chromeos/ash/components/boca/proto/bundle.pb.h"
 #include "chromeos/ash/components/boca/proto/roster.pb.h"
@@ -59,7 +62,6 @@
 #include "chromeos/ui/wm/constants.h"
 #include "components/content_settings/core/common/pref_names.h"
 #include "components/prefs/pref_service.h"
-#include "components/sessions/core/session_id.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
@@ -69,6 +71,7 @@
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/webrtc/modules/desktop_capture/desktop_frame.h"
 #include "ui/base/webui/web_ui_util.h"
+#include "url/origin.h"
 
 namespace ash::boca {
 
@@ -90,6 +93,40 @@ std::string GetReceiverName(std::string receiver_id,
   return receiver_name ? *receiver_name : "";
 }
 
+std::optional<mojom::UrlType> ConvertUrlTypeProtoToMojom(
+    ::boca::UrlType url_type_proto) {
+  switch (url_type_proto) {
+    case ::boca::URL_TYPE_GEMINI_REGULAR:
+      return mojom::UrlType::kGeminiRegular;
+    case ::boca::URL_TYPE_GEMINI_GUIDED_LEARNING:
+      return mojom::UrlType::kGeminiGuidedLearning;
+    default:
+      return std::nullopt;
+  }
+}
+
+::boca::UrlType ConvertUrlTypeMojomToProto(mojom::UrlType url_type) {
+  switch (url_type) {
+    case mojom::UrlType::kGeminiRegular:
+      return ::boca::URL_TYPE_GEMINI_REGULAR;
+    case mojom::UrlType::kGeminiGuidedLearning:
+      return ::boca::URL_TYPE_GEMINI_GUIDED_LEARNING;
+  }
+  return ::boca::URL_TYPE_UNSPECIFIED;
+}
+
+mojom::GeminiEnablementState ConvertGeminiEnablementStateProtoToMojom(
+    ::boca::GeminiEnablementState state) {
+  switch (state) {
+    case ::boca::GEMINI_ENABLEMENT_STATE_ENABLED:
+      return mojom::GeminiEnablementState::kEnabled;
+    case ::boca::GEMINI_ENABLEMENT_STATE_DISABLED:
+      return mojom::GeminiEnablementState::kDisabled;
+    default:
+      return mojom::GeminiEnablementState::kUnknown;
+  }
+}
+
 std::unique_ptr<::boca::OnTaskConfig> OnTaskConfigMojomToProto(
     const mojom::OnTaskConfigPtr& config) {
   auto on_task_config = std::make_unique<::boca::OnTaskConfig>();
@@ -104,6 +141,10 @@ std::unique_ptr<::boca::OnTaskConfig> OnTaskConfigMojomToProto(
     content_config->set_favicon_url(item->tab->favicon.spec());
     content_config->mutable_locked_navigation_options()->set_navigation_type(
         ::boca::LockedNavigationOptions::NavigationType(item->navigation_type));
+    if (item->tab->url_type.has_value()) {
+      content_config->set_url_type(
+          ConvertUrlTypeMojomToProto(item->tab->url_type.value()));
+    }
   }
   return on_task_config;
 }
@@ -160,7 +201,8 @@ mojom::ConfigPtr SessionConfigProtoToMojom(
     for (auto tab : session_on_task_config.active_bundle().content_configs()) {
       tabs.push_back(mojom::ControlledTab::New(
           mojom::TabInfo::New(std::nullopt, tab.title(), GURL(tab.url()),
-                              GURL(tab.favicon_url())),
+                              GURL(tab.favicon_url()),
+                              ConvertUrlTypeProtoToMojom(tab.url_type())),
           mojom::NavigationType(
               tab.locked_navigation_options().navigation_type())));
     }
@@ -233,7 +275,9 @@ std::vector<mojom::IdentifiedActivityPtr> SessionActivityProtoToMojom(
                         student_status_detail, device_active, active_tab,
                         /*is_caption_enabled=*/false,
                         /*is_hand_raised=*/false, mojom::JoinMethod::kRoster,
-                        connection_code));
+                        connection_code,
+                        ConvertGeminiEnablementStateProtoToMojom(
+                            item.second.gemini_enablement_state())));
     result.push_back(std::move(identity_ptr));
   }
   return result;
@@ -289,21 +333,60 @@ mojom::CrdConnectionState GetMojomCrdConnectionState(CrdConnectionState state) {
   NOTREACHED();
 }
 
+bool IsValidReceiverId(const std::string& receiver_id) {
+  return receiver_id.find_first_of("/\\.?#%") == std::string::npos;
+}
+
+bool IsConnectionCodeInSession(const ::boca::Session* session,
+                               const std::string& connection_code) {
+  if (!session || connection_code.empty()) {
+    return false;
+  }
+  for (const auto& [student_id, student_status] : session->student_statuses()) {
+    for (const auto& [device_id, device] : student_status.devices()) {
+      if (device.view_screen_config().connection_param().connection_code() ==
+          connection_code) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Returns Photo data URL for the given user's icon. Returns an empty
+// string for unavailable cases.
+std::string CreatePhotoUrl(const AccountId& account_id,
+                           signin::IdentityManager& identity_manager) {
+  if (account_id.GetAccountType() != AccountType::GOOGLE) {
+    // Account type might not be GOOGLE during tests.
+    return std::string();
+  }
+
+  AccountInfo maybe_account_info =
+      identity_manager.FindExtendedAccountInfoByGaiaId(account_id.GetGaiaId());
+  auto avatar_image = maybe_account_info.GetAvatarImage();
+  if (!avatar_image.has_value()) {
+    return std::string();
+  }
+  return webui::GetBitmapDataUrl(avatar_image->AsBitmap());
+}
+
 }  // namespace
 
 BocaAppHandler::BocaAppHandler(
     mojo::PendingReceiver<boca::mojom::PageHandler> receiver,
-    mojo::PendingRemote<boca::mojom::Page> remote,
+    mojo::PendingRemote<mojom::Page> remote,
     content::WebUI* web_ui,
-    std::unique_ptr<WebviewAuthHandler> auth_handler,
+    BocaSessionManager* boca_session_manager,
     std::unique_ptr<ClassroomPageHandlerImpl> classroom_client_impl,
     std::unique_ptr<ContentSettingsHandler> content_settings_handler,
+    std::unique_ptr<TabInfoCollector> tab_info_collector,
     OnTaskSystemWebAppManager* system_web_app_manager,
     SessionClientImpl* session_client_impl,
+    std::unique_ptr<GeminiStatusFetcher> gemini_status_fetcher,
     bool is_producer)
     : is_producer_(is_producer),
-      tab_info_collector_(web_ui, is_producer),
-      auth_handler_(std::move(auth_handler)),
+      tab_info_collector_(std::move(tab_info_collector)),
       class_room_page_handler_(std::move(classroom_client_impl)),
       content_settings_handler_(std::move(content_settings_handler)),
       receiver_(this, std::move(receiver)),
@@ -311,16 +394,22 @@ BocaAppHandler::BocaAppHandler(
       system_web_app_manager_(system_web_app_manager),
       session_client_impl_(session_client_impl),
       web_ui_(web_ui),
-      session_manager_(BocaAppClient::Get()->GetSessionManager()) {
+      boca_session_manager_(CHECK_DEREF(boca_session_manager)),
+      gemini_status_fetcher_(std::move(gemini_status_fetcher)) {
   auto* user = ash::BrowserContextHelper::Get()->GetUserByBrowserContext(
       web_ui->GetWebContents()->GetBrowserContext());
   user_identity_.set_email(user->GetAccountId().GetUserEmail());
   user_identity_.set_gaia_id(user->GetAccountId().GetGaiaId().ToString());
   user_identity_.set_full_name(base::UTF16ToUTF8(user->GetDisplayName()));
-  SetAccountImage(user);
+  if (std::string photo_url = CreatePhotoUrl(
+          user->GetAccountId(),
+          CHECK_DEREF(boca_session_manager_->GetIdentityManager({})));
+      !photo_url.empty()) {
+    user_identity_.set_photo_url(std::move(photo_url));
+  }
+
   pref_service_ = user->GetProfilePrefs();
-  // BocaAppClient is guaranteed to be live here.
-  GetSessionManager()->AddObserver(this);
+  boca_session_manager_->AddObserver(this);
   network_info_provider_ = std::make_unique<NetworkInfoProvider>(
       base::BindRepeating(&BocaAppHandler::OnActiveNetworkStateChanged,
                           weak_ptr_factory_.GetWeakPtr()));
@@ -334,9 +423,9 @@ BocaAppHandler::~BocaAppHandler() {
       producer_current_session_caption_config_->session_caption_enabled) {
     ::boca::CaptionsConfig caption_config;
     caption_config.set_captions_enabled(false);
-    GetSessionManager()->NotifySessionCaptionProducerEvents(caption_config);
+    boca_session_manager_->NotifySessionCaptionProducerEvents(caption_config);
   }
-  GetSessionManager()->RemoveObserver(this);
+  boca_session_manager_->RemoveObserver(this);
   if (!is_producer_ || (BocaAppClient::Get()->GetAppInstanceCount() > 1)) {
     // Always try end session when handler destructed, but do not proceed if
     // there are other app instances open. The total instance count will not be
@@ -344,21 +433,22 @@ BocaAppHandler::~BocaAppHandler() {
     // this) are closed and the Browser instance is scheduled for deletion.
     return;
   }
-  GetSessionManager()->CleanupPresenters();
+  boca_session_manager_->CleanupPresenters();
   // Best effort end session. Not handling response, if update failed,
   // persistent notification will stay.
   EndSession(base::BindOnce([](std::optional<mojom::UpdateSessionError>) {}));
-  if (ash::features::IsAnnotatorModeEnabled() && is_producer_) {
+  if (is_producer_) {
     ash::boca::util::EnableOrDisableMarkerMode(/*enable=*/false);
   }
 }
 
-void BocaAppHandler::AuthenticateWebview(AuthenticateWebviewCallback callback) {
-  auth_handler_->AuthenticateWebview(std::move(callback));
+void BocaAppHandler::GetWindowsTabsList(GetWindowsTabsListCallback callback) {
+  std::move(callback).Run(GetWindowTabInfoSync());
 }
 
-void BocaAppHandler::GetWindowsTabsList(GetWindowsTabsListCallback callback) {
-  tab_info_collector_.GetWindowTabInfo(std::move(callback));
+std::vector<mojom::WindowPtr> BocaAppHandler::GetWindowTabInfoSync() {
+  return tab_info_collector_->GetWindowTabInfo(base::BindRepeating(
+      &BocaAppHandler::GetTabUrlType, base::Unretained(this)));
 }
 
 void BocaAppHandler::ListCourses(ListCoursesCallback callback) {
@@ -382,7 +472,7 @@ void BocaAppHandler::CreateSession(mojom::ConfigPtr config,
     NotifyLocalCaptionConfigUpdate(config->caption_config->Clone());
   }
 
-  if (GetSessionManager()->disabled_on_non_managed_network()) {
+  if (boca_session_manager_->disabled_on_non_managed_network()) {
     std::move(callback).Run(mojom::CreateSessionError::kNetworkRestriction);
     return;
   }
@@ -419,10 +509,11 @@ void BocaAppHandler::CreateSession(mojom::ConfigPtr config,
 }
 
 void BocaAppHandler::GetSession(GetSessionCallback callback) {
-  if (GetSessionManager()->disabled_on_non_managed_network()) {
+  if (boca_session_manager_->disabled_on_non_managed_network()) {
     std::move(callback).Run(
         mojom::SessionResult::NewError(mojom::GetSessionError::kEmpty));
-    GetSessionManager()->UpdateCurrentSession(nullptr, /*dispatch_event=*/true);
+    boca_session_manager_->UpdateCurrentSession(nullptr,
+                                                /*dispatch_event=*/true);
     return;
   }
   auto get_session_request = std::make_unique<GetSessionRequest>(
@@ -437,11 +528,11 @@ void BocaAppHandler::GetSession(GetSessionCallback callback) {
 }
 
 void BocaAppHandler::EndSession(EndSessionCallback callback) {
-  if (GetSessionManager()->end_session_callback_for_testing()) {
+  if (boca_session_manager_->end_session_callback_for_testing()) {
     CHECK_IS_TEST();
-    std::move(GetSessionManager()->end_session_callback_for_testing()).Run();
+    std::move(boca_session_manager_->end_session_callback_for_testing()).Run();
   }
-  auto* session = GetSessionManager()->GetCurrentSession();
+  auto* session = boca_session_manager_->GetCurrentSession();
   if (!session || session->session_state() != ::boca::Session::ACTIVE) {
     std::move(callback).Run(mojom::UpdateSessionError::kInvalid);
     return;
@@ -462,7 +553,7 @@ void BocaAppHandler::ExtendSessionDuration(
     base::TimeDelta extended_duration,
     ExtendSessionDurationCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  auto* session = GetSessionManager()->GetCurrentSession();
+  auto* session = boca_session_manager_->GetCurrentSession();
   if (!session || session->session_state() != ::boca::Session::ACTIVE ||
       extended_duration.is_negative()) {
     receiver_.ReportBadMessage("Extend session with invalid input.");
@@ -481,7 +572,7 @@ void BocaAppHandler::ExtendSessionDuration(
 
 void BocaAppHandler::RemoveStudent(const std::string& id,
                                    RemoveStudentCallback callback) {
-  auto* session = GetSessionManager()->GetCurrentSession();
+  auto* session = boca_session_manager_->GetCurrentSession();
   if (!session || session->session_state() != ::boca::Session::ACTIVE) {
     std::move(callback).Run(mojom::RemoveStudentError::kInvalid);
     return;
@@ -501,7 +592,7 @@ void BocaAppHandler::RemoveStudent(const std::string& id,
 
 void BocaAppHandler::RenotifyStudent(const std::string& id,
                                      RenotifyStudentCallback callback) {
-  auto* session = GetSessionManager()->GetCurrentSession();
+  auto* session = boca_session_manager_->GetCurrentSession();
   if (!session || session->session_state() != ::boca::Session::ACTIVE) {
     std::move(callback).Run(mojom::RenotifyStudentError::kInvalid);
     return;
@@ -520,7 +611,7 @@ void BocaAppHandler::RenotifyStudent(const std::string& id,
 
 void BocaAppHandler::AddStudents(const std::vector<mojom::IdentityPtr> students,
                                  AddStudentsCallback callback) {
-  auto* session = GetSessionManager()->GetCurrentSession();
+  auto* session = boca_session_manager_->GetCurrentSession();
   if (!session || session->session_state() != ::boca::Session::ACTIVE) {
     receiver_.ReportBadMessage("Extend session with invalid input.");
     return;
@@ -550,7 +641,7 @@ void BocaAppHandler::AddStudents(const std::vector<mojom::IdentityPtr> students,
 void BocaAppHandler::UpdateOnTaskConfig(mojom::OnTaskConfigPtr config,
                                         UpdateOnTaskConfigCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  auto* session = GetSessionManager()->GetCurrentSession();
+  auto* session = boca_session_manager_->GetCurrentSession();
   if (!session || session->session_state() != ::boca::Session::ACTIVE ||
       !config) {
     std::move(callback).Run(mojom::UpdateSessionError::kInvalid);
@@ -573,7 +664,7 @@ void BocaAppHandler::UpdateCaptionConfig(mojom::CaptionConfigPtr config,
   NotifyLocalCaptionConfigUpdate(config->Clone());
 
   // Dispatch remote caption config.
-  auto* session = GetSessionManager()->GetCurrentSession();
+  auto* session = boca_session_manager_->GetCurrentSession();
   // Only producer can update session captions config and the session has to be
   // active.
   if (!session || session->session_state() != ::boca::Session::ACTIVE ||
@@ -604,7 +695,7 @@ void BocaAppHandler::UpdateCaptionConfig(mojom::CaptionConfigPtr config,
                                 /*can_proceed=*/true);
     return;
   }
-  GetSessionManager()->InitSessionCaption(
+  boca_session_manager_->InitSessionCaption(
       base::BindOnce(&BocaAppHandler::UpdateCaptionConfigInternal,
                      weak_ptr_factory_.GetWeakPtr(), session->session_id(),
                      std::move(config), std::move(callback)));
@@ -619,7 +710,7 @@ void BocaAppHandler::SetFloatMode(bool is_float_mode,
 
 void BocaAppHandler::SubmitAccessCode(const std::string& access_code,
                                       SubmitAccessCodeCallback callback) {
-  if (GetSessionManager()->disabled_on_non_managed_network()) {
+  if (boca_session_manager_->disabled_on_non_managed_network()) {
     std::move(callback).Run(mojom::SubmitAccessCodeError::kNetworkRestriction);
     return;
   }
@@ -664,7 +755,7 @@ void BocaAppHandler::EndViewScreenSession(
     std::move(callback).Run(std::nullopt);
     return;
   }
-  GetSessionManager()->EndSpotlightSession(base::DoNothing());
+  boca_session_manager_->EndSpotlightSession(base::DoNothing());
   EndViewScreenSessionInternal(id, std::move(callback));
 }
 
@@ -703,8 +794,15 @@ void BocaAppHandler::SetUserPref(mojom::BocaValidPref pref,
                                  SetUserPrefCallback callback) {
   // Boca should only get but not set kDefaultMediaStreamSetting.
   if (pref == mojom::BocaValidPref::kDefaultMediaStreamSetting) {
-    mojo::ReportBadMessage(
+    receiver_.ReportBadMessage(
         "Attempted to set kDefaultMediaStreamSetting user pref.");
+    return;
+  }
+
+  const PrefService::Preference* const preference =
+      pref_service_->FindPreference(GetPrefName(pref));
+  if (!preference || preference->GetType() != value.type()) {
+    receiver_.ReportBadMessage("Using disallowed type for pref.");
     return;
   }
 
@@ -716,28 +814,49 @@ void BocaAppHandler::SetSitePermission(const std::string& url,
                                        mojom::Permission permission,
                                        mojom::PermissionSetting setting,
                                        SetSitePermissionCallback callback) {
+  if (is_producer_) {
+    receiver_.ReportBadMessage("SetSitePermission called by producer.");
+    std::move(callback).Run(false);
+    return;
+  }
+
+  GURL request_gurl(url);
+  if (!request_gurl.is_valid()) {
+    std::move(callback).Run(false);
+    return;
+  }
+  url::Origin request_origin = url::Origin::Create(request_gurl);
+
+  // For consumers, `GetWindowTabInfoSync` should only return the single window
+  // containing the Boca app (and its tabs).
+  std::vector<mojom::WindowPtr> windows = GetWindowTabInfoSync();
+  if (windows.size() != 1) {
+    std::move(callback).Run(false);
+    return;
+  }
+
+  bool is_allowed = false;
+  for (const auto& window : windows) {
+    for (const auto& tab : window->tab_list) {
+      if (url::Origin::Create(tab->url).IsSameOriginWith(request_origin)) {
+        is_allowed = true;
+        break;
+      }
+    }
+    if (is_allowed) {
+      break;
+    }
+  }
+
+  if (!is_allowed) {
+    receiver_.ReportBadMessage("Unauthorized site permission request.");
+    std::move(callback).Run(false);
+    return;
+  }
+
   const bool success = content_settings_handler_->SetContentSettingForOrigin(
       url, permission, setting);
   std::move(callback).Run(success);
-}
-
-void BocaAppHandler::CloseTab(const SessionID::id_type tab_id,
-                              CloseTabCallback callback) {
-  if (!system_web_app_manager_) {
-    std::move(callback).Run(false);
-    return;
-  }
-
-  const SessionID window_id =
-      system_web_app_manager_->GetActiveSystemWebAppWindowID();
-  const SessionID id = SessionID::FromSerializedValue(tab_id);
-  if (!window_id.is_valid() || !id.is_valid()) {
-    std::move(callback).Run(false);
-    return;
-  }
-
-  system_web_app_manager_->RemoveTabsWithTabIds(window_id, {id});
-  std::move(callback).Run(true);
 }
 
 void BocaAppHandler::OpenFeedbackDialog(OpenFeedbackDialogCallback callback) {
@@ -746,22 +865,37 @@ void BocaAppHandler::OpenFeedbackDialog(OpenFeedbackDialogCallback callback) {
 }
 
 void BocaAppHandler::RefreshWorkbook(RefreshWorkbookCallback callback) {
-  GetSessionManager()->NotifyAppReload();
+  boca_session_manager_->NotifyAppReload();
   std::move(callback).Run();
 }
 
 void BocaAppHandler::GetSpeechRecognitionInstallationStatus(
     GetSpeechRecognitionInstallationStatusCallback callback) {
   std::move(callback).Run(
-      GetMojomSodaState(GetSessionManager()->GetSodaStatus()));
+      GetMojomSodaState(boca_session_manager_->GetSodaStatus()));
 }
 
 void BocaAppHandler::StartSpotlight(const std::string& crd_connection_code,
                                     StartSpotlightCallback callback) {
   if (!ash::features::IsBocaSpotlightRobotRequesterEnabled()) {
     std::move(callback).Run();
+    return;
   }
-  GetSessionManager()->StartCrdClient(
+  if (!is_producer_) {
+    receiver_.ReportBadMessage(
+        "StartSpotlight without active producer session");
+    return;
+  }
+  auto* session = boca_session_manager_->GetCurrentSession();
+  if (!session || !IsActiveSession(session->session_id())) {
+    std::move(callback).Run();
+    return;
+  }
+  if (!IsConnectionCodeInSession(session, crd_connection_code)) {
+    std::move(callback).Run();
+    return;
+  }
+  boca_session_manager_->StartCrdClient(
       crd_connection_code,
       base::BindOnce(&BocaAppHandler::OnCrdConnectionStateUpdated,
                      weak_ptr_factory_.GetWeakPtr(),
@@ -777,7 +911,11 @@ void BocaAppHandler::PresentStudentScreen(
     mojom::IdentityPtr student,
     const std::string& receiver_id,
     PresentStudentScreenCallback callback) {
-  auto* session = GetSessionManager()->GetCurrentSession();
+  if (!IsValidReceiverId(receiver_id)) {
+    receiver_.ReportBadMessage("Invalid receiver_id.");
+    return;
+  }
+  auto* session = boca_session_manager_->GetCurrentSession();
   if (!session || !IsActiveSession(session->session_id())) {
     LOG(ERROR) << "[Boca] unexpected call to present student screen - no "
                   "active session";
@@ -815,7 +953,7 @@ void BocaAppHandler::PresentStudentScreen(
       base::BindOnce(&BocaAppHandler::EndViewScreenSessionInternal,
                      weak_ptr_factory_.GetWeakPtr(), std::move(student_id),
                      std::move(end_view_screen_cb));
-  GetSessionManager()->EndSpotlightSession(std::move(end_spotlight_cb));
+  boca_session_manager_->EndSpotlightSession(std::move(end_spotlight_cb));
 }
 
 void BocaAppHandler::StopPresentingStudentScreen(
@@ -829,7 +967,11 @@ void BocaAppHandler::StopPresentingStudentScreen(
 
 void BocaAppHandler::PresentOwnScreen(const std::string& receiver_id,
                                       PresentOwnScreenCallback callback) {
-  auto* session = GetSessionManager()->GetCurrentSession();
+  if (!IsValidReceiverId(receiver_id)) {
+    receiver_.ReportBadMessage("Invalid receiver_id.");
+    return;
+  }
+  auto* session = boca_session_manager_->GetCurrentSession();
   bool is_session_active = session && IsActiveSession(session->session_id());
   if (!teacher_screen_presenter()) {
     LOG(ERROR) << "[Boca] unexpected call to present teacher's own screen";
@@ -864,6 +1006,22 @@ void BocaAppHandler::StopPresentingOwnScreen(
     return;
   }
   teacher_screen_presenter()->Stop(std::move(callback));
+}
+
+void BocaAppHandler::GetGeminiStatus(GetGeminiStatusCallback callback) {
+  if (gemini_status_fetcher_) {
+    auto record_and_run_callback = base::BindOnce(
+        [](GetGeminiStatusCallback cb, bool enabled) {
+          ash::boca::RecordTeacherGetGeminiStatusEnabled(enabled);
+          std::move(cb).Run(enabled);
+        },
+        std::move(callback));
+    gemini_status_fetcher_->GetStatus(std::move(record_and_run_callback));
+  } else {
+    LOG(ERROR)
+        << "Gemini status fetcher not available, fallback to default value";
+    std::move(callback).Run(true);
+  }
 }
 
 void BocaAppHandler::OnStudentActivityUpdated(
@@ -976,7 +1134,7 @@ void BocaAppHandler::OnSessionCaptionClosed(bool is_error) {
     LOG(ERROR) << "Session caption closed called on consumer.";
     return;
   }
-  auto* session = GetSessionManager()->GetCurrentSession();
+  auto* session = boca_session_manager_->GetCurrentSession();
   if (!session || session->session_state() != ::boca::Session::ACTIVE) {
     return;
   }
@@ -1006,7 +1164,7 @@ void BocaAppHandler::NotifyLocalCaptionConfigUpdate(
   ::boca::CaptionsConfig local_caption_config;
   local_caption_config.set_captions_enabled(config->local_caption_enabled);
   local_caption_config.set_translations_enabled(config->local_caption_enabled);
-  GetSessionManager()->NotifyLocalCaptionEvents(
+  boca_session_manager_->NotifyLocalCaptionEvents(
       std::move(local_caption_config));
 }
 
@@ -1040,7 +1198,7 @@ void BocaAppHandler::SetFloatModeAndBoundsForWindow(
 }
 
 void BocaAppHandler::UpdateSessionConfig() {
-  auto* session = GetSessionManager()->GetCurrentSession();
+  auto* session = boca_session_manager_->GetCurrentSession();
   if (!session) {
     return;
   }
@@ -1066,7 +1224,8 @@ void BocaAppHandler::OnGetSession(
     std::move(callback).Run(
         mojom::SessionResult::NewError(mojom::GetSessionError::kEmpty));
     // Load current session into memory;
-    GetSessionManager()->UpdateCurrentSession(nullptr, /*dispatch_event=*/true);
+    boca_session_manager_->UpdateCurrentSession(nullptr,
+                                                /*dispatch_event=*/true);
     return;
   }
   auto session = std::move(result.value());
@@ -1082,8 +1241,8 @@ void BocaAppHandler::OnGetSession(
       std::move(session_config), std::move(student_activity))));
 
   // Load current session into memory;
-  GetSessionManager()->UpdateCurrentSession(std::move(session),
-                                            /*dispatch_event=*/true);
+  boca_session_manager_->UpdateCurrentSession(std::move(session),
+                                              /*dispatch_event=*/true);
 }
 
 void BocaAppHandler::OnUpdatedSession(
@@ -1099,8 +1258,8 @@ void BocaAppHandler::OnUpdatedSession(
     std::move(callback).Run(std::nullopt);
     if (IsActiveSession(session_id)) {
       // Trigger a session reload from session response.
-      GetSessionManager()->UpdateCurrentSession(std::move(result.value()),
-                                                /*dispatch_event=*/true);
+      boca_session_manager_->UpdateCurrentSession(std::move(result.value()),
+                                                  /*dispatch_event=*/true);
     }
   }
   OnUpdateSessionBlockingRequestCompleted();
@@ -1139,10 +1298,10 @@ void BocaAppHandler::OnUpdatedCaptionConfig(
                    .translations_enabled();
     if (result.has_value()) {
       // Trigger a session reload from session response.
-      GetSessionManager()->UpdateCurrentSession(std::move(result.value()),
-                                                /*dispatch_event=*/true);
+      boca_session_manager_->UpdateCurrentSession(std::move(result.value()),
+                                                  /*dispatch_event=*/true);
     }
-    GetSessionManager()->NotifySessionCaptionProducerEvents(captions_config);
+    boca_session_manager_->NotifySessionCaptionProducerEvents(captions_config);
   }
   OnUpdateSessionBlockingRequestCompleted();
 }
@@ -1193,7 +1352,7 @@ void BocaAppHandler::OnStudentsAdded(
   }
 
   std::move(callback).Run(std::nullopt);
-  GetSessionManager()->LoadCurrentSession(
+  boca_session_manager_->LoadCurrentSession(
       /*from_polling=*/false);
 }
 
@@ -1207,8 +1366,8 @@ void BocaAppHandler::OnAccessCodeSubmitted(
     return;
   } else {
     // Load current session into memory;
-    GetSessionManager()->UpdateCurrentSession(std::move(result.value()),
-                                              /*dispatch_event=*/true);
+    boca_session_manager_->UpdateCurrentSession(std::move(result.value()),
+                                                /*dispatch_event=*/true);
     std::move(callback).Run(std::nullopt);
   }
 }
@@ -1231,8 +1390,8 @@ void BocaAppHandler::OnCreateSessionResponse(
     return;
   }
   // Load current session into memory;
-  GetSessionManager()->UpdateCurrentSession(std::move(result.value()),
-                                            /*dispatch_event=*/true);
+  boca_session_manager_->UpdateCurrentSession(std::move(result.value()),
+                                              /*dispatch_event=*/true);
   std::move(callback).Run(std::nullopt);
 }
 
@@ -1246,7 +1405,7 @@ void BocaAppHandler::OnEndSessionResponse(
     return;
   }
   std::move(callback).Run(std::nullopt);
-  GetSessionManager()->UpdateCurrentSession(std::move(result.value()), true);
+  boca_session_manager_->UpdateCurrentSession(std::move(result.value()), true);
 }
 
 void BocaAppHandler::UpdateCaptionConfigInternal(
@@ -1288,7 +1447,7 @@ void BocaAppHandler::SendUpdateSessionRequestForExtendSession(
     std::move(callback).Run(mojom::UpdateSessionError::kInvalid);
     return;
   }
-  auto* session = GetSessionManager()->GetCurrentSession();
+  auto* session = boca_session_manager_->GetCurrentSession();
   std::unique_ptr<UpdateSessionRequest> request =
       std::make_unique<UpdateSessionRequest>(
           session_client_impl_->sender(), base_url_, user_identity_,
@@ -1310,7 +1469,7 @@ void BocaAppHandler::SendUpdateSessionRequestForOnTaskConfig(
     std::move(callback).Run(mojom::UpdateSessionError::kInvalid);
     return;
   }
-  auto* const session = GetSessionManager()->GetCurrentSession();
+  auto* const session = boca_session_manager_->GetCurrentSession();
   auto request = std::make_unique<UpdateSessionRequest>(
       session_client_impl_->sender(), base_url_, user_identity_, session_id,
       base::BindOnce(&BocaAppHandler::OnUpdatedSession,
@@ -1332,7 +1491,7 @@ void BocaAppHandler::SendUpdateSessionRequestForCaptionConfig(
   }
   std::unique_ptr<::boca::CaptionsConfig> captions_config_proto =
       CaptionConfigMojomToProto(config);
-  auto* const session = GetSessionManager()->GetCurrentSession();
+  auto* const session = boca_session_manager_->GetCurrentSession();
   auto request = std::make_unique<UpdateSessionRequest>(
       session_client_impl_->sender(), base_url_, user_identity_, session_id,
       base::BindOnce(&BocaAppHandler::OnUpdatedCaptionConfig,
@@ -1354,7 +1513,7 @@ void BocaAppHandler::SendUpdateSessionRequestAndBlock(
 }
 
 bool BocaAppHandler::IsActiveSession(const std::string& session_id) {
-  auto* session = GetSessionManager()->GetCurrentSession();
+  auto* session = boca_session_manager_->GetCurrentSession();
   return session && session->session_state() == ::boca::Session::ACTIVE &&
          session->session_id() == session_id;
 }
@@ -1371,28 +1530,8 @@ void BocaAppHandler::OnUpdateSessionBlockingRequestCompleted() {
   std::move(update_request_cb).Run();
 }
 
-BocaSessionManager* BocaAppHandler::GetSessionManager() {
-  return session_manager_;
-}
-
-void BocaAppHandler::SetAccountImage(user_manager::User* user) {
-  auto* identity_manager = BocaAppClient::Get()->GetIdentityManager();
-  if (!identity_manager) {
-    return;
-  }
-
-  auto account_id = user->GetAccountId();
-  if (account_id.GetAccountType() != AccountType::GOOGLE) {
-    // Account type might not be GOOGLE during tests.
-    return;
-  }
-
-  AccountInfo maybe_account_info =
-      identity_manager->FindExtendedAccountInfoByGaiaId(account_id.GetGaiaId());
-  if (!maybe_account_info.IsEmpty()) {
-    user_identity_.set_photo_url(
-        webui::GetBitmapDataUrl(maybe_account_info.account_image.AsBitmap()));
-  }
+BocaSessionManager& BocaAppHandler::GetBocaSessionManager() {
+  return boca_session_manager_.get();
 }
 
 void BocaAppHandler::OnPresentOwnScreenEnded() {
@@ -1457,7 +1596,7 @@ void BocaAppHandler::PresentStudentScreenInternal(
   student_identity.set_email(student->email);
   student_identity.set_full_name(student->name);
   std::optional<std::string> student_device_id =
-      GetSessionManager()->GetStudentActiveDeviceId(student->id);
+      boca_session_manager_->GetStudentActiveDeviceId(student->id);
   if (!student_device_id.has_value()) {
     RecordPresentStudentScreenResult(/* failure */ false);
     RecordPresentStudentScreenFailureReason(
@@ -1472,7 +1611,7 @@ void BocaAppHandler::PresentStudentScreenInternal(
           &BocaSessionManager::NotifyPresentStudentScreenDisconnected,
           // Unretained is safe since `BocaSessionManager` owns
           // `StudentScreenPresenter`.
-          base::Unretained(GetSessionManager())));
+          base::Unretained(&boca_session_manager_.get())));
 }
 
 void BocaAppHandler::OnEndViewScreenResponseForPresentStudentScreen(
@@ -1493,11 +1632,19 @@ void BocaAppHandler::OnEndViewScreenResponseForPresentStudentScreen(
 }
 
 TeacherScreenPresenter* BocaAppHandler::teacher_screen_presenter() {
-  return GetSessionManager()->GetTeacherScreenPresenter();
+  return boca_session_manager_->GetTeacherScreenPresenter();
 }
 
 StudentScreenPresenter* BocaAppHandler::student_screen_presenter() {
-  return GetSessionManager()->GetStudentScreenPresenter();
+  return boca_session_manager_->GetStudentScreenPresenter();
+}
+
+std::optional<mojom::UrlType> BocaAppHandler::GetTabUrlType(int32_t tab_id) {
+  std::optional<::boca::UrlType> url_type_proto =
+      boca_session_manager_->GetTabUrlType(tab_id);
+  return url_type_proto.has_value()
+             ? ConvertUrlTypeProtoToMojom(url_type_proto.value())
+             : std::nullopt;
 }
 
 }  // namespace ash::boca

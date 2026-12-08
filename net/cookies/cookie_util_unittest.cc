@@ -5,6 +5,7 @@
 #include "net/cookies/cookie_util.h"
 
 #include <algorithm>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <string>
@@ -262,7 +263,6 @@ TEST(CookieUtilTest, GetCookieDomainWithString_UrlSubdomain) {
 // is not allowed.
 TEST(CookieUtilTest, GetCookieDomainWithString_SubstringButUrlNotSubdomain) {
   CookieInclusionStatus status;
-  std::string result;
   EXPECT_FALSE(cookie_util::GetCookieDomainWithString(
       GURL("http://myglobex.com"), "globex.com", status));
   EXPECT_TRUE(status.HasExactlyExclusionReasonsForTesting(
@@ -297,6 +297,47 @@ TEST(CookieUtilTest, GetCookieDomainWithString_TrailingDots) {
   EXPECT_FALSE(cookie_util::GetCookieDomainWithString(GURL("http://foo.com../"),
                                                       "foo.com..", status));
   EXPECT_TRUE(status.HasExactlyExclusionReasonsForTesting({}));
+}
+
+TEST(CookieUtilTest, IsCookieUrlHostValid) {
+  struct TestCase {
+    std::string_view url;
+    bool expected_result;
+  };
+
+  for (const TestCase& test_case : std::initializer_list<TestCase>{
+           // Invalid hosts.
+           {"http://a!b.example.com:8080/", false},
+           {"https://a!b.example.com/", false},
+           {"ws://a!b.example.com/", false},
+           {"wss://a$b.example.com/", false},
+           {"http://example._com/", false},
+           {"http://_intranet/", false},
+           {"http://foo.com../", false},
+           {"http://" + std::string(64, 'a') + ".example.com/", false},
+
+           // Valid hosts.
+           {"http://" + std::string(63, 'a') + ".example.com/", true},
+           {"http://example.com/", true},
+           {"https://x.example.com:8080/", true},
+           {"http://example.com./", true},
+           {"http://_foo.example.com/", true},
+           {"http://127.0.0.1:8080/", true},
+           {"http://[::1]:8080/", true},
+           {"https://[2001:db8::1]/", true},
+           {"file:///C:/bar.html", true},
+           {"file://server/share/file.html", true},
+           {"file://my%20server/share/file.html", true},
+           {"chrome-extension://abcdefghijklmnopabcdefghijklmnop/index.html",
+            true},
+           {"foo://LOCALhost", true},
+           {"git://HOST", true},
+           {"custom://a!b.example.com/", true},
+       }) {
+    SCOPED_TRACE(test_case.url);
+    EXPECT_EQ(cookie_util::IsCookieUrlHostValid(GURL(test_case.url)),
+              test_case.expected_result);
+  }
 }
 
 // A "normal" URL does not match with a cookie containing two trailing dots (or
@@ -633,11 +674,13 @@ TEST(CookieUtilTest, SimulatedCookieSource) {
     std::vector<std::unique_ptr<CanonicalCookie>> cookies;
     // It shouldn't depend on the cookie's secureness or actual source scheme.
     cookies.push_back(CanonicalCookie::CreateForTesting(
-        insecure_url, test.cookie, base::Time::Now()));
-    cookies.push_back(CanonicalCookie::CreateForTesting(secure_url, test.cookie,
-                                                        base::Time::Now()));
+        insecure_url, test.cookie, base::Time::Now(),
+        CookieSourceType::kOther));
     cookies.push_back(CanonicalCookie::CreateForTesting(
-        secure_url, test.cookie + "; Secure", base::Time::Now()));
+        secure_url, test.cookie, base::Time::Now(), CookieSourceType::kOther));
+    cookies.push_back(CanonicalCookie::CreateForTesting(
+        secure_url, test.cookie + "; Secure", base::Time::Now(),
+        CookieSourceType::kOther));
     for (const auto& cookie : cookies) {
       GURL simulated_source =
           cookie_util::SimulatedCookieSource(*cookie, test.source_scheme);
@@ -1075,11 +1118,12 @@ MATCHER_P2(ContextTypeIsWithSchemefulMode, context_type, schemeful, "") {
 
 // Checks for the expected metadata related to context downgrades from
 // cross-site redirects.
-MATCHER_P5(CrossSiteRedirectMetadataCorrectWithSchemefulMode,
+MATCHER_P6(CrossSiteRedirectMetadataCorrectWithSchemefulMode,
            method,
            context_type_without_chain,
            context_type_with_chain,
            redirect_type_with_chain,
+           has_null_initiator,
            schemeful,
            "") {
   using ContextDowngradeType = CookieOptions::SameSiteCookieContext::
@@ -1087,8 +1131,13 @@ MATCHER_P5(CrossSiteRedirectMetadataCorrectWithSchemefulMode,
 
   const auto& metadata = schemeful ? arg.schemeful_metadata() : arg.metadata();
 
-  if (metadata.redirect_type_bug_1221316 != redirect_type_with_chain)
+  if (metadata.redirect_type_bug_1221316 != redirect_type_with_chain) {
     return false;
+  }
+
+  if (metadata.has_null_initiator != has_null_initiator) {
+    return false;
+  }
 
   switch (metadata.cross_site_redirect_downgrade) {
     case ContextDowngradeType::kNoDowngrade:
@@ -1151,10 +1200,11 @@ class CookieUtilComputeSameSiteContextTest
       HttpMethod method,
       ContextType context_type_without_chain,
       ContextType context_type_with_chain,
-      ContextRedirectTypeBug1221316 redirect_type_with_chain) const {
+      ContextRedirectTypeBug1221316 redirect_type_with_chain,
+      bool has_null_initiator) const {
     return CrossSiteRedirectMetadataCorrectWithSchemefulMode(
         method, context_type_without_chain, context_type_with_chain,
-        redirect_type_with_chain, IsSchemeful());
+        redirect_type_with_chain, has_null_initiator, IsSchemeful());
   }
 
   // The following methods return the sets of URLs/SiteForCookies/initiators/URL
@@ -1832,12 +1882,13 @@ TEST_P(CookieUtilComputeSameSiteContextTest, ForRequest_Redirect) {
                   false /* is_main_frame_navigation */,
                   false /* force_ignore_site_for_cookies */,
                   /*ignore_unsafe_method_for_same_site_lax=*/false),
-              AllOf(ContextTypeIs(expected_context_type),
-                    CrossSiteRedirectMetadataCorrect(
-                        cookie_util::HttpMethodStringToEnum(test_case.method),
-                        test_case.expected_context_type_without_chain,
-                        test_case.expected_context_type,
-                        test_case.expected_redirect_type_with_chain)))
+              AllOf(
+                  ContextTypeIs(expected_context_type),
+                  CrossSiteRedirectMetadataCorrect(
+                      cookie_util::HttpMethodStringToEnum(test_case.method),
+                      test_case.expected_context_type_without_chain,
+                      test_case.expected_context_type,
+                      test_case.expected_redirect_type_with_chain, !initiator)))
               << UrlChainToString(url_chain) << " "
               << site_for_cookies.ToDebugString() << " "
               << (initiator ? initiator->Serialize() : "nullopt");
@@ -1857,7 +1908,7 @@ TEST_P(CookieUtilComputeSameSiteContextTest, ForRequest_Redirect) {
                       test_case
                           .expected_context_type_for_main_frame_navigation_without_chain,
                       test_case.expected_context_type_for_main_frame_navigation,
-                      test_case.expected_redirect_type_with_chain)))
+                      test_case.expected_redirect_type_with_chain, !initiator)))
               << UrlChainToString(url_chain) << " "
               << site_for_cookies.ToDebugString() << " "
               << (initiator ? initiator->Serialize() : "nullopt");
@@ -2105,7 +2156,8 @@ TEST_P(CookieUtilComputeSameSiteContextTest, ForResponse_Redirect) {
                                 HttpMethod::kUnset,
                                 test_case.expected_context_type_without_chain,
                                 test_case.expected_context_type,
-                                test_case.expected_redirect_type_with_chain)))
+                                test_case.expected_redirect_type_with_chain,
+                                !initiator)))
               << UrlChainToString(url_chain) << " "
               << site_for_cookies.ToDebugString() << " "
               << (initiator ? initiator->Serialize() : "nullopt");
@@ -2124,7 +2176,7 @@ TEST_P(CookieUtilComputeSameSiteContextTest, ForResponse_Redirect) {
                       test_case
                           .expected_context_type_for_main_frame_navigation_without_chain,
                       test_case.expected_context_type_for_main_frame_navigation,
-                      test_case.expected_redirect_type_with_chain)))
+                      test_case.expected_redirect_type_with_chain, !initiator)))
               << UrlChainToString(url_chain) << " "
               << site_for_cookies.ToDebugString() << " "
               << (initiator ? initiator->Serialize() : "nullopt");
@@ -2240,6 +2292,15 @@ TEST(CookieUtilTest, IsCookieAccessResultInclude) {
                               EXCLUDE_UNKNOWN_ERROR}))));
 
   EXPECT_TRUE(cookie_util::IsCookieAccessResultInclude(CookieAccessResult()));
+}
+
+TEST(CookieUtilTest, NameValueSizeBytes) {
+  auto cookie = CanonicalCookie::CreateUnsafeCookieForTesting(
+      "name", "value123", "www.example.com", "/", base::Time::Now(),
+      base::Time(), base::Time(), base::Time(), /*secure=*/true,
+      /*httponly=*/false, CookieSameSite::NO_RESTRICTION,
+      COOKIE_PRIORITY_DEFAULT, CookieSourceType::kOther);
+  EXPECT_EQ(12u, cookie_util::NameValueSizeBytes(*cookie));
 }
 
 }  // namespace

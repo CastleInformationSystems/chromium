@@ -54,6 +54,11 @@ void SavePasswordProgressLogger::LogFormData(
       {GetStringFromID(STRING_ALTERNATIVE_FORM_SIGNATURE), ": ",
        FormSignatureToDebugString(CalculateAlternativeFormSignature(form_data)),
        "\n"});
+  base::StrAppend(
+      &message,
+      {GetStringFromID(STRING_STRUCTURAL_FORM_SIGNATURE), ": ",
+       FormSignatureToDebugString(CalculateStructuralFormSignature(form_data)),
+       "\n"});
   base::StrAppend(&message, {GetStringFromID(STRING_ORIGIN), ": ",
                              ScrubURL(form_data.url()), "\n"});
   base::StrAppend(&message, {GetStringFromID(STRING_ACTION), ": ",
@@ -188,8 +193,22 @@ std::string_view SavePasswordProgressLogger::GetStringFromID(
       return "Decision: ASK the user";
     case SavePasswordProgressLogger::STRING_DECISION_DROP:
       return "Decision: DROP the password";
-    case SavePasswordProgressLogger::STRING_DECISION_SAVE:
-      return "Decision: SAVE the password";
+    case SavePasswordProgressLogger::
+        STRING_DECISION_ATTEMPT_TO_SAVE_WITHOUT_PROMPT:
+      return "Decision: Attempting to SAVE/UPDATE the password without "
+             "prompting the user";
+    case SavePasswordProgressLogger::STRING_DECISION_UPDATE:
+      return "Decision: UPDATE the saved credential with a new password";
+    case SavePasswordProgressLogger::STRING_DECISION_UPDATE_ONLY_METADATA:
+      return "Decision: UPDATE only the metadata of the saved credential "
+             "because the username and password are already stored";
+    case SavePasswordProgressLogger::STRING_DECISION_SAVE_NEW_CREDENTIAL:
+      return "Decision: SAVE the newly created credential";
+    case SavePasswordProgressLogger::STRING_DECISION_AUTO_SAVE:
+      return "Decision: SAVE the credential because the username and password "
+             "are already stored, but for a weakly affiliated domain";
+    case SavePasswordProgressLogger::STRING_NO_PASSWORD_STORE_AVAILABLE:
+      return "No password store available";
     case SavePasswordProgressLogger::STRING_OTHER:
       return "(other)";
     case SavePasswordProgressLogger::STRING_SCHEME_HTML:
@@ -225,8 +244,8 @@ std::string_view SavePasswordProgressLogger::GetStringFromID(
     case SavePasswordProgressLogger::
         STRING_CONFIRMATION_PASSWORD_ELEMENT_RENDERER_ID:
       return "Confirmation password element renderer id";
-    case SavePasswordProgressLogger::STRING_PASSWORD_GENERATED:
-      return "Password generated";
+    case SavePasswordProgressLogger::STRING_PASSWORD_IS_GENERATED:
+      return "Password is generated";
     case SavePasswordProgressLogger::STRING_TIMES_USED:
       return "Times used";
     case SavePasswordProgressLogger::STRING_NAME_OR_ID:
@@ -319,7 +338,7 @@ std::string_view SavePasswordProgressLogger::GetStringFromID(
     case SavePasswordProgressLogger::STRING_ON_GET_STORE_RESULTS_METHOD:
       return "FormFetcherImpl::OnGetPasswordStoreResults";
     case SavePasswordProgressLogger::STRING_NUMBER_RESULTS:
-      return "Number of results from the password store";
+      return "Number of results from";
     case SavePasswordProgressLogger::STRING_FETCH_METHOD:
       return "FormFetcherImpl::Fetch";
     case SavePasswordProgressLogger::STRING_NO_STORE:
@@ -337,6 +356,8 @@ std::string_view SavePasswordProgressLogger::GetStringFromID(
       return "Signature of form";
     case SavePasswordProgressLogger::STRING_ALTERNATIVE_FORM_SIGNATURE:
       return "Alternative signature of form";
+    case SavePasswordProgressLogger::STRING_STRUCTURAL_FORM_SIGNATURE:
+      return "Structural signature of form";
     case SavePasswordProgressLogger::STRING_FORM_FETCHER_STATE:
       return "FormFetcherImpl::state_";
     case SavePasswordProgressLogger::STRING_UNOWNED_INPUTS_VISIBLE:
@@ -366,19 +387,22 @@ std::string_view SavePasswordProgressLogger::GetStringFromID(
       return "PasswordForm vote";
     case SavePasswordProgressLogger::STRING_REUSE_FOUND:
       return "Password reused from ";
-    case SavePasswordProgressLogger::STRING_GENERATION_DISABLED_SAVING_DISABLED:
-      return "Generation disabled: saving disabled";
     case SavePasswordProgressLogger::
-        STRING_GENERATION_DISABLED_NOT_ABLE_TO_SAVE_PASSWORDS:
-      return "Generation disabled: not able to save passwords";
+        STRING_GENERATION_DISABLED_BY_USER_OR_POLICY:
+      return "Generation disabled: Settings preference, session type, SSL "
+             "status, or policy block";
+    case SavePasswordProgressLogger::STRING_GENERATION_DISABLED_STORE_ERROR:
+      return "Generation disabled: Storage backend error, auth issue, or "
+             "locked keychain";
     case SavePasswordProgressLogger::STRING_GENERATION_DISABLED_NO_SYNC:
       return "Generation disabled: no sync";
     case SavePasswordProgressLogger::
         STRING_GENERATION_RENDERER_AUTOMATIC_GENERATION_AVAILABLE:
-      return "Generation: automatic generation is available";
+      return "Generation: Field is eligible for automatic generation";
     case SavePasswordProgressLogger::
         STRING_GENERATION_RENDERER_SHOW_GENERATION_POPUP:
-      return "Show generation popup triggered";
+      return "Generation: Renderer requested displaying password generation "
+             "popup";
     case SavePasswordProgressLogger::
         STRING_GENERATION_RENDERER_GENERATED_PASSWORD_ACCEPTED:
       return "Generated password accepted";
@@ -576,12 +600,53 @@ std::string_view SavePasswordProgressLogger::GetStringFromID(
     case SavePasswordProgressLogger::
         STRING_AUTOMATED_PASSWORD_CHANGE_FORM_NOT_FOUND:
       return "Automated password change: form not found";
-    case SavePasswordProgressLogger::
-        STRING_AUTOMATED_PASSWORD_CHANGE_SUBMISSION_DETECTED_OR_TIMEOUT:
-      return "Automated password change: submission detected or timeout";
+    case SavePasswordProgressLogger::STRING_AUTOMATED_PASSWORD_CHANGE_TIMEOUT:
+      return "Automated password change: timeout during form "
+             "filling/submission";
     case SavePasswordProgressLogger::
         STRING_AUTOMATED_PASSWORD_CHANGE_FILLING_ACTION_RESULT:
       return "Automated password change: filling action result";
+    case SavePasswordProgressLogger::
+        STRING_PASSWORD_CHANGE_FROM_CHECKUP_START_FLOW:
+      return "Password change from checkup: flow started";
+    case SavePasswordProgressLogger::
+        STRING_PASSWORD_CHANGE_FROM_CHECKUP_CANCEL_FLOW:
+      return "Password change from checkup: flow cancelled";
+    case SavePasswordProgressLogger::
+        STRING_PASSWORD_CHANGE_FROM_CHECKUP_FORM_FOUND:
+      return "Password change from checkup: form found";
+    case SavePasswordProgressLogger::
+        STRING_PASSWORD_CHANGE_FROM_CHECKUP_FORM_FILLED:
+      return "Password change from checkup: form filled";
+    case SavePasswordProgressLogger::
+        STRING_PASSWORD_CHANGE_FROM_CHECKUP_TIMEOUT:
+      return "Password change from checkup: timeout";
+    case SavePasswordProgressLogger::
+        STRING_PASSWORD_CHANGE_FROM_CHECKUP_NO_CREDENTIAL_FOUND:
+      return "Password change from checkup: no credential found";
+    case SavePasswordProgressLogger::
+        STRING_PASSWORD_CHANGE_FROM_CHECKUP_CREDENTIAL_OVERRIDDEN:
+      return "Password change from checkup: credential overridden";
+    case SavePasswordProgressLogger::
+        STRING_PASSWORD_CHANGE_FROM_CHECKUP_FIND_FORM_TASK_FOUND:
+      return "Password change from checkup: actor task for finding form found";
+    case SavePasswordProgressLogger::
+        STRING_PASSWORD_CHANGE_FROM_CHECKUP_VERIFICATION_CREATED:
+      return "Password change from checkup: verification task created";
+    case SavePasswordProgressLogger::
+        STRING_PASSWORD_CHANGE_FROM_CHECKUP_VERIFICATION_FINISHED:
+      return "Password change from checkup: verification task finished";
+    case SavePasswordProgressLogger::
+        STRING_PASSWORD_CHANGE_GLIC_INSTANCE_NOT_AVAILABLE:
+      return "Automated password change: Glic instance not available";
+    case SavePasswordProgressLogger::
+        STRING_PASSWORD_CHANGE_FAILED_TO_REGISTER_EXPERIMENTAL_TRIGGERING:
+      return "Automated password change: Failed to register experimental "
+             "triggering";
+    case SavePasswordProgressLogger::STRING_PASSWORD_CHANGE_STATUS_UPDATE:
+      return "Automated password change: status update";
+    case SavePasswordProgressLogger::STRING_PASSWORD_CHANGE_WORKLOG:
+      return "Automated password change: worklog";
     case SavePasswordProgressLogger::
         STRING_PASSWORD_CHANGE_OVERRIDDEN_BY_SWITCH:
       return "Automated password change: Overridden by switch";
@@ -595,6 +660,8 @@ std::string_view SavePasswordProgressLogger::GetStringFromID(
       return "Automated password change: Saving disabled";
     case SavePasswordProgressLogger::STRING_PASSWORD_CHANGE_DISABLED_BY_POLICY:
       return "Automated password change: Disabled by policy";
+    case SavePasswordProgressLogger::STRING_PASSWORD_CHANGE_DISABLED_BY_USER:
+      return "Automated password change: Disabled by user";
     case SavePasswordProgressLogger::
         STRING_PASSWORD_CHANGE_UNSUPPORTED_LANGUAGE:
       return "Automated password change: Unsupported language";
@@ -606,6 +673,8 @@ std::string_view SavePasswordProgressLogger::GetStringFromID(
       return "Automated password change: User is not active";
     case SavePasswordProgressLogger::STRING_PASSWORD_CHANGE_SIGNUP_FORM:
       return "Automated password change: Signup form";
+    case SavePasswordProgressLogger::STRING_PASSWORD_CHANGE_NON_PASSWORD_LOGIN:
+      return "Automated password change: Non-password login detected";
     case SavePasswordProgressLogger::STRING_LOGIN_STATE_CHECK_STARTED:
       return "Login state check: has started";
     case SavePasswordProgressLogger::STRING_LOGIN_STATE_CHECK_REQUEST_SENT:
@@ -665,6 +734,18 @@ std::string_view SavePasswordProgressLogger::GetStringFromID(
         STRING_ACTOR_LOGIN_PRIMARY_MAIN_FRAME_ORIGIN_CHANGED:
       return "Actor login: origin is not equal to or affiliated with the "
              "credential's request origin";
+    case SavePasswordProgressLogger::STRING_GENERATION_STORE_PRE_SAVE:
+      return "Password Generation: Saving draft of accepted generated password "
+             "to password store (pre-save)";
+    case SavePasswordProgressLogger::STRING_GENERATION_STORE_COMMIT:
+      return "Password Generation: Finalizing and committing pre-saved draft "
+             "to password store upon form submission";
+    case SavePasswordProgressLogger::STRING_GENERATION_STORE_ROLLBACK:
+      return "Password Generation: User cancelled generation or cleared the "
+             "field, removing draft from password store";
+    case SavePasswordProgressLogger::
+        STRING_NUMBER_OF_UNIQUE_MATCHED_CREDENTIALS:
+      return "Number of unique matched credentials";
     case SavePasswordProgressLogger::STRING_INVALID:
       return "INVALID";
       // Intentionally no default: clause here -- all IDs need to get covered.

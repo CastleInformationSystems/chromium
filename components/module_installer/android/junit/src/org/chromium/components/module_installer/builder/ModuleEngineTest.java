@@ -13,11 +13,14 @@ import static org.mockito.Mockito.mock;
 import android.app.Activity;
 
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.InOrder;
 import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
+import org.robolectric.Robolectric;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.components.module_installer.engine.EngineFactory;
@@ -27,6 +30,7 @@ import org.chromium.components.module_installer.engine.InstallListener;
 /** Test suite for the ModuleEngine class. */
 @RunWith(BaseRobolectricTestRunner.class)
 public class ModuleEngineTest {
+    @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
     @Mock private InstallEngine mInstallEngineMock;
 
     @Mock private EngineFactory mEngineFactoryMock;
@@ -37,7 +41,6 @@ public class ModuleEngineTest {
 
     @Before
     public void setUp() {
-        MockitoAnnotations.initMocks(this);
 
         doReturn(mInstallEngineMock).when(mEngineFactoryMock).getEngine();
 
@@ -47,14 +50,14 @@ public class ModuleEngineTest {
     @Test
     public void whenInitActivity_verifyActivityInitialized() {
         // Arrange.
-        Activity activityMock = mock(Activity.class);
+        Activity activity = Robolectric.buildActivity(Activity.class).get();
         InOrder inOrder = inOrder(mInstallEngineMock);
 
         // Act.
-        mModuleEngine.initActivity(activityMock);
+        mModuleEngine.initActivity(activity);
 
         // Assert.
-        inOrder.verify(mInstallEngineMock).initActivity(activityMock);
+        inOrder.verify(mInstallEngineMock).initActivity(activity);
         inOrder.verifyNoMoreInteractions();
     }
 

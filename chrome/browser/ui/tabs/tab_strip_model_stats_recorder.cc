@@ -12,7 +12,6 @@
 #include "base/metrics/histogram_macros.h"
 #include "base/notreached.h"
 #include "base/supports_user_data.h"
-#include "chrome/browser/ui/browser_list.h"
 #include "chrome/browser/ui/browser_tab_strip_tracker.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "content/public/browser/web_contents.h"
@@ -100,7 +99,7 @@ void TabStripModelStatsRecorder::OnActiveTabChanged(
     TabInfo::Get(old_contents)->UpdateState(TabState::kInactive);
   }
 
-  DCHECK(new_contents);
+  CHECK(new_contents, base::NotFatalUntil::M162);
   TabInfo* tab_info = TabInfo::Get(new_contents);
   tab_info->UpdateState(TabState::kActive);
 
@@ -116,7 +115,7 @@ void TabStripModelStatsRecorder::OnActiveTabChanged(
 void TabStripModelStatsRecorder::OnTabReplaced(
     content::WebContents* old_contents,
     content::WebContents* new_contents) {
-  DCHECK(old_contents != new_contents);
+  CHECK(old_contents != new_contents, base::NotFatalUntil::M162);
   *TabInfo::Get(new_contents) = *TabInfo::Get(old_contents);
 
   std::replace(active_tab_history_.begin(), active_tab_history_.end(),
@@ -129,7 +128,7 @@ void TabStripModelStatsRecorder::OnTabStripModelChanged(
     const TabStripSelectionChange& selection) {
   if (change.type() == TabStripModelChange::kRemoved) {
     for (const auto& contents : change.GetRemove()->contents) {
-      if (contents.remove_reason == TabRemovedReason::kDeleted) {
+      if (TabRemoveReasonUtils::WillDeleteTab(contents.remove_reason)) {
         OnTabClosing(contents.contents);
       }
     }

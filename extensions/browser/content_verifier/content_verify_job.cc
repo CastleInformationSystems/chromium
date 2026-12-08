@@ -14,7 +14,6 @@
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/no_destructor.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
@@ -178,9 +177,7 @@ void ContentVerifyJob::Start(ContentVerifier* verifier,
               extension_root_);
   DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
 
-  if (base::FeatureList::IsEnabled(
-          extensions_features::kContentVerifyJobUseJobVersionForHashing) &&
-      current_extension_version != extension_version_) {
+  if (current_extension_version != extension_version_) {
     // The version should have been checked in ContentVerifier::StartJob(), so
     // we should never reach here.
     NOTREACHED() << "Content verification job was started for an extension "
@@ -230,9 +227,7 @@ void ContentVerifyJob::StartWithContentHash(
               extension_root_, "hash_root", content_hash->extension_root());
   DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
 
-  if (base::FeatureList::IsEnabled(
-          extensions_features::kContentVerifyJobUseJobVersionForHashing) &&
-      content_hash->extension_version() != extension_version_) {
+  if (content_hash->extension_version() != extension_version_) {
     // TODO(crbug.com/416484593): Remove crash keys once we're confident the
     // issue is fixed.
     debug::ScopedContentVerifyJobCrashKey crash_keys(
@@ -257,9 +252,9 @@ void ContentVerifyJob::StartWithContentHash(
   // .../<extension_version>_N folder could still exist, and still have the same
   // files (until it's garbage collected at some point) so the file's hash in
   // the corrupted folder wouldn't match `content_hash`.
-  if ((GetCurrentChannel() == version_info::Channel::CANARY ||
-       GetCurrentChannel() == version_info::Channel::DEV) &&
-      content_hash->extension_root() != extension_root_) {
+  // TODO(crbug.com/416484593): Remove crash keys once we're confident the
+  // issue is fixed.
+  if (content_hash->extension_root() != extension_root_) {
     debug::ScopedContentVerifyJobCrashKey crash_keys(
         content_hash->extension_root(), extension_root_,
         content_hash->extension_id(), extension_id_,
@@ -324,10 +319,12 @@ void ContentVerifyJob::BytesRead(base::span<const char> data,
 
 void ContentVerifyJob::DoneReading() {
   base::AutoLock auto_lock(lock_);
-  if (failed_)
+  if (failed_) {
     return;
-  if (g_ignore_verification_for_tests)
+  }
+  if (g_ignore_verification_for_tests) {
     return;
+  }
   DCHECK(!done_reading_);
   done_reading_ = true;
   if (hashes_.has_value() ||
@@ -387,10 +384,12 @@ void ContentVerifyJob::OnHashMismatch() {
 
 void ContentVerifyJob::BytesReadImpl(base::span<const char> data,
                                      MojoResult read_result) {
-  if (failed_)
+  if (failed_) {
     return;
-  if (g_ignore_verification_for_tests)
+  }
+  if (g_ignore_verification_for_tests) {
     return;
+  }
   if (read_error_ != MOJO_RESULT_OK) {
     // If we have already seen an error, we should not continue verifying.
     return;
@@ -504,20 +503,6 @@ void ContentVerifyJob::ReportJobFinished(FailureReason reason) {
   base::UmaHistogramEnumeration(
       "Extensions.ContentVerification.VerifyJobResult", reason,
       FAILURE_REASON_MAX);
-
-  // TODO(devlin): Remove the version-specific variants in M150, once we have
-  // sufficient data from the version-agnostic variant above.
-  auto record_job_finished = [this, &reason](const char* mv2_histogram,
-                                             const char* mv3_histogram) {
-    if (mv2_histogram && manifest_version_ == 2) {
-      base::UmaHistogramEnumeration(mv2_histogram, reason, FAILURE_REASON_MAX);
-    } else if (manifest_version_ == 3) {
-      base::UmaHistogramEnumeration(mv3_histogram, reason, FAILURE_REASON_MAX);
-    }
-  };
-
-  record_job_finished("Extensions.ContentVerification.VerifyJobResultMV2",
-                      "Extensions.ContentVerification.VerifyJobResultMV3");
 
   scoped_refptr<TestObserver> test_observer = GetTestObserver();
   if (test_observer) {

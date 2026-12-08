@@ -5,22 +5,31 @@
 #include "chrome/browser/profiles/profile_activity_metrics_recorder.h"
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/command_line.h"
+#include "base/functional/bind.h"
 #include "base/metrics/user_metrics.h"
+#include "base/strings/strcat.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
+#include "chrome/browser/browser_process.h"
+#include "chrome/browser/global_features.h"
+#include "chrome/browser/global_features_test_support.h"
 #include "chrome/browser/metrics/desktop_session_duration/desktop_session_duration_tracker.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_list.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/browser_window/test/fake_global_browser_collection.h"
+#include "chrome/browser/ui/browser_window/test/mock_browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/tabs/test_tab_strip_model_delegate.h"
 #include "chrome/common/chrome_switches.h"
-#include "chrome/test/base/test_browser_window.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/testing_profile_manager.h"
 #include "content/public/test/browser_task_environment.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace {
@@ -30,14 +39,35 @@ constexpr base::TimeDelta kLongTimeOfInactivity = base::Minutes(30);
 
 }  // namespace
 
+class GlobalFeaturesFake : public GlobalFeatures {
+ public:
+  GlobalFeaturesFake() = default;
+
+ protected:
+  std::unique_ptr<GlobalBrowserCollection> CreateGlobalBrowserCollection()
+      override {
+    return std::make_unique<FakeGlobalBrowserCollection>();
+  }
+};
+
+std::unique_ptr<GlobalFeatures> CreateGlobalFeatures() {
+  return std::make_unique<GlobalFeaturesFake>();
+}
+
 class ProfileActivityMetricsRecorderTest : public testing::Test {
  public:
   ProfileActivityMetricsRecorderTest()
       : task_environment_(base::test::TaskEnvironment::TimeSource::MOCK_TIME),
-        profile_manager_(TestingBrowserProcess::GetGlobal()) {
+        profile_manager_(TestingBrowserProcess::GetGlobal()),
+        scoped_features_override_(base::BindRepeating(&CreateGlobalFeatures)) {
     base::CommandLine::ForCurrentProcess()->AppendSwitch(switches::kNoFirstRun);
     base::SetRecordActionTaskRunner(
         task_environment_.GetMainThreadTaskRunner());
+  }
+
+  FakeGlobalBrowserCollection* GetFakeCollection() {
+    return static_cast<FakeGlobalBrowserCollection*>(
+        g_browser_process->GetFeatures()->global_browser_collection());
   }
 
   ProfileActivityMetricsRecorderTest(
@@ -46,6 +76,8 @@ class ProfileActivityMetricsRecorderTest : public testing::Test {
       const ProfileActivityMetricsRecorderTest&) = delete;
 
   void SetUp() override {
+    TestingBrowserProcess::GetGlobal()->SetUpGlobalFeaturesForTesting(
+        /*profile_manager=*/false);
     Test::SetUp();
     ASSERT_TRUE(profile_manager_.SetUp());
 
@@ -56,19 +88,45 @@ class ProfileActivityMetricsRecorderTest : public testing::Test {
   }
 
   void TearDown() override {
+    // Clean up mock browsers from the global collection before they are
+    // destroyed
+    for (auto& browser : mock_browsers_) {
+      GetFakeCollection()->SimulateBrowserClosed(browser.get());
+    }
+    mock_browsers_.clear();
+
     // Clean up the global state, so it can be correctly initialized for the
     // next test case.
     ProfileActivityMetricsRecorder::CleanupForTesting();
     metrics::DesktopSessionDurationTracker::CleanupForTesting();
-
+    TestingBrowserProcess::GetGlobal()->TearDownGlobalFeaturesForTesting();
   }
 
   void ActivateBrowser(Profile* profile) {
-    Browser::CreateParams browser_params(profile, false);
-    browsers_.push_back(CreateBrowserWithTestWindowForParams(browser_params));
+    auto mock_browser =
+        std::make_unique<testing::NiceMock<MockBrowserWindowInterface>>();
+    ON_CALL(*mock_browser, GetProfile())
+        .WillByDefault(testing::Return(profile));
 
-    // This triggers the recorder to post a task, wait until that's done.
-    browsers_.back().get()->DidBecomeActive();
+    // Create a dummy TabStripModel and configure the mock to return it.
+    auto tab_strip_delegate = std::make_unique<TestTabStripModelDelegate>();
+    auto tab_strip_model =
+        std::make_unique<TabStripModel>(tab_strip_delegate.get(), profile);
+    ON_CALL(*mock_browser, GetTabStripModel())
+        .WillByDefault(testing::Return(tab_strip_model.get()));
+
+    // Register the mock browser creation before activating it
+    GetFakeCollection()->SimulateBrowserCreated(mock_browser.get());
+
+    // Trigger the recorder by notifying the global collection's observer
+    // interface
+    GetFakeCollection()->SimulateBrowserActivated(mock_browser.get());
+
+    // Keep the delegates and models alive for the lifetime of the mock browser.
+    mock_tab_strip_delegates_.push_back(std::move(tab_strip_delegate));
+    mock_tab_strip_models_.push_back(std::move(tab_strip_model));
+    mock_browsers_.push_back(std::move(mock_browser));
+
     task_environment_.RunUntilIdle();
   }
 
@@ -81,18 +139,31 @@ class ProfileActivityMetricsRecorderTest : public testing::Test {
   }
 
   void SimulateUserEvent() {
-    metrics::DesktopSessionDurationTracker::Get()->OnUserEvent();
+    metrics::DesktopSessionDurationTracker::Get()->OnUserEvent(std::nullopt);
   }
 
-  // Method to test the recording of the Profile.UserAction.PerProfile
-  // histogram.
-  void SimulateUserActionAndExpectRecording(int bucket) {
+  // Method to test the recording of the Profile.UserAction.PerProfile and
+  // Profile.UserAction{ProfileIndex} histograms.
+  void SimulateUserActionAndExpectRecording(
+      int bucket,
+      std::string_view profile_suffix = "") {
     // A new |base::HistogramTester| has to be created, because other methods
     // could've already triggered user actions.
     base::HistogramTester histograms;
     base::RecordAction(base::UserMetricsAction("Test_Action"));
     histograms.ExpectBucketCount("Profile.UserAction.PerProfile", bucket,
                                  /*count=*/1);
+    histograms.ExpectUniqueSample("Profile.UserAction", true,
+                                  /*expected_bucket_count=*/1);
+    if (!profile_suffix.empty()) {
+      histograms.ExpectUniqueSample(
+          base::StrCat({"Profile.UserAction", profile_suffix}), true,
+          /*expected_bucket_count=*/1);
+    } else {
+      EXPECT_EQ(histograms.GetTotalCountsForPrefix("Profile.UserAction.Profile")
+                    .size(),
+                0u);
+    }
   }
 
   TestingProfileManager* profile_manager() { return &profile_manager_; }
@@ -106,27 +177,38 @@ class ProfileActivityMetricsRecorderTest : public testing::Test {
 
   TestingProfileManager profile_manager_;
   base::HistogramTester histogram_tester_;
+  test::ScopedGlobalFeaturesOverride scoped_features_override_;
 
-  std::vector<std::unique_ptr<Browser>> browsers_;
+  std::vector<std::unique_ptr<TestTabStripModelDelegate>>
+      mock_tab_strip_delegates_;
+  std::vector<std::unique_ptr<TabStripModel>> mock_tab_strip_models_;
+  std::vector<std::unique_ptr<testing::NiceMock<MockBrowserWindowInterface>>>
+      mock_browsers_;
 };
 
 TEST_F(ProfileActivityMetricsRecorderTest, GuestProfile) {
-  Profile* regular_profile = profile_manager()->CreateTestingProfile("p1");
+  Profile* regular_profile =
+      profile_manager()->CreateTestingProfile("Profile 1");
   Profile* guest_profile = profile_manager()->CreateGuestProfile();
   histograms()->ExpectTotalCount("Profile.BrowserActive.PerProfile", 0);
+  histograms()->ExpectTotalCount("Profile.BrowserActive", 0);
 
   // Check whether the regular profile is counted in bucket 1. (Bucket 0 is
   // reserved for the guest profile.)
   ActivateBrowser(regular_profile);
   histograms()->ExpectBucketCount("Profile.BrowserActive.PerProfile",
                                   /*bucket=*/1, /*count=*/1);
-  SimulateUserActionAndExpectRecording(/*bucket=*/1);
+  histograms()->ExpectUniqueSample("Profile.BrowserActive", true, 1);
+  histograms()->ExpectUniqueSample("Profile.BrowserActive.Profile1", true, 1);
+  SimulateUserActionAndExpectRecording(/*bucket=*/1, ".Profile1");
   histograms()->ExpectTotalCount("Profile.NumberOfProfilesAtProfileSwitch",
                                  /*count=*/0);
 
   ActivateGuestBrowser(guest_profile);
   histograms()->ExpectBucketCount("Profile.BrowserActive.PerProfile",
                                   /*bucket=*/0, /*count=*/1);
+  histograms()->ExpectUniqueSample("Profile.BrowserActive", true, 2);
+  histograms()->ExpectUniqueSample("Profile.BrowserActive.Profile1", true, 1);
   SimulateUserActionAndExpectRecording(/*bucket=*/0);
   histograms()->ExpectUniqueSample("Profile.NumberOfProfilesAtProfileSwitch",
                                    /*bucket=*/1, /*count=*/1);
@@ -135,16 +217,22 @@ TEST_F(ProfileActivityMetricsRecorderTest, GuestProfile) {
 }
 
 TEST_F(ProfileActivityMetricsRecorderTest, IncognitoProfile) {
-  Profile* regular_profile = profile_manager()->CreateTestingProfile("p1");
+  Profile* regular_profile =
+      profile_manager()->CreateTestingProfile("Profile 1");
   histograms()->ExpectTotalCount("Profile.BrowserActive.PerProfile", 0);
+  histograms()->ExpectTotalCount("Profile.BrowserActive", 0);
 
   ActivateBrowser(regular_profile);
   histograms()->ExpectBucketCount("Profile.BrowserActive.PerProfile",
                                   /*bucket=*/1, /*count=*/1);
+  histograms()->ExpectUniqueSample("Profile.BrowserActive", true, 1);
+  histograms()->ExpectUniqueSample("Profile.BrowserActive.Profile1", true, 1);
 
   ActivateIncognitoBrowser(regular_profile);
   histograms()->ExpectBucketCount("Profile.BrowserActive.PerProfile",
                                   /*bucket=*/1, /*count=*/2);
+  histograms()->ExpectUniqueSample("Profile.BrowserActive", true, 2);
+  histograms()->ExpectUniqueSample("Profile.BrowserActive.Profile1", true, 2);
 
   histograms()->ExpectTotalCount("Profile.BrowserActive.PerProfile", 2);
   histograms()->ExpectTotalCount("Profile.NumberOfProfilesAtProfileSwitch",
@@ -153,27 +241,33 @@ TEST_F(ProfileActivityMetricsRecorderTest, IncognitoProfile) {
 
 TEST_F(ProfileActivityMetricsRecorderTest, MultipleProfiles) {
   // Profile 1: Profile is created. This does not affect the histogram.
-  Profile* profile1 = profile_manager()->CreateTestingProfile("p1");
+  Profile* profile1 = profile_manager()->CreateTestingProfile("Profile 1");
   // Profile 2: Profile is created. This does not affect the histogram.
-  Profile* profile2 = profile_manager()->CreateTestingProfile("p2");
+  Profile* profile2 = profile_manager()->CreateTestingProfile("Profile 2");
   histograms()->ExpectTotalCount("Profile.BrowserActive.PerProfile", 0);
+  histograms()->ExpectTotalCount("Profile.BrowserActive", 0);
 
   // Profile 1: Browser is activated for the first time. The profile is assigned
   // bucket 1.
   ActivateBrowser(profile1);
   histograms()->ExpectBucketCount("Profile.BrowserActive.PerProfile",
                                   /*bucket=*/1, /*count=*/1);
-  SimulateUserActionAndExpectRecording(/*bucket=*/1);
+  histograms()->ExpectUniqueSample("Profile.BrowserActive", true, 1);
+  histograms()->ExpectUniqueSample("Profile.BrowserActive.Profile1", true, 1);
+  SimulateUserActionAndExpectRecording(/*bucket=*/1, ".Profile1");
 
   // Profile 3: Profile is created. This does not affect the histogram.
-  Profile* profile3 = profile_manager()->CreateTestingProfile("p3");
+  Profile* profile3 = profile_manager()->CreateTestingProfile("Profile 3");
   histograms()->ExpectTotalCount("Profile.BrowserActive.PerProfile", 1);
+  histograms()->ExpectTotalCount("Profile.BrowserActive", 1);
 
   // Profile 1: Another browser is activated.
   ActivateBrowser(profile1);
   histograms()->ExpectBucketCount("Profile.BrowserActive.PerProfile",
                                   /*bucket=*/1, /*count=*/2);
-  SimulateUserActionAndExpectRecording(/*bucket=*/1);
+  histograms()->ExpectUniqueSample("Profile.BrowserActive", true, 2);
+  histograms()->ExpectUniqueSample("Profile.BrowserActive.Profile1", true, 2);
+  SimulateUserActionAndExpectRecording(/*bucket=*/1, ".Profile1");
   // No profile switch, so far.
   histograms()->ExpectTotalCount("Profile.NumberOfProfilesAtProfileSwitch",
                                  /*count=*/0);
@@ -186,13 +280,19 @@ TEST_F(ProfileActivityMetricsRecorderTest, MultipleProfiles) {
   ActivateBrowser(profile3);
   histograms()->ExpectBucketCount("Profile.BrowserActive.PerProfile",
                                   /*bucket=*/2, /*count=*/1);
-  SimulateUserActionAndExpectRecording(/*bucket=*/2);
+  histograms()->ExpectUniqueSample("Profile.BrowserActive", true, 3);
+  histograms()->ExpectUniqueSample("Profile.BrowserActive.Profile3", true, 1);
+  SimulateUserActionAndExpectRecording(/*bucket=*/2, ".Profile3");
   histograms()->ExpectUniqueSample("Profile.NumberOfProfilesAtProfileSwitch",
                                    /*bucket=*/3, /*count=*/1);
 
   // Profile 1: Session ended. The duration(2 minutes) is recorded.
   histograms()->ExpectBucketCount("Profile.SessionDuration.PerProfile",
                                   /*bucket=*/1, /*count=*/2);
+  histograms()->ExpectTimeBucketCount("Profile.SessionDuration",
+                                      base::Minutes(2), /*count=*/1);
+  histograms()->ExpectTimeBucketCount("Profile.SessionDuration.Profile1",
+                                      base::Minutes(2), /*count=*/1);
 
   // Profile 3: Session lasts 2 minutes.
   task_environment()->FastForwardBy(base::Minutes(2));
@@ -202,19 +302,25 @@ TEST_F(ProfileActivityMetricsRecorderTest, MultipleProfiles) {
   ActivateBrowser(profile2);
   histograms()->ExpectBucketCount("Profile.BrowserActive.PerProfile",
                                   /*bucket=*/3, /*count=*/1);
-  SimulateUserActionAndExpectRecording(/*bucket=*/3);
+  histograms()->ExpectUniqueSample("Profile.BrowserActive", true, 4);
+  histograms()->ExpectUniqueSample("Profile.BrowserActive.Profile2", true, 1);
+  SimulateUserActionAndExpectRecording(/*bucket=*/3, ".Profile2");
   histograms()->ExpectUniqueSample("Profile.NumberOfProfilesAtProfileSwitch",
                                    /*bucket=*/3, /*count=*/2);
 
   // Profile 3: Session ended. The duration(2 minutes) is recorded.
   histograms()->ExpectBucketCount("Profile.SessionDuration.PerProfile",
                                   /*bucket=*/2, /*count=*/2);
+  histograms()->ExpectTimeBucketCount("Profile.SessionDuration",
+                                      base::Minutes(2), /*count=*/2);
+  histograms()->ExpectTimeBucketCount("Profile.SessionDuration.Profile3",
+                                      base::Minutes(2), /*count=*/1);
 
   histograms()->ExpectTotalCount("Profile.BrowserActive.PerProfile", 4);
 }
 
 TEST_F(ProfileActivityMetricsRecorderTest, SessionInactivityNotRecorded) {
-  Profile* profile = profile_manager()->CreateTestingProfile("p1");
+  Profile* profile = profile_manager()->CreateTestingProfile("Profile 1");
 
   ActivateBrowser(profile);
   histograms()->ExpectBucketCount("Profile.BrowserActive.PerProfile",
@@ -230,6 +336,10 @@ TEST_F(ProfileActivityMetricsRecorderTest, SessionInactivityNotRecorded) {
   // The inactive time is not recorded.
   histograms()->ExpectBucketCount("Profile.SessionDuration.PerProfile",
                                   /*bucket=*/1, /*count=*/2);
+  histograms()->ExpectTimeBucketCount("Profile.SessionDuration",
+                                      base::Minutes(2), /*count=*/1);
+  histograms()->ExpectTimeBucketCount("Profile.SessionDuration.Profile1",
+                                      base::Minutes(2), /*count=*/1);
 }
 
 TEST_F(ProfileActivityMetricsRecorderTest, ProfileState) {

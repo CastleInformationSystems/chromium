@@ -13,7 +13,7 @@ import static org.chromium.ui.listmenu.ListItemType.MENU_ITEM_WITH_SUBMENU;
 import static org.chromium.ui.listmenu.ListMenuItemProperties.CLICK_LISTENER;
 import static org.chromium.ui.listmenu.ListMenuItemProperties.ENABLED;
 import static org.chromium.ui.listmenu.ListMenuItemProperties.TITLE;
-import static org.chromium.ui.listmenu.ListMenuSubmenuItemProperties.SUBMENU_ITEMS;
+import static org.chromium.ui.listmenu.ListMenuSubmenuItemProperties.SUBMENU_PROVIDER;
 
 import android.app.Activity;
 import android.graphics.Rect;
@@ -21,6 +21,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 
 import androidx.test.ext.junit.rules.ActivityScenarioRule;
 
@@ -92,6 +93,7 @@ public class ContextMenuCoordinatorTest {
     @Mock ContextMenuNativeDelegate mNativeDelegate;
     @Mock WebContentsImpl mWebContentsMock;
     @Mock private MenuModelBridge mMenuModelBridge;
+    @Mock WindowAndroid mWindowAndroid;
 
     private ContextMenuCoordinator mCoordinator;
     private Activity mActivity;
@@ -101,7 +103,11 @@ public class ContextMenuCoordinatorTest {
     public void setUpTest() {
         mActivityScenarioRule.getScenario().onActivity((activity) -> mActivity = activity);
         mCoordinator =
-                new ContextMenuCoordinator(mActivity, TOP_CONTENT_OFFSET_PX, mNativeDelegate);
+                new ContextMenuCoordinator(
+                        mActivity,
+                        TOP_CONTENT_OFFSET_PX,
+                        mNativeDelegate,
+                        /* isCustomItemPresent= */ false);
         Profile.setProfileFromWebContentsForTesting(mProfile);
         ContextMenuHeaderCoordinator.setDisableForTesting(true);
         ContextMenuDialog.setForceEmptyForTesting(true);
@@ -117,7 +123,6 @@ public class ContextMenuCoordinatorTest {
     }
 
     @Test
-    @DisabledTest(message = "crbug.com/1444964")
     @EnableFeatures({ContentFeatures.TOUCH_DRAG_AND_CONTEXT_MENU})
     @Config(qualifiers = "mdpi")
     @CommandLineFlags.Add(ContextMenuSwitches.FORCE_CONTEXT_MENU_POPUP)
@@ -208,7 +213,6 @@ public class ContextMenuCoordinatorTest {
     }
 
     @Test
-    @DisabledTest(message = "crbug.com/1444964")
     @DisableFeatures(ContentFeatures.TOUCH_DRAG_AND_CONTEXT_MENU)
     @Config(qualifiers = "mdpi")
     public void testDisplayMenu() {
@@ -238,7 +242,7 @@ public class ContextMenuCoordinatorTest {
     }
 
     @Test
-    @DisabledTest(message = "crbug.com/1444964")
+    @DisabledTest(message = "crbug.com/40912149")
     @EnableFeatures({ContentFeatures.TOUCH_DRAG_AND_CONTEXT_MENU})
     @Config(qualifiers = "mdpi")
     @CommandLineFlags.Add(ContextMenuSwitches.FORCE_CONTEXT_MENU_POPUP)
@@ -289,7 +293,7 @@ public class ContextMenuCoordinatorTest {
     // See: crbug.com/450954710
     @Test
     @EnableFeatures({ContentFeatures.TOUCH_DRAG_AND_CONTEXT_MENU})
-    @Config(sdk = 29, qualifiers = "mdpi")
+    @Config(sdk = BaseRobolectricTestRunner.MIN_SDK, qualifiers = "mdpi")
     @CommandLineFlags.Add(ContextMenuSwitches.FORCE_CONTEXT_MENU_POPUP)
     public void testFocusAfterSubmenuNavigation() {
         final int triggeringTouchXDp = 100;
@@ -309,7 +313,7 @@ public class ContextMenuCoordinatorTest {
                         new PropertyModel.Builder(ListMenuSubmenuItemProperties.ALL_KEYS)
                                 .with(TITLE, PARENT_LABEL)
                                 .with(ENABLED, true)
-                                .with(SUBMENU_ITEMS, submenu)
+                                .with(SUBMENU_PROVIDER, () -> submenu)
                                 .build());
         ModelList modelList = new ModelList();
         modelList.add(submenuParent);
@@ -336,12 +340,13 @@ public class ContextMenuCoordinatorTest {
     }
 
     private ContextMenuDialog createContextMenuDialogForTest(boolean isPopup) {
-        View contentView = Mockito.mock(View.class);
-        View rootView = Mockito.mock(View.class);
-        View webContentView = Mockito.mock(View.class);
+        View contentView = new View(mActivity);
+        View rootView = new View(mActivity);
+        View webContentView = new View(mActivity);
 
         return ContextMenuCoordinator.createContextMenuDialog(
                 mActivity,
+                mWindowAndroid,
                 rootView,
                 contentView,
                 isPopup,
@@ -349,12 +354,11 @@ public class ContextMenuCoordinatorTest {
                 ContextMenuUtils.isPopupSupported(mActivity),
                 0,
                 0,
-                0,
-                0,
-                webContentView,
                 null,
+                webContentView,
                 new Rect(0, 0, 0, 0),
-                null);
+                /* onDismissCallback= */ null,
+                /* flyoutExtraPaddingY= */ 0);
     }
 
     private ContextMenuDialog displayContextMenuDialogAtLocation(
@@ -378,25 +382,22 @@ public class ContextMenuCoordinatorTest {
                         0,
                         false,
                         /* openedFromInterestFor= */ false,
-                        /* interestForNodeID= */ 0,
                         /* additionalNavigationParams= */ null);
 
-        final WindowAndroid windowAndroid = Mockito.mock(WindowAndroid.class);
         final Window window = Mockito.mock(Window.class);
 
-        doReturn(new WeakReference<>(mActivity)).when(windowAndroid).getActivity();
-        doReturn(window).when(windowAndroid).getWindow();
+        doReturn(new WeakReference<>(mActivity)).when(mWindowAndroid).getActivity();
+        doReturn(window).when(mWindowAndroid).getWindow();
         final WindowManager.LayoutParams attrs = new WindowManager.LayoutParams();
         doReturn(attrs).when(window).getAttributes();
-        final View mockDecorView = Mockito.mock(View.class);
-        doReturn(mockDecorView).when(window).getDecorView();
+        final View decorView = new View(mActivity);
+        doReturn(decorView).when(window).getDecorView();
 
-        final ViewGroup mockContainerView = Mockito.mock(ViewGroup.class);
-        final ViewAndroidDelegate viewAndroidDelegate =
-                new TestViewAndroidDelegate(mockContainerView);
+        final ViewGroup containerView = new FrameLayout(mActivity);
+        final ViewAndroidDelegate viewAndroidDelegate = new TestViewAndroidDelegate(containerView);
         doReturn(viewAndroidDelegate).when(mWebContentsMock).getViewAndroidDelegate();
 
-        mCoordinator.displayMenu(windowAndroid, mWebContentsMock, params, items, null, null, null);
+        mCoordinator.displayMenu(mWindowAndroid, mWebContentsMock, params, items, null, null, null);
 
         FlyoutController<ContextMenuDialog> controller =
                 mCoordinator.getHierarchicalMenuControllerForTest().getFlyoutController();

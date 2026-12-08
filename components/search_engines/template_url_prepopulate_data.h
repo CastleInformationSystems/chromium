@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "base/containers/span.h"
+#include "base/memory/raw_ptr.h"
 #include "build/build_config.h"
 
 class PrefService;
@@ -53,7 +54,7 @@ int GetDataVersion(PrefService* prefs);
 // regional data and profile-specific data.
 std::vector<std::unique_ptr<TemplateURLData>> GetPrepopulatedEngines(
     PrefService& prefs,
-    const std::vector<const PrepopulatedEngine*>&
+    const std::vector<raw_ptr<const PrepopulatedEngine>>&
         regional_prepopulated_engines);
 
 // Returns the prepopulated search engine with the given `prepopulated_id`
@@ -62,7 +63,8 @@ std::vector<std::unique_ptr<TemplateURLData>> GetPrepopulatedEngines(
 // template URLs.
 std::unique_ptr<TemplateURLData> GetPrepopulatedEngine(
     PrefService& prefs,
-    const std::vector<const PrepopulatedEngine*>& regional_prepopulated_engines,
+    const std::vector<raw_ptr<const PrepopulatedEngine>>&
+        regional_prepopulated_engines,
     int prepopulated_id);
 
 // Returns the prepopulated search engine with the given `prepopulated_id`
@@ -73,8 +75,34 @@ std::unique_ptr<TemplateURLData> GetPrepopulatedEngine(
 // could be associated with multiple country-specific variants.
 std::unique_ptr<TemplateURLData> GetPrepopulatedEngineFromFullList(
     PrefService& prefs,
-    const std::vector<const PrepopulatedEngine*>& regional_prepopulated_engines,
+    const std::vector<raw_ptr<const PrepopulatedEngine>>&
+        regional_prepopulated_engines,
+    const std::vector<raw_ptr<const PrepopulatedEngine>>& regional_variants,
     int prepopulated_id);
+
+// Returns the prepopulated search engine with the given `keyword`
+// from the full list of known prepopulated search engines, or `nullptr` if
+// it's not known there.
+// The region-specific list is used to ensure we prioritise returning a search
+// engine relevant for the given country, for cases where the `keyword`
+// could be associated with multiple country-specific variants.
+std::unique_ptr<TemplateURLData> GetPrepopulatedEngineFromFullList(
+    PrefService& prefs,
+    const std::vector<raw_ptr<const PrepopulatedEngine>>&
+        regional_prepopulated_engines,
+    const std::vector<raw_ptr<const PrepopulatedEngine>>& regional_variants,
+    std::u16string_view keyword);
+
+// Returns the engines from `regional_prepopulated_engines`, followed by the
+// other prepopulated engines that at least one regional list references (see
+// `regional_capabilities::GetPrepopulatedEnginesInRegionalLists()`),
+// deduplicated by ID. When several definitions share an ID, the one from
+// `regional_prepopulated_engines` is preferred, matching
+// `GetPrepopulatedEngineFromFullList()`.
+// Returns an empty list while search provider overrides are honored.
+std::vector<raw_ptr<const PrepopulatedEngine>> GetAllPrepopulatedEngines(
+    const std::vector<raw_ptr<const PrepopulatedEngine>>&
+        regional_prepopulated_engines);
 
 // Returns the prepopulated search engine with the given `prepopulated_id`
 // from the full list of known prepopulated search engines, or `nullptr` if
@@ -86,8 +114,9 @@ std::unique_ptr<TemplateURLData> GetPrepopulatedEngineFromFullList(
 // potential presence of search providers overrides. Use with caution.
 const PrepopulatedEngine* GetPrepopulatedEngineFromBuiltInData(
     int prepopulated_id,
-    const std::vector<const PrepopulatedEngine*>&
-        regional_prepopulated_engines);
+    const std::vector<raw_ptr<const PrepopulatedEngine>>&
+        regional_prepopulated_engines,
+    const std::vector<raw_ptr<const PrepopulatedEngine>>& regional_variants);
 
 // Returns the prepopulated search engine with the given `keyword`
 // from the full list of known prepopulated search engines, or `nullptr` if
@@ -96,8 +125,9 @@ const PrepopulatedEngine* GetPrepopulatedEngineFromBuiltInData(
 // associated with a single search engine.
 const PrepopulatedEngine* GetPrepopulatedEngineFromBuiltInData(
     std::u16string_view keyword,
-    const std::vector<const PrepopulatedEngine*>&
-        regional_prepopulated_engines);
+    const std::vector<raw_ptr<const PrepopulatedEngine>>&
+        regional_prepopulated_engines,
+    const std::vector<raw_ptr<const PrepopulatedEngine>>& regional_variants);
 
 #if BUILDFLAG(IS_ANDROID)
 // Returns the prepopulated URLs associated with `country_code`.
@@ -122,7 +152,7 @@ void ClearPrepopulatedEnginesInPrefs(PrefService* prefs);
 // engines available.
 std::unique_ptr<TemplateURLData> GetPrepopulatedFallbackSearch(
     PrefService& prefs,
-    const std::vector<const PrepopulatedEngine*>&
+    const std::vector<raw_ptr<const PrepopulatedEngine>>&
         regional_prepopulated_engines);
 
 }  // namespace TemplateURLPrepopulateData

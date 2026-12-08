@@ -23,6 +23,15 @@
 namespace blink::focusgroup {
 
 namespace {
+
+// "nowrap" is a valid modifier token but has no corresponding flag bits (it
+// suppresses wrapping rather than enabling it), so it is not in kModifierMap
+// and needs its own constant.
+constexpr const char kNowrapToken[] = "nowrap";
+
+// "noitemcontrols" suppresses itemcontrols instead of setting a flag.
+constexpr const char kNoItemControlsToken[] = "noitemcontrols";
+
 struct FlagMapping {
   const char* token;
   FocusgroupFlags flag;
@@ -43,15 +52,18 @@ constexpr BehaviorMapping kBehaviorMap[] = {
     {"tablist", FocusgroupBehavior::kTablist, ax::mojom::blink::Role::kTabList,
      FocusgroupFlags::kInline | FocusgroupFlags::kWrapInline},
     {"radiogroup", FocusgroupBehavior::kRadiogroup,
-     ax::mojom::blink::Role::kRadioGroup, FocusgroupFlags::kNone},
+     ax::mojom::blink::Role::kRadioGroup,
+     FocusgroupFlags::kWrapInline | FocusgroupFlags::kWrapBlock},
     {"listbox", FocusgroupBehavior::kListbox, ax::mojom::blink::Role::kListBox,
-     FocusgroupFlags::kNone},
+     FocusgroupFlags::kBlock},
     {"menu", FocusgroupBehavior::kMenu, ax::mojom::blink::Role::kMenu,
      FocusgroupFlags::kBlock | FocusgroupFlags::kWrapBlock},
     {"menubar", FocusgroupBehavior::kMenubar, ax::mojom::blink::Role::kMenuBar,
      FocusgroupFlags::kInline | FocusgroupFlags::kWrapInline},
+    {"feed", FocusgroupBehavior::kFeed, ax::mojom::blink::Role::kFeed,
+     FocusgroupFlags::kBlock | FocusgroupFlags::kItemControls},
     {"grid", FocusgroupBehavior::kGrid, ax::mojom::blink::Role::kGrid,
-     FocusgroupFlags::kNone},
+     FocusgroupFlags::kItemControls},
     {"none", FocusgroupBehavior::kOptOut, ax::mojom::blink::Role::kUnknown,
      FocusgroupFlags::kNone},
 };
@@ -62,12 +74,14 @@ constexpr FlagMapping kModifierMap[] = {
     {"inline", FocusgroupFlags::kInline},
     {"block", FocusgroupFlags::kBlock},
     {"wrap", FocusgroupFlags::kWrapInline | FocusgroupFlags::kWrapBlock},
-    {"row-wrap", FocusgroupFlags::kWrapInline},
-    {"col-wrap", FocusgroupFlags::kWrapBlock},
+    {"rowwrap", FocusgroupFlags::kWrapInline},
+    {"colwrap", FocusgroupFlags::kWrapBlock},
     {"flow", FocusgroupFlags::kRowFlow | FocusgroupFlags::kColFlow},
-    {"row-flow", FocusgroupFlags::kRowFlow},
-    {"col-flow", FocusgroupFlags::kColFlow},
+    {"rowflow", FocusgroupFlags::kRowFlow},
+    {"colflow", FocusgroupFlags::kColFlow},
     {"nomemory", FocusgroupFlags::kNoMemory},
+    {"itemcontrols", FocusgroupFlags::kItemControls},
+    {"manual", FocusgroupFlags::kManual},
 };
 
 // Returns true if a flag contains a modifier only meaningful for grid
@@ -81,19 +95,27 @@ inline bool IsGridOnlyFlag(FocusgroupFlags flag) {
   bool wrap_inline = flag & FocusgroupFlags::kWrapInline;
   bool wrap_block = flag & FocusgroupFlags::kWrapBlock;
   bool exactly_one_wrap = wrap_inline != wrap_block;
-  return any_flow || exactly_one_wrap;
+  return any_flow || exactly_one_wrap || flag & FocusgroupFlags::kManual;
 }
 
 // Returns a string representation of all valid behavior tokens.
 String ValidBehaviorTokenListString(ExecutionContext* context) {
-  const bool is_grid_enabled =
-      RuntimeEnabledFeatures::FocusgroupGridEnabled(context);
+  const bool is_v2_enabled =
+      RuntimeEnabledFeatures::FocusgroupV2Enabled(context);
 
   std::string assembled;
   for (const auto& behavior_mapping : kBehaviorMap) {
     // Filter out grid token when grid is disabled.
-    if (!is_grid_enabled &&
+    if (!is_v2_enabled &&
         behavior_mapping.behavior == FocusgroupBehavior::kGrid) {
+      continue;
+    }
+    if (!is_v2_enabled &&
+        behavior_mapping.behavior == FocusgroupBehavior::kFeed) {
+      continue;
+    }
+    // Filter out the opt-out token: "none".
+    if (behavior_mapping.behavior == FocusgroupBehavior::kOptOut) {
       continue;
     }
     if (!assembled.empty()) {
@@ -102,17 +124,20 @@ String ValidBehaviorTokenListString(ExecutionContext* context) {
     DCHECK_NE(behavior_mapping.token, String());
     assembled.append(behavior_mapping.token);
   }
-  return String(assembled.c_str());
+  return String(assembled);
 }
 
 String ValidTokenListString(ExecutionContext* context) {
-  const bool is_grid_enabled =
-      RuntimeEnabledFeatures::FocusgroupGridEnabled(context);
+  const bool is_v2_enabled =
+      RuntimeEnabledFeatures::FocusgroupV2Enabled(context);
 
   std::string assembled;
   for (const auto& mapping : kModifierMap) {
     // Filter out grid-only tokens when grid is disabled.
-    if (!is_grid_enabled && IsGridOnlyFlag(mapping.flag)) {
+    if (!is_v2_enabled && IsGridOnlyFlag(mapping.flag)) {
+      continue;
+    }
+    if (!is_v2_enabled && mapping.flag == FocusgroupFlags::kItemControls) {
       continue;
     }
     if (!assembled.empty()) {
@@ -125,8 +150,12 @@ String ValidTokenListString(ExecutionContext* context) {
   if (!assembled.empty()) {
     assembled.append(", ");
   }
-  assembled.append("nowrap");
-  return String(assembled.c_str());
+  assembled.append(kNowrapToken);
+  if (is_v2_enabled) {
+    assembled.append(", ");
+    assembled.append(kNoItemControlsToken);
+  }
+  return String(assembled);
 }
 
 // Returns the corresponding flag for a recognized token, or kNone if invalid.
@@ -172,7 +201,7 @@ FocusgroupData ParseFocusgroup(const Element* element,
   ExecutionContext* context = element->GetExecutionContext();
   DCHECK(RuntimeEnabledFeatures::FocusgroupEnabled(context));
   const bool is_grid_enabled =
-      RuntimeEnabledFeatures::FocusgroupGridEnabled(context);
+      RuntimeEnabledFeatures::FocusgroupV2Enabled(context);
 
   UseCounter::Count(context, WebFeature::kFocusgroup);
 
@@ -186,6 +215,11 @@ FocusgroupData ParseFocusgroup(const Element* element,
   bool has_col_flow = false;
   bool has_no_memory = false;
   bool has_nowrap = false;
+  bool has_itemcontrols = false;
+  bool has_no_itemcontrols = false;
+  bool has_manual = false;
+  const bool is_v2_enabled =
+      RuntimeEnabledFeatures::FocusgroupV2Enabled(context);
 
   // Helpers to avoid repeated enum boilerplate for console messages.
   auto Warn = [&](const String& msg) {
@@ -201,13 +235,12 @@ FocusgroupData ParseFocusgroup(const Element* element,
             mojom::blink::ConsoleMessageLevel::kError, msg));
   };
 
-  SpaceSplitString tokens(input);
+  SpaceSplitString tokens(AtomicString(input.GetString().ToAsciiLower()));
 
   // Build a consolidated error message for missing/invalid first token.
   auto FirstTokenErrorMessage = [&]() {
-    return String(StrCat({"focusgroup requires a behavior token (",
-                          ValidBehaviorTokenListString(context),
-                          ") or 'none' as the first value."}));
+    return String(StrCat({"focusgroup requires a recognized behavior token (",
+                          ValidBehaviorTokenListString(context), ")."}));
   };
 
   // Two step process - first parse all flags, then validate the combination for
@@ -220,47 +253,77 @@ FocusgroupData ParseFocusgroup(const Element* element,
     return {};
   }
 
-  // Validate and consume the first token before iterating the rest.
-  AtomicString first_token = tokens[0].LowerASCII();
-  // First token is the single allowed behavior.
+  // Check for "none" anywhere in the token list. If present, the
+  // element opts out regardless of other tokens. This matches the spec
+  // algorithm: "If input contains 'none', then the element opts out."
+  for (unsigned i = 0; i < tokens.size(); i++) {
+    if (FocusgroupBehaviorFromString(tokens[i]) ==
+        FocusgroupBehavior::kOptOut) {
+      return {FocusgroupBehavior::kOptOut, FocusgroupFlags::kNone};
+    }
+  }
+
+  // Find the first recognized behavior token anywhere in the token list.
   FocusgroupData data;
-  data.behavior = FocusgroupBehaviorFromString(first_token);
+  unsigned behavior_index = tokens.size();  // Sentinel: no behavior found.
+  for (unsigned i = 0; i < tokens.size(); i++) {
+    FocusgroupBehavior behavior = FocusgroupBehaviorFromString(tokens[i]);
+    DCHECK_NE(behavior, FocusgroupBehavior::kOptOut);
+    if (behavior == FocusgroupBehavior::kFeed && !is_v2_enabled) {
+      continue;
+    }
+    if (behavior != FocusgroupBehavior::kNoBehavior) {
+      data.behavior = behavior;
+      behavior_index = i;
+      break;
+    }
+  }
 
   if (data.behavior == FocusgroupBehavior::kNoBehavior) {
-    // Unrecognized first token, emit error and return.
-    Error(StrCat({FirstTokenErrorMessage(), " Found: '", first_token, "'."}));
+    Error(FirstTokenErrorMessage());
     return {};
   }
 
   if (data.behavior == FocusgroupBehavior::kGrid && !is_grid_enabled) {
-    Error(
-        "Focusgroup behavior 'grid' is not supported because the "
-        "FocusgroupGrid feature is disabled.");
+    Error("Focusgroup behavior 'grid' requires Focusgroup V2.");
     return {};
   }
 
-  if (data.behavior == FocusgroupBehavior::kOptOut) {
-    if (tokens.size() > 1) {
-      Warn(
-          "focusgroup attribute value 'none' disables focusgroup behavior; all "
-          "other tokens are ignored.");
-    }
-    return {FocusgroupBehavior::kOptOut, FocusgroupFlags::kNone};
-  }
-
   StringBuilder invalid_tokens;
-  // Start at the second token.
-  for (unsigned i = 1; i < tokens.size(); i++) {
-    AtomicString lowercase_token = tokens[i].LowerASCII();
+  // Iterate all tokens, skipping the behavior token.
+  for (unsigned i = 0; i < tokens.size(); i++) {
+    if (i == behavior_index) {
+      continue;
+    }
+    const AtomicString& lowercase_token = tokens[i];
 
     // Handle nowrap specially (not in kModifierMap since it has no flag bits).
-    if (lowercase_token == "nowrap") {
+    if (lowercase_token == kNowrapToken) {
       has_nowrap = true;
       continue;
     }
+    if (lowercase_token == kNoItemControlsToken && is_v2_enabled) {
+      has_no_itemcontrols = true;
+      continue;
+    }
 
-    // The first token is always a behavior, subsequent tokens are modifiers.
+    // Skip additional behavior tokens (the first recognized one is used). Treat
+    // them as unrecognized for warning purposes.
+    FocusgroupBehavior extra_behavior =
+        FocusgroupBehaviorFromString(lowercase_token);
+    if (extra_behavior != FocusgroupBehavior::kNoBehavior) {
+      if (!invalid_tokens.empty()) {
+        invalid_tokens.Append(", ");
+      }
+      invalid_tokens.Append(tokens[i]);
+      continue;
+    }
+
+    // Try to match as a modifier token.
     FocusgroupFlags flag = FocusgroupFlagFromString(lowercase_token);
+    if (flag == FocusgroupFlags::kItemControls && !is_v2_enabled) {
+      flag = FocusgroupFlags::kNone;
+    }
     // If this is a grid-only modifier flag and the grid feature is disabled,
     // warn and ignore it (do not classify as invalid for easier to understand
     // warnings).
@@ -282,6 +345,10 @@ FocusgroupData ParseFocusgroup(const Element* element,
     // Handle other tokens.
     if (flag & FocusgroupFlags::kNoMemory) {
       has_no_memory = true;
+    } else if (flag & FocusgroupFlags::kItemControls) {
+      has_itemcontrols = true;
+    } else if (flag & FocusgroupFlags::kManual) {
+      has_manual = true;
     } else if (flag & FocusgroupFlags::kInline) {
       has_inline = true;
     } else if (flag & FocusgroupFlags::kBlock) {
@@ -333,8 +400,26 @@ FocusgroupData ParseFocusgroup(const Element* element,
   }
   DCHECK(current_behavior);
 
+  if (has_itemcontrols && has_no_itemcontrols) {
+    Error(
+        "Specifying both 'itemcontrols' and 'noitemcontrols' is an author "
+        "error; noitemcontrols takes precedence.");
+  }
+
+  const bool behavior_defaults_to_itemcontrols =
+      current_behavior->default_flags & FocusgroupFlags::kItemControls;
+  if (has_no_itemcontrols) {
+    if (!has_itemcontrols && !behavior_defaults_to_itemcontrols) {
+      Warn(
+          "Focusgroup attribute value 'noitemcontrols' has no effect because "
+          "itemcontrols is not enabled.");
+    }
+  } else if (has_itemcontrols || behavior_defaults_to_itemcontrols) {
+    data.flags |= FocusgroupFlags::kItemControls;
+  }
+
   // Validate wrap + nowrap conflict.
-  if (has_wrap && has_nowrap) {
+  if (data.behavior != FocusgroupBehavior::kGrid && has_wrap && has_nowrap) {
     Error(
         "Specifying both 'wrap' and 'nowrap' is an author error; both are "
         "ignored.");
@@ -346,96 +431,60 @@ FocusgroupData ParseFocusgroup(const Element* element,
 
   // Grid focusgroup specific validation and flag setting.
   if (data.behavior == FocusgroupBehavior::kGrid) {
-    // Set the wrap/flow flags, if specified.
-    if (has_wrap) {
-      data.flags |= FocusgroupFlags::kWrapInline | FocusgroupFlags::kWrapBlock;
-      if (has_row_wrap) {
-        Warn(
-            "Focusgroup attribute value 'row-wrap' present, but can be "
-            "omitted because focusgroup already wraps in both axes.");
-      }
-      if (has_col_wrap) {
-        Warn(
-            "Focusgroup attribute value 'col-wrap' present, but can be "
-            "omitted because focusgroup already wraps in both axes.");
-      }
-    } else {
-      if (has_row_wrap)
-        data.flags |= FocusgroupFlags::kWrapInline;
-      if (has_col_wrap)
-        data.flags |= FocusgroupFlags::kWrapBlock;
-
-      if (has_row_wrap && has_col_wrap) {
-        Warn(
-            "Focusgroup attribute values 'row-wrap col-wrap' should be "
-            "replaced by 'wrap'.");
-      }
+    if (has_manual) {
+      data.flags |= FocusgroupFlags::kManual;
     }
 
-    if (has_flow) {
-      if (data.flags & FocusgroupFlags::kWrapInline ||
-          data.flags & FocusgroupFlags::kWrapBlock) {
-        Error(
-            "Focusgroup attribute value 'flow' present, but focusgroup already "
-            "set to wrap in at least one axis.");
-        return {};
-      } else {
-        data.flags |= FocusgroupFlags::kRowFlow | FocusgroupFlags::kColFlow;
-        if (has_row_flow) {
-          Warn(
-              "Focusgroup attribute value 'row-flow' present, but can be "
-              "omitted because focusgroup already flows in both axes.");
-        }
-        if (has_col_flow) {
-          Warn(
-              "Focusgroup attribute value 'col-flow' present, but can be "
-              "omitted because focusgroup already flows in both axes.");
-        }
-      }
-    } else {
-      if (has_row_flow) {
-        if (data.flags & FocusgroupFlags::kWrapInline) {
-          Error(
-              "Focusgroup attribute value 'row-flow' present, but "
-              "focusgroup already wraps in the row axis.");
-          return {};
-        } else {
-          data.flags |= FocusgroupFlags::kRowFlow;
-        }
-      }
-      if (has_col_flow) {
-        if (data.flags & FocusgroupFlags::kWrapBlock) {
-          Error(
-              "Focusgroup attribute value 'col-flow' present, but "
-              "focusgroup already wraps in the column axis.");
-          return {};
-        } else {
-          data.flags |= FocusgroupFlags::kColFlow;
-        }
-      }
-      if (data.flags & FocusgroupFlags::kRowFlow &&
-          data.flags & FocusgroupFlags::kColFlow) {
-        Warn(
-            "Focusgroup attribute values 'row-flow col-flow' should be "
-            "replaced by 'flow'.");
-      }
+    bool row_wrap = has_wrap || has_row_wrap;
+    bool col_wrap = has_wrap || has_col_wrap;
+    bool row_flow = has_flow || has_row_flow;
+    bool col_flow = has_flow || has_col_flow;
+
+    if (has_nowrap && (row_wrap || col_wrap || row_flow || col_flow)) {
+      Error(
+          "Specifying 'nowrap' with grid wrap or flow modifiers is an author "
+          "error; both axes use hard edges (non-wrapping).");
+      row_wrap = false;
+      col_wrap = false;
+      row_flow = false;
+      col_flow = false;
+    }
+    if (row_wrap && row_flow) {
+      Error(
+          "Specifying both row wrap and row flow is an author error; the row "
+          "axis uses hard edges (non-wrapping).");
+      row_wrap = false;
+      row_flow = false;
+    }
+    if (col_wrap && col_flow) {
+      Error(
+          "Specifying both column wrap and column flow is an author error; the "
+          "column axis uses hard edges (non-wrapping).");
+      col_wrap = false;
+      col_flow = false;
+    }
+
+    if (row_wrap) {
+      data.flags |= FocusgroupFlags::kWrapInline;
+    } else if (row_flow) {
+      data.flags |= FocusgroupFlags::kRowFlow;
+    }
+    if (col_wrap) {
+      data.flags |= FocusgroupFlags::kWrapBlock;
+    } else if (col_flow) {
+      data.flags |= FocusgroupFlags::kColFlow;
     }
 
     // These values are reserved for linear focusgroups.
     if (has_inline) {
       Warn(
           "Focusgroup attribute value 'inline' is not valid for grid "
-          "focusgroups; use row-wrap/col-wrap or flow modifiers instead.");
+          "focusgroups; use rowwrap/colwrap or flow modifiers instead.");
     }
     if (has_block) {
       Warn(
           "Focusgroup attribute value 'block' is not valid for grid "
-          "focusgroups; use row-wrap/col-wrap or flow modifiers instead.");
-    }
-    if (has_nowrap) {
-      Warn(
-          "Focusgroup attribute value 'nowrap' is not valid for grid "
-          "focusgroups; use row-wrap/col-wrap modifiers instead.");
+          "focusgroups; use rowwrap/colwrap or flow modifiers instead.");
     }
     return data;
   }
@@ -443,12 +492,12 @@ FocusgroupData ParseFocusgroup(const Element* element,
   // Linear focusgroup specific validation and flag setting.
   if (has_row_wrap) {
     Warn(
-        "Focusgroup attribute value 'row-wrap' is only valid for grid "
+        "Focusgroup attribute value 'rowwrap' is only valid for grid "
         "focusgroups; use 'wrap' for linear focusgroups instead.");
   }
   if (has_col_wrap) {
     Warn(
-        "Focusgroup attribute value 'col-wrap' is only valid for grid "
+        "Focusgroup attribute value 'colwrap' is only valid for grid "
         "focusgroups; use 'wrap' for linear focusgroups instead.");
   }
   if (has_flow) {
@@ -458,12 +507,17 @@ FocusgroupData ParseFocusgroup(const Element* element,
   }
   if (has_row_flow) {
     Warn(
-        "Focusgroup attribute value 'row-flow' is only valid for grid "
+        "Focusgroup attribute value 'rowflow' is only valid for grid "
         "focusgroups.");
   }
   if (has_col_flow) {
     Warn(
-        "Focusgroup attribute value 'col-flow' is only valid for grid "
+        "Focusgroup attribute value 'colflow' is only valid for grid "
+        "focusgroups.");
+  }
+  if (has_manual) {
+    Warn(
+        "Focusgroup attribute value 'manual' is only valid for grid "
         "focusgroups.");
   }
   // Redundancy check: specifying both 'inline' and 'block' is only redundant
@@ -594,6 +648,8 @@ ax::mojom::blink::Role FocusgroupItemMinimumAriaRole(
     case FocusgroupBehavior::kMenu:
     case FocusgroupBehavior::kMenubar:
       return ax::mojom::blink::Role::kMenuItem;
+    case FocusgroupBehavior::kFeed:
+      return ax::mojom::blink::Role::kArticle;
     case FocusgroupBehavior::kToolbar:
     case FocusgroupBehavior::kGrid:
     case FocusgroupBehavior::kNoBehavior:
@@ -603,6 +659,46 @@ ax::mojom::blink::Role FocusgroupItemMinimumAriaRole(
   NOTREACHED()
       << "Unhandled FocusgroupBehavior in FocusgroupItemMinimumAriaRole: "
       << static_cast<int>(data.behavior);
+}
+
+bool IsValidFocusgroupToken(const AtomicString& token) {
+  const bool is_v2_enabled = RuntimeEnabledFeatures::FocusgroupV2Enabled();
+
+  // Check behavior tokens.
+  for (const auto& mapping : kBehaviorMap) {
+    if (token == mapping.token) {
+      if (mapping.behavior == FocusgroupBehavior::kGrid) {
+        return is_v2_enabled;
+      }
+      if (mapping.behavior == FocusgroupBehavior::kFeed) {
+        return is_v2_enabled;
+      }
+      return true;
+    }
+  }
+
+  // Check modifier tokens.
+  for (const auto& mapping : kModifierMap) {
+    if (token == mapping.token) {
+      if (IsGridOnlyFlag(mapping.flag)) {
+        return is_v2_enabled;
+      }
+      if (mapping.flag == FocusgroupFlags::kItemControls) {
+        return is_v2_enabled;
+      }
+      return true;
+    }
+  }
+
+  // "nowrap" is valid but has no flag bits (not in kModifierMap).
+  if (token == kNowrapToken) {
+    return true;
+  }
+  if (token == kNoItemControlsToken) {
+    return is_v2_enabled;
+  }
+
+  return false;
 }
 
 }  // namespace blink::focusgroup

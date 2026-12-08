@@ -385,11 +385,11 @@ AudioDeviceListenerMac::CreatePropertyListener(
 }
 
 std::vector<AudioObjectID> AudioDeviceListenerMac::GetAllAudioDeviceIDs() {
-  return CoreAudioUtilMac().GetAllAudioDeviceIDs();
+  return CoreAudioUtilMac().GetAllAudioDeviceIDs().value_or({});
 }
 
 bool AudioDeviceListenerMac::IsOutputDevice(AudioObjectID id) {
-  return CoreAudioUtilMac().IsOutputDevice(id);
+  return CoreAudioUtilMac().IsOutputDevice(id).value_or(false);
 }
 
 std::optional<uint32_t> AudioDeviceListenerMac::GetDeviceSource(

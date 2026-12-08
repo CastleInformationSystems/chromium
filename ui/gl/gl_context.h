@@ -77,6 +77,8 @@ enum class AngleContextVirtualizationGroup {
   kGLImageProcessor = 2,
   kWebViewRenderThread = 3,
   kAndroidVideoEncoder = 4,
+  kGraphiteDawnSharedContext = 5,
+  kMax = kGraphiteDawnSharedContext,
 };
 
 struct GL_EXPORT GLContextAttribs {
@@ -120,6 +122,11 @@ struct GL_EXPORT GLContextAttribs {
   // renderer is compromised and the attacker is creating a non-WebGL context.
   bool hardened_context = false;
 
+  // Create a context with all extensions enabled by default. If false,
+  // extensions must be enabled explicitly with glRequestExtensionANGLE after
+  // context creation.
+  bool enable_all_extensions = true;
+
   AngleContextVirtualizationGroup angle_context_virtualization_group_number =
       AngleContextVirtualizationGroup::kDefault;
 
@@ -148,11 +155,6 @@ class GL_EXPORT GLContext : public base::RefCounted<GLContext> {
   GLContext& operator=(const GLContext&) = delete;
 
   static int32_t TotalGLContexts();
-
-  static bool SwitchableGPUsSupported();
-  // This should be called at most once at GPU process startup time.
-  // By default, GPU switching is not supported unless this is called.
-  static void SetSwitchableGPUsSupported();
 
   // Initializes the GL context to be compatible with the given surface. The GL
   // context can be made with other surface's of the same type. The compatible
@@ -343,8 +345,6 @@ class GL_EXPORT GLContext : public base::RefCounted<GLContext> {
   void MarkContextLost();
 
   static std::atomic<int32_t> total_gl_contexts_;
-
-  static bool switchable_gpus_supported_;
 
   std::string disabled_gl_extensions_;
 

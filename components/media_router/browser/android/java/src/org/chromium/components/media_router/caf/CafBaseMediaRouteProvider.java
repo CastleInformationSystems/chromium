@@ -58,12 +58,12 @@ public abstract class CafBaseMediaRouteProvider
 
     /**
      * @return A MediaSource object constructed from |sourceId|, or null if the derived class does
-     * not support the source.
+     *     not support the source.
      */
     protected abstract @Nullable MediaSource getSourceFromId(String sourceId);
 
     /** Forward the sinks back to the native counterpart. */
-    private final void onSinksReceivedInternal(String sourceId, List<MediaSink> sinks) {
+    private void onSinksReceivedInternal(String sourceId, List<MediaSink> sinks) {
         Log.d(TAG, "Reporting %d sinks for source: %s", sinks.size(), sourceId);
         mManager.onSinksReceived(sourceId, this, sinks);
     }
@@ -84,8 +84,8 @@ public abstract class CafBaseMediaRouteProvider
     }
 
     @Override
-    public final void startObservingMediaSinks(String sourceId) {
-        Log.d(TAG, "startObservingMediaSinks: " + sourceId);
+    public final void startObservingMediaSinks(String sourceId, String origin) {
+        Log.d(TAG, "startObservingMediaSinks: %s", sourceId);
 
         MediaSource source = getSourceFromId(sourceId);
         if (source == null) {
@@ -98,7 +98,7 @@ public abstract class CafBaseMediaRouteProvider
         String applicationId = source.getApplicationId();
         DiscoveryCallback callback = mDiscoveryCallbacks.get(applicationId);
 
-        updateSessionMediaSourceIfNeeded(callback, source);
+        updateSessionMediaSourceIfNeeded(callback, source, origin);
 
         // No-op, if already monitoring the application for this source.
         if (callback != null) {
@@ -124,39 +124,57 @@ public abstract class CafBaseMediaRouteProvider
         assumeNonNull(MediaRouterClient.getInstance())
                 .addDeferredTask(
                         () -> {
-                            DiscoveryCallback discovery_callback =
+                            DiscoveryCallback discoveryCallback =
                                     mDiscoveryCallbacks.get(applicationId);
-                            if (discovery_callback == null) return;
+                            if (discoveryCallback == null) {
+                                return;
+                            }
 
                             // Query Android media router for sinks that have been discovered and
                             // send sink updates to the browser.
                             List<MediaSink> knownSinks =
                                     getKnownSinksFromAndroidMediaRouter(routeSelector);
-                            discovery_callback.setAndUpdateSinks(knownSinks);
+                            discoveryCallback.setAndUpdateSinks(knownSinks);
                             mAndroidMediaRouter.addCallback(
                                     routeSelector,
-                                    discovery_callback,
+                                    discoveryCallback,
                                     MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY);
                         });
     }
 
     @Override
     public final void stopObservingMediaSinks(String sourceId) {
-        Log.d(TAG, "stopObservingMediaSinks: " + sourceId);
+        Log.d(TAG, "stopObservingMediaSinks: %s", sourceId);
 
         MediaSource source = getSourceFromId(sourceId);
-        if (source == null) return;
+        if (source == null) {
+            return;
+        }
 
         // No-op, if not monitoring the application for this source.
         String applicationId = source.getApplicationId();
         DiscoveryCallback callback = mDiscoveryCallbacks.get(applicationId);
-        if (callback == null) return;
+        if (callback == null) {
+            return;
+        }
 
         callback.removeSourceUrn(sourceId);
 
         if (callback.isEmpty()) {
             mAndroidMediaRouter.removeCallback(callback);
             mDiscoveryCallbacks.remove(applicationId);
+        }
+    }
+
+    @Override
+    public void onLocalNetworkPermissionGranted() {
+        for (DiscoveryCallback callback : mDiscoveryCallbacks.values()) {
+            MediaRouteSelector routeSelector = callback.getRouteSelector();
+            mAndroidMediaRouter.removeCallback(callback);
+            List<MediaSink> knownSinks = getKnownSinksFromAndroidMediaRouter(routeSelector);
+            callback.setAndUpdateSinks(knownSinks);
+            mAndroidMediaRouter.addCallback(
+                    routeSelector, callback, MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY);
         }
     }
 
@@ -225,7 +243,9 @@ public abstract class CafBaseMediaRouteProvider
     @Override
     public void closeRoute(String routeId) {
         MediaRoute route = mRoutes.get(routeId);
-        if (route == null) return;
+        if (route == null) {
+            return;
+        }
 
         if (!hasSession()) {
             removeRoute(routeId, /* error= */ null);
@@ -293,7 +313,7 @@ public abstract class CafBaseMediaRouteProvider
 
     @Override
     public final void onSessionEnded(CastSession session, int error) {
-        Log.d(TAG, "Session ended with error code " + error);
+        Log.d(TAG, "Session ended with error code %d", error);
         handleSessionEnd();
     }
 
@@ -346,7 +366,9 @@ public abstract class CafBaseMediaRouteProvider
     }
 
     private void cancelPendingRequest(String error) {
-        if (mPendingCreateRouteRequestInfo == null) return;
+        if (mPendingCreateRouteRequestInfo == null) {
+            return;
+        }
 
         mManager.onCreateRouteRequestError(error, mPendingCreateRouteRequestInfo.nativeRequestId);
         mPendingCreateRouteRequestInfo = null;
@@ -425,7 +447,7 @@ public abstract class CafBaseMediaRouteProvider
      * Removes a route for bookkeeping. This method can only be called from {@link #removeRoute()},
      * {@link #removeAllRoutes()} and {@link #terminateAllRoutes()}.
      *
-     * Sub-classes can extend this method for additional cleanup.
+     * <p>Sub-classes can extend this method for additional cleanup.
      */
     protected void removeRouteFromRecord(String routeId) {
         mRoutes.remove(routeId);
@@ -441,5 +463,5 @@ public abstract class CafBaseMediaRouteProvider
     }
 
     protected void updateSessionMediaSourceIfNeeded(
-            @Nullable DiscoveryCallback callback, MediaSource source) {}
+            @Nullable DiscoveryCallback callback, MediaSource source, String origin) {}
 }

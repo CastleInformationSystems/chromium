@@ -31,7 +31,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_test_util.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/test/base/in_process_browser_test.h"
@@ -41,11 +41,13 @@
 #include "components/on_device_translation/component_manager.h"
 #include "components/on_device_translation/constants.h"
 #include "components/on_device_translation/features.h"
+#include "components/on_device_translation/installer.h"
 #include "components/on_device_translation/public/language_pack.h"
 #include "components/on_device_translation/public/pref_names.h"
 #include "components/on_device_translation/service/test/test_util.h"
 #include "components/on_device_translation/service_controller.h"
 #include "components/on_device_translation/service_controller_manager.h"
+#include "components/on_device_translation/test/fake_installer.h"
 #include "components/optimization_guide/core/model_execution/test/fake_component_update_service.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/render_frame_host.h"
@@ -213,6 +215,11 @@ class OnDeviceTranslationBrowserTest : public InProcessBrowserTest {
     base::PathService::Get(chrome::DIR_TEST_DATA, &test_data_dir);
     embedded_https_test_server().ServeFilesFromDirectory(test_data_dir);
     ASSERT_TRUE(embedded_https_test_server().Start());
+
+    // Inject the adapter.
+    on_device_translation::ServiceControllerManagerFactory::GetInstance()
+        ->Get(GetBrowserContext())
+        ->SetInstallerForTesting(&adapter_);
   }
 
  protected:
@@ -220,14 +227,14 @@ class OnDeviceTranslationBrowserTest : public InProcessBrowserTest {
 
   content::BrowserContext* GetBrowserContext() {
     return browser()
-        ->tab_strip_model()
+        ->GetTabStripModel()
         ->GetActiveWebContents()
         ->GetBrowserContext();
   }
 
   const url::Origin GetLastCommittedOrigin() {
     return browser()
-        ->tab_strip_model()
+        ->GetTabStripModel()
         ->GetActiveWebContents()
         ->GetPrimaryMainFrame()
         ->GetLastCommittedOrigin();
@@ -235,7 +242,7 @@ class OnDeviceTranslationBrowserTest : public InProcessBrowserTest {
 
   content::RenderProcessHost* GetRenderProcessHost() {
     return browser()
-        ->tab_strip_model()
+        ->GetTabStripModel()
         ->GetActiveWebContents()
         ->GetPrimaryMainFrame()
         ->GetProcess();
@@ -250,7 +257,7 @@ class OnDeviceTranslationBrowserTest : public InProcessBrowserTest {
   // Sets the SelectedLanguages prefs to the given value. This will change the
   // AcceptLanguages pref.
   void SetSelectedLanguages(const std::string_view value) {
-    browser()->profile()->GetPrefs()->SetString(
+    browser()->GetProfile()->GetPrefs()->SetString(
         language::prefs::kSelectedLanguages, value);
   }
 
@@ -300,20 +307,20 @@ class OnDeviceTranslationBrowserTest : public InProcessBrowserTest {
 
   content::EvalJsResult EvalJs(
       std::string_view script,
-      Browser* target_browser = nullptr,
+      BrowserWindowInterface* target_browser = nullptr,
       int options = content::EXECUTE_SCRIPT_DEFAULT_OPTIONS) {
     return content::EvalJs((target_browser ? target_browser : browser())
-                               ->tab_strip_model()
+                               ->GetTabStripModel()
                                ->GetActiveWebContents(),
                            script, options);
   }
 
   testing::AssertionResult ExecJs(
       std::string_view script,
-      Browser* target_browser = nullptr,
+      BrowserWindowInterface* target_browser = nullptr,
       int options = content::EXECUTE_SCRIPT_DEFAULT_OPTIONS) {
     return content::ExecJs((target_browser ? target_browser : browser())
-                               ->tab_strip_model()
+                               ->GetTabStripModel()
                                ->GetActiveWebContents(),
                            script, options);
   }
@@ -325,7 +332,7 @@ class OnDeviceTranslationBrowserTest : public InProcessBrowserTest {
   // context of the default browser.
   std::string EvalJsCatchingError(
       std::string_view script,
-      Browser* target_browser = nullptr,
+      BrowserWindowInterface* target_browser = nullptr,
       int options = content::EXECUTE_SCRIPT_DEFAULT_OPTIONS) {
     return EvalJs(base::StringPrintf(R"(
       (async () => {
@@ -347,10 +354,10 @@ class OnDeviceTranslationBrowserTest : public InProcessBrowserTest {
   // browser.
   std::unique_ptr<content::WebContentsConsoleObserver> CreateConsoleObserver(
       const std::string_view pattern,
-      Browser* target_browser = nullptr) {
+      BrowserWindowInterface* target_browser = nullptr) {
     auto observer = std::make_unique<content::WebContentsConsoleObserver>(
         (target_browser ? target_browser : browser())
-            ->tab_strip_model()
+            ->GetTabStripModel()
             ->GetActiveWebContents());
     observer->SetPattern(std::string(pattern));
     return observer;
@@ -365,7 +372,7 @@ class OnDeviceTranslationBrowserTest : public InProcessBrowserTest {
 
   void ClearSiteContentSettings() {
     content::BrowsingDataRemover* remover =
-        browser()->profile()->GetBrowsingDataRemover();
+        browser()->GetProfile()->GetBrowsingDataRemover();
     content::BrowsingDataRemoverCompletionObserver observer(remover);
     remover->RemoveAndReply(
         base::Time(), base::Time::Max(),
@@ -374,7 +381,8 @@ class OnDeviceTranslationBrowserTest : public InProcessBrowserTest {
     observer.BlockUntilCompletion();
   }
 
-  content::RenderFrameHost* CreateIframe(Browser* target_browser = nullptr) {
+  content::RenderFrameHost* CreateIframe(
+      BrowserWindowInterface* target_browser = nullptr) {
     EXPECT_EQ(EvalJsCatchingError(R"(
       window._iframe = document.createElement('iframe');
       document.body.appendChild(window._iframe);
@@ -384,18 +392,19 @@ class OnDeviceTranslationBrowserTest : public InProcessBrowserTest {
               "OK");
 
     return ChildFrameAt((target_browser ? target_browser : browser())
-                            ->tab_strip_model()
+                            ->GetTabStripModel()
                             ->GetActiveWebContents(),
                         0);
   }
 
-  bool RemoveIframe(Browser* target_browser = nullptr) {
+  bool RemoveIframe(BrowserWindowInterface* target_browser = nullptr) {
     return ExecJs("document.body.removeChild(window._iframe);");
   }
 
  private:
   base::ScopedTempDir tmp_dir_;
   base::test::ScopedFeatureList scoped_feature_list_;
+  TestInstallerAdapter adapter_;
 };
 
 // Tests the behavior of create() when the library is installed before
@@ -800,6 +809,33 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationBrowserTest,
   WaitForConsoleObserver(*console_observer);
 }
 
+// Tests that a relative library path causes a crash/failure (reproducing the
+// bug/crash in PreLockdownSandboxHook on Windows).
+IN_PROC_BROWSER_TEST_F(OnDeviceTranslationBrowserTest,
+                       CreateTranslatorErrorLibraryPathRelative) {
+  MockComponentManager mock_component_manager(GetTempDir());
+  EXPECT_CALL(mock_component_manager, RegisterTranslateKitComponentImpl())
+      .Times(1);
+
+  // Set the TranslateKit binary path to a relative path.
+  g_browser_process->local_state()->SetFilePath(
+      prefs::kTranslateKitBinaryPath,
+      base::FilePath(FILE_PATH_LITERAL("relative/path/to/fakefile")));
+
+  mock_component_manager.ExpectCallRegisterLanguagePackComponentAndInstall(
+      {LanguagePackKey::kEn_Ja});
+  NavigateToEmptyPage();
+
+  EXPECT_EQ(EvalJsCatchingError(R"(
+            const translator = await Translator.create({
+              sourceLanguage: 'en',
+              targetLanguage: 'ja',
+            });
+      )"),
+            "NotSupportedError: Unable to create translator for the given "
+            "source and target language.");
+}
+
 // Tests the behavior of failing to load the library as a result of the
 // incompatibility of the library.
 IN_PROC_BROWSER_TEST_F(OnDeviceTranslationBrowserTest,
@@ -881,26 +917,12 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationBrowserTest,
   WaitForConsoleObserver(*console_observer);
 }
 
-// Tests behavior of translator.translateStreaming().
-class OnDeviceTranslateStreamingBrowserTest
-    : public OnDeviceTranslationBrowserTest {
- public:
-  OnDeviceTranslateStreamingBrowserTest() {
-    scoped_feature_list_.InitAndEnableFeature(kTranslateStreamingBySentence);
-  }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
 // Tests the behavior of streaming translation.
-IN_PROC_BROWSER_TEST_F(OnDeviceTranslateStreamingBrowserTest,
-                       TranslateStreaming) {
+IN_PROC_BROWSER_TEST_F(OnDeviceTranslationBrowserTest, TranslateStreaming) {
   MockComponentManager mock_component_manager(GetTempDir());
   mock_component_manager.ExpectCallRegisterTranslateKitComponentAndInstall();
   mock_component_manager.ExpectCallRegisterLanguagePackComponentAndInstall(
       {LanguagePackKey::kEn_Ja});
-
   NavigateToEmptyPage();
 
   // Create a translator and call translateStreaming().
@@ -931,15 +953,12 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslateStreamingBrowserTest,
             "en to ja: Sentence one en to ja: Sentence two");
 }
 
-// Tests the FIFO order of multiple parallel invocations of
-// TranslateStreaming().
-IN_PROC_BROWSER_TEST_F(OnDeviceTranslateStreamingBrowserTest,
-                       MultipleInvocations) {
+// Tests the FIFO order of multiple parallel TranslateStreaming() invocations.
+IN_PROC_BROWSER_TEST_F(OnDeviceTranslationBrowserTest, MultipleStreamingCalls) {
   MockComponentManager mock_component_manager(GetTempDir());
   mock_component_manager.ExpectCallRegisterTranslateKitComponentAndInstall();
   mock_component_manager.ExpectCallRegisterLanguagePackComponentAndInstall(
       {LanguagePackKey::kEn_Ja});
-
   NavigateToEmptyPage();
 
   // Create one translator and call translateStreaming() multiple times in
@@ -1449,7 +1468,7 @@ IN_PROC_BROWSER_TEST_F(
 
   url::Origin origin = embedded_https_test_server().GetOrigin();
   auto* manager =
-      ServiceControllerManagerFactory::GetInstance()->Get(browser()->profile());
+      ServiceControllerManagerFactory::GetInstance()->Get(browser()->GetProfile());
   manager->SetServiceIdleTimeoutForTesting(origin, base::Microseconds(100));
 
   // Test that Translator API works.
@@ -1499,7 +1518,7 @@ IN_PROC_BROWSER_TEST_F(
   url::Origin origin = embedded_https_test_server().GetOrigin();
 
   auto* manager =
-      ServiceControllerManagerFactory::GetInstance()->Get(browser()->profile());
+      ServiceControllerManagerFactory::GetInstance()->Get(browser()->GetProfile());
   manager->SetServiceIdleTimeoutForTesting(origin, base::Microseconds(100));
   content::RenderFrameHost* iframe = CreateIframe();
 
@@ -1606,10 +1625,10 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationBrowserTest,
 
   // Create a guest browser profile in order to access a non-default storage
   // partition, and navigate to an empty page.
-  Browser* guest_browser = CreateGuestBrowser();
+  BrowserWindowInterface* guest_browser = CreateGuestBrowser();
   ASSERT_TRUE(guest_browser);
 
-  guest_browser->profile()->GetPrefs()->SetString(
+  guest_browser->GetProfile()->GetPrefs()->SetString(
       language::prefs::kSelectedLanguages, "ja");
 
   ASSERT_TRUE(ui_test_utils::NavigateToURL(
@@ -1618,11 +1637,11 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationBrowserTest,
   mojo::Remote<blink::mojom::TranslationManager> remote;
   TestSupportsUserData fake_user_data;
 
-  content::RenderProcessHost* process_host = guest_browser->tab_strip_model()
+  content::RenderProcessHost* process_host = guest_browser->GetTabStripModel()
                                                  ->GetActiveWebContents()
                                                  ->GetPrimaryMainFrame()
                                                  ->GetProcess();
-  const url::Origin last_committed_origin = guest_browser->tab_strip_model()
+  const url::Origin last_committed_origin = guest_browser->GetTabStripModel()
                                                 ->GetActiveWebContents()
                                                 ->GetPrimaryMainFrame()
                                                 ->GetLastCommittedOrigin();
@@ -1825,7 +1844,7 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationBrowserTest,
 
   EXPECT_EQ(
       "ReferenceError",
-      content::EvalJs(browser()->tab_strip_model()->GetActiveWebContents(),
+      content::EvalJs(browser()->GetTabStripModel()->GetActiveWebContents(),
                       "waitForMessage();"));
 }
 
@@ -1897,7 +1916,7 @@ class OnDeviceTranslationCrossOriginBrowserTest
   }
 
   // Navigates to the test page.
-  void NavigateToTestPage(Browser* target_browser) {
+  void NavigateToTestPage(BrowserWindowInterface* target_browser) {
     CHECK(ui_test_utils::NavigateToURL(
         target_browser ? target_browser : browser(),
         GURL("https://translation-api.test/index.html")));
@@ -1905,7 +1924,7 @@ class OnDeviceTranslationCrossOriginBrowserTest
 
   // Adds an iframe to the test page and optionally sets its permission policy.
   content::RenderFrameHost* AddIframe(size_t index,
-                                      Browser* target_browser,
+                                      BrowserWindowInterface* target_browser,
                                       bool permission_policy_enabled) {
     EXPECT_EQ(EvalJsCatchingError(JsReplace("return addIframe($1, $2);",
                                             CreateCrossOriginIframeUrl(index),
@@ -1914,16 +1933,17 @@ class OnDeviceTranslationCrossOriginBrowserTest
               "loaded");
 
     return ChildFrameAt((target_browser ? target_browser : browser())
-                            ->tab_strip_model()
+                            ->GetTabStripModel()
                             ->GetActiveWebContents(),
                         index);
   }
 
   // Removes the iframe and waits for the service deletion.
-  void RemoveIframeAndWaitForServiceDeletion(size_t index,
-                                             Browser* target_browser) {
+  void RemoveIframeAndWaitForServiceDeletion(
+      size_t index,
+      BrowserWindowInterface* target_browser) {
     auto* manager = ServiceControllerManagerFactory::GetInstance()->Get(
-        target_browser->profile());
+        target_browser->GetProfile());
     url::Origin origin = url::Origin::Create(CreateCrossOriginIframeUrl(index));
 
     EXPECT_EQ(EvalJsCatchingError(JsReplace("return removeIframe($1);",
@@ -2035,6 +2055,9 @@ class OnDeviceTranslationCrossOriginBrowserTest
 
   base::test::ScopedFeatureList scoped_feature_list_;
   std::optional<content::URLLoaderInterceptor> url_loader_interceptor_;
+
+ protected:
+  FakeOnDeviceTranslationInstaller fake_installer_{GetTempDir()};
 };
 
 // Tests the behavior of the Translation API in a cross origin iframe.
@@ -2046,7 +2069,7 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationCrossOriginBrowserTest,
 
   NavigateToTestPage(browser());
   content::RenderFrameHost* iframe =
-      AddIframe(0, browser(), /*enable_permission_policy=*/false);
+      AddIframe(0, browser(), /*permission_policy_enabled=*/false);
 
   // Translation is not available in cross-origin iframes without permission
   // policy.
@@ -2058,17 +2081,22 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationCrossOriginBrowserTest,
 IN_PROC_BROWSER_TEST_F(OnDeviceTranslationCrossOriginBrowserTest,
                        ExceedServiceCountLimit) {
   MockComponentManager mock_component_manager(GetTempDir());
-  mock_component_manager.ExpectCallRegisterTranslateKitComponentAndInstall();
-  mock_component_manager.ExpectCallRegisterLanguagePackComponentAndInstall(
-      {LanguagePackKey::kEn_Ja});
-
+  mock_component_manager.InstallMockTranslateKitComponent();
+  mock_component_manager.InstallMockLanguagePack(LanguagePackKey::kEn_Ja);
+  fake_installer_.InitNow(base::DoNothing());
+  fake_installer_.InstallLanguagePackNow(LanguagePackKey::kEn_Ja);
+  base::ScopedAllowBlockingForTesting allow_io;
+  CHECK(base::CopyFile(GetMockLibraryPath(), fake_installer_.GetLibraryPath()));
+  auto* manager =
+      ServiceControllerManagerFactory::GetInstance()->Get(browser()->GetProfile());
+  manager->SetInstallerForTesting(&fake_installer_);
   NavigateToTestPage(browser());
   size_t i = 0;
   // Until the service count exceeds the limit, the translator can be created,
   // and the translation is successful.
   for (; i < kTranslationAPIMaxServiceCount.Get(); i++) {
     content::RenderFrameHost* iframe =
-        AddIframe(i, browser(), /*enable_permission_policy=*/true);
+        AddIframe(i, browser(), /*permission_policy_enabled=*/true);
     EXPECT_EQ(CheckTranslateInIframe(iframe), "en to ja: hello");
     EXPECT_EQ(TryCanTranslateInIframe(iframe), "available");
   }
@@ -2076,7 +2104,7 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationCrossOriginBrowserTest,
   // When the service count exceeds the limit, the translator cannot be created,
   // even when the permission policy is still enabled.
   content::RenderFrameHost* iframe =
-      AddIframe(i, browser(), /*enable_permission_policy=*/true);
+      AddIframe(i, browser(), /*permission_policy_enabled=*/true);
   auto console_observer = CreateConsoleObserver(
       "The translation service count exceeded the limitation.");
   EXPECT_EQ(CheckTranslateInIframe(iframe), "NotSupportedError");
@@ -2095,19 +2123,25 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationCrossOriginBrowserTest,
 IN_PROC_BROWSER_TEST_F(OnDeviceTranslationCrossOriginBrowserTest,
                        TranslateInIframeIncognitoBrowser) {
   MockComponentManager mock_component_manager(GetTempDir());
-  mock_component_manager.ExpectCallRegisterTranslateKitComponentAndInstall();
-  mock_component_manager.ExpectCallRegisterLanguagePackComponentAndInstall(
-      {LanguagePackKey::kEn_Ja});
+  mock_component_manager.InstallMockTranslateKitComponent();
+  mock_component_manager.InstallMockLanguagePack(LanguagePackKey::kEn_Ja);
+  fake_installer_.InitNow(base::DoNothing());
+  fake_installer_.InstallLanguagePackNow(LanguagePackKey::kEn_Ja);
+  base::ScopedAllowBlockingForTesting allow_io;
+  CHECK(base::CopyFile(GetMockLibraryPath(), fake_installer_.GetLibraryPath()));
 
-  Browser* incognito_browser = CreateIncognitoBrowser();
+  BrowserWindowInterface* incognito_browser = CreateIncognitoBrowser();
+  auto* manager = ServiceControllerManagerFactory::GetInstance()->Get(
+      incognito_browser->GetProfile());
+  manager->SetInstallerForTesting(&fake_installer_);
 
   NavigateToTestPage(incognito_browser);
   content::RenderFrameHost* iframe0 =
-      AddIframe(0, incognito_browser, /*enable_permission_policy=*/true);
+      AddIframe(0, incognito_browser, /*permission_policy_enabled=*/true);
   EXPECT_EQ(CheckTranslateInIframe(iframe0), "en to ja: hello");
 
   content::RenderFrameHost* iframe1 =
-      AddIframe(1, incognito_browser, /*enable_permission_policy=*/false);
+      AddIframe(1, incognito_browser, /*permission_policy_enabled=*/false);
   EXPECT_EQ(CheckTranslateInIframe(iframe1), "NotAllowedError");
 }
 
@@ -2118,15 +2152,21 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationCrossOriginBrowserTest,
 IN_PROC_BROWSER_TEST_F(OnDeviceTranslationCrossOriginBrowserTest,
                        TranslateInIframeGuestBrowser) {
   MockComponentManager mock_component_manager(GetTempDir());
-  mock_component_manager.ExpectCallRegisterTranslateKitComponentAndInstall();
-  mock_component_manager.ExpectCallRegisterLanguagePackComponentAndInstall(
-      {LanguagePackKey::kEn_Ja});
+  mock_component_manager.InstallMockTranslateKitComponent();
+  mock_component_manager.InstallMockLanguagePack(LanguagePackKey::kEn_Ja);
+  fake_installer_.InitNow(base::DoNothing());
+  fake_installer_.InstallLanguagePackNow(LanguagePackKey::kEn_Ja);
+  base::ScopedAllowBlockingForTesting allow_io;
+  CHECK(base::CopyFile(GetMockLibraryPath(), fake_installer_.GetLibraryPath()));
 
-  Browser* guest_browser = CreateGuestBrowser();
+  BrowserWindowInterface* guest_browser = CreateGuestBrowser();
+  auto* manager = ServiceControllerManagerFactory::GetInstance()->Get(
+      guest_browser->GetProfile());
+  manager->SetInstallerForTesting(&fake_installer_);
 
   NavigateToTestPage(guest_browser);
   content::RenderFrameHost* iframe =
-      AddIframe(0, guest_browser, /*enable_permission_policy=*/true);
+      AddIframe(0, guest_browser, /*permission_policy_enabled=*/true);
   EXPECT_EQ(CheckTranslateInIframe(iframe), "en to ja: hello");
 }
 #endif  // !BUILDFLAG(IS_CHROMEOS)
@@ -2152,7 +2192,7 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationCrossOriginBrowserTest,
   Profile& additional_profile =
       profiles::testing::CreateProfileSync(profile_manager, other_path);
 
-  std::vector<Browser*> browsers = {
+  std::vector<BrowserWindowInterface*> browsers = {
       browser(),
       CreateBrowser(&additional_profile),
       CreateIncognitoBrowser(),
@@ -2169,7 +2209,7 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationCrossOriginBrowserTest,
   for (size_t i = 0; i < kTranslationAPIMaxServiceCount.Get(); i++) {
     for (auto* target_browser : browsers) {
       content::RenderFrameHost* iframe =
-          AddIframe(i, target_browser, /*enable_permission_policy=*/true);
+          AddIframe(i, target_browser, /*permission_policy_enabled=*/true);
       EXPECT_EQ(CheckTranslateInIframe(iframe), "en to ja: hello");
     }
   }
@@ -2182,7 +2222,7 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationCrossOriginBrowserTest,
   // cannot be created.
   for (auto* target_browser : browsers) {
     content::RenderFrameHost* iframe = AddIframe(
-        limit_count, target_browser, /*enable_permission_policy=*/true);
+        limit_count, target_browser, /*permission_policy_enabled=*/true);
     iframes.push_back(iframe);
     auto console_observer = CreateConsoleObserver(
         "The translation service count exceeded the limitation.",
@@ -2197,7 +2237,7 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationCrossOriginBrowserTest,
   // When the service count per profile is back to under the limit, the
   // translator can be created again.
   for (size_t i = 0; i < browsers.size(); i++) {
-    Browser* target_browser = browsers[i];
+    BrowserWindowInterface* target_browser = browsers[i];
     content::RenderFrameHost* iframe = iframes[i];
     RemoveIframeAndWaitForServiceDeletion(0, target_browser);
     EXPECT_EQ(CheckTranslateInIframe(iframe), "en to ja: hello");

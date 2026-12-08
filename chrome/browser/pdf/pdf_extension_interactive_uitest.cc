@@ -12,7 +12,8 @@
 #include "chrome/browser/pdf/pdf_extension_test_base.h"
 #include "chrome/browser/pdf/pdf_extension_test_util.h"
 #include "chrome/browser/renderer_context_menu/render_view_context_menu_browsertest_util.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/test/base/interactive_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -89,8 +90,8 @@ class PDFExtensionInteractiveUITest : public base::test::WithFeatureOverride,
 
 class TabChangedWaiter : public TabStripModelObserver {
  public:
-  explicit TabChangedWaiter(Browser* browser) {
-    browser->tab_strip_model()->AddObserver(this);
+  explicit TabChangedWaiter(BrowserWindowInterface* browser) {
+    browser->GetTabStripModel()->AddObserver(this);
   }
   TabChangedWaiter(const TabChangedWaiter&) = delete;
   TabChangedWaiter& operator=(const TabChangedWaiter&) = delete;
@@ -114,7 +115,7 @@ class TabChangedWaiter : public TabStripModelObserver {
 }  // namespace
 
 // TODO(crbug.com/333802743): re-enable the test
-// For crbug.com/1038918
+// For crbug.com/40113375
 IN_PROC_BROWSER_TEST_P(PDFExtensionInteractiveUITest,
                        DISABLED_CtrlPageUpDownSwitchesTabs) {
   content::RenderFrameHost* extension_host = LoadPdfInNewTabGetExtensionHost(
@@ -249,20 +250,41 @@ namespace {
 // has been selected in the PDF.
 views::Widget* TouchSelectText(content::WebContents* contents,
                                content::RenderFrameHost* listener_host,
+                               bool use_oopif,
                                const gfx::Point& screen_pos) {
   views::NamedWidgetShownWaiter waiter(views::test::AnyWidgetTestPasskey{},
                                        "TouchSelectionMenuViews");
   content::SimulateTouchEventAt(contents, ui::EventType::kTouchPressed,
                                 screen_pos);
 
-  EXPECT_EQ(true, content::EvalJs(
-                      listener_host,
-                      "new Promise(resolve => {"
-                      "  window.addEventListener('message', function(event) {"
-                      "    if (event.data.type == 'touchSelectionOccurred')"
-                      "      resolve(true);"
-                      "  });"
-                      "});"));
+  static constexpr char kEnsureOopifTouchSelectionScript[] = R"(
+    new Promise(resolve => {
+      const source = new MessageChannel().port1;
+      source.postMessage = data => {
+        if (data.type === 'touchSelectionOccurred') {
+          resolve(true);
+        }
+      };
+      window.dispatchEvent(new MessageEvent('message', {
+        data: {type: 'initialize'},
+        origin: window.location.origin,
+        source: source,
+      }));
+    });
+  )";
+  static constexpr char kEnsureGuestViewTouchSelectionScript[] = R"(
+    new Promise(resolve => {
+      window.addEventListener('message', function(event) {
+        if (event.data.type == 'touchSelectionOccurred') {
+          resolve(true);
+        }
+      });
+    });
+  )";
+  EXPECT_EQ(true,
+            content::EvalJs(listener_host,
+                            use_oopif ? kEnsureOopifTouchSelectionScript
+                                      : kEnsureGuestViewTouchSelectionScript));
 
   content::SimulateTouchEventAt(contents, ui::EventType::kTouchReleased,
                                 screen_pos);
@@ -287,15 +309,14 @@ IN_PROC_BROWSER_TEST_P(PDFExtensionInteractiveUITest,
   // For GuestView PDF viewer, the listener host can be the PDF embedder host.
   // For OOPIF PDF viewer, the listener host can't be the embedder host, since
   // the PDF extension host doesn't send it messages. Instead, the listener host
-  // can be the extension host and listen for messages from the PDF content
-  // host.
+  // can be the extension host.
   content::RenderFrameHost* listener_host =
       UseOopif() ? extension_host : contents->GetPrimaryMainFrame();
   const gfx::Point point_in_root_coords =
       extension_host->GetView()->TransformPointToRootCoordSpace(
           ConvertPageCoordToScreenCoord(extension_host, {12, 12}));
-  views::Widget* widget =
-      TouchSelectText(contents, listener_host, point_in_root_coords);
+  views::Widget* widget = TouchSelectText(contents, listener_host, UseOopif(),
+                                          point_in_root_coords);
   ASSERT_TRUE(widget);
   views::View* menu = widget->GetContentsView();
   ASSERT_TRUE(menu);
@@ -350,11 +371,11 @@ IN_PROC_BROWSER_TEST_P(PDFExtensionInteractiveUITest,
   // For GuestView PDF viewer, the listener host can be the PDF embedder host.
   // For OOPIF PDF viewer, the listener host can't be the embedder host, since
   // the PDF extension host doesn't send it messages. Instead, the listener host
-  // can be the extension host and listen for messages from the PDF content
-  // host.
+  // can be the extension host.
   content::RenderFrameHost* listener_host =
       UseOopif() ? extension_host : contents->GetPrimaryMainFrame();
-  views::Widget* widget = TouchSelectText(contents, listener_host, {473, 166});
+  views::Widget* widget =
+      TouchSelectText(contents, listener_host, UseOopif(), {473, 166});
   ASSERT_TRUE(widget);
 
   EXPECT_EQ(u"some", view->GetSelectedText());
@@ -366,14 +387,14 @@ IN_PROC_BROWSER_TEST_P(PDFExtensionInteractiveUITest,
 
   gfx::SelectionBound start_bound = touch_selection_controller->start();
   EXPECT_EQ(gfx::SelectionBound::LEFT, start_bound.type());
-  EXPECT_POINTF_NEAR(gfx::PointF(454.0f, 152.0f), start_bound.edge_start(),
+  EXPECT_POINTF_NEAR(gfx::PointF(454.0f, 157.0f), start_bound.edge_start(),
                      1.0f);
-  EXPECT_POINTF_NEAR(gfx::PointF(454.0f, 178.0f), start_bound.edge_end(), 1.0f);
+  EXPECT_POINTF_NEAR(gfx::PointF(454.0f, 174.0f), start_bound.edge_end(), 1.0f);
 
   gfx::SelectionBound end_bound = touch_selection_controller->end();
   EXPECT_EQ(gfx::SelectionBound::RIGHT, end_bound.type());
-  EXPECT_POINTF_NEAR(gfx::PointF(494.0f, 152.0f), end_bound.edge_start(), 1.0f);
-  EXPECT_POINTF_NEAR(gfx::PointF(494.0f, 178.0f), end_bound.edge_end(), 1.0f);
+  EXPECT_POINTF_NEAR(gfx::PointF(494.0f, 157.0f), end_bound.edge_start(), 1.0f);
+  EXPECT_POINTF_NEAR(gfx::PointF(494.0f, 174.0f), end_bound.edge_end(), 1.0f);
 }
 #endif  // defined(TOOLKIT_VIEWS) && defined(USE_AURA)
 

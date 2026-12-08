@@ -2,8 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "base/test/scoped_feature_list.h"
 #include "chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h"
 #include "chrome/browser/glic/public/glic_side_panel_coordinator.h"
+#include "chrome/browser/glic/public/provider_features.h"
 #include "chrome/browser/glic/test_support/glic_browser_test.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/test/base/in_process_browser_test.h"
@@ -15,20 +17,13 @@ namespace glic {
 
 namespace {
 
-bool WaitForSidePanelState(tabs::TabInterface* tab,
-                           GlicSidePanelCoordinator::State expected_state) {
-  auto* side_panel_coordinator = GlicSidePanelCoordinator::GetForTab(tab);
-  if (!side_panel_coordinator) {
-    return false;
-  }
-  return base::test::RunUntil(
-      [&]() { return side_panel_coordinator->state() == expected_state; });
-}
-
 class PdfViewerPrivateBrowserTestGlicEnabled : public GlicBrowserTest {
  public:
   PdfViewerPrivateBrowserTestGlicEnabled() = default;
   ~PdfViewerPrivateBrowserTestGlicEnabled() override = default;
+
+ private:
+  base::test::ScopedFeatureList feature_list_{features::kPdfGlicSummarize};
 };
 
 IN_PROC_BROWSER_TEST_F(PdfViewerPrivateBrowserTestGlicEnabled, GlicSummarize) {
@@ -40,7 +35,8 @@ IN_PROC_BROWSER_TEST_F(PdfViewerPrivateBrowserTestGlicEnabled, GlicSummarize) {
   auto expected = extensions::api_test_utils::RunFunctionAndReturnExpected(
       function.get(), "[]", GetProfile());
   EXPECT_TRUE(expected.has_value());
-  WaitForSidePanelState(tab, GlicSidePanelCoordinator::State::kShown);
+  EXPECT_OK(
+      WaitForSidePanelState(tab, GlicSidePanelCoordinator::State::kShown));
 }
 
 using PdfViewerPrivateBrowserTestGlicDisabled = InProcessBrowserTest;

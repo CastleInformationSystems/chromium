@@ -57,6 +57,7 @@
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/webauthn/enclave_manager_interface.h"
+#include "chrome/browser/webauthn/gpm_pin_crypto.h"
 #include "chrome/browser/webauthn/proto/enclave_local_state.pb.h"
 #include "chrome/browser/webauthn/unexportable_key_utils.h"
 #include "chrome/browser/webauthn/webauthn_metrics_util.h"
@@ -65,6 +66,7 @@
 #include "components/cbor/writer.h"
 #include "components/device_event_log/device_event_log.h"
 #include "components/os_crypt/async/browser/os_crypt_async.h"
+#include "components/os_crypt/async/common/encryptor.h"
 #include "components/signin/public/base/consent_level.h"
 #include "components/signin/public/identity_manager/access_token_info.h"
 #include "components/signin/public/identity_manager/account_info.h"
@@ -81,13 +83,16 @@
 #include "components/trusted_vault/trusted_vault_access_token_fetcher_impl.h"
 #include "components/trusted_vault/trusted_vault_connection.h"
 #include "components/trusted_vault/trusted_vault_server_constants.h"
-#include "components/unexportable_keys/ref_counted_unexportable_signing_key.h"
+#include "components/unexportable_keys/ref_counted_unexportable_key.h"
 #include "components/unexportable_keys/unexportable_key_id.h"
 #include "content/public/browser/render_frame_host.h"
 #include "crypto/aead.h"
-#include "crypto/hkdf.h"
+#include "crypto/hash.h"
+#include "crypto/kdf.h"
+#include "crypto/keypair.h"
+#include "crypto/openssl_util.h"
 #include "crypto/random.h"
-#include "crypto/sha2.h"
+#include "crypto/subtle_passkey.h"
 #include "crypto/unexportable_key.h"
 #include "crypto/user_verifying_key.h"
 #include "device/fido/enclave/constants.h"
@@ -110,21 +115,63 @@
 #include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "third_party/boringssl/src/include/openssl/base.h"
 #include "third_party/boringssl/src/include/openssl/bytestring.h"
-#include "third_party/boringssl/src/include/openssl/ec.h"
-#include "third_party/boringssl/src/include/openssl/evp.h"
-#include "third_party/boringssl/src/include/openssl/rand.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/shell.h"
 #endif
 
 #if BUILDFLAG(IS_MAC)
+#include "chrome/browser/webauthn/icloud_recovery.h"
 #include "components/trusted_vault/icloud_recovery_key_mac.h"
 #endif  // BUILDFLAG(IS_MAC)
 
 namespace enclave = device::enclave;
 using trusted_vault::TrustedVaultKeyAndVersion;
 using webauthn_pb::EnclaveLocalState;
+
+namespace {
+
+std::string ToString(EnclaveManager::ActionForUMA action) {
+  std::string_view action_string;
+  switch (action) {
+    case EnclaveManager::ActionForUMA::kRegisterIfNeeded:
+      action_string = "RegisterIfNeeded";
+      break;
+    case EnclaveManager::ActionForUMA::kSetupWithPIN:
+      action_string = "SetupWithPIN";
+      break;
+    case EnclaveManager::ActionForUMA::kAddDeviceToAccount:
+      action_string = "AddDeviceToAccount";
+      break;
+    case EnclaveManager::ActionForUMA::kAddDeviceAndPINToAccount:
+      action_string = "AddDeviceAndPINToAccount";
+      break;
+    case EnclaveManager::ActionForUMA::kSetPIN:
+      action_string = "SetPIN";
+      break;
+    case EnclaveManager::ActionForUMA::kChangePIN:
+      action_string = "ChangePIN";
+      break;
+#if BUILDFLAG(IS_MAC)
+    case EnclaveManager::ActionForUMA::kAddICloudRecoveryKey:
+      action_string = "AddICloudRecoveryKey";
+      break;
+    case EnclaveManager::ActionForUMA::kRecoverWithICloudKeychain:
+      action_string = "RecoverWithICloudKeychain";
+      break;
+#endif  // BUILDFLAG(IS_MAC)
+    case EnclaveManager::ActionForUMA::kUnenroll:
+      action_string = "Unenroll";
+      break;
+    case EnclaveManager::ActionForUMA::kConsiderSecurityDomainState:
+      action_string = "ConsiderSecurityDomainState";
+      break;
+  }
+  return base::StrCat(
+      {"WebAuthentication.Enclave.ActionOutcome.", action_string});
+}
+
+}  // namespace
 
 // Holds the arguments to `StoreKeys` so that they can be processed when the
 // state machine is ready for them.
@@ -134,10 +181,12 @@ struct EnclaveManager::StoreKeysArgs {
 };
 
 struct EnclaveManager::PendingAction {
-  EnclaveManager::Callback callback;
+  base::OnceCallback<void(ActionOutcome)> callback;
+  base::flat_set<GaiaId> gaia_ids_to_remove;
   bool want_registration = false;
   bool renew_pin = false;
   std::unique_ptr<StoreKeysArgs> store_keys_args;
+  std::unique_ptr<StoreKeysArgs> opportunistic_store_keys_args;
   bool setup_account = false;
   std::string pin;          // the PIN to add to set up an account with.
   std::string set_pin;      // the PIN to set on an existing account.
@@ -146,11 +195,33 @@ struct EnclaveManager::PendingAction {
   bool update_wrapped_pin;  // copy `wrapped_pin` to the state.
   std::unique_ptr<EnclaveLocalState::WrappedPIN> wrapped_pin;
   std::optional<std::string> pin_public_key;  // the current PIN PK in the SDS.
+  // The security domain state of the primary account. Steps that need it read
+  // it from here (without mutating it), and download it first if it isn't set.
+  // When provided by the caller of `RecoverWithICloudKeychain()`,
+  // `account_state_gaia_id` is the account it was downloaded for, so the state
+  // machine can discard and re-download it if the primary account has changed.
+  std::optional<
+      trusted_vault::DownloadAuthenticationFactorsRegistrationStateResult>
+      account_state;
 #if BUILDFLAG(IS_MAC)
+  std::optional<GaiaId> account_state_gaia_id;
   std::unique_ptr<trusted_vault::ICloudRecoveryKey> icloud_recovery_key;
+  bool recover_with_icloud_keychain = false;
 #endif                      // BUILDFLAG(IS_MAC)
   bool unregister = false;  // whether to unregister from the enclave.
 };
+
+base::OnceCallback<void(EnclaveManager::ActionOutcome)>
+EnclaveManager::ToActionOutcomeCallback(EnclaveManager::Callback callback,
+                                        ActionForUMA action) {
+  return base::BindOnce(
+      [](ActionForUMA action, EnclaveManager::Callback callback,
+         ActionOutcome outcome) {
+        base::UmaHistogramEnumeration(ToString(action), outcome);
+        std::move(callback).Run(outcome == ActionOutcome::kSuccess);
+      },
+      action, std::move(callback));
+}
 
 EnclaveManager::StoreKeysLock::StoreKeysLock(
     base::WeakPtr<EnclaveManager> manager)
@@ -168,6 +239,11 @@ EnclaveManager::StoreKeysLock::~StoreKeysLock() {
 }
 
 namespace {
+
+using webauthn::CheckPINInvariants;
+using webauthn::HashedPIN;
+using webauthn::HashPINSlowly;
+using webauthn::PinMetadata;
 
 // Used so the EnclaveManager can be forced into invalid states for testing.
 static bool g_invariant_override_ = false;
@@ -202,6 +278,7 @@ const net::NetworkTrafficAnnotationTag kTrafficAnnotation =
             }
           }
           destination: GOOGLE_OWNED_SERVICE
+          api_service_name: "cryptauthvault.googleapis.com"
           last_reviewed: "2024-02-08"
         }
         policy {
@@ -226,9 +303,6 @@ const net::NetworkTrafficAnnotationTag kTrafficAnnotation =
 // This means that, with the hash appended, the serialised state file is still a
 // valid protobuf, which is handy for debugging.
 static const uint8_t kHashPrefix[] = {0x82, 0x40, 32};
-
-static const char kPinRenewalFailureHistogram[] =
-    "WebAuthentication.PinRenewalFailureCause";
 
 // The parsed response to an enclave "recovery_key_store/wrap" command.
 struct EnclaveRecoveryKeyStoreWrapResponse {
@@ -263,13 +337,6 @@ base::span<const uint8_t, N> ToSizedSpan(const std::string& s) {
   return base::span<const uint8_t, N>(base::as_byte_span(s));
 }
 
-template <size_t N>
-std::array<uint8_t, N> ToArray(base::span<const uint8_t, N> in) {
-  std::array<uint8_t, N> ret;
-  std::ranges::copy(in, ret.begin());
-  return ret;
-}
-
 std::vector<uint8_t> ToVector(const std::string& s) {
   const auto span = base::as_byte_span(s);
   return std::vector<uint8_t>(span.begin(), span.end());
@@ -280,46 +347,11 @@ std::string VecToString(base::span<const uint8_t> v) {
 }
 
 bool IsValidSubjectPublicKeyInfo(base::span<const uint8_t> spki) {
-  CBS cbs;
-  CBS_init(&cbs, spki.data(), spki.size());
-  bssl::UniquePtr<EVP_PKEY> pkey(EVP_parse_public_key(&cbs));
-  return static_cast<bool>(pkey);
+  return crypto::keypair::PublicKey::FromSubjectPublicKeyInfo(spki).has_value();
 }
 
 bool IsValidUncompressedP256X962(base::span<const uint8_t> x962) {
-  if (x962.empty() || x962[0] != 4) {
-    return false;
-  }
-  const EC_GROUP* group = EC_group_p256();
-  bssl::UniquePtr<EC_POINT> point(EC_POINT_new(group));
-  return 1 == EC_POINT_oct2point(group, point.get(), x962.data(), x962.size(),
-                                 /*ctx=*/nullptr);
-}
-
-std::optional<int> CheckPINInvariants(
-    const EnclaveLocalState::WrappedPIN& wrapped_pin) {
-  // The nonce is 12 bytes, and the tag is 16 bytes, so this establishes
-  // a lower-bound of one byte of plaintext.
-  if (wrapped_pin.wrapped_pin().size() < 12 + 1 + 16) {
-    return __LINE__;
-  }
-  if (wrapped_pin.claim_key().size() != 32) {
-    return __LINE__;
-  }
-  if (wrapped_pin.form() == wrapped_pin.FORM_UNSPECIFIED) {
-    return __LINE__;
-  }
-  if (wrapped_pin.hash() == wrapped_pin.HASH_UNSPECIFIED) {
-    return __LINE__;
-  }
-  if (wrapped_pin.hash_difficulty() <= 0) {
-    return __LINE__;
-  }
-  if (wrapped_pin.hash_salt().empty()) {
-    return __LINE__;
-  }
-
-  return std::nullopt;
+  return crypto::keypair::PublicKey::FromEcP256Point(x962).has_value();
 }
 
 // CheckInvariants checks all the invariants of `user`, returning either a
@@ -392,7 +424,7 @@ std::optional<std::string> ParseWrappedPinFromCbor(
       response_map.find(cbor::Value(enclave::kResponseSuccessKey))->second;
   if (!ok_response.is_map()) {
     FIDO_LOG(ERROR) << "PIN change response is not a map: "
-                    << cbor::DiagnosticWriter::Write(response);
+                    << cbor::WriteDiagnostic(response);
     return std::nullopt;
   }
   const cbor::Value::MapValue& ok_response_map = ok_response.GetMap();
@@ -606,7 +638,7 @@ cbor::Value BuildPINAndSecurityDomainSecretWrappingEnclaveRequest(
   request.emplace(enclave::kRecoveryKeyStoreCertXml, ToVector(cert_xml));
   request.emplace(enclave::kRecoveryKeyStoreSigXml, ToVector(sig_xml));
   request.emplace(enclave::kRequestWrappedSecretKey, wrapped_secret);
-  return cbor::Value(request);
+  return cbor::Value(std::move(request));
 }
 
 // Build an enclave request to renew a PIN.
@@ -621,9 +653,7 @@ cbor::Value BuildPINRenewalRequest(std::string cert_xml,
   request.emplace(enclave::kRecoveryKeyStoreSigXml, ToVector(sig_xml));
   request.emplace(enclave::kRequestWrappedSecretKey, wrapped_secret);
   request.emplace(enclave::kRequestWrappedPINDataKey, wrapped_pin);
-  if (base::FeatureList::IsEnabled(device::kWebAuthnNewRefreshFlow)) {
-    request.emplace(enclave::kRecoveryKeyStoreCreateNewVault, true);
-  }
+  request.emplace(enclave::kRecoveryKeyStoreCreateNewVault, true);
 
   return cbor::Value(std::move(request));
 }
@@ -670,6 +700,11 @@ bool StoreWrappedSecrets(EnclaveLocalState::User* user,
 const char* TrustedVaultRegistrationStatusToString(
     trusted_vault::TrustedVaultRegistrationStatus status) {
   switch (status) {
+    case trusted_vault::TrustedVaultRegistrationStatus::
+        kRegistrationNotAttempted:
+      return "RegistrationNotAttempted";
+    case trusted_vault::TrustedVaultRegistrationStatus::kRegistrationCancelled:
+      return "RegistrationCancelled";
     case trusted_vault::TrustedVaultRegistrationStatus::kSuccess:
       return "Success";
     case trusted_vault::TrustedVaultRegistrationStatus::kAlreadyRegistered:
@@ -701,16 +736,16 @@ std::unique_ptr<EnclaveLocalState> ParseStateFile(
   auto ret = std::make_unique<EnclaveLocalState>();
 
   const base::span<const uint8_t> contents = base::as_byte_span(contents_str);
-  if (contents.size() < crypto::kSHA256Length + sizeof(kHashPrefix)) {
+  if (contents.size() < crypto::hash::kSha256Size + sizeof(kHashPrefix)) {
     FIDO_LOG(ERROR) << "Enclave state too small to be valid";
     return ret;
   }
 
-  const base::span<const uint8_t> digest = contents.last(crypto::kSHA256Length);
-  const base::span<const uint8_t> payload = contents.first(
-      contents.size() - crypto::kSHA256Length - sizeof(kHashPrefix));
-  const std::array<uint8_t, crypto::kSHA256Length> calculated =
-      crypto::SHA256Hash(payload);
+  const auto [payload, checksum_field] = contents.split_at(
+      contents.size() - crypto::hash::kSha256Size - sizeof(kHashPrefix));
+  const auto digest = checksum_field.last<crypto::hash::kSha256Size>();
+  const std::array<uint8_t, crypto::hash::kSha256Size> calculated =
+      crypto::hash::Sha256(payload);
   if (calculated != digest) {
     FIDO_LOG(ERROR) << "Checksum mismatch. Discarding state.";
     return ret;
@@ -727,20 +762,17 @@ std::unique_ptr<EnclaveLocalState> ParseStateFile(
 
 base::flat_set<GaiaId> GetGaiaIDs(
     const std::vector<gaia::ListedAccount>& listed_accounts) {
-  base::flat_set<GaiaId> result;
-  for (const gaia::ListedAccount& listed_account : listed_accounts) {
-    result.insert(listed_account.gaia_id);
-  }
-  return result;
+  return base::MakeFlatSet<GaiaId>(
+      listed_accounts, /*comp=*/{},
+      [](const gaia::ListedAccount& listed_account) {
+        return listed_account.gaia_id;
+      });
 }
 
 base::flat_set<GaiaId> GetGaiaIDs(
     const google::protobuf::Map<std::string, EnclaveLocalState::User>& users) {
-  base::flat_set<GaiaId> result;
-  for (const auto& it : users) {
-    result.insert(GaiaId(it.first));
-  }
-  return result;
+  return base::MakeFlatSet<GaiaId>(
+      users, /*comp=*/{}, [](const auto& it) { return GaiaId(it.first); });
 }
 
 std::string UserVerifyingLabelToString(crypto::UserVerifyingKeyLabel label) {
@@ -825,40 +857,24 @@ std::optional<std::string> CBORListOfBytestringToASN1Sequence(
   std::string cert_path;
   cert_path.resize(total_bytes);
   bssl::ScopedCBB cbb;
-  CBB_init_fixed(cbb.get(), reinterpret_cast<uint8_t*>(&cert_path[0]),
+  CBB_init_fixed(cbb.get(), reinterpret_cast<uint8_t*>(cert_path.data()),
                  cert_path.size());
   CBB inner;
-  CBB_add_asn1(cbb.get(), &inner, CBS_ASN1_SEQUENCE);
+  if (!CBB_add_asn1(cbb.get(), &inner, CBS_ASN1_SEQUENCE)) {
+    return std::nullopt;
+  }
   for (const auto& bytestring : bytestrings) {
     const std::vector<uint8_t>& bytes = bytestring.GetBytestring();
     if (!CBB_add_bytes(&inner, bytes.data(), bytes.size())) {
       return std::nullopt;
     }
   }
-  size_t final_len;
-  if (!CBB_finish(cbb.get(), nullptr, &final_len)) {
+  if (!CBB_flush(cbb.get())) {
     return std::nullopt;
   }
-  cert_path.resize(final_len);
+  cert_path.resize(CBB_len(cbb.get()));
   return cert_path;
 }
-
-// Stores public metadata about a PIN. This is recorded in, for example, the
-// Vault metadata so that MagicArch can show the correct UI and accept GPM PIN
-// entries.
-struct PinMetadata {
-  static PinMetadata FromProto(const EnclaveLocalState::WrappedPIN& pin) {
-    return PinMetadata{
-        .n = pin.hash_difficulty(),
-        .is_six_digits =
-            pin.form() == EnclaveLocalState::WrappedPIN::FORM_SIX_DIGITS,
-        .salt = ToArray<16>(ToSizedSpan<16>(pin.hash_salt()))};
-  }
-
-  int n = 0;  // The scrypt `N` parameter.
-  bool is_six_digits = false;
-  std::array<uint8_t, 16> salt;
-};
 
 // Convert the response to an enclave "recovery_key_store/wrap" command, into a
 // protobuf that can be sent to the recovery key store service and extracts the
@@ -1016,51 +1032,6 @@ GetUserVerifyingKeyProviderForCreateAndDeleteOnly() {
       MakeUserVerifyingKeyConfig(EnclaveManager::UVKeyOptions{}));
 }
 
-struct HashedPIN {
-  ~HashedPIN() { std::ranges::fill(hashed, 0); }
-
-  // Copies the values of this structure into a `WrappedPIN` protobuf with a
-  // random claim key. The inner `wrapped_pin` member is not set and needs to be
-  // filled in by the caller once that value is available.
-  std::unique_ptr<EnclaveLocalState::WrappedPIN> ToWrappedPIN() const {
-    uint8_t claim_key[32];
-    crypto::RandBytes(claim_key);
-
-    auto ret = std::make_unique<EnclaveLocalState::WrappedPIN>();
-    ret->set_claim_key(VecToString(claim_key));
-    ret->set_form(this->metadata.is_six_digits
-                      ? EnclaveLocalState::WrappedPIN::FORM_SIX_DIGITS
-                      : EnclaveLocalState::WrappedPIN::FORM_ARBITRARY);
-    ret->set_hash(EnclaveLocalState::WrappedPIN::HASH_SCRYPT);
-    ret->set_hash_difficulty(this->metadata.n);
-    ret->set_hash_salt(VecToString(this->metadata.salt));
-
-    return ret;
-  }
-
-  PinMetadata metadata;
-  uint8_t hashed[32];
-};
-
-std::unique_ptr<HashedPIN> HashPINSlowly(std::string_view pin) {
-  auto hashed = std::make_unique<HashedPIN>();
-  RAND_bytes(hashed->metadata.salt.data(), hashed->metadata.salt.size());
-  // This is the primary work factor in scrypt. This value matches
-  // the original recommended parameters. Those are a little out
-  // of date in 2024, but Android is using 4096. Since this work
-  // factor falls on the server when MagicArch is used, I've stuck
-  // with this norm.
-  hashed->metadata.n = 16384;
-  hashed->metadata.is_six_digits =
-      pin.size() == 6 && std::ranges::all_of(pin, [](char c) -> bool {
-        return c >= '0' && c <= '9';
-      });
-  CHECK(EVP_PBE_scrypt(pin.data(), pin.size(), hashed->metadata.salt.data(),
-                       hashed->metadata.salt.size(), hashed->metadata.n, 8, 1,
-                       /*max_mem=*/0, hashed->hashed, sizeof(hashed->hashed)));
-  return hashed;
-}
-
 std::pair<int32_t, std::vector<uint8_t>> GetCurrentWrappedSecretForUser(
     const EnclaveLocalState::User* user) {
   CHECK(!user->wrapped_security_domain_secrets().empty());
@@ -1137,10 +1108,6 @@ ToWebAuthenticationGPMRecoveryEvent(
       return webauthn::metrics::WebAuthenticationGPMRecoveryEvent::
           kStoreKeysFromOpportunisticFlowSucceeded;
     case EnclaveManager::OutOfContextRecoveryOutcome::
-        kStoreKeysFromOpportunisticFlowIgnoredNoUV:
-      return webauthn::metrics::WebAuthenticationGPMRecoveryEvent::
-          kStoreKeysFromOpportunisticFlowIgnoredNoUV;
-    case EnclaveManager::OutOfContextRecoveryOutcome::
         kStoreKeysFromOpportunisticFlowIgnoredRedundant:
       return webauthn::metrics::WebAuthenticationGPMRecoveryEvent::
           kStoreKeysFromOpportunisticFlowIgnoredRedundant;
@@ -1149,32 +1116,6 @@ ToWebAuthenticationGPMRecoveryEvent(
       return webauthn::metrics::WebAuthenticationGPMRecoveryEvent::
           kStoreKeysFromOpportunisticFlowFailed;
   }
-}
-
-device::enclave::EnclaveTransactionResult TransactErrorToResult(
-    enclave::TransactError error) {
-  switch (error) {
-    case enclave::TransactError::kUnknownClient:
-      return device::enclave::EnclaveTransactionResult::kUnknownClient;
-    case enclave::TransactError::kMissingKey:
-      return device::enclave::EnclaveTransactionResult::kMissingKey;
-    case enclave::TransactError::kSignatureVerificationFailed:
-      return device::enclave::EnclaveTransactionResult::
-          kSignatureVerificationFailed;
-    case enclave::TransactError::kHandshakeFailed:
-      return device::enclave::EnclaveTransactionResult::kHandshakeFailed;
-    case enclave::TransactError::kWebSocketError:
-      return device::enclave::EnclaveTransactionResult::kWebSocketError;
-    case enclave::TransactError::kSigningFailed:
-    case enclave::TransactError::kUnknownServiceError:
-    case enclave::TransactError::kOther:
-      return device::enclave::EnclaveTransactionResult::kOtherError;
-  }
-}
-
-void LogRenewingPinResult(device::enclave::EnclaveTransactionResult result) {
-  base::UmaHistogramEnumeration(
-      "WebAuthentication.Enclave.RenewingPinTransactionResult", result);
 }
 
 }  // namespace
@@ -1204,7 +1145,146 @@ class EnclaveManager::StateMachine {
 
   ~StateMachine() {
     if (action_->callback) {
-      std::move(action_->callback).Run(false);
+      std::move(action_->callback)
+          .Run(ActionOutcome::kStateMachineHasBeenDestroyed);
+      FIDO_LOG(EVENT) << "Action outcome: "
+                      << ToString(ActionOutcome::kStateMachineHasBeenDestroyed);
+    }
+  }
+
+  static std::string ToString(ActionOutcome outcome) {
+    switch (outcome) {
+      case ActionOutcome::kSuccess:
+        return "Success";
+      case ActionOutcome::kGenericError:
+        return "GenericError";
+      case ActionOutcome::kStateMachineHasBeenDestroyed:
+        return "StateMachineHasBeenDestroyed";
+      case ActionOutcome::kActionCancelled:
+        return "ActionCancelled";
+      case ActionOutcome::
+          kDoDownloadingRecoveryKeyStoreKeysFailedFetchingCertXmlOrSigXml:
+        return "DoDownloadingRecoveryKeyStoreKeysFailedFetchingCertXmlOrSigXml";
+      case ActionOutcome::kDoGeneratingKeysFailedEventFailure:
+        return "DoGeneratingKeysFailedEventFailure";
+      case ActionOutcome::kDoJoiningDomainFailedTrustedVaultRegistrationError:
+        return "DoJoiningDomainFailedTrustedVaultRegistrationError";
+      case ActionOutcome::
+          kDoJoiningPINToDomainFailedSecretWrappingMalformedResponse:
+        return "DoJoiningPINToDomainFailedSecretWrappingMalformedResponse";
+      case ActionOutcome::
+          kDoJoiningPINToDomainFailedTrustedVaultRegistrationStatusFailure:
+        return "DoJoiningPINToDomainFailedTrustedVaultRegistrationStatusFailur"
+               "e";
+      case ActionOutcome::
+          kDoJoiningUpdatedPINToDomainFailedTrustedVaultRegistrationStatusError:
+        return "DoJoiningUpdatedPINToDomainFailedTrustedVaultRegistrationStatus"
+               "Error";
+      case ActionOutcome::kDoNextActionFailedRenewPinWhileUserNotRegistered:
+        return "DoNextActionFailedRenewPinWhileUserNotRegistered";
+      case ActionOutcome::
+          kDoNextActionFailedSetOrUpdatePinWhileUserNotRegistered:
+        return "DoNextActionFailedSetOrUpdatePinWhileUserNotRegistered";
+      case ActionOutcome::
+          kDoRegisteringWithEnclaveFailedEnclaveRegistrationError:
+        return "DoRegisteringWithEnclaveFailedEnclaveRegistrationError";
+      case ActionOutcome::kDoRegisteringWithEnclaveFailedEventFailure:
+        return "DoRegisteringWithEnclaveFailedEventFailure";
+      case ActionOutcome::kDoRegisteringWithEnclaveFailedWrappedKeyWasInvalid:
+        return "DoRegisteringWithEnclaveFailedWrappedKeyWasInvalid";
+      case ActionOutcome::kDoRenewingPINFailedCohortNotYetDeprecated:
+        return "DoRenewingPINFailedCohortNotYetDeprecated";
+      case ActionOutcome::kDoRenewingPINFailedErrorResponse:
+        return "DoRenewingPINFailedErrorResponse";
+      case ActionOutcome::kDoRenewingPINFailedEventFailure:
+        return "DoRenewingPINFailedEventFailure";
+      case ActionOutcome::kDoRenewingPINFailedParseWrappedPinFromCborFailure:
+        return "DoRenewingPINFailedParseWrappedPinFromCborFailure";
+      case ActionOutcome::kDoRenewingPINFailedRecoveryStoreDowngrade:
+        return "DoRenewingPINFailedRecoveryStoreDowngrade";
+      case ActionOutcome::kDoSettingPINFailedCanNotParseWrappedPinFromCbor:
+        return "DoSettingPINFailedCanNotParseWrappedPinFromCbor";
+      case ActionOutcome::kDoSettingPINFailedEventFailure:
+        return "DoSettingPINFailedEventFailure";
+      case ActionOutcome::kDoSettingPINFailedPinChangeResultedInErrorResponse:
+        return "DoSettingPINFailedPinChangeResultedInErrorResponse";
+      case ActionOutcome::
+          kDoStoringOpportunisticallyRetrievedKeyFailedNoSystemUvNoGpmPin:
+        return "DoStoringOpportunisticallyRetrievedKeyFailedNoSystemUvNoGpmPin";
+      case ActionOutcome::
+          kDoStoringOpportunisticallyRetrievedKeyFailedWrappedPinParsingProblem:
+        return "DoStoringOpportunisticallyRetrievedKeyFailedWrappedPinParsingPr"
+               "oblem";
+      case ActionOutcome::kDoSyncingWithSecurityDomainFailedAlreadyHasPin:
+        return "DoSyncingWithSecurityDomainFailedAlreadyHasPin";
+      case ActionOutcome::
+          kDoSyncingWithSecurityDomainFailedSecurityDomainHasBeenReset:
+        return "DoSyncingWithSecurityDomainFailedSecurityDomainHasBeenReset";
+      case ActionOutcome::
+          kDoSyncingWithSecurityDomainFailedTriedToChangePinButSdsReportsNoPin:
+        return "DoSyncingWithSecurityDomainFailedTriedToChangePinButSdsReportsN"
+               "oPin";
+      case ActionOutcome::
+          kDoSyncingWithSecurityDomainFailedTrustedVaultErrorResponse:
+        return "DoSyncingWithSecurityDomainFailedTrustedVaultErrorResponse";
+      case ActionOutcome::kDoUnregisteringFailedEnclaveResponseError:
+        return "DoUnregisteringFailedEnclaveResponseError";
+      case ActionOutcome::kDoUnregisteringFailedEventFailure:
+        return "DoUnregisteringFailedEventFailure";
+      case ActionOutcome::
+          kDoWaitingForEnclaveTokenForPINWrappingFailedEventFailure:
+        return "DoWaitingForEnclaveTokenForPINWrappingFailedEventFailure";
+      case ActionOutcome::
+          kDoWaitingForEnclaveTokenForRegistrationFailedEventFailure:
+        return "DoWaitingForEnclaveTokenForRegistrationFailedEventFailure";
+      case ActionOutcome::
+          kDoWaitingForEnclaveTokenForUnregisterFailedEventFailure:
+        return "DoWaitingForEnclaveTokenForUnregisterFailedEventFailure";
+      case ActionOutcome::
+          kDoWaitingForEnclaveTokenForWrappingFailedToGetAccessToken:
+        return "DoWaitingForEnclaveTokenForWrappingFailedToGetAccessToken";
+      case ActionOutcome::
+          kDoWaitingForRecoveryKeyStoreFailedToUploadToRecoveryKeyStore:
+        return "DoWaitingForRecoveryKeyStoreFailedToUploadToRecoveryKeyStore";
+      case ActionOutcome::kDoWrappingPINAndSecretFailedErrorResponse:
+        return "DoWrappingPINAndSecretFailedErrorResponse";
+      case ActionOutcome::kDoWrappingPINAndSecretFailedEventFailure:
+        return "DoWrappingPINAndSecretFailedEventFailure";
+      case ActionOutcome::
+          kDoWrappingPINAndSecretFailedToTranslateResponseToProto:
+        return "DoWrappingPINAndSecretFailedToTranslateResponseToProto";
+      case ActionOutcome::kDoWrappingSecretsFailedToStoreWrappedSecrets:
+        return "DoWrappingSecretsFailedToStoreWrappedSecrets";
+      case ActionOutcome::kDoWrappingSecretsFailedToWrapSecurityDomainSecrets:
+        return "DoWrappingSecretsFailedToWrapSecurityDomainSecrets";
+      case ActionOutcome::kDoWrappingSecretsFailedWrappingResultedInError:
+        return "DoWrappingSecretsFailedWrappingResultedInError";
+      case ActionOutcome::
+          kUploadVaultAndMemberFromResponseFailedResponseWasNotMap:
+        return "UploadVaultAndMemberFromResponseFailedResponseWasNotMap";
+      case ActionOutcome::
+          kUploadVaultAndMemberFromResponseFailedToParseResponse:
+        return "UploadVaultAndMemberFromResponseFailedToParseResponse";
+      case ActionOutcome::kDoNextActionFailedAccountMismatch:
+        return "DoNextActionFailedAccountMismatch";
+      case ActionOutcome::kAddDeviceToAccountNotStartedWrappedPinParsingError:
+        return "AddDeviceToAccountNotStartedWrappedPinParsingError";
+      case ActionOutcome::
+          kConsiderSecurityDomainStateNotStartedWrappedPinParsingError:
+        return "ConsiderSecurityDomainStateNotStartedWrappedPinParsingError";
+      case ActionOutcome::kDoNextActionFailedICloudKeychainKeyAlreadyReady:
+        return "DoNextActionFailedICloudKeychainKeyAlreadyReady";
+      case ActionOutcome::
+          kStartICloudKeychainRecoveryFailedTrustedVaultErrorResponse:
+        return "StartICloudKeychainRecoveryFailedTrustedVaultErrorResponse";
+      case ActionOutcome::
+          kStartICloudKeychainRecoveryFailedNoICloudKeysInAccount:
+        return "StartICloudKeychainRecoveryFailedNoICloudKeysInAccount";
+      case ActionOutcome::
+          kDoRecoveringWithICloudKeychainFailedNoMatchingLocalICloudKey:
+        return "DoRecoveringWithICloudKeychainFailedNoMatchingLocalICloudKey";
+      case ActionOutcome::kDoRecoveringWithICloudKeychainFailedDecryptionFailed:
+        return "DoRecoveringWithICloudKeychainFailedDecryptionFailed";
     }
   }
 
@@ -1229,6 +1309,7 @@ class EnclaveManager::StateMachine {
     kJoiningUpdatedPINToDomain,
 #if BUILDFLAG(IS_MAC)
     kJoiningICloudKeychainToDomain,
+    kRecoveringWithICloudKeychain,
 #endif  // BUILDFLAG(IS_MAC)
     // Setting the PIN using `recovery_key_store/wrap_pin_and_secret`.
     kSettingPIN,
@@ -1236,11 +1317,19 @@ class EnclaveManager::StateMachine {
     kWaitingForEnclaveTokenForUnregister,
     kUnregistering,
     kSyncingWithSecurityDomain,
+    kDownloadingAccountState,
+    kStoringOpportunisticallyRetrievedKey,
   };
 
   enum class FetchedFile {
     kCertFile,
     kSigFile,
+  };
+
+  struct OpportunisticRetrievalCheckResult {
+    trusted_vault::DownloadAuthenticationFactorsRegistrationStateResult
+        account_state;
+    SystemUv system_uv;
   };
 
   using DeferredUVKeyCreation =
@@ -1279,7 +1368,12 @@ class EnclaveManager::StateMachine {
       PINHashed,
       Response,
       trusted_vault::RecoveryKeyStoreStatus,
-      trusted_vault::DownloadAuthenticationFactorsRegistrationStateResult>;
+      trusted_vault::DownloadAuthenticationFactorsRegistrationStateResult,
+#if BUILDFLAG(IS_MAC)
+      webauthn::ICloudRecoveryResult,
+#endif  // BUILDFLAG(IS_MAC)
+      OpportunisticRetrievalCheckResult,
+      SystemUv>;
 
   void Process(Event event) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -1365,6 +1459,10 @@ class EnclaveManager::StateMachine {
       case State::kJoiningICloudKeychainToDomain:
         DoJoiningICloudKeychainToDomain(std::move(event));
         break;
+
+      case State::kRecoveringWithICloudKeychain:
+        DoRecoveringWithICloudKeychain(std::move(event));
+        break;
 #endif  // BUILDFLAG(IS_MAC)
 
       case State::kWaitingForEnclaveTokenForUnregister:
@@ -1378,14 +1476,21 @@ class EnclaveManager::StateMachine {
       case State::kSyncingWithSecurityDomain:
         DoSyncingWithSecurityDomain(std::move(event));
         break;
+
+      case State::kDownloadingAccountState:
+        DoDownloadingAccountState(std::move(event));
+        break;
+
+      case State::kStoringOpportunisticallyRetrievedKey:
+        DoStoringOpportunisticallyRetrievedKey(std::move(event));
+        break;
     }
 
     FIDO_LOG(EVENT) << ToString(initial_state) << " -" << event_str << "-> "
                     << ToString(state_);
 
     if (state_ == State::kStop) {
-      std::move(action_->callback).Run(success_);
-      manager_->Stopped();
+      HandleStoppedState();
       // `this` has been deleted now.
       return;
     }
@@ -1402,13 +1507,24 @@ class EnclaveManager::StateMachine {
     FIDO_LOG(EVENT) << ToString(prior_state) << " --> " << ToString(state_);
 
     if (state_ == State::kStop) {
-      std::move(action_->callback).Run(success_);
-      manager_->Stopped();
+      HandleStoppedState();
       // `this` has been deleted now.
       return;
     }
 
     processing_ = false;
+  }
+
+  void Stop(ActionOutcome outcome) {
+    state_ = State::kStop;
+    outcome_ = outcome;
+  }
+
+  void HandleStoppedState() {
+    std::move(action_->callback).Run(outcome_);
+    FIDO_LOG(EVENT) << "Action outcome: " << ToString(outcome_);
+    manager_->Stopped();
+    // `this` has been deleted now.
   }
 
   static std::string ToString(State state) {
@@ -1450,6 +1566,8 @@ class EnclaveManager::StateMachine {
 #if BUILDFLAG(IS_MAC)
       case State::kJoiningICloudKeychainToDomain:
         return "JoiningICloudKeychainToDomain";
+      case State::kRecoveringWithICloudKeychain:
+        return "RecoveringWithICloudKeychain";
 #endif  // BUILDFLAG(IS_MAC)
       case State::kWaitingForEnclaveTokenForUnregister:
         return "WaitingForEnclaveTokenForUnregister";
@@ -1457,6 +1575,10 @@ class EnclaveManager::StateMachine {
         return "Unregistering";
       case State::kSyncingWithSecurityDomain:
         return "kSyncingWithSecurityDomain";
+      case State::kDownloadingAccountState:
+        return "DownloadingAccountState";
+      case State::kStoringOpportunisticallyRetrievedKey:
+        return "kStoringOpportunisticallyRetrievedKey";
     }
   }
 
@@ -1544,6 +1666,43 @@ class EnclaveManager::StateMachine {
                    ToString(result.state), " ", "has_gpm_pin: ",
                    result.gpm_pin_metadata.has_value() ? "yes" : "no", ")"});
             },
+#if BUILDFLAG(IS_MAC)
+            [](const webauthn::ICloudRecoveryResult& result) {
+              return base::StrCat({"ICloudRecoveryResult(",
+                                   result.has_value() ? "ok" : "error", ")"});
+            },
+#endif  // BUILDFLAG(IS_MAC)
+            [](const OpportunisticRetrievalCheckResult& result) {
+              const bool has_pin =
+                  result.account_state.gpm_pin_metadata &&
+                  result.account_state.gpm_pin_metadata->usable_pin_metadata;
+              bool has_system_uv;
+              switch (result.system_uv) {
+                case SystemUv::kSupported:
+                  has_system_uv = true;
+                  break;
+                case SystemUv::kNotSupported:
+                  has_system_uv = false;
+                  break;
+              }
+              return base::StrCat(
+                  {"InformationAboutGpmPinAndSystemUv(",
+                   "has_gpm_pin: ", has_pin ? "yes" : "no",
+                   "has_system_uv: ", has_system_uv ? "yes" : "no", ")"});
+            },
+            [](const SystemUv& system_uv) {
+              bool has_system_uv;
+              switch (system_uv) {
+                case SystemUv::kSupported:
+                  has_system_uv = true;
+                  break;
+                case SystemUv::kNotSupported:
+                  has_system_uv = false;
+                  break;
+              }
+              return base::StrCat(
+                  {"SystemUv(", has_system_uv ? "yes" : "no", ")"});
+            },
         },
         event);
   }
@@ -1559,6 +1718,56 @@ class EnclaveManager::StateMachine {
 
   void DoNextAction() {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+    if (!action_->gaia_ids_to_remove.empty()) {
+      for (const auto& gaia_id : action_->gaia_ids_to_remove) {
+        local_state_.mutable_users()->erase(gaia_id.ToString());
+      }
+      manager_->WriteState(&local_state_);
+      Stop(ActionOutcome::kSuccess);
+      return;
+    }
+
+#if BUILDFLAG(IS_MAC)
+    if (action_->recover_with_icloud_keychain) {
+      if (!user_->wrapped_security_domain_secrets().empty()) {
+        Stop(ActionOutcome::kDoNextActionFailedICloudKeychainKeyAlreadyReady);
+        return;
+      }
+      if (action_->account_state_gaia_id) {
+        CHECK(action_->account_state);
+        const bool matches_primary_account =
+            *action_->account_state_gaia_id == primary_account_info_->gaia;
+        base::UmaHistogramEnumeration(
+            "WebAuthentication.Enclave.ICloudRecoveryAccountStateUsage",
+            matches_primary_account
+                ? ICloudRecoveryAccountStateUsage::kProvidedAndUsed
+                : ICloudRecoveryAccountStateUsage::kProvidedAndDiscarded);
+        if (!matches_primary_account) {
+          action_->account_state_gaia_id.reset();
+          action_->account_state.reset();
+          DownloadAccountState();
+          return;
+        }
+      } else if (!action_->account_state) {
+        base::UmaHistogramEnumeration(
+            "WebAuthentication.Enclave.ICloudRecoveryAccountStateUsage",
+            ICloudRecoveryAccountStateUsage::kNotProvided);
+        DownloadAccountState();
+        return;
+      }
+      // Cleared so that the next DoNextAction() pass stores the recovered key.
+      action_->recover_with_icloud_keychain = false;
+      StartICloudKeychainRecovery();
+      return;
+    }
+#endif  // BUILDFLAG(IS_MAC)
+
+    if (action_->opportunistic_store_keys_args) {
+      state_ = State::kStoringOpportunisticallyRetrievedKey;
+      VerifySystemUvAndGpmPinBeforeStoringOpportunisticallyRetrievedKey();
+      return;
+    }
 
     if ((action_->want_registration || action_->store_keys_args ||
          !action_->pin.empty()) &&
@@ -1595,7 +1804,13 @@ class EnclaveManager::StateMachine {
     }
 
     if (user_->registered() && action_->store_keys_args) {
-      CHECK_EQ(primary_account_info_->gaia, action_->store_keys_args->gaia_id);
+      if (primary_account_info_->gaia != action_->store_keys_args->gaia_id) {
+        // This happens when we stored keys for a different account, e.g.
+        // because a new account became the primary account between storing keys
+        // and enrollment.
+        Stop(ActionOutcome::kDoNextActionFailedAccountMismatch);
+        return;
+      }
       auto store_keys_args = std::move(action_->store_keys_args);
       action_->store_keys_args.reset();
 
@@ -1607,6 +1822,10 @@ class EnclaveManager::StateMachine {
         GetAccessTokenInternal();
       } else if (!user_->joined() && !user_->member_public_key().empty()) {
         JoinSecurityDomain();
+      } else {
+        FIDO_LOG(ERROR)
+            << "Ignoring known security domain secret for joined user";
+        Stop(ActionOutcome::kSuccess);
       }
       return;
     }
@@ -1621,7 +1840,8 @@ class EnclaveManager::StateMachine {
 
     if (!action_->set_pin.empty() || !action_->updated_pin.empty()) {
       if (!user_->registered()) {
-        state_ = State::kStop;
+        Stop(ActionOutcome::
+                 kDoNextActionFailedSetOrUpdatePinWhileUserNotRegistered);
         return;
       }
 
@@ -1635,7 +1855,7 @@ class EnclaveManager::StateMachine {
 
     if (action_->renew_pin) {
       if (!user_->registered()) {
-        state_ = State::kStop;
+        Stop(ActionOutcome::kDoNextActionFailedRenewPinWhileUserNotRegistered);
         return;
       }
 
@@ -1646,8 +1866,7 @@ class EnclaveManager::StateMachine {
 
     if (action_->unregister) {
       if (!user_->registered()) {
-        success_ = true;
-        state_ = State::kStop;
+        Stop(ActionOutcome::kSuccess);
         return;
       }
 
@@ -1661,8 +1880,7 @@ class EnclaveManager::StateMachine {
       manager_->WriteState(&local_state_);
     }
 
-    success_ = true;
-    state_ = State::kStop;
+    Stop(ActionOutcome::kSuccess);
   }
 
   void FetchComplete(FetchedFile file, std::optional<std::string> contents) {
@@ -1791,15 +2009,15 @@ class EnclaveManager::StateMachine {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
     if (std::holds_alternative<Failure>(event)) {
-      state_ = State::kStop;
+      Stop(ActionOutcome::kDoGeneratingKeysFailedEventFailure);
       return;
     }
     CHECK(std::holds_alternative<KeyReady>(event)) << ToString(event);
 
     bool state_dirty = false;
 
-    MaybeUVKey maybe_uv_key =
-        std::move(std::get_if<KeyReady>(&event)->value().first);
+    auto [maybe_uv_key, identity_key] =
+        std::move(std::get<KeyReady>(event).value());
     // TODO(crbug.com/40253837): There is a presubmit bug that makes the script
     // complain about the unique_ptr within the holds_alternative if they are
     // on different lines. The type alias is just to work around that.
@@ -1817,10 +2035,9 @@ class EnclaveManager::StateMachine {
       user_->set_deferred_uv_key_creation(true);
     }
 
-    manager_->identity_key_ = base::MakeRefCounted<
-        unexportable_keys::RefCountedUnexportableSigningKey>(
-        std::move(std::get_if<KeyReady>(&event)->value().second),
-        unexportable_keys::UnexportableKeyId());
+    manager_->identity_key_ =
+        unexportable_keys::MakeRefCountedUnexportableSigningKey(
+            std::move(identity_key));
 
     if (manager_->user_verifying_key_) {
       const std::vector<uint8_t> uv_public_key =
@@ -1838,8 +2055,8 @@ class EnclaveManager::StateMachine {
         manager_->identity_key_->key().GetSubjectPublicKeyInfo();
     const std::string spki_str = VecToString(spki);
     if (user_->identity_public_key() != spki_str) {
-      std::array<uint8_t, crypto::kSHA256Length> device_id =
-          crypto::SHA256Hash(spki);
+      std::array<uint8_t, crypto::hash::kSha256Size> device_id =
+          crypto::hash::Sha256(spki);
       user_->set_identity_public_key(spki_str);
       user_->set_wrapped_identity_private_key(
           VecToString(manager_->identity_key_->key().GetWrappedKey()));
@@ -1863,20 +2080,22 @@ class EnclaveManager::StateMachine {
     access_token_fetcher_.reset();
     if (std::holds_alternative<Failure>(event)) {
       FIDO_LOG(ERROR) << "Failed to get access token for enclave";
-      state_ = State::kStop;
+      Stop(ActionOutcome::
+               kDoWaitingForEnclaveTokenForRegistrationFailedEventFailure);
       return;
     }
     CHECK(std::holds_alternative<AccessToken>(event)) << ToString(event);
 
     state_ = State::kRegisteringWithEnclave;
-    std::string token = std::move(std::get_if<AccessToken>(&event)->value());
-    enclave::Transact(
+    std::string token = std::move(std::get<AccessToken>(event).value());
+    pending_transaction_ = enclave::Transact(
         manager_->network_context_factory_, enclave::GetEnclaveIdentity(),
         std::move(token),
         /*reauthentication_token=*/std::nullopt,
         BuildRegistrationMessage(
             user_->device_id(), manager_->identity_key_->key(),
             manager_->user_verifying_key_, user_->deferred_uv_key_creation()),
+        enclave::EnclaveTransactionTypeForUMA::kDeviceRegister,
         enclave::SigningCallback(),
         base::BindOnce(&StateMachine::OnEnclaveResponse,
                        weak_ptr_factory_.GetWeakPtr()));
@@ -1886,16 +2105,17 @@ class EnclaveManager::StateMachine {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
     if (std::holds_alternative<Failure>(event)) {
-      state_ = State::kStop;
+      Stop(ActionOutcome::kDoRegisteringWithEnclaveFailedEventFailure);
       return;
     }
 
     cbor::Value response =
-        std::move(std::get_if<EnclaveResponse>(&event)->value());
+        std::move(std::get<EnclaveResponse>(event).value());
     if (!IsAllOk(response, 2)) {
       FIDO_LOG(ERROR) << "Registration resulted in error response: "
-                      << cbor::DiagnosticWriter::Write(response);
-      state_ = State::kStop;
+                      << cbor::WriteDiagnostic(response);
+      Stop(ActionOutcome::
+               kDoRegisteringWithEnclaveFailedEnclaveRegistrationError);
       return;
     }
 
@@ -1905,8 +2125,8 @@ class EnclaveManager::StateMachine {
                        .find(cbor::Value(enclave::kResponseSuccessKey))
                        ->second)) {
       FIDO_LOG(ERROR) << "Wrapped member key was invalid: "
-                      << cbor::DiagnosticWriter::Write(response);
-      state_ = State::kStop;
+                      << cbor::WriteDiagnostic(response);
+      Stop(ActionOutcome::kDoRegisteringWithEnclaveFailedWrappedKeyWasInvalid);
       return;
     }
 
@@ -1921,18 +2141,20 @@ class EnclaveManager::StateMachine {
     access_token_fetcher_.reset();
     if (std::holds_alternative<Failure>(event)) {
       FIDO_LOG(ERROR) << "Failed to get access token for enclave";
-      state_ = State::kStop;
+      Stop(ActionOutcome::
+               kDoWaitingForEnclaveTokenForWrappingFailedToGetAccessToken);
       return;
     }
 
     state_ = State::kWrappingSecrets;
-    std::string token = std::move(std::get_if<AccessToken>(&event)->value());
-    enclave::Transact(
+    std::string token = std::move(std::get<AccessToken>(event).value());
+    pending_transaction_ = enclave::Transact(
         manager_->network_context_factory_, enclave::GetEnclaveIdentity(),
         std::move(token),
         /*reauthentication_token=*/std::nullopt,
         cbor::Value(
             BuildSecretWrappingEnclaveRequest(new_security_domain_secrets_)),
+        enclave::EnclaveTransactionTypeForUMA::kKeysWrapSecrets,
         manager_->IdentityKeySigningCallback(),
         base::BindOnce(
             [](base::WeakPtr<StateMachine> machine,
@@ -1958,23 +2180,23 @@ class EnclaveManager::StateMachine {
 
     if (std::holds_alternative<Failure>(event)) {
       FIDO_LOG(ERROR) << "Failed to wrap security domain secrets";
-      state_ = State::kStop;
+      Stop(ActionOutcome::kDoWrappingSecretsFailedToWrapSecurityDomainSecrets);
       return;
     }
 
     cbor::Value response =
-        std::move(std::get_if<EnclaveResponse>(&event)->value());
+        std::move(std::get<EnclaveResponse>(event).value());
     if (!IsAllOk(response, new_security_domain_secrets.size())) {
       FIDO_LOG(ERROR) << "Wrapping resulted in error response: "
-                      << cbor::DiagnosticWriter::Write(response);
-      state_ = State::kStop;
+                      << cbor::WriteDiagnostic(response);
+      Stop(ActionOutcome::kDoWrappingSecretsFailedWrappingResultedInError);
       return;
     }
 
     if (!StoreWrappedSecrets(user_, new_security_domain_secrets,
                              response.GetArray())) {
       FIDO_LOG(ERROR) << "Failed to store wrapped secrets";
-      state_ = State::kStop;
+      Stop(ActionOutcome::kDoWrappingSecretsFailedToStoreWrappedSecrets);
       return;
     }
 
@@ -2002,7 +2224,7 @@ class EnclaveManager::StateMachine {
 
     CHECK(std::holds_alternative<JoinStatus>(event));
     const trusted_vault::TrustedVaultRegistrationStatus status =
-        std::get_if<JoinStatus>(&event)->value().first;
+        std::get<JoinStatus>(event).value().first;
 
     switch (status) {
       case trusted_vault::TrustedVaultRegistrationStatus::kSuccess:
@@ -2013,7 +2235,8 @@ class EnclaveManager::StateMachine {
         break;
       default:
         manager_->ClearRegistration();
-        state_ = State::kStop;
+        Stop(
+            ActionOutcome::kDoJoiningDomainFailedTrustedVaultRegistrationError);
         break;
     }
   }
@@ -2024,6 +2247,7 @@ class EnclaveManager::StateMachine {
         manager_->trusted_vault_conn_
             ->DownloadAuthenticationFactorsRegistrationState(
                 *primary_account_info_,
+                trusted_vault::SecurityDomainId::kPasskeys,
                 base::BindOnce(
                     [](base::WeakPtr<EnclaveManager::StateMachine> machine,
                        trusted_vault::
@@ -2049,7 +2273,8 @@ class EnclaveManager::StateMachine {
     if (result.state ==
         trusted_vault::DownloadAuthenticationFactorsRegistrationStateResult::
             State::kError) {
-      state_ = State::kStop;
+      Stop(ActionOutcome::
+               kDoSyncingWithSecurityDomainFailedTrustedVaultErrorResponse);
       return;
     }
 
@@ -2058,12 +2283,8 @@ class EnclaveManager::StateMachine {
       // out.
       manager_->ClearRegistration();
       FIDO_LOG(ERROR) << "The security domain has been reset.";
-      state_ = State::kStop;
-      if (is_pin_renewal_) {
-        base::UmaHistogramEnumeration(
-            kPinRenewalFailureHistogram,
-            PinRenewalFailureCause::kSecurityDomainReset);
-      }
+      Stop(ActionOutcome::
+               kDoSyncingWithSecurityDomainFailedSecurityDomainHasBeenReset);
       return;
     }
 
@@ -2073,12 +2294,9 @@ class EnclaveManager::StateMachine {
       // there's a bug in the server, but also don't try renewing or updating it
       // as this risks joining to an out of date PIN.
       FIDO_LOG(ERROR) << "Tried to change the PIN, but SDS repots no PIN";
-      if (is_pin_renewal_) {
-        base::UmaHistogramEnumeration(
-            kPinRenewalFailureHistogram,
-            PinRenewalFailureCause::kSecurityDomainReportsNoPin);
-      }
-      state_ = State::kStop;
+      Stop(
+          ActionOutcome::
+              kDoSyncingWithSecurityDomainFailedTriedToChangePinButSdsReportsNoPin);
       return;
     }
     if (result.gpm_pin_metadata) {
@@ -2108,7 +2326,7 @@ class EnclaveManager::StateMachine {
 
     if (is_set_pin_ && result.gpm_pin_metadata) {
       // There is already a PIN.
-      state_ = State::kStop;
+      Stop(ActionOutcome::kDoSyncingWithSecurityDomainFailedAlreadyHasPin);
       return;
     }
 
@@ -2159,11 +2377,8 @@ class EnclaveManager::StateMachine {
 
     if (!cert_xml_ || !sig_xml_) {
       // One (or both) fetches failed.
-      state_ = State::kStop;
-      if (is_pin_renewal_) {
-        base::UmaHistogramEnumeration(kPinRenewalFailureHistogram,
-                                      PinRenewalFailureCause::kDuringDownload);
-      }
+      Stop(ActionOutcome::
+               kDoDownloadingRecoveryKeyStoreKeysFailedFetchingCertXmlOrSigXml);
       return;
     }
 
@@ -2177,12 +2392,8 @@ class EnclaveManager::StateMachine {
     access_token_fetcher_.reset();
     if (std::holds_alternative<Failure>(event)) {
       FIDO_LOG(ERROR) << "Failed to get access token for enclave";
-      if (is_pin_renewal_) {
-        base::UmaHistogramEnumeration(
-            kPinRenewalFailureHistogram,
-            PinRenewalFailureCause::kGettingAccessToken);
-      }
-      state_ = State::kStop;
+      Stop(ActionOutcome::
+               kDoWaitingForEnclaveTokenForPINWrappingFailedEventFailure);
       return;
     }
     CHECK(std::holds_alternative<AccessToken>(event)) << ToString(event);
@@ -2199,7 +2410,7 @@ class EnclaveManager::StateMachine {
 
   void SendPINAndSecretWrappingRequest(std::string token) {
     state_ = State::kWrappingPINAndSecret;
-    enclave::Transact(
+    pending_transaction_ = enclave::Transact(
         manager_->network_context_factory_, enclave::GetEnclaveIdentity(),
         std::move(token),
         /*reauthentication_token=*/std::nullopt,
@@ -2209,6 +2420,8 @@ class EnclaveManager::StateMachine {
                 std::move(*sig_xml_)),
             BuildSecretWrappingEnclaveRequest(
                 GetNewSecretsToStore(*user_, *store_keys_args_for_joining_))),
+        enclave::EnclaveTransactionTypeForUMA::
+            kRecoveryKeyStoreWrapPINAndKeysWrap,
         manager_->IdentityKeySigningCallback(),
         base::BindOnce(&StateMachine::OnEnclaveResponse,
                        weak_ptr_factory_.GetWeakPtr()));
@@ -2218,13 +2431,15 @@ class EnclaveManager::StateMachine {
     state_ = State::kSettingPIN;
     std::vector<uint8_t> wrapped_secret =
         GetCurrentWrappedSecretForUser(user_).second;
-    enclave::Transact(
+    pending_transaction_ = enclave::Transact(
         manager_->network_context_factory_, enclave::GetEnclaveIdentity(),
         std::move(token), std::move(rapt_),
         BuildPINAndSecurityDomainSecretWrappingEnclaveRequest(
             hashed_pin_->hashed,
             ToSizedSpan<32>(wrapped_pin_proto_->claim_key()),
             std::move(*cert_xml_), std::move(*sig_xml_), wrapped_secret),
+        enclave::EnclaveTransactionTypeForUMA::
+            kRecoveryKeyStoreWrapPINAndSecret,
         manager_->IdentityKeySigningCallback(),
         base::BindOnce(&StateMachine::OnEnclaveResponse,
                        weak_ptr_factory_.GetWeakPtr()));
@@ -2232,13 +2447,14 @@ class EnclaveManager::StateMachine {
 
   void SendPINRenewalRequest(std::string token) {
     state_ = State::kRenewingPIN;
-    enclave::Transact(
+    pending_transaction_ = enclave::Transact(
         manager_->network_context_factory_, enclave::GetEnclaveIdentity(),
         std::move(token), std::nullopt,
         BuildPINRenewalRequest(
             std::move(*cert_xml_), std::move(*sig_xml_),
             GetCurrentWrappedSecretForUser(user_).second,
             base::as_byte_span(user_->wrapped_pin().wrapped_pin())),
+        enclave::EnclaveTransactionTypeForUMA::kRecoveryKeyStoreRewrapPIN,
         manager_->IdentityKeySigningCallback(),
         base::BindOnce(&StateMachine::OnEnclaveResponse,
                        weak_ptr_factory_.GetWeakPtr()));
@@ -2248,7 +2464,7 @@ class EnclaveManager::StateMachine {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
     if (std::holds_alternative<Failure>(event)) {
-      state_ = State::kStop;
+      Stop(ActionOutcome::kDoWrappingPINAndSecretFailedEventFailure);
       return;
     }
 
@@ -2256,8 +2472,8 @@ class EnclaveManager::StateMachine {
         std::move(std::get_if<EnclaveResponse>(&event)->value());
     if (!IsAllOk(response, 2)) {
       FIDO_LOG(ERROR) << "PIN wrapping resulted in error response: "
-                      << cbor::DiagnosticWriter::Write(response);
-      state_ = State::kStop;
+                      << cbor::WriteDiagnostic(response);
+      Stop(ActionOutcome::kDoWrappingPINAndSecretFailedErrorResponse);
       return;
     }
 
@@ -2272,7 +2488,8 @@ class EnclaveManager::StateMachine {
     if (!recovery_key_store_wrap_response_) {
       FIDO_LOG(ERROR)
           << "Failed to translate response into an UpdateVaultProto";
-      state_ = State::kStop;
+      Stop(ActionOutcome::
+               kDoWrappingPINAndSecretFailedToTranslateResponseToProto);
       return;
     }
 
@@ -2303,12 +2520,9 @@ class EnclaveManager::StateMachine {
     const auto* status =
         std::get_if<trusted_vault::RecoveryKeyStoreStatus>(&event);
     if (*status != trusted_vault::RecoveryKeyStoreStatus::kSuccess) {
-      if (is_pin_renewal_) {
-        base::UmaHistogramEnumeration(kPinRenewalFailureHistogram,
-                                      PinRenewalFailureCause::kRKSUpload);
-      }
       FIDO_LOG(ERROR) << "Failed to upload to recovery key store";
-      state_ = State::kStop;
+      Stop(ActionOutcome::
+               kDoWaitingForRecoveryKeyStoreFailedToUploadToRecoveryKeyStore);
       return;
     }
 
@@ -2352,8 +2566,8 @@ class EnclaveManager::StateMachine {
       member_keys_source = store_keys_args_for_joining_->keys;
     }
     join_request_ = manager_->trusted_vault_conn_->RegisterAuthenticationFactor(
-        *primary_account_info_, std::move(*member_keys_source),
-        *secure_box_pub_key,
+        *primary_account_info_, trusted_vault::SecurityDomainId::kPasskeys,
+        std::move(*member_keys_source), *secure_box_pub_key,
         trusted_vault::GpmPinMetadata(
             action_->pin_public_key,
             trusted_vault::UsableRecoveryPinMetadata(
@@ -2374,14 +2588,15 @@ class EnclaveManager::StateMachine {
     const int key_version = join_status.second;
 
     if (status != trusted_vault::TrustedVaultRegistrationStatus::kSuccess) {
-      state_ = State::kStop;
+      Stop(
+          ActionOutcome::
+              kDoJoiningPINToDomainFailedTrustedVaultRegistrationStatusFailure);
       return;
     }
 
     if (is_set_pin_) {
       // If adding a PIN to an existing account, then we're done.
-      success_ = true;
-      state_ = State::kStop;
+      Stop(ActionOutcome::kSuccess);
       return;
     }
 
@@ -2391,8 +2606,9 @@ class EnclaveManager::StateMachine {
             user_, GetNewSecretsToStore(*user_, *store_keys_args_for_joining_),
             base::span_from_ref(wrapping_response_->GetArray()[1]))) {
       FIDO_LOG(ERROR) << "Secret wrapping resulted in malformed response: "
-                      << cbor::DiagnosticWriter::Write(*wrapping_response_);
-      state_ = State::kStop;
+                      << cbor::WriteDiagnostic(*wrapping_response_);
+      Stop(ActionOutcome::
+               kDoJoiningPINToDomainFailedSecretWrappingMalformedResponse);
       return;
     }
 
@@ -2411,14 +2627,12 @@ class EnclaveManager::StateMachine {
     const trusted_vault::TrustedVaultRegistrationStatus status =
         join_status.first;
 
-    state_ = State::kStop;
-    success_ =
-        status == trusted_vault::TrustedVaultRegistrationStatus::kSuccess;
-    if (!success_) {
-      if (is_pin_renewal_) {
-        base::UmaHistogramEnumeration(kPinRenewalFailureHistogram,
-                                      PinRenewalFailureCause::kJoiningToDomain);
-      }
+    if (status == trusted_vault::TrustedVaultRegistrationStatus::kSuccess) {
+      Stop(ActionOutcome::kSuccess);
+    } else {
+      Stop(
+          ActionOutcome::
+              kDoJoiningUpdatedPINToDomainFailedTrustedVaultRegistrationStatusError);
       return;
     }
 
@@ -2442,8 +2656,8 @@ class EnclaveManager::StateMachine {
   void DoSettingPIN(Event event) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-    state_ = State::kStop;
     if (std::holds_alternative<Failure>(event)) {
+      Stop(ActionOutcome::kDoSettingPINFailedEventFailure);
       return;
     }
 
@@ -2451,12 +2665,14 @@ class EnclaveManager::StateMachine {
         std::move(std::get_if<EnclaveResponse>(&event)->value());
     if (!IsAllOk(response, 1)) {
       FIDO_LOG(ERROR) << "PIN change resulted in error response: "
-                      << cbor::DiagnosticWriter::Write(response);
+                      << cbor::WriteDiagnostic(response);
+      Stop(ActionOutcome::kDoSettingPINFailedPinChangeResultedInErrorResponse);
       return;
     }
 
     std::optional<std::string> wrapped_pin = ParseWrappedPinFromCbor(response);
     if (!wrapped_pin) {
+      Stop(ActionOutcome::kDoSettingPINFailedCanNotParseWrappedPinFromCbor);
       return;
     }
     wrapped_pin_proto_->set_wrapped_pin(std::move(*wrapped_pin));
@@ -2468,10 +2684,8 @@ class EnclaveManager::StateMachine {
   void DoRenewingPIN(Event event) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-    state_ = State::kStop;
     if (std::holds_alternative<Failure>(event)) {
-      base::UmaHistogramEnumeration(kPinRenewalFailureHistogram,
-                                    PinRenewalFailureCause::kEnclaveRequest1);
+      Stop(ActionOutcome::kDoRenewingPINFailedEventFailure);
       return;
     }
 
@@ -2482,22 +2696,23 @@ class EnclaveManager::StateMachine {
     if (error) {
       switch (*error) {
         case device::enclave::RequestError::kCohortNotYetDeprecated:
-          base::UmaHistogramEnumeration(
-              kPinRenewalFailureHistogram,
-              PinRenewalFailureCause::kCohortNotYetDeprecated);
           // This is the usual expected result of a PIN renewal.
           FIDO_LOG(EVENT) << "Not renewing PIN because the enclave reports the "
                              "cohort is not yet deprecated";
           user_->set_last_refreshed_pin_epoch_secs(
               base::Time::Now().InSecondsFSinceUnixEpoch());
           manager_->WriteState(&local_state_);
+          Stop(ActionOutcome::kDoRenewingPINFailedCohortNotYetDeprecated);
           return;
         case device::enclave::RequestError::kRecoveryKeyStoreDowngrade:
-          base::UmaHistogramEnumeration(
-              kPinRenewalFailureHistogram,
-              PinRenewalFailureCause::kRecoveryKeyStoreDowngrade);
-          FIDO_LOG(ERROR) << "Not renewing PIN because it would result in "
+          // This is expected when a client moves from a Finch keychain cohort
+          // experiment group to a control group.
+          FIDO_LOG(EVENT) << "Not renewing PIN because it would result in "
                              "downgrading the recovery store";
+          user_->set_last_refreshed_pin_epoch_secs(
+              base::Time::Now().InSecondsFSinceUnixEpoch());
+          manager_->WriteState(&local_state_);
+          Stop(ActionOutcome::kDoRenewingPINFailedRecoveryStoreDowngrade);
           return;
         default:
           // `IsAllOk` below catches other errors the enclave may return that
@@ -2506,10 +2721,9 @@ class EnclaveManager::StateMachine {
       }
     }
     if (!IsAllOk(response, 1)) {
-      base::UmaHistogramEnumeration(kPinRenewalFailureHistogram,
-                                    PinRenewalFailureCause::kEnclaveRequest2);
       FIDO_LOG(ERROR) << "PIN renewal resulted in error response: "
-                      << cbor::DiagnosticWriter::Write(response);
+                      << cbor::WriteDiagnostic(response);
+      Stop(ActionOutcome::kDoRenewingPINFailedErrorResponse);
       return;
     }
 
@@ -2520,6 +2734,7 @@ class EnclaveManager::StateMachine {
     // to update that.
     std::optional<std::string> wrapped_pin = ParseWrappedPinFromCbor(response);
     if (!wrapped_pin) {
+      Stop(ActionOutcome::kDoRenewingPINFailedParseWrappedPinFromCborFailure);
       return;
     }
     wrapped_pin_proto_->set_wrapped_pin(std::move(*wrapped_pin));
@@ -2534,24 +2749,27 @@ class EnclaveManager::StateMachine {
     access_token_fetcher_.reset();
     if (std::holds_alternative<Failure>(event)) {
       FIDO_LOG(ERROR) << "Failed to get access token for enclave";
-      state_ = State::kStop;
+      Stop(ActionOutcome::
+               kDoWaitingForEnclaveTokenForUnregisterFailedEventFailure);
       return;
     }
 
     state_ = State::kUnregistering;
     std::string token = std::move(std::get_if<AccessToken>(&event)->value());
-    enclave::Transact(manager_->network_context_factory_,
-                      enclave::GetEnclaveIdentity(), std::move(token),
-                      /*reauthentication_token=*/std::nullopt,
-                      BuildUnregisterMessage(user_->device_id()),
-                      enclave::SigningCallback(),
-                      base::BindOnce(&StateMachine::OnEnclaveResponse,
-                                     weak_ptr_factory_.GetWeakPtr()));
+    pending_transaction_ =
+        enclave::Transact(manager_->network_context_factory_,
+                          enclave::GetEnclaveIdentity(), std::move(token),
+                          /*reauthentication_token=*/std::nullopt,
+                          BuildUnregisterMessage(user_->device_id()),
+                          enclave::EnclaveTransactionTypeForUMA::kDeviceForget,
+                          enclave::SigningCallback(),
+                          base::BindOnce(&StateMachine::OnEnclaveResponse,
+                                         weak_ptr_factory_.GetWeakPtr()));
   }
 
   void DoUnregistering(Event event) {
-    state_ = State::kStop;
     if (std::holds_alternative<Failure>(event)) {
+      Stop(ActionOutcome::kDoUnregisteringFailedEventFailure);
       return;
     }
 
@@ -2559,11 +2777,12 @@ class EnclaveManager::StateMachine {
         std::move(std::get_if<EnclaveResponse>(&event)->value());
     if (!IsAllOk(response, 1)) {
       FIDO_LOG(ERROR) << "Unregister request resulted in error response: "
-                      << cbor::DiagnosticWriter::Write(response);
+                      << cbor::WriteDiagnostic(response);
+      Stop(ActionOutcome::kDoUnregisteringFailedEnclaveResponseError);
       return;
     }
 
-    success_ = true;
+    Stop(ActionOutcome::kSuccess);
   }
 
   // Start the process of uploading a Vault, and inserting it into the security
@@ -2572,20 +2791,17 @@ class EnclaveManager::StateMachine {
   // It's assumed that `IsAllOk` has been checked and that the response is not
   // an error. The `vault_` and `member_keys_source_` fields will be updated on
   // success.
-  bool UploadVaultAndMemberFromResponse(const PinMetadata& pin_metadata,
+  void UploadVaultAndMemberFromResponse(const PinMetadata& pin_metadata,
                                         const cbor::Value& response) {
     const cbor::Value& response_value =
         response.GetMap()
             .find(cbor::Value(enclave::kResponseSuccessKey))
             ->second;
     if (!response_value.is_map()) {
-      if (is_pin_renewal_) {
-        base::UmaHistogramEnumeration(
-            kPinRenewalFailureHistogram,
-            PinRenewalFailureCause::kEnclaveResponse1);
-      }
       FIDO_LOG(ERROR) << "response was not a map";
-      return false;
+      Stop(ActionOutcome::
+               kUploadVaultAndMemberFromResponseFailedResponseWasNotMap);
+      return;
     }
     const int32_t key_version = GetCurrentWrappedSecretForUser(user_).first;
     std::optional<std::pair<EnclaveRecoveryKeyStoreWrapResponse,
@@ -2593,12 +2809,9 @@ class EnclaveManager::StateMachine {
         result = ParseVaultAndMemberResponse(key_version, pin_metadata,
                                              response_value.GetMap());
     if (!result) {
-      if (is_pin_renewal_) {
-        base::UmaHistogramEnumeration(
-            kPinRenewalFailureHistogram,
-            PinRenewalFailureCause::kEnclaveResponse2);
-      }
-      return false;
+      Stop(ActionOutcome::
+               kUploadVaultAndMemberFromResponseFailedToParseResponse);
+      return;
     }
     std::tie(recovery_key_store_wrap_response_, member_keys_source_) =
         std::move(*result);
@@ -2616,7 +2829,6 @@ class EnclaveManager::StateMachine {
                   machine->Process(status);
                 },
                 weak_ptr_factory_.GetWeakPtr()));
-    return true;
   }
 
   void JoinSecurityDomain() {
@@ -2625,8 +2837,9 @@ class EnclaveManager::StateMachine {
         trusted_vault::SecureBoxPublicKey::CreateByImport(
             base::as_byte_span(user_->member_public_key()));
     join_request_ = manager_->trusted_vault_conn_->RegisterAuthenticationFactor(
-        *primary_account_info_, store_keys_args_for_joining_->keys,
-        *secure_box_pub_key, trusted_vault::LocalPhysicalDevice(),
+        *primary_account_info_, trusted_vault::SecurityDomainId::kPasskeys,
+        store_keys_args_for_joining_->keys, *secure_box_pub_key,
+        trusted_vault::LocalPhysicalDevice(),
         base::BindOnce(&StateMachine::OnJoinedSecurityDomain,
                        weak_ptr_factory_.GetWeakPtr()));
   }
@@ -2640,6 +2853,9 @@ class EnclaveManager::StateMachine {
                 [](base::WeakPtr<StateMachine> machine,
                    GoogleServiceAuthError error,
                    signin::AccessTokenInfo access_token_info) {
+                  base::UmaHistogramEnumeration(
+                      "WebAuthentication.Enclave.GetAccessTokenError",
+                      error.state(), GoogleServiceAuthError::State::NUM_STATES);
                   if (!machine) {
                     return;
                   }
@@ -2657,19 +2873,8 @@ class EnclaveManager::StateMachine {
   void OnEnclaveResponse(
       base::expected<cbor::Value, enclave::TransactError> response) {
     if (!response.has_value()) {
-      if (state_ == State::kRenewingPIN) {
-        // https://crbug.com/467247255: this is to help us investigate why PIN
-        // refreshes fail so often.
-        LogRenewingPinResult(TransactErrorToResult(response.error()));
-      }
       Process(Failure());
     } else {
-      if (state_ == State::kRenewingPIN) {
-        // https://crbug.com/467247255: this is to help us investigate why PIN
-        // refreshes fail so often.
-        LogRenewingPinResult(
-            device::enclave::EnclaveTransactionResult::kSuccess);
-      }
       Process(EnclaveResponse(std::move(response.value())));
     }
   }
@@ -2695,6 +2900,174 @@ class EnclaveManager::StateMachine {
             weak_ptr_factory_.GetWeakPtr()));
   }
 
+  // Downloads the security domain state into `action_->account_state` for the
+  // steps that need it.
+  void DownloadAccountState() {
+    state_ = State::kDownloadingAccountState;
+    download_account_state_request_ =
+        manager_->trusted_vault_conn_
+            ->DownloadAuthenticationFactorsRegistrationState(
+                *primary_account_info_,
+                trusted_vault::SecurityDomainId::kPasskeys,
+                base::BindOnce(
+                    [](base::WeakPtr<EnclaveManager::StateMachine> machine,
+                       trusted_vault::
+                           DownloadAuthenticationFactorsRegistrationStateResult
+                               result) {
+                      if (!machine) {
+                        return;
+                      }
+                      machine->Process(std::move(result));
+                    },
+                    weak_ptr_factory_.GetWeakPtr()),
+                /*keep_alive_callback=*/base::DoNothing());
+  }
+
+  void DoDownloadingAccountState(Event event) {
+    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+    CHECK(std::holds_alternative<
+          trusted_vault::DownloadAuthenticationFactorsRegistrationStateResult>(
+        event))
+        << ToString(event);
+    download_account_state_request_.reset();
+    action_->account_state = std::move(
+        std::get<trusted_vault::
+                     DownloadAuthenticationFactorsRegistrationStateResult>(
+            event));
+    state_ = State::kNextAction;
+  }
+
+  void VerifySystemUvAndGpmPinBeforeStoringOpportunisticallyRetrievedKey() {
+    if (action_->account_state) {
+      // iCloud Keychain recovery has already populated
+      // `action_->account_state`. Only check for system UV before storing the
+      // recovered key.
+      AreUserVerifyingKeysSupported(base::BindOnce(
+          [](base::WeakPtr<StateMachine> machine, bool is_uv_supported) {
+            // `AreUserVerifyingKeysSupported()` can run this callback before it
+            // returns, so post the result to avoid re-entering `Process()`.
+            base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+                FROM_HERE,
+                base::BindOnce(&StateMachine::Process, std::move(machine),
+                               is_uv_supported ? SystemUv::kSupported
+                                               : SystemUv::kNotSupported));
+          },
+          weak_ptr_factory_.GetWeakPtr()));
+      return;
+    }
+    // The keys were provided opportunistically so that a MagicArch flow can be
+    // avoided later. Download the GPM PIN metadata and check for system UV
+    // before storing these keys.
+    auto callback = base::BarrierCallback<OpportunisticRetrievalCheck>(
+        2,
+        base::BindOnce(
+            [](base::WeakPtr<StateMachine> machine,
+               std::vector<OpportunisticRetrievalCheck>
+                   opportunistic_retrieval_checks) {
+              if (!machine) {
+                return;
+              }
+              trusted_vault::
+                  DownloadAuthenticationFactorsRegistrationStateResult
+                      account_state;
+              SystemUv system_uv;
+              {
+                CHECK_EQ(opportunistic_retrieval_checks.size(), 2u);
+                auto& first = opportunistic_retrieval_checks.at(0);
+                auto& second = opportunistic_retrieval_checks.at(1);
+                const bool first_is_system_uv =
+                    std::holds_alternative<SystemUv>(first);
+                system_uv =
+                    std::get<SystemUv>(first_is_system_uv ? first : second);
+                account_state = std::get<
+                    trusted_vault::
+                        DownloadAuthenticationFactorsRegistrationStateResult>(
+                    std::move(first_is_system_uv ? second : first));
+              }
+              machine->Process(OpportunisticRetrievalCheckResult(
+                  std::move(account_state), std::move(system_uv)));
+            },
+            weak_ptr_factory_.GetWeakPtr()));
+    AreUserVerifyingKeysSupported(base::BindOnce(
+        [](base::RepeatingCallback<void(OpportunisticRetrievalCheck)> cb,
+           bool result) {
+          std::move(cb).Run(result ? SystemUv::kSupported
+                                   : SystemUv::kNotSupported);
+        },
+        callback));
+    download_account_state_request_ =
+        manager_->trusted_vault_conn_
+            ->DownloadAuthenticationFactorsRegistrationState(
+                *primary_account_info_,
+                trusted_vault::SecurityDomainId::kPasskeys,
+                base::BindOnce(
+                    [](base::RepeatingCallback<void(
+                           OpportunisticRetrievalCheck)> cb,
+                       trusted_vault::
+                           DownloadAuthenticationFactorsRegistrationStateResult
+                               result) {
+                      std::move(cb).Run(std::move(result));
+                    },
+                    callback),
+                base::DoNothing());
+  }
+
+  void DoStoringOpportunisticallyRetrievedKey(Event event) {
+    CHECK(std::holds_alternative<OpportunisticRetrievalCheckResult>(event) ||
+          std::holds_alternative<SystemUv>(event))
+        << ToString(event);
+    SystemUv system_uv;
+    if (std::holds_alternative<SystemUv>(event)) {
+      // iCloud Keychain recovery has already populated `account_state`.
+      system_uv = std::get<SystemUv>(event);
+      CHECK(action_->account_state);
+    } else {
+      auto& pin_and_uv_info =
+          std::get<OpportunisticRetrievalCheckResult>(event);
+      system_uv = pin_and_uv_info.system_uv;
+      action_->account_state = std::move(pin_and_uv_info.account_state);
+    }
+    const trusted_vault::DownloadAuthenticationFactorsRegistrationStateResult&
+        account_state = *action_->account_state;
+    const bool has_pin = account_state.gpm_pin_metadata &&
+                         account_state.gpm_pin_metadata->usable_pin_metadata;
+    FIDO_LOG(EVENT) << "Opportunistic keys checks complete. "
+                    << "Has UV: " << static_cast<int>(system_uv)
+                    << ", has PIN: " << has_pin << ".";
+    if (system_uv == SystemUv::kNotSupported && !has_pin) {
+      // We shouldn't store keys if there is no system UV and no GPM PIN.
+      Stop(ActionOutcome::
+               kDoStoringOpportunisticallyRetrievedKeyFailedNoSystemUvNoGpmPin);
+      return;
+    }
+
+    std::unique_ptr<EnclaveLocalState::WrappedPIN> wrapped_pin;
+    if (account_state.gpm_pin_metadata.has_value() &&
+        account_state.gpm_pin_metadata->usable_pin_metadata) {
+      wrapped_pin = std::make_unique<EnclaveLocalState::WrappedPIN>();
+      if (!wrapped_pin->ParseFromString(
+              account_state.gpm_pin_metadata->usable_pin_metadata
+                  ->wrapped_pin) ||
+          CheckPINInvariants(*wrapped_pin).has_value()) {
+        Stop(
+            ActionOutcome::
+                kDoStoringOpportunisticallyRetrievedKeyFailedWrappedPinParsingProblem);
+        return;
+      }
+    }
+    // As next steps we are adding the current device to account and registering
+    // the GPM PIN.
+    action_->store_keys_args =
+        std::move(action_->opportunistic_store_keys_args);
+    action_->wrapped_pin = std::move(wrapped_pin);
+    if (account_state.gpm_pin_metadata) {
+      action_->pin_public_key = account_state.gpm_pin_metadata->public_key;
+    }
+    manager_->store_keys_count_++;
+    state_ = State::kNextAction;
+  }
+
 #if BUILDFLAG(IS_MAC)
   void JoinICloudKeychainToDomain(
       std::unique_ptr<trusted_vault::ICloudRecoveryKey> icloud_recovery_key) {
@@ -2702,11 +3075,70 @@ class EnclaveManager::StateMachine {
         TrustedVaultKeyAndVersion(manager_->secret_,
                                   manager_->secret_version_)};
     join_request_ = manager_->trusted_vault_conn_->RegisterAuthenticationFactor(
-        *primary_account_info_, std::move(member_keys_source),
-        icloud_recovery_key->key()->public_key(),
+        *primary_account_info_, trusted_vault::SecurityDomainId::kPasskeys,
+        std::move(member_keys_source), icloud_recovery_key->key()->public_key(),
         trusted_vault::ICloudKeychain(),
         base::BindOnce(&StateMachine::OnJoinedSecurityDomain,
                        weak_ptr_factory_.GetWeakPtr()));
+  }
+
+  void StartICloudKeychainRecovery() {
+    CHECK(action_->account_state);
+    const trusted_vault::DownloadAuthenticationFactorsRegistrationStateResult&
+        account_state = *action_->account_state;
+    if (account_state.state ==
+        trusted_vault::DownloadAuthenticationFactorsRegistrationStateResult::
+            State::kError) {
+      Stop(ActionOutcome::
+               kStartICloudKeychainRecoveryFailedTrustedVaultErrorResponse);
+      return;
+    }
+    if (account_state.icloud_keys.empty()) {
+      Stop(ActionOutcome::
+               kStartICloudKeychainRecoveryFailedNoICloudKeysInAccount);
+      return;
+    }
+    state_ = State::kRecoveringWithICloudKeychain;
+    icloud_recovery_ = std::make_unique<webauthn::ICloudRecovery>(
+        account_state.icloud_keys,
+        base::BindOnce(
+            [](base::WeakPtr<StateMachine> machine,
+               webauthn::ICloudRecoveryResult recovery_result) {
+              if (!machine) {
+                return;
+              }
+              machine->Process(std::move(recovery_result));
+            },
+            weak_ptr_factory_.GetWeakPtr()));
+    icloud_recovery_->Start();
+  }
+
+  void DoRecoveringWithICloudKeychain(Event event) {
+    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+    CHECK(std::holds_alternative<webauthn::ICloudRecoveryResult>(event))
+        << ToString(event);
+    icloud_recovery_.reset();
+    auto& result = std::get<webauthn::ICloudRecoveryResult>(event);
+    if (!result.has_value()) {
+      switch (result.error()) {
+        case webauthn::ICloudRecoveryError::kKeyNotFound:
+          Stop(
+              ActionOutcome::
+                  kDoRecoveringWithICloudKeychainFailedNoMatchingLocalICloudKey);
+          return;
+        case webauthn::ICloudRecoveryError::kDecryptionFailed:
+          Stop(ActionOutcome::
+                   kDoRecoveringWithICloudKeychainFailedDecryptionFailed);
+          return;
+      }
+    }
+
+    auto pending_keys = std::make_unique<StoreKeysArgs>();
+    pending_keys->gaia_id = primary_account_info_->gaia;
+    pending_keys->keys.push_back(std::move(*result));
+    action_->opportunistic_store_keys_args = std::move(pending_keys);
+    state_ = State::kNextAction;
   }
 #endif  // BUILDFLAG(IS_MAC)
 
@@ -2721,9 +3153,7 @@ class EnclaveManager::StateMachine {
       base::span<const uint8_t> security_domain_secret) {
     cbor::Value::MapValue map;
     map.emplace(1, base::span<const uint8_t>(hashed_pin.hashed));
-    if (base::FeatureList::IsEnabled(device::kWebAuthnSendPinGeneration)) {
-      map.emplace(2, 0);  // Generation number.
-    }
+    // Key 2 used to be the generation number and is now obsolete.
     map.emplace(3, claim_key);
     map.emplace(4, base::as_byte_span(
                        vault_details.vault->vault_parameters().counter_id()));
@@ -2734,9 +3164,9 @@ class EnclaveManager::StateMachine {
                        .subspan<1>());
     map.emplace(6, vault_details.cert_xml_serial_number);
     map.emplace(7, vault_details.cohort_public_key);
-    const std::vector<uint8_t> cbor_bytes =
-        cbor::Writer::Write(cbor::Value(std::move(map))).value();
-    return VecToString(EncryptWrappedPIN(security_domain_secret, cbor_bytes));
+    const std::vector<uint8_t> cbor_bytes = cbor::Writer::Write(map).value();
+    return VecToString(
+        webauthn::EncryptWrappedPIN(security_domain_secret, cbor_bytes));
   }
 
   void DownloadRecoveryKeyStoreKeys() {
@@ -2762,7 +3192,7 @@ class EnclaveManager::StateMachine {
   const raw_ptr<EnclaveLocalState::User> user_;
   const std::unique_ptr<CoreAccountInfo> primary_account_info_;
 
-  bool success_ = false;
+  ActionOutcome outcome_ = ActionOutcome::kGenericError;
   State state_ = State::kNextAction;
   bool processing_ = false;
 
@@ -2800,6 +3230,11 @@ class EnclaveManager::StateMachine {
   std::optional<trusted_vault::MemberKeysSource> member_keys_source_;
   // When uploading a PIN, this contains the pending `WrappedPIN`.
   std::unique_ptr<EnclaveLocalState::WrappedPIN> wrapped_pin_proto_;
+#if BUILDFLAG(IS_MAC)
+  std::unique_ptr<webauthn::ICloudRecovery> icloud_recovery_;
+#endif  // BUILDFLAG(IS_MAC)
+
+  std::unique_ptr<device::enclave::EnclaveTransaction> pending_transaction_;
 
   SEQUENCE_CHECKER(sequence_checker_);
   base::WeakPtrFactory<StateMachine> weak_ptr_factory_{this};
@@ -2863,7 +3298,6 @@ EnclaveManager::EnclaveManager(
       network_context_factory_(network_context_factory),
       url_loader_factory_(url_loader_factory),
       trusted_vault_conn_(trusted_vault::NewFrontendTrustedVaultConnection(
-          trusted_vault::SecurityDomainId::kPasskeys,
           identity_manager,
           url_loader_factory_)),
       trusted_vault_access_token_fetcher_frontend_(
@@ -2909,6 +3343,36 @@ bool EnclaveManager::IsRegistered() const {
   return user_ && user_->registered();
 }
 
+void EnclaveManager::LoadAndCheckIsRegistered(Callback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!IsLoaded()) {
+    Load(base::BindOnce(&EnclaveManager::LoadAndCheckIsRegistered,
+                        weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
+    return;
+  }
+  std::move(callback).Run(IsRegistered());
+}
+
+void EnclaveManager::IsRegisteredForAccount(
+    const GaiaId& gaia_id,
+    base::OnceCallback<void(bool)> callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!IsLoaded()) {
+    Load(base::BindOnce(&EnclaveManager::IsRegisteredForAccount,
+                        weak_ptr_factory_.GetWeakPtr(), gaia_id,
+                        std::move(callback)));
+    return;
+  }
+  auto it = local_state_->users().find(gaia_id.ToString());
+  std::move(callback).Run(it != local_state_->users().end() &&
+                          it->second.registered());
+}
+
+bool EnclaveManager::has_store_keys_lock() const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  return store_keys_lock_depth_ > 0;
+}
+
 bool EnclaveManager::has_pending_keys() const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   return pending_keys_ != nullptr;
@@ -2952,14 +3416,18 @@ void EnclaveManager::Load(base::OnceClosure closure) {
 void EnclaveManager::RegisterIfNeeded(EnclaveManager::Callback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
+  auto action_callback = ToActionOutcomeCallback(
+      std::move(callback), ActionForUMA::kRegisterIfNeeded);
+
   if (user_ && user_->registered()) {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(std::move(callback), true));
+        FROM_HERE,
+        base::BindOnce(std::move(action_callback), ActionOutcome::kSuccess));
     return;
   }
 
   auto action = std::make_unique<PendingAction>();
-  action->callback = std::move(callback);
+  action->callback = std::move(action_callback);
   action->want_registration = true;
   pending_actions_.emplace_back(std::move(action));
   Act();
@@ -2970,7 +3438,8 @@ void EnclaveManager::SetupWithPIN(std::string pin,
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   auto action = std::make_unique<PendingAction>();
-  action->callback = std::move(callback);
+  action->callback =
+      ToActionOutcomeCallback(std::move(callback), ActionForUMA::kSetupWithPIN);
   action->pin = std::move(pin);
   action->setup_account = true;
   pending_actions_.emplace_back(std::move(action));
@@ -2995,12 +3464,16 @@ bool EnclaveManager::AddDeviceToAccount(
     if (!wrapped_pin->ParseFromString(
             pin_metadata->usable_pin_metadata->wrapped_pin) ||
         CheckPINInvariants(*wrapped_pin).has_value()) {
+      base::UmaHistogramEnumeration(
+          ToString(ActionForUMA::kAddDeviceToAccount),
+          ActionOutcome::kAddDeviceToAccountNotStartedWrappedPinParsingError);
       return false;
     }
   }
 
   auto action = std::make_unique<PendingAction>();
-  action->callback = std::move(callback);
+  action->callback = ToActionOutcomeCallback(std::move(callback),
+                                             ActionForUMA::kAddDeviceToAccount);
   action->store_keys_args = std::move(pending_keys_);
   action->wrapped_pin = std::move(wrapped_pin);
   if (pin_metadata) {
@@ -3020,7 +3493,8 @@ void EnclaveManager::AddDeviceAndPINToAccount(
 
   auto action = std::make_unique<PendingAction>();
   action->pin_public_key = std::move(previous_pin_public_key);
-  action->callback = std::move(callback);
+  action->callback = ToActionOutcomeCallback(
+      std::move(callback), ActionForUMA::kAddDeviceAndPINToAccount);
   action->store_keys_args = std::move(pending_keys_);
   action->pin = std::move(pin);
   pending_actions_.emplace_back(std::move(action));
@@ -3034,7 +3508,8 @@ void EnclaveManager::SetPIN(std::string pin,
   CHECK(user_->registered());
 
   auto action = std::make_unique<PendingAction>();
-  action->callback = std::move(callback);
+  action->callback =
+      ToActionOutcomeCallback(std::move(callback), ActionForUMA::kSetPIN);
   action->set_pin = std::move(pin);
   action->rapt = std::move(rapt);
   pending_actions_.emplace_back(std::move(action));
@@ -3048,7 +3523,8 @@ void EnclaveManager::ChangePIN(std::string updated_pin,
   CHECK(user_->registered());
 
   auto action = std::make_unique<PendingAction>();
-  action->callback = std::move(callback);
+  action->callback =
+      ToActionOutcomeCallback(std::move(callback), ActionForUMA::kChangePIN);
   action->updated_pin = std::move(updated_pin);
   action->rapt = std::move(rapt);
   pending_actions_.emplace_back(std::move(action));
@@ -3061,7 +3537,17 @@ void EnclaveManager::RenewPIN(EnclaveManager::Callback callback) {
   CHECK(user_->has_wrapped_pin());
 
   auto action = std::make_unique<PendingAction>();
-  action->callback = std::move(callback);
+  // TODO(crbug.com/542277412): Use `ToActionOutcomeCallback` and migrate to
+  // `WebAuthentication.Enclave.ActionOutcome.RenewPIN` for consistency with
+  // other action outcome metrics.
+  action->callback = base::BindOnce(
+      [](EnclaveManager::Callback callback, ActionOutcome action_outcome) {
+        base::UmaHistogramEnumeration(
+            "WebAuthentication.Enclave.PinRenewalActionOutcome",
+            action_outcome);
+        std::move(callback).Run(action_outcome == ActionOutcome::kSuccess);
+      },
+      std::move(callback));
   action->renew_pin = true;
   pending_actions_.emplace_back(std::move(action));
   Act();
@@ -3077,7 +3563,8 @@ void EnclaveManager::AddICloudRecoveryKey(
       << "AddICloudRecoveryKey must be called immediately after registration "
          "and before discarding the security domain secret";
   auto action = std::make_unique<PendingAction>();
-  action->callback = std::move(callback);
+  action->callback = ToActionOutcomeCallback(
+      std::move(callback), ActionForUMA::kAddICloudRecoveryKey);
   action->icloud_recovery_key = std::move(icloud_recovery_key);
   pending_actions_.emplace_back(std::move(action));
   Act();
@@ -3086,19 +3573,29 @@ void EnclaveManager::AddICloudRecoveryKey(
 
 void EnclaveManager::Unenroll(EnclaveManager::Callback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  LoadAndCheckIsRegistered(base::BindOnce(&EnclaveManager::DoUnenroll,
+                                          weak_ptr_factory_.GetWeakPtr(),
+                                          std::move(callback)));
+}
 
-  auto action = std::make_unique<PendingAction>();
-  action->callback =
+void EnclaveManager::DoUnenroll(EnclaveManager::Callback callback,
+                                bool is_registered) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  auto action_callback = ToActionOutcomeCallback(
       base::BindOnce(&EnclaveManager::UnregisterComplete,
-                     weak_ptr_factory_.GetWeakPtr(), std::move(callback));
-  action->unregister = true;
-
-  if (!user_ || !IsRegistered()) {
+                     weak_ptr_factory_.GetWeakPtr(), std::move(callback)),
+      ActionForUMA::kUnenroll);
+  if (!is_registered) {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(std::move(action->callback), true));
+        FROM_HERE,
+        base::BindOnce(std::move(action_callback), ActionOutcome::kSuccess));
     return;
   }
 
+  auto action = std::make_unique<PendingAction>();
+  action->unregister = true;
+  action->callback = std::move(action_callback);
   pending_actions_.emplace_back(std::move(action));
   Act();
 }
@@ -3111,11 +3608,15 @@ bool EnclaveManager::ConsiderSecurityDomainState(
   CHECK(user_);
   bool ret = IsReady();
 
+  auto action_callback = ToActionOutcomeCallback(
+      std::move(callback), ActionForUMA::kConsiderSecurityDomainState);
+
   if (IsSecurityDomainReset(state)) {
     ClearRegistration();
     FIDO_LOG(EVENT) << "The security domain has been reset.";
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(std::move(callback), true));
+        FROM_HERE,
+        base::BindOnce(std::move(action_callback), ActionOutcome::kSuccess));
     return false;
   }
 
@@ -3131,7 +3632,7 @@ bool EnclaveManager::ConsiderSecurityDomainState(
            user_->wrapped_pin().wrapped_pin() != wrapped_pin->wrapped_pin())) {
         std::unique_ptr<PendingAction> action =
             std::make_unique<PendingAction>();
-        action->callback = std::move(callback);
+        action->callback = std::move(action_callback);
         action->update_wrapped_pin = true;
         action->wrapped_pin = std::move(wrapped_pin);
         action->pin_public_key = *metadata.public_key;
@@ -3143,6 +3644,10 @@ bool EnclaveManager::ConsiderSecurityDomainState(
       FIDO_LOG(ERROR) << "Wrapped PIN from security domain update is invalid: "
                       << base::HexEncode(base::as_byte_span(
                              metadata.usable_pin_metadata->wrapped_pin));
+      base::UmaHistogramEnumeration(
+          ToString(ActionForUMA::kConsiderSecurityDomainState),
+          ActionOutcome::
+              kConsiderSecurityDomainStateNotStartedWrappedPinParsingError);
     }
   }
 
@@ -3183,9 +3688,9 @@ void EnclaveManager::GetIdentityKeyForSignature(
           std::move(callback).Run(nullptr);
           return;
         }
-        enclave_manager->identity_key_ = base::MakeRefCounted<
-            unexportable_keys::RefCountedUnexportableSigningKey>(
-            std::move(key), unexportable_keys::UnexportableKeyId());
+        enclave_manager->identity_key_ =
+            unexportable_keys::MakeRefCountedUnexportableSigningKey(
+                std::move(key));
         std::move(callback).Run(enclave_manager->identity_key_);
       },
       weak_ptr_factory_.GetWeakPtr(), primary_account_info_->account_id,
@@ -3612,14 +4117,13 @@ void EnclaveManager::SetWrappedPINDataForTesting(
 }
 
 EnclaveManager::UvKeyState EnclaveManager::uv_key_state(
-    bool platform_has_biometrics) const {
+    PlatformUvSupport platform_uv_support) const {
   CHECK(IsReady());
 
   if (base::FeatureList::IsEnabled(
           device::kWebAuthnCreatePinWhenSystemUvDisabled)) {
-    UVKeyOptions uv_key_options;
-    if (!GetUserVerifyingKeyProviderForSigning(std::move(uv_key_options))) {
-      // Cannot use any UV keys if the provider is not available.
+    if (platform_uv_support == PlatformUvSupport::kNoUvKey) {
+      // Cannot use any UV keys if there is no UV key support.
       return UvKeyState::kNone;
     }
   }
@@ -3633,7 +4137,7 @@ EnclaveManager::UvKeyState EnclaveManager::uv_key_state(
     return UvKeyState::kNone;
   }
 #if BUILDFLAG(IS_MAC)
-  if (platform_has_biometrics) {
+  if (platform_uv_support == PlatformUvSupport::kUvKeyWithBiometrics) {
     // Chrome will display an LAAuthenticationView with a Touch ID prompt.
     return UvKeyState::kUsesChromeUI;
   }
@@ -3644,31 +4148,57 @@ EnclaveManager::UvKeyState EnclaveManager::uv_key_state(
 #endif
 }
 
-void EnclaveManager::CheckGpmPinAvailability(
-    GpmPinAvailabilityCallback callback) {
+std::unique_ptr<trusted_vault::TrustedVaultConnection::Request>
+EnclaveManager::CheckGpmPinAvailability(GpmPinAvailabilityCallback callback) {
   CoreAccountInfo account_info =
       identity_manager_->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin);
-  // TODO(crbug.com/485450318): calling this should not cancel ongoing requests.
-  download_account_state_request_ =
-      trusted_vault_conn_->DownloadAuthenticationFactorsRegistrationState(
-          account_info,
-          base::BindOnce(
-              [](GpmPinAvailabilityCallback callback,
-                 trusted_vault::
-                     DownloadAuthenticationFactorsRegistrationStateResult
-                         result) {
-                if (!result.gpm_pin_metadata) {
-                  std::move(callback).Run(GpmPinAvailability::kGpmPinUnset);
-                  return;
-                }
-                std::move(callback).Run(
-                    result.gpm_pin_metadata->usable_pin_metadata
-                        ? GpmPinAvailability::kGpmPinSetAndUsable
-                        : GpmPinAvailability::kGpmPinSetButNotUsable);
-              },
-              std::move(callback)),
-          base::DoNothing());
+  return trusted_vault_conn_->DownloadAuthenticationFactorsRegistrationState(
+      account_info, trusted_vault::SecurityDomainId::kPasskeys,
+      base::BindOnce(
+          [](GpmPinAvailabilityCallback callback,
+             trusted_vault::DownloadAuthenticationFactorsRegistrationStateResult
+                 result) {
+            if (!result.gpm_pin_metadata) {
+              std::move(callback).Run(GpmPinAvailability::kGpmPinUnset);
+              return;
+            }
+            if (!result.gpm_pin_metadata->usable_pin_metadata) {
+              std::move(callback).Run(
+                  GpmPinAvailability::kGpmPinSetButNotUsable);
+              return;
+            }
+            EnclaveLocalState::WrappedPIN wrapped_pin;
+            bool pin_is_usable = wrapped_pin.ParseFromString(
+                                     result.gpm_pin_metadata
+                                         ->usable_pin_metadata->wrapped_pin) &&
+                                 !CheckPINInvariants(wrapped_pin).has_value();
+            std::move(callback).Run(
+                pin_is_usable ? GpmPinAvailability::kGpmPinSetAndUsable
+                              : GpmPinAvailability::kGpmPinSetButNotUsable);
+          },
+          std::move(callback)),
+      base::DoNothing());
 }
+
+#if BUILDFLAG(IS_MAC)
+void EnclaveManager::RecoverWithICloudKeychain(
+    std::optional<
+        trusted_vault::DownloadAuthenticationFactorsRegistrationStateResult>
+        account_state,
+    std::optional<GaiaId> account_state_gaia_id,
+    EnclaveManager::Callback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  CHECK_EQ(account_state.has_value(), account_state_gaia_id.has_value());
+  auto action = std::make_unique<PendingAction>();
+  action->recover_with_icloud_keychain = true;
+  action->account_state = std::move(account_state);
+  action->account_state_gaia_id = std::move(account_state_gaia_id);
+  action->callback = ToActionOutcomeCallback(
+      std::move(callback), ActionForUMA::kRecoverWithICloudKeychain);
+  pending_actions_.emplace_back(std::move(action));
+  Act();
+}
+#endif  // BUILDFLAG(IS_MAC)
 
 // static
 void EnclaveManager::AreUserVerifyingKeysSupported(Callback callback) {
@@ -3731,7 +4261,7 @@ void EnclaveManager::StorePendingKeys(
   store_keys_count_++;
 
   for (Observer& observer : observer_list_) {
-    observer.OnKeysStored();
+    observer.OnKeysStored(gaia_id);
   }
 }
 
@@ -3750,9 +4280,6 @@ void EnclaveManager::TemporarilyCachePendingOpportunisticKeys(
                 kStoreKeysFromOpportunisticFlowCachedKeysHaveBeenOverwritten);
   }
   opportunistic_pending_keys_ = std::move(store_keys_args);
-  // Ensure that the cached keys could be discarded after the timeout.
-  int ttl_seconds =
-      device::kWebAuthnOpportunisticRetrievalTimeToKeepCachedKeySeconds.Get();
   // Configuring the task for invalidating the cached key (if we overwrote the
   // cached key - the previous key invalidation task will be cancelled at this
   // point).
@@ -3769,7 +4296,12 @@ void EnclaveManager::TemporarilyCachePendingOpportunisticKeys(
       weak_ptr_factory_.GetWeakPtr()));
   base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
       FROM_HERE, opportunistic_pending_keys_invalidation_task_.callback(),
-      base::Seconds(ttl_seconds));
+      kOpportunisticRetrievalKeyTTL);
+}
+
+bool EnclaveManager::IsStoringKeysFromOutOfContextRetrievalEnabled() {
+  return base::FeatureList::IsEnabled(
+      device::kWebAuthnDoNotAlwaysTerminateStateMachineDuringIdentityChange);
 }
 
 void EnclaveManager::StoreKeys(
@@ -3783,7 +4315,7 @@ void EnclaveManager::StoreKeys(
         "PasswordManager.UserActionTriggerThatRetrievedPasskeySecret",
         user_action_trigger.value());
   }
-  if (base::FeatureList::IsEnabled(device::kWebAuthnOpportunisticRetrieval)) {
+  if (IsStoringKeysFromOutOfContextRetrievalEnabled()) {
     if (store_keys_lock_depth_) {
       webauthn::metrics::RecordGPMRecoveryEvent(
           webauthn::metrics::WebAuthenticationGPMRecoveryEvent::
@@ -3806,9 +4338,6 @@ void EnclaveManager::StoreKeys(
                 kStoreKeysFromOpportunisticFlowCachedKeysBecauseAccountDoesNotMatch);
         return;
       }
-      webauthn::metrics::RecordGPMRecoveryEvent(
-          webauthn::metrics::WebAuthenticationGPMRecoveryEvent::
-              kStoreKeysFromOpportunisticFlowStarted);
       // TODO(crbug.com/450851888): Refactor the logic related to storing the
       // keys from the out of context retrieval.
       StoreKeysFromOutOfContextRetrieval(gaia_id, std::move(keys));
@@ -3825,11 +4354,25 @@ void EnclaveManager::StoreKeysFromOutOfContextRetrieval(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(!store_keys_lock_depth_);
 
+  webauthn::metrics::RecordGPMRecoveryEvent(
+      webauthn::metrics::WebAuthenticationGPMRecoveryEvent::
+          kStoreKeysFromOpportunisticFlowStarted);
+
   auto pending_keys = std::make_unique<StoreKeysArgs>();
   pending_keys->gaia_id = gaia_id;
   pending_keys->keys = std::move(keys);
 
-  if (IsRegistered()) {
+  LoadAndCheckIsRegistered(
+      base::BindOnce(&EnclaveManager::DoStoreKeysFromOutOfContextRetrieval,
+                     weak_ptr_factory_.GetWeakPtr(), std::move(pending_keys)));
+}
+
+void EnclaveManager::DoStoreKeysFromOutOfContextRetrieval(
+    std::unique_ptr<StoreKeysArgs> pending_keys,
+    bool is_registered) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  if (is_registered) {
     FIDO_LOG(EVENT) << "Redundant opportunistic keys provided for version "
                     << pending_keys->keys.back().version;
     NotifyObserversAboutOutOfContextRecoveryOutcome(
@@ -3840,56 +4383,26 @@ void EnclaveManager::StoreKeysFromOutOfContextRetrieval(
 
   FIDO_LOG(EVENT) << "Opportunistic keys provided";
 
-  // These keys were provided opportunistically so that a MagicArch flow can be
-  // avoided later. Download the GPM PIN metadata and check for system UV before
-  // storing the keys.
-  auto callback = base::BarrierCallback<OpportunisticRetrievalCheck>(
-      2,
-      base::BindOnce(&EnclaveManager::OpportunisticStoreKeysChecksComplete,
-                     weak_ptr_factory_.GetWeakPtr(), std::move(pending_keys)));
-  AreUserVerifyingKeysSupported(base::BindOnce(
-      [](base::RepeatingCallback<void(OpportunisticRetrievalCheck)> cb,
-         bool result) {
-        std::move(cb).Run(result ? SystemUv::kSupported
-                                 : SystemUv::kNotSupported);
-      },
-      callback));
-  CoreAccountInfo account_info =
-      identity_manager_->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin);
-  // TODO(crbug.com/485450318): calling this should not cancel ongoing requests.
-  download_account_state_request_ =
-      trusted_vault_conn_->DownloadAuthenticationFactorsRegistrationState(
-          account_info,
-          base::BindOnce(
-              [](base::RepeatingCallback<void(OpportunisticRetrievalCheck)> cb,
-                 trusted_vault::
-                     DownloadAuthenticationFactorsRegistrationStateResult
-                         result) { std::move(cb).Run(std::move(result)); },
-              callback),
-          base::DoNothing());
+  // We store opportunistically retrieved keys via
+  // `EnclaveManager::StateMachine` because the state machine always operates
+  // within the context of a specific Google account and will be destroyed by
+  // the EnclaveManager if the currently signed-in user changes. This is
+  // important because this helps to avoid a possible race condition between
+  // storing the keys and changing account (and such race condition could
+  // hypothetically lead to storing keys in a wrong account).
+  auto action = std::make_unique<PendingAction>();
+  action->callback =
+      base::BindOnce(&EnclaveManager::OpportunisticStoreKeysAddComplete,
+                     weak_ptr_factory_.GetWeakPtr());
+  action->opportunistic_store_keys_args = std::move(pending_keys);
+  pending_actions_.emplace_back(std::move(action));
+  Act();
 }
 
 std::unique_ptr<enclave::ClaimedPIN> EnclaveManager::MakeClaimedPINSlowly(
     std::string pin,
     std::unique_ptr<webauthn_pb::EnclaveLocalState_WrappedPIN> wrapped_pin) {
-  uint8_t hashed[32];
-  const std::string& salt = wrapped_pin->hash_salt();
-  CHECK(EVP_PBE_scrypt(pin.data(), pin.size(),
-                       reinterpret_cast<const uint8_t*>(salt.data()),
-                       salt.size(), wrapped_pin->hash_difficulty(), 8, 1,
-                       1ul << 28, hashed, sizeof(hashed)));
-
-  static constexpr uint8_t kAAD[] = {'P', 'I', 'N', ' ', 'c',
-                                     'l', 'a', 'i', 'm'};
-  crypto::Aead aead(crypto::Aead::AeadAlgorithm::AES_256_GCM);
-  aead.Init(base::as_byte_span(wrapped_pin->claim_key()));
-  uint8_t nonce[12];
-  crypto::RandBytes(nonce);
-  std::vector<uint8_t> ciphertext = aead.Seal(hashed, nonce, kAAD);
-  ciphertext.insert(ciphertext.begin(), std::begin(nonce), std::end(nonce));
-
-  return std::make_unique<enclave::ClaimedPIN>(
-      std::move(ciphertext), ToVector(wrapped_pin->wrapped_pin()));
+  return webauthn::MakeClaimedPINSlowly(pin, *wrapped_pin);
 }
 
 bool EnclaveManager::RunWhenStoppedForTesting(base::OnceClosure on_stop) {
@@ -3952,57 +4465,6 @@ unsigned EnclaveManager::renewal_attempts_for_testing() const {
   return renewal_attempts_;
 }
 
-// static
-std::string EnclaveManager::MakeWrappedPINForTesting(
-    base::span<const uint8_t> security_domain_secret,
-    std::string_view pin) {
-  std::unique_ptr<HashedPIN> hashed = HashPINSlowly(pin);
-  std::unique_ptr<EnclaveLocalState::WrappedPIN> wrapped_pin =
-      hashed->ToWrappedPIN();
-  const uint8_t kFakeCounterId[8] = {};
-  const uint8_t kFakeVaultHandle[16] = {};
-  const uint8_t kFakeCohortPublicKey[16] = {};
-  const int32_t kFakeSerialNumber = 1;
-
-  cbor::Value::MapValue map;
-  map.emplace(1, base::span<const uint8_t>(hashed->hashed));
-  // 2 used to correspond to the generation.
-  map.emplace(3, ToSizedSpan<32>(wrapped_pin->claim_key()));
-  map.emplace(4, base::span<const uint8_t>(kFakeCounterId));
-  map.emplace(5, base::span<const uint8_t>(kFakeVaultHandle));
-  map.emplace(6, base::span<const uint8_t>(kFakeCohortPublicKey));
-  map.emplace(7, kFakeSerialNumber);
-  const std::vector<uint8_t> cbor_bytes =
-      cbor::Writer::Write(cbor::Value(std::move(map))).value();
-  wrapped_pin->set_wrapped_pin(
-      VecToString(EncryptWrappedPIN(security_domain_secret, cbor_bytes)));
-  return wrapped_pin->SerializeAsString();
-}
-
-// static
-std::vector<uint8_t> EnclaveManager::EncryptWrappedPIN(
-    base::span<const uint8_t> security_domain_secret,
-    base::span<const uint8_t> cbor_bytes) {
-  // This is "KeychainApplicationKey:chrome:GPM PIN data wrapping key".
-  static constexpr uint8_t kKeyPurposePinDataKey[] = {
-      0x4b, 0x65, 0x79, 0x63, 0x68, 0x61, 0x69, 0x6e, 0x41, 0x70, 0x70,
-      0x6c, 0x69, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x4b, 0x65, 0x79,
-      0x3a, 0x63, 0x68, 0x72, 0x6f, 0x6d, 0x65, 0x3a, 0x47, 0x50, 0x4d,
-      0x20, 0x50, 0x49, 0x4e, 0x20, 0x64, 0x61, 0x74, 0x61, 0x20, 0x77,
-      0x72, 0x61, 0x70, 0x70, 0x69, 0x6e, 0x67, 0x20, 0x6b, 0x65, 0x79};
-  const std::array<uint8_t, 32> derived_key = crypto::HkdfSha256<32>(
-      security_domain_secret, /*salt=*/base::span<const uint8_t>(),
-      kKeyPurposePinDataKey);
-  crypto::Aead aead(crypto::Aead::AeadAlgorithm::AES_256_GCM);
-  aead.Init(derived_key);
-  uint8_t nonce[12];
-  crypto::RandBytes(nonce);
-  std::vector<uint8_t> wrapped_pin = aead.Seal(
-      cbor_bytes, nonce, /*additional_data=*/base::span<const uint8_t>());
-  wrapped_pin.insert(wrapped_pin.begin(), std::begin(nonce), std::end(nonce));
-  return wrapped_pin;
-}
-
 void EnclaveManager::Act() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
@@ -4013,7 +4475,7 @@ void EnclaveManager::Act() {
 
     loading_ = true;
 
-    if (!encryptor_.has_value()) {
+    if (!encryptor_) {
       g_browser_process->os_crypt_async()->GetInstance(base::BindOnce(
           &EnclaveManager::OnOsCryptReady, weak_ptr_factory_.GetWeakPtr()));
       return;
@@ -4128,26 +4590,19 @@ void EnclaveManager::HandleIdentityChange(bool is_post_load) {
 
   // If a state machine is running, there must be a current user.
   CHECK(!state_machine_ || user_);
+  // In the old implementation `need_to_stop` is always `true` (but this is
+  // being fixed by enabling the flag
+  // `kWebAuthnDoNotAlwaysTerminateStateMachineDuringIdentityChange`).
   bool need_to_stop = true;
+  if (base::FeatureList::IsEnabled(
+          device::
+              kWebAuthnDoNotAlwaysTerminateStateMachineDuringIdentityChange)) {
+    need_to_stop = false;
+  }
 
   CoreAccountInfo primary_account_info =
       identity_manager_->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin);
   if (!primary_account_info.IsEmpty()) {
-    if (opportunistic_pending_keys_ &&
-        opportunistic_pending_keys_->gaia_id == primary_account_info.gaia) {
-      std::unique_ptr<StoreKeysArgs> store_keys_arg =
-          std::move(opportunistic_pending_keys_);
-      // Storing pending opportunistically retrieved keys. These keys were in a
-      // pending state because at the moment in time when they were retrieved
-      // the primary account was either empty or had a different Gaia Id. Now
-      // the primary account is available so we can store them.
-      StoreKeys(store_keys_arg->gaia_id, std::move(store_keys_arg->keys),
-                /*user_action_trigger=*/std::nullopt);
-      webauthn::metrics::RecordGPMCachedOpportunisticallyRetrievedKeyEvent(
-          webauthn::metrics::
-              WebAuthenticationGPMCachedOpportunisticallyRetrievedKeyEvent::
-                  kStoreKeysFromOpportunisticFlowCachedKeysStoringAfterSignIn);
-    }
     if (primary_account_info_ &&
         primary_account_info_->account_id != primary_account_info.account_id) {
       // If the signed-in user has changed, the state machine must be halted
@@ -4174,34 +4629,42 @@ void EnclaveManager::HandleIdentityChange(bool is_post_load) {
     pending_keys_.reset();
   }
 
-  user_verifying_key_.reset();
-  identity_key_.reset();
+  if (need_to_stop) {
+    user_verifying_key_.reset();
+    identity_key_.reset();
+  }
 
   const signin::AccountsInCookieJarInfo in_jar =
       identity_manager_->GetAccountsInCookieJar();
+  base::flat_set<GaiaId> to_remove;
   if (in_jar.AreAccountsFresh()) {
     // If the user has signed out of any non-primary accounts, erase their
     // enclave state.
     const base::flat_set<GaiaId> gaia_ids_in_cookie_jar =
-        base::STLSetUnion<base::flat_set<GaiaId>>(
-            GetGaiaIDs(in_jar.GetPotentiallyInvalidSignedInAccounts()),
-            GetGaiaIDs(in_jar.GetSignedOutAccounts()));
+        GetGaiaIDs(in_jar.GetAllAccounts());
     const base::flat_set<GaiaId> gaia_ids_in_state =
         GetGaiaIDs(local_state_->users());
-    base::flat_set<GaiaId> to_remove =
-        base::STLSetDifference<base::flat_set<GaiaId>>(gaia_ids_in_state,
-                                                       gaia_ids_in_cookie_jar);
+    to_remove = base::STLSetDifference<base::flat_set<GaiaId>>(
+        gaia_ids_in_state, gaia_ids_in_cookie_jar);
     if (primary_account_info_) {
       to_remove.erase(primary_account_info_->gaia);
     }
-    // A `StateMachine` can also mutate the enclave state. Thus if we're about
-    // to mutate it ourselves, confirm that any `StateMachine` is about to be
-    // stopped and thus cannot overwrite these changes.
-    CHECK(need_to_stop);
-    for (const auto& gaia_id : to_remove) {
-      CHECK(local_state_->mutable_users()->erase(gaia_id.ToString()));
+    if (!base::FeatureList::IsEnabled(
+            device::
+                kWebAuthnDoNotAlwaysTerminateStateMachineDuringIdentityChange)) {
+      // The old behavior assumes that `need_to_stop` is always `true` and
+      // always updates local state and writes it to disk (even if `to_remove`
+      // is empty).
+      //
+      // A `StateMachine` can also mutate the enclave state. Thus if we're
+      // about to mutate it ourselves, confirm that any `StateMachine` is
+      // about to be stopped and thus cannot overwrite these changes.
+      CHECK(need_to_stop);
+      for (const auto& gaia_id : to_remove) {
+        CHECK(local_state_->mutable_users()->erase(gaia_id.ToString()));
+      }
+      WriteState(local_state_.get());
     }
-    WriteState(local_state_.get());
   }
 
   if (need_to_stop && !is_post_load) {
@@ -4209,7 +4672,48 @@ void EnclaveManager::HandleIdentityChange(bool is_post_load) {
     Stopped();
   }
 
+  if (base::FeatureList::IsEnabled(
+          device::
+              kWebAuthnDoNotAlwaysTerminateStateMachineDuringIdentityChange)) {
+    // In the new implementation we update local state only if `to_remove` is
+    // not empty.
+    if (!to_remove.empty()) {
+      // Scheduling a state machine operation, which will update the local state
+      // and will write it to disk.
+      RemoveGaiaIdsFromLocalState(std::move(to_remove));
+    }
+  }
+
+  // Now, as the the logic of handling identity change has finished, we can try
+  // to store the cached opportunistically retrieved key (if the new primary
+  // account matches).
+  if (IsStoringKeysFromOutOfContextRetrievalEnabled() &&
+      primary_account_info_ && !primary_account_info_->IsEmpty() &&
+      opportunistic_pending_keys_ &&
+      opportunistic_pending_keys_->gaia_id == primary_account_info_->gaia) {
+    std::unique_ptr<StoreKeysArgs> store_keys_arg =
+        std::move(opportunistic_pending_keys_);
+    // Storing pending opportunistically retrieved keys. These keys were in a
+    // pending state because at the moment in time when they were retrieved
+    // the primary account was either empty or had a different Gaia Id. Now
+    // the primary account is available so we can store them.
+    StoreKeysFromOutOfContextRetrieval(store_keys_arg->gaia_id,
+                                       std::move(store_keys_arg->keys));
+    webauthn::metrics::RecordGPMCachedOpportunisticallyRetrievedKeyEvent(
+        webauthn::metrics::
+            WebAuthenticationGPMCachedOpportunisticallyRetrievedKeyEvent::
+                kStoreKeysFromOpportunisticFlowCachedKeysStoringAfterSignIn);
+  }
   ConsiderPinRenewal();
+}
+
+void EnclaveManager::RemoveGaiaIdsFromLocalState(
+    base::flat_set<GaiaId> gaia_ids_to_remove) {
+  auto action = std::make_unique<PendingAction>();
+  action->gaia_ids_to_remove = std::move(gaia_ids_to_remove);
+  action->callback = base::DoNothing();
+  pending_actions_.emplace_back(std::move(action));
+  Act();
 }
 
 void EnclaveManager::Stopped() {
@@ -4231,7 +4735,8 @@ void EnclaveManager::CancelAllActions() {
 
   for (const auto& action : actions) {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(std::move(action->callback), false));
+        FROM_HERE, base::BindOnce(std::move(action->callback),
+                                  ActionOutcome::kActionCancelled));
   }
 }
 
@@ -4255,8 +4760,8 @@ void EnclaveManager::WriteState(EnclaveLocalState* new_state) {
     user_ = StateForUser(local_state_.get(), *primary_account_info_);
   }
 
-  const std::array<uint8_t, crypto::kSHA256Length> digest =
-      crypto::SHA256Hash(base::as_byte_span(serialized));
+  const std::array<uint8_t, crypto::hash::kSha256Size> digest =
+      crypto::hash::Sha256(base::as_byte_span(serialized));
   serialized.append(std::begin(kHashPrefix), std::end(kHashPrefix));
   serialized.append(digest.begin(), digest.end());
 
@@ -4270,7 +4775,7 @@ void EnclaveManager::WriteState(EnclaveLocalState* new_state) {
 
 void EnclaveManager::DoWriteState(std::string serialized) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  CHECK(encryptor_.has_value());
+  CHECK(encryptor_);
 
   currently_writing_ = true;
 
@@ -4447,58 +4952,25 @@ bool EnclaveManager::IsSecurityDomainReset(
               user_->wrapped_security_domain_secrets().end());
 }
 
-void EnclaveManager::OnOsCryptReady(os_crypt_async::Encryptor encryptor) {
-  CHECK(!encryptor_.has_value());
-  encryptor_.emplace(std::move(encryptor));
+void EnclaveManager::OnOsCryptReady(
+    scoped_refptr<os_crypt_async::Encryptor> encryptor) {
+  CHECK(!encryptor_);
+  encryptor_ = std::move(encryptor);
   loading_ = false;
   Act();
 }
 
-void EnclaveManager::OpportunisticStoreKeysChecksComplete(
-    std::unique_ptr<StoreKeysArgs> pending_keys,
-    std::vector<OpportunisticRetrievalCheck> opportunistic_retrieval_checks) {
-  trusted_vault::DownloadAuthenticationFactorsRegistrationStateResult
-      account_state;
-  SystemUv system_uv;
-  {
-    CHECK_EQ(opportunistic_retrieval_checks.size(), 2u);
-    auto& first = opportunistic_retrieval_checks.at(0);
-    auto& second = opportunistic_retrieval_checks.at(1);
-    if (std::holds_alternative<SystemUv>(first)) {
-      system_uv = std::get<SystemUv>(first);
-      account_state = std::get<
-          trusted_vault::DownloadAuthenticationFactorsRegistrationStateResult>(
-          std::move(second));
-    } else {
-      account_state = std::get<
-          trusted_vault::DownloadAuthenticationFactorsRegistrationStateResult>(
-          std::move(first));
-      system_uv = std::get<SystemUv>(second);
-    }
-  }
-  bool has_pin = account_state.gpm_pin_metadata &&
-                 account_state.gpm_pin_metadata->usable_pin_metadata;
-  FIDO_LOG(EVENT) << "Opportunistic keys checks complete. "
-                  << "Has UV: " << static_cast<int>(system_uv)
-                  << ", has PIN: " << has_pin << ".";
-  if (system_uv == SystemUv::kNotSupported && !has_pin) {
-    // Without local UV we can store keys only if the GPM pin is available and
-    // usable.
-    NotifyObserversAboutOutOfContextRecoveryOutcome(
-        OutOfContextRecoveryOutcome::
-            kStoreKeysFromOpportunisticFlowIgnoredNoUV);
-    return;
-  }
-  pending_keys_ = std::move(pending_keys);
-  store_keys_count_++;
-  AddDeviceToAccount(
-      std::move(account_state.gpm_pin_metadata),
-      base::BindOnce(&EnclaveManager::OpportunisticStoreKeysAddComplete,
-                     weak_ptr_factory_.GetWeakPtr()));
-}
-
-void EnclaveManager::OpportunisticStoreKeysAddComplete(bool success) {
-  FIDO_LOG(EVENT) << "Opportunistic keys device add result: " << success;
+void EnclaveManager::OpportunisticStoreKeysAddComplete(
+    ActionOutcome action_outcome) {
+  // TODO(crbug.com/542277412): Migrate to
+  // `WebAuthentication.Enclave.ActionOutcome.OpportunisticStoreKeys` for
+  // consistency with other action outcome metrics.
+  base::UmaHistogramEnumeration(
+      "WebAuthentication.Enclave.OpportunisticStoreKeysOutcome",
+      action_outcome);
+  bool success = action_outcome == ActionOutcome::kSuccess;
+  FIDO_LOG(EVENT) << "Opportunistic keys device add result: "
+                  << EnclaveManager::StateMachine::ToString(action_outcome);
   auto outcome =
       success
           ? OutOfContextRecoveryOutcome::

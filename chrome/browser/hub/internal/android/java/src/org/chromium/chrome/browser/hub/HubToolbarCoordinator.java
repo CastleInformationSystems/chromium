@@ -12,6 +12,7 @@ import android.widget.ImageButton;
 
 import org.chromium.base.Callback;
 import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.base.supplier.NullableObservableSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.toolbar.menu_button.MenuButton;
@@ -40,6 +41,8 @@ public class HubToolbarCoordinator {
     private final NonNullObservableSupplier<Boolean> mIsAnimatingSupplier;
     private final NonNullObservableSupplier<Boolean> mBottomToolbarVisibilitySupplier;
     private final HubActionButtonCoordinator mActionButtonCoordinator;
+    private final PropertyModel mModel;
+    private final HubToolbarView mHubToolbarView;
 
     /**
      * Eagerly creates the component, but will not be rooted in the view tree yet.
@@ -54,6 +57,8 @@ public class HubToolbarCoordinator {
      * @param isHubAnimatingSupplier Supplies whether a hub layout animation is running.
      * @param bottomToolbarVisibilitySupplier Supplies bottom toolbar visibility state, can be null.
      * @param exitHubRunnable Used to exit the hub.
+     * @param paneTransitionProgressSupplier Supplies the progress of a swipe or slide between
+     *     panes, or null when no transition is running.
      */
     public HubToolbarCoordinator(
             Activity activity,
@@ -66,7 +71,9 @@ public class HubToolbarCoordinator {
             UserEducationHelper userEducationHelper,
             NonNullObservableSupplier<Boolean> isHubAnimatingSupplier,
             NonNullObservableSupplier<Boolean> bottomToolbarVisibilitySupplier,
-            Runnable exitHubRunnable) {
+            Runnable exitHubRunnable,
+            NullableObservableSupplier<PaneTransitionProgress> paneTransitionProgressSupplier) {
+        mHubToolbarView = hubToolbarView;
         mUserEducationHelper = userEducationHelper;
         mMenuButtonCoordinator = menuButtonCoordinator;
         mIsAnimatingSupplier = isHubAnimatingSupplier;
@@ -78,19 +85,20 @@ public class HubToolbarCoordinator {
                 new HubActionButtonCoordinator(
                         hubActionButton, hubToolbarView, paneManager, hubColorMixer);
 
-        PropertyModel model =
+        mModel =
                 new PropertyModel.Builder(HubToolbarProperties.ALL_KEYS)
                         .with(COLOR_MIXER, hubColorMixer)
                         .build();
-        PropertyModelChangeProcessor.create(model, hubToolbarView, HubToolbarViewBinder::bind);
+        PropertyModelChangeProcessor.create(mModel, hubToolbarView, HubToolbarViewBinder::bind);
         mMediator =
                 new HubToolbarMediator(
                         activity,
-                        model,
+                        mModel,
                         paneManager,
                         tracker,
                         searchActivityClient,
-                        exitHubRunnable);
+                        exitHubRunnable,
+                        paneTransitionProgressSupplier);
 
         // Set up bottom toolbar visibility observer
         mBottomToolbarVisibilitySupplier.addSyncObserverAndPostIfNonNull(
@@ -101,6 +109,11 @@ public class HubToolbarCoordinator {
         imageButton.setContentDescription(
                 activity.getString(R.string.accessibility_tab_switcher_toolbar_btn_menu));
         menuButtonCoordinator.setMenuButton(mMenuButton);
+
+        ImageButton closeButton = hubToolbarView.findViewById(R.id.toolbar_close_button);
+        if (closeButton != null) {
+            closeButton.setOnClickListener(v -> exitHubRunnable.run());
+        }
 
         mIsAnimatingSupplier.addSyncObserver(mIsAnimatingObserver);
     }
@@ -134,6 +147,20 @@ public class HubToolbarCoordinator {
         return mMediator.getButton(paneId);
     }
 
+    /** Set the scroll position and offset of the pane switcher. */
+    public void setPaneSwitcherScrollPosition(int position, float positionOffset) {
+        mHubToolbarView.setPaneSwitcherScrollPosition(position, positionOffset);
+    }
+
+    /**
+     * Blocks or unblocks tab selection callbacks during active swipe-to-switch gestures to prevent
+     * intermediate scroll position changes or simultaneous taps from firing extra pane selection
+     * events while a gesture is active.
+     */
+    public void setBlockTabSelectionCallback(boolean block) {
+        mHubToolbarView.setBlockTabSelectionCallback(block);
+    }
+
     /** Returns whether the search box view is currently visible. */
     public boolean isSearchBoxVisible() {
         return mSearchBoxView.getVisibility() == View.VISIBLE;
@@ -141,9 +168,12 @@ public class HubToolbarCoordinator {
 
     /** Cleans up observers and resources. */
     public void destroy() {
+        mHubToolbarView.destroy();
+        mModel.set(COLOR_MIXER, null);
         mMediator.destroy();
         mIsAnimatingSupplier.removeObserver(mIsAnimatingObserver);
         mBottomToolbarVisibilitySupplier.removeObserver(mBottomToolbarVisibilityObserver);
         mActionButtonCoordinator.destroy();
+        mMenuButtonCoordinator.setMenuButton(null);
     }
 }

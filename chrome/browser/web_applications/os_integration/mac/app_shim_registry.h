@@ -14,9 +14,9 @@
 #include "base/files/file_path.h"
 #include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/no_destructor.h"
 #include "base/values.h"
-#include "chrome/services/mac_notifications/public/mojom/mac_notifications.mojom.h"
 
 namespace os_crypt_async {
 class Encryptor;
@@ -26,11 +26,18 @@ class PrefService;
 class PrefRegistrySimple;
 
 // This class is used to store information about which app shims have been
-// installed for which profiles in local storage. This is used to:
+// installed for which profiles in local storage. This is needed to reason
+// about the state of installed PWAs in all profiles without loading those
+// profiles into memory. For this purpose, `AppShimRegistry` stores the needed
+// information in Chrome's "Local State" (global preferences).
+// This is used to:
 //  - Open the last active profile when an app shim is launched.
 //  - Populate the profile switcher menu in the app with only those profile
 //    for which the app is installed.
 //  - Only delete the app shim when it has been uninstalled for all profiles.
+//  - Store what file and protocol handlers are enabled for a web app in each
+//    profile it is installed in (to make sure all file and protocol handlers
+//    for the app are accounted for when updating the App Shim).
 // All base::FilePath arguments to functions are expected to be full profile
 // paths (e.g, the result of calling Profile::GetPath).
 //
@@ -61,6 +68,43 @@ class AppShimRegistry {
     kEncryptionFailed = 1,
     kMaxValue = kEncryptionFailed,
   };
+
+  // The result of verifying the code directory hash for an app.
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  enum class VerifyCdHashResult {
+    kSuccess = 0,
+    kNoAppInfo = 1,
+    kNoCdHash = 2,
+    kDecodeFailure = 3,
+    kUnexpectedSize = 4,
+    kVerificationFailed = 5,
+    kMaxValue = kVerificationFailed,
+  };
+
+  // The last known system level notification permission status for an app.
+  // This enum is persisted to disk and to logs. Do not delete or re-order
+  // entries. New entries should only be added at the end.
+  // LINT.IfChange(NotificationPermissionStatus)
+  enum class NotificationPermissionStatus {
+    // A permission prompt has never been shown for this application.
+    kNotDetermined = 1,
+    // A permission prompt is currently showing.
+    kPromptPending = 2,
+    // Permission is denied at the OS level without an observed explicit denial
+    // from the permission prompt or revocation from a previously granted state
+    // (e.g. the permission prompt was ignored or the application quit with a
+    // pending permission prompt).
+    kImplicitlyDenied = 3,
+    // A permission prompt has been accepted.
+    kGranted = 4,
+    // Permission was explicitly denied by the user, either by denying the
+    // permission prompt or by turning off notifications for this app in macOS
+    // System Settings after previously granting permission.
+    kExplicitlyDenied = 5,
+    kMaxValue = kExplicitlyDenied,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/notifications/enums.xml:MacAppShimNotificationPermissionStatus)
 
   AppShimRegistry(const AppShimRegistry& other) = delete;
   AppShimRegistry& operator=(const AppShimRegistry& other) = delete;
@@ -160,12 +204,23 @@ class AppShimRegistry {
   // the given app have been detected.
   void SaveNotificationPermissionStatusForApp(
       const std::string& app_id,
-      mac_notifications::mojom::PermissionStatus status);
+      NotificationPermissionStatus status);
 
   // Gets the last known system level notification permission status for the
   // given app. Returns kNotDetermined if no value has been stored.
-  mac_notifications::mojom::PermissionStatus
-  GetNotificationPermissionStatusForApp(const std::string& app_id);
+  NotificationPermissionStatus GetNotificationPermissionStatusForApp(
+      const std::string& app_id);
+
+  // Tracks how many times the macOS system notification recovery / pre-prompt
+  // bubble has been auto-opened for `app_id`. This counter is per app (shared
+  // across all profiles where the app is installed) and is reset when
+  // `SaveNotificationPermissionStatusForApp()` is called with `kGranted` (or
+  // when the app is uninstalled from all profiles).
+  // `IncrementNotificationBubbleAutoOpenCountForApp()` is a no-op if `app_id`
+  // has no entry in the registry.
+  int GetNotificationBubbleAutoOpenCountForApp(const std::string& app_id) const;
+  void IncrementNotificationBubbleAutoOpenCountForApp(
+      const std::string& app_id);
 
   // Register a callback to be called any time data associated with an app
   // changes. The callback is passed the app_id of the changed app.
@@ -219,21 +274,21 @@ class AppShimRegistry {
   // |last_active_profiles| only if they are non-nullptr. If
   // |installed_profiles| is non-nullptr and empty, remove the entry for
   // |app_id|.
-  void SetAppInfo(const std::string& app_id,
-                  const std::set<base::FilePath>* installed_profiles,
-                  const std::set<base::FilePath>* last_active_profiles,
-                  const std::map<base::FilePath, HandlerInfo>* handlers,
-                  const std::string* cd_hash_hmac_base64,
-                  const mac_notifications::mojom::PermissionStatus*
-                      notification_permission_status);
+  void SetAppInfo(
+      const std::string& app_id,
+      const std::set<base::FilePath>* installed_profiles,
+      const std::set<base::FilePath>* last_active_profiles,
+      const std::map<base::FilePath, HandlerInfo>* handlers,
+      const std::string* cd_hash_hmac_base64,
+      const NotificationPermissionStatus* notification_permission_status);
 
  private:
   void DoSaveCdHashForApp(const std::string& app_id,
                           std::vector<uint8_t> cd_hash,
-                          os_crypt_async::Encryptor encryptor);
+                          scoped_refptr<os_crypt_async::Encryptor> encryptor);
   bool DoVerifyCdHashForApp(const std::string& app_id,
                             std::vector<uint8_t> cd_hash,
-                            os_crypt_async::Encryptor encryptor);
+                            scoped_refptr<os_crypt_async::Encryptor> encryptor);
 
   // An in-memory cache of the HMAC key.
   std::optional<HmacKey> hmac_key_;

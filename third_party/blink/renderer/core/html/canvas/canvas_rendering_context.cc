@@ -30,10 +30,14 @@
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/platform/platform.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_union_element_elementimage.h"
 #include "third_party/blink/renderer/core/animation_frame/worker_animation_frame_provider.h"
+#include "third_party/blink/renderer/core/dom/dom_node_ids.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/html/canvas/canvas_context_creation_attributes_core.h"
 #include "third_party/blink/renderer/core/html/canvas/canvas_image_source.h"
+#include "third_party/blink/renderer/core/html/canvas/element_image.h"
+#include "third_party/blink/renderer/core/html/canvas/html_canvas_accessibility_manager.h"
 #include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
 #include "third_party/blink/renderer/core/layout/layout_box.h"
 #include "third_party/blink/renderer/core/layout/layout_object.h"
@@ -42,15 +46,90 @@
 #include "third_party/blink/renderer/core/paint/paint_layer.h"
 #include "third_party/blink/renderer/core/paint/paint_layer_painter.h"
 #include "third_party/blink/renderer/core/workers/worker_global_scope.h"
+#include "third_party/blink/renderer/platform/graphics/accelerated_static_bitmap_image.h"
+#include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
 #include "third_party/blink/renderer/platform/graphics/paint/paint_canvas.h"
 #include "third_party/blink/renderer/platform/graphics/paint/paint_record_builder.h"
 #include "third_party/blink/renderer/platform/graphics/unaccelerated_static_bitmap_image.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+#include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
+#include "third_party/blink/renderer/platform/scheduler/public/thread_scheduler.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+#include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
+#include "third_party/blink/renderer/platform/wtf/functional.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
+#include "ui/accessibility/accessibility_features.h"
 #include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/gfx/geometry/size_conversions.h"
 
 namespace blink {
+namespace {
+BASE_FEATURE(kAllowAcceleratedTexElement, base::FEATURE_ENABLED_BY_DEFAULT);
+
+void RecordAccessibilityUKMForCanvasElement(
+    HTMLCanvasElement* canvas_element,
+    CanvasRenderingContext::CanvasRenderingAPI canvas_rendering_type,
+    bool is_offscreen,
+    bool did_draw_text) {
+  DCHECK(IsMainThread());
+  DCHECK(canvas_element);
+
+  DEFINE_STATIC_LOCAL(const Vector<AtomicString>, keyboard_event_types,
+                      ({event_type_names::kKeydown, event_type_names::kKeypress,
+                        event_type_names::kKeyup}));
+  // Include modern pointer and touch events in addition to legacy mouse
+  // events, as interactive canvas applications frequently bind to pointer
+  // or touch handlers instead of mouse handlers.
+  DEFINE_STATIC_LOCAL(
+      const Vector<AtomicString>, interactive_event_types,
+      ({event_type_names::kClick, event_type_names::kMousedown,
+        event_type_names::kMouseup, event_type_names::kMousemove,
+        event_type_names::kMouseover, event_type_names::kMouseout,
+        event_type_names::kPointerdown, event_type_names::kPointerup,
+        event_type_names::kPointermove, event_type_names::kPointercancel,
+        event_type_names::kPointerover, event_type_names::kPointerout,
+        event_type_names::kTouchstart, event_type_names::kTouchmove,
+        event_type_names::kTouchend, event_type_names::kTouchcancel}));
+
+  bool has_keyboard_listener =
+      canvas_element->HasAnyEventListeners(keyboard_event_types);
+  bool has_mouse_listener =
+      canvas_element->HasAnyEventListeners(interactive_event_types);
+
+  const auto& ukm_params = canvas_element->GetUkmParameters();
+  auto ukm_builder = ukm::builders::Accessibility_Canvas(ukm_params.source_id);
+  ukm_builder.SetRenderingContext(static_cast<int>(canvas_rendering_type))
+      .SetIsOffscreen(is_offscreen)
+      .SetHasKeyboardListener(has_keyboard_listener)
+      .SetHasMouseListener(has_mouse_listener)
+      .SetHasText(did_draw_text);
+
+  if (base::FeatureList::IsEnabled(
+          ::features::kEnableCollectAccessibilityHeuristicInCanvasUkm)) {
+    ukm_builder.SetNeedsAccessibilitySupport(
+        canvas_element->GetNeedsAccessibilitySupportHeuristic());
+  }
+
+  ukm_builder.Record(ukm_params.ukm_recorder);
+}
+
+void RecordPlaceholderCanvasUKMOnMainThread(
+    DOMNodeId placeholder_canvas_id,
+    CanvasRenderingContext::CanvasRenderingAPI canvas_rendering_type,
+    bool did_draw_text) {
+  DCHECK(IsMainThread());
+  auto* placeholder = DynamicTo<HTMLCanvasElement>(
+      DOMNodeIds::NodeForId(placeholder_canvas_id));
+  if (!placeholder || !placeholder->IsDisplayed()) {
+    // If the placeholder element is undisplayed or detached, recording is
+    // skipped (worker contexts do not reschedule).
+    return;
+  }
+  RecordAccessibilityUKMForCanvasElement(placeholder, canvas_rendering_type,
+                                         /*is_offscreen=*/true, did_draw_text);
+}
+
+}  // namespace
 
 CanvasRenderingContext::CanvasRenderingContext(
     CanvasRenderingContextHost* host,
@@ -75,6 +154,10 @@ CanvasRenderingContext::CanvasRenderingContext(
 void CanvasRenderingContext::Dispose() {
   RenderTaskEnded();
 
+  if (did_schedule_accessibility_ukm_recording_) {
+    RecordUKMCanvasAccessibility();
+  }
+
   // HTMLCanvasElement and CanvasRenderingContext have a circular reference.
   // When the pair is no longer reachable, their destruction order is non-
   // deterministic, so the first of the two to be destroyed needs to notify
@@ -82,7 +165,9 @@ void CanvasRenderingContext::Dispose() {
   // an error when CanvasRenderingContext::DidProcessTask() is invoked
   // after the HTMLCanvasElement is destroyed.
   if (CanvasRenderingContextHost* host = Host()) [[likely]] {
-    host->DetachContext();
+    if (host->RenderingContext() == this) {
+      host->DetachContext();
+    }
     host_ = nullptr;
   }
 }
@@ -93,35 +178,18 @@ CanvasRenderingContext::GetEnclosingContextForDrawElement(
     Element* element,
     const String& func_name,
     ExceptionState& exception_state) {
-  auto build_error = [&func_name](const char* format) {
-    StringBuilder builder;
-    UNSAFE_TODO(builder.AppendFormat(format, func_name.Utf8().c_str()));
-    return builder.ToString();
-  };
-
-  HTMLCanvasElement* canvas = nullptr;
-  for (Node* ancestor = element->parentNode(); ancestor && !canvas;
-       ancestor = ancestor->parentNode()) {
-    canvas = DynamicTo<HTMLCanvasElement>(ancestor);
-    if (!RuntimeEnabledFeatures::CanvasDrawElementInSubtreeEnabled()) {
-      break;
-    }
-  }
+  auto* canvas = element->CanvasForDrawing();
   if (!canvas) {
-    exception_state.ThrowTypeError(build_error(
-        RuntimeEnabledFeatures::CanvasDrawElementInSubtreeEnabled()
-            ? ("Only descendants of the <canvas> element can be passed "
-               "to %s.")
-            : ("Only immediate children of the <canvas> element can be "
-               "passed to %s.")));
-
+    exception_state.ThrowTypeError(
+        StrCat({"Only drawable descendants of the <canvas> element can be "
+                "passed to ",
+                func_name, "."}));
     return nullptr;
   }
   CanvasRenderingContext* context = canvas->RenderingContext();
   if (!context) {
-    exception_state.ThrowTypeError(
-        build_error("%s: containing canvas does not have a rendering "
-                    "context."));
+    exception_state.ThrowTypeError(StrCat(
+        {func_name, ": containing canvas does not have a rendering context."}));
     return nullptr;
   }
   if (!context->IsDrawElementImageEligible(element, func_name,
@@ -136,6 +204,9 @@ bool CanvasRenderingContext::IsDrawElementImageEligible(
     const String& func_name,
     ExceptionState& exception_state) {
   if (!Host() || Host()->IsOffscreenCanvas()) {
+    exception_state.ThrowDOMException(
+        DOMExceptionCode::kInvalidStateError,
+        "Elements cannot be drawn into an OffscreenCanvas.");
     return false;
   }
 
@@ -144,71 +215,112 @@ bool CanvasRenderingContext::IsDrawElementImageEligible(
     return false;
   }
 
-  auto build_error = [&func_name](const char* format) {
-    StringBuilder builder;
-    UNSAFE_TODO(builder.AppendFormat(format, func_name.Utf8().c_str()));
-    return builder.ToString();
-  };
+  return canvas_element->VerifyDrawElementImageEligibility(element, func_name,
+                                                           exception_state);
+}
 
-  if (element->parentElement() != canvas_element) {
-    exception_state.ThrowTypeError(
-        build_error("Only immediate children of the <canvas> element can be "
-                    "passed to %s."));
+bool CanvasRenderingContext::IsDrawElementImageEligible(
+    const V8UnionElementOrElementImage* element_or_image,
+    const String& func_name,
+    ExceptionState& exception_state) {
+  if (element_or_image->IsElement()) {
+    return IsDrawElementImageEligible(element_or_image->GetAsElement(),
+                                      func_name, exception_state);
+  }
+
+  const auto& record = element_or_image->GetAsElementImage()->PaintRecord();
+  if (!record) {
+    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                      "The ElementImage has been closed.");
     return false;
   }
 
-  if (!canvas_element->layoutSubtree()) {
-    exception_state.ThrowTypeError(build_error(
-        "<canvas> elements without layoutsubtree do not support %s."));
-    return false;
+  DOMNodeId current_canvas_node_id = kInvalidDOMNodeId;
+  if (Host()) {
+    if (!Host()->IsOffscreenCanvas()) {
+      current_canvas_node_id =
+          static_cast<HTMLCanvasElement*>(Host())->GetDomNodeId();
+    } else {
+      current_canvas_node_id =
+          static_cast<OffscreenCanvas*>(Host())->PlaceholderCanvasId();
+    }
   }
 
+  if (current_canvas_node_id == kInvalidDOMNodeId ||
+      record->paint_state.canvas_node_id != current_canvas_node_id) {
+    exception_state.ThrowDOMException(
+        DOMExceptionCode::kInvalidStateError,
+        "The source was captured from a different canvas.");
+    return false;
+  }
   return true;
 }
 
-std::optional<CanvasChildPaintRecord>
-CanvasRenderingContext::GetChildPaintRecord(Element* element) {
-  return Host()->GetCanvasChildPaintRecord(element->GetDomNodeId());
+std::optional<CanvasDrawablePaintRecord>
+CanvasRenderingContext::GetDrawablePaintRecord(Element* element) {
+  return Host()->GetCanvasDrawablePaintRecord(element->GetDomNodeId());
 }
 
 scoped_refptr<StaticBitmapImage> CanvasRenderingContext::GetElementImage(
-    Element* element,
+    const V8UnionElementOrElementImage* element,
     std::optional<float> sx,
     std::optional<float> sy,
     std::optional<float> swidth,
     std::optional<float> sheight,
     std::optional<uint32_t> width,
     std::optional<uint32_t> height,
+    gpu::SharedImageUsageSet usage,
     const String& func_name,
     ExceptionState& exception_state) {
   if (!IsDrawElementImageEligible(element, func_name, exception_state)) {
     return nullptr;
   }
 
-  std::optional<CanvasChildPaintRecord> child_paint_record =
-      GetChildPaintRecord(element);
-  if (!child_paint_record) {
-    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
-                                      "No cached paint record for element.");
+  std::optional<CanvasDrawablePaintRecord> drawable_paint_record;
+  if (element->IsElement()) {
+    drawable_paint_record = GetDrawablePaintRecord(element->GetAsElement());
+  } else {
+    if (const auto& record = element->GetAsElementImage()->PaintRecord()) {
+      drawable_paint_record = *record;
+    }
+  }
+
+  if (!drawable_paint_record) {
+    if (element->IsElementImage()) {
+      exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                        "The ElementImage has been closed.");
+    } else {
+      exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                        "No cached paint record for element.");
+    }
     return nullptr;
+  }
+  if (RuntimeEnabledFeatures::ReadBackDisallowedMitigationEnabled()) {
+    CHECK(!drawable_paint_record->record.has_read_back_disallowed_content());
   }
 
   // Element size in physical coordinates.
-  gfx::RectF src_rect(child_paint_record->box_size);
+  gfx::RectF src_rect(drawable_paint_record->paint_state.box_size);
   if (sx && sy && swidth && sheight) {
-    float dpr = child_paint_record->scale;
+    if (!CanvasRenderingContext::ValidateRectForCanvas(*sx, *sy, *swidth,
+                                                       *sheight)) {
+      exception_state.ThrowDOMException(
+          DOMExceptionCode::kDataError,
+          "The source rect is empty or not finite");
+      return nullptr;
+    }
+    AdjustRectForCanvas(*sx, *sy, *swidth, *sheight);
+    float dpr = drawable_paint_record->paint_state.effective_zoom;
     src_rect = gfx::RectF(*sx * dpr, *sy * dpr, *swidth * dpr, *sheight * dpr);
   }
-
-  HTMLCanvasElement* canvas_element = static_cast<HTMLCanvasElement*>(Host());
 
   // The default destination size for GetElementImage is the source content
   // size scaled to canvas grid coordinates. This causes the element to have
   // the same proportions when appearing inside the canvas as it would have
   // were it painted outside the canvas.
   gfx::SizeF intrinsic_size(src_rect.size());
-  gfx::Vector2dF canvas_scale =
-      canvas_element->PhysicalPixelToCanvasGridScaleFactor();
+  gfx::Vector2dF canvas_scale = GetCanvasGridScaleFactor(
+      drawable_paint_record->paint_state, Host()->Size());
   intrinsic_size.Scale(canvas_scale.x(), canvas_scale.y());
   gfx::Size intrinsic_dest_size = gfx::ToCeiledSize(intrinsic_size);
   gfx::Size dest_size(intrinsic_dest_size);
@@ -218,23 +330,34 @@ scoped_refptr<StaticBitmapImage> CanvasRenderingContext::GetElementImage(
         static_cast<float>(dest_size.width()) / intrinsic_dest_size.width(),
         static_cast<float>(dest_size.height()) / intrinsic_dest_size.height());
   }
-
-  sk_sp<SkSurface> surface = SkSurfaces::Raster(
-      SkImageInfo::MakeN32Premul(dest_size.width(), dest_size.height()),
-      /*surface_props*/ nullptr);
-  if (!surface) {
+  if (dest_size.IsEmpty()) {
     return nullptr;
   }
 
-  SkiaPaintCanvas skia_paint_canvas(surface->getCanvas());
-  skia_paint_canvas.scale(canvas_scale.x(), canvas_scale.y());
-  skia_paint_canvas.translate(-src_rect.x(), -src_rect.y());
-  skia_paint_canvas.drawPicture(child_paint_record->record);
-  return UnacceleratedStaticBitmapImage::Create(surface->makeImageSnapshot());
+  auto draw_to_canvas = [&](cc::PaintCanvas& canvas) {
+    canvas.scale(canvas_scale.x(), canvas_scale.y());
+    canvas.translate(-src_rect.x(), -src_rect.y());
+    canvas.drawPicture(drawable_paint_record->record);
+  };
+
+  if (base::FeatureList::IsEnabled(kAllowAcceleratedTexElement) &&
+      SharedGpuContext::IsGpuCompositingEnabled()) {
+    if (auto wrapper = SharedGpuContext::ContextProviderWrapper()) {
+      return AcceleratedStaticBitmapImage::CreateFromRaster(
+          dest_size, GetN32FormatForCanvas(), kPremul_SkAlphaType,
+          gfx::ColorSpace::CreateSRGB(), gfx::HDRMetadata(), wrapper, usage,
+          draw_to_canvas,
+          drawable_paint_record->paint_state.animated_image_frame_index_map);
+    }
+  }
+
+  return UnacceleratedStaticBitmapImage::CreateFromRaster(
+      dest_size, draw_to_canvas,
+      drawable_paint_record->paint_state.animated_image_frame_index_map);
 }
 
 void CanvasRenderingContext::DidDraw(
-    const SkIRect& dirty_rect,
+    const gfx::Rect& dirty_rect,
     CanvasPerformanceMonitor::DrawType draw_type) {
   CanvasRenderingContextHost* const host = Host();
   host->DidDraw(dirty_rect);
@@ -261,7 +384,6 @@ void CanvasRenderingContext::DidProcessTask(
 
   // The end of a script task that drew content to the canvas is the point
   // at which the current frame may be considered complete.
-  PreFinalizeFrame();
   FlushReason reason = did_print_in_current_task_
                            ? FlushReason::kCanvasPushFrameWhilePrinting
                            : FlushReason::kCanvasPushFrame;
@@ -276,7 +398,37 @@ void CanvasRenderingContext::DidProcessTask(
 }
 
 void CanvasRenderingContext::MaybeRecordUKMCanvasAccessibility() {
-  if (accessibility_ukm_recorded_ || !did_process_task_) {
+  if (!should_record_accessibility_ukm_ || !did_process_task_) {
+    return;
+  }
+
+  if (did_schedule_accessibility_ukm_recording_) {
+    return;
+  }
+  CanvasRenderingContextHost* const host = Host();
+  if (!host) {
+    return;
+  }
+  if (host->IsOffscreenCanvas() &&
+      !static_cast<OffscreenCanvas*>(host)->HasPlaceholderCanvas()) {
+    should_record_accessibility_ukm_ = false;
+    return;
+  }
+  ExecutionContext* execution_context = host->GetTopExecutionContext();
+  if (!execution_context) {
+    return;
+  }
+  did_schedule_accessibility_ukm_recording_ = true;
+  execution_context->GetTaskRunner(TaskType::kInternalDefault)
+      ->PostDelayedTask(
+          FROM_HERE,
+          blink::BindOnce(&CanvasRenderingContext::RecordUKMCanvasAccessibility,
+                          WrapWeakPersistent(this)),
+          kAccessibilityUkmRecordingDelay);
+}
+
+void CanvasRenderingContext::RecordUKMCanvasAccessibility() {
+  if (!should_record_accessibility_ukm_ || !did_process_task_) {
     return;
   }
 
@@ -285,48 +437,68 @@ void CanvasRenderingContext::MaybeRecordUKMCanvasAccessibility() {
     return;
   }
 
-  bool has_keyboard_listener = false;
-  bool has_mouse_listener = false;
   bool is_offscreen = host->IsOffscreenCanvas();
   if (is_offscreen) {
-    // Offscreen canvases are collected only if they push their rendered output
-    // to a placeholder element in DOM.
-    if (!static_cast<OffscreenCanvas*>(host)->HasPlaceholderCanvas()) {
+    auto* offscreen_canvas = static_cast<OffscreenCanvas*>(host);
+    if (!offscreen_canvas->HasPlaceholderCanvas()) {
+      should_record_accessibility_ukm_ = false;
       return;
     }
-  } else {
-    HTMLCanvasElement* canvas_element = static_cast<HTMLCanvasElement*>(host);
-    // Non offscreen canvases are only collected if they are visible.
-    if (!canvas_element->IsDisplayed()) {
-      return;
+    DOMNodeId placeholder_id = offscreen_canvas->PlaceholderCanvasId();
+    if (IsMainThread()) {
+      auto* placeholder =
+          DynamicTo<HTMLCanvasElement>(DOMNodeIds::NodeForId(placeholder_id));
+      if (!placeholder) {
+        // Placeholder DOM node has been destroyed. Fail closed to prevent
+        // infinite rescheduling loops.
+        should_record_accessibility_ukm_ = false;
+        return;
+      }
+      if (!placeholder->IsDisplayed()) {
+        // Reset the scheduling flag so that when the placeholder becomes
+        // displayed later, UKM recording will be rescheduled.
+        did_schedule_accessibility_ukm_recording_ = false;
+        return;
+      }
+      RecordAccessibilityUKMForCanvasElement(
+          placeholder, canvas_rendering_type_,
+          /*is_offscreen=*/true, did_draw_text_);
+      should_record_accessibility_ukm_ = false;
+    } else {
+      // Worker thread: post a cross-thread task to query the placeholder on
+      // the main thread and record the UKM event there.
+      if (auto* context = host->GetTopExecutionContext()) {
+        if (auto task_runner =
+                context->GetAgentGroupSchedulerCompositorTaskRunner()) {
+          // Note: UKM recording for worker offscreen canvases is attempted
+          // once. If the placeholder element is not displayed when this task
+          // executes, no metrics are emitted and recording is not rescheduled.
+          PostCrossThreadTask(
+              *task_runner, FROM_HERE,
+              CrossThreadBindOnce(&RecordPlaceholderCanvasUKMOnMainThread,
+                                  placeholder_id, canvas_rendering_type_,
+                                  did_draw_text_));
+        }
+      }
+      should_record_accessibility_ukm_ = false;
     }
-
-    DEFINE_STATIC_LOCAL(
-        const Vector<AtomicString>, keyboard_event_types,
-        ({event_type_names::kKeydown, event_type_names::kKeypress,
-          event_type_names::kKeyup}));
-    DEFINE_STATIC_LOCAL(
-        const Vector<AtomicString>, mouse_event_types,
-        ({event_type_names::kClick, event_type_names::kMousedown,
-          event_type_names::kMouseup, event_type_names::kMousemove,
-          event_type_names::kMouseover, event_type_names::kMouseout}));
-
-    has_keyboard_listener =
-        canvas_element->HasAnyEventListeners(keyboard_event_types);
-    has_mouse_listener =
-        canvas_element->HasAnyEventListeners(mouse_event_types);
+    return;
   }
 
-  const auto& ukm_params = host->GetUkmParameters();
-  ukm::builders::Accessibility_Canvas(ukm_params.source_id)
-      .SetRenderingContext(static_cast<int>(canvas_rendering_type_))
-      .SetIsOffscreen(is_offscreen)
-      .SetHasKeyboardListener(has_keyboard_listener)
-      .SetHasMouseListener(has_mouse_listener)
-      .SetHasText(did_draw_text_)
-      .Record(ukm_params.ukm_recorder);
+  HTMLCanvasElement* canvas_element = static_cast<HTMLCanvasElement*>(host);
+  // Non offscreen canvases are only collected if they are visible.
+  if (!canvas_element->IsDisplayed()) {
+    // Reset the scheduling flag so that when the canvas becomes displayed
+    // later, UKM recording will be rescheduled.
+    did_schedule_accessibility_ukm_recording_ = false;
+    return;
+  }
 
-  accessibility_ukm_recorded_ = true;
+  RecordAccessibilityUKMForCanvasElement(canvas_element, canvas_rendering_type_,
+                                         /*is_offscreen=*/false,
+                                         did_draw_text_);
+
+  should_record_accessibility_ukm_ = false;
 }
 
 void CanvasRenderingContext::RecordUMACanvasRenderingAPI() {

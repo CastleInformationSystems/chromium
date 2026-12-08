@@ -22,7 +22,6 @@
 #include "third_party/blink/renderer/modules/worklet/worklet_thread_test_common.h"
 #include "third_party/blink/renderer/platform/graphics/paint_worklet_paint_dispatcher.h"
 #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_base.h"
 
 namespace blink {
 
@@ -182,7 +181,6 @@ void RunAddGlobalScopesTestOnWorklet(
 }
 
 TEST_F(PaintWorkletProxyClientTest, AddGlobalScopes) {
-  ScopedOffMainThreadCSSPaintForTest off_main_thread_css_paint(true);
   // Global scopes must be created on worker threads.
   std::unique_ptr<WorkerThread> worklet_thread =
       CreateThreadAndProvidePaintWorkletProxyClient(
@@ -236,7 +234,6 @@ void RunPaintTestOnWorklet(WorkerThread* thread,
 }
 
 TEST_F(PaintWorkletProxyClientTest, Paint) {
-  ScopedOffMainThreadCSSPaintForTest off_main_thread_css_paint(true);
   RunMultipleGlobalScopeTestsOnWorklet(&RunPaintTestOnWorklet);
 }
 
@@ -311,7 +308,6 @@ void RunDefinitionsMustBeCompatibleTestOnWorklet(
 }
 
 TEST_F(PaintWorkletProxyClientTest, DefinitionsMustBeCompatible) {
-  ScopedOffMainThreadCSSPaintForTest off_main_thread_css_paint(true);
   RunMultipleGlobalScopeTestsOnWorklet(
       &RunDefinitionsMustBeCompatibleTestOnWorklet);
 }
@@ -383,7 +379,6 @@ void RunAllDefinitionsMustBeRegisteredBeforePostingTestOnWorklet(
 
 TEST_F(PaintWorkletProxyClientTest,
        AllDefinitionsMustBeRegisteredBeforePosting) {
-  ScopedOffMainThreadCSSPaintForTest off_main_thread_css_paint(true);
   RunMultipleGlobalScopeTestsOnWorklet(
       &RunAllDefinitionsMustBeRegisteredBeforePostingTestOnWorklet);
 }

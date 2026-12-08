@@ -10,7 +10,6 @@
 #import "ios/chrome/browser/first_run/public/first_run_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/settings_table_view_controller_constants.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
-#import "ios/chrome/common/ui/promo_style/constants.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/testing/earl_grey/earl_grey_test.h"
 #import "ui/base/l10n/l10n_util.h"
@@ -46,6 +45,16 @@ id<GREYMatcher> AccountChooserButtonMatcher(id<SystemIdentity> identity) {
                       grey_sufficientlyVisible(), nil);
   }
   return grey_allOf(grey_accessibilityID(kIdentityButtonControlIdentifier),
+                    grey_sufficientlyVisible(), nil);
+}
+
+id<GREYMatcher> FullscreenSigninPrimaryButtonMatcher(
+    id<SystemIdentity> identity) {
+  NSString* buttonTitle =
+      l10n_util::GetNSStringF(IDS_IOS_FIRST_RUN_SIGNIN_CONTINUE_AS,
+                              base::SysNSStringToUTF16(identity.userGivenName));
+  return grey_allOf(grey_accessibilityLabel(buttonTitle),
+                    grey_accessibilityTrait(UIAccessibilityTraitButton),
                     grey_sufficientlyVisible(), nil);
 }
 

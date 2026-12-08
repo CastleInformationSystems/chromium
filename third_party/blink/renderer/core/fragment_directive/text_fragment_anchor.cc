@@ -5,6 +5,7 @@
 #include "third_party/blink/renderer/core/fragment_directive/text_fragment_anchor.h"
 
 #include "base/auto_reset.h"
+#include "base/feature_list.h"
 #include "base/trace_event/typed_macros.h"
 #include "components/shared_highlighting/core/common/fragment_directives_utils.h"
 #include "third_party/blink/public/mojom/scroll/scroll_into_view_params.mojom-blink.h"
@@ -28,6 +29,7 @@
 #include "third_party/blink/renderer/core/fragment_directive/text_fragment_selector.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
+#include "third_party/blink/renderer/core/frame/local_frame_view.h"
 #include "third_party/blink/renderer/core/layout/layout_object.h"
 #include "third_party/blink/renderer/core/loader/document_loader.h"
 #include "third_party/blink/renderer/core/loader/frame_load_request.h"
@@ -39,6 +41,9 @@
 #include "third_party/blink/renderer/platform/search_engine_utils.h"
 
 namespace blink {
+
+BASE_FEATURE(kTextFragmentFallbackInFinalizeAnchor,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 namespace {
 
@@ -76,14 +81,15 @@ bool CheckSecurityRestrictions(LocalFrame& frame) {
   // cross origin iframes or window.open.
   if (!frame.Loader()
            .GetDocumentLoader()
-           ->LastNavigationHadTrustedInitiator()) {
+           ->TextFragmentTokenHadTrustedInitiator()) {
     if (frame.Tree().Parent()) {
       TRACE_EVENT_INSTANT("blink", "CheckSecurityRestrictions", "Result",
                           "Cross-Origin Subframe");
       return false;
     }
 
-    if (frame.GetPage()->RelatedPages().size()) {
+    if (frame.GetPage()->RelatedPages().size() ||
+        frame.GetPage()->HasOtherRelatedPagesDuringCommit()) {
       TRACE_EVENT_INSTANT("blink", "CheckSecurityRestrictions", "Result",
                           "Non-Empty Browsing Context Group");
       return false;
@@ -140,9 +146,12 @@ bool TextFragmentAnchor::GenerateNewTokenForSameDocument(
     mojom::blink::SameDocumentNavigationType same_document_navigation_type) {
   if ((load_type != WebFrameLoadType::kStandard &&
        load_type != WebFrameLoadType::kReplaceCurrentItem) ||
-      same_document_navigation_type !=
-          mojom::blink::SameDocumentNavigationType::kFragment)
+      (same_document_navigation_type !=
+           mojom::blink::SameDocumentNavigationType::kFragment &&
+       same_document_navigation_type !=
+           mojom::blink::SameDocumentNavigationType::kNavigationApiIntercept)) {
     return false;
+  }
 
   // Same-document text fragment navigations are allowed only when initiated
   // from the browser process (e.g. typing in the omnibox) or a same-origin
@@ -181,12 +190,14 @@ TextFragmentAnchor* TextFragmentAnchor::TryCreate(const KURL& url,
                       WebFeature::kInvalidFragmentDirective);
   }
 
+  bool has_internal_scroll_to_text_fragment = false;
   if (frame.Loader().GetDocumentLoader()) {
-    std::optional<String> internal_scroll_to_text_fragment =
+    String internal_scroll_to_text_fragment =
         frame.Loader().GetDocumentLoader()->TakeInternalScrollToTextFragment();
-    if (internal_scroll_to_text_fragment) {
+    if (!internal_scroll_to_text_fragment.IsNull()) {
+      has_internal_scroll_to_text_fragment = true;
       if (TextDirective* text_directive =
-              TextDirective::Create(*internal_scroll_to_text_fragment,
+              TextDirective::Create(internal_scroll_to_text_fragment,
                                     TextDirective::Behavior::kScrollOnly)) {
         text_directives.push_back(text_directive);
       }
@@ -218,14 +229,17 @@ TextFragmentAnchor* TextFragmentAnchor::TryCreate(const KURL& url,
     }
   }
 
-  return MakeGarbageCollected<TextFragmentAnchor>(text_directives, frame,
-                                                  should_scroll);
+  auto* anchor = MakeGarbageCollected<TextFragmentAnchor>(
+      text_directives, frame, should_scroll,
+      has_internal_scroll_to_text_fragment);
+  return anchor;
 }
 
 TextFragmentAnchor::TextFragmentAnchor(
     HeapVector<Member<TextDirective>>& text_directives,
     LocalFrame& frame,
-    bool should_scroll)
+    bool should_scroll,
+    bool is_send_tab_to_self)
     : SelectorFragmentAnchor(frame, should_scroll),
       post_load_timer_(frame.GetTaskRunner(TaskType::kInternalFindInPage),
                        this,
@@ -240,13 +254,21 @@ TextFragmentAnchor::TextFragmentAnchor(
   DCHECK(!text_directives.empty());
   DCHECK(frame_->View());
 
-  int highlight_directive_count = 0;
-  for (const auto& directive : text_directives) {
-    if (!directive->IsScrollOnly()) {
-      highlight_directive_count++;
-    }
+  // We count all directives, including kScrollOnly (silent) directives used by
+  // internal features like Send Tab To Self, so we can track their success
+  // rate in metrics.
+  metrics_->DidCreateAnchor(text_directives.size());
+
+  if (is_send_tab_to_self) {
+    metrics_->SetLinkOpenSource(
+        TextFragmentAnchorMetrics::TextFragmentLinkOpenSource::kSendTabToSelf);
+  } else if (HasSearchEngineSource()) {
+    metrics_->SetLinkOpenSource(
+        TextFragmentAnchorMetrics::TextFragmentLinkOpenSource::kSearchEngine);
+  } else {
+    metrics_->SetLinkOpenSource(
+        TextFragmentAnchorMetrics::TextFragmentLinkOpenSource::kUnknown);
   }
-  metrics_->DidCreateAnchor(highlight_directive_count);
 
   AnnotationAgentContainerImpl* annotation_container =
       AnnotationAgentContainerImpl::CreateIfNeeded(*frame_->GetDocument());
@@ -343,7 +365,16 @@ void TextFragmentAnchor::FinalizeAnchor() {
   CHECK_EQ(iteration_, kDone);
   CHECK_LT(state_, kFinalized);
 
-  if (element_fragment_anchor_) {
+  if (base::FeatureList::IsEnabled(kTextFragmentFallbackInFinalizeAnchor)) {
+    DCHECK(!element_fragment_anchor_);
+    if (!first_match_) {
+      if (ElementFragmentAnchor* element_fragment_anchor =
+              ElementFragmentAnchor::TryCreate(frame_->GetDocument()->Url(),
+                                               *frame_, should_scroll_)) {
+        frame_->View()->SetFragmentAnchor(element_fragment_anchor);
+      }
+    }
+  } else if (element_fragment_anchor_) {
     element_fragment_anchor_->Installed();
     element_fragment_anchor_->Invoke();
     element_fragment_anchor_ = nullptr;
@@ -414,17 +445,12 @@ void TextFragmentAnchor::UpdateCurrentState() {
     }
 
     if (matched_annotations_.insert(annotation).is_new_entry) {
-      if (!annotation->IsScrollOnly()) {
-        // Internal "silent" scrolls are not counted in the standard
-        // SharedHighlight metrics.
-        metrics_->DidFindMatch();
-        const AnnotationSelector* selector = annotation->GetSelector();
-        // Selector must be a TextAnnotationSelector since this is the
-        // *Text*FragmentAnchor.
-        if (selector &&
-            !To<TextAnnotationSelector>(selector)->WasMatchUnique()) {
-          metrics_->DidFindAmbiguousMatch();
-        }
+      metrics_->DidFindMatch();
+      const AnnotationSelector* selector = annotation->GetSelector();
+      // Selector must be a TextAnnotationSelector since this is the
+      // *Text*FragmentAnchor.
+      if (selector && !To<TextAnnotationSelector>(selector)->WasMatchUnique()) {
+        metrics_->DidFindAmbiguousMatch();
       }
     }
   }
@@ -508,21 +534,19 @@ void TextFragmentAnchor::DidFinishSearch() {
   CHECK(container);
   container->RemoveObserver(this);
 
-  metrics_->SetSearchEngineSource(HasSearchEngineSource());
   metrics_->ReportMetrics();
 
-  bool did_find_any_matches = first_match_ != nullptr;
-
-  if (!did_find_any_matches) {
+  if (!base::FeatureList::IsEnabled(kTextFragmentFallbackInFinalizeAnchor) &&
+      !first_match_) {
     DCHECK(!element_fragment_anchor_);
-    // ElementFragmentAnchor needs to be invoked from FinalizeAnchor
-    // since it can cause script to run and we may be in a ScriptForbiddenScope
-    // here.
+    // Legacy path when TextFragmentFallbackInFinalizeAnchor is disabled:
+    // create the fallback ElementFragmentAnchor here and defer Installed() and
+    // Invoke() to FinalizeAnchor() since we may be in a ScriptForbiddenScope.
     element_fragment_anchor_ = ElementFragmentAnchor::TryCreate(
         frame_->GetDocument()->Url(), *frame_, should_scroll_);
   }
 
-  DCHECK(!did_find_any_matches || !element_fragment_anchor_);
+  DCHECK(!first_match_ || !element_fragment_anchor_);
 
   // Finalizing the anchor may cause script execution so schedule a new frame
   // to perform finalization.

@@ -16,6 +16,30 @@ namespace first_run {
 // Histogram for first run stage. Related to `enum FirstRunStage`.
 extern const char kFirstRunStageHistogram[];
 
+// Histograms for the Default Browser promo device switcher segmentation result
+// and latency during First Run.
+extern const char kDefaultBrowserPromoSegmentationResultHistogram[];
+extern const char kDefaultBrowserPromoSegmentationLatencySuccessHistogram[];
+extern const char kDefaultBrowserPromoSegmentationLatencyFailureHistogram[];
+
+// Result of the device switcher segmentation classification when evaluating the
+// Default Browser promo during the First Run Experience.
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+// LINT.IfChange(IOSFirstRunDefaultBrowserPromoSegmentationResult)
+enum class DefaultBrowserPromoSegmentationResult {
+  // The segmentation result was not ready (e.g. timed out).
+  kNotReady = 0,
+  // The user was classified as not an Android switcher.
+  kNotAndroidSwitcher = 1,
+  // The user was classified as an Android switcher.
+  kAndroidSwitcher = 2,
+  // The segmentation classification failed.
+  kFailed = 3,
+  kMaxValue = kFailed,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/ios/enums.xml:IOSFirstRunDefaultBrowserPromoSegmentationResult)
+
 // The different ways to interact with the sign-in flow during First Run.
 enum SignInAttemptStatus {
   // The user did not attempt to sign in.
@@ -147,9 +171,13 @@ enum FirstRunStage {
   kInteractiveLensCompletionWithInteraction = 29,
   // Interactive Lens screen completed without interaction with Lens.
   kInteractiveLensCompletionWithoutInteraction = 30,
+  // Lens animated promo screen shown.
+  kAnimatedLensPromoStart = 31,
+  // Lens animated promo screen completed by tapping primary action.
+  kAnimatedLensPromoCompletionWithAction = 32,
   // Max value of the first run experience stages.
   // kMaxValue should share the value of the highest enumerator.
-  kMaxValue = kInteractiveLensCompletionWithoutInteraction,
+  kMaxValue = kAnimatedLensPromoCompletionWithAction,
 };
 
 }  // namespace first_run

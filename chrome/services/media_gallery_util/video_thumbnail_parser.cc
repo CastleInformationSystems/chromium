@@ -8,11 +8,13 @@
 #include <utility>
 #include <vector>
 
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
 #include "chrome/services/media_gallery_util/ipc_data_source.h"
+#include "media/base/media_switches.h"
 #include "media/base/media_util.h"
 #include "media/base/supported_types.h"
 #include "media/base/video_codecs.h"
@@ -32,12 +34,15 @@
 #include "media/filters/dav1d_video_decoder.h"
 #endif
 
+#if BUILDFLAG(ENABLE_DAV2D_DECODER)
+#include "media/filters/dav2d_video_decoder.h"
+#endif
+
 namespace {
 
 // Return the video frame back to browser process. A valid |config| is
 // needed for deserialization.
 void OnSoftwareVideoFrameDecoded(
-    std::unique_ptr<media::MediaLog>,
     std::unique_ptr<media::VideoThumbnailDecoder>,
     MediaParser::ExtractVideoFrameCallback video_frame_callback,
     const media::VideoDecoderConfig& config,
@@ -66,15 +71,13 @@ void OnEncodedVideoFrameExtracted(
     return;
   }
 
-  std::unique_ptr<media::MediaLog> log;
   std::unique_ptr<media::VideoDecoder> software_decoder;
   if (media::IsDecoderBuiltInVideoCodec(config.codec())) {
     switch (config.codec()) {
       case media::VideoCodec::kH264:
 #if BUILDFLAG(ENABLE_FFMPEG_VIDEO_DECODERS)
-        log = std::make_unique<media::NullMediaLog>();
-        software_decoder =
-            std::make_unique<media::FFmpegVideoDecoder>(log.get());
+        software_decoder = std::make_unique<media::FFmpegVideoDecoder>(
+            std::make_unique<media::NullMediaLog>());
         break;
 #else
         // IsDecoderBuiltInVideoCodec(H264) should never return true if
@@ -101,6 +104,18 @@ void OnEncodedVideoFrameExtracted(
         // ENABLE_FFMPEG_VIDEO_DECODERS is false.
         NOTREACHED();
 #endif
+      case media::VideoCodec::kAV2:
+#if BUILDFLAG(ENABLE_DAV2D_DECODER)
+        if (base::FeatureList::IsEnabled(media::kDav2dVideoDecoder)) {
+          software_decoder = std::make_unique<media::Dav2dVideoDecoder>(
+              std::make_unique<media::NullMediaLog>());
+          break;
+        }
+        std::move(video_frame_callback).Run(nullptr);
+        return;
+#else
+        NOTREACHED();
+#endif
 
       default:
         std::move(video_frame_callback).Run(nullptr);
@@ -122,9 +137,9 @@ void OnEncodedVideoFrameExtracted(
       std::move(software_decoder), config, std::move(data));
 
   auto* const thumbnail_decoder_ptr = thumbnail_decoder.get();
-  thumbnail_decoder_ptr->Start(base::BindOnce(
-      &OnSoftwareVideoFrameDecoded, std::move(log),
-      std::move(thumbnail_decoder), std::move(video_frame_callback), config));
+  thumbnail_decoder_ptr->Start(
+      base::BindOnce(&OnSoftwareVideoFrameDecoded, std::move(thumbnail_decoder),
+                     std::move(video_frame_callback), config));
 }
 
 void ExtractVideoFrameOnMediaThread(

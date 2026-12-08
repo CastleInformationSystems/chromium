@@ -84,7 +84,7 @@ bool X11WholeScreenMoveLoop::CanDispatchEvent(const ui::PlatformEvent& event) {
 }
 
 uint32_t X11WholeScreenMoveLoop::DispatchEvent(const ui::PlatformEvent& event) {
-  DCHECK(base::CurrentUIThread::IsSet());
+  CHECK(base::CurrentUIThread::IsSet(), base::NotFatalUntil::M163);
 
   // This method processes all events while the move loop is active.
   if (!in_move_loop_) {
@@ -124,6 +124,23 @@ uint32_t X11WholeScreenMoveLoop::DispatchEvent(const ui::PlatformEvent& event) {
       }
       return ui::POST_DISPATCH_NONE;
     }
+    case ui::EventType::kTouchMoved: {
+      // XDND is pointer-based; synthesize pointer motion from the active touch
+      // point so touch drags continue to send XdndPosition updates.
+      const auto* touch_event = event->AsTouchEvent();
+      delegate_->OnMouseMovement(touch_event->root_location(),
+                                 touch_event->flags(),
+                                 touch_event->time_stamp());
+      return ui::POST_DISPATCH_NONE;
+    }
+    case ui::EventType::kTouchReleased:
+    case ui::EventType::kTouchCancelled: {
+      // The touch sequence ends here without reaching its window. Remember it
+      // so the owner can end it once the loop returns.
+      consumed_touches_.push_back(event->AsTouchEvent()->pointer_details().id);
+      delegate_->OnMouseReleased();
+      return ui::POST_DISPATCH_NONE;
+    }
     case ui::EventType::kKeyPressed:
       if (event->AsKeyEvent()->key_code() == ui::VKEY_ESCAPE) {
         canceled_ = true;
@@ -142,7 +159,9 @@ bool X11WholeScreenMoveLoop::RunMoveLoop(
     scoped_refptr<ui::X11Cursor> old_cursor,
     scoped_refptr<ui::X11Cursor> new_cursor,
     base::OnceClosure started_callback) {
-  DCHECK(!in_move_loop_);  // Can only handle one nested loop at a time.
+  CHECK(
+      !in_move_loop_,
+      base::NotFatalUntil::M163);  // Can only handle one nested loop at a time.
 
   // Query the mouse cursor prior to the move loop starting so that it can be
   // restored when the move loop finishes.
@@ -181,6 +200,7 @@ bool X11WholeScreenMoveLoop::RunMoveLoop(
 
   in_move_loop_ = true;
   canceled_ = false;
+  consumed_touches_.clear();
   base::RunLoop run_loop(base::RunLoop::Type::kNestableTasksAllowed);
   quit_closure_ = run_loop.QuitClosure();
   run_loop.Run();
@@ -197,6 +217,10 @@ void X11WholeScreenMoveLoop::UpdateCursor(scoped_refptr<ui::X11Cursor> cursor) {
   if (in_move_loop_) {
     ui::ChangeActivePointerGrabCursor(cursor);
   }
+}
+
+std::vector<PointerId> X11WholeScreenMoveLoop::TakeConsumedTouches() {
+  return std::exchange(consumed_touches_, {});
 }
 
 void X11WholeScreenMoveLoop::EndMoveLoop() {
@@ -223,7 +247,11 @@ void X11WholeScreenMoveLoop::EndMoveLoop() {
 
   // Restore the previous dispatcher.
   nested_dispatcher_.reset();
+  base::WeakPtr<X11WholeScreenMoveLoop> alive(weak_factory_.GetWeakPtr());
   delegate_->OnMoveLoopEnded();
+  if (!alive) {
+    return;
+  }
   grab_input_window_events_.Reset();
   connection->DestroyWindow({grab_input_window_});
   grab_input_window_ = x11::Window::None;

@@ -5,26 +5,36 @@
 #include <stddef.h>
 
 #include <cstddef>
+#include <map>
 #include <memory>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "base/base64.h"
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ref.h"
+#include "base/run_loop.h"
 #include "base/strings/safe_sprintf.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
+#include "base/synchronization/lock.h"
 #include "base/system/sys_info.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/test/bind.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "base/test/values_test_util.h"
@@ -33,7 +43,8 @@
 #include "components/download/public/common/download_file_factory.h"
 #include "components/download/public/common/download_file_impl.h"
 #include "components/download/public/common/download_task_runner.h"
-#include "components/services/storage/shared_storage/shared_storage_manager.h"
+#include "content/browser/devtools/devtools_agent_host_impl.h"
+#include "content/browser/devtools/devtools_session.h"
 #include "content/browser/devtools/protocol/browser_handler.h"
 #include "content/browser/devtools/protocol/devtools_download_manager_delegate.h"
 #include "content/browser/devtools/protocol/devtools_protocol_test_support.h"
@@ -41,12 +52,16 @@
 #include "content/browser/devtools/render_frame_devtools_agent_host.h"
 #include "content/browser/download/download_manager_impl.h"
 #include "content/browser/host_zoom_map_impl.h"
+#include "content/browser/preloading/preloading_decider.h"
+#include "content/browser/preloading/prerender/prerender_features.h"
 #include "content/browser/preloading/prerender/prerender_final_status.h"
 #include "content/browser/renderer_host/navigator.h"
+#include "content/browser/renderer_host/render_process_host_impl.h"
 #include "content/browser/renderer_host/render_widget_host_view_base.h"
 #include "content/browser/screen_orientation/screen_orientation_provider.h"
 #include "content/browser/service_worker/embedded_worker_test_helper.h"
 #include "content/browser/web_contents/web_contents_impl.h"
+#include "content/common/features.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/download_manager.h"
 #include "content/public/browser/javascript_dialog_manager.h"
@@ -54,12 +69,14 @@
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_view_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/ssl_status.h"
 #include "content/public/browser/tracing_controller.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_switches.h"
+#include "content/public/common/result_codes.h"
 #include "content/public/common/url_constants.h"
 #include "content/public/test/back_forward_cache_util.h"
 #include "content/public/test/browser_test.h"
@@ -76,23 +93,32 @@
 #include "content/shell/browser/shell_content_browser_client.h"
 #include "content/shell/browser/shell_download_manager_delegate.h"
 #include "content/test/content_browser_test_utils_internal.h"
+#include "media/media_buildflags.h"
+#include "mojo/public/cpp/bindings/clone_traits.h"
 #include "net/base/features.h"
 #include "net/dns/dns_test_util.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/dns/public/secure_dns_mode.h"
 #include "net/dns/public/util.h"
+#include "net/test/embedded_test_server/http_request.h"
+#include "net/test/embedded_test_server/install_default_websocket_handlers.h"
 #include "net/test/ssl_test_util.h"
 #include "net/test/test_doh_server.h"
 #include "services/network/public/cpp/features.h"
 #include "services/tracing/public/cpp/perfetto/perfetto_config.h"
+#include "services/tracing/public/cpp/perfetto/perfetto_data_source_names.h"
 #include "services/tracing/public/cpp/perfetto/perfetto_traced_process.h"
 #include "services/tracing/public/cpp/tracing_features.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/blink/public/common/chrome_debug_urls.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
+#include "third_party/blink/public/mojom/speculation_rules/speculation_rules.mojom.h"
 #include "third_party/boringssl/src/include/openssl/nid.h"
 #include "third_party/boringssl/src/include/openssl/ssl.h"
+#include "third_party/inspector_protocol/crdtp/cbor.h"
+#include "third_party/inspector_protocol/crdtp/dispatch.h"
+#include "third_party/inspector_protocol/crdtp/json.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "third_party/zlib/google/compression_utils.h"
@@ -125,8 +151,6 @@ using testing::Pointee;
 namespace content {
 
 namespace {
-
-const int kBudgetAllowed = 12;
 
 class TestJavaScriptDialogManager : public JavaScriptDialogManager,
                                     public WebContentsDelegate {
@@ -220,6 +244,48 @@ class SyntheticKeyEventTest : public DevToolsProtocolTest {
   }
 };
 
+class SpeculationCandidatesUpdateWaiter
+    : public PreloadingDeciderObserverForTesting {
+ public:
+  explicit SpeculationCandidatesUpdateWaiter(RenderFrameHost* rfh)
+      : preloading_decider_(
+            *PreloadingDecider::GetOrCreateForCurrentDocument(rfh)),
+        old_observer_(preloading_decider_->SetObserverForTesting(this)) {}
+
+  SpeculationCandidatesUpdateWaiter(const SpeculationCandidatesUpdateWaiter&) =
+      delete;
+  SpeculationCandidatesUpdateWaiter& operator=(
+      const SpeculationCandidatesUpdateWaiter&) = delete;
+
+  ~SpeculationCandidatesUpdateWaiter() override {
+    EXPECT_EQ(this, preloading_decider_->SetObserverForTesting(old_observer_));
+  }
+
+  void UpdateSpeculationCandidates(
+      const std::vector<blink::mojom::SpeculationCandidatePtr>& candidates)
+      override {
+    candidates_ = mojo::Clone(candidates);
+    update_received_.SetValue();
+  }
+
+  void OnPointerDown(const GURL& url) override {}
+
+  void OnPointerHover(
+      const GURL& url,
+      blink::mojom::SpeculationEagerness target_eagerness) override {}
+
+  const std::vector<blink::mojom::SpeculationCandidatePtr>& Wait() {
+    EXPECT_TRUE(update_received_.Wait());
+    return candidates_;
+  }
+
+ private:
+  raw_ref<PreloadingDecider> preloading_decider_;
+  raw_ptr<PreloadingDeciderObserverForTesting> old_observer_;
+  std::vector<blink::mojom::SpeculationCandidatePtr> candidates_;
+  base::test::TestFuture<void> update_received_;
+};
+
 class PrerenderDevToolsProtocolTest : public DevToolsProtocolTest {
  public:
   PrerenderDevToolsProtocolTest() {
@@ -239,6 +305,14 @@ class PrerenderDevToolsProtocolTest : public DevToolsProtocolTest {
 
   PrerenderHostId AddPrerender(const GURL& prerendering_url) {
     return prerender_helper_->AddPrerender(prerendering_url);
+  }
+
+  void AddPrerenderAsync(const GURL& prerendering_url) {
+    prerender_helper_->AddPrerenderAsync(prerendering_url);
+  }
+
+  void AddPrerenderUntilScriptAsync(const GURL& prerendering_url) {
+    prerender_helper_->AddPrerenderUntilScriptAsync(prerendering_url);
   }
 
   RenderFrameHostImpl* GetPrerenderedMainFrameHost(PrerenderHostId host_id) {
@@ -316,6 +390,16 @@ class SyntheticMouseEventTest : public DevToolsProtocolTest {
     SendCommand("Input.dispatchMouseEvent", std::move(params), wait);
   }
 
+  const base::DictValue* SendWheelEvent(double delta_x, double delta_y) {
+    base::DictValue params;
+    params.Set("type", "mouseWheel");
+    params.Set("x", 15);
+    params.Set("y", 15);
+    params.Set("deltaX", delta_x);
+    params.Set("deltaY", delta_y);
+    return SendCommandSync("Input.dispatchMouseEvent", std::move(params));
+  }
+
   void InitMouseDownLog() {
     ASSERT_TRUE(
         content::ExecJs(shell()->web_contents(),
@@ -326,6 +410,31 @@ class SyntheticMouseEventTest : public DevToolsProtocolTest {
   std::string GetMouseDownLog() {
     return content::EvalJs(shell()->web_contents(), "window.logs.join(';')")
         .ExtractString();
+  }
+
+  void InitScrollableWheelLog() {
+    ASSERT_TRUE(content::ExecJs(
+        shell()->web_contents(),
+        "document.documentElement.style.overflow = 'hidden';"
+        "document.body.style.margin = '0';"
+        "document.body.innerHTML = '<div id=wheelScroller "
+        "style=\"width:100px;height:100px;overflow:scroll\">' +"
+        "'<div style=\"width:500px;height:500px\"></div></div>';"
+        "wheelDeltas = [];"
+        "wheelEventPromise = new Promise(resolve => "
+        "window.addEventListener('wheel', e => {"
+        "wheelDeltas = [e.deltaX, e.deltaY];"
+        "resolve();"
+        "}, {once: true, passive: false}));"
+        "scrollEndPromise = new Promise(resolve => "
+        "wheelScroller.addEventListener('scrollend', resolve, {once: true}));"
+        "void 0;"));
+    // Wait until the compositor knows that the wheel listener is blocking.
+    MainThreadFrameObserver observer(shell()
+                                         ->web_contents()
+                                         ->GetRenderWidgetHostView()
+                                         ->GetRenderWidgetHost());
+    observer.Wait();
   }
 
  private:
@@ -464,6 +573,39 @@ IN_PROC_BROWSER_TEST_F(SyntheticMouseEventTest, MouseEventCoordinatesWithZoom) {
   ASSERT_EQ("mousedown,15,15", GetMouseDownLog());
 }
 
+// Inspector Protocol zoom helpers only change renderer-side zoom. This test
+// exercises the browser zoom read by InputHandler::ScaleFactor().
+IN_PROC_BROWSER_TEST_F(SyntheticMouseEventTest,
+                       WheelEventDeltasWithBrowserZoom) {
+#if BUILDFLAG(IS_ANDROID)
+  GTEST_SKIP() << "Browser zoom is not supported on Android.";
+#endif
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL test_url = embedded_test_server()->GetURL("/devtools/zoom.html");
+  NavigateToURLBlockUntilNavigationsComplete(shell(), test_url, 1);
+  Attach();
+  SendCommandSync("Page.enable");
+
+  HostZoomMap* host_zoom_map =
+      HostZoomMap::GetForWebContents(shell()->web_contents());
+  host_zoom_map->SetZoomLevelForHost(test_url.GetHost(),
+                                     blink::ZoomFactorToZoomLevel(2.5));
+  WaitForNotification("Page.frameResized", true);
+  InitScrollableWheelLog();
+
+  ASSERT_TRUE(SendWheelEvent(6, 10));
+  EvalJsResult result = content::EvalJs(
+      shell()->web_contents(),
+      "Promise.all([wheelEventPromise, scrollEndPromise]).then(() => "
+      "[...wheelDeltas, wheelScroller.scrollLeft, wheelScroller.scrollTop])");
+  const base::ListValue& values = result.ExtractList();
+  ASSERT_EQ(4u, values.size());
+  EXPECT_NEAR(6, values[0].GetDouble(), 1.0e-4);   // deltaX
+  EXPECT_NEAR(10, values[1].GetDouble(), 1.0e-4);  // deltaY
+  EXPECT_NEAR(6, values[2].GetDouble(), 0.5);      // scrollLeft
+  EXPECT_NEAR(10, values[3].GetDouble(), 0.5);     // scrollTop
+}
+
 namespace {
 SkBitmap DecodePNG(std::string_view base64_data) {
   std::optional<std::vector<uint8_t>> data = base::Base64Decode(base64_data);
@@ -492,8 +634,10 @@ int ColorsSquareDiff(SkColor color1, SkColor color2) {
              b_diff * b_diff;
 }
 
-bool ColorsMatchWithinLimit(SkColor color1, SkColor color2, int max_collor_diff) {
-  return ColorsSquareDiff(color1, color2) <= max_collor_diff * max_collor_diff;
+bool ColorsMatchWithinLimit(SkColor color1,
+                            SkColor color2,
+                            int max_color_diff) {
+  return ColorsSquareDiff(color1, color2) <= max_color_diff * max_color_diff;
 }
 
 // Adapted from cc::ExactPixelComparator.
@@ -501,7 +645,7 @@ bool MatchesBitmap(const SkBitmap& expected_bmp,
                    const SkBitmap& actual_bmp,
                    const gfx::Rect& matching_mask,
                    float device_scale_factor,
-                   int max_collor_diff) {
+                   int max_color_diff) {
   // Number of pixels with an error
   int error_pixels_count = 0;
 
@@ -523,7 +667,8 @@ bool MatchesBitmap(const SkBitmap& expected_bmp,
       SkColor actual_color =
           actual_bmp.getColor(x * device_scale_factor, y * device_scale_factor);
       SkColor expected_color = expected_bmp.getColor(x, y);
-      if (!ColorsMatchWithinLimit(actual_color, expected_color, max_collor_diff)) {
+      if (!ColorsMatchWithinLimit(actual_color, expected_color,
+                                  max_color_diff)) {
         if (error_pixels_count < 10) {
           LOG(ERROR) << "Pixel (" << x << "," << y
                      << "). Expected: " << std::hex << expected_color
@@ -626,10 +771,10 @@ class CaptureScreenshotTest : public DevToolsProtocolTest {
     // Allow some error between actual and expected pixel values.
     // That assumes there is no shift in pixel positions, so it only works
     // reliably if all pixels have equal values.
-    int max_collor_diff = 20;
+    int max_color_diff = 20;
 
     EXPECT_TRUE(MatchesBitmap(expected_bitmap, result_bitmap, matching_mask,
-                              device_scale_factor, max_collor_diff));
+                              device_scale_factor, max_color_diff));
   }
 
   gfx::Size GetPageContentSize() {
@@ -960,6 +1105,121 @@ IN_PROC_BROWSER_TEST_F(NoGPUCaptureScreenshotTest, MAYBE_LargeScreenshot) {
 }
 
 #endif  // !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_ANDROID)
+
+class HiDpiCaptureScreenshotTest : public CaptureScreenshotTest {
+ protected:
+  void SetUp() override {
+    EnablePixelOutput(/*force_device_scale_factor=*/2.0f);
+    DevToolsProtocolTest::SetUp();
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(HiDpiCaptureScreenshotTest,
+                       FractionalClipRoundsAfterScale) {
+  shell()->LoadURL(
+      GURL("data:text/html,"
+           "<!doctype html><style>html,body{margin:0;width:400px;height:300px}"
+           "body{background:%230000ff}.edge{position:absolute}"
+           ".left{left:0;top:0;width:4px;height:100px;background:%23ff0000}"
+           ".right{left:188px;top:0;width:20px;height:100px;"
+           "background:%2300ff00}.top{left:0;top:0;width:220px;height:4px;"
+           "background:%23ffff00}.bottom{left:0;top:18px;width:220px;"
+           "height:20px;background:%2300ffff}</style>"
+           "<div class='edge left'></div><div class='edge right'></div>"
+           "<div class='edge top'></div><div class='edge bottom'></div>"));
+  EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
+  Attach();
+
+  constexpr float kDeviceScaleFactor = 3;
+  SetDeviceMetricsOverride(/*width=*/400, /*height=*/300, kDeviceScaleFactor,
+                           /*mobile=*/false,
+                           /*fitWindow=*/std::nullopt);
+  ASSERT_FALSE(error());
+  ASSERT_FLOAT_EQ(2.0f, shell()
+                            ->web_contents()
+                            ->GetPrimaryMainFrame()
+                            ->GetRenderWidgetHost()
+                            ->GetDeviceScaleFactor());
+
+  auto capture_clip = [this](double width, double height) {
+    base::DictValue params;
+    params.Set("format", EncodingEnumToString(ScreenshotEncoding::PNG));
+    params.Set("fromSurface", true);
+    base::DictValue clip;
+    clip.Set("x", 0);
+    clip.Set("y", 0);
+    clip.Set("width", width);
+    clip.Set("height", height);
+    clip.Set("scale", 1);
+    params.Set("clip", std::move(clip));
+    const base::DictValue* result =
+        SendCommandSync("Page.captureScreenshot", std::move(params));
+    if (error() || !result) {
+      ADD_FAILURE() << "Page.captureScreenshot failed";
+      return SkBitmap();
+    }
+    const std::string* encoded_screenshot = result->FindString("data");
+    if (!encoded_screenshot) {
+      ADD_FAILURE() << "Page.captureScreenshot returned no data";
+      return SkBitmap();
+    }
+    return DecodePNG(*encoded_screenshot);
+  };
+
+  auto expect_edge_colors = [](const SkBitmap& screenshot) {
+    EXPECT_TRUE(ColorsMatchWithinLimit(
+        screenshot.getColor(0, screenshot.height() / 2),
+        SkColorSetRGB(0xff, 0x00, 0x00), /*max_color_diff=*/20));
+    EXPECT_TRUE(ColorsMatchWithinLimit(
+        screenshot.getColor(screenshot.width() - 1, screenshot.height() / 2),
+        SkColorSetRGB(0x00, 0xff, 0x00), /*max_color_diff=*/20));
+    EXPECT_TRUE(ColorsMatchWithinLimit(
+        screenshot.getColor(screenshot.width() / 2, 0),
+        SkColorSetRGB(0xff, 0xff, 0x00), /*max_color_diff=*/20));
+    EXPECT_TRUE(ColorsMatchWithinLimit(
+        screenshot.getColor(screenshot.width() / 2, screenshot.height() - 1),
+        SkColorSetRGB(0x00, 0xff, 0xff), /*max_color_diff=*/20));
+    EXPECT_TRUE(ColorsMatchWithinLimit(
+        screenshot.getColor(screenshot.width() / 2, screenshot.height() / 2),
+        SkColorSetRGB(0x00, 0x00, 0xff), /*max_color_diff=*/20));
+  };
+
+  SkBitmap bitmap = capture_clip(/*width=*/192.65625,
+                                 /*height=*/21.671875);
+  ASSERT_FALSE(bitmap.empty());
+  // The scaled dimensions are 577.96875 by 65.015625. This distinguishes
+  // nearest rounding from truncating before scale, floor, and ceiling. The
+  // asymmetric edges also catch wrapping if the captured source is too small.
+  EXPECT_EQ(gfx::Size(578, 65), gfx::Size(bitmap.width(), bitmap.height()));
+  expect_edge_colors(bitmap);
+
+  // This width rounds to 579 directly but 580 after narrowing to float, so it
+  // also protects the protocol's double precision through the conversion.
+  SkBitmap precision_bitmap = capture_clip(/*width=*/193.166666,
+                                           /*height=*/21.671875);
+  ASSERT_FALSE(precision_bitmap.empty());
+  EXPECT_EQ(gfx::Size(579, 65),
+            gfx::Size(precision_bitmap.width(), precision_bitmap.height()));
+
+  // An empty requested size is the no-crop sentinel, so a positive subpixel
+  // clip must still produce the minimum 1x1 physical bitmap.
+  SkBitmap subpixel_bitmap = capture_clip(/*width=*/0.1, /*height=*/0.1);
+  ASSERT_FALSE(subpixel_bitmap.empty());
+  EXPECT_EQ(gfx::Size(1, 1),
+            gfx::Size(subpixel_bitmap.width(), subpixel_bitmap.height()));
+
+  // Nearest rounding requests 579x65 physical pixels, while rounding the
+  // temporary view before applying its 2x native scale would provide only
+  // 578x64. Verify that the final column and row come from the right and
+  // bottom edges instead of wrapping around to the left and top edges.
+  SkBitmap containment_bitmap =
+      capture_clip(/*width=*/192.83333333333334, /*height=*/21.5);
+  ASSERT_FALSE(containment_bitmap.empty());
+  EXPECT_EQ(gfx::Size(579, 65),
+            gfx::Size(containment_bitmap.width(), containment_bitmap.height()));
+  expect_edge_colors(containment_bitmap);
+  SendCommandSync("Emulation.clearDeviceMetricsOverride");
+}
 
 // Setting frame size (through RWHV) is not supported on Android.
 // This test seems to be very flaky on all platforms: https://crbug.com/801173
@@ -1389,6 +1649,99 @@ IN_PROC_BROWSER_TEST_F(CaptureScreenshotTest,
                     true);
 }
 
+IN_PROC_BROWSER_TEST_F(CaptureScreenshotTest, ScreencastSendsLastRepaint) {
+  shell()->LoadURL(
+      GURL("data:text/html,<body style='background:%23ff0000'></body>"));
+  EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
+  Attach();
+  SendCommandSync("Page.enable");
+
+  base::DictValue params;
+  params.Set("format", "png");
+  // Only allow a single frame in flight, so that the repaint below cannot be
+  // sent before the first frame is acknowledged.
+  params.Set("maxFramesInFlight", 1);
+  params.Set("sendLastFrame", true);
+  SendCommandSync("Page.startScreencast", std::move(params));
+  ASSERT_FALSE(error());
+
+  base::DictValue frame = WaitForNotification("Page.screencastFrame", true);
+  std::optional<int> session_id = frame.FindInt("sessionId");
+  const std::string* data = frame.FindString("data");
+  ASSERT_TRUE(session_id && data) << "Did not receive a screencast frame";
+  std::optional<double> timestamp =
+      frame.FindDoubleByDottedPath("metadata.timestamp");
+  ASSERT_TRUE(timestamp);
+  EXPECT_NEAR(*timestamp, base::Time::Now().InSecondsFSinceUnixEpoch(),
+              base::Minutes(1).InSecondsF());
+  // Screencast frames go through video encoding, so the colors are not exact.
+  constexpr int kMaxColorDiff = 20;
+  SkBitmap bitmap = DecodePNG(*data);
+  EXPECT_TRUE(ColorsMatchWithinLimit(
+      SK_ColorRED, bitmap.getColor(bitmap.width() / 2, bitmap.height() / 2),
+      kMaxColorDiff));
+
+  // Repaint the page while the first frame is still in flight.
+  RenderFrameSubmissionObserver observer(shell()->web_contents());
+  ASSERT_TRUE(ExecJs(shell(), "document.body.style.background = '#00ff00'"));
+  observer.WaitForAnyFrameSubmission();
+  // Waiting for the renderer-side frame submission is not enough - make sure
+  // the browser compositor has drawn it, so that the capturer has picked it
+  // up and delivered it to the page handler.
+  ForceNewCompositorFrameFromBrowser(shell()->web_contents());
+  WaitForBrowserCompositorFramePresented(shell()->web_contents());
+
+  base::DictValue ack;
+  ack.Set("sessionId", *session_id);
+  SendCommandSync("Page.screencastFrameAck", std::move(ack));
+
+  // The repaint was captured while the first frame was in flight, and has to
+  // be delivered now that there is room for it again.
+  base::DictValue next = WaitForNotification("Page.screencastFrame", true);
+  const std::string* next_data = next.FindString("data");
+  ASSERT_TRUE(next_data) << "Did not receive the withheld screencast frame";
+  SkBitmap next_bitmap = DecodePNG(*next_data);
+  EXPECT_TRUE(ColorsMatchWithinLimit(
+      SK_ColorGREEN,
+      next_bitmap.getColor(next_bitmap.width() / 2, next_bitmap.height() / 2),
+      kMaxColorDiff));
+
+  SendCommandSync("Page.stopScreencast");
+}
+
+#if BUILDFLAG(ENABLE_LIBAOM)
+IN_PROC_BROWSER_TEST_F(CaptureScreenshotTest, StartStopScreenRecording) {
+  shell()->LoadURL(
+      GURL("data:text/html,<body style='background:#123456;'></body>"));
+  EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
+  Attach();
+
+  const base::DictValue* start_result =
+      SendCommandSync("Page.startScreenRecording");
+  ASSERT_TRUE(start_result);
+  const std::string* stream_handle_ptr = start_result->FindString("stream");
+  ASSERT_TRUE(stream_handle_ptr);
+  std::string stream_handle = *stream_handle_ptr;
+  EXPECT_FALSE(stream_handle.empty());
+
+  EXPECT_TRUE(
+      content::ExecJs(shell()->web_contents(),
+                      "document.body.style.backgroundColor = '#654321';"));
+
+  const base::DictValue* stop_result =
+      SendCommandSync("Page.stopScreenRecording");
+  ASSERT_TRUE(stop_result);
+
+  base::DictValue read_params;
+  read_params.Set("handle", stream_handle);
+  const base::DictValue* read_response =
+      SendCommandSync("IO.read", std::move(read_params));
+  ASSERT_TRUE(read_response);
+  const std::string* data = read_response->FindString("data");
+  ASSERT_TRUE(data);
+}
+#endif  // BUILDFLAG(ENABLE_LIBAOM)
+
 IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
                        NoCrashDeviceMetricsOverrideAutoResize) {
   NavigateToURLBlockUntilNavigationsComplete(
@@ -1556,6 +1909,188 @@ IN_PROC_BROWSER_TEST_F(SitePerProcessDevToolsProtocolTest,
   EXPECT_EQ(frame_target_id, *params.FindString("targetId"));
 }
 
+class FlattenedDevToolsProtocolTest
+    : public SitePerProcessDevToolsProtocolTest {
+ public:
+  void DispatchProtocolNotification(DevToolsAgentHostImpl* host,
+                                    const std::string& session_id,
+                                    const std::string& message_json,
+                                    bool expect_crash,
+                                    bool use_cbor = false) {
+    DevToolsSession* session = host->GetSessionByIdForTesting(session_id);
+
+    std::unique_ptr<RenderProcessHostWatcher> watcher;
+    if (expect_crash) {
+      watcher = std::make_unique<RenderProcessHostWatcher>(
+          session->GetAgentHost()->GetProcessHost(),
+          RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
+    }
+
+    blink::mojom::DevToolsMessagePtr message =
+        blink::mojom::DevToolsMessage::New();
+    if (use_cbor) {
+      std::vector<uint8_t> cbor;
+      crdtp::Status status =
+          crdtp::json::ConvertJSONToCBOR(crdtp::SpanFrom(message_json), &cbor);
+      CHECK(status.ok()) << status.ToASCIIString();
+      message->data = mojo_base::BigBuffer(cbor);
+    } else {
+      message->data = mojo_base::BigBuffer(base::as_byte_span(message_json));
+    }
+
+    session->DispatchProtocolNotification(std::move(message), nullptr);
+
+    if (expect_crash) {
+      watcher->Wait();
+      EXPECT_FALSE(watcher->did_exit_normally());
+    }
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(FlattenedDevToolsProtocolTest,
+                       SessionIdValidationSucceeds) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL test_url =
+      embedded_test_server()->GetURL("/devtools/page-with-oopif.html");
+  NavigateToURLBlockUntilNavigationsComplete(shell(), test_url, 1);
+  Attach();
+
+  // Root session of the client.
+  DevToolsAgentHostImpl* host_impl =
+      static_cast<DevToolsAgentHostImpl*>(agent_host_.get());
+
+  // Enable auto-attach to attach OOPIF subframe.
+  base::DictValue command_params;
+  command_params.Set("autoAttach", true);
+  command_params.Set("waitForDebuggerOnStart", false);
+  command_params.Set("flatten", true);
+  SendCommandSync("Target.setAutoAttach", std::move(command_params));
+
+  // Get session id of subframe.
+  auto notification = WaitForNotification("Target.attachedToTarget", true);
+  const std::string* session_id_ptr = notification.FindString("sessionId");
+  ASSERT_TRUE(session_id_ptr);
+  std::string session_id = *session_id_ptr;
+
+  // Simulate a message from the renderer that HAS the correct sessionId.
+  std::string message_json =
+      "{\"method\":\"Test.test\",\"params\":{},\"sessionId\":\"" + session_id +
+      "\"}";
+
+  ClearNotifications();
+  DispatchProtocolNotification(host_impl, session_id, message_json, false);
+
+  WaitForNotification("Test.test", true);
+}
+
+IN_PROC_BROWSER_TEST_F(FlattenedDevToolsProtocolTest,
+                       SessionIdValidationFails) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL test_url =
+      embedded_test_server()->GetURL("/devtools/page-with-oopif.html");
+  NavigateToURLBlockUntilNavigationsComplete(shell(), test_url, 1);
+  Attach();
+
+  // Root session, auto-attach OOPIF.
+  base::DictValue command_params;
+  command_params.Set("autoAttach", true);
+  command_params.Set("waitForDebuggerOnStart", false);
+  command_params.Set("flatten", true);
+  SendCommandSync("Target.setAutoAttach", std::move(command_params));
+
+  auto notification = WaitForNotification("Target.attachedToTarget", true);
+  const std::string* session_id_ptr = notification.FindString("sessionId");
+  ASSERT_TRUE(session_id_ptr);
+  std::string session_id = *session_id_ptr;
+
+  DevToolsAgentHostImpl* host_impl =
+      static_cast<DevToolsAgentHostImpl*>(agent_host_.get());
+
+  // Simulate a message from the renderer that MISSES the sessionId.
+  std::string message_json = "{\"method\":\"Test.test\",\"params\":{}}";
+
+  DispatchProtocolNotification(host_impl, session_id, message_json, true);
+}
+
+IN_PROC_BROWSER_TEST_F(FlattenedDevToolsProtocolTest,
+                       SessionIdValidationFailsWrongId) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL test_url =
+      embedded_test_server()->GetURL("/devtools/page-with-oopif.html");
+  NavigateToURLBlockUntilNavigationsComplete(shell(), test_url, 1);
+  Attach();
+
+  // Root session, auto-attach OOPIF.
+  base::DictValue command_params;
+  command_params.Set("autoAttach", true);
+  command_params.Set("waitForDebuggerOnStart", false);
+  command_params.Set("flatten", true);
+  SendCommandSync("Target.setAutoAttach", std::move(command_params));
+
+  auto notification = WaitForNotification("Target.attachedToTarget", true);
+  const std::string* session_id_ptr = notification.FindString("sessionId");
+  ASSERT_TRUE(session_id_ptr);
+  std::string session_id = *session_id_ptr;
+
+  DevToolsAgentHostImpl* host_impl =
+      static_cast<DevToolsAgentHostImpl*>(agent_host_.get());
+
+  // Simulate a message from the renderer that has a WRONG sessionId.
+  std::string message_json =
+      "{\"method\":\"Test.test\",\"params\":{},\"sessionId\":\"wrong_id\"}";
+
+  DispatchProtocolNotification(host_impl, session_id, message_json, true);
+}
+
+IN_PROC_BROWSER_TEST_F(FlattenedDevToolsProtocolTest,
+                       RootSessionValidationFails) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL test_url =
+      embedded_test_server()->GetURL("/devtools/page-with-oopif.html");
+  NavigateToURLBlockUntilNavigationsComplete(shell(), test_url, 1);
+  Attach();
+
+  DevToolsAgentHostImpl* host_impl =
+      static_cast<DevToolsAgentHostImpl*>(agent_host_.get());
+
+  // Root session message with a sessionId should fail.
+  std::string message_json =
+      "{\"method\":\"Test.test\",\"params\":{},\"sessionId\":\"12345\"}";
+
+  DispatchProtocolNotification(host_impl, "", message_json, true);
+}
+
+IN_PROC_BROWSER_TEST_F(FlattenedDevToolsProtocolTest,
+                       SessionIdValidationFailsCBOR) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL test_url =
+      embedded_test_server()->GetURL("/devtools/page-with-oopif.html");
+  NavigateToURLBlockUntilNavigationsComplete(shell(), test_url, 1);
+  Attach();
+
+  // Root session, auto-attach OOPIF.
+  base::DictValue command_params;
+  command_params.Set("autoAttach", true);
+  command_params.Set("waitForDebuggerOnStart", false);
+  command_params.Set("flatten", true);
+  SendCommandSync("Target.setAutoAttach", std::move(command_params));
+
+  auto notification = WaitForNotification("Target.attachedToTarget", true);
+  const std::string* session_id_ptr = notification.FindString("sessionId");
+  ASSERT_TRUE(session_id_ptr);
+  std::string session_id = *session_id_ptr;
+
+  DevToolsAgentHostImpl* host_impl =
+      static_cast<DevToolsAgentHostImpl*>(agent_host_.get());
+
+  // Simulate a message from the renderer that has a WRONG sessionId in CBOR.
+  std::string message_json =
+      "{\"method\":\"Test.test\",\"params\":{},\"sessionId\":\"wrong_id\"}";
+
+  DispatchProtocolNotification(host_impl, session_id, message_json, true,
+                               /*use_cbor=*/true);
+}
+
 // TODO(crbug.com/440535492): Flaky on Win dbg. Re-enable this test.
 #if BUILDFLAG(IS_WIN) && !defined(NDEBUG)
 #define MAYBE_PageCrashClearsPendingCommands \
@@ -1577,7 +2112,6 @@ IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
 
   base::DictValue params = WaitForNotification("Target.targetCreated", true);
   EXPECT_THAT(*params.FindStringByDottedPath("targetInfo.type"), Eq("page"));
-  std::string target_id = *params.FindStringByDottedPath("targetInfo.targetId");
 
   SendCommandSync("Debugger.enable");
 
@@ -1639,6 +2173,989 @@ IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
   EXPECT_THAT(
       error()->FindInt("code"),
       testing::Optional(static_cast<int>(crdtp::DispatchCode::SERVER_ERROR)));
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
+                       NavigationToViewSourceFileUrlRequiresFileAccess) {
+  Attach();
+
+  base::DictValue params;
+  GURL test_url = GetTestUrl("devtools", "navigation.html");
+  params.Set("url", "view-source:" + test_url.spec());
+  ASSERT_TRUE(SendCommandSync("Page.navigate", params.Clone()));
+
+  Detach();
+  SetMayReadLocalFiles(false);
+
+  Attach();
+
+  ASSERT_FALSE(SendCommandSync("Page.navigate", params.Clone()));
+  EXPECT_THAT(
+      error()->FindInt("code"),
+      testing::Optional(static_cast<int>(crdtp::DispatchCode::SERVER_ERROR)));
+}
+
+#if BUILDFLAG(IS_CHROMEOS)
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
+                       NavigationToExternalFileUrlRequiresFileAccess) {
+  Attach();
+
+  base::DictValue params;
+  params.Set("url", "externalfile://path/to/file");
+
+  Detach();
+  SetMayReadLocalFiles(false);
+
+  Attach();
+
+  ASSERT_FALSE(SendCommandSync("Page.navigate", params.Clone()));
+  EXPECT_THAT(
+      error()->FindInt("code"),
+      testing::Optional(static_cast<int>(crdtp::DispatchCode::SERVER_ERROR)));
+}
+#endif
+
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
+                       GetNavigationHistoryRedactsFileUrlsWithoutFileAccess) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL file_url = GetTestUrl("devtools", "navigation.html");
+  const GURL http_url = embedded_test_server()->GetURL("/title1.html");
+  NavigateToURLBlockUntilNavigationsComplete(shell(), file_url, 1);
+  NavigateToURLBlockUntilNavigationsComplete(shell(), http_url, 1);
+
+  // With file access, the file:// entry is exposed.
+  Attach();
+  const base::ListValue* entries =
+      SendCommandSync("Page.getNavigationHistory")->FindList("entries");
+  ASSERT_TRUE(entries);
+  ASSERT_EQ(2u, entries->size());
+  EXPECT_EQ(file_url.spec(), *(*entries)[0].GetDict().FindString("url"));
+
+  Detach();
+  SetMayReadLocalFiles(false);
+  Attach();
+
+  // Without file access, the file:// entry is redacted, but it is still listed
+  // so that the remaining entries and `currentIndex` stay meaningful.
+  entries = SendCommandSync("Page.getNavigationHistory")->FindList("entries");
+  ASSERT_TRUE(entries);
+  ASSERT_EQ(2u, entries->size());
+  const base::DictValue& file_entry = (*entries)[0].GetDict();
+  EXPECT_EQ("", *file_entry.FindString("url"));
+  EXPECT_EQ("", *file_entry.FindString("userTypedURL"));
+  EXPECT_EQ("", *file_entry.FindString("title"));
+  EXPECT_EQ(http_url.spec(), *(*entries)[1].GetDict().FindString("url"));
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
+                       FrameStartedNavigatingRedactsInaccessibleUrls) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL file_url = GetTestUrl("devtools", "navigation.html");
+  const GURL http_url = embedded_test_server()->GetURL("/title1.html");
+  const GURL allowed_url = embedded_test_server()->GetURL("/title2.html");
+  const GURL disallowed_url =
+      embedded_test_server()->GetURL("disallowed.test", "/title1.html");
+
+  NavigateToURLBlockUntilNavigationsComplete(shell(), http_url, 1);
+
+  set_agent_host_can_close();
+  SetMayReadLocalFiles(false);
+  SetNotAttachableHosts({"disallowed.test"});
+  Attach();
+  SendCommandSync("Page.enable");
+
+  // Accessible URLs are disclosed in Page.frameStartedNavigating.
+  NavigateToURLBlockUntilNavigationsComplete(shell(), allowed_url, 1);
+  base::DictValue notification =
+      WaitForNotification("Page.frameStartedNavigating", true);
+  EXPECT_EQ(allowed_url.spec(), *notification.FindString("url"));
+
+  // Navigating to a file:// URL without local file access still emits
+  // Page.frameStartedNavigating, but redacts the URL.
+  ClearNotifications();
+  NavigateToURLBlockUntilNavigationsComplete(shell(), file_url, 1);
+  notification = WaitForNotification("Page.frameStartedNavigating", true);
+  EXPECT_EQ("", *notification.FindString("url"));
+  EXPECT_FALSE(notification.FindString("loaderId")->empty());
+
+  // Calling Page.enable while a navigation to an inaccessible URL is already
+  // pending also redacts the URL in the catch-up FrameStartedNavigating event.
+  Detach();
+  NavigateToURLBlockUntilNavigationsComplete(shell(), http_url, 1);
+  TestNavigationManager pending_file_nav(shell()->web_contents(), file_url);
+  shell()->LoadURL(file_url);
+  ASSERT_TRUE(pending_file_nav.WaitForRequestStart());
+
+  Attach();
+  SendCommandAsync("Page.enable");
+  notification = WaitForNotification("Page.frameStartedNavigating", true);
+  EXPECT_EQ("", *notification.FindString("url"));
+  ASSERT_TRUE(pending_file_nav.WaitForNavigationFinished());
+
+  // Navigating to a host that fails MayAttachToURL() fires DidStartNavigating()
+  // before the session is force-detached; the URL must be redacted there too.
+  ClearNotifications();
+  shell()->LoadURL(disallowed_url);
+  notification = WaitForNotification("Page.frameStartedNavigating", true);
+  EXPECT_EQ("", *notification.FindString("url"));
+}
+
+// Records the request headers received by the embedded test server, keyed by
+// relative URL, to verify which DevTools network overrides reach the network.
+class DevToolsNetworkOverridesPolicyTest : public DevToolsProtocolTest {
+ protected:
+  void SetUpOnMainThread() override {
+    DevToolsProtocolTest::SetUpOnMainThread();
+    net::test_server::InstallDefaultWebSocketHandlers(embedded_test_server());
+    embedded_test_server()->RegisterRequestMonitor(
+        base::BindRepeating(&DevToolsNetworkOverridesPolicyTest::OnRequest,
+                            base::Unretained(this)));
+    ASSERT_TRUE(embedded_test_server()->Start());
+  }
+
+  // Returns the headers of the last request received for `relative_url`, or
+  // std::nullopt if no such request was received.
+  std::optional<net::test_server::HttpRequest::HeaderMap> GetRequestHeaders(
+      const std::string& relative_url) {
+    base::AutoLock lock(lock_);
+    auto it = request_headers_.find(relative_url);
+    if (it == request_headers_.end()) {
+      return std::nullopt;
+    }
+    return it->second;
+  }
+
+  // Attaches a session that may not attach to disallowed.test and makes it
+  // inject `X-Test: 1` and a `Referer` of `referrer` into requests.
+  void AttachRestrictedSessionWithExtraHeaders(const GURL& referrer) {
+    base::DictValue headers;
+    headers.Set("X-Test", "1");
+    headers.Set("Referer", referrer.spec());
+    AttachRestrictedSessionWithExtraHeaders(std::move(headers));
+  }
+
+  // Attaches a session that may not attach to disallowed.test.
+  void AttachRestrictedSession() {
+    set_agent_host_can_close();
+    SetNotAttachableHosts({"disallowed.test"});
+    Attach();
+  }
+
+  // Attaches a session that may not attach to disallowed.test and makes it
+  // inject `headers` into requests.
+  void AttachRestrictedSessionWithExtraHeaders(base::DictValue headers) {
+    AttachRestrictedSession();
+    SendCommandSync("Network.enable");
+    ASSERT_FALSE(error());
+    base::DictValue params;
+    params.Set("headers", std::move(headers));
+    SendCommandSync("Network.setExtraHTTPHeaders", std::move(params));
+    ASSERT_FALSE(error());
+  }
+
+ private:
+  void OnRequest(const net::test_server::HttpRequest& request) {
+    base::AutoLock lock(lock_);
+    request_headers_[request.relative_url] = request.headers;
+  }
+
+  base::Lock lock_;
+  std::map<std::string, net::test_server::HttpRequest::HeaderMap>
+      request_headers_ GUARDED_BY(lock_);
+};
+
+IN_PROC_BROWSER_TEST_F(DevToolsNetworkOverridesPolicyTest,
+                       ExtraHeadersAppliedToNavigationToAttachableHost) {
+  const GURL start_url =
+      embedded_test_server()->GetURL("a.test", "/title1.html");
+  const GURL injected_referrer =
+      embedded_test_server()->GetURL("a.test", "/injected-referrer");
+  const GURL allowed_url =
+      embedded_test_server()->GetURL("a.test", "/echoall?navigation");
+  ASSERT_TRUE(NavigateToURL(shell(), start_url));
+  AttachRestrictedSessionWithExtraHeaders(injected_referrer);
+
+  EXPECT_TRUE(NavigateToURL(shell(), allowed_url));
+  std::optional<net::test_server::HttpRequest::HeaderMap> headers =
+      GetRequestHeaders("/echoall?navigation");
+  ASSERT_TRUE(headers);
+  ASSERT_TRUE(headers->contains("X-Test"));
+  EXPECT_EQ("1", headers->at("X-Test"));
+  ASSERT_TRUE(headers->contains("Referer"));
+  EXPECT_EQ(injected_referrer.spec(), headers->at("Referer"));
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsNetworkOverridesPolicyTest,
+                       ExtraHeadersNotAppliedToNavigationToNotAttachableHost) {
+  const GURL start_url =
+      embedded_test_server()->GetURL("a.test", "/title1.html");
+  const GURL injected_referrer =
+      embedded_test_server()->GetURL("a.test", "/injected-referrer");
+  const GURL disallowed_url =
+      embedded_test_server()->GetURL("disallowed.test", "/echoall?navigation");
+  ASSERT_TRUE(NavigateToURL(shell(), start_url));
+  AttachRestrictedSessionWithExtraHeaders(injected_referrer);
+
+  EXPECT_TRUE(NavigateToURL(shell(), disallowed_url));
+  std::optional<net::test_server::HttpRequest::HeaderMap> headers =
+      GetRequestHeaders("/echoall?navigation");
+  ASSERT_TRUE(headers);
+  EXPECT_FALSE(headers->contains("X-Test"));
+  if (headers->contains("Referer")) {
+    EXPECT_NE(injected_referrer.spec(), headers->at("Referer"));
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(
+    DevToolsNetworkOverridesPolicyTest,
+    ExtraHeadersNotAppliedToFormPostNavigationToNotAttachableHost) {
+  const GURL start_url =
+      embedded_test_server()->GetURL("a.test", "/title1.html");
+  const GURL injected_referrer =
+      embedded_test_server()->GetURL("a.test", "/injected-referrer");
+  const GURL disallowed_url =
+      embedded_test_server()->GetURL("disallowed.test", "/echoall?form-post");
+  ASSERT_TRUE(NavigateToURL(shell(), start_url));
+  AttachRestrictedSessionWithExtraHeaders(injected_referrer);
+
+  TestNavigationObserver observer(shell()->web_contents(), 1);
+  EXPECT_TRUE(ExecJs(shell()->web_contents(), JsReplace(R"(
+    const form = document.createElement('form');
+    form.method = 'POST';
+    form.action = $1;
+    const input = document.createElement('input');
+    input.name = 'field';
+    input.value = 'value';
+    form.appendChild(input);
+    document.body.appendChild(form);
+    form.submit();
+  )",
+                                                        disallowed_url)));
+  observer.Wait();
+  EXPECT_EQ(disallowed_url, observer.last_navigation_url());
+
+  std::optional<net::test_server::HttpRequest::HeaderMap> headers =
+      GetRequestHeaders("/echoall?form-post");
+  ASSERT_TRUE(headers);
+  EXPECT_FALSE(headers->contains("X-Test"));
+  if (headers->contains("Referer")) {
+    EXPECT_NE(injected_referrer.spec(), headers->at("Referer"));
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsNetworkOverridesPolicyTest,
+                       ExtraHeadersNotAppliedToWebSocketToNotAttachableHost) {
+  const GURL start_url =
+      embedded_test_server()->GetURL("a.test", "/title1.html");
+  const GURL injected_referrer =
+      embedded_test_server()->GetURL("a.test", "/injected-referrer");
+  ASSERT_TRUE(NavigateToURL(shell(), start_url));
+  AttachRestrictedSessionWithExtraHeaders(injected_referrer);
+
+  constexpr char kOpenWebSocket[] = R"(
+    new Promise(resolve => {
+      const ws = new WebSocket($1);
+      ws.onopen = () => { ws.close(); resolve('open'); };
+      ws.onerror = () => resolve('error');
+    });
+  )";
+
+  const GURL allowed_ws_url = net::test_server::GetWebSocketURL(
+      *embedded_test_server(), "a.test", "/echo-request-headers?allowed");
+  EXPECT_EQ("open", EvalJs(shell()->web_contents(),
+                           JsReplace(kOpenWebSocket, allowed_ws_url)));
+  std::optional<net::test_server::HttpRequest::HeaderMap> headers =
+      GetRequestHeaders("/echo-request-headers?allowed");
+  ASSERT_TRUE(headers);
+  ASSERT_TRUE(headers->contains("X-Test"));
+  EXPECT_EQ("1", headers->at("X-Test"));
+
+  const GURL disallowed_ws_url = net::test_server::GetWebSocketURL(
+      *embedded_test_server(), "disallowed.test",
+      "/echo-request-headers?disallowed");
+  EXPECT_EQ("open", EvalJs(shell()->web_contents(),
+                           JsReplace(kOpenWebSocket, disallowed_ws_url)));
+  headers = GetRequestHeaders("/echo-request-headers?disallowed");
+  ASSERT_TRUE(headers);
+  EXPECT_FALSE(headers->contains("X-Test"));
+}
+
+constexpr char kFetchScript[] = R"(
+  fetch($1, {mode: $2, credentials: 'include'}).then(() => 'done',
+                                                     () => 'error');
+)";
+
+IN_PROC_BROWSER_TEST_F(DevToolsNetworkOverridesPolicyTest,
+                       UntrustedClientExtraHeadersAppliedToSameOriginFetch) {
+  const GURL start_url =
+      embedded_test_server()->GetURL("a.test", "/title1.html");
+  const GURL injected_referrer =
+      embedded_test_server()->GetURL("a.test", "/injected-referrer");
+  const GURL fetch_url =
+      embedded_test_server()->GetURL("a.test", "/echoall?same-origin");
+  ASSERT_TRUE(NavigateToURL(shell(), start_url));
+  SetIsTrusted(false);
+  AttachRestrictedSessionWithExtraHeaders(injected_referrer);
+
+  EXPECT_EQ("done", EvalJs(shell()->web_contents(),
+                           JsReplace(kFetchScript, fetch_url, "no-cors")));
+  std::optional<net::test_server::HttpRequest::HeaderMap> headers =
+      GetRequestHeaders("/echoall?same-origin");
+  ASSERT_TRUE(headers);
+  ASSERT_TRUE(headers->contains("X-Test"));
+  EXPECT_EQ("1", headers->at("X-Test"));
+  if (headers->contains("Referer")) {
+    EXPECT_NE(injected_referrer.spec(), headers->at("Referer"));
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(
+    DevToolsNetworkOverridesPolicyTest,
+    UntrustedClientExtraHeadersNotAppliedToCrossOriginNoCorsFetch) {
+  const GURL start_url =
+      embedded_test_server()->GetURL("a.test", "/title1.html");
+  const GURL injected_referrer =
+      embedded_test_server()->GetURL("a.test", "/injected-referrer");
+  const GURL fetch_url =
+      embedded_test_server()->GetURL("b.test", "/echoall?no-cors");
+  ASSERT_TRUE(NavigateToURL(shell(), start_url));
+  SetIsTrusted(false);
+  AttachRestrictedSessionWithExtraHeaders(injected_referrer);
+
+  EXPECT_EQ("done", EvalJs(shell()->web_contents(),
+                           JsReplace(kFetchScript, fetch_url, "no-cors")));
+  std::optional<net::test_server::HttpRequest::HeaderMap> headers =
+      GetRequestHeaders("/echoall?no-cors");
+  ASSERT_TRUE(headers);
+  EXPECT_FALSE(headers->contains("X-Test"));
+  if (headers->contains("Referer")) {
+    EXPECT_NE(injected_referrer.spec(), headers->at("Referer"));
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(
+    DevToolsNetworkOverridesPolicyTest,
+    UntrustedClientExtraHeadersOnCrossOriginCorsFetchRequirePreflight) {
+  const GURL start_url =
+      embedded_test_server()->GetURL("a.test", "/title1.html");
+  const GURL injected_referrer =
+      embedded_test_server()->GetURL("a.test", "/injected-referrer");
+  const GURL fetch_url =
+      embedded_test_server()->GetURL("b.test", "/echoall?cors");
+  ASSERT_TRUE(NavigateToURL(shell(), start_url));
+  SetIsTrusted(false);
+  AttachRestrictedSessionWithExtraHeaders(injected_referrer);
+
+  EXPECT_EQ("error", EvalJs(shell()->web_contents(),
+                            JsReplace(kFetchScript, fetch_url, "cors")));
+  std::optional<net::test_server::HttpRequest::HeaderMap> headers =
+      GetRequestHeaders("/echoall?cors");
+  ASSERT_TRUE(headers);
+  EXPECT_FALSE(headers->contains("X-Test"));
+  ASSERT_TRUE(headers->contains("Access-Control-Request-Headers"));
+  EXPECT_EQ("x-test", headers->at("Access-Control-Request-Headers"));
+  if (headers->contains("Referer")) {
+    EXPECT_NE(injected_referrer.spec(), headers->at("Referer"));
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(
+    DevToolsNetworkOverridesPolicyTest,
+    TrustedClientExtraHeadersAppliedToCrossOriginNoCorsFetch) {
+  const GURL start_url =
+      embedded_test_server()->GetURL("a.test", "/title1.html");
+  const GURL injected_referrer =
+      embedded_test_server()->GetURL("a.test", "/injected-referrer");
+  const GURL fetch_url =
+      embedded_test_server()->GetURL("b.test", "/echoall?no-cors");
+  ASSERT_TRUE(NavigateToURL(shell(), start_url));
+  AttachRestrictedSessionWithExtraHeaders(injected_referrer);
+
+  EXPECT_EQ("done", EvalJs(shell()->web_contents(),
+                           JsReplace(kFetchScript, fetch_url, "no-cors")));
+  std::optional<net::test_server::HttpRequest::HeaderMap> headers =
+      GetRequestHeaders("/echoall?no-cors");
+  ASSERT_TRUE(headers);
+  ASSERT_TRUE(headers->contains("X-Test"));
+  EXPECT_EQ("1", headers->at("X-Test"));
+  ASSERT_TRUE(headers->contains("Referer"));
+  EXPECT_EQ(injected_referrer.spec(), headers->at("Referer"));
+}
+
+IN_PROC_BROWSER_TEST_F(
+    DevToolsNetworkOverridesPolicyTest,
+    UntrustedClientExtraHeadersStrippedOnCrossOriginRedirect) {
+  const GURL start_url =
+      embedded_test_server()->GetURL("a.test", "/title1.html");
+  const GURL injected_referrer =
+      embedded_test_server()->GetURL("a.test", "/injected-referrer");
+  const GURL cross_origin_url =
+      embedded_test_server()->GetURL("b.test", "/echoall");
+  const GURL fetch_url = embedded_test_server()->GetURL(
+      "a.test", "/server-redirect-307?" + cross_origin_url.spec());
+  ASSERT_TRUE(NavigateToURL(shell(), start_url));
+  SetIsTrusted(false);
+  AttachRestrictedSessionWithExtraHeaders(injected_referrer);
+
+  EXPECT_EQ("done", EvalJs(shell()->web_contents(),
+                           JsReplace(kFetchScript, fetch_url, "no-cors")));
+  std::optional<net::test_server::HttpRequest::HeaderMap> headers =
+      GetRequestHeaders("/echoall");
+  ASSERT_TRUE(headers);
+  EXPECT_FALSE(headers->contains("X-Test"));
+  if (headers->contains("Referer")) {
+    EXPECT_NE(injected_referrer.spec(), headers->at("Referer"));
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsNetworkOverridesPolicyTest,
+                       UntrustedClientForbiddenExtraHeadersDoNotFailRedirect) {
+  const GURL start_url =
+      embedded_test_server()->GetURL("a.test", "/title1.html");
+  const GURL cross_origin_url =
+      embedded_test_server()->GetURL("b.test", "/echoall?forbidden");
+  const GURL fetch_url = embedded_test_server()->GetURL(
+      "a.test", "/server-redirect-307?" + cross_origin_url.spec());
+  ASSERT_TRUE(NavigateToURL(shell(), start_url));
+  SetIsTrusted(false);
+  base::DictValue extra_headers;
+  extra_headers.Set("Origin", "https://evil.test");
+  extra_headers.Set("Sec-Fetch-Mode", "navigate");
+  AttachRestrictedSessionWithExtraHeaders(std::move(extra_headers));
+
+  EXPECT_EQ("done", EvalJs(shell()->web_contents(),
+                           JsReplace(kFetchScript, fetch_url, "no-cors")));
+  EXPECT_EQ(2, EvalJs(shell()->web_contents(), "1 + 1"));
+  std::optional<net::test_server::HttpRequest::HeaderMap> headers =
+      GetRequestHeaders("/echoall?forbidden");
+  ASSERT_TRUE(headers);
+  if (headers->contains("Origin")) {
+    EXPECT_NE("https://evil.test", headers->at("Origin"));
+  }
+  if (headers->contains("Sec-Fetch-Mode")) {
+    EXPECT_NE("navigate", headers->at("Sec-Fetch-Mode"));
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsNetworkOverridesPolicyTest,
+                       UntrustedClientDoesNotStripPageHeadersOnRedirect) {
+  constexpr char kFetchWithHeaderScript[] = R"(
+    fetch($1, {mode: 'no-cors', credentials: 'include',
+               headers: {'Content-Language': 'page'}})
+        .then(() => 'done', () => 'error');
+  )";
+  const GURL start_url =
+      embedded_test_server()->GetURL("a.test", "/title1.html");
+  const GURL final_url =
+      embedded_test_server()->GetURL("c.test", "/echoall?page-header");
+  const GURL fetch_url = embedded_test_server()->GetURL(
+      "b.test", "/server-redirect-307?" + final_url.spec());
+  ASSERT_TRUE(NavigateToURL(shell(), start_url));
+  SetIsTrusted(false);
+  base::DictValue extra_headers;
+  extra_headers.Set("Content-Language", "devtools");
+  AttachRestrictedSessionWithExtraHeaders(std::move(extra_headers));
+
+  EXPECT_EQ("done", EvalJs(shell()->web_contents(),
+                           JsReplace(kFetchWithHeaderScript, fetch_url)));
+  std::optional<net::test_server::HttpRequest::HeaderMap> headers =
+      GetRequestHeaders("/echoall?page-header");
+  ASSERT_TRUE(headers);
+  ASSERT_TRUE(headers->contains("Content-Language"));
+  EXPECT_EQ("page", headers->at("Content-Language"));
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsNetworkOverridesPolicyTest,
+                       ExtraHeadersRemovedOnRedirectToNotAttachableHost) {
+  const GURL start_url =
+      embedded_test_server()->GetURL("a.test", "/title1.html");
+  const GURL disallowed_url =
+      embedded_test_server()->GetURL("disallowed.test", "/echoall?redirected");
+  const std::string redirect_path =
+      "/server-redirect-307?" + disallowed_url.spec();
+  const GURL redirect_url =
+      embedded_test_server()->GetURL("a.test", redirect_path);
+  ASSERT_TRUE(NavigateToURL(shell(), start_url));
+  base::DictValue extra_headers;
+  extra_headers.Set("X-Test", "1");
+  AttachRestrictedSessionWithExtraHeaders(std::move(extra_headers));
+
+  EXPECT_TRUE(NavigateToURL(shell(), redirect_url, disallowed_url));
+  std::optional<net::test_server::HttpRequest::HeaderMap> headers =
+      GetRequestHeaders(redirect_path);
+  ASSERT_TRUE(headers);
+  EXPECT_TRUE(headers->contains("X-Test"));
+  headers = GetRequestHeaders("/echoall?redirected");
+  ASSERT_TRUE(headers);
+  EXPECT_FALSE(headers->contains("X-Test"));
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsNetworkOverridesPolicyTest,
+                       ReferrerOverrideBlocksRedirectToNotAttachableHost) {
+  const GURL start_url =
+      embedded_test_server()->GetURL("a.test", "/title1.html");
+  const GURL injected_referrer =
+      embedded_test_server()->GetURL("a.test", "/injected-referrer");
+  const GURL disallowed_url =
+      embedded_test_server()->GetURL("disallowed.test", "/echoall?blocked");
+  const std::string redirect_path =
+      "/server-redirect-307?" + disallowed_url.spec();
+  const GURL redirect_url =
+      embedded_test_server()->GetURL("a.test", redirect_path);
+  ASSERT_TRUE(NavigateToURL(shell(), start_url));
+  AttachRestrictedSessionWithExtraHeaders(injected_referrer);
+
+  TestNavigationObserver observer(shell()->web_contents());
+  EXPECT_FALSE(NavigateToURL(shell(), redirect_url));
+  EXPECT_EQ(net::ERR_BLOCKED_BY_CLIENT, observer.last_net_error_code());
+  EXPECT_TRUE(GetRequestHeaders(redirect_path));
+  EXPECT_FALSE(GetRequestHeaders("/echoall?blocked"));
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsNetworkOverridesPolicyTest,
+                       ExtraHeadersKeptOnRedirectToAttachableHost) {
+  const GURL start_url =
+      embedded_test_server()->GetURL("a.test", "/title1.html");
+  const GURL injected_referrer =
+      embedded_test_server()->GetURL("a.test", "/injected-referrer");
+  const GURL allowed_url =
+      embedded_test_server()->GetURL("b.test", "/echoall?redirected");
+  const GURL redirect_url = embedded_test_server()->GetURL(
+      "a.test", "/server-redirect-307?" + allowed_url.spec());
+  ASSERT_TRUE(NavigateToURL(shell(), start_url));
+  AttachRestrictedSessionWithExtraHeaders(injected_referrer);
+
+  EXPECT_TRUE(NavigateToURL(shell(), redirect_url, allowed_url));
+  std::optional<net::test_server::HttpRequest::HeaderMap> headers =
+      GetRequestHeaders("/echoall?redirected");
+  ASSERT_TRUE(headers);
+  ASSERT_TRUE(headers->contains("X-Test"));
+  EXPECT_EQ("1", headers->at("X-Test"));
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsNetworkOverridesPolicyTest,
+                       OverriddenHeaderRevertedOnRedirectToNotAttachableHost) {
+  const GURL start_url =
+      embedded_test_server()->GetURL("a.test", "/title1.html");
+  const GURL disallowed_url =
+      embedded_test_server()->GetURL("disallowed.test", "/echoall?reverted");
+  const std::string redirect_path =
+      "/server-redirect-307?" + disallowed_url.spec();
+  const GURL redirect_url =
+      embedded_test_server()->GetURL("a.test", redirect_path);
+  ASSERT_TRUE(NavigateToURL(shell(), start_url));
+  base::DictValue extra_headers;
+  extra_headers.Set("Accept", "devtools/accept");
+  extra_headers.Set("Upgrade-Insecure-Requests", "devtools");
+  AttachRestrictedSessionWithExtraHeaders(std::move(extra_headers));
+
+  EXPECT_TRUE(NavigateToURL(shell(), redirect_url, disallowed_url));
+  std::optional<net::test_server::HttpRequest::HeaderMap> headers =
+      GetRequestHeaders(redirect_path);
+  ASSERT_TRUE(headers);
+  ASSERT_TRUE(headers->contains("Upgrade-Insecure-Requests"));
+  EXPECT_EQ("devtools", headers->at("Upgrade-Insecure-Requests"));
+  headers = GetRequestHeaders("/echoall?reverted");
+  ASSERT_TRUE(headers);
+  ASSERT_TRUE(headers->contains("Upgrade-Insecure-Requests"));
+  EXPECT_EQ("1", headers->at("Upgrade-Insecure-Requests"));
+  ASSERT_TRUE(headers->contains("Accept"));
+  EXPECT_NE("devtools/accept", headers->at("Accept"));
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsNetworkOverridesPolicyTest,
+                       OtherSessionHeaderKeptOnRedirectToNotAttachableHost) {
+  const GURL start_url =
+      embedded_test_server()->GetURL("a.test", "/title1.html");
+  const GURL disallowed_url =
+      embedded_test_server()->GetURL("disallowed.test", "/echoall?sessions");
+  const std::string redirect_path =
+      "/server-redirect-307?" + disallowed_url.spec();
+  const GURL redirect_url =
+      embedded_test_server()->GetURL("a.test", redirect_path);
+  ASSERT_TRUE(NavigateToURL(shell(), start_url));
+  TestDevToolsProtocolClient allowed_client;
+  allowed_client.AttachToWebContents(shell()->web_contents());
+  base::ScopedClosureRunner detach_allowed_client(base::BindLambdaForTesting(
+      [&allowed_client] { allowed_client.DetachProtocolClient(); }));
+  allowed_client.SendCommandSync("Network.enable");
+  base::DictValue allowed_params;
+  allowed_params.SetByDottedPath("headers.X-Test", "allowed");
+  allowed_client.SendCommandSync("Network.setExtraHTTPHeaders",
+                                 std::move(allowed_params));
+  base::DictValue extra_headers;
+  extra_headers.Set("X-Test", "restricted");
+  AttachRestrictedSessionWithExtraHeaders(std::move(extra_headers));
+
+  EXPECT_TRUE(NavigateToURL(shell(), redirect_url, disallowed_url));
+  std::optional<net::test_server::HttpRequest::HeaderMap> headers =
+      GetRequestHeaders(redirect_path);
+  ASSERT_TRUE(headers);
+  ASSERT_TRUE(headers->contains("X-Test"));
+  EXPECT_EQ("restricted", headers->at("X-Test"));
+  headers = GetRequestHeaders("/echoall?sessions");
+  ASSERT_TRUE(headers);
+  ASSERT_TRUE(headers->contains("X-Test"));
+  EXPECT_EQ("allowed", headers->at("X-Test"));
+
+  base::DictValue request_will_be_sent =
+      allowed_client.WaitForMatchingNotification(
+          "Network.requestWillBeSent",
+          base::BindRepeating(
+              [](const GURL& url, const base::DictValue& params) {
+                const std::string* request_url =
+                    params.FindStringByDottedPath("request.url");
+                return request_url && *request_url == url.spec();
+              },
+              disallowed_url));
+  const std::string* reported_header =
+      request_will_be_sent.FindStringByDottedPath("request.headers.X-Test");
+  ASSERT_TRUE(reported_header);
+  EXPECT_EQ("allowed", *reported_header);
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsNetworkOverridesPolicyTest,
+                       UntrustedClientEmulationOverridesKeptOnAttachableHost) {
+  const GURL start_url =
+      embedded_test_server()->GetURL("a.test", "/title1.html");
+  const GURL allowed_url = embedded_test_server()->GetURL("b.test", "/echoall");
+  ASSERT_TRUE(NavigateToURL(shell(), start_url));
+  AttachRestrictedSession();
+
+  base::DictValue params;
+  params.Set("userAgent", "TestUA");
+  params.Set("acceptLanguage", "xx");
+  SendCommandSync("Emulation.setUserAgentOverride", std::move(params));
+
+  EXPECT_TRUE(NavigateToURL(shell(), allowed_url));
+  std::optional<net::test_server::HttpRequest::HeaderMap> headers =
+      GetRequestHeaders("/echoall");
+  ASSERT_TRUE(headers);
+  ASSERT_TRUE(headers->contains("User-Agent"));
+  EXPECT_EQ("TestUA", headers->at("User-Agent"));
+  ASSERT_TRUE(headers->contains("Accept-Language"));
+  EXPECT_EQ("xx", headers->at("Accept-Language"));
+}
+
+IN_PROC_BROWSER_TEST_F(
+    DevToolsNetworkOverridesPolicyTest,
+    UntrustedClientEmulationOverridesRemovedOnNotAttachableHost) {
+  const GURL start_url =
+      embedded_test_server()->GetURL("a.test", "/title1.html");
+  const GURL disallowed_url =
+      embedded_test_server()->GetURL("disallowed.test", "/echoall");
+  ASSERT_TRUE(NavigateToURL(shell(), start_url));
+  AttachRestrictedSession();
+
+  base::DictValue params;
+  params.Set("userAgent", "TestUA");
+  params.Set("acceptLanguage", "xx");
+  SendCommandSync("Emulation.setUserAgentOverride", std::move(params));
+
+  EXPECT_TRUE(NavigateToURL(shell(), disallowed_url));
+  std::optional<net::test_server::HttpRequest::HeaderMap> headers =
+      GetRequestHeaders("/echoall");
+  ASSERT_TRUE(headers);
+  ASSERT_TRUE(headers->contains("User-Agent"));
+  EXPECT_NE("TestUA", headers->at("User-Agent"));
+  if (headers->contains("Accept-Language")) {
+    EXPECT_NE("xx", headers->at("Accept-Language"));
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(
+    DevToolsNetworkOverridesPolicyTest,
+    UntrustedClientEmulationOverridesRemovedOnRedirectToNotAttachableHost) {
+  const GURL start_url =
+      embedded_test_server()->GetURL("a.test", "/title1.html");
+  const GURL disallowed_url =
+      embedded_test_server()->GetURL("disallowed.test", "/echoall?redirected");
+  const std::string redirect_path =
+      "/server-redirect-307?" + disallowed_url.spec();
+  const GURL redirect_url =
+      embedded_test_server()->GetURL("a.test", redirect_path);
+  ASSERT_TRUE(NavigateToURL(shell(), start_url));
+  AttachRestrictedSession();
+
+  base::DictValue params;
+  params.Set("userAgent", "TestUA");
+  params.Set("acceptLanguage", "xx");
+  SendCommandSync("Emulation.setUserAgentOverride", std::move(params));
+
+  EXPECT_TRUE(NavigateToURL(shell(), redirect_url, disallowed_url));
+  std::optional<net::test_server::HttpRequest::HeaderMap> headers =
+      GetRequestHeaders(redirect_path);
+  ASSERT_TRUE(headers);
+  ASSERT_TRUE(headers->contains("User-Agent"));
+  EXPECT_EQ("TestUA", headers->at("User-Agent"));
+  ASSERT_TRUE(headers->contains("Accept-Language"));
+  EXPECT_EQ("xx", headers->at("Accept-Language"));
+
+  headers = GetRequestHeaders("/echoall?redirected");
+  ASSERT_TRUE(headers);
+  ASSERT_TRUE(headers->contains("User-Agent"));
+  EXPECT_NE("TestUA", headers->at("User-Agent"));
+  if (headers->contains("Accept-Language")) {
+    EXPECT_NE("xx", headers->at("Accept-Language"));
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(
+    DevToolsNetworkOverridesPolicyTest,
+    OtherSessionEmulationOverridesKeptOnRedirectToNotAttachableHost) {
+  const GURL start_url =
+      embedded_test_server()->GetURL("a.test", "/title1.html");
+  const GURL disallowed_url = embedded_test_server()->GetURL(
+      "disallowed.test", "/echoall?emulation-sessions");
+  const std::string redirect_path =
+      "/server-redirect-307?" + disallowed_url.spec();
+  const GURL redirect_url =
+      embedded_test_server()->GetURL("a.test", redirect_path);
+  ASSERT_TRUE(NavigateToURL(shell(), start_url));
+  TestDevToolsProtocolClient allowed_client;
+  allowed_client.AttachToWebContents(shell()->web_contents());
+  base::ScopedClosureRunner detach_allowed_client(base::BindLambdaForTesting(
+      [&allowed_client] { allowed_client.DetachProtocolClient(); }));
+  base::DictValue allowed_params;
+  allowed_params.Set("userAgent", "AllowedUA");
+  allowed_client.SendCommandSync("Emulation.setUserAgentOverride",
+                                 std::move(allowed_params));
+  AttachRestrictedSession();
+  base::DictValue params;
+  params.Set("userAgent", "RestrictedUA");
+  SendCommandSync("Emulation.setUserAgentOverride", std::move(params));
+
+  EXPECT_TRUE(NavigateToURL(shell(), redirect_url, disallowed_url));
+  std::optional<net::test_server::HttpRequest::HeaderMap> headers =
+      GetRequestHeaders(redirect_path);
+  ASSERT_TRUE(headers);
+  ASSERT_TRUE(headers->contains("User-Agent"));
+  EXPECT_EQ("RestrictedUA", headers->at("User-Agent"));
+  headers = GetRequestHeaders("/echoall?emulation-sessions");
+  ASSERT_TRUE(headers);
+  ASSERT_TRUE(headers->contains("User-Agent"));
+  EXPECT_EQ("AllowedUA", headers->at("User-Agent"));
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsNetworkOverridesPolicyTest,
+                       EmulationOverridesRevertedToOtherSessionHeaders) {
+  const GURL start_url =
+      embedded_test_server()->GetURL("a.test", "/title1.html");
+  const GURL disallowed_url = embedded_test_server()->GetURL(
+      "disallowed.test", "/echoall?emulation-reverted");
+  const std::string redirect_path =
+      "/server-redirect-307?" + disallowed_url.spec();
+  const GURL redirect_url =
+      embedded_test_server()->GetURL("a.test", redirect_path);
+  ASSERT_TRUE(NavigateToURL(shell(), start_url));
+  TestDevToolsProtocolClient allowed_client;
+  allowed_client.AttachToWebContents(shell()->web_contents());
+  base::ScopedClosureRunner detach_allowed_client(base::BindLambdaForTesting(
+      [&allowed_client] { allowed_client.DetachProtocolClient(); }));
+  allowed_client.SendCommandSync("Network.enable");
+  base::DictValue allowed_params;
+  allowed_params.SetByDottedPath("headers.Accept-Language", "fr");
+  allowed_client.SendCommandSync("Network.setExtraHTTPHeaders",
+                                 std::move(allowed_params));
+  AttachRestrictedSession();
+  base::DictValue params;
+  params.Set("userAgent", "RestrictedUA");
+  params.Set("acceptLanguage", "xx");
+  SendCommandSync("Emulation.setUserAgentOverride", std::move(params));
+
+  EXPECT_TRUE(NavigateToURL(shell(), redirect_url, disallowed_url));
+  std::optional<net::test_server::HttpRequest::HeaderMap> headers =
+      GetRequestHeaders(redirect_path);
+  ASSERT_TRUE(headers);
+  ASSERT_TRUE(headers->contains("Accept-Language"));
+  EXPECT_EQ("xx", headers->at("Accept-Language"));
+  headers = GetRequestHeaders("/echoall?emulation-reverted");
+  ASSERT_TRUE(headers);
+  ASSERT_TRUE(headers->contains("User-Agent"));
+  EXPECT_NE("RestrictedUA", headers->at("User-Agent"));
+  ASSERT_TRUE(headers->contains("Accept-Language"));
+  EXPECT_EQ("fr", headers->at("Accept-Language"));
+
+  base::DictValue request_will_be_sent =
+      allowed_client.WaitForMatchingNotification(
+          "Network.requestWillBeSent",
+          base::BindRepeating(
+              [](const GURL& url, const base::DictValue& params) {
+                const std::string* request_url =
+                    params.FindStringByDottedPath("request.url");
+                return request_url && *request_url == url.spec();
+              },
+              disallowed_url));
+  const std::string* user_agent =
+      request_will_be_sent.FindStringByDottedPath("request.headers.User-Agent");
+  ASSERT_TRUE(user_agent);
+  EXPECT_NE("RestrictedUA", *user_agent);
+  const std::string* accept_language =
+      request_will_be_sent.FindStringByDottedPath(
+          "request.headers.Accept-Language");
+  ASSERT_TRUE(accept_language);
+  EXPECT_EQ("fr", *accept_language);
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsNetworkOverridesPolicyTest,
+                       EmulationOverrideRemovedWithoutOriginalHeader) {
+  const GURL start_url =
+      embedded_test_server()->GetURL("a.test", "/title1.html");
+  const GURL disallowed_url = embedded_test_server()->GetURL(
+      "disallowed.test", "/echoall?emulation-removed");
+  const std::string redirect_path =
+      "/server-redirect-307?" + disallowed_url.spec();
+  const GURL redirect_url =
+      embedded_test_server()->GetURL("a.test", redirect_path);
+  ASSERT_TRUE(NavigateToURL(shell(), start_url));
+  TestDevToolsProtocolClient allowed_client;
+  allowed_client.AttachToWebContents(shell()->web_contents());
+  base::ScopedClosureRunner detach_allowed_client(base::BindLambdaForTesting(
+      [&allowed_client] { allowed_client.DetachProtocolClient(); }));
+  allowed_client.SendCommandSync("Network.enable");
+  AttachRestrictedSession();
+  base::DictValue params;
+  params.Set("userAgent", "RestrictedUA");
+  params.Set("acceptLanguage", "xx");
+  SendCommandSync("Emulation.setUserAgentOverride", std::move(params));
+
+  EXPECT_TRUE(NavigateToURL(shell(), redirect_url, disallowed_url));
+  std::optional<net::test_server::HttpRequest::HeaderMap> headers =
+      GetRequestHeaders(redirect_path);
+  ASSERT_TRUE(headers);
+  ASSERT_TRUE(headers->contains("Accept-Language"));
+  EXPECT_EQ("xx", headers->at("Accept-Language"));
+  headers = GetRequestHeaders("/echoall?emulation-removed");
+  ASSERT_TRUE(headers);
+  ASSERT_TRUE(headers->contains("Accept-Language"));
+  EXPECT_NE("xx", headers->at("Accept-Language"));
+
+  // The navigation had no Accept-Language before the override, so it is
+  // removed and the network stack adds its default.
+  base::DictValue request_will_be_sent =
+      allowed_client.WaitForMatchingNotification(
+          "Network.requestWillBeSent",
+          base::BindRepeating(
+              [](const GURL& url, const base::DictValue& params) {
+                const std::string* request_url =
+                    params.FindStringByDottedPath("request.url");
+                return request_url && *request_url == url.spec();
+              },
+              disallowed_url));
+  EXPECT_FALSE(request_will_be_sent.FindStringByDottedPath(
+      "request.headers.Accept-Language"));
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
+                       NavigateToHistoryEntryWithFileUrlRequiresFileAccess) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL file_url = GetTestUrl("devtools", "navigation.html");
+  const GURL first_http_url = embedded_test_server()->GetURL("/title1.html");
+  const GURL second_http_url = embedded_test_server()->GetURL("/title2.html");
+  NavigateToURLBlockUntilNavigationsComplete(shell(), file_url, 1);
+  NavigateToURLBlockUntilNavigationsComplete(shell(), first_http_url, 1);
+  NavigateToURLBlockUntilNavigationsComplete(shell(), second_http_url, 1);
+
+  Attach();
+  const base::ListValue* entries =
+      SendCommandSync("Page.getNavigationHistory")->FindList("entries");
+  ASSERT_TRUE(entries);
+  ASSERT_EQ(3u, entries->size());
+  const std::optional<int> file_entry_id =
+      (*entries)[0].GetDict().FindInt("id");
+  ASSERT_TRUE(file_entry_id.has_value());
+  const std::optional<int> http_entry_id =
+      (*entries)[1].GetDict().FindInt("id");
+  ASSERT_TRUE(http_entry_id.has_value());
+
+  Detach();
+  SetMayReadLocalFiles(false);
+  Attach();
+
+  // Traversing to the file:// entry is rejected, just like navigating to it
+  // with Page.navigate would be.
+  base::DictValue params;
+  params.Set("entryId", *file_entry_id);
+  ASSERT_FALSE(
+      SendCommandSync("Page.navigateToHistoryEntry", std::move(params)));
+  EXPECT_THAT(
+      error()->FindInt("code"),
+      testing::Optional(static_cast<int>(crdtp::DispatchCode::SERVER_ERROR)));
+  EXPECT_EQ(*error()->FindString("message"),
+            "Navigating to local URL is not allowed");
+  EXPECT_EQ(second_http_url, shell()->web_contents()->GetLastCommittedURL());
+
+  // Traversing to an entry the client is allowed to access still works.
+  base::DictValue allowed_params;
+  allowed_params.Set("entryId", *http_entry_id);
+  TestNavigationObserver navigation_observer(shell()->web_contents());
+  ASSERT_TRUE(SendCommandSync("Page.navigateToHistoryEntry",
+                              std::move(allowed_params)));
+  navigation_observer.Wait();
+  EXPECT_EQ(first_http_url, shell()->web_contents()->GetLastCommittedURL());
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
+                       DOMGetFileInfoRequiresFileAccess) {
+  NavigateToURLBlockUntilNavigationsComplete(shell(), GURL("about:blank"), 1);
+  Attach();
+
+  base::DictValue params;
+  params.Set("objectId", "dummy-object-id");
+
+  // Should succeed in browser-side check and fall through to renderer,
+  // which will return an error about invalid objectId.
+  ASSERT_FALSE(SendCommandSync("DOM.getFileInfo", params.Clone()));
+  EXPECT_NE(*error()->FindString("message"), "Not allowed");
+
+  Detach();
+  SetMayReadLocalFiles(false);
+
+  Attach();
+
+  // It should fail now in the browser-side check.
+  ASSERT_FALSE(SendCommandSync("DOM.getFileInfo", std::move(params)));
+  EXPECT_THAT(
+      error()->FindInt("code"),
+      testing::Optional(static_cast<int>(crdtp::DispatchCode::SERVER_ERROR)));
+  EXPECT_EQ(*error()->FindString("message"), "Not allowed");
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
+                       DispatchDragEventWithFileUrlRequiresFileAccess) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL test_url = embedded_test_server()->GetURL("/devtools/navigation.html");
+  NavigateToURLBlockUntilNavigationsComplete(shell(), test_url, 1);
+  Attach();
+
+  base::DictValue item;
+  item.Set("mimeType", "text/uri-list");
+  item.Set("data", "file:///etc/passwd");
+  base::ListValue items;
+  items.Append(std::move(item));
+  base::DictValue data;
+  data.Set("items", std::move(items));
+  data.Set("dragOperationsMask", 1);
+
+  base::DictValue params;
+  params.Set("type", "dragEnter");
+  params.Set("x", 20);
+  params.Set("y", 20);
+  params.Set("data", std::move(data));
+
+  // It should succeed by default as MayReadLocalFiles() is true.
+  ASSERT_TRUE(SendCommandSync("Input.dispatchDragEvent", params.Clone()));
+
+  Detach();
+  SetMayReadLocalFiles(false);
+
+  Attach();
+
+  // It should fail now.
+  ASSERT_FALSE(SendCommandSync("Input.dispatchDragEvent", std::move(params)));
+  EXPECT_THAT(
+      error()->FindInt("code"),
+      testing::Optional(static_cast<int>(crdtp::DispatchCode::INVALID_PARAMS)));
 }
 
 IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest, CrossSiteNoDetach) {
@@ -2264,7 +3781,7 @@ IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
   Attach();
   SendCommandSync("Network.enable");
   SendCommandAsync("Security.enable");
-  SendCommandSync("Network.setRequestInterception",
+  SendCommandSync("Fetch.enable",
                   std::move(base::JSONReader::Read(
                                 "{\"patterns\": [{\"urlPattern\": \"*\"}]}",
                                 base::JSON_PARSE_CHROMIUM_EXTENSIONS)
@@ -2280,14 +3797,12 @@ IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
   SendCommandSync("Network.clearBrowserCookies");
   TestNavigationObserver continue_observer(shell()->web_contents(), 1);
   shell()->LoadURL(test_url);
-  base::DictValue params =
-      WaitForNotification("Network.requestIntercepted", false);
-  std::string interceptionId = *params.FindString("interceptionId");
+  base::DictValue params = WaitForNotification("Fetch.requestPaused", false);
+  std::string requestId = *params.FindString("requestId");
   SendCommandAsync(
-      "Network.continueInterceptedRequest",
-      std::move(base::JSONReader::Read(
-                    "{\"interceptionId\": \"" + interceptionId + "\"}",
-                    base::JSON_PARSE_CHROMIUM_EXTENSIONS)
+      "Fetch.continueRequest",
+      std::move(base::JSONReader::Read("{\"requestId\": \"" + requestId + "\"}",
+                                       base::JSON_PARSE_CHROMIUM_EXTENSIONS)
                     ->GetDict()));
   continue_observer.Wait();
   EXPECT_EQ(test_url, shell()
@@ -2516,18 +4031,8 @@ IN_PROC_BROWSER_TEST_F(
             EvalJs(shell()->web_contents(), "document.body.textContent"));
 }
 
-// SharedWorkers are not enabled on Android. https://crbug.com/154571
-#if BUILDFLAG(IS_ANDROID)
-constexpr bool kIsSharedWorkerEnabled = false;
-#else
-constexpr bool kIsSharedWorkerEnabled = true;
-#endif
-
 IN_PROC_BROWSER_TEST_F(CertificateErrorIgnoredBrowserTargetTest,
                        CertificateErrorBrowserTargetSharedWorker) {
-  if (!kIsSharedWorkerEnabled) {
-    return;
-  }
   // Install a shared worker over bad HTTPS cert.
   base::DictValue params;
   ASSERT_TRUE(content::ExecJs(
@@ -2765,6 +4270,80 @@ IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest, SetAndGetCookies) {
   EXPECT_EQ(2u, found);
 }
 
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
+                       ClearBrowserCookies) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL main_page_url = embedded_test_server()->GetURL("a.test", "/title1.html");
+  NavigateToURLBlockUntilNavigationsComplete(shell(), main_page_url, 1);
+  Attach();
+
+  // Set cookies on two different hosts via the protocol.
+  base::DictValue set_cookies_params;
+  base::ListValue cookies_list;
+  base::DictValue cookie_a;
+  cookie_a.Set("name", "cookie_a");
+  cookie_a.Set("value", "value_a");
+  cookie_a.Set("url", embedded_test_server()->GetURL("a.test", "/").spec());
+  cookies_list.Append(std::move(cookie_a));
+  base::DictValue cookie_b;
+  cookie_b.Set("name", "cookie_b");
+  cookie_b.Set("value", "value_b");
+  cookie_b.Set("url", embedded_test_server()->GetURL("b.test", "/").spec());
+  cookies_list.Append(std::move(cookie_b));
+  set_cookies_params.Set("cookies", std::move(cookies_list));
+  SendCommandSync("Network.setCookies", std::move(set_cookies_params));
+  EXPECT_FALSE(error());
+
+  const base::ListValue* cookies =
+      SendCommandSync("Network.getAllCookies")->FindList("cookies");
+  ASSERT_TRUE(cookies);
+  EXPECT_EQ(2u, cookies->size());
+
+  SendCommandSync("Network.clearBrowserCookies");
+  EXPECT_FALSE(error());
+
+  cookies = SendCommandSync("Network.getAllCookies")->FindList("cookies");
+  ASSERT_TRUE(cookies);
+  EXPECT_TRUE(cookies->empty());
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
+                       StorageClearCookies) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL main_page_url = embedded_test_server()->GetURL("a.test", "/title1.html");
+  NavigateToURLBlockUntilNavigationsComplete(shell(), main_page_url, 1);
+  Attach();
+
+  // Set cookies on two different hosts via the protocol.
+  base::DictValue set_cookies_params;
+  base::ListValue cookies_list;
+  base::DictValue cookie_a;
+  cookie_a.Set("name", "cookie_a");
+  cookie_a.Set("value", "value_a");
+  cookie_a.Set("url", embedded_test_server()->GetURL("a.test", "/").spec());
+  cookies_list.Append(std::move(cookie_a));
+  base::DictValue cookie_b;
+  cookie_b.Set("name", "cookie_b");
+  cookie_b.Set("value", "value_b");
+  cookie_b.Set("url", embedded_test_server()->GetURL("b.test", "/").spec());
+  cookies_list.Append(std::move(cookie_b));
+  set_cookies_params.Set("cookies", std::move(cookies_list));
+  SendCommandSync("Network.setCookies", std::move(set_cookies_params));
+  EXPECT_FALSE(error());
+
+  const base::ListValue* cookies =
+      SendCommandSync("Storage.getCookies")->FindList("cookies");
+  ASSERT_TRUE(cookies);
+  EXPECT_EQ(2u, cookies->size());
+
+  SendCommandSync("Storage.clearCookies");
+  EXPECT_FALSE(error());
+
+  cookies = SendCommandSync("Storage.getCookies")->FindList("cookies");
+  ASSERT_TRUE(cookies);
+  EXPECT_TRUE(cookies->empty());
+}
+
 IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest, CookiePermissions) {
   SetNotAttachableHosts({"b.test"});
   content::SetupCrossSiteRedirector(embedded_test_server());
@@ -2813,19 +4392,9 @@ IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest, CookiePermissions) {
   SendCommandSync("Network.deleteCookies", std::move(del_params));
   EXPECT_FALSE(error());
 
-  // Try to clear browser cookies.
-  SendCommandSync("Network.clearBrowserCookies");
-  EXPECT_FALSE(error());
-
-  // Verify a.test cookie is gone.
-  const base::ListValue* cookies =
-      SendCommandSync("Network.getAllCookies")->FindList("cookies");
-  ASSERT_TRUE(cookies);
-  EXPECT_EQ(0u, cookies->size());
-
   Detach();
 
-  // Verify b.test cookie is still there.
+  // Verify b.test cookie is still there (deleteCookies respected permissions).
   GURL url_b_echo =
       embedded_test_server()->GetURL("b.test", "/echoheader?Cookie");
   EXPECT_TRUE(NavigateToURL(shell(), url_b_echo));
@@ -2833,6 +4402,20 @@ IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest, CookiePermissions) {
       EvalJs(shell()->web_contents(), "document.body.innerText")
           .ExtractString();
   EXPECT_THAT(content, testing::HasSubstr("foo=bar"));
+
+  // Clear browser cookies: partition-wide clearing clears all cookies
+  // regardless of not_attachable_hosts_.
+  Attach();
+  SendCommandSync("Network.clearBrowserCookies");
+  EXPECT_FALSE(error());
+  Detach();
+
+  // Verify b.test cookie is now deleted.
+  EXPECT_TRUE(NavigateToURL(shell(), url_b_echo));
+  content =
+      EvalJs(shell()->web_contents(), "document.body.innerText")
+          .ExtractString();
+  EXPECT_THAT(content, testing::Not(testing::HasSubstr("foo=bar")));
 }
 
 IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
@@ -2957,6 +4540,15 @@ class DevToolsProtocolDeviceEmulationTest : public DevToolsProtocolTest {
     SendCommandSync("Emulation.setDeviceMetricsOverride", std::move(params));
   }
 
+  void EmulateDeviceScaleFactor(float device_scale_factor) {
+    base::DictValue params;
+    params.Set("width", 0);
+    params.Set("height", 0);
+    params.Set("deviceScaleFactor", device_scale_factor);
+    params.Set("mobile", false);
+    SendCommandSync("Emulation.setDeviceMetricsOverride", std::move(params));
+  }
+
   gfx::Size GetViewSize() {
     return shell()
         ->web_contents()
@@ -2965,7 +4557,47 @@ class DevToolsProtocolDeviceEmulationTest : public DevToolsProtocolTest {
         ->GetViewBounds()
         .size();
   }
+
+  gfx::Size GetLayoutViewportSize() {
+    return gfx::Size(
+        EvalJs(shell()->web_contents(), "window.innerWidth").ExtractInt(),
+        EvalJs(shell()->web_contents(), "window.innerHeight").ExtractInt());
+  }
 };
+
+#if BUILDFLAG(IS_ANDROID)
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolDeviceEmulationTest,
+                       AndroidLayoutViewportUsesDeviceSize) {
+  NavigateToURLBlockUntilNavigationsComplete(
+      shell(), GURL("data:text/html,<!doctype html><body></body>"), 1);
+  Attach();
+
+  const gfx::Size original_size = GetLayoutViewportSize();
+  const gfx::Size first_size(250, 300);
+  const gfx::Size second_size(320, 480);
+
+  EmulateDeviceSize(first_size);
+  EXPECT_EQ(first_size, GetLayoutViewportSize());
+
+  EmulateDeviceScaleFactor(2.0f);
+  EXPECT_NEAR(2.0,
+              EvalJs(shell()->web_contents(), "window.devicePixelRatio")
+                  .ExtractDouble(),
+              0.000001);
+  // With no explicit width or height, changing only the DPR must restore the
+  // native Android layout viewport rather than retaining the previous size.
+  EXPECT_EQ(original_size.width(), GetLayoutViewportSize().width());
+
+  EmulateDeviceSize(second_size);
+  EXPECT_EQ(second_size, GetLayoutViewportSize());
+
+  SendCommandSync("Emulation.clearDeviceMetricsOverride");
+  // Android browser controls can change the available height while this test
+  // runs. The layout viewport width is stable and verifies that the native
+  // mobile viewport behavior was restored.
+  EXPECT_EQ(original_size.width(), GetLayoutViewportSize().width());
+}
+#endif  // BUILDFLAG(IS_ANDROID)
 
 // Setting frame size (through RWHV) is not supported on Android.
 #if BUILDFLAG(IS_ANDROID)
@@ -3094,6 +4726,38 @@ class DevToolsProtocolDeviceEmulationPrerenderTest
 #else
 #define MAYBE_DeviceSize DeviceSize
 #endif
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolDeviceEmulationPrerenderTest,
+                       DevicePostureOverrideDuringPrerenderActivation) {
+  content::SetupCrossSiteRedirector(embedded_test_server());
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  GURL test_url = embedded_test_server()->GetURL("/devtools/navigation.html");
+  NavigateToURLBlockUntilNavigationsComplete(shell(), test_url, 1);
+  std::string session_id = AttachToTabTargetAndGetSessionId();
+
+  // Set device posture override.
+  {
+    base::DictValue posture;
+    posture.Set("type", "folded");
+    base::DictValue params;
+    params.Set("devicePosture", std::move(posture));
+    SendSessionCommand("Emulation.setDevicePostureOverride", std::move(params),
+                       session_id, true);
+  }
+
+  // Start a prerender.
+  GURL prerender_url =
+      embedded_test_server()->GetURL("/devtools/navigation.html?prerender");
+  prerender_helper_.AddPrerender(prerender_url);
+
+  // Activate the prerendered page. This should not crash when detaching the
+  // previous session's handlers.
+  prerender_helper_.NavigatePrimaryPage(prerender_url);
+
+  SendSessionCommand("Emulation.clearDevicePostureOverride", base::DictValue(),
+                     session_id, true);
+}
+
 IN_PROC_BROWSER_TEST_F(DevToolsProtocolDeviceEmulationPrerenderTest,
                        MAYBE_DeviceSize) {
   SetupCrossSiteRedirector(embedded_test_server());
@@ -3589,6 +5253,85 @@ IN_PROC_BROWSER_TEST_F(DevToolsDownloadContentTest, DeniedDownload) {
   ASSERT_EQ(download::DownloadItem::CANCELLED, download->GetState());
 }
 
+// A stale DevTools session must not reset a newer session's download path when
+// it detaches from the same browser context.
+IN_PROC_BROWSER_TEST_F(DevToolsDownloadContentTest,
+                       OlderSessionDetachPreservesNewerAllowPath) {
+  base::ScopedAllowBlockingForTesting allow_blocking;
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath older_download_path =
+      temp_dir.GetPath().AppendASCII("older");
+  const base::FilePath newer_download_path =
+      temp_dir.GetPath().AppendASCII("newer");
+  SetupEnsureNoPendingDownloads();
+  NavigateToURLBlockUntilNavigationsComplete(shell(), GURL("about:blank"), 1);
+
+  TestDevToolsProtocolClient older_client;
+  older_client.AttachToBrowserTarget();
+  base::DictValue older_params;
+  older_params.Set("behavior", "allow");
+  older_params.Set("downloadPath", older_download_path.AsUTF8Unsafe());
+  EXPECT_TRUE(older_client.SendCommandSync("Browser.setDownloadBehavior",
+                                           std::move(older_params)));
+
+  TestDevToolsProtocolClient newer_client;
+  newer_client.AttachToBrowserTarget();
+  base::DictValue newer_params;
+  newer_params.Set("behavior", "allow");
+  newer_params.Set("downloadPath", newer_download_path.AsUTF8Unsafe());
+  EXPECT_TRUE(newer_client.SendCommandSync("Browser.setDownloadBehavior",
+                                           std::move(newer_params)));
+
+  older_client.DetachProtocolClient();
+
+  download::DownloadItem* download = StartDownloadAndReturnItem(
+      shell(), embedded_test_server()->GetURL("/download/download-test.lib"));
+  WaitForCompletion(download);
+  EXPECT_EQ(newer_download_path.AppendASCII("download-test.lib"),
+            download->GetTargetFilePath());
+  EXPECT_FALSE(
+      base::PathExists(older_download_path.AppendASCII("download-test.lib")));
+  EXPECT_TRUE(base::PathExists(download->GetTargetFilePath()));
+  EXPECT_TRUE(EnsureNoPendingDownloads());
+
+  newer_client.DetachProtocolClient();
+}
+
+// Detaching the current owner restores the default behavior instead of
+// reviving an older session's override.
+IN_PROC_BROWSER_TEST_F(DevToolsDownloadContentTest,
+                       CurrentSessionDetachRestoresDefaultBehavior) {
+  base::ScopedAllowBlockingForTesting allow_blocking;
+  SetupEnsureNoPendingDownloads();
+  NavigateToURLBlockUntilNavigationsComplete(shell(), GURL("about:blank"), 1);
+
+  TestDevToolsProtocolClient older_client;
+  older_client.AttachToBrowserTarget();
+  base::DictValue params;
+  params.Set("behavior", "deny");
+  EXPECT_TRUE(older_client.SendCommandSync("Browser.setDownloadBehavior",
+                                           params.Clone()));
+
+  TestDevToolsProtocolClient newer_client;
+  newer_client.AttachToBrowserTarget();
+  EXPECT_TRUE(newer_client.SendCommandSync("Browser.setDownloadBehavior",
+                                           std::move(params)));
+
+  newer_client.DetachProtocolClient();
+
+  download::DownloadItem* download = StartDownloadAndReturnItem(
+      shell(), embedded_test_server()->GetURL(
+                   content::SlowDownloadHttpResponse::kUnknownSizeUrl));
+  EXPECT_EQ(download::DownloadItem::IN_PROGRESS, download->GetState());
+  download->Cancel(true);
+  DownloadTestFlushObserver flush_observer(DownloadManagerForShell(shell()));
+  flush_observer.WaitForFlush();
+  EXPECT_TRUE(EnsureNoPendingDownloads());
+
+  older_client.DetachProtocolClient();
+}
+
 // Check that defaulting downloads works as expected.
 IN_PROC_BROWSER_TEST_F(DevToolsDownloadContentTest, DefaultDownload) {
   base::ScopedAllowBlockingForTesting allow_blocking;
@@ -3655,20 +5398,6 @@ IN_PROC_BROWSER_TEST_F(DevToolsDownloadContentTest,
   Attach();
   SendCommandSync("Page.setDownloadBehavior", std::move(params));
   EXPECT_FALSE(error());
-}
-
-IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest, GetAnnotatedPageContent) {
-  GURL url = GURL("data:text/html,<body>Hello, world!</body>");
-  NavigateToURLBlockUntilNavigationsComplete(shell(), url, 1);
-  Attach();
-  const base::DictValue* result_ptr = SendCommandSync(
-      "Page.getAnnotatedPageContent",
-      base::DictValue().Set("includeActionableInformation", false));
-  ASSERT_FALSE(result_ptr);
-  EXPECT_EQ(*error()->FindInt("code"),
-            static_cast<int>(crdtp::DispatchCode::SERVER_ERROR));
-  EXPECT_EQ(*error()->FindString("message"),
-            "Failed to get annotated page content");
 }
 
 // Flaky on ChromeOS https://crbug.com/860312
@@ -3782,6 +5511,271 @@ IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest, TracingWithPerfettoConfig) {
   WaitForNotification("Tracing.tracingComplete", true);
 }
 
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
+                       TracingMemoryDumpRequiresTrustedClient) {
+  NavigateToURLBlockUntilNavigationsComplete(shell(), GURL("about:blank"), 1);
+
+  SetIsTrusted(false);
+  Attach();
+
+  // Starting with a perfettoConfig containing only memory dump data sources
+  // should fail for an untrusted client because the disallowed data sources
+  // are stripped.
+  perfetto::TraceConfig memory_only_perfetto_config;
+  memory_only_perfetto_config.add_buffers()->set_size_kb(1024);
+  memory_only_perfetto_config.add_data_sources()->mutable_config()->set_name(
+      tracing::kMemoryInstrumentationDataSourceName);
+  memory_only_perfetto_config.add_data_sources()->mutable_config()->set_name(
+      tracing::kNativeHeapProfilerSourceName);
+  base::DictValue perfetto_start_params;
+  perfetto_start_params.Set(
+      "perfettoConfig",
+      base::Base64Encode(memory_only_perfetto_config.SerializeAsString()));
+  perfetto_start_params.Set("transferMode", "ReturnAsStream");
+  EXPECT_FALSE(
+      SendCommandSync("Tracing.start", std::move(perfetto_start_params)));
+  EXPECT_THAT(
+      error()->FindInt("code"),
+      testing::Optional(static_cast<int>(crdtp::DispatchCode::INVALID_PARAMS)));
+
+  base::DictValue trace_config;
+  base::ListValue categories;
+  categories.Append("disabled-by-default-memory-infra");
+  trace_config.Set("includedCategories", std::move(categories));
+  base::DictValue start_params;
+  start_params.Set("traceConfig", std::move(trace_config));
+  start_params.Set("transferMode", "ReturnAsStream");
+  EXPECT_TRUE(SendCommandSync("Tracing.start", start_params.Clone()));
+
+  ASSERT_FALSE(SendCommandSync("Tracing.requestMemoryDump"));
+  EXPECT_THAT(
+      error()->FindInt("code"),
+      testing::Optional(static_cast<int>(crdtp::DispatchCode::SERVER_ERROR)));
+  EXPECT_EQ(*error()->FindString("message"), "Not allowed");
+
+  EXPECT_TRUE(SendCommandSync("Tracing.end"));
+  WaitForNotification("Tracing.tracingComplete", true);
+
+  Detach();
+  SetIsTrusted(true);
+  Attach();
+
+  EXPECT_TRUE(SendCommandSync("Tracing.start", std::move(start_params)));
+  // Request a "background" dump rather than the default "detailed" dump,
+  // because "detailed" dumps require OSMetrics::GetProcessMemoryMaps(), which
+  // is not implemented on Fuchsia (https://crbug.com/40720107).
+  base::DictValue dump_params;
+  dump_params.Set("levelOfDetail", "background");
+  const base::DictValue* dump_result =
+      SendCommandSync("Tracing.requestMemoryDump", std::move(dump_params));
+  ASSERT_TRUE(dump_result);
+  EXPECT_THAT(dump_result->FindBool("success"), testing::Optional(true));
+  EXPECT_TRUE(SendCommandSync("Tracing.end"));
+  WaitForNotification("Tracing.tracingComplete", true);
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
+                       TracingBrowserProcessRequiresTrustedClient) {
+  content::SetupCrossSiteRedirector(embedded_test_server());
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  GURL url_a = embedded_test_server()->GetURL("a.com", "/title1.html");
+  GURL url_b =
+      embedded_test_server()->GetURL("b.com", "/title1.html?secret_tab_b");
+
+  NavigateToURLBlockUntilNavigationsComplete(shell(), url_a, 1);
+
+  auto run_trace_and_read_json = [&](bool is_trusted, const GURL& url_b,
+                                     Shell** out_shell_b) -> std::string {
+    Detach();
+    SetIsTrusted(is_trusted);
+    Attach();
+
+    base::trace_event::TraceConfig chrome_config(
+        "navigation,blink.user_timing," TRACE_DISABLED_BY_DEFAULT(
+            "devtools.timeline"),
+        "");
+    perfetto::TraceConfig perfetto_config =
+        tracing::GetDefaultPerfettoConfig(chrome_config,
+                                          /*privacy_filtering_enabled=*/false,
+                                          /*convert_to_legacy_json=*/true);
+    // Attempt to explicitly request the browser process PID in
+    // producer_name_filter to verify that untrusted sessions cannot bypass
+    // the process filter.
+    std::string browser_producer =
+        base::StrCat({tracing::kPerfettoProducerNamePrefix,
+                      base::NumberToString(static_cast<uint32_t>(
+                          base::Process::Current().Pid()))});
+    for (auto& ds : *perfetto_config.mutable_data_sources()) {
+      *ds.add_producer_name_filter() = browser_producer;
+      ds.add_producer_name_regex_filter(".*");
+    }
+
+    base::DictValue params;
+    params.Set("perfettoConfig",
+               base::Base64Encode(perfetto_config.SerializeAsString()));
+    params.Set("transferMode", "ReturnAsStream");
+
+    EXPECT_TRUE(SendCommandSync("Tracing.start", std::move(params)));
+
+    // Create a new renderer mid-session to trigger AddProcessToFilter
+    Shell* shell_b = CreateBrowser();
+    if (out_shell_b) {
+      *out_shell_b = shell_b;
+    }
+
+    NavigateToURLBlockUntilNavigationsComplete(shell(), url_a, 1);
+    NavigateToURLBlockUntilNavigationsComplete(shell_b, url_b, 1);
+    EXPECT_TRUE(content::ExecJs(shell(), "performance.mark('mark_a');"));
+    EXPECT_TRUE(content::ExecJs(shell_b, "performance.mark('mark_b');"));
+
+    EXPECT_TRUE(SendCommandSync("Tracing.end"));
+
+    base::DictValue complete_notification =
+        WaitForNotification("Tracing.tracingComplete", true);
+    const std::string* stream_handle_ptr =
+        complete_notification.FindString("stream");
+    EXPECT_TRUE(stream_handle_ptr);
+    std::string stream_handle = stream_handle_ptr ? *stream_handle_ptr : "";
+
+    std::string trace_json;
+    bool eof = false;
+    while (!eof) {
+      base::DictValue read_params;
+      read_params.Set("handle", stream_handle);
+      const base::DictValue* response =
+          SendCommandSync("IO.read", std::move(read_params));
+      EXPECT_TRUE(response);
+      if (!response) {
+        break;
+      }
+      const std::string* data = response->FindString("data");
+      EXPECT_TRUE(data);
+      if (data) {
+        if (response->FindBool("base64Encoded").value_or(false)) {
+          std::string decoded;
+          EXPECT_TRUE(base::Base64Decode(*data, &decoded));
+          trace_json += decoded;
+        } else {
+          trace_json += *data;
+        }
+      }
+      eof = response->FindBool("eof").value_or(false);
+    }
+    return trace_json;
+  };
+
+  Shell* shell_b_untrusted = nullptr;
+  std::string untrusted_trace =
+      run_trace_and_read_json(/*is_trusted=*/false, url_b, &shell_b_untrusted);
+  EXPECT_THAT(untrusted_trace, testing::HasSubstr("mark_a"));
+  EXPECT_THAT(untrusted_trace, testing::Not(testing::HasSubstr("mark_b")));
+  EXPECT_THAT(untrusted_trace,
+              testing::Not(testing::HasSubstr("secret_tab_b")));
+  EXPECT_THAT(untrusted_trace,
+              testing::Not(testing::HasSubstr("TracingStartedInBrowser")));
+  EXPECT_THAT(untrusted_trace,
+              testing::Not(testing::HasSubstr("FrameCommittedInBrowser")));
+  if (shell_b_untrusted) {
+    shell_b_untrusted->Close();
+  }
+
+  GURL url_b2 =
+      embedded_test_server()->GetURL("b.com", "/title2.html?secret_tab_b2");
+  Shell* shell_b_trusted = nullptr;
+  std::string trusted_trace =
+      run_trace_and_read_json(/*is_trusted=*/true, url_b2, &shell_b_trusted);
+  EXPECT_THAT(trusted_trace, testing::HasSubstr("mark_a"));
+  EXPECT_THAT(trusted_trace, testing::HasSubstr("secret_tab_b2"));
+  EXPECT_THAT(trusted_trace, testing::HasSubstr("TracingStartedInBrowser"));
+  EXPECT_THAT(trusted_trace, testing::HasSubstr("FrameCommittedInBrowser"));
+  if (shell_b_trusted) {
+    shell_b_trusted->Close();
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest, TracingPerfettoSiteIsolation) {
+  content::SetupCrossSiteRedirector(embedded_test_server());
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  GURL url_a = embedded_test_server()->GetURL("a.com", "/title1.html");
+  GURL url_b = embedded_test_server()->GetURL("b.com", "/title1.html");
+
+  NavigateToURLBlockUntilNavigationsComplete(shell(), url_a, 1);
+  Shell* shell_b = CreateBrowser();
+  NavigateToURLBlockUntilNavigationsComplete(shell_b, url_b, 1);
+
+  Attach();
+
+  base::trace_event::TraceConfig chrome_config("blink.user_timing", "");
+  perfetto::TraceConfig perfetto_config =
+      tracing::GetDefaultPerfettoConfig(chrome_config,
+                                        /*privacy_filtering_enabled=*/false,
+                                        /*convert_to_legacy_json=*/true);
+
+  std::optional<perfetto::DataSourceConfig> track_event_config;
+  for (auto& ds : *perfetto_config.mutable_data_sources()) {
+    if (ds.config().name() == "track_event") {
+      ds.add_producer_name_regex_filter(".*");
+      track_event_config = ds.config();
+    }
+  }
+
+  if (track_event_config) {
+    auto* ds2 = perfetto_config.add_data_sources();
+    *ds2->mutable_config() = *track_event_config;
+    ds2->add_producer_name_regex_filter(".*");
+  }
+
+  auto* ds3 = perfetto_config.add_data_sources();
+  ds3->mutable_config()->set_name("org.chromium.sampler_profiler");
+
+  std::string perfetto_config_encoded =
+      base::Base64Encode(perfetto_config.SerializeAsString());
+
+  base::DictValue params;
+  params.Set("perfettoConfig", perfetto_config_encoded);
+  params.Set("transferMode", "ReturnAsStream");
+
+  EXPECT_TRUE(SendCommandSync("Tracing.start", std::move(params)));
+
+  EXPECT_TRUE(content::ExecJs(shell(), "performance.mark('mark_a');"));
+  EXPECT_TRUE(content::ExecJs(shell_b, "performance.mark('mark_b');"));
+
+  EXPECT_TRUE(SendCommandSync("Tracing.end"));
+
+  base::DictValue complete_notification =
+      WaitForNotification("Tracing.tracingComplete", true);
+  const std::string* stream_handle_ptr =
+      complete_notification.FindString("stream");
+  ASSERT_TRUE(stream_handle_ptr);
+  std::string stream_handle = *stream_handle_ptr;
+
+  std::string trace_json;
+  bool eof = false;
+  while (!eof) {
+    base::DictValue read_params;
+    read_params.Set("handle", stream_handle);
+    const base::DictValue* response =
+        SendCommandSync("IO.read", std::move(read_params));
+    ASSERT_TRUE(response);
+    const std::string* data = response->FindString("data");
+    ASSERT_TRUE(data);
+    std::optional<bool> base64_encoded = response->FindBool("base64Encoded");
+    if (base64_encoded.value_or(false)) {
+      std::string decoded;
+      ASSERT_TRUE(base::Base64Decode(*data, &decoded));
+      trace_json += decoded;
+    } else {
+      trace_json += *data;
+    }
+    eof = response->FindBool("eof").value_or(false);
+  }
+
+  EXPECT_THAT(trace_json, testing::HasSubstr("mark_a"));
+  EXPECT_THAT(trace_json, testing::Not(testing::HasSubstr("mark_b")));
+}
+
 IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest, NavigateToAboutBlankLoaderId) {
   NavigateToURLBlockUntilNavigationsComplete(shell(), GURL("about:blank"), 1);
   Attach();
@@ -3820,6 +5814,45 @@ class SystemTracingDevToolsProtocolTest : public DevToolsProtocolTest {
 IN_PROC_BROWSER_TEST_F(SystemTracingDevToolsProtocolTest,
                        StartSystemTracingFailsWhenSystemConsumerDisabled) {
   EXPECT_FALSE(StartSystemTrace());
+}
+
+IN_PROC_BROWSER_TEST_F(SystemTracingDevToolsProtocolTest,
+                       StartSystemTracingRequiresTrustedClient) {
+  SetIsTrusted(false);
+  EXPECT_FALSE(StartSystemTrace());
+  EXPECT_THAT(
+      error()->FindInt("code"),
+      testing::Optional(static_cast<int>(crdtp::DispatchCode::SERVER_ERROR)));
+  EXPECT_EQ(*error()->FindString("message"),
+            "System backend is not allowed for the current client");
+}
+
+IN_PROC_BROWSER_TEST_F(
+    DevToolsProtocolTest,
+    TracingUntrustedClientCannotProvideNonAllowlistedDataSource) {
+  perfetto::TraceConfig perfetto_config;
+  perfetto_config.add_buffers()->set_size_kb(1024);
+  perfetto_config.add_data_sources()->mutable_config()->set_name(
+      "linux.ftrace");
+  std::string perfetto_config_encoded =
+      base::Base64Encode(perfetto_config.SerializeAsString());
+
+  base::DictValue params;
+  params.Set("perfettoConfig", perfetto_config_encoded);
+  params.Set("transferMode", "ReturnAsStream");
+  params.Set("tracingBackend", "auto");
+
+  SetIsTrusted(false);
+  NavigateToURLBlockUntilNavigationsComplete(shell(), GURL("about:blank"), 1);
+  Attach();
+
+  EXPECT_FALSE(SendCommandSync("Tracing.start", std::move(params)));
+  EXPECT_THAT(
+      error()->FindInt("code"),
+      testing::Optional(static_cast<int>(crdtp::DispatchCode::INVALID_PARAMS)));
+  EXPECT_EQ(*error()->FindString("message"),
+            "Supplied perfettoConfig doesn't have any allowed data sources "
+            "specified");
 }
 
 #if BUILDFLAG(IS_POSIX)
@@ -4367,6 +6400,87 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_TRUE(result.Find("mismatchedHeaders"));
 }
 
+class PrerenderUntilScriptUpgradeDevToolsProtocolTest
+    : public PrerenderDevToolsProtocolTest {
+ public:
+  PrerenderUntilScriptUpgradeDevToolsProtocolTest() {
+    feature_list_.InitWithFeatures({blink::features::kPrerenderUntilScript,
+                                    features::kPrerenderUntilScriptUpgrade},
+                                   {});
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(
+    PrerenderUntilScriptUpgradeDevToolsProtocolTest,
+    PrerenderStatusUpdatedReportsAndReplaysPrerenderUntilScriptUpgrade) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL initial_url = GetUrl("/empty.html");
+  const GURL prerendering_url = GetUrl("/empty.html?prerender");
+  ASSERT_TRUE(NavigateToURL(shell(), initial_url));
+
+  // Start a prerender-until-script attempt and remember its host so the test
+  // can verify that the upgrade retains it.
+  AddPrerenderUntilScriptAsync(prerendering_url);
+  ASSERT_TRUE(
+      base::test::RunUntil([&]() { return HasHostForUrl(prerendering_url); }));
+  const PrerenderHostId host_id = test::PrerenderTestHelper::GetHostForUrl(
+      *web_contents(), prerendering_url);
+  ASSERT_TRUE(host_id);
+
+  Attach();
+  SendCommandSync("Preload.enable");
+
+  // Adding a regular prerender candidate upgrades the existing attempt while
+  // preserving its original prerender-until-script identity.
+  AddPrerenderAsync(prerendering_url);
+  base::DictValue result;
+  while (true) {
+    result = WaitForNotification("Preload.prerenderStatusUpdated", true);
+    const std::string* action = result.FindStringByDottedPath("key.action");
+    const std::string* effective_action = result.FindString("effectiveAction");
+    if (action && effective_action && *action == "PrerenderUntilScript" &&
+        *effective_action == "Prerender") {
+      break;
+    }
+  }
+
+  // Wait until the browser processes removal of the original candidate, then
+  // verify that only the regular prerender candidate remains.
+  {
+    SpeculationCandidatesUpdateWaiter candidates_update_waiter(
+        web_contents()->GetPrimaryMainFrame());
+    ASSERT_TRUE(ExecJs(web_contents(),
+                       "document.querySelector('script[type="
+                       "\"speculationrules\"]').remove()"));
+    const auto& candidates = candidates_update_waiter.Wait();
+    ASSERT_EQ(candidates.size(), 1u);
+    EXPECT_EQ(candidates[0]->url, prerendering_url);
+    EXPECT_EQ(candidates[0]->action,
+              blink::mojom::SpeculationAction::kPrerender);
+  }
+
+  // The matching candidate group should retain the upgraded runtime host.
+  EXPECT_EQ(test::PrerenderTestHelper::GetHostForUrl(*web_contents(),
+                                                     prerendering_url),
+            host_id);
+
+  // A fresh DevTools client must receive the upgraded attempt from storage,
+  // rather than from notifications queued for the original client.
+  Detach();
+  TestDevToolsProtocolClient late_client;
+  late_client.AttachToWebContents(web_contents());
+  late_client.SendCommandSync("Preload.enable");
+  result =
+      late_client.WaitForNotification("Preload.prerenderStatusUpdated", true);
+  EXPECT_THAT(result.FindStringByDottedPath("key.action"),
+              Pointee(Eq("PrerenderUntilScript")));
+  EXPECT_THAT(result.FindString("effectiveAction"), Pointee(Eq("Prerender")));
+  late_client.DetachProtocolClient();
+}
+
 IN_PROC_BROWSER_TEST_F(PrerenderDevToolsProtocolTest,
                        RenderFrameDevToolsAgentHostCacheEvictionCrash) {
   ASSERT_TRUE(embedded_test_server()->Start());
@@ -4405,6 +6519,73 @@ IN_PROC_BROWSER_TEST_F(PrerenderDevToolsProtocolTest,
   EXPECT_THAT(old_host->GetTitle(), testing::Eq(""));
 }
 
+IN_PROC_BROWSER_TEST_F(PrerenderDevToolsProtocolTest,
+                       RenderFrameDevToolsAgentHostPrerenderSwapSubframeCrash) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL kInitialUrl = GetUrl("/empty.html");
+  const GURL kPrerenderingUrl = GetUrl("/empty.html?prerender");
+  WebContentsImpl* web_contents_impl =
+      static_cast<WebContentsImpl*>(web_contents());
+
+  ASSERT_TRUE(NavigateToURL(shell(), kInitialUrl));
+
+  // Attaching a session via a "tab" target is required to opt-in into
+  // FTN swapping mode during prerender activation.
+  AttachToTabTarget(web_contents_impl);
+  base::DictValue command_params;
+  command_params.Set("autoAttach", true);
+  command_params.Set("waitForDebuggerOnStart", false);
+  command_params.Set("flatten", true);
+  SendCommandSync("Target.setAutoAttach", std::move(command_params));
+
+  // Wait for the tab target to auto-attach to the page target.
+  std::string page_session_id;
+  while (true) {
+    base::DictValue notification =
+        WaitForNotification("Target.attachedToTarget", true);
+    if (*notification.FindStringByDottedPath("targetInfo.type") == "page") {
+      page_session_id = *notification.FindString("sessionId");
+      break;
+    }
+  }
+  ASSERT_FALSE(page_session_id.empty());
+
+  // Enable auto-attach recursively on the page target to attach to child frame
+  // OOPIFs.
+  base::DictValue subframe_auto_attach_params;
+  subframe_auto_attach_params.Set("autoAttach", true);
+  subframe_auto_attach_params.Set("waitForDebuggerOnStart", false);
+  subframe_auto_attach_params.Set("flatten", true);
+  SendSessionCommand("Target.setAutoAttach",
+                     std::move(subframe_auto_attach_params), page_session_id,
+                     true);
+
+  // Call setDiscoverTargets on the page target session. This registers it as
+  // a DevToolsAgentHostObserver, so that when the subframe attaches or detaches
+  // it triggers target info building (GetParentId()), reproducing the crash.
+  base::DictValue discover_opts;
+  discover_opts.Set("discover", true);
+  SendSessionCommand("Target.setDiscoverTargets", std::move(discover_opts),
+                     page_session_id, true);
+
+  // Create a cross-site iframe to ensure a subframe DevToolsAgentHost
+  // target is created and auto-attached.
+  GURL iframe_url = embedded_test_server()->GetURL("b.test", "/empty.html");
+  EXPECT_TRUE(content::ExecJs(
+      web_contents_impl->GetPrimaryMainFrame(),
+      JsReplace("const iframe = document.createElement('iframe');"
+                "iframe.src = $1;"
+                "document.body.appendChild(iframe);",
+                iframe_url)));
+  EXPECT_TRUE(content::WaitForLoadStop(web_contents_impl));
+
+  // Activating a prerender should cause FTN swapping on the RFH,
+  // which detaches the old page, auto-detaching the subframe inside it,
+  // and trigger the bug/crash if parent recreation is attempted.
+  AddPrerender(kPrerenderingUrl);
+  NavigatePrimaryPage(kPrerenderingUrl);
+}
+
 IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest, ResponseAfterReload) {
   ASSERT_TRUE(embedded_test_server()->Start());
   GURL url = embedded_test_server()->GetURL("a.test", "/title1.html");
@@ -4436,101 +6617,7 @@ IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest, ResponseAfterReload) {
   SendCommandSync("Network.enable");
 }
 
-class SharedStorageDevToolsProtocolTest : public DevToolsProtocolTest {
- public:
-  SharedStorageDevToolsProtocolTest() {
-    feature_list_
-        .InitWithFeaturesAndParameters(/*enabled_features=*/
-                                       {{network::features::kSharedStorageAPI,
-                                         {{"SharedStorageBitBudget",
-                                           base::NumberToString(
-                                               kBudgetAllowed)}}},
-                                        {features::
-                                             kPrivacySandboxAdsAPIsOverride,
-                                         {}}},
-                                       /*disabled_features=*/{});
-  }
 
-  void MakeBudgetWithdrawal(const GURL& url, double bits) {
-    auto* manager = shell()
-                        ->web_contents()
-                        ->GetBrowserContext()
-                        ->GetDefaultStoragePartition()
-                        ->GetSharedStorageManager();
-    ASSERT_TRUE(manager);
-    base::test::TestFuture<storage::SharedStorageManager::OperationResult>
-        future;
-    manager->MakeBudgetWithdrawal(net::SchemefulSite(url), bits,
-                                  future.GetCallback());
-    EXPECT_EQ(storage::SharedStorageManager::OperationResult::kSuccess,
-              future.Get());
-  }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_F(SharedStorageDevToolsProtocolTest,
-                       ResetSharedStorageBudget) {
-  ASSERT_TRUE(embedded_test_server()->Start());
-  GURL url = embedded_test_server()->GetURL("a.test", "/title1.html");
-  NavigateToURLBlockUntilNavigationsComplete(shell(), url, 1);
-  Attach();
-
-  base::DictValue command_params;
-  command_params.Set("enable", true);
-  SendCommandSync("Storage.setSharedStorageTracking",
-                  std::move(command_params));
-  ASSERT_FALSE(error());
-
-  // Set an entry in order to initialize shared storage database for
-  // `origin_str`.
-  command_params = base::DictValue();
-  std::string origin_str = url.GetWithEmptyPath().spec();
-  command_params.Set("ownerOrigin", origin_str);
-  command_params.Set("key", "key1");
-  command_params.Set("value", "value1");
-  SendCommandSync("Storage.setSharedStorageEntry", std::move(command_params));
-  ASSERT_FALSE(error());
-
-  // "remainingBudget" should currently be at its max, `kBudgetAllowed`.
-  command_params = base::DictValue();
-  command_params.Set("ownerOrigin", origin_str);
-  SendCommandSync("Storage.getSharedStorageMetadata",
-                  std::move(command_params));
-  ASSERT_TRUE(result());
-  EXPECT_THAT(result()->FindDoubleByDottedPath("metadata.remainingBudget"),
-              testing::Optional(kBudgetAllowed));
-
-  // Make some withdrawals.
-  MakeBudgetWithdrawal(url, 1.0);
-  MakeBudgetWithdrawal(url, 2.5);
-
-  // "remainingBudget" should have decreased the appropriate amount.
-  command_params = base::DictValue();
-  command_params.Set("ownerOrigin", origin_str);
-  SendCommandSync("Storage.getSharedStorageMetadata",
-                  std::move(command_params));
-  ASSERT_TRUE(result());
-  EXPECT_THAT(result()->FindDoubleByDottedPath("metadata.remainingBudget"),
-              testing::Optional(kBudgetAllowed - 1.0 - 2.5));
-
-  // Reset the budget.
-  command_params = base::DictValue();
-  command_params.Set("ownerOrigin", origin_str);
-  SendCommandSync("Storage.resetSharedStorageBudget",
-                  std::move(command_params));
-  ASSERT_FALSE(error());
-
-  // "remainingBudget" should be back at its max, `kBudgetAllowed`.
-  command_params = base::DictValue();
-  command_params.Set("ownerOrigin", origin_str);
-  SendCommandSync("Storage.getSharedStorageMetadata",
-                  std::move(command_params));
-  ASSERT_TRUE(result());
-  EXPECT_THAT(result()->FindDoubleByDottedPath("metadata.remainingBudget"),
-              testing::Optional(kBudgetAllowed));
-}
 
 IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest, TestRawHeadersWithRedirects) {
   net::EmbeddedTestServer& https_test_server = embedded_https_test_server();
@@ -4777,6 +6864,502 @@ IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest, CompressedRequestBodyRetrieval) {
 
   // Verify the decompressed content matches the original JSON payload.
   EXPECT_EQ(decompressed, R"({"test":"data"})");
+}
+
+class PrefetchActivationBeaconDevToolsProtocolTest
+    : public DevToolsProtocolTest {
+ public:
+  PrefetchActivationBeaconDevToolsProtocolTest() {
+    feature_list_.InitAndEnableFeature(features::kPrefetchActivationBeacon);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(PrefetchActivationBeaconDevToolsProtocolTest,
+                       ActivationBeaconNetworkPanel) {
+  base::RunLoop beacon_run_loop;
+  bool beacon_seen = false;
+
+  embedded_test_server()->RegisterRequestHandler(base::BindLambdaForTesting(
+      [&](const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        if (request.relative_url == "/prefetch.html") {
+          auto response =
+              std::make_unique<net::test_server::BasicHttpResponse>();
+          response->set_code(net::HTTP_OK);
+          response->set_content_type("text/html");
+          response->AddCustomHeader("on-prefetch-activation", "/beacon");
+          response->set_content("<html><body>Prefetched Page</body></html>");
+          return response;
+        }
+        if (request.relative_url == "/beacon") {
+          auto response =
+              std::make_unique<net::test_server::BasicHttpResponse>();
+          response->set_code(net::HTTP_MOVED_PERMANENTLY);
+          response->AddCustomHeader("Location", "/beacon-redirected");
+          return response;
+        }
+        if (request.relative_url == "/beacon-redirected") {
+          beacon_seen = true;
+          beacon_run_loop.Quit();
+          auto response =
+              std::make_unique<net::test_server::BasicHttpResponse>();
+          response->set_code(net::HTTP_OK);
+          return response;
+        }
+        return nullptr;
+      }));
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  GURL initial_url = embedded_test_server()->GetURL("/title1.html");
+  NavigateToURLBlockUntilNavigationsComplete(shell(), initial_url, 1);
+
+  Attach();
+  SendCommandSync("Network.enable");
+
+  GURL prefetch_url = embedded_test_server()->GetURL("/prefetch.html");
+  std::string speculation_rule_script = base::StringPrintf(
+      "const script = document.createElement('script');"
+      "script.type = 'speculationrules';"
+      "script.textContent = JSON.stringify({"
+      "  prefetch: [{"
+      "    source: 'list',"
+      "    urls: ['%s']"
+      "  }]"
+      "});"
+      "document.head.appendChild(script);",
+      prefetch_url.spec().c_str());
+
+  EXPECT_TRUE(ExecJs(shell()->web_contents()->GetPrimaryMainFrame(),
+                     speculation_rule_script));
+
+  {
+    bool prefetch_request_seen = false;
+    std::string prefetch_request_id;
+    while (!prefetch_request_seen) {
+      base::DictValue notification =
+          WaitForNotification("Network.requestWillBeSent", true);
+      const std::string* url =
+          notification.FindStringByDottedPath("request.url");
+      if (url && *url == prefetch_url.spec()) {
+        const std::string* type = notification.FindString("type");
+        EXPECT_EQ(*type, "Prefetch");
+        const std::string* req_id = notification.FindString("requestId");
+        ASSERT_TRUE(req_id);
+        prefetch_request_id = *req_id;
+        prefetch_request_seen = true;
+      }
+    }
+
+    bool prefetch_loading_finished = false;
+    while (!prefetch_loading_finished) {
+      base::DictValue notification =
+          WaitForNotification("Network.loadingFinished", true);
+      const std::string* req_id = notification.FindString("requestId");
+      if (req_id && *req_id == prefetch_request_id) {
+        prefetch_loading_finished = true;
+      }
+    }
+  }
+
+  EXPECT_TRUE(ExecJs(shell()->web_contents()->GetPrimaryMainFrame(),
+                     base::StringPrintf("location.href = '%s';",
+                                        prefetch_url.spec().c_str())));
+
+  {
+    bool beacon_request_seen = false;
+    std::string beacon_request_id;
+    while (!beacon_request_seen) {
+      base::DictValue notification =
+          WaitForNotification("Network.requestWillBeSent", true);
+      const std::string* url =
+          notification.FindStringByDottedPath("request.url");
+      GURL expected_beacon_url = embedded_test_server()->GetURL("/beacon");
+      if (url && *url == expected_beacon_url.spec()) {
+        const std::string* type = notification.FindString("type");
+        EXPECT_EQ(*type, "Ping");
+        EXPECT_EQ(notification.FindDict("redirectResponse"), nullptr);
+        const std::string* req_id = notification.FindString("requestId");
+        ASSERT_TRUE(req_id);
+        beacon_request_id = *req_id;
+        beacon_request_seen = true;
+      }
+    }
+
+    bool redirected_beacon_request_seen = false;
+    while (!redirected_beacon_request_seen) {
+      base::DictValue notification =
+          WaitForNotification("Network.requestWillBeSent", true);
+      const std::string* url =
+          notification.FindStringByDottedPath("request.url");
+      GURL expected_redirected_url =
+          embedded_test_server()->GetURL("/beacon-redirected");
+      if (url && *url == expected_redirected_url.spec()) {
+        const std::string* type = notification.FindString("type");
+        EXPECT_EQ(*type, "Ping");
+        EXPECT_EQ(notification.FindIntByDottedPath("redirectResponse.status"),
+                  301);
+        const std::string* req_id = notification.FindString("requestId");
+        ASSERT_TRUE(req_id);
+        EXPECT_EQ(*req_id, beacon_request_id);
+        redirected_beacon_request_seen = true;
+      }
+    }
+
+    bool response_received_seen = false;
+    while (!response_received_seen) {
+      base::DictValue notification =
+          WaitForNotification("Network.responseReceived", true);
+      const std::string* req_id = notification.FindString("requestId");
+      if (req_id && *req_id == beacon_request_id) {
+        const std::string* type = notification.FindString("type");
+        EXPECT_EQ(*type, "Ping");
+        response_received_seen = true;
+      }
+    }
+
+    bool loading_finished_seen = false;
+    while (!loading_finished_seen) {
+      base::DictValue notification =
+          WaitForNotification("Network.loadingFinished", true);
+      const std::string* req_id = notification.FindString("requestId");
+      if (req_id && *req_id == beacon_request_id) {
+        loading_finished_seen = true;
+      }
+    }
+  }
+
+  beacon_run_loop.Run();
+  EXPECT_TRUE(beacon_seen);
+}
+
+// Regression test for crbug.com/466134219. This test
+// For Browser targets or detached workers, storage_partition_ is null.
+// Ensures that storage commands safely return an error instead of crashing.
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
+                       StorageBucketTrackingWithoutPartition) {
+  AttachToBrowserTarget();
+
+  base::DictValue params;
+  params.Set("storageKey", "storageKey");
+  params.Set("enable", true);
+  const base::DictValue* result =
+      SendCommandSync("Storage.setStorageBucketTracking", std::move(params));
+
+  EXPECT_FALSE(result);
+  EXPECT_TRUE(error());
+  const std::string* error_message = error()->FindString("message");
+  ASSERT_TRUE(error_message);
+  EXPECT_EQ("Internal error", *error_message);
+}
+
+// Regression test for crbug.com/521620916: detaching the browser client when
+// hidden targets with crashed renderers are attached should not cause
+// reentrancy UAF when sessions are cleared.
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest, DetachWithCrashedHiddenTargets) {
+  content::ScopedAllowRendererCrashes scoped_allow_renderer_crashes;
+  set_agent_host_can_close();
+  AttachToBrowserTarget();
+
+  base::DictValue create_page_params;
+  create_page_params.Set("url", "about:blank");
+  const base::DictValue* result =
+      SendCommandSync("Target.createTarget", std::move(create_page_params));
+  ASSERT_TRUE(result);
+  const std::string* page_target_id_ptr = result->FindString("targetId");
+  ASSERT_TRUE(page_target_id_ptr);
+  std::string page_target_id = *page_target_id_ptr;
+
+  scoped_refptr<DevToolsAgentHost> page_agent_host =
+      DevToolsAgentHost::GetForId(page_target_id);
+  ASSERT_TRUE(page_agent_host);
+  EXPECT_TRUE(WaitForLoadStop(page_agent_host->GetWebContents()));
+
+  base::DictValue attach_params;
+  attach_params.Set("targetId", page_target_id);
+  attach_params.Set("flatten", true);
+  result = SendCommandSync("Target.attachToTarget", std::move(attach_params));
+  ASSERT_TRUE(result);
+  const std::string* page_session_id_ptr = result->FindString("sessionId");
+  ASSERT_TRUE(page_session_id_ptr);
+  std::string page_session_id = *page_session_id_ptr;
+
+  // Use 12 targets to ensure sufficient depth and branching in libc++'s
+  // std::map Red-Black tree so that reentrant erase() calls during clearance
+  // reliably collide with post-order traversal regardless of key ordering.
+  constexpr size_t kHiddenTargetCount = 12;
+  std::vector<std::string> hidden_target_ids;
+  for (size_t i = 0; i < kHiddenTargetCount; ++i) {
+    base::DictValue params;
+    params.Set("url", "about:blank");
+    params.Set("hidden", true);
+    const base::DictValue* create_result = SendSessionCommand(
+        "Target.createTarget", std::move(params), page_session_id, true);
+    ASSERT_TRUE(create_result);
+    const std::string* target_id = create_result->FindString("targetId");
+    ASSERT_TRUE(target_id);
+    hidden_target_ids.push_back(*target_id);
+  }
+
+  for (const std::string& target_id : hidden_target_ids) {
+    scoped_refptr<DevToolsAgentHost> agent_host =
+        DevToolsAgentHost::GetForId(target_id);
+    ASSERT_TRUE(agent_host);
+    WebContents* web_contents = agent_host->GetWebContents();
+    ASSERT_TRUE(web_contents);
+    EXPECT_TRUE(WaitForLoadStop(web_contents));
+  }
+
+  for (const std::string& target_id : hidden_target_ids) {
+    base::DictValue params;
+    params.Set("targetId", target_id);
+    params.Set("flatten", true);
+    SendCommandSync("Target.attachToTarget", std::move(params));
+  }
+
+  // Terminate each hidden target's renderer so that closing the page on
+  // detach takes the synchronous path. The browser session is then detached
+  // during fixture tear down, which closes the hidden targets while the
+  // owning child session is being released.
+  std::set<RenderProcessHost*> rphs;
+  for (const std::string& target_id : hidden_target_ids) {
+    scoped_refptr<DevToolsAgentHost> agent_host =
+        DevToolsAgentHost::GetForId(target_id);
+    ASSERT_TRUE(agent_host);
+    WebContents* web_contents = agent_host->GetWebContents();
+    ASSERT_TRUE(web_contents);
+    RenderProcessHost* rph = web_contents->GetPrimaryMainFrame()->GetProcess();
+    if (rph) {
+      rphs.insert(rph);
+    }
+  }
+
+  for (RenderProcessHost* rph : rphs) {
+    if (rph && rph->IsInitializedAndNotDead()) {
+      RenderProcessHostWatcher watcher(
+          rph, RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
+      rph->Shutdown(RESULT_CODE_KILLED);
+      watcher.Wait();
+    }
+  }
+
+  for (const std::string& target_id : hidden_target_ids) {
+    scoped_refptr<DevToolsAgentHost> agent_host =
+        DevToolsAgentHost::GetForId(target_id);
+    ASSERT_TRUE(agent_host);
+    WebContents* web_contents = agent_host->GetWebContents();
+    ASSERT_TRUE(web_contents);
+    ASSERT_FALSE(web_contents->GetPrimaryMainFrame()->IsRenderFrameLive());
+  }
+
+  // Detaching the browser client closes the page session and hidden targets
+  // synchronously; should not crash or trigger reentrancy UAF.
+  Detach();
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest, PageGetSubApps) {
+  NavigateToURLBlockUntilNavigationsComplete(shell(), GURL("about:blank"), 1);
+  Attach();
+
+  const base::DictValue* sub_apps_result =
+      SendCommandSync("Page.getSubApps", base::DictValue{});
+  ASSERT_TRUE(sub_apps_result);
+  const base::ListValue* sub_apps = sub_apps_result->FindList("subApps");
+  ASSERT_TRUE(sub_apps);
+  EXPECT_TRUE(sub_apps->empty());
+
+  const base::DictValue* siblings_result =
+      SendCommandSync("Page.getSiblingSubApps", base::DictValue{});
+  ASSERT_TRUE(siblings_result);
+  const base::ListValue* sibling_apps = siblings_result->FindList("subApps");
+  ASSERT_TRUE(sibling_apps);
+  EXPECT_TRUE(sibling_apps->empty());
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
+                       SetDeviceMetricsOverrideWithoutView) {
+  ASSERT_FALSE(shell()->web_contents()->GetPrimaryMainFrame()->GetView());
+  Attach();
+  base::DictValue params;
+  params.Set("width", 400);
+  params.Set("height", 300);
+  params.Set("deviceScaleFactor", 1);
+  params.Set("mobile", false);
+  // Next two commands should not crash without a RenderWidgetHostView.
+  SendCommandAsync("Emulation.setDeviceMetricsOverride", std::move(params));
+  SendCommandAsync("Emulation.clearDeviceMetricsOverride");
+  SendCommandSync("Target.getTargets");
+}
+
+// A WebContents that has never been navigated has no RenderFrame.
+// Inspector.enable must not report that as a crash: the first navigation is
+// going to create the RenderFrame.
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
+                       InspectorEnableBeforeFirstNavigation) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  // The initial shell has never been navigated.
+  ASSERT_FALSE(
+      shell()->web_contents()->GetPrimaryMainFrame()->IsRenderFrameLive());
+  ASSERT_TRUE(
+      shell()->web_contents()->GetController().IsInitialBlankNavigation());
+
+  Attach();
+  SendCommandSync("Inspector.enable");
+  EXPECT_FALSE(HasExistingNotification("Inspector.targetCrashed"));
+
+  ASSERT_TRUE(
+      NavigateToURL(shell(), embedded_test_server()->GetURL("/title1.html")));
+  EXPECT_FALSE(HasExistingNotification("Inspector.targetCrashed"));
+  base::DictValue params;
+  params.Set("expression", "1 + 1");
+  const base::DictValue* result =
+      SendCommandSync("Runtime.evaluate", std::move(params));
+  ASSERT_TRUE(result);
+  EXPECT_EQ(2, result->FindIntByDottedPath("result.value"));
+}
+
+// A "discarded" WebContents will not have a RenderFrame until it is reloaded,
+// so Inspector.enable reports Inspector.targetCrashed.
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
+                       InspectorEnableAfterDiscardByReplacement) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  ASSERT_TRUE(
+      NavigateToURL(shell(), embedded_test_server()->GetURL("/title1.html")));
+
+  Shell* new_shell =
+      Shell::CreateNewWindow(shell()->web_contents()->GetBrowserContext(),
+                             GURL(), nullptr, gfx::Size());
+  WebContents* new_contents = new_shell->web_contents();
+  new_contents->GetController().CopyStateFrom(
+      &shell()->web_contents()->GetController(), /*needs_reload=*/false);
+  ASSERT_FALSE(new_contents->GetPrimaryMainFrame()->IsRenderFrameLive());
+  ASSERT_FALSE(new_contents->GetController().IsInitialBlankNavigation());
+
+  AttachToWebContents(new_contents);
+  SendCommandSync("Inspector.enable");
+  EXPECT_TRUE(HasExistingNotification("Inspector.targetCrashed"));
+}
+
+// Inspector.enable on a tab whose renderer has crashed before the client
+// attached reports Inspector.targetCrashed.
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest, InspectorEnableAfterCrash) {
+  set_agent_host_can_close();
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL url = embedded_test_server()->GetURL("/title1.html");
+  ASSERT_TRUE(NavigateToURL(shell(), url));
+
+  {
+    ScopedAllowRendererCrashes scoped_allow_renderer_crashes(shell());
+    RenderProcessHostWatcher watcher(
+        shell()->web_contents()->GetPrimaryMainFrame()->GetProcess(),
+        RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
+    shell()->LoadURL(GURL(blink::kChromeUICrashURL));
+    watcher.Wait();
+  }
+  ASSERT_FALSE(
+      shell()->web_contents()->GetPrimaryMainFrame()->IsRenderFrameLive());
+
+  Attach();
+  SendCommandSync("Inspector.enable");
+  EXPECT_TRUE(HasExistingNotification("Inspector.targetCrashed"));
+}
+
+// The renderer crashes while a cross-site navigation is in progress.
+// Inspector.enable reports Inspector.targetCrashed, and once the navigation
+// commits in a new RenderFrame, Inspector.targetReloadedAfterCrash follows.
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
+                       InspectorEnableAfterCrashDuringNavigation) {
+  set_agent_host_can_close();
+  ASSERT_TRUE(embedded_test_server()->Start());
+  ASSERT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL("a.com", "/title1.html")));
+
+  const GURL url = embedded_test_server()->GetURL("b.com", "/title2.html");
+  TestNavigationManager manager(shell()->web_contents(), url);
+  shell()->LoadURL(url);
+  ASSERT_TRUE(manager.WaitForRequestStart());
+
+  {
+    ScopedAllowRendererCrashes scoped_allow_renderer_crashes(shell());
+    RenderProcessHost* process =
+        shell()->web_contents()->GetPrimaryMainFrame()->GetProcess();
+    RenderProcessHostWatcher watcher(
+        process, RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
+    process->Shutdown(RESULT_CODE_KILLED);
+    watcher.Wait();
+  }
+  ASSERT_FALSE(
+      shell()->web_contents()->GetPrimaryMainFrame()->IsRenderFrameLive());
+
+  Attach();
+  SendCommandSync("Inspector.enable");
+  EXPECT_TRUE(HasExistingNotification("Inspector.targetCrashed"));
+  EXPECT_FALSE(HasExistingNotification("Inspector.targetReloadedAfterCrash"));
+
+  ASSERT_TRUE(manager.WaitForNavigationFinished());
+  WaitForNotification("Inspector.targetReloadedAfterCrash", true);
+  base::DictValue params;
+  params.Set("expression", "1 + 1");
+  const base::DictValue* result =
+      SendCommandSync("Runtime.evaluate", std::move(params));
+  ASSERT_TRUE(result);
+  EXPECT_EQ(2, result->FindIntByDottedPath("result.value"));
+}
+
+namespace {
+
+class MockActivationDelegate : public WebContentsDelegate {
+ public:
+  MOCK_METHOD(void, ActivateContents, (WebContents*), (override));
+};
+
+}  // namespace
+
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
+                       BringToFrontInnerWebContentsActivatesOutermost) {
+  testing::StrictMock<MockActivationDelegate> outer_delegate;
+  testing::StrictMock<MockActivationDelegate> inner_delegate;
+  std::unique_ptr<WebContents> outer_contents = WebContents::Create(
+      WebContents::CreateParams(shell()->web_contents()->GetBrowserContext()));
+  ASSERT_TRUE(NavigateToURL(outer_contents.get(),
+                            GURL("data:text/html,<iframe></iframe>")));
+  RenderFrameHost* child_frame =
+      ChildFrameAt(outer_contents->GetPrimaryMainFrame(), 0);
+  ASSERT_TRUE(child_frame);
+
+  std::unique_ptr<WebContents> inner_contents = WebContents::Create(
+      WebContents::CreateParams(shell()->web_contents()->GetBrowserContext()));
+  WebContents* inner = inner_contents.get();
+  outer_contents->AttachInnerWebContents(std::move(inner_contents), child_frame,
+                                         /*is_full_page=*/false);
+  outer_contents->SetDelegate(&outer_delegate);
+  inner->SetDelegate(&inner_delegate);
+  AttachToWebContents(inner);
+
+  EXPECT_CALL(outer_delegate, ActivateContents(outer_contents.get()));
+  EXPECT_CALL(inner_delegate, ActivateContents(testing::_)).Times(0);
+  EXPECT_TRUE(SendCommandSync("Page.bringToFront"));
+
+  Detach();
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
+                       BringToFrontHandlesSynchronousWebContentsDestruction) {
+  set_agent_host_can_close();
+  testing::StrictMock<MockActivationDelegate> delegate;
+  std::unique_ptr<WebContents> contents = WebContents::Create(
+      WebContents::CreateParams(shell()->web_contents()->GetBrowserContext()));
+  contents->SetDelegate(&delegate);
+  AttachToWebContents(contents.get());
+
+  EXPECT_CALL(delegate, ActivateContents(contents.get()))
+      .WillOnce([&](WebContents*) { contents.reset(); });
+  SendCommandAsync("Page.bringToFront");
+  EXPECT_FALSE(contents);
+  EXPECT_EQ(nullptr, agent_host_->GetWebContents());
 }
 
 }  // namespace content

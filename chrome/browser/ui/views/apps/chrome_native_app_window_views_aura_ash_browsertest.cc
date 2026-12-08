@@ -15,18 +15,20 @@
 #include "build/build_config.h"
 #include "chrome/browser/apps/platform_apps/app_browsertest_util.h"
 #include "chrome/browser/apps/platform_apps/app_window_interactive_uitest_base.h"
-#include "chrome/browser/ash/login/test/local_state_mixin.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/apps/chrome_app_window_client.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/test/base/interactive_test_utils.h"
 #include "chromeos/ash/components/login/login_state/scoped_test_public_session_login_state.h"
 #include "chromeos/constants/chromeos_features.h"
 #include "chromeos/ui/base/window_properties.h"
 #include "chromeos/ui/frame/immersive/immersive_fullscreen_controller.h"
-#include "components/user_manager/user_manager.h"
+#include "components/user_manager/test_helper.h"
 #include "content/public/test/browser_test.h"
 #include "extensions/browser/app_window/app_window.h"
+#include "extensions/browser/app_window/app_window_client.h"
 #include "extensions/test/extension_test_message_listener.h"
+#include "ui/aura/client/aura_constants.h"
 #include "ui/aura/window.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
 #include "ui/base/ui_base_types.h"
@@ -63,6 +65,34 @@ class ViewBoundsChangeWaiter : public views::ViewObserver {
   base::RunLoop run_loop_;
 
   base::ScopedObservation<views::View, views::ViewObserver> observation_{this};
+};
+
+class ClosingOnExitFullscreenWindow : public ChromeNativeAppWindowViewsAuraAsh {
+ public:
+  ClosingOnExitFullscreenWindow() = default;
+  ~ClosingOnExitFullscreenWindow() override = default;
+
+  void SetFullscreen(int fullscreen_types) override {
+    if (fullscreen_types == extensions::AppWindow::FULLSCREEN_TYPE_NONE) {
+      // Simulate synchronous window closure when exiting fullscreen via
+      // AppWindow::Restore().
+      widget()->CloseNow();
+    }
+  }
+};
+
+class ClosingOnExitFullscreenAppWindowClient : public ChromeAppWindowClient {
+ public:
+  ClosingOnExitFullscreenAppWindowClient() = default;
+  ~ClosingOnExitFullscreenAppWindowClient() override = default;
+
+  std::unique_ptr<extensions::NativeAppWindow> CreateNativeAppWindow(
+      extensions::AppWindow* window,
+      extensions::AppWindow::CreateParams* params) override {
+    auto native_window = std::make_unique<ClosingOnExitFullscreenWindow>();
+    native_window->Init(window, *params);
+    return native_window;
+  }
 };
 
 }  // namespace
@@ -171,16 +201,18 @@ class ChromeNativeAppWindowViewsAuraAshBrowserTest
 };
 
 class ChromeNativeAppWindowViewsAuraPublicSessionAshBrowserTest
-    : public ChromeNativeAppWindowViewsAuraAshBrowserTest,
-      public ash::LocalStateMixin::Delegate {
+    : public ChromeNativeAppWindowViewsAuraAshBrowserTest {
  public:
-  void SetUpLocalState() override {
+  void SetUpLocalStatePrefService(PrefService* local_state) override {
+    ChromeNativeAppWindowViewsAuraAshBrowserTest::SetUpLocalStatePrefService(
+        local_state);
+
     // Until ScopedTestPublicSessionLoginState is created, the setup runs in a
     // regular user session. Marking another user as the owner prevents the
     // current user from taking ownership and overriding the public session
     // mode.
-    user_manager::UserManager::Get()->RecordOwner(
-        AccountId::FromUserEmail("not_current_user@example.com"));
+    user_manager::TestHelper::RegisterOwner(*local_state,
+                                            "not_current_user@example.com");
   }
 
   void SetUpOnMainThread() override {
@@ -195,7 +227,6 @@ class ChromeNativeAppWindowViewsAuraPublicSessionAshBrowserTest
   }
 
  private:
-  ash::LocalStateMixin local_state_mixin_{&mixin_host_, this};
   std::unique_ptr<ash::ScopedTestPublicSessionLoginState> login_state_;
 };
 
@@ -444,7 +475,7 @@ IN_PROC_BROWSER_TEST_F(ChromeNativeAppWindowViewsAuraAshBrowserTest,
   extensions::AppWindow::CreateParams params;
   params.frame = extensions::AppWindow::FRAME_NONE;
   extensions::AppWindow* app_window =
-      CreateAppWindowFromParams(browser()->profile(), extension, params);
+      CreateAppWindowFromParams(browser()->GetProfile(), extension, params);
 
   // Test that the window is centered within the work area.
   gfx::Rect expected_bounds = display_manager->GetDisplayAt(0).work_area();
@@ -461,7 +492,7 @@ IN_PROC_BROWSER_TEST_F(ChromeNativeAppWindowViewsAuraAshBrowserTest,
     content_spec.bounds = specified_bounds;
     params.content_spec = content_spec;
     app_window =
-        CreateAppWindowFromParams(browser()->profile(), extension, params);
+        CreateAppWindowFromParams(browser()->GetProfile(), extension, params);
     EXPECT_EQ(specified_bounds,
               app_window->GetNativeWindow()->GetBoundsInScreen());
   }
@@ -477,7 +508,7 @@ IN_PROC_BROWSER_TEST_F(ChromeNativeAppWindowViewsAuraAshBrowserTest,
     content_spec.bounds = specified_bounds;
     params.content_spec = content_spec;
     app_window =
-        CreateAppWindowFromParams(browser()->profile(), extension, params);
+        CreateAppWindowFromParams(browser()->GetProfile(), extension, params);
     EXPECT_EQ(specified_bounds,
               app_window->GetNativeWindow()->GetBoundsInScreen());
   }
@@ -495,7 +526,7 @@ IN_PROC_BROWSER_TEST_F(ChromeNativeAppWindowViewsAuraAshBrowserTest,
 
   extensions::AppWindow::CreateParams params;
   extensions::AppWindow* app1_window =
-      CreateAppWindowFromParams(browser()->profile(), extension, params);
+      CreateAppWindowFromParams(browser()->GetProfile(), extension, params);
 
   ash::SplitViewTestApi split_view_test_api;
   split_view_test_api.SnapWindow(app1_window->GetNativeWindow(),
@@ -507,7 +538,39 @@ IN_PROC_BROWSER_TEST_F(ChromeNativeAppWindowViewsAuraAshBrowserTest,
   // snapped.
   params.state = ui::mojom::WindowShowState::kMaximized;
   extensions::AppWindow* app2_window =
-      CreateAppWindowFromParams(browser()->profile(), extension, params);
+      CreateAppWindowFromParams(browser()->GetProfile(), extension, params);
   ASSERT_EQ(app2_window->GetNativeWindow(),
             split_view_test_api.GetSecondaryWindow());
+}
+
+// Regression test for crbug.com/569650568: when `aura::client::kShowStateKey`
+// changes on a fullscreen `AppWindow`,
+// `ChromeNativeAppWindowViewsAuraAsh::OnWindowPropertyChanged()` calls
+// `app_window()->Restore()`. If `Restore()` synchronously closes the native
+// window and deletes `AppWindow` (and `ChromeNativeAppWindowViewsAuraAsh`),
+// `OnWindowPropertyChanged()` must not continue accessing the destroyed window.
+IN_PROC_BROWSER_TEST_F(ChromeNativeAppWindowViewsAuraAshBrowserTest,
+                       UafInOnWindowPropertyChangedRestore) {
+  ClosingOnExitFullscreenAppWindowClient test_client;
+  extensions::AppWindowClient::Set(nullptr);
+  extensions::AppWindowClient::Set(&test_client);
+
+  extensions::AppWindow* app_window = CreateTestAppWindow("{}");
+  ASSERT_TRUE(app_window);
+
+  app_window->Fullscreen();
+  ASSERT_TRUE(app_window->IsFullscreen());
+
+  // Notify `OnWindowPropertyChanged()` that `kShowStateKey` transitioned out of
+  // fullscreen. Calling `OnWindowPropertyChanged()` directly avoids
+  // `aura::Window::AfterPropertyChange()`'s `ScopedDeleteBlocker` while
+  // exercising `app_window->Restore()` synchronously closing and destroying
+  // `app_window`.
+  static_cast<aura::WindowObserver*>(window())->OnWindowPropertyChanged(
+      app_window->GetNativeWindow(), aura::client::kShowStateKey,
+      static_cast<intptr_t>(ui::mojom::WindowShowState::kFullscreen));
+  EXPECT_EQ(0u, GetAppWindowCount());
+
+  extensions::AppWindowClient::Set(nullptr);
+  extensions::AppWindowClient::Set(ChromeAppWindowClient::GetInstance());
 }

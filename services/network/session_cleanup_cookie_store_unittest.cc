@@ -70,7 +70,7 @@ class SessionCleanupCookieStoreTest : public testing::Test {
     store_->AddCookie(*net::CanonicalCookie::CreateUnsafeCookieForTesting(
         name, value, domain, path, creation, creation, base::Time(),
         base::Time(), false, false, net::CookieSameSite::NO_RESTRICTION,
-        net::COOKIE_PRIORITY_DEFAULT));
+        net::COOKIE_PRIORITY_DEFAULT, net::CookieSourceType::kOther));
   }
 
   void DestroyStore() {
@@ -132,7 +132,7 @@ TEST_F(SessionCleanupCookieStoreTest, TestPersistence) {
 }
 
 TEST_F(SessionCleanupCookieStoreTest, TestNetLogIncludeCookies) {
-  CanonicalCookieVector cookies = CreateAndLoad();
+  CreateAndLoad();
   base::Time t = base::Time::Now();
   AddCookie("A", "B", "nonpersistent.com", "/", t);
 
@@ -158,7 +158,7 @@ TEST_F(SessionCleanupCookieStoreTest, TestNetLogIncludeCookies) {
 }
 
 TEST_F(SessionCleanupCookieStoreTest, TestNetLogDoNotIncludeCookies) {
-  CanonicalCookieVector cookies = CreateAndLoad();
+  CreateAndLoad();
   base::Time t = base::Time::Now();
   AddCookie("A", "B", "nonpersistent.com", "/", t);
 

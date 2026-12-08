@@ -4,9 +4,18 @@
 
 #include "components/autofill/core/browser/metrics/payments/amount_extraction_metrics.h"
 
+#include <stdint.h>
+
+#include <optional>
+#include <utility>
+
+#include "base/check.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/strcat.h"
+#include "base/time/time.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
+#include "services/metrics/public/cpp/ukm_recorder.h"
+#include "services/metrics/public/cpp/ukm_source_id.h"
 
 namespace autofill::autofill_metrics {
 
@@ -37,7 +46,7 @@ void LogAmountExtractionResult(std::optional<base::TimeDelta> latency,
       ukm_builder.SetFailureLatencyInMillis(latency.value().InMilliseconds());
     }
   }
-  ukm_builder.SetResult(static_cast<uint8_t>(result))
+  ukm_builder.SetResult(std::to_underlying(result))
       .Record(ukm::UkmRecorder::Get());
 }
 

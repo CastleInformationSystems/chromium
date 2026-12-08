@@ -11,12 +11,14 @@
 
 #import "base/apple/foundation_util.h"
 #import "base/memory/raw_ptr.h"
+#import "base/test/scoped_feature_list.h"
 #import "components/commerce/core/mock_shopping_service.h"
 #import "components/content_settings/core/browser/host_content_settings_map.h"
 #import "components/keyed_service/core/keyed_service.h"
 #import "components/open_from_clipboard/fake_clipboard_recent_content.h"
 #import "components/search_engines/template_url_service.h"
 #import "components/supervised_user/core/common/features.h"
+#import "components/sync/test/test_sync_service.h"
 #import "ios/chrome/browser/autocomplete/model/autocomplete_browser_agent.h"
 #import "ios/chrome/browser/bookmarks/model/bookmark_model_factory.h"
 #import "ios/chrome/browser/bookmarks/ui_bundled/home/bookmarks_coordinator.h"
@@ -33,22 +35,29 @@
 #import "ios/chrome/browser/favicon/model/ios_chrome_favicon_loader_factory.h"
 #import "ios/chrome/browser/favicon/model/ios_chrome_large_icon_service_factory.h"
 #import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
+#import "ios/chrome/browser/fullscreen/model/fullscreen_browser_agent.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_controller.h"
+#import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_ui_element.h"
 #import "ios/chrome/browser/history/model/history_service_factory.h"
 #import "ios/chrome/browser/incognito_reauth/ui_bundled/incognito_reauth_commands.h"
+#import "ios/chrome/browser/lens/model/lens_browser_agent.h"
+#import "ios/chrome/browser/metrics/model/activity_reporter.h"
 #import "ios/chrome/browser/metrics/model/tab_usage_recorder_browser_agent.h"
 #import "ios/chrome/browser/ntp/model/new_tab_page_tab_helper.h"
 #import "ios/chrome/browser/ntp/ui_bundled/logo_animation_controller.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_component_factory.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_coordinator.h"
-#import "ios/chrome/browser/omnibox/model/omnibox_position/omnibox_position_browser_agent.h"
+#import "ios/chrome/browser/omnibox/model/omnibox_focus/omnibox_focus_browser_agent.h"
 #import "ios/chrome/browser/popup_menu/coordinator/popup_menu_coordinator.h"
 #import "ios/chrome/browser/saved_tab_groups/model/tab_group_sync_service_factory.h"
 #import "ios/chrome/browser/search_engines/model/template_url_service_factory.h"
 #import "ios/chrome/browser/segmentation_platform/model/segmentation_platform_service_factory.h"
 #import "ios/chrome/browser/sessions/model/ios_chrome_tab_restore_service_factory.h"
+#import "ios/chrome/browser/shared/coordinator/layout_guide/layout_guide_scene_agent.h"
 #import "ios/chrome/browser/shared/coordinator/layout_guide/layout_guide_util.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
+#import "ios/chrome/browser/shared/coordinator/scene/state/layout_state_test_passkey_factory.h"
+#import "ios/chrome/browser/shared/coordinator/scene/state/scene_layout_state.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_manager_ios.h"
@@ -56,13 +65,15 @@
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_opener.h"
 #import "ios/chrome/browser/shared/public/commands/activity_service_commands.h"
 #import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
-#import "ios/chrome/browser/shared/public/commands/bwg_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/contextual_panel_entrypoint_iph_commands.h"
 #import "ios/chrome/browser/shared/public/commands/contextual_sheet_commands.h"
 #import "ios/chrome/browser/shared/public/commands/find_in_page_commands.h"
+#import "ios/chrome/browser/shared/public/commands/fullscreen_commands.h"
+#import "ios/chrome/browser/shared/public/commands/gemini_commands.h"
 #import "ios/chrome/browser/shared/public/commands/help_commands.h"
 #import "ios/chrome/browser/shared/public/commands/lens_commands.h"
+#import "ios/chrome/browser/shared/public/commands/level_up_commands.h"
 #import "ios/chrome/browser/shared/public/commands/page_action_menu_commands.h"
 #import "ios/chrome/browser/shared/public/commands/page_info_commands.h"
 #import "ios/chrome/browser/shared/public/commands/qr_scanner_commands.h"
@@ -70,15 +81,18 @@
 #import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/commands/settings_commands.h"
 #import "ios/chrome/browser/shared/public/commands/snackbar_commands.h"
+#import "ios/chrome/browser/shared/public/commands/tab_picker_commands.h"
 #import "ios/chrome/browser/shared/public/commands/text_zoom_commands.h"
+#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/side_swipe/ui_bundled/side_swipe_coordinator.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
-#import "ios/chrome/browser/signin/model/fake_authentication_service_delegate.h"
 #import "ios/chrome/browser/start_surface/ui_bundled/start_surface_recent_tab_browser_agent.h"
+#import "ios/chrome/browser/sync/model/sync_service_factory.h"
+#import "ios/chrome/browser/sync/model/test_sync_service_utils.h"
 #import "ios/chrome/browser/tabs/model/tab_helper_util.h"
 #import "ios/chrome/browser/tabs/ui_bundled/foreground_tab_animation_view.h"
 #import "ios/chrome/browser/tips_manager/model/tips_manager_ios_factory.h"
-#import "ios/chrome/browser/toolbar/coordinator/toolbar_coordinator.h"
+#import "ios/chrome/browser/toolbar/coordinator/main_toolbar_coordinator.h"
 #import "ios/chrome/browser/toolbar/legacy/ui_bundled/fullscreen/toolbars_size_browser_agent.h"
 #import "ios/chrome/browser/url_loading/model/new_tab_animation_tab_helper.h"
 #import "ios/chrome/browser/url_loading/model/url_loading_notifier_browser_agent.h"
@@ -97,6 +111,21 @@
 #import "third_party/ocmock/OCMock/OCMock.h"
 #import "third_party/ocmock/gtest_support.h"
 #import "ui/base/device_form_factor.h"
+
+// Subclass of `SafeAreaProvider` with configurable safe area insets for
+// testing.
+@interface TestSafeAreaProvider : SafeAreaProvider
+@property(nonatomic, assign) UIEdgeInsets fakeSafeArea;
+@end
+
+@implementation TestSafeAreaProvider
+- (UIEdgeInsets)safeArea {
+  if (!UIEdgeInsetsEqualToEdgeInsets(_fakeSafeArea, UIEdgeInsetsZero)) {
+    return _fakeSafeArea;
+  }
+  return [super safeArea];
+}
+@end
 
 // Scoped clipboard recent content so its destroyed after the profile. This
 // allows the autocomplete keyed service to cleanup before the clipboard
@@ -119,7 +148,10 @@ class BrowserViewControllerTest : public BlockCleanupTest {
   void SetUp() override {
     BlockCleanupTest::SetUp();
 
-    scene_state_ = [[SceneState alloc] initWithAppState:nil];
+    scene_state_ = [[SceneState alloc] init];
+    LayoutGuideSceneAgent* layout_guide_scene_agent =
+        [[LayoutGuideSceneAgent alloc] init];
+    [scene_state_ addAgent:layout_guide_scene_agent];
 
     // Set up a TestProfileIOS instance.
     TestProfileIOS::Builder test_profile_builder;
@@ -152,8 +184,10 @@ class BrowserViewControllerTest : public BlockCleanupTest {
         ios::BookmarkModelFactory::GetDefaultFactory());
     test_profile_builder.AddTestingFactory(
         AuthenticationServiceFactory::GetInstance(),
-        AuthenticationServiceFactory::GetFactoryWithDelegate(
-            std::make_unique<FakeAuthenticationServiceDelegate>()));
+        AuthenticationServiceFactory::GetDefaultFactory());
+    test_profile_builder.AddTestingFactory(
+        SyncServiceFactory::GetInstance(),
+        base::BindRepeating(&CreateTestSyncService));
     test_profile_builder.AddTestingFactory(
         segmentation_platform::SegmentationPlatformServiceFactory::
             GetInstance(),
@@ -175,16 +209,18 @@ class BrowserViewControllerTest : public BlockCleanupTest {
     browser_ = std::make_unique<TestBrowser>(GetProfile(), scene_state_);
     WebUsageEnablerBrowserAgent::CreateForBrowser(browser_.get());
     UrlLoadingNotifierBrowserAgent::CreateForBrowser(browser_.get());
+    LensBrowserAgent::CreateForBrowser(browser_.get());
     WebNavigationBrowserAgent::CreateForBrowser(browser_.get());
     TabUsageRecorderBrowserAgent::CreateForBrowser(browser_.get());
     StartSurfaceRecentTabBrowserAgent::CreateForBrowser(browser_.get());
-    OmniboxPositionBrowserAgent::CreateForBrowser(browser_.get());
+    OmniboxFocusBrowserAgent::CreateForBrowser(browser_.get());
     AutocompleteBrowserAgent::CreateForBrowser(browser_.get());
     BrowserViewVisibilityNotifierBrowserAgent::CreateForBrowser(browser_.get());
     // FullscreenController depends on ToolbarsSizeBrowserAgent, so the agent
     // must be created first. Please maintain this order.
     ToolbarsSizeBrowserAgent::CreateForBrowser(browser_.get());
     FullscreenController::CreateForBrowser(browser_.get());
+    FullscreenBrowserAgent::CreateForBrowser(browser_.get());
     DiscoverFeedVisibilityBrowserAgent::CreateForBrowser(browser_.get());
     BrowserViewVisibilityNotifierBrowserAgent::CreateForBrowser(browser_.get());
 
@@ -203,6 +239,15 @@ class BrowserViewControllerTest : public BlockCleanupTest {
         OCMProtocolMock(@protocol(FindInPageCommands));
     [dispatcher startDispatchingToTarget:mock_find_in_page_handler
                              forProtocol:@protocol(FindInPageCommands)];
+
+    id tab_picker_commands_handler =
+        OCMProtocolMock(@protocol(TabPickerCommands));
+    [dispatcher startDispatchingToTarget:tab_picker_commands_handler
+                             forProtocol:@protocol(TabPickerCommands)];
+    id mock_fullscreen_commands_handler =
+        OCMProtocolMock(@protocol(FullscreenCommands));
+    [dispatcher startDispatchingToTarget:mock_fullscreen_commands_handler
+                             forProtocol:@protocol(FullscreenCommands)];
     id mock_lens_handler = OCMProtocolMock(@protocol(LensCommands));
     [dispatcher startDispatchingToTarget:mock_lens_handler
                              forProtocol:@protocol(LensCommands)];
@@ -242,9 +287,9 @@ class BrowserViewControllerTest : public BlockCleanupTest {
     [dispatcher startDispatchingToTarget:page_action_menu_handler
                              forProtocol:@protocol(PageActionMenuCommands)];
 
-    id bwg_handler = OCMProtocolMock(@protocol(BWGCommands));
-    [dispatcher startDispatchingToTarget:bwg_handler
-                             forProtocol:@protocol(BWGCommands)];
+    id gemini_handler = OCMProtocolMock(@protocol(GeminiCommands));
+    [dispatcher startDispatchingToTarget:gemini_handler
+                             forProtocol:@protocol(GeminiCommands)];
 
     // Set up Applicationhander and SettingsHandler mocks.
     mock_application_handler_ = OCMProtocolMock(@protocol(SceneCommands));
@@ -258,6 +303,10 @@ class BrowserViewControllerTest : public BlockCleanupTest {
         OCMProtocolMock(@protocol(QuickDeleteCommands));
     [dispatcher startDispatchingToTarget:mock_quick_delete_handler
                              forProtocol:@protocol(QuickDeleteCommands)];
+
+    id mock_level_up_handler = OCMProtocolMock(@protocol(LevelUpCommands));
+    [dispatcher startDispatchingToTarget:mock_level_up_handler
+                             forProtocol:@protocol(LevelUpCommands)];
 
     // Create three web states.
     for (int i = 0; i < 3; i++) {
@@ -285,14 +334,14 @@ class BrowserViewControllerTest : public BlockCleanupTest {
     key_commands_provider_ =
         [[KeyCommandsProvider alloc] initWithBrowser:browser_.get()];
     safe_area_provider_ =
-        [[SafeAreaProvider alloc] initWithBrowser:browser_.get()];
+        [[TestSafeAreaProvider alloc] initWithBrowser:browser_.get()];
 
     popup_menu_coordinator_ =
         [[PopupMenuCoordinator alloc] initWithBrowser:browser_.get()];
     [popup_menu_coordinator_ start];
 
     toolbar_coordinator_ =
-        [[ToolbarCoordinator alloc] initWithBrowser:browser_.get()];
+        [[MainToolbarCoordinator alloc] initWithBrowser:browser_.get()];
     [toolbar_coordinator_ start];
 
     fullscreen_controller_ = FullscreenController::FromBrowser(browser_.get());
@@ -316,6 +365,8 @@ class BrowserViewControllerTest : public BlockCleanupTest {
     dependencies.toolbarCoordinator = toolbar_coordinator_;
     dependencies.sideSwipeCoordinator = side_swipe_coordinator_;
     dependencies.bookmarksCoordinator = bookmarks_coordinator_;
+    dependencies.fullscreenBrowserAgent =
+        FullscreenBrowserAgent::FromBrowser(browser_.get());
     dependencies.fullscreenController = fullscreen_controller_;
     dependencies.tabUsageRecorderBrowserAgent =
         tab_usage_recorder_browser_agent_;
@@ -325,11 +376,13 @@ class BrowserViewControllerTest : public BlockCleanupTest {
     dependencies.safeAreaProvider = safe_area_provider_;
     dependencies.sceneHandler = mock_application_handler_;
     dependencies.ntpCoordinator = NTPCoordinator_;
+    dependencies.isOffTheRecord = browser_->GetProfile()->IsOffTheRecord();
 
     bvc_ = [[BrowserViewController alloc]
         initWithBrowserContentViewController:container_
                          keyCommandsProvider:key_commands_provider_
                                 dependencies:dependencies];
+    bvc_.layoutState = scene_state_.layoutState;
     bvc_.webUsageEnabled = YES;
     bvc_.browserViewVisibilityStateChangedCallback =
         BrowserViewVisibilityNotifierBrowserAgent::FromBrowser(browser_.get())
@@ -456,14 +509,14 @@ class BrowserViewControllerTest : public BlockCleanupTest {
   SceneState* scene_state_;
   raw_ptr<commerce::MockShoppingService> shopping_service_;
   PopupMenuCoordinator* popup_menu_coordinator_;
-  ToolbarCoordinator* toolbar_coordinator_;
+  MainToolbarCoordinator* toolbar_coordinator_;
   SideSwipeCoordinator* side_swipe_coordinator_;
   BookmarksCoordinator* bookmarks_coordinator_;
   raw_ptr<FullscreenController> fullscreen_controller_;
   TabEventsMediator* tab_events_mediator_;
   NewTabPageCoordinator* NTPCoordinator_;
   raw_ptr<TabUsageRecorderBrowserAgent> tab_usage_recorder_browser_agent_;
-  SafeAreaProvider* safe_area_provider_;
+  TestSafeAreaProvider* safe_area_provider_;
   id mock_application_handler_;
 };
 
@@ -524,6 +577,8 @@ TEST_F(BrowserViewControllerTest, didInsertWebStateWithoutAnimation) {
   });
 }
 
+// Tests that presenting incognito authentication dismisses presented state and
+// Gemini.
 TEST_F(BrowserViewControllerTest,
        presentIncognitoReauthDismissesPresentedState) {
   // Add a presented VC so dismiss modal dialogs is dispatched.
@@ -531,7 +586,11 @@ TEST_F(BrowserViewControllerTest,
                      animated:NO
                    completion:nil];
 
-  OCMExpect([mock_application_handler_ dismissModalDialogsWithCompletion:nil]);
+  OCMExpect([mock_application_handler_
+      dismissModalDialogsWithCompletion:nil
+                         dismissOmnibox:YES
+                       dismissSnackbars:YES
+                geminiDismissalBehavior:GeminiDismissalBehavior::kDismiss]);
 
   // Present incognito authentication must dismiss presented state.
   [bvc_ setItemsRequireAuthentication:YES];
@@ -559,6 +618,7 @@ TEST_F(BrowserViewControllerTest, didInsertOffTheRecordWebState) {
                                 })];
   InsertWebState(std::move(web_state));
   EXPECT_OCMOCK_VERIFY(container_view_mock);
+  [container_view_mock stopMocking];
 }
 
 // Tests that when a webstate is inserted, the correct view is used during
@@ -599,6 +659,7 @@ TEST_F(BrowserViewControllerTest, ViewOnInsert) {
                                 })];
   InsertWebState(std::move(ntp_web_state2));
   EXPECT_OCMOCK_VERIFY(container_view_mock);
+  [container_view_mock stopMocking];
 }
 
 // BrowserViewController needs to conform to
@@ -607,4 +668,139 @@ TEST_F(BrowserViewControllerTest, ViewOnInsert) {
 TEST_F(BrowserViewControllerTest, LogoAnimationControllerOwnerOwner) {
   EXPECT_TRUE(
       [bvc_ conformsToProtocol:@protocol(LogoAnimationControllerOwnerOwner)]);
+}
+
+TEST_F(BrowserViewControllerTest, ActivityReporting) {
+  id mockInstance = OCMClassMock([ActivityReporterWithIncognito class]);
+  [bvc_ setValue:mockInstance forKey:@"activityReporter"];
+
+  // Initial state is active, non-incognito standard web state.
+  OCMExpect([mockInstance reportActiveWithIncognito:NO]);
+  [bvc_ setActive:YES];
+  [mockInstance verify];
+
+  // Making BVC inactive -> reports inactive.
+  OCMExpect([mockInstance reportInactive]);
+  [bvc_ setActive:NO];
+  [mockInstance verify];
+
+  // Making BVC active again -> reports active.
+  OCMExpect([mockInstance reportActiveWithIncognito:NO]);
+  [bvc_ setActive:YES];
+  [mockInstance verify];
+
+  // Simulating navigating to NTP -> reports inactive.
+  OCMExpect([mockInstance reportInactive]);
+  auto ntp_web_state = CreateWebState();
+  NewTabPageTabHelper::FromWebState(ntp_web_state.get())
+      ->SetDelegate(tab_events_mediator_);
+  LoadNTP(ntp_web_state.get());
+  InsertWebState(std::move(ntp_web_state));
+  [mockInstance verify];
+
+  [bvc_ setActive:NO];
+  [mockInstance stopMocking];
+}
+
+// Test fixture for `BrowserViewController` with `kChromeNextIa` enabled during
+// initialization.
+class BrowserViewControllerChromeNextIaTest : public BrowserViewControllerTest {
+ protected:
+  BrowserViewControllerChromeNextIaTest() {
+    scoped_feature_list_.InitAndEnableFeature(kChromeNextIa);
+  }
+
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+// Tests that `BrowserViewController` reports the bottom safe area inset to
+// `FullscreenBrowserAgent` and includes it in the collapsed secondary toolbar
+// height constraint in portrait (`AppBarPosition::kBottom`) when
+// `kChromeNextIa` is enabled, collapses both to `0.0` when
+// `collapsedSecondaryToolbarHeight` is `0.0`, and omits the bottom safe area
+// inset in landscape (`AppBarPosition::kLeft`).
+TEST_F(BrowserViewControllerChromeNextIaTest,
+       TestGetSafeAreaInsetsInPortrait_ChromeNextIa) {
+  static constexpr CGFloat kSafeAreaTop = 59.0;
+  static constexpr CGFloat kSafeAreaBottom = 34.0;
+  static constexpr CGFloat kExpandedToolbarHeight = 64.0;
+  static constexpr CGFloat kCollapsedToolbarHeight = 25.0;
+
+  safe_area_provider_.fakeSafeArea =
+      UIEdgeInsetsMake(kSafeAreaTop, 0.0, kSafeAreaBottom, 0.0);
+
+  id toolbar_coordinator_mock = OCMPartialMock(toolbar_coordinator_);
+  OCMStub([toolbar_coordinator_mock expandedSecondaryToolbarHeight])
+      .andReturn(kExpandedToolbarHeight);
+  __block CGFloat stubbed_collapsed_height = kCollapsedToolbarHeight;
+  OCMStub([toolbar_coordinator_mock collapsedSecondaryToolbarHeight])
+      .andDo(^(NSInvocation* invocation) {
+        [invocation setReturnValue:&stubbed_collapsed_height];
+      });
+
+  UIView* secondary_toolbar_view =
+      toolbar_coordinator_.secondaryToolbarViewController.view;
+  ASSERT_TRUE(secondary_toolbar_view);
+  NSLayoutConstraint* height_constraint = nil;
+  for (NSLayoutConstraint* constraint in secondary_toolbar_view.constraints) {
+    if (constraint.firstItem == secondary_toolbar_view &&
+        constraint.firstAttribute == NSLayoutAttributeHeight &&
+        constraint.secondItem == nil &&
+        constraint.priority == UILayoutPriorityRequired - 1) {
+      height_constraint = constraint;
+      break;
+    }
+  }
+  ASSERT_TRUE(height_constraint);
+
+  id<FullscreenUIElement> fullscreen_element =
+      static_cast<id<FullscreenUIElement>>(bvc_);
+
+  FullscreenBrowserAgent* fullscreen_agent =
+      FullscreenBrowserAgent::FromBrowser(browser_.get());
+  ASSERT_TRUE(fullscreen_agent);
+
+  // Portrait (`AppBarPosition::kBottom`) with non-zero collapsed toolbar height
+  // reports `kSafeAreaBottom` from `BrowserViewController` plus the toolbar's
+  // own height range from `MainToolbarCoordinator`, and includes
+  // `kSafeAreaBottom` in the collapsed secondary toolbar height constraint.
+  [scene_state_.layoutState
+      setAppBarPosition:AppBarPosition::kBottom
+                passKey:layout_state::LayoutStateTestPassKeyFactory::
+                            CreateSceneKey()];
+  fullscreen_agent->InvalidateInsetRange();
+  EXPECT_EQ(fullscreen_agent->min_insets().bottom,
+            kSafeAreaBottom + kCollapsedToolbarHeight);
+  EXPECT_EQ(fullscreen_agent->max_insets().bottom,
+            kSafeAreaBottom + kExpandedToolbarHeight);
+  [fullscreen_element updateForFullscreenProgress:0.0];
+  EXPECT_EQ(height_constraint.constant,
+            kSafeAreaBottom + kCollapsedToolbarHeight);
+
+  // Portrait (`AppBarPosition::kBottom`) with a toolbar that collapses to `0.0`
+  // collapses `min` and the height constraint to `0.0` while keeping `max` at
+  // `kSafeAreaBottom + kExpandedToolbarHeight`.
+  stubbed_collapsed_height = 0.0;
+  fullscreen_agent->InvalidateInsetRange();
+  EXPECT_EQ(fullscreen_agent->min_insets().bottom, 0.0);
+  EXPECT_EQ(fullscreen_agent->max_insets().bottom,
+            kSafeAreaBottom + kExpandedToolbarHeight);
+  [fullscreen_element updateForFullscreenProgress:0.0];
+  EXPECT_EQ(height_constraint.constant, 0.0);
+
+  // Landscape (`AppBarPosition::kLeft`) omits `BrowserViewController`'s bottom
+  // safe area inset from both `FullscreenBrowserAgent` and the secondary
+  // toolbar height constraint.
+  stubbed_collapsed_height = kCollapsedToolbarHeight;
+  [scene_state_.layoutState
+      setAppBarPosition:AppBarPosition::kLeft
+                passKey:layout_state::LayoutStateTestPassKeyFactory::
+                            CreateSceneKey()];
+  fullscreen_agent->InvalidateInsetRange();
+  EXPECT_EQ(fullscreen_agent->min_insets().bottom, kCollapsedToolbarHeight);
+  EXPECT_EQ(fullscreen_agent->max_insets().bottom, kExpandedToolbarHeight);
+  [fullscreen_element updateForFullscreenProgress:0.0];
+  EXPECT_EQ(height_constraint.constant, kCollapsedToolbarHeight);
+
+  [toolbar_coordinator_mock stopMocking];
 }

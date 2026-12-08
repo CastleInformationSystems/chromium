@@ -4,8 +4,16 @@
 
 package org.chromium.chrome.browser.toolbar.adaptive.settings;
 
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.anyInt;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import static org.chromium.chrome.browser.preferences.ChromePreferenceKeys.ADAPTIVE_TOOLBAR_CUSTOMIZATION_ENABLED;
 import static org.chromium.chrome.browser.preferences.ChromePreferenceKeys.ADAPTIVE_TOOLBAR_CUSTOMIZATION_SETTINGS;
@@ -14,14 +22,11 @@ import android.os.Bundle;
 import android.util.Pair;
 import android.view.View;
 
-import androidx.annotation.NonNull;
 import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentFactory;
 import androidx.fragment.app.testing.FragmentScenario;
-import androidx.test.filters.SmallTest;
 
 import org.junit.After;
-import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -29,14 +34,17 @@ import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.annotation.Config;
 
+import org.chromium.base.ContextUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.glic.GlicEnabling;
+import org.chromium.chrome.browser.glic.GlicEnablingJni;
 import org.chromium.chrome.browser.omnibox.voice.VoiceRecognitionUtil;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
 import org.chromium.chrome.browser.settings.ProfileDependentSetting;
@@ -46,6 +54,7 @@ import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarButtonVariant
 import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarPrefs;
 import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarStatePredictor;
 import org.chromium.components.browser_ui.settings.ChromeSwitchPreference;
+import org.chromium.components.browser_ui.settings.search.SettingsIndexData;
 import org.chromium.components.browser_ui.widget.RadioButtonWithDescription;
 import org.chromium.components.prefs.PrefService;
 import org.chromium.components.search_engines.TemplateUrlService;
@@ -55,9 +64,6 @@ import java.util.List;
 
 /** Tests for {@link AdaptiveToolbarSettingsFragment}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
-@EnableFeatures(ChromeFeatureList.ADAPTIVE_BUTTON_IN_TOP_TOOLBAR_CUSTOMIZATION_V2)
-@DisableFeatures({ChromeFeatureList.ADAPTIVE_BUTTON_IN_TOP_TOOLBAR_PAGE_SUMMARY})
 public class AdaptiveToolbarSettingsFragmentTest {
 
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
@@ -65,6 +71,8 @@ public class AdaptiveToolbarSettingsFragmentTest {
     @Mock private UserPrefsJni mUserPrefsNatives;
     @Mock private PrefService mPrefService;
     @Mock private TemplateUrlService mTemplateUrlService;
+    @Mock private GlicEnabling.Natives mGlicEnablingNatives;
+    @Mock private SettingsIndexData mIndexData;
 
     private ChromeSwitchPreference mSwitchPreference;
     private RadioButtonGroupAdaptiveToolbarPreference mRadioPreference;
@@ -73,6 +81,9 @@ public class AdaptiveToolbarSettingsFragmentTest {
     public void setUpTest() throws Exception {
         UserPrefsJni.setInstanceForTesting(mUserPrefsNatives);
         doReturn(mPrefService).when(mUserPrefsNatives).get(any());
+
+        GlicEnablingJni.setInstanceForTesting(mGlicEnablingNatives);
+        when(mGlicEnablingNatives.isEnabledForProfile(mProfile)).thenReturn(true);
 
         ChromeSharedPreferences.getInstance().removeKey(ADAPTIVE_TOOLBAR_CUSTOMIZATION_ENABLED);
         ChromeSharedPreferences.getInstance().removeKey(ADAPTIVE_TOOLBAR_CUSTOMIZATION_SETTINGS);
@@ -97,7 +108,6 @@ public class AdaptiveToolbarSettingsFragmentTest {
     }
 
     @Test
-    @SmallTest
     public void testSelectShortcuts() {
         FragmentScenario<AdaptiveToolbarSettingsFragment> scenario = buildFragmentScenario();
         scenario.onFragment(
@@ -113,83 +123,91 @@ public class AdaptiveToolbarSettingsFragmentTest {
                                             AdaptiveToolbarSettingsFragment
                                                     .PREF_ADAPTIVE_RADIO_GROUP);
 
-                    Assert.assertFalse(
+                    assertFalse(
                             ChromeSharedPreferences.getInstance()
                                     .contains(ADAPTIVE_TOOLBAR_CUSTOMIZATION_ENABLED));
-                    Assert.assertTrue(AdaptiveToolbarPrefs.isCustomizationPreferenceEnabled());
+                    assertTrue(AdaptiveToolbarPrefs.isCustomizationPreferenceEnabled());
 
                     mSwitchPreference.performClick();
-                    Assert.assertFalse(AdaptiveToolbarPrefs.isCustomizationPreferenceEnabled());
-                    Assert.assertTrue(
+                    assertFalse(AdaptiveToolbarPrefs.isCustomizationPreferenceEnabled());
+                    assertTrue(
                             ChromeSharedPreferences.getInstance()
                                     .contains(ADAPTIVE_TOOLBAR_CUSTOMIZATION_ENABLED));
-                    Assert.assertFalse(
+                    assertFalse(
                             ChromeSharedPreferences.getInstance()
                                     .readBoolean(ADAPTIVE_TOOLBAR_CUSTOMIZATION_ENABLED, false));
 
                     mSwitchPreference.performClick();
-                    Assert.assertTrue(AdaptiveToolbarPrefs.isCustomizationPreferenceEnabled());
-                    Assert.assertTrue(
+                    assertTrue(AdaptiveToolbarPrefs.isCustomizationPreferenceEnabled());
+                    assertTrue(
                             ChromeSharedPreferences.getInstance()
                                     .readBoolean(ADAPTIVE_TOOLBAR_CUSTOMIZATION_ENABLED, false));
 
                     int expectedDefaultShortcut = AdaptiveToolbarButtonVariant.AUTO;
-                    Assert.assertEquals(
+                    assertEquals(
                             "Incorrect default setting.",
                             expectedDefaultShortcut,
                             AdaptiveToolbarPrefs.getCustomizationSetting());
-                    assertButtonCheckedCorrectly("Based on your usage", expectedDefaultShortcut);
+                    assertButtonCheckedCorrectly(
+                            R.string.adaptive_toolbar_button_preference_based_on_your_usage,
+                            expectedDefaultShortcut);
 
                     // Select Based on your usage
-                    Assert.assertEquals(
+                    assertEquals(
                             R.id.adaptive_option_based_on_usage,
                             getButton(AdaptiveToolbarButtonVariant.AUTO).getId());
                     selectButton(AdaptiveToolbarButtonVariant.AUTO);
                     assertButtonCheckedCorrectly(
-                            "Based on your usage", AdaptiveToolbarButtonVariant.AUTO);
-                    Assert.assertEquals(
+                            R.string.adaptive_toolbar_button_preference_based_on_your_usage,
+                            AdaptiveToolbarButtonVariant.AUTO);
+                    assertEquals(
                             AdaptiveToolbarButtonVariant.AUTO, mRadioPreference.getSelection());
-                    Assert.assertEquals(
+                    assertEquals(
                             AdaptiveToolbarButtonVariant.AUTO,
                             ChromeSharedPreferences.getInstance()
                                     .readInt(ADAPTIVE_TOOLBAR_CUSTOMIZATION_SETTINGS));
 
                     // Select New tab
-                    Assert.assertEquals(
+                    assertEquals(
                             R.id.adaptive_option_new_tab,
                             getButton(AdaptiveToolbarButtonVariant.NEW_TAB).getId());
                     selectButton(AdaptiveToolbarButtonVariant.NEW_TAB);
-                    assertButtonCheckedCorrectly("New tab", AdaptiveToolbarButtonVariant.NEW_TAB);
-                    Assert.assertEquals(
+                    assertButtonCheckedCorrectly(
+                            R.string.adaptive_toolbar_button_preference_new_tab,
+                            AdaptiveToolbarButtonVariant.NEW_TAB);
+                    assertEquals(
                             AdaptiveToolbarButtonVariant.NEW_TAB, mRadioPreference.getSelection());
-                    Assert.assertEquals(
+                    assertEquals(
                             AdaptiveToolbarButtonVariant.NEW_TAB,
                             ChromeSharedPreferences.getInstance()
                                     .readInt(ADAPTIVE_TOOLBAR_CUSTOMIZATION_SETTINGS));
 
                     // Select Share
-                    Assert.assertEquals(
+                    assertEquals(
                             R.id.adaptive_option_share,
                             getButton(AdaptiveToolbarButtonVariant.SHARE).getId());
                     selectButton(AdaptiveToolbarButtonVariant.SHARE);
-                    assertButtonCheckedCorrectly("Share", AdaptiveToolbarButtonVariant.SHARE);
-                    Assert.assertEquals(
+                    assertButtonCheckedCorrectly(
+                            R.string.adaptive_toolbar_button_preference_share,
+                            AdaptiveToolbarButtonVariant.SHARE);
+                    assertEquals(
                             AdaptiveToolbarButtonVariant.SHARE, mRadioPreference.getSelection());
-                    Assert.assertEquals(
+                    assertEquals(
                             AdaptiveToolbarButtonVariant.SHARE,
                             ChromeSharedPreferences.getInstance()
                                     .readInt(ADAPTIVE_TOOLBAR_CUSTOMIZATION_SETTINGS));
 
                     // Select Voice search
-                    Assert.assertEquals(
+                    assertEquals(
                             R.id.adaptive_option_voice_search,
                             getButton(AdaptiveToolbarButtonVariant.VOICE).getId());
                     selectButton(AdaptiveToolbarButtonVariant.VOICE);
                     assertButtonCheckedCorrectly(
-                            "Voice search", AdaptiveToolbarButtonVariant.VOICE);
-                    Assert.assertEquals(
+                            R.string.adaptive_toolbar_button_preference_voice_search,
+                            AdaptiveToolbarButtonVariant.VOICE);
+                    assertEquals(
                             AdaptiveToolbarButtonVariant.VOICE, mRadioPreference.getSelection());
-                    Assert.assertEquals(
+                    assertEquals(
                             AdaptiveToolbarButtonVariant.VOICE,
                             ChromeSharedPreferences.getInstance()
                                     .readInt(ADAPTIVE_TOOLBAR_CUSTOMIZATION_SETTINGS));
@@ -197,7 +215,6 @@ public class AdaptiveToolbarSettingsFragmentTest {
     }
 
     @Test
-    @SmallTest
     public void testReadAloudOption_Enabled() {
         FragmentScenario<AdaptiveToolbarSettingsFragment> scenario = buildFragmentScenario();
         scenario.onFragment(
@@ -209,16 +226,17 @@ public class AdaptiveToolbarSettingsFragmentTest {
                                                     .PREF_ADAPTIVE_RADIO_GROUP);
 
                     // Select Read Aloud.
-                    Assert.assertEquals(
+                    assertEquals(
                             R.id.adaptive_option_read_aloud,
                             getButton(AdaptiveToolbarButtonVariant.READ_ALOUD).getId());
                     selectButton(AdaptiveToolbarButtonVariant.READ_ALOUD);
                     assertButtonCheckedCorrectly(
-                            "Read Aloud", AdaptiveToolbarButtonVariant.READ_ALOUD);
-                    Assert.assertEquals(
+                            R.string.adaptive_toolbar_button_preference_read_aloud,
+                            AdaptiveToolbarButtonVariant.READ_ALOUD);
+                    assertEquals(
                             AdaptiveToolbarButtonVariant.READ_ALOUD,
                             mRadioPreference.getSelection());
-                    Assert.assertEquals(
+                    assertEquals(
                             AdaptiveToolbarButtonVariant.READ_ALOUD,
                             ChromeSharedPreferences.getInstance()
                                     .readInt(ADAPTIVE_TOOLBAR_CUSTOMIZATION_SETTINGS));
@@ -226,9 +244,8 @@ public class AdaptiveToolbarSettingsFragmentTest {
     }
 
     @Test
-    @SmallTest
-    @EnableFeatures(ChromeFeatureList.ADAPTIVE_BUTTON_IN_TOP_TOOLBAR_PAGE_SUMMARY)
-    public void testPageSummaryOption_Enabled() {
+    @EnableFeatures(ChromeFeatureList.GLIC)
+    public void testGlicOption_Enabled() {
         FragmentScenario<AdaptiveToolbarSettingsFragment> scenario = buildFragmentScenario();
         scenario.onFragment(
                 fragment -> {
@@ -238,32 +255,26 @@ public class AdaptiveToolbarSettingsFragmentTest {
                                             AdaptiveToolbarSettingsFragment
                                                     .PREF_ADAPTIVE_RADIO_GROUP);
 
-                    // Select Read Aloud.
-                    Assert.assertEquals(
-                            R.id.adaptive_option_page_summary,
-                            getButton(AdaptiveToolbarButtonVariant.PAGE_SUMMARY).getId());
-                    selectButton(AdaptiveToolbarButtonVariant.PAGE_SUMMARY);
+                    // Select Glic.
+                    assertEquals(
+                            R.id.adaptive_option_glic,
+                            getButton(AdaptiveToolbarButtonVariant.GLIC).getId());
+                    selectButton(AdaptiveToolbarButtonVariant.GLIC);
                     assertButtonCheckedCorrectly(
-                            "Page Summary", AdaptiveToolbarButtonVariant.PAGE_SUMMARY);
-                    Assert.assertEquals(
-                            AdaptiveToolbarButtonVariant.PAGE_SUMMARY,
-                            mRadioPreference.getSelection());
-                    Assert.assertEquals(
-                            AdaptiveToolbarButtonVariant.PAGE_SUMMARY,
+                            R.string.glic_button_entrypoint_ask_gemini_label,
+                            AdaptiveToolbarButtonVariant.GLIC);
+                    assertEquals(
+                            AdaptiveToolbarButtonVariant.GLIC, mRadioPreference.getSelection());
+                    assertEquals(
+                            AdaptiveToolbarButtonVariant.GLIC,
                             ChromeSharedPreferences.getInstance()
                                     .readInt(ADAPTIVE_TOOLBAR_CUSTOMIZATION_SETTINGS));
                 });
     }
 
     @Test
-    @SmallTest
-    @DisableFeatures(ChromeFeatureList.ADAPTIVE_BUTTON_IN_TOP_TOOLBAR_PAGE_SUMMARY)
-    public void testPageSummaryOption_Disabled() {
-        // Set initial preference to page summary.
-        ChromeSharedPreferences.getInstance()
-                .writeInt(
-                        ADAPTIVE_TOOLBAR_CUSTOMIZATION_SETTINGS,
-                        AdaptiveToolbarButtonVariant.PAGE_SUMMARY);
+    @EnableFeatures({ChromeFeatureList.ANDROID_BOTTOM_BAR, ChromeFeatureList.GLIC})
+    public void testOptionsHiddenWithBottomBar() {
         FragmentScenario<AdaptiveToolbarSettingsFragment> scenario = buildFragmentScenario();
         scenario.onFragment(
                 fragment -> {
@@ -273,25 +284,106 @@ public class AdaptiveToolbarSettingsFragmentTest {
                                             AdaptiveToolbarSettingsFragment
                                                     .PREF_ADAPTIVE_RADIO_GROUP);
 
-                    // Read Aloud option should be hidden, and we should have reverted back to
-                    // "Auto".
-                    Assert.assertEquals(
-                            R.id.adaptive_option_page_summary,
-                            getButton(AdaptiveToolbarButtonVariant.PAGE_SUMMARY).getId());
-
-                    Assert.assertEquals(
+                    // New tab button and Glic button should be gone.
+                    assertEquals(
                             View.GONE,
-                            getButton(AdaptiveToolbarButtonVariant.PAGE_SUMMARY).getVisibility());
-
-                    assertButtonCheckedCorrectly(
-                            "Based on your usage", AdaptiveToolbarButtonVariant.AUTO);
-                    Assert.assertEquals(
-                            AdaptiveToolbarButtonVariant.AUTO, mRadioPreference.getSelection());
-                    Assert.assertEquals(
-                            AdaptiveToolbarButtonVariant.AUTO,
-                            ChromeSharedPreferences.getInstance()
-                                    .readInt(ADAPTIVE_TOOLBAR_CUSTOMIZATION_SETTINGS));
+                            getButton(AdaptiveToolbarButtonVariant.NEW_TAB).getVisibility());
+                    assertEquals(
+                            View.GONE,
+                            getButton(AdaptiveToolbarButtonVariant.GLIC).getVisibility());
                 });
+    }
+
+    @Test
+    public void testTranslateOption_Disabled() {
+        // Disable translate.
+        doReturn(true).when(mPrefService).isManagedPreference(Pref.OFFER_TRANSLATE_ENABLED);
+        doReturn(false).when(mPrefService).getBoolean(Pref.OFFER_TRANSLATE_ENABLED);
+
+        FragmentScenario<AdaptiveToolbarSettingsFragment> scenario = buildFragmentScenario();
+        scenario.onFragment(
+                fragment -> {
+                    mRadioPreference =
+                            (RadioButtonGroupAdaptiveToolbarPreference)
+                                    fragment.findPreference(
+                                            AdaptiveToolbarSettingsFragment
+                                                    .PREF_ADAPTIVE_RADIO_GROUP);
+
+                    // Translate button should be gone.
+                    assertEquals(
+                            View.GONE,
+                            getButton(AdaptiveToolbarButtonVariant.TRANSLATE).getVisibility());
+                });
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
+    public void testTitleAndSearchIndex_WhenMoveToolbarSettingsToAppearanceEnabled() {
+        FragmentScenario<AdaptiveToolbarSettingsFragment> scenario = buildFragmentScenario();
+        scenario.onFragment(
+                fragment -> {
+                    String expectedTitle = fragment.getString(R.string.address_bar_shortcut);
+                    assertEquals(expectedTitle, fragment.getPageTitle().get());
+                    mSwitchPreference =
+                            fragment.findPreference(
+                                    AdaptiveToolbarSettingsFragment.PREF_TOOLBAR_SHORTCUT_SWITCH);
+                    assertEquals(expectedTitle, mSwitchPreference.getTitle());
+                });
+
+        AdaptiveToolbarSettingsFragment.SEARCH_INDEX_DATA_PROVIDER.updateDynamicPreferences(
+                ContextUtils.getApplicationContext(), mIndexData);
+        verify(mIndexData)
+                .updateEntryForKey(
+                        AdaptiveToolbarSettingsFragment.class.getName(),
+                        AdaptiveToolbarSettingsFragment.PREF_TOOLBAR_SHORTCUT_SWITCH,
+                        R.string.address_bar_shortcut);
+    }
+
+    @Test
+    @EnableFeatures(
+            ChromeFeatureList.ANDROID_BOTTOM_BAR + ":move_toolbar_settings_to_appearance/false")
+    public void testTitleAndSearchIndex_WhenMoveToolbarSettingsToAppearanceDisabled() {
+        FragmentScenario<AdaptiveToolbarSettingsFragment> scenario = buildFragmentScenario();
+        scenario.onFragment(
+                fragment -> {
+                    String expectedTitle = fragment.getString(R.string.toolbar_shortcut);
+                    assertEquals(expectedTitle, fragment.getPageTitle().get());
+                    mSwitchPreference =
+                            fragment.findPreference(
+                                    AdaptiveToolbarSettingsFragment.PREF_TOOLBAR_SHORTCUT_SWITCH);
+                    assertEquals(expectedTitle, mSwitchPreference.getTitle());
+                });
+
+        AdaptiveToolbarSettingsFragment.SEARCH_INDEX_DATA_PROVIDER.updateDynamicPreferences(
+                ContextUtils.getApplicationContext(), mIndexData);
+        verify(mIndexData, never())
+                .updateEntryForKey(
+                        eq(AdaptiveToolbarSettingsFragment.class.getName()),
+                        eq(AdaptiveToolbarSettingsFragment.PREF_TOOLBAR_SHORTCUT_SWITCH),
+                        anyInt());
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
+    public void testTitleAndSearchIndex_WhenBottomBarDisabled() {
+        FragmentScenario<AdaptiveToolbarSettingsFragment> scenario = buildFragmentScenario();
+        scenario.onFragment(
+                fragment -> {
+                    String expectedTitle = fragment.getString(R.string.toolbar_shortcut);
+                    assertEquals(expectedTitle, fragment.getPageTitle().get());
+                    mSwitchPreference =
+                            fragment.findPreference(
+                                    AdaptiveToolbarSettingsFragment.PREF_TOOLBAR_SHORTCUT_SWITCH);
+                    assertEquals(expectedTitle, mSwitchPreference.getTitle());
+                });
+
+        AdaptiveToolbarSettingsFragment.SEARCH_INDEX_DATA_PROVIDER.updateDynamicPreferences(
+                ContextUtils.getApplicationContext(), mIndexData);
+        verify(mIndexData, never())
+                .updateEntryForKey(
+                        eq(AdaptiveToolbarSettingsFragment.class.getName()),
+                        eq(AdaptiveToolbarSettingsFragment.PREF_TOOLBAR_SHORTCUT_SWITCH),
+                        anyInt());
     }
 
     private RadioButtonWithDescription getButton(@AdaptiveToolbarButtonVariant int type) {
@@ -305,7 +397,10 @@ public class AdaptiveToolbarSettingsFragmentTest {
     private boolean isRestUnchecked(@AdaptiveToolbarButtonVariant int selectedType) {
         for (int i = 0; i <= AdaptiveToolbarButtonVariant.MAX_VALUE; i++) {
             RadioButtonWithDescription button = getButton(i);
-            if (i != selectedType && button != null && button.isChecked()) {
+            if (button != null
+                    && button.getVisibility() == View.VISIBLE
+                    && i != selectedType
+                    && button.isChecked()) {
                 return false;
             }
         }
@@ -313,9 +408,10 @@ public class AdaptiveToolbarSettingsFragmentTest {
     }
 
     private void assertButtonCheckedCorrectly(
-            String buttonTitle, @AdaptiveToolbarButtonVariant int type) {
-        Assert.assertTrue(buttonTitle + " button should be checked.", getButton(type).isChecked());
-        Assert.assertTrue(
+            int titleRes, @AdaptiveToolbarButtonVariant int type) {
+        String buttonTitle = mRadioPreference.getContext().getString(titleRes);
+        assertTrue(buttonTitle + " button should be checked.", getButton(type).isChecked());
+        assertTrue(
                 "Buttons except " + buttonTitle + " should be unchecked.", isRestUnchecked(type));
     }
 
@@ -326,8 +422,7 @@ public class AdaptiveToolbarSettingsFragmentTest {
                 R.style.Theme_Chromium_Settings,
                 new FragmentFactory() {
                     @Override
-                    public Fragment instantiate(
-                            @NonNull ClassLoader classLoader, @NonNull String className) {
+                    public Fragment instantiate(ClassLoader classLoader, String className) {
                         Fragment fragment = super.instantiate(classLoader, className);
                         if (fragment instanceof ProfileDependentSetting) {
                             ((ProfileDependentSetting) fragment).setProfile(mProfile);

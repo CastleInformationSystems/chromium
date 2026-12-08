@@ -42,16 +42,23 @@ BASE_FEATURE(kCtmColorManagement, base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kDrmColorSpaceDefaultIsRec709, base::FEATURE_DISABLED_BY_DEFAULT);
 #endif
 
+#if BUILDFLAG(IS_MAC)
 BASE_FEATURE(kCADisplayLinkInBrowser, base::FEATURE_DISABLED_BY_DEFAULT);
 
-// TODO(gildekel): A temporary flag to control whether EDID-based (vs.
-// port-based) display IDs are generated per display. Remove once the migration
-// process it complete (b/193019614).
-BASE_FEATURE(kEnableEdidBasedDisplayIds, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kCADisplayLinkInGpu, base::FEATURE_DISABLED_BY_DEFAULT);
 
-bool IsEdidBasedDisplayIdsEnabled() {
-  return base::FeatureList::IsEnabled(kEnableEdidBasedDisplayIds);
-}
+// Minimum macOS major version (e.g. "14", "15", "26", or "27") required
+// to use CADisplayLink in the GPU process when `kCADisplayLinkInGpu` is
+// enabled.
+// The minimum required version has been raised to macOS 15.0, as CVDisplayLink
+// is fully deprecated at this version and replaced by CADisplayLink.
+BASE_FEATURE_PARAM(int,
+                   kCADisplayLinkInGpuMinMacOSMajorVersion,
+                   &kCADisplayLinkInGpu,
+                   15);
+
+BASE_FEATURE(kSkipPostTaskForCallbacks, base::FEATURE_ENABLED_BY_DEFAULT);
+#endif
 
 // Enable display scale factor meant for OLED display.
 BASE_FEATURE(kOledScaleFactorEnabled, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -108,18 +115,6 @@ BASE_FEATURE(kOpsDisplayScaleFactor, base::FEATURE_DISABLED_BY_DEFAULT);
 
 bool IsOpsDisplayScaleFactorEnabled() {
   return base::FeatureList::IsEnabled(kOpsDisplayScaleFactor);
-}
-
-// Optimizes ScreenWinDisplay lookup by caching an HMONITOR for each display.
-// This is part of a combined performance experiment so requires both this flag
-// and "ReducePPMs". In case of errors this flag can be disabled without
-// affecting the rest of the experiment.
-BASE_FEATURE(kScreenWinDisplayLookupByHMONITOR,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-bool IsScreenWinDisplayLookupByHMONITOREnabled() {
-  return base::FeatureList::IsEnabled(base::features::kReducePPMs) &&
-         base::FeatureList::IsEnabled(kScreenWinDisplayLookupByHMONITOR);
 }
 
 // When this feature is enabled, a different notification will be displayed to

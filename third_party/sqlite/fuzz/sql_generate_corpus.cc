@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "base/command_line.h"
+#include "base/containers/span.h"
 #include "base/files/file.h"
 #include "base/files/file_path.h"
 #include "base/logging.h"
@@ -29,7 +30,6 @@ using namespace sql_query_grammar;
 // 2. Add functionality to start with a specific database so that the
 // fuzzer doesn't waste so much time getting a sufficiently complicated
 // database.
-// 3. FTS3 Corpus
 
 namespace {
 constexpr int kMinNumInsertions = 15;
@@ -995,7 +995,7 @@ int main(int argc, char** argv) {
     }
 
     // Write the `proto_text` data to the file.
-    if (file.Write(0, proto_text.data(), proto_text.length()) < 0) {
+    if (!file.WriteAndCheck(0, base::as_byte_span(proto_text))) {
       LOG(FATAL) << "Failed to write to file " << file_path;
     }
   }

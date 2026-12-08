@@ -20,8 +20,10 @@
 #include "components/content_settings/core/common/features.h"
 #include "components/permissions/features.h"
 #include "components/permissions/permission_request.h"
+#include "components/permissions/permission_request_data.h"
 #include "components/permissions/permission_uma_util.h"
 #include "components/permissions/permissions_client.h"
+#include "components/permissions/request_type.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/permission_result.h"
 #include "content/public/browser/render_frame_host.h"
@@ -32,6 +34,7 @@
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/permissions/permission_utils.h"
 #include "third_party/blink/public/common/web_preferences/web_preferences.h"
+#include "third_party/blink/public/public_buildflags.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
@@ -66,8 +69,7 @@ PermissionDelegationMode GetPermissionDelegationMode(
   if (permission == ContentSettingsType::NOTIFICATIONS) {
     return PermissionDelegationMode::kUndelegated;
   }
-  if (permission == ContentSettingsType::STORAGE_ACCESS ||
-      permission == ContentSettingsType::TOP_LEVEL_STORAGE_ACCESS) {
+  if (permission == ContentSettingsType::STORAGE_ACCESS) {
     return PermissionDelegationMode::kDoubleKeyed;
   }
   return PermissionDelegationMode::kDelegated;
@@ -78,7 +80,10 @@ constexpr const char* kIsFileURLHistogram =
     "Permissions.GetLastCommittedOriginAsURL.IsFileURL";
 #endif
 
-RequestTypeForUma GetUmaValueForRequests(const RequestType first_request) {
+}  // namespace
+
+RequestTypeForUma PermissionUtil::GetUmaValueForMultipleRequests(
+    const RequestType first_request) {
   if (
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
       first_request == RequestType::kCameraPanTiltZoom ||
@@ -96,8 +101,6 @@ RequestTypeForUma GetUmaValueForRequests(const RequestType first_request) {
   return RequestTypeForUma::UNKNOWN;
 }
 
-}  // namespace
-
 // The returned strings must match any Field Trial configs for the Permissions
 // kill switch e.g. Permissions.Action.Geolocation etc..
 std::string PermissionUtil::GetPermissionString(
@@ -109,29 +112,29 @@ std::string PermissionUtil::GetPermissionString(
   return blink::GetPermissionString(permission);
 }
 
+RequestTypeForUma PermissionUtil::GetUmaValueForRequest(
+    const PermissionRequest& request) {
+  return GetUmaValueForRequestType(request.request_type(),
+                                   request.GetGeolocationPromptType());
+}
+
 RequestTypeForUma PermissionUtil::GetUmaValueForRequests(
     const std::vector<std::unique_ptr<PermissionRequest>>& requests) {
   CHECK(!requests.empty());
-  const RequestType request_type = requests[0]->request_type();
   if (requests.size() == 1) {
-    return GetUmaValueForRequestType(request_type);
+    return GetUmaValueForRequest(*requests[0]);
   }
-  return permissions::GetUmaValueForRequests(request_type);
-}
-
-RequestTypeForUma PermissionUtil::GetUmaValueForRequests(
-    const std::vector<base::WeakPtr<PermissionRequest>>& requests) {
-  CHECK(!requests.empty());
-  const RequestType request_type = requests[0]->request_type();
-  if (requests.size() == 1) {
-    return GetUmaValueForRequestType(request_type);
-  }
-  return permissions::GetUmaValueForRequests(request_type);
+  return GetUmaValueForMultipleRequests(requests[0]->request_type());
 }
 
 RequestTypeForUma PermissionUtil::GetUmaValueForRequestType(
-    RequestType request_type) {
+    RequestType request_type,
+    std::optional<GeolocationPromptType> geolocation_prompt_type) {
   switch (request_type) {
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+    case RequestType::kAmbientLogin:
+      return RequestTypeForUma::PERMISSION_AMBIENT_LOGIN;
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
     case RequestType::kArSession:
       return RequestTypeForUma::PERMISSION_AR;
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
@@ -149,14 +152,23 @@ RequestTypeForUma PermissionUtil::GetUmaValueForRequestType(
     case RequestType::kLocalFonts:
       return RequestTypeForUma::PERMISSION_LOCAL_FONTS;
 #endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
-    case RequestType::kLocalNetworkAccess:
-      return RequestTypeForUma::PERMISSION_LOCAL_NETWORK_ACCESS;
     case RequestType::kLocalNetwork:
       return RequestTypeForUma::PERMISSION_LOCAL_NETWORK;
     case RequestType::kLoopbackNetwork:
       return RequestTypeForUma::PERMISSION_LOOPBACK_NETWORK;
     case RequestType::kGeolocation:
-      return RequestTypeForUma::PERMISSION_GEOLOCATION;
+      if (!geolocation_prompt_type.has_value()) {
+        return RequestTypeForUma::PERMISSION_GEOLOCATION;
+      }
+      switch (geolocation_prompt_type.value()) {
+        case GeolocationPromptType::kApproximateOnly:
+          return RequestTypeForUma::PERMISSION_GEOLOCATION_APPROXIMATE;
+        case GeolocationPromptType::kApproximateOrPrecise:
+          return RequestTypeForUma::
+              PERMISSION_GEOLOCATION_APPROXIMATE_OR_PRECISE;
+        case GeolocationPromptType::kUpgradeToPrecise:
+          return RequestTypeForUma::PERMISSION_GEOLOCATION_UPGRADE;
+      }
     case RequestType::kHandTracking:
       return RequestTypeForUma::PERMISSION_HAND_TRACKING;
     case RequestType::kIdleDetection:
@@ -191,7 +203,7 @@ RequestTypeForUma PermissionUtil::GetUmaValueForRequestType(
     case RequestType::kRegisterProtocolHandler:
       return RequestTypeForUma::REGISTER_PROTOCOL_HANDLER;
 #endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(ENABLE_SMART_CARD)
     case RequestType::kSmartCard:
       return RequestTypeForUma::PERMISSION_SMART_CARD;
 #endif
@@ -205,8 +217,6 @@ RequestTypeForUma PermissionUtil::GetUmaValueForRequestType(
 #endif
     case RequestType::kWindowManagement:
       return RequestTypeForUma::PERMISSION_WINDOW_MANAGEMENT;
-    case RequestType::kTopLevelStorageAccess:
-      return RequestTypeForUma::PERMISSION_TOP_LEVEL_STORAGE_ACCESS;
     case RequestType::kFileSystemAccess:
       return RequestTypeForUma::PERMISSION_FILE_SYSTEM_ACCESS;
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
@@ -324,9 +334,6 @@ bool PermissionUtil::GetPermissionType(ContentSettingsType type,
     case ContentSettingsType::STORAGE_ACCESS:
       *out = PermissionType::STORAGE_ACCESS_GRANT;
       break;
-    case ContentSettingsType::TOP_LEVEL_STORAGE_ACCESS:
-      *out = PermissionType::TOP_LEVEL_STORAGE_ACCESS;
-      break;
     case ContentSettingsType::CAMERA_PAN_TILT_ZOOM:
       *out = PermissionType::CAMERA_PAN_TILT_ZOOM;
       break;
@@ -390,7 +397,28 @@ bool PermissionUtil::IsLowPriorityPermissionRequest(
 }
 
 bool PermissionUtil::ShouldCurrentRequestUsePermissionElementSecondaryUI(
-    PermissionPrompt::Delegate* delegate) {
+    const PermissionPrompt::Delegate* delegate,
+    content::WebContents* web_contents) {
+  if (delegate->Requests().empty()) {
+    return false;
+  }
+  if (permissions::PermissionsClient::AllowEmbeddedPermissionPromptForSurface(
+          web_contents) &&
+      permissions::PermissionsClient::Get()
+          ->IsPrivilegedInternalWebUIOrNewTabPage(
+              web_contents, delegate->GetRequestingOrigin(),
+              /*already_overrode_requester=*/true)) {
+    return true;
+  }
+  return ShouldCurrentRequestUsePermissionElementSecondaryUI(delegate);
+}
+
+bool PermissionUtil::ShouldCurrentRequestUsePermissionElementSecondaryUI(
+    const PermissionPrompt::Delegate* delegate) {
+  if (delegate->Requests().empty()) {
+    return false;
+  }
+
   if (!base::FeatureList::IsEnabled(blink::features::kGeolocationElement) &&
       !base::FeatureList::IsEnabled(blink::features::kUserMediaElement) &&
       !base::FeatureList::IsEnabled(blink::features::kWebAppInstallation)) {
@@ -440,11 +468,11 @@ bool PermissionUtil::DoesStoreTemporaryGrantsInHcsm(ContentSettingsType type) {
 // content/browser/permissions/permission_util.cc.
 GURL PermissionUtil::GetLastCommittedOriginAsURL(
     content::RenderFrameHost* render_frame_host) {
-  DCHECK(render_frame_host);
+  CHECK(render_frame_host);
 
+#if BUILDFLAG(IS_ANDROID)
   content::WebContents* web_contents =
       content::WebContents::FromRenderFrameHost(render_frame_host);
-#if BUILDFLAG(IS_ANDROID)
   // If `allow_universal_access_from_file_urls` flag is enabled, a file:/// can
   // change its url via history.pushState/replaceState to any other url,
   // including about:blank. To avoid user confusion we should always use a
@@ -459,12 +487,14 @@ GURL PermissionUtil::GetLastCommittedOriginAsURL(
   }
 #endif
 
-  if (render_frame_host->GetLastCommittedOrigin().GetURL().is_empty()) {
-    if (!web_contents->GetVisibleURL().is_empty()) {
-      return web_contents->GetVisibleURL();
-    }
+  const url::Origin& origin = render_frame_host->GetLastCommittedOrigin();
+  if (origin.opaque() && render_frame_host->IsInPrimaryMainFrame()) {
+    // For historical reasons we are supporting permission grants to sandboxed
+    // documents.
+    // TODO(https://crbug.com/571135408): Revisit this logic.
+    return origin.GetTupleOrPrecursorTupleIfOpaque().GetURL();
   }
-  return render_frame_host->GetLastCommittedOrigin().GetURL();
+  return origin.GetURL();
 }
 
 ContentSettingsType PermissionUtil::PermissionTypeToContentSettingsTypeSafe(
@@ -524,8 +554,6 @@ ContentSettingsType PermissionUtil::PermissionTypeToContentSettingsTypeSafe(
       return ContentSettingsType::SMART_CARD_DATA;
     case PermissionType::STORAGE_ACCESS_GRANT:
       return ContentSettingsType::STORAGE_ACCESS;
-    case PermissionType::TOP_LEVEL_STORAGE_ACCESS:
-      return ContentSettingsType::TOP_LEVEL_STORAGE_ACCESS;
     case PermissionType::CAMERA_PAN_TILT_ZOOM:
       return ContentSettingsType::CAMERA_PAN_TILT_ZOOM;
     case PermissionType::WINDOW_MANAGEMENT:
@@ -693,7 +721,22 @@ bool PermissionUtil::HasUserGesture(PermissionPrompt::Delegate* delegate) {
 
 bool PermissionUtil::CanPermissionRequestIgnoreStatus(
     const std::unique_ptr<PermissionRequestData>& request,
-    content::PermissionStatusSource source) {
+    content::PermissionStatusSource source,
+    blink::mojom::PermissionStatus status,
+    content::WebContents* web_contents) {
+  // Support requests from side panels/omnibox popup/omnibox everywhere/NTP to
+  // be shown still, even if the permission status is denied. These requests
+  // will use the embedded permission prompt.
+  if (permissions::PermissionsClient::AllowEmbeddedPermissionPromptForSurface(
+          web_contents) &&
+      permissions::PermissionsClient::Get()
+          ->IsPrivilegedInternalWebUIOrNewTabPage(
+              web_contents, request->requesting_origin,
+              /*already_overrode_requester=*/true) &&
+      status != blink::mojom::PermissionStatus::GRANTED) {
+    return true;
+  }
+
   if (!request->IsEmbeddedPermissionElementInitiated()) {
     return false;
   }

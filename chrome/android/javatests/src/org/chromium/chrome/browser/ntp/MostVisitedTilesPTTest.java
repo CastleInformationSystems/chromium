@@ -8,6 +8,7 @@ import android.os.Build;
 
 import androidx.test.filters.MediumTest;
 
+import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.ClassRule;
 import org.junit.FixMethodOrder;
@@ -17,14 +18,12 @@ import org.junit.runner.RunWith;
 import org.junit.runners.MethodSorters;
 
 import org.chromium.base.test.util.Batch;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.MinAndroidSdkLevel;
 import org.chromium.base.test.util.Restriction;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.suggestions.SiteSuggestion;
 import org.chromium.chrome.browser.util.BrowserUiUtils.ModuleTypeOnStartAndNtp;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
@@ -44,9 +43,10 @@ import java.util.List;
 
 /** Tests the Most Visited Tiles in the NTP. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 @Batch(Batch.PER_CLASS)
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
+// Tests the Java native NTP, which is not used on desktop (it uses the WebUI NTP).
+@Restriction(DeviceFormFactor.PHONE_OR_TABLET)
 public class MostVisitedTilesPTTest {
     @ClassRule public static EmbeddedTestServerRule sTestServerRule = new EmbeddedTestServerRule();
 
@@ -63,6 +63,10 @@ public class MostVisitedTilesPTTest {
     public static void beforeClass() {
         sSiteSuggestions =
                 NewTabPageTestUtils.createFakeSiteSuggestions(sTestServerRule.getServer());
+    }
+
+    @Before
+    public void setUp() {
         FakeMostVisitedSites mostVisitedSites = new FakeMostVisitedSites();
         mostVisitedSites.setTileSuggestions(sSiteSuggestions);
         sSuggestionsDeps.getFactory().mostVisitedSites = mostVisitedSites;
@@ -70,29 +74,13 @@ public class MostVisitedTilesPTTest {
 
     @Test
     @MediumTest
-    @DisableFeatures({ChromeFeatureList.MOST_VISITED_TILES_CUSTOMIZATION})
-    public void testClickFirstMVT_DisableMvtCustomization() {
+    public void testClickFirstMVT() {
         doClickMVTTest(0);
     }
 
     @Test
     @MediumTest
-    @EnableFeatures({ChromeFeatureList.MOST_VISITED_TILES_CUSTOMIZATION})
-    public void testClickFirstMVT_EnableMvtCustomization() {
-        doClickMVTTest(0);
-    }
-
-    @Test
-    @MediumTest
-    @DisableFeatures({ChromeFeatureList.MOST_VISITED_TILES_CUSTOMIZATION})
-    public void testClickLastMVT_DisableMvtCustomization() {
-        doClickMVTTest(7);
-    }
-
-    @Test
-    @MediumTest
-    @EnableFeatures({ChromeFeatureList.MOST_VISITED_TILES_CUSTOMIZATION})
-    public void testClickLastMVT_EnableMvtCustomization() {
+    public void testClickLastMVT() {
         doClickMVTTest(7);
     }
 

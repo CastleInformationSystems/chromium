@@ -10,14 +10,21 @@
 #include <string_view>
 #include <utility>
 
+#include "base/command_line.h"
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
+#include "base/debug/crash_logging.h"
+#include "base/debug/dump_without_crashing.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/notimplemented.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_split.h"
+#include "base/strings/string_view_util.h"
+#include "base/task/single_thread_task_runner.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
 #include "gpu/command_buffer/service/command_buffer_service.h"
@@ -25,6 +32,7 @@
 #include "gpu/command_buffer/service/feature_info.h"
 #include "gpu/command_buffer/service/gl_utils.h"
 #include "gpu/command_buffer/service/gpu_fence_manager.h"
+#include "gpu/command_buffer/service/gpu_switches.h"
 #include "gpu/command_buffer/service/gpu_tracer.h"
 #include "gpu/command_buffer/service/multi_draw_manager.h"
 #include "gpu/command_buffer/service/passthrough_program_cache.h"
@@ -32,12 +40,13 @@
 #include "gpu/command_buffer/service/service_utils.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_manager.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
+#include "gpu/config/gpu_crash_keys.h"
 #include "gpu/config/gpu_finch_features.h"
+#include "gpu/config/gpu_switches.h"
 #include "third_party/perfetto/include/perfetto/tracing/track.h"
 #include "ui/gl/gl_implementation.h"
 #include "ui/gl/gl_utils.h"
 #include "ui/gl/gl_version_info.h"
-#include "ui/gl/gpu_switching_manager.h"
 #include "ui/gl/init/gl_factory.h"
 #include "ui/gl/progress_reporter.h"
 #include "ui/gl/scoped_make_current.h"
@@ -49,11 +58,25 @@
 namespace gpu {
 namespace gles2 {
 
+BASE_FEATURE(kEnforceSharedImageAccessForGLReads,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kRestrictSharedImageAttachmentsToColorAttachments,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kRejectUnclearedSharedImageOnClearFailure,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 namespace {
+
+// TODO(https://crbug.com/574216445): Remove post safe roll out of M160.
+BASE_FEATURE(kDisallowSharedImageRedifinition,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 GLenum GetterForTextureTarget(GLenum target) {
   switch (target) {
     case GL_TEXTURE_2D:
       return GL_TEXTURE_BINDING_2D;
+    case GL_TEXTURE_2D_ARRAY:
+      return GL_TEXTURE_BINDING_2D_ARRAY;
     case GL_TEXTURE_EXTERNAL_OES:
       return GL_TEXTURE_BINDING_EXTERNAL_OES;
     case GL_TEXTURE_RECTANGLE_ANGLE:
@@ -99,8 +122,8 @@ class ScopedFramebufferBindingReset {
 
 class ScopedTextureBindingReset {
  public:
-  // |texture_target| only supports GL_TEXTURE_2D, GL_TEXTURE_EXTERNAL_OES, and
-  // GL_TEXTURE_RECTANGLE_ANGLE.
+  // |texture_target| only supports GL_TEXTURE_2D, GL_TEXTURE_2D_ARRAY,
+  // GL_TEXTURE_EXTERNAL_OES, and GL_TEXTURE_RECTANGLE_ANGLE.
   ScopedTextureBindingReset(gl::GLApi* api, GLenum texture_target)
       : api_(api), texture_target_(texture_target), texture_(0) {
     api_->glGetIntegervFn(GetterForTextureTarget(texture_target_), &texture_);
@@ -174,6 +197,31 @@ class ScopedScissorTestReset {
   GLboolean scissor_test_;
 };
 
+class ScopedRasterizerDiscardReset {
+ public:
+  explicit ScopedRasterizerDiscardReset(gl::GLApi* api,
+                                        bool rasterizer_discard_available)
+      : api_(api), rasterizer_discard_available_(rasterizer_discard_available) {
+    if (rasterizer_discard_available_) {
+      api_->glGetBooleanvFn(GL_RASTERIZER_DISCARD, &rasterizer_discard_);
+    }
+  }
+  ~ScopedRasterizerDiscardReset() {
+    if (rasterizer_discard_available_) {
+      if (rasterizer_discard_) {
+        api_->glEnableFn(GL_RASTERIZER_DISCARD);
+      } else {
+        api_->glDisableFn(GL_RASTERIZER_DISCARD);
+      }
+    }
+  }
+
+ private:
+  raw_ptr<gl::GLApi> api_;
+  const bool rasterizer_discard_available_;
+  GLboolean rasterizer_discard_;
+};
+
 template <typename ClientType, typename ServiceType, typename DeleteFunction>
 void DeleteServiceObjects(ClientServiceMap<ClientType, ServiceType>* id_map,
                           bool have_context,
@@ -196,6 +244,159 @@ bool GetClientID(const ClientServiceMap<ClientType, ServiceType>* map,
   *result = static_cast<ResultType>(client_id);
   return true;
 }
+
+// Extensions that are enabled via emulation on the client side or needed for
+// basic command buffer functionality.  Make sure they are always enabled.
+constexpr const char* kRequiredFunctionalityExtensions[] = {
+    "GL_ANGLE_blob_cache",
+    "GL_ANGLE_framebuffer_blit",
+#if BUILDFLAG(IS_FUCHSIA)
+    "GL_ANGLE_memory_object_fuchsia",
+#endif
+    "GL_ANGLE_memory_size",
+    "GL_ANGLE_native_id",
+#if BUILDFLAG(IS_FUCHSIA)
+    "GL_ANGLE_semaphore_fuchsia",
+#endif
+    "GL_ANGLE_texture_storage_external",
+    "GL_ANGLE_texture_usage",
+    "GL_ANGLE_trim_memory",
+    "GL_CHROMIUM_bind_uniform_location",
+    "GL_CHROMIUM_sync_query",
+    "GL_EXT_debug_marker",
+    "GL_EXT_memory_object",
+    "GL_EXT_memory_object_fd",
+    "GL_EXT_semaphore",
+    "GL_EXT_semaphore_fd",
+    "GL_KHR_debug",
+    "GL_NV_fence",
+    "GL_EXT_EGL_image_array",
+    "GL_EXT_EGL_image_storage",
+    "GL_OES_EGL_image",
+    "GL_OES_EGL_image_external",
+    "GL_OES_EGL_image_external_essl3",
+#if BUILDFLAG(IS_APPLE)
+    "GL_ANGLE_texture_rectangle",
+#endif
+    "GL_ANGLE_vulkan_image",
+};
+
+// Extensions that are not required but are used for command buffer
+// functionality. They are enabled by default but some tests request them
+// individually to ensure there is test coverage of them not being present.
+static constexpr const char* kOptionalFunctionalityExtensions[] = {
+    "GL_ANGLE_depth_texture",
+    "GL_ANGLE_framebuffer_multisample",
+    "GL_ANGLE_get_tex_level_parameter",
+    "GL_ANGLE_instanced_arrays",
+    "GL_ANGLE_memory_object_flags",
+    "GL_ANGLE_pack_reverse_row_order",
+    "GL_ANGLE_translated_shader_source",
+    "GL_EXT_blend_minmax",
+    "GL_EXT_discard_framebuffer",
+    "GL_EXT_disjoint_timer_query",
+    "GL_EXT_map_buffer_range",
+    "GL_EXT_multisampled_render_to_texture",
+    "GL_EXT_occlusion_query_boolean",
+    "GL_EXT_sRGB",
+    "GL_EXT_sRGB_write_control",
+    "GL_EXT_texture_format_BGRA8888",
+    "GL_EXT_texture_norm16",
+    "GL_EXT_texture_rg",
+    "GL_EXT_texture_sRGB_decode",
+    "GL_EXT_texture_storage",
+    "GL_EXT_unpack_subimage",
+    "GL_KHR_parallel_shader_compile",
+    "GL_KHR_robust_buffer_access_behavior",
+    "GL_OES_mapbuffer",
+#if BUILDFLAG(IS_CHROMEOS)
+    // Required for Webgl to display in overlay on ChromeOS devices.
+    // TODO(crbug.com/40244202): Consider for other platforms.
+    "GL_MESA_framebuffer_flip_y",
+#endif
+    "GL_NV_pack_subimage",
+    "GL_NV_pixel_buffer_object",
+    "GL_OES_depth32",
+    "GL_OES_packed_depth_stencil",
+    "GL_OES_rgb8_rgba8",
+    "GL_OES_vertex_array_object",
+    "NV_EGL_stream_consumer_external",
+};
+
+// List of extensions needed to implement WebGL extensions and other command
+// decoder client functionality.
+constexpr const char* kValidRequestableExtensions[] = {
+    "GL_ANGLE_clip_cull_distance",
+    "GL_ANGLE_compressed_texture_etc",
+    "GL_ANGLE_instanced_arrays",
+    "GL_ANGLE_multi_draw",
+    "GL_ANGLE_polygon_mode",
+    "GL_ANGLE_provoking_vertex",
+    "GL_ANGLE_shader_pixel_local_storage",
+    "GL_ANGLE_shader_pixel_local_storage_coherent",
+    "GL_ANGLE_stencil_texturing",
+    "GL_ANGLE_texture_compression_dxt1",
+    "GL_ANGLE_texture_compression_dxt3",
+    "GL_ANGLE_texture_compression_dxt5",
+    "GL_ANGLE_translated_shader_source",
+    "GL_CHROMIUM_color_buffer_float_rgb",
+    "GL_CHROMIUM_color_buffer_float_rgba",
+    "GL_CHROMIUM_depth_texture",
+    "GL_CHROMIUM_framebuffer_multisample",
+    "GL_EXT_blend_func_extended",
+    "GL_EXT_blend_minmax",
+    "GL_EXT_clip_control",
+    "GL_EXT_color_buffer_float",
+    "GL_EXT_color_buffer_half_float",
+    "GL_EXT_conservative_depth",
+    "GL_EXT_depth_clamp",
+    "GL_EXT_discard_framebuffer",
+    "GL_EXT_disjoint_timer_query",
+    "GL_EXT_disjoint_timer_query_webgl2",
+    "GL_EXT_draw_buffers",
+    "GL_EXT_float_blend",
+    "GL_EXT_frag_depth",
+    "GL_EXT_multisampled_render_to_texture",
+    "GL_EXT_polygon_offset_clamp",
+    "GL_EXT_render_snorm",
+    "GL_EXT_sRGB",
+    "GL_EXT_shader_texture_lod",
+    "GL_EXT_texture_compression_bptc",
+    "GL_EXT_texture_compression_dxt1",
+    "GL_EXT_texture_compression_rgtc",
+    "GL_EXT_texture_compression_s3tc",
+    "GL_EXT_texture_compression_s3tc_srgb",
+    "GL_EXT_texture_filter_anisotropic",
+    "GL_EXT_texture_mirror_clamp_to_edge",
+    "GL_EXT_texture_norm16",
+    "GL_IMG_texture_compression_pvrtc",
+    "GL_KHR_parallel_shader_compile",
+    "GL_KHR_texture_compression_astc_hdr",
+    "GL_KHR_texture_compression_astc_ldr",
+    "GL_NV_shader_noperspective_interpolation",
+    "GL_OES_compressed_ETC1_RGB8_texture",
+    "GL_OES_draw_buffers_indexed",
+    "GL_OES_element_index_uint",
+    "GL_OES_fbo_render_mipmap",
+    "GL_OES_packed_depth_stencil",
+    "GL_OES_rgb8_rgba8",
+    "GL_OES_sample_variables",
+    "GL_OES_shader_multisample_interpolation",
+    "GL_OES_standard_derivatives",
+    "GL_OES_texture_float",
+    "GL_OES_texture_float_linear",
+    "GL_OES_texture_half_float",
+    "GL_OES_texture_half_float_linear",
+    "GL_OES_vertex_array_object",
+    "GL_OVR_multiview2",
+    "GL_QCOM_render_shared_exponent",
+};
+
+// List of extensions needed to implement draft (not-yet-released)
+// WebGL extensions.
+constexpr const char* kValidRequestableWebGLDraftExtensions[] = {
+    "GL_ANGLE_base_vertex_base_instance",
+};
 
 void RequestExtensions(gl::GLApi* api,
                        const gfx::ExtensionSet& requestable_extensions,
@@ -221,6 +422,28 @@ void GL_APIENTRY PassthroughGLDebugMessageCallback(GLenum source,
   command_decoder->OnDebugMessage(source, type, id, severity, length, message);
   LogGLDebugMessage(source, type, id, severity, length, message,
                     command_decoder->GetLogger());
+
+  if (source == GL_DEBUG_SOURCE_OTHER && type == GL_DEBUG_TYPE_PORTABILITY &&
+      (id == 0xBADDEF || id == 0xBADBA5E)) {
+    // Note: log_message cannot contain any user data. The error strings
+    // generated from ANGLE are all static strings and do not contain user
+    // information such as shader source code. Be careful if updating the
+    // contents of this string.
+    std::string log_message = base::NumberToString(id);
+    if (message && length > 0) {
+      log_message += ": " + std::string(message, length);
+    }
+    LOG(ERROR) << log_message;
+    crash_keys::gpu_gl_error_message.Set(log_message);
+    // Limit to 1 report per GPU process
+    static uint32_t reports_left = 1;
+    static bool no_dump = base::CommandLine::ForCurrentProcess()->HasSwitch(
+        switches::kDisableDumpWithoutCrashingOnAnglePortabilityMessages);
+    if (reports_left > 0 && !no_dump) {
+      base::debug::DumpWithoutCrashing();
+      --reports_left;
+    }
+  }
 }
 
 GLsizeiptr GL_APIENTRY
@@ -317,6 +540,53 @@ GLES2DecoderPassthroughImpl::ScopedPixelLocalStorageInterrupt::
   }
 }
 
+GLES2DecoderPassthroughImpl::ScopedSharedContextCurrent::
+    ScopedSharedContextCurrent(GLES2DecoderPassthroughImpl* impl,
+                               gl::GLContext* context,
+                               gl::GLSurface* surface)
+    : impl_(impl),
+      decoder_context_was_current_(impl_->IsDecoderContextCurrent()) {
+  // Only interrupt pixel local storage on the decoder's own context.
+  if (decoder_context_was_current_ &&
+      impl_->has_activated_pixel_local_storage_) {
+    impl_->api()->glFramebufferPixelLocalStorageInterruptANGLEFn();
+    pixel_local_storage_interrupted_ = true;
+  }
+  scoped_make_current_.emplace(context, surface);
+}
+
+GLES2DecoderPassthroughImpl::ScopedSharedContextCurrent::
+    ~ScopedSharedContextCurrent() {
+  // Restore the previously current context.
+  scoped_make_current_.reset();
+
+  if (!impl_->IsDecoderContextCurrent()) {
+    if (decoder_context_was_current_) {
+      LOG(ERROR) << "GLES2DecoderPassthroughImpl: failed to restore context "
+                    "after using the shared context.";
+      impl_->MarkContextLost(error::kMakeCurrentFailed);
+    }
+    // Don't make further GL calls; they would run on the wrong context.
+    return;
+  }
+
+  if (pixel_local_storage_interrupted_) {
+    impl_->api()->glFramebufferPixelLocalStorageRestoreANGLEFn();
+  }
+}
+
+bool GLES2DecoderPassthroughImpl::ScopedSharedContextCurrent::
+    IsContextCurrent() {
+  return scoped_make_current_->IsContextCurrent();
+}
+
+bool GLES2DecoderPassthroughImpl::IsDecoderContextCurrent() const {
+  // Check Chromium's notion of the current context first; IsCurrent() DCHECKs
+  // that it matches when the native context is current.
+  return context_ && gl::GLContext::GetCurrent() == context_.get() &&
+         context_->IsCurrent(nullptr);
+}
+
 PassthroughResources::PassthroughResources() : texture_object_map(nullptr) {}
 PassthroughResources::~PassthroughResources() = default;
 
@@ -334,6 +604,16 @@ bool PassthroughResources::ResumeSharedImageAccessIfNeeded(gl::GLApi* api) {
     }
   }
   return success;
+}
+
+void PassthroughResources::MarkContextLost() {
+  texture_object_map.ForEach(
+      [](GLuint client_id, scoped_refptr<TexturePassthrough> texture) {
+        texture->MarkContextLost();
+      });
+  for (auto& pair : texture_shared_image_map) {
+    pair.second.representation()->OnContextLost();
+  }
 }
 
 void PassthroughResources::Destroy(gl::GLApi* api,
@@ -399,11 +679,52 @@ void PassthroughResources::Destroy(gl::GLApi* api,
   }
   texture_object_map.Clear();
   texture_shared_image_map.clear();
+  shared_image_client_ids_by_service_id.clear();
+}
+
+void PassthroughResources::AddSharedImage(GLuint client_id,
+                                          SharedImageData shared_image_data) {
+  if (texture_shared_image_map.contains(client_id)) {
+    RemoveSharedImage(client_id);
+  }
+  shared_image_client_ids_by_service_id[shared_image_data.service_id()].insert(
+      client_id);
+  texture_shared_image_map.emplace(client_id, std::move(shared_image_data));
+}
+
+void PassthroughResources::RemoveSharedImage(GLuint client_id) {
+  auto it = texture_shared_image_map.find(client_id);
+  if (it == texture_shared_image_map.end()) {
+    return;
+  }
+  auto client_ids_it =
+      shared_image_client_ids_by_service_id.find(it->second.service_id());
+  CHECK(client_ids_it != shared_image_client_ids_by_service_id.end());
+  client_ids_it->second.erase(client_id);
+  if (client_ids_it->second.empty()) {
+    shared_image_client_ids_by_service_id.erase(client_ids_it);
+  }
+  texture_shared_image_map.erase(it);
+}
+
+bool PassthroughResources::IsSharedImageWithoutAccess(GLuint service_id) const {
+  auto client_ids_it = shared_image_client_ids_by_service_id.find(service_id);
+  if (client_ids_it == shared_image_client_ids_by_service_id.end()) {
+    return false;
+  }
+  for (GLuint client_id : client_ids_it->second) {
+    auto it = texture_shared_image_map.find(client_id);
+    CHECK(it != texture_shared_image_map.end());
+    if (it->second.is_being_accessed()) {
+      return false;
+    }
+  }
+  return true;
 }
 
 PassthroughResources::SharedImageData::SharedImageData() = default;
 PassthroughResources::SharedImageData::SharedImageData(
-    const GLES2DecoderPassthroughImpl* impl,
+    GLES2DecoderPassthroughImpl* impl,
     std::unique_ptr<GLTexturePassthroughImageRepresentation> representation)
     : representation_(std::move(representation)) {
   DCHECK(representation_);
@@ -416,6 +737,12 @@ PassthroughResources::SharedImageData::SharedImageData(
     SharedImageData&& other) = default;
 PassthroughResources::SharedImageData::~SharedImageData() = default;
 
+GLuint PassthroughResources::SharedImageData::service_id() const {
+  // GetTexturePassthrough() CHECKs that there is exactly one expected plane,
+  // which is also verified when the shared image is imported.
+  return representation_->GetTexturePassthrough()->service_id();
+}
+
 PassthroughResources::SharedImageData&
 PassthroughResources::SharedImageData::operator=(SharedImageData&& other) {
   scoped_access_ = std::move(other.scoped_access_);
@@ -426,22 +753,69 @@ PassthroughResources::SharedImageData::operator=(SharedImageData&& other) {
 }
 
 void PassthroughResources::SharedImageData::EnsureClear(
-    const GLES2DecoderPassthroughImpl* impl) {
+    GLES2DecoderPassthroughImpl* impl) {
   // To avoid unnessary overhead we don't enable robust initialization on shared
   // gl context where all shared images are created, so we clear image here if
   // necessary.
-  if (!representation_->IsCleared()) {
+  if (representation_->IsCleared() && representation_->IsBackingCleared()) {
+    return;
+  }
+
+  // Beginning access can make another context current, e.g. while creating or
+  // syncing a GPU backing, and restoring the decoder's context can fail. Lose
+  // the context instead of making GL calls on the wrong one.
+  auto ensure_decoder_context_current = [impl]() {
+    if (impl->IsDecoderContextCurrent()) {
+      return true;
+    }
+    impl->MarkContextLost(error::kMakeCurrentFailed);
+    return false;
+  };
+  if (!ensure_decoder_context_current()) {
+    return;
+  }
+
+  // Move any pending errors into the decoder's error state so that only
+  // errors raised while clearing are checked below.
+  impl->FlushErrors();
+  if (impl->WasContextLost()) {
+    return;
+  }
+
+  if (representation_->IsCleared()) {
+    // The CompoundImageBacking is logically cleared (e.g., via a
+    // SharedMemoryImageBacking), but its underlying GPU backing has not yet had
+    // the initial pixels uploaded. Trigger a read access to perform the upload.
+    auto scoped_access = representation_->BeginScopedAccess(
+        GL_SHARED_IMAGE_ACCESS_MODE_READ_CHROMIUM,
+        SharedImageRepresentation::AllowUnclearedAccess::kYes);
+    if (!ensure_decoder_context_current()) {
+      return;
+    }
+    impl->FlushErrors();
+    return;
+  }
+
+  bool all_layers_cleared = true;
+  {
     // Allow uncleared access as we're going to clear the image.
     auto scoped_access = representation_->BeginScopedAccess(
         GL_SHARED_IMAGE_ACCESS_MODE_READWRITE_CHROMIUM,
         SharedImageRepresentation::AllowUnclearedAccess::kYes);
-
-    if (!scoped_access)
+    if (!ensure_decoder_context_current()) {
       return;
+    }
+
+    if (!scoped_access) {
+      impl->FlushErrors();
+      return;
+    }
 
     auto texture = representation_->GetTexturePassthrough();
     const bool use_oes_draw_buffers_indexed =
         impl->features().oes_draw_buffers_indexed;
+    bool has_rasterizer_discard =
+        impl->GetFeatureInfo()->gl_version_info().IsAtLeastGLES(3, 0);
 
     // Back up all state we are about to change.
     gl::GLApi* api = impl->api();
@@ -454,30 +828,67 @@ void PassthroughResources::SharedImageData::EnsureClear(
     ScopedColorMaskZeroReset color_mask_reset(api,
                                               use_oes_draw_buffers_indexed);
     ScopedScissorTestReset scissor_test_reset(api);
+    ScopedRasterizerDiscardReset rasterizer_discard_reset(
+        api, has_rasterizer_discard);
 
-    // Generate a new framebuffer and bind the shared image's uncleared texture
-    // to it.
+    // Generate a new framebuffer and bind the shared image's uncleared
+    // texture to it.
     GLuint fbo = 0;
     api->glGenFramebuffersEXTFn(1, &fbo);
     api->glBindFramebufferEXTFn(GL_FRAMEBUFFER, fbo);
     api->glBindTextureFn(texture->target(), texture->service_id());
-    api->glFramebufferTexture2DEXTFn(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
-                                     texture->target(), texture->service_id(),
-                                     0);
+
     // Clear the bound framebuffer.
     api->glClearColorFn(0, 0, 0, 0);
-    if (use_oes_draw_buffers_indexed)
+    if (use_oes_draw_buffers_indexed) {
       api->glColorMaskiOESFn(0, true, true, true, true);
-    else
+    } else {
       api->glColorMaskFn(true, true, true, true);
+    }
     api->glDisableFn(GL_SCISSOR_TEST);
-    api->glClearFn(GL_COLOR_BUFFER_BIT);
+    if (has_rasterizer_discard) {
+      api->glDisableFn(GL_RASTERIZER_DISCARD);
+    }
 
-    // Delete the generated framebuffer.
-    api->glFramebufferTexture2DEXTFn(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
-                                     texture->target(), 0, 0);
+    if (texture->target() == GL_TEXTURE_2D_ARRAY) {
+      const uint32_t layers = representation_->array_layers();
+      for (uint32_t layer = 0; layer < layers; ++layer) {
+        api->glFramebufferTextureLayerFn(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                         texture->service_id(), 0, layer);
+        if (api->glCheckFramebufferStatusEXTFn(GL_FRAMEBUFFER) !=
+            GL_FRAMEBUFFER_COMPLETE) {
+          all_layers_cleared = false;
+          break;
+        }
+        api->glClearFn(GL_COLOR_BUFFER_BIT);
+      }
+      api->glFramebufferTextureLayerFn(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                       0, 0, 0);
+    } else {
+      api->glFramebufferTexture2DEXTFn(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                       texture->target(),
+                                       texture->service_id(), 0);
+      if (api->glCheckFramebufferStatusEXTFn(GL_FRAMEBUFFER) !=
+          GL_FRAMEBUFFER_COMPLETE) {
+        all_layers_cleared = false;
+      } else {
+        api->glClearFn(GL_COLOR_BUFFER_BIT);
+      }
+      api->glFramebufferTexture2DEXTFn(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                       texture->target(), 0, 0);
+    }
+
+    // Delete the generated framebuffer before restoring bindings.
     api->glDeleteFramebuffersEXTFn(1, &fbo);
+  }
 
+  // Don't mark the image cleared if the driver reported an error. Errors
+  // remain in the decoder's error state for the client.
+  if (impl->FlushErrors() || impl->WasContextLost()) {
+    all_layers_cleared = false;
+  }
+
+  if (all_layers_cleared) {
     // Mark the shared image as cleared.
     representation_->SetCleared();
   }
@@ -649,13 +1060,12 @@ GLES2DecoderPassthroughImpl::GLES2DecoderPassthroughImpl(
       context_(),
       offscreen_(false),
       group_(group),
-      feature_info_(new FeatureInfo(group->feature_info()->workarounds(),
-                                    group->gpu_feature_info())),
+      feature_info_(base::MakeRefCounted<FeatureInfo>(
+          group->feature_info()->workarounds(),
+          group->gpu_feature_info())),
       emulated_back_buffer_(nullptr),
       bound_draw_framebuffer_(0),
       bound_read_framebuffer_(0),
-      gpu_decoder_category_(TRACE_EVENT_API_GET_CATEGORY_GROUP_ENABLED(
-          TRACE_DISABLED_BY_DEFAULT("gpu.decoder"))),
       gpu_trace_level_(2),
       gpu_trace_commands_(false),
       gpu_debug_commands_(false),
@@ -718,8 +1128,8 @@ GLES2Decoder::Error GLES2DecoderPassthroughImpl::DoCommandsImpl(
 
     const unsigned int arg_count = size - 1;
     unsigned int command_index = command - kFirstGLES2Command;
-    if (command_index < std::size(command_info)) {
-      const CommandInfo& info = UNSAFE_TODO(command_info[command_index]);
+    if (command_index < command_info.size()) {
+      const CommandInfo& info = command_info[command_index];
       unsigned int info_arg_count = static_cast<unsigned int>(info.arg_count);
       if ((info.arg_flags == cmd::kFixed && arg_count == info_arg_count) ||
           (info.arg_flags == cmd::kAtLeastN && arg_count >= info_arg_count)) {
@@ -754,6 +1164,19 @@ GLES2Decoder::Error GLES2DecoderPassthroughImpl::DoCommandsImpl(
       result = DoCommonCommand(command, arg_count, cmd_data);
     }
 
+    // A command must not leave a different GL context or surface current. If
+    // one did, subsequent commands would operate on the wrong context or
+    // surface, so treat it as a lost context. This only checks Chromium's
+    // bookkeeping, which is cheap enough to do per command.
+    if (result == error::kNoError && !context_lost_ &&
+        (gl::GLContext::GetCurrent() != context_.get() ||
+         gl::GLSurface::GetCurrent() != surface_.get())) {
+      LOG(ERROR) << "GLES2DecoderPassthroughImpl: context or surface is no "
+                    "longer current after command "
+                 << GetCommandName(command);
+      MarkContextLost(error::kMakeCurrentFailed);
+    }
+
     if (result == error::kNoError && context_lost_) {
       result = error::kLostContext;
     }
@@ -775,6 +1198,10 @@ GLES2Decoder::Error GLES2DecoderPassthroughImpl::DoCommandsImpl(
   if (!feature_info_->IsWebGLContext())
     context_->FlushForDriverCrashWorkaround();
 #endif
+
+  if (process_pos > 0 && feature_info_->IsWebGLContext()) {
+    ScheduleIdleMemoryTrim();
+  }
 
   return result;
 }
@@ -828,89 +1255,31 @@ gpu::ContextResult GLES2DecoderPassthroughImpl::Initialize(
     return result;
   }
 
-  // Extensions that are enabled via emulation on the client side or needed for
-  // basic command buffer functionality.  Make sure they are always enabled.
-  if (IsWebGLContextType(context_type)) {
-    // Grab the extensions that are requestable
+  {
     gfx::ExtensionSet requestable_extensions(
         gl::GetRequestableGLExtensionsFromCurrentContext());
 
-    static constexpr const char* kRequiredFunctionalityExtensions[] = {
-        "GL_ANGLE_blob_cache",
-        "GL_ANGLE_framebuffer_blit",
-#if BUILDFLAG(IS_FUCHSIA)
-        "GL_ANGLE_memory_object_fuchsia",
-#endif
-        "GL_ANGLE_memory_size",
-        "GL_ANGLE_native_id",
-#if BUILDFLAG(IS_FUCHSIA)
-        "GL_ANGLE_semaphore_fuchsia",
-#endif
-        "GL_ANGLE_texture_storage_external",
-        "GL_ANGLE_texture_usage",
-        "GL_CHROMIUM_bind_uniform_location",
-        "GL_CHROMIUM_sync_query",
-        "GL_EXT_debug_marker",
-        "GL_EXT_memory_object",
-        "GL_EXT_memory_object_fd",
-        "GL_EXT_semaphore",
-        "GL_EXT_semaphore_fd",
-        "GL_KHR_debug",
-        "GL_NV_fence",
-        "GL_OES_EGL_image",
-        "GL_OES_EGL_image_external",
-        "GL_OES_EGL_image_external_essl3",
-#if BUILDFLAG(IS_APPLE)
-        "GL_ANGLE_texture_rectangle",
-#endif
-        "GL_ANGLE_vulkan_image",
-    };
+    // Request extensions needed for command decoder functionality
     RequestExtensions(api(), requestable_extensions,
                       kRequiredFunctionalityExtensions);
 
+    // Request optional functionality extensions. `request_optional_extensions_`
+    // may be set by tests to disable this behavior.
     if (request_optional_extensions_) {
-      static constexpr const char* kOptionalFunctionalityExtensions[] = {
-          "GL_ANGLE_depth_texture",
-          "GL_ANGLE_framebuffer_multisample",
-          "GL_ANGLE_get_tex_level_parameter",
-          "GL_ANGLE_instanced_arrays",
-          "GL_ANGLE_memory_object_flags",
-          "GL_ANGLE_pack_reverse_row_order",
-          "GL_ANGLE_translated_shader_source",
-          "GL_CHROMIUM_path_rendering",
-          "GL_EXT_blend_minmax",
-          "GL_EXT_discard_framebuffer",
-          "GL_EXT_disjoint_timer_query",
-          "GL_EXT_multisampled_render_to_texture",
-          "GL_EXT_occlusion_query_boolean",
-          "GL_EXT_sRGB",
-          "GL_EXT_sRGB_write_control",
-          "GL_EXT_texture_format_BGRA8888",
-          "GL_EXT_texture_norm16",
-          "GL_EXT_texture_rg",
-          "GL_EXT_texture_sRGB_decode",
-          "GL_EXT_texture_storage",
-          "GL_EXT_unpack_subimage",
-          "GL_KHR_parallel_shader_compile",
-          "GL_KHR_robust_buffer_access_behavior",
-#if BUILDFLAG(IS_CHROMEOS)
-          // Required for Webgl to display in overlay on ChromeOS devices.
-          // TODO(crbug.com/40244202): Consider for other platforms.
-          "GL_MESA_framebuffer_flip_y",
-#endif
-          "GL_NV_pack_subimage",
-          "GL_OES_depth32",
-          "GL_OES_packed_depth_stencil",
-          "GL_OES_rgb8_rgba8",
-          "GL_OES_vertex_array_object",
-          "NV_EGL_stream_consumer_external",
-      };
       RequestExtensions(api(), requestable_extensions,
                         kOptionalFunctionalityExtensions);
     }
 
-    context->ReinitializeDynamicBindings();
+    // For non-WebGL command decoders, request all valid requestable extensions
+    // right away.
+    if (!IsWebGLContextType(context_type)) {
+      RequestExtensions(api(), requestable_extensions,
+                        kValidRequestableExtensions);
+    }
   }
+
+  context->ReinitializeDynamicBindings();
+  BuildRequestableExtensionString();
 
   // Each context initializes its own feature info because some extensions may
   // be enabled dynamically.  Don't disallow any features, leave it up to ANGLE
@@ -1055,11 +1424,6 @@ gpu::ContextResult GLES2DecoderPassthroughImpl::Initialize(
     CheckErrorCallbackState();
   }
 
-  // Register this object as a GPU switching observer.
-  if (feature_info_->IsWebGLContext()) {
-    ui::GpuSwitchingManager::GetInstance()->AddObserver(this);
-  }
-
   // Deprecation warning for SwiftShader WebGL fallback
   if (feature_info_->IsWebGLContext() &&
       gl::GetANGLEImplementation() == gl::ANGLEImplementation::kSwiftShader &&
@@ -1068,7 +1432,7 @@ gpu::ContextResult GLES2DecoderPassthroughImpl::Initialize(
     constexpr const char* kSwiftShaderFallbackDeprcationMessage =
         "Automatic fallback to software WebGL has been deprecated. Please use "
         "the --enable-unsafe-swiftshader "
-        "(about:flags#enable-unsafe-swiftshader) flag to opt in to lower "
+        "flag to opt in to lower "
         "security guarantees for trusted content.";
     logger_.LogMessage(__FILE__, __LINE__,
                        kSwiftShaderFallbackDeprcationMessage);
@@ -1079,6 +1443,8 @@ gpu::ContextResult GLES2DecoderPassthroughImpl::Initialize(
 }
 
 void GLES2DecoderPassthroughImpl::Destroy(bool have_context) {
+  idle_trim_cb_.Cancel();
+
   if (have_context && feature_info_->feature_flags().angle_blob_cache) {
     api()->glBlobCacheCallbacksANGLEFn(nullptr, nullptr, nullptr);
   }
@@ -1177,11 +1543,6 @@ void GLES2DecoderPassthroughImpl::Destroy(bool have_context) {
     }
   }
   deschedule_until_finished_fences_.clear();
-
-  // Unregister this object as a GPU switching observer.
-  if (feature_info_->IsWebGLContext()) {
-    ui::GpuSwitchingManager::GetInstance()->RemoveObserver(this);
-  }
 
   // Destroy the surface before the context, some surface destructors make GL
   // calls.
@@ -1293,8 +1654,7 @@ gpu::Capabilities GLES2DecoderPassthroughImpl::GetCapabilities() {
   caps.disable_mac_swangle_rgbx =
       feature_info_->feature_flags().disable_mac_swangle_rgbx;
   caps.texture_format_etc1_npot =
-      feature_info_->feature_flags().oes_compressed_etc1_rgb8_texture &&
-      !feature_info_->workarounds().etc1_power_of_two_only;
+      feature_info_->feature_flags().oes_compressed_etc1_rgb8_texture;
   caps.sync_query = feature_info_->feature_flags().chromium_sync_query;
   caps.texture_rg = feature_info_->feature_flags().ext_texture_rg;
   caps.texture_norm16 = feature_info_->feature_flags().ext_texture_norm16;
@@ -1312,9 +1672,9 @@ gpu::Capabilities GLES2DecoderPassthroughImpl::GetCapabilities() {
   caps.msaa_is_slow = MSAAIsSlow(feature_info_->workarounds());
   caps.avoid_stencil_buffers =
       feature_info_->workarounds().avoid_stencil_buffers;
-  caps.supports_rgb_to_yuv_conversion = true;
-  // Technically, YUV readback is handled on the client side, but enable it here
-  // so that clients can use this to detect support.
+
+  // Technically, YUV readback is handled on the client side, but enable it
+  // here so that clients can use this to detect support.
   caps.supports_yuv_readback = true;
   caps.mesa_framebuffer_flip_y =
       feature_info_->feature_flags().mesa_framebuffer_flip_y;
@@ -1386,6 +1746,15 @@ void GLES2DecoderPassthroughImpl::RestoreAllAttributes() const {}
 void GLES2DecoderPassthroughImpl::SetIgnoreCachedStateForTest(bool ignore) {}
 
 void GLES2DecoderPassthroughImpl::SetForceShaderNameHashingForTest(bool force) {
+}
+
+void GLES2DecoderPassthroughImpl::ForceReinitializeFeatureInfoForTesting() {
+  feature_info_->ForceReinitialize();
+  if (feature_info_->gl_version_info().IsAtLeastGLES(3, 0) ||
+      feature_info_->feature_flags().ext_pixel_buffer_object) {
+    bound_buffers_.try_emplace(GL_PIXEL_PACK_BUFFER, 0);
+    bound_buffers_.try_emplace(GL_PIXEL_UNPACK_BUFFER, 0);
+  }
 }
 
 gpu::QueryManager* GLES2DecoderPassthroughImpl::GetQueryManager() {
@@ -1543,9 +1912,37 @@ bool GLES2DecoderPassthroughImpl::WasContextLostByRobustnessExtension() const {
 
 void GLES2DecoderPassthroughImpl::MarkContextLost(
     error::ContextLostReason reason) {
+  idle_trim_cb_.Cancel();
+
   // Only lose the context once.
   if (WasContextLost()) {
     return;
+  }
+
+  bool have_context = context_ && context_->IsCurrent(nullptr);
+  if (have_context) {
+    for (auto& bound_texture_type : bound_textures_) {
+      for (auto& bound_texture : bound_texture_type) {
+        if (bound_texture.texture) {
+          bound_texture.texture->MarkContextLost();
+        }
+      }
+    }
+
+    if (resources_) {
+      resources_->MarkContextLost();
+    }
+
+    // SECURITY: crbug.com/500187083 and crbug.com/517018374.
+    // Unconditionally clear per-context callbacks that hold a raw
+    // `this` pointer if the context IsCurrent before it gets lost, to
+    // prevent UAF when Destroy(have_context=false) skips them.
+    if (api()) {
+      api()->glDebugMessageCallbackKHRFn(nullptr, nullptr);
+      if (feature_info_ && feature_info_->feature_flags().angle_blob_cache) {
+        api()->glBlobCacheCallbacksANGLEFn(nullptr, nullptr, nullptr);
+      }
+    }
   }
 
   // Don't make GL calls in here, the context might not be current.
@@ -1557,14 +1954,11 @@ gpu::gles2::Logger* GLES2DecoderPassthroughImpl::GetLogger() {
   return &logger_;
 }
 
-void GLES2DecoderPassthroughImpl::OnGpuSwitched() {
-  // Send OnGpuSwitched notification to renderer process via decoder client.
-  client()->OnGpuSwitched();
-}
-
 void GLES2DecoderPassthroughImpl::BeginDecoding() {
   gpu_tracer_->BeginDecoding();
-  gpu_trace_commands_ = gpu_tracer_->IsTracing() && *gpu_decoder_category_;
+  gpu_trace_commands_ =
+      gpu_tracer_->IsTracing() &&
+      TRACE_EVENT_CATEGORY_ENABLED(TRACE_DISABLED_BY_DEFAULT("gpu.decoder"));
   gpu_debug_commands_ = log_commands() || debug() || gpu_trace_commands_;
 
 #if BUILDFLAG(IS_WIN)
@@ -1799,55 +2193,33 @@ INSTANTIATE_PATCH_NUMERIC_RESULTS(GLfloat);
 INSTANTIATE_PATCH_NUMERIC_RESULTS(GLboolean);
 #undef INSTANTIATE_PATCH_NUMERIC_RESULTS
 
-template <typename T>
-error::Error GLES2DecoderPassthroughImpl::PatchGetBufferResults(GLenum target,
-                                                                GLenum pname,
-                                                                GLsizei bufsize,
-                                                                GLsizei* length,
-                                                                T* params) {
-  if (pname != GL_BUFFER_ACCESS_FLAGS) {
-    return error::kNoError;
-  }
-
-  // If there was no error, the buffer target should exist
-  DCHECK(bound_buffers_.find(target) != bound_buffers_.end());
-  if (target == GL_ELEMENT_ARRAY_BUFFER) {
-    LazilyUpdateCurrentlyBoundElementArrayBuffer();
-  }
-  GLuint current_client_buffer = bound_buffers_[target];
-
-  auto mapped_buffer_info_iter =
-      resources_->mapped_buffer_map.find(current_client_buffer);
-  if (mapped_buffer_info_iter == resources_->mapped_buffer_map.end()) {
-    // Buffer is not mapped, nothing to do
-    return error::kNoError;
-  }
-
-  // Buffer is mapped, patch the result with the original access flags
-  DCHECK_GE(bufsize, 1);
-  DCHECK_EQ(*length, 1);
-  params[0] = mapped_buffer_info_iter->second.original_access;
-  return error::kNoError;
-}
-
-template error::Error GLES2DecoderPassthroughImpl::PatchGetBufferResults(
-    GLenum target,
-    GLenum pname,
-    GLsizei bufsize,
-    GLsizei* length,
-    GLint64* params);
-template error::Error GLES2DecoderPassthroughImpl::PatchGetBufferResults(
-    GLenum target,
-    GLenum pname,
-    GLsizei bufsize,
-    GLsizei* length,
-    GLint* params);
-
 error::Error GLES2DecoderPassthroughImpl::
     PatchGetFramebufferPixelLocalStorageParameterivANGLE(GLint plane,
                                                          GLenum pname,
                                                          GLsizei length,
                                                          GLint* params) {
+  // Likely a gl error if no parameters were returned
+  if (length < 1) {
+    return error::kNoError;
+  }
+
+  switch (pname) {
+    case GL_PIXEL_LOCAL_TEXTURE_NAME_ANGLE:
+      if (*params != 0 &&
+          !GetClientID(&resources_->texture_id_map, *params, params)) {
+        return error::kInvalidArguments;
+      }
+      break;
+  }
+
+  return error::kNoError;
+}
+
+error::Error GLES2DecoderPassthroughImpl::
+    PatchGetFramebufferPixelLocalStorageParameteruivANGLE(GLint plane,
+                                                          GLenum pname,
+                                                          GLsizei length,
+                                                          GLuint* params) {
   // Likely a gl error if no parameters were returned
   if (length < 1) {
     return error::kNoError;
@@ -1942,9 +2314,9 @@ GLES2DecoderPassthroughImpl::LazySharedContextState::LazySharedContextState(
 
 GLES2DecoderPassthroughImpl::LazySharedContextState::~LazySharedContextState() {
   if (shared_context_state_) {
-    ScopedPixelLocalStorageInterrupt scoped_pls_interrupt(impl_);
-    ui::ScopedMakeCurrent smc(shared_context_state_->context(),
-                              shared_context_state_->surface());
+    ScopedSharedContextCurrent scoped_current(impl_,
+                                              shared_context_state_->context(),
+                                              shared_context_state_->surface());
     shared_context_state_.reset();
   }
 }
@@ -1978,8 +2350,15 @@ bool GLES2DecoderPassthroughImpl::LazySharedContextState::Initialize() {
   }
 
   // Make current context using `gl_context` and `gl_surface`
-  ScopedPixelLocalStorageInterrupt scoped_pls_interrupt(impl_);
-  ui::ScopedMakeCurrent smc(gl_context.get(), gl_surface.get());
+  ScopedSharedContextCurrent scoped_current(impl_, gl_context.get(),
+                                            gl_surface.get());
+  if (!scoped_current.IsContextCurrent()) {
+    impl_->InsertError(
+        GL_INVALID_OPERATION,
+        "ContextResult::kFatalFailure: Failed to make SharedContextState "
+        "context current");
+    return false;
+  }
 
   ContextGroup* group = impl_->GetContextGroup();
   const GpuPreferences& gpu_preferences = group->gpu_preferences();
@@ -2063,6 +2442,10 @@ bool GLES2DecoderPassthroughImpl::IsIgnoredCap(GLenum cap) const {
       // it's blocked in ANGLE for WebGL contexts.
       return feature_info_->IsWebGLContext();
 
+    case GL_TEXTURE_RECTANGLE_ANGLE:
+      // Used internally, not exposed to WebGL contexts.
+      return feature_info_->IsWebGLContext();
+
     default:
       return false;
   }
@@ -2115,6 +2498,33 @@ bool GLES2DecoderPassthroughImpl::OnlyHasPendingProgramCompletionQueries() {
   return std::ranges::all_of(pending_queries_, [](const auto& query) {
     return query.target == GL_PROGRAM_COMPLETION_QUERY_CHROMIUM;
   });
+}
+
+void GLES2DecoderPassthroughImpl::BuildRequestableExtensionString() {
+  const gfx::ExtensionSet driver_requestable_extensions =
+      gl::GetRequestableGLExtensionsFromCurrentContext();
+
+  // Rebuild requestable_extensions_ using static strings from
+  // kValidRequestableExtensions.
+  requestable_extensions_.clear();
+  for (const char* valid_requestable_ext : kValidRequestableExtensions) {
+    if (driver_requestable_extensions.contains(valid_requestable_ext)) {
+      requestable_extensions_.insert(valid_requestable_ext);
+    }
+  }
+  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+          switches::kEnableWebGLDraftExtensions)) {
+    for (const char* valid_requestable_draft_webgl_ext :
+         kValidRequestableWebGLDraftExtensions) {
+      if (driver_requestable_extensions.contains(
+              valid_requestable_draft_webgl_ext)) {
+        requestable_extensions_.insert(valid_requestable_draft_webgl_ext);
+      }
+    }
+  }
+
+  requestable_extension_string_ =
+      gfx::MakeExtensionString(requestable_extensions_);
 }
 
 PassthroughProgramCache*
@@ -2351,6 +2761,13 @@ void GLES2DecoderPassthroughImpl::ReadBackBuffersIntoShadowCopies(
       group_->LoseContexts(error::kUnknown);
       return;
     }
+    if (feature_info_->workarounds()
+            .check_graphics_reset_status_after_readback &&
+        CheckResetStatus()) {
+      // Refuse shadow-copy delivery across a device reset.
+      group_->LoseContexts(error::kUnknown);
+      return;
+    }
     UNSAFE_TODO(memcpy(shadow, mapped, update.size));
     bool unmap_ok = api()->glUnmapBufferFn(GL_ARRAY_BUFFER);
     if (unmap_ok == GL_FALSE) {
@@ -2391,6 +2808,18 @@ error::Error GLES2DecoderPassthroughImpl::ProcessReadPixels(bool did_finish) {
         api()->glDeleteBuffersARBFn(1, &pending_read_pixels.buffer_service_id);
         pending_read_pixels_.pop_front();
         break;
+      }
+
+      // If the context was reset while this readback was queued, the pack
+      // buffer's backing store was never written; mapping it may deliver
+      // uninitialized driver memory on certain GPUs. The sync readback lane is
+      // covered inside ANGLE (checkGraphicsResetStatusAfterReadback).
+      if (feature_info_->workarounds()
+              .check_graphics_reset_status_after_readback &&
+          !WasContextLost() && CheckResetStatus()) {
+        pending_read_pixels_.pop_front();
+        group_->LoseContexts(error::kUnknown);
+        return error::kLostContext;
       }
 
       api()->glBindBufferFn(GL_PIXEL_PACK_BUFFER,
@@ -2442,7 +2871,8 @@ void GLES2DecoderPassthroughImpl::ProcessDescheduleUntilFinished() {
 
   TRACE_EVENT_END(
       "cc", /*"GLES2DecoderPassthroughImpl::DescheduleUntilFinished"*/
-      perfetto::Track::FromPointer(this));
+      perfetto::NamedTrack::FromPointer(
+          "gpu::gles2::GLES2DecoderPassthroughImpl", this));
   deschedule_until_finished_fences_.pop_front();
   client()->OnRescheduleAfterFinished();
 }
@@ -2591,11 +3021,12 @@ error::Error GLES2DecoderPassthroughImpl::HandleSetActiveURLCHROMIUM(
   }
 
   size_t size = url_bucket->size() - 1;
-  const char* url_str = url_bucket->GetDataAs<const char*>(0, size);
-  if (!url_str)
+  base::span<const uint8_t> url_bytes = url_bucket->GetDataAsByteSpan(0, size);
+  if (url_bytes.empty()) {
     return error::kInvalidArguments;
+  }
 
-  GURL url(std::string_view(url_str, size));
+  GURL url(base::as_string_view(url_bytes));
   client()->SetActiveURL(std::move(url));
   return error::kNoError;
 }
@@ -2664,6 +3095,191 @@ bool GLES2DecoderPassthroughImpl::CheckErrorCallbackState() {
   return had_error_;
 }
 
+void GLES2DecoderPassthroughImpl::ScheduleIdleMemoryTrim() {
+  if (WasContextLost()) {
+    return;
+  }
+  if (!feature_info_->feature_flags().angle_trim_memory ||
+      !base::FeatureList::IsEnabled(features::kANGLETrimMemoryOnIdle)) {
+    return;
+  }
+
+  last_active_time_ = base::TimeTicks::Now();
+  if (idle_trim_cb_.IsCancelled()) {
+    PostIdleMemoryTrimTask();
+  }
+}
+
+void GLES2DecoderPassthroughImpl::PostIdleMemoryTrimTask() {
+  if (!base::SingleThreadTaskRunner::HasCurrentDefault()) {
+    return;
+  }
+  idle_trim_cb_.Reset(
+      base::BindOnce(&GLES2DecoderPassthroughImpl::PerformIdleMemoryTrim,
+                     weak_ptr_factory_.GetWeakPtr()));
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE, idle_trim_cb_.callback(), kIdleTrimDelay);
+}
+
+void GLES2DecoderPassthroughImpl::PerformIdleMemoryTrim() {
+  TRACE_EVENT("gpu", __PRETTY_FUNCTION__);
+  idle_trim_cb_.Cancel();
+
+  if (base::TimeTicks::Now() - last_active_time_ < kIdleTrimDelay) {
+    PostIdleMemoryTrimTask();
+    return;
+  }
+
+  if (WasContextLost() || !MakeCurrent()) {
+    return;
+  }
+  api()->glTrimMemoryANGLEFn(GL_MEMORY_TRIM_HIGH_ANGLE);
+}
+
+bool GLES2DecoderPassthroughImpl::CheckSharedImageTextureReadAccess(
+    GLuint texture_client_id,
+    const char* function_name) {
+  if (!base::FeatureList::IsEnabled(kEnforceSharedImageAccessForGLReads)) {
+    return true;
+  }
+
+  auto it = resources_->texture_shared_image_map.find(texture_client_id);
+  if (it == resources_->texture_shared_image_map.end() ||
+      it->second.is_being_accessed()) {
+    return true;
+  }
+
+  // The shared image may also be imported as other client ids, any of which
+  // may have an active access.
+  if (resources_->IsSharedImageWithoutAccess(it->second.service_id())) {
+    InsertError(GL_INVALID_OPERATION,
+                base::StrCat({function_name,
+                              ": source texture is a shared image without an "
+                              "active access"}));
+    return false;
+  }
+  return true;
+}
+
+bool GLES2DecoderPassthroughImpl::CheckReadFramebufferSharedImageAccess(
+    GLbitfield mask,
+    const char* function_name) {
+  if (!base::FeatureList::IsEnabled(kEnforceSharedImageAccessForGLReads)) {
+    return true;
+  }
+
+  // Shared images can only be attached to client-created framebuffers.
+  if (resources_->texture_shared_image_map.empty() ||
+      bound_read_framebuffer_ == 0) {
+    return true;
+  }
+
+  const bool is_es3 = feature_info_->gl_version_info().is_es3;
+  // GL_READ_FRAMEBUFFER is a valid target in ES3 contexts, or in ES2 contexts
+  // with framebuffer blit support. Otherwise the read and draw framebuffers
+  // are always the same.
+  const GLenum target = (is_es3 || features().chromium_framebuffer_multisample)
+                            ? GL_READ_FRAMEBUFFER
+                            : GL_FRAMEBUFFER;
+
+  // Returns false if `attachment` of the read framebuffer is a shared image
+  // texture without an active access.
+  auto is_attachment_readable = [this, target](GLenum attachment) {
+    GLint object_type = GL_NONE;
+    api()->glGetFramebufferAttachmentParameterivEXTFn(
+        target, attachment, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,
+        &object_type);
+    if (object_type != GL_TEXTURE) {
+      return true;
+    }
+    GLint object_name = 0;
+    api()->glGetFramebufferAttachmentParameterivEXTFn(
+        target, attachment, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME,
+        &object_name);
+    return !resources_->IsSharedImageWithoutAccess(
+        static_cast<GLuint>(object_name));
+  };
+
+  bool readable = true;
+  if (mask & GL_COLOR_BUFFER_BIT) {
+    // GL_READ_BUFFER can only be queried and changed in ES3 contexts. In ES2
+    // contexts the read buffer is always GL_COLOR_ATTACHMENT0.
+    GLint read_buffer = GL_COLOR_ATTACHMENT0;
+    if (is_es3) {
+      api()->glGetIntegervFn(GL_READ_BUFFER, &read_buffer);
+    }
+    if (read_buffer != GL_NONE) {
+      // The read buffer of a client framebuffer is always a color attachment.
+      // Fall back to checking GL_COLOR_ATTACHMENT0 for anything unexpected.
+      GLenum attachment = GL_COLOR_ATTACHMENT0;
+      if (read_buffer >= GL_COLOR_ATTACHMENT0 &&
+          read_buffer <= GL_COLOR_ATTACHMENT31) {
+        attachment = static_cast<GLenum>(read_buffer);
+      }
+      readable = is_attachment_readable(attachment);
+    }
+  }
+  if (readable && (mask & GL_DEPTH_BUFFER_BIT)) {
+    readable = is_attachment_readable(GL_DEPTH_ATTACHMENT);
+  }
+  if (readable && (mask & GL_STENCIL_BUFFER_BIT)) {
+    readable = is_attachment_readable(GL_STENCIL_ATTACHMENT);
+  }
+
+  if (!readable) {
+    InsertError(GL_INVALID_OPERATION,
+                base::StrCat({function_name,
+                              ": read framebuffer attachment is a shared "
+                              "image without an active access"}));
+    return false;
+  }
+  return true;
+}
+
+bool GLES2DecoderPassthroughImpl::CheckSharedImageAttachment(
+    GLenum attachment,
+    GLuint texture_client_id,
+    const char* function_name) {
+  // Invalid attachment points are left for GL to reject.
+  const bool is_depth_or_stencil = attachment == GL_DEPTH_ATTACHMENT ||
+                                   attachment == GL_STENCIL_ATTACHMENT ||
+                                   attachment == GL_DEPTH_STENCIL_ATTACHMENT;
+  if (!is_depth_or_stencil || texture_client_id == 0 ||
+      !base::FeatureList::IsEnabled(
+          kRestrictSharedImageAttachmentsToColorAttachments)) {
+    return true;
+  }
+  // Every import of a shared image has its own entry, so checking the client
+  // id also covers aliased imports.
+  if (resources_->texture_shared_image_map.contains(texture_client_id)) {
+    InsertError(GL_INVALID_OPERATION,
+                base::StrCat({function_name,
+                              ": shared image textures can only be attached to "
+                              "color attachments"}));
+    return false;
+  }
+  return true;
+}
+
+bool GLES2DecoderPassthroughImpl::CanRedefineBoundTexture(GLenum target) {
+  if (!base::FeatureList::IsEnabled(kDisallowSharedImageRedifinition)) {
+    return true;
+  }
+
+  TextureTarget internal_texture_target =
+      GLenumToTextureTarget(TextureTargetToTextureType(target));
+
+  // Invalid texture targets will be discarded by angle.
+  if (internal_texture_target == TextureTarget::kUnkown) {
+    return true;
+  }
+
+  auto client_id = bound_textures_[static_cast<size_t>(internal_texture_target)]
+                                  [active_texture_unit_]
+                                      .client_id;
+  return !resources_->texture_shared_image_map.contains(client_id);
+}
+
 #define GLES2_CMD_OP(name)                                 \
   {                                                        \
       &GLES2DecoderPassthroughImpl::Handle##name,          \
@@ -2672,9 +3288,10 @@ bool GLES2DecoderPassthroughImpl::CheckErrorCallbackState() {
       sizeof(cmds::name) / sizeof(CommandBufferEntry) - 1, \
   }, /* NOLINT */
 
-constexpr GLES2DecoderPassthroughImpl::CommandInfo
-    GLES2DecoderPassthroughImpl::command_info[] = {
-        GLES2_COMMAND_LIST(GLES2_CMD_OP)};
+constexpr std::array<GLES2DecoderPassthroughImpl::CommandInfo,
+                     kNumCommands - kFirstGLES2Command>
+    GLES2DecoderPassthroughImpl::command_info = {
+        {GLES2_COMMAND_LIST(GLES2_CMD_OP)}};
 
 #undef GLES2_CMD_OP
 

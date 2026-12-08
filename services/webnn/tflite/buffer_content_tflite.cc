@@ -30,21 +30,26 @@ size_t AddPaddingIfNecessary(size_t size) {
 }  // namespace
 
 BufferContent::BufferContent(size_t size)
-    : buffer_(base::AlignedAlloc(AddPaddingIfNecessary(size),
-                                 ::tflite::kDefaultTensorAlignment)),
-      size_(size) {
-  // `base::AlignedAlloc()` does not return initialized memory.
-  // SAFETY: Use `memset()` because the instrumented version of
-  // `std::ranges::fill()` is too slow.
-  UNSAFE_BUFFERS(memset(buffer_.get(), 0, size_));
+    : buffer_(base::AlignedCalloc(1,
+                                  AddPaddingIfNecessary(size),
+                                  ::tflite::kDefaultTensorAlignment)),
+      size_(size),
+      allocated_size_(AddPaddingIfNecessary(size)) {
+  // `base::AlignedCalloc()` zeroes the entire allocated region, including the
+  // XNN_EXTRA_BYTES padding, so that out-of-bounds reads by the XNNPACK
+  // delegate see deterministic values.
 }
 
 BufferContent::~BufferContent() = default;
 
 base::span<uint8_t> BufferContent::AsSpan() const {
-  // SAFETY: `size_` was passed to `base::AlignedAlloc()`.
+  // SAFETY: `base::AlignedCalloc()` allocated at least `size_` zeroed bytes.
   return UNSAFE_BUFFERS(
       base::span(reinterpret_cast<uint8_t*>(buffer_.get()), size_));
+}
+
+size_t BufferContent::AllocatedSize() const {
+  return allocated_size_;
 }
 
 }  // namespace webnn::tflite

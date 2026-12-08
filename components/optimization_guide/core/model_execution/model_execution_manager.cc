@@ -12,31 +12,32 @@
 #include "base/notreached.h"
 #include "base/strings/strcat.h"
 #include "base/strings/stringprintf.h"
+#include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
 #include "base/types/expected.h"
-#include "components/optimization_guide/core/model_execution/feature_keys.h"
+#include "components/optimization_guide/core/access_token_helper.h"
+#include "components/optimization_guide/core/feature_registry/feature_keys.h"
 #include "components/optimization_guide/core/model_execution/model_execution_features.h"
 #include "components/optimization_guide/core/model_execution/model_execution_fetcher_impl.h"
 #include "components/optimization_guide/core/model_execution/optimization_guide_model_execution_error.h"
+#include "components/optimization_guide/core/model_execution/remote_model_execution_common.h"
 #include "components/optimization_guide/core/model_execution/remote_model_executor.h"
 #include "components/optimization_guide/core/model_quality/model_quality_log_entry.h"
-#include "components/optimization_guide/core/optimization_guide_constants.h"
-#include "components/optimization_guide/core/optimization_guide_enums.h"
 #include "components/optimization_guide/core/optimization_guide_logger.h"
-#include "components/optimization_guide/core/optimization_guide_prefs.h"
-#include "components/optimization_guide/core/optimization_guide_proto_util.h"
 #include "components/optimization_guide/core/optimization_guide_util.h"
 #include "components/optimization_guide/proto/common_types.pb.h"
-#include "net/base/url_util.h"
+#include "components/signin/public/identity_manager/identity_manager.h"
+#include "net/base/network_anonymization_key.h"
+#include "net/base/schemeful_site.h"
+#include "net/traffic_annotation/network_traffic_annotation.h"
+#include "services/network/public/cpp/constants.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
+#include "services/network/public/mojom/fetch_api.mojom.h"
+#include "services/network/public/mojom/network_context.mojom.h"
 
 namespace optimization_guide {
 
 namespace {
-
-const std::string& ProtoName(ModelBasedCapabilityKey feature) {
-  return proto::ModelExecutionFeature_Name(
-      ToModelExecutionFeatureProto(feature));
-}
 
 class ScopedModelExecutionResponseLogger {
  public:
@@ -53,7 +54,7 @@ class ScopedModelExecutionResponseLogger {
     OPTIMIZATION_GUIDE_LOGGER(
         optimization_guide_common::mojom::LogSource::MODEL_EXECUTION,
         optimization_guide_logger_)
-        << "OnModelExecutionResponse - Feature : " << ProtoName(feature_) << " "
+        << "OnModelExecutionResponse - Feature : " << feature_ << " "
         << message_;
   }
 
@@ -90,10 +91,8 @@ void RecordModelExecutionLatency(ModelBasedCapabilityKey feature,
 size_t GetMaxParallelFeatureExecutions(ModelBasedCapabilityKey feature) {
   switch (feature) {
     case ModelBasedCapabilityKey::kCompose:
-    case ModelBasedCapabilityKey::kTabOrganization:
     case ModelBasedCapabilityKey::kWallpaperSearch:
     case ModelBasedCapabilityKey::kTest:
-    case ModelBasedCapabilityKey::kHistorySearch:
     case ModelBasedCapabilityKey::kBlingPrototyping:
     case ModelBasedCapabilityKey::kPasswordChangeSubmission:
     case ModelBasedCapabilityKey::kEnhancedCalendar:
@@ -105,11 +104,45 @@ size_t GetMaxParallelFeatureExecutions(ModelBasedCapabilityKey feature) {
     case ModelBasedCapabilityKey::kScamDetection:
     case ModelBasedCapabilityKey::kGeminiAntiscamProtection:
     case ModelBasedCapabilityKey::kContentAnnotation:
+    case ModelBasedCapabilityKey::kFinds:
+    case ModelBasedCapabilityKey::kAnnotationReducerOnePResolver:
+    case ModelBasedCapabilityKey::kAnnotationReducerQueryClassifier:
+    case ModelBasedCapabilityKey::kContextualCueing:
+    case ModelBasedCapabilityKey::kCardRecommendations:
+    case ModelBasedCapabilityKey::kReadAloudGenerateText:
+    case ModelBasedCapabilityKey::kSmartSelectionSuggestions:
+    case ModelBasedCapabilityKey::kTtc:
+    case ModelBasedCapabilityKey::kQuickAnswers:
       return 1;
+    case ModelBasedCapabilityKey::kReadAloudSynthesize:
+      // Since ReadAloud prefetches speech synthesis chunks concurrently for
+      // low-latency playback, allow multiple parallel executions.
+      return 10;
+    case ModelBasedCapabilityKey::kContextHub:
+      // Allow multiple parallel executions for `kContextHub` due to the large
+      // size of tab APC, which is inputted per tab into the model.
+      return 10;
     case ModelBasedCapabilityKey::kFormsClassifications:
       // Since there can be multiple forms on a single page, multiple parallel
       // executions are allowed for `kFormsClassifications`.
       return 10;
+    case ModelBasedCapabilityKey::kUpdaterChat:
+      // Allow multiple parallel executions for `kUpdaterChat` so the LLM
+      // can generate summaries for multiple log snippets concurrently,
+      // enabling the front-end to display a multi-snippet status view.
+      return 10;
+  }
+}
+
+bool IsEligibleForPrivateAI(ModelBasedCapabilityKey feature) {
+  switch (feature) {
+    case ModelBasedCapabilityKey::kContextualCueing:
+    case ModelBasedCapabilityKey::kFormsClassifications:
+    case ModelBasedCapabilityKey::kZeroStateSuggestions:
+    case ModelBasedCapabilityKey::kPasswordChangeSubmission:
+      return true;
+    default:
+      return false;
   }
 }
 
@@ -120,6 +153,7 @@ using ModelExecutionError =
 
 ModelExecutionManager::ModelExecutionManager(
     scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
+    network::NetworkContextGetter network_context_getter,
     signin::IdentityManager* identity_manager,
     std::unique_ptr<Delegate> delegate,
     OptimizationGuideLogger* optimization_guide_logger,
@@ -127,12 +161,9 @@ ModelExecutionManager::ModelExecutionManager(
         model_quality_uploader_service)
     : model_quality_uploader_service_(model_quality_uploader_service),
       optimization_guide_logger_(optimization_guide_logger),
-      model_execution_service_url_(net::AppendOrReplaceQueryParameter(
-          switches::GetModelExecutionServiceURL(),
-          "key",
-          features::GetOptimizationGuideServiceAPIKey())),
       delegate_(std::move(delegate)),
       url_loader_factory_(url_loader_factory),
+      network_context_getter_(std::move(network_context_getter)),
       identity_manager_(identity_manager) {}
 
 ModelExecutionManager::~ModelExecutionManager() = default;
@@ -144,6 +175,61 @@ void ModelExecutionManager::Shutdown() {
   // all processing during destructor.
   weak_ptr_factory_.InvalidateWeakPtrs();
   active_model_execution_fetchers_.clear();
+}
+
+void ModelExecutionManager::MaybePreconnectSockets(
+    ModelBasedCapabilityKey feature) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!network_context_getter_) {
+    return;
+  }
+  if (delegate_ && IsEligibleForPrivateAI(feature)) {
+    return;
+  }
+  network::mojom::NetworkContext* const network_context =
+      network_context_getter_.Run();
+  if (!network_context) {
+    return;
+  }
+  const GURL service_url = GetModelExecutionServiceBaseURL();
+  if (!service_url.is_valid()) {
+    return;
+  }
+  network_context->PreconnectSockets(
+      /*num_streams=*/1, service_url, network::mojom::CredentialsMode::kOmit,
+      net::NetworkAnonymizationKey::CreateSameSite(
+          net::SchemefulSite(service_url)),
+      network::GetNoOpNetworkRestrictionsId(),
+      net::MutableNetworkTrafficAnnotationTag(
+          GetNetworkTrafficAnnotation(feature)),
+      /*keepalive_config=*/std::nullopt, mojo::NullRemote());
+}
+
+void ModelExecutionManager::PrewarmModelExecution(
+    ModelBasedCapabilityKey feature) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  MaybePreconnectSockets(feature);
+  if (!IsAccessTokenRequiredForFeature(feature) || !identity_manager_ ||
+      !identity_manager_->HasPrimaryAccount(signin::ConsentLevel::kSignin)) {
+    return;
+  }
+  const base::TimeTicks start_time = base::TimeTicks::Now();
+  HandleTokenRequestFlow(
+      /*require_token=*/true, identity_manager_,
+      signin::OAuthConsumerId::kOptimizationGuideModelExecution,
+      base::BindOnce(
+          [](ModelBasedCapabilityKey feature, base::TimeTicks start_time,
+             const std::string& access_token) {
+            if (!access_token.empty()) {
+              base::UmaHistogramTimes(
+                  base::StrCat(
+                      {"OptimizationGuide.ModelExecution."
+                       "AccessTokenPrewarmLatency.",
+                       GetStringNameForModelExecutionFeature(feature)}),
+                  base::TimeTicks::Now() - start_time);
+            }
+          },
+          feature, start_time));
 }
 
 void ModelExecutionManager::AddExecutionResultForTesting(
@@ -162,44 +248,25 @@ void ModelExecutionManager::ExecuteModel(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   if (test_execution_results_.find(feature) != test_execution_results_.end()) {
-    std::move(callback).Run(std::move(test_execution_results_[feature]),
-                            nullptr);
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(std::move(callback),
+                       std::move(test_execution_results_[feature]), nullptr));
     test_execution_results_.erase(feature);
     return;
+  }
+
+  if (service_type == ModelExecutionServiceType::kDefault &&
+      base::FeatureList::IsEnabled(
+          features::internal::kPreconnectSocketsOnExecuteModel)) {
+    MaybePreconnectSockets(feature);
   }
 
   if (optimization_guide_logger_->ShouldEnableDebugLogs()) {
     OPTIMIZATION_GUIDE_LOGGER(
         optimization_guide_common::mojom::LogSource::MODEL_EXECUTION,
         optimization_guide_logger_)
-        << "ExecuteModel: " << ProtoName(feature);
-    switch (feature) {
-      case ModelBasedCapabilityKey::kTabOrganization: {
-        proto::Any any = AnyWrapProto(request_metadata);
-        auto tab_request = optimization_guide::ParsedAnyMetadata<
-            optimization_guide::proto::TabOrganizationRequest>(any);
-        std::string tabs = "";
-        for (const auto& tab : tab_request->tabs()) {
-          tabs += base::StringPrintf("%s\"%s\"", tabs.empty() ? "" : ",",
-                                     tab.title().c_str());
-        }
-        OPTIMIZATION_GUIDE_LOGGER(
-            optimization_guide_common::mojom::LogSource::MODEL_EXECUTION,
-            optimization_guide_logger_)
-            << "TabOrganization Request: "
-            << base::StringPrintf(
-                   "{\"model_strategy\": \"%s\", \"tabs\" : [%s]}",
-                   optimization_guide::proto::
-                       TabOrganizationRequest_TabOrganizationModelStrategy_Name(
-                           tab_request->model_strategy()),
-                   tabs.c_str());
-
-        break;
-      }
-      default: {
-        break;
-      }
-    }
+        << "ExecuteModel: " << feature;
   }
 
   // Create log request if not already provided.
@@ -215,14 +282,24 @@ void ModelExecutionManager::ExecuteModel(
     fetchers_for_feature.erase(fetchers_for_feature.begin());
   }
   FetcherId fetcher_id = next_model_execution_fetcher_id++;
-  // Currently only ZSS is supported by PrivateAI. Update or remove this CHECK
-  // when other features are supported too.
   CHECK(service_type != ModelExecutionServiceType::kPrivateAi ||
-        feature == ModelBasedCapabilityKey::kZeroStateSuggestions)
+        IsEligibleForPrivateAI(feature))
       << feature;
   base::TimeTicks start_time = base::TimeTicks::Now();
   auto fetcher = CreateModelExecutionFetcher(service_type);
-  CHECK(fetcher);
+  if (!fetcher) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            std::move(callback),
+            OptimizationGuideModelExecutionResult(
+                base::unexpected(OptimizationGuideModelExecutionError::
+                                     FromModelExecutionError(
+                                         ModelExecutionError::kGenericFailure)),
+                nullptr),
+            nullptr));
+    return;
+  }
   auto fetcher_it =
       fetchers_for_feature.emplace(fetcher_id, std::move(fetcher));
   fetcher_it.first->second->ExecuteModel(
@@ -239,10 +316,11 @@ ModelExecutionManager::CreateModelExecutionFetcher(
   switch (service_type) {
     case ModelExecutionServiceType::kDefault:
       return std::make_unique<ModelExecutionFetcherImpl>(
-          url_loader_factory_, model_execution_service_url_,
-          optimization_guide_logger_);
+          url_loader_factory_, optimization_guide_logger_);
     case ModelExecutionServiceType::kPrivateAi:
-      CHECK(delegate_);
+      if (!delegate_) {
+        return nullptr;
+      }
       return delegate_->CreatePrivateAiFetcher();
   }
 }
@@ -340,38 +418,7 @@ void ModelExecutionManager::OnModelExecuteResponse(
     OPTIMIZATION_GUIDE_LOGGER(
         optimization_guide_common::mojom::LogSource::MODEL_EXECUTION,
         optimization_guide_logger_)
-        << "ExecuteModel Response: " << ProtoName(feature);
-    switch (feature) {
-      case ModelBasedCapabilityKey::kTabOrganization: {
-        std::string message = "";
-        auto tab_response = optimization_guide::ParsedAnyMetadata<
-            optimization_guide::proto::TabOrganizationResponse>(
-            execute_response->response_metadata());
-        message += "Response: [";
-        int group_cnt = 0;
-        for (const auto& tab_group : tab_response->tab_groups()) {
-          std::string tab_titles = "";
-          for (const auto& tab : tab_group.tabs()) {
-            tab_titles +=
-                base::StringPrintf("%s\" %s \"", tab_titles.empty() ? "" : ",",
-                                   tab.title().c_str());
-          }
-          message += base::StringPrintf(
-              "%s{"
-              "\"label\": \"%s\", "
-              "\"tabs\": [%s] }",
-              group_cnt > 0 ? "," : "", tab_group.label().c_str(),
-              tab_titles.c_str());
-          group_cnt += 1;
-        }
-        message += "]";
-        scoped_logger.set_message(message);
-        break;
-      }
-      default: {
-        break;
-      }
-    }
+        << "ExecuteModel Response: " << feature;
   }
 
   RecordModelExecutionResultHistogram(feature, true);

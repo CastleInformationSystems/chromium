@@ -62,22 +62,12 @@ spdy::SettingsMap AddDefaultHttp2Settings(spdy::SettingsMap http2_settings) {
 
   // For other setting parameters, set default values only if |http2_settings|
   // does not have a value set for given setting.
-  auto it = http2_settings.find(spdy::SETTINGS_HEADER_TABLE_SIZE);
-  if (it == http2_settings.end()) {
-    http2_settings[spdy::SETTINGS_HEADER_TABLE_SIZE] = kSpdyMaxHeaderTableSize;
-  }
-
-  it = http2_settings.find(spdy::SETTINGS_INITIAL_WINDOW_SIZE);
-  if (it == http2_settings.end()) {
-    http2_settings[spdy::SETTINGS_INITIAL_WINDOW_SIZE] =
-        kSpdyStreamMaxRecvWindowSize;
-  }
-
-  it = http2_settings.find(spdy::SETTINGS_MAX_HEADER_LIST_SIZE);
-  if (it == http2_settings.end()) {
-    http2_settings[spdy::SETTINGS_MAX_HEADER_LIST_SIZE] =
-        kSpdyMaxHeaderListSize;
-  }
+  http2_settings.try_emplace(spdy::SETTINGS_HEADER_TABLE_SIZE,
+                             kSpdyMaxHeaderTableSize);
+  http2_settings.try_emplace(spdy::SETTINGS_INITIAL_WINDOW_SIZE,
+                             kSpdyStreamMaxRecvWindowSize);
+  http2_settings.try_emplace(spdy::SETTINGS_MAX_HEADER_LIST_SIZE,
+                             kSpdyMaxHeaderListSize);
 
   return http2_settings;
 }
@@ -164,6 +154,7 @@ HttpNetworkSession::HttpNetworkSession(const HttpNetworkSessionParams& params,
                          context.sct_auditing_delegate,
                          context.socket_performance_watcher_factory,
                          context.quic_crypto_client_stream_factory,
+                         context.network_quality_estimator,
                          context.quic_context),
       spdy_session_pool_(context.host_resolver,
                          &ssl_client_context_,
@@ -196,23 +187,21 @@ HttpNetworkSession::HttpNetworkSession(const HttpNetworkSessionParams& params,
   normal_socket_pool_manager_ = std::make_unique<ClientSocketPoolManagerImpl>(
       CreateCommonConnectJobParams(false /* for_websockets */),
       CreateCommonConnectJobParams(true /* for_websockets */),
-      NORMAL_SOCKET_POOL,
+      SocketPoolType::kNormal,
       // cleanup_on_ip_address_change
       !params.ignore_ip_address_changes);
   websocket_socket_pool_manager_ =
       std::make_unique<ClientSocketPoolManagerImpl>(
           CreateCommonConnectJobParams(false /* for_websockets */),
           CreateCommonConnectJobParams(true /* for_websockets */),
-          WEBSOCKET_SOCKET_POOL,
+          SocketPoolType::kWebSocket,
           // cleanup_on_ip_address_change
           !params.ignore_ip_address_changes);
 
   if (params_.enable_http2) {
     next_protos_.push_back(NextProto::kProtoHTTP2);
-    if (base::FeatureList::IsEnabled(features::kAlpsForHttp2)) {
-      // Enable ALPS for HTTP/2 with empty data.
-      application_settings_[NextProto::kProtoHTTP2] = {};
-    }
+    // Enable ALPS for HTTP/2 with empty data.
+    application_settings_[NextProto::kProtoHTTP2] = {};
   }
 
   next_protos_.push_back(NextProto::kProtoHTTP11);
@@ -248,9 +237,9 @@ HttpNetworkSession::~HttpNetworkSession() {
 
 void HttpNetworkSession::StartResponseDrainer(
     std::unique_ptr<HttpResponseBodyDrainer> drainer) {
-  DCHECK(!response_drainers_.contains(drainer.get()));
   HttpResponseBodyDrainer* drainer_ptr = drainer.get();
-  response_drainers_.insert(std::move(drainer));
+  auto [_, inserted] = response_drainers_.insert(std::move(drainer));
+  DCHECK(inserted);
   drainer_ptr->Start(this);
 }
 
@@ -443,13 +432,12 @@ void HttpNetworkSession::ApplyTestingFixedPort(
 ClientSocketPoolManager* HttpNetworkSession::GetSocketPoolManager(
     SocketPoolType pool_type) {
   switch (pool_type) {
-    case NORMAL_SOCKET_POOL:
+    case SocketPoolType::kNormal:
       return normal_socket_pool_manager_.get();
-    case WEBSOCKET_SOCKET_POOL:
+    case SocketPoolType::kWebSocket:
       return websocket_socket_pool_manager_.get();
-    default:
-      NOTREACHED();
   }
+  NOTREACHED();
 }
 
 void HttpNetworkSession::OnSuspend() {

@@ -18,25 +18,27 @@
 #import "ios/chrome/app/profile/profile_state.h"
 #import "ios/chrome/browser/context_menu/ui_bundled/context_menu_configuration_provider.h"
 #import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
+#import "ios/chrome/browser/fullscreen/model/fullscreen_browser_agent.h"
+#import "ios/chrome/browser/fullscreen/public/fullscreen_metrics.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_controller.h"
-#import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_reason.h"
 #import "ios/chrome/browser/lens/ui_bundled/lens_entrypoint.h"
 #import "ios/chrome/browser/lens_overlay/coordinator/lens_omnibox_client.h"
 #import "ios/chrome/browser/lens_overlay/coordinator/lens_omnibox_client_delegate.h"
-#import "ios/chrome/browser/lens_overlay/coordinator/lens_overlay_availability.h"
 #import "ios/chrome/browser/lens_overlay/coordinator/lens_overlay_mediator.h"
 #import "ios/chrome/browser/lens_overlay/coordinator/lens_overlay_mediator_delegate.h"
 #import "ios/chrome/browser/lens_overlay/coordinator/lens_overlay_tab_change_audience.h"
 #import "ios/chrome/browser/lens_overlay/coordinator/lens_result_page_mediator.h"
 #import "ios/chrome/browser/lens_overlay/model/lens_overlay_configuration_factory.h"
-#import "ios/chrome/browser/lens_overlay/model/lens_overlay_entrypoint.h"
 #import "ios/chrome/browser/lens_overlay/model/lens_overlay_metrics_recorder.h"
 #import "ios/chrome/browser/lens_overlay/model/lens_overlay_overflow_menu_delegate.h"
 #import "ios/chrome/browser/lens_overlay/model/lens_overlay_overflow_menu_factory.h"
 #import "ios/chrome/browser/lens_overlay/model/lens_overlay_pan_tracker.h"
+#import "ios/chrome/browser/lens_overlay/model/lens_overlay_presentation_type.h"
 #import "ios/chrome/browser/lens_overlay/model/lens_overlay_snapshot_controller.h"
 #import "ios/chrome/browser/lens_overlay/model/lens_overlay_tab_helper.h"
 #import "ios/chrome/browser/lens_overlay/model/snapshot_cover_view_controller.h"
+#import "ios/chrome/browser/lens_overlay/public/lens_overlay_availability.h"
+#import "ios/chrome/browser/lens_overlay/public/lens_overlay_entrypoint.h"
 #import "ios/chrome/browser/lens_overlay/ui/lens_overlay_consent_presenter.h"
 #import "ios/chrome/browser/lens_overlay/ui/lens_overlay_consent_view_controller.h"
 #import "ios/chrome/browser/lens_overlay/ui/lens_overlay_container_presenter.h"
@@ -54,7 +56,10 @@
 #import "ios/chrome/browser/omnibox/ui/omnibox_focus_delegate.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_presentation_context.h"
 #import "ios/chrome/browser/search_engines/model/template_url_service_factory.h"
+#import "ios/chrome/browser/shared/coordinator/layout_guide/layout_guide_util.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
+#import "ios/chrome/browser/shared/coordinator/scene/state/lens_overlay_state_notifier.h"
+#import "ios/chrome/browser/shared/coordinator/scene/state/scene_layout_state.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
@@ -63,6 +68,7 @@
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
+#import "ios/chrome/browser/shared/public/commands/fullscreen_commands.h"
 #import "ios/chrome/browser/shared/public/commands/lens_commands.h"
 #import "ios/chrome/browser/shared/public/commands/lens_overlay_commands.h"
 #import "ios/chrome/browser/shared/public/commands/open_lens_input_selection_command.h"
@@ -73,17 +79,22 @@
 #import "ios/chrome/browser/shared/public/commands/toolbar_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/symbols/symbols.h"
+#import "ios/chrome/browser/shared/ui/util/layout_guide_names.h"
 #import "ios/chrome/browser/shared/ui/util/omnibox_util.h"
 #import "ios/chrome/browser/shared/ui/util/rtl_geometry.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
+#import "ios/chrome/browser/shared/ui/util/util_swift.h"
 #import "ios/chrome/browser/snapshots/model/snapshot_tab_helper.h"
 #import "ios/chrome/browser/url_loading/model/url_loading_browser_agent.h"
 #import "ios/chrome/browser/web/model/web_state_delegate_browser_agent.h"
+#import "ios/chrome/common/ui/util/constraints_ui_util.h"
+#import "ios/chrome/common/ui/util/ui_util.h"
 #import "ios/public/provider/chrome/browser/lens/lens_configuration.h"
 #import "ios/public/provider/chrome/browser/lens/lens_image_metadata.h"
 #import "ios/public/provider/chrome/browser/lens/lens_image_source.h"
 #import "ios/public/provider/chrome/browser/lens/lens_overlay_api.h"
 #import "ios/public/provider/chrome/browser/lens/lens_overlay_result.h"
+#import "ios/web/public/navigation/referrer.h"
 #import "ios/web/public/web_state.h"
 #import "ui/base/device_form_factor.h"
 #import "url/gurl.h"
@@ -102,16 +113,17 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
 
 }  // namespace
 
-@interface LensOverlayCoordinator () <LensOverlayConsentPresenterDelegate,
+@interface LensOverlayCoordinator () <LensOverlayCommands,
+                                      LensOverlayConsentPresenterDelegate,
                                       LensOverlayConsentViewControllerDelegate,
-                                      LensOverlayCommands,
-                                      LensOverlayNetworkIssuePresenterDelegate,
+                                      LensOverlayContainerPresenterDelegate,
                                       LensOverlayMediatorDelegate,
+                                      LensOverlayNetworkIssuePresenterDelegate,
                                       LensOverlayOverflowMenuDelegate,
                                       LensOverlayResultConsumer,
-                                      LensOverlayContainerPresenterDelegate,
                                       LensOverlayResultsPagePresenterDelegate,
-                                      LensOverlayTabChangeAudience>
+                                      LensOverlayTabChangeAudience,
+                                      SceneLayoutStateObserver>
 
 /// Whether the `_containerViewController` is currently presented.
 @property(nonatomic, assign, readonly, getter=isLensOverlayVisible)
@@ -177,6 +189,9 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
   /// Presenter for the lens container.
   LensOverlayContainerPresenter* _containerPresenter;
 
+  /// Constraints for the initial visible area layout guide.
+  NSLayoutConstraint* _bottomVisibleAreaConstraint;
+
   // The entrypoint associated with the current session.
   LensOverlayEntrypoint _entrypoint;
 
@@ -214,6 +229,9 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
   _mediator.lensHandler = _selectionViewController;
   _mediator.commandsHandler = self;
   _mediator.delegate = self;
+
+  [self.browser->GetSceneState().layoutState addObserver:self];
+  [self refreshVisibleAreaBottomConstraint];
   // The mediator might destroy lens UI if the search engine doesn't support
   // lens.
   _mediator.templateURLService =
@@ -308,6 +326,9 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
 }
 
 - (void)stop {
+  if (self.stopped) {
+    return;
+  }
   self.stopped = YES;
 
   if (Browser* browser = self.browser) {
@@ -333,10 +354,14 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
     return;
   }
   _presentationBaseViewController = initialPresentationBase;
+
+  base::RecordAction(
+      base::UserMetricsAction("Mobile.LensOverlay.CameraSearch.Performed"));
   // Even if the image is already prepared at this point, the snapshotting
   // infrastructure still needs to be built to allow the restoration window to
   // be displayed when exiting and re-entering the experience.
   [self prepareSnapshotCapturingInfrastructure];
+  // C2PA: LensImageMetadata provides its own C2PA support. b/541315801
   LensImageSource* imageSource =
       [[LensImageSource alloc] initWithImageMetadata:metadata];
   [self handleOverlayImageSourceFound:imageSource
@@ -345,6 +370,7 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
 }
 
 - (void)searchImageWithLens:(UIImage*)image
+               rawImageData:(NSData*)rawImageData
                  entrypoint:(LensOverlayEntrypoint)entrypoint
     initialPresentationBase:(UIViewController*)initialPresentationBase
     resultsPresenterFactory:(LensResultsPresenterFactory)presenterFactory
@@ -363,7 +389,8 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
   // be displayed when exiting and re-entering the experience.
   [self prepareSnapshotCapturingInfrastructure];
   LensImageSource* imageSource =
-      [[LensImageSource alloc] initWithSnapshot:image];
+      rawImageData ? [[LensImageSource alloc] initWithRawImageData:rawImageData]
+                   : [[LensImageSource alloc] initWithSnapshot:image];
   [self handleOverlayImageSourceFound:imageSource
                              animated:YES
                            completion:completion];
@@ -384,6 +411,7 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
   [self captureSnapshotWithCompletion:^(UIImage* snapshot) {
     LensImageSource* imageSource =
         [[LensImageSource alloc] initWithSnapshot:snapshot];
+    // C2PA: Snapshots should not have C2PA metadata. b/541315801
     [weakSelf handleOverlayImageSourceFound:imageSource
                                    animated:animated
                                  completion:completion];
@@ -550,6 +578,8 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
   // If the destroy command is invoked on the stopped coordinator, immediately
   // destroy all dependencies even if another exit flow is in progress.
   if (self.stopped) {
+    [self dismissLensOverlayAnimated:NO completion:nil];
+    [self exitFullscreenAnimated:NO];
     [self completeLensOverlayDestroy];
     return;
   }
@@ -565,7 +595,9 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
   __weak __typeof(self) weakSelf = self;
   [self exitAnimated:shouldAnimate
           completion:^{
-            [weakSelf completeLensOverlayDestroy];
+            if (!weakSelf.isStopped) {
+              [weakSelf completeLensOverlayDestroy];
+            }
           }];
 }
 
@@ -575,6 +607,9 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
   __weak __typeof(self) weakSelf = self;
 
   auto onExitComplete = ^{
+    if (weakSelf.isStopped) {
+      return;
+    }
     if (!animated) {
       [weakSelf exitFullscreenAnimated:NO];
     }
@@ -584,6 +619,9 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
   };
 
   auto dismissLensOverlay = ^{
+    if (weakSelf.isStopped) {
+      return;
+    }
     [weakSelf dismissLensOverlayAnimated:animated completion:onExitComplete];
   };
 
@@ -635,6 +673,9 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
       _containerPresenter;
 
   void (^onSelectionExitPositionSettled)() = ^{
+    if (weakSelf.isStopped) {
+      return;
+    }
     [weakSelf exitFullscreenAnimated:YES];
     if (!weakContainerPresenter) {
       if (completion) {
@@ -656,8 +697,11 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
 
 - (void)dismissLensOverlayAnimated:(BOOL)animated
                         completion:(ProceduralBlock)completion {
-  if (!_containerPresenter && completion) {
-    completion();
+  if (!_containerPresenter) {
+    if (completion) {
+      completion();
+    }
+    return;
   }
   [_containerPresenter dismissContainerAnimated:animated completion:completion];
 }
@@ -699,14 +743,18 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
   [self destroyViewControllersAndMediators];
   [self notifyDestroyCompleted];
   self.exiting = NO;
-  [self.presentationEnvironment lensOverlayDidDisappear];
 }
 
 #pragma mark - Exit helpers
 
 // Disconnect and destroy all of the owned view controllers.
 - (void)destroyViewControllersAndMediators {
+  if (self.browser) {
+    [self.browser->GetSceneState().layoutState removeObserver:self];
+  }
   [self stopResultPage];
+  _bottomVisibleAreaConstraint.active = NO;
+  _bottomVisibleAreaConstraint = nil;
   _containerViewController = nil;
   [_mediator disconnect];
   _selectionViewController = nil;
@@ -770,14 +818,22 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
 - (void)lensOverlayContainerPresenterWillBeginPresentation:
     (LensOverlayContainerPresenter*)containerPresenter {
   [self setInfobarBannerOverlaysEnabled:NO];
-  [self.presentationEnvironment lensOverlayWillAppear];
+  [self.browser->GetSceneState()
+          .lensOverlayStateNotifier lensOverlayWillAppear];
 }
 
 - (void)lensOverlayContainerPresenterWillDismissPresentation:
     (LensOverlayContainerPresenter*)containerPresenter {
   [self setInfobarBannerOverlaysEnabled:YES];
-  [self.presentationEnvironment lensOverlayWillDisappear];
+  [self.browser->GetSceneState()
+          .lensOverlayStateNotifier lensOverlayWillDisappear];
   [self indicateLensOverlayVisible:NO];
+}
+
+- (void)lensOverlayContainerPresenterDidDismissPresentation:
+    (LensOverlayContainerPresenter*)containerPresenter {
+  [self.browser->GetSceneState()
+          .lensOverlayStateNotifier lensOverlayDidDisappear];
 }
 
 - (void)lensOverlayContainerPresenterDidCompletePresentation:
@@ -794,6 +850,8 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
   if (self.suspended) {
     return;
   }
+
+  [self refreshVisibleAreaBottomConstraint];
 
   if (!lens::IsLVFEntrypoint(_entrypoint)) {
     PrefService* local_state = GetApplicationContext()->GetLocalState();
@@ -839,8 +897,25 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
 
 - (void)lensOverlayContainerPresenterDidReadjustPresentation:
     (LensOverlayContainerPresenter*)containerPresenter {
+  [self refreshVisibleAreaBottomConstraint];
+
+  if (UseCustomLensOverlayBottomSheet() && IsChromeNextIaEnabled() &&
+      _resultsPagePresenter.isResultPageVisible) {
+    // When the bottom sheet is embedded in the container, we need to collapse
+    // the toolbar.
+    BOOL usesBottomSheet =
+        lens::ResultPagePresentationFor(self.baseViewController) ==
+        lens::ResultPagePresentationType::kEdgeAttachedBottomSheet;
+    if (usesBottomSheet) {
+      [self enterFullscreen];
+    } else {
+      [self exitFullscreenAnimated:NO];
+    }
+  }
+
   [_resultsPagePresenter readjustPresentationIfNeeded];
-  [self.presentationEnvironment lensOverlayDidReadjustPresentation];
+  [self.browser->GetSceneState()
+          .lensOverlayStateNotifier lensOverlayDidReadjustPresentation];
 }
 
 - (NSDirectionalEdgeInsets)lensOverlayContainerPresenterInsetsForPresentation:
@@ -914,7 +989,17 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
 - (void)lensOverlayResultsPagePresenter:
             (LensOverlayResultsPagePresenter*)presenter
         didAdjustVisibleAreaLayoutGuide:(UILayoutGuide*)visibleAreaLayoutGuide {
-  _selectionViewController.visibleAreaLayoutGuide = visibleAreaLayoutGuide;
+  _bottomVisibleAreaConstraint.active = NO;
+  _bottomVisibleAreaConstraint =
+      [_selectionViewController.visibleAreaLayoutGuide.bottomAnchor
+          constraintEqualToAnchor:visibleAreaLayoutGuide.bottomAnchor];
+  [self refreshVisibleAreaBottomConstraint];
+}
+
+- (void)lensOverlayResultsPagePresenter:
+            (id<LensOverlayResultsPagePresenting>)presenter
+                shouldZoomImageToCenter:(UIEdgeInsets)edgeInsets {
+  [_selectionViewController zoomImageToCenter:edgeInsets];
 }
 
 #pragma mark - LensOverlayMediatorDelegate
@@ -1132,16 +1217,14 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
 
 - (void)lensOverlayConsentPresenterWillShowConsent:
     (LensOverlayConsentPresenter*)presented {
-  if (ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET) {
+  if (IsRegularXRegularSizeClass(self.baseViewController)) {
     [_containerPresenter setContainerHidden:YES animated:NO];
   }
 }
 
 - (void)lensOverlayConsentPresenterWillDismissConsent:
     (LensOverlayConsentPresenter*)presented {
-  if (ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET) {
-    [_containerPresenter setContainerHidden:NO animated:YES];
-  }
+  [_containerPresenter setContainerHidden:NO animated:YES];
 }
 
 #pragma mark - LensOverlayOverflowMenuDelegate
@@ -1194,15 +1277,19 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
   _associatedTabHelper->SetLensOverlayCommandsHandler(self);
   _associatedTabHelper->SetLensOverlayUIAttachedAndAlive(true);
 
-  [self.presentationEnvironment lensOverlayDidPrepare];
+  [self.browser->GetSceneState()
+          .lensOverlayStateNotifier lensOverlayDidPrepare];
   return YES;
 }
 
 // Opens a given URL in a new tab.
 - (void)openURLInNewTab:(GURL)URL {
   OpenNewTabCommand* command =
-      [OpenNewTabCommand commandWithURLFromChrome:URL
-                                      inIncognito:self.isOffTheRecord];
+      [[OpenNewTabCommand alloc] initWithURL:URL
+                                    referrer:web::Referrer()
+                                 inIncognito:self.isOffTheRecord
+                                inBackground:NO
+                                    appendTo:OpenPosition::kLastTab];
 
   [HandlerForProtocol(self.browser->GetCommandDispatcher(), SceneCommands)
       openURLInNewTab:command];
@@ -1242,6 +1329,11 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
 
 // Returns whether or not the consent dialog should be shown.
 - (BOOL)shouldShowConsentFlow {
+  // The Level Up feature always wants to show the consent/user education
+  // dialog, as the point is to educate users.
+  if (_entrypoint == LensOverlayEntrypoint::kLevelUp) {
+    return YES;
+  }
   if (!lens::EntrypointRequiresUserConsent(_entrypoint)) {
     return NO;
   }
@@ -1357,14 +1449,34 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
     return;
   }
 
-  FullscreenController* fullscreenController =
-      FullscreenController::FromBrowser(browser);
-
-  if (animated) {
-    fullscreenController->ExitFullscreen(FullscreenExitReason::kForcedByCode);
+  if (IsFullscreenRefactoringEnabled()) {
+    id<FullscreenCommands> fullscreenHandler =
+        HandlerForProtocol(browser->GetCommandDispatcher(), FullscreenCommands);
+    [fullscreenHandler
+        exitFullscreenWithTrigger:FullscreenModeTransitionTrigger::kForcedByCode
+                         animated:animated];
   } else {
-    fullscreenController->ExitFullscreenWithoutAnimation();
+    FullscreenController* fullscreenController =
+        FullscreenController::FromBrowser(browser);
+
+    if (animated) {
+      fullscreenController->ExitFullscreen(
+          FullscreenModeTransitionTrigger::kForcedByCode);
+    } else {
+      fullscreenController->ExitFullscreenWithoutAnimation();
+    }
   }
+}
+
+// Enters the fullscreen state.
+- (void)enterFullscreen {
+  Browser* browser = self.browser;
+  if (!browser) {
+    return;
+  }
+  id<BrowserCoordinatorCommands> handler = HandlerForProtocol(
+      browser->GetCommandDispatcher(), BrowserCoordinatorCommands);
+  [handler forceFullscreenMode:FullscreenModeTransitionTrigger::kForcedByCode];
 }
 
 // Ends the lifecycle of the presented result bottom sheet.
@@ -1449,10 +1561,26 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
     return NO;
   }
 
+  FullscreenController* fullscreenController =
+      IsFullscreenRefactoringEnabled()
+          ? nullptr
+          : FullscreenController::FromBrowser(browser);
+
+  FullscreenBrowserAgent* fullscreenAgent =
+      IsFullscreenRefactoringEnabled()
+          ? FullscreenBrowserAgent::FromBrowser(browser)
+          : nullptr;
+
+  id<FullscreenCommands> fullscreenHandler =
+      IsFullscreenRefactoringEnabled()
+          ? HandlerForProtocol(browser->GetCommandDispatcher(),
+                               FullscreenCommands)
+          : nil;
+
   _associatedTabHelper->SetSnapshotController(
       std::make_unique<LensOverlaySnapshotController>(
-          SnapshotTabHelper::FromWebState(activeWebState),
-          FullscreenController::FromBrowser(browser), sceneWindow,
+          SnapshotTabHelper::FromWebState(activeWebState), fullscreenController,
+          fullscreenAgent, fullscreenHandler, sceneWindow,
           IsCurrentLayoutBottomOmnibox(browser)));
 
   return YES;
@@ -1470,6 +1598,74 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
   }
 
   _associatedTabHelper->CaptureFullscreenSnapshot(base::BindOnce(completion));
+}
+
+- (void)createVisibleAreaLayoutGuideIfNeeded {
+  if (!_containerViewController || !_selectionViewController ||
+      _selectionViewController.visibleAreaLayoutGuide) {
+    return;
+  }
+
+  UILayoutGuide* visibleAreaLayoutGuide = [[UILayoutGuide alloc] init];
+  [_selectionViewController.view addLayoutGuide:visibleAreaLayoutGuide];
+  _selectionViewController.visibleAreaLayoutGuide = visibleAreaLayoutGuide;
+
+  UILayoutGuide* visibleAreaGuide =
+      _selectionViewController.visibleAreaLayoutGuide;
+  NSLayoutYAxisAnchor* bottomAnchor = [self defaultVisibleAreaBottomAnchor];
+  NSLayoutConstraint* defaultBottomConstraint =
+      [visibleAreaGuide.bottomAnchor constraintEqualToAnchor:bottomAnchor];
+  defaultBottomConstraint.priority = UILayoutPriorityDefaultHigh;
+
+  [NSLayoutConstraint activateConstraints:@[
+    defaultBottomConstraint,
+    [visibleAreaGuide.topAnchor
+        constraintEqualToAnchor:_selectionViewController.view.topAnchor],
+    [visibleAreaGuide.leadingAnchor
+        constraintEqualToAnchor:_selectionViewController.view.leadingAnchor],
+    [visibleAreaGuide.trailingAnchor
+        constraintEqualToAnchor:_selectionViewController.view.trailingAnchor],
+  ]];
+}
+
+// Returns the default visible area bottom anchor.
+- (NSLayoutYAxisAnchor*)defaultVisibleAreaBottomAnchor {
+  BOOL snapToAppBarAllowed =
+      IsChromeNextIaEnabled() && IsFullscreenRefactoringEnabled();
+  BOOL usesSidePanel =
+      lens::ResultPagePresentationFor(self.baseViewController) ==
+      lens::ResultPagePresentationType::kSidePanel;
+  BOOL appBarAtBottom =
+      self.browser->GetSceneState().layoutState.appBarPosition ==
+      AppBarPosition::kBottom;
+  BOOL viewInWindow = _selectionViewController.view.window != nil;
+  BOOL shouldSnapToAppBar =
+      snapToAppBarAllowed && appBarAtBottom && viewInWindow && !usesSidePanel;
+
+  if (shouldSnapToAppBar) {
+    LayoutGuideCenter* layoutGuideCenter =
+        LayoutGuideCenterForBrowser(self.browser);
+    UIView* appBarView =
+        [layoutGuideCenter referencedViewUnderName:kAppBarGuide];
+    if (appBarView) {
+      return appBarView.topAnchor;
+    }
+  }
+
+  return _selectionViewController.view.bottomAnchor;
+}
+
+// Refreshes the visible area layout guide, to ensure that it takes into account
+// the AppBar when it overlaps the browser.
+- (void)refreshVisibleAreaBottomConstraint {
+  [self createVisibleAreaLayoutGuideIfNeeded];
+  // Only update selection VC's visible area layout guide if results bottom
+  // sheet is not currently visible or if it's a side panel.
+  BOOL usesSidePanel =
+      lens::ResultPagePresentationFor(self.baseViewController) ==
+      lens::ResultPagePresentationType::kSidePanel;
+  BOOL snapToEdges = usesSidePanel || !self.isResultsBottomSheetCreated;
+  _bottomVisibleAreaConstraint.active = !snapToEdges;
 }
 
 #pragma mark - Low memory warning
@@ -1524,14 +1720,13 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
 
   // If the window was resized and the current width does not match the initial
   // snapshot width anymore, refrain from repositioning.
-  CGFloat currentWindowWidth =
-      self.browser->GetSceneState().window.frame.size.width;
+  CGFloat currentWindowWidth = sceneWindow.frame.size.width;
   CGFloat initialImageWidth = _selectionViewController.imageSize.width;
 
   // Factor in the native scale of the screen to compensate for the initial
   // rescale. This initial adjustment was necessary to meet the specifications
   // of the Lens API.
-  CGFloat screenScale = [UIScreen mainScreen].nativeScale;
+  CGFloat screenScale = sceneWindow.windowScene.screen.nativeScale;
 
   return currentWindowWidth * screenScale == initialImageWidth;
 }
@@ -1570,7 +1765,8 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
   } else {
     _resultsPagePresenter = [[LensOverlayResultsPagePresenter alloc]
         initWithBaseViewController:_containerViewController
-          resultPageViewController:_resultViewController];
+          resultPageViewController:_resultViewController
+                             isLVF:lens::IsLVFEntrypoint(_entrypoint)];
   }
 
   _resultsPagePresenter.delegate = self;
@@ -1589,6 +1785,17 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
   SheetDimensionState restoredSheetState =
       _associatedTabHelper->GetRecordedSheetDimensionState();
   BOOL maximizeSheet = restoredSheetState == SheetDimensionState::kLarge;
+
+  // When the bottom sheet is embedded in the container, we need to collapse the
+  // toolbar.
+  BOOL usesBottomSheet =
+      lens::ResultPagePresentationFor(self.baseViewController) ==
+      lens::ResultPagePresentationType::kEdgeAttachedBottomSheet;
+  if (UseCustomLensOverlayBottomSheet() && IsChromeNextIaEnabled() &&
+      usesBottomSheet) {
+    [self enterFullscreen];
+  }
+
   [_resultsPagePresenter
       presentResultsPageAnimated:animated
                    maximizeSheet:maximizeSheet
@@ -1650,11 +1857,19 @@ const base::TimeDelta kSearchWithCameraTooltipHintDelay = base::Seconds(2.0);
 
   CGFloat guidanceRestHeight = _resultsPagePresenter.presentedResultsPageHeight;
   [_selectionViewController setGuidanceRestHeight:guidanceRestHeight];
+  [self refreshVisibleAreaBottomConstraint];
 }
 
 - (void)indicateLensOverlayVisible:(BOOL)lensOverlayVisible {
   [HandlerForProtocol(self.browser->GetCommandDispatcher(), ToolbarCommands)
       indicateLensOverlayVisible:lensOverlayVisible];
+}
+
+#pragma mark - SceneLayoutStateObserver
+
+- (void)layoutState:(SceneLayoutState*)layoutState
+    didChangeAppBarPosition:(AppBarPosition)appBarPosition {
+  [self refreshVisibleAreaBottomConstraint];
 }
 
 @end

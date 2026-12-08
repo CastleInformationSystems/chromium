@@ -14,6 +14,7 @@
 #include "components/payments/core/payment_request_metrics.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/web_contents.h"
 #include "mojo/public/cpp/bindings/message.h"
 #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-shared.h"
 
@@ -71,6 +72,15 @@ void CreatePaymentRequest(
     return;
   }
 
+  content::WebContents* web_contents =
+      content::WebContents::FromRenderFrameHost(render_frame_host);
+  if (!web_contents || web_contents->WasDiscarded()) {
+    // Under kWebContentsDiscard, a discarded RenderFrameHost remains active
+    // until reload, and WasDiscarded() has already been notified. Reject new
+    // PaymentRequests on the discarded document.
+    return;
+  }
+
   if (!render_frame_host->IsFeatureEnabled(
           network::mojom::PermissionsPolicyFeature::kPayment)) {
     mojo::ReportBadMessage("Permissions policy blocks Payment");
@@ -88,7 +98,8 @@ void CreatePaymentRequest(
   // RenderFrameHost passed in here.
   auto delegate =
       std::make_unique<ChromePaymentRequestDelegate>(render_frame_host);
-  new PaymentRequest(std::move(delegate), std::move(receiver));
+  base::MakeSelfDeleting<PaymentRequest>(std::move(delegate),
+                                         std::move(receiver));
 }
 
 void SetPaymentRequestFactoryForTesting(

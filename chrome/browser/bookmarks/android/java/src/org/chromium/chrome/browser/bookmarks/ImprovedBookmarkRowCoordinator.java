@@ -13,6 +13,7 @@ import android.util.Pair;
 import org.chromium.base.supplier.LazyOneshotSupplier;
 import org.chromium.base.supplier.LazyOneshotSupplierImpl;
 import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.bookmarks.BookmarkUiPrefs.BookmarkRowDisplayPref;
 import org.chromium.chrome.browser.bookmarks.ImprovedBookmarkRowProperties.ImageVisibility;
 import org.chromium.components.bookmarks.BookmarkId;
@@ -34,6 +35,7 @@ public class ImprovedBookmarkRowCoordinator {
     private final BookmarkUiPrefs mBookmarkUiPrefs;
     private final ShoppingService mShoppingService;
     private int mImageSize;
+    private int mImageCornerRadius;
 
     /**
      * @param context The calling context.
@@ -58,6 +60,8 @@ public class ImprovedBookmarkRowCoordinator {
 
     private void onBookmarkRowDisplayPrefChanged(@BookmarkRowDisplayPref int displayPref) {
         mImageSize = BookmarkViewUtils.getImageIconSize(mContext.getResources(), displayPref);
+        mImageCornerRadius =
+                BookmarkViewUtils.getImageIconCornerRadius(mContext.getResources(), displayPref);
     }
 
     /** Sets the given bookmark id. */
@@ -67,8 +71,12 @@ public class ImprovedBookmarkRowCoordinator {
         PowerBookmarkMeta meta = mBookmarkModel.getPowerBookmarkMeta(bookmarkId);
         final @BookmarkRowDisplayPref int displayPref =
                 mBookmarkUiPrefs.getBookmarkRowDisplayPref();
+        onBookmarkRowDisplayPrefChanged(displayPref);
 
         propertyModel.set(BookmarkManagerProperties.BOOKMARK_ID, bookmarkId);
+        propertyModel.set(ImprovedBookmarkRowProperties.START_IMAGE_SIZE, mImageSize);
+        propertyModel.set(
+                ImprovedBookmarkRowProperties.START_IMAGE_CORNER_RADIUS, mImageCornerRadius);
 
         // Title.
         if (displayPref == BookmarkRowDisplayPref.COMPACT && bookmarkItem.isFolder()) {
@@ -203,7 +211,7 @@ public class ImprovedBookmarkRowCoordinator {
                         bookmarkItem.getId(),
                         mBookmarkModel,
                         BookmarkRowDisplayPref.VISUAL));
-        LazyOneshotSupplierImpl<Pair<Drawable, Drawable>> drawablesSupplier =
+        LazyOneshotSupplierImpl<Pair<@Nullable Drawable, @Nullable Drawable>> drawablesSupplier =
                 new LazyOneshotSupplierImpl<>() {
                     @Override
                     public void doSet() {

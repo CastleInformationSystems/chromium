@@ -75,21 +75,20 @@ constexpr CGFloat kHelpSymbolSize = 20;
 // The "Primary Action" was touched.
 - (void)standardPromoPrimaryAction {
   RecordDefaultBrowserPromoLastAction(
-      IOSDefaultBrowserPromoAction::kActionButton);
+      IOSDefaultBrowserPromoAction::kActionButton,
+      IOSDefaultBrowserPromoSurface::kTailored);
   RecordAction(
       UserMetricsAction("IOS.DefaultBrowserPromo.TailoredFullscreen.Accepted"));
   LogDefaultBrowserPromoHistogramForAction(
       self.defaultBrowserPromoType,
       IOSDefaultBrowserPromoAction::kActionButton);
-  LogUserInteractionWithTailoredFullscreenPromo();
 
   if (IsDefaultBrowserPictureInPictureEnabled()) {
     [self.promosManagerHandler dismissCurrentPromo];
   }
 
   OpenIOSDefaultBrowserSettingsPage(/*force_default_apps_if_available=*/false,
-                                    /*ui_application_to_use=*/nil,
-                                    self.PIPHandler);
+                                    self.application, self.PIPHandler);
 }
 
 // The "Secondary Action" was touched.
@@ -99,7 +98,6 @@ constexpr CGFloat kHelpSymbolSize = 20;
       UserMetricsAction("IOS.DefaultBrowserPromo.TailoredFullscreen.Cancel"));
   LogDefaultBrowserPromoHistogramForAction(
       self.defaultBrowserPromoType, IOSDefaultBrowserPromoAction::kCancel);
-  LogUserInteractionWithTailoredFullscreenPromo();
 }
 
 // Gesture-based actions.
@@ -109,7 +107,6 @@ constexpr CGFloat kHelpSymbolSize = 20;
       UserMetricsAction("IOS.DefaultBrowserPromo.TailoredFullscreen.Dismiss"));
   LogDefaultBrowserPromoHistogramForAction(
       self.defaultBrowserPromoType, IOSDefaultBrowserPromoAction::kDismiss);
-  LogUserInteractionWithTailoredFullscreenPromo();
 }
 
 #pragma mark - StandardPromoViewProvider
@@ -124,7 +121,7 @@ constexpr CGFloat kHelpSymbolSize = 20;
       initWithRootViewController:_promoViewController];
 
   _helpButton = [[UIBarButtonItem alloc]
-      initWithImage:DefaultSymbolWithPointSize(kHelpSymbol, kHelpSymbolSize)
+      initWithImage:SymbolWithPointSize(SymbolHelp, kHelpSymbolSize)
               style:UIBarButtonItemStylePlain
              target:self
              action:@selector(showLearnMoreView)];
@@ -144,7 +141,6 @@ constexpr CGFloat kHelpSymbolSize = 20;
 - (void)showLearnMoreView {
   base::RecordAction(base::UserMetricsAction(
       "IOS.DefaultBrowserPromo.TailoredFullscreen.MoreInfoTapped"));
-  LogUserInteractionWithTailoredFullscreenPromo();
 
   NSString* message =
       GetNSString(IDS_IOS_DEFAULT_BROWSER_LEARN_MORE_INSTRUCTIONS_MESSAGE);
@@ -179,15 +175,11 @@ constexpr CGFloat kHelpSymbolSize = 20;
 
 // Records that a default browser promo has been shown.
 - (void)recordDefaultBrowserPromoShown {
-  // Record the current state before updating the local storage.
-  RecordPromoDisplayStatsToUMA();
-
   RecordAction(
       UserMetricsAction("IOS.DefaultBrowserPromo.TailoredFullscreen.Appear"));
   base::UmaHistogramEnumeration(
       "IOS.DefaultBrowserPromo.Shown",
       DefaultPromoTypeForUMA(self.defaultBrowserPromoType));
-  LogFullscreenDefaultBrowserPromoDisplayed();
 }
 
 @end

@@ -26,6 +26,7 @@
 #include "third_party/blink/renderer/modules/gamepad/navigator_gamepad.h"
 
 #include "base/auto_reset.h"
+#include "base/metrics/histogram_macros.h"
 #include "device/gamepad/public/cpp/gamepads.h"
 #include "third_party/blink/public/mojom/frame/user_activation_notification_type.mojom-blink.h"
 #include "third_party/blink/public/platform/task_type.h"
@@ -35,6 +36,7 @@
 #include "third_party/blink/renderer/core/frame/navigator.h"
 #include "third_party/blink/renderer/core/inspector/console_message.h"
 #include "third_party/blink/renderer/core/loader/document_loader.h"
+#include "third_party/blink/renderer/core/page/focus_controller.h"
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/modules/gamepad/gamepad.h"
 #include "third_party/blink/renderer/modules/gamepad/gamepad_comparisons.h"
@@ -116,15 +118,19 @@ HeapVector<Member<Gamepad>> NavigatorGamepad::getGamepads(
 }
 
 HeapVector<Member<Gamepad>> NavigatorGamepad::Gamepads() {
-  SampleAndCompareGamepadState();
+  if (DomWindow()) {
+    SampleAndCompareGamepadState();
+  }
 
   // Ensure |gamepads_| is not null.
   if (gamepads_.size() == 0)
     gamepads_.resize(device::Gamepads::kItemsLengthCap);
 
   // Allow gamepad button presses to qualify as user activations if the page is
-  // visible.
+  // visible and focused.
   if (DomWindow() && DomWindow()->GetFrame()->GetPage()->IsPageVisible() &&
+      (!RuntimeEnabledFeatures::GamepadUserActivationFocusEnabled() ||
+       DomWindow()->GetFrame()->GetPage()->GetFocusController().IsFocused()) &&
       GamepadComparisons::HasUserActivation(gamepads_)) {
     LocalFrame::NotifyUserActivation(
         DomWindow()->GetFrame(),
@@ -167,6 +173,8 @@ void NavigatorGamepad::SampleGamepads() {
       gamepad->UpdateFromDeviceState(device_gamepad,
                                      cross_origin_isolated_capability);
       gamepads_back_[i] = gamepad;
+      raw_input_change_event_timestamps_[i] =
+          base::TimeTicks() + base::Microseconds(device_gamepad.timestamp);
     } else {
       gamepads_back_[i] = nullptr;
     }
@@ -205,7 +213,8 @@ void NavigatorGamepad::SetTouchEvents(
 
   uint32_t the_id = 0u;
   TouchIdMap the_id_map{};
-  for (size_t i = 0u; i < data.size(); ++i) {
+  const wtf_size_t data_size = base::checked_cast<wtf_size_t>(data.size());
+  for (wtf_size_t i = 0u; i < data_size; ++i) {
     if (auto search = id_map.find(data[i].touch_id); search != id_map.end()) {
       the_id = search->value;
     } else {
@@ -227,15 +236,6 @@ void NavigatorGamepad::Trace(Visitor* visitor) const {
   ExecutionContextClient::Trace(visitor);
   PlatformEventController::Trace(visitor);
   Gamepad::Client::Trace(visitor);
-}
-
-bool NavigatorGamepad::StartUpdatingIfAttached() {
-  // The frame must be attached to start updating.
-  if (DomWindow()) {
-    StartUpdating();
-    return true;
-  }
-  return false;
 }
 
 void NavigatorGamepad::DidUpdateData() {
@@ -270,6 +270,7 @@ NavigatorGamepad::NavigatorGamepad(Navigator& navigator)
   }
 
   vibration_actuators_.resize(device::Gamepads::kItemsLengthCap);
+  raw_input_change_event_timestamps_.resize(device::Gamepads::kItemsLengthCap);
 }
 
 NavigatorGamepad::~NavigatorGamepad() = default;
@@ -293,7 +294,8 @@ void NavigatorGamepad::DidAddEventListener(LocalDOMWindow*,
     has_connection_event_listener_ = true;
   }
 
-  if (RuntimeEnabledFeatures::GamepadRawInputChangeEventEnabled() &&
+  if (RuntimeEnabledFeatures::GamepadRawInputChangeEventEnabled(
+          GetExecutionContext()) &&
       IsGamepadRawInputChangedEvent(event_type)) {
     has_input_changed_event_listener_ = true;
     if (DomWindow()) {
@@ -306,8 +308,8 @@ void NavigatorGamepad::DidAddEventListener(LocalDOMWindow*,
     bool first_event_listener = !has_event_listener_;
     has_event_listener_ = true;
 
-    if (GetPage() && GetPage()->IsPageVisible()) {
-      StartUpdatingIfAttached();
+    if (DomWindow() && GetPage()->IsPageVisible()) {
+      StartUpdating();
       if (first_event_listener)
         SampleAndCompareGamepadState();
     }
@@ -320,7 +322,8 @@ void NavigatorGamepad::DidRemoveEventListener(LocalDOMWindow* window,
     has_connection_event_listener_ = HasConnectionChangedEventListeners(window);
   }
 
-  if (RuntimeEnabledFeatures::GamepadRawInputChangeEventEnabled() &&
+  if (RuntimeEnabledFeatures::GamepadRawInputChangeEventEnabled(
+          GetExecutionContext()) &&
       IsGamepadRawInputChangedEvent(event_type)) {
     has_input_changed_event_listener_ = HasInputChangedEventListeners(window);
   }
@@ -342,12 +345,22 @@ void NavigatorGamepad::DidRemoveGamepadEventListeners() {
 void NavigatorGamepad::SampleAndCompareGamepadState() {
   // Avoid re-entry. Do not fetch a new sample until we are finished dispatching
   // events from the previous sample.
-  if (processing_events_)
+  if (processing_events_ || should_skip_sample_for_testing_) {
     return;
+  }
+
+  Page* page = GetPage();
+  CHECK(DomWindow());
+  CHECK(page);
 
   base::AutoReset<bool> processing_events_reset(&processing_events_, true);
-  if (StartUpdatingIfAttached()) {
-    if (GetPage()->IsPageVisible()) {
+  const bool is_visible = page->IsPageVisible();
+  // Prerendered pages report hidden visibility, so still call StartUpdating()
+  // to bind GamepadMonitor and trigger MojoBinderPolicyMap cancellation
+  // (https://crbug.com/581016068).
+  if (is_visible || page->IsPrerendering()) {
+    StartUpdating();
+    if (is_visible) {
       // Allocate a buffer to hold the new gamepad state, if needed.
       if (gamepads_back_.size() == 0)
         gamepads_back_.resize(device::Gamepads::kItemsLengthCap);
@@ -447,6 +460,18 @@ void NavigatorGamepad::DispatchGamepadRawInputChangedEvent(
   CHECK(processing_events_);
   CHECK(has_input_changed_event_listener_);
   CHECK(gamepads_[index]);
+  CHECK(raw_input_change_event_timestamps_[index].has_value());
+  base::TimeTicks event_dispatch_time = base::TimeTicks::Now();
+  // Only record cross-process latency when TimeTicks is consistent across
+  // processes. The raw_input_change_event_timestamps_ originate from the
+  // browser process, so comparing them with renderer-side TimeTicks::Now()
+  // is only valid on platforms where the clock is shared.
+  if (base::TimeTicks::IsConsistentAcrossProcesses()) {
+    UMA_HISTOGRAM_CUSTOM_MICROSECONDS_TIMES(
+        "Gamepad.RawInputChangeEventDelay",
+        event_dispatch_time - raw_input_change_event_timestamps_[index].value(),
+        base::Microseconds(1), base::Seconds(10), 50);
+  }
   DomWindow()->DispatchEvent(*GamepadRawInputChangeEvent::Create(
       event_type_names::kGamepadrawinputchanged, Event::Bubbles::kNo,
       Event::Cancelable::kYes, gamepads_[index],
@@ -455,13 +480,22 @@ void NavigatorGamepad::DispatchGamepadRawInputChangedEvent(
       compare_result.GetButtonsPressed(index),
       compare_result.GetButtonsReleased(index),
       compare_result.GetChangedTouches(index)));
+  UMA_HISTOGRAM_CUSTOM_MICROSECONDS_TIMES(
+      "Gamepad.RawInputChangeEventTimeToHandle",
+      base::TimeTicks::Now() - event_dispatch_time, base::Microseconds(1),
+      base::Seconds(10), 50);
 }
 
 void NavigatorGamepad::PageVisibilityChanged() {
+  if (!DomWindow()) {
+    StopUpdating();
+    return;
+  }
+
   // Inform the embedder whether it needs to provide gamepad data for us.
   bool visible = GetPage()->IsPageVisible();
   if (visible && (has_event_listener_ || gamepads_.size())) {
-    StartUpdatingIfAttached();
+    StartUpdating();
   } else {
     StopUpdating();
   }

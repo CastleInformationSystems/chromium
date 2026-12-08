@@ -8,6 +8,7 @@
 #include <memory>
 
 #include "base/functional/callback_forward.h"
+#include "build/build_config.h"
 #include "components/facilitated_payments/core/browser/facilitated_payments_api_client.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
 
@@ -41,6 +42,9 @@ class FacilitatedPaymentsDriver {
       delete;
   virtual ~FacilitatedPaymentsDriver();
 
+#if BUILDFLAG(IS_ANDROID)
+  // The Pix and payment link flows are only available on Android.
+
   // Informs `PixManager` that a navigation related event has
   // taken place. The navigation could be to the currently displayed page, or
   // away from the currently displayed page. It is invoked only for the primary
@@ -49,11 +53,14 @@ class FacilitatedPaymentsDriver {
 
   // Inform the `PixManager` about `copied_text` being copied to
   // the clipboard.
+  // `is_same_origin` indicates whether the iframe from which the Pix code is
+  // copied has the same origin as the main frame.
   virtual void OnTextCopiedToClipboard(const GURL& main_frame_url,
                                        const std::optional<GURL>& iframe_url,
                                        const url::Origin& main_frame_origin,
                                        const std::u16string& copied_text,
-                                       ukm::SourceId ukm_source_id);
+                                       ukm::SourceId ukm_source_id,
+                                       bool is_same_origin = false);
 
   // Inform the `PaymentLinkManager` to trigger the payment link push payment
   // flow. The payment information is included in the `payment_link_url`
@@ -65,12 +72,19 @@ class FacilitatedPaymentsDriver {
   virtual void SetPixManagerForTesting(std::unique_ptr<PixManager> pix_manager);
   virtual void SetPaymentLinkManagerForTesting(
       std::unique_ptr<PaymentLinkManager> payment_link_manager);
+#endif  // BUILDFLAG(IS_ANDROID)
+
+ protected:
+  // Returns true if the current page context is secure for payments.
+  virtual bool IsSecureForPaymentHandling() const = 0;
 
  private:
   const raw_ref<FacilitatedPaymentsClient> facilitated_payments_client_;
   FacilitatedPaymentsApiClientCreator api_client_creator_;
+#if BUILDFLAG(IS_ANDROID)
   std::unique_ptr<PixManager> pix_manager_;
   std::unique_ptr<PaymentLinkManager> payment_link_manager_;
+#endif  // BUILDFLAG(IS_ANDROID)
 };
 
 }  // namespace payments::facilitated

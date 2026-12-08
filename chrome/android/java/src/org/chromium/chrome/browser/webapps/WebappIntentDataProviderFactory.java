@@ -66,7 +66,7 @@ public class WebappIntentDataProviderFactory {
         String id = WebappIntentUtils.getIdForHomescreenShortcut(intent);
         String url = IntentUtils.safeGetStringExtra(intent, WebappConstants.EXTRA_URL);
         if (id == null || url == null) {
-            Log.e(TAG, "Incomplete data provided: " + id + ", " + url);
+            Log.e(TAG, "Incomplete data provided: %s, %s", id, url);
             return null;
         }
 
@@ -122,6 +122,9 @@ public class WebappIntentDataProviderFactory {
         boolean isIconAdaptive =
                 IntentUtils.safeGetBooleanExtra(
                         intent, WebappConstants.EXTRA_IS_ICON_ADAPTIVE, false);
+        boolean isIconTrusted =
+                IntentUtils.safeGetBooleanExtra(
+                        intent, WebappConstants.EXTRA_IS_ICON_TRUSTED, false);
         boolean forceNavigation =
                 IntentUtils.safeGetBooleanExtra(
                         intent, WebappConstants.EXTRA_FORCE_NAVIGATION, false);
@@ -137,7 +140,7 @@ public class WebappIntentDataProviderFactory {
                         id,
                         url,
                         scope,
-                        new WebappIcon(icon, /* isTrusted= */ true),
+                        new WebappIcon(icon, isIconTrusted),
                         name,
                         shortName,
                         displayMode,

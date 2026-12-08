@@ -28,8 +28,7 @@
 #include "mojo/public/cpp/bindings/lib/may_auto_lock.h"
 #include "mojo/public/cpp/bindings/sequence_local_sync_event_watcher.h"
 
-namespace mojo {
-namespace internal {
+namespace mojo::internal {
 
 // InterfaceEndpoint stores the information of an interface endpoint registered
 // with the router.
@@ -77,13 +76,19 @@ class MultiplexRouter::InterfaceEndpoint
     handle_created_ = true;
   }
 
-  const std::optional<DisconnectReason>& disconnect_reason() const {
-    return disconnect_reason_;
+  std::optional<DisconnectReason> disconnect_reason() const {
+    if (!disconnect_reason_) {
+      return std::nullopt;
+    }
+    return *disconnect_reason_;
   }
   void set_disconnect_reason(
       const std::optional<DisconnectReason>& disconnect_reason) {
     router_->AssertLockAcquired();
-    disconnect_reason_ = disconnect_reason;
+    disconnect_reason_ =
+        disconnect_reason
+            ? std::make_unique<DisconnectReason>(*disconnect_reason)
+            : nullptr;
   }
 
   base::SequencedTaskRunner* task_runner() const { return task_runner_.get(); }
@@ -264,16 +269,17 @@ class MultiplexRouter::InterfaceEndpoint
   // endpoint.
   bool handle_created_;
 
-  std::optional<DisconnectReason> disconnect_reason_;
+  // Indicates whether the sync watcher should be signaled for this endpoint.
+  bool sync_message_event_signaled_ = false;
+
+  // Rarely set; out of line to keep InterfaceEndpoint small.
+  std::unique_ptr<DisconnectReason> disconnect_reason_;
 
   // The task runner on which |client_|'s methods can be called.
   scoped_refptr<base::SequencedTaskRunner> task_runner_;
   // Not owned. It is null if no client is attached to this endpoint.
   // RAW_PTR_EXCLUSION: Performance reasons (based on analysis of speedometer3).
   RAW_PTR_EXCLUSION InterfaceEndpointClient* client_ = nullptr;
-
-  // Indicates whether the sync watcher should be signaled for this endpoint.
-  bool sync_message_event_signaled_ = false;
 
   // Guarded by the router's lock. Used to synchronously wait on replies.
   std::unique_ptr<SequenceLocalSyncEventWatcher> sync_watcher_;
@@ -404,9 +410,9 @@ MultiplexRouter::MultiplexRouter(
     bool set_interface_id_namespace_bit,
     scoped_refptr<base::SequencedTaskRunner> runner,
     const char* primary_interface_name)
-    : config_(config),
+    : AssociatedGroupController(runner),
+      config_(config),
       set_interface_id_namespace_bit_(set_interface_id_namespace_bit),
-      task_runner_(runner),
       dispatcher_(this),
       connector_(std::move(message_pipe),
                  config == MULTI_INTERFACE ? Connector::MULTI_THREADED_SEND
@@ -426,7 +432,27 @@ MultiplexRouter::MultiplexRouter(
   }
 }
 
+MultiplexRouter::MultiplexRouter(
+    base::PassKey<test::TestableMultiplexRouter>,
+    ScopedMessagePipeHandle message_pipe,
+    Config config,
+    bool set_interface_id_namespace_bit,
+    scoped_refptr<base::SequencedTaskRunner> runner,
+    const char* primary_interface_name)
+    : MultiplexRouter(base::PassKey<MultiplexRouter>(),
+                      std::move(message_pipe),
+                      config,
+                      set_interface_id_namespace_bit,
+                      std::move(runner),
+                      primary_interface_name) {}
+
 void MultiplexRouter::StartReceiving() {
+  // Safe to use Unretained: this callback is stored inside |connector_|,
+  // which is a member of this MultiplexRouter. The callback is only invoked
+  // synchronously from Connector::HandleError on the bound sequence. When
+  // ~MultiplexRouter destroys the connector, the callback is destroyed with
+  // it. A ref-counted pointer can't be used here because MultiplexRouter
+  // owns the Connector — holding a scoped_refptr would create a ref cycle.
   connector_.set_connection_error_handler(
       base::BindOnce(&MultiplexRouter::OnPipeConnectionError,
                      base::Unretained(this), false /* force_async_dispatch */));
@@ -440,7 +466,7 @@ void MultiplexRouter::StartReceiving() {
       config_ == MULTI_INTERFACE;
 
   DETACH_FROM_SEQUENCE(sequence_checker_);
-  connector_.StartReceiving(task_runner_, allow_woken_up_by_others);
+  connector_.StartReceiving(task_runner(), allow_woken_up_by_others);
 }
 
 MultiplexRouter::~MultiplexRouter() {
@@ -555,8 +581,8 @@ void MultiplexRouter::CloseEndpointHandle(
 }
 
 void MultiplexRouter::NotifyLocalEndpointOfPeerClosure(InterfaceId id) {
-  if (!task_runner_->RunsTasksInCurrentSequence()) {
-    task_runner_->PostTask(
+  if (!task_runner()->RunsTasksInCurrentSequence()) {
+    task_runner()->PostTask(
         FROM_HERE,
         base::BindOnce(&MultiplexRouter::NotifyLocalEndpointOfPeerClosure,
                        base::WrapRefCounted(this), id));
@@ -605,18 +631,13 @@ void MultiplexRouter::DetachEndpointClient(
 }
 
 void MultiplexRouter::RaiseError() {
-  if (task_runner_->RunsTasksInCurrentSequence()) {
+  if (task_runner()->RunsTasksInCurrentSequence()) {
     connector_.RaiseError();
   } else {
-    task_runner_->PostTask(FROM_HERE,
-                           base::BindOnce(&MultiplexRouter::RaiseError,
-                                          base::WrapRefCounted(this)));
+    task_runner()->PostTask(FROM_HERE,
+                            base::BindOnce(&MultiplexRouter::RaiseError,
+                                           base::WrapRefCounted(this)));
   }
-}
-
-bool MultiplexRouter::PrefersSerializedMessages() {
-  MayAutoLock locker(&lock_);
-  return connector_.PrefersSerializedMessages();
 }
 
 void MultiplexRouter::CloseMessagePipe() {
@@ -864,12 +885,12 @@ bool MultiplexRouter::WaitForFlushToComplete(ScopedMessagePipeHandle pipe) {
   // other than the primary interface's task runner, it is possible to process
   // incoming control messages on that task runner. We don't support this
   // control message on anything but the main interface though.
-  if (!task_runner_->RunsTasksInCurrentSequence()) {
+  if (!task_runner()->RunsTasksInCurrentSequence()) {
     return false;
   }
 
-  flush_pipe_watcher_.emplace(FROM_HERE, SimpleWatcher::ArmingPolicy::MANUAL,
-                              task_runner_);
+  flush_pipe_watcher_ = std::make_unique<SimpleWatcher>(
+      FROM_HERE, SimpleWatcher::ArmingPolicy::MANUAL, task_runner());
   flush_pipe_watcher_->Watch(
       pipe.get(), MOJO_HANDLE_SIGNAL_PEER_CLOSED,
       MOJO_TRIGGER_CONDITION_SIGNALS_SATISFIED,
@@ -969,7 +990,7 @@ bool MultiplexRouter::ExclusiveSyncWaitForReply(InterfaceId interface_id,
   DCHECK(!exclusive_sync_wait_);
 
   scoped_refptr<MultiplexRouter> keep_alive(this);
-  exclusive_sync_wait_.emplace();
+  exclusive_sync_wait_ = std::make_unique<ExclusiveSyncWaitInfo>();
   exclusive_sync_wait_->interface_id = interface_id;
   exclusive_sync_wait_->request_id = request_id;
   while (!exclusive_sync_wait_->finished) {
@@ -1364,5 +1385,4 @@ void MultiplexRouter::CloseEndpointsForMessage(const Message& message) {
   ProcessTasks(NO_DIRECT_CLIENT_CALLS, nullptr);
 }
 
-}  // namespace internal
-}  // namespace mojo
+}  // namespace mojo::internal

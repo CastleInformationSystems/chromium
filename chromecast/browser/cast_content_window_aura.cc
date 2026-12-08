@@ -94,7 +94,9 @@ CastContentWindowAura::CastContentWindowAura(mojom::CastWebViewParamsPtr params,
           std::make_unique<CastContentGestureHandler>(gesture_router())),
       window_(nullptr),
       has_screen_access_(false),
-      resize_window_when_navigation_starts_(true) {}
+      resize_window_when_navigation_starts_(true) {
+  display_observer_.emplace(this);
+}
 
 CastContentWindowAura::~CastContentWindowAura() {
   content::WebContentsObserver::Observe(nullptr);
@@ -183,11 +185,18 @@ void CastContentWindowAura::DidStartNavigation(
   SetFullWindowBounds();
 }
 
+void CastContentWindowAura::OnDisplayMetricsChanged(
+    const display::Display& display,
+    uint32_t changed_metrics) {
+  if (has_screen_access_ && window_ &&
+      (changed_metrics & display::DisplayObserver::DISPLAY_METRIC_BOUNDS)) {
+    SetFullWindowBounds();
+  }
+}
+
 void CastContentWindowAura::SetFullWindowBounds() {
-#if !BUILDFLAG(IS_CAST_AUDIO_ONLY)
   gfx::Size display_size = display::Screen::Get()->GetPrimaryDisplay().size();
   window_->SetBounds(gfx::Rect(display_size.width(), display_size.height()));
-#endif
 }
 
 void CastContentWindowAura::SetHiddenWindowBounds() {

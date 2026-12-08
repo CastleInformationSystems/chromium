@@ -8,25 +8,18 @@
 
 #include "base/containers/span.h"
 #include "base/synchronization/lock.h"
-#include "build/build_config.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/inspector/console_message.h"
 #include "third_party/blink/renderer/modules/webaudio/audio_node_input.h"
 #include "third_party/blink/renderer/modules/webaudio/audio_node_output.h"
 #include "third_party/blink/renderer/modules/webaudio/base_audio_context.h"
+#include "third_party/blink/renderer/platform/audio/audio_utilities.h"
 #include "third_party/blink/renderer/platform/audio/biquad.h"
 #include "third_party/blink/renderer/platform/instrumentation/tracing/trace_event.h"
 #include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_base.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
 #include "third_party/blink/renderer/platform/wtf/math_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
-
-#if defined(ARCH_CPU_X86_FAMILY)
-#include <xmmintrin.h>
-#elif defined(CPU_ARM_NEON)
-#include <arm_neon.h>
-#endif
 
 namespace blink {
 
@@ -39,70 +32,6 @@ constexpr unsigned kDefaultNumberOfOutputChannels = 1;
 // this, limit the maximum to this value so that we don't keep such nodes alive
 // "forever". Investigate if we can adjust this to a smaller value.
 constexpr double kMaxTailTime = 30.0;
-
-bool HasConstantValues(base::span<float> values) {
-  if (values.size() <= 1) {
-    return true;
-  }
-
-  // Load the initial value
-  const float value = values[0];
-
-  // Initialize to 1 to avoid redundantly comparing the first frame in the
-  // non-SIMD path, although this will be re-initialized to 0 on platforms with
-  // SIMD enabled for byte alignment purposes so it is only an optimization on
-  // platforms without SIMD.
-  int processed_frames = 1;
-  // Due to `values_size - 3` below this value could be negative, so to save
-  // having multiple static_cast<int>, we do it once and just use that to
-  // silence warnings about comparing unsigned and signed.
-  DCHECK_LE(values.size(),
-            static_cast<size_t>(std::numeric_limits<int>::max()));
-  const int values_size = static_cast<int>(values.size());
-
-#if defined(ARCH_CPU_X86_FAMILY)
-  // Process 4 floats at a time using SIMD
-  __m128 value_vec = _mm_set1_ps(value);
-  // Start at 0 for byte alignment
-  for (processed_frames = 0; processed_frames < values_size - 3;
-       processed_frames += 4) {
-    // Load 4 floats from memory
-    __m128 input_vec = _mm_loadu_ps(&values[processed_frames]);
-    // Compare the 4 floats with the value
-    __m128 cmp_vec = _mm_cmpneq_ps(input_vec, value_vec);
-    // Check if any of the floats are not equal to the value
-    if (_mm_movemask_ps(cmp_vec) != 0) {
-      return false;
-    }
-  }
-#elif defined(CPU_ARM_NEON)
-  // Process 4 floats at a time using SIMD
-  float32x4_t value_vec = vdupq_n_f32(value);
-  // Start at 0 for byte alignment
-  for (processed_frames = 0; processed_frames < values_size - 3;
-       processed_frames += 4) {
-    // Load 4 floats from memory
-    float32x4_t input_vec = vld1q_f32(&values[processed_frames]);
-    // Compare the 4 floats with the value
-    uint32x4_t cmp_vec = vceqq_f32(input_vec, value_vec);
-    // Accumulate the elements of the cmp_vec vector using bitwise AND
-    uint32x2_t cmp_reduced_32 =
-        vand_u32(vget_low_u32(cmp_vec), vget_high_u32(cmp_vec));
-    // Check if any of the floats are not equal to the value
-    if (vget_lane_u32(vpmin_u32(cmp_reduced_32, cmp_reduced_32), 0) == 0) {
-      return false;
-    }
-  }
-#endif
-  // Fallback implementation without SIMD optimization
-  while (processed_frames < values_size) {
-    if (values[processed_frames] != value) {
-      return false;
-    }
-    processed_frames++;
-  }
-  return true;
-}
 
 // Convert from Hertz to normalized frequency 0 -> 1.
 double NormalizeFrequency(float frequency, double nyquist, float detune) {
@@ -237,6 +166,7 @@ void BiquadFilterHandler::Uninitialize() {
 }
 
 void BiquadFilterHandler::Process(uint32_t frames_to_process) {
+  DCHECK(Context()->IsAudioThread());
   TRACE_EVENT0(TRACE_DISABLED_BY_DEFAULT("webaudio.audionode"),
                "BiquadFilterHandler::Process");
 
@@ -247,8 +177,6 @@ void BiquadFilterHandler::Process(uint32_t frames_to_process) {
   } else {
     scoped_refptr<AudioBus> source_bus = Input(0).Bus();
 
-    // FIXME: if we take "tail time" into account, then we can avoid calling
-    // processor()->process() once the tail dies down.
     if (!Input(0).IsConnected()) {
       source_bus->Zero();
     }
@@ -313,8 +241,7 @@ void BiquadFilterHandler::Process(uint32_t frames_to_process) {
         }
       }
 
-      // BiquadDSPKernel of each BiquadProcessor.
-
+      // Update the parameters of each biquad kernel.
       if (are_filter_coefficients_dirty) {
         const size_t frames_count = static_cast<size_t>(frames_to_process);
         SECURITY_CHECK(frames_count <= render_quantum_frames_);
@@ -335,14 +262,14 @@ void BiquadFilterHandler::Process(uint32_t frames_to_process) {
           // don't need to compute filter coefficients for each frame since
           // they would be the same as the first.
           bool is_constant =
-              HasConstantValues(
+              audio_utilities::HasConstantValues(
                   cutoff_frequency_sample_accurate_values_.as_span().first(
                       frames_count)) &&
-              HasConstantValues(
+              audio_utilities::HasConstantValues(
                   q_sample_accurate_values_.as_span().first(frames_count)) &&
-              HasConstantValues(
+              audio_utilities::HasConstantValues(
                   gain_sample_accurate_values_.as_span().first(frames_count)) &&
-              HasConstantValues(
+              audio_utilities::HasConstantValues(
                   detune_sample_accurate_values_.as_span().first(frames_count));
           size_t needed_frames = is_constant ? 1 : frames_count;
           // Convert from Hertz to normalized frequency 0 -> 1.
@@ -353,12 +280,13 @@ void BiquadFilterHandler::Process(uint32_t frames_to_process) {
               const double normalized_frequency = NormalizeFrequency(
                   cutoff_frequency_sample_accurate_values_[k], nyquist_,
                   detune_sample_accurate_values_[k]);
-              SetBiquadParams(biquad.get(), type_, k, normalized_frequency,
+              SetBiquadParams(biquad.get(), type_, base::checked_cast<int>(k),
+                              normalized_frequency,
                               q_sample_accurate_values_[k],
                               gain_sample_accurate_values_[k]);
             }
           }
-          const int coef_index = needed_frames - 1;
+          const int coef_index = base::checked_cast<int>(needed_frames - 1);
           DCHECK(!biquads_.empty());
           const double tail =
               biquads_[0]->TailFrame(coef_index, kMaxTailTime * sample_rate_) /
@@ -391,11 +319,10 @@ void BiquadFilterHandler::Process(uint32_t frames_to_process) {
       // For each channel of our input, process using the corresponding
       // Biquad into the output channel.
       for (unsigned i = 0; i < biquads_.size(); ++i) {
-        DCHECK(source_bus->Channel(i)->Data());
-        DCHECK(destination_bus->Channel(i)->MutableData());
-        biquads_[i]->Process(source_bus->Channel(i)->Data(),
-                             destination_bus->Channel(i)->MutableData(),
-                             frames_to_process);
+        biquads_[i]->Process(
+            source_bus->Channel(i)->Span().first(frames_to_process),
+            destination_bus->Channel(i)->MutableSpan().first(
+                frames_to_process));
       }
     }
   }
@@ -407,7 +334,7 @@ void BiquadFilterHandler::Process(uint32_t frames_to_process) {
     AudioBus* output_bus = Output(0).Bus();
     for (wtf_size_t k = 0; k < output_bus->NumberOfChannels(); ++k) {
       AudioChannel* channel = output_bus->Channel(k);
-      if (channel->length() > 0 && !std::isfinite(channel->Data()[0])) {
+      if (channel->length() > 0 && !std::isfinite(channel->Span()[0])) {
         did_warn_bad_filter_state_ = true;
         PostCrossThreadTask(
             *task_runner_, FROM_HERE,
@@ -484,10 +411,10 @@ void BiquadFilterHandler::GetFrequencyResponse(
   std::unique_ptr<Biquad> response_kernel =
       std::make_unique<Biquad>(render_quantum_frames_);
 
-  float cutoff_frequency;
-  float q;
-  float gain;
-  float detune;  // in Cents
+  float cutoff_frequency = 0.0f;
+  float q = 0.0f;
+  float gain = 0.0f;
+  float detune = 0.0f;  // in Cents
 
   {
     // Get a copy of the current biquad filter coefficients so we can update
@@ -513,11 +440,12 @@ void BiquadFilterHandler::GetFrequencyResponse(
   DCHECK(!mag_response.empty());
   DCHECK(!phase_response.empty());
 
-  Vector<float> frequency(frequency_hz.size());
+  const wtf_size_t size = base::checked_cast<wtf_size_t>(frequency_hz.size());
+  Vector<float> frequency(size);
 
   // Convert from frequency in Hz to normalized frequency (0 -> 1),
   // with 1 equal to the Nyquist frequency.
-  for (size_t k = 0; k < frequency_hz.size(); ++k) {
+  for (wtf_size_t k = 0; k < size; ++k) {
     frequency[k] = frequency_hz[k] / nyquist_;
   }
 
@@ -560,15 +488,9 @@ bool BiquadFilterHandler::RequiresTailProcessing() const {
 }
 
 double BiquadFilterHandler::TailTime() const {
-  DCHECK(!IsMainThread());
-  base::AutoTryLock try_locker(process_lock_);
-  if (try_locker.is_acquired()) {
-    // It is expected that all the kernels have the same tailTime.
-    return tail_time_;
-  }
-  // Since we don't want to block the Audio Device thread, we return a large
-  // value instead of trying to acquire the lock.
-  return std::numeric_limits<double>::infinity();
+  DCHECK(Context()->IsAudioThread());
+  // It is expected that all the kernels have the same tailTime.
+  return tail_time_;
 }
 
 double BiquadFilterHandler::LatencyTime() const {
@@ -592,7 +514,7 @@ void BiquadFilterHandler::NotifyBadState() const {
 
 bool BiquadFilterHandler::HasConstantValuesForTesting(
     base::span<float> values) {
-  return HasConstantValues(values);
+  return audio_utilities::HasConstantValues(values);
 }
 
 }  // namespace blink

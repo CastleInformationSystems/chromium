@@ -2,8 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/config/chromeos/ui_mode.gni")
-
 assert(is_chromeos)
 
 static_library("platform_keys") {
@@ -15,19 +13,18 @@ static_library("platform_keys") {
     "platform_keys_service_nss.cc",
   ]
 
-  public_deps = [ "//chrome/browser:browser_public_dependencies" ]
-
   deps = [
     "//ash/constants",
     "//base",
-    "//chrome/browser/ash/certificate_provider",
     "//chrome/browser/ash/kcer",
     "//chrome/browser/ash/profiles",
+    "//chrome/browser/net",
     "//chrome/browser/profiles:profile",
     "//chromeos/ash/components/chaps_util",
     "//chromeos/ash/components/kcer",
     "//chromeos/ash/components/network",
     "//chromeos/ash/components/platform_keys",
+    "//chromeos/components/certificate_provider",
     "//components/keyed_service/core",
     "//components/policy/core/common",
     "//components/user_manager",
@@ -45,8 +42,6 @@ static_library("keystore_service") {
     "keystore_service_factory.h",
   ]
 
-  public_deps = [ "//chrome/browser:browser_public_dependencies" ]
-
   deps = [
     ":platform_keys",
     "//ash",
@@ -57,6 +52,7 @@ static_library("keystore_service") {
     "//chrome/browser/ash/profiles",
     "//chrome/browser/chromeos/platform_keys",
     "//chrome/browser/profiles:profile",
+    "//chrome/browser/profiles:profile_manager",
     "//chromeos/ash/components/dbus/attestation:attestation_proto",
     "//chromeos/ash/components/platform_keys",
     "//components/keyed_service/core",
@@ -77,6 +73,8 @@ static_library("test_support") {
     "platform_keys_service_test_util.cc",
     "platform_keys_service_test_util.h",
   ]
+
+  configs += [ "//build/config/linux/nss" ]
 
   deps = [
     ":platform_keys",
@@ -128,8 +126,8 @@ source_set("browser_tests") {
     "//base",
     "//chrome/browser/policy:test_support",
     "//chrome/browser/profiles:profile",
-    "//chrome/browser/ui",
     "//chrome/test:test_support",
+    "//chrome/test/base:scoped_test_system_nss_key_slot_mixin",
     "//chromeos/ash/components/chaps_util:test_support",
     "//chromeos/ash/components/kcer:chaps_proto",
     "//chromeos/ash/components/platform_keys",
@@ -142,9 +140,6 @@ source_set("browser_tests") {
 
     # Gather browser tests from subdirectories.
     "//chrome/browser/ash/platform_keys/key_permissions:browser_tests",
+    "//chrome/browser/net",
   ]
-
-  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
-  # enable the diagnostic by removing this line.
-  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }

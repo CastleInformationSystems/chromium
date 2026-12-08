@@ -37,6 +37,7 @@
 #include "third_party/blink/renderer/core/frame/deprecation/deprecation.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/layout/svg/layout_svg_transformable_container.h"
+#include "third_party/blink/renderer/core/svg/graphics/svg_image.h"
 #include "third_party/blink/renderer/core/svg/svg_animated_length.h"
 #include "third_party/blink/renderer/core/svg/svg_circle_element.h"
 #include "third_party/blink/renderer/core/svg/svg_ellipse_element.h"
@@ -51,6 +52,7 @@
 #include "third_party/blink/renderer/core/svg/svg_symbol_element.h"
 #include "third_party/blink/renderer/core/svg/svg_text_element.h"
 #include "third_party/blink/renderer/core/svg/svg_title_element.h"
+#include "third_party/blink/renderer/core/svg/svg_zoom_migration.h"
 #include "third_party/blink/renderer/core/svg_names.h"
 #include "third_party/blink/renderer/core/xlink_names.h"
 #include "third_party/blink/renderer/core/xml/parser/xml_document_parser.h"
@@ -83,14 +85,12 @@ SVGUseElement::SVGUseElement(Document& document)
           this,
           svg_names::kWidthAttr,
           SVGLengthMode::kWidth,
-          SVGLength::Initial::kUnitlessZero,
-          CSSPropertyID::kWidth)),
+          SVGLength::Initial::kUnitlessZero)),
       height_(MakeGarbageCollected<SVGAnimatedLength>(
           this,
           svg_names::kHeightAttr,
           SVGLengthMode::kHeight,
-          SVGLength::Initial::kUnitlessZero,
-          CSSPropertyID::kHeight)),
+          SVGLength::Initial::kUnitlessZero)),
       element_url_is_local_(true),
       needs_shadow_tree_recreation_(false) {
   CreateUserAgentShadowRoot();
@@ -140,8 +140,11 @@ void SVGUseElement::RemovedFrom(ContainerNode& root_parent) {
 
 void SVGUseElement::DidMoveToNewDocument(Document& old_document) {
   SVGGraphicsElement::DidMoveToNewDocument(old_document);
-  if (load_event_delayer_) {
-    load_event_delayer_->DocumentChanged(GetDocument());
+  if (resource_load_event_delayer_) {
+    resource_load_event_delayer_->DocumentChanged(GetDocument());
+  }
+  if (attach_load_event_delayer_) {
+    attach_load_event_delayer_->DocumentChanged(GetDocument());
   }
   UpdateTargetReference();
 }
@@ -195,14 +198,14 @@ void SVGUseElement::UpdateDocumentContent(
   if (document_content_ == document_content) {
     return;
   }
-  auto old_load_event_delayer = std::move(load_event_delayer_);
+  auto old_load_event_delayer = std::move(resource_load_event_delayer_);
   notification_pending_ = false;
   if (document_content_) {
     document_content_->RemoveObserver(this);
   }
   document_content_ = document_content;
   if (document_content_) {
-    load_event_delayer_ =
+    resource_load_event_delayer_ =
         std::make_unique<IncrementLoadEventDelayCount>(GetDocument());
     notification_pending_ = true;
     document_content_->AddObserver(this);
@@ -211,7 +214,13 @@ void SVGUseElement::UpdateDocumentContent(
 
 void SVGUseElement::UpdateTargetReference() {
   const String& url_string = HrefString();
-  element_url_ = GetDocument().CompleteURL(url_string);
+  // Resolve the URL using the originating document, which can be different if
+  // this element was sourced from a resource document.
+  Document& document =
+      RuntimeEnabledFeatures::SvgUseNestedResourceDocumentsEnabled()
+          ? OriginatingTreeScope().GetDocument()
+          : GetDocument();
+  element_url_ = document.CompleteURL(url_string);
   element_url_is_local_ = url_string.starts_with('#');
   if (!IsStructurallyExternal() || !GetDocument().IsActive() ||
       !element_url_.IsValid()) {
@@ -256,9 +265,7 @@ void SVGUseElement::SvgAttributeChanged(
   if (attr_name == svg_names::kXAttr || attr_name == svg_names::kYAttr ||
       attr_name == svg_names::kWidthAttr ||
       attr_name == svg_names::kHeightAttr) {
-    if (attr_name == svg_names::kXAttr || attr_name == svg_names::kYAttr ||
-        RuntimeEnabledFeatures::
-            CollectWidthAndHeightAsPresentationAttributesForUseEnabled()) {
+    if (attr_name == svg_names::kXAttr || attr_name == svg_names::kYAttr) {
       UpdatePresentationAttributeStyle(params.property);
     }
 
@@ -306,8 +313,28 @@ static bool IsDisallowedElement(const Element& element) {
                           svg_names::kTextPathTag, svg_names::kTitleTag,
                           svg_names::kTSpanTag,    svg_names::kUseTag,
                       }));
-  return !allowed_element_tags.Contains<SVGAttributeHashTranslator>(
-      element.TagQName());
+  if (!allowed_element_tags.Contains<SVGAttributeHashTranslator>(
+          element.TagQName())) {
+    // SMIL animation elements, and the <mpath> an <animateMotion> may
+    // contain, are instanced into the use-element shadow tree per
+    // https://svgwg.org/svg2-draft/struct.html#UseAnimations. Dropping them
+    // leaves animations of an externally referenced SVG dead, since that
+    // document has no view to drive its own SMIL timeline.
+    if (RuntimeEnabledFeatures::SvgUseInstanceAnimationsEnabled()) {
+      DEFINE_STATIC_LOCAL(HashSet<QualifiedName>, animation_element_tags,
+                          ({
+                              svg_names::kAnimateTag,
+                              svg_names::kAnimateTransformTag,
+                              svg_names::kAnimateMotionTag,
+                              svg_names::kMPathTag,
+                              svg_names::kSetTag,
+                          }));
+      return !animation_element_tags.Contains<SVGAttributeHashTranslator>(
+          element.TagQName());
+    }
+    return true;
+  }
+  return false;
 }
 
 void SVGUseElement::ScheduleShadowTreeRecreation() {
@@ -317,6 +344,7 @@ void SVGUseElement::ScheduleShadowTreeRecreation() {
 
 void SVGUseElement::CancelShadowTreeRecreation() {
   needs_shadow_tree_recreation_ = false;
+  attach_load_event_delayer_.reset();
   GetDocument().UnscheduleUseShadowTreeUpdate(*this);
 }
 
@@ -366,8 +394,10 @@ SVGElement* SVGUseElement::InstanceRoot() const {
 void SVGUseElement::BuildPendingResource() {
   if (!isConnected()) {
     DCHECK(!needs_shadow_tree_recreation_);
+    DCHECK(!attach_load_event_delayer_);
     return;  // Already replaced by rebuilding ancestor.
   }
+  auto attach_load_event_delayer = std::move(attach_load_event_delayer_);
   CancelShadowTreeRecreation();
 
   // Check if this element is scheduled (by an ancestor) to be replaced.
@@ -386,6 +416,7 @@ void SVGUseElement::BuildPendingResource() {
     AttachShadowTree(*target);
   }
   DCHECK(!needs_shadow_tree_recreation_);
+  DCHECK(!attach_load_event_delayer_);
 }
 
 String SVGUseElement::title() const {
@@ -462,7 +493,7 @@ SVGElement* SVGUseElement::CreateInstanceTree(SVGElement& target_root) const {
   NodeCloningData data{CloneOption::kIncludeDescendants};
   SVGElement* instance_root = &To<SVGElement>(target_root.CloneWithChildren(
       data, /*document*/ nullptr, /*append_to*/ nullptr,
-      /*fallback_registry*/ nullptr));
+      /*registry*/ nullptr, /*fallback_registry*/ nullptr));
   TransferUseWidthAndHeightIfNeeded(*this, *instance_root, target_root);
   PostProcessInstanceTree(target_root, *instance_root);
   return instance_root;
@@ -471,6 +502,7 @@ SVGElement* SVGUseElement::CreateInstanceTree(SVGElement& target_root) const {
 void SVGUseElement::AttachShadowTree(SVGElement& target) {
   DCHECK(!InstanceRoot());
   DCHECK(!needs_shadow_tree_recreation_);
+  DCHECK(!attach_load_event_delayer_);
 
   // Do not allow self-referencing.
   if (IsDisallowedElement(target) || HasCycleUseReferencing(*this, target))
@@ -606,7 +638,8 @@ gfx::RectF SVGUseElement::GetBBox() {
   // SVGUseElement.
   gfx::RectF bbox = transformable_container.ObjectBoundingBox();
   bbox.Offset(transformable_container.AdditionalTranslation());
-  return bbox;
+  return NoopWillBeInvScaleRect(
+      bbox, transformable_container.Style().EffectiveZoom());
 }
 
 void SVGUseElement::QueueOrDispatchPendingEvent(
@@ -627,15 +660,20 @@ void SVGUseElement::ResourceNotifyFinished(
   // This can happen when a resource revalidation causes all observing <use>
   // elements to be notified, but we only want to rebuild the shadow tree when
   // this element has initiated the resource fetch.
-  if (RuntimeEnabledFeatures::
-          SvgPartitionSVGDocumentResourcesInMemoryCacheEnabled() &&
-      !notification_pending_) {
+  if (!notification_pending_) {
     return;
   }
-  load_event_delayer_.reset();
+  auto load_event_delayer = std::move(resource_load_event_delayer_);
   notification_pending_ = false;
   if (!isConnected())
     return;
+  // Don't keep delaying the 'load' event if this is within an isolated
+  // document, because we don't know when it will have its shadow trees
+  // rebuilt, so this could block them from loading.
+  if (RuntimeEnabledFeatures::SvgUseNestedResourceDocumentsDelayLoadEnabled() &&
+      InActiveDocument() && !SVGImage::IsInSVGImage(this)) {
+    attach_load_event_delayer_ = std::move(load_event_delayer);
+  }
   InvalidateShadowTree();
 
   const bool is_error = document_content->ErrorOccurred();
@@ -679,8 +717,8 @@ void SVGUseElement::SynchronizeAllSVGAttributes() const {
 
 void SVGUseElement::CollectExtraStyleForPresentationAttribute(
     HeapVector<CSSPropertyValue, 8>& style) {
-  auto pres_attrs = std::to_array<const SVGAnimatedPropertyBase*>(
-      {x_.Get(), y_.Get(), width_.Get(), height_.Get()});
+  auto pres_attrs =
+      std::to_array<const SVGAnimatedPropertyBase*>({x_.Get(), y_.Get()});
   AddAnimatedPropertiesToPresentationAttributeStyle(pres_attrs, style);
   SVGGraphicsElement::CollectExtraStyleForPresentationAttribute(style);
 }

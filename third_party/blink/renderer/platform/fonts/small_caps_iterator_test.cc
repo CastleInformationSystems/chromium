@@ -16,11 +16,11 @@ struct SmallCapsTestRun {
 };
 
 struct SmallCapsExpectedRun {
-  unsigned limit;
+  wtf_size_t limit;
   SmallCapsIterator::SmallCapsBehavior small_caps_behavior;
 
   SmallCapsExpectedRun(
-      unsigned the_limit,
+      wtf_size_t the_limit,
       SmallCapsIterator::SmallCapsBehavior the_small_caps_behavior)
       : limit(the_limit), small_caps_behavior(the_small_caps_behavior) {}
 };
@@ -32,7 +32,7 @@ class SmallCapsIteratorTest : public testing::Test {
     text.Ensure16Bit();
     Vector<SmallCapsExpectedRun> expect;
     for (auto& run : runs) {
-      text.Append(String::FromUTF8(run.text));
+      text.Append(String::FromUtf8(run.text));
       expect.push_back(SmallCapsExpectedRun(text.length(), run.code));
     }
     SmallCapsIterator small_caps_iterator(text.Span16());
@@ -41,9 +41,9 @@ class SmallCapsIteratorTest : public testing::Test {
 
   void VerifyRuns(SmallCapsIterator* small_caps_iterator,
                   const Vector<SmallCapsExpectedRun>& expect) {
-    unsigned limit;
+    wtf_size_t limit;
     SmallCapsIterator::SmallCapsBehavior small_caps_behavior;
-    size_t run_count = 0;
+    wtf_size_t run_count = 0;
     while (small_caps_iterator->Consume(&limit, &small_caps_behavior)) {
       ASSERT_LT(run_count, expect.size());
       ASSERT_EQ(expect[run_count].limit, limit);
@@ -61,7 +61,7 @@ class SmallCapsIteratorTest : public testing::Test {
 TEST_F(SmallCapsIteratorTest, Empty) {
   String empty(g_empty_string16_bit);
   SmallCapsIterator small_caps_iterator(empty.Span16());
-  unsigned limit = 0;
+  wtf_size_t limit = 0;
   SmallCapsIterator::SmallCapsBehavior small_caps_behavior =
       SmallCapsIterator::kSmallCapsInvalid;
   DCHECK(!small_caps_iterator.Consume(&limit, &small_caps_behavior));

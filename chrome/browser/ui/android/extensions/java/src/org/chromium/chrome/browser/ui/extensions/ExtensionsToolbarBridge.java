@@ -5,12 +5,14 @@
 package org.chromium.chrome.browser.ui.extensions;
 
 import android.graphics.Bitmap;
-
-import androidx.annotation.IntDef;
+import android.view.KeyEvent;
 
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniPtr;
 import org.jni_zero.JniType;
+import org.jni_zero.JniTypeToken;
+import org.jni_zero.JniUniquePtr;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.base.ObserverList;
@@ -20,51 +22,34 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTask;
+import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTask.NativeBrowserWindowInterface;
 import org.chromium.chrome.browser.ui.toolbar.InvocationSource;
 import org.chromium.content_public.browser.WebContents;
-
-import java.lang.annotation.Retention;
-import java.lang.annotation.RetentionPolicy;
 
 /** A JNI bridge to interact with extension actions for the toolbar. */
 @NullMarked
 @JNINamespace("extensions")
 public class ExtensionsToolbarBridge implements Destroyable {
-    // TODO(crbug.com/423483658): Consider moving ExtensionsMenuButtonState and related types
-    // (e.g., RequestAccessButtonParams) into a new ExtensionControls.java file.
-    @IntDef({
-        ExtensionsMenuButtonState.ALL_EXTENSIONS_BLOCKED,
-        ExtensionsMenuButtonState.ANY_EXTENSION_HAS_ACCESS,
-        ExtensionsMenuButtonState.DEFAULT
-    })
-    @Retention(RetentionPolicy.SOURCE)
-    public @interface ExtensionsMenuButtonState {
-        int ALL_EXTENSIONS_BLOCKED = 0;
-        int ANY_EXTENSION_HAS_ACCESS = 1;
-        int DEFAULT = 2;
-    }
+    @JniType("::extensions::ExtensionsToolbarAndroid")
+    interface NativeExtensionsToolbarAndroid extends JniTypeToken {}
 
     private final @Nullable LifetimeAssert mLifetimeAssert = LifetimeAssert.create(this);
-    private long mNativeExtensionsToolbarAndroid;
+    private final JniUniquePtr<NativeExtensionsToolbarAndroid> mNative;
     private final ObserverList<Observer> mObservers = new ObserverList<>();
-    private final Profile mProfile;
 
-    // The delegate is set via a setter because of a bidirectional dependency
-    // with {@code ExtensionActionListMediator}.
-    private @Nullable Delegate mDelegate;
+    // The delegates are set via setters because of bidirectional dependencies.
+    private @Nullable ActionListDelegate mActionListDelegate;
+    private @Nullable MenuDelegate mMenuDelegate;
 
     public ExtensionsToolbarBridge(ChromeAndroidTask task, Profile profile) {
-        mProfile = profile;
-        mNativeExtensionsToolbarAndroid =
+        mNative =
                 ExtensionsToolbarBridgeJni.get()
-                        .init(this, task.getOrCreateNativeBrowserWindowPtr(profile));
+                        .init(this, task.getOrCreateNativeBrowserWindow(profile));
     }
 
     @Override
     public void destroy() {
-        assert mNativeExtensionsToolbarAndroid != 0;
-        ExtensionsToolbarBridgeJni.get().destroy(mNativeExtensionsToolbarAndroid);
-        mNativeExtensionsToolbarAndroid = 0;
+        mNative.destroy();
         LifetimeAssert.destroy(mLifetimeAssert);
     }
 
@@ -76,20 +61,21 @@ public class ExtensionsToolbarBridge implements Destroyable {
         mObservers.removeObserver(observer);
     }
 
-    public void setDelegate(@Nullable Delegate delegate) {
-        mDelegate = delegate;
+    public void setActionListDelegate(@Nullable ActionListDelegate delegate) {
+        mActionListDelegate = delegate;
+    }
+
+    public void setMenuDelegate(@Nullable MenuDelegate delegate) {
+        mMenuDelegate = delegate;
+    }
+
+    JniPtr<NativeExtensionsToolbarAndroid> getNativePtr() {
+        return mNative;
     }
 
     @Nullable
     public ExtensionAction getAction(String actionId, @Nullable WebContents webContents) {
-        if (mProfile.shutdownStarted()) {
-            // TODO(crbug.com/459079170): This is to prevent tests from breaking. {@code
-            // ExtensionToolbarCoordinatorImpl} should ideally be destroyed following {@code
-            // ChromeAndroidTask}'s destruction, and it is currently being worked on.
-            return null;
-        }
-        return ExtensionsToolbarBridgeJni.get()
-                .getAction(mNativeExtensionsToolbarAndroid, actionId, webContents);
+        return ExtensionsToolbarBridgeJni.get().getAction(mNative, actionId, webContents);
     }
 
     @Nullable
@@ -99,85 +85,91 @@ public class ExtensionsToolbarBridge implements Destroyable {
             int canvasWidthDp,
             int canvasHeightDp,
             float scaleFactor) {
-        if (mProfile.shutdownStarted()) {
-            // TODO(crbug.com/459079170): This is to prevent tests from breaking. {@code
-            // ExtensionToolbarCoordinatorImpl} should ideally be destroyed following {@code
-            // ChromeAndroidTask}'s destruction, and it is currently being worked on.
-            return null;
-        }
         return ExtensionsToolbarBridgeJni.get()
                 .getIcon(
-                        mNativeExtensionsToolbarAndroid,
-                        actionId,
-                        webContents,
-                        canvasWidthDp,
-                        canvasHeightDp,
-                        scaleFactor);
+                        mNative, actionId, webContents, canvasWidthDp, canvasHeightDp, scaleFactor);
     }
 
     public String[] getAllActionIds() {
-        if (mProfile.shutdownStarted()) {
-            // TODO(crbug.com/459079170): This is to prevent tests from breaking. {@code
-            // ExtensionToolbarCoordinatorImpl} should ideally be destroyed following {@code
-            // ChromeAndroidTask}'s destruction, and it is currently being worked on.
-            return new String[0];
-        }
-        return ExtensionsToolbarBridgeJni.get().getAllActionIds(mNativeExtensionsToolbarAndroid);
+        return ExtensionsToolbarBridgeJni.get().getAllActionIds(mNative);
     }
 
     public String[] getPinnedActionIds() {
-        if (mProfile.shutdownStarted()) {
-            // TODO(crbug.com/459079170): This is to prevent tests from breaking. {@code
-            // ExtensionToolbarCoordinatorImpl} should ideally be destroyed following {@code
-            // ChromeAndroidTask}'s destruction, and it is currently being worked on.
-            return new String[0];
-        }
-        return ExtensionsToolbarBridgeJni.get().getPinnedActionIds(mNativeExtensionsToolbarAndroid);
+        return ExtensionsToolbarBridgeJni.get().getPinnedActionIds(mNative);
+    }
+
+    public boolean isActionDraggable(String actionId) {
+        return ExtensionsToolbarBridgeJni.get().isActionDraggable(mNative, actionId);
     }
 
     public void executeUserAction(String actionId, @InvocationSource int source) {
-        if (mProfile.shutdownStarted()) {
-            // TODO(crbug.com/459079170): This is to prevent tests from breaking. {@code
-            // ExtensionToolbarCoordinatorImpl} should ideally be destroyed following {@code
-            // ChromeAndroidTask}'s destruction, and it is currently being worked on.
-            return;
-        }
-        ExtensionsToolbarBridgeJni.get()
-                .executeUserAction(mNativeExtensionsToolbarAndroid, actionId, source);
+        ExtensionsToolbarBridgeJni.get().executeUserAction(mNative, actionId, source);
     }
 
     public void movePinnedAction(String actionId, int targetIndex) {
-        if (mProfile.shutdownStarted()) {
-            // TODO(crbug.com/459079170): This is to prevent tests from breaking. {@code
-            // ExtensionToolbarCoordinatorImpl} should ideally be destroyed following {@code
-            // ChromeAndroidTask}'s destruction, and it is currently being worked on.
-            return;
-        }
-        ExtensionsToolbarBridgeJni.get()
-                .movePinnedAction(mNativeExtensionsToolbarAndroid, actionId, targetIndex);
+        ExtensionsToolbarBridgeJni.get().movePinnedAction(mNative, actionId, targetIndex);
     }
 
-    public @ExtensionsMenuButtonState int getExtensionsMenuButtonState(WebContents webContents) {
-        assert mNativeExtensionsToolbarAndroid != 0;
-        return ExtensionsToolbarBridgeJni.get()
-                .getExtensionsMenuButtonState(mNativeExtensionsToolbarAndroid, webContents);
+    public boolean onRequestAccessButtonClicked(WebContents webContents) {
+        return ExtensionsToolbarBridgeJni.get().onRequestAccessButtonClicked(mNative, webContents);
     }
 
     public RequestAccessButtonParams getRequestAccessButtonParams(WebContents webContents) {
-        assert mNativeExtensionsToolbarAndroid != 0;
         RequestAccessButtonParams params =
-                ExtensionsToolbarBridgeJni.get()
-                        .getRequestAccessButtonParams(mNativeExtensionsToolbarAndroid, webContents);
+                ExtensionsToolbarBridgeJni.get().getRequestAccessButtonParams(mNative, webContents);
         assert params != null;
         return params;
     }
 
-    @CalledByNative
-    public void triggerPopup(@JniType("std::string") String actionId, long nativeHostPtr) {
-        // {@link mDelegate} should be set in {@code ExtensionActionListMediator}'s constructor.
-        assert mDelegate != null;
+    public ExtensionsMenuButtonState getMenuButtonState(
+            WebContents webContents,
+            int canvasWidthDp,
+            int canvasHeightDp,
+            float scaleFactor,
+            int color) {
+        return ExtensionsToolbarBridgeJni.get()
+                .getMenuButtonState(
+                        mNative, webContents, canvasWidthDp, canvasHeightDp, scaleFactor, color);
+    }
 
-        mDelegate.triggerPopup(actionId, nativeHostPtr);
+    /** Handles the key down event and returns the result. */
+    public boolean handleKeyDownEvent(KeyEvent event) {
+        return ExtensionsToolbarBridgeJni.get().handleKeyDownEvent(mNative, event);
+    }
+
+    @CalledByNative
+    public void showManageExtensionsIPH() {
+        for (Observer observer : mObservers) {
+            observer.showManageExtensionsIPH();
+        }
+    }
+
+    @CalledByNative
+    public void showPinnedByDefaultIPH(@JniType("std::string") String extensionId) {
+        for (Observer observer : mObservers) {
+            observer.showPinnedByDefaultIPH(extensionId);
+        }
+    }
+
+    @CalledByNative
+    public void triggerPopup(
+            @JniType("std::string") String actionId,
+            ExtensionActionPopupContents popupContents,
+            boolean inspectWithDevTools) {
+        // {@link mActionListDelegate} should be set in {@code ExtensionActionListMediator}'s
+        // constructor.
+        assert mActionListDelegate != null;
+
+        mActionListDelegate.triggerPopup(actionId, popupContents, inspectWithDevTools);
+    }
+
+    @CalledByNative
+    void showContextMenu(@JniType("std::string") String actionId) {
+        // {@link mActionListDelegate} should be set in {@code ExtensionActionListMediator}'s
+        // constructor.
+        assert mActionListDelegate != null;
+
+        mActionListDelegate.showContextMenu(actionId);
     }
 
     @CalledByNative
@@ -192,6 +184,41 @@ public class ExtensionsToolbarBridge implements Destroyable {
         for (Observer observer : mObservers) {
             observer.onToolbarControlStateUpdated();
         }
+    }
+
+    @CalledByNative
+    public boolean hasPoppedOutAction() {
+        // {@link mActionListDelegate} should be set in {@code ExtensionActionListMediator}'s
+        // constructor.
+        assert mActionListDelegate != null;
+
+        return mActionListDelegate.hasPoppedOutAction();
+    }
+
+    @CalledByNative
+    public void hideActivePopup() {
+        // {@link mActionListDelegate} should be set in {@code ExtensionActionListMediator}'s
+        // constructor.
+        assert mActionListDelegate != null;
+
+        mActionListDelegate.hideActivePopup();
+    }
+
+    @CalledByNative
+    public boolean hasActivePopup() {
+        // {@link mActionListDelegate} should be set in {@code ExtensionActionListMediator}'s
+        // constructor.
+        assert mActionListDelegate != null;
+
+        return mActionListDelegate.hasActivePopup();
+    }
+
+    @CalledByNative
+    public void closeExtensionsMenuIfOpen() {
+        // {@link mMenuDelegate} should be set in {@code ExtensionsMenuCoordinator}'s constructor.
+        assert mMenuDelegate != null;
+
+        mMenuDelegate.closeExtensionsMenuIfOpen();
     }
 
     @CalledByNative
@@ -230,9 +257,10 @@ public class ExtensionsToolbarBridge implements Destroyable {
     }
 
     @CalledByNative
-    public void onActiveWebContentsChanged() {
+    public void onActiveWebContentsChanged(
+            @JniType("content::WebContents*") @Nullable WebContents webContents) {
         for (Observer observer : mObservers) {
-            observer.onActiveWebContentsChanged();
+            observer.onActiveWebContentsChanged(webContents);
         }
     }
 
@@ -253,61 +281,103 @@ public class ExtensionsToolbarBridge implements Destroyable {
         default void onPinnedActionsChanged() {}
 
         // Called when the active web contents changes due to e.g. navigation or tab change.
-        default void onActiveWebContentsChanged() {}
+        default void onActiveWebContentsChanged(@Nullable WebContents webContents) {}
 
         // Called when the request access button parameters have changed.
         default void onRequestAccessButtonParamsChanged() {}
 
         // Called when both the extensions button and the request access button should be updated.
         default void onToolbarControlStateUpdated() {}
+
+        // Called when the manage extensions IPH should be shown.
+        default void showManageExtensionsIPH() {}
+
+        // Called when the pinned by default IPH should be shown.
+        default void showPinnedByDefaultIPH(String extensionId) {}
     }
 
-    public interface Delegate {
+    public interface ActionListDelegate {
         // Called when the popup should be shown.
-        void triggerPopup(String actionId, long nativeHostPtr);
+        void triggerPopup(
+                String actionId,
+                ExtensionActionPopupContents popupContents,
+                boolean inspectWithDevTools);
+
+        // Called when the context menu should be shown.
+        void showContextMenu(String actionId);
+
+        // Returns whether there is a popped out action.
+        boolean hasPoppedOutAction();
+
+        // Called when active popup should be hidden.
+        void hideActivePopup();
+
+        // Returns whether there is an active popup.
+        boolean hasActivePopup();
+    }
+
+    public interface MenuDelegate {
+        // Closes the extensions menu if it was open.
+        void closeExtensionsMenuIfOpen();
     }
 
     @NativeMethods
-    public interface Natives {
-        long init(ExtensionsToolbarBridge bridge, long browserWindowInterfacePtr);
-
-        void destroy(long nativeExtensionsToolbarAndroid);
+    interface Natives {
+        JniUniquePtr<NativeExtensionsToolbarAndroid> init(
+                ExtensionsToolbarBridge bridge, JniPtr<NativeBrowserWindowInterface> browserWindow);
 
         @Nullable ExtensionAction getAction(
-                long nativeExtensionsToolbarAndroid,
+                JniPtr<NativeExtensionsToolbarAndroid> self,
                 @JniType("std::string") String actionId,
-                @Nullable @JniType("content::WebContents*") WebContents webContents);
+                @JniType("content::WebContents*") @Nullable WebContents webContents);
 
+        @JniType("SkBitmap")
         @Nullable Bitmap getIcon(
-                long nativeExtensionsToolbarAndroid,
+                JniPtr<NativeExtensionsToolbarAndroid> self,
                 @JniType("std::string") String actionId,
-                @Nullable @JniType("content::WebContents*") WebContents webContents,
+                @JniType("content::WebContents*") @Nullable WebContents webContents,
                 int canvasWidthDp,
                 int canvasHeightDp,
                 float scaleFactor);
 
-        @JniType("std::vector<std::string>")
-        String[] getAllActionIds(long nativeExtensionsToolbarAndroid);
+        @JniType("base::span<const std::string>")
+        String[] getAllActionIds(JniPtr<NativeExtensionsToolbarAndroid> self);
 
-        @JniType("std::vector<std::string>")
-        String[] getPinnedActionIds(long nativeExtensionsToolbarAndroid);
+        @JniType("base::span<const std::string>")
+        String[] getPinnedActionIds(JniPtr<NativeExtensionsToolbarAndroid> self);
+
+        boolean isActionDraggable(
+                JniPtr<NativeExtensionsToolbarAndroid> self,
+                @JniType("std::string") String actionId);
 
         void executeUserAction(
-                long nativeExtensionsToolbarAndroid,
+                JniPtr<NativeExtensionsToolbarAndroid> self,
                 @JniType("std::string") String actionId,
                 @JniType("ToolbarActionViewModel::InvocationSource") int source);
 
         void movePinnedAction(
-                long nativeExtensionsToolbarAndroid,
+                JniPtr<NativeExtensionsToolbarAndroid> self,
                 @JniType("std::string") String actionId,
                 int targetIndex);
 
-        RequestAccessButtonParams getRequestAccessButtonParams(
-                long nativeExtensionsToolbarAndroid,
+        boolean onRequestAccessButtonClicked(
+                JniPtr<NativeExtensionsToolbarAndroid> self,
                 @JniType("content::WebContents*") WebContents webContents);
 
-        int getExtensionsMenuButtonState(
-                long nativeExtensionsToolbarAndroid,
+        RequestAccessButtonParams getRequestAccessButtonParams(
+                JniPtr<NativeExtensionsToolbarAndroid> self,
                 @JniType("content::WebContents*") WebContents webContents);
+
+        boolean handleKeyDownEvent(
+                JniPtr<NativeExtensionsToolbarAndroid> self,
+                @JniType("ui::KeyEventAndroid") KeyEvent keyEvent);
+
+        ExtensionsMenuButtonState getMenuButtonState(
+                JniPtr<NativeExtensionsToolbarAndroid> self,
+                @JniType("content::WebContents*") WebContents webContents,
+                int canvasWidthDp,
+                int canvasHeightDp,
+                float scaleFactor,
+                int color);
     }
 }

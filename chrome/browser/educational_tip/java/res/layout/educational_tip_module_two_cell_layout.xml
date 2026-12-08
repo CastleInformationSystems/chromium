@@ -9,7 +9,6 @@ found in the LICENSE file.
     xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginTop="@dimen/single_tab_module_padding_top"
     android:layout_marginStart="@dimen/single_tab_module_lateral_margin"
     android:layout_marginEnd="@dimen/single_tab_module_lateral_margin"
     android:paddingStart="@dimen/single_tab_module_padding_bottom"
@@ -33,7 +32,7 @@ found in the LICENSE file.
             android:layout_height="wrap_content"
             android:layout_gravity="start"
             android:singleLine="true"
-            android:text="@string/educational_tip_module_title"
+            android:text="@string/educational_tip_module_name"
             android:textAlignment="viewStart"
             android:textAppearance="@style/TextAppearance.TextMediumThick.Secondary" />
 
@@ -42,7 +41,6 @@ found in the LICENSE file.
             android:layout_height="0dp"
             android:layout_weight="1" />
 
-        <!-- TODO(crbug.com/469425754): Implement onClickListener and update visibility. -->
         <TextView
             android:id="@+id/see_more"
             android:layout_width="wrap_content"
@@ -88,7 +86,7 @@ found in the LICENSE file.
                 android:id="@+id/two_cell_item_1_description"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:maxLines="2"
+                android:maxLines="1"
                 android:ellipsize="end"
                 android:textAppearance="@style/TextAppearance.TextSmall.Secondary" />
         </LinearLayout>
@@ -137,7 +135,7 @@ found in the LICENSE file.
                 android:id="@+id/two_cell_item_2_description"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:maxLines="2"
+                android:maxLines="1"
                 android:ellipsize="end"
                 android:textAppearance="@style/TextAppearance.TextSmall.Secondary" />
         </LinearLayout>

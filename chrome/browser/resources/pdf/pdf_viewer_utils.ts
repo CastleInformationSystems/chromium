@@ -7,6 +7,7 @@ import {getDeepActiveElement} from 'chrome://resources/js/util.js';
 
 // <if expr="enable_pdf_ink2">
 import type {Color} from './constants.js';
+import {TextStyle} from './constants.js';
 // </if>
 import type {LayoutOptions, ViewportRect} from './viewport.js';
 
@@ -48,11 +49,6 @@ export interface DestinationMessageData {
   zoom: number;
 }
 
-export interface RequiredSaveResult {
-  fileName: string;
-  dataToSave: ArrayBuffer;
-}
-
 /**
  * Determines if the event has the platform-equivalent of the Windows ctrl key
  * modifier.
@@ -78,6 +74,43 @@ export function hasCtrlModifierOnly(e: KeyboardEvent): boolean {
   // </if>
   return hasCtrlModifier(e) && !e.shiftKey && !e.altKey && !metaModifier;
 }
+
+// <if expr="enable_pdf_ink2">
+/**
+ * Determines if the event matches the platform shortcut for strikethrough.
+ * Alt+Shift+5 on non-Mac, and Cmd+Shift+X on Mac.
+ */
+function isStrikethroughShortcut(e: KeyboardEvent): boolean {
+  // <if expr="is_macosx">
+  return e.metaKey && e.shiftKey && !e.ctrlKey && !e.altKey &&
+      e.key.toLowerCase() === 'x';
+  // </if>
+  // <if expr="not is_macosx">
+  return e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey &&
+      (e.key === '5' || e.key === '%' || e.code === 'Digit5');
+  // </if>
+}
+
+/**
+ * Returns the `TextStyle` corresponding to the keyboard shortcut event `e`, or
+ * `null` if `e` does not match any text style shortcut.
+ */
+export function getTextStyleForShortcut(e: KeyboardEvent): TextStyle|null {
+  if (hasCtrlModifierOnly(e)) {
+    switch (e.key.toLowerCase()) {
+      case 'b':
+        return TextStyle.BOLD;
+      case 'i':
+        return TextStyle.ITALIC;
+      case 'u':
+        return TextStyle.UNDERLINE;
+      default:
+        return null;
+    }
+  }
+  return isStrikethroughShortcut(e) ? TextStyle.STRIKETHROUGH : null;
+}
+// </if>
 
 /**
  * Whether keydown events should currently be ignored. Events are ignored when
@@ -128,6 +161,14 @@ export function hexToColor(hex: string): Color {
     g: Number.parseInt(hex.substring(3, 5), 16),
     b: Number.parseInt(hex.substring(5, 7), 16),
   };
+}
+
+/**
+ * @returns Whether `color1` and `color2` have the same RGB values or not.
+ */
+export function colorsEqual(color1: Color, color2: Color): boolean {
+  return color1.r === color2.r && color1.g === color2.g &&
+      color1.b === color2.b;
 }
 // </if>
 

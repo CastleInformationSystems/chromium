@@ -9,6 +9,7 @@
 
 namespace signin {
 class IdentityManager;
+class AccountPreviewDataService;
 }  // namespace signin
 
 namespace signin_metrics {
@@ -26,15 +27,20 @@ class ChromeAccountManagerService;
 enum class SigninContextStyle;
 
 // Mediator for ConsistencyDefaultAccountCoordinator.
+// Only deals with accounts on the device that match
+// `prefs::kRestrictAccountsToPatterns`.
 @interface ConsistencyDefaultAccountMediator : NSObject
 
 // The designated initializer.
-- (instancetype)
-    initWithIdentityManager:(signin::IdentityManager*)identityManager
-      accountManagerService:(ChromeAccountManagerService*)accountManagerService
-                syncService:(syncer::SyncService*)syncService
-               contextStyle:(SigninContextStyle)contextStyle
-                accessPoint:(signin_metrics::AccessPoint)accessPoint
+- (instancetype)initWithIdentityManager:
+                    (signin::IdentityManager*)identityManager
+                  accountManagerService:
+                      (ChromeAccountManagerService*)accountManagerService
+              accountPreviewDataService:
+                  (signin::AccountPreviewDataService*)accountPreviewDataService
+                            syncService:(syncer::SyncService*)syncService
+                           contextStyle:(SigninContextStyle)contextStyle
+                            accessPoint:(signin_metrics::AccessPoint)accessPoint
     NS_DESIGNATED_INITIALIZER;
 
 - (instancetype)init NS_UNAVAILABLE;

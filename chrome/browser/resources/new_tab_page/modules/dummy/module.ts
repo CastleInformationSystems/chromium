@@ -55,12 +55,14 @@ export class ModuleElement extends ModuleElementBase {
 
   protected getMenuItems_(): MenuItem[] {
     return [
-        {
-          action: 'disable',
-          icon: 'modules:block',
-          text: this.i18nRecursive(
-              '', 'modulesDisableButtonText', 'modulesDummyLower'),
-        },
+      {
+        action: 'disable',
+        icon: loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+            'modules:block' :
+            'modules:block-old',
+        text: this.i18nRecursive(
+            '', 'modulesDisableButtonText', 'modulesDummyLower'),
+      },
     ];
   }
 
@@ -84,7 +86,7 @@ customElements.define(ModuleElement.is, ModuleElement);
 async function createDummyElements(): Promise<HTMLElement[]> {
   const tiles = (await FooProxy.getHandler().getData()).data;
   return Array(12).fill(0).map(_ => {
-    const element = new ModuleElement();
+    const element = document.createElement('ntp-dummy-module');
     element.title = loadTimeData.getString('modulesDummyTitle');
     element.tiles = [...tiles];
     return element;

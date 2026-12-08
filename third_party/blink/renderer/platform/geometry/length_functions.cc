@@ -31,10 +31,6 @@
 
 namespace blink {
 
-int IntValueForLength(const Length& length, int maximum_value) {
-  return ValueForLength(length, LayoutUnit(maximum_value)).ToInt();
-}
-
 float FloatValueForLength(const Length& length,
                           float maximum_value,
                           const EvaluationInput& input) {
@@ -55,6 +51,7 @@ float FloatValueForLength(const Length& length,
     case Length::kContent:
     case Length::kFlex:
     case Length::kNone:
+    case Length::kOverlapJoin:
       NOTREACHED();
   }
   NOTREACHED();
@@ -82,6 +79,7 @@ LayoutUnit MinimumValueForLengthInternal(const Length& length,
     case Length::kContent:
     case Length::kFlex:
     case Length::kNone:
+    case Length::kOverlapJoin:
       NOTREACHED();
   }
   NOTREACHED();
@@ -105,6 +103,7 @@ LayoutUnit ValueForLength(const Length& length,
     case Length::kContent:
     case Length::kFlex:
     case Length::kNone:
+    case Length::kOverlapJoin:
       NOTREACHED();
   }
   NOTREACHED();

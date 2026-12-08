@@ -9,15 +9,15 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.h"
 #include "chrome/browser/ui/views/data_sharing/data_sharing_utils.h"
 #include "chrome/browser/ui/webui/data_sharing/data_sharing_ui.h"
 #include "components/saved_tab_groups/public/tab_group_sync_service.h"
 #include "components/signin/public/identity_manager/access_token_info.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
+#include "components/tab_groups/tab_group_id.h"
 #include "google_apis/gaia/gaia_constants.h"
 #include "third_party/abseil-cpp/absl/status/status.h"
 
@@ -106,8 +106,9 @@ void DataSharingPageHandler::GetTabGroupPreview(
 }
 
 void DataSharingPageHandler::OpenTabGroup(const std::string& group_id) {
-  Browser* browser =
-      chrome::FindBrowserWithTab(webui_controller_->web_ui()->GetWebContents());
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+          webui_controller_->web_ui()->GetWebContents());
   if (!browser) {
     return;
   }
@@ -158,7 +159,7 @@ void DataSharingPageHandler::RequestAccessToken() {
       base::BindOnce(
           &DataSharingPageHandler::OnAccessTokenFetched,
           weak_ptr_factory_.GetWeakPtr(),
-          GoogleServiceAuthError(GoogleServiceAuthError::NONE),
+          GoogleServiceAuthError::AuthErrorNone(),
           signin::AccessTokenInfo(
               "", base::Time::Now() + kDummyTokenExpirationDuration, "")));
 #endif

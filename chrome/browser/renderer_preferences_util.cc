@@ -12,10 +12,10 @@
 #include "base/logging.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/net/convert_explicitly_allowed_network_ports_pref.h"
-#include "content/public/browser/reduce_accept_language_utils.h"
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/ash/login/demo_mode/demo_session.h"
 #endif
@@ -25,8 +25,9 @@
 #include "components/language/core/browser/language_prefs.h"
 #include "components/language/core/browser/pref_names.h"
 #include "components/prefs/pref_service.h"
+#include "components/universal_optout/features.h"
+#include "components/universal_optout/prefs.h"
 #include "content/public/browser/renderer_preferences_util.h"
-#include "content/public/common/content_features.h"
 #include "media/media_buildflags.h"
 #include "third_party/blink/public/common/peerconnection/webrtc_ip_handling_policy.h"
 #include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
@@ -34,7 +35,10 @@
 #include "third_party/blink/public/public_buildflags.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/accessibility/platform/ax_platform.h"
+#include "ui/base/accelerators/accelerator.h"
+#include "ui/base/accelerators/command.h"
 #include "ui/base/ui_base_features.h"
+#include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/native_theme/native_theme.h"
 
 #if defined(USE_AURA) && BUILDFLAG(IS_LINUX)
@@ -43,6 +47,8 @@
 #endif
 
 #if BUILDFLAG(IS_LINUX)
+#include "base/environment.h"
+#include "base/nix/xdg_util.h"
 #include "ui/linux/linux_ui.h"
 #endif
 
@@ -95,12 +101,10 @@ std::vector<std::string> GetLocalIpsAllowedUrls(
 
 std::string GetLanguageListForProfile(Profile* profile,
                                       const std::string& language_list) {
-  if (profile->IsOffTheRecord()) {
-    // In incognito mode return only the first language.
-    return language::GetFirstLanguage(language_list);
-  }
-  return content::ReduceAcceptLanguageUtils::GetLanguagesWithMaxCount(
-      language_list);
+  return language::GetLanguagesWithMaxCount(
+      profile->IsOffTheRecord()
+          ? language::GetIncognitoLanguageList(language_list)
+          : language_list);
 }
 
 }  // namespace
@@ -152,6 +156,15 @@ void UpdateFromSystemSettings(blink::RendererPreferences* prefs,
   prefs->enable_referrers = pref_service->GetBoolean(prefs::kEnableReferrers);
   prefs->enable_do_not_track =
       pref_service->GetBoolean(prefs::kEnableDoNotTrack);
+  // TODO(crbug.com/40745270): Clean up kGlobalPrivacyControlForce &
+  // kGlobalPrivacyControlDevToolsOverridest.
+  if (base::FeatureList::IsEnabled(
+          universal_optout::features::kUniversalOptOut) &&
+      base::FeatureList::IsEnabled(
+          universal_optout::features::kUniversalOptOutSettings)) {
+    prefs->is_global_privacy_control_setting_enabled = pref_service->GetBoolean(
+        universal_optout::prefs::kUniversalOptOutEnabled);
+  }
   prefs->enable_encrypted_media =
       pref_service->GetBoolean(prefs::kEnableEncryptedMedia);
 
@@ -204,12 +217,22 @@ void UpdateFromSystemSettings(blink::RendererPreferences* prefs,
 #endif
   prefs->caret_browsing_enabled =
       pref_service->GetBoolean(prefs::kCaretBrowsingEnabled);
-#if BUILDFLAG(IS_ANDROID)
-  if (!base::FeatureList::IsEnabled(features::kAndroidCaretBrowsing)) {
-    // ensures caret browsing is disabled on Clank if the feature flag is off
-    prefs->caret_browsing_enabled = false;
+
+  const std::string& shortcut_string =
+      pref_service->GetString(autofill::prefs::kAutofillAtMemoryShortcut);
+  if (!shortcut_string.empty()) {
+    ui::Accelerator accelerator =
+        ui::Command::StringToAccelerator(shortcut_string);
+    prefs->autofill_shortcut_key_code = accelerator.key_code();
+    prefs->autofill_shortcut_modifiers = accelerator.modifiers();
+  } else {
+    prefs->autofill_shortcut_key_code = ui::VKEY_UNKNOWN;
+    prefs->autofill_shortcut_modifiers = 0;
   }
-#endif
+  prefs->autofill_at_memory_double_ctrl_trigger_enabled =
+      pref_service->GetBoolean(
+          autofill::prefs::kAutofillAtMemoryDoubleCtrlTriggerEnabled);
+
   ui::AXPlatform::GetInstance().SetCaretBrowsingState(
       prefs->caret_browsing_enabled);
   if (PrefService* const local_state = g_browser_process->local_state()) {
@@ -222,6 +245,16 @@ void UpdateFromSystemSettings(blink::RendererPreferences* prefs,
 
   prefs->view_source_line_wrap_enabled =
       pref_service->GetBoolean(prefs::kViewSourceLineWrappingEnabled);
+
+#if BUILDFLAG(IS_LINUX)
+  // Check the session type from the environment variable (XDG_SESSION_TYPE)
+  // instead of the Ozone platform, because XWayland sessions still require
+  // the portal eye dropper for reliable screen capture.
+  static const bool is_wayland =
+      base::nix::GetSessionType(*base::Environment::Create()) ==
+      base::nix::SessionType::kWayland;
+  prefs->system_color_chooser_is_modal = is_wayland;
+#endif
 }
 
 }  // namespace renderer_preferences_util

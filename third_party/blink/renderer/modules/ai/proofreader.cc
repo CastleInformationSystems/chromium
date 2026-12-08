@@ -4,6 +4,7 @@
 
 #include "third_party/blink/renderer/modules/ai/proofreader.h"
 
+#include "base/check_deref.h"
 #include "base/containers/span.h"
 #include "base/metrics/histogram_functions.h"
 #include "third_party/blink/public/mojom/ai/model_streaming_responder.mojom-blink.h"
@@ -12,6 +13,8 @@
 #include "third_party/blink/renderer/modules/ai/ai_writing_assistance_create_client.h"
 #include "third_party/blink/renderer/modules/ai/feedback_helpers.h"
 #include "third_party/blink/renderer/modules/ai/model_execution_responder.h"
+#include "third_party/blink/renderer/platform/json/json_parser.h"
+#include "third_party/blink/renderer/platform/json/json_values.h"
 #include "third_party/blink/renderer/platform/text/text_break_iterator.h"
 #include "third_party/blink/renderer/platform/wtf/casting.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
@@ -58,7 +61,7 @@ Vector<String> Tokenize(const String& text) {
   // create substrings, which we consider as tokens.
   int32_t start = it->first();
   for (int32_t end = it->next(); end != -1; end = it->next()) {
-    tokens.push_back(text.Substring(start, end - start));
+    tokens.push_back(text.substr(start, end - start));
     start = end;
   }
 
@@ -87,8 +90,8 @@ MatchingBlock LongestCommonSubsequence(base::span<const String> a,
         ++size;
       }
       if (size > result.size) {
-        result.start_a = i;
-        result.start_b = j;
+        result.start_a = base::checked_cast<uint32_t>(i);
+        result.start_b = base::checked_cast<uint32_t>(j);
         result.size = size;
       }
     }
@@ -121,10 +124,10 @@ Vector<MatchingBlock> GetMatchingBlocks(Vector<String> seq_1,
     }
     // Calculate the location of the matching block in the two original
     // sequences.
-    uint32_t matching_start_in_seq_1 =
-        block_pair.start_a + matching_block.start_a;
-    uint32_t matching_start_in_seq_2 =
-        block_pair.start_b + matching_block.start_b;
+    uint32_t matching_start_in_seq_1 = base::checked_cast<uint32_t>(
+        block_pair.start_a + matching_block.start_a);
+    uint32_t matching_start_in_seq_2 = base::checked_cast<uint32_t>(
+        block_pair.start_b + matching_block.start_b);
     matching_blocks.push_back(MatchingBlock(
         matching_start_in_seq_1, matching_start_in_seq_2, matching_block.size));
     // Push the remaining of the blocks to the left of the longest matching
@@ -249,7 +252,7 @@ HeapVector<Member<ProofreadCorrection>> ToProofreadCorrections(
   return corrections;
 }
 
-V8CorrectionType GetV8CorrectionTypeFromString(const String& type) {
+V8CorrectionType GetV8CorrectionTypeFromString(StringView type) {
   if (type == "Spelling") {
     return V8CorrectionType(V8CorrectionType::Enum::kSpelling);
   }
@@ -279,8 +282,9 @@ void AIWritingAssistanceCreateClient<
           client_remote) {
   HeapMojoRemote<mojom::blink::AIManager>& ai_manager_remote =
       AIInterfaceProxy::GetAIManagerRemote(GetExecutionContext());
-  ai_manager_remote->CreateProofreader(
-      std::move(client_remote), ToMojoProofreaderCreateOptions(options_));
+  ai_manager_remote->CreateProofreader(std::move(client_remote),
+                                       ToMojoProofreaderCreateOptions(options_),
+                                       BindMonitorRemote());
 }
 
 template <>
@@ -299,21 +303,14 @@ Proofreader::Proofreader(
     ScriptState* script_state,
     scoped_refptr<base::SequencedTaskRunner> task_runner,
     mojo::PendingRemote<mojom::blink::AIProofreader> pending_remote,
-    ProofreaderCreateOptions* options)
+    ProofreaderCreateOptions* options,
+    uint64_t /*context_window*/)
     : ExecutionContextClient(ExecutionContext::From(script_state)),
       remote_(GetExecutionContext()),
       options_(std::move(options)),
-      destruction_abort_controller_(AbortController::Create(script_state)),
-      create_abort_signal_(options_->getSignalOr(nullptr)),
+      abort_manager_(script_state, options_->getSignalOr(nullptr), this),
       task_runner_(std::move(task_runner)) {
   remote_.Bind(std::move(pending_remote), task_runner_);
-
-  if (create_abort_signal_) {
-    CHECK(!create_abort_signal_->aborted());
-    create_abort_handle_ = create_abort_signal_->AddAlgorithm(
-        BindOnce(&Proofreader::OnCreateAbortSignalAborted,
-                 WrapWeakPersistent(this), WrapWeakPersistent(script_state)));
-  }
 }
 
 void Proofreader::Trace(Visitor* visitor) const {
@@ -321,9 +318,7 @@ void Proofreader::Trace(Visitor* visitor) const {
   ExecutionContextClient::Trace(visitor);
   visitor->Trace(remote_);
   visitor->Trace(options_);
-  visitor->Trace(destruction_abort_controller_);
-  visitor->Trace(create_abort_signal_);
-  visitor->Trace(create_abort_handle_);
+  visitor->Trace(abort_manager_);
 }
 
 ScriptPromise<V8Availability> Proofreader::availability(
@@ -419,9 +414,9 @@ ScriptPromise<ProofreadResult> Proofreader::proofread(
     return ScriptPromise<ProofreadResult>();
   }
 
-  CHECK(options);
-  AbortSignal* composite_signal = CreateCompositeSignal(script_state, options);
-  if (HandleAbortSignal(composite_signal, script_state, exception_state)) {
+  auto* signal = abort_manager_.CreateSignal(
+      script_state, CHECK_DEREF(options).getSignalOr(nullptr), exception_state);
+  if (!signal) {
     return EmptyPromise();
   }
 
@@ -432,7 +427,7 @@ ScriptPromise<ProofreadResult> Proofreader::proofread(
 
   base::UmaHistogramCounts1M(AIMetrics::GetAISessionRequestSizeMetricName(
                                  AIMetrics::AISessionType::kProofreader),
-                             static_cast<int>(input.CharactersSizeInBytes()));
+                             static_cast<int>(input.length()));
 
   // Resolver and Promise for the final proofread() result.
   auto* resolver = MakeGarbageCollected<ScriptPromiseResolver<ProofreadResult>>(
@@ -450,17 +445,17 @@ ScriptPromise<ProofreadResult> Proofreader::proofread(
   // Step 1: Prompt the model to proofread and return fully corrected text.
   // Pass persistent refs to keep this instance alive during the response.
   auto pending_remote = CreateModelExecutionResponder(
-      script_state, composite_signal, task_runner_,
+      script_state, signal, task_runner_,
       AIMetrics::AISessionType::kProofreader,
       BindOnce(&Proofreader::OnProofreadComplete, WrapPersistent(this),
                WrapPersistent(resolver), WrapPersistent(script_state),
-               WrapPersistent(composite_signal), input),
+               WrapPersistent(signal), input),
       /*tool_call_callback=*/base::NullCallback(),
       /*overflow_callback=*/base::DoNothingWithBoundArgs(WrapPersistent(this)),
       BindOnce(&Proofreader::OnProofreadError, WrapPersistent(this),
                WrapPersistent(resolver)),
       BindOnce(&Proofreader::OnProofreadAbort, WrapPersistent(this),
-               WrapPersistent(resolver), WrapPersistent(composite_signal),
+               WrapPersistent(resolver), WrapPersistent(signal),
                WrapPersistent(script_state)));
   remote_->Proofread(input, std::move(pending_remote));
 
@@ -469,48 +464,9 @@ ScriptPromise<ProofreadResult> Proofreader::proofread(
 
 void Proofreader::destroy(ScriptState* script_state,
                           ExceptionState& exception_state) {
-  if (!script_state->ContextIsValid()) {
-    ThrowInvalidContextException(exception_state);
-    return;
+  if (abort_manager_.OnDestroy(script_state, exception_state)) {
+    remote_.reset();
   }
-
-  remote_.reset();
-  destruction_abort_controller_->abort(script_state);
-  DestroyImpl();
-}
-
-// TODO(crbug.com424659255): Consolidate with AIWritingAssistanceBase.
-
-void Proofreader::DestroyImpl() {
-  remote_.reset();
-
-  if (create_abort_handle_) {
-    create_abort_signal_->RemoveAlgorithm(create_abort_handle_);
-    create_abort_handle_ = nullptr;
-  }
-}
-
-void Proofreader::OnCreateAbortSignalAborted(ScriptState* script_state) {
-  if (script_state) {
-    destruction_abort_controller_->abort(
-        script_state, create_abort_signal_->reason(script_state));
-  }
-  DestroyImpl();
-}
-
-AbortSignal* Proofreader::CreateCompositeSignal(
-    ScriptState* script_state,
-    const ProofreaderProofreadOptions* options) {
-  HeapVector<Member<AbortSignal>> signals;
-
-  signals.push_back(destruction_abort_controller_->signal());
-
-  CHECK(options);
-  if (options->hasSignal()) {
-    signals.push_back(options->signal());
-  }
-
-  return MakeGarbageCollected<AbortSignal>(script_state, signals);
 }
 
 bool Proofreader::ValidateAndCanonicalizeOptionLanguages(
@@ -550,10 +506,11 @@ void Proofreader::OnProofreadComplete(
     return;
   }
   auto* proofread_result = MakeGarbageCollected<ProofreadResult>();
-  proofread_result->setCorrectedInput(corrected_input);
+  String trimmed_corrected_input = corrected_input.StripWhiteSpace();
+  proofread_result->setCorrectedInput(trimmed_corrected_input);
   // Step 2: Find list of corrections by comparing original input and fully
   // corrected input from model execution
-  auto raw_corrections = GetCorrections(input, corrected_input);
+  auto raw_corrections = GetCorrections(input, trimmed_corrected_input);
   auto corrections = ToProofreadCorrections(raw_corrections);
   proofread_result->setCorrections(corrections);
 
@@ -564,11 +521,10 @@ void Proofreader::OnProofreadComplete(
   }
 
   // Step 3: Fetch correction type labels for all corrections, if requested.
-  // Labels are fetched one-by-one, and when all labels are received,
-  // GetCorrectionTypes will be responsible for resolving the promise for
+  // GetCorrectionsTypes will be responsible for resolving the promise for
   // proofread() with the `proofread_result`.
-  GetCorrectionTypes(resolver, script_state, signal, proofread_result,
-                     raw_corrections, input, 0);
+  GetCorrectionsTypes(resolver, script_state, signal, proofread_result,
+                      raw_corrections, input);
 }
 
 void Proofreader::OnProofreadError(
@@ -584,30 +540,19 @@ void Proofreader::OnProofreadAbort(
   resolver->Reject(signal->reason(script_state));
 }
 
-void Proofreader::GetCorrectionTypes(
+void Proofreader::GetCorrectionsTypes(
     ScriptPromiseResolver<ProofreadResult>* resolver,
     ScriptState* script_state,
     AbortSignal* signal,
     ProofreadResult* result,
-    Vector<Correction> raw_corrections,
-    const String& input,
-    uint32_t correction_index) {
-  // Done getting all correction type labels.
-  if (correction_index == result->corrections().size()) {
-    resolver->Resolve(result);
-    return;
-  }
-
-  // Get correction type label for the next correction.
-  auto correction = raw_corrections[correction_index];
-
+    Vector<Correction> corrections,
+    const String& input) {
   auto pending_remote = CreateModelExecutionResponder(
       script_state, signal, task_runner_,
       AIMetrics::AISessionType::kProofreader,
-      BindOnce(&Proofreader::OnLabelComplete, WrapPersistent(this),
+      BindOnce(&Proofreader::OnLabelsComplete, WrapPersistent(this),
                WrapPersistent(resolver), WrapPersistent(script_state),
-               WrapPersistent(signal), WrapPersistent(result), raw_corrections,
-               input, correction_index),
+               WrapPersistent(signal), WrapPersistent(result), corrections),
       /*tool_call_callback=*/base::NullCallback(),
       /*overflow_callback=*/
       base::DoNothingWithBoundArgs(WrapPersistent(this)),
@@ -624,35 +569,26 @@ void Proofreader::GetCorrectionTypes(
           WrapPersistent(resolver), WrapPersistent(signal),
           WrapPersistent(script_state)));
 
-  String from = input.Substring(correction.error_start,
-                                correction.error_end - correction.error_start);
-  String to = correction.correction;
-  String correction_instruction =
-      StrCat({"Correcting `", from, "` to `", to, "`"});
+  auto corrections_json_array = std::make_unique<JSONArray>();
+  for (const Correction& correction : corrections) {
+    // TODO(crbug.com/501129860): Escape backticks from input.
+    StringView from_text(input, correction.error_start,
+                         correction.error_end - correction.error_start);
 
-  // Annotate the current error in the original input.
-  String input_with_error =
-      StrCat({input.Substring(0, correction.error_start), "`", from, "`",
-              input.Substring(correction.error_end)});
-
-  // Annotate the current correction in the corrected input.
-  String corrected_input = result->correctedInput();
-  String corrected_input_with_correction =
-      StrCat({corrected_input.Substring(0, correction.correction_start), "`",
-              to, "`", corrected_input.Substring(correction.correction_end)});
-
-  remote_->GetCorrectionType(input_with_error, corrected_input_with_correction,
-                             correction_instruction, std::move(pending_remote));
+    corrections_json_array->PushString(StrCat(
+        {"Correcting `", from_text, "` to `", correction.correction, "`"}));
+  }
+  String serialized_corrections = corrections_json_array->ToJSONString();
+  remote_->GetCorrectionsTypes(serialized_corrections,
+                               std::move(pending_remote));
 }
 
-void Proofreader::OnLabelComplete(
+void Proofreader::OnLabelsComplete(
     ScriptPromiseResolver<ProofreadResult>* resolver,
     ScriptState* script_state,
     AbortSignal* signal,
     ProofreadResult* result,
-    Vector<Correction> raw_corrections,
-    const String& input,
-    uint32_t correction_index,
+    Vector<Correction> corrections,
     const String& model_response,
     mojom::blink::ModelExecutionContextInfoPtr context_info) {
   DCHECK(resolver);
@@ -661,24 +597,51 @@ void Proofreader::OnLabelComplete(
     return;
   }
 
-  // Default correction type
-  String label = "Grammar";
+  // Parse the model response of the format ["label0,label1", ...].
+  std::unique_ptr<JSONValue> root = ParseJSON(model_response);
 
-  // Parse the label from the response of the format {"label": "label0"}
-  RE2 pattern("{\"label\":\\s*\"([^\"]+)\"}");
-  StringUtf8Adaptor adaptor(model_response);
-  std::string_view response = adaptor.AsStringView();
-  std::string_view label_value;
-  if (RE2::FullMatch(response, pattern, &label_value)) {
-    label = String::FromUTF8(label_value);
+  if (!root || root->GetType() != JSONValue::ValueType::kTypeArray) {
+    // If parsing fails, log a warning and return the result without types.
+    ExecutionContext::From(script_state)
+        ->AddConsoleMessage(mojom::blink::ConsoleMessageSource::kJavaScript,
+                            mojom::blink::ConsoleMessageLevel::kWarning,
+                            "Proofreader: Failed to parse model response");
+    resolver->Resolve(result);
+    return;
   }
-  result->corrections()[correction_index]->setType(
-      GetV8CorrectionTypeFromString(label));
 
-  uint32_t next_index = correction_index + 1;
+  JSONArray* labels_array = JSONArray::Cast(root.get());
+  if (labels_array->size() != corrections.size()) {
+    // If parsing count doesn't match, log a warning and return the
+    // result without types.
+    ExecutionContext::From(script_state)
+        ->AddConsoleMessage(mojom::blink::ConsoleMessageSource::kJavaScript,
+                            mojom::blink::ConsoleMessageLevel::kWarning,
+                            "Proofreader: Model provided wrong label count");
+    resolver->Resolve(result);
+    return;
+  }
 
-  GetCorrectionTypes(resolver, script_state, signal, result, raw_corrections,
-                     input, next_index);
+  for (wtf_size_t i = 0; i < corrections.size(); ++i) {
+    JSONValue* entry = labels_array->at(i);
+    String labels_string;
+
+    // Each entry in the JSON list should be a string (e.g., "Grammar" or
+    // "Spelling,Punctuation").
+    if (entry && entry->AsString(&labels_string)) {
+      Vector<V8CorrectionType> types;
+
+      for (StringView label : StringView(labels_string).Split(',')) {
+        StringView trimmed = label.StripWhiteSpace();
+        if (!trimmed.empty()) {
+          types.push_back(GetV8CorrectionTypeFromString(trimmed));
+        }
+      }
+      result->corrections()[i]->setTypes(std::move(types));
+    }
+  }
+
+  resolver->Resolve(result);
 }
 
 }  // namespace blink

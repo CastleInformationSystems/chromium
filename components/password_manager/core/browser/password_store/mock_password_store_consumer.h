@@ -5,14 +5,15 @@
 #ifndef COMPONENTS_PASSWORD_MANAGER_CORE_BROWSER_PASSWORD_STORE_MOCK_PASSWORD_STORE_CONSUMER_H_
 #define COMPONENTS_PASSWORD_MANAGER_CORE_BROWSER_PASSWORD_STORE_MOCK_PASSWORD_STORE_CONSUMER_H_
 
-#include <memory>
+#include <vector>
 
+#include "base/types/expected.h"
+#include "components/password_manager/core/browser/password_store/password_store_backend_error.h"
 #include "components/password_manager/core/browser/password_store/password_store_consumer.h"
+#include "components/password_manager/core/browser/password_store/stored_credential.h"
 #include "testing/gmock/include/gmock/gmock.h"
 
 namespace password_manager {
-
-struct PasswordForm;
 
 class MockPasswordStoreConsumer : public PasswordStoreConsumer {
  public:
@@ -20,18 +21,10 @@ class MockPasswordStoreConsumer : public PasswordStoreConsumer {
   ~MockPasswordStoreConsumer() override;
 
   MOCK_METHOD(void,
-              OnGetPasswordStoreResults,
-              (std::vector<std::unique_ptr<PasswordForm>>),
-              (override));
-  MOCK_METHOD(void,
-              OnGetPasswordStoreResultsFrom,
-              (PasswordStoreInterface*,
-               std::vector<std::unique_ptr<PasswordForm>>),
-              (override));
-
-  MOCK_METHOD(void,
               OnGetPasswordStoreResultsOrErrorFrom,
-              (PasswordStoreInterface*, LoginsResultOrError),
+              (PasswordStoreInterface*,
+               (base::expected<std::vector<StoredCredential>,
+                               PasswordStoreBackendError>)),
               (override));
 
   base::WeakPtr<PasswordStoreConsumer> GetWeakPtr();

@@ -72,7 +72,7 @@ class SyncServiceImplHarness {
   std::string GetEmailForAccount(SyncTestAccount account) const;
 
   // Signs in to a primary account without enabling sync the feature.
-  [[nodiscard]] bool SignInPrimaryAccount(
+  [[nodiscard]] bool SignInNoWaitForCompletion(
       SyncTestAccount account = SyncTestAccount::kDefaultAccount);
 
   // This is similar to click the reset button on chrome.google.com/data.
@@ -85,7 +85,7 @@ class SyncServiceImplHarness {
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 
   // The underlying implementation for mimic-ing persistent auth errors isn't
-  // implemented on Android, see https://crbug.com/1373448.
+  // implemented on Android, see https://crbug.com/40871747.
 #if !BUILDFLAG(IS_ANDROID)
   // Enters/exits the "Sync paused" state, which in real life happens if a
   // syncing user signs out of the content area.
@@ -183,29 +183,29 @@ class SyncServiceImplHarness {
   const std::string& profile_debug_name() const { return profile_debug_name_; }
 
   // Enables the history-related sync types. This includes
-  // UserSelectableType::kHistory and UserSelectableType::kTabs. The user must
-  // already be signed in, or this will have no effect. Returns true on success.
+  // `UserSelectableType::kHistory` and `UserSelectableType::kTabs`. The user
+  // must already be signed in. Returns true on success.
   [[nodiscard]] bool EnableHistorySyncNoWaitForCompletion();
 
   // Enables/disables a particular selectable type. The user must already be
-  // signed in, or this has no effect.
+  // signed in.
   [[nodiscard]] bool EnableSelectableType(syncer::UserSelectableType type);
   [[nodiscard]] bool DisableSelectableType(syncer::UserSelectableType type);
 
 #if BUILDFLAG(IS_CHROMEOS)
   // Enables a particular selectable OS type. The user must already be signed
-  // in, or this has no effect.
+  // in.
   [[nodiscard]] bool EnableSelectableOsType(syncer::UserSelectableOsType type);
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
   // Enables/disables all available selectable types. The user must already be
-  // signed in, or this has no effect.
+  // signed in.
   [[nodiscard]] bool EnableAllSelectableTypes();
   [[nodiscard]] bool DisableAllSelectableTypes();
 
 #if BUILDFLAG(IS_CHROMEOS)
   // Disables all available selectable OS types. The user must already be signed
-  // in, or this has no effect.
+  // in.
   [[nodiscard]] bool DisableAllSelectableOsTypes();
 #endif  // BUILDFLAG(IS_CHROMEOS)
 

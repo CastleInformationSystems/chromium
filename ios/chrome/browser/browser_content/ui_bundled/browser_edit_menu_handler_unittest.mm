@@ -11,6 +11,7 @@
 #import "ios/chrome/browser/enterprise/data_controls/model/data_controls_edit_menu_builder.h"
 #import "ios/chrome/browser/enterprise/data_controls/model/data_controls_tab_helper.h"
 #import "ios/chrome/browser/enterprise/data_controls/model/data_controls_test_utils.h"
+#import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/browser/link_to_text/ui_bundled/link_to_text_mediator.h"
 #import "ios/chrome/browser/partial_translate/ui_bundled/partial_translate_mediator.h"
 #import "ios/chrome/browser/search_engines/model/template_url_service_factory.h"
@@ -32,6 +33,10 @@
 #import "third_party/ocmock/OCMock/OCMock.h"
 #import "third_party/ocmock/gtest_support.h"
 #import "ui/base/device_form_factor.h"
+
+@interface SearchWithMediator (Testing)
+- (NSString*)buttonTitle;
+@end
 
 namespace {
 
@@ -82,7 +87,47 @@ NSString* const kPageHTML = @"<html>"
 
 // Return the base menu depending on the environment.
 NSMutableArray* GetExpectedMenu() {
-  if (@available(iOS 18.1, *)) {
+  if (@available(iOS 27, *)) {
+    return [NSMutableArray arrayWithArray:@[
+      @"0:m:com.apple.menu.standard-edit",
+      @"1:c:cut:",
+      @"1:c:copy:",
+      @"1:c:paste:",
+      @"1:c:delete:",
+      @"1:c:select:",
+      @"1:c:selectAll:",
+      @"0:m:com.apple.menu.replace",
+      @"1:c:promptForReplace:",
+      @"1:c:transliterateChinese:",
+      @"1:c:_insertDrawing:",
+      @"1:c:showWritingTools:",
+      @"1:m:com.apple.menu.autofill",
+      @"2:m:com.apple.menu.insert-from-external-sources",
+      @"2:c:captureTextFromCamera:",
+      @"0:m:com.apple.menu.open",
+      @"0:m:com.apple.menu.format",
+      @"1:m:com.apple.menu.text-style",
+      @"2:c:toggleBoldface:",
+      @"2:c:toggleItalics:",
+      @"2:c:toggleUnderline:",
+      @"1:m:com.apple.menu.writing-direction",
+      @"2:c:makeTextWritingDirectionRightToLeft:",
+      @"2:c:makeTextWritingDirectionLeftToRight:",
+      @"1:c:_showTextFormattingOptions:",
+      @"0:m:com.apple.menu.lookup",
+      @"1:c:_define:",
+      @"1:c:_translate:",
+      @"1:c:findSelected:",
+      @"0:m:com.apple.menu.learn",
+      @"1:c:addShortcut:",
+      @"0:m:com.apple.command.speech",
+      @"1:c:_accessibilitySpeak:",
+      @"1:c:_accessibilitySpeakLanguageSelection:",
+      @"1:c:_accessibilityPauseSpeaking:",
+      @"0:m:com.apple.menu.share",
+      @"1:c:share:"
+    ]];
+  } else if (@available(iOS 18.1, *)) {
     return [NSMutableArray arrayWithArray:@[
       @"0:m:com.apple.menu.standard-edit",
       @"1:c:cut:",
@@ -122,87 +167,8 @@ NSMutableArray* GetExpectedMenu() {
       @"0:m:com.apple.menu.share",
       @"1:c:share:"
     ]];
-  } else if (@available(iOS 18, *)) {
-    return [NSMutableArray arrayWithArray:@[
-      @"0:m:com.apple.menu.standard-edit",
-      @"1:c:cut:",
-      @"1:c:copy:",
-      @"1:c:paste:",
-      @"1:c:delete:",
-      @"1:c:select:",
-      @"1:c:selectAll:",
-      @"0:m:com.apple.menu.replace",
-      @"1:c:promptForReplace:",
-      @"1:c:transliterateChinese:",
-      @"1:c:_insertDrawing:",
-      @"1:m:com.apple.menu.autofill",
-      @"2:m:com.apple.menu.insert-from-external-sources",
-      @"2:c:captureTextFromCamera:",
-      @"1:c:_startWritingTools:",
-      @"0:m:com.apple.menu.open",
-      @"0:m:com.apple.menu.format",
-      @"1:m:com.apple.menu.text-style",
-      @"2:c:toggleBoldface:",
-      @"2:c:toggleItalics:",
-      @"2:c:toggleUnderline:",
-      @"1:m:com.apple.menu.writing-direction",
-      @"2:c:makeTextWritingDirectionRightToLeft:",
-      @"2:c:makeTextWritingDirectionLeftToRight:",
-      @"1:c:_showTextFormattingOptions:",
-      @"0:m:com.apple.menu.lookup",
-      @"1:c:findSelected:",
-      @"1:c:_define:",
-      @"1:c:_translate:",
-      @"0:m:com.apple.menu.learn",
-      @"1:c:addShortcut:",
-      @"0:m:com.apple.command.speech",
-      @"1:c:_accessibilitySpeak:",
-      @"1:c:_accessibilitySpeakLanguageSelection:",
-      @"1:c:_accessibilityPauseSpeaking:",
-      @"0:m:com.apple.menu.share",
-      @"1:c:share:"
-    ]];
-  } else if (@available(iOS 17.4, *)) {
-    return [NSMutableArray arrayWithArray:@[
-      @"0:m:com.apple.menu.standard-edit",
-      @"1:c:cut:",
-      @"1:c:copy:",
-      @"1:c:paste:",
-      @"1:c:delete:",
-      @"1:c:select:",
-      @"1:c:selectAll:",
-      @"0:m:com.apple.menu.replace",
-      @"1:c:promptForReplace:",
-      @"1:c:transliterateChinese:",
-      @"1:c:_insertDrawing:",
-      @"1:m:com.apple.menu.autofill",
-      @"2:m:com.apple.menu.insert-from-external-sources",
-      @"2:c:captureTextFromCamera:",
-      @"0:m:com.apple.menu.open",
-      @"0:m:com.apple.menu.format",
-      @"1:m:com.apple.menu.text-style",
-      @"2:c:toggleBoldface:",
-      @"2:c:toggleItalics:",
-      @"2:c:toggleUnderline:",
-      @"1:m:com.apple.menu.writing-direction",
-      @"2:c:makeTextWritingDirectionRightToLeft:",
-      @"2:c:makeTextWritingDirectionLeftToRight:",
-      @"1:c:_showTextFormattingOptions:",
-      @"0:m:com.apple.menu.lookup",
-      @"1:c:findSelected:",
-      @"1:c:_define:",
-      @"1:c:_translate:",
-      @"0:m:com.apple.menu.learn",
-      @"1:c:addShortcut:",
-      @"0:m:com.apple.command.speech",
-      @"1:c:_accessibilitySpeak:",
-      @"1:c:_accessibilitySpeakLanguageSelection:",
-      @"1:c:_accessibilityPauseSpeaking:",
-      @"0:m:com.apple.menu.share",
-      @"1:c:share:"
-    ]];
   }
-  NSMutableArray* expectedMenuDescription = [NSMutableArray arrayWithArray:@[
+  return [NSMutableArray arrayWithArray:@[
     @"0:m:com.apple.menu.standard-edit",
     @"1:c:cut:",
     @"1:c:copy:",
@@ -211,12 +177,13 @@ NSMutableArray* GetExpectedMenu() {
     @"1:c:select:",
     @"1:c:selectAll:",
     @"0:m:com.apple.menu.replace",
-    @"1:c:_promptForReplace:",
-    @"1:c:_transliterateChinese:",
+    @"1:c:promptForReplace:",
+    @"1:c:transliterateChinese:",
     @"1:c:_insertDrawing:",
     @"1:m:com.apple.menu.autofill",
     @"2:m:com.apple.menu.insert-from-external-sources",
     @"2:c:captureTextFromCamera:",
+    @"1:c:_startWritingTools:",
     @"0:m:com.apple.menu.open",
     @"0:m:com.apple.menu.format",
     @"1:m:com.apple.menu.text-style",
@@ -228,20 +195,18 @@ NSMutableArray* GetExpectedMenu() {
     @"2:c:makeTextWritingDirectionLeftToRight:",
     @"1:c:_showTextFormattingOptions:",
     @"0:m:com.apple.menu.lookup",
-    @"1:c:_findSelected:",
+    @"1:c:findSelected:",
     @"1:c:_define:",
     @"1:c:_translate:",
     @"0:m:com.apple.menu.learn",
-    @"1:c:_addShortcut:",
+    @"1:c:addShortcut:",
     @"0:m:com.apple.command.speech",
     @"1:c:_accessibilitySpeak:",
     @"1:c:_accessibilitySpeakLanguageSelection:",
     @"1:c:_accessibilityPauseSpeaking:",
     @"0:m:com.apple.menu.share",
-    @"1:c:_share:"
+    @"1:c:share:"
   ]];
-
-  return expectedMenuDescription;
 }
 
 // Add Open In New Canvas on iPad
@@ -345,8 +310,7 @@ void RemoveShareMenu(NSMutableArray* menu) {
 
 - (UIMenu*)editMenuInteraction:(UIEditMenuInteraction*)interaction
           menuForConfiguration:(UIEditMenuConfiguration*)configuration
-              suggestedActions:(NSArray<UIMenuElement*>*)suggestedActions
-    API_AVAILABLE(ios(16.0)) {
+              suggestedActions:(NSArray<UIMenuElement*>*)suggestedActions {
   NSMutableArray* descriptions = [NSMutableArray array];
   for (UIMenuElement* element in suggestedActions) {
     [descriptions addObjectsFromArray:MenuDescription(element, 0)];
@@ -397,7 +361,7 @@ class BrowserEditMenuHandlerTest : public PlatformTest {
     ios::provider::test::SetPartialTranslateControllerFactory(factory);
   }
 
-  NSArray* GetMenuDescription() API_AVAILABLE(ios(16.0)) {
+  NSArray* GetMenuDescription() {
     EditMenuInteractionDelegate* delegate =
         [[EditMenuInteractionDelegate alloc] init];
     UIEditMenuInteraction* interaction =
@@ -461,6 +425,10 @@ TEST_F(BrowserEditMenuHandlerTest, CheckCustomizedMenuDescription) {
       &template_url_data, DefaultSearchManager::FROM_USER);
   SearchWithMediator* search_with_mediator = [[SearchWithMediator alloc]
       initWithTemplateURLService:template_url_service
+           aimEligibilityService:nullptr
+            cobrowseBrowserAgent:nullptr
+         contextualSearchService:nullptr
+                     prefService:profile_->GetPrefs()
                        incognito:NO];
   search_with_mediator.sceneHandler = scene_handler;
 
@@ -485,6 +453,8 @@ TEST_F(BrowserEditMenuHandlerTest, CheckCustomizedMenuDescription) {
   EXPECT_NSEQ(expectedMenuDescription, GetMenuDescription());
   handler.partialTranslateDelegate = nil;
   [partial_translate_mediator shutdown];
+  handler.searchWithDelegate = nil;
+  [search_with_mediator shutdown];
 }
 
 // Tests that the share option is removed when sharing is blocked by Data
@@ -528,3 +498,56 @@ TEST_F(BrowserEditMenuHandlerTest, CheckShareNotRemovedByPolicy) {
   EXPECT_NSEQ(expectedMenuDescription, GetMenuDescription());
 }
 
+TEST_F(BrowserEditMenuHandlerTest, SearchWithButtonTitle_Adjacent) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeaturesAndParameters(
+      {{kPageActionMenu, {}},
+       {kExplainGeminiEditMenu, {{"PositionForExplainGeminiEditMenu", "3"}}}},
+      {});
+
+  TemplateURLService* template_url_service =
+      ios::TemplateURLServiceFactory::GetForProfile(profile_.get());
+  TemplateURLData template_url_data;
+  template_url_data.SetURL(kGoogleSearchTemplate);
+  template_url_data.SetShortName(u"Google");
+  template_url_service->ApplyDefaultSearchChangeForTesting(
+      &template_url_data, DefaultSearchManager::FROM_USER);
+
+  SearchWithMediator* search_with_mediator = [[SearchWithMediator alloc]
+      initWithTemplateURLService:template_url_service
+           aimEligibilityService:nullptr
+            cobrowseBrowserAgent:nullptr
+         contextualSearchService:nullptr
+                     prefService:profile_->GetPrefs()
+                       incognito:NO];
+
+  EXPECT_NSEQ([search_with_mediator buttonTitle], @"Google Search");
+  [search_with_mediator shutdown];
+}
+
+TEST_F(BrowserEditMenuHandlerTest, SearchWithButtonTitle_Default) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeaturesAndParameters(
+      {{kPageActionMenu, {}},
+       {kExplainGeminiEditMenu, {{"PositionForExplainGeminiEditMenu", "1"}}}},
+      {});
+
+  TemplateURLService* template_url_service =
+      ios::TemplateURLServiceFactory::GetForProfile(profile_.get());
+  TemplateURLData template_url_data;
+  template_url_data.SetURL(kGoogleSearchTemplate);
+  template_url_data.SetShortName(u"Google");
+  template_url_service->ApplyDefaultSearchChangeForTesting(
+      &template_url_data, DefaultSearchManager::FROM_USER);
+
+  SearchWithMediator* search_with_mediator = [[SearchWithMediator alloc]
+      initWithTemplateURLService:template_url_service
+           aimEligibilityService:nullptr
+            cobrowseBrowserAgent:nullptr
+         contextualSearchService:nullptr
+                     prefService:profile_->GetPrefs()
+                       incognito:NO];
+
+  EXPECT_NSEQ([search_with_mediator buttonTitle], @"Search with Google");
+  [search_with_mediator shutdown];
+}

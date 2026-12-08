@@ -133,14 +133,14 @@ SequenceManager::Settings::Builder::SetIsMainThread(bool is_main_thread_val) {
 }
 
 SequenceManager::Settings::Builder&
-SequenceManager::Settings::Builder::SetShouldReportLockMetrics(bool enable) {
-  settings_.should_report_lock_metrics = enable;
+SequenceManager::Settings::Builder::SetShouldBlockOnScopedFences(bool enable) {
+  settings_.should_block_on_scoped_fences = enable;
   return *this;
 }
 
 SequenceManager::Settings::Builder&
-SequenceManager::Settings::Builder::SetShouldBlockOnScopedFences(bool enable) {
-  settings_.should_block_on_scoped_fences = enable;
+SequenceManager::Settings::Builder::SetCanRunTasksSynchronously(bool enable) {
+  settings_.can_run_tasks_synchronously = enable;
   return *this;
 }
 

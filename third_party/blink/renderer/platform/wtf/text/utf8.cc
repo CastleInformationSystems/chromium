@@ -54,7 +54,7 @@ inline size_t InlineUtf8SequenceLengthNonAscii(uint8_t b0) {
 }
 
 inline size_t InlineUtf8SequenceLength(uint8_t b0) {
-  return IsASCII(b0) ? 1 : InlineUtf8SequenceLengthNonAscii(b0);
+  return IsAscii(b0) ? 1 : InlineUtf8SequenceLengthNonAscii(b0);
 }
 
 // Once the bits are split out into bytes of UTF-8, this is a mask OR-ed
@@ -67,7 +67,7 @@ static constexpr std::array<uint8_t, 7> kFirstByteMark = {
 
 ConversionStatus ConvertLatin1ToUtf8Internal(base::span<const LChar>& source,
                                              base::span<uint8_t>& target) {
-  ConversionStatus status = kConversionOK;
+  ConversionStatus status = kSuccess;
   size_t source_cursor = 0;
   size_t target_cursor = 0;
   size_t target_end = target.size();
@@ -114,7 +114,7 @@ ConversionStatus ConvertLatin1ToUtf8Internal(base::span<const LChar>& source,
 ConversionStatus ConvertUtf16ToUtf8Internal(base::span<const UChar>& source,
                                             base::span<uint8_t>& target,
                                             bool strict) {
-  ConversionStatus status = kConversionOK;
+  ConversionStatus status = kSuccess;
   size_t source_cursor = 0;
   size_t target_cursor = 0;
   size_t source_end = source.size();
@@ -320,7 +320,7 @@ inline UChar32 ReadUtf8Sequence(base::span<const uint8_t> source,
 ConversionStatus ConvertUtf8ToUtf16Internal(base::span<const uint8_t>& source,
                                             base::span<UChar>& target,
                                             bool strict) {
-  ConversionStatus status = kConversionOK;
+  ConversionStatus status = kSuccess;
 
   using MachineWord = uintptr_t;
   constexpr size_t kWordWidth = sizeof(MachineWord);
@@ -441,22 +441,22 @@ ConversionResult<UChar> ConvertUtf8ToUtf16(base::span<const uint8_t> source,
   };
 }
 
-unsigned CalculateStringLengthFromUtf8(base::span<const uint8_t> data,
-                                       bool& seen_non_ascii,
-                                       bool& seen_non_latin1) {
+wtf_size_t CalculateStringLengthFromUtf8(base::span<const uint8_t> data,
+                                         bool& seen_non_ascii,
+                                         bool& seen_non_latin1) {
   seen_non_ascii = false;
   seen_non_latin1 = false;
   if (data.empty()) {
     return 0;
   }
 
-  unsigned utf16_length = 0;
+  wtf_size_t utf16_length = 0;
 
   size_t data_cursor = 0;
   size_t data_end = data.size();
 
   while (data_cursor < data_end) {
-    if (IsASCII(data[data_cursor])) {
+    if (IsAscii(data[data_cursor])) {
       data_cursor++;
       utf16_length++;
       continue;
@@ -476,7 +476,7 @@ unsigned CalculateStringLengthFromUtf8(base::span<const uint8_t> data,
 
     UChar32 character =
         ReadUtf8Sequence(data.subspan(data_cursor), utf8_sequence_length);
-    DCHECK(!IsASCII(character));
+    DCHECK(!IsAscii(character));
     data_cursor += utf8_sequence_length;
 
     if (character > 0xff) {

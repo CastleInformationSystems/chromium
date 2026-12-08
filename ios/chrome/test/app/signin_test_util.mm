@@ -9,6 +9,7 @@
 #import "base/test/ios/wait_util.h"
 #import "components/policy/core/browser/signin/profile_separation_policies.h"
 #import "components/prefs/pref_service.h"
+#import "components/signin/public/base/consent_level.h"
 #import "components/signin/public/base/signin_metrics.h"
 #import "components/signin/public/base/signin_pref_names.h"
 #import "components/signin/public/identity_manager/identity_manager.h"
@@ -35,6 +36,7 @@
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service_factory.h"
+#import "ios/chrome/browser/signin/model/constants.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity_manager.h"
 #import "ios/chrome/browser/signin/model/gaia_auth_fetcher_ios.h"
@@ -106,9 +108,9 @@ void ClearPreferences() {
   ProfileIOS* profile = GetOriginalProfile();
   CHECK(profile);
   // Clear last signed in user preference.
-  profile->GetPrefs()->ClearPref(prefs::kGoogleServicesLastSyncingGaiaId);
   profile->GetPrefs()->ClearPref(prefs::kGoogleServicesLastSignedInUsername);
-  profile->GetPrefs()->ClearPref(prefs::kGoogleServicesLastSyncingUsername);
+  profile->GetPrefs()->ClearPref(
+      prefs::kGoogleServicesSyncingGaiaIdMigratedToSignedIn);
 
   // `SignOutAndClearIdentities()` is called during shutdown. Commit all pref
   // changes to ensure that clearing the last signed in account is saved on
@@ -152,8 +154,8 @@ void SignOutAndClearIdentities(ProceduralBlock completion) {
       ChangeProfileContinuation continuation =
           CreateChangeProfileSignoutContinuation(
               signout_source, /*force_snackbar_over_toolbar=*/false,
-              /*should_record_metrics=*/false, /*snackbar_message =*/nil,
-              std::move(switch_callback));
+              /*should_record_metrics=*/false,
+              /*snackbar_message_builder=*/{}, std::move(switch_callback));
       SceneState* scene_state = chrome_test_util::GetForegroundActiveScene();
       signin::SwitchToPersonalProfile(
           scene_state, ChangeProfileReason::kManagedAccountSignOut,
@@ -163,17 +165,12 @@ void SignOutAndClearIdentities(ProceduralBlock completion) {
     // Sign out current user and clear all browsing data on the device.
     signin::IdentityManager* identity_manager =
         IdentityManagerFactory::GetForProfile(profile);
-    AuthenticationService* authentication_service =
-        AuthenticationServiceFactory::GetForProfile(profile);
     if (identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin)) {
-      ProceduralBlock signout_completion = ^{
-        ClearIdentities(completion);
-      };
-      authentication_service->SignOut(signin_metrics::ProfileSignout::kTest,
-                                      signout_completion);
-    } else {
-      ClearIdentities(completion);
+      AuthenticationService* authentication_service =
+          AuthenticationServiceFactory::GetForProfile(profile);
+      authentication_service->SignOut(signin_metrics::ProfileSignout::kTest);
     }
+    ClearIdentities(completion);
   }
 }
 
@@ -196,6 +193,10 @@ void ResetSigninPromoPreferences() {
   prefs->SetBoolean(prefs::kIosNtpFeedTopPromoAlreadySeen, false);
   prefs->SetInteger(prefs::kIosReadingListSigninPromoDisplayedCount, 0);
   prefs->SetBoolean(prefs::kIosReadingListPromoAlreadySeen, false);
+  prefs->SetInteger(
+      prefs::kIosSettingsAutofillAndPasswordsSigninPromoDisplayedCount, 0);
+  prefs->SetBoolean(prefs::kIosSettingsAutofillAndPasswordsPromoAlreadySeen,
+                    false);
   prefs->SetBoolean(prefs::kSigninShouldPromptForSigninAgain, false);
 }
 

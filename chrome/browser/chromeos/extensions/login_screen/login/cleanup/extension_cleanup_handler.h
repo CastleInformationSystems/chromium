@@ -27,11 +27,12 @@ class ExtensionCleanupHandler : public CleanupHandler {
   ~ExtensionCleanupHandler() override;
 
   // CleanupHandler:
-  void Cleanup(CleanupHandlerCallback callback) override;
+  void Cleanup(const AccountId& account_id,
+               CleanupHandlerCallback callback) override;
 
  private:
   // Uninstalls all installed extensions except the ones added to
-  // prefs::kRestrictedManagedGuestSessionExtensionCleanupExemptList.
+  // ash::prefs::kRestrictedManagedGuestSessionExtensionCleanupExemptList.
   void UninstallExtensions();
 
   // Callback for each uninstalled extension.
@@ -51,4 +52,4 @@ class ExtensionCleanupHandler : public CleanupHandler {
 
 }  // namespace chromeos
 
-#endif  //  CHROME_BROWSER_CHROMEOS_EXTENSIONS_LOGIN_SCREEN_LOGIN_CLEANUP_EXTENSION_CLEANUP_HANDLER_H_
+#endif  // CHROME_BROWSER_CHROMEOS_EXTENSIONS_LOGIN_SCREEN_LOGIN_CLEANUP_EXTENSION_CLEANUP_HANDLER_H_

@@ -19,6 +19,7 @@
 #include "base/containers/flat_set.h"
 #include "base/functional/callback_forward.h"
 #include "base/gtest_prod_util.h"
+#include "base/memory/raw_ptr.h"
 #include "base/observer_list_threadsafe.h"
 #include "base/sequence_checker.h"
 #include "base/synchronization/lock.h"
@@ -28,7 +29,9 @@
 #include "services/metrics/public/cpp/ukm_recorder.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
 #include "services/metrics/public/mojom/ukm_interface.mojom-forward.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 #include "ukm_consent_state.h"
+#include "url/gurl.h"
 
 namespace metrics {
 class UkmBrowserTestBase;
@@ -41,7 +44,6 @@ class UkmRecorderImplTest;
 class UkmRecorderObserver;
 class UkmSource;
 class UkmTestHelper;
-class UkmUtilsForTest;
 
 COMPONENT_EXPORT(UKM_RECORDER) BASE_DECLARE_FEATURE(kUkmSamplingRateFeature);
 
@@ -142,6 +144,9 @@ class COMPONENT_EXPORT(UKM_RECORDER) UkmRecorderImpl : public UkmRecorder {
   // Called when UKM consent state changed.
   void OnUkmAllowedStateChanged(UkmConsentState state);
 
+  // Called when UKM allowed state changes.
+  void OnUkmAllowedStateChanged(bool ukm_allowed);
+
   // Sets the sampling seed for testing purposes.
   void SetSamplingSeedForTesting(uint32_t seed) {
     // Normally the seed is set during object construction and remains
@@ -153,13 +158,25 @@ class COMPONENT_EXPORT(UKM_RECORDER) UkmRecorderImpl : public UkmRecorder {
 
   bool recording_enabled() const { return recording_enabled_; }
 
-  bool recording_enabled(ukm::UkmConsentType type) const {
-    return recording_state_.Has(type);
-  }
+  bool recording_enabled(ukm::UkmConsentType type) const;
 
   bool ShouldDropEntryForTesting(mojom::UkmEntry* entry);
 
+  const std::map<SourceId, std::unique_ptr<UkmSource>>& sources_for_testing()
+      const {
+    return recordings_.sources;
+  }
+
+  const std::vector<mojom::UkmEntryPtr>& entries_for_testing() const {
+    return recordings_.entries;
+  }
+
  protected:
+  // Returns whether kRestructureMetricsConsentSettings feature is enabled.
+  // This is a pure virtual method to force subclasses to override this
+  // behavior.
+  virtual bool ShouldUseMetricsConsentRestructure() const = 0;
+
   // Calculates sampled in/out for a specific source/event based on internal
   // configuration. This function is guaranteed to always return the same
   // result over the life of this object for the same config & input parameters.
@@ -234,7 +251,6 @@ class COMPONENT_EXPORT(UKM_RECORDER) UkmRecorderImpl : public UkmRecorder {
   friend ::metrics::UkmBrowserTestBase;
   friend ::ukm::debug::UkmDebugDataExtractor;
   friend ::ukm::UkmTestHelper;
-  friend ::ukm::UkmUtilsForTest;
   FRIEND_TEST_ALL_PREFIXES(UkmRecorderImplTest, IsSampledIn);
   FRIEND_TEST_ALL_PREFIXES(UkmRecorderImplTest, PurgeExtensionRecordings);
   FRIEND_TEST_ALL_PREFIXES(UkmRecorderImplTest, WebApkSourceUrl);
@@ -246,6 +262,15 @@ class COMPONENT_EXPORT(UKM_RECORDER) UkmRecorderImpl : public UkmRecorder {
                            ObserverNotifiedWhenNotRecording);
   FRIEND_TEST_ALL_PREFIXES(UkmRecorderImplTest, WebDXFeaturesConsent);
   FRIEND_TEST_ALL_PREFIXES(UkmRecorderImplTest, WebDXFeaturesSampling);
+  FRIEND_TEST_ALL_PREFIXES(UkmRecorderImplTest, GetDocumentToNavigationUrlsMap);
+  FRIEND_TEST_ALL_PREFIXES(
+      UkmRecorderImplTest,
+      GetDocumentToNavigationUrlsMap_MissingSubframeSource);
+  FRIEND_TEST_ALL_PREFIXES(UkmRecorderImplTest,
+                           GetDocumentToNavigationUrlsMap_Redirect);
+  FRIEND_TEST_ALL_PREFIXES(UkmRecorderImplTest, DocumentCreatedNotSerialized);
+  FRIEND_TEST_ALL_PREFIXES(UkmRecorderImplTest,
+                           StoreDownsamplingParametersInReport);
 
   struct MetricAggregate {
     uint64_t total_count = 0;
@@ -291,6 +316,12 @@ class COMPONENT_EXPORT(UKM_RECORDER) UkmRecorderImpl : public UkmRecorder {
   // Determines if an UkmEntry should be dropped and records reason if so.
   bool ShouldDropEntry(mojom::UkmEntry* entry);
 
+  // Returns a map from SourceIds of Blink Documents to the main-frame
+  // navigation URLs that created them.
+  absl::flat_hash_map<SourceId, std::vector<GURL>>
+  GetDocumentToNavigationUrlsMap(
+      const std::vector<mojom::UkmEntry*>& document_created_entries) const;
+
   // Loads sampling configurations from field-trial information.
   void LoadExperimentSamplingInfo();
 
@@ -299,10 +330,10 @@ class COMPONENT_EXPORT(UKM_RECORDER) UkmRecorderImpl : public UkmRecorder {
   void LoadExperimentSamplingParams(
       const std::map<std::string, std::string>& params);
 
-  // Stores the downsampling rate applied to web features in the report. At
+  // Stores the downsampling rates applied to events in the report. At
   // query time, this can be used as a multiplier to deduce the count of an
   // event type, as if it were not downsampled.
-  void StoreWebDXFeaturesDownsamplingParameter(Report* report);
+  void StoreDownsamplingParameters(Report* report);
 
   // Called to notify interested observers about a newly added UKM entry.
   void NotifyObserversWithNewEntry(const mojom::UkmEntry& entry);

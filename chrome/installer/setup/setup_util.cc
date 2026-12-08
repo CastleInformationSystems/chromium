@@ -6,8 +6,6 @@
 
 #include "chrome/installer/setup/setup_util.h"
 
-#include <objbase.h>
-
 #include <windows.h>
 
 #include <stddef.h>
@@ -24,7 +22,6 @@
 #include "base/base64.h"
 #include "base/check.h"
 #include "base/command_line.h"
-#include "base/compiler_specific.h"
 #include "base/cpu.h"
 #include "base/files/file.h"
 #include "base/files/file_enumerator.h"
@@ -32,7 +29,6 @@
 #include "base/files/file_util.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
@@ -68,26 +64,6 @@ namespace {
 constexpr wchar_t kEventLogProvidersRegPath[] =
     L"SYSTEM\\CurrentControlSet\\Services\\EventLog\\Application\\";
 
-// Remove the registration of the browser's DelegateExecute verb handler class.
-// This was once registered in support of "metro" mode on Windows 8.
-void RemoveLegacyIExecuteCommandKey(const InstallerState& installer_state) {
-  const std::wstring handler_class_uuid =
-      install_static::GetLegacyCommandExecuteImplClsid();
-
-  // No work to do if this mode of install never registered a DelegateExecute
-  // verb handler.
-  if (handler_class_uuid.empty())
-    return;
-
-  const HKEY root = installer_state.root_key();
-  std::wstring delegate_execute_path(L"Software\\Classes\\CLSID\\");
-  delegate_execute_path.append(handler_class_uuid);
-
-  // Delete both 64 and 32 keys to handle 32->64 or 64->32 migration.
-  for (REGSAM bitness : {KEY_WOW64_32KEY, KEY_WOW64_64KEY})
-    installer::DeleteRegistryKey(root, delegate_execute_path, bitness);
-}
-
 // "The binaries" once referred to the on-disk footprint of Chrome and/or Chrome
 // Frame when the products were configured to share such on-disk bits. Support
 // for this mode of install was dropped from ToT in December 2016. Remove any
@@ -118,14 +94,18 @@ void RemoveAppLauncherVersionKey(const InstallerState& installer_state) {
 #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
 }
 
-void RemoveLegacyChromeAppCommands(const InstallerState& installer_state) {
-// These app commands were only registered for Google Chrome.
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+void RemoveLegacyAppCommands(const InstallerState& installer_state) {
   std::unique_ptr<WorkItemList> list(WorkItem::CreateWorkItemList());
+  // This app command was used on Chrome 110 and is no longer needed.
+  // TODO (floresa): Remove after 9/21/2027
+  AppCommand(L"rename-chrome-exe", {})
+      .AddDeleteAppCommandWorkItems(installer_state.root_key(), list.get());
+#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+  // This app command was only registered for Google Chrome.
   AppCommand(L"install-extension", {})
       .AddDeleteAppCommandWorkItems(installer_state.root_key(), list.get());
-  list->Do();
 #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
+  list->Do();
 }
 
 }  // namespace
@@ -158,6 +138,21 @@ base::Version* GetMaxVersionFromArchiveDir(const base::FilePath& chrome_path) {
   return (version_found ? max_version.release() : nullptr);
 }
 
+base::FilePath CopyInitialPreferencesToTempDir(
+    const base::FilePath& prefs_path,
+    const base::FilePath& temp_path) {
+  if (prefs_path.empty()) {
+    return prefs_path;
+  }
+  const base::FilePath prefs_copy = temp_path.Append(prefs_path.BaseName());
+  if (!base::CopyFile(prefs_path, prefs_copy)) {
+    PLOG(ERROR) << "Failed copying initial preferences " << prefs_path << " to "
+                << prefs_copy;
+    return prefs_path;
+  }
+  return prefs_copy;
+}
+
 bool DeleteFileFromTempProcess(const base::FilePath& path,
                                uint32_t delay_before_delete_ms) {
   static const wchar_t kRunDll32Path[] =
@@ -165,8 +160,9 @@ bool DeleteFileFromTempProcess(const base::FilePath& path,
   wchar_t rundll32[MAX_PATH];
   DWORD size =
       ExpandEnvironmentStrings(kRunDll32Path, rundll32, std::size(rundll32));
-  if (!size || size >= MAX_PATH)
+  if (!size || size >= MAX_PATH) {
     return false;
+  }
 
   STARTUPINFO startup = {sizeof(STARTUPINFO)};
   PROCESS_INFORMATION pi = {0};
@@ -222,15 +218,16 @@ bool AdjustThreadPriority() {
       priority_class == IDLE_PRIORITY_CLASS) {
     // Don't use SetPriorityClass with PROCESS_MODE_BACKGROUND_BEGIN because it
     // will cap the process working set to 32 MiB. See
-    // https://crbug.com/1475179.
+    // https://crbug.com/40927803.
     const BOOL result =
         ::SetThreadPriority(::GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
     PLOG_IF(WARNING, !result) << "Failed to enter background mode.";
     return !!result;
   }
 
-  if (priority_class == 0)
+  if (priority_class == 0) {
     PLOG(WARNING) << "Failed to get the process's priority class.";
+  }
 
   return false;
 }
@@ -260,8 +257,8 @@ bool ContainsUnsupportedSwitch(const base::CommandLine& cmd_line) {
       "app-host",
       "app-launcher",
   };
-  for (size_t i = 0; i < std::size(kLegacySwitches); ++i) {
-    if (cmd_line.HasSwitch(UNSAFE_TODO(kLegacySwitches[i]))) {
+  for (const char* legacy_switch : kLegacySwitches) {
+    if (cmd_line.HasSwitch(legacy_switch)) {
       return true;
     }
   }
@@ -325,15 +322,17 @@ void DeleteRegistryKeyPartial(
       continue;
     }
     if (result == ERROR_NO_MORE_ITEMS) {
-      if (!did_delete)
+      if (!did_delete) {
         break;  // All subkeys were deleted. The job is done.
+      }
       // Otherwise, loop again.
       did_delete = false;
       index = 0;
       continue;
     }
-    if (result != ERROR_SUCCESS)
+    if (result != ERROR_SUCCESS) {
       break;
+    }
     // Shrink the string to the actual length of the name.
     name.resize(name_length);
 
@@ -396,15 +395,17 @@ void DeleteRegistryKeyPartial(
       break;
     }
     if (result == ERROR_NO_MORE_ITEMS) {
-      if (!did_delete)
+      if (!did_delete) {
         break;  // All values were deleted. The job is done.
+      }
       // Otherwise, loop again.
       did_delete = false;
       index = 0;
       continue;
     }
-    if (result != ERROR_SUCCESS)
+    if (result != ERROR_SUCCESS) {
       break;
+    }
     // Shrink the string to the actual length of the name.
     name.resize(name_length);
 
@@ -436,8 +437,9 @@ bool IsDowngradeAllowed(const InitialPreferences& prefs) {
 
 int GetInstallAge(const InstallerState& installer_state) {
   base::File::Info info;
-  if (!base::GetFileInfo(installer_state.target_path(), &info))
+  if (!base::GetFileInfo(installer_state.target_path(), &info)) {
     return -1;
+  }
   base::TimeDelta age = base::Time::Now() - info.creation_time;
   return age >= base::TimeDelta() ? age.InDays() : -1;
 }
@@ -498,8 +500,9 @@ void RegisterEventLogProvider(const base::FilePath& install_directory,
 
   // if the operation fails we log the error but still continue because none of
   // these are critical for the proper operation of the browser.
-  if (!work_item_list->Do())
+  if (!work_item_list->Do()) {
     work_item_list->Rollback();
+  }
 }
 
 void DeRegisterEventLogProvider() {
@@ -516,19 +519,19 @@ void DeRegisterEventLogProvider() {
 void DoLegacyCleanups(const InstallerState& installer_state,
                       InstallStatus install_status) {
   // Do no harm if the install didn't succeed.
-  if (InstallUtil::GetInstallReturnCode(install_status))
+  if (InstallUtil::GetInstallReturnCode(install_status)) {
     return;
+  }
 
-  // Cleanups that apply to any install mode.
-  RemoveLegacyIExecuteCommandKey(installer_state);
+  RemoveLegacyAppCommands(installer_state);
 
   // The cleanups below only apply to normal Chrome, not side-by-side (canary).
-  if (!install_static::InstallDetails::Get().is_primary_mode())
+  if (!install_static::InstallDetails::Get().is_primary_mode()) {
     return;
+  }
 
   RemoveBinariesVersionKey(installer_state);
   RemoveAppLauncherVersionKey(installer_state);
-  RemoveLegacyChromeAppCommands(installer_state);
 }
 
 std::optional<std::string> DecodeDMTokenSwitchValue(
@@ -588,8 +591,9 @@ bool StoreDMToken(const std::string& token) {
     // If the key couldn't be opened on the first iteration (the mandatory
     // location), return failure straight away. Otherwise, continue iterating.
     if (!key.Valid()) {
-      if (succeeded)
+      if (succeeded) {
         continue;
+      }
       // Logging already performed in GetCloudManagementDmTokenLocation.
       return false;
     }
@@ -635,15 +639,17 @@ bool DeleteDMToken() {
                   << " for deletion";
       // If the key couldn't be opened for the mandatory location, return
       // failure immediately. Otherwise, continue iterating.
-      if (!is_browser_location)
+      if (!is_browser_location) {
         return false;
+      }
       continue;
     }
 
     if (!DeleteRegistryValue(key.Handle(), std::wstring(), wow_access,
                              value_name)) {
-      if (!is_browser_location)
+      if (!is_browser_location) {
         return false;  // Logging already performed in `DeleteRegistryValue()`.
+      }
       continue;
     }  // Else ignore the failure to write to the best-effort location.
 

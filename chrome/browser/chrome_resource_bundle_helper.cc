@@ -26,11 +26,11 @@
 #endif
 
 #if BUILDFLAG(IS_CHROMEOS)
+#include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
-#include "chrome/common/pref_names.h"
 #endif
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 #include "extensions/common/extension_l10n_util.h"
 #endif
 
@@ -44,9 +44,9 @@ extern void InitializeLocalState(
   base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
   if (command_line->HasSwitch(ash::switches::kLoginManager)) {
     PrefService* local_state = chrome_feature_list_creator->local_state();
-    DCHECK(local_state);
+    CHECK(local_state, base::NotFatalUntil::M162);
 
-    std::string owner_locale = local_state->GetString(prefs::kOwnerLocale);
+    std::string owner_locale = local_state->GetString(ash::prefs::kOwnerLocale);
     // Ensure that we start with owner's locale.
     if (!owner_locale.empty() &&
         local_state->GetString(language::prefs::kApplicationLocale) !=
@@ -66,7 +66,7 @@ std::string InitResourceBundleAndDetermineLocale(PrefService* local_state,
 #if BUILDFLAG(IS_ANDROID)
   // In order for DetectAndSetLoadNonWebViewLocalePaks() to work ResourceBundle
   // must not have been created yet.
-  DCHECK(!ui::ResourceBundle::HasSharedInstance());
+  CHECK(!ui::ResourceBundle::HasSharedInstance(), base::NotFatalUntil::M162);
   ui::DetectAndSetLoadNonWebViewLocalePaks();
 #endif
 
@@ -108,7 +108,7 @@ std::string InitResourceBundleAndDetermineLocale(PrefService* local_state,
 #endif  // BUILDFLAG(IS_ANDROID)
   }
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
   extension_l10n_util::SetProcessLocale(actual_locale);
   extension_l10n_util::SetPreferredLocale(preferred_locale);
 #endif

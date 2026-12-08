@@ -5,8 +5,10 @@
 package org.chromium.chrome.browser.tabmodel;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.junit.Before;
@@ -17,7 +19,6 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.annotation.Config;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.chrome.browser.profiles.Profile;
@@ -27,28 +28,32 @@ import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tabmodel.IncognitoTabModelImpl.IncognitoTabModelDelegate;
 import org.chromium.chrome.test.util.browser.tabmodel.MockTabModel;
 
+import java.util.function.Supplier;
+
 /** Unit tests for {@link IncognitoTabModelImpl}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 public class IncognitoTabModelImplUnitTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
     @Mock private IncognitoTabModelDelegate mIncognitoTabModelDelegate;
     @Mock private Profile mProfile;
     @Mock private IncognitoTabModelObserver mIncognitoTabModelObserver;
+    @Mock private TabGroupObserver mMockTabGroupObserver;
     @Mock private TabCreator mTabCreator;
 
     private IncognitoTabModelImpl mIncognitoTabModel;
     private MockTabModel mMockTabModel;
+    private Supplier<TabModelInternal> mTabModelSupplier;
 
     @Before
     public void setUp() {
         mMockTabModel = spy(new MockTabModel(mProfile, null));
+        mTabModelSupplier = () -> mMockTabModel;
         mIncognitoTabModelDelegate =
                 new IncognitoTabModelDelegate() {
                     @Override
                     public TabModelInternal createTabModel() {
-                        return mMockTabModel;
+                        return mTabModelSupplier.get();
                     }
 
                     @Override
@@ -74,5 +79,63 @@ public class IncognitoTabModelImplUnitTest {
                 .addTab(tab, 0, TabLaunchType.FROM_CHROME_UI, TabCreationState.LIVE_IN_FOREGROUND);
         inOrder.verify(mIncognitoTabModelObserver).wasFirstTabCreated();
         assertEquals(1, mMockTabModel.getCount());
+    }
+
+    @Test
+    public void testTabGroupObserverAttachedToDelegate() {
+        mIncognitoTabModel.addTabGroupObserver(mMockTabGroupObserver);
+
+        MockTab tab = new MockTab(1, mProfile);
+        mIncognitoTabModel.addTab(
+                tab, 0, TabLaunchType.FROM_CHROME_UI, TabCreationState.LIVE_IN_FOREGROUND);
+
+        verify(mMockTabModel).addTabGroupObserver(mMockTabGroupObserver);
+    }
+
+    @Test
+    public void testTabGroupObserverReattachedOnModelRecreation() {
+        mIncognitoTabModel.addTabGroupObserver(mMockTabGroupObserver);
+
+        // 1. Create model
+        MockTab tab1 = new MockTab(1, mProfile);
+        mIncognitoTabModel.addTab(
+                tab1, 0, TabLaunchType.FROM_CHROME_UI, TabCreationState.LIVE_IN_FOREGROUND);
+        verify(mMockTabModel).addTabGroupObserver(mMockTabGroupObserver);
+
+        // 2. Destroy model (by removing last tab)
+        mIncognitoTabModel.removeTab(tab1);
+        // destroyIncognitoIfNecessary() is called, but implementation detail.
+
+        // 3. Create new model
+        MockTabModel newMockTabModel = spy(new MockTabModel(mProfile, null));
+        mTabModelSupplier = () -> newMockTabModel;
+
+        MockTab tab2 = new MockTab(2, mProfile);
+        mIncognitoTabModel.addTab(
+                tab2, 0, TabLaunchType.FROM_CHROME_UI, TabCreationState.LIVE_IN_FOREGROUND);
+
+        verify(newMockTabModel).addTabGroupObserver(mMockTabGroupObserver);
+    }
+
+    @Test
+    public void testActiveStateForwardedOnModelCreationAndRecreation() {
+        mIncognitoTabModel.setActive(true);
+        assertTrue(mIncognitoTabModel.isActiveModel());
+        assertTrue(mMockTabModel.isActiveModel());
+
+        MockTab tab1 = new MockTab(1, mProfile);
+        mIncognitoTabModel.addTab(
+                tab1, 0, TabLaunchType.FROM_CHROME_UI, TabCreationState.LIVE_IN_FOREGROUND);
+        mIncognitoTabModel.removeTab(tab1);
+
+        MockTabModel newMockTabModel = spy(new MockTabModel(mProfile, null));
+        mTabModelSupplier = () -> newMockTabModel;
+
+        MockTab tab2 = new MockTab(2, mProfile);
+        mIncognitoTabModel.addTab(
+                tab2, 0, TabLaunchType.FROM_CHROME_UI, TabCreationState.LIVE_IN_FOREGROUND);
+
+        verify(newMockTabModel).setActive(true);
+        assertTrue(newMockTabModel.isActiveModel());
     }
 }

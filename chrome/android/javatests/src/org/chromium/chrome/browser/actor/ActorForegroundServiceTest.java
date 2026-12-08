@@ -4,9 +4,6 @@
 
 package org.chromium.chrome.browser.actor;
 
-import static android.app.Service.STOP_FOREGROUND_DETACH;
-import static android.app.Service.STOP_FOREGROUND_REMOVE;
-
 import static org.junit.Assert.assertEquals;
 
 import android.app.Notification;
@@ -24,7 +21,9 @@ import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.Feature;
+import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.chrome.R;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.notifications.NotificationWrapperBuilderFactory;
 import org.chromium.chrome.browser.notifications.channels.ChromeChannelDefinitions;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
@@ -38,6 +37,7 @@ import java.util.List;
 /** Test for ActorForegroundService. */
 @RunWith(ChromeJUnit4ClassRunner.class)
 @Batch(Batch.UNIT_TESTS)
+@DisableFeatures(ChromeFeatureList.GLIC_BACKGROUND_TRIGGERING)
 public class ActorForegroundServiceTest {
     private static final int NOTIFICATION_ID_1 = 1;
     private static final int NOTIFICATION_ID_2 = 2;
@@ -115,24 +115,18 @@ public class ActorForegroundServiceTest {
         // Test the case where there is another pinned notification and the service needs to start.
         mForegroundService.startOrUpdateForegroundService(
                 NOTIFICATION_ID_2, mNotification, NOTIFICATION_ID_1, false);
-        expectedMethodCalls =
-                Arrays.asList(
-                        MockActorForegroundService.MethodID.STOP_FOREGROUND,
-                        MockActorForegroundService.MethodID.START_FOREGROUND);
+        expectedMethodCalls = Arrays.asList(MockActorForegroundService.MethodID.START_FOREGROUND);
         assertEquals(expectedMethodCalls, mForegroundService.mMethodCalls);
-        assertEquals(STOP_FOREGROUND_DETACH, mForegroundService.mStopForegroundFlags);
+        assertEquals(-1, mForegroundService.mStopForegroundFlags);
 
         mForegroundService.clearStoredState();
 
         // Test the case where there is another pinned notification but we are killing it.
         mForegroundService.startOrUpdateForegroundService(
                 NOTIFICATION_ID_2, mNotification, NOTIFICATION_ID_1, true);
-        expectedMethodCalls =
-                Arrays.asList(
-                        MockActorForegroundService.MethodID.STOP_FOREGROUND,
-                        MockActorForegroundService.MethodID.START_FOREGROUND);
+        expectedMethodCalls = Arrays.asList(MockActorForegroundService.MethodID.START_FOREGROUND);
         assertEquals(expectedMethodCalls, mForegroundService.mMethodCalls);
-        assertEquals(STOP_FOREGROUND_REMOVE, mForegroundService.mStopForegroundFlags);
+        assertEquals(-1, mForegroundService.mStopForegroundFlags);
 
         mForegroundService.clearStoredState();
 

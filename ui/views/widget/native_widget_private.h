@@ -210,6 +210,9 @@ class VIEWS_EXPORT NativeWidgetPrivate : public NativeWidget {
   virtual void Activate() = 0;
   virtual void Deactivate() = 0;
   virtual bool IsActive() const = 0;
+  // Returns whether a request to focus a View in this (inactive) widget should
+  // activate the widget. If false, the View is focused without activating.
+  virtual bool ShouldActivateOnFocusRequest() const;
   virtual void PaintAsActiveChanged();
   virtual void SetZOrderLevel(ui::ZOrderLevel order) = 0;
   virtual ui::ZOrderLevel GetZOrderLevel() const = 0;
@@ -243,11 +246,11 @@ class VIEWS_EXPORT NativeWidgetPrivate : public NativeWidget {
   virtual void SetAspectRatio(const gfx::SizeF& aspect_ratio,
                               const gfx::Size& excluded_margin) = 0;
   virtual void FlashFrame(bool flash) = 0;
-  virtual void RunShellDrag(std::unique_ptr<ui::OSExchangeData> data,
-                            const gfx::Point& location,
-                            int operation,
-                            ui::mojom::DragEventSource source) = 0;
-  virtual void CancelShellDrag(View* view) = 0;
+  virtual void RunDragDropLoop(std::unique_ptr<ui::OSExchangeData> data,
+                               const gfx::Point& location,
+                               int operation,
+                               ui::mojom::DragEventSource source) = 0;
+  virtual void CancelDragDropLoop(View* view) = 0;
   virtual void SchedulePaintInRect(const gfx::Rect& rect) = 0;
   virtual void ScheduleLayout() = 0;
   virtual void SetCursor(const ui::Cursor& cursor) = 0;
@@ -258,6 +261,8 @@ class VIEWS_EXPORT NativeWidgetPrivate : public NativeWidget {
   virtual void ClearNativeFocus() = 0;
   virtual gfx::Rect GetWorkAreaBoundsInScreen() const = 0;
   virtual bool IsMoveLoopSupported() const;
+  virtual void PrepareForMoveLoop(Widget::MoveLoopSource source) {}
+  virtual void SetBypassWindowManager(bool bypass) {}
   virtual Widget::MoveLoopResult RunMoveLoop(
       const gfx::Vector2d& drag_offset,
       Widget::MoveLoopSource source,
@@ -274,6 +279,10 @@ class VIEWS_EXPORT NativeWidgetPrivate : public NativeWidget {
   // Called before and after re-parenting of this or an ancestor widget.
   virtual void OnNativeViewHierarchyWillChange() = 0;
   virtual void OnNativeViewHierarchyChanged() = 0;
+#if BUILDFLAG(IS_WIN)
+  // Exclude this window from screen capture.
+  virtual void SetExcludeFromScreenCapture(bool exclude) = 0;
+#endif
   // Returns false if the setter did not use `allow` to change screenshot
   // availability.
   virtual bool SetAllowScreenshots(bool allow) = 0;

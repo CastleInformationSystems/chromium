@@ -44,9 +44,6 @@ import javax.net.ssl.HttpsURLConnection;
 public abstract class CronetEngine {
     private static final String TAG = CronetEngine.class.getSimpleName();
 
-    static final String USE_SCORE_BASED_PROVIDER_SELECTION_HTTP_FLAG_NAME =
-            "Cronet_UseScoreBasedProviderSelection";
-
     /** The value of the active request count is unknown */
     public static final int ACTIVE_REQUEST_COUNT_UNKNOWN = -1;
 
@@ -111,17 +108,25 @@ public abstract class CronetEngine {
         /**
          * A class which provides a method for loading the cronet native library. Apps needing to
          * implement custom library loading logic can inherit from this class and pass an instance
-         * to
-         * {@link CronetEngine.Builder#setLibraryLoader}. For example, this might be required to
+         * to {@link CronetEngine.Builder#setLibraryLoader}. For example, this might be required to
          * work around {@code UnsatisfiedLinkError}s caused by flaky installation on certain older
          * devices.
+         *
+         * @deprecated System.loadLibrary was unreliable on minSDK <= 23, and this method was used
+         *     to provide alternative, more reliable loaders. Now that Cronet's minSDK = 24 this
+         *     method is obsolete and is a no-op.
          */
+        @Deprecated
         public abstract static class LibraryLoader {
             /**
              * Loads the native library.
              *
              * @param libName name of the library to load
+             * @deprecated System.loadLibrary was unreliable on minSDK <= 23, and this method was
+             *     used to provide alternative, more reliable loaders. Now that Cronet's minSDK = 24
+             *     this method is obsolete and is a no-op.
              */
+            @Deprecated
             public abstract void loadLibrary(String libName);
         }
 
@@ -139,7 +144,11 @@ public abstract class CronetEngine {
         private final List<ExperimentalOptionsTranslator.JsonPatch> mExperimentalOptionsPatches =
                 new ArrayList<>();
 
-        /** Reference to the actual builder implementation. {@hide exclude from JavaDoc}. */
+        /**
+         * Reference to the actual builder implementation.
+         *
+         * @hide
+         */
         protected final ICronetEngineBuilder mBuilderDelegate;
 
         /**
@@ -160,7 +169,7 @@ public abstract class CronetEngine {
          * implementation.
          *
          * @param builderDelegate delegate that provides the actual implementation.
-         *     <p>{@hide}
+         * @hide
          */
         public Builder(ICronetEngineBuilder builderDelegate) {
             mBuilderDelegate = builderDelegate;
@@ -210,9 +219,12 @@ public abstract class CronetEngine {
          *
          * @param loader {@code LibraryLoader} to be used to load the native library.
          * @return the builder to facilitate chaining.
+         * @deprecated System.loadLibrary was unreliable on minSDK <= 23, and this method was used
+         *     to provide alternative, more reliable loaders. Now that Cronet's minSDK = 24 this
+         *     method is obsolete and is a no-op.
          */
+        @Deprecated
         public Builder setLibraryLoader(LibraryLoader loader) {
-            mBuilderDelegate.setLibraryLoader(loader);
             return this;
         }
 
@@ -242,8 +254,8 @@ public abstract class CronetEngine {
         }
 
         /**
-         * @deprecated SDCH is deprecated in Cronet M63. This method is a no-op. {@hide exclude from
-         * JavaDoc}.
+         * @deprecated SDCH is deprecated in Cronet M63. This method is a no-op.
+         * @hide
          */
         @Deprecated
         public Builder enableSdch(boolean value) {
@@ -537,13 +549,15 @@ public abstract class CronetEngine {
          *     BiridirectionalStream} and connections established by the {@link CronetEngine}
          *     created by this builder.
          * @return the builder to facilitate chaining.
+         * @throws UnsupportedOperationException if the Cronet implementation being used is too old
+         *     to support ProxyOptions.
          */
-        @ProxyOptions.Experimental
         public Builder setProxyOptions(@NonNull ProxyOptions proxyOptions) {
-            mBuilderDelegate.setProxyOptions(Objects.requireNonNull(proxyOptions));
+            mBuilderDelegate.setProxyOptionsV2(Objects.requireNonNull(proxyOptions));
             return this;
         }
 
+        /** @hide */
         protected ExperimentalCronetEngine buildExperimental() {
             int implLevel = getImplApiLevel(mBuilderDelegate);
             if (implLevel != -1 && implLevel < getMaximumApiLevel()) {
@@ -628,44 +642,6 @@ public abstract class CronetEngine {
             }
         }
 
-        private static CronetProvider.@Nullable ProviderInfo getPreferredCronetProviderUsingVersion(
-                List<CronetProvider.ProviderInfo> providers) {
-            // Remove the disabled providers before sorting, as we shouldn't call getVersion() on a
-            // disabled provider.
-            for (Iterator<CronetProvider.ProviderInfo> i = providers.iterator(); i.hasNext(); ) {
-                CronetProvider.ProviderInfo providerInfo = i.next();
-                if (!providerInfo.provider.isEnabled()) {
-                    i.remove();
-                }
-            }
-
-            if (providers.isEmpty()) {
-                return null;
-            }
-
-            // Sort providers based on version and type.
-            return Collections.min(
-                    providers,
-                    new Comparator<CronetProvider.ProviderInfo>() {
-                        @Override
-                        public int compare(
-                                CronetProvider.ProviderInfo p1, CronetProvider.ProviderInfo p2) {
-                            // The fallback provider should always be at the end of the list.
-                            if (CronetProvider.PROVIDER_NAME_FALLBACK.equals(
-                                    p1.provider.getName())) {
-                                return 1;
-                            }
-                            if (CronetProvider.PROVIDER_NAME_FALLBACK.equals(
-                                    p2.provider.getName())) {
-                                return -1;
-                            }
-                            // A provider with higher version should go first.
-                            return -CronetProvider.compareVersions(
-                                    p1.provider.getVersion(), p2.provider.getVersion());
-                        }
-                    });
-        }
-
         private static CronetProvider.@Nullable ProviderInfo getPreferredCronetProviderUsingScore(
                 List<CronetProvider.ProviderInfo> providers) {
             // We don't need to check isEnabled() to get the score, therefore we can sort first
@@ -679,7 +655,7 @@ public abstract class CronetEngine {
                         public int compare(
                                 CronetProvider.ProviderInfo p1, CronetProvider.ProviderInfo p2) {
                             // A provider with higher score should go first.
-                            return -Integer.compare(p1.providerScore, p2.providerScore);
+                            return Integer.compare(p2.providerScore, p1.providerScore);
                         }
                     });
             for (Iterator<CronetProvider.ProviderInfo> i = providers.iterator(); i.hasNext(); ) {
@@ -695,9 +671,7 @@ public abstract class CronetEngine {
          * Returns a single provider which the sorting mechanism thinks is the best. The returned
          * provider is always guaranteed to be usable.
          *
-         * <p>Sorts providers based on the {@code USE_SCORE_BASED_PROVIDER_SELECTION_HTTP_FLAG_NAME}
-         * flag. If the flag is enabled, providers are sorted by version; otherwise, they are sorted
-         * by {@link providerInfo.score}.
+         * <p>Sorts providers based on {@link providerInfo.score}.
          *
          * @param context Android Context to use.
          * @param providers the list of enabled and disabled providers to filter out and sort.
@@ -714,15 +688,8 @@ public abstract class CronetEngine {
                         "Unable to find any Cronet provider."
                                 + " Have you included all necessary jars?");
             }
-            var shouldUseSmartProviderLogic =
-                    HttpFlagsForApi.getHttpFlags(context)
-                            .flags()
-                            .get(USE_SCORE_BASED_PROVIDER_SELECTION_HTTP_FLAG_NAME);
             CronetProvider.ProviderInfo cronetProvider =
-                    (shouldUseSmartProviderLogic == null
-                                    || !shouldUseSmartProviderLogic.getBoolValue())
-                            ? getPreferredCronetProviderUsingVersion(providers)
-                            : getPreferredCronetProviderUsingScore(providers);
+                    getPreferredCronetProviderUsingScore(providers);
             if (cronetProvider == null) {
                 throw new RuntimeException(
                         "All available Cronet providers are disabled."
@@ -899,11 +866,10 @@ public abstract class CronetEngine {
      *
      * @param url URL for the generated streams.
      * @param callback the {@link BidirectionalStream.Callback} object that gets invoked upon
-     * different events occurring.
+     *     different events occurring.
      * @param executor the {@link Executor} on which {@code callback} methods will be invoked.
      * @return the created builder.
-     *
-     * {@hide}
+     * @hide
      */
     public BidirectionalStream.Builder newBidirectionalStreamBuilder(
             String url, BidirectionalStream.Callback callback, Executor executor) {

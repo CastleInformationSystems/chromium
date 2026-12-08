@@ -12,6 +12,7 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/lazy_instance.h"
+#include "base/logging.h"
 #include "base/memory/singleton.h"
 #include "base/no_destructor.h"
 #include "base/observer_list.h"
@@ -20,6 +21,7 @@
 #include "base/trace_event/trace_event.h"
 #include "base/trace_event/typed_macros.h"
 #include "build/build_config.h"
+#include "content/browser/gpu/gpu_data_manager_impl.h"
 #include "content/browser/xr/service/xr_frame_sink_client_impl.h"
 #include "content/browser/xr/webxr_internals/mojom/webxr_internals.mojom.h"
 #include "content/browser/xr/webxr_internals/webxr_internals_handler_impl.h"
@@ -28,7 +30,6 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/device_service.h"
 #include "content/public/browser/global_routing_id.h"
-#include "content/public/browser/gpu_data_manager.h"
 #include "content/public/browser/gpu_utils.h"
 #include "content/public/browser/xr_runtime_manager.h"
 #include "content/public/common/child_process_id_util.h"
@@ -174,7 +175,21 @@ XRRuntimeManagerImpl::GetOrCreateRuntimeManagerInternal(
 
   // Then add any other "built-in" providers
 #if !BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(ENABLE_OPENXR)
+  // The isolated XR device service only hosts OpenXR, and launching it starts
+  // a utility process that loads the graphics stack and the runtime's driver
+  // libraries. Do not launch it unless OpenXR is actually enabled, by the same
+  // rule the service applies before creating the runtime.
+  const base::CommandLine* command_line =
+      base::CommandLine::ForCurrentProcess();
+  if (command_line->HasSwitch(switches::kWebXrForceRuntime)
+          ? IsForcedRuntime(command_line, switches::kWebXrRuntimeOpenXr)
+          : base::FeatureList::IsEnabled(device::features::kOpenXR)) {
+    providers.push_back(std::make_unique<IsolatedVRDeviceProvider>());
+  }
+#else
   providers.push_back(std::make_unique<IsolatedVRDeviceProvider>());
+#endif  // BUILDFLAG(ENABLE_OPENXR)
 #endif  // !BUILDFLAG(IS_ANDROID)
 
   const bool is_orientation_provider_forced =
@@ -323,10 +338,9 @@ BrowserXRRuntimeImpl* XRRuntimeManagerImpl::GetImmersiveArRuntime() {
 #if BUILDFLAG(ENABLE_OPENXR)
   // If OpenXR is available and the runtime supports an AR blend mode, prefer
   // it over ARCore to unify VR/AR rendering paths.
-  if (device::features::IsOpenXrArEnabled()) {
-    auto* openxr = GetRuntime(device::mojom::XRDeviceId::OPENXR_DEVICE_ID);
-    if (openxr && openxr->SupportsArBlendMode())
-      return openxr;
+  auto* openxr = GetRuntime(device::mojom::XRDeviceId::OPENXR_DEVICE_ID);
+  if (openxr && openxr->SupportsArBlendMode()) {
+    return openxr;
   }
 #endif
 
@@ -376,7 +390,7 @@ bool XRRuntimeManagerImpl::HasPendingImmersiveRequest() {
 }
 
 bool XRRuntimeManagerImpl::IsOtherClientPresenting(VRServiceImpl* service) {
-  DCHECK(service);
+  CHECK(service, base::NotFatalUntil::M159);
 
   auto* runtime = GetCurrentlyPresentingImmersiveRuntime();
   if (!runtime)
@@ -402,7 +416,6 @@ void XRRuntimeManagerImpl::SupportsSession(
     return;
   }
 
-  // TODO(http://crbug.com/842025): Pass supports session on to the runtimes.
   std::move(callback).Run(true);
 }
 
@@ -423,14 +436,12 @@ void XRRuntimeManagerImpl::MakeXrCompatible() {
     std::optional<CHROME_LUID> luid = runtime->GetLuid();
     // IsInitializedOnCompatibleAdapter should have returned true if the
     // runtime doesn't specify a LUID.
-    DCHECK(luid && (luid->HighPart != 0 || luid->LowPart != 0));
+    CHECK(luid && (luid->HighPart != 0 || luid->LowPart != 0),
+          base::NotFatalUntil::M159);
 
-    // Add the XR compatible adapter LUID to the browser command line.
-    // GpuProcessHost::LaunchGpuProcess passes this to the GPU process.
-    std::string luid_string = base::NumberToString(luid->HighPart) + "," +
-                              base::NumberToString(luid->LowPart);
-    base::CommandLine::ForCurrentProcess()->AppendSwitchASCII(
-        switches::kUseAdapterLuid, luid_string);
+    // Set the XR compatible adapter LUID in GpuDataManager.
+    // GpuDataManagerImpl::AppendGpuCommandLine passes this to the GPU process.
+    content::GpuDataManagerImpl::GetInstance()->SetUseAdapterLuid(*luid);
 
     // Store the current GPU so we can revert back once XR is no longer needed.
     // If default_gpu_ is nonzero, we have already previously stored the
@@ -515,12 +526,17 @@ XRRuntimeManagerImpl::~XRRuntimeManagerImpl() {
   CHECK_EQ(g_xr_runtime_manager, this);
   g_xr_runtime_manager = nullptr;
 
-  // If a GPU adapter LUID was added to the command line to pass to the GPU
-  // process, remove the switch so subsequent GPU processes initialize on the
-  // default GPU.
+  // If a GPU adapter LUID was specified for the GPU process, clear it so
+  // subsequent GPU processes initialize on the default GPU.
   if (xr_compatible_restarted_gpu_) {
-    base::CommandLine::ForCurrentProcess()->RemoveSwitch(
-        switches::kUseAdapterLuid);
+#if BUILDFLAG(IS_WIN)
+    content::GpuDataManagerImpl::GetInstance()->ClearUseAdapterLuid();
+#endif
+
+    // Ensure this object is no longer registered as a GpuDataManager observer,
+    // which may happen if MakeXrCompatible is called and the page is navigated
+    // before the GPU process restarts.
+    content::GpuDataManager::GetInstance()->RemoveObserver(this);
 
 #if BUILDFLAG(IS_WIN)
     // If we changed the GPU, revert it back to the default GPU. This is
@@ -570,8 +586,6 @@ void XRRuntimeManagerImpl::InitializeProviders(WebContents* web_contents) {
 
   for (const auto& provider : providers_) {
     if (!provider) {
-      // TODO(crbug.com/40673158): Remove this logging after investigation.
-      LOG(ERROR) << __func__ << " got null XR provider";
       continue;
     }
 
@@ -604,9 +618,9 @@ void XRRuntimeManagerImpl::AddRuntime(
     device::mojom::XRDeviceDataPtr device_data,
     mojo::PendingRemote<device::mojom::XRRuntime> runtime) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-  DCHECK(runtimes_.find(id) == runtimes_.end());
+  CHECK(runtimes_.find(id) == runtimes_.end(), base::NotFatalUntil::M159);
 
-  TRACE_EVENT_INSTANT1("xr", "AddRuntime", TRACE_EVENT_SCOPE_THREAD, "id", id);
+  TRACE_EVENT_INSTANT("xr", "AddRuntime", "id", id);
 
   webxr::mojom::RuntimeInfoPtr runtime_added_record =
       webxr::mojom::RuntimeInfo::New();
@@ -624,7 +638,6 @@ void XRRuntimeManagerImpl::AddRuntime(
   }
 
   for (VRServiceImpl* service : services_) {
-    // TODO(sumankancherla): Consider combining with XRRuntimeManager::Observer.
     service->RuntimesChanged();
     runtimes_[id]->OnServiceAdded(service);
   }
@@ -632,8 +645,7 @@ void XRRuntimeManagerImpl::AddRuntime(
 
 void XRRuntimeManagerImpl::RemoveRuntime(device::mojom::XRDeviceId id) {
   DVLOG(1) << __func__ << " id: " << id;
-  TRACE_EVENT_INSTANT1("xr", "RemoveRuntime", TRACE_EVENT_SCOPE_THREAD, "id",
-                       id);
+  TRACE_EVENT_INSTANT("xr", "RemoveRuntime", "id", id);
 
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   auto it = runtimes_.find(id);

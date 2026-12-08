@@ -8,7 +8,6 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.app.Activity;
 import android.content.Context;
-import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.Matrix;
@@ -21,10 +20,10 @@ import android.view.Display;
 import android.widget.ImageView;
 import android.widget.ImageView.ScaleType;
 
+import androidx.annotation.ColorInt;
 import androidx.annotation.DrawableRes;
-import androidx.annotation.VisibleForTesting;
+import androidx.annotation.StringRes;
 
-import org.chromium.base.ContextUtils;
 import org.chromium.base.DeviceInfo;
 import org.chromium.build.annotations.Contract;
 import org.chromium.build.annotations.NullMarked;
@@ -32,9 +31,10 @@ import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
 import org.chromium.chrome.browser.media.MediaCaptureDevicesDispatcherAndroid;
+import org.chromium.chrome.browser.tab_ui.TabCardThemeUtil;
 import org.chromium.chrome.browser.tasks.tab_management.TabUiThemeProvider;
-import org.chromium.components.browser_ui.util.AutomotiveUtils;
-import org.chromium.components.browser_ui.util.DimensionCompat;
+import org.chromium.components.browser_ui.styles.SemanticColorUtils;
+import org.chromium.components.tabs.TabAlert;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.display.DisplayAndroidManager;
@@ -43,23 +43,17 @@ import org.chromium.ui.display.DisplayUtil;
 /** Collection of utility methods that operates on Tab. */
 @NullMarked
 public class TabUtils {
-    @VisibleForTesting public static final float PORTRAIT_THUMBNAIL_ASPECT_RATIO = 0.85f;
-
     // Do not instantiate this class.
     private TabUtils() {}
 
-    /**
-     * @return Whether the given tab is initialized and not destroyed.
-     */
+    /** Returns whether the given tab is initialized and not destroyed. */
     @Contract("null -> false")
     public static boolean isValid(@Nullable Tab tab) {
         return tab != null && tab.isInitialized() && !tab.isDestroyed();
     }
 
-    /**
-     * @return {@link Activity} associated with the given tab.
-     */
-    public static @Nullable Activity getActivity(Tab tab) {
+    /** Returns the {@link Activity} associated with the given tab. */
+    public static @Nullable Activity getActivity(@Nullable Tab tab) {
         WebContents webContents = tab != null ? tab.getWebContents() : null;
         if (webContents == null || webContents.isDestroyed()) return null;
         WindowAndroid window = webContents.getTopLevelNativeWindow();
@@ -101,7 +95,7 @@ public class TabUtils {
         return screenBounds;
     }
 
-    public static Tab fromWebContents(@Nullable WebContents webContents) {
+    public static @Nullable Tab fromWebContents(@Nullable WebContents webContents) {
         return TabImplJni.get().fromWebContents(webContents);
     }
 
@@ -110,7 +104,6 @@ public class TabUtils {
      *
      * @param tab The tab to be switched the user agent.
      * @param switchToDesktop Whether switching the user agent to desktop.
-     * @param caller The caller of this method.
      */
     public static void switchUserAgent(Tab tab, boolean switchToDesktop) {
         final boolean reloadOnChange = !tab.isNativePage();
@@ -132,57 +125,6 @@ public class TabUtils {
     }
 
     /**
-     * Return aspect ratio for grid tab card based on form factor and orientation.
-     * @param context - Context of the application.
-     * @param browserControlsStateProvider - For getting browser controls height.
-     * @return Aspect ratio for the grid tab card.
-     */
-    public static float getTabThumbnailAspectRatio(
-            Context context, BrowserControlsStateProvider browserControlsStateProvider) {
-        if (context.getResources().getConfiguration().orientation
-                == Configuration.ORIENTATION_LANDSCAPE) {
-            assert browserControlsStateProvider != null;
-            int browserControlsHeightDp =
-                    (browserControlsStateProvider == null)
-                            ? 0
-                            : Math.round(
-                                    (float) browserControlsStateProvider.getTopControlsHeight()
-                                            / context.getResources().getDisplayMetrics().density);
-            int horizontalAutomotiveToolbarHeightDp =
-                    AutomotiveUtils.getHorizontalAutomotiveToolbarHeightDp(context);
-            int verticalAutomotiveToolbarWidthDp =
-                    AutomotiveUtils.getVerticalAutomotiveToolbarWidthDp(context);
-            DimensionCompat dimensionCompat = getDimensionCompat(context);
-            float windowWidthDp = getWindowWidthDp(dimensionCompat, context);
-            float windowHeightDp = getWindowHeightExcludingSystemBarsDp(dimensionCompat, context);
-            // This should match the aspect ratio of a Tab's content area.
-            return (windowWidthDp - verticalAutomotiveToolbarWidthDp)
-                    / (windowHeightDp
-                            - browserControlsHeightDp
-                            - horizontalAutomotiveToolbarHeightDp);
-        }
-        // This is an experimentally determined value.
-        return PORTRAIT_THUMBNAIL_ASPECT_RATIO;
-    }
-
-    private static float getWindowWidthDp(DimensionCompat compat, Context context) {
-        return compat.getWindowWidth() / context.getResources().getDisplayMetrics().density;
-    }
-
-    private static float getWindowHeightExcludingSystemBarsDp(
-            DimensionCompat compat, Context context) {
-        return (compat.getWindowHeight() - compat.getNavbarHeight() - compat.getStatusBarHeight())
-                / context.getResources().getDisplayMetrics().density;
-    }
-
-    private static DimensionCompat getDimensionCompat(Context context) {
-        // (TODO: crbug.com/351854698) Pass activity context instead.
-        Activity activity = ContextUtils.activityFromContext(context);
-        assert activity != null : "Activity from context should not be null for this class.";
-        return DimensionCompat.create(activity, null);
-    }
-
-    /**
      * Derive grid card height based on width, expected thumbnail aspect ratio and margins.
      *
      * @param cardWidthPx width of the card
@@ -194,7 +136,8 @@ public class TabUtils {
             int cardWidthPx,
             Context context,
             BrowserControlsStateProvider browserControlsStateProvider) {
-        float aspectRatio = getTabThumbnailAspectRatio(context, browserControlsStateProvider);
+        float aspectRatio =
+                TabCardThemeUtil.getTabThumbnailAspectRatio(context, browserControlsStateProvider);
         int thumbnailHeight = (int) ((cardWidthPx - getThumbnailWidthDiff(context)) / aspectRatio);
         return thumbnailHeight + getThumbnailHeightDiff(context);
     }
@@ -211,7 +154,8 @@ public class TabUtils {
             int cardHeightPx,
             Context context,
             BrowserControlsStateProvider browserControlsStateProvider) {
-        float aspectRatio = getTabThumbnailAspectRatio(context, browserControlsStateProvider);
+        float aspectRatio =
+                TabCardThemeUtil.getTabThumbnailAspectRatio(context, browserControlsStateProvider);
         int thumbnailWidth = (int) ((cardHeightPx - getThumbnailHeightDiff(context)) * aspectRatio);
         return thumbnailWidth + getThumbnailWidthDiff(context);
     }
@@ -300,20 +244,152 @@ public class TabUtils {
     }
 
     /**
-     * Returns the {@link DrawableRes} ID for a given media state.
+     * Returns the {@link MediaState} corresponding to the given {@link TabAlert}.
      *
-     * @param mediaState The {@link MediaState} for which to get the indicator.
+     * @param alertState The {@link TabAlert} for which to get the corresponding media state.
+     * @deprecated Android is migrating from {@link MediaState} to {@link TabAlert}. Use {@link
+     *     TabAlert} directly instead.
      */
-    public static @DrawableRes int getMediaIndicatorDrawable(@MediaState int mediaState) {
-        return switch (mediaState) {
-            case MediaState.AUDIBLE -> R.drawable.volume_up_24dp;
-            case MediaState.MUTED -> R.drawable.volume_off_24dp;
-            case MediaState.RECORDING -> R.drawable.radio_button_checked_24dp;
-            case MediaState.SHARING -> R.drawable.capture_24dp;
-            case MediaState.PICTURE_IN_PICTURE -> R.drawable.ic_picture_in_picture_alt_24dp;
+    @Deprecated
+    public static @MediaState int getMediaStateForAlert(@TabAlert int alertState) {
+        return switch (alertState) {
+            case TabAlert.AUDIO_PLAYING -> MediaState.AUDIBLE;
+            case TabAlert.AUDIO_MUTING -> MediaState.MUTED;
+            case TabAlert.AUDIO_RECORDING, TabAlert.MEDIA_RECORDING, TabAlert.VIDEO_RECORDING ->
+                    MediaState.RECORDING;
+            case TabAlert.TAB_CAPTURING, TabAlert.DESKTOP_CAPTURING -> MediaState.SHARING;
+            case TabAlert.PIP_PLAYING -> MediaState.PICTURE_IN_PICTURE;
+            default -> MediaState.NONE;
+        };
+    }
+
+    // LINT.IfChange(TabAlert)
+    /**
+     * Returns the {@link DrawableRes} ID for a given tab alert.
+     *
+     * @param alertState The {@link TabAlert} for which to get the indicator drawable.
+     */
+    public static @DrawableRes int getTabAlertDrawable(@TabAlert int alertState) {
+        return switch (alertState) {
+            case TabAlert.ACTOR_ACCESSING, TabAlert.ACTOR_WAITING_ON_USER ->
+                    R.drawable.ic_arrow_selector_spark_24dp;
+            case TabAlert.AUDIO_MUTING -> R.drawable.volume_off_24dp;
+            case TabAlert.AUDIO_PLAYING -> R.drawable.volume_up_24dp;
+            case TabAlert.AUDIO_RECORDING, TabAlert.MEDIA_RECORDING, TabAlert.VIDEO_RECORDING ->
+                    R.drawable.radio_button_checked_24dp;
+            case TabAlert.BLUETOOTH_CONNECTED -> R.drawable.ic_bluetooth_connected;
+            case TabAlert.BLUETOOTH_SCAN_ACTIVE -> R.drawable.gm_filled_bluetooth_searching_24;
+            case TabAlert.DESKTOP_CAPTURING, TabAlert.TAB_CAPTURING -> R.drawable.capture_24dp;
+            case TabAlert.AI_MODE_SHARING, TabAlert.GLIC_ACCESSING, TabAlert.GLIC_SHARING ->
+                    R.drawable.ic_screensaver_auto_24dp;
+            // WebHID is unsupported on Android (services/device/hid lacks an Android driver).
+            case TabAlert.HID_CONNECTED -> Resources.ID_NULL;
+            case TabAlert.PIP_PLAYING -> R.drawable.picture_in_picture_24px;
+            case TabAlert.SERIAL_CONNECTED -> R.drawable.gm_filled_developer_board_24;
+            case TabAlert.USB_CONNECTED -> R.drawable.gm_filled_usb_24;
+            case TabAlert.VR_PRESENTING_IN_HEADSET -> R.drawable.gm_filled_cardboard_24;
             default -> Resources.ID_NULL;
         };
     }
+
+    /**
+     * Returns the tint color for a given tab alert.
+     *
+     * @param context The {@link Context} used to retrieve color.
+     * @param alertState The {@link TabAlert} for which to get the tint.
+     * @param defaultTint The default tint to use.
+     */
+    public static @ColorInt int getTabAlertTintColor(
+            Context context, @TabAlert int alertState, @ColorInt int defaultTint) {
+        return switch (alertState) {
+            case TabAlert.ACTOR_ACCESSING,
+                    TabAlert.ACTOR_WAITING_ON_USER,
+                    TabAlert.AI_MODE_SHARING,
+                    TabAlert.GLIC_ACCESSING,
+                    TabAlert.GLIC_SHARING ->
+                    SemanticColorUtils.getColorPrimary(context);
+            case TabAlert.AUDIO_RECORDING, TabAlert.MEDIA_RECORDING, TabAlert.VIDEO_RECORDING ->
+                    context.getColor(R.color.tab_recording_alert_color);
+            case TabAlert.DESKTOP_CAPTURING, TabAlert.TAB_CAPTURING ->
+                    context.getColor(R.color.tab_sharing_alert_color);
+            case TabAlert.PIP_PLAYING -> context.getColor(R.color.tab_pip_alert_color);
+            default -> defaultTint;
+        };
+    }
+
+    /**
+     * Returns the {@link StringRes} ID for the tooltip / accessibility description of a tab alert.
+     *
+     * @param alertState The {@link TabAlert} for which to get the description.
+     */
+    public static @StringRes int getTabAlertDescriptionRes(@TabAlert int alertState) {
+        return switch (alertState) {
+            case TabAlert.ACTOR_ACCESSING, TabAlert.ACTOR_WAITING_ON_USER ->
+                    R.string.tooltip_tab_alert_state_actor_accessing;
+            case TabAlert.AI_MODE_SHARING -> R.string.tooltip_tab_alert_state_ai_mode_sharing;
+            case TabAlert.AUDIO_MUTING -> R.string.tooltip_tab_alert_state_audio_muting;
+            case TabAlert.AUDIO_PLAYING -> R.string.tooltip_tab_alert_state_audio_playing;
+            case TabAlert.AUDIO_RECORDING -> R.string.tooltip_tab_alert_state_audio_recording;
+            case TabAlert.BLUETOOTH_CONNECTED ->
+                    R.string.tooltip_tab_alert_state_bluetooth_connected;
+            case TabAlert.BLUETOOTH_SCAN_ACTIVE ->
+                    R.string.tooltip_tab_alert_state_bluetooth_scan_active;
+            case TabAlert.DESKTOP_CAPTURING -> R.string.tooltip_tab_alert_state_desktop_capturing;
+            case TabAlert.GLIC_ACCESSING -> R.string.tooltip_tab_alert_state_glic_accessing;
+            case TabAlert.GLIC_SHARING -> R.string.tooltip_tab_alert_state_glic_sharing;
+            // WebHID is unsupported on Android (see getTabAlertDrawable above).
+            case TabAlert.HID_CONNECTED -> Resources.ID_NULL;
+            case TabAlert.MEDIA_RECORDING -> R.string.tooltip_tab_alert_state_media_recording;
+            case TabAlert.PIP_PLAYING -> R.string.tooltip_tab_alert_state_pip_playing;
+            case TabAlert.SERIAL_CONNECTED -> R.string.tooltip_tab_alert_state_serial_connected;
+            case TabAlert.TAB_CAPTURING -> R.string.tooltip_tab_alert_state_tab_capturing;
+            case TabAlert.USB_CONNECTED -> R.string.tooltip_tab_alert_state_usb_connected;
+            case TabAlert.VIDEO_RECORDING -> R.string.tooltip_tab_alert_state_video_recording;
+            case TabAlert.VR_PRESENTING_IN_HEADSET ->
+                    R.string.tooltip_tab_alert_state_vr_presenting;
+            default -> Resources.ID_NULL;
+        };
+    }
+
+    // LINT.ThenChange(/components/tabs/public/tab_alert.h)
+
+    // LINT.IfChange(TabAlertPriority)
+    /** The maximum alert priority value returned by {@link #getTabAlertPriority(int)}. */
+    public static final int MAX_TAB_ALERT_PRIORITY = 18;
+
+    /**
+     * Returns the priority of a given tab alert (higher number = higher priority to show).
+     *
+     * @param alertState The {@link TabAlert} for which to get the priority.
+     * @return The priority integer, or -1 if {@code alertState} is {@link TabAlert#NONE} or
+     *     unknown.
+     */
+    public static int getTabAlertPriority(@TabAlert int alertState) {
+        return switch (alertState) {
+            case TabAlert.DESKTOP_CAPTURING -> MAX_TAB_ALERT_PRIORITY;
+            case TabAlert.TAB_CAPTURING -> 17;
+            case TabAlert.MEDIA_RECORDING -> 16;
+            case TabAlert.AUDIO_RECORDING -> 15;
+            case TabAlert.VIDEO_RECORDING -> 14;
+            case TabAlert.BLUETOOTH_CONNECTED -> 13;
+            case TabAlert.BLUETOOTH_SCAN_ACTIVE -> 12;
+            case TabAlert.USB_CONNECTED -> 11;
+            case TabAlert.HID_CONNECTED -> 10;
+            case TabAlert.SERIAL_CONNECTED -> 9;
+            case TabAlert.ACTOR_WAITING_ON_USER -> 8;
+            case TabAlert.ACTOR_ACCESSING -> 7;
+            case TabAlert.GLIC_ACCESSING -> 6;
+            case TabAlert.GLIC_SHARING -> 5;
+            case TabAlert.AI_MODE_SHARING -> 4;
+            case TabAlert.VR_PRESENTING_IN_HEADSET -> 3;
+            case TabAlert.PIP_PLAYING -> 2;
+            case TabAlert.AUDIO_MUTING -> 1;
+            case TabAlert.AUDIO_PLAYING -> 0;
+            default -> -1;
+        };
+    }
+
+    // LINT.ThenChange(//chrome/browser/ui/tabs/alert/tab_alert_controller.cc:TabAlertPriority)
 
     private static int getThumbnailHeightDiff(Context context) {
         final int tabGridCardMargin = (int) TabUiThemeProvider.getTabGridCardMargin(context);

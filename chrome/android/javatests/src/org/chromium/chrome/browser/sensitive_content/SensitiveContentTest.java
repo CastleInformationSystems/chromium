@@ -10,6 +10,7 @@ import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 
 import static org.hamcrest.Matchers.allOf;
+import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
@@ -34,24 +35,25 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.test.util.CommandLineFlags;
-import org.chromium.base.test.util.DoNotBatch;
+import org.chromium.base.TriState;
+import org.chromium.base.test.util.Batch;
+import org.chromium.base.test.util.Criteria;
+import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.MinAndroidSdkLevel;
 import org.chromium.base.test.util.Restriction;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tab.TabState;
 import org.chromium.chrome.browser.tab.TabStateExtractor;
 import org.chromium.chrome.browser.tabmodel.TabClosureParams;
 import org.chromium.chrome.browser.tabmodel.TabModel;
-import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tasks.tab_management.TabUiTestHelper;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
+import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
-import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.chrome.test.transit.hub.IncognitoTabSwitcherStation;
 import org.chromium.chrome.test.transit.hub.RegularTabSwitcherStation;
 import org.chromium.chrome.test.transit.ntp.IncognitoNewTabPageStation;
@@ -71,14 +73,9 @@ import java.util.List;
 
 /** Tests that the content sensitivity of is set properly. The test fixture uses a tab. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-// TODO(crbug.com/377495440): Try to batch the tests.
-@DoNotBatch(
-        reason =
-                "Test have complex logic, and individual set-ups of some tests get in the way of"
-                        + " other tests")
+@Batch(Batch.PER_CLASS)
 @EnableFeatures(SensitiveContentFeatures.SENSITIVE_CONTENT)
 @MinAndroidSdkLevel(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 public class SensitiveContentTest {
     private static final class TestSensitiveContentClientObserver
             implements SensitiveContentClient.Observer {
@@ -92,6 +89,10 @@ public class SensitiveContentTest {
         public boolean getContentSensitivity() {
             return mContentIsSensitive;
         }
+
+        public void pollContentSensitivity(boolean expected) {
+            pollUiThread(() -> Criteria.checkThat(mContentIsSensitive, is(expected)));
+        }
     }
 
     public static final String SENSITIVE_FILE =
@@ -102,13 +103,11 @@ public class SensitiveContentTest {
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
 
     @Rule
-    public final FreshCtaTransitTestRule mCtaTestRule =
-            ChromeTransitTestRules.freshChromeTabbedActivityRule();
-
+    public final AutoResetCtaTransitTestRule mCtaTestRule =
+            ChromeTransitTestRules.autoResetCtaActivityRule();
 
     private WebPageStation mPage;
     private EmbeddedTestServer mTestServer;
-    private TabModelSelector mTabModelSelector;
 
     @Before
     public void setUp() throws Exception {
@@ -118,18 +117,20 @@ public class SensitiveContentTest {
 
     @Test
     @MediumTest
+    @DisableIf.Device(DeviceFormFactor.DESKTOP_FREEFORM) // crbug.com/511287319
     public void testTabHasSensitiveContentWhileSensitiveFieldsArePresent() {
         assertNotSensitive(mPage);
 
         CtaPageStation page = mPage.loadWebPageProgrammatically(mTestServer.getURL(SENSITIVE_FILE));
-        assertSensitive(page);
+        waitUntilSensitive(page);
 
         page = page.loadWebPageProgrammatically(mTestServer.getURL(NOT_SENSITIVE_FILE));
-        assertNotSensitive(page);
+        waitUntilNotSensitive(page);
     }
 
     @Test
     @MediumTest
+    @DisableIf.Device(DeviceFormFactor.DESKTOP_FREEFORM) // crbug.com/511287319
     public void testSensitiveContentClientObserver() {
         assertNotSensitive(mPage);
 
@@ -142,26 +143,31 @@ public class SensitiveContentTest {
                 new TestSensitiveContentClientObserver();
         ThreadUtils.runOnUiThreadBlocking(() -> client.addObserver(observer));
 
-        assertFalse(observer.getContentSensitivity());
-        CtaPageStation page = mPage.loadWebPageProgrammatically(mTestServer.getURL(SENSITIVE_FILE));
-        assertSensitive(page);
-        assertTrue(observer.getContentSensitivity());
+        CtaPageStation page = mPage;
+        try {
+            assertFalse(observer.getContentSensitivity());
+            page = page.loadWebPageProgrammatically(mTestServer.getURL(SENSITIVE_FILE));
+            waitUntilSensitive(page);
+            observer.pollContentSensitivity(true);
 
-        page = page.loadWebPageProgrammatically(mTestServer.getURL(NOT_SENSITIVE_FILE));
-        assertNotSensitive(page);
-        assertFalse(observer.getContentSensitivity());
+            page = page.loadWebPageProgrammatically(mTestServer.getURL(NOT_SENSITIVE_FILE));
+            waitUntilNotSensitive(page);
+            observer.pollContentSensitivity(false);
+        } finally {
+            ThreadUtils.runOnUiThreadBlocking(() -> client.removeObserver(observer));
+        }
 
         // After observation is removed, the observer will not be notified anymore.
-        ThreadUtils.runOnUiThreadBlocking(() -> client.removeObserver(observer));
         page = page.loadWebPageProgrammatically(mTestServer.getURL(SENSITIVE_FILE));
-        assertSensitive(page);
+        waitUntilSensitive(page);
         assertFalse(observer.getContentSensitivity());
     }
 
     @Test
     @MediumTest
     public void testSwapViewAndroidDelegate() {
-        mPage.loadWebPageProgrammatically(mTestServer.getURL(SENSITIVE_FILE));
+        CtaPageStation page = mPage.loadWebPageProgrammatically(mTestServer.getURL(SENSITIVE_FILE));
+        waitUntilSensitive(page);
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -179,7 +185,7 @@ public class SensitiveContentTest {
                             "",
                             newViewAndroidDelegate,
                             newContainerView,
-                            null,
+                            mCtaTestRule.getActivity().getWindowAndroid(),
                             WebContents.createDefaultInternalsHolder());
                     pollUiThreadNested(
                             () ->
@@ -191,16 +197,17 @@ public class SensitiveContentTest {
     @Test
     @MediumTest
     @EnableFeatures(SensitiveContentFeatures.SENSITIVE_CONTENT_WHILE_SWITCHING_TABS)
+    @DisableIf.Device(DeviceFormFactor.DESKTOP_FREEFORM) // crbug.com/511287319
     public void testTabHasSensitiveContentAttributeIsUpdated() {
         final Tab tab = mCtaTestRule.getActivityTab();
         assertFalse(tab.getTabHasSensitiveContent());
 
         CtaPageStation page = mPage.loadWebPageProgrammatically(mTestServer.getURL(SENSITIVE_FILE));
-        assertSensitive(page);
+        waitUntilSensitive(page);
         assertTrue(tab.getTabHasSensitiveContent());
 
         page = page.loadWebPageProgrammatically(mTestServer.getURL(NOT_SENSITIVE_FILE));
-        assertNotSensitive(page);
+        waitUntilNotSensitive(page);
         assertFalse(tab.getTabHasSensitiveContent());
     }
 
@@ -247,6 +254,7 @@ public class SensitiveContentTest {
     @Test
     @LargeTest
     @EnableFeatures(SensitiveContentFeatures.SENSITIVE_CONTENT_WHILE_SWITCHING_TABS)
+    @DisableIf.Device(DeviceFormFactor.DESKTOP_FREEFORM) // crbug.com/511287319
     public void testIncognitoTabSwitcherBecomesSensitive() {
         final String histogram =
                 "SensitiveContent.TabSwitching.IncognitoTabSwitcherPane.Sensitivity";
@@ -313,6 +321,7 @@ public class SensitiveContentTest {
     @Test
     @LargeTest
     @EnableFeatures(SensitiveContentFeatures.SENSITIVE_CONTENT_WHILE_SWITCHING_TABS)
+    @DisableIf.Device(DeviceFormFactor.DESKTOP_FREEFORM) // crbug.com/511287319
     public void testIncognitoTabSwitcherBecomesSensitiveWithTabGroups() {
         // Open the first incognito tab.
         CtaPageStation page = mPage.openNewIncognitoTabOrWindowFast();
@@ -325,7 +334,7 @@ public class SensitiveContentTest {
         pollUiThread(() -> secondIncognitoTab.getTabHasSensitiveContent());
         // Group the incognito tabs.
         TabUiTestHelper.createTabGroup(
-                mCtaTestRule.getActivity(), true, List.of(firstIncognitoTab, secondIncognitoTab));
+                page.getActivity(), true, List.of(firstIncognitoTab, secondIncognitoTab));
         // Open the incognito tab switcher.
         final IncognitoTabSwitcherStation incognitoTabSwitcher = page.openIncognitoTabSwitcher();
         // Check that the incognito tab switcher is sensitive.
@@ -342,6 +351,7 @@ public class SensitiveContentTest {
     @LargeTest
     @EnableFeatures(SensitiveContentFeatures.SENSITIVE_CONTENT_WHILE_SWITCHING_TABS)
     @Restriction(DeviceFormFactor.PHONE)
+    @SuppressWarnings("unchecked") // hamcrest allOf varargs
     public void testTabGroupUiOpenedFromBottomToolbarBecomesSensitive() {
         final String histogram = "SensitiveContent.TabSwitching.BottomTabStripGroupUI.Sensitivity";
         HistogramWatcher histogramWatcher =
@@ -383,8 +393,9 @@ public class SensitiveContentTest {
         // Open a third tab.
         page = page.openNewTabFast();
         // Load sensitive content into the third tab.
+        final Tab thirdTab = page.loadedTabElement.value();
         page = page.loadWebPageProgrammatically(mTestServer.getURL(SENSITIVE_FILE));
-        assertTrue(page.loadedTabElement.value().getTabHasSensitiveContent());
+        pollUiThread(() -> thirdTab.getTabHasSensitiveContent());
         // Open a fourth tab.
         page = page.openNewTabFast();
 
@@ -407,7 +418,7 @@ public class SensitiveContentTest {
         page = partialSwipe.finishSwipe(WebPageStation.newBuilder());
         // After the swipe ends, the content container should return to not being sensitive.
         assertNotSensitive(page.getActivity());
-        assertSensitive(page);
+        waitUntilSensitive(page);
 
         // Swiping from a sensitive tab to a not sensitive one should mark the content container as
         // sensitive.
@@ -446,8 +457,15 @@ public class SensitiveContentTest {
         assertNotEquals(View.CONTENT_SENSITIVITY_SENSITIVE, getPageContentSensitivity(page));
     }
 
-    private void assertSensitive(CtaPageStation page) {
-        assertEquals(View.CONTENT_SENSITIVITY_SENSITIVE, getPageContentSensitivity(page));
+    // TODO(crbug.com/579299331): Measure typical time-to-sensitive (e.g. via
+    // LatencyUntilSensitive histograms and CQ/CI bots) and set an explicit timeout instead of
+    // CriteriaHelper's default 3s.
+    private void waitUntilNotSensitive(CtaPageStation page) {
+        pollUiThread(() -> getPageContentSensitivity(page) != View.CONTENT_SENSITIVITY_SENSITIVE);
+    }
+
+    private void waitUntilSensitive(CtaPageStation page) {
+        pollUiThread(() -> getPageContentSensitivity(page) == View.CONTENT_SENSITIVITY_SENSITIVE);
     }
 
     private int getPageContentSensitivity(CtaPageStation page) {
@@ -490,11 +508,8 @@ public class SensitiveContentTest {
                     assertEquals(2, tabModel.getCount());
                     secondTabAfterFreeze[0] = tabModel.getTabAt(1);
                     assertNotNull(secondTabAfterFreeze[0]);
+                    tabModel.setIndex(1, TabSelectionType.FROM_USER);
                 });
-
-        // Select the second tab.
-        final RegularTabSwitcherStation regularTabSwitcher = page.openRegularTabSwitcher();
-        regularTabSwitcher.selectTabAtIndex(1, WebPageStation.newBuilder());
 
         // The second tab should have sensitive content. The content sensitivity should have been
         // restored from tab state.
@@ -503,7 +518,7 @@ public class SensitiveContentTest {
                         () ->
                                 SensitiveContentClient.fromWebContents(
                                         secondTabAfterFreeze[0].getWebContents()));
-        assertTrue(Boolean.TRUE.equals(client.getContentRestoredFromTabStateIsSensitive()));
+        assertEquals(TriState.TRUE, client.getContentRestoredFromTabStateIsSensitive());
         assertEquals(
                 View.CONTENT_SENSITIVITY_SENSITIVE,
                 secondTabAfterFreeze[0].getContentView().getContentSensitivity());

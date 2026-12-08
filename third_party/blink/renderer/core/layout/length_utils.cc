@@ -154,6 +154,8 @@ LayoutUnit ResolveInlineLengthInternal(
       return kIndefiniteSize;
     case Length::kFlex:
       NOTREACHED() << "Should only be used for grid.";
+    case Length::kOverlapJoin:
+      NOTREACHED() << "Should only be used for gap decoration insets.";
   }
 }
 
@@ -271,6 +273,8 @@ LayoutUnit ResolveBlockLengthInternal(
       return kIndefiniteSize;
     case Length::kFlex:
       NOTREACHED() << "Should only be used for grid.";
+    case Length::kOverlapJoin:
+      NOTREACHED() << "Should only be used for gap decoration insets.";
   }
 }
 
@@ -313,9 +317,11 @@ MinMaxSizesResult ComputeMinAndMaxContentContributionForReplaced(
   const auto& child_style = child.Style();
   const BoxStrut border_padding =
       ComputeBorders(space, child) + ComputePadding(space, child_style);
+  const LayoutUnit inline_size =
+      ComputeReplacedSize(child, space, border_padding).inline_size;
 
   MinMaxSizes result;
-  result = ComputeReplacedSize(child, space, border_padding).inline_size;
+  result = inline_size;
 
   if (child_style.LogicalWidth().HasPercent() ||
       child_style.LogicalMaxWidth().HasPercent()) {
@@ -325,9 +331,9 @@ MinMaxSizesResult ComputeMinAndMaxContentContributionForReplaced(
     result.min_size = ResolveMinInlineLength(
         space, child_style, border_padding,
         [&](SizeType) -> MinMaxSizesResult {
-          // Behave the same as if we couldn't resolve the min-inline size.
+          // Use the inline-size if we need to resolve min-content/max-content.
           MinMaxSizes sizes;
-          sizes = border_padding.InlineSum();
+          sizes = inline_size;
           return {sizes, /* depends_on_block_constraints */ false};
         },
         child_style.LogicalMinWidth());
@@ -424,7 +430,7 @@ MinMaxSizesResult ComputeMinAndMaxContentContributionInternal(
   // Check if we should apply the automatic minimum size.
   // https://drafts.csswg.org/css-sizing-4/#aspect-ratio-minimum
   const Length* auto_min_length =
-      (!style.IsScrollContainer() && applied_aspect_ratio)
+      (!style.IsOverflowValueScrollableInline() && applied_aspect_ratio)
           ? &Length::MinIntrinsic()
           : nullptr;
 
@@ -455,7 +461,7 @@ MinMaxSizesResult ComputeMinAndMaxContentContribution(
     const ComputedStyle& parent_style,
     const BlockNode& child,
     const ConstraintSpace& space,
-    const MinMaxSizesFloatInput float_input) {
+    const MinMaxSizesInput& input) {
   const auto& child_style = child.Style();
   const auto parent_writing_mode = parent_style.GetWritingMode();
   const auto child_writing_mode = child_style.GetWritingMode();
@@ -466,8 +472,7 @@ MinMaxSizesResult ComputeMinAndMaxContentContribution(
   }
 
   auto MinMaxSizesFunc = [&](SizeType type) -> MinMaxSizesResult {
-    return child.ComputeMinMaxSizes(parent_writing_mode, type, space,
-                                    float_input);
+    return child.ComputeMinMaxSizes(parent_writing_mode, type, space, input);
   };
 
   return ComputeMinAndMaxContentContributionInternal(parent_writing_mode, child,
@@ -476,7 +481,8 @@ MinMaxSizesResult ComputeMinAndMaxContentContribution(
 
 MinMaxSizesResult ComputeMinAndMaxContentContributionForSelf(
     const BlockNode& child,
-    const ConstraintSpace& space) {
+    const ConstraintSpace& space,
+    const MinMaxSizesInput& input) {
   DCHECK(child.CreatesNewFormattingContext());
 
   const ComputedStyle& child_style = child.Style();
@@ -486,7 +492,7 @@ MinMaxSizesResult ComputeMinAndMaxContentContributionForSelf(
     return ComputeMinAndMaxContentContributionForReplaced(child, space);
 
   auto MinMaxSizesFunc = [&](SizeType type) -> MinMaxSizesResult {
-    return child.ComputeMinMaxSizes(writing_mode, type, space);
+    return child.ComputeMinMaxSizes(writing_mode, type, space, input);
   };
 
   return ComputeMinAndMaxContentContributionInternal(writing_mode, child, space,
@@ -568,7 +574,7 @@ LayoutUnit ComputeInlineSizeForFragmentInternal(
   // Check if we should apply the automatic minimum size.
   // https://drafts.csswg.org/css-sizing-4/#aspect-ratio-minimum
   bool apply_automatic_min_size = ([&]() {
-    if (style.IsScrollContainer()) {
+    if (style.IsOverflowValueScrollableInline()) {
       return false;
     }
     if (!may_apply_aspect_ratio) {
@@ -844,7 +850,7 @@ LayoutUnit ComputeBlockSizeForFragmentInternal(
     if (intrinsic_size == kIndefiniteSize) {
       return false;
     }
-    if (style.IsScrollContainer()) {
+    if (style.IsOverflowValueScrollableBlock()) {
       return false;
     }
     if (!may_apply_aspect_ratio) {
@@ -1025,8 +1031,8 @@ LogicalSize ComputeReplacedSizeInternal(const BlockNode& node,
       return natural_size->block_size;
     }
     if (mode == ReplacedSizeMode::kNormal) {
-      return ComputeReplacedSize(node, space, border_padding,
-                                 ReplacedSizeMode::kIgnoreBlockLengths)
+      return ComputeReplacedSizeInternal(node, space, border_padding,
+                                         ReplacedSizeMode::kIgnoreBlockLengths)
           .block_size;
     }
     if (natural_size) {
@@ -1103,8 +1109,9 @@ LogicalSize ComputeReplacedSizeInternal(const BlockNode& node,
     } else if (natural_size) {
       DCHECK_NE(mode, ReplacedSizeMode::kIgnoreInlineLengths);
       size = mode == ReplacedSizeMode::kNormal
-                 ? ComputeReplacedSize(node, space, border_padding,
-                                       ReplacedSizeMode::kIgnoreInlineLengths)
+                 ? ComputeReplacedSizeInternal(
+                       node, space, border_padding,
+                       ReplacedSizeMode::kIgnoreInlineLengths)
                        .inline_size
                  : natural_size->inline_size;
     } else {
@@ -1130,18 +1137,6 @@ LogicalSize ComputeReplacedSizeInternal(const BlockNode& node,
         ResolveMaxInlineLength(space, style, border_padding, MinMaxSizesFunc,
                                style.LogicalMaxWidth())};
 
-    // Transfer the block min/max sizes if applicable.
-    if (style.LogicalWidth().HasAuto() &&
-        space.InlineAutoBehavior() != AutoSizeBehavior::kStretchExplicit) {
-      // https://drafts.csswg.org/css-sizing-4/#aspect-ratio-size-transfers
-      inline_min_max_sizes.min_size =
-          std::max(inline_min_max_sizes.min_size,
-                   std::min(transferred_min_max_sizes.min_size,
-                            inline_min_max_sizes.max_size));
-      inline_min_max_sizes.max_size = std::min(
-          inline_min_max_sizes.max_size, transferred_min_max_sizes.max_size);
-    }
-
     // Ensure the max-size encompasses the min-size.
     inline_min_max_sizes.max_size =
         std::max(inline_min_max_sizes.min_size, inline_min_max_sizes.max_size);
@@ -1161,6 +1156,17 @@ LogicalSize ComputeReplacedSizeInternal(const BlockNode& node,
         replaced_inline =
             inline_min_max_sizes.ClampSizeToMinAndMax(inline_size);
       }
+    }
+
+    // Transfer the block min/max sizes if we didn't resolve our main size.
+    if (!replaced_inline) {
+      // https://drafts.csswg.org/css-sizing-4/#aspect-ratio-size-transfers
+      inline_min_max_sizes.min_size =
+          std::max(inline_min_max_sizes.min_size,
+                   std::min(transferred_min_max_sizes.min_size,
+                            inline_min_max_sizes.max_size));
+      inline_min_max_sizes.max_size = std::min(
+          inline_min_max_sizes.max_size, transferred_min_max_sizes.max_size);
     }
   }
 
@@ -1369,27 +1375,25 @@ LayoutUnit ResolveRowGapForMulticol(const ComputedStyle& style,
       .value_or(LayoutUnit(style.GetFontDescription().ComputedPixelSize()));
 }
 
-std::optional<LayoutUnit> ResolveFlowToleranceLength(
-    const ComputedStyle& style,
-    LayoutUnit available_size) {
-  // TODO (celestepan): Account for when flow-tolerance is set to infinite.
-  const FlowTolerance& flow_tolerance = style.GetFlowTolerance();
-  if (flow_tolerance.IsNormal()) {
+std::optional<LayoutUnit> ResolveFitToleranceLength(const ComputedStyle& style,
+                                                    LayoutUnit available_size) {
+  const FitTolerance& fit_tolerance = style.GetFitTolerance();
+  if (fit_tolerance.IsNormal()) {
     return std::nullopt;
   }
-  if (flow_tolerance.IsInfinite()) {
+  if (fit_tolerance.IsInfinite()) {
     return LayoutUnit::Max();
   }
-  return MinimumValueForLength(flow_tolerance.GetLength(),
+  return MinimumValueForLength(fit_tolerance.GetLength(),
                                available_size.ClampIndefiniteToZero());
 }
 
-LayoutUnit ResolveFlowToleranceForGridLanes(const ComputedStyle& style,
-                                            const LogicalSize& available_size) {
-  return ResolveFlowToleranceLength(
+LayoutUnit ResolveFitToleranceForGridLanes(const ComputedStyle& style,
+                                           const LogicalSize& available_size) {
+  return ResolveFitToleranceLength(
              style, (style.GridLanesTrackSizingDirection() == kForColumns)
-                        ? available_size.block_size
-                        : available_size.inline_size)
+                        ? available_size.inline_size
+                        : available_size.block_size)
       .value_or(LayoutUnit(style.GetFontDescription().ComputedPixelSize()));
 }
 
@@ -1492,6 +1496,10 @@ BoxStrut ComputeBorders(const ConstraintSpace& constraint_space,
     return To<TableNode>(node).GetTableBorders()->TableBorder();
   }
 
+  if (node.IsTableSection() || node.IsTableRow()) {
+    return BoxStrut();
+  }
+
   return ComputeBordersInternal(node.Style());
 }
 
@@ -1515,7 +1523,7 @@ BoxStrut ComputePadding(const ConstraintSpace& constraint_space,
     return BoxStrut();
 
   // Tables with collapsed borders don't have any padding.
-  if (style.IsDisplayTableBox() &&
+  if (style.IsDisplayTable() &&
       style.BorderCollapse() == EBorderCollapse::kCollapse) {
     return BoxStrut();
   }
@@ -1719,7 +1727,10 @@ FragmentGeometry CalculateInitialFragmentGeometry(
     const auto content_box_inline_size =
         inline_size - border_padding.InlineSum();
     if (scrollbar.InlineSum() > content_box_inline_size) {
-      if (scrollbar.inline_end) {
+      if (scrollbar.inline_start && scrollbar.inline_end) {
+        scrollbar.inline_start = content_box_inline_size / 2;
+        scrollbar.inline_end = content_box_inline_size - scrollbar.inline_start;
+      } else if (scrollbar.inline_end) {
         DCHECK(!scrollbar.inline_start);
         scrollbar.inline_end = content_box_inline_size;
       } else {
@@ -1743,7 +1754,9 @@ FragmentGeometry CalculateInitialFragmentGeometry(
     const BlockBreakToken* break_token,
     bool is_intrinsic) {
   auto MinMaxSizesFunc = [&](SizeType type) -> MinMaxSizesResult {
-    return node.ComputeMinMaxSizes(space.GetWritingMode(), type, space);
+    DCHECK(!is_intrinsic);
+    return node.ComputeMinMaxSizes(space.GetWritingMode(), type, space,
+                                   MinMaxSizesInput::Unconstrained());
   };
 
   return CalculateInitialFragmentGeometry(space, node, break_token,
@@ -1972,6 +1985,26 @@ void AddScrollbarFreeze(const BoxStrut& scrollbars_before,
                         (!physical_before.bottom && physical_after.bottom);
   *freeze_vertical |= (!physical_before.left && physical_after.left) ||
                       (!physical_before.right && physical_after.right);
+}
+
+LayoutUnit CalculateReverseChildOffset(
+    LayoutUnit offset,
+    LayoutUnit fragment_size,
+    LayoutUnit container_size,
+    LayoutUnit border_scrollbar_padding_start,
+    LayoutUnit margin_start,
+    LayoutUnit margin_end) {
+  // `container_size` is the content-box size, while `offset` is measured from
+  // the border-box start. Convert the offset to the content-box coordinate
+  // space before reflecting it, then convert the result back.
+  const LayoutUnit content_offset = offset - border_scrollbar_padding_start;
+  LayoutUnit reversed_offset = container_size - content_offset - fragment_size;
+  reversed_offset += border_scrollbar_padding_start;
+
+  // Margins keep their physical sides under reversal (e.g., margin-bottom stays
+  // on the bottom of the box). Leave room for both physical-side margins.
+  reversed_offset += margin_start - margin_end;
+  return reversed_offset;
 }
 
 }  // namespace blink

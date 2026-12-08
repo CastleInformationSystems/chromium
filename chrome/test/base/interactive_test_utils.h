@@ -9,6 +9,7 @@
 
 #include "base/callback_list.h"
 #include "base/run_loop.h"
+#include "base/scoped_observation.h"
 #include "build/build_config.h"
 #include "chrome/browser/ui/view_ids.h"
 #include "ui/base/test/ui_controls.h"
@@ -18,7 +19,6 @@
 #include "ui/gfx/native_ui_types.h"
 #include "ui/views/widget/widget_observer.h"
 
-class Browser;
 class BrowserWindowInterface;
 
 namespace display {
@@ -59,6 +59,8 @@ class BrowserActivationWaiter : public views::WidgetObserver {
  private:
   bool observed_ = false;
   base::RunLoop run_loop_;
+  base::ScopedObservation<views::Widget, views::WidgetObserver> observation_{
+      this};
 };
 
 
@@ -68,14 +70,14 @@ class BrowserActivationWaiter : public views::WidgetObserver {
     const BrowserWindowInterface* browser);
 
 // Returns true if the View is focused.
-bool IsViewFocused(const Browser* browser, ViewID vid);
+bool IsViewFocused(const BrowserWindowInterface* browser, ViewID vid);
 
 // Simulates a mouse click on a View in the browser.
 void ClickOnView(views::View* view);
-void ClickOnView(const Browser* browser, ViewID vid);
+void ClickOnView(const BrowserWindowInterface* browser, ViewID vid);
 
 // Makes focus shift to the given View without clicking it.
-void FocusView(const Browser* browser, ViewID vid);
+void FocusView(const BrowserWindowInterface* browser, ViewID vid);
 
 // A collection of utilities that are used from interactive_ui_tests. These are
 // separated from ui_test_utils.h to ensure that browser_tests don't use them,
@@ -151,18 +153,17 @@ gfx::Point GetCenterInScreenCoordinates(const views::View* view);
 
 // Blocks until the given view is focused (or not focused, depending on
 // |focused|). Returns immediately if the state is already correct.
-void WaitForViewFocus(Browser* browser, ViewID vid, bool focused);
-void WaitForViewFocus(Browser* browser, views::View* view, bool focused);
+void WaitForViewFocus(BrowserWindowInterface* browser,
+                      ViewID vid,
+                      bool focused);
+void WaitForViewFocus(BrowserWindowInterface* browser,
+                      views::View* view,
+                      bool focused);
 #endif
 
 #if BUILDFLAG(IS_MAC)
 // Clear pressed modifier keys and report true if any key modifiers were down.
 bool ClearKeyEventModifiers();
-
-// Ensures that if no key window is set (can happen in apps that are not
-// frontmost), we simulate the frontmost window becoming key, which triggers
-// any logic that would normally run in this case.
-void HandleMissingKeyWindow();
 #endif
 
 namespace internal {

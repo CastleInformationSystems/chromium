@@ -9,32 +9,35 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "base/feature_list.h"
 #include "base/functional/callback_forward.h"
 #include "base/functional/callback_helpers.h"
+#include "base/gtest_prod_util.h"
 #include "base/memory/weak_ptr.h"
 #include "base/metrics/field_trial_params.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "base/timer/elapsed_timer.h"
 #include "base/types/expected.h"
-#include "base/types/optional_ref.h"
 #include "components/content_extraction/content/browser/inner_text.h"
 #include "components/optimization_guide/content/browser/page_content_proto_provider.h"
+#include "components/optimization_guide/proto/features/common_quality_data.pb.h"
+#include "components/page_content_annotations/content/page_context_fetcher_metrics.h"
+#include "components/page_content_annotations/content/page_context_fetcher_options.h"
+#include "components/viz/common/surfaces/tracked_element_rects.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
 #include "url/origin.h"
 
-#if !BUILDFLAG(IS_ANDROID)
-#include "pdf/mojom/pdf.mojom.h"
-#endif
-
 namespace content {
+class BrowserContext;
 class WebContents;
 }  // namespace content
 
@@ -42,153 +45,33 @@ namespace page_content_annotations {
 
 class PageContentScreenshotService;
 
-enum class ScreenshotIframeRedactionScope {
-  // No redaction.
-  kNone,
-  // Redact cross-site iframes.
-  kCrossSite,
-  // Redact cross-origin iframes.
-  kCrossOrigin,
-};
-
-struct PaintPreviewOptions {
-  // The maximum memory/file bytes used for the capture of a single frame.
-  // 0 means no limit.
-  size_t max_per_capture_bytes = 0;
-
-  // Whether iframe redaction is enabled, and which scope is used if so.
-  ScreenshotIframeRedactionScope iframe_redaction_scope =
-      ScreenshotIframeRedactionScope::kNone;
-};
-
-class ScreenshotOptions {
- public:
-  // The format of the screenshot.
-  // The default value is JPEG.
-  enum class ScreenshotImageFormat {
-    kJpeg,
-    kPng,
-    kWebp,
-  };
-
-  // The compression quality of the screenshot.
-  // Depending on screenshot format, the compression quality may not be
-  // respected or may mean something different.
-  // The default value is MEDIUM.
-  enum class ScreenshotCompressionQuality {
-    kLow,
-    kMedium,
-    kHigh,
-    kNone,
-  };
-
-  struct ScreenshotCollectionOptions {
-   public:
-    // The maximum width of the screenshot. If 0, the screenshot will be
-    // returned at the natural width of the screen. Screenshot will be scaled to
-    // fit the max width and height while maintaining the aspect ratio.
-    std::optional<int32_t> max_width;
-    // The maximum height of the screenshot. If 0, the screenshot will be
-    // returned at the natural height of the screen.
-    // Screenshot will be scaled to fit the max width and height while
-    // maintaining the aspect ratio.
-    std::optional<int32_t> max_height;
-    // The format of the screenshot.
-    // The default value is JPEG.
-    std::optional<ScreenshotImageFormat> screenshot_image_format;
-    // The compression quality of the screenshot.
-    // Depending on screenshot format, the compression quality may not be
-    // respected or may mean something different.
-    // The default value is MEDIUM.
-    std::optional<ScreenshotCompressionQuality> screenshot_compression_quality;
-  };
-
-  // Creates options for a full-page screenshot.
-  // Full-page screenshots always use the paint preview backend.
-  static ScreenshotOptions FullPage(PaintPreviewOptions paint_preview_options,
-                                    std::optional<ScreenshotCollectionOptions>
-                                        screenshot_collection_options) {
-    return ScreenshotOptions(/*capture_full_page=*/true, paint_preview_options,
-                             std::move(screenshot_collection_options));
-  }
-
-  // Creates options for a viewport-only screenshot.
-  static ScreenshotOptions ViewportOnly(
-      std::optional<PaintPreviewOptions> paint_preview_options,
-      std::optional<ScreenshotCollectionOptions>
-          screenshot_collection_options) {
-    return ScreenshotOptions(/*capture_full_page=*/false,
-                             std::move(paint_preview_options),
-                             std::move(screenshot_collection_options));
-  }
-
-  bool capture_full_page() const { return capture_full_page_; }
-  bool use_paint_preview() const { return paint_preview_options_.has_value(); }
-  base::optional_ref<const PaintPreviewOptions> paint_preview_options() const
-      LIFETIME_BOUND {
-    return paint_preview_options_;
-  }
-  SkColor4f redaction_color() const { return redaction_color_; }
-  void set_redaction_color_for_testing(SkColor4f redaction_color) {
-    redaction_color_ = redaction_color;
-  }
-  const std::optional<ScreenshotCollectionOptions>&
-  screenshot_collection_options() const {
-    return screenshot_collection_options_;
-  }
-
- private:
-  // Private constructor to force object creation through static methods.
-  ScreenshotOptions(
-      bool capture_full_page,
-      std::optional<PaintPreviewOptions> paint_preview_options,
-      std::optional<ScreenshotCollectionOptions> screenshot_collection_options)
-      : capture_full_page_(capture_full_page),
-        paint_preview_options_(paint_preview_options),
-        screenshot_collection_options_(
-            std::move(screenshot_collection_options)) {}
-
-  // Whether to capture a full-page screenshot. If false, only the viewport will
-  // be captured.
-  bool capture_full_page_ = false;
-  // This field must be set if capture_full_page_ is true.
-  std::optional<PaintPreviewOptions> paint_preview_options_ = std::nullopt;
-  // The color to paint for redaction.
-  SkColor4f redaction_color_ = SkColors::kBlack;
-  // Options for screenshot collection. If not set, the screenshot will be
-  // captured with the default options.
-  std::optional<ScreenshotCollectionOptions> screenshot_collection_options_;
-};
-
-struct FetchPageContextOptions {
-  FetchPageContextOptions();
-  ~FetchPageContextOptions();
-
-  // Limit defining the number of bytes for inner text returned. A value
-  // of 0 indicates no inner text should be returned.
-  uint32_t inner_text_bytes_limit = 0;
-
-  // Options for taking a screenshot. If not set, no screenshot will be taken.
-  std::optional<ScreenshotOptions> screenshot_options = std::nullopt;
-
-  blink::mojom::AIPageContentOptionsPtr annotated_page_content_options;
-
-  // Limit defining number of bytes for PDF data that should be returned.
-  // A value of 0 indicates no pdf data should be returned.
-  uint32_t pdf_size_limit = 0;
-};
-
+// TODO(b/504577535): Support PDF bookmark extraction.
+// TODO(b/504577256): Support PDF accessibility info extraction.
 struct PdfResult {
   explicit PdfResult(url::Origin origin);
   PdfResult(url::Origin origin, std::vector<uint8_t> bytes);
+  PdfResult(url::Origin origin, std::string text);
+  PdfResult(const PdfResult&) = delete;
+  PdfResult& operator=(const PdfResult&) = delete;
+  PdfResult(PdfResult&&);
+  PdfResult& operator=(PdfResult&&);
   ~PdfResult();
+
   url::Origin origin;
-  std::vector<uint8_t> bytes;
+
+  // The PDF extraction result can be either bytes or string, depending on which
+  // extraction option is selected.
+  std::variant<std::vector<uint8_t>, std::string> data;
+
   bool size_exceeded = false;
 };
 
 struct ScreenshotResult {
   explicit ScreenshotResult(gfx::Size dimensions);
+  ScreenshotResult(const ScreenshotResult&) = delete;
+  ScreenshotResult& operator=(const ScreenshotResult&) = delete;
+  ScreenshotResult(ScreenshotResult&&);
+  ScreenshotResult& operator=(ScreenshotResult&&);
   ~ScreenshotResult();
   std::vector<uint8_t> screenshot_data;
   std::string mime_type;
@@ -212,14 +95,28 @@ struct PageContentResultWithEndTime
   base::TimeTicks end_time;
 };
 
+struct ScreenshotError {
+  ScreenshotCaptureStatus status = ScreenshotCaptureStatus::kUnknown;
+  std::string message;
+
+  friend bool operator==(const ScreenshotError&,
+                         const ScreenshotError&) = default;
+};
+
 struct FetchPageContextResult {
   FetchPageContextResult();
+  FetchPageContextResult(const FetchPageContextResult&) = delete;
+  FetchPageContextResult& operator=(const FetchPageContextResult&) = delete;
+  FetchPageContextResult(FetchPageContextResult&&);
+  FetchPageContextResult& operator=(FetchPageContextResult&&);
   ~FetchPageContextResult();
-  base::expected<ScreenshotResult, std::string> screenshot_result;
+  base::expected<ScreenshotResult, ScreenshotError> screenshot_result;
   std::optional<InnerTextResultWithTruncation> inner_text_result;
   std::optional<PdfResult> pdf_result;
-  base::expected<PageContentResultWithEndTime, std::string>
+  base::expected<PageContentResultWithEndTime,
+                 optimization_guide::AIPageContentError>
       annotated_page_content_result;
+  std::optional<optimization_guide::proto::ScreenshotInfo> screenshot_info;
 };
 
 enum class FetchPageContextError {
@@ -253,6 +150,16 @@ BASE_DECLARE_FEATURE(kGlicScreenshotPasswordRedaction);
 // Controls whether sensitive payment fields are redacted from screenshots.
 BASE_DECLARE_FEATURE(kGlicScreenshotSensitivePaymentRedaction);
 
+// Controls whether embedded PDF bytes are extracted. Supports only PDFs
+// rendered in the Chrome PDF viewer.
+BASE_DECLARE_FEATURE(kGlicEmbeddedPdfBytesExtraction);
+
+// Controls PDF extraction parameters such as the timeout limit. It is not a
+// kill switch for the PDF extraction support.
+BASE_DECLARE_FEATURE(kPageContextFetcherPdfExtraction);
+
+extern const base::FeatureParam<base::TimeDelta> kPdfExtractionTimeout;
+
 extern const base::FeatureParam<int> kMaxScreenshotWidthParam;
 
 extern const base::FeatureParam<int> kMaxScreenshotHeightParam;
@@ -262,6 +169,9 @@ extern const base::FeatureParam<int> kScreenshotQuality;
 extern const base::FeatureParam<std::string> kScreenshotImageType;
 
 extern const base::FeatureParam<base::TimeDelta> kScreenshotTimeout;
+
+extern const base::FeatureParam<base::TimeDelta>
+    kScreenshotTimeoutBrowserAllowance;
 
 // Callback used for relaying progress.
 class FetchPageProgressListener {
@@ -282,6 +192,28 @@ using GetScreenshotServiceCallback =
     base::RepeatingCallback<PageContentScreenshotService*(
         content::BrowserContext*)>;
 
+// Fetches the PDF content of a `WebContents` for `PageContextFetcher`. The
+// implementation is provided by the embedder since PDF support is platform
+// specific, e.g. `FetchPdfContentForWebContents()`.
+//
+// Implementations must follow this contract:
+// - It is run on the UI thread. The `FetchPdfContentResultCallback` must be run
+//   on the UI thread as well.
+// - The `WebContents&` must not be retained beyond the call.
+// - The result callback may be run synchronously or asynchronously, and should
+//   be run exactly once. Run it with `std::nullopt` if there is no PDF content
+//   or the extraction fails.
+// - `PageContextFetcher` stops waiting for the result after
+//   `kPdfExtractionTimeout`. At that point, or when `PageContextFetcher` is
+//   destroyed, the result callback is cancelled (i.e. `IsCancelled()` returns
+//   true) and a late result is ignored.
+using FetchPdfContentResultCallback =
+    base::OnceCallback<void(std::optional<PdfResult>)>;
+using FetchPdfContentCallback =
+    base::RepeatingCallback<void(content::WebContents&,
+                                 const PdfOptions&,
+                                 FetchPdfContentResultCallback)>;
+
 // Encodes a screenshot according to the enabled feature flags.
 std::optional<std::vector<uint8_t>> EncodeScreenshot(const SkBitmap& bitmap,
     const std::optional<ScreenshotOptions::ScreenshotCollectionOptions>&
@@ -290,9 +222,13 @@ std::optional<std::vector<uint8_t>> EncodeScreenshot(const SkBitmap& bitmap,
 // Coordinates fetching multiple types of page context.
 class PageContextFetcher : public content::WebContentsObserver {
  public:
+  // `fetch_pdf_content_callback` fetches the PDF content when
+  // `FetchPageContextOptions::pdf_options` is set. Pass `base::NullCallback()`
+  // if PDF content fetching is not supported.
   explicit PageContextFetcher(
       GetScreenshotServiceCallback get_screenshot_service_callback,
-      std::unique_ptr<FetchPageProgressListener> progress_listener);
+      std::unique_ptr<FetchPageProgressListener> progress_listener,
+      FetchPdfContentCallback fetch_pdf_content_callback);
   ~PageContextFetcher() override;
 
   void FetchStart(content::WebContents& aweb_contents,
@@ -300,13 +236,42 @@ class PageContextFetcher : public content::WebContentsObserver {
                   FetchPageContextResultCallback callback);
 
  private:
-#if !BUILDFLAG(IS_ANDROID)
-  void ReceivedPdfBytes(const url::Origin& pdf_origin,
-                        uint32_t pdf_size_limit,
-                        pdf::mojom::PdfListener::GetPdfBytesStatus status,
-                        const std::vector<uint8_t>& pdf_bytes,
-                        uint32_t page_count);
-#endif
+  FRIEND_TEST_ALL_PREFIXES(PageContextFetcherTest,
+                           RedactScreenshotOnWorkerThread);
+  FRIEND_TEST_ALL_PREFIXES(PageContextFetcherTest,
+                           RedactScreenshotOnWorkerThreadNoRedaction);
+  FRIEND_TEST_ALL_PREFIXES(PageContextFetcherIframeInfoTest,
+                           AddIframeInfoSuccess);
+  FRIEND_TEST_ALL_PREFIXES(PageContextFetcherIframeInfoTest,
+                           AddIframeInfoNoUrlOrigin);
+  FRIEND_TEST_ALL_PREFIXES(PageContextFetcherIframeInfoTest,
+                           NoIframeInfoWhenFeatureDisabled);
+  friend class PageContextFetcherPdfTest;
+  friend class PageContextFetcherPdfBytesExtractionTest;
+  friend class PageContextFetcherPdfTextExtractionTest;
+  friend class PageContextFetcherHangingPdfTest;
+  friend class PageContextFetcherScreenshotMetricsTest;
+
+  // Redacts a screenshot by painting over sensitive regions with
+  // `redaction_color`.
+  static base::expected<SkBitmap, std::string> RedactScreenshotOnWorkerThread(
+      const SkBitmap& bitmap,
+      const std::vector<gfx::Rect>& visible_bounding_boxes_for_redaction,
+      SkColor4f redaction_color);
+
+  void SchedulePdfExtractionTimeout();
+
+  // Invoked when the timeout for the PDF extraction has been reached, to abort
+  // the PDF extraction, completing the fetch with a null result (if not already
+  // completed). The pending PDF result callback is cancelled, so that a late
+  // extraction result is ignored.
+  //
+  // Note: Other cases where the PDF extraction is aborted, e.g. the IPC pipe to
+  // PDFium disconnects, are handled by the `FetchPdfContentCallback`
+  // implementation, which replies with a null result.
+  void AbortPdfExtraction();
+
+  void ReceivedPdfResult(std::optional<PdfResult> pdf_result);
 
   void GetTabScreenshot(content::WebContents& web_contents,
                         const ScreenshotOptions& screenshot_options);
@@ -323,6 +288,7 @@ class PageContextFetcher : public content::WebContentsObserver {
   void RedactAndEncodeScreenshotIfNeeded();
 
   void ReceivedViewportBitmapOrError(
+      const viz::TrackedElementRects& tracked_element_rects,
       base::expected<const SkBitmap*, std::string> bitmap_result);
 
   // content::WebContentsObserver impl.
@@ -331,7 +297,7 @@ class PageContextFetcher : public content::WebContentsObserver {
   void OnScreenshotTimeout();
 
   void ReceivedEncodedScreenshot(
-      base::expected<std::pair<std::vector<uint8_t>, SkBitmap>, std::string>
+      base::expected<std::pair<std::vector<uint8_t>, SkBitmap>, ScreenshotError>
           screenshot_data);
 
   void ReceivedInnerText(
@@ -342,17 +308,32 @@ class PageContextFetcher : public content::WebContentsObserver {
 
   void RunCallbackIfComplete();
 
+  void ProcessTrackedElementRects(
+      const viz::TrackedElementRects& tracked_element_rects);
+
+  void CollectTrackedElementRectsForIframes(
+      const viz::TrackedElementRects& tracked_element_rects);
+
+  void MaybeAddIframeInfo();
+
+  void CollectTrackedElementRectsForPassword(
+      const viz::TrackedElementRects& tracked_element_rects);
+
   base::WeakPtr<PageContextFetcher> GetWeakPtr();
 
   const GetScreenshotServiceCallback get_screenshot_service_callback_;
+  const FetchPdfContentCallback fetch_pdf_content_callback_;
   FetchPageContextResultCallback callback_;
 
   uint32_t inner_text_bytes_limit_ = 0;
 
   // screenshot processing dependencies.
   std::optional<SkBitmap> screenshot_bitmap_;
-  bool screenshot_needs_password_redaction_ = false;
-  bool screenshot_needs_sensitive_payment_redaction_ = false;
+  bool screenshot_needs_redaction_using_apc_ = false;
+  std::vector<gfx::Rect> tracked_element_bounds_for_screenshot_redaction_;
+  gfx::Size original_view_size_pixels_;
+
+  std::vector<optimization_guide::proto::IframeInfo> iframe_info_;
 
   // Intermediate results:
 
@@ -374,6 +355,9 @@ class PageContextFetcher : public content::WebContentsObserver {
 
   std::unique_ptr<FetchPageProgressListener> progress_listener_;
 
+  // Only used for the PDF result callback, so that the callback can be
+  // cancelled on PDF extraction timeout without cancelling other callbacks.
+  base::WeakPtrFactory<PageContextFetcher> pdf_weak_ptr_factory_{this};
   base::WeakPtrFactory<PageContextFetcher> weak_ptr_factory_{this};
 };
 

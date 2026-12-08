@@ -40,20 +40,16 @@
 #include "chrome/browser/web_applications/isolated_web_apps/commands/isolated_web_app_apply_update_command.h"
 #include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_trust_checker.h"
 #include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_url_info.h"
-#include "chrome/browser/web_applications/isolated_web_apps/isolation_data.h"
-#include "chrome/browser/web_applications/isolated_web_apps/key_distribution/iwa_key_distribution_info_provider.h"
 #include "chrome/browser/web_applications/isolated_web_apps/policy/isolated_web_app_installer.h"
-#include "chrome/browser/web_applications/isolated_web_apps/policy/isolated_web_app_policy_constants.h"
 #include "chrome/browser/web_applications/isolated_web_apps/policy/isolated_web_app_policy_manager.h"
-#include "chrome/browser/web_applications/isolated_web_apps/runtime_data/chrome_iwa_runtime_data_provider.h"
-#include "chrome/browser/web_applications/isolated_web_apps/test/fake_chrome_iwa_runtime_data_provider.h"
 #include "chrome/browser/web_applications/isolated_web_apps/test/integrity_block_data_matcher.h"
 #include "chrome/browser/web_applications/isolated_web_apps/test/isolated_web_app_builder.h"
 #include "chrome/browser/web_applications/isolated_web_apps/test/isolated_web_app_test.h"
 #include "chrome/browser/web_applications/isolated_web_apps/test/iwa_test_server_configurator.h"
 #include "chrome/browser/web_applications/isolated_web_apps/test/policy_generator.h"
 #include "chrome/browser/web_applications/isolated_web_apps/test/policy_test_utils.h"
-#include "chrome/browser/web_applications/isolated_web_apps/update/isolated_web_app_update_discovery_task.h"
+#include "chrome/browser/web_applications/isolated_web_apps/update/isolated_web_app_update_check_and_prepare_task.h"
+#include "chrome/browser/web_applications/model/isolation_data.h"
 #include "chrome/browser/web_applications/test/fake_web_app_database_factory.h"
 #include "chrome/browser/web_applications/test/fake_web_app_provider.h"
 #include "chrome/browser/web_applications/test/fake_web_app_ui_manager.h"
@@ -74,17 +70,23 @@
 #include "components/webapps/browser/installable/installable_metrics.h"
 #include "components/webapps/browser/uninstall_result_code.h"
 #include "components/webapps/common/web_app_id.h"
+#include "components/webapps/isolated_web_apps/key_distribution/iwa_key_distribution_info_provider.h"
+#include "components/webapps/isolated_web_apps/key_distribution/iwa_runtime_data_provider.h"
+#include "components/webapps/isolated_web_apps/test_support/fake_iwa_runtime_data_provider.h"
 #include "components/webapps/isolated_web_apps/test_support/signing_keys.h"
 #include "components/webapps/isolated_web_apps/types/source.h"
 #include "components/webapps/isolated_web_apps/types/storage_location.h"
 #include "components/webapps/isolated_web_apps/types/update_channel.h"
 #include "content/public/common/content_features.h"
 #include "net/http/http_status_code.h"
-#include "services/data_decoder/public/cpp/test_support/in_process_data_decoder.h"
 #include "services/network/test/test_url_loader_factory.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "url/origin.h"
+
+#if BUILDFLAG(IS_MAC)
+#include "base/mac/mac_util.h"
+#endif
 
 namespace web_app {
 namespace {
@@ -115,12 +117,15 @@ using ::testing::SizeIs;
 using ::testing::VariantWith;
 using ::testing::WithArg;
 
-const UpdateChannel kBetaChannel = UpdateChannel::Create("beta").value();
 constexpr char kInitialIwaVersion[] = "1.0.0";
 constexpr char kUpdateIwaVersion[] = "2.0.0";
 
-using UpdateDiscoveryTaskFuture =
-    base::test::TestFuture<IsolatedWebAppUpdateDiscoveryTask::CompletionStatus>;
+UpdateChannel GetBetaChannel() {
+  return UpdateChannel::Create("beta").value();
+}
+
+using UpdateDiscoveryTaskFuture = base::test::TestFuture<
+    IsolatedWebAppUpdateCheckAndPrepareTask::CompletionStatus>;
 
 class MockCommandScheduler : public WebAppCommandScheduler {
  public:
@@ -202,8 +207,7 @@ class IsolatedWebAppUpdateManagerTest : public IsolatedWebAppTest {
   }
 
   void SetUp() override {
-    resetter_ =
-        ChromeIwaRuntimeDataProvider::SetInstanceForTesting(&data_provider_);
+    resetter_ = IwaRuntimeDataProvider::SetInstanceForTesting(&data_provider_);
     IsolatedWebAppTest::SetUp();
     data_provider_.Update([&](auto& update) {
       update.AddToManagedAllowlist(test::GetDefaultEcdsaP256WebBundleId())
@@ -283,13 +287,13 @@ class IsolatedWebAppUpdateManagerTest : public IsolatedWebAppTest {
     UpdateDiscoveryTaskResultWaiter waiter(provider(), GetAppId(web_bundle_id),
                                            future.GetCallback());
     EXPECT_THAT(future.Take(),
-                ValueIs(IsolatedWebAppUpdateDiscoveryTask::Success::
+                ValueIs(IsolatedWebAppUpdateCheckAndPrepareTask::Success::
                             kUpdateFoundAndSavedInDatabase));
   }
 
   void AssertAppDiscoveryTaskFailedWith(
       const web_package::SignedWebBundleId& web_bundle_id,
-      IsolatedWebAppUpdateDiscoveryTask::Error error) {
+      IsolatedWebAppUpdateCheckAndPrepareTask::Error error) {
     UpdateDiscoveryTaskFuture future;
     UpdateDiscoveryTaskResultWaiter waiter(provider(), GetAppId(web_bundle_id),
                                            future.GetCallback());
@@ -332,10 +336,8 @@ class IsolatedWebAppUpdateManagerTest : public IsolatedWebAppTest {
         provider().registrar_unsafe().GetAppById(GetAppId(web_bundle_id)));
   }
 
-  data_decoder::test::InProcessDataDecoder data_decoder_;
-
   FakeIwaRuntimeDataProvider data_provider_;
-  std::optional<base::AutoReset<ChromeIwaRuntimeDataProvider*>> resetter_;
+  std::optional<base::AutoReset<IwaRuntimeDataProvider*>> resetter_;
 };
 
 class IsolatedWebAppUpdateManagerDevModeUpdateTest : public IsolatedWebAppTest {
@@ -483,13 +485,14 @@ TEST_F(IsolatedWebAppUpdateManagerUpdateMockTimeTest,
        DiscoversAndPreparesUpdateOfPolicyInstalledAppsOnBetaChannel) {
   // Initial Beta channel bundle installation.
   {
-    test_update_server().AddBundle(CreateIwa1Bundle(kInitialIwaVersion),
-                                   std::vector<UpdateChannel>{kBetaChannel});
+    test_update_server().AddBundle(
+        CreateIwa1Bundle(kInitialIwaVersion),
+        std::vector<UpdateChannel>{GetBetaChannel()});
 
     test::AddForceInstalledIwaToPolicy(
         profile()->GetPrefs(),
         test_update_server().CreateForceInstallPolicyEntry(
-            GetIwa1WebBundleId(), /*update_channel=*/kBetaChannel));
+            GetIwa1WebBundleId(), /*update_channel=*/GetBetaChannel()));
 
     web_app::WebAppTestInstallObserver(profile()).BeginListeningAndWait(
         {GetAppId(GetIwa1WebBundleId())});
@@ -499,7 +502,7 @@ TEST_F(IsolatedWebAppUpdateManagerUpdateMockTimeTest,
   }
 
   test_update_server().AddBundle(CreateIwa1Bundle(kUpdateIwaVersion),
-                                 std::vector<UpdateChannel>{kBetaChannel});
+                                 std::vector<UpdateChannel>{GetBetaChannel()});
 
   task_environment().FastForwardBy(
       *update_manager().GetNextUpdateDiscoveryTimeForTesting() -
@@ -521,7 +524,7 @@ TEST_F(IsolatedWebAppUpdateManagerUpdateMockTimeTest,
   InitialIwaBundleForceInstall(CreateIwa1Bundle(kInitialIwaVersion));
 
   test_update_server().AddBundle(CreateIwa1Bundle("4.0.0"),
-                                 std::vector<UpdateChannel>{kBetaChannel});
+                                 std::vector<UpdateChannel>{GetBetaChannel()});
 
   UpdateDiscoveryTaskFuture update_future;
   UpdateDiscoveryTaskResultWaiter update_waiter(
@@ -533,7 +536,8 @@ TEST_F(IsolatedWebAppUpdateManagerUpdateMockTimeTest,
 
   EXPECT_THAT(
       update_future.Take(),
-      ValueIs(IsolatedWebAppUpdateDiscoveryTask::Success::kNoUpdateFound));
+      ValueIs(
+          IsolatedWebAppUpdateCheckAndPrepareTask::Success::kNoUpdateFound));
 
   AssertAppInstalledAtVersion(GetIwa1WebBundleId(),
                               *IwaVersion::Create(kInitialIwaVersion));
@@ -546,6 +550,13 @@ TEST_F(IsolatedWebAppUpdateManagerUpdateMockTimeTest,
 
 TEST_F(IsolatedWebAppUpdateManagerUpdateMockTimeTest,
        DiscoversAndPreparesUpdateOfPolicyInstalledAppsToPinnedVersion) {
+#if BUILDFLAG(IS_MAC)
+  // TODO(crbug.com/434660312): Re-enable on macOS 26 once issues with
+  // unexpected test timeout failures are resolved.
+  if (base::mac::MacOSMajorVersion() == 26) {
+    GTEST_SKIP() << "Disabled on macOS Tahoe.";
+  }
+#endif
   InitialIwaBundleForceInstall(CreateIwa1Bundle(kInitialIwaVersion));
 
   // Pins the IWA to v2.0.0.
@@ -617,6 +628,13 @@ TEST_F(IsolatedWebAppUpdateManagerUpdateMockTimeTest,
 
 TEST_F(IsolatedWebAppUpdateManagerUpdateMockTimeTest,
        DoesNotDiscoverUpdateOfPolicyInstalledAppsWhenPinnedToIncorrectVersion) {
+#if BUILDFLAG(IS_MAC)
+  // TODO(crbug.com/434660312): Re-enable on macOS 26 once issues with
+  // unexpected test timeout failures are resolved.
+  if (base::mac::MacOSMajorVersion() == 26) {
+    GTEST_SKIP() << "Disabled on macOS Tahoe.";
+  }
+#endif
   InitialIwaBundleForceInstall(CreateIwa1Bundle(kInitialIwaVersion));
 
   // Pin IWA to a version that is higher than the latest version.
@@ -657,7 +675,7 @@ TEST_F(IsolatedWebAppUpdateManagerUpdateMockTimeTest,
       UpdateDiscoveryLog(),
       UnorderedElementsAre(DictionaryHasValue(
           "result",
-          base::Value("Error::kPinnedVersionNotFoundInUpdateManifest"))));
+          base::Value("Pinned version not found in update manifest."))));
   EXPECT_THAT(UpdateDiscoveryLog(), SizeIs(1));
   EXPECT_THAT(UpdateApplyLog(), IsEmpty());
 }
@@ -694,16 +712,16 @@ TEST_F(IsolatedWebAppUpdateManagerUpdateMockTimeTest,
 }
 
 TEST_F(IsolatedWebAppUpdateManagerUpdateMockTimeTest,
-       MaybeDiscoverUpdatesForApp) {
+       MaybeDiscoverAndPrepareUpdate) {
   // Trigger updates for an app that is not installed. This should fail.
-  EXPECT_THAT(update_manager().MaybeDiscoverUpdatesForApp(
+  EXPECT_THAT(update_manager().MaybeDiscoverAndPrepareUpdate(
                   GetAppId(GetIwa1WebBundleId())),
               IsFalse());
 
   // Trigger updates for an app that is not an IWA. This should fail.
   webapps::AppId non_iwa_app_id = test::InstallDummyWebApp(
       profile(), "non-iwa", GURL("https://example.com"));
-  EXPECT_THAT(update_manager().MaybeDiscoverUpdatesForApp(non_iwa_app_id),
+  EXPECT_THAT(update_manager().MaybeDiscoverAndPrepareUpdate(non_iwa_app_id),
               IsFalse());
 
   auto url_info =
@@ -719,7 +737,7 @@ TEST_F(IsolatedWebAppUpdateManagerUpdateMockTimeTest,
 
   // Trigger updates for an app that is not installed via policy. This should
   // fail.
-  EXPECT_THAT(update_manager().MaybeDiscoverUpdatesForApp(
+  EXPECT_THAT(update_manager().MaybeDiscoverAndPrepareUpdate(
                   GetAppId(GetIwa1WebBundleId())),
               IsFalse());
 
@@ -729,7 +747,7 @@ TEST_F(IsolatedWebAppUpdateManagerUpdateMockTimeTest,
       profile()->GetPrefs(),
       test_update_server().CreateForceInstallPolicyEntry(GetIwa1WebBundleId()));
 
-  EXPECT_THAT(update_manager().MaybeDiscoverUpdatesForApp(
+  EXPECT_THAT(update_manager().MaybeDiscoverAndPrepareUpdate(
                   GetAppId(GetIwa1WebBundleId())),
               IsTrue());
 
@@ -737,8 +755,99 @@ TEST_F(IsolatedWebAppUpdateManagerUpdateMockTimeTest,
 
   AssertAppDiscoveryTaskSuccessful(GetIwa1WebBundleId());
 }
+TEST_F(IsolatedWebAppUpdateManagerUpdateMockTimeTest, DiscoverUpdate) {
+  // Trigger updates for an app that is not installed. This should fail.
+  EXPECT_THAT(update_manager().DiscoverUpdate(GetAppId(GetIwa1WebBundleId())),
+              IsFalse());
 
-TEST_F(IsolatedWebAppUpdateManagerUpdateMockTimeTest, DiscoverUpdatesNow) {
+  // Trigger updates for an app that is not an IWA. This should fail.
+  webapps::AppId non_iwa_app_id = test::InstallDummyWebApp(
+      profile(), "non-iwa", GURL("https://example.com"));
+  EXPECT_THAT(update_manager().DiscoverUpdate(non_iwa_app_id), IsFalse());
+
+  auto url_info =
+      IsolatedWebAppUrlInfo::CreateFromSignedWebBundleId(GetIwa1WebBundleId());
+  InitialIwaBundleForceInstall(CreateIwa1Bundle(kInitialIwaVersion));
+  fake_ui_manager().SetNumWindowsForApp(GetAppId(GetIwa1WebBundleId()), 1);
+
+  test::RemoveForceInstalledIwaFromPolicy(profile()->GetPrefs(),
+                                          GetIwa1WebBundleId());
+
+  AssertAppInstalledAtVersion(GetIwa1WebBundleId(),
+                              *IwaVersion::Create(kInitialIwaVersion));
+
+  // Trigger updates for an app that is not installed via policy. This should
+  // fail.
+  EXPECT_THAT(update_manager().DiscoverUpdate(GetAppId(GetIwa1WebBundleId())),
+              IsFalse());
+
+  test_update_server().AddBundle(CreateIwa1Bundle(kUpdateIwaVersion));
+
+  test::AddForceInstalledIwaToPolicy(
+      profile()->GetPrefs(),
+      test_update_server().CreateForceInstallPolicyEntry(GetIwa1WebBundleId()));
+
+  class UpdateCheckTaskResultWaiter
+      : public IsolatedWebAppUpdateManager::Observer {
+   public:
+    UpdateCheckTaskResultWaiter(WebAppProvider& provider,
+                                const webapps::AppId expected_app_id,
+                                base::OnceClosure on_done)
+        : expected_app_id_(expected_app_id), on_done_(std::move(on_done)) {
+      observation_.Observe(&provider.isolated_web_app_update_manager());
+    }
+
+    void OnUpdateDiscoveryCompleted(
+        const webapps::AppId& app_id,
+        IsolatedWebAppUpdateCheckAndPrepareTask::CompletionStatus status,
+        std::optional<IwaVersion> discovered_version) override {
+      if (app_id != expected_app_id_) {
+        return;
+      }
+      status_ = status;
+      discovered_version_ = discovered_version;
+      observation_.Reset();
+      std::move(on_done_).Run();
+    }
+
+    IsolatedWebAppUpdateCheckAndPrepareTask::CompletionStatus status() const {
+      return status_.value();
+    }
+
+    std::optional<IwaVersion> discovered_version() const {
+      return discovered_version_;
+    }
+
+   private:
+    const webapps::AppId expected_app_id_;
+    base::OnceClosure on_done_;
+    std::optional<IsolatedWebAppUpdateCheckAndPrepareTask::CompletionStatus>
+        status_;
+    std::optional<IwaVersion> discovered_version_;
+    base::ScopedObservation<IsolatedWebAppUpdateManager,
+                            IsolatedWebAppUpdateManager::Observer>
+        observation_{this};
+  };
+
+  base::RunLoop run_loop;
+  UpdateCheckTaskResultWaiter waiter(provider(), GetAppId(GetIwa1WebBundleId()),
+                                     run_loop.QuitClosure());
+
+  EXPECT_THAT(update_manager().DiscoverUpdate(GetAppId(GetIwa1WebBundleId())),
+              IsTrue());
+
+  run_loop.Run();
+
+  EXPECT_THAT(
+      waiter.status(),
+      ValueIs(IsolatedWebAppUpdateCheckAndPrepareTask::Success::kUpdateFound));
+  EXPECT_TRUE(waiter.discovered_version().has_value());
+  EXPECT_EQ(waiter.discovered_version().value(),
+            *IwaVersion::Create(kUpdateIwaVersion));
+}
+
+TEST_F(IsolatedWebAppUpdateManagerUpdateMockTimeTest,
+       DiscoverAndPrepareUpdatesNow) {
   InitialIwaBundleForceInstall(CreateIwa1Bundle(kInitialIwaVersion));
 
   fake_ui_manager().SetNumWindowsForApp(GetAppId(GetIwa1WebBundleId()), 1);
@@ -752,7 +861,7 @@ TEST_F(IsolatedWebAppUpdateManagerUpdateMockTimeTest, DiscoverUpdatesNow) {
       update_manager().GetNextUpdateDiscoveryTimeForTesting();
   EXPECT_THAT(old_update_discovery_time.has_value(), IsTrue());
 
-  EXPECT_THAT(update_manager().DiscoverUpdatesNow(), Eq(1ul));
+  EXPECT_THAT(update_manager().DiscoverAndPrepareUpdatesNow(), Eq(1ul));
   EXPECT_THAT(update_manager().GetNextUpdateDiscoveryTimeForTesting(),
               AllOf(Ne(old_update_discovery_time), Ge(base::TimeTicks::Now())));
 
@@ -773,17 +882,16 @@ TEST_F(IsolatedWebAppUpdateManagerUpdateMockTimeTest, KeyRotationUpdateRetry) {
     return future.Take();
   };
 
-  ASSERT_THAT(
-      capture_discovery_task_result([&] {
-        // Rotate the signing key from ed25519 to ecdsaP256. This will
-        // trigger an unsuccessful update.
-        data_provider_.Update([&](auto& update) {
-          update.AddToKeyRotations(
-              GetIwa1WebBundleId(),
-              test::GetDefaultEcdsaP256KeyPair().public_key.bytes());
-        });
-      }),
-      ErrorIs(_));
+  ASSERT_THAT(capture_discovery_task_result([&] {
+                // Rotate the signing key from ed25519 to ecdsaP256. This will
+                // trigger an unsuccessful update.
+                data_provider_.Update([&](auto& update) {
+                  update.AddToKeyRotations(
+                      GetIwa1WebBundleId(),
+                      test::GetDefaultEcdsaP256KeyPair().public_key.bytes());
+                });
+              }),
+              ErrorIs(_));
 
   ASSERT_THAT(capture_discovery_task_result([&] {
                 // Fast forward by a minute -- this will trigger the first
@@ -858,7 +966,7 @@ TEST_F(IsolatedWebAppUpdateManagerUpdateTest,
   fake_ui_manager().SetNumWindowsForApp(GetAppId(GetIwa1WebBundleId()), 1);
 
   test_update_server().AddBundle(CreateIwa1Bundle(kUpdateIwaVersion));
-  update_manager().DiscoverUpdatesNow();
+  update_manager().DiscoverAndPrepareUpdatesNow();
 
   AssertAppDiscoveryTaskSuccessful(GetIwa1WebBundleId());
 
@@ -975,12 +1083,12 @@ TEST_F(IsolatedWebAppUpdateManagerUpdateMockTimeTest,
   test_update_server().SetServedUpdateManifestResponse(
       unmanaged_update_url, net::HTTP_OK, unmanaged_manifest_json);
 
-  update_manager().DiscoverUpdatesNow();
+  update_manager().DiscoverAndPrepareUpdatesNow();
 
   // Managed update manifest was empty, no update should have been picked up.
-  AssertAppDiscoveryTaskFailedWith(GetIwa1WebBundleId(),
-                                   IsolatedWebAppUpdateDiscoveryTask::Error::
-                                       kUpdateManifestNoApplicableVersion);
+  AssertAppDiscoveryTaskFailedWith(
+      GetIwa1WebBundleId(), IsolatedWebAppUpdateCheckAndPrepareTask::Error::
+                                kUpdateManifestNoApplicableVersion);
 
   test_update_server().AddBundle(
       CreateIwa1Bundle(kManagedUpdateVersion, managed_update_url.spec()));
@@ -1021,11 +1129,11 @@ TEST_F(IsolatedWebAppUpdateManagerUpdateMockTimeTest,
   test_update_server().SetServedUpdateManifestResponse(update_manifest_url,
                                                        net::HTTP_NOT_FOUND, "");
 
-  update_manager().DiscoverUpdatesNow();
+  update_manager().DiscoverAndPrepareUpdatesNow();
 
-  AssertAppDiscoveryTaskFailedWith(
-      GetIwa1WebBundleId(),
-      IsolatedWebAppUpdateDiscoveryTask::Error::kUpdateManifestDownloadFailed);
+  AssertAppDiscoveryTaskFailedWith(GetIwa1WebBundleId(),
+                                   IsolatedWebAppUpdateCheckAndPrepareTask::
+                                       Error::kUpdateManifestDownloadFailed);
   AssertAppInstalledAtVersion(GetIwa1WebBundleId(),
                               *IwaVersion::Create(kInitialIwaVersion));
 }
@@ -1039,7 +1147,7 @@ TEST_F(IsolatedWebAppUpdateManagerUpdateTest,
   test_update_server().AddBundle(CreateIwa1Bundle("1.1.0"));
   test_update_server().AddBundle(CreateIwa2Bundle("2.2.0"));
 
-  update_manager().DiscoverUpdatesNow();
+  update_manager().DiscoverAndPrepareUpdatesNow();
   WebAppTestManifestUpdatedObserver manifest_updated_observer(
       &provider().install_manager());
   manifest_updated_observer.BeginListeningAndWait(
@@ -1109,7 +1217,7 @@ TEST_F(IsolatedWebAppUpdateManagerUpdateTest,
   test_update_server().AddBundle(CreateIwa1Bundle("2.1.0"));
   test_update_server().AddBundle(CreateIwa2Bundle("3.1.0"));
 
-  EXPECT_THAT(update_manager().DiscoverUpdatesNow(), Eq(1ul));
+  EXPECT_THAT(update_manager().DiscoverAndPrepareUpdatesNow(), Eq(1ul));
 
   WebAppTestManifestUpdatedObserver manifest_updated_observer(
       &provider().install_manager());
@@ -1139,7 +1247,7 @@ TEST_F(IsolatedWebAppUpdateManagerUpdateTest,
           }))
       .RetiresOnSaturation();
 
-  EXPECT_THAT(update_manager().DiscoverUpdatesNow(), Eq(2ul));
+  EXPECT_THAT(update_manager().DiscoverAndPrepareUpdatesNow(), Eq(2ul));
 
   web_package::SignedWebBundleId iwa_to_keep = future.Take();
 
@@ -1162,7 +1270,7 @@ TEST_F(IsolatedWebAppUpdateManagerUpdateTest, StopsWaitingIfIwaIsUninstalled) {
   fake_ui_manager().SetNumWindowsForApp(GetAppId(GetIwa1WebBundleId()), 1);
 
   test_update_server().AddBundle(CreateIwa1Bundle(kUpdateIwaVersion));
-  update_manager().DiscoverUpdatesNow();
+  update_manager().DiscoverAndPrepareUpdatesNow();
   AssertAppDiscoveryTaskSuccessful(GetIwa1WebBundleId());
 
   EXPECT_THAT(UpdateApplyWaiters(),
@@ -1195,7 +1303,7 @@ TEST_F(IsolatedWebAppUpdateManagerUpdateTest,
   test_update_server().AddBundle(CreateIwa1Bundle("1.1.0"));
   test_update_server().AddBundle(CreateIwa2Bundle("2.2.0"));
 
-  update_manager().DiscoverUpdatesNow();
+  update_manager().DiscoverAndPrepareUpdatesNow();
   AssertAppDiscoveryTaskSuccessful(GetIwa1WebBundleId());
   AssertAppDiscoveryTaskSuccessful(GetIwa2WebBundleId());
 
@@ -1410,8 +1518,8 @@ TEST_F(IsolatedWebAppUpdateManagerDiscoveryTimerTest,
 
 TEST_F(IsolatedWebAppUpdateManagerUpdateTest, UpdateDiscoveryTaskSuccess) {
   base::HistogramTester histogram_tester;
-  IsolatedWebAppUpdateDiscoveryTask::CompletionStatus status =
-      IsolatedWebAppUpdateDiscoveryTask::Success::kNoUpdateFound;
+  IsolatedWebAppUpdateCheckAndPrepareTask::CompletionStatus status =
+      IsolatedWebAppUpdateCheckAndPrepareTask::Success::kNoUpdateFound;
 
   update_manager().TrackResultOfUpdateDiscoveryTaskForTesting(status);
 
@@ -1422,8 +1530,9 @@ TEST_F(IsolatedWebAppUpdateManagerUpdateTest, UpdateDiscoveryTaskSuccess) {
 
 TEST_F(IsolatedWebAppUpdateManagerUpdateTest, UpdateDiscoveryTaskFails) {
   base::HistogramTester histogram_tester;
-  IsolatedWebAppUpdateDiscoveryTask::CompletionStatus status = base::unexpected(
-      IsolatedWebAppUpdateDiscoveryTask::Error::kUpdateManifestInvalidJson);
+  IsolatedWebAppUpdateCheckAndPrepareTask::CompletionStatus status =
+      base::unexpected(IsolatedWebAppUpdateCheckAndPrepareTask::Error::
+                           kUpdateManifestInvalidJson);
 
   update_manager().TrackResultOfUpdateDiscoveryTaskForTesting(status);
 

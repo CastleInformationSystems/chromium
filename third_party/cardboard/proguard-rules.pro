@@ -20,7 +20,12 @@
   getDistortionCoefficientsCount();
   getLeftEyeFieldOfViewAngles(int);
 }
-# Prevent native methods which are used from being obfuscated.
--keepclasseswithmembernames,includedescriptorclasses,allowaccessmodification class com.google.cardboard.sdk.** {
+# Prevent native methods which are used from being stripped or obfuscated.
+-keepclasseswithmembers,includedescriptorclasses,allowaccessmodification class com.google.cardboard.sdk.** {
   native <methods>;
+}
+
+# Keep onClick handlers in QrCodeCaptureActivity, which are called via reflection.
+-keepclassmembers class com.google.cardboard.sdk.QrCodeCaptureActivity {
+  public void skipQrCodeCapture(android.view.View);
 }

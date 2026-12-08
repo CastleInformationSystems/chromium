@@ -16,24 +16,28 @@
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/extensions/extension_management.h"
-#include "chrome/browser/extensions/managed_installation_mode.h"
 #include "chrome/browser/policy/chrome_browser_policy_connector.h"
 #include "chrome/browser/policy/cloud/user_cloud_policy_invalidator.h"
 #include "chrome/browser/policy/cloud/user_cloud_policy_invalidator_factory.h"
 #include "chrome/browser/policy/profile_policy_connector.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/enterprise/browser/controller/chrome_browser_cloud_management_controller.h"
+#include "components/policy/core/common/cloud/cloud_policy_client_proto_types.h"
 #include "components/policy/core/common/cloud/cloud_policy_client_types.h"
 #include "components/policy/core/common/cloud/cloud_policy_manager.h"
 #include "components/policy/core/common/cloud/cloud_policy_service.h"
 #include "components/policy/core/common/cloud/machine_level_user_cloud_policy_manager.h"
+#include "components/policy/core/common/cloud/user_cloud_policy_store.h"
 #include "components/policy/core/common/features.h"
 #include "components/policy/core/common/policy_namespace.h"
 #include "components/policy/proto/device_management_backend.pb.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/network_service_instance.h"
+#include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_registry.h"
+#include "extensions/browser/managed_installation_mode.h"
 #include "extensions/browser/pref_names.h"
+#include "extensions/buildflags/buildflags.h"
 #include "extensions/common/extension_urls.h"
 #include "extensions/strings/grit/extensions_strings.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
@@ -43,7 +47,7 @@ namespace policy {
 
 namespace {
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 constexpr char kUserCanInstallPolicyFetchTime[] =
     "ExtensionInstall.UserCanInstall.PolicyFetchTime";
 constexpr char kUserCanInstallPolicyFetchResult[] =
@@ -96,12 +100,105 @@ bool HasNonDefaultInstallationMode(Profile* profile,
   auto* extension_management =
       extensions::ExtensionManagementFactory::GetForBrowserContext(profile);
   CHECK(extension_management);
-  extensions::ManagedInstallationMode installation_mode =
-      extension_management->GetInstallationMode(
-          extension_id, extension_urls::GetWebstoreUpdateUrl().spec());
-  return installation_mode != extensions::ManagedInstallationMode::kAllowed;
+  return extension_management->IsInstallationExplicitlyAllowed(extension_id) ||
+         extension_management->IsInstallationExplicitlyBlocked(extension_id);
 }
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+
+bool IsAnyEntryBlocked(const PolicyMap::Entry* entry,
+                       const ExtensionIdAndVersion& extension_id_and_version) {
+  if (IsExtensionInstallBlocked(*entry, extension_id_and_version)) {
+    return true;
+  }
+  for (const auto& conflict : entry->conflicts) {
+    if (IsExtensionInstallBlocked(conflict.entry(), extension_id_and_version)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::optional<bool> GetEarlyAllowedResult(
+    Profile* profile,
+    const ExtensionIdAndVersion& extension_id_and_version,
+    const char* histogram_name) {
+  // Allow if extension install cloud policy checks are disabled.
+  bool policy_checks_enabled = profile->GetPrefs()->GetBoolean(
+      extensions::pref_names::kExtensionInstallCloudPolicyChecksEnabled);
+#if !BUILDFLAG(IS_CHROMEOS)
+  policy_checks_enabled =
+      policy_checks_enabled ||
+      g_browser_process->local_state()->GetBoolean(
+          extensions::pref_names::kExtensionInstallCloudPolicyChecksEnabled);
+#endif
+  if (!policy_checks_enabled) {
+    base::UmaHistogramEnumeration(
+        histogram_name,
+        IsExtensionAllowedResult::kExtensionInstallCloudPolicyChecksDisabled);
+    return true;
+  }
+
+  if (HasNonDefaultInstallationMode(profile,
+                                    extension_id_and_version.extension_id)) {
+    base::UmaHistogramEnumeration(
+        histogram_name,
+        IsExtensionAllowedResult::kHasNonDefaultInstallationMode);
+    // Installation mode always takes priority over cloud-based blocking.
+    return true;
+  }
+
+  return std::nullopt;
+}
+
+// Returns true if any of the `decisions` contains `reason`.
+bool DecisionsContainReason(
+    const std::vector<ExtensionInstallDecision>& decisions,
+    enterprise_management::ExtensionInstallPolicy::Reason reason) {
+  return std::ranges::any_of(
+      decisions,
+      [reason](const auto& reasons) { return reasons.contains(reason); },
+      &ExtensionInstallDecision::reasons);
+}
+
+// Callback that runs when all policies have been fetched for
+// CanInstallExtension().
+void OnPolicyFetchDone(base::OnceCallback<void(bool, std::u16string)> callback,
+                       base::TimeTicks start_time,
+                       const std::vector<ExtensionInstallDecision>& decisions) {
+  base::UmaHistogramTimes(kUserCanInstallPolicyFetchTime,
+                          base::TimeTicks::Now() - start_time);
+  bool can_install = true;
+  for (const auto& decision : decisions) {
+    if (decision.action ==
+        enterprise_management::ExtensionInstallPolicy::ACTION_BLOCK) {
+      can_install = false;
+      break;
+    }
+  }
+  base::UmaHistogramEnumeration(
+      kUserCanInstallPolicyFetchResult,
+      can_install ? IsExtensionAllowedResult::kExtensionAllowed
+                  : IsExtensionAllowedResult::kExtensionBlocked);
+  std::u16string blocked_message;
+  if (!can_install) {
+    int message_id;
+    // Use the highest-priority reason for the blocked_message.
+    //   risk_score > blocked_category > (fallback message)
+    if (DecisionsContainReason(
+            decisions,
+            enterprise_management::ExtensionInstallPolicy::REASON_RISK_SCORE)) {
+      message_id = IDS_EXTENSION_CANT_INSTALL_BLOCKED_BY_RISK_SCORE;
+    } else if (DecisionsContainReason(
+                   decisions, enterprise_management::ExtensionInstallPolicy::
+                                  REASON_BLOCKED_CATEGORY)) {
+      message_id = IDS_EXTENSION_CANT_INSTALL_BLOCKED_BY_CATEGORY;
+    } else {
+      message_id = IDS_EXTENSION_CANT_INSTALL_BLOCKED_BY_POLICY_FALLBACK;
+    }
+    blocked_message = l10n_util::GetStringUTF16(message_id);
+  }
+  std::move(callback).Run(can_install, std::move(blocked_message));
+}
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 
 }  // namespace
 
@@ -169,6 +266,9 @@ class ExtensionInstallPolicyServiceImpl::ClientInitializationWaiter
       client_observation_{this};
 };
 
+void ExtensionInstallPolicyService::Observer::OnManagerInitializationComplete(
+    CloudPolicyManager*) {}
+
 ExtensionInstallPolicyServiceImpl::ExtensionInstallPolicyServiceImpl(
     Profile* profile)
     : profile_(*profile) {
@@ -184,13 +284,15 @@ ExtensionInstallPolicyServiceImpl::ExtensionInstallPolicyServiceImpl(
       base::BindRepeating(
           &ExtensionInstallPolicyServiceImpl::OnPolicyChecksEnabledChanged,
           base::Unretained(this)));
-  OnPolicyChecksEnabledChanged();
+#if !BUILDFLAG(IS_CHROMEOS)
   local_state_change_registrar_.Init(g_browser_process->local_state());
   local_state_change_registrar_.Add(
       extensions::pref_names::kExtensionInstallCloudPolicyChecksEnabled,
       base::BindRepeating(
           &ExtensionInstallPolicyServiceImpl::OnPolicyChecksEnabledChanged,
           base::Unretained(this)));
+#endif
+  OnPolicyChecksEnabledChanged();
 
   for (const auto& info : GetPolicyManagerInfos()) {
     // If there is not store available, then that manager does not support
@@ -219,41 +321,32 @@ ExtensionInstallPolicyServiceImpl::~ExtensionInstallPolicyServiceImpl() =
 
 void ExtensionInstallPolicyServiceImpl::CanInstallExtension(
     const ExtensionIdAndVersion& extension_id_and_version,
-    base::OnceCallback<void(bool)> callback) const {
-#if !BUILDFLAG(ENABLE_EXTENSIONS)
-  std::move(callback).Run(true);
+    base::OnceCallback<void(bool, std::u16string)> callback) const {
+#if !BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+  std::move(callback).Run(true, std::u16string());
   return;
 #else
-  if (!profile_->GetPrefs()->GetBoolean(
-          extensions::pref_names::kExtensionInstallCloudPolicyChecksEnabled)) {
-    base::UmaHistogramEnumeration(
-        kUserCanInstallPolicyFetchResult,
-        IsExtensionAllowedResult::kExtensionInstallCloudPolicyChecksDisabled);
-    std::move(callback).Run(true);
+  if (auto early_result =
+          GetEarlyAllowedResult(&profile_.get(), extension_id_and_version,
+                                kUserCanInstallPolicyFetchResult)) {
+    std::move(callback).Run(*early_result, std::u16string());
     return;
   }
 
-  if (HasNonDefaultInstallationMode(&profile_.get(),
-                                    extension_id_and_version.extension_id)) {
-    base::UmaHistogramEnumeration(
-        kUserCanInstallPolicyFetchResult,
-        IsExtensionAllowedResult::kHasNonDefaultInstallationMode);
-    // Installation mode always takes priority over cloud-based blocking. Do
-    // not fetch policy.
-    std::move(callback).Run(true);
-    return;
+  // Identify connected managers with enabled extension install policy checks.
+  std::vector<PolicyManagerInfo> active_managers;
+  for (const auto& info : GetConnectedPolicyManagerInfos()) {
+    if (IsPolicyChecksEnabled(info)) {
+      active_managers.push_back(info);
+    }
   }
-
-  // Identify managers with an active extension install core.
-  const std::vector<PolicyManagerInfo> active_managers =
-      GetConnectedPolicyManagerInfos();
 
   size_t callback_count = active_managers.size();
   if (callback_count == 0) {
     base::UmaHistogramEnumeration(
         kUserCanInstallPolicyFetchResult,
         IsExtensionAllowedResult::kNoCloudPolicyManager);
-    std::move(callback).Run(true);
+    std::move(callback).Run(true, std::u16string());
     return;
   }
 
@@ -261,28 +354,8 @@ void ExtensionInstallPolicyServiceImpl::CanInstallExtension(
   base::RepeatingCallback<void(ExtensionInstallDecision)> barrier_callback =
       base::BarrierCallback<ExtensionInstallDecision>(
           callback_count,
-          base::BindOnce(
-              [](base::OnceCallback<void(bool)> inner_callback,
-                 base::TimeTicks start_time,
-                 const std::vector<ExtensionInstallDecision>& values) {
-                base::UmaHistogramTimes(kUserCanInstallPolicyFetchTime,
-                                        base::TimeTicks::Now() - start_time);
-                bool can_install = true;
-                for (const auto& value : values) {
-                  if (value.action ==
-                      enterprise_management::ExtensionInstallPolicy::
-                          ACTION_BLOCK) {
-                    can_install = false;
-                    break;
-                  }
-                }
-                base::UmaHistogramEnumeration(
-                    kUserCanInstallPolicyFetchResult,
-                    can_install ? IsExtensionAllowedResult::kExtensionAllowed
-                                : IsExtensionAllowedResult::kExtensionBlocked);
-                std::move(inner_callback).Run(can_install);
-              },
-              std::move(callback), std::move(fetch_time)));
+          base::BindOnce(&OnPolicyFetchDone, std::move(callback),
+                         std::move(fetch_time)));
 
   for (const auto& info : active_managers) {
     info.manager->extension_install_core()
@@ -291,29 +364,18 @@ void ExtensionInstallPolicyServiceImpl::CanInstallExtension(
             info.policy_type, extension_id_and_version,
             PolicyFetchReason::kExtensionInstall, barrier_callback);
   }
-#endif  // !BUILDFLAG(ENABLE_EXTENSIONS)
+#endif  // !BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 }
 
 std::optional<bool> ExtensionInstallPolicyServiceImpl::IsExtensionAllowed(
     const ExtensionIdAndVersion& extension_id_and_version) const {
-#if !BUILDFLAG(ENABLE_EXTENSIONS)
+#if !BUILDFLAG(ENABLE_EXTENSIONS_CORE)
   return std::nullopt;
 #else
-  if (!profile_->GetPrefs()->GetBoolean(
-          extensions::pref_names::kExtensionInstallCloudPolicyChecksEnabled)) {
-    base::UmaHistogramEnumeration(
-        kExtensionIsExtensionAllowedResult,
-        IsExtensionAllowedResult::kExtensionInstallCloudPolicyChecksDisabled);
-    return true;
-  }
-
-  if (HasNonDefaultInstallationMode(&profile_.get(),
-                                    extension_id_and_version.extension_id)) {
-    base::UmaHistogramEnumeration(
-        kExtensionIsExtensionAllowedResult,
-        IsExtensionAllowedResult::kHasNonDefaultInstallationMode);
-    // Installation mode always takes priority over cloud-based blocking.
-    return true;
+  if (auto early_result =
+          GetEarlyAllowedResult(&profile_.get(), extension_id_and_version,
+                                kExtensionIsExtensionAllowedResult)) {
+    return early_result;
   }
 
   auto* policy_service =
@@ -344,24 +406,16 @@ std::optional<bool> ExtensionInstallPolicyServiceImpl::IsExtensionAllowed(
     return true;
   }
 
-  if (IsExtensionInstallBlocked(*entry, extension_id_and_version)) {
+  if (IsAnyEntryBlocked(entry, extension_id_and_version)) {
     base::UmaHistogramEnumeration(kExtensionIsExtensionAllowedResult,
                                   IsExtensionAllowedResult::kExtensionBlocked);
     return false;
   }
 
-  for (const auto& conflict : entry->conflicts) {
-    if (IsExtensionInstallBlocked(conflict.entry(), extension_id_and_version)) {
-      base::UmaHistogramEnumeration(
-          kExtensionIsExtensionAllowedResult,
-          IsExtensionAllowedResult::kExtensionBlocked);
-      return false;
-    }
-  }
   base::UmaHistogramEnumeration(kExtensionIsExtensionAllowedResult,
                                 IsExtensionAllowedResult::kExtensionAllowed);
   return true;
-#endif  // !BUILDFLAG(ENABLE_EXTENSIONS)
+#endif  // !BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 }
 
 void ExtensionInstallPolicyServiceImpl::AddObserver(
@@ -372,6 +426,16 @@ void ExtensionInstallPolicyServiceImpl::AddObserver(
 void ExtensionInstallPolicyServiceImpl::RemoveObserver(
     ExtensionInstallPolicyService::Observer* observer) {
   observers_.RemoveObserver(observer);
+}
+
+void ExtensionInstallPolicyServiceImpl::OnPolicyServiceInitialized(
+    PolicyDomain domain) {
+  NotifyExtensionInstallPolicyUpdated();
+}
+
+void ExtensionInstallPolicyServiceImpl::OnFirstPoliciesLoaded(
+    PolicyDomain domain) {
+  NotifyExtensionInstallPolicyUpdated();
 }
 
 void ExtensionInstallPolicyServiceImpl::OnPolicyUpdated(
@@ -437,6 +501,9 @@ void ExtensionInstallPolicyServiceImpl::OnCloudPolicyManagerReady(
 void ExtensionInstallPolicyServiceImpl::Shutdown() {
   initialization_waiters_.clear();
   pref_change_registrar_.Reset();
+#if !BUILDFLAG(IS_CHROMEOS)
+  local_state_change_registrar_.Reset();
+#endif
   if (auto* policy_service =
           profile_->GetProfilePolicyConnector()->policy_service()) {
     policy_service->RemoveObserver(POLICY_DOMAIN_EXTENSION_INSTALL, this);
@@ -485,6 +552,23 @@ ExtensionInstallPolicyServiceImpl::GetConnectedPolicyManagerInfos() const {
   return managers;
 }
 
+bool ExtensionInstallPolicyServiceImpl::IsPolicyChecksEnabled(
+    const PolicyManagerInfo& info) const {
+  if (info.policy_type ==
+      dm_protocol::kChromeExtensionInstallUserCloudPolicyType) {
+    return profile_->GetPrefs()->GetBoolean(
+        extensions::pref_names::kExtensionInstallCloudPolicyChecksEnabled);
+  }
+#if !BUILDFLAG(IS_CHROMEOS)
+  if (info.policy_type ==
+      dm_protocol::kChromeExtensionInstallMachineLevelCloudPolicyType) {
+    return g_browser_process->local_state()->GetBoolean(
+        extensions::pref_names::kExtensionInstallCloudPolicyChecksEnabled);
+  }
+#endif
+  return false;
+}
+
 std::string ExtensionInstallPolicyServiceImpl::GetDebugPolicyProviderName()
     const {
 #if DCHECK_IS_ON()
@@ -508,13 +592,8 @@ void ExtensionInstallPolicyServiceImpl::UserMayInstall(
       base::BindOnce(
           [](base::OnceCallback<void(extensions::ManagementPolicy::Decision)>
                  callback,
-             bool can_install) {
-            std::move(callback).Run(
-                {can_install,
-                 can_install
-                     ? std::u16string()
-                     : l10n_util::GetStringUTF16(
-                           IDS_EXTENSION_CANT_INSTALL_BLOCKED_BY_RISK_SCORE)});
+             bool can_install, std::u16string blocked_message) {
+            std::move(callback).Run({can_install, blocked_message});
           },
           std::move(callback)));
 }
@@ -522,7 +601,7 @@ void ExtensionInstallPolicyServiceImpl::UserMayInstall(
 bool ExtensionInstallPolicyServiceImpl::UserMayLoad(
     const extensions::Extension* extension,
     std::u16string* error) const {
-#if !BUILDFLAG(ENABLE_EXTENSIONS)
+#if !BUILDFLAG(ENABLE_EXTENSIONS_CORE)
   return false;
 #else
   // TODO(crbug.com/477545526): Refresh policies when new extensions are
@@ -532,24 +611,36 @@ bool ExtensionInstallPolicyServiceImpl::UserMayLoad(
           .value_or(true);
   base::UmaHistogramBoolean(kExtensionUserMayLoadResult, user_may_load);
   return user_may_load;
-#endif  // !BUILDFLAG(ENABLE_EXTENSIONS)
+#endif  // !BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 }
 
 bool ExtensionInstallPolicyServiceImpl::MustRemainDisabled(
     const extensions::Extension* extension,
     extensions::disable_reason::DisableReason* reason) const {
-#if !BUILDFLAG(ENABLE_EXTENSIONS)
+#if !BUILDFLAG(ENABLE_EXTENSIONS_CORE)
   return false;
 #else
   // TODO(crbug.com/477545526): Refresh policies when new extensions are
   // installed.
+  std::optional<bool> is_extension_allowed =
+      IsExtensionAllowed({extension->id(), extension->VersionString()});
+  auto* extension_prefs = extensions::ExtensionPrefs::Get(&profile_.get());
+
+  bool was_disabled_by_policy = extension_prefs->HasDisableReason(
+      extension->id(), extensions::disable_reason::DISABLE_BLOCKED_BY_POLICY)
+      || extension_prefs->HasDisableReason(
+          extension->id(),
+          extensions::disable_reason::DISABLE_BLOCKED_BY_CLOUD_POLICY_CHECK);
+
+  // If the extension was disabled by policy, it must remain disabled until the
+  // policy value is known.
   bool must_remain_disabled =
-      !IsExtensionAllowed({extension->id(), extension->VersionString()})
-           .value_or(true);
+      (!is_extension_allowed.has_value() && was_disabled_by_policy) ||
+      !is_extension_allowed.value_or(true);
   base::UmaHistogramBoolean(kExtensionMustRemainDisabledResult,
                             must_remain_disabled);
   return must_remain_disabled;
-#endif  // !BUILDFLAG(ENABLE_EXTENSIONS)
+#endif  // !BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 }
 
 void ExtensionInstallPolicyServiceImpl::SetExtensionsForTesting(
@@ -570,8 +661,6 @@ ExtensionInstallPolicyServiceImpl::GetExtensions() {
     return {};
   }
   std::set<ExtensionIdAndVersion> extensions;
-  std::string webstore_update_url =
-      extension_urls::GetWebstoreUpdateUrl().spec();
   // Include all installed extensions, even if they're already disabled.
   extensions::ExtensionSet installed_extensions =
       extension_registry->GenerateInstalledExtensionsSet();
@@ -587,21 +676,12 @@ ExtensionInstallPolicyServiceImpl::GetExtensions() {
 
 void ExtensionInstallPolicyServiceImpl::OnPolicyChecksEnabledChanged() {
   // TODO(b/449178423): RemovePolicyTypeToFetch() in OnCoreDisconnecting()?
-
-  bool user_enabled = profile_->GetPrefs()->GetBoolean(
-      extensions::pref_names::kExtensionInstallCloudPolicyChecksEnabled);
-  bool machine_enabled = g_browser_process->local_state()->GetBoolean(
-      extensions::pref_names::kExtensionInstallCloudPolicyChecksEnabled);
-
   for (const auto& info : GetConnectedPolicyManagerInfos()) {
     if (auto* core = info.manager->extension_install_core()) {
       if (!core->client()) {
         continue;
       }
-      bool is_user_policy =
-          info.policy_type ==
-          dm_protocol::kChromeExtensionInstallUserCloudPolicyType;
-      if (is_user_policy ? user_enabled : machine_enabled) {
+      if (IsPolicyChecksEnabled(info)) {
         bool already_has_policy_type = core->client()->HasPolicyTypeToFetch(
             info.policy_type, std::string());
         core->client()->AddPolicyTypeToFetch({info.policy_type, this});
@@ -613,6 +693,13 @@ void ExtensionInstallPolicyServiceImpl::OnPolicyChecksEnabledChanged() {
         }
       } else {
         core->client()->RemovePolicyTypeToFetch({info.policy_type, this});
+#if !BUILDFLAG(IS_CHROMEOS)
+        if (info.manager->IsFirstPolicyLoadComplete(POLICY_DOMAIN_CHROME)) {
+          if (auto* store = core->store()) {
+            static_cast<DesktopCloudPolicyStore*>(store)->Clear();
+          }
+        }
+#endif  // !BUILDFLAG(IS_CHROMEOS)
       }
     }
   }

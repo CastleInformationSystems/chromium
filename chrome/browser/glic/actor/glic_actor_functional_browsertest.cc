@@ -7,23 +7,15 @@
 #include "base/base64.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
-#include "chrome/browser/actor/actor_features.h"
 #include "chrome/browser/actor/actor_proto_conversion.h"
+#include "chrome/browser/glic/public/features.h"
+#include "components/actor/core/actor_features.h"
+#include "components/actor/public/mojom/actor_types.mojom.h"
+#include "net/dns/mock_host_resolver.h"
 
 namespace glic::actor {
-
-ScopedMockTabObservationResult::ScopedMockTabObservationResult(
-    base::RepeatingCallback<void(TabObservation*,
-                                 const FetchPageContextResult&)> callback) {
-  ::actor::SetTabObservationResultOverrideForTesting(callback);
-}
-
-ScopedMockTabObservationResult::~ScopedMockTabObservationResult() {
-  ::actor::SetTabObservationResultOverrideForTesting(
-      base::RepeatingCallback<void(TabObservation*,
-                                   const FetchPageContextResult&)>());
-}
 
 AsyncActionWaiter::AsyncActionWaiter(content::RenderFrameHost* rfh,
                                      std::string request_id)
@@ -72,9 +64,8 @@ base::expected<ActionsResult, std::string> AsyncActionWaiter::Wait() {
 GlicActorFunctionalBrowserTestBase::GlicActorFunctionalBrowserTestBase() {
   scoped_feature_list_.InitWithFeaturesAndParameters(
       /*enabled_features=*/{{::actor::kActorBindCreatedTabToTask, {}},
-                            {features::kGlicActor,
-                             {{features::kGlicActorPolicyControlExemption.name,
-                               "true"}}}},
+                            {features::kGlicActor, {}},
+                            {features::kGlicActorPolicyControlExemption, {}}},
       /*disabled_features=*/{});
 }
 
@@ -83,11 +74,19 @@ GlicActorFunctionalBrowserTestBase::~GlicActorFunctionalBrowserTestBase() =
 
 ::actor::ActorKeyedService*
 GlicActorFunctionalBrowserTestBase::actor_keyed_service() {
-  return ::actor::ActorKeyedService::Get(browser()->profile());
+  return ::actor::ActorKeyedService::Get(browser()->GetProfile());
 }
 
 void GlicActorFunctionalBrowserTestBase::SetUpOnMainThread() {
+  embedded_test_server()->ServeFilesFromSourceDirectory(
+      "components/test/data");
+  embedded_https_test_server().ServeFilesFromSourceDirectory(
+      "components/test/data");
   GlicFunctionalBrowserTestBase::SetUpOnMainThread();
+  host_resolver()->AddRule("*", "127.0.0.1");
+  if (!embedded_https_test_server().Started()) {
+    ASSERT_TRUE(embedded_https_test_server().Start());
+  }
   RunTestSequence(OpenGlic());
 }
 
@@ -95,13 +94,18 @@ base::CallbackListSubscription
 GlicActorFunctionalBrowserTestBase::CreateTaskCompletionSubscription(
     TaskId for_task_id,
     TestFuture<ActorTask::State>& future) {
+  ActorTask* existing_task = actor_keyed_service()->GetTask(for_task_id);
+  if (existing_task && ActorTask::IsCompletedState(existing_task->GetState())) {
+    future.SetValue(existing_task->GetState());
+    return base::CallbackListSubscription();
+  }
   return actor_keyed_service()->AddTaskStateChangedCallback(
-      base::BindLambdaForTesting(
-          [&future, for_task_id](TaskId task_id, ActorTask::State state) {
-            if (task_id == for_task_id && ActorTask::IsCompletedState(state)) {
-              future.SetValue(state);
-            }
-          }));
+      base::BindLambdaForTesting([&future, for_task_id](ActorTask& task) {
+        if (task.id() == for_task_id &&
+            ActorTask::IsCompletedState(task.GetState())) {
+          future.SetValue(task.GetState());
+        }
+      }));
 }
 
 ActorTask::State GlicActorFunctionalBrowserTestBase::GetActorTaskState(
@@ -229,14 +233,31 @@ GlicActorFunctionalBrowserTestBase::ResumeActorTask(
       static_cast<::actor::mojom::ActionResultCode>(action_result_int));
 }
 
-void GlicActorFunctionalBrowserTestBase::InterruptActorTask(TaskId task_id) {
-  std::string script = "window.client.browser.interruptActorTask($1);";
-  EXPECT_OK(EvalJsInGlic(content::JsReplace(script, task_id.value())));
+void GlicActorFunctionalBrowserTestBase::InterruptActorTask(
+    TaskId task_id,
+    std::optional<glic::mojom::ActorTaskInterruptReason> reason) {
+  if (reason.has_value()) {
+    EXPECT_OK(EvalJsInGlic(
+        content::JsReplace("window.client.browser.interruptActorTask($1, $2);",
+                           task_id.value(), static_cast<int>(*reason))));
+  } else {
+    EXPECT_OK(EvalJsInGlic(content::JsReplace(
+        "window.client.browser.interruptActorTask($1);", task_id.value())));
+  }
 }
 
 void GlicActorFunctionalBrowserTestBase::UninterruptActorTask(TaskId task_id) {
   std::string script = "window.client.browser.uninterruptActorTask($1);";
   EXPECT_OK(EvalJsInGlic(content::JsReplace(script, task_id.value())));
+}
+
+void GlicActorFunctionalBrowserTestBase::UpdateActorTaskStepProgress(
+    TaskId task_id,
+    const std::string& step_progress) {
+  std::string script =
+      "window.client.browser.updateActorTaskStepProgress($1, $2);";
+  EXPECT_OK(
+      EvalJsInGlic(content::JsReplace(script, task_id.value(), step_progress)));
 }
 
 void GlicActorFunctionalBrowserTestBase::WaitForTaskState(
@@ -248,12 +269,11 @@ void GlicActorFunctionalBrowserTestBase::WaitForTaskState(
   base::RunLoop run_loop;
   base::CallbackListSubscription subscription =
       actor_keyed_service()->AddTaskStateChangedCallback(
-          base::BindLambdaForTesting(
-              [&](TaskId task_id_param, ActorTask::State state) {
-                if (task_id_param == task_id && state == expected_state) {
-                  run_loop.Quit();
-                }
-              }));
+          base::BindLambdaForTesting([&](ActorTask& task) {
+            if (task.id() == task_id && task.GetState() == expected_state) {
+              run_loop.Quit();
+            }
+          }));
   run_loop.Run();
 }
 

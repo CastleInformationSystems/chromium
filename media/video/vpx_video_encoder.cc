@@ -274,16 +274,12 @@ std::optional<VideoPixelFormat> GetConversionFormat(VideoCodecProfile profile,
       break;
     case VP9PROFILE_PROFILE2:
       if (format != PIXEL_FORMAT_YUV420P10 || needs_copy) {
-        // VideoFrameConverter doesn't support 10bit yet, so output I420 then
-        // convert to I010.
-        return PIXEL_FORMAT_I420;
+        return PIXEL_FORMAT_YUV420P10;
       }
       break;
     case VP9PROFILE_PROFILE3:
       if (format != PIXEL_FORMAT_YUV444P10 || needs_copy) {
-        // VideoFrameConverter doesn't support 10bit yet, so output I444 then
-        // convert to I410.
-        return PIXEL_FORMAT_I444;
+        return PIXEL_FORMAT_YUV444P10;
       }
       break;
     default:
@@ -306,21 +302,6 @@ void SetupStandardYuvPlanes(const VideoFrame& frame, vpx_image_t* vpx_image) {
   stride[VPX_PLANE_Y] = frame.stride(VideoFrame::Plane::kY);
   stride[VPX_PLANE_U] = frame.stride(VideoFrame::Plane::kU);
   stride[VPX_PLANE_V] = frame.stride(VideoFrame::Plane::kV);
-}
-
-void I444ToI410(const VideoFrame& frame, vpx_image_t* vpx_image) {
-  DCHECK_EQ(frame.format(), PIXEL_FORMAT_I444);
-  auto planes = base::span(vpx_image->planes);
-  auto stride = base::span(vpx_image->stride);
-  for (size_t i = 0; i < VideoFrame::NumPlanes(frame.format()); ++i) {
-    libyuv::Convert8To16Plane(
-        frame.visible_data(i), frame.stride(i),
-        reinterpret_cast<uint16_t*>(planes[i]), stride[i] / 2, 1024,
-        VideoFrame::Columns(i, frame.format(),
-                            frame.visible_rect().size().width()),
-        VideoFrame::Rows(i, frame.format(),
-                         frame.visible_rect().size().height()));
-  }
 }
 
 }  // namespace
@@ -577,7 +558,7 @@ void VpxVideoEncoder::Encode(scoped_refptr<VideoFrame> frame,
     return;
   }
 
-  if (frame->format() == PIXEL_FORMAT_NV12 && frame->HasMappableSharedImage()) {
+  if (frame->HasMappableSharedImage()) {
     frame = ConvertToMemoryMappedFrame(frame);
     if (!frame) {
       std::move(done_cb).Run(EncoderStatus(
@@ -634,15 +615,15 @@ void VpxVideoEncoder::Encode(scoped_refptr<VideoFrame> frame,
 
   // Resizing should have been taken care of above.
   DCHECK_EQ(frame->visible_rect().size(), options_.frame_size);
-  auto planes = base::span(vpx_image_.planes);
-  auto stride = base::span(vpx_image_.stride);
   switch (profile_) {
     case VP8PROFILE_ANY:
     case VP9PROFILE_PROFILE0: {
-      DCHECK(frame->format() == PIXEL_FORMAT_NV12 ||
-             frame->format() == PIXEL_FORMAT_I420);
+      CHECK(frame->format() == PIXEL_FORMAT_NV12 ||
+            frame->format() == PIXEL_FORMAT_I420);
       if (frame->format() == PIXEL_FORMAT_NV12) {
         RecreateVpxImageIfNeeded(VPX_IMG_FMT_NV12, /*needs_memory=*/false);
+        auto planes = base::span(vpx_image_.planes);
+        auto stride = base::span(vpx_image_.stride);
         planes[VPX_PLANE_Y] =
             const_cast<uint8_t*>(frame->visible_data(VideoFrame::Plane::kY));
         planes[VPX_PLANE_U] =
@@ -661,27 +642,9 @@ void VpxVideoEncoder::Encode(scoped_refptr<VideoFrame> frame,
       break;
     }
     case VP9PROFILE_PROFILE2:
-      DCHECK(frame->format() == PIXEL_FORMAT_YUV420P10 ||
-             frame->format() == PIXEL_FORMAT_I420);
-      if (frame->format() == PIXEL_FORMAT_YUV420P10) {
-        RecreateVpxImageIfNeeded(VPX_IMG_FMT_I42016, /*needs_memory=*/false);
-        SetupStandardYuvPlanes(*frame, &vpx_image_);
-        break;
-      }
-      RecreateVpxImageIfNeeded(VPX_IMG_FMT_I42016, /*needs_memory=*/true);
-      libyuv::I420ToI010(frame->visible_data(VideoFrame::Plane::kY),
-                         frame->stride(VideoFrame::Plane::kY),
-                         frame->visible_data(VideoFrame::Plane::kU),
-                         frame->stride(VideoFrame::Plane::kU),
-                         frame->visible_data(VideoFrame::Plane::kV),
-                         frame->stride(VideoFrame::Plane::kV),
-                         reinterpret_cast<uint16_t*>(planes[VPX_PLANE_Y]),
-                         stride[VPX_PLANE_Y] / 2,
-                         reinterpret_cast<uint16_t*>(planes[VPX_PLANE_U]),
-                         stride[VPX_PLANE_U] / 2,
-                         reinterpret_cast<uint16_t*>(planes[VPX_PLANE_V]),
-                         stride[VPX_PLANE_V] / 2, frame->visible_rect().width(),
-                         frame->visible_rect().height());
+      DCHECK_EQ(frame->format(), PIXEL_FORMAT_YUV420P10);
+      RecreateVpxImageIfNeeded(VPX_IMG_FMT_I42016, /*needs_memory=*/false);
+      SetupStandardYuvPlanes(*frame, &vpx_image_);
       break;
 
     case VP9PROFILE_PROFILE1:
@@ -691,15 +654,9 @@ void VpxVideoEncoder::Encode(scoped_refptr<VideoFrame> frame,
       break;
 
     case VP9PROFILE_PROFILE3:
-      DCHECK(frame->format() == PIXEL_FORMAT_YUV444P10 ||
-             frame->format() == PIXEL_FORMAT_I444);
-      if (frame->format() == PIXEL_FORMAT_YUV444P10) {
-        RecreateVpxImageIfNeeded(VPX_IMG_FMT_I44416, /*needs_memory=*/false);
-        SetupStandardYuvPlanes(*frame, &vpx_image_);
-        break;
-      }
-      RecreateVpxImageIfNeeded(VPX_IMG_FMT_I44416, /*needs_memory=*/true);
-      I444ToI410(*frame, &vpx_image_);
+      DCHECK_EQ(frame->format(), PIXEL_FORMAT_YUV444P10);
+      RecreateVpxImageIfNeeded(VPX_IMG_FMT_I44416, /*needs_memory=*/false);
+      SetupStandardYuvPlanes(*frame, &vpx_image_);
       break;
 
     default:
@@ -910,6 +867,13 @@ VideoEncoderOutput VpxVideoEncoder::GetEncoderOutput(
       output.key_frame = (pkt->data.frame.flags & VPX_FRAME_IS_KEY) != 0;
       output.temporal_id = output.key_frame ? 0 : temporal_id;
       output.color_space = color_space;
+      int qp = -1;
+      if (vpx_codec_control(codec_.get(), VP8E_GET_LAST_QUANTIZER_64, &qp) ==
+              VPX_CODEC_OK &&
+          qp >= 0) {
+        constexpr double kMaxVpxQuantizer = 63.0;
+        output.qp = std::clamp(qp / kMaxVpxQuantizer, 0.0, 1.0);
+      }
     }
   }
   return output;
@@ -919,13 +883,15 @@ void VpxVideoEncoder::RecreateVpxImageIfNeeded(vpx_img_fmt fmt,
                                                bool needs_memory) {
   const bool has_changed = vpx_image_.fmt != fmt ||
                            vpx_image_.d_w != codec_config_.g_w ||
-                           vpx_image_.d_h != codec_config_.g_h;
+                           vpx_image_.d_h != codec_config_.g_h ||
+                           vpx_image_owns_memory_ != needs_memory;
 
   if (!has_changed) {
     return;
   }
 
   vpx_img_free(&vpx_image_);
+  vpx_image_owns_memory_ = needs_memory;
   if (needs_memory) {
     CHECK(vpx_img_alloc(&vpx_image_, fmt, codec_config_.g_w, codec_config_.g_h,
                         /*align=*/1));

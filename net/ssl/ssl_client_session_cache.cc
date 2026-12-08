@@ -9,8 +9,13 @@
 #include <utility>
 
 #include "base/containers/flat_set.h"
+#include "base/memory_coordinator/memory_coordinator_features.h"
+#include "base/memory_coordinator/traits.h"
+#include "base/memory_coordinator/utils.h"
 #include "base/time/clock.h"
 #include "base/time/default_clock.h"
+#include "build/build_config.h"
+#include "net/base/features.h"
 #include "third_party/boringssl/src/include/openssl/ssl.h"
 
 namespace net {
@@ -23,6 +28,21 @@ auto TieKeyFields(const SSLClientSessionCache::Key& key) {
                   key.privacy_mode, key.session_usage, key.proxy_chain,
                   key.proxy_chain_index);
 }
+
+constexpr base::MemoryConsumerTraits kSSLClientSessionCacheTraits(
+    // Bounded capacity of sessions; way under 10MB.
+    base::MemoryConsumerTraits::EstimatedMemoryUsage::kSmall,
+    // Iterates base::LRUCache, reading the BoringSSL sessions being freed.
+    base::MemoryConsumerTraits::ReleaseMemoryDataAccess::kReads,
+    // Full handshake can be done if not cached.
+    base::MemoryConsumerTraits::InformationRetention::kLossless,
+    // Cache trimming runs synchronously on the calling thread.
+    base::MemoryConsumerTraits::ExecutionType::kSynchronous);
+
+// The SuppressMemoryListeners experiment showed that reacting to memory
+// pressure is not beneficial on Mac and Windows.
+constexpr bool kRegisterMemoryConsumer =
+    !BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_WIN);
 
 }  // namespace
 
@@ -47,10 +67,11 @@ SSLClientSessionCache::SSLClientSessionCache(const Config& config)
     : clock_(base::DefaultClock::GetInstance()),
       config_(config),
       cache_(config.max_entries) {
-  memory_pressure_listener_registration_ =
-      std::make_unique<base::AsyncMemoryPressureListenerRegistration>(
-          FROM_HERE, base::MemoryPressureListenerTag::kSSLClientSessionCache,
-          this);
+  if (kRegisterMemoryConsumer) {
+    memory_consumer_registration_.emplace(
+        "SSLClientSessionCache", kSSLClientSessionCacheTraits, this,
+        base::AsyncMemoryConsumerRegistration::CheckUnregister::kDisabled);
+  }
 }
 
 SSLClientSessionCache::~SSLClientSessionCache() {
@@ -213,18 +234,39 @@ void SSLClientSessionCache::FlushExpiredSessions() {
   }
 }
 
-void SSLClientSessionCache::OnMemoryPressure(
-    base::MemoryPressureLevel memory_pressure_level) {
-  switch (memory_pressure_level) {
-    case base::MEMORY_PRESSURE_LEVEL_NONE:
-      cache_.UpdateMaxSize(config_.max_entries);
-      break;
-    case base::MEMORY_PRESSURE_LEVEL_MODERATE:
-      cache_.UpdateMaxSize(config_.max_entries / 2);
-      break;
-    case base::MEMORY_PRESSURE_LEVEL_CRITICAL:
-      cache_.UpdateMaxSize(0);
-      break;
+void SSLClientSessionCache::OnUpdateMemoryLimit() {
+  if (!base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
+    return;
+  }
+
+  size_t target_size = memory_limit().Scale(config_.max_entries);
+
+  // IMPORTANT: Ensure no memory is released during this call.
+  // By using std::max, we ensure the new limit is at least the current size,
+  // preventing growth without triggering immediate eviction.
+  cache_.UpdateMaxSize(std::max(cache_.size(), target_size));
+}
+
+void SSLClientSessionCache::OnReleaseMemory() {
+  if (base::FeatureList::IsEnabled(
+          features::kIgnoreMemoryPressureForSslClientSessionCache)) {
+    // We don't want to clear the SSL session cache because the entries in it
+    // are highly likely to be used again soon, and it causes more
+    // fragmentation and increases user latency to clear it, then spend
+    // additional roundtrips replacing all of the entries.
+    return;
+  }
+  if (base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
+    // Now we actually evict entries to reach the target size.
+    cache_.UpdateMaxSize(memory_limit().Scale(config_.max_entries));
+    return;
+  }
+
+  // Preserve the traditional "one-shot" logic for legacy memory pressure.
+  if (memory_limit() <= base::kCriticalMemoryPressureThreshold) {
+    Flush();
+  } else if (memory_limit() <= base::kModerateMemoryPressureThreshold) {
+    FlushExpiredSessions();
   }
 }
 

@@ -7,12 +7,11 @@
 
 #include "base/check_is_test.h"
 #include "base/memory/raw_ptr.h"
+#include "base/scoped_observation.h"
 #include "chrome/browser/ui/views/permissions/chip/chip_controller.h"
 #include "chrome/browser/ui/views/permissions/permission_prompt_desktop.h"
 #include "components/permissions/permission_request_manager.h"
 #include "ui/views/widget/widget_observer.h"
-
-class Browser;
 
 namespace content {
 class WebContents;
@@ -25,11 +24,10 @@ class WebContents;
 // - should be created once a user should be prompted a permission request using
 //   the chip UI.
 // - should be destroyed once the user has made a decision.
-class PermissionPromptChip : public PermissionPromptDesktop {
+class PermissionPromptChip : public PermissionPromptDesktop,
+                             public ChipController::Observer {
  public:
-  PermissionPromptChip(Browser* browser,
-                       content::WebContents* web_contents,
-                       Delegate* delegate);
+  PermissionPromptChip(content::WebContents* web_contents, Delegate* delegate);
   ~PermissionPromptChip() override;
   PermissionPromptChip(const PermissionPromptChip&) = delete;
   PermissionPromptChip& operator=(const PermissionPromptChip&) = delete;
@@ -43,14 +41,30 @@ class PermissionPromptChip : public PermissionPromptDesktop {
   // PermissionPromptDesktop:
   views::Widget* GetPromptBubbleWidgetForTesting() override;
 
+  // ChipController::Observer:
+  void OnPermissionPromptShown() override;
+  void OnPermissionPromptHidden() override;
+
   ChipController* get_chip_controller_for_testing() {
     CHECK_IS_TEST();
     return chip_controller_;
   }
 
  private:
+  // Notifies the `PermissionPromptObserver` of `web_contents()`, if any, when
+  // the prompt bubble opened from the chip shows or hides, as
+  // `PermissionPromptBubble` does for its bubble. This lets WebUI consumers
+  // (e.g. composebox voice search) know that the page lost focus to the
+  // permission bubble rather than an outside interaction.
+  void SetPromptBubbleShowing(bool is_showing);
+
   // The controller handling the chip view
   raw_ptr<ChipController> chip_controller_;
+
+  bool is_prompt_bubble_showing_ = false;
+
+  base::ScopedObservation<ChipController, ChipController::Observer>
+      chip_controller_observation_{this};
 
   base::WeakPtrFactory<PermissionPromptChip> weak_factory_{this};
 };

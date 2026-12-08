@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "ash/public/cpp/app_menu_constants.h"
+#include "ash/strings/grit/ash_strings.h"
 #include "base/check_is_test.h"
 #include "base/containers/fixed_flat_set.h"
 #include "base/containers/flat_map.h"
@@ -17,7 +18,6 @@
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/notreached.h"
 #include "chrome/browser/apps/app_service/app_icon/dip_px_util.h"
 #include "chrome/browser/apps/app_service/app_service_proxy.h"
@@ -40,6 +40,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/grit/component_extension_resources.h"
 #include "chrome/grit/generated_resources.h"
+#include "chromeos/ash/experiences/arc/app/arc_app_constants.h"
 #include "chromeos/ash/experiences/arc/arc_prefs.h"
 #include "chromeos/ash/experiences/arc/arc_util.h"
 #include "chromeos/ash/experiences/arc/intent_helper/arc_intent_helper_package.h"
@@ -72,6 +73,7 @@
 #include "mojo/public/cpp/bindings/remote.h"
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
+#include "ui/display/types/display_constants.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/image/image_skia_operations.h"
 
@@ -303,14 +305,16 @@ arc::mojom::OpenUrlsRequestPtr ConstructOpenUrlsRequest(
   arc::mojom::OpenUrlsRequestPtr request = arc::mojom::OpenUrlsRequest::New();
   request->action_type = GetArcActionType(intent->action);
   request->activity_name = activity.Clone();
-  DCHECK_EQ(content_urls.size(), intent->files.size());
+  CHECK_EQ(content_urls.size(), intent->files.size(),
+           base::NotFatalUntil::M161);
   for (size_t i = 0; i < content_urls.size(); i++) {
     auto content_url = content_urls[i];
     arc::mojom::ContentUrlWithMimeTypePtr url_with_type =
         arc::mojom::ContentUrlWithMimeType::New();
     url_with_type->content_url = content_url;
-    DCHECK(intent->files[i]->mime_type.has_value() ||
-           intent->mime_type.has_value());
+    CHECK(intent->files[i]->mime_type.has_value() ||
+              intent->mime_type.has_value(),
+          base::NotFatalUntil::M161);
     // Save the file's original mimetype to the URL if it exists. Otherwise, use
     // the common intent mime type instead.
     url_with_type->mime_type = intent->files[i]->mime_type.has_value()
@@ -333,6 +337,14 @@ void OnContentUrlResolved(const base::FilePath& file_path,
                           apps::WindowInfoPtr window_info,
                           base::OnceCallback<void(bool)> callback,
                           const std::vector<GURL>& content_urls) {
+  // arc::ConvertToContentUrlsAndShare() returns an empty list if sharing the
+  // paths with ARCVM fails. Otherwise, it returns one URL per file.
+  if (content_urls.empty()) {
+    LOG(ERROR) << "Share files failed, file urls are empty";
+    std::move(callback).Run(/*success=*/false);
+    return;
+  }
+  CHECK_EQ(content_urls.size(), intent->files.size());
   for (const auto& content_url : content_urls) {
     if (!content_url.is_valid()) {
       LOG(ERROR) << "Share files failed, file urls are not valid";
@@ -347,7 +359,7 @@ void OnContentUrlResolved(const base::FilePath& file_path,
     return;
   }
 
-  DCHECK(window_info);
+  CHECK(window_info, base::NotFatalUntil::M161);
   int32_t session_id = window_info->window_id;
   int64_t display_id = window_info->display_id;
 
@@ -701,7 +713,7 @@ void ArcApps::LaunchAppWithIntent(const std::string& app_id,
                                   LaunchCallback callback) {
   auto user_interaction_type = GetUserInterationType(launch_source);
   if (!user_interaction_type.has_value()) {
-    std::move(callback).Run(LaunchResult(State::kFailed));
+    std::move(callback).Run(LaunchResult::kFailed);
     return;
   }
 
@@ -716,14 +728,14 @@ void ArcApps::LaunchAppWithIntent(const std::string& app_id,
 
   ArcAppListPrefs* prefs = ArcAppListPrefs::Get(profile_);
   if (!prefs) {
-    std::move(callback).Run(LaunchResult(State::kFailed));
+    std::move(callback).Run(LaunchResult::kFailed);
     return;
   }
   const std::unique_ptr<ArcAppListPrefs::AppInfo> app_info =
       prefs->GetApp(app_id);
   if (!app_info) {
     LOG(ERROR) << "Launch App failed, could not find app with id " << app_id;
-    std::move(callback).Run(LaunchResult(State::kFailed));
+    std::move(callback).Run(LaunchResult::kFailed);
     return;
   }
 
@@ -751,12 +763,10 @@ void ArcApps::LaunchAppWithIntent(const std::string& app_id,
           base::BindOnce(&OnContentUrlResolved, profile_->GetPath(), app_id,
                          event_flags, std::move(intent), std::move(activity),
                          std::move(new_window_info),
-                         base::BindOnce(
-                             [](LaunchCallback callback, bool success) {
-                               std::move(callback).Run(
-                                   ConvertBoolToLaunchResult(success));
-                             },
-                             std::move(callback))));
+                         base::BindOnce([](bool success) {
+                           return success ? apps::LaunchResult::kSuccess
+                                          : apps::LaunchResult::kFailed;
+                         }).Then(std::move(callback))));
       return;
     }
   } else {
@@ -767,7 +777,7 @@ void ArcApps::LaunchAppWithIntent(const std::string& app_id,
             user_interaction_type.value(),
             MakeArcWindowInfo(std::move(new_window_info)))) {
       VLOG(2) << "Failed to launch app: " + app_id + ".";
-      std::move(callback).Run(LaunchResult(State::kFailed));
+      std::move(callback).Run(LaunchResult::kFailed);
       return;
     }
 
@@ -776,7 +786,7 @@ void ArcApps::LaunchAppWithIntent(const std::string& app_id,
         std::make_unique<app_restore::AppLaunchInfo>(
             app_id, event_flags, std::move(intent_for_full_restore), session_id,
             display_id));
-    std::move(callback).Run(LaunchResult(State::kSuccess));
+    std::move(callback).Run(LaunchResult::kSuccess);
     return;
   }
 
@@ -792,7 +802,7 @@ void ArcApps::LaunchAppWithIntent(const std::string& app_id,
       // Store.
       if (app_id == arc::kPlayStoreAppId) {
         prefs->SetLastLaunchTime(app_id);
-        std::move(callback).Run(LaunchResult(State::kSuccess));
+        std::move(callback).Run(LaunchResult::kSuccess);
         return;
       }
     }
@@ -802,10 +812,11 @@ void ArcApps::LaunchAppWithIntent(const std::string& app_id,
       // caller is responsible to not call this function in such case.  DCHECK
       // is here to prevent possible mistake.
       if (!arc::SetArcPlayStoreEnabledForProfile(profile_, true)) {
-        std::move(callback).Run(LaunchResult(State::kFailed));
+        std::move(callback).Run(LaunchResult::kFailed);
         return;
       }
-      DCHECK(arc::IsArcPlayStoreEnabledForProfile(profile_));
+      CHECK(arc::IsArcPlayStoreEnabledForProfile(profile_),
+            base::NotFatalUntil::M161);
 
       // PlayStore item has special handling for shelf controllers. In order
       // to avoid unwanted initial animation for PlayStore item do not create
@@ -813,15 +824,15 @@ void ArcApps::LaunchAppWithIntent(const std::string& app_id,
       // Store.
       if (app_id == arc::kPlayStoreAppId) {
         prefs->SetLastLaunchTime(app_id);
-        std::move(callback).Run(LaunchResult(State::kFailed));
+        std::move(callback).Run(LaunchResult::kFailed);
         return;
       }
     } else {
       // Only reachable when ARC always starts.
-      DCHECK(arc::ShouldArcAlwaysStart());
+      CHECK(arc::ShouldArcAlwaysStart(), base::NotFatalUntil::M161);
     }
   }
-  std::move(callback).Run(LaunchResult(State::kSuccess));
+  std::move(callback).Run(LaunchResult::kSuccess);
 }
 
 void ArcApps::LaunchAppWithParams(AppLaunchParams&& params,
@@ -837,7 +848,7 @@ void ArcApps::LaunchAppWithParams(AppLaunchParams&& params,
     Launch(params.app_id, event_flags, params.launch_source,
            std::make_unique<WindowInfo>(params.display_id));
     // TODO(crbug.com/40787924): Add launch return value.
-    std::move(callback).Run(LaunchResult());
+    std::move(callback).Run(LaunchResult::kFailed);
   }
 }
 
@@ -1238,7 +1249,7 @@ void ArcApps::OnTaskDestroyed(int32_t task_id) {
 
   const std::string app_id = it->second;
   task_id_to_app_id_.erase(it);
-  DCHECK(app_id_to_task_ids_.contains(app_id));
+  CHECK(app_id_to_task_ids_.contains(app_id), base::NotFatalUntil::M161);
   app_id_to_task_ids_[app_id].erase(task_id);
   if (app_id_to_task_ids_[app_id].empty()) {
     app_id_to_task_ids_.erase(app_id);
@@ -1337,7 +1348,7 @@ void ArcApps::OnArcSupportedLinksChanged(
 
 void ArcApps::OnArcNotificationManagerInitialized(
     ash::ArcNotificationManagerBase* arc_notification_manager) {
-  DCHECK(arc_notification_manager);
+  CHECK(arc_notification_manager, base::NotFatalUntil::M161);
   notification_observation_.Observe(arc_notification_manager);
 }
 
@@ -1380,7 +1391,8 @@ void ArcApps::OnNotificationRemoved(const std::string& notification_id) {
 
 void ArcApps::OnArcNotificationManagerDestroyed(
     ash::ArcNotificationManagerBase* notification_manager) {
-  DCHECK(notification_observation_.IsObservingSource(notification_manager));
+  CHECK(notification_observation_.IsObservingSource(notification_manager),
+        base::NotFatalUntil::M161);
   notification_observation_.Reset();
 }
 

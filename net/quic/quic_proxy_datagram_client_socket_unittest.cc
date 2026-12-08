@@ -17,6 +17,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
+#include "build/buildflag.h"
 #include "net/base/network_anonymization_key.h"
 #include "net/base/proxy_chain.h"
 #include "net/base/proxy_server.h"
@@ -26,6 +27,7 @@
 #include "net/log/net_log.h"
 #include "net/log/test_net_log.h"
 #include "net/log/test_net_log_util.h"
+#include "net/net_buildflags.h"
 #include "net/quic/quic_chromium_client_session.h"
 #include "net/quic/quic_http_utils.h"
 #include "net/quic/quic_proxy_client_socket_test_base.h"
@@ -50,6 +52,8 @@ using testing::AnyNumber;
 using testing::Return;
 
 namespace net::test {
+
+#if BUILDFLAG(ENABLE_QUIC_PROXY_SUPPORT)
 
 class EstablishedCryptoStream : public quic::test::MockQuicCryptoStream {
  public:
@@ -697,6 +701,51 @@ TEST_P(QuicProxyDatagramClientSocketTest,
 }
 
 TEST_P(QuicProxyDatagramClientSocketTest,
+       Http3GoAwayThenDatagramAfterSocketDestroyed) {
+  int packet_number = 1;
+  mock_quic_data_.AddWrite(SYNCHRONOUS,
+                           ConstructSettingsPacket(packet_number++));
+  mock_quic_data_.AddWrite(SYNCHRONOUS,
+                           ConstructConnectRequestPacket(packet_number++));
+  mock_quic_data_.AddRead(
+      ASYNC, ConstructServerConnectReplyPacket(/*packet_number=*/1, !kFin));
+  mock_quic_data_.AddReadPause();
+
+  mock_quic_data_.AddRead(
+      ASYNC, ConstructServerDatagramPacket(
+                 2, std::string(1, '\0') /* quarter_stream_id */ +
+                        std::string(1, '\0') /* context_id */ +
+                        std::string(base::as_string_view(kDatagramPayload))));
+  mock_quic_data_.AddWrite(
+      SYNCHRONOUS, ConstructAckPacket(packet_number++, /*largest_received=*/2,
+                                      /*smallest_received=*/1));
+  mock_quic_data_.AddReadPauseForever();
+
+  InitializeSession();
+
+  quic::test::QuicSpdySessionPeer::SetHttpDatagramSupport(
+      session_.get(), quic::HttpDatagramSupport::kRfc);
+
+  InitializeClientSocket();
+
+  AssertConnectSucceeds();
+
+  // The proxy sends GOAWAY, which detaches the stream handle without closing
+  // the underlying stream.
+  session_->OnHttp3GoAway(/*id=*/0);
+
+  // The socket goes away while the underlying stream is still active.
+  sock_.reset();
+
+  // A datagram arriving on the still-active stream must be safely dropped.
+  ResumeAndRun();
+  // GOAWAY left the underlying stream active in the session; close the session
+  // so that it can be destroyed cleanly.
+  session_->CloseSessionOnError(ERR_ABORTED, quic::QUIC_INTERNAL_ERROR,
+                                quic::ConnectionCloseBehavior::SILENT_CLOSE);
+}
+
+TEST_P(QuicProxyDatagramClientSocketTest,
        SocketConnectionSetupBlocksOnConnectResponse) {
   int packet_number = 1;
   mock_quic_data_.AddWrite(SYNCHRONOUS,
@@ -897,5 +946,7 @@ INSTANTIATE_TEST_SUITE_P(
     QuicProxyDatagramClientSocketWriteWithoutConnectResponseTest,
     ::testing::ValuesIn(AllSupportedQuicVersions()),
     ::testing::PrintToStringParamName());
+
+#endif  // BUILDFLAG(ENABLE_QUIC_PROXY_SUPPORT)
 
 }  // namespace net::test

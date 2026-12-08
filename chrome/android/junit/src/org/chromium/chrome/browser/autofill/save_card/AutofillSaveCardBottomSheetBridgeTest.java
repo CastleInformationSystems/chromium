@@ -12,8 +12,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 
 import android.app.Activity;
 
-import androidx.test.filters.SmallTest;
-
+import org.jni_zero.JniRawPtr;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -25,6 +24,9 @@ import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.chrome.browser.autofill.anchored_dialog.AnchoredDialogCoordinator;
+import org.chromium.chrome.browser.autofill.anchored_dialog.AnchoredDialogCoordinatorProvider;
+import org.chromium.chrome.browser.autofill.save_card.AutofillSaveCardBottomSheetBridge.NativeAutofillSaveCardBottomSheetBridge;
 import org.chromium.chrome.browser.layouts.LayoutManagerAppUtils;
 import org.chromium.chrome.browser.layouts.ManagedLayoutManager;
 import org.chromium.chrome.browser.profiles.Profile;
@@ -39,14 +41,18 @@ import org.chromium.ui.base.WindowAndroid;
 import java.util.Collections;
 
 /** Unit tests for {@link AutofillSaveCardBottomSheetBridge}. */
-@SmallTest
 @RunWith(BaseRobolectricTestRunner.class)
 public final class AutofillSaveCardBottomSheetBridgeTest {
-    private static final long NATIVE_AUTOFILL_SAVE_CARD_BOTTOM_SHEET_BRIDGE = 0xb00fb00fL;
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
     @Mock private AutofillSaveCardBottomSheetBridge.Natives mBridgeNatives;
+
+    @Mock
+    private JniRawPtr<NativeAutofillSaveCardBottomSheetBridge>
+            mNativeAutofillSaveCardBottomSheetBridge;
+
     private WindowAndroid mWindow;
     @Mock private ManagedBottomSheetController mBottomSheetController;
+    @Mock private AnchoredDialogCoordinator mAnchoredDialogCoordinator;
     @Mock private ManagedLayoutManager mLayoutManager;
     @Mock private Profile mProfile;
     private AutofillSaveCardBottomSheetBridge mBridge;
@@ -55,18 +61,20 @@ public final class AutofillSaveCardBottomSheetBridgeTest {
     public void setUp() {
         AutofillSaveCardBottomSheetBridgeJni.setInstanceForTesting(mBridgeNatives);
         Activity activity = Robolectric.buildActivity(Activity.class).create().get();
-        mWindow = new WindowAndroid(activity, /* trackOcclusion= */ true);
+        mWindow = new WindowAndroid(activity, /* occlusionTrackingAllowed= */ true);
         BottomSheetControllerFactory.attach(mWindow, mBottomSheetController);
+        AnchoredDialogCoordinatorProvider.attach(mWindow, mAnchoredDialogCoordinator);
         LayoutManagerAppUtils.attach(mWindow, mLayoutManager);
         MockTabModel tabModel = new MockTabModel(mProfile, /* delegate= */ null);
         mBridge =
                 new AutofillSaveCardBottomSheetBridge(
-                        NATIVE_AUTOFILL_SAVE_CARD_BOTTOM_SHEET_BRIDGE, mWindow, tabModel);
+                        mNativeAutofillSaveCardBottomSheetBridge, mWindow, tabModel);
     }
 
     @After
     public void tearDown() {
         LayoutManagerAppUtils.detach(mLayoutManager);
+        AnchoredDialogCoordinatorProvider.detach(mAnchoredDialogCoordinator);
         BottomSheetControllerFactory.detach(mBottomSheetController);
         mWindow.destroy();
     }
@@ -77,7 +85,7 @@ public final class AutofillSaveCardBottomSheetBridgeTest {
                         .withLogoIconDescription("")
                         .withCardDetail(new CardDetail(/* iconId= */ 0, "label", "subLabel"))
                         .withCardDescription("Card description")
-                        .withLegalMessageLines(Collections.EMPTY_LIST)
+                        .withLegalMessageLines(Collections.emptyList())
                         .withTitleText("Title")
                         .withConfirmText("Confirm")
                         .withCancelText("Cancel")
@@ -118,6 +126,7 @@ public final class AutofillSaveCardBottomSheetBridgeTest {
                         any(AutofillSaveCardBottomSheetContent.class),
                         /* animate= */ eq(true),
                         eq(StateChangeReason.NONE));
+        verify(mNativeAutofillSaveCardBottomSheetBridge).release();
     }
 
     @Test
@@ -125,6 +134,7 @@ public final class AutofillSaveCardBottomSheetBridgeTest {
         mBridge.destroy();
 
         verifyNoInteractions(mBottomSheetController);
+        verify(mNativeAutofillSaveCardBottomSheetBridge).release();
     }
 
     @Test
@@ -132,17 +142,17 @@ public final class AutofillSaveCardBottomSheetBridgeTest {
         requestShowContent();
 
         mBridge.destroy();
-        clearInvocations(mBottomSheetController);
+        clearInvocations(mBottomSheetController, mNativeAutofillSaveCardBottomSheetBridge);
 
         mBridge.destroy();
-        verifyNoInteractions(mBottomSheetController);
+        verifyNoInteractions(mBottomSheetController, mNativeAutofillSaveCardBottomSheetBridge);
     }
 
     @Test
     public void testOnUiShown() {
         mBridge.onUiShown();
 
-        verify(mBridgeNatives).onUiShown(eq(NATIVE_AUTOFILL_SAVE_CARD_BOTTOM_SHEET_BRIDGE));
+        verify(mBridgeNatives).onUiShown(eq(mNativeAutofillSaveCardBottomSheetBridge));
     }
 
     @Test
@@ -158,7 +168,7 @@ public final class AutofillSaveCardBottomSheetBridgeTest {
     public void testOnUiAccepted() {
         mBridge.onUiAccepted();
 
-        verify(mBridgeNatives).onUiAccepted(eq(NATIVE_AUTOFILL_SAVE_CARD_BOTTOM_SHEET_BRIDGE));
+        verify(mBridgeNatives).onUiAccepted(eq(mNativeAutofillSaveCardBottomSheetBridge));
     }
 
     @Test
@@ -174,7 +184,7 @@ public final class AutofillSaveCardBottomSheetBridgeTest {
     public void testOnUiCanceled() {
         mBridge.onUiCanceled();
 
-        verify(mBridgeNatives).onUiCanceled(eq(NATIVE_AUTOFILL_SAVE_CARD_BOTTOM_SHEET_BRIDGE));
+        verify(mBridgeNatives).onUiCanceled(eq(mNativeAutofillSaveCardBottomSheetBridge));
     }
 
     @Test
@@ -190,7 +200,7 @@ public final class AutofillSaveCardBottomSheetBridgeTest {
     public void testOnUiIgnored() {
         mBridge.onUiIgnored();
 
-        verify(mBridgeNatives).onUiIgnored(eq(NATIVE_AUTOFILL_SAVE_CARD_BOTTOM_SHEET_BRIDGE));
+        verify(mBridgeNatives).onUiIgnored(eq(mNativeAutofillSaveCardBottomSheetBridge));
     }
 
     @Test

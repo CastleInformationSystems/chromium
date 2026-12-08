@@ -7,7 +7,7 @@
 
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
-#include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
+#include "base/time/time.h"
 #include "chrome/browser/ui/webui/skills/skills.mojom.h"
 #include "components/optimization_guide/core/model_execution/optimization_guide_model_execution_error.h"
 #include "components/skills/public/skill.h"
@@ -19,6 +19,12 @@ namespace content {
 class WebContents;
 }  // namespace content
 
+namespace optimization_guide {
+class ModelQualityLogEntry;
+struct OptimizationGuideModelExecutionResult;
+}  // namespace optimization_guide
+
+class OptimizationGuideKeyedService;
 class Profile;
 
 namespace skills {
@@ -44,6 +50,7 @@ class SkillsDialogHandler : public skills::mojom::DialogHandler {
   // skills::mojom::DialogHandler:
   void SubmitSkill(
       const skills::Skill& skill,
+      skills::mojom::SkillsPromptRefinementOutcome refinement_outcome,
       skills::mojom::DialogHandler::SubmitSkillCallback callback) override;
   void DeleteSkill(const std::string& skill_id) override;
   void CloseDialog() override;
@@ -52,6 +59,10 @@ class SkillsDialogHandler : public skills::mojom::DialogHandler {
   void RefineSkill(
       const skills::Skill& skill,
       skills::mojom::DialogHandler::RefineSkillCallback callback) override;
+  void GenerateNameAndEmoji(
+      const skills::Skill& skill,
+      skills::mojom::DialogHandler::GenerateNameAndEmojiCallback callback)
+      override;
   void GetSignedInEmail(GetSignedInEmailCallback callback) override;
 
  protected:
@@ -61,6 +72,13 @@ class SkillsDialogHandler : public skills::mojom::DialogHandler {
   // Callback for the model execution result for `RefineSkill`.
   void OnRefineSkillResponse(
       skills::mojom::DialogHandler::RefineSkillCallback callback,
+      base::TimeTicks start_time,
+      optimization_guide::OptimizationGuideModelExecutionResult result,
+      std::unique_ptr<optimization_guide::ModelQualityLogEntry> log_entry);
+
+  // Callback for the model execution result for `GenerateNameAndEmoji`.
+  void OnGenerateNameAndEmojiResponse(
+      skills::mojom::DialogHandler::GenerateNameAndEmojiCallback callback,
       optimization_guide::OptimizationGuideModelExecutionResult result,
       std::unique_ptr<optimization_guide::ModelQualityLogEntry> log_entry);
 

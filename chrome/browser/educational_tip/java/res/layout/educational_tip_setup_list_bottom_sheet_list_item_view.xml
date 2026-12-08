@@ -5,7 +5,7 @@ Use of this source code is governed by a BSD-style license that can be
 found in the LICENSE file.
 -->
 
-<org.chromium.chrome.browser.educational_tip.two_cell.EducationalTipSetupListBottomSheetListItemView
+<org.chromium.chrome.browser.educational_tip.two_cell.see_more_bottomsheet.EducationalTipSetupListBottomSheetListItemView
     xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
@@ -31,7 +31,7 @@ found in the LICENSE file.
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:gravity="start"
-        android:textAppearance="@style/TextAppearance.TextMediumThick"
+        android:textAppearance="@style/TextAppearance.TextMediumThick.Primary"
         android:layout_marginStart="@dimen/educational_tip_setup_list_see_more_bottom_sheet_list_item_margin"
         app:layout_constraintBottom_toTopOf="@id/list_item_description"
         app:layout_constraintStart_toEndOf="@id/list_item_icon"
@@ -44,7 +44,7 @@ found in the LICENSE file.
         android:layout_height="wrap_content"
         android:gravity="start"
         android:layout_alignParentBottom="true"
-        android:textAppearance="@style/TextAppearance.TextSmall"
+        android:textAppearance="@style/TextAppearance.TextSmall.Primary"
         android:layout_marginStart="@dimen/educational_tip_setup_list_see_more_bottom_sheet_list_item_margin"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintStart_toEndOf="@id/list_item_icon"
@@ -62,4 +62,4 @@ found in the LICENSE file.
         app:layout_constraintStart_toEndOf="@id/list_item_description"
         app:layout_constraintTop_toTopOf="parent"
         app:layout_constraintBottom_toBottomOf="parent"/>
-</org.chromium.chrome.browser.educational_tip.two_cell.EducationalTipSetupListBottomSheetListItemView>
+</org.chromium.chrome.browser.educational_tip.two_cell.see_more_bottomsheet.EducationalTipSetupListBottomSheetListItemView>

@@ -8,11 +8,13 @@
 #include <optional>
 
 #include "base/notimplemented.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/to_string.h"
 #include "chrome/common/actor/action_result.h"
 #include "chrome/common/actor/actor_constants.h"
-#include "chrome/common/actor/actor_logging.h"
 #include "chrome/renderer/actor/tool_utils.h"
+#include "components/actor/core/actor_logging.h"
+#include "components/actor/public/mojom/actor_types.mojom.h"
 #include "content/public/renderer/render_frame.h"
 #include "third_party/abseil-cpp/absl/strings/str_format.h"
 #include "third_party/blink/public/mojom/content_extraction/script_tools.mojom.h"
@@ -59,11 +61,27 @@ mojom::ActionResultPtr OnToolExecuted(
   script_tool_response->tool->name = name;
   script_tool_response->tool->description = tool->description.Utf8();
   script_tool_response->tool->input_schema = tool->input_schema.Utf8();
-  if (tool->read_only.has_value()) {
+  script_tool_response->tool->output_schema = tool->output_schema.Utf8();
+  if (tool->read_only.has_value() || tool->untrusted_content.has_value() ||
+      tool->consequential.has_value() || tool->debugging.has_value()) {
     script_tool_response->tool->annotations =
         blink::mojom::ScriptToolAnnotations::New();
-    script_tool_response->tool->annotations->read_only =
-        tool->read_only.value();
+    if (tool->read_only.has_value()) {
+      script_tool_response->tool->annotations->read_only =
+          tool->read_only.value();
+    }
+    if (tool->untrusted_content.has_value()) {
+      script_tool_response->tool->annotations->untrusted_content =
+          tool->untrusted_content.value();
+    }
+    if (tool->consequential.has_value()) {
+      script_tool_response->tool->annotations->consequential =
+          tool->consequential.value();
+    }
+    if (tool->debugging.has_value()) {
+      script_tool_response->tool->annotations->debugging =
+          tool->debugging.value();
+    }
   }
   if (!response->IsEmpty()) {
     script_tool_response->result = response->Utf8();
@@ -77,6 +95,7 @@ mojom::ActionResultPtr OnToolExecuted(
 
 ScriptTool::ScriptTool(content::RenderFrame& frame,
                        TaskId task_id,
+                       blink::ToolInvocationToken execution_id,
                        Journal& journal,
                        mojom::ToolTargetPtr target,
                        mojom::ObservedToolTargetPtr observed_target,
@@ -86,33 +105,51 @@ ScriptTool::ScriptTool(content::RenderFrame& frame,
                journal,
                std::move(target),
                std::move(observed_target)),
-      action_(std::move(action)) {}
+      action_(std::move(action)),
+      execution_id_(execution_id) {}
 
 ScriptTool::~ScriptTool() = default;
 
 void ScriptTool::Execute(ToolFinishedCallback callback) {
-  auto weak_this = weak_ptr_factory_.GetWeakPtr();
-  std::optional<uint32_t> execution_id =
-      frame_->GetWebFrame()->GetDocument().ExecuteScriptTool(
-          blink::WebString::FromUTF8(action_->name),
-          blink::WebString::FromUTF8(action_->input_arguments),
-          base::BindOnce(&OnToolExecuted, action_->name,
-                         action_->input_arguments)
-              .Then(std::move(callback)));
-  // If the tool completed synchronously, `this` is now destroyed
-  // via a tool_.reset() call in ToolExecutor::ToolFinished().
-  // We can only write to execution_id_ if this object is still alive.
-  if (weak_this) {
-    execution_id_ = execution_id;
+  // ExecuteScriptTool() synchronously invokes page JavaScript, which may detach
+  // the owning frame or spin a nested message loop that cancels/destroys
+  // `this`. Copy `execution_id_` onto the stack so the reference passed into
+  // Blink remains valid across re-entrancy.
+  const blink::ToolInvocationToken execution_id = execution_id_.value();
+  auto tool_result_cb =
+      base::BindOnce(&OnToolExecuted, action_->name, action_->input_arguments)
+          .Then(std::move(callback));
+  blink::WebDocument document = frame_->GetWebFrame()->GetDocument();
+  // If the browser pinned the action to the tool it observed, execute exactly
+  // that tool, so that a tool the page has since registered under the same
+  // name can't run in its place.
+  if (action_->tool_id) {
+    document.ExecuteScriptTool(
+        execution_id, *action_->tool_id,
+        blink::WebString::FromUtf8(action_->input_arguments),
+        std::move(tool_result_cb));
+    return;
   }
+  document.ExecuteScriptToolByName(
+      execution_id, blink::WebString::FromUtf8(action_->name),
+      blink::WebString::FromUtf8(action_->input_arguments),
+      std::move(tool_result_cb));
 }
 
 void ScriptTool::Cancel() {
   if (!execution_id_.has_value()) {
     return;
   }
-  frame_->GetWebFrame()->GetDocument().CancelScriptTool(execution_id_.value());
-  execution_id_.reset();
+  // CancelScriptTool() synchronously dispatches DOM events that might destroy
+  // the owning frame and this tool. Copy `execution_id_` onto the stack so the
+  // reference passed into Blink stays valid, and use a weak pointer to detect
+  // if `this` is still valid before resetting `execution_id_`.
+  const blink::ToolInvocationToken execution_id = execution_id_.value();
+  base::WeakPtr<ScriptTool> weak_this = weak_ptr_factory_.GetWeakPtr();
+  frame_->GetWebFrame()->GetDocument().CancelScriptTool(execution_id);
+  if (weak_this) {
+    execution_id_.reset();
+  }
 }
 
 std::string ScriptTool::DebugString() const {
@@ -122,6 +159,10 @@ std::string ScriptTool::DebugString() const {
 
 ValidationResult ScriptTool::Validate() {
   return ValidationResult(MakeOkResult());
+}
+
+bool ScriptTool::EnsureTargetInView() {
+  return false;
 }
 
 }  // namespace actor

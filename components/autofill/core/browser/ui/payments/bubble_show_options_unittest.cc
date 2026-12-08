@@ -4,7 +4,7 @@
 
 #include "components/autofill/core/browser/ui/payments/bubble_show_options.h"
 
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/gfx/image/image_unittest_util.h"
 
@@ -52,11 +52,12 @@ TEST_F(BubbleShowOptionsTest, FilledCardInformationBubbleOptionsIsValid) {
     EXPECT_FALSE(options.IsValid());
   }
 
-  // Missing virtual card cardholder name.
+  // Cardholder name is optional (for example, some synced server cards do not
+  // have a cardholder name), so `options` is still valid when it is empty.
   {
     auto options = CreateFilledCardInformationBubbleOptions();
     options.filled_card.SetRawInfo(CREDIT_CARD_NAME_FULL, /*value=*/u"");
-    EXPECT_FALSE(options.IsValid());
+    EXPECT_TRUE(options.IsValid());
   }
 
   // Missing valid virtual card expiration month.

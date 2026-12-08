@@ -4,16 +4,28 @@
 
 package org.chromium.content.browser;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
+import android.graphics.Bitmap;
+
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniPtr;
+import org.jni_zero.JniRawPtr;
+import org.jni_zero.JniType;
+import org.jni_zero.JniTypeToken;
 import org.jni_zero.NativeMethods;
 
+import org.chromium.base.Callback;
 import org.chromium.base.ObserverList;
+import org.chromium.base.TriState;
+import org.chromium.base.TriStateUtils;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.content_public.browser.MediaSession;
 import org.chromium.content_public.browser.MediaSessionObserver;
 import org.chromium.content_public.browser.WebContents;
+import org.chromium.media_session.mojom.MediaSession.SuspendType;
 import org.chromium.services.media_session.MediaImage;
 import org.chromium.services.media_session.MediaMetadata;
 import org.chromium.services.media_session.MediaPosition;
@@ -30,13 +42,16 @@ import java.util.List;
 @JNINamespace("content")
 @NullMarked
 public class MediaSessionImpl extends MediaSession {
-    private long mNativeMediaSessionAndroid;
+    @JniType("::content::MediaSessionAndroid")
+    interface NativeMediaSessionAndroid extends JniTypeToken {}
+
+    private @Nullable JniRawPtr<NativeMediaSessionAndroid> mNativeMediaSessionAndroid;
 
     private final ObserverList<MediaSessionObserver> mObservers;
     private final ObserverList.RewindableIterator<MediaSessionObserver> mObserversIterator;
 
     private boolean mIsControllable;
-    private @Nullable Boolean mIsSuspended;
+    private @TriState int mIsSuspended;
     private @Nullable MediaMetadata mMetadata;
     private @Nullable List<MediaImage> mImagesList;
     private @Nullable HashSet<Integer> mActionSet;
@@ -46,10 +61,11 @@ public class MediaSessionImpl extends MediaSession {
         return MediaSessionImplJni.get().getMediaSessionFromWebContents(webContents);
     }
 
+    @Override
     public void addObserver(MediaSessionObserver observer) {
         mObservers.addObserver(observer);
-        if (mIsSuspended != null) {
-            observer.mediaSessionStateChanged(mIsControllable, mIsSuspended);
+        if (mIsSuspended != TriState.NOT_SET) {
+            observer.mediaSessionStateChanged(mIsControllable, mIsSuspended == TriState.TRUE);
         }
         if (mMetadata != null) {
             observer.mediaSessionMetadataChanged(mMetadata);
@@ -65,6 +81,7 @@ public class MediaSessionImpl extends MediaSession {
         }
     }
 
+    @Override
     public void removeObserver(MediaSessionObserver observer) {
         mObservers.removeObserver(observer);
     }
@@ -75,40 +92,42 @@ public class MediaSessionImpl extends MediaSession {
     }
 
     @Override
-    public void resume() {
-        MediaSessionImplJni.get().resume(mNativeMediaSessionAndroid);
+    public void resume(@SuspendType.EnumType int suspendType) {
+        MediaSessionImplJni.get().resume(assumeNonNull(mNativeMediaSessionAndroid), suspendType);
     }
 
     @Override
-    public void suspend() {
-        MediaSessionImplJni.get().suspend(mNativeMediaSessionAndroid);
+    public void suspend(@SuspendType.EnumType int suspendType) {
+        MediaSessionImplJni.get().suspend(assumeNonNull(mNativeMediaSessionAndroid), suspendType);
     }
 
     @Override
     public void stop() {
-        MediaSessionImplJni.get().stop(mNativeMediaSessionAndroid);
+        MediaSessionImplJni.get().stop(assumeNonNull(mNativeMediaSessionAndroid));
     }
 
     @Override
     public void seek(long millis) {
         assert millis != 0 : "Attempted to seek by an unspecified number of milliseconds";
-        MediaSessionImplJni.get().seek(mNativeMediaSessionAndroid, millis);
+        MediaSessionImplJni.get().seek(assumeNonNull(mNativeMediaSessionAndroid), millis);
     }
 
     @Override
     public void seekTo(long millis) {
         assert millis >= 0 : "Attempted to seek to a negative posision";
-        MediaSessionImplJni.get().seekTo(mNativeMediaSessionAndroid, millis);
+        MediaSessionImplJni.get().seekTo(assumeNonNull(mNativeMediaSessionAndroid), millis);
     }
 
     @Override
     public void didReceiveAction(int action) {
-        MediaSessionImplJni.get().didReceiveAction(mNativeMediaSessionAndroid, action);
+        MediaSessionImplJni.get()
+                .didReceiveAction(assumeNonNull(mNativeMediaSessionAndroid), action);
     }
 
     @Override
     public void requestSystemAudioFocus() {
-        MediaSessionImplJni.get().requestSystemAudioFocus(mNativeMediaSessionAndroid);
+        MediaSessionImplJni.get()
+                .requestSystemAudioFocus(assumeNonNull(mNativeMediaSessionAndroid));
     }
 
     @Override
@@ -116,9 +135,19 @@ public class MediaSessionImpl extends MediaSession {
         return mIsControllable;
     }
 
-    @CalledByNative
-    private boolean hasObservers() {
-        return !mObservers.isEmpty();
+    @Override
+    public void getMediaImageBitmap(
+            MediaImage image,
+            int minimumSizePx,
+            int desiredSizePx,
+            Callback<@Nullable Bitmap> callback) {
+        if (mNativeMediaSessionAndroid == null) {
+            callback.onResult(null);
+            return;
+        }
+        MediaSessionImplJni.get()
+                .getMediaImageBitmap(
+                        mNativeMediaSessionAndroid, image, minimumSizePx, desiredSizePx, callback);
     }
 
     @CalledByNative
@@ -130,13 +159,16 @@ public class MediaSessionImpl extends MediaSession {
             mObserversIterator.next().stopObserving();
         }
         mObservers.clear();
-        mNativeMediaSessionAndroid = 0;
+        if (mNativeMediaSessionAndroid != null) {
+            mNativeMediaSessionAndroid.release();
+            mNativeMediaSessionAndroid = null;
+        }
     }
 
     @CalledByNative
     private void mediaSessionStateChanged(boolean isControllable, boolean isSuspended) {
         mIsControllable = isControllable;
-        mIsSuspended = isSuspended;
+        mIsSuspended = TriStateUtils.from(isSuspended);
 
         for (mObserversIterator.rewind(); mObserversIterator.hasNext(); ) {
             mObserversIterator.next().mediaSessionStateChanged(isControllable, isSuspended);
@@ -144,7 +176,7 @@ public class MediaSessionImpl extends MediaSession {
     }
 
     @CalledByNative
-    private void mediaSessionMetadataChanged(MediaMetadata metadata) {
+    private void mediaSessionMetadataChanged(@Nullable MediaMetadata metadata) {
         mMetadata = metadata;
         for (mObserversIterator.rewind(); mObserversIterator.hasNext(); ) {
             mObserversIterator.next().mediaSessionMetadataChanged(metadata);
@@ -180,31 +212,42 @@ public class MediaSessionImpl extends MediaSession {
     }
 
     @CalledByNative
-    private static MediaSessionImpl create(long nativeMediaSession) {
+    static MediaSessionImpl create(JniRawPtr<NativeMediaSessionAndroid> nativeMediaSession) {
         return new MediaSessionImpl(nativeMediaSession);
     }
 
-    private MediaSessionImpl(long nativeMediaSession) {
+    private MediaSessionImpl(JniRawPtr<NativeMediaSessionAndroid> nativeMediaSession) {
         mNativeMediaSessionAndroid = nativeMediaSession;
         mObservers = new ObserverList<MediaSessionObserver>();
         mObserversIterator = mObservers.rewindableIterator();
     }
 
     @NativeMethods
-    interface Natives {
-        void resume(long nativeMediaSessionAndroid);
+    public interface Natives {
+        void resume(
+                JniPtr<NativeMediaSessionAndroid> self,
+                @JniType("media_session::mojom::MediaSession::SuspendType") int suspendType);
 
-        void suspend(long nativeMediaSessionAndroid);
+        void suspend(
+                JniPtr<NativeMediaSessionAndroid> self,
+                @JniType("media_session::mojom::MediaSession::SuspendType") int suspendType);
 
-        void stop(long nativeMediaSessionAndroid);
+        void stop(JniPtr<NativeMediaSessionAndroid> self);
 
-        void seek(long nativeMediaSessionAndroid, long millis);
+        void seek(JniPtr<NativeMediaSessionAndroid> self, long millis);
 
-        void seekTo(long nativeMediaSessionAndroid, long millis);
+        void seekTo(JniPtr<NativeMediaSessionAndroid> self, long millis);
 
-        void didReceiveAction(long nativeMediaSessionAndroid, int action);
+        void didReceiveAction(JniPtr<NativeMediaSessionAndroid> self, int action);
 
-        void requestSystemAudioFocus(long nativeMediaSessionAndroid);
+        void requestSystemAudioFocus(JniPtr<NativeMediaSessionAndroid> self);
+
+        void getMediaImageBitmap(
+                JniPtr<NativeMediaSessionAndroid> self,
+                MediaImage image,
+                int minimumSizePx,
+                int desiredSizePx,
+                Callback<@Nullable Bitmap> callback);
 
         MediaSessionImpl getMediaSessionFromWebContents(WebContents contents);
     }

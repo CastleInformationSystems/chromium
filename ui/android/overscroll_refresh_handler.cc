@@ -55,10 +55,10 @@ void OverscrollRefreshHandler::PullUpdate(float x_delta, float y_delta) {
                                      x_delta, y_delta);
 }
 
-void OverscrollRefreshHandler::PullRelease(bool allow_refresh) {
+void OverscrollRefreshHandler::PullRelease(OverscrollActivationStatus status) {
   auto* env = AttachCurrentThread();
   Java_OverscrollRefreshHandler_release(env, GetRefreshHandlerChecked(env),
-                                        allow_refresh);
+                                        std::to_underlying(status));
 }
 
 void OverscrollRefreshHandler::PullReset() {
@@ -70,7 +70,7 @@ ScopedJavaLocalRef<jobject> OverscrollRefreshHandler::GetRefreshHandlerChecked(
     JNIEnv* env) const {
   auto refresh_handler = Java_OverscrollRefreshHandler_getRef(
       env, reinterpret_cast<intptr_t>(this));
-  DCHECK(!refresh_handler.is_null());
+  CHECK(!refresh_handler.is_null(), base::NotFatalUntil::M163);
   return refresh_handler;
 }
 

@@ -6,16 +6,15 @@
 
 #include <algorithm>
 #include <memory>
+#include <ranges>
 #include <string>
 #include <utility>
 
 #include "base/command_line.h"
-#include "base/containers/adapters.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
 #include "base/memory/raw_ptr.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
@@ -193,7 +192,7 @@ int CalculateRelevanceScoreUsingScoringParams(
 
 // Extracts typed_count, visit_count, and last_visited time from the URLRow and
 // puts them in the additional info field of the `match` for display in
-// about:omnibox.
+// chrome://omnibox-internals.
 void RecordAdditionalInfoFromUrlRow(const history::URLRow& info,
                                     AutocompleteMatch* match) {
   match->RecordAdditionalInfo("typed count", info.typed_count());
@@ -337,7 +336,7 @@ HistoryURLProvider::VisitClassifier::VisitClassifier(
   // empty prefix to those that have most components).
   const std::string& desired_tld = input.desired_tld();
   const URLPrefixes& url_prefixes = URLPrefix::GetURLPrefixes();
-  for (const URLPrefix& url_prefix : base::Reversed(url_prefixes)) {
+  for (const URLPrefix& url_prefix : std::views::reverse(url_prefixes)) {
     const GURL url_with_prefix = url_formatter::FixupURL(
         base::UTF16ToUTF8(url_prefix.prefix + input.text()), desired_tld);
     if (url_with_prefix.is_valid() &&
@@ -400,7 +399,7 @@ size_t HistoryURLProviderParams::EstimateMemoryUsage() const {
 
 HistoryURLProvider::HistoryURLProvider(AutocompleteProviderClient* client,
                                        AutocompleteProviderListener* listener)
-    : HistoryProvider(AutocompleteProvider::TYPE_HISTORY_URL, client),
+    : HistoryProvider(AutocompleteProvider::Type::kHistoryUrl, client),
       params_(nullptr),
       search_url_database_(OmniboxFieldTrial::HUPSearchDatabase()) {
   AddListener(listener);
@@ -475,7 +474,7 @@ void HistoryURLProvider::Start(const AutocompleteInput& input,
   }
 
   what_you_typed_match.relevance = CalculateRelevance(WHAT_YOU_TYPED, 0);
-  if (autocomplete_input.InKeywordMode()) {
+  if (autocomplete_input.in_keyword_mode()) {
     // TODO(yoangela): We may want to suppress what you typed matches when in
     // keyword mode.
     what_you_typed_match.from_keyword = true;
@@ -622,7 +621,7 @@ void HistoryURLProvider::DoAutocomplete(history::HistoryBackend* backend,
   // In keyword mode, it's possible we only provide results from one or two
   // autocomplete provider(s), so it's sometimes necessary to show more results
   // than provider_max_matches_.
-  size_t max_matches = params->input.InKeywordMode()
+  size_t max_matches = params->input.in_keyword_mode()
                            ? provider_max_matches_in_keyword_mode_
                            : provider_max_matches_;
 
@@ -1121,7 +1120,7 @@ AutocompleteMatch HistoryURLProvider::HistoryMatchToACMatch(
   bool deletable =
       !!info.visit_count() && client()->AllowDeletingBrowserHistory();
   AutocompleteMatch match(this, relevance, deletable,
-                          AutocompleteMatchType::HISTORY_URL);
+                          omnibox::AutocompleteMatchType::kHistoryUrl);
   match.typed_count = info.typed_count();
   match.destination_url = info.url();
   DCHECK(match.destination_url.is_valid());
@@ -1172,7 +1171,7 @@ AutocompleteMatch HistoryURLProvider::HistoryMatchToACMatch(
     match.SetAllowedToBeDefault(params.input_before_fixup);
   }
 
-  if (params.input.InKeywordMode()) {
+  if (params.input.in_keyword_mode()) {
     match.from_keyword = true;
   }
 

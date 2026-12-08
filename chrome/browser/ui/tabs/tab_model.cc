@@ -10,9 +10,9 @@
 #include "base/check.h"
 #include "base/memory/ptr_util.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/sessions/session_tab_helper_factory.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-#include "chrome/browser/ui/tab_helpers.h"
 #include "chrome/browser/ui/tabs/features.h"
 #include "chrome/browser/ui/tabs/public/tab_dialog_manager.h"
 #include "chrome/browser/ui/tabs/public/tab_features.h"
@@ -22,12 +22,15 @@
 #include "chrome/browser/ui/ui_features.h"
 #include "components/constrained_window/constrained_window_views.h"
 #include "components/sessions/content/session_tab_helper.h"
+#include "components/sessions/core/session_id.h"
 #include "components/split_tabs/split_tab_id.h"
+#include "components/tab_groups/tab_group_id.h"
 #include "components/tabs/public/split_tab_collection.h"
 #include "components/tabs/public/tab_collection.h"
 #include "components/tabs/public/tab_group_tab_collection.h"
 #include "components/web_modal/modal_dialog_host.h"
 #include "components/web_modal/web_contents_modal_dialog_host.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -53,9 +56,7 @@ TabModel::TabModel(std::unique_ptr<content::WebContents> contents,
       soon_to_be_owning_model_(soon_to_be_owning_model) {
   tabs::TabLookupFromWebContents::CreateForWebContents(contents_, this);
 
-  // TODO(https://crbug.com/362038317): Tab-helpers should be created in exactly
-  // one place, which is here.
-  TabHelpers::AttachTabHelpers(contents_);
+  CreateSessionServiceTabHelper(contents_);
   tab_features_ = std::make_unique<TabFeatures>();
   const SessionID session_id = sessions::SessionTabHelper::IdForTab(contents_);
   CHECK(session_id.is_valid());
@@ -78,7 +79,6 @@ void TabModel::OnAddedToModel(TabStripModel* owning_model) {
   CHECK(!owning_model_);
   CHECK(owning_model);
   owning_model_ = owning_model;
-  owning_model_->AddObserver(this);
 
   // Being detached is equivalent to being in the background. So after
   // detachment, if the tab is in the foreground, we must send a notification.
@@ -95,7 +95,6 @@ void TabModel::OnRemovedFromModel() {
   // Going through each field here:
   // Keep `contents_`, obviously.
 
-  owning_model_->RemoveObserver(this);
   owning_model_ = nullptr;
 
   // At this point tab is detached.
@@ -201,6 +200,28 @@ content::WebContents* TabModel::GetContents() const {
   return contents_;
 }
 
+void TabModel::LoadIfNeeded() {
+  if (contents_ && contents_->GetController().NeedsReload()) {
+    contents_->GetController().LoadIfNecessary();
+  }
+}
+
+std::u16string TabModel::GetTitle() const {
+  return contents_ ? contents_->GetTitle() : std::u16string();
+}
+
+GURL TabModel::GetURL() const {
+  return contents_ ? contents_->GetLastCommittedURL() : GURL();
+}
+
+base::Time TabModel::GetLastActiveTime() const {
+  return contents_ ? contents_->GetLastActiveTime() : base::Time();
+}
+
+Profile* TabModel::GetProfile() const {
+  return Profile::FromBrowserContext(contents_->GetBrowserContext());
+}
+
 base::CallbackListSubscription TabModel::RegisterWillDiscardContents(
     TabInterface::WillDiscardContentsCallback callback) {
   return will_discard_contents_callback_list_.Add(std::move(callback));
@@ -292,7 +313,7 @@ BrowserWindowInterface* TabModel::GetBrowserWindowInterface() {
 }
 
 const BrowserWindowInterface* TabModel::GetBrowserWindowInterface() const {
-  return GetModelForTabInterface()->delegate()->GetBrowserWindowInterface();
+  return const_cast<TabModel*>(this)->GetBrowserWindowInterface();
 }
 
 tabs::TabFeatures* TabModel::GetTabFeatures() {
@@ -327,23 +348,11 @@ void TabModel::Close() {
   auto* window_interface = GetBrowserWindowInterface();
   auto* tab_strip = window_interface->GetTabStripModel();
   CHECK(tab_strip);
-  const int tab_idx = tab_strip->GetIndexOfTab(this);
-  CHECK(tab_idx != TabStripModel::kNoTab);
-  tab_strip->CloseWebContentsAt(tab_idx, TabCloseTypes::CLOSE_NONE);
+  tab_strip->CloseWebContents(contents_.get(), TabCloseTypes::CLOSE_NONE);
 }
 
-void TabModel::OnTabStripModelChanged(
-    TabStripModel* tab_strip_model,
-    const TabStripModelChange& change,
-    const TabStripSelectionChange& selection) {
-  if (!selection.active_tab_changed()) {
-    return;
-  }
-
-  if (selection.new_contents == GetContents()) {
-    did_enter_foreground_callback_list_.Notify(this);
-    return;
-  }
+void TabModel::DidEnterForeground(base::PassKey<TabStripModel>) {
+  did_enter_foreground_callback_list_.Notify(this);
 }
 
 void TabModel::OnVisibilityChanged(content::Visibility visibility) {
@@ -374,13 +383,10 @@ TabStripModel* TabModel::GetModelForTabInterface() const {
   return soon_to_be_owning_model_ ? soon_to_be_owning_model_ : owning_model_;
 }
 
-// TODO(crbug.com/392950857): Consider making collections responsible for
-// updating the properties of their children. TabModel::OnAddedToModel could be
-// called from here instead of manually doing it in TabStripModel.
 void TabModel::UpdateProperties() {
   bool pinned = false;
-  std::optional<tab_groups::TabGroupId> group = std::nullopt;
-  std::optional<split_tabs::SplitTabId> split = std::nullopt;
+  std::optional<tab_groups::TabGroupId> group;
+  std::optional<split_tabs::SplitTabId> split;
 
   TabCollection* ancestor = parent_collection_;
   while (ancestor) {
@@ -435,12 +441,15 @@ void TabModel::WriteIntoTrace(perfetto::TracedValue context) const {
 
 std::unique_ptr<content::WebContents> TabModel::DiscardContents(
     std::unique_ptr<content::WebContents> contents) {
+  CHECK_EQ(contents_->GetBrowserContext(), contents->GetBrowserContext());
+  CreateSessionServiceTabHelper(contents.get());
   will_discard_contents_callback_list_.Notify(this, contents_, contents.get());
   contents_->RemoveUserData(tabs::TabLookupFromWebContents::UserDataKey());
   std::unique_ptr<content::WebContents> old_contents =
       std::move(contents_owned_);
   contents_owned_ = std::move(contents);
   contents_ = contents_owned_.get();
+  WebContentsObserver::Observe(contents_);
 
   const SessionID session_id = sessions::SessionTabHelper::IdForTab(contents_);
   CHECK(session_id.is_valid());

@@ -10,7 +10,6 @@
 #include <utility>
 
 #include "ash/constants/ash_switches.h"
-#include "ash/display/cros_display_config.h"
 #include "ash/display/screen_orientation_controller.h"
 #include "ash/display/screen_orientation_controller_test_api.h"
 #include "ash/public/cpp/test/shell_test_api.h"
@@ -23,7 +22,6 @@
 #include "chrome/browser/extensions/system_display/display_info_provider_chromeos.h"
 #include "chrome/test/base/chrome_ash_test_base.h"
 #include "extensions/common/api/system_display.h"
-#include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "ui/display/display.h"
 #include "ui/display/display_layout.h"
 #include "ui/display/display_switches.h"
@@ -65,19 +63,8 @@ class DisplayInfoProviderChromeosTest : public ChromeAshTestBase {
 
     ChromeAshTestBase::SetUp();
 
-    // Note: for now we have two instances of CrosDisplayConfig, one owned by
-    // ash::Shell and this one. Since CrosDisplayConfig just provides an
-    // interface and doesn't own any classes this should be fine.
-    cros_display_config_ = std::make_unique<ash::CrosDisplayConfig>();
-
-    // Initialize the DisplayInfoProviderChromeOS with a remote connected to our
-    // local implementation.
-    mojo::PendingRemote<crosapi::mojom::CrosDisplayConfigController>
-        display_config;
-    cros_display_config_->BindReceiver(
-        display_config.InitWithNewPipeAndPassReceiver());
     DisplayInfoProvider::InitializeForTesting(
-        new DisplayInfoProviderChromeOS(std::move(display_config)));
+        new DisplayInfoProviderChromeOS());
 
     provider_ = DisplayInfoProvider::Get();
     ASSERT_TRUE(provider_);
@@ -86,14 +73,6 @@ class DisplayInfoProviderChromeosTest : public ChromeAshTestBase {
     // manager.
     base::RunLoop().RunUntilIdle();
     EXPECT_FALSE(display::Screen::Get()->InTabletMode());
-  }
-
-  void TearDown() override {
-    // Destroy CrosDisplayConfig before the ash::Shell is destroyed, since it
-    // depends on the TabletModeController and the ScreenOrientationController.
-    cros_display_config_.reset();
-
-    ChromeAshTestBase::TearDown();
   }
 
   float GetDisplayZoom(int64_t display_id) {
@@ -161,30 +140,6 @@ class DisplayInfoProviderChromeosTest : public ChromeAshTestBase {
     return GetAllDisplaysInfoSetSingleUnified(false);
   }
 
-  DisplayLayoutList GetDisplayLayout() {
-    DisplayLayoutList result;
-    base::RunLoop run_loop;
-    provider_->GetDisplayLayout(base::BindOnce(
-        [](DisplayLayoutList* result_ptr, base::OnceClosure callback,
-           DisplayLayoutList result) {
-          *result_ptr = std::move(result);
-          std::move(callback).Run();
-        },
-        &result, run_loop.QuitClosure()));
-    run_loop.Run();
-    return result;
-  }
-
-  bool SetDisplayLayout(const DisplayLayoutList& layouts) {
-    std::string result;
-    base::RunLoop run_loop;
-    provider_->SetDisplayLayout(
-        layouts,
-        base::BindOnce(&ErrorCallback, &result, run_loop.QuitClosure()));
-    run_loop.Run();
-    return result.empty();
-  }
-
   bool SetMirrorMode(const api::system_display::MirrorModeInfo& info) {
     std::string result;
     base::RunLoop run_loop;
@@ -193,9 +148,6 @@ class DisplayInfoProviderChromeosTest : public ChromeAshTestBase {
     run_loop.Run();
     return result.empty();
   }
-
- private:
-  std::unique_ptr<ash::CrosDisplayConfig> cros_display_config_;
 
  protected:
   raw_ptr<DisplayInfoProvider> provider_;
@@ -548,7 +500,7 @@ TEST_F(DisplayInfoProviderChromeosTest, GetRotation) {
 }
 
 TEST_F(DisplayInfoProviderChromeosTest, GetDPI) {
-  UpdateDisplay("500x600,400x520*2");
+  UpdateDisplay("500x600,400x640*2");
   DisplayUnitInfoList result;
   result = GetAllDisplaysInfo();
 
@@ -558,7 +510,7 @@ TEST_F(DisplayInfoProviderChromeosTest, GetDPI) {
   EXPECT_EQ(96, result[0].dpi_x);
   EXPECT_EQ(96, result[0].dpi_y);
 
-  EXPECT_EQ("500,0 200x260", SystemInfoDisplayBoundsToString(result[1].bounds));
+  EXPECT_EQ("500,0 200x320", SystemInfoDisplayBoundsToString(result[1].bounds));
   // DPI should be 96 (native dpi) * 200 (display) / 400 (native) when ui scale
   // is 2.
   EXPECT_EQ(96 / 2, result[1].dpi_x);
@@ -575,13 +527,13 @@ TEST_F(DisplayInfoProviderChromeosTest, GetDPI) {
   EXPECT_EQ(96, result[0].dpi_x);
   EXPECT_EQ(96, result[0].dpi_y);
 
-  EXPECT_EQ("0,0 200x260", SystemInfoDisplayBoundsToString(result[1].bounds));
+  EXPECT_EQ("0,0 200x320", SystemInfoDisplayBoundsToString(result[1].bounds));
   EXPECT_EQ(96 / 2, result[1].dpi_x);
   EXPECT_EQ(96 / 2, result[1].dpi_y);
 }
 
 TEST_F(DisplayInfoProviderChromeosTest, GetVisibleArea) {
-  UpdateDisplay("640x720*2/o, 400x520/o");
+  UpdateDisplay("800x1280*2/o, 400x520/o");
   DisplayUnitInfoList result;
   result = GetAllDisplaysInfo();
 
@@ -593,7 +545,7 @@ TEST_F(DisplayInfoProviderChromeosTest, GetVisibleArea) {
   ASSERT_TRUE(DisplayExists(display_id)) << display_id << " not found";
 
   // Default overscan is 5%.
-  EXPECT_EQ("304,0 380x494", SystemInfoDisplayBoundsToString(result[1].bounds));
+  EXPECT_EQ("380,0 380x494", SystemInfoDisplayBoundsToString(result[1].bounds));
   EXPECT_EQ("13,10,13,10", SystemInfoDisplayInsetsToString(result[1].overscan));
 
   GetDisplayManager()->SetOverscanInsets(display_id,
@@ -603,7 +555,7 @@ TEST_F(DisplayInfoProviderChromeosTest, GetVisibleArea) {
   ASSERT_EQ(2u, result.size());
 
   EXPECT_EQ(base::NumberToString(display_id), result[1].id);
-  EXPECT_EQ("304,0 310x450", SystemInfoDisplayBoundsToString(result[1].bounds));
+  EXPECT_EQ("380,0 310x450", SystemInfoDisplayBoundsToString(result[1].bounds));
   EXPECT_EQ("20,30,50,60", SystemInfoDisplayInsetsToString(result[1].overscan));
 
   // Set insets for the primary screen. Note that it has 2x scale.
@@ -611,8 +563,8 @@ TEST_F(DisplayInfoProviderChromeosTest, GetVisibleArea) {
       << "Display id must be convertible to integer: " << result[0].id;
   ASSERT_TRUE(DisplayExists(display_id)) << display_id << " not found";
 
-  EXPECT_EQ("0,0 304x342", SystemInfoDisplayBoundsToString(result[0].bounds));
-  EXPECT_EQ("9,8,9,8", SystemInfoDisplayInsetsToString(result[0].overscan));
+  EXPECT_EQ("0,0 380x608", SystemInfoDisplayBoundsToString(result[0].bounds));
+  EXPECT_EQ("16,10,16,10", SystemInfoDisplayInsetsToString(result[0].overscan));
 
   GetDisplayManager()->SetOverscanInsets(display_id,
                                          gfx::Insets::TLBR(10, 20, 30, 40));
@@ -621,8 +573,17 @@ TEST_F(DisplayInfoProviderChromeosTest, GetVisibleArea) {
   ASSERT_EQ(2u, result.size());
 
   EXPECT_EQ(base::NumberToString(display_id), result[0].id);
-  EXPECT_EQ("0,0 260x320", SystemInfoDisplayBoundsToString(result[0].bounds));
+  EXPECT_EQ("0,0 340x600", SystemInfoDisplayBoundsToString(result[0].bounds));
   EXPECT_EQ("10,20,30,40", SystemInfoDisplayInsetsToString(result[0].overscan));
+
+  // Oversized stored insets on 800x1280*2 report the clamped DIP overscan
+  // (200x320 px = 100x160 DIP).
+  GetDisplayManager()->SetOverscanInsets(display_id, gfx::Insets(500));
+  result = GetAllDisplaysInfo();
+  ASSERT_EQ(2u, result.size());
+  EXPECT_EQ("0,0 200x320", SystemInfoDisplayBoundsToString(result[0].bounds));
+  EXPECT_EQ("160,100,160,100",
+            SystemInfoDisplayInsetsToString(result[0].overscan));
 }
 
 TEST_F(DisplayInfoProviderChromeosTest, GetMirroring) {
@@ -713,7 +674,7 @@ TEST_F(DisplayInfoProviderChromeosTest, Layout) {
   std::string primary_id = displays[0].id;
   ASSERT_EQ(3u, displays.size());
 
-  DisplayLayoutList layout = GetDisplayLayout();
+  DisplayLayoutList layout = provider_->GetDisplayLayout();
 
   ASSERT_EQ(2u, layout.size());
 
@@ -735,10 +696,10 @@ TEST_F(DisplayInfoProviderChromeosTest, Layout) {
   layout[1].offset = -100;
 
   // Update with modified layout.
-  EXPECT_TRUE(SetDisplayLayout(layout));
+  EXPECT_TRUE(provider_->SetDisplayLayout(layout).has_value());
 
   // Get updated layout.
-  layout = GetDisplayLayout();
+  layout = provider_->GetDisplayLayout();
 
   // Confirm modified layout.
   EXPECT_EQ(displays[1].id, layout[0].id);
@@ -756,11 +717,11 @@ TEST_F(DisplayInfoProviderChromeosTest, Layout) {
   // Test setting invalid layout fails.
   layout[0].parent_id = displays[2].id;
   layout[1].parent_id = displays[1].id;
-  EXPECT_FALSE(SetDisplayLayout(layout));
+  EXPECT_FALSE(provider_->SetDisplayLayout(layout).has_value());
 }
 
 TEST_F(DisplayInfoProviderChromeosTest, UnifiedModeLayout) {
-  UpdateDisplay("500x300,400x500,300x600,200x300");
+  UpdateDisplay("500x300,400x500,300x600,200x400");
   GetDisplayManager()->SetUnifiedDesktopEnabled(true);
   EXPECT_TRUE(GetDisplayManager()->IsInUnifiedMode());
 
@@ -768,7 +729,7 @@ TEST_F(DisplayInfoProviderChromeosTest, UnifiedModeLayout) {
   ASSERT_EQ(4u, displays.size());
 
   // Get the default layout, which should be a horizontal layout.
-  DisplayLayoutList default_layout = GetDisplayLayout();
+  DisplayLayoutList default_layout = provider_->GetDisplayLayout();
 
   // There is no placement for the primary display.
   ASSERT_EQ(3u, default_layout.size());
@@ -791,7 +752,7 @@ TEST_F(DisplayInfoProviderChromeosTest, UnifiedModeLayout) {
   EXPECT_EQ(0, default_layout[2].offset);
 
   // Create a 2x2 matrix layout.
-  // [3][200 x 300] [1][400 x 500]
+  // [3][200 x 400] [1][400 x 500]
   // [2][300 x 600] [0][500 x 300]
   DisplayLayoutList layout;
   layout.resize(3u);
@@ -805,8 +766,8 @@ TEST_F(DisplayInfoProviderChromeosTest, UnifiedModeLayout) {
   layout[2].parent_id = displays[2].id;
   layout[2].position = api::system_display::LayoutPosition::kRight;
 
-  EXPECT_TRUE(SetDisplayLayout(layout));
-  EXPECT_EQ(gfx::Size(650, 743),
+  EXPECT_TRUE(provider_->SetDisplayLayout(layout).has_value());
+  EXPECT_EQ((gfx::Size{650, 800}),
             display::Screen::Get()->GetPrimaryDisplay().size());
   EXPECT_EQ(
       displays[2].id,
@@ -816,7 +777,7 @@ TEST_F(DisplayInfoProviderChromeosTest, UnifiedModeLayout) {
                                .id()));
 
   // Confirm the new layout.
-  DisplayLayoutList new_layout = GetDisplayLayout();
+  DisplayLayoutList new_layout = provider_->GetDisplayLayout();
   ASSERT_EQ(3u, new_layout.size());
 
   EXPECT_EQ(layout[0].id, new_layout[0].id);
@@ -1038,7 +999,7 @@ TEST_F(DisplayInfoProviderChromeosTest, SetBoundsOriginTopOutside) {
 
 TEST_F(DisplayInfoProviderChromeosTest,
        SetBoundsOriginLeftButSharesBottomSide) {
-  UpdateDisplay("1200x600,1000x100");
+  UpdateDisplay("1200x600,1000x200");
 
   const display::Display& secondary =
       display::test::DisplayManagerTestApi(display_manager())
@@ -1050,44 +1011,44 @@ TEST_F(DisplayInfoProviderChromeosTest,
   EXPECT_TRUE(
       CallSetDisplayUnitInfo(base::NumberToString(secondary.id()), info));
 
-  EXPECT_EQ("-650,600 1000x100", secondary.bounds().ToString());
+  EXPECT_EQ("-650,600 1000x200", secondary.bounds().ToString());
 }
 
 TEST_F(DisplayInfoProviderChromeosTest, SetBoundsOriginRightButSharesTopSide) {
-  UpdateDisplay("1200x600,1000x100");
+  UpdateDisplay("1200x600,1000x200");
 
   const display::Display& secondary =
       display::test::DisplayManagerTestApi(display_manager())
           .GetSecondaryDisplay();
   api::system_display::DisplayProperties info;
   info.bounds_origin_x = 850;
-  info.bounds_origin_y = -150;
+  info.bounds_origin_y = -250;
 
   EXPECT_TRUE(
       CallSetDisplayUnitInfo(base::NumberToString(secondary.id()), info));
 
-  EXPECT_EQ("850,-100 1000x100", secondary.bounds().ToString());
+  EXPECT_EQ("850,-200 1000x200", secondary.bounds().ToString());
 }
 
 TEST_F(DisplayInfoProviderChromeosTest, SetBoundsOriginTopButSharesLeftSide) {
-  UpdateDisplay("1200x600,1000x100/l");
+  UpdateDisplay("1200x600,1000x200/l");
 
   const display::Display& secondary =
       display::test::DisplayManagerTestApi(display_manager())
           .GetSecondaryDisplay();
   api::system_display::DisplayProperties info;
-  info.bounds_origin_x = -150;
+  info.bounds_origin_x = -250;
   info.bounds_origin_y = -650;
 
   EXPECT_TRUE(
       CallSetDisplayUnitInfo(base::NumberToString(secondary.id()), info));
 
-  EXPECT_EQ("-100,-650 100x1000", secondary.bounds().ToString());
+  EXPECT_EQ("-200,-650 200x1000", secondary.bounds().ToString());
 }
 
 TEST_F(DisplayInfoProviderChromeosTest,
        SetBoundsOriginBottomButSharesRightSide) {
-  UpdateDisplay("1200x600,1000x100/l");
+  UpdateDisplay("1200x600,1000x200/l");
 
   const display::Display& secondary =
       display::test::DisplayManagerTestApi(display_manager())
@@ -1099,7 +1060,7 @@ TEST_F(DisplayInfoProviderChromeosTest,
   EXPECT_TRUE(
       CallSetDisplayUnitInfo(base::NumberToString(secondary.id()), info));
 
-  EXPECT_EQ("1200,450 100x1000", secondary.bounds().ToString());
+  EXPECT_EQ("1200,450 200x1000", secondary.bounds().ToString());
 }
 
 TEST_F(DisplayInfoProviderChromeosTest, SetBoundsOriginPrimaryHiDPI) {
@@ -1389,6 +1350,12 @@ TEST_F(DisplayInfoProviderChromeosTest, SetOverscanLargerThanHorizontalBounds) {
 
   EXPECT_FALSE(
       CallSetDisplayUnitInfo(base::NumberToString(secondary.id()), info));
+
+  // Exceeding 1/4 width (75 DIP) on a single edge also fails.
+  info.overscan->left = 10;
+  info.overscan->right = 76;
+  EXPECT_FALSE(
+      CallSetDisplayUnitInfo(base::NumberToString(secondary.id()), info));
 }
 
 TEST_F(DisplayInfoProviderChromeosTest, SetOverscanLargerThanVerticalBounds) {
@@ -1407,6 +1374,12 @@ TEST_F(DisplayInfoProviderChromeosTest, SetOverscanLargerThanVerticalBounds) {
 
   EXPECT_FALSE(
       CallSetDisplayUnitInfo(base::NumberToString(secondary.id()), info));
+
+  // Exceeding 1/4 height (250 DIP) on a single edge also fails.
+  info.overscan->top = 251;
+  info.overscan->bottom = 10;
+  EXPECT_FALSE(
+      CallSetDisplayUnitInfo(base::NumberToString(secondary.id()), info));
 }
 
 TEST_F(DisplayInfoProviderChromeosTest, SetOverscan) {
@@ -1418,20 +1391,20 @@ TEST_F(DisplayInfoProviderChromeosTest, SetOverscan) {
   api::system_display::DisplayProperties info;
   info.overscan.emplace();
   info.overscan->left = 20;
-  info.overscan->top = 199;
-  info.overscan->right = 130;
+  info.overscan->top = 125;
+  info.overscan->right = 75;
   info.overscan->bottom = 51;
 
   EXPECT_TRUE(
       CallSetDisplayUnitInfo(base::NumberToString(secondary.id()), info));
 
-  EXPECT_EQ("1200,0 150x250", secondary.bounds().ToString());
+  EXPECT_EQ("1200,0 205x324", secondary.bounds().ToString());
   const gfx::Insets overscan =
       GetDisplayManager()->GetOverscanInsets(secondary.id());
 
   EXPECT_EQ(20, overscan.left());
-  EXPECT_EQ(199, overscan.top());
-  EXPECT_EQ(130, overscan.right());
+  EXPECT_EQ(125, overscan.top());
+  EXPECT_EQ(75, overscan.right());
   EXPECT_EQ(51, overscan.bottom());
 }
 
@@ -1705,7 +1678,7 @@ TEST_F(DisplayInfoProviderChromeosTest, SetMIXEDMode) {
   }
 
   // Add more displays.
-  UpdateDisplay("200x150,600x550,700x650");
+  UpdateDisplay("400x300,600x550,700x650");
   display::DisplayIdList id_list =
       display_manager()->GetConnectedDisplayIdList();
   EXPECT_EQ(3U, id_list.size());

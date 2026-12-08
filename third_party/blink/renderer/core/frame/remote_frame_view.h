@@ -11,6 +11,7 @@
 #include "base/time/time.h"
 #include "third_party/blink/public/mojom/frame/lifecycle.mojom-blink-forward.h"
 #include "third_party/blink/public/mojom/frame/viewport_intersection_state.mojom-blink.h"
+#include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-blink-forward.h"
 #include "third_party/blink/renderer/core/frame/embedded_content_view.h"
 #include "third_party/blink/renderer/core/frame/frame_view.h"
 #include "third_party/blink/renderer/core/layout/natural_sizing_info.h"
@@ -49,9 +50,8 @@ class CORE_EXPORT RemoteFrameView final
     return *remote_frame_;
   }
 
-  void Dispose() override;
+  void Dispose();
   void SetFrameRect(const gfx::Rect&) override;
-  void PropagateFrameRects() override;
   void ZoomFactorChanged(float zoom_factor) override;
   void Paint(const PaintInfo&,
              const CullRect&,
@@ -64,7 +64,7 @@ class CORE_EXPORT RemoteFrameView final
 
   void UpdateIntersectionObserverStatus() override;
   void UpdateViewportIntersectionsForSubtree(
-      unsigned parent_flags,
+      IntersectionObservation::ComputeFlags parent_flags,
       ComputeIntersectionsContext&) override;
   bool HasActiveIntersectionObservations() const override;
   bool NeedsOcclusionTracking() const override;
@@ -72,6 +72,7 @@ class CORE_EXPORT RemoteFrameView final
   std::optional<NaturalSizingInfo> GetNaturalDimensions() const override;
 
   void SetNaturalDimensions(const NaturalSizingInfo& size_info);
+  void ClearNaturalDimensions() override;
 
   bool CanThrottleRendering() const override;
   void VisibilityForThrottlingChanged() override;
@@ -92,10 +93,10 @@ class CORE_EXPORT RemoteFrameView final
 
   void Trace(Visitor*) const override;
 
-  void ResetFrozenSize() { frozen_size_ = std::nullopt; }
+  mojom::blink::WebFeature SvgFilterPaintedCounter() const override;
 
  protected:
-  bool NeedsViewportOffset() const override { return true; }
+  void PropagateFrameRectsInternal() override;
   // This is used to service IntersectionObservers in an OOPIF child document.
   void SetViewportIntersection(const mojom::blink::ViewportIntersectionState&
                                    intersection_state) override;
@@ -114,9 +115,6 @@ class CORE_EXPORT RemoteFrameView final
   // animations.
   gfx::Rect ComputeCompositingRect() const;
 
-  // Fetch the frozen size, if any, from the associated LayoutObject.
-  void UpdateFrozenSize();
-
   // The properties and handling of the cycle between RemoteFrame
   // and its RemoteFrameView corresponds to that between LocalFrame
   // and LocalFrameView. Please see the LocalFrameView::frame_ comment for
@@ -124,12 +122,10 @@ class CORE_EXPORT RemoteFrameView final
   Member<RemoteFrame> remote_frame_;
   mojom::blink::ViewportIntersectionState last_intersection_state_;
   gfx::Rect compositing_rect_;
-  std::optional<gfx::Size> frozen_size_;
   float compositing_scale_factor_ = 1.0f;
 
   std::optional<NaturalSizingInfo> natural_sizing_info_;
   bool needs_occlusion_tracking_ = false;
-  bool needs_frame_rect_propagation_ = false;
 };
 
 template <>

@@ -16,21 +16,25 @@
 #include "base/barrier_closure.h"
 #include "base/check.h"
 #include "base/feature_list.h"
+#include "base/logging.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "components/payments/content/browser_binding/passkey_browser_binder.h"
 #include "components/payments/content/payment_app.h"
 #include "components/payments/content/payment_request_spec.h"
 #include "components/payments/content/secure_payment_confirmation_app.h"
-#include "components/payments/content/web_payments_web_data_service.h"
+#include "components/payments/content/secure_payment_confirmation_validation.h"
 #include "components/payments/core/features.h"
 #include "components/payments/core/method_strings.h"
 #include "components/payments/core/native_error_strings.h"
 #include "components/payments/core/payments_experimental_features.h"
 #include "components/payments/core/secure_payment_confirmation_credential.h"
 #include "components/payments/core/sizes.h"
+#include "components/payments/core/web_payments_web_data_service.h"
 #include "components/webauthn/core/browser/internal_authenticator.h"
 #include "components/webauthn/core/browser/webauthn_security_utils.h"
 #include "content/public/browser/web_contents.h"
@@ -49,135 +53,13 @@
 namespace payments {
 namespace {
 
-// Arbitrarily chosen limit of 1 hour. Keep in sync with
-// secure_payment_confirmation_helper.cc.
-constexpr int64_t kMaxTimeoutInMilliseconds = 1000 * 60 * 60;
-
-// The maximum size of the payment instrument details string. Arbitrarily chosen
-// while being much larger than any reasonable input.
-constexpr size_t kMaxInstrumentDetailsSize = 4096;
-
-// Determine whether an RP ID is a 'valid domain' as per the URL spec:
-// https://url.spec.whatwg.org/#valid-domain
-//
-// TODO(crbug.com/40858925): This is a workaround to a lack of support for
-// 'valid domain's in the //url code.
-bool IsValidDomain(const std::string& rp_id) {
-  // A valid domain, such as 'site.example', should be a URL host (and nothing
-  // more of the URL!) that is not an IP address.
-  GURL url("https://" + rp_id);
-  return url.is_valid() && url.GetHost() == rp_id && !url.HostIsIPAddress();
-}
-
-bool IsValid(const mojom::SecurePaymentConfirmationRequestPtr& request,
-             std::string* error_message) {
-  // `request` can be null when the feature is disabled in Blink.
-  if (!request)
-    return false;
-
-  // The remaining steps in this method check that the renderer has sent us a
-  // valid SecurePaymentConfirmationRequest, to guard against a compromised
-  // renderer.
-
-  if (request->credential_ids.empty()) {
-    *error_message = errors::kCredentialIdsRequired;
-    return false;
-  }
-
-  for (const auto& credential_id : request->credential_ids) {
-    if (credential_id.empty()) {
-      *error_message = errors::kCredentialIdsRequired;
-      return false;
-    }
-  }
-
-  if (request->timeout.has_value() &&
-      request->timeout.value().InMilliseconds() > kMaxTimeoutInMilliseconds) {
-    *error_message = errors::kTimeoutTooLong;
-    return false;
-  }
-
-  if (request->challenge.empty()) {
-    *error_message = errors::kChallengeRequired;
-    return false;
-  }
-
-  if (!request->instrument) {
-    *error_message = errors::kInstrumentRequired;
-    return false;
-  }
-
-  if (request->instrument->display_name.empty()) {
-    *error_message = errors::kInstrumentDisplayNameRequired;
-    return false;
-  }
-
-  if (!request->instrument->icon.is_valid()) {
-    *error_message = errors::kValidInstrumentIconRequired;
-    return false;
-  }
-
-  if (request->instrument->details.has_value()) {
-    if (!base::IsStringUTF8(*request->instrument->details)) {
-      *error_message = errors::kNonUtf8InstrumentDetailsString;
-      return false;
-    }
-
-    if (request->instrument->details->empty()) {
-      *error_message = errors::kEmptyInstrumentDetailsString;
-      return false;
-    }
-
-    if (request->instrument->details->size() > kMaxInstrumentDetailsSize) {
-      *error_message = errors::kTooLongInstrumentDetailsString;
-      return false;
-    }
-  }
-
-  if (!IsValidDomain(request->rp_id)) {
-    *error_message = errors::kRpIdRequired;
-    return false;
-  }
-
-  if ((!request->payee_origin.has_value() &&
-       !request->payee_name.has_value()) ||
-      (request->payee_name.has_value() && request->payee_name->empty())) {
-    *error_message = errors::kPayeeOriginOrPayeeNameRequired;
-    return false;
-  }
-
-  if (request->payee_origin.has_value() &&
-      request->payee_origin->scheme() != url::kHttpsScheme) {
-    *error_message = errors::kPayeeOriginMustBeHttps;
-    return false;
-  }
-
-  if (!request->payment_entities_logos.empty()) {
-    for (const mojom::PaymentEntityLogoPtr& logo :
-         request->payment_entities_logos) {
-      if (logo.is_null()) {
-        *error_message = errors::kNonNullPaymentEntityLogoRequired;
-        return false;
-      }
-
-      if (!logo->url.is_valid()) {
-        *error_message = errors::kValidLogoUrlRequired;
-        return false;
-      }
-      if (!logo->url.SchemeIsHTTPOrHTTPS() &&
-          !logo->url.SchemeIs(url::kDataScheme)) {
-        *error_message = errors::kValidLogoUrlSchemeRequired;
-        return false;
-      }
-      if (logo->label.empty()) {
-        *error_message = errors::kLogoLabelRequired;
-        return false;
-      }
-    }
-  }
-
-  return true;
-}
+constexpr char kUserVerifyingPlatformAuthenticatorAvailableHistogramName[] =
+    "PaymentRequest.SecurePaymentConfirmation."
+    "UserVerifyingPlatformAuthenticatorAvailable";
+constexpr char kFallbackNoAuthenticatorHistogramName[] =
+    "PaymentRequest.SecurePaymentConfirmation.Fallback.NoAuthenticator";
+constexpr char kFallbackNoCredentialHistogramName[] =
+    "PaymentRequest.SecurePaymentConfirmation.Fallback.NoCredential";
 
 struct IconInfo {
   GURL url;
@@ -185,22 +67,54 @@ struct IconInfo {
   SkBitmap icon;
 };
 
-// Handles the download of a given IconInfo; copying the downloaded bitmap into
-// the IconInfo and notifying the BarrierClosure.
-void DidDownloadIcon(IconInfo* icon_info,
-                     base::OnceClosure done_closure,
-                     int request_id,
-                     int unused_http_status_code,
-                     const GURL& unused_image_url,
-                     const std::vector<SkBitmap>& bitmaps,
-                     const std::vector<gfx::Size>& unused_sizes) {
-  CHECK(icon_info);
-  bool has_icon = icon_info->request_id.has_value() &&
-                  icon_info->request_id.value() == request_id &&
-                  !bitmaps.empty();
-  icon_info->icon = has_icon ? bitmaps.front() : SkBitmap();
-  std::move(done_closure).Run();
-}
+// A helper that waits for the PaymentRequestSpec to be initialized and then
+// runs a callback.
+class SpecWaiter : public InitializationTask::Observer {
+ public:
+  SpecWaiter(base::WeakPtr<PaymentRequestSpec> spec, base::OnceClosure callback)
+      : spec_(spec), callback_(std::move(callback)) {
+    if (!spec_) {
+      return;
+    }
+    if (spec_->IsInitialized()) {
+      // We use PostTask here to ensure that the callback always runs
+      // asynchronously and after the spec has finished its internal state
+      // transition if it was just initialized.
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, std::move(callback_));
+      spec_ = nullptr;
+    } else {
+      spec_->AddInitializationObserver(this);
+    }
+  }
+
+  ~SpecWaiter() override {
+    if (spec_) {
+      spec_->RemoveInitializationObserver(this);
+    }
+  }
+
+  SpecWaiter(const SpecWaiter&) = delete;
+  SpecWaiter& operator=(const SpecWaiter&) = delete;
+
+  // InitializationTask::Observer:
+  void OnInitialized(InitializationTask* initialization_task) override {
+    if (spec_) {
+      DCHECK_EQ(spec_.get(), initialization_task);
+      spec_->RemoveInitializationObserver(this);
+      spec_ = nullptr;
+    }
+
+    // The callback will be run once the spec has finished its transition to
+    // the initialized state.
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, std::move(callback_));
+  }
+
+ private:
+  base::WeakPtr<PaymentRequestSpec> spec_;
+  base::OnceClosure callback_;
+};
 
 }  // namespace
 
@@ -223,6 +137,29 @@ struct SecurePaymentConfirmationAppFactory::Request
   Request(const Request& other) = delete;
   Request& operator=(const Request& other) = delete;
 
+  // Handles the download of a given IconInfo; copying the downloaded bitmap
+  // into the IconInfo and notifying the BarrierClosure.
+  //
+  // `icon_info` must point into this Request. This is a member function so
+  // that binding it with a WeakPtr<Request> drops the callback rather than
+  // writing through a dangling `icon_info` if the Request dies.
+  void DidDownloadIcon(IconInfo* icon_info,
+                       base::OnceClosure done_closure,
+                       int request_id,
+                       int unused_http_status_code,
+                       const GURL& unused_image_url,
+                       const std::vector<SkBitmap>& bitmaps,
+                       const std::vector<gfx::Size>& unused_sizes) {
+    CHECK(icon_info == &payment_instrument_icon_info ||
+          std::ranges::contains(payment_entities_logos_infos, icon_info,
+                                [](const IconInfo& info) { return &info; }));
+    bool has_icon = icon_info->request_id.has_value() &&
+                    icon_info->request_id.value() == request_id &&
+                    !bitmaps.empty();
+    icon_info->icon = has_icon ? bitmaps.front() : SkBitmap();
+    std::move(done_closure).Run();
+  }
+
   // WebContentsObserver:
   void RenderFrameDeleted(
       content::RenderFrameHost* render_frame_host) override {
@@ -239,42 +176,56 @@ struct SecurePaymentConfirmationAppFactory::Request
   IconInfo payment_instrument_icon_info;
   std::vector<IconInfo> payment_entities_logos_infos;
   std::unique_ptr<SecurePaymentConfirmationCredential> credential;
+
+  // If set, the factory will wait for the spec to be initialized before
+  // finalizing the app creation.
+  std::unique_ptr<SpecWaiter> spec_waiter;
+
+  base::WeakPtrFactory<Request> weak_ptr_factory{this};
 };
 
 void SecurePaymentConfirmationAppFactory::
     OnIsUserVerifyingPlatformAuthenticatorAvailable(
-        std::unique_ptr<Request> request,
+        base::WeakPtr<Request> weak_request,
         bool is_available) {
-  if (!request->delegate || !request->delegate->GetWebContents()) {
+  if (!weak_request) {
     return;
   }
 
-  if (!request->authenticator ||
+  if (!weak_request->delegate || !weak_request->delegate->GetWebContents()) {
+    VLOG(1) << "SecurePaymentConfirmationAppFactory::"
+               "OnIsUserVerifyingPlatformAuthenticatorAvailable: No delegate "
+               "or webcontents";
+    request_.reset();
+    return;
+  }
+
+  base::UmaHistogramBoolean(
+      kUserVerifyingPlatformAuthenticatorAvailableHistogramName, is_available);
+
+  if (!weak_request->authenticator ||
       (!is_available && !base::FeatureList::IsEnabled(
                             ::features::kSecurePaymentConfirmationDebug))) {
-    if (base::FeatureList::IsEnabled(
-            blink::features::kSecurePaymentConfirmationUxRefresh)) {
-      // Skip getting matching credential IDs since the authenticator is not
-      // available.
-      OnRetrievedCredentials(
-          std::move(request),
-          std::vector<std::unique_ptr<SecurePaymentConfirmationCredential>>());
-      return;
-    }
-
-    request->delegate->OnDoneCreatingPaymentApps();
+    VLOG(1) << "SecurePaymentConfirmationAppFactory::"
+               "OnIsUserVerifyingPlatformAuthenticatorAvailable: No "
+               "authenticator or "
+               "is not available and debug is not enabled";
+    // Skip getting matching credential IDs since the authenticator is not
+    // available.
+    OnRetrievedCredentials(
+        weak_request,
+        std::vector<std::unique_ptr<SecurePaymentConfirmationCredential>>());
     return;
   }
 
-  auto* request_ptr = request.get();
   credential_finder_->GetMatchingCredentials(
-      request_ptr->mojo_request->credential_ids,
-      request_ptr->mojo_request->rp_id,
-      request_ptr->delegate->GetFrameSecurityOrigin(),
-      request_ptr->authenticator.get(), request_ptr->web_data_service,
+      weak_request->mojo_request->credential_ids,
+      weak_request->mojo_request->rp_id,
+      weak_request->delegate->GetFrameSecurityOrigin(),
+      weak_request->authenticator.get(), weak_request->web_data_service,
       base::BindOnce(
           &SecurePaymentConfirmationAppFactory::OnRetrievedCredentials,
-          weak_ptr_factory_.GetWeakPtr(), std::move(request)));
+          weak_ptr_factory_.GetWeakPtr(), weak_request));
 }
 
 SecurePaymentConfirmationAppFactory::SecurePaymentConfirmationAppFactory()
@@ -286,7 +237,7 @@ SecurePaymentConfirmationAppFactory::~SecurePaymentConfirmationAppFactory() =
 
 void SecurePaymentConfirmationAppFactory::Create(
     base::WeakPtr<Delegate> delegate) {
-  DCHECK(delegate);
+  CHECK(delegate);
 
   base::WeakPtr<PaymentRequestSpec> spec = delegate->GetSpec();
   if (!spec || !spec->payment_method_identifiers_set().contains(
@@ -297,13 +248,17 @@ void SecurePaymentConfirmationAppFactory::Create(
 
   for (const mojom::PaymentMethodDataPtr& method_data : spec->method_data()) {
     if (method_data->supported_method == methods::kSecurePaymentConfirmation) {
-      std::string error_message;
-      if (!IsValid(method_data->secure_payment_confirmation, &error_message)) {
-        if (!error_message.empty())
-          delegate->OnPaymentAppCreationError(error_message);
+      // This can be null if SPC is disabled by flag or finch.
+      if (!method_data->secure_payment_confirmation) {
         delegate->OnDoneCreatingPaymentApps();
         return;
       }
+
+      // PaymentRequest::Init should have already validated the request.
+      CHECK_EQ(IsValidSecurePaymentConfirmationRequest(
+                   method_data->secure_payment_confirmation,
+                   delegate->GetFrameSecurityOrigin(), spec->app_locale()),
+               SecurePaymentConfirmationRequestValidationError::kOk);
 
       mojom::SecurePaymentConfirmationRequestPtr spc_request =
           method_data->secure_payment_confirmation.Clone();
@@ -313,7 +268,8 @@ void SecurePaymentConfirmationAppFactory::Create(
       // than 2 logos are provided.
       if (spc_request->payment_entities_logos.size() > 2) {
         spc_request->payment_entities_logos.erase(
-            spc_request->payment_entities_logos.begin() + 2);
+            spc_request->payment_entities_logos.begin() + 2,
+            spc_request->payment_entities_logos.end());
       }
 
       // Record if the user will be offered an opt-out experience. Technically
@@ -337,13 +293,14 @@ void SecurePaymentConfirmationAppFactory::Create(
         return;
       }
       auto* authenticator_pointer = authenticator.get();
+      request_ = std::make_unique<Request>(delegate, web_data_service,
+                                           std::move(spc_request),
+                                           std::move(authenticator));
       authenticator_pointer->IsUserVerifyingPlatformAuthenticatorAvailable(
           base::BindOnce(&SecurePaymentConfirmationAppFactory::
                              OnIsUserVerifyingPlatformAuthenticatorAvailable,
                          weak_ptr_factory_.GetWeakPtr(),
-                         std::make_unique<Request>(delegate, web_data_service,
-                                                   std::move(spc_request),
-                                                   std::move(authenticator))));
+                         request_->weak_ptr_factory.GetWeakPtr()));
       return;
     }
   }
@@ -363,28 +320,45 @@ void SecurePaymentConfirmationAppFactory::SetCredentialFinderForTesting(
 }
 
 void SecurePaymentConfirmationAppFactory::OnRetrievedCredentials(
-    std::unique_ptr<Request> request,
+    base::WeakPtr<Request> weak_request,
     std::optional<
         std::vector<std::unique_ptr<SecurePaymentConfirmationCredential>>>
         credentials) {
-  if (!request->delegate || !request->delegate->GetWebContents()) {
+  if (!weak_request) {
+    return;
+  }
+
+  if (!weak_request->delegate || !weak_request->delegate->GetWebContents()) {
+    VLOG(1)
+        << "SecurePaymentConfirmationAppFactory::OnRetrievedCredentials: No "
+           "delegate or webcontents";
+    request_.reset();
     return;
   }
 
   if (!credentials.has_value()) {
-    request->delegate->OnDoneCreatingPaymentApps();
+    VLOG(1)
+        << "SecurePaymentConfirmationAppFactory::OnRetrievedCredentials: No "
+           "credentials";
+    std::unique_ptr<Request> scoped_request = std::move(request_);
+    scoped_request->delegate->OnDoneCreatingPaymentApps();
     return;
   }
 
   // Regardless of whether any credentials match, canMakePayment() and
   // hasEnrolledInstrument() should return true for SPC when a user-verifying
   // platform authenticator device is available.
-  request->delegate->SetCanMakePaymentEvenWithoutApps();
+  weak_request->delegate->SetCanMakePaymentEvenWithoutApps();
 
   // For the pilot phase, arbitrarily use the first matching credential.
   // TODO(crbug.com/40142088): Handle multiple credentials.
   if (!credentials->empty()) {
-    request->credential = std::move(credentials->front());
+    VLOG(1) << "SecurePaymentConfirmationAppFactory::OnRetrievedCredentials: "
+               "Using the first matching credential: "
+            << std::string(credentials->front()->credential_id.begin(),
+                           credentials->front()->credential_id.end());
+
+    weak_request->credential = std::move(credentials->front());
   }
 
   // Download the icons for the payment instrument icon and the payment entity
@@ -395,56 +369,73 @@ void SecurePaymentConfirmationAppFactory::OnRetrievedCredentials(
   // Perform these downloads regardless of whether there is a matching
   // credential, so that the hosting server(s) cannot detect presence of the
   // credential on file.
-  auto* request_ptr = request.get();
-
-  request_ptr->payment_instrument_icon_info = {
-      .url = request_ptr->mojo_request->instrument->icon};
+  weak_request->payment_instrument_icon_info = {
+      .url = weak_request->mojo_request->instrument->icon};
   for (const mojom::PaymentEntityLogoPtr& logo :
-       request_ptr->mojo_request->payment_entities_logos) {
-    request_ptr->payment_entities_logos_infos.push_back({.url = logo->url});
+       weak_request->mojo_request->payment_entities_logos) {
+    weak_request->payment_entities_logos_infos.push_back({.url = logo->url});
   }
 
+  base::WeakPtr<PaymentRequestSpec> spec = weak_request->delegate->GetSpec();
+  if (!spec) {
+    std::unique_ptr<Request> scoped_request = std::move(request_);
+    scoped_request->delegate->OnDoneCreatingPaymentApps();
+    return;
+  }
+
+  // The tasks are
+  // * one payment instrument icon download, and
+  // * one waiting for spec initialization, plus
+  // * some number of payment entity logos.
+  const size_t num_tasks =
+      2 + weak_request->payment_entities_logos_infos.size();
   auto barrier_closure = base::BarrierClosure(
-      // The payment instrument icon download, plus any payment entity logos.
-      1 + request_ptr->payment_entities_logos_infos.size(),
+      num_tasks,
       base::BindOnce(&SecurePaymentConfirmationAppFactory::DidDownloadAllIcons,
-                     weak_ptr_factory_.GetWeakPtr(), std::move(request)));
+                     weak_ptr_factory_.GetWeakPtr(), weak_request));
+
+  weak_request->spec_waiter =
+      std::make_unique<SpecWaiter>(spec, barrier_closure);
 
   gfx::Size preferred_size(kSecurePaymentConfirmationIconMaximumWidthPx,
                            kSecurePaymentConfirmationIconHeightPx);
 
-  request_ptr->payment_instrument_icon_info.request_id =
-      request_ptr->web_contents()->DownloadImageInFrame(
-          request_ptr->delegate->GetInitiatorRenderFrameHostId(),
-          request_ptr->payment_instrument_icon_info.url,  // source URL
-          false,                                          // is_favicon
+  weak_request->payment_instrument_icon_info.request_id =
+      weak_request->web_contents()->DownloadImageInFrame(
+          weak_request->delegate->GetInitiatorRenderFrameHostId(),
+          weak_request->payment_instrument_icon_info.url,  // source URL
+          false,                                           // is_favicon
           preferred_size,
           0,      // no max size
           false,  // normal cache policy (a.k.a. do not bypass cache)
-          base::BindOnce(&DidDownloadIcon,
-                         &request_ptr->payment_instrument_icon_info,
+          base::BindOnce(&Request::DidDownloadIcon, weak_request,
+                         &weak_request->payment_instrument_icon_info,
                          barrier_closure));
 
-  for (IconInfo& info : request_ptr->payment_entities_logos_infos) {
+  for (IconInfo& info : weak_request->payment_entities_logos_infos) {
     if (info.url.is_empty()) {
       // This IconInfo is a placeholder value. No download is necessary.
       barrier_closure.Run();
     } else {
-      info.request_id = request_ptr->web_contents()->DownloadImageInFrame(
-          request_ptr->delegate->GetInitiatorRenderFrameHostId(),
+      info.request_id = weak_request->web_contents()->DownloadImageInFrame(
+          weak_request->delegate->GetInitiatorRenderFrameHostId(),
           info.url,  // source URL
           false,     // is_favicon
           preferred_size,
           0,      // no max size
           false,  // normal cache policy (a.k.a. do not bypass cache)
-          base::BindOnce(&DidDownloadIcon, &info, barrier_closure));
+          base::BindOnce(&Request::DidDownloadIcon, weak_request, &info,
+                         barrier_closure));
     }
   }
 }
 
 void SecurePaymentConfirmationAppFactory::DidDownloadAllIcons(
-    std::unique_ptr<Request> request) {
-  DCHECK(request);
+    base::WeakPtr<Request> weak_request) {
+  if (!weak_request) {
+    return;
+  }
+  std::unique_ptr<Request> request = std::move(request_);
   if (!request->delegate || !request->web_contents())
     return;
 
@@ -468,20 +459,15 @@ void SecurePaymentConfirmationAppFactory::DidDownloadAllIcons(
     request->mojo_request->instrument->icon = GURL();
   }
 
-  bool skip_spc_app_creation = !request->delegate->GetSpec();
-  bool has_authenticator_and_credential =
-      request->authenticator && request->credential;
-  skip_spc_app_creation =
-      skip_spc_app_creation ||
-      (!has_authenticator_and_credential &&
-       !PaymentsExperimentalFeatures::IsEnabled(
-           features::kSecurePaymentConfirmationFallback) &&
-       !base::FeatureList::IsEnabled(
-           blink::features::kSecurePaymentConfirmationUxRefresh));
-  if (skip_spc_app_creation) {
+  base::WeakPtr<PaymentRequestSpec> spec = request->delegate->GetSpec();
+  if (!spec) {
     request->delegate->OnDoneCreatingPaymentApps();
     return;
   }
+
+  // The BarrierClosure in OnRetrievedCredentials ensures that this method only
+  // runs when spec->IsInitialized() is true (if the spec was ever waiting).
+  CHECK(spec->IsInitialized());
 
   std::u16string payment_instrument_label =
       base::UTF8ToUTF16(request->mojo_request->instrument->display_name);
@@ -502,27 +488,27 @@ void SecurePaymentConfirmationAppFactory::DidDownloadAllIcons(
   }
 
   if (!request->authenticator || !request->credential) {
-    CHECK(PaymentsExperimentalFeatures::IsEnabled(
-              features::kSecurePaymentConfirmationFallback) ||
-          base::FeatureList::IsEnabled(
-              blink::features::kSecurePaymentConfirmationUxRefresh));
+    base::UmaHistogramBoolean(kFallbackNoAuthenticatorHistogramName,
+                              !request->authenticator);
+    base::UmaHistogramBoolean(kFallbackNoCredentialHistogramName,
+                              !request->credential);
     // In the case of no authenticator or credentials, we still create the
     // SecurePaymentConfirmationApp, which holds the information to be shown
     // in the fallback UX.
-    request->delegate->OnPaymentAppCreated(
-        std::make_unique<SecurePaymentConfirmationApp>(
-            request->web_contents(),
-            /*effective_relying_party_identity=*/std::string(),
-            payment_instrument_label, payment_instrument_details,
-            std::make_unique<SkBitmap>(payment_instrument_icon),
-            /*credential_id=*/std::vector<uint8_t>(),
-            /*passkey_browser_binder=*/nullptr,
-            /*device_supports_browser_bound_keys_in_hardware=*/false,
-            url::Origin::Create(request->delegate->GetTopOrigin()),
-            request->delegate->GetSpec()->AsWeakPtr(),
-            std::move(request->mojo_request), /*authenticator=*/nullptr,
-            std::move(payment_entities_logos),
-            /*is_error_dialog=*/true));
+    auto app = std::make_unique<SecurePaymentConfirmationApp>(
+        request->web_contents(),
+        /*effective_relying_party_identity=*/std::string(),
+        payment_instrument_label, payment_instrument_details,
+        std::make_unique<SkBitmap>(payment_instrument_icon),
+        /*credential_id=*/std::vector<uint8_t>(),
+        /*passkey_browser_binder=*/nullptr,
+        /*device_supports_browser_bound_keys_in_hardware=*/false,
+        url::Origin::Create(request->delegate->GetTopOrigin()),
+        std::move(request->mojo_request), /*authenticator=*/nullptr,
+        std::move(payment_entities_logos),
+        /*is_error_dialog=*/true);
+    app->SetTotal(spec->GetTotal(app.get()).Clone());
+    request->delegate->OnPaymentAppCreated(std::move(app));
     request->delegate->OnDoneCreatingPaymentApps();
     return;
   }
@@ -530,38 +516,35 @@ void SecurePaymentConfirmationAppFactory::DidDownloadAllIcons(
   std::unique_ptr<PasskeyBrowserBinder> passkey_browser_binder;
   bool device_supports_browser_bound_keys_in_hardware = false;
 #if !BUILDFLAG(IS_IOS)
-  if (base::FeatureList::IsEnabled(
-          blink::features::kSecurePaymentConfirmationBrowserBoundKeys)) {
-    scoped_refptr key_store =
-        browser_bound_key_store_for_testing_
-            ? std::move(browser_bound_key_store_for_testing_)
-            : GetBrowserBoundKeyStoreInstance(BrowserBoundKeyStore::Config{
+  scoped_refptr key_store =
+      browser_bound_key_store_for_testing_
+          ? std::move(browser_bound_key_store_for_testing_)
+          : GetBrowserBoundKeyStoreInstance(BrowserBoundKeyStore::Config{
 #if BUILDFLAG(IS_MAC)
-                  .keychain_access_group =
-                      request->delegate->GetPaymentRequestDelegate()
-                          ->GetSecurePaymentConfirmationKeychainAccessGroup()
+                .keychain_access_group =
+                    request->delegate->GetPaymentRequestDelegate()
+                        ->GetSecurePaymentConfirmationKeychainAccessGroup()
 #endif  // BUILDFLAG(IS_MAC)
-              });
-    device_supports_browser_bound_keys_in_hardware =
-        key_store->GetDeviceSupportsHardwareKeys();
-    passkey_browser_binder = std::make_unique<PasskeyBrowserBinder>(
-        std::move(key_store), request->web_data_service);
-  }
+            });
+  device_supports_browser_bound_keys_in_hardware =
+      key_store->GetDeviceSupportsHardwareKeys();
+  passkey_browser_binder = std::make_unique<PasskeyBrowserBinder>(
+      std::move(key_store), request->web_data_service);
 #endif  // !BUILDFLAG(IS_IOS)
 
-  request->delegate->OnPaymentAppCreated(
-      std::make_unique<SecurePaymentConfirmationApp>(
-          request->web_contents(), request->credential->relying_party_id,
-          payment_instrument_label, payment_instrument_details,
-          std::make_unique<SkBitmap>(payment_instrument_icon),
-          std::move(request->credential->credential_id),
-          std::move(passkey_browser_binder),
-          device_supports_browser_bound_keys_in_hardware,
-          url::Origin::Create(request->delegate->GetTopOrigin()),
-          request->delegate->GetSpec()->AsWeakPtr(),
-          std::move(request->mojo_request), std::move(request->authenticator),
-          std::move(payment_entities_logos),
-          /*is_error_dialog=*/false));
+  auto app = std::make_unique<SecurePaymentConfirmationApp>(
+      request->web_contents(), request->credential->relying_party_id,
+      payment_instrument_label, payment_instrument_details,
+      std::make_unique<SkBitmap>(payment_instrument_icon),
+      std::move(request->credential->credential_id),
+      std::move(passkey_browser_binder),
+      device_supports_browser_bound_keys_in_hardware,
+      url::Origin::Create(request->delegate->GetTopOrigin()),
+      std::move(request->mojo_request), std::move(request->authenticator),
+      std::move(payment_entities_logos),
+      /*is_error_dialog=*/false);
+  app->SetTotal(spec->GetTotal(app.get()).Clone());
+  request->delegate->OnPaymentAppCreated(std::move(app));
 
   request->delegate->OnDoneCreatingPaymentApps();
 }

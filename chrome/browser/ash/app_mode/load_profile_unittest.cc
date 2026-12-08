@@ -21,7 +21,6 @@
 #include "chrome/browser/ash/app_mode/cancellable_job.h"
 #include "chrome/browser/ash/app_mode/kiosk_app_launch_error.h"
 #include "chrome/browser/ash/app_mode/kiosk_app_types.h"
-#include "chrome/browser/profiles/profile.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chromeos/ash/components/login/auth/public/auth_failure.h"
@@ -258,7 +257,10 @@ TEST_F(LoadProfileTest, StopsWhenHandleIsCancelled) {
   ASSERT_TRUE(signin_future.Wait()) << "Did not signin";
   handle.reset();
 
-  base::RunLoop().RunUntilIdle();  // Wait any ongoing tasks to complete.
+  // The sign-in callback was already posted; this sentinel runs after it.
+  base::RunLoop run_loop;
+  PostTask(run_loop.QuitClosure());
+  run_loop.Run();
   ASSERT_FALSE(did_call_jobs_after_cancellation);
   ASSERT_FALSE(future.IsReady());
 }

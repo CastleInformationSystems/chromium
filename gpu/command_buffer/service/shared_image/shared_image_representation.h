@@ -12,12 +12,12 @@
 
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory/raw_ptr_exclusion.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/types/pass_key.h"
 #include "build/build_config.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
+#include "gpu/command_buffer/service/shared_image/end_access_state.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_backing.h"
 #include "gpu/gpu_gles2_export.h"
 #include "gpu/vulkan/buildflags.h"
@@ -67,10 +67,6 @@ namespace skgpu {
 class MutableTextureState;
 }
 
-namespace cc {
-class PaintOpBuffer;
-}  // namespace cc
-
 namespace gfx {
 class NativePixmap;
 }  // namespace gfx
@@ -113,23 +109,19 @@ class GPU_GLES2_EXPORT SharedImageRepresentation {
   GrSurfaceOrigin surface_origin() const { return backing_->surface_origin(); }
   SkAlphaType alpha_type() const { return backing_->alpha_type(); }
   SharedImageUsageSet usage() const { return backing_->usage(); }
+  uint32_t array_layers() const { return backing_->array_layers(); }
   const gpu::Mailbox& mailbox() const { return backing_->mailbox(); }
   const std::string& debug_label() const { return backing_->debug_label(); }
   const char* backing_name() const { return backing_->GetName(); }
   MemoryTypeTracker* tracker() { return tracker_; }
-  bool IsCleared() const { return backing_->IsCleared(); }
-  void SetCleared() { backing_->SetCleared(); }
-  gfx::Rect ClearedRect() const { return backing_->ClearedRect(); }
-  void SetClearedRect(const gfx::Rect& cleared_rect) {
-    backing_->SetClearedRect(cleared_rect);
-  }
+  bool IsCleared() const;
+  void SetCleared();
+  virtual gfx::Rect ClearedRect() const;
+  virtual void SetClearedRect(const gfx::Rect& cleared_rect);
 
   // Indicates that the underlying graphics context has been lost, and the
   // backing should be treated as destroyed.
-  void OnContextLost() {
-    has_context_ = false;
-    backing_->OnContextLost();
-  }
+  virtual void OnContextLost();
 
   // Returns the number of image planes expected based on the backing format.
   size_t NumPlanesExpected() const;
@@ -166,15 +158,19 @@ class GPU_GLES2_EXPORT SharedImageRepresentation {
     }
 
    private:
-    // RAW_PTR_EXCLUSION: Performance reasons (based on analysis of MotionMark).
-    RAW_PTR_EXCLUSION RepresentationClass* const representation_ = nullptr;
+    // Uses UnprotectedInRelease for performance reasons (based on analysis of
+    // MotionMark).
+    const raw_ptr<RepresentationClass, UnprotectedInRelease> representation_ =
+        nullptr;
   };
 
  private:
-  // RAW_PTR_EXCLUSION: Performance reasons (based on analysis of MotionMark).
-  RAW_PTR_EXCLUSION SharedImageManager* const manager_ = nullptr;
-  RAW_PTR_EXCLUSION SharedImageBacking* backing_ = nullptr;
-  RAW_PTR_EXCLUSION MemoryTypeTracker* const tracker_ = nullptr;
+  // Uses UnprotectedInRelease for performance reasons (based on analysis of
+  // MotionMark).
+  const raw_ptr<SharedImageManager, UnprotectedInRelease> manager_ = nullptr;
+  raw_ptr<SharedImageBacking, DanglingUntriaged | UnprotectedInRelease>
+      backing_ = nullptr;
+  const raw_ptr<MemoryTypeTracker, UnprotectedInRelease> tracker_ = nullptr;
   bool has_context_ = true;
   AccessMode access_mode_ = AccessMode::kNone;
 };
@@ -239,10 +235,12 @@ class GPU_GLES2_EXPORT GLTextureImageRepresentationBase
       AllowUnclearedAccess allow_uncleared);
 
   // Gets the texture associated with the `plane_index` for SharedImageFormat.
-  virtual gpu::TextureBase* GetTextureBase(int plane_index) = 0;
+  virtual gpu::TextureBase* GetTextureBase(size_t plane_index) = 0;
   // Calls GetTextureBase with `plane_index` = 0 for single planar formats eg.
   // RGB.
   gpu::TextureBase* GetTextureBase();
+
+  virtual bool IsBackingCleared() const;
 
  protected:
   friend class SkiaGLImageRepresentation;
@@ -273,11 +271,11 @@ class GPU_GLES2_EXPORT GLTextureImageRepresentation
       : GLTextureImageRepresentationBase(manager, backing, tracker) {}
 
   // Gets the texture associated with the `plane_index` for SharedImageFormat.
-  virtual gles2::Texture* GetTexture(int plane_index) = 0;
+  virtual gles2::Texture* GetTexture(size_t plane_index) = 0;
   // Calls GetTexture with `plane_index` = 0 for single planar formats eg. RGB.
   gles2::Texture* GetTexture();
 
-  gpu::TextureBase* GetTextureBase(int plane_index) override;
+  gpu::TextureBase* GetTextureBase(size_t plane_index) override;
 
  protected:
   friend class WrappedGLTextureCompoundImageRepresentation;
@@ -300,12 +298,12 @@ class GPU_GLES2_EXPORT GLTexturePassthroughImageRepresentation
   // Gets the passthrough texture associated with the `plane_index` for
   // SharedImageFormat.
   virtual const scoped_refptr<gles2::TexturePassthrough>& GetTexturePassthrough(
-      int plane_index) = 0;
+      size_t plane_index) = 0;
   // Calls GetTexturePassthrough with `plane_index` = 0 for single planar
   // formats eg. RGB.
   const scoped_refptr<gles2::TexturePassthrough>& GetTexturePassthrough();
 
-  gpu::TextureBase* GetTextureBase(int plane_index) override;
+  gpu::TextureBase* GetTextureBase(size_t plane_index) override;
 
   // Returns true if access must be suspended in between GL decoder tasks due to
   // DXGI keyed mutex. Only implemented for D3D GL representation.
@@ -349,32 +347,31 @@ class GPU_GLES2_EXPORT SkiaImageRepresentation
       CHECK(representation()->format().is_single_plane());
       return surface(0);
     }
-    SkSurface* surface(int plane_index) const {
+    SkSurface* surface(size_t plane_index) const {
       return surfaces_[plane_index].get();
     }
 
-    GrPromiseImageTexture* promise_image_texture(int plane_index) const {
+    GrPromiseImageTexture* promise_image_texture(size_t plane_index) const {
       return promise_image_textures_[plane_index].get();
     }
 
-    skgpu::graphite::BackendTexture graphite_texture(int plane_index) const {
+    skgpu::graphite::BackendTexture graphite_texture(size_t plane_index) const {
       return graphite_texture_holder(plane_index)->texture();
     }
 
     const scoped_refptr<GraphiteTextureHolder>& graphite_texture_holder(
-        int plane_index) const {
+        size_t plane_index) const {
       return graphite_texture_holders_[plane_index];
     }
 
     // Return the representations's implementation.
     bool NeedGraphiteContextSubmit();
 
-    // NOTE: Implemented only for Ganesh.
-    // Checks if there's a need to apply skgpu::MutableTextureState.
+    // Checks if there's a need to call ApplyBackendSurfaceEndState().
     virtual bool HasBackendSurfaceEndState() = 0;
-    // NOTE: Implemented only for Ganesh.
     // Applies the skgpu::MutableTextureState for Vulkan layout and external
-    // queue transitions needed for Vulkan/GL interop.
+    // queue transitions needed for Vulkan/GL interop. With Graphite it also
+    // adds signal semaphores where needed.
     virtual void ApplyBackendSurfaceEndState() = 0;
 
    protected:
@@ -405,7 +402,7 @@ class GPU_GLES2_EXPORT SkiaImageRepresentation
       CHECK_EQ(representation()->NumPlanesExpected(), 1u);
       return promise_image_texture(0);
     }
-    GrPromiseImageTexture* promise_image_texture(int plane_index) const {
+    GrPromiseImageTexture* promise_image_texture(size_t plane_index) const {
       return promise_image_textures_[plane_index].get();
     }
 
@@ -413,12 +410,12 @@ class GPU_GLES2_EXPORT SkiaImageRepresentation
       CHECK_EQ(representation()->NumPlanesExpected(), 1u);
       return graphite_texture(0);
     }
-    skgpu::graphite::BackendTexture graphite_texture(int plane_index) const {
+    skgpu::graphite::BackendTexture graphite_texture(size_t plane_index) const {
       return graphite_texture_holder(plane_index)->texture();
     }
 
     const scoped_refptr<GraphiteTextureHolder>& graphite_texture_holder(
-        int plane_index) const {
+        size_t plane_index) const {
       return graphite_texture_holders_[plane_index];
     }
 
@@ -435,16 +432,16 @@ class GPU_GLES2_EXPORT SkiaImageRepresentation
     // Creates an SkImage for the given `plane_index` for
     // multiplanar formats.
     virtual sk_sp<SkImage> CreateSkImageForPlane(
-        int plane_index,
+        size_t plane_index,
         SharedContextState* context_state,
         SkImages::TextureReleaseProc texture_release_proc = nullptr,
         SkImages::ReleaseContext release_context = nullptr) = 0;
 
-    // NOTE: Implemented only for Ganesh.
-    // Checks if there's a need to apply skgpu::MutableTextureState.
+    // Checks if there's a need to call ApplyBackendSurfaceEndState().
     virtual bool HasBackendSurfaceEndState() = 0;
     // Applies the skgpu::MutableTextureState for Vulkan layout and external
-    // queue transitions needed for Vulkan/GL interop.
+    // queue transitions needed for Vulkan/GL interop. With Graphite it also
+    // adds signal semaphores where needed.
     virtual void ApplyBackendSurfaceEndState() = 0;
 
    protected:
@@ -464,7 +461,8 @@ class GPU_GLES2_EXPORT SkiaImageRepresentation
 
   SkiaImageRepresentation(SharedImageManager* manager,
                           SharedImageBacking* backing,
-                          MemoryTypeTracker* tracker);
+                          MemoryTypeTracker* tracker,
+                          bool is_graphite);
   ~SkiaImageRepresentation() override;
 
   // Note: See BeginWriteAccess below for a description of the semaphore
@@ -509,6 +507,8 @@ class GPU_GLES2_EXPORT SkiaImageRepresentation
 
   virtual void EndWriteAccess() = 0;
   virtual void EndReadAccess() = 0;
+
+  const bool is_graphite_;
 };
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -564,7 +564,7 @@ class GPU_GLES2_EXPORT SkiaGaneshImageRepresentation
     // Creates an SkImage for the given `plane_index` from GrBackendTexture for
     // multiplanar formats.
     sk_sp<SkImage> CreateSkImageForPlane(
-        int plane_index,
+        size_t plane_index,
         SharedContextState* context_state,
         SkImages::TextureReleaseProc texture_release_proc = nullptr,
         SkImages::ReleaseContext release_context = nullptr) override;
@@ -684,15 +684,20 @@ class GPU_GLES2_EXPORT SkiaGraphiteImageRepresentation
     ScopedGraphiteWriteAccess(
         base::PassKey<SkiaGraphiteImageRepresentation> pass_key,
         SkiaImageRepresentation* representation,
-        std::vector<sk_sp<SkSurface>> surfaces);
+        std::vector<sk_sp<SkSurface>> surfaces,
+        EndAccessState end_access_state);
     ScopedGraphiteWriteAccess(
         base::PassKey<SkiaGraphiteImageRepresentation> pass_key,
         SkiaImageRepresentation* representation,
-        std::vector<scoped_refptr<GraphiteTextureHolder>> graphite_textures);
+        std::vector<scoped_refptr<GraphiteTextureHolder>> graphite_textures,
+        EndAccessState end_access_state);
     ~ScopedGraphiteWriteAccess() override;
 
     bool HasBackendSurfaceEndState() override;
     void ApplyBackendSurfaceEndState() override;
+
+   private:
+    EndAccessState end_access_state_;
   };
 
   class GPU_GLES2_EXPORT ScopedGraphiteReadAccess : public ScopedReadAccess {
@@ -700,7 +705,8 @@ class GPU_GLES2_EXPORT SkiaGraphiteImageRepresentation
     ScopedGraphiteReadAccess(
         base::PassKey<SkiaGraphiteImageRepresentation> pass_key,
         SkiaImageRepresentation* representation,
-        std::vector<scoped_refptr<GraphiteTextureHolder>> graphite_textures);
+        std::vector<scoped_refptr<GraphiteTextureHolder>> graphite_textures,
+        EndAccessState end_access_state);
     ~ScopedGraphiteReadAccess() override;
 
     // Creates an SkImage from BackendTexture for single planar formats or if
@@ -713,13 +719,16 @@ class GPU_GLES2_EXPORT SkiaGraphiteImageRepresentation
     // Creates an SkImage for the given `plane_index` from BackendTexture for
     // multiplanar formats.
     sk_sp<SkImage> CreateSkImageForPlane(
-        int plane_index,
+        size_t plane_index,
         SharedContextState* context_state,
         SkImages::TextureReleaseProc texture_release_proc = nullptr,
         SkImages::ReleaseContext release_context = nullptr) override;
 
     bool HasBackendSurfaceEndState() override;
     void ApplyBackendSurfaceEndState() override;
+
+   private:
+    EndAccessState end_access_state_;
   };
 
   SkiaGraphiteImageRepresentation(SharedImageManager* manager,
@@ -767,12 +776,17 @@ class GPU_GLES2_EXPORT SkiaGraphiteImageRepresentation
   // update_rect is a hint to the backend about the portion of the image that
   // will be drawn to. Callers shouldn't draw outside of this area, but aren't
   // required to overwrite every pixel inside it.
+  // If external synchronization/transitions are needed at the end of access,
+  // implementations should populate `end_access_state`.
   virtual std::vector<sk_sp<SkSurface>> BeginWriteAccess(
       const SkSurfaceProps& surface_props,
-      const gfx::Rect& update_rect) = 0;
+      const gfx::Rect& update_rect,
+      EndAccessState& end_access_state) = 0;
 
   // Returns a vector of ref counted GraphiteTextureHolder that holds
   // skgpu::graphite::BackendTexture which graphite can use for writing.
+  // If external synchronization/transitions are needed at the end of access,
+  // implementations should populate `end_access_state`.
   // Notes:
   // - If `NeedGraphiteContextSubmitBeforeEndAccess()` returns true: it's only
   // safe to use the contained BackendTexture within the access' scope.
@@ -784,13 +798,13 @@ class GPU_GLES2_EXPORT SkiaGraphiteImageRepresentation
   // refptr<GraphiteTextureHolder> to Graphite's release proc in order to keep
   // the BackendTexture alive until Graphite finishes using it.
   // - This function will return an empty vector on failure.
-  virtual std::vector<scoped_refptr<GraphiteTextureHolder>>
-  BeginWriteAccess() = 0;
+  virtual std::vector<scoped_refptr<GraphiteTextureHolder>> BeginWriteAccess(
+      EndAccessState& end_access_state) = 0;
 
   // Same as above but return holders of skgpu::graphite::BackendTexture for
   // reading in graphite.
-  virtual std::vector<scoped_refptr<GraphiteTextureHolder>>
-  BeginReadAccess() = 0;
+  virtual std::vector<scoped_refptr<GraphiteTextureHolder>> BeginReadAccess(
+      EndAccessState& end_access_state) = 0;
 };
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -934,6 +948,7 @@ class GPU_GLES2_EXPORT WebNNTensorRepresentation
 
 #if BUILDFLAG(IS_WIN)
   virtual Microsoft::WRL::ComPtr<ID3D12Resource> GetD3D12Buffer() const;
+  virtual base::win::ScopedHandle GetD3D12HeapHandle() const;
 #endif  // BUILDFLAG(IS_WIN)
 #if BUILDFLAG(IS_APPLE)
   virtual IOSurfaceRef GetIOSurface() const;
@@ -1105,85 +1120,6 @@ class GPU_GLES2_EXPORT MemoryImageRepresentation
 };
 
 ///////////////////////////////////////////////////////////////////////////////
-// RasterImageRepresentation
-
-// Representation of a SharedImageBacking for raster work.
-// This representation is used for raster work and compositor. The raster work
-// will be converted to a cc::PaintOpBuffer and stored in the
-// SharedImageBacking. And then the the compositor will access the stored
-// cc::PaintOpBuffer and execute paint ops in it.
-class GPU_GLES2_EXPORT RasterImageRepresentation
-    : public SharedImageRepresentation {
- public:
-  class GPU_GLES2_EXPORT ScopedReadAccess
-      : public ScopedAccessBase<RasterImageRepresentation> {
-   public:
-    ScopedReadAccess(base::PassKey<RasterImageRepresentation> pass_key,
-                     RasterImageRepresentation* representation,
-                     const cc::PaintOpBuffer* paint_op_buffer,
-                     const std::optional<SkColor4f>& clear_color);
-    ~ScopedReadAccess();
-
-    const cc::PaintOpBuffer* paint_op_buffer() const {
-      return paint_op_buffer_;
-    }
-    const std::optional<SkColor4f>& clear_color() const { return clear_color_; }
-
-   private:
-    const raw_ptr<const cc::PaintOpBuffer> paint_op_buffer_;
-    std::optional<SkColor4f> clear_color_;
-  };
-
-  class GPU_GLES2_EXPORT ScopedWriteAccess
-      : public ScopedAccessBase<RasterImageRepresentation> {
-   public:
-    ScopedWriteAccess(base::PassKey<RasterImageRepresentation> pass_key,
-                      RasterImageRepresentation* representation,
-                      cc::PaintOpBuffer* paint_op_buffer);
-    ~ScopedWriteAccess();
-
-    cc::PaintOpBuffer* paint_op_buffer() { return paint_op_buffer_; }
-    // An optional callback which will be called when the all paint ops in the
-    // |paint_op_buffer_| are released.
-    void set_callback(base::OnceClosure callback) {
-      DCHECK(!callback_);
-      DCHECK(callback);
-      callback_ = std::move(callback);
-    }
-
-   private:
-    const raw_ptr<cc::PaintOpBuffer> paint_op_buffer_;
-    base::OnceClosure callback_;
-  };
-
-  RasterImageRepresentation(SharedImageManager* manager,
-                            SharedImageBacking* backing,
-                            MemoryTypeTracker* tracker)
-      : SharedImageRepresentation(manager, backing, tracker) {}
-
-  std::unique_ptr<ScopedReadAccess> BeginScopedReadAccess();
-
-  std::unique_ptr<ScopedWriteAccess> BeginScopedWriteAccess(
-      scoped_refptr<SharedContextState> context_state,
-      int final_msaa_count,
-      const SkSurfaceProps& surface_props,
-      const std::optional<SkColor4f>& clear_color,
-      bool visible);
-
- protected:
-  virtual cc::PaintOpBuffer* BeginReadAccess(
-      std::optional<SkColor4f>& clear_color) = 0;
-  virtual void EndReadAccess() = 0;
-  virtual cc::PaintOpBuffer* BeginWriteAccess(
-      scoped_refptr<SharedContextState> context_state,
-      int final_msaa_count,
-      const SkSurfaceProps& surface_props,
-      const std::optional<SkColor4f>& clear_color,
-      bool visible) = 0;
-  virtual void EndWriteAccess(base::OnceClosure callback) = 0;
-};
-
-///////////////////////////////////////////////////////////////////////////////
 // VideoImageRepresentation
 
 #if BUILDFLAG(IS_WIN)
@@ -1215,6 +1151,11 @@ class GPU_GLES2_EXPORT VideoImageRepresentation
     D3D11TextureAndArrayIndex GetD3D11Texture() const {
       return representation()->GetD3D11Texture();
     }
+
+    void SetEndAccessFence(scoped_refptr<gfx::D3DSharedFence> fence);
+
+   private:
+    scoped_refptr<gfx::D3DSharedFence> end_access_fence_;
 #endif  // BUILDFLAG(IS_WIN)
   };
 
@@ -1236,6 +1177,12 @@ class GPU_GLES2_EXPORT VideoImageRepresentation
       return representation()->GetAHardwareBuffer();
     }
 #endif  // BUILDFLAG(IS_ANDROID)
+
+#if BUILDFLAG(IS_APPLE)
+    gfx::ScopedIOSurface GetIOSurface() const {
+      return representation()->GetIOSurface();
+    }
+#endif  // BUILDFLAG(IS_APPLE)
   };
 
   VideoImageRepresentation(SharedImageManager* manager,
@@ -1251,11 +1198,19 @@ class GPU_GLES2_EXPORT VideoImageRepresentation
 
 #if BUILDFLAG(IS_WIN)
   virtual D3D11TextureAndArrayIndex GetD3D11Texture() const = 0;
+  virtual void EndWriteAccessVideo(
+      scoped_refptr<gfx::D3DSharedFence> end_access_fence);
 #endif  // BUILDFLAG(IS_WIN)
 
 #if BUILDFLAG(IS_ANDROID)
   virtual AHardwareBuffer* GetAHardwareBuffer() const = 0;
 #endif  // BUILDFLAG(IS_ANDROID)
+
+#if BUILDFLAG(IS_APPLE)
+  // Returns the IOSurface backing the image, for consumers (e.g. the
+  // VideoToolbox encoder) that wrap it in a CVPixelBuffer.
+  virtual gfx::ScopedIOSurface GetIOSurface() const = 0;
+#endif  // BUILDFLAG(IS_APPLE)
 
   virtual bool BeginWriteAccess() = 0;
   virtual void EndWriteAccess() = 0;
@@ -1280,18 +1235,21 @@ class GPU_GLES2_EXPORT VulkanImageRepresentation
 
   class ScopedAccess : public ScopedAccessBase<VulkanImageRepresentation> {
    public:
-    ScopedAccess(VulkanImageRepresentation* representation,
-                 AccessMode access_mode,
-                 std::vector<VkSemaphore> begin_semaphores,
-                 VkSemaphore end_semaphore);
+    ScopedAccess(
+        VulkanImageRepresentation* representation,
+        AccessMode access_mode,
+        std::vector<base::RawPtrIfPtrT<VkSemaphore, DanglingUntriaged>>
+            begin_semaphores,
+        base::RawPtrIfPtrT<VkSemaphore, DanglingUntriaged> end_semaphore);
     ~ScopedAccess();
 
     gpu::VulkanImage& GetVulkanImage();
 
    private:
     bool is_read_only_;
-    std::vector<VkSemaphore> begin_semaphores_;
-    VkSemaphore end_semaphore_;
+    std::vector<base::RawPtrIfPtrT<VkSemaphore, DanglingUntriaged>>
+        begin_semaphores_;
+    base::RawPtrIfPtrT<VkSemaphore, DanglingUntriaged> end_semaphore_;
   };
 
   std::unique_ptr<ScopedAccess> BeginScopedAccess(
@@ -1299,9 +1257,12 @@ class GPU_GLES2_EXPORT VulkanImageRepresentation
       std::vector<VkSemaphore>& begin_semaphores,
       std::vector<VkSemaphore>& end_semaphores);
 
-  virtual bool BeginAccess(AccessMode access_mode,
-                           std::vector<VkSemaphore>& begin_semaphores,
-                           std::vector<VkSemaphore>& end_semaphores) = 0;
+  virtual bool BeginAccess(
+      AccessMode access_mode,
+      std::vector<base::RawPtrIfPtrT<VkSemaphore, DanglingUntriaged>>&
+          begin_semaphores,
+      std::vector<base::RawPtrIfPtrT<VkSemaphore, DanglingUntriaged>>&
+          end_semaphores) = 0;
 
   virtual void EndAccess(bool is_read_only, VkSemaphore end_semaphore) = 0;
 

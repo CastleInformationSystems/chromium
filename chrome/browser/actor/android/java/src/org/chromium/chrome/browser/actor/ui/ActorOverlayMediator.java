@@ -4,64 +4,141 @@
 
 package org.chromium.chrome.browser.actor.ui;
 
+import android.content.Context;
+import android.content.res.Resources;
+
 import org.chromium.base.Callback;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
+import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.base.supplier.NullableObservableSupplier;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
+import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider.ControlsPosition;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsVisibilityManager;
+import org.chromium.chrome.browser.layouts.LayoutManager;
+import org.chromium.chrome.browser.layouts.LayoutStateProvider;
+import org.chromium.chrome.browser.layouts.LayoutType;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabObscuringHandler;
+import org.chromium.chrome.browser.tab.TabObserver;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
-import org.chromium.chrome.browser.tabmodel.TabModelSelectorObserver;
+import org.chromium.components.browser_ui.widget.floating_pill.FloatingPillContainer;
+import org.chromium.components.browser_ui.widget.gesture.BackPressHandler;
+import org.chromium.components.omnibox.OmniboxCapabilities;
+import org.chromium.ui.modelutil.PropertyKey;
 import org.chromium.ui.modelutil.PropertyModel;
+import org.chromium.ui.modelutil.PropertyObservable;
 
 /** Mediator for the Actor Overlay. */
 @NullMarked
-class ActorOverlayMediator implements ActorUiTabController.Observer {
+class ActorOverlayMediator
+        implements ActorUiTabController.Observer,
+                LayoutStateProvider.LayoutStateObserver,
+                BackPressHandler {
     private final PropertyModel mModel;
-    private final TabModelSelector mTabModelSelector;
-    private final TabModelSelectorObserver mTabModelSelectorObserver;
+    private final NullableObservableSupplier<Tab> mCurrentTabSupplier;
+    private final TabObserver mTabObserver;
     private final Callback<@Nullable Tab> mCurrentTabObserver;
     private final BrowserControlsVisibilityManager mBrowserControlsVisibilityManager;
     private final BrowserControlsStateProvider.Observer mBrowserControlsObserver;
     private final TabObscuringHandler mTabObscuringHandler;
+    private final MonotonicObservableSupplier<LayoutManager> mLayoutManagerSupplier;
+    private final Callback<LayoutManager> mLayoutManagerAvailableCallback;
+    private final NonNullObservableSupplier<Boolean> mOmniboxFocusStateSupplier;
+    private final Callback<Boolean> mOmniboxFocusObserver;
+    private final SettableNonNullObservableSupplier<Boolean> mBackPressChangedSupplier =
+            ObservableSuppliers.createNonNull(false);
+    private final Runnable mInflateOverlayCallback;
+    private final Runnable mBackPressCallback;
+    private final Runnable mDismissSnackbarCallback;
+    private final Resources mResources;
+    private final PropertyObservable.PropertyObserver<PropertyKey> mModelObserver;
 
     private @Nullable Tab mCurrentTab;
     private @Nullable ActorUiTabController mTabController;
+    private @Nullable LayoutManager mLayoutManager;
     private TabObscuringHandler.@Nullable Token mTabObscuringToken;
 
     /**
+     * @param context The Context to read Android resources.
      * @param model The PropertyModel to modify.
      * @param tabModelSelector The TabModelSelector to observe.
      * @param browserControlsVisibilityManager The BrowserControlsVisibilityManager to observe.
      * @param tabObscuringHandler The TabObscuringHandler to obscure the web content.
+     * @param layoutManagerSupplier The LayoutManager supplier to observe layout changes.
+     * @param omniboxFocusStateSupplier Supplier for whether the omnibox currently has focus. The
+     *     take-over button is hidden while the omnibox is focused. On phones and tablets, the
+     *     overlay is also suppressed so it does not cover the full-width suggestions list.
+     * @param inflateOverlayCallback The callback to ensure the overlay view is inflated.
+     * @param backPressCallback The callback to show the snackbar.
+     * @param dismissSnackbarCallback The callback to dismiss the snackbar.
      */
     public ActorOverlayMediator(
+            Context context,
             PropertyModel model,
             TabModelSelector tabModelSelector,
             BrowserControlsVisibilityManager browserControlsVisibilityManager,
-            TabObscuringHandler tabObscuringHandler) {
+            TabObscuringHandler tabObscuringHandler,
+            MonotonicObservableSupplier<LayoutManager> layoutManagerSupplier,
+            NonNullObservableSupplier<Boolean> omniboxFocusStateSupplier,
+            Runnable inflateOverlayCallback,
+            Runnable backPressCallback,
+            Runnable dismissSnackbarCallback) {
         mModel = model;
-        mTabModelSelector = tabModelSelector;
-        mBrowserControlsVisibilityManager = browserControlsVisibilityManager;
-        mTabObscuringHandler = tabObscuringHandler;
+        mResources = context.getResources();
 
-        mTabModelSelectorObserver =
-                new TabModelSelectorObserver() {
-                    @Override
-                    public void onTabHidden(Tab tab) {
-                        setCanShow(false);
+        mModelObserver =
+                (source, key) -> {
+                    if (key == ActorOverlayProperties.CONTROLS_POSITION
+                            || key == ActorOverlayProperties.TOP_MARGIN) {
+                        updateHandoffButtonTopMargin();
                     }
                 };
-        mTabModelSelector.addObserver(mTabModelSelectorObserver);
+        mModel.addObserver(mModelObserver);
+
+        mCurrentTabSupplier = tabModelSelector.getCurrentTabSupplier();
+        mBrowserControlsVisibilityManager = browserControlsVisibilityManager;
+        mTabObscuringHandler = tabObscuringHandler;
+        mLayoutManagerSupplier = layoutManagerSupplier;
+        mOmniboxFocusStateSupplier = omniboxFocusStateSupplier;
+        mInflateOverlayCallback = inflateOverlayCallback;
+        mBackPressCallback = backPressCallback;
+        mDismissSnackbarCallback = dismissSnackbarCallback;
+
+        mTabObserver =
+                new TabObserver() {
+                    @Override
+                    public void onShown(Tab tab, int type) {
+                        updateOverlayState();
+                    }
+
+                    @Override
+                    public void onHidden(Tab tab, int reason) {
+                        updateOverlayState();
+                    }
+
+                    @Override
+                    public void onContentChanged(Tab tab) {
+                        updateOverlayState();
+                    }
+                };
+
+        mOmniboxFocusObserver = ignored -> updateOverlayState();
+        mOmniboxFocusStateSupplier.addSyncObserver(mOmniboxFocusObserver);
 
         mCurrentTabObserver = this::onCurrentTabChanged;
-        mTabModelSelector
-                .getCurrentTabSupplier()
-                .addSyncObserverAndCallIfNonNull(mCurrentTabObserver);
+        mCurrentTabSupplier.addSyncObserverAndCallIfNonNull(mCurrentTabObserver);
 
         mBrowserControlsObserver =
                 new BrowserControlsStateProvider.Observer() {
+                    @Override
+                    public void onControlsPositionChanged(@ControlsPosition int controlsPosition) {
+                        mModel.set(ActorOverlayProperties.CONTROLS_POSITION, controlsPosition);
+                    }
+
                     @Override
                     public void onTopControlsHeightChanged(
                             int topControlsHeight, int topControlsMinHeight) {
@@ -76,61 +153,128 @@ class ActorOverlayMediator implements ActorUiTabController.Observer {
                 };
         mBrowserControlsVisibilityManager.addObserver(mBrowserControlsObserver);
         mModel.set(
+                ActorOverlayProperties.CONTROLS_POSITION,
+                mBrowserControlsVisibilityManager.getControlsPosition());
+        mModel.set(
                 ActorOverlayProperties.TOP_MARGIN,
                 mBrowserControlsVisibilityManager.getTopControlsHeight());
         mModel.set(
                 ActorOverlayProperties.BOTTOM_MARGIN,
                 mBrowserControlsVisibilityManager.getBottomControlsHeight());
+        updateHandoffButtonTopMargin();
+
+        mLayoutManagerAvailableCallback = this::onLayoutManagerAvailable;
+        mLayoutManagerSupplier.addSyncObserverAndCallIfNonNull(mLayoutManagerAvailableCallback);
+    }
+
+    private void onLayoutManagerAvailable(LayoutManager layoutManager) {
+        mLayoutManager = layoutManager;
+        mLayoutManager.addObserver(this);
+        updateOverlayState();
+    }
+
+    @Override
+    public void onStartedShowing(int layoutType) {
+        updateOverlayState();
     }
 
     @Override
     public void onUiTabStateChanged(ActorUiTabController.UiTabState state) {
-        setOverlayVisible(state.actorOverlay.isActive);
+        updateOverlayState();
+    }
+
+    private boolean isHandoffButtonActive() {
+        if (mTabController == null) return false;
+        ActorUiTabController.UiTabState state = mTabController.getUiTabState();
+        return state != null && state.handoffButton.isActive;
+    }
+
+    /**
+     * Recomputes the overlay scrim and the take-over button together. Both derive from {@link
+     * #calculateCanShowOverlay}, so they must always be refreshed as a pair; updating only one
+     * would let the button show through without its scrim, or vice versa.
+     */
+    private void updateOverlayState() {
+        updateVisibility();
+        updateTakeOverButtonVisibility();
+    }
+
+    private void updateTakeOverButtonVisibility() {
+        if (mCurrentTab == null) {
+            mModel.set(ActorOverlayProperties.TAKE_OVER_TASK_BUTTON_VISIBLE, false);
+            return;
+        }
+        // Like desktop Chrome's kGlicHandoffButtonHideWhenOmniboxPopupOpened, hide the button
+        // whenever the omnibox is focused, since it sits where the suggestions are drawn.
+        boolean isOmniboxFocused = Boolean.TRUE.equals(mOmniboxFocusStateSupplier.get());
+        boolean visible =
+                !isOmniboxFocused
+                        && calculateCanShowOverlay(mCurrentTab)
+                        && isHandoffButtonActive();
+        mModel.set(ActorOverlayProperties.TAKE_OVER_TASK_BUTTON_VISIBLE, visible);
+    }
+
+    /** Called when a task state changes, to re-evaluate visibility. */
+    void onTaskStateChanged() {
+        updateOverlayState();
+    }
+
+    private void updateVisibility() {
+        if (mCurrentTab == null || mTabController == null) {
+            setOverlayVisible(false);
+            return;
+        }
+        boolean canShow = calculateCanShowOverlay(mCurrentTab);
+        ActorUiTabController.UiTabState state = mTabController.getUiTabState();
+        boolean isActive = state != null && state.actorOverlay.isActive;
+
+        setOverlayVisible(canShow && isActive);
     }
 
     private void onCurrentTabChanged(@Nullable Tab tab) {
-        if (mCurrentTab != null && mTabController != null) {
-            mTabController.removeObserver(this);
+        mDismissSnackbarCallback.run();
+        // TODO(crbug.com/520161144): We had to remove "assert mTabController != null;" to pass the
+        // test in ActorOverlayCoordinatorTest#testTabSwitchToDestroyedTab.
+        if (mCurrentTab != null) {
+            mCurrentTab.removeObserver(mTabObserver);
+            if (mTabController != null) {
+                mTabController.removeObserver(this);
+            }
         }
 
         mCurrentTab = tab;
-        mTabController = null;
 
-        if (mCurrentTab == null) {
-            setCanShow(false);
-            setOverlayVisible(false);
-            return;
-        }
-
-        mTabController = ActorUiTabController.from(mCurrentTab);
-        if (mTabController == null) {
-            setCanShow(false);
-            setOverlayVisible(false);
-            return;
-        }
-        mTabController.addObserver(this);
-
-        updateCanShowOverlay(mCurrentTab);
-        ActorUiTabController.UiTabState state = mTabController.getUiTabState();
-        if (state != null) {
-            onUiTabStateChanged(state);
+        if (mCurrentTab != null) {
+            mCurrentTab.addObserver(mTabObserver);
+            mTabController = ActorUiTabController.from(mCurrentTab);
+            if (mTabController != null) {
+                mTabController.addObserver(this);
+            }
         } else {
-            // Reset visibility if no state is available.
-            setOverlayVisible(false);
+            mTabController = null;
         }
+
+        updateOverlayState();
     }
 
-    private void updateCanShowOverlay(@Nullable Tab tab) {
-        // TODO(wenyufu): This is a placeholder. Update this based on whether the overlay can be
-        // shown for the tab.
-        boolean canShow =
-                tab != null && !tab.isDestroyed() && !tab.isClosing() && !tab.isNativePage();
-        setCanShow(canShow);
-    }
-
-    private void setCanShow(boolean canShow) {
-        mModel.set(ActorOverlayProperties.CAN_SHOW, canShow);
-        updateObscuringState();
+    private boolean calculateCanShowOverlay(@Nullable Tab tab) {
+        boolean isBrowsing =
+                mLayoutManager != null
+                        && mLayoutManager.getActiveLayoutType() == LayoutType.BROWSING;
+        // On phones and tablets, the focused omnibox's full-width suggestions list is drawn below
+        // the overlay, so suppress the overlay to avoid covering the list. Desktop platforms show
+        // the suggestions as an elevated popover drawn above the overlay, so the overlay stays
+        // visible behind it, matching desktop Chrome.
+        boolean wouldCoverOmniboxSuggestions =
+                Boolean.TRUE.equals(mOmniboxFocusStateSupplier.get())
+                        && !OmniboxCapabilities.isDesktopPlatform();
+        return isBrowsing
+                && !wouldCoverOmniboxSuggestions
+                && tab != null
+                && !tab.isDestroyed()
+                && !tab.isClosing()
+                && !tab.isNativePage()
+                && !tab.isHidden();
     }
 
     /**
@@ -138,37 +282,72 @@ class ActorOverlayMediator implements ActorUiTabController.Observer {
      *
      * @param visible True to make the overlay visible, false to hide it.
      */
-    public void setOverlayVisible(boolean visible) {
+    void setOverlayVisible(boolean visible) {
+        if (visible) {
+            mInflateOverlayCallback.run();
+        }
         mModel.set(ActorOverlayProperties.VISIBLE, visible);
-        updateObscuringState();
-    }
+        boolean isVisible = mModel.get(ActorOverlayProperties.VISIBLE);
 
-    private void updateObscuringState() {
-        boolean isVisible =
-                mModel.get(ActorOverlayProperties.VISIBLE)
-                        && mModel.get(ActorOverlayProperties.CAN_SHOW);
+        mBackPressChangedSupplier.set(isVisible);
 
-        if (isVisible && mTabObscuringToken == null) {
-            mTabObscuringToken = mTabObscuringHandler.obscure(TabObscuringHandler.Target.TAB_CONTENT);
+        if (isVisible) {
+            if (mTabObscuringToken == null) {
+                mTabObscuringToken =
+                        mTabObscuringHandler.obscure(TabObscuringHandler.Target.TAB_CONTENT);
+            }
         } else if (mTabObscuringToken != null) {
             mTabObscuringHandler.unobscure(mTabObscuringToken);
             mTabObscuringToken = null;
         }
     }
 
+    @Override
+    public int handleBackPress() {
+        mBackPressCallback.run();
+        return BackPressResult.SUCCESS;
+    }
+
+    @Override
+    public NonNullObservableSupplier<Boolean> getHandleBackPressChangedSupplier() {
+        return mBackPressChangedSupplier;
+    }
+
+    private void updateHandoffButtonTopMargin() {
+        int topControlsHeight = mModel.get(ActorOverlayProperties.TOP_MARGIN);
+        @ControlsPosition
+        int controlsPosition = mModel.get(ActorOverlayProperties.CONTROLS_POSITION);
+        int topMargin =
+                FloatingPillContainer.getTopMargin(
+                        mResources, topControlsHeight, controlsPosition == ControlsPosition.BOTTOM);
+        mModel.set(ActorOverlayProperties.HANDOFF_BUTTON_TOP_MARGIN, topMargin);
+    }
+
+    BrowserControlsStateProvider.Observer getBrowserControlsObserverForTesting() {
+        return mBrowserControlsObserver;
+    }
+
     /** Cleans up the mediator. */
     public void destroy() {
-        if (mCurrentTab != null && mTabController != null) {
+        mModel.removeObserver(mModelObserver);
+        if (mTabController != null) {
             mTabController.removeObserver(this);
             mTabController = null;
+        }
+        if (mCurrentTab != null) {
+            mCurrentTab.removeObserver(mTabObserver);
             mCurrentTab = null;
         }
         if (mTabObscuringToken != null) {
             mTabObscuringHandler.unobscure(mTabObscuringToken);
             mTabObscuringToken = null;
         }
-        mTabModelSelector.getCurrentTabSupplier().removeObserver(mCurrentTabObserver);
-        mTabModelSelector.removeObserver(mTabModelSelectorObserver);
+        mCurrentTabSupplier.removeObserver(mCurrentTabObserver);
+        mOmniboxFocusStateSupplier.removeObserver(mOmniboxFocusObserver);
         mBrowserControlsVisibilityManager.removeObserver(mBrowserControlsObserver);
+        mLayoutManagerSupplier.removeObserver(mLayoutManagerAvailableCallback);
+        if (mLayoutManager != null) {
+            mLayoutManager.removeObserver(this);
+        }
     }
 }

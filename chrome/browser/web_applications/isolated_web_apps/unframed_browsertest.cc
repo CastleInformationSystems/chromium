@@ -8,7 +8,10 @@
 
 #include "base/check.h"
 #include "base/check_deref.h"
+#include "base/location.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
 #include "chrome/browser/ui/web_applications/test/isolated_web_app_test_utils.h"
 #include "chrome/browser/ui/web_applications/test/web_app_browsertest_util.h"
@@ -23,12 +26,14 @@
 #include "components/content_settings/core/common/content_settings_types.h"
 #include "components/content_settings/core/common/content_settings_types.mojom-shared.h"
 #include "components/webapps/common/web_app_id.h"
+#include "content/public/browser/web_contents_delegate.h"
 #include "content/public/common/content_features.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-shared.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
+#include "third_party/blink/public/common/manifest/manifest_util.h"
 #include "third_party/blink/public/common/safe_url_pattern.h"
 #include "third_party/blink/public/mojom/manifest/display_mode.mojom-shared.h"
 #include "third_party/liburlpattern/part.h"
@@ -98,18 +103,18 @@ IsolatedWebAppBuilder CreateUnframedIwaBuilder() {
       .AddHtml(kUnframedPagePath, kPageHtml);
 }
 
-content::WebContents& WebContentsOf(Browser& browser) {
+content::WebContents& WebContentsOf(BrowserWindowInterface& browser) {
   return CHECK_DEREF(browser.tab_strip_model()->GetActiveWebContents());
 }
 
-blink::mojom::DisplayMode DisplayModeOf(Browser& browser) {
+blink::mojom::DisplayMode DisplayModeOf(BrowserWindowInterface& browser) {
   auto& web_contents = WebContentsOf(browser);
   return web_contents.GetDelegate()->GetDisplayMode(&web_contents);
 }
 
 // Reads the inner text of the "message" element. See
 // `CreateUnframedIwaBuilder`.
-content::EvalJsResult ReadAppMessage(Browser& browser) {
+content::EvalJsResult ReadAppMessage(BrowserWindowInterface& browser) {
   return content::EvalJs(
       &WebContentsOf(browser),
       "document.getElementById('message').innerText.trim();");
@@ -125,6 +130,38 @@ void SetContentSetting(
       .SetContentSettingDefaultScope(/*primary_url=*/origin_url,
                                      /*secondary_url=*/origin_url, content_type,
                                      setting);
+}
+
+content::EvalJsResult WaitUntilCssDisplayModeIs(
+    BrowserWindowInterface& browser,
+    blink::mojom::DisplayMode mode) {
+  std::string css_mode = blink::DisplayModeToString(mode);
+  std::string script = content::JsReplace(R"(
+    new Promise((resolve) => {
+      const mq = window.matchMedia('(display-mode: ' + $1 + ')');
+      if (mq.matches) {
+        return resolve(true);
+      } else {
+        mq.addEventListener('change', ({ matches }) => {
+          resolve(matches);
+        }, { once: true });
+      }
+    });
+  )",
+                                          css_mode);
+  return content::EvalJs(&WebContentsOf(browser), script);
+}
+
+BrowserWindowInterface& CallWindowOpenAndReturnNewBrowser(
+    BrowserWindowInterface& browser,
+    std::string_view url_path) {
+  BrowserWaiter browser_waiter(nullptr);
+  CHECK(content::ExecJs(&WebContentsOf(browser),
+                        content::JsReplace("window.open($1)", url_path)));
+  BrowserWindowInterface& new_browser =
+      CHECK_DEREF(browser_waiter.AwaitAdded(FROM_HERE));
+  CHECK(content::WaitForLoadStop(&WebContentsOf(new_browser)));
+  return new_browser;
 }
 
 }  // namespace
@@ -143,15 +180,26 @@ class UnframedTest : public WebAppBrowserTestBase {
         CreateUnframedIwaBuilder().BuildBundle()->InstallChecked(profile());
   }
 
-  Browser& LaunchAppInPathAndWait(std::string_view url_path) {
-    Browser& browser =
+  BrowserWindowInterface& LaunchAppInPathAndWait(std::string_view url_path) {
+    BrowserWindowInterface& browser =
         CHECK_DEREF(LaunchWebAppToURL(profile(), app_url_info_->app_id(),
                                       app_origin_url().Resolve(url_path)));
     CHECK(content::WaitForLoadStop(&WebContentsOf(browser)));
     return browser;
   }
 
-  bool NavigateToAppPathAndWait(Browser& browser, std::string_view url_path) {
+  BrowserWindowInterface& LaunchAppWithWindowOpenAndWait(
+      std::string_view url_path) {
+    BrowserWindowInterface& starting_browser =
+        CHECK_DEREF(LaunchWebAppBrowserAndWait(app_url_info_->app_id()));
+    BrowserWindowInterface& browser =
+        CallWindowOpenAndReturnNewBrowser(starting_browser, url_path);
+    CloseBrowserSynchronously(&starting_browser);
+    return browser;
+  }
+
+  bool NavigateToAppPathAndWait(BrowserWindowInterface& browser,
+                                std::string_view url_path) {
     return ui_test_utils::NavigateToURL(&browser,
                                         app_origin_url().Resolve(url_path)) &&
            content::WaitForLoadStop(&WebContentsOf(browser));
@@ -172,7 +220,7 @@ class UnframedTest : public WebAppBrowserTestBase {
 IN_PROC_BROWSER_TEST_F(UnframedTest, AppCanCreateStandaloneWindow) {
   SetAppWindowManagementPermission(CONTENT_SETTING_ALLOW);
 
-  Browser& browser = LaunchAppInPathAndWait(kStandalonePagePath);
+  BrowserWindowInterface& browser = LaunchAppInPathAndWait(kStandalonePagePath);
   EXPECT_EQ(DisplayModeOf(browser), blink::mojom::DisplayMode::kStandalone);
   EXPECT_EQ(ReadAppMessage(browser), kNotUnframedMessage);
 }
@@ -180,7 +228,7 @@ IN_PROC_BROWSER_TEST_F(UnframedTest, AppCanCreateStandaloneWindow) {
 IN_PROC_BROWSER_TEST_F(UnframedTest, AppCanCreateUnframedWindow) {
   SetAppWindowManagementPermission(CONTENT_SETTING_ALLOW);
 
-  Browser& browser = LaunchAppInPathAndWait(kUnframedPagePath);
+  BrowserWindowInterface& browser = LaunchAppInPathAndWait(kUnframedPagePath);
   EXPECT_EQ(DisplayModeOf(browser), blink::mojom::DisplayMode::kUnframed);
   EXPECT_EQ(ReadAppMessage(browser), kUnframedMessage);
 }
@@ -189,7 +237,8 @@ IN_PROC_BROWSER_TEST_F(UnframedTest, DisplayModeDoesNotChangeOnNavigation) {
   SetAppWindowManagementPermission(CONTENT_SETTING_ALLOW);
 
   {
-    Browser& browser = LaunchAppInPathAndWait(kStandalonePagePath);
+    BrowserWindowInterface& browser =
+        LaunchAppInPathAndWait(kStandalonePagePath);
     EXPECT_EQ(DisplayModeOf(browser), blink::mojom::DisplayMode::kStandalone);
 
     EXPECT_TRUE(NavigateToAppPathAndWait(browser, kUnframedPagePath));
@@ -197,7 +246,7 @@ IN_PROC_BROWSER_TEST_F(UnframedTest, DisplayModeDoesNotChangeOnNavigation) {
   }
 
   {
-    Browser& browser = LaunchAppInPathAndWait(kUnframedPagePath);
+    BrowserWindowInterface& browser = LaunchAppInPathAndWait(kUnframedPagePath);
     EXPECT_EQ(DisplayModeOf(browser), blink::mojom::DisplayMode::kUnframed);
 
     EXPECT_TRUE(NavigateToAppPathAndWait(browser, kStandalonePagePath));
@@ -209,9 +258,31 @@ IN_PROC_BROWSER_TEST_F(UnframedTest,
                        AppCannotCreateUnframedWindowWithoutPermission) {
   SetAppWindowManagementPermission(CONTENT_SETTING_BLOCK);
 
-  Browser& browser = LaunchAppInPathAndWait(kUnframedPagePath);
+  BrowserWindowInterface& browser = LaunchAppInPathAndWait(kUnframedPagePath);
   EXPECT_EQ(DisplayModeOf(browser), blink::mojom::DisplayMode::kStandalone);
   EXPECT_EQ(ReadAppMessage(browser), kNotUnframedMessage);
+}
+
+IN_PROC_BROWSER_TEST_F(UnframedTest,
+                       AppSwitchesInAndOutOfUnframedAsPermissionChanges) {
+  SetAppWindowManagementPermission(CONTENT_SETTING_ALLOW);
+
+  BrowserWindowInterface& browser =
+      LaunchAppWithWindowOpenAndWait(kUnframedPagePath);
+  EXPECT_EQ(DisplayModeOf(browser), blink::mojom::DisplayMode::kUnframed);
+  EXPECT_EQ(ReadAppMessage(browser), kUnframedMessage);
+
+  SetAppWindowManagementPermission(CONTENT_SETTING_BLOCK);
+  EXPECT_EQ(true, WaitUntilCssDisplayModeIs(
+                      browser, blink::mojom::DisplayMode::kStandalone));
+  EXPECT_EQ(DisplayModeOf(browser), blink::mojom::DisplayMode::kStandalone);
+  EXPECT_EQ(ReadAppMessage(browser), kNotUnframedMessage);
+
+  SetAppWindowManagementPermission(CONTENT_SETTING_ALLOW);
+  EXPECT_EQ(true, WaitUntilCssDisplayModeIs(
+                      browser, blink::mojom::DisplayMode::kUnframed));
+  EXPECT_EQ(DisplayModeOf(browser), blink::mojom::DisplayMode::kUnframed);
+  EXPECT_EQ(ReadAppMessage(browser), kUnframedMessage);
 }
 
 }  // namespace web_app

@@ -30,7 +30,6 @@
    } ],
    "render_pass_count": 7,
    "render_pass_list": [ {
-      "backdrop_filters": [  ],
       "cache_render_pass": false,
       "color_space": {
          "matrix": "RGB",
@@ -44,7 +43,6 @@
          "x": 149,
          "y": 129
       },
-      "filters": [  ],
       "generate_mipmap": false,
       "has_damage_from_contributing_content": true,
       "has_transparent_background": true,
@@ -195,7 +193,6 @@
       } ],
       "transform_to_root_target": [ 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 319.0, 1101.0, 0.0, 1.0 ]
    }, {
-      "backdrop_filters": [  ],
       "cache_render_pass": false,
       "color_space": {
          "matrix": "RGB",
@@ -209,7 +206,6 @@
          "x": 149,
          "y": 129
       },
-      "filters": [  ],
       "generate_mipmap": false,
       "has_damage_from_contributing_content": true,
       "has_transparent_background": true,
@@ -252,18 +248,14 @@
          "render_pass_id": "12",
          "resources": [  ],
          "shared_quad_state_index": 0,
-         "tex_coord_rect": {
-            "height": 40.0,
-            "width": 40.0,
-            "x": 0.0,
-            "y": 0.0
-         },
          "visible_rect": {
             "height": 40,
             "width": 40,
             "x": 149,
             "y": 129
-         }
+         },
+         "filters": [  ],
+         "backdrop_filters": [  ]
       } ],
       "shared_quad_state_list": [ {
          "are_contents_opaque": false,
@@ -312,7 +304,6 @@
       } ],
       "transform_to_root_target": [ 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 319.0, 1101.0, 0.0, 1.0 ]
    }, {
-      "backdrop_filters": [  ],
       "cache_render_pass": false,
       "color_space": {
          "matrix": "RGB",
@@ -326,7 +317,6 @@
          "x": 0,
          "y": 433
       },
-      "filters": [  ],
       "generate_mipmap": false,
       "has_damage_from_contributing_content": true,
       "has_transparent_background": true,
@@ -565,7 +555,6 @@
       } ],
       "transform_to_root_target": [ 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 319.0, 320.0, 0.0, 1.0 ]
    }, {
-      "backdrop_filters": [  ],
       "cache_render_pass": false,
       "color_space": {
          "matrix": "RGB",
@@ -579,7 +568,6 @@
          "x": 481,
          "y": 579
       },
-      "filters": [  ],
       "generate_mipmap": false,
       "has_damage_from_contributing_content": true,
       "has_transparent_background": true,
@@ -734,7 +722,6 @@
       } ],
       "transform_to_root_target": [ 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 319.0, -424.0, 0.0, 1.0 ]
    }, {
-      "backdrop_filters": [  ],
       "cache_render_pass": false,
       "color_space": {
          "matrix": "RGB",
@@ -748,7 +735,6 @@
          "x": 84,
          "y": 579
       },
-      "filters": [  ],
       "generate_mipmap": false,
       "has_damage_from_contributing_content": true,
       "has_transparent_background": true,
@@ -903,7 +889,6 @@
       } ],
       "transform_to_root_target": [ 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 319.0, -424.0, 0.0, 1.0 ]
    }, {
-      "backdrop_filters": [  ],
       "cache_render_pass": false,
       "color_space": {
          "matrix": "RGB",
@@ -917,7 +902,6 @@
          "x": 84,
          "y": 579
       },
-      "filters": [  ],
       "generate_mipmap": false,
       "has_damage_from_contributing_content": true,
       "has_transparent_background": true,
@@ -960,18 +944,14 @@
          "render_pass_id": "6",
          "resources": [  ],
          "shared_quad_state_index": 0,
-         "tex_coord_rect": {
-            "height": 40.0,
-            "width": 40.0,
-            "x": 0.0,
-            "y": 0.0
-         },
          "visible_rect": {
             "height": 40,
             "width": 40,
             "x": 481,
             "y": 563
-         }
+         },
+         "filters": [  ],
+         "backdrop_filters": [  ]
       }, {
          "backdrop_filter_quality": 1.0,
          "filters_origin": {
@@ -1004,18 +984,14 @@
          "render_pass_id": "7",
          "resources": [  ],
          "shared_quad_state_index": 1,
-         "tex_coord_rect": {
-            "height": 40.0,
-            "width": 40.0,
-            "x": 0.0,
-            "y": 0.0
-         },
          "visible_rect": {
             "height": 40,
             "width": 40,
             "x": 84,
             "y": 563
-         }
+         },
+         "filters": [  ],
+         "backdrop_filters": [  ]
       } ],
       "shared_quad_state_list": [ {
          "are_contents_opaque": false,
@@ -1108,7 +1084,6 @@
       } ],
       "transform_to_root_target": [ 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 319.0, -424.0, 0.0, 1.0 ]
    }, {
-      "backdrop_filters": [  ],
       "cache_render_pass": false,
       "color_space": {
          "matrix": "RGB",
@@ -1122,7 +1097,6 @@
          "x": 0,
          "y": 155
       },
-      "filters": [  ],
       "generate_mipmap": false,
       "has_damage_from_contributing_content": true,
       "has_transparent_background": false,
@@ -1573,18 +1547,14 @@
          "render_pass_id": "11",
          "resources": [  ],
          "shared_quad_state_index": 6,
-         "tex_coord_rect": {
-            "height": 40.0,
-            "width": 40.0,
-            "x": 0.0,
-            "y": 0.0
-         },
          "visible_rect": {
             "height": 40,
             "width": 40,
             "x": 149,
             "y": 129
-         }
+         },
+         "filters": [  ],
+         "backdrop_filters": [  ]
       }, {
          "force_anti_aliasing_off": false,
          "is_premultiplied": true,
@@ -1643,18 +1613,14 @@
          "render_pass_id": "9",
          "resources": [  ],
          "shared_quad_state_index": 8,
-         "tex_coord_rect": {
-            "height": 251.0,
-            "width": 825.0,
-            "x": 0.0,
-            "y": 0.0
-         },
          "visible_rect": {
             "height": 251,
             "width": 825,
             "x": 0,
             "y": 433
-         }
+         },
+         "filters": [  ],
+         "backdrop_filters": [  ]
       }, {
          "force_anti_aliasing_off": false,
          "is_premultiplied": true,
@@ -1765,18 +1731,14 @@
          "render_pass_id": "5",
          "resources": [  ],
          "shared_quad_state_index": 10,
-         "tex_coord_rect": {
-            "height": 24.0,
-            "width": 437.0,
-            "x": 0.0,
-            "y": 0.0
-         },
          "visible_rect": {
             "height": 24,
             "width": 437,
             "x": 84,
             "y": 579
-         }
+         },
+         "filters": [  ],
+         "backdrop_filters": [  ]
       }, {
          "force_anti_aliasing_off": false,
          "is_premultiplied": true,

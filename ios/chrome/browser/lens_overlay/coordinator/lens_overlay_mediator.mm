@@ -14,12 +14,12 @@
 #import "components/search_engines/template_url_service.h"
 #import "ios/chrome/browser/default_browser/model/default_browser_interest_signals.h"
 #import "ios/chrome/browser/lens_overlay/coordinator/lens_omnibox_client.h"
-#import "ios/chrome/browser/lens_overlay/coordinator/lens_overlay_availability.h"
 #import "ios/chrome/browser/lens_overlay/coordinator/lens_overlay_mediator_delegate.h"
 #import "ios/chrome/browser/lens_overlay/model/lens_overlay_metrics_recorder.h"
 #import "ios/chrome/browser/lens_overlay/model/lens_overlay_navigation_manager.h"
 #import "ios/chrome/browser/lens_overlay/model/lens_overlay_navigation_mutator.h"
 #import "ios/chrome/browser/lens_overlay/model/lens_overlay_url_utils.h"
+#import "ios/chrome/browser/lens_overlay/public/lens_overlay_availability.h"
 #import "ios/chrome/browser/lens_overlay/public/lens_overlay_constants.h"
 #import "ios/chrome/browser/lens_overlay/ui/lens_toolbar_consumer.h"
 #import "ios/chrome/browser/omnibox/coordinator/omnibox_coordinator.h"
@@ -65,7 +65,7 @@ typedef NS_ENUM(NSUInteger, LensOverlayFilterState) {
 
 @implementation LensOverlayMediator {
   /// The profile pref service.
-  raw_ptr<const PrefService, DanglingUntriaged> _profilePrefs;
+  raw_ptr<const PrefService> _profilePrefs;
   /// Search engine observer.
   std::unique_ptr<SearchEngineObserverBridge> _searchEngineObserver;
   /// Orchestrates the navigation in the bottom sheet of the lens result page.
@@ -116,6 +116,7 @@ typedef NS_ENUM(NSUInteger, LensOverlayFilterState) {
   _navigationManager.reset();
   _currentLensResult = nil;
   _currentFilterState = LensOverlayFilterStateUnknown;
+  _profilePrefs = nullptr;
 }
 
 #pragma mark - SearchEngineObserving
@@ -216,6 +217,10 @@ typedef NS_ENUM(NSUInteger, LensOverlayFilterState) {
 }
 
 - (void)omniboxDidResignFirstResponder {
+  // NO-OP
+}
+
+- (void)omniboxDidEndEditing {
   [self defocusOmnibox];
 }
 
@@ -317,6 +322,9 @@ typedef NS_ENUM(NSUInteger, LensOverlayFilterState) {
 
 - (void)lensOverlay:(id<ChromeLensOverlay>)lensOverlay
     didRequestToOpenURL:(GURL)URL {
+  if (!URL.SchemeIsHTTPOrHTTPS()) {
+    return;
+  }
   [self.resultConsumer loadResultsURL:URL httpHeaders:nil];
 }
 

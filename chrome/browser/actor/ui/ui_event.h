@@ -6,11 +6,13 @@
 #define CHROME_BROWSER_ACTOR_UI_UI_EVENT_H_
 
 #include <optional>
+#include <string>
 #include <variant>
 
 #include "chrome/browser/actor/actor_task.h"
 #include "chrome/common/actor.mojom-forward.h"
-#include "chrome/common/actor/task_id.h"
+#include "chrome/common/glic_enums.mojom.h"
+#include "components/actor/core/task_id.h"
 #include "components/tabs/public/tab_interface.h"
 #include "ui/gfx/geometry/point.h"
 
@@ -49,11 +51,15 @@ struct StopTask {
   ActorTask::State final_state;
   std::string title;
   tabs::TabInterface::Handle last_acted_on_tab_handle;
+  ActorTask::TaskDuration duration;
+  glic::mojom::FeatureMode feature_mode;
 
   StopTask(actor::TaskId,
            ActorTask::State,
            const std::string& title,
-           tabs::TabInterface::Handle);
+           tabs::TabInterface::Handle,
+           ActorTask::TaskDuration,
+           glic::mojom::FeatureMode = glic::mojom::FeatureMode::kUnspecified);
   StopTask(const StopTask&);
   ~StopTask();
 };
@@ -66,6 +72,17 @@ struct TaskStateChanged {
   TaskStateChanged(actor::TaskId, ActorTask::State);
   TaskStateChanged(const TaskStateChanged&);
   ~TaskStateChanged();
+};
+
+// STATUS: Dispatched on every ActorTask step progress update.
+struct TaskStepProgressUpdated {
+  actor::TaskId task_id;
+  std::string step_progress;
+
+  TaskStepProgressUpdated(actor::TaskId, std::string step_progress);
+  TaskStepProgressUpdated(const TaskStepProgressUpdated&);
+  TaskStepProgressUpdated(TaskStepProgressUpdated&&);
+  ~TaskStepProgressUpdated();
 };
 
 // STATUS: Dispatched when a tab is added to ActorTask.
@@ -123,14 +140,18 @@ using AsyncUiEvent = std::variant<StartingToActOnTab, MouseClick, MouseMove>;
 // There's no affordance for ActorUiStateManager to report errors processing
 // these events or for callers to wait for ActorUiStateManager to finish async
 // work before proceeding.
-using SyncUiEvent =
-    std::variant<StartTask, StopTask, TaskStateChanged, StoppedActingOnTab>;
+using SyncUiEvent = std::variant<StartTask,
+                                 StopTask,
+                                 TaskStateChanged,
+                                 TaskStepProgressUpdated,
+                                 StoppedActingOnTab>;
 
 using UiEvent = std::variant<StartTask,
                              StopTask,
                              StartingToActOnTab,
                              StoppedActingOnTab,
                              TaskStateChanged,
+                             TaskStepProgressUpdated,
                              MouseClick,
                              MouseMove>;
 

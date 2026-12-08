@@ -10,7 +10,6 @@
 #include <map>
 #include <memory>
 #include <ostream>
-#include <set>
 #include <utility>
 
 #include "ash/constants/ash_pref_names.h"
@@ -29,8 +28,6 @@
 #include "base/values.h"
 #include "build/branding_buildflags.h"
 #include "chrome/browser/apps/app_preload_service/app_preload_service.h"
-#include "chrome/browser/apps/app_service/app_service_proxy.h"
-#include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
 #include "chrome/browser/apps/app_service/package_id_util.h"
 #include "chrome/browser/apps/app_service/policy_util.h"
 #include "chrome/browser/ash/app_list/app_list_syncable_service.h"
@@ -44,10 +41,8 @@
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/ui/ash/shelf/shelf_controller_helper.h"
 #include "chrome/browser/ui/ash/system_web_apps/system_web_app_ui_utils.h"
-#include "chrome/common/pref_names.h"
 #include "chromeos/ash/components/default_pinned_apps/default_pinned_apps.h"
 #include "chromeos/ash/components/file_manager/app_id.h"
-#include "chromeos/constants/chromeos_features.h"
 #include "components/app_constants/constants.h"
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/pref_registry.h"
@@ -197,7 +192,7 @@ syncer::StringOrdinal GetAppPosition(
 constexpr char kDefaultPinnedAppsKey[] = "default";
 constexpr char kPreloadPinnedAppsKey[] = "preload";
 
-bool should_add_default_apps_for_test = false;
+std::optional<bool> should_add_default_apps_for_test;
 
 struct PinInfo {
   PinInfo(const std::string& app_id, const syncer::StringOrdinal& item_ordinal)
@@ -212,10 +207,10 @@ struct PinInfo {
 // positions and pin preferences.
 std::string GetShelfDefaultPinLayoutPref() {
   if (ash::switches::IsTabletFormFactor()) {
-    return prefs::kShelfDefaultPinLayoutRollsForTabletFormFactor;
+    return ash::prefs::kShelfDefaultPinLayoutRollsForTabletFormFactor;
   }
 
-  return prefs::kShelfDefaultPinLayoutRolls;
+  return ash::prefs::kShelfDefaultPinLayoutRolls;
 }
 
 // Returns true in case default pin layout configuration could be applied
@@ -247,8 +242,7 @@ bool IsSafeToApplyDefaultPinLayout(Profile* profile) {
   // If App sync is not yet started, don't apply default pin apps once synced
   // apps is likely override it. There is a case when App sync is disabled and
   // in last case local cache is available immediately.
-  if (sync_service->IsSyncFeatureEnabled() &&
-      settings->GetSelectedOsTypes().Has(
+  if (settings->GetSelectedOsTypes().Has(
           syncer::UserSelectableOsType::kOsApps) &&
       !app_list::AppListSyncableServiceFactory::GetForProfile(profile)
            ->IsSyncing()) {
@@ -257,8 +251,7 @@ bool IsSafeToApplyDefaultPinLayout(Profile* profile) {
 
   // If shelf pin layout rolls preference is not started yet then we cannot say
   // if we rolled layout or not.
-  if (sync_service->IsSyncFeatureEnabled() &&
-      settings->GetSelectedOsTypes().Has(
+  if (settings->GetSelectedOsTypes().Has(
           syncer::UserSelectableOsType::kOsPreferences) &&
       !PrefServiceSyncableFromProfile(profile)->AreOsPrefsSyncing()) {
     return false;
@@ -276,7 +269,7 @@ void InsertPinsAfterChromeAndBeforeFirstPinnedApp(
   // Chrome must be pinned at this point.
   syncer::StringOrdinal chrome_position =
       syncable_service->GetPinPosition(app_constants::kChromeAppId);
-  DCHECK(chrome_position.IsValid());
+  CHECK(chrome_position.IsValid(), base::NotFatalUntil::M162);
 
   // New pins are inserted after this position.
   syncer::StringOrdinal after;
@@ -315,11 +308,9 @@ void AddGeminiAppPinIfNeeded(
     ShelfControllerHelper* helper,
     app_list::AppListSyncableService* syncable_service) {
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
-  if (!chromeos::features::IsGeminiAppPreinstallEnabled()) {
-    return;
-  }
-
-  if (!profile->GetPrefs()->GetList(prefs::kShelfGeminiAppPinRolls).empty()) {
+  if (!profile->GetPrefs()
+           ->GetList(ash::prefs::kShelfGeminiAppPinRolls)
+           .empty()) {
     return;
   }
 
@@ -331,7 +322,7 @@ void AddGeminiAppPinIfNeeded(
       syncable_service->GetSyncItem(ash::kGeminiAppId);
   if (sync_item && sync_item->item_pin_ordinal.IsValid()) {
     ScopedListPrefUpdate update(profile->GetPrefs(),
-                                prefs::kShelfGeminiAppPinRolls);
+                                ash::prefs::kShelfGeminiAppPinRolls);
     update->Append("v1");
     return;
   }
@@ -341,7 +332,7 @@ void AddGeminiAppPinIfNeeded(
                                    CreateFirstPinPosition(syncable_service));
   {
     ScopedListPrefUpdate update(profile->GetPrefs(),
-                                prefs::kShelfGeminiAppPinRolls);
+                                ash::prefs::kShelfGeminiAppPinRolls);
     update->Append("v1");
   }
 #endif  // GOOGLE_CHROME_BRANDING
@@ -397,12 +388,12 @@ void AddNotebookLmAppPinIfNeeded(
   if (!ShelfControllerHelper::IsAppDefaultInstalled(profile,
                                                     ash::kNotebookLmAppId) ||
       !profile->GetPrefs()
-           ->GetList(prefs::kShelfNotebookLmAppPinRolls)
+           ->GetList(ash::prefs::kShelfNotebookLmAppPinRolls)
            .empty()) {
     return;
   }
   ScopedListPrefUpdate update(profile->GetPrefs(),
-                              prefs::kShelfNotebookLmAppPinRolls);
+                              ash::prefs::kShelfNotebookLmAppPinRolls);
   update->Append("v1");
 
   PinAfterChromeIfNotPresent(syncable_service, {ash::kGeminiAppId},
@@ -417,7 +408,9 @@ void AddMallPinIfNeeded(Profile* profile,
   // When Mall SWA is enabled, pin the Mall SWA once, and use a synced pref to
   // make sure it doesn't pin a second time. Users have the option to unpin the
   // SWA.
-  if (!profile->GetPrefs()->GetList(prefs::kShelfMallAppPinRolls).empty()) {
+  if (!profile->GetPrefs()
+           ->GetList(ash::prefs::kShelfMallAppPinRolls)
+           .empty()) {
     return;
   }
 
@@ -427,7 +420,7 @@ void AddMallPinIfNeeded(Profile* profile,
   }
 
   ScopedListPrefUpdate update(profile->GetPrefs(),
-                              prefs::kShelfMallAppPinRolls);
+                              ash::prefs::kShelfMallAppPinRolls);
   update->Append("v1");
 
   std::vector<std::string> skip_app_ids = {ash::kGeminiAppId,
@@ -450,52 +443,30 @@ ChromeShelfPrefs::~ChromeShelfPrefs() = default;
 
 void ChromeShelfPrefs::RegisterProfilePrefs(
     user_prefs::PrefRegistrySyncable* registry) {
-  registry->RegisterListPref(prefs::kPolicyPinnedLauncherApps);
+  registry->RegisterListPref(ash::prefs::kPolicyPinnedLauncherApps);
   registry->RegisterListPref(
-      prefs::kShelfDefaultPinLayoutRolls,
+      ash::prefs::kShelfDefaultPinLayoutRolls,
       user_prefs::PrefRegistrySyncable::SYNCABLE_OS_PRIORITY_PREF);
   registry->RegisterListPref(
-      prefs::kShelfGeminiAppPinRolls,
+      ash::prefs::kShelfGeminiAppPinRolls,
       user_prefs::PrefRegistrySyncable::SYNCABLE_OS_PREF);
   registry->RegisterListPref(
-      prefs::kShelfNotebookLmAppPinRolls,
+      ash::prefs::kShelfNotebookLmAppPinRolls,
       user_prefs::PrefRegistrySyncable::SYNCABLE_OS_PREF);
   registry->RegisterListPref(
-      prefs::kShelfDefaultPinLayoutRollsForTabletFormFactor,
+      ash::prefs::kShelfDefaultPinLayoutRollsForTabletFormFactor,
       PrefRegistry::NO_REGISTRATION_FLAGS);
   registry->RegisterListPref(
-      prefs::kShelfMallAppPinRolls,
+      ash::prefs::kShelfMallAppPinRolls,
       user_prefs::PrefRegistrySyncable::SYNCABLE_OS_PREF);
-}
-
-// TODO(crbug.com/350769496): Fixes bug from M127 beta, can be removed once M127
-// is no longer in stable (end of 2024, or mid 2025 is ok).
-void ChromeShelfPrefs::CleanupPreloadPrefs(PrefService* profile_prefs) {
-  constexpr std::array<const char*, 2> kPrefNames{
-      prefs::kShelfDefaultPinLayoutRolls,
-      prefs::kShelfDefaultPinLayoutRollsForTabletFormFactor};
-
-  for (auto* const pref_name : kPrefNames) {
-    // Deduplicate items in list.
-    ScopedListPrefUpdate list(profile_prefs, pref_name);
-    std::set<base::Value> set;
-    for (const auto& item : *list) {
-      set.insert(item.Clone());
-    }
-    if (set.size() < list->size()) {
-      list->clear();
-      for (const auto& item : set) {
-        list->Append(item.Clone());
-      }
-    }
-  }
 }
 
 void ChromeShelfPrefs::InitLocalPref(PrefService* prefs,
                                      const char* local,
                                      const char* synced) {
   // Ash's prefs *should* have been propagated to Chrome by now, but maybe not.
-  // This belongs in Ash, but it can't observe syncing changes: crbug.com/774657
+  // This belongs in Ash, but it can't observe syncing changes:
+  // crbug.com/41349744
   if (prefs->FindPreference(local) && prefs->FindPreference(synced) &&
       !prefs->FindPreference(local)->HasUserSetting()) {
     prefs->SetString(local, prefs->GetString(synced));
@@ -507,7 +478,7 @@ std::vector<std::string> ChromeShelfPrefs::GetAppsPinnedByPolicy(
     Profile* profile) {
   CHECK(profile);
   const base::ListValue& policy_apps =
-      profile->GetPrefs()->GetList(prefs::kPolicyPinnedLauncherApps);
+      profile->GetPrefs()->GetList(ash::prefs::kPolicyPinnedLauncherApps);
   if (policy_apps.empty()) {
     return {};
   }
@@ -638,7 +609,7 @@ std::vector<ash::ShelfID> ChromeShelfPrefs::GetPinnedAppsFromSync(
 }
 
 void ChromeShelfPrefs::RemovePinPosition(const ash::ShelfID& shelf_id) {
-  DCHECK(profile_);
+  CHECK(profile_, base::NotFatalUntil::M162);
 
   const std::string& app_id = shelf_id.app_id;
   if (!shelf_id.launch_id.empty()) {
@@ -647,7 +618,7 @@ void ChromeShelfPrefs::RemovePinPosition(const ash::ShelfID& shelf_id) {
             << "' is not supported.";
     return;
   }
-  DCHECK(!app_id.empty());
+  CHECK(!app_id.empty(), base::NotFatalUntil::M162);
   app_list::AppListSyncableServiceFactory::GetForProfile(profile_)
       ->RemovePinPosition(app_id);
 }
@@ -667,8 +638,8 @@ void ChromeShelfPrefs::SetPinPosition(
 
   const std::string& app_id_before = shelf_id_before.app_id;
 
-  DCHECK(!app_id.empty());
-  DCHECK_NE(app_id, app_id_before);
+  CHECK(!app_id.empty(), base::NotFatalUntil::M162);
+  CHECK_NE(app_id, app_id_before, base::NotFatalUntil::M162);
 
   auto* syncable_service =
       app_list::AppListSyncableServiceFactory::GetForProfile(profile_);
@@ -683,11 +654,11 @@ void ChromeShelfPrefs::SetPinPosition(
   syncer::StringOrdinal position_after;
   for (const auto& shelf_id_after : shelf_ids_after) {
     const std::string& app_id_after = shelf_id_after.app_id;
-    DCHECK_NE(app_id_after, app_id);
-    DCHECK_NE(app_id_after, app_id_before);
+    CHECK_NE(app_id_after, app_id, base::NotFatalUntil::M162);
+    CHECK_NE(app_id_after, app_id_before, base::NotFatalUntil::M162);
     syncer::StringOrdinal position =
         syncable_service->GetPinPosition(app_id_after);
-    DCHECK(position.IsValid());
+    CHECK(position.IsValid(), base::NotFatalUntil::M162);
     if (!position.IsValid()) {
       LOG(ERROR) << "Sync pin position was not found for " << app_id_after;
       continue;
@@ -703,7 +674,8 @@ void ChromeShelfPrefs::SetPinPosition(
   syncable_service->SetPinPosition(app_id, pin_position);
 }
 
-void ChromeShelfPrefs::SetShouldAddDefaultAppsForTest(bool value) {
+void ChromeShelfPrefs::SetShouldAddDefaultAppsForTest(
+    std::optional<bool> value) {
   should_add_default_apps_for_test = value;
 }
 
@@ -762,17 +734,18 @@ bool ChromeShelfPrefs::DidAddDefaultApps() const {
 }
 
 bool ChromeShelfPrefs::ShouldAddDefaultApps() const {
-  if (should_add_default_apps_for_test) {
-    return true;
+  if (should_add_default_apps_for_test.has_value()) {
+    return *should_add_default_apps_for_test;
   }
   // Apply default apps in case profile syncing is done. Otherwise there is a
   // risk that applied default apps would be overwritten by sync once it is
-  // completed. prefs::kPolicyPinnedLauncherApps overrides any default layout.
-  // This also limits applying experimental configuration only for users who
-  // have the default pin layout specified by |kDefaultPinnedApps| or for
+  // completed. ash::prefs::kPolicyPinnedLauncherApps overrides any default
+  // layout. This also limits applying experimental configuration only for users
+  // who have the default pin layout specified by |kDefaultPinnedApps| or for
   // fresh users who have no pin information at all. Default configuration is
   // not applied if any of experimental layout was rolled.
-  return !profile_->GetPrefs()->HasPrefPath(prefs::kPolicyPinnedLauncherApps) &&
+  return !profile_->GetPrefs()->HasPrefPath(
+             ash::prefs::kPolicyPinnedLauncherApps) &&
          IsSafeToApplyDefaultPinLayout(profile_);
 }
 
@@ -879,10 +852,6 @@ void ChromeShelfPrefs::AttachProfile(Profile* profile) {
   profile_ = profile;
   needs_consistency_migrations_ = true;
   sync_service_observer_.Reset();
-  if (profile_) {
-    CleanupPreloadPrefs(profile_->GetPrefs());
-  }
-
   pending_preload_apps_.clear();
   preload_pin_order_.clear();
   if (profile_ && !DidAddPreloadApps()) {

@@ -4,6 +4,7 @@
 
 #import "ios/chrome/browser/authentication/trusted_vault_reauthentication/coordinator/trusted_vault_reauthentication_coordinator.h"
 
+#import "base/memory/raw_ptr.h"
 #import "base/strings/sys_string_conversions.h"
 #import "components/signin/public/identity_manager/objc/identity_manager_observer_bridge.h"
 #import "components/strings/grit/components_strings.h"
@@ -12,7 +13,6 @@
 #import "ios/chrome/browser/authentication/trusted_vault_reauthentication/coordinator/trusted_vault_reauthentication_coordinator_delegate.h"
 #import "ios/chrome/browser/shared/coordinator/alert/alert_coordinator.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
-#import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
@@ -25,8 +25,7 @@ using base::SysNSStringToUTF16;
 using l10n_util::GetNSString;
 using l10n_util::GetNSStringF;
 
-@interface TrustedVaultReauthenticationCoordinator () <
-    IdentityManagerObserverBridgeDelegate>
+@interface TrustedVaultReauthenticationCoordinator () <IdentityManagerObserving>
 
 @property(nonatomic, strong) AlertCoordinator* errorAlertCoordinator;
 @property(nonatomic, strong) id<SystemIdentity> identity;
@@ -38,10 +37,10 @@ using l10n_util::GetNSStringF;
   base::OnceCallback<void(BOOL animated, ProceduralBlock cancel_done)>
       _dialogCancelCallback;
   trusted_vault::SecurityDomainId _securityDomainID;
-  raw_ptr<signin::IdentityManager, DanglingUntriaged> _identityManager;
+  raw_ptr<signin::IdentityManager> _identityManager;
   std::unique_ptr<signin::IdentityManagerObserverBridge>
       _identityManagerObserver;
-  raw_ptr<AuthenticationService, DanglingUntriaged> _authService;
+  raw_ptr<AuthenticationService> _authService;
   trusted_vault::TrustedVaultUserActionTriggerForUMA _userActionTrigger;
 }
 
@@ -77,8 +76,8 @@ using l10n_util::GetNSStringF;
 }
 
 - (void)dealloc {
-  CHECK(!self.errorAlertCoordinator, base::NotFatalUntil::M140);
-  CHECK(!self.identity, base::NotFatalUntil::M140);
+  CHECK(!self.errorAlertCoordinator);
+  CHECK(!self.identity);
 }
 
 #pragma mark - ChromeCoordinator
@@ -87,12 +86,11 @@ using l10n_util::GetNSStringF;
   [super start];
   // TODO(crbug.com/40105436): Should test if reauth is still needed. If still
   // needed, the reauth should be really started.
-  // If not, the coordinator can be closed successfuly, by calling
+  // If not, the coordinator can be closed successfully, by calling
   // -[TrustedVaultReauthenticationCoordinator
   // reauthentificationCompletedWithSuccess:]
-  self.identity =
-      _authService->GetPrimaryIdentity(signin::ConsentLevel::kSignin);
-  CHECK(self.identity, base::NotFatalUntil::M145);
+  self.identity = _authService->GetPrimaryIdentity();
+  CHECK(self.identity);
   __weak __typeof(self) weakSelf = self;
   void (^callback)(BOOL success, NSError* error) =
       ^(BOOL success, NSError* error) {
@@ -125,16 +123,16 @@ using l10n_util::GetNSStringF;
   [super stop];
   _identityManagerObserver.reset();
   _identityManager = nullptr;
+  _authService = nullptr;
   self.identity = nil;
   self.delegate = nil;
 }
 
-#pragma mark - IdentityManagerObserverBridgeDelegate
+#pragma mark - IdentityManagerObserving
 
-- (void)onPrimaryAccountChanged:
+- (void)primaryAccountDidChange:
     (const signin::PrimaryAccountChangeEvent&)event {
-  id<SystemIdentity> identity =
-      _authService->GetPrimaryIdentity(signin::ConsentLevel::kSignin);
+  id<SystemIdentity> identity = _authService->GetPrimaryIdentity();
   if (![identity isEqual:self.identity]) {
     [self.delegate
         trustedVaultReauthenticationCoordinatorWantsToBeStopped:self];

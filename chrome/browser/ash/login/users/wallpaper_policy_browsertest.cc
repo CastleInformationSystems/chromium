@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 
+#include <array>
 #include <memory>
 #include <string>
 #include <vector>
@@ -257,7 +258,7 @@ class WallpaperPolicyTest : public LoginManagerTest,
     const AccountId& account_id =
         login_manager_.users()[user_number].account_id;
     policy::UserPolicyBuilder* builder =
-        UNSAFE_TODO(user_policy_builders_[user_number]).get();
+        user_policy_builders_[user_number].get();
     if (!filename.empty()) {
       builder->payload().mutable_wallpaperimage()->set_value(
           ConstructPolicy(filename));
@@ -267,7 +268,7 @@ class WallpaperPolicyTest : public LoginManagerTest,
     builder->Build();
     FakeSessionManagerClient::Get()->set_user_policy(
         cryptohome::CreateAccountIdentifierFromAccountId(account_id),
-        builder->GetBlob());
+        login_manager::POLICY_DOMAIN_CHROME, builder->GetBlob());
     const user_manager::User* user =
         user_manager::UserManager::Get()->FindUser(account_id);
     ASSERT_TRUE(user);
@@ -299,7 +300,8 @@ class WallpaperPolicyTest : public LoginManagerTest,
   base::FilePath test_data_dir_;
   std::unique_ptr<base::RunLoop> run_loop_;
   int wallpaper_change_count_ = 0;
-  std::unique_ptr<policy::UserPolicyBuilder> user_policy_builders_[2];
+  std::array<std::unique_ptr<policy::UserPolicyBuilder>, 2>
+      user_policy_builders_ = {};
   policy::DevicePolicyBuilder device_policy_;
   scoped_refptr<ownership::MockOwnerKeyUtil> owner_key_util_;
   FakeGaiaMixin fake_gaia_{&mixin_host_};

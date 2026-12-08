@@ -25,7 +25,7 @@ bool GeolocationPermissionContextDelegate::DecidePermission(
     const permissions::PermissionRequestData& request_data,
     permissions::BrowserPermissionCallback* callback,
     permissions::GeolocationPermissionContext* context) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
 
   if (std::optional<GeolocationPermissionContextExtensions::Decision>
           extension_decision = extensions_context_.DecidePermission(
@@ -35,6 +35,7 @@ bool GeolocationPermissionContextDelegate::DecidePermission(
     if (extension_decision->permission_set) {
       context->NotifyPermissionSet(request_data, std::move(*callback),
                                    /*persist=*/false,
+                                   /*permission_result=*/nullptr,
                                    extension_decision->decision);
     }
     return true;

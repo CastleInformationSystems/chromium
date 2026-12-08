@@ -2,9 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#import <TargetConditionals.h>
+
 #import "base/apple/foundation_util.h"
 #import "base/functional/bind.h"
-#import "base/ios/ios_util.h"
 #import "base/strings/stringprintf.h"
 #import "base/strings/sys_string_conversions.h"
 #import "build/branding_buildflags.h"
@@ -36,6 +37,7 @@
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_constants.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_feature.h"
 #import "ios/chrome/browser/omnibox/public/omnibox_constants.h"
+#import "ios/chrome/browser/popup_menu/overflow_menu/public/features.h"
 #import "ios/chrome/browser/popup_menu/public/popup_menu_constants.h"
 #import "ios/chrome/browser/reading_list/ui_bundled/reading_list_constants.h"
 #import "ios/chrome/browser/safety_check/model/ios_chrome_safety_check_manager_constants.h"
@@ -63,6 +65,7 @@
 #import "ios/testing/earl_grey/app_launch_manager.h"
 #import "ios/testing/earl_grey/disabled_test_macros.h"
 #import "ios/testing/earl_grey/earl_grey_test.h"
+#import "ios/testing/test_tag_registry.h"
 #import "net/test/embedded_test_server/embedded_test_server.h"
 #import "net/test/embedded_test_server/http_request.h"
 #import "net/test/embedded_test_server/http_response.h"
@@ -135,7 +138,7 @@ id<GREYMatcher> notPracticallyVisible() {
 
 // Returns a matcher which is true if the view is mostly not visible.
 id<GREYMatcher> mostlyNotVisible() {
-  return grey_not(grey_minimumVisiblePercent(0.33));
+  return grey_not(grey_minimumVisiblePercent(0.4));
 }
 
 // Returns true if the difference between the two numbers is less than the
@@ -178,6 +181,7 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
       @selector(testMinimumHeight),
       @selector(testInitialPositionAndOrientationChange),
       @selector(testMagicStack),
+      @selector(testMagicStackRotationWithChromeNextIA),
       @selector(testSignInSignOutScrolledToTop_AccountMenu),
       @selector(testToggleModuleVisiblityInCustomizationMenu),
       @selector(testNavigateInCustomizationMenu),
@@ -193,6 +197,7 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
 
 - (AppLaunchConfiguration)appConfigurationForTestCase {
   AppLaunchConfiguration config = [super appConfigurationForTestCase];
+
   // Make sure the search engine country is set, for `testFavicons` test.
   config.additional_args.push_back(
       std::string("--") + switches::kSearchEngineChoiceCountry + "=US");
@@ -218,14 +223,7 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
                     "doodle_test/ddljson_android0.json"));
   }
 
-  if ([self isRunningTest:@selector(testLargeFakeboxFocus)]) {
-    config.features_enabled.push_back(kNTPMIAEntrypoint);
-    config.additional_args.push_back(
-        "--kNTPMIAEntrypointParam="
-        "kNTPMIAEntrypointParamOmniboxContainedEnlargedFakebox");
-  }
-
-  if ([self isRunningTest:@selector(DISABLED_testCollectionShortcuts)]) {
+  if ([self isRunningTest:@selector(testCollectionShortcuts)]) {
     // This ensures that the test will not fail when What's New is updated.
     config.additional_args.push_back(base::StringPrintf(
         "--disable-features=%s",
@@ -234,6 +232,23 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
 
   if ([self isRunningTest:@selector(testMagicStack)]) {
     config.additional_args.push_back("--test-ios-module-ranker=safety_check");
+  }
+
+  if ([self isRunningTest:@selector(testMagicStackRotationWithChromeNextIA)]) {
+    config.features_enabled.push_back(kChromeNextIa);
+    config.additional_args.push_back("--test-ios-module-ranker=safety_check");
+  }
+  if ([self isRunningTest:@selector(testMinimumHeight)]) {
+    config.features_enabled.push_back(kChromeNextIa);
+  }
+
+  if ([self isRunningTest:@selector(
+                              testToggleModuleVisiblityInCustomizationMenu)] ||
+      [self isRunningTest:@selector(testNavigateInCustomizationMenu)]) {
+    // TODO(crbug.com/537272655): Re-enable once the customization menu
+    // coordinator is fully testable in the minimal UI test environment.
+    config.features_disabled.push_back(
+        kOverflowMenuHomeCustomizationEntrypoint);
   }
 
   return config;
@@ -263,8 +278,7 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
 }
 
 // Tests that the collections shortcut are displayed and working.
-// TODO(crbug.com/387934031): Re-enable.
-- (void)DISABLED_testCollectionShortcuts {
+- (void)testCollectionShortcuts {
   AppLaunchConfiguration config = self.appConfigurationForTestCase;
   config.relaunch_policy = ForceRelaunchByCleanShutdown;
   [[AppLaunchManager sharedManager] ensureAppLaunchedWithConfiguration:config];
@@ -343,9 +357,11 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
   [ChromeEarlGrey openNewTab];
 
   // Check the What's New.
-  [[EarlGrey
+  [[[EarlGrey
       selectElementWithMatcher:chrome_test_util::ButtonWithAccessibilityLabelId(
                                    IDS_IOS_CONTENT_SUGGESTIONS_WHATS_NEW)]
+         usingSearchAction:grey_scrollInDirection(kGREYDirectionDown, 100.0f)
+      onElementWithMatcher:chrome_test_util::NTPCollectionView()]
       performAction:grey_tap()];
   [[EarlGrey selectElementWithMatcher:
                  chrome_test_util::NavigationBarTitleWithAccessibilityLabelId(
@@ -357,9 +373,11 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
       performAction:grey_tap()];
 
   // Check the ReadingList.
-  [[EarlGrey
+  [[[EarlGrey
       selectElementWithMatcher:chrome_test_util::ButtonWithAccessibilityLabelId(
                                    IDS_IOS_CONTENT_SUGGESTIONS_READING_LIST)]
+         usingSearchAction:grey_scrollInDirection(kGREYDirectionDown, 100.0f)
+      onElementWithMatcher:chrome_test_util::NTPCollectionView()]
       performAction:grey_tap()];
   [[EarlGrey
       selectElementWithMatcher:chrome_test_util::HeaderWithAccessibilityLabelId(
@@ -371,9 +389,11 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
       performAction:grey_tap()];
 
   // Check the RecentTabs.
-  [[EarlGrey
+  [[[EarlGrey
       selectElementWithMatcher:chrome_test_util::ButtonWithAccessibilityLabelId(
                                    IDS_IOS_CONTENT_SUGGESTIONS_RECENT_TABS)]
+         usingSearchAction:grey_scrollInDirection(kGREYDirectionDown, 100.0f)
+      onElementWithMatcher:chrome_test_util::NTPCollectionView()]
       performAction:grey_tap()];
   [[EarlGrey
       selectElementWithMatcher:chrome_test_util::HeaderWithAccessibilityLabelId(
@@ -386,9 +406,11 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
       performAction:grey_tap()];
 
   // Check the History.
-  [[EarlGrey
+  [[[EarlGrey
       selectElementWithMatcher:chrome_test_util::ButtonWithAccessibilityLabelId(
                                    IDS_IOS_CONTENT_SUGGESTIONS_HISTORY)]
+         usingSearchAction:grey_scrollInDirection(kGREYDirectionDown, 100.0f)
+      onElementWithMatcher:chrome_test_util::NTPCollectionView()]
       performAction:grey_tap()];
   [[EarlGrey
       selectElementWithMatcher:chrome_test_util::HeaderWithAccessibilityLabelId(
@@ -521,6 +543,11 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
 // Tests that the fake omnibox width is correctly updated after a rotation done
 // while the fake omnibox is pinned to the top.
 - (void)testOmniboxPinnedWidthRotation {
+  if ([ChromeEarlGrey isChromeNextEnabled]) {
+    EARL_GREY_TEST_SKIPPED(@"NTP Omnibox scroll scaling and rotation is "
+                           @"obsolete under Chrome Next");
+  }
+
   if ([ChromeEarlGrey isIPadIdiom]) {
     EARL_GREY_TEST_DISABLED(@"Fake Omnibox is not pinned to the top on iPad");
   }
@@ -554,6 +581,28 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
 // Tests that the fake omnibox remains visible when scrolling, by pinning itself
 // to the top of the NTP. Also ensures that NTP minimum height is respected.
 - (void)testOmniboxPinsToTop {
+  if ([ChromeEarlGrey isChromeNextEnabled]) {
+    // Under Chrome Next, the fake omnibox scrolls away, and the real omnibox
+    // fades in.
+    [[EarlGrey selectElementWithMatcher:chrome_test_util::FakeOmnibox()]
+        assertWithMatcher:grey_sufficientlyVisible()];
+
+    [[EarlGrey selectElementWithMatcher:chrome_test_util::NTPCollectionView()]
+        performAction:grey_swipeFastInDirection(kGREYDirectionUp)];
+
+    [ChromeEarlGreyUI waitForAppToIdle];
+
+    // Verify fakebox is no longer visible (it scrolled away).
+    [[EarlGrey selectElementWithMatcher:chrome_test_util::FakeOmnibox()]
+        assertWithMatcher:mostlyNotVisible()];
+
+    // Verify real omnibox in the top toolbar is visible.
+    [[EarlGrey
+        selectElementWithMatcher:chrome_test_util::DefocusedLocationView()]
+        assertWithMatcher:grey_sufficientlyVisible()];
+    return;
+  }
+
   if ([ChromeEarlGrey isIPadIdiom]) {
     EARL_GREY_TEST_DISABLED(
         @"Disabled for iPad since it does not pin the omnibox.");
@@ -581,6 +630,11 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
 // Tests that the fake omnibox animation works, increasing the width of the
 // omnibox.
 - (void)testOmniboxWidthChangesWithScroll {
+  if ([ChromeEarlGrey isChromeNextEnabled]) {
+    EARL_GREY_TEST_SKIPPED(
+        @"NTP Omnibox scroll scaling is obsolete under Chrome Next");
+  }
+
   if ([ChromeEarlGrey isIPadIdiom]) {
     EARL_GREY_TEST_DISABLED(
         @"Disabled for iPad since the width does not change for it.");
@@ -603,8 +657,7 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
 
 // Tests that the tap gesture recognizer that dismisses the keyboard and
 // defocuses the omnibox works.
-// TODO(crbug.com/399854107): Deflake this test.
-- (void)FLAKY_testDefocusOmniboxTapWorks {
+- (void)testDefocusOmniboxTapWorks {
   [self focusFakebox];
   // Tap on a space in the collectionView that is not a link.
   id<GREYMatcher> firstMagicStackModuleLabel = grey_allOf(
@@ -628,22 +681,22 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
   for (NSInteger i = 0; i < numberOfTabs; i++) {
     [ChromeEarlGreyUI openNewTab];
   }
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::ShowTabsButton()]
-      assertWithMatcher:grey_accessibilityValue([NSString
-                            stringWithFormat:@"%@", @(numberOfTabs + 1)])];
+  NSString* expectedLabel =
+      [NSString stringWithFormat:@"%@", @(numberOfTabs + 1)];
+  if ([ChromeEarlGrey isChromeNextEnabled]) {
+    [[EarlGrey
+        selectElementWithMatcher:chrome_test_util::ShowTabsButtonWithCount(
+                                     expectedLabel)]
+        assertWithMatcher:grey_notNil()];
+  } else {
+    [[EarlGrey selectElementWithMatcher:chrome_test_util::ShowTabsButton()]
+        assertWithMatcher:grey_accessibilityValue(expectedLabel)];
+  }
 }
 
 // Tests that rotating to landscape and scrolling into the feed, opening another
 // NTP, and then swtiching back retains the scroll position.
-// TODO(crbug.com/370968166): Test flaky on iphone-device.
-#if TARGET_OS_SIMULATOR
-#define MAYBE_testOpenMultipleTabsandChangeOrientation \
-  testOpenMultipleTabsandChangeOrientation
-#else
-#define MAYBE_testOpenMultipleTabsandChangeOrientation \
-  DISABLED_testOpenMultipleTabsandChangeOrientation
-#endif
-- (void)MAYBE_testOpenMultipleTabsandChangeOrientation {
+- (void)testOpenMultipleTabsandChangeOrientation {
   UICollectionView* collectionView = [NewTabPageAppInterface collectionView];
   [self testNTPInitialPositionAndContent:collectionView];
 
@@ -767,13 +820,20 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
   collectionView = [NewTabPageAppInterface collectionView];
   GREYAssertTrue(
       AreNumbersEqual(previousPosition, collectionView.contentOffset.y),
-      @"NTP is not at the same position as before tapping the omnibox");
+      @"NTP is not at the same position as before tapping the omnibox. "
+      @"Previous: %f, current: %f",
+      previousPosition, collectionView.contentOffset.y);
 }
 
 // Tests that when navigating back to the NTP while having the omnibox focused
 // does not consider the shifting offset in the instance the omnibox was already
 // pinned to the top of the page before focusing.
 - (void)testPositionRestoredWithoutShiftingOffset {
+  if ([ChromeEarlGrey isChromeNextEnabled]) {
+    EARL_GREY_TEST_SKIPPED(
+        @"NTP Omnibox scroll pinning is obsolete under Chrome Next");
+  }
+
   if ([ChromeEarlGrey isIPadIdiom]) {
     EARL_GREY_TEST_SKIPPED(
         @"Pinning Fake Omnibox to top of surface is only on iphone");
@@ -813,6 +873,7 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
 }
 
 // Tests that tapping the fake omnibox focuses the real omnibox.
+TAG_SMOKE_TEST(NTPHomeTestCase, testTapFakeOmnibox);
 - (void)testTapFakeOmnibox {
   // Setup the server.
   self.testServer->RegisterRequestHandler(
@@ -879,59 +940,6 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
       @"The collection is not scrolled back to its previous position");
 }
 
-// Tests that tapping the fake omnibox and then scrolling defocuses the omnibox.
-- (void)testTapFakeOmniboxAndScrollDefocuses {
-  if ([ChromeEarlGrey isComposeboxIOSEnabled]) {
-    // TODO(crbug.com/466349961): The collection view needs to be made visible
-    // behind the Composebox view controller first for this test to be able to
-    // pass.
-    EARL_GREY_TEST_DISABLED(
-        @"Composebox not supported yet. The collection view needs to be made "
-        @"visible behind the Composebox view controller first");
-  }
-
-  // Clear pasteboard so that omnibox doesn't cover the NTP on focus.
-  [ChromeEarlGrey clearPasteboard];
-  // Get the collection and its layout.
-  UICollectionView* collectionView = [NewTabPageAppInterface collectionView];
-
-  // Offset before the tap.
-  CGPoint origin = collectionView.contentOffset;
-
-  // Tap the omnibox to focus it.
-  [self focusFakebox];
-
-  // Offset after the fake omnibox has been tapped.
-  CGPoint offsetAfterTap = collectionView.contentOffset;
-
-  // Make sure the fake omnibox has been mostly covered and the collection has
-  // moved.
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::FakeOmnibox()]
-      assertWithMatcher:mostlyNotVisible()];
-
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::Omnibox()]
-      assertWithMatcher:grey_sufficientlyVisible()];
-  GREYAssertTrue(offsetAfterTap.y >= origin.y,
-                 @"The collection has not moved.");
-
-  // Scroll up.
-  if ([ChromeEarlGrey isIPadIdiom]) {
-    // iPad needs more scrolling to see entire fake omnibox since it appears
-    // from under the toolbar.
-    [[EarlGrey selectElementWithMatcher:chrome_test_util::NTPCollectionView()]
-        performAction:grey_scrollInDirection(kGREYDirectionUp, 100)];
-  } else {
-    [[EarlGrey selectElementWithMatcher:chrome_test_util::NTPCollectionView()]
-        performAction:grey_scrollInDirection(kGREYDirectionUp, 50)];
-  }
-
-  // Check the fake omnibox is displayed again.
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::FakeOmnibox()]
-      assertWithMatcher:grey_sufficientlyVisible()];
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::Omnibox()]
-      assertWithMatcher:grey_notVisible()];
-}
-
 // Tests that tapping the fake omnibox then unfocusing it moves the collection
 // back to where it was.
 - (void)testTapFakeOmniboxScrollScrolled {
@@ -969,9 +977,15 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
   // Check that the fake omnibox is here.
   [[EarlGrey selectElementWithMatcher:chrome_test_util::FakeOmnibox()]
       assertWithMatcher:grey_sufficientlyVisible()];
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::ShowTabsButton()]
-      assertWithMatcher:grey_accessibilityValue(
-                            [NSString stringWithFormat:@"%i", 2])];
+  if ([ChromeEarlGrey isChromeNextEnabled]) {
+    [[EarlGrey
+        selectElementWithMatcher:chrome_test_util::ShowTabsButtonWithCount(
+                                     @"2")] assertWithMatcher:grey_notNil()];
+  } else {
+    [[EarlGrey selectElementWithMatcher:chrome_test_util::ShowTabsButton()]
+        assertWithMatcher:grey_accessibilityValue(
+                              [NSString stringWithFormat:@"%i", 2])];
+  }
 
   // Test the same thing after opening a tab from the tab grid.
   [ChromeEarlGreyUI openTabGrid];
@@ -980,9 +994,15 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
       performAction:grey_tap()];
   [[EarlGrey selectElementWithMatcher:chrome_test_util::FakeOmnibox()]
       assertWithMatcher:grey_sufficientlyVisible()];
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::ShowTabsButton()]
-      assertWithMatcher:grey_accessibilityValue(
-                            [NSString stringWithFormat:@"%i", 3])];
+  if ([ChromeEarlGrey isChromeNextEnabled]) {
+    [[EarlGrey
+        selectElementWithMatcher:chrome_test_util::ShowTabsButtonWithCount(
+                                     @"3")] assertWithMatcher:grey_notNil()];
+  } else {
+    [[EarlGrey selectElementWithMatcher:chrome_test_util::ShowTabsButton()]
+        assertWithMatcher:grey_accessibilityValue(
+                              [NSString stringWithFormat:@"%i", 3])];
+  }
 }
 
 - (void)testFavicons {
@@ -1005,14 +1025,15 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
                     index])] assertWithMatcher:grey_sufficientlyVisible()];
   }
 
-  // Change the Search Engine to Yahoo!.
+  // Change the Search Engine to Microsoft Bing.
+  // TODO(b/530120931): Stop assuming that search engine is even available.
   [ChromeEarlGreyUI openSettingsMenu];
   [ChromeEarlGreyUI
       tapSettingsMenuButton:grey_accessibilityID(kSettingsSearchEngineCellId)];
-  NSString* yahooSearchEngineName = [SearchEngineChoiceEarlGreyUI
-      searchEngineNameWithPrepopulatedEngine:TemplateURLPrepopulateData::yahoo];
+  NSString* bingSearchEngineName = [SearchEngineChoiceEarlGreyUI
+      searchEngineNameWithPrepopulatedEngine:TemplateURLPrepopulateData::bing];
   [[EarlGrey
-      selectElementWithMatcher:grey_accessibilityLabel(yahooSearchEngineName)]
+      selectElementWithMatcher:grey_accessibilityLabel(bingSearchEngineName)]
       performAction:grey_tap()];
   [[EarlGrey
       selectElementWithMatcher:chrome_test_util::SettingsMenuBackButton()]
@@ -1053,12 +1074,6 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
 }
 
 - (void)testMinimumHeight {
-  if (!base::ios::IsRunningOnIOS18OrLater()) {
-    EARL_GREY_TEST_SKIPPED(
-        @"On iOS 17, EarlGrey finishes the test before the "
-        @"MostVisitedTilesCollectionView goes through its next layout pass "
-        @"based on the actual width of the new tab page content.");
-  }
   [ChromeCoordinatorAppInterface startNewTabPageCoordinator];
   GREYWaitForAppToIdle(@"App failed to idle");
   [self
@@ -1090,7 +1105,8 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
   // Ensures that fake omnibox visibility is correct.
   // On iPads, fake omnibox disappears and becomes real omnibox. On other
   // devices, fake omnibox persists and sticks to top.
-  if ([ChromeEarlGrey isIPadIdiom]) {
+  // For Next, the fakebox always disappears.
+  if ([ChromeEarlGrey isIPadIdiom] || [ChromeEarlGrey isChromeNextEnabled]) {
     [[EarlGrey selectElementWithMatcher:chrome_test_util::FakeOmnibox()]
         assertWithMatcher:mostlyNotVisible()];
   } else {
@@ -1125,6 +1141,7 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
 }
 
 // Test to ensure that NTP for incognito mode works properly.
+TAG_SMOKE_TEST(NTPHomeTestCase, testIncognitoMode);
 - (void)testIncognitoMode {
   // Checks that default NTP is not incognito.
   [self
@@ -1144,7 +1161,7 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
       assertWithMatcher:grey_notVisible()];
 
   // Reload page, then check if incognito view is still visible.
-  if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad) {
+  if (ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET) {
     // In the new
     // overflow menu on iPad, the reload button is only on the toolbar.
     [[EarlGrey selectElementWithMatcher:chrome_test_util::ReloadButton()]
@@ -1173,15 +1190,11 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
       grey_accessibilityID(kMagicStackScrollViewAccessibilityIdentifier);
   [ChromeEarlGrey waitForUIElementToAppearWithMatcher:magicStackScrollView];
 
-  // Scroll down to find the MagicStack.
-  [[[EarlGrey selectElementWithMatcher:magicStackScrollView]
+  // Scroll down to find the Safety Check module inside the Magic Stack.
+  [[[EarlGrey selectElementWithMatcher:grey_accessibilityID(
+                                           safety_check::kSafetyCheckViewID)]
          usingSearchAction:grey_scrollInDirection(kGREYDirectionDown, 100.0f)
       onElementWithMatcher:chrome_test_util::NTPCollectionView()]
-      assertWithMatcher:grey_notNil()];
-
-  // Verify safety check module title is visible.
-  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(
-                                          safety_check::kSafetyCheckViewID)]
       assertWithMatcher:grey_sufficientlyVisible()];
 
   // Swipe to next module
@@ -1230,6 +1243,56 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
   [[EarlGrey selectElementWithMatcher:grey_accessibilityID(
                                           safety_check::kSafetyCheckViewID)]
       assertWithMatcher:grey_sufficientlyVisible()];
+}
+
+// Tests that rotating to landscape and back to portrait does not cause the
+// Magic Stack collection view width to remain small when ChromeNextIA is
+// enabled.
+- (void)testMagicStackRotationWithChromeNextIA {
+  if ([ChromeEarlGrey isIPadIdiom]) {
+    EARL_GREY_TEST_SKIPPED(@"Rotation test is for iPhone.");
+  }
+
+  // Force Safety Check module to ensure Magic Stack is not empty.
+  [ChromeEarlGrey setBoolValue:NO forUserPref:prefs::kSafeBrowsingEnabled];
+  [ChromeEarlGrey
+         setStringValue:NameForSafetyCheckState(
+                            SafeBrowsingSafetyCheckState::kUnsafe)
+      forLocalStatePref:prefs::kIosSafetyCheckManagerSafeBrowsingCheckResult];
+
+  [ChromeCoordinatorAppInterface startNewTabPageCoordinator];
+  [ChromeEarlGreyUI waitForAppToIdle];
+
+  id<GREYMatcher> magicStackScrollView =
+      grey_accessibilityID(kMagicStackScrollViewAccessibilityIdentifier);
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:magicStackScrollView];
+
+  // Get initial width in portrait.
+  CGFloat initialWidth = [NewTabPageAppInterface magicStackFirstCellWidth];
+  GREYAssertTrue(initialWidth > 0,
+                 @"Magic Stack cell width should be greater than 0");
+
+  // Rotate to landscape.
+  [EarlGrey rotateInterfaceToOrientation:UIInterfaceOrientationLandscapeRight
+                                   error:nil];
+  [ChromeEarlGreyUI waitForAppToIdle];
+
+  CGFloat landscapeWidth = [NewTabPageAppInterface magicStackFirstCellWidth];
+  GREYAssertTrue(landscapeWidth > initialWidth,
+                 @"Landscape cell width (%f) should be larger than portrait "
+                 @"cell width (%f)",
+                 landscapeWidth, initialWidth);
+
+  // Rotate back to portrait.
+  [EarlGrey rotateInterfaceToOrientation:UIInterfaceOrientationPortrait
+                                   error:nil];
+  [ChromeEarlGreyUI waitForAppToIdle];
+
+  CGFloat finalWidth = [NewTabPageAppInterface magicStackFirstCellWidth];
+  GREYAssertEqual(initialWidth, finalWidth,
+                  @"Cell width after rotating back to portrait (%f) should "
+                  @"match initial portrait cell width (%f)",
+                  finalWidth, initialWidth);
 }
 
 // Test that signing in and signing out results in the NTP scrolled to the top
@@ -1390,6 +1453,10 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
                  grey_accessibilityID(
                      kHomeCustomizationMainViewAccessibilityIdentifier)]
       performAction:grey_scrollToContentEdge(kGREYContentEdgeBottom)];
+  [[EarlGrey selectElementWithMatcher:
+                 grey_accessibilityID([HomeCustomizationHelper
+                     navigationBarTitleForPage:CustomizationMenuPage::kMain])]
+      performAction:grey_swipeFastInDirection(kGREYDirectionUp)];
 
   // Check for a toggle cell for Shortcuts and Magic Stack, and ensure that
   // they're all on.
@@ -1488,6 +1555,10 @@ bool AreNumbersEqual(CGFloat num1, CGFloat num2) {
                  grey_accessibilityID(
                      kHomeCustomizationMainViewAccessibilityIdentifier)]
       performAction:grey_scrollToContentEdge(kGREYContentEdgeBottom)];
+  [[EarlGrey selectElementWithMatcher:
+                 grey_accessibilityID([HomeCustomizationHelper
+                     navigationBarTitleForPage:CustomizationMenuPage::kMain])]
+      performAction:grey_swipeFastInDirection(kGREYDirectionUp)];
 
   // Tap the Most Visited cell which shouldn't prompt a navigation.
   [[EarlGrey selectElementWithMatcher:

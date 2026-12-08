@@ -28,8 +28,10 @@
 #include "components/tab_groups/tab_group_color.h"
 #include "components/tab_groups/tab_group_info.h"
 #include "components/tab_groups/tab_group_visual_data.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
 #include "ui/gfx/geometry/rect.h"
+#include "url/gurl.h"
 
 namespace {
 
@@ -181,6 +183,17 @@ constexpr auto kValidTabGroupColors = base::MakeFixedFlatSet<std::string_view>(
 
 // Version number.
 constexpr int kVersionNum = 1;
+
+constexpr char kChromeUINewTabURL[] = "chrome://newtab/";
+bool IsURLValidForDeskTemplate(const GURL& url) {
+  if (url.is_empty()) {
+    return true;
+  }
+  if (!url.is_valid()) {
+    return false;
+  }
+  return url.SchemeIsHTTPOrHTTPS() || url == GURL(kChromeUINewTabURL);
+}
 
 // Conversion to desk methods.
 bool GetString(const base::DictValue& dict, const char* key, std::string* out) {
@@ -390,36 +403,43 @@ bool IsValidWindowOpenDisposition(const std::string& disposition) {
   return kValidWindowOpenDispositions.contains(disposition);
 }
 
-// Returns a casted WindowOpenDisposition to be set in the app restore data.
+// Returns a casted ui::mojom::WindowOpenDisposition to be set in the app
+// restore data.
 int32_t StringToWindowOpenDisposition(const std::string& disposition) {
   if (disposition == kWindowOpenDispositionUnknown) {
-    return static_cast<int32_t>(WindowOpenDisposition::UNKNOWN);
+    return static_cast<int32_t>(ui::mojom::WindowOpenDisposition::kUnknown);
   } else if (disposition == kWindowOpenDispositionCurrentTab) {
-    return static_cast<int32_t>(WindowOpenDisposition::CURRENT_TAB);
+    return static_cast<int32_t>(ui::mojom::WindowOpenDisposition::kCurrentTab);
   } else if (disposition == kWindowOpenDispositionSingletonTab) {
-    return static_cast<int32_t>(WindowOpenDisposition::SINGLETON_TAB);
+    return static_cast<int32_t>(
+        ui::mojom::WindowOpenDisposition::kSingletonTab);
   } else if (disposition == kWindowOpenDispositionNewForegroundTab) {
-    return static_cast<int32_t>(WindowOpenDisposition::NEW_FOREGROUND_TAB);
+    return static_cast<int32_t>(
+        ui::mojom::WindowOpenDisposition::kNewForegroundTab);
   } else if (disposition == kWindowOpenDispositionNewBackgroundTab) {
-    return static_cast<int32_t>(WindowOpenDisposition::NEW_BACKGROUND_TAB);
+    return static_cast<int32_t>(
+        ui::mojom::WindowOpenDisposition::kNewBackgroundTab);
   } else if (disposition == kWindowOpenDispositionNewPopup) {
-    return static_cast<int32_t>(WindowOpenDisposition::NEW_POPUP);
+    return static_cast<int32_t>(ui::mojom::WindowOpenDisposition::kNewPopup);
   } else if (disposition == kWindowOpenDispositionNewWindow) {
-    return static_cast<int32_t>(WindowOpenDisposition::NEW_WINDOW);
+    return static_cast<int32_t>(ui::mojom::WindowOpenDisposition::kNewWindow);
   } else if (disposition == kWindowOpenDispositionSaveToDisk) {
-    return static_cast<int32_t>(WindowOpenDisposition::SAVE_TO_DISK);
+    return static_cast<int32_t>(ui::mojom::WindowOpenDisposition::kSaveToDisk);
   } else if (disposition == kWindowOpenDispositionOffTheRecord) {
-    return static_cast<int32_t>(WindowOpenDisposition::OFF_THE_RECORD);
+    return static_cast<int32_t>(
+        ui::mojom::WindowOpenDisposition::kOffTheRecord);
   } else if (disposition == kWindowOpenDispositionIgnoreAction) {
-    return static_cast<int32_t>(WindowOpenDisposition::IGNORE_ACTION);
+    return static_cast<int32_t>(
+        ui::mojom::WindowOpenDisposition::kIgnoreAction);
   } else if (disposition == kWindowOpenDispositionNewPictureInPicture) {
-    return static_cast<int32_t>(WindowOpenDisposition::NEW_PICTURE_IN_PICTURE);
+    return static_cast<int32_t>(
+        ui::mojom::WindowOpenDisposition::kNewPictureInPicture);
 
     // Dcheck that the disposition is valid, we should never get here unless
     // the disposition is invalid.
   } else {
     DCHECK(IsValidWindowOpenDisposition(disposition));
-    return static_cast<int32_t>(WindowOpenDisposition::UNKNOWN);
+    return static_cast<int32_t>(ui::mojom::WindowOpenDisposition::kUnknown);
   }
 }
 
@@ -785,35 +805,38 @@ std::string UiWindowStateToString(
   }
 }
 
-// Returns a string WindowOpenDisposition when given a value of the
-// WindowOpenDisposition passed into this function.  Assumes the caller
-// casts the disposition from a int32_t.
-std::string WindowOpenDispositionToString(WindowOpenDisposition disposition) {
+// Returns a string ui::mojom::WindowOpenDisposition when given a value of the
+// ui::mojom::WindowOpenDisposition passed into this function.  Assumes the
+// caller casts the disposition from a int32_t.
+std::string WindowOpenDispositionToString(
+    ui::mojom::WindowOpenDisposition disposition) {
   switch (disposition) {
-    case WindowOpenDisposition::UNKNOWN:
+    case ui::mojom::WindowOpenDisposition::kUnknown:
       return kWindowOpenDispositionUnknown;
-    case WindowOpenDisposition::CURRENT_TAB:
+    case ui::mojom::WindowOpenDisposition::kCurrentTab:
       return kWindowOpenDispositionCurrentTab;
-    case WindowOpenDisposition::SINGLETON_TAB:
+    case ui::mojom::WindowOpenDisposition::kSingletonTab:
       return kWindowOpenDispositionSingletonTab;
-    case WindowOpenDisposition::NEW_FOREGROUND_TAB:
+    case ui::mojom::WindowOpenDisposition::kNewForegroundTab:
       return kWindowOpenDispositionNewForegroundTab;
-    case WindowOpenDisposition::NEW_BACKGROUND_TAB:
+    case ui::mojom::WindowOpenDisposition::kNewBackgroundTab:
       return kWindowOpenDispositionNewBackgroundTab;
-    case WindowOpenDisposition::NEW_POPUP:
+    case ui::mojom::WindowOpenDisposition::kNewPopup:
       return kWindowOpenDispositionNewPopup;
-    case WindowOpenDisposition::NEW_WINDOW:
+    case ui::mojom::WindowOpenDisposition::kNewWindow:
       return kWindowOpenDispositionNewWindow;
-    case WindowOpenDisposition::SAVE_TO_DISK:
+    case ui::mojom::WindowOpenDisposition::kSaveToDisk:
       return kWindowOpenDispositionSaveToDisk;
-    case WindowOpenDisposition::SWITCH_TO_TAB:
+    case ui::mojom::WindowOpenDisposition::kSwitchToTab:
       return kWindowOpenDispositionSwitchToTab;
-    case WindowOpenDisposition::OFF_THE_RECORD:
+    case ui::mojom::WindowOpenDisposition::kOffTheRecord:
       return kWindowOpenDispositionOffTheRecord;
-    case WindowOpenDisposition::IGNORE_ACTION:
+    case ui::mojom::WindowOpenDisposition::kIgnoreAction:
       return kWindowOpenDispositionIgnoreAction;
-    case WindowOpenDisposition::NEW_PICTURE_IN_PICTURE:
+    case ui::mojom::WindowOpenDisposition::kNewPictureInPicture:
       return kWindowOpenDispositionNewPictureInPicture;
+    case ui::mojom::WindowOpenDisposition::kNewSplitView:
+      return kWindowOpenDispositionUnknown;
   }
 }
 
@@ -985,8 +1008,8 @@ base::Value ConvertWindowToDeskApp(const std::string& app_id,
   }
 
   if (app->disposition.has_value()) {
-    WindowOpenDisposition disposition =
-        static_cast<WindowOpenDisposition>(app->disposition.value());
+    ui::mojom::WindowOpenDisposition disposition =
+        static_cast<ui::mojom::WindowOpenDisposition>(app->disposition.value());
     app_data.Set(kWindowOpenDisposition,
                  WindowOpenDispositionToString(disposition));
   }
@@ -1104,39 +1127,39 @@ apps::LaunchContainer ToLaunchContainer(SyncLaunchContainer container) {
   }
 }
 
-// Convert sync proto WindowOpenDisposition to base's WindowOpenDisposition.
-// This value is cast to int32_t by the caller to be assigned to the
-// `disposition` field in AppRestoreData.
-WindowOpenDisposition ToBaseWindowOpenDisposition(
+// Convert sync proto ui::mojom::WindowOpenDisposition to base's
+// WindowOpenDisposition. This value is cast to int32_t by the caller to be
+// assigned to the `disposition` field in AppRestoreData.
+ui::mojom::WindowOpenDisposition ToBaseWindowOpenDisposition(
     SyncWindowOpenDisposition disposition) {
   switch (disposition) {
     case sync_pb::WorkspaceDeskSpecifics_WindowOpenDisposition_UNKNOWN:
-      return WindowOpenDisposition::UNKNOWN;
+      return ui::mojom::WindowOpenDisposition::kUnknown;
     case sync_pb::WorkspaceDeskSpecifics_WindowOpenDisposition_CURRENT_TAB:
-      return WindowOpenDisposition::CURRENT_TAB;
+      return ui::mojom::WindowOpenDisposition::kCurrentTab;
     case sync_pb::WorkspaceDeskSpecifics_WindowOpenDisposition_SINGLETON_TAB:
-      return WindowOpenDisposition::SINGLETON_TAB;
+      return ui::mojom::WindowOpenDisposition::kSingletonTab;
     case sync_pb::
         WorkspaceDeskSpecifics_WindowOpenDisposition_NEW_FOREGROUND_TAB:
-      return WindowOpenDisposition::NEW_FOREGROUND_TAB;
+      return ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     case sync_pb::
         WorkspaceDeskSpecifics_WindowOpenDisposition_NEW_BACKGROUND_TAB:
-      return WindowOpenDisposition::NEW_BACKGROUND_TAB;
+      return ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
     case sync_pb::WorkspaceDeskSpecifics_WindowOpenDisposition_NEW_POPUP:
-      return WindowOpenDisposition::NEW_POPUP;
+      return ui::mojom::WindowOpenDisposition::kNewPopup;
     case sync_pb::WorkspaceDeskSpecifics_WindowOpenDisposition_NEW_WINDOW:
-      return WindowOpenDisposition::NEW_WINDOW;
+      return ui::mojom::WindowOpenDisposition::kNewWindow;
     case sync_pb::WorkspaceDeskSpecifics_WindowOpenDisposition_SAVE_TO_DISK:
-      return WindowOpenDisposition::SAVE_TO_DISK;
+      return ui::mojom::WindowOpenDisposition::kSaveToDisk;
     case sync_pb::WorkspaceDeskSpecifics_WindowOpenDisposition_OFF_THE_RECORD:
-      return WindowOpenDisposition::OFF_THE_RECORD;
+      return ui::mojom::WindowOpenDisposition::kOffTheRecord;
     case sync_pb::WorkspaceDeskSpecifics_WindowOpenDisposition_IGNORE_ACTION:
-      return WindowOpenDisposition::IGNORE_ACTION;
+      return ui::mojom::WindowOpenDisposition::kIgnoreAction;
     case sync_pb::WorkspaceDeskSpecifics_WindowOpenDisposition_SWITCH_TO_TAB:
-      return WindowOpenDisposition::SWITCH_TO_TAB;
+      return ui::mojom::WindowOpenDisposition::kSwitchToTab;
     case sync_pb::
         WorkspaceDeskSpecifics_WindowOpenDisposition_NEW_PICTURE_IN_PICTURE:
-      return WindowOpenDisposition::NEW_PICTURE_IN_PICTURE;
+      return ui::mojom::WindowOpenDisposition::kNewPictureInPicture;
   }
 }
 
@@ -1144,8 +1167,16 @@ WindowOpenDisposition ToBaseWindowOpenDisposition(
 void FillUrlList(const BrowserAppWindow& browser_app_window,
                  std::vector<GURL>* out_gurls) {
   for (auto tab : browser_app_window.tabs()) {
-    if (tab.has_url())
-      out_gurls->emplace_back(tab.url());
+    if (tab.has_url()) {
+      GURL url(tab.url());
+      if (!IsURLValidForDeskTemplate(url)) {
+        // Replace invalid URL with empty page.
+        // We are keeping the tab here to avoid changing active tab indexes as
+        // well as avoiding potentially removing all tabs from a window.
+        url = GURL();
+      }
+      out_gurls->emplace_back(url);
+    }
   }
 }
 
@@ -1262,7 +1293,10 @@ std::unique_ptr<app_restore::AppLaunchInfo> ConvertToAppLaunchInfo(
   }
 
   if (app.has_override_url()) {
-    app_launch_info->override_url = GURL(app.override_url());
+    GURL override_url(app.override_url());
+    if (IsURLValidForDeskTemplate(override_url)) {
+      app_launch_info->override_url = override_url;
+    }
   }
 
   // This is a short-term fix as `event_flag` is required to launch ArcApp.
@@ -1319,43 +1353,45 @@ std::unique_ptr<app_restore::AppLaunchInfo> ConvertToAppLaunchInfo(
   return app_launch_info;
 }
 
-// Convert sync proto WindowOpenDisposition to base's WindowOpenDisposition.
-// This value is cast to int32_t by the caller to be assigned to the
-// `disposition` field in AppRestoreData.
+// Convert sync proto ui::mojom::WindowOpenDisposition to base's
+// WindowOpenDisposition. This value is cast to int32_t by the caller to be
+// assigned to the `disposition` field in AppRestoreData.
 SyncWindowOpenDisposition FromBaseWindowOpenDisposition(
-    WindowOpenDisposition disposition) {
+    ui::mojom::WindowOpenDisposition disposition) {
   switch (disposition) {
-    case WindowOpenDisposition::UNKNOWN:
+    case ui::mojom::WindowOpenDisposition::kUnknown:
       return sync_pb::WorkspaceDeskSpecifics_WindowOpenDisposition_UNKNOWN;
-    case WindowOpenDisposition::CURRENT_TAB:
+    case ui::mojom::WindowOpenDisposition::kCurrentTab:
       return sync_pb::WorkspaceDeskSpecifics_WindowOpenDisposition_CURRENT_TAB;
-    case WindowOpenDisposition::SINGLETON_TAB:
+    case ui::mojom::WindowOpenDisposition::kSingletonTab:
       return sync_pb::
           WorkspaceDeskSpecifics_WindowOpenDisposition_SINGLETON_TAB;
-    case WindowOpenDisposition::NEW_FOREGROUND_TAB:
+    case ui::mojom::WindowOpenDisposition::kNewForegroundTab:
       return sync_pb::
           WorkspaceDeskSpecifics_WindowOpenDisposition_NEW_FOREGROUND_TAB;
-    case WindowOpenDisposition::NEW_BACKGROUND_TAB:
+    case ui::mojom::WindowOpenDisposition::kNewBackgroundTab:
       return sync_pb::
           WorkspaceDeskSpecifics_WindowOpenDisposition_NEW_BACKGROUND_TAB;
-    case WindowOpenDisposition::NEW_POPUP:
+    case ui::mojom::WindowOpenDisposition::kNewPopup:
       return sync_pb::WorkspaceDeskSpecifics_WindowOpenDisposition_NEW_POPUP;
-    case WindowOpenDisposition::NEW_WINDOW:
+    case ui::mojom::WindowOpenDisposition::kNewWindow:
       return sync_pb::WorkspaceDeskSpecifics_WindowOpenDisposition_NEW_WINDOW;
-    case WindowOpenDisposition::SAVE_TO_DISK:
+    case ui::mojom::WindowOpenDisposition::kSaveToDisk:
       return sync_pb::WorkspaceDeskSpecifics_WindowOpenDisposition_SAVE_TO_DISK;
-    case WindowOpenDisposition::OFF_THE_RECORD:
+    case ui::mojom::WindowOpenDisposition::kOffTheRecord:
       return sync_pb::
           WorkspaceDeskSpecifics_WindowOpenDisposition_OFF_THE_RECORD;
-    case WindowOpenDisposition::IGNORE_ACTION:
+    case ui::mojom::WindowOpenDisposition::kIgnoreAction:
       return sync_pb::
           WorkspaceDeskSpecifics_WindowOpenDisposition_IGNORE_ACTION;
-    case WindowOpenDisposition::SWITCH_TO_TAB:
+    case ui::mojom::WindowOpenDisposition::kSwitchToTab:
       return sync_pb::
           WorkspaceDeskSpecifics_WindowOpenDisposition_SWITCH_TO_TAB;
-    case WindowOpenDisposition::NEW_PICTURE_IN_PICTURE:
+    case ui::mojom::WindowOpenDisposition::kNewPictureInPicture:
       return sync_pb::
           WorkspaceDeskSpecifics_WindowOpenDisposition_NEW_PICTURE_IN_PICTURE;
+    case ui::mojom::WindowOpenDisposition::kNewSplitView:
+      return sync_pb::WorkspaceDeskSpecifics_WindowOpenDisposition_UNKNOWN;
   }
 }
 
@@ -1412,7 +1448,7 @@ WindowState FromChromeOsWindowState(chromeos::WindowStateType state) {
     case chromeos::WindowStateType::kNormal:
     case chromeos::WindowStateType::kInactive:
     case chromeos::WindowStateType::kPinned:
-    case chromeos::WindowStateType::kLockedFullscreen:
+    case chromeos::WindowStateType::kTrustedPinned:
     case chromeos::WindowStateType::kPip:
       // TODO(crbug.com/1331825): Float state support for desk template.
       return WindowState::WorkspaceDeskSpecifics_WindowState_NORMAL;
@@ -1505,13 +1541,8 @@ void FillBrowserAppTabGroupInfos(
 void FillBrowserAppTabs(const std::vector<GURL>& gurls,
                         BrowserAppWindow* out_browser_app_window) {
   for (const auto& gurl : gurls) {
-    const std::string& url = gurl.spec();
-    if (url.empty()) {
-      // Skip invalid URLs.
-      continue;
-    }
     BrowserAppTab* browser_app_tab = out_browser_app_window->add_tabs();
-    browser_app_tab->set_url(url);
+    browser_app_tab->set_url(gurl.spec());
   }
 }
 
@@ -1608,8 +1639,8 @@ void FillAppWithWindowOpenDisposition(
     const app_restore::AppRestoreData* app_restore_data,
     WorkspaceDeskSpecifics_App* out_app) {
   if (app_restore_data->disposition.has_value()) {
-    out_app->set_disposition(
-        FromBaseWindowOpenDisposition(static_cast<WindowOpenDisposition>(
+    out_app->set_disposition(FromBaseWindowOpenDisposition(
+        static_cast<ui::mojom::WindowOpenDisposition>(
             app_restore_data->disposition.value())));
   }
 }
@@ -1955,9 +1986,12 @@ std::vector<coral::mojom::EntityPtr> GetCoralTabAppEntitiesFromProto(
   std::vector<coral::mojom::EntityPtr> tab_app_entities;
   for (const auto& tab_proto :
        entry_proto.coral_tab_app_entities().tab_entities()) {
-    tab_app_entities.emplace_back(
-        coral::mojom::Entity::NewTab(coral::mojom::Tab::New(
-            tab_proto.tab_title(), GURL(tab_proto.tab_url()))));
+    GURL url(tab_proto.tab_url());
+    if (!IsURLValidForDeskTemplate(url)) {
+      url = GURL();
+    }
+    tab_app_entities.emplace_back(coral::mojom::Entity::NewTab(
+        coral::mojom::Tab::New(tab_proto.tab_title(), url)));
   }
 
   for (const auto& app_proto :

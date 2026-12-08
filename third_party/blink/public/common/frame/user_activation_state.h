@@ -85,7 +85,7 @@ inline constexpr base::TimeDelta kActivationLifespan = base::Seconds(5);
 // renderers each of which then updates its local frame tree.
 //
 // [B'] Notification updates on user inputs is like [B] (renderer first).  These
-// should really be like [A] (browser first), see https://crbug.com/848778.
+// should really be like [A] (browser first), see https://crbug.com/40091540.
 //
 // [C] Expiration of an active state is tracked independently in each process.
 //
@@ -104,11 +104,6 @@ class BLINK_COMMON_EXPORT UserActivationState {
 
   // Marks the user activation state as active, which sets the sticky state to
   // true and updates the transient state timestamp to "now".
-  //
-  // The |notification_type| parameter is used for histograms only.
-  //
-  // TODO(mustaq): When removing |notification_type|, explicitly pass
-  // |is_restricted| as a parameter here.
   void Activate(mojom::UserActivationNotificationType notification_type);
 
   // Used when propagating user activation state across cross-process

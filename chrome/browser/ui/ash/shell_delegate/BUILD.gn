@@ -8,11 +8,7 @@ static_library("shell_delegate") {
   sources = [
     "chrome_shell_delegate.cc",
     "chrome_shell_delegate.h",
-    "tab_scrubber.cc",
-    "tab_scrubber.h",
   ]
-
-  public_deps = [ "//chrome/browser:browser_public_dependencies" ]
 
   deps = [
     "//ash",
@@ -20,6 +16,7 @@ static_library("shell_delegate") {
     "//ash/public/cpp",
     "//base",
     "//chrome/browser:browser_process",
+    "//chrome/browser:browser_process_platform_part",
     "//chrome/browser:global_features",
     "//chrome/browser/apps/app_service",
     "//chrome/browser/ash/api/tasks",
@@ -27,16 +24,18 @@ static_library("shell_delegate") {
     "//chrome/browser/ash/arc:arc_util",
     "//chrome/browser/ash/arc/locked_fullscreen",
     "//chrome/browser/ash/arc/session:service_launcher",
-    "//chrome/browser/ash/browser_delegate",
     "//chrome/browser/ash/file_manager",
     "//chrome/browser/ash/multidevice_setup",
-    "//chrome/browser/ash/profiles",
     "//chrome/browser/ash/scanner",
     "//chrome/browser/feedback",
+    "//chrome/browser/nearby_sharing",
+    "//chrome/browser/picture_in_picture",
     "//chrome/browser/profiles:profile",
+    "//chrome/browser/profiles:profile_manager",
     "//chrome/browser/sessions",
+    "//chrome/browser/ui:browser_commands",
     "//chrome/browser/ui:browser_element_identifiers",
-    "//chrome/browser/ui:browser_list",
+    "//chrome/browser/ui:chrome_pages",
     "//chrome/browser/ui/ash/accelerator",
     "//chrome/browser/ui/ash/accessibility",
     "//chrome/browser/ui/ash/back_gesture",
@@ -50,15 +49,13 @@ static_library("shell_delegate") {
     "//chrome/browser/ui/ash/session",
     "//chrome/browser/ui/ash/user_education",
     "//chrome/browser/ui/ash/wm",
-    "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/browser/ui/chromeos/tab_scrubber",
     "//chrome/browser/ui/views",
-    "//chrome/browser/ui/views/frame",
-    "//chrome/browser/ui/views/frame:immersive_mode_controller",
     "//chrome/browser/ui/webui/ash/diagnostics_dialog",
     "//chrome/browser/web_applications",
-    "//chrome/common",
     "//chromeos/ash/components/audio",
     "//chromeos/ash/components/browser_context_helper",
+    "//chromeos/ash/components/browser_delegate",
     "//chromeos/ash/components/channel",
     "//chromeos/ash/components/specialized_features",
     "//chromeos/ash/experiences/clipboard",
@@ -73,7 +70,6 @@ static_library("shell_delegate") {
     "//extensions/browser",
     "//ui/aura",
     "//ui/base",
-    "//ui/events:gesture_detection",
     "//url",
   ]
 }
@@ -83,24 +79,32 @@ source_set("browser_tests") {
 
   defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
 
-  sources = [ "tab_scrubber_browsertest.cc" ]
+  sources = [ "chrome_shell_delegate_browsertest.cc" ]
 
   deps = [
     ":shell_delegate",
     "//ash",
-    "//ash/constants",
+    "//ash/public/cpp",
     "//base",
-    "//chrome/browser/ui",
-    "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/browser/ui/browser_window",
     "//chrome/test:test_support_ui",
-    "//components/exo",
-    "//components/exo:test_support",
-    "//content/public/common",
     "//content/test:test_support",
-    "//testing/gmock",
     "//ui/aura",
-    "//ui/events:gesture_detection",
-    "//ui/events:test_support",
-    "//ui/wm",
+    "//ui/base",
+    "//ui/base/clipboard",
+  ]
+}
+
+source_set("unit_tests") {
+  testonly = true
+
+  sources = [ "chrome_shell_delegate_unittest.cc" ]
+
+  deps = [
+    ":shell_delegate",
+    "//chrome/browser/ui/chromeos/tab_scrubber",
+    "//chrome/test:test_support",
+    "//chrome/test/base:chrome_ash_test_base",
+    "//testing/gtest",
   ]
 }

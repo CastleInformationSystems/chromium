@@ -4,6 +4,7 @@
 
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
+#include "cc/base/region.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/renderer/core/css/css_property_names.h"
@@ -16,11 +17,17 @@
 #include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
 #include "third_party/blink/renderer/core/testing/core_unit_test_helper.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
+#include "ui/gfx/geometry/quad_f.h"
 
 namespace blink {
 
-using HitNodeCb =
-    base::MockRepeatingCallback<ListBasedHitTestBehavior(const Node& node)>;
+using HitNodeCb = base::MockRepeatingCallback<ListBasedHitTestBehavior(
+    const Node& node,
+    const PhysicalRect* physical_rect,
+    const gfx::QuadF* quad,
+    const cc::Region* region)>;
 using testing::_;
 using testing::Return;
 
@@ -56,9 +63,12 @@ class HitNodeCallbackStopper : public GarbageCollected<HitNodeCallbackStopper> {
   HitNodeCallbackStopper& operator=(const HitNodeCallbackStopper&) = delete;
   ~HitNodeCallbackStopper() = default;
 
-  ListBasedHitTestBehavior StopAtNode(const Node& node) {
+  ListBasedHitTestBehavior StopAtNode(const Node& node,
+                                      const PhysicalRect* physical_rect,
+                                      const gfx::QuadF* quad,
+                                      const cc::Region* region) {
     did_stop_hit_testing_ = false;
-    if (node == stop_node_) {
+    if (&node == stop_node_) {
       did_stop_hit_testing_ = true;
       return ListBasedHitTestBehavior::kStopHitTesting;
     }
@@ -143,7 +153,7 @@ TEST_F(HitTestingTest, HitTestWithCallback) {
 
   // Perform hit test without stopping, and verify that the result innernode is
   // set to the target.
-  EXPECT_CALL(hit_node_cb, Run(_))
+  EXPECT_CALL(hit_node_cb, Run(_, _, _, _))
       .WillRepeatedly(Return(ListBasedHitTestBehavior::kContinueHitTesting));
 
   LocalFrame* frame = GetDocument().GetFrame();
@@ -168,21 +178,19 @@ TEST_F(HitTestingTest, HitTestWithCallback) {
 
   // Ensure that occluders intersect with the target.
   const int div_height = static_cast<int>(
-      GetLayoutObjectByElementId("target")->StyleRef().Height().Pixels());
+      GetLayoutObjectByElementId("target")->Style().Height().Pixels());
   occluder_1->SetInlineStyleProperty(CSSPropertyID::kMarginTop, "-10px");
-  occluder_2->SetInlineStyleProperty(
-      CSSPropertyID::kMarginTop,
-      String::Format("%dpx", (-div_height * 1) - 10));
-  occluder_3->SetInlineStyleProperty(
-      CSSPropertyID::kMarginTop,
-      String::Format("%dpx", (-div_height * 2) - 10));
+  occluder_2->SetInlineStyleProperty(CSSPropertyID::kMarginTop,
+                                     Format("{}px", (-div_height * 1) - 10));
+  occluder_3->SetInlineStyleProperty(CSSPropertyID::kMarginTop,
+                                     Format("{}px", (-div_height * 2) - 10));
   UpdateAllLifecyclePhasesForTest();
 
   // Set up HitNodeCb helper, and the HitNodeCb expectations.
   Node* stop_node = GetElementById("occluder_2");
   HitNodeCallbackStopper* hit_node_callback_stopper =
       MakeGarbageCollected<HitNodeCallbackStopper>(stop_node);
-  EXPECT_CALL(hit_node_cb, Run(_))
+  EXPECT_CALL(hit_node_cb, Run(_, _, _, _))
       .WillRepeatedly(testing::Invoke(hit_node_callback_stopper,
                                       &HitNodeCallbackStopper::StopAtNode));
   EXPECT_FALSE(hit_node_callback_stopper->DidStopHitTesting());
@@ -444,6 +452,158 @@ TEST_F(HitTestingTest, ReferenceFilter) {
   UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ(box->VisualOverflowRectIncludingFilters(),
             PhysicalRect(-10, -10, 120, 120));
+}
+
+TEST_F(HitTestingTest, OcclusionHitTestWith3DTransform) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+    body {
+      transform-style: preserve-3d;
+    }
+    div {
+      position: absolute;
+      width: 100px;
+      height: 100px;
+    }
+    #target {
+      background: green;
+    }
+    #occluder {
+      background: red;
+      transform: translateZ(-10px) rotateY(30deg);
+      transform-origin: center;
+    }
+    </style>
+    <div id=occluder></div>
+    <div id=target></div>
+  )HTML");
+
+  Element* target = GetElementById("target");
+  Element* occluder = GetElementById("occluder");
+
+  HitTestResult result = HitTestForOcclusion(*target);
+  EXPECT_EQ(result.InnerNode(), occluder);
+
+  // Place the occluder entirely behind the target.
+  occluder->SetInlineStyleProperty(CSSPropertyID::kTransform,
+                                   "translateZ(-10px) rotateY(10deg)");
+  UpdateAllLifecyclePhasesForTest();
+  result = HitTestForOcclusion(*target);
+  EXPECT_EQ(result.InnerNode(), target);
+}
+
+TEST_F(HitTestingTest, OcclusionHitTestWithFlattenedPreserve3DOccluder) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+    div {
+      position: absolute;
+      width: 100px;
+      height: 100px;
+    }
+    #target {
+      background: green;
+    }
+    #occluder {
+      background: red;
+      transform: translateZ(-10px);
+      transform-style: preserve-3d;
+    }
+    </style>
+    <div id=target></div>
+    <div id=occluder></div>
+  )HTML");
+
+  Element* target = GetElementById("target");
+  Element* occluder = GetElementById("occluder");
+
+  // The occluder paints on top of the target because the parent stacking
+  // context is flat (its translateZ is flattened away, and it comes later in
+  // DOM order).
+  HitTestResult result = HitTestForOcclusion(*target);
+  EXPECT_EQ(result.InnerNode(), occluder);
+
+  // Same with a positive z offset.
+  occluder->SetInlineStyleProperty(CSSPropertyID::kTransform,
+                                   "translateZ(10px)");
+  UpdateAllLifecyclePhasesForTest();
+  result = HitTestForOcclusion(*target);
+  EXPECT_EQ(result.InnerNode(), occluder);
+}
+
+class SVGChild3DTransformHitTest : public HitTestingTest {
+ protected:
+  Node* HitNode(int x, int y) {
+    const HitTestRequest hit_request(HitTestRequest::kReadOnly |
+                                     HitTestRequest::kActive);
+    const HitTestLocation hit_location(PhysicalOffset(x, y));
+    HitTestResult hit_result(hit_request, hit_location);
+    GetLayoutView().HitTest(hit_location, hit_result);
+    return hit_result.InnerNode();
+  }
+
+  ScopedSvgCss3dTransformsForTest svg_css_3d_transforms_{true};
+};
+
+// A shape whose own transform list contains 3D components must be hit
+// tested against the projected (rendered) geometry, not the flattened one.
+TEST_F(SVGChild3DTransformHitTest, ShapeWithPerspectiveFunction) {
+  SetBodyInnerHTML(R"HTML(
+    <style>body { margin: 0; }</style>
+    <svg id='svg' width='200' height='200'>
+      <rect id='rect' x='50' y='50' width='100' height='100'
+            style='transform: perspective(300px) translateZ(-100px);
+                   transform-origin: 100px 100px'/>
+    </svg>
+  )HTML");
+
+  // The rect renders scaled by 300 / (300 + 100) = 0.75 about the transform
+  // origin (100, 100), covering 62.5..137.5 on both axes.
+  // (Note: without an explicit transform-origin, SVG elements use 0 0.)
+  Element* rect = GetElementById("rect");
+  EXPECT_EQ(rect, HitNode(100, 100));
+  EXPECT_EQ(rect, HitNode(65, 65));
+  EXPECT_EQ(rect, HitNode(136, 136));
+  // Inside the flattened 100x100 footprint, but outside the rendered rect.
+  EXPECT_NE(rect, HitNode(55, 100));
+  EXPECT_NE(rect, HitNode(100, 55));
+  EXPECT_NE(rect, HitNode(144, 144));
+}
+
+// Perspective inherited from the svg root must be part of the hit test
+// projection of 3D-transformed children.
+TEST_F(SVGChild3DTransformHitTest, ShapeUnderSVGRootPerspective) {
+  SetBodyInnerHTML(R"HTML(
+    <style>body { margin: 0; }</style>
+    <svg id='svg' width='200' height='200' style='perspective: 300px'>
+      <rect id='rect' x='50' y='50' width='100' height='100'
+            style='transform: translateZ(-100px)'/>
+    </svg>
+  )HTML");
+
+  Element* rect = GetElementById("rect");
+  EXPECT_EQ(rect, HitNode(100, 100));
+  EXPECT_EQ(rect, HitNode(65, 65));
+  // Inside the flattened footprint, outside the rendered (75%-scaled) rect.
+  EXPECT_NE(rect, HitNode(55, 100));
+  EXPECT_NE(rect, HitNode(144, 144));
+}
+
+// Same as the above, but with the 3D transform on a container.
+TEST_F(SVGChild3DTransformHitTest, ContainerUnderSVGRootPerspective) {
+  SetBodyInnerHTML(R"HTML(
+    <style>body { margin: 0; }</style>
+    <svg id='svg' width='200' height='200' style='perspective: 300px'>
+      <g id='g' style='transform: translateZ(-100px)'>
+        <rect id='rect' x='50' y='50' width='100' height='100'/>
+      </g>
+    </svg>
+  )HTML");
+
+  Element* rect = GetElementById("rect");
+  EXPECT_EQ(rect, HitNode(100, 100));
+  EXPECT_EQ(rect, HitNode(65, 65));
+  EXPECT_NE(rect, HitNode(55, 100));
+  EXPECT_NE(rect, HitNode(144, 144));
 }
 
 }  // namespace blink

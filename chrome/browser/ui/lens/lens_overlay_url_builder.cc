@@ -4,9 +4,13 @@
 
 #include "chrome/browser/ui/lens/lens_overlay_url_builder.h"
 
+#include <iterator>
 #include <string>
+#include <string_view>
 
 #include "base/base64url.h"
+#include "base/containers/flat_set.h"
+#include "base/no_destructor.h"
 #include "base/notreached.h"
 #include "base/strings/escape.h"
 #include "base/strings/string_number_conversions.h"
@@ -16,7 +20,7 @@
 #include "components/lens/lens_features.h"
 #include "components/lens/lens_url_utils.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
-#include "net/base/url_search_params.h"
+#include "net/base/url_search_params_view.h"
 #include "net/base/url_util.h"
 #include "third_party/lens_server_proto/lens_overlay_cluster_info.pb.h"
 #include "third_party/lens_server_proto/lens_overlay_knowledge_intent_query.pb.h"
@@ -72,7 +76,7 @@ inline constexpr char kXSRFTokenQueryParamKey[] = "sxsrf";
 inline constexpr char kSecActQueryParamKey[] = "sec_act";
 
 // The list of query parameters to ignore when comparing search URLs.
-inline constexpr std::string kIgnoredSearchUrlQueryParameters[] = {
+inline constexpr std::string_view kIgnoredSearchUrlQueryParameters[] = {
     kViewportWidthQueryParamKey, kViewportHeightQueryParamKey,
     kXSRFTokenQueryParamKey,     kSecActQueryParamKey,
     kModeParameterKey,           kToolbeltModeParameterKey};
@@ -217,8 +221,7 @@ void AppendLensOverlaySidePanelParams(
       params[kLensModeParameterKey] = kLensModeParameterUnimodalValue;
     }
   }
-  params[kGen204IdentifierQueryParameter] =
-      base::NumberToString(gen204_id).c_str();
+  params[kGen204IdentifierQueryParameter] = base::NumberToString(gen204_id);
 }
 
 GURL AppendCommonSearchParametersToURL(const GURL& url_to_modify,
@@ -338,14 +341,8 @@ GURL BuildLensSearchURL(
   return url_with_query_params;
 }
 
-const std::string ExtractTextQueryParameterValue(const GURL& url) {
-  std::string param_value = "";
-  net::GetValueForKeyInQuery(url, kTextQueryParameterKey, &param_value);
-  return param_value;
-}
-
 const std::string ExtractLensModeParameterValue(const GURL& url) {
-  std::string param_value = "";
+  std::string param_value;
   net::GetValueForKeyInQuery(url, kLensModeParameterKey, &param_value);
   return param_value;
 }
@@ -361,10 +358,13 @@ bool AreSearchUrlsEquivalent(const GURL& a, const GURL& b) {
 
   // Now, compare each query param individually to ensure equivalence. Remove
   // params that should not contribute to differing search results.
-  net::UrlSearchParams a_search_params(
-      lens::RemoveIgnoredSearchURLParameters(a));
-  net::UrlSearchParams b_search_params(
-      lens::RemoveIgnoredSearchURLParameters(b));
+  static const base::NoDestructor<base::flat_set<std::string>> ignored_params(
+      std::begin(kIgnoredSearchUrlQueryParameters),
+      std::end(kIgnoredSearchUrlQueryParameters));
+  net::UrlSearchParamsView a_search_params(a);
+  a_search_params.DeleteAllWithNames(*ignored_params);
+  net::UrlSearchParamsView b_search_params(b);
+  b_search_params.DeleteAllWithNames(*ignored_params);
 
   // Sort params so they are in the same order during comparison.
   a_search_params.Sort();
@@ -373,13 +373,13 @@ bool AreSearchUrlsEquivalent(const GURL& a, const GURL& b) {
   // Check Search Params for equality
   // All search params, in order, need to have the same keys and the same
   // values.
-  return a_search_params.params() == b_search_params.params();
+  return a_search_params == b_search_params;
 }
 
 bool IsValidSearchResultsUrl(const GURL& url) {
   const GURL results_url(lens::features::GetLensOverlayResultsSearchURL());
-  return url.is_valid() && results_url.SchemeIs(url.GetScheme()) &&
-         results_url.GetPath() == url.GetPath() &&
+  return url.is_valid() && results_url.SchemeIs(url.scheme()) &&
+         results_url.path() == url.path() &&
          net::registry_controlled_domains::SameDomainOrHost(
              results_url, url,
              net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
@@ -406,7 +406,7 @@ GURL GetSearchResultsUrlFromRedirectUrl(const GURL& url) {
   const GURL results_url(lens::features::GetLensOverlayResultsSearchURL());
   // The URL should always be valid, have the same domain or host, and share the
   // same scheme as the base search results URL.
-  if (!url.is_valid() || !results_url.SchemeIs(url.GetScheme()) ||
+  if (!url.is_valid() || !results_url.SchemeIs(url.scheme()) ||
       !net::registry_controlled_domains::SameDomainOrHost(
           results_url, url,
           net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES)) {
@@ -415,13 +415,13 @@ GURL GetSearchResultsUrlFromRedirectUrl(const GURL& url) {
 
   // We only allow paths from `/url` if they are redirecting to a search URL.
   std::string url_redirect_string;
-  if (url.GetPath() == kUrlRedirectPath &&
+  if (url.path() == kUrlRedirectPath &&
       net::GetValueForKeyInQuery(url, kUrlQueryParameterKey,
                                  &url_redirect_string)) {
     // The redirecting URL should be relative. Return false if not.
     GURL url_to_redirect_to = results_url.Resolve(url_redirect_string);
     if (!url_to_redirect_to.is_empty() && url_to_redirect_to.is_valid() &&
-        results_url.GetPath() == url_to_redirect_to.GetPath()) {
+        results_url.path() == url_to_redirect_to.path()) {
       // Decode the url if needed since it should be encoded.
       url_to_redirect_to = GURL(base::UnescapeURLComponent(
           url_to_redirect_to.spec(), base::UnescapeRule::SPACES));
@@ -432,13 +432,15 @@ GURL GetSearchResultsUrlFromRedirectUrl(const GURL& url) {
   return GURL();
 }
 
-GURL RemoveIgnoredSearchURLParameters(const GURL& url) {
-  GURL processed_url = url;
-  for (const std::string& query_param : kIgnoredSearchUrlQueryParameters) {
-    processed_url = net::AppendOrReplaceQueryParameter(
-        processed_url, query_param, std::nullopt);
+GURL MaybeStripParamsForShopping(const GURL& url) {
+  std::string udm_value;
+  if (IsValidSearchResultsUrl(url) &&
+      net::GetValueForKeyInQuery(url, kModeParameterKey, &udm_value) &&
+      udm_value == kShoppingModeParameterValue) {
+    return net::AppendOrReplaceQueryParameter(url, kSrpStickinessSignalKey,
+                                              std::nullopt);
   }
-  return processed_url;
+  return url;
 }
 
 GURL GetSidePanelNewTabUrl(const GURL& side_panel_url, std::string vsrid) {
@@ -480,10 +482,10 @@ bool IsLensTextSelectionType(
 
 bool URLsMatchWithoutTextFragment(const GURL& first_url,
                                   const GURL& second_url) {
-  return first_url.GetScheme() == second_url.GetScheme() &&
-         first_url.GetHost() == second_url.GetHost() &&
-         first_url.GetPath() == second_url.GetPath() &&
-         first_url.GetQuery() == second_url.GetQuery() &&
+  return first_url.scheme() == second_url.scheme() &&
+         first_url.host() == second_url.host() &&
+         first_url.path() == second_url.path() &&
+         first_url.query() == second_url.query() &&
          GetURLRefWithoutTextFragment(first_url) ==
              GetURLRefWithoutTextFragment(second_url);
 }
@@ -532,7 +534,7 @@ std::optional<base::TimeDelta> ExtractTimeInSecondsFromQueryIfExists(
 }
 
 std::optional<std::string> ExtractVideoNameIfExists(const GURL& url) {
-  if (url.GetHost() != kYoutubeHost) {
+  if (url.host() != kYoutubeHost) {
     return {};
   }
 
@@ -541,13 +543,14 @@ std::optional<std::string> ExtractVideoNameIfExists(const GURL& url) {
   // part of the path if it's "...youtube.com/embed/video name here".
   // Extract it and return it, or else {} if there's no match.
   std::string video_name;
-  if (url.GetPath() == kYoutubeWatchPath) {
+  if (url.path() == kYoutubeWatchPath) {
     if (net::GetValueForKeyInQuery(url, kVideoIdQueryParameter, &video_name) &&
         !video_name.empty()) {
       return video_name;
     }
-  } else if (base::StartsWith(url.GetPath(), kYoutubeEmbedPathPrefix)) {
-    video_name = url.GetPath().substr(strlen(kYoutubeEmbedPathPrefix));
+  } else if (base::StartsWith(url.path(), kYoutubeEmbedPathPrefix)) {
+    video_name =
+        std::string(url.path().substr(strlen(kYoutubeEmbedPathPrefix)));
     if (!video_name.empty()) {
       return video_name;
     }

@@ -6,9 +6,12 @@
 
 #include <optional>
 
+#include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
 #include "ash/constants/notifier_catalogs.h"
 #include "ash/public/cpp/notification_utils.h"
+#include "base/check_deref.h"
+#include "base/check_is_test.h"
 #include "base/check_op.h"
 #include "base/command_line.h"
 #include "base/feature_list.h"
@@ -16,6 +19,7 @@
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/escape.h"
+#include "base/strings/stringprintf.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "chrome/app/vector_icons/vector_icons.h"
@@ -23,13 +27,11 @@
 #include "chrome/browser/ash/hats/hats_dialog.h"
 #include "chrome/browser/ash/hats/hats_finch_helper.h"
 #include "chrome/browser/ash/login/startup_utils.h"
-#include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/themes/theme_service.h"
-#include "chrome/browser/themes/theme_service_factory.h"
-#include "chrome/common/pref_names.h"
 #include "chrome/grit/generated_resources.h"
+#include "chromeos/ash/components/browser_context_helper/annotated_account_id.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/install_attributes/install_attributes.h"
 #include "chromeos/ash/components/network/network_handler.h"
 #include "chromeos/ash/components/network/network_state.h"
@@ -38,6 +40,10 @@
 #include "components/language/core/browser/pref_names.h"
 #include "components/language/core/common/locale_util.h"
 #include "components/prefs/pref_service.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
+#include "components/user_manager/user.h"
+#include "components/user_manager/user_manager.h"
 #include "components/version_info/version_info.h"
 #include "content/public/browser/browser_thread.h"
 #include "google_apis/gaia/gaia_auth_util.h"
@@ -50,8 +56,6 @@
 namespace ash {
 
 namespace {
-
-const char kNotificationOriginUrl[] = "chrome://hats";
 
 const char kNotifierHats[] = "ash.hats";
 
@@ -98,7 +102,7 @@ bool DidShowNonPrioritizedHatsToProfileRecently(
     const Profile* profile,
     const base::TimeDelta& threshold_time) {
   int64_t serialized_timestamp =
-      profile->GetPrefs()->GetInt64(prefs::kHatsLastInteractionTimestamp);
+      profile->GetPrefs()->GetInt64(ash::prefs::kHatsLastInteractionTimestamp);
 
   base::Time previous_interaction_timestamp =
       base::Time::FromInternalValue(serialized_timestamp);
@@ -117,7 +121,7 @@ bool DidShowPrioritizedHatsToProfileRecently(
     std::optional<raw_ref<const HatsConfig>> hats_config,
     const base::TimeDelta& prioritized_threshold_time) {
   base::Time prev_prioritized_interaction = profile->GetPrefs()->GetTime(
-      prefs::kHatsPrioritizedLastInteractionTimestamp);
+      ash::prefs::kHatsPrioritizedLastInteractionTimestamp);
   if (prev_prioritized_interaction + prioritized_threshold_time >
       base::Time::Now()) {
     return true;
@@ -163,6 +167,13 @@ bool IsTestingEnabled(const HatsConfig& hats_config) {
   return false;
 }
 
+std::string MakeHatsMessageCenterNotificationId(
+    const user_manager::User& user) {
+  return base::StringPrintf("hats-notification#%s#%s",
+                            user.username_hash().c_str(),
+                            HatsNotificationController::kNotificationId);
+}
+
 }  // namespace
 
 // static
@@ -171,15 +182,11 @@ const char HatsNotificationController::kNotificationId[] = "hats_notification";
 HatsNotificationController::HatsNotificationController(
     Profile* profile,
     const HatsConfig& hats_config,
-    const base::flat_map<std::string, std::string>& product_specific_data,
-    std::u16string title,
-    std::u16string body)
+    const base::flat_map<std::string, std::string>& product_specific_data)
     : profile_(profile),
       hats_config_(hats_config),
-      product_specific_data_(product_specific_data),
-      title_(std::move(title)),
-      body_(std::move(body)) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+      product_specific_data_(product_specific_data) {
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 
   std::string histogram_name = HatsFinchHelper::GetHistogramName(*hats_config_);
   if (!histogram_name.empty()) {
@@ -197,33 +204,19 @@ HatsNotificationController::HatsNotificationController(
 
 HatsNotificationController::HatsNotificationController(
     Profile* profile,
-    const HatsConfig& hats_config,
-    const base::flat_map<std::string, std::string>& product_specific_data)
-    : HatsNotificationController(
-          profile,
-          hats_config,
-          product_specific_data,
-          l10n_util::GetStringUTF16(IDS_HATS_NOTIFICATION_TITLE),
-          l10n_util::GetStringUTF16(IDS_HATS_NOTIFICATION_BODY)) {}
-
-HatsNotificationController::HatsNotificationController(
-    Profile* profile,
     const HatsConfig& hats_config)
     : HatsNotificationController(profile,
                                  hats_config,
                                  base::flat_map<std::string, std::string>()) {}
 
 HatsNotificationController::~HatsNotificationController() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 
   base::UmaHistogramEnumeration("Browser.ChromeOS.HatsStatus", state_);
-
-  if (NetworkHandler::IsInitialized())
-    NetworkHandler::Get()->network_state_handler()->RemoveObserver(this);
 }
 
 void HatsNotificationController::Initialize(bool is_new_device) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 
   if (is_new_device && !IsTestingEnabled(*hats_config_)) {
     // This device has been chosen for a survey, but it is too new. Instead
@@ -239,7 +232,8 @@ void HatsNotificationController::Initialize(bool is_new_device) {
     // is available.
     NetworkStateHandler* handler =
         NetworkHandler::Get()->network_state_handler();
-    handler->AddObserver(this);
+    CHECK(!network_state_observation_.IsObserving());
+    network_state_observation_.Observe(handler);
     // Create an immediate update for the current default network.
     const NetworkState* default_network = handler->DefaultNetwork();
     NetworkState::PortalState portal_state =
@@ -253,7 +247,7 @@ void HatsNotificationController::Initialize(bool is_new_device) {
 bool HatsNotificationController::ShouldShowSurveyToProfile(
     Profile* profile,
     const HatsConfig& hats_config) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 
   if (IsTestingEnabled(hats_config))
     return true;
@@ -275,7 +269,7 @@ bool HatsNotificationController::ShouldShowSurveyToProfile(
   const bool is_enterprise_enrolled =
       ash::InstallAttributes::Get()->IsEnterpriseManaged();
 
-  HatsFinchHelper hats_finch_helper(profile, hats_config);
+  HatsFinchHelper hats_finch_helper(profile->GetPrefs(), hats_config);
 
   // Do not show survey to enterprise users.
   // Exceptions for Googlers if the survey wants Googlers participation.
@@ -287,7 +281,9 @@ bool HatsNotificationController::ShouldShowSurveyToProfile(
 
   // Do not show survey to non-owners. However, enterprise-enrolled Googlers
   // who passed the previous check will not be owners; don't exclude them.
-  if (!is_enterprise_enrolled && !ProfileHelper::IsOwnerProfile(profile)) {
+  if (!is_enterprise_enrolled &&
+      !user_manager::UserManager::Get()->IsOwnerUser(
+          BrowserContextHelper::Get()->GetUserByBrowserContext(profile))) {
     return false;
   }
 
@@ -329,10 +325,17 @@ bool HatsNotificationController::ShouldShowSurveyToProfile(
   return true;
 }
 
+// static
+std::string HatsNotificationController::
+    GetMessageCenterNotificationIdForTesting(  // IN-TEST
+        const user_manager::User& user) {
+  return MakeHatsMessageCenterNotificationId(user);
+}
+
 void HatsNotificationController::Click(
     const std::optional<int>& button_index,
     const std::optional<std::u16string>& reply) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   CHECK(profile_) << "Profile must NOT be null.";
 
   UpdateLastInteractionTime();
@@ -353,14 +356,18 @@ void HatsNotificationController::Click(
   state_ = HatsState::kNotificationClicked;
 
   // Remove the notification.
-  NetworkHandler::Get()->network_state_handler()->RemoveObserver(this);
+  network_state_observation_.Reset();
   message_center::MessageCenter::Get()->RemoveNotification(notification_id_,
                                                            false /* by_user */);
   notification_id_.clear();
 }
 
 void HatsNotificationController::ShowDialog(const std::string& site_context) {
-  if (profile_ != ProfileManager::GetActiveUserProfile()) {
+  const auto* active_session =
+      session_manager::SessionManager::Get()->GetActiveSession();
+  if (!active_session ||
+      CHECK_DEREF(AnnotatedAccountId::Get(profile_->GetOriginalProfile())) !=
+          active_session->account_id()) {
     DVLOG(1) << "Different user detected, not showing dialog";
     return;
   }
@@ -372,11 +379,11 @@ void HatsNotificationController::ShowDialog(const std::string& site_context) {
 
 // message_center::NotificationDelegate override:
 void HatsNotificationController::Close(bool by_user) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 
   if (by_user) {
     UpdateLastInteractionTime();
-    NetworkHandler::Get()->network_state_handler()->RemoveObserver(this);
+    network_state_observation_.Reset();
     message_center::MessageCenter::Get()->RemoveNotification(notification_id_,
                                                              by_user);
     notification_id_.clear();
@@ -388,7 +395,7 @@ void HatsNotificationController::Close(bool by_user) {
 void HatsNotificationController::PortalStateChanged(
     const NetworkState* default_network,
     NetworkState::PortalState portal_state) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   CHECK(profile_) << "Profile must NOT be null.";
   VLOG(1) << "PortalStateChanged: default_network="
           << (default_network ? default_network->path() : "")
@@ -396,7 +403,8 @@ void HatsNotificationController::PortalStateChanged(
   if (portal_state == NetworkState::PortalState::kOnline) {
     // Create and display the notification for the user if it doesn't exist.
     if (notification_id_.empty()) {
-      notification_id_ = kNotificationId;
+      notification_id_ = MakeHatsMessageCenterNotificationId(CHECK_DEREF(
+          BrowserContextHelper::Get()->GetUserByBrowserContext(profile_)));
       message_center::NotifierId notifier_id(
           message_center::NotifierType::SYSTEM_COMPONENT, kNotifierHats,
           NotificationCatalogName::kHats);
@@ -406,11 +414,12 @@ void HatsNotificationController::PortalStateChanged(
       notifier_id.profile_id = profile_->GetProfileUserName();
 
       auto notification = ash::CreateSystemNotificationPtr(
-          message_center::NOTIFICATION_TYPE_SIMPLE, notification_id_, title_,
-          body_,
+          message_center::NOTIFICATION_TYPE_SIMPLE, notification_id_,
+          l10n_util::GetStringUTF16(IDS_HATS_NOTIFICATION_TITLE),
+          l10n_util::GetStringUTF16(IDS_HATS_NOTIFICATION_BODY),
           l10n_util::GetStringUTF16(IDS_MESSAGE_CENTER_NOTIFIER_HATS_NAME),
-          GURL(kNotificationOriginUrl), notifier_id,
-          message_center::RichNotificationData(), this, kNotificationGoogleIcon,
+          notifier_id, message_center::RichNotificationData(), this,
+          kNotificationGoogleIcon,
           message_center::SystemNotificationWarningLevel::NORMAL);
       message_center::MessageCenter::Get()->AddNotification(
           std::move(notification));
@@ -426,11 +435,13 @@ void HatsNotificationController::PortalStateChanged(
 }
 
 void HatsNotificationController::OnShuttingDown() {
-  NetworkHandler::Get()->network_state_handler()->RemoveObserver(this);
+  network_state_observation_.Reset();
 }
 
 void HatsNotificationController::OnProfileWillBeDestroyed(Profile* profile) {
   CHECK_EQ(profile_, profile);
+
+  network_state_observation_.Reset();
   profile_ = nullptr;
   profile_observation_.Reset();
 }
@@ -479,19 +490,19 @@ std::string HatsNotificationController::GetFormattedSiteContext(
 }
 
 void HatsNotificationController::UpdateLastInteractionTime() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   CHECK(profile_) << "Profile must NOT be null.";
 
   PrefService* pref_service = profile_->GetPrefs();
   if (!hats_config_->prioritized) {
-    pref_service->SetInt64(prefs::kHatsLastInteractionTimestamp,
+    pref_service->SetInt64(ash::prefs::kHatsLastInteractionTimestamp,
                            base::Time::Now().since_origin().InMicroseconds());
   } else {
     pref_service->SetTime(
         hats_config_->survey_last_interaction_timestamp_pref_name,
         base::Time::Now());
-    pref_service->SetTime(prefs::kHatsPrioritizedLastInteractionTimestamp,
-                           base::Time::Now());
+    pref_service->SetTime(ash::prefs::kHatsPrioritizedLastInteractionTimestamp,
+                          base::Time::Now());
   }
 }
 

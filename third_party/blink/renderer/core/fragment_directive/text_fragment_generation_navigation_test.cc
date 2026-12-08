@@ -72,6 +72,10 @@ class TextFragmentGenerationNavigationTest
 void TextFragmentGenerationNavigationTest::SetUp() {
   SimTest::SetUp();
   WebView().MainFrameViewWidget()->Resize(gfx::Size(800, 600));
+  if (WebView().GetPage()) {
+    WebView().GetPage()->related_pages_mutation_from_previous_page_finalized_ =
+        true;
+  }
 }
 
 void TextFragmentGenerationNavigationTest::RunAsyncMatchingTasks() {
@@ -109,15 +113,13 @@ RangeInFlatTree* TextFragmentGenerationNavigationTest::GetSelectionRange(
   // or the DOM body if no `start_parent_id`.
   Node* start_parent_node = start_parent_id == nullptr
                                 ? GetDocument().body()
-                                : GetDocument().getElementById(
-                                      AtomicString(start_parent_id->c_str()));
+                                : GetElementById(start_parent_id->c_str());
 
   // Parent of end node will be the node with `end_parent_id` id
   // or the DOM body if no `end_parent_id`.
-  Node* end_parent_node =
-      end_parent_id == nullptr
-          ? GetDocument().body()
-          : GetDocument().getElementById(AtomicString(end_parent_id->c_str()));
+  Node* end_parent_node = end_parent_id == nullptr
+                              ? GetDocument().body()
+                              : GetElementById(end_parent_id->c_str());
 
   const Node* start_node =
       start_parent_node->childNodes()->item(start_offset_in_parent);
@@ -178,7 +180,7 @@ TextFragmentGenerationNavigationTest::GenerateAndNavigate(
     std::string selected_text,
     std::string* highlight_text) {
   String base_url = "https://example.com/test.html";
-  String html_content_wtf = String::FromUTF8(html_content.c_str());
+  String html_content_wtf = String::FromUtf8(html_content);
   LoadHTML(base_url, html_content_wtf);
 
   RangeInFlatTree* selection_range = GetSelectionRange(
@@ -204,8 +206,7 @@ TextFragmentGenerationNavigationTest::GenerateAndNavigate(
                                        : String();
 
   String expected_highlighted_text =
-      highlight_text != nullptr ? String::FromUTF8(highlight_text->c_str())
-                                : String();
+      highlight_text != nullptr ? String::FromUtf8(*highlight_text) : String();
 
   return shared_highlighting::SharedHighlightingDataDrivenTestResults{
       .generation_success = true,

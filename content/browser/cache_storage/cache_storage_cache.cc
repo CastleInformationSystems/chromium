@@ -16,13 +16,16 @@
 #include "base/barrier_closure.h"
 #include "base/compiler_specific.h"
 #include "base/containers/flat_map.h"
+#include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/logging.h"
 #include "base/memory/ptr_util.h"
+#include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/numerics/checked_math.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
@@ -31,6 +34,7 @@
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
 #include "base/trace_event/traced_value.h"
+#include "components/services/storage/public/cpp/big_io_buffer.h"
 #include "content/browser/cache_storage/cache_storage.h"
 #include "content/browser/cache_storage/cache_storage.pb.h"
 #include "content/browser/cache_storage/cache_storage_blob_to_disk_cache.h"
@@ -43,7 +47,11 @@
 #include "content/browser/cache_storage/cache_storage_scheduler.h"
 #include "content/browser/cache_storage/cache_storage_trace_utils.h"
 #include "content/common/background_fetch/background_fetch_types.h"
+#include "content/common/features.h"
 #include "crypto/hmac.h"
+#include "mojo/public/cpp/bindings/callback_helpers.h"
+#include "mojo/public/cpp/bindings/pending_receiver.h"
+#include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "net/base/completion_repeating_callback.h"
 #include "net/base/io_buffer.h"
@@ -72,6 +80,14 @@ namespace content {
 namespace {
 
 using ResponseHeaderMap = base::flat_map<std::string, std::string>;
+
+std::optional<base::ByteSize> CacheSizeFromResult(int64_t result) {
+  if (result < 0) {
+    DLOG(ERROR) << "Failed to calculate cache size: " << result;
+    return std::nullopt;
+  }
+  return base::ByteSize(base::checked_cast<uint64_t>(result));
+}
 
 const size_t kMaxQueryCacheResultBytes =
     1024 * 1024 * 10;  // 10MB query cache limit
@@ -287,6 +303,21 @@ bool VaryMatches(const blink::FetchAPIRequestHeadersMap& request,
 // Checks a batch operation list for duplicate entries. Returns any duplicate
 // URL strings that were found. If the return value is empty, then there were no
 // duplicates.
+//
+// The URLs are reported in normalized (fragment-stripped) form, since that is
+// what the duplicates collided on; the raw URLs of a colliding pair may differ
+// in their fragments.
+//
+// See Batch Cache Operations, Query Cache and Request Matches Cached Item:
+//   https://w3c.github.io/ServiceWorker/#batch-cache-operations-algorithm
+//   https://w3c.github.io/ServiceWorker/#query-cache-algorithm
+//   https://w3c.github.io/ServiceWorker/#request-matches-cached-item-algorithm
+//
+// The check is order-dependent: each operation is compared only against the
+// puts that come before it in the list, using the earlier put's VARY header.
+// For puts A with "Vary: x-a" and B with "Vary: x-b" to the same URL, [A, B]
+// compares the requests' x-a headers while [B, A] compares their x-b headers,
+// so one order can be rejected while the other succeeds.
 std::vector<std::string> FindDuplicateOperations(
     const std::vector<blink::mojom::BatchOperationPtr>& operations) {
   using blink::mojom::BatchOperation;
@@ -297,23 +328,32 @@ std::vector<std::string> FindDuplicateOperations(
     return duplicate_url_list;
   }
 
+  // An operation paired with the URL used to compare it against the others.
+  struct SortedOperation {
+    raw_ptr<const BatchOperation> op;
+    std::string normalized_url;
+  };
+
   // Create a temporary sorted vector of the operations to support quickly
   // finding potentially duplicate entries.  Multiple entries may have the
   // same URL, but differ by VARY header, so a sorted list is easier to
   // work with than a map.
   //
+  // Per the spec the URL comparison ignores fragments, so the URL is
+  // normalized once here instead of at each comparison below.
+  //
   // Note, this will use 512 bytes of stack space on 64-bit devices.  The
   // static size attempts to accommodate most typical Cache.addAll() uses in
-  // service worker install events while not blowing up the stack too much.
-  absl::InlinedVector<BatchOperation*, 64> sorted;
+  // service worker install events while not blowing up the stack too much;
+  // larger precache manifests spill to the heap.
+  absl::InlinedVector<SortedOperation, 16> sorted;
   sorted.reserve(operations.size());
   for (const auto& op : operations) {
-    sorted.push_back(op.get());
+    sorted.push_back({op.get(), NormalizeCacheUrl(op->request->url).spec()});
   }
-  std::sort(sorted.begin(), sorted.end(),
-            [](BatchOperation* left, BatchOperation* right) {
-              return left->request->url < right->request->url;
-            });
+  // The sort is stable so that entries sharing a URL stay in batch order,
+  // which the order-dependent check below relies on.
+  std::ranges::stable_sort(sorted, {}, &SortedOperation::normalized_url);
 
   // Check each entry in the sorted vector for any duplicates.  Since the
   // list is sorted we only need to inspect the immediate neighbors that
@@ -321,7 +361,7 @@ std::vector<std::string> FindDuplicateOperations(
   // If the entire list has entries with the same URL and different VARY
   // headers then this devolves into O(n^2).
   for (size_t i = 0; i < sorted.size(); ++i) {
-    const BatchOperation* outer_op = sorted[i];
+    const BatchOperation* outer_op = sorted[i].op;
 
     // Note, the spec checks CacheQueryOptions like ignoreSearch, etc, but
     // currently there is no way for script to trigger a batch operation with
@@ -329,34 +369,29 @@ std::vector<std::string> FindDuplicateOperations(
     // supports multiple operations is addAll() and it does not allow options
     // to be passed.  Therefore we assume we do not need to take any options
     // into account here.
-    DCHECK(!outer_op->match_options);
+    CHECK(!outer_op->match_options, base::NotFatalUntil::M158);
 
     // If this entry already matches a duplicate we found, then just skip
     // ahead to find any remaining duplicates.
     if (!duplicate_url_list.empty() &&
-        outer_op->request->url.spec() == duplicate_url_list.back()) {
+        sorted[i].normalized_url == duplicate_url_list.back()) {
       continue;
     }
 
     for (size_t j = i + 1; j < sorted.size(); ++j) {
-      const BatchOperation* inner_op = sorted[j];
+      const BatchOperation* inner_op = sorted[j].op;
       // Since the list is sorted we can stop looking at neighbors after
       // the first different URL.
-      if (outer_op->request->url != inner_op->request->url) {
+      if (sorted[i].normalized_url != sorted[j].normalized_url) {
         break;
       }
 
-      // VaryMatches() is asymmetric since the operation depends on the VARY
-      // header in the target response.  Since we only visit each pair of
-      // entries once we need to perform the VaryMatches() call in both
-      // directions.
-      if (VaryMatches(outer_op->request->headers, inner_op->request->headers,
-                      inner_op->response->response_type,
-                      inner_op->response->headers) ||
-          VaryMatches(outer_op->request->headers, inner_op->request->headers,
+      // `outer_op` comes before `inner_op` in the batch, so only its VARY
+      // header is used.
+      if (VaryMatches(inner_op->request->headers, outer_op->request->headers,
                       outer_op->response->response_type,
                       outer_op->response->headers)) {
-        duplicate_url_list.push_back(inner_op->request->url.spec());
+        duplicate_url_list.push_back(sorted[j].normalized_url);
         break;
       }
     }
@@ -372,7 +407,7 @@ GURL RemoveQueryParam(const GURL& url) {
 }
 
 void ReadMetadata(disk_cache::Entry* entry, MetadataCallback callback) {
-  DCHECK(entry);
+  CHECK(entry, base::NotFatalUntil::M158);
 
   scoped_refptr<net::IOBufferWithSize> buffer =
       base::MakeRefCounted<net::IOBufferWithSize>(
@@ -433,8 +468,10 @@ blink::mojom::FetchAPIRequestPtr CreateRequest(
 
   for (int i = 0; i < metadata.request().headers_size(); ++i) {
     const proto::CacheHeaderMap header = metadata.request().headers(i);
-    DCHECK_EQ(std::string::npos, header.name().find('\0'));
-    DCHECK_EQ(std::string::npos, header.value().find('\0'));
+    CHECK_EQ(std::string::npos, header.name().find('\0'),
+             base::NotFatalUntil::M158);
+    CHECK_EQ(std::string::npos, header.value().find('\0'),
+             base::NotFatalUntil::M158);
     request->headers.insert(std::make_pair(header.name(), header.value()));
   }
   return request;
@@ -451,7 +488,10 @@ blink::mojom::FetchAPIResponsePtr CreateResponse(
   ResponseHeaderMap headers;
   for (int i = 0; i < metadata.response().headers_size(); ++i) {
     const proto::CacheHeaderMap header = metadata.response().headers(i);
-    DCHECK_EQ(std::string::npos, header.name().find('\0'));
+    CHECK_EQ(std::string::npos, header.name().find('\0'),
+             base::NotFatalUntil::M158);
+    // TODO(crbug.com/568108704): CHECK-exclusion: Convert to a CHECK once we
+    // are confident it won't be triggered.
     DCHECK_EQ(std::string::npos, header.value().find('\0'));
     headers.insert(std::make_pair(header.name(), header.value()));
   }
@@ -479,42 +519,70 @@ blink::mojom::FetchAPIResponsePtr CreateResponse(
     padding = storage::ComputeRandomResponsePadding();
   }
 
-  bool request_include_credentials =
-      metadata.response().has_request_include_credentials()
-          ? metadata.response().request_include_credentials()
-          : true;
+  network::mojom::FetchResponseType response_type =
+      ProtoResponseTypeToFetchResponseType(metadata.response().response_type());
 
-  // While we block most partial responses from being stored, we can have
-  // partial responses for bgfetch or opaque responses.
-  bool has_range_requested = headers.contains(net::HttpRequestHeaders::kRange);
+  // The stored `request_include_credentials` bit is supplied by the renderer
+  // via cache.put(), so it cannot be trusted for opaque responses, whose
+  // original credential mode is not otherwise observable. When the feature is
+  // enabled we treat them as credentialed, which disables the
+  // COEP:credentialless CORP exemption. This is the only place the stored bit
+  // is consumed, so sanitizing here covers every entry, including ones written
+  // before the feature was enabled.
+  bool stored_include_credentials =
+      !metadata.response().has_request_include_credentials() ||
+      metadata.response().request_include_credentials();
+  bool request_include_credentials =
+      stored_include_credentials ||
+      (response_type == network::mojom::FetchResponseType::kOpaque &&
+       base::FeatureList::IsEnabled(
+           features::kCacheStorageOpaqueResponseCredentialedForCorp));
+
+  // Default to true for existing cache entries stored before this field was
+  // introduced. Downstream loaders will still check Timing-Allow-Origin headers
+  // for cross-origin responses.
+  bool timing_allow_passed = metadata.response().has_timing_allow_passed()
+                                 ? metadata.response().timing_allow_passed()
+                                 : true;
+
+  // The stored `has_range_requested` bit is supplied by the renderer via
+  // `cache.put()`, and entries written before the proto field was added do not
+  // have it set. Treat opaque 206 and 416 responses as range-requested so
+  // they cannot be replayed to non-range requests.
+  bool has_range_requested =
+      metadata.response().has_range_requested() ||
+      (response_type == network::mojom::FetchResponseType::kOpaque &&
+       (metadata.response().status_code() == net::HTTP_PARTIAL_CONTENT ||
+        metadata.response().status_code() ==
+            net::HTTP_REQUESTED_RANGE_NOT_SATISFIABLE));
 
   return blink::mojom::FetchAPIResponse::New(
       url_list, metadata.response().status_code(),
-      metadata.response().status_text(),
-      ProtoResponseTypeToFetchResponseType(metadata.response().response_type()),
-      padding, network::mojom::FetchResponseSource::kCacheStorage, headers,
-      mime_type, request_method, /*blob=*/nullptr,
+      metadata.response().status_text(), response_type, padding,
+      network::mojom::FetchResponseSource::kCacheStorage, headers, mime_type,
+      request_method, /*blob=*/nullptr,
       blink::mojom::ServiceWorkerResponseError::kUnknown, response_time,
       base::UTF16ToUTF8(cache_name),
+      /*cache_storage_side_data_writer=*/mojo::NullRemote(),
       std::vector<std::string>(
           metadata.response().cors_exposed_header_names().begin(),
           metadata.response().cors_exposed_header_names().end()),
-      /*side_data_blob=*/nullptr, /*side_data_blob_for_cache_put=*/nullptr,
+      /*cached_metadata=*/nullptr, /*side_data_for_cache_put=*/std::nullopt,
       network::mojom::ParsedHeaders::New(),
       // Default proto value of 0 maps to HttpConnectionInfo::kUNKNOWN.
       static_cast<net::HttpConnectionInfo>(
           metadata.response().connection_info()),
       alpn_negotiated_protocol, metadata.response().was_fetched_via_spdy(),
       has_range_requested, /*auth_challenge_info=*/std::nullopt,
-      request_include_credentials);
+      request_include_credentials, timing_allow_passed);
 }
 
 int64_t CalculateSideDataPadding(
     const storage::BucketLocator& bucket_locator,
     const ::content::proto::CacheResponse* response,
     int side_data_size) {
-  DCHECK(ShouldPadResourceSize(response));
-  DCHECK_GE(side_data_size, 0);
+  CHECK(ShouldPadResourceSize(response), base::NotFatalUntil::M158);
+  CHECK_GE(side_data_size, 0, base::NotFatalUntil::M158);
 
   if (!side_data_size)
     return 0;
@@ -594,20 +662,65 @@ struct CacheStorageCache::BatchInfo {
   const int64_t trace_id = 0;
 };
 
+class CacheStorageCache::SideDataWriter
+    : public network::mojom::CacheStorageSideDataWriter {
+ public:
+  SideDataWriter(
+      CacheStorageCache* cache,
+      const GURL& url,
+      base::Time expected_response_time,
+      mojo::PendingReceiver<network::mojom::CacheStorageSideDataWriter>
+          receiver)
+      : handle_(cache->CreateHandle()),
+        url_(url),
+        expected_response_time_(expected_response_time),
+        receiver_(this, std::move(receiver)) {
+    receiver_.set_disconnect_handler(
+        base::BindOnce(&SideDataWriter::OnDisconnect, base::Unretained(this)));
+  }
+
+  SideDataWriter(const SideDataWriter&) = delete;
+  SideDataWriter& operator=(const SideDataWriter&) = delete;
+
+  ~SideDataWriter() override = default;
+
+  const GURL& url() const { return url_; }
+
+  // network::mojom::CacheStorageSideDataWriter:
+  void WriteSideData(mojo_base::BigBuffer data) override {
+    int64_t trace_id = blink::cache_storage::CreateTraceId();
+    TRACE_EVENT("CacheStorage",
+                "CacheStorageCache::SideDataWriter::WriteSideData",
+                perfetto::Flow::Global(trace_id), "url", url_.spec());
+    CacheStorageCache* cache = CacheStorageCache::From(handle_);
+    cache->WriteSideData(std::move(handle_), url_, expected_response_time_,
+                         trace_id, std::move(data));
+  }
+
+ private:
+  void OnDisconnect() {
+    CacheStorageCache::From(handle_)->SideDataWriterDisconnected(this);
+  }
+
+  CacheStorageCacheHandle handle_;
+  const GURL url_;
+  const base::Time expected_response_time_;
+  mojo::Receiver<network::mojom::CacheStorageSideDataWriter> receiver_;
+};
+
 // static
 std::unique_ptr<CacheStorageCache> CacheStorageCache::CreateMemoryCache(
     const storage::BucketLocator& bucket_locator,
     storage::mojom::CacheStorageOwner owner,
     const std::u16string& cache_name,
     CacheStorage* cache_storage,
-    scoped_refptr<base::SequencedTaskRunner> scheduler_task_runner,
     scoped_refptr<storage::QuotaManagerProxy> quota_manager_proxy,
     scoped_refptr<BlobStorageContextWrapper> blob_storage_context) {
   CacheStorageCache* cache = new CacheStorageCache(
       bucket_locator, owner, cache_name, base::FilePath(), cache_storage,
-      std::move(scheduler_task_runner), std::move(quota_manager_proxy),
-      std::move(blob_storage_context), /*cache_size=*/0,
-      /*cache_padding=*/0);
+      std::move(quota_manager_proxy), std::move(blob_storage_context),
+      /*cache_size=*/base::ByteSize(),
+      /*cache_padding=*/base::ByteSize());
   cache->SetObserver(cache_storage);
   cache->InitBackend();
   return base::WrapUnique(cache);
@@ -620,18 +733,61 @@ std::unique_ptr<CacheStorageCache> CacheStorageCache::CreatePersistentCache(
     const std::u16string& cache_name,
     CacheStorage* cache_storage,
     const base::FilePath& path,
-    scoped_refptr<base::SequencedTaskRunner> scheduler_task_runner,
     scoped_refptr<storage::QuotaManagerProxy> quota_manager_proxy,
     scoped_refptr<BlobStorageContextWrapper> blob_storage_context,
-    int64_t cache_size,
-    int64_t cache_padding) {
+    std::optional<base::ByteSize> cache_size,
+    std::optional<base::ByteSize> cache_padding) {
   CacheStorageCache* cache = new CacheStorageCache(
       bucket_locator, owner, cache_name, path, cache_storage,
-      std::move(scheduler_task_runner), std::move(quota_manager_proxy),
-      std::move(blob_storage_context), cache_size, cache_padding);
+      std::move(quota_manager_proxy), std::move(blob_storage_context),
+      cache_size, cache_padding);
   cache->SetObserver(cache_storage);
   cache->InitBackend();
   return base::WrapUnique(cache);
+}
+
+mojo::PendingRemote<network::mojom::CacheStorageSideDataWriter>
+CacheStorageCache::CreateSideDataWriter(const GURL& url,
+                                        base::Time expected_response_time) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (backend_state_ == BACKEND_CLOSED) {
+    return mojo::NullRemote();
+  }
+  mojo::PendingRemote<network::mojom::CacheStorageSideDataWriter> remote;
+  side_data_writers_.insert(std::make_unique<SideDataWriter>(
+      this, NormalizeCacheUrl(url), expected_response_time,
+      remote.InitWithNewPipeAndPassReceiver()));
+  return remote;
+}
+
+void CacheStorageCache::SideDataWriterDisconnected(SideDataWriter* writer) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  auto it = side_data_writers_.find(writer);
+  if (it != side_data_writers_.end()) {
+    // Extract the node before destroying `SideDataWriter`, as dropping its
+    // `CacheStorageCacheHandle` may synchronously delete `this`.
+    std::ignore = side_data_writers_.extract(it);
+  }
+}
+
+void CacheStorageCache::InvalidateSideDataWriters(std::optional<GURL> url) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  // Extract nodes before destroying `SideDataWriter` instances, as dropping
+  // their `CacheStorageCacheHandle`s may synchronously delete `this`.
+  if (!url.has_value()) {
+    auto writers = std::move(side_data_writers_);
+    return;
+  }
+  GURL normalized_url = NormalizeCacheUrl(*url);
+  std::vector<std::unique_ptr<SideDataWriter>> writers_to_delete;
+  for (auto it = side_data_writers_.begin(); it != side_data_writers_.end();) {
+    if ((*it)->url() == normalized_url) {
+      writers_to_delete.push_back(
+          std::move(side_data_writers_.extract(it++).value()));
+    } else {
+      ++it;
+    }
+  }
 }
 
 base::WeakPtr<CacheStorageCache> CacheStorageCache::AsWeakPtr() {
@@ -654,14 +810,15 @@ void CacheStorageCache::AddHandleRef() {
 
 void CacheStorageCache::DropHandleRef() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK_GT(handle_ref_count_, 0U);
+  CHECK_GT(handle_ref_count_, 0U, base::NotFatalUntil::M158);
   handle_ref_count_ -= 1;
   // Dropping the last reference may result in the parent CacheStorage
   // deleting itself or this Cache object.  Be careful not to touch the
   // `this` pointer in this method after the following code.
   if (handle_ref_count_ == 0 && cache_storage_) {
     CacheStorageHandle handle = std::move(cache_storage_handle_);
-    cache_storage_->CacheUnreferenced(this);
+    cache_storage_->CacheUnreferenced(this, PaddedCacheSize());
+    // `this` may be deleted!
   }
 }
 
@@ -698,8 +855,7 @@ void CacheStorageCache::MatchAll(
     ResponsesCallback callback) {
   if (backend_state_ == BACKEND_CLOSED) {
     std::move(callback).Run(
-        MakeErrorStorage(ErrorStorageType::kMatchAllBackendClosed),
-        std::vector<blink::mojom::FetchAPIResponsePtr>());
+        MakeErrorStorage(ErrorStorageType::kMatchAllBackendClosed), {});
     return;
   }
 
@@ -715,29 +871,28 @@ void CacheStorageCache::MatchAll(
           scheduler_->WrapCallbackToRunNext(id, std::move(callback))));
 }
 
-void CacheStorageCache::WriteSideData(ErrorCallback callback,
-                                      const GURL& url,
+void CacheStorageCache::WriteSideData(CacheStorageCacheHandle cache_handle,
+                                      GURL url,
                                       base::Time expected_response_time,
                                       int64_t trace_id,
-                                      scoped_refptr<net::IOBuffer> buffer,
-                                      int buf_len) {
+                                      mojo_base::BigBuffer data) {
+  InvalidateSideDataWriters(url);
+
   if (backend_state_ == BACKEND_CLOSED) {
-    scheduler_task_runner_->PostTask(
-        FROM_HERE,
-        base::BindOnce(
-            std::move(callback),
-            MakeErrorStorage(ErrorStorageType::kWriteSideDataBackendClosed)));
     return;
   }
+
+  // Copy shared memory to a private heap buffer to avoid TOCTOU issues.
+  data.MakePrivateBytes();
 
   // GetBucketSpaceRemaining is called before entering a scheduled operation
   // since it can call Size, another scheduled operation.
   quota_manager_proxy_->GetBucketSpaceRemaining(
-      bucket_locator_, scheduler_task_runner_,
+      bucket_locator_,
       base::BindOnce(
           &CacheStorageCache::WriteSideDataDidGetBucketSpaceRemaining,
-          weak_ptr_factory_.GetWeakPtr(), std::move(callback), url,
-          expected_response_time, trace_id, buffer, buf_len));
+          weak_ptr_factory_.GetWeakPtr(), std::move(cache_handle),
+          std::move(url), expected_response_time, trace_id, std::move(data)));
 }
 
 void CacheStorageCache::BatchOperation(
@@ -751,13 +906,8 @@ void CacheStorageCache::BatchOperation(
   std::optional<std::string> message;
 
   if (backend_state_ == BACKEND_CLOSED) {
-    scheduler_task_runner_->PostTask(
-        FROM_HERE,
-        base::BindOnce(
-            std::move(callback),
-            CacheStorageVerboseError::New(
-                MakeErrorStorage(ErrorStorageType::kBatchBackendClosed),
-                std::move(message))));
+    std::move(callback).Run(CacheStorageVerboseError::New(
+        MakeErrorStorage(ErrorStorageType::kBatchBackendClosed), std::nullopt));
     return;
   }
 
@@ -780,12 +930,8 @@ void CacheStorageCache::BatchOperation(
     message.emplace(
         base::StringPrintf("duplicate requests (%s)", url_list_string.c_str()));
 
-    scheduler_task_runner_->PostTask(
-        FROM_HERE,
-        base::BindOnce(std::move(callback),
-                       CacheStorageVerboseError::New(
-                           CacheStorageError::kErrorDuplicateOperation,
-                           std::move(message))));
+    std::move(callback).Run(CacheStorageVerboseError::New(
+        CacheStorageError::kErrorDuplicateOperation, std::move(message)));
     return;
   }
 
@@ -796,29 +942,31 @@ void CacheStorageCache::BatchOperation(
   for (const auto& operation : operations) {
     if (operation->operation_type == blink::mojom::OperationType::kPut) {
       safe_space_required += CalculateRequiredSafeSpaceForPut(operation);
-      safe_side_data_size +=
-          (operation->response->side_data_blob_for_cache_put
-               ? operation->response->side_data_blob_for_cache_put->size
-               : 0);
+      std::optional<mojo_base::BigBuffer>& side_data =
+          operation->response->side_data_for_cache_put;
+      if (side_data) {
+        if (side_data->size() == 0) {
+          // Empty side data is invalid (should have been nullopt).
+          safe_side_data_size = base::CheckedNumeric<uint64_t>(-1);
+        } else {
+          side_data->MakePrivateBytes();
+          safe_side_data_size += side_data->size();
+        }
+      }
     }
   }
   if (!safe_space_required.IsValid() || !safe_side_data_size.IsValid()) {
-    scheduler_task_runner_->PostTask(FROM_HERE,
-                                     std::move(bad_message_callback));
-    scheduler_task_runner_->PostTask(
-        FROM_HERE,
-        base::BindOnce(
-            std::move(callback),
-            CacheStorageVerboseError::New(
-                MakeErrorStorage(ErrorStorageType::kBatchInvalidSpace),
-                std::move(message))));
+    std::move(bad_message_callback).Run();
+    std::move(callback).Run(CacheStorageVerboseError::New(
+        MakeErrorStorage(ErrorStorageType::kBatchInvalidSpace),
+        std::move(message)));
     return;
   }
   uint64_t space_required = safe_space_required.ValueOrDie();
   uint64_t side_data_size = safe_side_data_size.ValueOrDie();
   if (space_required || side_data_size) {
     quota_manager_proxy_->GetBucketSpaceRemaining(
-        bucket_locator_, scheduler_task_runner_,
+        bucket_locator_,
         base::BindOnce(&CacheStorageCache::BatchDidGetBucketSpaceRemaining,
                        weak_ptr_factory_.GetWeakPtr(), std::move(operations),
                        trace_id, std::move(callback),
@@ -852,25 +1000,17 @@ void CacheStorageCache::BatchDidGetBucketSpaceRemaining(
   safe_space_required_with_side_data = safe_space_required + side_data_size;
   if (!safe_space_required.IsValid() ||
       !safe_space_required_with_side_data.IsValid()) {
-    scheduler_task_runner_->PostTask(FROM_HERE,
-                                     std::move(bad_message_callback));
-    scheduler_task_runner_->PostTask(
-        FROM_HERE,
-        base::BindOnce(
-            std::move(callback),
-            CacheStorageVerboseError::New(
-                MakeErrorStorage(
-                    ErrorStorageType::kBatchDidGetUsageAndQuotaInvalidSpace),
-                std::move(message))));
+    std::move(bad_message_callback).Run();
+    std::move(callback).Run(CacheStorageVerboseError::New(
+        MakeErrorStorage(
+            ErrorStorageType::kBatchDidGetUsageAndQuotaInvalidSpace),
+        std::move(message)));
     return;
   }
   if (!space_remaining.has_value() ||
       safe_space_required.ValueOrDie() > space_remaining.value()) {
-    scheduler_task_runner_->PostTask(
-        FROM_HERE, base::BindOnce(std::move(callback),
-                                  CacheStorageVerboseError::New(
-                                      CacheStorageError::kErrorQuotaExceeded,
-                                      std::move(message))));
+    std::move(callback).Run(CacheStorageVerboseError::New(
+        CacheStorageError::kErrorQuotaExceeded, std::move(message)));
     return;
   }
   bool skip_side_data = safe_space_required_with_side_data.ValueOrDie() >
@@ -891,14 +1031,13 @@ void CacheStorageCache::BatchDidGetBucketSpaceRemaining(
     switch (operation->operation_type) {
       case blink::mojom::OperationType::kPut:
         if (skip_side_data) {
-          operation->response->side_data_blob_for_cache_put = nullptr;
-          Put(std::move(operation), trace_id, completion_callback);
-        } else {
-          Put(std::move(operation), trace_id, completion_callback);
+          operation->response->side_data_for_cache_put.reset();
         }
+        Put(std::move(operation->request), std::move(operation->response),
+            trace_id, completion_callback);
         break;
       case blink::mojom::OperationType::kDelete:
-        DCHECK_EQ(1u, operations.size());
+        CHECK_EQ(1u, operations.size(), base::NotFatalUntil::M158);
         Delete(std::move(operation), completion_callback);
         break;
       case blink::mojom::OperationType::kUndefined:
@@ -917,7 +1056,7 @@ void CacheStorageCache::BatchDidOneOperation(BatchInfo& batch_status,
   if (!batch_status.callback)
     return;
 
-  DCHECK_GT(batch_status.remaining_operations, 0u);
+  CHECK_GT(batch_status.remaining_operations, 0u, base::NotFatalUntil::M158);
   batch_status.remaining_operations--;
 
   if (error != CacheStorageError::kSuccess) {
@@ -953,24 +1092,11 @@ void CacheStorageCache::Keys(blink::mojom::FetchAPIRequestPtr request,
           scheduler_->WrapCallbackToRunNext(id, std::move(callback))));
 }
 
-void CacheStorageCache::Close(base::OnceClosure callback) {
-  DCHECK_NE(BACKEND_CLOSED, backend_state_)
-      << "Was CacheStorageCache::Close() called twice?";
-
-  auto id = scheduler_->CreateId();
-  scheduler_->ScheduleOperation(
-      id, CacheStorageSchedulerMode::kExclusive,
-      CacheStorageSchedulerOp::kClose, CacheStorageSchedulerPriority::kNormal,
-      base::BindOnce(
-          &CacheStorageCache::CloseImpl, weak_ptr_factory_.GetWeakPtr(),
-          scheduler_->WrapCallbackToRunNext(id, std::move(callback))));
-}
-
 void CacheStorageCache::Size(SizeCallback callback) {
+  callback = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+      std::move(callback), std::optional<base::ByteSize>());
   if (backend_state_ == BACKEND_CLOSED) {
     // TODO(jkarlin): Delete caches that can't be initialized.
-    scheduler_task_runner_->PostTask(FROM_HERE,
-                                     base::BindOnce(std::move(callback), 0));
     return;
   }
 
@@ -978,33 +1104,15 @@ void CacheStorageCache::Size(SizeCallback callback) {
   scheduler_->ScheduleOperation(
       id, CacheStorageSchedulerMode::kShared, CacheStorageSchedulerOp::kSize,
       CacheStorageSchedulerPriority::kNormal,
-      base::BindOnce(
-          &CacheStorageCache::SizeImpl, weak_ptr_factory_.GetWeakPtr(),
-          scheduler_->WrapCallbackToRunNext(id, std::move(callback))));
-}
-
-void CacheStorageCache::GetSizeThenClose(SizeCallback callback) {
-  if (backend_state_ == BACKEND_CLOSED) {
-    scheduler_task_runner_->PostTask(FROM_HERE,
-                                     base::BindOnce(std::move(callback), 0));
-    return;
-  }
-
-  auto id = scheduler_->CreateId();
-  scheduler_->ScheduleOperation(
-      id, CacheStorageSchedulerMode::kExclusive,
-      CacheStorageSchedulerOp::kSizeThenClose,
-      CacheStorageSchedulerPriority::kNormal,
-      base::BindOnce(
-          &CacheStorageCache::SizeImpl, weak_ptr_factory_.GetWeakPtr(),
-          base::BindOnce(
-              &CacheStorageCache::GetSizeThenCloseDidGetSize,
-              weak_ptr_factory_.GetWeakPtr(),
-              scheduler_->WrapCallbackToRunNext(id, std::move(callback)))));
+      // Unretained is safe because `this` owns `scheduler_`.
+      base::BindOnce(&CacheStorageCache::PaddedCacheSize,
+                     base::Unretained(this))
+          .Then(scheduler_->WrapCallbackToRunNext(id, std::move(callback))));
 }
 
 void CacheStorageCache::SetObserver(CacheStorageCacheObserver* observer) {
-  DCHECK((observer == nullptr) ^ (cache_observer_ == nullptr));
+  CHECK((observer == nullptr) ^ (cache_observer_ == nullptr),
+        base::NotFatalUntil::M158);
   cache_observer_ = observer;
 }
 
@@ -1026,7 +1134,7 @@ CacheStorageCache::~CacheStorageCache() = default;
 
 void CacheStorageCache::SetSchedulerForTesting(
     std::unique_ptr<CacheStorageScheduler> scheduler) {
-  DCHECK(!scheduler_->ScheduledOperations());
+  CHECK(!scheduler_->ScheduledOperations(), base::NotFatalUntil::M158);
   scheduler_ = std::move(scheduler);
 }
 
@@ -1036,20 +1144,18 @@ CacheStorageCache::CacheStorageCache(
     const std::u16string& cache_name,
     const base::FilePath& path,
     CacheStorage* cache_storage,
-    scoped_refptr<base::SequencedTaskRunner> scheduler_task_runner,
     scoped_refptr<storage::QuotaManagerProxy> quota_manager_proxy,
     scoped_refptr<BlobStorageContextWrapper> blob_storage_context,
-    int64_t cache_size,
-    int64_t cache_padding)
+    std::optional<base::ByteSize> cache_size,
+    std::optional<base::ByteSize> cache_padding)
     : bucket_locator_(bucket_locator),
       owner_(owner),
       cache_name_(cache_name),
       path_(path),
       cache_storage_(cache_storage),
-      scheduler_task_runner_(std::move(scheduler_task_runner)),
       quota_manager_proxy_(std::move(quota_manager_proxy)),
-      scheduler_(new CacheStorageScheduler(CacheStorageSchedulerClient::kCache,
-                                           scheduler_task_runner_)),
+      scheduler_(std::make_unique<CacheStorageScheduler>(
+          CacheStorageSchedulerClient::kCache)),
       cache_size_(cache_size),
       cache_padding_(cache_padding),
       max_query_size_bytes_(kMaxQueryCacheResultBytes),
@@ -1058,14 +1164,15 @@ CacheStorageCache::CacheStorageCache(
           CacheStorageCacheEntryHandler::CreateCacheEntryHandler(
               owner,
               std::move(blob_storage_context))),
-      memory_only_(path.empty()) {
-  DCHECK(!bucket_locator_.storage_key.origin().opaque());
-  DCHECK(quota_manager_proxy_.get());
+      memory_only_(path.empty()),
+      post_backend_closed_callback_(base::DoNothing()) {
+  CHECK(!bucket_locator_.storage_key.origin().opaque(),
+        base::NotFatalUntil::M158);
+  CHECK(quota_manager_proxy_.get(), base::NotFatalUntil::M158);
 
-  if (cache_size_ != CacheStorage::kSizeUnknown &&
-      cache_padding_ != CacheStorage::kSizeUnknown) {
+  if (cache_size_ && cache_padding_) {
     // The size of this cache has already been reported to the QuotaManager.
-    last_reported_size_ = cache_size_ + cache_padding_;
+    last_reported_size_ = PaddedCacheSize();
   }
 }
 
@@ -1074,9 +1181,10 @@ void CacheStorageCache::QueryCache(blink::mojom::FetchAPIRequestPtr request,
                                    QueryTypes query_types,
                                    CacheStorageSchedulerPriority priority,
                                    QueryCacheCallback callback) {
-  DCHECK_NE(
+  CHECK_NE(
       QUERY_CACHE_ENTRIES | QUERY_CACHE_RESPONSES_WITH_BODIES,
-      query_types & (QUERY_CACHE_ENTRIES | QUERY_CACHE_RESPONSES_WITH_BODIES));
+      query_types & (QUERY_CACHE_ENTRIES | QUERY_CACHE_RESPONSES_WITH_BODIES),
+      base::NotFatalUntil::M158);
   if (backend_state_ == BACKEND_CLOSED) {
     std::move(callback).Run(
         MakeErrorStorage(ErrorStorageType::kQueryCacheBackendClosed), nullptr);
@@ -1143,7 +1251,8 @@ void CacheStorageCache::QueryCacheOpenNextEntry(
         CacheStorageCache* self = From(handle);
         if (!self)
           return;
-        DCHECK_GT(self->query_cache_recursive_depth_, 0);
+        CHECK_GT(self->query_cache_recursive_depth_, 0,
+                 base::NotFatalUntil::M158);
         self->query_cache_recursive_depth_ -= 1;
       },
       CreateHandle()));
@@ -1181,7 +1290,7 @@ void CacheStorageCache::QueryCacheOpenNextEntry(
     return;
   }
 
-  scheduler_task_runner_->PostTask(
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
       base::BindOnce(std::move(split_callback.second), std::move(result)));
 }
@@ -1273,9 +1382,6 @@ void CacheStorageCache::QueryCacheDidReadMetadata(
                                   ? metadata->response().side_data_padding()
                                   : 0;
 
-  DCHECK(!ShouldPadResourceSize(&metadata->response()) ||
-         (padding + side_data_padding));
-
   query_cache_context->matches->push_back(QueryCacheResult(
       base::Time::FromInternalValue(entry_time), padding, side_data_padding));
   QueryCacheResult* match = &query_cache_context->matches->back();
@@ -1328,6 +1434,9 @@ void CacheStorageCache::QueryCacheDidReadMetadata(
           .Run(CacheStorageError::kErrorQueryTooLarge, nullptr);
       return;
     }
+    match->response->cache_storage_side_data_writer =
+        CreateSideDataWriter(GURL(blob_entry->disk_cache_entry()->GetKey()),
+                             match->response->response_time);
     if (blob_entry->disk_cache_entry()->GetDataSize(INDEX_RESPONSE_BODY) == 0) {
       QueryCacheOpenNextEntry(std::move(query_cache_context));
       return;
@@ -1347,12 +1456,13 @@ void CacheStorageCache::QueryCacheUpgradePadding(
     std::unique_ptr<QueryCacheContext> query_cache_context,
     disk_cache::ScopedEntryPtr entry,
     std::unique_ptr<proto::CacheMetadata> metadata) {
-  DCHECK(ShouldPadResourceSize(&metadata->response()));
+  CHECK(ShouldPadResourceSize(&metadata->response()),
+        base::NotFatalUntil::M158);
 
   // This should only be called while initializing because the padding
   // version change should trigger an immediate query of all resources
   // to recompute padding.
-  DCHECK(initializing_);
+  CHECK(initializing_, base::NotFatalUntil::M158);
 
   auto* response = metadata->mutable_response();
   response->set_padding(storage::ComputeRandomResponsePadding());
@@ -1381,7 +1491,8 @@ void CacheStorageCache::QueryCacheUpgradePadding(
             }
             // We must have a padding here in order to avoid infinite
             // recursion.
-            DCHECK(metadata->response().has_padding());
+            CHECK(metadata->response().has_padding(),
+                  base::NotFatalUntil::M158);
             self->QueryCacheDidReadMetadata(std::move(query_cache_context),
                                             std::move(entry),
                                             std::move(metadata));
@@ -1454,7 +1565,7 @@ void CacheStorageCache::MatchAllImpl(blink::mojom::FetchAPIRequestPtr request,
                                      int64_t trace_id,
                                      CacheStorageSchedulerPriority priority,
                                      ResponsesCallback callback) {
-  DCHECK_NE(BACKEND_UNINITIALIZED, backend_state_);
+  CHECK_NE(BACKEND_UNINITIALIZED, backend_state_, base::NotFatalUntil::M158);
   TRACE_EVENT("CacheStorage", "CacheStorageCache::MatchAllImpl",
               perfetto::Flow::Global(trace_id), "request",
               CacheStorageTracedValue(request), "options",
@@ -1523,7 +1634,7 @@ void CacheStorageCache::WriteMetadata(disk_cache::Entry* entry,
   auto split_callback =
       base::SplitOnceCallback(std::move(callback_with_expected_bytes));
 
-  DCHECK(scheduler_->IsRunningExclusiveOperation());
+  CHECK(scheduler_->IsRunningExclusiveOperation(), base::NotFatalUntil::M158);
   int rv = entry->WriteData(INDEX_HEADERS, /*offset=*/0, buffer.get(),
                             buffer->size(), std::move(split_callback.first),
                             /*truncate=*/true);
@@ -1533,21 +1644,19 @@ void CacheStorageCache::WriteMetadata(disk_cache::Entry* entry,
 }
 
 void CacheStorageCache::WriteSideDataDidGetBucketSpaceRemaining(
-    ErrorCallback callback,
+    CacheStorageCacheHandle cache_handle,
     const GURL& url,
     base::Time expected_response_time,
     int64_t trace_id,
-    scoped_refptr<net::IOBuffer> buffer,
-    int buf_len,
+    mojo_base::BigBuffer data,
     storage::QuotaErrorOr<int64_t> space_remaining) {
   TRACE_EVENT("CacheStorage",
               "CacheStorageCache::WriteSideDataDidGetBucketSpaceRemaining",
               perfetto::Flow::Global(trace_id));
 
-  if (!space_remaining.has_value() || space_remaining.value() < buf_len) {
-    scheduler_task_runner_->PostTask(
-        FROM_HERE, base::BindOnce(std::move(callback),
-                                  CacheStorageError::kErrorQuotaExceeded));
+  if (!space_remaining.has_value() ||
+      !base::IsValueInRangeForNumericType<int64_t>(data.size()) ||
+      space_remaining.value() < static_cast<int64_t>(data.size())) {
     return;
   }
 
@@ -1556,35 +1665,32 @@ void CacheStorageCache::WriteSideDataDidGetBucketSpaceRemaining(
       id, CacheStorageSchedulerMode::kExclusive,
       CacheStorageSchedulerOp::kWriteSideData,
       CacheStorageSchedulerPriority::kNormal,
-      base::BindOnce(&CacheStorageCache::WriteSideDataImpl,
-                     weak_ptr_factory_.GetWeakPtr(),
-                     scheduler_->WrapCallbackToRunNext(id, std::move(callback)),
-                     url, expected_response_time, trace_id, buffer, buf_len));
+      base::BindOnce(
+          &CacheStorageCache::WriteSideDataImpl, weak_ptr_factory_.GetWeakPtr(),
+          scheduler_->WrapCallbackToRunNext(
+              id, base::OnceClosure(
+                      base::DoNothingWithBoundArgs(std::move(cache_handle)))),
+          url, expected_response_time, trace_id, std::move(data)));
 }
 
-void CacheStorageCache::WriteSideDataImpl(ErrorCallback callback,
+void CacheStorageCache::WriteSideDataImpl(base::OnceClosure callback,
                                           const GURL& url,
                                           base::Time expected_response_time,
                                           int64_t trace_id,
-                                          scoped_refptr<net::IOBuffer> buffer,
-                                          int buf_len) {
-  DCHECK_NE(BACKEND_UNINITIALIZED, backend_state_);
+                                          mojo_base::BigBuffer data) {
+  CHECK_NE(BACKEND_UNINITIALIZED, backend_state_, base::NotFatalUntil::M158);
   TRACE_EVENT("CacheStorage", "CacheStorageCache::WriteSideDataImpl",
               perfetto::Flow::Global(trace_id), "url", url.spec());
   if (backend_state_ != BACKEND_OPEN) {
-    std::move(callback).Run(
-        MakeErrorStorage(ErrorStorageType::kWriteSideDataImplBackendClosed));
+    MakeErrorStorage(ErrorStorageType::kWriteSideDataImplBackendClosed);
+    std::move(callback).Run();
     return;
   }
-
-  // Hold the cache alive while performing any operation touching the
-  // disk_cache backend.
-  callback = WrapCallbackWithHandle(std::move(callback));
 
   auto split_callback = base::SplitOnceCallback(
       base::BindOnce(&CacheStorageCache::WriteSideDataDidOpenEntry,
                      weak_ptr_factory_.GetWeakPtr(), std::move(callback),
-                     expected_response_time, trace_id, buffer, buf_len));
+                     expected_response_time, trace_id, std::move(data)));
 
   // Note, the simple disk_cache priority is not important here because we
   // only allow one write operation at a time.  Therefore there will be no
@@ -1597,17 +1703,16 @@ void CacheStorageCache::WriteSideDataImpl(ErrorCallback callback,
 }
 
 void CacheStorageCache::WriteSideDataDidOpenEntry(
-    ErrorCallback callback,
+    base::OnceClosure callback,
     base::Time expected_response_time,
     int64_t trace_id,
-    scoped_refptr<net::IOBuffer> buffer,
-    int buf_len,
+    mojo_base::BigBuffer data,
     disk_cache::EntryResult result) {
   TRACE_EVENT("CacheStorage", "CacheStorageCache::WriteSideDataDidOpenEntry",
               perfetto::Flow::Global(trace_id));
 
   if (result.net_error() != net::OK) {
-    std::move(callback).Run(CacheStorageError::kErrorNotFound);
+    std::move(callback).Run();
     return;
   }
 
@@ -1621,15 +1726,14 @@ void CacheStorageCache::WriteSideDataDidOpenEntry(
                base::BindOnce(&CacheStorageCache::WriteSideDataDidReadMetaData,
                               weak_ptr_factory_.GetWeakPtr(),
                               std::move(callback), expected_response_time,
-                              trace_id, buffer, buf_len, std::move(entry)));
+                              trace_id, std::move(data), std::move(entry)));
 }
 
 void CacheStorageCache::WriteSideDataDidReadMetaData(
-    ErrorCallback callback,
+    base::OnceClosure callback,
     base::Time expected_response_time,
     int64_t trace_id,
-    scoped_refptr<net::IOBuffer> buffer,
-    int buf_len,
+    mojo_base::BigBuffer data,
     ScopedWritableEntry entry,
     std::unique_ptr<proto::CacheMetadata> headers) {
   TRACE_EVENT("CacheStorage", "CacheStorageCache::WriteSideDataDidReadMetaData",
@@ -1644,6 +1748,9 @@ void CacheStorageCache::WriteSideDataDidReadMetaData(
   // Get a temporary copy of the entry pointer before passing it in base::Bind.
   disk_cache::Entry* temp_entry_ptr = entry.get();
 
+  auto buffer = base::MakeRefCounted<storage::BigIOBuffer>(std::move(data));
+  int buf_len = buffer->size();
+
   // Create a callback that is copyable, even though it can only be called once.
   // BindRepeating() cannot be used directly because |callback|, |entry| and
   // |response| are not copyable.
@@ -1652,7 +1759,7 @@ void CacheStorageCache::WriteSideDataDidReadMetaData(
                      weak_ptr_factory_.GetWeakPtr(), std::move(callback),
                      std::move(entry), buf_len, std::move(headers), trace_id));
 
-  DCHECK(scheduler_->IsRunningExclusiveOperation());
+  CHECK(scheduler_->IsRunningExclusiveOperation(), base::NotFatalUntil::M158);
   int rv = temp_entry_ptr->WriteData(
       INDEX_SIDE_DATA, 0 /* offset */, buffer.get(), buf_len,
       std::move(split_callback.first), true /* truncate */);
@@ -1662,7 +1769,7 @@ void CacheStorageCache::WriteSideDataDidReadMetaData(
 }
 
 void CacheStorageCache::WriteSideDataDidWrite(
-    ErrorCallback callback,
+    base::OnceClosure callback,
     ScopedWritableEntry entry,
     int expected_bytes,
     std::unique_ptr<::content::proto::CacheMetadata> metadata,
@@ -1680,11 +1787,11 @@ void CacheStorageCache::WriteSideDataDidWrite(
   auto* response = metadata->mutable_response();
 
   if (ShouldPadResourceSize(response)) {
-    cache_padding_ -= response->side_data_padding();
+    AdjustCachePadding(-base::ByteSizeDelta(response->side_data_padding()));
 
     response->set_side_data_padding(
         CalculateSideDataPadding(bucket_locator_, response, rv));
-    cache_padding_ += response->side_data_padding();
+    AdjustCachePadding(base::ByteSizeDelta(response->side_data_padding()));
 
     // Get a temporary copy of the entry pointer before passing it in
     // base::Bind.
@@ -1704,12 +1811,13 @@ void CacheStorageCache::WriteSideDataDidWrite(
                         CacheStorageError::kSuccess);
 }
 
-void CacheStorageCache::WriteSideDataDidWriteMetadata(ErrorCallback callback,
-                                                      ScopedWritableEntry entry,
-                                                      int64_t padding,
-                                                      int64_t side_data_padding,
-                                                      int expected_bytes,
-                                                      int rv) {
+void CacheStorageCache::WriteSideDataDidWriteMetadata(
+    base::OnceClosure callback,
+    ScopedWritableEntry entry,
+    int64_t padding,
+    int64_t side_data_padding,
+    int expected_bytes,
+    int rv) {
   auto result = blink::mojom::CacheStorageError::kSuccess;
   if (rv != expected_bytes) {
     result = MakeErrorStorage(
@@ -1720,7 +1828,7 @@ void CacheStorageCache::WriteSideDataDidWriteMetadata(ErrorCallback callback,
 }
 
 void CacheStorageCache::WriteSideDataComplete(
-    ErrorCallback callback,
+    base::OnceClosure callback,
     ScopedWritableEntry entry,
     int64_t padding,
     int64_t side_data_padding,
@@ -1731,36 +1839,26 @@ void CacheStorageCache::WriteSideDataComplete(
     // returning.
     if (error != CacheStorageError::kErrorNotFound) {
       entry.reset();
-      cache_padding_ -= (padding + side_data_padding);
-      UpdateCacheSize(base::BindOnce(std::move(callback), error));
+      AdjustCachePadding(-(base::ByteSizeDelta(padding) +
+                           base::ByteSizeDelta(side_data_padding)));
+      UpdateCacheSize(std::move(callback));
       return;
     }
 
     entry.get_deleter()
         .WritingCompleted();  // Since we didn't change the entry.
-    std::move(callback).Run(error);
+    std::move(callback).Run();
     return;
   }
 
   entry.get_deleter().WritingCompleted();  // Since we didn't change the entry.
-  UpdateCacheSize(base::BindOnce(std::move(callback), error));
-}
-
-void CacheStorageCache::Put(blink::mojom::BatchOperationPtr operation,
-                            int64_t trace_id,
-                            ErrorCallback callback) {
-  DCHECK(BACKEND_OPEN == backend_state_ || initializing_);
-  DCHECK_EQ(blink::mojom::OperationType::kPut, operation->operation_type);
-  Put(std::move(operation->request), std::move(operation->response), trace_id,
-      std::move(callback));
+  UpdateCacheSize(std::move(callback));
 }
 
 void CacheStorageCache::Put(blink::mojom::FetchAPIRequestPtr request,
                             blink::mojom::FetchAPIResponsePtr response,
                             int64_t trace_id,
                             ErrorCallback callback) {
-  DCHECK(BACKEND_OPEN == backend_state_ || initializing_);
-
   auto put_context = cache_entry_handler_->CreatePutContext(
       std::move(request), std::move(response), trace_id);
   auto id = scheduler_->CreateId();
@@ -1775,7 +1873,7 @@ void CacheStorageCache::Put(blink::mojom::FetchAPIRequestPtr request,
 }
 
 void CacheStorageCache::PutImpl(std::unique_ptr<PutContext> put_context) {
-  DCHECK_NE(BACKEND_UNINITIALIZED, backend_state_);
+  CHECK_NE(BACKEND_UNINITIALIZED, backend_state_, base::NotFatalUntil::M158);
   TRACE_EVENT("CacheStorage", "CacheStorageCache::PutImpl",
               perfetto::Flow::Global(put_context->trace_id), "request",
               CacheStorageTracedValue(put_context->request), "response",
@@ -1838,7 +1936,7 @@ void CacheStorageCache::PutDidDeleteEntry(
       base::BindOnce(&CacheStorageCache::PutDidCreateEntry,
                      weak_ptr_factory_.GetWeakPtr(), std::move(put_context)));
 
-  DCHECK(scheduler_->IsRunningExclusiveOperation());
+  CHECK(scheduler_->IsRunningExclusiveOperation(), base::NotFatalUntil::M158);
   disk_cache::EntryResult result = backend_ptr->OpenOrCreateEntry(
       NormalizeCacheUrl(request_.url).spec(), net::MEDIUM,
       std::move(split_callback.first));
@@ -1860,6 +1958,8 @@ void CacheStorageCache::PutDidCreateEntry(
   // via WritingCompleted.
   put_context->cache_entry.reset(result.ReleaseEntry());
 
+  InvalidateSideDataWriters(put_context->request->url);
+
   if (rv != net::OK) {
     quota_manager_proxy_->OnClientWriteFailed(bucket_locator_.storage_key);
     PutComplete(std::move(put_context), CacheStorageError::kErrorExists);
@@ -1877,8 +1977,10 @@ void CacheStorageCache::PutDidCreateEntry(
       put_context->request->is_history_navigation);
 
   for (const auto& header : put_context->request->headers) {
-    DCHECK_EQ(std::string::npos, header.first.find('\0'));
-    DCHECK_EQ(std::string::npos, header.second.find('\0'));
+    CHECK_EQ(std::string::npos, header.first.find('\0'),
+             base::NotFatalUntil::M158);
+    CHECK_EQ(std::string::npos, header.second.find('\0'),
+             base::NotFatalUntil::M158);
     proto::CacheHeaderMap* header_map = request_metadata->add_headers();
     header_map->set_name(header.first);
     header_map->set_value(header.second);
@@ -1890,7 +1992,8 @@ void CacheStorageCache::PutDidCreateEntry(
           network::mojom::FetchResponseType::kOpaque &&
       put_context->response->response_type !=
           network::mojom::FetchResponseType::kOpaqueRedirect) {
-    DCHECK_NE(put_context->response->status_code, net::HTTP_PARTIAL_CONTENT);
+    CHECK_NE(put_context->response->status_code, net::HTTP_PARTIAL_CONTENT,
+             base::NotFatalUntil::M158);
   }
   response_metadata->set_status_code(put_context->response->status_code);
   response_metadata->set_status_text(put_context->response->status_text);
@@ -1915,8 +2018,10 @@ void CacheStorageCache::PutDidCreateEntry(
   for (ResponseHeaderMap::const_iterator it =
            put_context->response->headers.begin();
        it != put_context->response->headers.end(); ++it) {
-    DCHECK_EQ(std::string::npos, it->first.find('\0'));
-    DCHECK_EQ(std::string::npos, it->second.find('\0'));
+    CHECK_EQ(std::string::npos, it->first.find('\0'),
+             base::NotFatalUntil::M158);
+    CHECK_EQ(std::string::npos, it->second.find('\0'),
+             base::NotFatalUntil::M158);
     proto::CacheHeaderMap* header_map = response_metadata->add_headers();
     header_map->set_name(it->first);
     header_map->set_value(it->second);
@@ -1924,19 +2029,29 @@ void CacheStorageCache::PutDidCreateEntry(
   for (const auto& header : put_context->response->cors_exposed_header_names)
     response_metadata->add_cors_exposed_header_names(header);
 
-  DCHECK(!ShouldPadResourceSize(*put_context->response) ||
-         put_context->response->padding);
   response_metadata->set_padding(put_context->response->padding);
 
   int64_t side_data_padding = 0;
   if (ShouldPadResourceSize(*put_context->response) &&
-      put_context->side_data_blob) {
+      (put_context->side_data_blob || put_context->side_data_buffer)) {
+    const uint64_t side_data_size = put_context->side_data_blob
+                                        ? put_context->side_data_blob_size
+                                        : put_context->side_data_buffer->size();
     side_data_padding = CalculateSideDataPadding(
-        bucket_locator_, response_metadata, put_context->side_data_blob_size);
+        bucket_locator_, response_metadata, side_data_size);
   }
   response_metadata->set_side_data_padding(side_data_padding);
+  // Stored verbatim: this value is renderer-supplied via cache.put() and is
+  // not trusted. It is sanitized on read in CreateResponse(), which is the
+  // only consumer, so that disabling
+  // kCacheStorageOpaqueResponseCredentialedForCorp fully restores the previous
+  // behaviour for already-stored entries.
   response_metadata->set_request_include_credentials(
       put_context->response->request_include_credentials);
+  response_metadata->set_timing_allow_passed(
+      put_context->response->timing_allow_passed);
+  response_metadata->set_has_range_requested(
+      put_context->response->has_range_requested);
 
   // Get a temporary copy of the entry pointer before passing it in base::Bind.
   disk_cache::Entry* temp_entry_ptr = put_context->cache_entry.get();
@@ -1966,9 +2081,8 @@ void CacheStorageCache::PutDidWriteHeaders(
     return;
   }
 
-  DCHECK(!ShouldPadResourceSize(*put_context->response) ||
-         (padding + side_data_padding));
-  cache_padding_ += padding + side_data_padding;
+  AdjustCachePadding(base::ByteSizeDelta(padding) +
+                     base::ByteSizeDelta(side_data_padding));
 
   PutWriteBlobToCache(std::move(put_context), INDEX_RESPONSE_BODY);
 }
@@ -1976,13 +2090,16 @@ void CacheStorageCache::PutDidWriteHeaders(
 void CacheStorageCache::PutWriteBlobToCache(
     std::unique_ptr<PutContext> put_context,
     int disk_cache_body_index) {
-  DCHECK(disk_cache_body_index == INDEX_RESPONSE_BODY ||
-         disk_cache_body_index == INDEX_SIDE_DATA);
+  CHECK(disk_cache_body_index == INDEX_RESPONSE_BODY ||
+            disk_cache_body_index == INDEX_SIDE_DATA,
+        base::NotFatalUntil::M158);
 
   TRACE_EVENT("CacheStorage", "CacheStorageCache::PutWriteBlobToCache",
               perfetto::Flow::Global(put_context->trace_id));
 
   mojo::PendingRemote<blink::mojom::Blob> blob;
+  mojo::PendingRemote<blink::mojom::Blob> side_data_blob;
+  std::optional<mojo_base::BigBuffer> side_data_buffer;
   int64_t blob_size = 0;
 
   switch (disk_cache_body_index) {
@@ -1993,9 +2110,15 @@ void CacheStorageCache::PutWriteBlobToCache(
       break;
     }
     case INDEX_SIDE_DATA: {
-      blob = std::move(put_context->side_data_blob);
-      put_context->side_data_blob.reset();
-      blob_size = put_context->side_data_blob_size;
+      if (put_context->side_data_blob) {
+        CHECK(!put_context->side_data_buffer);
+        side_data_blob = std::move(put_context->side_data_blob);
+        blob_size = put_context->side_data_blob_size;
+        put_context->side_data_blob.reset();
+      } else {
+        side_data_buffer = std::move(put_context->side_data_buffer);
+        put_context->side_data_buffer.reset();
+      }
       break;
     }
     case INDEX_HEADERS:
@@ -2007,7 +2130,7 @@ void CacheStorageCache::PutWriteBlobToCache(
   // If there isn't blob data for this index, then we may need to clear any
   // pre-existing data.  This can happen under rare circumstances if a stale
   // file is present and accepted by OpenOrCreateEntry().
-  if (!blob) {
+  if (!blob && !side_data_blob && !side_data_buffer) {
     disk_cache::Entry* temp_entry_ptr = entry.get();
 
     auto clear_callback =
@@ -2017,7 +2140,7 @@ void CacheStorageCache::PutWriteBlobToCache(
 
     // If there is no pre-existing data, then proceed to the next
     // step immediately.
-    if (temp_entry_ptr->GetDataSize(disk_cache_body_index) != 0) {
+    if (temp_entry_ptr->GetDataSize(disk_cache_body_index) == 0) {
       std::move(clear_callback).Run(net::OK);
       return;
     }
@@ -2036,6 +2159,31 @@ void CacheStorageCache::PutWriteBlobToCache(
     return;
   }
 
+  if (side_data_buffer) {
+    base::ByteSize buffer_size(side_data_buffer->size());
+    scoped_refptr<storage::BigIOBuffer> side_data_io_buffer =
+        base::MakeRefCounted<storage::BigIOBuffer>(
+            std::move(*side_data_buffer));
+    disk_cache::Entry* temp_entry_ptr = entry.get();
+    auto split_callback = base::SplitOnceCallback(
+        base::BindOnce(&CacheStorageCache::PutDidWriteSideDataToCache,
+                       weak_ptr_factory_.GetWeakPtr(), std::move(put_context),
+                       disk_cache_body_index, std::move(entry), buffer_size));
+    int rv = temp_entry_ptr->WriteData(
+        disk_cache_body_index, /*offset=*/0, side_data_io_buffer.get(),
+        base::checked_cast<int>(buffer_size.InBytes()),
+        std::move(split_callback.first),
+        /*truncate=*/true);
+    if (rv != net::ERR_IO_PENDING) {
+      std::move(split_callback.second).Run(rv);
+    }
+    return;
+  }
+
+  if (side_data_blob) {
+    blob = std::move(side_data_blob);
+  }
+
   // We have real data, so stream it into the entry.  This will overwrite
   // any existing data.
   auto blob_to_cache = std::make_unique<CacheStorageBlobToDiskCache>(
@@ -2051,13 +2199,26 @@ void CacheStorageCache::PutWriteBlobToCache(
                      blob_to_cache_key, disk_cache_body_index));
 }
 
+void CacheStorageCache::PutDidWriteSideDataToCache(
+    std::unique_ptr<PutContext> put_context,
+    int disk_cache_body_index,
+    ScopedWritableEntry entry,
+    base::ByteSize expected_bytes,
+    int rv) {
+  PutWriteBlobToCacheComplete(
+      std::move(put_context), disk_cache_body_index, std::move(entry),
+      rv >= 0 && (base::ByteSize(static_cast<uint32_t>(rv)) == expected_bytes)
+          ? net::OK
+          : net::ERR_FAILED);
+}
+
 void CacheStorageCache::PutDidWriteBlobToCache(
     std::unique_ptr<PutContext> put_context,
     BlobToDiskCacheIDMap::KeyType blob_to_cache_key,
     int disk_cache_body_index,
     ScopedWritableEntry entry,
     bool success) {
-  DCHECK(entry);
+  CHECK(entry, base::NotFatalUntil::M158);
   TRACE_EVENT("CacheStorage", "CacheStorageCache::PutDidWriteBlobToCache",
               perfetto::Flow::Global(put_context->trace_id));
 
@@ -2073,7 +2234,7 @@ void CacheStorageCache::PutWriteBlobToCacheComplete(
     int disk_cache_body_index,
     ScopedWritableEntry entry,
     int rv) {
-  DCHECK(entry);
+  CHECK(entry, base::NotFatalUntil::M158);
 
   put_context->cache_entry = std::move(entry);
 
@@ -2096,9 +2257,10 @@ void CacheStorageCache::PutComplete(std::unique_ptr<PutContext> put_context,
                                     blink::mojom::CacheStorageError error) {
   if (error == CacheStorageError::kSuccess) {
     // Make sure we've written everything.
-    DCHECK(put_context->cache_entry);
-    DCHECK(!put_context->blob);
-    DCHECK(!put_context->side_data_blob);
+    CHECK(put_context->cache_entry, base::NotFatalUntil::M158);
+    CHECK(!put_context->blob, base::NotFatalUntil::M158);
+    CHECK(!put_context->side_data_blob, base::NotFatalUntil::M158);
+    CHECK(!put_context->side_data_buffer, base::NotFatalUntil::M158);
 
     // Tell the WritableScopedEntry not to doom the entry since it was a
     // successful operation.
@@ -2108,24 +2270,27 @@ void CacheStorageCache::PutComplete(std::unique_ptr<PutContext> put_context,
   UpdateCacheSize(base::BindOnce(std::move(put_context->callback), error));
 }
 
-void CacheStorageCache::CalculateCacheSizePadding(
-    SizePaddingCallback got_sizes_callback) {
-  auto split_callback = base::SplitOnceCallback(base::BindOnce(
-      &CacheStorageCache::CalculateCacheSizePaddingGotSize,
-      weak_ptr_factory_.GetWeakPtr(), std::move(got_sizes_callback)));
-
-  int64_t rv =
-      backend_->CalculateSizeOfAllEntries(std::move(split_callback.first));
-  if (rv != net::ERR_IO_PENDING)
-    std::move(split_callback.second).Run(rv);
+void CacheStorageCache::AdjustCachePadding(base::ByteSizeDelta delta) {
+  if (!cache_padding_) {
+    return;
+  }
+  // Cache padding accounting results in a negative value due to a corrupt
+  // index file. Reset the value here (and in the index) to null for now, and
+  // recalculate from scratch the next time the cache is opened.
+  if (delta < -cache_padding_->AsByteSizeDelta()) {
+    DLOG(ERROR) << "Cache padding underflow";
+    cache_padding_.reset();
+    return;
+  }
+  *cache_padding_ += delta;
 }
 
 void CacheStorageCache::CalculateCacheSizePaddingGotSize(
     SizePaddingCallback callback,
-    int64_t cache_size) {
+    base::ByteSize cache_size) {
   // Enumerating entries is only done during cache initialization and only if
   // necessary.
-  DCHECK_EQ(backend_state_, BACKEND_UNINITIALIZED);
+  CHECK_EQ(backend_state_, BACKEND_UNINITIALIZED, base::NotFatalUntil::M158);
   auto request = blink::mojom::FetchAPIRequest::New();
   blink::mojom::CacheQueryOptionsPtr options =
       blink::mojom::CacheQueryOptions::New();
@@ -2140,25 +2305,27 @@ void CacheStorageCache::CalculateCacheSizePaddingGotSize(
 
 void CacheStorageCache::PaddingDidQueryCache(
     SizePaddingCallback callback,
-    int64_t cache_size,
+    base::ByteSize cache_size,
     CacheStorageError error,
     std::unique_ptr<QueryCacheResults> query_cache_results) {
-  int64_t cache_padding = 0;
-  if (error == CacheStorageError::kSuccess) {
-    for (const auto& result : *query_cache_results) {
-      DCHECK(!ShouldPadResourceSize(*result.response) ||
-             (result.padding + result.side_data_padding));
-      cache_padding += result.padding + result.side_data_padding;
-    }
+  if (error != CacheStorageError::kSuccess) {
+    std::move(callback).Run(cache_size, std::nullopt);
+    return;
+  }
+  base::ByteSize cache_padding;
+  for (const auto& result : *query_cache_results) {
+    cache_padding +=
+        base::ByteSize(base::checked_cast<uint64_t>(result.padding)) +
+        base::ByteSize(base::checked_cast<uint64_t>(result.side_data_padding));
   }
 
   std::move(callback).Run(cache_size, cache_padding);
 }
 
-void CacheStorageCache::CalculateCacheSize(
-    net::Int64CompletionOnceCallback callback) {
+void CacheStorageCache::CalculateCacheSize(SizeCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  auto split_callback = base::SplitOnceCallback(std::move(callback));
+  auto split_callback = base::SplitOnceCallback(
+      base::BindOnce(&CacheSizeFromResult).Then(std::move(callback)));
   int64_t rv =
       backend_->CalculateSizeOfAllEntries(std::move(split_callback.first));
   if (rv != net::ERR_IO_PENDING)
@@ -2167,8 +2334,9 @@ void CacheStorageCache::CalculateCacheSize(
 
 void CacheStorageCache::UpdateCacheSize(base::OnceClosure callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (backend_state_ != BACKEND_OPEN)
+  if (backend_state_ != BACKEND_OPEN) {
     return;
+  }
 
   // Note that the callback holds a cache handle to keep the cache alive during
   // the operation since this UpdateCacheSize is often run after an operation
@@ -2181,16 +2349,19 @@ void CacheStorageCache::UpdateCacheSize(base::OnceClosure callback) {
 void CacheStorageCache::UpdateCacheSizeGotSize(
     CacheStorageCacheHandle cache_handle,
     base::OnceClosure callback,
-    int64_t current_cache_size) {
+    std::optional<base::ByteSize> current_cache_size) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK_NE(current_cache_size, CacheStorage::kSizeUnknown);
   cache_size_ = current_cache_size;
-  int64_t size_delta = PaddedCacheSize() - last_reported_size_;
-  last_reported_size_ = PaddedCacheSize();
+  const std::optional<base::ByteSize> padded_size = PaddedCacheSize();
+  std::optional<int64_t> size_delta;
+  if (padded_size && last_reported_size_) {
+    size_delta = (*padded_size - *last_reported_size_).InBytes();
+  }
+  last_reported_size_ = padded_size;
 
   quota_manager_proxy_->NotifyBucketModified(
       CacheStorageQuotaClient::GetClientTypeFromOwner(owner_), bucket_locator_,
-      size_delta, base::Time::Now(), scheduler_task_runner_,
+      size_delta, base::Time::Now(),
       base::BindOnce(&CacheStorageCache::UpdateCacheSizeNotifiedStorageModified,
                      weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
 }
@@ -2235,7 +2406,7 @@ void CacheStorageCache::GetAllMatchedEntriesImpl(
     blink::mojom::CacheQueryOptionsPtr options,
     int64_t trace_id,
     CacheEntriesCallback callback) {
-  DCHECK_NE(BACKEND_UNINITIALIZED, backend_state_);
+  CHECK_NE(BACKEND_UNINITIALIZED, backend_state_, base::NotFatalUntil::M158);
   TRACE_EVENT("CacheStorage", "CacheStorageCache::GetAllMatchedEntriesImpl",
               perfetto::Flow::Global(trace_id), "request",
               CacheStorageTracedValue(request), "options",
@@ -2295,8 +2466,8 @@ CacheStorageCache::InitState CacheStorageCache::GetInitState() const {
 
 void CacheStorageCache::Delete(blink::mojom::BatchOperationPtr operation,
                                ErrorCallback callback) {
-  DCHECK(BACKEND_OPEN == backend_state_ || initializing_);
-  DCHECK_EQ(blink::mojom::OperationType::kDelete, operation->operation_type);
+  CHECK_EQ(blink::mojom::OperationType::kDelete, operation->operation_type,
+           base::NotFatalUntil::M158);
 
   auto request = blink::mojom::FetchAPIRequest::New();
   request->url = operation->request->url;
@@ -2319,7 +2490,7 @@ void CacheStorageCache::DeleteImpl(
     blink::mojom::FetchAPIRequestPtr request,
     blink::mojom::CacheQueryOptionsPtr match_options,
     ErrorCallback callback) {
-  DCHECK_NE(BACKEND_UNINITIALIZED, backend_state_);
+  CHECK_NE(BACKEND_UNINITIALIZED, backend_state_, base::NotFatalUntil::M158);
   if (backend_state_ != BACKEND_OPEN) {
     std::move(callback).Run(
         MakeErrorStorage(ErrorStorageType::kDeleteImplBackendClosed));
@@ -2352,14 +2523,14 @@ void CacheStorageCache::DeleteDidQueryCache(
     return;
   }
 
-  DCHECK(scheduler_->IsRunningExclusiveOperation());
+  CHECK(scheduler_->IsRunningExclusiveOperation(), base::NotFatalUntil::M158);
 
   for (auto& result : *query_cache_results) {
     disk_cache::ScopedEntryPtr entry = std::move(result.entry);
+    InvalidateSideDataWriters(GURL(entry->GetKey()));
     if (ShouldPadResourceSize(*result.response)) {
-      DCHECK(!ShouldPadResourceSize(*result.response) ||
-             (result.padding + result.side_data_padding));
-      cache_padding_ -= (result.padding + result.side_data_padding);
+      AdjustCachePadding(-(base::ByteSizeDelta(result.padding) +
+                           base::ByteSizeDelta(result.side_data_padding)));
     }
     entry->Doom();
   }
@@ -2372,7 +2543,7 @@ void CacheStorageCache::KeysImpl(blink::mojom::FetchAPIRequestPtr request,
                                  blink::mojom::CacheQueryOptionsPtr options,
                                  int64_t trace_id,
                                  RequestsCallback callback) {
-  DCHECK_NE(BACKEND_UNINITIALIZED, backend_state_);
+  CHECK_NE(BACKEND_UNINITIALIZED, backend_state_, base::NotFatalUntil::M158);
   TRACE_EVENT("CacheStorage", "CacheStorageCache::KeysImpl",
               perfetto::Flow::Global(trace_id), "request",
               CacheStorageTracedValue(request), "options",
@@ -2415,45 +2586,41 @@ void CacheStorageCache::KeysDidQueryCache(
   std::move(callback).Run(CacheStorageError::kSuccess, std::move(out_requests));
 }
 
-void CacheStorageCache::CloseImpl(base::OnceClosure callback) {
-  DCHECK_EQ(BACKEND_OPEN, backend_state_);
-
-  DCHECK(scheduler_->IsRunningExclusiveOperation());
-  backend_.reset();
-  post_backend_closed_callback_ = std::move(callback);
+void CacheStorageCache::DeleteBackendCompletedIO() {
+  std::move(post_backend_closed_callback_).Run();
 }
 
-void CacheStorageCache::DeleteBackendCompletedIO() {
-  if (!post_backend_closed_callback_.is_null()) {
-    DCHECK_NE(BACKEND_CLOSED, backend_state_);
-    backend_state_ = BACKEND_CLOSED;
+void CacheStorageCache::ForceClose(base::OnceClosure callback) {
+  // The backend guarantees that it will call `DeleteBackendCompletedIO` when
+  // it's closed or when initialization fails. If that's already happened, we
+  // need to invoke `callback` directly, otherwise we close the backend and wait
+  // for that to happen. In the case where the backend is still initializing,
+  // invalidating the weak pointers leads to the backend being
+  // dropped/destroyed, which still leads to the callback being invoked.
+  const bool backend_already_closed = post_backend_closed_callback_.is_null();
+  post_backend_closed_callback_ =
+      backend_already_closed
+          ? std::move(callback)
+          : std::move(post_backend_closed_callback_).Then(std::move(callback));
+  // Invalidate weak pointers before releasing `DiskCacheBlobEntry` and
+  // `SideDataWriter` handles so dropping those `CacheStorageCacheHandle`s does
+  // not trigger `DropHandleRef()` -> `CacheStorage::CacheUnreferenced()` while
+  // `CacheStorage::ForceClose()` is iterating over its cache containers.
+  weak_ptr_factory_.InvalidateWeakPtrs();
+  cache_entry_handler_->InvalidateDiskCacheBlobEntrys();
+  InvalidateSideDataWriters();
+  backend_state_ = BACKEND_CLOSED;
+  active_blob_to_disk_cache_writers_.Clear();
+  backend_.reset();
+  scheduler_.reset();
+
+  if (backend_already_closed) {
     std::move(post_backend_closed_callback_).Run();
   }
 }
 
-void CacheStorageCache::SizeImpl(SizeCallback callback) {
-  DCHECK_NE(BACKEND_UNINITIALIZED, backend_state_);
-
-  // TODO(cmumford): Can CacheStorage::kSizeUnknown be returned instead of zero?
-  if (backend_state_ != BACKEND_OPEN) {
-    scheduler_task_runner_->PostTask(FROM_HERE,
-                                     base::BindOnce(std::move(callback), 0));
-    return;
-  }
-
-  int64_t size = backend_state_ == BACKEND_OPEN ? PaddedCacheSize() : 0;
-  scheduler_task_runner_->PostTask(FROM_HERE,
-                                   base::BindOnce(std::move(callback), size));
-}
-
-void CacheStorageCache::GetSizeThenCloseDidGetSize(SizeCallback callback,
-                                                   int64_t cache_size) {
-  cache_entry_handler_->InvalidateDiskCacheBlobEntrys();
-  CloseImpl(base::BindOnce(std::move(callback), cache_size));
-}
-
 void CacheStorageCache::CreateBackend(ErrorCallback callback) {
-  DCHECK(!backend_);
+  CHECK(!backend_, base::NotFatalUntil::M158);
 
   // Use APP_CACHE as opposed to DISK_CACHE to prevent cache eviction.
   net::CacheType cache_type = memory_only_ ? net::MEMORY_CACHE : net::APP_CACHE;
@@ -2467,13 +2634,13 @@ void CacheStorageCache::CreateBackend(ErrorCallback callback) {
       base::BindOnce(&CacheStorageCache::CreateBackendDidCreate,
                      weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
 
-  DCHECK(scheduler_->IsRunningExclusiveOperation());
+  CHECK(scheduler_->IsRunningExclusiveOperation(), base::NotFatalUntil::M158);
   disk_cache::BackendResult result = disk_cache::CreateCacheBackend(
       cache_type, net::CACHE_BACKEND_SIMPLE, /*file_operations=*/nullptr, path_,
       max_bytes, disk_cache::ResetHandling::kNeverReset, /*net_log=*/nullptr,
       /*cache_encryption_delegate=*/nullptr,
       base::BindOnce(&CacheStorageCache::DeleteBackendCompletedIO,
-                     weak_ptr_factory_.GetWeakPtr()),
+                     backend_shutdown_weak_ptr_factory_.GetWeakPtr()),
       std::move(split_callback.first));
   if (result.net_error != net::ERR_IO_PENDING)
     std::move(split_callback.second).Run(std::move(result));
@@ -2494,9 +2661,9 @@ void CacheStorageCache::CreateBackendDidCreate(
 
 void CacheStorageCache::InitBackend() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK_EQ(BACKEND_UNINITIALIZED, backend_state_);
-  DCHECK(!initializing_);
-  DCHECK(!scheduler_->ScheduledOperations());
+  CHECK_EQ(BACKEND_UNINITIALIZED, backend_state_, base::NotFatalUntil::M158);
+  CHECK(!initializing_, base::NotFatalUntil::M158);
+  CHECK(!scheduler_->ScheduledOperations(), base::NotFatalUntil::M158);
   initializing_ = true;
 
   auto id = scheduler_->CreateId();
@@ -2505,34 +2672,33 @@ void CacheStorageCache::InitBackend() {
       CacheStorageSchedulerPriority::kNormal,
       base::BindOnce(
           &CacheStorageCache::CreateBackend, weak_ptr_factory_.GetWeakPtr(),
-          base::BindOnce(
-              &CacheStorageCache::InitDidCreateBackend,
-              weak_ptr_factory_.GetWeakPtr(),
-              scheduler_->WrapCallbackToRunNext(id, base::BindOnce([] {})))));
+          base::BindOnce(&CacheStorageCache::InitDidCreateBackend,
+                         weak_ptr_factory_.GetWeakPtr(),
+                         scheduler_->WrapCallbackToRunNext(
+                             id, base::OnceClosure(base::DoNothing())))));
 }
 
 void CacheStorageCache::InitDidCreateBackend(
     base::OnceClosure callback,
     CacheStorageError cache_create_error) {
   if (cache_create_error != CacheStorageError::kSuccess) {
-    InitGotCacheSize(std::move(callback), cache_create_error, 0);
+    InitGotCacheSizeAndPadding(std::move(callback), cache_create_error,
+                               base::ByteSize(), base::ByteSize());
     return;
   }
 
-  auto split_callback = base::SplitOnceCallback(std::move(callback));
-  int64_t rv = backend_->CalculateSizeOfAllEntries(base::BindOnce(
-      &CacheStorageCache::InitGotCacheSize, weak_ptr_factory_.GetWeakPtr(),
-      std::move(split_callback.first), cache_create_error));
-
-  if (rv != net::ERR_IO_PENDING)
-    InitGotCacheSize(std::move(split_callback.second), cache_create_error, rv);
+  CalculateCacheSize(base::BindOnce(&CacheStorageCache::InitGotCacheSize,
+                                    weak_ptr_factory_.GetWeakPtr(),
+                                    std::move(callback), cache_create_error));
 }
 
-void CacheStorageCache::InitGotCacheSize(base::OnceClosure callback,
-                                         CacheStorageError cache_create_error,
-                                         int64_t cache_size) {
-  if (cache_create_error != CacheStorageError::kSuccess) {
-    InitGotCacheSizeAndPadding(std::move(callback), cache_create_error, 0, 0);
+void CacheStorageCache::InitGotCacheSize(
+    base::OnceClosure callback,
+    CacheStorageError cache_create_error,
+    std::optional<base::ByteSize> cache_size) {
+  if (!cache_size) {
+    InitGotCacheSizeAndPadding(std::move(callback), cache_create_error,
+                               std::nullopt, base::ByteSize());
     return;
   }
 
@@ -2540,10 +2706,10 @@ void CacheStorageCache::InitGotCacheSize(base::OnceClosure callback,
   // (which is why the size was calculated), or 2) it must match the current
   // size. If the sizes aren't equal then there is a bug in how the cache size
   // is saved in the store's index.
-  if (cache_size_ != CacheStorage::kSizeUnknown) {
+  if (cache_size_) {
     DLOG_IF(ERROR, cache_size_ != cache_size)
-        << "Cache size: " << cache_size
-        << " does not match size from index: " << cache_size_;
+        << "Cache size: " << cache_size->InBytes()
+        << " does not match size from index: " << cache_size_->InBytes();
     if (cache_size_ != cache_size) {
       // We assume that if the sizes match then then cached padding is still
       // correct. If not then we recalculate the padding.
@@ -2551,17 +2717,17 @@ void CacheStorageCache::InitGotCacheSize(base::OnceClosure callback,
           base::BindOnce(&CacheStorageCache::InitGotCacheSizeAndPadding,
                          weak_ptr_factory_.GetWeakPtr(), std::move(callback),
                          cache_create_error),
-          cache_size);
+          *cache_size);
       return;
     }
   }
 
-  if (cache_padding_ == CacheStorage::kSizeUnknown || cache_padding_ < 0) {
+  if (!cache_padding_) {
     CalculateCacheSizePaddingGotSize(
         base::BindOnce(&CacheStorageCache::InitGotCacheSizeAndPadding,
                        weak_ptr_factory_.GetWeakPtr(), std::move(callback),
                        cache_create_error),
-        cache_size);
+        *cache_size);
     return;
   }
 
@@ -2574,17 +2740,18 @@ void CacheStorageCache::InitGotCacheSize(base::OnceClosure callback,
 void CacheStorageCache::InitGotCacheSizeAndPadding(
     base::OnceClosure callback,
     CacheStorageError cache_create_error,
-    int64_t cache_size,
-    int64_t cache_padding) {
+    std::optional<base::ByteSize> cache_size,
+    std::optional<base::ByteSize> cache_padding) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   cache_size_ = cache_size;
   cache_padding_ = cache_padding;
 
   initializing_ = false;
-  backend_state_ = (cache_create_error == CacheStorageError::kSuccess &&
-                    backend_ && backend_state_ == BACKEND_UNINITIALIZED)
-                       ? BACKEND_OPEN
-                       : BACKEND_CLOSED;
+  backend_state_ =
+      (cache_create_error == CacheStorageError::kSuccess && cache_size_ &&
+       cache_padding_ && backend_ && backend_state_ == BACKEND_UNINITIALIZED)
+          ? BACKEND_OPEN
+          : BACKEND_CLOSED;
 
   if (cache_observer_)
     cache_observer_->CacheSizeUpdated(this);
@@ -2592,19 +2759,18 @@ void CacheStorageCache::InitGotCacheSizeAndPadding(
   std::move(callback).Run();
 }
 
-int64_t CacheStorageCache::PaddedCacheSize() const {
-  DCHECK_NE(BACKEND_UNINITIALIZED, backend_state_);
-  if (cache_size_ == CacheStorage::kSizeUnknown ||
-      cache_padding_ == CacheStorage::kSizeUnknown) {
-    return CacheStorage::kSizeUnknown;
+std::optional<base::ByteSize> CacheStorageCache::PaddedCacheSize() const {
+  if (!cache_size_ || !cache_padding_) {
+    return std::nullopt;
   }
-  return cache_size_ + cache_padding_;
+  return *cache_size_ + *cache_padding_;
 }
 
 base::CheckedNumeric<uint64_t>
 CacheStorageCache::CalculateRequiredSafeSpaceForPut(
     const blink::mojom::BatchOperationPtr& operation) {
-  DCHECK_EQ(blink::mojom::OperationType::kPut, operation->operation_type);
+  CHECK_EQ(blink::mojom::OperationType::kPut, operation->operation_type,
+           base::NotFatalUntil::M158);
   base::CheckedNumeric<uint64_t> safe_space_required = 0;
   safe_space_required +=
       CalculateRequiredSafeSpaceForResponse(operation->response);
@@ -2635,6 +2801,7 @@ CacheStorageCache::CalculateRequiredSafeSpaceForResponse(
     const blink::mojom::FetchAPIResponsePtr& response) {
   base::CheckedNumeric<uint64_t> safe_space_required = 0;
   safe_space_required += (response->blob ? response->blob->size : 0);
+  safe_space_required += base::CheckedNumeric<uint64_t>(response->padding);
   safe_space_required += response->status_text.size();
 
   for (const auto& header : response->headers) {

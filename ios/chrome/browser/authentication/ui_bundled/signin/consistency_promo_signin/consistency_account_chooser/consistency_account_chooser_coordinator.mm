@@ -5,7 +5,6 @@
 #import "ios/chrome/browser/authentication/ui_bundled/signin/consistency_promo_signin/consistency_account_chooser/consistency_account_chooser_coordinator.h"
 
 #import "base/metrics/user_metrics.h"
-#import "base/strings/sys_string_conversions.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/consistency_promo_signin/consistency_account_chooser/consistency_account_chooser_mediator.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/consistency_promo_signin/consistency_account_chooser/consistency_account_chooser_table_view_controller_action_delegate.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/consistency_promo_signin/consistency_account_chooser/consistency_account_chooser_view_controller.h"
@@ -45,8 +44,8 @@
 }
 
 - (void)dealloc {
-  CHECK(!self.mediator, base::NotFatalUntil::M144);
-  CHECK(!self.accountChooserViewController, base::NotFatalUntil::M144);
+  CHECK(!self.mediator);
+  CHECK(!self.accountChooserViewController);
 }
 
 #pragma mark - ChromeCoordinator
@@ -119,8 +118,7 @@
 
 - (void)consistencyAccountChooserTableViewControllerWantsToGoBack:
     (ConsistencyAccountChooserViewController*)viewController {
-  CHECK_EQ(viewController, self.accountChooserViewController,
-           base::NotFatalUntil::M140);
+  CHECK_EQ(viewController, self.accountChooserViewController);
   [self.delegate consistencyAccountChooserCoordinatorWantsToBeStopped:self];
 }
 

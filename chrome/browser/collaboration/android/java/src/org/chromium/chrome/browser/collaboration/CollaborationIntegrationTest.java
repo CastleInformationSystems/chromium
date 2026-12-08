@@ -40,6 +40,7 @@ import androidx.annotation.IdRes;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.test.filters.MediumTest;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -55,9 +56,11 @@ import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.DoNotBatch;
 import org.chromium.base.test.util.Feature;
+import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.Restriction;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.data_sharing.DataSharingServiceFactory;
 import org.chromium.chrome.browser.data_sharing.DataSharingUiDelegateAndroid;
@@ -73,7 +76,6 @@ import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncServiceFactory;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
 import org.chromium.chrome.test.util.ChromeRenderTestRule;
 import org.chromium.chrome.test.util.browser.sync.SyncTestUtil;
 import org.chromium.components.browser_ui.widget.RecyclerViewTestUtils;
@@ -87,10 +89,10 @@ import org.chromium.components.data_sharing.GroupData;
 import org.chromium.components.data_sharing.GroupToken;
 import org.chromium.components.data_sharing.member_role.MemberRole;
 import org.chromium.components.signin.base.AccountInfo;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
 import org.chromium.components.tab_group_sync.EitherId.EitherGroupId;
 import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.components.tab_groups.TabGroupsFeatureMap;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.test.util.DeviceRestriction;
 import org.chromium.ui.test.util.GmsCoreVersionRestriction;
@@ -104,6 +106,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @RunWith(ChromeJUnit4ClassRunner.class)
 @CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 @EnableFeatures({ChromeFeatureList.DATA_SHARING})
+@DisableFeatures({TabGroupsFeatureMap.UPDATE_TAB_GROUP_COLORS})
 @DoNotBatch(reason = "Tabs can't be closed reliably between tests.")
 // TODO(crbug.com/399444939) Re-enable on automotive devices if needed.
 // Only run on device non-auto and with valid Google services.
@@ -116,7 +119,6 @@ public class CollaborationIntegrationTest {
     private static final long WAIT_TIMEOUT_MS = 1000L;
     private static final String TEST_COLLABORATION_ID = "collaboration_id";
     private static final String TEST_ACCESS_TOKEN = "access_token";
-    private static final String TEST_GROUP_TITLE = "group_title";
 
     /** Counts the number of calls from DataSharingService. Only use on UI thread. */
     private static class CountingShareObserver implements DataSharingService.Observer {
@@ -158,7 +160,7 @@ public class CollaborationIntegrationTest {
     public ChromeRenderTestRule mRenderTestRule =
             ChromeRenderTestRule.Builder.withPublicCorpus()
                     .setBugComponent(Component.UI_BROWSER_MOBILE_TAB_GROUPS)
-                    .setRevision(1)
+                    .setRevision(3)
                     .build();
 
     private FakeDataSharingUIDelegateImpl mDataSharingUIDelegate;
@@ -200,6 +202,13 @@ public class CollaborationIntegrationTest {
                         .getSpec();
     }
 
+    @After
+    public void tearDown() {
+        if (mDataSharingUIDelegate != null) {
+            mDataSharingUIDelegate.resetForTesting();
+        }
+    }
+
     /* Sets up preview data for the group ID. */
     private void setFakePreviewData() {
         ThreadUtils.runOnUiThreadBlocking(
@@ -234,21 +243,20 @@ public class CollaborationIntegrationTest {
         mCollaborationTestUtils.setupShareDelegateSupplier(cta);
 
         ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    cta.getRootUiCoordinatorForTesting()
-                            .getDataSharingTabManager()
-                            .createOrManageFlow(
-                                    EitherGroupId.createLocalId(localTabGroupId),
-                                    CollaborationServiceShareOrManageEntryPoint.UNKNOWN,
-                                    (ignored) -> {});
-                });
+                () ->
+                        cta.getRootUiCoordinatorForTesting()
+                                .getDataSharingTabManager()
+                                .createOrManageFlow(
+                                        EitherGroupId.createLocalId(localTabGroupId),
+                                        CollaborationServiceShareOrManageEntryPoint.UNKNOWN,
+                                        (ignored) -> {}));
 
         // There's many async signals that fly around after linking the tab group. In particular we
         // need the SharedGroupObserver to think the group is shared. For this, it already knows the
         // tab group id it should watch for, but it needs to see that it's now associated with a
         // valid collaboration id. And while the DataSharingService is what has member information
         // for a collaboration id, the SharedGroupObserver cannot link its tab group id to the
-        // collaboration id that it'll be informed about until teh TabGroupSyncService lets it know
+        // collaboration id that it'll be informed about until the TabGroupSyncService lets it know
         // about the mapping. Once both of these happen, we're safe to continue, but the order of
         // these is not deterministic and we must wait for both.
         int startingAddedCount =
@@ -324,7 +332,7 @@ public class CollaborationIntegrationTest {
         onViewWaiting(withId(R.id.button_secondary)).perform(click());
 
         // The user is signed out.
-        assertNull(mActivityTestRule.getSigninTestRule().getPrimaryAccount(ConsentLevel.SIGNIN));
+        assertNull(mActivityTestRule.getSigninTestRule().getPrimaryAccount());
     }
 
     @Test
@@ -441,10 +449,7 @@ public class CollaborationIntegrationTest {
         mCollaborationTestUtils.createTabGroupAndOpenTabGridDialog(cta);
 
         // Setting create flow callback to cancel create flow.
-        Callback<Boolean> callback =
-                (success) -> {
-                    mDataSharingUIDelegate.forceCreateFlowCancellation();
-                };
+        Callback<Boolean> callback = (_) -> mDataSharingUIDelegate.forceCreateFlowCancellation();
         mDataSharingUIDelegate.setShowCreateFlowCallback(callback);
 
         onView(withId(R.id.share_button)).perform(CollaborationTestUtils.relaxedClick());

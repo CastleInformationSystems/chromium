@@ -336,8 +336,7 @@ void TabGroupSyncServiceImpl::OnPrimaryAccountChanged(
   std::vector<signin::ConsentLevel> consent_levels;
   consent_levels.push_back(signin::ConsentLevel::kSignin);
 
-  if (!base::FeatureList::IsEnabled(
-          syncer::kReplaceSyncPromosWithSignInPromos)) {
+  if (!syncer::IsReplaceSyncPromosWithSignInPromosEnabled()) {
     consent_levels.push_back(signin::ConsentLevel::kSync);
   }
 
@@ -1671,14 +1670,6 @@ void TabGroupSyncServiceImpl::SavedTabGroupTabLastSeenTimeUpdated(
 
 void TabGroupSyncServiceImpl::SavedTabGroupModelLoaded() {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-
-  // Migrate tab groups from the pinned_position field to the projects_position
-  // field.
-  if (tab_groups::IsProjectsPanelFeatureEnabled() &&
-      !IsTabGroupPinnedPositionToProjectsPositionMigrated(pref_service_)) {
-    SetTabGroupPinnedPositionToProjectsPositionMigrated(pref_service_);
-    model_->MigratePinnedPositionToProjectsPosition();
-  }
 
   // Store a snapshot of shared tab groups before notifying anyone else that
   // the service is initialized.

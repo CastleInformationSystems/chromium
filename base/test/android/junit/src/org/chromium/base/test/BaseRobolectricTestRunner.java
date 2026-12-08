@@ -13,8 +13,6 @@ import org.robolectric.TestLifecycle;
 import org.robolectric.internal.SandboxTestRunner;
 import org.robolectric.internal.bytecode.Sandbox;
 
-import org.chromium.base.test.util.DisabledTest;
-
 import java.lang.reflect.Method;
 
 /**
@@ -23,7 +21,12 @@ import java.lang.reflect.Method;
  * org.robolectric.RobolectricTestRunner} could be used directly.
  */
 public class BaseRobolectricTestRunner extends RobolectricTestRunner {
-    static final long PER_TEST_TIMEOUT_MS = 30000L;
+    // These values must be kept in sync with local_machine_junit_test_run.py.
+    public static final int MIN_SDK = 29;
+    public static final int MAX_SDK = 37;
+
+    // Must stay below the fixed part of the shard timeout in local_machine_junit_test_run.py.
+    static final long PER_TEST_TIMEOUT_MS = 90000L;
 
     /** Tracks whether tests pass / fail for use in BaseTestLifecycle. */
     protected static class HelperTestRunner extends RobolectricTestRunner.HelperTestRunner {
@@ -108,10 +111,6 @@ public class BaseRobolectricTestRunner extends RobolectricTestRunner {
 
     @Override
     protected boolean isIgnored(FrameworkMethod method) {
-        if (super.isIgnored(method) || method.getAnnotation(DisabledTest.class) != null) {
-            return true;
-        }
-        Class<?> testSuiteClass = method.getDeclaringClass();
-        return testSuiteClass.getAnnotation(DisabledTest.class) != null;
+        return !BaseJvmTestRunner.shouldRun(method);
     }
 }

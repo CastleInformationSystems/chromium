@@ -20,12 +20,13 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/values.h"
 #include "mojo/public/cpp/base/big_buffer.h"
+#include "mojo/public/cpp/bindings/associated_receiver.h"
 #include "mojo/public/cpp/bindings/pending_associated_receiver.h"
+#include "mojo/public/cpp/bindings/pending_associated_remote.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/receiver.h"
-#include "mojo/public/cpp/bindings/self_owned_associated_receiver.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
-#include "mojo/public/cpp/bindings/unique_associated_receiver_set.h"
+#include "mojo/public/cpp/bindings/unique_receiver_set.h"
 #include "mojo/public/cpp/system/message_pipe.h"
 #include "services/webnn/public/cpp/context_properties.h"
 #include "services/webnn/public/cpp/operand_descriptor.h"
@@ -46,6 +47,7 @@
 #include "third_party/blink/renderer/bindings/core/v8/script_value.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_testing.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_dom_exception.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_union_arraybufferallowshared_arraybufferviewallowshared.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_ml_clamp_options.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_ml_context_options.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_ml_conv_2d_options.h"
@@ -370,26 +372,8 @@ class WebNNContextHelper {
  private:
   std::map<blink::WebNNTensorToken, std::unique_ptr<FakeWebNNTensor>>
       tensor_impls_;
-
-  mojo::UniqueAssociatedReceiverSet<blink_mojom::WebNNGraphBuilder> builders_;
 };
 
-class FakeWebNNGraph : public blink_mojom::WebNNGraph {
- public:
-  explicit FakeWebNNGraph(MLGraphTest& helper) : helper_(helper) {}
-  FakeWebNNGraph(const FakeWebNNGraph&) = delete;
-  FakeWebNNGraph(FakeWebNNGraph&&) = delete;
-  ~FakeWebNNGraph() override = default;
-
- private:
-  // Just return for testing the validation of inputs and outputs.
-  void Dispatch(
-      const HashMap<String, blink::WebNNTensorToken>& named_inputs,
-      const HashMap<String, blink::WebNNTensorToken>& named_outputs) override {}
-
-  // TODO(crbug.com/354741414): Fix this dangling pointer.
-  const raw_ref<MLGraphTest, DanglingUntriaged> helper_;
-};
 
 class FakeWebNNTensor : public blink_mojom::WebNNTensor {
  public:
@@ -426,11 +410,18 @@ class FakeWebNNTensor : public blink_mojom::WebNNTensor {
     base::span(buffer_).copy_prefix_from(src_buffer);
   }
 
-  void ExportTensor(ExportTensorCallback callback) override {
+  void ExportTensor(uint64_t flow_id, uint64_t release_count) override {
     NOTIMPLEMENTED();
   }
 
-  void ImportTensor(const gpu::SyncToken& sync_token_fence) override {
+  void ExportTensorSync(uint64_t flow_id,
+                        uint64_t release_count,
+                        ExportTensorSyncCallback callback) override {
+    NOTIMPLEMENTED();
+  }
+
+  void ImportTensor(uint64_t flow_id,
+                    const Vector<gpu::SyncToken>& sync_token_fences) override {
     NOTIMPLEMENTED();
   }
 
@@ -477,14 +468,8 @@ class FakeWebNNGraphBuilder : public blink_mojom::WebNNGraphBuilder {
                    CreateGraphCallback callback) override {
     helper_->SetGraphInfo(std::move(graph_info));
 
-    mojo::PendingAssociatedRemote<blink_mojom::WebNNGraph> blink_remote;
-    // The receiver bind to FakeWebNNGraph.
-    mojo::MakeSelfOwnedAssociatedReceiver<blink_mojom::WebNNGraph>(
-        std::make_unique<FakeWebNNGraph>(*helper_),
-        blink_remote.InitWithNewEndpointAndPassReceiver());
-
     auto success = blink_mojom::CreateGraphSuccess::New(
-        std::move(blink_remote), Vector<blink_mojom::Device>());
+        blink::WebNNGraphToken(), Vector<blink_mojom::Device>());
     std::move(callback).Run(std::move(success));
   }
 
@@ -515,14 +500,12 @@ class FakeWebNNContext : public blink_mojom::WebNNContext {
  private:
   // Override methods from webnn::mojom::WebNNContext.
   void CreateGraphBuilder(
-      mojo::PendingAssociatedReceiver<blink_mojom::WebNNGraphBuilder> receiver)
-      override {
-    mojo::MakeSelfOwnedAssociatedReceiver<blink_mojom::WebNNGraphBuilder>(
+      mojo::PendingReceiver<blink_mojom::WebNNGraphBuilder> receiver) override {
+    mojo::MakeSelfOwnedReceiver<blink_mojom::WebNNGraphBuilder>(
         std::make_unique<FakeWebNNGraphBuilder>(*helper_), std::move(receiver));
   }
 
   void CreateTensor(blink_mojom::TensorInfoPtr tensor_info,
-                    mojo_base::BigBuffer tensor_data,
                     CreateTensorCallback callback) override {
     mojo::PendingAssociatedRemote<blink_mojom::WebNNTensor> blink_remote;
     auto blink_receiver = blink_remote.InitWithNewEndpointAndPassReceiver();
@@ -540,9 +523,26 @@ class FakeWebNNContext : public blink_mojom::WebNNContext {
 
   void CreateTensorFromMailbox(blink_mojom::TensorInfoPtr tensor_info,
                                const ::gpu::Mailbox& mailbox,
-                               const gpu::SyncToken& fence,
+                               const Vector<gpu::SyncToken>& fences,
                                CreateTensorCallback callback) override {
     NOTIMPLEMENTED();
+  }
+
+  void Dispatch(
+      const blink::WebNNGraphToken& graph,
+      const HashMap<String, blink::WebNNTensorToken>& named_inputs,
+      const HashMap<String, blink::WebNNTensorToken>& named_outputs) override {
+    // No-op for testing.
+  }
+
+  void RequestCompilerContext(
+      mojo::PendingReceiver<blink_mojom::WebNNCompilerContext>
+          compiler_context_receiver) override {
+    // No-op for testing; drop the receiver so the peer endpoint disconnects.
+  }
+
+  void DestroyGraph(const blink::WebNNGraphToken& graph_handle) override {
+    // No-op for testing.
   }
 
   // TODO(crbug.com/354741414): Fix this dangling pointer.
@@ -772,9 +772,11 @@ class FakeWebNNContextProvider : public blink_mojom::WebNNContextProvider {
          /*where_condition=*/{webnn::SupportedDataTypes::All(), kMaxRank},
          /*where_value=*/{webnn::SupportedDataTypes::All(), kMaxRank}});
     auto success = blink_mojom::CreateContextSuccess::New(
-        std::move(blink_remote), std::move(context_properties),
-        blink::WebNNContextToken(), mojo::ScopedDataPipeProducerHandle(),
-        mojo::ScopedDataPipeConsumerHandle());
+        std::move(blink_remote),
+        /*compiler_context_remote=*/mojo::NullRemote(),
+        std::move(context_properties), blink::WebNNContextToken(),
+        mojo::ScopedDataPipeProducerHandle(),
+        mojo::ScopedDataPipeConsumerHandle(), /*command_buffer_id=*/0);
     std::move(callback).Run(
         blink_mojom::CreateContextResult::NewSuccess(std::move(success)));
   }
@@ -884,7 +886,7 @@ MLTensor* CreateMLTensorForOperand(V8TestingScope& scope,
   MLTensor* ml_tensor = V8ToObject<MLTensor>(&scope, tester.Value());
 
   auto* src_data =
-      MakeGarbageCollected<AllowSharedBufferSource>(array_buffer_view);
+      MakeGarbageCollected<V8AllowSharedBufferSource>(array_buffer_view);
   ml_context->writeTensor(scope.GetScriptState(), ml_tensor, src_data,
                           scope.GetExceptionState());
   return ml_tensor;
@@ -904,7 +906,8 @@ Vector<uint8_t> GetMLTensorValues(V8TestingScope& scope,
   auto* array_buffer = V8ToObject<DOMArrayBuffer>(&scope, tester.Value());
   return GetArrayBufferViewValues<uint8_t>(
       MaybeShared<DOMArrayBufferView>(blink::DOMUint8Array::Create(
-          array_buffer, /*byte_offset=*/0, ml_tensor->PackedByteLength())));
+          array_buffer, /*byte_offset=*/0,
+          base::checked_cast<wtf_size_t>(ml_tensor->PackedByteLength()))));
 }
 
 TEST_F(MLGraphTest, BuildTest) {
@@ -1113,7 +1116,8 @@ TEST_F(MLGraphTest, WriteWebNNTensorTest) {
   ASSERT_THAT(array_buffer, testing::NotNull());
 
   // Write data to the tensor.
-  auto* src_data = MakeGarbageCollected<AllowSharedBufferSource>(array_buffer);
+  auto* src_data =
+      MakeGarbageCollected<V8AllowSharedBufferSource>(array_buffer);
   ml_context->writeTensor(script_state, ml_tensor, src_data,
                           scope.GetExceptionState());
   ASSERT_FALSE(scope.GetExceptionState().HadException());
@@ -1125,7 +1129,7 @@ TEST_F(MLGraphTest, WriteWebNNTensorTest) {
   DOMArrayBuffer* new_array_buffer = DOMArrayBuffer::Create(new_data);
   ASSERT_THAT(new_array_buffer, testing::NotNull());
   auto* new_src_data =
-      MakeGarbageCollected<AllowSharedBufferSource>(new_array_buffer);
+      MakeGarbageCollected<V8AllowSharedBufferSource>(new_array_buffer);
   ml_context->writeTensor(script_state, ml_tensor, new_src_data,
                           scope.GetExceptionState());
   ASSERT_FALSE(scope.GetExceptionState().HadException());
@@ -1162,8 +1166,9 @@ TEST_F(MLGraphTest, WriteWebNNTensorThenDestroyTest) {
   ml_tensor->destroy();
 
   auto* src_data =
-      MakeGarbageCollected<AllowSharedBufferSource>(CreateDOMArrayBufferView(
-          ml_tensor->PackedByteLength(), V8MLOperandDataType::Enum::kUint8));
+      MakeGarbageCollected<V8AllowSharedBufferSource>(CreateDOMArrayBufferView(
+          base::checked_cast<wtf_size_t>(ml_tensor->PackedByteLength()),
+          V8MLOperandDataType::Enum::kUint8));
   ml_context->writeTensor(script_state, ml_tensor, src_data,
                           scope.GetExceptionState());
 }
@@ -2122,6 +2127,71 @@ TEST_F(MLGraphTest, MLTransposeEliminationTransformerTest) {
     EXPECT_EQ(*outputs.at("transpose5"), add1_updated->Descriptor());
     EXPECT_EQ(*outputs.at("transpose7"), gelu_updated->Descriptor());
   }
+
+  {
+    DummyExceptionStateForTesting exception_state;
+    auto* builder = MLGraphBuilder::Create(scope.GetScriptState(), context,
+                                           exception_state);
+    ASSERT_THAT(builder, testing::NotNull());
+
+    // Test that TransposeEliminationTransformer correctly eliminates transposes
+    // when a transpose output is used multiple times by the same operator.
+    //
+    //                        / \
+    // [a] -> transpose -> [b]   add -> [c] -> transpose -> [d]
+    //                        \ /
+    //
+    // Should be simplified to:
+    // [a] -> add -> [d]
+
+    auto* a = BuildInput(scope.GetScriptState(), builder, "a", {3, 4, 5},
+                         V8MLOperandDataType::Enum::kFloat32, exception_state);
+    auto* transpose_options = MLTransposeOptions::Create();
+    transpose_options->setPermutation({0, 2, 1});
+    auto* b = builder->transpose(a, transpose_options, exception_state);
+    ASSERT_THAT(b, testing::NotNull());
+
+    auto* add_options = MLOperatorOptions::Create();
+    auto* add = builder->add(b, b, add_options, exception_state);
+    ASSERT_THAT(add, testing::NotNull());
+
+    auto* transpose_options2 = MLTransposeOptions::Create();
+    transpose_options2->setPermutation({0, 2, 1});
+    auto* d = builder->transpose(add, transpose_options2, exception_state);
+    ASSERT_THAT(d, testing::NotNull());
+
+    MLNamedOperands named_outputs = {{"d", d}};
+
+    auto [graph, error_name, error_message] =
+        BuildGraph(scope, builder, named_outputs);
+    ASSERT_THAT(graph, testing::NotNull());
+
+    // Verify the graph output has the expected descriptor (shape {3, 4, 5}).
+    const auto& outputs = graph->GetOutputConstraints();
+    EXPECT_EQ(outputs.size(), static_cast<uint32_t>(1));
+    // The output name "d" should still be present, but its descriptor should
+    // match the original input "a" (because transposes are eliminated).
+    EXPECT_EQ(*outputs.at("d"), a->Descriptor());
+
+    // Verify that the transposes have been eliminated in the Mojo graph.
+    auto graph_info = GetGraphInfo();
+    ASSERT_FALSE(graph_info.is_null());
+
+    // Expect only 1 operation (the add operator), transposes should be
+    // eliminated.
+    ASSERT_EQ(graph_info->operations.size(), 1u);
+    auto& operation = graph_info->operations[0];
+    ASSERT_TRUE(operation->is_element_wise_binary());
+    auto& element_wise_binary = operation->get_element_wise_binary();
+    EXPECT_EQ(element_wise_binary->kind,
+              blink_mojom::ElementWiseBinary::Kind::kAdd);
+
+    // Expect the inputs to the add operator to be the graph input "a".
+    ASSERT_EQ(graph_info->input_operands.size(), 1u);
+    auto input_operand_id = graph_info->input_operands[0];
+    EXPECT_EQ(element_wise_binary->lhs_operand_id, input_operand_id);
+    EXPECT_EQ(element_wise_binary->rhs_operand_id, input_operand_id);
+  }
 }
 
 TEST_F(MLGraphTest, MLQDQDetectionTest) {
@@ -2358,18 +2428,19 @@ TEST_F(MLGraphTest, MLConstantFoldingTransformerTest) {
       MLGraphBuilder::Create(scope.GetScriptState(), context, exception_state);
   ASSERT_THAT(builder, testing::NotNull());
 
-  // [a] -> transpose -> reshape -> transpose -> relu -> [e]
+  // [a] -> reshape -> transpose -> transpose -> relu -> [e]
   auto* a = BuildConstant(scope.GetScriptState(), builder, {3, 4, 5},
                           V8MLOperandDataType::Enum::kFloat32, exception_state);
+  auto* b = builder->reshape(a, {4, 3, 5}, MLOperatorOptions::Create(),
+                             exception_state);
+  ASSERT_THAT(b, testing::NotNull());
   auto* transpose_options = MLTransposeOptions::Create();
   transpose_options->setPermutation({0, 2, 1});
-  auto* b = builder->transpose(a, transpose_options, exception_state);
-  ASSERT_THAT(b, testing::NotNull());
-  auto* c = builder->reshape(b, {3, 20}, MLOperatorOptions::Create(),
-                             exception_state);
+  auto* c = builder->transpose(b, transpose_options, exception_state);
   ASSERT_THAT(c, testing::NotNull());
-  auto* d =
-      builder->transpose(c, MLTransposeOptions::Create(), exception_state);
+  transpose_options = MLTransposeOptions::Create();
+  transpose_options->setPermutation({1, 2, 0});
+  auto* d = builder->transpose(c, transpose_options, exception_state);
   ASSERT_THAT(d, testing::NotNull());
   auto* e = builder->relu(d, MLOperatorOptions::Create(), exception_state);
   ASSERT_THAT(e, testing::NotNull());
@@ -2379,11 +2450,62 @@ TEST_F(MLGraphTest, MLConstantFoldingTransformerTest) {
   auto* constant_folding_transformer =
       MakeGarbageCollected<ConstantFoldingTransformer>(builder);
   constant_folding_transformer->Transform(named_outputs);
+  // The reshape and both transposes are folded into a single constant whose
+  // pending permutation combines the two transposes.
   auto& relu_input = e->Operator()->Inputs()[0];
-  EXPECT_EQ(relu_input->Kind(), webnn::mojom::blink::Operand::Kind::kConstant);
-  Vector<uint32_t> expected_shape{20, 3};
+  ASSERT_EQ(relu_input->Kind(), webnn::mojom::blink::Operand::Kind::kConstant);
+  Vector<uint32_t> expected_shape{5, 3, 4};
   EXPECT_EQ(e->shape(), expected_shape);
   EXPECT_EQ(e->shape(), relu_input->shape());
+  EXPECT_THAT(relu_input->Descriptor().pending_permutation(),
+              testing::ElementsAre(2u, 1u, 0u));
+
+  auto [graph, error_name, error_message] =
+      BuildGraph(scope, builder, named_outputs);
+  ASSERT_THAT(graph, testing::NotNull());
+}
+
+// A reshape of a transposed constant cannot be folded into the constant's
+// descriptor alone: the pending permutation describes how to read the original
+// data, and must not be dropped.
+TEST_F(MLGraphTest, MLConstantFoldingTransformerReshapeOfTransposeTest) {
+  V8TestingScope scope;
+  ScopedWebNNServiceBinder scoped_setup_binder(*this, scope);
+  MLContext* context = CreateContext(scope, MLContextOptions::Create());
+  DummyExceptionStateForTesting exception_state;
+  auto* builder =
+      MLGraphBuilder::Create(scope.GetScriptState(), context, exception_state);
+  ASSERT_THAT(builder, testing::NotNull());
+
+  // [a] -> transpose -> reshape -> relu -> [d]
+  auto* a = BuildConstant(scope.GetScriptState(), builder, {3, 4, 5},
+                          V8MLOperandDataType::Enum::kFloat32, exception_state);
+  auto* transpose_options = MLTransposeOptions::Create();
+  transpose_options->setPermutation({0, 2, 1});
+  auto* b = builder->transpose(a, transpose_options, exception_state);
+  ASSERT_THAT(b, testing::NotNull());
+  auto* c = builder->reshape(b, {3, 20}, MLOperatorOptions::Create(),
+                             exception_state);
+  ASSERT_THAT(c, testing::NotNull());
+  auto* d = builder->relu(c, MLOperatorOptions::Create(), exception_state);
+  ASSERT_THAT(d, testing::NotNull());
+
+  MLNamedOperands named_outputs = {{"d", d}};
+  MakeGarbageCollected<ConstantFoldingTransformer>(builder)->Transform(
+      named_outputs);
+
+  // The transpose is folded into the constant, but the reshape is kept.
+  MLOperand* relu_input = d->Operator()->Inputs()[0];
+  ASSERT_NE(relu_input->Kind(), webnn::mojom::blink::Operand::Kind::kConstant);
+  ASSERT_THAT(relu_input->Operator(), testing::NotNull());
+  EXPECT_EQ(relu_input->Operator()->Kind(),
+            webnn::mojom::blink::Operation::Tag::kReshape);
+  MLOperand* reshape_input = relu_input->Operator()->Inputs()[0];
+  ASSERT_EQ(reshape_input->Kind(),
+            webnn::mojom::blink::Operand::Kind::kConstant);
+  EXPECT_EQ(reshape_input->shape(), Vector<uint32_t>({3, 5, 4}));
+  EXPECT_THAT(reshape_input->Descriptor().pending_permutation(),
+              testing::ElementsAre(0u, 2u, 1u));
 
   auto [graph, error_name, error_message] =
       BuildGraph(scope, builder, named_outputs);

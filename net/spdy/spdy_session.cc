@@ -38,6 +38,7 @@
 #include "net/base/privacy_mode.h"
 #include "net/base/proxy_chain.h"
 #include "net/base/proxy_string_util.h"
+#include "net/base/session_usage.h"
 #include "net/base/url_util.h"
 #include "net/cert/asn1_util.h"
 #include "net/cert/cert_verify_result.h"
@@ -98,7 +99,6 @@ constexpr net::NetworkTrafficAnnotationTag
     )");
 
 const int kReadBufferSize = 8 * 1024;
-const int kDefaultConnectionAtRiskOfLossSeconds = 10;
 const int kHungIntervalSeconds = 10;
 
 // Default initial value for HTTP/2 SETTINGS.
@@ -758,14 +758,21 @@ bool SpdySession::CanPool(TransportSecurityState* transport_security_state,
   // record whether CT policy was used to bypass a CT error (as a separate enum
   // value in the ct_requirement_status), and then just always disallow pooling
   // in that case (assuming that doesn't affect perf too much).
-  switch (transport_security_state->CheckCTRequirements(
-      new_hostname, ssl_info.is_issued_by_known_root,
-      ssl_info.public_key_hashes, ssl_info.cert.get(),
-      ssl_info.ct_policy_compliance)) {
+  ct::CTRequirementsStatus ct_requirement_status =
+      transport_security_state->CheckCTRequirements(
+          new_hostname, ssl_info.is_issued_by_known_root,
+          ssl_info.public_key_hashes, ssl_info.cert.get(),
+          ssl_info.ct_policy_compliance);
+  base::UmaHistogramEnumeration("Net.CanPool.CTRequirementStatus",
+                                ct_requirement_status);
+  switch (ct_requirement_status) {
     case ct::CTRequirementsStatus::CT_REQUIREMENTS_NOT_MET:
       return false;
     case ct::CTRequirementsStatus::CT_REQUIREMENTS_MET:
     case ct::CTRequirementsStatus::CT_NOT_REQUIRED:
+    case ct::CTRequirementsStatus::CT_REQUIREMENT_OVERRIDDEN:
+    case ct::CTRequirementsStatus::
+        CT_REQUIREMENT_OVERRIDDEN_APPLIES_ACROSS_NAMES:
       // Intentional fallthrough; this case is just here to make sure that all
       // possible values of CheckCTRequirements() are handled.
       break;
@@ -773,6 +780,26 @@ bool SpdySession::CanPool(TransportSecurityState* transport_security_state,
 
   return true;
 }
+
+SpdySession::PendingStreamRequest::PendingStreamRequest(
+    base::WeakPtr<SpdyStreamRequest> request,
+    base::TimeTicks queue_first_enqueued_time)
+    : request(std::move(request)),
+      queue_first_enqueued_time(queue_first_enqueued_time) {}
+
+SpdySession::PendingStreamRequest::~PendingStreamRequest() = default;
+
+SpdySession::PendingStreamRequest::PendingStreamRequest(
+    const PendingStreamRequest& other) = default;
+
+SpdySession::PendingStreamRequest::PendingStreamRequest(
+    PendingStreamRequest&& other) = default;
+
+SpdySession::PendingStreamRequest& SpdySession::PendingStreamRequest::operator=(
+    const PendingStreamRequest& other) = default;
+
+SpdySession::PendingStreamRequest& SpdySession::PendingStreamRequest::operator=(
+    PendingStreamRequest&& other) = default;
 
 SpdySession::SpdySession(
     const SpdySessionKey& spdy_session_key,
@@ -828,7 +855,7 @@ SpdySession::SpdySession(
       is_http2_enabled_(is_http2_enabled),
       is_quic_enabled_(is_quic_enabled),
       connection_at_risk_of_loss_time_(
-          base::Seconds(kDefaultConnectionAtRiskOfLossSeconds)),
+          base::Seconds(kSpdyDefaultConnectionAtRiskOfLossSeconds)),
       hung_interval_(base::Seconds(kHungIntervalSeconds)),
       time_func_(time_func),
       network_quality_estimator_(network_quality_estimator),
@@ -1029,11 +1056,12 @@ bool SpdySession::ShouldSendPriorityUpdate() const {
 }
 
 int SpdySession::ConfirmHandshake(CompletionOnceCallback callback) {
+  if (availability_state_ == STATE_DRAINING || drain_session_pending_) {
+    return ERR_CONNECTION_CLOSED;
+  }
+
   if (availability_state_ == STATE_GOING_AWAY)
     return ERR_FAILED;
-
-  if (availability_state_ == STATE_DRAINING)
-    return ERR_CONNECTION_CLOSED;
 
   int rv = ERR_IO_PENDING;
   if (!in_confirm_handshake_) {
@@ -1217,9 +1245,6 @@ void SpdySession::UpdateStreamPriority(SpdyStream* stream,
 
   DCHECK(IsStreamActive(stream_id));
 
-  if (base::FeatureList::IsEnabled(features::kAvoidH2Reprioritization))
-    return;
-
   auto updates = priority_dependency_state_.OnStreamUpdate(
       stream_id, ConvertRequestPriorityToSpdyPriority(new_priority));
   for (auto u : updates) {
@@ -1276,19 +1301,27 @@ LoadState SpdySession::GetLoadState() const {
 
 int SpdySession::GetRemoteEndpoint(IPEndPoint* endpoint) {
   int rv = GetPeerAddress(endpoint);
+  base::UmaHistogramSparse("Net.SpdySession.GetRemoteEndpointResult", -rv);
   if (rv == ERR_SOCKET_NOT_CONNECTED &&
       base::FeatureList::IsEnabled(
           features::kDrainSpdySessionSynchronouslyOnRemoteEndpointDisconnect)) {
     // If the underlying socket is disconnected, proactively drain the session.
     // This ensures the session is immediately removed from the SpdySessionPool
     // before a caller (like HttpNetworkTransaction) can attempt to reuse it.
-    DoDrainSession(ERR_CONNECTION_CLOSED, "Remote endpoint disconnected");
+    DoDrainSessionAsync(ERR_CONNECTION_CLOSED, "Remote endpoint disconnected");
   }
   return rv;
 }
 
 bool SpdySession::GetSSLInfo(SSLInfo* ssl_info) const {
   return socket_->GetSSLInfo(ssl_info);
+}
+
+std::optional<ResolutionDetails> SpdySession::GetResolutionDetails() const {
+  if (stream_socket_handle_) {
+    return stream_socket_handle_->resolution_details();
+  }
+  return std::nullopt;
 }
 
 std::string_view SpdySession::GetAcceptChViaAlps(
@@ -1383,7 +1416,7 @@ void SpdySession::StartGoingAway(spdy::SpdyStreamId last_good_stream_id,
 
 void SpdySession::MaybeFinishGoingAway() {
   if (active_streams_.empty() && created_streams_.empty() &&
-      availability_state_ == STATE_GOING_AWAY) {
+      availability_state_ == STATE_GOING_AWAY && !drain_session_pending_) {
     DoDrainSession(OK, "Finished going away");
   }
 }
@@ -1570,7 +1603,8 @@ bool SpdySession::ChangeSocketTag(const SocketTag& new_tag) {
       spdy_session_key_.proxy_chain(), spdy_session_key_.session_usage(),
       new_tag, spdy_session_key_.network_anonymization_key(),
       spdy_session_key_.secure_dns_policy(),
-      spdy_session_key_.disable_cert_verification_network_fetches());
+      spdy_session_key_.disable_cert_verification_network_fetches(),
+      spdy_session_key_.target_network());
   spdy_session_key_ = new_key;
 
   return true;
@@ -1648,11 +1682,12 @@ int SpdySession::TryCreateStream(
     base::WeakPtr<SpdyStream>* stream) {
   DCHECK(request);
 
+  if (availability_state_ == STATE_DRAINING || drain_session_pending_) {
+    return ERR_CONNECTION_CLOSED;
+  }
+
   if (availability_state_ == STATE_GOING_AWAY)
     return ERR_FAILED;
-
-  if (availability_state_ == STATE_DRAINING)
-    return ERR_CONNECTION_CLOSED;
 
   // Fail if ChangeSocketTag() has been called.
   if (request->socket_tag_ != spdy_session_key_.socket_tag())
@@ -1672,7 +1707,9 @@ int SpdySession::TryCreateStream(
   RequestPriority priority = request->priority();
   CHECK_GE(priority, MINIMUM_PRIORITY);
   CHECK_LE(priority, MAXIMUM_PRIORITY);
-  pending_create_stream_queues_[priority].push_back(request);
+  pending_create_stream_queues_[priority].emplace_back(
+      request,
+      /*queue_first_enqueued_time=*/base::TimeTicks::Now());
   return ERR_IO_PENDING;
 }
 
@@ -1680,18 +1717,16 @@ int SpdySession::CreateStream(const SpdyStreamRequest& request,
                               base::WeakPtr<SpdyStream>* stream) {
   DCHECK_GE(request.priority(), MINIMUM_PRIORITY);
   DCHECK_LE(request.priority(), MAXIMUM_PRIORITY);
-
-  if (availability_state_ == STATE_GOING_AWAY)
-    return ERR_FAILED;
-
-  if (availability_state_ == STATE_DRAINING)
-    return ERR_CONNECTION_CLOSED;
+  CHECK_EQ(availability_state_, STATE_AVAILABLE);
+  CHECK(!drain_session_pending_);
 
   DCHECK(socket_);
   UMA_HISTOGRAM_BOOLEAN("Net.SpdySession.CreateStreamWithSocketConnected",
                         socket_->IsConnected());
   if (!socket_->IsConnected()) {
-    DoDrainSession(
+    // Since there may be a consumer of the session on the stack, can't call
+    // DoDrainSession() synchronously, as it may result in reentrancy.
+    DoDrainSessionAsync(
         ERR_CONNECTION_CLOSED,
         "Tried to create SPDY stream for a closed socket connection.");
     return ERR_CONNECTION_CLOSED;
@@ -1722,9 +1757,11 @@ bool SpdySession::CancelStreamRequest(
   for (int i = MINIMUM_PRIORITY; i <= MAXIMUM_PRIORITY; ++i) {
     if (priority == i)
       continue;
-    DCHECK(!std::ranges::contains(pending_create_stream_queues_[i],
-                                  request.get(),
-                                  &base::WeakPtr<SpdyStreamRequest>::get));
+    DCHECK(
+        !std::ranges::contains(pending_create_stream_queues_[i], request.get(),
+                               [](const PendingStreamRequest& pending_request) {
+                                 return pending_request.request.get();
+                               }));
   }
 #endif
 
@@ -1732,7 +1769,9 @@ bool SpdySession::CancelStreamRequest(
   // Remove |request| from |queue| while preserving the order of the
   // other elements.
   PendingStreamRequestQueue::iterator it = std::ranges::find(
-      *queue, request.get(), &base::WeakPtr<SpdyStreamRequest>::get);
+      *queue, request.get(), [](const PendingStreamRequest& pending_request) {
+        return pending_request.request.get();
+      });
   // The request may already be removed if there's a
   // CompleteStreamRequest() in flight.
   if (it != queue->end()) {
@@ -1740,8 +1779,9 @@ bool SpdySession::CancelStreamRequest(
     // |request| should be in the queue at most once, and if it is
     // present, should not be pending completion.
     DCHECK(std::ranges::find(it, queue->end(), request.get(),
-                             &base::WeakPtr<SpdyStreamRequest>::get) ==
-           queue->end());
+                             [](const PendingStreamRequest& pending_request) {
+                               return pending_request.request.get();
+                             }) == queue->end());
     return true;
   }
   return false;
@@ -1755,25 +1795,36 @@ void SpdySession::ChangeStreamRequestPriority(
   // CancelStreamRequest() to find it in the correct queue.
   DCHECK_NE(priority, request->priority());
   if (CancelStreamRequest(request)) {
-    pending_create_stream_queues_[priority].push_back(request);
+    pending_create_stream_queues_[priority].emplace_back(
+        request, base::TimeTicks::Now());
   }
 }
 
 base::WeakPtr<SpdyStreamRequest> SpdySession::GetNextPendingStreamRequest() {
   for (int j = MAXIMUM_PRIORITY; j >= MINIMUM_PRIORITY; --j) {
-    if (pending_create_stream_queues_[j].empty())
+    if (pending_create_stream_queues_[j].empty()) {
       continue;
+    }
 
-    base::WeakPtr<SpdyStreamRequest> pending_request =
-        pending_create_stream_queues_[j].front();
-    DCHECK(pending_request);
+    PendingStreamRequest pending_request =
+        std::move(pending_create_stream_queues_[j].front());
     pending_create_stream_queues_[j].pop_front();
-    return pending_request;
+    CHECK(pending_request.request);
+
+    if (pending_request.request) {
+      pending_request.request->max_stream_limit_pending_delay_ =
+          base::TimeTicks::Now() - pending_request.queue_first_enqueued_time;
+    }
+
+    return pending_request.request;
   }
   return base::WeakPtr<SpdyStreamRequest>();
 }
 
 void SpdySession::ProcessPendingStreamRequests() {
+  if (availability_state_ != STATE_AVAILABLE) {
+    return;
+  }
   size_t max_requests_to_process =
       max_concurrent_streams_ -
       (active_streams_.size() + created_streams_.size());
@@ -1802,17 +1853,6 @@ void SpdySession::CloseActiveStreamIterator(ActiveStreamMap::iterator it,
   priority_dependency_state_.OnStreamDestruction(owned_stream->stream_id());
 
   DeleteStream(std::move(owned_stream), status);
-
-  if (active_streams_.empty() && created_streams_.empty()) {
-    // If the socket belongs to a socket pool, and there are no active streams,
-    // and the socket pool is stalled, then close the session to free up a
-    // socket slot.
-    if (stream_socket_handle_ && stream_socket_handle_->IsPoolStalled()) {
-      DoDrainSession(ERR_CONNECTION_CLOSED, "Closing idle connection.");
-    } else {
-      MaybeFinishGoingAway();
-    }
-  }
 }
 
 void SpdySession::CloseCreatedStreamIterator(CreatedStreamSet::iterator it,
@@ -1843,8 +1883,15 @@ void SpdySession::ResetStreamIterator(ActiveStreamMap::iterator it,
   RequestPriority priority = it->second->priority();
   EnqueueResetStreamFrame(stream_id, priority, error_code, description);
 
-  // Removes any pending writes for the stream except for possibly an
-  // in-flight one.
+  // EnqueueResetStreamFrame() can synchronously call DoDrainSession() ->
+  // StartGoingAway() -> CloseActiveStreamIterator(), which erases entries
+  // from `active_streams_` and invalidates `it`. Re-look-up the stream by
+  // ID; if it was already closed by the drain, there is nothing left to do.
+  it = active_streams_.find(stream_id);
+  if (it == active_streams_.end()) {
+    return;
+  }
+
   CloseActiveStreamIterator(it, error);
 }
 
@@ -1893,7 +1940,7 @@ void SpdySession::EnqueuePriorityFrame(spdy::SpdyStreamId stream_id,
 
 void SpdySession::PumpReadLoop(ReadState expected_read_state, int result) {
   CHECK(!in_io_loop_);
-  if (availability_state_ == STATE_DRAINING) {
+  if (availability_state_ == STATE_DRAINING || drain_session_pending_) {
     return;
   }
   std::ignore = DoReadLoop(expected_read_state, result);
@@ -1926,8 +1973,9 @@ int SpdySession::DoReadLoop(ReadState expected_read_state, int result) {
         NOTREACHED() << "read_state_: " << read_state_;
     }
 
-    if (availability_state_ == STATE_DRAINING)
+    if (availability_state_ == STATE_DRAINING || drain_session_pending_) {
       break;
+    }
 
     if (result == ERR_IO_PENDING)
       break;
@@ -2006,7 +2054,7 @@ int SpdySession::DoReadComplete(int result) {
         reinterpret_cast<char*>(available_data.data()), available_data.size());
     available_data = available_data.subspan(bytes_processed);
 
-    if (availability_state_ == STATE_DRAINING) {
+    if (availability_state_ == STATE_DRAINING || drain_session_pending_) {
       return ERR_CONNECTION_CLOSED;
     }
 
@@ -2499,7 +2547,20 @@ void SpdySession::EnqueueSessionWrite(
         << "Draining session due to exceeding max queued capped frames";
     // Use ERR_CONNECTION_CLOSED to avoid sending a GOAWAY frame since that
     // frame would also exceed the cap.
-    DoDrainSession(ERR_CONNECTION_CLOSED, "Exceeded max queued capped frames");
+    // Drain the session asynchronously because this can be called from a
+    // context where a stream is actively processing data on the stack (e.g.,
+    // inside SpdyStream::QueueNextDataFrame via a Preface Ping). Synchronous
+    // draining would destroy the stream immediately, leading to Use-After-Free
+    // crashes when control returns to the stream method.
+    //
+    // Note: Skipping this write and draining asynchronously means callers might
+    // assume this write was enqueued and go on to enqueue subsequent frames
+    // that could get sent over the wire before the drain completes. However,
+    // this is generally acceptable for capped frames (RST_STREAM,
+    // WINDOW_UPDATE, PING, GOAWAY, SETTINGS) because they are mostly isolated
+    // messages without strict sequence dependencies.
+    DoDrainSessionAsync(ERR_CONNECTION_CLOSED,
+                        "Exceeded max queued capped frames");
     return;
   }
   auto buffer = std::make_unique<SpdyBuffer>(std::move(frame));
@@ -2580,6 +2641,23 @@ void SpdySession::DeleteStream(std::unique_ptr<SpdyStream> stream, int status) {
     MaybeDisableBrokenConnectionDetection();
   stream->OnClose(status);
 
+  if (active_streams_.empty() && created_streams_.empty() &&
+      !drain_session_pending_) {
+    // If the socket belongs to a socket pool, and there are no active streams,
+    // and the socket pool is stalled, then close the session to free up a
+    // socket slot.
+    if (stream_socket_handle_ && stream_socket_handle_->IsPoolStalled()) {
+      DoDrainSessionAsync(ERR_CONNECTION_CLOSED, "Closing idle connection.");
+    } else {
+      MaybeFinishGoingAway();
+    }
+  }
+
+  // Neither `DoDrainSessionAsync()` nor `MaybeFinishGoingAway()` deletes `this`
+  // synchronously (`SpdySession` only deletes itself in
+  // `CheckForCompleteShutdown()` from the read/write loop tasks). Process
+  // pending stream requests after the idle-drain check above so requests are
+  // not popped when the session is about to drain.
   if (availability_state_ == STATE_AVAILABLE) {
     ProcessPendingStreamRequests();
   }
@@ -2628,6 +2706,7 @@ void SpdySession::DcheckDraining() const {
 void SpdySession::DoDrainSession(Error err,
                                  const std::string& description,
                                  bool force_send_go_away) {
+  drain_session_pending_ = false;
   if (availability_state_ == STATE_DRAINING) {
     return;
   }
@@ -2681,6 +2760,27 @@ void SpdySession::DoDrainSession(Error err,
   }
   DcheckDraining();
   MaybePostWriteLoop();
+}
+
+void SpdySession::DoDrainSessionAsync(Error err,
+                                      std::string description,
+                                      bool force_send_go_away) {
+  if (availability_state_ == STATE_DRAINING || drain_session_pending_) {
+    return;
+  }
+  // Make this unavailable to prevent consumers from pulling it from the session
+  // pool again, which could result in an infinite loop, or otherwise running
+  // into this error again rather than trying a new connection.
+  MakeUnavailable(err);
+  drain_session_pending_ = true;
+
+  // This will close the socket and inform consumers asynchronously. If
+  // something happens before this task runs (like a read error), that should
+  // not cause issues, since DoDrainSession() does nothing if already draining.
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&SpdySession::DoDrainSession, weak_factory_.GetWeakPtr(),
+                     err, std::move(description), force_send_go_away));
 }
 
 void SpdySession::LogAbandonedStream(SpdyStream* stream, Error status) {
@@ -2792,12 +2892,36 @@ void SpdySession::OnRstStream(spdy::SpdyStreamId stream_id,
   auto it = active_streams_.find(stream_id);
   if (it == active_streams_.end()) {
     // NOTE:  it may just be that the stream was cancelled.
-    LOG(WARNING) << "Received RST for invalid stream" << stream_id;
+    DLOG(WARNING) << "Received RST for invalid stream " << stream_id;
     return;
   }
 
   DCHECK(it->second);
   CHECK_EQ(it->second->stream_id(), stream_id);
+
+  // A server may ask the client to stop uploading after a complete response
+  // with NO_ERROR. Some intermediaries send CANCEL or STREAM_CLOSED after
+  // forwarding a final non-2xx response; keep that response visible to the
+  // caller, but do not hide resets after successful responses.
+  if (it->second->IsRemoteClosed()) {
+    if (error_code == spdy::ERROR_CODE_NO_ERROR) {
+      CloseActiveStreamIterator(it, OK);
+      return;
+    }
+
+    if (error_code == spdy::ERROR_CODE_CANCEL ||
+        error_code == spdy::ERROR_CODE_STREAM_CLOSED) {
+      const quiche::HttpHeaderBlock& response_headers =
+          it->second->response_headers();
+      auto status_it = response_headers.find(spdy::kHttp2StatusHeader);
+      int status = 0;
+      if (status_it != response_headers.end() &&
+          base::StringToInt(status_it->second, &status) && status >= 300) {
+        CloseActiveStreamIterator(it, OK);
+        return;
+      }
+    }
+  }
 
   if (error_code == spdy::ERROR_CODE_NO_ERROR) {
     CloseActiveStreamIterator(it, ERR_HTTP2_RST_STREAM_NO_ERROR_RECEIVED);
@@ -3090,6 +3214,21 @@ void SpdySession::OnAltSvc(
     spdy::SpdyStreamId stream_id,
     std::string_view origin,
     const spdy::SpdyAltSvcWireFormat::AlternativeServiceVector& altsvc_vector) {
+  // For sessions carrying proxy traffic, the peer is not authoritative for the
+  // origins associated with the carried streams. Except for stream 0, which
+  // must specify the origin in the ALTSVC frame itself.
+  // https://datatracker.ietf.org/doc/html/rfc7838#section-4.
+  if (spdy_session_key_.session_usage() == SessionUsage::kProxy &&
+      stream_id != 0) {
+    return;
+  }
+  // Alternative services are persisted, so only accept them over connections
+  // with valid certificates, with no errors (even bypassed ones).
+  SSLInfo ssl_info;
+  if (!GetSSLInfo(&ssl_info) || !ssl_info.is_valid() ||
+      IsCertStatusError(ssl_info.cert_status)) {
+    return;
+  }
   url::SchemeHostPort scheme_host_port;
   if (stream_id == 0) {
     if (origin.empty())
@@ -3100,10 +3239,6 @@ void SpdySession::OnAltSvc(
     }
     if (!gurl.SchemeIs(url::kHttpsScheme))
       return;
-    SSLInfo ssl_info;
-    if (!GetSSLInfo(&ssl_info)) {
-      return;
-    }
     if (!CanPool(transport_security_state_, ssl_info, *ssl_config_service_,
                  host_port_pair().host(), gurl.host())) {
       return;
@@ -3118,6 +3253,8 @@ void SpdySession::OnAltSvc(
     const GURL& gurl(it->second->url());
     if (!gurl.SchemeIs(url::kHttpsScheme))
       return;
+    // No need for CanPool() here, since the stream's origin was already
+    // validated against this session when the stream was created.
     scheme_host_port = url::SchemeHostPort(gurl);
   }
 
@@ -3191,12 +3328,16 @@ void SpdySession::IncreaseSendWindowSize(int delta_window_size) {
       std::numeric_limits<int32_t>::max() - session_send_window_size_;
   if (delta_window_size > max_delta_window_size) {
     RecordProtocolErrorHistogram(PROTOCOL_ERROR_INVALID_WINDOW_UPDATE_SIZE);
-    DoDrainSession(
+    // Drain asynchronously because IncreaseSendWindowSize() can be called from
+    // OnWriteBufferConsumed() when discarding a queued SpdyBuffer during stream
+    // cancellation, while a consumer is on the stack.
+    DoDrainSessionAsync(
         ERR_HTTP2_PROTOCOL_ERROR,
-        "Received WINDOW_UPDATE [delta: " +
-            base::NumberToString(delta_window_size) +
-            "] for session overflows session_send_window_size_ [current: " +
-            base::NumberToString(session_send_window_size_) + "]");
+        base::StrCat(
+            {"Received WINDOW_UPDATE [delta: ",
+             base::NumberToString(delta_window_size),
+             "] for session overflows session_send_window_size_ [current: ",
+             base::NumberToString(session_send_window_size_), "]"}));
     return;
   }
 
@@ -3285,9 +3426,10 @@ void SpdySession::DecreaseRecvWindowSize(int32_t delta_window_size) {
     RecordProtocolErrorHistogram(PROTOCOL_ERROR_RECEIVE_WINDOW_VIOLATION);
     DoDrainSession(
         ERR_HTTP2_FLOW_CONTROL_ERROR,
-        "delta_window_size is " + base::NumberToString(delta_window_size) +
-            " in DecreaseRecvWindowSize, which is larger than the receive " +
-            "window size of " + base::NumberToString(receiving_window_size));
+        base::StrCat(
+            {"delta_window_size is ", base::NumberToString(delta_window_size),
+             " in DecreaseRecvWindowSize, which is larger than the receive ",
+             "window size of ", base::NumberToString(receiving_window_size)}));
     return;
   }
 
@@ -3307,6 +3449,13 @@ void SpdySession::QueueSendStalledStream(const SpdyStream& stream) {
 }
 
 void SpdySession::ResumeSendStalledStreams() {
+  // Don't resume streams if the session is draining. Streams are still
+  // resumed in `STATE_GOING_AWAY` (when `!drain_session_pending_`) so that
+  // active streams accepted by the peer before a `GOAWAY` frame can finish.
+  if (availability_state_ == STATE_DRAINING || drain_session_pending_) {
+    return;
+  }
+
   // We don't have to worry about new streams being queued, since
   // doing so would cause IsSendStalled() to return true. But we do
   // have to worry about streams being closed, as well as ourselves

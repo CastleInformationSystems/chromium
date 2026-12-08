@@ -9,6 +9,7 @@
 #include "base/logging.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/notreached.h"
+#include "base/numerics/safe_conversions.h"
 #include "ui/gfx/linux/drm_util_linux.h"
 #include "ui/gl/gl_bindings.h"
 #include "ui/gl/gl_surface_egl.h"
@@ -40,6 +41,26 @@ namespace {
 /* Reserve 0 for the invalid format specifier */
 #define DRM_FORMAT_INVALID 0
 
+// Returns SharedImageFormat for given multiplanar `format` and `plane_index`.
+viz::SharedImageFormat GetFormatForPlane(viz::SharedImageFormat format,
+                                         int plane_index) {
+  CHECK(format.is_multi_plane(), base::NotFatalUntil::M163);
+  CHECK(format.IsValidPlaneIndex(plane_index), base::NotFatalUntil::M163);
+  int num_channels = format.NumChannelsInPlane(plane_index);
+  CHECK_LE(num_channels, 2, base::NotFatalUntil::M163);
+  switch (format.channel_format()) {
+    case viz::SharedImageFormat::ChannelFormat::k8:
+      return num_channels == 2 ? viz::SinglePlaneFormat::kRG_88
+                               : viz::SinglePlaneFormat::kR_8;
+    case viz::SharedImageFormat::ChannelFormat::k10:
+    case viz::SharedImageFormat::ChannelFormat::k16:
+    case viz::SharedImageFormat::ChannelFormat::k16F:
+      return num_channels == 2 ? viz::SinglePlaneFormat::kRG_1616
+                               : viz::SinglePlaneFormat::kR_16;
+  }
+  NOTREACHED();
+}
+
 }  // namespace
 
 NativePixmapEGLBinding::NativePixmapEGLBinding(const gfx::Size& size,
@@ -59,16 +80,16 @@ bool NativePixmapEGLBinding::IsSharedImageFormatSupported(
 // static
 std::unique_ptr<NativePixmapGLBinding> NativePixmapEGLBinding::Create(
     scoped_refptr<gfx::NativePixmap> pixmap,
-    viz::SharedImageFormat plane_format,
+    viz::SharedImageFormat format,
     std::optional<int> plane_index,
-    gfx::Size plane_size,
+    gfx::Size size,
     const gfx::ColorSpace& color_space,
     GLenum target,
     GLuint texture_id) {
-  DCHECK_GT(texture_id, 0u);
+  CHECK_GT(texture_id, 0u, base::NotFatalUntil::M163);
 
-  auto binding = std::make_unique<NativePixmapEGLBinding>(
-      plane_size, plane_format, plane_index);
+  auto binding =
+      std::make_unique<NativePixmapEGLBinding>(size, format, plane_index);
 
   if (!binding->InitializeFromNativePixmap(std::move(pixmap), color_space,
                                            target, texture_id)) {
@@ -78,14 +99,21 @@ std::unique_ptr<NativePixmapGLBinding> NativePixmapEGLBinding::Create(
   return binding;
 }
 
+template <typename T>
+void PushEGLintOrDie(T value, std::vector<EGLint>& attrs) {
+  attrs.push_back(base::checked_cast<EGLint>(value));
+}
+
 bool NativePixmapEGLBinding::InitializeFromNativePixmap(
     scoped_refptr<gfx::NativePixmap> pixmap,
     const gfx::ColorSpace& color_space,
     GLenum target,
     GLuint texture_id) {
-  DCHECK(!pixmap_);
-  if (GetFourCCFormatFromSharedImageFormat(format_) == DRM_FORMAT_INVALID) {
-    LOG(ERROR) << "Unsupported format: " << format_.ToString();
+  CHECK(!pixmap_, base::NotFatalUntil::M163);
+  viz::SharedImageFormat format =
+      plane_index_ ? GetFormatForPlane(format_, *plane_index_) : format_;
+  if (GetFourCCFormatFromSharedImageFormat(format) == DRM_FORMAT_INVALID) {
+    LOG(ERROR) << "Unsupported format: " << format.ToString();
     return false;
   }
 
@@ -94,19 +122,22 @@ bool NativePixmapEGLBinding::InitializeFromNativePixmap(
     return false;
   }
 
+  gfx::Size plane_size =
+      plane_index_ ? format_.GetPlaneSize(*plane_index_, size_) : size_;
+
   // Note: If eglCreateImageKHR is successful for a EGL_LINUX_DMA_BUF_EXT
   // target, the EGL will take a reference to the dma_buf.
   std::vector<EGLint> attrs;
   attrs.push_back(EGL_WIDTH);
-  attrs.push_back(size_.width());
+  attrs.push_back(plane_size.width());
   attrs.push_back(EGL_HEIGHT);
-  attrs.push_back(size_.height());
+  attrs.push_back(plane_size.height());
   attrs.push_back(EGL_LINUX_DRM_FOURCC_EXT);
-  attrs.push_back(GetFourCCFormatFromSharedImageFormat(format_));
+  attrs.push_back(GetFourCCFormatFromSharedImageFormat(format));
 
-  if (format_ == viz::MultiPlaneFormat::kNV12 ||
-      format_ == viz::MultiPlaneFormat::kYV12 ||
-      format_ == viz::MultiPlaneFormat::kP010) {
+  if (format == viz::MultiPlaneFormat::kNV12 ||
+      format == viz::MultiPlaneFormat::kYV12 ||
+      format == viz::MultiPlaneFormat::kP010) {
     // TODO(b/233667677): Since https://crrev.com/c/3855381, the only NV12
     // quads that we allow to be promoted to overlays are those that don't use
     // the BT.2020 primaries and that don't use full range. Furthermore, since
@@ -117,9 +148,10 @@ bool NativePixmapEGLBinding::InitializeFromNativePixmap(
     // see a slight difference in compositing vs. overlays (note that the
     // BT.601 and BT.709 primaries are close to each other, so this shouldn't
     // be a huge correctness issue, though we'll need to address this at some
-    // point); b) use EGL_ITU_REC2020_EXT for BT.2020 frames in order to
-    // composite them correctly (and we won't need to worry about a difference
-    // in compositing vs. overlays in this case since those frames won't be
+    // point); b) use EGL_ITU_REC2020_EXT for BT.2020 frames and
+    // EGL_ITU_REC709_EXT for full-range BT.709 frames in order to composite
+    // them correctly (and we won't need to worry about a difference in
+    // compositing vs. overlays in this case since those frames won't be
     // promoted to overlays). We'll need to revisit this once we plumb the
     // color space and range to DRM/KMS.
     attrs.push_back(EGL_YUV_COLOR_SPACE_HINT_EXT);
@@ -127,6 +159,14 @@ bool NativePixmapEGLBinding::InitializeFromNativePixmap(
       case gfx::ColorSpace::MatrixID::BT2020_NCL:
         attrs.push_back(EGL_ITU_REC2020_EXT);
         break;
+      case gfx::ColorSpace::MatrixID::BT709:
+        // Full-range frames are not promoted to overlays, so they don't need
+        // the DRM/KMS BT.601 workaround below.
+        if (color_space.GetRangeID() == gfx::ColorSpace::RangeID::FULL) {
+          attrs.push_back(EGL_ITU_REC709_EXT);
+          break;
+        }
+        [[fallthrough]];
       default:
         attrs.push_back(EGL_ITU_REC601_EXT);
     }
@@ -185,19 +225,21 @@ bool NativePixmapEGLBinding::InitializeFromNativePixmap(
       attrs.push_back(kPlaneFDAttrs[attrs_plane]);
       attrs.push_back(pixmap->GetDmaBufFd(attrs_plane));
       attrs.push_back(kPlaneOffsetAttrs[attrs_plane]);
-      attrs.push_back(pixmap->GetDmaBufOffset(attrs_plane));
+      PushEGLintOrDie(pixmap->GetDmaBufOffset(attrs_plane), attrs);
       attrs.push_back(kPlanePitchAttrs[attrs_plane]);
       attrs.push_back(pixmap->GetDmaBufPitch(attrs_plane));
 
       uint64_t modifier = pixmap->GetFormatModifier();
       if (has_dma_buf_import_modifier &&
           modifier != gfx::NativePixmapHandle::kNoModifier) {
-        DCHECK(attrs_plane < std::size(kPlaneLoModifierAttrs));
-        DCHECK(attrs_plane < std::size(kPlaneHiModifierAttrs));
+        CHECK(attrs_plane < std::size(kPlaneLoModifierAttrs),
+              base::NotFatalUntil::M163);
+        CHECK(attrs_plane < std::size(kPlaneHiModifierAttrs),
+              base::NotFatalUntil::M163);
         attrs.push_back(kPlaneLoModifierAttrs[attrs_plane]);
-        attrs.push_back(modifier & 0xffffffff);
+        PushEGLintOrDie(modifier & 0xffffffff, attrs);
         attrs.push_back(kPlaneHiModifierAttrs[attrs_plane]);
-        attrs.push_back(static_cast<uint32_t>(modifier >> 32));
+        PushEGLintOrDie(static_cast<uint32_t>(modifier >> 32), attrs);
       }
     }
     attrs.push_back(EGL_NONE);
@@ -207,7 +249,7 @@ bool NativePixmapEGLBinding::InitializeFromNativePixmap(
     attrs.push_back(EGL_DMA_BUF_PLANE0_FD_EXT);
     attrs.push_back(pixmap->GetDmaBufFd(pixmap_plane));
     attrs.push_back(EGL_DMA_BUF_PLANE0_OFFSET_EXT);
-    attrs.push_back(pixmap->GetDmaBufOffset(pixmap_plane));
+    PushEGLintOrDie(pixmap->GetDmaBufOffset(pixmap_plane), attrs);
     attrs.push_back(EGL_DMA_BUF_PLANE0_PITCH_EXT);
     attrs.push_back(pixmap->GetDmaBufPitch(pixmap_plane));
     attrs.push_back(EGL_NONE);

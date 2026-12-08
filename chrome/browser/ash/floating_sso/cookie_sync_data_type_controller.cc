@@ -13,11 +13,13 @@ namespace ash::floating_sso {
 CookieSyncDataTypeController::CookieSyncDataTypeController(
     std::unique_ptr<syncer::DataTypeControllerDelegate>
         delegate_for_full_sync_mode,
+    std::unique_ptr<syncer::DataTypeControllerDelegate>
+        delegate_for_transport_mode,
     syncer::SyncService* sync_service,
     PrefService* prefs)
     : syncer::DataTypeController(syncer::COOKIES,
                                  std::move(delegate_for_full_sync_mode),
-                                 /*delegate_for_transport_mode=*/nullptr),
+                                 std::move(delegate_for_transport_mode)),
       sync_service_(sync_service),
       prefs_(prefs) {
   pref_change_registrar_.Init(prefs_);
@@ -33,7 +35,7 @@ CookieSyncDataTypeController::~CookieSyncDataTypeController() = default;
 syncer::DataTypeController::PreconditionState
 CookieSyncDataTypeController::GetPreconditionState(
     const PreconditionContext& context) const {
-  DCHECK(CalledOnValidThread());
+  CHECK(CalledOnValidSequence(), base::NotFatalUntil::M160);
 
   if (!prefs_->GetBoolean(chromeos::prefs::kFloatingSsoEnabled)) {
     return PreconditionState::kMustStopAndClearData;
@@ -43,7 +45,7 @@ CookieSyncDataTypeController::GetPreconditionState(
 }
 
 void CookieSyncDataTypeController::OnFloatingSsoPrefChanged() {
-  DCHECK(CalledOnValidThread());
+  CHECK(CalledOnValidSequence(), base::NotFatalUntil::M160);
   sync_service_->DataTypePreconditionChanged(type());
 }
 

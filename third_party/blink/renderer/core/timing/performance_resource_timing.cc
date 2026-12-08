@@ -98,7 +98,7 @@ PerformanceResourceTiming::PerformanceResourceTiming(
     base::TimeTicks time_origin,
     bool cross_origin_isolated_capability,
     ExecutionContext* context,
-    uint32_t navigation_id)
+    uint64_t navigation_id)
     : PerformanceEntry(
           info->name.IsNull() ? g_empty_atom : AtomicString(info->name),
           Performance::MonotonicTimeToDOMHighResTimeStamp(
@@ -121,6 +121,16 @@ PerformanceResourceTiming::PerformanceResourceTiming(
       info_(std::move(info)) {
   if (!server_timing_.empty()) {
     UseCounter::Count(context, WebFeature::kPerformanceServerTiming);
+  }
+  if (info_->service_worker_router_info) {
+    if (info_->service_worker_router_info->matched_source_type) {
+      UseCounter::Count(context,
+                        WebFeature::kResourceTimingWorkerMatchedSourceType);
+    }
+    if (info_->service_worker_router_info->actual_source_type) {
+      UseCounter::Count(context,
+                        WebFeature::kResourceTimingWorkerFinalSourceType);
+    }
   }
 }
 
@@ -244,7 +254,7 @@ DOMHighResTimeStamp PerformanceResourceTiming::workerCacheLookupStart() const {
       info_->allow_negative_values, CrossOriginIsolatedCapability());
 }
 
-AtomicString PerformanceResourceTiming::workerMatchedSourceType() const {
+AtomicString PerformanceResourceTiming::GetWorkerMatchedRouterSource() const {
   if (!info_->service_worker_router_info ||
       !info_->service_worker_router_info->matched_source_type) {
     return AtomicString();
@@ -254,7 +264,7 @@ AtomicString PerformanceResourceTiming::workerMatchedSourceType() const {
       *info_->service_worker_router_info->matched_source_type));
 }
 
-AtomicString PerformanceResourceTiming::workerFinalSourceType() const {
+AtomicString PerformanceResourceTiming::GetWorkerFinalRouterSource() const {
   if (!info_->service_worker_router_info ||
       !info_->service_worker_router_info->actual_source_type) {
     return AtomicString();
@@ -262,6 +272,77 @@ AtomicString PerformanceResourceTiming::workerFinalSourceType() const {
 
   return AtomicString(ServiceWorkerRouterInfo::GetRouterSourceTypeString(
       *info_->service_worker_router_info->actual_source_type));
+}
+
+AtomicString PerformanceResourceTiming::workerMatchedRouterSource(
+    ExecutionContext* context) const {
+  AtomicString result = GetWorkerMatchedRouterSource();
+  if (!result.empty()) {
+    UseCounter::Count(
+        context,
+        WebFeature::
+            kPerformanceResourceTimingWorkerMatchedRouterSourceNonEmpty);
+    matched_router_source_read_ = true;
+    if (matched_source_type_read_) {
+      UseCounter::Count(
+          context,
+          WebFeature::
+              kPerformanceResourceTimingWorkerMatchedBothGettersNonEmpty);
+    }
+  }
+  return result;
+}
+
+AtomicString PerformanceResourceTiming::workerFinalRouterSource(
+    ExecutionContext* context) const {
+  AtomicString result = GetWorkerFinalRouterSource();
+  if (!result.empty()) {
+    UseCounter::Count(
+        context,
+        WebFeature::kPerformanceResourceTimingWorkerFinalRouterSourceNonEmpty);
+    final_router_source_read_ = true;
+    if (final_source_type_read_) {
+      UseCounter::Count(
+          context,
+          WebFeature::kPerformanceResourceTimingWorkerFinalBothGettersNonEmpty);
+    }
+  }
+  return result;
+}
+
+AtomicString PerformanceResourceTiming::workerMatchedSourceType(
+    ExecutionContext* context) const {
+  AtomicString result = GetWorkerMatchedRouterSource();
+  if (!result.empty()) {
+    UseCounter::Count(
+        context,
+        WebFeature::kPerformanceResourceTimingWorkerMatchedSourceTypeNonEmpty);
+    matched_source_type_read_ = true;
+    if (matched_router_source_read_) {
+      UseCounter::Count(
+          context,
+          WebFeature::
+              kPerformanceResourceTimingWorkerMatchedBothGettersNonEmpty);
+    }
+  }
+  return result;
+}
+
+AtomicString PerformanceResourceTiming::workerFinalSourceType(
+    ExecutionContext* context) const {
+  AtomicString result = GetWorkerFinalRouterSource();
+  if (!result.empty()) {
+    UseCounter::Count(
+        context,
+        WebFeature::kPerformanceResourceTimingWorkerFinalSourceTypeNonEmpty);
+    final_source_type_read_ = true;
+    if (final_router_source_read_) {
+      UseCounter::Count(
+          context,
+          WebFeature::kPerformanceResourceTimingWorkerFinalBothGettersNonEmpty);
+    }
+  }
+  return result;
 }
 
 DOMHighResTimeStamp PerformanceResourceTiming::WorkerReady() const {
@@ -279,8 +360,9 @@ DOMHighResTimeStamp PerformanceResourceTiming::redirectStart() const {
     return 0.0;
   }
 
-  if (DOMHighResTimeStamp worker_ready_time = WorkerReady())
+  if (DOMHighResTimeStamp worker_ready_time = WorkerReady()) {
     return worker_ready_time;
+  }
 
   return PerformanceEntry::startTime();
 }
@@ -306,8 +388,9 @@ DOMHighResTimeStamp PerformanceResourceTiming::fetchStart() const {
         info_->allow_negative_values, CrossOriginIsolatedCapability());
   }
 
-  if (DOMHighResTimeStamp worker_ready_time = WorkerReady())
+  if (DOMHighResTimeStamp worker_ready_time = WorkerReady()) {
     return worker_ready_time;
+  }
 
   // If the fetch came from service worker static routing API and the actual
   // source type is cache, we will not have a fetch start. For compatibility,
@@ -472,10 +555,12 @@ DOMHighResTimeStamp PerformanceResourceTiming::responseStart() const {
   }
 
   base::TimeTicks response_start = info_->timing->receive_headers_start;
-  if (response_start.is_null())
+  if (response_start.is_null()) {
     response_start = info_->timing->receive_headers_end;
-  if (response_start.is_null())
+  }
+  if (response_start.is_null()) {
     return requestStart();
+  }
 
   return Performance::MonotonicTimeToDOMHighResTimeStamp(
       TimeOrigin(), response_start, info_->allow_negative_values,
@@ -518,24 +603,27 @@ void PerformanceResourceTiming::BuildJSONValue(V8ObjectBuilder& builder) const {
   builder.AddString("initiatorType", initiatorType());
   builder.AddString("deliveryType", deliveryType());
   builder.AddString("nextHopProtocol", nextHopProtocol());
-  if (RuntimeEnabledFeatures::RenderBlockingStatusEnabled()) {
-    builder.AddString("renderBlockingStatus",
-                      renderBlockingStatus().AsStringView());
-  }
-  if (RuntimeEnabledFeatures::ResourceTimingContentTypeEnabled()) {
-    builder.AddString("contentType", contentType());
-  }
-  if (RuntimeEnabledFeatures::ResourceTimingContentEncodingEnabled()) {
-    builder.AddString("contentEncoding", contentEncoding());
-  }
+  builder.AddString("renderBlockingStatus",
+                    renderBlockingStatus().AsStringView());
+  builder.AddString("contentType", contentType());
+  builder.AddString("contentEncoding", contentEncoding());
   builder.AddNumber("workerStart", workerStart());
+  ExecutionContext* context = ExecutionContext::From(builder.GetScriptState());
   if (RuntimeEnabledFeatures::ServiceWorkerStaticRouterTimingInfoEnabled(
-          ExecutionContext::From(builder.GetScriptState()))) {
+          context)) {
     builder.AddNumber("workerRouterEvaluationStart",
                       workerRouterEvaluationStart());
     builder.AddNumber("workerCacheLookupStart", workerCacheLookupStart());
-    builder.AddString("workerMatchedSourceType", workerMatchedSourceType());
-    builder.AddString("workerFinalSourceType", workerFinalSourceType());
+    if (RuntimeEnabledFeatures::
+            ServiceWorkerStaticRouterTimingRouterSourceFieldsEnabled(context)) {
+      builder.AddString("workerMatchedRouterSource",
+                        GetWorkerMatchedRouterSource());
+      builder.AddString("workerFinalRouterSource",
+                        GetWorkerFinalRouterSource());
+    }
+    builder.AddString("workerMatchedSourceType",
+                      GetWorkerMatchedRouterSource());
+    builder.AddString("workerFinalSourceType", GetWorkerFinalRouterSource());
   }
   if (RuntimeEnabledFeatures::ResourceTimingInitiatorEnabled()) {
     builder.AddString("initiatorUrl", initiatorUrl());

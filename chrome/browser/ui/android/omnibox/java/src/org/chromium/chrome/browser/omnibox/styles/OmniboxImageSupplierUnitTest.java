@@ -7,19 +7,29 @@ package org.chromium.chrome.browser.omnibox.styles;
 import static com.google.common.truth.Truth.assertThat;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyFloat;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 
-import android.graphics.Bitmap;
+import static org.chromium.ui.test.util.MockitoHelper.clearInvocations;
 
-import androidx.annotation.NonNull;
+import android.graphics.Bitmap;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.LayerDrawable;
+
 import androidx.annotation.Nullable;
 import androidx.annotation.Px;
 
@@ -28,21 +38,31 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
+import org.mockito.quality.Strictness;
 
 import org.chromium.base.Callback;
 import org.chromium.base.ContextUtils;
+import org.chromium.base.MemoryPressureLevel;
+import org.chromium.base.MemoryPressureListener;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.RobolectricUtil;
 import org.chromium.chrome.browser.omnibox.R;
+import org.chromium.chrome.browser.omnibox.styles.OmniboxImageSupplier.FallbackIconType;
 import org.chromium.chrome.browser.profiles.Profile;
-import org.chromium.components.browser_ui.widget.RoundedIconGenerator;
 import org.chromium.components.favicon.LargeIconBridge;
 import org.chromium.components.favicon.LargeIconBridge.LargeIconCallback;
 import org.chromium.components.favicon.LargeIconBridgeJni;
 import org.chromium.components.image_fetcher.ImageFetcher;
+import org.chromium.components.omnibox.AutocompleteMatch;
+import org.chromium.components.omnibox.AutocompleteMatchBuilder;
+import org.chromium.components.omnibox.AutocompleteMatchJni;
+import org.chromium.components.url_formatter.UrlFormatter;
+import org.chromium.components.url_formatter.UrlFormatterJni;
+import org.chromium.ui.test.util.MockitoHelper;
 import org.chromium.url.GURL;
 import org.chromium.url.JUnitTestGURLs;
 
@@ -52,27 +72,36 @@ public final class OmniboxImageSupplierUnitTest {
     private static final GURL NAV_URL = JUnitTestGURLs.URL_1;
     private static final GURL NAV_URL_2 = JUnitTestGURLs.URL_2;
     private static final int FALLBACK_COLOR = 0xACE0BA5E;
+    private static final long NATIVE_MATCH = 1L;
 
-    public @Rule MockitoRule mockitoRule = MockitoJUnit.rule();
+    @Rule
+    public final MockitoRule mMockitoRule = MockitoJUnit.rule().strictness(Strictness.STRICT_STUBS);
 
-    private final ArgumentCaptor<LargeIconCallback> mIconCallbackCaptor =
-            ArgumentCaptor.forClass(LargeIconCallback.class);
+    @Mock private Bitmap mBitmap1;
+    @Mock private Bitmap mBitmap2;
+    @Mock private LargeIconBridge.Natives mLargeIconBridgeJni;
+    @Mock private UrlFormatter.Natives mUrlFormatterJni;
+    @Mock private Callback<Drawable> mCallback1;
+    @Mock private Callback<Drawable> mCallback2;
+    @Mock private Profile mProfile;
+    @Mock private ImageFetcher mImageFetcher;
+    @Mock private AutocompleteMatch.Natives mAutocompleteMatchJni;
+    @Captor private ArgumentCaptor<LargeIconCallback> mIconCallbackCaptor;
+    @Captor private ArgumentCaptor<Drawable> mDrawableCaptor;
+    @Captor private ArgumentCaptor<ImageFetcher.Params> mParamCaptor;
+    @Captor private ArgumentCaptor<Callback<Bitmap>> mBitmapCallbackCaptor;
 
     private OmniboxImageSupplier mSupplier;
-
-    private @Mock Bitmap mBitmap1;
-    private @Mock Bitmap mBitmap2;
-    private @Mock RoundedIconGenerator mIconGenerator;
-    private @Mock LargeIconBridge.Natives mLargeIconBridgeJni;
-    private @Mock Callback<Bitmap> mCallback1;
-    private @Mock Callback<Bitmap> mCallback2;
-    private @Mock Profile mProfile;
-    private @Mock ImageFetcher mImageFetcher;
+    private AutocompleteMatch mMatch;
     private @Px int mFaviconSize;
 
     @Before
     public void setUp() {
         LargeIconBridgeJni.setInstanceForTesting(mLargeIconBridgeJni);
+        UrlFormatterJni.setInstanceForTesting(mUrlFormatterJni);
+        AutocompleteMatchJni.setInstanceForTesting(mAutocompleteMatchJni);
+        mMatch = new AutocompleteMatchBuilder().setVectorIconNames("search", "star").build();
+        mMatch.updateNativeObjectRef(NATIVE_MATCH);
 
         var context = ContextUtils.getApplicationContext();
         mFaviconSize =
@@ -80,12 +109,26 @@ public final class OmniboxImageSupplierUnitTest {
                         .getDimensionPixelSize(R.dimen.omnibox_suggestion_favicon_size);
         assertThat(mFaviconSize).isNotEqualTo(0);
         mSupplier = new OmniboxImageSupplier(context);
-        mSupplier.setRoundedIconGeneratorForTesting(mIconGenerator);
 
-        doReturn(1L).when(mLargeIconBridgeJni).init();
-        doReturn(true)
+        lenient().doReturn(1L).when(mLargeIconBridgeJni).init();
+        lenient()
+                .doReturn(true)
                 .when(mLargeIconBridgeJni)
                 .getLargeIconForURL(anyLong(), any(), any(), anyInt(), anyInt(), any());
+        lenient()
+                .doAnswer(
+                        invocation -> {
+                            String url = invocation.getArgument(0);
+                            if (url.contains("one.com")) {
+                                return "www.one.com";
+                            }
+                            if (url.contains("two.com")) {
+                                return "www.two.com";
+                            }
+                            return url;
+                        })
+                .when(mUrlFormatterJni)
+                .formatUrlForDisplayOmitScheme(any());
     }
 
     /**
@@ -95,7 +138,7 @@ public final class OmniboxImageSupplierUnitTest {
      * @param url the url to expect a lookup for
      * @param bitmap the bitmap to return to the caller (may be null)
      */
-    private void verifyLargeIconBridgeRequest(@NonNull GURL url, @Nullable Bitmap bitmap) {
+    private void verifyLargeIconBridgeRequest(GURL url, @Nullable Bitmap bitmap) {
         RobolectricUtil.runAllBackgroundAndUi();
         verify(mLargeIconBridgeJni)
                 .getLargeIconForURL(
@@ -114,7 +157,18 @@ public final class OmniboxImageSupplierUnitTest {
      * @param bitmap The expected bitmap.
      */
     private void verifyReturnedIcon(@Nullable Bitmap bitmap) {
-        verify(mCallback1, times(1)).onResult(eq(bitmap));
+        if (bitmap == null) {
+            verify(mCallback1).onResult(eq(null));
+        } else {
+            verifyReturnedImage(mCallback1, bitmap);
+        }
+    }
+
+    private void verifyReturnedImage(Callback<Drawable> callback, Bitmap expectedBitmap) {
+        ArgumentCaptor<Drawable> captor = ArgumentCaptor.forClass(Drawable.class);
+        verify(callback).onResult(captor.capture());
+        assertThat(captor.getValue()).isInstanceOf(BitmapDrawable.class);
+        assertThat(((BitmapDrawable) captor.getValue()).getBitmap()).isEqualTo(expectedBitmap);
     }
 
     /**
@@ -125,8 +179,8 @@ public final class OmniboxImageSupplierUnitTest {
         verifyNoMoreInteractions(mLargeIconBridgeJni);
         clearInvocations(mLargeIconBridgeJni);
 
-        verifyNoMoreInteractions(mIconGenerator, mCallback1);
-        clearInvocations(mIconGenerator, mCallback1);
+        verifyNoMoreInteractions(mCallback1);
+        clearInvocations(mCallback1);
     }
 
     @Test
@@ -140,32 +194,40 @@ public final class OmniboxImageSupplierUnitTest {
 
     @Test
     public void generateFavicon_beforeNativeInitialized() {
-        doReturn(mBitmap1).when(mIconGenerator).generateIconForUrl(NAV_URL);
-
         mSupplier.generateFavicon(NAV_URL, mCallback1);
         RobolectricUtil.runAllBackgroundAndUi();
 
-        verifyReturnedIcon(null);
+        verify(mCallback1).onResult(eq(null));
         verifyNoOtherInteractionsAndClearInteractions();
     }
 
     @Test
     public void generateFavicon_afterNativeInitialized() {
-        doReturn(mBitmap1).when(mIconGenerator).generateIconForUrl(NAV_URL);
-
         mSupplier.onNativeInitialized();
         mSupplier.generateFavicon(NAV_URL, mCallback1);
         RobolectricUtil.runAllBackgroundAndUi();
 
-        verify(mIconGenerator, times(1)).generateIconForUrl(NAV_URL);
-        verifyReturnedIcon(mBitmap1);
+        verify(mCallback1).onResult(mDrawableCaptor.capture());
+        Drawable drawable = mDrawableCaptor.getValue();
+        assertThat(drawable).isInstanceOf(LayerDrawable.class);
+        verifyNoOtherInteractionsAndClearInteractions();
+    }
+
+    @Test
+    public void generateFavicon_globe() {
+        mSupplier.onNativeInitialized();
+        mSupplier.generateFavicon(NAV_URL, FallbackIconType.GLOBE, mCallback1);
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        verify(mCallback1).onResult(mDrawableCaptor.capture());
+        assertThat(mDrawableCaptor.getValue()).isNotNull();
         verifyNoOtherInteractionsAndClearInteractions();
     }
 
     @Test
     public void testIconRetrieval_largeIconAvailableWithNoBackoff() {
         mSupplier.setProfile(mProfile);
-        verify(mLargeIconBridgeJni, times(1)).init();
+        verify(mLargeIconBridgeJni).init();
         mSupplier.fetchFavicon(NAV_URL, mCallback1);
         verifyLargeIconBridgeRequest(NAV_URL, mBitmap1);
         verifyReturnedIcon(mBitmap1);
@@ -180,7 +242,7 @@ public final class OmniboxImageSupplierUnitTest {
     @Test
     public void testIconRetrieval_differentUrlsDontCollide() {
         mSupplier.setProfile(mProfile);
-        verify(mLargeIconBridgeJni, times(1)).init();
+        verify(mLargeIconBridgeJni).init();
 
         mSupplier.fetchFavicon(NAV_URL, mCallback1);
         verifyLargeIconBridgeRequest(NAV_URL, mBitmap1);
@@ -197,7 +259,7 @@ public final class OmniboxImageSupplierUnitTest {
     @Test
     public void testIconRetrieval_clearingCacheRestartsEntireFlow() {
         mSupplier.setProfile(mProfile);
-        verify(mLargeIconBridgeJni, times(1)).init();
+        verify(mLargeIconBridgeJni).init();
         mSupplier.fetchFavicon(NAV_URL, mCallback1);
         verifyLargeIconBridgeRequest(NAV_URL, mBitmap1);
         verifyReturnedIcon(mBitmap1);
@@ -215,25 +277,25 @@ public final class OmniboxImageSupplierUnitTest {
     @Test
     public void destroy_releasesLargeIconBridgeIfSet() {
         mSupplier.setProfile(mProfile);
-        verify(mLargeIconBridgeJni, times(1)).init();
+        verify(mLargeIconBridgeJni).init();
         verifyNoMoreInteractions(mLargeIconBridgeJni);
         mSupplier.destroy();
-        verify(mLargeIconBridgeJni, times(1)).destroy(anyLong());
+        verify(mLargeIconBridgeJni).destroy(anyLong());
         verifyNoMoreInteractions(mLargeIconBridgeJni);
     }
 
     @Test
     public void setProfile_destroysOldLargeIconBridgeIfPresent() {
         mSupplier.setProfile(mProfile);
-        verify(mLargeIconBridgeJni, times(1)).init();
+        verify(mLargeIconBridgeJni).init();
         verifyNoMoreInteractions(mLargeIconBridgeJni);
         clearInvocations(mLargeIconBridgeJni);
 
         // We technically don't expect the change to be "to the same profile", we don't check for
         // this.
         mSupplier.setProfile(mProfile);
-        verify(mLargeIconBridgeJni, times(1)).destroy(anyLong());
-        verify(mLargeIconBridgeJni, times(1)).init();
+        verify(mLargeIconBridgeJni).destroy(anyLong());
+        verify(mLargeIconBridgeJni).init();
         verifyNoMoreInteractions(mLargeIconBridgeJni);
     }
 
@@ -247,7 +309,7 @@ public final class OmniboxImageSupplierUnitTest {
         mSupplier.setImageFetcherForTesting(mImageFetcher);
 
         mSupplier.resetCache();
-        verify(mImageFetcher, times(1)).clear();
+        verify(mImageFetcher).clear();
     }
 
     @Test
@@ -261,22 +323,20 @@ public final class OmniboxImageSupplierUnitTest {
         mSupplier.fetchImage(url, mCallback2);
 
         // Observe only one interaction with ImageFetcher.
-        ArgumentCaptor<ImageFetcher.Params> paramCaptor =
-                ArgumentCaptor.forClass(ImageFetcher.Params.class);
-        ArgumentCaptor<Callback<Bitmap>> callbackCaptor = ArgumentCaptor.forClass(Callback.class);
-        verify(mImageFetcher, times(1)).fetchImage(paramCaptor.capture(), callbackCaptor.capture());
+        ArgumentCaptor<Callback<Bitmap>> callbackCaptor = MockitoHelper.callbackCaptor();
+        verify(mImageFetcher).fetchImage(mParamCaptor.capture(), callbackCaptor.capture());
         verifyNoMoreInteractions(mImageFetcher);
 
         // Confirm the URL and no callbacks emitted to registered callbacks.
-        assertEquals(JUnitTestGURLs.RED_1.getSpec(), paramCaptor.getValue().url);
+        assertEquals(JUnitTestGURLs.RED_1.getSpec(), mParamCaptor.getValue().url);
         verifyNoMoreInteractions(mCallback1, mCallback2);
 
         // Emit reply.
         callbackCaptor.getValue().onResult(mBitmap1);
 
         // Observe all listeners receiving notification.
-        verify(mCallback1, times(1)).onResult(mBitmap1);
-        verify(mCallback2, times(1)).onResult(mBitmap1);
+        verifyReturnedImage(mCallback1, mBitmap1);
+        verifyReturnedImage(mCallback2, mBitmap1);
     }
 
     @Test
@@ -290,14 +350,12 @@ public final class OmniboxImageSupplierUnitTest {
         mSupplier.fetchImage(url, mCallback2);
 
         // Observe only one interaction with ImageFetcher.
-        ArgumentCaptor<ImageFetcher.Params> paramCaptor =
-                ArgumentCaptor.forClass(ImageFetcher.Params.class);
-        ArgumentCaptor<Callback<Bitmap>> callbackCaptor = ArgumentCaptor.forClass(Callback.class);
-        verify(mImageFetcher, times(1)).fetchImage(paramCaptor.capture(), callbackCaptor.capture());
+        ArgumentCaptor<Callback<Bitmap>> callbackCaptor = MockitoHelper.callbackCaptor();
+        verify(mImageFetcher).fetchImage(mParamCaptor.capture(), callbackCaptor.capture());
         verifyNoMoreInteractions(mImageFetcher);
 
         // Confirm the URL and no callbacks emitted to registered callbacks.
-        assertEquals(JUnitTestGURLs.RED_1.getSpec(), paramCaptor.getValue().url);
+        assertEquals(JUnitTestGURLs.RED_1.getSpec(), mParamCaptor.getValue().url);
         verifyNoMoreInteractions(mCallback1, mCallback2);
 
         // Emit reply.
@@ -332,16 +390,16 @@ public final class OmniboxImageSupplierUnitTest {
     public void fetchImage_callbacksAreNotRetainedAfterCompletion() {
         mSupplier.setImageFetcherForTesting(mImageFetcher);
 
-        ArgumentCaptor<Callback<Bitmap>> callbackCaptor = ArgumentCaptor.forClass(Callback.class);
+        ArgumentCaptor<Callback<Bitmap>> callbackCaptor = MockitoHelper.callbackCaptor();
         var url = JUnitTestGURLs.RED_1;
 
         // Issue first request and observe the interaction with ImageFetcher.
         mSupplier.fetchImage(url, mCallback1);
-        verify(mImageFetcher, times(1)).fetchImage(any(), callbackCaptor.capture());
+        verify(mImageFetcher).fetchImage(any(), callbackCaptor.capture());
 
         // Resolve the image. Observe only the first callback receives notification.
         callbackCaptor.getValue().onResult(mBitmap1);
-        verify(mCallback1, times(1)).onResult(mBitmap1);
+        verifyReturnedImage(mCallback1, mBitmap1);
         verifyNoMoreInteractions(mImageFetcher, mCallback1, mCallback2);
 
         // Issue second request. Observe second interaction with ImageFetcher.
@@ -350,7 +408,7 @@ public final class OmniboxImageSupplierUnitTest {
 
         // Resolve the image. Observe only the second callback receives notification.
         callbackCaptor.getValue().onResult(mBitmap2);
-        verify(mCallback2, times(1)).onResult(mBitmap2);
+        verifyReturnedImage(mCallback2, mBitmap2);
         verifyNoMoreInteractions(mImageFetcher, mCallback1, mCallback2);
     }
 
@@ -360,24 +418,24 @@ public final class OmniboxImageSupplierUnitTest {
 
         var url1 = JUnitTestGURLs.RED_1;
         var url2 = JUnitTestGURLs.RED_2;
-        ArgumentCaptor<Callback<Bitmap>> captor1 = ArgumentCaptor.forClass(Callback.class);
-        ArgumentCaptor<Callback<Bitmap>> captor2 = ArgumentCaptor.forClass(Callback.class);
+        ArgumentCaptor<Callback<Bitmap>> captor1 = MockitoHelper.callbackCaptor();
+        ArgumentCaptor<Callback<Bitmap>> captor2 = MockitoHelper.callbackCaptor();
 
         // Issue 2 requests for two different URLs.
         mSupplier.fetchImage(url1, mCallback1);
-        verify(mImageFetcher, times(1)).fetchImage(any(), captor1.capture());
+        verify(mImageFetcher).fetchImage(any(), captor1.capture());
         mSupplier.fetchImage(url2, mCallback2);
         verify(mImageFetcher, times(2)).fetchImage(any(), captor2.capture());
         verifyNoMoreInteractions(mImageFetcher, mCallback1, mCallback2);
 
         // Emit first reply.
         captor1.getValue().onResult(mBitmap1);
-        verify(mCallback1, times(1)).onResult(mBitmap1);
+        verifyReturnedImage(mCallback1, mBitmap1);
         verifyNoMoreInteractions(mImageFetcher, mCallback1, mCallback2);
 
         // Emit second reply.
         captor2.getValue().onResult(mBitmap2);
-        verify(mCallback2, times(1)).onResult(mBitmap2);
+        verifyReturnedImage(mCallback2, mBitmap2);
         verifyNoMoreInteractions(mImageFetcher, mCallback1, mCallback2);
     }
 
@@ -390,18 +448,37 @@ public final class OmniboxImageSupplierUnitTest {
         mSupplier.fetchImage(url, mCallback1);
 
         // Observe only one interaction with ImageFetcher.
-        ArgumentCaptor<Callback<Bitmap>> callbackCaptor = ArgumentCaptor.forClass(Callback.class);
-        verify(mImageFetcher, times(1)).fetchImage(any(), callbackCaptor.capture());
+        ArgumentCaptor<Callback<Bitmap>> callbackCaptor = MockitoHelper.callbackCaptor();
+        verify(mImageFetcher).fetchImage(any(), callbackCaptor.capture());
         verifyNoMoreInteractions(mImageFetcher, mCallback1);
 
-        // Simulate end of Omnibox interaction.
+        // Simulate cache reset.
         mSupplier.resetCache();
-        verify(mImageFetcher, times(1)).clear();
+        verify(mImageFetcher).clear();
         verifyNoMoreInteractions(mImageFetcher, mCallback1);
 
         // Emit late reply. The callback should not be delivered.
         callbackCaptor.getValue().onResult(mBitmap1);
         verifyNoMoreInteractions(mImageFetcher, mCallback1);
+    }
+
+    @Test
+    public void fetchImage_resultsAfterClearPendingRequestsAreDiscardedWithoutClearingCache() {
+        mSupplier.setImageFetcherForTesting(mImageFetcher);
+
+        var url = JUnitTestGURLs.RED_1;
+
+        mSupplier.fetchImage(url, mCallback1);
+        verify(mImageFetcher).fetchImage(any(), mBitmapCallbackCaptor.capture());
+
+        // Simulate end of Omnibox interaction: pending callbacks are dropped without clearing
+        // cache.
+        mSupplier.clearPendingRequests();
+        verify(mImageFetcher, never()).clear();
+
+        // Emit late reply. The callback should not be delivered.
+        mBitmapCallbackCaptor.getValue().onResult(mBitmap1);
+        verify(mCallback1, never()).onResult(any());
     }
 
     @Test
@@ -413,14 +490,14 @@ public final class OmniboxImageSupplierUnitTest {
         mSupplier.fetchImage(url, mCallback1);
 
         // Observe only one interaction with ImageFetcher.
-        ArgumentCaptor<Callback<Bitmap>> callbackCaptor = ArgumentCaptor.forClass(Callback.class);
-        verify(mImageFetcher, times(1)).fetchImage(any(), callbackCaptor.capture());
+        ArgumentCaptor<Callback<Bitmap>> callbackCaptor = MockitoHelper.callbackCaptor();
+        verify(mImageFetcher).fetchImage(any(), callbackCaptor.capture());
         verifyNoMoreInteractions(mImageFetcher, mCallback1);
 
         // Simulate end of Omnibox interaction.
         mSupplier.setProfile(mProfile);
-        verify(mImageFetcher, times(1)).clear();
-        verify(mImageFetcher, times(1)).destroy();
+        verify(mImageFetcher).clear();
+        verify(mImageFetcher).destroy();
         verifyNoMoreInteractions(mImageFetcher, mCallback1);
 
         // Emit late reply. The callback should not be delivered.
@@ -437,12 +514,12 @@ public final class OmniboxImageSupplierUnitTest {
         mSupplier.fetchImage(url, mCallback1);
 
         // Observe only one interaction with ImageFetcher.
-        ArgumentCaptor<Callback<Bitmap>> callbackCaptor = ArgumentCaptor.forClass(Callback.class);
-        verify(mImageFetcher, times(1)).fetchImage(any(), callbackCaptor.capture());
+        ArgumentCaptor<Callback<Bitmap>> callbackCaptor = MockitoHelper.callbackCaptor();
+        verify(mImageFetcher).fetchImage(any(), callbackCaptor.capture());
         verifyNoMoreInteractions(mImageFetcher, mCallback1);
 
         mSupplier.destroy();
-        verify(mImageFetcher, times(1)).destroy();
+        verify(mImageFetcher).destroy();
         verifyNoMoreInteractions(mImageFetcher, mCallback1);
 
         // Emit late reply. The callback should not be delivered.
@@ -480,5 +557,98 @@ public final class OmniboxImageSupplierUnitTest {
 
         // Observe listeners receiving no notification.
         verifyNoMoreInteractions(mCallback1, mCallback2);
+    }
+
+    @Test
+    public void memoryPressureListener_resetsCacheWhenUnderPressureAndStopsAfterDestroy() {
+        mSupplier.setImageFetcherForTesting(mImageFetcher);
+
+        MemoryPressureListener.notifyMemoryPressure(MemoryPressureLevel.NONE);
+        verify(mImageFetcher, never()).clear();
+
+        MemoryPressureListener.notifyMemoryPressure(MemoryPressureLevel.MODERATE);
+        verify(mImageFetcher).clear();
+        clearInvocations(mImageFetcher);
+
+        MemoryPressureListener.notifyMemoryPressure(MemoryPressureLevel.CRITICAL);
+        verify(mImageFetcher).clear();
+        clearInvocations(mImageFetcher);
+
+        mSupplier.destroy();
+        verify(mImageFetcher).destroy();
+        clearInvocations(mImageFetcher);
+
+        MemoryPressureListener.notifyMemoryPressure(MemoryPressureLevel.CRITICAL);
+        verify(mImageFetcher, never()).clear();
+    }
+
+    @Test
+    public void getVectorIcon_nullWhenNativeNotInitialized() {
+        assertNull(mSupplier.getVectorIcon(mMatch, false, 26));
+        verify(mAutocompleteMatchJni, never())
+                .getVectorIconBitmap(anyLong(), anyBoolean(), anyInt(), anyFloat());
+    }
+
+    @Test
+    public void getVectorIcon_nullWhenMatchHasNoVectorIcon() {
+        mSupplier.onNativeInitialized();
+        mMatch = new AutocompleteMatchBuilder().build();
+        mMatch.updateNativeObjectRef(NATIVE_MATCH);
+
+        assertNull(mSupplier.getVectorIcon(mMatch, false, 26));
+        verify(mAutocompleteMatchJni, never())
+                .getVectorIconBitmap(anyLong(), anyBoolean(), anyInt(), anyFloat());
+    }
+
+    @Test
+    public void getVectorIcon_rasterizesOnceAndServesFromCache() {
+        mSupplier.onNativeInitialized();
+        doReturn(mBitmap1)
+                .when(mAutocompleteMatchJni)
+                .getVectorIconBitmap(eq(NATIVE_MATCH), eq(true), eq(26), anyFloat());
+
+        Drawable first = mSupplier.getVectorIcon(mMatch, true, 26);
+        assertSame(mBitmap1, ((BitmapDrawable) first).getBitmap());
+        verify(mAutocompleteMatchJni)
+                .getVectorIconBitmap(eq(NATIVE_MATCH), eq(true), eq(26), anyFloat());
+        clearInvocations(mAutocompleteMatchJni);
+
+        // Same icon and size: no second native round trip, but a distinct Drawable instance.
+        Drawable second = mSupplier.getVectorIcon(mMatch, true, 26);
+        verify(mAutocompleteMatchJni, never())
+                .getVectorIconBitmap(anyLong(), anyBoolean(), anyInt(), anyFloat());
+        assertNotSame(first, second);
+        assertSame(mBitmap1, ((BitmapDrawable) second).getBitmap());
+    }
+
+    @Test
+    public void getVectorIcon_cachesPerSize() {
+        mSupplier.onNativeInitialized();
+        doReturn(mBitmap1)
+                .when(mAutocompleteMatchJni)
+                .getVectorIconBitmap(eq(NATIVE_MATCH), eq(false), eq(26), anyFloat());
+        doReturn(mBitmap2)
+                .when(mAutocompleteMatchJni)
+                .getVectorIconBitmap(eq(NATIVE_MATCH), eq(false), eq(36), anyFloat());
+
+        Drawable small = mSupplier.getVectorIcon(mMatch, false, 26);
+        Drawable large = mSupplier.getVectorIcon(mMatch, false, 36);
+        assertSame(mBitmap1, ((BitmapDrawable) small).getBitmap());
+        assertSame(mBitmap2, ((BitmapDrawable) large).getBitmap());
+    }
+
+    @Test
+    public void getVectorIcon_doesNotCacheFailedRasterization() {
+        mSupplier.onNativeInitialized();
+        doReturn(null)
+                .when(mAutocompleteMatchJni)
+                .getVectorIconBitmap(eq(NATIVE_MATCH), eq(false), eq(26), anyFloat());
+
+        assertNull(mSupplier.getVectorIcon(mMatch, false, 26));
+        clearInvocations(mAutocompleteMatchJni);
+
+        assertNull(mSupplier.getVectorIcon(mMatch, false, 26));
+        verify(mAutocompleteMatchJni)
+                .getVectorIconBitmap(eq(NATIVE_MATCH), eq(false), eq(26), anyFloat());
     }
 }

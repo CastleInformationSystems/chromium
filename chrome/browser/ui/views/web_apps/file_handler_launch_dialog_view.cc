@@ -20,6 +20,7 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/gfx/native_ui_types.h"
 #include "ui/gfx/text_elider.h"
 #include "ui/views/controls/image_view.h"
@@ -39,7 +40,7 @@ FileHandlerLaunchDialogView::FileHandlerLaunchDialogView(
     WebAppLaunchAcceptanceCallback close_callback)
     : LaunchAppUserChoiceDialogView(profile, app_id, std::move(close_callback)),
       file_paths_(file_paths) {
-  DCHECK(!file_paths.empty());
+  CHECK(!file_paths.empty(), base::NotFatalUntil::M162);
   auto* layout_provider = views::LayoutProvider::Get();
   gfx::Insets dialog_insets = layout_provider->GetDialogInsetsForContentType(
       views::DialogContentType::kControl, views::DialogContentType::kControl);
@@ -83,7 +84,7 @@ FileHandlerLaunchDialogView::CreateAboveAppInfoView() {
       file_paths_[0].BaseName(), *style.custom_font, fixed_width() * 2 / 3);
   question_label->SetText(l10n_util::GetStringFUTF16(
       IDS_WEB_APP_FILE_HANDLING_DIALOG_QUESTION, {file_name_text}, &offsets));
-  DCHECK_EQ(1u, offsets.size());
+  CHECK_EQ(1u, offsets.size(), base::NotFatalUntil::M162);
   question_label->AddStyleRange(
       gfx::Range(offsets[0], offsets[0] + file_name_text.length()), style);
   return question_label;
@@ -115,7 +116,9 @@ FileHandlerLaunchDialogView::CreateBelowAppInfoView() {
   constexpr int kIconSize = 16;
   auto* icon = files_view->AddChildView(
       std::make_unique<views::ImageView>(ui::ImageModel::FromVectorIcon(
-          vector_icons::kDescriptionIcon, ui::kColorIcon, kIconSize)));
+          features::IsRoundedIconsEnabled() ? vector_icons::kDescriptionIcon
+                                            : vector_icons::kDescriptionOldIcon,
+          ui::kColorIcon, kIconSize)));
   const int icon_margin = views::LayoutProvider::Get()->GetDistanceMetric(
       views::DISTANCE_RELATED_LABEL_HORIZONTAL);
   icon->SetProperty(views::kMarginsKey,

@@ -8,6 +8,7 @@
 #import "base/memory/raw_ptr.h"
 #import "base/test/ios/wait_util.h"
 #import "ios/web/common/uikit_ui_util.h"
+#import "ios/web_view/test/fake_cwv_navigation_delegate.h"
 #import "ios/web_view/test/observer.h"
 #import "ios/web_view/test/web_view_inttest_base.h"
 #import "ios/web_view/test/web_view_test_util.h"
@@ -94,7 +95,9 @@ class WebViewFromWKWebViewConfigurationTest : public WebViewInttestBase {
                     windowFeatures:(WKWindowFeatures*)windowFeatures {
   WKWebView* created_web_view = nil;
   configuration.userContentController = [[WKUserContentController alloc] init];
-  _test->SetWebView([[CWVWebView alloc] initWithFrame:UIScreen.mainScreen.bounds
+  CGRect bounds = GetAnyKeyWindow().screen.bounds;
+  CHECK(!CGRectEqualToRect(bounds, CGRectZero));
+  _test->SetWebView([[CWVWebView alloc] initWithFrame:bounds
                                         configuration:self.CWVConfiguration
                                       WKConfiguration:configuration
                                      createdWKWebView:&created_web_view]);
@@ -103,17 +106,13 @@ class WebViewFromWKWebViewConfigurationTest : public WebViewInttestBase {
 }
 @end
 
-@interface NavigationFinishedObserver
-    : NSObject <WKNavigationDelegate, CWVNavigationDelegate>
+@interface NavigationFinishedObserver : NSObject <WKNavigationDelegate>
 @property(nonatomic) BOOL navigationFinished;
 @end
 
 @implementation NavigationFinishedObserver
 - (void)webView:(WKWebView*)webView
     didFinishNavigation:(WKNavigation*)navigation {
-  self.navigationFinished = YES;
-}
-- (void)webViewDidFinishNavigation:(CWVWebView*)webView {
   self.navigationFinished = YES;
 }
 @end
@@ -125,7 +124,8 @@ namespace ios_web_view {
 TEST_F(WebViewFromWKWebViewConfigurationTest, FromWKWebViewConfiguration) {
   ASSERT_TRUE(test_server_->Start());
 
-  CGRect frame = UIScreen.mainScreen.bounds;
+  CGRect frame = GetAnyKeyWindow().screen.bounds;
+  ASSERT_FALSE(CGRectEqualToRect(frame, CGRectZero));
   WKWebViewConfiguration* config = [[WKWebViewConfiguration alloc] init];
   WKWebView* wk_web_view = [[WKWebView alloc] initWithFrame:frame
                                               configuration:config];
@@ -200,11 +200,12 @@ TEST_F(WebViewFromWKWebViewConfigurationTest, FromWKWebViewConfiguration) {
     ASSERT_TRUE(web_view_);
 
     // Waits for the page in window2 (CWVWebView *web_view_) to be loaded
-    observer.navigationFinished = NO;
-    web_view_.navigationDelegate = observer;
+    FakeCWVNavigationDelegate* delegate =
+        [[FakeCWVNavigationDelegate alloc] init];
+    web_view_.navigationDelegate = delegate;
     ASSERT_TRUE(
         base::test::ios::WaitUntilConditionOrTimeout(kWaitForPageLoadTimeout, ^{
-          return observer.navigationFinished;
+          return delegate.navigationFinished;
         }));
     web_view_.navigationDelegate = nil;
 

@@ -34,10 +34,12 @@
 #include "third_party/blink/renderer/platform/text/text_direction.h"
 #include "third_party/blink/renderer/platform/wtf/casting.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
+#include "ui/gfx/geometry/rect.h"
 
 namespace blink {
 
 struct AttributeTriggers;
+class AttachInternalsOptions;
 class Color;
 class DocumentFragment;
 class ElementInternals;
@@ -47,9 +49,12 @@ class HTMLFormElement;
 class KeyboardEvent;
 class PointerEvent;
 class TextControlElement;
+class UIEvent;
 class V8UnionStringLegacyNullToEmptyStringOrTrustedScript;
 class V8UnionBooleanOrTogglePopoverOptions;
 class ShowPopoverOptions;
+class UnboundedEventData;
+enum class PopoverInvokedVia;
 
 enum TranslateAttributeMode {
   kTranslateAttributeYes,
@@ -108,6 +113,12 @@ enum class PopoverHideResult {
   kForcedOpenByInspector,
 };
 
+enum class UnboundedEvents {
+  kFireCancelable,
+  kFireNonCancelable,
+  kSuppress,
+};
+
 class CORE_EXPORT HTMLElement : public Element {
   DEFINE_WRAPPERTYPEINFO();
 
@@ -117,6 +128,10 @@ class CORE_EXPORT HTMLElement : public Element {
   bool HasTagName(const HTMLQualifiedName& name) const {
     DCHECK_EQ(name.NamespaceURI(), namespaceURI());
     return HasLocalName(name.LocalName());
+  }
+
+  ElementType GetElementType() const override {
+    return ElementType::kHTMLElement;
   }
 
   const char* GetHumanReadableName() const override;
@@ -143,6 +158,9 @@ class CORE_EXPORT HTMLElement : public Element {
 
   virtual const AtomicString& autocapitalize() const;
   void setAutocapitalize(const AtomicString&);
+
+  virtual bool autocorrect() const;
+  void setAutocorrect(bool);
 
   virtual bool draggable() const;
   void setDraggable(bool);
@@ -197,10 +215,17 @@ class CORE_EXPORT HTMLElement : public Element {
   // origin trial is over.
   virtual bool IsHTMLFencedFrameElement() const { return false; }
   virtual bool IsHTMLFrameSetElement() const { return false; }
+  // TODO(crbug.com/483423896): Remove this method when the install element
+  // trial is over.
+  virtual bool IsHTMLInstallElement() const { return false; }
   // TODO(crbug.com/443013457): Remove these 2 methods when the
   // permission/usermedia trials are over.
   virtual bool IsHTMLCapabilityElementBase() const { return false; }
+  virtual bool IsHTMLMediaCaptureElementBase() const { return false; }
+  virtual bool IsHTMLMediaTrackElementBase() const { return false; }
   virtual bool IsHTMLUserMediaElement() const { return false; }
+  virtual bool IsHTMLCameraElement() const { return false; }
+  virtual bool IsHTMLMicrophoneElement() const { return false; }
   virtual bool IsHTMLUnknownElement() const { return false; }
   virtual bool IsPluginElement() const { return false; }
 
@@ -210,8 +235,9 @@ class CORE_EXPORT HTMLElement : public Element {
   LabelsNodeList* labels();
   bool HasActiveLabel() const;
 
-  // https://html.spec.whatwg.org/C/#interactive-content
   virtual bool IsInteractiveContent() const;
+  bool HasActivationBehavior() const override;
+  void RunActivationBehavior(Event&, EventDispatchHandlingState*) override;
   void DefaultEventHandler(Event&) override;
 
   // Returns the axes on which this element has native arrow key behavior.
@@ -226,9 +252,11 @@ class CORE_EXPORT HTMLElement : public Element {
 
   bool IsDisabledFormControl() const override;
   bool MatchesEnabledPseudoClass() const override;
+  bool MatchesDisabledPseudoClass() const override;
   bool MatchesReadOnlyPseudoClass() const override;
   bool MatchesReadWritePseudoClass() const override;
   bool MatchesValidityPseudoClasses() const override;
+  bool MatchesDefaultPseudoClass() const override;
   bool willValidate() const override;
   bool IsValidElement() override;
 
@@ -247,16 +275,17 @@ class CORE_EXPORT HTMLElement : public Element {
   int offsetHeightForBinding();
 
   ElementInternals* attachInternals(ExceptionState& exception_state);
+  ElementInternals* attachInternals(const AttachInternalsOptions* options,
+                                    ExceptionState& exception_state);
   virtual FormAssociated* ToFormAssociatedOrNull() { return nullptr; }
   bool IsFormAssociatedCustomElement() const;
 
-  void UpdateDescendantDirectionality(TextDirection direction);
   void UpdateDirectionalityAfterInputTypeChange(const AtomicString& old_value,
                                                 const AtomicString& new_value);
   void AdjustDirectionAutoAfterRecalcAssignedNodes();
   virtual bool CalculateAndAdjustAutoDirectionality();
 
-  V8UnionBooleanOrStringOrUnrestrictedDouble* hidden() const;
+  V8UnionBooleanOrStringOrUnrestrictedDouble::Ret hidden(ScriptState*) const;
   void setHidden(const V8UnionBooleanOrStringOrUnrestrictedDouble*);
 
   // https://html.spec.whatwg.org/C/#potentially-render-blocking
@@ -275,11 +304,13 @@ class CORE_EXPORT HTMLElement : public Element {
   // state in |action|. |include_event_handler_text| adds some additional text
   // to the exception if an exception is thrown. When |expected_document| is
   // set, it will be compared to the current document and return false if they
-  // do not match.
+  // do not match. Passing a non-null |expected_document| also signifies that
+  // this is an internal re-validation check (e.g. after a beforetoggle event),
+  // which will bypass the re-entrancy check for show operations.
   bool IsPopoverReady(PopoverTriggerAction action,
                       ExceptionState* exception_state,
                       bool include_event_handler_text,
-                      Document* expected_document) const;
+                      Document* expected_document);
   bool togglePopover(ExceptionState& exception_state);
   bool togglePopover(V8UnionBooleanOrTogglePopoverOptions* options_or_force,
                      ExceptionState& exception_state);
@@ -301,13 +332,11 @@ class CORE_EXPORT HTMLElement : public Element {
       HidePopoverFocusBehavior focus_behavior,
       HidePopoverTransitionBehavior event_firing,
       ExceptionState* exception_state);
-  void PopoverHideFinishIfNeeded(bool immediate);
-  static const HTMLElement* FindTopmostPopoverAncestor(
+  static HTMLElement* FindTopmostPopoverAncestor(
       Element& new_popover_or_top_layer_element,
-      HeapVector<Member<HTMLElement>>& stack_to_check,
+      HeapVector<Member<HTMLElement>>* stack_to_check,
       Element* new_popovers_invoker,
-      TopLayerElementType top_layer_element_type =
-          TopLayerElementType::kPopover);
+      TopLayerElementType top_layer_element_type);
   static const HTMLElement* TopLayerElementPopoverAncestor(
       Element& top_layer_element,
       TopLayerElementType top_layer_element_type);
@@ -324,7 +353,7 @@ class CORE_EXPORT HTMLElement : public Element {
                                         const Node& node);
   static void HandlePopoverLightDismissForClick(const Node& pointer_down_target,
                                                 const Node& pointer_up_target);
-  void InvokePopover(Element& invoker);
+  void InvokePopover(Element& invoker, PopoverInvokedVia invoked_via);
   void SetPopoverFocusOnShow();
   // This hides all visible popovers up to, but not including,
   // |endpoint|. If |endpoint| is nullptr, all popovers are hidden. Hiding
@@ -363,7 +392,8 @@ class CORE_EXPORT HTMLElement : public Element {
                              CommandEventType command) override;
   bool IsValidBuiltinPopoverCommand(CommandEventType command);
   bool HandleCommandInternal(HTMLElement& invoker,
-                             CommandEventType command) override;
+                             CommandEventType command,
+                             UIEvent* activate_event) override;
   // This is true if this element *can* be a command invoker: it is an element
   // type that supports command invokers (e.g. buttons and menuitems), and the
   // element isn't in a state that disqualifies it (e.g. a disabled state). This
@@ -372,7 +402,7 @@ class CORE_EXPORT HTMLElement : public Element {
   virtual bool CanBeCommandInvoker() const;
   static CommandEventType GetCommandEventType(const AtomicString& type,
                                               ExecutionContext*);
-  virtual bool HandleCommandForActivation();
+  virtual bool HandleCommandForActivation(UIEvent* activate_event);
   Element* commandForElement() const;
   AtomicString command() const;
   void setCommand(const AtomicString& type);
@@ -387,8 +417,20 @@ class CORE_EXPORT HTMLElement : public Element {
   // See comment on this method in element.h
   bool IsRenderedInTopLayer() const override;
 
+  // The Unbounded Element API. See crbug.com/508672616.
+  ScriptPromise<IDLUndefined> showUnboundedElement(ScriptState*);
+  ScriptPromise<IDLUndefined> hideUnboundedElement(ScriptState*);
+  bool IsUnboundedElementActive() const;
+  // Returns true if the state change proceeded, and false if the beforetoggle
+  // event was canceled by the author.
+  bool SetUnboundedElementActive(bool active, UnboundedEvents fire_events);
+  void AttachLayoutTree(AttachContext& context) override;
+  gfx::Rect LastSentUnboundedBounds() const;
+  void SetLastSentUnboundedBounds(const gfx::Rect& bounds);
+
  protected:
   FocusableState SupportsFocus(UpdateBehavior update_behavior) const override;
+  int DefaultTabIndex() const override;
 
   enum AllowPercentage { kDontAllowPercentageValues, kAllowPercentageValues };
   enum AllowZero { kDontAllowZeroValues, kAllowZeroValues };
@@ -397,6 +439,10 @@ class CORE_EXPORT HTMLElement : public Element {
                             const String& value,
                             AllowPercentage = kAllowPercentageValues,
                             AllowZero = kAllowZeroValues);
+  // https://html.spec.whatwg.org/multipage/rendering.html#maps-to-the-pixel-length-property
+  void AddHTMLPixelLengthToStyle(HeapVector<CSSPropertyValue, 8>&,
+                                 CSSPropertyID,
+                                 const String& value);
   void AddHTMLColorToStyle(HeapVector<CSSPropertyValue, 8>&,
                            CSSPropertyID,
                            const String& color);
@@ -441,6 +487,10 @@ class CORE_EXPORT HTMLElement : public Element {
   void FinishParsingChildren() override;
 
  private:
+  bool IsAutocapitalizeOrAutocorrectInheriting() const;
+  UnboundedEventData* GetUnboundedEventData() const;
+  UnboundedEventData& EnsureUnboundedEventData();
+
   String nodeName() const final;
 
   bool IsHTMLElement() const =
@@ -456,9 +506,10 @@ class CORE_EXPORT HTMLElement : public Element {
 
   TranslateAttributeMode GetTranslateAttributeMode() const;
 
+  void HandleKeydownEvent(KeyboardEvent&);
   void HandleKeypressEvent(KeyboardEvent&);
 
-  void SetPopoverInvoker(Element* invoker);
+  void SetPopoverInvoker(Element* invoker, PopoverInvokedVia invoked_via);
 
   // Attempts to hide a popover stack.  Hiding (some) popovers may be prevented
   // by the inspector. In that case, PopoverHideResult::kForceOpenedByInspector

@@ -18,7 +18,8 @@ namespace private_ai {
 // sizes, latencies, and error codes.
 class ConnectionMetrics : public Connection {
  public:
-  explicit ConnectionMetrics(std::unique_ptr<Connection> inner_connection);
+  ConnectionMetrics(std::unique_ptr<Connection> inner_connection,
+                    proto::FeatureName feature_name);
   ~ConnectionMetrics() override;
 
   ConnectionMetrics(const ConnectionMetrics&) = delete;
@@ -29,14 +30,15 @@ class ConnectionMetrics : public Connection {
             base::TimeDelta timeout,
             OnRequestCallback callback) override;
 
-  void OnDestroy(ErrorCode error) override;
+  void OnDestroy(StatusCode status_code) override;
 
  private:
   void OnResponse(base::TimeTicks start_time,
                   OnRequestCallback callback,
-                  base::expected<proto::PrivateAiResponse, ErrorCode> result);
+                  base::expected<proto::PrivateAiResponse, StatusCode> result);
 
   std::unique_ptr<Connection> inner_connection_;
+  const proto::FeatureName feature_name_;
 
   base::WeakPtrFactory<ConnectionMetrics> weak_factory_{this};
 };

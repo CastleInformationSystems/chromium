@@ -13,7 +13,6 @@
 #include "ash/system/status_area_widget.h"
 #include "base/metrics/histogram_functions.h"
 #include "chrome/browser/browser_process.h"
-#include "chrome/browser/media/router/media_router_feature.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/ash/global_media_controls/cast_media_notification_producer_keyed_service.h"
 #include "chrome/browser/ui/ash/global_media_controls/cast_media_notification_producer_keyed_service_factory.h"
@@ -32,6 +31,7 @@
 #include "mojo/public/cpp/bindings/remote.h"
 #include "services/media_session/public/cpp/media_session_service.h"
 #include "ui/views/view.h"
+#include "url/origin.h"
 
 namespace ash {
 
@@ -188,6 +188,14 @@ MediaNotificationProviderImpl::BuildFooterView(
     const std::string& id,
     base::WeakPtr<media_message_center::MediaNotificationItem> item) {
   return BuildFooter(id, item, GetProfile(), media_color_theme_);
+}
+
+void MediaNotificationProviderImpl::UpdateMediaItemSourceOrigin(
+    const std::string& id,
+    const std::optional<url::Origin>& origin) {
+  if (media_session_item_producer_) {
+    media_session_item_producer_->UpdateMediaItemSourceOrigin(id, origin);
+  }
 }
 
 global_media_controls::MediaItemUI*

@@ -8,10 +8,13 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ComponentCallbacks;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.View.OnAttachStateChangeListener;
+import android.view.View.OnLayoutChangeListener;
 import android.view.ViewGroup;
 
 import androidx.annotation.LayoutRes;
@@ -33,22 +36,22 @@ import org.chromium.chrome.browser.back_press.BackPressManager;
 import org.chromium.chrome.browser.bookmarks.BookmarkListEntry.ViewType;
 import org.chromium.chrome.browser.bookmarks.BookmarkUiPrefs.BookmarkRowDisplayPref;
 import org.chromium.chrome.browser.commerce.ShoppingServiceFactory;
-import org.chromium.chrome.browser.device_lock.DeviceLockActivityLauncherImpl;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
 import org.chromium.chrome.browser.price_tracking.PriceDropNotificationManager;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.settings.SettingsNavigationFactory;
-import org.chromium.chrome.browser.signin.SigninAndHistorySyncActivityLauncherImpl;
-import org.chromium.chrome.browser.sync.settings.ManageSyncSettings;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.chrome.browser.ui.native_page.BasicNativePage;
+import org.chromium.chrome.browser.ui.signin.PersonalizedSigninPromoView;
+import org.chromium.chrome.browser.ui.signin.SigninAndHistorySyncActivityLauncher;
 import org.chromium.chrome.browser.ui.signin.signin_promo.BookmarkSigninPromoDelegate;
 import org.chromium.chrome.browser.ui.signin.signin_promo.SigninPromoCoordinator;
 import org.chromium.components.bookmarks.BookmarkId;
 import org.chromium.components.bookmarks.BookmarkItem;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
+import org.chromium.components.browser_ui.device_lock.DeviceLockActivityLauncher;
 import org.chromium.components.browser_ui.modaldialog.AppModalPresenter;
+import org.chromium.components.browser_ui.settings.SettingsNavigation.SettingsFragment;
 import org.chromium.components.browser_ui.util.GlobalDiscardableReferencePool;
 import org.chromium.components.browser_ui.widget.dragreorder.DragReorderableRecyclerViewAdapter;
 import org.chromium.components.browser_ui.widget.dragreorder.DragTouchHandler;
@@ -64,6 +67,7 @@ import org.chromium.components.image_fetcher.ImageFetcherFactory;
 import org.chromium.ui.KeyboardVisibilityDelegate;
 import org.chromium.ui.base.ActivityResultTracker;
 import org.chromium.ui.base.Clipboard;
+import org.chromium.ui.base.ViewUtils;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.edge_to_edge.EdgeToEdgePadAdjuster;
 import org.chromium.ui.modaldialog.ModalDialogManager;
@@ -71,6 +75,7 @@ import org.chromium.ui.modaldialog.ModalDialogManager.ModalDialogType;
 import org.chromium.ui.modelutil.MVCListAdapter.ListItem;
 import org.chromium.ui.modelutil.MVCListAdapter.ModelList;
 import org.chromium.ui.modelutil.PropertyModel;
+import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
 import org.chromium.ui.modelutil.SimpleRecyclerViewAdapter;
 
 import java.util.function.Consumer;
@@ -82,7 +87,6 @@ import java.util.function.Supplier;
 @NullMarked
 public class BookmarkManagerCoordinator
         implements SearchDelegate, BackPressHandler, OnAttachStateChangeListener {
-
     private final SelectionDelegate<BookmarkId> mSelectionDelegate =
             new SelectionDelegate<>() {
                 @Override
@@ -106,7 +110,7 @@ public class BookmarkManagerCoordinator
             // fade animation. Theoretically we could clear it and let the RecyclerView continue
             // normally, but it seems sometimes this is called after bind, and the transient
             // state is really just the fade in animation of the new content. For more details
-            // see https://crbug.com/1496181. Instead, return true to tell the RecyclerView to
+            // see https://crbug.com/40075653. Instead, return true to tell the RecyclerView to
             // reuse the view regardless. The view binding code should be robust enough to
             // handle an in progress animation anyway.
             return true;
@@ -138,11 +142,13 @@ public class BookmarkManagerCoordinator
     private final SnackbarManager mSnackbarManager;
     private final SigninPromoCoordinator mSigninPromoCoordinator;
     private final BookmarkModel mBookmarkModel;
-    private final Profile mProfile;
     private final BookmarkUiPrefs mBookmarkUiPrefs;
     private final ModalDialogManager mModalDialogManager;
     private final ModelList mModelList;
     private final @Nullable BackPressManager mBackPressManager;
+    private final ComponentCallbacks mComponentCallbacks;
+    private @Nullable BookmarkDesktopNavigationCoordinator mDesktopNavigationCoordinator;
+    private @Nullable PropertyModelChangeProcessor mSearchBoxChangeProcessor;
 
     // TODO(https://crbug.com/475144764): Investigate whether activity can be replaced by a Context.
     /**
@@ -162,6 +168,8 @@ public class BookmarkManagerCoordinator
      * @param priceDropNotificationManager Manages price drop notifications.
      * @param edgeToEdgePadAdjusterGenerator Generator for the edge to edge pad adjuster.
      * @param backPressManager BackPressManager for processing back press events.
+     * @param signinAndHistorySyncActivityLauncher Launcher for signin and history sync activities.
+     * @param deviceLockActivityLauncher Launcher for device lock activities.
      */
     public BookmarkManagerCoordinator(
             WindowAndroid windowAndroid,
@@ -176,20 +184,27 @@ public class BookmarkManagerCoordinator
             BookmarkManagerOpener bookmarkManagerOpener,
             PriceDropNotificationManager priceDropNotificationManager,
             @Nullable Function<View, EdgeToEdgePadAdjuster> edgeToEdgePadAdjusterGenerator,
-            @Nullable BackPressManager backPressManager) {
+            @Nullable BackPressManager backPressManager,
+            SigninAndHistorySyncActivityLauncher signinAndHistorySyncActivityLauncher,
+            DeviceLockActivityLauncher deviceLockActivityLauncher) {
         mContext = activity;
-        mProfile = profile;
+        // Resolve the original profile eagerly for regular-profile-backed services; an OTR
+        // `profile` may be destroyed while the bookmark manager is still open.
+        Profile originalProfile = profile.getOriginalProfile();
         mImageFetcher =
                 ImageFetcherFactory.createImageFetcher(
                         ImageFetcherConfig.IN_MEMORY_WITH_DISK_CACHE,
-                        profile.getProfileKey(),
+                        originalProfile.getProfileKey(),
                         GlobalDiscardableReferencePool.getReferencePool());
         mSnackbarManager = snackbarManager;
 
-        mMainView = (ViewGroup) LayoutInflater.from(activity).inflate(R.layout.bookmark_main, null);
-        mBookmarkModel = BookmarkModel.getForProfile(profile);
+        final boolean isDesktopLayoutEnabled = BookmarkUtils.isDesktopBookmarksLayoutEnabled();
+        int layoutId =
+                isDesktopLayoutEnabled ? R.layout.bookmark_main_desktop : R.layout.bookmark_main;
+        mMainView = (ViewGroup) LayoutInflater.from(activity).inflate(layoutId, null);
+        mBookmarkModel = BookmarkModel.getForProfile(originalProfile);
         mBookmarkOpener = bookmarkOpener;
-        ShoppingService service = ShoppingServiceFactory.getForProfile(profile);
+        ShoppingService service = ShoppingServiceFactory.getForProfile(originalProfile);
         if (CommerceFeatureUtils.isShoppingListEligible(service)) {
             service.scheduleSavedProductUpdate();
         }
@@ -200,12 +215,19 @@ public class BookmarkManagerCoordinator
                 mMainView.findViewById(R.id.selectable_list);
         mSelectableListLayout = selectableList;
 
+        mMainView.setFocusable(false);
+        mMainView.setFocusableInTouchMode(false);
+        mMainView.setDefaultFocusHighlightEnabled(false);
+
+        mSelectableListLayout.setFocusable(false);
+        mSelectableListLayout.setFocusableInTouchMode(false);
+        mSelectableListLayout.setDefaultFocusHighlightEnabled(false);
+
         mModelList = new ModelList();
         DragTouchHandler dragTouchHandler = new DragTouchHandler(mContext, mModelList);
 
         // Disable the default long press so that our custom one can be used.
-        dragTouchHandler.setDefaultLongPressDragEnabled(
-                !ChromeFeatureList.sAndroidBookmarkBarFastFollow.isEnabled());
+        dragTouchHandler.setDefaultLongPressDragEnabled(false);
 
         DragReorderableRecyclerViewAdapter dragReorderableRecyclerViewAdapter =
                 new DragAndCancelAdapter(activity, mModelList, dragTouchHandler);
@@ -215,6 +237,17 @@ public class BookmarkManagerCoordinator
                         dragReorderableRecyclerViewAdapter,
                         /* recyclerView= */ null,
                         edgeToEdgePadAdjusterGenerator);
+        if (isDesktopLayoutEnabled) {
+            int padding =
+                    activity.getResources()
+                            .getDimensionPixelSize(R.dimen.bookmark_desktop_content_padding);
+            mRecyclerView.setPaddingRelative(
+                    padding,
+                    mRecyclerView.getPaddingTop(),
+                    padding,
+                    mRecyclerView.getPaddingBottom());
+            mRecyclerView.setClipToPadding(false);
+        }
 
         // Disable everything except move animations. Switching between folders should be as
         // seamless as possible without flickering caused by these animations. While dragging
@@ -230,10 +263,19 @@ public class BookmarkManagerCoordinator
         // Using OneshotSupplier as an alternative to a 2-step initialization process.
         OneshotSupplierImpl<BookmarkDelegate> bookmarkDelegateSupplier =
                 new OneshotSupplierImpl<>();
+        if (isDesktopLayoutEnabled) {
+            View navigationPane = assumeNonNull(mMainView.findViewById(R.id.navigation_pane));
+            mDesktopNavigationCoordinator =
+                    new BookmarkDesktopNavigationCoordinator(
+                            activity, navigationPane, mBookmarkModel, bookmarkDelegateSupplier);
+            updateNavigationPaneVisibility(activity.getResources().getConfiguration());
+        }
+        BookmarkUndoController bookmarkUndoController =
+                new BookmarkUndoController(activity, mBookmarkModel, snackbarManager);
         mBookmarkToolbarCoordinator =
                 new BookmarkToolbarCoordinator(
                         activity,
-                        mProfile,
+                        originalProfile,
                         mSelectableListLayout,
                         mSelectionDelegate,
                         /* searchDelegate= */ this,
@@ -245,24 +287,24 @@ public class BookmarkManagerCoordinator
                         mBookmarkUiPrefs,
                         mModalDialogManager,
                         this::onEndSearch,
-                        () -> IncognitoUtils.isIncognitoModeEnabled(profile),
+                        () -> IncognitoUtils.isIncognitoModeEnabled(originalProfile),
                         bookmarkManagerOpener,
                         mSnackbarManager,
-                        /* nextFocusableView= */ mMainView.findViewById(R.id.list_content));
-        mSelectableListLayout.configureWideDisplayStyle();
+                        /* nextFocusableView= */ mMainView.findViewById(R.id.list_content),
+                        bookmarkUndoController);
+        if (!isDesktopLayoutEnabled) {
+            mSelectableListLayout.configureWideDisplayStyle();
+        }
 
         final @BookmarkRowDisplayPref int displayPref =
                 mBookmarkUiPrefs.getBookmarkRowDisplayPref();
         BookmarkImageFetcher bookmarkImageFetcher =
                 new BookmarkImageFetcher(
-                        profile,
+                        originalProfile,
                         activity,
                         mBookmarkModel,
                         mImageFetcher,
                         BookmarkViewUtils.getRoundedIconGenerator(activity, displayPref));
-
-        BookmarkUndoController bookmarkUndoController =
-                new BookmarkUndoController(activity, mBookmarkModel, snackbarManager);
         Consumer<OnScrollListener> onScrollListenerConsumer =
                 onScrollListener -> mRecyclerView.addOnScrollListener(onScrollListener);
         mMediator =
@@ -279,13 +321,13 @@ public class BookmarkManagerCoordinator
                         dragTouchHandler,
                         isDialogUi,
                         mBackPressStateSupplier,
-                        mProfile,
+                        profile,
                         bookmarkUndoController,
                         mModelList,
                         mBookmarkUiPrefs,
                         this::hideKeyboard,
                         bookmarkImageFetcher,
-                        ShoppingServiceFactory.getForProfile(mProfile),
+                        service,
                         mSnackbarManager,
                         this::canShowSigninPromo,
                         onScrollListenerConsumer,
@@ -295,28 +337,33 @@ public class BookmarkManagerCoordinator
 
         bookmarkDelegateSupplier.set(/* object= */ mMediator);
 
+        if (isDesktopLayoutEnabled) {
+            updateDesktopSearchBoxMargins();
+            updateDesktopSearchBoxPosition(activity.getResources().getConfiguration());
+        }
+
         mMainView.addOnAttachStateChangeListener(this);
 
         mSigninPromoCoordinator =
                 new SigninPromoCoordinator(
                         windowAndroid,
                         activity,
-                        mProfile.getOriginalProfile(),
+                        originalProfile,
                         activityResultTracker,
-                        SigninAndHistorySyncActivityLauncherImpl.get(),
+                        signinAndHistorySyncActivityLauncher,
                         bottomSheetControllerSupplier,
                         mModalDialogManager,
                         snackbarManager,
-                        DeviceLockActivityLauncherImpl.get(),
+                        deviceLockActivityLauncher,
                         new BookmarkSigninPromoDelegate(
                                 activity,
-                                mProfile.getOriginalProfile(),
-                                SigninAndHistorySyncActivityLauncherImpl.get(),
+                                originalProfile,
+                                signinAndHistorySyncActivityLauncher,
                                 mMediator::onPromoVisibilityChange,
                                 this::openSettings));
         dragReorderableRecyclerViewAdapter.registerType(
                 ViewType.SIGNIN_PROMO,
-                mSigninPromoCoordinator::buildPromoView,
+                this::buildSigninPromoView,
                 // SigninPromoCoordinator owns the model and keys for the promo inside it.
                 // The PropertyModel and BookmarkManagerProperties key passed to this binder
                 // method are thus not needed.
@@ -335,13 +382,13 @@ public class BookmarkManagerCoordinator
                 BookmarkManagerViewBinder::bindDividerView);
         dragReorderableRecyclerViewAdapter.registerDraggableType(
                 ViewType.IMPROVED_BOOKMARK_VISUAL,
-                BookmarkManagerCoordinator::buildVisualImprovedBookmarkRow,
+                ImprovedBookmarkRow::buildVisualRow,
                 ImprovedBookmarkRowViewBinder::bind,
                 this::bindDragProperties,
                 mMediator.getDraggabilityProvider());
         dragReorderableRecyclerViewAdapter.registerDraggableType(
                 ViewType.IMPROVED_BOOKMARK_COMPACT,
-                BookmarkManagerCoordinator::buildCompactImprovedBookmarkRow,
+                ImprovedBookmarkRow::buildCompactRow,
                 ImprovedBookmarkRowViewBinder::bind,
                 this::bindDragProperties,
                 mMediator.getDraggabilityProvider());
@@ -359,23 +406,57 @@ public class BookmarkManagerCoordinator
             RecordUserAction.record("MobileBookmarkManagerPageOpen");
         }
 
-        if (ChromeFeatureList.isEnabled(
-                ChromeFeatureList.ENABLE_ESCAPE_HANDLING_FOR_SECONDARY_ACTIVITIES)) {
-            mBackPressManager = backPressManager;
-        } else {
-            mBackPressManager = null;
-        }
+        mBackPressManager = backPressManager;
+
+        mComponentCallbacks =
+                new ComponentCallbacks() {
+                    @Override
+                    public void onConfigurationChanged(Configuration newConfig) {
+                        if (BookmarkUtils.isDesktopBookmarksLayoutEnabled()) {
+                            int padding =
+                                    mContext.getResources()
+                                            .getDimensionPixelSize(
+                                                    R.dimen.bookmark_desktop_content_padding);
+                            mRecyclerView.setPaddingRelative(
+                                    padding,
+                                    mRecyclerView.getPaddingTop(),
+                                    padding,
+                                    mRecyclerView.getPaddingBottom());
+
+                            updateNavigationPaneVisibility(newConfig);
+                            updateDesktopSearchBoxMargins();
+                            updateDesktopSearchBoxPosition(newConfig);
+
+                            if (mDesktopNavigationCoordinator != null) {
+                                mDesktopNavigationCoordinator.onConfigurationChanged(newConfig);
+                            }
+
+                            mBookmarkToolbarCoordinator.onConfigurationChanged(newConfig);
+                        }
+                    }
+
+                    @Override
+                    public void onLowMemory() {}
+                };
+        mContext.registerComponentCallbacks(mComponentCallbacks);
     }
 
     // Public API implementation.
 
     /** Destroys and cleans up itself. This must be called after done using this class. */
     public void onDestroyed() {
+        if (mSearchBoxChangeProcessor != null) {
+            mSearchBoxChangeProcessor.destroy();
+        }
+        mContext.unregisterComponentCallbacks(mComponentCallbacks);
         RecordUserAction.record("MobileBookmarkManagerClose");
         mMainView.removeOnAttachStateChangeListener(this);
         mSelectableListLayout.onDestroyed();
         mMediator.onDestroy();
         mSigninPromoCoordinator.destroy();
+        if (mDesktopNavigationCoordinator != null) {
+            mDesktopNavigationCoordinator.destroy();
+        }
     }
 
     /** Returns the view that shows the main bookmarks UI. */
@@ -437,8 +518,7 @@ public class BookmarkManagerCoordinator
     @Override
     public boolean invokeBackActionOnEscape() {
         // Back action should NOT be invoked on escape for tablets.
-        return !ChromeFeatureList.isEnabled(
-                ChromeFeatureList.ENABLE_ESCAPE_HANDLING_FOR_SECONDARY_ACTIVITIES);
+        return false;
     }
 
     @Override
@@ -469,6 +549,19 @@ public class BookmarkManagerCoordinator
     }
 
     @VisibleForTesting
+    View buildSigninPromoView(ViewGroup parent) {
+        View view = mSigninPromoCoordinator.buildPromoView(parent);
+        if (BookmarkUtils.isDesktopBookmarksLayoutEnabled()) {
+            PersonalizedSigninPromoView promoView =
+                    view.findViewById(R.id.signin_promo_view_container);
+            if (promoView != null) {
+                promoView.setCardBackgroundResource(R.drawable.bookmark_promo_desktop_background);
+            }
+        }
+        return view;
+    }
+
+    @VisibleForTesting
     View buildBatchUploadCardView(ViewGroup parent) {
         // The signin_settings_card_view is used for Batch Upload Cards.
         return inflate(parent, R.layout.signin_settings_card_view);
@@ -487,23 +580,51 @@ public class BookmarkManagerCoordinator
         return inflate(parent, R.layout.list_section_divider);
     }
 
-    static ImprovedBookmarkRow buildCompactImprovedBookmarkRow(ViewGroup parent) {
-        ImprovedBookmarkRow row = ImprovedBookmarkRow.buildView(parent.getContext(), false);
-        return row;
-    }
-
-    static ImprovedBookmarkRow buildVisualImprovedBookmarkRow(ViewGroup parent) {
-        ImprovedBookmarkRow row = ImprovedBookmarkRow.buildView(parent.getContext(), true);
-        return row;
-    }
-
-    View buildSearchBoxRow(ViewGroup parent) {
-        return inflate(parent, R.layout.bookmark_search_box_row);
+    BookmarkSearchBoxRow buildSearchBoxRow(ViewGroup parent) {
+        return (BookmarkSearchBoxRow) inflate(parent, R.layout.bookmark_search_box_row);
     }
 
     View buildEmptyStateView(ViewGroup parent) {
         ViewGroup emptyStateView = (ViewGroup) inflate(parent, R.layout.empty_state_view);
         emptyStateView.setTouchscreenBlocksFocus(true);
+        emptyStateView.setFocusable(false);
+        // Adjust the empty state view height dynamically to fill the remaining space in the
+        // RecyclerView. Since R.layout.empty_state_view is a shared layout of height match_parent,
+        // displaying it alongside the search box in the RecyclerView would exceed the viewport
+        // height and cause the page to scroll unnecessarily.
+        OnLayoutChangeListener layoutChangeListener =
+                (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                    int parentHeight = parent.getHeight();
+                    int targetHeight =
+                            parentHeight - emptyStateView.getTop() - parent.getPaddingBottom();
+                    if (targetHeight > 0
+                            && emptyStateView.getLayoutParams().height != targetHeight) {
+                        emptyStateView.getLayoutParams().height = targetHeight;
+                        emptyStateView.post(
+                                () ->
+                                        ViewUtils.requestLayout(
+                                                emptyStateView,
+                                                "BookmarkManagerCoordinator"
+                                                        + ".buildEmptyStateView"));
+                    }
+                };
+        emptyStateView.addOnLayoutChangeListener(layoutChangeListener);
+        emptyStateView.addOnAttachStateChangeListener(
+                new OnAttachStateChangeListener() {
+                    @Override
+                    public void onViewAttachedToWindow(View v) {
+                        parent.addOnLayoutChangeListener(layoutChangeListener);
+                        ViewUtils.requestLayout(
+                                v,
+                                "BookmarkManagerCoordinator.buildEmptyStateView"
+                                        + ".onViewAttachedToWindow");
+                    }
+
+                    @Override
+                    public void onViewDetachedFromWindow(View v) {
+                        parent.removeOnLayoutChangeListener(layoutChangeListener);
+                    }
+                });
         return emptyStateView;
     }
 
@@ -620,20 +741,81 @@ public class BookmarkManagerCoordinator
         return mBookmarkUiPrefs;
     }
 
+    private void updateNavigationPaneVisibility(Configuration config) {
+        View navigationPane = mMainView.findViewById(R.id.navigation_pane);
+        if (navigationPane != null) {
+            navigationPane.setVisibility(
+                    config.screenWidthDp < BookmarkUtils.WIDE_DISPLAY_THRESHOLD_DP
+                            ? View.GONE
+                            : View.VISIBLE);
+        }
+    }
+
+    private void updateDesktopSearchBoxMargins() {
+        BookmarkSearchBoxRow searchBoxView = mMainView.findViewById(R.id.desktop_search_box_row);
+        if (searchBoxView != null) {
+            int padding =
+                    mContext.getResources()
+                            .getDimensionPixelSize(R.dimen.bookmark_desktop_content_padding);
+            int margin =
+                    mContext.getResources()
+                            .getDimensionPixelSize(R.dimen.search_box_embedder_margin_horizontal);
+            ViewGroup.MarginLayoutParams params =
+                    (ViewGroup.MarginLayoutParams) searchBoxView.getLayoutParams();
+            params.setMarginStart(margin + padding);
+            params.setMarginEnd(margin + padding);
+            searchBoxView.setLayoutParams(params);
+        }
+    }
+
+    private void updateDesktopSearchBoxPosition(Configuration config) {
+        if (!BookmarkUtils.isDesktopBookmarksLayoutEnabled()) {
+            return;
+        }
+        BookmarkSearchBoxRow searchBoxView = mMainView.findViewById(R.id.desktop_search_box_row);
+        boolean isSmallScreen = config.screenWidthDp < BookmarkUtils.WIDE_DISPLAY_THRESHOLD_DP;
+        if (searchBoxView != null) {
+            searchBoxView.setVisibility(isSmallScreen ? View.GONE : View.VISIBLE);
+            if (isSmallScreen) {
+                if (mSearchBoxChangeProcessor != null) {
+                    mSearchBoxChangeProcessor.destroy();
+                    mSearchBoxChangeProcessor = null;
+                }
+            } else {
+                if (mSearchBoxChangeProcessor == null) {
+                    PropertyModel searchBoxPropertyModel =
+                            mMediator.getOrCreateSearchBoxPropertyModel();
+                    mSearchBoxChangeProcessor =
+                            PropertyModelChangeProcessor.create(
+                                    searchBoxPropertyModel,
+                                    searchBoxView,
+                                    BookmarkSearchBoxRowViewBinder.createViewBinder());
+                }
+            }
+        }
+        mMediator.setSearchBoxInline(isSmallScreen);
+    }
+
     private void openSettings() {
         SettingsNavigationFactory.createSettingsNavigation()
-                .startSettings(mContext, ManageSyncSettings.class);
+                .startSettings(mContext, SettingsFragment.MANAGE_SYNC);
     }
 
     @Nullable BackPressManager getBackPressManagerForTesting() {
         return mBackPressManager;
     }
 
+    @Nullable PropertyModelChangeProcessor getSearchBoxChangeProcessorForTesting() {
+        return mSearchBoxChangeProcessor;
+    }
+
+    ComponentCallbacks getComponentCallbacksForTesting() {
+        return mComponentCallbacks;
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private void bindDragProperties(
             RecyclerView.ViewHolder viewHolder, ItemTouchHelper itemTouchHelper) {
-        if (!ChromeFeatureList.sAndroidBookmarkBarFastFollow.isEnabled()) return;
-
         int position = viewHolder.getBindingAdapterPosition();
         if (position == RecyclerView.NO_POSITION) return;
 

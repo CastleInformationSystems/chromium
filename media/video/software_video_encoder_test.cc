@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 
+#include "base/barrier_closure.h"
 #include "base/containers/heap_array.h"
 #include "base/feature_list.h"
 #include "base/functional/callback_helpers.h"
@@ -29,7 +30,9 @@
 #include "media/base/video_encoder.h"
 #include "media/base/video_frame.h"
 #include "media/base/video_util.h"
+#include "media/media_buildflags.h"
 #include "media/video/video_encode_accelerator_adapter.h"
+#include "media/video/video_encoder_info.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/libyuv/include/libyuv.h"
 
@@ -103,7 +106,7 @@ class SoftwareVideoEncoderTest
 
     if (codec_ == VideoCodec::kH264) {
 #if BUILDFLAG(ENABLE_FFMPEG_VIDEO_DECODERS)
-      decoder_ = std::make_unique<FFmpegVideoDecoder>(&media_log_);
+      decoder_ = std::make_unique<FFmpegVideoDecoder>(media_log_.Clone());
 #endif
     } else if (codec_ == VideoCodec::kVP8 || codec_ == VideoCodec::kVP9) {
 #if BUILDFLAG(ENABLE_LIBVPX)
@@ -132,6 +135,7 @@ class SoftwareVideoEncoderTest
     if (xor_mask) {
       auto frame = frame_pool_.CreateFrame(format, size, gfx::Rect(size), size,
                                            timestamp);
+      frame->set_color_space(gfx::ColorSpace::CreateREC601());
       FillFourColors(*frame, xor_mask);
       return frame;
     }
@@ -141,6 +145,7 @@ class SoftwareVideoEncoderTest
       four_colors_frame_.reset();
       four_colors_frame_ = frame_pool_.CreateFrame(
           format, size, gfx::Rect(size), size, timestamp);
+      four_colors_frame_->set_color_space(gfx::ColorSpace::CreateREC601());
       FillFourColors(*four_colors_frame_);
     }
 
@@ -174,7 +179,7 @@ class SoftwareVideoEncoderTest
 #endif
       case media::VideoCodec::kH264:
 #if BUILDFLAG(ENABLE_OPENH264)
-        return std::make_unique<OpenH264VideoEncoder>();
+        return CreateOpenH264VideoEncoder();
 #else
         return nullptr;
 #endif
@@ -197,10 +202,8 @@ class SoftwareVideoEncoderTest
     enforcer->location = loc.ToString();
     auto check_callback = base::BindLambdaForTesting(
         [enforcer{std::move(enforcer)}](EncoderStatus s) {
-          ASSERT_TRUE(s.is_ok())
-              << " Callback created: " << enforcer->location
-              << " Code: " << std::hex << static_cast<StatusCodeType>(s.code())
-              << " Error: " << s.message();
+          ASSERT_TRUE(s.is_ok()) << " Callback created: " << enforcer->location
+                                 << " Error: " << MediaSerializeForTesting(s);
           enforcer->called = true;
         });
 
@@ -229,8 +232,7 @@ class SoftwareVideoEncoderTest
     return base::BindLambdaForTesting(
         [enforcer{std::move(enforcer)}](DecoderStatus s) {
           EXPECT_TRUE(s.is_ok()) << " Callback created: " << enforcer->location
-                                 << " Code: " << static_cast<int>(s.code())
-                                 << " Error: " << s.message();
+                                 << " Error: " << MediaSerializeForTesting(s);
           enforcer->called = true;
         });
   }
@@ -243,8 +245,7 @@ class SoftwareVideoEncoderTest
                      base::BindLambdaForTesting([&](DecoderStatus status) {
                        EXPECT_TRUE(status.is_ok())
                            << " Callback created: " << location.ToString()
-                           << " Code: " << static_cast<int>(status.code())
-                           << " Error: " << status.message();
+                           << " Error: " << MediaSerializeForTesting(status);
                        run_loop.Quit();
                      }));
     run_loop.Run(location);
@@ -283,6 +284,30 @@ class SoftwareVideoEncoderTest
     return default_options;
   }
 
+  int GetTolerance(VideoPixelFormat format) const {
+    // Tolerance scales with the sample value range of the pixel format:
+    // 8-bit (range 0..255): tolerance = 10 (~3.9% relative error)
+    // 10-bit (range 0..1023): tolerance = 35 (~3.4% relative error)
+    // 12-bit (range 0..4095): tolerance = 140 (~3.4% relative error)
+    if (format == PIXEL_FORMAT_YUV420P10 || format == PIXEL_FORMAT_YUV422P10 ||
+        format == PIXEL_FORMAT_YUV444P10 || format == PIXEL_FORMAT_YUV420AP10) {
+      return 35;
+    }
+    if (format == PIXEL_FORMAT_YUV420P12 || format == PIXEL_FORMAT_YUV422P12 ||
+        format == PIXEL_FORMAT_YUV444P12) {
+      return 140;
+    }
+    return 10;
+  }
+
+  int GetMaxDiffPixels(const VideoFrame& frame) const {
+    // Scale allowed differing pixel count by the inverse chroma subsampling
+    // area.
+    return frame.visible_rect().width() * 4 /
+           VideoFrame::SampleSize(frame.format(), VideoFrame::Plane::kU)
+               .GetArea();
+  }
+
   int AssignNextTemporalId(int frame_index, int number_temporal_layers) {
     if (number_temporal_layers <= 1) {
       return 0;
@@ -316,6 +341,7 @@ class SoftwareVideoEncoderTest
 };
 
 class H264VideoEncoderTest : public SoftwareVideoEncoderTest {};
+class Vpx10BitVideoEncoderTest : public SoftwareVideoEncoderTest {};
 class SVCVideoEncoderTest : public SoftwareVideoEncoderTest {};
 class ManualSVCVideoEncoderTest : public SoftwareVideoEncoderTest {};
 class LargeTimestampOverflowTest : public SoftwareVideoEncoderTest {};
@@ -435,6 +461,9 @@ TEST_P(SoftwareVideoEncoderTest, OutputCountEqualsFrameCount) {
           std::optional<VideoEncoder::CodecDescription> desc) {
         EXPECT_FALSE(output.data.empty());
         EXPECT_EQ(output.timestamp, frame_duration * outputs_count);
+        ASSERT_TRUE(output.qp.has_value());
+        EXPECT_GE(*output.qp, 0.0);
+        EXPECT_LE(*output.qp, 1.0);
         outputs_count++;
       });
 
@@ -472,6 +501,9 @@ TEST_P(SoftwareVideoEncoderTest, PerFrameQpEncoding) {
       [&](VideoEncoderOutput output,
           std::optional<VideoEncoder::CodecDescription> desc) {
         EXPECT_FALSE(output.data.empty());
+        ASSERT_TRUE(output.qp.has_value());
+        EXPECT_GE(*output.qp, 0.0);
+        EXPECT_LE(*output.qp, 1.0);
         outputs_count++;
       });
 
@@ -524,6 +556,12 @@ TEST_P(LargeTimestampOverflowTest, LargeTimestampOverflow) {
 }
 
 #if BUILDFLAG(ENABLE_FFMPEG_VIDEO_DECODERS)
+
+// 4 seconds of video at 25fps (100 frames) is enough to verify the initial
+// keyframe, delta frames, and a periodic keyframe at the 3s mark while keeping
+// the round-trip encode/decode test fast.
+constexpr int kEncodeDecodeClipDurationSeconds = 4;
+
 TEST_P(SoftwareVideoEncoderTest, EncodeAndDecode) {
   VideoEncoder::Options options = CreateDefaultOptions();
   options.frame_size = gfx::Size(320, 200);
@@ -533,8 +571,8 @@ TEST_P(SoftwareVideoEncoderTest, EncodeAndDecode) {
     options.avc.produce_annexb = true;
   options.keyframe_interval = options.framerate.value() * 3;  // every 3s
   base::circular_deque<scoped_refptr<VideoFrame>> frames_to_encode;
-  int total_frames_count =
-      options.framerate.value() * 10;  // total duration 10s
+  const int total_frames_count =
+      options.framerate.value() * kEncodeDecodeClipDurationSeconds;
   int total_decoded_frames = 0;
 
   auto frame_duration = base::Seconds(1.0 / options.framerate.value());
@@ -559,10 +597,19 @@ TEST_P(SoftwareVideoEncoderTest, EncodeAndDecode) {
                   original_frame->visible_rect().size());
         EXPECT_EQ(decoded_frame->format(),
                   GetExpectedOutputPixelFormat(profile_));
-        if (decoded_frame->format() == original_frame->format()) {
-          EXPECT_LE(CountDifferentPixels(*decoded_frame, *original_frame, 10),
-                    original_frame->visible_rect().width());
+        scoped_refptr<VideoFrame> ref_frame = original_frame;
+        if (decoded_frame->format() != original_frame->format()) {
+          ref_frame = frame_pool_.CreateFrame(
+              decoded_frame->format(), original_frame->coded_size(),
+              original_frame->visible_rect(), original_frame->natural_size(),
+              original_frame->timestamp());
+          ASSERT_TRUE(
+              frame_converter_.ConvertAndScale(*original_frame, *ref_frame)
+                  .is_ok());
         }
+        EXPECT_LE(CountDifferentPixels(*decoded_frame, *ref_frame,
+                                       GetTolerance(ref_frame->format())),
+                  GetMaxDiffPixels(*ref_frame));
         ++total_decoded_frames;
       });
 
@@ -590,6 +637,46 @@ TEST_P(SoftwareVideoEncoderTest, EncodeAndDecode) {
   EXPECT_EQ(total_decoded_frames, total_frames_count);
 }
 
+TEST_P(Vpx10BitVideoEncoderTest, EncodeDifferentMemoryTypes) {
+  VideoEncoder::Options options = CreateDefaultOptions();
+  options.frame_size = gfx::Size(2000, 2000);
+
+  encoder_->Initialize(profile_, options, /*info_cb=*/base::DoNothing(),
+                       /*output_cb=*/base::DoNothing(),
+                       ValidateStatusThenQuitCB());
+  RunUntilQuit();
+
+  VideoPixelFormat format1 = (profile_ == VP9PROFILE_PROFILE2)
+                                 ? PIXEL_FORMAT_YUV420P10
+                                 : PIXEL_FORMAT_YUV444P10;
+  VideoPixelFormat format2 =
+      (profile_ == VP9PROFILE_PROFILE2) ? PIXEL_FORMAT_I420 : PIXEL_FORMAT_I444;
+
+  // Encode a frame that doesn't need its own memory wrapper allocation.
+  auto frame1 = media::VideoFrame::CreateZeroInitializedFrame(
+      format1, options.frame_size, gfx::Rect(options.frame_size),
+      options.frame_size, base::Seconds(1));
+  encoder_->Encode(std::move(frame1), VideoEncoder::EncodeOptions(true),
+                   ValidateStatusThenQuitCB());
+  ASSERT_NO_FATAL_FAILURE(RunUntilQuit());
+
+  // Encode a frame that DOES need its own memory wrapper allocation.
+  auto frame2 = media::VideoFrame::CreateZeroInitializedFrame(
+      format2, options.frame_size, gfx::Rect(options.frame_size),
+      options.frame_size, base::Seconds(2));
+  encoder_->Encode(std::move(frame2), VideoEncoder::EncodeOptions(false),
+                   ValidateStatusThenQuitCB());
+  ASSERT_NO_FATAL_FAILURE(RunUntilQuit());
+
+  // Encode the first format again.
+  auto frame3 = media::VideoFrame::CreateZeroInitializedFrame(
+      format1, options.frame_size, gfx::Rect(options.frame_size),
+      options.frame_size, base::Seconds(3));
+  encoder_->Encode(std::move(frame3), VideoEncoder::EncodeOptions(false),
+                   ValidateStatusThenQuitCB());
+  ASSERT_NO_FATAL_FAILURE(RunUntilQuit());
+}
+
 TEST_P(SoftwareVideoEncoderTest, EncodeAndDecodeWithEnablingDrop) {
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitAndEnableFeature(kWebCodecsVideoEncoderFrameDrop);
@@ -607,7 +694,7 @@ TEST_P(SoftwareVideoEncoderTest, EncodeAndDecodeWithEnablingDrop) {
 
   base::circular_deque<scoped_refptr<VideoFrame>> frames_to_encode;
   const int total_frames_count =
-      options.framerate.value() * 10;  // total duration 10s
+      options.framerate.value() * kEncodeDecodeClipDurationSeconds;
   int total_decoded_frames = 0;
   int dropped_frames_count = 0;
   base::circular_deque<base::TimeDelta> dropped_frame_timestamps;
@@ -650,10 +737,19 @@ TEST_P(SoftwareVideoEncoderTest, EncodeAndDecodeWithEnablingDrop) {
                   original_frame->visible_rect().size());
         EXPECT_EQ(decoded_frame->format(),
                   GetExpectedOutputPixelFormat(profile_));
-        if (decoded_frame->format() == original_frame->format()) {
-          EXPECT_LE(CountDifferentPixels(*decoded_frame, *original_frame, 10),
-                    original_frame->visible_rect().width());
+        scoped_refptr<VideoFrame> ref_frame = original_frame;
+        if (decoded_frame->format() != original_frame->format()) {
+          ref_frame = frame_pool_.CreateFrame(
+              decoded_frame->format(), original_frame->coded_size(),
+              original_frame->visible_rect(), original_frame->natural_size(),
+              original_frame->timestamp());
+          ASSERT_TRUE(
+              frame_converter_.ConvertAndScale(*original_frame, *ref_frame)
+                  .is_ok());
         }
+        EXPECT_LE(CountDifferentPixels(*decoded_frame, *ref_frame,
+                                       GetTolerance(ref_frame->format())),
+                  GetMaxDiffPixels(*ref_frame));
         ++total_decoded_frames;
       });
 
@@ -1331,6 +1427,79 @@ TEST_P(H264VideoEncoderTest, AvcExtraData) {
   EXPECT_EQ(outputs_count, 3);
 }
 
+TEST_P(H264VideoEncoderTest, OversizedFrameSilentFailure) {
+  VideoEncoder::Options options = CreateDefaultOptions();
+  options.frame_size = gfx::Size(1024, 1024);
+  options.bitrate = Bitrate::ConstantBitrate(1000000u);
+  options.framerate = 25;
+  if (codec_ == VideoCodec::kH264) {
+    options.avc.produce_annexb = true;
+  }
+
+  int total_decoded_frames = 0;
+
+  scoped_refptr<VideoFrame> reference_frame;
+
+  VideoEncoder::OutputCB encoder_output_cb = base::BindLambdaForTesting(
+      [&, this](VideoEncoderOutput output,
+                std::optional<VideoEncoder::CodecDescription> desc) {
+        auto buffer = DecoderBuffer::FromArray(std::move(output.data));
+        buffer->set_timestamp(output.timestamp);
+        buffer->set_is_key_frame(output.key_frame);
+        decoder_->Decode(std::move(buffer), DecoderStatusCB());
+      });
+
+  VideoDecoder::OutputCB decoder_output_cb =
+      base::BindLambdaForTesting([&](scoped_refptr<VideoFrame> decoded_frame) {
+        ASSERT_TRUE(reference_frame);
+
+        EXPECT_EQ(decoded_frame->timestamp(), reference_frame->timestamp());
+        EXPECT_EQ(decoded_frame->visible_rect().size(),
+                  reference_frame->visible_rect().size());
+
+        // This validates that the encoder actually encoded our input frame,
+        // and didn't just read uninitialized memory.
+        if (decoded_frame->format() == reference_frame->format()) {
+          // Allow up to 1% of pixels to be different due to compression
+          // artifacts.
+          const int kAllowedDifferentPixels =
+              reference_frame->visible_rect().size().GetArea() / 100;
+          EXPECT_LE(CountDifferentPixels(*decoded_frame, *reference_frame, 10),
+                    kAllowedDifferentPixels);
+        }
+        ++total_decoded_frames;
+      });
+
+  PrepareDecoder(options.frame_size, std::move(decoder_output_cb));
+
+  encoder_->Initialize(profile_, options, /*info_cb=*/base::DoNothing(),
+                       std::move(encoder_output_cb),
+                       ValidateStatusThenQuitCB());
+  RunUntilQuit();
+
+  // Create frames with identical colors but vastly different sizes.
+  constexpr uint32_t kXorMask = 0x123456;
+  auto oversized_frame = CreateFrame(gfx::Size(4096, 4096), pixel_format_,
+                                     base::TimeDelta(), kXorMask);
+  ASSERT_TRUE(oversized_frame) << "Failed to allocate oversized frame";
+  oversized_frame->set_color_space(gfx::ColorSpace::CreateREC709());
+
+  reference_frame = CreateFrame(options.frame_size, pixel_format_,
+                                base::TimeDelta(), kXorMask);
+  ASSERT_TRUE(reference_frame) << "Failed to allocate reference frame";
+
+  encoder_->Encode(std::move(oversized_frame),
+                   VideoEncoder::EncodeOptions(false),
+                   ValidateStatusThenQuitCB());
+  RunUntilQuit();
+
+  encoder_->Flush(ValidateStatusThenQuitCB());
+  RunUntilQuit();
+  DecodeAndWaitForStatus(DecoderBuffer::CreateEOSBuffer());
+
+  EXPECT_EQ(total_decoded_frames, 1);
+}
+
 TEST_P(H264VideoEncoderTest, AnnexB) {
   int outputs_count = 0;
   VideoEncoder::Options options = CreateDefaultOptions();
@@ -1465,6 +1634,11 @@ std::string PrintTestParams(
 SwVideoTestParams kH264Params[] = {
     {VideoCodec::kH264, H264PROFILE_BASELINE, PIXEL_FORMAT_I420},
     {VideoCodec::kH264, H264PROFILE_BASELINE, PIXEL_FORMAT_XRGB},
+    {VideoCodec::kH264, H264PROFILE_BASELINE, PIXEL_FORMAT_YUV420P10},
+    {VideoCodec::kH264, H264PROFILE_BASELINE, PIXEL_FORMAT_YUV422P10},
+    {VideoCodec::kH264, H264PROFILE_BASELINE, PIXEL_FORMAT_YUV444P10},
+    {VideoCodec::kH264, H264PROFILE_BASELINE, PIXEL_FORMAT_YUV420P12},
+    {VideoCodec::kH264, H264PROFILE_BASELINE, PIXEL_FORMAT_YUV420AP10},
     {VideoCodec::kH264, H264PROFILE_MAIN, PIXEL_FORMAT_I420},
     {VideoCodec::kH264, H264PROFILE_HIGH, PIXEL_FORMAT_I420},
 };
@@ -1510,21 +1684,42 @@ SwVideoTestParams kVpxParams[] = {
     {VideoCodec::kVP9, VP9PROFILE_PROFILE0, PIXEL_FORMAT_I420},
     {VideoCodec::kVP9, VP9PROFILE_PROFILE0, PIXEL_FORMAT_NV12},
     {VideoCodec::kVP9, VP9PROFILE_PROFILE0, PIXEL_FORMAT_XRGB},
+    {VideoCodec::kVP9, VP9PROFILE_PROFILE0, PIXEL_FORMAT_YUV420P10},
+    {VideoCodec::kVP9, VP9PROFILE_PROFILE0, PIXEL_FORMAT_YUV422P10},
+    {VideoCodec::kVP9, VP9PROFILE_PROFILE0, PIXEL_FORMAT_YUV444P10},
     {VideoCodec::kVP9, VP9PROFILE_PROFILE1, PIXEL_FORMAT_I444},
     {VideoCodec::kVP9, VP9PROFILE_PROFILE1, PIXEL_FORMAT_NV12},
     {VideoCodec::kVP9, VP9PROFILE_PROFILE1, PIXEL_FORMAT_XRGB},
+    {VideoCodec::kVP9, VP9PROFILE_PROFILE1, PIXEL_FORMAT_YUV420P10},
+    {VideoCodec::kVP9, VP9PROFILE_PROFILE1, PIXEL_FORMAT_YUV444P10},
     {VideoCodec::kVP9, VP9PROFILE_PROFILE2, PIXEL_FORMAT_I420},
     {VideoCodec::kVP9, VP9PROFILE_PROFILE2, PIXEL_FORMAT_NV12},
     {VideoCodec::kVP9, VP9PROFILE_PROFILE2, PIXEL_FORMAT_XRGB},
+    {VideoCodec::kVP9, VP9PROFILE_PROFILE2, PIXEL_FORMAT_YUV420P10},
+    {VideoCodec::kVP9, VP9PROFILE_PROFILE2, PIXEL_FORMAT_YUV420P12},
     {VideoCodec::kVP9, VP9PROFILE_PROFILE3, PIXEL_FORMAT_I444},
     {VideoCodec::kVP9, VP9PROFILE_PROFILE3, PIXEL_FORMAT_NV12},
     {VideoCodec::kVP9, VP9PROFILE_PROFILE3, PIXEL_FORMAT_XRGB},
+    {VideoCodec::kVP9, VP9PROFILE_PROFILE3, PIXEL_FORMAT_YUV444P10},
     {VideoCodec::kVP8, VP8PROFILE_ANY, PIXEL_FORMAT_I420},
-    {VideoCodec::kVP8, VP8PROFILE_ANY, PIXEL_FORMAT_XRGB}};
+    {VideoCodec::kVP8, VP8PROFILE_ANY, PIXEL_FORMAT_NV12},
+    {VideoCodec::kVP8, VP8PROFILE_ANY, PIXEL_FORMAT_XRGB},
+    {VideoCodec::kVP8, VP8PROFILE_ANY, PIXEL_FORMAT_YUV420P10}};
 
 INSTANTIATE_TEST_SUITE_P(VpxGeneric,
                          SoftwareVideoEncoderTest,
                          ::testing::ValuesIn(kVpxParams),
+                         PrintTestParams);
+
+SwVideoTestParams kVpx10BitParams[] = {
+    {VideoCodec::kVP9, VP9PROFILE_PROFILE2, PIXEL_FORMAT_I420},
+    {VideoCodec::kVP9, VP9PROFILE_PROFILE2, PIXEL_FORMAT_YUV420P10},
+    {VideoCodec::kVP9, VP9PROFILE_PROFILE3, PIXEL_FORMAT_I420},
+    {VideoCodec::kVP9, VP9PROFILE_PROFILE3, PIXEL_FORMAT_YUV444P10}};
+
+INSTANTIATE_TEST_SUITE_P(Vpx10BitSpecific,
+                         Vpx10BitVideoEncoderTest,
+                         ::testing::ValuesIn(kVpx10BitParams),
                          PrintTestParams);
 
 SwVideoTestParams kVpxSVCParams[] = {
@@ -1565,9 +1760,13 @@ SwVideoTestParams kAv1Params[] = {
     {VideoCodec::kAV1, AV1PROFILE_PROFILE_MAIN, PIXEL_FORMAT_I420},
     {VideoCodec::kAV1, AV1PROFILE_PROFILE_MAIN, PIXEL_FORMAT_NV12},
     {VideoCodec::kAV1, AV1PROFILE_PROFILE_MAIN, PIXEL_FORMAT_XRGB},
+    {VideoCodec::kAV1, AV1PROFILE_PROFILE_MAIN, PIXEL_FORMAT_YUV420P10},
+    {VideoCodec::kAV1, AV1PROFILE_PROFILE_MAIN, PIXEL_FORMAT_YUV422P10},
+    {VideoCodec::kAV1, AV1PROFILE_PROFILE_MAIN, PIXEL_FORMAT_YUV444P10},
     {VideoCodec::kAV1, AV1PROFILE_PROFILE_HIGH, PIXEL_FORMAT_I444},
     {VideoCodec::kAV1, AV1PROFILE_PROFILE_HIGH, PIXEL_FORMAT_NV12},
-    {VideoCodec::kAV1, AV1PROFILE_PROFILE_HIGH, PIXEL_FORMAT_XRGB}};
+    {VideoCodec::kAV1, AV1PROFILE_PROFILE_HIGH, PIXEL_FORMAT_XRGB},
+    {VideoCodec::kAV1, AV1PROFILE_PROFILE_HIGH, PIXEL_FORMAT_YUV444P10}};
 
 INSTANTIATE_TEST_SUITE_P(Av1Generic,
                          SoftwareVideoEncoderTest,
@@ -1603,6 +1802,7 @@ INSTANTIATE_TEST_SUITE_P(TimestampOverflowAv1,
 #endif  // ENABLE_LIBAOM
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(H264VideoEncoderTest);
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(Vpx10BitVideoEncoderTest);
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(SVCVideoEncoderTest);
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(SoftwareVideoEncoderTest);
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(ManualSVCVideoEncoderTest);
@@ -1614,5 +1814,135 @@ TEST(SoftwareVideoEncoderTest, DefaultBitrate) {
   EXPECT_EQ(GetDefaultVideoEncodeBitrate({1920, 1080}, 60u), 9'000'000u);
   EXPECT_EQ(GetDefaultVideoEncodeBitrate({1280, 720}, 1000u), 20'000'000u);
 }
+
+#if BUILDFLAG(ENABLE_OPENH264)
+class OpenH264VideoEncoderResolutionTest : public ::testing::Test {
+ public:
+  OpenH264VideoEncoderResolutionTest() = default;
+
+  void SetUp() override { encoder_ = CreateOpenH264VideoEncoder(); }
+
+  void TearDown() override { encoder_.reset(); }
+
+ protected:
+  base::test::TaskEnvironment task_environment_;
+  std::unique_ptr<VideoEncoder> encoder_;
+};
+
+TEST_F(OpenH264VideoEncoderResolutionTest, HighestValidResolution) {
+  // 4096x2304 is exactly 36864 macroblocks, which is the OpenH264 limit.
+  VideoEncoder::Options options;
+  options.frame_size = gfx::Size(4096, 2304);
+
+  base::RunLoop run_loop;
+  encoder_->Initialize(H264PROFILE_BASELINE, options,
+                       /*info_cb=*/base::DoNothing(),
+                       /*output_cb=*/base::DoNothing(),
+                       base::BindLambdaForTesting([&](EncoderStatus status) {
+                         EXPECT_TRUE(status.is_ok());
+                         run_loop.Quit();
+                       }));
+  run_loop.Run();
+}
+
+TEST_F(OpenH264VideoEncoderResolutionTest, ResolutionExceedingMaxMBs) {
+  // 4097x2304 is 37008 macroblocks, exceeding the OpenH264 limit of 36864.
+  VideoEncoder::Options options;
+  options.frame_size = gfx::Size(4097, 2304);
+
+  base::RunLoop run_loop;
+  encoder_->Initialize(
+      H264PROFILE_BASELINE, options, /*info_cb=*/base::DoNothing(),
+      /*output_cb=*/base::DoNothing(),
+      base::BindLambdaForTesting([&](EncoderStatus status) {
+        EXPECT_EQ(status.code(),
+                  EncoderStatus::Codes::kEncoderUnsupportedConfig);
+        run_loop.Quit();
+      }));
+  run_loop.Run();
+}
+
+TEST_F(OpenH264VideoEncoderResolutionTest, WidthExceeding6p1AspectRatioLimit) {
+  // A resolution that is extremely wide (e.g. 17280x256) has 1080x16
+  // macroblocks. This is only 17280 macroblocks (well within OpenH264's 36864
+  // limit), but its width (1080 MBs) exceeds the Level 6.1 limit of Sqrt(139264
+  // * 8) = 1055.
+  VideoEncoder::Options options;
+  options.frame_size = gfx::Size(17280, 256);
+
+  base::RunLoop run_loop;
+  encoder_->Initialize(
+      H264PROFILE_BASELINE, options, /*info_cb=*/base::DoNothing(),
+      /*output_cb=*/base::DoNothing(),
+      base::BindLambdaForTesting([&](EncoderStatus status) {
+        EXPECT_EQ(status.code(),
+                  EncoderStatus::Codes::kEncoderUnsupportedConfig);
+        run_loop.Quit();
+      }));
+  run_loop.Run();
+}
+
+TEST_F(OpenH264VideoEncoderResolutionTest, HeightExceeding6p1AspectRatioLimit) {
+  // A resolution that is extremely tall (e.g. 256x17280) has 16x1080
+  // macroblocks. This is only 17280 macroblocks (well within OpenH264's 36864
+  // limit), but its height (1080 MBs) exceeds the Level 6.1 limit of
+  // Sqrt(139264 * 8) = 1055.
+  VideoEncoder::Options options;
+  options.frame_size = gfx::Size(256, 17280);
+
+  base::RunLoop run_loop;
+  encoder_->Initialize(
+      H264PROFILE_BASELINE, options, /*info_cb=*/base::DoNothing(),
+      /*output_cb=*/base::DoNothing(),
+      base::BindLambdaForTesting([&](EncoderStatus status) {
+        EXPECT_EQ(status.code(),
+                  EncoderStatus::Codes::kEncoderUnsupportedConfig);
+        run_loop.Quit();
+      }));
+  run_loop.Run();
+}
+
+#if BUILDFLAG(ENABLE_RUST_OPENH264)
+TEST(OpenH264VideoEncoderTest, RustOpenH264EncodingFeature) {
+  auto get_implementation_name = [](bool enable_rust) {
+    base::test::ScopedFeatureList feature_list;
+    if (enable_rust) {
+      feature_list.InitFromCommandLine(
+          /*enable_features=*/"RustOpenH264Encoding", /*disable_features=*/"");
+    } else {
+      feature_list.InitFromCommandLine(
+          /*enable_features=*/"", /*disable_features=*/"RustOpenH264Encoding");
+    }
+    base::test::TaskEnvironment task_environment;
+
+    auto encoder = CreateOpenH264VideoEncoder();
+    VideoEncoder::Options options;
+    options.frame_size = gfx::Size(320, 240);
+
+    std::string implementation_name;
+    base::RunLoop run_loop;
+    auto quit_closure = base::BarrierClosure(2, run_loop.QuitClosure());
+    encoder->Initialize(
+        H264PROFILE_BASELINE, options,
+        base::BindLambdaForTesting([&](const VideoEncoderInfo& info) {
+          implementation_name = info.implementation_name;
+          quit_closure.Run();
+        }),
+        /*output_cb=*/base::DoNothing(),
+        base::BindLambdaForTesting([&](EncoderStatus status) {
+          EXPECT_TRUE(status.is_ok());
+          quit_closure.Run();
+        }));
+    run_loop.Run();
+    return implementation_name;
+  };
+
+  EXPECT_EQ(get_implementation_name(/*enable_rust=*/true),
+            "OpenH264RsVideoEncoder");
+  EXPECT_EQ(get_implementation_name(/*enable_rust=*/false),
+            "OpenH264VideoEncoder");
+}
+#endif  // BUILDFLAG(ENABLE_RUST_OPENH264)
+#endif
 
 }  // namespace media

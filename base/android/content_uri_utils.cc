@@ -45,13 +45,22 @@ std::optional<std::string> TranslateOpenFlagsToJavaMode(uint32_t open_flags) {
     case File::FLAG_OPEN_ALWAYS | File::FLAG_READ:
     case File::FLAG_CREATE | File::FLAG_READ:
       return "r";
+    case File::FLAG_OPEN | File::FLAG_READ | File::FLAG_WRITE:
     case File::FLAG_OPEN_ALWAYS | File::FLAG_READ | File::FLAG_WRITE:
+    case File::FLAG_CREATE | File::FLAG_READ | File::FLAG_WRITE:
       return "rw";
+    case File::FLAG_OPEN | File::FLAG_APPEND:
+    case File::FLAG_OPEN | File::FLAG_APPEND | File::FLAG_WRITE:
     case File::FLAG_OPEN_ALWAYS | File::FLAG_APPEND:
+    case File::FLAG_OPEN_ALWAYS | File::FLAG_APPEND | File::FLAG_WRITE:
       return "wa";
     case File::FLAG_CREATE_ALWAYS | File::FLAG_READ | File::FLAG_WRITE:
+    case File::FLAG_OPEN_TRUNCATED | File::FLAG_READ | File::FLAG_WRITE:
       return "rwt";
     case File::FLAG_CREATE_ALWAYS | File::FLAG_WRITE:
+    case File::FLAG_CREATE_ALWAYS | File::FLAG_APPEND:
+    case File::FLAG_CREATE_ALWAYS | File::FLAG_APPEND | File::FLAG_WRITE:
+    case File::FLAG_OPEN_TRUNCATED | File::FLAG_WRITE:
       return "wt";
     default:
       return std::nullopt;
@@ -62,8 +71,37 @@ ScopedJavaLocalRef<jobject> OpenContentUri(const FilePath& content_uri,
                                            uint32_t open_flags) {
   JNIEnv* env = android::AttachCurrentThread();
   auto mode = TranslateOpenFlagsToJavaMode(open_flags);
-  CHECK(mode.has_value()) << "Unsupported flags=0x" << std::hex << open_flags;
+  if (!mode.has_value()) {
+    DLOG(ERROR) << "Unsupported flags=0x" << std::hex << open_flags;
+    return nullptr;
+  }
   return Java_ContentUriUtils_openContentUri(env, content_uri.value(), *mode);
+}
+
+base::expected<ScopedJavaLocalRef<jobject>, File::Error>
+OpenContentUriWithExplicitMode(const FilePath& content_uri,
+                               std::string_view mode) {
+  if (mode != "r" && mode != "rw" && mode != "wt" && mode != "rwt" &&
+      mode != "wa") {
+    return base::unexpected(File::FILE_ERROR_INVALID_OPERATION);
+  }
+  JNIEnv* env = android::AttachCurrentThread();
+  ScopedJavaLocalRef<jobject> result =
+      Java_ContentUriUtils_openContentUriWithStatus(env, content_uri.value(),
+                                                    std::string(mode));
+  if (result.is_null()) {
+    return base::unexpected(File::FILE_ERROR_FAILED);
+  }
+  File::Error error = Java_OpenResult_getStatus(env, result);
+  if (error != File::FILE_OK) {
+    return base::unexpected(error);
+  }
+  ScopedJavaLocalRef<jobject> pfd =
+      Java_OpenResult_getParcelFileDescriptor(env, result);
+  if (pfd.is_null()) {
+    return base::unexpected(File::FILE_ERROR_FAILED);
+  }
+  return pfd;
 }
 
 int ContentUriGetFd(const JavaRef<jobject>& java_parcel_file_descriptor) {
@@ -138,6 +176,12 @@ static void JNI_ContentUriUtils_AddFileInfoToVector(
   result->emplace_back(FilePath(uri), FilePath(display_name), is_directory,
                        size,
                        Time::FromMillisecondsSinceUnixEpoch(last_modified));
+}
+
+ContentUriOwner ResolveContentUriOwner(const FilePath& content_uri) {
+  JNIEnv* env = android::AttachCurrentThread();
+  return static_cast<ContentUriOwner>(
+      Java_ContentUriUtils_resolveContentUriOwner(env, content_uri.value()));
 }
 
 std::string GetContentUriMimeType(const FilePath& content_uri) {

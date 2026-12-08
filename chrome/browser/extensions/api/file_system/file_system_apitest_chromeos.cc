@@ -17,6 +17,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/gmock_callback_support.h"
 #include "base/test/mock_callback.h"
+#include "base/threading/thread_restrictions.h"
 #include "chrome/browser/apps/platform_apps/app_browsertest_util.h"
 #include "chrome/browser/ash/drive/drive_integration_service.h"
 #include "chrome/browser/ash/drive/drive_integration_service_factory.h"
@@ -26,7 +27,8 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/extensions/api/file_system/consent_provider_impl.h"
 #include "chrome/browser/extensions/component_loader.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/signin/identity_manager_factory.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/common/chrome_paths.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_types.h"
@@ -43,8 +45,6 @@
 #include "storage/browser/file_system/external_mount_points.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
 #include "ui/base/ui_base_types.h"
-
-// TODO(michaelpg): Port these tests to app_shell: crbug.com/40425056.
 
 using file_manager::VolumeManager;
 
@@ -94,7 +94,7 @@ class ScopedAddListenerObserver : public EventRouter::Observer {
       : extension_id_(extension_id),
         callback_(std::move(callback)),
         event_router_(EventRouter::EventRouter::Get(profile)) {
-    DCHECK(profile);
+    CHECK(profile, base::NotFatalUntil::M161);
     event_router_->RegisterObserver(this, event_name);
   }
 
@@ -170,7 +170,8 @@ class FileSystemApiTestForDrive : public PlatformAppBrowserTest {
     SetUpTestFileHierarchy();
 
     integration_service_ = new drive::DriveIntegrationService(
-        g_browser_process->local_state(), profile, "",
+        g_browser_process->local_state(), profile,
+        IdentityManagerFactory::GetForProfile(profile), "",
         test_cache_root_.GetPath(),
         fake_drivefs_helper_->CreateFakeDriveFsListenerFactory());
     return integration_service_;
@@ -275,7 +276,8 @@ class FileSystemApiTestForRequestFileSystem : public PlatformAppBrowserTest {
         profile, drivefs_root_.GetPath().Append("drive-user"));
 
     return new drive::DriveIntegrationService(
-        g_browser_process->local_state(), profile, "", {},
+        g_browser_process->local_state(), profile,
+        IdentityManagerFactory::GetForProfile(profile), "", {},
         fake_drivefs_helper_->CreateFakeDriveFsListenerFactory());
   }
 
@@ -330,7 +332,7 @@ IN_PROC_BROWSER_TEST_F(FileSystemApiTestForDrive,
   ASSERT_TRUE(base::PathService::OverrideAndCreateIfNeeded(
       chrome::DIR_USER_DOCUMENTS, test_file.DirName(), true, false));
   const FileSystemChooseEntryFunction::TestOptions test_options{
-      .use_suggested_path = true};
+      .path_to_be_picked = &test_file};
   auto reset_options =
       FileSystemChooseEntryFunction::SetOptionsForTesting(test_options);
   ASSERT_TRUE(

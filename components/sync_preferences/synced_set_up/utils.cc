@@ -2,6 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+// Enable VLOG level 1.
+#undef ENABLED_VLOG_LEVEL
+#define ENABLED_VLOG_LEVEL 1
+
 #include "components/sync_preferences/synced_set_up/utils.h"
 
 #include <optional>
@@ -23,6 +27,9 @@ namespace {
 // names and values, and the total number of changes observed by the
 // `CrossDevicePrefTracker` for the device.
 struct DeviceData {
+  syncer::DeviceInfo::OsType os_type = syncer::DeviceInfo::OsType::kUnknown;
+  syncer::DeviceInfo::FormFactor form_factor =
+      syncer::DeviceInfo::FormFactor::kUnknown;
   // Map of all cross-device prefs and their values associated with this
   // device.
   std::map<std::string_view, sync_preferences::TimestampedPrefValue> pref_map;
@@ -54,6 +61,16 @@ void BuildDeviceDataMapFromPrefMap(
     // synced prefs and number of recent observed changes.
     for (const sync_preferences::TimestampedPrefValue& pref_value :
          pref_values) {
+      VLOG_IF(1,
+              base::FeatureList::IsEnabled(
+                  sync_preferences::features::kCrossDevicePrefTrackerExtraLogs))
+          << "XplatSyncedSetup, " << __func__ << ": found "
+          << tracked_pref.first << " for device "
+          << pref_value.device_sync_cache_guid
+          << ", value=" << pref_value.value.DebugString()
+          << ", last_observed_change_time="
+          << pref_value.last_observed_change_time;
+
       DeviceData& device_data_entry =
           device_data_map[pref_value.device_sync_cache_guid];
 
@@ -130,7 +147,7 @@ DeviceData GetBestMatchDeviceData(
 
     // 2. Ensure the device info exists.
     const syncer::DeviceInfo* device_info =
-        device_info_tracker->GetDeviceInfo(guid);
+        device_info_tracker->GetChromeDeviceInfo(guid);
     if (!device_info) {
       VLOG_IF(1, debug_logs_enabled)
           << "XplatSyncedSetup, " << __func__ << ": skipping guid " << guid
@@ -146,8 +163,8 @@ DeviceData GetBestMatchDeviceData(
     scored_remote_devices.insert({score, guid});
 
     VLOG_IF(1, debug_logs_enabled)
-        << "XplatSyncedSetup, " << __func__
-        << ": found device with change count " << data.observed_change_count;
+        << "XplatSyncedSetup, " << __func__ << ": found device " << guid
+        << " with change count " << data.observed_change_count;
   }
   if (scored_remote_devices.empty()) {
     VLOG_IF(1, debug_logs_enabled)
@@ -160,6 +177,10 @@ DeviceData GetBestMatchDeviceData(
   // The best device is the last element in the ordered set.
   const auto& best_match = *scored_remote_devices.rbegin();
   const std::string best_guid = std::string(best_match.second);
+
+  VLOG_IF(1, debug_logs_enabled)
+      << "XplatSyncedSetup, " << __func__ << ": tentatively selected device "
+      << best_guid << " with change count " << std::get<2>(best_match.first);
 
   // Final check: Compare activity level with the local device, if present.
   auto local_it = synced_devices.find(local_device_guid);
@@ -177,7 +198,23 @@ DeviceData GetBestMatchDeviceData(
       return {};
     }
   }
-  return std::move(synced_devices.at(best_guid));
+
+  const syncer::DeviceInfo* best_device_info =
+      device_info_tracker->GetChromeDeviceInfo(best_guid);
+
+  if (debug_logs_enabled && best_device_info) {
+    VLOG(1) << "XplatSyncedSetup, " << __func__ << ": selected device "
+            << best_guid << " with form factor "
+            << static_cast<int>(best_device_info->form_factor()) << " and OS "
+            << static_cast<int>(best_device_info->os_type());
+  }
+
+  DeviceData result = std::move(synced_devices.at(best_guid));
+  if (best_device_info) {
+    result.os_type = best_device_info->os_type();
+    result.form_factor = best_device_info->form_factor();
+  }
+  return result;
 }
 
 // Returns a map of tracked pref names and their values extracted from a set of
@@ -201,10 +238,11 @@ std::map<std::string_view, base::Value> GetCrossDevicePrefsFromRemoteDevice(
     const sync_preferences::CrossDevicePrefTracker* pref_tracker,
     const syncer::DeviceInfoTracker* device_info_tracker,
     const syncer::DeviceInfo* local_device) {
+  const bool debug_logs_enabled = base::FeatureList::IsEnabled(
+      sync_preferences::features::kCrossDevicePrefTrackerExtraLogs);
+
   if (!pref_tracker || !device_info_tracker || !local_device) {
-    VLOG_IF(1,
-            base::FeatureList::IsEnabled(
-                sync_preferences::features::kCrossDevicePrefTrackerExtraLogs))
+    VLOG_IF(1, debug_logs_enabled)
         << "XplatSyncedSetup, " << __func__
         << ": Returning empty because pref_tracker, "
         << "device_info_tracker, or local_device is null.";
@@ -213,16 +251,38 @@ std::map<std::string_view, base::Value> GetCrossDevicePrefsFromRemoteDevice(
   DeviceDataMap device_data_map = MapPrefsToDevices(pref_tracker);
   DeviceData best_match_device_data = GetBestMatchDeviceData(
       device_data_map, device_info_tracker, local_device);
-  std::map<std::string_view, base::Value> cross_device_pref_values =
-      GetCrossDevicePrefValuesForDevice(best_match_device_data);
-  if (base::FeatureList::IsEnabled(
-          sync_preferences::features::kCrossDevicePrefTrackerExtraLogs)) {
-    for (const auto& [key, value] : cross_device_pref_values) {
+  if (debug_logs_enabled) {
+    for (const auto& [key, timestamped_pref_value] :
+         best_match_device_data.pref_map) {
       VLOG(1) << "XplatSyncedSetup, " << __func__ << ": key=" << key
-              << ", value=" << value.DebugString();
+              << ", value=" << timestamped_pref_value.value.DebugString()
+              << ", last_observed_change_time="
+              << timestamped_pref_value.last_observed_change_time;
     }
   }
-  return cross_device_pref_values;
+  return GetCrossDevicePrefValuesForDevice(best_match_device_data);
+}
+
+std::pair<syncer::DeviceInfo::OsType, syncer::DeviceInfo::FormFactor>
+GetBestMatchDeviceOsTypeAndFormFactor(
+    const sync_preferences::CrossDevicePrefTracker* pref_tracker,
+    const syncer::DeviceInfoTracker* device_info_tracker,
+    const syncer::DeviceInfo* local_device) {
+  const bool debug_logs_enabled = base::FeatureList::IsEnabled(
+      sync_preferences::features::kCrossDevicePrefTrackerExtraLogs);
+
+  if (!pref_tracker || !device_info_tracker || !local_device) {
+    VLOG_IF(1, debug_logs_enabled)
+        << "XplatSyncedSetup, " << __func__
+        << ": Returning {kUnknown, kUnknown} because pref_tracker, "
+        << "device_info_tracker, or local_device is null.";
+    return {syncer::DeviceInfo::OsType::kUnknown,
+            syncer::DeviceInfo::FormFactor::kUnknown};
+  }
+  DeviceDataMap device_data_map = MapPrefsToDevices(pref_tracker);
+  DeviceData best_match_device_data = GetBestMatchDeviceData(
+      device_data_map, device_info_tracker, local_device);
+  return {best_match_device_data.os_type, best_match_device_data.form_factor};
 }
 
 }  // namespace sync_preferences::synced_set_up

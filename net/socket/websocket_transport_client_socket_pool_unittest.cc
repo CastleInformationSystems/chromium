@@ -26,6 +26,7 @@
 #include "net/base/load_timing_info.h"
 #include "net/base/load_timing_info_test_util.h"
 #include "net/base/net_errors.h"
+#include "net/base/network_handle.h"
 #include "net/base/privacy_mode.h"
 #include "net/base/proxy_chain.h"
 #include "net/base/proxy_server.h"
@@ -95,7 +96,8 @@ class WebSocketTransportClientSocketPoolTest
                   PrivacyMode::PRIVACY_MODE_DISABLED,
                   NetworkAnonymizationKey(),
                   SecureDnsPolicy::kAllow,
-                  /*disable_cert_network_fetches=*/false),
+                  /*disable_cert_network_fetches=*/false,
+                  handles::kInvalidNetworkHandle),
         params_(ClientSocketPool::SocketParams::CreateForHttpForTesting()),
         host_resolver_(std::make_unique<
                        MockHostResolver>(/*default_result=*/
@@ -123,13 +125,14 @@ class WebSocketTransportClientSocketPoolTest
             /*ignore_certificate_errors=*/nullptr,
             /*early_data_enabled=*/nullptr),
         pool_(kMaxSockets,
-              SocketPoolAdditionalCapacity::CreateEmpty(),
               ProxyChain::Direct(),
               &common_connect_job_params_) {
+    pool_.SetAdditionalCapacityForTest(
+        SocketPoolAdditionalCapacity::CreateEmpty());
     if (use_happy_eyeballs_v2()) {
-      scoped_feature_list_.InitAndEnableFeature(features::kHappyEyeballsV2);
+      AddScopedFeatureList().InitAndEnableFeature(features::kHappyEyeballsV2);
     } else {
-      scoped_feature_list_.InitAndDisableFeature(features::kHappyEyeballsV2);
+      AddScopedFeatureList().InitAndDisableFeature(features::kHappyEyeballsV2);
     }
     websocket_endpoint_lock_manager_.SetUnlockDelayForTesting(
         base::TimeDelta());
@@ -178,8 +181,6 @@ class WebSocketTransportClientSocketPoolTest
     return test_base_.requests();
   }
   size_t completion_count() const { return test_base_.completion_count(); }
-
-  base::test::ScopedFeatureList scoped_feature_list_;
 
   // |group_id_| and |params_| correspond to the same socket parameters.
   const ClientSocketPool::GroupId group_id_;
@@ -244,7 +245,8 @@ TEST_P(WebSocketTransportClientSocketPoolTest, InitHostResolutionFailure) {
       handle.Init(ClientSocketPool::GroupId(
                       std::move(endpoint), PRIVACY_MODE_DISABLED,
                       NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-                      /*disable_cert_network_fetches=*/false),
+                      /*disable_cert_network_fetches=*/false,
+                      handles::kInvalidNetworkHandle),
                   ClientSocketPool::SocketParams::CreateForHttpForTesting(),
                   std::nullopt /* proxy_annotation_tag */, kDefaultPriority,
                   SocketTag(), ClientSocketPool::RespectLimits::ENABLED,
@@ -1289,8 +1291,7 @@ TEST_P(WebSocketTransportClientSocketPoolTest, NetworkAnonymizationKey) {
   const auto kNetworkAnonymizationKey =
       NetworkAnonymizationKey::CreateSameSite(kSite);
 
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
+  AddScopedFeatureList().InitAndEnableFeature(
       features::kPartitionConnectionsByNetworkIsolationKey);
 
   host_resolver_->set_ondemand_mode(true);
@@ -1300,7 +1301,8 @@ TEST_P(WebSocketTransportClientSocketPoolTest, NetworkAnonymizationKey) {
   ClientSocketPool::GroupId group_id(
       url::SchemeHostPort(url::kHttpScheme, "www.google.com", 80),
       PrivacyMode::PRIVACY_MODE_DISABLED, kNetworkAnonymizationKey,
-      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
   EXPECT_THAT(
       handle.Init(group_id, params_, std::nullopt /* proxy_annotation_tag */,
                   kDefaultPriority, SocketTag(),
@@ -1330,7 +1332,8 @@ TEST_P(WebSocketTransportClientSocketPoolTest,
   scoped_refptr<TransportSocketParams> params =
       base::MakeRefCounted<TransportSocketParams>(
           HostPortPair(kHostName, 80), NetworkAnonymizationKey(),
-          SecureDnsPolicy::kAllow, OnHostResolutionCallback(),
+          SecureDnsPolicy::kAllow, handles::kInvalidNetworkHandle,
+          OnHostResolutionCallback(),
           /*supported_alpns=*/base::flat_set<std::string>());
 
   auto transport_connect_job = TransportConnectJob::Factory::CreateJob(
@@ -1363,7 +1366,8 @@ TEST_P(WebSocketTransportClientSocketPoolTest,
   scoped_refptr<TransportSocketParams> params =
       base::MakeRefCounted<TransportSocketParams>(
           HostPortPair(kHostName, 80), NetworkAnonymizationKey(),
-          SecureDnsPolicy::kAllow, OnHostResolutionCallback(),
+          SecureDnsPolicy::kAllow, handles::kInvalidNetworkHandle,
+          OnHostResolutionCallback(),
           /*supported_alpns=*/base::flat_set<std::string>());
 
   auto transport_connect_job = TransportConnectJob::Factory::CreateJob(
@@ -1388,11 +1392,13 @@ TEST_P(WebSocketTransportClientSocketPoolTest, LoadState) {
 
   auto params_v6_only = base::MakeRefCounted<TransportSocketParams>(
       HostPortPair("v6-only.test", 80), NetworkAnonymizationKey(),
-      SecureDnsPolicy::kAllow, OnHostResolutionCallback(),
+      SecureDnsPolicy::kAllow, handles::kInvalidNetworkHandle,
+      OnHostResolutionCallback(),
       /*supported_alpns=*/base::flat_set<std::string>());
   auto params_v6_and_v4 = base::MakeRefCounted<TransportSocketParams>(
       HostPortPair("v6-and-v4.test", 80), NetworkAnonymizationKey(),
-      SecureDnsPolicy::kAllow, OnHostResolutionCallback(),
+      SecureDnsPolicy::kAllow, handles::kInvalidNetworkHandle,
+      OnHostResolutionCallback(),
       /*supported_alpns=*/base::flat_set<std::string>());
 
   // v6-only.test will first block on DNS.
@@ -1435,17 +1441,17 @@ TEST_P(WebSocketTransportClientSocketPoolTest, LoadState) {
 TEST_P(WebSocketTransportClientSocketPoolTest,
        ValidateAdditionalCapacityForWebSocketTransportClientSocketPool) {
   WebSocketTransportClientSocketPool pool(
-      /*socket_soft_cap=*/256, SocketPoolAdditionalCapacity::Create(),
-      ProxyChain::Direct(), &common_connect_job_params_);
+      /*socket_soft_cap=*/256, ProxyChain::Direct(),
+      &common_connect_job_params_);
   ValidateAdditionalCapacityForSocketPool(
       base::BindLambdaForTesting([&]() {
         StartRequest(kDefaultPriority, &pool);
-        return pool.StateForTest();
+        return pool.ExpandabilityForTest();
       }),
       base::BindLambdaForTesting([&]() { RunUntilIdle(); }),
       base::BindLambdaForTesting([&]() {
         EXPECT_TRUE(ReleaseOneConnection(ClientSocketPoolTest::NO_KEEP_ALIVE));
-        return pool.StateForTest();
+        return pool.ExpandabilityForTest();
       }),
       base::BindLambdaForTesting([&]() { return pool.SocketsInUse(); }));
   ReleaseAllConnections(ClientSocketPoolTest::NO_KEEP_ALIVE);

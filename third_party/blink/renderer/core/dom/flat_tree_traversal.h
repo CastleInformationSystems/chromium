@@ -29,7 +29,6 @@
 
 #include "base/dcheck_is_on.h"
 #include "third_party/blink/renderer/core/core_export.h"
-#include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/layout_tree_builder_traversal.h"
 #include "third_party/blink/renderer/core/dom/node_traversal.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
@@ -129,6 +128,11 @@ class CORE_EXPORT FlatTreeTraversal {
   // false. If |other| is |node|, this function returns false.
   static bool IsDescendantOf(const Node& /*node*/, const Node& other);
 
+  // Like |IsDescendantOf|, but also returns true if |node| == |other|.
+  static bool IsInclusiveDescendantOf(const Node& node, const Node& other) {
+    return node == other || IsDescendantOf(node, other);
+  }
+
   static bool Contains(const ContainerNode& container, const Node& node) {
     AssertPrecondition(container);
     AssertPrecondition(node);
@@ -171,21 +175,8 @@ class CORE_EXPORT FlatTreeTraversal {
     kTraversalDirectionBackward
   };
 
-  static void AssertPrecondition(const Node& node) {
-    DCHECK(!node.GetDocument().IsFlatTreeTraversalForbidden());
-    DCHECK(!node.IsShadowRoot())
-        << "Shadow roots don't have layout objects. Their host has one, and "
-           "their children have them, and those two are connected.";
-  }
-
-  static void AssertPostcondition(const Node* node) {
-#if DCHECK_IS_ON()
-    if (node)
-      AssertPrecondition(*node);
-#endif
-  }
-
-  static Node* ResolveDistributionStartingAt(const Node*, TraversalDirection);
+  static void AssertPrecondition(const Node& node);
+  static void AssertPostcondition(const Node* node);
 
   static Node* TraverseNext(const Node&);
   static Node* TraverseNext(const Node&, const Node* stay_within);

@@ -9,30 +9,44 @@
 
 #include "base/debug/crash_logging.h"
 #include "base/debug/dump_without_crashing.h"
+#include "base/feature.h"
 #include "base/feature_list.h"
+#include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/stringprintf.h"
 #include "base/task/single_thread_task_runner.h"
+#include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/browser/service_worker/service_worker_client.h"
 #include "content/browser/service_worker/service_worker_consts.h"
 #include "content/browser/service_worker/service_worker_context_core.h"
 #include "content/browser/service_worker/service_worker_context_wrapper.h"
 #include "content/browser/service_worker/service_worker_host.h"
+#include "content/browser/service_worker/service_worker_metrics.h"
 #include "content/browser/service_worker/service_worker_object_host.h"
 #include "content/browser/service_worker/service_worker_registration_object_host.h"
 #include "content/browser/service_worker/service_worker_security_utils.h"
 #include "content/browser/web_contents/web_contents_impl.h"
+#include "content/common/features.h"
 #include "content/public/browser/global_routing_id.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/origin_util.h"
 #include "ipc/constants.mojom.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
+#include "service_worker_container_host.h"
+#include "services/network/public/mojom/web_sandbox_flags.mojom-shared.h"
 #include "third_party/blink/public/common/features.h"
+#include "third_party/blink/public/common/service_worker/embedded_worker_status.h"
+#include "third_party/blink/public/common/service_worker/service_worker_status_code.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/blink/public/mojom/service_worker/service_worker_registration_options.mojom.h"
+#include "third_party/perfetto/include/perfetto/tracing/track.h"
 
 namespace content {
+
+// Kill-switch for dropping the binding in CloneControllerServiceWorker.
+BASE_FEATURE(kAvoidBindingStoppedServiceWorkerClone,
+             base::FeatureState::FEATURE_ENABLED_BY_DEFAULT);
 
 namespace {
 
@@ -67,7 +81,7 @@ ServiceWorkerContainerHostForServiceWorker::
       url_(url),
       key_(storage_key),
       top_frame_origin_(url::Origin::Create(key_.top_level_site().GetURL())) {
-  DCHECK(context_);
+  CHECK(context_, base::NotFatalUntil::M159);
   CHECK(!url_.has_ref());
   service_worker_security_utils::CheckOnUpdateUrls(url_, key_);
 }
@@ -86,17 +100,19 @@ ServiceWorkerContainerHostForClient::ServiceWorkerContainerHostForClient(
     blink::mojom::ServiceWorkerContainerInfoForClientPtr& container_info,
     const PolicyContainerPolicies& policy_container_policies,
     mojo::PendingRemote<network::mojom::CrossOriginEmbedderPolicyReporter>
-        coep_reporter,
+        cross_origin_embedder_policy_reporter,
     mojo::PendingRemote<network::mojom::DocumentIsolationPolicyReporter>
-        dip_reporter,
+        document_isolation_policy_reporter,
     ukm::SourceId ukm_source_id)
     : service_worker_client_(std::move(service_worker_client)),
       container_(
           container_info->client_receiver.InitWithNewEndpointAndPassRemote()),
       ukm_source_id_(std::move(ukm_source_id)),
       policy_container_policies_(policy_container_policies.Clone()),
-      coep_reporter_(std::move(coep_reporter)),
-      dip_reporter_(std::move(dip_reporter)) {
+      cross_origin_embedder_policy_reporter_(
+          std::move(cross_origin_embedder_policy_reporter)),
+      document_isolation_policy_reporter_(
+          std::move(document_isolation_policy_reporter)) {
   CHECK(container_.is_bound());
   CHECK(service_worker_client_);
   CHECK(!service_worker_client_->is_response_committed());
@@ -117,6 +133,21 @@ void ServiceWorkerContainerHostForClient::Register(
     RegisterCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
+  if (!IsClientValidForCall(service_worker_client())) {
+    mojo::ReportBadMessage(
+        ServiceWorkerConsts::kBadMessageFromUnsupportedClient);
+    std::move(callback).Run(blink::mojom::ServiceWorkerErrorType::kUnknown,
+                            std::string(), nullptr);
+    return;
+  }
+
+  if (!HasValidSandboxFlags()) {
+    mojo::ReportBadMessage(ServiceWorkerConsts::kBadMessageFromSandboxedClient);
+    std::move(callback).Run(blink::mojom::ServiceWorkerErrorType::kUnknown,
+                            std::string(), nullptr);
+    return;
+  }
+
   if (!CanServeContainerHostMethods(
           &callback, options->scope, script_url,
           base::StringPrintf(
@@ -124,14 +155,6 @@ void ServiceWorkerContainerHostForClient::Register(
               options->scope.spec().c_str(), script_url.spec().c_str())
               .c_str(),
           nullptr)) {
-    return;
-  }
-
-  if (!IsClientValidForCall(service_worker_client())) {
-    mojo::ReportBadMessage(
-        ServiceWorkerConsts::kBadMessageFromUnsupportedClient);
-    std::move(callback).Run(blink::mojom::ServiceWorkerErrorType::kUnknown,
-                            std::string(), nullptr);
     return;
   }
 
@@ -160,10 +183,10 @@ void ServiceWorkerContainerHostForClient::Register(
   }
 
   int64_t trace_id = base::TimeTicks::Now().since_origin().InMicroseconds();
-  TRACE_EVENT_BEGIN(
-      "ServiceWorker", "ServiceWorkerContainerHost::Register",
-      perfetto::NamedTrack("ServiceWorkerContainerHost::Register", trace_id),
-      "Scope", options->scope.spec(), "Script URL", script_url.spec());
+  TRACE_EVENT_INSTANT("ServiceWorker", "ServiceWorkerContainerHost::Register",
+                      perfetto::Flow::ProcessScoped(trace_id, "Register"),
+                      "Scope", options->scope.spec(), "Script URL",
+                      script_url.spec());
 
   // Wrap the callback with default invoke before passing it, since
   // RegisterServiceWorker() can drop the callback on service worker
@@ -190,8 +213,9 @@ void ServiceWorkerContainerHostForClient::Register(
     // TODO(crbug.com/40364838): Validate that it is acceptable to have an
     // invalid global_frame_id for worker cases.
     global_frame_id = service_worker_client().GetRenderFrameHostId();
-    DCHECK(global_frame_id.child_id);
-    DCHECK(global_frame_id.frame_routing_id != IPC::mojom::kRoutingIdNone);
+    CHECK(global_frame_id.child_id, base::NotFatalUntil::M159);
+    CHECK(global_frame_id.frame_routing_id != IPC::mojom::kRoutingIdNone,
+          base::NotFatalUntil::M159);
   }
 
   // Registrations could come from different origins when "disable-web-security"
@@ -207,7 +231,8 @@ void ServiceWorkerContainerHostForClient::Register(
                      weak_ptr_factory_.GetWeakPtr(), GURL(script_url),
                      GURL(options->scope), std::move(wrapped_callback),
                      trace_id, mojo::GetBadMessageCallback()),
-      global_frame_id, policy_container_policies_);
+      global_frame_id, policy_container_policies_,
+      service_worker_client().ancestor_frame_type());
 }
 
 void ServiceWorkerContainerHostForClient::GetRegistration(
@@ -233,11 +258,10 @@ void ServiceWorkerContainerHostForClient::GetRegistration(
   }
 
   int64_t trace_id = base::TimeTicks::Now().since_origin().InMicroseconds();
-  TRACE_EVENT_BEGIN(
+  TRACE_EVENT_INSTANT(
       "ServiceWorker", "ServiceWorkerContainerHost::GetRegistration",
-      perfetto::NamedTrack("ServiceWorkerContainerHost::GetRegistration",
-                           trace_id),
-      "Client URL", client_url.spec());
+      perfetto::Flow::ProcessScoped(trace_id, "GetRegistration"), "Client URL",
+      client_url.spec());
 
   // The client_url may be cross-origin if "disable-web-security" is active,
   // make sure we get the correct key.
@@ -274,10 +298,9 @@ void ServiceWorkerContainerHostForClient::GetRegistrations(
   }
 
   int64_t trace_id = base::TimeTicks::Now().since_origin().InMicroseconds();
-  TRACE_EVENT_BEGIN(
+  TRACE_EVENT_INSTANT(
       "ServiceWorker", "ServiceWorkerContainerHost::GetRegistrations",
-      perfetto::NamedTrack("ServiceWorkerContainerHost::GetRegistrations",
-                           trace_id));
+      perfetto::Flow::ProcessScoped(trace_id, "GetRegistrations"));
   context()->registry().GetRegistrationsForStorageKey(
       service_worker_client().key(),
       base::BindOnce(
@@ -298,10 +321,10 @@ void ServiceWorkerContainerHostForClient::GetRegistrationForReady(
     return;
   }
 
-  TRACE_EVENT_BEGIN("ServiceWorker",
-                    "ServiceWorkerContainerHost::GetRegistrationForReady",
-                    perfetto::Track::FromPointer(this));
-  DCHECK(!get_ready_callback_);
+  TRACE_EVENT_INSTANT(
+      "ServiceWorker", "ServiceWorkerContainerHost::GetRegistrationForReady",
+      perfetto::Flow::FromPointer(this, "GetRegistrationForReady"));
+  CHECK(!get_ready_callback_, base::NotFatalUntil::M159);
   get_ready_callback_ =
       std::make_unique<GetRegistrationForReadyCallback>(std::move(callback));
   ReturnRegistrationForReadyIfNeeded();
@@ -311,6 +334,11 @@ void ServiceWorkerContainerHostForClient::EnsureControllerServiceWorker(
     mojo::PendingReceiver<blink::mojom::ControllerServiceWorker> receiver,
     blink::mojom::ControllerServiceWorkerPurpose purpose) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  if (!HasValidSandboxFlags()) {
+    mojo::ReportBadMessage(ServiceWorkerConsts::kBadMessageFromSandboxedClient);
+    return;
+  }
 
   // TODO(kinuko): Log the reasons we drop the request.
   if (!context() || !controller()) {
@@ -330,8 +358,22 @@ void ServiceWorkerContainerHost::CloneContainerHost(
   additional_receivers_.Add(this, std::move(receiver));
 }
 
+void ServiceWorkerContainerHostForClient::CloneContainerHost(
+    mojo::PendingReceiver<blink::mojom::ServiceWorkerContainerHost> receiver) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!HasValidSandboxFlags()) {
+    mojo::ReportBadMessage(ServiceWorkerConsts::kBadMessageFromSandboxedClient);
+    return;
+  }
+  ServiceWorkerContainerHost::CloneContainerHost(std::move(receiver));
+}
+
 void ServiceWorkerContainerHostForClient::HintToUpdateServiceWorker() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!HasValidSandboxFlags()) {
+    mojo::ReportBadMessage(ServiceWorkerConsts::kBadMessageFromSandboxedClient);
+    return;
+  }
   service_worker_client().HintToUpdateServiceWorker();
 }
 
@@ -339,11 +381,20 @@ void ServiceWorkerContainerHostForClient::EnsureFileAccess(
     const std::vector<base::FilePath>& file_paths,
     EnsureFileAccessCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!HasValidSandboxFlags()) {
+    mojo::ReportBadMessage(ServiceWorkerConsts::kBadMessageFromSandboxedClient);
+    std::move(callback).Run();
+    return;
+  }
   service_worker_client().EnsureFileAccess(file_paths, std::move(callback));
 }
 
 void ServiceWorkerContainerHostForClient::OnExecutionReady() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!HasValidSandboxFlags()) {
+    mojo::ReportBadMessage(ServiceWorkerConsts::kBadMessageFromSandboxedClient);
+    return;
+  }
   service_worker_client().OnExecutionReady();
 }
 
@@ -380,7 +431,6 @@ void ServiceWorkerContainerHostForServiceWorker::GetRegistrations(
 
 void ServiceWorkerContainerHostForServiceWorker::GetRegistrationForReady(
     GetRegistrationForReadyCallback callback) {
-  std::string error_message;
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   mojo::ReportBadMessage(ServiceWorkerConsts::kBadMessageFromUnsupportedClient);
   // ReportBadMessage() will kill the renderer process, but Mojo complains if
@@ -433,6 +483,27 @@ void ServiceWorkerContainerHostForClient::PostMessageToClient(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(service_worker_client().is_execution_ready());
 
+  if (message.delegated_capability ==
+      blink::mojom::DelegatedCapability::kPopup) {
+    if (base::FeatureList::IsEnabled(
+            blink::features::kCapabilityDelegationPopup) &&
+        version.HasPendingWindowInteractionEvent() &&
+        service_worker_client().IsContainerForWindowClient()) {
+      GlobalRenderFrameHostId rfh_id =
+          service_worker_client().GetRenderFrameHostId();
+      if (auto* rfh = RenderFrameHostImpl::FromID(rfh_id)) {
+        rfh->AllowPopupThroughCapabilityDelegation();
+      }
+    } else {
+      message.delegated_capability = blink::mojom::DelegatedCapability::kNone;
+    }
+  } else if (message.delegated_capability !=
+             blink::mojom::DelegatedCapability::kNone) {
+    mojo::ReportBadMessage(
+        "Service workers can only delegate the popup capability.");
+    return;
+  }
+
   blink::mojom::ServiceWorkerObjectInfoPtr info;
   if (base::WeakPtr<ServiceWorkerObjectHost> object_host =
           version_object_manager().GetOrCreateHost(&version)) {
@@ -457,7 +528,7 @@ ServiceWorkerContainerHostForClient::CreateControllerServiceWorkerInfo() {
   controller_info->mode = controller()->GetControllerMode();
   controller_info->fetch_handler_type = controller()->fetch_handler_type();
   controller_info->fetch_handler_bypass_option =
-      controller()->fetch_handler_bypass_option();
+      service_worker_client().fetch_handler_bypass_option();
   controller_info->sha256_script_checksum =
       controller()->sha256_script_checksum();
   controller_info->need_router_evaluate = controller()->NeedRouterEvaluate();
@@ -479,6 +550,11 @@ ServiceWorkerContainerHostForClient::CreateControllerServiceWorkerInfo() {
       controller_info->router_data->initial_running_status =
           controller()->running_status();
     }
+
+    controller_info->cross_origin_embedder_policy =
+        CreateCrossOriginEmbedderPolicyInfo();
+    controller_info->document_isolation_policy =
+        CreateDocumentIsolationPolicyInfo();
   }
 
   // Note that |controller_info->remote_controller| is null if the controller
@@ -533,7 +609,10 @@ void ServiceWorkerContainerHostForClient::SendSetController(
     return;
   }
 
-  DCHECK(service_worker_client().controller_registration());
+  CHECK(service_worker_client().controller_registration(),
+        base::NotFatalUntil::M159);
+  // TODO(crbug.com/571334917): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK_EQ(service_worker_client().controller_registration()->active_version(),
             controller());
 
@@ -600,6 +679,8 @@ ServiceWorkerRegistrationObjectManager::CreateInfo(
 void ServiceWorkerRegistrationObjectManager::RemoveHost(
     int64_t registration_id) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  // TODO(crbug.com/562865789): CHECK-exclusion: Convert to a CHECK once we
+  // are confident it won't be triggered.
   DCHECK(registration_object_hosts_.contains(registration_id));
   // This is a workaround for a really unfavorable ownership structure of
   // service worker content code. This boils down to the following ownership
@@ -672,7 +753,8 @@ ServiceWorkerObjectManager::GetOrCreateHost(
 
 void ServiceWorkerObjectManager::RemoveHost(int64_t version_id) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(service_worker_object_hosts_.contains(version_id));
+  CHECK(service_worker_object_hosts_.contains(version_id),
+        base::NotFatalUntil::M159);
 
   // ServiceWorkerObjectHost to be deleted may have the last reference to
   // ServiceWorkerVersion that indirectly owns this ServiceWorkerContainerHost.
@@ -682,7 +764,7 @@ void ServiceWorkerObjectManager::RemoveHost(int64_t version_id) {
   // from the map. See https://crbug.com/1056598 for details.
   std::unique_ptr<ServiceWorkerObjectHost> to_be_deleted =
       std::move(service_worker_object_hosts_[version_id]);
-  DCHECK(to_be_deleted);
+  CHECK(to_be_deleted, base::NotFatalUntil::M159);
   service_worker_object_hosts_.erase(version_id);
 }
 
@@ -690,11 +772,23 @@ mojo::PendingRemote<blink::mojom::ControllerServiceWorker>
 ServiceWorkerContainerHostForClient::GetRemoteControllerServiceWorker() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  DCHECK(controller());
+  CHECK(controller(), base::NotFatalUntil::M159);
   CHECK(service_worker_client().is_response_committed());
   if (controller()->fetch_handler_existence() ==
       ServiceWorkerVersion::FetchHandlerExistence::DOES_NOT_EXIST) {
     return mojo::PendingRemote<blink::mojom::ControllerServiceWorker>();
+  }
+
+  if (base::FeatureList::IsEnabled(kAvoidBindingStoppedServiceWorkerClone)) {
+    if (controller()->running_status() ==
+            blink::EmbeddedWorkerStatus::kStopped ||
+        controller()->running_status() ==
+            blink::EmbeddedWorkerStatus::kStopping) {
+      // If the worker is not running, simply return an unbound controller. This
+      // will trigger a restart of the worker by the client if it needs a
+      // started client.
+      return mojo::NullRemote();
+    }
   }
 
   mojo::PendingRemote<blink::mojom::ControllerServiceWorker> remote_controller;
@@ -705,39 +799,43 @@ ServiceWorkerContainerHostForClient::GetRemoteControllerServiceWorker() {
 
 void ServiceWorkerContainerHostForClient::CloneControllerServiceWorker(
     mojo::PendingReceiver<blink::mojom::ControllerServiceWorker> receiver) {
-  mojo::PendingRemote<network::mojom::CrossOriginEmbedderPolicyReporter>
-      coep_reporter_to_be_passed;
-  mojo::PendingRemote<network::mojom::DocumentIsolationPolicyReporter>
-      dip_reporter_to_be_passed;
-  if (coep_reporter_) {
-    coep_reporter_->Clone(
-        coep_reporter_to_be_passed.InitWithNewPipeAndPassReceiver());
-  }
-
-  if (dip_reporter_) {
-    dip_reporter_->Clone(
-        dip_reporter_to_be_passed.InitWithNewPipeAndPassReceiver());
-  }
-
-  controller()->controller()->Clone(
-      std::move(receiver),
-      policy_container_policies_.cross_origin_embedder_policy,
-      std::move(coep_reporter_to_be_passed),
-      policy_container_policies_.document_isolation_policy,
-      std::move(dip_reporter_to_be_passed));
+  controller()->controller()->Clone(std::move(receiver),
+                                    CreateCrossOriginEmbedderPolicyInfo(),
+                                    CreateDocumentIsolationPolicyInfo());
 }
 
 bool ServiceWorkerContainerHostForClient::AllowServiceWorker(
     const GURL& scope,
     const GURL& script_url) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(context());
+  CHECK(context(), base::NotFatalUntil::M159);
   auto* browser_context = context()->wrapper()->browser_context();
   // Check that the browser context is not nullptr.  It becomes nullptr
   // when the service worker process manager is being shutdown.
   if (!browser_context) {
     return false;
   }
+
+  // A WebContents created with PrivilegedParams may forbid service worker
+  // control of the pages it hosts. Every container-host method (register,
+  // getRegistration(s), and the registration-object methods) funnels through
+  // here, so denying access closes all of them: such a page can neither
+  // register a service worker nor reach an existing registration.
+  if (service_worker_client().IsContainerForWindowClient()) {
+    auto* rfh = RenderFrameHostImpl::FromID(
+        service_worker_client().GetRenderFrameHostId());
+    auto* web_contents =
+        static_cast<WebContentsImpl*>(WebContents::FromRenderFrameHost(rfh));
+    if (web_contents) {
+      const std::optional<WebContents::PrivilegedParams>& privileged_params =
+          web_contents->privileged_params();
+      if (privileged_params &&
+          privileged_params->disallow_service_worker_control) {
+        return false;
+      }
+    }
+  }
+
   auto start_time = base::TimeTicks::Now();
   AllowServiceWorkerResult allowed =
       GetContentClient()->browser()->AllowServiceWorker(
@@ -765,7 +863,7 @@ bool ServiceWorkerContainerHostForServiceWorker::AllowServiceWorker(
     const GURL& scope,
     const GURL& script_url) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(context());
+  CHECK(context(), base::NotFatalUntil::M159);
   auto* browser_context = context()->wrapper()->browser_context();
   // Check that the browser context is not nullptr.  It becomes nullptr
   // when the service worker process manager is being shutdown.
@@ -849,8 +947,10 @@ void ServiceWorkerContainerHostForClient::ReturnRegistrationForReadyIfNeeded() {
   if (!registration || !registration->active_version())
     return;
   // ServiceWorkerContainerHost::GetRegistrationForReady
-  TRACE_EVENT_END("ServiceWorker", perfetto::Track::FromPointer(this),
-                  "Registration ID", registration->id());
+  TRACE_EVENT_INSTANT(
+      "ServiceWorker", "ServiceWorkerContainerHost::ReturnRegistrationForReady",
+      perfetto::TerminatingFlow::FromPointer(this, "GetRegistrationForReady"),
+      "Registration ID", registration->id());
   if (!context()) {
     // Here no need to run or destroy |get_ready_callback_|, which will destroy
     // together with |receiver_| when |this| destroys.
@@ -868,7 +968,8 @@ void ServiceWorkerContainerHostForClient::StartControllerComplete(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   if (status == blink::ServiceWorkerStatusCode::kOk) {
-    DCHECK(service_worker_client().is_response_committed());
+    CHECK(service_worker_client().is_response_committed(),
+          base::NotFatalUntil::M159);
     CloneControllerServiceWorker(std::move(receiver));
   }
 }
@@ -885,10 +986,10 @@ void ServiceWorkerContainerHostForClient::RegistrationComplete(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   // ServiceWorkerContainerHost::Register
-  TRACE_EVENT_END(
-      "ServiceWorker",
-      perfetto::NamedTrack("ServiceWorkerContainerHost::Register", trace_id),
-      "Status", blink::ServiceWorkerStatusToString(status), "Registration ID",
+  TRACE_EVENT_INSTANT(
+      "ServiceWorker", "ServiceWorkerContainerHost::RegistrationComplete",
+      perfetto::TerminatingFlow::ProcessScoped(trace_id, "Register"), "Status",
+      blink::ServiceWorkerStatusToString(status), "Registration ID",
       registration_id);
 
   // kErrorInvalidArguments means the renderer gave unexpectedly bad arguments,
@@ -932,7 +1033,7 @@ void ServiceWorkerContainerHostForClient::RegistrationComplete(
       context()->GetLiveRegistration(registration_id);
   // ServiceWorkerRegisterJob calls its completion callback, which results in
   // this function being called, while the registration is live.
-  DCHECK(registration);
+  CHECK(registration, base::NotFatalUntil::M159);
 
   std::move(callback).Run(
       blink::mojom::ServiceWorkerErrorType::kNone, std::nullopt,
@@ -948,10 +1049,9 @@ void ServiceWorkerContainerHostForClient::GetRegistrationComplete(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   // ServiceWorkerContainerHost::GetRegistration
-  TRACE_EVENT_END(
-      "ServiceWorker",
-      perfetto::NamedTrack("ServiceWorkerContainerHost::GetRegistration",
-                           trace_id),
+  TRACE_EVENT_INSTANT(
+      "ServiceWorker", "ServiceWorkerContainerHost::GetRegistrationComplete",
+      perfetto::TerminatingFlow::ProcessScoped(trace_id, "GetRegistration"),
       "Status", blink::ServiceWorkerStatusToString(status), "Registration ID",
       registration ? registration->id()
                    : blink::mojom::kInvalidServiceWorkerRegistrationId);
@@ -980,7 +1080,8 @@ void ServiceWorkerContainerHostForClient::GetRegistrationComplete(
     return;
   }
 
-  DCHECK(status != blink::ServiceWorkerStatusCode::kOk || registration);
+  CHECK(status != blink::ServiceWorkerStatusCode::kOk || registration,
+        base::NotFatalUntil::M159);
   blink::mojom::ServiceWorkerRegistrationObjectInfoPtr info;
   if (status == blink::ServiceWorkerStatusCode::kOk &&
       !registration->is_uninstalling()) {
@@ -1000,10 +1101,10 @@ void ServiceWorkerContainerHostForClient::GetRegistrationsComplete(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   // ServiceWorkerContainerHost::GetRegistrations
-  TRACE_EVENT_END("ServiceWorker",
-                  perfetto::NamedTrack(
-                      "ServiceWorkerContainerHost::GetRegistrations", trace_id),
-                  "Status", blink::ServiceWorkerStatusToString(status));
+  TRACE_EVENT_INSTANT(
+      "ServiceWorker", "ServiceWorkerContainerHost::GetRegistrationsComplete",
+      perfetto::TerminatingFlow::ProcessScoped(trace_id, "GetRegistrations"),
+      "Status", blink::ServiceWorkerStatusToString(status));
 
   if (!context()) {
     std::move(callback).Run(
@@ -1032,7 +1133,16 @@ void ServiceWorkerContainerHostForClient::GetRegistrationsComplete(
       object_infos;
 
   for (const auto& registration : registrations) {
-    DCHECK(registration.get());
+    CHECK(registration.get(), base::NotFatalUntil::M159);
+    SCOPED_CRASH_KEY_STRING256(
+        "SWCH_GRC", "client_origin",
+        service_worker_client().key().origin().Serialize());
+    SCOPED_CRASH_KEY_STRING256("SWCH_GRC", "client_url",
+                               service_worker_client().url().spec());
+    SCOPED_CRASH_KEY_STRING256("SWCH_GRC", "reg_scope",
+                               registration->scope().spec());
+    SCOPED_CRASH_KEY_STRING256("SWCH_GRC", "reg_origin",
+                               registration->key().origin().Serialize());
     // TODO(crbug.com/372879072): remove this CHECK
     CHECK_EQ(service_worker_client().key().origin(),
              url::Origin::Create(registration->scope()));
@@ -1055,12 +1165,28 @@ void ServiceWorkerContainerHostForClient::GetRegistrationsComplete(
                           std::nullopt, std::move(object_infos));
 }
 
+bool ServiceWorkerContainerHostForClient::HasValidSandboxFlags() const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (service_worker_client().IsContainerForWorkerClient() &&
+      !base::FeatureList::IsEnabled(
+          features::kServiceWorkerDropHandleForCSPSandboxedWorker)) {
+    return true;
+  }
+  return (policy_container_policies_.sandbox_flags &
+          network::mojom::WebSandboxFlags::kOrigin) !=
+         network::mojom::WebSandboxFlags::kOrigin;
+}
+
 bool ServiceWorkerContainerHostForClient::IsValidGetRegistrationMessage(
     const GURL& client_url,
     std::string* out_error) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!IsClientValidForCall(service_worker_client())) {
     *out_error = ServiceWorkerConsts::kBadMessageFromUnsupportedClient;
+    return false;
+  }
+  if (!HasValidSandboxFlags()) {
+    *out_error = ServiceWorkerConsts::kBadMessageFromSandboxedClient;
     return false;
   }
   if (!client_url.is_valid()) {
@@ -1084,6 +1210,10 @@ bool ServiceWorkerContainerHostForClient::IsValidGetRegistrationsMessage(
     *out_error = ServiceWorkerConsts::kBadMessageFromUnsupportedClient;
     return false;
   }
+  if (!HasValidSandboxFlags()) {
+    *out_error = ServiceWorkerConsts::kBadMessageFromSandboxedClient;
+    return false;
+  }
   if (!OriginCanAccessServiceWorkers(url_for_access_check())) {
     *out_error = ServiceWorkerConsts::kBadMessageImproperOrigins;
     return false;
@@ -1097,6 +1227,10 @@ bool ServiceWorkerContainerHostForClient::IsValidGetRegistrationForReadyMessage(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!IsClientValidForCall(service_worker_client())) {
     *out_error = ServiceWorkerConsts::kBadMessageFromUnsupportedClient;
+    return false;
+  }
+  if (!HasValidSandboxFlags()) {
+    *out_error = ServiceWorkerConsts::kBadMessageFromSandboxedClient;
     return false;
   }
 
@@ -1230,7 +1364,8 @@ bool PrepareExtendableMessageEventFromClient(
   if (!context) {
     return false;
   }
-  DCHECK(source_client_info && !source_client_info->client_uuid.empty());
+  CHECK(source_client_info && !source_client_info->client_uuid.empty(),
+        base::NotFatalUntil::M159);
   (*event)->source_info_for_client = std::move(source_client_info);
   // Hide the client url if the client has a unique origin.
   if ((*event)->source_origin.opaque()) {
@@ -1334,6 +1469,19 @@ void ServiceWorkerContainerHostForServiceWorker::DispatchExtendableMessageEvent(
     scoped_refptr<ServiceWorkerVersion> version,
     ::blink::TransferableMessage message,
     StatusCallback callback) {
+  bool is_allowed = AllowServiceWorker(version->scope(), version->script_url());
+  ServiceWorkerMetrics::RecordMessageDispatchContextValidationResult(
+      is_allowed
+          ? ServiceWorkerMessageDispatchContextValidationResult::kAllowed
+          : ServiceWorkerMessageDispatchContextValidationResult::kDisallowed);
+  if (base::FeatureList::IsEnabled(
+          features::kServiceWorkerStrictContextValidation)) {
+    if (!is_allowed) {
+      std::move(callback).Run(blink::ServiceWorkerStatusCode::kErrorDisallowed);
+      return;
+    }
+  }
+
   // Clamp timeout to the sending worker's remaining timeout, to prevent
   // postMessage from keeping workers alive forever.
   base::TimeDelta timeout =
@@ -1351,6 +1499,26 @@ void ServiceWorkerContainerHostForClient::DispatchExtendableMessageEvent(
     scoped_refptr<ServiceWorkerVersion> version,
     ::blink::TransferableMessage message,
     StatusCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!HasValidSandboxFlags()) {
+    mojo::ReportBadMessage(ServiceWorkerConsts::kBadMessageFromSandboxedClient);
+    std::move(callback).Run(blink::ServiceWorkerStatusCode::kErrorDisallowed);
+    return;
+  }
+
+  bool is_allowed = AllowServiceWorker(version->scope(), version->script_url());
+  ServiceWorkerMetrics::RecordMessageDispatchContextValidationResult(
+      is_allowed
+          ? ServiceWorkerMessageDispatchContextValidationResult::kAllowed
+          : ServiceWorkerMessageDispatchContextValidationResult::kDisallowed);
+  if (base::FeatureList::IsEnabled(
+          features::kServiceWorkerStrictContextValidation)) {
+    if (!is_allowed) {
+      std::move(callback).Run(blink::ServiceWorkerStatusCode::kErrorDisallowed);
+      return;
+    }
+  }
+
   if (IsClientValidForCall(service_worker_client())) {
     service_worker_client_utils::GetClient(
         &service_worker_client(),
@@ -1369,6 +1537,13 @@ void ServiceWorkerContainerHostForClient::Update(
         outside_fetch_client_settings_object,
     blink::mojom::ServiceWorkerRegistrationObjectHost::UpdateCallback
         callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!HasValidSandboxFlags()) {
+    mojo::ReportBadMessage(ServiceWorkerConsts::kBadMessageFromSandboxedClient);
+    std::move(callback).Run(blink::mojom::ServiceWorkerErrorType::kUnknown,
+                            std::string());
+    return;
+  }
   // Don't delay update() if called by non-ServiceWorkers.
   registration->ExecuteUpdate(std::move(outside_fetch_client_settings_object),
                               std::move(callback));
@@ -1381,7 +1556,7 @@ void ServiceWorkerContainerHostForServiceWorker::Update(
     blink::mojom::ServiceWorkerRegistrationObjectHost::UpdateCallback
         callback) {
   ServiceWorkerVersion* version = service_worker_host()->version();
-  DCHECK(version);
+  CHECK(version, base::NotFatalUntil::M159);
   registration->DelayUpdate(*version,
                             std::move(outside_fetch_client_settings_object),
                             std::move(callback));
@@ -1389,6 +1564,30 @@ void ServiceWorkerContainerHostForServiceWorker::Update(
 
 ServiceWorkerVersion* ServiceWorkerContainerHostForClient::controller() const {
   return service_worker_client().controller();
+}
+
+blink::mojom::CrossOriginEmbedderPolicyInfoPtr
+ServiceWorkerContainerHostForClient::CreateCrossOriginEmbedderPolicyInfo()
+    const {
+  auto info = blink::mojom::CrossOriginEmbedderPolicyInfo::New(
+      policy_container_policies_.cross_origin_embedder_policy,
+      mojo::NullRemote());
+  if (cross_origin_embedder_policy_reporter_) {
+    cross_origin_embedder_policy_reporter_->Clone(
+        info->reporter.InitWithNewPipeAndPassReceiver());
+  }
+  return info;
+}
+
+blink::mojom::DocumentIsolationPolicyInfoPtr
+ServiceWorkerContainerHostForClient::CreateDocumentIsolationPolicyInfo() const {
+  auto info = blink::mojom::DocumentIsolationPolicyInfo::New(
+      policy_container_policies_.document_isolation_policy, mojo::NullRemote());
+  if (document_isolation_policy_reporter_) {
+    document_isolation_policy_reporter_->Clone(
+        info->reporter.InitWithNewPipeAndPassReceiver());
+  }
+  return info;
 }
 
 }  // namespace content

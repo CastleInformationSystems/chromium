@@ -6,6 +6,7 @@
 
 #include <algorithm>
 
+#include "base/no_destructor.h"
 #include "base/notreached.h"
 #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
@@ -23,9 +24,9 @@ String LinearTimingFunction::ToString() const {
     if (i != 0) {
       builder.Append(", ");
     }
-    builder.Append(String::NumberToStringECMAScript(linear_->Point(i).output));
+    builder.Append(String::NumberToStringEcmaScript(linear_->Point(i).output));
     builder.Append(" ");
-    builder.Append(String::NumberToStringECMAScript(linear_->Point(i).input));
+    builder.Append(String::NumberToStringEcmaScript(linear_->Point(i).input));
     builder.Append("%");
   }
   builder.Append(")");
@@ -82,28 +83,26 @@ std::unique_ptr<gfx::TimingFunction> LinearTimingFunction::CloneToCC() const {
 
 CubicBezierTimingFunction* CubicBezierTimingFunction::Preset(
     EaseType ease_type) {
-  DEFINE_STATIC_REF(
-      CubicBezierTimingFunction, ease,
-      (base::AdoptRef(new CubicBezierTimingFunction(EaseType::EASE))));
-  DEFINE_STATIC_REF(
-      CubicBezierTimingFunction, ease_in,
-      (base::AdoptRef(new CubicBezierTimingFunction(EaseType::EASE_IN))));
-  DEFINE_STATIC_REF(
-      CubicBezierTimingFunction, ease_out,
-      (base::AdoptRef(new CubicBezierTimingFunction(EaseType::EASE_OUT))));
-  DEFINE_STATIC_REF(
-      CubicBezierTimingFunction, ease_in_out,
-      (base::AdoptRef(new CubicBezierTimingFunction(EaseType::EASE_IN_OUT))));
+  static const base::NoDestructor<scoped_refptr<CubicBezierTimingFunction>>
+      ease(base::AdoptRef(new CubicBezierTimingFunction(EaseType::EASE)));
+  static const base::NoDestructor<scoped_refptr<CubicBezierTimingFunction>>
+      ease_in(base::AdoptRef(new CubicBezierTimingFunction(EaseType::EASE_IN)));
+  static const base::NoDestructor<scoped_refptr<CubicBezierTimingFunction>>
+      ease_out(
+          base::AdoptRef(new CubicBezierTimingFunction(EaseType::EASE_OUT)));
+  static const base::NoDestructor<scoped_refptr<CubicBezierTimingFunction>>
+      ease_in_out(
+          base::AdoptRef(new CubicBezierTimingFunction(EaseType::EASE_IN_OUT)));
 
   switch (ease_type) {
     case EaseType::EASE:
-      return ease;
+      return ease->get();
     case EaseType::EASE_IN:
-      return ease_in;
+      return ease_in->get();
     case EaseType::EASE_OUT:
-      return ease_out;
+      return ease_out->get();
     case EaseType::EASE_IN_OUT:
-      return ease_in_out;
+      return ease_in_out->get();
     default:
       NOTREACHED();
   }
@@ -120,10 +119,10 @@ String CubicBezierTimingFunction::ToString() const {
     case CubicBezierTimingFunction::EaseType::EASE_IN_OUT:
       return "ease-in-out";
     case CubicBezierTimingFunction::EaseType::CUSTOM:
-      return StrCat({"cubic-bezier(", String::NumberToStringECMAScript(X1()),
-                     ", ", String::NumberToStringECMAScript(Y1()), ", ",
-                     String::NumberToStringECMAScript(X2()), ", ",
-                     String::NumberToStringECMAScript(Y2()), ")"});
+      return StrCat({"cubic-bezier(", String::NumberToStringEcmaScript(X1()),
+                     ", ", String::NumberToStringEcmaScript(Y1()), ", ",
+                     String::NumberToStringEcmaScript(X2()), ", ",
+                     String::NumberToStringEcmaScript(Y2()), ")"});
     default:
       NOTREACHED();
   }
@@ -140,12 +139,16 @@ void CubicBezierTimingFunction::Range(double* min_value,
   const double solution1 = bezier_->bezier().range_min();
   const double solution2 = bezier_->bezier().range_max();
 
+  // We use the default epsilon of the gfx::CubicBezier which is 1e-7. This is
+  // sufficient since in most cases, we expect newton's method to exceed the
+  // given epsilon. Leaving several bits of room means that bisection fallback
+  // won't suffer instabilities caused by floating-point imprecision.
+  double epsilon = gfx::CubicBezier::GetDefaultEpsilon();
+
   // Since our input values can be out of the range 0->1 so we must also
   // consider the minimum and maximum points.
-  double solution_min = bezier_->bezier().SolveWithEpsilon(
-      *min_value, std::numeric_limits<double>::epsilon());
-  double solution_max = bezier_->bezier().SolveWithEpsilon(
-      *max_value, std::numeric_limits<double>::epsilon());
+  double solution_min = bezier_->bezier().SolveWithEpsilon(*min_value, epsilon);
+  double solution_max = bezier_->bezier().SolveWithEpsilon(*max_value, epsilon);
   *min_value = std::min(std::min(solution_min, solution_max), 0.0);
   *max_value = std::max(std::max(solution_min, solution_max), 1.0);
   *min_value = std::min(std::min(*min_value, solution1), solution2);
@@ -187,13 +190,13 @@ String StepsTimingFunction::ToString() const {
 
   StringBuilder builder;
   builder.Append("steps(");
-  builder.Append(String::NumberToStringECMAScript(NumberOfSteps()));
+  builder.Append(String::NumberToStringEcmaScript(NumberOfSteps()));
   if (position_string) {
     builder.Append(", ");
     builder.Append(position_string);
   }
   builder.Append(')');
-  return builder.ToString();
+  return builder.ReleaseString();
 }
 
 void StepsTimingFunction::Range(double* min_value, double* max_value) const {
@@ -220,9 +223,10 @@ scoped_refptr<TimingFunction> CreateCompositorTimingFunctionFromCC(
       auto* cubic_timing_function =
           static_cast<const gfx::CubicBezierTimingFunction*>(timing_function);
       if (cubic_timing_function->ease_type() !=
-          gfx::CubicBezierTimingFunction::EaseType::CUSTOM)
+          gfx::CubicBezierTimingFunction::EaseType::CUSTOM) {
         return CubicBezierTimingFunction::Preset(
             cubic_timing_function->ease_type());
+      }
 
       const auto& bezier = cubic_timing_function->bezier();
       return CubicBezierTimingFunction::Create(bezier.GetX1(), bezier.GetY1(),
@@ -266,9 +270,10 @@ bool operator==(const CubicBezierTimingFunction& lhs,
 
   const auto& ctf = To<CubicBezierTimingFunction>(rhs);
   if ((lhs.GetEaseType() == CubicBezierTimingFunction::EaseType::CUSTOM) &&
-      (ctf.GetEaseType() == CubicBezierTimingFunction::EaseType::CUSTOM))
+      (ctf.GetEaseType() == CubicBezierTimingFunction::EaseType::CUSTOM)) {
     return (lhs.X1() == ctf.X1()) && (lhs.Y1() == ctf.Y1()) &&
            (lhs.X2() == ctf.X2()) && (lhs.Y2() == ctf.Y2());
+  }
 
   return lhs.GetEaseType() == ctf.GetEaseType();
 }

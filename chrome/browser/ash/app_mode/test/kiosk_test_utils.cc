@@ -31,30 +31,35 @@
 #include "chrome/browser/ash/app_mode/kiosk_controller.h"
 #include "chrome/browser/ash/app_mode/kiosk_system_session.h"
 #include "chrome/browser/ash/app_mode/kiosk_test_helper.h"
+#include "chrome/browser/ash/app_mode/kiosk_web_app_install_util.h"
 #include "chrome/browser/ash/app_mode/web_app/kiosk_web_app_manager.h"
 #include "chrome/browser/ash/login/test/oobe_screen_waiter.h"
-#include "chrome/browser/chromeos/app_mode/kiosk_web_app_install_util.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/ash/login/login_display_host.h"
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_list.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/webui/ash/login/app_launch_splash_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/error_screen_handler.h"
-#include "chrome/browser/web_applications/web_app_helpers.h"
+#include "chromeos/ash/components/browser_delegate/browser_delegate.h"
 #include "chromeos/ash/components/dbus/session_manager/fake_session_manager_client.h"
 #include "chromeos/ash/components/policy/device_local_account/device_local_account_type.h"
 #include "chromeos/ash/experiences/settings_ui/settings_app_manager.h"
 #include "components/policy/core/common/cloud/cloud_policy_constants.h"
 #include "components/policy/core/common/cloud/test/policy_builder.h"
+#include "content/public/browser/navigation_controller.h"
 #include "extensions/browser/app_window/app_window.h"
 #include "extensions/browser/app_window/app_window_registry.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/common/extension.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/accelerators/accelerator.h"
+#include "ui/base/base_window.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/events/event_constants.h"
 #include "ui/events/keycodes/keyboard_codes_posix.h"
 #include "url/gurl.h"
@@ -98,9 +103,10 @@ class SessionInitializedWaiter : public KioskAppManagerObserver {
 // Waits for the browser window to be hidden or destroyed.
 class TestBrowserHiddenWaiter : public views::WidgetObserver {
  public:
-  explicit TestBrowserHiddenWaiter(Browser* browser) {
-    EXPECT_TRUE(browser->window()->IsVisible());
-    widget_observation_.Observe(browser->GetBrowserView().GetWidget());
+  explicit TestBrowserHiddenWaiter(BrowserWindowInterface* browser) {
+    EXPECT_TRUE(browser->GetWindow()->IsVisible());
+    widget_observation_.Observe(
+        BrowserView::GetBrowserViewForBrowser(browser)->GetWidget());
   }
 
   ~TestBrowserHiddenWaiter() override { widget_observation_.Reset(); }
@@ -118,23 +124,25 @@ class TestBrowserHiddenWaiter : public views::WidgetObserver {
     future_.SetValue();
   }
 
-  base::ScopedObservation<views::Widget, WidgetObserver> widget_observation_{
-      this};
+  base::ScopedObservation<views::Widget, views::WidgetObserver>
+      widget_observation_{this};
   base::test::TestFuture<void> future_;
 };
 
-content::WebContents* GetActiveWebContents(const Browser& browser) {
-  return browser.tab_strip_model()->GetActiveWebContents();
+content::WebContents* GetActiveWebContents(
+    const BrowserWindowInterface& browser) {
+  return browser.GetTabStripModel()->GetActiveWebContents();
 }
 
-void AddWebContentsToBrowser(Browser& browser, Profile& profile) {
+void AddWebContentsToBrowser(BrowserWindowInterface& browser,
+                             Profile& profile) {
   std::unique_ptr<content::WebContents> web_contents =
       content::WebContents::Create(
           content::WebContents::CreateParams(&profile));
 
-  browser.tab_strip_model()->AddWebContents(std::move(web_contents), -1,
-                                            ui::PAGE_TRANSITION_FIRST,
-                                            AddTabTypes::ADD_ACTIVE);
+  browser.GetTabStripModel()->AddWebContents(std::move(web_contents), -1,
+                                             ui::PAGE_TRANSITION_FIRST,
+                                             AddTabTypes::ADD_ACTIVE);
 }
 
 void TriggerNavigationToUrl(content::WebContents* web_contents,
@@ -305,7 +313,7 @@ bool PressBailoutAccelerator() {
       LoginAcceleratorAction::kAppLaunchBailout);
 }
 
-Browser* OpenA11ySettings(const user_manager::User& user) {
+BrowserWindowInterface* OpenA11ySettings(const user_manager::User& user) {
   auto& session = CHECK_DEREF(KioskController::Get().GetKioskSystemSession());
   auto& settings_manager = CHECK_DEREF(ash::SettingsAppManager::Get());
 
@@ -315,9 +323,9 @@ Browser* OpenA11ySettings(const user_manager::User& user) {
 
   EXPECT_FALSE(DidKioskCloseNewWindow());
 
-  Browser& settings_browser =
+  BrowserDelegate& settings_browser =
       CHECK_DEREF(session.GetSettingsBrowserForTesting());
-  return &settings_browser;
+  return &settings_browser.GetBrowser();
 }
 
 bool DidKioskCloseNewWindow() {
@@ -328,7 +336,7 @@ bool DidKioskCloseNewWindow() {
   return new_window_closed.Take();
 }
 
-bool DidKioskHideNewWindow(Browser* browser) {
+bool DidKioskHideNewWindow(BrowserWindowInterface* browser) {
   return TestBrowserHiddenWaiter(browser).WaitUntilHidden();
 }
 
@@ -344,7 +352,7 @@ void CloseAppWindow(const KioskApp& app) {
     }
     case KioskAppType::kWebApp:
     case KioskAppType::kIsolatedWebApp: {
-      EXPECT_GE(chrome::GetTotalBrowserCount(), 1u);
+      EXPECT_GE(GlobalBrowserCollection::GetInstance()->GetSize(), 1u);
       BrowserWindowInterface* web_app_browser = nullptr;
       // TODO(crbug.com/444072535): Picking a Browser from the global browser
       // list is flaky and very test dependent. This should be updated to
@@ -393,10 +401,12 @@ AccountId CreateDeviceLocalAccountId(std::string_view account_id,
       policy::GenerateDeviceLocalAccountUserId(account_id, type)));
 }
 
-Browser& CreateRegularBrowser(Profile& profile, const GURL& url) {
-  Browser::CreateParams params(&profile, /*user_gesture=*/true);
-  Browser& browser = CHECK_DEREF(Browser::Create(params));
-  browser.window()->Show();
+BrowserWindowInterface& CreateRegularBrowser(Profile& profile,
+                                             const GURL& url) {
+  BrowserWindowCreateParams params(&profile, /*from_user_gesture=*/true);
+  BrowserWindowInterface& browser =
+      CHECK_DEREF(CreateBrowserWindow(std::move(params)));
+  browser.GetWindow()->Show();
 
   AddWebContentsToBrowser(browser, profile);
   TriggerNavigationToUrl(GetActiveWebContents(browser), url);
@@ -404,16 +414,18 @@ Browser& CreateRegularBrowser(Profile& profile, const GURL& url) {
   return browser;
 }
 
-Browser& CreatePopupBrowser(Profile& profile,
-                            const std::string& app_name,
-                            const GURL& url) {
-  Browser::CreateParams params = Browser::CreateParams::CreateForAppPopup(
-      app_name,
-      /*trusted_source=*/true,
-      /*window_bounds=*/gfx::Rect(), &profile,
-      /*user_gesture=*/true);
-  Browser& browser = CHECK_DEREF(Browser::Create(params));
-  browser.window()->Show();
+BrowserWindowInterface& CreatePopupBrowser(Profile& profile,
+                                           const std::string& app_name,
+                                           const GURL& url) {
+  BrowserWindowCreateParams params =
+      BrowserWindowCreateParams::CreateForAppPopup(
+          app_name,
+          /*trusted_source=*/true,
+          /*window_bounds=*/gfx::Rect(), &profile,
+          /*user_gesture=*/true);
+  BrowserWindowInterface& browser =
+      CHECK_DEREF(CreateBrowserWindow(std::move(params)));
+  browser.GetWindow()->Show();
 
   AddWebContentsToBrowser(browser, profile);
   TriggerNavigationToUrl(GetActiveWebContents(browser), url);

@@ -15,9 +15,7 @@ import '../controls/settings_toggle_button.js';
 import '../os_settings_page/settings_card.js';
 import '../settings_shared.css.js';
 
-import {PrefsMixin} from '/shared/settings/prefs/prefs_mixin.js';
 import {I18nMixin} from 'chrome://resources/ash/common/cr_elements/i18n_mixin.js';
-import type {SmbBrowserProxy} from 'chrome://resources/ash/common/smb_shares/smb_browser_proxy.js';
 import {SmbBrowserProxyImpl} from 'chrome://resources/ash/common/smb_shares/smb_browser_proxy.js';
 import {assert} from 'chrome://resources/js/assert.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
@@ -26,11 +24,13 @@ import {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bu
 import {assertExhaustive} from '../assert_extras.js';
 import {DeepLinkingMixin} from '../common/deep_linking_mixin.js';
 import {RouteOriginMixin} from '../common/route_origin_mixin.js';
-import type {Route} from '../router.js';
+import type {BrowserProxy as OneDriveBrowserProxy} from '../mojom-webui/one_drive_handler.mojom-webui.js';
+import {browserProxyFactory as oneDriveProxyFactory} from '../mojom-webui/one_drive_handler.mojom-webui.js';
+import type {Route} from '../os_settings_routes.js';
+import {PrefsMixin} from '../prefs/prefs_mixin.js';
 import {Router, routes} from '../router.js';
 
 import {getTemplate} from './files_settings_card.html.js';
-import {OneDriveBrowserProxy} from './one_drive_browser_proxy.js';
 import {OneDriveConnectionState} from './one_drive_subpage.js';
 
 const FilesSettingsCardElementBase =
@@ -48,7 +48,6 @@ export class FilesSettingsCardElement extends FilesSettingsCardElementBase {
   static get properties() {
     return {
       bulkPinningPrefEnabled_: Boolean,
-      mirrorSyncPrefEnabled_: Boolean,
 
       driveDisabled_: Boolean,
 
@@ -56,14 +55,6 @@ export class FilesSettingsCardElement extends FilesSettingsCardElementBase {
         type: Boolean,
         value: () => {
           return loadTimeData.getBoolean('enableDriveFsBulkPinning');
-        },
-        readOnly: true,
-      },
-
-      isMirrorSyncEnabled_: {
-        type: Boolean,
-        value: () => {
-          return loadTimeData.getBoolean('enableDriveFsMirrorSync');
         },
         readOnly: true,
       },
@@ -114,35 +105,29 @@ export class FilesSettingsCardElement extends FilesSettingsCardElementBase {
        */
       'updateDriveDisabled_(prefs.gdata.disabled.value)',
       'updateBulkPinningPrefEnabled_(prefs.drivefs.bulk_pinning_enabled.value)',
-      'updateMirrorSyncPrefEnabled_(prefs.drivefs.enable_mirror_sync.value)',
     ];
   }
 
-  private bulkPinningPrefEnabled_: boolean;
-  private mirrorSyncPrefEnabled_: boolean;
-  private driveDisabled_: boolean;
-  private isBulkPinningEnabled_: boolean;
-  private isMirrorSyncEnabled_: boolean;
-  private oneDriveBrowserProxy_: OneDriveBrowserProxy|undefined;
-  private oneDriveConnectionState_: OneDriveConnectionState;
-  private oneDriveEmailAddress_: string|null;
-  private smbBrowserProxy_: SmbBrowserProxy;
-  private shouldShowAddSmbButton_: boolean;
-  private shouldShowAddSmbDialog_: boolean;
-  private shouldShowOneDriveSettings_: boolean;
-  private shouldShowOfficeSettings_: boolean;
+  declare private bulkPinningPrefEnabled_: boolean;
+  declare private driveDisabled_: boolean;
+  declare private isBulkPinningEnabled_: boolean;
+  private oneDriveBrowserProxy_: OneDriveBrowserProxy|null = null;
+  declare private oneDriveConnectionState_: OneDriveConnectionState;
+  private oneDriveEmailAddress_: string|null = null;
+  private smbBrowserProxy_ = SmbBrowserProxyImpl.getInstance();
+  declare private shouldShowAddSmbButton_: boolean;
+  declare private shouldShowAddSmbDialog_: boolean;
+  declare private shouldShowOneDriveSettings_: boolean;
+  declare private shouldShowOfficeSettings_: boolean;
 
+  // RouteOriginMixin override
+  override route = routes.SYSTEM_PREFERENCES;
 
   constructor() {
     super();
 
-    /** RouteOriginMixin override */
-    this.route = routes.SYSTEM_PREFERENCES;
-
-    this.smbBrowserProxy_ = SmbBrowserProxyImpl.getInstance();
-
     if (this.shouldShowOneDriveSettings_) {
-      this.oneDriveBrowserProxy_ = OneDriveBrowserProxy.getInstance();
+      this.oneDriveBrowserProxy_ = oneDriveProxyFactory.getInstance();
     }
   }
 
@@ -150,9 +135,10 @@ export class FilesSettingsCardElement extends FilesSettingsCardElementBase {
     super.connectedCallback();
 
     if (this.shouldShowOneDriveSettings_) {
+      assert(this.oneDriveBrowserProxy_);
       this.updateOneDriveEmail_();
-      this.oneDriveBrowserProxy_!.observer.onODFSMountOrUnmount.addListener(
-          this.updateOneDriveEmail_.bind(this));
+      this.oneDriveBrowserProxy_.callbackRouter.onODFSMountOrUnmount
+          .addListener(this.updateOneDriveEmail_.bind(this));
     }
   }
 
@@ -198,17 +184,12 @@ export class FilesSettingsCardElement extends FilesSettingsCardElementBase {
     this.bulkPinningPrefEnabled_ = enabled;
   }
 
-  private updateMirrorSyncPrefEnabled_(enabled: boolean): void {
-    this.mirrorSyncPrefEnabled_ = enabled;
-  }
-
   private getGoogleDriveSubLabelInnerHtml_(): TrustedHTML {
     if (this.driveDisabled_) {
       return this.i18nAdvanced('googleDriveNotSignedInSublabel');
     }
 
-    return ((this.isBulkPinningEnabled_ && this.bulkPinningPrefEnabled_) ||
-            (this.isMirrorSyncEnabled_ && this.mirrorSyncPrefEnabled_)) ?
+    return (this.isBulkPinningEnabled_ && this.bulkPinningPrefEnabled_) ?
         this.i18nAdvanced('googleDriveFileSyncOnSublabel') :
         this.i18nAdvanced('googleDriveSignedInAs', {attrs: ['id']});
   }
@@ -232,9 +213,10 @@ export class FilesSettingsCardElement extends FilesSettingsCardElementBase {
   }
 
   private async updateOneDriveEmail_(): Promise<void> {
+    assert(this.oneDriveBrowserProxy_);
     this.oneDriveConnectionState_ = OneDriveConnectionState.LOADING;
     const {email} =
-        await this.oneDriveBrowserProxy_!.handler.getUserEmailAddress();
+        await this.oneDriveBrowserProxy_.handler.getUserEmailAddress();
     this.oneDriveEmailAddress_ = email;
     this.oneDriveConnectionState_ = email === null ?
         OneDriveConnectionState.DISCONNECTED :

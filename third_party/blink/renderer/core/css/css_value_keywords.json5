@@ -720,6 +720,8 @@
     // end
     "flex-start",
     "flex-end",
+    "flow-start",
+    "flow-end",
     // center
     "space-between",
     "space-around",
@@ -842,6 +844,14 @@
     // all
 
     //
+    // text-decoration-skip-spaces
+    //
+    // none
+    // start
+    // end
+    // all
+
+    //
     // text-decoration-thickness
     //
     // auto
@@ -935,6 +945,11 @@
     "padding",
     "padding-box",
 
+    // background-clip: border-area (CSS Backgrounds Level 4)
+    // NOTE: This must be outside the kBorder..kPaddingBox range used by
+    // ConsumePrefixedBackgroundBox's ConsumeIdentRange.
+    "border-area",
+
     // CSS 3 SHAPES
     "margin-box",
 
@@ -981,6 +996,7 @@
     //
     "running",
     "paused",
+    "stopped",
 
     //
     // transform-style
@@ -1139,6 +1155,7 @@
     //optimizespeed
     "optimizequality",
     "pixelated",
+    "crisp-edges",
     "-webkit-optimize-contrast",
 
     // image-orientation
@@ -1159,7 +1176,6 @@
     "alphabetic",
 
     // (display-mode:) media feature
-    "borderless",
     "fullscreen",
     "standalone",
     "minimal-ui",
@@ -1313,14 +1329,17 @@
     // intersection
     // normal
 
+    // rule-inset
+    "overlap-join",
+
     // column-rule-visibility-items
-    // auto
+    // normal
     // all
     "around",
     "between",
 
     // row-rule-visibility-items
-    // auto
+    // normal
     // all
     // around
     // between
@@ -1403,6 +1422,7 @@
     "paint",
     "cross-fade",
     "-webkit-cross-fade",
+    "image",
     "-webkit-gradient",
     "-webkit-linear-gradient",
     "-webkit-radial-gradient",
@@ -1451,6 +1471,7 @@
     "with",
 
     // @font-face src
+    "avar2",
     "format",
     "collection",
     "embedded-opentype",
@@ -1487,7 +1508,6 @@
 
     // Route matching, such as @route, @navigation, and :link-to().
     "url-pattern",
-    "navigation-param",
 
     // colors
     "rgb",
@@ -1645,6 +1665,7 @@
     // both
     "mandatory",
     "proximity",
+    "pair",
 
     // scroll-snap-align
     // none
@@ -1655,6 +1676,7 @@
     // scroll-snap-stop
     // normal
     // always
+    // before
 
     // containment
     // paint
@@ -1686,6 +1708,9 @@
     "-internal-variable-value",
     "env",
 
+    // CSS Link Parameters
+    "param",
+
     // CSS Functions
     "arg",
 
@@ -1709,6 +1734,7 @@
     // auto,
     // contain
     // none
+    "chain",
 
     //scroll-customization
     // auto
@@ -1787,6 +1813,8 @@
     "numeric",
     "additive",
     "extends",
+    // symbols() function (https://drafts.csswg.org/css-counter-styles-3/#symbols-function)
+    "symbols",
     // Predefined counter styles that don't use the above systems
     "-internal-simp-chinese-informal",
     "-internal-simp-chinese-formal",
@@ -1883,6 +1911,7 @@
     // @view-transition navigation
     // auto
     // none
+    "preview",
 
     // view-transition-capture-mode
     "layered",
@@ -1914,10 +1943,6 @@
     "x-end",
     "span-x-start",
     "span-x-end",
-    "x-self-start",
-    "x-self-end",
-    "span-x-self-start",
-    "span-x-self-end",
     "self-x-start",
     "self-x-end",
     "span-self-x-start",
@@ -1931,10 +1956,6 @@
     "y-end",
     "span-y-start",
     "span-y-end",
-    "y-self-start",
-    "y-self-end",
-    "span-y-self-start",
-    "span-y-self-end",
     "self-y-start",
     "self-y-end",
     "span-self-y-start",
@@ -1993,8 +2014,8 @@
 
     // position-visibility
     // always
-    // TODO(crbug.com/332933527): Support anchors-valid.
-    // "anchors-valid",
+    "anchor-valid",
+    "anchor-visible",
     "anchors-visible",
     "no-overflow",
 
@@ -2005,6 +2026,9 @@
     "grid-rows",
     "grid-columns",
     "grid-order",
+    "grid-lanes-flow",
+    "grid-lanes-track",
+    "grid-lanes-order",
     "source-order",
 
     // fill / stroke
@@ -2017,6 +2041,9 @@
     "per-line",
     "per-line-all",
     "consistent",
+
+    // progress()
+    "no-clamp",
 
     // media-progress()
     "media-progress",
@@ -2100,6 +2127,47 @@
 
     // https://drafts.csswg.org/css-conditional-5/#typedef-supports-named-feature-fn
     "named-feature",
-    "align-content-on-display-block",
+    "anchor-position-follows-transforms",
+    "single-axis-scroll-container",
+
+    // hanging-punctuation
+    // "first",
+    // "last",
+    // not for the initial version
+    // "force-end"
+    "allow-end",
+
+    // https://drafts.csswg.org/css-values-5/#request-url-modifiers
+    // URL modifier function names
+    "cross-origin",
+    "integrity",
+    "referrer-policy",
+    // cross-origin() values
+    "anonymous",
+    "use-credentials",
+    // referrer-policy() values
+    "no-referrer",
+    "no-referrer-when-downgrade",
+    "same-origin",
+    // "origin" already exists above
+    "strict-origin",
+    "origin-when-cross-origin",
+    "strict-origin-when-cross-origin",
+    "unsafe-url",
+
+    // ruby-overhang
+    // "auto",
+    "spaces",
+
+    // max-content-sizing
+    "shrink-to-fit",
+
+    // overscroll-container-type
+    // "none", "auto", "overlay" already exist above
+    "push",
+
+    // animation-navigation-behavior
+    // "continuous" already exists above
+    "abrupt",
   ],
 }

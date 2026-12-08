@@ -17,9 +17,17 @@ namespace lens::features {
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kLensStandalone);
 
+// Enables Lens icons in fallback context menu cases.
+COMPONENT_EXPORT(LENS_FEATURES)
+BASE_DECLARE_FEATURE(kShowContextualTasksMenuIcon);
+
 // Enables the Lens overlay.
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kLensOverlay);
+
+// Enables the Lens overlay on Android.
+COMPONENT_EXPORT(LENS_FEATURES)
+BASE_DECLARE_FEATURE(kLensOverlayAndroid);
 
 // Enables the Lens overlay translate button.
 COMPONENT_EXPORT(LENS_FEATURES)
@@ -74,6 +82,10 @@ BASE_DECLARE_FEATURE(kLensOverlayOmniboxEntryPoint);
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kLensOverlayUploadChunking);
 
+// Enables bypassing image compression for C2PA uploads in the Composebox.
+COMPONENT_EXPORT(LENS_FEATURES)
+BASE_DECLARE_FEATURE(kLensBypassCompressionForC2pa);
+
 // Enables a new feedback entrypoint in the Lens side panel.
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kLensSearchSidePanelNewFeedback);
@@ -98,18 +110,11 @@ BASE_DECLARE_FEATURE(kLensOverlayEduActionChip);
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kLensOverlayKeyboardSelection);
 
-// Use alternate appearance for permission bubble.
-COMPONENT_EXPORT(LENS_FEATURES)
-BASE_DECLARE_FEATURE(kLensOverlayPermissionBubbleAlt);
-
 // Enables the search not found on page toast when a user clicks a citation for
 // the current page they are viewing but the text was not found.
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kLensSearchNotFoundOnPageToast);
 
-// Enables straight to SRP flows are enabled in the Lens overlay.
-COMPONENT_EXPORT(LENS_FEATURES)
-BASE_DECLARE_FEATURE(kLensOverlayStraightToSrp);
 
 // Enables AIM follow ups with the Lens overlay results side panel globally.
 COMPONENT_EXPORT(LENS_FEATURES)
@@ -129,10 +134,6 @@ BASE_DECLARE_FEATURE(kLensSearchAimM3UseAimEligibility);
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kLensSearchReinvocationAffordance);
 
-// Enables overriding the Lens overlay entrypoint label with an alternate
-// string.
-COMPONENT_EXPORT(LENS_FEATURES)
-BASE_DECLARE_FEATURE(kLensOverlayEntrypointLabelAlt);
 
 // Enables making the text selection context menu option a Lens overlay
 // entrypoint.
@@ -144,10 +145,6 @@ BASE_DECLARE_FEATURE(kLensOverlayTextSelectionContextMenuEntrypoint);
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kLensOverlayForceEmptyCsbQuery);
 
-// Enables using a webview for the results frame instead of an iframe.
-COMPONENT_EXPORT(LENS_FEATURES)
-BASE_DECLARE_FEATURE(kLensSidePanelEnableWebviewResults);
-
 // Enables AIM suggestions in the composebox.
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kLensAimSuggestions);
@@ -156,10 +153,6 @@ BASE_DECLARE_FEATURE(kLensAimSuggestions);
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kLensAimSuggestionsGradientBackground);
 
-// Enables the zero state contextual searchbox feature which opens the SRP
-// immediately when entering Lens entry points.
-COMPONENT_EXPORT(LENS_FEATURES)
-BASE_DECLARE_FEATURE(kLensSearchZeroStateCsb);
 
 // Enables handling for the video citations feature.
 COMPONENT_EXPORT(LENS_FEATURES)
@@ -171,13 +164,23 @@ BASE_DECLARE_FEATURE(kLensVideoCitations);
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kLensUpdatedFeedbackEntrypoint);
 
-// Enables using the optimization filter for triggering the action chip.
+// Unifies the Lens and Contextual Tasks side panels into a single cohesive
+// panel and prepares for the removal of the old LensOverlay panel.
 COMPONENT_EXPORT(LENS_FEATURES)
-BASE_DECLARE_FEATURE(kLensOverlayOptimizationFilter);
+BASE_DECLARE_FEATURE(kLensSidePanelUnification);
 
 // Enables using the non-blocking privacy notice for the Lens overlay.
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kLensOverlayNonBlockingPrivacyNotice);
+
+// Enables using the non-blocking privacy notice for the image search
+// entrypoint.
+COMPONENT_EXPORT(LENS_FEATURES)
+BASE_DECLARE_FEATURE(kLensOverlayNonBlockingPrivacyNoticeForImageSearch);
+
+// Enables WebP encoding unconditionally.
+COMPONENT_EXPORT(LENS_FEATURES)
+BASE_DECLARE_FEATURE(kLensEnableWebpForImageUpload);
 
 // Enables using separate request ids for page contents vs page viewport
 // uploads.
@@ -196,11 +199,51 @@ BASE_DECLARE_FEATURE(kLensSendVitForSingleContextNextQueries);
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kLensSendRawFileMediaTypes);
 
+// Enables sending the query submission time (qsubts) parameter.
+COMPONENT_EXPORT(LENS_FEATURES)
+BASE_DECLARE_FEATURE(kLensSendQuerySubmissionTime);
+
+// Enables parsing and sending URLs from the Query Contextualizer in
+// composeboxes.
+COMPONENT_EXPORT(LENS_FEATURES)
+BASE_DECLARE_FEATURE(kLensSendUrlsInComposeboxes);
+
+// Enables sending Google Drive / Docs tab URLs as unresolved URLs from the
+// Query Contextualizer in composeboxes.
+COMPONENT_EXPORT(LENS_FEATURES)
+BASE_DECLARE_FEATURE(kLensSendDriveTabUrlsInComposeboxes);
+
+// Enables skipping unresolved urls and Lens files, and only sending AAI for
+// modality chips in composebox queries.
+COMPONENT_EXPORT(LENS_FEATURES)
+BASE_DECLARE_FEATURE(kLensOnlySendAaiForModalityChips);
+
 // Enables restricting annotated page content to same site frames for contextual
 // next queries.
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(
     kLensRestrictAnnotatedPageContentToSameSiteFramesForNextQueries);
+
+// Enables temporarily marking a hidden tab as visible to its renderer while
+// extracting its annotated page content. Hidden pages may be frozen by the
+// renderer scheduler (e.g. after being backgrounded for a while on Android), in
+// which case extraction would otherwise stall until it times out. Enabled by
+// default only on Android, where background page freezing is on by default.
+COMPONENT_EXPORT(LENS_FEATURES)
+BASE_DECLARE_FEATURE(kLensWakeHiddenTabForPageContentExtraction);
+
+// Enables deletion of context if a previously uploaded context is associated
+// with a page that was navigated away from or tab that was closed.
+COMPONENT_EXPORT(LENS_FEATURES)
+BASE_DECLARE_FEATURE(kLensDeleteContextOnPageNavigation);
+
+// The implementation type for the Lens Overlay on Android.
+COMPONENT_EXPORT(LENS_FEATURES)
+extern const char kLensOverlayAndroidImplIntent[];
+COMPONENT_EXPORT(LENS_FEATURES)
+extern const char kLensOverlayAndroidImplWebUI[];
+COMPONENT_EXPORT(LENS_FEATURES)
+extern const base::FeatureParam<std::string> kLensOverlayAndroidImplType;
 
 // The base URL for Lens.
 COMPONENT_EXPORT(LENS_FEATURES)
@@ -252,10 +295,6 @@ extern const base::FeatureParam<bool> kLensOverlayEnableOpenInNewTab;
 COMPONENT_EXPORT(LENS_FEATURES)
 extern const base::FeatureParam<bool> kLensOverlayEduActionChipDisabledByGlic;
 
-// Value representing the string to use to override the Lens overlay entrypoint
-// label.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern const base::FeatureParam<int> kLensOverlayEntrypointLabelAltId;
 
 // Whether the Lens overlay text selection context menu entrypoint should
 // issue contextual queries. If false, contextualization will be suppressed for
@@ -587,19 +626,6 @@ extern bool IsOmniboxEntrypointAlwaysVisible();
 COMPONENT_EXPORT(LENS_FEATURES)
 extern bool UseBrowserDarkModeSettingForLensOverlay();
 
-// Returns whether dynamic theme detection based on the screenshot is enabled.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool IsDynamicThemeDetectionEnabled();
-
-// Returns the min threshold for the fraction of the pixels with the extracted
-// vibrant or dynamic color out of the total number of pixels in the screenshot.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern double DynamicThemeMinPopulationPct();
-
-// Returns the min threshold for the chroma of the extracted vibrant or dynamic
-// color to be considered for matching to a set of candidate color palettes.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern double DynamicThemeMinChroma();
 
 // Returns whether or not to send the visual search interaction param with
 // Lens text selection queries.
@@ -696,6 +722,14 @@ int GetLensOverlayImageContextMenuActionsTextReceivedTimeout();
 // Whether to enable the "open in new tab" option in the side panel.
 COMPONENT_EXPORT(LENS_FEATURES)
 extern bool IsLensOverlaySidePanelOpenInNewTabEnabled();
+
+// Whether to enable the unified side panel.
+COMPONENT_EXPORT(LENS_FEATURES)
+extern bool IsLensSidePanelUnificationEnabled();
+
+// Whether to allow routing signed out users to the unified side panel.
+COMPONENT_EXPORT(LENS_FEATURES)
+extern bool IsLensSidePanelUnificationAllowSignedOut();
 
 // Returns whether to use the new optimized request flow which makes a request
 // to get the cluster info prior to uploading any image or page content bytes.
@@ -980,30 +1014,6 @@ bool IsLensSearchProtectedPageEnabled();
 COMPONENT_EXPORT(LENS_FEATURES)
 bool IsLensOverlayEduActionChipEnabled();
 
-// URL allow filters for the EDU action chip.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern std::string GetLensOverlayEduUrlAllowFilters();
-
-// URL block filters for the EDU action chip.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern std::string GetLensOverlayEduUrlBlockFilters();
-
-// URL path match allow filters for the EDU action chip.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern std::string GetLensOverlayEduUrlPathMatchAllowFilters();
-
-// URL path match block filters for the EDU action chip.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern std::string GetLensOverlayEduUrlPathMatchBlockFilters();
-
-// URL force-allowed match patterns for the EDU action chip.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern std::string GetLensOverlayEduUrlForceAllowedMatchPatterns();
-
-// Hashed domain block filters for the EDU action chip.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern std::string GetLensOverlayEduHashedDomainBlockFilters();
-
 // Whether EDU action chip should be disabled by glic.
 COMPONENT_EXPORT(LENS_FEATURES)
 bool IsLensOverlayEduActionChipDisabledByGlic();
@@ -1026,21 +1036,10 @@ base::TimeDelta GetLensOverlayEduActionChipShowDebounceInterval();
 COMPONENT_EXPORT(LENS_FEATURES)
 extern bool IsLensOverlayKeyboardSelectionEnabled();
 
-// Whether to use alternate appearance for permission bubble.
-COMPONENT_EXPORT(LENS_FEATURES)
-bool IsLensOverlayPermissionBubbleAltEnabled();
-
 // Whether to enable the not found on page toast.
 COMPONENT_EXPORT(LENS_FEATURES)
 extern bool IsLensSearchNotFoundOnPageToastEnabled();
 
-// Whether straight to SRP flows are enabled in the Lens overlay.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool IsLensOverlayStraightToSrpEnabled();
-
-// If set, overrides the query text used in the Straight to SRP flow.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern std::string GetStraightToSrpQuery();
 
 // Whether the text selection context menu option should be a Lens overlay
 // entrypoint.
@@ -1058,18 +1057,6 @@ extern bool IsLensOverlayTextSelectionContextMenuEntrypointContextualized();
 COMPONENT_EXPORT(LENS_FEATURES)
 extern bool IsLensOverlayForceEmptyCsbQueryEnabled();
 
-// Whether to use a webview for the results frame instead of an iframe.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool IsLensSidePanelWebviewResultsEnabled();
-
-// Whether to enable zero state contextual suggest in the Lens overlay.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool IsLensSearchZeroStateCsbEnabled();
-
-// The query text to use for zero state CSB in the Lens overlay.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern std::string GetZeroStateCsbQuery();
-
 // Whether the feature to enable the special handling for video citations is
 // enabled.
 COMPONENT_EXPORT(LENS_FEATURES)
@@ -1082,12 +1069,6 @@ extern bool IsLensUpdatedFeedbackEnabled();
 // The timeout for showing the feedback toast in the Lens side panel.
 COMPONENT_EXPORT(LENS_FEATURES)
 extern int GetLensUpdatedFeedbackToastTimeoutMs();
-
-// Whether to enable using the optimization filter for triggering the action
-// chip.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool IsLensOverlayOptimizationFilterEnabled();
-
 // Flag to control the type of suggestions for Lens Aim.
 // Access this value using: kLensAimSuggestionsType.Get()
 COMPONENT_EXPORT(LENS_FEATURES)
@@ -1111,6 +1092,11 @@ int GetLensAimSuggestionsCount();
 COMPONENT_EXPORT(LENS_FEATURES)
 extern bool IsLensOverlayNonBlockingPrivacyNoticeEnabled();
 
+// Whether to use the non-blocking privacy notice for the image search
+// entrypoint.
+COMPONENT_EXPORT(LENS_FEATURES)
+extern bool IsLensOverlayNonBlockingPrivacyNoticeForImageSearchEnabled();
+
 // Returns the maximum number of times to show the non-blocking privacy
 // notice. If the notice may appear an unlimited number of times, returns a
 // non-positive value.
@@ -1122,6 +1108,59 @@ int GetLensOverlayNonBlockingPrivacyNoticeImpressionCap();
 // TODO(crbug.com/489495600): Also disable input limits for the file picker.
 COMPONENT_EXPORT(LENS_FEATURES)
 extern bool IsLensSendRawFileMediaTypesEnabled();
+
+// Enables sending URLs from the Query Contextualizer in composeboxes.
+COMPONENT_EXPORT(LENS_FEATURES)
+extern bool IsLensSendUrlsInComposeboxesEnabled();
+
+// Enables sending Google Drive / Docs tab URLs as unresolved URLs from the
+// Query Contextualizer in composeboxes.
+COMPONENT_EXPORT(LENS_FEATURES)
+extern bool IsLensSendDriveTabUrlsInComposeboxesEnabled();
+
+COMPONENT_EXPORT(LENS_FEATURES)
+extern bool IsLensOnlySendAaiForModalityChipsEnabled();
+
+// Whether to exclude raw files and drive files from the OnlySendAai
+// restriction.
+COMPONENT_EXPORT(LENS_FEATURES)
+extern const base::FeatureParam<bool> kLensOnlySendAaiExcludeRawAndDriveFiles;
+
+COMPONENT_EXPORT(LENS_FEATURES)
+extern bool IsLensOnlySendAaiExcludeRawAndDriveFilesEnabled();
+
+// Enables Identity Delegation for Lens Composebox requests.
+COMPONENT_EXPORT(LENS_FEATURES)
+BASE_DECLARE_FEATURE(kLensComposeboxIdentityDelegation);
+
+COMPONENT_EXPORT(LENS_FEATURES)
+extern const base::FeatureParam<std::string>
+    kLensComposeboxIdentityDelegationClusterInfoEndpointUrl;
+
+COMPONENT_EXPORT(LENS_FEATURES)
+extern const base::FeatureParam<std::string>
+    kLensComposeboxIdentityDelegationEndpointUrl;
+
+COMPONENT_EXPORT(LENS_FEATURES)
+extern const base::FeatureParam<std::string>
+    kLensComposeboxIdentityDelegationUploadChunkEndpointUrl;
+
+COMPONENT_EXPORT(LENS_FEATURES)
+bool UseIdentityDelegationForLensComposeboxRequests();
+
+// Returns the finch configured endpoint URL for the cluster info request for
+// composebox.
+COMPONENT_EXPORT(LENS_FEATURES)
+extern std::string GetLensComposeboxClusterInfoEndpointUrl();
+
+// Returns the finch configured endpoint URL for the Lens composebox.
+COMPONENT_EXPORT(LENS_FEATURES)
+extern std::string GetLensComposeboxEndpointUrl();
+
+// Returns the finch configured upload chunk endpoint URL for the Lens
+// composebox.
+COMPONENT_EXPORT(LENS_FEATURES)
+extern std::string GetLensComposeboxUploadChunkEndpointUrl();
 
 }  // namespace lens::features
 #endif  // COMPONENTS_LENS_LENS_FEATURES_H_

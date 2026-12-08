@@ -11,7 +11,7 @@
 namespace blink {
 namespace unicode {
 
-static UChar32 mathVariantGreek(UChar32 code_point, UChar32 base_char) {
+static UChar32 MathVariantGreek(UChar32 code_point, UChar32 base_char) {
   // As the ranges are contiguous, to find the desired math_variant range it
   // is sufficient to multiply the position within the sequence order
   // (multiplier) with the period of the sequence (which is constant for all
@@ -23,7 +23,7 @@ static UChar32 mathVariantGreek(UChar32 code_point, UChar32 base_char) {
   return ret;
 }
 
-static UChar32 mathVariantLatin(UChar32 code_point, UChar32 base_char) {
+static UChar32 MathVariantLatin(UChar32 code_point, UChar32 base_char) {
   // As the ranges are contiguous, to find the desired math_variant range it
   // is sufficient to multiply the position within the sequence order
   // (multiplier) with the period of the sequence (which is constant for all
@@ -65,18 +65,18 @@ UChar32 ItalicMathVariant(UChar32 code_point) {
   UChar32 base_char = 0;
   enum CharacterType { kLatin, kGreekish };
   CharacterType var_type;
-  const UChar32 kASCIIUpperStart = 'A';
-  const UChar32 kASCIILowerStart = 'a';
-  if (IsASCIIUpper(code_point)) {
-    base_char = code_point - kASCIIUpperStart;
+  const UChar32 kAsciiUpperStart = 'A';
+  const UChar32 kAsciiLowerStart = 'a';
+  if (IsAsciiUpper(code_point)) {
+    base_char = code_point - kAsciiUpperStart;
     var_type = kLatin;
-  } else if (IsASCIILower(code_point)) {
+  } else if (IsAsciiLower(code_point)) {
     // Lowercase characters are placed immediately after the uppercase
     // characters in the Unicode mathematical block. The constant subtraction
     // represents the number of characters between the start of the sequence
     // (capital A) and the first lowercase letter.
     base_char = uchar::kMathBoldSmallA - uchar::kMathBoldUpperA + code_point -
-                kASCIILowerStart;
+                kAsciiLowerStart;
     var_type = kLatin;
   } else if (uchar::kGreekUpperAlpha <= code_point &&
              code_point <= uchar::kGreekUpperOmega) {
@@ -127,9 +127,9 @@ UChar32 ItalicMathVariant(UChar32 code_point) {
   }
 
   if (var_type == kGreekish)
-    return mathVariantGreek(code_point, base_char);
+    return MathVariantGreek(code_point, base_char);
   DCHECK(var_type == kLatin);
-  return mathVariantLatin(code_point, base_char);
+  return MathVariantLatin(code_point, base_char);
 }
 
 }  // namespace unicode

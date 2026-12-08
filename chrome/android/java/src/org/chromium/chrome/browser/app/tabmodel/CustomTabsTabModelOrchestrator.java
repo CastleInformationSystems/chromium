@@ -11,6 +11,7 @@ import android.app.Activity;
 
 import org.chromium.base.supplier.OneshotSupplier;
 import org.chromium.build.annotations.EnsuresNonNull;
+import org.chromium.build.annotations.MonotonicNonNull;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
@@ -18,17 +19,20 @@ import org.chromium.chrome.browser.crypto.CipherFactory;
 import org.chromium.chrome.browser.flags.ActivityType;
 import org.chromium.chrome.browser.flags.CustomTabProfileType;
 import org.chromium.chrome.browser.profiles.ProfileProvider;
+import org.chromium.chrome.browser.tab.TabDestroyStatus;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tabmodel.AccumulatingTabCreator;
 import org.chromium.chrome.browser.tabmodel.AsyncTabParamsManager;
 import org.chromium.chrome.browser.tabmodel.NextTabPolicy;
 import org.chromium.chrome.browser.tabmodel.NextTabPolicy.NextTabPolicySupplier;
+import org.chromium.chrome.browser.tabmodel.RecordingTabCreatorManager;
+import org.chromium.chrome.browser.tabmodel.SupportedProfileType;
 import org.chromium.chrome.browser.tabmodel.TabCreatorManager;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorImpl;
 import org.chromium.chrome.browser.tabmodel.TabModelType;
+import org.chromium.chrome.browser.tabmodel.TabOrchestratorType;
 import org.chromium.chrome.browser.tabmodel.TabPersistencePolicy;
 import org.chromium.chrome.browser.tabmodel.TabPersistentStore;
-import org.chromium.chrome.browser.tabmodel.TabPersistentStoreImpl;
 import org.chromium.chrome.browser.tabwindow.TabWindowManager;
 
 /**
@@ -39,11 +43,11 @@ import org.chromium.chrome.browser.tabwindow.TabWindowManager;
 public class CustomTabsTabModelOrchestrator extends TabModelOrchestrator {
     public CustomTabsTabModelOrchestrator() {}
 
-    private static final String CUSTOM_WINDOW_PREFIX =
-            TabPersistentStoreImpl.CLIENT_TAG_CUSTOM + "_";
+    private static final String CUSTOM_WINDOW_PREFIX = "Custom_";
 
     private final AccumulatingTabCreator mRegularShadowTabCreator = new AccumulatingTabCreator();
     private final AccumulatingTabCreator mIncognitoShadowTabCreator = new AccumulatingTabCreator();
+    private @MonotonicNonNull RecordingTabCreatorManager mRecordingTabCreatorManager;
     private @Nullable Activity mActivity;
     private @Nullable CipherFactory mCipherFactory;
 
@@ -69,42 +73,45 @@ public class CustomTabsTabModelOrchestrator extends TabModelOrchestrator {
                         profileProviderSupplier,
                         tabCreatorManager,
                         nextTabPolicySupplier,
-                        /* multiInstanceManager= */ null,
                         asyncTabParamsManager,
                         /* supportUndo= */ false,
                         activityType,
                         customTabProfileType,
                         TabModelType.STANDARD,
-                        /* startIncognito= */ false);
+                        /* startIncognito= */ false,
+                        SupportedProfileType.MIXED);
 
         TabWindowManager tabWindowManager = TabWindowManagerSingleton.getInstance();
         tabWindowManager.registerCustomTabsTabModelSelector(
                 activity.getTaskId(), mTabModelSelector);
 
+        mRecordingTabCreatorManager = new RecordingTabCreatorManager(tabCreatorManager);
+
         // Instantiate TabPersistentStore
         mTabPersistencePolicy = persistencePolicy;
         mTabPersistentStore =
                 buildAuthoritativeStore(
-                        TabPersistentStoreImpl.CLIENT_TAG_CUSTOM,
+                        TabOrchestratorType.CUSTOM,
                         /* migrationManager= */ null,
                         mTabPersistencePolicy,
                         mTabModelSelector,
-                        tabCreatorManager,
+                        mRecordingTabCreatorManager,
                         tabWindowManager,
                         getCustomTabsWindowTag(activity.getTaskId()),
                         cipherFactory,
-                        /* recordLegacyTabCountMetrics= */ true);
+                        /* recordLegacyTabCountMetrics= */ true,
+                        /* isFromRecreating= */ false);
 
         wireSelectorAndStore();
         markTabModelsInitialized();
     }
 
     @Override
-    public void destroy() {
+    public @TabDestroyStatus int destroy() {
         assert mTabModelSelector != null;
         TabWindowManagerSingleton.getInstance()
                 .unregisterCustomTabsTabModelSelector(mTabModelSelector);
-        super.destroy();
+        return super.destroy();
     }
 
     @Override
@@ -119,11 +126,14 @@ public class CustomTabsTabModelOrchestrator extends TabModelOrchestrator {
                             mRegularShadowTabCreator,
                             mIncognitoShadowTabCreator,
                             mTabModelSelector,
+                            mRecordingTabCreatorManager,
                             mTabPersistencePolicy,
                             mTabPersistentStore,
                             getCustomTabsWindowTag(mActivity.getTaskId()),
                             mCipherFactory,
-                            TabPersistentStoreImpl.CLIENT_TAG_CUSTOM);
+                            TabOrchestratorType.CUSTOM,
+                            /* isNonOtrOnly= */ false,
+                            /* isFromRecreating= */ false);
             if (mShadowTabPersistentStore != null) {
                 mShadowTabPersistentStore.onNativeLibraryReady();
             }
@@ -136,7 +146,8 @@ public class CustomTabsTabModelOrchestrator extends TabModelOrchestrator {
         "mTabModelSelector",
         "mTabPersistencePolicy",
         "mCipherFactory",
-        "mTabPersistentStore"
+        "mTabPersistentStore",
+        "mRecordingTabCreatorManager"
     })
     private void assertInitialized() {
         assert mActivity != null;
@@ -144,6 +155,7 @@ public class CustomTabsTabModelOrchestrator extends TabModelOrchestrator {
         assert mTabPersistencePolicy != null;
         assert mCipherFactory != null;
         assert mTabPersistentStore != null;
+        assert mRecordingTabCreatorManager != null;
     }
 
     /**

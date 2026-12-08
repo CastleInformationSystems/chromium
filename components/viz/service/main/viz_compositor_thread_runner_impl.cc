@@ -6,10 +6,13 @@
 
 #include <utility>
 
+#include "base/allocator/partition_alloc_support.h"
 #include "base/command_line.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/message_loop/message_pump_type.h"
+#include "base/message_loop/message_pump_wakeup_counter.h"
+#include "base/synchronization/lock_metrics_recorder.h"
 #include "base/synchronization/waitable_event.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/single_thread_task_runner.h"
@@ -30,6 +33,7 @@
 #include "gpu/command_buffer/service/scheduler_sequence.h"
 #include "gpu/config/gpu_finch_features.h"
 #include "gpu/config/gpu_switches.h"
+#include "mojo/public/cpp/bindings/interface_endpoint_client.h"
 #include "ui/gfx/switches.h"
 
 #if BUILDFLAG(IS_OZONE)
@@ -57,6 +61,8 @@ class VizCompositorThread : public base::Thread {
  private:
   void Init() override {
     ParentType::Init();
+    base::allocator::ReconfigureSchedulerLoopQuarantineBranch(
+        base::allocator::SchedulerLoopQuarantineBranchType::kVizCompositor);
     if (base::HangWatcher::IsCompositorThreadHangWatchingEnabled()) {
       unregister_thread_closure_ = base::HangWatcher::RegisterThread(
           base::HangWatcher::ThreadType::kCompositorThread);
@@ -70,6 +76,8 @@ class VizCompositorThread : public base::Thread {
   base::ScopedClosureRunner unregister_thread_closure_;
 };
 
+constexpr char kVizCompositorSuffix[] = "VizCompositor";
+
 std::unique_ptr<VizCompositorThreadType> CreateAndStartCompositorThread() {
   const base::ThreadType thread_type = base::ThreadType::kPresentation;
 #if BUILDFLAG(IS_ANDROID)
@@ -78,9 +86,13 @@ std::unique_ptr<VizCompositorThreadType> CreateAndStartCompositorThread() {
   thread->task_runner()->PostTask(
       FROM_HERE, base::BindOnce([]() {
         mojo::InterfaceEndpointClient::SetThreadNameSuffixForMetrics(
-            "VizCompositor");
+            kVizCompositorSuffix);
+        base::MessagePumpWakeupCounter::InitializeForCurrentThread(
+            kVizCompositorSuffix);
         base::PlatformThreadPriorityMonitor::Get().RegisterCurrentThread(
-            "VizCompositor");
+            kVizCompositorSuffix);
+        base::LockMetricsRecorder::EnableRecordingOnCurrentThread(
+            kVizCompositorSuffix);
       }));
   return thread;
 #else  // !BUILDFLAG(IS_ANDROID)
@@ -123,7 +135,11 @@ std::unique_ptr<VizCompositorThreadType> CreateAndStartCompositorThread() {
   thread->task_runner()->PostTask(
       FROM_HERE, base::BindOnce([]() {
         mojo::InterfaceEndpointClient::SetThreadNameSuffixForMetrics(
-            "VizCompositor");
+            kVizCompositorSuffix);
+        base::MessagePumpWakeupCounter::InitializeForCurrentThread(
+            kVizCompositorSuffix);
+        base::LockMetricsRecorder::EnableRecordingOnCurrentThread(
+            kVizCompositorSuffix);
       }));
 
   return thread;
@@ -265,6 +281,8 @@ void VizCompositorThreadRunnerImpl::CreateFrameSinkManagerOnCompositorThread(
     init_params.host_process_id = gpu_service->host_process_id();
   }
   init_params.hint_session_factory = hint_session_factory_.get();
+  init_params.use_direct_receiver =
+      features::IsVizDirectCompositorThreadIpcFrameSinkManagerEnabled();
 
   frame_sink_manager_ = std::make_unique<FrameSinkManagerImpl>(init_params);
   frame_sink_manager_->BindAndSetClient(

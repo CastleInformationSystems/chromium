@@ -39,17 +39,17 @@
 #include "chrome/browser/password_manager/chrome_webauthn_credentials_delegate_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/signin_ui_util.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/passwords/ui_utils.h"
 #include "chrome/browser/ui/webauthn/ambient/ambient_signin_controller.h"
 #include "chrome/browser/ui/webauthn/passkey_upgrade_request_controller.h"
 #include "chrome/browser/ui/webauthn/user_actions.h"
+#include "chrome/browser/ui/webauthn/webauthn_ui_helpers.h"
 #include "chrome/browser/webauthn/authenticator_reference.h"
 #include "chrome/browser/webauthn/authenticator_request_dialog_model.h"
 #include "chrome/browser/webauthn/authenticator_transport.h"
-#include "chrome/browser/webauthn/challenge_url_fetcher.h"
 #include "chrome/browser/webauthn/change_pin_controller_impl.h"
 #include "chrome/browser/webauthn/credential_sorter_desktop.h"
 #include "chrome/browser/webauthn/gpm_enclave_transaction.h"
@@ -81,7 +81,6 @@
 #include "device/fido/fido_discovery_factory.h"
 #include "device/fido/fido_request_handler_base.h"
 #include "device/fido/pin.h"
-#include "device/fido/public/cable_discovery_data.h"
 #include "device/fido/public/features.h"
 #include "device/fido/public/fido_constants.h"
 #include "device/fido/public/fido_transport_protocol.h"
@@ -91,6 +90,7 @@
 #include "third_party/icu/source/common/unicode/utypes.h"
 #include "third_party/icu/source/i18n/unicode/coll.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/gfx/paint_vector_icon.h"
 #include "ui/gfx/text_elider.h"
 #include "url/scheme_host_port.h"
@@ -135,6 +135,7 @@ constexpr int GetMessageIdForTransportDescription(
     case AuthenticatorTransport::kDeprecatedAoa:
     case AuthenticatorTransport::kBluetoothLowEnergy:
     case AuthenticatorTransport::kNearFieldCommunication:
+    case AuthenticatorTransport::kSmartCard:
       NOTREACHED();
   }
 }
@@ -151,14 +152,18 @@ constexpr const gfx::VectorIcon& GetTransportIcon(
     AuthenticatorTransport transport) {
   switch (transport) {
     case AuthenticatorTransport::kUsbHumanInterfaceDevice:
-      return kUsbSecurityKeyIcon;
+      return features::IsRoundedIconsEnabled() ? kSecurityKeyIcon
+                                               : kUsbSecurityKeyOldIcon;
     case AuthenticatorTransport::kInternal:
-      return kLaptopIcon;
+      return features::IsRoundedIconsEnabled() ? kLaptopWindowsIcon
+                                               : kLaptopOldIcon;
     case AuthenticatorTransport::kHybrid:
-      return kSmartphoneIcon;
+      return features::IsRoundedIconsEnabled() ? kMobileIcon
+                                               : kSmartphoneOldIcon;
     case AuthenticatorTransport::kDeprecatedAoa:
     case AuthenticatorTransport::kBluetoothLowEnergy:
     case AuthenticatorTransport::kNearFieldCommunication:
+    case AuthenticatorTransport::kSmartCard:
       NOTREACHED();
   }
 }
@@ -201,9 +206,10 @@ bool WebAuthnApiSupportsHybrid() {
 
 const gfx::VectorIcon& GetCredentialIcon(AuthenticatorType type) {
   if (type == AuthenticatorType::kPhone) {
-    return kSmartphoneIcon;
+    return features::IsRoundedIconsEnabled() ? kMobileIcon : kSmartphoneOldIcon;
   }
-  return vector_icons::kPasskeyIcon;
+  return features::IsRoundedIconsEnabled() ? vector_icons::kPasskeyIcon
+                                           : vector_icons::kPasskeyOldIcon;
 }
 
 int GetHybridButtonLabel(bool has_security_key) {
@@ -334,6 +340,14 @@ inline bool IsModalRequest(UIPresentation ui_presentation) {
          ui_presentation == UIPresentation::kModalImmediate;
 }
 
+// Returns true for presentations that run in the background without a modal
+// dialog (conditional/autofill and ambient). Such requests should never surface
+// a page-modal sheet before the user has chosen to interact with them.
+inline bool IsPassiveRequest(UIPresentation ui_presentation) {
+  return ui_presentation == UIPresentation::kAutofill ||
+         ui_presentation == UIPresentation::kAmbient;
+}
+
 // Returns the vector icon associated with the given mechanism type.
 // For Mechanism::WindowsAPI, the effective transport must be provided.
 const gfx::VectorIcon& GetMechanismIcon(
@@ -344,21 +358,19 @@ const gfx::VectorIcon& GetMechanismIcon(
       absl::Overload{
           [ui_presentation](const Mechanism::Credential& credential)
               -> const gfx::VectorIcon& {
-            if (ui_presentation == UIPresentation::kModalImmediate) {
-              switch (credential.value().source) {
-                case AuthenticatorType::kICloudKeychain:
-                  return kIcloudKeychainColorIcon;
-                case AuthenticatorType::kEnclave:
-                  return GooglePasswordManagerVectorIcon();
-                case AuthenticatorType::kWinNative:
-                  return kWindowsHelloColorIcon;
-                case AuthenticatorType::kTouchID:
-                  return vector_icons::kProductRefreshIcon;
-                default:
-                  break;
+            const bool show_modal_provider_icons =
+                ui_presentation == UIPresentation::kModalImmediate ||
+                (ui_presentation == UIPresentation::kModal &&
+                 base::FeatureList::IsEnabled(
+                     device::kWebAuthnModalProviderIcons));
+            if (show_modal_provider_icons) {
+              if (const gfx::VectorIcon* provider_icon =
+                      webauthn_ui_helpers::GetProviderIcon(
+                          credential.value())) {
+                return *provider_icon;
               }
             }
-            // Default icon for non-immediate mode or other credential sources.
+            // Default icon for non-modal mode or other credential sources.
             return GetCredentialIcon(credential.value().source);
           },
           [](const Mechanism::Password&) -> const gfx::VectorIcon& {
@@ -373,18 +385,22 @@ const gfx::VectorIcon& GetMechanismIcon(
             return GetTransportIcon(*effective_transport);
           },
           [](const Mechanism::ICloudKeychain&) -> const gfx::VectorIcon& {
-            // Always use the standard iCloud Keychain icon here.
-            return kIcloudKeychainIcon;
+            // Always use the standard Apple Passwords icon here.
+            return kApplePasswordsCustomIcon;
           },
           [](const Mechanism::Hybrid&) -> const gfx::VectorIcon& {
-            return kQrcodeGeneratorIcon;
+            return kQrcodeGeneratorCustomIcon;
           },
           [](const Mechanism::Enclave&) -> const gfx::VectorIcon& {
             // Always use the standard password manager icon here.
-            return vector_icons::kPasswordManagerIcon;
+            return features::IsRoundedIconsEnabled()
+                       ? vector_icons::kPasswordManagerIcon
+                       : vector_icons::kPasswordManagerOldIcon;
           },
           [](const Mechanism::SignInAgain&) -> const gfx::VectorIcon& {
-            return vector_icons::kSyncIcon;
+            return features::IsRoundedIconsEnabled()
+                       ? vector_icons::kSyncIcon
+                       : vector_icons::kSyncOldIcon;
           }},
       type);
 }
@@ -491,22 +507,16 @@ AuthenticatorRequestDialogController::~AuthenticatorRequestDialogController() {
 
 AuthenticatorRequestDialogModel* AuthenticatorRequestDialogController::model()
     const {
-  return model_;
-}
-
-void AuthenticatorRequestDialogController::OnModelDestroyed(
-    AuthenticatorRequestDialogModel* model) {
-  // This stops the destructor of this object from trying to remove itself from
-  // the list of observers. But this is not a valid state for this object to be
-  // in: many functions will crash. So this is just to make destroying the two
-  // objects together not depend on the order of destruction.
-  CHECK_EQ(model, model_);
-  model_ = nullptr;
+  return model_.get();
 }
 
 void AuthenticatorRequestDialogController::StartOver() {
+  content::RenderFrameHost* render_frame_host = MaybeGetRenderFrameHost();
+  if (!render_frame_host) {
+    return;
+  }
   PrefService* pref_service =
-      Profile::FromBrowserContext(GetRenderFrameHost()->GetBrowserContext())
+      Profile::FromBrowserContext(render_frame_host->GetBrowserContext())
           ->GetOriginalProfile()
           ->GetPrefs();
   if (model_->step() == Step::kGPMTrustThisComputerCreation ||
@@ -562,15 +572,17 @@ void AuthenticatorRequestDialogController::OnGPMRecoverSecurityDomainClosed() {
 
 void AuthenticatorRequestDialogController::
     ContinueWithFlowAfterBleAdapterPowered() {
-  DCHECK(model_->step() == Step::kBlePowerOnManual ||
-         model_->step() == Step::kBlePowerOnAutomatic);
-  DCHECK(model_->ble_adapter_is_powered);
+  CHECK(model_->step() == Step::kBlePowerOnManual ||
+            model_->step() == Step::kBlePowerOnAutomatic,
+        base::NotFatalUntil::M163);
+  CHECK(model_->ble_adapter_is_powered, base::NotFatalUntil::M163);
 
   std::move(after_ble_adapter_powered_).Run();
 }
 
 void AuthenticatorRequestDialogController::PowerOnBleAdapter() {
-  DCHECK_EQ(model_->step(), Step::kBlePowerOnAutomatic);
+  CHECK_EQ(model_->step(), Step::kBlePowerOnAutomatic,
+           base::NotFatalUntil::M163);
   if (!bluetooth_adapter_power_on_callback_) {
     return;
   }
@@ -580,17 +592,20 @@ void AuthenticatorRequestDialogController::PowerOnBleAdapter() {
 
 void AuthenticatorRequestDialogController::OpenBlePreferences() {
 #if BUILDFLAG(IS_MAC)
-  DCHECK_EQ(model_->step(), Step::kBlePermissionMac);
+  CHECK_EQ(model_->step(), Step::kBlePermissionMac, base::NotFatalUntil::M163);
   base::mac::OpenSystemSettingsPane(
       base::mac::SystemSettingsPane::kPrivacySecurity_Bluetooth);
 #endif  // IS_MAC
 }
 
 void AuthenticatorRequestDialogController::OpenGpmSettings() {
-  auto* render_frame_host = GetRenderFrameHost();
   auto* web_contents =
-      content::WebContents::FromRenderFrameHost(render_frame_host);
-  Browser* browser = chrome::FindBrowserWithTab(web_contents);
+      content::WebContents::FromRenderFrameHost(MaybeGetRenderFrameHost());
+  if (!web_contents) {
+    return;
+  }
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents);
   chrome::ShowPasswordManagerSettings(browser);
 }
 
@@ -605,8 +620,9 @@ void AuthenticatorRequestDialogController::CancelAuthenticatorRequest() {
     ChangePinControllerImpl::RecordHistogram(
         EnclaveChangePinEvent::kNewPinCancelled);
   }
-  if (ui_presentation() == UIPresentation::kAutofill) {
-    // Conditional UI requests are never cancelled, they restart silently.
+  if (IsPassiveRequest(ui_presentation())) {
+    // Conditional and ambient UI requests are never cancelled, they restart
+    // silently.
     ResetEphemeralState();
     for (auto& observer : model_->observers) {
       observer.OnStartOver();
@@ -615,6 +631,8 @@ void AuthenticatorRequestDialogController::CancelAuthenticatorRequest() {
     return;
   }
 
+  // SetCurrentStep(Step::kClosed) can synchronously destroy the hosting
+  // WebContents and therefore `this`. See crbug.com/522566295.
   if (is_request_complete()) {
     SetCurrentStep(Step::kClosed);
   }
@@ -626,10 +644,10 @@ void AuthenticatorRequestDialogController::CancelAuthenticatorRequest() {
 
 void AuthenticatorRequestDialogController::OnRequestComplete() {
   if (ui_presentation() == UIPresentation::kAutofill) {
-    auto* render_frame_host = GetRenderFrameHost();
+    auto* render_frame_host = MaybeGetRenderFrameHost();
     auto* web_contents =
         content::WebContents::FromRenderFrameHost(render_frame_host);
-    if (web_contents && render_frame_host) {
+    if (web_contents) {
       ChromeWebAuthnCredentialsDelegate* delegate =
           ChromeWebAuthnCredentialsDelegateFactory::GetFactory(web_contents)
               ->GetDelegateForFrame(render_frame_host);
@@ -642,7 +660,8 @@ void AuthenticatorRequestDialogController::OnRequestComplete() {
 }
 
 void AuthenticatorRequestDialogController::OnResidentCredentialConfirmed() {
-  DCHECK_EQ(model_->step(), Step::kResidentCredentialConfirmation);
+  CHECK_EQ(model_->step(), Step::kResidentCredentialConfirmation,
+           base::NotFatalUntil::M163);
   HideDialogAndDispatchToPlatformAuthenticator(AuthenticatorType::kWinNative);
 }
 
@@ -716,18 +735,18 @@ bool AuthenticatorRequestDialogController::is_request_complete() const {
          model_->step() == Step::kKeyAlreadyRegistered ||
          model_->step() == Step::kMissingCapability ||
          model_->step() == Step::kErrorWindowsHelloNotEnabled ||
-         model_->step() == Step::kErrorFetchingChallenge ||
          model_->step() == Step::kClosed;
 }
 
 void AuthenticatorRequestDialogController::StartFlow(
     TransportAvailabilityInfo transport_availability,
     PasswordCredentials passwords) {
-  DCHECK(!started_);
-  DCHECK_EQ(model_->step(), Step::kNotStarted);
-  DCHECK_EQ(
+  CHECK(!started_, base::NotFatalUntil::M163);
+  CHECK_EQ(model_->step(), Step::kNotStarted, base::NotFatalUntil::M163);
+  CHECK_EQ(
       transport_availability.attestation_conveyance_preference.has_value(),
-      transport_availability.request_type == FidoRequestType::kMakeCredential);
+      transport_availability.request_type == FidoRequestType::kMakeCredential,
+      base::NotFatalUntil::M163);
 
   started_ = true;
   transport_availability_ = std::move(transport_availability);
@@ -773,11 +792,11 @@ void AuthenticatorRequestDialogController::StartFlow(
 }
 
 void AuthenticatorRequestDialogController::TransitionToModalWebAuthnRequest() {
-  DCHECK_EQ(model_->step(), Step::kPasskeyAutofill);
+  FIDO_LOG(EVENT) << "TransitionToModalWebAuthnRequest from step: "
+                  << model_->step();
 
   // Dispatch requests to any plugged in authenticators.
-  for (auto& authenticator :
-       ephemeral_state_.saved_authenticators_.authenticator_list()) {
+  for (auto& authenticator : ephemeral_state_.saved_authenticators_) {
     if (authenticator.transport != device::FidoTransportProtocol::kInternal) {
       DispatchRequestAsync(&authenticator);
     }
@@ -791,8 +810,6 @@ void AuthenticatorRequestDialogController::
       transport_availability_.user_verification_requirement,
       transport_availability_.platform_has_biometrics);
   constexpr bool kIsMac = BUILDFLAG(IS_MAC);
-
-  MaybeStartChallengeFetch();
 
   if (pending_step_) {
     SetCurrentStep(*pending_step_);
@@ -958,8 +975,12 @@ bool AuthenticatorRequestDialogController::StartGuidedFlowForHint(
     // GPM.
     return false;
   }
+  content::RenderFrameHost* render_frame_host = MaybeGetRenderFrameHost();
+  if (!render_frame_host) {
+    return false;
+  }
   Profile* const profile =
-      Profile::FromBrowserContext(GetRenderFrameHost()->GetBrowserContext())
+      Profile::FromBrowserContext(render_frame_host->GetBrowserContext())
           ->GetOriginalProfile();
   bool can_default_to_enclave = CanDefaultToEnclave(profile);
 
@@ -991,7 +1012,7 @@ void AuthenticatorRequestDialogController::
   SetCurrentStep(Step::kPlatformAuthenticator);
 
   std::vector<AuthenticatorReference>& authenticators =
-      ephemeral_state_.saved_authenticators_.authenticator_list();
+      ephemeral_state_.saved_authenticators_;
 #if BUILDFLAG(IS_WIN)
   // The Windows-native UI already handles retrying so we do not offer a second
   // level of retry in that case.
@@ -1130,7 +1151,8 @@ void AuthenticatorRequestDialogController::OnBleStatusKnown(
 }
 
 void AuthenticatorRequestDialogController::TryUsbDevice() {
-  DCHECK_EQ(model_->step(), Step::kUsbInsertAndActivate);
+  CHECK_EQ(model_->step(), Step::kUsbInsertAndActivate,
+           base::NotFatalUntil::M163);
 }
 
 void AuthenticatorRequestDialogController::StartPlatformAuthenticatorFlow() {
@@ -1217,12 +1239,12 @@ void AuthenticatorRequestDialogController::OnRequestTimeout() {
 }
 
 void AuthenticatorRequestDialogController::OnActivatedKeyNotRegistered() {
-  DCHECK(!is_request_complete());
+  CHECK(!is_request_complete(), base::NotFatalUntil::M163);
   SetCurrentStep(Step::kKeyNotRegistered);
 }
 
 void AuthenticatorRequestDialogController::OnActivatedKeyAlreadyRegistered() {
-  DCHECK(!is_request_complete());
+  CHECK(!is_request_complete(), base::NotFatalUntil::M163);
   SetCurrentStep(Step::kKeyAlreadyRegistered);
 }
 
@@ -1264,9 +1286,9 @@ void AuthenticatorRequestDialogController::OnAuthenticatorStorageFull() {
 }
 
 void AuthenticatorRequestDialogController::OnUserConsentDenied() {
-  if (ui_presentation() == UIPresentation::kAutofill) {
+  if (IsPassiveRequest(ui_presentation())) {
     // Do not show a page-modal retry error sheet if the user cancelled out of
-    // their platform authenticator during a conditional UI request.
+    // their platform authenticator during a conditional or ambient UI request.
     // Instead, retry silently.
     CancelAuthenticatorRequest();
     return;
@@ -1275,7 +1297,7 @@ void AuthenticatorRequestDialogController::OnUserConsentDenied() {
   if (ephemeral_state_.dispatched_platform_authenticator_type_ ==
       AuthenticatorType::kICloudKeychain) {
     webauthn::user_actions::RecordICloudCancelled();
-    // If we dispatched automatically to iCloud Keychain and the
+    // If we dispatched automatically to Apple Passwords and the
     // user clicked cancel, give them the option to try something else.
     bool did_trigger_automatically =
         ephemeral_state_.did_invoke_platform_despite_no_priority_mechanism_;
@@ -1320,9 +1342,9 @@ void AuthenticatorRequestDialogController::OnUserConsentDenied() {
 
 bool AuthenticatorRequestDialogController::OnWinUserCancelled() {
 #if BUILDFLAG(IS_WIN)
-  if (ui_presentation() == UIPresentation::kAutofill) {
+  if (IsPassiveRequest(ui_presentation())) {
     // Do not show a page-modal retry error sheet if the user cancelled out of
-    // their platform authenticator during a conditional UI request.
+    // their platform authenticator during a conditional or ambient UI request.
     // Instead, retry silently.
     CancelAuthenticatorRequest();
     return true;
@@ -1369,12 +1391,6 @@ bool AuthenticatorRequestDialogController::OnNoPasskeys() {
   return true;
 }
 
-void AuthenticatorRequestDialogController::OnChallengeUrlFailure() {
-  if (!is_request_complete()) {
-    SetCurrentStep(Step::kErrorFetchingChallenge);
-  }
-}
-
 void AuthenticatorRequestDialogController::BluetoothAdapterStatusChanged(
     BleStatus ble_status) {
   transport_availability_.ble_status = ble_status;
@@ -1419,22 +1435,23 @@ void AuthenticatorRequestDialogController::AddAuthenticator(
   // Only the webauthn.dll authenticator omits a transport completely. This
   // makes sense given how it works, but here it is treated as a platform
   // authenticator and so given a `kInternal` transport.
-  DCHECK(authenticator.AuthenticatorTransport() ||
-         authenticator.GetType() == AuthenticatorType::kWinNative);
+  CHECK(authenticator.AuthenticatorTransport() ||
+            authenticator.GetType() == AuthenticatorType::kWinNative,
+        base::NotFatalUntil::M163);
   const AuthenticatorTransport transport =
       authenticator.AuthenticatorTransport().value_or(
           AuthenticatorTransport::kInternal);
 
-  AuthenticatorReference authenticator_reference(
+  ephemeral_state_.saved_authenticators_.emplace_back(
       authenticator.GetId(), transport, authenticator.GetType());
-
-  ephemeral_state_.saved_authenticators_.AddAuthenticator(
-      std::move(authenticator_reference));
 }
 
 void AuthenticatorRequestDialogController::RemoveAuthenticator(
     std::string_view authenticator_id) {
-  ephemeral_state_.saved_authenticators_.RemoveAuthenticator(authenticator_id);
+  std::erase_if(ephemeral_state_.saved_authenticators_,
+                [authenticator_id](const AuthenticatorReference& ref) {
+                  return ref.authenticator_id == authenticator_id;
+                });
 }
 
 // SelectAccount is called to trigger an account selection dialog.
@@ -1469,11 +1486,9 @@ AuthenticatorType AuthenticatorRequestDialogController::OnAccountPreselected(
       << "OnAccountPreselected() called with unknown credential_id "
       << base::HexEncode(credential_id);
   const AuthenticatorType source = cred->source;
-  DCHECK(account_preselected_callback_);
+  CHECK(account_preselected_callback_, base::NotFatalUntil::M163);
   account_preselected_callback_.Run(*cred);
   model_->preselected_cred = *cred;
-
-  MaybeStartChallengeFetch();
 
   // `source` should not be `kPhone` here.
   if (source != AuthenticatorType::kEnclave) {
@@ -1487,7 +1502,7 @@ AuthenticatorType AuthenticatorRequestDialogController::OnAccountPreselected(
 
 void AuthenticatorRequestDialogController::SetSelectedAuthenticatorForTesting(
     AuthenticatorReference test_authenticator) {
-  ephemeral_state_.saved_authenticators_.AddAuthenticator(
+  ephemeral_state_.saved_authenticators_.emplace_back(
       std::move(test_authenticator));
 }
 
@@ -1537,7 +1552,8 @@ void AuthenticatorRequestDialogController::StartInlineBioEnrollment(
 
 void AuthenticatorRequestDialogController::OnSampleCollected(
     int bio_samples_remaining) {
-  DCHECK(model_->step() == Step::kInlineBioEnrollment);
+  CHECK(model_->step() == Step::kInlineBioEnrollment,
+        base::NotFatalUntil::M163);
 
   model_->bio_samples_remaining = bio_samples_remaining;
   if (!model_->max_bio_samples) {
@@ -1547,21 +1563,7 @@ void AuthenticatorRequestDialogController::OnSampleCollected(
 }
 
 void AuthenticatorRequestDialogController::set_cable_transport_info(
-    std::optional<bool> extension_is_v2,
     const std::optional<std::string>& cable_qr_string) {
-  if (extension_is_v2.has_value()) {
-    if (*extension_is_v2) {
-      model_->cable_ui_type =
-          AuthenticatorRequestDialogModel::CableUIType::CABLE_V2_SERVER_LINK;
-    } else {
-      model_->cable_ui_type =
-          AuthenticatorRequestDialogModel::CableUIType::CABLE_V1;
-    }
-  } else {
-    model_->cable_ui_type =
-        AuthenticatorRequestDialogModel::CableUIType::CABLE_V2_2ND_FACTOR;
-  }
-
   model_->cable_qr_string = cable_qr_string;
 }
 
@@ -1577,18 +1579,19 @@ void AuthenticatorRequestDialogController::set_should_create_in_icloud_keychain(
 
 #if BUILDFLAG(IS_MAC)
 
-// This enum is used in a histogram. Never change assigned values and only add
-// new entries at the end.
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+// LINT.IfChange(MacOsHistogramValues)
 enum class MacOsHistogramValues {
-  kStartedCreateForProfileAuthenticatorICloudDriveEnabled = 0,
-  kStartedCreateForProfileAuthenticatorICloudDriveDisabled = 1,
-  kStartedCreateForICloudKeychainICloudDriveEnabled = 2,
-  kStartedCreateForICloudKeychainICloudDriveDisabled = 3,
+  kStartedCreateForProfileAuthenticatorICloudKeychainAvailable = 0,
+  kStartedCreateForProfileAuthenticatorICloudKeychainUnavailable = 1,
+  kStartedCreateForICloudKeychainICloudKeychainAvailable = 2,
+  kStartedCreateForICloudKeychainICloudKeychainUnavailable = 3,
 
-  kSuccessfulCreateForProfileAuthenticatorICloudDriveEnabled = 4,
-  kSuccessfulCreateForProfileAuthenticatorICloudDriveDisabled = 5,
-  kSuccessfulCreateForICloudKeychainICloudDriveEnabled = 6,
-  kSuccessfulCreateForICloudKeychainICloudDriveDisabled = 7,
+  kSuccessfulCreateForProfileAuthenticatorICloudKeychainAvailable = 4,
+  kSuccessfulCreateForProfileAuthenticatorICloudKeychainUnavailable = 5,
+  kSuccessfulCreateForICloudKeychainICloudKeychainAvailable = 6,
+  kSuccessfulCreateForICloudKeychainICloudKeychainUnavailable = 7,
 
   kStartedGetOnlyProfileAuthenticatorRecognised = 8,
   kStartedGetOnlyICloudKeychainRecognised = 9,
@@ -1598,6 +1601,7 @@ enum class MacOsHistogramValues {
   kSuccessfulGetFromICloudKeychain = 12,
   kMaxValue = kSuccessfulGetFromICloudKeychain,
 };
+// LINT.ThenChange(//tools/metrics/histograms/metadata/webauthn/enums.xml:WebAuthenticationMacOSPlatformAuthenticatorActionV2)
 
 void AuthenticatorRequestDialogController::RecordMacOsStartedHistogram() {
   if (is_non_webauthn_request_ || model_->relying_party_id == "google.com") {
@@ -1611,17 +1615,17 @@ void AuthenticatorRequestDialogController::RecordMacOsStartedHistogram() {
       *transport_availability_.make_credential_attachment !=
           device::AuthenticatorAttachment::kCrossPlatform) {
     if (should_create_in_icloud_keychain_) {
-      v = has_icloud_drive_enabled_
+      v = is_icloud_keychain_configured_
               ? MacOsHistogramValues::
-                    kStartedCreateForICloudKeychainICloudDriveEnabled
+                    kStartedCreateForICloudKeychainICloudKeychainAvailable
               : MacOsHistogramValues::
-                    kStartedCreateForICloudKeychainICloudDriveDisabled;
+                    kStartedCreateForICloudKeychainICloudKeychainUnavailable;
     } else {
-      v = has_icloud_drive_enabled_
+      v = is_icloud_keychain_configured_
               ? MacOsHistogramValues::
-                    kStartedCreateForProfileAuthenticatorICloudDriveEnabled
+                    kStartedCreateForProfileAuthenticatorICloudKeychainAvailable
               : MacOsHistogramValues::
-                    kStartedCreateForProfileAuthenticatorICloudDriveDisabled;
+                    kStartedCreateForProfileAuthenticatorICloudKeychainUnavailable;
     }
   } else if (transport_availability_.request_type ==
                  device::FidoRequestType::kGetAssertion &&
@@ -1645,7 +1649,7 @@ void AuthenticatorRequestDialogController::RecordMacOsStartedHistogram() {
 
   if (v) {
     base::UmaHistogramEnumeration(
-        "WebAuthentication.MacOS.PlatformAuthenticatorAction", *v);
+        "WebAuthentication.MacOS.PlatformAuthenticatorActionV2", *v);
     did_record_macos_start_histogram_ = true;
   }
 }
@@ -1662,17 +1666,17 @@ void AuthenticatorRequestDialogController::RecordMacOsSuccessHistogram(
   if (transport_availability_.request_type ==
       FidoRequestType::kMakeCredential) {
     if (authenticator_type == AuthenticatorType::kTouchID) {
-      v = has_icloud_drive_enabled_
+      v = is_icloud_keychain_configured_
               ? MacOsHistogramValues::
-                    kSuccessfulCreateForProfileAuthenticatorICloudDriveEnabled
+                    kSuccessfulCreateForProfileAuthenticatorICloudKeychainAvailable
               : MacOsHistogramValues::
-                    kSuccessfulCreateForProfileAuthenticatorICloudDriveDisabled;
+                    kSuccessfulCreateForProfileAuthenticatorICloudKeychainUnavailable;
     } else if (authenticator_type == AuthenticatorType::kICloudKeychain) {
-      v = has_icloud_drive_enabled_
+      v = is_icloud_keychain_configured_
               ? MacOsHistogramValues::
-                    kSuccessfulCreateForICloudKeychainICloudDriveEnabled
+                    kSuccessfulCreateForICloudKeychainICloudKeychainAvailable
               : MacOsHistogramValues::
-                    kSuccessfulCreateForICloudKeychainICloudDriveDisabled;
+                    kSuccessfulCreateForICloudKeychainICloudKeychainUnavailable;
     }
   } else {
     if (authenticator_type == AuthenticatorType::kTouchID) {
@@ -1684,13 +1688,13 @@ void AuthenticatorRequestDialogController::RecordMacOsSuccessHistogram(
 
   if (v) {
     base::UmaHistogramEnumeration(
-        "WebAuthentication.MacOS.PlatformAuthenticatorAction", *v);
+        "WebAuthentication.MacOS.PlatformAuthenticatorActionV2", *v);
   }
 }
 
-void AuthenticatorRequestDialogController::set_has_icloud_drive_enabled(
-    bool is_enabled) {
-  has_icloud_drive_enabled_ = is_enabled;
+void AuthenticatorRequestDialogController::set_is_icloud_keychain_configured(
+    bool is_configured) {
+  is_icloud_keychain_configured_ = is_configured;
 }
 
 #endif
@@ -1709,74 +1713,27 @@ void AuthenticatorRequestDialogController::SetUIPresentation(
   model_->set_ui_presentation(modality);
 }
 
-void AuthenticatorRequestDialogController::ProvideChallengeUrl(
-    const GURL& url,
-    base::OnceCallback<void(std::optional<base::span<const uint8_t>>)>
-        callback) {
-  CHECK(url.is_valid());
-  challenge_url_ = url;
-  challenge_callback_ = std::move(callback);
-
-  // Conditional requests don't initiate a challenge fetch unless and until the
-  // user triggers it, but modal requests always perform the fetch so it can
-  // be started immediately.
-  if (IsModalRequest(ui_presentation())) {
-    MaybeStartChallengeFetch();
-  }
-}
-
-void AuthenticatorRequestDialogController::InitializeEnclaveRequestCallback(
-    device::FidoDiscoveryFactory* discovery_factory) {
-  CHECK(!enclave_request_callback_);
+void AuthenticatorRequestDialogController::ConfigureEnclaveForUpgrade(
+    device::FidoDiscoveryFactory* discovery_factory,
+    bool cmtg_key_requested) {
+  CHECK(!passkey_upgrade_request_controller_);
 
   using EnclaveEventStream = device::FidoDiscoveryBase::EventStream<
       std::unique_ptr<device::enclave::CredentialRequest>>;
   std::unique_ptr<EnclaveEventStream> event_stream;
-  std::tie(enclave_request_callback_, event_stream) = EnclaveEventStream::New();
+  PasskeyUpgradeRequestController::EnclaveRequestCallback
+      enclave_request_callback;
+  std::tie(enclave_request_callback, event_stream) = EnclaveEventStream::New();
   discovery_factory->set_enclave_ui_request_stream(std::move(event_stream));
-}
 
-void AuthenticatorRequestDialogController::MaybeStartChallengeFetch() {
-  if (!challenge_callback_) {
+  content::RenderFrameHost* render_frame_host = MaybeGetRenderFrameHost();
+  if (!render_frame_host) {
     return;
   }
-
-  auto challenge_or_error = GetChallengeUrlFetcher()->GetChallenge();
-  if (!challenge_or_error.has_value() &&
-      challenge_or_error.error() ==
-          ChallengeUrlFetcher::ChallengeNotAvailableReason::kNotRequested) {
-    GetChallengeUrlFetcher()->FetchUrl(
-        challenge_url_,
-        base::BindOnce(
-            &AuthenticatorRequestDialogController::OnChallengeFetched,
-            weak_factory_.GetWeakPtr()));
-  }
-}
-
-void AuthenticatorRequestDialogController::OnChallengeFetched() {
-  auto challenge_or_error = GetChallengeUrlFetcher()->GetChallenge();
-
-  if (challenge_or_error.has_value()) {
-    std::move(challenge_callback_).Run(challenge_or_error.value());
-    return;
-  }
-
-  CHECK_EQ(challenge_or_error.error(),
-           ChallengeUrlFetcher::ChallengeNotAvailableReason::
-               kErrorFetchingChallenge);
-
-  std::move(challenge_callback_).Run(std::nullopt);
-}
-
-ChallengeUrlFetcher*
-AuthenticatorRequestDialogController::GetChallengeUrlFetcher() {
-  if (!challenge_url_fetcher_) {
-    challenge_url_fetcher_ = std::make_unique<ChallengeUrlFetcher>(
-        Profile::FromBrowserContext(GetRenderFrameHost()->GetBrowserContext())
-            ->GetDefaultStoragePartition()
-            ->GetURLLoaderFactoryForBrowserProcess());
-  }
-  return challenge_url_fetcher_.get();
+  passkey_upgrade_request_controller_ =
+      std::make_unique<PasskeyUpgradeRequestController>(
+          render_frame_host, std::move(enclave_request_callback),
+          cmtg_key_requested);
 }
 
 base::WeakPtr<AuthenticatorRequestDialogController>
@@ -1800,15 +1757,15 @@ void AuthenticatorRequestDialogController::SetCurrentStep(Step step) {
 
 void AuthenticatorRequestDialogController::StartGuidedFlowForTransport(
     AuthenticatorTransport transport) {
-  DCHECK(model_->step() == Step::kMechanismSelection ||
-         model_->step() == Step::kUsbInsertAndActivate ||
-         model_->step() == Step::kCableActivate ||
-         model_->step() == Step::kPasskeyAutofill ||
-         model_->step() == Step::kChromeProfileCreatePasskey ||
-         model_->step() == Step::kPreSelectAccount ||
-         model_->step() == Step::kSelectPriorityMechanism ||
-         model_->step() == Step::kSelectAccount ||
-         model_->step() == Step::kNotStarted);
+  CHECK(model_->step() == Step::kMechanismSelection ||
+            model_->step() == Step::kUsbInsertAndActivate ||
+            model_->step() == Step::kPasskeyAutofill ||
+            model_->step() == Step::kChromeProfileCreatePasskey ||
+            model_->step() == Step::kPreSelectAccount ||
+            model_->step() == Step::kSelectPriorityMechanism ||
+            model_->step() == Step::kSelectAccount ||
+            model_->step() == Step::kNotStarted,
+        base::NotFatalUntil::M163);
   switch (transport) {
     case AuthenticatorTransport::kUsbHumanInterfaceDevice:
       SetCurrentStep(Step::kUsbInsertAndActivate);
@@ -1819,7 +1776,7 @@ void AuthenticatorRequestDialogController::StartGuidedFlowForTransport(
     case AuthenticatorTransport::kHybrid:
       EnsureBleAdapterIsPoweredAndContinue(
           base::BindOnce(&AuthenticatorRequestDialogController::SetCurrentStep,
-                         weak_factory_.GetWeakPtr(), Step::kCableActivate));
+                         weak_factory_.GetWeakPtr(), Step::kCableV2QRCode));
       break;
     default:
       break;
@@ -1833,7 +1790,8 @@ void AuthenticatorRequestDialogController::StartHybridFlow() {
 }
 
 void AuthenticatorRequestDialogController::StartWinNativeApi() {
-  DCHECK(transport_availability_.has_win_native_api_authenticator);
+  CHECK(transport_availability_.has_win_native_api_authenticator,
+        base::NotFatalUntil::M163);
   if (transport_availability_.request_is_internal_only &&
       !transport_availability_.win_is_uvpaa) {
     model_->offer_try_again_in_ui = false;
@@ -1851,7 +1809,7 @@ void AuthenticatorRequestDialogController::StartWinNativeApi() {
 }
 
 void AuthenticatorRequestDialogController::StartICloudKeychain() {
-  DCHECK(transport_availability_.has_icloud_keychain);
+  CHECK(transport_availability_.has_icloud_keychain, base::NotFatalUntil::M163);
   if (transport_availability_.has_icloud_keychain_credential ==
           device::FidoRequestHandlerBase::RecognizedCredential::
               kHasRecognizedCredential &&
@@ -1876,19 +1834,27 @@ void AuthenticatorRequestDialogController::StartEnclave() {
 }
 
 void AuthenticatorRequestDialogController::ReauthForSyncRestore() {
+  content::RenderFrameHost* render_frame_host = MaybeGetRenderFrameHost();
+  if (!render_frame_host) {
+    return;
+  }
   signin_ui_util::ShowReauthForPrimaryAccountWithAuthError(
-    Profile::FromBrowserContext(GetRenderFrameHost()->GetBrowserContext())
-        ->GetOriginalProfile(),
-    signin_metrics::AccessPoint::kWebauthnModalDialog);
+      Profile::FromBrowserContext(render_frame_host->GetBrowserContext())
+          ->GetOriginalProfile(),
+      signin_metrics::AccessPoint::kWebauthnModalDialog);
   CancelAuthenticatorRequest();
 }
 
 void AuthenticatorRequestDialogController::StartAutofillRequest() {
   model_->creds = transport_availability_.recognized_credentials;
 
-  auto* render_frame_host = GetRenderFrameHost();
+  auto* render_frame_host = MaybeGetRenderFrameHost();
   auto* web_contents =
       content::WebContents::FromRenderFrameHost(render_frame_host);
+  if (!web_contents) {
+    return;
+  }
+
   std::vector<password_manager::PasskeyCredential> credentials;
   for (const auto& credential : model_->creds) {
     if (credential.source == AuthenticatorType::kEnclave &&
@@ -1912,20 +1878,11 @@ void AuthenticatorRequestDialogController::StartAutofillRequest() {
   }
   ReportConditionalUiPasskeyCount(credentials.size());
 
-  if (ui_presentation() == UIPresentation::kAmbient &&
-      (!credentials.empty() || !passwords_.empty())) {
+  if (ui_presentation() == UIPresentation::kAmbient) {
     auto* controller =
         ambient_signin::AmbientSigninController::GetOrCreateForCurrentDocument(
             render_frame_host);
-    controller->Show(
-        model(), credentials, std::move(passwords_),
-        base::BindOnce(
-            IgnoreResult(
-                &AuthenticatorRequestDialogController::OnAccountPreselected),
-            weak_factory_.GetWeakPtr()),
-        base::BindRepeating(
-            &AuthenticatorRequestDialogModel::OnPasswordCredentialSelected,
-            base::Unretained(model_)));
+    controller->Show(model());
   }
 
   ChromeWebAuthnCredentialsDelegate* webauthn_credentials_delegate =
@@ -1990,7 +1947,8 @@ void AuthenticatorRequestDialogController::PopulateMechanisms() {
   const bool is_get_assertion =
       transport_availability_.request_type == FidoRequestType::kGetAssertion;
   bool specific_local_passkeys_listed = false;
-  if (is_get_assertion && IsModalRequest(ui_presentation())) {
+  if (is_get_assertion && (IsModalRequest(ui_presentation()) ||
+                           ui_presentation() == UIPresentation::kAmbient)) {
     // List passkeys instead of mechanisms for platform & GPM authenticators.
     for (const auto& cred : transport_availability_.recognized_credentials) {
       if (cred.source == AuthenticatorType::kICloudKeychain &&
@@ -2006,8 +1964,9 @@ void AuthenticatorRequestDialogController::PopulateMechanisms() {
       }
       specific_local_passkeys_listed = true;
       std::u16string name = base::UTF8ToUTF16(cred.user.name.value_or(""));
-      Mechanism::Type mechanism_type = Mechanism::Credential(
-          {cred.source, cred.user.id, cred.last_used_time});
+      Mechanism::Type mechanism_type =
+          Mechanism::Credential({cred.source, cred.user.id, cred.last_used_time,
+                                 cred.is_apple_passwords});
       auto& mechanism = model_->mechanisms.emplace_back(
           mechanism_type, name,
           GetMechanismIcon(mechanism_type, ui_presentation()),
@@ -2059,28 +2018,9 @@ void AuthenticatorRequestDialogController::PopulateMechanisms() {
   const bool windows_handles_hybrid = WebAuthnApiSupportsHybrid();
   bool include_add_phone_option = false;
 
-  if (model_->cable_ui_type) {
-    switch (*model_->cable_ui_type) {
-      case AuthenticatorRequestDialogModel::CableUIType::CABLE_V2_2ND_FACTOR:
-        if (transport_availability_.available_transports.contains(kCable)) {
-          include_add_phone_option = !windows_handles_hybrid;
-        }
-        break;
-
-      case AuthenticatorRequestDialogModel::CableUIType::CABLE_V2_SERVER_LINK:
-      case AuthenticatorRequestDialogModel::CableUIType::CABLE_V1: {
-        if (transport_availability_.available_transports.contains(kCable)) {
-          transports_to_list_if_active.push_back(kCable);
-
-          // If this is a caBLEv1 or server-link request then offering to "Try
-          // Again" is unfortunate because the server won't send another ping
-          // to the phone. It is valid if trying to use USB devices but the
-          // confusion of the caBLE case overrides that.
-          model_->offer_try_again_in_ui = false;
-        }
-        break;
-      }
-    }
+  if (model_->cable_qr_string.has_value() &&
+      transport_availability_.available_transports.contains(kCable)) {
+    include_add_phone_option = !windows_handles_hybrid;
   }
 
   if (!is_get_assertion &&
@@ -2120,7 +2060,7 @@ void AuthenticatorRequestDialogController::PopulateMechanisms() {
   }
 
   if (transport_availability_.has_icloud_keychain && allow_icloud_keychain_ &&
-      // The mechanism for iCloud Keychain only appears for create(), or if
+      // The mechanism for Apple Passwords only appears for create(), or if
       // Chrome doesn't have permission to enumerate credentials and thus the
       // user needs a generic mechanism to trigger it.
       (!is_get_assertion ||
@@ -2271,6 +2211,7 @@ AuthenticatorRequestDialogController::IndexOfGetAssertionPriorityMechanism() {
         has_password = true;
       }
     }
+    auto* render_frame_host = MaybeGetRenderFrameHost();
     // If one of the passkeys is a valid default, go to that.
     if (!has_password && !multiple_distinct_creds && best_cred.has_value() &&
         // Do not set Windows Hello credentials as priority mechanisms. Doing so
@@ -2281,28 +2222,11 @@ AuthenticatorRequestDialogController::IndexOfGetAssertionPriorityMechanism() {
         // will jump to Windows if all the credentials are Windows Hello.
         best_cred->second->source != AuthenticatorType::kWinNative &&
         (best_cred->second->source != AuthenticatorType::kEnclave ||
-         CanDefaultToEnclave(Profile::FromBrowserContext(
-                                 GetRenderFrameHost()->GetBrowserContext())
-                                 ->GetOriginalProfile()))) {
+         (render_frame_host &&
+          CanDefaultToEnclave(Profile::FromBrowserContext(
+                                  render_frame_host->GetBrowserContext())
+                                  ->GetOriginalProfile())))) {
       return best_cred->first;
-    }
-  }
-
-  // If it's caBLEv1, or server-linked caBLEv2, jump to that.
-  if (model_->cable_ui_type) {
-    switch (*model_->cable_ui_type) {
-      case AuthenticatorRequestDialogModel::CableUIType::CABLE_V2_SERVER_LINK:
-      case AuthenticatorRequestDialogModel::CableUIType::CABLE_V1:
-        for (size_t i = 0; i < model_->mechanisms.size(); ++i) {
-          if (model_->mechanisms[i].type ==
-              Mechanism::Type(
-                  Mechanism::Transport(AuthenticatorTransport::kHybrid))) {
-            return i;
-          }
-        }
-        break;
-      case AuthenticatorRequestDialogModel::CableUIType::CABLE_V2_2ND_FACTOR:
-        break;
     }
   }
 
@@ -2331,23 +2255,6 @@ AuthenticatorRequestDialogController::IndexOfImmediateGetPriorityMechanism() {
           EnclaveUserVerificationMethod::kUnsatisfiable) ==
       EnclaveUserVerificationMethod::kUVKeyWithChromeUI;
 
-  if (transport_availability_.autoselect_in_immediate_mediation) {
-    bool is_password =
-        std::holds_alternative<Mechanism::Password>(mechanism.type);
-    bool is_chrome_profile =
-        std::holds_alternative<Mechanism::Credential>(mechanism.type) &&
-        std::get<Mechanism::Credential>(mechanism.type).value().source ==
-            AuthenticatorType::kTouchID;
-    if (is_password || is_chrome_profile ||
-        (is_enclave && !chrome_does_uv_for_gpm)) {
-      // Password and Chrome Profile UV does not display account details.
-      // Similarly non-Chrome user verification UI for enclave passkeys does not
-      // display the selected account details. Show the Chrome UI first.
-      return std::nullopt;
-    }
-    return 0;
-  }
-
   if (is_enclave && chrome_does_uv_for_gpm) {
     return 0;
   }
@@ -2372,12 +2279,15 @@ AuthenticatorRequestDialogController::IndexOfMakeCredentialPriorityMechanism() {
   // authenticator and avoid showing the mechanism selection sheet.
   if (transport_availability_.make_credential_attachment !=
       device::AuthenticatorAttachment::kCrossPlatform) {
-    Profile* profile =
-        Profile::FromBrowserContext(GetRenderFrameHost()->GetBrowserContext())
-            ->GetOriginalProfile();
-    if (CanDefaultToEnclave(profile) &&
-        enclave_enabled_status_ == EnclaveEnabledStatus::kEnabled) {
-      priority_list.emplace_back(Mechanism::Enclave());
+    content::RenderFrameHost* render_frame_host = MaybeGetRenderFrameHost();
+    if (render_frame_host) {
+      Profile* profile =
+          Profile::FromBrowserContext(render_frame_host->GetBrowserContext())
+              ->GetOriginalProfile();
+      if (CanDefaultToEnclave(profile) &&
+          enclave_enabled_status_ == EnclaveEnabledStatus::kEnabled) {
+        priority_list.emplace_back(Mechanism::Enclave());
+      }
     }
 
     // If Windows Hello is enabled, jump to it if it's a candidate.
@@ -2459,24 +2369,20 @@ bool AuthenticatorRequestDialogController::CanDefaultToEnclave(
 }
 
 content::RenderFrameHost*
-AuthenticatorRequestDialogController::GetRenderFrameHost() const {
+AuthenticatorRequestDialogController::MaybeGetRenderFrameHost() const {
   return content::RenderFrameHost::FromID(frame_host_id_);
 }
 
 void AuthenticatorRequestDialogController::StartPasskeyUpgradeRequest() {
   SetCurrentStep(Step::kPasskeyUpgrade);
 
-  if (!enclave_request_callback_) {
+  if (!passkey_upgrade_request_controller_) {
     RecordPasskeyUpgradeResultHistogram(PasskeyUpgradeResult::kGpmDisabled);
     FIDO_LOG(ERROR)
         << "Passkey upgrade request failed because GPM is disabled by policy.";
     PasskeyUpgradeFailed();
     return;
   }
-
-  passkey_upgrade_request_controller_ =
-      std::make_unique<PasskeyUpgradeRequestController>(
-          GetRenderFrameHost(), std::move(enclave_request_callback_));
   passkey_upgrade_request_controller_->TryUpgradePasswordToPasskey(
       model_->relying_party_id, model_->user_entity.name.value_or(""),
       /*delegate=*/this);
@@ -2500,9 +2406,9 @@ void AuthenticatorRequestDialogController::PopulatePasswords() {
         GetMechanismIcon(mechanism_type, ui_presentation()),
         base::BindRepeating(
             &AuthenticatorRequestDialogModel::OnPasswordCredentialSelected,
-            base::Unretained(model_),
+            base::Unretained(model_.get()),
             std::make_pair(password->username_value,
-                           password->password_value)));
+                           password->password_value.value())));
     mechanism.description = l10n_util::GetStringUTF16(
         IDS_PASSWORD_MANAGER_PASSWORD_FROM_GOOGLE_PASSWORD_MANAGER);
 

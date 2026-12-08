@@ -350,7 +350,8 @@ public class WebApkIntentDataProviderFactory {
                 IntentUtils.safeGetInt(bundle, WebApkMetaDataKeys.MASKABLE_ICON_ID, 0);
 
         // There are a few WebAPKs with bad shells (between v105 and v114) that would previously
-        // cause chrome to crash. The check below fixes it. See crbug.com/1019318#c8 for details.
+        // cause chrome to crash. The check below fixes it. See crbug.com/40655886#comment9 for
+        // details.
         if (shellApkVersion >= 105 && shellApkVersion <= 114) {
             try {
                 ApiCompatibilityUtils.getDrawable(res, primaryMaskableIconId);
@@ -376,7 +377,7 @@ public class WebApkIntentDataProviderFactory {
             }
         }
 
-        Pair<String, WebApkShareTarget> shareTargetActivityNameAndData =
+        Pair<@Nullable String, @Nullable WebApkShareTarget> shareTargetActivityNameAndData =
                 extractFirstShareTarget(webApkPackageName);
         WebApkShareTarget shareTarget = shareTargetActivityNameAndData.second;
         if (shareDataActivityClassName != null
@@ -506,7 +507,7 @@ public class WebApkIntentDataProviderFactory {
             int webApkVersionCode,
             long lastUpdateTime) {
         if (manifestStartUrl == null || webApkPackageName == null) {
-            Log.e(TAG, "Incomplete data provided: " + manifestStartUrl + ", " + webApkPackageName);
+            Log.e(TAG, "Incomplete data provided: %s, %s", manifestStartUrl, webApkPackageName);
             return null;
         }
 
@@ -716,7 +717,7 @@ public class WebApkIntentDataProviderFactory {
      * Returns the name of activity or activity alias in WebAPK which handles share intents, and the
      * data about the handler.
      */
-    private static Pair<String, WebApkShareTarget> extractFirstShareTarget(
+    private static Pair<@Nullable String, @Nullable WebApkShareTarget> extractFirstShareTarget(
             String webApkPackageName) {
         Intent shareIntent = new Intent();
         shareIntent.setAction(Intent.ACTION_SEND);

@@ -18,6 +18,10 @@ import android.view.View;
 
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniPtr;
+import org.jni_zero.JniRawPtr;
+import org.jni_zero.JniType;
+import org.jni_zero.JniTypeToken;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.base.JniRepeatingCallback;
@@ -34,8 +38,11 @@ import java.util.ArrayList;
 @JNINamespace("ui")
 @NullMarked
 public class ModalDialogWrapper implements ModalDialogProperties.Controller {
+    @JniType("::ui::ModalDialogWrapper")
+    interface NativeModalDialogWrapper extends JniTypeToken {}
+
     /** The native-side counterpart of this class */
-    private final long mNativeDelegatePtr;
+    private @Nullable JniRawPtr<NativeModalDialogWrapper> mNativeDelegatePtr;
 
     private final @Nullable ModalDialogManager mModalDialogManager;
 
@@ -46,11 +53,20 @@ public class ModalDialogWrapper implements ModalDialogProperties.Controller {
     private final ArrayList<JniRepeatingCallback> mLinkCallbacks = new ArrayList<>();
 
     @CalledByNative
-    private static ModalDialogWrapper create(long nativeDelegatePtr, WindowAndroid window) {
+    private static ModalDialogWrapper create(
+            JniRawPtr<NativeModalDialogWrapper> nativeDelegatePtr, WindowAndroid window) {
         return new ModalDialogWrapper(nativeDelegatePtr, window);
     }
 
-    private ModalDialogWrapper(long nativeDelegatePtr, WindowAndroid window) {
+    @CalledByNative
+    private void clearNativePtr() {
+        assert mNativeDelegatePtr != null;
+        mNativeDelegatePtr.release();
+        mNativeDelegatePtr = null;
+    }
+
+    private ModalDialogWrapper(
+            JniRawPtr<NativeModalDialogWrapper> nativeDelegatePtr, WindowAndroid window) {
         mNativeDelegatePtr = nativeDelegatePtr;
         mModalDialogManager = window.getModalDialogManager();
         mContext = window.getContext().get();
@@ -65,7 +81,10 @@ public class ModalDialogWrapper implements ModalDialogProperties.Controller {
 
     @CalledByNative
     private void withTitleAndButtons(
-            String title, String positiveButton, String negativeButton, int buttonStyles) {
+            @JniType("std::u16string") String title,
+            @Nullable @JniType("std::optional<std::u16string>") String positiveButton,
+            @Nullable @JniType("std::optional<std::u16string>") String negativeButton,
+            int buttonStyles) {
         mPropertyModelBuilder
                 .with(ModalDialogProperties.TITLE, title)
                 .with(ModalDialogProperties.POSITIVE_BUTTON_TEXT, positiveButton)
@@ -74,7 +93,7 @@ public class ModalDialogWrapper implements ModalDialogProperties.Controller {
     }
 
     @CalledByNative
-    private void withTitleIcon(Bitmap iconBitmap) {
+    private void withTitleIcon(@JniType("SkBitmap") Bitmap iconBitmap) {
         if (mContext == null) return;
         Drawable iconDrawable = new BitmapDrawable(mContext.getResources(), iconBitmap);
         mPropertyModelBuilder.with(ModalDialogProperties.TITLE_ICON, iconDrawable);
@@ -132,7 +151,9 @@ public class ModalDialogWrapper implements ModalDialogProperties.Controller {
     }
 
     @CalledByNative
-    private void withMenuItems(Bitmap[] icons, String[] texts) {
+    private void withMenuItems(
+            @JniType("std::vector<SkBitmap>") Bitmap[] icons,
+            @JniType("std::vector<std::u16string>") String[] texts) {
         if (mContext == null) return;
         assert icons.length == texts.length
                 : "Menu item icons and texts must have the same length.";
@@ -143,6 +164,7 @@ public class ModalDialogWrapper implements ModalDialogProperties.Controller {
             Drawable iconDrawable = new BitmapDrawable(mContext.getResources(), icons[i]);
             Runnable callback =
                     () -> {
+                        if (mNativeDelegatePtr == null) return;
                         ModalDialogWrapperJni.get().menuItemClicked(mNativeDelegatePtr, index);
                     };
             menuItems.add(
@@ -153,13 +175,14 @@ public class ModalDialogWrapper implements ModalDialogProperties.Controller {
     }
 
     @CalledByNative
-    private void withCheckbox(String text, boolean isChecked) {
+    private void withCheckbox(@JniType("std::u16string") String text, boolean isChecked) {
         mPropertyModelBuilder.with(ModalDialogProperties.CHECKBOX_TEXT, text);
         mPropertyModelBuilder.with(ModalDialogProperties.CHECKBOX_CHECKED, isChecked);
     }
 
     @Override
     public void onCheckboxChecked(boolean isChecked) {
+        if (mNativeDelegatePtr == null) return;
         ModalDialogWrapperJni.get().checkboxToggled(mNativeDelegatePtr, isChecked);
     }
 
@@ -175,6 +198,8 @@ public class ModalDialogWrapper implements ModalDialogProperties.Controller {
 
     @Override
     public void onDismiss(PropertyModel model, @DialogDismissalCause int dismissalCause) {
+        if (mNativeDelegatePtr == null) return;
+
         switch (dismissalCause) {
             case DialogDismissalCause.POSITIVE_BUTTON_CLICKED:
                 ModalDialogWrapperJni.get().positiveButtonClicked(mNativeDelegatePtr);
@@ -183,7 +208,7 @@ public class ModalDialogWrapper implements ModalDialogProperties.Controller {
                 ModalDialogWrapperJni.get().negativeButtonClicked(mNativeDelegatePtr);
                 break;
             default:
-                ModalDialogWrapperJni.get().dismissed(mNativeDelegatePtr);
+                ModalDialogWrapperJni.get().dismissed(mNativeDelegatePtr, dismissalCause);
                 break;
         }
         for (JniRepeatingCallback callback : mLinkCallbacks) {
@@ -195,16 +220,17 @@ public class ModalDialogWrapper implements ModalDialogProperties.Controller {
 
     @NativeMethods
     interface Natives {
-        void positiveButtonClicked(long nativeModalDialogWrapper);
+        void positiveButtonClicked(JniPtr<NativeModalDialogWrapper> self);
 
-        void negativeButtonClicked(long nativeModalDialogWrapper);
+        void negativeButtonClicked(JniPtr<NativeModalDialogWrapper> self);
 
-        void checkboxToggled(long nativeModalDialogWrapper, boolean isChecked);
+        void checkboxToggled(JniPtr<NativeModalDialogWrapper> self, boolean isChecked);
 
-        void menuItemClicked(long nativeModalDialogWrapper, int index);
+        void menuItemClicked(JniPtr<NativeModalDialogWrapper> self, int index);
 
-        void dismissed(long nativeModalDialogWrapper);
+        void dismissed(
+                JniPtr<NativeModalDialogWrapper> self, @DialogDismissalCause int dismissalCause);
 
-        void destroy(long nativeModalDialogWrapper);
+        void destroy(JniPtr<NativeModalDialogWrapper> self);
     }
 }

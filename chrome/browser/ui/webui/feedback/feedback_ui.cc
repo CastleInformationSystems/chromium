@@ -4,9 +4,17 @@
 
 #include "chrome/browser/ui/webui/feedback/feedback_ui.h"
 
+#include "base/functional/bind.h"
 #include "chrome/browser/feedback/report_unsafe_site_dialog.h"
+#include "chrome/browser/feedback/show_feedback_page.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/toasts/api/toast_id.h"
+#include "chrome/browser/ui/toasts/toast_controller.h"
 #include "chrome/browser/ui/webui/feedback/report_unsafe_site/report_unsafe_site_handler.h"
+#include "chrome/browser/ui/webui/theme_source.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/branded_strings.h"
@@ -17,6 +25,7 @@
 #include "chrome/grit/key_value_pair_viewer_shared_resources_map.h"
 #include "components/prefs/pref_service.h"
 #include "components/strings/grit/components_strings.h"
+#include "content/public/browser/url_data_source.h"
 #include "content/public/browser/web_ui.h"
 #include "content/public/browser/web_ui_data_source.h"
 #include "ui/webui/webui_util.h"
@@ -52,6 +61,7 @@ void AddStringResources(content::WebUIDataSource* source,
       {"pageTitle", IDS_FEEDBACK_REPORT_PAGE_TITLE},
       {"pageUrl", IDS_FEEDBACK_REPORT_URL_LABEL},
       {"privacyNote", IDS_FEEDBACK_PRIVACY_NOTE},
+      {"reportUnsafeSiteA11yImageText", IDS_REPORT_UNSAFE_SITE_A11Y_IMAGE_TEXT},
       {"reportUnsafeSiteDialogDescription",
        IDS_REPORT_UNSAFE_SITE_DIALOG_DESCRIPTION},
       {"reportUnsafeSiteDialogFooter", IDS_REPORT_UNSAFE_SITE_DIALOG_FOOTER},
@@ -59,6 +69,8 @@ void AddStringResources(content::WebUIDataSource* source,
        IDS_REPORT_UNSAFE_SITE_DIALOG_INCLUDE_SCREENSHOT_CHECKBOX_LABEL},
       {"reportUnsafeSiteDialogSendButtonLabel",
        IDS_REPORT_UNSAFE_SITE_DIALOG_SEND_BUTTON_LABEL},
+      {"reportUnsafeSiteDialogSendingButtonLabel",
+       IDS_REPORT_UNSAFE_SITE_DIALOG_SENDING_BUTTON_LABEL},
       {"reportUnsafeSiteDialogTitle", IDS_REPORT_UNSAFE_SITE_DIALOG_TITLE},
       {"reportUnsafeSiteDialogUrlLabel",
        IDS_REPORT_UNSAFE_SITE_DIALOG_URL_LABEL},
@@ -100,13 +112,15 @@ void CreateAndAddFeedbackHTMLSource(Profile* profile) {
 }
 
 FeedbackUI::FeedbackUI(content::WebUI* web_ui) : MojoWebDialogUI(web_ui) {
-  CreateAndAddFeedbackHTMLSource(Profile::FromWebUI(web_ui));
+  Profile* profile = Profile::FromWebUI(web_ui);
+  CreateAndAddFeedbackHTMLSource(profile);
+  content::URLDataSource::Add(profile, std::make_unique<ThemeSource>(profile));
 }
 
 FeedbackUI::~FeedbackUI() = default;
 
 bool FeedbackUI::IsFeedbackEnabled(Profile* profile) {
-  return profile->GetPrefs()->GetBoolean(prefs::kUserFeedbackAllowed);
+  return chrome::CanSubmitFeedback(profile);
 }
 
 void FeedbackUI::BindInterface(
@@ -119,9 +133,25 @@ void FeedbackUI::BindInterface(
 
 void FeedbackUI::CreatePageHandler(
     mojo::PendingReceiver<feedback_mojom::PageHandler> handler) {
+  auto show_toast_callback = base::BindOnce(
+      [](base::WeakPtr<content::WebContents> web_contents) {
+        if (!web_contents) {
+          return;
+        }
+        BrowserWindowInterface* browser =
+            GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+                web_contents.get());
+        if (browser && ToastController::From(browser)) {
+          ToastController::From(browser)->MaybeShowToast(
+              ToastParams(ToastId::kReportUnsafeSiteConfirmation));
+        }
+      },
+      triggering_web_contents_);
+
   report_unsafe_site_page_handler_ =
       std::make_unique<ReportUnsafeSitePageHandler>(
-          embedder_, triggering_web_contents_, std::move(screenshot_taker_),
+          embedder_, triggering_web_contents_, dialog_,
+          std::move(screenshot_taker_), std::move(show_toast_callback),
           std::move(handler));
 }
 

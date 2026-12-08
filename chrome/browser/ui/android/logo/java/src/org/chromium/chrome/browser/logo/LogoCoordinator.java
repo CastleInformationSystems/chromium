@@ -10,7 +10,9 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.Drawable;
+import android.view.ViewGroup;
 import android.view.ViewGroup.MarginLayoutParams;
+import android.view.ViewStub;
 
 import androidx.annotation.ColorInt;
 import androidx.core.content.ContextCompat;
@@ -19,6 +21,8 @@ import org.chromium.base.Callback;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.logo.LogoBridge.Logo;
+import org.chromium.chrome.browser.ntp.NewTabPageUtils;
+import org.chromium.chrome.browser.ntp.NewTabPageUtils.PaddingStyle;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationConfigManager;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils.NtpBackgroundType;
@@ -27,17 +31,23 @@ import org.chromium.chrome.browser.ntp_customization.theme.chrome_colors.NtpThem
 import org.chromium.chrome.browser.ntp_customization.theme.upload_image.BackgroundImageInfo;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.content_public.browser.LoadUrlParams;
+import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
 
 import java.util.Objects;
+import java.util.function.Supplier;
 
 /** Coordinator used to fetch and load logo image for Start surface and NTP. */
 @NullMarked
 public class LogoCoordinator {
+    private final Context mContext;
     private final PropertyModel mLogoModel;
+    // This supplier is only used when the NTP surface is in tablet mode.
+    private final Supplier<Boolean> mIsInMultiWindowModeSupplier;
     private LogoMediator mMediator;
-    private LogoView mLogoView;
+    private @Nullable LogoContainerView mLogoView;
+    private boolean mIsInMultiWindowModeOnTablet;
     private NtpCustomizationConfigManager.@Nullable HomepageStateListener mHomepageStateListener;
     // The current tint color of logo if the DSE is Google. It is null when the default colorful
     // Google logo is used.
@@ -53,29 +63,50 @@ public class LogoCoordinator {
      *
      * @param context Used to load colors and resources.
      * @param logoClickedCallback Supplies the StartSurface's parent tab.
-     * @param logoView The view that shows the search provider logo.
+     * @param parentView The parent view.
      * @param onLogoAvailableCallback The callback for when logo is available.
      * @param visibilityObserver Observer object monitoring logo visibility.
+     * @param isInMultiWindowModeSupplier The Supplier of whether the device is in multiple window
+     *     mode.
      */
     public LogoCoordinator(
             Context context,
             Callback<LoadUrlParams> logoClickedCallback,
-            LogoView logoView,
+            ViewGroup parentView,
             Callback<Logo> onLogoAvailableCallback,
-            @Nullable VisibilityObserver visibilityObserver) {
+            @Nullable VisibilityObserver visibilityObserver,
+            Supplier<Boolean> isInMultiWindowModeSupplier) {
         // TODO(crbug.com/40881870): This is weird that we're passing in our view,
         //  and we have to expose our view via getView. We shouldn't only have to do one of these.
+        mContext = context;
         mLogoModel = new PropertyModel(LogoProperties.ALL_KEYS);
-        mLogoView = logoView;
-        PropertyModelChangeProcessor.create(mLogoModel, mLogoView, new LogoViewBinder());
+        mIsInMultiWindowModeSupplier = isInMultiWindowModeSupplier;
+
+        ViewStub stub = parentView.findViewById(R.id.logo_view_stub);
+        stub.inflate();
+
+        mLogoView = parentView.findViewById(R.id.logo_container_view);
+        PropertyModelChangeProcessor.create(mLogoModel, mLogoView, new LogoContainerViewBinder());
+
+        @PaddingStyle int paddingStyle = NewTabPageUtils.getPaddingStyleForAurora();
+        if ((paddingStyle == PaddingStyle.MEDIUM || paddingStyle == PaddingStyle.LARGE)
+                && !DeviceFormFactor.isNonMultiDisplayContextOnTablet(context)) {
+            mLogoModel.set(LogoProperties.LOGO_TOP_PADDING, 0);
+        }
 
         Drawable defaultGoogleLogoDrawable = getGoogleLogoDrawable(context);
         mLogoColor =
                 NtpCustomizationUtils.setTintForDefaultGoogleLogo(
                         context, defaultGoogleLogoDrawable);
+        mIsInMultiWindowModeOnTablet = mIsInMultiWindowModeSupplier.get();
+        setDoodleSize(
+                mIsInMultiWindowModeOnTablet
+                        ? LogoUtils.DoodleSize.TABLET_SPLIT_SCREEN
+                        : LogoUtils.DoodleSize.REGULAR);
 
         mMediator =
                 new LogoMediator(
+                        context,
                         logoClickedCallback,
                         mLogoModel,
                         onLogoAvailableCallback,
@@ -154,11 +185,12 @@ public class LogoCoordinator {
     /**
      * @see LogoMediator#destroy
      */
-    @SuppressWarnings("NullAway")
     public void destroy() {
         mMediator.destroy();
-        mLogoView.destroy();
-        mLogoView = null;
+        if (mLogoView != null) {
+            mLogoView.destroy();
+            mLogoView = null;
+        }
         if (mHomepageStateListener != null) {
             NtpCustomizationConfigManager.getInstance().removeListener(mHomepageStateListener);
             mHomepageStateListener = null;
@@ -172,16 +204,13 @@ public class LogoCoordinator {
      * @param widthPx The expected width of the logo view.
      */
     public void setLayoutWidth(int widthPx) {
+        if (mLogoView == null) return;
         MarginLayoutParams layoutParams = (MarginLayoutParams) mLogoView.getLayoutParams();
-        if (layoutParams.width == widthPx
-                && layoutParams.leftMargin == 0
-                && layoutParams.rightMargin == 0) {
+        if (layoutParams.width == widthPx) {
             return;
         }
 
         layoutParams.width = widthPx;
-        layoutParams.leftMargin = 0;
-        layoutParams.rightMargin = 0;
     }
 
     /** Jumps to the end of the logo view's cross-fading animation, if any.*/
@@ -248,6 +277,31 @@ public class LogoCoordinator {
                 NtpCustomizationUtils.getTintedGoogleLogoDrawableImpl(
                         context, defaultGoogleLogoDrawable, backgroundType, primaryColor);
         mMediator.updateDefaultGoogleLogo(tintedDrawable);
+    }
+
+    /**
+     * Adjusts the doodle size while the tablet transitions to or from a multi-screen layout,
+     * ensuring the change occurs post-logo initialization.
+     */
+    public void updateDoodleOnTablet(boolean showingNonStandardGoogleLogo) {
+        boolean isInMultiWindowModeOnTabletPreviousValue = mIsInMultiWindowModeOnTablet;
+        mIsInMultiWindowModeOnTablet = mIsInMultiWindowModeSupplier.get();
+
+        if (isInMultiWindowModeOnTabletPreviousValue == mIsInMultiWindowModeOnTablet) return;
+
+        int doodleSize =
+                mIsInMultiWindowModeOnTablet
+                        ? LogoUtils.DoodleSize.TABLET_SPLIT_SCREEN
+                        : LogoUtils.DoodleSize.REGULAR;
+        setDoodleSize(doodleSize);
+
+        if (showingNonStandardGoogleLogo) {
+            int[] logoParams =
+                    LogoUtils.getLogoViewLayoutParams(
+                            mContext.getResources(), /* isLogoDoodle= */ true, doodleSize);
+            mLogoModel.set(LogoProperties.LOGO_HEIGHT, logoParams[0]);
+            mLogoModel.set(LogoProperties.LOGO_TOP_MARGIN, logoParams[1]);
+        }
     }
 
     /**

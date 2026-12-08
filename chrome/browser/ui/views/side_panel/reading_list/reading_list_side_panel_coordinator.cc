@@ -8,7 +8,9 @@
 
 #include "base/check_deref.h"
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/side_panel/side_panel_entry.h"
 #include "chrome/browser/ui/side_panel/side_panel_registry.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -24,19 +26,26 @@ std::unique_ptr<views::View> CreateReadingListWebView(
 }
 }  // namespace
 
+DEFINE_USER_DATA(ReadingListSidePanelCoordinator);
+
+// static
+ReadingListSidePanelCoordinator* ReadingListSidePanelCoordinator::From(
+    BrowserWindowInterface* interface) {
+  return Get(interface->GetUnownedUserDataHost());
+}
+
 ReadingListSidePanelCoordinator::ReadingListSidePanelCoordinator(
+    BrowserWindowInterface* interface,
     Profile* profile,
     TabStripModel* tab_strip_model)
     : profile_(CHECK_DEREF(profile)),
-      tab_strip_model_(CHECK_DEREF(tab_strip_model)) {}
-
-ReadingListSidePanelCoordinator::~ReadingListSidePanelCoordinator() = default;
-
-void ReadingListSidePanelCoordinator::CreateAndRegisterEntry(
-    SidePanelRegistry* global_registry) {
-  global_registry->Register(std::make_unique<SidePanelEntry>(
+      tab_strip_model_(CHECK_DEREF(tab_strip_model)),
+      scoped_unowned_user_data_(interface->GetUnownedUserDataHost(), *this) {
+  SidePanelRegistry::From(interface)->Register(std::make_unique<SidePanelEntry>(
       SidePanelEntry::Key(SidePanelEntry::Id::kReadingList),
       base::BindRepeating(&CreateReadingListWebView, &profile_.get(),
                           &tab_strip_model_.get()),
       /*default_content_width_callback=*/base::NullCallback()));
 }
+
+ReadingListSidePanelCoordinator::~ReadingListSidePanelCoordinator() = default;

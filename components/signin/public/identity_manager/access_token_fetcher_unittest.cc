@@ -10,8 +10,11 @@
 #include "base/functional/bind.h"
 #include "base/run_loop.h"
 #include "base/test/gtest_util.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
 #include "base/test/task_environment.h"
+#include "base/time/time.h"
+#include "components/metrics/profile_metrics_service.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/signin/internal/identity_manager/account_tracker_service.h"
 #include "components/signin/internal/identity_manager/fake_profile_oauth2_token_service.h"
@@ -27,6 +30,7 @@
 #include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "google_apis/gaia/gaia_constants.h"
 #include "google_apis/gaia/gaia_id.h"
+#include "google_apis/gaia/google_service_auth_error.h"
 #include "google_apis/gaia/oauth2_access_token_consumer.h"
 #include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
 #include "services/network/test/test_url_loader_factory.h"
@@ -69,16 +73,17 @@ class AccessTokenFetcherTest
         token_service_(&pref_service_),
         access_token_info_("access token",
                            base::Time::Now() + base::Hours(1),
-                           std::string(kIdTokenEmptyServices)),
-        account_tracker_(CreateAccountTrackerService()) {
+                           std::string(kIdTokenEmptyServices)) {
     AccountTrackerService::RegisterPrefs(pref_service_.registry());
+    account_tracker_ = CreateAccountTrackerService();
+
     ProfileOAuth2TokenService::RegisterProfilePrefs(pref_service_.registry());
     PrimaryAccountManager::RegisterProfilePrefs(pref_service_.registry());
     SigninPrefs::RegisterProfilePrefs(pref_service_.registry());
 
-    account_tracker_->Initialize(&pref_service_, base::FilePath());
     primary_account_manager_ = std::make_unique<PrimaryAccountManager>(
-        &signin_client_, &token_service_, account_tracker_.get());
+        &signin_client_, &token_service_, account_tracker_.get(),
+        &profile_metrics_service_);
     token_service_.AddAccessTokenDiagnosticsObserver(this);
   }
 
@@ -98,7 +103,9 @@ class AccessTokenFetcherTest
 
   CoreAccountInfo AddAccount(const GaiaId& gaia_id, const std::string& email) {
     account_tracker()->SeedAccountInfo(gaia_id, email);
-    return account_tracker()->FindAccountInfoByGaiaId(gaia_id);
+    return account_tracker()
+        ->FindAccountInfoByGaiaId(gaia_id)
+        .GetCoreAccountInfo();
   }
 
   // Verifies that the consumer_id has the appropriate consent level for the
@@ -196,12 +203,15 @@ class AccessTokenFetcherTest
     return signin_client_.GetOAuthConsumerFromId(consumer_id);
   }
 
+  base::test::TaskEnvironment& task_environment() { return task_environment_; }
+
  private:
   std::unique_ptr<AccountTrackerService> CreateAccountTrackerService() {
 #if BUILDFLAG(IS_ANDROID)
     SetUpFakeAccountManagerFacade();
 #endif
-    return std::make_unique<AccountTrackerService>();
+    return std::make_unique<AccountTrackerService>(&pref_service_,
+                                                   base::FilePath());
   }
 
   // OAuth2AccessTokenManager::DiagnosticsObserver:
@@ -214,9 +224,11 @@ class AccessTokenFetcherTest
     }
   }
 
-  base::test::TaskEnvironment task_environment_;
+  base::test::TaskEnvironment task_environment_{
+      base::test::TaskEnvironment::TimeSource::MOCK_TIME};
   TestingPrefServiceSyncable pref_service_;
   TestSigninClient signin_client_;
+  metrics::ProfileMetricsService profile_metrics_service_;
   FakeProfileOAuth2TokenService token_service_;
   AccessTokenInfo access_token_info_;
   std::unique_ptr<AccountTrackerService> account_tracker_;
@@ -235,10 +247,8 @@ TEST_F(AccessTokenFetcherTest, EmptyAccountFailsButDoesNotCrash) {
 
   // Fetching access tokens for an empty account id should respond with
   // ACCOUNT_NOT_FOUND error.
-  EXPECT_CALL(callback,
-              Run(GoogleServiceAuthError(
-                      GoogleServiceAuthError::State::ACCOUNT_NOT_FOUND),
-                  AccessTokenInfo()))
+  EXPECT_CALL(callback, Run(GoogleServiceAuthError::CreateAccountNotFound(),
+                            AccessTokenInfo()))
       .WillOnce(testing::InvokeWithoutArgs(&run_loop, &base::RunLoop::Quit));
 
   run_loop.Run();
@@ -413,10 +423,8 @@ TEST_F(AccessTokenFetcherTest, ReturnsErrorWhenAccountHasNoRefreshToken) {
   auto fetcher = CreateFetcher(account_id, callback.Get(),
                                AccessTokenFetcher::Mode::kImmediate);
 
-  EXPECT_CALL(callback,
-              Run(GoogleServiceAuthError(
-                      GoogleServiceAuthError::State::ACCOUNT_NOT_FOUND),
-                  AccessTokenInfo()))
+  EXPECT_CALL(callback, Run(GoogleServiceAuthError::CreateAccountNotFound(),
+                            AccessTokenInfo()))
       .WillOnce(testing::InvokeWithoutArgs(&run_loop, &base::RunLoop::Quit));
 
   run_loop.Run();
@@ -438,16 +446,12 @@ TEST_F(AccessTokenFetcherTest, CanceledAccessTokenRequest) {
   run_loop.Run();
 
   base::RunLoop run_loop2;
-  EXPECT_CALL(
-      callback,
-      Run(GoogleServiceAuthError(GoogleServiceAuthError::REQUEST_CANCELED),
-          AccessTokenInfo()))
+  auto error = GoogleServiceAuthError::CreateRequestCanceled();
+  EXPECT_CALL(callback, Run(error, AccessTokenInfo()))
       .WillOnce(testing::InvokeWithoutArgs(&run_loop2, &base::RunLoop::Quit));
 
   // A canceled access token request should result in a callback.
-  token_service()->IssueErrorForAllPendingRequestsForAccount(
-      account_id,
-      GoogleServiceAuthError(GoogleServiceAuthError::REQUEST_CANCELED));
+  token_service()->IssueErrorForAllPendingRequestsForAccount(account_id, error);
 
   run_loop2.Run();
 }
@@ -469,10 +473,8 @@ TEST_F(AccessTokenFetcherTest, RefreshTokenRevoked) {
 
   // Revoke the refresh token, which should cancel all pending requests. The
   // fetcher should *not* retry.
-  EXPECT_CALL(
-      callback,
-      Run(GoogleServiceAuthError(GoogleServiceAuthError::ACCOUNT_NOT_FOUND),
-          AccessTokenInfo()));
+  EXPECT_CALL(callback, Run(GoogleServiceAuthError::CreateAccountNotFound(),
+                            AccessTokenInfo()));
   token_service()->RevokeCredentials(account_id);
 }
 
@@ -493,13 +495,139 @@ TEST_F(AccessTokenFetcherTest, FailedAccessTokenRequest) {
   run_loop.Run();
 
   // We should immediately get called back with an empty access token.
-  EXPECT_CALL(
-      callback,
-      Run(GoogleServiceAuthError(GoogleServiceAuthError::SERVICE_UNAVAILABLE),
-          AccessTokenInfo()));
-  token_service()->IssueErrorForAllPendingRequestsForAccount(
-      account_id,
-      GoogleServiceAuthError(GoogleServiceAuthError::SERVICE_UNAVAILABLE));
+  auto error = GoogleServiceAuthError::FromServiceUnavailable("");
+  EXPECT_CALL(callback, Run(error, AccessTokenInfo()));
+  token_service()->IssueErrorForAllPendingRequestsForAccount(account_id, error);
+}
+
+// Test that EndToEnd latency includes the time spent waiting for a refresh
+// token, while Request latency does not.
+TEST_F(AccessTokenFetcherTest, RecordsEndToEndAndRequestLatency) {
+  base::HistogramTester histogram_tester;
+  TestTokenCallback callback;
+  CoreAccountId account_id = SetPrimaryAccount(kTestGaiaId, kTestEmail);
+
+  // The refresh token is not available yet, so the fetcher waits for it.
+  auto fetcher =
+      CreateFetcher(account_id, callback.Get(),
+                    AccessTokenFetcher::Mode::kWaitUntilRefreshTokenAvailable);
+  task_environment().FastForwardBy(base::Seconds(1));
+
+  // The refresh token becomes available, which starts the request.
+  base::RunLoop run_loop;
+  set_on_access_token_request_callback(run_loop.QuitClosure());
+  token_service()->UpdateCredentials(account_id, "refresh token");
+  run_loop.Run();
+
+  // The request completes 200ms later.
+  task_environment().FastForwardBy(base::Milliseconds(200));
+  EXPECT_CALL(callback, Run(GoogleServiceAuthError::AuthErrorNone(),
+                            access_token_info()));
+  token_service()->IssueAllTokensForAccount(
+      account_id, TokenResponseBuilder()
+                      .WithAccessToken(access_token_info().token)
+                      .WithExpirationTime(access_token_info().expiration_time)
+                      .WithIdToken(access_token_info().id_token)
+                      .build());
+
+  histogram_tester.ExpectUniqueTimeSample(
+      "Signin.AccessTokenFetch.Latency.EndToEnd.Success",
+      base::Milliseconds(1200), 1);
+  histogram_tester.ExpectUniqueTimeSample(
+      "Signin.AccessTokenFetch.Latency.Request.Success",
+      base::Milliseconds(200), 1);
+  histogram_tester.ExpectTotalCount(
+      "Signin.AccessTokenFetch.Latency.EndToEnd.Failure", 0);
+  histogram_tester.ExpectTotalCount(
+      "Signin.AccessTokenFetch.Latency.Request.Failure", 0);
+}
+
+// Test that the latency of failed requests is recorded.
+TEST_F(AccessTokenFetcherTest, RecordsLatencyOnFailure) {
+  base::HistogramTester histogram_tester;
+  TestTokenCallback callback;
+  CoreAccountId account_id = SetPrimaryAccount(kTestGaiaId, kTestEmail);
+  token_service()->UpdateCredentials(account_id, "refresh token");
+
+  base::RunLoop run_loop;
+  set_on_access_token_request_callback(run_loop.QuitClosure());
+  auto fetcher = CreateFetcher(account_id, callback.Get(),
+                               AccessTokenFetcher::Mode::kImmediate);
+  run_loop.Run();
+
+  task_environment().FastForwardBy(base::Milliseconds(300));
+  auto error = GoogleServiceAuthError::FromServiceUnavailable("");
+  EXPECT_CALL(callback, Run(error, AccessTokenInfo()));
+  token_service()->IssueErrorForAllPendingRequestsForAccount(account_id, error);
+
+  histogram_tester.ExpectUniqueTimeSample(
+      "Signin.AccessTokenFetch.Latency.EndToEnd.Failure",
+      base::Milliseconds(300), 1);
+  histogram_tester.ExpectUniqueTimeSample(
+      "Signin.AccessTokenFetch.Latency.Request.Failure",
+      base::Milliseconds(300), 1);
+}
+
+// Test that the latency of requests failing with REQUEST_CANCELED is recorded
+// as a failure, like their count in
+// Signin.AccessTokenFetch.Failure.RequestCanceled.
+TEST_F(AccessTokenFetcherTest, RecordsRequestCanceledErrorAsFailure) {
+  base::HistogramTester histogram_tester;
+  TestTokenCallback callback;
+  CoreAccountId account_id = SetPrimaryAccount(kTestGaiaId, kTestEmail);
+  token_service()->UpdateCredentials(account_id, "refresh token");
+
+  base::RunLoop run_loop;
+  set_on_access_token_request_callback(run_loop.QuitClosure());
+  auto fetcher = CreateFetcher(account_id, callback.Get(),
+                               AccessTokenFetcher::Mode::kImmediate);
+  run_loop.Run();
+
+  task_environment().FastForwardBy(base::Milliseconds(100));
+  auto error = GoogleServiceAuthError::CreateRequestCanceled();
+  EXPECT_CALL(callback, Run(error, AccessTokenInfo()));
+  token_service()->IssueErrorForAllPendingRequestsForAccount(account_id, error);
+
+  histogram_tester.ExpectTotalCount(
+      "Signin.AccessTokenFetch.Failure.RequestCanceled", 1);
+  histogram_tester.ExpectUniqueTimeSample(
+      "Signin.AccessTokenFetch.Latency.EndToEnd.Failure",
+      base::Milliseconds(100), 1);
+  histogram_tester.ExpectUniqueTimeSample(
+      "Signin.AccessTokenFetch.Latency.Request.Failure",
+      base::Milliseconds(100), 1);
+}
+
+// Test that no latency is recorded if the fetcher is destroyed before the
+// request completes.
+TEST_F(AccessTokenFetcherTest, DoesNotRecordLatencyIfDestroyed) {
+  base::HistogramTester histogram_tester;
+  TestTokenCallback callback;
+  CoreAccountId account_id = SetPrimaryAccount(kTestGaiaId, kTestEmail);
+  token_service()->UpdateCredentials(account_id, "refresh token");
+
+  base::RunLoop run_loop;
+  set_on_access_token_request_callback(run_loop.QuitClosure());
+  auto fetcher = CreateFetcher(account_id, callback.Get(),
+                               AccessTokenFetcher::Mode::kImmediate);
+  run_loop.Run();
+
+  fetcher.reset();
+  token_service()->IssueAllTokensForAccount(
+      account_id, TokenResponseBuilder()
+                      .WithAccessToken(access_token_info().token)
+                      .WithExpirationTime(access_token_info().expiration_time)
+                      .WithIdToken(access_token_info().id_token)
+                      .build());
+
+  EXPECT_TRUE(
+      histogram_tester
+          .GetTotalCountsForPrefix("Signin.AccessTokenFetch.Latency.EndToEnd.")
+          .empty());
+  EXPECT_TRUE(
+      histogram_tester
+          .GetTotalCountsForPrefix("Signin.AccessTokenFetch.Latency.Request.")
+          .empty());
 }
 
 TEST_F(AccessTokenFetcherTest, MultipleRequestsForSameAccountFulfilled) {
@@ -622,15 +750,11 @@ TEST_F(AccessTokenFetcherTest,
   // Cancel the first access token request: This should result in a callback
   // for the first fetcher.
   base::RunLoop run_loop3;
-  EXPECT_CALL(
-      callback,
-      Run(GoogleServiceAuthError(GoogleServiceAuthError::REQUEST_CANCELED),
-          AccessTokenInfo()))
+  auto error = GoogleServiceAuthError::CreateRequestCanceled();
+  EXPECT_CALL(callback, Run(error, AccessTokenInfo()))
       .WillOnce(testing::InvokeWithoutArgs(&run_loop3, &base::RunLoop::Quit));
 
-  token_service()->IssueErrorForAllPendingRequestsForAccount(
-      account_id,
-      GoogleServiceAuthError(GoogleServiceAuthError::REQUEST_CANCELED));
+  token_service()->IssueErrorForAllPendingRequestsForAccount(account_id, error);
 
   run_loop3.Run();
 
@@ -771,6 +895,57 @@ TEST_F(AccessTokenFetcherTest, FetcherWithSignedInClientAccessToPrivilegedAPI) {
           account_id, OAuthConsumerId::kTokenHandleService,
           GetOAuthConsumerFromId(OAuthConsumerId::kExtensionsIdentityAPI)),
       "You are attempting to access a privileged scope");
+}
+
+// Tests that a request with an allowlisted consumer accessing an OAuth2 API
+// that requires sign-in is fulfilled even if the user is not signed in as
+// primary.
+TEST_F(AccessTokenFetcherTest,
+       FetcherWithAllowlistedConsumerAccessToSignedInAPI) {
+  CoreAccountInfo account = AddAccount(kTestGaiaId, kTestEmail);
+  ASSERT_FALSE(primary_account_manager().HasPrimaryAccount(
+      signin::ConsentLevel::kSignin));
+  VerifyScopeAccess(account.account_id,
+                    OAuthConsumerId::kSyncDeviceStatisticsMetrics);
+
+  EXPECT_CHECK_DEATH_WITH(
+      VerifyScopeAccess(account.account_id,
+                        OAuthConsumerId::kSyncDeviceStatisticsMetrics,
+                        OAuthConsumer("kSyncDeviceStatisticsMetrics",
+                                      {GaiaConstants::kOAuth1LoginScope})),
+      "requires user to be signed in to the browser");
+
+  EXPECT_CHECK_DEATH_WITH(
+      VerifyScopeAccess(account.account_id,
+                        OAuthConsumerId::kOptimizationGuideGetHints,
+                        GetOAuthConsumerFromId(
+                            OAuthConsumerId::kSyncDeviceStatisticsMetrics)),
+      "requires user to be signed in to the browser");
+}
+
+// Tests that a request with an allowlisted consumer accessing a mix of
+// allowlisted and unrestricted scopes is fulfilled, but failing if any
+// forbidden scope is requested.
+TEST_F(AccessTokenFetcherTest, FetcherWithMixedScopes) {
+  CoreAccountInfo account = AddAccount(kTestGaiaId, kTestEmail);
+  ASSERT_FALSE(primary_account_manager().HasPrimaryAccount(
+      signin::ConsentLevel::kSignin));
+
+  // Scenario 1: Allowlisted + Public scope. Should succeed.
+  VerifyScopeAccess(account.account_id,
+                    OAuthConsumerId::kSyncDeviceStatisticsMetrics,
+                    OAuthConsumer("kSyncDeviceStatisticsMetrics",
+                                  {GaiaConstants::kChromeSyncOAuth2Scope,
+                                   GaiaConstants::kGoogleUserInfoEmail}));
+
+  // Scenario 2: Allowlisted + Forbidden scope. Should fail/crash.
+  EXPECT_CHECK_DEATH_WITH(
+      VerifyScopeAccess(account.account_id,
+                        OAuthConsumerId::kSyncDeviceStatisticsMetrics,
+                        OAuthConsumer("kSyncDeviceStatisticsMetrics",
+                                      {GaiaConstants::kChromeSyncOAuth2Scope,
+                                       GaiaConstants::kOAuth1LoginScope})),
+      "requires user to be signed in to the browser");
 }
 
 }  // namespace signin

@@ -9,6 +9,7 @@
 #include <string_view>
 #include <utility>
 
+#include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/memory/raw_ptr.h"
 #include "base/test/bind.h"
@@ -36,6 +37,15 @@ TEST(GetKioskReceiverRequestTest, RelativeUrlWithoutConnectionId) {
                                   /*connection_id=*/std::nullopt,
                                   base::DoNothing());
   EXPECT_EQ(request.GetRelativeUrl(), "/v1/receivers/receiver_id");
+}
+
+TEST(GetKioskReceiverRequestTest, RelativeUrlWithEscapedReceiverId) {
+  GetKioskReceiverRequest request("../teachers/111/sessions/222:updateConfig?",
+                                  /*connection_id=*/std::nullopt,
+                                  base::DoNothing());
+  EXPECT_EQ(
+      request.GetRelativeUrl(),
+      "/v1/receivers/..%2Fteachers%2F111%2Fsessions%2F222%3AupdateConfig%3F");
 }
 
 TEST(GetKioskReceiverRequestTest, OnSuccess) {

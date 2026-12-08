@@ -4,144 +4,68 @@
 
 import 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
 
-import {DEFAULT_SETTINGS, ReadAloudSettingsChange, ToolbarEvent} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
 import type {HighlightMenuElement} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
+import {ToolbarEvent} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
 import {assertEquals, assertFalse, assertNotEquals, assertTrue} from 'chrome-untrusted://webui-test/chai_assert.js';
 import {eventToPromise, microtasksFinished} from 'chrome-untrusted://webui-test/test_util.js';
 
-import {assertCheckMarksForDropdown, assertHeadersForDropdown, assertTestSettingsAreNotDefaultSettings, mockMetrics, stubAnimationFrame, TEST_RANDOM_VALUE_SETTINGS} from './common.js';
-import {FakeReadingMode} from './fake_reading_mode.js';
-import type {TestMetricsBrowserProxy} from './test_metrics_browser_proxy.js';
+import {getItemsInMenu, setupTestEnvironment, stubAnimationFrame} from './common.js';
+import type {TestAudioBrowserProxy} from './test_audio_browser_proxy.js';
 
 suite('HighlightMenuElement', () => {
   let highlightMenu: HighlightMenuElement;
-  let metrics: TestMetricsBrowserProxy;
+  let audioBrowserProxy: TestAudioBrowserProxy;
 
   function createHighlightMenu() {
     highlightMenu = document.createElement('highlight-menu');
     document.body.appendChild(highlightMenu);
   }
 
-  suiteSetup(() => {
-    assertTestSettingsAreNotDefaultSettings();
-  });
-
   setup(() => {
-    // Clearing the DOM should always be done first.
-    document.body.innerHTML = window.trustedTypes!.emptyHTML;
-    const readingMode = new FakeReadingMode();
-    chrome.readingMode = readingMode as unknown as typeof chrome.readingMode;
-    metrics = mockMetrics();
+    const result = setupTestEnvironment();
+    audioBrowserProxy = result.audioBrowserProxy;
   });
 
-  test('has checkmarks', () => {
+  test('highlight change closes all menus', async () => {
     createHighlightMenu();
-    assertCheckMarksForDropdown(highlightMenu);
-  });
-
-  test('does not have headers', () => {
-    assertHeadersForDropdown(
-        highlightMenu.$.menu, /*shouldHaveHeaders=*/ false);
-  });
-
-  test('highlight change is propagated', async () => {
-    createHighlightMenu();
-    const numberOfOptions = 3;
-
-    const closeAllMenusPromise1 =
-        eventToPromise(ToolbarEvent.CLOSE_ALL_MENUS, document);
-    const highlight1 = chrome.readingMode.noHighlighting;
+    const closePromise = eventToPromise(ToolbarEvent.CLOSE_ALL_MENUS, document);
     highlightMenu.$.menu.dispatchEvent(new CustomEvent(
-        ToolbarEvent.HIGHLIGHT_CHANGE, {detail: {data: highlight1}}));
-    await closeAllMenusPromise1;
-    assertEquals(highlight1, chrome.readingMode.highlightGranularity);
-
-    const closeAllMenusPromise2 =
-        eventToPromise(ToolbarEvent.CLOSE_ALL_MENUS, document);
-    const highlight2 = chrome.readingMode.autoHighlighting;
-    highlightMenu.$.menu.dispatchEvent(new CustomEvent(
-        ToolbarEvent.HIGHLIGHT_CHANGE, {detail: {data: highlight2}}));
-    await closeAllMenusPromise2;
-    assertEquals(highlight2, chrome.readingMode.highlightGranularity);
-
-    const closeAllMenusPromise3 =
-        eventToPromise(ToolbarEvent.CLOSE_ALL_MENUS, document);
-    const highlight3 = chrome.readingMode.sentenceHighlighting;
-    highlightMenu.$.menu.dispatchEvent(new CustomEvent(
-        ToolbarEvent.HIGHLIGHT_CHANGE, {detail: {data: highlight3}}));
-    await closeAllMenusPromise3;
-    assertEquals(highlight3, chrome.readingMode.highlightGranularity);
-
-    assertEquals(
-        ReadAloudSettingsChange.HIGHLIGHT_CHANGE,
-        await metrics.whenCalled('recordSpeechSettingsChange'));
-    assertEquals(
-        numberOfOptions, metrics.getCallCount('recordSpeechSettingsChange'));
-  });
-
-  test('highlight change logs new granularity', async () => {
-    createHighlightMenu();
-
-    const highlight = chrome.readingMode.noHighlighting;
-    highlightMenu.$.menu.dispatchEvent(new CustomEvent(
-        ToolbarEvent.HIGHLIGHT_CHANGE, {detail: {data: highlight}}));
-
-    assertEquals(
-        highlight, await metrics.whenCalled('recordHighlightGranularity'));
+        ToolbarEvent.HIGHLIGHT_CHANGE,
+        {detail: {data: audioBrowserProxy.getNoHighlighting()}}));
+    await closePromise;
   });
 
   test('has phrase highlighting option if flag enabled', () => {
-    chrome.readingMode.isPhraseHighlightingEnabled = true;
+    audioBrowserProxy.isPhraseHighlightingEnabledFlag = true;
 
     createHighlightMenu();
 
-    const menu = highlightMenu.$.menu.$.lazyMenu.get();
-    const options =
-        Array.from(menu.querySelectorAll<HTMLButtonElement>('.dropdown-item'));
-    const titles = options.map(button => button.textContent?.trim());
+    const titles = getItemsInMenu(highlightMenu.$.menu.$.lazyMenu)
+                       .map(button => button.textContent?.trim());
     assertEquals(5, titles.length);
     assertTrue(titles.includes('Phrase'));
   });
 
   test('does not have phrase highlighting option if flag disabled', () => {
-    chrome.readingMode.isPhraseHighlightingEnabled = false;
+    audioBrowserProxy.isPhraseHighlightingEnabledFlag = false;
 
     createHighlightMenu();
 
-    const menu = highlightMenu.$.menu.$.lazyMenu.get();
-    const options =
-        Array.from(menu.querySelectorAll<HTMLButtonElement>('.dropdown-item'));
-    const titles = options.map(button => button.textContent?.trim());
+    const titles = getItemsInMenu(highlightMenu.$.menu.$.lazyMenu)
+                       .map(button => button.textContent?.trim());
     assertEquals(4, titles.length);
     assertFalse(titles.includes('Phrase'));
   });
 
   test('restores saved highlight option', async () => {
     createHighlightMenu();
-    const granularity = chrome.readingMode.wordHighlighting;
-    const startingIndex = highlightMenu.$.menu.currentSelectedIndex;
-    assertNotEquals(granularity, startingIndex);
+    const granularity = audioBrowserProxy.getWordHighlighting();
+    assertNotEquals(granularity, highlightMenu.$.menu.selectedValue);
 
-    highlightMenu.settingsPrefs = {
-      ...DEFAULT_SETTINGS,
-      highlightGranularity: granularity,
-    };
+    highlightMenu.highlightGranularity = granularity;
     await microtasksFinished();
 
-    assertNotEquals(startingIndex, highlightMenu.$.menu.currentSelectedIndex);
-  });
-
-  test('does nothing if saved highlight is the same', async () => {
-    createHighlightMenu();
-    const startingIndex = highlightMenu.$.menu.currentSelectedIndex;
-
-    highlightMenu.settingsPrefs = {
-      ...TEST_RANDOM_VALUE_SETTINGS,
-      highlightGranularity: 0,
-    };
-    await microtasksFinished();
-
-    assertEquals(startingIndex, highlightMenu.$.menu.currentSelectedIndex);
+    assertEquals(granularity, highlightMenu.$.menu.selectedValue);
   });
 
   test('can be closed programatically', () => {

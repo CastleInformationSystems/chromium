@@ -35,7 +35,7 @@ class LocalCaretRectTest : public EditingTestBase {
   }
 };
 
-TEST_F(LocalCaretRectTest, DOMAndFlatTrees) {
+TEST_F(LocalCaretRectTest, DomAndFlatTrees) {
   const char* body_content =
       "<p id='host'><b slot='#one' id='one'>1</b></p><b id='two'>22</b>";
   const char* shadow_content =
@@ -43,7 +43,7 @@ TEST_F(LocalCaretRectTest, DOMAndFlatTrees) {
   SetBodyContent(body_content);
   SetShadowContent(shadow_content, "host");
 
-  Element* one = GetDocument().getElementById(AtomicString("one"));
+  Element* one = GetElementById("one");
 
   const LocalCaretRect& caret_rect_from_dom_tree = LocalCaretRectOfPosition(
       PositionWithAffinity(Position(one->firstChild(), 0)));
@@ -2955,7 +2955,7 @@ TEST_F(LocalCaretRectTest, CollapsedSpace) {
                 Position(white_spaces, 2), TextAffinity::kDownstream)));
 }
 
-TEST_F(LocalCaretRectTest, AbsoluteCaretBoundsOfWithShadowDOM) {
+TEST_F(LocalCaretRectTest, AbsoluteCaretBoundsOfWithShadowDom) {
   const char* body_content =
       "<p id='host'><b slot='#one' id='one'>11</b><b name='#two' "
       "id='two'>22</b></p>";
@@ -3431,7 +3431,7 @@ TEST_F(LocalCaretRectTest, LocalCaretAtBeginningOfNonEditableInFlatTree) {
       "<span contenteditable='false' id='foo2'>foo2</span>";
   SetBodyContent(body_content);
   SetShadowContent(shadow_content, "host");
-  const Element* target = GetDocument().getElementById(AtomicString("host"));
+  const Element* target = GetElementById("host");
   const Element* foo1_span = To<Element>(target->firstChild());
   const Node* foo1 = foo1_span->firstChild();
 
@@ -3639,7 +3639,7 @@ TEST_F(LocalCaretRectTest, LocalCaretAtEndOfNonEditableInFlatTree) {
       "<span contenteditable='false' id='foo2'>foo2</span>";
   SetBodyContent(body_content);
   auto* shadow_root = SetShadowContent(shadow_content, "host");
-  const Element* target = GetDocument().getElementById(AtomicString("host"));
+  const Element* target = GetElementById("host");
   const Element* foo2_span = shadow_root->getElementById(AtomicString("foo2"));
   const Node* foo2 = foo2_span->firstChild();
 

@@ -4,18 +4,14 @@
 
 #include "chrome/browser/guest_view/extension_options/chrome_extension_options_guest_delegate.h"
 
+#include <memory>
 #include <utility>
 
-#include "base/notimplemented.h"
-#include "build/build_config.h"
-#include "chrome/browser/renderer_context_menu/render_view_context_menu.h"
+#include "base/check_op.h"
 #include "components/renderer_context_menu/context_menu_delegate.h"
+#include "components/renderer_context_menu/render_view_context_menu_base.h"
+#include "content/public/browser/web_contents.h"
 #include "extensions/browser/guest_view/extension_options/extension_options_guest.h"
-
-#if !BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
-#endif
 
 namespace extensions {
 
@@ -33,9 +29,10 @@ bool ChromeExtensionOptionsGuestDelegate::HandleContextMenu(
       extension_options_guest()->web_contents();
   ContextMenuDelegate* menu_delegate =
       ContextMenuDelegate::FromWebContents(web_contents);
-  DCHECK(menu_delegate);
-  DCHECK_EQ(web_contents,
-            content::WebContents::FromRenderFrameHost(&render_frame_host));
+  CHECK(menu_delegate, base::NotFatalUntil::M161);
+  CHECK_EQ(web_contents,
+           content::WebContents::FromRenderFrameHost(&render_frame_host),
+           base::NotFatalUntil::M161);
 
   std::unique_ptr<RenderViewContextMenuBase> menu =
       menu_delegate->BuildMenu(render_frame_host, params);
@@ -47,14 +44,8 @@ content::WebContents* ChromeExtensionOptionsGuestDelegate::OpenURLInNewTab(
     const content::OpenURLParams& params,
     base::OnceCallback<void(content::NavigationHandle&)>
         navigation_handle_callback) {
-#if !BUILDFLAG(IS_ANDROID)
-  Browser* browser = chrome::FindBrowserWithTab(
-      extension_options_guest()->embedder_web_contents());
-  return browser->OpenURL(params, std::move(navigation_handle_callback));
-#else  // TODO(b/476468383): NEEDS_ANDROID_IMPL
-  NOTIMPLEMENTED();
-  return nullptr;
-#endif
+  return extension_options_guest()->embedder_web_contents()->OpenURL(
+      params, std::move(navigation_handle_callback));
 }
 
 }  // namespace extensions

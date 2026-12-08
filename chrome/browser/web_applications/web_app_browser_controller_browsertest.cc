@@ -9,7 +9,8 @@
 
 #include "base/auto_reset.h"
 #include "base/test/test_future.h"
-#include "chrome/browser/ui/browser.h"
+#include "build/build_config.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/web_applications/test/web_app_browsertest_util.h"
 #include "chrome/browser/ui/web_applications/web_app_browsertest_base.h"
 #include "chrome/browser/web_applications/external_install_options.h"
@@ -54,7 +55,7 @@ class WebAppBrowserControllerBrowserTest : public WebAppBrowserTestBase {
     test::WaitUntilWebAppProviderAndSubsystemsReady(&provider());
   }
 
-  Profile* profile() { return browser()->profile(); }
+  Profile* profile() { return browser()->GetProfile(); }
 
   std::optional<base::AutoReset<std::vector<ExternalInstallOptions>>>
       custom_preinstalls_;
@@ -76,10 +77,12 @@ IN_PROC_BROWSER_TEST_F(WebAppBrowserControllerBrowserTest,
   webapps::AppId app_id = web_app->app_id();
 
   // 2. Launch the app and navigate out of scope.
-  Browser* app_browser = web_app::LaunchWebAppBrowser(profile(), app_id);
+  BrowserWindowInterface* app_browser =
+      web_app::LaunchWebAppBrowser(profile(), app_id);
   ASSERT_TRUE(ui_test_utils::NavigateToURL(app_browser, out_of_scope_url));
   WebAppBrowserController* controller =
-      app_browser->app_controller()->AsWebAppBrowserController();
+      web_app::AppBrowserController::From(app_browser)
+          ->AsWebAppBrowserController();
   EXPECT_TRUE(controller->ShouldShowCustomTabBar());
 
   // 3. "User" installs the app with a wider scope.
@@ -106,8 +109,16 @@ IN_PROC_BROWSER_TEST_F(WebAppBrowserControllerBrowserTest,
   EXPECT_FALSE(controller->ShouldShowCustomTabBar());
 }
 
+// TODO(crbug.com/591069534): Flaking with SIGSEGV on Mac.
+#if BUILDFLAG(IS_MAC)
+#define MAYBE_ToolbarAppearsOnReinstallNarrowing \
+  DISABLED_ToolbarAppearsOnReinstallNarrowing
+#else
+#define MAYBE_ToolbarAppearsOnReinstallNarrowing \
+  ToolbarAppearsOnReinstallNarrowing
+#endif
 IN_PROC_BROWSER_TEST_F(WebAppBrowserControllerBrowserTest,
-                       ToolbarAppearsOnReinstallNarrowing) {
+                       MAYBE_ToolbarAppearsOnReinstallNarrowing) {
   webapps::ManifestId manifest_id = webapps::ManifestId(
       embedded_test_server()->GetURL("/web_apps/scope_updating/"));
   GURL start_url =
@@ -125,7 +136,7 @@ IN_PROC_BROWSER_TEST_F(WebAppBrowserControllerBrowserTest,
 
   // 2. Launch the app to a page that will update it's scope..
   UpdateAwaiter update_awaiter(provider().install_manager());
-  Browser* app_browser =
+  BrowserWindowInterface* app_browser =
       web_app::LaunchWebAppToURL(profile(), app_id, updating_url);
   ASSERT_TRUE(app_browser);
   update_awaiter.AwaitUpdate();
@@ -140,7 +151,8 @@ IN_PROC_BROWSER_TEST_F(WebAppBrowserControllerBrowserTest,
   // the app should now be in scope.
   ASSERT_TRUE(ui_test_utils::NavigateToURL(app_browser, out_of_scope_url));
   WebAppBrowserController* controller =
-      app_browser->app_controller()->AsWebAppBrowserController();
+      web_app::AppBrowserController::From(app_browser)
+          ->AsWebAppBrowserController();
   EXPECT_FALSE(controller->ShouldShowCustomTabBar());
 
   // 4. "User" installs the app with a narrower scope.

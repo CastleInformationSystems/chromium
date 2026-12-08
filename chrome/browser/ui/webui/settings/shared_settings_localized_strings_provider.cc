@@ -21,8 +21,6 @@
 #include "chrome/grit/generated_resources.h"
 #include "components/google/core/common/google_util.h"
 #include "components/live_caption/caption_util.h"
-#include "components/plus_addresses/core/browser/grit/plus_addresses_strings.h"
-#include "components/plus_addresses/core/common/features.h"
 #include "components/soda/constants.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/sync/base/features.h"
@@ -66,6 +64,12 @@ void AddAxAnnotationsSectionStrings(content::WebUIDataSource* html_source) {
   html_source->AddBoolean(
       "mainNodeAnnotationsEnabled",
       base::FeatureList::IsEnabled(features::kMainNodeAnnotations));
+#if BUILDFLAG(IS_CHROMEOS)
+  html_source->AddBoolean(
+      "japaneseBrailleEnabled",
+      base::FeatureList::IsEnabled(
+          features::kAccessibilityChromeVoxJapaneseBraille));
+#endif
 }
 
 void AddCaptionSubpageStrings(content::WebUIDataSource* html_source) {
@@ -113,6 +117,10 @@ void AddCaptionSubpageStrings(content::WebUIDataSource* html_source) {
        IDS_SETTINGS_CAPTIONS_MAKE_DEFAULT_LANGUAGE_LABEL},
       {"moreActionsFor", IDS_SETTINGS_MORE_ACTIONS_BUTTON_ARIA_LABEL},
       {"defaultLanguageLabel", IDS_SETTINGS_CAPTIONS_DEFAULT_LANGUAGE_LABEL},
+#if !BUILDFLAG(IS_CHROMEOS)
+      {"captionsManageLanguagesSubtitle",
+       IDS_SETTINGS_CAPTIONS_MANAGE_LANGUAGES_SUBTITLE},
+#endif
   };
   html_source->AddLocalizedStrings(kLocalizedStrings);
   // Add the caption subtitle string conditionally so that non-cbx chromebooks
@@ -123,10 +131,6 @@ void AddCaptionSubpageStrings(content::WebUIDataSource* html_source) {
       base::FeatureList::IsEnabled(media::kFeatureManagementLiveTranslateCrOS)
           ? IDS_SETTINGS_CAPTIONS_MANAGE_LANGUAGES_SUBTITLE
           : IDS_SETTINGS_CAPTIONS_MANAGE_LANGUAGES_SUBTITLE_LIVE_CAPTION_ONLY);
-#else
-  html_source->AddLocalizedString(
-      "captionsManageLanguagesSubtitle",
-      IDS_SETTINGS_CAPTIONS_MANAGE_LANGUAGES_SUBTITLE);
 #endif
 
   AddLiveCaptionSectionStrings(html_source);
@@ -134,27 +138,41 @@ void AddCaptionSubpageStrings(content::WebUIDataSource* html_source) {
 
 
 void AddLiveCaptionSectionStrings(content::WebUIDataSource* html_source) {
-  html_source->AddLocalizedString(
-      "captionsEnableLiveCaptionTitle",
-      IDS_SETTINGS_CAPTIONS_ENABLE_LIVE_CAPTION_TITLE);
-  html_source->AddLocalizedString(
-      "captionsEnableLiveTranslateTitle",
-      IDS_SETTINGS_CAPTIONS_ENABLE_LIVE_TRANSLATE_TITLE);
-  html_source->AddLocalizedString(
-      "captionsEnableLiveTranslateSubtitle",
-      IDS_SETTINGS_CAPTIONS_ENABLE_LIVE_TRANSLATE_SUBTITLE);
-  html_source->AddLocalizedString(
-      "captionsMaskOffensiveWordsTitle",
-      IDS_SETTINGS_CAPTIONS_MASK_OFFENSIVE_WORDS_TITLE);
+  static constexpr webui::LocalizedString kLocalizedStrings[] = {
+      {"captionsEnableLiveCaptionTitle",
+       IDS_SETTINGS_CAPTIONS_ENABLE_LIVE_CAPTION_TITLE},
+      {"captionsEnableLiveTranslateTitle",
+       IDS_SETTINGS_CAPTIONS_ENABLE_LIVE_TRANSLATE_TITLE},
+      {"captionsEnableLiveTranslateSubtitle",
+       IDS_SETTINGS_CAPTIONS_ENABLE_LIVE_TRANSLATE_SUBTITLE},
+      {"captionsMaskOffensiveWordsTitle",
+       IDS_SETTINGS_CAPTIONS_MASK_OFFENSIVE_WORDS_TITLE},
+      {"captionsEnableLiveCaptionSubtitle",
+       IDS_SETTINGS_CAPTIONS_ENABLE_LIVE_CAPTION_SUBTITLE},
+      {"speechRecognitionSmallExpertModelTitle",
+       IDS_SETTINGS_CAPTIONS_SPEECH_RECOGNITION_SMALL_EXPERT_MODEL_SECTION_TITLE},
+      {"speechRecognitionSmallExpertModelSubtitle",
+       IDS_SETTINGS_CAPTIONS_SPEECH_RECOGNITION_SMALL_EXPERT_MODEL_SECTION_SUBTITLE},
+      {"speechRecognitionSmallExpertModelDeleteButton",
+       IDS_SETTINGS_CAPTIONS_SPEECH_RECOGNITION_SMALL_EXPERT_MODEL_DELETE_BUTTON},
+      {"speechRecognitionSmallExpertModelDownloadProgress",
+       IDS_SETTINGS_CAPTIONS_LIVE_CAPTION_DOWNLOAD_PROGRESS},
+      {"speechRecognitionSmallExpertModelDownloadComplete",
+       IDS_SETTINGS_CAPTIONS_LIVE_CAPTION_DOWNLOAD_COMPLETE},
+      {"speechRecognitionSmallExpertModelDownloadError",
+       IDS_SETTINGS_CAPTIONS_LIVE_CAPTION_DOWNLOAD_ERROR},
+  };
+  html_source->AddLocalizedStrings(kLocalizedStrings);
 
   const bool liveTranslateEnabled = media::IsLiveTranslateEnabled();
 
-  html_source->AddLocalizedString(
-      "captionsEnableLiveCaptionSubtitle",
-      IDS_SETTINGS_CAPTIONS_ENABLE_LIVE_CAPTION_SUBTITLE);
   html_source->AddBoolean("enableLiveCaption",
                           captions::IsLiveCaptionFeatureSupported());
   html_source->AddBoolean("enableLiveCaptionMultiLanguage", true);
+  html_source->AddBoolean(
+      "enableLiveCaptionSpeechRecognitionSmallExpertModel",
+      base::FeatureList::IsEnabled(
+          media::kLiveCaptionSpeechRecognitionSmallExpertModel));
 
   html_source->AddBoolean("enableLiveTranslate", liveTranslateEnabled);
 }
@@ -199,10 +217,7 @@ void AddSharedSyncPageStrings(content::WebUIDataSource* html_source) {
 
   std::string sync_dashboard_url =
       google_util::AppendGoogleLocaleParam(
-          GURL(base::FeatureList::IsEnabled(
-                   syncer::kSyncEnableNewSyncDashboardUrl)
-                   ? chrome::kNewSyncGoogleDashboardURL
-                   : chrome::kLegacySyncGoogleDashboardURL),
+          GURL(chrome::kSyncGoogleDashboardURL),
           g_browser_process->GetApplicationLocale())
           .spec();
 
@@ -214,11 +229,7 @@ void AddSharedSyncPageStrings(content::WebUIDataSource* html_source) {
   html_source->AddString("syncErrorsHelpUrl", chrome::kSyncErrorsHelpURL);
 
   const bool updateAccountSettingsStrings =
-#if BUILDFLAG(IS_CHROMEOS)
-      false;
-#else
-      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos);
-#endif
+      syncer::IsReplaceSyncPromosWithSignInPromosEnabled();
 
   html_source->AddLocalizedString(
       "encryptWithGoogleCredentialsLabel",
@@ -260,9 +271,6 @@ void AddSharedSyncPageStrings(content::WebUIDataSource* html_source) {
       l10n_util::GetStringFUTF8(
           updateAccountSettingsStrings
               ? IDS_SETTINGS_ENCRYPT_ACCOUNT_DATA_WITH_PASSPHRASE_LABEL
-          : base::FeatureList::IsEnabled(
-                plus_addresses::features::kPlusAddressesEnabled)
-              ? IDS_SETTINGS_ENCRYPT_WITH_SYNC_PASSPHRASE_INCLUDING_PLUS_ADDRESS_LABEL
               : IDS_SETTINGS_ENCRYPT_WITH_SYNC_PASSPHRASE_LABEL,
 #if BUILDFLAG(IS_CHROMEOS)
           GetHelpUrlWithBoard(chrome::kSyncEncryptionHelpURL)));

@@ -10,13 +10,12 @@
 #include <algorithm>
 #include <array>
 #include <memory>
+#include <ranges>
 #include <utility>
 
 #include "base/base_switches.h"
 #include "base/command_line.h"
-#include "base/containers/adapters.h"
 #include "base/debug/alias.h"
-#include "base/feature_list.h"
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/scoped_refptr.h"
@@ -60,15 +59,6 @@ namespace {
 
 MemoryDumpManager* g_memory_dump_manager_for_testing = nullptr;
 
-// When enabled, MemoryDumpManager::ContinueAsyncProcessDump() runs all
-// MemoryDumpProvider bound to a TaskRunner which RunsTasksInCurrentSequence(),
-// no matter their position in the list of providers. This minimizes the number
-// of PostTasks involved in a Memory Dump by grouping providers that run on the
-// same sequence, even if they are bound to different TaskRunner instances
-// (which previously resulted in a task post).
-BASE_FEATURE(kMemoryDumpProviderGroupBySequence,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
 // Temporary (until scheduler is moved outside of here)
 // trampoline function to match the |request_dump_function| passed to Initialize
 // to the callback expected by MemoryDumpScheduler.
@@ -94,7 +84,7 @@ const uint64_t MemoryDumpManager::kInvalidTracingProcessId = 0;
 // static
 const char* const MemoryDumpManager::kSystemAllocatorPoolName =
 #if defined(MALLOC_MEMORY_TRACING_SUPPORTED)
-    MallocDumpProvider::kAllocatedObjects;
+    MallocDumpProvider::kSuballocationTarget;
 #else
     nullptr;
 #endif
@@ -382,16 +372,14 @@ void MemoryDumpManager::ContinueAsyncProcessDump(
 
   auto& pending_providers = pmd_async_state->pending_dump_providers;
 
-  if (base::FeatureList::IsEnabled(kMemoryDumpProviderGroupBySequence)) {
-    // Move providers which can run on this sequence to the back of the list.
-    std::stable_partition(pending_providers.begin(), pending_providers.end(),
-                          [&](const MeasuredMemoryDumpProviderInfo& mdpinfo) {
-                            // Return true for providers which can't run on this
-                            // sequence, to keep them at the front.
-                            return !get_effective_task_runner(mdpinfo)
-                                        ->RunsTasksInCurrentSequence();
-                          });
-  }
+  // Move providers which can run on this sequence to the back of the list.
+  std::ranges::stable_partition(
+      pending_providers, [&](const MeasuredMemoryDumpProviderInfo& mdpinfo) {
+        // Return true for providers which can't run on this
+        // sequence, to keep them at the front.
+        return !get_effective_task_runner(mdpinfo)
+                    ->RunsTasksInCurrentSequence();
+      });
 
   // Refresh the number of following providers, following the above sort.
   for (size_t i = 0; i < pending_providers.size(); ++i) {
@@ -609,7 +597,7 @@ MemoryDumpManager::ProcessMemoryDumpAsyncState::ProcessMemoryDumpAsyncState(
   pending_dump_providers.reserve(dump_providers.size());
   absl::flat_hash_map<std::string, size_t> provider_counts;
   for (scoped_refptr<MemoryDumpProviderInfo> provider :
-       base::Reversed(dump_providers)) {
+       std::views::reverse(dump_providers)) {
     ++provider_counts[provider->name.histogram_name()];
     pending_dump_providers.emplace_back(std::move(provider), req_args);
   }

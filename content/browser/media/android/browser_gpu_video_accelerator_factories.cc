@@ -31,13 +31,12 @@ void OnGpuChannelEstablished(
 
   auto context_provider = viz::ContextProviderCommandBuffer::CreateForRaster(
       std::move(gpu_channel_host), stream_id, stream_priority,
-      GURL(std::string("chrome://gpu/"
-                       "BrowserGpuVideoAcceleratorFactories::"
-                       "CreateGpuVideoAcceleratorFactories")),
+      GURL("chrome://gpu/"
+           "BrowserGpuVideoAcceleratorFactories::"
+           "CreateGpuVideoAcceleratorFactories"),
       automatic_flushes, support_locking,
       gpu::SharedMemoryLimits::ForMailboxContext(),
-      viz::command_buffer_metrics::ContextType::UNKNOWN,
-      /*lose_context_when_out_of_memory=*/false);
+      viz::command_buffer_metrics::ContextType::UNKNOWN);
   context_provider->BindToCurrentSequence();
 
   auto gpu_factories = std::make_unique<BrowserGpuVideoAcceleratorFactories>(
@@ -72,7 +71,7 @@ bool BrowserGpuVideoAcceleratorFactories::IsGpuVideoEncodeAcceleratorEnabled() {
 
 void BrowserGpuVideoAcceleratorFactories::GetChannelToken(
     gpu::mojom::GpuChannel::GetChannelTokenCallback cb) {
-  DCHECK(cb);
+  CHECK(cb, base::NotFatalUntil::M160);
   if (!channel_token_.is_empty()) {
     // Use cached token.
     std::move(cb).Run(channel_token_);
@@ -83,10 +82,12 @@ void BrowserGpuVideoAcceleratorFactories::GetChannelToken(
   bool request_channel_token = channel_token_callbacks_.empty();
   channel_token_callbacks_.AddUnsafe(std::move(cb));
   if (request_channel_token) {
+    // The GpuChannel remote belongs to the shared GpuChannelHost and can
+    // outlive this object, so the reply must not assume `this` is alive.
     context_provider_->GetCommandBufferProxy()->GetGpuChannel().GetChannelToken(
         base::BindOnce(
             &BrowserGpuVideoAcceleratorFactories::OnChannelTokenReady,
-            base::Unretained(this)));
+            weak_factory_.GetWeakPtr()));
   }
 }
 
@@ -94,7 +95,7 @@ void BrowserGpuVideoAcceleratorFactories::OnChannelTokenReady(
     const base::UnguessableToken& token) {
   channel_token_ = token;
   channel_token_callbacks_.Notify(channel_token_);
-  DCHECK(channel_token_callbacks_.empty());
+  CHECK(channel_token_callbacks_.empty(), base::NotFatalUntil::M160);
 }
 
 int32_t BrowserGpuVideoAcceleratorFactories::GetCommandBufferRouteId() {

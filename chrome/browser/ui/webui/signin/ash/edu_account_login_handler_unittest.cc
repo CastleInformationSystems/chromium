@@ -191,7 +191,6 @@ class EduAccountLoginHandlerTest : public testing::Test {
 
   void SetUp() override {
     network_handler_test_helper_ = std::make_unique<NetworkHandlerTestHelper>();
-    base::RunLoop().RunUntilIdle();
   }
 
   void SetupNetwork(bool online = true) {
@@ -302,7 +301,7 @@ TEST_F(EduAccountLoginHandlerTest, HandleParentSigninSuccess) {
                               kFakeParentCredential));
   handler()->CreateReAuthProofTokenForParent(
       kFakeParentGaiaId, kFakeParentCredential,
-      GoogleServiceAuthError(GoogleServiceAuthError::NONE),
+      GoogleServiceAuthError::AuthErrorNone(),
       signin::AccessTokenInfo(kFakeAccessToken,
                               base::Time::Now() + base::Hours(1), "id_token"));
 
@@ -331,8 +330,7 @@ TEST_F(EduAccountLoginHandlerTest, HandleParentSigninAccessTokenFailure) {
 
   handler()->CreateReAuthProofTokenForParent(
       kFakeParentGaiaId, kFakeParentCredential,
-      GoogleServiceAuthError(GoogleServiceAuthError::SERVICE_ERROR),
-      signin::AccessTokenInfo());
+      GoogleServiceAuthError::FromServiceError(""), signin::AccessTokenInfo());
   const content::TestWebUI::CallData& data = *web_ui()->call_data().back();
   VerifyJavascriptCallbackResolved(data, callback_id, false /*success*/);
 
@@ -360,7 +358,7 @@ TEST_F(EduAccountLoginHandlerTest, HandleParentSigninReAuthProofTokenFailure) {
                               kFakeParentCredential));
   handler()->CreateReAuthProofTokenForParent(
       kFakeParentGaiaId, kFakeParentCredential,
-      GoogleServiceAuthError(GoogleServiceAuthError::NONE),
+      GoogleServiceAuthError::AuthErrorNone(),
       signin::AccessTokenInfo(kFakeAccessToken,
                               base::Time::Now() + base::Hours(1), "id_token"));
 

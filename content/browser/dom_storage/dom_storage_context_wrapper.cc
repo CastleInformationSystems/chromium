@@ -9,28 +9,24 @@
 #include <vector>
 
 #include "base/command_line.h"
-#include "base/files/file_path.h"
-#include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/numerics/safe_conversions.h"
 #include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/syslog_logging.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
-#include "base/task/thread_pool.h"
 #include "build/build_config.h"
 #include "components/services/storage/dom_storage/local_storage_impl.h"
 #include "components/services/storage/dom_storage/session_storage_impl.h"
-#include "components/services/storage/public/cpp/constants.h"
+#include "components/services/storage/dom_storage/session_storage_metadata.h"
 #include "components/services/storage/public/mojom/storage_policy_update.mojom.h"
 #include "components/services/storage/public/mojom/storage_service.mojom.h"
 #include "components/services/storage/public/mojom/storage_usage_info.mojom.h"
-#include "content/browser/dom_storage/session_storage_namespace_impl.h"
+#include "content/browser/dom_storage/session_storage_namespace_handle_impl.h"
 #include "content/browser/renderer_host/frame_tree.h"
 #include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/browser/storage_partition_impl.h"
@@ -106,29 +102,12 @@ DOMStorageContextWrapper::DOMStorageContextWrapper(
     return;
   }
 
-  MaybeBindSessionStorageControl();
+  bool clear_session_storage = partition_->ShouldClearSessionStorageOnStartup();
+  base::UmaHistogramBoolean(
+      "Storage.SessionStorage.ClearDiskStateAtStoragePartitionInit",
+      clear_session_storage);
+  MaybeBindSessionStorageControl(clear_session_storage);
   MaybeBindLocalStorageControl();
-
-  // Report on disk LocalStorage db size.
-  if (partition_->GetStoragePartitionPath()) {
-    // Path to the LocalStorage leveldb directory.
-    base::FilePath db_path = storage::GetLocalStorageDatabasePath(
-        *partition_->GetStoragePartitionPath());
-
-    // Offload the blocking file operation and report the result.
-    base::ThreadPool::PostTaskAndReplyWithResult(
-        FROM_HERE, {base::MayBlock()},
-        base::BindOnce(
-            [](const base::FilePath& path) -> int64_t {
-              return base::ComputeDirectorySize(path);
-            },
-            db_path),
-        base::BindOnce([](int64_t db_size) {
-          int size_kb = base::saturated_cast<int>(db_size / 1024);
-          base::UmaHistogramMemoryKB("LocalStorage.DatabaseOnDiskSizeKB",
-                                     size_kb);
-        }));
-  }
 }
 
 DOMStorageContextWrapper::~DOMStorageContextWrapper() {
@@ -145,7 +124,7 @@ DOMStorageContextWrapper::GetSessionStorageControl() {
 
 storage::mojom::LocalStorageControl*
 DOMStorageContextWrapper::GetLocalStorageControl() {
-  DCHECK(local_storage_control_);
+  CHECK(local_storage_control_, base::NotFatalUntil::M158);
   return local_storage_control_.get();
 }
 
@@ -176,7 +155,7 @@ void DOMStorageContextWrapper::GetSessionStorageUsage(
 void DOMStorageContextWrapper::DeleteLocalStorage(
     const blink::StorageKey& storage_key,
     base::OnceClosure callback) {
-  DCHECK(callback);
+  CHECK(callback, base::NotFatalUntil::M158);
   if (!local_storage_control_) {
     // Shutdown() has been called.
     std::move(callback).Run();
@@ -188,7 +167,7 @@ void DOMStorageContextWrapper::DeleteLocalStorage(
 
 void DOMStorageContextWrapper::PerformLocalStorageCleanup(
     base::OnceClosure callback) {
-  DCHECK(callback);
+  CHECK(callback, base::NotFatalUntil::M158);
   if (!local_storage_control_) {
     // Shutdown() has been called.
     std::move(callback).Run();
@@ -212,7 +191,7 @@ void DOMStorageContextWrapper::DeleteSessionStorage(
 
 void DOMStorageContextWrapper::PerformSessionStorageCleanup(
     base::OnceClosure callback) {
-  DCHECK(callback);
+  CHECK(callback, base::NotFatalUntil::M158);
   if (!session_storage_control_) {
     // Shutdown() has been called.
     std::move(callback).Run();
@@ -222,13 +201,14 @@ void DOMStorageContextWrapper::PerformSessionStorageCleanup(
   session_storage_control_->CleanUpStorage(std::move(callback));
 }
 
-scoped_refptr<SessionStorageNamespace>
+scoped_refptr<SessionStorageNamespaceHandle>
 DOMStorageContextWrapper::RecreateSessionStorage(
     const std::string& namespace_id) {
-  return SessionStorageNamespaceImpl::Create(this, namespace_id);
+  return SessionStorageNamespaceHandleImpl::Create(this, namespace_id);
 }
 
 void DOMStorageContextWrapper::StartScavengingUnusedSessionStorage() {
+  scavenging_started_for_testing_ = true;
   if (!session_storage_control_) {
     // Shutdown() has been called.
     return;
@@ -277,7 +257,7 @@ void DOMStorageContextWrapper::OpenLocalStorage(
                       std::move(bad_message_callback))) {
     return;
   }
-  DCHECK(local_storage_control_);
+  CHECK(local_storage_control_, base::NotFatalUntil::M158);
   local_storage_control_->BindStorageArea(storage_key, std::move(receiver));
   if (storage_policy_observer_) {
     storage_policy_observer_->StartTrackingOrigin(storage_key.origin());
@@ -288,7 +268,11 @@ void DOMStorageContextWrapper::BindNamespace(
     const std::string& namespace_id,
     mojo::ReportBadMessageCallback bad_message_callback,
     mojo::PendingReceiver<blink::mojom::SessionStorageNamespace> receiver) {
-  DCHECK(session_storage_control_);
+  if (!storage::IsNamespaceIdValid(namespace_id)) {
+    std::move(bad_message_callback).Run(storage::kInvalidNamespaceIdError);
+    return;
+  }
+  CHECK(session_storage_control_, base::NotFatalUntil::M158);
   session_storage_control_->BindNamespace(namespace_id, std::move(receiver));
 }
 
@@ -299,12 +283,16 @@ void DOMStorageContextWrapper::BindStorageArea(
     mojo::PendingReceiver<blink::mojom::StorageArea> receiver,
     ChildProcessSecurityPolicyImpl::Handle security_policy_handle,
     mojo::ReportBadMessageCallback bad_message_callback) {
+  if (!storage::IsNamespaceIdValid(namespace_id)) {
+    std::move(bad_message_callback).Run(storage::kInvalidNamespaceIdError);
+    return;
+  }
   if (!IsRequestValid(StorageType::kSessionStorage, storage_key,
                       local_frame_token, std::move(security_policy_handle),
                       std::move(bad_message_callback))) {
     return;
   }
-  DCHECK(session_storage_control_);
+  CHECK(session_storage_control_, base::NotFatalUntil::M158);
   session_storage_control_->BindStorageArea(storage_key, namespace_id,
                                             std::move(receiver));
 }
@@ -329,7 +317,8 @@ bool DOMStorageContextWrapper::IsRequestValid(
     // third_party/blink/renderer/modules/storage_access/README.md
     host_storage_key_matched_or_missing =
         host->GetStorageKey() == storage_key ||
-        (host->IsFullCookieAccessAllowed() &&
+        (!host->IsStorageAccessRestricted() &&
+         host->IsFullCookieAccessAllowed() &&
          blink::StorageKey::CreateFirstParty(host->GetStorageKey().origin()) ==
              storage_key);
   }
@@ -353,8 +342,8 @@ bool DOMStorageContextWrapper::IsRequestValid(
 }
 
 void DOMStorageContextWrapper::OnSessionStorageDisconnected() {
-  DCHECK(partition_);
-  MaybeBindSessionStorageControl();
+  CHECK(partition_, base::NotFatalUntil::M158);
+  MaybeBindSessionStorageControl(/*clear_on_open=*/false);
 
   // Make sure the service is aware of namespaces we asked a previous instance
   // to create, so it can properly service renderers trying to manipulate those
@@ -367,12 +356,13 @@ void DOMStorageContextWrapper::OnSessionStorageDisconnected() {
   partition_->ResetSessionStorageConnections();
 }
 
-void DOMStorageContextWrapper::MaybeBindSessionStorageControl() {
+void DOMStorageContextWrapper::MaybeBindSessionStorageControl(
+    bool clear_on_open) {
   if (!partition_)
     return;
   session_storage_control_.reset();
   partition_->GetStorageService()->BindSessionStorageControl(
-      partition_->GetStoragePartitionPath(),
+      partition_->GetStoragePartitionPath(), clear_on_open,
       session_storage_control_.BindNewPipeAndPassReceiver());
   session_storage_control_.set_disconnect_handler(
       base::BindOnce(&DOMStorageContextWrapper::OnSessionStorageDisconnected,
@@ -380,7 +370,7 @@ void DOMStorageContextWrapper::MaybeBindSessionStorageControl() {
 }
 
 void DOMStorageContextWrapper::OnLocalStorageDisconnected() {
-  DCHECK(partition_);
+  CHECK(partition_, base::NotFatalUntil::M158);
 
   MaybeBindLocalStorageControl();
   partition_->ResetLocalStorageConnections();
@@ -399,7 +389,7 @@ void DOMStorageContextWrapper::MaybeBindLocalStorageControl() {
                      base::Unretained(this)));
 }
 
-scoped_refptr<SessionStorageNamespaceImpl>
+scoped_refptr<SessionStorageNamespaceHandleImpl>
 DOMStorageContextWrapper::MaybeGetExistingNamespace(
     const std::string& namespace_id) const {
   base::AutoLock lock(alive_namespaces_lock_);
@@ -409,15 +399,17 @@ DOMStorageContextWrapper::MaybeGetExistingNamespace(
 
 void DOMStorageContextWrapper::AddNamespace(
     const std::string& namespace_id,
-    SessionStorageNamespaceImpl* session_namespace) {
+    SessionStorageNamespaceHandleImpl* session_namespace) {
   base::AutoLock lock(alive_namespaces_lock_);
-  DCHECK(!alive_namespaces_.contains(namespace_id));
+  CHECK(!alive_namespaces_.contains(namespace_id), base::NotFatalUntil::M158);
   alive_namespaces_[namespace_id] = session_namespace;
 }
 
 void DOMStorageContextWrapper::RemoveNamespace(
     const std::string& namespace_id) {
   base::AutoLock lock(alive_namespaces_lock_);
+  // TODO(crbug.com/559061670): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(alive_namespaces_.contains(namespace_id));
   alive_namespaces_.erase(namespace_id);
 }
@@ -429,7 +421,7 @@ void DOMStorageContextWrapper::PurgeMemory(PurgeOption purge_option) {
   }
 
   if (purge_option == PURGE_AGGRESSIVE) {
-    DCHECK(session_storage_control_);
+    CHECK(session_storage_control_, base::NotFatalUntil::M158);
     session_storage_control_->PurgeMemory();
     local_storage_control_->PurgeMemory();
   }

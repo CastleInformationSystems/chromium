@@ -12,8 +12,8 @@
 
 #include "base/compiler_specific.h"
 #include "base/gtest_prod_util.h"
-#include "base/memory/advanced_memory_safety_checks.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/sanitized_object.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/observer_list.h"
 #include "base/observer_list_types.h"
@@ -32,7 +32,6 @@
 #include "components/omnibox/browser/autocomplete_provider_listener.h"
 #include "components/omnibox/browser/autocomplete_result.h"
 #include "components/omnibox/browser/autocomplete_scoring_signals_annotator.h"
-#include "components/optimization_guide/machine_learning_tflite_buildflags.h"
 #include "third_party/omnibox_proto/types.pb.h"
 
 class BookmarkProvider;
@@ -40,7 +39,7 @@ class ClipboardProvider;
 class ContextualSearchProvider;
 class DocumentProvider;
 class FeaturedSearchProvider;
-class HistoryFuzzyProvider;
+class GURL;
 class HistoryQuickProvider;
 class HistoryURLProvider;
 class KeywordProvider;
@@ -86,7 +85,7 @@ inline constexpr char kOmniboxGeminiHeader[] = "X-Omnibox-Gemini";
 class AutocompleteController : public AutocompleteProviderListener,
                                public base::trace_event::MemoryDumpProvider {
   // TODO(crbug.com/449894891): Remove this macro once it gets fixed.
-  ADVANCED_MEMORY_SAFETY_CHECKS();
+  SANITIZED_OBJECT();
 
  public:
   // Describes an autocomplete pass.
@@ -145,6 +144,9 @@ class AutocompleteController : public AutocompleteProviderListener,
     // Invoked when autocomplete stop timer is triggered.
     virtual void OnAutocompleteStopTimerTriggered(
         const AutocompleteInput& input) {}
+
+    // Invoked when the |controller| is being destroyed.
+    virtual void OnControllerDestroying(AutocompleteController* controller) {}
   };
 
   // Converts `UpdateType` to string.
@@ -245,12 +247,35 @@ class AutocompleteController : public AutocompleteProviderListener,
       base::TimeDelta query_formulation_time,
       AutocompleteMatch* match) const;
 
+  // Processes inline location suggestion side-effects when a match is selected.
+  virtual void MaybeProcessInlineLocationSuggestionMatch(
+      const AutocompleteMatch& match);
+
   void UpdateSearchTermsArgsWithAdditionalSearchboxStats(
       base::TimeDelta query_formulation_time,
       TemplateURLRef::SearchTermsArgs& search_terms_args) const;
 
+  // Sets the Smart Compose stats to be included in searchbox stats on
+  // navigation.
+  void SetSmartComposeStats(const omnibox::metrics::SmartComposeStats& stats);
+
+  // Adds an invocation source parameter to the match's destination URL.
+  void UpdateMatchDestinationURLWithInvocationSource(
+      AutocompleteMatch* match) const;
+
   // Constructs and sets the final destination URL on the given match.
   void SetMatchDestinationURL(AutocompleteMatch* match) const;
+
+  // Computes the alternative navigation match for `match` opened for `input`,
+  // if any, or constructs one for a precomputed `alternate_nav_url`. Used to
+  // suggest a direct navigation when a search was performed for what could be
+  // an intranet hostname.
+  AutocompleteMatch ComputeAlternativeNavMatch(
+      const AutocompleteInput& input,
+      const AutocompleteMatch& match) const;
+  AutocompleteMatch ComputeAlternativeNavMatch(
+      const AutocompleteInput& input,
+      const GURL& alternate_nav_url) const;
 
   HistoryURLProvider* history_url_provider() const {
     return history_url_provider_;
@@ -274,6 +299,8 @@ class AutocompleteController : public AutocompleteProviderListener,
   // Groups `published_result_` by search vs URL.
   // See also `AutocompleteResult::GroupSuggestionsBySearchVsURL()`.
   virtual void GroupSuggestionsBySearchVsURL(size_t begin, size_t end);
+  std::u16string GetSuggestionGroupHeaderText(
+      const std::optional<omnibox::GroupId>& suggestion_group_id) const;
   bool done() const {
     return last_update_type_ == UpdateType::kNone ||
            last_update_type_ == UpdateType::kSyncPassOnly ||
@@ -287,7 +314,7 @@ class AutocompleteController : public AutocompleteProviderListener,
   // Returns whether the given provider should be ran based on whether we're in
   // keyword mode and which keyword we're searching. Currently runs all enabled
   // providers unless in a Starter Pack scope, except for the @tabs scope.
-  bool ShouldRunProvider(AutocompleteProvider* provider) const;
+  bool ShouldRunProvider(const AutocompleteProvider* provider) const;
 
   const base::TimeTicks& last_time_default_match_changed() const {
     return last_time_default_match_changed_;
@@ -318,11 +345,18 @@ class AutocompleteController : public AutocompleteProviderListener,
   friend class OmniboxEditModelPopupTest;
   friend class OmniboxMetricsTest;
   friend class OmniboxSearchAggregatorTest;
+  friend class InlineLocationSignalingE2EInteractiveUiTest;
   friend class extensions::UnscopedOmniboxApiTest;
   friend class SearchPreloadResponseController;
 #if BUILDFLAG(IS_IOS)
   friend class FakeSuggestionsAutocompleteController;
 #endif
+  FRIEND_TEST_ALL_PREFIXES(
+      AutocompleteControllerTest,
+      UpdateKeywordDescriptions_StaticContextualSearchSuggestion);
+  FRIEND_TEST_ALL_PREFIXES(
+      AutocompleteControllerTest,
+      UpdateKeywordDescriptions_ContextualSearchSidePanelDescription);
   FRIEND_TEST_ALL_PREFIXES(AutocompleteControllerTest,
                            FilterMatchesForInstantKeywordWithBareAt);
   FRIEND_TEST_ALL_PREFIXES(AutocompleteControllerTest,
@@ -337,6 +371,8 @@ class AutocompleteController : public AutocompleteProviderListener,
                            ContextualSearchActionAttachedInZeroSuggest);
   FRIEND_TEST_ALL_PREFIXES(AutocompleteControllerTest,
                            AttachContextualSearchOpenLensActionToMatches);
+  FRIEND_TEST_ALL_PREFIXES(AutocompleteControllerTest,
+                           AttachContextualSearchFulfillmentActionWithoutLens);
   FRIEND_TEST_ALL_PREFIXES(
       AutocompleteControllerTest,
       ContextualSearchOpenLensActionAttachedPageKeywordMode);
@@ -360,7 +396,7 @@ class AutocompleteController : public AutocompleteProviderListener,
   FRIEND_TEST_ALL_PREFIXES(OmniboxViewTest, DoesNotUpdateAutocompleteOnBlur);
   FRIEND_TEST_ALL_PREFIXES(OmniboxViewViewsTest, CloseOmniboxPopupOnTextDrag);
   FRIEND_TEST_ALL_PREFIXES(OmniboxViewViewsTest, FriendlyAccessibleLabel);
-  FRIEND_TEST_ALL_PREFIXES(OmniboxViewViewsTest, AccessiblePopup);
+  FRIEND_TEST_ALL_PREFIXES(OmniboxViewViewsViewsPopupTest, AccessiblePopup);
   FRIEND_TEST_ALL_PREFIXES(OmniboxViewViewsTest, MaintainCursorAfterFocusCycle);
 #if BUILDFLAG(IS_WIN)
   FRIEND_TEST_ALL_PREFIXES(OmniboxViewViewsUIATest, AccessibleOmnibox);
@@ -480,13 +516,11 @@ class AutocompleteController : public AutocompleteProviderListener,
       const base::trace_event::MemoryDumpArgs& args,
       base::trace_event::ProcessMemoryDump* process_memory_dump) override;
 
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
   // Runs the batch scoring for all the eligible matches in `results_.matches_`.
   void RunBatchUrlScoringModel(OldResult& old_result);
   void RunBatchUrlScoringModelMappedSearchBlending(OldResult& old_result);
   void RunBatchUrlScoringModelPiecewiseMappedSearchBlending(
       OldResult& old_result);
-#endif  // BUILDFLAG(BUILD_WITH_TFLITE_LIB)
 
   // Constructs a destination URL from supplied search terms args.
   // TODO(crbug.com/40257536): look for a way to dissolve this function into
@@ -513,7 +547,7 @@ class AutocompleteController : public AutocompleteProviderListener,
   const omnibox::metrics::ChromeSearchboxStats::ExperimentStatsV2
   GetOmniboxPositionExperimentStatsV2() const;
 
-  base::ObserverList<Observer> observers_;
+  base::ReentrantObserverList<Observer> observers_;
 
   // The client passed to the providers.
   const std::unique_ptr<AutocompleteProviderClient> provider_client_;
@@ -531,7 +565,6 @@ class AutocompleteController : public AutocompleteProviderListener,
   raw_ptr<OnDeviceHeadProvider> on_device_head_provider_ = nullptr;
   raw_ptr<ClipboardProvider> clipboard_provider_ = nullptr;
   raw_ptr<VoiceSuggestProvider> voice_suggest_provider_ = nullptr;
-  raw_ptr<HistoryFuzzyProvider> history_fuzzy_provider_ = nullptr;
   raw_ptr<OpenTabProvider> open_tab_provider_ = nullptr;
   raw_ptr<TabGroupProvider> tab_group_provider_ = nullptr;
   raw_ptr<FeaturedSearchProvider> featured_search_provider_ = nullptr;
@@ -610,6 +643,9 @@ class AutocompleteController : public AutocompleteProviderListener,
 
   // The preferred steady state (unfocused) omnibox position.
   metrics::OmniboxEventProto::OmniboxPosition steady_state_omnibox_position_;
+
+  // The Smart Compose stats to be included in searchbox stats on navigation.
+  std::optional<omnibox::metrics::SmartComposeStats> smart_compose_stats_;
 
   // Configures autocomplete provider for different embedders.
   // TODO(crbug.com/455133849 & crbug.com/455132352): Make `const` after

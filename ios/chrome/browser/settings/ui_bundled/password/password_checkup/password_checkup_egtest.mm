@@ -7,6 +7,7 @@
 #import "components/strings/grit/components_strings.h"
 #import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
 #import "ios/chrome/browser/authentication/test/signin_earl_grey_ui_test_util.h"
+#import "ios/chrome/browser/device_reauth/test/reauthentication_app_interface.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/password_checkup/password_checkup_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/password_details/password_details_table_view_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/password_manager_egtest_utils.h"
@@ -22,8 +23,8 @@
 #import "ios/testing/earl_grey/earl_grey_test.h"
 #import "ui/base/l10n/l10n_util.h"
 
+using chrome_test_util::AutofillAndPasswordsTableViewMatcher;
 using chrome_test_util::ButtonWithAccessibilityLabel;
-using chrome_test_util::SettingsCollectionView;
 using password_manager_test_utils::DeleteCredential;
 using password_manager_test_utils::GetInteractionForPasswordIssueEntry;
 using password_manager_test_utils::kDefaultPassword;
@@ -201,34 +202,33 @@ void OpenPasswordCheckupHomepage(PasswordCheckUIState result_state,
 
 // Verify that the compromised issues page is correctly presented.
 void VerifyCompromisedPasswordIssuesPageIsVisible(int issue_count) {
-  [[EarlGrey
-      selectElementWithMatcher:CompromisedPasswordIssuesPageTitle(issue_count)]
-      assertWithMatcher:grey_sufficientlyVisible()];
+  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
+                      CompromisedPasswordIssuesPageTitle(issue_count)];
   [[EarlGrey selectElementWithMatcher:PasswordIssuesTableView()]
       assertWithMatcher:grey_sufficientlyVisible()];
 }
 
 // Verify that the dismissed warnings page is correctly presented.
 void VerifyDismissedWarningsPageIsVisible() {
-  [[EarlGrey selectElementWithMatcher:DismissedWarningsPageTitle()]
-      assertWithMatcher:grey_sufficientlyVisible()];
+  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
+                      DismissedWarningsPageTitle()];
   [[EarlGrey selectElementWithMatcher:PasswordIssuesTableView()]
       assertWithMatcher:grey_sufficientlyVisible()];
 }
 
 // Verify that the reused issues page is correctly presented.
 void VerifyReusedPasswordIssuesPageIsVisible(int issue_count) {
-  [[EarlGrey
-      selectElementWithMatcher:ReusedPasswordIssuesPageTitle(issue_count)]
-      assertWithMatcher:grey_sufficientlyVisible()];
+  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
+                      ReusedPasswordIssuesPageTitle(issue_count)];
   [[EarlGrey selectElementWithMatcher:PasswordIssuesTableView()]
       assertWithMatcher:grey_sufficientlyVisible()];
 }
 
 // Verify that the weak issues page is correctly presented.
 void VerifyWeakPasswordIssuesPageIsVisible(int issue_count) {
-  [[EarlGrey selectElementWithMatcher:WeakPasswordIssuesPageTitle(issue_count)]
-      assertWithMatcher:grey_sufficientlyVisible()];
+  [ChromeEarlGrey
+      waitForSufficientlyVisibleElementWithMatcher:WeakPasswordIssuesPageTitle(
+                                                       issue_count)];
   [[EarlGrey selectElementWithMatcher:PasswordIssuesTableView()]
       assertWithMatcher:grey_sufficientlyVisible()];
 }
@@ -250,8 +250,14 @@ void EditPassword(NSString* new_password) {
       selectElementWithMatcher:password_manager_test_utils::EditDoneButton()]
       performAction:grey_tap()];
 
-  [[EarlGrey selectElementWithMatcher:password_manager_test_utils::
-                                          EditPasswordConfirmationButton()]
+  id<GREYMatcher> edit_password_confirmation_button =
+      password_manager_test_utils::EditPasswordConfirmationButton();
+
+  // Wait for Edit Password Confirmation Button.
+  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
+                      edit_password_confirmation_button];
+
+  [[EarlGrey selectElementWithMatcher:edit_password_confirmation_button]
       performAction:grey_tap()];
 
   // Wait until the confirmation dialog is dimsissed.
@@ -289,13 +295,15 @@ NSString* LeakedPasswordDescription() {
   [SigninEarlGrey signinWithFakeIdentity:fakeIdentity];
 
   // Mock successful reauth for opening the Password Manager.
-  [PasswordSettingsAppInterface setUpMockReauthenticationModule];
-  [PasswordSettingsAppInterface mockReauthenticationModuleExpectedResult:
+  [ReauthenticationAppInterface mockReauthenticationModuleExpectedResult:
                                     ReauthenticationResult::kSuccess];
 }
 
 - (void)tearDownHelper {
-  [PasswordSettingsAppInterface removeMockReauthenticationModule];
+  [EarlGrey rotateInterfaceToOrientation:UIInterfaceOrientationPortrait
+                                   error:nil];
+  [PasswordSettingsAppInterface clearPasswordStores];
+  [PasswordSettingsAppInterface clearPasskeyStore];
   [super tearDownHelper];
 }
 
@@ -329,9 +337,9 @@ NSString* LeakedPasswordDescription() {
   OpenPasswordCheckupHomepage(/*result_state=*/PasswordCheckStateSafe,
                               /*result_password_count=*/0);
 
-  [PasswordSettingsAppInterface mockReauthenticationModuleExpectedResult:
+  [ReauthenticationAppInterface mockReauthenticationModuleExpectedResult:
                                     ReauthenticationResult::kFailure];
-  [PasswordSettingsAppInterface mockReauthenticationModuleShouldSkipReAuth:NO];
+  [ReauthenticationAppInterface mockReauthenticationModuleShouldSkipReAuth:NO];
 
   [[AppLaunchManager sharedManager] backgroundAndForegroundApp];
 
@@ -342,15 +350,16 @@ NSString* LeakedPasswordDescription() {
   [[EarlGrey selectElementWithMatcher:ReauthenticationController()]
       assertWithMatcher:grey_sufficientlyVisible()];
 
-  [PasswordSettingsAppInterface mockReauthenticationModuleReturnMockedResult];
+  [ReauthenticationAppInterface mockReauthenticationModuleReturnMockedResult];
 
-  // Password Manager UI should be dismissed leaving the Settings UI Visible.
+  // Password Manager UI should be dismissed leaving the Autofill and Passwords
+  // UI visible.
   [ChromeEarlGrey
       waitForUIElementToDisappearWithMatcher:ReauthenticationController()];
   [[EarlGrey selectElementWithMatcher:PasswordCheckupTableView()]
       assertWithMatcher:grey_notVisible()];
 
-  [[EarlGrey selectElementWithMatcher:SettingsCollectionView()]
+  [[EarlGrey selectElementWithMatcher:AutofillAndPasswordsTableViewMatcher()]
       assertWithMatcher:grey_sufficientlyVisible()];
 }
 
@@ -501,11 +510,7 @@ NSString* LeakedPasswordDescription() {
 
 // Tests that the Password Checkup Homepage header image view is correctly
 // shown/hidden depending on the device's orientation.
-// TODO(crbug.com/435095080): Reenable this test.
 - (void)testPasswordCheckupHomepageDeviceOrientation {
-  if (![ChromeEarlGrey isIPadIdiom]) {
-    EARL_GREY_TEST_DISABLED(@"Failing on iPhone Simulator");
-  }
   if ([ChromeEarlGrey isIPadIdiom]) {
     EARL_GREY_TEST_SKIPPED(@"Landscape orientation doesn't change the look of "
                            @"the Password Checkup Homepage.");
@@ -552,7 +557,7 @@ NSString* LeakedPasswordDescription() {
   // Auth should not be required to open Password Issues. The user is
   // authenticated when opening the Password Manager page. Catch any unexpected
   // authentication requests.
-  [PasswordSettingsAppInterface mockReauthenticationModuleCanAttempt:NO];
+  [ReauthenticationAppInterface mockReauthenticationModuleCanAttempt:NO];
 
   // Open the compromised issues page.
   [[EarlGrey selectElementWithMatcher:
@@ -822,15 +827,7 @@ NSString* LeakedPasswordDescription() {
 
 // Tests changing the password of a muted compromised password to a weak
 // password.
-// TODO(crbug.com/452549992): Test is flaky on simulator.
-#if TARGET_OS_SIMULATOR
-#define MAYBE_testChangeMutedPasswordToWeakPassword \
-  FLAKY_testChangeMutedPasswordToWeakPassword
-#else
-#define MAYBE_testChangeMutedPasswordToWeakPassword \
-  testChangeMutedPasswordToWeakPassword
-#endif
-- (void)MAYBE_testChangeMutedPasswordToWeakPassword {
+- (void)testChangeMutedPasswordToWeakPassword {
   SaveMutedCompromisedPasswordFormToProfileStore();
 
   OpenPasswordCheckupHomepage(
@@ -976,9 +973,9 @@ NSString* LeakedPasswordDescription() {
       performAction:grey_tap()];
   VerifyWeakPasswordIssuesPageIsVisible(/*issue_count=*/1);
 
-  [PasswordSettingsAppInterface mockReauthenticationModuleExpectedResult:
+  [ReauthenticationAppInterface mockReauthenticationModuleExpectedResult:
                                     ReauthenticationResult::kFailure];
-  [PasswordSettingsAppInterface mockReauthenticationModuleShouldSkipReAuth:NO];
+  [ReauthenticationAppInterface mockReauthenticationModuleShouldSkipReAuth:NO];
 
   [[AppLaunchManager sharedManager] backgroundAndForegroundApp];
 
@@ -989,16 +986,17 @@ NSString* LeakedPasswordDescription() {
   [[EarlGrey selectElementWithMatcher:ReauthenticationController()]
       assertWithMatcher:grey_sufficientlyVisible()];
 
-  [PasswordSettingsAppInterface mockReauthenticationModuleReturnMockedResult];
+  [ReauthenticationAppInterface mockReauthenticationModuleReturnMockedResult];
 
-  // Password Manager UI should have been dismissed leaving Settings visible.
+  // Password Manager UI should have been dismissed leaving Autofill and
+  // Passwords visible.
   [ChromeEarlGrey
       waitForUIElementToDisappearWithMatcher:ReauthenticationController()];
   [[EarlGrey
       selectElementWithMatcher:WeakPasswordIssuesPageTitle(/*issue_count=*/1)]
       assertWithMatcher:grey_notVisible()];
 
-  [[EarlGrey selectElementWithMatcher:SettingsCollectionView()]
+  [[EarlGrey selectElementWithMatcher:AutofillAndPasswordsTableViewMatcher()]
       assertWithMatcher:grey_sufficientlyVisible()];
 }
 

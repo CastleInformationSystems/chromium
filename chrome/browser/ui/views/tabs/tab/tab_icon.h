@@ -8,9 +8,9 @@
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/time/time.h"
-#include "chrome/browser/ui/tabs/tab_network_state.h"
 #include "components/performance_manager/public/features.h"
 #include "components/prefs/pref_change_registrar.h"
+#include "components/tabs/public/tab_network_state.h"
 #include "ui/base/interaction/element_tracker.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/models/image_model.h"
@@ -57,8 +57,9 @@ class TabIcon : public views::View, public views::AnimationDelegateViews {
   ~TabIcon() override;
 
   // Sets the tab data (network state, favicon, load progress, etc.) that are
-  // used to render the tab icon.
-  void SetData(const tabs::TabData& data);
+  // used to render the tab icon, along with whether the icon can currently
+  // paint to a layer.
+  void SetData(const tabs::TabData& data, bool can_paint_to_layer);
 
   // Sets whether this tab is currently active.
   void SetActiveState(bool is_active);
@@ -84,6 +85,9 @@ class TabIcon : public views::View, public views::AnimationDelegateViews {
 
   gfx::ImageSkia GetThemedIconForTesting() { return themed_favicon_; }
   bool GetActiveStateForTesting() { return is_active_tab_; }
+  int GetIncreasedDiscardIndicatorRadiusForTesting() const {
+    return increased_discard_indicator_radius_;
+  }
 
   // Called by the parent view when the width available to draw the tab icon
   // changes, to determine whether to increase the discard indicator radius.
@@ -100,6 +104,7 @@ class TabIcon : public views::View, public views::AnimationDelegateViews {
 
   // views::View:
   void OnPaint(gfx::Canvas* canvas) override;
+  void OnBoundsChanged(const gfx::Rect& previous_bounds) override;
   views::PaintInfo::ScaleType GetPaintScaleType() const override;
   void OnThemeChanged() override;
 
@@ -139,7 +144,7 @@ class TabIcon : public views::View, public views::AnimationDelegateViews {
   // For certain types of tabs the loading animation is not desired so the
   // caller can set inhibit_loading_animation to true. When false, the loading
   // animation state will be derived from the network state.
-  void SetNetworkState(TabNetworkState network_state);
+  void SetNetworkState(tabs::TabNetworkState network_state);
 
   // Sets whether the tab should paint as crashed or not.
   void SetCrashed(bool crashed);
@@ -147,10 +152,7 @@ class TabIcon : public views::View, public views::AnimationDelegateViews {
 
   // Creates or destroys the layer according to the current animation state and
   // whether a layer can be used.
-  void RefreshLayer();
-
-  gfx::ImageSkia ThemeFavicon(const gfx::ImageSkia& source);
-  gfx::ImageSkia ThemeMonochromeFavicon(const gfx::ImageSkia& source);
+  void UpdateThrobber();
 
   // Updates the themed favicon if necessary.
   void UpdateThemedFavicon();
@@ -159,7 +161,7 @@ class TabIcon : public views::View, public views::AnimationDelegateViews {
 
   ui::ImageModel favicon_;
   bool should_themify_favicon_ = false;
-  TabNetworkState network_state_ = TabNetworkState::kNone;
+  tabs::TabNetworkState network_state_ = tabs::TabNetworkState::kNone;
   bool crashed_ = false;
   int attention_types_ = 0;  // Bitmask of AttentionType.
 

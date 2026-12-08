@@ -31,6 +31,7 @@ import androidx.browser.trusted.TrustedWebActivityServiceConnectionPool;
 
 import org.chromium.base.ApiCompatibilityUtils;
 import org.chromium.base.ContextUtils;
+import org.chromium.base.IntentUtils;
 import org.chromium.base.Log;
 import org.chromium.base.ResettersForTesting;
 import org.chromium.base.task.PostTask;
@@ -236,9 +237,9 @@ public class TrustedWebActivityClient {
                                         : commandResult.getBoolean(EXTRA_COMMAND_SUCCESS);
                         PendingIntent pendingIntent =
                                 commandSuccess
-                                        ? assumeNonNull(commandResult)
-                                                .getParcelable(
-                                                        KEY_NOTIFICATION_PERMISSION_REQUEST_PENDING_INTENT)
+                                        ? IntentUtils.safeGetParcelable(
+                                                assumeNonNull(commandResult),
+                                                KEY_NOTIFICATION_PERMISSION_REQUEST_PENDING_INTENT)
                                         : null;
                         TrustedWebActivityUmaRecorder.recordExtraCommandSuccess(
                                 COMMAND_GET_NOTIFICATION_PERMISSION_REQUEST_PENDING_INTENT,
@@ -721,7 +722,7 @@ public class TrustedWebActivityClient {
         } catch (Exception e) {
             // Catching all exceptions is really bad, but we need it here,
             // because Android exposes us to client bugs by throwing a variety
-            // of exceptions. See crbug.com/1426591.
+            // of exceptions. See crbug.com/40899414.
             Log.e(TAG, "There was an error with the client implementation", e);
             return null;
         }

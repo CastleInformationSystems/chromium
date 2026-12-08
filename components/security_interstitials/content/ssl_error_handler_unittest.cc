@@ -29,6 +29,7 @@
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/security_interstitials/content/common_name_mismatch_handler.h"
+#include "components/security_interstitials/content/security_blocking_page_factory.h"
 #include "components/security_interstitials/content/ssl_error_assistant.h"
 #include "components/security_interstitials/content/ssl_error_assistant.pb.h"
 #include "components/security_interstitials/core/ssl_error_options_mask.h"
@@ -133,7 +134,7 @@ class TestSSLErrorHandler : public SSLErrorHandler {
   TestSSLErrorHandler(
       std::unique_ptr<Delegate> delegate,
       content::WebContents* web_contents,
-      int cert_error,
+      net::Error cert_error,
       const net::SSLInfo& ssl_info,
       network_time::NetworkTimeTracker* network_time_tracker,
       const GURL& request_url,
@@ -152,19 +153,7 @@ class TestSSLErrorHandler : public SSLErrorHandler {
 class TestSSLErrorHandlerDelegate : public SSLErrorHandler::Delegate {
  public:
   TestSSLErrorHandlerDelegate(content::WebContents* web_contents,
-                              const net::SSLInfo& ssl_info)
-      : captive_portal_checked_(false),
-        os_reports_captive_portal_(false),
-        suggested_url_exists_(false),
-        suggested_url_checked_(false),
-        ssl_interstitial_shown_(false),
-        bad_clock_interstitial_shown_(false),
-        captive_portal_interstitial_shown_(false),
-        mitm_software_interstitial_shown_(false),
-        blocked_interception_interstitial_shown_(false),
-        redirected_to_suggested_url_(false),
-        is_overridable_error_(true),
-        has_blocked_interception_(false) {}
+                              const net::SSLInfo& ssl_info) {}
 
   TestSSLErrorHandlerDelegate(const TestSSLErrorHandlerDelegate&) = delete;
   TestSSLErrorHandlerDelegate& operator=(const TestSSLErrorHandlerDelegate&) =
@@ -190,6 +179,9 @@ class TestSSLErrorHandlerDelegate : public SSLErrorHandler::Delegate {
   bool blocked_interception_interstitial_shown() const {
     return blocked_interception_interstitial_shown_;
   }
+  bool local_self_signed_interstitial_shown() const {
+    return local_self_signed_interstitial_shown_;
+  }
   bool suggested_url_checked() const { return suggested_url_checked_; }
   bool redirected_to_suggested_url() const {
     return redirected_to_suggested_url_;
@@ -209,6 +201,7 @@ class TestSSLErrorHandlerDelegate : public SSLErrorHandler::Delegate {
     bad_clock_interstitial_shown_ = false;
     captive_portal_interstitial_shown_ = false;
     mitm_software_interstitial_shown_ = false;
+    local_self_signed_interstitial_shown_ = false;
     redirected_to_suggested_url_ = false;
     has_blocked_interception_ = false;
   }
@@ -250,6 +243,10 @@ class TestSSLErrorHandlerDelegate : public SSLErrorHandler::Delegate {
     blocked_interception_interstitial_shown_ = true;
   }
 
+  void ShowLocalSelfSignedInterstitial() override {
+    local_self_signed_interstitial_shown_ = true;
+  }
+
   void CheckSuggestedUrl(
       const GURL& suggested_url,
       CommonNameMismatchHandler::CheckUrlCallback callback) override {
@@ -270,18 +267,19 @@ class TestSSLErrorHandlerDelegate : public SSLErrorHandler::Delegate {
     return has_blocked_interception_;
   }
 
-  bool captive_portal_checked_;
-  bool os_reports_captive_portal_;
-  bool suggested_url_exists_;
-  bool suggested_url_checked_;
-  bool ssl_interstitial_shown_;
-  bool bad_clock_interstitial_shown_;
-  bool captive_portal_interstitial_shown_;
-  bool mitm_software_interstitial_shown_;
-  bool blocked_interception_interstitial_shown_;
-  bool redirected_to_suggested_url_;
-  bool is_overridable_error_;
-  bool has_blocked_interception_;
+  bool captive_portal_checked_ = false;
+  bool os_reports_captive_portal_ = false;
+  bool suggested_url_exists_ = false;
+  bool suggested_url_checked_ = false;
+  bool ssl_interstitial_shown_ = false;
+  bool bad_clock_interstitial_shown_ = false;
+  bool captive_portal_interstitial_shown_ = false;
+  bool mitm_software_interstitial_shown_ = false;
+  bool blocked_interception_interstitial_shown_ = false;
+  bool local_self_signed_interstitial_shown_ = false;
+  bool redirected_to_suggested_url_ = false;
+  bool is_overridable_error_ = true;
+  bool has_blocked_interception_ = false;
   CommonNameMismatchHandler::CheckUrlCallback suggested_url_callback_;
 };
 
@@ -320,7 +318,9 @@ class SSLErrorHandlerNameMismatchTest
     delegate_ = new TestSSLErrorHandlerDelegate(web_contents(), ssl_info_);
     error_handler_ = std::make_unique<TestSSLErrorHandler>(
         std::unique_ptr<SSLErrorHandler::Delegate>(delegate_), web_contents(),
-        net::MapCertStatusToNetError(ssl_info_.cert_status), ssl_info_,
+        static_cast<net::Error>(
+            net::MapCertStatusToNetError(ssl_info_.cert_status)),
+        ssl_info_,
         /*network_time_tracker=*/nullptr, GURL() /*request_url*/,
         captive_portal_service_.get());
   }
@@ -442,7 +442,8 @@ class SSLErrorAssistantProtoTest : public content::RenderViewHostTestHarness {
     config_proto->add_captive_portal_cert()->set_sha256_hash(
         "sha256/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
     config_proto->add_captive_portal_cert()->set_sha256_hash(
-        net::HashValue(ssl_info().public_key_hashes[0]).ToString());
+        net::HashValue(net::HASH_VALUE_SHA256, ssl_info().public_key_hashes[0])
+            .ToString());
     config_proto->add_captive_portal_cert()->set_sha256_hash(
         "sha256/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
     SSLErrorHandler::SetErrorAssistantProto(std::move(config_proto));
@@ -584,7 +585,9 @@ class SSLErrorAssistantProtoTest : public content::RenderViewHostTestHarness {
     delegate_ = new TestSSLErrorHandlerDelegate(web_contents(), ssl_info_);
     error_handler_ = std::make_unique<TestSSLErrorHandler>(
         std::unique_ptr<SSLErrorHandler::Delegate>(delegate_), web_contents(),
-        net::MapCertStatusToNetError(ssl_info_.cert_status), ssl_info_,
+        static_cast<net::Error>(
+            net::MapCertStatusToNetError(ssl_info_.cert_status)),
+        ssl_info_,
         /*network_time_tracker=*/nullptr, GURL() /*request_url*/,
         captive_portal_service_.get());
   }
@@ -676,8 +679,9 @@ class SSLErrorHandlerDateInvalidTest
     delegate_ = new TestSSLErrorHandlerDelegate(web_contents(), ssl_info_);
     error_handler_ = std::make_unique<TestSSLErrorHandler>(
         std::unique_ptr<SSLErrorHandler::Delegate>(delegate_), web_contents(),
-        net::MapCertStatusToNetError(ssl_info_.cert_status), ssl_info_,
-        tracker_.get(), GURL() /*request_url*/,
+        static_cast<net::Error>(
+            net::MapCertStatusToNetError(ssl_info_.cert_status)),
+        ssl_info_, tracker_.get(), GURL() /*request_url*/,
         /*captive_portal_service=*/nullptr);
 
     // Fix flakiness in case system time is off and triggers a bad clock
@@ -1417,7 +1421,9 @@ TEST_F(SSLErrorHandlerTest, BlockedInterceptionInterstitial) {
   TestSSLErrorHandlerDelegate* delegate_ptr = delegate.get();
   TestSSLErrorHandler error_handler(
       std::move(delegate), web_contents(),
-      net::MapCertStatusToNetError(ssl_info.cert_status), ssl_info,
+      static_cast<net::Error>(
+          net::MapCertStatusToNetError(ssl_info.cert_status)),
+      ssl_info,
       /*network_time_tracker=*/nullptr, GURL() /*request_url*/,
       /*captive_portal_service=*/nullptr);
 
@@ -1454,7 +1460,9 @@ TEST_F(SSLErrorHandlerTest, NonPrimaryMainframeShouldNotAffectSSLErrorHandler) {
 
   auto error_handler = std::make_unique<TestSSLErrorHandler>(
       std::move(delegate), web_contents(),
-      net::MapCertStatusToNetError(ssl_info.cert_status), ssl_info,
+      static_cast<net::Error>(
+          net::MapCertStatusToNetError(ssl_info.cert_status)),
+      ssl_info,
       /*network_time_tracker=*/nullptr, /*request_url=*/GURL(),
       /*captive_portal_service=*/nullptr);
 
@@ -1473,4 +1481,182 @@ TEST_F(SSLErrorHandlerTest, NonPrimaryMainframeShouldNotAffectSSLErrorHandler) {
   error_handler_ptr->DidStartNavigation(handle.get());
   // Make sure that the |SSLErrorHandler| is deleted.
   EXPECT_FALSE(SSLErrorHandler::FromWebContents(web_contents()));
+}
+
+TEST_F(SSLErrorHandlerTest, LocalSelfSignedInterstitial) {
+  base::HistogramTester histograms;
+  net::SSLInfo ssl_info;
+  ssl_info.cert = net::ImportCertFromFile(net::GetTestCertsDirectory(),
+                                          "subjectAltName_www_example_com.pem");
+  ssl_info.cert_status = net::CERT_STATUS_COMMON_NAME_INVALID;
+  ssl_info.public_key_hashes.push_back(kCertPublicKeyHashValue);
+
+  // Recreate error handler with the specific error.
+  std::unique_ptr<TestSSLErrorHandlerDelegate> delegate(
+      new TestSSLErrorHandlerDelegate(web_contents(), ssl_info));
+  TestSSLErrorHandlerDelegate* delegate_ptr = delegate.get();
+
+  auto error_handler = std::make_unique<TestSSLErrorHandler>(
+      std::move(delegate), web_contents(),
+      net::ERR_CERT_SELF_SIGNED_LOCAL_NETWORK, ssl_info,
+      /*network_time_tracker=*/nullptr, GURL() /*request_url*/, nullptr);
+
+  error_handler->StartHandlingError();
+  EXPECT_FALSE(delegate_ptr->ssl_interstitial_shown());
+  EXPECT_TRUE(delegate_ptr->local_self_signed_interstitial_shown());
+  histograms.ExpectTotalCount(SSLErrorHandler::GetHistogramNameForTesting(), 2);
+  histograms.ExpectBucketCount(SSLErrorHandler::GetHistogramNameForTesting(),
+                               SSLErrorHandler::HANDLE_ALL, 1);
+  histograms.ExpectBucketCount(
+      SSLErrorHandler::GetHistogramNameForTesting(),
+      SSLErrorHandler::SHOW_LOCAL_SELF_SIGNED_INTERSTITIAL, 1);
+}
+
+namespace {
+
+class NavigationStartCapturingObserver : public content::WebContentsObserver {
+ public:
+  explicit NavigationStartCapturingObserver(content::WebContents* web_contents)
+      : content::WebContentsObserver(web_contents) {}
+
+  void DidStartNavigation(
+      content::NavigationHandle* navigation_handle) override {
+    started_ = true;
+    url_ = navigation_handle->GetURL();
+    is_renderer_initiated_ = navigation_handle->IsRendererInitiated();
+    initiator_origin_ = navigation_handle->GetInitiatorOrigin();
+    initiator_base_url_ = navigation_handle->GetInitiatorBaseUrl();
+    page_transition_ = navigation_handle->GetPageTransition();
+    has_user_gesture_ = navigation_handle->HasUserGesture();
+    referrer_url_ = navigation_handle->GetReferrer().url;
+  }
+
+  bool started() const { return started_; }
+  const GURL& url() const { return url_; }
+  bool is_renderer_initiated() const { return is_renderer_initiated_; }
+  const std::optional<url::Origin>& initiator_origin() const {
+    return initiator_origin_;
+  }
+  const std::optional<GURL>& initiator_base_url() const {
+    return initiator_base_url_;
+  }
+  ui::PageTransition page_transition() const { return page_transition_; }
+  bool has_user_gesture() const { return has_user_gesture_; }
+  const GURL& referrer_url() const { return referrer_url_; }
+
+ private:
+  bool started_ = false;
+  GURL url_;
+  bool is_renderer_initiated_ = false;
+  std::optional<url::Origin> initiator_origin_;
+  std::optional<GURL> initiator_base_url_;
+  ui::PageTransition page_transition_ = ui::PAGE_TRANSITION_LINK;
+  bool has_user_gesture_ = false;
+  GURL referrer_url_;
+};
+
+}  // namespace
+
+TEST_F(SSLErrorHandlerTest, NavigateToSuggestedURLPreservesInitiatorParams) {
+  CommonNameMismatchHandler::set_state_for_testing(
+      CommonNameMismatchHandler::IGNORE_REQUESTS_FOR_TESTING);
+
+  net::SSLInfo ssl_info;
+  ssl_info.cert = net::ImportCertFromFile(net::GetTestCertsDirectory(),
+                                          "subjectAltName_www_example_com.pem");
+  ssl_info.cert_status = net::CERT_STATUS_COMMON_NAME_INVALID;
+  ssl_info.public_key_hashes.push_back(kCertPublicKeyHashValue);
+
+  const GURL request_url("https://example.com/action");
+  const GURL suggested_url("https://www.example.com/action");
+  const url::Origin initiator_origin =
+      url::Origin::Create(GURL("https://other.test"));
+
+  content::OpenURLParams open_url_params(
+      request_url,
+      content::Referrer(
+          GURL("https://other.test/page"),
+          network::mojom::ReferrerPolicy::kStrictOriginWhenCrossOrigin),
+      WindowOpenDisposition::kCurrentTab, ui::PAGE_TRANSITION_LINK,
+      /*is_renderer_initiated=*/true);
+  open_url_params.initiator_origin = initiator_origin;
+  open_url_params.user_gesture = false;
+
+  SSLErrorHandler::HandleSSLError(
+      web_contents(), net::ERR_CERT_COMMON_NAME_INVALID, ssl_info, request_url,
+      base::DoNothing(), /*network_time_tracker=*/nullptr,
+      /*captive_portal_service=*/nullptr, /*blocking_page_factory=*/nullptr,
+      /*user_can_proceed_past_interstitial=*/true, open_url_params);
+
+  SSLErrorHandler* handler = SSLErrorHandler::FromWebContents(web_contents());
+  ASSERT_TRUE(handler);
+
+  NavigationStartCapturingObserver observer(web_contents());
+  handler->CommonNameMismatchHandlerCallback(
+      CommonNameMismatchHandler::SuggestedUrlCheckResult::
+          SUGGESTED_URL_AVAILABLE,
+      suggested_url);
+
+  EXPECT_TRUE(observer.started());
+  EXPECT_EQ(suggested_url, observer.url());
+  EXPECT_TRUE(observer.is_renderer_initiated());
+  EXPECT_EQ(initiator_origin, observer.initiator_origin());
+  EXPECT_TRUE(ui::PageTransitionCoreTypeIs(observer.page_transition(),
+                                           ui::PAGE_TRANSITION_LINK));
+  EXPECT_FALSE(observer.has_user_gesture());
+  EXPECT_EQ(GURL("https://other.test/"), observer.referrer_url());
+  EXPECT_FALSE(SSLErrorHandler::FromWebContents(web_contents()));
+
+  CommonNameMismatchHandler::set_state_for_testing(
+      CommonNameMismatchHandler::NOT_TESTING);
+}
+
+TEST_F(SSLErrorHandlerTest,
+       NavigateToSuggestedURLUsesOpaqueInitiatorAfterCrossSiteRedirect) {
+  CommonNameMismatchHandler::set_state_for_testing(
+      CommonNameMismatchHandler::IGNORE_REQUESTS_FOR_TESTING);
+
+  net::SSLInfo ssl_info;
+  ssl_info.cert = net::ImportCertFromFile(net::GetTestCertsDirectory(),
+                                          "subjectAltName_www_example_com.pem");
+  ssl_info.cert_status = net::CERT_STATUS_COMMON_NAME_INVALID;
+  ssl_info.public_key_hashes.push_back(kCertPublicKeyHashValue);
+
+  const GURL request_url("https://example.com/action");
+  const GURL suggested_url("https://www.example.com/action");
+
+  content::OpenURLParams open_url_params(
+      request_url, content::Referrer(), WindowOpenDisposition::kCurrentTab,
+      ui::PAGE_TRANSITION_LINK, /*is_renderer_initiated=*/true);
+  open_url_params.initiator_origin =
+      url::Origin::Create(GURL("https://example.com"));
+  open_url_params.initiator_base_url = GURL("https://example.com/base");
+  open_url_params.redirect_chain = {GURL("https://other.test/redirect")};
+  open_url_params.user_gesture = false;
+
+  SSLErrorHandler::HandleSSLError(
+      web_contents(), net::ERR_CERT_COMMON_NAME_INVALID, ssl_info, request_url,
+      base::DoNothing(), /*network_time_tracker=*/nullptr,
+      /*captive_portal_service=*/nullptr, /*blocking_page_factory=*/nullptr,
+      /*user_can_proceed_past_interstitial=*/true, open_url_params);
+
+  SSLErrorHandler* handler = SSLErrorHandler::FromWebContents(web_contents());
+  ASSERT_TRUE(handler);
+
+  NavigationStartCapturingObserver observer(web_contents());
+  handler->CommonNameMismatchHandlerCallback(
+      CommonNameMismatchHandler::SuggestedUrlCheckResult::
+          SUGGESTED_URL_AVAILABLE,
+      suggested_url);
+
+  EXPECT_TRUE(observer.started());
+  EXPECT_EQ(suggested_url, observer.url());
+  EXPECT_TRUE(observer.is_renderer_initiated());
+  ASSERT_TRUE(observer.initiator_origin().has_value());
+  EXPECT_TRUE(observer.initiator_origin()->opaque());
+  EXPECT_FALSE(observer.initiator_base_url().has_value());
+  EXPECT_FALSE(SSLErrorHandler::FromWebContents(web_contents()));
+
+  CommonNameMismatchHandler::set_state_for_testing(
+      CommonNameMismatchHandler::NOT_TESTING);
 }

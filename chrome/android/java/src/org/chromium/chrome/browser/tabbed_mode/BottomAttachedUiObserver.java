@@ -6,6 +6,8 @@ package org.chromium.chrome.browser.tabbed_mode;
 
 import static org.chromium.build.NullUtil.assumeNonNull;
 
+import android.content.Context;
+
 import androidx.annotation.ColorInt;
 import androidx.core.view.WindowInsetsCompat;
 
@@ -20,9 +22,7 @@ import org.chromium.chrome.browser.browser_controls.BottomControlsStacker.LayerT
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider.ControlsPosition;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsUtils;
-import org.chromium.chrome.browser.compositor.bottombar.OverlayPanel;
-import org.chromium.chrome.browser.compositor.bottombar.OverlayPanel.PanelState;
-import org.chromium.chrome.browser.compositor.bottombar.OverlayPanelStateProvider;
+import org.chromium.chrome.browser.compositor.overlay_panel.OverlayPanelStateProvider;
 import org.chromium.chrome.browser.contextualsearch.ContextualSearchManager;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.keyboard_accessory.AccessorySheetVisualStateProvider;
@@ -30,14 +30,18 @@ import org.chromium.chrome.browser.keyboard_accessory.KeyboardAccessoryVisualSta
 import org.chromium.chrome.browser.keyboard_accessory.ManualFillingComponent;
 import org.chromium.chrome.browser.omnibox.suggestions.AutocompleteCoordinator;
 import org.chromium.chrome.browser.omnibox.suggestions.OmniboxSuggestionsVisualState;
+import org.chromium.chrome.browser.overlay_panel.PanelState;
+import org.chromium.chrome.browser.ui.bottombar.BottomBarConfigUtils;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetContent;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.SheetState;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.StateChangeReason;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetObserver;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetUtils;
 import org.chromium.ui.insets.InsetObserver;
 
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * An observer class that listens for changes in UI components that are attached to the bottom of
@@ -75,6 +79,7 @@ public class BottomAttachedUiObserver
     }
 
     private boolean mBottomNavbarPresent;
+    private final Context mContext;
     private final ObserverList<Observer> mObservers;
     private @Nullable @ColorInt Integer mBottomAttachedColor;
     private boolean mShouldShowDivider;
@@ -82,6 +87,7 @@ public class BottomAttachedUiObserver
     private final BottomSheetController mBottomSheetController;
     private boolean mBottomSheetVisible;
     private @Nullable @ColorInt Integer mBottomSheetColor;
+    private @SheetState int mBottomSheetState;
 
     private final BrowserControlsStateProvider mBrowserControlsStateProvider;
     private int mBottomControlsHeight;
@@ -119,10 +125,12 @@ public class BottomAttachedUiObserver
     private boolean mAccessorySheetVisible;
     private @Nullable @ColorInt Integer mAccessorySheetColor;
     private boolean mNonBottomChinBottomControlsVisible;
+    private boolean mWasBottomBarVisible;
 
     /**
      * Build the observer that listens to changes in the UI bordering the bottom.
      *
+     * @param context The {@link Context} for the app.
      * @param bottomControlsStacker The {@link BottomControlsStacker} for interacting with and
      *     checking the state of the bottom browser controls.
      * @param browserControlsStateProvider Supplies a {@link BrowserControlsStateProvider} for the
@@ -138,6 +146,7 @@ public class BottomAttachedUiObserver
      * @param insetObserver An {@link InsetObserver} to listen for changes to the window insets.
      */
     public BottomAttachedUiObserver(
+            Context context,
             BottomControlsStacker bottomControlsStacker,
             BrowserControlsStateProvider browserControlsStateProvider,
             NullableObservableSupplier<ContextualSearchManager> contextualSearchManagerSupplier,
@@ -145,6 +154,7 @@ public class BottomAttachedUiObserver
             @Nullable OmniboxSuggestionsVisualState omniboxSuggestionsVisualState,
             @Nullable ManualFillingComponent manualFillingComponent,
             InsetObserver insetObserver) {
+        mContext = context;
         mObservers = new ObserverList<>();
 
         mBrowserControlsStateProvider = browserControlsStateProvider;
@@ -288,22 +298,14 @@ public class BottomAttachedUiObserver
             return mOmniboxSuggestionsColor;
         }
 
-        // A visible bottom toolbar should dictate the color even if there is a bottom sheet or
-        // unexpanded overlay panel.
-        boolean isBottomToolbarVisible =
-                mBrowserControlsStateProvider.getControlsPosition() == ControlsPosition.BOTTOM
-                        && !BrowserControlsUtils.areBrowserControlsOffScreen(
-                                mBrowserControlsStateProvider);
-        boolean isOverlayPanelUnexpanded =
-                mOverlayPanelState != OverlayPanel.PanelState.EXPANDED
-                        && mOverlayPanelState != OverlayPanel.PanelState.MAXIMIZED;
-        if (isBottomToolbarVisible && mUseBottomControlsColor && isOverlayPanelUnexpanded) {
-            return mBottomControlsColor;
-        }
         if (shouldMatchBottomSheetColor()) {
             // This can cause a null return intentionally to indicate that a bottom sheet is showing
             // a page preview / web content.
             return mBottomSheetColor;
+        }
+        // If this check returns false, the overlay panel logic below could be applicable.
+        if (shouldMatchBottomControlsColor()) {
+            return mBottomControlsColor;
         }
         if (mOverlayPanelVisible
                 && assumeNonNull(mOverlayPanelStateProvider).isFullWidthSizePanel()) {
@@ -338,46 +340,44 @@ public class BottomAttachedUiObserver
 
         //  For bottom-anchored UI, we should disable animations on appearance and enable
         // animations on disappearance.
-        if (ChromeFeatureList.sNavBarColorAnimation.isEnabled()) {
-            // Checks for bottom controls such as bottom tab group tool bar and read aloud mini
-            // player.
-            boolean nonBottomChinBottomControlsVisible =
-                    mBottomControlsHeight > 1
-                            && mBottomControlsStacker.hasVisibleLayersOtherThan(
-                                    BottomControlsStacker.LayerType.BOTTOM_CHIN);
+        // Checks for bottom controls such as bottom tab group tool bar and read aloud mini
+        // player.
+        boolean nonBottomChinBottomControlsVisible = areNonBottomChinBottomControlsVisible();
 
-            // Disable animations on tab group toolbar appearance (toolbar visible false -> true).
-            // Enable animations on tab group toolbar disappearance (toolbar visible true -> false).
-            // We still want to enable animations when scrolling on/off (toolbar visible false
-            // -> false or true -> true).
-            boolean disableAnimationsTabGroupToolbar =
-                    !mNonBottomChinBottomControlsVisible && nonBottomChinBottomControlsVisible;
-            mNonBottomChinBottomControlsVisible = nonBottomChinBottomControlsVisible;
+        // Disable animations on tab group toolbar appearance (toolbar visible false -> true).
+        // Enable animations on tab group toolbar disappearance (toolbar visible true -> false).
+        // We still want to enable animations when scrolling on/off (toolbar visible false
+        // -> false or true -> true).
+        boolean disableAnimationsTabGroupToolbar =
+                !mNonBottomChinBottomControlsVisible && nonBottomChinBottomControlsVisible;
+        mNonBottomChinBottomControlsVisible = nonBottomChinBottomControlsVisible;
 
-            if (disableAnimationsTabGroupToolbar) {
-                return true;
-            }
+        boolean isBottomBarVisible =
+                (BottomBarConfigUtils.isBottomBarEnabled(mContext)
+                                || mBrowserControlsStateProvider.getControlsPosition()
+                                        == ControlsPosition.BOTTOM)
+                        && !BrowserControlsUtils.areBottomControlsOffScreen(
+                                mBrowserControlsStateProvider);
+        boolean disableAnimationsBottomBar =
+                isBottomBarVisible
+                        || (ChromeFeatureList.sBottomControlsJankImprovement.isEnabled()
+                                && mWasBottomBarVisible);
+        mWasBottomBarVisible = isBottomBarVisible;
 
-            boolean isBottomToolbarVisible =
-                    mBrowserControlsStateProvider.getControlsPosition() == ControlsPosition.BOTTOM
-                            && !BrowserControlsUtils.areBrowserControlsOffScreen(
-                                    mBrowserControlsStateProvider);
+        if (disableAnimationsTabGroupToolbar || disableAnimationsBottomBar) {
+            return true;
+        }
 
-            if (isBottomToolbarVisible) {
-                return true;
-            }
+        if (mBottomSheetVisible) {
+            return true;
+        }
 
-            if (mBottomSheetVisible) {
-                return true;
-            }
+        if (mOverlayPanelVisible) {
+            return true;
+        }
 
-            if (mOverlayPanelVisible) {
-                return true;
-            }
-
-            if (mKeyboardAccessoryVisible) {
-                return true;
-            }
+        if (mKeyboardAccessoryVisible) {
+            return true;
         }
 
         return false;
@@ -386,11 +386,47 @@ public class BottomAttachedUiObserver
     private boolean shouldMatchBottomSheetColor() {
         if (!mBottomSheetVisible) return false;
 
+        if (BottomSheetUtils.isContentActingAsBrowserControls(
+                mBottomSheetController,
+                ChromeFeatureList.sBottomSheetAsBrowserControls.isEnabled())) {
+            return false;
+        }
+
+        if (BottomBarConfigUtils.isBottomBarEnabled(mContext)) {
+            if (mIsSheetAnchoredToBottomControls) {
+                // Unscrimmed bottom sheets are anchored to the browser controls and pushed up by a
+                // bottom margin equal to the controls' height. Because they do not cover the
+                // controls even when expanded, we should match the sheet's color ONLY if there are
+                // no other browser controls present besides the bottom chin.
+                return !mBottomControlsStacker.hasVisibleLayersOtherThan(
+                        Set.of(LayerType.BOTTOM_CHIN, LayerType.BOTTOM_SHEET));
+            } else if (isFullWidthBottomSheetExpanded()) {
+                // When a scrimmed bottom sheet is expanded (HALF or FULL) in full width, it has no
+                // bottom margin and covers the bottom controls and bottom chin, so the bottom sheet
+                // color should always be matched.
+                return true;
+            } else {
+                // When using bottom chin, the chin is covered by the sheet so sheet color could
+                // should not be used in partial width. When sheet is in full width, it covers the
+                // chin. So the chin's color is not impacted by the bottom sheet in any width
+                // setting. When the bottom chin is not in use, the sheet is attached to the nav bar
+                // directly, so bottom sheet color should be used.
+                return !mBottomControlsStacker.isLayerVisible(LayerType.BOTTOM_CHIN);
+            }
+        }
+
+        if (isFullWidthBottomSheetExpanded()) {
+            // When the bottom sheet is expanded (HALF or FULL), it covers the bottom controls
+            // and bottom chin, so the bottom sheet color should always be matched.
+            return true;
+        }
+
         if (mIsSheetAnchoredToBottomControls) {
             // As long as the bottom sheet is anchored to the browser controls, match the sheet's
             // color when there's no other browser controls layer other than the bottom chin.
             // Bottom sheet's width setting does not matter in this case.
-            return !mBottomControlsStacker.hasVisibleLayersOtherThan(LayerType.BOTTOM_CHIN);
+            return !mBottomControlsStacker.hasVisibleLayersOtherThan(
+                    Set.of(LayerType.BOTTOM_CHIN, LayerType.BOTTOM_SHEET));
         } else {
             // When using bottom chin, the chin is covered by the sheet so sheet color could should
             // not be used in partial width. When sheet is in full width, it covers the chin. So the
@@ -399,6 +435,29 @@ public class BottomAttachedUiObserver
             // sheet color should be used.
             return !mBottomControlsStacker.isLayerVisible(LayerType.BOTTOM_CHIN);
         }
+    }
+
+    private boolean shouldMatchBottomControlsColor() {
+        boolean isBottomControlsVisible = areNonBottomChinBottomControlsVisible();
+        if (!isBottomControlsVisible) return false;
+
+        boolean isPeekedSheetAnchoredToBottomControls =
+                mBottomSheetVisible
+                        && mBottomSheetController.getSheetState() == SheetState.PEEK
+                        && mBottomSheetController.isAnchoredToBottomControls();
+        boolean isOverlayPanelUnexpanded =
+                mOverlayPanelState != PanelState.EXPANDED
+                        && mOverlayPanelState != PanelState.MAXIMIZED;
+
+        return isPeekedSheetAnchoredToBottomControls
+                || (mUseBottomControlsColor && isOverlayPanelUnexpanded);
+    }
+
+    private boolean isFullWidthBottomSheetExpanded() {
+        @SheetState int sheetState = mBottomSheetController.getSheetState();
+        return mBottomSheetVisible
+                && (sheetState == SheetState.HALF || sheetState == SheetState.FULL)
+                && mBottomSheetController.isFullWidth();
     }
 
     private boolean isSheetAnchoredToBottomControls() {
@@ -418,13 +477,7 @@ public class BottomAttachedUiObserver
             boolean bottomControlsMinHeightChanged,
             boolean requestNewFrame,
             boolean isVisibilityForced) {
-        boolean hasOtherVisibleBottomControls =
-                // MiniPlayerMediator#shrinkBottomControls() sets the height to 1 and minHeight to 0
-                // when hiding, instead of setting the height to 0.
-                // TODO(b/320750931): Clean up once the MiniPlayerMediator has been improved.
-                mBottomControlsHeight > 1
-                        && mBottomControlsStacker.hasVisibleLayersOtherThan(
-                                BottomControlsStacker.LayerType.BOTTOM_CHIN);
+        boolean hasOtherVisibleBottomControls = areNonBottomChinBottomControlsVisible();
 
         if (!hasOtherVisibleBottomControls) {
             updateUseBottomControlsColor(false);
@@ -433,10 +486,8 @@ public class BottomAttachedUiObserver
 
         boolean hasScrollablePortion =
                 bottomOffset < mBottomControlsHeight - mBottomControlsMinHeight;
-        boolean chinNotScrollable =
-                mBottomControlsStacker.isLayerNonScrollable(LayerType.BOTTOM_CHIN);
-        boolean hasOtherNonScrollableLayer = mBottomControlsStacker.hasMultipleNonScrollableLayer();
-        boolean hasFixedBrowserControlsAttached = chinNotScrollable && hasOtherNonScrollableLayer;
+        boolean hasFixedBrowserControlsAttached =
+                mBottomControlsStacker.hasNonScrollableLayersOtherThan(LayerType.BOTTOM_CHIN);
         boolean useBrowserControlsColor = hasScrollablePortion || hasFixedBrowserControlsAttached;
 
         updateUseBottomControlsColor(useBrowserControlsColor);
@@ -448,13 +499,7 @@ public class BottomAttachedUiObserver
         mBottomControlsHeight = bottomControlsHeight;
         mBottomControlsMinHeight = bottomControlsMinHeight;
 
-        // MiniPlayerMediator#shrinkBottomControls() sets the height to 1 and minHeight to 0 when
-        // hiding, instead of setting the height to 0.
-        // TODO(b/320750931): Clean up once the MiniPlayerMediator has been improved.
-        updateUseBottomControlsColor(
-                mBottomControlsHeight > 1
-                        && mBottomControlsStacker.hasVisibleLayersOtherThan(
-                                BottomControlsStacker.LayerType.BOTTOM_CHIN));
+        updateUseBottomControlsColor(areNonBottomChinBottomControlsVisible());
 
         // BottomChin constraint does not impact this method, since when control's height changes,
         // #hasVisibleLayersOtherThan(BOTTOM_CHIN) already covers whether bottom chin will have
@@ -478,12 +523,12 @@ public class BottomAttachedUiObserver
     // Overlay Panel
 
     @Override
-    public void onOverlayPanelStateChanged(@OverlayPanel.PanelState int state, int color) {
+    public void onOverlayPanelStateChanged(@PanelState int state, int color) {
         mOverlayPanelColor = color;
         mOverlayPanelVisible =
-                (state == OverlayPanel.PanelState.PEEKED)
-                        || (state == OverlayPanel.PanelState.EXPANDED)
-                        || (state == OverlayPanel.PanelState.MAXIMIZED);
+                (state == PanelState.PEEKED)
+                        || (state == PanelState.EXPANDED)
+                        || (state == PanelState.MAXIMIZED);
         mOverlayPanelState = state;
         updateBottomAttachedColor();
     }
@@ -529,13 +574,15 @@ public class BottomAttachedUiObserver
 
         if (Objects.equals(newColor, mBottomSheetColor)
                 && isSheetVisible == mBottomSheetVisible
-                && mIsSheetAnchoredToBottomControls == isSheetBottomAnchored) {
+                && mIsSheetAnchoredToBottomControls == isSheetBottomAnchored
+                && currentState == mBottomSheetState) {
             return;
         }
 
         mBottomSheetVisible = isSheetVisible;
         mIsSheetAnchoredToBottomControls = isSheetBottomAnchored;
         mBottomSheetColor = newColor;
+        mBottomSheetState = currentState;
         updateBottomAttachedColor();
     }
 
@@ -593,5 +640,10 @@ public class BottomAttachedUiObserver
         mAccessorySheetVisible = visible;
         mAccessorySheetColor = color;
         updateBottomAttachedColor();
+    }
+
+    private boolean areNonBottomChinBottomControlsVisible() {
+        return mBottomControlsStacker.hasVisibleLayersOtherThan(
+                BottomControlsStacker.LayerType.BOTTOM_CHIN);
     }
 }

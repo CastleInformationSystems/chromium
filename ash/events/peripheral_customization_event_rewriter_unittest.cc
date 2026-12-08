@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <ranges>
 #include <variant>
 
 #include "ash/accelerators/accelerator_controller_impl.h"
@@ -19,7 +20,6 @@
 #include "ash/public/mojom/input_device_settings.mojom.h"
 #include "ash/shell.h"
 #include "ash/test/ash_test_base.h"
-#include "base/containers/adapters.h"
 #include "base/containers/flat_map.h"
 #include "base/notreached.h"
 #include "base/strings/string_util.h"
@@ -27,7 +27,11 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/aura/env.h"
+#include "ui/aura/window_tree_host.h"
 #include "ui/base/accelerators/ash/quick_insert_event_property.h"
+#include "ui/display/manager/display_manager.h"
+#include "ui/display/screen.h"
 #include "ui/events/ash/mojom/modifier_key.mojom-shared.h"
 #include "ui/events/base_event_utils.h"
 #include "ui/events/event.h"
@@ -44,6 +48,7 @@
 #include "ui/events/test/test_event_rewriter_continuation.h"
 #include "ui/events/test/test_event_source.h"
 #include "ui/events/types/event_type.h"
+#include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/point_f.h"
 #include "ui/gfx/geometry/vector2d.h"
 #include "ui/gfx/geometry/vector2d_f.h"
@@ -159,15 +164,16 @@ struct TestKey {
   // Returns press key event.
   static constexpr TestKeyEvent Pressed(ui::EventFlags flags = ui::EF_NONE) {
     return {ui::EventType::kKeyPressed, code,
-            (flags & ui::EF_SHIFT_DOWN) ? shifted_key : key, keycode,
-            flags | modifier_flag};
+            ui::DomKey((flags & ui::EF_SHIFT_DOWN) ? shifted_key : key),
+            keycode, flags | modifier_flag};
   }
 
   // Returns release key event.
   static constexpr TestKeyEvent Released(ui::EventFlags flags = ui::EF_NONE) {
     // Note: modifier flag should not be present on release events.
     return {ui::EventType::kKeyReleased, code,
-            (flags & ui::EF_SHIFT_DOWN) ? shifted_key : key, keycode, flags};
+            ui::DomKey((flags & ui::EF_SHIFT_DOWN) ? shifted_key : key),
+            keycode, flags};
   }
 
   // Returns press then release key events.
@@ -511,8 +517,6 @@ class PeripheralCustomizationEventRewriterTest : public AshTestBase {
 
   // testing::Test:
   void SetUp() override {
-    scoped_feature_list_.InitWithFeatures({features::kPeripheralCustomization},
-                                          {});
     AshTestBase::SetUp();
     controller_scoped_resetter_ = std::make_unique<
         InputDeviceSettingsController::ScopedResetterForTest>();
@@ -566,7 +570,6 @@ class PeripheralCustomizationEventRewriterTest : public AshTestBase {
     controller_.reset();
     controller_scoped_resetter_.reset();
     AshTestBase::TearDown();
-    scoped_feature_list_.Reset();
     metrics_manager_.reset();
   }
 
@@ -631,7 +634,7 @@ class PeripheralCustomizationEventRewriterTest : public AshTestBase {
 
     // Send modifier key release events to unset rewriter'.s modifier flag
     // state.
-    for (const auto& modifier : base::Reversed(kModifierList)) {
+    for (const auto& modifier : std::views::reverse(kModifierList)) {
       if (!(extra_flags & modifier.flag)) {
         continue;
       }
@@ -755,7 +758,6 @@ class PeripheralCustomizationEventRewriterTest : public AshTestBase {
       controller_scoped_resetter_;
   std::unique_ptr<testing::NiceMock<TestInputDeviceSettingsController>>
       controller_;
-  base::test::ScopedFeatureList scoped_feature_list_;
   mojom::KeyboardPtr keyboard_;
   mojom::MousePtr mouse_;
   mojom::GraphicsTabletPtr graphics_tablet_;
@@ -1976,6 +1978,54 @@ TEST_P(StaticShortcutActionMouseButtonRewritingTest, KeyEventRewrite) {
     test_mouse_event->flags = test_mouse_event->flags | ui::EF_COMMAND_DOWN;
   }
   EXPECT_EQ(expected_events, RunRewriter({KeyA::Typed()}, ui::EF_COMMAND_DOWN));
+}
+
+TEST_F(PeripheralCustomizationEventRewriterTest,
+       RewrittenMouseButtonLocationUsesClampedPixelOverscan) {
+  UpdateDisplay("1920x1080*2");
+  const int64_t display_id = GetPrimaryDisplay().id();
+  mouse_->settings->button_remappings.push_back(mojom::ButtonRemapping::New(
+      "",
+      mojom::Button::NewCustomizableButton(mojom::CustomizableButton::kForward),
+      mojom::RemappingAction::NewStaticShortcutAction(
+          mojom::StaticShortcutAction::kLeftClick)));
+
+  // Valid overscan on a 2x display (TLBR(10, 15, 10, 15) DIP = TLBR(20, 30,
+  // 20, 30) px): cursor at (10, 20) DIP maps to (10*2 + 30, 20*2 + 20) =
+  // (50, 60) in host pixels.
+  display_manager()->SetOverscanInsets(display_id,
+                                       gfx::Insets::TLBR(10, 15, 10, 15));
+  aura::Env::GetInstance()->SetLastMouseLocation({10, 20});
+  ASSERT_EQ(gfx::Point(10, 20), display::Screen::Get()->GetCursorScreenPoint());
+
+  ui::MouseEvent press_event = CreateMouseButtonEvent(
+      ui::EventType::kMousePressed, ui::EF_FORWARD_MOUSE_BUTTON,
+      ui::EF_FORWARD_MOUSE_BUTTON);
+  ui::SetForwardBackMouseButtonProperty(press_event, BTN_FORWARD);
+  ASSERT_FALSE(source_.Send(&press_event).dispatcher_destroyed);
+  auto rewritten_events = sink_.TakeEvents();
+  ASSERT_EQ(1u, rewritten_events.size());
+  ASSERT_TRUE(rewritten_events[0]->IsMouseEvent());
+  EXPECT_EQ(gfx::PointF(50, 60),
+            rewritten_events[0]->AsMouseEvent()->location_f());
+  gfx::Point root_dip_point = rewritten_events[0]->AsMouseEvent()->location();
+  Shell::GetPrimaryRootWindow()->GetHost()->ConvertPixelsToDIP(&root_dip_point);
+  EXPECT_EQ(gfx::Point(10, 20), root_dip_point);
+
+  // Oversized overscan (500 DIP -> clamped to 480x270 px on 1920x1080*2):
+  // cursor at (10, 20) DIP maps to (20 + 480, 40 + 270) = (500, 310) in host
+  // pixels rather than using unclamped 500.
+  display_manager()->SetOverscanInsets(display_id, gfx::Insets(500));
+  aura::Env::GetInstance()->SetLastMouseLocation({10, 20});
+  ASSERT_FALSE(source_.Send(&press_event).dispatcher_destroyed);
+  rewritten_events = sink_.TakeEvents();
+  ASSERT_EQ(1u, rewritten_events.size());
+  ASSERT_TRUE(rewritten_events[0]->IsMouseEvent());
+  EXPECT_EQ(gfx::PointF(500, 310),
+            rewritten_events[0]->AsMouseEvent()->location_f());
+  root_dip_point = rewritten_events[0]->AsMouseEvent()->location();
+  Shell::GetPrimaryRootWindow()->GetHost()->ConvertPixelsToDIP(&root_dip_point);
+  EXPECT_EQ(gfx::Point(10, 20), root_dip_point);
 }
 
 }  // namespace ash

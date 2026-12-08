@@ -9,8 +9,10 @@ import android.text.TextUtils;
 
 import androidx.annotation.StringDef;
 
+import org.chromium.base.DeviceInfo;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.notifications.R;
 import org.chromium.components.browser_ui.notifications.channels.ChannelDefinitions;
 
@@ -43,7 +45,7 @@ public class ChromeChannelDefinitions extends ChannelDefinitions {
      * set of channels returned by {@link #getStartupChannelIds()} or {@link #getLegacyChannelIds()}
      * changes.
      */
-    static final int CHANNELS_VERSION = 7;
+    static final int CHANNELS_VERSION = 9;
 
     private static class LazyHolder {
         private static final ChromeChannelDefinitions sInstance = new ChromeChannelDefinitions();
@@ -57,9 +59,20 @@ public class ChromeChannelDefinitions extends ChannelDefinitions {
 
     /**
      * Keeps the value consistent with {@link
-     * org.chromium.webapk.shell_apk.WebApkServiceImplWrapper#DEFAULT_NOTIFICATION_CHANNEL_ID}.
+     * org.chromium.webapk.lib.common.WebApkConstants#DEFAULT_NOTIFICATION_CHANNEL_ID}.
      */
     public static final String CHANNEL_ID_WEBAPKS = "default_channel_id";
+
+    /**
+     * Keeps the value consistent with {@link
+     * org.chromium.webapk.lib.common.WebApkConstants#HIGH_PRIORITY_NOTIFICATION_CHANNEL_ID}.
+     */
+    public static final String CHANNEL_ID_WEBAPKS_HIGH_PRIORITY = "default_channel_id_high";
+
+    public static boolean isHighPrioritySiteNotificationsEnabled() {
+        return DeviceInfo.isDesktop()
+                && ChromeFeatureList.sHighPrioritySiteNotifications.isEnabled();
+    }
 
     /**
      * To define a new channel, add the channel ID to this StringDef and add a new entry to
@@ -96,7 +109,9 @@ public class ChromeChannelDefinitions extends ChannelDefinitions {
         ChannelId.BLUETOOTH,
         ChannelId.USB,
         ChannelId.SERIAL,
-        ChannelId.TIPS
+        ChannelId.TIPS, // Deprecated, use TIPS_V2.
+        ChannelId.TIPS_V2,
+        ChannelId.CHROME_FINDS,
     })
     @Retention(RetentionPolicy.SOURCE)
     public @interface ChannelId {
@@ -133,12 +148,14 @@ public class ChromeChannelDefinitions extends ChannelDefinitions {
         String USB = "usb";
         String SERIAL = "serial";
         String TIPS = "tips";
+        String TIPS_V2 = "tips_v2";
+        String CHROME_FINDS = "chrome_finds";
     }
 
     // clang-format off
     // LINT.ThenChange(
     //   //tools/metrics/histograms/metadata/mobile/histograms.xml:NotificationChannelId,
-    //   //chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/NotificationUmaTracker.java:NotificationChannelId
+    //   ../NotificationUmaTracker.java:NotificationChannelId
     // )
     // clang-format on
 
@@ -381,16 +398,25 @@ public class ChromeChannelDefinitions extends ChannelDefinitions {
                             NotificationManager.IMPORTANCE_LOW,
                             ChannelGroupId.GENERAL));
 
-            // The tips notification channel will appear for all users but will be defaulted off and
-            // include an opt in promo that directs users to turning it on.
+            // The tips notification channel will appear for users who opted in.
+            // For new users, it will be created when they explicitly opt in.
             map.put(
-                    ChannelId.TIPS,
+                    ChannelId.TIPS_V2,
                     PredefinedChannel.create(
-                            ChannelId.TIPS,
+                            ChannelId.TIPS_V2,
                             R.string.notification_category_tips,
-                            NotificationManager.IMPORTANCE_NONE,
+                            NotificationManager.IMPORTANCE_DEFAULT,
                             ChannelGroupId.GENERAL));
-            startup.add(ChannelId.TIPS);
+
+            // The finds notification channel will be added to the notification settings when a user
+            // explicitly accepts or declines the opt-in promo for the first time.
+            map.put(
+                    ChannelId.CHROME_FINDS,
+                    PredefinedChannel.create(
+                            ChannelId.CHROME_FINDS,
+                            R.string.notification_category_finds,
+                            NotificationManager.IMPORTANCE_DEFAULT,
+                            ChannelGroupId.GENERAL));
 
             MAP = Collections.unmodifiableMap(map);
             STARTUP = Collections.unmodifiableSet(startup);
@@ -406,6 +432,7 @@ public class ChromeChannelDefinitions extends ChannelDefinitions {
         ChromeChannelDefinitions.ChannelId.SITES,
         ChromeChannelDefinitions.ChannelId.PERMISSION_REQUESTS,
         ChromeChannelDefinitions.ChannelId.PERMISSION_REQUESTS_HIGH,
+        ChromeChannelDefinitions.ChannelId.TIPS,
     };
 
     // Map defined in static inner class so it's only initialized lazily.
@@ -461,6 +488,8 @@ public class ChromeChannelDefinitions extends ChannelDefinitions {
     @Override
     public boolean isValidNonPredefinedChannelId(String channelId) {
         return SiteChannelsManager.isValidSiteChannelId(channelId)
-                || TextUtils.equals(channelId, ChromeChannelDefinitions.CHANNEL_ID_WEBAPKS);
+                || TextUtils.equals(channelId, ChromeChannelDefinitions.CHANNEL_ID_WEBAPKS)
+                || TextUtils.equals(
+                        channelId, ChromeChannelDefinitions.CHANNEL_ID_WEBAPKS_HIGH_PRIORITY);
     }
 }

@@ -19,6 +19,7 @@
 #include "base/memory/raw_ptr_exclusion.h"
 #include "base/no_destructor.h"
 #include "base/rand_util.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
@@ -238,6 +239,11 @@ static const MimeInfo kSecondaryMappings[] = {
      "docx"},
     {"application/x-gzip", "gz,tgz"},
     {"application/x-mpegurl", "m3u8"},
+#if BUILDFLAG(IS_CHROMEOS)
+    // ChromeOS builds without the XDG shared-mime-info database (USE="-mime")
+    // to save rootfs space, so the platform lookup cannot resolve .p12/.pfx.
+    {"application/x-pkcs12", "p12,pfx"},
+#endif
     {"application/x-shockwave-flash", "swf,swl"},
     {"application/x-tar", "tar"},
     {"application/x-x509-ca-cert", "cer,crt"},
@@ -253,6 +259,7 @@ static const MimeInfo kSecondaryMappings[] = {
     {"message/rfc822", "eml"},
     {"text/calendar", "ics"},
     {"text/html", "ehtml"},
+    {"text/markdown", "md"},
     {"text/plain", "txt,text"},
     {"text/vtt", "vtt"},
     {"text/x-sh", "sh"},
@@ -659,9 +666,16 @@ bool MimeUtil::IsValidTopLevelMimeType(std::string_view type_string) const {
     }
   }
 
-  return type_string.size() > 2 &&
-         base::StartsWith(type_string, "x-",
-                          base::CompareCase::INSENSITIVE_ASCII);
+  // FreeDesktop pseudo-MIME types (such as "x-scheme-handler", "x-content",
+  // "x-directory", and "x-special") are used for non-file OS associations
+  // (e.g. URL schemes, removable media autorun, directory opening, or special
+  // device nodes), not IANA media types.
+  if (lower_type == "x-scheme-handler" || lower_type == "x-content" ||
+      lower_type == "x-directory" || lower_type == "x-special") {
+    return false;
+  }
+
+  return lower_type.size() > 2 && lower_type.starts_with("x-");
 }
 
 //----------------------------------------------------------------------------
@@ -946,23 +960,38 @@ NET_EXPORT std::string GenerateMimeMultipartBoundary() {
   return result;
 }
 
+namespace {
+
+void AddContentTypeAndValue(const std::string& value,
+                            const std::string& content_type,
+                            std::string* post_data) {
+  DCHECK(post_data);
+
+  if (!content_type.empty()) {
+    // If Content-type is specified, the next line is that.
+    base::StrAppend(post_data, {"Content-Type: ", content_type, "\r\n"});
+  }
+  // Leave an empty line and append the value.
+  base::StrAppend(post_data, {"\r\n", value, "\r\n"});
+}
+
+}  // namespace
+
 void AddMultipartValueForUpload(const std::string& value_name,
                                 const std::string& value,
                                 const std::string& mime_boundary,
                                 const std::string& content_type,
                                 std::string* post_data) {
   DCHECK(post_data);
-  // First line is the boundary.
-  post_data->append("--" + mime_boundary + "\r\n");
-  // Next line is the Content-disposition.
-  post_data->append("Content-Disposition: form-data; name=\"" +
-                    value_name + "\"\r\n");
-  if (!content_type.empty()) {
-    // If Content-type is specified, the next line is that.
-    post_data->append("Content-Type: " + content_type + "\r\n");
-  }
-  // Leave an empty line and append the value.
-  post_data->append("\r\n" + value + "\r\n");
+
+  base::StrAppend(
+      post_data,
+      // First line is the boundary.
+      {"--", mime_boundary, "\r\n",
+       // Next line is the Content-disposition.
+       "Content-Disposition: form-data; name=\"", value_name, "\"\r\n"});
+
+  AddContentTypeAndValue(value, content_type, post_data);
 }
 
 void AddMultipartValueForUploadWithFileName(const std::string& value_name,
@@ -972,23 +1001,21 @@ void AddMultipartValueForUploadWithFileName(const std::string& value_name,
                                             const std::string& content_type,
                                             std::string* post_data) {
   DCHECK(post_data);
-  // First line is the boundary.
-  post_data->append("--" + mime_boundary + "\r\n");
-  // Next line is the Content-disposition.
-  post_data->append("Content-Disposition: form-data; name=\"" + value_name +
-                    "\"; filename=\"" + file_name + "\"\r\n");
-  if (!content_type.empty()) {
-    // If Content-type is specified, the next line is that.
-    post_data->append("Content-Type: " + content_type + "\r\n");
-  }
-  // Leave an empty line and append the value.
-  post_data->append("\r\n" + value + "\r\n");
+
+  base::StrAppend(post_data,
+                  // First line is the boundary.
+                  {"--", mime_boundary, "\r\n",
+                   // Next line is the Content-disposition.
+                   "Content-Disposition: form-data; name=\"", value_name,
+                   "\"; filename=\"", file_name, "\"\r\n"});
+
+  AddContentTypeAndValue(value, content_type, post_data);
 }
 
 void AddMultipartFinalDelimiterForUpload(const std::string& mime_boundary,
                                          std::string* post_data) {
   DCHECK(post_data);
-  post_data->append("--" + mime_boundary + "--\r\n");
+  base::StrAppend(post_data, {"--", mime_boundary, "--\r\n"});
 }
 
 // TODO(toyoshim): We may prefer to implement a strict RFC2616 media-type
@@ -1004,7 +1031,7 @@ std::optional<std::string> ExtractMimeTypeFromMediaType(
   std::string subtype;
   if (ParseMimeTypeWithoutParameter(type_string.substr(0, end), &top_level_type,
                                     &subtype)) {
-    return top_level_type + "/" + subtype;
+    return base::StrCat({top_level_type, "/", subtype});
   }
   return std::nullopt;
 }

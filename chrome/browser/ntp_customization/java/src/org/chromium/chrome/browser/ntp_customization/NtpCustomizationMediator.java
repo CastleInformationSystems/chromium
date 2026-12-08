@@ -13,33 +13,37 @@ import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoor
 import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinator.BottomSheetType.SINGLE_THEME_COLLECTION;
 import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinator.BottomSheetType.THEME;
 import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinator.BottomSheetType.THEME_COLLECTIONS;
-import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils.NtpBackgroundType.THEME_COLLECTION;
+import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinator.BottomSheetType.THEME_TIP;
 import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationViewProperties.LAYOUT_TO_DISPLAY;
 import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationViewProperties.LIST_CONTAINER_VIEW_DELEGATE;
 import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationViewProperties.MAIN_BOTTOM_SHEET_FEED_SECTION_SUBTITLE;
 import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationViewProperties.MAIN_BOTTOM_SHEET_MVT_SECTION_SUBTITLE;
 
+import android.app.Activity;
 import android.content.Context;
-import android.graphics.Bitmap;
 import android.view.View;
 import android.widget.ViewFlipper;
 
 import androidx.annotation.StringRes;
 import androidx.annotation.VisibleForTesting;
 
+import org.chromium.base.ApplicationStatus;
+import org.chromium.base.DeviceInfo;
 import org.chromium.base.ResettersForTesting;
+import org.chromium.base.TimeUtils;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.feed.FeedFeatures;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.ntp_customization.theme.NtpCustomizationPromoManager;
+import org.chromium.chrome.browser.ntp_customization.theme.NtpCustomizationPromoManager.SnackBarState;
 import org.chromium.chrome.browser.ntp_customization.theme.NtpThemeStateProvider;
 import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
+import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetContent;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetObserver;
-import org.chromium.components.browser_ui.bottomsheet.EmptyBottomSheetObserver;
 import org.chromium.components.prefs.PrefService;
 import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.components.search_engines.TemplateUrlService.TemplateUrlServiceObserver;
@@ -61,11 +65,7 @@ import java.util.function.Supplier;
 @NullMarked
 public class NtpCustomizationMediator implements TemplateUrlServiceObserver {
     // Defines the back navigation hierarchy for theme-related bottom sheets. <Child, Parent>
-    private final Map<Integer, Integer> mThemeBackNavigationMap =
-            Map.ofEntries(
-                    Map.entry(SINGLE_THEME_COLLECTION, THEME_COLLECTIONS),
-                    Map.entry(THEME_COLLECTIONS, THEME),
-                    Map.entry(CHROME_COLORS, THEME));
+    private final Map<Integer, Integer> mThemeBackNavigationMap = new HashMap<>();
 
     /**
      * A map of <{@link NtpCustomizationCoordinator.BottomSheetType}, view's position index in the
@@ -81,13 +81,13 @@ public class NtpCustomizationMediator implements TemplateUrlServiceObserver {
     private final List<Integer> mListContent;
     private final Supplier<@Nullable Profile> mProfileSupplier;
     private final @Nullable PropertyModel mContainerPropertyModel;
-    private final boolean mNtpCustomizationForMvtFeatureEnabled;
     private final WindowAndroid mWindowAndroid;
     private final Context mContext;
-    private @Nullable Profile mProfile;
+    private final boolean mIsNtpCustomizationSyncEnabled;
+    private final Runnable mShowMainBottomSheetRunnable;
+    private final @Nullable Profile mProfile;
     private @Nullable Integer mCurrentBottomSheet;
     private boolean mShouldRecreate;
-    private @Nullable Bitmap mNewThemeCollectionImage;
     private @Nullable TemplateUrlService mTemplateUrlService;
     private boolean mIsDefaultSearchEngineGoogle;
     private static @Nullable PrefService sPrefServiceForTest;
@@ -99,22 +99,39 @@ public class NtpCustomizationMediator implements TemplateUrlServiceObserver {
             PropertyModel viewFlipperPropertyModel,
             @Nullable PropertyModel containerPropertyModel,
             Supplier<@Nullable Profile> profileSupplier,
-            WindowAndroid windowAndroid) {
+            WindowAndroid windowAndroid,
+            SnackbarManager snackbarManager,
+            Runnable showMainBottomSheetRunnable) {
         mBottomSheetController = bottomSheetController;
         mBottomSheetContent = bottomSheetContent;
         mViewFlipperPropertyModel = viewFlipperPropertyModel;
         mContainerPropertyModel = containerPropertyModel;
         mProfileSupplier = profileSupplier;
         mWindowAndroid = windowAndroid;
+        mShowMainBottomSheetRunnable = showMainBottomSheetRunnable;
         mViewFlipperMap = new HashMap<>();
         mTypeToListenersMap = new HashMap<>();
         mContext = context;
-        mListContent = buildListContent(context);
-        mNtpCustomizationForMvtFeatureEnabled =
-                ChromeFeatureList.sNewTabPageCustomizationForMvt.isEnabled();
+
+        mIsNtpCustomizationSyncEnabled = NtpCustomizationUtils.isNTPCustomizationSyncEnabled();
+
+        Profile profile = mProfileSupplier.get();
+        assumeNonNull(profile);
+        mProfile = profile.getOriginalProfile();
+        maybeRegisterTemplateUrlServiceObserver(mProfile);
+
+        // For standalone bottom sheets, mContainerPropertyModel of the main bottom sheet is null
+        // because they do not need it. In these cases, we skip building the list content of the
+        // main bottom sheet.
+        mListContent = mContainerPropertyModel != null ? buildListContent(context) : List.of();
+
+        // Initializes the back navigation map.
+        mThemeBackNavigationMap.put(SINGLE_THEME_COLLECTION, THEME_COLLECTIONS);
+        mThemeBackNavigationMap.put(THEME_COLLECTIONS, THEME);
+        mThemeBackNavigationMap.put(CHROME_COLORS, THEME);
 
         mBottomSheetObserver =
-                new EmptyBottomSheetObserver() {
+                new BottomSheetObserver() {
                     @Override
                     public void onSheetOpened(@BottomSheetController.StateChangeReason int reason) {
                         mBottomSheetContent.onSheetOpened();
@@ -122,19 +139,29 @@ public class NtpCustomizationMediator implements TemplateUrlServiceObserver {
 
                     @Override
                     public void onSheetClosed(@BottomSheetController.StateChangeReason int reason) {
-                        // Pick and save the primary color if a new theme collection image is
-                        // selected.
-                        if (NtpCustomizationConfigManager.getInstance().getBackgroundType()
-                                        == THEME_COLLECTION
-                                && mNewThemeCollectionImage != null) {
-                            NtpCustomizationUtils.pickAndSavePrimaryColor(mNewThemeCollectionImage);
-                        }
+                        NtpCustomizationConfigManager configManager =
+                                NtpCustomizationConfigManager.getInstance();
                         mBottomSheetContent.onSheetClosed();
                         mBottomSheetController.removeObserver(mBottomSheetObserver);
                         // Notify to recreate activities if a new customized theme color is selected
                         // or removed.
                         if (mShouldRecreate) {
+                            // Saves the newly selected theme data to the local history list in the
+                            // SharedPreference.
+                            configManager.maybeSaveUserSelectedBackgroundTypeToSharedPreference(
+                                    mContext);
+                            if (context instanceof Activity activity) {
+                                NtpCustomizationPromoManager.maybeUpdateShowThemeTipSnackbarState(
+                                        SnackBarState.PENDING_ON_RECREATE,
+                                        ApplicationStatus.getTaskId(activity));
+                            }
+                            NtpCustomizationUtils.setLastApplyThemeTimestampToSharedPreference(
+                                    TimeUtils.currentTimeMillis());
                             NtpThemeStateProvider.getInstance().notifyApplyThemeChanges();
+                        } else {
+                            NtpCustomizationPromoManager
+                                    .maybeShowHomepageCustomizationSnackbarOnDismiss(
+                                            context, snackbarManager);
                         }
                     }
                 };
@@ -175,16 +202,11 @@ public class NtpCustomizationMediator implements TemplateUrlServiceObserver {
         mShouldRecreate = isDifferentColor;
     }
 
-    // Called when a new theme collection image is selected or removed.
-    void onNewThemeCollectionImageSelected(@Nullable Bitmap image) {
-        mNewThemeCollectionImage = image;
-    }
-
     /** Handles system back press and back button clicks on the bottom sheet. */
     void backPressOnCurrentBottomSheet() {
         if (mCurrentBottomSheet == null) return;
 
-        if (mCurrentBottomSheet == MAIN) {
+        if (mCurrentBottomSheet == MAIN || mCurrentBottomSheet == THEME_TIP) {
             dismissBottomSheet(/* animate= */ true);
             return;
         }
@@ -195,15 +217,14 @@ public class NtpCustomizationMediator implements TemplateUrlServiceObserver {
         if (parentSheet != null) {
             showBottomSheet(parentSheet);
         } else {
-            showBottomSheet(MAIN);
+            mShowMainBottomSheetRunnable.run();
 
             // Updates the visibility status (on or off) of the feeds section in the main bottom
             // sheet.
             updateFeedSectionSubtitle(getPrefService().getBoolean(Pref.ARTICLES_LIST_VISIBLE));
 
             boolean isMvtVisible =
-                    mNtpCustomizationForMvtFeatureEnabled
-                            && NtpCustomizationConfigManager.getInstance().getPrefIsMvtToggleOn();
+                    NtpCustomizationConfigManager.getInstance().getPrefIsMvtToggleOn();
             updateMvtSectionSubtitle(isMvtVisible);
         }
     }
@@ -309,30 +330,22 @@ public class NtpCustomizationMediator implements TemplateUrlServiceObserver {
      */
     @VisibleForTesting
     List<Integer> buildListContent(Context context) {
-        Profile profile = mProfileSupplier.get();
-        if (profile == null) {
-            return List.of(NTP_CARDS);
-        }
-
-        mProfile = profile.getOriginalProfile();
-        maybeRegisterTemplateUrlServiceObserver(mProfile);
-
         List<Integer> content = new ArrayList<>();
-        if (ChromeFeatureList.sNewTabPageCustomizationForMvt.isEnabled()) {
-            content.add(MVT);
+        content.add(MVT);
+
+        if (!DeviceInfo.isDesktop()) {
+            content.add(NTP_CARDS);
         }
-        content.add(NTP_CARDS);
+        assumeNonNull(mProfile);
         if (FeedFeatures.isFeedEnabled(mProfile)) {
             content.add(FEED);
         }
 
-        if (NtpCustomizationUtils.isNtpThemeCustomizationEnabled()) {
-            boolean isTablet = DeviceFormFactor.isNonMultiDisplayContextOnTablet(context);
-            if (isTablet
-                    || NtpCustomizationUtils.canEnableEdgeToEdgeForCustomizedTheme(
-                            mWindowAndroid, isTablet)) {
-                content.add(THEME);
-            }
+        if (!mIsNtpCustomizationSyncEnabled
+                && NtpCustomizationUtils.isNtpThemeCustomizationEnabled(
+                        mWindowAndroid,
+                        DeviceFormFactor.isNonMultiDisplayContextOnTablet(context))) {
+            content.add(THEME);
         }
         return content;
     }
@@ -348,6 +361,7 @@ public class NtpCustomizationMediator implements TemplateUrlServiceObserver {
         mViewFlipperMap.clear();
         mTypeToListenersMap.clear();
         mListContent.clear();
+        mCurrentBottomSheet = null;
     }
 
     /**
@@ -369,6 +383,10 @@ public class NtpCustomizationMediator implements TemplateUrlServiceObserver {
         mContainerPropertyModel.set(
                 MAIN_BOTTOM_SHEET_MVT_SECTION_SUBTITLE,
                 isMvtVisible ? R.string.text_on : R.string.text_off);
+    }
+
+    void setParentForBackOperations(Integer childType, Integer parentType) {
+        mThemeBackNavigationMap.put(childType, parentType);
     }
 
     /** Returns the source id of the feed section subtitle. */
@@ -438,6 +456,8 @@ public class NtpCustomizationMediator implements TemplateUrlServiceObserver {
             dismissBottomSheet(/* animate= */ true);
             return;
         }
+
+        if (mContainerPropertyModel == null) return;
 
         List<Integer> newListContent = buildListContent(mContext);
 

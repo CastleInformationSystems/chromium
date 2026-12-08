@@ -115,9 +115,27 @@ ContentSerializedNavigationBuilder::ToNavigationEntry(
   if (navigation->encoded_page_state_.empty()) {
     // Ensure that the deserialized/restored content::NavigationEntry (and
     // the content::FrameNavigationEntry underneath) has a valid PageState.
-    entry->SetPageState(
-        blink::PageState::CreateFromURL(navigation->virtual_url_),
-        restore_context);
+    //
+    // Synthesize the PageState from the entry's URL rather than from
+    // |navigation->virtual_url_|. CreateNavigationEntry() above ran the URL
+    // through BrowserURLHandler::RewriteURLIfNecessary(), so |entry| already
+    // holds the rewritten URL (e.g. the concrete New Tab Page that
+    // chrome://newtab maps to) while its virtual URL stays the URL the user
+    // sees. Building the PageState from the virtual URL discards that rewrite:
+    // SetPageState() regenerates the FrameNavigationEntry from the PageState,
+    // so the entry ends up with the unrewritten URL as its actual URL and
+    // navigates to it. That state also persists, because GetPageState()
+    // re-serializes it into the next session.
+    //
+    // For a URL that no handler rewrites the two are the same, so this is a
+    // no-op. It differs only for rewritten URLs, and the rewritten URL is what
+    // a PageState is meant to describe. Falls back to the virtual URL if a
+    // handler produced an empty one, so this cannot build a less valid
+    // PageState than using the virtual URL unconditionally would.
+    const GURL& page_state_url =
+        entry->GetURL().is_empty() ? navigation->virtual_url_ : entry->GetURL();
+    entry->SetPageState(blink::PageState::CreateFromURL(page_state_url),
+                        restore_context);
 
     // The |navigation|-based referrer set below might be inconsistent with the
     // referrer embedded inside the PageState set above.  Nevertheless, to
@@ -131,12 +149,45 @@ ContentSerializedNavigationBuilder::ToNavigationEntry(
     entry->SetReferrer(temporary_referrer);
   } else {
     // Note that PageState covers some of the values inside |navigation| (e.g.
-    // URL, Referrer).  Calling SetPageState will clobber these values in
+    // URL, Referrer). Calling SetPageState will clobber these values in
     // content::NavigationEntry (and FrameNavigationEntry(s) below), as long as
     // the PageState successfully decodes.
-    entry->SetPageState(blink::PageState::CreateFromEncodedData(
-                            navigation->encoded_page_state_),
-                        restore_context);
+    const GURL rewritten_url = entry->GetURL();
+    const blink::PageState decoded_page_state =
+        blink::PageState::CreateFromEncodedData(
+            navigation->encoded_page_state_);
+    if (!rewritten_url.is_empty() &&
+        rewritten_url != navigation->virtual_url_) {
+      // Decode into a temporary restore context so any intermediate throwaway
+      // FrameNavigationEntry does not pollute `restore_context` with dangling
+      // pointers if PageState is set again below.
+      std::unique_ptr<content::NavigationEntryRestoreContext> temp_context =
+          content::NavigationEntryRestoreContext::Create();
+      entry->SetPageState(decoded_page_state, temp_context.get());
+      if (entry->GetURL() == navigation->virtual_url_) {
+        entry->SetURL(rewritten_url);
+        if (rewritten_url.scheme() != navigation->virtual_url_.scheme()) {
+          // If the scheme changed during rewrite (e.g. migrating
+          // chrome-native:// to chrome://), the deserialized PageState contains
+          // frame state and origins from the old scheme. Synthesize a clean
+          // PageState for the new scheme and explicitly restore the referrer.
+          entry->SetPageState(blink::PageState::CreateFromURL(rewritten_url),
+                              restore_context);
+          entry->SetReferrer(temporary_referrer);
+        } else {
+          // NavigationEntryImpl::GetPageState() re-encodes the PageState with
+          // frame_entry->url() (i.e. `rewritten_url`) while preserving sequence
+          // numbers, form data, scroll positions, and referrer.
+          entry->SetPageState(entry->GetPageState(), restore_context);
+        }
+      } else {
+        // PageState contained a redirect to a different URL; register it in
+        // `restore_context`.
+        entry->SetPageState(decoded_page_state, restore_context);
+      }
+    } else {
+      entry->SetPageState(decoded_page_state, restore_context);
+    }
 
     // In theory the referrer information in the PageState should exactly match
     // the `navigation`-level data, but there are sometimes discrepancies in

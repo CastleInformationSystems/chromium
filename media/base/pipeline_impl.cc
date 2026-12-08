@@ -36,21 +36,23 @@
 #include "media/base/serial_runner.h"
 #include "media/base/timestamp_constants.h"
 #include "media/base/video_decoder_config.h"
+#include "media/base/video_transformation.h"
 
 #if BUILDFLAG(IS_WIN)
 #include "media/base/win/mf_feature_checks.h"
 #endif  // BUILDFLAG(IS_WIN)
 
-static const double kDefaultPlaybackRate = 0.0;
-static const float kDefaultVolume = 1.0f;
+static constexpr double kDefaultPlaybackRate = 0.0;
+static constexpr float kDefaultVolume = 1.0f;
 
 namespace media {
 
 namespace {
 
 gfx::Size GetRotatedVideoSize(VideoRotation rotation, gfx::Size natural_size) {
-  if (rotation == VIDEO_ROTATION_90 || rotation == VIDEO_ROTATION_270)
+  if (IsOrthogonal(rotation)) {
     return gfx::Size(natural_size.height(), natural_size.width());
+  }
   return natural_size;
 }
 
@@ -278,7 +280,7 @@ class PipelineImpl::RendererWrapper final : public DemuxerHost,
 
   const scoped_refptr<base::SequencedTaskRunner> media_task_runner_;
   const scoped_refptr<base::SingleThreadTaskRunner> main_task_runner_;
-  const raw_ptr<MediaLog, AcrossTasksDanglingUntriaged> media_log_;
+  const std::unique_ptr<MediaLog> media_log_;
 
   // A weak pointer to PipelineImpl. Must only use on the main task runner.
   base::WeakPtr<PipelineImpl> weak_pipeline_;
@@ -324,7 +326,7 @@ class PipelineImpl::RendererWrapper final : public DemuxerHost,
   PipelineStatusCallback create_renderer_done_cb_;
 
   // Called from non-media threads when an error occurs.
-  PipelineStatusCB error_cb_;
+  RepeatingPipelineStatusCallback error_cb_;
 
   base::WeakPtrFactory<RendererWrapper> weak_factory_{this};
 };
@@ -335,7 +337,7 @@ PipelineImpl::RendererWrapper::RendererWrapper(
     MediaLog* media_log)
     : media_task_runner_(std::move(media_task_runner)),
       main_task_runner_(std::move(main_task_runner)),
-      media_log_(media_log),
+      media_log_(MediaLog::CloneSafely(media_log)),
       demuxer_(nullptr),
       playback_rate_(kDefaultPlaybackRate),
       volume_(kDefaultVolume),
@@ -737,6 +739,8 @@ void PipelineImpl::RendererWrapper::CreateRendererInternal(
   if (!default_renderer_ ||
       (renderer_type &&
        default_renderer_->GetRendererType() != renderer_type.value())) {
+    default_renderer_.reset();
+
     // Create the Renderer asynchronously on the main task runner. Use
     // base::BindPostTaskToCurrentDefault to call OnRendererCreated() on the
     // media task runner.
@@ -908,6 +912,10 @@ void PipelineImpl::RendererWrapper::OnDemuxerCompletedTrackChange(
     // This can happen if the pipeline has been suspended.
     std::move(change_completed_cb).Run();
     return;
+  }
+
+  if (stream) {
+    renderer_ended_ = false;
   }
 
   shared_state_.media().renderer->OnTracksChanged(
@@ -1273,6 +1281,8 @@ void PipelineImpl::RendererWrapper::InitializeRenderer(
 void PipelineImpl::RendererWrapper::DestroyRenderer() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
+  default_renderer_.reset();
+
   // Destroy the renderer outside the lock scope to avoid holding the lock
   // while renderer is being destroyed (in case Renderer destructor is costly).
   std::unique_ptr<Renderer> renderer;
@@ -1286,7 +1296,7 @@ void PipelineImpl::RendererWrapper::ReportMetadata(StartType start_type) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
   PipelineMetadata metadata;
-  std::vector<DemuxerStream*> streams;
+  std::vector<raw_ptr<DemuxerStream>> streams;
 
   metadata.timeline_offset = demuxer_->GetTimelineOffset();
   // TODO(servolk): What should we do about metadata for multiple streams?
@@ -1354,7 +1364,7 @@ PipelineImpl::PipelineImpl(
     MediaLog* media_log)
     : media_task_runner_(media_task_runner),
       create_renderer_cb_(create_renderer_cb),
-      media_log_(media_log),
+      media_log_(MediaLog::CloneSafely(media_log)),
       client_(nullptr),
       playback_rate_(kDefaultPlaybackRate),
       volume_(kDefaultVolume),
@@ -1363,7 +1373,7 @@ PipelineImpl::PipelineImpl(
   DCHECK(create_renderer_cb_);
 
   renderer_wrapper_ = std::make_unique<RendererWrapper>(
-      media_task_runner_, std::move(main_task_runner), media_log_);
+      media_task_runner_, std::move(main_task_runner), media_log_.get());
 }
 
 PipelineImpl::~PipelineImpl() {

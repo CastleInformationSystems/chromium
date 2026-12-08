@@ -20,6 +20,7 @@
 
 #include "base/base_paths.h"
 #include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
@@ -96,24 +97,18 @@ void DeleteInstallTempDir(const base::FilePath& target_path) {
 // Processes uninstall WorkItems from install_worker in no-rollback-list.
 void ProcessChromeWorkItems(const InstallerState& installer_state) {
   std::unique_ptr<WorkItemList> work_item_list(WorkItem::CreateWorkItemList());
-  work_item_list->set_log_message(
-      "Cleanup OS upgrade command and deprecated per-user registrations");
+  work_item_list->set_log_message("Cleanup OS upgrade command");
   work_item_list->set_best_effort(true);
   work_item_list->set_rollback_enabled(false);
   AddOsUpgradeWorkItems(installer_state, base::FilePath(), base::Version(),
                         work_item_list.get());
-  // Perform a best-effort cleanup of per-user keys. On system-level installs
-  // this will only cleanup keys for the user running the uninstall but it was
-  // considered that this was good enough (better than triggering Active Setup
-  // for all users solely for this cleanup).
-  AddCleanupDeprecatedPerUserRegistrationsWorkItems(work_item_list.get());
   work_item_list->Do();
 }
 
 void ClearRlzProductState() {
-  const rlz_lib::AccessPoint points[] = {
-      rlz_lib::CHROME_OMNIBOX, rlz_lib::CHROME_HOME_PAGE,
-      rlz_lib::CHROME_APP_LIST, rlz_lib::NO_ACCESS_POINT};
+  const rlz_lib::AccessPoint points[] = {rlz_lib::CHROME_OMNIBOX,
+                                         rlz_lib::CHROME_HOME_PAGE,
+                                         rlz_lib::CHROME_APP_LIST};
 
   rlz_lib::ClearProductState(rlz_lib::CHROME, points);
 
@@ -159,8 +154,9 @@ class ProcessPathPrefixFilter : public base::ProcessFilter {
     // Test if |entry|'s file path starts with the prefix we're looking for.
     base::Process process(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,
                                         FALSE, entry.th32ProcessID));
-    if (!process.IsValid())
+    if (!process.IsValid()) {
       return false;
+    }
 
     DWORD path_len = MAX_PATH;
     wchar_t path_string[MAX_PATH];
@@ -247,11 +243,13 @@ bool ScheduleParentAndGrandparentForDeletion(const base::FilePath& path) {
 // directory is deleted, DELETE_NOT_EMPTY if it is not empty, and DELETE_FAILED
 // otherwise.
 DeleteResult DeleteEmptyDir(const base::FilePath& path) {
-  if (!base::IsDirectoryEmpty(path))
+  if (!base::IsDirectoryEmpty(path)) {
     return DELETE_NOT_EMPTY;
+  }
 
-  if (base::DeletePathRecursively(path))
+  if (base::DeletePathRecursively(path)) {
     return DELETE_SUCCEEDED;
+  }
 
   LOG(ERROR) << "Failed to delete folder: " << path.value();
   return DELETE_FAILED;
@@ -260,8 +258,9 @@ DeleteResult DeleteEmptyDir(const base::FilePath& path) {
 // Get the user data directory.
 base::FilePath GetUserDataDir() {
   base::FilePath path;
-  if (!base::PathService::Get(chrome::DIR_USER_DATA, &path))
+  if (!base::PathService::Get(chrome::DIR_USER_DATA, &path)) {
     return base::FilePath();
+  }
   return path;
 }
 
@@ -269,18 +268,20 @@ base::FilePath GetUserDataDir() {
 base::FilePath BackupLocalStateFile(const base::FilePath& user_data_dir) {
   base::FilePath backup;
   base::FilePath state_file(user_data_dir.Append(chrome::kLocalStateFilename));
-  if (!base::CreateTemporaryFile(&backup))
+  if (!base::CreateTemporaryFile(&backup)) {
     LOG(ERROR) << "Failed to create temporary file for Local State.";
-  else
+  } else {
     base::CopyFile(state_file, backup);
+  }
   return backup;
 }
 
 // Deletes a given user data directory as well as the containing product
 // directories if they are empty (e.g., "Google\Chrome").
 DeleteResult DeleteUserDataDir(const base::FilePath& user_data_dir) {
-  if (user_data_dir.empty())
+  if (user_data_dir.empty()) {
     return DELETE_SUCCEEDED;
+  }
 
   DeleteResult result = DELETE_SUCCEEDED;
   VLOG(1) << "Deleting user profile " << user_data_dir.value();
@@ -294,8 +295,9 @@ DeleteResult DeleteUserDataDir(const base::FilePath& user_data_dir) {
   if (!product_dir1.empty() &&
       DeleteEmptyDir(product_dir1) == DELETE_SUCCEEDED) {
     const base::FilePath product_dir2(product_dir1.DirName());
-    if (!product_dir2.empty())
+    if (!product_dir2.empty()) {
       DeleteEmptyDir(product_dir2);
+    }
   }
 
   return result;
@@ -315,8 +317,9 @@ DeleteResult DeleteChromeFilesAndFolders(const InstallerState& installer_state,
   DeleteResult result = DELETE_SUCCEEDED;
 
   base::FilePath installer_directory;
-  if (target_path.IsParent(setup_exe))
+  if (target_path.IsParent(setup_exe)) {
     installer_directory = setup_exe.DirName();
+  }
 
   // Enumerate all the files in target_path recursively (breadth-first).
   // We delete a file or folder unless it is a parent/child of the installer
@@ -448,10 +451,11 @@ void RemoveFiletypeRegistration(const InstallerState& installer_state,
       assoc.assign(cleared_assocs[i]);
 
       // Inelegant, but simpler than a pure data-driven approach.
-      if (assoc == L".htm" || assoc == L".html")
+      if (assoc == L".htm" || assoc == L".html") {
         replacement_prog_id = L"htmlfile";
-      else if (assoc == L".xht" || assoc == L".xhtml")
+      } else if (assoc == L".xht" || assoc == L".xhtml") {
         replacement_prog_id = L"xhtmlfile";
+      }
 
       if (!replacement_prog_id) {
         LOG(WARNING) << "No known replacement ProgID for " << assoc
@@ -580,13 +584,15 @@ DeleteResult DeleteChromeDirectoriesIfEmpty(
       result = DeleteEmptyDir(product_directory);
       if (result == DELETE_SUCCEEDED) {
         const base::FilePath vendor_directory(product_directory.DirName());
-        if (!vendor_directory.empty())
+        if (!vendor_directory.empty()) {
           result = DeleteEmptyDir(vendor_directory);
+        }
       }
     }
   }
-  if (result == DELETE_NOT_EMPTY)
+  if (result == DELETE_NOT_EMPTY) {
     result = DELETE_SUCCEEDED;
+  }
   return result;
 }
 
@@ -772,11 +778,9 @@ bool DeleteChromeRegistrationKeys(const InstallerState& installer_state,
   parent_key.push_back(base::FilePath::kSeparators[0]);
   const std::wstring::size_type base_length = parent_key.size();
   std::wstring child_key;
-  for (const wchar_t* const* proto =
-           &ShellUtil::kPotentialProtocolAssociations[0];
-       *proto != nullptr; UNSAFE_TODO(++proto)) {
+  for (std::wstring_view proto : ShellUtil::kPotentialProtocolAssociations) {
     parent_key.resize(base_length);
-    parent_key.append(*proto);
+    parent_key.append(proto);
     child_key.assign(parent_key).append(ShellUtil::kRegShellOpen);
     DeleteRegistryKeyIf(root, parent_key, child_key, WorkItem::kWow64Default,
                         nullptr, open_command_pred);
@@ -800,9 +804,9 @@ void RemoveChromeLegacyRegistryKeys(const base::FilePath& chrome_exe) {
 #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING
 
   HKEY roots[] = {HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER};
-  for (size_t i = 0; i < std::size(roots); ++i) {
+  for (HKEY root : roots) {
     std::wstring suffix;
-    if (UNSAFE_TODO(roots[i]) == HKEY_LOCAL_MACHINE) {
+    if (root == HKEY_LOCAL_MACHINE) {
       suffix = ShellUtil::GetCurrentInstallationSuffix(chrome_exe);
     }
 
@@ -811,23 +815,22 @@ void RemoveChromeLegacyRegistryKeys(const base::FilePath& chrome_exe) {
     ext_prog_id.push_back(base::FilePath::kSeparators[0]);
     ext_prog_id.append(kChromeExtProgId);
     ext_prog_id.append(suffix);
-    DeleteRegistryKey(UNSAFE_TODO(roots[i]), ext_prog_id,
-                      WorkItem::kWow64Default);
+    DeleteRegistryKey(root, ext_prog_id, WorkItem::kWow64Default);
 
     // Delete Software\Classes\.crx,
     std::wstring ext_association(ShellUtil::kRegClasses);
     ext_association.append(L"\\");
     ext_association.append(L".crx");
-    DeleteRegistryKey(UNSAFE_TODO(roots[i]), ext_association,
-                      WorkItem::kWow64Default);
+    DeleteRegistryKey(root, ext_association, WorkItem::kWow64Default);
   }
 }
 
 void UninstallFirewallRules(const base::FilePath& chrome_exe) {
   std::unique_ptr<FirewallManager> manager =
       FirewallManager::Create(chrome_exe);
-  if (manager)
+  if (manager) {
     manager->RemoveFirewallRules();
+  }
 }
 
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
@@ -897,8 +900,9 @@ InstallStatus UninstallProduct(const ModifyParams& modify_params,
     // no --force-uninstall so lets show some UI dialog boxes.
     status = IsChromeActiveOrUserCancelled(installer_state);
     if (status != installer::UNINSTALL_CONFIRMED &&
-        status != installer::UNINSTALL_DELETE_PROFILE)
+        status != installer::UNINSTALL_DELETE_PROFILE) {
       return status;
+    }
 
     const std::wstring suffix(
         ShellUtil::GetCurrentInstallationSuffix(chrome_exe));
@@ -1103,10 +1107,11 @@ InstallStatus UninstallProduct(const ModifyParams& modify_params,
 
   DeleteResult delete_result = DeleteChromeFilesAndFolders(
       installer_state, base::MakeAbsoluteFilePath(setup_exe));
-  if (delete_result == DELETE_FAILED)
+  if (delete_result == DELETE_FAILED) {
     ret = installer::UNINSTALL_FAILED;
-  else if (delete_result == DELETE_REQUIRES_REBOOT)
+  } else if (delete_result == DELETE_REQUIRES_REBOOT) {
     ret = installer::UNINSTALL_REQUIRES_REBOOT;
+  }
 
   if (delete_profile) {
     DeleteUserDataDir(user_data_dir);
@@ -1121,8 +1126,9 @@ InstallStatus UninstallProduct(const ModifyParams& modify_params,
 
   // Try and delete the preserved local state once the post-install
   // operations are complete.
-  if (!backup_state_file.empty())
+  if (!backup_state_file.empty()) {
     base::DeleteFile(backup_state_file);
+  }
 
   return ret;
 }
@@ -1215,8 +1221,9 @@ bool MoveSetupOutOfInstallFolder(const base::FilePath& setup_exe) {
   // Change the current directory to the TMP directory. See method comment
   // for details.
   VLOG(1) << "Changing current directory to: " << tmp_dir.value();
-  if (!base::SetCurrentDirectory(tmp_dir))
+  if (!base::SetCurrentDirectory(tmp_dir)) {
     PLOG(ERROR) << "Failed to change the current directory.";
+  }
 
   for (std::vector<base::FilePath>::const_iterator it = setup_files.begin();
        it != setup_files.end(); ++it) {

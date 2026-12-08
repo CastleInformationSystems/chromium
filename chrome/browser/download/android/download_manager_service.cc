@@ -13,6 +13,7 @@
 #include "base/android/path_utils.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
+#include "base/memory/singleton.h"
 #include "base/metrics/field_trial_params.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/single_thread_task_runner.h"
@@ -72,7 +73,7 @@ static ScopedJavaLocalRef<jobject>
 JNI_DownloadManagerService_CreateJavaDownloadItem(
     JNIEnv* env,
     download::DownloadItem* item) {
-  DCHECK(!item->IsTransient());
+  CHECK(!item->IsTransient(), base::NotFatalUntil::M161);
   return Java_DownloadItem_createDownloadItem(
       env, DownloadManagerService::CreateJavaDownloadInfo(env, item),
       item->GetStartTime().InMillisecondsSinceUnixEpoch(),
@@ -225,19 +226,6 @@ void DownloadManagerService::OpenDownload(download::DownloadItem* download,
   Java_DownloadManagerService_openDownloadItem(env, java_ref_, j_item, source);
 }
 
-void DownloadManagerService::HandleOMADownload(download::DownloadItem* download,
-                                               int64_t system_download_id) {
-  if (java_ref_.is_null())
-    return;
-
-  JNIEnv* env = base::android::AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> j_item =
-      JNI_DownloadManagerService_CreateJavaDownloadItem(env, download);
-
-  Java_DownloadManagerService_handleOMADownload(env, java_ref_, j_item,
-                                                system_download_id);
-}
-
 void DownloadManagerService::OpenDownload(JNIEnv* env,
                                           const std::string& download_guid,
                                           const JavaRef<jobject>& j_profile_key,
@@ -260,12 +248,9 @@ void DownloadManagerService::OpenDownloadsPage(
     return;
 
   JNIEnv* env = base::android::AttachCurrentThread();
-  if (profile->IsIncognitoProfile()) {
-    profile->GetOTRProfileID().ConvertToJavaOTRProfileID(env);
-  }
   Java_DownloadManagerService_openDownloadsPage(
       env,
-      profile->IsIncognitoProfile()
+      profile->IsPrimaryOTRProfileWithRegularParent()
           ? profile->GetOTRProfileID().ConvertToJavaOTRProfileID(env)
           : nullptr,
       static_cast<int>(download_open_source));
@@ -352,22 +337,6 @@ void DownloadManagerService::GetAllDownloadsInternal(ProfileKey* profile_key) {
       profile_key->GetProfileKeyAndroid()->GetJavaObject());
 }
 
-void DownloadManagerService::CheckForExternallyRemovedDownloads(
-    JNIEnv* env,
-    const JavaRef<jobject>& j_profile_key) {
-  // Once the DownloadManager is initlaized, DownloadHistory will check for the
-  // removal of history files. If the history query is not yet complete, ignore
-  // requests to check for externally removed downloads.
-  if (!is_manager_initialized_)
-    return;
-
-  content::DownloadManager* manager = GetDownloadManager(
-      ProfileKeyAndroid::FromProfileKeyAndroid(j_profile_key));
-  if (!manager)
-    return;
-  manager->CheckForHistoryFilesRemoval();
-}
-
 void DownloadManagerService::UpdateLastAccessTime(
     JNIEnv* env,
     const std::string& download_guid,
@@ -395,11 +364,17 @@ void DownloadManagerService::OnDownloadsInitialized(
     download::SimpleDownloadManagerCoordinator* coordinator,
     bool active_downloads_only) {
   if (active_downloads_only) {
-    OnPendingDownloadsLoaded();
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&DownloadManagerService::OnPendingDownloadsLoaded,
+                       base::Unretained(this)));
     return;
   }
   is_manager_initialized_ = true;
-  OnPendingDownloadsLoaded();
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&DownloadManagerService::OnPendingDownloadsLoaded,
+                     base::Unretained(this)));
   while (!profiles_with_pending_get_downloads_actions_.empty()) {
     ProfileKey* profile_key =
         profiles_with_pending_get_downloads_actions_.back();
@@ -562,9 +537,9 @@ void DownloadManagerService::OnPendingDownloadsLoaded() {
   auto result =
       std::ranges::find_if_not(coordinators_, &ProfileKey::IsOffTheRecord,
                                &Coordinators::value_type::first);
-  CHECK(result != coordinators_.end())
-      << "A non-OffTheRecord coordinator should exist when "
-         "OnPendingDownloadsLoaded is triggered.";
+  if (result == coordinators_.end()) {
+    return;
+  }
   ProfileKey* profile_key = result->first;
 
   // Kick-off the auto-resumption handler.
@@ -628,7 +603,7 @@ void DownloadManagerService::UpdateCoordinator(
 
 download::SimpleDownloadManagerCoordinator*
 DownloadManagerService::GetCoordinator(ProfileKey* profile_key) {
-  DCHECK(coordinators_.contains(profile_key));
+  CHECK(coordinators_.contains(profile_key), base::NotFatalUntil::M161);
   return coordinators_[profile_key];
 }
 

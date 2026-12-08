@@ -13,6 +13,7 @@ import android.graphics.Color;
 import android.graphics.drawable.Drawable;
 import android.text.TextUtils;
 import android.view.ContextThemeWrapper;
+import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -40,8 +41,8 @@ import org.chromium.base.test.params.ParameterizedRunner;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.Feature;
+import org.chromium.chrome.R;
 import org.chromium.chrome.test.ChromeJUnit4RunnerDelegate;
-import org.chromium.chrome.test.R;
 import org.chromium.components.browser_ui.modaldialog.ModalDialogTestUtils;
 import org.chromium.components.browser_ui.modaldialog.ModalDialogView;
 import org.chromium.ui.UiUtils;
@@ -71,8 +72,6 @@ public class ModalDialogViewRenderTest {
     public static BaseActivityTestRule<BlankUiTestActivity> sActivityTestRule =
             new BaseActivityTestRule<>(BlankUiTestActivity.class);
 
-    private static Activity sActivity;
-
     private final @ColorInt int mFakeBgColor;
 
     private Resources mResources;
@@ -88,7 +87,8 @@ public class ModalDialogViewRenderTest {
     @Rule
     public RenderTestRule mRenderTestRule =
             RenderTestRule.Builder.withPublicCorpus()
-                    .setRevision(2)
+                    .setRevision(3)
+                    .setDescription("Ligatures and contextual alternates disabled in UI text")
                     .setBugComponent(RenderTestRule.Component.UI_BROWSER_MOBILE_MESSAGES)
                     .build();
 
@@ -101,7 +101,7 @@ public class ModalDialogViewRenderTest {
 
     @BeforeClass
     public static void setupSuite() {
-        sActivity = sActivityTestRule.launchActivity(null);
+        sActivityTestRule.launchActivity(null);
     }
 
     // This helper function waits until the view is rendered trying to prevent flakiness.
@@ -121,7 +121,7 @@ public class ModalDialogViewRenderTest {
     private void setUpViews(int style, boolean forceWrapContentHeight) {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    Activity activity = sActivity;
+                    Activity activity = sActivityTestRule.getActivity();
                     mResources = activity.getResources();
                     mModelBuilder = new PropertyModel.Builder(ModalDialogProperties.ALL_KEYS);
 
@@ -167,7 +167,9 @@ public class ModalDialogViewRenderTest {
                 /* forceWrapContentHeight= */ true);
         final Drawable icon =
                 UiUtils.getTintedDrawable(
-                        sActivity, R.drawable.ic_add_24dp, R.color.default_icon_color_tint_list);
+                        sActivityTestRule.getActivity(),
+                        R.drawable.ic_add_24dp,
+                        R.color.default_icon_color_tint_list);
         createModel(
                 mModelBuilder
                         .with(ModalDialogProperties.TITLE, mResources, R.string.title)
@@ -184,12 +186,96 @@ public class ModalDialogViewRenderTest {
                 /* forceWrapContentHeight= */ true);
         final Drawable icon =
                 UiUtils.getTintedDrawable(
-                        sActivity, R.drawable.ic_add_24dp, R.color.default_icon_color_tint_list);
+                        sActivityTestRule.getActivity(),
+                        R.drawable.ic_add_24dp,
+                        R.color.default_icon_color_tint_list);
         createModel(
                 mModelBuilder
                         .with(ModalDialogProperties.TITLE, mResources, R.string.title)
                         .with(ModalDialogProperties.TITLE_END_ICON, icon));
+        waitForViewToBeRendered(mModalDialogView);
         mRenderTestRule.render(mModalDialogView, "title_and_title_end_icon");
+    }
+
+    @Test
+    @MediumTest
+    @Feature({"ModalDialog", "RenderTest"})
+    public void testRender_TitleAndTitleEndIcon_TopAligned() throws IOException {
+        setUpViews(
+                R.style.ThemeOverlay_BrowserUI_ModalDialog_TextPrimaryButton,
+                /* forceWrapContentHeight= */ true);
+        final Drawable icon =
+                UiUtils.getTintedDrawable(
+                        sActivityTestRule.getActivity(),
+                        R.drawable.ic_add_24dp,
+                        R.color.default_icon_color_tint_list);
+        createModel(
+                mModelBuilder
+                        .with(ModalDialogProperties.TITLE, mResources, R.string.title)
+                        .with(ModalDialogProperties.TITLE_END_ICON, icon)
+                        .with(ModalDialogProperties.TITLE_END_ICON_GRAVITY, Gravity.TOP));
+        waitForViewToBeRendered(mModalDialogView);
+        mRenderTestRule.render(mModalDialogView, "title_and_title_end_icon_top_aligned");
+    }
+
+    @Test
+    @MediumTest
+    @Feature({"ModalDialog", "RenderTest"})
+    public void testRender_MultiLineTitleAndTitleEndIcon() throws IOException {
+        setUpViews(
+                R.style.ThemeOverlay_BrowserUI_ModalDialog_TextPrimaryButton,
+                /* forceWrapContentHeight= */ true);
+        String longTitle =
+                "This is a significantly long title designed to test how the ModalDialogView"
+                        + " handles text wrapping across multiple lines when the title exceeds the"
+                        + " available width.";
+        final Drawable icon =
+                UiUtils.getTintedDrawable(
+                        sActivityTestRule.getActivity(),
+                        R.drawable.ic_add_24dp,
+                        R.color.default_icon_color_tint_list);
+        createModel(
+                mModelBuilder
+                        .with(ModalDialogProperties.TITLE, longTitle)
+                        .with(ModalDialogProperties.TITLE_END_ICON, icon)
+                        .with(ModalDialogProperties.POSITIVE_BUTTON_TEXT, mResources, R.string.ok)
+                        .with(
+                                ModalDialogProperties.NEGATIVE_BUTTON_TEXT,
+                                mResources,
+                                R.string.cancel));
+        waitForViewToBeRendered(mModalDialogView);
+        mRenderTestRule.render(mModalDialogView, "multi_line_title_and_title_end_icon");
+    }
+
+    @Test
+    @MediumTest
+    @Feature({"ModalDialog", "RenderTest"})
+    public void testRender_MultiLineTitleAndTitleEndIcon_TopAligned() throws IOException {
+        setUpViews(
+                R.style.ThemeOverlay_BrowserUI_ModalDialog_TextPrimaryButton,
+                /* forceWrapContentHeight= */ true);
+        String longTitle =
+                "This is a significantly long title designed to test how the ModalDialogView"
+                        + " handles text wrapping across multiple lines when the title exceeds the"
+                        + " available width.";
+        final Drawable icon =
+                UiUtils.getTintedDrawable(
+                        sActivityTestRule.getActivity(),
+                        R.drawable.ic_add_24dp,
+                        R.color.default_icon_color_tint_list);
+        createModel(
+                mModelBuilder
+                        .with(ModalDialogProperties.TITLE, longTitle)
+                        .with(ModalDialogProperties.TITLE_END_ICON, icon)
+                        .with(ModalDialogProperties.TITLE_END_ICON_GRAVITY, Gravity.TOP)
+                        .with(ModalDialogProperties.POSITIVE_BUTTON_TEXT, mResources, R.string.ok)
+                        .with(
+                                ModalDialogProperties.NEGATIVE_BUTTON_TEXT,
+                                mResources,
+                                R.string.cancel));
+        waitForViewToBeRendered(mModalDialogView);
+        mRenderTestRule.render(
+                mModalDialogView, "multi_line_title_and_title_end_icon_top_aligned");
     }
 
     @Test
@@ -209,7 +295,9 @@ public class ModalDialogViewRenderTest {
         // Load the title icon
         final Drawable icon =
                 UiUtils.getTintedDrawable(
-                        sActivity, R.drawable.ic_add_24dp, R.color.default_icon_color_tint_list);
+                        sActivityTestRule.getActivity(),
+                        R.drawable.ic_add_24dp,
+                        R.color.default_icon_color_tint_list);
 
         createModel(
                 mModelBuilder
@@ -231,7 +319,7 @@ public class ModalDialogViewRenderTest {
         setUpViews(
                 R.style.ThemeOverlay_BrowserUI_ModalDialog_TextPrimaryButton,
                 /* forceWrapContentHeight= */ true);
-        final var paragraphs = new java.util.ArrayList<CharSequence>();
+        final var paragraphs = new ArrayList<CharSequence>();
         paragraphs.add(TextUtils.join("\n", Collections.nCopies(100, "Message")));
         createModel(
                 mModelBuilder
@@ -259,7 +347,7 @@ public class ModalDialogViewRenderTest {
         setUpViews(
                 R.style.ThemeOverlay_BrowserUI_ModalDialog_TextPrimaryButton,
                 /* forceWrapContentHeight= */ true);
-        final var paragraphs = new java.util.ArrayList<CharSequence>();
+        final var paragraphs = new ArrayList<CharSequence>();
         paragraphs.add(paragraph1);
         paragraphs.add(paragraph2);
         createModel(
@@ -483,13 +571,19 @@ public class ModalDialogViewRenderTest {
 
         final Drawable icon1 =
                 UiUtils.getTintedDrawable(
-                        sActivity, R.drawable.ic_add_24dp, R.color.default_icon_color_tint_list);
+                        sActivityTestRule.getActivity(),
+                        R.drawable.ic_add_24dp,
+                        R.color.default_icon_color_tint_list);
         final Drawable icon2 =
                 UiUtils.getTintedDrawable(
-                        sActivity, R.drawable.ic_globe_24dp, R.color.default_icon_color_tint_list);
+                        sActivityTestRule.getActivity(),
+                        R.drawable.ic_globe_24dp,
+                        R.color.default_icon_color_tint_list);
         final Drawable icon3 =
                 UiUtils.getTintedDrawable(
-                        sActivity, R.drawable.ic_info_24dp, R.color.default_icon_color_tint_list);
+                        sActivityTestRule.getActivity(),
+                        R.drawable.ic_info_24dp,
+                        R.color.default_icon_color_tint_list);
 
         final var menuItems = new ArrayList<ModalDialogProperties.ModalDialogMenuItem>();
         menuItems.add(new ModalDialogProperties.ModalDialogMenuItem(icon1, "First menu item"));
@@ -641,7 +735,7 @@ public class ModalDialogViewRenderTest {
         setUpViews(
                 R.style.ThemeOverlay_BrowserUI_ModalDialog_TextPrimaryButton,
                 /* forceWrapContentHeight= */ true);
-        final var paragraphs = new java.util.ArrayList<CharSequence>();
+        final var paragraphs = new ArrayList<CharSequence>();
         paragraphs.add(TextUtils.join("\n", Collections.nCopies(10, "Message")));
         createModel(
                 mModelBuilder
@@ -665,7 +759,7 @@ public class ModalDialogViewRenderTest {
         setUpViews(
                 R.style.ThemeOverlay_BrowserUI_ModalDialog_TextPrimaryButton,
                 /* forceWrapContentHeight= */ false);
-        final var paragraphs = new java.util.ArrayList<CharSequence>();
+        final var paragraphs = new ArrayList<CharSequence>();
         paragraphs.add(TextUtils.join("\n", Collections.nCopies(50, "Message")));
         createModel(
                 mModelBuilder

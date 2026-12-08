@@ -10,12 +10,14 @@
 
 #include "base/base64url.h"
 #include "base/json/json_writer.h"
+#include "base/logging.h"
 #include "base/memory/ptr_util.h"
 #include "base/strings/escape.h"
 #include "base/strings/string_view_util.h"
 #include "components/media_router/common/discovery/media_sink_internal.h"
 #include "components/media_router/common/providers/cast/cast_media_source.h"
 #include "components/media_router/common/providers/cast/channel/cast_device_capability.h"
+#include "components/media_router/common/providers/cast/channel/cast_message_util.h"
 #include "components/media_router/common/providers/cast/channel/enum_table.h"
 #include "crypto/hash.h"
 
@@ -239,10 +241,12 @@ blink::mojom::PresentationConnectionMessagePtr CreateSessionMessage(
     const MediaSinkInternal& sink,
     const std::string& hash_token,
     CastInternalMessage::Type type) {
-  DCHECK(type == CastInternalMessage::Type::kNewSession ||
-         type == CastInternalMessage::Type::kUpdateSession);
+  CHECK(type == CastInternalMessage::Type::kNewSession ||
+            type == CastInternalMessage::Type::kUpdateSession,
+        base::NotFatalUntil::M161);
   base::DictValue session_with_receiver_label = session.value().Clone();
-  DCHECK(!session_with_receiver_label.FindByDottedPath("receiver.label"));
+  CHECK(!session_with_receiver_label.FindByDottedPath("receiver.label"),
+        base::NotFatalUntil::M161);
   session_with_receiver_label.SetByDottedPath(
       "receiver.label", base::Value(GetReceiverLabel(sink, hash_token)));
   return CreateMessageCommon(type, std::move(session_with_receiver_label),
@@ -369,6 +373,11 @@ std::unique_ptr<CastSession> CastSession::From(
     return nullptr;
   }
 
+  if (session->destination_id_ == cast_channel::kPlatformReceiverId) {
+    DVLOG(2) << "transportId cannot be " << cast_channel::kPlatformReceiverId;
+    return nullptr;
+  }
+
   if (session->app_id_ == kBackdropAppId) {
     DVLOG(2) << sink.sink().id() << " is running the backdrop app";
     return nullptr;
@@ -410,25 +419,33 @@ std::unique_ptr<CastSession> CastSession::From(
       return nullptr;
     }
   } else {
+    base::ListValue filtered_namespaces_value;
     for (const auto& namespace_value : *namespaces_value) {
       std::string message_namespace;
       if (!namespace_value.is_dict() ||
           !GetString(namespace_value.GetDict(), "name", &message_namespace)) {
         DVLOG(2) << "Missing namespace name.";
-        return nullptr;
+        continue;
+      }
+
+      if (cast_channel::IsCastReservedNamespace(message_namespace) &&
+          message_namespace != cast_channel::kMediaNamespace) {
+        DVLOG(2) << "Ignoring reserved namespace: " << message_namespace;
+        continue;
       }
 
       session->message_namespaces_.insert(std::move(message_namespace));
+      filtered_namespaces_value.Append(namespace_value.Clone());
     }
+
+    session->value_.Set("namespaces", std::move(filtered_namespaces_value));
   }
-  session->value_.Set("namespaces", namespaces_value ? namespaces_value->Clone()
-                                                     : base::ListValue());
   return session;
 }
 
 std::string CastInternalMessageTypeToString(CastInternalMessage::Type type) {
   auto found = cast_util::EnumToString(type);
-  DCHECK(found);
+  CHECK(found, base::NotFatalUntil::M161);
   return std::string(found.value_or(std::string_view()));
 }
 
@@ -444,14 +461,14 @@ void CastSession::UpdateSession(std::unique_ptr<CastSession> from) {
   message_namespaces_ = std::move(from->message_namespaces_);
 
   auto* status_text_value = from->value_.Find("statusText");
-  DCHECK(status_text_value);
+  CHECK(status_text_value, base::NotFatalUntil::M161);
   value_.Set("statusText", std::move(*status_text_value));
   auto* namespaces_value = from->value_.Find("namespaces");
-  DCHECK(namespaces_value);
+  CHECK(namespaces_value, base::NotFatalUntil::M161);
   value_.Set("namespaces", std::move(*namespaces_value));
   auto* receiver_volume_value =
       from->value_.FindByDottedPath("receiver.volume");
-  DCHECK(receiver_volume_value);
+  CHECK(receiver_volume_value, base::NotFatalUntil::M161);
   value_.SetByDottedPath("receiver.volume", std::move(*receiver_volume_value));
 }
 

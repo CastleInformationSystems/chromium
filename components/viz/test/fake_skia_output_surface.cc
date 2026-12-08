@@ -25,13 +25,14 @@
 #include "gpu/command_buffer/common/mailbox.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
 #include "gpu/command_buffer/common/swap_buffers_complete_params.h"
-#include "third_party/skia/include/core/SkCPURecorder.h"
 #include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/core/SkPixelRef.h"
+#include "third_party/skia/include/core/SkRecorder.h"
 #include "third_party/skia/include/gpu/GpuTypes.h"
 #include "third_party/skia/include/gpu/ganesh/GrBackendSurface.h"
 #include "third_party/skia/include/gpu/ganesh/SkImageGanesh.h"
 #include "third_party/skia/include/gpu/ganesh/SkSurfaceGanesh.h"
+#include "third_party/skia/include/gpu/ganesh/mock/GrMockBackendSurface.h"
 #include "ui/gfx/gpu_fence_handle.h"
 #include "ui/gfx/presentation_feedback.h"
 #include "ui/gfx/swap_result.h"
@@ -142,7 +143,6 @@ gpu::SyncToken FakeSkiaOutputSurface::ReleaseImageContexts(
 std::unique_ptr<ExternalUseClient::ImageContext>
 FakeSkiaOutputSurface::CreateImageContext(const TransferableResource& resource,
                                           bool concurrent_reads,
-                                          bool raw_draw_if_possible,
                                           uint32_t client_id) {
   return std::make_unique<ExternalUseClient::ImageContext>(resource);
 }
@@ -285,7 +285,7 @@ void FakeSkiaOutputSurface::CopyOutput(
 
   GrDirectContext* direct = GrAsDirectContext(gr_context());
   auto copy_image = surface->makeImageSnapshot()->makeSubset(
-      direct ? direct->asRecorder() : skcpu::Recorder::TODO(),
+      direct ? direct->asRecorder() : SkRecorder::TODO(),
       RectToSkIRect(geometry.sampling_bounds), {});
   // Send copy request by copying into a bitmap.
   SkBitmap bitmap;
@@ -340,9 +340,9 @@ bool FakeSkiaOutputSurface::GetGrBackendTexture(
   GrMockTextureInfo mock_texture_info = GrMockTextureInfo(
       SkColorTypeToGrColorType(ToClosestSkColorType(image_context.format())),
       SkTextureCompressionType::kNone, ++next_id);
-  *backend_texture = GrBackendTexture(image_context.size().width(),
-                                      image_context.size().height(),
-                                      skgpu::Mipmapped::kNo, mock_texture_info);
+  *backend_texture = GrBackendTextures::MakeMock(
+      image_context.size().width(), image_context.size().height(),
+      skgpu::Mipmapped::kNo, mock_texture_info);
   return true;
 }
 
@@ -351,7 +351,7 @@ void FakeSkiaOutputSurface::SwapBuffersAck() {
   gpu::SwapBuffersCompleteParams params;
   params.swap_response.timings = {now, now};
   params.swap_response.result = gfx::SwapResult::SWAP_ACK;
-  client_->DidReceiveSwapBuffersAck(params,
+  client_->DidReceiveSwapBuffersAck(std::move(params),
                                     /*release_fence=*/gfx::GpuFenceHandle());
   client_->DidReceivePresentationFeedback({now, base::TimeDelta(), 0});
 }
@@ -394,6 +394,10 @@ gpu::Mailbox FakeSkiaOutputSurface::CreateSolidColorSharedImage(
     const SkColor4f& color,
     const gfx::ColorSpace& color_space) {
   return gpu::Mailbox::Generate();
+}
+
+void FakeSkiaOutputSurface::DestroySharedImage(const gpu::Mailbox& mailbox) {
+  destroyed_mailboxes_.push_back(mailbox);
 }
 
 void FakeSkiaOutputSurface::SetSharedImagePurgeable(const gpu::Mailbox& mailbox,

@@ -17,6 +17,7 @@
 #include "gpu/ipc/common/gpu_surface_tracker.h"
 #include "media/mojo/mojom/android_overlay.mojom.h"
 #include "mojo/public/cpp/bindings/sync_call_restrictions.h"
+#include "third_party/jni_zero/jni_zero.h"
 #include "ui/android/view_android_observer.h"
 #include "ui/android/window_android.h"
 
@@ -29,41 +30,42 @@ using base::android::ScopedJavaLocalRef;
 
 namespace content {
 
-static int64_t JNI_DialogOverlayImpl_Init(JNIEnv* env,
-                                          const JavaRef<jobject>& obj,
-                                          int64_t high,
-                                          int64_t low,
-                                          bool power_efficient) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+static jni_zero::JniRawPtr<DialogOverlayImpl> JNI_DialogOverlayImpl_Init(
+    JNIEnv* env,
+    const JavaRef<jobject>& obj,
+    int64_t high,
+    int64_t low,
+    bool power_efficient) {
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
   std::optional<base::UnguessableToken> token =
       base::UnguessableToken::Deserialize(high, low);
   if (!token.has_value()) {
-    return 0;
+    return nullptr;
   }
 
   RenderFrameHostImpl* rfhi =
       content::RenderFrameHostImpl::FromOverlayRoutingToken(token.value());
 
   if (!rfhi)
-    return 0;
+    return nullptr;
 
   // If the RenderFrameHost does not have a live RenderFrame, immediately bail
   // out: not only is there nothing to do, the `RenderFrameDeleted()`
   // notification to clean up the overlay would never be called.
   if (!rfhi->IsRenderFrameLive())
-    return 0;
+    return nullptr;
 
   WebContentsImpl* web_contents_impl = static_cast<WebContentsImpl*>(
       content::WebContents::FromRenderFrameHost(rfhi));
 
   // If the overlay would not be immediately used, fail the request.
   if (!rfhi->IsActive() || !web_contents_impl || web_contents_impl->IsHidden())
-    return 0;
+    return nullptr;
 
   // Dialog-based overlays are not supported for persistent video.
   if (web_contents_impl->has_persistent_video())
-    return 0;
+    return nullptr;
 
   // If we require a power-efficient overlay, then approximate that with "is
   // fullscreen".  The reason is that we want to be somewhat sure that we don't
@@ -72,14 +74,14 @@ static int64_t JNI_DialogOverlayImpl_Init(JNIEnv* env,
   // as is the nav bar (if present).  The chrome activity surface also gets
   // hidden when possible.
   if (power_efficient && !web_contents_impl->IsFullscreen())
-    return 0;
+    return nullptr;
 
   bool observe_container_view =
       GetContentClient()
           ->browser()
           ->ShouldObserveContainerViewLocationForDialogOverlays();
 
-  return reinterpret_cast<int64_t>(new DialogOverlayImpl(
+  return jni_zero::MakeRaw(new DialogOverlayImpl(
       obj, rfhi, web_contents_impl, power_efficient, observe_container_view));
 }
 
@@ -93,8 +95,8 @@ DialogOverlayImpl::DialogOverlayImpl(const JavaRef<jobject>& obj,
       power_efficient_(power_efficient),
       observed_window_android_(false),
       observe_container_view_(observe_container_view) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK(rfhi_);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  CHECK(rfhi_, base::NotFatalUntil::M159);
 
   JNIEnv* env = AttachCurrentThread();
   obj_ = JavaObjectWeakGlobalRef(env, obj);
@@ -111,7 +113,7 @@ DialogOverlayImpl::DialogOverlayImpl(const JavaRef<jobject>& obj,
 }
 
 void DialogOverlayImpl::CompleteInit(JNIEnv* env) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
   WebContentsDelegate* delegate = web_contents()->GetDelegate();
 
@@ -143,7 +145,7 @@ void DialogOverlayImpl::CompleteInit(JNIEnv* env) {
 }
 
 DialogOverlayImpl::~DialogOverlayImpl() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 }
 
 void DialogOverlayImpl::Stop() {
@@ -158,7 +160,7 @@ void DialogOverlayImpl::Stop() {
 }
 
 void DialogOverlayImpl::Destroy(JNIEnv* env) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   UnregisterCallbacksIfNeeded();
   // We delete soon since this might be part of an onDismissed callback.
   GetUIThreadTaskRunner({})->DeleteSoon(FROM_HERE, this);
@@ -175,7 +177,7 @@ void DialogOverlayImpl::GetCompositorOffset(
 }
 
 void DialogOverlayImpl::UnregisterCallbacksIfNeeded() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
   if (!rfhi_)
     return;
@@ -200,20 +202,20 @@ void DialogOverlayImpl::UnregisterCallbacksIfNeeded() {
 }
 
 void DialogOverlayImpl::RenderFrameDeleted(RenderFrameHost* render_frame_host) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   if (render_frame_host == rfhi_)
     Stop();
 }
 
 void DialogOverlayImpl::RenderFrameHostChanged(RenderFrameHost* old_host,
                                                RenderFrameHost* new_host) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   if (old_host == rfhi_)
     Stop();
 }
 
 void DialogOverlayImpl::OnVisibilityChanged(content::Visibility visibility) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   if (visibility == content::Visibility::HIDDEN)
     Stop();
 }
@@ -224,13 +226,13 @@ void DialogOverlayImpl::OnRootWindowVisibilityChanged(bool visible) {
 }
 
 void DialogOverlayImpl::WebContentsDestroyed() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   Stop();
 }
 
 void DialogOverlayImpl::DidToggleFullscreenModeForTab(bool entered_fullscreen,
                                                       bool will_cause_resize) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
   // If the caller doesn't care about power-efficient overlays, then don't send
   // any callbacks about state change.
@@ -244,7 +246,7 @@ void DialogOverlayImpl::DidToggleFullscreenModeForTab(bool entered_fullscreen,
 }
 
 void DialogOverlayImpl::OnAttachedToWindow() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   JNIEnv* env = AttachCurrentThread();
 
   auto* window = web_contents()->GetNativeView()->GetWindowAndroid();
@@ -326,7 +328,7 @@ static void JNI_DialogOverlayImpl_NotifyDestroyedSynchronously(
 static int32_t JNI_DialogOverlayImpl_RegisterSurface(
     JNIEnv* env,
     const JavaRef<jobject>& surface) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   return gpu::GpuSurfaceTracker::Get()->AddSurfaceForNativeWidget(
       gpu::SurfaceRecord(gl::ScopedJavaSurface(surface, /*auto_release=*/false),
                          /*can_be_used_with_surface_control=*/false));
@@ -334,7 +336,7 @@ static int32_t JNI_DialogOverlayImpl_RegisterSurface(
 
 static void JNI_DialogOverlayImpl_UnregisterSurface(JNIEnv* env,
                                                     int32_t surface_id) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   gpu::GpuSurfaceTracker::Get()->RemoveSurface(surface_id);
 }
 

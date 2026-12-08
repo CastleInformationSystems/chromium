@@ -16,6 +16,8 @@ import org.chromium.android_webview.AwContentsClient;
 import org.chromium.android_webview.AwContentsStatics;
 import org.chromium.android_webview.AwDevToolsServer;
 import org.chromium.android_webview.AwSettings;
+import org.chromium.android_webview.StartupCallSite;
+import org.chromium.android_webview.StartupController;
 import org.chromium.android_webview.common.AwFeatures;
 import org.chromium.android_webview.common.AwSwitches;
 import org.chromium.android_webview.common.Lifetime;
@@ -42,11 +44,12 @@ import java.util.List;
  */
 @Lifetime.Singleton
 public class SharedStatics {
-    private AwDevToolsServer mDevToolsServer;
     private final WebViewChromiumAwInit mAwInit;
+    private final StartupController mStartupController;
 
     public SharedStatics(WebViewChromiumAwInit awInit) {
         mAwInit = awInit;
+        mStartupController = StartupController.getInstance();
     }
 
     // These values are persisted to logs. Entries should not be renumbered and
@@ -88,8 +91,8 @@ public class SharedStatics {
         int GET_GEOLOCATION_PERMISSIONS = 11;
         int SET_DEFAULT_TRAFFICSTATS_TAG = 12;
         int SET_DEFAULT_TRAFFICSTATS_UID = 13;
-        int SET_RENDERER_LIBRARY_PREFETCH_MODE = 14;
-        int GET_RENDERER_LIBRARY_PREFETCH_MODE = 15;
+        @Deprecated int SET_RENDERER_LIBRARY_PREFETCH_MODE = 14;
+        @Deprecated int GET_RENDERER_LIBRARY_PREFETCH_MODE = 15;
         // Remember to update WebViewApiCallStatic in enums.xml when adding new values here
         int COUNT = 16;
     }
@@ -101,26 +104,18 @@ public class SharedStatics {
                 "Android.WebView.ApiCall.Static", sample, ApiCall.COUNT);
     }
 
-    public String findAddress(String addr) {
-        mAwInit.triggerAndWaitForChromiumStarted(
-                WebViewChromiumAwInit.CallSite.STATIC_FIND_ADDRESS);
-        try (TraceEvent event = TraceEvent.scoped("WebView.APICall.Framework.FIND_ADDRESS")) {
-            recordStaticApiCall(ApiCall.FIND_ADDRESS);
-            return AwContentsStatics.findAddress(addr);
-        }
-    }
-
     public String getDefaultUserAgent(Context context) {
-        if (!mAwInit.isChromiumInitStarted()) {
-            mAwInit.maybeSetChromiumUiThread(Looper.getMainLooper());
+        if (!mStartupController.isChromiumInitialized()) {
+            mStartupController.maybeSetChromiumUiThread(Looper.getMainLooper());
             RecordHistogram.recordBooleanHistogram(
-                    "Android.WebView.Static.GetDefaultUserAgentCalledOnUiThreadIfChromiumNotStarted",
+                    "Android.WebView.Static"
+                            + ".GetDefaultUserAgentCalledOnUiThreadIfChromiumNotStarted",
                     ThreadUtils.runningOnUiThread());
         }
         if (!WebViewCachedFlags.get()
                 .isCachedFeatureEnabled(AwFeatures.WEBVIEW_FASTER_GET_DEFAULT_USER_AGENT)) {
-            mAwInit.triggerAndWaitForChromiumStarted(
-                    WebViewChromiumAwInit.CallSite.STATIC_GET_DEFAULT_USER_AGENT);
+            mStartupController.triggerAndWaitForChromiumStarted(
+                    StartupCallSite.STATIC_GET_DEFAULT_USER_AGENT);
         }
         try (TraceEvent event =
                 TraceEvent.scoped("WebView.APICall.Framework.GET_DEFAULT_USER_AGENT")) {
@@ -136,8 +131,8 @@ public class SharedStatics {
             // a background thread but don't block on it. That way, the next time a WebView API is
             // called, startup may have already completed.
             if (!ThreadUtils.runningOnUiThread()) {
-                mAwInit.postChromiumStartupIfNeeded(
-                        WebViewChromiumAwInit.CallSite.STATIC_GET_DEFAULT_USER_AGENT);
+                mStartupController.postChromiumStartupIfNeeded(
+                        StartupCallSite.STATIC_GET_DEFAULT_USER_AGENT);
             }
             // This only depends on command line flags for UA reduction. Command line flags are
             // already initialized by the time we get here since that happens during provider
@@ -147,13 +142,34 @@ public class SharedStatics {
         }
     }
 
+    private boolean shouldEnableStaticMethodsNotTriggerStartup() {
+        return CommandLine.getInstance()
+                        .hasSwitch(AwSwitches.WEBVIEW_STATIC_METHODS_NOT_TRIGGER_STARTUP)
+                || WebViewCachedFlags.get()
+                        .isCachedFeatureEnabled(
+                                AwFeatures.WEBVIEW_STATIC_METHODS_NOT_TRIGGER_STARTUP);
+    }
+
+    private boolean shouldPost() {
+        // TODO(437338203): When we clean this up after it ships to 100%, we can remove all the
+        // triggerAndWaitForChromiumStarted calls in the methods that use shouldPost, since they
+        // will always be no-ops.
+        return shouldEnableStaticMethodsNotTriggerStartup()
+                && !mStartupController.isChromiumInitialized();
+    }
+
     public void setWebContentsDebuggingEnabled(boolean enable) {
-        mAwInit.triggerAndWaitForChromiumStarted(
-                WebViewChromiumAwInit.CallSite.STATIC_SET_WEB_CONTENTS_DEBUGGING_ENABLED);
+        if (shouldPost()) {
+            mAwInit.getRunQueue().addTask(() -> setWebContentsDebuggingEnabled(enable));
+            return;
+        }
+        mStartupController.triggerAndWaitForChromiumStarted(
+                StartupCallSite.STATIC_SET_WEB_CONTENTS_DEBUGGING_ENABLED);
         try (TraceEvent event =
                 TraceEvent.scoped("WebView.APICall.Framework.SET_WEB_CONTENTS_DEBUGGING_ENABLED")) {
             recordStaticApiCall(ApiCall.SET_WEB_CONTENTS_DEBUGGING_ENABLED);
-            // On debug builds, Web Contents debugging is enabled elsewhere, and cannot be disabled.
+            // On debug builds, Web Contents debugging is enabled elsewhere, and cannot
+            // be disabled.
             if (ApkInfo.isDebugAndroidOrApp()) return;
             setWebContentsDebuggingEnabledUnconditionally(enable);
         }
@@ -165,16 +181,23 @@ public class SharedStatics {
             throw new RuntimeException(
                     "Toggling of Web Contents Debugging must be done on the UI thread");
         }
-        if (mDevToolsServer == null) {
-            if (!enable) return;
-            mDevToolsServer = new AwDevToolsServer();
-        }
-        mDevToolsServer.setRemoteDebuggingEnabled(enable);
+        AwDevToolsServer.setRemoteDebuggingEnabled(enable);
     }
 
     public void clearClientCertPreferences(Runnable onCleared) {
-        mAwInit.triggerAndWaitForChromiumStarted(
-                WebViewChromiumAwInit.CallSite.STATIC_CLEAR_CLIENT_CERT_PREFERENCES);
+        if (shouldPost()) {
+            mAwInit.getRunQueue().addTask(() -> clearClientCertPreferences(onCleared));
+            // Unfortunately, our CTS test waits on the `onCleared` callback to fire, which wouldn't
+            // happen if we don't start up Chromium. We fix it by just triggering async
+            // startup here. It's very unlikely that this method is what triggers WebView startup
+            // in the wild, so not deferring startup here shouldn't really hurt much.
+            // See crbug/533032033 for more details.
+            mStartupController.postChromiumStartupIfNeeded(
+                    StartupCallSite.STATIC_CLEAR_CLIENT_CERT_PREFERENCES);
+            return;
+        }
+        mStartupController.triggerAndWaitForChromiumStarted(
+                StartupCallSite.STATIC_CLEAR_CLIENT_CERT_PREFERENCES);
         try (TraceEvent event =
                 TraceEvent.scoped("WebView.APICall.Framework.CLEAR_CLIENT_CERT_PREFERENCES")) {
             recordStaticApiCall(ApiCall.CLEAR_CLIENT_CERT_PREFERENCES);
@@ -185,8 +208,8 @@ public class SharedStatics {
     }
 
     public void freeMemoryForTests() {
-        mAwInit.triggerAndWaitForChromiumStarted(
-                WebViewChromiumAwInit.CallSite.STATIC_FREE_MEMORY_FOR_TESTS);
+        mStartupController.triggerAndWaitForChromiumStarted(
+                StartupCallSite.STATIC_FREE_MEMORY_FOR_TESTS);
         if (ActivityManager.isRunningInTestHarness()) {
             PostTask.postTask(
                     TaskTraits.UI_DEFAULT,
@@ -199,8 +222,12 @@ public class SharedStatics {
     }
 
     public void enableSlowWholeDocumentDraw() {
-        mAwInit.triggerAndWaitForChromiumStarted(
-                WebViewChromiumAwInit.CallSite.STATIC_ENABLE_SLOW_WHOLE_DOCUMENT_DRAW);
+        if (shouldPost()) {
+            mAwInit.getRunQueue().addTask(() -> enableSlowWholeDocumentDraw());
+            return;
+        }
+        mStartupController.triggerAndWaitForChromiumStarted(
+                StartupCallSite.STATIC_ENABLE_SLOW_WHOLE_DOCUMENT_DRAW);
         try (TraceEvent event =
                 TraceEvent.scoped("WebView.APICall.Framework.ENABLE_SLOW_WHOLE_DOCUMENT_DRAW")) {
             recordStaticApiCall(ApiCall.ENABLE_SLOW_WHOLE_DOCUMENT_DRAW);
@@ -209,8 +236,8 @@ public class SharedStatics {
     }
 
     public Uri[] parseFileChooserResult(int resultCode, Intent intent) {
-        mAwInit.triggerAndWaitForChromiumStarted(
-                WebViewChromiumAwInit.CallSite.STATIC_PARSE_FILE_CHOOSER_RESULT);
+        mStartupController.triggerAndWaitForChromiumStarted(
+                StartupCallSite.STATIC_PARSE_FILE_CHOOSER_RESULT);
         try (TraceEvent event = TraceEvent.scoped("WebView.APICall.Framework.PARSE_RESULT")) {
             recordStaticApiCall(ApiCall.PARSE_RESULT);
             return AwContentsClient.parseFileChooserResult(resultCode, intent);
@@ -225,8 +252,8 @@ public class SharedStatics {
      *     callback will be run on the UI thread.
      */
     public void initSafeBrowsing(Context context, Callback<Boolean> callback) {
-        mAwInit.triggerAndWaitForChromiumStarted(
-                WebViewChromiumAwInit.CallSite.STATIC_INIT_SAFE_BROWSING);
+        mStartupController.triggerAndWaitForChromiumStarted(
+                StartupCallSite.STATIC_INIT_SAFE_BROWSING);
         try (TraceEvent event =
                 TraceEvent.scoped("WebView.APICall.Framework.START_SAFE_BROWSING")) {
             recordStaticApiCall(ApiCall.START_SAFE_BROWSING);
@@ -237,8 +264,12 @@ public class SharedStatics {
     }
 
     public void setSafeBrowsingAllowlist(List<String> urls, Callback<Boolean> callback) {
-        mAwInit.triggerAndWaitForChromiumStarted(
-                WebViewChromiumAwInit.CallSite.STATIC_SET_SAFE_BROWSING_ALLOWLIST);
+        if (shouldPost()) {
+            mAwInit.getRunQueue().addTask(() -> setSafeBrowsingAllowlist(urls, callback));
+            return;
+        }
+        mStartupController.triggerAndWaitForChromiumStarted(
+                StartupCallSite.STATIC_SET_SAFE_BROWSING_ALLOWLIST);
         try (TraceEvent event =
                 TraceEvent.scoped("WebView.APICall.Framework.SET_SAFE_BROWSING_ALLOWLIST")) {
             recordStaticApiCall(ApiCall.SET_SAFE_BROWSING_ALLOWLIST);
@@ -254,8 +285,8 @@ public class SharedStatics {
      * @return the url pointing to a privacy policy document which can be displayed to users.
      */
     public Uri getSafeBrowsingPrivacyPolicyUrl() {
-        mAwInit.triggerAndWaitForChromiumStarted(
-                WebViewChromiumAwInit.CallSite.STATIC_GET_SAFE_BROWSING_PRIVACY_POLICY_URL);
+        mStartupController.triggerAndWaitForChromiumStarted(
+                StartupCallSite.STATIC_GET_SAFE_BROWSING_PRIVACY_POLICY_URL);
         try (TraceEvent event =
                 TraceEvent.scoped(
                         "WebView.APICall.Framework.GET_SAFE_BROWSING_PRIVACY_POLICY_URL")) {
@@ -266,38 +297,17 @@ public class SharedStatics {
         }
     }
 
-    private boolean shouldStopBrowserStartupInIsMultiProcessEnabled() {
-        if (mAwInit.isAsyncStartupWithMultiProcessExperimentEnabled()) {
-            return true;
-        }
-
-        if (CommandLine.getInstance()
-                .hasSwitch(AwSwitches.WEBVIEW_STOP_BROWSER_STARTUP_IN_IS_MULTI_PROCESS_ENABLED)) {
-            return true;
-        }
-
-        return WebViewCachedFlags.get()
-                .isCachedFeatureEnabled(
-                        AwFeatures.WEBVIEW_STOP_BROWSER_STARTUP_IN_IS_MULTI_PROCESS_ENABLED);
-    }
-
     public boolean isMultiProcessEnabled() {
         try (TraceEvent event =
                 TraceEvent.scoped("WebView.APICall.Framework.IS_MULTI_PROCESS_ENABLED")) {
             recordStaticApiCall(ApiCall.IS_MULTI_PROCESS_ENABLED);
-            if (shouldStopBrowserStartupInIsMultiProcessEnabled()) {
-                return mAwInit.isMultiProcessEnabled();
-            }
-
-            mAwInit.triggerAndWaitForChromiumStarted(
-                    WebViewChromiumAwInit.CallSite.STATIC_IS_MULTI_PROCESS_ENABLED);
-            return AwContentsStatics.isMultiProcessEnabled();
+            return mAwInit.isMultiProcessEnabled();
         }
     }
 
     public String getVariationsHeader() {
-        mAwInit.triggerAndWaitForChromiumStarted(
-                WebViewChromiumAwInit.CallSite.STATIC_GET_VARIATIONS_HEADER);
+        mStartupController.triggerAndWaitForChromiumStarted(
+                StartupCallSite.STATIC_GET_VARIATIONS_HEADER);
         try (TraceEvent event =
                 TraceEvent.scoped("WebView.APICall.Framework.GET_VARIATIONS_HEADER")) {
             recordStaticApiCall(ApiCall.GET_VARIATIONS_HEADER);
@@ -319,21 +329,5 @@ public class SharedStatics {
             recordStaticApiCall(ApiCall.SET_DEFAULT_TRAFFICSTATS_UID);
             AwContentsStatics.setDefaultTrafficStatsUid(uid);
         }
-    }
-
-    public void setRendererLibraryPrefetchMode(int mode) {
-        mAwInit.triggerAndWaitForChromiumStarted(
-                WebViewChromiumAwInit.CallSite.STATIC_SET_RENDERER_LIBRARY_PREFETCH_MODE);
-        // Not a framework API. AndroidX metrics and trace scopes are handled by the caller.
-        recordStaticApiCall(ApiCall.SET_RENDERER_LIBRARY_PREFETCH_MODE);
-        AwContentsStatics.setRendererLibraryPrefetchMode(mode);
-    }
-
-    public int getRendererLibraryPrefetchMode() {
-        mAwInit.triggerAndWaitForChromiumStarted(
-                WebViewChromiumAwInit.CallSite.STATIC_GET_RENDERER_LIBRARY_PREFETCH_MODE);
-        // Not a framework API. AndroidX metrics and trace scopes are handled by the caller.
-        recordStaticApiCall(ApiCall.GET_RENDERER_LIBRARY_PREFETCH_MODE);
-        return AwContentsStatics.getRendererLibraryPrefetchMode();
     }
 }

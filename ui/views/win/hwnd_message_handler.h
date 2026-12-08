@@ -18,6 +18,7 @@
 
 #include "base/lazy_instance.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/sanitized_object.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
@@ -40,7 +41,7 @@
 #include "ui/views/views_export.h"
 #include "ui/views/win/pen_event_processor.h"
 #include "ui/views/win/scoped_enable_unadjusted_mouse_events_win.h"
-#include "ui/views/win/user_resize_detector.h"
+#include "ui/views/win/user_resize_move_detector.h"
 
 namespace gfx {
 class ImageSkia;
@@ -90,6 +91,9 @@ class VIEWS_EXPORT HWNDMessageHandler : public gfx::WindowImpl,
                                         public ui::InputMethodObserver,
                                         public ui::WindowEventTarget,
                                         public ui::AXFragmentRootDelegateWin {
+  // TODO(https://crbug.com/495981317): Remove this macro.
+  SANITIZED_OBJECT();
+
  public:
   // See WindowImpl for details on |debugging_id|.
   static std::unique_ptr<HWNDMessageHandler> Create(
@@ -101,11 +105,20 @@ class VIEWS_EXPORT HWNDMessageHandler : public gfx::WindowImpl,
 
   ~HWNDMessageHandler() override;
 
+  base::WeakPtr<HWNDMessageHandler> GetWeakPtr() {
+    return msg_handler_weak_factory_.GetWeakPtr();
+  }
+
   virtual void Init(HWND parent, const gfx::Rect& bounds);
   virtual void InitModalType(ui::mojom::ModalType modal_type);
 
   virtual void Close();
   virtual void CloseNow();
+
+  void DestroyHandler();
+
+  // Delete `this` if `message_handling_depth_` is 0.
+  void DeleteIfStackUnwound();
 
   virtual gfx::Rect GetWindowBoundsInScreen() const;
   virtual gfx::Rect GetClientAreaBoundsInScreen() const;
@@ -162,6 +175,12 @@ class VIEWS_EXPORT HWNDMessageHandler : public gfx::WindowImpl,
   virtual bool RunMoveLoop(const gfx::Vector2d& drag_offset,
                            bool hide_on_escape);
   virtual void EndMoveLoop();
+
+  // Returns true if any HWndMessageHandler is in a native move/resize loop.
+  static bool IsInNativeMoveResizeLoop();
+
+  // Returns true if any HWNDMessageHandler is in a native menu loop.
+  static bool IsInNativeMenuLoop();
 
   // Tells the HWND its client area has changed.
   virtual void SendFrameChanged();
@@ -236,6 +255,10 @@ class VIEWS_EXPORT HWNDMessageHandler : public gfx::WindowImpl,
     raw_input_button_state_ = state;
   }
 
+  bool ignore_window_pos_changes_for_testing() const {
+    return ignore_window_pos_changes_;
+  }
+
  protected:
   HWNDMessageHandler(HWNDMessageHandlerDelegate* delegate,
                      const std::string& debugging_id);
@@ -271,8 +294,23 @@ class VIEWS_EXPORT HWNDMessageHandler : public gfx::WindowImpl,
  private:
   friend class ::views::test::DesktopWindowTreeHostWinTestApi;
 
+  class ScopedMessageHandlingDepth;
+
   using TouchIDs = std::set<DWORD>;
   enum class DwmFrameState { kOff, kOn };
+
+  // Client area size and show state. The show state is included because Widget
+  // detects show state changes when notified of a client size change (see
+  // Widget::OnNativeWidgetSizeChanged()).
+  struct ClientAreaState {
+    gfx::Size size;
+    bool is_maximized = false;
+    bool is_minimized = false;
+    bool is_fullscreen = false;
+
+    friend bool operator==(const ClientAreaState&,
+                           const ClientAreaState&) = default;
+  };
 
   // Overridden from WindowImpl:
   HICON GetDefaultWindowIcon() const override;
@@ -330,6 +368,8 @@ class VIEWS_EXPORT HWNDMessageHandler : public gfx::WindowImpl,
   gfx::NativeViewAccessible GetParentOfAXFragmentRoot() override;
   bool IsAXFragmentRootAControlElement() override;
 
+  bool CanDispatchEvent() const;
+
   void ApplyPanGestureEvent(int scroll_x,
                             int scroll_y,
                             ui::EventMomentumPhase momentum_phase,
@@ -343,6 +383,10 @@ class VIEWS_EXPORT HWNDMessageHandler : public gfx::WindowImpl,
   // Callback if the autohide edges have changed. See
   // ViewsDelegate::GetAppbarAutohideEdges() for details.
   void OnAppbarAutohideEdgesChanged();
+
+  // Ensures that OnNCCalcSize() applies up-to-date auto-hide taskbar
+  // adjustments, after a display or work area change.
+  void UpdateAutohideTaskbarAdjustments();
 
   // Can be called after the delegate has had the opportunity to set focus and
   // did not do so.
@@ -368,6 +412,15 @@ class VIEWS_EXPORT HWNDMessageHandler : public gfx::WindowImpl,
   // Responds to the client area changing size, either at window creation time
   // or subsequently.
   void ClientAreaSizeChanged();
+
+  // Records `client_size` and the current show state in
+  // `last_client_area_state_`. Returns true if they changed. Must be called
+  // before every `delegate_->HandleClientSizeChanged()` call when
+  // `kSkipRedundantSendFrameChanged` is enabled.
+  // TODO(crbug.com/568824848): Replace with a helper that updates
+  // `last_client_area_state_` and calls `delegate_->HandleClientSizeChanged()`
+  // once `kSkipRedundantSendFrameChanged` is launched.
+  bool UpdateClientAreaState(const gfx::Size& client_size);
 
   // Resets the window region for the current widget bounds if necessary.
   // If |force| is true, the window region is reset to NULL even for native
@@ -730,6 +783,11 @@ class VIEWS_EXPORT HWNDMessageHandler : public gfx::WindowImpl,
   // Keeps track of the last size type param received from a WM_SIZE message.
   UINT last_size_param_ = SIZE_RESTORED;
 
+  // Client area state when `delegate_->HandleClientSizeChanged()` was last
+  // called. Only maintained when `kSkipRedundantSendFrameChanged` is enabled,
+  // to skip notifying the delegate when it didn't change.
+  std::optional<ClientAreaState> last_client_area_state_;
+
   // The last-seen monitor containing us, and its rect and work area.  These are
   // used to catch updates to the rect and work area and react accordingly.
   HMONITOR last_monitor_;
@@ -738,6 +796,11 @@ class VIEWS_EXPORT HWNDMessageHandler : public gfx::WindowImpl,
 
   // True the first time nccalc is called on a sizable widget
   bool is_first_nccalc_;
+
+  // Auto-hide taskbar edges applied by the last OnNCCalcSize() call, or nullopt
+  // if it didn't apply auto-hide taskbar adjustments (e.g. the window wasn't
+  // maximized, uses a system-drawn frame, or has no custom frame insets).
+  std::optional<int> applied_autohide_edges_;
 
   // Copy of custom window region specified via SetRegion(), if any.
   base::win::ScopedGDIObject<HRGN> custom_window_region_;
@@ -750,7 +813,7 @@ class VIEWS_EXPORT HWNDMessageHandler : public gfx::WindowImpl,
 
   PenEventProcessor pen_processor_;
 
-  UserResizeDetector user_resize_detector_;
+  UserResizeMoveDetector user_resize_move_detector_;
 
   // Stores a pointer to the WindowEventTarget interface implemented by this
   // class. Allows callers to retrieve the interface pointer.
@@ -795,8 +858,8 @@ class VIEWS_EXPORT HWNDMessageHandler : public gfx::WindowImpl,
   // glass. Defaults to false.
   bool dwm_transition_desired_;
 
-  // True if HandleWindowSizeChanging has been called in the delegate, but not
-  // HandleClientSizeChanged.
+  // True if a size-changing WM_WINDOWPOSCHANGING has been observed but the
+  // corresponding client size change hasn't been processed yet.
   bool sent_window_size_changing_;
 
   // This is used to keep track of whether a WM_WINDOWPOSCHANGED has
@@ -893,7 +956,8 @@ class VIEWS_EXPORT HWNDMessageHandler : public gfx::WindowImpl,
   // This is a map of the HMONITOR to full screeen window instance. It is safe
   // to keep a raw pointer to the HWNDMessageHandler instance as we track the
   // window destruction and ensure that the map is cleaned up.
-  using FullscreenWindowMonitorMap = std::map<HMONITOR, HWNDMessageHandler*>;
+  using FullscreenWindowMonitorMap =
+      std::map<HMONITOR, raw_ptr<HWNDMessageHandler>>;
   static base::LazyInstance<FullscreenWindowMonitorMap>::DestructorAtExit
       fullscreen_monitor_map_;
 
@@ -907,6 +971,15 @@ class VIEWS_EXPORT HWNDMessageHandler : public gfx::WindowImpl,
 
   base::ScopedObservation<ui::InputMethod, ui::InputMethodObserver>
       observation_{this};
+
+  bool delete_pending_ = false;
+
+  // Tracks how many instances of OnWndProc or WindowEventTarget methods are on
+  // the stack.
+  int message_handling_depth_ = 0;
+
+  // Returns true if the message handler is pending deletion.
+  bool IsDestroyed() const;
 
   // The WeakPtrFactories below (one inside the
   // CR_MSG_MAP_CLASS_DECLARATIONS macro and autohide_factory_) must

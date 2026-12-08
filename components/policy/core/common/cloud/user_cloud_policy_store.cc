@@ -8,16 +8,19 @@
 
 #include <utility>
 
+#include "base/feature_list.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
-#include "base/metrics/histogram_macros.h"
+#include "base/metrics/histogram_functions.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/sequence_checker.h"
 #include "base/task/sequenced_task_runner.h"
 #include "components/policy/core/common/cloud/cloud_policy_constants.h"
 #include "components/policy/core/common/cloud/cloud_policy_util.h"
+#include "components/policy/core/common/features.h"
 #include "components/policy/core/common/policy_logger.h"
 #include "components/policy/proto/cloud_policy.pb.h"
 #include "components/policy/proto/device_management_backend.pb.h"
@@ -29,6 +32,13 @@ namespace em = enterprise_management;
 namespace policy {
 
 namespace {
+
+enum class DiskWriteStatus {
+  kSuccess = 0,
+  kDirectoryCreateFailed = 1,
+  kFileWriteFailed = 2,
+  kMaxValue = kFileWriteFailed
+};
 
 // Subdirectory in the user's profile for storing user policies.
 const base::FilePath::CharType kPolicyDir[] = FILE_PATH_LITERAL("Policy");
@@ -48,20 +58,37 @@ const base::FilePath::CharType kExtensionInstallKeyCacheFile[] =
     FILE_PATH_LITERAL("User Extension Install Signing Key");
 // Maximum policy and key size that will be loaded, in bytes.
 const size_t kPolicySizeLimit = 1024 * 1024;
+constexpr size_t kPolicySizeLimit2MB = 2 * 1024 * 1024;
 const size_t kKeySizeLimit = 16 * 1024;
+
+size_t GetPolicySizeLimit() {
+  if (base::FeatureList::GetInstance() &&
+      base::FeatureList::IsEnabled(features::kUserPolicyCacheSizeLimit2MB)) {
+    return kPolicySizeLimit2MB;
+  }
+  return kPolicySizeLimit;
+}
 
 bool WriteStringToFile(const base::FilePath path, const std::string& data) {
   if (!base::CreateDirectory(path.DirName())) {
     DLOG_POLICY(WARNING, POLICY_FETCHING)
         << "Failed to create directory " << path.DirName().value();
+    base::UmaHistogramEnumeration(
+        "Enterprise.CloudPolicy.LocalCacheWriteStatus",
+        DiskWriteStatus::kDirectoryCreateFailed);
     return false;
   }
 
   if (!base::WriteFile(path, data)) {
     DLOG_POLICY(WARNING, POLICY_FETCHING) << "Failed to write " << path.value();
+    base::UmaHistogramEnumeration(
+        "Enterprise.CloudPolicy.LocalCacheWriteStatus",
+        DiskWriteStatus::kFileWriteFailed);
     return false;
   }
 
+  base::UmaHistogramEnumeration("Enterprise.CloudPolicy.LocalCacheWriteStatus",
+                                DiskWriteStatus::kSuccess);
   return true;
 }
 
@@ -106,6 +133,34 @@ void StorePolicyToDiskOnBackgroundThread(
 
 }  // namespace
 
+PolicyLoadResult::PolicyLoadResult() = default;
+
+PolicyLoadResult::PolicyLoadResult(const PolicyLoadResult& other)
+    : status(other.status),
+      policy(other.policy),
+      key(other.key),
+      doing_key_rotation(other.doing_key_rotation),
+      fallback(other.fallback
+                   ? std::make_unique<PolicyLoadResult>(*other.fallback)
+                   : nullptr) {}
+
+PolicyLoadResult& PolicyLoadResult::operator=(const PolicyLoadResult& other) {
+  if (this != &other) {
+    status = other.status;
+    policy = other.policy;
+    key = other.key;
+    doing_key_rotation = other.doing_key_rotation;
+    fallback = other.fallback
+                   ? std::make_unique<PolicyLoadResult>(*other.fallback)
+                   : nullptr;
+  }
+  return *this;
+}
+
+PolicyLoadResult::PolicyLoadResult(PolicyLoadResult&&) = default;
+PolicyLoadResult& PolicyLoadResult::operator=(PolicyLoadResult&&) = default;
+PolicyLoadResult::~PolicyLoadResult() = default;
+
 DesktopCloudPolicyStore::DesktopCloudPolicyStore(
     const base::FilePath& policy_path,
     const base::FilePath& key_path,
@@ -134,10 +189,10 @@ void DesktopCloudPolicyStore::LoadImmediately() {
   // Cancel any pending Load/Store/Validate operations.
   weak_factory_.InvalidateWeakPtrs();
   // Load the policy from disk...
-  PolicyLoadResult result =
-      LoadAndFilterPolicyFromDisk(policy_path_, key_path_, policy_load_filter_);
+  PolicyLoadResult result = LoadAndFilterPolicyFromDisk(
+      policy_path_, key_path_, policy_load_filter_, policy_scope());
   // ...and install it, reporting success/failure to any observers.
-  PolicyLoaded(false, result);
+  PolicyLoaded(false, std::move(result));
 }
 
 void DesktopCloudPolicyStore::Clear() {
@@ -168,7 +223,8 @@ void DesktopCloudPolicyStore::Load() {
   background_task_runner()->PostTaskAndReplyWithResult(
       FROM_HERE,
       base::BindOnce(&DesktopCloudPolicyStore::LoadAndFilterPolicyFromDisk,
-                     policy_path_, key_path_, policy_load_filter_),
+                     policy_path_, key_path_, policy_load_filter_,
+                     policy_scope()),
       base::BindOnce(&DesktopCloudPolicyStore::PolicyLoaded,
                      weak_factory_.GetWeakPtr(), true));
 }
@@ -177,9 +233,10 @@ void DesktopCloudPolicyStore::Load() {
 PolicyLoadResult DesktopCloudPolicyStore::LoadAndFilterPolicyFromDisk(
     const base::FilePath& policy_path,
     const base::FilePath& key_path,
-    const PolicyLoadFilter& policy_load_filter) {
-  policy::PolicyLoadResult result =
-      DesktopCloudPolicyStore::LoadPolicyFromDisk(policy_path, key_path);
+    const PolicyLoadFilter& policy_load_filter,
+    PolicyScope policy_scope) {
+  policy::PolicyLoadResult result = DesktopCloudPolicyStore::LoadPolicyFromDisk(
+      policy_path, key_path, policy_scope);
   return policy_load_filter ? policy_load_filter.Run(std::move(result))
                             : result;
 }
@@ -187,7 +244,8 @@ PolicyLoadResult DesktopCloudPolicyStore::LoadAndFilterPolicyFromDisk(
 // static
 PolicyLoadResult DesktopCloudPolicyStore::LoadPolicyFromDisk(
     const base::FilePath& policy_path,
-    const base::FilePath& key_path) {
+    const base::FilePath& key_path,
+    std::optional<PolicyScope> policy_scope) {
   policy::PolicyLoadResult result;
   // If the backing file does not exist, just return. We don't verify the key
   // path here, because the key is optional (the validation code will fail if
@@ -196,10 +254,22 @@ PolicyLoadResult DesktopCloudPolicyStore::LoadPolicyFromDisk(
     result.status = policy::LOAD_RESULT_NO_POLICY_FILE;
     return result;
   }
+
+  if (policy_scope.has_value()) {
+    std::optional<int64_t> file_size = base::GetFileSize(policy_path);
+    if (file_size.has_value()) {
+      base::UmaHistogramCounts10000(
+          policy_scope.value() == POLICY_SCOPE_MACHINE
+              ? "Enterprise.CloudPolicy.LocalCacheSize.Machine"
+              : "Enterprise.CloudPolicy.LocalCacheSize.User",
+          base::saturated_cast<int>(file_size.value() / 1024));
+    }
+  }
+
   std::string data;
 
   if (!base::ReadFileToStringWithMaxSize(policy_path, &data,
-                                         kPolicySizeLimit) ||
+                                         GetPolicySizeLimit()) ||
       !result.policy.ParseFromString(data)) {
     LOG_POLICY(WARNING, POLICY_FETCHING)
         << "Failed to read or parse policy data from " << policy_path.value();
@@ -259,27 +329,13 @@ void DesktopCloudPolicyStore::PolicyLoaded(bool validate_in_background,
           << PolicyTypeLogPrefix(policy_type(), std::string())
           << "Loading policy from disk, doing_key_rotation: "
           << doing_key_rotation;
-      if (IsChromePolicyType(policy_type())) {
-        Validate(
-            std::move(cloud_policy), std::move(key), validate_in_background,
-            base::BindRepeating(
-                &DesktopCloudPolicyStore::InstallLoadedPolicyAfterValidation<
-                    em::CloudPolicySettings>,
-                weak_factory_.GetWeakPtr(), doing_key_rotation,
-                result.key.has_signing_key() ? result.key.signing_key()
-                                             : std::string()));
-      } else if (IsExtensionInstallPolicyType(policy_type())) {
-        ValidateExtensionInstallPolicy(
-            std::move(cloud_policy), std::move(key), validate_in_background,
-            base::BindRepeating(
-                &DesktopCloudPolicyStore::InstallLoadedPolicyAfterValidation<
-                    em::ExtensionInstallPolicies>,
-                weak_factory_.GetWeakPtr(), doing_key_rotation,
-                result.key.has_signing_key() ? result.key.signing_key()
-                                             : std::string()));
-      } else {
-        NOTREACHED();
-      }
+      Validate(std::move(cloud_policy), std::move(key), validate_in_background,
+               base::BindOnce(
+                   &DesktopCloudPolicyStore::InstallLoadedPolicyAfterValidation,
+                   weak_factory_.GetWeakPtr(), doing_key_rotation,
+                   result.key.has_signing_key() ? result.key.signing_key()
+                                                : std::string(),
+                   std::move(result.fallback), validate_in_background));
       break;
     }
     default:
@@ -287,21 +343,10 @@ void DesktopCloudPolicyStore::PolicyLoaded(bool validate_in_background,
   }
 }
 
-template <typename PayloadProto>
 void DesktopCloudPolicyStore::ValidateKeyAndSignature(
-    CloudPolicyValidator<PayloadProto>* validator,
+    CloudPolicyValidatorBase* validator,
     const em::PolicySigningKey* cached_key,
     const std::string& owning_domain) {
-  static_assert(std::is_same<PayloadProto, em::CloudPolicySettings>() ||
-                std::is_same<PayloadProto, em::ExtensionInstallPolicies>());
-
-  // TODO(crbug.com/483099777): Reenable signature verification once a good
-  // solution is found. This is temporarily disabled to avoid breaking existing
-  // enterprise policy fetches.
-  if (IsExtensionInstallPolicyType(policy_type())) {
-    return;
-  }
-
   VLOG_POLICY(1, POLICY_PROCESSING)
       << PolicyTypeLogPrefix(policy_type(), std::string())
       << "Has cached key: " << cached_key;
@@ -359,16 +404,24 @@ void DesktopCloudPolicyStore::ValidateKeyAndSignature(
   }
 }
 
-template <typename PayloadProto>
 void DesktopCloudPolicyStore::InstallLoadedPolicyAfterValidation(
     bool doing_key_rotation,
     const std::string& signing_key,
-    CloudPolicyValidator<PayloadProto>* validator) {
+    std::unique_ptr<PolicyLoadResult> fallback,
+    bool fallback_validate_in_background,
+    CloudPolicyValidatorBase* validator) {
   validation_result_ = validator->GetValidationResult();
   if (!validator->success()) {
     VLOG_POLICY(1, POLICY_PROCESSING)
         << PolicyTypeLogPrefix(policy_type(), std::string())
         << "Validation failed: status=" << validator->status();
+    if (fallback) {
+      VLOG_POLICY(1, POLICY_PROCESSING)
+          << PolicyTypeLogPrefix(policy_type(), std::string())
+          << "Attempting to load fallback policy cache";
+      PolicyLoaded(fallback_validate_in_background, std::move(*fallback));
+      return;
+    }
     status_ = STATUS_VALIDATION_ERROR;
     NotifyStoreError();
     return;
@@ -376,8 +429,7 @@ void DesktopCloudPolicyStore::InstallLoadedPolicyAfterValidation(
 
   VLOG_POLICY(1, POLICY_PROCESSING)
       << PolicyTypeLogPrefix(policy_type(), std::string())
-      << "Validation succeeded - installing policy with dm_token: "
-      << validator->policy_data()->request_token();
+      << "Validation succeeded - installing policy";
   VLOG_POLICY(1, POLICY_PROCESSING)
       << PolicyTypeLogPrefix(policy_type(), std::string())
       << "Device ID: " << validator->policy_data()->device_id();
@@ -392,8 +444,8 @@ void DesktopCloudPolicyStore::InstallLoadedPolicyAfterValidation(
     persisted_policy_key_ = signing_key;
   }
 
-  InstallPolicy(std::move(validator->policy_data()),
-                std::move(validator->payload()), persisted_policy_key_);
+  InstallPolicy(std::move(validator->policy_data()), validator,
+                persisted_policy_key_);
   status_ = STATUS_OK;
   NotifyStoreLoaded();
 }
@@ -410,20 +462,10 @@ void DesktopCloudPolicyStore::Store(const em::PolicyFetchResponse& policy) {
   // CloudPolicyStore::Store method.
   em::PolicyData policy_data;
   policy_data.ParseFromString(policy.policy_data());
-  if (IsChromePolicyType(policy_type())) {
-    Validate(
-        std::move(policy_copy), std::unique_ptr<em::PolicySigningKey>(), true,
-        base::BindRepeating(&DesktopCloudPolicyStore::OnPolicyToStoreValidated,
-                            weak_factory_.GetWeakPtr()));
-  } else if (IsExtensionInstallPolicyType(policy_type())) {
-    ValidateExtensionInstallPolicy(
-        std::move(policy_copy), std::unique_ptr<em::PolicySigningKey>(), true,
-        base::BindRepeating(
-            &DesktopCloudPolicyStore::OnExtensionInstallPolicyToStoreValidated,
-            weak_factory_.GetWeakPtr()));
-  } else {
-    NOTREACHED();
-  }
+  Validate(std::move(policy_copy), std::unique_ptr<em::PolicySigningKey>(),
+           true,
+           base::BindOnce(&DesktopCloudPolicyStore::OnPolicyToStoreValidated,
+                          weak_factory_.GetWeakPtr()));
 }
 
 void DesktopCloudPolicyStore::ResetPolicyKey() {
@@ -431,21 +473,7 @@ void DesktopCloudPolicyStore::ResetPolicyKey() {
 }
 
 void DesktopCloudPolicyStore::OnPolicyToStoreValidated(
-    UserCloudPolicyValidator* validator) {
-  OnPolicyToStoreValidatedImpl<em::CloudPolicySettings>(validator);
-}
-
-void DesktopCloudPolicyStore::OnExtensionInstallPolicyToStoreValidated(
-    ExtensionInstallCloudPolicyValidator* validator) {
-  OnPolicyToStoreValidatedImpl<em::ExtensionInstallPolicies>(validator);
-}
-
-template <typename PayloadProto>
-void DesktopCloudPolicyStore::OnPolicyToStoreValidatedImpl(
-    CloudPolicyValidator<PayloadProto>* validator) {
-  static_assert(std::is_same<PayloadProto, em::CloudPolicySettings>() ||
-                std::is_same<PayloadProto, em::ExtensionInstallPolicies>());
-
+    CloudPolicyValidatorBase* validator) {
   validation_result_ = validator->GetValidationResult();
   VLOG_POLICY(1, POLICY_PROCESSING)
       << PolicyTypeLogPrefix(policy_type(), std::string())
@@ -467,8 +495,8 @@ void DesktopCloudPolicyStore::OnPolicyToStoreValidatedImpl(
   if (validator->policy()->has_new_public_key())
     persisted_policy_key_ = validator->policy()->new_public_key();
 
-  InstallPolicy(std::move(validator->policy_data()),
-                std::move(validator->payload()), persisted_policy_key_);
+  InstallPolicy(std::move(validator->policy_data()), validator,
+                persisted_policy_key_);
   status_ = STATUS_OK;
   NotifyStoreLoaded();
 }
@@ -525,34 +553,9 @@ void UserCloudPolicyStore::Validate(
     std::unique_ptr<em::PolicyFetchResponse> policy,
     std::unique_ptr<em::PolicySigningKey> cached_key,
     bool validate_in_background,
-    UserCloudPolicyValidator::CompletionCallback callback) {
-  auto validator = CreateValidator(
+    CloudPolicyValidatorBase::CompletionCallback callback) {
+  std::unique_ptr<CloudPolicyValidatorBase> validator = CreateValidator(
       std::move(policy), CloudPolicyValidatorBase::TIMESTAMP_VALIDATED);
-  ValidateImpl<em::CloudPolicySettings>(
-      std::move(validator), std::move(cached_key), validate_in_background,
-      std::move(callback));
-}
-
-void UserCloudPolicyStore::ValidateExtensionInstallPolicy(
-    std::unique_ptr<em::PolicyFetchResponse> policy,
-    std::unique_ptr<em::PolicySigningKey> cached_key,
-    bool validate_in_background,
-    ExtensionInstallCloudPolicyValidator::CompletionCallback callback) {
-  auto validator = CreateExtensionInstallValidator(
-      std::move(policy), CloudPolicyValidatorBase::TIMESTAMP_VALIDATED);
-  ValidateImpl<em::ExtensionInstallPolicies>(
-      std::move(validator), std::move(cached_key), validate_in_background,
-      std::move(callback));
-}
-
-template <typename PayloadProto>
-void UserCloudPolicyStore::ValidateImpl(
-    std::unique_ptr<CloudPolicyValidator<PayloadProto>> validator,
-    std::unique_ptr<em::PolicySigningKey> cached_key,
-    bool validate_in_background,
-    CloudPolicyValidator<PayloadProto>::CompletionCallback callback) {
-  static_assert(std::is_same<PayloadProto, em::CloudPolicySettings>() ||
-                std::is_same<PayloadProto, em::ExtensionInstallPolicies>());
 
   // Extract the owning domain from the signed-in user (if any is set yet).
   // If there's no owning domain, then the code just ensures that the policy
@@ -578,8 +581,8 @@ void UserCloudPolicyStore::ValidateImpl(
 
   if (validate_in_background) {
     // Start validation in the background.
-    CloudPolicyValidator<PayloadProto>::StartValidation(std::move(validator),
-                                                        std::move(callback));
+    CloudPolicyValidatorBase::StartValidation(std::move(validator),
+                                              std::move(callback));
   } else {
     // Run validation immediately and invoke the callback with the results.
     validator->RunValidation();

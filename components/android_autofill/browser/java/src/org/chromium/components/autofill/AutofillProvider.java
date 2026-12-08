@@ -32,9 +32,10 @@ import org.chromium.base.ContextUtils;
 import org.chromium.base.ResettersForTesting;
 import org.chromium.base.StrictModeContext;
 import org.chromium.base.metrics.ScopedSysTraceEvent;
-import org.chromium.base.version_info.VersionConstants;
+import org.chromium.base.version_info.VersionInfo;
 import org.chromium.build.annotations.NullUnmarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.components.autofill.AutofillPopup.AutofillDropdownItem;
 import org.chromium.components.autofill.AutofillRequest.FocusField;
 import org.chromium.content_public.browser.RenderCoordinates;
 import org.chromium.content_public.browser.WebContents;
@@ -89,7 +90,7 @@ public class AutofillProvider {
     private long mAutofillTriggeredTimeMillis;
     private WeakReference<Context> mContextRef; // Use `getContext()` to access the Context.
     private AutofillPopup mDatalistPopup;
-    private AutofillSuggestion[] mDatalistSuggestions;
+    private @Nullable AutofillDropdownItem[] mDatalistSuggestions;
     private WebContentsAccessibility mWebContentsAccessibility;
     private View mAnchorView;
     private PrefillRequest mPrefillRequest;
@@ -160,6 +161,10 @@ public class AutofillProvider {
 
     private void maybeInitializeInputObserver() {
         if (mInputUiObserver != null || mAutofillManager == null) return;
+        // AutofillManagerWrapper calls InputUiObserver.onInputUiShown() when the framework
+        // reports AutofillCallback.EVENT_INPUT_SHOWN, i.e. the autofill dropdown or inline
+        // suggestions were shown. The event is not filtered by view, so it is attributed to
+        // the live session (mRequest) as an approximation.
         mInputUiObserver =
                 () -> {
                     // Not need to report suggestion window displayed if there is no live
@@ -167,6 +172,9 @@ public class AutofillProvider {
                     if (mRequest == null) return;
                     mAutofillUMA.onSuggestionDisplayed(
                             System.currentTimeMillis() - mAutofillTriggeredTimeMillis);
+                    if (mNativeAutofillProvider != 0) {
+                        AutofillProviderJni.get().onDidShowSuggestions(mNativeAutofillProvider);
+                    }
                 };
 
         mAutofillManager.addInputUiObserver(mInputUiObserver);
@@ -205,7 +213,7 @@ public class AutofillProvider {
         if (bundle != null) {
             bundle.putCharSequence("VIRTUAL_STRUCTURE_PROVIDER_NAME", mProviderName);
             bundle.putCharSequence(
-                    "VIRTUAL_STRUCTURE_PROVIDER_VERSION", VersionConstants.PRODUCT_VERSION);
+                    "VIRTUAL_STRUCTURE_PROVIDER_VERSION", VersionInfo.getProductVersion());
 
             if (mRequest != null && mRequest.getAutofillHintsService() != null) {
                 bundle.putBinder(
@@ -258,11 +266,8 @@ public class AutofillProvider {
     }
 
     public boolean shouldOfferPasskeyEntry() {
-        if (!AndroidAutofillFeatures.ANDROID_AUTOFILL_VIRTUAL_VIEW_STRUCTURE_PASSKEY_LONG_PRESS
-                .isEnabled()) {
-            return false;
-        }
-        return AutofillProviderJni.get().hasPasskeyRequest(mNativeAutofillProvider);
+        return mNativeAutofillProvider != 0
+                && AutofillProviderJni.get().hasPasskeyRequest(mNativeAutofillProvider);
     }
 
     public void triggerPasskeyRequest() {
@@ -274,11 +279,14 @@ public class AutofillProvider {
     public void queryAutofillSuggestion() {
         if (shouldQueryAutofillSuggestion()) {
             FocusField focusField = mRequest.getFocusField();
+            @Nullable Rect clampedBounds = clampToVisibleBounds(focusField.absBound);
+            if (clampedBounds == null) return;
+            maybeRefetchAutofillManager();
             getAutofillManagerWrapper()
                     .requestAutofill(
                             mContainerView,
                             mRequest.getFieldVirtualId(focusField.fieldIndex),
-                            focusField.absBound);
+                            clampedBounds);
         }
     }
 
@@ -309,6 +317,7 @@ public class AutofillProvider {
         mPrefillRequest = new PrefillRequest(form);
         mStructureProvidedForPrefillRequest = false;
 
+        maybeRefetchAutofillManager();
         getAutofillManagerWrapper()
                 .notifyVirtualViewsReady(mContainerView, mPrefillRequest.getPrefillHints());
     }
@@ -335,10 +344,12 @@ public class AutofillProvider {
             float height,
             boolean hasServerPrediction) {
         Rect absBound = transformToWindowBounds(new RectF(x, y, x + width, y + height));
+        hideDatalistPopup();
         if (mRequest != null) notifyViewExitBeforeDestroyRequest();
 
         transformFormFieldToContainViewCoordinates(formData);
         initializeFrameworkWrapper();
+        maybeRefetchAutofillManager();
         mAutofillUMA.onSessionStarted(getAutofillManagerWrapper().isDisabled());
         mRequest =
                 new AutofillRequest(
@@ -348,6 +359,9 @@ public class AutofillProvider {
         } else {
             notifyVirtualViewEntered(mContainerView, focus, absBound);
         }
+        // A prefill request is only valid for the first session started after it is sent;
+        // clear it so a later session that recycles the same session ID cannot match it.
+        mPrefillRequest = null;
         if (hasServerPrediction) {
             mAutofillUMA.onServerTypeAvailable(formData, /* afterSessionStarted= */ false);
         }
@@ -395,10 +409,14 @@ public class AutofillProvider {
         // Check index inside short value?
         if (mRequest == null) return;
 
-        short sIndex = (short) index;
+        short shortIndex = (short) index;
         FocusField focusField = mRequest.getFocusField();
-        if (focusField == null || sIndex != focusField.fieldIndex) {
-            onFocusChangedImpl(true, index, x, y, width, height, /* causedByValueChange= */ true);
+        if (focusField == null || shortIndex != focusField.fieldIndex) {
+            if (!AndroidAutofillFeatures.ANDROID_AUTOFILL_FIELDS_UPDATED_ON_SELECT.isEnabled()
+                    || focusField == null) {
+                onFocusChangedImpl(
+                        true, index, x, y, width, height, /* causedByValueChange= */ true);
+            }
         } else {
             // Currently there is no api to notify both value and position
             // change, before the API is available, we still need to call
@@ -413,7 +431,8 @@ public class AutofillProvider {
             }
         }
         notifyVirtualValueChanged(index, /* forceNotify= */ false);
-        mAutofillUMA.onUserChangeFieldValue(mRequest.getField(sIndex).hasPreviouslyAutofilled());
+        mAutofillUMA.onUserChangeFieldValue(
+                mRequest.getField(shortIndex).hasPreviouslyAutofilled());
     }
 
     /**
@@ -448,8 +467,8 @@ public class AutofillProvider {
     public void onTextFieldDidScroll(int index, float x, float y, float width, float height) {
         if (mRequest == null) return;
 
-        short sIndex = (short) index;
-        FormFieldData fieldData = mRequest.getField(sIndex);
+        short shortIndex = (short) index;
+        FormFieldData fieldData = mRequest.getField(shortIndex);
         if (fieldData != null) fieldData.updateBounds(new RectF(x, y, x + width, y + height));
     }
 
@@ -498,9 +517,13 @@ public class AutofillProvider {
     private void notifyVirtualViewEntered(View parent, int index, Rect absBounds) {
         // Refer to notifyVirtualValueChanged() for the reason of the datalist's special handling.
         if (isDatalistField(index)) return;
+
+        @Nullable Rect clampedBounds = clampToVisibleBounds(absBounds);
+        if (clampedBounds == null) return;
+
         getAutofillManagerWrapper()
                 .notifyVirtualViewEntered(
-                        parent, mRequest.getFieldVirtualId((short) index), absBounds);
+                        parent, mRequest.getFieldVirtualId((short) index), clampedBounds);
     }
 
     private void notifyVirtualViewExited(View parent, int index) {
@@ -581,6 +604,10 @@ public class AutofillProvider {
                 return;
             }
 
+            // The WebView may have moved to another Activity since the session started, e.g.
+            // when the app recreates its Activity and keeps the WebView.
+            if (!causedByValueChange) maybeRefetchAutofillManager();
+
             // Notify focus changed.
             if (prev != null) {
                 notifyVirtualViewExited(mContainerView, prev.fieldIndex);
@@ -657,22 +684,44 @@ public class AutofillProvider {
         return mAutofillManager;
     }
 
+    private void maybeRefetchAutofillManager() {
+        if (mAutofillManager == null) return;
+        Context context = getContext();
+        if (!mAutofillManager.canRefetch(context)) return;
+        // Check the feature only when a refetch is possible, so that only the affected WebViews
+        // are enrolled in the experiment.
+        if (!AndroidAutofillFeatures.ANDROID_AUTOFILL_REFETCH_MANAGER_IF_DISABLED.isEnabled()) {
+            return;
+        }
+        if (mAutofillManager.refetch(context) && mAutofillUMA != null) {
+            mAutofillUMA.setCurrentProvider(
+                    mAutofillManager.isAwGCurrentAutofillService(),
+                    mAutofillManager.getPackageName());
+        }
+    }
+
     /**
-     * Display the simplest popup for the datalist. This is same as WebView's datalist popup in
+     * Displays the simplest popup for the datalist. This is same as WebView's datalist popup in
      * Android pre-o. No suggestion from the autofill service will be presented, No advance features
-     * of AutofillPopup are used.
+     * of AutofillPopup are used. Does nothing if {@code bounds} lie entirely outside the container
+     * view's visible area.
      */
     private void showDatalistPopup(
             String[] datalistValues, String[] datalistLabels, RectF bounds, boolean isRtl) {
-        mDatalistSuggestions = new AutofillSuggestion[datalistValues.length];
+        // Suppress the popup if the field is entirely outside the visible bounds of the container
+        // view; renderer-supplied bounds could otherwise place the dropdown over browser or
+        // embedder UI (crbug.com/562236428). We clamp the anchor bounds themselves rather than
+        // FocusField.absBound.
+        @Nullable Rect clampedBounds = clampToVisibleBounds(transformToWindowBounds(bounds));
+        if (AndroidAutofillFeatures.ANDROID_AUTOFILL_SUPPRESS_OFFSCREEN_DATALIST.isEnabled()
+                && (clampedBounds == null || clampedBounds.isEmpty())) {
+            hideDatalistPopup();
+            return;
+        }
+        mDatalistSuggestions = new AutofillDropdownItem[datalistValues.length];
         for (int i = 0; i < mDatalistSuggestions.length; i++) {
             mDatalistSuggestions[i] =
-                    new AutofillSuggestion.Builder()
-                            .setLabel(datalistValues[i])
-                            .setSubLabel(datalistLabels[i])
-                            .setSuggestionType(SuggestionType.DATALIST_ENTRY)
-                            .setFeatureForIph("")
-                            .build();
+                    new AutofillDropdownItem(datalistValues[i], datalistLabels[i]);
         }
         if (mWebContentsAccessibility == null) {
             mWebContentsAccessibility = WebContentsAccessibility.fromWebContents(mWebContents);
@@ -695,8 +744,8 @@ public class AutofillProvider {
                                     }
 
                                     @Override
-                                    public void suggestionSelected(int listIndex) {
-                                        onSuggestionSelected(
+                                    public void suggestionAccepted(int listIndex) {
+                                        onSuggestionAccepted(
                                                 mDatalistSuggestions[listIndex].getLabel());
                                     }
 
@@ -728,7 +777,7 @@ public class AutofillProvider {
         mAnchorView = null;
     }
 
-    private void onSuggestionSelected(String value) {
+    private void onSuggestionAccepted(String value) {
         if (mNativeAutofillProvider != 0) {
             acceptDataListSuggestion(mNativeAutofillProvider, value);
         }
@@ -752,7 +801,13 @@ public class AutofillProvider {
         // finalizer, and so the methods we call will throw. It's not
         // possible to know which case we're in, so just catch the exception
         // in AutofillManagerWrapper.destroy().
-        if (mNativeAutofillProvider != 0) mRequest = null;
+        if (mNativeAutofillProvider != 0) {
+            // Session IDs are minted per native `AndroidAutofillProvider` starting at 1. Cancel the
+            // framework session and clear `mPrefillRequest` when detaching so a replacement native
+            // provider cannot collide with session IDs from the previous one.
+            cancelSession();
+            reset();
+        }
         mNativeAutofillProvider = nativeAutofillProvider;
     }
 
@@ -767,7 +822,14 @@ public class AutofillProvider {
     public void setWebContents(WebContents webContents) {
         if (webContents == mWebContents) return;
         if (mAutofillUMA != null) mAutofillUMA.recordSession();
-        if (mWebContents != null) mRequest = null;
+        if (mWebContents != null) {
+            // Re-binding to a new `WebContents` creates a new native `AndroidAutofillProvider`
+            // whose session ID counter restarts at 1. Cancel the ongoing framework session and
+            // clear `mPrefillRequest` so the new `WebContents` cannot reuse cached responses from
+            // the previous one.
+            cancelSession();
+            reset();
+        }
         mWebContents = webContents;
         detachFromJavaAutofillProvider();
         if (mWebContents != null) {
@@ -801,26 +863,95 @@ public class AutofillProvider {
         return mDatalistPopup;
     }
 
-    private Rect transformToWindowBounds(RectF rect) {
-        // Refer to crbug.com/1085294 for the reason of offset.
-        // The current version of Mockito didn't support mock static method, adding extra method so
-        // the transform can be tested.
-        return transformToWindowBoundsWithOffsetY(
-                rect, RenderCoordinates.fromWebContents(mWebContents).getContentOffsetYPixInt());
+    void setDatalistPopupForTesting(AutofillPopup datalistPopup) {
+        mDatalistPopup = datalistPopup;
     }
 
+    private int getToolbarOffset() {
+        return mWebContents != null
+                ? RenderCoordinates.fromWebContents(mWebContents).getContentOffsetYPixInt()
+                : 0;
+    }
+
+    private int[] getWebContentScreenLocation() {
+        int[] location = new int[2];
+        mContainerView.getLocationOnScreen(location);
+        location[1] += getToolbarOffset();
+        return location;
+    }
+
+    /**
+     * Calculates the visible bounds of the container view in screen coordinates.
+     *
+     * @return a {@link Rect} representing the visible area of the container in screen coordinates,
+     *     or an empty {@link Rect} if the container is not visible.
+     */
+    private Rect getContainerVisibleScreenBounds() {
+        Rect rect = new Rect();
+        if (mContainerView.getGlobalVisibleRect(rect)) {
+            int[] windowLocation = new int[2];
+            mContainerView.getLocationInWindow(windowLocation);
+            int[] screenLocation = new int[2];
+            mContainerView.getLocationOnScreen(screenLocation);
+            int offsetX = screenLocation[0] - windowLocation[0];
+            int offsetY = screenLocation[1] - windowLocation[1];
+            // Translate the rect from window coordinates to screen coordinates.
+            rect.offset(offsetX, offsetY);
+            // In Chrome, the omnibox toolbar sits on top of `mContainerView`, obscuring the top
+            // content. We must add the toolbar offset to `rect.top` to exclude this obscured area
+            // from the visible bounds. We cannot use `getWebContentScreenLocation()` to translate
+            // the whole rect because that would incorrectly offset rect.bottom (which is not
+            // obscured by the top toolbar).
+            rect.top += getToolbarOffset();
+        }
+        return rect;
+    }
+
+    /**
+     * Clamps the given absolute bounds to the visible screen bounds of the container view.
+     *
+     * <p>Calculates the intersection of {@code absBounds} with the visible area of {@code
+     * mContainerView}. If the bounds are entirely outside the visible area, returns {@code null}.
+     *
+     * <p>This method returns new coordinates and does not mutate the input.
+     *
+     * @param absBounds the absolute bounds in screen coordinates to clamp.
+     * @return coordinates representing the clamped bounds, or {@code null} if the bounds do not
+     *     intersect with the container's visible area.
+     */
+    private @Nullable Rect clampToVisibleBounds(Rect absBounds) {
+        Rect visibleBounds = getContainerVisibleScreenBounds();
+        if (absBounds.isEmpty()) {
+            return visibleBounds.contains(absBounds.left, absBounds.top)
+                    ? new Rect(absBounds)
+                    : null;
+        }
+
+        Rect clampedBounds = new Rect(absBounds);
+        return clampedBounds.intersect(visibleBounds) ? clampedBounds : null;
+    }
+
+    /**
+     * Transforms the given bounds from web viewport coordinates (in DP) to absolute screen
+     * coordinates (in physical pixels).
+     *
+     * <p>This method accounts for the device's DIP scale and offsets the Y coordinate to account
+     * for the space occupied by the browser controls (e.g., the top omnibox toolbar in Chrome).
+     *
+     * @param rect the bounds in web viewport DP coordinates to transform.
+     * @return the transformed bounds in absolute screen physical pixels.
+     */
     @VisibleForTesting
-    public Rect transformToWindowBoundsWithOffsetY(RectF rect, int offsetY) {
+    Rect transformToWindowBounds(RectF rect) {
         // Convert bounds to device pixel.
+        // Refer to crbug.com/1085294 for the reason for the Y offset.
         WindowAndroid windowAndroid = mWebContents.getTopLevelNativeWindow();
         DisplayAndroid displayAndroid = windowAndroid.getDisplay();
         float dipScale = displayAndroid.getDipScale();
         RectF bounds = new RectF(rect);
         Matrix matrix = new Matrix();
         matrix.setScale(dipScale, dipScale);
-        int[] location = new int[2];
-        mContainerView.getLocationOnScreen(location);
-        location[1] += offsetY;
+        int[] location = getWebContentScreenLocation();
         matrix.postTranslate(location[0], location[1]);
         matrix.mapRect(bounds);
         return new Rect(
@@ -849,32 +980,34 @@ public class AutofillProvider {
         }
     }
 
-    /**
-     * Inform native provider to autofill.
-     *
-     * @param nativeAutofillProvider the native autofill provider.
-     */
     private void autofill(long nativeAutofillProvider) {
-        AutofillProviderJni.get().onAutofillAvailable(nativeAutofillProvider);
+        if (nativeAutofillProvider != 0) {
+            AutofillProviderJni.get().onAutofillAvailable(nativeAutofillProvider);
+        }
     }
 
     private void acceptDataListSuggestion(long nativeAutofillProvider, String value) {
-        AutofillProviderJni.get().onAcceptDataListSuggestion(nativeAutofillProvider, value);
+        if (nativeAutofillProvider != 0) {
+            AutofillProviderJni.get().onAcceptDataListSuggestion(nativeAutofillProvider, value);
+        }
     }
 
     private void setAnchorViewRect(long nativeAutofillProvider, View anchorView, RectF rect) {
-        AutofillProviderJni.get()
-                .setAnchorViewRect(
-                        nativeAutofillProvider,
-                        anchorView,
-                        rect.left,
-                        rect.top,
-                        rect.width(),
-                        rect.height());
+        if (nativeAutofillProvider != 0) {
+            AutofillProviderJni.get()
+                    .setAnchorViewRect(
+                            nativeAutofillProvider,
+                            anchorView,
+                            rect.left,
+                            rect.top,
+                            rect.width(),
+                            rect.height());
+        }
     }
 
     @CalledByNative
     public void cancelSession() {
+        hideDatalistPopup();
         getAutofillManagerWrapper().cancel();
         mPrefillRequest = null;
         mRequest = null;
@@ -887,8 +1020,21 @@ public class AutofillProvider {
         mRequest = null;
     }
 
+    /**
+     * Returns whether Android Autofill is known to be disabled. Doesn't create the framework
+     * wrapper, so this returns false if it hasn't been created yet.
+     */
+    @CalledByNative
+    public boolean isAutofillDisabled() {
+        // Native calls this when a new page loads and skips the page's metrics if Autofill is
+        // disabled. Refetch first in case the app has moved the WebView to an Activity.
+        maybeRefetchAutofillManager();
+        return mAutofillManager != null && mAutofillManager.isDisabled();
+    }
+
     @NativeMethods
-    interface Natives {
+    @VisibleForTesting
+    public interface Natives {
         void init(AutofillProvider caller, WebContents webContents);
 
         void detachFromJavaAutofillProvider(long nativeAndroidAutofillProviderBridgeImpl);
@@ -913,6 +1059,8 @@ public class AutofillProvider {
                 long nativeAndroidAutofillProviderBridgeImpl,
                 boolean isShown,
                 boolean providedAutofillStructure);
+
+        void onDidShowSuggestions(long nativeAndroidAutofillProviderBridgeImpl);
 
         void onTriggerPasskeyRequest(long nativeAndroidAutofillProviderBridgeImpl);
     }

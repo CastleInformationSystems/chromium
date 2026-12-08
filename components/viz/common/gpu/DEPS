@@ -1,6 +1,7 @@
 # Please consult components/viz/README.md about allowable dependencies.
 
 include_rules = [
+  "+cc/paint",
   "+cc/output",
   "+cc/resources",
   "+components/metal_util",
@@ -9,7 +10,7 @@ include_rules = [
   "+gpu/GLES2/gl2extchromium.h",
   "+gpu/vulkan",
   "+third_party/dawn/include",
-  "+third_party/khronos/GLES2/gl2.h",
+  "+third_party/angle/include/GLES2/gl2.h",
   "+third_party/skia/include/gpu",
   "+third_party/vulkan_headers/include",
 ]

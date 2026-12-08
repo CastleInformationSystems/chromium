@@ -6,10 +6,11 @@ import("//media/media_options.gni")
 import("//mojo/public/tools/bindings/mojom.gni")
 
 mojom("mojom") {
+  generate_blink = true
   generate_java = true
 
-  # TODO(crbug.com/40499115): Conditionally add source files in this list when we
-  # support EnabledIf attribute in mojom files.
+  # TODO(crbug.com/40499115): Conditionally add source files in this list when
+  # we support EnabledIf attribute in mojom files.
   sources = [
     "audio_data_pipe.mojom",
     "audio_decoder.mojom",
@@ -73,7 +74,7 @@ mojom("mojom") {
     ]
   }
 
-  if (allow_oop_video_decoder) {
+  if (enable_oop_video_decoder) {
     sources += [
       "cdm_context_for_oopvd.mojom",
       "video_decoder_factory_process.mojom",
@@ -86,7 +87,6 @@ mojom("mojom") {
     ":media_log",
     ":media_types",
     ":speech_recognition",
-    ":video_encode",
     ":web_speech_recognition",
     "//gpu/ipc/common:interfaces",
     "//mojo/public/mojom/base",
@@ -105,7 +105,7 @@ mojom("mojom") {
     "//url/mojom:url_mojom_origin",
   ]
 
-  if (allow_oop_video_decoder) {
+  if (enable_oop_video_decoder) {
     public_deps += [ "//services/viz/public/mojom" ]
   }
 
@@ -116,8 +116,11 @@ mojom("mojom") {
   }
 
   enabled_features = []
-  if (allow_oop_video_decoder) {
-    enabled_features += [ "allow_oop_video_decoder" ]
+  if (chrome_wide_echo_cancellation_supported) {
+    enabled_features += [ "chrome_wide_echo_cancellation" ]
+  }
+  if (enable_oop_video_decoder) {
+    enabled_features += [ "enable_oop_video_decoder" ]
   }
 
   if (use_linux_video_acceleration) {
@@ -139,6 +142,14 @@ mojom("mojom") {
     enabled_features += [ "enable_cast_renderer" ]
   }
 
+  if (enable_cdm_provision_fetcher) {
+    enabled_features += [ "enable_cdm_provision_fetcher" ]
+  }
+
+  if (enable_cdm_storage_id) {
+    enabled_features += [ "enable_cdm_storage_id" ]
+  }
+
   shared_typemaps = [
     {
       types = [
@@ -146,9 +157,21 @@ mojom("mojom") {
           mojom = "media.mojom.AudioParameters"
           cpp = "::media::AudioParameters"
         },
+        {
+          mojom = "media.mojom.AudioParametersHardwareCapabilities"
+          cpp = "::media::AudioParameters::HardwareCapabilities"
+        },
+        {
+          mojom = "media.mojom.AudioParametersFormat"
+          cpp = "::media::AudioParameters::Format"
+        },
+        {
+          mojom = "media.mojom.AudioLatencyType"
+          cpp = "::media::AudioLatency::Type"
+        },
       ]
-      traits_headers = [ "//media/base/ipc/media_param_traits.h" ]
-      traits_public_deps = [ "//media/base/ipc" ]
+      traits_headers = [ "audio_parameters_mojom_traits.h" ]
+      traits_public_deps = [ ":shared_mojom_traits" ]
     },
     {
       types = [
@@ -190,8 +213,8 @@ mojom("mojom") {
           move_only = true
         },
       ]
-      traits_headers = [ "encoded_audio_buffer_traits.h" ]
-      traits_sources = [ "encoded_audio_buffer_traits.cc" ]
+      traits_headers = [ "encoded_audio_buffer_mojom_traits.h" ]
+      traits_sources = [ "encoded_audio_buffer_mojom_traits.cc" ]
       traits_public_deps = [
         "//base",
         "//media",
@@ -289,10 +312,6 @@ mojom("mojom") {
           mojom = "media.mojom.HdcpVersion"
           cpp = "::media::HdcpVersion"
         },
-        {
-          mojom = "media.mojom.OverlayInfo"
-          cpp = "::media::OverlayInfo"
-        },
       ]
       traits_headers = [ "//media/base/ipc/media_param_traits_macros.h" ]
       traits_public_deps = [ "//media/base/ipc" ]
@@ -343,7 +362,7 @@ mojom("mojom") {
     ]
   }
 
-  if (is_chromeos && allow_oop_video_decoder) {
+  if (enable_oop_video_decoder) {
     shared_typemaps += [
       {
         types = [
@@ -414,8 +433,12 @@ mojom("mojom") {
 }
 
 mojom("media_types") {
+  generate_blink = true
   generate_java = true
-  sources = [ "media_types.mojom" ]
+  sources = [
+    "channel_layout.mojom",
+    "media_types.mojom",
+  ]
 
   shared_typemaps = [
     {
@@ -461,10 +484,6 @@ mojom("media_types") {
           cpp = "::media::AudioDecoderType"
         },
         {
-          mojom = "media.mojom.EncryptionScheme"
-          cpp = "::media::EncryptionScheme"
-        },
-        {
           mojom = "media.mojom.FullscreenVideoStatus"
           cpp = "::blink::WebFullscreenVideoStatus"
         },
@@ -499,6 +518,16 @@ mojom("media_types") {
     {
       types = [
         {
+          mojom = "media.mojom.OverlayInfo"
+          cpp = "::media::OverlayInfo"
+        },
+      ]
+      traits_headers = [ "overlay_info_mojom_traits.h" ]
+      traits_public_deps = [ ":shared_mojom_traits" ]
+    },
+    {
+      types = [
+        {
           mojom = "media.mojom.PipelineStatus"
           cpp = "::media::PipelineStatus"
         },
@@ -516,6 +545,14 @@ mojom("media_types") {
           mojom = "media.mojom.RendererType"
           cpp = "::media::RendererType"
         },
+        {
+          mojom = "media.mojom.ChannelLayout"
+          cpp = "::media::ChannelLayout"
+        },
+        {
+          mojom = "media.mojom.EncryptionScheme"
+          cpp = "::media::EncryptionScheme"
+        },
       ]
       traits_headers = [ "media_types_enum_mojom_traits.h" ]
       traits_public_deps = [
@@ -525,6 +562,10 @@ mojom("media_types") {
     },
     {
       types = [
+        {
+          mojom = "media.mojom.CaptureMetadata"
+          cpp = "::media::CaptureMetadata"
+        },
         {
           mojom = "media.mojom.VideoFrameMetadata"
           cpp = "::media::VideoFrameMetadata"
@@ -539,6 +580,30 @@ mojom("media_types") {
           mojom = "media.mojom.CaptureVersion"
           cpp = "::media::CaptureVersion"
         },
+      ]
+    },
+    {
+      types = [
+        {
+          mojom = "media.mojom.VideoSpatialFormat"
+          cpp = "::media::VideoSpatialFormat"
+        },
+        {
+          mojom = "media.mojom.VideoStereoMode"
+          cpp = "::media::VideoStereoMode"
+        },
+        {
+          mojom = "media.mojom.VideoProjectionType"
+          cpp = "::media::VideoProjectionType"
+        },
+      ]
+      traits_headers = [
+        "//media/base/video_spatial_format.h",
+        "video_spatial_format_mojom_traits.h",
+      ]
+      traits_public_deps = [
+        "//base",
+        "//media",
       ]
     },
   ]
@@ -567,6 +632,20 @@ mojom("media_types") {
       traits_public_deps = [
         "//media",
         "//media/base/ipc",
+      ]
+    },
+    {
+      types = [
+        {
+          mojom = "media.mojom.ChannelLayoutConfig"
+          cpp = "::media::ChannelLayoutConfig"
+        },
+      ]
+      traits_headers = [ "channel_layout_mojom_traits.h" ]
+      traits_sources = [ "channel_layout_mojom_traits.cc" ]
+      traits_public_deps = [
+        "//base",
+        "//media",
       ]
     },
     {
@@ -638,6 +717,7 @@ mojom("media_types") {
       traits_private_headers = [ "video_decoder_config_mojom_traits.h" ]
       traits_sources = [ "video_decoder_config_mojom_traits.cc" ]
       traits_public_deps = [
+        ":shared_mojom_traits",
         "//base",
         "//media",
         "//media/base/ipc",
@@ -653,10 +733,6 @@ mojom("media_types") {
         {
           mojom = "media.mojom.BufferingStateChangeReason"
           cpp = "::media::BufferingStateChangeReason"
-        },
-        {
-          mojom = "media.mojom.ChannelLayout"
-          cpp = "::media::ChannelLayout"
         },
         {
           mojom = "media.mojom.MediaLogRecord"
@@ -721,6 +797,10 @@ mojom("media_types") {
           cpp = "::media::SVCScalabilityMode"
         },
         {
+          mojom = "media.mojom.VideoChromaSampling"
+          cpp = "::media::VideoChromaSampling"
+        },
+        {
           mojom = "media.mojom.VideoRotation"
           cpp = "::media::VideoRotation"
         },
@@ -770,11 +850,13 @@ mojom("media_types") {
 }
 
 mojom("audio_data") {
+  generate_blink = true
   generate_java = true
   sources = [ "audio_data.mojom" ]
 }
 
 mojom("encryption_pattern") {
+  generate_blink = true
   generate_java = true
   sources = [ "encryption_pattern.mojom" ]
   cpp_typemaps = [
@@ -796,6 +878,7 @@ mojom("encryption_pattern") {
 }
 
 mojom("speech_recognition_audio_forwarder") {
+  generate_blink = true
   generate_java = true
   sources = [ "speech_recognition_audio_forwarder.mojom" ]
   public_deps = [ ":audio_data" ]
@@ -804,6 +887,7 @@ mojom("speech_recognition_audio_forwarder") {
 # Speech recognition API used between renderer/browser/service and between
 # LaCrOS/Ash.
 mojom("speech_recognition") {
+  generate_blink = true
   generate_java = true
   sources = [ "speech_recognition.mojom" ]
   cpp_typemaps = [
@@ -849,6 +933,7 @@ mojom("speech_recognition") {
 }
 
 mojom("speech_recognition_recognition_context") {
+  generate_blink = true
   generate_java = true
   sources = [ "speech_recognition_recognition_context.mojom" ]
   cpp_typemaps = [
@@ -881,12 +966,14 @@ mojom("speech_recognition_recognition_context") {
 }
 
 mojom("media_log") {
+  generate_blink = true
   generate_java = true
   sources = [ "media_log.mojom" ]
   public_deps = [ ":media_types" ]
 }
 
 mojom("video_encode") {
+  generate_blink = true
   generate_java = true
   sources = [
     "video_encode_accelerator.mojom",
@@ -930,6 +1017,10 @@ mojom("video_encode") {
         {
           mojom = "media.mojom.BitstreamBufferMetadata"
           cpp = "::media::BitstreamBufferMetadata"
+        },
+        {
+          mojom = "media.mojom.YuvPsnr"
+          cpp = "::media::YuvPsnr"
         },
         {
           mojom = "media.mojom.VideoBitrateAllocation"
@@ -989,8 +1080,12 @@ mojom("video_encode") {
 
 source_set("shared_mojom_traits") {
   sources = [
+    "audio_parameters_mojom_traits.cc",
+    "audio_parameters_mojom_traits.h",
     "audio_processing_mojom_traits.cc",
     "audio_processing_mojom_traits.h",
+    "overlay_info_mojom_traits.cc",
+    "overlay_info_mojom_traits.h",
     "picture_in_picture_events_info_mojom_traits.cc",
     "picture_in_picture_events_info_mojom_traits.h",
     "status_mojom_traits.cc",
@@ -1047,8 +1142,12 @@ source_set("unit_tests") {
 
   sources = [
     "audio_decoder_config_mojom_traits_unittest.cc",
+    "audio_encoder_config_mojom_traits_unittest.cc",
+    "audio_parameters_mojom_traits_unittest.cc",
     "audio_processing_mojom_traits_unittest.cc",
     "cdm_key_information_mojom_traits_unittest.cc",
+    "channel_layout_mojom_traits_unittest.cc",
+    "overlay_info_mojom_traits_unittest.cc",
     "picture_in_picture_events_info_mojom_traits_unittest.cc",
     "speech_recognition_recognition_context_mojom_traits_unittest.cc",
     "supported_video_decoder_config_mojom_traits_unittest.cc",
@@ -1078,6 +1177,7 @@ source_set("unit_tests") {
 }
 
 mojom("web_speech_recognition") {
+  generate_blink = true
   generate_java = true
 
   sources = [

@@ -8,6 +8,8 @@ import 'chrome://resources/cr_elements/cr_button/cr_button.js';
 import 'chrome://resources/cr_elements/cr_expand_button/cr_expand_button.js';
 import 'chrome://resources/cr_elements/cr_icon/cr_icon.js';
 import 'chrome://resources/cr_elements/cr_menu_selector/cr_menu_selector.js';
+import 'chrome://resources/cr_elements/cr_page_selector/cr_page_selector.js';
+import 'chrome://resources/cr_elements/cr_tabs/cr_tabs.js';
 import 'chrome://resources/cr_elements/cr_toast/cr_toast.js';
 import 'chrome://resources/cr_elements/cr_toolbar/cr_toolbar.js';
 import 'chrome://resources/cr_elements/cr_toolbar/cr_toolbar_search_field.js';
@@ -23,21 +25,110 @@ import type {CrInputElement} from '//resources/cr_elements/cr_input/cr_input.js'
 import {ColorChangeUpdater} from 'chrome://resources/cr_components/color_change_listener/colors_css_updater.js';
 import {HelpBubbleMixinLit} from 'chrome://resources/cr_components/help_bubble/help_bubble_mixin_lit.js';
 import type {CrMenuSelectorElement} from 'chrome://resources/cr_elements/cr_menu_selector/cr_menu_selector.js';
+import type {CrPageSelectorElement} from 'chrome://resources/cr_elements/cr_page_selector/cr_page_selector.js';
 import type {CrToastElement} from 'chrome://resources/cr_elements/cr_toast/cr_toast.js';
+import {assertNotReached} from 'chrome://resources/js/assert.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
+import {TrackedElementManager} from 'chrome://resources/js/tracked_element/tracked_element_manager.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+import {browserProxyFactory as userEducationProxyFactory, FeaturePromoFeatureUsedAction} from 'chrome://resources/mojo/components/user_education/webui/user_education.mojom-webui.js';
+import type {UserEducationMixedTrustHandlerInterface} from 'chrome://resources/mojo/components/user_education/webui/user_education.mojom-webui.js';
 
 import {getCss} from './user_education_internals.css.js';
 import {getHtml} from './user_education_internals.html.js';
+import {browserProxyFactory} from './user_education_internals.mojom-webui.js';
 import type {FeaturePromoDemoPageData, FeaturePromoDemoPageInfo, UserEducationInternalsPageHandlerInterface, WhatsNewEditionDemoPageInfo, WhatsNewModuleDemoPageInfo} from './user_education_internals.mojom-webui.js';
-import {UserEducationInternalsPageHandler} from './user_education_internals.mojom-webui.js';
+import type {PromoAction, PromoActionDescription} from './user_education_internals_card.js';
+
+const CLEAR_PROMO_DATA_WARNING =
+    'Clear all data associated with this promo?\n' +
+    'Note: because of session tracking and event constraints, ' +
+    'Feature Engagement may still disallow some promos.';
+
+const CLEAR_NEW_BADGE_DATA_WARNING =
+    'Clear all data associated with this "New" Badge?';
+
+const CLEAR_NTP_PROMO_WARNING =
+    'Clear all data associated with this NTP promo?';
+
+enum PromoActions {
+  LAUNCH_PROMO,
+  LAUNCH_TUTORIAL,
+  TEST_NEW_BADGE,
+  NOTIFY_PROMO_FEATURE_USED,
+  CLEAR_FEATURE_PROMO_DATA,
+  NOTIFY_NEW_BADGE_FEATURE_USED,
+  CLEAR_NEW_BADGE_DATA,
+  CLEAR_NON_IPH_PROMO_DATA,
+  CLEAR_NTP_PROMO_DATA,
+}
+
+const PROMO_ACTIONS: PromoActionDescription[] = [
+  {
+    caption: 'Launch',
+    isLaunch: true,
+    key: PromoActions.LAUNCH_PROMO,
+  },
+  {
+    caption: 'Notify Feature Used',
+    isLaunch: false,
+    key: PromoActions.NOTIFY_PROMO_FEATURE_USED,
+  },
+  {
+    caption: 'Clear Promo Data',
+    isLaunch: false,
+    key: PromoActions.CLEAR_FEATURE_PROMO_DATA,
+    warning: CLEAR_PROMO_DATA_WARNING,
+  },
+];
+
+const TUTORIAL_ACTIONS: PromoActionDescription[] = [{
+  caption: 'Launch',
+  isLaunch: true,
+  key: PromoActions.LAUNCH_TUTORIAL,
+}];
+
+const NON_IPH_PROMO_ACTIONS: PromoActionDescription[] = [{
+  caption: 'Clear Promo Data',
+  isLaunch: false,
+  key: PromoActions.CLEAR_NON_IPH_PROMO_DATA,
+  warning: CLEAR_PROMO_DATA_WARNING,
+}];
+
+const NTP_PROMO_ACTIONS: PromoActionDescription[] = [{
+  caption: 'Clear Promo Data',
+  isLaunch: false,
+  key: PromoActions.CLEAR_NTP_PROMO_DATA,
+  warning: CLEAR_NTP_PROMO_WARNING,
+}];
+
+const NEW_BADGE_ACTIONS: PromoActionDescription[] = [
+  {
+    caption: 'Test',
+    isLaunch: true,
+    key: PromoActions.TEST_NEW_BADGE,
+  },
+  {
+    caption: 'Notify Feature Used',
+    isLaunch: false,
+    key: PromoActions.NOTIFY_NEW_BADGE_FEATURE_USED,
+  },
+  {
+    caption: 'Clear New Badge Data',
+    isLaunch: false,
+    key: PromoActions.CLEAR_NEW_BADGE_DATA,
+    warning: CLEAR_NEW_BADGE_DATA_WARNING,
+  },
+];
 
 export interface UserEducationInternalsElement {
   $: {
     content: HTMLElement,
     errorMessageToast: CrToastElement,
     menu: CrMenuSelectorElement,
+    selector: CrPageSelectorElement,
+    toolbar: HTMLElement,
     // <if expr="not is_chromeos">
     whatsNewVersionOverride: CrInputElement,
     // </if>
@@ -68,6 +159,11 @@ export class UserEducationInternalsElement extends
        */
       filter: {type: String},
       /**
+       * Index of the selected "tab" determining which data to show. -1 means
+       * show all.
+       */
+      selectedTabIndex: {type: Number},
+      /**
        * List of tutorials and feature_promos that can be started.
        * Each tutorial has a string identifier.
        */
@@ -76,6 +172,7 @@ export class UserEducationInternalsElement extends
       featurePromoErrorMessage_: {type: String},
       narrow_: {type: Boolean},
       newBadges_: {type: Array},
+      nonIphPromos_: {type: Array},
 
       /**
        * Indicates if the information about session data is expanded or
@@ -97,37 +194,84 @@ export class UserEducationInternalsElement extends
       whatsNewVersionToRequest_: {
         type: Number,
       },
+      whatsNewModules_: {type: Array},
+      whatsNewEditions_: {type: Array},
+      ntpPromos_: {type: Array},
+      ntpPromoPreferences_: {type: Array},
+      sessionData_: {type: Array},
+      currentChromeVersion_: {type: Number},
+      initialized_: {type: Boolean},
     };
   }
 
   accessor filter: string = '';
+  accessor selectedTabIndex = -1;
   protected accessor tutorials_: FeaturePromoDemoPageInfo[] = [];
   protected accessor featurePromos_: FeaturePromoDemoPageInfo[] = [];
   protected accessor newBadges_: FeaturePromoDemoPageInfo[] = [];
-  protected whatsNewModules_: WhatsNewModuleDemoPageInfo[] = [];
-  protected whatsNewEditions_: WhatsNewEditionDemoPageInfo[] = [];
-  protected ntpPromos_: FeaturePromoDemoPageInfo[] = [];
-  protected ntpPromoPreferences_: FeaturePromoDemoPageData[] = [];
+  protected accessor nonIphPromos_: FeaturePromoDemoPageInfo[] = [];
+  protected accessor whatsNewModules_: WhatsNewModuleDemoPageInfo[] = [];
+  protected accessor whatsNewEditions_: WhatsNewEditionDemoPageInfo[] = [];
+  protected accessor ntpPromos_: FeaturePromoDemoPageInfo[] = [];
+  protected accessor ntpPromoPreferences_: FeaturePromoDemoPageData[] = [];
   protected accessor ntpPromoPreferencesExpanded_: boolean = false;
   protected accessor featurePromoErrorMessage_: string = '';
   protected accessor narrow_: boolean = false;
   protected accessor sessionExpanded_: boolean = false;
-  protected sessionData_: FeaturePromoDemoPageData[] = [];
+  protected accessor sessionData_: FeaturePromoDemoPageData[] = [];
   protected accessor whatsNewVersionToRequest_: number =
       loadTimeData.getInteger('whatsNewVersionToRequest');
-  protected currentChromeVersion_: number =
+  protected accessor currentChromeVersion_: number =
       loadTimeData.getInteger('currentChromeVersion');
+  protected accessor initialized_ = false;
 
   private handler_: UserEducationInternalsPageHandlerInterface;
+  private userEducation_: UserEducationMixedTrustHandlerInterface;
 
   constructor() {
     super();
-    this.handler_ = UserEducationInternalsPageHandler.getRemote();
+    this.handler_ = browserProxyFactory.getInstance().handler;
+    this.userEducation_ = userEducationProxyFactory.getInstance().handler;
   }
 
   override firstUpdated() {
     ColorChangeUpdater.forDocument().start();
 
+    this.checkInitializedAndReadAllData_();
+
+    // These are used in tests of the TrackedElementManager and its handler.
+    const manager = TrackedElementManager.getInstance();
+    manager.startTracking(
+        this.$.toolbar, 'UserEducationInternalsUI::kToolbarElementId');
+    manager.startTracking(
+        this.$.menu, 'UserEducationInternalsUI::kMenuElementId');
+    for (const child of this.$.menu.children) {
+      if (child instanceof HTMLElement && child.getAttribute('index')) {
+        manager.startTracking(
+            child, 'UserEducationInternalsUI::kMenuItemElementId',
+            {secondaryId: 'index:' + child.getAttribute('index')});
+      }
+    }
+  }
+
+  // If data is read from the backend before the Feature Engagement system is
+  // initialized, certain information will be missing (including all Non-IPH
+  // Promos). This method polls the backend until initialization is complete and
+  // then loads the data.
+  private checkInitializedAndReadAllData_() {
+    this.handler_.isFeatureEngagementInitialized().then(({isInitialized}) => {
+      if (isInitialized) {
+        this.initialized_ = true;
+        this.readAllData_();
+      } else {
+        setTimeout(() => {
+          this.checkInitializedAndReadAllData_();
+        }, 1000);
+      }
+    });
+  }
+
+  private readAllData_() {
     this.handler_.getTutorials().then(({tutorialInfos}) => {
       this.tutorials_ = tutorialInfos;
     });
@@ -142,6 +286,10 @@ export class UserEducationInternalsElement extends
 
     this.handler_.getNewBadges().then(({newBadges}) => {
       this.newBadges_ = newBadges;
+    });
+
+    this.handler_.getNonIphPromos().then(({nonIphPromos}) => {
+      this.nonIphPromos_ = nonIphPromos;
     });
 
     this.handler_.getWhatsNewModules().then(({whatsNewModules}) => {
@@ -180,12 +328,65 @@ export class UserEducationInternalsElement extends
     }
   }
 
+  protected getPromoActions_() {
+    return PROMO_ACTIONS;
+  }
+
+  protected getTutorialActions_() {
+    return TUTORIAL_ACTIONS;
+  }
+
+  protected getNonIphPromoActions_() {
+    return NON_IPH_PROMO_ACTIONS;
+  }
+
+  protected getNtpPromoActions_() {
+    return NTP_PROMO_ACTIONS;
+  }
+
+  protected getNewBadgeActions_() {
+    return NEW_BADGE_ACTIONS;
+  }
+
   protected onSearchChanged_(e: CustomEvent<string>) {
     this.filter = e.detail.toLowerCase();
   }
 
-  protected onTutorialPromoLaunch_(e: CustomEvent<string>) {
-    const id = e.detail;
+  protected onPromoAction_(e: CustomEvent<PromoAction>) {
+    switch (e.detail.key) {
+      case PromoActions.LAUNCH_PROMO:
+        this.onFeaturePromoLaunch_(e.detail.promo);
+        break;
+      case PromoActions.NOTIFY_PROMO_FEATURE_USED:
+        this.onNotifyFeaturePromoFeatureUsed_(e.detail.promo);
+        break;
+      case PromoActions.CLEAR_FEATURE_PROMO_DATA:
+        this.onFeaturePromoClearPromoData_(e.detail.promo);
+        break;
+      case PromoActions.LAUNCH_TUTORIAL:
+        this.onTutorialLaunch_(e.detail.promo);
+        break;
+      case PromoActions.CLEAR_NON_IPH_PROMO_DATA:
+        this.onNonIphClearPromoData_(e.detail.promo);
+        break;
+      case PromoActions.TEST_NEW_BADGE:
+        this.onTestNewBadge_(e.detail.promo);
+        break;
+      case PromoActions.NOTIFY_NEW_BADGE_FEATURE_USED:
+        this.onNotifyNewBadgeFeatureUsed_(e.detail.promo);
+        break;
+      case PromoActions.CLEAR_NEW_BADGE_DATA:
+        this.onNewBadgeClearPromoData_(e.detail.promo);
+        break;
+      case PromoActions.CLEAR_NTP_PROMO_DATA:
+        this.onNtpPromoClearPromoData_(e.detail.promo);
+        break;
+      default:
+        assertNotReached('Unexpected enum value: ' + e.detail.key);
+    }
+  }
+
+  protected onTutorialLaunch_(id: string) {
     this.featurePromoErrorMessage_ = '';
 
     this.handler_.startTutorial(id).then(({errorMessage}) => {
@@ -196,8 +397,7 @@ export class UserEducationInternalsElement extends
     });
   }
 
-  protected onFeaturePromoPromoLaunch_(e: CustomEvent<string>) {
-    const id = e.detail;
+  protected onFeaturePromoLaunch_(id: string) {
     this.featurePromoErrorMessage_ = '';
 
     // Promos may go into a queue, so notify the user that the promo is waiting
@@ -214,20 +414,11 @@ export class UserEducationInternalsElement extends
     });
   }
 
-  protected onFeaturePromoClearPromoData_(e: CustomEvent<string>) {
-    const id = e.detail;
-    this.featurePromoErrorMessage_ = '';
-
-    this.handler_.clearFeaturePromoData(id).then(({errorMessage}) => {
-      this.featurePromoErrorMessage_ = errorMessage;
-      if (errorMessage !== '') {
-        this.$.errorMessageToast.show();
-      } else {
-        this.handler_.getFeaturePromos().then(({featurePromos}) => {
-          this.featurePromos_ = featurePromos;
-          this.requestUpdate();
-        });
-      }
+  protected onNotifyFeaturePromoFeatureUsed_(id: string) {
+    this.userEducation_.notifyFeaturePromoFeatureUsed(
+        id, FeaturePromoFeatureUsedAction.kClosePromoIfPresent);
+    this.handler_.getFeaturePromos().then(({featurePromos}) => {
+      this.featurePromos_ = featurePromos;
     });
   }
 
@@ -278,8 +469,43 @@ export class UserEducationInternalsElement extends
     });
   }
 
-  protected onNewBadgeClearPromoData_(e: CustomEvent<string>) {
-    const id = e.detail;
+  protected onFeaturePromoClearPromoData_(id: string) {
+    this.featurePromoErrorMessage_ = '';
+
+    this.handler_.clearFeaturePromoData(id).then(({errorMessage}) => {
+      this.featurePromoErrorMessage_ = errorMessage;
+      if (errorMessage !== '') {
+        this.$.errorMessageToast.show();
+      } else {
+        this.handler_.getFeaturePromos().then(({featurePromos}) => {
+          this.featurePromos_ = featurePromos;
+          this.requestUpdate();
+        });
+      }
+    });
+  }
+
+  protected onTestNewBadge_(id: string) {
+    this.featurePromoErrorMessage_ = '';
+
+    this.userEducation_.maybeShowNewBadgeFor(id).then(({shouldShow}) => {
+      this.featurePromoErrorMessage_ =
+          shouldShow ? 'Badge would show!' : 'Badge would NOT show.';
+      this.$.errorMessageToast.show();
+      this.handler_.getNewBadges().then(({newBadges}) => {
+        this.newBadges_ = newBadges;
+      });
+    });
+  }
+
+  protected onNotifyNewBadgeFeatureUsed_(id: string) {
+    this.userEducation_.notifyNewBadgeFeatureUsed(id);
+    this.handler_.getNewBadges().then(({newBadges}) => {
+      this.newBadges_ = newBadges;
+    });
+  }
+
+  protected onNewBadgeClearPromoData_(id: string) {
     this.featurePromoErrorMessage_ = '';
 
     this.handler_.clearNewBadgeData(id).then(({errorMessage}) => {
@@ -289,6 +515,37 @@ export class UserEducationInternalsElement extends
       } else {
         this.handler_.getNewBadges().then(({newBadges}) => {
           this.newBadges_ = newBadges;
+          this.requestUpdate();
+        });
+      }
+    });
+  }
+
+  protected onNonIphClearPromoData_(id: string) {
+    this.featurePromoErrorMessage_ = '';
+
+    this.handler_.clearNonIphPromoData(id).then(({errorMessage}) => {
+      this.featurePromoErrorMessage_ = errorMessage;
+      if (errorMessage !== '') {
+        this.$.errorMessageToast.show();
+      } else {
+        this.handler_.getNonIphPromos().then(({nonIphPromos}) => {
+          this.nonIphPromos_ = nonIphPromos;
+          this.requestUpdate();
+        });
+      }
+    });
+  }
+
+  protected onNtpPromoClearPromoData_(id: string) {
+    this.featurePromoErrorMessage_ = '';
+    this.handler_.clearNtpPromoData(id).then(({errorMessage}) => {
+      this.featurePromoErrorMessage_ = errorMessage;
+      if (errorMessage !== '') {
+        this.$.errorMessageToast.show();
+      } else {
+        this.handler_.getNtpPromos().then(({ntpPromos}) => {
+          this.ntpPromos_ = ntpPromos;
           this.requestUpdate();
         });
       }
@@ -305,27 +562,39 @@ export class UserEducationInternalsElement extends
       } else {
         this.handler_.getWhatsNewModules().then(({whatsNewModules}) => {
           this.whatsNewModules_ = whatsNewModules;
-          this.requestUpdate();
         });
         this.handler_.getWhatsNewEditions().then(({whatsNewEditions}) => {
           this.whatsNewEditions_ = whatsNewEditions;
-          this.requestUpdate();
         });
       }
     });
   }
 
-  protected onNtpPromoClearPromoData_(e: CustomEvent<string>) {
-    const id = e.detail;
+  protected onModuleClearWhatsNewData_(e: CustomEvent<string>) {
     this.featurePromoErrorMessage_ = '';
-    this.handler_.clearNtpPromoData(id).then(({errorMessage}) => {
+
+    this.handler_.clearWhatsNewModuleData(e.detail).then(({errorMessage}) => {
       this.featurePromoErrorMessage_ = errorMessage;
       if (errorMessage !== '') {
         this.$.errorMessageToast.show();
       } else {
-        this.handler_.getNtpPromos().then(({ntpPromos}) => {
-          this.ntpPromos_ = ntpPromos;
-          this.requestUpdate();
+        this.handler_.getWhatsNewModules().then(({whatsNewModules}) => {
+          this.whatsNewModules_ = whatsNewModules;
+        });
+      }
+    });
+  }
+
+  protected onEditionClearWhatsNewData_(e: CustomEvent<string>) {
+    this.featurePromoErrorMessage_ = '';
+
+    this.handler_.clearWhatsNewEditionData(e.detail).then(({errorMessage}) => {
+      this.featurePromoErrorMessage_ = errorMessage;
+      if (errorMessage !== '') {
+        this.$.errorMessageToast.show();
+      } else {
+        this.handler_.getWhatsNewEditions().then(({whatsNewEditions}) => {
+          this.whatsNewEditions_ = whatsNewEditions;
         });
       }
     });
@@ -370,11 +639,14 @@ export class UserEducationInternalsElement extends
   }
 
   protected onSelectorIronActivate_(event: CustomEvent<{selected: string}>) {
-    const url = event.detail.selected;
-    this.$.menu.selected = url;
-    const idx = url.lastIndexOf('#');
-    const el = this.$.content.querySelector(url.substring(idx));
-    el?.scrollIntoView(true);
+    this.$.menu.selected = event.detail.selected;
+    const index = Number(event.detail.selected);
+    if (index >= 0) {
+      this.$.selector.removeAttribute('show-all');
+      this.selectedTabIndex = index;
+    } else {
+      this.$.selector.setAttribute('show-all', 'true');
+    }
   }
 
   protected onNarrowChanged_(e: CustomEvent<{value: boolean}>) {
@@ -391,6 +663,16 @@ export class UserEducationInternalsElement extends
   }
 
   // <if expr="not is_chromeos">
+  protected onClearWhatsNewDataClick_() {
+    if (!confirm(
+            'Clear all What\'s New data?\n' +
+            'This affects module order, edition use, and version history' +
+            ' data.')) {
+      return;
+    }
+    this.onClearWhatsNewData_();
+  }
+
   protected onLaunchWhatsNewStagingClick_() {
     this.handler_.launchWhatsNewStaging();
   }

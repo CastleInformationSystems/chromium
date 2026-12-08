@@ -15,6 +15,7 @@ import android.widget.TextView;
 
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.build.annotations.NullMarked;
@@ -66,7 +67,8 @@ public class AutofillErrorDialogBridge {
 
     @CalledByNative
     public static AutofillErrorDialogBridge create(
-            long nativeAutofillErrorDialogView, WindowAndroid windowAndroid) {
+            long nativeAutofillErrorDialogView,
+            @JniType("ui::WindowAndroid*") WindowAndroid windowAndroid) {
         return new AutofillErrorDialogBridge(
                 nativeAutofillErrorDialogView,
                 assertNonNull(windowAndroid.getModalDialogManager()),
@@ -81,14 +83,17 @@ public class AutofillErrorDialogBridge {
      * @param buttonLabel Label for the positive button which acts as a cancel button.
      */
     @CalledByNative
-    public void show(String title, String description, String buttonLabel) {
+    public void show(
+            @JniType("std::u16string") String title,
+            @JniType("std::u16string") String description,
+            @JniType("std::u16string") String buttonLabel) {
         View errorDialogContentView =
                 LayoutInflater.from(mContext).inflate(R.layout.autofill_error_dialog, null);
         ((TextView) errorDialogContentView.findViewById(R.id.error_message)).setText(description);
 
-        ViewStub title_view_stub = errorDialogContentView.findViewById(R.id.title_with_icon_stub);
-        title_view_stub.setLayoutResource(R.layout.icon_after_title_view);
-        title_view_stub.inflate();
+        ViewStub titleViewStub = errorDialogContentView.findViewById(R.id.title_with_icon_stub);
+        titleViewStub.setLayoutResource(R.layout.icon_after_title_view);
+        titleViewStub.inflate();
         TextView titleView = errorDialogContentView.findViewById(R.id.title);
         titleView.setText(title);
         ImageView iconView = errorDialogContentView.findViewById(R.id.title_icon);

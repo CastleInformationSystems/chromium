@@ -19,19 +19,38 @@ class MockAimEligibilityService : public AimEligibilityService {
   ~MockAimEligibilityService() override;
 
   MOCK_METHOD(bool, IsServerEligibilityEnabled, (), (const, override));
+  MOCK_METHOD(bool, IsAimAllowedByDse, (), (const, override));
+  MOCK_METHOD(bool, IsAimAllowedByFeatureAndPolicy, (), (const, override));
   MOCK_METHOD(bool, IsAimLocallyEligible, (), (const, override));
   MOCK_METHOD(bool, IsAimEligible, (), (const, override));
   MOCK_METHOD(bool, IsCanvasEligible, (), (const, override));
+  MOCK_METHOD(bool, IsCobrowseServerEligible, (), (const, override));
   MOCK_METHOD(bool, IsCobrowseEligible, (), (const, override));
   MOCK_METHOD(bool, IsDeepSearchEligible, (), (const, override));
   MOCK_METHOD(bool, IsCreateImagesEligible, (), (const, override));
   MOCK_METHOD(bool, IsFuseboxEligible, (), (const, override));
+  MOCK_METHOD(bool, IsCsbEligible, (), (const, override));
+  MOCK_METHOD(bool,
+              IsAimUrl,
+              (const GURL& url,
+               std::optional<contextual_tasks::HostOverride> host_override),
+              (const, override));
+  MOCK_METHOD(bool,
+              IsAimHost,
+              (const GURL& url,
+               std::optional<contextual_tasks::HostOverride> host_override),
+              (const, override));
+  MOCK_METHOD(bool, HasNoCobrowseParams, (const GURL& url), (const, override));
   MOCK_METHOD(base::CallbackListSubscription,
               RegisterEligibilityChangedCallback,
               (base::RepeatingClosure),
               (override));
-  MOCK_METHOD(std::string, GetCountryCode, (), (const, override));
-  MOCK_METHOD(std::string, GetLocale, (), (const, override));
+
+  MOCK_METHOD(std::string, GetLocaleImpl, (), (const, override));
+  MOCK_METHOD(variations::VariationsService*,
+              GetVariationsService,
+              (),
+              (const, override));
   MOCK_METHOD(bool, HasAimUrlParams, (const GURL& url), (const, override));
   MOCK_METHOD(const omnibox::AimEligibilityResponse&,
               GetMostRecentResponse,
@@ -40,6 +59,10 @@ class MockAimEligibilityService : public AimEligibilityService {
   MOCK_METHOD(void, FetchEligibility, (RequestSource), (override));
   MOCK_METHOD(const omnibox::SearchboxConfig*,
               GetSearchboxConfig,
+              (),
+              (const, override));
+  MOCK_METHOD(const omnibox::LhsRailConfig*,
+              GetLhsRailConfig,
               (),
               (const, override));
 

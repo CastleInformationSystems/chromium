@@ -4,30 +4,28 @@
 
 #include "chrome/browser/ui/views/tabs/tab/tab_icon.h"
 
+#include "base/check.h"
 #include "base/i18n/rtl.h"
 #include "base/memory/raw_ptr.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/time/default_tick_clock.h"
 #include "base/time/time.h"
-#include "base/timer/elapsed_timer.h"
 #include "base/trace_event/trace_event.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/favicon/favicon_utils.h"
-#include "chrome/browser/themes/theme_properties.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
-#include "chrome/browser/ui/layout_constants.h"
+#include "chrome/browser/ui/interaction/browser_elements.h"
 #include "chrome/browser/ui/tabs/tab_data.h"
+#include "chrome/browser/ui/tabs/tab_favicon_theming.h"
 #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
 #include "chrome/browser/ui/views/dotted_icon.h"
-#include "chrome/common/webui_url_constants.h"
 #include "components/feature_engagement/public/feature_constants.h"
 #include "components/grit/components_scaled_resources.h"
 #include "components/performance_manager/public/user_tuning/prefs.h"
 #include "components/prefs/pref_service.h"
-#include "content/public/common/url_constants.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/base/theme_provider.h"
@@ -37,30 +35,26 @@
 #include "ui/gfx/animation/linear_animation.h"
 #include "ui/gfx/animation/tween.h"
 #include "ui/gfx/canvas.h"
-#include "ui/gfx/color_palette.h"
-#include "ui/gfx/color_utils.h"
 #include "ui/gfx/favicon_size.h"
 #include "ui/gfx/image/image_skia_operations.h"
 #include "ui/gfx/paint_throbber.h"
 #include "ui/gfx/scoped_canvas.h"
 #include "ui/native_theme/native_theme.h"
-#include "ui/resources/grit/ui_resources.h"
 #include "ui/views/border.h"
 #include "ui/views/cascading_property.h"
 #include "ui/views/interaction/element_tracker_views.h"
 #include "ui/views/property_effects.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/widget/widget.h"
-#include "url/gurl.h"
 
 namespace {
 
 constexpr int kAttentionIndicatorRadius = 3;
 constexpr int kLoadingAnimationStrokeWidthDp = 2;
 
-bool NetworkStateIsAnimated(TabNetworkState network_state) {
-  return network_state != TabNetworkState::kNone &&
-         network_state != TabNetworkState::kError;
+bool NetworkStateIsAnimated(tabs::TabNetworkState network_state) {
+  return network_state != tabs::TabNetworkState::kNone &&
+         network_state != tabs::TabNetworkState::kError;
 }
 
 }  // namespace
@@ -110,7 +104,7 @@ TabIcon::TabIcon()
   SetPreferredSize(gfx::Size(preferred_width, preferred_width));
 
   // Initial state (before any data) should not be animating.
-  DCHECK(!GetShowingLoadingAnimation());
+  CHECK(!GetShowingLoadingAnimation(), base::NotFatalUntil::M162);
 
   SetProperty(views::kElementIdentifierKey, kTabIconElementId);
 
@@ -124,9 +118,10 @@ TabIcon::TabIcon()
 
 TabIcon::~TabIcon() = default;
 
-void TabIcon::SetData(const tabs::TabData& data) {
+void TabIcon::SetData(const tabs::TabData& data, bool can_paint_to_layer) {
   const bool was_showing_load = GetShowingLoadingAnimation();
 
+  can_paint_to_layer_ = can_paint_to_layer;
   inhibit_loading_animation_ = data.should_hide_throbber;
   is_monochrome_favicon_ = data.is_monochrome_favicon;
   SetIcon(data.favicon, data.should_themify_favicon);
@@ -135,9 +130,9 @@ void TabIcon::SetData(const tabs::TabData& data) {
   SetDiscarded(data.should_show_discard_status);
   has_tab_data_ = true;
 
-  const bool showing_load = GetShowingLoadingAnimation();
+  UpdateThrobber();
 
-  RefreshLayer();
+  const bool showing_load = GetShowingLoadingAnimation();
 
   if (was_showing_load && !showing_load) {
     // Loading animation transitioning from on to off.
@@ -191,7 +186,7 @@ void TabIcon::SetCanPaintToLayer(bool can_paint_to_layer) {
     return;
   }
   can_paint_to_layer_ = can_paint_to_layer;
-  RefreshLayer();
+  UpdateThrobber();
 }
 
 void TabIcon::StepLoadingAnimation(const base::TimeDelta& elapsed_time) {
@@ -259,6 +254,10 @@ void TabIcon::OnPaint(gfx::Canvas* canvas) {
   }
 }
 
+void TabIcon::OnBoundsChanged(const gfx::Rect& previous_bounds) {
+  UpdateThrobber();
+}
+
 views::PaintInfo::ScaleType TabIcon::GetPaintScaleType() const {
   return views::PaintInfo::ScaleType::kUniformScaling;
 }
@@ -274,7 +273,7 @@ void TabIcon::AnimationProgressed(const gfx::Animation* animation) {
 }
 
 void TabIcon::AnimationEnded(const gfx::Animation* animation) {
-  RefreshLayer();
+  UpdateThrobber();
   SchedulePaint();
 }
 
@@ -359,8 +358,8 @@ gfx::ImageSkia TabIcon::GetIconToPaint() {
     if (crashed_icon_.isNull()) {
       // Lazily create a themed sad tab icon.
       ui::ResourceBundle& rb = ui::ResourceBundle::GetSharedInstance();
-      crashed_icon_ =
-          ThemeFavicon(*rb.GetImageSkiaNamed(IDR_CRASH_SAD_FAVICON));
+      crashed_icon_ = tabs::ThemeFaviconForTab(
+          *rb.GetImageSkiaNamed(IDR_CRASH_SAD_FAVICON), *GetColorProvider());
     }
     return crashed_icon_;
   }
@@ -380,7 +379,7 @@ void TabIcon::MaybePaintFavicon(gfx::Canvas* canvas,
 
   if (GetShowingLoadingAnimation()) {
     // Never paint the favicon during the waiting animation.
-    if (network_state_ == TabNetworkState::kWaiting) {
+    if (network_state_ == tabs::TabNetworkState::kWaiting) {
       return;
     }
     // Don't paint the default favicon while we're still loading.
@@ -427,7 +426,7 @@ void TabIcon::MaybePaintFavicon(gfx::Canvas* canvas,
                         gfx::kFaviconSize;
     // Translating to/from bounds offset is done to scale around the center
     // point. This fixes RTL issues where bounds.x() is non-zero. See
-    // https://crbug.com/1147408
+    // https://crbug.com/40730696
     canvas->Translate(gfx::Vector2d(bounds.x(), bounds.y()));
     canvas->Translate(gfx::Vector2d(offset, offset));
     canvas->Scale(scale, scale);
@@ -480,8 +479,17 @@ void TabIcon::SetDiscarded(bool discarded) {
       favicon_size_animation_.Hide();
 
       // Potentially show an IPH if a tab was discarded.
-      Browser* browser = chrome::FindBrowserWithUiElementContext(
-          views::ElementTrackerViews::GetInstance()->GetContextForView(this));
+      const ui::ElementContext context =
+          views::ElementTrackerViews::GetInstance()->GetContextForView(this);
+      BrowserWindowInterface* browser = nullptr;
+      ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+          [&](BrowserWindowInterface* current_browser) {
+            if (BrowserElements::From(current_browser)->GetContext() ==
+                context) {
+              browser = current_browser;
+            }
+            return !browser;
+          });
       BrowserUserEducationInterface::From(browser)->MaybeShowFeaturePromo(
           feature_engagement::kIPHDiscardRingFeature);
     } else {
@@ -491,7 +499,7 @@ void TabIcon::SetDiscarded(bool discarded) {
   }
 }
 
-void TabIcon::SetNetworkState(TabNetworkState network_state) {
+void TabIcon::SetNetworkState(tabs::TabNetworkState network_state) {
   const bool was_animated = NetworkStateIsAnimated(network_state_);
   network_state_ = network_state;
   const bool is_animated = NetworkStateIsAnimated(network_state_);
@@ -541,40 +549,38 @@ bool TabIcon::GetCrashed() const {
   return crashed_;
 }
 
-void TabIcon::RefreshLayer() {
-  // Since the loading animation can run for a long time, paint animation to a
+void TabIcon::UpdateThrobber() {
+  TRACE_EVENT0("ui", "TabIcon::UpdateThrobber");
+  base::ScopedUmaHistogramTimer timer(
+      "Tab.Icon.UpdateThrobber.Time",
+      base::ScopedUmaHistogramTimer::ScopedHistogramTiming::kMicrosecondTimes);
+
+  // Since the loading animation can run for a long time, paint to a
   // separate layer when possible to reduce repaint overhead.
   bool should_paint_to_layer =
       can_paint_to_layer_ &&
       (GetShowingLoadingAnimation() || favicon_size_animation_.is_animating() ||
        tab_discard_animation_.is_animating());
-  if (should_paint_to_layer == !!layer()) {
-    return;
+  // SetData() can update loading state before layout assigns icon bounds. Avoid
+  // allocating compositor resources for a layer that cannot paint while still
+  // updating the lifecycle of an existing layer.
+  if (GetContentsBounds().IsEmpty() && should_paint_to_layer && !layer()) {
+    should_paint_to_layer = false;
   }
-
-  // Change layer mode.
-  if (should_paint_to_layer) {
-    SetPaintToLayer();
-    layer()->SetFillsBoundsOpaquely(false);
-  } else {
-    DestroyLayer();
+  if (should_paint_to_layer != !!layer()) {
+    TRACE_EVENT0("ui", "TabIcon::UpdateThrobber (Toggle Layer)");
+    std::optional<base::ScopedUmaHistogramTimer> not_cached_timer;
+    not_cached_timer.emplace("Tab.Icon.UpdateThrobber.Time.NotCached",
+                             base::ScopedUmaHistogramTimer::
+                                 ScopedHistogramTiming::kMicrosecondTimes);
+    // Change layer mode.
+    if (should_paint_to_layer) {
+      SetPaintToLayer();
+      layer()->SetFillsBoundsOpaquely(false);
+    } else {
+      DestroyLayer();
+    }
   }
-}
-
-gfx::ImageSkia TabIcon::ThemeFavicon(const gfx::ImageSkia& source) {
-  const auto* cp = GetColorProvider();
-  return favicon::ThemeFavicon(
-      source, cp->GetColor(kColorToolbarButtonIcon),
-      cp->GetColor(kColorTabBackgroundActiveFrameActive),
-      cp->GetColor(kColorTabBackgroundInactiveFrameActive));
-}
-
-gfx::ImageSkia TabIcon::ThemeMonochromeFavicon(const gfx::ImageSkia& source) {
-  const auto* cp = GetColorProvider();
-  return favicon::ThemeMonochromeFavicon(
-      source, is_active_tab_
-                  ? cp->GetColor(kColorTabBackgroundActiveFrameActive)
-                  : cp->GetColor(kColorTabBackgroundInactiveFrameActive));
 }
 
 void TabIcon::UpdateThemedFavicon() {
@@ -583,10 +589,12 @@ void TabIcon::UpdateThemedFavicon() {
   }
 
   if (!GetNonDefaultFavicon() || should_themify_favicon_) {
-    themed_favicon_ = ThemeFavicon(favicon_.Rasterize(GetColorProvider()));
+    themed_favicon_ = tabs::ThemeFaviconForTab(
+        favicon_.Rasterize(GetColorProvider()), *GetColorProvider());
   } else if (is_monochrome_favicon_) {
-    themed_favicon_ =
-        ThemeMonochromeFavicon(favicon_.Rasterize(GetColorProvider()));
+    themed_favicon_ = tabs::ThemeMonochromeFaviconForTab(
+        favicon_.Rasterize(GetColorProvider()), *GetColorProvider(),
+        is_active_tab_);
   } else {
     themed_favicon_ = gfx::ImageSkia();
   }

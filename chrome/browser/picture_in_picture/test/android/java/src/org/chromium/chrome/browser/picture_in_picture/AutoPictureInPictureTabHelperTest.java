@@ -10,7 +10,6 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
-import static org.chromium.base.test.util.Restriction.RESTRICTION_TYPE_NON_LOW_END_DEVICE;
 import static org.chromium.ui.test.util.DeviceRestriction.RESTRICTION_TYPE_NON_AUTO;
 
 import android.app.Activity;
@@ -21,7 +20,6 @@ import android.os.Build.VERSION_CODES;
 import androidx.test.filters.MediumTest;
 
 import org.hamcrest.Matchers;
-import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -30,7 +28,6 @@ import org.junit.runner.RunWith;
 import org.chromium.base.ApplicationStatus;
 import org.chromium.base.Log;
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.test.util.ApplicationTestUtils;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
@@ -40,16 +37,20 @@ import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.Restriction;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
+import org.chromium.chrome.browser.app.tab_activity_glue.PopupCreatorImpl;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.media.PictureInPictureActivity;
+import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tabmodel.TabModelUtils;
+import org.chromium.chrome.browser.util.AndroidTaskUtils;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.chrome.test.transit.page.WebPageStation;
+import org.chromium.components.browser_ui.site_settings.WebsitePreferenceBridge;
 import org.chromium.components.content_settings.ContentSetting;
 import org.chromium.components.content_settings.ContentSettingsType;
 import org.chromium.content_public.browser.LoadUrlParams;
@@ -67,17 +68,13 @@ import java.util.concurrent.TimeoutException;
 /** Test suite for {@link AutoPictureInPictureTabHelper}. */
 @RunWith(ChromeJUnit4ClassRunner.class)
 @CommandLineFlags.Add({
-    ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE,
     ContentSwitches.AUTO_ACCEPT_CAMERA_AND_MICROPHONE_CAPTURE,
     ContentSwitches.USE_FAKE_DEVICE_FOR_MEDIA_STREAM,
-    MediaSwitches.AUTOPLAY_NO_GESTURE_REQUIRED_POLICY,
+    MediaSwitches.AUTOPLAY_NO_GESTURE_REQUIRED_POLICY
 })
-@EnableFeatures({
-    MediaFeatures.AUTO_PICTURE_IN_PICTURE_ANDROID,
-    MediaFeatures.AUTO_PICTURE_IN_PICTURE_FOR_VIDEO_PLAYBACK
-})
-@Restriction({RESTRICTION_TYPE_NON_AUTO, RESTRICTION_TYPE_NON_LOW_END_DEVICE})
-// PictureInPicture#isEnabled() is true on Android 11+.
+@EnableFeatures({MediaFeatures.AUTO_PICTURE_IN_PICTURE_ANDROID})
+@Restriction(RESTRICTION_TYPE_NON_AUTO)
+// Web Picture-in-Picture requires Android 11+.
 @DisableIf.Build(sdk_is_less_than = VERSION_CODES.R)
 @Batch(Batch.PER_CLASS)
 public class AutoPictureInPictureTabHelperTest {
@@ -95,8 +92,12 @@ public class AutoPictureInPictureTabHelperTest {
     private static final String PIP_BUTTON_ID = "pip";
     private static final String AUTO_PIP_VIDEO_PAGE =
             "/chrome/test/data/media/picture-in-picture/autopip-video.html";
+    private static final String AUTO_PIP_VIDEO_SANDBOXED_PAGE =
+            "/chrome/test/data/media/picture-in-picture/autopip-video-sandboxed.html";
     private static final String AUTO_PIP_NOT_REGISTERED_PAGE =
             "/chrome/test/data/media/picture-in-picture/autopip-no-register.html";
+    private static final String AUTO_PIP_DOCUMENT_PAGE =
+            "/chrome/test/data/media/picture-in-picture/autopip-document.html";
     private static final String VIDEO_CONFERENCING_PAGE =
             "/chrome/test/data/media/picture-in-picture/video-conferencing-usermedia.html";
 
@@ -107,14 +108,6 @@ public class AutoPictureInPictureTabHelperTest {
         mActivityTestRule.getEmbeddedTestServerRule().setServerUsesHttps(true);
         mPage = mActivityTestRule.startOnBlankPage();
         mActivity = mPage.getActivity();
-    }
-
-    @After
-    public void tearDown() {
-        if (mActivity != null) {
-            ApplicationTestUtils.finishActivity(mActivity);
-        }
-        waitForNoPictureInPictureActivity();
     }
 
     @Test
@@ -138,11 +131,13 @@ public class AutoPictureInPictureTabHelperTest {
         switchToTab(newTab);
         AutoPictureInPictureTabHelperTestUtils.waitForAutoPictureInPictureState(
                 webContents, true, "Did not enter auto-PiP after tab hidden.");
+        PictureInPictureActivity pipActivity = getPictureInPictureActivity();
 
         // Return to the tab. This should exit auto-PiP.
         switchToTab(originalTab);
         AutoPictureInPictureTabHelperTestUtils.waitForAutoPictureInPictureState(
                 webContents, false, "Did not exit auto-PiP after tab shown.");
+        waitForPipWindowToClose(pipActivity);
     }
 
     @Test
@@ -170,11 +165,64 @@ public class AutoPictureInPictureTabHelperTest {
         switchToTab(newTab);
         AutoPictureInPictureTabHelperTestUtils.waitForAutoPictureInPictureState(
                 webContents, true, "Did not enter auto-PiP after tab hidden.");
+        PictureInPictureActivity pipActivity = getPictureInPictureActivity();
 
         // Return to the tab. This should exit auto-PiP.
         switchToTab(originalTab);
         AutoPictureInPictureTabHelperTestUtils.waitForAutoPictureInPictureState(
                 webContents, false, "Did not exit auto-PiP after tab shown.");
+        waitForPipWindowToClose(pipActivity);
+    }
+
+    @Test
+    @MediumTest
+    // Document PiP requires multi-window mode and is currently only supported on desktop Android.
+    @Restriction(DeviceFormFactor.DESKTOP)
+    @EnableFeatures({ChromeFeatureList.DOCUMENT_PICTURE_IN_PICTURE_API})
+    public void testCanAutopipDocumentPipWithPopupsBlocked() throws TimeoutException {
+        // Satisfy the system Document PiP preconditions and fail the activity launch so
+        // AddNewContents drops the PiP WebContents. requestWindow() resolves as soon as
+        // CreateNewWindow succeeds, so this isolates the CanCreateWindow() popup-blocker check.
+        AndroidTaskUtils.setCanRepositionSelfWindowsForTesting(true);
+        MultiWindowUtils.getInstance().setIsInMultiWindowModeForTesting(true);
+        PopupCreatorImpl.setTryStartActivityResultForTesting(false);
+
+        WebContents webContents = loadUrlAndInitializeForTest(AUTO_PIP_DOCUMENT_PAGE);
+        ThreadUtils.runOnUiThreadBlocking(
+                () ->
+                        WebsitePreferenceBridge.setCategoryEnabled(
+                                mPage.getTab().getProfile(), ContentSettingsType.POPUPS, false));
+        assertTrue(
+                AutoPictureInPictureTabHelperTestUtils.hasAutoPictureInPictureBeenRegistered(
+                        webContents));
+
+        // Swap in a handler that also tries a regular popup. The auto-PiP action grants no user
+        // activation, so only the PiP window should get past the popup blocker.
+        JavaScriptUtils.executeJavaScriptAndWaitForResult(
+                webContents,
+                "window.autoPipResult = new Promise((resolve) => {"
+                        + "navigator.mediaSession.setActionHandler('enterpictureinpicture',"
+                        + "  () => {"
+                        + "    const popup = window.open('about:blank') ? 'opened' : 'blocked';"
+                        + "    documentPictureInPicture.requestWindow().then("
+                        + "        () => resolve(`popup ${popup}, pip opened`),"
+                        + "        (e) => resolve(`popup ${popup}, pip ${e.message}`));"
+                        + "  });"
+                        + "});"
+                        + "true;");
+
+        // Create a new tab in the background to switch to later.
+        Tab originalTab = mPage.getTab();
+        Tab newTab = createNewTabInBackground(originalTab);
+        fulfillVideoPlaybackConditions(webContents);
+
+        // Switch away from the tab. This should trigger auto-PiP.
+        switchToTab(newTab);
+        assertEquals(
+                "\"popup blocked, pip opened\"",
+                JavaScriptUtils.runJavascriptWithAsyncResult(
+                        webContents,
+                        "window.autoPipResult.then((r) => domAutomationController.send(r));"));
     }
 
     @Test
@@ -187,17 +235,22 @@ public class AutoPictureInPictureTabHelperTest {
         enterAutoPipAndHide(webContents, originalTab);
 
         // After auto-pip and hide, we should be on a new tab.
-        CriteriaHelper.pollUiThread(
+        CriteriaHelper.pollUiThreadLongTimeout(
+                "Waiting for activity to be recreated and TabModels initialized",
                 () -> {
+                    ChromeTabbedActivity activity = getActivity();
+                    Criteria.checkThat("Activity is null.", activity, Matchers.notNullValue());
                     Criteria.checkThat(
                             "TabModels are not initialized yet.",
-                            mActivity.areTabModelsInitialized(),
+                            activity.areTabModelsInitialized(),
                             Matchers.is(true));
                     Criteria.checkThat(
-                            "Still on the original tab.",
-                            mActivity.getTabModelSelector().getCurrentTab().getId()
-                                    == originalTab.getId(),
-                            Matchers.is(false));
+                            "Still on the original tab or tab not fully initialized.",
+                            activity.getTabModelSelector() != null
+                                    && activity.getTabModelSelector().getCurrentTab() != null
+                                    && activity.getTabModelSelector().getCurrentTab().getId()
+                                            != originalTab.getId(),
+                            Matchers.is(true));
                 });
 
         // Now that the activity is gone, verify the C++ state.
@@ -232,8 +285,9 @@ public class AutoPictureInPictureTabHelperTest {
                         assertNotEquals(
                                 "Hide action should not be present for manual PiP.",
                                 action.getTitle(),
-                                mActivity.getString(
-                                        R.string.accessibility_listen_in_the_background));
+                                getActivity()
+                                        .getString(
+                                                R.string.accessibility_listen_in_the_background));
                     });
         }
     }
@@ -286,6 +340,29 @@ public class AutoPictureInPictureTabHelperTest {
         // Since the site did not register for auto-pip, it should not enter.
         AutoPictureInPictureTabHelperTestUtils.waitForAutoPictureInPictureState(
                 webContents, false, "Should not enter auto-PiP if not registered.");
+    }
+
+    @Test
+    @MediumTest
+    public void testDoesNotAutopipWithOpaqueOrigin() throws TimeoutException {
+        WebContents webContents = loadUrlAndInitializeForTest(AUTO_PIP_VIDEO_SANDBOXED_PAGE);
+        assertTrue(
+                "Page should have registered for auto-pip.",
+                AutoPictureInPictureTabHelperTestUtils.hasAutoPictureInPictureBeenRegistered(
+                        webContents));
+
+        // Create a new tab in the background to switch to later.
+        Tab originalTab = mPage.getTab();
+        Tab newTab = createNewTabInBackground(originalTab);
+
+        fulfillVideoPlaybackConditions(webContents);
+
+        // Switch away from the tab.
+        switchToTab(newTab);
+
+        // Since the site has an opaque origin, it should not enter auto-PiP.
+        AutoPictureInPictureTabHelperTestUtils.waitForAutoPictureInPictureState(
+                webContents, false, "Should not enter auto-PiP with opaque origin.");
     }
 
     @Test
@@ -355,6 +432,7 @@ public class AutoPictureInPictureTabHelperTest {
         DOMUtils.clickNodeWithJavaScript(webContents, PIP_BUTTON_ID);
         AutoPictureInPictureTabHelperTestUtils.waitForPictureInPictureVideoState(
                 webContents, true, "Did not enter PiP after manual request.");
+        getPictureInPictureActivity();
 
         // Create a new tab in the background to switch to later.
         Tab originalTab = mPage.getTab();
@@ -564,6 +642,27 @@ public class AutoPictureInPictureTabHelperTest {
     }
 
     /**
+     * Gets the current ChromeTabbedActivity, handling cases where it was destroyed and recreated.
+     */
+    private ChromeTabbedActivity getActivity() {
+        if (mActivity == null || mActivity.isDestroyed() || mActivity.isFinishing()) {
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        mActivity = null;
+                        for (Activity activity : ApplicationStatus.getRunningActivities()) {
+                            if (activity instanceof ChromeTabbedActivity
+                                    && !activity.isDestroyed()
+                                    && !activity.isFinishing()) {
+                                mActivity = (ChromeTabbedActivity) activity;
+                                break;
+                            }
+                        }
+                    });
+        }
+        return mActivity;
+    }
+
+    /**
      * Fulfills the video playback conditions required for auto-PiP to trigger.
      *
      * @param webContents The WebContents on which to fulfill the conditions.
@@ -613,11 +712,11 @@ public class AutoPictureInPictureTabHelperTest {
     private Tab createNewTabInBackground(Tab parentTab) {
         final int existingTabCount =
                 ThreadUtils.runOnUiThreadBlocking(
-                        () -> mActivity.getTabModelSelector().getTotalTabCount());
+                        () -> getActivity().getTabModelSelector().getTotalTabCount());
         final Tab newTab =
                 ThreadUtils.runOnUiThreadBlocking(
                         () -> {
-                            return mActivity
+                            return getActivity()
                                     .getCurrentTabCreator()
                                     .createNewTab(
                                             new LoadUrlParams("about:blank"),
@@ -625,7 +724,9 @@ public class AutoPictureInPictureTabHelperTest {
                                             parentTab);
                         });
         CriteriaHelper.pollUiThread(
-                () -> mActivity.getTabModelSelector().getTotalTabCount() == existingTabCount + 1,
+                () ->
+                        getActivity().getTabModelSelector().getTotalTabCount()
+                                == existingTabCount + 1,
                 "New tab wasn't successfully created.");
         CriteriaHelper.pollUiThread(
                 () -> newTab != null && newTab.getWebContents() != null,
@@ -639,16 +740,21 @@ public class AutoPictureInPictureTabHelperTest {
      * @param tab The tab to switch to.
      */
     private void switchToTab(Tab tab) {
+        CriteriaHelper.pollUiThread(
+                () -> getActivity() != null && getActivity().areTabModelsInitialized(),
+                "TabModels are not initialized.");
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     TabModelUtils.selectTabById(
-                            mActivity.getTabModelSelector(),
+                            getActivity().getTabModelSelector(),
                             tab.getId(),
                             TabSelectionType.FROM_USER);
                 });
         CriteriaHelper.pollUiThread(
                 () -> {
-                    Tab currentTab = mActivity.getTabModelSelector().getCurrentTab();
+                    ChromeTabbedActivity activity = getActivity();
+                    if (activity == null || !activity.areTabModelsInitialized()) return false;
+                    Tab currentTab = activity.getTabModelSelector().getCurrentTab();
                     return currentTab != null && currentTab.getId() == tab.getId();
                 },
                 "Tab switch did not complete.");
@@ -683,7 +789,9 @@ public class AutoPictureInPictureTabHelperTest {
                         return false;
                     }
                 },
-                "Video element did not enter Picture-in-Picture mode.");
+                "Video element did not enter Picture-in-Picture mode.",
+                PIP_TIMEOUT_MS,
+                CriteriaHelper.DEFAULT_POLLING_INTERVAL);
 
         AutoPictureInPictureTabHelperTestUtils.waitForAutoPictureInPictureState(
                 webContents, true, "Did not enter auto-PiP after tab hidden.");
@@ -701,20 +809,24 @@ public class AutoPictureInPictureTabHelperTest {
      * @return The current {@link PictureInPictureActivity} instance, or null if not found.
      */
     private PictureInPictureActivity getPictureInPictureActivity() {
-        final Activity[] activityHolder = new Activity[1];
+        final PictureInPictureActivity[] activityHolder = new PictureInPictureActivity[1];
         CriteriaHelper.pollUiThread(
                 () -> {
+                    ChromeTabbedActivity cta = getActivity();
+                    if (cta == null) return false;
                     List<Activity> activities = ApplicationStatus.getRunningActivities();
                     for (Activity activity : activities) {
-                        if (activity instanceof PictureInPictureActivity) {
-                            activityHolder[0] = activity;
-                            return true;
+                        if (activity instanceof PictureInPictureActivity pipActivity) {
+                            activityHolder[0] = pipActivity;
+                            return pipActivity.isPipTransitionCompleteForTesting(cta);
                         }
                     }
                     return false;
                 },
-                "Could not find PictureInPictureActivity.");
-        return (PictureInPictureActivity) activityHolder[0];
+                "Could not find PictureInPictureActivity in PiP mode.",
+                PIP_TIMEOUT_MS,
+                CriteriaHelper.DEFAULT_POLLING_INTERVAL);
+        return activityHolder[0];
     }
 
     /** Waits for the remote action lists to be initialized. */
@@ -731,11 +843,14 @@ public class AutoPictureInPictureTabHelperTest {
         CriteriaHelper.pollUiThread(
                 () -> {
                     String hideActionTitle =
-                            mActivity.getString(R.string.accessibility_listen_in_the_background);
+                            getActivity()
+                                    .getString(R.string.accessibility_listen_in_the_background);
                     return pipActivity.getActionsForTesting().stream()
                             .anyMatch(action -> action.getTitle().equals(hideActionTitle));
                 },
-                "Hide action not found.");
+                "Hide action not found.",
+                PIP_TIMEOUT_MS,
+                CriteriaHelper.DEFAULT_POLLING_INTERVAL);
     }
 
     /**
@@ -746,8 +861,7 @@ public class AutoPictureInPictureTabHelperTest {
             throws TimeoutException {
         PictureInPictureActivity pipActivity = enterAutoPip(webContents, originalTab);
 
-        // Verify video is playing and hide action is visible before clicking it.
-        DOMUtils.waitForMediaPlay(webContents, VIDEO_ID);
+        // Verify hide action is visible before clicking it.
         waitForHideActionPresence(pipActivity);
 
         // Simulate clicking the hide button.
@@ -768,40 +882,26 @@ public class AutoPictureInPictureTabHelperTest {
     /** Asserts that the dismiss count for the given URL is the expected value. */
     private void assertDismissCount(
             WebContents webContents, String url, int expectedCount, String failureMessage) {
-        // A race condition in the test environment can prematurely destroy the WebContents
-        // after the PiP window closes. This makes it unsafe to query the final dismiss
-        // count via JNI, which would cause a crash. The feature's logic to update the
-        // count has already executed; we are just unable to verify it in this specific
-        // race scenario. Returning here prevents a flaky test failure.
-        if (webContents.isDestroyed()) {
-            Log.w(TAG, "WebContents destroyed before final dismiss count check; skipping.");
-            return;
-        }
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    // A race condition in the test environment can prematurely destroy the
+                    // WebContents after the PiP window closes. This makes it unsafe to query the
+                    // final dismiss count via JNI, which would cause a crash. The feature's logic
+                    // to update the count has already executed; we are just unable to verify it in
+                    // this specific race scenario. Returning here prevents a flaky test failure.
+                    if (webContents.isDestroyed()) {
+                        Log.w(
+                                TAG,
+                                "WebContents destroyed before final dismiss count check;"
+                                        + " skipping.");
+                        return;
+                    }
 
-        assertEquals(
-                failureMessage,
-                expectedCount,
-                AutoPictureInPictureTabHelperTestUtils.getDismissCountForTesting(webContents, url));
-    }
-
-    /** Closes any running {@link PictureInPictureActivity} and waits for it to be destroyed. */
-    private void waitForNoPictureInPictureActivity() {
-        PictureInPictureActivity pipActivity = null;
-        for (Activity activity : ApplicationStatus.getRunningActivities()) {
-            if (activity instanceof PictureInPictureActivity) {
-                pipActivity = (PictureInPictureActivity) activity;
-                break;
-            }
-        }
-
-        if (pipActivity != null) {
-            final PictureInPictureActivity activityToFinish = pipActivity;
-            ThreadUtils.runOnUiThreadBlocking(activityToFinish::finish);
-            CriteriaHelper.pollUiThread(
-                    activityToFinish::isDestroyed,
-                    "PictureInPictureActivity was not closed.",
-                    PIP_TIMEOUT_MS,
-                    CriteriaHelper.DEFAULT_POLLING_INTERVAL);
-        }
+                    assertEquals(
+                            failureMessage,
+                            expectedCount,
+                            AutoPictureInPictureTabHelperTestUtils.getDismissCountForTesting(
+                                    webContents, url));
+                });
     }
 }

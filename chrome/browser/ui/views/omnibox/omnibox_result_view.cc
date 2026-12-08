@@ -6,15 +6,11 @@
 
 #include <limits.h>
 
-#include <algorithm>
 #include <utility>
 
 #include "base/check.h"
-#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
-#include "base/strings/string_util.h"
-#include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/layout_constants.h"
@@ -29,28 +25,20 @@
 #include "chrome/browser/ui/views/omnibox/omnibox_suggestion_button_row_view.h"
 #include "chrome/browser/ui/views/omnibox/omnibox_text_view.h"
 #include "chrome/browser/ui/views/omnibox/remove_suggestion_bubble.h"
-#include "chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.h"
 #include "chrome/grit/generated_resources.h"
-#include "components/omnibox/browser/actions/omnibox_pedal.h"
 #include "components/omnibox/browser/autocomplete_match_type.h"
 #include "components/omnibox/browser/omnibox.mojom-shared.h"
 #include "components/omnibox/browser/omnibox_client.h"
 #include "components/omnibox/browser/omnibox_popup_selection.h"
-#include "components/omnibox/browser/vector_icons.h"
-#include "components/omnibox/common/omnibox_features.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/vector_icons/vector_icons.h"
-#include "third_party/metrics_proto/omnibox_event.pb.h"
-#include "third_party/omnibox_proto/answer_data.pb.h"
-#include "third_party/omnibox_proto/rich_answer_template.pb.h"
 #include "third_party/skia/include/core/SkPath.h"
 #include "third_party/skia/include/core/SkPathBuilder.h"
 #include "ui/accessibility/ax_enums.mojom.h"
-#include "ui/accessibility/ax_node_data.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
-#include "ui/base/resource/resource_bundle.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/color/color_id.h"
 #include "ui/events/event.h"
@@ -71,13 +59,8 @@
 #include "ui/views/layout/fill_layout.h"
 #include "ui/views/layout/flex_layout.h"
 #include "ui/views/layout/layout_types.h"
-#include "ui/views/metadata/type_conversion.h"
 #include "ui/views/view.h"
 #include "ui/views/view_class_properties.h"
-
-#if BUILDFLAG(IS_WIN)
-#include "base/win/atl.h"
-#endif
 
 namespace {
 
@@ -245,7 +228,7 @@ OmniboxResultView::OmniboxResultView(OmniboxPopupViewViews* popup_view,
       [](const OmniboxResultView* result_view, const View* view) {
         return view->GetVisible() && result_view->GetMatchSelected() &&
                result_view->popup_view_->GetSelection().state ==
-                   OmniboxPopupSelection::FOCUSED_IPH_LINK;
+                   OmniboxPopupSelection::LineState::kFocusedIphLink;
       },
       base::Unretained(this)));
   iph_link_focus_ring->SetColorId(kColorOmniboxResultsFocusIndicator);
@@ -257,7 +240,7 @@ OmniboxResultView::OmniboxResultView(OmniboxPopupViewViews* popup_view,
           IDS_ACC_THUMBS_UP_SUGGESTION_BUTTON,
           base::BindRepeating(
               &OmniboxResultView::ButtonPressed, base::Unretained(this),
-              OmniboxPopupSelection::FOCUSED_BUTTON_THUMBS_UP)));
+              OmniboxPopupSelection::LineState::kFocusedButtonThumbsUp)));
   thumbs_up_button_->SetProperty(views::kMarginsKey,
                                  gfx::Insets::TLBR(0, 0, 0, 8));
   views::InstallCircleHighlightPathGenerator(thumbs_up_button_);
@@ -268,7 +251,7 @@ OmniboxResultView::OmniboxResultView(OmniboxPopupViewViews* popup_view,
       [](const OmniboxResultView* results, const View* view) {
         return view->GetVisible() && results->GetMatchSelected() &&
                (results->popup_view_->GetSelection().state ==
-                OmniboxPopupSelection::FOCUSED_BUTTON_THUMBS_UP);
+                OmniboxPopupSelection::LineState::kFocusedButtonThumbsUp);
       },
       base::Unretained(this)));
   thumbs_up_focus_ring->SetColorId(kColorOmniboxResultsFocusIndicator);
@@ -278,7 +261,7 @@ OmniboxResultView::OmniboxResultView(OmniboxPopupViewViews* popup_view,
           IDS_ACC_THUMBS_DOWN_SUGGESTION_BUTTON,
           base::BindRepeating(
               &OmniboxResultView::ButtonPressed, base::Unretained(this),
-              OmniboxPopupSelection::FOCUSED_BUTTON_THUMBS_DOWN)));
+              OmniboxPopupSelection::LineState::kFocusedButtonThumbsDown)));
   thumbs_down_button_->SetProperty(views::kMarginsKey,
                                    gfx::Insets::TLBR(0, 0, 0, 8));
   views::InstallCircleHighlightPathGenerator(thumbs_down_button_);
@@ -290,7 +273,7 @@ OmniboxResultView::OmniboxResultView(OmniboxPopupViewViews* popup_view,
       [](const OmniboxResultView* results, const View* view) {
         return view->GetVisible() && results->GetMatchSelected() &&
                (results->popup_view_->GetSelection().state ==
-                OmniboxPopupSelection::FOCUSED_BUTTON_THUMBS_DOWN);
+                OmniboxPopupSelection::LineState::kFocusedButtonThumbsDown);
       },
       base::Unretained(this)));
   thumbs_down_focus_ring->SetColorId(kColorOmniboxResultsFocusIndicator);
@@ -298,9 +281,10 @@ OmniboxResultView::OmniboxResultView(OmniboxPopupViewViews* popup_view,
   remove_suggestion_button_ = suggestion_and_buttons->AddChildView(
       std::make_unique<OmniboxResultViewButton>(
           IDS_ACC_REMOVE_SUGGESTION_BUTTON,
-          base::BindRepeating(
-              &OmniboxResultView::ButtonPressed, base::Unretained(this),
-              OmniboxPopupSelection::FOCUSED_BUTTON_REMOVE_SUGGESTION)));
+          base::BindRepeating(&OmniboxResultView::ButtonPressed,
+                              base::Unretained(this),
+                              OmniboxPopupSelection::LineState::
+                                  kFocusedButtonRemoveSuggestion)));
   remove_suggestion_button_->SetProperty(views::kMarginsKey,
                                          gfx::Insets::TLBR(0, 0, 0, 16));
   views::InstallCircleHighlightPathGenerator(remove_suggestion_button_);
@@ -310,7 +294,8 @@ OmniboxResultView::OmniboxResultView(OmniboxPopupViewViews* popup_view,
       [](const OmniboxResultView* results, const View* view) {
         return view->GetVisible() && results->GetMatchSelected() &&
                (results->popup_view_->GetSelection().state ==
-                OmniboxPopupSelection::FOCUSED_BUTTON_REMOVE_SUGGESTION);
+                OmniboxPopupSelection::LineState::
+                    kFocusedButtonRemoveSuggestion);
       },
       base::Unretained(this)));
   remove_focus_ring->SetColorId(kColorOmniboxResultsFocusIndicator);
@@ -331,6 +316,8 @@ OmniboxResultView::OmniboxResultView(OmniboxPopupViewViews* popup_view,
   mouse_enter_exit_handler_.ObserveMouseEnterExitOn(this);
 
   GetViewAccessibility().SetRole(ax::mojom::Role::kListBoxOption);
+  GetViewAccessibility().SetDefaultActionVerb(
+      ax::mojom::DefaultActionVerb::kOpen);
   UpdateAccessibleName();
   GetViewAccessibility().SetPosInSet(model_index_ + 1);
 }
@@ -341,7 +328,7 @@ OmniboxResultView::~OmniboxResultView() = default;
 std::unique_ptr<views::Background> OmniboxResultView::GetPopupCellBackground(
     const views::View* view,
     OmniboxPartState part_state) {
-  DCHECK(view);
+  CHECK(view, base::NotFatalUntil::M162);
 
   // TODO(tapted): Consider using background()->SetNativeControlColor() and
   // always have a background.
@@ -385,6 +372,7 @@ void OmniboxResultView::SetMatch(const AutocompleteMatch& match) {
 
   suggestion_view_->OnMatchUpdate(this, match_);
   UpdateDividerLineVisibility();
+  UpdateSecondaryTextVisibility();
   UpdateFeedbackButtonsVisibility();
   UpdateRemoveSuggestionVisibility();
   if (match_.IsIphSuggestion()) {
@@ -401,7 +389,7 @@ void OmniboxResultView::SetMatch(const AutocompleteMatch& match) {
 
   button_row_->UpdateFromModel();
 
-  if (match_.type == AutocompleteMatchType::Type::HISTORY_EMBEDDINGS_ANSWER) {
+  if (match_.type == omnibox::AutocompleteMatchType::kHistoryEmbeddingsAnswer) {
     if (!local_answer_header_) {
       local_answer_header_ =
           local_answer_header_and_suggestion_and_buttons_->AddChildViewAt(
@@ -429,37 +417,45 @@ void OmniboxResultView::ApplyThemeAndRefreshIcons(bool force_reapply_styles) {
   views::SetImageFromVectorIconWithColor(
       thumbs_up_button_,
       match_.feedback_type == FeedbackType::kThumbsUp
-          ? vector_icons::kThumbUpFilledIcon
-          : vector_icons::kThumbUpIcon,
+          ? features::IsRoundedIconsEnabled()
+                ? vector_icons::kThumbUpFilledIcon
+                : vector_icons::kThumbUpFilledOldIcon
+      : features::IsRoundedIconsEnabled() ? vector_icons::kThumbUpIcon
+                                          : vector_icons::kThumbUpOldIcon,
       GetLayoutConstant(LayoutConstant::kLocationBarIconSize),
       {icon_color_id,
        /* omnibox buttons are never disabled */
-       gfx::kPlaceholderColor});
+       gfx::kPlaceholderColor, icon_color_id});
   if (thumbs_up_button_->GetVisible()) {
-    views::FocusRing::Get(thumbs_up_button_)->SchedulePaint();
+    views::FocusRing::Get(thumbs_up_button_)->Refresh();
   }
 
   views::SetImageFromVectorIconWithColor(
       thumbs_down_button_,
       match_.feedback_type == FeedbackType::kThumbsDown
-          ? vector_icons::kThumbDownFilledIcon
-          : vector_icons::kThumbDownIcon,
+          ? features::IsRoundedIconsEnabled()
+                ? vector_icons::kThumbDownFilledIcon
+                : vector_icons::kThumbDownFilledOldIcon
+      : features::IsRoundedIconsEnabled() ? vector_icons::kThumbDownIcon
+                                          : vector_icons::kThumbDownOldIcon,
       GetLayoutConstant(LayoutConstant::kLocationBarIconSize),
       {icon_color_id,
        /* omnibox buttons are never disabled */
-       gfx::kPlaceholderColor});
+       gfx::kPlaceholderColor, icon_color_id});
   if (thumbs_down_button_->GetVisible()) {
-    views::FocusRing::Get(thumbs_down_button_)->SchedulePaint();
+    views::FocusRing::Get(thumbs_down_button_)->Refresh();
   }
 
   views::SetImageFromVectorIconWithColor(
-      remove_suggestion_button_, vector_icons::kCloseRoundedIcon,
+      remove_suggestion_button_,
+      features::IsRoundedIconsEnabled() ? vector_icons::kCloseIcon
+                                        : vector_icons::kCloseRoundedOldIcon,
       GetLayoutConstant(LayoutConstant::kLocationBarIconSize),
       {icon_color_id,
        /* omnibox buttons are never disabled */
-       gfx::kPlaceholderColor});
+       gfx::kPlaceholderColor, icon_color_id});
   if (remove_suggestion_button_->GetVisible()) {
-    views::FocusRing::Get(remove_suggestion_button_)->SchedulePaint();
+    views::FocusRing::Get(remove_suggestion_button_)->Refresh();
   }
 
   const OmniboxPartState state = GetThemeState();
@@ -484,12 +480,12 @@ void OmniboxResultView::ApplyThemeAndRefreshIcons(bool force_reapply_styles) {
   }
 
   // We must reapply colors for all the text fields here. If we don't, we can
-  // break theme changes for ZeroSuggest. See https://crbug.com/1095205.
+  // break theme changes for ZeroSuggest. See https://crbug.com/40135721.
   //
   // TODO(crbug.com/430318151): We should finish migrating this logic to live
   // entirely within OmniboxTextView, which should keep track of its own
   // OmniboxPart.
-  if (match_.type == AutocompleteMatchType::NULL_RESULT_MESSAGE) {
+  if (match_.type == omnibox::AutocompleteMatchType::kNullResultMessage) {
     suggestion_view_->content()->ApplyTextColor(
         match_.IsIphSuggestion() || match_.IsToolbelt()
             ? kColorOmniboxResultsTextDimmed
@@ -508,43 +504,29 @@ void OmniboxResultView::ApplyThemeAndRefreshIcons(bool force_reapply_styles) {
   // show the selection indicator if an auxiliary button is selected.
   if (match_.HasInstantKeyword(
           popup_view_->controller()->client()->GetTemplateURLService())) {
-    const OmniboxPopupSelection::LineState line_state =
-        popup_view_->GetSelection().state;
+    const auto line_state = popup_view_->GetSelection().state;
     selection_indicator_->SetVisible(
         selected &&
-        (line_state == OmniboxPopupSelection::LineState::NORMAL ||
-         line_state == OmniboxPopupSelection::LineState::KEYWORD_MODE));
+        (line_state == OmniboxPopupSelection::LineState::kNormal ||
+         line_state == OmniboxPopupSelection::LineState::kKeywordMode));
   } else {
-    selection_indicator_->SetVisible(selected &&
-                                     popup_view_->GetSelection().state ==
-                                         OmniboxPopupSelection::NORMAL);
+    selection_indicator_->SetVisible(
+        selected && popup_view_->GetSelection().state ==
+                        OmniboxPopupSelection::LineState::kNormal);
   }
 
   if (suggestion_view_->iph_link_view()->GetVisible()) {
-    views::FocusRing::Get(suggestion_view_->iph_link_view())->SchedulePaint();
+    views::FocusRing::Get(suggestion_view_->iph_link_view())->Refresh();
   }
 }
 
 void OmniboxResultView::OnSelectionStateChanged() {
   UpdateDividerLineVisibility();
+  UpdateSecondaryTextVisibility();
   UpdateFeedbackButtonsVisibility();
   UpdateRemoveSuggestionVisibility();
   UpdateAccessibleName();
   UpdateAccessibilitySelectedState();
-  if (GetMatchSelected()) {
-    const auto selection_state = popup_view_->GetSelection().state;
-
-    // The text is also accessible via text/value change events in the omnibox
-    // but this selection event allows the screen reader to get more details
-    // about the list and the user's position within it.
-    // Limit which selection states fire the events, in order to avoid duplicate
-    // events. Specifically, OmniboxPopupViewViews::ProvideButtonFocusHint()
-    // already fires the correct events when the user tabs to an attached button
-    // in the current row.
-    if (selection_state == OmniboxPopupSelection::NORMAL) {
-      popup_view_->FireAXEventsForNewActiveDescendant(this);
-    }
-  }
   ApplyThemeAndRefreshIcons();
   button_row_->SelectionStateChanged();
 }
@@ -562,13 +544,13 @@ views::Button* OmniboxResultView::GetActiveAuxiliaryButtonForAccessibility() {
 const views::Button*
 OmniboxResultView::GetActiveAuxiliaryButtonForAccessibility() const {
   if (popup_view_->GetSelection().state ==
-      OmniboxPopupSelection::FOCUSED_BUTTON_THUMBS_UP) {
+      OmniboxPopupSelection::LineState::kFocusedButtonThumbsUp) {
     return thumbs_up_button_;
   } else if (popup_view_->GetSelection().state ==
-             OmniboxPopupSelection::FOCUSED_BUTTON_THUMBS_DOWN) {
+             OmniboxPopupSelection::LineState::kFocusedButtonThumbsDown) {
     return thumbs_down_button_;
   } else if (popup_view_->GetSelection().state ==
-             OmniboxPopupSelection::FOCUSED_BUTTON_REMOVE_SUGGESTION) {
+             OmniboxPopupSelection::LineState::kFocusedButtonRemoveSuggestion) {
     return remove_suggestion_button_;
   }
 
@@ -579,7 +561,7 @@ OmniboxPartState OmniboxResultView::GetThemeState() const {
   // NULL_RESULT_MESSAGE matches are no-op suggestions that only deliver a
   // message. The selected and hovered states imply an action can be taken from
   // that suggestion, so do not allow those states for this result.
-  if (match_.type == AutocompleteMatchType::NULL_RESULT_MESSAGE) {
+  if (match_.type == omnibox::AutocompleteMatchType::kNullResultMessage) {
     if (match_.IsToolbelt()) {
       return OmniboxPartState::TOOLBELT;
     }
@@ -610,9 +592,10 @@ void OmniboxResultView::ButtonPressed(OmniboxPopupSelection::LineState state,
                                       const ui::Event& event) {
   popup_view_->controller()->edit_model()->OpenSelection(
       OmniboxPopupSelection(model_index_, state), event.time_stamp(),
-      WindowOpenDisposition::CURRENT_TAB,
+      ui::mojom::WindowOpenDisposition::kCurrentTab,
       /*via_keyboard=*/event.IsKeyEvent());
-  if (state == OmniboxPopupSelection::FOCUSED_BUTTON_REMOVE_SUGGESTION) {
+  if (state ==
+      OmniboxPopupSelection::LineState::kFocusedButtonRemoveSuggestion) {
     // The button could be pressed and the deletion successful, but the match
     // may continue to appear with the X button remaining so it looked like it
     // didn't delete. There may be a deeper async matches issue involved, but
@@ -656,21 +639,11 @@ bool OmniboxResultView::OnMouseDragged(const ui::MouseEvent& event) {
 }
 
 void OmniboxResultView::OnMouseReleased(const ui::MouseEvent& event) {
-  if (AutocompleteMatch::IsFeaturedSearchType(match_.type)) {
-    // Featured search matches in the keyword mode refresh are a special case
-    // that does not commit the omnibox by opening a selected match.
-    OmniboxEditModel* model = popup_view_->controller()->edit_model();
-    model->ClearKeyword();
-    model->SetPopupSelection(OmniboxPopupSelection(
-        model_index_, OmniboxPopupSelection::LineState::KEYWORD_MODE));
-    model->AcceptKeyword(metrics::OmniboxEventProto::TAB);
-    return;
-  }
-
   if (event.IsOnlyMiddleMouseButton() || event.IsOnlyLeftMouseButton()) {
-    const auto disposition = event.IsOnlyLeftMouseButton()
-                                 ? WindowOpenDisposition::CURRENT_TAB
-                                 : WindowOpenDisposition::NEW_BACKGROUND_TAB;
+    const auto disposition =
+        event.IsOnlyLeftMouseButton()
+            ? ui::mojom::WindowOpenDisposition::kCurrentTab
+            : ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
     popup_view_->controller()->edit_model()->OpenSelection(
         OmniboxPopupSelection(model_index_), event.time_stamp(), disposition);
   }
@@ -707,11 +680,12 @@ gfx::Image OmniboxResultView::GetIcon() const {
   // kColorOmniboxResultsUrl[Selected] color which is intended for the URL text
   // in suggestion texts.
   ui::ColorId vector_icon_color_id;
-  if (match_.type == AutocompleteMatchType::STARTER_PACK ||
-      match_.type == AutocompleteMatchType::FEATURED_ENTERPRISE_SEARCH) {
+  if (match_.type == omnibox::AutocompleteMatchType::kStarterPack ||
+      match_.type ==
+          omnibox::AutocompleteMatchType::kFeaturedEnterpriseSearch) {
     vector_icon_color_id = kColorOmniboxResultsStarterPackIcon;
-  } else if (match_.type == AutocompleteMatchType::HISTORY_CLUSTER ||
-             match_.type == AutocompleteMatchType::PEDAL) {
+  } else if (match_.type == omnibox::AutocompleteMatchType::kHistoryCluster ||
+             match_.type == omnibox::AutocompleteMatchType::kPedal) {
     vector_icon_color_id = kColorOmniboxAnswerIconGM3Foreground;
   } else {
     vector_icon_color_id = GetMatchSelected() ? kColorOmniboxResultsIconSelected
@@ -724,6 +698,7 @@ gfx::Image OmniboxResultView::GetIcon() const {
 
 void OmniboxResultView::UpdateHoverState() {
   UpdateDividerLineVisibility();
+  UpdateSecondaryTextVisibility();
   UpdateFeedbackButtonsVisibility();
   UpdateRemoveSuggestionVisibility();
   ApplyThemeAndRefreshIcons();
@@ -741,12 +716,27 @@ void OmniboxResultView::UpdateDividerLineVisibility() {
   }
 }
 
+void OmniboxResultView::UpdateSecondaryTextVisibility() {
+  const bool is_contextual = match_.IsContextualSearchSuggestion();
+
+  const bool show_description =
+      !is_contextual || GetMatchSelected() || IsMouseHovered();
+  if (suggestion_view_->description()->GetVisible() != show_description) {
+    suggestion_view_->description()->SetVisible(show_description);
+    suggestion_view_->separator()->SetVisible(show_description);
+    // Explicitly notify the parent that the preferred size has changed, as
+    // the row's FlexLayout depends on this to allocate space.
+    suggestion_view_->OnSecondaryTextVisibilityChanged();
+  }
+}
+
 void OmniboxResultView::UpdateFeedbackButtonsVisibility() {
   const bool old_visibility = thumbs_up_button_->GetVisible();
   const bool new_visibility =
       popup_view_->controller()->edit_model()->IsPopupControlPresentOnMatch(
           OmniboxPopupSelection(
-              model_index_, OmniboxPopupSelection::FOCUSED_BUTTON_THUMBS_UP)) &&
+              model_index_,
+              OmniboxPopupSelection::LineState::kFocusedButtonThumbsUp)) &&
       (GetMatchSelected() || IsMouseHovered());
 
   // Same rules apply to both buttons.
@@ -764,9 +754,9 @@ void OmniboxResultView::UpdateRemoveSuggestionVisibility() {
   const bool old_visibility = remove_suggestion_button_->GetVisible();
   const bool new_visibility =
       popup_view_->controller()->edit_model()->IsPopupControlPresentOnMatch(
-          OmniboxPopupSelection(
-              model_index_,
-              OmniboxPopupSelection::FOCUSED_BUTTON_REMOVE_SUGGESTION)) &&
+          OmniboxPopupSelection(model_index_,
+                                OmniboxPopupSelection::LineState::
+                                    kFocusedButtonRemoveSuggestion)) &&
       (GetMatchSelected() || IsMouseHovered());
 
   remove_suggestion_button_->SetVisible(new_visibility);
@@ -814,10 +804,11 @@ void OmniboxResultView::UpdateAccessibleName() {
                    ->edit_model()
                    ->MaybeGetPopupAccessibilityLabelForIPHSuggestion();
     } else {
-      label = AutocompleteMatchType::ToAccessibilityLabel(
+      label = omnibox::AutocompleteMatchToAccessibilityLabel(
           raw_match,
-          popup_view_->controller()->edit_model()->GetSuggestionGroupHeaderText(
-              raw_match.suggestion_group_id),
+          popup_view_->controller()
+              ->autocomplete_controller()
+              ->GetSuggestionGroupHeaderText(raw_match.suggestion_group_id),
           raw_match.contents);
     }
     GetViewAccessibility().SetName(label);

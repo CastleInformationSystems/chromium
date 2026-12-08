@@ -6,7 +6,7 @@
 #define UI_EVENTS_GESTURES_GESTURE_TYPES_H_
 
 #include <memory>
-#include <string>
+#include <string_view>
 
 #include "base/memory/weak_ptr.h"
 #include "ui/events/events_export.h"
@@ -43,9 +43,11 @@ class EVENTS_EXPORT GestureConsumer {
   // Defaults to false.
   virtual bool RequiresDoubleTapGestureEvents() const;
 
-  virtual const std::string& GetName() const;
+  virtual std::string_view GetName() const;
 
-  base::WeakPtr<GestureConsumer> GetWeakPtr();
+  // This is defined as virtual to allow its subclass to provide its own
+  // WeakPtr<SubType>, with single shared WeakPtrFactory.
+  virtual base::WeakPtr<GestureConsumer> GetWeakPtr() = 0;
 
   std::unique_ptr<GestureProviderAura> TakeProvider();
   void reset_gesture_provider();
@@ -53,8 +55,9 @@ class EVENTS_EXPORT GestureConsumer {
   GestureProviderAura* provider() const { return provider_.get(); }
 
  private:
+  static constexpr std::string_view kName = "GestureConsumer";
+
   std::unique_ptr<GestureProviderAura> provider_;
-  base::WeakPtrFactory<GestureConsumer> weak_ptr_factory_{this};
 };
 
 // GestureEventHelper creates implementation-specific gesture events and
@@ -63,6 +66,8 @@ class EVENTS_EXPORT GestureEventHelper {
  public:
   virtual ~GestureEventHelper() {
   }
+
+  virtual base::WeakPtr<GestureEventHelper> GetWeakPtr() = 0;
 
   // Returns true if this helper can dispatch events to |consumer|.
   virtual bool CanDispatchToConsumer(GestureConsumer* consumer) = 0;

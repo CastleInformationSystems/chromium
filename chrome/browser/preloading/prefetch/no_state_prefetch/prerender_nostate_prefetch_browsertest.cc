@@ -36,9 +36,7 @@
 #include "chrome/browser/preloading/scoped_prewarm_feature_list.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/task_manager/task_manager_browsertest_util.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
-#include "chrome/browser/ui/browser_list.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -52,18 +50,24 @@
 #include "chrome/common/webui_url_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/content_settings/core/browser/cookie_settings.h"
+#include "components/content_settings/core/common/features.h"
 #include "components/content_settings/core/common/pref_names.h"
 #include "components/embedder_support/switches.h"
 #include "components/no_state_prefetch/browser/no_state_prefetch_handle.h"
 #include "components/no_state_prefetch/browser/no_state_prefetch_manager.h"
 #include "components/prefs/pref_service.h"
 #include "components/privacy_sandbox/privacy_sandbox_features.h"
+#include "components/safe_browsing/buildflags.h"
+#include "components/safe_browsing/core/common/features.h"
+#include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #include "components/ukm/test_ukm_recorder.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/browsing_data_remover.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
+#include "content/public/browser/session_storage_namespace_handle.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -76,7 +80,6 @@
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/browsing_data_remover_test_util.h"
-#include "content/public/test/fenced_frame_test_util.h"
 #include "content/public/test/no_renderer_crashes_assertion.h"
 #include "content/public/test/preloading_test_util.h"
 #include "content/public/test/prerender_test_util.h"
@@ -87,15 +90,19 @@
 #include "net/base/request_priority.h"
 #include "net/cookies/cookie_store.h"
 #include "net/dns/mock_host_resolver.h"
+#include "net/test/embedded_test_server/default_handlers.h"
+#include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/embedded_test_server/request_handler_util.h"
 #include "net/test/scoped_mutually_exclusive_feature_list.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "services/network/public/cpp/features.h"
+#include "services/network/public/cpp/ip_address_space_overrides_test_utils.h"
 #include "services/network/public/mojom/cookie_manager.mojom.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/chrome_debug_urls.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/navigation/preloading_headers.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 
 namespace {
 
@@ -350,6 +357,7 @@ class NoStatePrefetchBrowserTest
   }
 
  protected:
+  void RunServiceWorkerInterceptTest(bool expect_two_hosts);
   // Loads kPrefetchLoaderPath and specifies |target_url| as a query param. The
   // |loader_url| looks something like:
   // http://127.0.0.1:port_number/prerender/prefetch_loader.html?replace_text=\
@@ -424,9 +432,10 @@ class NoStatePrefetchBrowserTest
   }
 
   // Clears the specified data using BrowsingDataRemover.
-  void ClearBrowsingData(Browser* browser, uint64_t remove_mask) {
+  void ClearBrowsingData(BrowserWindowInterface* browser,
+                         uint64_t remove_mask) {
     content::BrowsingDataRemover* remover =
-        browser->profile()->GetBrowsingDataRemover();
+        browser->GetProfile()->GetBrowsingDataRemover();
     content::BrowsingDataRemoverCompletionObserver observer(remover);
     remover->RemoveAndReply(
         base::Time(), base::Time::Max(), remove_mask,
@@ -570,7 +579,7 @@ IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest, PrefetchSimple) {
         GetActiveWebContents()->GetPrimaryMainFrame()->GetPageUkmSourceId();
     auto attempt_ukm_entries = test_ukm_recorder()->GetEntries(
         Preloading_Attempt::kEntryName,
-        content::test::kPreloadingAttemptUkmMetrics);
+        content::test::GetPreloadingAttemptUkmMetrics());
     EXPECT_EQ(attempt_ukm_entries.size(), 1u);
 
     // NoStatePrefetch should be successful with status kReady.
@@ -662,7 +671,7 @@ IN_PROC_BROWSER_TEST_P(NoStatePrefetchBrowserSplitCacheTest,
 
 IN_PROC_BROWSER_TEST_P(NoStatePrefetchBrowserSplitCacheTest,
                        LoadAfterPrefetchCrossOriginRendererInitiated) {
-  static const std::string kSecondaryDomain = "www.foo.com";
+  static constexpr char kSecondaryDomain[] = "www.foo.com";
   GURL cross_domain_url =
       embedded_test_server()->GetURL(kSecondaryDomain, kPrefetchPageBigger);
 
@@ -920,7 +929,7 @@ IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest, PrefetchCookie) {
       PrefetchFromURL(url, FINAL_STATUS_NOSTATE_PREFETCH_FINISHED);
 
   content::StoragePartition* storage_partition =
-      current_browser()->profile()->GetStoragePartitionForUrl(url, false);
+      current_browser()->GetProfile()->GetStoragePartitionForUrl(url, false);
   net::CookieOptions options = net::CookieOptions::MakeAllInclusive();
   base::RunLoop loop;
   storage_partition->GetCookieManagerForBrowserProcess()->GetCookieList(
@@ -941,8 +950,8 @@ IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest, PrefetchCookieCrossDomain) {
   // While the request is cross-site, it's permitted to set (implicitly) lax
   // cookies on a cross-site navigation.
   content::StoragePartition* storage_partition =
-      current_browser()->profile()->GetStoragePartitionForUrl(cross_domain_url,
-                                                              false);
+      current_browser()->GetProfile()->GetStoragePartitionForUrl(
+          cross_domain_url, false);
   net::CookieOptions options = net::CookieOptions::MakeAllInclusive();
   base::RunLoop loop;
   storage_partition->GetCookieManagerForBrowserProcess()->GetCookieList(
@@ -958,9 +967,9 @@ IN_PROC_BROWSER_TEST_P(NoStatePrefetchBrowserSplitCacheTest,
   GURL cross_domain_url =
       src_server()->GetURL(test_utils::kSecondaryDomain, "/echoall/cache");
 
-  EXPECT_TRUE(SetCookie(current_browser()->profile(), cross_domain_url,
+  EXPECT_TRUE(SetCookie(current_browser()->GetProfile(), cross_domain_url,
                         "cookie_A=A; SameSite=Strict;"));
-  EXPECT_TRUE(SetCookie(current_browser()->profile(), cross_domain_url,
+  EXPECT_TRUE(SetCookie(current_browser()->GetProfile(), cross_domain_url,
                         "cookie_B=B; SameSite=Lax;"));
 
   std::unique_ptr<TestPrerender> test_prerender =
@@ -1008,9 +1017,9 @@ IN_PROC_BROWSER_TEST_P(
   GURL cross_domain_url =
       src_server()->GetURL(test_utils::kSecondaryDomain, kEchoAllCachePath);
 
-  EXPECT_TRUE(SetCookie(current_browser()->profile(), cross_domain_url,
+  EXPECT_TRUE(SetCookie(current_browser()->GetProfile(), cross_domain_url,
                         "cookie_A=A; SameSite=Strict;"));
-  EXPECT_TRUE(SetCookie(current_browser()->profile(), cross_domain_url,
+  EXPECT_TRUE(SetCookie(current_browser()->GetProfile(), cross_domain_url,
                         "cookie_B=B; SameSite=Lax;"));
 
   std::unique_ptr<TestPrerender> test_prerender =
@@ -1058,9 +1067,9 @@ IN_PROC_BROWSER_TEST_P(NoStatePrefetchBrowserSplitCacheTest,
   UseHttpsSrcServer();
   GURL same_domain_url = src_server()->GetURL("/echoall/cache");
 
-  EXPECT_TRUE(SetCookie(current_browser()->profile(), same_domain_url,
+  EXPECT_TRUE(SetCookie(current_browser()->GetProfile(), same_domain_url,
                         "cookie_A=A; SameSite=Strict;"));
-  EXPECT_TRUE(SetCookie(current_browser()->profile(), same_domain_url,
+  EXPECT_TRUE(SetCookie(current_browser()->GetProfile(), same_domain_url,
                         "cookie_B=B; SameSite=Lax;"));
 
   std::unique_ptr<TestPrerender> test_prerender =
@@ -1068,7 +1077,7 @@ IN_PROC_BROWSER_TEST_P(NoStatePrefetchBrowserSplitCacheTest,
 
   // Modify the stored SameSite=Strict cookie so that we can tell whether the
   // prerendered response is used by the navigation below.
-  EXPECT_TRUE(SetCookie(current_browser()->profile(), same_domain_url,
+  EXPECT_TRUE(SetCookie(current_browser()->GetProfile(), same_domain_url,
                         "cookie_A=Modified; SameSite=Strict;"));
 
   ASSERT_TRUE(ui_test_utils::NavigateToURL(current_browser(), same_domain_url));
@@ -1114,74 +1123,9 @@ IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest, PrefetchLoadFlag) {
   EXPECT_TRUE(script_request->load_flags & net::LOAD_PREFETCH);
 }
 
-class NoStatePrefetchPurposeHeaderBrowserTest
-    : public NoStatePrefetchBrowserTest,
-      public testing::WithParamInterface<bool> {
- public:
-  NoStatePrefetchPurposeHeaderBrowserTest() {
-    std::vector<base::test::FeatureRef> enabled_features, disabled_features;
-
-    // Parameter determines whether kRemovePurposeHeaderForPrefetch is enabled
-    if (GetParam()) {
-      enabled_features.push_back(
-          blink::features::kRemovePurposeHeaderForPrefetch);
-    } else {
-      disabled_features.push_back(
-          blink::features::kRemovePurposeHeaderForPrefetch);
-    }
-
-    purpose_header_feature_list_.InitWithFeatures(enabled_features,
-                                                  disabled_features);
-  }
-
-  bool IsRemovePurposeHeaderEnabled() const { return GetParam(); }
-
- private:
-  base::test::ScopedFeatureList purpose_header_feature_list_;
-};
-
-// Check that prefetched resources and subresources set the 'Purpose: prefetch'
-// header.
-IN_PROC_BROWSER_TEST_P(NoStatePrefetchPurposeHeaderBrowserTest,
-                       PurposeHeaderIsSet) {
-  GURL prefetch_page = src_server()->GetURL(kPrefetchPage);
-  GURL prefetch_script = src_server()->GetURL(kPrefetchScript);
-
-  content::URLLoaderMonitor monitor({prefetch_page, prefetch_script});
-
-  std::unique_ptr<TestPrerender> test_prerender =
-      PrefetchFromFile(kPrefetchPage, FINAL_STATUS_NOSTATE_PREFETCH_FINISHED);
-  WaitForRequestCount(prefetch_page, 1);
-  WaitForRequestCount(prefetch_script, 1);
-  monitor.WaitForUrls();
-  for (const GURL& url : {prefetch_page, prefetch_script}) {
-    std::optional<network::ResourceRequest> request =
-        monitor.GetRequestInfo(url);
-    EXPECT_TRUE(request->load_flags & net::LOAD_PREFETCH);
-
-    // Test Purpose headers based on feature flag state
-    if (IsRemovePurposeHeaderEnabled()) {
-      // When feature is enabled, legacy Purpose header should be removed
-      EXPECT_FALSE(request->headers.HasHeader(blink::kPurposeHeaderName));
-      EXPECT_FALSE(
-          request->cors_exempt_headers.HasHeader(blink::kPurposeHeaderName));
-    } else {
-      // When feature is disabled, legacy Purpose header should be present
-      EXPECT_FALSE(request->headers.HasHeader(blink::kPurposeHeaderName));
-      EXPECT_TRUE(
-          request->cors_exempt_headers.HasHeader(blink::kPurposeHeaderName));
-      EXPECT_EQ(
-          blink::kSecPurposePrefetchHeaderValue,
-          request->cors_exempt_headers.GetHeader(blink::kPurposeHeaderName)
-              .value_or(std::string()));
-    }
-  }
-}
-
 // Check that prefetched resources and subresources set the 'Sec-Purpose:
 // prefetch' header.
-IN_PROC_BROWSER_TEST_P(NoStatePrefetchPurposeHeaderBrowserTest,
-                       SecPurposeHeaderIsSet) {
+IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest, SecPurposeHeaderIsSet) {
   GURL prefetch_page = src_server()->GetURL(kPrefetchPage);
   GURL prefetch_script = src_server()->GetURL(kPrefetchScript);
 
@@ -1203,9 +1147,10 @@ IN_PROC_BROWSER_TEST_P(NoStatePrefetchPurposeHeaderBrowserTest,
   }
 }
 
-// Check that on normal navigations the 'Purpose: prefetch' header is not set.
-IN_PROC_BROWSER_TEST_P(NoStatePrefetchPurposeHeaderBrowserTest,
-                       PurposeHeaderNotSetWhenNotPrefetching) {
+// Check that on normal navigations the 'Sec-Purpose: prefetch' header is not
+// set.
+IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest,
+                       SecPurposeHeaderNotSetWhenNotPrefetching) {
   GURL prefetch_page = src_server()->GetURL(kPrefetchPage);
   GURL prefetch_script = src_server()->GetURL(kPrefetchScript);
   GURL prefetch_script2 = src_server()->GetURL(kPrefetchScript2);
@@ -1222,15 +1167,130 @@ IN_PROC_BROWSER_TEST_P(NoStatePrefetchPurposeHeaderBrowserTest,
     std::optional<network::ResourceRequest> request =
         monitor.GetRequestInfo(url);
     EXPECT_FALSE(request->load_flags & net::LOAD_PREFETCH);
-    EXPECT_FALSE(request->headers.HasHeader(blink::kPurposeHeaderName));
+    EXPECT_FALSE(request->headers.HasHeader(blink::kSecPurposeHeaderName));
     EXPECT_FALSE(
-        request->cors_exempt_headers.HasHeader(blink::kPurposeHeaderName));
+        request->cors_exempt_headers.HasHeader(blink::kSecPurposeHeaderName));
   }
 }
 
-INSTANTIATE_TEST_SUITE_P(RemovePurposeHeaderVariations,
-                         NoStatePrefetchPurposeHeaderBrowserTest,
-                         ::testing::Bool());
+// Tests for the interaction between NoStatePrefetch and Local Network
+// Access. The trigger page is served from a server whose endpoint is
+// overridden to the `public` address space, while prefetch targets on
+// `embedded_test_server()` remain in the `loopback` address space.
+class NoStatePrefetchLocalNetworkAccessBrowserTest
+    : public NoStatePrefetchBrowserTest {
+ public:
+  NoStatePrefetchLocalNetworkAccessBrowserTest() {
+    // Some builders run with the field trial disabled, so enable the checks
+    // in blocking mode explicitly.
+    feature_list_.InitWithFeaturesAndParameters(
+        {{network::features::kLocalNetworkAccessChecks,
+          {{"LocalNetworkAccessChecksWarn", "false"}}}},
+        {});
+    public_server_.ServeFilesFromSourceDirectory("chrome/test/data");
+    net::test_server::RegisterDefaultHandlers(&public_server_);
+    CHECK(public_server_.Start());
+  }
+
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    NoStatePrefetchBrowserTest::SetUpCommandLine(command_line);
+    network::AddPublicIpAddressSpaceOverrideToCommandLine(public_server_,
+                                                          *command_line);
+  }
+
+  // Serves a loader page from `public_server_` that inserts a
+  // <link rel=prerender> pointing at `url_to_prerender`.
+  GURL ServePublicLoaderURL(const GURL& url_to_prerender) {
+    base::StringPairs replacement_text;
+    replacement_text.push_back(
+        std::make_pair("REPLACE_WITH_PREFETCH_URL", url_to_prerender.spec()));
+    std::string replacement_path =
+        net::test_server::GetFilePathWithReplacements(kPrefetchLoaderPath,
+                                                      replacement_text);
+    return public_server_.GetURL(replacement_path);
+  }
+
+  net::EmbeddedTestServer& public_server() { return public_server_; }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+  net::EmbeddedTestServer public_server_;
+};
+
+// Checks that a page in the public address space cannot trigger a prefetch of
+// a target in the loopback address space: the prefetch navigation is blocked
+// before any request reaches the target.
+IN_PROC_BROWSER_TEST_F(NoStatePrefetchLocalNetworkAccessBrowserTest,
+                       LoopbackTargetNotPrefetchedFromPublicPage) {
+  GURL target_url = embedded_test_server()->GetURL(kPrefetchPage);
+  GURL loader_url = ServePublicLoaderURL(target_url);
+
+  std::vector<FinalStatus> expected_final_status_queue(
+      1, FINAL_STATUS_UNSUPPORTED_SCHEME);
+  std::vector<std::unique_ptr<TestPrerender>> prerenders =
+      NavigateWithPrerenders(loader_url, expected_final_status_queue);
+  prerenders[0]->WaitForStop();
+  EXPECT_FALSE(prerenders[0]->contents());
+
+  EXPECT_EQ(0u, GetRequestCount(target_url));
+  EXPECT_EQ(0u,
+            GetRequestCount(embedded_test_server()->GetURL(kPrefetchScript)));
+}
+
+// Checks that a prefetch that redirects to a target in the loopback address
+// space is blocked at the redirect hop.
+IN_PROC_BROWSER_TEST_F(NoStatePrefetchLocalNetworkAccessBrowserTest,
+                       LoopbackRedirectTargetNotPrefetchedFromPublicPage) {
+  GURL target_url = embedded_test_server()->GetURL(kPrefetchPage);
+  GURL redirect_url =
+      public_server().GetURL(CreateServerRedirect(target_url.spec()));
+  GURL loader_url = ServePublicLoaderURL(redirect_url);
+
+  std::vector<FinalStatus> expected_final_status_queue(
+      1, FINAL_STATUS_UNSUPPORTED_SCHEME);
+  std::vector<std::unique_ptr<TestPrerender>> prerenders =
+      NavigateWithPrerenders(loader_url, expected_final_status_queue);
+  prerenders[0]->WaitForStop();
+  EXPECT_FALSE(prerenders[0]->contents());
+
+  EXPECT_EQ(0u, GetRequestCount(target_url));
+}
+
+// Checks that a document loaded by a prefetch does not fetch subresources
+// from a more-private address space.
+IN_PROC_BROWSER_TEST_F(NoStatePrefetchLocalNetworkAccessBrowserTest,
+                       LoopbackSubresourceNotFetchedFromPrefetchedPublicPage) {
+  GURL image_url = embedded_test_server()->GetURL(kPrefetchJpeg);
+  base::StringPairs replacement_text;
+  replacement_text.push_back(
+      std::make_pair("REPLACE_WITH_IMAGE_URL", image_url.spec()));
+  std::string target_path = net::test_server::GetFilePathWithReplacements(
+      kPrefetchImagePage, replacement_text);
+  GURL target_url = public_server().GetURL(target_path);
+  GURL loader_url = ServePublicLoaderURL(target_url);
+
+  std::vector<FinalStatus> expected_final_status_queue(
+      1, FINAL_STATUS_NOSTATE_PREFETCH_FINISHED);
+  std::vector<std::unique_ptr<TestPrerender>> prerenders =
+      NavigateWithPrerenders(loader_url, expected_final_status_queue);
+  prerenders[0]->WaitForStop();
+
+  EXPECT_EQ(0u, GetRequestCount(image_url));
+}
+
+// Checks that prefetching still works when the trigger page and the target
+// are in the same address space.
+IN_PROC_BROWSER_TEST_F(NoStatePrefetchLocalNetworkAccessBrowserTest,
+                       SameAddressSpaceTargetPrefetched) {
+  GURL target_url = public_server().GetURL(kPrefetchPage2);
+  GURL loader_url = ServePublicLoaderURL(target_url);
+
+  std::vector<FinalStatus> expected_final_status_queue(
+      1, FINAL_STATUS_NOSTATE_PREFETCH_FINISHED);
+  std::vector<std::unique_ptr<TestPrerender>> prerenders =
+      NavigateWithPrerenders(loader_url, expected_final_status_queue);
+  prerenders[0]->WaitForStop();
+}
 
 // Checks the prefetch of an img tag.
 IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest, PrefetchImage) {
@@ -1291,7 +1351,7 @@ IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest, ResponseHeaderCSP) {
 
 // Checks that CSP in the meta tag cancels the prefetch.
 // TODO(mattcary): probably this behavior should be consistent with
-// response-header CSP. See crbug/656581.
+// response-header CSP. See crbug.com/40489267.
 IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest, MetaTagCSP) {
   GURL second_script_url(base::StringPrintf(
       "http://%s%s", test_utils::kSecondaryDomain, kPrefetchScript2));
@@ -1350,7 +1410,7 @@ IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest, PrefetchSimultaneous) {
         GetActiveWebContents()->GetPrimaryMainFrame()->GetPageUkmSourceId();
     auto attempt_ukm_entries = test_ukm_recorder()->GetEntries(
         Preloading_Attempt::kEntryName,
-        content::test::kPreloadingAttemptUkmMetrics);
+        content::test::GetPreloadingAttemptUkmMetrics());
     EXPECT_EQ(attempt_ukm_entries.size(), 1u);
 
     // NoStatePrefetch status for first attempt should be equal to kRunning as,
@@ -1519,7 +1579,7 @@ IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest, SSLError) {
         GetActiveWebContents()->GetPrimaryMainFrame()->GetPageUkmSourceId();
     auto attempt_ukm_entries = test_ukm_recorder()->GetEntries(
         Preloading_Attempt::kEntryName,
-        content::test::kPreloadingAttemptUkmMetrics);
+        content::test::GetPreloadingAttemptUkmMetrics());
     EXPECT_EQ(attempt_ukm_entries.size(), 1u);
 
     // NoStatePrefetch should fail with SSLError.
@@ -1569,7 +1629,7 @@ IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest, Loop) {
   WaitForRequestCount(src_server()->GetURL(kPrefetchScript), 1);
 }
 
-// Crashes on Win.  http://crbug.com/1516892
+// Crashes on Win.  http://crbug.com/41489875
 #if BUILDFLAG(IS_WIN)
 #define MAYBE_RendererCrash DISABLED_RendererCrash
 #else
@@ -1591,7 +1651,11 @@ IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest, MAYBE_RendererCrash) {
       GetNoStatePrefetchManager()->StartPrefetchingFromLinkRelPrerender(
           /*process_id=*/-1, /*route_id=*/-1, url,
           blink::mojom::PrerenderTriggerType::kLinkRelPrerender,
-          content::Referrer(), url::Origin::Create(url), kSize);
+          content::Referrer(), url::Origin::Create(url),
+          GetActiveWebContents()
+              ->GetPrimaryMainFrame()
+              ->GetCurrentInitiatorNavigationState(),
+          kSize);
   ASSERT_EQ(no_state_prefetch_handle->contents(), test_prerender->contents());
   test_prerender->WaitForStop();
 }
@@ -1609,6 +1673,7 @@ IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest, Jpeg) {
 }
 
 // If the main resource is unsafe, the whole prefetch is cancelled.
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
 IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest,
                        PrerenderSafeBrowsingTopLevel) {
   GURL url = src_server()->GetURL(kPrefetchPage);
@@ -1636,11 +1701,12 @@ IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest, ServerRedirect) {
                       CreateServerRedirect("/prerender/prerender_page.html")),
                   FINAL_STATUS_SAFE_BROWSING, 0);
 }
+#endif  // BUILDFLAG(SAFE_BROWSING_AVAILABLE)
 
 // Checks that prefetching a page does not add it to browsing history.
 IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest, HistoryUntouchedByPrefetch) {
   // Initialize.
-  Profile* profile = current_browser()->profile();
+  Profile* profile = current_browser()->GetProfile();
   ASSERT_TRUE(profile);
   ui_test_utils::WaitForHistoryToLoad(HistoryServiceFactory::GetForProfile(
       profile, ServiceAccessType::EXPLICIT_ACCESS));
@@ -1693,7 +1759,8 @@ IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest, IssuesIdlePriorityRequests) {
 
 // Checks that a registered ServiceWorker (SW) that is not currently running
 // will intercepts a prefetch request.
-IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest, ServiceWorkerIntercept) {
+void NoStatePrefetchBrowserTest::RunServiceWorkerInterceptTest(
+    bool expect_two_hosts) {
   // Register and launch a SW.
   std::u16string expected_title = u"SW READY";
   content::TitleWatcher title_watcher(GetActiveWebContents(), expected_title);
@@ -1731,13 +1798,30 @@ IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest, ServiceWorkerIntercept) {
     iter.GetCurrentValue()->Shutdown(content::RESULT_CODE_KILLED);
     process_exit_observer.Wait();
   }
-  // There should be at most one render_process_host, that created for the SW.
-  EXPECT_EQ(1, host_count);
+  // We expect two render_process_hosts for the service worker when
+  // kMigrateToBlockV8OptimizerOnUnfamiliarSites is enabled. This happens
+  // due to a BrowsingInstance swap triggered by mismatched V8 settings:
+  //
+  // 1. Initial State: On test startup, a navigation to about:blank occurs.
+  //    The BlockV8OptimizersOnUnfamiliarSites policy considers about:blank
+  //    a "familiar" site, so V8 optimizers remain enabled.
+  // 2. Navigation: The test navigates to the kServiceWorkerLoader URL.
+  //    The policy marks this URL as "unfamiliar," requiring V8 optimizers
+  //    to be disabled.
+  // 3. Result: This transition from a familiar site (V8 ON) to an unfamiliar
+  //    site (V8 OFF) forces a BrowsingInstance swap. Consequently, 2 hosts
+  //    are created instead of the previously expected 1.
+  // TODO(crbug.com/493200120): Find a better way to handle this situation.
+  if (expect_two_hosts) {
+    EXPECT_EQ(2, host_count);
+  } else {
+    EXPECT_EQ(1, host_count);
+  }
 
   // Open a new tab to replace the one closed with all the RenderProcessHosts.
   ui_test_utils::NavigateToURLWithDisposition(
       current_browser(), GURL(url::kAboutBlankURL),
-      WindowOpenDisposition::NEW_FOREGROUND_TAB,
+      ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
 
   // The SW intercepts kPrefetchPage and replaces it with a body that contains
@@ -1745,6 +1829,60 @@ IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest, ServiceWorkerIntercept) {
   // observing the fetch of the image.
   PrefetchFromFile(kPrefetchPage, FINAL_STATUS_NOSTATE_PREFETCH_FINISHED);
   WaitForRequestCount(src_server()->GetURL(kPrefetchPng), 1);
+}
+
+// TODO(crbug.com/500524504): Enable the test.
+#if BUILDFLAG(IS_WIN)
+#define MAYBE_ServiceWorkerIntercept DISABLED_ServiceWorkerIntercept
+#else
+#define MAYBE_ServiceWorkerIntercept ServiceWorkerIntercept
+#endif
+IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest,
+                       MAYBE_ServiceWorkerIntercept) {
+  bool expect_two_hosts = false;
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+  expect_two_hosts =
+      base::FeatureList::IsEnabled(
+          safe_browsing::kMigrateToBlockV8OptimizerOnUnfamiliarSites) &&
+      base::FeatureList::IsEnabled(
+          content_settings::features::kBlockV8OptimizerOnUnfamiliarSites);
+#endif
+  RunServiceWorkerInterceptTest(expect_two_hosts);
+}
+
+class NoStatePrefetchBrowserTestWithEsbBlockV8
+    : public NoStatePrefetchBrowserTest {
+ public:
+  NoStatePrefetchBrowserTestWithEsbBlockV8() {
+    // TODO(crbug.com/570186404): Remove once
+    // kBlockV8OptimizerOnUnfamiliarSites is removed.
+    feature_list_.InitWithFeatures(
+        {safe_browsing::kEnableBlockV8OptimizerOnUnfamiliarSitesForEsbClients,
+         content_settings::features::kBlockV8OptimizerOnUnfamiliarSites},
+        {});
+  }
+
+  void SetUpOnMainThread() override {
+    NoStatePrefetchBrowserTest::SetUpOnMainThread();
+    safe_browsing::SetSafeBrowsingState(
+        current_browser()->GetProfile()->GetPrefs(),
+        safe_browsing::SafeBrowsingState::ENHANCED_PROTECTION);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+// TODO(crbug.com/500524504): Enable the test.
+#if BUILDFLAG(IS_WIN)
+#define MAYBE_ServiceWorkerInterceptWithEsb \
+  DISABLED_ServiceWorkerInterceptWithEsb
+#else
+#define MAYBE_ServiceWorkerInterceptWithEsb ServiceWorkerInterceptWithEsb
+#endif
+IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTestWithEsbBlockV8,
+                       MAYBE_ServiceWorkerInterceptWithEsb) {
+  RunServiceWorkerInterceptTest(true);
 }
 
 // Checks that when the history is cleared, NoStatePrefetch history is cleared.
@@ -1793,7 +1931,7 @@ IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest, CancelAll) {
         GetActiveWebContents()->GetPrimaryMainFrame()->GetPageUkmSourceId();
     auto attempt_ukm_entries = test_ukm_recorder()->GetEntries(
         Preloading_Attempt::kEntryName,
-        content::test::kPreloadingAttemptUkmMetrics);
+        content::test::GetPreloadingAttemptUkmMetrics());
     EXPECT_EQ(attempt_ukm_entries.size(), 1u);
 
     // NoStatePrefetch should fail with canceled reason.
@@ -1811,6 +1949,37 @@ IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest, CancelAll) {
         << content::test::ActualVsExpectedUkmEntriesToString(
                attempt_ukm_entries, expected_attempt_entries);
   }
+}
+
+// Checks that the hidden WebContents created for a prefetch is given its own
+// SessionStorageNamespace rather than the namespace of the launching tab. The
+// prefetch contents are never swapped in, so they have no need for the
+// launcher's session storage data, and the launcher's namespace should remain
+// available for matching only.
+IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest,
+                       PrefetchUsesIsolatedSessionStorageNamespace) {
+  GURL url = src_server()->GetURL(kHungPrerenderPage);
+  std::unique_ptr<TestPrerender> prerender =
+      PrefetchFromURL(url, FINAL_STATUS_CANCELLED, 0);
+
+  ASSERT_TRUE(prerender->contents());
+  content::WebContents* prefetch_web_contents =
+      prerender->contents()->no_state_prefetch_contents();
+  ASSERT_TRUE(prefetch_web_contents);
+
+  content::SessionStorageNamespaceHandle* launcher_namespace =
+      GetSessionStorageNamespace();
+  ASSERT_TRUE(launcher_namespace);
+  content::SessionStorageNamespaceHandle* prefetch_namespace =
+      prefetch_web_contents->GetController()
+          .GetDefaultSessionStorageNamespace();
+  ASSERT_TRUE(prefetch_namespace);
+
+  EXPECT_NE(launcher_namespace->id(), prefetch_namespace->id());
+  EXPECT_TRUE(prerender->contents()->Matches(url, launcher_namespace));
+
+  GetNoStatePrefetchManager()->CancelAllPrerenders();
+  prerender->WaitForStop();
 }
 
 // Cancels the prerender of a page with its own prerender.  The second prerender
@@ -1867,7 +2036,7 @@ IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest, PrerenderExcessiveMemory) {
         GetActiveWebContents()->GetPrimaryMainFrame()->GetPageUkmSourceId();
     auto attempt_ukm_entries = test_ukm_recorder()->GetEntries(
         Preloading_Attempt::kEntryName,
-        content::test::kPreloadingAttemptUkmMetrics);
+        content::test::GetPreloadingAttemptUkmMetrics());
     EXPECT_EQ(attempt_ukm_entries.size(), 1u);
 
     // NoStatePrefetch should fail with memory limit exceeded.
@@ -1907,7 +2076,7 @@ IN_PROC_BROWSER_TEST_F(NoStatePrefetchBrowserTest, OpenTaskManager) {
   // Open a new tab to replace the one closed with all the RenderProcessHosts.
   ui_test_utils::NavigateToURLWithDisposition(
       current_browser(), src_server()->GetURL(kPrefetchPage),
-      WindowOpenDisposition::NEW_FOREGROUND_TAB,
+      ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
   ASSERT_NO_FATAL_FAILURE(WaitForTaskManagerRows(1, prefetch_page));
 }
@@ -2003,50 +2172,6 @@ IN_PROC_BROWSER_TEST_F(NoStatePrefetchPrerenderBrowserTest,
   recorded = GetNoStatePrefetchManager()->HasRecentlyBeenNavigatedTo(
       ORIGIN_NONE, prerender_url);
   EXPECT_TRUE(recorded);
-}
-
-class NoStatePrefetchFencedFrameBrowserTest
-    : public NoStatePrefetchMPArchBrowserTest {
- public:
-  NoStatePrefetchFencedFrameBrowserTest() = default;
-  ~NoStatePrefetchFencedFrameBrowserTest() override = default;
-  NoStatePrefetchFencedFrameBrowserTest(
-      const NoStatePrefetchFencedFrameBrowserTest&) = delete;
-
-  NoStatePrefetchFencedFrameBrowserTest& operator=(
-      const NoStatePrefetchFencedFrameBrowserTest&) = delete;
-
-  content::test::FencedFrameTestHelper& fenced_frame_test_helper() {
-    return fenced_frame_helper_;
-  }
-
- private:
-  content::test::FencedFrameTestHelper fenced_frame_helper_;
-};
-
-IN_PROC_BROWSER_TEST_F(NoStatePrefetchFencedFrameBrowserTest,
-                       ShouldNotRecordNavigation) {
-  const GURL initial_url = embedded_test_server()->GetURL("/empty.html");
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), initial_url));
-  bool recorded = GetNoStatePrefetchManager()->HasRecentlyBeenNavigatedTo(
-      ORIGIN_NONE, initial_url);
-  EXPECT_TRUE(recorded);
-
-  // Create a FencedFrame and navigate the given URL.
-  const GURL fenced_frame_url =
-      embedded_test_server()->GetURL("/fenced_frames/title1.html");
-  content::RenderFrameHost* fenced_frame_host =
-      fenced_frame_test_helper().CreateFencedFrame(browser()
-                                                       ->tab_strip_model()
-                                                       ->GetActiveWebContents()
-                                                       ->GetPrimaryMainFrame(),
-                                                   fenced_frame_url);
-  ASSERT_TRUE(fenced_frame_host);
-  // NoStatePrefetchManager should not record the navigation on fenced frame
-  // navigation.
-  recorded = GetNoStatePrefetchManager()->HasRecentlyBeenNavigatedTo(
-      ORIGIN_NONE, fenced_frame_url);
-  EXPECT_FALSE(recorded);
 }
 
 }  // namespace prerender

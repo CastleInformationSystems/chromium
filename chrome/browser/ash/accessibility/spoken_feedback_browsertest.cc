@@ -4,14 +4,17 @@
 
 #include "chrome/browser/ash/accessibility/spoken_feedback_browsertest.h"
 
+#include <memory>
 #include <queue>
 
 #include "ash/accessibility/accessibility_controller.h"
 #include "ash/accessibility/magnifier/fullscreen_magnifier_controller.h"
 #include "ash/accessibility/ui/accessibility_confirmation_dialog.h"
+#include "ash/constants/ash_extension_constants.h"
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
+#include "ash/constants/chrome_switches.h"
 #include "ash/display/display_configuration_controller.h"
 #include "ash/public/cpp/accelerators.h"
 #include "ash/public/cpp/event_rewriter_controller.h"
@@ -37,19 +40,21 @@
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/statistics_recorder.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/simple_test_tick_clock.h"
 #include "base/test/task_environment.h"
+#include "base/threading/thread_restrictions.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
-#include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/accessibility/caption_bubble_context_browser.h"
 #include "chrome/browser/accessibility/live_caption/live_caption_controller_factory.h"
 #include "chrome/browser/apps/app_service/app_service_proxy.h"
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
+#include "chrome/browser/ash/accessibility/accessibility_extension_loader.h"
 #include "chrome/browser/ash/accessibility/accessibility_feature_browsertest.h"
 #include "chrome/browser/ash/accessibility/accessibility_manager.h"
 #include "chrome/browser/ash/accessibility/accessibility_test_utils.h"
@@ -67,13 +72,12 @@
 #include "chrome/browser/ui/ash/shelf/app_shortcut_shelf_item_controller.h"
 #include "chrome/browser/ui/ash/shelf/chrome_shelf_controller.h"
 #include "chrome/browser/ui/aura/accessibility/automation_manager_aura.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window.h"
-#include "chrome/common/chrome_switches.h"
-#include "chrome/common/extensions/extension_constants.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_types.h"
+#include "components/constrained_window/constrained_window_views.h"
 #include "components/live_caption/live_caption_controller.h"
 #include "components/live_caption/pref_names.h"
 #include "components/metrics/content/subprocess_metrics_provider.h"
@@ -93,6 +97,7 @@
 #include "ui/accessibility/accessibility_features.h"
 #include "ui/base/ime/candidate_window.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/models/dialog_model.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/display/manager/display_manager.h"
 #include "ui/display/screen.h"
@@ -102,6 +107,8 @@
 #include "ui/events/test/event_generator.h"
 #include "ui/events/types/event_type.h"
 #include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/bubble/bubble_dialog_delegate_view.h"
+#include "ui/views/bubble/bubble_dialog_model_host.h"
 #include "ui/views/widget/widget.h"
 
 using KeyEvent = ::extensions::api::braille_display_private::KeyEvent;
@@ -265,7 +272,7 @@ INSTANTIATE_TEST_SUITE_P(
     LoggedInSpokenFeedbackTest,
     ::testing::Values(SpokenFeedbackTestConfig(ManifestVersion::kThree)));
 
-// Flaky test, crbug.com/1081563
+// Flaky test, crbug.com/40691401
 IN_PROC_BROWSER_TEST_P(LoggedInSpokenFeedbackTest, DISABLED_AddBookmark) {
   chromevox_test_utils()->EnableChromeVox();
 
@@ -501,9 +508,7 @@ class CaptionSpokenFeedbackTest : public LoggedInSpokenFeedbackTest {
     LoggedInSpokenFeedbackTest::SetUpCommandLine(command_line);
 
     scoped_feature_list_.InitWithFeatures(
-        {ash::features::kOnDeviceSpeechRecognition,
-         ::features::kAccessibilityCaptionsOnBrailleDisplay},
-        {});
+        {ash::features::kOnDeviceSpeechRecognition}, {});
   }
 
   void SetCaptionText(const std::string& text) {
@@ -747,7 +752,7 @@ class SpokenFeedbackTest : public LoggedInSpokenFeedbackTest {
 
     if (GetParam().variant() == kTestAsGuestUser) {
       command_line->AppendSwitch(switches::kGuestSession);
-      command_line->AppendSwitch(::switches::kIncognito);
+      command_line->AppendSwitch(ash::chrome_switches::kIncognito);
       command_line->AppendSwitchASCII(switches::kLoginProfile, "user");
       command_line->AppendSwitchASCII(
           switches::kLoginUser, user_manager::GuestAccountId().GetUserEmail());
@@ -1337,7 +1342,7 @@ IN_PROC_BROWSER_TEST_P(SpokenFeedbackTest, NavigateSystemTray) {
 #endif  // !defined(ADDRESS_SANITIZER)
 
 // TODO: these brightness announcements are actually not made.
-// https://crbug.com/1064788
+// https://crbug.com/40681476
 IN_PROC_BROWSER_TEST_P(SpokenFeedbackTest, DISABLED_ScreenBrightness) {
   chromevox_test_utils()->EnableChromeVox();
 
@@ -2679,7 +2684,9 @@ IN_PROC_BROWSER_TEST_P(SpokenFeedbackTest, OrientationChanged) {
 }
 
 // Spoken feedback tests of the out-of-box experience.
-class OobeSpokenFeedbackTest : public OobeBaseTest {
+class OobeSpokenFeedbackTest
+    : public OobeBaseTest,
+      public ::testing::WithParamInterface<SpokenFeedbackTestConfig> {
  public:
   OobeSpokenFeedbackTest() = default;
   OobeSpokenFeedbackTest(const OobeSpokenFeedbackTest&) = delete;
@@ -2696,6 +2703,16 @@ class OobeSpokenFeedbackTest : public OobeBaseTest {
     // We only start the tutorial in OOBE if the device is a Chromebook, so set
     // the device type so tutorial-related behavior can be tested.
     command_line->AppendSwitchASCII(switches::kFormFactor, "CHROMEBOOK");
+
+    std::vector<base::test::FeatureRef> enabled_features;
+    std::vector<base::test::FeatureRef> disabled_features;
+    if (GetParam().manifest_version() == ManifestVersion::kTwo) {
+      disabled_features.push_back(
+          ::features::kAccessibilityManifestV3ChromeVox);
+    } else if (GetParam().manifest_version() == ManifestVersion::kThree) {
+      enabled_features.push_back(::features::kAccessibilityManifestV3ChromeVox);
+    }
+    scoped_feature_list_.InitWithFeatures(enabled_features, disabled_features);
   }
   void SetUpOnMainThread() override {
     OobeBaseTest::SetUpOnMainThread();
@@ -2713,10 +2730,11 @@ class OobeSpokenFeedbackTest : public OobeBaseTest {
 
   std::unique_ptr<ui::test::EventGenerator> event_generator_;
   std::unique_ptr<ChromeVoxTestUtils> chromevox_test_utils_;
+  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 // TODO(crbug.com/1310682) - Re-enable this test.
-IN_PROC_BROWSER_TEST_F(OobeSpokenFeedbackTest, DISABLED_SpokenFeedbackInOobe) {
+IN_PROC_BROWSER_TEST_P(OobeSpokenFeedbackTest, DISABLED_SpokenFeedbackInOobe) {
   ASSERT_FALSE(AccessibilityManager::Get()->IsSpokenFeedbackEnabled());
   AccessibilityManager::Get()->EnableSpokenFeedbackWithTutorial();
 
@@ -2740,7 +2758,7 @@ IN_PROC_BROWSER_TEST_F(OobeSpokenFeedbackTest, DISABLED_SpokenFeedbackInOobe) {
 }
 
 // TODO(akihiroota): fix flakiness: http://crbug.com/1172390
-IN_PROC_BROWSER_TEST_F(OobeSpokenFeedbackTest,
+IN_PROC_BROWSER_TEST_P(OobeSpokenFeedbackTest,
                        DISABLED_SpokenFeedbackTutorialInOobe) {
   ASSERT_FALSE(AccessibilityManager::Get()->IsSpokenFeedbackEnabled());
   AccessibilityManager::Get()->EnableSpokenFeedback(true);
@@ -2759,6 +2777,34 @@ IN_PROC_BROWSER_TEST_F(OobeSpokenFeedbackTest,
   sm()->ExpectSpeechPattern("*To continue, press the left Shift key.");
   sm()->Replay();
 }
+
+IN_PROC_BROWSER_TEST_P(OobeSpokenFeedbackTest, ChromeVoxReloadOnLoginScreen) {
+  ASSERT_FALSE(AccessibilityManager::Get()->IsSpokenFeedbackEnabled());
+
+  // Enable ChromeVox.
+  AccessibilityManager::Get()->EnableSpokenFeedback(true);
+  sm()->ExpectSpeech("ChromeVox spoken feedback is ready");
+
+  // Disable and re-enable ChromeVox in sequence after hearing speech.
+  sm()->Call([&]() {
+    AccessibilityManager::Get()->EnableSpokenFeedback(false);
+    EXPECT_FALSE(AccessibilityManager::Get()->IsSpokenFeedbackEnabled());
+    AccessibilityManager::Get()->EnableSpokenFeedback(true);
+  });
+  sm()->ExpectSpeech("ChromeVox spoken feedback is ready");
+
+  sm()->Replay();
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ManifestV2,
+    OobeSpokenFeedbackTest,
+    ::testing::Values(SpokenFeedbackTestConfig(ManifestVersion::kTwo)));
+
+INSTANTIATE_TEST_SUITE_P(
+    ManifestV3,
+    OobeSpokenFeedbackTest,
+    ::testing::Values(SpokenFeedbackTestConfig(ManifestVersion::kThree)));
 
 class SigninToUserProfileSwitchTest : public OobeSpokenFeedbackTest {
  public:
@@ -2873,14 +2919,16 @@ class SpokenFeedbackWithCandidateWindowTest
                                  ash::kShellWindowId_MenuContainer);
 
     candidate_window_view_ = new ui::ime::CandidateWindowView(parent);
-    candidate_window_view_->InitWidget();
+    widget_ = candidate_window_view_->InitWidget();
   }
   void TearDownOnMainThread() override {
-    candidate_window_view_.ExtractAsDangling()->GetWidget()->CloseNow();
+    candidate_window_view_ = nullptr;
+    widget_.reset();
     LoggedInSpokenFeedbackTest::TearDownOnMainThread();
   }
 
   raw_ptr<ui::ime::CandidateWindowView> candidate_window_view_;
+  std::unique_ptr<views::Widget> widget_;
 };
 
 INSTANTIATE_TEST_SUITE_P(
@@ -2942,12 +2990,6 @@ IN_PROC_BROWSER_TEST_P(SpokenFeedbackWithCandidateWindowTest,
 class SpokenFeedbackWithMagnifierTest : public SpokenFeedbackTest {
  protected:
   SpokenFeedbackWithMagnifierTest() = default;
-
-  void SetUpCommandLine(base::CommandLine* command_line) override {
-    SpokenFeedbackTest::SetUpCommandLine(command_line);
-    scoped_feature_list_.InitAndEnableFeature(
-        ::features::kAccessibilityMagnifierFollowsChromeVox);
-  }
 
   void SetUpOnMainThread() override {
     SpokenFeedbackTest::SetUpOnMainThread();
@@ -3026,7 +3068,6 @@ class SpokenFeedbackWithMagnifierTest : public SpokenFeedbackTest {
 
  private:
   std::unique_ptr<AutomationTestUtils> test_utils_;
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 INSTANTIATE_TEST_SUITE_P(
@@ -3233,6 +3274,34 @@ IN_PROC_BROWSER_TEST_P(SpokenFeedbackWithMagnifierTest,
     WaitForMagnifierViewportOnBounds(focus_bounds);
   });
 
+  sm()->Replay();
+}
+
+IN_PROC_BROWSER_TEST_P(LoggedInSpokenFeedbackTest,
+                       BubbleDialogSingleTitleAnnouncement) {
+  chromevox_test_utils()->EnableChromeVox();
+  sm()->Call([this]() {
+    auto dialog_model =
+        ui::DialogModel::Builder()
+            .SetTitle(u"Sample Notification")
+            .AddOkButton(base::DoNothing(),
+                         ui::DialogModel::Button::Params().SetLabel(u"OK"))
+            .Build();
+    constrained_window::ShowBrowserModal(
+        std::move(dialog_model), browser()->GetWindow()->GetNativeWindow());
+  });
+  sm()->ExpectSpeech("Sample Notification");
+  sm()->ExpectSpeech("Dialog");
+  sm()->ExpectNextSpeechIsNotPattern("*window*");
+  sm()->ExpectSpeech("OK");
+  sm()->ExpectSpeech("Button");
+  sm()->Call([this]() { SendKeyPressWithSearch(ui::VKEY_LEFT); });
+  sm()->ExpectSpeech("Sample Notification");
+  sm()->ExpectSpeech("Heading");
+  sm()->Call([this]() { SendKeyPressWithSearch(ui::VKEY_RIGHT); });
+  sm()->ExpectSpeech("OK");
+  sm()->ExpectSpeech("Button");
+  sm()->ExpectHadNoRepeatedSpeech();
   sm()->Replay();
 }
 

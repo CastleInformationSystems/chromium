@@ -4,63 +4,64 @@
 
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
 
+#include <stddef.h>
+
 #include <algorithm>
 #include <array>
-#include <functional>
+#include <list>
 #include <map>
 #include <memory>
+#include <optional>
 #include <ostream>
-#include <ranges>
-#include <set>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
+#include "base/check.h"
+#include "base/check_op.h"
+#include "base/containers/span.h"
 #include "base/feature_list.h"
-#include "base/hash/sha1.h"
-#include "base/i18n/case_conversion.h"
-#include "base/i18n/char_iterator.h"
+#include "base/i18n/language_tag.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/notreached.h"
-#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
-#include "base/strings/utf_string_conversion_utils.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/time/time.h"
+#include "base/types/expected.h"
 #include "base/uuid.h"
 #include "build/build_config.h"
-#include "components/autofill/core/browser/autofill_field.h"
-#include "components/autofill/core/browser/autofill_type.h"
 #include "components/autofill/core/browser/country_type.h"
 #include "components/autofill/core/browser/data_model/addresses/address.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_i18n_api.h"
-#include "components/autofill/core/browser/data_model/addresses/autofill_normalization_utils.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile_comparator.h"
-#include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_utils.h"
-#include "components/autofill/core/browser/data_model/addresses/contact_info.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_component.h"
+#include "components/autofill/core/browser/data_model/addresses/company_info.h"
+#include "components/autofill/core/browser/data_model/addresses/email_info.h"
+#include "components/autofill/core/browser/data_model/addresses/name_info.h"
 #include "components/autofill/core/browser/data_model/addresses/phone_number.h"
+#include "components/autofill/core/browser/data_model/form_group.h"
 #include "components/autofill/core/browser/data_model/usage_history_information.h"
 #include "components/autofill/core/browser/data_quality/addresses/profile_token_quality.h"
 #include "components/autofill/core/browser/data_quality/autofill_data_util.h"
 #include "components/autofill/core/browser/data_quality/validation.h"
-#include "components/autofill/core/browser/field_type_utils.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/geo/address_i18n.h"
 #include "components/autofill/core/browser/geo/autofill_country.h"
-#include "components/autofill/core/browser/geo/country_names.h"
 #include "components/autofill/core/browser/geo/phone_number_i18n.h"
-#include "components/autofill/core/browser/geo/state_names.h"
 #include "components/autofill/core/browser/metrics/autofill_metrics.h"
 #include "components/autofill/core/browser/ui/addresses/autofill_address_util.h"
 #include "components/autofill/core/common/autofill_clock.h"
-#include "components/autofill/core/common/autofill_constants.h"
 #include "components/autofill/core/common/autofill_features.h"
-#include "components/autofill/core/common/autofill_l10n_util.h"
 #include "components/autofill/core/common/form_field_data.h"
 #include "components/autofill/core/common/logging/log_buffer.h"
+#include "components/signin/public/identity_manager/account_info.h"
 #include "components/strings/grit/components_strings.h"
 #include "third_party/libaddressinput/chromium/addressinput_util.h"
 #include "third_party/libaddressinput/src/cpp/include/libaddressinput/address_data.h"
+#include "third_party/libaddressinput/src/cpp/include/libaddressinput/address_field.h"
 #include "third_party/libaddressinput/src/cpp/include/libaddressinput/address_formatter.h"
 #include "ui/base/l10n/l10n_util.h"
 
@@ -78,7 +79,8 @@ namespace autofill {
 
 namespace {
 
-constexpr char kAddressComponentsDefaultLocality[] = "en-US";
+constexpr base::i18n::LanguageTag kAddressComponentsDefaultLocality =
+    base::i18n::GetKnownLanguageTag("en-US");
 
 // Returns `NAME_FULL` for first, middle, and last name field types, and groups
 // phone number types similarly.
@@ -97,19 +99,30 @@ FieldType GetStorableTypeCollapsingGroups(FieldType type) {
 // example, if the profile is going to fill ADDRESS_HOME_ZIP, it should
 // prioritize showing that over ADDRESS_HOME_STATE in the suggestion sublabel.
 int SpecificityForType(FieldType type) {
-  static constexpr auto kOrder =
+  static constexpr auto kOrderOld =
       std::to_array({ADDRESS_HOME_LINE1, ADDRESS_HOME_LINE2, EMAIL_ADDRESS,
                      PHONE_HOME_WHOLE_NUMBER, NAME_FULL, ADDRESS_HOME_ZIP,
                      ADDRESS_HOME_SORTING_CODE, COMPANY_NAME, ADDRESS_HOME_CITY,
                      ADDRESS_HOME_STATE, ADDRESS_HOME_COUNTRY});
+  // Prioritizes ADDRESS_HOME_STREET_ADDRESS over postal code in inferred
+  // labels. See crbug.com/540151895.
+  static constexpr auto kOrderNew = std::to_array(
+      {ADDRESS_HOME_LINE1, ADDRESS_HOME_LINE2, ADDRESS_HOME_STREET_ADDRESS,
+       EMAIL_ADDRESS, PHONE_HOME_WHOLE_NUMBER, NAME_FULL, ADDRESS_HOME_ZIP,
+       ADDRESS_HOME_SORTING_CODE, COMPANY_NAME, ADDRESS_HOME_CITY,
+       ADDRESS_HOME_STATE, ADDRESS_HOME_COUNTRY});
   CHECK_NE(type, EMPTY_TYPE);
-  if (auto it = std::ranges::find(kOrder, type); it != kOrder.end()) {
-    return it - kOrder.begin();
+  base::span<const FieldType> order =
+      base::FeatureList::IsEnabled(
+          features::kAutofillFixLabelGenerationForStreetAddress)
+          ? base::span<const FieldType>(kOrderNew)
+          : base::span<const FieldType>(kOrderOld);
+  if (auto it = std::ranges::find(order, type); it != order.end()) {
+    return it - order.begin();
   }
   // The priority of other types is arbitrary, but deterministic.
   return 100 + type;
 }
-
 // Fills `distinguishing_fields` with a list of fields to use when creating
 // labels that can help to distinguish between two profiles. Draws fields from
 // `suggested_fields` if it is non-NULL; otherwise returns a default list.
@@ -124,7 +137,7 @@ void GetFieldsForDistinguishingProfiles(
   std::vector<FieldType> default_fields;
   if (!suggested_fields) {
     default_fields.append_range(
-        AutofillProfile::kDefaultDistinguishingFieldsForLabels);
+        AutofillProfile::DefaultDistinguishingFieldsForLabels());
     if (excluded_fields.empty()) {
       distinguishing_fields->swap(default_fields);
       return;
@@ -286,24 +299,17 @@ AutofillProfile& AutofillProfile::operator=(const AutofillProfile& profile) {
 }
 
 #if BUILDFLAG(IS_ANDROID)
-base::android::ScopedJavaLocalRef<jobject> AutofillProfile::CreateJavaObject(
-    std::string_view app_locale) const {
+base::android::ScopedJavaLocalRef<jobject> AutofillProfile::CreateJavaObject()
+    const {
   JNIEnv* env = base::android::AttachCurrentThread();
   base::android::ScopedJavaLocalRef<jobject> jprofile =
       Java_AutofillProfile_Constructor(
-          env, guid(), static_cast<int32_t>(record_type()), language_code());
+          env, guid(), std::to_underlying(record_type()), language_code());
 
   for (FieldType type : AutofillProfile::kDatabaseStoredTypes) {
-    auto status = static_cast<int32_t>(GetVerificationStatus(type));
-    // TODO(crbug.com/40278253): Reconcile usage of GetInfo and GetRawInfo
-    // below.
-    if (type == NAME_FULL) {
-      Java_AutofillProfile_setInfo(env, jprofile, static_cast<int32_t>(type),
-                                   GetInfo(type, app_locale), status);
-    } else {
-      Java_AutofillProfile_setInfo(env, jprofile, static_cast<int32_t>(type),
-                                   GetRawInfo(type), status);
-    }
+    auto status = std::to_underlying(GetVerificationStatus(type));
+    Java_AutofillProfile_setInfo(env, jprofile, static_cast<int32_t>(type),
+                                 GetRawInfo(type), status);
   }
   return jprofile;
 }
@@ -323,14 +329,15 @@ AutofillProfile AutofillProfile::CreateFromJavaObject(
   std::vector<std::tuple<FieldType, std::u16string, VerificationStatus>>
       modified_fields;
   for (int int_field_type : field_types) {
-    FieldType field_type = ToSafeFieldType(int_field_type, NO_SERVER_DATA);
+    FieldType field_type =
+        ToSafeFieldType(int_field_type).value_or(NO_SERVER_DATA);
     CHECK(field_type != NO_SERVER_DATA);
     VerificationStatus status =
         Java_AutofillProfile_getInfoStatus(env, jprofile, field_type);
     std::u16string value =
         Java_AutofillProfile_getInfo(env, jprofile, field_type);
 
-    if (value != profile.GetInfo(field_type, app_locale) ||
+    if (value != profile.GetRawInfo(field_type) ||
         status != profile.GetVerificationStatus(field_type)) {
       modified_fields.emplace_back(field_type, value, status);
     }
@@ -426,7 +433,8 @@ FieldType AutofillProfile::GetStorableTypeOf(FieldType type) const {
 }
 
 FieldTypeSet AutofillProfile::GetUserVisibleTypes() const {
-  FieldTypeSet visible_types{PHONE_HOME_WHOLE_NUMBER, EMAIL_ADDRESS};
+  FieldTypeSet visible_types{PHONE_HOME_WHOLE_NUMBER, EMAIL_ADDRESS,
+                             ADDRESS_HOME_COUNTRY};
   std::string components_language_code;
   for (const AutofillAddressUIComponent& component : GetAddressComponents(
            GetAddressCountryCode().value(), kAddressComponentsDefaultLocality,
@@ -444,42 +452,12 @@ bool AutofillProfile::IsEmpty(std::string_view app_locale) const {
   return types.empty();
 }
 
-bool AutofillProfile::IsPresentButInvalid(FieldType type) const {
-  std::string country = base::UTF16ToUTF8(GetRawInfo(ADDRESS_HOME_COUNTRY));
-  std::u16string data = GetRawInfo(type);
-  if (data.empty()) {
-    return false;
-  }
-
-  switch (type) {
-    case ADDRESS_HOME_STATE:
-      return country == "US" && !IsValidState(data);
-
-    case ADDRESS_HOME_ZIP:
-      return !IsValidZip(data, AddressCountryCode(country),
-                         base::FeatureList::IsEnabled(
-                             features::kAutofillExtendZipCodeValidation));
-
-    case PHONE_HOME_WHOLE_NUMBER:
-      return !i18n::PhoneObject(data, country, /*infer_country_code=*/false)
-                  .IsValidNumber();
-
-    case EMAIL_ADDRESS:
-      return !IsValidEmailAddress(data);
-
-    default:
-      NOTREACHED();
-  }
-}
-
 int AutofillProfile::Compare(const AutofillProfile& profile) const {
   static constexpr auto kTypes =
       std::to_array<FieldType>({NAME_FULL,
                                 NAME_FIRST,
                                 NAME_MIDDLE,
                                 NAME_LAST,
-                                NAME_LAST_PREFIX,
-                                NAME_LAST_CORE,
                                 NAME_LAST_FIRST,
                                 NAME_LAST_SECOND,
                                 NAME_LAST_CONJUNCTION,
@@ -517,7 +495,7 @@ int AutofillProfile::Compare(const AutofillProfile& profile) const {
 
   // When adding field types, ensure that they don't need to be added here and
   // update the last checked value.
-  static_assert(FieldType::MAX_VALID_FIELD_TYPE == 215,
+  static_assert(FieldType::MAX_VALID_FIELD_TYPE == 220,
                 "New field type needs to be reviewed for inclusion in the "
                 "profile comparison logic.");
 
@@ -583,6 +561,15 @@ bool AutofillProfile::IsSubsetOfForFieldSet(
     const AutofillProfile& profile,
     const FieldTypeSet& types) const {
   SCOPED_UMA_HISTOGRAM_TIMER("Autofill.Timing.IsSubsetOfForFieldSet");
+
+  // Do not process `profile` if it is trivially unrelated to `this` for having
+  // different source country code, for performance reasons.
+  if (types.contains(ADDRESS_HOME_COUNTRY) &&
+      !data_util::HaveNonConflictingCountryCodes(
+          GetAddressCountryCode(), profile.GetAddressCountryCode())) {
+    return false;
+  }
+
   const std::string& app_locale = comparator.app_locale();
   const AddressComponent& address = GetAddress().GetRoot();
   const AddressComponent& other_address = profile.GetAddress().GetRoot();
@@ -595,7 +582,7 @@ bool AutofillProfile::IsSubsetOfForFieldSet(
     // however, GetRawInfo returns an empty string.
     const std::u16string value = GetInfo(type, app_locale);
     const std::u16string other_value = profile.GetInfo(type, app_locale);
-    if (value.empty() || value == other_value) {
+    if (value.empty() || value == other_value || type == ADDRESS_HOME_COUNTRY) {
       continue;
     }
     // TODO(crbug.com/40257475): Use rewriter rules for all kAddressHome types.
@@ -634,7 +621,14 @@ bool AutofillProfile::IsSubsetOfForFieldSet(
               app_locale)) {
         return false;
       }
-    } else if (!AutofillProfileComparator::Compare(value, other_value)) {
+    } else if (type == EMAIL_ADDRESS) {
+      if (!AutofillProfileComparator::Compare(
+              value, other_value, normalization::WhitespaceSpec::kRetain)) {
+        return false;
+      }
+    } else if (!AutofillProfileComparator::Compare(
+                   value, other_value,
+                   normalization::WhitespaceSpec::kDiscard)) {
       return false;
     }
   }
@@ -688,11 +682,8 @@ void AutofillProfile::OverwriteDataFromForLegacySync(
 
   // Structured names should not be simply overwritten but it should be
   // attempted to merge the names.
-  bool is_structured_name_mergeable = false;
   NameInfo name_info = GetNameInfo();
-  is_structured_name_mergeable =
-      name_info.IsStructuredNameMergeable(profile.GetNameInfo());
-  name_info.MergeStructuredName(
+  const bool merge_succeeded = name_info.MergeStructuredName(
       profile.GetNameInfo(),
       usage_history().use_date() < profile.usage_history().use_date());
 
@@ -713,27 +704,25 @@ void AutofillProfile::OverwriteDataFromForLegacySync(
   // structure. Note, this should only happen if the complete name is empty. For
   // the legacy implementation, set the full name if |profile| does not contain
   // a full name.
-  if (is_structured_name_mergeable || !HasRawInfo(NAME_FULL)) {
+  if (merge_succeeded || !HasRawInfo(NAME_FULL)) {
     name_ = std::move(name_info);
   }
 
   token_quality_ = std::move(token_quality);
 }
 
-bool AutofillProfile::MergeDataFrom(const AutofillProfile& profile,
-                                    std::string_view app_locale) {
-  AutofillProfileComparator comparator(app_locale);
-  DCHECK(comparator.AreMergeable(*this, profile));
+AutofillProfile::ProfileMergeResult AutofillProfile::MergeDataFrom(
+    const AutofillProfile& profile,
+    std::string_view app_locale) {
+  using enum ProfileMergeResult;
+  // TODO(crbug.com/453945181) Move this CHECK to a more suitable place.
+  CHECK(record_type() != RecordType::kAccountNameEmail ||
+        profile.record_type() != RecordType::kAccountNameEmail);
 
-  NameInfo name(
-      /*alternative_names_supported=*/profile.GetAddressCountryCode() ==
-      AddressCountryCode("JP"));
-  EmailInfo email;
-  CompanyInfo company;
-  PhoneNumber phone_number(this);
-  Address address(profile.GetAddressCountryCode());
-
-  DVLOG(1) << "Merging profiles:\nSource = " << profile << "\nDest = " << *this;
+  if (!data_util::HaveNonConflictingCountryCodes(
+          GetAddressCountryCode(), profile.GetAddressCountryCode())) {
+    return kMergeFailed;
+  }
 
   // The comparator's merge operations are biased to prefer the data in the
   // first profile parameter when the data is the same modulo case. We expect
@@ -741,17 +730,39 @@ bool AutofillProfile::MergeDataFrom(const AutofillProfile& profile,
   // accepting updates instead of preserving the original data. I.e., passing
   // the incoming profile first accepts case and diacritic changes, for example,
   // the other ways does not.
-  if (!NameInfo::MergeNames(
+  AutofillProfileComparator comparator(app_locale);
+
+  base::expected<NameInfo, NameInfo::MergeFailureReason> merged_name =
+      NameInfo::MergeNames(
           profile.GetNameInfo(), profile.GetAddressCountryCode(), GetNameInfo(),
           GetAddressCountryCode(),
-          usage_history().use_date() < profile.usage_history().use_date(),
-          name) ||
-      !comparator.MergeEmailAddresses(profile, *this, email) ||
-      !comparator.MergeCompanyNames(profile, *this, company) ||
-      !comparator.MergePhoneNumbers(profile, *this, phone_number) ||
-      !comparator.MergeAddresses(profile, *this, address)) {
-    DUMP_WILL_BE_NOTREACHED();
-    return false;
+          usage_history().use_date() < profile.usage_history().use_date());
+  if (!merged_name.has_value()) {
+    return kMergeFailed;
+  }
+
+  std::optional<EmailInfo> merged_email =
+      comparator.MergeEmailAddresses(profile, *this);
+  if (!merged_email.has_value()) {
+    return kMergeFailed;
+  }
+
+  std::optional<CompanyInfo> merged_company =
+      comparator.MergeCompanyNames(profile, *this);
+  if (!merged_company.has_value()) {
+    return kMergeFailed;
+  }
+
+  std::optional<PhoneNumber> merged_phone =
+      comparator.MergePhoneNumbers(profile, *this);
+  if (!merged_phone.has_value()) {
+    return kMergeFailed;
+  }
+
+  std::optional<Address> merged_address =
+      comparator.MergeAddresses(profile, *this);
+  if (!merged_address.has_value()) {
+    return kMergeFailed;
   }
 
   set_language_code(profile.language_code());
@@ -764,37 +775,38 @@ bool AutofillProfile::MergeDataFrom(const AutofillProfile& profile,
 
   bool modified = false;
 
-  if (name_ != name) {
-    MergeFormGroupTokenQuality(name, profile);
-    name_ = name;
+  if (name_ != *merged_name) {
+    MergeFormGroupTokenQuality(*merged_name, profile);
+    name_ = std::move(*merged_name);
     modified = true;
   }
 
-  if (email_ != email) {
-    MergeFormGroupTokenQuality(email, profile);
-    email_ = email;
+  if (email_ != merged_email) {
+    MergeFormGroupTokenQuality(*merged_email, profile);
+    email_ = *std::move(merged_email);
     modified = true;
   }
 
-  if (company_ != company) {
-    MergeFormGroupTokenQuality(company, profile);
-    company_ = company;
+  if (company_ != merged_company) {
+    MergeFormGroupTokenQuality(*merged_company, profile);
+    company_ = *std::move(merged_company);
     modified = true;
   }
 
-  if (phone_number_ != phone_number) {
-    MergeFormGroupTokenQuality(phone_number, profile);
-    phone_number_ = phone_number;
+  if (phone_number_ != merged_phone) {
+    MergeFormGroupTokenQuality(*merged_phone, profile);
+    phone_number_ = *std::move(merged_phone);
     modified = true;
   }
 
-  if (address_ != address) {
-    MergeFormGroupTokenQuality(address, profile);
-    address_ = address;
+  if (address_ != merged_address) {
+    MergeFormGroupTokenQuality(*merged_address, profile);
+    address_ = *std::move(merged_address);
     modified = true;
   }
 
-  return modified;
+  return modified ? kMergeSucceededWithModification
+                  : kMergeSucceededWithoutModification;
 }
 
 void AutofillProfile::MergeFormGroupTokenQuality(
@@ -834,6 +846,31 @@ void AutofillProfile::OnProfileCountryUpdate(
   }
 
   name_.OnCountryChange(new_country_code);
+}
+
+// static
+base::span<const FieldType>
+AutofillProfile::DefaultDistinguishingFieldsForLabels() {
+  static constexpr auto kDefaultDistinguishingFieldsForLabelsOld =
+      std::to_array<FieldType>(
+          {NAME_FULL, ADDRESS_HOME_LINE1, ADDRESS_HOME_LINE2,
+           ADDRESS_HOME_DEPENDENT_LOCALITY, ADDRESS_HOME_CITY,
+           ADDRESS_HOME_STATE, ADDRESS_HOME_ZIP, ADDRESS_HOME_SORTING_CODE,
+           ADDRESS_HOME_COUNTRY, EMAIL_ADDRESS, PHONE_HOME_WHOLE_NUMBER,
+           COMPANY_NAME});
+  static constexpr auto kDefaultDistinguishingFieldsForLabelsNew =
+      std::to_array<FieldType>({NAME_FULL, ADDRESS_HOME_STREET_ADDRESS,
+                                ADDRESS_HOME_DEPENDENT_LOCALITY,
+                                ADDRESS_HOME_CITY, ADDRESS_HOME_STATE,
+                                ADDRESS_HOME_ZIP, ADDRESS_HOME_SORTING_CODE,
+                                ADDRESS_HOME_COUNTRY, EMAIL_ADDRESS,
+                                PHONE_HOME_WHOLE_NUMBER, COMPANY_NAME});
+  return base::FeatureList::IsEnabled(
+             features::kAutofillFixLabelGenerationForStreetAddress)
+             ? base::span<const FieldType>(
+                   kDefaultDistinguishingFieldsForLabelsNew)
+             : base::span<const FieldType>(
+                   kDefaultDistinguishingFieldsForLabelsOld);
 }
 
 // static
@@ -884,9 +921,8 @@ std::vector<std::u16string> AutofillProfile::CreateInferredLabels(
     } else {
       // We have more than one profile with the same label, so add
       // differentiating fields.
-      CreateInferredLabelsHelper(
-          profiles, it.second, fields_to_use, minimal_fields_shown, app_locale,
-          labels);
+      CreateInferredLabelsHelper(profiles, it.second, fields_to_use,
+                                 minimal_fields_shown, app_locale, labels);
     }
   }
   return labels;
@@ -900,19 +936,12 @@ std::u16string AutofillProfile::ConstructInferredLabel(
   std::u16string separator =
       l10n_util::GetStringUTF16(IDS_AUTOFILL_ADDRESS_SUMMARY_SEPARATOR);
 
-  const std::u16string& profile_region_code = GetInfo(
-      AutofillType(ADDRESS_HOME_COUNTRY, /*is_country_code=*/true), app_locale);
-  std::string address_region_code = base::UTF16ToUTF8(profile_region_code);
-
   // A copy of |this| pruned down to contain only data for the address fields in
   // |included_fields|.
   AutofillProfile trimmed_profile(guid(), RecordType::kLocalOrSyncable,
                                   GetAddressCountryCode());
-  trimmed_profile.SetInfo(
-      AutofillType(ADDRESS_HOME_COUNTRY, /*is_country_code=*/true),
-      profile_region_code, app_locale);
   trimmed_profile.set_language_code(language_code());
-  AutofillCountry country(address_region_code);
+  AutofillCountry country(GetRawInfo(ADDRESS_HOME_COUNTRY));
 
   std::vector<FieldType> remaining_fields;
   for (size_t i = 0; i < included_fields.size() && num_fields_to_use > 0; ++i) {
@@ -1008,27 +1037,27 @@ VerificationStatus AutofillProfile::GetVerificationStatus(
   return form_group->GetVerificationStatus(type);
 }
 
-std::u16string AutofillProfile::GetInfo(const AutofillType& type,
+std::u16string AutofillProfile::GetInfo(FieldType type,
                                         std::string_view app_locale) const {
-  const FormGroup* form_group = FormGroupForType(type.GetAddressType());
+  const FormGroup* form_group = FormGroupForType(type);
   if (!form_group) {
     return std::u16string();
   }
   return form_group->GetInfo(type, app_locale);
 }
 
-bool AutofillProfile::SetInfoWithVerificationStatus(const AutofillType& type,
+bool AutofillProfile::SetInfoWithVerificationStatus(FieldType type,
                                                     std::u16string_view value,
                                                     std::string_view app_locale,
                                                     VerificationStatus status) {
-  FormGroup* form_group = MutableFormGroupForType(type.GetAddressType());
+  FormGroup* form_group = MutableFormGroupForType(type);
   if (!form_group) {
     return false;
   }
 
   const std::u16string_view trimmed_value =
       base::TrimWhitespace(value, base::TRIM_ALL);
-  if (type.GetAddressType() == ADDRESS_HOME_COUNTRY) {
+  if (type == ADDRESS_HOME_COUNTRY) {
     const AddressCountryCode old_country_code = GetAddressCountryCode();
     const bool response = form_group->SetInfoWithVerificationStatus(
         type, trimmed_value, app_locale, status);
@@ -1038,14 +1067,6 @@ bool AutofillProfile::SetInfoWithVerificationStatus(const AutofillType& type,
 
   return form_group->SetInfoWithVerificationStatus(type, trimmed_value,
                                                    app_locale, status);
-}
-
-bool AutofillProfile::SetInfoWithVerificationStatus(FieldType type,
-                                                    std::u16string_view value,
-                                                    std::string_view app_locale,
-                                                    VerificationStatus status) {
-  return SetInfoWithVerificationStatus(AutofillType(type), value, app_locale,
-                                       status);
 }
 
 // static
@@ -1243,8 +1264,6 @@ AutofillProfile AutofillProfile::ConvertToLocalOrSyncableProfile() const {
 
 FieldTypeSet AutofillProfile::FindInaccessibleProfileValues() const {
   FieldTypeSet inaccessible_fields;
-  const std::string stored_country =
-      base::UTF16ToUTF8(GetRawInfo(ADDRESS_HOME_COUNTRY));
   // Consider only AddressFields which are invisible in the settings for some
   // countries.
   for (const AddressField& adress_field :
@@ -1266,10 +1285,6 @@ void AutofillProfile::ClearFields(const FieldTypeSet& fields) {
     SetRawInfoWithVerificationStatus(field_type, u"",
                                      VerificationStatus::kNoStatus);
   }
-}
-
-void AutofillProfile::MigrateRegularNameToPhoneticName() {
-  name_.MigrateRegularNameToPhoneticName();
 }
 
 UsageHistoryInformation& AutofillProfile::usage_history() {

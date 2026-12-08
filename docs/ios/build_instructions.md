@@ -73,6 +73,19 @@ $ fetch ios
 If you don't want the full repo history, you can save a lot of time by
 adding the `--no-history` flag to `fetch`.
 
+You can make this much faster by passing `--git-cache` to `fetch`, which
+seeds the checkout from a shared, prebuilt snapshot instead of cloning from
+scratch (and, unlike `--no-history`, keeps the full history):
+
+```shell
+$ fetch --git-cache ios
+```
+
+The cache directory is chosen automatically (override with `$GIT_CACHE_PATH`).
+It mirrors every repo it fetches (~30 GB for Chromium) and is shared by all
+checkouts on the machine: working trees reference it instead of copying the
+objects, so the per-checkout `.git` stays small.
+
 Expect the command to take 30 minutes on even a fast connection, and many
 hours on slower ones.
 
@@ -166,16 +179,16 @@ GN arg `target_os="ios"`.
 This section contains some things you can change to speed up your builds,
 sorted so that the things that make the biggest difference are first.
 
-#### Use Reclient
+#### Use Remote Execution
 
-Google employees should use Reclient, a distributed compilation system. Detailed
+Google employees should use RBE, a remote execution system. Detailed
 information is available internally but the relevant gn arg is:
 * `use_remoteexec = true`
 
 Google employees can visit
 [go/building-chrome-mac#using-remote-execution](https://goto.google.com/building-chrome-mac#using-remote-execution)
-for more information. For external contributors, Reclient does not support iOS
-builds.
+for more information. For external contributors, Siso's remote execution with
+rbe-chromium-untrusted does not support iOS builds.
 
 ## Building for device
 
@@ -409,7 +422,34 @@ for more information.
 
 ```shell
 $ third_party/blink/tools/run_web_tests.py -t Debug-iphonesimulator \
-    --platform ios
+    --platform ios --verbose
+```
+
+### Running Web Tests on Blink for tvOS
+
+Blink for tvOS currently supports running Web Tests only in the simulator
+environment. To prepare the simulator test environment, first build the
+blink_tests target, which provides content_shell and the other required
+binaries.
+
+```shell
+$ autoninja -C out/Debug-appletvsimulator blink_tests
+```
+
+When the blink_tests target is complete you can then run the test runner script
+(third_party/blink/tools/run_web_tests.py) as below. See [Web Tests](https://chromium.googlesource.com/chromium/src/+/HEAD/docs/testing/web_tests.md) document
+for more information.
+
+Once the build is complete, use
+[run_web_tests.py](https://chromium.googlesource.com/chromium/src/+/HEAD/third_party/blink/tools/run_web_tests.py)
+to run the Web Tests on the tvOS simulator. For additional information about
+Web Tests, see the
+[Web Tests](https://chromium.googlesource.com/chromium/src/+/HEAD/docs/testing/web_tests.md)
+document.
+
+```shell
+$ third_party/blink/tools/run_web_tests.py -t Debug-appletvsimulator \
+    --platform tvos --verbose
 ```
 
 ### Running on specific simulator
@@ -481,8 +521,9 @@ lists](https://www.chromium.org/developers/technical-discussion-groups/).
 
 ### Debugging
 
-To help with deterministic builds, and to work with reclient, the path to source
-files in debugging symbols are relative to source directory. To allow Xcode
+To help with deterministic builds, and to work with remote execution, the path
+to source files in debugging symbols are relative to source directory. To allow
+Xcode
 to find the source files, you need to ensure to have an `~/.lldbinit-Xcode`
 file with the following lines into it (substitute {SRC} for your actual path
 to the root of Chromium's sources):
@@ -612,3 +653,14 @@ Only accepting for all users of the machine requires root:
 ```shell
 $ sudo xcodebuild -license
 ```
+
+### Exclude checkout from Spotlight indexing
+
+Chromium's checkout contains a lot of files, and building generates many more.
+Spotlight will try to index all of those files, and uses a lot of CPU time
+doing so, especially during a build, which can slow things down.
+
+To prevent the Chromium checkout from being indexed by Spotlight, open **System
+Settings** -> **Siri & Spotlight** (or **Spotlight**), click **Spotlight
+Privacy...** (or **Search Privacy...**) at the bottom, and add your Chromium
+checkout directory to the list of excluded locations.

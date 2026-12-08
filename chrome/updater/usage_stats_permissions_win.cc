@@ -4,11 +4,12 @@
 
 #include "chrome/updater/usage_stats_permissions.h"
 
+#include <wchar.h>
+
 #include <algorithm>
-#include <cwchar>
-#include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/logging.h"

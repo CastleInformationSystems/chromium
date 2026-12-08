@@ -42,6 +42,9 @@ class CORE_EXPORT HTMLBodyElement final : public HTMLElement,
   ~HTMLBodyElement() override;
 
   // HTMLElement override
+  ElementType GetElementType() const final {
+    return ElementType::kHTMLBodyElement;
+  }
   bool IsHTMLBodyElement() const override { return true; }
 
   DEFINE_WINDOW_ATTRIBUTE_EVENT_LISTENER(blur, kBlur)
@@ -59,6 +62,9 @@ class CORE_EXPORT HTMLBodyElement final : public HTMLElement,
       const QualifiedName&,
       const AtomicString&,
       HeapVector<CSSPropertyValue, 8>&) override;
+  void AddHTMLMarginToStyle(HeapVector<CSSPropertyValue, 8>&,
+                            CSSPropertyID,
+                            const AtomicString& value);
 
   InsertionNotificationRequest InsertedInto(ContainerNode&) override;
   void RemovedFrom(ContainerNode&) override;

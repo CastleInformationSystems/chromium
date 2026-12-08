@@ -47,13 +47,13 @@
 #include "base/values.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/web_applications/web_app_dialogs.h"
-#include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_integrity_block_data.h"
-#include "chrome/browser/web_applications/isolated_web_apps/isolation_data.h"
 #include "chrome/browser/web_applications/model/app_installed_by.h"
 #include "chrome/browser/web_applications/model/display_override.h"
+#include "chrome/browser/web_applications/model/integrity_block_data.h"
+#include "chrome/browser/web_applications/model/isolation_data.h"
 #include "chrome/browser/web_applications/model/migration_behavior.h"
 #include "chrome/browser/web_applications/model/migration_source.h"
 #include "chrome/browser/web_applications/model/pending_migration_info.h"
@@ -116,9 +116,6 @@
 #include "url/origin.h"
 
 namespace {
-
-std::vector<std::string> test_features = {
-    "default_on_feature", "default_self_feature", "default_disabled_feature"};
 
 constexpr std::string_view kEd25519PublicKeyBase64 =
     "3QrKLntnXWmBkrbLLoobC0uh7u0ahMcKQSqsbX4q7MM=";
@@ -217,10 +214,6 @@ apps::FileHandlers CreateRandomFileHandlers(uint32_t suffix) {
     file_handler.action = GURL("https://example.com/open-" + suffix_str);
     file_handler.accept.push_back(std::move(accept_entry1));
     file_handler.accept.push_back(std::move(accept_entry2));
-    file_handler.downloaded_icons.emplace_back(
-        GURL("https://example.com/image.png"), 16);
-    file_handler.downloaded_icons.emplace_back(
-        GURL("https://example.com/image2.png"), 48);
     file_handler.display_name = base::ASCIIToUTF16(suffix_str) + u" file";
 
     file_handlers.push_back(std::move(file_handler));
@@ -581,7 +574,7 @@ web_package::SignedWebBundleSignatureInfo CreateSignatureInfo(
 
 // Creates an IntegrityBlockData object with the primary key type guaranteed to
 // be present, and a random mix of other available key types.
-std::optional<IsolatedWebAppIntegrityBlockData> CreateRandomIntegrityBlockData(
+std::optional<IntegrityBlockData> CreateRandomIntegrityBlockData(
     RandomHelper& random,
     web_package::SignedWebBundleId::Type primary_key_type) {
   if (!random.next_bool()) {
@@ -610,7 +603,7 @@ std::optional<IsolatedWebAppIntegrityBlockData> CreateRandomIntegrityBlockData(
 
   std::mt19937 rng(random.next_uint());
   std::ranges::shuffle(signatures, rng);
-  return IsolatedWebAppIntegrityBlockData(std::move(signatures));
+  return IntegrityBlockData(std::move(signatures));
 }
 
 std::vector<blink::Manifest::RelatedApplication>
@@ -677,7 +670,7 @@ std::vector<MigrationSource> CreateRandomMigrationSources(
       install_url = GURL("https://example.com/install_url_" +
                          base::NumberToString(random.next_uint()));
     }
-    sources.emplace_back(std::move(manifest_id), behavior,
+    sources.emplace_back(webapps::ManifestId(std::move(manifest_id)), behavior,
                          std::move(install_url));
   }
   return sources;
@@ -719,8 +712,12 @@ std::unique_ptr<WebApp> CreateWebApp(const GURL& start_url,
 }
 
 std::unique_ptr<WebApp> CreateWebAppFromSyncProto(
-    const sync_pb::WebAppSpecifics& sync_proto) {
+    sync_pb::WebAppSpecifics& sync_proto) {
   CHECK(sync_proto.has_start_url() && GURL(sync_proto.start_url()).is_valid());
+  if (!sync_proto.has_scope()) {
+    sync_proto.set_scope(
+        GURL(sync_proto.start_url()).GetWithoutFilename().spec());
+  }
   auto web_app = std::make_unique<WebApp>(sync_proto);
   web_app->AddSource(WebAppManagement::kSync);
   return web_app;
@@ -825,7 +822,7 @@ std::unique_ptr<WebApp> CreateRandomWebApp(
   }
   // System web apps cannot also have other sources.
   if (!is_system_app) {
-    if (!params.only_non_external_management_types && random.next_bool()) {
+    if (!params.exclude_fields_with_side_effects && random.next_bool()) {
       app->AddSource(WebAppManagement::kPolicy);
       management_types.push_back(WebAppManagement::kPolicy);
     }
@@ -842,7 +839,7 @@ std::unique_ptr<WebApp> CreateRandomWebApp(
       app->AddSource(WebAppManagement::kUserInstalled);
       management_types.push_back(WebAppManagement::kUserInstalled);
     }
-    if (!params.only_non_external_management_types && random.next_bool()) {
+    if (!params.exclude_fields_with_side_effects && random.next_bool()) {
       app->AddSource(WebAppManagement::kDefault);
       management_types.push_back(WebAppManagement::kDefault);
     }
@@ -858,7 +855,7 @@ std::unique_ptr<WebApp> CreateRandomWebApp(
       app->AddSource(WebAppManagement::kIwaShimlessRma);
       management_types.push_back(WebAppManagement::kIwaShimlessRma);
     }
-    if (!params.only_non_external_management_types && random.next_bool()) {
+    if (!params.exclude_fields_with_side_effects && random.next_bool()) {
       app->AddSource(WebAppManagement::kIwaPolicy);
       management_types.push_back(WebAppManagement::kIwaPolicy);
     }
@@ -874,7 +871,7 @@ std::unique_ptr<WebApp> CreateRandomWebApp(
       app->AddSource(WebAppManagement::kOneDriveIntegration);
       management_types.push_back(WebAppManagement::kOneDriveIntegration);
     }
-    if (!params.only_non_external_management_types && random.next_bool()) {
+    if (!params.exclude_fields_with_side_effects && random.next_bool()) {
       app->AddSource(WebAppManagement::kApsDefault);
       management_types.push_back(WebAppManagement::kApsDefault);
     }
@@ -914,7 +911,9 @@ std::unique_ptr<WebApp> CreateRandomWebApp(
   }
 
   app->SetLastBadgingTime(random.next_time());
-  app->SetLastLaunchTime(random.next_time());
+  if (random.next_bool()) {
+    app->SetLastLaunchTime(random.next_time());
+  }
   app->SetFirstInstallTime(random.next_time());
 
   const std::array<DisplayMode, 4> display_modes = {
@@ -983,7 +982,9 @@ std::unique_ptr<WebApp> CreateRandomWebApp(
                          return random.next_bool();
                        });
   app->SetValidatedScopeExtensions(validated_scope_extensions);
-
+  if (random.next_bool()) {
+    app->SetOriginAssociationLastValidationCheckTime(random.next_time());
+  }
   app->SetIsDiyApp(random.next_bool());
   app->SetWasShortcutApp(random.next_bool());
 
@@ -1180,7 +1181,7 @@ std::unique_ptr<WebApp> CreateRandomWebApp(
     });
 
     IsolationData::Builder idb(get_location_type(), iwa_version);
-    std::optional<IsolatedWebAppIntegrityBlockData> integrity_block_data =
+    std::optional<IntegrityBlockData> integrity_block_data =
         CreateRandomIntegrityBlockData(random, *primary_key_type);
     if (integrity_block_data) {
       idb.SetIntegrityBlockData(std::move(*integrity_block_data));
@@ -1212,6 +1213,8 @@ std::unique_ptr<WebApp> CreateRandomWebApp(
     }
     if (dev_mode && random.next_bool()) {
       idb.SetUpdateManifestUrl(GURL("https://update-manifest.com"));
+    }
+    if (random.next_bool()) {
       idb.SetUpdateChannel(UpdateChannel::default_channel());
     }
     if (random.next_bool()) {
@@ -1333,14 +1336,16 @@ std::unique_ptr<WebApp> CreateRandomWebApp(
         params.base_url.Resolve("installed_by2_" + seed_str + "/")));
   }
 
-  app->SetUnvalidatedMigrationSources(CreateRandomMigrationSources(random));
-  std::vector<MigrationSource> validated_sources;
-  std::ranges::copy_if(
-      app->unvalidated_migration_sources(),
-      std::back_inserter(validated_sources),
-      [&random](const MigrationSource&) { return random.next_bool(); });
-  app->SetValidatedMigrationSources(std::move(validated_sources));
-  app->SetPendingMigrationInfo(CreateRandomPendingMigrationInfos(random));
+  if (!params.exclude_fields_with_side_effects) {
+    app->SetUnvalidatedMigrationSources(CreateRandomMigrationSources(random));
+    std::vector<MigrationSource> validated_sources;
+    std::ranges::copy_if(
+        app->unvalidated_migration_sources(),
+        std::back_inserter(validated_sources),
+        [&random](const MigrationSource&) { return random.next_bool(); });
+    app->SetValidatedMigrationSources(std::move(validated_sources));
+    app->SetPendingMigrationInfo(CreateRandomPendingMigrationInfos(random));
+  }
 
   return app;
 }
@@ -1351,8 +1356,16 @@ void TestAcceptDialogCallback(
     std::unique_ptr<WebAppInstallInfo> web_app_info,
     WebAppInstallationAcceptanceCallback acceptance_callback) {
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(std::move(acceptance_callback), true /*accept*/,
-                                std::move(web_app_info)));
+      FROM_HERE,
+      base::BindOnce(
+          std::move(acceptance_callback), true /*accept*/,
+          std::move(web_app_info),
+          base::BindOnce(
+              [](bool success, base::OnceClosure reparent_or_launch_app) {
+                if (success && reparent_or_launch_app) {
+                  std::move(reparent_or_launch_app).Run();
+                }
+              })));
 }
 
 void TestDeclineDialogCallback(
@@ -1361,24 +1374,25 @@ void TestDeclineDialogCallback(
     std::unique_ptr<WebAppInstallInfo> web_app_info,
     WebAppInstallationAcceptanceCallback acceptance_callback) {
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(std::move(acceptance_callback),
-                                false /*accept*/, std::move(web_app_info)));
+      FROM_HERE,
+      base::BindOnce(std::move(acceptance_callback), false /*accept*/,
+                     std::move(web_app_info), base::DoNothing()));
 }
 
 // TODO(b/329703817): Make this smarter by waiting for a specific dialog, and
 // then triggering accept on the dialog.
-webapps::AppId InstallPwaForCurrentUrl(Browser* browser) {
+webapps::AppId InstallPwaForCurrentUrl(BrowserWindowInterface* browser) {
   // Depending on the installability criteria, different dialogs can be used.
-  SetAutoAcceptWebAppDialogForTesting(true, true);
-  auto auto_accept_pwa_install_confirmation =
-      SetAutoAcceptPWAInstallConfirmationForTesting();
-  SetAutoAcceptDiyAppsInstallDialogForTesting(true);
-  WebAppTestInstallWithOsHooksObserver observer(browser->profile());
+  base::AutoReset<web_app::InstallDialogTestResponse> auto_accept =
+      web_app::SetPwaInstallationAutoRespondForTesting(
+          web_app::InstallDialogTestResponse::kAcceptAndLaunch);
+  base::AutoReset<web_app::CreateShortcutDialogCheckState> auto_check =
+      web_app::SetCreateShortcutDialogCheckStateForTesting(
+          web_app::CreateShortcutDialogCheckState::kChecked);
+  WebAppTestInstallWithOsHooksObserver observer(browser->GetProfile());
   observer.BeginListening();
   CHECK(chrome::ExecuteCommand(browser, IDC_INSTALL_PWA));
   webapps::AppId app_id = observer.Wait();
-  SetAutoAcceptWebAppDialogForTesting(false, false);
-  SetAutoAcceptDiyAppsInstallDialogForTesting(false);
   return app_id;
 }
 

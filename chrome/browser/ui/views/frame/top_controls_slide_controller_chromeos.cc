@@ -4,6 +4,7 @@
 
 #include "chrome/browser/ui/views/frame/top_controls_slide_controller_chromeos.h"
 
+#include <tuple>
 #include <vector>
 
 #include "base/auto_reset.h"
@@ -12,13 +13,17 @@
 #include "cc/input/browser_controls_state.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search/search.h"
+#include "chrome/browser/ssl/chrome_security_state_util.h"
+#include "chrome/browser/ui/tabs/tab_change_type.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/frame/safe_invoke/safe_invoke.h"
 #include "chrome/browser/ui/views/frame/top_container_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
 #include "chrome/common/url_constants.h"
 #include "components/permissions/permission_request_manager.h"
-#include "components/security_state/content/security_state_tab_helper.h"
+#include "content/public/browser/editable_level.h"
 #include "content/public/browser/focused_node_details.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
@@ -67,7 +72,7 @@ bool IsSpokenFeedbackEnabled() {
 // in TabStateBrowserControlsVisibilityDelegate.java).
 cc::BrowserControlsState GetBrowserControlsStateConstraints(
     content::WebContents* contents) {
-  DCHECK(contents);
+  CHECK(contents, base::NotFatalUntil::M162);
 
   if (!display::Screen::Get()->InTabletMode() || contents->IsFullscreen() ||
       contents->IsFocusedElementEditable() || contents->IsBeingDestroyed() ||
@@ -92,8 +97,7 @@ cc::BrowserControlsState GetBrowserControlsStateConstraints(
     return cc::BrowserControlsState::kShown;
   }
 
-  auto* helper = SecurityStateTabHelper::FromWebContents(contents);
-  switch (helper->GetSecurityLevel()) {
+  switch (chrome_security_state::GetSecurityLevel(contents)) {
     case security_state::WARNING:
     case security_state::DANGEROUS:
       return cc::BrowserControlsState::kShown;
@@ -119,24 +123,13 @@ cc::BrowserControlsState GetBrowserControlsStateConstraints(
 // Triggers a visual properties synchrnoization event on |contents|' main
 // frame's view's widget.
 void SynchronizeVisualProperties(content::WebContents* contents) {
-  DCHECK(contents);
+  CHECK(contents, base::NotFatalUntil::M162);
 
-  content::RenderFrameHost* main_frame = contents->GetPrimaryMainFrame();
-  if (!main_frame) {
-    return;
-  }
-
-  auto* rvh = main_frame->GetRenderViewHost();
-  if (!rvh) {
-    return;
-  }
-
-  auto* widget = rvh->GetWidget();
-  if (!widget) {
-    return;
-  }
-
-  widget->SynchronizeVisualProperties();
+  std::ignore =
+      SafeInvoke(contents->GetPrimaryMainFrame())
+          .Then(&content::RenderFrameHost::GetRenderViewHost)
+          .Then(&content::RenderViewHost::GetWidget)
+          .Then(&content::RenderWidgetHost::SynchronizeVisualProperties);
 }
 
 }  // namespace
@@ -237,7 +230,8 @@ class TopControlsSlideTabObserver
     // Even if a non-editable node gets focused, if top-chrome is fully shown,
     // we should also update the browser controls state constraints so that
     // top-chrome is able to be hidden again.
-    if (details.is_editable_node || shown_ratio_ == 1.f) {
+    if (details.editable_level != content::EditableLevel::kNotEditable ||
+        shown_ratio_ == 1.f) {
       UpdateBrowserControlsStateShown(/*animate=*/true);
     }
   }
@@ -285,7 +279,7 @@ class TopControlsSlideTabObserver
   // sliding is in progress. It is updated only once right before sliding begins
   // and remains unchanged until sliding ends, at which point it is updated
   // right before the final layout of the BrowserView.
-  // https://crbug.com/885223.
+  // https://crbug.com/41414489.
   bool shrink_renderer_size_ = true;
 };
 
@@ -295,18 +289,16 @@ class TopControlsSlideTabObserver
 TopControlsSlideControllerChromeOS::TopControlsSlideControllerChromeOS(
     BrowserView* browser_view)
     : browser_view_(browser_view) {
-  DCHECK(browser_view);
-  DCHECK(browser_view->browser_widget());
-  DCHECK(browser_view->browser());
-  DCHECK(browser_view->GetIsNormalType());
-  DCHECK(browser_view->browser()->tab_strip_model());
-  DCHECK(browser_view->GetLocationBarView());
-  DCHECK(browser_view->GetLocationBarView()->omnibox_view());
+  CHECK(browser_view, base::NotFatalUntil::M162);
+  CHECK(browser_view->browser_widget(), base::NotFatalUntil::M162);
+  CHECK(browser_view->browser(), base::NotFatalUntil::M162);
+  CHECK(browser_view->GetIsNormalType(), base::NotFatalUntil::M162);
+  CHECK(browser_view->browser()->GetTabStripModel(), base::NotFatalUntil::M162);
+  if (LocationBar* location_bar = browser_view->GetLocationBar()) {
+    observed_location_bar_.Observe(location_bar);
+  }
 
-  observed_omni_box_ = browser_view->GetLocationBarView()->omnibox_view();
-  observed_omni_box_->AddObserver(this);
-
-  browser_view_->browser()->tab_strip_model()->AddObserver(this);
+  browser_view_->browser()->GetTabStripModel()->AddObserver(this);
 
   auto* accessibility_manager = ash::AccessibilityManager::Get();
   if (accessibility_manager) {
@@ -322,11 +314,7 @@ TopControlsSlideControllerChromeOS::TopControlsSlideControllerChromeOS(
 TopControlsSlideControllerChromeOS::~TopControlsSlideControllerChromeOS() {
   OnEnabledStateChanged(false);
 
-  browser_view_->browser()->tab_strip_model()->RemoveObserver(this);
-
-  if (observed_omni_box_) {
-    observed_omni_box_->RemoveObserver(this);
-  }
+  browser_view_->browser()->GetTabStripModel()->RemoveObserver(this);
 }
 
 bool TopControlsSlideControllerChromeOS::IsEnabled() const {
@@ -340,7 +328,7 @@ float TopControlsSlideControllerChromeOS::GetShownRatio() const {
 void TopControlsSlideControllerChromeOS::SetShownRatio(
     content::WebContents* contents,
     float ratio) {
-  DCHECK(contents);
+  CHECK(contents, base::NotFatalUntil::M162);
 
   if (pause_updates_) {
     return;
@@ -348,7 +336,7 @@ void TopControlsSlideControllerChromeOS::SetShownRatio(
 
   // Make sure the value tracked per tab is always updated even when sliding is
   // disabled, so that we're always synchronized with the renderer.
-  DCHECK(observed_tabs_.count(contents));
+  CHECK(observed_tabs_.count(contents), base::NotFatalUntil::M162);
 
   // The only times the `DoBrowserControlsShrinkRendererSize` bit is allowed to
   // change are:
@@ -370,7 +358,7 @@ void TopControlsSlideControllerChromeOS::SetShownRatio(
     // However, if sliding is disabled, we don't update |shown_ratio_|, which is
     // the current value for the entire browser, and it must always be 1.f (i.e.
     // the top controls are fully shown).
-    DCHECK_EQ(shown_ratio_, 1.f);
+    CHECK_EQ(shown_ratio_, 1.f, base::NotFatalUntil::M162);
     return;
   }
 
@@ -423,8 +411,8 @@ void TopControlsSlideControllerChromeOS::SetTopControlsGestureScrollInProgress(
   is_gesture_scrolling_in_progress_ = in_progress;
 
   if (update_state_after_gesture_scrolling_ends_) {
-    DCHECK(!is_gesture_scrolling_in_progress_);
-    DCHECK(pause_updates_);
+    CHECK(!is_gesture_scrolling_in_progress_, base::NotFatalUntil::M162);
+    CHECK(pause_updates_, base::NotFatalUntil::M162);
     OnEnabledStateChanged(CanEnable(std::nullopt));
     update_state_after_gesture_scrolling_ends_ = false;
     pause_updates_ = false;
@@ -504,7 +492,8 @@ void TopControlsSlideControllerChromeOS::OnTabStripModelChanged(
   } else if (change.type() == TabStripModelChange::kReplaced) {
     auto* replace = change.GetReplace();
     observed_tabs_.erase(replace->old_contents);
-    DCHECK(!observed_tabs_.count(replace->new_contents));
+    CHECK(!observed_tabs_.count(replace->new_contents),
+          base::NotFatalUntil::M162);
     observed_tabs_.emplace(replace->new_contents,
                            std::make_unique<TopControlsSlideTabObserver>(
                                replace->new_contents, this));
@@ -515,7 +504,7 @@ void TopControlsSlideControllerChromeOS::OnTabStripModelChanged(
   }
 
   content::WebContents* new_active_contents = selection.new_contents;
-  DCHECK(observed_tabs_.count(new_active_contents));
+  CHECK(observed_tabs_.count(new_active_contents), base::NotFatalUntil::M162);
 
   // Restore the newly-activated tab's shown ratio. If this is a newly inserted
   // tab, its |shown_ratio_| is 1.0f.
@@ -526,7 +515,6 @@ void TopControlsSlideControllerChromeOS::OnTabStripModelChanged(
 
 void TopControlsSlideControllerChromeOS::OnTabChangedAt(
     tabs::TabInterface* tab,
-    int index,
     TabChangeType change_type) {
   if (change_type == TabChangeType::kAttentionOnly) {
     UpdateBrowserControlsStateShown(/*web_contents=*/nullptr, /*animate=*/true);
@@ -585,22 +573,7 @@ void TopControlsSlideControllerChromeOS::OnDisplayMetricsChanged(
   OnEnabledStateChanged(false);
 }
 
-void TopControlsSlideControllerChromeOS::OnViewIsDeleting(
-    views::View* observed_view) {
-  DCHECK_EQ(observed_view, observed_omni_box_);
-  observed_omni_box_ = nullptr;
-  UpdateBrowserControlsStateShown(/*web_contents=*/nullptr, /*animate=*/true);
-}
-
-void TopControlsSlideControllerChromeOS::OnViewFocused(
-    views::View* observed_view) {
-  DCHECK_EQ(observed_view, observed_omni_box_);
-  UpdateBrowserControlsStateShown(/*web_contents=*/nullptr, /*animate=*/true);
-}
-
-void TopControlsSlideControllerChromeOS::OnViewBlurred(
-    views::View* observed_view) {
-  DCHECK_EQ(observed_view, observed_omni_box_);
+void TopControlsSlideControllerChromeOS::OnLocationBarFocusChanged() {
   UpdateBrowserControlsStateShown(/*web_contents=*/nullptr, /*animate=*/true);
 }
 
@@ -613,10 +586,12 @@ void TopControlsSlideControllerChromeOS::UpdateBrowserControlsStateShown(
     return;
   }
 
+  auto* location_bar = observed_location_bar_.GetSource();
+
   // If the omnibox is focused, then the top controls should be constrained to
   // remain fully shown until the omnibox is blurred.
   const cc::BrowserControlsState constraints_state =
-      observed_omni_box_ && observed_omni_box_->HasFocus()
+      location_bar && location_bar->IsFocusWithin()
           ? cc::BrowserControlsState::kShown
           : GetBrowserControlsStateConstraints(web_contents);
 
@@ -661,7 +636,7 @@ void TopControlsSlideControllerChromeOS::OnEnabledStateChanged(bool new_state) {
     // we get called by the renderer to set the shown ratio to 1.f. Otherwise
     // we will layout the page to a smaller height before the renderer gets
     // to know that it needs to update the shown ratio to 1.f.
-    // https://crbug.com/884453.
+    // https://crbug.com/40593842.
     is_enabled_ = true;
     defer_disabling_ = true;
   } else {
@@ -734,10 +709,10 @@ void TopControlsSlideControllerChromeOS::Refresh() {
 }
 
 void TopControlsSlideControllerChromeOS::OnBeginSliding() {
-  DCHECK(IsEnabled());
+  CHECK(IsEnabled(), base::NotFatalUntil::M162);
 
   // It should never be called again.
-  DCHECK(!is_sliding_in_progress_);
+  CHECK(!is_sliding_in_progress_, base::NotFatalUntil::M162);
 
   // Explicitly update the `DoBrowserControlsShrinkRendererSize` bit here before
   // we begin sliding, and before we resize the browser view below, which will
@@ -799,17 +774,17 @@ void TopControlsSlideControllerChromeOS::OnBeginSliding() {
 }
 
 void TopControlsSlideControllerChromeOS::OnEndSliding() {
-  DCHECK(IsEnabled());
+  CHECK(IsEnabled(), base::NotFatalUntil::M162);
 
   // This should only be called at terminal values of the |shown_ratio_|.
-  DCHECK(shown_ratio_ == 1.f || shown_ratio_ == 0.f);
+  CHECK(shown_ratio_ == 1.f || shown_ratio_ == 0.f, base::NotFatalUntil::M162);
 
   // It should never be called while gesture scrolling is still in progress.
-  DCHECK(!is_gesture_scrolling_in_progress_);
+  CHECK(!is_gesture_scrolling_in_progress_, base::NotFatalUntil::M162);
 
   // If disabling is deferred, sliding should end only when top-chrome is fully
   // shown.
-  DCHECK(!defer_disabling_ || (shown_ratio_ == 1.f));
+  CHECK(!defer_disabling_ || (shown_ratio_ == 1.f), base::NotFatalUntil::M162);
 
   // It can, however, be called when sliding is not in progress as a result of
   // Setting the value directly (for example due to renderer crash), or a direct
@@ -868,7 +843,7 @@ void TopControlsSlideControllerChromeOS::OnEndSliding() {
 void TopControlsSlideControllerChromeOS::
     UpdateDoBrowserControlsShrinkRendererSize() {
   // It should never be called while sliding is in progress.
-  DCHECK(!is_sliding_in_progress_);
+  CHECK(!is_sliding_in_progress_, base::NotFatalUntil::M162);
 
   content::WebContents* active_contents = browser_view_->GetActiveWebContents();
   if (!active_contents) {

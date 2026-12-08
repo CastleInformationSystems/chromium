@@ -57,11 +57,12 @@
 }
 
 - (void)start {
-  ProfileIOS* profile = self.browser->GetProfile();
+  // The welcome screen can be presented over an incognito browser, but the
+  // `AuthenticationService` only exists for the original profile.
+  ProfileIOS* profile = self.browser->GetProfile()->GetOriginalProfile();
   AuthenticationService* authService =
       AuthenticationServiceFactory::GetForProfile(profile);
-  id<SystemIdentity> identity =
-      authService->GetPrimaryIdentity(signin::ConsentLevel::kSignin);
+  id<SystemIdentity> identity = authService->GetPrimaryIdentity();
   std::string userEmail = base::SysNSStringToUTF8(identity.userEmail);
   UIView* passkeyNavigationTitleView =
       password_manager::CreatePasswordManagerTitleView(

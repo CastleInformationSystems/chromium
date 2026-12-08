@@ -68,6 +68,7 @@ public class AwContextMenuCoordinator {
     private WebContentsObserver mWebContentsObserver;
     private final boolean mIsDragDropEnabled;
     private final boolean mUsePopupWindow;
+    private boolean mDismissed;
 
     AwContextMenuCoordinator(
             WindowAndroid windowAndroid,
@@ -97,6 +98,9 @@ public class AwContextMenuCoordinator {
     }
 
     public void dismiss() {
+        if (mDismissed) return;
+        mDismissed = true;
+
         if (mWebContentsObserver != null) {
             mWebContentsObserver.observe(null);
         }
@@ -115,11 +119,14 @@ public class AwContextMenuCoordinator {
             mCurrentPopulator.onMenuClosed();
             mCurrentPopulator = null;
         }
+
+        mParams.destroy();
     }
 
-    void displayMenu() {
+    boolean displayMenu() {
         if (mItems.isEmpty()) {
-            return;
+            dismiss();
+            return false;
         }
 
         View layout =
@@ -175,6 +182,7 @@ public class AwContextMenuCoordinator {
         } else {
             showAsDialog(layout);
         }
+        return true;
     }
 
     /**
@@ -208,8 +216,8 @@ public class AwContextMenuCoordinator {
                         mWindowAndroid.getWindow(),
                         mWebContents,
                         mParams,
-                        0,
-                        true,
+                        /* topContentOffsetPx= */ 0,
+                        /* usePopupWindow= */ true,
                         dragDispatchingTargetView);
 
         Integer desiredPopupContentWidth = null;
@@ -222,20 +230,20 @@ public class AwContextMenuCoordinator {
                     mContext.getResources().getDimensionPixelSize(R.dimen.context_menu_small_width);
         }
 
-        mPopupWindow =
-                new AnchoredPopupWindow(
-                        /* context= */ mContext,
-                        /* rootView= */ dragDispatchingTargetView,
-                        /* background= */ new ColorDrawable(Color.TRANSPARENT),
-                        /* contentView= */ menu,
-                        /* anchorRectProvider= */ new RectProvider(rect));
-
-        mPopupWindow.setSmartAnchorWithMaxWidth(true);
-        mPopupWindow.setVerticalOverlapAnchor(true);
-        mPopupWindow.setOutsideTouchable(true);
+        AnchoredPopupWindow.Builder builder =
+                new AnchoredPopupWindow.Builder(
+                                /* context= */ mContext,
+                                /* rootView= */ dragDispatchingTargetView,
+                                /* background= */ new ColorDrawable(Color.TRANSPARENT),
+                                /* contentViewCreator= */ () -> menu,
+                                /* anchorRectProvider= */ new RectProvider(rect))
+                        .setSmartAnchorWithMaxWidth(true)
+                        .setVerticalOverlapAnchor(true)
+                        .setOutsideTouchable(true);
         if (desiredPopupContentWidth != null) {
-            mPopupWindow.setDesiredContentWidth(desiredPopupContentWidth);
+            builder.setDesiredContentWidth(desiredPopupContentWidth);
         }
+        mPopupWindow = builder.build();
 
         // Required for dismissing the popup on backpress or if the webcontents visibility changes.
         mWebContentsObserver =
@@ -287,17 +295,17 @@ public class AwContextMenuCoordinator {
     private void registerViewTypes(ModelListAdapter adapter) {
         adapter.registerType(
                 ListItemType.HEADER,
-                new LayoutViewBuilder(R.layout.aw_context_menu_header),
+                new LayoutViewBuilder<>(R.layout.aw_context_menu_header),
                 AwContextMenuHeaderViewBinder::bind);
 
         adapter.registerType(
                 ListItemType.DIVIDER,
-                new LayoutViewBuilder(R.layout.aw_context_menu_divider),
+                new LayoutViewBuilder<>(R.layout.aw_context_menu_divider),
                 (model, view, propertyKey) -> {});
 
         adapter.registerType(
                 ListItemType.CONTEXT_MENU_ITEM,
-                new LayoutViewBuilder(R.layout.aw_context_menu_row),
+                new LayoutViewBuilder<>(R.layout.aw_context_menu_row),
                 AwContextMenuItemViewBinder::bind);
     }
 

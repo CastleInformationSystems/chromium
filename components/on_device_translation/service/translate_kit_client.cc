@@ -12,6 +12,7 @@
 
 #include "base/check.h"
 #include "base/compiler_specific.h"
+#include "base/files/file.h"
 #include "base/files/memory_mapped_file.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
@@ -30,6 +31,11 @@ namespace on_device_translation {
 namespace {
 
 using mojom::CreateTranslatorResult;
+
+constexpr std::string_view kModelFileOpenErrorMetricName =
+    "Translate.OnDeviceTranslation.ModelFileOpenError";
+constexpr std::string_view kModelFileMmapSuccessMetricName =
+    "Translate.OnDeviceTranslation.ModelFileMmapSuccess";
 
 // Logs UMA after an attempt to load the TranslateKit binary.
 void LogLoadTranslateKitResult(LoadTranslateKitResult result,
@@ -62,13 +68,17 @@ void DeleteReadOnlyMemoryRegion(std::uintptr_t memory_map_ptr,
 const void* ReadOnlyMemoryRegionData(std::uintptr_t memory_map_ptr,
                                      std::uintptr_t user_data) {
   CHECK(memory_map_ptr);
-  return reinterpret_cast<base::MemoryMappedFile*>(memory_map_ptr)->data();
+  return reinterpret_cast<base::MemoryMappedFile*>(memory_map_ptr)
+      ->bytes()
+      .data();
 }
 
 uint64_t ReadOnlyMemoryRegionLength(std::uintptr_t memory_map_ptr,
                                     std::uintptr_t user_data) {
   CHECK(memory_map_ptr);
-  return reinterpret_cast<base::MemoryMappedFile*>(memory_map_ptr)->length();
+  return reinterpret_cast<base::MemoryMappedFile*>(memory_map_ptr)
+      ->bytes()
+      .size();
 }
 
 void ParseFilePath(const char* file_name,
@@ -338,7 +348,6 @@ DISABLE_CFI_DLSYM
 std::optional<std::string> TranslateKitClient::TranslatorImpl::Translate(
     const std::string& text) {
   CHECK(client_->translator_translate_func_);
-  std::string output;
   if (client_->translator_translate_func_(
           translator_ptr_, TranslateKitInputText(text.c_str(), text.length()),
           TranslateCallback, reinterpret_cast<uintptr_t>(&text))) {
@@ -421,11 +430,17 @@ std::uintptr_t TranslateKitClient::OpenForReadOnlyMemoryMapImpl(
   CHECK(file_operation_proxy_);
   file_operation_proxy_->Open(package_index, relative_path, &file);
   if (!file.IsValid()) {
+    base::UmaHistogramExactLinear(kModelFileOpenErrorMetricName,
+                                  -file.error_details(),
+                                  -base::File::FILE_ERROR_MAX);
     return 0;
   }
-  std::unique_ptr<base::MemoryMappedFile> mapped_file =
-      std::make_unique<base::MemoryMappedFile>();
-  CHECK(mapped_file->Initialize(std::move(file)));
+  auto mapped_file = std::make_unique<base::MemoryMappedFile>();
+  const bool mmap_success = mapped_file->Initialize(std::move(file));
+  base::UmaHistogramBoolean(kModelFileMmapSuccessMetricName, mmap_success);
+  if (!mmap_success) {
+    return 0;
+  }
   return reinterpret_cast<std::uintptr_t>(mapped_file.release());
 }
 

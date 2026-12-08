@@ -22,12 +22,12 @@
 #include "mojo/public/cpp/bindings/remote.h"
 #include "net/base/features.h"
 #include "net/base/load_flags.h"
-#include "net/base/network_handle.h"
 #include "net/http/http_request_headers.h"
 #include "net/http/http_util.h"
 #include "net/shared_dictionary/shared_dictionary_isolation_key.h"
 #include "net/url_request/url_request_context.h"
 #include "services/network/cors/cors_url_loader.h"
+#include "services/network/cors/cors_util.h"
 #include "services/network/cors/preflight_controller.h"
 #include "services/network/network_service.h"
 #include "services/network/prefetch_matching_url_loader_factory.h"
@@ -114,6 +114,18 @@ bool VerifyTrustTokenParamsIntegrityIfPresent(
 base::debug::CrashKeyString* GetRequestInitiatorOriginLockCrashKey() {
   static auto* crash_key = base::debug::AllocateCrashKeyString(
       "request_initiator_origin_lock", base::debug::CrashKeySize::Size256);
+  return crash_key;
+}
+
+base::debug::CrashKeyString* GetIsolatedWorldOriginLockCrashKey() {
+  static auto* crash_key = base::debug::AllocateCrashKeyString(
+      "isolated_world_origin_lock", base::debug::CrashKeySize::Size256);
+  return crash_key;
+}
+
+base::debug::CrashKeyString* GetIsolatedWorldOriginCrashKey() {
+  static auto* crash_key = base::debug::AllocateCrashKeyString(
+      "isolated_world_origin", base::debug::CrashKeySize::Size256);
   return crash_key;
 }
 
@@ -223,6 +235,9 @@ CorsURLLoaderFactory::CorsURLLoaderFactory(
       process_id_(params->process_id),
       request_initiator_origin_lock_(params->request_initiator_origin_lock),
       ignore_isolated_world_origin_(params->ignore_isolated_world_origin),
+      isolated_world_origin_lock_(params->ignore_isolated_world_origin
+                                      ? std::nullopt
+                                      : params->isolated_world_origin_lock),
       trust_token_issuance_policy_(params->trust_token_issuance_policy),
       trust_token_redemption_policy_(params->trust_token_redemption_policy),
       isolation_info_(params->isolation_info),
@@ -247,6 +262,9 @@ CorsURLLoaderFactory::CorsURLLoaderFactory(
           params->devtools_cookie_setting_overrides),
       is_main_frame_origin_recently_accessed_(
           params->is_main_frame_origin_recently_accessed),
+      is_outermost_main_frame_(params->is_outermost_main_frame),
+      renderer_accessible_http_cache_write_enabled_(
+          params->renderer_accessible_http_cache_write_enabled),
       origin_access_list_(origin_access_list),
       owner_(owner),
       network_restrictions_id_(params->network_restrictions_id) {
@@ -257,20 +275,11 @@ CorsURLLoaderFactory::CorsURLLoaderFactory(
   DCHECK(process_id_);
   DCHECK_EQ(net::IsolationInfo::RequestType::kOther,
             params->isolation_info.request_type());
-  if (context_->url_request_context()->bound_network() !=
-      net::handles::kInvalidNetworkHandle) {
-    // CorsURLLoaderFactories bound to a network allow CORS preflight load
-    // options (see CorsURLLoaderFactory::IsCorsPreflighLoadOptionAllowed for
-    // the rationale). To prevent security issues, such a factory must not be
-    // issuing CORS preflight requests itself. This is, for example, to prevent
-    // compromised renderers from using a CorsURLLoaderFactory that doesn't
-    // trigger CORS preflight requests, but also does not fail requests which
-    // represent CORS preflights. In other words, these two things are mutually
-    // exclusive and a CorsURLLoaderFactory must either:
-    // 1. Perform CORS, but fail loads that represent CORS preflight requests
-    // 2. Allow loads that represent CORS preflight requests, but do not perform
-    //    CORS
-    CHECK(disable_web_security_);
+  if (params->ignore_isolated_world_origin &&
+      params->isolated_world_origin_lock.has_value()) {
+    mojo::ReportBadMessage(
+        "CorsURLLoaderFactory: isolated_world_origin_lock set when "
+        "ignore_isolated_world_origin is true");
   }
   if (params->automatically_assign_isolation_info) {
     DCHECK(params->isolation_info.IsEmpty());
@@ -372,7 +381,7 @@ void CorsURLLoaderFactory::CreateLoaderAndStart(
   std::optional<base::ElapsedTimer> timer;
   std::optional<base::ElapsedThreadTimer> thread_timer;
 
-  if (metrics_subsampler_.ShouldSample(0.001)) {
+  if (base::ShouldRecordSubsampledMetric(0.001)) {
     timer.emplace();
     if (base::ThreadTicks::IsSupported()) {
       thread_timer.emplace();
@@ -401,12 +410,21 @@ void CorsURLLoaderFactory::CreateLoaderAndStart(
       network::mojom::RequestDestination::kWebBundle) {
     DCHECK(resource_request.web_bundle_token_params.has_value());
 
+    // Clone the COEP reporter to pass independent ownership to the WebBundle
+    // loader factory.
+    mojo::PendingRemote<mojom::CrossOriginEmbedderPolicyReporter>
+        coep_reporter_remote;
+    if (coep_reporter_) {
+      coep_reporter_->Clone(
+          coep_reporter_remote.InitWithNewPipeAndPassReceiver());
+    }
+
     // TODO(crbug.com/379869738) Remove GetUnsafeValue.
     base::WeakPtr<WebBundleURLLoaderFactory> web_bundle_url_loader_factory =
         context_->GetWebBundleManager().CreateWebBundleURLLoaderFactory(
             resource_request.url, *resource_request.web_bundle_token_params,
             process_id_.GetUnsafeValue(), cross_origin_embedder_policy_,
-            coep_reporter());
+            std::move(coep_reporter_remote));
     client = web_bundle_url_loader_factory->MaybeWrapURLLoaderClient(
         std::move(client));
     if (!client) {
@@ -426,21 +444,11 @@ void CorsURLLoaderFactory::CreateLoaderAndStart(
     isolation_info_ptr = &isolation_info.value();
   }
 
-  // Check if the initiator's network access has been revoked.
-  // This check is only relevant if there is a partition nonce in the
-  // isolation info. (All requests originating from a fenced frame have a
-  // nonce specified.)
-  if (isolation_info.has_value() && isolation_info->nonce().has_value() &&
-      !context_->IsNetworkForNonceAndUrlAllowed(*isolation_info->nonce(),
-                                                resource_request.url)) {
-    mojo::Remote<mojom::URLLoaderClient>(std::move(client))
-        ->OnComplete(
-            URLLoaderCompletionStatus(net::ERR_NETWORK_ACCESS_REVOKED));
-    return;
-  }
+  // Check if the initiator's network access has been restricted.
   if (network_restrictions_id_.has_value() &&
-      !context_->IsNetworkForNonceAndUrlAllowed(*network_restrictions_id_,
-                                                resource_request.url)) {
+      !context_->IsNetworkForNetworkRestrictionsIdAndUrlAllowed(
+          *network_restrictions_id_, resource_request.url,
+          isolation_info_ptr->network_anonymization_key())) {
     // TODO(crbug.com/447954811): Perhaps change to a new error code and
     // add console messages.
     mojo::Remote<mojom::URLLoaderClient>(std::move(client))
@@ -478,7 +486,8 @@ void CorsURLLoaderFactory::CreateLoaderAndStart(
         std::move(resource_request), ignore_isolated_world_origin_,
         factory_override_ &&
             factory_override_->ShouldSkipCorsEnabledSchemeCheck(),
-        std::move(client), traffic_annotation, inner_url_loader_factory,
+        renderer_accessible_http_cache_write_enabled_, std::move(client),
+        traffic_annotation, inner_url_loader_factory,
         factory_override_ ? nullptr : network_loader_factory_.get(),
         origin_access_list_, *isolation_info_ptr, std::move(devtools_observer),
         client_security_state_.get(), &url_loader_network_service_observer_,
@@ -517,7 +526,7 @@ void CorsURLLoaderFactory::Clone(
 
 void CorsURLLoaderFactory::DeleteIfNeeded() {
   if (url_loaders_.empty() && cors_url_loaders_.empty() &&
-      !owner_->HasAdditionalReferences()) {
+      !owner_->HasAdditionalReferences() && !prevent_self_deletion_) {
     owner_->DestroyURLLoaderFactory(this);
   }
 }
@@ -538,50 +547,8 @@ bool CorsURLLoaderFactory::IsValidCorsExemptHeaders(
   return true;
 }
 
-bool CorsURLLoaderFactory::IsMultiNetworkCCTWorkFlow() const {
-  return context_->url_request_context()->bound_network() !=
-         net::handles::kInvalidNetworkHandle;
-}
-
-bool CorsURLLoaderFactory::IsCorsPreflighLoadOptionAllowed() const {
-  // kURLLoadOptionAsCorsPreflight is set by CorsURLLoader itself, when
-  // starting a request, if CORS preflight request is needed.
-  // More precisely:
-  // - CorsURLLoader will create an additional request
-  // - Set kURLLoadOptionAsCorsPreflight within that one
-  // - Send that request via the network URLLoaderFactory that
-  //   CorsURLLoaderFactory is wrapping
-  // The code then makes the following assumption: the network
-  // URLLoaderFactory should not be a CorsURLLoaderFactory. As such,
-  // we should never see kURLLoadOptionAsCorsPreflight for a
-  // request going through CorsURLLoaderFactory (since they should only be sent
-  // via network URLLoaderFactories, which we're assuming are not
-  // CorsURLLoaderFactories).
-  // This is generally true, with the exception of two special scenarios:
-  // 1) PreflightControllerTest, tracked at crbug.com/40203308 and allowed via
-  //    `allow_external_preflights_for_testing_`.
-  // 2) Multi-network CCT, tracked at crbug.com/366242716 and allowed via
-  //    context_->url_request_context()->bound_network().
-  // In both scenarios, we end up with a CorsURLLoaderFactory acting as another
-  // CorsURLLoaderFactory's network URLLoaderFactory (for different reasons,
-  // see associated bugs for context). This is due to the way
-  // `URLLoaderFactoryParams.disable_web_security` works: the generated
-  // URLLoaderFactory won't create CorsURLLoaders but it will still be a
-  // CorsURLLoaderFactory. Due to that, the CORS preflight request will be
-  // flowing through the inner CorsURLLoaderFactory: here, we must not fail
-  // them, as this happening is "correct".
-  //
-  // Note: we could also just check for `disable_web_security_`. This is
-  // "simpler", but it casts a widernet : the subset of calling sites disabling
-  // web security is bigger than those creating a CorsURLLoaderFactory targeting
-  // a valid network. So, given that this config is security critical, it's best
-  // to "peek into implementation details" rather than granting this exception
-  // to a bigger group.
-  return allow_external_preflights_for_testing_ || IsMultiNetworkCCTWorkFlow();
-}
-
 bool CorsURLLoaderFactory::IsValidRequest(
-    const ResourceRequest& request,
+    ResourceRequest& request,
     uint32_t options,
     const net::MutableNetworkTrafficAnnotationTag& traffic_annotation) {
   if (request.url.SchemeIs(url::kDataScheme)) {
@@ -617,24 +584,21 @@ bool CorsURLLoaderFactory::IsValidRequest(
   if (request.load_flags &
       (net::LOAD_CAN_USE_SHARED_DICTIONARY |
        net::LOAD_DISABLE_SHARED_DICTIONARY_AFTER_CROSS_ORIGIN_REDIRECT)) {
-    // In the multi-network CCT workflow, when fetching the subresource, we
-    // create a nested CorsURLLoaderFactory to run the same request on a
-    // specific network. That causes this check to be invoked twice: the first
-    // invocation performs the authoritative validation, and later passes may
-    // add internal flags to the request. Re-validating here is unnecessary and
-    // can falsely reject otherwise valid requests (See
-    // CorsURLLoaderFactory::IsCorsPreflighLoadOptionAllowed for the rational).
-    // Note: Skipping this check is appropriate for subresource requests.
-    // For main page loads or navigation requests, ideally the check should
-    // still be performed as there is no nesting. However, since this is only
-    // a sanity check, skipping it here is safe.
-    // TODO(crbug.com/449098586): refactor to get rid of nested
-    // CorsURLLoaderFactory to make the design clearer.
-    if (!IsMultiNetworkCCTWorkFlow()) {
-      mojo::ReportBadMessage(
-          "CorsURLLoaderFactory: Internal load flag received");
-      return false;
-    }
+    mojo::ReportBadMessage("CorsURLLoaderFactory: Internal load flag received");
+    return false;
+  }
+
+  if (!process_id_.is_browser() && request.is_outermost_main_frame &&
+      !is_outermost_main_frame_ &&
+      request.mode != mojom::RequestMode::kNavigate) {
+    // The request value is renderer-controlled, while the factory value is
+    // browser-derived. Initial empty documents in opener-retaining popups can
+    // legitimately use a factory inherited from their creating subframe.
+    // Canonicalize to the factory's less-privileged value.
+    request.is_outermost_main_frame = is_outermost_main_frame_;
+    UMA_HISTOGRAM_BOOLEAN(
+        "NetworkService.CorsURLLoaderFactory.IsOutermostMainFrameClamped",
+        true);
   }
 
   // Check if this is an untrusted factory being provided parameters that should
@@ -647,13 +611,7 @@ bool CorsURLLoaderFactory::IsValidRequest(
     }
 
     // Apply allowlist for which flags untrusted factories are allowed to use.
-    if (request.load_flags &
-        ~(net::LOAD_VALIDATE_CACHE | net::LOAD_BYPASS_CACHE |
-          net::LOAD_SKIP_CACHE_VALIDATION | net::LOAD_ONLY_FROM_CACHE |
-          net::LOAD_DISABLE_CACHE | net::LOAD_PREFETCH |
-          net::LOAD_IGNORE_LIMITS | net::LOAD_DO_NOT_USE_EMBEDDED_IDENTITY |
-          net::LOAD_SUPPORT_ASYNC_REVALIDATION |
-          net::LOAD_RESTRICTED_PREFETCH_FOR_MAIN_FRAME)) {
+    if (request.load_flags & ~GetAllowedLoadFlagsForUntrustedRequests()) {
       mojo::ReportBadMessage(
           "CorsURLLoaderFactory: Untrusted caller using restricted load flag");
       return false;
@@ -688,6 +646,29 @@ bool CorsURLLoaderFactory::IsValidRequest(
     return false;
   }
 
+  // A request whose destination is a frame type must be a navigation. A
+  // renderer-initiated subresource fetch must never claim to be a document /
+  // frame load, otherwise downstream consumers (e.g. Android WebView's
+  // shouldInterceptRequest) may misclassify it as a main-frame navigation.
+  // See 2.2.5 Requests: https://fetch.spec.whatwg.org/#requests
+  // See Navigation Request: https://fetch.spec.whatwg.org/#navigation-request
+  // See fenced frames: https://github.com/WICG/fenced-frame/issues/239
+  //
+  // This intentionally excludes destination types (see
+  // https://chromium-review.git.corp.google.com/c/chromium/src/+/7952612?tab=checks
+  // for details):
+  // * kEmbed: used by PDF pages to embed subresources.
+  // * kObject: used by wpt tests.
+  if ((request.destination == mojom::RequestDestination::kDocument ||
+       request.destination == mojom::RequestDestination::kFrame ||
+       request.destination == mojom::RequestDestination::kIframe ||
+       request.destination == mojom::RequestDestination::kFencedframe) &&
+      request.mode != mojom::RequestMode::kNavigate) {
+    mojo::ReportBadMessage(
+        "CorsURLLoaderFactory: frame destination requires kNavigate mode");
+    return false;
+  }
+
   // Validate that a navigation redirect chain is not sent for a non-navigation
   // request.
   if (!request.navigation_redirect_chain.empty() &&
@@ -698,9 +679,16 @@ bool CorsURLLoaderFactory::IsValidRequest(
     return false;
   }
 
-  // Validate that `require_cross_site_request_for_cookies_` is respected by an
-  // empty SiteForCookies (indicating a cross-site request being made).
-  if (require_cross_site_request_for_cookies_ &&
+  // Validate that `require_cross_site_request_for_cookies_` and
+  // `kSharedWorkerSameSiteCookiesNone` are respected by an empty SiteForCookies
+  // (indicating a cross-site request being made).
+  const net::IsolationInfo& request_isolation_info =
+      request_network_isolation_info_present
+          ? request.trusted_params->isolation_info
+          : isolation_info_;
+  if ((require_cross_site_request_for_cookies_ ||
+       request_isolation_info.GetNetworkIsolationPartition() ==
+           net::NetworkIsolationPartition::kSharedWorkerSameSiteCookiesNone) &&
       !request.site_for_cookies.IsNull()) {
     mojo::ReportBadMessage(
         "CorsURLLoaderFactory: all requests in this context must be "
@@ -770,15 +758,18 @@ bool CorsURLLoaderFactory::IsValidRequest(
 
     switch (request.destination) {
       // Allowed destinations from unprivileged process:
-      case network::mojom::RequestDestination::kEmpty:
       case network::mojom::RequestDestination::kAudio:
       case network::mojom::RequestDestination::kAudioWorklet:
+      case network::mojom::RequestDestination::kCompressionDictionary:
       case network::mojom::RequestDestination::kDocument:
       case network::mojom::RequestDestination::kEmbed:
+      case network::mojom::RequestDestination::kEmpty:
+      case network::mojom::RequestDestination::kFencedframe:
       case network::mojom::RequestDestination::kFont:
       case network::mojom::RequestDestination::kFrame:
       case network::mojom::RequestDestination::kIframe:
       case network::mojom::RequestDestination::kImage:
+      case network::mojom::RequestDestination::kJson:
       case network::mojom::RequestDestination::kManifest:
       case network::mojom::RequestDestination::kObject:
       case network::mojom::RequestDestination::kPaintWorklet:
@@ -786,17 +777,14 @@ bool CorsURLLoaderFactory::IsValidRequest(
       case network::mojom::RequestDestination::kScript:
       case network::mojom::RequestDestination::kServiceWorker:
       case network::mojom::RequestDestination::kSharedWorker:
+      case network::mojom::RequestDestination::kSpeculationRules:
       case network::mojom::RequestDestination::kStyle:
+      case network::mojom::RequestDestination::kText:
       case network::mojom::RequestDestination::kTrack:
       case network::mojom::RequestDestination::kVideo:
       case network::mojom::RequestDestination::kWebBundle:
       case network::mojom::RequestDestination::kWorker:
       case network::mojom::RequestDestination::kXslt:
-      case network::mojom::RequestDestination::kFencedframe:
-      case network::mojom::RequestDestination::kDictionary:
-      case network::mojom::RequestDestination::kSpeculationRules:
-      case network::mojom::RequestDestination::kJson:
-      case network::mojom::RequestDestination::kSharedStorageWorklet:
         break;
       case network::mojom::RequestDestination::kWebIdentity:
       case network::mojom::RequestDestination::kEmailVerification:
@@ -856,8 +844,49 @@ bool CorsURLLoaderFactory::IsValidRequest(
       return false;
   }
 
+  if (ignore_isolated_world_origin_) {
+    // Normal web frame factories ignore isolated world origins. Clear any
+    // spoofed isolated_world_origin from the renderer so that downstream checks
+    // (e.g. ShouldAllowUnsafeHeaders) and CorsURLLoader do not see it.
+    request.isolated_world_origin = std::nullopt;
+  } else if (!process_id_.is_browser() && request.isolated_world_origin &&
+             base::FeatureList::IsEnabled(
+                 features::kEnforceIsolatedWorldOriginLock)) {
+    if (!isolated_world_origin_lock_ ||
+        !isolated_world_origin_lock_->IsSameOriginWith(
+            *request.isolated_world_origin)) {
+      url::debug::ScopedOriginCrashKey initiator_origin_lock_crash_key(
+          GetRequestInitiatorOriginLockCrashKey(),
+          base::OptionalToPtr(request_initiator_origin_lock_));
+      url::debug::ScopedOriginCrashKey isolated_origin_lock_crash_key(
+          GetIsolatedWorldOriginLockCrashKey(),
+          base::OptionalToPtr(isolated_world_origin_lock_));
+      url::debug::ScopedOriginCrashKey isolated_origin_crash_key(
+          GetIsolatedWorldOriginCrashKey(),
+          base::OptionalToPtr(request.isolated_world_origin));
+      mojo::ReportBadMessage(
+          "CorsURLLoaderFactory: isolated_world_origin lock mismatch");
+      return false;
+    }
+  }
+
   if (!IsValidCorsExemptHeaders(*context_->cors_exempt_header_list(),
                                 request.cors_exempt_headers)) {
+    return false;
+  }
+
+  const bool allow_unsafe_headers = cors::ShouldAllowUnsafeHeaders(
+      *origin_access_list_,
+      request.isolated_world_origin ? request.isolated_world_origin
+                                    : request.request_initiator,
+      request.url);
+  std::string forbidden_header;
+  if (!process_id_.is_browser() && !allow_unsafe_headers &&
+      ContainsForbiddenSecurityHeader(request.headers, &forbidden_header)) {
+    SCOPED_CRASH_KEY_STRING32("network", "forbidden_sec_header",
+                              forbidden_header);
+    mojo::ReportBadMessage(
+        "CorsURLLoaderFactory: Forbidden Sec- header from renderer");
     return false;
   }
 
@@ -887,9 +916,17 @@ bool CorsURLLoaderFactory::IsValidRequest(
   }
 
   if ((options & mojom::kURLLoadOptionAsCorsPreflight) &&
-      !IsCorsPreflighLoadOptionAllowed()) {
+      !allow_external_preflights_for_testing_) {
     mojo::ReportBadMessage(
         "CorsURLLoaderFactory: kURLLoadOptionAsCorsPreflight is set");
+    return false;
+  }
+
+  if ((options & mojom::kURLLoadOptionReadAndDiscardBody) &&
+      (options & mojom::kURLLoadOptionSniffMimeType)) {
+    mojo::ReportBadMessage(
+        "CorsURLLoaderFactory: kURLLoadOptionReadAndDiscardBody and "
+        "kURLLoadOptionSniffMimeType cannot be used together");
     return false;
   }
 
@@ -908,13 +945,8 @@ bool CorsURLLoaderFactory::IsValidRequest(
     return false;
   }
 
-  // Don't allow forbidden methods for any requests except RequestMode::kNoCors.
-  // Don't allow CONNECT method for any request.
-  if ((request.mode != mojom::RequestMode::kNoCors &&
-       cors::IsForbiddenMethod(request.method)) ||
-      (request.mode == mojom::RequestMode::kNoCors &&
-       base::EqualsCaseInsensitiveASCII(
-           request.method, net::HttpRequestHeaders::kConnectMethod))) {
+  // Don't allow forbidden methods.
+  if (cors::IsForbiddenMethod(request.method)) {
     mojo::ReportBadMessage("CorsURLLoaderFactory: Forbidden method");
     return false;
   }
@@ -984,32 +1016,6 @@ mojom::SharedDictionaryAccessObserver*
 CorsURLLoaderFactory::GetSharedDictionaryAccessObserver() const {
   return shared_dictionary_observer_ ? shared_dictionary_observer_.get()
                                      : nullptr;
-}
-
-net::handles::NetworkHandle CorsURLLoaderFactory::GetBoundNetworkForTesting()
-    const {
-  CHECK(!factory_override_);
-  return network_loader_factory_->GetBoundNetworkForTesting();  // IN-TEST
-}
-
-void CorsURLLoaderFactory::CancelRequestsIfNonceMatchesAndUrlNotExempted(
-    const base::UnguessableToken& nonce,
-    const std::set<GURL>& exemptions) {
-  auto iterate_over_set = [&nonce, &exemptions](auto& url_loaders) {
-    // Cancelling the request may cause the URL loader to be deleted from the
-    // data structure, invalidating the iterator if it is currently pointing to
-    // that element. So advance to the next element first and delete the
-    // previous one.
-    for (auto loader_it = url_loaders.begin(); loader_it != url_loaders.end();
-         /* iteration performed inside the loop */) {
-      auto* loader = loader_it->get();
-      ++loader_it;
-      loader->CancelRequestIfNonceMatchesAndUrlNotExempted(nonce, exemptions);
-    }
-  };
-
-  iterate_over_set(url_loaders_);
-  iterate_over_set(cors_url_loaders_);
 }
 
 }  // namespace network::cors

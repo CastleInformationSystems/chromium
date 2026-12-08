@@ -105,6 +105,61 @@ TEST_F(XdgActivationTest, RequestNewToken) {
   }
 }
 
+// Tests that a token requested after a click in a bubble (a wl_subsurface,
+// e.g. the profile menu) names the bubble's toplevel as the requestor surface
+// rather than the bubble's own surface, which compositors don't accept.
+TEST_F(XdgActivationTest, RequestNewTokenFromBubbleUsesToplevelSurface) {
+  MockWaylandPlatformWindowDelegate delegate(connection_.get());
+  MockWaylandPlatformWindowDelegate bubble_delegate(connection_.get());
+
+  window_.reset();
+
+  auto toplevel = CreateWaylandWindowWithParams(
+      PlatformWindowType::kWindow, kDefaultBounds, &delegate,
+      gfx::kNullAcceleratedWidget, true /*inactive*/);
+  auto bubble = CreateWaylandWindowWithParams(
+      PlatformWindowType::kBubble, gfx::Rect(10, 10, 50, 50), &bubble_delegate,
+      toplevel->GetWidget(), true /*inactive*/);
+  ASSERT_TRUE(bubble);
+  ASSERT_TRUE(bubble->AsWaylandBubble());
+  ActivateSurface(toplevel->root_surface()->get_surface_id());
+
+  // Emulate a mouse press on the bubble.
+  SetPointerFocusedWindow(bubble.get());
+  connection_->serial_tracker().UpdateSerial(wl::SerialType::kMousePress, 42);
+
+  PostToServerAndWait([toplevel_id = toplevel->root_surface()->get_surface_id(),
+                       bubble_id = bubble->root_surface()->get_surface_id()](
+                          wl::TestWaylandServerThread* server) {
+    auto* const xdg_activation = server->xdg_activation_v1();
+    auto* const toplevel_surface =
+        server->GetObject<wl::MockSurface>(toplevel_id)->resource();
+    auto* const bubble_surface =
+        server->GetObject<wl::MockSurface>(bubble_id)->resource();
+    EXPECT_CALL(*xdg_activation, TokenSetSurface(_, _, bubble_surface))
+        .Times(0);
+    EXPECT_CALL(*xdg_activation, TokenSetSurface(_, _, toplevel_surface));
+    EXPECT_CALL(*xdg_activation, TokenCommit(_, _));
+  });
+
+  ::testing::StrictMock<
+      base::MockCallback<base::nix::XdgActivationTokenCallback>>
+      callback;
+  EXPECT_CALL(callback, Run(std::string(kMockStaticTestToken)));
+  connection_->xdg_activation()->RequestNewToken(callback.Get());
+  PostToServerAndWait(
+      [](wl::TestWaylandServerThread* server) {
+        auto* const xdg_activation = server->xdg_activation_v1();
+        ASSERT_TRUE(xdg_activation);
+        ASSERT_TRUE(xdg_activation->get_token());
+        xdg_activation_token_v1_send_done(
+            xdg_activation->get_token()->resource(), kMockStaticTestToken);
+      },
+      true);
+
+  SetPointerFocusedWindow(nullptr);
+}
+
 // Tests that showing a new window automatically requests a token.
 TEST_F(XdgActivationTest, RequestOnShow) {
   MockWaylandPlatformWindowDelegate delegate(connection_.get());
@@ -138,6 +193,83 @@ TEST_F(XdgActivationTest, RequestNewToken_TooManyRequests) {
       callback;
   EXPECT_CALL(callback, Run(std::string()));
   connection_->xdg_activation()->RequestNewToken(callback.Get());
+}
+
+TEST_F(XdgActivationTest, MultipleActivateCallsNoClobber) {
+  MockWaylandPlatformWindowDelegate delegate(connection_.get());
+
+  // Create a window with inactive = true to avoid automatic activation on show.
+  auto window = CreateWaylandWindowWithParams(
+      PlatformWindowType::kWindow, kDefaultBounds, &delegate,
+      gfx::kNullAcceleratedWidget, true /*inactive*/);
+
+  // Set a launch token.
+  const std::string kLaunchToken = "LAUNCH_TOKEN";
+  base::nix::SetActivationToken(kLaunchToken);
+
+  // First Activate call. It should consume the launch token and store it as pending.
+  window->Activate();
+
+  // Verify that the launch token was consumed from global state.
+  EXPECT_FALSE(base::nix::TakeXdgActivationToken().has_value());
+
+  // Second Activate call. It should NOT request a new token.
+  window->Activate();
+
+  // Verify on the server that no token request was received.
+  PostToServerAndWait([](wl::TestWaylandServerThread* server) {
+    auto* const xdg_activation = server->xdg_activation_v1();
+    ASSERT_TRUE(xdg_activation);
+    EXPECT_FALSE(xdg_activation->get_token());
+  });
+
+  // Now we configure the window. The client should use the pending launch token.
+  auto surface_id = window->root_surface()->get_surface_id();
+  PostToServerAndWait([surface_id, kLaunchToken](wl::TestWaylandServerThread* server) {
+    auto* const xdg_activation = server->xdg_activation_v1();
+    auto* const surface =
+        server->GetObject<wl::MockSurface>(surface_id)->resource();
+    // Expect that the server receives the Activate request with the launch token.
+    EXPECT_CALL(*xdg_activation, Activate(_, _, StrEq(kLaunchToken), surface)).Times(1);
+  });
+
+  // Trigger configure.
+  ActivateSurface(surface_id);
+  SyncDisplay();
+}
+
+TEST_F(XdgActivationTest, ActivateWithInitPropertiesToken) {
+  MockWaylandPlatformWindowDelegate delegate(connection_.get());
+
+  const std::string kStartupId = "PROPERTIES_TOKEN";
+  const std::string kGlobalToken = "GLOBAL_TOKEN_SHOULD_NOT_BE_USED";
+  base::nix::SetActivationToken(kGlobalToken);
+
+  PlatformWindowInitProperties properties;
+  properties.bounds = kDefaultBounds;
+  properties.type = PlatformWindowType::kWindow;
+  properties.startup_id = kStartupId;
+
+  auto window = delegate.CreateWaylandWindow(connection_.get(), std::move(properties));
+  window->Show(true /*inactive*/);
+
+  // Verify that the global token was NOT consumed.
+  auto global_token = base::nix::TakeXdgActivationToken();
+  ASSERT_TRUE(global_token.has_value());
+  EXPECT_EQ(global_token.value(), kGlobalToken);
+
+  auto surface_id = window->root_surface()->get_surface_id();
+  PostToServerAndWait([surface_id, kStartupId](wl::TestWaylandServerThread* server) {
+    auto* const xdg_activation = server->xdg_activation_v1();
+    auto* const surface =
+        server->GetObject<wl::MockSurface>(surface_id)->resource();
+    // Expect that the server receives the Activate request with the properties token.
+    EXPECT_CALL(*xdg_activation, Activate(_, _, StrEq(kStartupId), surface)).Times(1);
+  });
+
+  // Trigger configure.
+  ActivateSurface(surface_id);
+  SyncDisplay();
 }
 
 }  // namespace ui

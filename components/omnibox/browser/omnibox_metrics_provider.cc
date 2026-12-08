@@ -8,9 +8,9 @@
 #include <string_view>
 #include <vector>
 
-#include "base/containers/fixed_flat_map.h"
 #include "base/functional/bind.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/notreached.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
@@ -19,15 +19,18 @@
 #include "components/omnibox/browser/autocomplete_match.h"
 #include "components/omnibox/browser/autocomplete_provider.h"
 #include "components/omnibox/browser/autocomplete_result.h"
+#include "components/omnibox/browser/cross_device_tab_provider.h"
 #include "components/omnibox/browser/omnibox_field_trial.h"
 #include "components/omnibox/browser/omnibox_log.h"
 #include "components/omnibox/common/logger.h"
+#include "components/omnibox/common/omnibox_metrics_utils.h"
 #include "services/metrics/public/cpp/metrics_utils.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "services/metrics/public/cpp/ukm_recorder.h"
 #include "third_party/metrics_proto/omnibox_event.pb.h"
 #include "third_party/metrics_proto/omnibox_input_type.pb.h"
 #include "third_party/metrics_proto/omnibox_scoring_signals.pb.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 
 using metrics::OmniboxEventProto;
 
@@ -49,9 +52,9 @@ void GetScoringSignalsForLogging(const OmniboxScoringSignals& scoring_signals,
   // - autocomplete_controller.cc `RecordScoringSignalCoverageForProvider()`
   // - omnibox_metrics_provider.cc `GetScoringSignalsForLogging()`
   // - omnibox.mojom `struct Signals`
-  // - omnibox_page_handler.cc
+  // - omnibox_internals_page_handler.cc
   //   `TypeConverter<AutocompleteMatch::ScoringSignals, mojom::SignalsPtr>`
-  // - omnibox_page_handler.cc `TypeConverter<mojom::SignalsPtr,
+  // - omnibox_internals_page_handler.cc `TypeConverter<mojom::SignalsPtr,
   //   AutocompleteMatch::ScoringSignals>`
   // - omnibox_util.ts `signalNames`
   // - omnibox/histograms.xml
@@ -186,91 +189,63 @@ void OmniboxMetricsProvider::ProvideCurrentSessionData(
 ClientSummarizedResultType
 OmniboxMetricsProvider::GetClientSummarizedResultType(
     metrics::OmniboxEventProto::Suggestion::ResultType type) {
-  static constexpr auto kResultTypesToClientSummarizedResultTypes =
-      base::MakeFixedFlatMap<OmniboxEventProto::Suggestion::ResultType,
-                             ClientSummarizedResultType>({
-          {OmniboxEventProto::Suggestion::URL_WHAT_YOU_TYPED,
-           ClientSummarizedResultType::kUrl},
-          {OmniboxEventProto::Suggestion::HISTORY_URL,
-           ClientSummarizedResultType::kUrl},
-          {OmniboxEventProto::Suggestion::HISTORY_TITLE,
-           ClientSummarizedResultType::kUrl},
-          {OmniboxEventProto::Suggestion::HISTORY_BODY,
-           ClientSummarizedResultType::kUrl},
-          {OmniboxEventProto::Suggestion::HISTORY_KEYWORD,
-           ClientSummarizedResultType::kUrl},
-          {OmniboxEventProto::Suggestion::NAVSUGGEST,
-           ClientSummarizedResultType::kUrl},
-          {OmniboxEventProto::Suggestion::BOOKMARK_TITLE,
-           ClientSummarizedResultType::kUrl},
-          {OmniboxEventProto::Suggestion::NAVSUGGEST_PERSONALIZED,
-           ClientSummarizedResultType::kUrl},
-          {OmniboxEventProto::Suggestion::CLIPBOARD_URL,
-           ClientSummarizedResultType::kUrl},
-          {OmniboxEventProto::Suggestion::PHYSICAL_WEB,
-           ClientSummarizedResultType::kUrl},
-          {OmniboxEventProto::Suggestion::PHYSICAL_WEB_OVERFLOW,
-           ClientSummarizedResultType::kUrl},  // More like a URL than a search.
-          {OmniboxEventProto::Suggestion::DOCUMENT,
-           ClientSummarizedResultType::kUrl},
-          {OmniboxEventProto::Suggestion::SEARCH_WHAT_YOU_TYPED,
-           ClientSummarizedResultType::kSearch},
-          {OmniboxEventProto::Suggestion::SEARCH_HISTORY,
-           ClientSummarizedResultType::kSearch},
-          {OmniboxEventProto::Suggestion::SEARCH_SUGGEST,
-           ClientSummarizedResultType::kSearch},
-          {OmniboxEventProto::Suggestion::SEARCH_OTHER_ENGINE,
-           ClientSummarizedResultType::kSearch},
-          {OmniboxEventProto::Suggestion::SEARCH_SUGGEST_ENTITY,
-           ClientSummarizedResultType::kSearch},
-          {OmniboxEventProto::Suggestion::SEARCH_SUGGEST_TAIL,
-           ClientSummarizedResultType::kSearch},
-          {OmniboxEventProto::Suggestion::SEARCH_SUGGEST_PERSONALIZED,
-           ClientSummarizedResultType::kSearch},
-          {OmniboxEventProto::Suggestion::SEARCH_SUGGEST_PROFILE,
-           ClientSummarizedResultType::kSearch},
-          {OmniboxEventProto::Suggestion::SEARCH_SUGGEST_ANSWER,
-           ClientSummarizedResultType::kSearch},
-          {OmniboxEventProto::Suggestion::CALCULATOR,
-           ClientSummarizedResultType::kSearch},
-          {OmniboxEventProto::Suggestion::CLIPBOARD_TEXT,
-           ClientSummarizedResultType::kSearch},
-          {OmniboxEventProto::Suggestion::CLIPBOARD_IMAGE,
-           ClientSummarizedResultType::kSearch},
-          {OmniboxEventProto::Suggestion::EXTENSION_APP,
-           ClientSummarizedResultType::kApp},
-          {OmniboxEventProto::Suggestion::APP,
-           ClientSummarizedResultType::kApp},
-          {OmniboxEventProto::Suggestion::CONTACT,
-           ClientSummarizedResultType::kContact},
-          {OmniboxEventProto::Suggestion::APP_RESULT,
-           ClientSummarizedResultType::kOnDevice},
-          {OmniboxEventProto::Suggestion::LEGACY_ON_DEVICE,
-           ClientSummarizedResultType::kOnDevice},
-          {OmniboxEventProto::Suggestion::TILE_SUGGESTION,
-           ClientSummarizedResultType::kSearch},
-          {OmniboxEventProto::Suggestion::HISTORY_CLUSTER,
-           ClientSummarizedResultType::kUrl},
-          {OmniboxEventProto::Suggestion::OPEN_TAB,
-           ClientSummarizedResultType::kUrl},
-          {OmniboxEventProto::Suggestion::STARTER_PACK,
-           ClientSummarizedResultType::kUrl},
-          {OmniboxEventProto::Suggestion::TAB_SWITCH,
-           ClientSummarizedResultType::kUrl},
-          {OmniboxEventProto::Suggestion::PEDAL,
-           ClientSummarizedResultType::kUrl},
-          {OmniboxEventProto::Suggestion::HISTORY_EMBEDDINGS,
-           ClientSummarizedResultType::kUrl},
-          {OmniboxEventProto::Suggestion::FEATURED_ENTERPRISE_SEARCH,
-           ClientSummarizedResultType::kSearch},
-          {OmniboxEventProto::Suggestion::HISTORY_EMBEDDINGS_ANSWER,
-           ClientSummarizedResultType::kUrl},
-      });
-
-  const auto it = kResultTypesToClientSummarizedResultTypes.find(type);
-  return it == kResultTypesToClientSummarizedResultTypes.cend()
-             ? ClientSummarizedResultType::kUnknown
-             : it->second;
+  using Suggestion = OmniboxEventProto::Suggestion;
+  // No default case, so adding a ResultType fails to compile until it's
+  // mapped here. Map each type the way the server-side summary does, even
+  // where that reads oddly (NULL_RESULT_MESSAGE as on-device), so client and
+  // server numbers stay comparable.
+  switch (type) {
+    case Suggestion::URL_WHAT_YOU_TYPED:
+    case Suggestion::HISTORY_URL:
+    case Suggestion::HISTORY_TITLE:
+    case Suggestion::HISTORY_BODY:
+    case Suggestion::HISTORY_KEYWORD:
+    case Suggestion::NAVSUGGEST:
+    case Suggestion::BOOKMARK_TITLE:
+    case Suggestion::NAVSUGGEST_PERSONALIZED:
+    case Suggestion::CLIPBOARD_URL:
+    case Suggestion::PHYSICAL_WEB:
+    case Suggestion::PHYSICAL_WEB_OVERFLOW:  // More like a URL than a search.
+    case Suggestion::DOCUMENT:
+    case Suggestion::HISTORY_CLUSTER:
+    case Suggestion::OPEN_TAB:
+    case Suggestion::STARTER_PACK:
+    case Suggestion::TAB_SWITCH:
+    case Suggestion::PEDAL:
+    case Suggestion::HISTORY_EMBEDDINGS:
+    case Suggestion::HISTORY_EMBEDDINGS_ANSWER:
+    case Suggestion::CROSS_DEVICE_TAB:
+    case Suggestion::TAB_GROUP:
+    case Suggestion::RECENTLY_CLOSED_TAB:
+      return ClientSummarizedResultType::kUrl;
+    case Suggestion::SEARCH_WHAT_YOU_TYPED:
+    case Suggestion::SEARCH_HISTORY:
+    case Suggestion::SEARCH_SUGGEST:
+    case Suggestion::SEARCH_OTHER_ENGINE:
+    case Suggestion::SEARCH_SUGGEST_ENTITY:
+    case Suggestion::SEARCH_SUGGEST_TAIL:
+    case Suggestion::SEARCH_SUGGEST_PERSONALIZED:
+    case Suggestion::SEARCH_SUGGEST_PROFILE:
+    case Suggestion::SEARCH_SUGGEST_ANSWER:
+    case Suggestion::CALCULATOR:
+    case Suggestion::CLIPBOARD_TEXT:
+    case Suggestion::CLIPBOARD_IMAGE:
+    case Suggestion::TILE_SUGGESTION:
+    case Suggestion::FEATURED_ENTERPRISE_SEARCH:
+      return ClientSummarizedResultType::kSearch;
+    case Suggestion::EXTENSION_APP:
+    case Suggestion::APP:
+      return ClientSummarizedResultType::kApp;
+    case Suggestion::CONTACT:
+      return ClientSummarizedResultType::kContact;
+    case Suggestion::APP_RESULT:
+    case Suggestion::LEGACY_ON_DEVICE:
+    case Suggestion::NULL_RESULT_MESSAGE:
+      return ClientSummarizedResultType::kOnDevice;
+    case Suggestion::UNKNOWN_RESULT_TYPE:
+      return ClientSummarizedResultType::kUnknown;
+  }
+  NOTREACHED();
 }
 
 void OmniboxMetricsProvider::OnURLOpenedFromOmnibox(OmniboxLog* log) {
@@ -289,6 +264,7 @@ void OmniboxMetricsProvider::OnURLOpenedFromOmnibox(OmniboxLog* log) {
     RecordMetrics(*log);
     RecordZeroPrefixPrecisionRecallUsage(*log);
     RecordContextualSearchPrecisionRecallUsage(*log);
+    RecordAgenticUpdatePrecisionRecallUsage(*log);
   }
 }
 
@@ -307,8 +283,8 @@ void OmniboxMetricsProvider::RecordOmniboxEvent(const OmniboxLog& log) {
   omnibox_event->set_just_deleted_text(log.just_deleted_text);
   omnibox_event->set_num_typed_terms(static_cast<int>(terms.size()));
   omnibox_event->set_selected_index(log.selection.line);
-  omnibox_event->set_selected_tab_match(log.disposition ==
-                                        WindowOpenDisposition::SWITCH_TO_TAB);
+  omnibox_event->set_selected_tab_match(
+      log.disposition == ui::mojom::WindowOpenDisposition::kSwitchToTab);
   if (log.completed_length != std::u16string::npos)
     omnibox_event->set_completed_length(log.completed_length);
   // Set the typing duration only if set/valid.
@@ -414,6 +390,69 @@ void OmniboxMetricsProvider::RecordMetrics(const OmniboxLog& log) {
       "Omnibox.SuggestionUsed.ClientSummarizedResultType",
       client_summarized_result_type);
 
+  // Only log when an active tool or model is specified to avoid logging regular
+  // searches.
+  if (log.input_state.active_tool != omnibox::TOOL_MODE_UNSPECIFIED ||
+      log.input_state.active_model != omnibox::MODEL_MODE_UNSPECIFIED) {
+    bool has_non_trivial_match = false;
+    for (const auto& match : *log.result) {
+      if (!match.IsVerbatimType()) {
+        has_non_trivial_match = true;
+        break;
+      }
+    }
+
+    std::string tool_str = GetToolModeString(log.input_state.active_tool);
+    std::string model_str = GetModelModeString(log.input_state.active_model);
+
+    bool tool_specified =
+        log.input_state.active_tool != omnibox::TOOL_MODE_UNSPECIFIED;
+    bool model_specified =
+        log.input_state.active_model != omnibox::MODEL_MODE_UNSPECIFIED;
+
+    if (tool_specified) {
+      base::UmaHistogramBoolean(
+          base::StrCat(
+              {"Omnibox.NonTrivialSuggestions.Recall.ByToolType.", tool_str}),
+          has_non_trivial_match);
+    }
+    if (model_specified) {
+      base::UmaHistogramBoolean(
+          base::StrCat(
+              {"Omnibox.NonTrivialSuggestions.Recall.ByModel.", model_str}),
+          has_non_trivial_match);
+    }
+    if (tool_specified && model_specified) {
+      base::UmaHistogramBoolean(
+          base::StrCat({"Omnibox.NonTrivialSuggestions.Recall.ByToolType.",
+                        tool_str, ".ByModel.", model_str}),
+          has_non_trivial_match);
+    }
+
+    if (has_non_trivial_match) {
+      bool selected_non_trivial = !autocomplete_match.IsVerbatimType();
+
+      if (tool_specified) {
+        base::UmaHistogramBoolean(
+            base::StrCat({"Omnibox.NonTrivialSuggestions.Precision.ByToolType.",
+                          tool_str}),
+            selected_non_trivial);
+      }
+      if (model_specified) {
+        base::UmaHistogramBoolean(
+            base::StrCat({"Omnibox.NonTrivialSuggestions.Precision.ByModel.",
+                          model_str}),
+            selected_non_trivial);
+      }
+      if (tool_specified && model_specified) {
+        base::UmaHistogramBoolean(
+            base::StrCat({"Omnibox.NonTrivialSuggestions.Precision.ByToolType.",
+                          tool_str, ".ByModel.", model_str}),
+            selected_non_trivial);
+      }
+    }
+  }
+
   if (log.session->zero_prefix_search_suggestions_shown_in_session ||
       log.session->typed_search_suggestions_shown_in_session) {
     base::UmaHistogramEnumeration(
@@ -478,6 +517,8 @@ void OmniboxMetricsProvider::RecordMetrics(const OmniboxLog& log) {
                       page_context}),
         ClientSummarizedResultType::kUrl);
   }
+
+  CrossDeviceTabProvider::RecordInteractionMetrics(log);
 
   // Log UKM event.
   if (log.ukm_source_id == ukm::kInvalidSourceId) {
@@ -580,4 +621,26 @@ void OmniboxMetricsProvider::RecordContextualSearchPrecisionRecallUsage(
   }
   base::UmaHistogramBoolean("Omnibox.LensAction.Recall", lens_action_shown);
   base::UmaHistogramBoolean("Omnibox.LensAction.Usage", lens_action_selected);
+}
+
+void OmniboxMetricsProvider::RecordAgenticUpdatePrecisionRecallUsage(
+    const OmniboxLog& log) {
+  if (log.selection.line < 0 || log.selection.line >= log.result->size() ||
+      !log.session) {
+    return;
+  }
+
+  bool agentic_update_selected =
+      log.result->match_at(log.selection.line).IsAgenticUpdateSuggestion();
+  bool agentic_update_shown =
+      log.session->agentic_update_suggestions_shown_in_session;
+
+  if (agentic_update_shown) {
+    base::UmaHistogramBoolean("Omnibox.AgenticUpdateSuggestion.Precision",
+                              agentic_update_selected);
+  }
+  base::UmaHistogramBoolean("Omnibox.AgenticUpdateSuggestion.Recall",
+                            agentic_update_shown);
+  base::UmaHistogramBoolean("Omnibox.AgenticUpdateSuggestion.Usage",
+                            agentic_update_selected);
 }

@@ -12,7 +12,6 @@
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/trace_event/trace_event.h"
@@ -35,11 +34,13 @@
 #include "media/capture/video/video_capture_device_client.h"
 #include "media/capture/video/video_frame_receiver.h"
 #include "media/capture/video/video_frame_receiver_on_task_runner.h"
+#include "media/webrtc/webrtc_features.h"
 #include "third_party/blink/public/common/mediastream/media_stream_request.h"
 
 #if BUILDFLAG(ENABLE_SCREEN_CAPTURE)
 #include "content/browser/media/capture/desktop_capture_device_uma_types.h"
 #include "content/browser/media/capture/web_contents_video_capture_device.h"
+#include "services/viz/privileged/mojom/compositing/frame_sink_video_capture.mojom-shared.h"
 #if !BUILDFLAG(IS_IOS)
 #if defined(USE_AURA)
 #include "content/browser/media/capture/aura_window_video_capture_device.h"
@@ -47,8 +48,8 @@
 #include "content/browser/media/capture/desktop_capture_device.h"
 #endif  // !BUILDFLAG(IS_IOS)
 #if BUILDFLAG(IS_MAC)
-#include "content/browser/media/capture/capture_util_mac.h"
 #include "content/browser/media/capture/desktop_capture_device_mac.h"
+#include "content/browser/media/capture/desktop_capture_util_mac.h"
 #include "content/browser/media/capture/pip_screen_capture_coordinator_impl.h"
 #include "content/browser/media/capture/views_widget_video_capture_device_mac.h"
 #endif
@@ -164,7 +165,7 @@ void ReportDesktopCaptureImplementationAndType(
   constexpr int kDesktopIdTypeCount = 4;
   static_assert(kDesktopIdTypeCount * kImplementationCount ==
                 DesktopCaptureImplementationAndType::kMaxValue + 1);
-  DCHECK_LT(type, kDesktopIdTypeCount);
+  CHECK_LT(type, kDesktopIdTypeCount, base::NotFatalUntil::M158);
   auto implementation_and_type =
       static_cast<DesktopCaptureImplementationAndType>(
           implementation * kDesktopIdTypeCount + type);
@@ -180,7 +181,7 @@ DesktopCaptureImplementation CreatePlatformDependentVideoCaptureDevice(
         pip_screen_capture_coordinator_proxy,
     std::unique_ptr<media::VideoCaptureDevice>& device_out,
     media::VideoCaptureDeviceClient* device_client) {
-  DCHECK_EQ(device_out.get(), nullptr);
+  CHECK_EQ(device_out.get(), nullptr, base::NotFatalUntil::M158);
 #if BUILDFLAG(IS_MAC)
   // Use ScreenCaptureKit with picker if specified. `desktop_id` for the picker
   // is not compatible with the other implementations.
@@ -198,7 +199,8 @@ DesktopCaptureImplementation CreatePlatformDependentVideoCaptureDevice(
       (desktop_id.type == DesktopMediaID::TYPE_SCREEN &&
        base::FeatureList::IsEnabled(kScreenCaptureKitMacScreen))) {
     device_out = CreateScreenCaptureKitDeviceMac(
-        desktop_id, std::move(pip_screen_capture_coordinator_proxy));
+        desktop_id, /*is_native_picker=*/false,
+        std::move(pip_screen_capture_coordinator_proxy));
     if (device_out) {
       return kScreenCaptureKitDeviceMac;
     }
@@ -226,8 +228,10 @@ InProcessVideoCaptureDeviceLauncher::InProcessVideoCaptureDeviceLauncher(
       native_screen_capture_picker_(picker) {}
 
 InProcessVideoCaptureDeviceLauncher::~InProcessVideoCaptureDeviceLauncher() {
-  DCHECK_CURRENTLY_ON(BrowserThread::IO);
-  DCHECK(state_ == State::READY_TO_LAUNCH);
+  CHECK_CURRENTLY_ON(BrowserThread::IO, base::NotFatalUntil::M158);
+  CHECK(state_ == State::READY_TO_LAUNCH, base::NotFatalUntil::M158);
+  // OnDeviceStarted() runs `done_cb_` before the launcher can be destroyed.
+  DCHECK(!done_cb_);
 }
 
 void InProcessVideoCaptureDeviceLauncher::LaunchDeviceAsync(
@@ -238,8 +242,10 @@ void InProcessVideoCaptureDeviceLauncher::LaunchDeviceAsync(
     base::OnceClosure /* connection_lost_cb */,
     Callbacks* callbacks,
     base::OnceClosure done_cb) {
-  DCHECK_CURRENTLY_ON(BrowserThread::IO);
-  DCHECK(state_ == State::READY_TO_LAUNCH);
+  CHECK_CURRENTLY_ON(BrowserThread::IO, base::NotFatalUntil::M158);
+  CHECK(state_ == State::READY_TO_LAUNCH, base::NotFatalUntil::M158);
+  CHECK(!done_cb_);
+  done_cb_ = std::move(done_cb);
 
   if (receiver_on_io_thread) {
     std::ostringstream string_stream;
@@ -256,12 +262,15 @@ void InProcessVideoCaptureDeviceLauncher::LaunchDeviceAsync(
       receiver_on_io_thread, GetIOThreadTaskRunner({}));
 
   base::OnceClosure start_capture_closure;
-  // Use of Unretained |this| is safe, because |done_cb| guarantees that |this|
-  // stays alive.
+  // If the IO thread has stopped when the device thread runs this callback, the
+  // callback is destroyed on the device thread. Thus it must not own objects
+  // that must be destroyed on the IO thread, like `done_cb_`. The WeakPtr is
+  // only a safeguard: `done_cb_` keeps the owner of `this` alive until the
+  // launch completes.
   ReceiveDeviceCallback after_start_capture_callback =
-      base::BindPostTaskToCurrentDefault(base::BindOnce(
-          &InProcessVideoCaptureDeviceLauncher::OnDeviceStarted,
-          base::Unretained(this), callbacks, std::move(done_cb)));
+      base::BindPostTaskToCurrentDefault(
+          base::BindOnce(&InProcessVideoCaptureDeviceLauncher::OnDeviceStarted,
+                         weak_factory_.GetWeakPtr(), callbacks));
 
   switch (stream_type) {
     case blink::mojom::MediaStreamType::DEVICE_VIDEO_CAPTURE:
@@ -272,7 +281,7 @@ void InProcessVideoCaptureDeviceLauncher::LaunchDeviceAsync(
     case blink::mojom::MediaStreamType::GUM_TAB_VIDEO_CAPTURE:
       start_capture_closure = base::BindOnce(
           &InProcessVideoCaptureDeviceLauncher::DoStartTabCaptureOnDeviceThread,
-          base::Unretained(this), device_id, params, std::move(receiver),
+          device_id, params, prefer_shared_memory_buffers_, std::move(receiver),
           std::move(after_start_capture_callback));
       break;
 
@@ -292,7 +301,7 @@ void InProcessVideoCaptureDeviceLauncher::LaunchDeviceAsync(
         start_capture_closure = base::BindOnce(
             &InProcessVideoCaptureDeviceLauncher::
                 DoStartFakeDisplayCaptureOnDeviceThread,
-            base::Unretained(this), desktop_id, params,
+            desktop_id, params,
             CreateDeviceClient(media::VideoCaptureBufferType::kSharedMemory,
                                kMaxNumberOfBuffers, std::move(receiver),
                                std::move(receiver_on_io_thread)),
@@ -316,8 +325,8 @@ void InProcessVideoCaptureDeviceLauncher::LaunchDeviceAsync(
         start_capture_closure = base::BindOnce(
             &InProcessVideoCaptureDeviceLauncher::
                 DoStartTabCaptureOnDeviceThread,
-            base::Unretained(this), device_id, params, std::move(receiver),
-            std::move(after_start_capture_callback));
+            device_id, params, prefer_shared_memory_buffers_,
+            std::move(receiver), std::move(after_start_capture_callback));
         break;
       }
 
@@ -326,27 +335,43 @@ void InProcessVideoCaptureDeviceLauncher::LaunchDeviceAsync(
         // For the other capturers, when a bug reports the type of capture it's
         // easy enough to determine which capturer was used, but it's a little
         // fuzzier with window capture.
-        TRACE_EVENT_INSTANT0(
+        TRACE_EVENT_INSTANT(
             TRACE_DISABLED_BY_DEFAULT("video_and_image_capture"),
-            "UsingVizFrameSinkCapturer", TRACE_EVENT_SCOPE_THREAD);
+            "UsingVizFrameSinkCapturer");
         start_capture_closure = base::BindOnce(
             &InProcessVideoCaptureDeviceLauncher::
                 DoStartVizFrameSinkWindowCaptureOnDeviceThread,
-            base::Unretained(this), desktop_id, params, std::move(receiver),
-            std::move(after_start_capture_callback));
+            desktop_id, params, prefer_shared_memory_buffers_,
+            std::move(receiver), std::move(after_start_capture_callback));
         break;
       }
 #endif  // defined(USE_AURA) || BUILDFLAG(IS_MAC)
 
       // All cases other than tab capture or Aura desktop/window capture.
-      TRACE_EVENT_INSTANT0(TRACE_DISABLED_BY_DEFAULT("video_and_image_capture"),
-                           "UsingDesktopCapturer", TRACE_EVENT_SCOPE_THREAD);
+      TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("video_and_image_capture"),
+                          "UsingDesktopCapturer");
+
+      int max_buffer_count = kMaxNumberOfBuffers;
+      media::VideoCaptureBufferType buffer_type =
+          media::VideoCaptureBufferType::kSharedMemory;
+#if BUILDFLAG(IS_WIN)
+      // WGC (Windows Graphics Capture) is always used for window captures and
+      // conditionally enabled for screen captures.
+      const bool wgc_may_be_used =
+          desktop_id.type == DesktopMediaID::TYPE_WINDOW ||
+          IsWgcEnabledForScreenCapture();
+      if (!prefer_shared_memory_buffers_ &&
+          base::FeatureList::IsEnabled(features::kWebRtcAllowWgcUsingTexture) &&
+          wgc_may_be_used) {
+        buffer_type = media::VideoCaptureBufferType::kGpuMemoryBuffer;
+        max_buffer_count = 10;
+      }
+#endif
       start_capture_closure = base::BindOnce(
           &InProcessVideoCaptureDeviceLauncher::
               DoStartDesktopCaptureOnDeviceThread,
-          base::Unretained(this), desktop_id, params,
-          CreateDeviceClient(media::VideoCaptureBufferType::kSharedMemory,
-                             kMaxNumberOfBuffers, std::move(receiver),
+          native_screen_capture_picker_, desktop_id, params,
+          CreateDeviceClient(buffer_type, max_buffer_count, std::move(receiver),
                              std::move(receiver_on_io_thread)),
           std::move(after_start_capture_callback));
       break;
@@ -367,8 +392,14 @@ void InProcessVideoCaptureDeviceLauncher::LaunchDeviceAsync(
 #endif
 }
 
+void InProcessVideoCaptureDeviceLauncher::SetPreferSharedMemoryBuffers() {
+  CHECK_CURRENTLY_ON(BrowserThread::IO);
+  CHECK(state_ == State::READY_TO_LAUNCH);
+  prefer_shared_memory_buffers_ = true;
+}
+
 void InProcessVideoCaptureDeviceLauncher::AbortLaunch() {
-  DCHECK_CURRENTLY_ON(BrowserThread::IO);
+  CHECK_CURRENTLY_ON(BrowserThread::IO, base::NotFatalUntil::M158);
   if (state_ == State::DEVICE_START_IN_PROGRESS)
     state_ = State::DEVICE_START_ABORTING;
 }
@@ -379,7 +410,7 @@ InProcessVideoCaptureDeviceLauncher::CreateDeviceClient(
     int buffer_pool_max_buffer_count,
     std::unique_ptr<media::VideoFrameReceiver> receiver,
     base::WeakPtr<media::VideoFrameReceiver> receiver_on_io_thread) {
-  DCHECK_CURRENTLY_ON(BrowserThread::IO);
+  CHECK_CURRENTLY_ON(BrowserThread::IO, base::NotFatalUntil::M158);
 
 #if BUILDFLAG(IS_WIN)
   scoped_refptr<media::VideoCaptureBufferPool> buffer_pool =
@@ -410,11 +441,14 @@ InProcessVideoCaptureDeviceLauncher::CreateDeviceClient(
 
 void InProcessVideoCaptureDeviceLauncher::OnDeviceStarted(
     Callbacks* callbacks,
-    base::OnceClosure done_cb,
     std::unique_ptr<media::VideoCaptureDevice> device) {
-  DCHECK_CURRENTLY_ON(BrowserThread::IO);
+  CHECK_CURRENTLY_ON(BrowserThread::IO, base::NotFatalUntil::M158);
   State state_copy = state_;
   state_ = State::READY_TO_LAUNCH;
+  // Move `done_cb_` out before the callbacks run: they can call
+  // LaunchDeviceAsync() again, which sets `done_cb_`, and running `done_cb`
+  // can destroy `this`.
+  base::OnceClosure done_cb = std::move(done_cb_);
   if (!device) {
     switch (state_copy) {
       case State::DEVICE_START_IN_PROGRESS:
@@ -455,13 +489,18 @@ void InProcessVideoCaptureDeviceLauncher::OnDeviceStarted(
 void InProcessVideoCaptureDeviceLauncher::DoStartTabCaptureOnDeviceThread(
     const std::string& device_id,
     const media::VideoCaptureParams& params,
+    bool prefer_shared_memory_buffers,
     std::unique_ptr<media::VideoFrameReceiver> receiver,
     ReceiveDeviceCallback result_callback) {
-  DCHECK(device_task_runner_->BelongsToCurrentThread());
-
   std::unique_ptr<WebContentsVideoCaptureDevice> video_capture_device =
       WebContentsVideoCaptureDevice::Create(device_id);
   if (video_capture_device) {
+    if (prefer_shared_memory_buffers) {
+      // FrameSinkVideoCaptureDevice defaults to kPreferMappableSharedImage
+      // when unset; kDefault requests shared memory buffers from viz.
+      video_capture_device->SetBufferFormatPreference(
+          viz::mojom::BufferFormatPreference::kDefault);
+    }
     video_capture_device->AllocateAndStartWithReceiver(params,
                                                        std::move(receiver));
   }
@@ -473,10 +512,9 @@ void InProcessVideoCaptureDeviceLauncher::
     DoStartVizFrameSinkWindowCaptureOnDeviceThread(
         const DesktopMediaID& device_id,
         const media::VideoCaptureParams& params,
+        bool prefer_shared_memory_buffers,
         std::unique_ptr<media::VideoFrameReceiver> receiver,
         ReceiveDeviceCallback result_callback) {
-  DCHECK(device_task_runner_->BelongsToCurrentThread());
-
   std::unique_ptr<FrameSinkVideoCaptureDevice> video_capture_device;
 #if defined(USE_AURA)
   video_capture_device =
@@ -486,6 +524,12 @@ void InProcessVideoCaptureDeviceLauncher::
       std::make_unique<ViewsWidgetVideoCaptureDeviceMac>(device_id);
 #endif
   if (video_capture_device) {
+    if (prefer_shared_memory_buffers) {
+      // FrameSinkVideoCaptureDevice defaults to kPreferMappableSharedImage
+      // when unset; kDefault requests shared memory buffers from viz.
+      video_capture_device->SetBufferFormatPreference(
+          viz::mojom::BufferFormatPreference::kDefault);
+    }
     video_capture_device->AllocateAndStartWithReceiver(params,
                                                        std::move(receiver));
     IncrementDesktopCaptureCounters(device_id);
@@ -495,12 +539,12 @@ void InProcessVideoCaptureDeviceLauncher::
 #endif  // defined(USE_AURA) || BUILDFLAG(IS_MAC)
 
 void InProcessVideoCaptureDeviceLauncher::DoStartDesktopCaptureOnDeviceThread(
+    NativeScreenCapturePicker* picker,
     const DesktopMediaID& desktop_id,
     const media::VideoCaptureParams& params,
     std::unique_ptr<media::VideoCaptureDeviceClient> device_client,
     ReceiveDeviceCallback result_callback) {
-  DCHECK(device_task_runner_->BelongsToCurrentThread());
-  DCHECK(!desktop_id.is_null());
+  CHECK(!desktop_id.is_null(), base::NotFatalUntil::M158);
 
 #if BUILDFLAG(IS_MAC)
   // TODO(crbug.com/445202459): Refactor the calling code to avoid
@@ -508,7 +552,7 @@ void InProcessVideoCaptureDeviceLauncher::DoStartDesktopCaptureOnDeviceThread(
   GetUIThreadTaskRunner({})->PostTaskAndReplyWithResult(
       FROM_HERE,
       base::BindOnce([]() -> std::unique_ptr<PipScreenCaptureCoordinatorProxy> {
-        DCHECK_CURRENTLY_ON(BrowserThread::UI);
+        CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M158);
         if (auto* coordinator =
                 PipScreenCaptureCoordinatorImpl::GetInstance()) {
           return coordinator->CreateProxy();
@@ -517,30 +561,29 @@ void InProcessVideoCaptureDeviceLauncher::DoStartDesktopCaptureOnDeviceThread(
       }),
       base::BindOnce(&InProcessVideoCaptureDeviceLauncher::
                          OnPipScreenCaptureCoordinatorProxyCreated,
-                     weak_factory_.GetWeakPtr(), desktop_id, params,
-                     std::move(device_client), std::move(result_callback)));
+                     picker, desktop_id, params, std::move(device_client),
+                     std::move(result_callback)));
 #else
   OnPipScreenCaptureCoordinatorProxyCreated(
-      desktop_id, params, std::move(device_client), std::move(result_callback),
-      nullptr);
+      picker, desktop_id, params, std::move(device_client),
+      std::move(result_callback), nullptr);
 #endif
 }
 
 void InProcessVideoCaptureDeviceLauncher::
     OnPipScreenCaptureCoordinatorProxyCreated(
+        NativeScreenCapturePicker* picker,
         const DesktopMediaID& desktop_id,
         const media::VideoCaptureParams& params,
         std::unique_ptr<media::VideoCaptureDeviceClient> device_client,
         ReceiveDeviceCallback result_callback,
         std::unique_ptr<PipScreenCaptureCoordinatorProxy>
             pip_screen_capture_coordinator_proxy) {
-  DCHECK(device_task_runner_->BelongsToCurrentThread());
   std::unique_ptr<media::VideoCaptureDevice> video_capture_device;
   DesktopCaptureImplementation implementation =
       CreatePlatformDependentVideoCaptureDevice(
-          native_screen_capture_picker_, desktop_id,
-          std::move(pip_screen_capture_coordinator_proxy), video_capture_device,
-          device_client.get());
+          picker, desktop_id, std::move(pip_screen_capture_coordinator_proxy),
+          video_capture_device, device_client.get());
   std::ostringstream string_stream;
   string_stream << "InProcessVideoCaptureDeviceLauncher::"
                    "DoStartDesktopCaptureOnDeviceThread: implementation = "
@@ -563,10 +606,9 @@ void InProcessVideoCaptureDeviceLauncher::
         const media::VideoCaptureParams& params,
         std::unique_ptr<media::VideoCaptureDeviceClient> device_client,
         ReceiveDeviceCallback result_callback) {
-  DCHECK(device_task_runner_->BelongsToCurrentThread());
-  DCHECK_EQ(DesktopMediaID::kFakeId, desktop_id.id);
+  CHECK_EQ(DesktopMediaID::kFakeId, desktop_id.id, base::NotFatalUntil::M158);
 
-  fake_device_factory_ =
+  auto fake_device_factory =
       std::make_unique<media::FakeVideoCaptureDeviceFactory>();
   const base::CommandLine* command_line =
       base::CommandLine::ForCurrentProcess();
@@ -578,31 +620,37 @@ void InProcessVideoCaptureDeviceLauncher::
             command_line->GetSwitchValueASCII(
                 switches::kUseFakeDeviceForMediaStream),
             &config);
-    fake_device_factory_->SetToCustomDevicesConfig(config);
+    fake_device_factory->SetToCustomDevicesConfig(config);
   }
 
-  // base::Unretained() is safe because |this| owns |fake_device_factory_|.
-  fake_device_factory_->GetDevicesInfo(base::BindOnce(
+  media::FakeVideoCaptureDeviceFactory* factory_ptr = fake_device_factory.get();
+  factory_ptr->GetDevicesInfo(base::BindOnce(
       &InProcessVideoCaptureDeviceLauncher::OnFakeDevicesEnumerated,
-      base::Unretained(this), params, std::move(device_client),
+      std::move(fake_device_factory), params, std::move(device_client),
       std::move(result_callback)));
 }
 
 void InProcessVideoCaptureDeviceLauncher::OnFakeDevicesEnumerated(
+    std::unique_ptr<media::FakeVideoCaptureDeviceFactory> fake_device_factory,
     const media::VideoCaptureParams& params,
     std::unique_ptr<media::VideoCaptureDeviceClient> device_client,
     ReceiveDeviceCallback result_callback,
     std::vector<media::VideoCaptureDeviceInfo> devices_info) {
-  DCHECK(device_task_runner_->BelongsToCurrentThread());
-
   if (devices_info.empty()) {
     LOG(ERROR) << "Cannot start with no fake device config";
     std::move(result_callback).Run(nullptr);
     return;
   }
-  auto video_capture_device =
-      fake_device_factory_->CreateDevice(devices_info.front().descriptor)
-          .ReleaseDevice();
+  CHECK(fake_device_factory, base::NotFatalUntil::M158);
+  media::VideoCaptureErrorOrDevice video_capture_device_or_error =
+      fake_device_factory->CreateDevice(devices_info.front().descriptor);
+  if (!video_capture_device_or_error.ok()) {
+    LOG(ERROR) << "Failed to create fake device";
+    std::move(result_callback).Run(nullptr);
+    return;
+  }
+  std::unique_ptr<media::VideoCaptureDevice> video_capture_device =
+      video_capture_device_or_error.ReleaseDevice();
   video_capture_device->AllocateAndStart(params, std::move(device_client));
   std::move(result_callback).Run(std::move(video_capture_device));
 }

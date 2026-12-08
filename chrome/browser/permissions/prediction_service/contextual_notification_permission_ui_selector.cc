@@ -16,11 +16,14 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/permissions/quiet_notification_permission_ui_config.h"
 #include "chrome/browser/permissions/quiet_notification_permission_ui_state.h"
+#include "chrome/browser/safe_browsing/db/v5_get_hash_protocol_manager_factory.h"
 #include "chrome/browser/safe_browsing/safe_browsing_service.h"
 #include "chrome/common/chrome_features.h"
 #include "components/permissions/permission_request.h"
 #include "components/permissions/request_type.h"
 #include "components/safe_browsing/core/browser/db/database_manager.h"
+#include "components/safe_browsing/core/browser/db/v5_get_hash_protocol_manager.h"
+#include "content/public/browser/web_contents.h"
 
 namespace {
 
@@ -90,7 +93,7 @@ std::optional<Decision> GetDecisionBasedOnSiteReputation(
                                   Decision::ShowNoWarning());
     }
     case CrowdDenyPreloadData::SiteReputation::DISRUPTIVE_BEHAVIOR: {
-      DCHECK(!site_reputation->warning_only());
+      CHECK(!site_reputation->warning_only(), base::NotFatalUntil::M162);
 
       if (!base::FeatureList::IsEnabled(features::kQuietNotificationPrompts))
         return std::nullopt;
@@ -136,18 +139,27 @@ void ContextualNotificationPermissionUiSelector::SelectUiToUse(
     permissions::PermissionRequest* request,
     DecisionMadeCallback callback) {
   callback_ = std::move(callback);
-  DCHECK(callback_);
+  CHECK(callback_, base::NotFatalUntil::M162);
 
   if (!base::FeatureList::IsEnabled(features::kQuietNotificationPrompts)) {
     Notify(Decision::UseNormalUiAndShowNoWarning());
     return;
   }
 
+  safe_browsing::V5GetHashProtocolManager* v5_manager =
+      web_contents ? safe_browsing::V5GetHashProtocolManagerFactory::
+                         GetForBrowserContext(web_contents->GetBrowserContext())
+                   : nullptr;
+  base::WeakPtr<safe_browsing::V5GetHashProtocolManager>
+      v5_get_hash_protocol_manager =
+          v5_manager ? v5_manager->GetWeakPtr() : nullptr;
+
   // Even if the quiet UI is enabled on all sites, the crowd deny, abuse and
   // disruption trigger conditions must be evaluated first, so that the
   // corresponding, less prominent UI and the strings are shown on blocklisted
   // origins.
-  EvaluatePerSiteTriggers(url::Origin::Create(request->requesting_origin()));
+  EvaluatePerSiteTriggers(url::Origin::Create(request->requesting_origin()),
+                          v5_get_hash_protocol_manager);
 }
 
 void ContextualNotificationPermissionUiSelector::Cancel() {
@@ -165,16 +177,20 @@ ContextualNotificationPermissionUiSelector::
     ~ContextualNotificationPermissionUiSelector() = default;
 
 void ContextualNotificationPermissionUiSelector::EvaluatePerSiteTriggers(
-    const url::Origin& origin) {
+    const url::Origin& origin,
+    base::WeakPtr<safe_browsing::V5GetHashProtocolManager>
+        v5_get_hash_protocol_manager) {
   CrowdDenyPreloadData::GetInstance()->GetReputationDataForSiteAsync(
       origin,
       base::BindOnce(
           &ContextualNotificationPermissionUiSelector::OnSiteReputationReady,
-          weak_factory_.GetWeakPtr(), origin));
+          weak_factory_.GetWeakPtr(), origin, v5_get_hash_protocol_manager));
 }
 
 void ContextualNotificationPermissionUiSelector::OnSiteReputationReady(
     const url::Origin& origin,
+    base::WeakPtr<safe_browsing::V5GetHashProtocolManager>
+        v5_get_hash_protocol_manager,
     const CrowdDenyPreloadData::SiteReputation* reputation) {
   std::optional<Decision> decision =
       GetDecisionBasedOnSiteReputation(reputation);
@@ -186,14 +202,14 @@ void ContextualNotificationPermissionUiSelector::OnSiteReputationReady(
     return;
   }
 
-  DCHECK(!safe_browsing_request_);
-  DCHECK(g_browser_process->safe_browsing_service());
+  CHECK(!safe_browsing_request_, base::NotFatalUntil::M162);
+  CHECK(g_browser_process->safe_browsing_service(), base::NotFatalUntil::M162);
 
   // It is fine to use base::Unretained() here, as |safe_browsing_request_|
   // guarantees not to fire the callback after its destruction.
   safe_browsing_request_.emplace(
       g_browser_process->safe_browsing_service()->database_manager(),
-      base::DefaultClock::GetInstance(), origin,
+      v5_get_hash_protocol_manager, base::DefaultClock::GetInstance(), origin,
       base::BindOnce(&ContextualNotificationPermissionUiSelector::
                          OnSafeBrowsingVerdictReceived,
                      base::Unretained(this), *decision));
@@ -202,8 +218,8 @@ void ContextualNotificationPermissionUiSelector::OnSiteReputationReady(
 void ContextualNotificationPermissionUiSelector::OnSafeBrowsingVerdictReceived(
     Decision candidate_decision,
     CrowdDenySafeBrowsingRequest::Verdict verdict) {
-  DCHECK(safe_browsing_request_);
-  DCHECK(callback_);
+  CHECK(safe_browsing_request_, base::NotFatalUntil::M162);
+  CHECK(callback_, base::NotFatalUntil::M162);
 
   safe_browsing_request_.reset();
 

@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/no_destructor.h"
 #include "base/strings/string_number_conversions.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "tools/binary_size/libsupersize/viewer/caspian/model.h"
@@ -35,10 +36,10 @@ void MakeSymbol(SizeInfo* size_info,
                 const char* path,
                 const char* component,
                 std::string_view name = "") {
-  static std::deque<std::string> symbol_names;
+  static base::NoDestructor<std::deque<std::string>> symbol_names;
   if (name.empty()) {
-    symbol_names.push_back(std::string());
-    std::string& s = symbol_names.back();
+    symbol_names->emplace_back();
+    std::string& s = symbol_names->back();
     s += static_cast<char>(section_id);
     s += "_";
     s += base::NumberToString(size);
@@ -176,6 +177,24 @@ TEST(TreeBuilderTest, TestJoinDexMethodClassesStringLiteral) {
   Json::Value string_literal_symbol = class_symbol["children"][0];
   EXPECT_EQ("\"start x.y.z end\"", ShortName(string_literal_symbol));
   EXPECT_EQ(0u, string_literal_symbol["children"].size());
+}
+
+TEST(TreeBuilderTest, TestManyPathsRehash) {
+  std::unique_ptr<SizeInfo> size_info = MakeSizeInfo();
+  std::deque<std::string> paths;
+  for (int i = 0; i < 200; ++i) {
+    paths.push_back("dir_" + base::NumberToString(i) + "/sub_" +
+                    base::NumberToString(i) + "/File" +
+                    base::NumberToString(i) + ".java");
+    MakeSymbol(size_info.get(), SectionId::kDex, 10 + i, paths.back().c_str(),
+               "Comp>Sub", "org.chromium.Cls#method(int): void");
+  }
+
+  TreeBuilder builder(size_info.get());
+  FilterList filters;
+  builder.Build(std::make_unique<ComponentLens>(), '>', false, filters);
+  CheckAllTreeNodesFindable(builder, builder.Open(""));
+  EXPECT_EQ(200u, builder.Open("Comp>Sub")["children"].size());
 }
 
 }  // namespace caspian

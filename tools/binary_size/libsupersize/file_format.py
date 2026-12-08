@@ -14,8 +14,11 @@ import itertools
 import json
 import logging
 import os
+import queue
 import sys
+import threading
 
+import file_format_v2
 import models
 import parallel
 
@@ -32,28 +35,32 @@ _SIZEDIFF_VERSION = 1
 
 # Native sections are sorted by address.
 _SECTION_SORT_ORDER = {
-    models.SECTION_DATA: 0,
-    models.SECTION_DATA_REL_RO: 0,
-    models.SECTION_DATA_REL_RO_LOCAL: 0,
-    models.SECTION_RODATA: 0,
-    models.SECTION_TDATA: 0,
-    models.SECTION_TDATA_REL_RO: 0,
-    models.SECTION_TEXT: 0,
+  models.SECTION_DATA: 0,
+  models.SECTION_DATA_REL_RO: 0,
+  models.SECTION_DATA_REL_RO_LOCAL: 0,
+  models.SECTION_RODATA: 0,
+  models.SECTION_TDATA: 0,
+  models.SECTION_TDATA_REL_RO: 0,
+  models.SECTION_TEXT: 0,
 }
 _SECTION_SORT_ORDER.update((k, 1) for k in models.BSS_SECTIONS)
-_SECTION_SORT_ORDER.update({
+_SECTION_SORT_ORDER.update(
+  {
     models.SECTION_DEX: 2,
     models.SECTION_DEX_METHOD: 3,
     models.SECTION_PAK_NONTRANSLATED: 4,
     models.SECTION_PAK_TRANSLATIONS: 5,
     models.SECTION_ARSC: 6,
     models.SECTION_OTHER: 7,
-})
+  }
+)
 
 # Keys in build config for old .size files.
-_LEGACY_METADATA_BUILD_CONFIG_KEYS = (models.BUILD_CONFIG_GIT_REVISION,
-                                      models.BUILD_CONFIG_GN_ARGS,
-                                      models.BUILD_CONFIG_OUT_DIRECTORY)
+_LEGACY_METADATA_BUILD_CONFIG_KEYS = (
+  models.BUILD_CONFIG_GIT_REVISION,
+  models.BUILD_CONFIG_GN_ARGS,
+  models.BUILD_CONFIG_OUT_DIRECTORY,
+)
 
 # Ensure each |models.SECTION_*| (except |SECTION_MULTIPLE|) has an entry.
 assert len(_SECTION_SORT_ORDER) + 1 == len(models.SECTION_NAME_TO_SECTION)
@@ -78,12 +85,7 @@ class _Writer:
 
   def WriteNumberList(self, gen):
     """Writes numbers from |gen| separated by space, in one line."""
-    sep = b''
-    for num in gen:
-      self.WriteBytes(sep)
-      self.WriteString(str(num))
-      sep = b' '
-    self.WriteBytes(b'\n')
+    self.WriteLine(' '.join(map(str, gen)))
 
   def LogSize(self, desc):
     self.file_obj_.flush()
@@ -95,19 +97,20 @@ def _SortKey(s):
   # size_without_padding so that "** symbol gap" sorts before other symbols
   # with same address (necessary for correctness within CalculatePadding()).
   return (
-      _SECTION_SORT_ORDER[s.section_name],
-      s.IsOverhead(),
-      s.address,
-      # Only use size_without_padding for native symbols (that have
-      # addresses) since padding-only symbols must come first for
-      # correctness.
-      # DEX also has 0-size symbols (for nested classes, not sure why)
-      # and we don't want to sort them differently since they don't have
-      # any padding either.
-      s.address and s.size_without_padding > 0,
-      s.full_name.startswith('**'),
-      s.full_name,
-      s.object_path)
+    _SECTION_SORT_ORDER[s.section_name],
+    s.IsOverhead(),
+    s.address,
+    # Only use size_without_padding for native symbols (that have
+    # addresses) since padding-only symbols must come first for
+    # correctness.
+    # DEX also has 0-size symbols (for nested classes, not sure why)
+    # and we don't want to sort them differently since they don't have
+    # any padding either.
+    s.address and s.size_without_padding > 0,
+    s.full_name.startswith('**'),
+    s.full_name,
+    s.object_path,
+  )
 
 
 def _DescribeSymbolSortOrder(syms):
@@ -137,13 +140,13 @@ def SortSymbols(raw_symbols):
     s = raw_symbols[i]
     num_aliases = s.num_aliases
     if s.aliases:
-      expected = raw_symbols[i:i + num_aliases]
+      expected = raw_symbols[i : i + num_aliases]
       assert s.aliases == expected, 'Aliases out of order:\n{}\n{}'.format(
-          _DescribeSymbolSortOrder(s.aliases),
-          _DescribeSymbolSortOrder(expected))
+        _DescribeSymbolSortOrder(s.aliases), _DescribeSymbolSortOrder(expected)
+      )
 
       s.aliases.sort(key=_SortKey)
-      raw_symbols[i:i + num_aliases] = s.aliases
+      raw_symbols[i : i + num_aliases] = s.aliases
       i += num_aliases
     else:
       i += 1
@@ -152,18 +155,25 @@ def SortSymbols(raw_symbols):
   raw_symbols.sort(key=_SortKey)
 
 
+_NATIVE_SECTIONS_SET = frozenset(models.NATIVE_SECTIONS)
+
+
 def CalculatePadding(raw_symbols):
-  """Populates the |padding| field based on symbol addresses. """
+  """Populates the |padding| field based on symbol addresses."""
   logging.info('Calculating padding')
 
   seen_container_and_sections = set()
-  for i, symbol in enumerate(raw_symbols[1:]):
-    prev_symbol = raw_symbols[i]
-    if symbol.IsOverhead():
+  # This loop is hot, so avoids method calls and properties.
+  for prev_symbol, symbol in zip(
+    raw_symbols, itertools.islice(raw_symbols, 1, None)
+  ):
+    if symbol.full_name.startswith('Overhead: '):
       # Overhead symbols are not actionable so should be padding-only.
       symbol.padding = symbol.size
-    if (prev_symbol.container.name != symbol.container.name
-        or prev_symbol.section_name != symbol.section_name):
+    if (
+      prev_symbol.container.name != symbol.container.name
+      or prev_symbol.section_name != symbol.section_name
+    ):
       container_and_section = (symbol.container.name, symbol.section_name)
       assert container_and_section not in seen_container_and_sections, """\
 Input symbols must be sorted by container, section, then address.
@@ -174,8 +184,11 @@ All: {}
 """.format(prev_symbol, symbol, '\n'.join(str(s) for s in raw_symbols))
       seen_container_and_sections.add(container_and_section)
       continue
-    if (symbol.address <= 0 or prev_symbol.address <= 0
-        or not symbol.IsNative() or not prev_symbol.IsNative()):
+    if (
+      symbol.address <= 0
+      or prev_symbol.address <= 0
+      or symbol.section_name not in _NATIVE_SECTIONS_SET
+    ):
       continue
 
     if symbol.address == prev_symbol.address:
@@ -185,14 +198,18 @@ All: {}
         continue
       # Padding-only symbols happen for ** symbol gaps.
       assert prev_symbol.size_without_padding == 0, (
-          'Found duplicate symbols:\n%r\n%r' % (prev_symbol, symbol))
+        'Found duplicate symbols:\n%r\n%r' % (prev_symbol, symbol)
+      )
 
-    padding = symbol.address - prev_symbol.end_address
+    padding = symbol.address - (
+      prev_symbol.address + prev_symbol.size - prev_symbol.padding
+    )
     symbol.padding = padding
     symbol.size += padding
     assert symbol.size >= 0, (
-        'Symbol has negative size (likely not sorted propertly): '
-        '%r\nprev symbol: %r' % (symbol, prev_symbol))
+      'Symbol has negative size (likely not sorted properly): '
+      '%r\nprev symbol: %r' % (symbol, prev_symbol)
+    )
 
 
 def _SaveSizeInfoToFile(size_info, file_obj):
@@ -206,7 +223,7 @@ def _SaveSizeInfoToFile(size_info, file_obj):
 
   num_containers = len(size_info.containers)
   assert num_containers > 0, 'All containers were filtered out.'
-  has_multi_containers = (num_containers > 1)
+  has_multi_containers = num_containers > 1
 
   file_obj.write(_COMMON_HEADER)
   if has_multi_containers:
@@ -216,22 +233,26 @@ def _SaveSizeInfoToFile(size_info, file_obj):
 
   # JSON header fields
   fields = {
-      'has_components': True,
-      'has_padding': size_info.is_sparse,
-      'has_disassembly': True
+    'has_components': True,
+    'has_padding': size_info.is_sparse,
+    'has_disassembly': True,
   }
 
   if has_multi_containers:
     # Write using new format.
     assert len(set(c.name for c in size_info.containers)) == num_containers, (
-        'Container names must be distinct.')
+      'Container names must be distinct.'
+    )
     fields['build_config'] = size_info.build_config
-    fields['containers'] = [{
+    fields['containers'] = [
+      {
         'name': c.name,
         'metadata': c.metadata,
         'section_sizes': c.section_sizes,
         'metrics_by_file': c.metrics_by_file,
-    } for c in size_info.containers]
+      }
+      for c in size_info.containers
+    ]
   else:
     # Write using old format.
     fields['metadata'] = size_info.metadata_legacy
@@ -247,31 +268,34 @@ def _SaveSizeInfoToFile(size_info, file_obj):
 
   # Store a single copy of all paths and reference them by index.
   unique_path_tuples = sorted(
-      set((s.object_path, s.source_path) for s in raw_symbols))
+    set((s.object_path, s.source_path) for s in raw_symbols)
+  )
   path_tuples = {tup: i for i, tup in enumerate(unique_path_tuples)}
   w.WriteLine(str(len(unique_path_tuples)))
-  for pair in unique_path_tuples:
-    w.WriteLine('%s\t%s' % pair)
+  if unique_path_tuples:
+    w.WriteLine('\n'.join('%s\t%s' % pair for pair in unique_path_tuples))
   w.LogSize('paths')  # For libchrome, adds 200kb.
 
   # Store a single copy of all components and have them referenced by index.
   unique_components = sorted(set(s.component for s in raw_symbols))
   components = {comp: i for i, comp in enumerate(unique_components)}
   w.WriteLine(str(len(unique_components)))
-  for comp in unique_components:
-    w.WriteLine(comp)
+  if unique_components:
+    w.WriteLine('\n'.join(unique_components))
   w.LogSize('components')
 
   # Symbol counts by "segments", defined as (container, section) tuples.
   symbol_group_by_segment = raw_symbols.GroupedByContainerAndSectionName()
   if has_multi_containers:
     container_name_to_index = {
-        c.name: i
-        for i, c in enumerate(size_info.containers)
+      c.name: i for i, c in enumerate(size_info.containers)
     }
-    w.WriteLine('\t'.join('<%d>%s' %
-                          (container_name_to_index[g.name[0]], g.name[1])
-                          for g in symbol_group_by_segment))
+    w.WriteLine(
+      '\t'.join(
+        '<%d>%s' % (container_name_to_index[g.name[0]], g.name[1])
+        for g in symbol_group_by_segment
+      )
+    )
   else:
     w.WriteLine('\t'.join(g.name[1] for g in symbol_group_by_segment))
   w.WriteLine('\t'.join(str(len(g)) for g in symbol_group_by_segment))
@@ -307,7 +331,8 @@ def _SaveSizeInfoToFile(size_info, file_obj):
     w.LogSize('paddings')  # For libchrome, adds 300kb
 
   write_groups(
-      lambda s: path_tuples[(s.object_path, s.source_path)], delta=True)
+    lambda s: path_tuples[(s.object_path, s.source_path)], delta=True
+  )
   w.LogSize('path indices')  # For libchrome: adds 125kb.
 
   write_groups(lambda s: components[s.component], delta=True)
@@ -317,17 +342,20 @@ def _SaveSizeInfoToFile(size_info, file_obj):
   symbols_with_disassembly = []
   disassembly_idx = 0
   for group in symbol_group_by_segment:
+    lines = []
     for symbol in group:
       if symbol.disassembly:
         symbols_with_disassembly.append((disassembly_idx, symbol.disassembly))
-      w.WriteString(symbol.full_name)
+      line = symbol.full_name
       if symbol.aliases and symbol.aliases is not prev_aliases:
-        w.WriteString('\t0%x' % symbol.num_aliases)
+        line += '\t0%x' % symbol.num_aliases
       prev_aliases = symbol.aliases
       if symbol.flags:
-        w.WriteString('\t%x' % symbol.flags)
-      w.WriteBytes(b'\n')
+        line += '\t%x' % symbol.flags
+      lines.append(line)
       disassembly_idx += 1
+    if lines:
+      w.WriteLine('\n'.join(lines))
   w.LogSize('names (final)')  # For libchrome: adds 3.5mb.
 
   w.WriteNumberList(x[0] for x in symbols_with_disassembly)
@@ -374,7 +402,8 @@ def _LoadSizeInfoFromFile(file_obj, size_path, is_sparse):
     is_sparse: Whether the size file is a sparse, e.g., created from diff.
   """
   # Split lines on '\n', since '\r' can appear in some lines!
-  lines = io.TextIOWrapper(file_obj, newline='\n')
+  # Use latin-1 so that lines.read() counts bytes rather than code points.
+  lines = io.TextIOWrapper(file_obj, encoding='latin-1', newline='\n')
   header_line = _ReadLine(lines).encode('ascii')
   assert header_line == _COMMON_HEADER[:-1], 'was ' + str(header_line)
   header_line = _ReadLine(lines).encode('ascii')
@@ -392,7 +421,6 @@ def _LoadSizeInfoFromFile(file_obj, size_path, is_sparse):
   fields = json.loads(json_str)
   assert ('containers' in fields) == has_multi_containers
   assert ('build_config' in fields) == has_multi_containers
-  assert ('containers' in fields) == has_multi_containers
   assert ('metadata' not in fields) == has_multi_containers
   assert ('section_sizes' not in fields) == has_multi_containers
 
@@ -400,10 +428,12 @@ def _LoadSizeInfoFromFile(file_obj, size_path, is_sparse):
   if has_multi_containers:  # New format.
     build_config = fields['build_config']
     for cfield in fields['containers']:
-      c = models.Container(name=cfield['name'],
-                           metadata=cfield['metadata'],
-                           section_sizes=cfield['section_sizes'],
-                           metrics_by_file=cfield.get('metrics_by_file', {}))
+      c = models.Container(
+        name=cfield['name'],
+        metadata=cfield['metadata'],
+        section_sizes=cfield['section_sizes'],
+        metrics_by_file=cfield.get('metrics_by_file', {}),
+      )
       containers.append(c)
   else:  # Old format.
     build_config = {}
@@ -415,10 +445,13 @@ def _LoadSizeInfoFromFile(file_obj, size_path, is_sparse):
           del metadata[key]
     section_sizes = fields['section_sizes']
     containers.append(
-        models.Container(name='',
-                         metadata=metadata,
-                         section_sizes=section_sizes,
-                         metrics_by_file=fields.get('metrics_by_file', {})))
+      models.Container(
+        name='',
+        metadata=metadata,
+        section_sizes=section_sizes,
+        metrics_by_file=fields.get('metrics_by_file', {}),
+      )
+    )
   models.BaseContainer.AssignShortNames(containers)
 
   has_components = fields.get('has_components', False)
@@ -428,19 +461,19 @@ def _LoadSizeInfoFromFile(file_obj, size_path, is_sparse):
   # Eat empty line.
   _ReadLine(lines)
 
+  next_line = lines.__next__
   # Path list.
   num_path_tuples = int(_ReadLine(lines))  # Number of paths in list.
   # Read the path list values and store for later.
   path_tuples = [
-      _ReadValuesFromLine(lines, split='\t') for _ in range(num_path_tuples)
+    _ReadValuesFromLine(lines, split='\t') for _ in range(num_path_tuples)
   ]
 
   if num_path_tuples == 0:
     logging.warning('File contains no symbols: %s', size_path)
-    return models.SizeInfo(build_config,
-                           containers, [],
-                           size_path=size_path,
-                           is_sparse=is_sparse)
+    return models.SizeInfo(
+      build_config, containers, [], size_path=size_path, is_sparse=is_sparse
+    )
 
   # Component list.
   if has_components:
@@ -459,16 +492,12 @@ def _LoadSizeInfoFromFile(file_obj, size_path, is_sparse):
     If |delta| is True, the numbers are read as a value to add to the sum of the
     prior values in the line, or as the amount to change by.
     """
-    ret = []
-    delta_multiplier = int(delta)
-    for _ in symbol_counts:
-      value = 0
-      fields = []
-      for f in _ReadValuesFromLine(lines, split=' '):
-        value = value * delta_multiplier + int(f)
-        fields.append(value)
-      ret.append(fields)
-    return ret
+    if delta:
+      return [
+        list(itertools.accumulate(map(int, next_line().split())))
+        for _ in symbol_counts
+      ]
+    return [list(map(int, next_line().split())) for _ in symbol_counts]
 
   addresses = read_numeric(delta=True)
   sizes = read_numeric(delta=False)
@@ -484,48 +513,66 @@ def _LoadSizeInfoFromFile(file_obj, size_path, is_sparse):
 
   raw_symbols = [None] * sum(symbol_counts)
   symbol_idx = 0
-  for (cur_segment_name, cur_symbol_count, cur_addresses, cur_sizes,
-       cur_paddings, cur_path_indices,
-       cur_component_indices) in zip(segment_names, symbol_counts, addresses,
-                                     sizes, paddings, path_indices,
-                                     component_indices):
+  symbol_cls = models.Symbol
+  symbol_new = symbol_cls.__new__
+  string_literal_name = models.STRING_LITERAL_NAME
+  for (
+    cur_segment_name,
+    cur_symbol_count,
+    cur_addresses,
+    cur_sizes,
+    cur_paddings,
+    cur_path_indices,
+    cur_component_indices,
+  ) in zip(
+    segment_names,
+    symbol_counts,
+    addresses,
+    sizes,
+    paddings,
+    path_indices,
+    component_indices,
+  ):
     if has_multi_containers:
       # Extract '<cur_container_idx_str>cur_section_name'.
       assert cur_segment_name.startswith('<')
-      cur_container_idx_str, cur_section_name = (cur_segment_name[1:].split(
-          '>', 1))
+      cur_container_idx_str, cur_section_name = cur_segment_name[1:].split(
+        '>', 1
+      )
       cur_container = containers[int(cur_container_idx_str)]
     else:
       cur_section_name = cur_segment_name
       cur_container = containers[0]
     alias_counter = 0
     for i in range(cur_symbol_count):
-      parts = _ReadValuesFromLine(lines, split='\t')
-      full_name = parts[0]
-      flags_part = None
-      aliases_part = None
-
-      # aliases_part or flags_part may have been omitted.
-      if len(parts) == 3:
-        # full_name  aliases_part  flags_part
-        aliases_part = parts[1]
-        flags_part = parts[2]
-      elif len(parts) == 2:
-        if parts[1][0] == '0':
+      line = next_line()[:-1]
+      if '\t' not in line:
+        full_name = line
+        flags = 0
+        num_aliases = 0
+      else:
+        parts = line.split('\t')
+        full_name = parts[0]
+        # aliases_part or flags_part may have been omitted.
+        if len(parts) == 3:
+          # full_name  aliases_part  flags_part
+          num_aliases = int(parts[1], 16)
+          flags = int(parts[2], 16)
+        elif parts[1][0] == '0':
           # full_name  aliases_part
-          aliases_part = parts[1]
+          num_aliases = int(parts[1], 16)
+          flags = 0
         else:
           # full_name  flags_part
-          flags_part = parts[1]
+          num_aliases = 0
+          flags = int(parts[1], 16)
 
       # Use a bit less RAM by using the same instance for this common string.
-      if full_name == models.STRING_LITERAL_NAME:
-        full_name = models.STRING_LITERAL_NAME
-      flags = int(flags_part, 16) if flags_part else 0
-      num_aliases = int(aliases_part, 16) if aliases_part else 0
+      if full_name == string_literal_name:
+        full_name = string_literal_name
 
       # Skip the constructor to avoid default value checks.
-      new_sym = models.Symbol.__new__(models.Symbol)
+      new_sym = symbol_new(symbol_cls)
       new_sym.container = cur_container
       new_sym.section_name = cur_section_name
       new_sym.full_name = full_name
@@ -571,25 +618,87 @@ def _LoadSizeInfoFromFile(file_obj, size_path, is_sparse):
       for elem in idx_disassembly:
         elem = int(elem)
         diss_len = int(_ReadLine(lines))
-        diss_text = lines.read(diss_len)
+        diss_text = (
+          lines.read(diss_len)
+          .encode('latin-1')
+          .decode('utf-8', errors='surrogatepass')
+        )
         raw_symbols[elem].disassembly = diss_text
-  return models.SizeInfo(build_config,
-                         containers,
-                         raw_symbols,
-                         size_path=size_path,
-                         is_sparse=is_sparse)
+  return models.SizeInfo(
+    build_config,
+    containers,
+    raw_symbols,
+    size_path=size_path,
+    is_sparse=is_sparse,
+  )
 
 
 @contextlib.contextmanager
 def _OpenGzipForWrite(path, file_obj=None):
   # Open in a way that doesn't set any gzip header fields.
+  # Use compresslevel=6 (standard gzip/zlib default) rather than Python's
+  # GzipFile default of 9, which is ~2.3x slower for <3% size difference.
   if file_obj:
-    with gzip.GzipFile(filename='', mode='wb', fileobj=file_obj, mtime=0) as fz:
+    with gzip.GzipFile(
+      filename='', mode='wb', fileobj=file_obj, compresslevel=6, mtime=0
+    ) as fz:
       yield fz
   else:
     with open(path, 'wb') as f:
-      with gzip.GzipFile(filename='', mode='wb', fileobj=f, mtime=0) as fz:
+      with gzip.GzipFile(
+        filename='', mode='wb', fileobj=f, compresslevel=6, mtime=0
+      ) as fz:
         yield fz
+
+
+class _BackgroundWriter:
+  """Buffers writes and forwards them in large chunks to a background thread.
+
+  Allows serialization to happen in parallel with compression (zlib releases
+  the GIL).
+  """
+
+  _CHUNK_SIZE = 1 << 20
+
+  def __init__(self, file_obj):
+    self._file_obj = file_obj
+    self._buf = io.BytesIO()
+    self._pos = 0
+    self._exception = None
+    self._queue = queue.Queue(maxsize=16)
+    self._thread = threading.Thread(target=self._ThreadMain, daemon=True)
+    self._thread.start()
+
+  def _ThreadMain(self):
+    while (chunk := self._queue.get()) is not None:
+      if self._exception is None:
+        try:
+          self._file_obj.write(chunk)
+        except Exception as e:  # pylint: disable=broad-except
+          self._exception = e
+
+  def _SendBuffer(self):
+    self._queue.put(self._buf.getvalue())
+    self._buf = io.BytesIO()
+
+  def write(self, b):
+    self._buf.write(b)
+    self._pos += len(b)
+    if self._buf.tell() >= self._CHUNK_SIZE:
+      self._SendBuffer()
+
+  def flush(self):
+    pass
+
+  def tell(self):
+    return self._pos
+
+  def close(self):
+    self._SendBuffer()
+    self._queue.put(None)
+    self._thread.join()
+    if self._exception is not None:
+      raise self._exception
 
 
 def _SaveCompressedStringList(string_list, file_obj):
@@ -610,52 +719,77 @@ def _LoadCompressedStringList(file_obj, size):
     return toks[1:]
 
 
-def SaveSizeInfo(size_info, path, file_obj=None):
+def SaveSizeInfo(size_info, path, file_obj=None, use_v2=False):
   """Saves |size_info| to |path|."""
+  if use_v2:
+    if file_obj is None:
+      with open(path, 'wb') as f:
+        return file_format_v2.SaveSizeInfo(size_info, f)
+    return file_format_v2.SaveSizeInfo(size_info, file_obj)
+
   if os.environ.get('SUPERSIZE_MEASURE_GZIP') == '1':
     # Doing serialization and Gzip together.
     with _OpenGzipForWrite(path, file_obj=file_obj) as f:
       _SaveSizeInfoToFile(size_info, f)
   else:
-    # Doing serizliation and Gzip separately.
-    # This turns out to be faster. On Python 3: 40s -> 14s.
-    bytesio = io.BytesIO()
-    _SaveSizeInfoToFile(size_info, bytesio)
-
-    logging.debug('Serialization complete. Gzipping...')
+    # Serialize on this thread while gzipping (in large chunks) on a background
+    # thread. Gzipping in large chunks is faster. On Python 3: 40s -> 14s.
     with _OpenGzipForWrite(path, file_obj=file_obj) as f:
-      f.write(bytesio.getvalue())
+      writer = _BackgroundWriter(f)
+      try:
+        _SaveSizeInfoToFile(size_info, writer)
+      finally:
+        writer.close()
 
 
 def LoadSizeInfo(filename, file_obj=None, is_sparse=False):
   """Returns a SizeInfo loaded from |filename|."""
+  if file_obj is None:
+    with open(filename, 'rb') as f:
+      return LoadSizeInfo(filename, file_obj=f, is_sparse=is_sparse)
+
+  magic = file_obj.read(len(file_format_v2.V2_HEADER_PREFIX))
+  if magic == file_format_v2.V2_HEADER_PREFIX:
+    return file_format_v2.LoadSizeInfo(file_obj, filename, is_sparse=is_sparse)
+  file_obj.seek(-len(magic), os.SEEK_CUR)
+
   with gzip.GzipFile(filename=filename, fileobj=file_obj) as f:
     return _LoadSizeInfoFromFile(f, filename, is_sparse)
 
 
-def SaveDeltaSizeInfo(delta_size_info, path, file_obj=None, make_sparse=True):
+def SaveDeltaSizeInfo(
+  delta_size_info, path, file_obj=None, make_sparse=True, use_v2=False
+):
   """Saves |delta_size_info| to |path|."""
   if make_sparse and not delta_size_info.is_sparse:
     delta_size_info.MakeSparse()
 
   if not file_obj:
     with open(path, 'wb') as f:
-      return SaveDeltaSizeInfo(delta_size_info, path, f)
+      return SaveDeltaSizeInfo(
+        delta_size_info, path, f, make_sparse=make_sparse, use_v2=use_v2
+      )
 
   before_size_file = io.BytesIO()
   after_size_file = io.BytesIO()
 
-  after_promise = parallel.CallOnThread(SaveSizeInfo,
-                                        delta_size_info.after,
-                                        '',
-                                        file_obj=after_size_file)
-  SaveSizeInfo(delta_size_info.before, '', file_obj=before_size_file)
+  after_promise = parallel.CallOnThread(
+    SaveSizeInfo,
+    delta_size_info.after,
+    '',
+    file_obj=after_size_file,
+    use_v2=use_v2,
+  )
+  SaveSizeInfo(
+    delta_size_info.before, '', file_obj=before_size_file, use_v2=use_v2
+  )
 
   removed_sources_file = None
   if delta_size_info.removed_sources:
     removed_sources_file = io.BytesIO()
-    _SaveCompressedStringList(delta_size_info.removed_sources,
-                              removed_sources_file)
+    _SaveCompressedStringList(
+      delta_size_info.removed_sources, removed_sources_file
+    )
 
   added_sources_file = None
   if delta_size_info.added_sources:
@@ -666,8 +800,8 @@ def SaveDeltaSizeInfo(delta_size_info, path, file_obj=None, make_sparse=True):
   w.WriteBytes(_COMMON_HEADER + _SIZEDIFF_HEADER)
   # JSON header fields
   fields = {
-      'version': _SIZEDIFF_VERSION,
-      'before_length': before_size_file.tell(),
+    'version': _SIZEDIFF_VERSION,
+    'before_length': before_size_file.tell(),
   }
   if removed_sources_file:
     fields['removed_sources_length'] = removed_sources_file.tell()
@@ -714,8 +848,9 @@ def LoadDeltaSizeInfo(path, file_obj=None):
   removed_sources = []
   removed_sources_length = fields.get('removed_sources_length', 0)
   if removed_sources_length:
-    removed_sources = _LoadCompressedStringList(file_obj,
-                                                removed_sources_length)
+    removed_sources = _LoadCompressedStringList(
+      file_obj, removed_sources_length
+    )
     pos += removed_sources_length
 
   added_sources = []

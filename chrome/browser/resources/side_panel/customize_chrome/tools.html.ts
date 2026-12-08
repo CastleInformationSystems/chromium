@@ -4,10 +4,9 @@
 
 import {html} from '//resources/lit/v3_0/lit.rollup.js';
 
-import type {ToolChipsElement} from './tools.js';
+import type {CustomizeChromeToolsElement} from './tools.js';
 
-export function getHtml(this: ToolChipsElement) {
-  // clang-format off
+export function getHtml(this: CustomizeChromeToolsElement) {
   return html`<!--_html_template_start_-->
 <div id="showToggleContainer" class="sp-card-content"
     @click="${this.onShowToggleClick_}">
@@ -17,5 +16,4 @@ export function getHtml(this: ToolChipsElement) {
   </cr-toggle>
 </div>
 <!--_html_template_end_-->`;
-  // clang-format on
 }

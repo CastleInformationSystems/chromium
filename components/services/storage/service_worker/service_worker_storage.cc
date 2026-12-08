@@ -252,10 +252,10 @@ void ServiceWorkerStorage::FindRegistrationForClientUrl(
       LazyInitialize(base::BindOnce(
           &ServiceWorkerStorage::FindRegistrationForClientUrl,
           weak_factory_.GetWeakPtr(), client_url, key, std::move(callback)));
-      TRACE_EVENT_INSTANT1(
+      TRACE_EVENT_INSTANT(
           "ServiceWorker",
           "ServiceWorkerStorage::FindRegistrationForClientUrl:LazyInitialize",
-          TRACE_EVENT_SCOPE_THREAD, "URL", client_url.spec());
+          "URL", client_url.spec());
       return;
     case STORAGE_STATE_INITIALIZED:
       break;
@@ -1345,14 +1345,14 @@ ServiceWorkerStorage::ServiceWorkerStorage(
 base::FilePath ServiceWorkerStorage::GetDatabasePath() {
   if (user_data_directory_.empty())
     return base::FilePath();
-  return user_data_directory_.Append(storage::kServiceWorkerDirectory)
+  return user_data_directory_.Append(kServiceWorkerDirectory)
       .Append(kDatabaseName);
 }
 
 base::FilePath ServiceWorkerStorage::GetDiskCachePath() {
   if (user_data_directory_.empty())
     return base::FilePath();
-  return user_data_directory_.Append(storage::kServiceWorkerDirectory)
+  return user_data_directory_.Append(kServiceWorkerDirectory)
       .Append(kDiskCacheName);
 }
 

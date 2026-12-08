@@ -6,7 +6,6 @@
 
 #include "third_party/blink/renderer/core/svg/svg_resource_document_content.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h"
-#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/scheduler/public/agent_group_scheduler.h"
 
 namespace blink {
@@ -72,13 +71,10 @@ SVGDocumentResource::SVGDocumentResource(
       content_(content) {}
 
 bool SVGDocumentResource::CanUseCacheValidator() const {
-  if (RuntimeEnabledFeatures::
-          SvgPartitionSVGDocumentResourcesInMemoryCacheEnabled()) {
-    // Disallow revalidation while the content is still pending. This is
-    // sub-optimal because it will trigger a new load of the same resource.
-    if (!content_->IsLoaded()) {
-      return false;
-    }
+  // Disallow revalidation while the content is still pending. This is
+  // sub-optimal because it will trigger a new load of the same resource.
+  if (!content_->IsLoaded()) {
+    return false;
   }
   return TextResource::CanUseCacheValidator();
 }
@@ -91,16 +87,26 @@ void SVGDocumentResource::NotifyStartLoad() {
 
 void SVGDocumentResource::Finish(base::TimeTicks load_finish_time,
                                  base::SingleThreadTaskRunner* task_runner) {
+  // TextResource::Finish() runs CheckResourceIntegrity() before notifying
+  // observers, so we can act on the result afterwards.
+  TextResource::Finish(load_finish_time, task_runner);
+
   bool notify_observers = true;
-  if (RuntimeEnabledFeatures::
-          SvgPartitionSVGDocumentResourcesInMemoryCacheEnabled() &&
-      HasSuccessfulRevalidation()) {
+  if (HasSuccessfulRevalidation()) {
     content_->UpdateStatus(GetStatus());
     notify_observers = content_->IsLoaded();
-  } else {
+  } else if (PassedIntegrityChecks()) {
     notify_observers = UpdateContent();
+  } else {
+    // TODO(crbug.com/435625756): Surface the integrity failure to the
+    // devtools console.
+    if (!ErrorOccurred()) {
+      SetStatus(ResourceStatus::kLoadError);
+    }
+    ClearData();
+    content_->UpdateStatus(GetStatus());
   }
-  TextResource::Finish(load_finish_time, task_runner);
+
   if (notify_observers) {
     content_->NotifyObservers();
   }

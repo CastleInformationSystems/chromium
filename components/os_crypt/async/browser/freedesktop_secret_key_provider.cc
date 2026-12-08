@@ -22,7 +22,6 @@
 #include "base/no_destructor.h"
 #include "base/notreached.h"
 #include "base/rand_util.h"
-#include "base/strings/string_util.h"
 #include "components/dbus/thread_linux/dbus_thread_linux.h"
 #include "components/dbus/utils/call_method.h"
 #include "components/dbus/utils/connect_to_signal.h"
@@ -38,8 +37,6 @@ namespace {
 
 constexpr char kUmaInitStatus[] =
     "OSCrypt.FreedesktopSecretKeyProvider.InitStatus";
-constexpr char kUmaErrorDetail[] =
-    "OSCrypt.FreedesktopSecretKeyProvider.$1.ErrorDetail";
 
 // These constants are duplicated from the sync backend.
 constexpr char kEncryptionTag[] = "v11";
@@ -48,70 +45,11 @@ constexpr size_t kDerivedKeySizeInBits = 128;
 constexpr size_t kEncryptionIterations = 1;
 constexpr size_t kSecretLengthBytes = 16;
 
-FreedesktopSecretKeyProvider::ErrorDetail DbusErrorToErrorDetail(
-    const dbus_utils::CallMethodError& error) {
-  switch (error.status) {
-    case dbus_utils::CallMethodErrorStatus::kNoResponse:
-      return FreedesktopSecretKeyProvider::ErrorDetail::kNoResponse;
-    case dbus_utils::CallMethodErrorStatus::kInvalidResponseFormat:
-      return FreedesktopSecretKeyProvider::ErrorDetail::kInvalidReplyFormat;
-    case dbus_utils::CallMethodErrorStatus::kExtraDataInResponse:
-      return FreedesktopSecretKeyProvider::ErrorDetail::kExtraDataInResponse;
-    case dbus_utils::CallMethodErrorStatus::kErrorResponse:
-      return FreedesktopSecretKeyProvider::ErrorDetail::kErrorResponse;
-  }
-  NOTREACHED();
-}
-
-const char* InitStatusToString(
-    FreedesktopSecretKeyProvider::InitStatus status) {
-  switch (status) {
-    case FreedesktopSecretKeyProvider::InitStatus::kSuccess:
-      return "Success";
-    case FreedesktopSecretKeyProvider::InitStatus::kCreateCollectionFailed:
-      return "CreateCollectionFailed";
-    case FreedesktopSecretKeyProvider::InitStatus::kCreateItemFailed:
-      return "CreateItemFailed";
-    case FreedesktopSecretKeyProvider::InitStatus::kEmptySecret:
-      return "EmptySecret";
-    case FreedesktopSecretKeyProvider::InitStatus::kGetSecretFailed:
-      return "GetSecretFailed";
-    case FreedesktopSecretKeyProvider::InitStatus::kGnomeKeyringDeadlock:
-      return "GnomeKeyringDeadlock";
-    case FreedesktopSecretKeyProvider::InitStatus::kNoService:
-      return "NoService";
-    case FreedesktopSecretKeyProvider::InitStatus::kReadAliasFailed:
-      return "ReadAliasFailed";
-    case FreedesktopSecretKeyProvider::InitStatus::kSearchItemsFailed:
-      return "SearchItemsFailed";
-    case FreedesktopSecretKeyProvider::InitStatus::kSessionFailure:
-      return "SessionFailure";
-    case FreedesktopSecretKeyProvider::InitStatus::kUnlockFailed:
-      return "UnlockFailed";
-    case FreedesktopSecretKeyProvider::InitStatus::kDisabled:
-      return "Disabled";
-    case FreedesktopSecretKeyProvider::InitStatus::kKWalletNoService:
-      return "KWalletNoService";
-    case FreedesktopSecretKeyProvider::InitStatus::kKWalletDisabled:
-      return "KWalletDisabled";
-    case FreedesktopSecretKeyProvider::InitStatus::kKWalletNoNetworkWallet:
-      return "KWalletNoNetworkWallet";
-    case FreedesktopSecretKeyProvider::InitStatus::kKWalletOpenFailed:
-      return "KWalletOpenFailed";
-    case FreedesktopSecretKeyProvider::InitStatus::kKWalletNoSecret:
-      return "KWalletNoSecret";
-    case FreedesktopSecretKeyProvider::InitStatus::kKWalletFolderCheckFailed:
-      return "KWalletFolderCheckFailed";
-    case FreedesktopSecretKeyProvider::InitStatus::kKWalletFolderCreationFailed:
-      return "KWalletFolderCreationFailed";
-    case FreedesktopSecretKeyProvider::InitStatus::kKWalletEntryCheckFailed:
-      return "KWalletEntryCheckFailed";
-    case FreedesktopSecretKeyProvider::InitStatus::kKWalletReadFailed:
-      return "KWalletReadFailed";
-    case FreedesktopSecretKeyProvider::InitStatus::kKWalletWriteFailed:
-      return "KWalletWriteFailed";
-  }
-  NOTREACHED();
+// Returns true if `error` is the error that libdbus synthesizes when a method
+// call times out.
+bool IsNoReply(const dbus_utils::CallMethodError& error) {
+  return error.status == dbus_utils::CallMethodErrorStatus::kErrorResponse &&
+         error.error_name == DBUS_ERROR_NO_REPLY;
 }
 
 }  // namespace
@@ -122,9 +60,12 @@ template <typename T>
 class FreedesktopSecretKeyProvider::Prompter
     : public base::RefCountedThreadSafe<Prompter<T>> {
  public:
-  using PromptCallback = base::OnceCallback<void(
-      base::expected<T, FreedesktopSecretKeyProvider::ErrorDetail>)>;
+  using PromptCallback = base::OnceCallback<void(std::optional<T>)>;
 
+  // `on_no_reply` is run instead of `callback` if the backend doesn't reply to
+  // a method call within `kMethodCallTimeout`. The wait for the prompt's
+  // Completed signal has no timeout, since the user may take arbitrarily long
+  // to respond to the prompt.
   template <dbus_utils::SignatureLiteral ArgsSig,
             dbus_utils::SignatureLiteral RetsSig,
             typename... Args>
@@ -133,32 +74,39 @@ class FreedesktopSecretKeyProvider::Prompter
                      const std::string& interface_name,
                      const std::string& method_name,
                      PromptCallback callback,
+                     base::OnceClosure on_no_reply,
                      const Args&... args) {
-    auto handler =
-        base::MakeRefCounted<Prompter<T>>(std::move(bus), std::move(callback));
+    auto handler = base::MakeRefCounted<Prompter<T>>(
+        std::move(bus), std::move(callback), std::move(on_no_reply));
     dbus_utils::CallMethod<ArgsSig, RetsSig>(
         object_proxy, interface_name, method_name,
+        FreedesktopSecretKeyProvider::kMethodCallTimeout,
         base::BindOnce(&Prompter::OnReply, handler), args...);
   }
 
-  Prompter(scoped_refptr<dbus::Bus> bus, PromptCallback callback)
-      : bus_(std::move(bus)), callback_(std::move(callback)) {}
+  Prompter(scoped_refptr<dbus::Bus> bus,
+           PromptCallback callback,
+           base::OnceClosure on_no_reply)
+      : bus_(std::move(bus)),
+        callback_(std::move(callback)),
+        on_no_reply_(std::move(on_no_reply)) {}
 
   Prompter(const Prompter&) = delete;
   Prompter& operator=(const Prompter&) = delete;
 
  private:
   friend class base::RefCountedThreadSafe<Prompter<T>>;
-  using ErrorDetail = FreedesktopSecretKeyProvider::ErrorDetail;
 
-  ~Prompter() {
-    Finish(base::unexpected(ErrorDetail::kDestructedBeforeComplete));
-  }
+  ~Prompter() { Finish(std::nullopt); }
 
   void OnReply(base::expected<std::tuple<T, dbus::ObjectPath>,
                               dbus_utils::CallMethodError> reply) {
     if (!reply.has_value()) {
-      Finish(base::unexpected(DbusErrorToErrorDetail(reply.error())));
+      if (IsNoReply(reply.error())) {
+        NoReply();
+        return;
+      }
+      Finish(std::nullopt);
       return;
     }
     auto& [value, prompt] = reply.value();
@@ -178,17 +126,32 @@ class FreedesktopSecretKeyProvider::Prompter
         "Completed",
         base::BindRepeating(&Prompter::OnPromptCompletedSignal, this),
         base::BindOnce(&Prompter::OnSignalConnected, this));
+    // Prompt() returns immediately; the result is sent in the Completed
+    // signal.
     dbus_utils::CallMethod<"s", "">(
         prompt_proxy, FreedesktopSecretKeyProvider::kSecretPromptInterface,
         FreedesktopSecretKeyProvider::kMethodPrompt,
+        FreedesktopSecretKeyProvider::kMethodCallTimeout,
         base::BindOnce(&Prompter::OnPromptResponse, this), "");
   }
 
   void OnPromptResponse(dbus_utils::CallMethodResult<> response) {
     if (!response.has_value()) {
       LOG(ERROR) << "Prompt call returned no response.";
-      Finish(base::unexpected(DbusErrorToErrorDetail(response.error())));
+      if (IsNoReply(response.error())) {
+        NoReply();
+        return;
+      }
+      Finish(std::nullopt);
     }
+  }
+
+  void NoReply() {
+    callback_.Reset();
+    if (on_no_reply_) {
+      std::move(on_no_reply_).Run();
+    }
+    Finish(std::nullopt);
   }
 
   void OnSignalConnected(const std::string& interface_name,
@@ -196,7 +159,7 @@ class FreedesktopSecretKeyProvider::Prompter
                          bool connected) {
     if (!connected) {
       LOG(ERROR) << "Failed to connect to Prompt.Completed signal.";
-      Finish(base::unexpected(ErrorDetail::kPromptFailedSignalConnection));
+      Finish(std::nullopt);
     }
   }
 
@@ -204,28 +167,28 @@ class FreedesktopSecretKeyProvider::Prompter
       dbus_utils::ConnectToSignalResultSig<"bv"> result) {
     if (!result.has_value()) {
       LOG(ERROR) << "Failed to read Prompt.Completed signal args.";
-      Finish(base::unexpected(ErrorDetail::kInvalidSignalFormat));
+      Finish(std::nullopt);
       return;
     }
 
     auto& [dismissed, variant] = result.value();
 
     if (dismissed) {
-      Finish(base::unexpected(ErrorDetail::kPromptDismissed));
+      Finish(std::nullopt);
       return;
     }
 
     auto value = std::move(variant).Take<T>();
     if (!value) {
       LOG(ERROR) << "Failed to parse prompt result.";
-      Finish(base::unexpected(ErrorDetail::kInvalidVariantFormat));
+      Finish(std::nullopt);
       return;
     }
 
-    Finish(base::ok(std::move(*value)));
+    Finish(std::move(*value));
   }
 
-  void Finish(base::expected<T, ErrorDetail> result) {
+  void Finish(std::optional<T> result) {
     if (!prompt_path_.value().empty()) {
       bus_->RemoveObjectProxy(FreedesktopSecretKeyProvider::kSecretServiceName,
                               prompt_path_, base::DoNothing());
@@ -239,6 +202,7 @@ class FreedesktopSecretKeyProvider::Prompter
 
   scoped_refptr<dbus::Bus> bus_;
   PromptCallback callback_;
+  base::OnceClosure on_no_reply_;
   dbus::ObjectPath prompt_path_;
 };
 
@@ -256,6 +220,44 @@ FreedesktopSecretKeyProvider::FreedesktopSecretKeyProvider(
 
 FreedesktopSecretKeyProvider::~FreedesktopSecretKeyProvider() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+}
+
+template <dbus_utils::SignatureLiteral ArgsSignature,
+          dbus_utils::SignatureLiteral RetsSignature>
+void FreedesktopSecretKeyProvider::CallMethod(
+    dbus::ObjectProxy* proxy,
+    const std::string& interface,
+    const std::string& method,
+    base::OnceCallback<void(dbus_utils::CallMethodResultSig<RetsSignature>)>
+        callback,
+    const auto&... args) {
+  dbus_utils::CallMethod<ArgsSignature, RetsSignature>(
+      proxy, interface, method, kMethodCallTimeout,
+      base::BindOnce(
+          &FreedesktopSecretKeyProvider::OnMethodReply<RetsSignature>,
+          weak_ptr_factory_.GetWeakPtr(), std::move(callback)),
+      args...);
+}
+
+template <dbus_utils::SignatureLiteral RetsSignature>
+void FreedesktopSecretKeyProvider::OnMethodReply(
+    base::OnceCallback<void(dbus_utils::CallMethodResultSig<RetsSignature>)>
+        callback,
+    dbus_utils::CallMethodResultSig<RetsSignature> result) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!result.has_value() && IsNoReply(result.error())) {
+    LOG(ERROR) << "The secret service did not reply in time.";
+    FinalizeFailure(InitStatus::kBackendUnresponsive);
+    return;
+  }
+  std::move(callback).Run(std::move(result));
+}
+
+base::OnceClosure
+FreedesktopSecretKeyProvider::GetBackendUnresponsiveCallback() {
+  return base::BindOnce(&FreedesktopSecretKeyProvider::FinalizeFailure,
+                        weak_ptr_factory_.GetWeakPtr(),
+                        InitStatus::kBackendUnresponsive);
 }
 
 void FreedesktopSecretKeyProvider::GetKey(KeyCallback callback) {
@@ -278,7 +280,7 @@ void FreedesktopSecretKeyProvider::GetKey(KeyCallback callback) {
 
   if (password_store_ == "basic") {
     // Use PosixKeyProvider.
-    FinalizeFailure(InitStatus::kDisabled, ErrorDetail::kNone);
+    FinalizeFailure(InitStatus::kDisabled);
   } else if (password_store_ == "gnome-libsecret") {
     InitializeFreedesktopSecretService();
   } else if (password_store_ == "kwallet") {
@@ -323,10 +325,6 @@ bool FreedesktopSecretKeyProvider::UseForEncryption() {
   return true;
 }
 
-bool FreedesktopSecretKeyProvider::IsCompatibleWithOsCryptSync() {
-  return true;
-}
-
 void FreedesktopSecretKeyProvider::InitializeFreedesktopSecretService() {
   dbus_utils::CheckForServiceAndStart(
       bus_, kSecretServiceName,
@@ -338,13 +336,13 @@ void FreedesktopSecretKeyProvider::OnServiceStarted(
     std::optional<bool> service_started) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!service_started.value_or(false)) {
-    FinalizeFailure(InitStatus::kNoService, ErrorDetail::kNone);
+    FinalizeFailure(InitStatus::kNoService);
     return;
   }
 
   auto* service_proxy = bus_->GetObjectProxy(
       kSecretServiceName, dbus::ObjectPath(kSecretServicePath));
-  dbus_utils::CallMethod<"s", "o">(
+  CallMethod<"s", "o">(
       service_proxy, kSecretServiceInterface, kMethodReadAlias,
       base::BindOnce(&FreedesktopSecretKeyProvider::OnReadAliasDefault,
                      weak_ptr_factory_.GetWeakPtr()),
@@ -355,8 +353,7 @@ void FreedesktopSecretKeyProvider::OnReadAliasDefault(
     dbus_utils::CallMethodResultSig<"o"> collection_path_result) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!collection_path_result.has_value()) {
-    FinalizeFailure(InitStatus::kReadAliasFailed,
-                    DbusErrorToErrorDetail(collection_path_result.error()));
+    FinalizeFailure(InitStatus::kReadAliasFailed);
     return;
   }
 
@@ -364,7 +361,7 @@ void FreedesktopSecretKeyProvider::OnReadAliasDefault(
   if (collection_path.value() != "/") {
     default_collection_proxy_ =
         bus_->GetObjectProxy(kSecretServiceName, collection_path);
-    dbus_utils::CallMethod<"ss", "v">(
+    CallMethod<"ss", "v">(
         default_collection_proxy_, kPropertiesInterface, kMethodGet,
         base::BindOnce(
             &FreedesktopSecretKeyProvider::OnGetCollectionLabelResponse,
@@ -382,7 +379,7 @@ void FreedesktopSecretKeyProvider::OnReadAliasDefault(
         bus_, service_proxy, kSecretServiceInterface, kMethodCreateCollection,
         base::BindOnce(&FreedesktopSecretKeyProvider::OnCreateCollection,
                        weak_ptr_factory_.GetWeakPtr()),
-        props, kDefaultAlias);
+        GetBackendUnresponsiveCallback(), props, kDefaultAlias);
   }
 }
 
@@ -391,8 +388,7 @@ void FreedesktopSecretKeyProvider::OnGetCollectionLabelResponse(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!variant_result.has_value()) {
     LOG(ERROR) << "Get(Label) failed.";
-    FinalizeFailure(InitStatus::kGnomeKeyringDeadlock,
-                    DbusErrorToErrorDetail(variant_result.error()));
+    FinalizeFailure(InitStatus::kGnomeKeyringDeadlock);
     return;
   }
 
@@ -400,8 +396,7 @@ void FreedesktopSecretKeyProvider::OnGetCollectionLabelResponse(
       std::move(std::get<0>(variant_result.value())).Take<std::string>();
   if (!label_variant) {
     LOG(ERROR) << "Label property missing or invalid.";
-    FinalizeFailure(InitStatus::kGnomeKeyringDeadlock,
-                    ErrorDetail::kInvalidVariantFormat);
+    FinalizeFailure(InitStatus::kGnomeKeyringDeadlock);
     return;
   }
 
@@ -410,16 +405,11 @@ void FreedesktopSecretKeyProvider::OnGetCollectionLabelResponse(
 }
 
 void FreedesktopSecretKeyProvider::OnCreateCollection(
-    base::expected<dbus::ObjectPath, ErrorDetail> create_collection_reply) {
+    std::optional<dbus::ObjectPath> create_collection_reply) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!create_collection_reply.has_value()) {
-    FinalizeFailure(InitStatus::kCreateCollectionFailed,
-                    create_collection_reply.error());
-    return;
-  }
-  if (create_collection_reply->value() == "/") {
-    FinalizeFailure(InitStatus::kCreateCollectionFailed,
-                    ErrorDetail::kEmptyObjectPaths);
+  if (!create_collection_reply.has_value() ||
+      create_collection_reply->value() == "/") {
+    FinalizeFailure(InitStatus::kCreateCollectionFailed);
     return;
   }
   default_collection_proxy_ =
@@ -437,19 +427,14 @@ void FreedesktopSecretKeyProvider::UnlockDefaultCollection() {
       bus_, service_proxy, kSecretServiceInterface, kMethodUnlock,
       base::BindOnce(&FreedesktopSecretKeyProvider::OnUnlock,
                      weak_ptr_factory_.GetWeakPtr()),
-      objects);
+      GetBackendUnresponsiveCallback(), objects);
 }
 
 void FreedesktopSecretKeyProvider::OnUnlock(
-    base::expected<std::vector<dbus::ObjectPath>, ErrorDetail>
-        unlocked_collection) {
+    std::optional<std::vector<dbus::ObjectPath>> unlocked_collection) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!unlocked_collection.has_value()) {
-    FinalizeFailure(InitStatus::kUnlockFailed, unlocked_collection.error());
-    return;
-  }
-  if (unlocked_collection->empty()) {
-    FinalizeFailure(InitStatus::kUnlockFailed, ErrorDetail::kEmptyObjectPaths);
+  if (!unlocked_collection.has_value() || unlocked_collection->empty()) {
+    FinalizeFailure(InitStatus::kUnlockFailed);
     return;
   }
   // Unlocked now
@@ -459,7 +444,7 @@ void FreedesktopSecretKeyProvider::OnUnlock(
 void FreedesktopSecretKeyProvider::OpenSession() {
   auto* service_proxy = bus_->GetObjectProxy(
       kSecretServiceName, dbus::ObjectPath(kSecretServicePath));
-  dbus_utils::CallMethod<"sv", "vo">(
+  CallMethod<"sv", "vo">(
       service_proxy, kSecretServiceInterface, kMethodOpenSession,
       base::BindOnce(&FreedesktopSecretKeyProvider::OnOpenSession,
                      weak_ptr_factory_.GetWeakPtr()),
@@ -470,8 +455,7 @@ void FreedesktopSecretKeyProvider::OnOpenSession(
     dbus_utils::CallMethodResultSig<"vo"> session_reply) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!session_reply.has_value()) {
-    FinalizeFailure(InitStatus::kSessionFailure,
-                    DbusErrorToErrorDetail(session_reply.error()));
+    FinalizeFailure(InitStatus::kSessionFailure);
     return;
   }
   const auto& [_, result] = session_reply.value();
@@ -481,7 +465,7 @@ void FreedesktopSecretKeyProvider::OnOpenSession(
   std::map<std::string, std::string> search_attrs{
       {kApplicationAttributeKey, kAppName}};
 
-  dbus_utils::CallMethod<"a{ss}", "ao">(
+  CallMethod<"a{ss}", "ao">(
       default_collection_proxy_, kSecretCollectionInterface, kMethodSearchItems,
       base::BindOnce(&FreedesktopSecretKeyProvider::OnSearchItems,
                      weak_ptr_factory_.GetWeakPtr()),
@@ -492,8 +476,7 @@ void FreedesktopSecretKeyProvider::OnSearchItems(
     dbus_utils::CallMethodResultSig<"ao"> results) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!results.has_value()) {
-    FinalizeFailure(InitStatus::kSearchItemsFailed,
-                    DbusErrorToErrorDetail(results.error()));
+    FinalizeFailure(InitStatus::kSearchItemsFailed);
     return;
   }
 
@@ -505,30 +488,58 @@ void FreedesktopSecretKeyProvider::OnSearchItems(
     return;
   }
 
-  auto* item_proxy =
-      bus_->GetObjectProxy(kSecretServiceName, result_paths.front());
-  dbus_utils::CallMethod<"o", "(oayays)">(
-      item_proxy, kSecretItemInterface, kMethodGetSecret,
-      base::BindOnce(&FreedesktopSecretKeyProvider::OnGetSecret,
-                     weak_ptr_factory_.GetWeakPtr()),
-      session_proxy_->object_path());
+  auto* service_proxy = bus_->GetObjectProxy(
+      kSecretServiceName, dbus::ObjectPath(kSecretServicePath));
+
+  std::vector<dbus::ObjectPath> objects = {result_paths.front()};
+  Prompter<std::vector<dbus::ObjectPath>>::Prompt<"ao", "aoo">(
+      bus_, service_proxy, kSecretServiceInterface, kMethodUnlock,
+      base::BindOnce(&FreedesktopSecretKeyProvider::OnUnlockItems,
+                     weak_ptr_factory_.GetWeakPtr(), result_paths.front()),
+      GetBackendUnresponsiveCallback(), objects);
 }
 
-void FreedesktopSecretKeyProvider::OnGetSecret(
-    dbus_utils::CallMethodResultSig<"(oayays)"> secret_reply) {
+void FreedesktopSecretKeyProvider::OnUnlockItems(
+    const dbus::ObjectPath& item_path,
+    std::optional<std::vector<dbus::ObjectPath>> unlocked_items) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!secret_reply.has_value()) {
-    FinalizeFailure(InitStatus::kGetSecretFailed,
-                    DbusErrorToErrorDetail(secret_reply.error()));
+  if (!unlocked_items.has_value() || unlocked_items->empty()) {
+    FinalizeFailure(InitStatus::kUnlockFailed);
     return;
   }
 
-  const auto& [session_path, parameters, value, content_type] =
-      std::get<0>(secret_reply.value());
+  auto* service_proxy = bus_->GetObjectProxy(
+      kSecretServiceName, dbus::ObjectPath(kSecretServicePath));
+  std::vector<dbus::ObjectPath> items = {item_path};
+  CallMethod<"aoo", "a{o(oayays)}">(
+      service_proxy, kSecretServiceInterface, kMethodGetSecrets,
+      base::BindOnce(&FreedesktopSecretKeyProvider::OnGetSecrets,
+                     weak_ptr_factory_.GetWeakPtr(), item_path),
+      items, session_proxy_->object_path());
+}
+
+void FreedesktopSecretKeyProvider::OnGetSecrets(
+    dbus::ObjectPath expected_item_path,
+    dbus_utils::CallMethodResultSig<"a{o(oayays)}"> secrets_reply) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!secrets_reply.has_value()) {
+    FinalizeFailure(InitStatus::kGetSecretFailed);
+    return;
+  }
+
+  const auto& secrets_map = std::get<0>(secrets_reply.value());
+  auto it = secrets_map.find(expected_item_path);
+  if (it == secrets_map.end()) {
+    LOG(ERROR) << "GetSecrets reply did not contain the expected item.";
+    FinalizeFailure(InitStatus::kGetSecretFailed);
+    return;
+  }
+
+  const auto& [session_path, parameters, value, content_type] = it->second;
 
   if (value.empty()) {
-    LOG(ERROR) << "GetSecret returned an empty secret.";
-    FinalizeFailure(InitStatus::kEmptySecret, ErrorDetail::kNone);
+    LOG(ERROR) << "GetSecrets returned an empty secret.";
+    FinalizeFailure(InitStatus::kEmptySecret);
     return;
   }
 
@@ -550,11 +561,11 @@ void FreedesktopSecretKeyProvider::OnKWalletServiceStarted(
     std::optional<bool> service_started) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!service_started.value_or(false)) {
-    FinalizeFailure(InitStatus::kKWalletNoService, ErrorDetail::kNone);
+    FinalizeFailure(InitStatus::kKWalletNoService);
     return;
   }
 
-  dbus_utils::CallMethod<"", "b">(
+  CallMethod<"", "b">(
       kwallet_proxy_, kKWalletInterface, kKWalletMethodIsEnabled,
       base::BindOnce(&FreedesktopSecretKeyProvider::OnKWalletIsEnabled,
                      weak_ptr_factory_.GetWeakPtr()));
@@ -564,13 +575,10 @@ void FreedesktopSecretKeyProvider::OnKWalletIsEnabled(
     dbus_utils::CallMethodResultSig<"b"> is_enabled) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!is_enabled.has_value() || !std::get<0>(is_enabled.value())) {
-    FinalizeFailure(InitStatus::kKWalletDisabled,
-                    is_enabled.has_value()
-                        ? ErrorDetail::kNone
-                        : DbusErrorToErrorDetail(is_enabled.error()));
+    FinalizeFailure(InitStatus::kKWalletDisabled);
     return;
   }
-  dbus_utils::CallMethod<"", "s">(
+  CallMethod<"", "s">(
       kwallet_proxy_, kKWalletInterface, kKWalletMethodNetworkWallet,
       base::BindOnce(&FreedesktopSecretKeyProvider::OnKWalletNetworkWallet,
                      weak_ptr_factory_.GetWeakPtr()));
@@ -580,8 +588,7 @@ void FreedesktopSecretKeyProvider::OnKWalletNetworkWallet(
     dbus_utils::CallMethodResultSig<"s"> wallet_name) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!wallet_name.has_value()) {
-    FinalizeFailure(InitStatus::kKWalletNoNetworkWallet,
-                    DbusErrorToErrorDetail(wallet_name.error()));
+    FinalizeFailure(InitStatus::kKWalletNoNetworkWallet);
     return;
   }
 
@@ -596,7 +603,7 @@ void FreedesktopSecretKeyProvider::OnKWalletNetworkWallet(
   // handleSession = true means KWallet will take care of keeping the wallet
   // open as long as the application is running.
   constexpr bool kHandleSession = true;
-  dbus_utils::CallMethod<"sxsb", "i">(
+  CallMethod<"sxsb", "i">(
       kwallet_proxy_, kKWalletInterface, kKWalletMethodOpenAsync,
       base::BindOnce(&FreedesktopSecretKeyProvider::OnKWalletOpenAsync,
                      weak_ptr_factory_.GetWeakPtr()),
@@ -607,8 +614,7 @@ void FreedesktopSecretKeyProvider::OnKWalletOpenAsync(
     dbus_utils::CallMethodResultSig<"i"> t_id) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!t_id.has_value()) {
-    FinalizeFailure(InitStatus::kKWalletOpenFailed,
-                    DbusErrorToErrorDetail(t_id.error()));
+    FinalizeFailure(InitStatus::kKWalletOpenFailed);
     return;
   }
 
@@ -622,8 +628,7 @@ void FreedesktopSecretKeyProvider::OnSignalConnected(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!connected) {
     LOG(ERROR) << "Failed to connect to " << signal_name << " signal.";
-    FinalizeFailure(InitStatus::kKWalletOpenFailed,
-                    ErrorDetail::kPromptFailedSignalConnection);
+    FinalizeFailure(InitStatus::kKWalletOpenFailed);
   }
 }
 
@@ -637,8 +642,7 @@ void FreedesktopSecretKeyProvider::OnKWalletWalletAsyncOpened(
 
   if (!result.has_value()) {
     LOG(ERROR) << "Failed to read walletAsyncOpened signal args.";
-    FinalizeFailure(InitStatus::kKWalletOpenFailed,
-                    ErrorDetail::kInvalidSignalFormat);
+    FinalizeFailure(InitStatus::kKWalletOpenFailed);
     return;
   }
 
@@ -659,12 +663,11 @@ void FreedesktopSecretKeyProvider::OnKWalletOpen(int32_t handle) {
 
   kwallet_handle_ = handle;
   if (kwallet_handle_ == kKWalletInvalidHandle) {
-    FinalizeFailure(InitStatus::kKWalletOpenFailed,
-                    ErrorDetail::kKWalletApiReturnedError);
+    FinalizeFailure(InitStatus::kKWalletOpenFailed);
     return;
   }
 
-  dbus_utils::CallMethod<"iss", "b">(
+  CallMethod<"iss", "b">(
       kwallet_proxy_, kKWalletInterface, kKWalletMethodHasFolder,
       base::BindOnce(&FreedesktopSecretKeyProvider::OnKWalletHasFolder,
                      weak_ptr_factory_.GetWeakPtr()),
@@ -675,19 +678,18 @@ void FreedesktopSecretKeyProvider::OnKWalletHasFolder(
     dbus_utils::CallMethodResultSig<"b"> has_folder) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!has_folder.has_value()) {
-    FinalizeFailure(InitStatus::kKWalletFolderCheckFailed,
-                    DbusErrorToErrorDetail(has_folder.error()));
+    FinalizeFailure(InitStatus::kKWalletFolderCheckFailed);
     return;
   }
 
   if (std::get<0>(has_folder.value())) {
-    dbus_utils::CallMethod<"isss", "b">(
+    CallMethod<"isss", "b">(
         kwallet_proxy_, kKWalletInterface, kKWalletMethodHasEntry,
         base::BindOnce(&FreedesktopSecretKeyProvider::OnKWalletHasEntry,
                        weak_ptr_factory_.GetWeakPtr()),
         kwallet_handle_, kKWalletFolder, kKeyName, product_name_);
   } else {
-    dbus_utils::CallMethod<"iss", "b">(
+    CallMethod<"iss", "b">(
         kwallet_proxy_, kKWalletInterface, kKWalletMethodCreateFolder,
         base::BindOnce(&FreedesktopSecretKeyProvider::OnKWalletCreateFolder,
                        weak_ptr_factory_.GetWeakPtr()),
@@ -698,14 +700,8 @@ void FreedesktopSecretKeyProvider::OnKWalletHasFolder(
 void FreedesktopSecretKeyProvider::OnKWalletCreateFolder(
     dbus_utils::CallMethodResultSig<"b"> success) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!success.has_value()) {
-    FinalizeFailure(InitStatus::kKWalletFolderCreationFailed,
-                    DbusErrorToErrorDetail(success.error()));
-    return;
-  }
-  if (!std::get<0>(success.value())) {
-    FinalizeFailure(InitStatus::kKWalletFolderCreationFailed,
-                    ErrorDetail::kKWalletApiReturnedFalse);
+  if (!success.has_value() || !std::get<0>(success.value())) {
+    FinalizeFailure(InitStatus::kKWalletFolderCreationFailed);
     return;
   }
   GenerateAndWriteKWalletPassword();
@@ -715,13 +711,12 @@ void FreedesktopSecretKeyProvider::OnKWalletHasEntry(
     dbus_utils::CallMethodResultSig<"b"> has_entry) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!has_entry.has_value()) {
-    FinalizeFailure(InitStatus::kKWalletEntryCheckFailed,
-                    DbusErrorToErrorDetail(has_entry.error()));
+    FinalizeFailure(InitStatus::kKWalletEntryCheckFailed);
     return;
   }
 
   if (std::get<0>(has_entry.value())) {
-    dbus_utils::CallMethod<"isss", "s">(
+    CallMethod<"isss", "s">(
         kwallet_proxy_, kKWalletInterface, kKWalletMethodReadPassword,
         base::BindOnce(&FreedesktopSecretKeyProvider::OnKWalletReadPassword,
                        weak_ptr_factory_.GetWeakPtr()),
@@ -736,8 +731,7 @@ void FreedesktopSecretKeyProvider::OnKWalletReadPassword(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   if (!secret_reply.has_value()) {
-    FinalizeFailure(InitStatus::kKWalletReadFailed,
-                    DbusErrorToErrorDetail(secret_reply.error()));
+    FinalizeFailure(InitStatus::kKWalletReadFailed);
     return;
   }
 
@@ -757,7 +751,7 @@ void FreedesktopSecretKeyProvider::GenerateAndWriteKWalletPassword() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   auto secret = base::MakeRefCounted<base::RefCountedString>(
       base::Base64Encode(base::RandBytesAsVector(kSecretLengthBytes)));
-  dbus_utils::CallMethod<"issss", "i">(
+  CallMethod<"issss", "i">(
       kwallet_proxy_, kKWalletInterface, kKWalletMethodWritePassword,
       base::BindOnce(&FreedesktopSecretKeyProvider::OnKWalletWritePassword,
                      weak_ptr_factory_.GetWeakPtr(), secret),
@@ -770,16 +764,14 @@ void FreedesktopSecretKeyProvider::OnKWalletWritePassword(
     dbus_utils::CallMethodResultSig<"i"> return_code) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!return_code.has_value()) {
-    FinalizeFailure(InitStatus::kKWalletWriteFailed,
-                    DbusErrorToErrorDetail(return_code.error()));
+    FinalizeFailure(InitStatus::kKWalletWriteFailed);
     return;
   }
 
   int32_t kwallet_code = std::get<0>(return_code.value());
   if (kwallet_code != 0) {
     LOG(ERROR) << "KWallet writePassword failed with code: " << kwallet_code;
-    FinalizeFailure(InitStatus::kKWalletWriteFailed,
-                    ErrorDetail::kKWalletApiReturnedError);
+    FinalizeFailure(InitStatus::kKWalletWriteFailed);
     return;
   }
 
@@ -809,20 +801,15 @@ void FreedesktopSecretKeyProvider::CreateItem(
       bus_, collection_proxy, kSecretCollectionInterface, kMethodCreateItem,
       base::BindOnce(&FreedesktopSecretKeyProvider::OnCreateItem,
                      weak_ptr_factory_.GetWeakPtr(), secret),
-      props, secret_struct, false);
+      GetBackendUnresponsiveCallback(), props, secret_struct, false);
 }
 
 void FreedesktopSecretKeyProvider::OnCreateItem(
     scoped_refptr<base::RefCountedMemory> secret,
-    base::expected<dbus::ObjectPath, ErrorDetail> created_item) {
+    std::optional<dbus::ObjectPath> created_item) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!created_item.has_value()) {
-    FinalizeFailure(InitStatus::kCreateItemFailed, created_item.error());
-    return;
-  }
-  if (created_item->value().empty()) {
-    FinalizeFailure(InitStatus::kCreateItemFailed,
-                    ErrorDetail::kEmptyObjectPaths);
+  if (!created_item.has_value() || created_item->value().empty()) {
+    FinalizeFailure(InitStatus::kCreateItemFailed);
     return;
   }
   DeriveKeyFromSecret(*secret);
@@ -832,7 +819,7 @@ void FreedesktopSecretKeyProvider::DeriveKeyFromSecret(
     base::span<const uint8_t> secret) {
   static_assert(kDerivedKeySizeInBits % 8 == 0);
   std::array<uint8_t, kDerivedKeySizeInBits / 8> key_bytes;
-  crypto::kdf::DeriveKeyPbkdf2HmacSha1(
+  crypto::kdf::Pbkdf2HmacSha1(
       {kEncryptionIterations}, secret,
       base::as_byte_span(base::span_from_cstring(kSalt)), key_bytes,
       crypto::SubtlePassKey{});
@@ -842,48 +829,39 @@ void FreedesktopSecretKeyProvider::DeriveKeyFromSecret(
 
 void FreedesktopSecretKeyProvider::FinalizeSuccess(Encryptor::Key key) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  RecordInitStatus(InitStatus::kSuccess, ErrorDetail::kNone);
+  base::UmaHistogramEnumeration(kUmaInitStatus, InitStatus::kSuccess);
   std::move(key_callback_).Run(kEncryptionTag, std::move(key));
   CloseSession();
 }
 
-void FreedesktopSecretKeyProvider::FinalizeFailure(InitStatus status,
-                                                   ErrorDetail detail) {
+void FreedesktopSecretKeyProvider::FinalizeFailure(InitStatus status) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!key_callback_) {
     return;
   }
-  RecordInitStatus(status, detail);
-  std::move(key_callback_)
-      .Run(kEncryptionTag,
-           base::unexpected(KeyProvider::KeyError::kPermanentlyUnavailable));
-  CloseSession();
-}
-
-void FreedesktopSecretKeyProvider::RecordInitStatus(InitStatus status,
-                                                    ErrorDetail detail) {
-  // Log the high-level InitStatus.
   base::UmaHistogramEnumeration(kUmaInitStatus, status);
-
-  // If there was an error, also log the error detail.
-  if (status != InitStatus::kSuccess) {
-    auto histogram_name = base::ReplaceStringPlaceholders(
-        kUmaErrorDetail, std::vector<std::string>{InitStatusToString(status)},
-        nullptr);
-    base::UmaHistogramEnumeration(histogram_name, detail);
-  }
+  // An unresponsive backend may work again on the next run, so data encrypted
+  // with its key should be kept.
+  const KeyProvider::KeyError error =
+      status == InitStatus::kBackendUnresponsive
+          ? KeyProvider::KeyError::kTemporarilyUnavailable
+          : KeyProvider::KeyError::kPermanentlyUnavailable;
+  std::move(key_callback_).Run(kEncryptionTag, base::unexpected(error));
+  CloseSession();
 }
 
 void FreedesktopSecretKeyProvider::CloseSession() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (session_opened_) {
     dbus_utils::CallMethod<"", "">(session_proxy_, kSecretSessionInterface,
-                                   kMethodClose, base::DoNothing());
+                                   kMethodClose, kMethodCallTimeout,
+                                   base::DoNothing());
   }
   if (kwallet_handle_ != kKWalletInvalidHandle) {
     dbus_utils::CallMethod<"ibs", "i">(kwallet_proxy_, kKWalletInterface,
-                                       kKWalletMethodClose, base::DoNothing(),
-                                       kwallet_handle_, false, product_name_);
+                                       kKWalletMethodClose, kMethodCallTimeout,
+                                       base::DoNothing(), kwallet_handle_,
+                                       false, product_name_);
     kwallet_handle_ = kKWalletInvalidHandle;
   }
 }

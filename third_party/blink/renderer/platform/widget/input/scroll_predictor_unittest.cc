@@ -109,7 +109,8 @@ class ScrollPredictorTest : public testing::Test {
         std::move(event_with_callback),
         WebInputEvent::GetStaticTimeStampForTests() +
             base::Milliseconds(time_delta_in_milliseconds),
-        frame_interval, nullptr /* next_event */);
+        frame_interval, nullptr /* next_event */,
+        nullptr /* next_event_metrics */);
 
     event = event_with_callback->event().Clone();
   }
@@ -147,7 +148,7 @@ class ScrollPredictorTest : public testing::Test {
     return scroll_predictor_->should_resample_scroll_events_;
   }
 
-  bool isFilteringEnabled() { return scroll_predictor_->filtering_enabled_; }
+  bool IsFilteringEnabled() { return scroll_predictor_->filtering_enabled_; }
 
   void ConfigurePredictorFieldTrialAndInitialize(
       const base::Feature& feature,
@@ -294,6 +295,91 @@ TEST_F(ScrollPredictorTest, ScrollResamplingStates) {
           WebGestureDevice::kTouchscreen);
   HandleResampleScrollEvents(gesture_end);
   EXPECT_FALSE(GetResamplingState());
+}
+
+TEST_F(ScrollPredictorTest, ScrollResamplingStatesWithFlingFlag) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      blink::features::kResampleScrollEventsForFling);
+
+  // Initially, no resampling state should be active.
+  EXPECT_FALSE(GetResamplingState());
+
+  // A GestureScrollBegin starts a new scroll sequence. Resampling should be
+  // enabled.
+  SendGestureScrollBegin();
+  EXPECT_TRUE(GetResamplingState());
+
+  // Provide a GestureScrollUpdate with the kMomentum inertial phase, indicating
+  // a fling. Because the kResampleScrollEventsForFling feature is enabled,
+  // resampling should remain active and not be disabled.
+  std::unique_ptr<WebInputEvent> gesture_update = CreateGestureScrollUpdate(
+      0, 10, 10 /* ms */, WebGestureEvent::InertialPhaseState::kMomentum);
+  HandleResampleScrollEvents(gesture_update, 15 /* ms */);
+  EXPECT_TRUE(GetResamplingState());
+
+  // A GestureScrollEnd indicates the end of the scroll sequence, which
+  // subsequently disables resampling.
+  std::unique_ptr<WebInputEvent> gesture_end =
+      std::make_unique<WebGestureEvent>(
+          WebInputEvent::Type::kGestureScrollEnd, WebInputEvent::kNoModifiers,
+          WebInputEvent::GetStaticTimeStampForTests(),
+          WebGestureDevice::kTouchscreen);
+  HandleResampleScrollEvents(gesture_end);
+  EXPECT_FALSE(GetResamplingState());
+}
+
+TEST_F(ScrollPredictorTest, ScrollResamplingStatesWithFlingResamplingDisabled) {
+  InitLinearResamplingTest();
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      blink::features::kResampleScrollEventsForFling);
+
+  // Send a GSB to enable resampling.
+  SendGestureScrollBegin();
+  EXPECT_TRUE(GetResamplingState());
+
+  const double refresh_rate = 125.0;  // 8ms interval
+  const double interval_ms = 8.0;
+  EXPECT_DOUBLE_EQ(refresh_rate * interval_ms, 1000.0);
+
+  // Send two regular GSUs to establish a prediction.
+  // Events at T=8ms and T=16ms.
+  std::unique_ptr<WebInputEvent> gesture_update =
+      CreateGestureScrollUpdate(0, 10, interval_ms);
+  HandleResampleScrollEvents(gesture_update, interval_ms, refresh_rate);
+
+  gesture_update = CreateGestureScrollUpdate(0, 10, 2 * interval_ms);
+  HandleResampleScrollEvents(gesture_update, 2 * interval_ms, refresh_rate);
+
+  EXPECT_TRUE(GetResamplingState());
+  // Verify prediction is available at T=24ms.
+  EXPECT_TRUE(scroll_predictor_->HasPrediction(
+      WebInputEvent::GetStaticTimeStampForTests() +
+          base::Milliseconds(3 * interval_ms),
+      base::Milliseconds(interval_ms)));
+
+  // Send a GSU with kMomentum at T=24ms.
+  // Since resampling for fling is disabled, should_resample_scroll_events_
+  // should be set to false.
+  gesture_update = CreateGestureScrollUpdate(
+      0, 10, 3 * interval_ms, WebGestureEvent::InertialPhaseState::kMomentum);
+  HandleResampleScrollEvents(gesture_update, 3 * interval_ms, refresh_rate);
+  EXPECT_FALSE(GetResamplingState());
+
+  // At T=32ms, the last real input was at T=24ms. 32-24 = 8ms.
+  // 8ms < 20ms (default kScrollPredictorMaxResampleTime), so HasPrediction()
+  // would be true. However, GenerateSyntheticScrollUpdate should return
+  // nullptr because should_resample_scroll_events_ is false.
+  base::TimeTicks t4 = WebInputEvent::GetStaticTimeStampForTests() +
+                       base::Milliseconds(4 * interval_ms);
+  base::TimeDelta interval = base::Milliseconds(interval_ms);
+
+  EXPECT_TRUE(scroll_predictor_->HasPrediction(t4, interval));
+
+  auto synthetic_event = scroll_predictor_->GenerateSyntheticScrollUpdate(
+      t4, interval, mojom::blink::GestureDevice::kTouchscreen, 0);
+  EXPECT_FALSE(synthetic_event);
 }
 
 TEST_F(ScrollPredictorTest, ResampleGestureScrollEvents) {
@@ -568,17 +654,17 @@ TEST_F(ScrollPredictorTest, DefaultFilter) {
   ConfigureFilterFieldTrialAndInitialize(features::kFilteringScrollPrediction,
                                          "");
   VerifyFilterType(::features::kFilterNameEmpty);
-  EXPECT_TRUE(isFilteringEnabled());
+  EXPECT_TRUE(IsFilteringEnabled());
 
   ConfigureFilterFieldTrialAndInitialize(features::kFilteringScrollPrediction,
                                          ::features::kFilterNameEmpty);
   VerifyFilterType(::features::kFilterNameEmpty);
-  EXPECT_TRUE(isFilteringEnabled());
+  EXPECT_TRUE(IsFilteringEnabled());
 
   ConfigureFilterFieldTrialAndInitialize(features::kFilteringScrollPrediction,
                                          ::features::kFilterNameOneEuro);
   VerifyFilterType(::features::kFilterNameOneEuro);
-  EXPECT_TRUE(isFilteringEnabled());
+  EXPECT_TRUE(IsFilteringEnabled());
 }
 
 // We first send 100 events to the scroll predictor with kalman predictor
@@ -597,7 +683,7 @@ TEST_F(ScrollPredictorTest, FilteringPrediction) {
     gesture_update = CreateGestureScrollUpdate(0, 3 * i, 8 * i /* ms */);
     // Handle the event 5 ms later
     HandleResampleScrollEvents(gesture_update, 8 * i + 5 /* ms */);
-    EXPECT_FALSE(isFilteringEnabled());
+    EXPECT_FALSE(IsFilteringEnabled());
     accumulated_deltas.push_back(GetLastAccumulatedDelta().y());
   }
   EXPECT_EQ(accumulated_deltas.size(), 100u);
@@ -613,7 +699,7 @@ TEST_F(ScrollPredictorTest, FilteringPrediction) {
     gesture_update = CreateGestureScrollUpdate(0, 3 * i, 8 * i /* ms */);
     // Handle the event 5 ms later
     HandleResampleScrollEvents(gesture_update, 8 * i + 5 /* ms */);
-    EXPECT_TRUE(isFilteringEnabled());
+    EXPECT_TRUE(IsFilteringEnabled());
     EXPECT_NEAR(accumulated_deltas[i], GetLastAccumulatedDelta().y(), 0.00001);
   }
 }
@@ -639,7 +725,7 @@ TEST_F(ScrollPredictorTest, ResampleLatencyFixedMs) {
   scroll_predictor_ = std::make_unique<ScrollPredictor>();
 
   VerifyPredictorType(::features::kPredictorNameLinearResampling);
-  EXPECT_FALSE(isFilteringEnabled());  // Ensure filtering is off
+  EXPECT_FALSE(IsFilteringEnabled());  // Ensure filtering is off
   SendGestureScrollBegin();
 
   // Send 1st GSU, no prediction available.
@@ -692,35 +778,47 @@ TEST_F(ScrollPredictorTest, RefinedHasPredictionTimeout) {
       scroll_predictor_->ResampleLatency(interval);
   EXPECT_EQ(resample_latency, base::Milliseconds(3));
 
-  // MaxResampleTime = 20ms.
-  // last_event_time = 10ms.
-
-  // Test Case 1: t=26ms.
-  // Old: 26 - 10 = 16 <= 20 (TRUE).
-  // New: 26 + 3 - 10 = 19 <= 20 (TRUE).
-  base::TimeTicks time_a = start_time + base::Milliseconds(26);
-
-  // Test Case 2: t=29ms.
-  // Old: 29 - 10 = 19 <= 20 (TRUE).
-  // New: 29 + 3 - 10 = 22 > 20 (FALSE).
-  base::TimeTicks time_b = start_time + base::Milliseconds(29);
+  // Dynamically query the configured max resample time (e.g., 20ms or 35ms)
+  const base::TimeDelta max_resample_time =
+      blink::features::kScrollPredictorMaxResampleTime.Get();
+  const base::TimeTicks last_event_time = start_time + base::Milliseconds(10);
 
   {
-    // Feature DISABLED: Uses Old Logic (frame_time - last_event).
+    // Feature disabled: Uses Old Logic (frame_time - last_event >
+    // max_resample_time).
+    // The exact maximum frame time that should still produce a prediction:
+    const base::TimeTicks max_frame_time_old =
+        last_event_time + max_resample_time;
+
     base::test::ScopedFeatureList scoped_feature_list;
     scoped_feature_list.InitAndDisableFeature(
         blink::features::kScrollPredictorRefinedHasPrediction);
-    EXPECT_TRUE(scroll_predictor_->HasPrediction(time_a, interval));
-    EXPECT_TRUE(scroll_predictor_->HasPrediction(time_b, interval));
+
+    // At the exact limit, it must succeed.
+    EXPECT_TRUE(scroll_predictor_->HasPrediction(max_frame_time_old, interval));
+
+    // Exactly 1 microsecond over the limit, it must timeout.
+    EXPECT_FALSE(scroll_predictor_->HasPrediction(
+        max_frame_time_old + base::Microseconds(1), interval));
   }
 
   {
-    // Feature ENABLED: Uses New Logic (frame_time + latency - last_event).
+    // Feature enabled: Uses New Logic (frame_time + latency - last_event >
+    // max_resample_time).
+    // The exact maximum frame time that should still produce a prediction:
+    const base::TimeTicks max_frame_time_new =
+        last_event_time + max_resample_time - resample_latency;
+
     base::test::ScopedFeatureList scoped_feature_list;
     scoped_feature_list.InitAndEnableFeature(
         blink::features::kScrollPredictorRefinedHasPrediction);
-    EXPECT_TRUE(scroll_predictor_->HasPrediction(time_a, interval));
-    EXPECT_FALSE(scroll_predictor_->HasPrediction(time_b, interval));
+
+    // At the exact limit, it must succeed.
+    EXPECT_TRUE(scroll_predictor_->HasPrediction(max_frame_time_new, interval));
+
+    // Exactly 1 microsecond over the limit, it must timeout.
+    EXPECT_FALSE(scroll_predictor_->HasPrediction(
+        max_frame_time_new + base::Microseconds(1), interval));
   }
 }
 
@@ -869,6 +967,33 @@ TEST_F(ScrollPredictorTest, SyntheticFilterBypass) {
   gfx::Vector2dF model_movement = GetLastRawSyntheticPos() - prev_raw_syn_pos;
 
   EXPECT_NEAR(screen_movement.y(), model_movement.y(), kEpsilon);
+}
+
+TEST_F(ScrollPredictorTest, ResetOnGestureScrollBeginClearsState) {
+  // 1. Send a touchscreen GestureScrollBegin.
+  WebGestureEvent touchscreen_gsb(WebInputEvent::Type::kGestureScrollBegin,
+                                  WebInputEvent::kNoModifiers,
+                                  WebInputEvent::GetStaticTimeStampForTests(),
+                                  WebGestureDevice::kTouchscreen);
+  scroll_predictor_->ResetOnGestureScrollBegin(touchscreen_gsb);
+  EXPECT_TRUE(GetResamplingState());
+
+  // 2. Send a touchscreen GestureScrollUpdate to populate prediction state.
+  std::unique_ptr<WebInputEvent> touchscreen_gsu =
+      CreateGestureScrollUpdate(0, -10, 10);
+  HandleResampleScrollEvents(touchscreen_gsu, 10);
+  EXPECT_FALSE(GetLastAccumulatedDelta().IsOrigin());
+
+  // 3. Send a non-touchscreen GestureScrollBegin (e.g., touchpad).
+  WebGestureEvent touchpad_gsb(
+      WebInputEvent::Type::kGestureScrollBegin, WebInputEvent::kNoModifiers,
+      WebInputEvent::GetStaticTimeStampForTests(), WebGestureDevice::kTouchpad);
+  scroll_predictor_->ResetOnGestureScrollBegin(touchpad_gsb);
+
+  // 4. Verify that resampling is now disabled, and the internal prediction
+  // state has been reset.
+  EXPECT_FALSE(GetResamplingState());
+  EXPECT_TRUE(GetLastAccumulatedDelta().IsOrigin());
 }
 
 }  // namespace test

@@ -32,6 +32,7 @@
 #define THIRD_PARTY_BLINK_RENDERER_CORE_WORKERS_WORKER_REPORTING_PROXY_H_
 
 #include "third_party/blink/public/mojom/devtools/console_message.mojom-blink-forward.h"
+#include "third_party/blink/renderer/bindings/core/v8/sanitize_script_errors.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/frame/web_feature_forward.h"
 #include "third_party/blink/renderer/platform/bindings/source_location.h"
@@ -40,6 +41,7 @@
 namespace blink {
 
 class WorkerOrWorkletGlobalScope;
+struct JavaScriptFrameworkDetectionResult;
 
 // APIs used by workers to report console and worker activity. Some functions
 // are called only for classic scripts and some of others are called only for
@@ -55,7 +57,8 @@ class CORE_EXPORT WorkerReportingProxy {
   // by const reference.
   virtual void ReportException(const String& error_message,
                                const SourceLocation*,
-                               int exception_id) {}
+                               int exception_id,
+                               SanitizeScriptErrors) {}
   virtual void ReportConsoleMessage(mojom::ConsoleMessageSource,
                                     mojom::ConsoleMessageLevel,
                                     const String& message,
@@ -92,7 +95,9 @@ class CORE_EXPORT WorkerReportingProxy {
 
   // Invoked when the worker main script is evaluated. |success| is true if the
   // evaluation completed with no uncaught exception.
-  virtual void DidEvaluateTopLevelScript(bool success) {}
+  virtual void DidEvaluateTopLevelScript(
+      bool success,
+      const JavaScriptFrameworkDetectionResult& result) {}
 
   // Invoked when close() is invoked on the worker context.
   virtual void DidCloseWorkerGlobalScope() {}

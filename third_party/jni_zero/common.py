@@ -6,16 +6,39 @@
 import contextlib
 import dataclasses
 import filecmp
+import json
 import os
+import pathlib
+import posixpath
 import shutil
 import tempfile
-import pathlib
 import zipfile
 
 
 # Only some methods respect line length, so this is more of a best-effort
 # limit.
 _TARGET_LINE_LENGTH = 100
+
+_CPP_RESERVED_KEYWORDS = {
+    "alignas", "alignof", "and", "and_eq", "asm", "atomic_cancel",
+    "atomic_commit", "atomic_noexcept", "auto", "bitand", "bitor", "bool",
+    "break", "case", "catch", "char", "char16_t", "char32_t", "char8_t",
+    "class", "compl", "concept", "const", "const_cast", "consteval",
+    "constexpr", "constinit", "continue", "contract_assert", "co_await",
+    "co_return", "co_yield", "decltype", "default", "delete", "do", "double",
+    "dynamic_cast", "else", "enum", "explicit", "export", "extern", "false",
+    "final", "float", "for", "friend", "goto", "if", "import", "inline", "int",
+    "long", "module", "mutable", "namespace", "new", "noexcept", "not",
+    "not_eq", "nullptr", "operator", "or", "or_eq", "override", "post", "pre",
+    "private", "protected", "public", "reflexpr", "register",
+    "reinterpret_cast", "replaceable_if_eligible", "requires", "return",
+    "short", "signed", "sizeof", "static", "static_assert", "static_cast",
+    "struct", "switch", "synchronized", "template", "this", "thread_local",
+    "throw", "transaction_safe", "transaction_safe_dynamic",
+    "trivially_relocatable_if_eligible", "true", "try", "typedef", "typeid",
+    "typename", "union", "unsigned", "using", "virtual", "void", "volatile",
+    "wchar_t", "while", "xor", "xor_eq"
+}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -116,12 +139,21 @@ class StringBuilder:
     if not skip_newline:
       self('\n')
     yield
-    if not skip_newline:
-      self('\n')
-    if self._in_cpp_macro:
-      self(f'}}  /* namespace{value} */\n')
+    if skip_newline:
+      self(f'}}\n')
     else:
-      self(f'}}  // namespace{value}\n')
+      self('\n')
+      if self._in_cpp_macro:
+        self(f'}}  /* namespace{value} */\n')
+      else:
+        self(f'}}  // namespace{value}\n')
+
+  @contextlib.contextmanager
+  def ifndef(self, macro_name):
+    self(f'#ifndef {macro_name}\n')
+    self(f'#define {macro_name}\n')
+    yield
+    self('#endif\n\n')
 
   @contextlib.contextmanager
   def block(self, *, indent=2, after=None, no_trailing_newline=False):
@@ -182,6 +214,22 @@ def jni_mangle(name):
   return name.replace('_', '_1').replace('/', '_').replace('$', '_00024')
 
 
+def sanitize_cpp_keywords(value):
+  """Add a _ suffix to the method value if it is a C++ reserved keyword."""
+  if value in _CPP_RESERVED_KEYWORDS:
+    return value + '_'
+  return value
+
+
+def add_note(e, note):
+  """Adds a suffix to an exception message."""
+  note = f' ({note})'
+  if e.args and isinstance(e.args[0], str):
+    e.args = (e.args[0] + note, *e.args[1:])
+  else:
+    e.args = e.args + (note, )
+
+
 @contextlib.contextmanager
 def atomic_output(path, mode='w+b'):
   with tempfile.NamedTemporaryFile(mode, delete=False) as f:
@@ -195,6 +243,60 @@ def atomic_output(path, mode='w+b'):
       shutil.move(f.name, path)
     if os.path.exists(f.name):
       os.unlink(f.name)
+
+
+def write_depfile(depfile_path, first_gn_output, inputs):
+
+  def _process_path(path):
+    assert not os.path.isabs(path), f'Found abs path in depfile: {path}'
+    if os.path.sep != posixpath.sep:
+      path = str(pathlib.Path(path).as_posix())
+    assert '\\' not in path, f'Found \\ in depfile: {path}'
+    return path.replace(' ', '\\ ')
+
+  sb = []
+  sb.append(_process_path(first_gn_output))
+  if inputs:
+    # Sort and uniquify to ensure file is hermetic.
+    # One path per line to keep it human readable.
+    sb.append(': \\\n ')
+    sb.append(' \\\n '.join(sorted(_process_path(p) for p in set(inputs))))
+  else:
+    sb.append(': ')
+  sb.append('\n')
+
+  pathlib.Path(depfile_path).write_text(''.join(sb))
+
+
+def merge_type_catalogs(target_catalog, new_tokens, source_desc):
+  """Merges new_tokens into target_catalog, checking for conflicts."""
+  for key, value in new_tokens.items():
+    prev = target_catalog.get(key)
+    if prev is not None and prev != value:
+      raise Exception(
+          f'Conflicting @JniType for {key}: {prev!r} (already loaded) vs '
+          f'{value!r} (from {source_desc})')
+    target_catalog[key] = value
+
+
+def load_type_catalogs(type_catalogs_file=None, type_catalogs=None):
+  """Returns (type_catalog, paths) merged from all catalog inputs."""
+  paths = []
+  if type_catalogs_file:
+    contents = pathlib.Path(type_catalogs_file).read_text().strip()
+    if contents:
+      paths.extend(json.loads(contents))
+  if type_catalogs:
+    paths.extend(type_catalogs)
+  paths = list(dict.fromkeys(paths))
+
+  type_catalog = {}
+  for path in paths:
+    loaded = json.loads(pathlib.Path(path).read_text())
+    if not isinstance(loaded, dict):
+      raise Exception(f'Type catalog is not a dict: {path}')
+    merge_type_catalogs(type_catalog, loaded, path)
+  return type_catalog, paths
 
 
 def add_to_zip_hermetic(zip_file, zip_path, data=None):

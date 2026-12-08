@@ -9,6 +9,7 @@
 #include <string>
 #include <utility>
 
+#include "base/check.h"
 #include "base/command_line.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
@@ -27,9 +28,9 @@
 #include "components/signin/public/identity_manager/access_token_info.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/primary_account_access_token_fetcher.h"
-#include "components/sync/base/features.h"
 #include "components/sync/base/sync_util.h"
 #include "components/sync/protocol/history_status.pb.h"
+#include "components/sync/service/sync_service.h"
 #include "google_apis/gaia/gaia_urls.h"
 #include "google_apis/gaia/google_service_auth_error.h"
 #include "net/base/url_util.h"
@@ -69,6 +70,13 @@ const char kSyncProtoMimeType[] = "application/octet-stream";
 
 // The maximum number of retries for the SimpleURLLoader requests.
 const size_t kMaxRetries = 1;
+
+// Returns whether history sync is enabled.
+bool IsHistorySyncEnabledFromService(syncer::SyncService* sync_service) {
+  return !sync_service->IsLocalSyncEnabled() &&
+         sync_service->GetActiveDataTypes().Has(
+             syncer::HISTORY_DELETE_DIRECTIVES);
+}
 
 class RequestImpl : public WebHistoryService::Request {
  public:
@@ -126,6 +134,7 @@ class RequestImpl : public WebHistoryService::Request {
           semantics {
             sender: "Web History"
             destination: GOOGLE_OWNED_SERVICE
+            api_service_name: "footprints-pa.googleapis.com"
           }
           policy {
             cookies_allowed: NO
@@ -162,21 +171,13 @@ class RequestImpl : public WebHistoryService::Request {
 
   // Tells the request to do its thang.
   void Start() override {
-    // TODO(crbug.com/40066882): Simplify this once
-    // kReplaceSyncPromosWithSignInPromos has rolled out on all platforms.
-    signin::ConsentLevel consent_level = signin::ConsentLevel::kSync;
-    if (base::FeatureList::IsEnabled(
-            syncer::kReplaceSyncPromosWithSignInPromos)) {
-      consent_level = signin::ConsentLevel::kSignin;
-    }
-
     access_token_fetcher_ =
         std::make_unique<signin::PrimaryAccountAccessTokenFetcher>(
             signin::OAuthConsumerId::kWebHistoryService, identity_manager_,
             base::BindOnce(&RequestImpl::OnAccessTokenFetchComplete,
                            base::Unretained(this)),
             signin::PrimaryAccountAccessTokenFetcher::Mode::kImmediate,
-            consent_level);
+            signin::ConsentLevel::kSignin);
     is_pending_ = true;
   }
 
@@ -387,6 +388,13 @@ std::string BuildQueryPostData(const std::u16string& text_query,
   if (!text_query.empty()) {
     lookup.Set("query", text_query);
   }
+  if (!options.client_ids.empty()) {
+    base::ListValue client_ids_list;
+    for (const std::string& client_id : options.client_ids) {
+      client_ids_list.Append(client_id);
+    }
+    lookup.Set("client_id", std::move(client_ids_list));
+  }
   lookup_list.Append(std::move(lookup));
 
   request.Set("lookup", std::move(lookup_list));
@@ -401,7 +409,7 @@ std::string BuildGetFacsPostData(std::string_view version_info) {
 
   request.Set("header", BuildPostDataHeader(version_info));
 
-  request.Set("setting", /*WEB_AND_APP_ACTIVITY*/ 1);
+  request.Set("setting", /*SUPPLEMENTAL_WEB_AND_APP_ACTIVITY*/ 3);
 
   return base::WriteJson(request).value_or("");
 }
@@ -641,10 +649,16 @@ WebHistoryService::QueryHistoryResult::Visit::Visit(Visit&&) = default;
 WebHistoryService::QueryHistoryResult::Visit::~Visit() = default;
 
 WebHistoryService::WebHistoryService(
+    syncer::SyncService* sync_service,
     signin::IdentityManager* identity_manager,
     scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory)
     : identity_manager_(identity_manager),
-      url_loader_factory_(std::move(url_loader_factory)) {}
+      url_loader_factory_(std::move(url_loader_factory)) {
+  if (sync_service) {
+    sync_service_observation_.Observe(sync_service);
+    is_enabled_ = IsHistorySyncEnabledFromService(sync_service);
+  }
+}
 
 WebHistoryService::~WebHistoryService() = default;
 
@@ -660,6 +674,7 @@ std::unique_ptr<WebHistoryService::Request> WebHistoryService::CreateRequest(
     const GURL& url,
     CompletionCallback callback,
     const net::PartialNetworkTrafficAnnotationTag& partial_traffic_annotation) {
+  CHECK(IsEnabled());
   // Can't use std::make_unique due to private constructor.
   return base::WrapUnique(
       new RequestImpl(identity_manager_, url_loader_factory_, url,
@@ -686,6 +701,7 @@ std::unique_ptr<WebHistoryService::Request> WebHistoryService::QueryHistory(
     const QueryOptions& options,
     WebHistoryService::QueryWebHistoryCallback callback,
     const net::PartialNetworkTrafficAnnotationTag& partial_traffic_annotation) {
+  CHECK(IsEnabled());
   // Wrap the original callback into a generic completion callback.
   CompletionCallback completion_callback = base::BindOnce(
       &WebHistoryService::QueryHistoryCompletionCallback, std::move(callback));
@@ -705,6 +721,7 @@ void WebHistoryService::ExpireHistory(
     const std::vector<ExpireHistoryArgs>& expire_list,
     ExpireWebHistoryCallback callback,
     const net::PartialNetworkTrafficAnnotationTag& partial_traffic_annotation) {
+  CHECK(IsEnabled());
   GURL url = GetDeleteUrl(server_version_info_);
 
   // Wrap the original callback into a generic completion callback.
@@ -726,6 +743,7 @@ void WebHistoryService::ExpireHistoryBetween(
     base::Time end_time,
     ExpireWebHistoryCallback callback,
     const net::PartialNetworkTrafficAnnotationTag& partial_traffic_annotation) {
+  CHECK(IsEnabled());
   std::vector<ExpireHistoryArgs> expire_list(1);
   expire_list.back().urls = restrict_urls;
   expire_list.back().begin_time = begin_time;
@@ -736,6 +754,7 @@ void WebHistoryService::ExpireHistoryBetween(
 void WebHistoryService::QueryWebAndAppActivity(
     QueryWebAndAppActivityCallback callback,
     const net::PartialNetworkTrafficAnnotationTag& partial_traffic_annotation) {
+  CHECK(IsEnabled());
   // Wrap the original callback into a generic completion callback.
   CompletionCallback completion_callback = base::BindOnce(
       &WebHistoryService::QueryWebAndAppActivityCompletionCallback,
@@ -756,6 +775,7 @@ void WebHistoryService::QueryOtherFormsOfBrowsingHistory(
     version_info::Channel channel,
     QueryOtherFormsOfBrowsingHistoryCallback callback,
     const net::PartialNetworkTrafficAnnotationTag& partial_traffic_annotation) {
+  CHECK(IsEnabled());
   // Wrap the original callback into a generic completion callback.
   CompletionCallback completion_callback = base::BindOnce(
       &WebHistoryService::QueryOtherFormsOfBrowsingHistoryCompletionCallback,
@@ -788,6 +808,21 @@ void WebHistoryService::QueryOtherFormsOfBrowsingHistory(
   request_raw->SetPostDataAndType(post_data, kSyncProtoMimeType);
 
   request_raw->Start();
+}
+
+void WebHistoryService::Shutdown() {
+  sync_service_observation_.Reset();
+}
+
+void WebHistoryService::OnStateChanged(syncer::SyncService* sync_service) {
+  is_enabled_ = IsHistorySyncEnabledFromService(sync_service);
+  for (WebHistoryServiceObserver& observer : observer_list_) {
+    observer.OnWebHistoryEnabled(is_enabled_);
+  }
+}
+
+void WebHistoryService::OnSyncShutdown(syncer::SyncService* sync_service) {
+  NOTREACHED();
 }
 
 // static

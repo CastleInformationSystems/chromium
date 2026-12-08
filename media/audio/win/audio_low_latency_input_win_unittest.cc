@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <cmath>
 #include <memory>
 
 #include "base/check_deref.h"
@@ -57,6 +58,8 @@ using ::testing::NotNull;
 
 namespace media {
 
+using Error = AudioInputStream::AudioInputCallback::Error;
+
 namespace {
 
 constexpr char kMockApplicationLoopbackDeviceId[] = "applicationLoopback:12345";
@@ -65,6 +68,9 @@ constexpr char kMockApplicationLoopbackDeviceId[] = "applicationLoopback:12345";
 // to avoid long waits in the timeout test cases.
 constexpr base::TimeDelta kShortAsyncActivationTimeoutMs =
     base::Milliseconds(10);
+
+constexpr int kSampleRate44kHz = 44100;
+constexpr int kSampleRate48kHz = 48000;
 
 void LogCallbackDummy(const std::string& /* message */) {}
 
@@ -93,7 +99,7 @@ class MockAudioInputCallback : public AudioInputStream::AudioInputCallback {
                double volume,
                const AudioGlitchInfo& glitch_info),
               (override));
-  MOCK_METHOD(void, OnError, (), (override));
+  MOCK_METHOD(void, OnError, (Error), (override));
 };
 
 class FakeAudioInputCallback : public AudioInputStream::AudioInputCallback {
@@ -110,6 +116,7 @@ class FakeAudioInputCallback : public AudioInputStream::AudioInputCallback {
   FakeAudioInputCallback& operator=(const FakeAudioInputCallback&) = delete;
 
   bool error() const { return error_; }
+  std::optional<Error> last_error_code() const { return last_error_code_; }
   int num_callbacks() const { return num_callbacks_; }
   int num_received_audio_frames() const { return num_received_audio_frames_; }
 
@@ -135,8 +142,9 @@ class FakeAudioInputCallback : public AudioInputStream::AudioInputCallback {
     data_event_.Signal();
   }
 
-  void OnError() override {
+  void OnError(Error error_code) override {
     error_ = true;
+    last_error_code_ = error_code;
     if (!error_event_.IsSignaled()) {
       error_event_.Signal();
     }
@@ -148,6 +156,7 @@ class FakeAudioInputCallback : public AudioInputStream::AudioInputCallback {
   base::WaitableEvent data_event_;
   base::WaitableEvent error_event_;
   bool error_;
+  std::optional<Error> last_error_code_;
 };
 
 class FakeAudioOutputCallback : public AudioOutputStream::AudioSourceCallback {
@@ -194,7 +203,7 @@ class WriteToFileAudioSink : public AudioInputStream::AudioInputCallback {
  public:
   // Allocate space for ~10 seconds of data @ 48kHz in stereo:
   // 2 bytes per sample, 2 channels, 10ms @ 48kHz, 10 seconds <=> 1920000 bytes.
-  static const size_t kMaxBufferSize = 2 * 2 * 480 * 100 * 10;
+  static constexpr size_t kMaxBufferSize = 2 * 2 * 480 * 100 * 10;
 
   explicit WriteToFileAudioSink(const char* file_name)
       : buffer_(0, kMaxBufferSize), bytes_to_write_(0) {
@@ -233,8 +242,7 @@ class WriteToFileAudioSink : public AudioInputStream::AudioInputCallback {
               const AudioGlitchInfo& glitch_info) override {
     const int num_samples = src->frames() * src->channels();
     auto interleaved = base::HeapArray<int16_t>::Uninit(num_samples);
-    src->ToInterleaved<SignedInt16SampleTypeTraits>(src->frames(),
-                                                    interleaved.data());
+    src->ToInterleaved<SignedInt16SampleTypeTraits>(interleaved.as_span());
 
     // Store data data in a temporary buffer to avoid making blocking
     // fwrite() calls in the audio callback. The complete buffer will be
@@ -245,7 +253,7 @@ class WriteToFileAudioSink : public AudioInputStream::AudioInputCallback {
     }
   }
 
-  void OnError() override {}
+  void OnError(Error error_code) override {}
 
  private:
   media::SeekableBuffer buffer_;
@@ -695,6 +703,19 @@ class WinAudioInputStreamErrorTest : public WinAudioInputTest {
   }
 
  protected:
+  WASAPIAudioInputStream* GetUnderlyingWASAPIStream() {
+    CHECK(stream_.get());
+    // The stream is expected to be an AudioInputStreamDataInterceptor
+    // wrapping a WASAPIAudioInputStream.
+    auto* interceptor =
+        static_cast<AudioInputStreamDataInterceptor*>(stream_.get());
+    CHECK(interceptor);
+    auto* wasapi_stream = static_cast<WASAPIAudioInputStream*>(
+        interceptor->GetUnderlyingStreamForTesting());
+    CHECK(wasapi_stream);
+    return wasapi_stream;
+  }
+
   void SetUp() override {
     WinAudioInputTest::SetUp();
     // Abort early if requirements are not met.
@@ -723,17 +744,7 @@ class WinAudioInputStreamErrorTest : public WinAudioInputTest {
 
   // Helper method to call SimulateErrorForTesting on the underlying stream.
   void SimulateErrorOnStream() {
-    ASSERT_TRUE(stream_.get());
-    // The stream is expected to be an AudioInputStreamDataInterceptor
-    // wrapping a WASAPIAudioInputStream.
-    AudioInputStreamDataInterceptor* interceptor =
-        static_cast<AudioInputStreamDataInterceptor*>(stream_.get());
-    ASSERT_TRUE(interceptor);
-    WASAPIAudioInputStream* wasapi_stream =
-        static_cast<WASAPIAudioInputStream*>(
-            interceptor->GetUnderlyingStreamForTesting());
-    ASSERT_TRUE(wasapi_stream);
-    wasapi_stream->SimulateErrorForTesting();
+    GetUnderlyingWASAPIStream()->SimulateErrorForTesting();
   }
 
   AudioDeviceInfoAccessorForTests device_info_accessor_;
@@ -756,11 +767,57 @@ TEST_F(WinAudioInputStreamErrorTest, WASAPIAudioInputStreamOnError) {
   // Wait for the OnError call.
   sink.WaitForError();
   EXPECT_TRUE(sink.error());
+  EXPECT_EQ(sink.last_error_code(), Error::kRuntimeError);
 
   // In this state, the inner audio-thread loop should be cancelled due to the
   // previous error. Verify it by waiting for data callbacks and ensure that
   // we time out.
   EXPECT_FALSE(sink.WaitForDataWithTimeout(base::Milliseconds(100)));
+}
+
+// Covers the case where the capture thread has already been created but
+// starting the underlying audio client fails. In that situation the capture
+// thread is already blocked waiting for either `audio_samples_ready_event_` or
+// `stop_capture_event_`, but a failed IAudioClient::Start() means the audio
+// engine will never signal `audio_samples_ready_event_`. The thread therefore
+// cannot make progress or exit on its own, and Stop() / Close() must still
+// signal shutdown, join the thread, and avoid hitting a DCHECK.
+//
+// This test injects a failure into IAudioClient::Start() after
+// WASAPIAudioInputStream has already created its capture thread. It then calls
+// Start(), verifies that the client reports the failure through OnError(), and
+// confirms that the capture thread was still created even though startup
+// failed. Then it explicitly calls Stop() to trigger the shutdown sequence and
+// verifies that the capture thread was properly joined and cleaned up without
+// hitting a DCHECK.
+//
+// Find more details in https://issues.chromium.org/issues/483430706.
+TEST_F(WinAudioInputStreamErrorTest,
+       WASAPIAudioInputStreamForceStartFailureStopAndClose) {
+  auto* wasapi_stream = GetUnderlyingWASAPIStream();
+  wasapi_stream->OverrideAudioClientStartCallbackForTesting(
+      base::BindRepeating([](IAudioClient* audio_client) {
+        CHECK(audio_client);
+        return AUDCLNT_E_DEVICE_INVALIDATED;
+      }));
+
+  // Start the stream then expect an error.
+  FakeAudioInputCallback sink;
+  stream_->Start(&sink);
+
+  // Wait for the OnError call.
+  sink.WaitForError();
+  EXPECT_TRUE(sink.error());
+  EXPECT_EQ(sink.last_error_code(), Error::kStartupFailed);
+
+  // Ensure the capture thread was created even though Start() failed.
+  EXPECT_TRUE(wasapi_stream->HasCaptureThreadForTesting());
+
+  // Explicitly trigger the cleanup phase that we are testing.
+  stream_->Stop();
+
+  // Cleanly verify that the thread was joined and the resource was freed.
+  EXPECT_FALSE(wasapi_stream->HasCaptureThreadForTesting());
 }
 
 TEST_F(WinAudioInputTest, WASAPIAudioInputStreamTestPacketSizes) {
@@ -835,6 +892,209 @@ TEST_F(WinAudioInputTest, WASAPIAudioInputStreamTestPacketSizes) {
     ais->Stop();
     ais.Close();
   }
+}
+
+// Regression test for crbug.com/574898795: verifies that resampling with a
+// small caller buffer size (`frames_per_buffer` <
+// SincResampler::kMinRequestSize) delivers finite audio samples and stops
+// cleanly without underflowing `AudioBlockFifo`.
+TEST_F(WinAudioInputTest, WASAPIAudioInputStreamResampleSmallBuffer) {
+  ABORT_AUDIO_TEST_IF_NOT(HasCoreAudioAndInputDevices(audio_manager_.get()));
+
+  AudioParameters params;
+  ASSERT_TRUE(SUCCEEDED(CoreAudioUtil::GetPreferredAudioParameters(
+      AudioDeviceDescription::kDefaultDeviceId, false, &params)));
+
+  // Pick a sample rate that differs from the device mix format so WASAPI
+  // returns `S_FALSE` in `DesiredFormatIsSupported()` and activates resampling.
+  constexpr int kSmallFrames48kHz = 11;
+  constexpr int kSmallFrames44kHz = 10;
+  const bool is_44khz = params.sample_rate() == kSampleRate44kHz;
+  const int target_rate = is_44khz ? kSampleRate48kHz : kSampleRate44kHz;
+  const int small_frames = is_44khz ? kSmallFrames48kHz : kSmallFrames44kHz;
+  params.Reset(params.format(), params.channel_layout_config(), target_rate,
+               small_frames);
+
+  base::HistogramTester histogram_tester;
+  AudioInputStreamWrapper aisw(audio_manager_.get(), params);
+  ScopedAudioInputStream ais(aisw.Create());
+  ASSERT_EQ(ais->Open(), AudioInputStream::OpenOutcome::kSuccess);
+  histogram_tester.ExpectBucketCount(
+      "Media.Audio.Capture.Win.Open",
+      WASAPIAudioInputStream::OPEN_RESULT_OK_WITH_RESAMPLING, 1);
+
+  MockAudioInputCallback sink;
+  base::RunLoop run_loop;
+  int callbacks = 0;
+  bool saw_corrupt_sample = false;
+
+  EXPECT_CALL(sink, OnError(_)).Times(0);
+  EXPECT_CALL(sink, OnData(NotNull(), _, _, _))
+      .WillRepeatedly([&](const AudioBus* src, base::TimeTicks, double,
+                          const AudioGlitchInfo&) {
+        for (auto channel : src->AllChannels()) {
+          for (float sample : channel) {
+            if (!std::isfinite(sample) || std::abs(sample) > 4.0f) {
+              saw_corrupt_sample = true;
+            }
+          }
+        }
+        if (++callbacks == 10) {
+          task_environment_.GetMainThreadTaskRunner()->PostTask(
+              FROM_HERE, run_loop.QuitWhenIdleClosure());
+        }
+      });
+
+  ais->Start(&sink);
+  run_loop.Run();
+  ais->Stop();
+  ais.Close();
+
+  EXPECT_FALSE(saw_corrupt_sample);
+}
+
+// Verifies that upsampling with `frames_per_buffer = 1` (where the unrounded
+// input frame count is < 1.0) opens and streams cleanly instead of truncating
+// input `frames_per_buffer` to 0 and crashing `AudioConverter`.
+TEST_F(WinAudioInputTest, WASAPIAudioInputStreamResampleSubFrameBuffer) {
+  ABORT_AUDIO_TEST_IF_NOT(HasCoreAudioAndInputDevices(audio_manager_.get()));
+
+  AudioParameters params;
+  ASSERT_TRUE(SUCCEEDED(CoreAudioUtil::GetPreferredAudioParameters(
+      AudioDeviceDescription::kDefaultDeviceId, false, &params)));
+
+  constexpr int kSampleRate96kHz = 96000;
+  constexpr int kSampleRate192kHz = 192000;
+  const int upsample_rate = params.sample_rate() < kSampleRate96kHz
+                                ? kSampleRate96kHz
+                                : kSampleRate192kHz;
+  params.Reset(params.format(), params.channel_layout_config(), upsample_rate,
+               /*frames_per_buffer=*/1);
+
+  AudioInputStreamWrapper aisw(audio_manager_.get(), params);
+  ScopedAudioInputStream ais(aisw.Create());
+  ASSERT_EQ(ais->Open(), AudioInputStream::OpenOutcome::kSuccess);
+
+  FakeAudioInputCallback sink;
+  ais->Start(&sink);
+  sink.WaitForData();
+  ais->Stop();
+  ais.Close();
+  EXPECT_FALSE(sink.error());
+}
+
+// Verifies that downsampling with a large `frames_per_buffer` whose scaled
+// input size exceeds `limits::kMaxSamplesPerPacket` fails `Open()` cleanly
+// instead of crashing `AudioConverter`.
+TEST_F(WinAudioInputTest, WASAPIAudioInputStreamResampleExcessiveBufferFails) {
+  ABORT_AUDIO_TEST_IF_NOT(HasCoreAudioAndInputDevices(audio_manager_.get()));
+
+  AudioParameters params;
+  ASSERT_TRUE(SUCCEEDED(CoreAudioUtil::GetPreferredAudioParameters(
+      AudioDeviceDescription::kDefaultDeviceId, false, &params)));
+
+  params.Reset(params.format(), params.channel_layout_config(),
+               /*sample_rate=*/3000, /*frames_per_buffer=*/500000);
+
+  AudioInputStreamWrapper aisw(audio_manager_.get(), params);
+  ScopedAudioInputStream ais(aisw.Create());
+  EXPECT_EQ(ais->Open(), AudioInputStream::OpenOutcome::kFailed);
+  ais.Close();
+}
+
+// Verifies that when capture processing stalls briefly on a resampled stream,
+// `PullCaptureDataAndPushToSink()` drains all queued WASAPI packets
+// back-to-back via `GetNextPacketSize()`, and that `Stop()` -> `Start()` resets
+// `converter_` and resumes streaming cleanly.
+TEST_F(WinAudioInputTest,
+       WASAPIAudioInputStreamResampleDrainsBacklogAndRestarts) {
+  ABORT_AUDIO_TEST_IF_NOT(HasCoreAudioAndInputDevices(audio_manager_.get()));
+
+  AudioParameters params;
+  ASSERT_TRUE(SUCCEEDED(CoreAudioUtil::GetPreferredAudioParameters(
+      AudioDeviceDescription::kDefaultDeviceId, false, &params)));
+
+  const int target_rate = params.sample_rate() == kSampleRate44kHz
+                              ? kSampleRate48kHz
+                              : kSampleRate44kHz;
+  params.Reset(params.format(), params.channel_layout_config(), target_rate,
+               /*frames_per_buffer=*/target_rate / 100);
+
+  base::HistogramTester histogram_tester;
+  AudioInputStreamWrapper aisw(audio_manager_.get(), params);
+  ScopedAudioInputStream ais(aisw.Create());
+  ASSERT_EQ(ais->Open(), AudioInputStream::OpenOutcome::kSuccess);
+  histogram_tester.ExpectBucketCount(
+      "Media.Audio.Capture.Win.Open",
+      WASAPIAudioInputStream::OPEN_RESULT_OK_WITH_RESAMPLING, 1);
+
+  constexpr base::TimeDelta kStallDuration = base::Milliseconds(60);
+  constexpr base::TimeDelta kMaxBacklogDrainTime = base::Milliseconds(35);
+  constexpr int kQueuedCallbacksToDrain = 5;
+
+  MockAudioInputCallback sink;
+  base::TimeTicks post_stall_time;
+  base::RunLoop run_loop;
+  int callback_count = 0;
+
+  EXPECT_CALL(sink, OnData(NotNull(), _, _, _))
+      .WillOnce([&]() {
+        // Stall once for 60 ms so ~6 packets (10 ms each) queue up in WASAPI's
+        // endpoint buffer behind a single auto-reset event signal.
+        base::PlatformThread::Sleep(kStallDuration);
+        post_stall_time = base::TimeTicks::Now();
+      })
+      .WillRepeatedly(
+          CheckCountAndPostQuitTask(&callback_count, kQueuedCallbacksToDrain,
+                                    task_environment_.GetMainThreadTaskRunner(),
+                                    run_loop.QuitWhenIdleClosure()));
+
+  ais->Start(&sink);
+  run_loop.Run();
+  const base::TimeDelta drain_elapsed =
+      base::TimeTicks::Now() - post_stall_time;
+  ais->Stop();
+
+  // Five 10 ms callbacks would take ~50 ms if read one packet per event, but
+  // should drain immediately from the queued backlog.
+  EXPECT_LT(drain_elapsed, kMaxBacklogDrainTime);
+
+  // Verify `Stop()` -> `Start()` re-entrancy after `converter_->Reset()` +
+  // `PrimeWithSilence()`.
+  FakeAudioInputCallback restart_sink;
+  ais->Start(&restart_sink);
+  restart_sink.WaitForData();
+  restart_sink.WaitForData();
+  ais->Stop();
+  ais.Close();
+  EXPECT_FALSE(restart_sink.error());
+}
+
+// Verifies same-rate channel mixing (`need_resampler == false`,
+// `min_blocks_for_convert_ == 1`) with odd buffer sizes (`31` at 48 kHz, `43`
+// at 44.1 kHz) that previously truncated by 1 frame under double division.
+TEST_F(WinAudioInputTest, WASAPIAudioInputStreamChannelMixOddBufferSize) {
+  ABORT_AUDIO_TEST_IF_NOT(HasCoreAudioAndInputDevices(audio_manager_.get()));
+
+  AudioParameters params;
+  ASSERT_TRUE(SUCCEEDED(CoreAudioUtil::GetPreferredAudioParameters(
+      AudioDeviceDescription::kDefaultDeviceId, false, &params)));
+
+  const auto alt_layout = params.channels() == 1 ? ChannelLayoutConfig::Stereo()
+                                                 : ChannelLayoutConfig::Mono();
+  const int odd_fpb = params.sample_rate() == kSampleRate44kHz ? 43 : 31;
+  params.Reset(params.format(), alt_layout, params.sample_rate(), odd_fpb);
+
+  AudioInputStreamWrapper aisw(audio_manager_.get(), params);
+  ScopedAudioInputStream ais(aisw.Create());
+  ASSERT_EQ(ais->Open(), AudioInputStream::OpenOutcome::kSuccess);
+
+  FakeAudioInputCallback sink;
+  ais->Start(&sink);
+  sink.WaitForData();
+  ais->Stop();
+  ais.Close();
+  EXPECT_FALSE(sink.error());
 }
 
 class WinAudioInputLoopbackTest : public WinAudioInputTest {
@@ -1033,6 +1293,7 @@ TEST_P(WinAudioProcessLoopbackTest, OpenStreamAudioClientActivationFailed) {
   histogram_tester_.ExpectBucketCount(
       "Media.Audio.Capture.Win.GetAudioClientTimedOut", false, 1);
 }
+
 
 TEST_P(WinAudioProcessLoopbackTest, SuccessfulCapture) {
   ASSERT_THAT(stream_->Open(), Eq(AudioInputStream::OpenOutcome::kSuccess));

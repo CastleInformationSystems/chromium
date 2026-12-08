@@ -10,12 +10,14 @@
 #include "build/build_config.h"
 #include "components/enterprise/common/proto/upload_request_response.pb.h"
 #include "components/safe_browsing/buildflags.h"
-#include "components/safe_browsing/core/browser/download_check_result.h"
+#include "components/safe_browsing/core/browser/db/v5_get_hash_protocol_manager.h"
+#include "components/safe_browsing/core/browser/download/download_check_result.h"
 #include "components/safe_browsing/core/common/proto/csd.pb.h"
 #include "components/safe_browsing/core/common/proto/realtimeapi.pb.h"
 #include "components/safe_browsing/core/common/proto/safebrowsingv5.pb.h"
 #include "components/safe_browsing/core/common/proto/webui.pb.h"
 #include "components/sync/protocol/user_event_specifics.pb.h"
+#include "net/http/http_request_headers.h"
 #include "url/gurl.h"
 
 namespace safe_browsing {
@@ -35,6 +37,7 @@ struct DeepScanDebugData {
   ~DeepScanDebugData();
 
   base::Time request_time;
+  net::HttpRequestHeaders request_headers;
   std::optional<enterprise_connectors::ContentAnalysisRequest> request;
   bool per_profile_request;
   std::string access_token_truncated;
@@ -106,7 +109,7 @@ struct ClientPhishingRequestAndToken {
   std::string token;
 };
 
-#if BUILDFLAG(SAFE_BROWSING_DB_LOCAL)
+#if BUILDFLAG(SAFE_BROWSING_DB_LOCAL) || BUILDFLAG(IS_IOS)
 
 std::string UserReadableTimeFromMillisSinceEpoch(int64_t time_in_milliseconds);
 void AddStoreInfo(
@@ -164,11 +167,14 @@ std::string SerializeHPRTLookupResponse(
 base::DictValue SerializeLogMessage(base::Time timestamp,
                                     const std::string& message);
 base::DictValue SerializeReportingEvent(const base::DictValue& event);
+base::DictValue SerializeV5GetHashLookup(
+    const V5GetHashProtocolManager::V5GetHashLookup& lookup);
 base::DictValue SerializeUploadEventsRequest(
     const ::chrome::cros::reporting::proto::UploadEventsRequest&
         upload_events_request,
     const base::DictValue& result);
 #if BUILDFLAG(SAFE_BROWSING_DOWNLOAD_PROTECTION)
+std::string SerializeRequestHeaders(const net::HttpRequestHeaders& headers);
 std::string SerializeContentAnalysisRequest(
     bool per_profile_request,
     const std::string& access_token_truncated,

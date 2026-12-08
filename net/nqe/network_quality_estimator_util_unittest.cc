@@ -27,15 +27,9 @@ namespace net::nqe::internal {
 
 namespace {
 
-#if BUILDFLAG(IS_IOS)
-// Flaky on iOS: crbug.com/672917.
-#define MAYBE_ReservedHost DISABLED_ReservedHost
-#else
-#define MAYBE_ReservedHost ReservedHost
-#endif
 // Verify that the cached network qualities from the prefs are not used if the
 // reading of the network quality prefs is not enabled..
-TEST(NetworkQualityEstimatorUtilTest, MAYBE_ReservedHost) {
+TEST(NetworkQualityEstimatorUtilTest, ReservedHost) {
   base::test::TaskEnvironment task_environment;
 
   MockCachingHostResolver mock_host_resolver;
@@ -63,38 +57,32 @@ TEST(NetworkQualityEstimatorUtilTest, MAYBE_ReservedHost) {
   EXPECT_FALSE(IsPrivateHostForTesting(
       &mock_host_resolver,
       url::SchemeHostPort("http", "[2607:f8b0:4006:819::200e]", 80),
-      NetworkAnonymizationKey()));
+      NetworkAnonymizationKey(), handles::kInvalidNetworkHandle));
 
   EXPECT_TRUE(IsPrivateHostForTesting(
       &mock_host_resolver, url::SchemeHostPort("https", "192.168.0.1", 443),
-      NetworkAnonymizationKey()));
+      NetworkAnonymizationKey(), handles::kInvalidNetworkHandle));
 
   EXPECT_FALSE(IsPrivateHostForTesting(
       &mock_host_resolver, url::SchemeHostPort("https", "92.168.0.1", 443),
-      NetworkAnonymizationKey()));
+      NetworkAnonymizationKey(), handles::kInvalidNetworkHandle));
 
   EXPECT_TRUE(IsPrivateHostForTesting(
       &mock_host_resolver, url::SchemeHostPort("https", "example1.com", 443),
-      NetworkAnonymizationKey()));
+      NetworkAnonymizationKey(), handles::kInvalidNetworkHandle));
 
   EXPECT_FALSE(IsPrivateHostForTesting(
       &mock_host_resolver, url::SchemeHostPort("https", "example2.com", 443),
-      NetworkAnonymizationKey()));
+      NetworkAnonymizationKey(), handles::kInvalidNetworkHandle));
 
   // IsPrivateHostForTesting() should have queried only the resolver's cache.
   EXPECT_EQ(2u, mock_host_resolver.num_non_local_resolves());
 }
 
-#if BUILDFLAG(IS_IOS)
-// Flaky on iOS: crbug.com/672917.
-#define MAYBE_ReservedHostUncached DISABLED_ReservedHostUncached
-#else
-#define MAYBE_ReservedHostUncached ReservedHostUncached
-#endif
 // Verify that IsPrivateHostForTesting() returns false for a hostname whose DNS
 // resolution is not cached. Further, once the resolution is cached, verify that
 // the cached entry is used.
-TEST(NetworkQualityEstimatorUtilTest, MAYBE_ReservedHostUncached) {
+TEST(NetworkQualityEstimatorUtilTest, ReservedHostUncached) {
   base::test::TaskEnvironment task_environment;
 
   MockCachingHostResolver mock_host_resolver;
@@ -107,7 +95,7 @@ TEST(NetworkQualityEstimatorUtilTest, MAYBE_ReservedHostUncached) {
   // Not in DNS host cache, so should not be marked as private.
   EXPECT_FALSE(IsPrivateHostForTesting(
       &mock_host_resolver, url::SchemeHostPort("https", "example3.com", 443),
-      NetworkAnonymizationKey()));
+      NetworkAnonymizationKey(), handles::kInvalidNetworkHandle));
   EXPECT_EQ(0u, mock_host_resolver.num_non_local_resolves());
 
   int rv = mock_host_resolver.LoadIntoCache(
@@ -118,25 +106,16 @@ TEST(NetworkQualityEstimatorUtilTest, MAYBE_ReservedHostUncached) {
 
   EXPECT_TRUE(IsPrivateHostForTesting(
       &mock_host_resolver, url::SchemeHostPort("https", "example3.com", 443),
-      NetworkAnonymizationKey()));
+      NetworkAnonymizationKey(), handles::kInvalidNetworkHandle));
 
   // IsPrivateHostForTesting() should have queried only the resolver's cache.
   EXPECT_EQ(1u, mock_host_resolver.num_non_local_resolves());
 }
 
-#if BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
-// Flaky on iOS: crbug.com/672917.
-// Flaky on Android: crbug.com/1223950
-#define MAYBE_ReservedHostUncachedWithNetworkIsolationKey \
-  DISABLED_ReservedHostUncachedWithNetworkIsolationKey
-#else
-#define MAYBE_ReservedHostUncachedWithNetworkIsolationKey \
-  ReservedHostUncachedWithNetworkIsolationKey
-#endif
 // Make sure that IsPrivateHostForTesting() uses the NetworkAnonymizationKey
 // provided to it.
 TEST(NetworkQualityEstimatorUtilTest,
-     MAYBE_ReservedHostUncachedWithNetworkIsolationKey) {
+     ReservedHostUncachedWithNetworkIsolationKey) {
   const SchemefulSite kSite(GURL("https://foo.test/"));
   const auto kNetworkAnonymizationKey =
       NetworkAnonymizationKey::CreateSameSite(kSite);
@@ -155,7 +134,7 @@ TEST(NetworkQualityEstimatorUtilTest,
   // Not in DNS host cache, so should not be marked as private.
   EXPECT_FALSE(IsPrivateHostForTesting(
       &mock_host_resolver, url::SchemeHostPort("https", "example3.com", 443),
-      kNetworkAnonymizationKey));
+      kNetworkAnonymizationKey, handles::kInvalidNetworkHandle));
   EXPECT_EQ(0u, mock_host_resolver.num_non_local_resolves());
 
   int rv = mock_host_resolver.LoadIntoCache(
@@ -166,7 +145,7 @@ TEST(NetworkQualityEstimatorUtilTest,
 
   EXPECT_TRUE(IsPrivateHostForTesting(
       &mock_host_resolver, url::SchemeHostPort("https", "example3.com", 443),
-      kNetworkAnonymizationKey));
+      kNetworkAnonymizationKey, handles::kInvalidNetworkHandle));
 
   // IsPrivateHostForTesting() should have queried only the resolver's cache.
   EXPECT_EQ(1u, mock_host_resolver.num_non_local_resolves());
@@ -175,19 +154,12 @@ TEST(NetworkQualityEstimatorUtilTest,
   // NetworkAnonymizationKey (in this case, any empty one).
   EXPECT_FALSE(IsPrivateHostForTesting(
       &mock_host_resolver, url::SchemeHostPort("https", "example3.com", 443),
-      NetworkAnonymizationKey()));
+      NetworkAnonymizationKey(), handles::kInvalidNetworkHandle));
 }
-
-#if BUILDFLAG(IS_IOS)
-// Flaky on iOS: crbug.com/672917.
-#define MAYBE_Localhost DISABLED_Localhost
-#else
-#define MAYBE_Localhost Localhost
-#endif
 
 // Verify that IsPrivateHostForTesting() returns correct results for local
 // hosts.
-TEST(NetworkQualityEstimatorUtilTest, MAYBE_Localhost) {
+TEST(NetworkQualityEstimatorUtilTest, Localhost) {
   base::test::TaskEnvironment task_environment;
 
   // Use actual HostResolver since MockCachingHostResolver does not determine
@@ -199,28 +171,28 @@ TEST(NetworkQualityEstimatorUtilTest, MAYBE_Localhost) {
 
   EXPECT_TRUE(IsPrivateHostForTesting(
       resolver.get(), url::SchemeHostPort("https", "localhost", 443),
-      NetworkAnonymizationKey()));
+      NetworkAnonymizationKey(), handles::kInvalidNetworkHandle));
   EXPECT_TRUE(IsPrivateHostForTesting(
       resolver.get(), url::SchemeHostPort("http", "127.0.0.1", 80),
-      NetworkAnonymizationKey()));
+      NetworkAnonymizationKey(), handles::kInvalidNetworkHandle));
   EXPECT_TRUE(IsPrivateHostForTesting(
       resolver.get(), url::SchemeHostPort("http", "0.0.0.0", 80),
-      NetworkAnonymizationKey()));
-  EXPECT_TRUE(IsPrivateHostForTesting(resolver.get(),
-                                      url::SchemeHostPort("http", "[::1]", 80),
-                                      NetworkAnonymizationKey()));
+      NetworkAnonymizationKey(), handles::kInvalidNetworkHandle));
+  EXPECT_TRUE(IsPrivateHostForTesting(
+      resolver.get(), url::SchemeHostPort("http", "[::1]", 80),
+      NetworkAnonymizationKey(), handles::kInvalidNetworkHandle));
   EXPECT_FALSE(IsPrivateHostForTesting(
       resolver.get(), url::SchemeHostPort("http", "google.com", 80),
-      NetworkAnonymizationKey()));
+      NetworkAnonymizationKey(), handles::kInvalidNetworkHandle));
 
   // Legacy localhost names.
   EXPECT_FALSE(IsPrivateHostForTesting(
       resolver.get(), url::SchemeHostPort("https", "localhost6", 443),
-      NetworkAnonymizationKey()));
+      NetworkAnonymizationKey(), handles::kInvalidNetworkHandle));
   EXPECT_FALSE(IsPrivateHostForTesting(
       resolver.get(),
       url::SchemeHostPort("https", "localhost6.localdomain6", 443),
-      NetworkAnonymizationKey()));
+      NetworkAnonymizationKey(), handles::kInvalidNetworkHandle));
 }
 
 }  // namespace

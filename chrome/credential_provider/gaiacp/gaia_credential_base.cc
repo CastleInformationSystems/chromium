@@ -11,6 +11,8 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
+#include <string_view>
 #include <utility>
 
 #include "base/command_line.h"
@@ -33,6 +35,7 @@
 #include "base/win/current_module.h"
 #include "base/win/ntsecapi_shim.h"
 #include "base/win/registry.h"
+#include "base/win/scoped_bstr.h"
 #include "base/win/scoped_com_initializer.h"
 #include "base/win/scoped_handle.h"
 #include "build/branding_buildflags.h"
@@ -70,6 +73,7 @@
 #include "google_apis/gaia/gaia_switches.h"
 #include "google_apis/gaia/gaia_urls.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
+#include "services/device/public/proto/hid_gcpw.pb.h"
 #include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
 #include "third_party/re2/src/re2/re2.h"
 
@@ -125,7 +129,7 @@ std::wstring GetEmailDomains() {
     return device_policies.GetAllowedDomainsStr();
   }
 
-  // TODO (crbug.com/1135458): Clean up directly reading from registry after
+  // TODO (crbug.com/40151888): Clean up directly reading from registry after
   // cloud policies is launched.
   std::wstring email_domains_reg = GetEmailDomains(kEmailDomainsKey);
   std::wstring email_domains_reg_new = GetEmailDomains(kEmailDomainsKeyNew);
@@ -493,14 +497,9 @@ HRESULT MakeUsernameForAccount(const base::DictValue& result,
 
   // First try to detect if this gaia account has been used to create an OS
   // user already.  If so, return the OS username of that user.
-  HRESULT hr = GetSidFromId(*gaia_id, sid, sid_length);
+  HRESULT hr = GetSidFromIdAndEmail(*gaia_id, email, sid, sid_length);
   if (FAILED(hr)) {
-    LOGFN(VERBOSE) << "Failed fetching Sid from Id : " << putHR(hr);
-    // If there is no gaia id user property available in the registry,
-    // fallback to email address mapping.
-    hr = GetSidFromEmail(email, sid, sid_length);
-    if (FAILED(hr))
-      LOGFN(VERBOSE) << "Failed fetching Sid from email : " << putHR(hr);
+    LOGFN(VERBOSE) << "Failed fetching Sid from Id and email: " << putHR(hr);
   }
 
   // Check if the machine is domain joined and get the domain name if domain
@@ -581,10 +580,12 @@ HRESULT MakeUsernameForAccount(const base::DictValue& result,
       }
     } else {
       size_t tld_length =
-          net::registry_controlled_domains::GetCanonicalHostRegistryLength(
+          net::registry_controlled_domains::GetCanonicalHostRegistry(
               gaia::ExtractDomainName(username_utf8),
               net::registry_controlled_domains::EXCLUDE_UNKNOWN_REGISTRIES,
-              net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
+              net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES)
+              .transform(&std::string_view::size)
+              .value_or(std::string_view::npos);
 
       // If an TLD is found strip it off, plus 1 to remove the separating dot
       // too.
@@ -805,6 +806,10 @@ bool CGaiaCredentialBase::IsCloudAssociationEnabled() {
   return GetGlobalFlagOrDefault(kRegCloudAssociation, 1);
 }
 
+bool CGaiaCredentialBase::IsSecurityKeySupportEnabled() {
+  return GetGlobalFlagOrDefault(kRegEnableSecurityKeySupport, 1);
+}
+
 // static
 HRESULT CGaiaCredentialBase::OnDllRegisterServer() {
   auto policy = ScopedLsaPolicy::Create(POLICY_ALL_ACCESS);
@@ -939,11 +944,13 @@ HRESULT CGaiaCredentialBase::OnDllUnregisterServer() {
 
 CGaiaCredentialBase::CGaiaCredentialBase() = default;
 
-CGaiaCredentialBase::~CGaiaCredentialBase() = default;
+CGaiaCredentialBase::~CGaiaCredentialBase() {
+  ipc_thread_.reset();
+}
 
 bool CGaiaCredentialBase::AreCredentialsValid() const {
   return CanAttemptWindowsLogon() &&
-         IsWindowsPasswordValidForStoredUser(password_) == S_OK;
+         IsWindowsPasswordValidForStoredUser(password_.Get()) == S_OK;
 }
 
 bool CGaiaCredentialBase::CanAttemptWindowsLogon() const {
@@ -958,7 +965,8 @@ HRESULT CGaiaCredentialBase::IsWindowsPasswordValidForStoredUser(
   if (::SysStringLen(password) == 0)
     return S_FALSE;
   OSUserManager* manager = OSUserManager::Get();
-  return manager->IsWindowsPasswordValid(domain_, username_, password);
+  return manager->IsWindowsPasswordValid(domain_.Get(), username_.Get(),
+                                         password);
 }
 
 HRESULT CGaiaCredentialBase::GetStringValueImpl(DWORD field_id,
@@ -978,7 +986,7 @@ HRESULT CGaiaCredentialBase::GetStringValueImpl(DWORD field_id,
     }
     case FID_CURRENT_PASSWORD_FIELD: {
       hr = ::SHStrDupW(current_windows_password_.Length() > 0
-                           ? current_windows_password_
+                           ? current_windows_password_.Get()
                            : L"",
                        value);
       break;
@@ -1015,14 +1023,14 @@ HRESULT CGaiaCredentialBase::GetBitmapValueImpl(DWORD field_id,
 
 void CGaiaCredentialBase::ResetInternalState() {
   LOGFN(VERBOSE);
-  username_.Empty();
-  domain_.Empty();
+  username_.Reset();
+  domain_.Reset();
   wait_for_report_result_ = false;
 
-  SecurelyClearBuffer((BSTR)password_, password_.ByteLength());
-  password_.Empty();
+  SecurelyClearBuffer(password_.Get(), password_.ByteLength());
+  password_.Reset();
 
-  current_windows_password_.Empty();
+  current_windows_password_.Reset();
 
   SecurelyClearDictionaryValue(authentication_results_);
   needs_windows_password_ = false;
@@ -1030,6 +1038,7 @@ void CGaiaCredentialBase::ResetInternalState() {
   result_status_ = STATUS_SUCCESS;
 
   TerminateLogonProcess();
+  ipc_thread_.reset();
 
   if (events_) {
     wchar_t* default_status_text = nullptr;
@@ -1038,7 +1047,7 @@ void CGaiaCredentialBase::ResetInternalState() {
     events_->SetFieldState(this, FID_FORGOT_PASSWORD_LINK, CPFS_HIDDEN);
     events_->SetFieldState(this, FID_CURRENT_PASSWORD_FIELD, CPFS_HIDDEN);
     events_->SetFieldString(this, FID_CURRENT_PASSWORD_FIELD,
-                            current_windows_password_);
+                            current_windows_password_.Get());
     events_->SetFieldSubmitButton(this, FID_SUBMIT, FID_DESCRIPTION);
     UpdateSubmitButtonInteractiveState();
   }
@@ -1069,18 +1078,91 @@ HRESULT CGaiaCredentialBase::GetBaseGlsCommandline(
   // prevented.
   command_line->AppendSwitch(extensions::switches::kDisableExtensions);
 
-  // Get the language selected by the LanguageSelector and pass it onto Chrome.
-  // The language will depend on if it is currently a SYSTEM logon (initial
-  // logon) or a lock screen logon (from a user). If the user who locked the
-  // screen has a specific language, that will be the one used for the UI
-  // language.
+  // Get the language selected by the LanguageSelector and pass it onto
+  // Chrome. The language will depend on if it is currently a SYSTEM logon
+  // (initial logon) or a lock screen logon (from a user). If the user who
+  // locked the screen has a specific language, that will be the one used for
+  // the UI language.
   command_line->AppendSwitchNative("lang", GetSelectedLanguage());
 
-  // Enable logging and set verbosity, log file is created as
-  // C:\Users\gaia\AppData\Local\Google\Chrome\User Data\chrome_debug.log
-  command_line->AppendSwitch("enable-logging");
-  command_line->AppendSwitchASCII("v", "1");
+  // Enable logging and set verbosity. The path should be accessible to gaia
+  // user for writing, and the filename should be included. For example
+  // "C:\Users\gaia\Desktop\log.txt"
+  std::wstring log_path = GetGlobalFlagOrDefault(kRegChromeLogFilePath, L"");
 
+  if (!log_path.empty()) {
+    command_line->AppendSwitch("enable-logging");
+    command_line->AppendSwitchNative("log-file", log_path);
+  }
+
+  bool is_verbose = GetGlobalFlagOrDefault(kRegEnableChromeVerboseLogging, 0);
+  if (is_verbose) {
+    command_line->AppendSwitchASCII("v", "1");
+  }
+
+  if (IsSecurityKeySupportEnabled()) {
+    command_line->AppendSwitchASCII("disable-features",
+                                    "WebAuthenticationUseNativeWinApi");
+    if (GetGlobalFlagOrDefault(kRegEnableGcpwModalDialog, 1)) {
+      command_line->AppendSwitch(kEnableGcpwModalDialog);
+    }
+  }
+
+  return S_OK;
+}
+
+void CGaiaCredentialBase::HandleOpenDeviceRequests(
+    base::win::ScopedHandle named_pipe_handle) {
+  // LINT.IfChange
+  while (true) {
+    LOGFN(VERBOSE) << "Waiting for HID open device requests...";
+    std::vector<uint8_t> request_buffer;
+    HRESULT hr = ReadMessageFromPipe(named_pipe_handle, &request_buffer);
+    if (FAILED(hr)) {
+      if (hr != HRESULT_FROM_WIN32(ERROR_BROKEN_PIPE)) {
+        LOGFN(ERROR) << "ReadMessageFromPipe failed: " << putHR(hr);
+      } else {
+        LOGFN(VERBOSE) << "ReadMessageFromPipe failed: " << putHR(hr);
+      }
+      break;
+    }
+
+    device::gcpw::HidOpenDeviceGcpwRequest request;
+    if (!request.ParseFromArray(request_buffer.data(), request_buffer.size())) {
+      LOGFN(ERROR) << L"Failed to deserialize HID request.";
+      break;
+    }
+
+    auto response = ProcessHidOpenDeviceRequest(request, logon_ui_process_);
+
+    std::vector<uint8_t> response_buffer(response.ByteSizeLong());
+    response.SerializeToArray(response_buffer.data(), response_buffer.size());
+    hr = WriteMessageToPipe(named_pipe_handle, response_buffer);
+    if (FAILED(hr)) {
+      LOGFN(ERROR) << "WriteMessageToPipe failed: " << putHR(hr);
+      break;
+    }
+  }
+  // LINT.ThenChange(//services/device/hid/hid_service_win.cc)
+}
+
+HRESULT CGaiaCredentialBase::InitializeThreadForNamedPipe(
+    base::win::ScopedHandle named_pipe_handle) {
+  LOGFN(VERBOSE);
+
+  ipc_thread_ = std::make_unique<base::Thread>("ipc_thread");
+  if (!ipc_thread_->Start()) {
+    LOGFN(ERROR) << "Failed to start ipc_thread";
+    return E_FAIL;
+  }
+
+  // Since ipc_thread_ is a member of CGaiaCredentialBase and is explicitly
+  // joined in the destructor, 'this' will always be valid when the task
+  // executes. Hence we can safely use base::Unretained.
+  ipc_thread_->task_runner()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&CGaiaCredentialBase::HandleOpenDeviceRequests,
+                     base::Unretained(this), std::move(named_pipe_handle)));
   return S_OK;
 }
 
@@ -1127,8 +1209,7 @@ void CGaiaCredentialBase::DisplayErrorInUI(LONG status,
 HRESULT CGaiaCredentialBase::HandleAutologon(
     CREDENTIAL_PROVIDER_GET_SERIALIZATION_RESPONSE* cpgsr,
     CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION* cpcs) {
-  USES_CONVERSION;
-  LOGFN(VERBOSE) << "user-sid=" << get_sid().m_str;
+  LOGFN(VERBOSE) << "user-sid=" << get_sid().Get();
   DCHECK(cpgsr);
   DCHECK(cpcs);
 
@@ -1143,7 +1224,8 @@ HRESULT CGaiaCredentialBase::HandleAutologon(
   if (needs_windows_password_) {
     OSUserManager* manager = OSUserManager::Get();
     if (request_force_password_change_) {
-      HRESULT hr = manager->SetUserPassword(domain_, username_, password_);
+      HRESULT hr = manager->SetUserPassword(domain_.Get(), username_.Get(),
+                                            password_.Get());
       if (FAILED(hr)) {
         LOGFN(ERROR) << "SetUserPassword hr=" << putHR(hr);
         if (events_) {
@@ -1157,10 +1239,11 @@ HRESULT CGaiaCredentialBase::HandleAutologon(
       password_updated = true;
     } else {
       HRESULT hr =
-          IsWindowsPasswordValidForStoredUser(current_windows_password_);
+          IsWindowsPasswordValidForStoredUser(current_windows_password_.Get());
       if (hr == S_OK) {
-        hr = manager->ChangeUserPassword(domain_, username_,
-                                         current_windows_password_, password_);
+        hr = manager->ChangeUserPassword(domain_.Get(), username_.Get(),
+                                         current_windows_password_.Get(),
+                                         password_.Get());
 
         if (FAILED(hr)) {
           if (hr != HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED)) {
@@ -1169,7 +1252,7 @@ HRESULT CGaiaCredentialBase::HandleAutologon(
             return hr;
           }
           LOGFN(ERROR) << "Access was denied to ChangeUserPassword.";
-          password_ = current_windows_password_;
+          password_.Reset(::SysAllocString(current_windows_password_.Get()));
         } else {
           password_updated = true;
         }
@@ -1192,7 +1275,7 @@ HRESULT CGaiaCredentialBase::HandleAutologon(
   // so that a new password can be saved.
   if (password_updated) {
     HRESULT hr = PasswordRecoveryManager::Get()->ClearUserRecoveryPassword(
-        OLE2CW(get_sid()));
+        get_sid().Get());
     if (FAILED(hr))
       LOGFN(ERROR) << "ClearUserRecoveryPassword hr=" << putHR(hr);
   }
@@ -1202,7 +1285,7 @@ HRESULT CGaiaCredentialBase::HandleAutologon(
   DWORD cpus = 0;
   provider()->GetUsageScenario(&cpus);
   HRESULT hr = BuildCredPackAuthenticationBuffer(
-      domain_, get_username(), get_password(),
+      domain_.Get(), get_username().Get(), get_password().Get(),
       static_cast<CREDENTIAL_PROVIDER_USAGE_SCENARIO>(cpus), cpcs);
   if (FAILED(hr)) {
     LOGFN(ERROR) << "BuildCredPackAuthenticationBuffer hr=" << putHR(hr);
@@ -1218,7 +1301,7 @@ HRESULT CGaiaCredentialBase::HandleAutologon(
   PreventDenyAccessUpdate();
 
   // Restore user's access so that they can sign in.
-  hr = AssociatedUserValidator::Get()->RestoreUserAccess(OLE2W(get_sid()));
+  hr = AssociatedUserValidator::Get()->RestoreUserAccess(get_sid().Get());
   if (FAILED(hr) && hr != HRESULT_FROM_NT(STATUS_OBJECT_NAME_NOT_FOUND)) {
     LOGFN(ERROR) << "RestoreUserAccess hr=" << putHR(hr);
     ::CoTaskMemFree(cpcs->rgbSerialization);
@@ -1301,16 +1384,16 @@ void CGaiaCredentialBase::PreventDenyAccessUpdate() {
 
 // static
 BSTR CGaiaCredentialBase::AllocErrorString(UINT id) {
-  CComBSTR str(GetStringResource(id).c_str());
-  return str.Detach();
+  base::win::ScopedBstr str(GetStringResource(id).c_str());
+  return str.Release();
 }
 
 // static
 BSTR CGaiaCredentialBase::AllocErrorString(
     UINT id,
     const std::vector<std::wstring>& replacements) {
-  CComBSTR str(GetStringResource(id, replacements).c_str());
-  return str.Detach();
+  base::win::ScopedBstr str(GetStringResource(id, replacements).c_str());
+  return str.Release();
 }
 
 // static
@@ -1448,13 +1531,11 @@ HRESULT CGaiaCredentialBase::GetComboBoxValueAt(DWORD field_id,
 
 HRESULT CGaiaCredentialBase::SetStringValue(DWORD field_id,
                                             const wchar_t* psz) {
-  USES_CONVERSION;
-
   HRESULT hr = E_INVALIDARG;
   switch (field_id) {
     case FID_CURRENT_PASSWORD_FIELD:
       if (needs_windows_password_) {
-        current_windows_password_ = W2COLE(psz);
+        current_windows_password_.Reset(::SysAllocString(psz));
         UpdateSubmitButtonInteractiveState();
       }
       hr = S_OK;
@@ -1492,7 +1573,7 @@ bool CGaiaCredentialBase::CanProceedToLogonStub(wchar_t** status_text) {
   }
 
   if (!can_proceed_to_logon_stub) {
-    ::SHStrDupW(OLE2CW(error_message), status_text);
+    ::SHStrDupW(error_message, status_text);
     ::SysFreeString(error_message);
   }
 
@@ -1515,7 +1596,6 @@ HRESULT CGaiaCredentialBase::GetSerialization(
     CREDENTIAL_PROVIDER_CREDENTIAL_SERIALIZATION* cpcs,
     wchar_t** status_text,
     CREDENTIAL_PROVIDER_STATUS_ICON* status_icon) {
-  USES_CONVERSION;
   LOGFN(VERBOSE);
   DCHECK(status_text);
   DCHECK(status_icon);
@@ -1584,7 +1664,7 @@ HRESULT CGaiaCredentialBase::GetSerialization(
         if (FAILED(hr)) {
           std::wstring error_message(
               GetStringResource(IDS_FAILED_CREATE_LOGON_STUB_BASE));
-          ::SHStrDupW(OLE2CW(error_message.c_str()), status_text);
+          ::SHStrDupW(error_message.c_str(), status_text);
 
           *status_icon = CPSI_NONE;
           *cpgsr = CPGSR_NO_CREDENTIAL_FINISHED;
@@ -1661,6 +1741,11 @@ HRESULT CGaiaCredentialBase::CreateAndRunLogonStub() {
   if (FAILED(hr)) {
     LOGFN(ERROR) << "ForkGaiaLogonStub hr=" << putHR(hr);
     return hr;
+  }
+
+  if (IsSecurityKeySupportEnabled()) {
+    InitializeThreadForNamedPipe(
+        std::move(uiprocinfo->parent_handles.hstdin_write));
   }
 
   // Save the handle to the logon UI process so that it can be killed should
@@ -1764,13 +1849,15 @@ HRESULT CGaiaCredentialBase::ForkGaiaLogonStub(
 
   ScopedStartupInfo startupinfo(kDesktopFullName);
 
-  // Only create a stdout pipe for the logon stub process. On some machines
-  // Chrome will not startup properly when also given a stderror pipe due
-  // to access restrictions. For the purposes of the credential provider
-  // only the output of stdout matters.
-  HRESULT hr =
-      InitializeStdHandles(CommDirection::kChildToParentOnly, kStdOutput,
-                           &startupinfo, &uiprocinfo->parent_handles);
+  // Create named pipe for stdin if SecurityKeysSupport is enabled. Always
+  // create anonymous pipe for stdout for the logon stub process. On some
+  // machines Chrome will not startup properly when also given a stderror pipe
+  // due to access restrictions. For the purposes of the credential provider
+  // stderror is not used.
+  HRESULT hr = InitializeStdHandles(
+      CommDirection::kChildToParentOnly, kStdOutput | kStdInput,
+      /* create_named_pipe_for_stdin = */ IsSecurityKeySupportEnabled(),
+      &startupinfo, &uiprocinfo->parent_handles);
   if (FAILED(hr)) {
     LOGFN(ERROR) << "InitializeStdHandles hr=" << putHR(hr);
     return hr;
@@ -1827,9 +1914,9 @@ HRESULT CGaiaCredentialBase::ForkPerformPostSigninActionsStub(
 
   ScopedStartupInfo startupinfo;
   StdParentHandles parent_handles;
-  HRESULT hr =
-      InitializeStdHandles(CommDirection::kParentToChildOnly, kAllStdHandles,
-                           &startupinfo, &parent_handles);
+  HRESULT hr = InitializeStdHandles(
+      CommDirection::kParentToChildOnly, kAllStdHandles,
+      /* create_named_pipe_for_stdin = */ false, &startupinfo, &parent_handles);
   if (FAILED(hr)) {
     LOGFN(ERROR) << "InitializeStdHandles hr=" << putHR(hr);
     *status_text = AllocErrorString(IDS_INTERNAL_ERROR_BASE);
@@ -1877,11 +1964,11 @@ HRESULT CGaiaCredentialBase::ForkPerformPostSigninActionsStub(
 
     DWORD written = 0;
     // First, write the buffer size then write the buffer content.
-    if (!::WriteFile(parent_handles.hstdin_write.Get(), &buffer_size,
+    if (!::WriteFile(parent_handles.hstdin_write.get(), &buffer_size,
                      sizeof(buffer_size), &written, /*lpOverlapped=*/nullptr)) {
       HRESULT hrWrite = HRESULT_FROM_WIN32(::GetLastError());
       LOGFN(ERROR) << "WriteFile hr=" << putHR(hrWrite);
-    } else if (!::WriteFile(parent_handles.hstdin_write.Get(), json.c_str(),
+    } else if (!::WriteFile(parent_handles.hstdin_write.get(), json.c_str(),
                             buffer_size, &written, /*lpOverlapped=*/nullptr)) {
       HRESULT hrWrite = HRESULT_FROM_WIN32(::GetLastError());
       LOGFN(ERROR) << "WriteFile hr=" << putHR(hrWrite);
@@ -1896,7 +1983,6 @@ HRESULT CGaiaCredentialBase::ForkPerformPostSigninActionsStub(
 
 // static
 unsigned __stdcall CGaiaCredentialBase::WaitForLoginUI(void* param) {
-  USES_CONVERSION;
   DCHECK(param);
   std::unique_ptr<UIProcessInfo> uiprocinfo(
       reinterpret_cast<UIProcessInfo*>(param));
@@ -1911,11 +1997,13 @@ unsigned __stdcall CGaiaCredentialBase::WaitForLoginUI(void* param) {
     return hr;
   }
 
-  CComBSTR status_text;
+  DCHECK(uiprocinfo.get());
+
+  base::win::ScopedBstr status_text;
   DWORD exit_code;
   std::string json_result;
   HRESULT hr = WaitForLoginUIAndGetResult(uiprocinfo.get(), &json_result,
-                                          &exit_code, &status_text);
+                                          &exit_code, status_text.Receive());
   if (SUCCEEDED(hr)) {
     // Notify that the new user is created.
     // TODO(rogerta): Docs say this should not be called on a background
@@ -1924,12 +2012,13 @@ unsigned __stdcall CGaiaCredentialBase::WaitForLoginUI(void* param) {
     // suspect there could be a problem if this call races with a call to
     // CGaiaCredentialBase::Unadvise().
     std::wstring json_result16 = base::UTF8ToWide(json_result);
-    CComBSTR result_string(W2COLE(json_result16.c_str()));
+    base::win::ScopedBstr result_string(json_result16.c_str());
     SecurelyClearString(json_result16);
 
-    hr = uiprocinfo->credential->OnUserAuthenticated(result_string,
-                                                     &status_text);
-    SecurelyClearBuffer((BSTR)result_string, result_string.ByteLength());
+    status_text.Reset();
+    hr = uiprocinfo->credential->OnUserAuthenticated(result_string.Get(),
+                                                     status_text.Receive());
+    SecurelyClearBuffer(result_string.Get(), result_string.ByteLength());
   }
 
   SecurelyClearString(json_result);
@@ -1947,8 +2036,9 @@ unsigned __stdcall CGaiaCredentialBase::WaitForLoginUI(void* param) {
 
     // Either WaitForLoginUIAndGetResult did not fail or there should be an
     // error message to display.
-    DCHECK(sts == STATUS_SUCCESS || status_text != nullptr);
-    hr = uiprocinfo->credential->ReportError(sts, STATUS_SUCCESS, status_text);
+    DCHECK(sts == STATUS_SUCCESS || status_text.Get() != nullptr);
+    hr = uiprocinfo->credential->ReportError(sts, STATUS_SUCCESS,
+                                             status_text.Get());
     if (FAILED(hr))
       LOGFN(ERROR) << "uiprocinfo->credential->ReportError hr=" << putHR(hr);
   }
@@ -2142,13 +2232,13 @@ HRESULT CGaiaCredentialBase::ReportResult(
     // so that the PerformPostSigninActions process can correctly sign in to the
     // user account.
     authentication_results_->Set(
-        kKeySID, base::Value(base::WideToUTF8((BSTR)user_sid_)));
+        kKeySID, base::Value(base::WideToUTF8(user_sid_.Get())));
     authentication_results_->Set(kKeyDomain,
-                                 base::Value(base::WideToUTF8((BSTR)domain_)));
+                                 base::Value(base::WideToUTF8(domain_.Get())));
     authentication_results_->Set(
-        kKeyUsername, base::Value(base::WideToUTF8((BSTR)username_)));
+        kKeyUsername, base::Value(base::WideToUTF8(username_.Get())));
     authentication_results_->Set(
-        kKeyPassword, base::Value(base::WideToUTF8((BSTR)password_)));
+        kKeyPassword, base::Value(base::WideToUTF8(password_.Get())));
 
     std::wstring gaia_id = GetDictString(*authentication_results_, kKeyId);
     if (gaia_id.empty()) {
@@ -2168,18 +2258,18 @@ HRESULT CGaiaCredentialBase::ReportResult(
     // handle. Token handle is saved as empty here, so that if for any reason
     // forked process fails to save association, it will enforce re-auth due to
     // invalid token handle.
-    std::wstring sid = OLE2CW(user_sid_);
-    HRESULT hr = RegisterAssociation(sid, gaia_id, email, (BSTR)domain_,
-                                     (BSTR)username_, /*token_handle*/ L"");
+    std::wstring sid = user_sid_.Get();
+    HRESULT hr = RegisterAssociation(sid, gaia_id, email, domain_.Get(),
+                                     username_.Get(), /*token_handle*/ L"");
     if (FAILED(hr))
       return hr;
 
     // At this point the user and password stored in authentication_results_
     // should match what is stored in username_ and password_ so the
     // PerformPostSigninActions process can be forked.
-    CComBSTR status_text;
+    base::win::ScopedBstr status_text;
     hr = ForkPerformPostSigninActionsStub(*authentication_results_,
-                                          &status_text);
+                                          status_text.Receive());
     if (FAILED(hr))
       LOGFN(ERROR) << "ForkPerformPostSigninActionsStub hr=" << putHR(hr);
   }
@@ -2377,7 +2467,6 @@ HRESULT CGaiaCredentialBase::ValidateOrCreateUser(const base::DictValue& result,
 
 HRESULT CGaiaCredentialBase::OnUserAuthenticated(BSTR authentication_info,
                                                  BSTR* status_text) {
-  USES_CONVERSION;
   DCHECK(status_text);
   *status_text = nullptr;
 
@@ -2389,8 +2478,8 @@ HRESULT CGaiaCredentialBase::OnUserAuthenticated(BSTR authentication_info,
   // Convert the string to a base::Dictionary and add the calculated username
   // to it to be passed to the PerformPostSigninActions process.
   std::string json_string;
-  base::WideToUTF8(OLE2CW(authentication_info),
-                   ::SysStringLen(authentication_info), &json_string);
+  base::WideToUTF8(authentication_info, ::SysStringLen(authentication_info),
+                   &json_string);
 
   std::optional<base::DictValue> properties =
       base::JSONReader::ReadDict(json_string, base::JSON_ALLOW_TRAILING_COMMAS);
@@ -2413,7 +2502,15 @@ HRESULT CGaiaCredentialBase::OnUserAuthenticated(BSTR authentication_info,
     }
 
     const std::wstring email = GetDictString(*properties, kKeyEmail);
-    const std::wstring email_domain = email.substr(email.find(L"@") + 1);
+    size_t at_pos = email.find(L"@");
+    if (at_pos == std::wstring::npos) {
+      LOGFN(ERROR) << "Email " << email << " is invalid (missing '@').";
+      *status_text =
+          CGaiaCredentialBase::AllocErrorString(IDS_INVALID_EMAIL_DOMAIN_BASE);
+      SecurelyClearDictionaryValue(properties);
+      return E_FAIL;
+    }
+    const std::wstring email_domain = email.substr(at_pos + 1);
     const std::vector<std::wstring> allowed_domains = GetEmailDomainsList();
 
     if (!std::ranges::contains(allowed_domains, email_domain)) {
@@ -2438,7 +2535,11 @@ HRESULT CGaiaCredentialBase::OnUserAuthenticated(BSTR authentication_info,
     // The value in |dict| is now known to contain everything that is needed
     // from the GLS. Try to validate the user that wants to sign in and then
     // add additional information into |dict| as needed.
-    hr = ValidateOrCreateUser(*properties, &domain_, &username_, &user_sid_,
+    domain_.Reset();
+    username_.Reset();
+    user_sid_.Reset();
+    hr = ValidateOrCreateUser(*properties, domain_.Receive(),
+                              username_.Receive(), user_sid_.Receive(),
                               status_text);
     if (FAILED(hr)) {
       // In case an error text isn't set in any failure path, have one to use as
@@ -2452,7 +2553,7 @@ HRESULT CGaiaCredentialBase::OnUserAuthenticated(BSTR authentication_info,
 
     authentication_results_ = std::move(properties);
     // Update the info whether the user is an AD joined user or local user.
-    std::wstring sid = OLE2CW(user_sid_);
+    std::wstring sid = user_sid_.Get();
     authentication_results_->Set(
         kKeyIsAdJoinedUser,
         base::Value(OSUserManager::Get()->IsUserDomainJoined(sid) ? "true"
@@ -2463,12 +2564,12 @@ HRESULT CGaiaCredentialBase::OnUserAuthenticated(BSTR authentication_info,
   // TODO(crbug.com/41466886) Use downscoped token here.
   std::wstring access_token =
       GetDictString(*authentication_results_, kKeyAccessToken);
-  GetUserConfigsIfStale(OLE2CW(user_sid_), gaia_id, access_token);
+  GetUserConfigsIfStale(user_sid_.Get(), gaia_id, access_token);
   SecurelyClearString(access_token);
 
   std::wstring local_password =
       GetDictString(*authentication_results_, kKeyPassword);
-  password_ = ::SysAllocString(local_password.c_str());
+  password_.Reset(::SysAllocString(local_password.c_str()));
   SecurelyClearString(local_password);
 
   // Disable the submit button. Either the signon will succeed with the given
@@ -2487,8 +2588,8 @@ HRESULT CGaiaCredentialBase::OnUserAuthenticated(BSTR authentication_info,
     // Pre-fill the old password if possible so that the sign in will proceed to
     // automatically update the password.
     if (SUCCEEDED(RecoverWindowsPasswordIfPossible(&old_windows_password))) {
-      current_windows_password_ =
-          ::SysAllocString(old_windows_password.c_str());
+      current_windows_password_.Reset(
+          ::SysAllocString(old_windows_password.c_str()));
       SecurelyClearString(old_windows_password);
     } else {
       // Fall-through to continue with auto sign in and try the recovered
@@ -2510,13 +2611,13 @@ HRESULT CGaiaCredentialBase::OnUserAuthenticated(BSTR authentication_info,
   // can't actually save the info until the user's profile is created, which
   // happens on first logon.
   return provider_->OnUserAuthenticated(static_cast<IGaiaCredential*>(this),
-                                        username_, password_, user_sid_, TRUE);
+                                        username_.Get(), password_.Get(),
+                                        user_sid_.Get(), TRUE);
 }
 
 HRESULT CGaiaCredentialBase::ReportError(LONG status,
                                          LONG substatus,
                                          BSTR status_text) {
-  USES_CONVERSION;
   LOGFN(VERBOSE);
 
   // Provider may be unset if the GLS process ended as a result of a kill
@@ -2536,15 +2637,12 @@ HRESULT CGaiaCredentialBase::ReportError(LONG status,
 
   DisplayErrorInUI(status, STATUS_SUCCESS, status_text);
 
-  return provider_->OnUserAuthenticated(nullptr, CComBSTR(), CComBSTR(),
-                                        CComBSTR(), FALSE);
+  return provider_->OnUserAuthenticated(nullptr, nullptr, nullptr, nullptr,
+                                        FALSE);
 }
 
 bool CGaiaCredentialBase::UpdateSubmitButtonInteractiveState() {
-  bool should_enable =
-      logon_ui_process_ == INVALID_HANDLE_VALUE &&
-      ((!needs_windows_password_ || current_windows_password_.Length()) ||
-       (needs_windows_password_ && request_force_password_change_));
+  bool should_enable = logon_ui_process_ == INVALID_HANDLE_VALUE;
   if (events_) {
     events_->SetFieldInteractiveState(
         this, FID_SUBMIT, should_enable ? CPFIS_NONE : CPFIS_DISABLED);
@@ -2555,6 +2653,9 @@ bool CGaiaCredentialBase::UpdateSubmitButtonInteractiveState() {
 
 void CGaiaCredentialBase::DisplayPasswordField(int password_message) {
   needs_windows_password_ = true;
+
+  bool is_linking_flow = GetUserEmailFromSid(get_sid().Get()).empty();
+
   if (events_) {
     if (request_force_password_change_) {
       events_->SetFieldState(this, FID_CURRENT_PASSWORD_FIELD, CPFS_HIDDEN);
@@ -2571,15 +2672,19 @@ void CGaiaCredentialBase::DisplayPasswordField(int password_message) {
       if (!BlockingPasswordError(password_message)) {
         events_->SetFieldState(this, FID_CURRENT_PASSWORD_FIELD,
                                CPFS_DISPLAY_IN_SELECTED_TILE);
+
         // Force password link won't be displayed if the machine is domain
         // joined or force reset password is disabled through registry.
-        if (!OSUserManager::Get()->IsUserDomainJoined(get_sid().m_str) &&
-            GetGlobalFlagOrDefault(kRegMdmEnableForcePasswordReset, 1)) {
+        // If it is during linking scenario.
+        if (!OSUserManager::Get()->IsUserDomainJoined(get_sid().Get()) &&
+            GetGlobalFlagOrDefault(kRegMdmEnableForcePasswordReset, 1) &&
+            !is_linking_flow) {
           events_->SetFieldState(this, FID_FORGOT_PASSWORD_LINK,
                                  CPFS_DISPLAY_IN_SELECTED_TILE);
           events_->SetFieldString(
               this, FID_FORGOT_PASSWORD_LINK,
               GetStringResource(IDS_FORGOT_PASSWORD_LINK_BASE).c_str());
+          LOGFN(VERBOSE) << "Forgot password link is made available.";
         }
         events_->SetFieldInteractiveState(this, FID_CURRENT_PASSWORD_FIELD,
                                           CPFIS_FOCUSED);
@@ -2614,7 +2719,7 @@ HRESULT CGaiaCredentialBase::RecoverWindowsPasswordIfPossible(
   }
 
   return PasswordRecoveryManager::Get()->RecoverWindowsPasswordIfPossible(
-      OLE2CW(get_sid()), *access_token, recovered_password);
+      get_sid().Get(), *access_token, recovered_password);
 }
 
 }  // namespace credential_provider

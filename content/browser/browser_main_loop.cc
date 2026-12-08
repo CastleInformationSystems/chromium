@@ -19,12 +19,13 @@
 #include "base/debug/leak_annotations.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/i18n/icu_util.h"
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
+#include "base/message_loop/message_pump_wakeup_counter.h"
 #include "base/metrics/field_trial.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/metrics/user_metrics.h"
 #include "base/path_service.h"
 #include "base/pending_task.h"
@@ -36,15 +37,22 @@
 #include "base/scoped_observation.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
+#include "base/synchronization/lock.h"
+#include "base/synchronization/lock_metrics_recorder.h"
 #include "base/synchronization/waitable_event.h"
 #include "base/system/system_monitor.h"
 #include "base/task/current_thread.h"
 #include "base/task/deferred_sequenced_task_runner.h"
 #include "base/task/execution_fence.h"
+#include "base/task/responsiveness/calculator.h"
+#include "base/task/responsiveness/responsiveness_calculator_delegate.h"
+#include "base/task/responsiveness/watcher.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/task/thread_pool.h"
 #include "base/task/thread_pool/initialization_util.h"
 #include "base/task/thread_pool/thread_pool_instance.h"
+#include "base/thread_annotations.h"
 #include "base/threading/platform_thread_metrics.h"
 #include "base/threading/thread.h"
 #include "base/threading/thread_restrictions.h"
@@ -66,15 +74,13 @@
 #include "components/viz/host/compositing_mode_reporter_impl.h"
 #include "components/viz/host/gpu_host_impl.h"
 #include "components/viz/host/host_frame_sink_manager.h"
+#include "components/vrp_flags/buildflags.h"
 #include "content/browser/accessibility/browser_accessibility_state_impl.h"
 #include "content/browser/browser_thread_impl.h"
-#include "content/browser/child_process_security_policy_impl.h"
 #include "content/browser/compositor/viz_process_transport_factory.h"
 #include "content/browser/cpu_performance/cpu_performance.h"
 #include "content/browser/download/save_file_manager.h"
 #include "content/browser/field_trial_synchronizer.h"
-#include "content/browser/first_party_sets/first_party_set_parser.h"
-#include "content/browser/first_party_sets/first_party_sets_handler_impl.h"
 #include "content/browser/gpu/browser_gpu_channel_host_factory.h"
 #include "content/browser/gpu/browser_gpu_client_delegate.h"
 #include "content/browser/gpu/compositor_util.h"
@@ -89,9 +95,10 @@
 #include "content/browser/renderer_host/media/media_stream_manager.h"
 #include "content/browser/renderer_host/render_process_host_impl.h"
 #include "content/browser/scheduler/browser_task_executor.h"
-#include "content/browser/scheduler/responsiveness/watcher.h"
+#include "content/browser/scheduler/responsiveness/native_event_observer.h"
 #include "content/browser/screenlock_monitor/screenlock_monitor.h"
 #include "content/browser/screenlock_monitor/screenlock_monitor_device_source.h"
+#include "content/browser/security/cpsp/child_process_security_policy_impl.h"
 #include "content/browser/service_host/utility_process_host.h"
 #include "content/browser/sms/sms_provider.h"
 #include "content/browser/speech/speech_recognition_manager_impl.h"
@@ -99,7 +106,6 @@
 #include "content/browser/startup_data_impl.h"
 #include "content/browser/startup_task_runner.h"
 #include "content/browser/tracing/background_tracing_manager_impl.h"
-#include "content/browser/tracing/startup_tracing_controller.h"
 #include "content/browser/tracing/tracing_controller_impl.h"
 #include "content/browser/webrtc/webrtc_internals.h"
 #include "content/browser/webui/content_web_ui_configs.h"
@@ -110,7 +116,6 @@
 #include "content/common/skia_utils.h"
 #include "content/common/thread_pool_util.h"
 #include "content/public/browser/audio_service.h"
-#include "content/public/browser/background_tracing_manager.h"
 #include "content/public/browser/browser_main_parts.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
@@ -121,6 +126,7 @@
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/service_process_host.h"
 #include "content/public/browser/site_isolation_policy.h"
+#include "content/public/browser/tracing_delegate.h"
 #include "content/public/common/buildflags.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
@@ -149,19 +155,28 @@
 #include "services/audio/service.h"
 #include "services/data_decoder/public/cpp/service_provider.h"
 #include "services/data_decoder/public/mojom/data_decoder_service.mojom.h"
+#include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/network_switches.h"
+#include "services/network/public/cpp/simple_url_loader.h"
 #include "services/network/public/mojom/network_service.mojom.h"
 #include "services/network/transitional_url_loader_factory_owner.h"
+#include "services/tracing/public/cpp/background_tracing/background_tracing_manager.h"
+#include "services/tracing/public/cpp/startup_tracing_controller.h"
 #include "services/tracing/public/cpp/trace_startup_config.h"
 #include "services/video_capture/public/cpp/features.h"
 #include "skia/ext/event_tracer_impl.h"
 #include "skia/ext/legacy_display_globals.h"
 #include "skia/ext/skia_memory_dump_provider.h"
+#include "sql/database.h"
 #include "sql/sql_memory_dump_provider.h"
 #include "ui/base/clipboard/clipboard.h"
 #include "ui/display/display_features.h"
 #include "ui/gfx/font_render_params.h"
 #include "ui/gfx/switches.h"
+
+#if BUILDFLAG(ENABLE_VRP_FLAGS)
+#include "components/vrp_flags/vrp_flags.h"  // nogncheck
+#endif
 
 #if defined(USE_AURA) || BUILDFLAG(IS_MAC)
 #include "content/browser/compositor/image_transport_factory.h"
@@ -186,6 +201,7 @@
 #include "media/base/android/media_drm_bridge_client.h"
 #include "ui/android/screen_android.h"
 #include "ui/display/screen.h"
+#include "ui/events/devices/input_device_observer_android.h"
 #include "ui/gl/gl_surface.h"
 #endif
 
@@ -202,7 +218,9 @@
 #include <commctrl.h>
 #include <shellapi.h>
 
+#include "content/public/browser/child_process_launcher_utils.h"
 #include "net/base/winsock_init.h"
+#include "sandbox/policy/win/sandbox_win.h"
 #endif
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -429,17 +447,49 @@ uint32_t GenerateBrowserSalt() {
   return salt;
 }
 
-std::string GetRelatedWebsiteSetSwitch() {
-  // `kUseFirstPartySet` switch is being deprecated in favor of
-  // `kUseRelatedWebsiteSet` switch. Both switches are supported during the
-  // transition period with `kUseRelatedWebsiteSet` taking precedence.
-  base::CommandLine* commandLine = base::CommandLine::ForCurrentProcess();
-  if (commandLine->HasSwitch(network::switches::kUseRelatedWebsiteSet)) {
-    return commandLine->GetSwitchValueASCII(
-        network::switches::kUseRelatedWebsiteSet);
+// Controls whether the memory-mapped ICU data file is pre-read on the
+// ThreadPool during startup.
+BASE_FEATURE(kPreReadIcuData, base::FEATURE_ENABLED_BY_DEFAULT);
+
+class BrowserResponsivenessWatcher : public base::responsiveness::Watcher {
+ public:
+  BrowserResponsivenessWatcher() : Watcher(GetIOThreadTaskRunner({})) {}
+
+ private:
+  ~BrowserResponsivenessWatcher() override = default;
+
+  std::unique_ptr<base::responsiveness::Calculator> CreateCalculator()
+      override {
+    return std::make_unique<base::responsiveness::Calculator>(
+        GetContentClient()
+            ->browser()
+            ->CreateResponsivenessCalculatorDelegate());
   }
-  return commandLine->GetSwitchValueASCII(network::switches::kUseFirstPartySet);
-}
+
+  // Overrides `Watcher`'s UI-thread observer registration hook to also install
+  // `BrowserUINativeEventObserver` (which depends on `//ui` and `//content`, so
+  // `base::responsiveness::Watcher` cannot own it directly) for native OS
+  // events dispatched from the UI message pump.
+  void RegisterMessageLoopObserverUI() override {
+    Watcher::RegisterMessageLoopObserverUI();
+    native_event_observer_ui_ =
+        std::make_unique<responsiveness::BrowserUINativeEventObserver>(
+            base::BindRepeating(
+                &BrowserResponsivenessWatcher::WillRunEventOnUIThread,
+                base::Unretained(this)),
+            base::BindRepeating(
+                &BrowserResponsivenessWatcher::DidRunEventOnUIThread,
+                base::Unretained(this)));
+  }
+
+  void Destroy() override {
+    native_event_observer_ui_.reset();
+    Watcher::Destroy();
+  }
+
+  std::unique_ptr<responsiveness::BrowserUINativeEventObserver>
+      native_event_observer_ui_;
+};
 
 }  // namespace
 
@@ -463,7 +513,7 @@ void BrowserMainLoop::EnableStartupTasks(bool enabled) {
 // BrowserMainLoop construction / destruction =============================
 
 BrowserMainLoop* BrowserMainLoop::GetInstance() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   return g_current_browser_main_loop;
 }
 
@@ -488,14 +538,14 @@ BrowserMainLoop::BrowserMainLoop(
       scoped_best_effort_execution_fence_(std::in_place)
 #endif
 {
-  DCHECK(!g_current_browser_main_loop);
+  CHECK(!g_current_browser_main_loop, base::NotFatalUntil::M159);
   DCHECK(scoped_execution_fence_)
       << "ThreadPool must be halted before kicking off content.";
   g_current_browser_main_loop = this;
 }
 
 BrowserMainLoop::~BrowserMainLoop() {
-  DCHECK_EQ(this, g_current_browser_main_loop);
+  CHECK_EQ(this, g_current_browser_main_loop, base::NotFatalUntil::M159);
   ui::Clipboard::DestroyClipboardForCurrentThread();
   g_current_browser_main_loop = nullptr;
 }
@@ -511,11 +561,15 @@ void BrowserMainLoop::Init() {
     // resets it). The thread owned by the data will be registered as
     // BrowserThread::IO in CreateThreads() instead of creating a brand new
     // thread.
-    DCHECK(!io_thread_);
+    CHECK(!io_thread_, base::NotFatalUntil::M159);
     io_thread_ = std::move(startup_data->io_thread);
 
-    DCHECK(!mojo_ipc_support_);
+    CHECK(!mojo_ipc_support_, base::NotFatalUntil::M159);
     mojo_ipc_support_ = std::move(startup_data->mojo_ipc_support);
+
+    CHECK(!background_tracing_manager_);
+    background_tracing_manager_ =
+        std::move(startup_data->background_tracing_manager);
 
     // The StartupDataImpl was destined to BrowserMainLoop, do not pass it
     // forward.
@@ -536,7 +590,8 @@ int BrowserMainLoop::EarlyInitialization() {
   // process and requires no thread been forked. The initialization has happened
   // by now since a thread to start the ServiceManager has been created
   // before the browser main loop starts.
-  DCHECK(SandboxHostLinux::GetInstance()->IsInitialized());
+  CHECK(SandboxHostLinux::GetInstance()->IsInitialized(),
+        base::NotFatalUntil::M159);
 #endif
 
   // GLib's spawning of new processes is buggy, so it's important that at this
@@ -564,8 +619,8 @@ int BrowserMainLoop::EarlyInitialization() {
 
   // SetCurrentThreadType relies on CurrentUIThread on some platforms. The
   // MessagePumpForUI needs to be bound to the main thread by this point.
-  DCHECK(base::CurrentUIThread::IsSet());
-  base::PlatformThread::SetCurrentThreadType(base::ThreadType::kPresentation);
+  CHECK(base::CurrentUIThread::IsSet(), base::NotFatalUntil::M159);
+  base::PlatformThread::SetDefaultThreadType(base::ThreadType::kPresentation);
 
 #if BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
     BUILDFLAG(IS_ANDROID)
@@ -608,6 +663,10 @@ int BrowserMainLoop::EarlyInitialization() {
     }
   }
 
+#if BUILDFLAG(ENABLE_VRP_FLAGS)
+  vrp_flags::PostEarlyInitialization();
+#endif
+
   if (parts_)
     parts_->PostEarlyInitialization();
 
@@ -636,8 +695,9 @@ void BrowserMainLoop::CreateMainMessageLoop() {
 
   // Register the main thread. The main thread's task runner should already have
   // been initialized but it's not yet known as BrowserThread::UI.
-  DCHECK(base::SingleThreadTaskRunner::HasCurrentDefault());
-  DCHECK(base::CurrentUIThread::IsSet());
+  CHECK(base::SingleThreadTaskRunner::HasCurrentDefault(),
+        base::NotFatalUntil::M159);
+  CHECK(base::CurrentUIThread::IsSet(), base::NotFatalUntil::M159);
   main_thread_.reset(new BrowserThreadImpl(
       BrowserThread::UI, base::SingleThreadTaskRunner::GetCurrentDefault()));
 }
@@ -645,10 +705,15 @@ void BrowserMainLoop::CreateMainMessageLoop() {
 void BrowserMainLoop::PostCreateMainMessageLoop() {
   TRACE_EVENT0("startup", "BrowserMainLoop::PostCreateMainMessageLoop");
   mojo::InterfaceEndpointClient::SetThreadNameSuffixForMetrics("BrowserMain");
+  base::LockMetricsRecorder::EnableRecordingOnCurrentThread("CrBrowserMain");
+
+  base::MessagePumpWakeupCounter::InitializeForCurrentThread("BrowserMain");
   GetIOThreadTaskRunner({})->PostTask(
       FROM_HERE, base::BindOnce([]() {
         mojo::InterfaceEndpointClient::SetThreadNameSuffixForMetrics(
             "BrowserIO");
+        base::MessagePumpWakeupCounter::InitializeForCurrentThread("BrowserIO");
+        base::LockMetricsRecorder::EnableRecordingOnCurrentThread("BrowserIO");
       }));
   {
     TRACE_EVENT0("startup", "BrowserMainLoop::Subsystem:SystemMonitor");
@@ -747,9 +812,7 @@ void BrowserMainLoop::PostCreateMainMessageLoop() {
     InitializeSkia();
   } else {
     // Just enable memory-infra dump providers
-    InitSkiaEventTracer();
-    base::trace_event::MemoryDumpManager::GetInstance()->RegisterDumpProvider(
-        skia::SkiaMemoryDumpProvider::GetInstance(), "Skia", nullptr);
+    InitializeSkiaLite();
   }
 
   base::trace_event::MemoryDumpManager::GetInstance()->RegisterDumpProvider(
@@ -770,12 +833,11 @@ int BrowserMainLoop::PreCreateThreads() {
   // This must occur before metrics recording initialization in
   // ChromeBrowserMainParts::PreCreateThreads() because it's used in
   // BackgroundTracingMetricsProvider.
-  tracing_controller_ = std::make_unique<TracingControllerImpl>();
-  background_tracing_manager_ = BackgroundTracingManagerImpl::CreateInstance(
-      tracing_controller_->tracing_delegate());
+  tracing_controller_ = std::make_unique<TracingControllerImpl>(
+      *background_tracing_manager_->delegate());
 
   // Make sure no accidental call to initialize GpuDataManager earlier.
-  DCHECK(!GpuDataManagerImpl::Initialized());
+  CHECK(!GpuDataManagerImpl::Initialized(), base::NotFatalUntil::M159);
   if (parts_) {
     result_code_ = parts_->PreCreateThreads();
   }
@@ -801,11 +863,24 @@ int BrowserMainLoop::PreCreateThreads() {
 #endif
 
 #if BUILDFLAG(IS_MAC)
-  // The WindowResizeHelper allows the UI thread to wait on specific renderer
-  // and GPU messages from the IO thread. Initializing it before the IO thread
-  // starts ensures the affected IO thread messages always have somewhere to go.
+  // The WindowResizeHelper allows the UI thread to wait on and process specific
+  // compositor and Mojo tasks (posted to its task runner) while blocked in
+  // modal macOS Cocoa nested loops (e.g. during window creation or live
+  // resize).
+  //
+  // During startup, the default UI thread queue is heavily loaded with low-
+  // priority initialization tasks, which can starve these compositor tasks in
+  // the normal event loop and delay the first paint. This is especially
+  // critical as modern Chrome UI (e.g. Top Chrome WebUI) relies on compositor
+  // frame submission and processing on the UI thread to render.
+  //
+  // If `kPrioritizeResizeTaskRunnerOnStartup` is enabled, we route the helper's
+  // target task runner to the higher-priority `kStartup` queue.
   ui::WindowResizeHelperMac::Get()->Init(
-      base::SingleThreadTaskRunner::GetCurrentDefault());
+      base::FeatureList::IsEnabled(
+          features::kPrioritizeResizeTaskRunnerOnStartup)
+          ? content::GetUIThreadTaskRunner({BrowserTaskType::kStartup})
+          : base::SingleThreadTaskRunner::GetCurrentDefault());
 #endif
 
   // GpuDataManager should be initialized in parts_->PreCreateThreads through
@@ -815,7 +890,7 @@ int BrowserMainLoop::PreCreateThreads() {
   // It's unsafe to append the gpu command line switches to the global
   // CommandLine::ForCurrentProcess object after threads are created.
   GpuDataManagerImpl::GetInstance();
-  DCHECK(GpuDataManagerImpl::Initialized());
+  CHECK(GpuDataManagerImpl::Initialized(), base::NotFatalUntil::M159);
   // We report Uma metrics on a periodic basis when running the full browser,
   // while avoiding doing so in unit tests by making it explicitly enabled here.
   GpuDataManagerImpl::GetInstance()->StartUmaTimer();
@@ -827,6 +902,24 @@ int BrowserMainLoop::PreCreateThreads() {
   if (parsed_command_line_->HasSwitch(switches::kSingleProcess))
     RenderProcessHost::SetRunRendererInProcess(true);
 #endif
+
+  // Set up the callbacks used by the network layer to track and validate
+  // file access for browser-initiated uploads.
+  if (base::FeatureList::IsEnabled(
+          network::features::kBrowserInitiatedFileUploadValidation)) {
+    network::SimpleURLLoader::FileUploadEventCallbacks callbacks;
+    callbacks.register_callback = base::BindRepeating(
+        [](const base::UnguessableToken& token, const base::FilePath& path) {
+          ChildProcessSecurityPolicyImpl::GetInstance()
+              ->GrantFileForBrowserUpload(token, path);
+        });
+    callbacks.revoke_callback =
+        base::BindRepeating([](const base::UnguessableToken& token) {
+          ChildProcessSecurityPolicyImpl::GetInstance()
+              ->RevokeFileForBrowserUpload(token);
+        });
+    network::SimpleURLLoader::SetFileUploadEventCallbacks(callbacks);
+  }
 
   // Initialize origins that require process isolation.  Must be done
   // after base::FeatureList is initialized, but before any navigations can
@@ -859,7 +952,7 @@ int BrowserMainLoop::PreCreateThreads() {
 void BrowserMainLoop::CreateStartupTasks() {
   TRACE_EVENT0("startup", "BrowserMainLoop::CreateStartupTasks");
 
-  DCHECK(!startup_task_runner_);
+  CHECK(!startup_task_runner_, base::NotFatalUntil::M159);
 #if BUILDFLAG(IS_ANDROID)
   // Some java scheduler tests need to test migration to C++, but the browser
   // environment isn't set up fully and if these tasks run they may crash.
@@ -915,6 +1008,11 @@ void BrowserMainLoop::CreateStartupTasks() {
 
 scoped_refptr<base::SingleThreadTaskRunner>
 BrowserMainLoop::GetResizeTaskRunner() {
+  // Returns the task runner used for compositor and window resize tasks.
+  // Prioritizing rendering is critical on startup because parts of the browser
+  // UI (e.g., Top Chrome) use WebUI and must submit compositor frames to draw
+  // the UI. During startup, if kPrioritizeResizeTaskRunnerOnStartup is enabled,
+  // we route these tasks to the higher-priority kStartup queue.
 #if BUILDFLAG(IS_MAC)
   scoped_refptr<base::SingleThreadTaskRunner> task_runner =
       ui::WindowResizeHelperMac::Get()->task_runner();
@@ -922,6 +1020,10 @@ BrowserMainLoop::GetResizeTaskRunner() {
   return task_runner ? task_runner
                      : base::SingleThreadTaskRunner::GetCurrentDefault();
 #else
+  if (base::FeatureList::IsEnabled(
+          features::kPrioritizeResizeTaskRunnerOnStartup)) {
+    return content::GetUIThreadTaskRunner({BrowserTaskType::kStartup});
+  }
   return base::SingleThreadTaskRunner::GetCurrentDefault();
 #endif
 }
@@ -975,8 +1077,12 @@ int BrowserMainLoop::CreateThreads() {
 int BrowserMainLoop::PostCreateThreads() {
   TRACE_EVENT0("startup", "BrowserMainLoop::PostCreateThreads");
 
-  if (parts_)
-    parts_->PostCreateThreads();
+  if (parts_) {
+    result_code_ = parts_->PostCreateThreads();
+    if (result_code_ != RESULT_CODE_NORMAL_EXIT) {
+      return result_code_;
+    }
+  }
 
   PostCreateThreadsImpl();
 
@@ -1006,13 +1112,23 @@ int BrowserMainLoop::PreMainMessageLoopRun() {
     result_code_ = parts_->PreMainMessageLoopRun();
 
   // ShellBrowserMainParts initializes a ShellBrowserContext with user data
-  // directory only in PreMainMessageLoopRun(). First-Party Sets handler needs
-  // to access this directory, hence triggering after this stage has run.
+  // directory only in PreMainMessageLoopRun(). Delete any residual
+  // First-Party Sets database after this stage has run.
   if (result_code_ == RESULT_CODE_NORMAL_EXIT) {
-    FirstPartySetsHandlerImpl::GetInstance()->Init(
-        GetContentClient()->browser()->GetFirstPartySetsDirectory(),
-        FirstPartySetParser::ParseFromCommandLine(
-            GetRelatedWebsiteSetSwitch()));
+    if (base::FilePath dir =
+            GetContentClient()->browser()->GetFirstPartySetsDirectory();
+        !dir.empty()) {
+      base::ThreadPool::PostTask(
+          FROM_HERE,
+          {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+           base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
+          base::BindOnce(
+              [](const base::FilePath& dir) {
+                sql::Database::Delete(
+                    dir.Append(FILE_PATH_LITERAL("first_party_sets.db")));
+              },
+              std::move(dir)));
+    }
   }
 
   variations::MaybeScheduleFakeCrash();
@@ -1062,7 +1178,8 @@ int BrowserMainLoop::PreMainMessageLoopRun() {
   // responsiveness::Watcher to catch jank induced by any unintentionally
   // blocking tasks.
   base::DisallowUnresponsiveTasks();
-  responsiveness_watcher_ = new responsiveness::Watcher;
+  responsiveness_watcher_ =
+      base::MakeRefCounted<BrowserResponsivenessWatcher>();
   responsiveness_watcher_->SetUp();
   return result_code_;
 }
@@ -1102,7 +1219,7 @@ void BrowserMainLoop::RunMainMessageLoop() {
     parameters_.autorelease_pool->Recycle();
 #endif  // BUILDFLAG(IS_MAC)
 
-  DCHECK(main_run_loop);
+  CHECK(main_run_loop, base::NotFatalUntil::M159);
   main_run_loop->Run();
 #endif  // BUILDFLAG(IS_ANDROID)
 }
@@ -1129,6 +1246,10 @@ void BrowserMainLoop::PreShutdown() {
   idle_callback_subscription_ = {};
 
   ui::Clipboard::OnPreShutdownForCurrentThread();
+
+  if (startup_tracing_controller_) {
+    startup_tracing_controller_->ShutdownAndWaitForStopIfNeeded();
+  }
 }
 
 void BrowserMainLoop::ShutdownThreadsAndCleanUp() {
@@ -1158,6 +1279,10 @@ void BrowserMainLoop::ShutdownThreadsAndCleanUp() {
 
   if (RenderProcessHost::run_renderer_in_process())
     RenderProcessHostImpl::ShutDownInProcessRenderer();
+
+  if (audio_manager_) {
+    audio_manager_->CloseIdleStreams();
+  }
 
   if (parts_) {
     TRACE_EVENT0("shutdown",
@@ -1242,6 +1367,15 @@ void BrowserMainLoop::ShutdownThreadsAndCleanUp() {
   }
 
   GetContentClient()->browser()->ThreadPoolWillTerminate();
+#if BUILDFLAG(IS_WIN)
+  // Cancel launch replies on their origin sequence before broker teardown.
+  // Process creation runs on a separate worker, so cancellation does not wait
+  // for it or unblock a stalled launcher task. The launcher runner still blocks
+  // ThreadPool shutdown, ordering cancellation before CRT teardown.
+  CHECK(GetProcessLauncherTaskRunner()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&sandbox::policy::SandboxWin::ShutdownBrokerServices)));
+#endif
   {
     TRACE_EVENT0("shutdown", "BrowserMainLoop::Subsystem:ThreadPool");
     base::ThreadPoolInstance::Get()->Shutdown();
@@ -1262,6 +1396,14 @@ void BrowserMainLoop::ShutdownThreadsAndCleanUp() {
     TRACE_EVENT0("shutdown", "BrowserMainLoop::Subsystem:GamepadService");
     device::GamepadService::GetInstance()->Terminate();
   }
+
+#if BUILDFLAG(IS_ANDROID)
+  {
+    TRACE_EVENT0("shutdown",
+                 "BrowserMainLoop::Subsystem:InputDeviceObserverAndroid");
+    ui::InputDeviceObserverAndroid::GetInstance()->Shutdown();
+  }
+#endif
   {
     TRACE_EVENT0("shutdown", "BrowserMainLoop::Subsystem:DeleteDataSources");
     URLDataManager::DeleteDataSources();
@@ -1445,8 +1587,7 @@ void BrowserMainLoop::PostCreateThreadsImpl() {
   bool should_post_task_to_launch_gpu_process =
       always_uses_gpu && !establish_gpu_channel;
   if (should_post_task_to_launch_gpu_process) {
-    TRACE_EVENT_INSTANT0("gpu", "Post task to launch GPU process",
-                         TRACE_EVENT_SCOPE_THREAD);
+    TRACE_EVENT_INSTANT("gpu", "Post task to launch GPU process");
     GpuProcessHost::Get(GPU_PROCESS_KIND_SANDBOXED, true /* force_create */);
   }
 
@@ -1468,9 +1609,7 @@ void BrowserMainLoop::PostCreateThreadsImpl() {
   // all CDMs are part of the OS, so no file checks are involved.
   CdmRegistry::GetInstance()->Init();
 
-  if (base::FeatureList::IsEnabled(features::kFontSrcLocalMatching)) {
-    FontUniqueNameLookup::GetInstance();
-  }
+  FontUniqueNameLookup::GetInstance();
 #endif
 
 #if defined(ENABLE_IPC_FUZZER)
@@ -1481,6 +1620,10 @@ void BrowserMainLoop::PostCreateThreadsImpl() {
     TRACE_EVENT0("startup",
                  "BrowserMainLoop::PostCreateThreads:InitCpuPerformance");
     content::cpu_performance::Initialize();
+  }
+
+  if (base::FeatureList::IsEnabled(kPreReadIcuData)) {
+    base::i18n::PreReadIcuData();
   }
 }
 
@@ -1519,6 +1662,10 @@ bool BrowserMainLoop::InitializeToolkit() {
     return false;
 #endif  // defined(USE_AURA)
 
+#if BUILDFLAG(IS_ANDROID)
+  ui::InputDeviceObserverAndroid::GetInstance()->Initialize();
+#endif
+
   if (parts_)
     parts_->ToolkitInitialized();
 
@@ -1542,7 +1689,15 @@ void BrowserMainLoop::InitializeMojo() {
   // need to start tracing for all other tracing agents, which require threads.
   // We can only do this after starting the main message loop to avoid calling
   // MessagePumpForUI::ScheduleWork() before MessagePumpForUI::Start().
-  StartupTracingController::GetInstance().StartIfNeeded();
+  startup_tracing_controller_ =
+      std::make_unique<tracing::StartupTracingController>(
+#if BUILDFLAG(IS_ANDROID)
+          base::BindRepeating(
+              &content::TracingControllerAndroid::GenerateTracingFilePath),
+#endif
+          content::GetIOThreadTaskRunner({}));
+
+  startup_tracing_controller_->StartIfNeeded();
 
 #if BUILDFLAG(MOJO_RANDOM_DELAYS_ENABLED)
   mojo::BeginRandomMojoDelays();
@@ -1550,12 +1705,13 @@ void BrowserMainLoop::InitializeMojo() {
 }
 
 void BrowserMainLoop::InitializeAudio() {
-  DCHECK(!audio_manager_);
+  CHECK(!audio_manager_, base::NotFatalUntil::M159);
 
   audio_manager_ = GetContentClient()->browser()->CreateAudioManager(
       MediaInternals::GetInstance());
-  DCHECK_EQ(!!audio_manager_,
-            GetContentClient()->browser()->OverridesAudioManager());
+  CHECK_EQ(!!audio_manager_,
+           GetContentClient()->browser()->OverridesAudioManager(),
+           base::NotFatalUntil::M159);
 
   // Do not initialize |audio_manager_| if running out of process.
   if (!audio_manager_ &&
@@ -1571,24 +1727,15 @@ void BrowserMainLoop::InitializeAudio() {
   // Iff |audio_manager_| is instantiated, the audio service will run
   // in-process. Complete the setup for that:
   if (audio_manager_) {
-    TRACE_EVENT_INSTANT0("startup", "Starting Audio service task runner",
-                         TRACE_EVENT_SCOPE_THREAD);
+    TRACE_EVENT_INSTANT("startup", "Starting Audio service task runner");
 #if BUILDFLAG(IS_MAC)
     // On Mac, the audio task runner must belong to the main thread.
     // See audio_thread_impl.cc and https://crbug.com/158170.
-    DCHECK(audio_manager_->GetTaskRunner()->BelongsToCurrentThread());
+    CHECK(audio_manager_->GetTaskRunner()->BelongsToCurrentThread(),
+          base::NotFatalUntil::M159);
 #endif
     audio::Service::GetInProcessTaskRunner()->StartWithTaskRunner(
         audio_manager_->GetTaskRunner());
-  }
-
-  if (base::FeatureList::IsEnabled(features::kAudioServiceLaunchOnStartup)) {
-    // Schedule the audio service startup on the main thread.
-    GetUIThreadTaskRunner({base::TaskPriority::BEST_EFFORT})
-        ->PostTask(FROM_HERE, base::BindOnce([]() {
-                     TRACE_EVENT0("audio", "Starting audio service");
-                     GetAudioService();
-                   }));
   }
 
   audio_system_ = CreateAudioSystemForAudioService();

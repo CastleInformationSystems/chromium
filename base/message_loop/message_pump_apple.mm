@@ -2,26 +2,22 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40284755): Remove this and spanify to fix the errors.
-#pragma allow_unsafe_buffers
-#endif
-
 #import "base/message_loop/message_pump_apple.h"
 
 #import <Foundation/Foundation.h>
 
+#include <array>
 #include <atomic>
 #include <limits>
 #include <memory>
 #include <optional>
-#include <utility>
 
 #include "base/apple/call_with_eh_frame.h"
 #include "base/apple/scoped_cftyperef.h"
 #include "base/apple/scoped_nsautorelease_pool.h"
 #include "base/auto_reset.h"
 #include "base/check_op.h"
+#include "base/compiler_specific.h"
 #include "base/feature_list.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
@@ -46,14 +42,6 @@ namespace {
 // Caches the state of the "TimerSlackMac" feature for efficiency.
 std::atomic_bool g_timer_slack = false;
 
-// Mask that determines which modes to use.
-enum { kCommonModeMask = 0b0000'0001, kAllModesMask = 0b0000'0111 };
-
-// Modes to use for MessagePumpNSApplication that are considered "safe".
-// Currently just the common mode. Ideally, messages would be pumped in all
-// modes, but that interacts badly with app modal dialogs (e.g. NSAlert).
-enum { kNSApplicationModalSafeModeMask = 0b0000'0001 };
-
 void NoOp(void* info) {}
 
 constexpr CFTimeInterval kCFTimeIntervalMax =
@@ -63,10 +51,25 @@ constexpr CFTimeInterval kCFTimeIntervalMax =
 // Set to true if message_pump_apple::Create() is called before NSApp is
 // initialized.  Only accessed from the main thread.
 bool g_not_using_cr_app = false;
-
-// The MessagePump controlling [NSApp run].
-MessagePumpNSApplication* g_app_pump;
 #endif  // !BUILDFLAG(IS_IOS)
+
+#if BUILDFLAG(IS_IOS)
+constexpr int kDefaultInitialNestingLevel = 1;
+// Tracks the initial loop nesting level for the current thread's message pump.
+// It is used to synchronize the pump's internal nesting state with the host
+// app's run loop depth on startup to prevent work item stack mismatches and
+// crashes.
+//
+// Requires thread_local storage because platform agnostic task plumbing
+// prevents passing host specific state via arguments during initialization.
+//
+// Note: This state is strictly consumable. The pump resets it to std::nullopt
+// upon reading so subsequent loops start clean.
+//
+// TODO(crbug.com/516847270): Pass this via OnAttach() if we can avoid subclass
+// specific parameter pollution on MessagePumpCFRunLoopBase.
+thread_local std::optional<int> g_initial_nesting_level;
+#endif  // BUILDFLAG(IS_IOS)
 
 }  // namespace
 
@@ -88,69 +91,10 @@ class OptionalAutoreleasePool {
   std::optional<base::apple::ScopedNSAutoreleasePool> pool_;
 };
 
-class MessagePumpCFRunLoopBase::ScopedModeEnabler {
- public:
-  ScopedModeEnabler(MessagePumpCFRunLoopBase* owner, int mode_index)
-      : owner_(owner), mode_index_(mode_index) {
-    CFRunLoopRef loop = owner_->run_loop_.get();
-    CFRunLoopAddTimer(loop, owner_->delayed_work_timer_.get(), mode());
-    CFRunLoopAddSource(loop, owner_->work_source_.get(), mode());
-    CFRunLoopAddSource(loop, owner_->nesting_deferred_work_source_.get(),
-                       mode());
-    CFRunLoopAddObserver(loop, owner_->pre_wait_observer_.get(), mode());
-    CFRunLoopAddObserver(loop, owner_->after_wait_observer_.get(), mode());
-    CFRunLoopAddObserver(loop, owner_->pre_source_observer_.get(), mode());
-    CFRunLoopAddObserver(loop, owner_->enter_exit_observer_.get(), mode());
-  }
-
-  ScopedModeEnabler(const ScopedModeEnabler&) = delete;
-  ScopedModeEnabler& operator=(const ScopedModeEnabler&) = delete;
-
-  ~ScopedModeEnabler() {
-    CFRunLoopRef loop = owner_->run_loop_.get();
-    CFRunLoopRemoveObserver(loop, owner_->enter_exit_observer_.get(), mode());
-    CFRunLoopRemoveObserver(loop, owner_->pre_source_observer_.get(), mode());
-    CFRunLoopRemoveObserver(loop, owner_->pre_wait_observer_.get(), mode());
-    CFRunLoopRemoveObserver(loop, owner_->after_wait_observer_.get(), mode());
-    CFRunLoopRemoveSource(loop, owner_->nesting_deferred_work_source_.get(),
-                          mode());
-    CFRunLoopRemoveSource(loop, owner_->work_source_.get(), mode());
-    CFRunLoopRemoveTimer(loop, owner_->delayed_work_timer_.get(), mode());
-  }
-
-  // This function knows about the AppKit RunLoop modes observed to potentially
-  // run tasks posted to Chrome's main thread task runner. Some are internal to
-  // AppKit but must be observed to keep Chrome's UI responsive. Others that may
-  // be interesting, but are not watched:
-  //  - com.apple.hitoolbox.windows.transitionmode
-  //  - com.apple.hitoolbox.windows.flushmode
-  const CFStringRef& mode() const {
-    static const CFStringRef modes[] = {
-        // The standard Core Foundation "common modes" constant. Must always be
-        // first in this list to match the value of kCommonModeMask.
-        kCFRunLoopCommonModes,
-
-        // Process work when NSMenus are fading out.
-        CFSTR("com.apple.hitoolbox.windows.windowfadingmode"),
-
-        // Process work when AppKit is highlighting an item on the main menubar.
-        CFSTR("NSUnhighlightMenuRunLoopMode"),
-    };
-    static_assert(std::size(modes) == kNumModes, "mode size mismatch");
-    static_assert((1 << kNumModes) - 1 == kAllModesMask,
-                  "kAllModesMask not large enough");
-
-    return modes[mode_index_];
-  }
-
- private:
-  const raw_ptr<MessagePumpCFRunLoopBase> owner_;  // Weak. Owns this.
-  const int mode_index_;
-};
-
 // Must be called on the run loop thread.
 void MessagePumpCFRunLoopBase::Run(Delegate* delegate) {
   AutoReset<bool> auto_reset_keep_running(&keep_running_, true);
+  AutoReset<bool> auto_reset_signaled_after_quit(&signaled_after_quit_, false);
   // nesting_level_ will be incremented in EnterExitRunLoop, so set
   // run_nesting_level_ accordingly.
   int last_run_nesting_level = run_nesting_level_;
@@ -165,6 +109,9 @@ void MessagePumpCFRunLoopBase::Run(Delegate* delegate) {
   // Restore the previous state of the object.
   SetDelegate(last_delegate);
   run_nesting_level_ = last_run_nesting_level;
+  if (signaled_after_quit_) {
+    CFRunLoopSourceSignal(work_source_.get());
+  }
 }
 
 void MessagePumpCFRunLoopBase::Quit() {
@@ -237,7 +184,7 @@ void MessagePumpCFRunLoopBase::Detach() {}
 #endif  // BUILDFLAG(IS_IOS)
 
 // Must be called on the run loop thread.
-MessagePumpCFRunLoopBase::MessagePumpCFRunLoopBase(int initial_mode_mask) {
+MessagePumpCFRunLoopBase::MessagePumpCFRunLoopBase() {
   run_loop_.reset(CFRunLoopGetCurrent(), base::scoped_policy::RETAIN);
 
   // Set a repeating timer with a preposterous firing time and interval.  The
@@ -296,14 +243,42 @@ MessagePumpCFRunLoopBase::MessagePumpCFRunLoopBase(int initial_mode_mask) {
                               /*order=*/0,
                               /*callout=*/EnterExitObserver,
                               /*context=*/&observer_context));
-  SetModeMask(initial_mode_mask);
+
+  CFRunLoopAddTimer(run_loop_.get(), delayed_work_timer_.get(),
+                    kCFRunLoopCommonModes);
+  CFRunLoopAddSource(run_loop_.get(), work_source_.get(),
+                     kCFRunLoopCommonModes);
+  CFRunLoopAddSource(run_loop_.get(), nesting_deferred_work_source_.get(),
+                     kCFRunLoopCommonModes);
+  CFRunLoopAddObserver(run_loop_.get(), pre_wait_observer_.get(),
+                       kCFRunLoopCommonModes);
+  CFRunLoopAddObserver(run_loop_.get(), after_wait_observer_.get(),
+                       kCFRunLoopCommonModes);
+  CFRunLoopAddObserver(run_loop_.get(), pre_source_observer_.get(),
+                       kCFRunLoopCommonModes);
+  CFRunLoopAddObserver(run_loop_.get(), enter_exit_observer_.get(),
+                       kCFRunLoopCommonModes);
 }
 
 // Ideally called on the run loop thread.  If other run loops were running
 // lower on the run loop thread's stack when this object was created, the
 // same number of run loops must be running when this object is destroyed.
 MessagePumpCFRunLoopBase::~MessagePumpCFRunLoopBase() {
-  SetModeMask(0);
+  // Explicitly invalidate the observers, timers, and sources to prevent them
+  // from firing again. On iOS, the MessagePump may be destroyed while the run
+  // loop is active on the stack (e.g. during applicationWillTerminate:).
+  // Invalidation guarantees that these handles are not called during any
+  // trailing spins of the run loop after the MessagePump is destroyed.
+  //
+  // Invalidation removes the observer, timer, or source from all run loops, so
+  // explicitly removing them is not necessary.
+  CFRunLoopObserverInvalidate(enter_exit_observer_.get());
+  CFRunLoopObserverInvalidate(pre_source_observer_.get());
+  CFRunLoopObserverInvalidate(after_wait_observer_.get());
+  CFRunLoopObserverInvalidate(pre_wait_observer_.get());
+  CFRunLoopSourceInvalidate(nesting_deferred_work_source_.get());
+  CFRunLoopSourceInvalidate(work_source_.get());
+  CFRunLoopTimerInvalidate(delayed_work_timer_.get());
 }
 
 // static
@@ -315,12 +290,41 @@ void MessagePumpCFRunLoopBase::InitializeFeatures() {
 #if BUILDFLAG(IS_IOS)
 void MessagePumpCFRunLoopBase::OnAttach() {
   CHECK_EQ(nesting_level_, 0);
-  // On iOS: the MessagePump is attached while it's already running.
-  nesting_level_ = 1;
 
-  // There could be some native work done after attaching to the loop and before
-  // |work_source_| is invoked.
-  PushWorkItemScope();
+  // TODO(crbug.com/516847270): Consider passing the initial nesting level down
+  // as a parameter to OnAttach() if a clean way is found to avoid subclass
+  // specific parameter pollution on the parent MessagePumpCFRunLoopBase class
+  // (which is shared by other message pumps that do not support custom nesting
+  // synchronization).
+  std::optional<int> initial_depth =
+      std::exchange(g_initial_nesting_level, std::nullopt);
+  int depth = initial_depth.value_or(kDefaultInitialNestingLevel);
+  CHECK_GE(depth, kDefaultInitialNestingLevel);
+  if (depth == kDefaultInitialNestingLevel) {
+    // On iOS: the MessagePump is attached while it's already running.
+    nesting_level_ = 1;
+
+    // There could be some native work done after attaching to the loop and
+    // before |work_source_| is invoked.
+    PushWorkItemScope();
+    return;
+  }
+
+  // Host app custom depth flow.
+  for (int i = 0; i < depth; ++i) {
+    ++nesting_level_;
+
+    // Pre-populates the `stack_` with placeholder frames to match the host's
+    // nesting level. Since the delegate is already attached (see Attach()),
+    // these frames correctly inform the delegate of the host's run loop nesting
+    // depth, ensuring system-wide state stability.
+    PushWorkItemScope();
+  }
+
+  // Initialize the nesting state to match the host's run loop depth we just
+  // reconstructed. Chromium on iOS treats the main loop as nested by default
+  // (delta of 1), so we maintain that invariant here.
+  deepest_nesting_level_ = nesting_level_;
 }
 
 void MessagePumpCFRunLoopBase::OnDetach() {
@@ -353,24 +357,6 @@ void MessagePumpCFRunLoopBase::SetDelegate(Delegate* delegate) {
 // Base version creates an autorelease pool.
 bool MessagePumpCFRunLoopBase::ShouldCreateAutoreleasePool() {
   return true;
-}
-
-void MessagePumpCFRunLoopBase::SetModeMask(int mode_mask) {
-  for (size_t i = 0; i < kNumModes; ++i) {
-    bool enable = mode_mask & (0x1 << i);
-    if (enable == !enabled_modes_[i]) {
-      enabled_modes_[i] =
-          enable ? std::make_unique<ScopedModeEnabler>(this, i) : nullptr;
-    }
-  }
-}
-
-int MessagePumpCFRunLoopBase::GetModeMask() const {
-  int mask = 0;
-  for (size_t i = 0; i < kNumModes; ++i) {
-    mask |= enabled_modes_[i] ? (0x1 << i) : 0;
-  }
-  return mask;
 }
 
 void MessagePumpCFRunLoopBase::PopWorkItemScope() {
@@ -435,6 +421,13 @@ bool MessagePumpCFRunLoopBase::RunWork() {
     return false;
   }
   if (!keep_running()) {
+    // If `work_source_` or `delayed_work_timer_` fired after `Quit()` set
+    // `keep_running_` to false (e.g. while `MessagePumpNSApplication::DoRun()`
+    // is still inside `-[NSApp nextEventMatchingMask:...]` waiting to dequeue
+    // the dummy event posted by `DoQuit()`), CoreFoundation has already cleared
+    // the signal on `work_source_`. Record this so `Run()` re-signals
+    // `work_source_` once `DoRun()` finishes.
+    signaled_after_quit_ = true;
     return false;
   }
 
@@ -660,9 +653,7 @@ void MessagePumpCFRunLoopBase::EnterExitObserver(CFRunLoopObserverRef observer,
 // implementation is a no-op.
 void MessagePumpCFRunLoopBase::EnterExitRunLoop(CFRunLoopActivity activity) {}
 
-MessagePumpCFRunLoop::MessagePumpCFRunLoop()
-    : MessagePumpCFRunLoopBase(kCommonModeMask), quit_pending_(false) {}
-
+MessagePumpCFRunLoop::MessagePumpCFRunLoop() = default;
 MessagePumpCFRunLoop::~MessagePumpCFRunLoop() = default;
 
 // Called by MessagePumpCFRunLoopBase::DoRun.  If other CFRunLoopRun loops were
@@ -712,8 +703,7 @@ void MessagePumpCFRunLoop::EnterExitRunLoop(CFRunLoopActivity activity) {
   }
 }
 
-MessagePumpNSRunLoop::MessagePumpNSRunLoop()
-    : MessagePumpCFRunLoopBase(kCommonModeMask) {
+MessagePumpNSRunLoop::MessagePumpNSRunLoop() {
   CFRunLoopSourceContext source_context = {0};
   source_context.perform = NoOp;
   quit_source_.reset(CFRunLoopSourceCreate(/*allocator=*/nullptr,
@@ -741,9 +731,7 @@ bool MessagePumpNSRunLoop::DoQuit() {
 }
 
 #if BUILDFLAG(IS_IOS)
-MessagePumpUIApplication::MessagePumpUIApplication()
-    : MessagePumpCFRunLoopBase(kCommonModeMask) {}
-
+MessagePumpUIApplication::MessagePumpUIApplication() = default;
 MessagePumpUIApplication::~MessagePumpUIApplication() = default;
 
 void MessagePumpUIApplication::DoRun(Delegate* delegate) {
@@ -754,13 +742,30 @@ bool MessagePumpUIApplication::DoQuit() {
   NOTREACHED();
 }
 
+// static
+// This is separate from Attach() because the MessagePump instance is
+// instantiated and owned by Chromium's internal task plumbing. The generic
+// callers of Attach() are platform-agnostic and cannot pass host-specific
+// state. This static method allows embedders to "prime" the nesting state for
+// the UI pump before Chromium's task system is fully initialized.
+void MessagePumpUIApplication::SetNextInitialNestingLevelForCurrentThread(
+    int depth) {
+  CHECK(!g_initial_nesting_level.has_value());
+  CHECK_GE(depth, kDefaultInitialNestingLevel);
+  g_initial_nesting_level = depth;
+}
+
+// static
+void MessagePumpUIApplication::ResetNextInitialNestingLevelForTesting() {
+  g_initial_nesting_level.reset();
+}
+
 void MessagePumpUIApplication::Attach(Delegate* delegate) {
   DCHECK(!run_loop_);
   run_loop_.emplace();
 
   CHECK(run_loop_->BeforeRun());
   SetDelegate(delegate);
-
   OnAttach();
 }
 
@@ -775,37 +780,8 @@ void MessagePumpUIApplication::Detach() {
 
 #else
 
-ScopedPumpMessagesInPrivateModes::ScopedPumpMessagesInPrivateModes() {
-  DCHECK(g_app_pump);
-  DCHECK_EQ(kNSApplicationModalSafeModeMask, g_app_pump->GetModeMask());
-  // Pumping events in private runloop modes is known to interact badly with
-  // app modal windows like NSAlert.
-  if (NSApp.modalWindow) {
-    return;
-  }
-  g_app_pump->SetModeMask(kAllModesMask);
-}
-
-ScopedPumpMessagesInPrivateModes::~ScopedPumpMessagesInPrivateModes() {
-  DCHECK(g_app_pump);
-  g_app_pump->SetModeMask(kNSApplicationModalSafeModeMask);
-}
-
-int ScopedPumpMessagesInPrivateModes::GetModeMaskForTest() {
-  return g_app_pump ? g_app_pump->GetModeMask() : -1;
-}
-
-MessagePumpNSApplication::MessagePumpNSApplication()
-    : MessagePumpCFRunLoopBase(kNSApplicationModalSafeModeMask),
-      nested_event_mask_(NSEventMaskAny) {
-  DCHECK_EQ(nullptr, g_app_pump);
-  g_app_pump = this;
-}
-
-MessagePumpNSApplication::~MessagePumpNSApplication() {
-  DCHECK_EQ(this, g_app_pump);
-  g_app_pump = nullptr;
-}
+MessagePumpNSApplication::MessagePumpNSApplication() = default;
+MessagePumpNSApplication::~MessagePumpNSApplication() = default;
 
 void MessagePumpNSApplication::DoRun(Delegate* delegate) {
   bool last_running_own_loop = running_own_loop_;
@@ -825,7 +801,7 @@ void MessagePumpNSApplication::DoRun(Delegate* delegate) {
     running_own_loop_ = true;
     while (keep_running()) {
       OptionalAutoreleasePool autorelease_pool(this);
-      NSEvent* event = [NSApp nextEventMatchingMask:nested_event_mask_
+      NSEvent* event = [NSApp nextEventMatchingMask:NSEventMaskAny
                                           untilDate:NSDate.distantFuture
                                              inMode:NSDefaultRunLoopMode
                                             dequeue:YES];
@@ -880,7 +856,6 @@ void MessagePumpNSApplication::EnterExitRunLoop(CFRunLoopActivity activity) {
 }
 
 MessagePumpCrApplication::MessagePumpCrApplication() = default;
-
 MessagePumpCrApplication::~MessagePumpCrApplication() = default;
 
 // Prevents an autorelease pool from being created if the app is in the midst of
@@ -919,19 +894,6 @@ bool MessagePumpCrApplication::ShouldCreateAutoreleasePool() {
     return false;
   }
   return MessagePumpNSApplication::ShouldCreateAutoreleasePool();
-}
-
-ScopedRestrictNSEventMask::ScopedRestrictNSEventMask(uint64_t mask) {
-  // An NSEventTypeApplicationDefined event is used to wake the message pump, so
-  // must always be included.
-  mask |= NSEventMaskApplicationDefined;
-  CHECK(g_app_pump);
-  old_mask_ = std::exchange(g_app_pump->nested_event_mask_, mask);
-}
-
-ScopedRestrictNSEventMask::~ScopedRestrictNSEventMask() {
-  CHECK(g_app_pump);
-  g_app_pump->nested_event_mask_ = old_mask_;
 }
 
 #endif  // BUILDFLAG(IS_IOS)

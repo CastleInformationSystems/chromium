@@ -2,8 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/config/chromeos/ui_mode.gni")
-
 assert(is_chromeos)
 
 static_library("usb") {
@@ -16,11 +14,9 @@ static_library("usb") {
     "//ash/constants",
     "//ash/public/cpp",
     "//ash/webui/settings/public/constants",
-    "//chrome/browser:browser_public_dependencies",
     "//chrome/common",
     "//chromeos/ash/components/dbus/cicerone",
     "//chromeos/ash/components/dbus/concierge",
-    "//chromeos/ash/components/dbus/vm_plugin_dispatcher",
     "//chromeos/ash/components/disks",
     "//chromeos/ash/experiences/arc:arc_base_utils",
     "//components/prefs",
@@ -32,21 +28,25 @@ static_library("usb") {
   ]
 
   deps = [
+    "//ash/strings",
     "//chrome/app:generated_resources",
     "//chrome/browser/ash/arc",
     "//chrome/browser/ash/arc:arc_util",
     "//chrome/browser/ash/bruschetta",
     "//chrome/browser/ash/crostini",
     "//chrome/browser/ash/guest_os",
-    "//chrome/browser/ash/plugin_vm",
-    "//chrome/browser/notifications:system_notification_helper",
+    "//chrome/browser/profiles:profile",
     "//chrome/browser/ui/webui/ash/settings/pages/crostini",
     "//chromeos/ash/components/browser_context_helper",
     "//chromeos/ash/components/dbus",
+    "//chromeos/ash/components/dbus/concierge:concierge_proto",
     "//chromeos/ash/experiences/settings_ui",
     "//chromeos/constants",
+    "//components/session_manager/core",
+    "//components/user_manager",
     "//components/vector_icons",
     "//services/device/public/cpp/usb",
+    "//ui/message_center",
   ]
 
   allow_circular_includes_from =
@@ -65,9 +65,9 @@ source_set("unit_tests") {
     "//chrome/browser/ash/bruschetta",
     "//chrome/browser/ash/crostini:test_support",
     "//chrome/browser/ash/guest_os",
-    "//chrome/browser/ash/plugin_vm:test_support",
-    "//chrome/browser/notifications:system_notification_helper",
     "//chrome/test:test_support",
+    "//chrome/test/base:browser_with_test_window_test",
+    "//chrome/test/base:testing_browser_process",
     "//chromeos/ash/components/dbus/chunneld",
     "//chromeos/ash/components/dbus/seneschal",
     "//chromeos/ash/components/disks:test_support",

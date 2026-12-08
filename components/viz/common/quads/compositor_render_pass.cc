@@ -30,6 +30,7 @@
 #include "components/viz/common/quads/tile_draw_quad.h"
 #include "components/viz/common/quads/video_hole_draw_quad.h"
 #include "components/viz/common/traced_value.h"
+#include "third_party/perfetto/include/perfetto/tracing/track_event_args.h"
 
 namespace viz {
 
@@ -57,9 +58,10 @@ CompositorRenderPass::CompositorRenderPass(size_t shared_quad_state_list_size,
     : RenderPassInternal(shared_quad_state_list_size, quad_list_size) {}
 
 CompositorRenderPass::~CompositorRenderPass() {
-  TRACE_EVENT_OBJECT_DELETED_WITH_ID(
-      TRACE_DISABLED_BY_DEFAULT("viz.quads"), "CompositorRenderPass",
-      reinterpret_cast<void*>(static_cast<uint64_t>(id)));
+  TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("viz.quads"),
+                      "CompositorRenderPass:deleted",
+                      perfetto::TerminatingFlow::ProcessScoped(
+                          id.GetUnsafeValue(), "CompositorRenderPass"));
 }
 
 void CompositorRenderPass::SetNew(
@@ -86,9 +88,6 @@ void CompositorRenderPass::SetAll(
     const gfx::Rect& output_rect,
     const gfx::Rect& damage_rect,
     const gfx::Transform& transform_to_root_target,
-    const cc::FilterOperations& pass_filters,
-    const cc::FilterOperations& pass_backdrop_filters,
-    const std::optional<SkPath>& pass_backdrop_filter_bounds,
     SubtreeCaptureId capture_id,
     gfx::Size subtree_capture_size,
     ViewTransitionElementResourceId resource_id,
@@ -103,9 +102,6 @@ void CompositorRenderPass::SetAll(
   this->output_rect = output_rect;
   this->damage_rect = damage_rect;
   this->transform_to_root_target = transform_to_root_target;
-  this->filters = pass_filters;
-  this->backdrop_filters = pass_backdrop_filters;
-  this->backdrop_filter_bounds = pass_backdrop_filter_bounds;
   this->subtree_capture_id = capture_id;
   this->subtree_size = subtree_capture_size;
   this->view_transition_element_resource_id = resource_id;
@@ -199,7 +195,6 @@ std::unique_ptr<CompositorRenderPass> CompositorRenderPass::DeepCopy() const {
   auto copy_pass = CompositorRenderPass::Create(shared_quad_state_list.size(),
                                                 quad_list.size());
   copy_pass->SetAll(id, output_rect, damage_rect, transform_to_root_target,
-                    filters, backdrop_filters, backdrop_filter_bounds,
                     subtree_capture_id, subtree_size,
                     view_transition_element_resource_id,
                     has_transparent_background, cache_render_pass,

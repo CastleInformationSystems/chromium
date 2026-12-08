@@ -4,26 +4,37 @@
 
 #import "components/webauthn/ios/fake_ios_passkey_client.h"
 
+#include "base/functional/callback.h"
+
 namespace webauthn {
 
-FakeIOSPasskeyClient::FakeIOSPasskeyClient(web::WebState* web_state)
-    : delegate_(web_state) {}
+FakeIOSPasskeyClient::FakeIOSPasskeyClient() {}
 
 FakeIOSPasskeyClient::~FakeIOSPasskeyClient() = default;
 
 void FakeIOSPasskeyClient::SetIOSPasskeyClientCommandsHandler(
     id<IOSPasskeyClientCommands> handler) {}
 
-bool FakeIOSPasskeyClient::PerformUserVerification() {
-  return false;
+void FakeIOSPasskeyClient::FetchTrustedVaultKeys(
+    ReauthenticatePurpose purpose,
+    PasskeyUserVerificationStatus user_verification_status,
+    FetchTrustedVaultKeysCallback callback) {
+  static const size_t kKeyLength = 32u;
+  fetch_trusted_vault_keys_called_ = true;
+  last_user_verification_status_ = user_verification_status;
+  if (!callback.is_null()) {
+    // Return a single 32 bytes key (zeroed out).
+    bool did_complete_uv =
+        user_verification_status == PasskeyUserVerificationStatus::kCompleted;
+    std::move(callback).Run({std::vector<uint8_t>(kKeyLength, 0)},
+                            did_complete_uv);
+  }
 }
 
-void FakeIOSPasskeyClient::FetchKeys(ReauthenticatePurpose purpose,
-                                     KeysFetchedCallback callback) {
-  fetch_keys_called_ = true;
-  if (!callback.is_null()) {
-    std::move(callback).Run({}, nil);
-  }
+void FakeIOSPasskeyClient::FetchDeviceAuthorizationKeys(
+    FetchDeviceAuthKeysCallback callback) {
+  fetch_device_authorization_keys_called_ = true;
+  std::move(callback).Run(device_auth_fetch_result_);
 }
 
 void FakeIOSPasskeyClient::ShowSuggestionBottomSheet(RequestInfo request_info) {
@@ -41,12 +52,6 @@ void FakeIOSPasskeyClient::ShowInterstitial(InterstitialCallback callback) {
 
 void FakeIOSPasskeyClient::AllowPasskeyCreationInfobar(bool allowed) {}
 
-password_manager::WebAuthnCredentialsDelegate*
-FakeIOSPasskeyClient::GetWebAuthnCredentialsDelegateForDriver(
-    IOSPasswordManagerDriver* driver) {
-  return &delegate_;
-}
-
 bool FakeIOSPasskeyClient::DidShowSuggestionBottomSheet() const {
   return show_suggestion_bottom_sheet_called_;
 }
@@ -55,8 +60,17 @@ bool FakeIOSPasskeyClient::DidShowCreationBottomSheet() const {
   return show_creation_bottom_sheet_called_;
 }
 
-bool FakeIOSPasskeyClient::DidFetchKeys() const {
-  return fetch_keys_called_;
+bool FakeIOSPasskeyClient::DidFetchTrustedVaultKeys() const {
+  return fetch_trusted_vault_keys_called_;
+}
+
+bool FakeIOSPasskeyClient::DidFetchDeviceAuthorizationKeys() const {
+  return fetch_device_authorization_keys_called_;
+}
+
+void FakeIOSPasskeyClient::SetDeviceAuthFetchResult(
+    DeviceAuthFetchResult result) {
+  device_auth_fetch_result_ = std::move(result);
 }
 
 bool FakeIOSPasskeyClient::DidShowInterstitial() const {
@@ -67,8 +81,43 @@ void FakeIOSPasskeyClient::SetInterstitialProceeds(bool proceeds) {
   interstitial_proceeds_ = proceeds;
 }
 
-IOSWebAuthnCredentialsDelegate* FakeIOSPasskeyClient::delegate() {
-  return &delegate_;
+void FakeIOSPasskeyClient::CancelPasskeyRequest(RequestInfo request_info) {}
+
+bool FakeIOSPasskeyClient::IsGpmPasskeySavingEnabled() const {
+  return gpm_passkey_saving_enabled_;
+}
+
+void FakeIOSPasskeyClient::SetGpmPasskeySavingEnabled(bool enabled) {
+  gpm_passkey_saving_enabled_ = enabled;
+}
+
+bool FakeIOSPasskeyClient::IsAutomaticPasskeyUpgradeEnabled() const {
+  return automatic_passkey_upgrade_enabled_;
+}
+
+void FakeIOSPasskeyClient::SetAutomaticPasskeyUpgradeEnabled(bool enabled) {
+  automatic_passkey_upgrade_enabled_ = enabled;
+}
+
+bool FakeIOSPasskeyClient::IsBiometricsEnabled() const {
+  return biometrics_enabled_;
+}
+
+void FakeIOSPasskeyClient::SetBiometricsEnabled(bool enabled) {
+  biometrics_enabled_ = enabled;
+}
+
+void FakeIOSPasskeyClient::OnPasskeyCreated() {
+  on_passkey_created_called_ = true;
+}
+
+bool FakeIOSPasskeyClient::DidOnPasskeyCreated() const {
+  return on_passkey_created_called_;
+}
+
+PasskeyUserVerificationStatus
+FakeIOSPasskeyClient::last_user_verification_status() const {
+  return last_user_verification_status_;
 }
 
 }  // namespace webauthn

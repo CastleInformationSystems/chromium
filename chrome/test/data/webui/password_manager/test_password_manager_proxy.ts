@@ -4,7 +4,8 @@
 
 /** @fileoverview Test implementation of PasswordManagerProxy. */
 
-import type {AccountStorageActiveStateChangedListener, BlockedSite, BlockedSitesListChangedListener, CredentialsChangedListener, PasswordCheckInteraction, PasswordCheckStatusChangedListener, PasswordManagerAuthTimeoutListener, PasswordManagerProxy, PasswordsFileExportProgressListener, PasswordViewPageInteractions, ShouldShowAccountStorageToggleChangedListener} from 'chrome://password-manager/password_manager.js';
+import {ExportPasswordsResult, ExportProgressStatus, ImportResultsStatus, PageCallbackRouter, PasswordManagerActionableError} from 'chrome://password-manager/password_manager.js';
+import type {AccountStorageActiveStateChangedListener, BlockedSite, BlockedSitesListChangedListener, CredentialsChangedListener, ImportResults, PasswordCheckInteraction, PasswordCheckStatusChangedListener, PasswordManagerActionableErrorChangedListener, PasswordManagerAuthTimeoutListener, PasswordManagerProxy, PasswordViewPageInteractions} from 'chrome://password-manager/password_manager.js';
 import {TestBrowserProxy} from 'chrome://webui-test/test_browser_proxy.js';
 
 import type {ActorLoginPermission} from './password_manager.mojom-webui.js';
@@ -15,6 +16,8 @@ import {makeFamilyFetchResults, makePasswordCheckStatus} from './test_util.js';
  */
 export class TestPasswordManagerProxy extends TestBrowserProxy implements
     PasswordManagerProxy {
+  callbackRouter: PageCallbackRouter = new PageCallbackRouter();
+  callbackRouterRemote = this.callbackRouter.$.bindNewPipeAndPassRemote();
   data: {
     blockedSites: BlockedSite[],
     actorLoginPermissions: ActorLoginPermission[],
@@ -24,28 +27,27 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
     groups: chrome.passwordsPrivate.CredentialGroup[],
     insecureCredentials: chrome.passwordsPrivate.PasswordUiEntry[],
     isAccountStorageActive: boolean,
-    shouldShowAccountStorageSettingToggle: boolean,
     passwords: chrome.passwordsPrivate.PasswordUiEntry[],
     isPasswordManagerPinAvailable: boolean,
     isCloudAuthenticatorConnected: boolean,
-    changePasswordManagerPinSuccesful: boolean|null,
-    disconnectCloudAuthenticatorSuccessful: boolean|null,
-    isConnectedToCloudAuthenticator: boolean|null,
-    deleteAllPasswordManagerData: boolean|null,
+    changePasswordManagerPinSuccessful: boolean,
+    copyPlaintextBackupPasswordSuccessful: boolean,
+    disconnectCloudAuthenticatorSuccessful: boolean,
+    isConnectedToCloudAuthenticator: boolean,
+    deleteAllPasswordManagerData: boolean,
+    getActionableError: PasswordManagerActionableError,
   };
 
   listeners: {
     accountStorageActiveStateListener: AccountStorageActiveStateChangedListener|
     null,
-    shouldShowAccountStorageToggleListener:
-        ShouldShowAccountStorageToggleChangedListener|null,
     blockedSitesListChangedListener: BlockedSitesListChangedListener|null,
     savedPasswordListChangedListener: CredentialsChangedListener|null,
     passwordCheckStatusListener: PasswordCheckStatusChangedListener|null,
     insecureCredentialsListener: CredentialsChangedListener|null,
-    passwordsFileExportProgressListener: PasswordsFileExportProgressListener|
-    null,
     passwordManagerAuthTimeoutListener: PasswordManagerAuthTimeoutListener|null,
+    passwordManagerActionableErrorChangedListener:
+        PasswordManagerActionableErrorChangedListener|null,
   };
 
   private requestCredentialsDetailsResponse_:
@@ -53,12 +55,18 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
 
   private switchBiometricAuthBeforeFillingStateResult_: boolean = false;
 
-  private importResults_: chrome.passwordsPrivate.ImportResults = {
-    status: chrome.passwordsPrivate.ImportResultsStatus.SUCCESS,
+  private importResults_: ImportResults = {
+    status: ImportResultsStatus.kSuccess,
     numberImported: 0,
     displayedEntries: [],
     fileName: '',
   };
+
+  private exportPasswordsResult_: ExportPasswordsResult =
+      ExportPasswordsResult.kSuccess;
+
+  private actionableErrorListeners_:
+      Set<PasswordManagerActionableErrorChangedListener> = new Set();
 
   constructor() {
     super([
@@ -85,11 +93,9 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
       'importPasswords',
       'isConnectedToCloudAuthenticator',
       'isAccountStorageActive',
-      'shouldShowAccountStorageSettingToggle',
       'isPasswordManagerPinAvailable',
       'movePasswordsToAccount',
       'muteInsecureCredential',
-      'setAccountStorageEnabled',
       'recordPasswordCheckInteraction',
       'recordPasswordViewInteraction',
       'removeBlockedSite',
@@ -101,13 +107,17 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
       'resetImporter',
       'revokeActorLoginPermission',
       'requestChangePassword',
+      'stopPasswordChange',
+      'openPasswordChangeTab',
       'sharePassword',
       'showAddShortcutDialog',
-      'showExportedFileInShell',
+      'showLastExportedFileInShell',
       'startBulkPasswordCheck',
       'switchBiometricAuthBeforeFillingState',
       'undoRemoveSavedPasswordOrException',
       'unmuteInsecureCredential',
+      'getPasswordManagerActionableError',
+      'startTrustedVaultUnlock',
     ]);
 
     // Set these to have non-empty data.
@@ -120,26 +130,25 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
       groups: [],
       insecureCredentials: [],
       isAccountStorageActive: false,
-      shouldShowAccountStorageSettingToggle: false,
       passwords: [],
       isPasswordManagerPinAvailable: false,
       isCloudAuthenticatorConnected: false,
-      changePasswordManagerPinSuccesful: null,
-      disconnectCloudAuthenticatorSuccessful: null,
-      isConnectedToCloudAuthenticator: null,
-      deleteAllPasswordManagerData: null,
+      changePasswordManagerPinSuccessful: false,
+      copyPlaintextBackupPasswordSuccessful: true,
+      disconnectCloudAuthenticatorSuccessful: false,
+      isConnectedToCloudAuthenticator: true,
+      deleteAllPasswordManagerData: true,
+      getActionableError: PasswordManagerActionableError.kNoError,
     };
-
     // Holds listeners so they can be called when needed.
     this.listeners = {
       accountStorageActiveStateListener: null,
-      shouldShowAccountStorageToggleListener: null,
       blockedSitesListChangedListener: null,
       insecureCredentialsListener: null,
       passwordCheckStatusListener: null,
-      passwordsFileExportProgressListener: null,
       passwordManagerAuthTimeoutListener: null,
       savedPasswordListChangedListener: null,
+      passwordManagerActionableErrorChangedListener: null,
     };
   }
 
@@ -211,11 +220,6 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
 
   startBulkPasswordCheck() {
     this.methodCalled('startBulkPasswordCheck');
-    if (this.data.checkStatus.state ===
-        chrome.passwordsPrivate.PasswordCheckState.NO_PASSWORDS) {
-      return Promise.reject(new Error('error'));
-    }
-    return Promise.resolve();
   }
 
   recordPasswordCheckInteraction(interaction: PasswordCheckInteraction) {
@@ -261,7 +265,7 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
 
   copyPlaintextBackupPassword(id: number) {
     this.methodCalled('copyPlaintextBackupPassword', {id});
-    return Promise.resolve(true);
+    return Promise.resolve(this.data.copyPlaintextBackupPasswordSuccessful);
   }
 
   addPassword(options: chrome.passwordsPrivate.AddPasswordOptions) {
@@ -289,23 +293,16 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
 
   requestExportProgressStatus() {
     this.methodCalled('requestExportProgressStatus');
-    return Promise.resolve(
-        chrome.passwordsPrivate.ExportProgressStatus.NOT_STARTED);
+    return Promise.resolve(ExportProgressStatus.kNotStarted);
   }
 
   exportPasswords() {
     this.methodCalled('exportPasswords');
-    return Promise.resolve();
+    return Promise.resolve(this.exportPasswordsResult_);
   }
 
-  addPasswordsFileExportProgressListener(
-      listener: PasswordsFileExportProgressListener) {
-    this.listeners.passwordsFileExportProgressListener = listener;
-  }
-
-  removePasswordsFileExportProgressListener(
-      _listener: PasswordsFileExportProgressListener) {
-    this.listeners.passwordsFileExportProgressListener = null;
+  setExportPasswordsResult(result: ExportPasswordsResult) {
+    this.exportPasswordsResult_ = result;
   }
 
   cancelExportPasswords() {
@@ -325,8 +322,8 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
     this.methodCalled('undoRemoveSavedPasswordOrException');
   }
 
-  showExportedFileInShell() {
-    this.methodCalled('showExportedFileInShell');
+  showLastExportedFileInShell() {
+    this.methodCalled('showLastExportedFileInShell');
   }
 
   getUrlCollection(url: string) {
@@ -352,6 +349,24 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
     this.listeners.passwordManagerAuthTimeoutListener = null;
   }
 
+  addPasswordManagerActionableErrorChangedListener(
+      listener: PasswordManagerActionableErrorChangedListener) {
+    this.actionableErrorListeners_.add(listener);
+    this.listeners.passwordManagerActionableErrorChangedListener = error => {
+      for (const l of this.actionableErrorListeners_) {
+        l(error);
+      }
+    };
+  }
+
+  removePasswordManagerActionableErrorChangedListener(
+      listener: PasswordManagerActionableErrorChangedListener) {
+    this.actionableErrorListeners_.delete(listener);
+    if (this.actionableErrorListeners_.size === 0) {
+      this.listeners.passwordManagerActionableErrorChangedListener = null;
+    }
+  }
+
   extendAuthValidity() {
     this.methodCalled('extendAuthValidity');
   }
@@ -364,16 +379,6 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
   removeAccountStorageEnabledStateListener(
       _listener: AccountStorageActiveStateChangedListener) {
     this.listeners.accountStorageActiveStateListener = null;
-  }
-
-  addShouldShowAccountStorageSettingToggleListener(
-      listener: ShouldShowAccountStorageToggleChangedListener) {
-    this.listeners.shouldShowAccountStorageToggleListener = listener;
-  }
-
-  removeShouldShowAccountStorageSettingToggleListener(
-      _listener: ShouldShowAccountStorageToggleChangedListener) {
-    this.listeners.shouldShowAccountStorageToggleListener = null;
   }
 
   fetchFamilyMembers() {
@@ -389,7 +394,7 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
   /**
    * Sets the value to be returned by importPasswords.
    */
-  setImportResults(results: chrome.passwordsPrivate.ImportResults) {
+  setImportResults(results: ImportResults) {
     this.importResults_ = results;
   }
 
@@ -413,17 +418,6 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
     return Promise.resolve(this.data.isAccountStorageActive);
   }
 
-  setAccountStorageEnabled(enabled: boolean) {
-    this.methodCalled('setAccountStorageEnabled');
-    this.data.isAccountStorageActive = enabled;
-  }
-
-  shouldShowAccountStorageSettingToggle() {
-    this.methodCalled('shouldShowAccountStorageSettingToggle');
-    return Promise.resolve(this.data.shouldShowAccountStorageSettingToggle);
-  }
-
-
   movePasswordsToAccount(ids: number[]) {
     this.methodCalled('movePasswordsToAccount', ids);
   }
@@ -434,10 +428,7 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
 
   changePasswordManagerPin() {
     this.methodCalled('changePasswordManagerPin');
-    if (this.data.changePasswordManagerPinSuccesful !== null) {
-      return Promise.resolve(this.data.changePasswordManagerPinSuccesful);
-    }
-    return Promise.reject(new Error());
+    return Promise.resolve(this.data.changePasswordManagerPinSuccessful);
   }
 
   isPasswordManagerPinAvailable(): Promise<boolean> {
@@ -447,29 +438,18 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
 
   disconnectCloudAuthenticator(): Promise<boolean> {
     this.methodCalled('disconnectCloudAuthenticator');
-    if (this.data.isConnectedToCloudAuthenticator !== null &&
-        this.data.disconnectCloudAuthenticatorSuccessful !== null) {
-      this.data.isConnectedToCloudAuthenticator = false;
-      return Promise.resolve(this.data.disconnectCloudAuthenticatorSuccessful);
-    }
-    return Promise.reject(new Error());
+    this.data.isConnectedToCloudAuthenticator = false;
+    return Promise.resolve(this.data.disconnectCloudAuthenticatorSuccessful);
   }
 
   deleteAllPasswordManagerData(): Promise<boolean> {
     this.methodCalled('deleteAllPasswordManagerData');
-    if (this.data.deleteAllPasswordManagerData !== null) {
-      return Promise.resolve(this.data.deleteAllPasswordManagerData);
-    }
-    return Promise.reject(new Error());
+    return Promise.resolve(this.data.deleteAllPasswordManagerData);
   }
 
   isConnectedToCloudAuthenticator(): Promise<boolean> {
     this.methodCalled('isConnectedToCloudAuthenticator');
-    if (this.data.isConnectedToCloudAuthenticator !== null) {
-      return Promise.resolve(this.data.isConnectedToCloudAuthenticator);
-    }
-
-    return Promise.reject(new Error());
+    return Promise.resolve(this.data.isConnectedToCloudAuthenticator);
   }
 
   getActorLoginPermissions() {
@@ -486,6 +466,23 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
   }
 
   requestChangePassword(id: number): void {
-    this.methodCalled('requestChangePassword', [id]);
+    this.methodCalled('requestChangePassword', id);
+  }
+
+  stopPasswordChange(id: number): void {
+    this.methodCalled('stopPasswordChange', id);
+  }
+
+  openPasswordChangeTab(id: number): void {
+    this.methodCalled('openPasswordChangeTab', id);
+  }
+
+  getPasswordManagerActionableError(): Promise<PasswordManagerActionableError> {
+    this.methodCalled('getPasswordManagerActionableError');
+    return Promise.resolve(this.data.getActionableError);
+  }
+
+  startTrustedVaultUnlock(): void {
+    this.methodCalled('startTrustedVaultUnlock');
   }
 }

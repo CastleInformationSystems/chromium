@@ -9,6 +9,7 @@
 #include "base/functional/bind.h"
 #include "chrome/browser/extensions/scoped_test_mv2_enabler.h"
 #include "chrome/browser/extensions/sync/account_extension_tracker.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sync/test/integration/await_match_status_change_checker.h"
 #include "chrome/browser/sync/test/integration/extensions_helper.h"
 #include "chrome/browser/sync/test/integration/fake_server_match_status_checker.h"
@@ -16,7 +17,8 @@
 #include "chrome/browser/sync/test/integration/sync_test.h"
 #include "chrome/browser/sync/test/integration/updated_progress_marker_checker.h"
 #include "components/browser_sync/browser_sync_switches.h"
-#include "components/sync/base/features.h"
+#include "components/signin/public/base/signin_buildflags.h"
+#include "components/signin/public/base/signin_prefs.h"
 #include "components/sync/service/sync_service_impl.h"
 #include "components/sync/test/fake_server.h"
 #include "content/public/test/browser_test.h"
@@ -75,12 +77,7 @@ class SingleClientExtensionsSyncTest
     : public SyncTest,
       public testing::WithParamInterface<SyncTest::SetupSyncMode> {
  public:
-  SingleClientExtensionsSyncTest() : SyncTest(SINGLE_CLIENT) {
-    if (GetSetupSyncMode() == SetupSyncMode::kSyncTransportOnly) {
-      scoped_feature_list_.InitAndEnableFeature(
-          syncer::kReplaceSyncPromosWithSignInPromos);
-    }
-  }
+  SingleClientExtensionsSyncTest() : SyncTest(SINGLE_CLIENT) {}
   ~SingleClientExtensionsSyncTest() override = default;
 
   SyncTest::SetupSyncMode GetSetupSyncMode() const override {
@@ -88,8 +85,6 @@ class SingleClientExtensionsSyncTest
   }
 
  private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-
   // TODO(https://crbug.com/40804030): Remove when these tests use only MV3
   // extensions.
   extensions::ScopedTestMV2Enabler mv2_enabler_;
@@ -151,8 +146,6 @@ static bool ExtensionCountCheck(Profile* profile,
 // Tests the case of an uninstall from the server conflicting with a local
 // modification, which we expect to be resolved in favor of the uninstall.
 IN_PROC_BROWSER_TEST_P(SingleClientExtensionsSyncTest, UninstallWinsConflicts) {
-  ASSERT_TRUE(SetupClients());
-
   ASSERT_TRUE(SetupSync());
   std::string id0 = InstallExtension(GetProfile(0), 0);
   ASSERT_TRUE(TestServerExtensionIds({id0}).Wait());
@@ -162,9 +155,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientExtensionsSyncTest, UninstallWinsConflicts) {
       GetFakeServer()->GetSyncEntitiesByDataType(syncer::EXTENSIONS);
   ASSERT_EQ(1ul, server_extensions.size());
   std::unique_ptr<syncer::LoopbackServerEntity> tombstone(
-      syncer::PersistentTombstoneEntity::CreateNew(
-          server_extensions[0].id_string(),
-          server_extensions[0].client_tag_hash()));
+      syncer::PersistentTombstoneEntity::CreateFromEntity(
+          server_extensions[0]));
   GetFakeServer()->InjectEntity(std::move(tombstone));
 
   // Modify the extension in the local profile to cause a conflict.
@@ -190,15 +182,8 @@ class SingleClientExtensionsMigrateSyncingUserToSignedInSyncTest
  public:
   SingleClientExtensionsMigrateSyncingUserToSignedInSyncTest()
       : SyncTest(SINGLE_CLIENT) {
-    std::vector<base::test::FeatureRef> enabled_features = {
-        syncer::kReplaceSyncPromosWithSignInPromos};
-    std::vector<base::test::FeatureRef> disabled_features;
-    if (content::IsPreTest()) {
-      disabled_features.push_back(switches::kMigrateSyncingUserToSignedIn);
-    } else {
-      enabled_features.push_back(switches::kMigrateSyncingUserToSignedIn);
-    }
-    scoped_feature_list_.InitWithFeatures(enabled_features, disabled_features);
+    scoped_feature_list_.InitWithFeatureState(
+        switches::kMigrateSyncingUserToSignedIn, !content::IsPreTest());
   }
 
   // The value doesn't matter, since the tests use SetupSyncWithMode(..) to
@@ -277,7 +262,7 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_THAT(extensions_helper::GetInstalledExtensions(GetProfile(0)),
               testing::ElementsAre(0));
 
-  ASSERT_TRUE(SetupSyncWithMode(SetupSyncMode::kSyncTransportOnly));
+  ASSERT_TRUE(SignIn());
   ASSERT_THAT(GetRemoteExtensionIds(GetFakeServer()), testing::IsEmpty());
 
   ASSERT_EQ(extensions::AccountExtensionTracker::AccountExtensionType::kLocal,
@@ -332,145 +317,46 @@ IN_PROC_BROWSER_TEST_F(
           ->GetAccountExtensionType(extensions_helper::GetExtensionId(0)));
 }
 
-class SingleClientExtensionsExplicitSigninForExtensionsSyncTest
-    : public SyncTest,
-      public testing::WithParamInterface<bool> {
+class SingleClientExtensionsExplicitSigninSyncTest : public SyncTest {
  public:
-  SingleClientExtensionsExplicitSigninForExtensionsSyncTest()
-      : SyncTest(SINGLE_CLIENT) {
-    if (content::IsPreTest()) {
-      feature_list_.InitWithFeatures(
-          /*enabled_features=*/{},
-          /*disabled_features=*/{syncer::kReplaceSyncPromosWithSignInPromos});
-    } else {
-      feature_list_.InitAndEnableFeatureWithParameters(
-          syncer::kReplaceSyncPromosWithSignInPromos,
-          {{syncer::kExplicitSigninForExtensions.name,
-            GetParam() ? "true" : "false"}});
-    }
-  }
+  SingleClientExtensionsExplicitSigninSyncTest() : SyncTest(SINGLE_CLIENT) {}
 
   // The value doesn't matter, since the tests use SetupSyncWithMode(..) to
   // explicitly pick Sync-the-feature or Sync-the-transport.
   SyncTest::SetupSyncMode GetSetupSyncMode() const override {
     return SetupSyncMode::kSyncTheFeature;
   }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
 };
 
-IN_PROC_BROWSER_TEST_P(
-    SingleClientExtensionsExplicitSigninForExtensionsSyncTest,
-    PRE_ExtensionsEnabledDefaultValue) {
-  ASSERT_TRUE(SetupSyncWithMode(SetupSyncMode::kSyncTransportOnly));
+IN_PROC_BROWSER_TEST_F(SingleClientExtensionsExplicitSigninSyncTest,
+                       PRE_ExtensionsEnabledDefaultValue) {
+  ASSERT_TRUE(SignIn());
+
+  // Simulate signing in before explicit sign-in for extensions was launched.
+  const GaiaId gaia_id = GetSyncService(0)->GetSyncAccountInfoForPrefs().gaia;
+  SigninPrefs(*GetProfile(0)->GetPrefs())
+      .SetExtensionsExplicitBrowserSignin(gaia_id, false);
 
   ASSERT_FALSE(GetSyncService(0)->GetUserSettings()->GetSelectedTypes().Has(
       syncer::UserSelectableType::kExtensions));
 }
 
-IN_PROC_BROWSER_TEST_P(
-    SingleClientExtensionsExplicitSigninForExtensionsSyncTest,
-    ExtensionsEnabledDefaultValue) {
+IN_PROC_BROWSER_TEST_F(SingleClientExtensionsExplicitSigninSyncTest,
+                       ExtensionsEnabledDefaultValue) {
   ASSERT_TRUE(SetupClients());
   ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
 
-  // If `kExplicitSigninForExtensions` is enabled, syncing extensions is turned
-  // off. If it is not, then extensions should be on by default with
-  // `kReplaceSyncPromosWithSignInPromos` enabled.
-  EXPECT_NE(GetParam(),
-            GetSyncService(0)->GetUserSettings()->GetSelectedTypes().Has(
-                syncer::UserSelectableType::kExtensions));
-}
-
-IN_PROC_BROWSER_TEST_P(
-    SingleClientExtensionsExplicitSigninForExtensionsSyncTest,
-    ExtensionsEnabledAfterSignIn) {
-  // When the user signs in after the flags were enabled, extensions should
-  // always be available. See
-  // `PrimaryAccountManager::SetExplicitBrowserSigninPrefs()`.
-  ASSERT_TRUE(SetupSyncWithMode(SetupSyncMode::kSyncTransportOnly));
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
-
-  EXPECT_TRUE(GetSyncService(0)->GetUserSettings()->GetSelectedTypes().Has(
-      syncer::UserSelectableType::kExtensions));
-}
-
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    SingleClientExtensionsExplicitSigninForExtensionsSyncTest,
-    testing::Bool());
-
-class SingleClientExtensionsExplicitSigninTransitionTest : public SyncTest {
- public:
-  SingleClientExtensionsExplicitSigninTransitionTest()
-      : SyncTest(SINGLE_CLIENT) {
-    const std::string test_name =
-        testing::UnitTest::GetInstance()->current_test_info()->name();
-
-    if (test_name.starts_with("PRE_PRE_")) {
-      // Stage 1: Main feature OFF.
-      feature_list_.InitWithFeatures(
-          /*enabled_features=*/{},
-          /*disabled_features=*/{syncer::kReplaceSyncPromosWithSignInPromos});
-    } else if (test_name.starts_with("PRE_")) {
-      // Stage 2: Main ON, kExplicitSigninForExtensions OFF.
-      feature_list_.InitAndEnableFeatureWithParameters(
-          syncer::kReplaceSyncPromosWithSignInPromos,
-          {{syncer::kExplicitSigninForExtensions.name, "false"}});
-    } else {
-      // Stage 3: Main ON, kExplicitSigninForExtensions ON.
-      feature_list_.InitAndEnableFeatureWithParameters(
-          syncer::kReplaceSyncPromosWithSignInPromos,
-          {{syncer::kExplicitSigninForExtensions.name, "true"}});
-    }
-  }
-
-  SyncTest::SetupSyncMode GetSetupSyncMode() const override {
-    return SetupSyncMode::kSyncTransportOnly;
-  }
-
- protected:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_F(SingleClientExtensionsExplicitSigninTransitionTest,
-                       PRE_PRE_ExplicitSigninForExtensionsOffToOn) {
-  ASSERT_FALSE(
-      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos));
-  ASSERT_TRUE(SetupSyncWithMode(SetupSyncMode::kSyncTransportOnly));
-
-  // If `kReplaceSyncPromosWithSignInPromos` is disabled, syncing extensions is
-  // turned off.
+  // Syncing extensions is turned off by default for pre-existing sessions.
   EXPECT_FALSE(GetSyncService(0)->GetUserSettings()->GetSelectedTypes().Has(
       syncer::UserSelectableType::kExtensions));
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientExtensionsExplicitSigninTransitionTest,
-                       PRE_ExplicitSigninForExtensionsOffToOn) {
-  ASSERT_TRUE(
-      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos));
-  ASSERT_FALSE(syncer::kExplicitSigninForExtensions.Get());
-  ASSERT_TRUE(SetupClients());
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
+IN_PROC_BROWSER_TEST_F(SingleClientExtensionsExplicitSigninSyncTest,
+                       ExtensionsEnabledAfterSignIn) {
+  // When the user signs in, extensions should always be available. See
+  // `PrimaryAccountManager::SetExplicitBrowserSigninPrefs()`.
+  ASSERT_TRUE(SignIn());
 
-  // For the user group with `kReplaceSyncPromosWithSignInPromos` but before
-  // `kExplicitSigninForExtensions` being enabled, extensions were enabled for
-  // pre-existing sessions and did not require new sign-in.
-  EXPECT_TRUE(GetSyncService(0)->GetUserSettings()->GetSelectedTypes().Has(
-      syncer::UserSelectableType::kExtensions));
-}
-
-IN_PROC_BROWSER_TEST_F(SingleClientExtensionsExplicitSigninTransitionTest,
-                       ExplicitSigninForExtensionsOffToOn) {
-  ASSERT_TRUE(
-      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos));
-  ASSERT_TRUE(syncer::kExplicitSigninForExtensions.Get());
-  ASSERT_TRUE(SetupClients());
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
-
-  // Moving the user group to `kExplicitSigninForExtensions` enabled should not
-  // impact syncing extensions.
   EXPECT_TRUE(GetSyncService(0)->GetUserSettings()->GetSelectedTypes().Has(
       syncer::UserSelectableType::kExtensions));
 }

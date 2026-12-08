@@ -14,10 +14,8 @@
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/password_manager/password_manager_test_util.h"
-#include "chrome/browser/permissions/notifications_engagement_service_factory.h"
 #include "chrome/browser/ui/safety_hub/menu_notification.h"
 #include "chrome/browser/ui/safety_hub/menu_notification_service_factory.h"
-#include "chrome/browser/ui/safety_hub/notification_permission_review_service_factory.h"
 #include "chrome/browser/ui/safety_hub/revoked_permissions_service_factory.h"
 #include "chrome/browser/ui/safety_hub/safety_hub_constants.h"
 #include "chrome/browser/ui/safety_hub/safety_hub_prefs.h"
@@ -59,7 +57,6 @@ class SafetyHubMenuNotificationServiceTest
         safety_hub_prefs::kUnusedSitePermissionsRevocationEnabled, true);
 
     safety_hub_test_util::CreateRevokedPermissionsService(profile());
-    safety_hub_test_util::CreateNotificationPermissionsReviewService(profile());
   }
 
   void TearDown() override {
@@ -74,21 +71,6 @@ class SafetyHubMenuNotificationServiceTest
   void RunUntilIdle() { task_environment()->RunUntilIdle(); }
 
  protected:
-  void CreateMockNotificationPermissionEntry() {
-    const GURL url = GURL("https://example.com:443");
-    hcsm()->SetContentSettingDefaultScope(
-        url, GURL(), ContentSettingsType::NOTIFICATIONS, CONTENT_SETTING_ALLOW);
-    auto* notifications_engagement_service =
-        NotificationsEngagementServiceFactory::GetForProfile(profile());
-
-    // For simplicity, not setting an engagement score as that implies a NONE
-    // engagement level, and will mark the site for review of notification
-    // permissions.
-    notifications_engagement_service->RecordNotificationDisplayed(url, 7);
-    safety_hub_test_util::UpdateSafetyHubServiceAsync(
-        notification_permissions_service());
-  }
-
   void CreateMockUnusedSitePermissionsEntry(const std::string url) {
     // Revoke permission and update the unused site permission service.
     auto dict = base::DictValue().Set(
@@ -120,10 +102,6 @@ class SafetyHubMenuNotificationServiceTest
 
   RevokedPermissionsService* revoked_permissions_service() {
     return RevokedPermissionsServiceFactory::GetForProfile(profile());
-  }
-  NotificationPermissionsReviewService* notification_permissions_service() {
-    return NotificationPermissionsReviewServiceFactory::GetForProfile(
-        profile());
   }
   SafetyHubMenuNotificationService* menu_notification_service() {
     return SafetyHubMenuNotificationServiceFactory::GetForProfile(profile());
@@ -199,87 +177,6 @@ TEST_F(SafetyHubMenuNotificationServiceTest, TwoNotificationsIncremental) {
   CreateMockUnusedSitePermissionsEntry("https://example2.com:443");
   notification = menu_notification_service()->GetNotificationToShow();
   EXPECT_TRUE(notification.has_value());
-}
-
-TEST_F(SafetyHubMenuNotificationServiceTest, TwoNotificationsSequentially) {
-  // Creating a mock result, which should result in a notification to be
-  // available.
-  CreateMockUnusedSitePermissionsEntry("https://example1.com:443");
-
-  // Show the notification sufficient days and times.
-  std::optional<MenuNotificationEntry> notification;
-  for (int i = 0; i < kSafetyHubMenuNotificationMinImpressionCount; ++i) {
-    notification = menu_notification_service()->GetNotificationToShow();
-    EXPECT_TRUE(notification.has_value());
-    ExpectPluralString(
-        IDS_SETTINGS_SAFETY_HUB_REVOKED_PERMISSIONS_MENU_NOTIFICATION, 1,
-        notification->label);
-  }
-  AdvanceClockBy(kSafetyHubMenuNotificationMinNotificationDuration);
-
-  // The notification has been shown sufficiently, so shouldn't be shown again.
-  notification = menu_notification_service()->GetNotificationToShow();
-  EXPECT_FALSE(notification.has_value());
-
-  CreateMockNotificationPermissionEntry();
-  notification = menu_notification_service()->GetNotificationToShow();
-  EXPECT_TRUE(notification.has_value());
-}
-
-TEST_F(SafetyHubMenuNotificationServiceTest, TwoNotificationsNoOverride) {
-  // Creating a mock result, which should result in a notification to be
-  // available.
-  CreateMockUnusedSitePermissionsEntry("https://example1.com:443");
-
-  // Show the notification once.
-  std::optional<MenuNotificationEntry> notification;
-  notification = menu_notification_service()->GetNotificationToShow();
-  EXPECT_TRUE(notification.has_value());
-  ExpectPluralString(
-      IDS_SETTINGS_SAFETY_HUB_REVOKED_PERMISSIONS_MENU_NOTIFICATION, 1,
-      notification->label);
-
-  // Creating a notification permission shouldn't cause the active notification
-  // to be overridden.
-  CreateMockNotificationPermissionEntry();
-  notification = menu_notification_service()->GetNotificationToShow();
-  EXPECT_TRUE(notification.has_value());
-  ExpectPluralString(
-      IDS_SETTINGS_SAFETY_HUB_REVOKED_PERMISSIONS_MENU_NOTIFICATION, 1,
-      notification->label);
-
-  // Showing the notification sufficient days and times.
-  for (int i = 0; i < kSafetyHubMenuNotificationMinImpressionCount - 2; ++i) {
-    notification = menu_notification_service()->GetNotificationToShow();
-    EXPECT_TRUE(notification.has_value());
-    ExpectPluralString(
-        IDS_SETTINGS_SAFETY_HUB_REVOKED_PERMISSIONS_MENU_NOTIFICATION, 1,
-        notification->label);
-  }
-  AdvanceClockBy(kSafetyHubMenuNotificationMinNotificationDuration);
-
-  // After the unused site permissions notification has been shown sufficient
-  // times, the notification permission review notification should be shown.
-  notification = menu_notification_service()->GetNotificationToShow();
-  EXPECT_TRUE(notification.has_value());
-  ExpectPluralString(
-      IDS_SETTINGS_SAFETY_HUB_REVIEW_NOTIFICATION_PERMISSIONS_MENU_NOTIFICATION,
-      1, notification->label);
-
-  // Showing the new notification enough times and days.
-  for (int i = 0; i < kSafetyHubMenuNotificationMinImpressionCount - 1; ++i) {
-    notification = menu_notification_service()->GetNotificationToShow();
-    EXPECT_TRUE(notification.has_value());
-    ExpectPluralString(
-        IDS_SETTINGS_SAFETY_HUB_REVIEW_NOTIFICATION_PERMISSIONS_MENU_NOTIFICATION,
-        1, notification->label);
-  }
-  AdvanceClockBy(kSafetyHubMenuNotificationMinNotificationDuration);
-
-  // Both notifications have been shown sufficiently, so no new notification
-  // should be shown.
-  notification = menu_notification_service()->GetNotificationToShow();
-  EXPECT_FALSE(notification.has_value());
 }
 
 TEST_F(SafetyHubMenuNotificationServiceTest, SafeBrowsingOverride) {

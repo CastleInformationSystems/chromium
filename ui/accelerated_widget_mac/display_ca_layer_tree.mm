@@ -14,6 +14,7 @@
 #include "build/build_config.h"
 #include "ui/base/cocoa/animation_utils.h"
 #include "ui/base/cocoa/remote_layer_api.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/gfx/geometry/dip_util.h"
 #include "ui/gfx/geometry/size_conversions.h"
 
@@ -63,8 +64,7 @@ DisplayCALayerTree::~DisplayCALayerTree() {
   io_surface_layer_ = nil;
 }
 
-void DisplayCALayerTree::UpdateCALayerTree(
-    const gfx::CALayerParams& ca_layer_params) {
+void DisplayCALayerTree::UpdateCALayerTree(gfx::CALayerParams ca_layer_params) {
   // TODO(danakj): We should avoid lossy conversions to integer DIPs. The OS
   // wants a floating point value.
   gfx::Size dip_size = gfx::ToFlooredSize(gfx::ConvertSizeToDips(
@@ -82,6 +82,7 @@ void DisplayCALayerTree::UpdateCALayerTree(
 
   // Remote layers are the most common case.
   if (ca_layer_params.ca_context_id) {
+    // Any CAContext fence ports will be dropped here.
     GotCALayerFrame(ca_layer_params.ca_context_id);
     return;
   }
@@ -156,7 +157,7 @@ void DisplayCALayerTree::GotIOSurfaceFrame(
     base::apple::ScopedCFTypeRef<IOSurfaceRef> io_surface,
     const gfx::Size& dip_size,
     float scale_factor) {
-  DCHECK(io_surface);
+  CHECK(io_surface, base::NotFatalUntil::M163);
   TRACE_EVENT0("ui", "DisplayCALayerTree::GotIOSurfaceFrame");
   ScopedCAActionDisabler disabler;
 

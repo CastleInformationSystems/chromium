@@ -5,9 +5,11 @@
 #include "media/video/openh264_video_encoder.h"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <numeric>
 
+#include "base/feature_list.h"
 #include "base/logging.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/system/sys_info.h"
@@ -18,11 +20,18 @@
 #include "media/base/video_aspect_ratio.h"
 #include "media/base/video_frame.h"
 #include "media/base/video_util.h"
+#include "media/media_buildflags.h"
+#include "media/parsers/h264_level_limits.h"
+#include "media/parsers/h264_parser.h"
 #include "media/video/video_encoder_info.h"
 
 namespace media {
 
 namespace {
+
+#ifndef RUST_OPENH264_BUILD
+using c_void = void;
+#endif
 
 EProfileIdc ToOpenH264Profile(VideoCodecProfile profile) {
   switch (profile) {
@@ -129,23 +138,35 @@ void SetUpOpenH264Params(VideoCodecProfile profile,
   layer.bVideoSignalTypePresent = true;
   layer.bColorDescriptionPresent = true;
 
-  if (itu_cs.primaries != VideoColorSpace::PrimaryID::INVALID &&
-      itu_cs.primaries != VideoColorSpace::PrimaryID::UNSPECIFIED) {
-    layer.uiColorPrimaries = static_cast<unsigned char>(itu_cs.primaries);
+  if (itu_cs.primaries() != VideoColorSpace::PrimaryID::INVALID &&
+      itu_cs.primaries() != VideoColorSpace::PrimaryID::UNSPECIFIED) {
+    layer.uiColorPrimaries = static_cast<unsigned char>(itu_cs.primaries());
   }
-  if (itu_cs.transfer != VideoColorSpace::TransferID::INVALID &&
-      itu_cs.transfer != VideoColorSpace::TransferID::UNSPECIFIED) {
+  if (itu_cs.transfer() != VideoColorSpace::TransferID::INVALID &&
+      itu_cs.transfer() != VideoColorSpace::TransferID::UNSPECIFIED) {
     layer.uiTransferCharacteristics =
-        static_cast<unsigned char>(itu_cs.transfer);
+        static_cast<unsigned char>(itu_cs.transfer());
   }
-  if (itu_cs.matrix != VideoColorSpace::MatrixID::INVALID &&
-      itu_cs.matrix != VideoColorSpace::MatrixID::UNSPECIFIED) {
-    layer.uiColorMatrix = static_cast<unsigned char>(itu_cs.matrix);
+  if (itu_cs.matrix() != VideoColorSpace::MatrixID::INVALID &&
+      itu_cs.matrix() != VideoColorSpace::MatrixID::UNSPECIFIED) {
+    layer.uiColorMatrix = static_cast<unsigned char>(itu_cs.matrix());
   }
-  if (itu_cs.range == gfx::ColorSpace::RangeID::FULL ||
-      itu_cs.range == gfx::ColorSpace::RangeID::LIMITED) {
-    layer.bFullRange = itu_cs.range == gfx::ColorSpace::RangeID::FULL;
+  if (itu_cs.range() == gfx::ColorSpace::RangeID::FULL ||
+      itu_cs.range() == gfx::ColorSpace::RangeID::LIMITED) {
+    layer.bFullRange = itu_cs.range() == gfx::ColorSpace::RangeID::FULL;
   }
+}
+
+// OpenH264 silently fails during preprocessing when a frame's area
+// exceeds its internal macroblock limit (MAX_MBS_PER_FRAME in
+// third_party/openh264). We must manually resize such frames.
+// MAX_MBS_PER_FRAME is 36864.
+constexpr int kOpenH264MaxMBs = 36864;
+
+bool IsFrameSizeTooLarge(const gfx::Size& frame_size) {
+  uint64_t mb_width = (static_cast<uint64_t>(frame_size.width()) + 15) / 16;
+  uint64_t mb_height = (static_cast<uint64_t>(frame_size.height()) + 15) / 16;
+  return mb_width * mb_height > kOpenH264MaxMBs;
 }
 
 // OpenH264 can resize frames automatically as long as
@@ -156,12 +177,48 @@ bool NeedsManualResizing(const gfx::Size& src, const gfx::Size& dst) {
     return true;
   }
 
+  if (IsFrameSizeTooLarge(src)) {
+    return true;
+  }
+
   if (dst.width() > src.width() || dst.height() > src.height()) {
     return true;
   }
 
   return VideoAspectRatio::PAR(src.width(), src.height()) !=
          VideoAspectRatio::PAR(dst.width(), dst.height());
+}
+
+// Validates that the frame size is within the limits defined by H.264
+// Level 6.1.
+EncoderStatus ValidateH264Resolution(const gfx::Size& frame_size) {
+  uint8_t level = H264SPS::kLevelIDC6p1;
+  uint32_t max_fs = H264LevelToMaxFS(level);
+  if (max_fs == 0) {
+    return EncoderStatus(EncoderStatus::Codes::kEncoderUnsupportedConfig,
+                         "Invalid H.264 level");
+  }
+
+  uint64_t mb_width = (static_cast<uint64_t>(frame_size.width()) + 15) / 16;
+  uint64_t mb_height = (static_cast<uint64_t>(frame_size.height()) + 15) / 16;
+  uint64_t mb_count = mb_width * mb_height;
+
+  if (mb_count > max_fs) {
+    return EncoderStatus(
+        EncoderStatus::Codes::kEncoderUnsupportedConfig,
+        "Configured frame size exceeds H.264 level max macroblocks");
+  }
+
+  // Aspect ratio constraint from H.264 standard Annex A:
+  // PicWidthInMbs <= Sqrt(MaxFS * 8)
+  // FrameHeightInMbs <= Sqrt(MaxFS * 8)
+  double max_mb_dim = std::sqrt(static_cast<double>(max_fs) * 8.0);
+  if (mb_width > max_mb_dim || mb_height > max_mb_dim) {
+    return EncoderStatus(EncoderStatus::Codes::kEncoderUnsupportedConfig,
+                         "Configured aspect ratio exceeds H.264 level limits");
+  }
+
+  return EncoderStatus::Codes::kOk;
 }
 
 }  // namespace
@@ -249,6 +306,20 @@ void OpenH264VideoEncoder::Initialize(VideoCodecProfile profile,
                       "Unsupported frame size which is less than 16"));
     return;
   }
+
+  if (IsFrameSizeTooLarge(options.frame_size)) {
+    std::move(done_cb).Run(EncoderStatus(
+        EncoderStatus::Codes::kEncoderUnsupportedConfig,
+        "Configured frame size exceeds OpenH264 max macroblocks"));
+    return;
+  }
+
+  if (auto status = ValidateH264Resolution(options.frame_size);
+      !status.is_ok()) {
+    std::move(done_cb).Run(status);
+    return;
+  }
+
   SetUpOpenH264Params(
       profile_, options,
       VideoColorSpace::FromGfxColorSpace(last_frame_color_space_), &params);
@@ -263,7 +334,8 @@ void OpenH264VideoEncoder::Initialize(VideoCodecProfile profile,
   codec.get_deleter().MarkInitialized();
 
   int video_format = EVideoFormatType::videoFormatI420;
-  if (int err = codec->SetOption(ENCODER_OPTION_DATAFORMAT, &video_format)) {
+  if (int err = codec->SetOption(ENCODER_OPTION_DATAFORMAT,
+                                 reinterpret_cast<c_void*>(&video_format))) {
     std::move(done_cb).Run(
         EncoderStatus(EncoderStatus::Codes::kEncoderInitializationError,
                       "Failed to set data format for OpenH264 encoder")
@@ -281,7 +353,11 @@ void OpenH264VideoEncoder::Initialize(VideoCodecProfile profile,
 
   if (info_cb) {
     VideoEncoderInfo info;
+#ifdef RUST_OPENH264_BUILD
+    info.implementation_name = "OpenH264RsVideoEncoder";
+#else
     info.implementation_name = "OpenH264VideoEncoder";
+#endif
     info.is_hardware_accelerated = false;
     BindCallbackToCurrentLoopIfNeeded(std::move(info_cb)).Run(info);
   }
@@ -304,6 +380,12 @@ EncoderStatus OpenH264VideoEncoder::DrainOutputs(const SFrameBSInfo& frame_info,
 
   result.key_frame = (frame_info.eFrameType == videoFrameTypeIDR);
   result.color_space = color_space;
+  SEncoderStatistics stats = {};
+  if (codec_->GetOption(ENCODER_OPTION_GET_STATISTICS,
+                        reinterpret_cast<c_void*>(&stats)) == cmResultSuccess) {
+    constexpr double kMaxH264Qp = 51.0;
+    result.qp = std::clamp(stats.uiAverageFrameQP / kMaxH264Qp, 0.0, 1.0);
+  }
   result.data = base::HeapArray<uint8_t>::Uninit(total_chunk_size);
   auto gather_buffer = result.data.as_span();
 
@@ -400,14 +482,7 @@ void OpenH264VideoEncoder::Encode(scoped_refptr<VideoFrame> frame,
 
   TRACE_EVENT1("media", "OpenH264::EncodeFrame", "timestamp",
                frame->timestamp());
-  const bool supported_format = frame->format() == PIXEL_FORMAT_NV12 ||
-                                frame->format() == PIXEL_FORMAT_I420 ||
-                                frame->format() == PIXEL_FORMAT_XBGR ||
-                                frame->format() == PIXEL_FORMAT_XRGB ||
-                                frame->format() == PIXEL_FORMAT_ABGR ||
-                                frame->format() == PIXEL_FORMAT_ARGB;
-  if ((!frame->HasDirectCpuAccess() && !frame->HasMappableSharedImage()) ||
-      !supported_format) {
+  if (!frame->HasDirectCpuAccess() && !frame->HasMappableSharedImage()) {
     std::move(done_cb).Run(
         EncoderStatus(EncoderStatus::Codes::kUnsupportedFrameFormat,
                       "Unexpected frame format.")
@@ -417,7 +492,7 @@ void OpenH264VideoEncoder::Encode(scoped_refptr<VideoFrame> frame,
     return;
   }
 
-  if (frame->format() == PIXEL_FORMAT_NV12 && frame->HasMappableSharedImage()) {
+  if (frame->HasMappableSharedImage()) {
     frame = ConvertToMemoryMappedFrame(frame);
     if (!frame) {
       std::move(done_cb).Run(EncoderStatus(
@@ -449,9 +524,10 @@ void OpenH264VideoEncoder::Encode(scoped_refptr<VideoFrame> frame,
                         "Can't allocate an I420 frame."));
       return;
     }
+    // If `frame->format()` is unsupported ConvertAndScale() will fail.
     auto status = frame_converter_.ConvertAndScale(*frame, *i420_frame);
     if (!status.is_ok()) {
-      std::move(done_cb).Run(status);
+      std::move(done_cb).Run(std::move(status));
       return;
     }
     frame = std::move(i420_frame);
@@ -482,7 +558,8 @@ void OpenH264VideoEncoder::Encode(scoped_refptr<VideoFrame> frame,
   picture_stride[2] = frame->stride(VideoFrame::Plane::kV);
 
   if (key_frame) {
-    if (int err = codec_->ForceIntraFrame(true)) {
+    // `iLayerId = -1` forces an IDR frame across all spatial layers.
+    if (int err = codec_->ForceIntraFrame(true, /*iLayerId=*/-1)) {
       std::move(done_cb).Run(
           EncoderStatus(EncoderStatus::Codes::kEncoderFailedEncode,
                         "Can't make keyframe.")
@@ -514,6 +591,26 @@ void OpenH264VideoEncoder::ChangeOptions(const Options& options,
     return;
   }
 
+  if (options.frame_size.width() < 16 || options.frame_size.height() < 16) {
+    std::move(done_cb).Run(
+        EncoderStatus(EncoderStatus::Codes::kEncoderUnsupportedConfig,
+                      "Unsupported frame size which is less than 16"));
+    return;
+  }
+
+  if (IsFrameSizeTooLarge(options.frame_size)) {
+    std::move(done_cb).Run(EncoderStatus(
+        EncoderStatus::Codes::kEncoderUnsupportedConfig,
+        "Configured frame size exceeds OpenH264 max macroblocks"));
+    return;
+  }
+
+  if (auto status = ValidateH264Resolution(options.frame_size);
+      !status.is_ok()) {
+    std::move(done_cb).Run(status);
+    return;
+  }
+
   SEncParamExt params = {};
   if (int err = codec_->GetDefaultParams(&params)) {
     std::move(done_cb).Run(
@@ -527,8 +624,8 @@ void OpenH264VideoEncoder::ChangeOptions(const Options& options,
       profile_, options,
       VideoColorSpace::FromGfxColorSpace(last_frame_color_space_), &params);
 
-  if (int err =
-          codec_->SetOption(ENCODER_OPTION_SVC_ENCODE_PARAM_EXT, &params)) {
+  if (int err = codec_->SetOption(ENCODER_OPTION_SVC_ENCODE_PARAM_EXT,
+                                  reinterpret_cast<c_void*>(&params))) {
     std::move(done_cb).Run(
         EncoderStatus(EncoderStatus::Codes::kEncoderInitializationError,
                       "OpenH264 encoder failed to set new SEncParamExt.")
@@ -579,5 +676,41 @@ void OpenH264VideoEncoder::UpdateEncoderColorSpace() {
   if (int err = codec_->InitializeExt(&params))
     DLOG(ERROR) << "Failed to reinitialize codec to set color space: " << err;
 }
+
+// When `BUILDFLAG(ENABLE_RUST_OPENH264)` (`media_use_rust_openh264`) is
+// enabled, this file is compiled twice:
+// 1. Without `RUST_OPENH264_BUILD` (in `//media/video`): builds Cisco's C++
+//    `OpenH264VideoEncoder`, defines `kRustOpenH264Encoding`, and defines
+//    `CreateOpenH264VideoEncoder()`.
+// 2. With `RUST_OPENH264_BUILD` (in `//media/video:openh264rs_video_encoder`):
+//    `openh264_video_encoder.h` includes `third_party/openh264rs/codec_api.h`
+//    and `#define`s `OpenH264VideoEncoder` to `OpenH264RsVideoEncoder`, and
+//    this file defines `CreateOpenH264RsVideoEncoder()` to instantiate it.
+//
+// `CreateOpenH264VideoEncoder()` checks `kRustOpenH264Encoding` at runtime to
+// return `OpenH264RsVideoEncoder` when enabled, or fall back to Cisco's C++
+// `OpenH264VideoEncoder` when disabled (or when `ENABLE_RUST_OPENH264` is off).
+#if BUILDFLAG(ENABLE_RUST_OPENH264)
+std::unique_ptr<VideoEncoder> CreateOpenH264RsVideoEncoder();
+#endif
+
+#ifdef RUST_OPENH264_BUILD
+std::unique_ptr<VideoEncoder> CreateOpenH264RsVideoEncoder() {
+  return std::make_unique<OpenH264VideoEncoder>();
+}
+#else
+#if BUILDFLAG(ENABLE_RUST_OPENH264)
+BASE_FEATURE(kRustOpenH264Encoding, base::FEATURE_ENABLED_BY_DEFAULT);
+#endif
+
+std::unique_ptr<VideoEncoder> CreateOpenH264VideoEncoder() {
+#if BUILDFLAG(ENABLE_RUST_OPENH264)
+  if (base::FeatureList::IsEnabled(kRustOpenH264Encoding)) {
+    return CreateOpenH264RsVideoEncoder();
+  }
+#endif
+  return std::make_unique<OpenH264VideoEncoder>();
+}
+#endif
 
 }  // namespace media

@@ -4,11 +4,10 @@
 
 #include "components/webcrypto/algorithms/ed25519.h"
 
-#include <string.h>
-
+#include <array>
 #include <string_view>
 
-#include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "components/webcrypto/algorithms/asymmetric_key_util.h"
 #include "components/webcrypto/algorithms/util.h"
 #include "components/webcrypto/blink_key_handle.h"
@@ -174,6 +173,24 @@ Status Ed25519Implementation::ExportKey(blink::WebCryptoKeyFormat format,
     default:
       return Status::ErrorUnsupportedExportKeyFormat();
   }
+}
+
+Status Ed25519Implementation::GetPublicKey(
+    const blink::WebCryptoKey& key,
+    blink::WebCryptoKeyUsageMask usages,
+    blink::WebCryptoKey* public_key) const {
+  Status status = CheckKeyCreationUsages(all_public_key_usages_, usages);
+  if (status.IsError()) {
+    return status;
+  }
+
+  bssl::UniquePtr<EVP_PKEY> pub_pkey(EVP_PKEY_copy_public(GetEVP_PKEY(key)));
+  if (!pub_pkey) {
+    return Status::OperationError();
+  }
+
+  return CreateWebCryptoPublicKey(std::move(pub_pkey), key.Algorithm(), true,
+                                  usages, public_key);
 }
 
 Status Ed25519Implementation::Sign(const blink::WebCryptoAlgorithm& algorithm,
@@ -377,12 +394,14 @@ Status Ed25519Implementation::ImportKeyJwk(
     return status;
 
   // Check the public key matches the private key.
-  size_t len = 32;
-  uint8_t raw_key[32];
-  if (!EVP_PKEY_get_raw_public_key(GetEVP_PKEY(private_key), raw_key, &len))
+  std::array<uint8_t, 32> raw_key;
+  size_t len = raw_key.size();
+  if (!EVP_PKEY_get_raw_public_key(GetEVP_PKEY(private_key), raw_key.data(),
+                                   &len)) {
     return Status::OperationError();
-  DCHECK_EQ(len, 32u);
-  if (UNSAFE_TODO(memcmp(raw_public_key.data(), raw_key, 32)) != 0) {
+  }
+  DCHECK_EQ(len, raw_key.size());
+  if (*fixed_public_key != raw_key) {
     return Status::DataError();
   }
 

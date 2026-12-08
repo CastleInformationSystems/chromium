@@ -174,8 +174,7 @@ void FastPairPairerImpl::StartPairing() {
                             *device_);
   std::string device_address = device_->classic_address().value();
   uint8_t pairing_flags = device_->key_based_pairing_flags().value_or(0);
-  if (ash::features::IsFastPairKeyboardsEnabled() &&
-      floss::features::IsFlossEnabled() && pairing_flags & kPrefersLEBonding) {
+  if (floss::features::IsFlossEnabled() && pairing_flags & kPrefersLEBonding) {
     device_address = device_->ble_address();
   }
   device::BluetoothDevice* bt_device = adapter_->GetDevice(device_address);
@@ -512,8 +511,7 @@ void FastPairPairerImpl::AttemptSendAccountKey() {
     // sub-page, this will surface on Android, and show devices saved to the
     // user's account. For subsequent pairing, we opt in the user after they
     // elect to pair with a device already saved to their account.
-    if (features::IsFastPairSavedDevicesEnabled() &&
-        !features::IsFastPairSavedDevicesStrictOptInEnabled()) {
+    if (features::IsFastPairSavedDevicesEnabled()) {
       CD_LOG(VERBOSE, Feature::FP)
           << __func__ << ": attempting to opt-in the user";
       FastPairRepository::Get()->UpdateOptInStatus(
@@ -547,15 +545,6 @@ void FastPairPairerImpl::AttemptSendAccountKey() {
     return;
   }
 
-  // We want to verify the opt in status if the flag is enabled before we write
-  // an account key.
-  if (features::IsFastPairSavedDevicesEnabled() &&
-      features::IsFastPairSavedDevicesStrictOptInEnabled()) {
-    FastPairRepository::Get()->CheckOptInStatus(
-        base::BindOnce(&FastPairPairerImpl::OnCheckOptInStatus,
-                       weak_ptr_factory_.GetWeakPtr()));
-    return;
-  }
 
   // It's possible that the user has opted to initial pair to a device that
   // already has an account key saved. We check to see if this is the case
@@ -581,27 +570,6 @@ void FastPairPairerImpl::AttemptSendAccountKey() {
     }
     WriteAccountKey();
   }
-}
-
-void FastPairPairerImpl::OnCheckOptInStatus(
-    nearby::fastpair::OptInStatus status) {
-  CD_LOG(VERBOSE, Feature::FP) << __func__;
-
-  if (status != nearby::fastpair::OptInStatus::STATUS_OPTED_IN) {
-    CD_LOG(VERBOSE, Feature::FP)
-        << __func__
-        << ": User is not opted in to save devices to their account";
-    std::move(pairing_procedure_complete_).Run(device_);
-    return;
-  }
-
-  // It's possible that the user has opted to initial pair to a device that
-  // already has an account key saved. We check to see if this is the case
-  // before writing a new account key.
-  FastPairRepository::Get()->IsDeviceSavedToAccount(
-      device_->classic_address().value(),
-      base::BindOnce(&FastPairPairerImpl::OnIsDeviceSavedToAccount,
-                     weak_ptr_factory_.GetWeakPtr()));
 }
 
 void FastPairPairerImpl::OnIsDeviceSavedToAccount(
@@ -711,8 +679,7 @@ void FastPairPairerImpl::OnWriteAccountKey(
   // sub-page, this will surface on Android, and show devices saved to the
   // user's account. For initial pairing and retroactive pairing, we opt in the
   // user after after we successfully save an account key to their account.
-  if (features::IsFastPairSavedDevicesEnabled() &&
-      !features::IsFastPairSavedDevicesStrictOptInEnabled()) {
+  if (features::IsFastPairSavedDevicesEnabled()) {
     CD_LOG(VERBOSE, Feature::FP)
         << __func__ << ": attempting to opt-in the user";
     FastPairRepository::Get()->UpdateOptInStatus(
@@ -760,8 +727,7 @@ void FastPairPairerImpl::DisplayPinCode(device::BluetoothDevice* device,
 
 void FastPairPairerImpl::DisplayPasskey(device::BluetoothDevice* device,
                                         uint32_t passkey) {
-  if (ash::features::IsFastPairKeyboardsEnabled() &&
-      floss::features::IsFlossEnabled()) {
+  if (floss::features::IsFlossEnabled()) {
     std::move(display_passkey_).Run(device->GetNameForDisplay(), passkey);
   }
 }
@@ -873,8 +839,7 @@ void FastPairPairerImpl::OnPairConnected(
 
   std::string device_address = device_->classic_address().value();
   uint8_t pairing_flags = device_->key_based_pairing_flags().value_or(0);
-  if (ash::features::IsFastPairKeyboardsEnabled() &&
-      floss::features::IsFlossEnabled() && pairing_flags & kPrefersLEBonding) {
+  if (floss::features::IsFlossEnabled() && pairing_flags & kPrefersLEBonding) {
     device_address = device_->ble_address();
   }
   device::BluetoothDevice* bt_device = adapter_->GetDevice(device_address);
@@ -957,7 +922,7 @@ void FastPairPairerImpl::OnCreateBondTimeout() {
       .Run(device_, PairFailure::kCreateBondTimeout);
 }
 
-bool FastPairPairerImpl::StopCreateBondTimer(const std::string& callback_name) {
+bool FastPairPairerImpl::StopCreateBondTimer(std::string_view callback_name) {
   if (create_bond_timeout_timer_.IsRunning()) {
     RecordCreateBondTime(base::TimeTicks::Now() - create_bond_start_time_);
     create_bond_timeout_timer_.Stop();

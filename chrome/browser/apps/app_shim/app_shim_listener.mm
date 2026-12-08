@@ -12,6 +12,7 @@
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/logging.h"
 #include "base/path_service.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/thread_pool.h"
@@ -31,7 +32,7 @@ AppShimListener::AppShimListener() = default;
 void AppShimListener::Init() {
   has_initialized_ = true;
 
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   // Initialize the instance of AppShimTerminationManager, to ensure that it
   // registers for its notifications.
   apps::AppShimTerminationManager::Get();

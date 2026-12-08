@@ -11,6 +11,7 @@
 #include "chrome/browser/tab/protocol/tab_state.pb.h"
 #include "chrome/browser/tab/storage_id.h"
 #include "chrome/browser/tab/storage_loaded_data.h"
+#include "chrome/browser/tab/storage_loading_context.h"
 #include "chrome/browser/tab/tab_storage_type.h"
 #include "components/tabs/public/tab_collection.h"
 #include "components/tabs/public/tab_interface.h"
@@ -33,8 +34,6 @@ using OnCollectionAssociation =
 // Associates in-memory nodes with their storage IDs in the storage layer.
 class RestoreEntityTracker {
  public:
-  using StorageLoadingContext = StorageLoadedData::StorageLoadingContext;
-
   virtual ~RestoreEntityTracker() = default;
 
   // Sets the loading context for the tracker. This must be called before
@@ -66,6 +65,9 @@ class RestoreEntityTracker {
   // Associates a collection with its respective storage ID.
   // Returns true if the collection was successfully associated.
   virtual bool AssociateCollection(const TabCollection* collection) = 0;
+
+  // Returns true if the tab has been associated.
+  virtual bool HasTabBeenAssociated(const TabInterface* tab) = 0;
 
   // Returns true if the collection has been associated.
   virtual bool HasCollectionBeenAssociated(TabCollection::Handle handle) = 0;

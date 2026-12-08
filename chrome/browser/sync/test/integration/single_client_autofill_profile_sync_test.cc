@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "base/run_loop.h"
+#include "base/test/scoped_feature_list.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/sync/test/integration/autofill_helper.h"
 #include "chrome/browser/sync/test/integration/single_client_status_change_checker.h"
@@ -11,7 +12,7 @@
 #include "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/autofill/core/common/autofill_prefs.h"
 #include "components/prefs/pref_service.h"
 #include "components/sync/base/data_type.h"
@@ -93,7 +94,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientAutofillProfileSyncTest,
   // This should not disable syncing of autofill profiles. Otherwise, if the
   // user deletes profiles while Autofill is disabled and then re-enables
   // Autofill, sync retrieves the seemingly deleted profiles
-  // (crbug.com/1320097).
+  // (crbug.com/40059485).
   EXPECT_TRUE(GetClient(0)->service()->GetActiveDataTypes().Has(
       syncer::AUTOFILL_PROFILE));
   // The autofill profile itself should still be there.

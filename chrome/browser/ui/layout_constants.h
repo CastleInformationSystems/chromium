@@ -16,6 +16,10 @@ enum class LayoutConstant {
   // The maximum character length for strings in the app menu.
   kAppMenuMaximumCharacterLength,
 
+  // The horizontal padding between the image and the title of the app menu
+  // button.
+  kAppMenuButtonImageLabelPadding,
+
   // The height of Bookmarks Bar when attached to the toolbar. The height of the
   // Bookmarks Bar is larger than the kBookmarkBarHeight by a fixed
   // amount.
@@ -49,6 +53,9 @@ enum class LayoutConstant {
   // The internal padding to use inside children of the location bar.
   kLocationBarChildInteriorPadding,
 
+  // The internal spacing between the icon and text inside a location bar chip.
+  kLocationBarChildInternalSpacing,
+
   // The corner radius to use for children of the location bar.
   kLocationBarChildCornerRadius,
 
@@ -68,18 +75,46 @@ enum class LayoutConstant {
   // The vertical margins from the page info icon
   kLocationBarPageInfoIconVerticalPadding,
 
-  // The leading edge space in the omnibox from the LHS icons used in Chrome
-  // with the chrome refresh flag.
-  // TODO(manukh): See comment in `LocationBarView::Layout()`. We have too
-  // many feature permutations that would affect this and other layout
-  // constants, so instead of spreading the permutation logic here and
-  // elsewhere, it's consolidated in `Layout()` and will be moved back
-  // here once we decide on a permutation.
-  // kLocationBarLeadingDecorationEdgePadding,
+  // Extra space between the page info icon's label and trailing edge.
+  kLocationBarPageInfoIconLabelExtraTrailingPadding,
 
-  // The trailing edge space in the omnibox from the RHS icons used in Chrome
-  // with the chrome refresh flag.
+  // Extra space between the leading edge and label of the page info icon when
+  // it is dangerous.
+  kLocationBarPageInfoIconDangerousLeadingPadding,
+
+  // Extra space between the label and trailing edge of the page info icon when
+  // it is dangerous.
+  kLocationBarPageInfoIconDangerousTrailingPadding,
+
+  // The leading edge space in the omnibox from the LHS icons.
+  kLocationBarLeadingDecorationEdgePadding,
+
+  // The padding between leading edge decorations and the inner views of the
+  // omnibox.
+  kLocationBarLeadingDecorationInnerPadding,
+
+  // The extra space before the LHS icon when the omnibox input is indented to
+  // line up with the popup's suggestions.
+  kLocationBarInputIconIndent,
+
+  // The extra space between the LHS icon and the text when the omnibox input is
+  // indented to line up with the popup's suggestions.
+  kLocationBarInputTextIndent,
+
+  // The indentation adjustment before the LHS keyword chip in keyword mode to
+  // line up its icon with the popup's suggestions.
+  kLocationBarKeywordInputIconIndent,
+
+  // The indentation adjustment between the LHS keyword chip and the text in
+  // keyword mode to line up with the popup's suggestions.
+  kLocationBarKeywordInputTextIndent,
+
+  // The trailing edge space in the omnibox from the RHS icons.
   kLocationBarTrailingDecorationEdgePadding,
+
+  // The trailing edge space in the omnibox when the AI Mode chip is the
+  // trailingmost RHS decoration.
+  kLocationBarTrailingDecorationAimEdgePadding,
 
   // The padding between trailing edge decorations and the inner views of the
   // omnibox.
@@ -90,6 +125,14 @@ enum class LayoutConstant {
   // icons have moved to either `kLocationBarLeadingIconSize` or
   // `kLocationBarTrailingIconSize`
   kLocationBarIconSize,
+
+  // Amount of space on either side of the separator that appears after the icon
+  // or label in location bar (if the separator is enabled).
+  kLocationBarIconLabelBubbleSpaceBesideSeparator,
+
+  // Amount of space reserved for the separator that appears after the icon or
+  // label in location bar (if the separator is enabled).
+  kLocationBarIconLabelBubbleSeparatorWidth,
 
   // The size of the leading icons used inside the LocationBar.
   kLocationBarLeadingIconSize,
@@ -145,6 +188,12 @@ enum class LayoutConstant {
   // Padding before the tab title.
   kTabPreTitlePadding,
 
+  // The vertical padding inside a tab.
+  kTabVerticalPadding,
+
+  // The horizontal padding inside a tab.
+  kTabHorizontalPadding,
+
   // The distance between the edge of one tab to the corresponding edge or the
   // subsequent tab when tabs are stacked.
   kTabStackDistance,
@@ -153,7 +202,7 @@ enum class LayoutConstant {
   // space to prevent a gap from appearing between the toolbar and the
   // bottom of tabs on some non-integral scales.
   // TODO(tbergquist): Remove this after pixel canvas or any deeper fix to
-  // non-pixel-aligned drawing goes in.  See https://crbug.com/765723.
+  // non-pixel-aligned drawing goes in.  See https://crbug.com/41344902.
   kTabstripToolbarOverlap,
 
   // The total height, including icons and insets, of buttons in the toolbar.
@@ -180,12 +229,16 @@ enum class LayoutConstant {
   // Default margin of the toolbar icons set by the layout manager.
   kToolbarIconDefaultMargin,
 
+  // Horizontal margin for expanded toolbar buttons (e.g. app menu, avatar) with
+  // labels.
+  kToolbarButtonRefreshExpandedMargin,
+
   // corner radius on the top of the toolbar introduced in chrome refresh 2023
   kToolbarCornerRadius,
 
   // The padding between the bottom of the tab strip and top of the toolbar
   // height side panel.
-  kToolbarHeightSidePanelInset,
+  kSidePanelInset,
 
   // The corner radius used for borders, fill, and hover targets with vertical
   // tabs.
@@ -203,27 +256,27 @@ enum class LayoutConstant {
   // The width of the border stroke around pinned tabs in a vertical tab strip.
   kVerticalTabPinnedBorderThickness,
 
-  // The padding between the sides/bottom of the vertical tab strip and its
-  // content when in the uncollapsed state.
-  kVerticalTabStripUncollapsedPadding,
+  // The padding between the sides of the vertical tab strip and its content.
+  kVerticalTabStripHorizontalPadding,
 
-  // The padding between the sides/bottom of the vertical tab strip and its
+  // The padding between the bottom of the vertical tab strip and its content
+  // when in the uncollapsed state.
+  kVerticalTabStripUncollapsedVerticalPadding,
+
+  // The padding between the top/bottom of the vertical tab strip and its
   // content when in the collapsed state.
-  kVerticalTabStripCollapsedPadding,
+  kVerticalTabStripCollapsedVerticalPadding,
 
-  // The width of the separator in the vertical tab strip when collapsed.
-  kVerticalTabStripCollapsedSeparatorWidth,
+  // The icon size of the combo buttons in the vertical tab strip.
+  kVerticalTabStripComboButtonIconSize,
 
-  // The icon size of top buttons in the vertical tab strip.
-  kVerticalTabStripTopButtonIconSize,
+  // The icon size of the collapse and new tab button in the vertical tab strip.
+  kVerticalTabStripButtonIconSize,
 
   // The padding between the buttons in the top container of the vertical tab
   // strip. When it is collapsed, this is vertical padding. When it is
   // uncollapsed and expanded, this is horizontal padding.
   kVerticalTabStripTopButtonPadding,
-
-  // The icon size of bottom buttons in the vertical tab strip.
-  kVerticalTabStripBottomButtonIconSize,
 
   // The vertical or horizontal padding between two buttons (tab groups and tab
   // search) that have flat edges in the top container of the vertical tab
@@ -237,6 +290,9 @@ enum class LayoutConstant {
   // The default height and width of the new tab button for the vertical tab
   // strip.
   kVerticalTabStripNewTabButtonSize,
+
+  // The height and width of the collapse button for the vertical tab strip.
+  kVerticalTabStripCollapseButtonSize,
 
   // The default height and width of the tab groups and tab search buttons for
   // the vertical tab strip.
@@ -285,6 +341,10 @@ enum LayoutInset {
 
   // The padding around the app menu chip in a web app browser window.
   WEB_APP_APP_MENU_CHIP_PADDING,
+
+  // The padding around the uninstall chip in the web app browser window,
+  // showing up after first launch.
+  WEB_APP_UNINSTALL_BUTTON_PADDING,
 
   // The padding around the profile menu chip.
   AVATAR_CHIP_PADDING,

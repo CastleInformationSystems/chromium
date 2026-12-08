@@ -5,88 +5,71 @@
 package org.chromium.chrome.browser.autofill.settings;
 
 import static org.chromium.build.NullUtil.assumeNonNull;
+import static org.chromium.chrome.browser.autofill.AutofillClientProviderUtils.isPlatformAutofillEnabledForProfile;
 
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.PorterDuff;
 import android.graphics.drawable.Drawable;
 import android.os.Bundle;
-import android.view.Menu;
-import android.view.MenuInflater;
-import android.view.MenuItem;
 
+import androidx.annotation.VisibleForTesting;
+import androidx.appcompat.app.AlertDialog;
+import androidx.lifecycle.Lifecycle;
 import androidx.preference.Preference;
-import androidx.preference.PreferenceCategory;
 import androidx.preference.PreferenceScreen;
 
 import org.chromium.base.ApiCompatibilityUtils;
 import org.chromium.base.ResettersForTesting;
-import org.chromium.base.TimeUtils;
+import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
-import org.chromium.chrome.browser.autofill.AndroidAutofillAvailabilityStatus;
 import org.chromium.chrome.browser.autofill.AutofillAddress;
-import org.chromium.chrome.browser.autofill.AutofillClientProviderUtils;
 import org.chromium.chrome.browser.autofill.AutofillEditorBase;
-import org.chromium.chrome.browser.autofill.AutofillFallbackSurfaceLauncher;
 import org.chromium.chrome.browser.autofill.PersonalDataManager;
 import org.chromium.chrome.browser.autofill.PersonalDataManagerFactory;
 import org.chromium.chrome.browser.autofill.SaveUpdateAddressProfilePromptMode;
-import org.chromium.chrome.browser.autofill.autofill_ai.EntityDataManager;
-import org.chromium.chrome.browser.autofill.autofill_ai.EntityDataManagerFactory;
 import org.chromium.chrome.browser.autofill.editors.address.AddressEditorCoordinator;
 import org.chromium.chrome.browser.autofill.editors.address.AddressEditorCoordinator.Delegate;
 import org.chromium.chrome.browser.autofill.editors.address.EditorDialogView;
-import org.chromium.chrome.browser.autofill.editors.autofill_ai.EntityEditorCoordinator;
 import org.chromium.chrome.browser.autofill.editors.common.EditorObserverForTest;
-import org.chromium.chrome.browser.autofill.options.AutofillOptionsFragment;
-import org.chromium.chrome.browser.autofill.options.AutofillOptionsFragment.AutofillOptionsReferrer;
+import org.chromium.chrome.browser.autofill.editors.common.EditorViewBase;
+import org.chromium.chrome.browser.autofill.settings.options.AutofillOptionsReferrer;
 import org.chromium.chrome.browser.customtabs.CustomTabActivity;
-import org.chromium.chrome.browser.device_reauth.DeviceAuthSource;
-import org.chromium.chrome.browser.device_reauth.ReauthenticatorBridge;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.payments.SettingsAutofillAndPaymentsObserver;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.settings.ChromeBaseSettingsFragment;
 import org.chromium.chrome.browser.settings.ChromeManagedPreferenceDelegate;
-import org.chromium.chrome.browser.settings.SettingsNavigationFactory;
 import org.chromium.chrome.browser.settings.search.ChromeBaseSearchIndexProvider;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.chrome.browser.sync.SyncServiceFactory;
 import org.chromium.components.autofill.AutofillProfile;
 import org.chromium.components.autofill.FieldType;
 import org.chromium.components.autofill.RecordType;
-import org.chromium.components.autofill.autofill_ai.EntityInstance;
-import org.chromium.components.autofill.autofill_ai.EntityInstanceWithLabels;
-import org.chromium.components.autofill.autofill_ai.EntityType;
-import org.chromium.components.browser_ui.settings.CardWithButtonPreference;
+import org.chromium.components.browser_ui.settings.ChromeBasePreference;
+import org.chromium.components.browser_ui.settings.ChromeBasePreferenceCategory;
 import org.chromium.components.browser_ui.settings.ChromeSwitchPreference;
 import org.chromium.components.browser_ui.settings.SettingsFragment;
-import org.chromium.components.browser_ui.settings.SettingsNavigation;
 import org.chromium.components.browser_ui.settings.search.SettingsIndexData;
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
-import org.chromium.components.plus_addresses.PlusAddressesUserActions;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.sync.SyncService;
 import org.chromium.components.sync.UserSelectableType;
-import org.chromium.components.user_prefs.UserPrefs;
+import org.chromium.components.url_formatter.SchemeDisplay;
+import org.chromium.components.url_formatter.UrlFormatter;
+import org.chromium.url.GURL;
 
-import java.time.Instant;
-import java.time.LocalDate;
-import java.time.ZoneId;
 import java.util.List;
-import java.util.Map;
 
 /** Autofill profiles fragment, which allows the user to edit autofill profiles. */
 @NullMarked
 public class AutofillProfilesFragment extends ChromeBaseSettingsFragment
-        implements PersonalDataManager.PersonalDataManagerObserver,
-                EntityDataManager.EntityDataManagerObserver {
+        implements PersonalDataManager.PersonalDataManagerObserver {
     private final Delegate mAddressEditorDelegate =
             new Delegate() {
                 // User has either created a new address, or edited an existing address.
@@ -95,7 +78,8 @@ public class AutofillProfilesFragment extends ChromeBaseSettingsFragment
                 public void onDone(AutofillAddress address) {
                     PersonalDataManagerFactory.getForProfile(getProfile())
                             .setProfile(address.getProfile());
-                    SettingsAutofillAndPaymentsObserver.getInstance()
+                    recordAddressEditDone();
+                    SettingsAutofillAndPaymentsObserver.getForProfile(getProfile())
                             .notifyOnAddressUpdated(address);
                     if (sObserverForTest != null) {
                         sObserverForTest.onEditorReadyToEdit();
@@ -117,7 +101,8 @@ public class AutofillProfilesFragment extends ChromeBaseSettingsFragment
                         return;
                     }
                     PersonalDataManagerFactory.getForProfile(getProfile()).deleteProfile(guid);
-                    SettingsAutofillAndPaymentsObserver.getInstance().notifyOnAddressDeleted(guid);
+                    SettingsAutofillAndPaymentsObserver.getForProfile(getProfile())
+                            .notifyOnAddressDeleted(guid);
                     if (sObserverForTest != null) {
                         sObserverForTest.onEditorReadyToEdit();
                     }
@@ -145,34 +130,14 @@ public class AutofillProfilesFragment extends ChromeBaseSettingsFragment
                 }
             };
 
-    private final EntityEditorCoordinator.Delegate mEntityEditorDelegate =
-            new EntityEditorCoordinator.Delegate() {
-                @Override
-                public void onDelete(EntityInstance entityInstance) {
-                    EntityDataManager entityDataManager =
-                            EntityDataManagerFactory.getForProfile(getProfile());
-                    if (entityDataManager == null) {
-                        return;
-                    }
-                    entityDataManager.removeEntityInstance(entityInstance.getGUID());
-                }
-
-                @Override
-                public void onDone(EntityInstance entityInstance) {
-                    EntityDataManager entityDataManager =
-                            EntityDataManagerFactory.getForProfile(getProfile());
-                    if (entityDataManager == null) {
-                        return;
-                    }
-                    entityDataManager.addOrUpdateEntityInstance(entityInstance);
-                }
-            };
-
     private static @Nullable EditorObserverForTest sObserverForTest;
     static final String PREF_NEW_PROFILE = "new_profile";
-    static final String MANAGE_PLUS_ADDRESSES = "manage_plus_addresses";
     static final String SAVE_AND_FILL_ADDRESSES = "save_and_fill_addresses";
-    static final String DISABLED_SETTINGS_INFO = "disabled_settings_info";
+    public static final String PREF_EMAIL_VERIFICATION = "autofill_email_verification_enabled";
+    public static final String PREF_EMAIL_VERIFICATION_SECTION =
+            "autofill_email_verification_section";
+    public static final String PREF_EMAIL_VERIFICATION_INFO = "autofill_email_verification_info";
+    public static final String PREF_EMAIL_VERIFICATION_EMPTY = "autofill_email_verification_empty";
 
     public static final String GOOGLE_ACCOUNT_HOME_ADDRESS_EDIT_URL =
             "https://myaccount.google.com/address/home?utm_source=chrome&utm_campaign=manage_addresses";
@@ -182,19 +147,16 @@ public class AutofillProfilesFragment extends ChromeBaseSettingsFragment
             "https://myaccount.google.com/personal-info?utm_source=chrome-settings&utm_medium=autofill";
 
     private @Nullable AddressEditorCoordinator mAddressEditor;
-    private @Nullable EntityEditorCoordinator mEntityEditor;
-    private @Nullable ReauthenticatorBridge mReauthenticatorBridge;
     private final SettableMonotonicObservableSupplier<String> mPageTitle =
             ObservableSuppliers.createMonotonic();
 
     @Override
     public void onCreatePreferences(@Nullable Bundle savedInstanceState, @Nullable String rootKey) {
-        if (ChromeFeatureList.isEnabled(ChromeFeatureList.YOUR_SAVED_INFO_SETTINGS_PAGE_ANDROID)) {
-            mPageTitle.set(getString(R.string.autofill_contact_info_title));
-        } else {
-            mPageTitle.set(getString(R.string.autofill_addresses_settings_title));
-        }
-        setHasOptionsMenu(true);
+        mPageTitle.set(getString(R.string.autofill_contact_info_title));
+
+        requireActivity()
+                .addMenuProvider(new AutofillHelpMenuProvider(this), this, Lifecycle.State.RESUMED);
+
         PreferenceScreen screen = getPreferenceManager().createPreferenceScreen(getStyledContext());
         // Suppresses unwanted animations while Preferences are removed from and re-added to the
         // screen.
@@ -217,27 +179,6 @@ public class AutofillProfilesFragment extends ChromeBaseSettingsFragment
     }
 
     @Override
-    public void onCreateOptionsMenu(Menu menu, MenuInflater inflater) {
-        menu.clear();
-        MenuItem help =
-                menu.add(Menu.NONE, R.id.menu_id_targeted_help, Menu.NONE, R.string.menu_help);
-        help.setIcon(R.drawable.ic_help_24dp);
-    }
-
-    @Override
-    public boolean onOptionsItemSelected(MenuItem item) {
-        if (item.getItemId() == R.id.menu_id_targeted_help) {
-            getHelpAndFeedbackLauncher()
-                    .show(
-                            getActivity(),
-                            getActivity().getString(R.string.help_context_autofill),
-                            null);
-            return true;
-        }
-        return super.onOptionsItemSelected(item);
-    }
-
-    @Override
     public void onStart() {
         super.onStart();
         // Always rebuild our list of profiles.  Although we could detect if profiles are added or
@@ -247,64 +188,56 @@ public class AutofillProfilesFragment extends ChromeBaseSettingsFragment
         if (sObserverForTest != null) sObserverForTest.onEditorDismiss();
     }
 
-    private void rebuildProfileList() {
+    @VisibleForTesting
+    void rebuildProfileList() {
         PreferenceScreen screen = getPreferenceScreen();
         screen.removeAll();
         screen.setOrderingAsAdded(true);
         // LINT.IfChange(RebuildProfileList)
-        if (disabledSettingsInThirdPartyMode(getProfile())) {
-            addDisabledSettingsInfoCard(screen);
-        }
+        AutofillAiDelegate.maybeAddDisabledSettingsInfoCard(
+                this, screen, AutofillOptionsReferrer.AUTOFILL_PROFILES_FRAGMENT);
+
         addAutofillSwitch(screen);
         addProfilePreferences(screen);
-        if (!disabledSettingsInThirdPartyMode(getProfile())) {
+        if (!isPlatformAutofillEnabledForProfile(getProfile())) {
             addAddAddressButton(screen);
         }
-        if (ChromeFeatureList.isEnabled(ChromeFeatureList.PLUS_ADDRESSES_ENABLED)) {
-            addPlusAddressesPreference(screen);
+        if (ChromeFeatureList.isEnabled(ChromeFeatureList.EMAIL_VERIFICATION_PROTOCOL)) {
+            addEmailVerificationSection(screen);
         }
         // LINT.ThenChange(:DynamicPreferences)
-        addAutofillAiEntities(screen);
         updateDynamicPreferences(getProfile());
-    }
-
-    /** Adds an information card if settings are disabled in third-party mode. */
-    private void addDisabledSettingsInfoCard(PreferenceScreen screen) {
-        // LINT.IfChange(AddDisabledSettingsInfoCard)
-        CardWithButtonPreference disabledSettingsInfoPref =
-                new CardWithButtonPreference(getStyledContext(), null);
-        disabledSettingsInfoPref.setKey(DISABLED_SETTINGS_INFO);
-        disabledSettingsInfoPref.setTitle(R.string.autofill_disable_settings_explanation_title);
-        disabledSettingsInfoPref.setSummary(R.string.autofill_disable_settings_explanation);
-        // LINT.ThenChange(:DynamicDisabledSettingsInfoCard)
-        disabledSettingsInfoPref.setButtonText(
-                getResources().getString(R.string.autofill_disable_settings_button_label));
-        disabledSettingsInfoPref.setIconResource(R.drawable.ic_google_services_24dp);
-        disabledSettingsInfoPref.setOnButtonClick(
-                () -> {
-                    SettingsNavigation settingsNavigation =
-                            SettingsNavigationFactory.createSettingsNavigation();
-                    settingsNavigation.startSettings(
-                            getPreferenceManager().getContext(),
-                            AutofillOptionsFragment.class,
-                            AutofillOptionsFragment.createRequiredArgs(
-                                    AutofillOptionsReferrer.AUTOFILL_PROFILES_FRAGMENT),
-                            /* addToBackStack= */ true);
-                });
-
-        screen.addPreference(disabledSettingsInfoPref);
     }
 
     /** Adds the "Save and fill addresses" toggle. */
     private void addAutofillSwitch(PreferenceScreen screen) {
-        // LINT.IfChange(AddAutofillSwitch)
+        if (ChromeFeatureList.isEnabled(ChromeFeatureList.AUTOFILL_AI_WITH_DATA_SCHEMA)) {
+            var category = new ChromeBasePreferenceCategory(getStyledContext());
+            category.setTitle(R.string.autofill_addresses_section_title);
+            category.setKey("autofill_section_title");
+            screen.addPreference(category);
+        }
         PersonalDataManager personalDataManager =
                 PersonalDataManagerFactory.getForProfile(getProfile());
         ChromeSwitchPreference autofillSwitch =
                 new ChromeSwitchPreference(getStyledContext(), null);
+        // Do not persist this toggle to Android's SharedPreferences. Chrome natively
+        // persists this state across platforms via PersonalDataManager and UserPrefs.
+        // Failing to set this to false causes Android's PreferenceManager to override
+        // setChecked() with cached SharedPreferences values upon binding.
+        autofillSwitch.setPersistent(false);
+
+        // LINT.IfChange(AddAutofillSwitch)
+        // For testing.
+        autofillSwitch.setKey(SAVE_AND_FILL_ADDRESSES);
         autofillSwitch.setTitle(R.string.autofill_enable_profiles_toggle_label);
         autofillSwitch.setSummary(R.string.autofill_enable_profiles_toggle_sublabel);
-        autofillSwitch.setChecked(personalDataManager.isAutofillProfileEnabled());
+        // LINT.ThenChange(:DynamicAutofillSwitch)
+
+        boolean disabledSettings = isPlatformAutofillEnabledForProfile(getProfile());
+        autofillSwitch.setEnabled(!disabledSettings);
+        autofillSwitch.setChecked(
+                personalDataManager.isAutofillProfileEnabled() && !disabledSettings);
         autofillSwitch.setOnPreferenceChangeListener(
                 (preference, newValue) -> {
                     personalDataManager.setAutofillProfileEnabled((boolean) newValue);
@@ -316,20 +249,7 @@ public class AutofillProfilesFragment extends ChromeBaseSettingsFragment
                     public boolean isPreferenceControlledByPolicy(Preference preference) {
                         return personalDataManager.isAutofillProfileManaged();
                     }
-
-                    @Override
-                    public boolean isPreferenceClickDisabled(Preference preference) {
-                        return personalDataManager.isAutofillProfileManaged()
-                                && !personalDataManager.isAutofillProfileEnabled();
-                    }
                 });
-        // For testing.
-        autofillSwitch.setKey(SAVE_AND_FILL_ADDRESSES);
-        // LINT.ThenChange(:DynamicAutofillSwitch)
-        if (disabledSettingsInThirdPartyMode(getProfile())) {
-            autofillSwitch.setChecked(false);
-            autofillSwitch.setEnabled(false);
-        }
 
         screen.addPreference(autofillSwitch);
     }
@@ -387,121 +307,99 @@ public class AutofillProfilesFragment extends ChromeBaseSettingsFragment
         }
     }
 
-    /** Add button to create an entity of a certain type. */
-    private void addAddEntityButton(PreferenceCategory screen, EntityType entityType) {
-        Preference pref = new Preference(getStyledContext());
-        Drawable plusIcon = ApiCompatibilityUtils.getDrawable(getResources(), R.drawable.plus);
-        plusIcon.mutate();
-        plusIcon.setColorFilter(
-                SemanticColorUtils.getDefaultControlColorActive(getContext()),
-                PorterDuff.Mode.SRC_IN);
-        pref.setIcon(plusIcon);
-        pref.setTitle(entityType.getAddEntityTypeString());
-        pref.setKey(entityType.getTypeNameAsString() + " Add"); // For testing.
-        pref.setOnPreferenceClickListener(
-                preference -> {
-                    Instant nowInstant = Instant.ofEpochMilli(TimeUtils.currentTimeMillis());
-                    LocalDate modifiedDate =
-                            nowInstant.atZone(ZoneId.systemDefault()).toLocalDate();
-                    showEntityEditor(
-                            new EntityInstance.Builder(entityType)
-                                    .setModifiedDate(modifiedDate)
-                                    .setUseCount(0)
-                                    .build());
+    /**
+     * Adds the "Verified email" section: the toggle, an explanation of the feature and, if the
+     * feature is enabled, the list of verified email addresses. All items are grouped into a single
+     * category so that they are styled as one section.
+     */
+    private void addEmailVerificationSection(PreferenceScreen screen) {
+        PersonalDataManager personalDataManager =
+                PersonalDataManagerFactory.getForProfile(getProfile());
+
+        var category = new ChromeBasePreferenceCategory(getStyledContext());
+        category.setKey(PREF_EMAIL_VERIFICATION_SECTION);
+        category.setTitle(R.string.autofill_settings_email_verification_section_title);
+        screen.addPreference(category);
+
+        ChromeSwitchPreference emailVerificationSwitch =
+                new ChromeSwitchPreference(getStyledContext(), null);
+        // Do not persist this toggle to Android's SharedPreferences. Chrome natively
+        // persists this state across platforms via PersonalDataManager and UserPrefs.
+        emailVerificationSwitch.setPersistent(false);
+        emailVerificationSwitch.setKey(PREF_EMAIL_VERIFICATION);
+        emailVerificationSwitch.setTitle(R.string.autofill_settings_email_verification_label);
+        emailVerificationSwitch.setChecked(personalDataManager.isEmailVerificationEnabled());
+        emailVerificationSwitch.setOnPreferenceChangeListener(
+                (preference, newValue) -> {
+                    personalDataManager.setEmailVerificationEnabled((boolean) newValue);
+                    rebuildProfileList();
                     return true;
                 });
-        screen.addPreference(pref);
-    }
+        emailVerificationSwitch.setManagedPreferenceDelegate(
+                new ChromeManagedPreferenceDelegate(getProfile()) {
+                    @Override
+                    public boolean isPreferenceControlledByPolicy(Preference preference) {
+                        return personalDataManager.isEmailVerificationManaged();
+                    }
+                });
+        category.addPreference(emailVerificationSwitch);
 
-    /** Adds the "Manage plus addresses" link if the feature is enabled. */
-    private void addPlusAddressesPreference(PreferenceScreen screen) {
-        // LINT.IfChange(AddPlusAddressesPreference)
-        AutofillProfileEditorPreference pref =
-                new AutofillProfileEditorPreference(getStyledContext());
-        pref.setTitle(R.string.plus_address_settings_entry_title);
-        pref.setSummary(R.string.plus_address_settings_entry_summary);
-        pref.setKey(MANAGE_PLUS_ADDRESSES);
-        // LINT.ThenChange(:DynamicAddPlusAddressesPreference)
+        // Explains what the feature does ("When on" / "Things to consider"). Shown regardless of
+        // the toggle state so that users can make an informed decision before opting in.
+        Preference infoPref = new ChromeBasePreference(getStyledContext());
+        infoPref.setKey(PREF_EMAIL_VERIFICATION_INFO);
+        infoPref.setLayoutResource(R.layout.autofill_email_verification_info);
+        infoPref.setSelectable(false);
+        category.addPreference(infoPref);
 
-        screen.addPreference(pref);
-    }
-
-    private void addAutofillAiEntities(PreferenceScreen screen) {
-        EntityDataManager entityDataManager = EntityDataManagerFactory.getForProfile(getProfile());
-        if (entityDataManager == null) {
-            return;
-        }
-
-        Map<EntityType, List<EntityInstanceWithLabels>> instancesToList =
-                entityDataManager.getInstancesToList();
-
-        for (Map.Entry<EntityType, List<EntityInstanceWithLabels>> entry :
-                instancesToList.entrySet()) {
-            EntityType type = entry.getKey();
-            List<EntityInstanceWithLabels> entities = entry.getValue();
-
-            boolean isEnabled = type.isEnabled();
-            boolean isReadOnly = type.isReadOnly();
-
-            if (entities.isEmpty() && (!isEnabled || (isReadOnly && isEnabled))) {
-                continue;
-            }
-
-            PreferenceCategory category = new PreferenceCategory(getStyledContext());
-            category.setTitle(type.getTypeNameAsString());
-            category.setKey(type.getTypeNameAsString());
-            screen.addPreference(category);
-
-            for (EntityInstanceWithLabels entity : entities) {
-                Preference pref = new Preference(getStyledContext());
-                pref.setTitle(entity.getEntityInstanceLabel());
-                pref.setSummary(entity.getEntityInstanceSubLabel());
-                pref.setKey(entity.getGuid());
-                pref.setOnPreferenceClickListener(
-                        preference -> {
-                            if (entity.isStoredInWallet()) {
-                                AutofillFallbackSurfaceLauncher.openGoogleWalletPassesPage(
-                                        getActivity());
-                                return true;
-                            }
-                            EntityInstance entityInstance =
-                                    entityDataManager.getEntityInstance(preference.getKey());
-                            if (entityInstance == null) {
-                                return true;
-                            }
-                            if (entityInstance.requiresReauthToSee()) {
-                                if (mReauthenticatorBridge == null) {
-                                    mReauthenticatorBridge =
-                                            ReauthenticatorBridge.create(
-                                                    getActivity(),
-                                                    getProfile(),
-                                                    DeviceAuthSource.AUTOFILL);
-                                }
-                                mReauthenticatorBridge.reauthenticate(
-                                        success -> {
-                                            if (success) {
-                                                showEntityEditor(entityInstance);
-                                            }
-                                        });
-                            } else {
-                                showEntityEditor(entityInstance);
-                            }
-                            return true;
-                        });
-                category.addPreference(pref);
-            }
-
-            if (isEnabled && !isReadOnly) {
-                addAddEntityButton(category, type);
+        if (personalDataManager.isEmailVerificationEnabled()) {
+            List<String> emails = personalDataManager.getEmailVerificationAddresses();
+            if (emails == null || emails.isEmpty()) {
+                Preference emptyPref = new ChromeBasePreference(getStyledContext());
+                emptyPref.setKey(PREF_EMAIL_VERIFICATION_EMPTY);
+                emptyPref.setTitle(R.string.autofill_settings_email_verification_empty_label);
+                emptyPref.setSelectable(false);
+                category.addPreference(emptyPref);
+            } else {
+                for (String email : emails) {
+                    AutofillVerifiedEmailPreference emailPref =
+                            new AutofillVerifiedEmailPreference(getStyledContext(), email);
+                    emailPref.setOnRemovePermissionClicked(
+                            () -> showRemoveEmailPermissionDialog(email));
+                    category.addPreference(emailPref);
+                }
             }
         }
     }
 
-    private void showEntityEditor(EntityInstance entityInstance) {
-        mEntityEditor =
-                new EntityEditorCoordinator(
-                        getActivity(), mEntityEditorDelegate, getProfile(), entityInstance);
-        mEntityEditor.showEditorDialog();
+    /** Asks the user to confirm removing the permission for the verified {@code email}. */
+    private void showRemoveEmailPermissionDialog(String email) {
+        PersonalDataManager personalDataManager =
+                PersonalDataManagerFactory.getForProfile(getProfile());
+        // The issuer site is stored as an origin (e.g. "https://google.com"); show it formatted for
+        // security display (e.g. "google.com"), like the Desktop email verification popup.
+        String issuer = personalDataManager.getEmailVerificationIssuer(email);
+        String issuerForDisplay =
+                issuer == null || issuer.isEmpty()
+                        ? ""
+                        : UrlFormatter.formatUrlForSecurityDisplay(
+                                new GURL(issuer), SchemeDisplay.OMIT_HTTP_AND_HTTPS);
+        new AlertDialog.Builder(getStyledContext())
+                .setTitle(R.string.autofill_settings_remove_verified_email_permission_title)
+                .setMessage(
+                        getString(
+                                R.string.autofill_settings_remove_verified_email_permission_body,
+                                issuerForDisplay))
+                .setPositiveButton(
+                        R.string.remove,
+                        (dialog, which) -> {
+                            personalDataManager.removeEmailVerificationAddress(email);
+                            // The fragment may have been detached while the dialog was shown.
+                            if (!isAdded()) return;
+                            rebuildProfileList();
+                        })
+                .setNegativeButton(R.string.cancel, null)
+                .show();
     }
 
     @Override
@@ -512,55 +410,28 @@ public class AutofillProfilesFragment extends ChromeBaseSettingsFragment
     }
 
     @Override
-    public void onEntityInstancesChanged() {
-        rebuildProfileList();
-        notifyPreferencesUpdated();
-        if (sObserverForTest != null) sObserverForTest.onEditorDismiss();
-    }
-
-    @Override
     public void onActivityCreated(@Nullable Bundle savedInstanceState) {
         super.onActivityCreated(savedInstanceState);
         PersonalDataManagerFactory.getForProfile(getProfile()).registerDataObserver(this);
-        EntityDataManager entityDataManager = EntityDataManagerFactory.getForProfile(getProfile());
-        if (entityDataManager != null) {
-            entityDataManager.registerDataObserver(this);
-        }
     }
 
     @Override
     public void onDestroyView() {
         PersonalDataManagerFactory.getForProfile(getProfile()).unregisterDataObserver(this);
-        EntityDataManager entityDataManager = EntityDataManagerFactory.getForProfile(getProfile());
-        if (entityDataManager != null) {
-            entityDataManager.unregisterDataObserver(this);
-        }
-        if (mReauthenticatorBridge != null) {
-            mReauthenticatorBridge.destroy();
-            mReauthenticatorBridge = null;
-        }
         super.onDestroyView();
     }
 
     public static void setObserverForTest(EditorObserverForTest observerForTest) {
         sObserverForTest = observerForTest;
-        EditorDialogView.setEditorObserverForTest(sObserverForTest);
+        EditorDialogView.setEditorObserverForTest(sObserverForTest); // IN-TEST
+        EditorViewBase.setEditorObserverForTest(sObserverForTest); // IN-TEST
         ResettersForTesting.register(() -> sObserverForTest = null);
     }
 
     @Override
     public void onDisplayPreferenceDialog(Preference preference) {
-        if (!(preference instanceof AutofillProfileEditorPreference)) {
+        if (!(preference instanceof AutofillProfileEditorPreference editorPreference)) {
             super.onDisplayPreferenceDialog(preference);
-            return;
-        }
-
-        AutofillProfileEditorPreference editorPreference =
-                (AutofillProfileEditorPreference) preference;
-
-        if (editorPreference.getKey().equals(MANAGE_PLUS_ADDRESSES)) {
-            AutofillFallbackSurfaceLauncher.openManagePlusAddresses(getActivity(), getProfile());
-            PlusAddressesUserActions.MANAGE_OPTION_ON_SETTINGS_SELECTED.log();
             return;
         }
 
@@ -605,7 +476,7 @@ public class AutofillProfilesFragment extends ChromeBaseSettingsFragment
     private boolean shouldShowLocalProfileIcon(AutofillProfile profile) {
         IdentityManager identityManager =
                 assumeNonNull(IdentityServicesProvider.get().getIdentityManager(getProfile()));
-        if (!identityManager.hasPrimaryAccount(ConsentLevel.SIGNIN)) {
+        if (!identityManager.hasPrimaryAccount()) {
             return false;
         }
         if (profile.getRecordType() != RecordType.LOCAL_OR_SYNCABLE) {
@@ -629,36 +500,22 @@ public class AutofillProfilesFragment extends ChromeBaseSettingsFragment
         return SettingsFragment.AnimationType.PROPERTY;
     }
 
-    @Override
-    public @Nullable String getMainMenuKey() {
-        return "autofill_addresses";
-    }
-
-    private static boolean disabledSettingsInThirdPartyMode(Profile profile) {
-        return AutofillClientProviderUtils.getAndroidAutofillFrameworkAvailability(
-                        UserPrefs.get(profile))
-                == AndroidAutofillAvailabilityStatus.AVAILABLE;
-    }
-
     public static final ChromeBaseSearchIndexProvider SEARCH_INDEX_DATA_PROVIDER =
             new ChromeBaseSearchIndexProvider(AutofillProfilesFragment.class.getName(), 0) {
                 @Override
                 public void updateDynamicPreferences(
                         Context context, SettingsIndexData indexData, Profile profile) {
                     // LINT.IfChange(DynamicPreferences)
-                    boolean disabledSettingsInThirdPartyMode =
-                            disabledSettingsInThirdPartyMode(profile);
-
-                    if (disabledSettingsInThirdPartyMode) {
-                        addDisabledSettingsInfoCard(indexData, getPrefFragmentName());
-                    } else {
+                    AutofillAiDelegate.maybeAddDisabledSettingsInfoCard(
+                            indexData, profile, getPrefFragmentName());
+                    if (!isPlatformAutofillEnabledForProfile(profile)) {
                         addAddAddressButton(indexData, profile, getPrefFragmentName());
                     }
 
                     addAutofillSwitch(indexData);
-
-                    if (ChromeFeatureList.isEnabled(ChromeFeatureList.PLUS_ADDRESSES_ENABLED)) {
-                        addPlusAddressesPreference(indexData);
+                    if (ChromeFeatureList.isEnabled(
+                            ChromeFeatureList.EMAIL_VERIFICATION_PROTOCOL)) {
+                        addEmailVerificationSwitch(indexData);
                     }
                     // LINT.ThenChange(:RebuildProfileList)
                 }
@@ -673,14 +530,11 @@ public class AutofillProfilesFragment extends ChromeBaseSettingsFragment
                     // LINT.ThenChange(:AddAutofillSwitch)
                 }
 
-                private void addPlusAddressesPreference(SettingsIndexData indexData) {
-                    // LINT.IfChange(DynamicAddPlusAddressesPreference)
+                private void addEmailVerificationSwitch(SettingsIndexData indexData) {
                     indexData.addEntryForKey(
                             getPrefFragmentName(),
-                            MANAGE_PLUS_ADDRESSES,
-                            R.string.plus_address_settings_entry_title,
-                            R.string.plus_address_settings_entry_summary);
-                    // LINT.ThenChange(:AddPlusAddressesPreference)
+                            PREF_EMAIL_VERIFICATION,
+                            R.string.autofill_settings_email_verification_label);
                 }
             };
 
@@ -690,32 +544,40 @@ public class AutofillProfilesFragment extends ChromeBaseSettingsFragment
 
         String prefFragmentName = AutofillProfilesFragment.class.getName();
 
-        boolean disabledSettingsInThirdPartyMode = disabledSettingsInThirdPartyMode(profile);
+        AutofillAiDelegate.maybeAddDisabledSettingsInfoCard(indexData, profile, prefFragmentName);
 
-        if (disabledSettingsInThirdPartyMode) {
-            if (indexData.getEntryForKey(prefFragmentName, DISABLED_SETTINGS_INFO) == null) {
-                addDisabledSettingsInfoCard(indexData, prefFragmentName);
-            }
+        if (isPlatformAutofillEnabledForProfile(profile)) {
             indexData.removeEntryForKey(prefFragmentName, PREF_NEW_PROFILE);
         } else {
             if (indexData.getEntryForKey(prefFragmentName, PREF_NEW_PROFILE) == null) {
                 addAddAddressButton(indexData, profile, prefFragmentName);
             }
-            indexData.removeEntryForKey(prefFragmentName, DISABLED_SETTINGS_INFO);
         }
 
+        if (ChromeFeatureList.isEnabled(ChromeFeatureList.EMAIL_VERIFICATION_PROTOCOL)) {
+            if (indexData.getEntryForKey(prefFragmentName, PREF_EMAIL_VERIFICATION) == null) {
+                indexData.addEntryForKey(
+                        prefFragmentName,
+                        PREF_EMAIL_VERIFICATION,
+                        R.string.autofill_settings_email_verification_label);
+            }
+        } else {
+            indexData.removeEntryForKey(prefFragmentName, PREF_EMAIL_VERIFICATION);
+        }
         indexData.resolveIndex();
     }
 
-    private static void addDisabledSettingsInfoCard(
-            SettingsIndexData indexData, String prefFragmentName) {
-        // LINT.IfChange(DynamicDisabledSettingsInfoCard)
-        indexData.addEntryForKey(
-                prefFragmentName,
-                DISABLED_SETTINGS_INFO,
-                R.string.autofill_disable_settings_explanation_title,
-                R.string.autofill_disable_settings_explanation);
-        // LINT.ThenChange(:AddDisabledSettingsInfoCard)
+    private void recordAddressEditDone() {
+        if (mAddressEditor == null) {
+            return;
+        }
+        int promptMode = mAddressEditor.getPromptMode();
+        if (promptMode == SaveUpdateAddressProfilePromptMode.CREATE_NEW_PROFILE
+                || promptMode == SaveUpdateAddressProfilePromptMode.SAVE_NEW_PROFILE) {
+            RecordUserAction.record("AutofillAddressesAdded");
+        } else {
+            RecordUserAction.record("AutofillAddressesEdited");
+        }
     }
 
     private static void addAddAddressButton(

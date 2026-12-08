@@ -45,6 +45,7 @@
 #include "third_party/blink/renderer/core/html/forms/html_legend_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_opt_group_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_option_element.h"
+#include "third_party/blink/renderer/core/html/forms/html_select_element.h"
 #include "third_party/blink/renderer/core/html/forms/text_control_element.h"
 #include "third_party/blink/renderer/core/html/html_body_element.h"
 #include "third_party/blink/renderer/core/html/html_element.h"
@@ -103,7 +104,7 @@ static bool NotSkipping(const Node& node) {
 }
 
 template <typename Strategy>
-const Node* StartNode(const Node* start_container, unsigned start_offset) {
+const Node* StartNode(const Node* start_container, wtf_size_t start_offset) {
   if (start_container->IsCharacterDataNode())
     return start_container;
   if (Node* child = Strategy::ChildAt(*start_container, start_offset))
@@ -114,7 +115,7 @@ const Node* StartNode(const Node* start_container, unsigned start_offset) {
 }
 
 template <typename Strategy>
-const Node* EndNode(const Node& end_container, unsigned end_offset) {
+const Node* EndNode(const Node& end_container, wtf_size_t end_offset) {
   if (!end_container.IsCharacterDataNode() && end_offset)
     return Strategy::ChildAt(end_container, end_offset - 1);
   return nullptr;
@@ -125,7 +126,7 @@ const Node* EndNode(const Node& end_container, unsigned end_offset) {
 // |advance()|.
 template <typename Strategy>
 const Node* PastLastNode(const Node& range_end_container,
-                         unsigned range_end_offset) {
+                         wtf_size_t range_end_offset) {
   if (!range_end_container.IsCharacterDataNode() &&
       NotSkipping(range_end_container)) {
     for (Node* next = Strategy::ChildAt(range_end_container, range_end_offset);
@@ -148,16 +149,17 @@ const Node* PastLastNode(const Node& range_end_container,
 // Figure out the initial value of shadow_depth_: the depth of start_container's
 // tree scope from the common ancestor tree scope.
 template <typename Strategy>
-unsigned ShadowDepthOf(const Node& start_container, const Node& end_container);
+wtf_size_t ShadowDepthOf(const Node& start_container,
+                         const Node& end_container);
 
 template <>
-unsigned ShadowDepthOf<EditingStrategy>(const Node& start_container,
-                                        const Node& end_container) {
+wtf_size_t ShadowDepthOf<EditingStrategy>(const Node& start_container,
+                                          const Node& end_container) {
   const TreeScope* common_ancestor_tree_scope =
       start_container.GetTreeScope().CommonAncestorTreeScope(
           end_container.GetTreeScope());
   DCHECK(common_ancestor_tree_scope);
-  unsigned shadow_depth = 0;
+  wtf_size_t shadow_depth = 0;
   for (const TreeScope* tree_scope = &start_container.GetTreeScope();
        tree_scope != common_ancestor_tree_scope;
        tree_scope = tree_scope->ParentTreeScope())
@@ -166,8 +168,8 @@ unsigned ShadowDepthOf<EditingStrategy>(const Node& start_container,
 }
 
 template <>
-unsigned ShadowDepthOf<EditingInFlatTreeStrategy>(const Node& start_container,
-                                                  const Node& end_container) {
+wtf_size_t ShadowDepthOf<EditingInFlatTreeStrategy>(const Node& start_container,
+                                                    const Node& end_container) {
   return 0;
 }
 
@@ -222,7 +224,6 @@ TextIteratorAlgorithm<Strategy>::TextIteratorAlgorithm(
       end_node_(EndNode<Strategy>(*end_container_, end_offset_)),
       past_end_node_(PastLastNode<Strategy>(*end_container_, end_offset_)),
       node_(StartNode<Strategy>(start_container_, start_offset_)),
-      iteration_progress_(kHandledNone),
       shadow_depth_(
           ShadowDepthOf<Strategy>(*start_container_, *end_container_)),
       behavior_(AdjustBehaviorFlags<Strategy>(behavior)),
@@ -257,8 +258,6 @@ TextIteratorAlgorithm<Strategy>::~TextIteratorAlgorithm() {
   const Document& document = OwnerDocument();
   if (behavior_.ForSelectionToString())
     document.CountUse(WebFeature::kSelectionToStringWithShadowTree);
-  if (behavior_.ForWindowFind())
-    document.CountUse(WebFeature::kWindowFindWithShadowTree);
 }
 
 template <typename Strategy>
@@ -309,10 +308,7 @@ void TextIteratorAlgorithm<Strategy>::Advance() {
 
   if (HandleRememberedProgress())
     return;
-  bool should_continue_iteration = (node_ != past_end_node_ || shadow_depth_);
-  if (RuntimeEnabledFeatures::EnterInOpenShadowRootsEnabled()) {
-    should_continue_iteration = (node_ != past_end_node_);
-  }
+  bool should_continue_iteration = (node_ != past_end_node_);
   while (node_ && should_continue_iteration) {
     // TODO(crbug.com/1296290): Disable this DCHECK as it's troubling CrOS engs.
     // TODO(crbug.com/421311110): Disable this DCHECK as it's troubling android
@@ -466,12 +462,10 @@ void TextIteratorAlgorithm<Strategy>::Advance() {
               node_ ? node_->GetLayoutObject() : nullptr;
           LayoutObject* parent_node_layout =
               parent_node ? parent_node->GetLayoutObject() : nullptr;
-          bool should_exit_node = have_layout_object ||
-              (RuntimeEnabledFeatures::
-                   CallExitNodeWithoutLayoutObjectEnabled() &&
-               node_layout && parent_node_layout &&
-               node_layout->IsLayoutBlock() &&
-               !parent_node_layout->IsInline());
+          bool should_exit_node =
+              have_layout_object ||
+              (node_layout && parent_node_layout &&
+               node_layout->IsLayoutBlock() && !parent_node_layout->IsInline());
           if (should_exit_node) {
             ExitNode();
           }
@@ -531,18 +525,22 @@ void TextIteratorAlgorithm<Strategy>::Advance() {
     if (text_state_.PositionNode())
       return;
 
-    if (RuntimeEnabledFeatures::EnterInOpenShadowRootsEnabled()) {
-      should_continue_iteration = (node_ != past_end_node_);
-    } else {
-      should_continue_iteration = (node_ != past_end_node_ || shadow_depth_);
-    }
+    should_continue_iteration = (node_ != past_end_node_);
   }
 }
 
 template <typename Strategy>
 void TextIteratorAlgorithm<Strategy>::HandleTextNode() {
   if (ExcludesAutofilledValue()) {
-    TextControlElement* control = EnclosingTextControl(node_);
+    HTMLFormControlElement* control = nullptr;
+    if (RuntimeEnabledFeatures::
+            TextIteratorExcludeAutofilledSelectFixEnabled()) {
+      if (node_->IsInUserAgentShadowRoot()) {
+        control = DynamicTo<HTMLFormControlElement>(node_->OwnerShadowHost());
+      }
+    } else {
+      control = EnclosingTextControl(node_);
+    }
     // For security reason, we don't expose suggested value if it is
     // auto-filled.
     // TODO(crbug.com/1472209): Only hide suggested value of previews.
@@ -598,7 +596,7 @@ void TextIteratorAlgorithm<Strategy>::HandleReplacedElement() {
     return;
 
   LayoutObject* layout_object = node_->GetLayoutObject();
-  if (layout_object->Style()->Visibility() != EVisibility::kVisible &&
+  if (layout_object->Style().Visibility() != EVisibility::kVisible &&
       !IgnoresStyleVisibility()) {
     return;
   }
@@ -796,8 +794,7 @@ bool TextIteratorAlgorithm<Strategy>::ShouldRepresentNodeOffsetZero() {
   // unrendered content, we would create VisiblePositions on every call to this
   // function without this check.
   if (!node_->GetLayoutObject() ||
-      node_->GetLayoutObject()->Style()->Visibility() !=
-          EVisibility::kVisible ||
+      node_->GetLayoutObject()->Style().Visibility() != EVisibility::kVisible ||
       (node_->GetLayoutObject()->IsLayoutBlockFlow() &&
        !To<LayoutBlock>(node_->GetLayoutObject())->StitchedSize().height &&
        !IsA<HTMLBodyElement>(*node_))) {
@@ -950,7 +947,8 @@ const Node* TextIteratorAlgorithm<Strategy>::GetNode() const {
 }
 
 template <typename Strategy>
-int TextIteratorAlgorithm<Strategy>::StartOffsetInCurrentContainer() const {
+wtf_size_t TextIteratorAlgorithm<Strategy>::StartOffsetInCurrentContainer()
+    const {
   if (!text_state_.PositionNode())
     return end_offset_;
   EnsurePositionContainer();
@@ -958,7 +956,8 @@ int TextIteratorAlgorithm<Strategy>::StartOffsetInCurrentContainer() const {
 }
 
 template <typename Strategy>
-int TextIteratorAlgorithm<Strategy>::EndOffsetInCurrentContainer() const {
+wtf_size_t TextIteratorAlgorithm<Strategy>::EndOffsetInCurrentContainer()
+    const {
   if (!text_state_.PositionNode())
     return end_offset_;
   EnsurePositionContainer();
@@ -969,6 +968,16 @@ template <typename Strategy>
 const Node& TextIteratorAlgorithm<Strategy>::CurrentContainer() const {
   if (!text_state_.PositionNode())
     return *end_container_;
+  if (!text_state_.PositionContainerNode() &&
+      RuntimeEnabledFeatures::FastCommonGraphemeClusterPrefixLengthEnabled()) {
+    // Return the parent of the position node, which is the container that
+    // EnsurePositionContainer() sets, without computing the offsets in it.
+    // They're the position node's index, which takes time linear in the index
+    // to find. ComputeCommonGraphemeClusterPrefixLength() relies on this to
+    // check the container of every run before the selection quickly.
+    const ContainerNode* parent = Strategy::Parent(*text_state_.PositionNode());
+    return *parent;
+  }
   EnsurePositionContainer();
   return *text_state_.PositionContainerNode();
 }
@@ -986,15 +995,14 @@ void TextIteratorAlgorithm<Strategy>::EnsurePositionContainer() const {
 
 template <typename Strategy>
 PositionTemplate<Strategy> TextIteratorAlgorithm<Strategy>::GetPositionBefore(
-    int char16_offset) const {
+    wtf_size_t char16_offset) const {
   if (AtEnd()) {
-    DCHECK_EQ(char16_offset, 0);
+    DCHECK_EQ(char16_offset, 0u);
     return PositionTemplate<Strategy>(CurrentContainer(),
                                       StartOffsetInCurrentContainer());
   }
-  DCHECK_GE(char16_offset, 0);
   DCHECK_LT(char16_offset, length());
-  DCHECK_GE(length(), 1);
+  DCHECK_GE(length(), 1u);
   const Node& node = *text_state_.PositionNode();
   if (text_state_.IsInTextNode() || text_state_.IsBeforeCharacter()) {
     return PositionTemplate<Strategy>(
@@ -1013,15 +1021,14 @@ PositionTemplate<Strategy> TextIteratorAlgorithm<Strategy>::GetPositionBefore(
 
 template <typename Strategy>
 PositionTemplate<Strategy> TextIteratorAlgorithm<Strategy>::GetPositionAfter(
-    int char16_offset) const {
+    wtf_size_t char16_offset) const {
   if (AtEnd()) {
-    DCHECK_EQ(char16_offset, 0);
+    DCHECK_EQ(char16_offset, 0u);
     return PositionTemplate<Strategy>(CurrentContainer(),
                                       EndOffsetInCurrentContainer());
   }
-  DCHECK_GE(char16_offset, 0);
   DCHECK_LT(char16_offset, length());
-  DCHECK_GE(length(), 1);
+  DCHECK_GE(length(), 1u);
   const Node& node = *text_state_.PositionNode();
   if (text_state_.IsBeforeCharacter()) {
     return PositionTemplate<Strategy>(
@@ -1057,7 +1064,7 @@ TextIteratorAlgorithm<Strategy>::EndPositionInCurrentContainer() const {
 }
 
 template <typename Strategy>
-int TextIteratorAlgorithm<Strategy>::RangeLength(
+wtf_size_t TextIteratorAlgorithm<Strategy>::RangeLength(
     const PositionTemplate<Strategy>& start,
     const PositionTemplate<Strategy>& end,
     const TextIteratorBehavior& behavior) {
@@ -1065,7 +1072,7 @@ int TextIteratorAlgorithm<Strategy>::RangeLength(
   DocumentLifecycle::DisallowTransitionScope disallow_transition(
       start.GetDocument()->Lifecycle());
 
-  int length = 0;
+  wtf_size_t length = 0;
   for (TextIteratorAlgorithm<Strategy> it(start, end, behavior); !it.AtEnd();
        it.Advance())
     length += it.length();
@@ -1074,7 +1081,7 @@ int TextIteratorAlgorithm<Strategy>::RangeLength(
 }
 
 template <typename Strategy>
-int TextIteratorAlgorithm<Strategy>::RangeLength(
+wtf_size_t TextIteratorAlgorithm<Strategy>::RangeLength(
     const EphemeralRangeTemplate<Strategy>& range,
     const TextIteratorBehavior& behavior) {
   return RangeLength(range.StartPosition(), range.EndPosition(), behavior);
@@ -1099,7 +1106,7 @@ static String CreatePlainText(const EphemeralRangeTemplate<Strategy>& range,
 
   // The initial buffer size can be critical for performance:
   // https://bugs.webkit.org/show_bug.cgi?id=81192
-  static const unsigned kInitialCapacity = 1 << 15;
+  static const wtf_size_t kInitialCapacity = 1 << 15;
 
   StringBuilder builder;
   builder.ReserveCapacity(kInitialCapacity);

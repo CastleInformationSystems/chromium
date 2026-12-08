@@ -27,24 +27,29 @@
 #include "base/memory/weak_ptr.h"
 #include "base/notreached.h"
 #include "base/numerics/safe_conversions.h"
-#include "base/run_loop.h"
 #include "base/scoped_observation.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
+#include "base/test/run_until.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
+#include "base/test/test_future.h"
 #include "base/time/time.h"
 #include "base/types/strong_alias.h"
 #include "build/build_config.h"
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/password_manager/chrome_webauthn_credentials_delegate.h"
 #include "chrome/browser/password_manager/chrome_webauthn_credentials_delegate_factory.h"
+#include "chrome/browser/ui/passwords/ui_utils.h"
+#include "chrome/browser/ui/webauthn/webauthn_ui_helpers.h"
 #include "chrome/browser/webauthn/authenticator_reference.h"
 #include "chrome/browser/webauthn/authenticator_request_dialog_controller.h"
 #include "chrome/browser/webauthn/authenticator_transport.h"
 #include "chrome/browser/webauthn/webauthn_pref_names.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
+#include "components/affiliations/core/browser/match_type.h"
 #include "components/password_manager/core/browser/passkey_credential.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/prefs/pref_service.h"
@@ -57,6 +62,7 @@
 #include "device/fido/cable/v2_constants.h"
 #include "device/fido/discoverable_credential_metadata.h"
 #include "device/fido/fido_request_handler_base.h"
+#include "device/fido/public/features.h"
 #include "device/fido/public/fido_constants.h"
 #include "device/fido/public/fido_transport_protocol.h"
 #include "device/fido/public/fido_types.h"
@@ -64,6 +70,7 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/ui_base_features.h"
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_WIN)
@@ -96,33 +103,6 @@ const base::flat_set<AuthenticatorTransport> kAllTransportsWithoutCable = {
 
 using TransportAvailabilityInfo =
     device::FidoRequestHandlerBase::TransportAvailabilityInfo;
-
-class RequestCallbackReceiver {
- public:
-  base::RepeatingCallback<void(const std::string&)> Callback() {
-    return base::BindRepeating(&RequestCallbackReceiver::OnRequest,
-                               weak_factory_.GetWeakPtr());
-  }
-
-  std::string WaitForResult() {
-    if (!authenticator_id_) {
-      run_loop_->Run();
-    }
-    std::string ret = std::move(*authenticator_id_);
-    authenticator_id_.reset();
-    run_loop_ = std::make_unique<base::RunLoop>();
-    return ret;
-  }
-
- private:
-  void OnRequest(const std::string& authenticator_id) {
-    authenticator_id_ = authenticator_id;
-    run_loop_->Quit();
-  }
-  std::optional<std::string> authenticator_id_;
-  std::unique_ptr<base::RunLoop> run_loop_ = std::make_unique<base::RunLoop>();
-  base::WeakPtrFactory<RequestCallbackReceiver> weak_factory_{this};
-};
 
 class MockDialogModelObserver
     : public AuthenticatorRequestDialogModel::Observer {
@@ -185,8 +165,6 @@ enum class TransportAvailabilityParam {
   kOnlyHybridOrInternal,
   kHasWinNativeAuthenticator,
   kWindowsHandlesHybrid,
-  kHasCableV1Extension,
-  kHasCableV2Extension,
   kRequireResidentKey,
   kIsConditionalUI,
   kAttachmentAny,
@@ -229,10 +207,6 @@ std::string_view TransportAvailabilityParamToString(
       return "kHasWinNativeAuthenticator";
     case TransportAvailabilityParam::kWindowsHandlesHybrid:
       return "kWindowsHandlesHybrid";
-    case TransportAvailabilityParam::kHasCableV1Extension:
-      return "kHasCableV1Extension";
-    case TransportAvailabilityParam::kHasCableV2Extension:
-      return "kHasCableV2Extension";
     case TransportAvailabilityParam::kRequireResidentKey:
       return "kRequireResidentKey";
     case TransportAvailabilityParam::kIsConditionalUI:
@@ -346,35 +320,25 @@ const device::DiscoverableCredentialMetadata kEnclaveCred1(
 AuthenticatorRequestDialogModel::Mechanism::CredentialInfo CredentialInfoFrom(
     const device::DiscoverableCredentialMetadata& metadata) {
   return AuthenticatorRequestDialogModel::Mechanism::CredentialInfo(
-      metadata.source, metadata.user.id, metadata.last_used_time);
+      metadata.source, metadata.user.id, metadata.last_used_time,
+      metadata.is_apple_passwords);
 }
 
-template <class Value>
+template <class Value, class ArgumentType = Value>
 class RepeatingValueCallbackReceiver {
  public:
-  base::RepeatingCallback<void(Value)> Callback() {
-    return base::BindRepeating(&RepeatingValueCallbackReceiver::OnCallback,
-                               base::Unretained(this));
+  base::RepeatingCallback<void(ArgumentType)> Callback() {
+    return future_.template GetRepeatingCallback<ArgumentType>();
   }
 
-  Value WaitForResult() {
-    if (!value_) {
-      run_loop_->Run();
-    }
-    Value ret = std::move(*value_);
-    value_.reset();
-    run_loop_ = std::make_unique<base::RunLoop>();
-    return ret;
-  }
+  Value WaitForResult() { return future_.Take(); }
 
  private:
-  void OnCallback(Value value) {
-    value_ = std::move(value);
-    run_loop_->Quit();
-  }
-  std::optional<Value> value_;
-  std::unique_ptr<base::RunLoop> run_loop_ = std::make_unique<base::RunLoop>();
+  base::test::TestFuture<Value> future_{base::test::TestFutureMode::kQueue};
 };
+
+using RequestCallbackReceiver =
+    RepeatingValueCallbackReceiver<std::string, const std::string&>;
 
 void UpdateModelBeforeStartFlow(AuthenticatorRequestDialogModel* model,
                                 TransportAvailabilityInfo tai,
@@ -454,7 +418,6 @@ TEST_F(AuthenticatorRequestDialogControllerTest, Mechanisms) {
   const auto wincred2 = CredentialInfoFrom(kWinCred2);
   [[maybe_unused]] const auto touchid_cred1 = CredentialInfoFrom(kTouchIDCred1);
   [[maybe_unused]] const auto enclave_cred1 = CredentialInfoFrom(kEnclaveCred1);
-  const auto v1 = TransportAvailabilityParam::kHasCableV1Extension;
   const auto has_winapi =
       TransportAvailabilityParam::kHasWinNativeAuthenticator;
   [[maybe_unused]] const auto win_hybrid =
@@ -506,7 +469,6 @@ TEST_F(AuthenticatorRequestDialogControllerTest, Mechanisms) {
   const auto usb_ui = Step::kUsbInsertAndActivate;
   const auto mss = Step::kMechanismSelection;
   const auto plat_ui = Step::kPlatformAuthenticator;
-  const auto cable_ui = Step::kCableActivate;
   [[maybe_unused]] const auto create_pk = Step::kChromeProfileCreatePasskey;
   const auto create_pk_or_mss =
 #if BUILDFLAG(IS_MAC)
@@ -631,9 +593,6 @@ TEST_F(AuthenticatorRequestDialogControllerTest, Mechanisms) {
       {L, ga, {}, {has_winapi}, {winapi}, plat_ui},
       // ...even if there are discovered Windows credentials.
       {L, ga, {}, {has_winapi, one_cred}, {c(wincred1), winapi}, plat_ui},
-
-      // A caBLEv1 extension should cause us to go directly to caBLE.
-      {L, ga, {usb, cable}, {v1}, {t(cable), t(usb)}, cable_ui},
 
       // If this is a Conditional UI request, don't offer the platform
       // authenticator.
@@ -853,7 +812,7 @@ TEST_F(AuthenticatorRequestDialogControllerTest, Mechanisms) {
        use_pk,
 #endif
       },
-      // Regression test for crbug.com/1484660.
+      // Regression test for crbug.com/40282332.
       // A platform authenticator that reports the availability of credentials
       // but does not enumerate them should be listed.
       {L,
@@ -1154,21 +1113,6 @@ TEST_F(AuthenticatorRequestDialogControllerTest, Mechanisms) {
     AuthenticatorRequestDialogController controller(model.get(), main_rfh());
     FakeEnclaveController enclave_controller(model.get());
 
-    std::optional<bool> has_v2_cable_extension;
-    if (test.params.contains(
-            TransportAvailabilityParam::kHasCableV1Extension)) {
-      has_v2_cable_extension = false;
-    }
-    if (test.params.contains(TransportAvailabilityParam::kEnclaveCred)) {
-      model->OnGPMEnclaveEnabledStatusChanged(EnclaveEnabledStatus::kEnabled);
-    }
-
-    if (test.params.contains(
-            TransportAvailabilityParam::kHasCableV2Extension)) {
-      CHECK(!has_v2_cable_extension.has_value());
-      has_v2_cable_extension = true;
-    }
-
     controller.set_allow_icloud_keychain(transports_info.has_icloud_keychain);
     if (test.params.contains(
             TransportAvailabilityParam::kCreateInICloudKeychain)) {
@@ -1202,16 +1146,16 @@ TEST_F(AuthenticatorRequestDialogControllerTest, Mechanisms) {
     if (test.params.contains(TransportAvailabilityParam::kEnclaveNeedsSignIn)) {
       controller.OnGPMEnclaveEnabledStatusChanged(
           EnclaveEnabledStatus::kEnabledAndReauthNeeded);
+    } else if (test.params.contains(TransportAvailabilityParam::kEnclaveCred)) {
+      controller.OnGPMEnclaveEnabledStatusChanged(
+          EnclaveEnabledStatus::kEnabled);
     }
 
     controller.SetAccountPreselectedCallback(base::BindRepeating(
         [](device::DiscoverableCredentialMetadata cred) {}));
 
-    if (has_v2_cable_extension.has_value() ||
-        test.transports.contains(device::FidoTransportProtocol::kHybrid)) {
-      std::vector<std::unique_ptr<device::cablev2::Pairing>> phones;
-      controller.set_cable_transport_info(has_v2_cable_extension,
-                                          std::nullopt);
+    if (test.transports.contains(device::FidoTransportProtocol::kHybrid)) {
+      controller.set_cable_transport_info("fido:/1234");
     }
 
     const bool is_autofill =
@@ -1281,10 +1225,10 @@ TEST_F(AuthenticatorRequestDialogControllerTest, WinCancel) {
       auto model =
           base::MakeRefCounted<AuthenticatorRequestDialogModel>(main_rfh());
       AuthenticatorRequestDialogController controller(model.get(), main_rfh());
-      controller.saved_authenticators().AddAuthenticator(
-          AuthenticatorReference("ID", AuthenticatorTransport::kInternal,
-                                 device::AuthenticatorType::kWinNative));
-      controller.set_cable_transport_info(std::nullopt, "fido:/1234");
+      controller.saved_authenticators().emplace_back(
+          "ID", AuthenticatorTransport::kInternal,
+          device::AuthenticatorType::kWinNative);
+      controller.set_cable_transport_info("fido:/1234");
 
       UpdateModelBeforeStartFlow(model.get(), tai, /*is_off_the_record=*/false);
       controller.StartFlow(std::move(tai), {});
@@ -1322,7 +1266,7 @@ TEST_F(AuthenticatorRequestDialogControllerTest, WinCancel) {
 // Simulate the user cancelling the Windows native UI after it was automatically
 // dispatched to because a matching credential for Windows Hello was found for
 // an allow-list request.
-// Regression test for crbug.com/1479142.
+// Regression test for crbug.com/40280770.
 TEST_F(AuthenticatorRequestDialogControllerTest,
        WinCancel_AfterMatchingLocalCred) {
   device::FakeWinWebAuthnApi fake_win_webauthn_api;
@@ -1344,10 +1288,10 @@ TEST_F(AuthenticatorRequestDialogControllerTest,
   auto model =
       base::MakeRefCounted<AuthenticatorRequestDialogModel>(main_rfh());
   AuthenticatorRequestDialogController controller(model.get(), main_rfh());
-  controller.saved_authenticators().AddAuthenticator(
-      AuthenticatorReference("ID", AuthenticatorTransport::kInternal,
-                             device::AuthenticatorType::kWinNative));
-  controller.set_cable_transport_info(std::nullopt, "fido:/1234");
+  controller.saved_authenticators().emplace_back(
+      "ID", AuthenticatorTransport::kInternal,
+      device::AuthenticatorType::kWinNative);
+  controller.set_cable_transport_info("fido:/1234");
   UpdateModelBeforeStartFlow(model.get(), tai, /*is_off_the_record=*/false);
   controller.StartFlow(std::move(tai), {});
 
@@ -1399,22 +1343,19 @@ TEST_F(AuthenticatorRequestDialogControllerTest, WinCredMatchEmptyAllowList) {
       base::MakeRefCounted<AuthenticatorRequestDialogModel>(main_rfh());
   UpdateModelBeforeStartFlow(model.get(), tai, /*is_off_the_record=*/false);
   AuthenticatorRequestDialogController controller(model.get(), main_rfh());
-  controller.saved_authenticators().AddAuthenticator(AuthenticatorReference(
+  controller.saved_authenticators().emplace_back(
       kWinAuthenticatorId, AuthenticatorTransport::kInternal,
-      device::AuthenticatorType::kWinNative));
-  base::RunLoop run_loop;
-  controller.SetRequestCallback(base::BindLambdaForTesting(
-      [&run_loop](const std::string& authenticator_id) {
-        EXPECT_EQ(kWinAuthenticatorId, authenticator_id);
-        run_loop.Quit();
-      }));
+      device::AuthenticatorType::kWinNative);
+  base::test::TestFuture<std::string> request_future;
+  controller.SetRequestCallback(
+      request_future.GetRepeatingCallback<const std::string&>());
   controller.SetAccountPreselectedCallback(base::BindLambdaForTesting(
       [](device::DiscoverableCredentialMetadata cred) {
         FAIL() << "Should not have narrowed the allow list";
       }));
   controller.StartFlow(std::move(tai), {});
   EXPECT_EQ(model->step(), Step::kPlatformAuthenticator);
-  run_loop.Run();
+  EXPECT_EQ(request_future.Get(), kWinAuthenticatorId);
 }
 #endif
 
@@ -1540,8 +1481,7 @@ TEST_F(AuthenticatorRequestDialogControllerTest, Cable2ndFactorFlows) {
         base::MakeRefCounted<AuthenticatorRequestDialogModel>(main_rfh());
     AuthenticatorRequestDialogController controller(model.get(), main_rfh());
 
-    controller.set_cable_transport_info(
-        /*extension_is_v2=*/std::nullopt, std::nullopt);
+    controller.set_cable_transport_info("fido:/1234");
     UpdateModelBeforeStartFlow(
         model.get(), transports_info,
         /*is_off_the_record=*/test.profile == Profile::INCOGNITO);
@@ -1632,12 +1572,44 @@ TEST_F(AuthenticatorRequestDialogControllerTest, AwaitingAcknowledgement) {
   }
 }
 
-TEST_F(AuthenticatorRequestDialogControllerTest, BleAdapterAlreadyPowered) {
+// Test fixture for tests that involve Bluetooth status and have different
+// behaviour on Windows when the platform API is managing hybrid. It
+// overrides the platform API in that case.
+class AuthenticatorRequestDialogControllerBluetoothTest
+    : public AuthenticatorRequestDialogControllerTest {
+ public:
+  AuthenticatorRequestDialogControllerBluetoothTest() {}
+
+  void SetUp() override {
+    AuthenticatorRequestDialogControllerTest::SetUp();
+#if BUILDFLAG(IS_WIN)
+    win_webauthn_api_override_ =
+        std::make_unique<device::WinWebAuthnApi::ScopedOverride>(
+            &fake_win_webauthn_api_);
+    fake_win_webauthn_api_.set_version(4);
+#endif  // BUILDFLAG(IS_WIN)
+  }
+
+  AuthenticatorRequestDialogControllerBluetoothTest(
+      const AuthenticatorRequestDialogControllerBluetoothTest&) = delete;
+  AuthenticatorRequestDialogControllerBluetoothTest& operator=(
+      const AuthenticatorRequestDialogControllerBluetoothTest&) = delete;
+
+ private:
+#if BUILDFLAG(IS_WIN)
+  device::FakeWinWebAuthnApi fake_win_webauthn_api_;
+  std::unique_ptr<device::WinWebAuthnApi::ScopedOverride>
+      win_webauthn_api_override_;
+#endif  // BUILDFLAG(IS_WIN)
+};
+
+TEST_F(AuthenticatorRequestDialogControllerBluetoothTest,
+       BleAdapterAlreadyPowered) {
   const struct {
     AuthenticatorTransport transport;
     Step expected_final_step;
   } kTestCases[] = {
-      {AuthenticatorTransport::kHybrid, Step::kCableActivate},
+      {AuthenticatorTransport::kHybrid, Step::kCableV2QRCode},
   };
 
   for (const auto test_case : kTestCases) {
@@ -1652,7 +1624,7 @@ TEST_F(AuthenticatorRequestDialogControllerTest, BleAdapterAlreadyPowered) {
         base::MakeRefCounted<AuthenticatorRequestDialogModel>(main_rfh());
     AuthenticatorRequestDialogController controller(model.get(), main_rfh());
     controller.SetBluetoothAdapterPowerOnCallback(power_receiver.GetCallback());
-    controller.set_cable_transport_info(true, std::nullopt);
+    controller.set_cable_transport_info("fido:/1234");
     UpdateModelBeforeStartFlow(model.get(), transports_info,
                                /*is_off_the_record=*/false);
     controller.StartFlow(std::move(transports_info), {});
@@ -1662,13 +1634,13 @@ TEST_F(AuthenticatorRequestDialogControllerTest, BleAdapterAlreadyPowered) {
   }
 }
 
-TEST_F(AuthenticatorRequestDialogControllerTest,
+TEST_F(AuthenticatorRequestDialogControllerBluetoothTest,
        BleAdapterNeedToBeManuallyPowered) {
   const struct {
     AuthenticatorTransport transport;
     Step expected_final_step;
   } kTestCases[] = {
-      {AuthenticatorTransport::kHybrid, Step::kCableActivate},
+      {AuthenticatorTransport::kHybrid, Step::kCableV2QRCode},
   };
 
   for (const auto test_case : kTestCases) {
@@ -1685,7 +1657,7 @@ TEST_F(AuthenticatorRequestDialogControllerTest,
     AuthenticatorRequestDialogController controller(model.get(), main_rfh());
     model->observers.AddObserver(&mock_observer);
     controller.SetBluetoothAdapterPowerOnCallback(power_receiver.GetCallback());
-    controller.set_cable_transport_info(true, std::nullopt);
+    controller.set_cable_transport_info("fido:/1234");
     UpdateModelBeforeStartFlow(model.get(), transports_info,
                                /*is_off_the_record=*/false);
     controller.StartFlow(std::move(transports_info), {});
@@ -1709,15 +1681,8 @@ TEST_F(AuthenticatorRequestDialogControllerTest,
 
 // Tests that if the bluetooth adapter needs action, the QR sheet and USB sheet
 // are split.
-TEST_F(AuthenticatorRequestDialogControllerTest,
+TEST_F(AuthenticatorRequestDialogControllerBluetoothTest,
        BleAdapterNeedsActionSplitsUsbAndQrSheets) {
-#if BUILDFLAG(IS_WIN)
-  device::FakeWinWebAuthnApi fake_win_webauthn_api;
-  device::WinWebAuthnApi::ScopedOverride win_webauthn_api_override(
-      &fake_win_webauthn_api);
-  fake_win_webauthn_api.set_version(4);
-#endif  // BUILDFLAG(IS_WIN)
-
   for (BleStatus ble_status :
        {BleStatus::kPendingPermissionRequest, BleStatus::kPermissionDenied,
         BleStatus::kOff, BleStatus::kOn}) {
@@ -1734,8 +1699,7 @@ TEST_F(AuthenticatorRequestDialogControllerTest,
     auto model =
         base::MakeRefCounted<AuthenticatorRequestDialogModel>(main_rfh());
     AuthenticatorRequestDialogController controller(model.get(), main_rfh());
-    controller.set_cable_transport_info(/*extension_is_v2=*/std::nullopt,
-                                        std::nullopt);
+    controller.set_cable_transport_info("fido:/1234");
     UpdateModelBeforeStartFlow(model.get(), transports_info,
                                /*is_off_the_record=*/false);
     controller.StartFlow(std::move(transports_info), {});
@@ -1760,13 +1724,13 @@ TEST_F(AuthenticatorRequestDialogControllerTest,
   }
 }
 
-TEST_F(AuthenticatorRequestDialogControllerTest,
+TEST_F(AuthenticatorRequestDialogControllerBluetoothTest,
        BleAdapterCanBeAutomaticallyPowered) {
   const struct {
     AuthenticatorTransport transport;
     Step expected_final_step;
   } kTestCases[] = {
-      {AuthenticatorTransport::kHybrid, Step::kCableActivate},
+      {AuthenticatorTransport::kHybrid, Step::kCableV2QRCode},
   };
 
   for (const auto test_case : kTestCases) {
@@ -1781,7 +1745,7 @@ TEST_F(AuthenticatorRequestDialogControllerTest,
         base::MakeRefCounted<AuthenticatorRequestDialogModel>(main_rfh());
     AuthenticatorRequestDialogController controller(model.get(), main_rfh());
     controller.SetBluetoothAdapterPowerOnCallback(power_receiver.GetCallback());
-    controller.set_cable_transport_info(true, std::nullopt);
+    controller.set_cable_transport_info("fido:/1234");
     UpdateModelBeforeStartFlow(model.get(), transports_info,
                                /*is_off_the_record=*/false);
     controller.StartFlow(std::move(transports_info), {});
@@ -1803,7 +1767,8 @@ TEST_F(AuthenticatorRequestDialogControllerTest,
 
 // Tests that Chrome will request Bluetooth permissions before attempting to
 // power the adapter on if the adapter reports the status as pending permission.
-TEST_F(AuthenticatorRequestDialogControllerTest, BleAdapterPendingPermission) {
+TEST_F(AuthenticatorRequestDialogControllerBluetoothTest,
+       BleAdapterPendingPermission) {
   for (BleStatus ble_status :
        {BleStatus::kOn, BleStatus::kOff, BleStatus::kPermissionDenied}) {
     SCOPED_TRACE(testing::Message() << static_cast<int>(ble_status));
@@ -1822,7 +1787,7 @@ TEST_F(AuthenticatorRequestDialogControllerTest, BleAdapterPendingPermission) {
     AuthenticatorRequestDialogController controller(model.get(), main_rfh());
     controller.SetRequestBlePermissionCallback(
         request_ble_permission_callback_receiver.Callback());
-    controller.set_cable_transport_info(true, std::nullopt);
+    controller.set_cable_transport_info("fido:/1234");
     UpdateModelBeforeStartFlow(model.get(), transports_info,
                                /*is_off_the_record=*/false);
     controller.StartFlow(std::move(transports_info), {});
@@ -1835,7 +1800,7 @@ TEST_F(AuthenticatorRequestDialogControllerTest, BleAdapterPendingPermission) {
 
     if (ble_status == BleStatus::kOn) {
       EXPECT_TRUE(model->ble_adapter_is_powered);
-      EXPECT_EQ(model->step(), Step::kCableActivate);
+      EXPECT_EQ(model->step(), Step::kCableV2QRCode);
     } else if (ble_status == BleStatus::kOff) {
       EXPECT_FALSE(model->ble_adapter_is_powered);
       EXPECT_EQ(model->step(), Step::kBlePowerOnAutomatic);
@@ -1863,13 +1828,13 @@ TEST_F(AuthenticatorRequestDialogControllerTest,
   controller.SetRequestCallback(base::BindRepeating(
       [](int* i, const std::string& authenticator_id) { ++(*i); },
       &request_num_called));
-  controller.saved_authenticators().AddAuthenticator(
-      AuthenticatorReference(/*device_id=*/"authenticator",
-                             AuthenticatorTransport::kUsbHumanInterfaceDevice,
-                             device::AuthenticatorType::kOther));
-  controller.saved_authenticators().AddAuthenticator(AuthenticatorReference(
+  controller.saved_authenticators().emplace_back(
+      /*device_id=*/"authenticator",
+      AuthenticatorTransport::kUsbHumanInterfaceDevice,
+      device::AuthenticatorType::kOther);
+  controller.saved_authenticators().emplace_back(
       /*device_id=*/"authenticator", AuthenticatorTransport::kInternal,
-      device::AuthenticatorType::kOther));
+      device::AuthenticatorType::kOther);
 
   TransportAvailabilityInfo transports_info;
   transports_info.attestation_conveyance_preference =
@@ -1907,12 +1872,12 @@ TEST_F(AuthenticatorRequestDialogControllerTest,
         ++(*i);
       },
       &request_num_called));
-  controller.saved_authenticators().AddAuthenticator(AuthenticatorReference(
+  controller.saved_authenticators().emplace_back(
       /*device_id=*/"usb", AuthenticatorTransport::kUsbHumanInterfaceDevice,
-      device::AuthenticatorType::kOther));
-  controller.saved_authenticators().AddAuthenticator(AuthenticatorReference(
+      device::AuthenticatorType::kOther);
+  controller.saved_authenticators().emplace_back(
       /*device_id=*/"internal", AuthenticatorTransport::kInternal,
-      device::AuthenticatorType::kOther));
+      device::AuthenticatorType::kOther);
 
   TransportAvailabilityInfo transports_info;
   transports_info.attestation_conveyance_preference =
@@ -1945,9 +1910,9 @@ TEST_F(AuthenticatorRequestDialogControllerTest, ConditionalUICancelRequest) {
       base::MakeRefCounted<AuthenticatorRequestDialogModel>(main_rfh());
   AuthenticatorRequestDialogController controller(model.get(), main_rfh());
   model->observers.AddObserver(&mock_observer);
-  controller.saved_authenticators().AddAuthenticator(AuthenticatorReference(
+  controller.saved_authenticators().emplace_back(
       /*device_id=*/"internal", AuthenticatorTransport::kInternal,
-      device::AuthenticatorType::kOther));
+      device::AuthenticatorType::kOther);
 
   EXPECT_CALL(mock_observer, OnStepTransition());
   TransportAvailabilityInfo transports_info;
@@ -1980,9 +1945,9 @@ TEST_F(AuthenticatorRequestDialogControllerTest, ConditionalUIWindowsCancel) {
       base::MakeRefCounted<AuthenticatorRequestDialogModel>(main_rfh());
   AuthenticatorRequestDialogController controller(model.get(), main_rfh());
   model->observers.AddObserver(&mock_observer);
-  controller.saved_authenticators().AddAuthenticator(AuthenticatorReference(
+  controller.saved_authenticators().emplace_back(
       /*device_id=*/"internal", AuthenticatorTransport::kInternal,
-      device::AuthenticatorType::kOther));
+      device::AuthenticatorType::kOther);
 
   EXPECT_CALL(mock_observer, OnStepTransition());
   TransportAvailabilityInfo transports_info;
@@ -2008,21 +1973,18 @@ TEST_F(AuthenticatorRequestDialogControllerTest, ConditionalUIWindowsCancel) {
 #if BUILDFLAG(IS_MAC)
 // Tests that a transport = internal virtual authenticator can be dispatched to
 // on Mac.
-// Regression test for crbug.com/1520898.
+// Regression test for crbug.com/41493872.
 TEST_F(AuthenticatorRequestDialogControllerTest, PlatformVirtualAuthenticator) {
   auto model =
       base::MakeRefCounted<AuthenticatorRequestDialogModel>(main_rfh());
   AuthenticatorRequestDialogController controller(model.get(), main_rfh());
-  controller.saved_authenticators().AddAuthenticator(AuthenticatorReference(
+  controller.saved_authenticators().emplace_back(
       /*device_id=*/"virtual-authenticator", AuthenticatorTransport::kInternal,
-      device::AuthenticatorType::kOther));
+      device::AuthenticatorType::kOther);
   controller.SetAccountPreselectedCallback(base::DoNothing());
-  base::RunLoop run_loop;
+  base::test::TestFuture<std::string> request_future;
   controller.SetRequestCallback(
-      base::BindLambdaForTesting([&](const std::string& authenticator_id) {
-        EXPECT_EQ(authenticator_id, "virtual-authenticator");
-        run_loop.Quit();
-      }));
+      request_future.GetRepeatingCallback<const std::string&>());
   TransportAvailabilityInfo transports_info;
   transports_info.user_verification_requirement =
       device::UserVerificationRequirement::kRequired;
@@ -2032,7 +1994,7 @@ TEST_F(AuthenticatorRequestDialogControllerTest, PlatformVirtualAuthenticator) {
   UpdateModelBeforeStartFlow(model.get(), transports_info,
                              /*is_off_the_record=*/false);
   controller.StartFlow(std::move(transports_info), {});
-  run_loop.Run();
+  EXPECT_EQ(request_future.Get(), "virtual-authenticator");
 }
 #endif  // BUILDFLAG(IS_MAC)
 
@@ -2057,13 +2019,13 @@ TEST_F(AuthenticatorRequestDialogControllerTest, PreSelect) {
           ++request_num_called;
         }));
 
-    controller.saved_authenticators().AddAuthenticator(
-        AuthenticatorReference(/*device_id=*/"usb-authenticator",
-                               AuthenticatorTransport::kUsbHumanInterfaceDevice,
-                               device::AuthenticatorType::kOther));
-    controller.saved_authenticators().AddAuthenticator(AuthenticatorReference(
+    controller.saved_authenticators().emplace_back(
+        /*device_id=*/"usb-authenticator",
+        AuthenticatorTransport::kUsbHumanInterfaceDevice,
+        device::AuthenticatorType::kOther);
+    controller.saved_authenticators().emplace_back(
         /*device_id=*/"internal-authenticator",
-        AuthenticatorTransport::kInternal, device::AuthenticatorType::kOther));
+        AuthenticatorTransport::kInternal, device::AuthenticatorType::kOther);
 
     TransportAvailabilityInfo transports_info;
     transports_info.request_type = device::FidoRequestType::kGetAssertion;
@@ -2105,8 +2067,51 @@ TEST_F(AuthenticatorRequestDialogControllerTest, PreSelect) {
   }
 }
 
+TEST_F(AuthenticatorRequestDialogControllerTest,
+       PreSelectWithMultipleTransportsOnCredential) {
+  auto cred = kCred2;
+  cred.transports = {device::FidoTransportProtocol::kInternal,
+                     device::FidoTransportProtocol::kHybrid};
+
+  auto model =
+      base::MakeRefCounted<AuthenticatorRequestDialogModel>(main_rfh());
+  AuthenticatorRequestDialogController controller(model.get(), main_rfh());
+  int preselect_num_called = 0;
+  controller.SetAccountPreselectedCallback(base::BindLambdaForTesting(
+      [&](device::DiscoverableCredentialMetadata selected_cred) {
+        EXPECT_EQ(selected_cred.cred_id, cred.cred_id);
+        EXPECT_THAT(selected_cred.transports,
+                    testing::UnorderedElementsAre(
+                        device::FidoTransportProtocol::kInternal,
+                        device::FidoTransportProtocol::kHybrid));
+        ++preselect_num_called;
+      }));
+  controller.SetRequestCallback(
+      base::BindLambdaForTesting([](const std::string& authenticator_id) {}));
+
+  controller.saved_authenticators().emplace_back(
+      /*device_id=*/"internal-authenticator", AuthenticatorTransport::kInternal,
+      device::AuthenticatorType::kOther);
+
+  TransportAvailabilityInfo transports_info;
+  transports_info.request_type = device::FidoRequestType::kGetAssertion;
+  transports_info.available_transports = kAllTransports;
+  transports_info.has_empty_allow_list = true;
+  transports_info.user_verification_requirement =
+      device::UserVerificationRequirement::kPreferred;
+  transports_info.has_platform_authenticator_credential = device::
+      FidoRequestHandlerBase::RecognizedCredential::kHasRecognizedCredential;
+  transports_info.recognized_credentials = {cred};
+  UpdateModelBeforeStartFlow(model.get(), transports_info,
+                             /*is_off_the_record=*/false);
+  controller.StartFlow(std::move(transports_info), {});
+
+  controller.OnAccountPreselected(cred.cred_id);
+  ASSERT_TRUE(base::test::RunUntil([&] { return preselect_num_called == 1; }));
+}
+
 #if BUILDFLAG(IS_WIN)
-// Regression test for crbug.com/1476884.
+// Regression test for crbug.com/40280124.
 TEST_F(AuthenticatorRequestDialogControllerTest, JumpToWindowsWithNewUI) {
   auto model =
       base::MakeRefCounted<AuthenticatorRequestDialogModel>(main_rfh());
@@ -2121,9 +2126,9 @@ TEST_F(AuthenticatorRequestDialogControllerTest, JumpToWindowsWithNewUI) {
       FidoRequestHandlerBase::RecognizedCredential::kHasRecognizedCredential;
   transports_info.recognized_credentials = {kWinCred1, kWinCred2};
 
-  controller.saved_authenticators().AddAuthenticator(AuthenticatorReference(
+  controller.saved_authenticators().emplace_back(
       /*device_id=*/"win", AuthenticatorTransport::kInternal,
-      device::AuthenticatorType::kWinNative));
+      device::AuthenticatorType::kWinNative);
 
   RequestCallbackReceiver request_callback;
   controller.SetRequestCallback(request_callback.Callback());
@@ -2141,34 +2146,33 @@ TEST_F(AuthenticatorRequestDialogControllerTest, BluetoothPermissionPrompt) {
   // QR code.
   for (const BleStatus ble_status :
        {BleStatus::kOn, BleStatus::kPermissionDenied}) {
-      SCOPED_TRACE(::testing::Message()
-                   << "ble_status=" << static_cast<int>(ble_status));
+    SCOPED_TRACE(::testing::Message()
+                 << "ble_status=" << static_cast<int>(ble_status));
 
-      auto model =
-          base::MakeRefCounted<AuthenticatorRequestDialogModel>(main_rfh());
-      AuthenticatorRequestDialogController controller(model.get(), main_rfh());
-      controller.set_cable_transport_info(/*extension_is_v2=*/std::nullopt,
-                                          std::nullopt);
-      TransportAvailabilityInfo transports_info;
-      transports_info.ble_status = ble_status;
-      transports_info.request_type = device::FidoRequestType::kGetAssertion;
-      transports_info.available_transports = {
-          AuthenticatorTransport::kHybrid,
-          AuthenticatorTransport::kUsbHumanInterfaceDevice};
-      UpdateModelBeforeStartFlow(model.get(), transports_info,
-                                 /*is_off_the_record=*/false);
-      controller.StartFlow(std::move(transports_info), {});
+    auto model =
+        base::MakeRefCounted<AuthenticatorRequestDialogModel>(main_rfh());
+    AuthenticatorRequestDialogController controller(model.get(), main_rfh());
+    controller.set_cable_transport_info("fido:/1234");
+    TransportAvailabilityInfo transports_info;
+    transports_info.ble_status = ble_status;
+    transports_info.request_type = device::FidoRequestType::kGetAssertion;
+    transports_info.available_transports = {
+        AuthenticatorTransport::kHybrid,
+        AuthenticatorTransport::kUsbHumanInterfaceDevice};
+    UpdateModelBeforeStartFlow(model.get(), transports_info,
+                               /*is_off_the_record=*/false);
+    controller.StartFlow(std::move(transports_info), {});
 
-      std::ranges::find_if(model->mechanisms, [](const auto& m) -> bool {
-        return std::holds_alternative<
-            AuthenticatorRequestDialogModel::Mechanism::Hybrid>(m.type);
-      })->callback.Run();
+    std::ranges::find_if(model->mechanisms, [](const auto& m) -> bool {
+      return std::holds_alternative<
+          AuthenticatorRequestDialogModel::Mechanism::Hybrid>(m.type);
+    })->callback.Run();
 
-      if (ble_status == BleStatus::kPermissionDenied) {
-        EXPECT_EQ(model->step(), Step::kBlePermissionMac);
-      } else {
-        EXPECT_EQ(model->step(), Step::kCableV2QRCode);
-      }
+    if (ble_status == BleStatus::kPermissionDenied) {
+      EXPECT_EQ(model->step(), Step::kBlePermissionMac);
+    } else {
+      EXPECT_EQ(model->step(), Step::kCableV2QRCode);
+    }
   }
 }
 #endif
@@ -2177,8 +2181,7 @@ TEST_F(AuthenticatorRequestDialogControllerTest, AdvanceThroughCableV2States) {
   auto model =
       base::MakeRefCounted<AuthenticatorRequestDialogModel>(main_rfh());
   AuthenticatorRequestDialogController controller(model.get(), main_rfh());
-  controller.set_cable_transport_info(/*extension_is_v2=*/std::nullopt,
-                                      std::nullopt);
+  controller.set_cable_transport_info("fido:/1234");
   TransportAvailabilityInfo transports_info;
   transports_info.ble_status = BleStatus::kOn;
   transports_info.request_type = device::FidoRequestType::kGetAssertion;
@@ -2204,8 +2207,7 @@ TEST_F(AuthenticatorRequestDialogControllerTest,
   auto model =
       base::MakeRefCounted<AuthenticatorRequestDialogModel>(main_rfh());
   AuthenticatorRequestDialogController controller(model.get(), main_rfh());
-  controller.set_cable_transport_info(/*extension_is_v2=*/std::nullopt,
-                                      std::nullopt);
+  controller.set_cable_transport_info("fido:/1234");
   TransportAvailabilityInfo transports_info;
   transports_info.ble_status = BleStatus::kOn;
   transports_info.request_type = device::FidoRequestType::kGetAssertion;
@@ -2224,14 +2226,14 @@ TEST_F(AuthenticatorRequestDialogControllerTest,
 
   // Moving to a different step should stop the timer so that kCableV2Connected
   // never shows.
-  controller.SetCurrentStepForTesting(Step::kCableActivate);
+  controller.SetCurrentStepForTesting(Step::kClosed);
 
   task_environment()->FastForwardBy(base::Seconds(10));
-  EXPECT_EQ(model->step(), Step::kCableActivate);
+  EXPECT_EQ(model->step(), Step::kClosed);
 }
 
 TEST_F(AuthenticatorRequestDialogControllerTest, Crbug1503187) {
-  // This test reproduces the crash from crbug.com/1503187.
+  // This test reproduces the crash from crbug.com/40943613.
   TransportAvailabilityInfo transports_info;
   transports_info.request_type = device::FidoRequestType::kGetAssertion;
   transports_info.available_transports = {
@@ -2293,6 +2295,8 @@ TEST_F(AuthenticatorRequestDialogControllerTest, DeduplicateAccounts) {
 
     EXPECT_EQ(*test.type_of_priority_mechanism,
               model->mechanisms[*model->priority_mechanism_index].type);
+
+    account_preselected_callback.WaitForResult();
   }
 }
 
@@ -2338,8 +2342,7 @@ TEST_F(AuthenticatorRequestDialogControllerTest, HybridButtonLabel) {
     transports_info.request_type = device::FidoRequestType::kMakeCredential;
     transports_info.attestation_conveyance_preference =
         device::AttestationConveyancePreference::kNone;
-    controller.set_cable_transport_info(
-        /*extension_is_v2=*/std::nullopt, std::nullopt);
+    controller.set_cable_transport_info("fido:/1234");
     if (test_case.chrome_can_do_usb) {
       transports_info.available_transports = {
           device::FidoTransportProtocol::kHybrid,
@@ -2407,13 +2410,13 @@ TEST_F(AuthenticatorRequestDialogControllerTest, Dispatch) {
       controller.SetRequestCallback(request_callback.Callback());
 
       const std::string kProfileAuthenticatorId = "platauth";
-      controller.saved_authenticators().AddAuthenticator(AuthenticatorReference(
+      controller.saved_authenticators().emplace_back(
           kProfileAuthenticatorId, AuthenticatorTransport::kInternal,
-          device::AuthenticatorType::kTouchID));
+          device::AuthenticatorType::kTouchID);
       const std::string kICloudKeychainId = "ickc";
-      controller.saved_authenticators().AddAuthenticator(AuthenticatorReference(
+      controller.saved_authenticators().emplace_back(
           kICloudKeychainId, AuthenticatorTransport::kInternal,
-          device::AuthenticatorType::kICloudKeychain));
+          device::AuthenticatorType::kICloudKeychain);
       UpdateModelBeforeStartFlow(model.get(), transports_info,
                                  /*is_off_the_record=*/false);
       controller.StartFlow(std::move(transports_info), {});
@@ -2431,12 +2434,12 @@ TEST_F(AuthenticatorRequestDialogControllerTest, Dispatch) {
                                    ? Step::kMechanismSelection
                                    : Step::kErrorInternalUnrecognized);
 
-      controller.saved_authenticators().AddAuthenticator(AuthenticatorReference(
+      controller.saved_authenticators().emplace_back(
           kProfileAuthenticatorId, AuthenticatorTransport::kInternal,
-          device::AuthenticatorType::kTouchID));
-      controller.saved_authenticators().AddAuthenticator(AuthenticatorReference(
+          device::AuthenticatorType::kTouchID);
+      controller.saved_authenticators().emplace_back(
           kICloudKeychainId, AuthenticatorTransport::kInternal,
-          device::AuthenticatorType::kICloudKeychain));
+          device::AuthenticatorType::kICloudKeychain);
 
       // Dispatch and cancel again to confirm that canceling the non-automatic
       // dispatch cancels the whole request.
@@ -2542,8 +2545,7 @@ TEST_F(AuthenticatorRequestDialogControllerTest, MechanismsFromUserAccounts) {
   transports_info.recognized_credentials = {kCred1, kCred2};
   transports_info.ble_status = BleStatus::kOn;
 
-  controller.set_cable_transport_info(
-      /*extension_is_v2=*/std::nullopt, std::nullopt);
+  controller.set_cable_transport_info("fido:/1234");
   RepeatingValueCallbackReceiver<device::DiscoverableCredentialMetadata>
       account_preselected_callback;
   controller.SetAccountPreselectedCallback(
@@ -2552,9 +2554,9 @@ TEST_F(AuthenticatorRequestDialogControllerTest, MechanismsFromUserAccounts) {
   RequestCallbackReceiver request_callback;
   controller.SetRequestCallback(request_callback.Callback());
   const std::string kLocalAuthenticatorId = "local-authenticator";
-  controller.saved_authenticators().AddAuthenticator(AuthenticatorReference(
+  controller.saved_authenticators().emplace_back(
       kLocalAuthenticatorId, AuthenticatorTransport::kInternal,
-      device::AuthenticatorType::kOther));
+      device::AuthenticatorType::kOther);
   UpdateModelBeforeStartFlow(model.get(), transports_info,
                              /*is_off_the_record=*/false);
   controller.StartFlow(std::move(transports_info), {});
@@ -2566,7 +2568,9 @@ TEST_F(AuthenticatorRequestDialogControllerTest, MechanismsFromUserAccounts) {
   EXPECT_EQ(mech1.name, base::UTF8ToUTF16(*kUser1.name));
   EXPECT_EQ(mech1.description,
             l10n_util::GetStringUTF16(IDS_WEBAUTHN_SOURCE_USB_SECURITY_KEY));
-  EXPECT_EQ(mech1.icon, vector_icons::kPasskeyIcon);
+  EXPECT_EQ(mech1.icon, features::IsRoundedIconsEnabled()
+                            ? vector_icons::kPasskeyIcon
+                            : vector_icons::kPasskeyOldIcon);
   mech1.callback.Run();
   device::DiscoverableCredentialMetadata result =
       account_preselected_callback.WaitForResult();
@@ -2576,9 +2580,9 @@ TEST_F(AuthenticatorRequestDialogControllerTest, MechanismsFromUserAccounts) {
 
   // Reset the model as if the user had cancelled out of the operation.
   controller.StartOver();
-  controller.saved_authenticators().AddAuthenticator(AuthenticatorReference(
+  controller.saved_authenticators().emplace_back(
       kLocalAuthenticatorId, AuthenticatorTransport::kInternal,
-      device::AuthenticatorType::kOther));
+      device::AuthenticatorType::kOther);
 
   // The second entry will be `kCred2`.
   const AuthenticatorRequestDialogModel::Mechanism& mech2 =
@@ -2586,7 +2590,9 @@ TEST_F(AuthenticatorRequestDialogControllerTest, MechanismsFromUserAccounts) {
   EXPECT_EQ(mech2.name, base::UTF8ToUTF16(*kUser2.name));
   EXPECT_EQ(mech2.description,
             l10n_util::GetStringUTF16(IDS_WEBAUTHN_SOURCE_USB_SECURITY_KEY));
-  EXPECT_EQ(mech2.icon, vector_icons::kPasskeyIcon);
+  EXPECT_EQ(mech2.icon, features::IsRoundedIconsEnabled()
+                            ? vector_icons::kPasskeyIcon
+                            : vector_icons::kPasskeyOldIcon);
   mech2.callback.Run();
   result = account_preselected_callback.WaitForResult();
   EXPECT_EQ(result.cred_id, kCred2.cred_id);
@@ -2730,14 +2736,20 @@ TEST_F(AuthenticatorRequestDialogControllerTest,
       switch (test_case.expected_button) {
         case kHelloOrSk:
         case kHello:
-          EXPECT_EQ(win_button_it->icon, kLaptopIcon);
+          EXPECT_EQ(win_button_it->icon, features::IsRoundedIconsEnabled()
+                                             ? kLaptopWindowsIcon
+                                             : kLaptopOldIcon);
           break;
         case kSk:
-          EXPECT_EQ(win_button_it->icon, kUsbSecurityKeyIcon);
+          EXPECT_EQ(win_button_it->icon, features::IsRoundedIconsEnabled()
+                                             ? kSecurityKeyIcon
+                                             : kUsbSecurityKeyOldIcon);
           break;
         case kPhoneOrSk:
         case kPhone:
-          EXPECT_EQ(win_button_it->icon, kSmartphoneIcon);
+          EXPECT_EQ(win_button_it->icon, features::IsRoundedIconsEnabled()
+                                             ? kMobileIcon
+                                             : kSmartphoneOldIcon);
           break;
         default:
           NOTREACHED();
@@ -2793,10 +2805,14 @@ TEST_F(AuthenticatorRequestDialogControllerTest,
     switch (test_case.expected_button) {
       case kHelloOrSk:
       case kHello:
-        EXPECT_EQ(win_button_it->icon, kLaptopIcon);
+        EXPECT_EQ(win_button_it->icon, features::IsRoundedIconsEnabled()
+                                           ? kLaptopWindowsIcon
+                                           : kLaptopOldIcon);
         break;
       case kSk:
-        EXPECT_EQ(win_button_it->icon, kUsbSecurityKeyIcon);
+        EXPECT_EQ(win_button_it->icon, features::IsRoundedIconsEnabled()
+                                           ? kSecurityKeyIcon
+                                           : kUsbSecurityKeyOldIcon);
         break;
       default:
         NOTREACHED();
@@ -2861,9 +2877,9 @@ TEST_F(AuthenticatorRequestDialogControllerTest,
   RequestCallbackReceiver request_callback;
   controller.SetRequestCallback(request_callback.Callback());
   const std::string kICloudKeychainId = "ickc";
-  controller.saved_authenticators().AddAuthenticator(AuthenticatorReference(
+  controller.saved_authenticators().emplace_back(
       kICloudKeychainId, AuthenticatorTransport::kInternal,
-      device::AuthenticatorType::kICloudKeychain));
+      device::AuthenticatorType::kICloudKeychain);
   controller.set_allow_icloud_keychain(true);
   controller.set_should_create_in_icloud_keychain(true);
   content::AuthenticatorRequestClientDelegate::Hints hints;
@@ -2891,9 +2907,9 @@ TEST_F(AuthenticatorRequestDialogControllerTest,
 
   // Select iCloud Keychain again and cancel. This time, the request should be
   // cancelled.
-  controller.saved_authenticators().AddAuthenticator(AuthenticatorReference(
+  controller.saved_authenticators().emplace_back(
       kICloudKeychainId, AuthenticatorTransport::kInternal,
-      device::AuthenticatorType::kICloudKeychain));
+      device::AuthenticatorType::kICloudKeychain);
   controller.HideDialogAndDispatchToPlatformAuthenticator(
       device::AuthenticatorType::kICloudKeychain);
   controller.OnUserConsentDenied();
@@ -2920,7 +2936,7 @@ TEST_F(AuthenticatorRequestDialogControllerTest, PopulatePasswordsWithOrigin) {
   exact_match->username_value = u"user_exact";
   exact_match->url = GURL("https://example.com/login");
   exact_match->signon_realm = "https://example.com/";
-  exact_match->match_type = password_manager::PasswordForm::MatchType::kExact;
+  exact_match->match_type = affiliations::MatchType::kExact;
   passwords.push_back(std::move(exact_match));
 
   // 2. PSL Match
@@ -2928,7 +2944,7 @@ TEST_F(AuthenticatorRequestDialogControllerTest, PopulatePasswordsWithOrigin) {
   psl_match->username_value = u"user_psl";
   psl_match->url = GURL("https://sub.example.com/login");
   psl_match->signon_realm = "https://sub.example.com/";
-  psl_match->match_type = password_manager::PasswordForm::MatchType::kPSL;
+  psl_match->match_type = affiliations::MatchType::kPSL;
   passwords.push_back(std::move(psl_match));
 
   // Start Flow
@@ -2971,4 +2987,157 @@ TEST_F(AuthenticatorRequestDialogControllerTest, PopulatePasswordsWithOrigin) {
   auto origin_psl = get_origin(mech_psl);
   EXPECT_TRUE(origin_psl.has_value());
   EXPECT_EQ(origin_psl.value(), u"sub.example.com");
+}
+
+TEST(WebAuthnUiHelpersTest, GetProviderIcon) {
+  using CredentialInfo =
+      AuthenticatorRequestDialogModel::Mechanism::CredentialInfo;
+  using device::AuthenticatorType;
+
+  auto credential_info = [](AuthenticatorType source,
+                            bool is_apple_passwords = false) {
+    return CredentialInfo(source, /*user_id_in=*/{},
+                          /*last_used_time_in=*/std::nullopt,
+                          is_apple_passwords);
+  };
+
+  EXPECT_EQ(webauthn_ui_helpers::GetProviderIcon(
+                credential_info(AuthenticatorType::kEnclave)),
+            &GooglePasswordManagerVectorIcon());
+  EXPECT_EQ(webauthn_ui_helpers::GetProviderIcon(
+                credential_info(AuthenticatorType::kICloudKeychain,
+                                /*is_apple_passwords=*/true)),
+            &kApplePasswordsColorCustomIcon);
+  EXPECT_EQ(webauthn_ui_helpers::GetProviderIcon(
+                credential_info(AuthenticatorType::kICloudKeychain,
+                                /*is_apple_passwords=*/false)),
+            nullptr);
+  EXPECT_EQ(webauthn_ui_helpers::GetProviderIcon(
+                credential_info(AuthenticatorType::kWinNative)),
+            &kWindowsHelloColorCustomIcon);
+  EXPECT_EQ(webauthn_ui_helpers::GetProviderIcon(
+                credential_info(AuthenticatorType::kTouchID)),
+            &vector_icons::kProductRefreshIcon);
+
+  // Other sources have no provider icon.
+  EXPECT_EQ(webauthn_ui_helpers::GetProviderIcon(
+                credential_info(AuthenticatorType::kPhone)),
+            nullptr);
+  EXPECT_EQ(webauthn_ui_helpers::GetProviderIcon(
+                credential_info(AuthenticatorType::kOther)),
+            nullptr);
+}
+
+// Verifies that `kApplePasswordsColorCustomIcon` is only shown for macOS 15+
+// credentials confirmed to belong to Apple's built-in Passwords app
+// (`is_apple_passwords == true`), while third-party credential provider
+// extensions (e.g., Bitwarden, 1Password) and pre-macOS 15 ("iCloud Keychain")
+// fall back to the generic passkey icon across both modal presentations.
+// Regression test for crbug.com/578112294.
+TEST_F(AuthenticatorRequestDialogControllerTest,
+       ModalProviderIconsForApplePasswordsAndThirdPartyProviders) {
+  device::DiscoverableCredentialMetadata apple_passwords_cred(
+      device::AuthenticatorType::kICloudKeychain, "rp.com", {10},
+      device::PublicKeyCredentialUserEntity({1}, "apple_user", std::nullopt),
+      "Passwords");
+  apple_passwords_cred.is_apple_passwords = true;
+
+  device::DiscoverableCredentialMetadata third_party_cred(
+      device::AuthenticatorType::kICloudKeychain, "rp.com", {11},
+      device::PublicKeyCredentialUserEntity({2}, "bitwarden_user",
+                                            std::nullopt),
+      "Bitwarden");
+  third_party_cred.is_apple_passwords = false;
+
+  device::DiscoverableCredentialMetadata legacy_ickc_cred(
+      device::AuthenticatorType::kICloudKeychain, "rp.com", {12},
+      device::PublicKeyCredentialUserEntity({3}, "legacy_user", std::nullopt),
+      "iCloud Keychain");
+  legacy_ickc_cred.is_apple_passwords = false;
+
+  const gfx::VectorIcon& generic_passkey_icon =
+      features::IsRoundedIconsEnabled() ? vector_icons::kPasskeyIcon
+                                        : vector_icons::kPasskeyOldIcon;
+
+  for (const UIPresentation presentation :
+       {UIPresentation::kModal, UIPresentation::kModalImmediate}) {
+    SCOPED_TRACE(static_cast<int>(presentation));
+    base::test::ScopedFeatureList feature_list{
+        device::kWebAuthnModalProviderIcons};
+
+    auto model =
+        base::MakeRefCounted<AuthenticatorRequestDialogModel>(main_rfh());
+    AuthenticatorRequestDialogController controller(model.get(), main_rfh());
+    controller.set_allow_icloud_keychain(true);
+    controller.SetUIPresentation(presentation);
+
+    TransportAvailabilityInfo tai;
+    tai.request_type = device::FidoRequestType::kGetAssertion;
+    tai.has_empty_allow_list = true;
+    tai.available_transports = {AuthenticatorTransport::kInternal};
+    tai.has_icloud_keychain = true;
+    tai.has_icloud_keychain_credential = device::FidoRequestHandlerBase::
+        RecognizedCredential::kHasRecognizedCredential;
+    tai.recognized_credentials = {apple_passwords_cred, third_party_cred,
+                                  legacy_ickc_cred};
+
+    UpdateModelBeforeStartFlow(model.get(), tai, /*is_off_the_record=*/false);
+    controller.StartFlow(std::move(tai), {});
+    EXPECT_EQ(model->step(), Step::kMechanismSelection);
+
+    auto find_mechanism = [&](std::u16string_view username)
+        -> const AuthenticatorRequestDialogModel::Mechanism* {
+      auto it =
+          std::ranges::find(model->mechanisms, username,
+                            &AuthenticatorRequestDialogModel::Mechanism::name);
+      return it != model->mechanisms.end() ? &*it : nullptr;
+    };
+
+    const auto* apple_mech = find_mechanism(u"apple_user");
+    ASSERT_TRUE(apple_mech);
+    EXPECT_EQ(&*apple_mech->icon, &kApplePasswordsColorCustomIcon);
+
+    const auto* third_party_mech = find_mechanism(u"bitwarden_user");
+    ASSERT_TRUE(third_party_mech);
+    EXPECT_EQ(&*third_party_mech->icon, &generic_passkey_icon);
+
+    const auto* legacy_mech = find_mechanism(u"legacy_user");
+    ASSERT_TRUE(legacy_mech);
+    EXPECT_EQ(&*legacy_mech->icon, &generic_passkey_icon);
+  }
+
+  // When `kWebAuthnModalProviderIcons` is disabled, standard `kModal` should
+  // use the generic passkey icon even for `is_apple_passwords == true`.
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndDisableFeature(device::kWebAuthnModalProviderIcons);
+
+    auto model =
+        base::MakeRefCounted<AuthenticatorRequestDialogModel>(main_rfh());
+    AuthenticatorRequestDialogController controller(model.get(), main_rfh());
+    controller.set_allow_icloud_keychain(true);
+    controller.SetUIPresentation(UIPresentation::kModal);
+
+    TransportAvailabilityInfo tai;
+    tai.request_type = device::FidoRequestType::kGetAssertion;
+    tai.has_empty_allow_list = true;
+    tai.available_transports = {AuthenticatorTransport::kInternal};
+    tai.has_icloud_keychain = true;
+    tai.has_icloud_keychain_credential = device::FidoRequestHandlerBase::
+        RecognizedCredential::kHasRecognizedCredential;
+    tai.recognized_credentials = {apple_passwords_cred, third_party_cred};
+
+    UpdateModelBeforeStartFlow(model.get(), tai, /*is_off_the_record=*/false);
+    controller.StartFlow(std::move(tai), {});
+    EXPECT_EQ(model->step(), Step::kMechanismSelection);
+
+    ASSERT_GE(model->mechanisms.size(), 2u);
+    for (const auto& mech : model->mechanisms) {
+      if (std::holds_alternative<
+              AuthenticatorRequestDialogModel::Mechanism::Credential>(
+              mech.type)) {
+        EXPECT_EQ(&*mech.icon, &generic_passkey_icon);
+      }
+    }
+  }
 }

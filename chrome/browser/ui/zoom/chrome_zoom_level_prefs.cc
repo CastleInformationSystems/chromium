@@ -65,11 +65,12 @@ ChromeZoomLevelPrefs::ChromeZoomLevelPrefs(
     : pref_service_(pref_service),
       zoom_event_manager_(zoom_event_manager),
       host_zoom_map_(nullptr) {
-  DCHECK(pref_service_);
+  CHECK(pref_service_, base::NotFatalUntil::M162);
 
-  DCHECK(!partition_path.empty());
-  DCHECK((partition_path == profile_path) ||
-         profile_path.IsParent(partition_path));
+  CHECK(!partition_path.empty(), base::NotFatalUntil::M162);
+  CHECK(
+      (partition_path == profile_path) || profile_path.IsParent(partition_path),
+      base::NotFatalUntil::M162);
   base::FilePath partition_relative_path;
   profile_path.AppendRelativePath(partition_path, &partition_relative_path);
   partition_key_ = GetPartitionKey(partition_relative_path);
@@ -154,7 +155,7 @@ void ChromeZoomLevelPrefs::OnZoomLevelChanged(
 }
 
 // TODO(wjmaclean): Remove the dictionary_path once the migration code is
-// removed. crbug.com/420643
+// removed. crbug.com/40387789
 void ChromeZoomLevelPrefs::ExtractPerHostZoomLevels(
     const base::DictValue& host_zoom_dictionary,
     bool sanitize_partition_host_zoom_levels) {
@@ -177,7 +178,7 @@ void ChromeZoomLevelPrefs::ExtractPerHostZoomLevels(
 
     // Filter out A) the empty host, B) zoom levels equal to the default; and
     // remember them, so that we can later erase them from Prefs.
-    // Values of type A and B could have been stored due to crbug.com/364399.
+    // Values of type A and B could have been stored due to crbug.com/40361379.
     // Values of type B could further have been stored before the default zoom
     // level was set to its current value. In either case, SetZoomLevelForHost
     // will ignore type B values, thus, to have consistency with HostZoomMap's
@@ -219,8 +220,8 @@ void ChromeZoomLevelPrefs::ExtractPerHostZoomLevels(
 void ChromeZoomLevelPrefs::InitHostZoomMap(
     content::HostZoomMap* host_zoom_map) {
   // This init function must be called only once.
-  DCHECK(!host_zoom_map_);
-  DCHECK(host_zoom_map);
+  CHECK(!host_zoom_map_, base::NotFatalUntil::M162);
+  CHECK(host_zoom_map, base::NotFatalUntil::M162);
   host_zoom_map_ = host_zoom_map;
 
   // Initialize the default zoom level.

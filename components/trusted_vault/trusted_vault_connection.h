@@ -5,6 +5,7 @@
 #ifndef COMPONENTS_TRUSTED_VAULT_TRUSTED_VAULT_CONNECTION_H_
 #define COMPONENTS_TRUSTED_VAULT_TRUSTED_VAULT_CONNECTION_H_
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <set>
@@ -23,10 +24,17 @@ enum SecurityDomainMember_MemberType : int;
 
 namespace trusted_vault {
 
+enum class SecurityDomainId;
 class SecureBoxKeyPair;
 class SecureBoxPublicKey;
 
 enum class TrustedVaultRegistrationStatus {
+  // Used when registration was not attempted (e.g. factor is already
+  // registered or local state is not sufficient).
+  kRegistrationNotAttempted,
+  // Used when an in-flight registration was cancelled.
+  kRegistrationCancelled,
+  // Used when registration was successful.
   kSuccess,
   // Used when member corresponding to authentication factor already exists and
   // local keys that were sent as part of the request aren't stale.
@@ -71,6 +79,51 @@ enum class TrustedVaultDownloadKeysStatus {
   // Used for all http and protocol errors, when no statuses above fits.
   kOtherError,
 };
+
+enum class TrustedVaultDownloadPasswordPublicKeyStatus {
+  kSuccess,
+  // Used when request wasn't sent due to transient auth error that prevented
+  // fetching an access token.
+  kTransientAccessTokenFetchError,
+  // Used when request wasn't sent due to persistent auth error that prevented
+  // fetching an access token.
+  kPersistentAccessTokenFetchError,
+  // Used when request wasn't sent because primary account changed meanwhile.
+  kPrimaryAccountChangeAccessTokenFetchError,
+  // Used for all network errors.
+  kNetworkError,
+  // Used for all http and protocol errors, when no statuses above fits.
+  kOtherError,
+};
+
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+// LINT.IfChange(TrustedVaultKeyRotationStatus)
+enum class TrustedVaultKeyRotationStatus {
+  kSuccess = 0,
+  // Used when base epoch doesn't match current epoch of the security domain.
+  kLocalDataObsolete = 1,
+  // Used when rotated shared member keys don't match current members.
+  kMembershipMismatch = 2,
+  // Used when security domain has no members.
+  kEmptySecurityDomain = 3,
+  // Used when request wasn't sent due to transient auth error that prevented
+  // fetching an access token.
+  kTransientAccessTokenFetchError = 4,
+  // Used when request wasn't sent due to persistent auth error that prevented
+  // fetching an access token.
+  kPersistentAccessTokenFetchError = 5,
+  // Used when request wasn't sent because primary account changed meanwhile.
+  kPrimaryAccountChangeAccessTokenFetchError = 6,
+  // Used for all network errors.
+  kNetworkError = 7,
+  // Used when member proof verification fails locally.
+  kKeyProofsVerificationFailed = 8,
+  // Used for all http and protocol errors not covered by the above.
+  kOtherError = 9,
+  kMaxValue = kOtherError,
+};
+// LINT.ThenChange(/tools/metrics/histograms/metadata/trusted_vault/enums.xml:TrustedVaultKeyRotationStatus)
 
 // This enum is used in histograms. These values are persisted to logs. Entries
 // should not be renumbered and numeric values should never be reused, only add
@@ -210,6 +263,7 @@ using LocalPhysicalDevice =
     base::StrongAlias<class LocalPhysicalDeviceTag, std::monostate>;
 using LockScreenKnowledgeFactor =
     base::StrongAlias<class VirtualDeviceTag, std::monostate>;
+using GaiaPassword = base::StrongAlias<class GaiaPasswordTag, std::monostate>;
 using ICloudKeychain =
     base::StrongAlias<class ICloudKeychainTag, std::monostate>;
 // UnspecifiedAuthenticationFactorType carries a type hint for the backend.
@@ -221,7 +275,8 @@ using AuthenticationFactorTypeAndRegistrationParams =
                  LockScreenKnowledgeFactor,
                  UnspecifiedAuthenticationFactorType,
                  GpmPinMetadata,
-                 ICloudKeychain>;
+                 ICloudKeychain,
+                 GaiaPassword>;
 
 struct TrustedVaultKeyAndVersion {
   TrustedVaultKeyAndVersion(const std::vector<uint8_t>& key, int version);
@@ -265,6 +320,15 @@ class TrustedVaultConnection {
   using DownloadAuthenticationFactorsRegistrationStateCallback =
       base::OnceCallback<void(
           DownloadAuthenticationFactorsRegistrationStateResult)>;
+  using DownloadGaiaPasswordPublicKeyCallback =
+      base::OnceCallback<void(TrustedVaultDownloadPasswordPublicKeyStatus,
+                              const std::vector<uint8_t>&)>;
+  // The result of attempting to rotate the shared key of a security domain. If
+  // the status is `kSuccess`, `new_key_version` carries the new version of the
+  // security domain, otherwise it's zero.
+  using RotateSharedKeyCallback =
+      base::OnceCallback<void(TrustedVaultKeyRotationStatus,
+                              /*new_key_version=*/int)>;
 
   // Used to control ongoing request lifetime, destroying Request object causes
   // request cancellation.
@@ -291,6 +355,7 @@ class TrustedVaultConnection {
   // TODO(crbug.com/406191378): Rename to ...RecoveryFactor.
   [[nodiscard]] virtual std::unique_ptr<Request> RegisterAuthenticationFactor(
       const CoreAccountInfo& account_info,
+      SecurityDomainId security_domain,
       const MemberKeysSource& member_keys_source,
       const SecureBoxPublicKey& authentication_factor_public_key,
       AuthenticationFactorTypeAndRegistrationParams
@@ -302,6 +367,7 @@ class TrustedVaultConnection {
   // succeed only if constant key is the only key known server-side.
   [[nodiscard]] virtual std::unique_ptr<Request> RegisterLocalDeviceWithoutKeys(
       const CoreAccountInfo& account_info,
+      SecurityDomainId security_domain,
       const SecureBoxPublicKey& device_public_key,
       RegisterAuthenticationFactorCallback callback) = 0;
 
@@ -311,6 +377,7 @@ class TrustedVaultConnection {
   // |callback| call or until request needs to be cancelled.
   [[nodiscard]] virtual std::unique_ptr<Request> DownloadNewKeys(
       const CoreAccountInfo& account_info,
+      SecurityDomainId security_domain,
       const TrustedVaultKeyAndVersion& last_trusted_vault_key_and_version,
       std::unique_ptr<SecureBoxKeyPair> device_key_pair,
       DownloadNewKeysCallback callback) = 0;
@@ -321,7 +388,29 @@ class TrustedVaultConnection {
   [[nodiscard]] virtual std::unique_ptr<Request>
   DownloadIsRecoverabilityDegraded(
       const CoreAccountInfo& account_info,
+      SecurityDomainId security_domain,
       IsRecoverabilityDegradedCallback callback) = 0;
+
+  // Asynchronously attempts to download the Gaia password public key from the
+  // trusted vault server. Caller should hold returned request object until
+  // |callback| call or until request needs to be cancelled.
+  [[nodiscard]] virtual std::unique_ptr<Request> DownloadGaiaPasswordPublicKey(
+      const CoreAccountInfo& account_info,
+      DownloadGaiaPasswordPublicKeyCallback callback) = 0;
+
+  // Asynchronously attempts to rotate the shared key stored in a security
+  // domain to `new_trusted_vault_key`. Fetches the current members of the
+  // security domain, verifies their member proofs against
+  // `last_trusted_vault_key_and_version` (whose `version` must be strictly
+  // positive), and sends the rotation request to the trusted vault server.
+  // Caller should hold returned request object until `callback` call or until
+  // request needs to be cancelled.
+  [[nodiscard]] virtual std::unique_ptr<Request> RotateSharedKey(
+      const CoreAccountInfo& account_info,
+      SecurityDomainId security_domain,
+      const TrustedVaultKeyAndVersion& last_trusted_vault_key_and_version,
+      const std::vector<uint8_t>& new_trusted_vault_key,
+      RotateSharedKeyCallback callback) = 0;
 
   // Enumerates the members of the security domain and determines the
   // recoverability of the security domain. (See the values of
@@ -332,6 +421,7 @@ class TrustedVaultConnection {
   [[nodiscard]] virtual std::unique_ptr<Request>
   DownloadAuthenticationFactorsRegistrationState(
       const CoreAccountInfo& account_info,
+      SecurityDomainId security_domain,
       DownloadAuthenticationFactorsRegistrationStateCallback callback,
       base::RepeatingClosure keep_alive_callback) = 0;
 
@@ -347,6 +437,7 @@ class TrustedVaultConnection {
   [[nodiscard]] virtual std::unique_ptr<Request>
   DownloadAuthenticationFactorsRegistrationState(
       const CoreAccountInfo& account_info,
+      SecurityDomainId security_domain,
       std::set<trusted_vault_pb::SecurityDomainMember_MemberType>
           recovery_factor_filter,
       DownloadAuthenticationFactorsRegistrationStateCallback callback,

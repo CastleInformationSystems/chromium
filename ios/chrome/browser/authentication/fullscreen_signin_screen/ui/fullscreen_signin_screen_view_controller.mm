@@ -9,23 +9,20 @@
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_context_style.h"
 #import "ios/chrome/browser/authentication/ui_bundled/views/identity_button_control.h"
 #import "ios/chrome/browser/first_run/public/first_run_constants.h"
-#import "ios/chrome/browser/settings/ui_bundled/elements/enterprise_info_popover_view_controller.h"
-#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/elements/activity_overlay_view.h"
 #import "ios/chrome/browser/shared/ui/image/image_names.h"
 #import "ios/chrome/browser/shared/ui/symbols/symbols.h"
-#import "ios/chrome/common/string_util.h"
 #import "ios/chrome/common/ui/button_stack/button_stack_configuration.h"
 #import "ios/chrome/common/ui/colors/semantic_color_names.h"
-#import "ios/chrome/common/ui/elements/popover_label_view_controller.h"
 #import "ios/chrome/common/ui/util/constraints_ui_util.h"
 #import "ios/chrome/grit/ios_branded_strings.h"
 #import "ios/chrome/grit/ios_strings.h"
+#import "ui/base/device_form_factor.h"
 #import "ui/base/l10n/l10n_util.h"
 
 namespace {
 
-// Top margin for the managed icon in the enteprised image view
+// Top margin for the managed icon in the enterprise image view.
 constexpr CGFloat kTopMarginForManagedIcon = 16.;
 
 // Point size of enterprise icon in the bottom view.
@@ -63,6 +60,8 @@ NSString* const kCollaborationSigninHeaderBackground =
 @implementation FullscreenSigninScreenViewController {
   // Used to customize content on screen.
   SigninContextStyle _contextStyle;
+  // Default subtitle text before any `subtitleOverride` is applied.
+  NSString* _defaultSubtitleText;
 }
 
 @dynamic delegate;
@@ -70,9 +69,12 @@ NSString* const kCollaborationSigninHeaderBackground =
 @synthesize screenIntent = _screenIntent;
 @synthesize signinStatus = _signinStatus;
 @synthesize syncEnabled = _syncEnabled;
+@synthesize currentPrimaryIdentityEmail = _currentPrimaryIdentityEmail;
+@synthesize targetIdentityEmail = _targetIdentityEmail;
+@synthesize subtitleOverride = _subtitleOverride;
 
 - (instancetype)initWithContextStyle:(SigninContextStyle)contextStyle {
-  self = [super init];
+  self = [super initWithConfiguration:[[ButtonStackConfiguration alloc] init]];
   if (self) {
     _contextStyle = contextStyle;
   }
@@ -95,7 +97,7 @@ NSString* const kCollaborationSigninHeaderBackground =
 #if BUILDFLAG(IOS_USE_BRANDED_ASSETS)
   self.bannerName = kChromeSigninBannerImage;
   self.headerImage = MakeSymbolMulticolor(
-      CustomSymbolWithPointSize(kMulticolorChromeballSymbol, kHeaderImageSize));
+      SymbolWithPointSize(SymbolMulticolorChromeball, kHeaderImageSize));
 #else
   self.bannerName = kChromiumSigninBannerImage;
 #endif
@@ -112,7 +114,7 @@ NSString* const kCollaborationSigninHeaderBackground =
         case SigninScreenConsumerScreenIntentWelcomeWithoutUMAAndSignin:
           // Use in the context of the FRE dialog.
           self.titleText = [self FRESignInHeaderText];
-          self.subtitleText =
+          _defaultSubtitleText =
               self.syncEnabled
                   ? l10n_util::GetNSString(
                         IDS_IOS_FIRST_RUN_SIGNIN_BENEFITS_SUBTITLE_SHORT)
@@ -125,25 +127,24 @@ NSString* const kCollaborationSigninHeaderBackground =
     case SigninScreenConsumerSigninStatusForced: {
       self.titleText =
           l10n_util::GetNSString(IDS_IOS_FIRST_RUN_SIGNIN_TITLE_SIGNIN_FORCED);
-      self.subtitleText = l10n_util::GetNSString(
+      _defaultSubtitleText = l10n_util::GetNSString(
           IDS_IOS_FIRST_RUN_SIGNIN_SUBTITLE_SIGNIN_FORCED);
       break;
     }
     case SigninScreenConsumerSigninStatusDisabled: {
-      UIUserInterfaceIdiom idiom =
-          [[UIDevice currentDevice] userInterfaceIdiom];
-      if (idiom == UIUserInterfaceIdiomPad) {
+      if (ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET) {
         self.titleText =
             l10n_util::GetNSString(IDS_IOS_FIRST_RUN_WELCOME_SCREEN_TITLE_IPAD);
       } else {
         self.titleText = l10n_util::GetNSString(
             IDS_IOS_FIRST_RUN_WELCOME_SCREEN_TITLE_IPHONE);
       }
-      self.subtitleText =
+      _defaultSubtitleText =
           l10n_util::GetNSString(IDS_IOS_FIRST_RUN_WELCOME_SCREEN_SUBTITLE);
       break;
     }
   }
+  [self updateSubtitleText];
   [self generateDisclaimer];
 
   // Add `self.identityControl` if needed.
@@ -170,7 +171,7 @@ NSString* const kCollaborationSigninHeaderBackground =
             ? self.specificContentView.topAnchor
             : self.identityControl.bottomAnchor;
     UIImage* image = SymbolWithPalette(
-        CustomSymbolWithPointSize(kEnterpriseSymbol, kEnterpriseIconPointSize),
+        SymbolWithPointSize(SymbolEnterprise, kEnterpriseIconPointSize),
         @[ [UIColor colorNamed:kStaticGrey600Color] ]);
     UIImageView* enterpriseImageView =
         [[UIImageView alloc] initWithImage:image];
@@ -205,6 +206,7 @@ NSString* const kCollaborationSigninHeaderBackground =
   // Call super after setting up the strings and others, as required per super
   // class.
   [super viewDidLoad];
+  [self.delegate fullscreenSigninScreenViewControllerViewDidLoad:self];
 }
 
 #pragma mark - Properties
@@ -246,7 +248,8 @@ NSString* const kCollaborationSigninHeaderBackground =
   DCHECK_NE(self.signinStatus, SigninScreenConsumerSigninStatusDisabled);
   DCHECK(email);
   DCHECK(avatar);
-  self.personalizedButtonPrompt = givenName ? givenName : email;
+  self.personalizedButtonPrompt =
+      givenName ? givenName : (userName ? userName : email);
   [self updateUIForIdentityAvailable:YES];
   [self.identityControl setIdentityName:userName email:email managed:managed];
   [self.identityControl setIdentityAvatar:avatar];
@@ -260,43 +263,29 @@ NSString* const kCollaborationSigninHeaderBackground =
 - (void)setUIEnabled:(BOOL)UIEnabled {
   // For the disabled UI, show a spinner in the primary button.
   self.configuration.loading = !UIEnabled;
+  [self reloadConfiguration];
   self.view.userInteractionEnabled = UIEnabled;
+}
+
+- (void)setSubtitleOverride:(NSString*)subtitleOverride {
+  if (_subtitleOverride == subtitleOverride ||
+      [_subtitleOverride isEqual:subtitleOverride]) {
+    return;
+  }
+  _subtitleOverride = [subtitleOverride copy];
+  [self updateSubtitleText];
 }
 
 #pragma mark - Private
 
 // Generates the promo sign-in header string.
 - (NSString*)promoSignInHeaderText {
-  if (!FRESignInHeaderTextUpdate()) {
-    return l10n_util::GetNSString(IDS_IOS_UNO_UPGRADE_PROMO_SIGNIN_TITLE);
-  }
-
-  std::string armValue = kFRESignInHeaderTextUpdateParam.Get();
-
-  if (armValue == kFRESignInHeaderTextUpdateParamArm0) {
-    return l10n_util::GetNSString(IDS_IOS_UNO_UPGRADE_PROMO_SIGNIN_TITLE_0);
-  } else if (armValue == kFRESignInHeaderTextUpdateParamArm1) {
-    return l10n_util::GetNSString(IDS_IOS_UNO_UPGRADE_PROMO_SIGNIN_TITLE_1);
-  }
-
-  return l10n_util::GetNSString(IDS_IOS_UNO_UPGRADE_PROMO_SIGNIN_TITLE);
+  return l10n_util::GetNSString(IDS_IOS_UNO_UPGRADE_PROMO_SIGNIN_TITLE_1);
 }
 
 // Generates the FRE sign-in header string.
 - (NSString*)FRESignInHeaderText {
-  if (!FRESignInHeaderTextUpdate()) {
-    return l10n_util::GetNSString(IDS_IOS_FIRST_RUN_SIGNIN_TITLE);
-  }
-
-  std::string armValue = kFRESignInHeaderTextUpdateParam.Get();
-
-  if (armValue == kFRESignInHeaderTextUpdateParamArm0) {
-    return l10n_util::GetNSString(IDS_IOS_FIRST_RUN_SIGNIN_TITLE_0);
-  } else if (armValue == kFRESignInHeaderTextUpdateParamArm1) {
-    return l10n_util::GetNSString(IDS_IOS_FIRST_RUN_SIGNIN_TITLE_1);
-  }
-
-  return l10n_util::GetNSString(IDS_IOS_FIRST_RUN_SIGNIN_TITLE);
+  return l10n_util::GetNSString(IDS_IOS_FIRST_RUN_SIGNIN_TITLE_1);
 }
 
 // Generates the footer string.
@@ -366,14 +355,31 @@ NSString* const kCollaborationSigninHeaderBackground =
       self.headerImageType = PromoStyleImageType::kImage;
       self.titleText =
           l10n_util::GetNSString(IDS_IOS_SIGNIN_GROUP_COLLABORATION_TITLE);
-      self.subtitleText =
+      _defaultSubtitleText =
           l10n_util::GetNSString(IDS_IOS_SIGNIN_GROUP_COLLABORATION_SUBTITLE);
+      break;
+    }
+    case SigninContextStyle::kDeeplinkSignin: {
+      if (self.currentPrimaryIdentityEmail) {
+        CHECK(self.targetIdentityEmail);
+        self.titleText =
+            l10n_util::GetNSString(IDS_IOS_DEEPLINK_ACCOUNT_SWITCH_TITLE);
+        _defaultSubtitleText = l10n_util::GetNSStringF(
+            IDS_IOS_DEEPLINK_ACCOUNT_SWITCH_SUBTITLE,
+            base::SysNSStringToUTF16(self.currentPrimaryIdentityEmail),
+            base::SysNSStringToUTF16(self.targetIdentityEmail));
+      } else {
+        self.titleText =
+            l10n_util::GetNSString(IDS_IOS_UNO_UPGRADE_PROMO_SIGNIN_TITLE_1);
+        _defaultSubtitleText =
+            l10n_util::GetNSString(IDS_IOS_DEEPLINK_SIGNIN_SUBTITLE);
+      }
       break;
     }
     case SigninContextStyle::kDefault: {
       // Use in the context of the fullscreen sign-in promo dialog.
       self.titleText = [self promoSignInHeaderText];
-      self.subtitleText =
+      _defaultSubtitleText =
           self.syncEnabled
               ? l10n_util::GetNSString(
                     IDS_IOS_UNO_UPGRADE_PROMO_SIGNIN_SUBTITLE)
@@ -381,6 +387,15 @@ NSString* const kCollaborationSigninHeaderBackground =
                     IDS_IOS_UNO_UPGRADE_PROMO_SIGNIN_SUBTITLE_SYNC_DISABLED);
       break;
     }
+  }
+}
+
+// Updates `subtitleText` (and `subtitleLabel.text` if the view is loaded)
+// using `subtitleOverride` if present, or `_defaultSubtitleText` otherwise.
+- (void)updateSubtitleText {
+  self.subtitleText = self.subtitleOverride ?: _defaultSubtitleText;
+  if (self.viewLoaded) {
+    self.subtitleLabel.text = self.subtitleText;
   }
 }
 
@@ -395,25 +410,20 @@ NSString* const kCollaborationSigninHeaderBackground =
       self.configuration.secondaryActionString = l10n_util::GetNSString(
           IDS_IOS_PROMOS_MANAGER_ALERT_PROMO_DEFAULT_CANCEL_BUTTON_TEXT);
       break;
-    case SigninContextStyle::kDefault: {
-      if (FRESignInSecondaryActionLabelUpdate()) {
-        std::string signinValue =
-            kFRESignInSecondaryActionLabelUpdateParam.Get();
-        if (signinValue ==
-            kFRESignInSecondaryActionLabelUpdateParamStaySignedOut) {
-          self.configuration.secondaryActionString =
-              l10n_util::GetNSString(IDS_IOS_FIRST_RUN_SIGNIN_STAY_SIGNED_OUT);
-        } else {
-          // Fallback action when no valid value is provided.
-          self.configuration.secondaryActionString =
-              l10n_util::GetNSString(IDS_IOS_FIRST_RUN_SIGNIN_DONT_SIGN_IN);
-        }
-      } else {
-        // When the feature flag is disabled, default to the original string
+    case SigninContextStyle::kDeeplinkSignin:
+      if (self.currentPrimaryIdentityEmail) {
         self.configuration.secondaryActionString =
-            l10n_util::GetNSString(IDS_IOS_FIRST_RUN_SIGNIN_DONT_SIGN_IN);
+            l10n_util::GetNSString(IDS_IOS_DEEPLINK_ACCOUNT_SWITCH_NO_THANKS);
+        break;
+      } else {
+        self.configuration.secondaryActionString =
+            l10n_util::GetNSString(IDS_IOS_FIRST_RUN_SIGNIN_STAY_SIGNED_OUT);
       }
-    } break;
+      break;
+    case SigninContextStyle::kDefault:
+      self.configuration.secondaryActionString =
+          l10n_util::GetNSString(IDS_IOS_FIRST_RUN_SIGNIN_STAY_SIGNED_OUT);
+      break;
   }
 }
 

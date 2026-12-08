@@ -20,18 +20,13 @@ using SyncPresenterCompletionCallback = ProceduralBlock;
 // Protocol used to display sync-related UI.
 @protocol SyncPresenterCommands
 
-// Asks the presenter to display the reauthenticate the primary account.
-// The primary should be available.
-- (void)showPrimaryAccountReauth;
-
-// Asks the presenter to display the reauthenticate the primary account.
-// The primary should be available.
-// `completion` is executed after the UI is dismissed.
-- (void)showPrimaryAccountReauthWithDismissalCompletion:
-    (SyncPresenterCompletionCallback)completion;
-
 // Asks the presenter to display the sync encryption passphrase UI.
 - (void)showSyncPassphraseSettings;
+
+// Asks the presenter to display the sync encryption passphrase UI.
+// `completion` is executed after the UI is dismissed.
+- (void)showSyncPassphraseSettingsWithDismissalCompletion:
+    (SyncPresenterCompletionCallback)completion;
 
 // Presents the Google services settings.
 - (void)showGoogleServicesSettings;
@@ -59,7 +54,6 @@ using SyncPresenterCompletionCallback = ProceduralBlock;
                                                     completion:
                                                         (SyncPresenterCompletionCallback)
                                                             completion;
-;
 
 // Presents the help center article for the bookmarks limit exceeded error.
 - (void)showBookmarksLimitExceededHelp;

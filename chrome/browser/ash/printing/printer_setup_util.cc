@@ -6,12 +6,14 @@
 
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
+#include "base/i18n/language_tag.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/task/task_traits.h"
@@ -19,8 +21,8 @@
 #include "base/threading/scoped_blocking_call.h"
 #include "chrome/browser/ash/printing/cups_printers_manager.h"
 #include "chrome/browser/ash/printing/cups_printers_manager_factory.h"
-#include "chrome/browser/browser_process.h"
 #include "chromeos/printing/printer_configuration.h"
+#include "components/application_locale_storage/application_locale_storage.h"
 #include "components/crash/core/common/crash_keys.h"
 #include "content/public/browser/browser_thread.h"
 #include "printing/buildflags/buildflags.h"
@@ -40,13 +42,13 @@ namespace {
 
 void LogPrinterSetup(const chromeos::Printer& printer,
                      PrinterSetupResult result) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
 
   base::UmaHistogramEnumeration(
       printer.IsZeroconf()
           ? "Printing.CUPS.ZeroconfPrinterSetupResult.PrintPreview"
           : "Printing.CUPS.PrinterSetupResult.PrintPreview",
-      result, PrinterSetupResult::kMaxValue);
+      result);
 
   switch (result) {
     case PrinterSetupResult::kSuccess: {
@@ -100,9 +102,13 @@ void LogPrinterSetup(const chromeos::Printer& printer,
 
 // This runs on a ThreadPoolForegroundWorker and not the UI thread.
 std::optional<::printing::PrinterSemanticCapsAndDefaults>
-FetchCapabilitiesOnBlockingTaskRunner(const std::string& printer_id,
-                                      const std::string& locale) {
-  auto print_backend = ::printing::PrintBackend::CreateInstance(locale);
+FetchCapabilitiesOnBlockingTaskRunner(
+    const base::i18n::LanguageTag& application_locale,
+    const std::string& printer_id) {
+  // TODO(crbug.com/537371481): Migrate PrintBackend::CreateInstance() to take
+  // a base::i18n::LanguageTag for type safety.
+  auto print_backend = ::printing::PrintBackend::CreateInstance(
+      std::string(application_locale.tag_string()));
   base::ScopedBlockingCall scoped_blocking_call(FROM_HERE,
                                                 base::BlockingType::MAY_BLOCK);
 
@@ -169,9 +175,10 @@ void CapabilitiesFetchedFromService(
 }
 #endif  // BUILDFLAG(ENABLE_OOP_PRINTING)
 
-void FetchCapabilities(const std::string& printer_id,
+void FetchCapabilities(const base::i18n::LanguageTag& application_locale,
+                       const std::string& printer_id,
                        GetPrinterCapabilitiesCallback cb) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
 
 #if BUILDFLAG(ENABLE_OOP_PRINTING)
   if (::printing::IsOopPrintingEnabled()) {
@@ -196,18 +203,19 @@ void FetchCapabilities(const std::string& printer_id,
   // USER_VISIBLE because the result is displayed in the print preview dialog.
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-      base::BindOnce(FetchCapabilitiesOnBlockingTaskRunner, printer_id,
-                     g_browser_process->GetApplicationLocale()),
+      base::BindOnce(FetchCapabilitiesOnBlockingTaskRunner, application_locale,
+                     printer_id),
       std::move(cb));
 }
 
 void OnPrinterInstalled(
+    const ApplicationLocaleStorage* application_locale_storage,
     CupsPrintersManager* printers_manager,
     const chromeos::Printer& printer,
     base::OnceCallback<void(
         const std::optional<::printing::PrinterSemanticCapsAndDefaults>&)> cb,
     PrinterSetupResult result) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
 
   LogPrinterSetup(printer, result);
   if (result != PrinterSetupResult::kSuccess) {
@@ -215,15 +223,18 @@ void OnPrinterInstalled(
     return;
   }
   // Fetch settings off of the UI thread and invoke callback.
-  FetchCapabilities(printer.id(), std::move(cb));
+  FetchCapabilities(application_locale_storage->GetTag(), printer.id(),
+                    std::move(cb));
 }
 
 }  // namespace
 
-void SetUpPrinter(CupsPrintersManager* printers_manager,
+void SetUpPrinter(const ApplicationLocaleStorage* application_locale_storage,
+                  CupsPrintersManager* printers_manager,
                   const chromeos::Printer& printer,
                   GetPrinterCapabilitiesCallback cb) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK(application_locale_storage);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
 
   // Log printer configuration for selected printer.
   base::UmaHistogramEnumeration("Printing.CUPS.ProtocolUsed",
@@ -233,14 +244,15 @@ void SetUpPrinter(CupsPrintersManager* printers_manager,
   if (printers_manager->IsPrinterInstalled(printer)) {
     // Skip setup if the printer does not need to be installed.
     // Fetch settings off of the UI thread and invoke callback.
-    FetchCapabilities(printer.id(), std::move(cb));
+    FetchCapabilities(application_locale_storage->GetTag(), printer.id(),
+                      std::move(cb));
     return;
   }
 
   printers_manager->SetUpPrinter(
       printer, /*is_automatic_installation=*/true,
-      base::BindOnce(OnPrinterInstalled, printers_manager, printer,
-                     std::move(cb)));
+      base::BindOnce(OnPrinterInstalled, application_locale_storage,
+                     printers_manager, printer, std::move(cb)));
 }
 
 }  // namespace printing

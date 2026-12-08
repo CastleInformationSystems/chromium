@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "base/check_is_test.h"
+#include "base/check_op.h"
 #include "base/command_line.h"
 #include "base/debug/crash_logging.h"
 #include "base/debug/dump_without_crashing.h"
@@ -24,11 +25,11 @@
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/common/task_annotator.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
 #include "components/download/public/common/download_stats.h"
 #include "content/browser/about_url_loader_factory.h"
-#include "content/browser/attribution_reporting/attribution_manager.h"
 #include "content/browser/blob_storage/chrome_blob_storage_context.h"
 #include "content/browser/client_hints/client_hints.h"
 #include "content/browser/data_url_loader_factory.h"
@@ -67,6 +68,7 @@
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/download_utils.h"
 #include "content/public/browser/frame_accept_header.h"
+#include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/navigation_ui_data.h"
 #include "content/public/browser/network_service_instance.h"
 #include "content/public/browser/network_service_util.h"
@@ -84,11 +86,12 @@
 #include "content/public/common/url_utils.h"
 #include "content/public/common/webplugininfo.h"
 #include "media/media_buildflags.h"
-#include "mojo/public/cpp/bindings/receiver.h"
+#include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "net/base/features.h"
 #include "net/base/load_flags.h"
 #include "net/base/load_timing_info.h"
+#include "net/base/net_errors.h"
 #include "net/cert/sct_status_flags.h"
 #include "net/cert/signed_certificate_timestamp_and_status.h"
 #include "net/cookies/cookie_setting_override.h"
@@ -96,6 +99,7 @@
 #include "net/http/http_request_headers.h"
 #include "net/http/http_status_code.h"
 #include "net/ssl/ssl_info.h"
+#include "net/storage_access_api/status.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "net/url_request/redirect_util.h"
 #include "services/metrics/public/cpp/metrics_utils.h"
@@ -106,6 +110,8 @@
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/parsed_headers.h"
 #include "services/network/public/cpp/request_destination.h"
+#include "services/network/public/cpp/resource_request.h"
+#include "services/network/public/cpp/single_request_url_loader_factory.h"
 #include "services/network/public/cpp/url_loader_completion_status.h"
 #include "services/network/public/cpp/url_loader_factory_builder.h"
 #include "services/network/public/cpp/url_util.h"
@@ -121,6 +127,7 @@
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/blink/public/mojom/service_worker/service_worker_router_rule.mojom.h"
 #include "url/origin.h"
+#include "url/url_constants.h"
 
 #if BUILDFLAG(IS_ANDROID)
 #include "content/browser/android/content_url_loader_factory.h"
@@ -171,12 +178,11 @@ class NavigationLoaderInterceptorBrowserContainer
       const network::ResourceRequest& request,
       network::mojom::URLResponseHeadPtr* response_head,
       mojo::ScopedDataPipeConsumerHandle* response_body,
-      mojo::PendingRemote<network::mojom::URLLoader>* loader,
       mojo::PendingReceiver<network::mojom::URLLoaderClient>* client_receiver,
       blink::ThrottlingURLLoader* url_loader,
       bool* skip_other_interceptors) override {
     return browser_interceptor_->MaybeCreateLoaderForResponse(
-        status, request, response_head, response_body, loader, client_receiver,
+        status, request, response_head, response_body, client_receiver,
         url_loader);
   }
 
@@ -252,9 +258,7 @@ std::unique_ptr<network::ResourceRequest> CreateResourceRequest(
         url_loader_network_observer,
     mojo::PendingRemote<network::mojom::DevToolsObserver> devtools_observer,
     mojo::PendingRemote<network::mojom::DeviceBoundSessionAccessObserver>
-        device_bound_session_observer,
-    mojo::PendingRemote<network::mojom::AcceptCHFrameObserver>
-        accept_ch_frame_observer) {
+        device_bound_session_observer) {
   auto new_request = CreateResourceRequestForNavigation(
       request_info.common_params->method, request_info.common_params->url,
       request_info.common_params->request_destination,
@@ -273,15 +277,11 @@ std::unique_ptr<network::ResourceRequest> CreateResourceRequest(
       std::move(device_bound_session_observer);
   new_request->trusted_params->client_security_state =
       request_info.client_security_state.Clone();
-  new_request->trusted_params->accept_ch_frame_observer =
-      std::move(accept_ch_frame_observer);
   new_request->trusted_params->allow_cookies_from_browser =
       request_info.allow_cookies_from_browser;
   new_request->is_outermost_main_frame = request_info.is_outermost_main_frame;
   new_request->request_initiator = request_info.common_params->initiator_origin;
   new_request->headers.AddHeadersFromString(request_info.begin_params->headers);
-  new_request->devtools_accepted_stream_types =
-      request_info.devtools_accepted_stream_types;
   // For ResourceType purposes, fenced frames are considered a kSubFrame.
   new_request->resource_type =
       static_cast<int>(request_info.is_outermost_main_frame
@@ -301,7 +301,7 @@ std::unique_ptr<network::ResourceRequest> CreateResourceRequest(
 
   // Sync loads should have maximum priority and should be the only
   // requests that have the ignore limits flag set.
-  DCHECK(!(load_flags & net::LOAD_IGNORE_LIMITS));
+  CHECK(!(load_flags & net::LOAD_IGNORE_LIMITS), base::NotFatalUntil::M160);
 
   new_request->load_flags = load_flags;
 
@@ -318,7 +318,7 @@ std::unique_ptr<network::ResourceRequest> CreateResourceRequest(
   }
 
   new_request->upgrade_if_insecure = request_info.upgrade_if_insecure;
-  new_request->throttling_profile_id = request_info.devtools_frame_token;
+  new_request->throttling_profile_id = request_info.devtools_throttling_token;
   new_request->transition_type = request_info.common_params->transition;
   new_request->is_reload_navigation = NavigationTypeUtils::IsReload(
       request_info.common_params->navigation_type);
@@ -330,23 +330,24 @@ std::unique_ptr<network::ResourceRequest> CreateResourceRequest(
         *request_info.begin_params->trust_token_params;
   }
 
+  const bool is_storage_access_grant_eligible =
+      frame_tree_node->current_frame_host()
+          ->document_associated_data()
+          .cookie_setting_overrides()
+          .Has(net::CookieSettingOverride::kStorageAccessGrantEligible);
+
+  const bool is_same_origin_initiator =
+      request_info.begin_params->initiator_frame_token ==
+          frame_tree_node->current_frame_host()->GetFrameToken() &&
+      frame_tree_node->current_frame_host()
+          ->GetLastCommittedOrigin()
+          .IsSameOriginWith(request_info.common_params->url);
+
   new_request->storage_access_api_status =
-      request_info.begin_params->storage_access_api_status;
+      is_storage_access_grant_eligible && is_same_origin_initiator
+          ? net::StorageAccessApiStatus::kAccessViaAPI
+          : net::StorageAccessApiStatus::kNone;
 
-  WebContentsImpl* web_contents = static_cast<WebContentsImpl*>(
-      WebContents::FromFrameTreeNodeId(frame_tree_node->frame_tree_node_id()));
-  new_request->attribution_reporting_support =
-      web_contents ? web_contents->GetAttributionSupport()
-                   : AttributionManager::GetAttributionSupport(
-                         /*client_os_disabled=*/false);
-
-  new_request->attribution_reporting_eligibility =
-      request_info.begin_params->impression.has_value()
-          ? network::mojom::AttributionReportingEligibility::kNavigationSource
-          : network::mojom::AttributionReportingEligibility::kUnset;
-
-  new_request->shared_storage_writable_eligible =
-      request_info.shared_storage_writable_eligible;
   new_request->is_ad_tagged = request_info.is_ad_tagged;
 
   new_request->skip_service_worker =
@@ -375,15 +376,14 @@ std::unique_ptr<network::ResourceRequest> CreateResourceRequest(
   return new_request;
 }
 
-// Called for requests that we don't have a URLLoaderFactory for.
-void UnknownSchemeCallback(
-    bool handled_externally,
+// Called for terminal requests that complete immediately with a network error.
+void CompleteWithNetErrorCallback(
+    net::Error net_error,
     const network::ResourceRequest& /* resource_request */,
-    mojo::PendingReceiver<network::mojom::URLLoader> receiver,
+    mojo::PendingReceiver<network::mojom::URLLoader> /* receiver */,
     mojo::PendingRemote<network::mojom::URLLoaderClient> client) {
   mojo::Remote<network::mojom::URLLoaderClient>(std::move(client))
-      ->OnComplete(network::URLLoaderCompletionStatus(
-          handled_externally ? net::ERR_ABORTED : net::ERR_UNKNOWN_URL_SCHEME));
+      ->OnComplete(network::URLLoaderCompletionStatus(net_error));
 }
 
 void LogQueueTimeHistogram(std::string_view name,
@@ -510,6 +510,17 @@ void CheckParsedHeadersEquals(const network::mojom::ParsedHeadersPtr& lhs,
     adjusted_lhs->critical_ch = std::nullopt;
     adjusted_lhs->client_hints_ignored_due_to_clear_site_data_header = true;
   }
+
+  // The parsed Connection-Allowlist header holds a copy of the response URL,
+  // which is used to construct violation reports. If devtools protocol or
+  // similar is used to tinker with the navigation URL, it's possible for there
+  // to be a mismatch between the two sets of headers. For now, force the two
+  // URLs to be equal, in order to prevent this check from failing.
+  if (base::FeatureList::IsEnabled(network::features::kConnectionAllowlists)) {
+    adjusted_lhs->connection_allowlists.response_url =
+        rhs->connection_allowlists.response_url;
+  }
+
   if (mojo::Equals(adjusted_lhs, rhs)) {
     return;
   }
@@ -554,10 +565,12 @@ void CheckParsedHeadersEquals(const network::mojom::ParsedHeadersPtr& lhs,
   CHECK(mojo::Equals(adjusted_lhs->content_language, rhs->content_language));
   CHECK(mojo::Equals(adjusted_lhs->no_vary_search_with_parse_error,
                      rhs->no_vary_search_with_parse_error));
-  CHECK(mojo::Equals(adjusted_lhs->observe_browsing_topics,
-                     rhs->observe_browsing_topics));
   CHECK(mojo::Equals(adjusted_lhs->allow_cross_origin_event_reporting,
                      rhs->allow_cross_origin_event_reporting));
+  CHECK(mojo::Equals(adjusted_lhs->declarative_performance_observer_policy,
+                     rhs->declarative_performance_observer_policy));
+  CHECK(mojo::Equals(adjusted_lhs->prefetch_activation_beacon_endpoint,
+                     rhs->prefetch_activation_beacon_endpoint));
   NOTREACHED() << "The parsed headers don't match, but we don't know which "
                   "field does not match. Please add a DCHECK before this one "
                   "checking for the missing field.";
@@ -661,7 +674,7 @@ NavigationURLLoaderImpl::~NavigationURLLoaderImpl() {
   // received without receiving any headers looks broken, anyways.
   if (!received_response_ && (!status_ || status_->error_code != net::OK)) {
     blink::RecordLoadHistograms(
-        url::Origin::Create(url_), resource_request_->destination,
+        url::Origin::Create(url_), resource_request().destination,
         status_ ? status_->error_code : net::ERR_ABORTED);
   }
 }
@@ -669,8 +682,8 @@ NavigationURLLoaderImpl::~NavigationURLLoaderImpl() {
 void NavigationURLLoaderImpl::Start() {
   TRACE_EVENT("navigation", "NavigationURLLoaderImpl::Start",
               perfetto::Flow::FromPointer(this));
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK(!started_);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
+  CHECK(!started_, base::NotFatalUntil::M160);
   started_ = true;
 
   resource_request_->headers.SetHeader(
@@ -698,7 +711,8 @@ void NavigationURLLoaderImpl::Start() {
           url_loader_factory::Create(
               ContentBrowserClient::URLLoaderFactoryType::kNavigation,
               url_loader_factory::TerminalParams::ForNonNetwork(
-                  CreateWebUIURLLoaderFactory(
+                  CreateWebUIURLLoaderFactoryWithoutOriginLock(
+                      WebUIURLLoaderFactoryPasskey::GetPassKey(),
                       frame_tree_node->current_frame_host(), scheme, {}),
                   network::mojom::kBrowserProcessId),
               url_loader_factory::ContentClientParams(
@@ -706,13 +720,12 @@ void NavigationURLLoaderImpl::Start() {
                   frame_tree_node->current_frame_host()
                       ->GetProcess()
                       ->GetDeprecatedID(),
-                  resource_request_->request_initiator.value_or(url::Origin()),
+                  resource_request().request_initiator.value_or(url::Origin()),
                   net::IsolationInfo(),
                   ukm::SourceIdObj::FromInt64(ukm_source_id_),
                   /*bypass_redirect_checks=*/nullptr,
                   frame_tree_node->navigation_request()->GetNavigationId(),
-                  GetUIThreadTaskRunner(
-                      {BrowserTaskType::kNavigationNetworkResponse}))),
+                  GetNavigationNetworkResponseTaskRunner())),
           /*additional_throttles=*/{});
       return;
     }
@@ -741,7 +754,7 @@ void NavigationURLLoaderImpl::CreateInterceptors() {
         prefetched_signed_exchange_interceptor =
             prefetched_signed_exchange_cache_->MaybeCreateInterceptor(
                 url_, frame_tree_node_id_,
-                resource_request_->trusted_params->isolation_info);
+                resource_request().trusted_params->isolation_info);
     prefetched_signed_exchange_cache_.reset();
     if (prefetched_signed_exchange_interceptor) {
       interceptors_.push_back(
@@ -753,7 +766,7 @@ void NavigationURLLoaderImpl::CreateInterceptors() {
   if (service_worker_handle_) {
     auto service_worker_interceptor =
         ServiceWorkerMainResourceLoaderInterceptor::CreateForNavigation(
-            resource_request_->url, service_worker_handle_->AsWeakPtr(),
+            resource_request().url, service_worker_handle_->AsWeakPtr(),
             *request_info_);
     // The interceptor may not be created in certain cases (e.g., the origin
     // is not secure).
@@ -766,8 +779,7 @@ void NavigationURLLoaderImpl::CreateInterceptors() {
         interceptors_.push_back(std::make_unique<PrefetchURLLoaderInterceptor>(
             PrefetchServiceWorkerState::kControlled,
             service_worker_handle_->AsWeakPtr(), frame_tree_node_id_,
-            request_info_->initiator_document_token,
-            request_info_->prefetch_serving_page_metrics_container));
+            request_info_->initiator_document_token));
       }
 
       interceptors_.push_back(std::move(service_worker_interceptor));
@@ -789,8 +801,7 @@ void NavigationURLLoaderImpl::CreateInterceptors() {
   interceptors_.push_back(std::make_unique<PrefetchURLLoaderInterceptor>(
       PrefetchServiceWorkerState::kDisallowed,
       /*service_worker_handle=*/nullptr, frame_tree_node_id_,
-      request_info_->initiator_document_token,
-      request_info_->prefetch_serving_page_metrics_container));
+      request_info_->initiator_document_token));
 
   // See if embedders want to add interceptors.
   std::vector<std::unique_ptr<URLLoaderRequestInterceptor>>
@@ -799,8 +810,7 @@ void NavigationURLLoaderImpl::CreateInterceptors() {
               navigation_ui_data_.get(), frame_tree_node_id_,
               request_info_->navigation_id,
               request_info_->force_no_https_upgrade,
-              GetUIThreadTaskRunner(
-                  {BrowserTaskType::kNavigationNetworkResponse}));
+              GetNavigationNetworkResponseTaskRunner());
   if (!browser_interceptors.empty()) {
     for (auto& browser_interceptor : browser_interceptors) {
       interceptors_.push_back(
@@ -813,8 +823,11 @@ void NavigationURLLoaderImpl::CreateInterceptors() {
 void NavigationURLLoaderImpl::Restart() {
   TRACE_EVENT("navigation", "NavigationURLLoaderImpl::Restart",
               perfetto::Flow::FromPointer(this));
+
+  last_restart_time_ = base::TimeTicks::Now();
+
   // Cancel all inflight early hints preloads except for same origin redirects.
-  if (!IsSameOriginRedirect(resource_request_->navigation_redirect_chain)) {
+  if (!IsSameOriginRedirect(resource_request().navigation_redirect_chain)) {
     early_hints_manager_.reset();
   }
 
@@ -826,13 +839,13 @@ void NavigationURLLoaderImpl::Restart() {
   // if the redirected URL's scheme and the previous URL scheme don't match in
   // their use or disuse of the network service loader.
   if (!default_loader_used_ ||
-      (resource_request_->navigation_redirect_chain.size() > 1 &&
+      (resource_request().navigation_redirect_chain.size() > 1 &&
        network::IsURLHandledByNetworkService(
-           resource_request_->navigation_redirect_chain
-               [resource_request_->navigation_redirect_chain.size() - 1]) !=
+           resource_request().navigation_redirect_chain
+               [resource_request().navigation_redirect_chain.size() - 1]) !=
            network::IsURLHandledByNetworkService(
-               resource_request_->navigation_redirect_chain
-                   [resource_request_->navigation_redirect_chain.size() -
+               resource_request().navigation_redirect_chain
+                   [resource_request().navigation_redirect_chain.size() -
                     2]))) {
     loader_holder_.ResetForFollowRedirect(*resource_request_.get());
   }
@@ -847,8 +860,8 @@ void NavigationURLLoaderImpl::Restart() {
 void NavigationURLLoaderImpl::MaybeStartLoader(
     size_t next_interceptor_index,
     std::optional<NavigationLoaderInterceptor::Result> interceptor_result) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK(started_);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
+  CHECK(started_, base::NotFatalUntil::M160);
 
   if (loader_holder_.ShouldCancelExclusiveTask(
           LoaderHolder::ExclusiveTaskType::kInterceptor)) {
@@ -887,7 +900,7 @@ void NavigationURLLoaderImpl::MaybeStartLoader(
   // Fallback to the next interceptor.
   auto* next_interceptor = interceptors_[next_interceptor_index].get();
   next_interceptor->MaybeCreateLoader(
-      *resource_request_, browser_context_,
+      resource_request(), browser_context_,
       base::BindOnce(&NavigationURLLoaderImpl::MaybeStartLoader,
                      weak_factory_.GetWeakPtr(), next_interceptor_index + 1),
       base::BindOnce(&NavigationURLLoaderImpl::FallbackToNonInterceptedRequest,
@@ -904,7 +917,7 @@ void NavigationURLLoaderImpl::StartInterceptedRequest(
   // Non-intercepted requests usually go through the regular network
   // URLLoader, which does mime sniffing.
   additional_throttles.push_back(std::make_unique<blink::MimeSniffingThrottle>(
-      GetUIThreadTaskRunner({BrowserTaskType::kNavigationNetworkResponse})));
+      GetNavigationNetworkResponseTaskRunner()));
 
   default_loader_used_ = false;
 
@@ -930,15 +943,17 @@ NavigationURLLoaderImpl::LoaderHolder::~LoaderHolder() = default;
 void NavigationURLLoaderImpl::LoaderHolder::ResetInternal() {
   CheckState();
 
+  accept_ch_frame_observers_.Clear();
   response_loader_receiver_.reset();
   url_loader_.reset();
-  modified_headers_on_redirect_.reset();
+  headers_update_params_.reset();
 
   state_ = State::kNone;
   CheckState();
 }
 
 void NavigationURLLoaderImpl::LoaderHolder::Reset() {
+  CHECK_NE(state_, State::kUnbound);
   switch (exclusive_task_state_) {
     case ExclusiveTaskState::kNoExclusiveTask:
       break;
@@ -1046,10 +1061,11 @@ void NavigationURLLoaderImpl::LoaderHolder::BindReceiver(
     mojo::PendingReceiver<network::mojom::URLLoaderClient> pending_receiver,
     scoped_refptr<base::SequencedTaskRunner> task_runner) {
   // TODO(https://crbug.com/434182226): Remove DUMP_WILL_BE_.
-  DUMP_WILL_BE_CHECK(!modified_headers_on_redirect_);
+  DUMP_WILL_BE_CHECK(!headers_update_params_);
   DUMP_WILL_BE_CHECK_EQ(state_, State::kLoadingViaLoader);
   CheckState();
 
+  accept_ch_frame_observers_.Clear();
   response_loader_receiver_.reset();
   response_loader_receiver_.Bind(std::move(pending_receiver),
                                  std::move(task_runner));
@@ -1062,7 +1078,7 @@ void NavigationURLLoaderImpl::LoaderHolder::BindReceiver(
 void NavigationURLLoaderImpl::LoaderHolder::SetLoader(
     std::unique_ptr<blink::ThrottlingURLLoader> url_loader) {
   // TODO(https://crbug.com/434182226): Remove DUMP_WILL_BE_.
-  DUMP_WILL_BE_CHECK(!modified_headers_on_redirect_);
+  DUMP_WILL_BE_CHECK(!headers_update_params_);
   DUMP_WILL_BE_CHECK_EQ(state_, State::kNone);
   CheckState();
 
@@ -1076,6 +1092,7 @@ network::mojom::URLLoaderClientEndpointsPtr
 NavigationURLLoaderImpl::LoaderHolder::Unbind() {
   CheckState();
 
+  accept_ch_frame_observers_.Clear();
   if (url_loader_) {
     // TODO(https://crbug.com/434182226): Turn this to `CHECK()`.
     DUMP_WILL_BE_CHECK_EQ(state_, State::kLoadingViaLoader);
@@ -1085,12 +1102,40 @@ NavigationURLLoaderImpl::LoaderHolder::Unbind() {
     // TODO(https://crbug.com/40251638): Clean up this behavior if needed.
     return url_loader_->Unbind();
   } else {
-    // TODO(https://crbug.com/434182226): Turn this to `CHECK()`.
     DUMP_WILL_BE_CHECK_EQ(state_, State::kLoadingViaReceiver);
     state_ = State::kUnbound;
     return network::mojom::URLLoaderClientEndpoints::New(
-        std::move(response_url_loader_), response_loader_receiver_.Unbind());
+        mojo::NullRemote(), response_loader_receiver_.Unbind());
   }
+}
+
+mojo::PendingRemote<network::mojom::AcceptCHFrameObserver>
+NavigationURLLoaderImpl::LoaderHolder::BindAcceptCHFrameObserver(
+    network::mojom::AcceptCHFrameObserver* observer,
+    scoped_refptr<base::SequencedTaskRunner> task_runner) {
+  CHECK_EQ(state_, State::kLoadingViaLoader);
+  CheckState();
+
+  mojo::PendingRemote<network::mojom::AcceptCHFrameObserver> pending_remote;
+  accept_ch_frame_observers_.Add(
+      observer, pending_remote.InitWithNewPipeAndPassReceiver(),
+      std::move(task_runner));
+  return pending_remote;
+}
+
+void NavigationURLLoaderImpl::LoaderHolder::CloneAcceptCHFrameObserver(
+    network::mojom::AcceptCHFrameObserver* observer,
+    mojo::PendingReceiver<network::mojom::AcceptCHFrameObserver> listener,
+    scoped_refptr<base::SequencedTaskRunner> task_runner) {
+  if (state_ != State::kLoadingViaLoader || HasExclusiveTask()) {
+    return;
+  }
+  accept_ch_frame_observers_.Add(observer, std::move(listener),
+                                 std::move(task_runner));
+}
+
+void NavigationURLLoaderImpl::LoaderHolder::ClearAcceptCHFrameObservers() {
+  accept_ch_frame_observers_.Clear();
 }
 
 void NavigationURLLoaderImpl::LoaderHolder::CheckState() const {
@@ -1100,6 +1145,7 @@ void NavigationURLLoaderImpl::LoaderHolder::CheckState() const {
     case State::kNone:
       DUMP_WILL_BE_CHECK(!response_loader_receiver_.is_bound());
       DUMP_WILL_BE_CHECK(!url_loader_);
+      CHECK(accept_ch_frame_observers_.empty());
       break;
     case State::kLoadingViaLoader:
       DUMP_WILL_BE_CHECK(!response_loader_receiver_.is_bound());
@@ -1108,6 +1154,7 @@ void NavigationURLLoaderImpl::LoaderHolder::CheckState() const {
     case State::kLoadingViaReceiver:
       DUMP_WILL_BE_CHECK(response_loader_receiver_.is_bound());
       DUMP_WILL_BE_CHECK(!url_loader_);
+      CHECK(accept_ch_frame_observers_.empty());
       break;
     case State::kUnbound:
       // `LoaderHolder` shouldn't be touched after `Unbind()`.
@@ -1115,49 +1162,28 @@ void NavigationURLLoaderImpl::LoaderHolder::CheckState() const {
   }
 }
 
-NavigationURLLoaderImpl::LoaderHolder::ModifiedHeadersOnRedirect::
-    ModifiedHeadersOnRedirect(
-        std::vector<std::string> removed_headers,
-        net::HttpRequestHeaders modified_headers,
-        net::HttpRequestHeaders modified_cors_exempt_headers)
-    : removed_headers_(std::move(removed_headers)),
-      modified_headers_(std::move(modified_headers)),
-      modified_cors_exempt_headers_(std::move(modified_cors_exempt_headers)) {}
-
-NavigationURLLoaderImpl::LoaderHolder::ModifiedHeadersOnRedirect::
-    ~ModifiedHeadersOnRedirect() = default;
-
-void NavigationURLLoaderImpl::LoaderHolder::SetModifiedHeadersOnRedirect(
-    std::vector<std::string> removed_headers,
-    net::HttpRequestHeaders modified_headers,
-    net::HttpRequestHeaders modified_cors_exempt_headers) {
+void NavigationURLLoaderImpl::LoaderHolder::SetHeadersUpdateParamsOnRedirect(
+    network::HttpRequestHeadersUpdateParams headers_update_params) {
   // TODO(https://crbug.com/434182226): Remove DUMP_WILL_BE_.
-  DUMP_WILL_BE_CHECK(!modified_headers_on_redirect_);
-  modified_headers_on_redirect_.emplace(
-      std::move(removed_headers), std::move(modified_headers),
-      std::move(modified_cors_exempt_headers));
+  DUMP_WILL_BE_CHECK(!headers_update_params_);
+  headers_update_params_.emplace(std::move(headers_update_params));
 }
 
 void NavigationURLLoaderImpl::LoaderHolder::ResetForFollowRedirect(
     network::ResourceRequest& resource_request) {
   if (url_loader_) {
-    CHECK(modified_headers_on_redirect_);
-    url_loader_->ResetForFollowRedirect(
-        resource_request, modified_headers_on_redirect_->removed_headers_,
-        modified_headers_on_redirect_->modified_headers_,
-        modified_headers_on_redirect_->modified_cors_exempt_headers_);
+    CHECK(headers_update_params_);
+    url_loader_->ResetForFollowRedirect(resource_request,
+                                        std::move(*headers_update_params_));
   }
   Reset();
 }
 
 void NavigationURLLoaderImpl::LoaderHolder::FollowRedirect() {
   CHECK(url_loader_);
-  CHECK(modified_headers_on_redirect_);
-  url_loader_->FollowRedirect(
-      std::move(modified_headers_on_redirect_->removed_headers_),
-      std::move(modified_headers_on_redirect_->modified_headers_),
-      std::move(modified_headers_on_redirect_->modified_cors_exempt_headers_));
-  modified_headers_on_redirect_.reset();
+  CHECK(headers_update_params_);
+  url_loader_->FollowRedirect(std::move(*headers_update_params_));
+  headers_update_params_.reset();
 }
 
 bool NavigationURLLoaderImpl::LoaderHolder::receiver_is_bound_for_check()
@@ -1174,6 +1200,8 @@ void NavigationURLLoaderImpl::StartNonInterceptedRequest(
   // redirect. No interceptors wanted to intercept the redirected request,
   // so let the loader just follow the redirect.
   if (loader_holder_.url_loader()) {
+    // TODO(crbug.com/579071902): CHECK-exclusion: Convert to a CHECK once we
+    // are confident it won't be triggered.
     DCHECK(!redirect_info_.new_url.is_empty());
     // TODO(https://crbug.com/434182226): Turn this to `CHECK()`.
     DUMP_WILL_BE_CHECK_EQ(loader_holder_.state(),
@@ -1189,7 +1217,7 @@ void NavigationURLLoaderImpl::StartNonInterceptedRequest(
 
   head_update_params_ = std::move(head_update_params);
   scoped_refptr<network::SharedURLLoaderFactory> factory;
-  if (network::IsURLHandledByNetworkService(resource_request_->url)) {
+  if (network::IsURLHandledByNetworkService(resource_request().url)) {
     factory = network_loader_factory_;
     default_loader_used_ = true;
   } else {
@@ -1210,7 +1238,7 @@ NavigationURLLoaderImpl::FallbackToNonInterceptedRequest(
   }
 
   self->head_update_params_ = std::move(head_update_params);
-  if (network::IsURLHandledByNetworkService(self->resource_request_->url)) {
+  if (network::IsURLHandledByNetworkService(self->resource_request().url)) {
     // `NavigationURLLoaderImpl::default_loader_used_` is NOT set to true here,
     // because the underlying URLLoaderFactory of
     // `NavigationURLLoaderImpl::url_loader_` is still ServiceWorker-provided
@@ -1225,7 +1253,7 @@ NavigationURLLoaderImpl::FallbackToNonInterceptedRequest(
 scoped_refptr<network::SharedURLLoaderFactory>
 NavigationURLLoaderImpl::GetOrCreateNonNetworkLoaderFactory() {
   scoped_refptr<network::SharedURLLoaderFactory>& cached_factory =
-      non_network_url_loader_factories_[resource_request_->url.GetScheme()];
+      non_network_url_loader_factories_[resource_request().url.GetScheme()];
 
   if (cached_factory) {
     return cached_factory;
@@ -1235,7 +1263,7 @@ NavigationURLLoaderImpl::GetOrCreateNonNetworkLoaderFactory() {
       browser_context_, storage_partition_,
       FrameTreeNode::GloballyFindByID(frame_tree_node_id_),
       ukm::SourceIdObj::FromInt64(ukm_source_id_), navigation_ui_data_.get(),
-      *request_info_, web_contents_getter_, *resource_request_);
+      *request_info_, web_contents_getter_, resource_request());
 
   if (is_cacheable) {
     cached_factory = factory;
@@ -1276,8 +1304,13 @@ NavigationURLLoaderImpl::CreateNonNetworkLoaderFactory(
                       devtools_instrumentation::
                           WillCreateURLLoaderFactoryParams::ForFrame(frame))
                 : std::nullopt;
+    // The content:// factory is chosen per URL by
+    // ContentBrowserClient::IsContentSchemeURLNavigationAllowed(), so it must
+    // not be reused from the per-scheme cache.
+    const bool is_cacheable =
+        !resource_request.url.SchemeIs(url::kContentScheme);
     return std::make_pair(
-        /*is_cacheable=*/true,
+        is_cacheable,
         url_loader_factory::Create(
             ContentBrowserClient::URLLoaderFactoryType::kNavigation,
             url_loader_factory::TerminalParams::ForNonNetwork(
@@ -1288,8 +1321,9 @@ NavigationURLLoaderImpl::CreateNonNetworkLoaderFactory(
                 net::IsolationInfo(), ukm_id,
                 /*bypass_redirect_checks=*/nullptr,
                 frame_tree_node->navigation_request()->GetNavigationId(),
-                GetUIThreadTaskRunner(
-                    {BrowserTaskType::kNavigationNetworkResponse})),
+                NavigationURLLoader::GetNavigationNetworkResponseTaskRunner(
+                    request_info.is_primary_main_frame,
+                    request_info.is_visible)),
             devtools_params));
   }
 
@@ -1337,7 +1371,9 @@ NavigationURLLoaderImpl::CreateNonNetworkLoaderFactory(
           ContentBrowserClient::URLLoaderFactoryType::kNavigation,
           url_loader_factory::TerminalParams::ForNonNetwork(
               base::MakeRefCounted<network::SingleRequestURLLoaderFactory>(
-                  base::BindOnce(UnknownSchemeCallback, handled)),
+                  base::BindOnce(&CompleteWithNetErrorCallback,
+                                 handled ? net::ERR_ABORTED
+                                         : net::ERR_UNKNOWN_URL_SCHEME)),
               network::mojom::kBrowserProcessId)));
 }
 
@@ -1359,31 +1395,56 @@ void NavigationURLLoaderImpl::CreateThrottlingLoaderAndStart(
   }
 
   uint32_t options =
-      GetURLLoaderOptions(resource_request_->is_outermost_main_frame);
+      GetURLLoaderOptions(resource_request().is_outermost_main_frame);
 
   loader_holder_.SetLoader(blink::ThrottlingURLLoader::CreateLoader(
       std::move(throttles), /*client=*/this,
       kNavigationUrlLoaderTrafficAnnotation,
       /*client_receiver_delegate=*/nullptr));
+  if (resource_request_->trusted_params) {
+    if (resource_request_->url.SchemeIsHTTPOrHTTPS()) {
+      // Use the navigation network response task runner. Messages received
+      // related to AcceptCHFrame are not order dependent and can restart the
+      // navigation, blocking navigation when they do.
+      resource_request_->trusted_params->accept_ch_frame_observer =
+          loader_holder_.BindAcceptCHFrameObserver(
+              this, GetNavigationNetworkResponseTaskRunner());
+    } else {
+      resource_request_->trusted_params->accept_ch_frame_observer.reset();
+    }
+  }
+  base::WeakPtr<NavigationURLLoaderImpl> weak_self = weak_factory_.GetWeakPtr();
   loader_holder_.url_loader()->Start(
       std::move(factory), global_request_id_.request_id, options,
-      resource_request_.get(),
-      GetUIThreadTaskRunner({BrowserTaskType::kNavigationNetworkResponse}),
-      /*cors_exempt_header_list=*/std::nullopt,
-      &request_info_->common_params->initiator_origin_trial_features);
+      resource_request_.get(), GetNavigationNetworkResponseTaskRunner(),
+      /*cors_exempt_header_list=*/std::nullopt);
+  if (weak_self && resource_request_->trusted_params) {
+    resource_request_->trusted_params->accept_ch_frame_observer.reset();
+  }
+}
+
+const network::ResourceRequest& NavigationURLLoaderImpl::resource_request()
+    const {
+  return *resource_request_;
 }
 
 const network::ResourceRequest&
 NavigationURLLoaderImpl::GetResourceRequestForTesting() const {
-  return *resource_request_;
+  return resource_request();
 }
 
 void NavigationURLLoaderImpl::OnReceiveEarlyHints(
     network::mojom::EarlyHintsPtr early_hints) {
+  // Early Hints is an HTTP protocol feature. Ignore Early Hints for
+  // non-HTTP/HTTPS URLs before inspecting renderer-influenced fields.
+  if (!url_.SchemeIsHTTPOrHTTPS()) {
+    return;
+  }
+
   // Early Hints should not come after actual response.
-  DCHECK(!received_response_);
-  DCHECK_NE(early_hints->ip_address_space,
-            network::mojom::IPAddressSpace::kUnknown);
+  CHECK(!received_response_, base::NotFatalUntil::M160);
+  CHECK_NE(early_hints->ip_address_space,
+           network::mojom::IPAddressSpace::kUnknown, base::NotFatalUntil::M160);
 
   // Ignore Early Hints for embed and object destination.
   if (request_info_->common_params->request_destination ==
@@ -1415,18 +1476,31 @@ void NavigationURLLoaderImpl::OnReceiveEarlyHints(
   }
 
   early_hints_manager_->HandleEarlyHints(std::move(early_hints),
-                                         *resource_request_.get());
+                                         resource_request());
 }
 
 void NavigationURLLoaderImpl::OnReceiveResponse(
     network::mojom::URLResponseHeadPtr head,
     mojo::ScopedDataPipeConsumerHandle response_body,
     std::optional<mojo_base::BigBuffer> cached_metadata) {
-  DCHECK(!cached_metadata);
-  // TODO(https://crbug.com/434182226): Remove DUMP_WILL_BE_.
-  DUMP_WILL_BE_CHECK(!loader_holder_.HasExclusiveTask());
+  TRACE_EVENT("navigation", "NavigationURLLoaderImpl::OnReceiveResponse",
+              perfetto::Flow::FromPointer(this));
+  CHECK(!cached_metadata, base::NotFatalUntil::M160);
+  if (loader_holder_.HasExclusiveTask()) {
+    // Receiving a response while an exclusive task (such as header parsing
+    // for a redirect or an interceptor check) is in flight violates the
+    // URLLoaderClient protocol. Cancel immediately.
+    if (loader_holder_.url_loader()) {
+      loader_holder_.url_loader()->CancelWithError(
+          net::ERR_UNEXPECTED,
+          std::string_view(base::NumberToString(net::ERR_UNEXPECTED)));
+    } else {
+      OnComplete(network::URLLoaderCompletionStatus(net::ERR_UNEXPECTED));
+    }
+    return;
+  }
   LogQueueTimeHistogram("Navigation.QueueTime.OnReceiveResponse",
-                        resource_request_->is_outermost_main_frame);
+                        resource_request().is_outermost_main_frame);
 
   // Early Hints preloads should not be committed for PDF.
   // See https://github.com/whatwg/html/issues/7823
@@ -1448,6 +1522,7 @@ void NavigationURLLoaderImpl::OnReceiveResponse(
 
   response_body_ = std::move(response_body);
   received_response_ = true;
+  CancelNavigationTimeout();
 
   if (!head_update_params_.load_timing_info.service_worker_start_time
            .is_null()) {
@@ -1529,7 +1604,7 @@ void NavigationURLLoaderImpl::CheckPluginAndCallOnReceiveResponse(
   // Refresh the plugins.
   PluginService::GetInstance()->GetPlugins();
   bool has_plugin = PluginService::GetInstance()->HasPlugin(
-      browser_context_, resource_request_->url, head->mime_type);
+      browser_context_, resource_request().url, head->mime_type);
 
   bool is_download = !has_plugin;
   CallOnReceivedResponse(std::move(head),
@@ -1544,8 +1619,8 @@ void NavigationURLLoaderImpl::CallOnReceivedResponse(
   // Record navigation loader response metrics.  We don't want to record the
   // metrics for requests that had redirects to avoid adding noise to the
   // latency measurements.
-  if (resource_request_->is_outermost_main_frame &&
-      resource_request_->navigation_redirect_chain.size() == 1) {
+  if (resource_request().is_outermost_main_frame &&
+      resource_request().navigation_redirect_chain.size() == 1) {
     RecordReceivedResponseUkmForOutermostMainFrame();
   }
 
@@ -1554,34 +1629,65 @@ void NavigationURLLoaderImpl::CallOnReceivedResponse(
 
   auto on_receive_response = base::BindOnce(
       &NavigationURLLoaderImpl::NotifyResponseStarted,
-      weak_factory_.GetWeakPtr(), std::move(url_loader_client_endpoints),
+      weak_factory_.GetWeakPtr(), url_, std::move(url_loader_client_endpoints),
       std::move(response_body_), global_request_id_, is_download);
 
+  const bool clear_parsed_headers_for_testing =
+      delegate_->ShouldClearParsedHeadersOnTestReceiveResponse();
+  if (clear_parsed_headers_for_testing) {
+    CHECK_IS_TEST();
+  }
   ParseHeaders(url_, std::move(head), std::move(on_receive_response),
-               /*clear_parsed_headers_for_testing=*/false);
+               clear_parsed_headers_for_testing);
 }
 
 void NavigationURLLoaderImpl::OnReceiveRedirect(
     const net::RedirectInfo& redirect_info,
     network::mojom::URLResponseHeadPtr head) {
-  // TODO(https://crbug.com/434182226): Remove DUMP_WILL_BE_.
-  DUMP_WILL_BE_CHECK(!loader_holder_.HasExclusiveTask());
   LogQueueTimeHistogram("Navigation.QueueTime.OnReceiveRedirect",
-                        resource_request_->is_outermost_main_frame);
+                        resource_request().is_outermost_main_frame);
   net::Error error = net::OK;
 
-  bool bypass_redirect_checks =
-      base::FeatureList::IsEnabled(features::kBypassRedirectChecksPerRequest)
-          ? head->bypass_redirect_checks
-          : bypass_redirect_checks_;
-
-  if (!bypass_redirect_checks &&
-      !IsSafeRedirectTarget(url_, redirect_info.new_url)) {
+  if (loader_holder_.HasExclusiveTask()) {
+    // A redirect shouldn't be received while another exclusive task is already
+    // in flight. Receiving an overlapping redirect from a network service
+    // violates the URLLoaderClient protocol. Fail the navigation immediately.
+    error = net::ERR_UNEXPECTED;
+  } else if (url_.SchemeIsBlob()) {
+    // Loading a blob URL never produces a redirect.
     error = net::ERR_UNSAFE_REDIRECT;
-  } else if (--redirect_limit_ == 0) {
-    error = net::ERR_TOO_MANY_REDIRECTS;
-    if (redirect_info.is_signed_exchange_fallback_redirect) {
-      UMA_HISTOGRAM_BOOLEAN("SignedExchange.FallbackRedirectLoop", true);
+  } else {
+    bool bypass_redirect_checks = false;
+    if (base::FeatureList::IsEnabled(
+            features::kBypassRedirectChecksPerRequest)) {
+      // A proxying URLLoaderFactory may authorize a redirect to bypass safety
+      // checks. This authorization is set directly on the NavigationRequest
+      // in the browser process. NavigationURLLoaderImpl doesn't have a direct
+      // pointer to the NavigationRequest, so we look it up via the
+      // FrameTreeNode. We check the navigation ID to ensure we don't apply the
+      // bypass to a different navigation in the same frame.
+      if (FrameTreeNode* frame_tree_node =
+              FrameTreeNode::GloballyFindByID(frame_tree_node_id_)) {
+        if (NavigationRequest* nav_request =
+                frame_tree_node->navigation_request()) {
+          if (nav_request->GetNavigationId() == request_info_->navigation_id) {
+            bypass_redirect_checks =
+                nav_request->ConsumeBypassRedirectChecksForNextRedirect();
+          }
+        }
+      }
+    } else {
+      bypass_redirect_checks = bypass_redirect_checks_;
+    }
+
+    if (!bypass_redirect_checks &&
+        !IsSafeRedirectTarget(url_, redirect_info.new_url)) {
+      error = net::ERR_UNSAFE_REDIRECT;
+    } else if (--redirect_limit_ == 0) {
+      error = net::ERR_TOO_MANY_REDIRECTS;
+      if (redirect_info.is_signed_exchange_fallback_redirect) {
+        UMA_HISTOGRAM_BOOLEAN("SignedExchange.FallbackRedirectLoop", true);
+      }
     }
   }
   if (error != net::OK) {
@@ -1596,8 +1702,9 @@ void NavigationURLLoaderImpl::OnReceiveRedirect(
           error, std::string_view(base::NumberToString(error)));
     } else {
       // TODO(https://crbug.com/434182226): Turn this to `CHECK()`.
-      DUMP_WILL_BE_CHECK_EQ(loader_holder_.state(),
-                            LoaderHolder::State::kLoadingViaReceiver);
+      DUMP_WILL_BE_CHECK(loader_holder_.state() ==
+                             LoaderHolder::State::kLoadingViaReceiver ||
+                         loader_holder_.state() == LoaderHolder::State::kNone);
       // TODO(crbug.com/40118809): Make sure ResetWithReason() is called
       // on the original `url_loader_`.
       OnComplete(network::URLLoaderCompletionStatus(error));
@@ -1611,6 +1718,14 @@ void NavigationURLLoaderImpl::OnReceiveRedirect(
 
   GURL previous_url = url_;
   url_ = redirect_info.new_url;
+
+  if (!default_loader_used_) {
+    // Interceptor-backed loaders are not reused across redirects (see
+    // `Restart()`). Close any cloned `AcceptCHFrameObserver` pipes (such as
+    // Service Worker navigation preload) immediately so they cannot affect
+    // redirect processing or subsequent legs.
+    loader_holder_.ClearAcceptCHFrameObservers();
+  }
 
   loader_holder_.OnExclusiveTaskStarted(
       LoaderHolder::ExclusiveTaskType::kRedirect);
@@ -1681,24 +1796,8 @@ void NavigationURLLoaderImpl::OnComplete(
 
 namespace {
 
-// These values are persisted to logs. Entries should not be renumbered and
-// numeric values should never be reused.
-// LINT.IfChange(OnAcceptCHFrameReceivedReturnLocation)
-enum class OnAcceptCHFrameReceivedReturnLocation {
-  kUnknown = 0,
-  kNotEnabled = 1,
-  kNoClientHintDelegate = 2,
-  kNoCriticalHintsMissing = 3,
-  kNoRestart = 4,
-  kTooManyRestart = 5,
-  kSendingErrorAborted = 6,
-  kDuringExclusiveTask = 7,
-  kMaxValue = kDuringExclusiveTask,
-};
-// LINT.ThenChange(//tools/metrics/histograms/metadata/navigation/enums.xml:OnAcceptCHFrameReceivedReturnLocation)
-
 void RecordOnAcceptCHFrameReceivedReturnLocation(
-    OnAcceptCHFrameReceivedReturnLocation location,
+    NavigationURLLoaderImpl::OnAcceptCHFrameReceivedReturnLocation location,
     bool is_off_the_record) {
   base::UmaHistogramEnumeration(
       "Navigation.URLLoader.OnAcceptCHFrameReceived.ReturnLocation", location);
@@ -1723,12 +1822,11 @@ void NavigationURLLoaderImpl::OnAcceptCHFrameReceived(
     const std::vector<network::mojom::WebClientHintsType>& accept_ch_frame,
     OnAcceptCHFrameReceivedCallback callback) {
   LogQueueTimeHistogram("Navigation.QueueTime.OnAcceptCHFrameReceived",
-                        resource_request_->is_outermost_main_frame);
+                        resource_request().is_outermost_main_frame);
   base::ScopedUmaHistogramTimer timer(
       "Navigation.URLLoader.OnAcceptCHFrameReceived.ExecutionTime",
       base::ScopedUmaHistogramTimer::ScopedHistogramTiming::kMicrosecondTimes);
   TRACE_EVENT("navigation", "NavigationURLLoaderImpl::OnAcceptCHFrameReceived");
-  received_accept_ch_frame_ = true;
   const bool is_off_the_record = browser_context_->IsOffTheRecord();
   if (!base::FeatureList::IsEnabled(network::features::kAcceptCHFrame)) {
     std::move(callback).Run(net::OK);
@@ -1737,13 +1835,25 @@ void NavigationURLLoaderImpl::OnAcceptCHFrameReceived(
     return;
   }
 
+  if (received_response_ ||
+      loader_holder_.state() != LoaderHolder::State::kLoadingViaLoader ||
+      !url_.SchemeIsHTTPOrHTTPS() || !origin.IsSameOriginWith(url_)) {
+    std::move(callback).Run(net::OK);
+    RecordOnAcceptCHFrameReceivedReturnLocation(
+        OnAcceptCHFrameReceivedReturnLocation::kInactiveOrOriginMismatch,
+        is_off_the_record);
+    return;
+  }
+
+  received_accept_ch_frame_ = true;
+
   LogAcceptCHFrameStatus(AcceptCHFrameRestart::kFramePresent);
 
   // Given that this is happening in the middle of navigation, there should
   // always be an owning frame tree node
   FrameTreeNode* frame_tree_node =
       FrameTreeNode::GloballyFindByID(frame_tree_node_id_);
-  DCHECK(frame_tree_node);
+  CHECK(frame_tree_node, base::NotFatalUntil::M160);
   // Log each hint requested via an ACCEPT_CH Frame whether or not this caused
   // the connection to be restarted.
   auto* ukm_recorder = ukm::UkmRecorder::Get();
@@ -1764,13 +1874,14 @@ void NavigationURLLoaderImpl::OnAcceptCHFrameReceived(
     return;
   }
 
-  if (resource_request_->trusted_params->enabled_client_hints) {
+  if (const std::optional<
+          network::ResourceRequest::TrustedParams::EnabledClientHints>&
+          old_hints_obj =
+              resource_request().trusted_params->enabled_client_hints) {
     network::ResourceRequest::TrustedParams::EnabledClientHints
         current_hints_obj = GetEnabledClientHints(origin, frame_tree_node,
                                                   client_hint_delegate);
-    network::ResourceRequest::TrustedParams::EnabledClientHints& old_hints_obj =
-        *resource_request_->trusted_params->enabled_client_hints;
-    RecordEnabledClientHintsMismatchHistograms(old_hints_obj,
+    RecordEnabledClientHintsMismatchHistograms(*old_hints_obj,
                                                current_hints_obj);
   }
 
@@ -1817,7 +1928,7 @@ void NavigationURLLoaderImpl::OnAcceptCHFrameReceived(
   bool restart = false;
   net::HttpRequestHeaders::Iterator header_iter(modified_headers);
   while (header_iter.GetNext()) {
-    if (!resource_request_->headers.HasHeader(header_iter.name())) {
+    if (!resource_request().headers.HasHeader(header_iter.name())) {
       restart = true;
       break;
     }
@@ -1830,29 +1941,29 @@ void NavigationURLLoaderImpl::OnAcceptCHFrameReceived(
     return;
   }
 
-  // While not a true redirect, a redirect loop can be simulated by repeatedly
-  // closing the socket and presenting a different ALPS setting with each new
-  // handshake.
-  if (--accept_ch_restart_limit_ == 0) {
-    LogAcceptCHFrameStatus(AcceptCHFrameRestart::kRedirectOverflow);
-    OnComplete(network::URLLoaderCompletionStatus(
-        net::ERR_TOO_MANY_ACCEPT_CH_RESTARTS));
-    std::move(callback).Run(net::ERR_TOO_MANY_ACCEPT_CH_RESTARTS);
-    RecordOnAcceptCHFrameReceivedReturnLocation(
-        OnAcceptCHFrameReceivedReturnLocation::kTooManyRestart,
-        is_off_the_record);
-    return;
-  }
-
   if (loader_holder_.HasExclusiveTask()) {
     // `OnAcceptCHFrameReceived()` is called unexpectedly during another
     // exclusive task (typically `NavigationLoaderInterceptor`) is running.
     // Cancel the navigation.
     // TODO(https://crbug.com/436046316): Investigate why and fix this.
-    OnComplete(network::URLLoaderCompletionStatus(net::ERR_ABORTED));
     std::move(callback).Run(net::ERR_ABORTED);
+    OnComplete(network::URLLoaderCompletionStatus(net::ERR_ABORTED));
     RecordOnAcceptCHFrameReceivedReturnLocation(
         OnAcceptCHFrameReceivedReturnLocation::kDuringExclusiveTask,
+        is_off_the_record);
+    return;
+  }
+
+  // While not a true redirect, a redirect loop can be simulated by repeatedly
+  // closing the socket and presenting a different ALPS setting with each new
+  // handshake.
+  if (--accept_ch_restart_limit_ == 0) {
+    LogAcceptCHFrameStatus(AcceptCHFrameRestart::kRedirectOverflow);
+    std::move(callback).Run(net::ERR_TOO_MANY_ACCEPT_CH_RESTARTS);
+    OnComplete(network::URLLoaderCompletionStatus(
+        net::ERR_TOO_MANY_ACCEPT_CH_RESTARTS));
+    RecordOnAcceptCHFrameReceivedReturnLocation(
+        OnAcceptCHFrameReceivedReturnLocation::kTooManyRestart,
         is_off_the_record);
     return;
   }
@@ -1872,17 +1983,29 @@ void NavigationURLLoaderImpl::OnAcceptCHFrameReceived(
   DUMP_WILL_BE_CHECK(!loader_holder_.receiver_is_bound_for_check());
 
   loader_holder_.Reset();
+
+  const auto restart_time = base::TimeTicks::Now() - last_restart_time_;
+  base::UmaHistogramTimes(
+      "Navigation.URLLoader.OnAcceptCHFrameReceived.RestartTime", restart_time);
+  if (is_off_the_record) {
+    base::UmaHistogramTimes(
+        "Navigation.URLLoader.OnAcceptCHFrameReceived.RestartTime.OffTheRecord",
+        restart_time);
+  }
+
   Restart();
 }
 
 void NavigationURLLoaderImpl::Clone(
     mojo::PendingReceiver<network::mojom::AcceptCHFrameObserver> listener) {
-  // Use |kNavigationNetworkResponse| thread runner. Messages received related
+  if (received_response_) {
+    return;
+  }
+  // Use the navigation network response task runner. Messages received related
   // to AcceptCHFrame are not order dependent and can restart the navigation,
   // blocking navigation when they do.
-  accept_ch_frame_observers_.Add(
-      this, std::move(listener),
-      GetUIThreadTaskRunner({BrowserTaskType::kNavigationNetworkResponse}));
+  loader_holder_.CloneAcceptCHFrameObserver(
+      this, std::move(listener), GetNavigationNetworkResponseTaskRunner());
 }
 
 // Returns true if an interceptor wants to handle the response, i.e. return a
@@ -1890,6 +2013,9 @@ void NavigationURLLoaderImpl::Clone(
 bool NavigationURLLoaderImpl::MaybeCreateLoaderForResponse(
     const network::URLLoaderCompletionStatus& status,
     network::mojom::URLResponseHeadPtr* response) {
+  TRACE_EVENT("navigation",
+              "NavigationURLLoaderImpl::MaybeCreateLoaderForResponse",
+              perfetto::Flow::FromPointer(this));
   if (!default_loader_used_) {
     return false;
   }
@@ -1910,12 +2036,11 @@ bool NavigationURLLoaderImpl::MaybeCreateLoaderForResponse(
                           LoaderHolder::State::kLoadingViaLoader);
 
     if (interceptor->MaybeCreateLoaderForResponse(
-            status, *resource_request_, response, &response_body_,
-            loader_holder_.response_url_loader(), &response_client_receiver,
-            loader_holder_.url_loader(), &skip_other_interceptors)) {
-      loader_holder_.BindReceiver(
-          std::move(response_client_receiver),
-          GetUIThreadTaskRunner({BrowserTaskType::kNavigationNetworkResponse}));
+            status, resource_request(), response, &response_body_,
+            &response_client_receiver, loader_holder_.url_loader(),
+            &skip_other_interceptors)) {
+      loader_holder_.BindReceiver(std::move(response_client_receiver),
+                                  GetNavigationNetworkResponseTaskRunner());
       default_loader_used_ = false;
       response_body_.reset();  // Consumed above.
       if (skip_other_interceptors) {
@@ -1952,11 +2077,11 @@ NavigationURLLoaderImpl::CreateURLLoaderThrottles() {
   TRACE_EVENT("navigation", "NavigationURLLoaderImpl::CreateURLLoaderThrottles",
               perfetto::Flow::FromPointer(this));
   auto throttles = CreateContentBrowserURLLoaderThrottles(
-      *resource_request_, browser_context_, web_contents_getter_,
+      resource_request(), browser_context_, web_contents_getter_,
       navigation_ui_data_.get(), frame_tree_node_id_,
       request_info_->navigation_id);
   throttles.push_back(std::make_unique<NavigationTimingThrottle>(
-      resource_request_->is_outermost_main_frame, loader_creation_time_));
+      resource_request().is_outermost_main_frame, loader_creation_time_));
   return throttles;
 }
 
@@ -1982,6 +2107,8 @@ void NavigationURLLoaderImpl::ParseHeaders(
     network::mojom::URLResponseHeadPtr head,
     base::OnceCallback<void(network::mojom::URLResponseHeadPtr)> continuation,
     bool clear_parsed_headers_for_testing) {
+  TRACE_EVENT("navigation", "NavigationURLLoaderImpl::ParseHeaders",
+              perfetto::Flow::FromPointer(this));
   // As an optimization, when we know the parsed headers will be empty, we can
   // skip the network process roundtrip.
   // TODO(arthursonzogni): If there are any performance issues, consider
@@ -2013,8 +2140,6 @@ void NavigationURLLoaderImpl::ParseHeaders(
   // - Network
   // - ServiceWorker
   // - WebUI
-  base::UmaHistogramBoolean("Navigation.URLLoader.InMainPath",
-                            static_cast<bool>(head->parsed_headers));
   if (head->parsed_headers) {
 #ifndef NDEBUG
     // In debug mode, force reparsing the headers and check that they match.
@@ -2103,26 +2228,12 @@ NavigationURLLoaderImpl::NavigationURLLoaderImpl(
                          ->GetNextPageUkmSourceId()) {
   TRACE_EVENT("navigation", "NavigationURLLoaderImpl::NavigationURLLoaderImpl",
               perfetto::Flow::FromPointer(this));
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-
-  TRACE_EVENT_BEGIN("navigation", "Navigation timeToResponseStarted",
-                    perfetto::Track::FromPointer(this),
-                    request_info_->common_params->navigation_start,
-                    "FrameTreeNode id", frame_tree_node_id_);
-
-  mojo::PendingRemote<network::mojom::AcceptCHFrameObserver>
-      accept_ch_frame_observer;
-  // Use |kNavigationNetworkResponse| thread runner. Messages received related
-  // to AcceptCHFrame are not order dependent and can restart the navigation,
-  // blocking navigation when they do.
-  accept_ch_frame_observers_.Add(
-      this, accept_ch_frame_observer.InitWithNewPipeAndPassReceiver(),
-      GetUIThreadTaskRunner({BrowserTaskType::kNavigationNetworkResponse}));
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
 
   FrameTreeNode* frame_tree_node =
       FrameTreeNode::GloballyFindByID(frame_tree_node_id_);
-  DCHECK(frame_tree_node);
-  DCHECK(frame_tree_node->navigation_request());
+  CHECK(frame_tree_node, base::NotFatalUntil::M160);
+  CHECK(frame_tree_node->navigation_request(), base::NotFatalUntil::M160);
 
   resource_request_ = CreateResourceRequest(
       *request_info_, frame_tree_node,
@@ -2130,12 +2241,26 @@ NavigationURLLoaderImpl::NavigationURLLoaderImpl(
       std::move(cookie_observer), std::move(trust_token_observer),
       std::move(shared_dictionary_observer),
       std::move(url_loader_network_observer), std::move(devtools_observer),
-      std::move(device_bound_session_observer),
-      std::move(accept_ch_frame_observer));
+      std::move(device_bound_session_observer));
 
+  allow_same_site_none_cookies_override_ =
+      ShouldAllowSameSiteNoneCookiesInSandbox(*frame_tree_node);
   network_loader_factory_ = CreateNetworkLoaderFactory(
       browser_context_, storage_partition_, frame_tree_node,
-      ukm::SourceIdObj::FromInt64(ukm_source_id_), &bypass_redirect_checks_);
+      ukm::SourceIdObj::FromInt64(ukm_source_id_), &bypass_redirect_checks_,
+      allow_same_site_none_cookies_override_,
+      GetNavigationNetworkResponseTaskRunner());
+
+  if (base::FeatureList::IsEnabled(
+          network::features::kBrowserInitiatedFileUploadValidation) &&
+      resource_request_->request_body) {
+    std::vector<base::FilePath> files =
+        resource_request_->request_body->GetReferencedFiles();
+    if (!files.empty()) {
+      scoped_browser_file_access_ =
+          std::make_unique<ScopedBrowserFileAccess>(std::move(files));
+    }
+  }
 }
 
 // static
@@ -2157,8 +2282,6 @@ NavigationURLLoaderImpl::CreateTerminalNonNetworkLoaderFactory(
 
   if (url.GetScheme() == url::kFileSystemScheme) {
     bool is_nav_allowed =
-        base::FeatureList::IsEnabled(
-            blink::features::kFileSystemUrlNavigationForChromeAppsOnly) &&
         GetContentClient()->browser()->IsFileSystemURLNavigationAllowed(
             storage_partition->browser_context(), url);
     if (is_nav_allowed ||
@@ -2207,7 +2330,18 @@ NavigationURLLoaderImpl::CreateTerminalNonNetworkLoaderFactory(
   }
 
 #if BUILDFLAG(IS_ANDROID)
-  if (url.GetScheme() == url::kContentScheme) {
+  if (url.SchemeIs(url::kContentScheme)) {
+    if (!GetContentClient()->browser()->IsContentSchemeURLNavigationAllowed(
+            url)) {
+      // A null factory would fall through to external protocol handling
+      // (Android intent dispatch), so fail with a terminal error instead.
+      mojo::PendingRemote<network::mojom::URLLoaderFactory> pending_remote;
+      base::MakeRefCounted<network::SingleRequestURLLoaderFactory>(
+          base::BindOnce(&CompleteWithNetErrorCallback,
+                         net::ERR_BLOCKED_BY_CLIENT))
+          ->Clone(pending_remote.InitWithNewPipeAndPassReceiver());
+      return pending_remote;
+    }
     return ContentURLLoaderFactory::Create();
   }
 #endif
@@ -2221,7 +2355,9 @@ NavigationURLLoaderImpl::CreateNetworkLoaderFactory(
     StoragePartitionImpl* storage_partition,
     FrameTreeNode* frame_tree_node,
     const ukm::SourceIdObj& ukm_id,
-    bool* bypass_redirect_checks) {
+    bool* bypass_redirect_checks,
+    bool allow_same_site_none_cookies_override,
+    scoped_refptr<base::SingleThreadTaskRunner> network_response_task_runner) {
   mojo::PendingRemote<network::mojom::TrustedURLLoaderHeaderClient>
       header_client;
 
@@ -2239,7 +2375,8 @@ NavigationURLLoaderImpl::CreateNetworkLoaderFactory(
       frame_tree_node->navigation_request()->GetNavigationId(), ukm_id,
       factory_builder, &header_client, bypass_redirect_checks,
       /*disable_secure_dns=*/nullptr, /*factory_override=*/nullptr,
-      GetUIThreadTaskRunner({BrowserTaskType::kNavigationNetworkResponse}));
+      std::move(network_response_task_runner),
+      /*is_for_network_service=*/true);
 
   auto devtools_params =
       devtools_instrumentation::WillCreateURLLoaderFactoryParams::ForFrame(
@@ -2253,7 +2390,7 @@ NavigationURLLoaderImpl::CreateNetworkLoaderFactory(
       devtools_params.agent_host(), devtools_cookie_overrides);
 
   net::CookieSettingOverrides cookie_overrides;
-  if (ShouldAllowSameSiteNoneCookiesInSandbox(*frame_tree_node)) {
+  if (allow_same_site_none_cookies_override) {
     // Include a CookieSettingOverride in the UrlLoaderFactoryParams for the
     // frame's SharedURLLoaderFactory if the frame contains the
     // `allow-same-site-none-cookies` value in its sandbox policy.
@@ -2262,13 +2399,19 @@ NavigationURLLoaderImpl::CreateNetworkLoaderFactory(
   }
 
   if (header_client) {
+    // A standard frame navigation request does not need network
+    // restrictions id to be passed, so we pass NoOp id.
+    // Navigations are subjected to Connection Allowlists via the
+    // `NavigationRequest::IsAllowedByConnectionAllowlist` check instead.
     return base::MakeRefCounted<network::WrapperSharedURLLoaderFactory>(
         CreateURLLoaderFactoryWithHeaderClient(
             std::move(header_client), std::move(factory_builder),
             storage_partition, std::move(devtools_cookie_overrides),
-            std::move(cookie_overrides)));
+            std::move(cookie_overrides),
+            network::GetNoOpNetworkRestrictionsId()));
   } else {
-    if (!devtools_cookie_overrides.empty() || !cookie_overrides.empty()) {
+    if (!devtools_cookie_overrides.empty() || !cookie_overrides.empty() ||
+        factory_builder.RequiresFreshFactory()) {
       network::mojom::URLLoaderFactoryParamsPtr params =
           storage_partition->CreateURLLoaderFactoryParams();
       params->devtools_cookie_setting_overrides =
@@ -2283,11 +2426,9 @@ NavigationURLLoaderImpl::CreateNetworkLoaderFactory(
 }
 
 void NavigationURLLoaderImpl::FollowRedirect(
-    std::vector<std::string> removed_headers,
-    net::HttpRequestHeaders modified_headers,
-    net::HttpRequestHeaders modified_cors_exempt_headers) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK(!redirect_info_.new_url.is_empty());
+    network::HttpRequestHeadersUpdateParams headers_update_params) {
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
+  CHECK(!redirect_info_.new_url.is_empty(), base::NotFatalUntil::M160);
 
   if (loader_holder_.ShouldCancelExclusiveTask(
           LoaderHolder::ExclusiveTaskType::kRedirect)) {
@@ -2297,10 +2438,10 @@ void NavigationURLLoaderImpl::FollowRedirect(
       LoaderHolder::ExclusiveTaskType::kRedirect);
 
   // Don't send Accept: application/signed-exchange for fallback redirects.
-  // This is also applied to `resource_request_->headers` via
+  // This is also applied to `resource_request().headers` via
   // `net::RedirectUtil::UpdateHttpRequest()`.
   if (redirect_info_.is_signed_exchange_fallback_redirect) {
-    modified_headers.SetHeader(
+    headers_update_params.modified_headers.SetHeader(
         net::HttpRequestHeaders::kAccept,
         FrameAcceptHeaderValue(/*allow_sxg_responses=*/false,
                                browser_context_));
@@ -2317,22 +2458,45 @@ void NavigationURLLoaderImpl::FollowRedirect(
 
   bool should_clear_upload = false;
   net::RedirectUtil::UpdateHttpRequest(
-      resource_request_->url, resource_request_->method, redirect_info_,
-      removed_headers, modified_headers, &resource_request_->headers,
+      resource_request().url, resource_request().method, redirect_info_,
+      headers_update_params.removed_headers,
+      headers_update_params.modified_headers, &resource_request_->headers,
       &should_clear_upload);
   if (should_clear_upload) {
     // The request body is no longer applicable.
     resource_request_->request_body.reset();
   }
 
-  const GURL previous_url = resource_request_->url;
+  const GURL previous_url = resource_request().url;
   resource_request_->UpdateOnRedirect(redirect_info_);
   resource_request_->navigation_redirect_chain.push_back(
       redirect_info_.new_url);
 
+  // The decision to apply the SameSite=None sandbox override depends on the
+  // navigation's tentative origin, which may change after a redirect. Recreate
+  // the network factory and reset the loader if the decision changes so the
+  // override is not applied to the redirected request.
+  if (FrameTreeNode* frame_tree_node =
+          FrameTreeNode::GloballyFindByID(frame_tree_node_id_);
+      frame_tree_node && frame_tree_node->navigation_request()) {
+    const bool allow_same_site_none_cookies_override =
+        ShouldAllowSameSiteNoneCookiesInSandbox(*frame_tree_node);
+    if (allow_same_site_none_cookies_override !=
+        allow_same_site_none_cookies_override_) {
+      allow_same_site_none_cookies_override_ =
+          allow_same_site_none_cookies_override;
+      network_loader_factory_ = CreateNetworkLoaderFactory(
+          browser_context_, storage_partition_, frame_tree_node,
+          ukm::SourceIdObj::FromInt64(ukm_source_id_), &bypass_redirect_checks_,
+          allow_same_site_none_cookies_override_,
+          GetNavigationNetworkResponseTaskRunner());
+      default_loader_used_ = false;
+    }
+  }
+
   if (base::FeatureList::IsEnabled(
           network::features::kOffloadAcceptCHFrameCheck)) {
-    const url::Origin new_origin = url::Origin::Create(resource_request_->url);
+    const url::Origin new_origin = url::Origin::Create(resource_request().url);
     const url::Origin old_origin = url::Origin::Create(previous_url);
     if (!new_origin.IsSameOriginWith(old_origin)) {
       // For cross-origin redirects, the existing client hints are invalid.
@@ -2354,10 +2518,9 @@ void NavigationURLLoaderImpl::FollowRedirect(
   }
 
   // Need to cache modified headers for `url_loader_` since it doesn't use
-  // `resource_request_` during redirect.
-  loader_holder_.SetModifiedHeadersOnRedirect(
-      std::move(removed_headers), std::move(modified_headers),
-      std::move(modified_cors_exempt_headers));
+  // `resource_request()` during redirect.
+  loader_holder_.SetHeadersUpdateParamsOnRedirect(
+      std::move(headers_update_params));
 
   Restart();
 }
@@ -2389,15 +2552,16 @@ void NavigationURLLoaderImpl::TriggerTimeoutForTesting() {
 }
 
 void NavigationURLLoaderImpl::NotifyResponseStarted(
+    const GURL& response_url,
     network::mojom::URLLoaderClientEndpointsPtr url_loader_client_endpoints,
     mojo::ScopedDataPipeConsumerHandle response_body,
     const GlobalRequestID& global_request_id,
     bool is_download,
     network::mojom::URLResponseHeadPtr response_head) {
-  // End "Navigation timeToResponseStarted" trace event.
-  TRACE_EVENT_END("navigation", perfetto::Track::FromPointer(this),
-                  "&NavigationURLLoaderImpl", static_cast<void*>(this),
-                  "success", true);
+  CHECK_EQ(loader_holder_.state(), LoaderHolder::State::kUnbound);
+  CHECK_EQ(url_, response_url);
+  TRACE_EVENT("navigation", "NavigationURLLoaderImpl::NotifyResponseStarted",
+              perfetto::TerminatingFlow::FromPointer(this));
 
   NavigationURLLoaderDelegate::EarlyHints early_hints;
   if (early_hints_manager_) {
@@ -2416,15 +2580,15 @@ void NavigationURLLoaderImpl::NotifyResponseStarted(
   delegate_->OnResponseStarted(
       std::move(url_loader_client_endpoints), std::move(response_head),
       std::move(response_body), global_request_id, is_download,
-      resource_request_->trusted_params->isolation_info
-          .network_anonymization_key(),
+      resource_request()
+          .trusted_params->isolation_info.network_anonymization_key(),
       std::move(subresource_loader_params_), std::move(early_hints));
 }
 
 void NavigationURLLoaderImpl::NotifyRequestRedirected(
     net::RedirectInfo redirect_info,
     network::mojom::URLResponseHeadPtr response_head) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
 
   if (loader_holder_.ShouldCancelExclusiveTask(
           LoaderHolder::ExclusiveTaskType::kRedirect)) {
@@ -2433,17 +2597,15 @@ void NavigationURLLoaderImpl::NotifyRequestRedirected(
 
   delegate_->OnRequestRedirected(
       redirect_info,
-      resource_request_->trusted_params->isolation_info
-          .network_anonymization_key(),
+      resource_request()
+          .trusted_params->isolation_info.network_anonymization_key(),
       std::move(response_head));
 }
 
 void NavigationURLLoaderImpl::NotifyRequestFailed(
     const network::URLLoaderCompletionStatus& status) {
-  // End "Navigation timeToResponseStarted" trace event.
-  TRACE_EVENT_END("navigation", perfetto::Track::FromPointer(this),
-                  "&NavigationURLLoaderImpl", static_cast<void*>(this),
-                  "success", false);
+  TRACE_EVENT("navigation", "NavigationURLLoaderImpl::NotifyRequestFailed",
+              perfetto::TerminatingFlow::FromPointer(this));
   delegate_->OnRequestFailed(status);
 }
 
@@ -2455,8 +2617,9 @@ NavigationURLLoaderImpl::CreateURLLoaderFactoryWithHeaderClient(
     network::URLLoaderFactoryBuilder factory_builder,
     StoragePartitionImpl* partition,
     std::optional<net::CookieSettingOverrides> devtools_cookie_overrides,
-    std::optional<net::CookieSettingOverrides> cookie_overrides) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+    std::optional<net::CookieSettingOverrides> cookie_overrides,
+    const base::UnguessableToken& network_restrictions_id) {
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
 
   if (url_loader_factory::GetTestingInterceptor()) {
     url_loader_factory::GetTestingInterceptor().Run(
@@ -2469,6 +2632,7 @@ NavigationURLLoaderImpl::CreateURLLoaderFactoryWithHeaderClient(
   params->process_id = network::OriginatingProcessId::browser();
   params->is_trusted = true;
   params->is_orb_enabled = false;
+  params->network_restrictions_id = network_restrictions_id;
   params->disable_web_security =
       base::CommandLine::ForCurrentProcess()->HasSwitch(
           switches::kDisableWebSecurity);
@@ -2487,7 +2651,7 @@ NavigationURLLoaderImpl::CreateURLLoaderFactoryWithHeaderClient(
 void NavigationURLLoaderImpl::RecordReceivedResponseUkmForOutermostMainFrame() {
   FrameTreeNode* frame_tree_node =
       FrameTreeNode::GloballyFindByID(frame_tree_node_id_);
-  DCHECK(frame_tree_node);
+  CHECK(frame_tree_node, base::NotFatalUntil::M160);
 
   auto* ukm_recorder = ukm::UkmRecorder::Get();
   ukm::builders::Navigation_ReceivedResponse builder(ukm_source_id_);
@@ -2548,6 +2712,12 @@ void NavigationURLLoaderImpl::MaybeRecordServiceWorkerMainResourceInfo(
             router_info->router_evaluation_time.InMicroseconds());
   }
   builder.Record(ukm::UkmRecorder::Get());
+}
+
+scoped_refptr<base::SingleThreadTaskRunner>
+NavigationURLLoaderImpl::GetNavigationNetworkResponseTaskRunner() const {
+  return NavigationURLLoader::GetNavigationNetworkResponseTaskRunner(
+      request_info_->is_primary_main_frame, request_info_->is_visible);
 }
 
 }  // namespace content

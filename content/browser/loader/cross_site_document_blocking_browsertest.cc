@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "base/base64.h"
+#include "base/byte_size.h"
 #include "base/command_line.h"
 #include "base/containers/span.h"
 #include "base/feature_list.h"
@@ -38,11 +39,11 @@
 #include "content/public/test/content_browser_test.h"
 #include "content/public/test/content_browser_test_utils.h"
 #include "content/public/test/content_mock_cert_verifier.h"
+#include "content/public/test/test_content_browser_client.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "content/public/test/test_utils.h"
 #include "content/public/test/url_loader_interceptor.h"
 #include "content/shell/browser/shell.h"
-#include "content/test/test_content_browser_client.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
@@ -166,7 +167,7 @@ class RequestInterceptor {
     if (0 != (expectations & kShouldBeBlocked)) {
       // Verify that the body is empty.
       EXPECT_EQ("", response_body());
-      EXPECT_EQ(0, completion_status().decoded_body_length);
+      EXPECT_EQ(0u, completion_status().decoded_body_length.InBytes());
 
       // Verify that the console message would have been printed.
       EXPECT_TRUE(completion_status().should_report_orb_blocking);
@@ -587,79 +588,6 @@ IN_PROC_BROWSER_TEST_F(CrossSiteDocumentBlockingTestBase,
   EXPECT_EQ("", interceptor.response_body());
 }
 
-// TODO(crbug.com/40269364): Remove support for old header names once API users
-// have switched.
-IN_PROC_BROWSER_TEST_F(CrossSiteDocumentBlockingTestBase,
-                       FledgeAuctionOnlySignalsNotReadableFromFetch) {
-  embedded_test_server()->StartAcceptingConnections();
-
-  // Navigate to the test page while request interceptor is active.
-  // Note that even same origin requests are blocked.
-  GURL resource_url("http://foo.com/interest_group/auction_only.json");
-  RequestInterceptor interceptor(resource_url);
-  EXPECT_TRUE(NavigateToURL(shell(), GURL("http://foo.com/title1.html")));
-
-  // Issue the request that will be intercepted.
-  const char kScriptTemplate[] = "fetch($1)";
-  EXPECT_TRUE(ExecJs(shell(), JsReplace(kScriptTemplate, resource_url),
-                     content::EXECUTE_SCRIPT_NO_RESOLVE_PROMISES));
-  interceptor.WaitForRequestCompletion();
-
-  // Verify that X-FLEDGE-Auction-Only blocked the response before it
-  // reached the renderer process.
-  EXPECT_EQ(net::ERR_BLOCKED_BY_RESPONSE,
-            interceptor.completion_status().error_code);
-  EXPECT_EQ("", interceptor.response_body());
-}
-
-IN_PROC_BROWSER_TEST_F(CrossSiteDocumentBlockingTestBase,
-                       FledgeAuctionOnlySignalsNotReadableFromFetchNewName) {
-  embedded_test_server()->StartAcceptingConnections();
-
-  // Navigate to the test page while request interceptor is active.
-  // Note that even same origin requests are blocked.
-  GURL resource_url("http://foo.com/interest_group/auction_only_new_name.json");
-  RequestInterceptor interceptor(resource_url);
-  EXPECT_TRUE(NavigateToURL(shell(), GURL("http://foo.com/title1.html")));
-
-  // Issue the request that will be intercepted.
-  const char kScriptTemplate[] = "fetch($1)";
-  EXPECT_TRUE(ExecJs(shell(), JsReplace(kScriptTemplate, resource_url),
-                     content::EXECUTE_SCRIPT_NO_RESOLVE_PROMISES));
-  interceptor.WaitForRequestCompletion();
-
-  // Verify that Ad-Auction-Only blocked the response before it reached the
-  // renderer process.
-  EXPECT_EQ(net::ERR_BLOCKED_BY_RESPONSE,
-            interceptor.completion_status().error_code);
-  EXPECT_EQ("", interceptor.response_body());
-}
-
-IN_PROC_BROWSER_TEST_F(
-    CrossSiteDocumentBlockingTestBase,
-    FledgeAuctionOnlySignalsNotReadableFromFetchBothNewAndOldNames) {
-  embedded_test_server()->StartAcceptingConnections();
-
-  // Navigate to the test page while request interceptor is active.
-  // Note that even same origin requests are blocked.
-  GURL resource_url(
-      "http://foo.com/interest_group/auction_only_both_new_and_old_names.json");
-  RequestInterceptor interceptor(resource_url);
-  EXPECT_TRUE(NavigateToURL(shell(), GURL("http://foo.com/title1.html")));
-
-  // Issue the request that will be intercepted.
-  const char kScriptTemplate[] = "fetch($1)";
-  EXPECT_TRUE(ExecJs(shell(), JsReplace(kScriptTemplate, resource_url),
-                     content::EXECUTE_SCRIPT_NO_RESOLVE_PROMISES));
-  interceptor.WaitForRequestCompletion();
-
-  // Verify that Ad-Auction-Only and X-FLEDGE-Auction-Only blocked the response
-  // before it reached the renderer process.
-  EXPECT_EQ(net::ERR_BLOCKED_BY_RESPONSE,
-            interceptor.completion_status().error_code);
-  EXPECT_EQ("", interceptor.response_body());
-}
-
 IN_PROC_BROWSER_TEST_F(CrossSiteDocumentBlockingTestBase, AllowCorsFetches) {
   embedded_test_server()->StartAcceptingConnections();
   GURL foo_url("http://foo.com/cross_site_document_blocking/request.html");
@@ -932,8 +860,8 @@ IN_PROC_BROWSER_TEST_F(CrossSiteDocumentBlockingTestBase,
 
   // Verify that the body has been allowed by ORB.
   EXPECT_EQ(png_body, interceptor.response_body());
-  EXPECT_EQ(static_cast<int64_t>(png_body.size()),
-            interceptor.completion_status().decoded_body_length);
+  EXPECT_EQ(png_body.size(),
+            interceptor.completion_status().decoded_body_length.InBytes());
   EXPECT_EQ(static_cast<int64_t>(png_body.size()),
             interceptor.response_head()->content_length);
 
@@ -996,8 +924,8 @@ IN_PROC_BROWSER_TEST_F(CrossSiteDocumentBlockingTestBase,
 
   // Verify that the body has been allowed by ORB.
   EXPECT_EQ(png_body, interceptor.response_body());
-  EXPECT_EQ(static_cast<int64_t>(png_body.size()),
-            interceptor.completion_status().decoded_body_length);
+  EXPECT_EQ(png_body.size(),
+            interceptor.completion_status().decoded_body_length.InBytes());
   EXPECT_EQ(static_cast<int64_t>(png_body.size()),
             interceptor.response_head()->content_length);
 
@@ -1014,9 +942,6 @@ IN_PROC_BROWSER_TEST_F(CrossSiteDocumentBlockingTestBase,
   EXPECT_THAT(headers, Not(HasSubstr("MySecretCookieValue2")));
 }
 
-// TODO(lukasza): https://crbug.com/154571: Enable this test on Android once
-// SharedWorkers are also enabled on Android.
-#if !BUILDFLAG(IS_ANDROID)
 IN_PROC_BROWSER_TEST_F(CrossSiteDocumentBlockingTestBase, SharedWorker) {
   embedded_test_server()->StartAcceptingConnections();
 
@@ -1091,7 +1016,6 @@ IN_PROC_BROWSER_TEST_F(CrossSiteDocumentBlockingTestBase, SharedWorker) {
   )";
   EXPECT_EQ("FETCH SUCCEEDED", EvalJs(shell(), kFetchWait));
 }
-#endif  // !BUILDFLAG(IS_ANDROID)
 
 // https://crbug.com/1218723 this is broken by SplitCacheByNetworkIsolationKey.
 IN_PROC_BROWSER_TEST_F(CrossSiteDocumentBlockingTestBase,
@@ -1576,87 +1500,6 @@ IN_PROC_BROWSER_TEST_F(CrossSiteDocumentBlockingWebBundleTest,
   EXPECT_EQ(0, interceptor.completion_status().error_code);
   EXPECT_EQ("broken png", interceptor.response_body())
       << "PNG in a same-origin webbundle should not be blocked";
-}
-
-// TODO(crbug.com/40269364): Remove support for old header names once API users
-// have switched.
-IN_PROC_BROWSER_TEST_F(CrossSiteDocumentBlockingWebBundleTest,
-                       FledgeAuctionOnlySignalsNotReadableFromFetchWebBundle) {
-  https_server()->StartAcceptingConnections();
-
-  // Navigate to the test page while request interceptor is active.
-  // Note that even same origin requests are blocked.
-  GURL subresource_url(
-      "https://foo.com/interest_group/auction_only_in_bundle.json");
-  RequestInterceptor interceptor(subresource_url);
-  EXPECT_TRUE(NavigateToURL(
-      shell(), GURL("https://foo.com/interest_group/auction_only.html")));
-
-  // Issue the request that will be intercepted.
-  const char kScriptTemplate[] = "fetch($1)";
-  EXPECT_TRUE(ExecJs(shell(), JsReplace(kScriptTemplate, subresource_url),
-                     content::EXECUTE_SCRIPT_NO_RESOLVE_PROMISES));
-  interceptor.WaitForRequestCompletion();
-
-  // Verify that X-FLEDGE-Auction-Only blocked the response before it
-  // reached the renderer process.
-  EXPECT_EQ(net::ERR_BLOCKED_BY_RESPONSE,
-            interceptor.completion_status().error_code);
-  EXPECT_EQ("", interceptor.response_body());
-}
-
-IN_PROC_BROWSER_TEST_F(
-    CrossSiteDocumentBlockingWebBundleTest,
-    FledgeAuctionOnlySignalsNotReadableFromFetchWebBundleNewName) {
-  https_server()->StartAcceptingConnections();
-
-  // Navigate to the test page while request interceptor is active.
-  // Note that even same origin requests are blocked.
-  GURL subresource_url(
-      "https://foo.com/interest_group/auction_only_in_bundle.json");
-  RequestInterceptor interceptor(subresource_url);
-  EXPECT_TRUE(NavigateToURL(
-      shell(),
-      GURL("https://foo.com/interest_group/auction_only_new_name.html")));
-
-  // Issue the request that will be intercepted.
-  const char kScriptTemplate[] = "fetch($1)";
-  EXPECT_TRUE(ExecJs(shell(), JsReplace(kScriptTemplate, subresource_url),
-                     content::EXECUTE_SCRIPT_NO_RESOLVE_PROMISES));
-  interceptor.WaitForRequestCompletion();
-
-  // Verify that Ad-Auction-Only blocked the response before it
-  // reached the renderer process.
-  EXPECT_EQ(net::ERR_BLOCKED_BY_RESPONSE,
-            interceptor.completion_status().error_code);
-  EXPECT_EQ("", interceptor.response_body());
-}
-
-IN_PROC_BROWSER_TEST_F(
-    CrossSiteDocumentBlockingWebBundleTest,
-    FledgeAuctionOnlySignalsNotReadableFromFetchWebBundleBothNewAndOldNames) {
-  https_server()->StartAcceptingConnections();
-
-  // Navigate to the test page while request interceptor is active.
-  // Note that even same origin requests are blocked.
-  GURL subresource_url(
-      "https://foo.com/interest_group/auction_only_in_bundle.json");
-  RequestInterceptor interceptor(subresource_url);
-  EXPECT_TRUE(
-      NavigateToURL(shell(), GURL("https://foo.com/interest_group/"
-                                  "auction_only_both_new_and_old_names.html")));
-
-  // Issue the request that will be intercepted.
-  const char kScriptTemplate[] = "fetch($1)";
-  EXPECT_TRUE(ExecJs(shell(), JsReplace(kScriptTemplate, subresource_url),
-                     content::EXECUTE_SCRIPT_NO_RESOLVE_PROMISES));
-  interceptor.WaitForRequestCompletion();
-
-  // Verify that both Ad-Auction-Only and X-FLEDGE-Auction-Only blocked the
-  // response before it reached the renderer process.
-  EXPECT_EQ(net::ERR_BLOCKED_BY_RESPONSE,
-            interceptor.completion_status().error_code);
-  EXPECT_EQ("", interceptor.response_body());
 }
 
 }  // namespace content

@@ -8,6 +8,7 @@ source_set("web_state") {
   deps = [
     ":policy_decision_state_tracker",
     ":web_state_impl_header",
+    ":web_view_pass_key",
     "//base",
     "//build:blink_buildflags",
     "//components/security_state/core",
@@ -32,6 +33,7 @@ source_set("web_state") {
     "//ios/web/web_state/ui:crw_web_view_navigation_proxy",
     "//ios/web/webui",
     "//net",
+    "//ui/base/mojom",
     "//ui/gfx",
   ]
 
@@ -54,12 +56,6 @@ source_set("web_state") {
     "web_state_observer_bridge.mm",
     "web_state_policy_decider.mm",
     "web_state_policy_decider_bridge.mm",
-
-    # TODO(crbug.com/41353925): delete those files when no longer needed.
-    "deprecated/global_web_state_event_tracker.h",
-    "deprecated/global_web_state_event_tracker.mm",
-    "deprecated/global_web_state_observer.h",
-    "deprecated/global_web_state_observer.mm",
   ]
 
   frameworks = [ "QuartzCore.framework" ]
@@ -69,8 +65,14 @@ source_set("web_state") {
   configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }
 
+source_set("web_view_pass_key") {
+  sources = [ "web_view_pass_key.h" ]
+  deps = [ "//base" ]
+}
+
 source_set("web_state_impl_header") {
   deps = [
+    ":web_view_pass_key",
     "//base",
     "//ios/web/navigation:core",
     "//ios/web/public",
@@ -92,6 +94,8 @@ source_set("web_view_internal_creation_util") {
   ]
 
   sources = [
+    "crw_input_view_suppressor.h",
+    "crw_input_view_suppressor.mm",
     "crw_web_view.h",
     "crw_web_view.mm",
     "web_view_internal_creation_util.h",

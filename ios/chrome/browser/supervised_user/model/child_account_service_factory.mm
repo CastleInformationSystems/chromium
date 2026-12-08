@@ -4,44 +4,50 @@
 
 #import "ios/chrome/browser/supervised_user/model/child_account_service_factory.h"
 
+#import <utility>
+
 #import "base/check_deref.h"
 #import "base/functional/callback_helpers.h"
-#import "base/no_destructor.h"
+#import "components/supervised_user/core/browser/child_account_service.h"
+#import "components/supervised_user/core/browser/family_link_settings_service.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
-#import "ios/chrome/browser/supervised_user/model/list_family_members_service_factory.h"
-#import "ios/chrome/browser/supervised_user/model/supervised_user_service_factory.h"
+#import "ios/chrome/browser/supervised_user/model/family_link_settings_service_factory.h"
 
-// static
-supervised_user::ChildAccountService* ChildAccountServiceFactory::GetForProfile(
-    ProfileIOS* profile) {
-  return GetInstance()
-      ->GetServiceForProfileAs<supervised_user::ChildAccountService>(
-          profile, /*create=*/true);
+namespace {
+// Creates a ChildAccountService instance.
+std::unique_ptr<KeyedService> CreateChildAccountService(ProfileIOS& profile) {
+  supervised_user::FamilyLinkSettingsService& family_link_settings_service =
+      CHECK_DEREF(
+          supervised_user::FamilyLinkSettingsServiceFactory::GetForProfile(
+              profile));
+  return std::make_unique<supervised_user::ChildAccountService>(
+      CHECK_DEREF(profile.GetPrefs()),
+      IdentityManagerFactory::GetForProfile(profile),
+      family_link_settings_service,
+      // Callback relevant only for Chrome OS.
+      /*check_user_child_status_callback=*/base::DoNothing());
 }
+}  // namespace
 
-// static
-ChildAccountServiceFactory* ChildAccountServiceFactory::GetInstance() {
-  static base::NoDestructor<ChildAccountServiceFactory> instance;
-  return instance.get();
-}
-
-ChildAccountServiceFactory::ChildAccountServiceFactory()
-    : ProfileKeyedServiceFactoryIOS("ChildAccountService") {
+ChildAccountServiceFactory::ChildAccountServiceFactory(PassKey key)
+    : TypedProfileKeyedServiceFactoryIOS(std::move(key),
+                                         "ChildAccountService",
+                                         ServiceCreation::kCreateWithProfile,
+                                         TestingCreation::kNoServiceForTests) {
+  // Source of truth for the supervision status.
   DependsOn(IdentityManagerFactory::GetInstance());
-  // Required to consume changes indicated by this service.
-  DependsOn(SupervisedUserServiceFactory::GetInstance());
-  DependsOn(ListFamilyMembersServiceFactory::GetInstance());
+  // Consumer that shall be activated according to supervision status.
+  DependsOn(supervised_user::FamilyLinkSettingsServiceFactory::GetInstance());
 }
 
 std::unique_ptr<KeyedService>
-ChildAccountServiceFactory::BuildServiceInstanceFor(ProfileIOS* profile) const {
-  CHECK(SupervisedUserServiceFactory::GetForProfile(profile));
-  return std::make_unique<supervised_user::ChildAccountService>(
-      CHECK_DEREF(profile->GetPrefs()),
-      IdentityManagerFactory::GetForProfile(profile),
-      profile->GetSharedURLLoaderFactory(),
-      // Callback relevant only for Chrome OS.
-      /*check_user_child_status_callback=*/base::DoNothing(),
-      CHECK_DEREF(ListFamilyMembersServiceFactory::GetForProfile(profile)));
+ChildAccountServiceFactory::BuildServiceInstanceFor(ProfileIOS& profile) const {
+  return CreateChildAccountService(profile);
+}
+
+// static
+ChildAccountServiceFactory::TestingFactory
+ChildAccountServiceFactory::GetDefaultFactory() {
+  return base::BindOnce(&CreateChildAccountService);
 }

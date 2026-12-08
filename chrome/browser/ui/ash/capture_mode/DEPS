@@ -20,24 +20,25 @@ include_rules = [
   "+chrome/browser/chromeos/policy/dlp",
   "+chrome/browser/download",
   "+chrome/browser/lens",
-  "+chrome/browser/enterprise/data_controls",
-  "+chrome/browser/extensions/extension_browsertest.h",
   "+chrome/browser/platform_util.h",
   "+chrome/browser/policy",
   "+chrome/browser/profiles",
   "+chrome/browser/screen_ai",
-  "+chrome/browser/search_engines",
-  "+chrome/browser/signin",
   "+chrome/browser/ui/ash/system_web_apps",
   "+chrome/browser/ui/ash/web_view",
-  "+chrome/browser/ui/browser.h",
-  "+chrome/browser/ui/browser_navigator.h",
-  "+chrome/browser/ui/browser_navigator_params.h",
-  "+chrome/browser/ui/browser_window.h",
-  "+chrome/browser/ui/views/frame",
   "+chrome/browser/ui/webui/ash/cloud_upload",
-  "+chrome/common",
-  "+chrome/test",
-  "+third_party/lens_server_proto",
-  "+components/lens/proto/server",
 ]
+
+specific_include_rules = {
+  # Only tests need these //chrome dependencies.
+  ".*_(unittest|browsertest|apitest|uitest)\\.cc": [
+    "+chrome/browser/enterprise/data_controls",
+    "+chrome/browser/extensions/extension_browsertest.h",
+    "+chrome/browser/ui/browser_window.h",
+    "+chrome/browser/ui/browser_window/public/browser_window_interface.h",
+    "+chrome/browser/ui/views/frame",
+  ],
+  ".*browsertest\\.cc": [
+    "+chrome/browser/ui/tabs/tab_strip_model.h",
+  ],
+}

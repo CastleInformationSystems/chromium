@@ -7,7 +7,6 @@
 #include <utility>
 
 #include "base/strings/strcat.h"
-#include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/vector_icons/vector_icons.h"
@@ -16,6 +15,8 @@
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/base/ui_base_features.h"
+#include "ui/color/color_id.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/background.h"
 #include "ui/views/controls/button/button.h"
@@ -37,6 +38,10 @@ DiscountsCouponCodeLabelView::DiscountsCouponCodeLabelView(
       copy_button_clicked_callback_(std::move(copy_button_clicked_callback)) {
   SetInteriorMargin(gfx::Insets::TLBR(kInteriorMarginPx, kInteriorMarginPx,
                                       kInteriorMarginPx, kInteriorMarginPx));
+  SetBackground(views::CreateRoundedRectBackground(
+      ui::kColorSysNeutralContainer,
+      ChromeLayoutProvider::Get()->GetCornerRadiusMetric(
+          views::Emphasis::kHigh)));
 
   // TODO(crbug.com/40227597): Remove the view wrappers when the bug is
   // resolved.
@@ -64,7 +69,9 @@ DiscountsCouponCodeLabelView::DiscountsCouponCodeLabelView(
       l10n_util::GetStringUTF16(IDS_DISCOUNT_CODE_COPY_BUTTON_TEXT)));
   copy_button_->SetImageModel(
       views::Button::STATE_NORMAL,
-      ui::ImageModel::FromVectorIcon(vector_icons::kContentCopyIcon,
+      ui::ImageModel::FromVectorIcon(features::IsRoundedIconsEnabled()
+                                         ? vector_icons::kContentCopyIcon
+                                         : vector_icons::kContentCopyOldIcon,
                                      ui::kColorIcon, kContentCopyIconSizePx));
   copy_button_->SetStyle(ui::ButtonStyle::kTonal);
   UpdateCopyButtonTooltipsAndAccessibleNames(
@@ -80,16 +87,6 @@ void DiscountsCouponCodeLabelView::UpdateCopyButtonTooltipsAndAccessibleNames(
   copy_button_->SetTooltipText(tooltip);
   copy_button_->GetViewAccessibility().SetName(
       base::StrCat({copy_button_->GetText(), u" ", tooltip}));
-}
-
-void DiscountsCouponCodeLabelView::OnThemeChanged() {
-  views::FlexLayoutView::OnThemeChanged();
-
-  const auto* const color_provider = GetColorProvider();
-  SetBackground(views::CreateRoundedRectBackground(
-      color_provider->GetColor(ui::kColorSysNeutralContainer),
-      ChromeLayoutProvider::Get()->GetCornerRadiusMetric(
-          views::Emphasis::kHigh)));
 }
 
 gfx::Size DiscountsCouponCodeLabelView::CalculatePreferredSize(

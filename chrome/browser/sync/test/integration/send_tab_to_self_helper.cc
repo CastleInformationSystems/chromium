@@ -10,6 +10,7 @@
 
 #include "base/check_op.h"
 #include "base/containers/map_util.h"
+#include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
@@ -69,13 +70,11 @@ SendTabToSelfUrlChecker::SendTabToSelfUrlChecker(
     send_tab_to_self::SendTabToSelfSyncService* service,
     const GURL& url)
     : url_(url), service_(service) {
-  DCHECK(service);
-  service->GetSendTabToSelfModel()->AddObserver(this);
+  CHECK(service, base::NotFatalUntil::M163);
+  observation_.Observe(service->GetSendTabToSelfModel());
 }
 
-SendTabToSelfUrlChecker::~SendTabToSelfUrlChecker() {
-  service_->GetSendTabToSelfModel()->RemoveObserver(this);
-}
+SendTabToSelfUrlChecker::~SendTabToSelfUrlChecker() = default;
 
 bool SendTabToSelfUrlChecker::IsExitConditionSatisfied(std::ostream* os) {
   *os << "Waiting for data for url '" + url_.spec() + "' to be populated.";
@@ -90,18 +89,13 @@ bool SendTabToSelfUrlChecker::IsExitConditionSatisfied(std::ostream* os) {
   return false;
 }
 
-void SendTabToSelfUrlChecker::SendTabToSelfModelLoaded() {
+void SendTabToSelfUrlChecker::OnEntriesAddedRemotely(
+    base::span<const send_tab_to_self::SendTabToSelfEntry* const> new_entries) {
   CheckExitCondition();
 }
 
-void SendTabToSelfUrlChecker::EntriesAddedRemotely(
-    const std::vector<const send_tab_to_self::SendTabToSelfEntry*>&
-        new_entries) {
-  CheckExitCondition();
-}
-
-void SendTabToSelfUrlChecker::EntriesRemovedRemotely(
-    const std::vector<std::string>& guids_removed) {
+void SendTabToSelfUrlChecker::OnEntriesRemovedRemotely(
+    base::span<const std::string> guids_removed) {
   CheckExitCondition();
 }
 
@@ -109,13 +103,11 @@ SendTabToSelfUrlOpenedChecker::SendTabToSelfUrlOpenedChecker(
     send_tab_to_self::SendTabToSelfSyncService* service,
     const GURL& url)
     : url_(url), service_(service) {
-  DCHECK(service);
-  service->GetSendTabToSelfModel()->AddObserver(this);
+  CHECK(service, base::NotFatalUntil::M163);
+  observation_.Observe(service->GetSendTabToSelfModel());
 }
 
-SendTabToSelfUrlOpenedChecker::~SendTabToSelfUrlOpenedChecker() {
-  service_->GetSendTabToSelfModel()->RemoveObserver(this);
-}
+SendTabToSelfUrlOpenedChecker::~SendTabToSelfUrlOpenedChecker() = default;
 
 bool SendTabToSelfUrlOpenedChecker::IsExitConditionSatisfied(std::ostream* os) {
   *os << "Waiting for data for url '" + url_.spec() + "' to be marked opened.";
@@ -132,23 +124,18 @@ bool SendTabToSelfUrlOpenedChecker::IsExitConditionSatisfied(std::ostream* os) {
   return false;
 }
 
-void SendTabToSelfUrlOpenedChecker::SendTabToSelfModelLoaded() {
+void SendTabToSelfUrlOpenedChecker::OnEntriesAddedRemotely(
+    base::span<const send_tab_to_self::SendTabToSelfEntry* const> new_entries) {
   CheckExitCondition();
 }
 
-void SendTabToSelfUrlOpenedChecker::EntriesAddedRemotely(
-    const std::vector<const send_tab_to_self::SendTabToSelfEntry*>&
-        new_entries) {
+void SendTabToSelfUrlOpenedChecker::OnEntriesRemovedRemotely(
+    base::span<const std::string> guids_removed) {
   CheckExitCondition();
 }
 
-void SendTabToSelfUrlOpenedChecker::EntriesRemovedRemotely(
-    const std::vector<std::string>& guids_removed) {
-  CheckExitCondition();
-}
-
-void SendTabToSelfUrlOpenedChecker::EntriesOpenedRemotely(
-    const std::vector<const send_tab_to_self::SendTabToSelfEntry*>&
+void SendTabToSelfUrlOpenedChecker::OnEntriesOpenedRemotely(
+    base::span<const send_tab_to_self::SendTabToSelfEntry* const>
         opened_entries) {
   CheckExitCondition();
 }
@@ -157,16 +144,14 @@ SendTabToSelfModelEqualityChecker::SendTabToSelfModelEqualityChecker(
     send_tab_to_self::SendTabToSelfSyncService* service0,
     send_tab_to_self::SendTabToSelfSyncService* service1)
     : service0_(service0), service1_(service1) {
-  DCHECK(service0);
-  DCHECK(service1);
-  service0->GetSendTabToSelfModel()->AddObserver(this);
-  service1->GetSendTabToSelfModel()->AddObserver(this);
+  CHECK(service0, base::NotFatalUntil::M163);
+  CHECK(service1, base::NotFatalUntil::M163);
+  observation0_.Observe(service0->GetSendTabToSelfModel());
+  observation1_.Observe(service1->GetSendTabToSelfModel());
 }
 
-SendTabToSelfModelEqualityChecker::~SendTabToSelfModelEqualityChecker() {
-  service0_->GetSendTabToSelfModel()->RemoveObserver(this);
-  service1_->GetSendTabToSelfModel()->RemoveObserver(this);
-}
+SendTabToSelfModelEqualityChecker::~SendTabToSelfModelEqualityChecker() =
+    default;
 
 bool SendTabToSelfModelEqualityChecker::IsExitConditionSatisfied(
     std::ostream* os) {
@@ -186,8 +171,8 @@ bool SendTabToSelfModelEqualityChecker::IsExitConditionSatisfied(
     const send_tab_to_self::SendTabToSelfEntry* entry1 =
         model1->GetEntryByGUID(guid);
 
-    DCHECK_NE(entry0, nullptr);
-    DCHECK_NE(entry1, nullptr);
+    CHECK_NE(entry0, nullptr, base::NotFatalUntil::M163);
+    CHECK_NE(entry1, nullptr, base::NotFatalUntil::M163);
 
     if (entry0->GetGUID() != entry1->GetGUID() ||
         entry0->GetURL() != entry1->GetURL() ||
@@ -200,62 +185,52 @@ bool SendTabToSelfModelEqualityChecker::IsExitConditionSatisfied(
   return true;
 }
 
-void SendTabToSelfModelEqualityChecker::SendTabToSelfModelLoaded() {
+void SendTabToSelfModelEqualityChecker::OnEntriesAddedRemotely(
+    base::span<const send_tab_to_self::SendTabToSelfEntry* const> new_entries) {
   CheckExitCondition();
 }
 
-void SendTabToSelfModelEqualityChecker::EntriesAddedRemotely(
-    const std::vector<const send_tab_to_self::SendTabToSelfEntry*>&
-        new_entries) {
-  CheckExitCondition();
-}
-
-void SendTabToSelfModelEqualityChecker::EntriesRemovedRemotely(
-    const std::vector<std::string>& guids_removed) {
+void SendTabToSelfModelEqualityChecker::OnEntriesRemovedRemotely(
+    base::span<const std::string> guids_removed) {
   CheckExitCondition();
 }
 
 SendTabToSelfActiveChecker::SendTabToSelfActiveChecker(
     send_tab_to_self::SendTabToSelfSyncService* service)
     : service_(service) {
-  DCHECK(service);
-  service->GetSendTabToSelfModel()->AddObserver(this);
+  CHECK(service, base::NotFatalUntil::M163);
+  observation_.Observe(service->GetSendTabToSelfModel());
 }
 
-SendTabToSelfActiveChecker::~SendTabToSelfActiveChecker() {
-  service_->GetSendTabToSelfModel()->RemoveObserver(this);
-}
+SendTabToSelfActiveChecker::~SendTabToSelfActiveChecker() = default;
 
 bool SendTabToSelfActiveChecker::IsExitConditionSatisfied(std::ostream* os) {
   *os << "Waiting for model to be active.";
   return service_->GetSendTabToSelfModel()->IsReady();
 }
 
-void SendTabToSelfActiveChecker::SendTabToSelfModelLoaded() {
+void SendTabToSelfActiveChecker::OnModelReady() {
   CheckExitCondition();
 }
 
-void SendTabToSelfActiveChecker::EntriesAddedRemotely(
-    const std::vector<const send_tab_to_self::SendTabToSelfEntry*>&
-        new_entries) {
+void SendTabToSelfActiveChecker::OnEntriesAddedRemotely(
+    base::span<const send_tab_to_self::SendTabToSelfEntry* const> new_entries) {
   CheckExitCondition();
 }
 
-void SendTabToSelfActiveChecker::EntriesRemovedRemotely(
-    const std::vector<std::string>& guids_removed) {
+void SendTabToSelfActiveChecker::OnEntriesRemovedRemotely(
+    base::span<const std::string> guids_removed) {
   CheckExitCondition();
 }
 
 SendTabToSelfMultiDeviceActiveChecker::SendTabToSelfMultiDeviceActiveChecker(
     syncer::DeviceInfoTracker* tracker)
     : tracker_(tracker) {
-  tracker_->AddObserver(this);
+  observation_.Observe(tracker_);
 }
 
 SendTabToSelfMultiDeviceActiveChecker::
-    ~SendTabToSelfMultiDeviceActiveChecker() {
-  tracker_->RemoveObserver(this);
-}
+    ~SendTabToSelfMultiDeviceActiveChecker() = default;
 
 bool SendTabToSelfMultiDeviceActiveChecker::IsExitConditionSatisfied(
     std::ostream* os) {
@@ -272,39 +247,15 @@ void SendTabToSelfMultiDeviceActiveChecker::OnDeviceInfoChange() {
   CheckExitCondition();
 }
 
-SendTabToSelfDeviceDisabledChecker::SendTabToSelfDeviceDisabledChecker(
-    syncer::DeviceInfoTracker* tracker,
-    const std::string& device_guid)
-    : tracker_(tracker), device_guid_(device_guid) {
-  tracker_->AddObserver(this);
-}
-
-SendTabToSelfDeviceDisabledChecker::~SendTabToSelfDeviceDisabledChecker() {
-  tracker_->RemoveObserver(this);
-}
-
-bool SendTabToSelfDeviceDisabledChecker::IsExitConditionSatisfied(
-    std::ostream* os) {
-  *os << "Waiting for device to have send_tab_to_self disabled";
-  const syncer::DeviceInfo* device_info = tracker_->GetDeviceInfo(device_guid_);
-  return device_info && !device_info->send_tab_to_self_receiving_enabled();
-}
-
-void SendTabToSelfDeviceDisabledChecker::OnDeviceInfoChange() {
-  CheckExitCondition();
-}
-
 SendTabToSelfUrlDeletedChecker::SendTabToSelfUrlDeletedChecker(
     send_tab_to_self::SendTabToSelfSyncService* service,
     const GURL& url)
     : url_(url), service_(service) {
-  DCHECK(service);
-  service->GetSendTabToSelfModel()->AddObserver(this);
+  CHECK(service, base::NotFatalUntil::M163);
+  observation_.Observe(service->GetSendTabToSelfModel());
 }
 
-SendTabToSelfUrlDeletedChecker::~SendTabToSelfUrlDeletedChecker() {
-  service_->GetSendTabToSelfModel()->RemoveObserver(this);
-}
+SendTabToSelfUrlDeletedChecker::~SendTabToSelfUrlDeletedChecker() = default;
 
 bool SendTabToSelfUrlDeletedChecker::IsExitConditionSatisfied(
     std::ostream* os) {
@@ -312,7 +263,7 @@ bool SendTabToSelfUrlDeletedChecker::IsExitConditionSatisfied(
 
   send_tab_to_self::SendTabToSelfModel* model =
       service_->GetSendTabToSelfModel();
-  DCHECK(model);
+  CHECK(model, base::NotFatalUntil::M163);
   // Checks each URL in the model and returns passes if URL in question is not
   // found.
   for (const std::string& guid : model->GetAllGuids()) {
@@ -323,19 +274,38 @@ bool SendTabToSelfUrlDeletedChecker::IsExitConditionSatisfied(
   return true;
 }
 
-void SendTabToSelfUrlDeletedChecker::SendTabToSelfModelLoaded() {
-  // This ensures that the URL being inspected is present when the model loads.
-  std::ostringstream s;
-  DCHECK(!IsExitConditionSatisfied(&s));
+void SendTabToSelfUrlDeletedChecker::OnEntriesRemovedRemotely(
+    base::span<const std::string> guids_removed) {
+  CheckExitCondition();
 }
 
-void SendTabToSelfUrlDeletedChecker::EntriesAddedRemotely(
-    const std::vector<const send_tab_to_self::SendTabToSelfEntry*>&
-        new_entries) {}
+SendTabToSelfScrollChecker::SendTabToSelfScrollChecker(
+    content::WebContents* web_contents,
+    const std::string& element_id)
+    : web_contents_(web_contents), element_id_(element_id) {
+  timer_.Start(
+      FROM_HERE, base::Milliseconds(100),
+      base::BindRepeating(&SendTabToSelfScrollChecker::CheckExitCondition,
+                          base::Unretained(this)));
+}
 
-void SendTabToSelfUrlDeletedChecker::EntriesRemovedRemotely(
-    const std::vector<std::string>& guids_removed) {
-  CheckExitCondition();
+SendTabToSelfScrollChecker::~SendTabToSelfScrollChecker() = default;
+
+bool SendTabToSelfScrollChecker::IsExitConditionSatisfied(std::ostream* os) {
+  *os << "Waiting for element '" << element_id_ << "' to be in viewport.";
+  // We check if any part of the element is vertically within the viewport.
+  content::EvalJsResult result =
+      content::EvalJs(web_contents_, content::JsReplace(R"(
+    (() => {
+      const target = document.getElementById($1);
+      if (!target) return false;
+      const rect = target.getBoundingClientRect();
+      return rect.top < window.innerHeight && rect.bottom >= 0;
+    })()
+  )",
+                                                        element_id_));
+
+  return result.is_ok() && result.ExtractBool();
 }
 
 AutofillFieldsSeenChecker::AutofillFieldsSeenChecker(

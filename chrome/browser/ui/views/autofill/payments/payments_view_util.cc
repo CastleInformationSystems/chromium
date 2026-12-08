@@ -4,7 +4,6 @@
 
 #include "chrome/browser/ui/views/autofill/payments/payments_view_util.h"
 
-#include <algorithm>
 #include <memory>
 #include <optional>
 
@@ -13,19 +12,19 @@
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/profiles/profile_avatar_icon_util.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
+#include "chrome/browser/ui/views/autofill/autofill_bubble_utils.h"
 #include "chrome/browser/ui/views/autofill/payments/dialog_view_ids.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "chrome/browser/ui/views/chrome_typography.h"
+#include "components/autofill/core/common/autofill_payments_features.h"
 #include "components/grit/components_scaled_resources.h"
-#include "components/strings/grit/components_strings.h"
 #include "components/vector_icons/vector_icons.h"
-#include "ui/base/l10n/l10n_util.h"
-#include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/resource/resource_bundle.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/color/color_id.h"
 #include "ui/color/color_provider.h"
-#include "ui/gfx/color_palette.h"
+#include "ui/color/color_variant.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/image/image_skia.h"
@@ -37,7 +36,6 @@
 #include "ui/views/border.h"
 #include "ui/views/controls/image_view.h"
 #include "ui/views/controls/label.h"
-#include "ui/views/controls/separator.h"
 #include "ui/views/controls/styled_label.h"
 #include "ui/views/controls/textfield/textfield.h"
 #include "ui/views/controls/theme_tracking_image_view.h"
@@ -64,17 +62,26 @@ constexpr int kTextWithIconViewIconSize = 24;
 
 std::unique_ptr<views::ImageView> CreateIconView(
     TitleWithIconAfterLabelView::Icon icon_to_show,
-    const base::RepeatingCallback<ui::ColorVariant()>&
-        get_background_color_callback) {
+    ui::ColorVariant background_color) {
   ui::ImageModel model;
   std::optional<ui::ImageModel> model_dark;
   switch (icon_to_show) {
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
     case TitleWithIconAfterLabelView::Icon::GOOGLE_PAY:
-      model = ui::ImageModel::FromImageGenerator(
-          base::BindRepeating(&CreateTiledGooglePayLogo, kGooglePayLogoWidth,
-                              kIconHeight),
-          gfx::Size(kGooglePayLogoWidth, kIconHeight));
+      if (base::FeatureList::IsEnabled(
+              features::kAutofillEnableGradientGoogleLogos)) {
+        model = ui::ImageModel::FromImageSkia(
+            *ui::ResourceBundle::GetSharedInstance().GetImageSkiaNamed(
+                IDR_AUTOFILL_GOOGLE_PAY_WITH_GRADIENT));
+        model_dark = ui::ImageModel::FromImageSkia(
+            *ui::ResourceBundle::GetSharedInstance().GetImageSkiaNamed(
+                IDR_AUTOFILL_GOOGLE_PAY_WITH_GRADIENT_DARK));
+      } else {
+        model = ui::ImageModel::FromImageGenerator(
+            base::BindRepeating(&CreateTiledGooglePayLogo, kGooglePayLogoWidth,
+                                kIconHeight),
+            gfx::Size(kGooglePayLogoWidth, kIconHeight));
+      }
       break;
     case TitleWithIconAfterLabelView::Icon::GOOGLE_PAY_AND_AFFIRM:
       model = ui::ImageModel::FromImageSkia(
@@ -111,7 +118,10 @@ std::unique_ptr<views::ImageView> CreateIconView(
     case TitleWithIconAfterLabelView::Icon::GOOGLE_WALLET:
       model = ui::ImageModel::FromImageSkia(
           *ui::ResourceBundle::GetSharedInstance().GetImageSkiaNamed(
-              IDR_AUTOFILL_GOOGLE_WALLET_ICON));
+              base::FeatureList::IsEnabled(
+                  features::kAutofillEnableGradientGoogleLogos)
+                  ? IDR_AUTOFILL_GOOGLE_WALLET_ICON_WITH_GRADIENT
+                  : IDR_AUTOFILL_GOOGLE_WALLET_ICON));
       break;
     case TitleWithIconAfterLabelView::Icon::AFFIRM:
       model = ui::ImageModel::FromImageSkia(
@@ -159,14 +169,16 @@ std::unique_ptr<views::ImageView> CreateIconView(
     case TitleWithIconAfterLabelView::Icon::AFTERPAY:
     case TitleWithIconAfterLabelView::Icon::KLARNA:
     case TitleWithIconAfterLabelView::Icon::ZIP: {
-      const gfx::VectorIcon& icon = kCreditCardIcon;
+      const gfx::VectorIcon& icon = ::features::IsRoundedIconsEnabled()
+                                        ? kCreditCardIcon
+                                        : kCreditCardOldIcon;
 #endif
       model = ui::ImageModel::FromVectorIcon(icon, ui::kColorIcon, kIconHeight);
       break;
     }
   }
   return std::make_unique<views::ThemeTrackingImageView>(
-      model, model_dark.value_or(model), get_background_color_callback);
+      model, model_dark.value_or(model), background_color);
 }
 
 }  // namespace
@@ -194,40 +206,61 @@ views::Textfield& LabeledTextfieldWithErrorMessage::GetInputTextField() const {
   return *input;
 }
 
-void LabeledTextfieldWithErrorMessage::SetErrorState(bool is_valid) {
+void LabeledTextfieldWithErrorMessage::MaybeShowError() {
   CHECK(input);
-  is_valid_input = is_valid;
-  input->SetInvalid(!is_valid);
+  const bool show_error = !input->GetText().empty() && !is_valid_input;
+  input->SetInvalid(show_error);
   if (error_label) {
-    error_label->SetVisible(!is_valid);
+    error_label->SetVisible(show_error);
+    if (show_error) {
+      error_label->GetViewAccessibility().AnnouncePolitely(
+          error_label->GetText());
+    }
   }
   if (error_label_placeholder) {
-    error_label_placeholder->SetVisible(is_valid);
+    error_label_placeholder->SetVisible(!show_error);
   }
 }
 
-void LabeledTextfieldWithErrorMessage::MaybeAnnounceError() {
-  if (!GetInputTextField().GetText().empty() && !is_valid_input) {
-    error_label->GetViewAccessibility().AnnouncePolitely(
-        error_label->GetText());
+void LabeledTextfieldWithErrorMessage::HideError() {
+  CHECK(input);
+  input->SetInvalid(false);
+  if (error_label) {
+    error_label->SetVisible(false);
+  }
+  if (error_label_placeholder) {
+    error_label_placeholder->SetVisible(true);
   }
 }
 
 ui::ImageModel GetProfileAvatar(const AccountInfo& account_info) {
-  // Get the user avatar icon.
-  gfx::Image account_avatar = account_info.account_image;
-
-  // Check if the avatar is empty, and if so, replace it with a placeholder.
-  if (account_avatar.IsEmpty()) {
-    account_avatar = ui::ResourceBundle::GetSharedInstance().GetImageNamed(
-        profiles::GetPlaceholderAvatarIconResourceID());
-  }
+  // Get the user avatar icon. If the avatar is empty, replace it with a
+  // placeholder.
+  gfx::Image account_avatar = account_info.GetAvatarImage().value_or(
+      ui::ResourceBundle::GetSharedInstance().GetImageNamed(
+          profiles::GetPlaceholderAvatarIconResourceID()));
 
   int avatar_size = views::TypographyProvider::Get().GetLineHeight(
       views::style::CONTEXT_DIALOG_BODY_TEXT, views::style::STYLE_SECONDARY);
 
   return ui::ImageModel::FromImage(profiles::GetSizedAvatarIcon(
       account_avatar, avatar_size, avatar_size, profiles::SHAPE_CIRCLE));
+}
+
+std::unique_ptr<views::BoxLayoutView> CreateUserAvatarAndEmailView(
+    const std::u16string& user_email,
+    const ui::ImageModel& user_avatar) {
+  return views::Builder<views::BoxLayoutView>()
+      .SetOrientation(views::BoxLayout::Orientation::kHorizontal)
+      .SetBetweenChildSpacing(ChromeLayoutProvider::Get()->GetDistanceMetric(
+          DISTANCE_RELATED_CONTROL_HORIZONTAL_SMALL))
+      .SetID(DialogViewId::USER_INFORMATION_VIEW)
+      .AddChildren(views::Builder<views::ImageView>().SetImage(user_avatar),
+                   views::Builder<views::Label>()
+                       .SetText(user_email)
+                       .SetTextContext(CONTEXT_DIALOG_BODY_TEXT_SMALL)
+                       .SetTextStyle(views::style::STYLE_SECONDARY))
+      .Build();
 }
 
 TitleWithIconAfterLabelView::TitleWithIconAfterLabelView(
@@ -243,14 +276,8 @@ TitleWithIconAfterLabelView::TitleWithIconAfterLabelView(
       window_title, views::style::CONTEXT_DIALOG_TITLE));
   title_label->SetHorizontalAlignment(gfx::ALIGN_TO_HEAD);
   title_label->SetMultiLine(true);
-  auto* icon_view = AddChildView(CreateIconView(
-      icon_to_show,
-      base::BindRepeating(
-          [](views::View* view) {
-            return ui::ColorVariant(
-                view->GetColorProvider()->GetColor(ui::kColorDialogBackground));
-          },
-          base::Unretained(this))));
+  auto* icon_view =
+      AddChildView(CreateIconView(icon_to_show, ui::kColorDialogBackground));
   icon_view->SetID(DialogViewId::BUBBLE_TITLE_ICON);
 
   // Center the icon against the first line of the title label. This needs to be
@@ -289,7 +316,7 @@ END_METADATA
 
 PaymentsUiClosedReason GetPaymentsUiClosedReasonFromWidget(
     const views::Widget* widget) {
-  DCHECK(widget);
+  CHECK(widget, base::NotFatalUntil::M162);
   if (!widget->IsClosed()) {
     return PaymentsUiClosedReason::kUnknown;
   }
@@ -314,45 +341,17 @@ std::unique_ptr<views::View> CreateLegalMessageView(
     const std::u16string& user_email,
     const ui::ImageModel& user_avatar,
     base::RepeatingCallback<void(const GURL&)> callback) {
-  auto result = views::Builder<views::BoxLayoutView>()
-                    .SetOrientation(views::BoxLayout::Orientation::kVertical)
-                    .SetBetweenChildSpacing(
-                        ChromeLayoutProvider::Get()->GetDistanceMetric(
-                            DISTANCE_RELATED_CONTROL_VERTICAL_SMALL))
-                    .Build();
-  for (const LegalMessageLine& line : legal_message_lines) {
-    auto label = views::Builder<views::StyledLabel>()
-                     .SetText(line.text())
-                     .SetTextContext(CONTEXT_DIALOG_BODY_TEXT_SMALL)
-                     .SetDefaultTextStyle(views::style::STYLE_SECONDARY)
-                     .Build();
-    for (const LegalMessageLine::Link& link : line.links()) {
-      label->AddStyleRange(link.range,
-                           views::StyledLabel::RangeStyleInfo::CreateForLink(
-                               base::BindRepeating(callback, link.url)));
-    }
-    result->AddChildView(std::move(label));
-  }
-
+  auto result = CreateLegalMessageView(
+      legal_message_lines, /*text_style=*/std::nullopt,
+      /*text_color_id=*/std::nullopt, /*link_text_style=*/std::nullopt,
+      std::move(callback));
   if (user_email.empty() || user_avatar.IsEmpty()) {
     return result;
   }
 
   // Extra child view for user identity information including the avatar and
   // the email.
-  result->AddChildView(
-      views::Builder<views::BoxLayoutView>()
-          .SetOrientation(views::BoxLayout::Orientation::kHorizontal)
-          .SetBetweenChildSpacing(
-              ChromeLayoutProvider::Get()->GetDistanceMetric(
-                  DISTANCE_RELATED_CONTROL_HORIZONTAL_SMALL))
-          .SetID(DialogViewId::USER_INFORMATION_VIEW)
-          .AddChildren(views::Builder<views::ImageView>().SetImage(user_avatar),
-                       views::Builder<views::Label>()
-                           .SetText(user_email)
-                           .SetTextContext(CONTEXT_DIALOG_BODY_TEXT_SMALL)
-                           .SetTextStyle(views::style::STYLE_SECONDARY))
-          .Build());
+  result->AddChildView(CreateUserAvatarAndEmailView(user_email, user_avatar));
   return result;
 }
 

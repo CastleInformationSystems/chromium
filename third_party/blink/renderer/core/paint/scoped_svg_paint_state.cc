@@ -87,12 +87,15 @@ ScopedSVGPaintState::~ScopedSVGPaintState() {
   // the node hierarchy), to ensure the clip-path mask will be applied to the
   // mask to create an intersection of the masks, then the intersection will be
   // applied to the masked content.
-  if (should_paint_mask_)
-    SVGMaskPainter::Paint(paint_info_.context, object_, display_item_client_);
+  if (should_paint_mask_) {
+    SVGMaskPainter::Paint(paint_info_.context, object_, display_item_client_,
+                          paint_info_.GetPaintFlags());
+  }
 
   if (should_paint_clip_path_as_mask_image_) {
     ClipPathClipper::PaintClipPathAsMaskImage(paint_info_.context, object_,
-                                              display_item_client_);
+                                              display_item_client_,
+                                              paint_info_.GetPaintFlags());
   }
 }
 
@@ -139,17 +142,23 @@ void ScopedSVGPaintState::ApplyPaintPropertyState(
     const ObjectPaintProperties& properties) {
   auto& paint_controller = paint_info_.context.GetPaintController();
   auto state = paint_controller.CurrentPaintChunkProperties();
+
   if (const auto* filter = properties.Filter()) {
     state.SetEffect(*filter);
   } else if (const auto* effect = properties.Effect()) {
     state.SetEffect(*effect);
   }
+
   if (const auto* filter_clip = properties.PixelMovingFilterClipExpander()) {
     state.SetClip(*filter_clip);
   } else if (const auto* mask_clip = properties.MaskClip()) {
     state.SetClip(*mask_clip);
   } else if (const auto* clip_path_clip = properties.ClipPathClip()) {
     state.SetClip(*clip_path_clip);
+  }
+
+  if (paint_info_.IsReadBackAllowedRendering()) {
+    state.StripTaintedFilters();
   }
 
   scoped_paint_chunk_properties_.emplace(
@@ -184,7 +193,7 @@ ScopedSVGPaintState::PaintBehavior ScopedSVGPaintState::ComputePaintBehavior(
   if (paint_info.phase == PaintPhase::kForeground &&
       RuntimeEnabledFeatures::SvgFilterPaintsForHiddenContentEnabled() &&
       !paint_info.IsRenderingClipPathAsMaskImage() &&
-      object.StyleRef().Filter().HasReferenceFilter()) {
+      object.Style().Filter().HasReferenceFilter()) {
     return {PaintComponent::kReferenceFilter};
   }
 

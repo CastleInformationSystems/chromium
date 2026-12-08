@@ -11,29 +11,17 @@ build_webui("build") {
   static_files = [
     "images/create_images.png",
     "omnibox_popup.html",
-    "omnibox_popup_aim.html",
-    "omnibox_popup_full.html",
+    "omnibox_popup_document_style.css",
   ]
   ts_files = [
-    "aim_app.html.ts",
-    "aim_app.ts",
-    "aim_browser_proxy.ts",
     "app.html.ts",
-    "app_contextual_entrypoint.html.ts",
     "app.ts",
-    "full_app.html.ts",
-    "full_app.ts",
     "omnibox_popup.ts",
-    "omnibox_popup_browser_proxy.ts",
   ]
-  css_files = [
-    "aim_app.css",
-    "app.css",
-    "full_app.css",
-    "omnibox_popup_shared_style.css",
-  ]
+  css_files = [ "app.css" ]
   ts_composite = true
   ts_deps = [
+    "shared:build_ts",
     "//third_party/lit/v3_0:build_ts",
     "//ui/webui/resources/cr_components/color_change_listener:build_ts",
     "//ui/webui/resources/cr_components/composebox:build_ts",
@@ -43,13 +31,11 @@ build_webui("build") {
     "//ui/webui/resources/mojo:build_ts",
   ]
 
-  mojo_files_deps =
-      [ "//chrome/browser/ui/webui/omnibox_popup/mojom:mojom_ts__generator" ]
-
-  mojo_files = [
-    "$root_gen_dir/chrome/browser/ui/webui/omnibox_popup/mojom/omnibox_popup.mojom-webui.ts",
-    "$root_gen_dir/chrome/browser/ui/webui/omnibox_popup/mojom/omnibox_popup_aim.mojom-webui.ts",
-  ]
+  ts_path_mappings =
+      [ "chrome://omnibox-popup.top-chrome/shared/*|" +
+        rebase_path(
+            "$root_gen_dir/chrome/browser/resources/omnibox_popup/shared/tsc/*",
+            target_gen_dir) ]
 
   webui_context_type = "trusted"
   optimize = optimize_webui
@@ -58,12 +44,25 @@ build_webui("build") {
     optimize_webui_in_files = [ "omnibox_popup.js" ]
     optimize_webui_excludes = [
       "chrome://resources/cr_components/color_change_listener/color_change_listener.mojom-webui.js",
-      "chrome://resources/js/metrics_reporter/metrics_reporter.mojom-webui.js",
       "chrome://resources/mojo/mojo/public/mojom/base/string16.mojom-webui.js",
       "chrome://resources/mojo/mojo/public/mojom/base/time.mojom-webui.js",
-      "chrome://resources/mojo/omnibox/browser/searchbox.mojom-webui.js",
       "chrome://resources/mojo/url/mojom/url.mojom-webui.js",
     ]
+    optimize_webui_external_paths =
+        [ "chrome://omnibox-popup.top-chrome/shared|" +
+          rebase_path(
+              "$root_gen_dir/chrome/browser/resources/omnibox_popup/shared/tsc",
+              root_build_dir) ]
   }
-  webui_context_type = "trusted"
+
+  extra_grdp_deps = [
+    "aim:build_grdp",
+    "full:build_grdp",
+    "shared:build_grdp",
+  ]
+  extra_grdp_files = [
+    "$target_gen_dir/aim/resources.grdp",
+    "$target_gen_dir/full/resources.grdp",
+    "$target_gen_dir/shared/resources.grdp",
+  ]
 }

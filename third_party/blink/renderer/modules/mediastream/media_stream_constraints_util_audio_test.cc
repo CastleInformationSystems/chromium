@@ -33,7 +33,10 @@
 #include "third_party/blink/renderer/modules/mediastream/mock_constraint_factory.h"
 #include "third_party/blink/renderer/modules/mediastream/processed_local_audio_source.h"
 #include "third_party/blink/renderer/modules/webrtc/webrtc_audio_device_impl.h"
+#include "third_party/blink/renderer/platform/heap/persistent.h"
 #include "third_party/blink/renderer/platform/mediastream/media_stream_audio_source.h"
+#include "third_party/blink/renderer/platform/mediastream/media_stream_audio_track.h"
+#include "third_party/blink/renderer/platform/mediastream/media_stream_component_impl.h"
 #include "third_party/blink/renderer/platform/testing/io_task_runner_testing_platform_support.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 #include "third_party/webrtc/rtc_base/ref_counted_object.h"
@@ -90,7 +93,7 @@ class MediaStreamConstraintsUtilAudioTestBase : public SimTest {
   void ResetFactory() {
     constraint_factory_.Reset();
     constraint_factory_.basic().media_stream_source.SetExact(
-        String::FromUTF8(GetMediaStreamSource()));
+        String::FromUtf8(GetMediaStreamSource()));
   }
 
   // If not overridden, this function will return device capture by default.
@@ -168,24 +171,24 @@ class MediaStreamConstraintsUtilAudioTestBase : public SimTest {
   }
 
   AudioCaptureSettings SelectSettings(
-      bool is_reconfigurable = false,
+      bool is_full_reconfiguration_allowed = false,
       std::optional<AudioDeviceCaptureCapabilities> capabilities =
           std::nullopt) {
     MediaConstraints constraints = constraint_factory_.CreateMediaConstraints();
     if (capabilities) {
       return SelectSettingsAudioCapture(
-          *capabilities, constraints, GetMediaStreamType(), is_reconfigurable);
+          *capabilities, constraints, GetMediaStreamType(), is_full_reconfiguration_allowed);
     } else {
       return SelectSettingsAudioCapture(
-          capabilities_, constraints, GetMediaStreamType(), is_reconfigurable);
+          capabilities_, constraints, GetMediaStreamType(), is_full_reconfiguration_allowed);
     }
   }
 
   base::expected<Vector<blink::AudioCaptureSettings>, std::string>
-  SelectEligibleSettings(bool is_reconfigurable = false) {
+  SelectEligibleSettings(bool is_full_reconfiguration_allowed = false) {
     MediaConstraints constraints = constraint_factory_.CreateMediaConstraints();
     return SelectEligibleSettingsAudioCapture(
-        capabilities_, constraints, GetMediaStreamType(), is_reconfigurable);
+        capabilities_, constraints, GetMediaStreamType(), is_full_reconfiguration_allowed);
   }
 
   void CheckBoolDefaultsDeviceCapture(
@@ -394,12 +397,14 @@ class MediaStreamConstraintsUtilAudioTest
     MediaStreamConstraintsUtilAudioTestBase::SetUp();
     ResetFactory();
     if (IsDeviceCapture()) {
-      capabilities_.emplace_back(
-          "default_device", "fake_group1",
-          media::AudioParameters(media::AudioParameters::AUDIO_PCM_LOW_LATENCY,
-                                 media::ChannelLayoutConfig::Stereo(),
-                                 media::AudioParameters::kAudioCDSampleRate,
-                                 1000));
+      media::AudioParameters default_params(
+          media::AudioParameters::AUDIO_PCM_LOW_LATENCY,
+          media::ChannelLayoutConfig::Stereo(),
+          media::AudioParameters::kAudioCDSampleRate, 1000);
+      default_params.set_effects(
+          media::AudioParameters::VOICE_ISOLATION_SUPPORTED);
+      capabilities_.emplace_back("default_device", "fake_group1",
+                                 default_params);
 
       media::AudioParameters system_echo_canceller_parameters(
           media::AudioParameters::AUDIO_PCM_LOW_LATENCY,
@@ -1433,10 +1438,15 @@ TEST_P(MediaStreamConstraintsUtilAudioTest,
 #endif
 }
 
-TEST_P(MediaStreamConstraintsUtilAudioTest, VoiceIsolationControl) {
+#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+// Tests voice isolation constraints on a device that has the
+// media::AudioParameters::VOICE_ISOLATION_SUPPORTED effect set.
+TEST_P(MediaStreamConstraintsUtilAudioTest, VoiceIsolationEnabledOnSupportedDevice) {
   if (!IsDeviceCapture()) {
     return;
   }
+
+  // Exact true: Requesting exact voice isolation enables voice isolation.
   constraint_factory_.Reset();
   constraint_factory_.basic().voice_isolation.SetExact(true);
   AudioCaptureSettings settings = SelectSettings(true, capabilities_);
@@ -1445,8 +1455,400 @@ TEST_P(MediaStreamConstraintsUtilAudioTest, VoiceIsolationControl) {
       settings.audio_processing_properties().voice_isolation,
       AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
 
+  // Exact false: Explicitly requesting disabled voice isolation disables it.
   constraint_factory_.Reset();
   constraint_factory_.basic().voice_isolation.SetExact(false);
+  settings = SelectSettings(true, capabilities_);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDisabled);
+
+  // Ideal true: Requesting ideal voice isolation enables voice isolation.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().voice_isolation.SetIdeal(true);
+  settings = SelectSettings(true, capabilities_);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+
+  // Ideal false: Requesting ideal disabled voice isolation disables it.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().voice_isolation.SetIdeal(false);
+  settings = SelectSettings(true, capabilities_);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDisabled);
+
+  // Unconstrained: When no voice isolation constraint is given, default
+  // settings are used.
+  constraint_factory_.Reset();
+  settings = SelectSettings(true, capabilities_);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(settings.audio_processing_properties().voice_isolation,
+            kVoiceIsolationDefaultValue);
+}
+
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+// Tests voice isolation constraints on a device that does not have the
+// media::AudioParameters::VOICE_ISOLATION_SUPPORTED effect set.
+TEST_P(MediaStreamConstraintsUtilAudioTest,
+       VoiceIsolationNotEnabledOnUnsupportedDevice) {
+  if (!IsDeviceCapture()) {
+    return;
+  }
+
+  // "system_echo_canceller_device" only has the ECHO_CANCELLER effect bit set
+  // (and does not have VOICE_ISOLATION_SUPPORTED).
+
+  // Exact true: Settings selection fails because voice isolation is
+  // unsupported on the device.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(
+      "system_echo_canceller_device");
+  constraint_factory_.basic().voice_isolation.SetExact(true);
+  AudioCaptureSettings settings = SelectSettings(true, capabilities_);
+  EXPECT_FALSE(settings.HasValue());
+
+  // Exact false: Explicitly requesting disabled voice isolation succeeds.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(
+      "system_echo_canceller_device");
+  constraint_factory_.basic().voice_isolation.SetExact(false);
+  settings = SelectSettings(true, capabilities_);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDisabled);
+
+  // Ideal true: Selection succeeds since ideal constraints are not mandatory,
+  // but voice isolation is disabled because the device lacks support.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(
+      "system_echo_canceller_device");
+  constraint_factory_.basic().voice_isolation.SetIdeal(true);
+  settings = SelectSettings(true, capabilities_);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDisabled);
+
+  // Ideal false: Selection succeeds and voice isolation is disabled.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(
+      "system_echo_canceller_device");
+  constraint_factory_.basic().voice_isolation.SetIdeal(false);
+  settings = SelectSettings(true, capabilities_);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDisabled);
+
+  // Unconstrained: Selection succeeds and voice isolation is disabled because
+  // the device lacks support.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(
+      "system_echo_canceller_device");
+  settings = SelectSettings(true, capabilities_);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDisabled);
+}
+
+// --- Voice Isolation & Echo Cancellation Matrix Resolution Tests ---
+// (Refer to the 6-case resolution matrix in ProcessingBasedContainer)
+
+// Case 1: exact VI=true + exact AEC="remote-only" (OverconstrainedError)
+TEST_P(MediaStreamConstraintsUtilAudioTest,
+       IncompatibleExactVoiceIsolationAndRemoteOnlyAecRejected) {
+  if (!IsDeviceCapture()) {
+    return;
+  }
+  constraint_factory_.Reset();
+  constraint_factory_.basic().voice_isolation.SetExact(true);
+  constraint_factory_.basic().echo_cancellation.SetExactString(
+      kEchoCancellationModeRemoteOnly);
+  AudioCaptureSettings settings = SelectSettings(true, capabilities_);
+  EXPECT_FALSE(settings.HasValue());
+  EXPECT_EQ(settings.failed_constraint_name(),
+            constraint_factory_.basic().voice_isolation.GetName());
+}
+
+// Case 2: exact VI=true + ideal AEC="remote-only" (VI enabled, AEC relaxes to
+// kBrowserDecides)
+TEST_P(MediaStreamConstraintsUtilAudioTest,
+       ExactVoiceIsolationRelaxesIdealRemoteOnlyAecToBrowserDecides) {
+  if (!IsDeviceCapture()) {
+    return;
+  }
+  constraint_factory_.Reset();
+  constraint_factory_.basic().voice_isolation.SetExact(true);
+  constraint_factory_.basic().echo_cancellation.SetIdealString(
+      kEchoCancellationModeRemoteOnly);
+  AudioCaptureSettings settings = SelectSettings(true, capabilities_);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kBrowserDecides);
+}
+
+// Case 3: ideal VI=true + exact AEC="remote-only" (AEC is kRemoteOnly, VI
+// disabled)
+TEST_P(MediaStreamConstraintsUtilAudioTest,
+       ExactRemoteOnlyAecDisablesIdealVoiceIsolation) {
+  if (!IsDeviceCapture()) {
+    return;
+  }
+  constraint_factory_.Reset();
+  constraint_factory_.basic().voice_isolation.SetIdeal(true);
+  constraint_factory_.basic().echo_cancellation.SetExactString(
+      kEchoCancellationModeRemoteOnly);
+  AudioCaptureSettings settings = SelectSettings(true, capabilities_);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDisabled);
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kRemoteOnly);
+}
+
+// Case 4: ideal VI=true + ideal AEC="remote-only" (VI enabled, AEC relaxes to
+// kBrowserDecides)
+TEST_P(MediaStreamConstraintsUtilAudioTest,
+       ConflictingIdealConstraintsPreferVoiceIsolationOverRemoteOnlyAec) {
+  if (!IsDeviceCapture()) {
+    return;
+  }
+  constraint_factory_.Reset();
+  constraint_factory_.basic().voice_isolation.SetIdeal(true);
+  constraint_factory_.basic().echo_cancellation.SetIdealString(
+      kEchoCancellationModeRemoteOnly);
+  AudioCaptureSettings settings = SelectSettings(true, capabilities_);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kBrowserDecides);
+}
+
+// Case 5: ideal/exact VI=false + ideal AEC="remote-only" (VI disabled, AEC is
+// kRemoteOnly)
+TEST_P(MediaStreamConstraintsUtilAudioTest,
+       IdealRemoteOnlyAecCanBeSelectedWhenVoiceIsolationIdeallyDisabled) {
+  if (!IsDeviceCapture()) {
+    return;
+  }
+  constraint_factory_.Reset();
+  constraint_factory_.basic().voice_isolation.SetIdeal(false);
+  constraint_factory_.basic().echo_cancellation.SetIdealString(
+      kEchoCancellationModeRemoteOnly);
+  AudioCaptureSettings settings = SelectSettings(true, capabilities_);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDisabled);
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kRemoteOnly);
+}
+
+// Case 6a: VI=true + exact AEC=false (Both satisfied in Audio Service)
+TEST_P(MediaStreamConstraintsUtilAudioTest,
+       VoiceIsolationCanBeEnabledWithExplicitlyDisabledAec) {
+  if (!IsDeviceCapture()) {
+    return;
+  }
+  constraint_factory_.Reset();
+  constraint_factory_.basic().voice_isolation.SetExact(true);
+  constraint_factory_.basic().echo_cancellation.SetExactBoolean(false);
+  AudioCaptureSettings settings = SelectSettings(true, capabilities_);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kDisabled);
+}
+
+// Case 6b: VI=true + ideal AEC=false (Both satisfied in Audio Service)
+TEST_P(MediaStreamConstraintsUtilAudioTest,
+       VoiceIsolationCanBeEnabledWithIdeallyDisabledAec) {
+  if (!IsDeviceCapture()) {
+    return;
+  }
+  constraint_factory_.Reset();
+  constraint_factory_.basic().voice_isolation.SetExact(true);
+  constraint_factory_.basic().echo_cancellation.SetIdealBoolean(false);
+  AudioCaptureSettings settings = SelectSettings(true, capabilities_);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kDisabled);
+}
+
+// Case 6c: VI=true + exact AEC="all" (Both satisfied in Audio Service)
+TEST_P(MediaStreamConstraintsUtilAudioTest,
+       VoiceIsolationCanBeEnabledWithExactAllAec) {
+  if (!IsDeviceCapture() || !media::IsSystemLoopbackAsAecReferenceEnabled()) {
+    return;
+  }
+  constraint_factory_.Reset();
+  constraint_factory_.basic().voice_isolation.SetExact(true);
+  constraint_factory_.basic().echo_cancellation.SetExactString(
+      kEchoCancellationModeAll);
+  AudioCaptureSettings settings = SelectSettings(true, capabilities_);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kAll);
+}
+
+// --- Advanced Constraint Sets Resolution Tests ---
+
+// Basic: exact VI=true. Advanced: exact AEC="remote-only".
+// Exact VI in basic prunes remote-only AEC, causing the incompatible advanced
+// exact AEC constraint to be skipped.
+TEST_P(MediaStreamConstraintsUtilAudioTest,
+       IncompatibleRemoteOnlyAecInAdvancedConstraintSetIsSkipped) {
+  if (!IsDeviceCapture()) {
+    return;
+  }
+  constraint_factory_.Reset();
+  constraint_factory_.basic().voice_isolation.SetExact(true);
+  constraint_factory_.AddAdvanced().echo_cancellation.SetExactString(
+      kEchoCancellationModeRemoteOnly);
+  AudioCaptureSettings settings = SelectSettings(true, capabilities_);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kBrowserDecides);
+}
+
+// Basic: exact AEC="remote-only". Advanced: exact VI=true.
+// Exact AEC in basic prunes enabled VI, causing the incompatible advanced exact
+// VI constraint to be skipped.
+TEST_P(MediaStreamConstraintsUtilAudioTest,
+       IncompatibleVoiceIsolationInAdvancedConstraintSetIsSkipped) {
+  if (!IsDeviceCapture()) {
+    return;
+  }
+  constraint_factory_.Reset();
+  constraint_factory_.basic().echo_cancellation.SetExactString(
+      kEchoCancellationModeRemoteOnly);
+  constraint_factory_.AddAdvanced().voice_isolation.SetExact(true);
+
+  AudioCaptureSettings settings = SelectSettings(true, capabilities_);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kRemoteOnly);
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDisabled);
+}
+
+// Basic: exact AEC="remote-only" + ideal VI=true. Advanced: exact VI=true.
+// Exact AEC in basic prunes enabled VI, causing the incompatible advanced exact
+// VI constraint to be skipped.
+TEST_P(MediaStreamConstraintsUtilAudioTest,
+       IncompatibleVoiceIsolationInAdvancedSetWithIdealVoiceIsolationSkipped) {
+  if (!IsDeviceCapture()) {
+    return;
+  }
+  constraint_factory_.Reset();
+  constraint_factory_.basic().echo_cancellation.SetExactString(
+      kEchoCancellationModeRemoteOnly);
+  constraint_factory_.basic().voice_isolation.SetIdeal(true);
+  constraint_factory_.AddAdvanced().voice_isolation.SetExact(true);
+
+  AudioCaptureSettings settings = SelectSettings(true, capabilities_);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kRemoteOnly);
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDisabled);
+}
+
+// Basic: unconstrained. Advanced: exact VI=true + exact AEC="remote-only".
+// Mutually exclusive exact pair in the same advanced set fails
+// ApplyConstraintSet and is skipped, selecting default settings.
+TEST_P(MediaStreamConstraintsUtilAudioTest,
+       IncompatibleExactPairInAdvancedConstraintSetIsSkipped) {
+  if (!IsDeviceCapture()) {
+    return;
+  }
+  constraint_factory_.Reset();
+  auto& advanced = constraint_factory_.AddAdvanced();
+  advanced.voice_isolation.SetExact(true);
+  advanced.echo_cancellation.SetExactString(kEchoCancellationModeRemoteOnly);
+
+  AudioCaptureSettings settings = SelectSettings(true, capabilities_);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kBrowserDecides);
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDisabled);
+}
+
+// Basic: unconstrained. Advanced[0]: exact AEC="remote-only". Advanced[1]:
+// exact VI=true. First advanced set applies remote-only AEC and prunes enabled
+// VI; second advanced set with exact VI is skipped.
+TEST_P(MediaStreamConstraintsUtilAudioTest,
+       ChainedAdvancedSetsConflictingVoiceIsolationIsSkipped) {
+  if (!IsDeviceCapture()) {
+    return;
+  }
+  constraint_factory_.Reset();
+  constraint_factory_.AddAdvanced().echo_cancellation.SetExactString(
+      kEchoCancellationModeRemoteOnly);
+  constraint_factory_.AddAdvanced().voice_isolation.SetExact(true);
+
+  AudioCaptureSettings settings = SelectSettings(true, capabilities_);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kRemoteOnly);
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDisabled);
+}
+#endif
+#else
+TEST_P(MediaStreamConstraintsUtilAudioTest, VoiceIsolationControl) {
+  if (!IsDeviceCapture()) {
+    return;
+  }
+  constraint_factory_.Reset();
+  constraint_factory_.basic().voice_isolation.SetExact(true);
+  AudioCaptureSettings settings = SelectSettings(true, capabilities_);
+  EXPECT_FALSE(settings.HasValue());
+  constraint_factory_.Reset();
+  constraint_factory_.basic().voice_isolation.SetExact(false);
+  settings = SelectSettings(true, capabilities_);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDisabled);
+  constraint_factory_.Reset();
+  constraint_factory_.basic().voice_isolation.SetIdeal(true);
+  settings = SelectSettings(true, capabilities_);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDisabled);
+  constraint_factory_.Reset();
+  constraint_factory_.basic().voice_isolation.SetIdeal(false);
   settings = SelectSettings(true, capabilities_);
   EXPECT_TRUE(settings.HasValue());
   EXPECT_EQ(
@@ -1457,8 +1859,688 @@ TEST_P(MediaStreamConstraintsUtilAudioTest, VoiceIsolationControl) {
   EXPECT_TRUE(settings.HasValue());
   EXPECT_EQ(
       settings.audio_processing_properties().voice_isolation,
-      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDefault);
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDisabled);
 }
+#endif
+
+#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+class TestAudioSource : public blink::MediaStreamAudioSource {
+ public:
+  explicit TestAudioSource(bool voice_isolation_enabled = false,
+                           EchoCancellationMode echo_cancellation_mode =
+                               EchoCancellationMode::kBrowserDecides)
+      : blink::MediaStreamAudioSource(
+            blink::scheduler::GetSingleThreadTaskRunnerForTesting(),
+            true /* is_local_source */) {
+    initial_properties_.echo_cancellation_mode = echo_cancellation_mode;
+    initial_properties_.voice_isolation =
+        voice_isolation_enabled
+            ? AudioProcessingProperties::VoiceIsolationType::
+                  kVoiceIsolationEnabled
+            : AudioProcessingProperties::VoiceIsolationType::
+                  kVoiceIsolationDisabled;
+    audio_properties_ = initial_properties_;
+  }
+
+  std::optional<AudioProcessingProperties> GetInitialAudioProcessingProperties()
+      const override {
+    return initial_properties_;
+  }
+  std::optional<AudioProcessingProperties> GetAudioProcessingProperties()
+      const override {
+    return audio_properties_;
+  }
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+  void SetVoiceIsolation(bool enabled) override {
+    audio_properties_.voice_isolation =
+        enabled ? AudioProcessingProperties::VoiceIsolationType::
+                      kVoiceIsolationEnabled
+                : AudioProcessingProperties::VoiceIsolationType::
+                      kVoiceIsolationDisabled;
+  }
+#endif
+  void SetFormatForTesting(const media::AudioParameters& params) {
+    SetFormat(params);
+  }
+  bool IsProcessedSource() const override { return is_processed_; }
+  bool IsApmProcessedSource() const override { return is_processed_; }
+  void SetIsApmProcessed(bool is_processed) { is_processed_ = is_processed; }
+
+ private:
+  AudioProcessingProperties initial_properties_;
+  AudioProcessingProperties audio_properties_;
+  bool is_processed_ = false;
+};
+
+struct ProcessedSourceWithTrack {
+  Persistent<MediaStreamSource> source;
+  Persistent<MediaStreamComponent> component;
+
+  MediaStreamAudioSource* platform_source() const {
+    return MediaStreamAudioSource::From(source.Get());
+  }
+};
+
+ProcessedSourceWithTrack CreateProcessedSourceWithTrack(
+    bool voice_isolation_enabled,
+    std::optional<bool> voice_isolation_exact = std::nullopt,
+    EchoCancellationMode echo_cancellation_mode =
+        EchoCancellationMode::kBrowserDecides) {
+  auto platform_source_unique = std::make_unique<TestAudioSource>(
+      voice_isolation_enabled, echo_cancellation_mode);
+  TestAudioSource* platform_source = platform_source_unique.get();
+  platform_source->SetIsApmProcessed(true);
+  media::AudioParameters params(media::AudioParameters::AUDIO_PCM_LOW_LATENCY,
+                                media::ChannelLayoutConfig::Stereo(),
+                                media::AudioParameters::kAudioCDSampleRate,
+                                1000);
+  params.set_effects(media::AudioParameters::VOICE_ISOLATION_SUPPORTED);
+  platform_source->SetFormatForTesting(params);
+  MediaStreamDevice device(mojom::blink::MediaStreamType::DEVICE_AUDIO_CAPTURE,
+                           "processed_source", "processed_source_name");
+  device.input = params;
+  platform_source->SetDevice(device);
+
+  MediaStreamSource* source = MakeGarbageCollected<MediaStreamSource>(
+      "processed_source", MediaStreamSource::kTypeAudio,
+      "processed_source_name", false /* remote */,
+      std::move(platform_source_unique));
+
+  auto platform_track_unique =
+      std::make_unique<MediaStreamAudioTrack>(true /* is_local_track */);
+  platform_track_unique->SetVoiceIsolationExactConstraint(
+      voice_isolation_exact);
+  MediaStreamComponent* component =
+      MakeGarbageCollected<MediaStreamComponentImpl>(
+          source->Id(), source, std::move(platform_track_unique));
+  EXPECT_TRUE(platform_source->ConnectToInitializedTrack(component));
+  return {source, component};
+}
+
+TEST_P(MediaStreamConstraintsUtilAudioTest,
+       VoiceIsolationExactConstraintConflictChecking) {
+  if (!IsDeviceCapture()) {
+    return;
+  }
+
+  // 1. Create a running source with voice isolation enabled and a track with
+  // an exact:true voice isolation constraint.
+  ProcessedSourceWithTrack source_with_track = CreateProcessedSourceWithTrack(
+      /*voice_isolation_enabled=*/true, /*voice_isolation_exact=*/true);
+  AudioDeviceCaptureCapabilities capabilities = {
+      AudioDeviceCaptureCapability(source_with_track.platform_source())};
+
+  // 2. Reconfiguring in place (is_full_reconfiguration_allowed = false) with
+  // voice isolation = false exact should FAIL because it conflicts with Track
+  // 1's "true" exact constraint on the shared source.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().echo_cancellation.SetExactBoolean(true);
+  constraint_factory_.basic().voice_isolation.SetExact(false);
+  AudioCaptureSettings settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/false, capabilities);
+  EXPECT_FALSE(settings.HasValue());
+
+  // 3. Reconfiguring with voice isolation = true exact should SUCCEED.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().echo_cancellation.SetExactBoolean(true);
+  constraint_factory_.basic().voice_isolation.SetExact(true);
+  settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/false, capabilities);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+
+  // 4. Unconstrained voice isolation:
+  // - When full reconfiguration is not allowed, resolves to
+  //   kVoiceIsolationEnabled (matching the active track's exact constraint).
+  // - When full reconfiguration is allowed, resolves to the default
+  //   kVoiceIsolationDisabled under CHROME_WIDE_ECHO_CANCELLATION (opening a
+  //   separate source), or kVoiceIsolationEnabled otherwise.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().echo_cancellation.SetExactBoolean(true);
+  settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/false, capabilities);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+
+  settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/true, capabilities);
+  EXPECT_TRUE(settings.HasValue());
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDisabled);
+#else
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+#endif
+
+  // 5. Requesting voice isolation = false (exact or ideal) when full
+  // reconfiguration is allowed:
+  // - Under CHROME_WIDE_ECHO_CANCELLATION, voice isolation is a session
+  //   identity property, so selecting voice isolation = false succeeds by
+  //   opening a separate source.
+  // - Without CHROME_WIDE_ECHO_CANCELLATION, voice isolation is an
+  //   interlocking device property, so Track 1's exact:true constraint
+  //   restricts new requests on the same device.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().echo_cancellation.SetExactBoolean(true);
+  constraint_factory_.basic().voice_isolation.SetExact(false);
+  settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/true, capabilities);
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDisabled);
+#else
+  EXPECT_FALSE(settings.HasValue());
+#endif
+
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().echo_cancellation.SetExactBoolean(true);
+  constraint_factory_.basic().voice_isolation.SetIdeal(false);
+  settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/true, capabilities);
+  EXPECT_TRUE(settings.HasValue());
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDisabled);
+#else
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+#endif
+}
+
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+TEST_P(
+    MediaStreamConstraintsUtilAudioTest,
+    ActiveProcessedSourceVoiceIsolationEnabledWithExactFalseBlocksSameEcMode) {
+  if (!IsDeviceCapture()) {
+    return;
+  }
+
+  // 1. Create a running source started with voice isolation enabled and
+  // EchoCancellationMode::kBrowserDecides, whose track holds an exact:false
+  // voice isolation constraint.
+  ProcessedSourceWithTrack source_with_track = CreateProcessedSourceWithTrack(
+      /*voice_isolation_enabled=*/true, /*voice_isolation_exact=*/false);
+  AudioDeviceCaptureCapabilities capabilities = {
+      AudioDeviceCaptureCapability(source_with_track.platform_source())};
+
+  // 2. Requesting exact echoCancellation = true (kBrowserDecides) and exact
+  // voiceIsolation = true would reuse the active source and violate Track 1's
+  // exact:false constraint, so it should FAIL.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().echo_cancellation.SetExactBoolean(true);
+  constraint_factory_.basic().voice_isolation.SetExact(true);
+  AudioCaptureSettings settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/true, capabilities);
+  EXPECT_FALSE(settings.HasValue());
+  EXPECT_EQ(settings.failed_constraint_name(),
+            constraint_factory_.basic().voice_isolation.GetName());
+
+  // 3. Requesting ideal echoCancellation = true (kBrowserDecides) and exact
+  // voiceIsolation = true satisfies the mandatory voiceIsolation constraint by
+  // excluding kBrowserDecides and selecting an alternative mode on a separate
+  // processed source (EchoCancellationMode::kAll when loopback AEC is enabled,
+  // or EchoCancellationMode::kDisabled otherwise).
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().echo_cancellation.SetIdealBoolean(true);
+  constraint_factory_.basic().voice_isolation.SetExact(true);
+  settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/true, capabilities);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(settings.processing_type(), ProcessingType::kApmProcessed);
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            media::IsSystemLoopbackAsAecReferenceEnabled()
+                ? EchoCancellationMode::kAll
+                : EchoCancellationMode::kDisabled);
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+
+  // 4. Requesting exact echoCancellation = true (kBrowserDecides) and ideal
+  // voiceIsolation = true should SUCCEED by downgrading voice isolation to
+  // kVoiceIsolationDisabled.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().echo_cancellation.SetExactBoolean(true);
+  constraint_factory_.basic().voice_isolation.SetIdeal(true);
+  settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/true, capabilities);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kBrowserDecides);
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDisabled);
+
+  // 5. Requesting ideal echoCancellation = true (kBrowserDecides) and ideal
+  // voiceIsolation = true should also SUCCEED by downgrading voice isolation
+  // to kVoiceIsolationDisabled.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().echo_cancellation.SetIdealBoolean(true);
+  constraint_factory_.basic().voice_isolation.SetIdeal(true);
+  settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/true, capabilities);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kBrowserDecides);
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDisabled);
+}
+
+TEST_P(
+    MediaStreamConstraintsUtilAudioTest,
+    ActiveProcessedSourceVoiceIsolationEnabledWithExactFalseAllowsDisabledEcMode) {
+  if (!IsDeviceCapture()) {
+    return;
+  }
+
+  // 1. Create a running source started with voice isolation enabled and
+  // EchoCancellationMode::kBrowserDecides, whose track holds an exact:false
+  // voice isolation constraint.
+  ProcessedSourceWithTrack source_with_track = CreateProcessedSourceWithTrack(
+      /*voice_isolation_enabled=*/true, /*voice_isolation_exact=*/false);
+  AudioDeviceCaptureCapabilities capabilities = {
+      AudioDeviceCaptureCapability(source_with_track.platform_source())};
+
+  // 2. Requesting exact echoCancellation = false
+  // (EchoCancellationMode::kDisabled) with autoGainControl = true selects
+  // kApmProcessed with a different echo cancellation mode (opening a separate
+  // source), so exact voiceIsolation = true should SUCCEED.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().echo_cancellation.SetExactBoolean(false);
+  constraint_factory_.basic().auto_gain_control.SetIdeal(true);
+  constraint_factory_.basic().voice_isolation.SetExact(true);
+  AudioCaptureSettings settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/true, capabilities);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(settings.processing_type(), ProcessingType::kApmProcessed);
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kDisabled);
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+
+  // 3. Requesting ideal echoCancellation = false with autoGainControl = true
+  // and exact voiceIsolation = true should also SUCCEED with
+  // kVoiceIsolationEnabled.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().echo_cancellation.SetIdealBoolean(false);
+  constraint_factory_.basic().auto_gain_control.SetIdeal(true);
+  constraint_factory_.basic().voice_isolation.SetExact(true);
+  settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/true, capabilities);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(settings.processing_type(), ProcessingType::kApmProcessed);
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kDisabled);
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+
+  // 4. Requesting ideal echoCancellation = false with autoGainControl = true
+  // and ideal voiceIsolation = true should also SUCCEED with
+  // kVoiceIsolationEnabled.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().echo_cancellation.SetIdealBoolean(false);
+  constraint_factory_.basic().auto_gain_control.SetIdeal(true);
+  constraint_factory_.basic().voice_isolation.SetIdeal(true);
+  settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/true, capabilities);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(settings.processing_type(), ProcessingType::kApmProcessed);
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kDisabled);
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+
+  // 5. Requesting ideal echoCancellation = false with autoGainControl = true
+  // in Basic and exact voiceIsolation = true in Advanced (without
+  // echoCancellation in the Advanced set): ApplyConstraintSet excludes
+  // kBrowserDecides to satisfy the Advanced set's mandatory voiceIsolation =
+  // true constraint, selecting kApmProcessed with
+  // EchoCancellationMode::kDisabled and kVoiceIsolationEnabled.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().echo_cancellation.SetIdealBoolean(false);
+  constraint_factory_.basic().auto_gain_control.SetIdeal(true);
+  constraint_factory_.AddAdvanced().voice_isolation.SetExact(true);
+  settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/true, capabilities);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(settings.processing_type(), ProcessingType::kApmProcessed);
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kDisabled);
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+
+  // 6. When the Advanced set also specifies echoCancellation = false alongside
+  // exact voiceIsolation = true, the Advanced set is satisfied and selects
+  // kApmProcessed with EchoCancellationMode::kDisabled and
+  // kVoiceIsolationEnabled.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().auto_gain_control.SetIdeal(true);
+  auto& advanced = constraint_factory_.AddAdvanced();
+  advanced.echo_cancellation.SetExactBoolean(false);
+  advanced.voice_isolation.SetExact(true);
+  settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/true, capabilities);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(settings.processing_type(), ProcessingType::kApmProcessed);
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kDisabled);
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+}
+
+TEST_P(
+    MediaStreamConstraintsUtilAudioTest,
+    ActiveProcessedSourceWithEcDisabledAllowsEnablingEcWhenFullReconfigurationAllowed) {
+  if (!IsDeviceCapture()) {
+    return;
+  }
+
+  // Create a running processed source started with voice isolation enabled and
+  // EchoCancellationMode::kDisabled.
+  ProcessedSourceWithTrack source_with_track = CreateProcessedSourceWithTrack(
+      /*voice_isolation_enabled=*/true, /*voice_isolation_exact=*/true,
+      EchoCancellationMode::kDisabled);
+  AudioDeviceCaptureCapabilities capabilities = {
+      AudioDeviceCaptureCapability(source_with_track.platform_source())};
+
+  // When full reconfiguration is allowed, requesting echoCancellation = true
+  // (kBrowserDecides) and voiceIsolation = false should SUCCEED by opening a
+  // separate processed source with EchoCancellationMode::kBrowserDecides.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().echo_cancellation.SetExactBoolean(true);
+  constraint_factory_.basic().voice_isolation.SetExact(false);
+  AudioCaptureSettings settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/true, capabilities);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(settings.processing_type(), ProcessingType::kApmProcessed);
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kBrowserDecides);
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDisabled);
+}
+
+TEST_P(
+    MediaStreamConstraintsUtilAudioTest,
+    ActiveProcessedSourcesVoiceIsolationEnabledWithExactFalseOnMultipleEcModes) {
+  if (!IsDeviceCapture()) {
+    return;
+  }
+
+  // Simulate a device where active sources for both
+  // EchoCancellationMode::kBrowserDecides and EchoCancellationMode::kDisabled,
+  // started with voice isolation enabled, each have a track reconfigured to
+  // `voiceIsolation: {exact: false}`.
+  ProcessedSourceWithTrack source_with_track = CreateProcessedSourceWithTrack(
+      /*voice_isolation_enabled=*/true, /*voice_isolation_exact=*/false);
+  AudioDeviceCaptureCapabilities capabilities = {
+      AudioDeviceCaptureCapability(source_with_track.platform_source(),
+                                   {EchoCancellationMode::kBrowserDecides,
+                                    EchoCancellationMode::kDisabled})};
+
+  // 1. Requesting exact voiceIsolation = true with echoCancellation = false
+  // and autoGainControl = true must FAIL because kDisabled is also disallowed
+  // for voiceIsolation = true.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().echo_cancellation.SetExactBoolean(false);
+  constraint_factory_.basic().auto_gain_control.SetExact(true);
+  constraint_factory_.basic().voice_isolation.SetExact(true);
+  AudioCaptureSettings settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/true, capabilities);
+  EXPECT_FALSE(settings.HasValue());
+  EXPECT_EQ(settings.failed_constraint_name(),
+            constraint_factory_.basic().voice_isolation.GetName());
+
+  // 2. Requesting ideal voiceIsolation = true with echoCancellation = false
+  // and autoGainControl = true downgrades voice isolation to disabled.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().echo_cancellation.SetExactBoolean(false);
+  constraint_factory_.basic().auto_gain_control.SetExact(true);
+  constraint_factory_.basic().voice_isolation.SetIdeal(true);
+  settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/true, capabilities);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kDisabled);
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDisabled);
+}
+
+#if BUILDFLAG(SYSTEM_LOOPBACK_AS_AEC_REFERENCE)
+TEST_P(
+    MediaStreamConstraintsUtilAudioTest,
+    ActiveProcessedSourceVoiceIsolationEnabledWithExactFalseAllowsAllEcMode) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      media::kSystemLoopbackAsAecReference);
+  if (!IsDeviceCapture() || !media::IsSystemLoopbackAsAecReferenceEnabled()) {
+    return;
+  }
+
+  // 1. Create a running source started with voice isolation enabled and
+  // EchoCancellationMode::kBrowserDecides, whose track holds an exact:false
+  // voice isolation constraint.
+  ProcessedSourceWithTrack source_with_track = CreateProcessedSourceWithTrack(
+      /*voice_isolation_enabled=*/true, /*voice_isolation_exact=*/false);
+  AudioDeviceCaptureCapabilities capabilities = {
+      AudioDeviceCaptureCapability(source_with_track.platform_source())};
+
+  // 2. Requesting exact echoCancellation = "all" (EchoCancellationMode::kAll)
+  // selects kApmProcessed with a different echo cancellation mode (opening a
+  // separate source), so exact voiceIsolation = true should SUCCEED.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().echo_cancellation.SetExactString("all");
+  constraint_factory_.basic().voice_isolation.SetExact(true);
+  AudioCaptureSettings settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/true, capabilities);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(settings.processing_type(), ProcessingType::kApmProcessed);
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kAll);
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+
+  // 3. Requesting ideal echoCancellation = "all" and exact
+  // voiceIsolation = true should also SUCCEED with kVoiceIsolationEnabled.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().echo_cancellation.SetIdealString("all");
+  constraint_factory_.basic().voice_isolation.SetExact(true);
+  settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/true, capabilities);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(settings.processing_type(), ProcessingType::kApmProcessed);
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kAll);
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+
+  // 4. Requesting ideal echoCancellation = "all" and ideal
+  // voiceIsolation = true should also SUCCEED with kVoiceIsolationEnabled.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().echo_cancellation.SetIdealString("all");
+  constraint_factory_.basic().voice_isolation.SetIdeal(true);
+  settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/true, capabilities);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(settings.processing_type(), ProcessingType::kApmProcessed);
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kAll);
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+}
+#endif  // BUILDFLAG(SYSTEM_LOOPBACK_AS_AEC_REFERENCE)
+
+TEST_P(MediaStreamConstraintsUtilAudioTest,
+       ActiveProcessedSourceVoiceIsolationDisabledCannotReconfigureToEnabled) {
+  if (!IsDeviceCapture()) {
+    return;
+  }
+
+  // 1. Create a running processed source with voice isolation disabled.
+  ProcessedSourceWithTrack source_with_track =
+      CreateProcessedSourceWithTrack(/*voice_isolation_enabled=*/false);
+  AudioDeviceCaptureCapabilities capabilities = {
+      AudioDeviceCaptureCapability(source_with_track.platform_source())};
+
+  // 2. Applying voice isolation = true exact on an active source that was
+  // started with voice isolation disabled should FAIL.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().echo_cancellation.SetExactBoolean(true);
+  constraint_factory_.basic().voice_isolation.SetExact(true);
+  AudioCaptureSettings settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/false, capabilities);
+  EXPECT_FALSE(settings.HasValue());
+  EXPECT_EQ(settings.failed_constraint_name(),
+            constraint_factory_.basic().voice_isolation.GetName());
+
+  // 3. Applying voice isolation = false exact should SUCCEED.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().echo_cancellation.SetExactBoolean(true);
+  constraint_factory_.basic().voice_isolation.SetExact(false);
+  settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/false, capabilities);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDisabled);
+}
+
+TEST_P(
+    MediaStreamConstraintsUtilAudioTest,
+    ActiveProcessedSourceVoiceIsolationDisabledAllowsEnablingWhenFullReconfigurationAllowed) {
+  if (!IsDeviceCapture()) {
+    return;
+  }
+
+  // 1. Create a running processed source with voice isolation disabled.
+  ProcessedSourceWithTrack source_with_track =
+      CreateProcessedSourceWithTrack(/*voice_isolation_enabled=*/false);
+  AudioDeviceCaptureCapabilities capabilities = {
+      AudioDeviceCaptureCapability(source_with_track.platform_source())};
+
+  // 2. When full reconfiguration is allowed, requesting voice isolation = true
+  // exact while a voice-isolation-disabled source is active should SUCCEED and
+  // select kVoiceIsolationEnabled.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().echo_cancellation.SetExactBoolean(true);
+  constraint_factory_.basic().voice_isolation.SetExact(true);
+  AudioCaptureSettings settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/true, capabilities);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+
+  // 3. Same for voice isolation = true ideal.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().echo_cancellation.SetExactBoolean(true);
+  constraint_factory_.basic().voice_isolation.SetIdeal(true);
+  settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/true, capabilities);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(
+      settings.audio_processing_properties().voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+}
+
+#endif  // BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+
+TEST_P(MediaStreamConstraintsUtilAudioTest,
+       UnprocessedRequestWithActiveProcessedSource) {
+  // 1. Create a processed active source.
+  auto platform_source_unique = std::make_unique<TestAudioSource>();
+  TestAudioSource* platform_source = platform_source_unique.get();
+  platform_source->SetIsApmProcessed(true);
+  platform_source->SetFormatForTesting(
+      media::AudioParameters(media::AudioParameters::AUDIO_PCM_LOW_LATENCY,
+                             media::ChannelLayoutConfig::Stereo(),
+                             media::AudioParameters::kAudioCDSampleRate, 1000));
+
+  MediaStreamSource* source = MakeGarbageCollected<MediaStreamSource>(
+      "processed_source", MediaStreamSource::kTypeAudio,
+      "processed_source_name", false /* remote */,
+      std::move(platform_source_unique));
+
+  // Connect a track to make it active.
+  auto platform_track =
+      std::make_unique<MediaStreamAudioTrack>(true /* is_local_track */);
+  MediaStreamComponent* component =
+      MakeGarbageCollected<MediaStreamComponentImpl>(source->Id(), source,
+                                                     std::move(platform_track));
+  EXPECT_TRUE(platform_source->ConnectToInitializedTrack(component));
+
+  AudioDeviceCaptureCapabilities capabilities = {
+      AudioDeviceCaptureCapability(platform_source)};
+
+  // 2. Request unprocessed settings (echoCancellation = false) with
+  // is_full_reconfiguration_allowed = true (getUserMedia).
+  // This should SUCCEED because we can create a new unprocessed source.
+  constraint_factory_.Reset();
+  constraint_factory_.basic().device_id.SetExact(capabilities[0].DeviceID());
+  constraint_factory_.basic().echo_cancellation.SetExactBoolean(false);
+  constraint_factory_.basic().auto_gain_control.SetExact(false);
+  constraint_factory_.basic().noise_suppression.SetExact(false);
+
+  AudioCaptureSettings settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/true, capabilities);
+  EXPECT_TRUE(settings.HasValue());
+  EXPECT_EQ(settings.audio_processing_properties().echo_cancellation_mode,
+            EchoCancellationMode::kDisabled);
+  EXPECT_FALSE(settings.audio_processing_properties().auto_gain_control);
+
+  // 3. Request unprocessed settings with is_full_reconfiguration_allowed = false
+  // (applyConstraints).
+  // This should FAIL because we cannot change the source type of the existing
+  // processed source to unprocessed.
+  settings =
+      SelectSettings(/*is_full_reconfiguration_allowed=*/false, capabilities);
+  EXPECT_FALSE(settings.HasValue());
+}
+#endif
 
 // Test advanced constraints sets that can be satisfied.
 TEST_P(MediaStreamConstraintsUtilAudioTest, AdvancedCompatibleConstraints) {
@@ -1765,7 +2847,7 @@ TEST_P(MediaStreamConstraintsUtilAudioTest, UsedAndUnusedSources) {
     auto result = SelectSettingsAudioCapture(
         capabilities, constraint_factory_.CreateMediaConstraints(),
         GetMediaStreamType(),
-        /*is_reconfiguration_allowed=*/false);
+        /*is_full_reconfiguration_allowed=*/false);
     EXPECT_TRUE(result.HasValue());
     EXPECT_EQ(result.device_id(), kUnusedDeviceID.Utf8());
     EXPECT_EQ(result.audio_processing_properties().echo_cancellation_mode,
@@ -1778,7 +2860,7 @@ TEST_P(MediaStreamConstraintsUtilAudioTest, UsedAndUnusedSources) {
     auto result = SelectSettingsAudioCapture(
         capabilities, constraint_factory_.CreateMediaConstraints(),
         GetMediaStreamType(),
-        /*is_reconfiguration_allowed=*/false);
+        /*is_full_reconfiguration_allowed=*/false);
     EXPECT_TRUE(result.HasValue());
     EXPECT_EQ(result.device_id(), processed_source->device().id);
     EXPECT_EQ(result.audio_processing_properties().echo_cancellation_mode,

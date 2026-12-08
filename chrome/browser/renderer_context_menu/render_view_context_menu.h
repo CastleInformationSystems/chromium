@@ -6,6 +6,7 @@
 #define CHROME_BROWSER_RENDERER_CONTEXT_MENU_RENDER_VIEW_CONTEXT_MENU_H_
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -18,7 +19,6 @@
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ui/autofill/autofill_context_menu_manager.h"
 #include "chrome/common/chrome_render_frame.mojom.h"
-#include "chromeos/ui/clipboard_history/clipboard_history_types.h"
 #include "components/compose/buildflags.h"
 #include "components/custom_handlers/protocol_handler_registry.h"
 #include "components/lens/buildflags.h"
@@ -27,17 +27,18 @@
 #include "components/renderer_context_menu/render_view_context_menu_base.h"
 #include "components/renderer_context_menu/render_view_context_menu_observer.h"
 #include "components/renderer_context_menu/render_view_context_menu_proxy.h"
-#include "components/search_engines/template_url.h"
 #include "components/supervised_user/core/browser/supervised_user_url_filtering_service.h"
 #include "content/public/browser/context_menu_params.h"
+#include "content/public/browser/weak_document_ptr.h"
 #include "content/public/common/buildflags.h"
 #include "extensions/buildflags/buildflags.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "printing/buildflags/buildflags.h"
 #include "third_party/blink/public/mojom/frame/frame.mojom-forward.h"
 #include "ui/base/interaction/element_identifier.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom-forward.h"
 #include "ui/gfx/geometry/vector2d.h"
+#include "ui/gfx/text_constants.h"
 #include "ui/menus/simple_menu_model.h"
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
@@ -45,21 +46,26 @@
 #include "chrome/browser/extensions/menu_manager.h"
 #endif
 
+#if BUILDFLAG(IS_CHROMEOS)
+#include "chromeos/ui/clipboard_history/clipboard_history_types.h"
+#endif
+
 class AccessibilityLabelsMenuObserver;
-class Browser;
+class BrowserWindowInterface;
 #if BUILDFLAG(ENABLE_COMPOSE)
 class ChromeComposeClient;
 #endif
-class ClickToCallContextMenuObserver;
 class LinkToTextMenuObserver;
 class PrintPreviewContextMenuObserver;
 class Profile;
 class ReadWriteCardObserver;
 class SpellingMenuObserver;
 class SpellingOptionsSubMenuObserver;
+class TemplateURL;
 class ToastController;
 
 namespace content {
+class NavigationHandle;
 class RenderFrameHost;
 class WebContents;
 }  // namespace content
@@ -72,11 +78,19 @@ namespace gfx {
 class Point;
 }
 
+namespace indigo {
+class IndigoImageReplacementManager;
+}
+
 namespace blink {
 namespace mojom {
 class MediaPlayerAction;
 }
 }  // namespace blink
+
+namespace dictation {
+class DictationMenuObserver;
+}
 
 namespace ui {
 class DataTransferEndpoint;
@@ -96,20 +110,29 @@ class DlpRulesManager;
 }  // namespace policy
 #endif
 
+#if !BUILDFLAG(IS_ANDROID)
+namespace split_tabs {
+enum class SplitTabLayout;
+}
+#endif
+
 class RenderViewContextMenu
     : public RenderViewContextMenuBase,
       public custom_handlers::ProtocolHandlerRegistry::Observer {
  public:
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kExitFullscreenMenuItem);
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kComposeMenuItem);
-  DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kGlicCloseMenuItem);
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kGlicReloadMenuItem);
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kGlicArchiveConversationMenuItem);
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kGlicShareImageMenuItem);
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kOpenLinkInSplitMenuItem);
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kRegionSearchItem);
+  DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kAskGoogleAboutThisPageItem);
+  DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kContextualTasksSubmenuItem);
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kSearchForImageItem);
+  DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kSearchForTextItem);
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kSearchForVideoFrameItem);
+  DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kVideoFrameSubmenuItem);
 
   using ExecutePluginActionCallback =
       base::OnceCallback<void(content::RenderFrameHost*,
@@ -117,12 +140,15 @@ class RenderViewContextMenu
 
   RenderViewContextMenu(content::RenderFrameHost& render_frame_host,
                         const content::ContextMenuParams& params,
-                        bool is_paste_enabled);
+                        bool is_paste_enabled,
+                        bool is_paste_and_match_style_enabled);
 
   RenderViewContextMenu(const RenderViewContextMenu&) = delete;
   RenderViewContextMenu& operator=(const RenderViewContextMenu&) = delete;
 
   ~RenderViewContextMenu() override;
+
+  void MenuClosed(ui::SimpleMenuModel* source) override;
 
   // Adds the spell check service item to the context menu.
   static void AddSpellCheckServiceItem(ui::SimpleMenuModel* menu,
@@ -133,6 +159,9 @@ class RenderViewContextMenu
   bool IsCommandIdVisible(int command_id) const override;
   bool IsCommandIdEnabled(int command_id) const override;
   void ExecuteCommand(int command_id, int event_flags) override;
+  bool IsItemForCommandIdDynamic(int command_id) const override;
+  std::u16string GetLabelForCommandId(int command_id) const override;
+  ui::ImageModel GetIconForCommandId(int command_id) const override;
   void AddSpellCheckServiceItem(bool is_checked) override;
   void AddAccessibilityLabelsServiceItem(bool is_checked) override;
 
@@ -159,7 +188,8 @@ class RenderViewContextMenu
 
   // This may return nullptr (e.g. for WebUI dialogs). Virtual to allow tests to
   // override.
-  virtual Browser* GetBrowser() const;
+  virtual BrowserWindowInterface* GetBrowser() const;
+  bool IsNormalBrowser() const;
 
   // May return nullptr if the WebContents does not have an associated
   // BrowserWindowInterface (e.g. in isolated WebUI, or in tests).
@@ -193,6 +223,10 @@ class RenderViewContextMenu
 #endif
   void RecordUsedItem(int id) override;
 
+  // Platform-specific subclasses can override this method to handle commands.
+  // Returns true if the command was handled.
+  virtual bool ExecPlatformCommand(int command_id, int event_flags);
+
   // Returns true if the browser is in HTML fullscreen mode, initiated by the
   // page (as opposed to the user). Used to determine which shortcut to display.
   bool IsHTML5Fullscreen() const;
@@ -209,28 +243,48 @@ class RenderViewContextMenu
   virtual ChromeComposeClient* GetChromeComposeClient() const;
 #endif
 
+  struct IndigoReplacementInfo {
+    raw_ptr<indigo::IndigoImageReplacementManager> manager = nullptr;
+    raw_ptr<content::RenderFrameHost> subframe_rfh = nullptr;
+    GURL image_url;
+  };
+
+  // Returns information about the loaded Indigo replacement (manager, subframe
+  // RenderFrameHost, and generated image URL) if the context menu was invoked
+  // on an image with a completed Indigo replacement, or std::nullopt otherwise.
+  virtual std::optional<IndigoReplacementInfo> GetIndigoReplacementInfo() const;
+
+  // Returns the URL of the Indigo replacement image if the context menu was
+  // invoked on an image with a completed Indigo replacement, or an empty GURL.
+  GURL GetIndigoReplacementImageURL() const;
+
   // RenderViewContextMenuBase:
   // The |initiator| parameter is the origin that supplied the URL being
   // navigated to; it may be an opaque origin with no precursor if the URL came
   // from the browser itself or the user.
-  void OpenURLWithExtraHeaders(const GURL& url,
-                               const GURL& referring_url,
-                               const url::Origin& initiator,
-                               WindowOpenDisposition disposition,
-                               ui::PageTransition transition,
-                               const std::string& extra_headers,
-                               bool started_from_context_menu) override;
+  void OpenURLWithExtraHeaders(
+      const GURL& url,
+      const GURL& referring_url,
+      const url::Origin& initiator,
+      ui::mojom::WindowOpenDisposition disposition,
+      ui::PageTransition transition,
+      const std::string& extra_headers,
+      bool started_from_context_menu,
+      base::OnceCallback<void(content::NavigationHandle&)>
+          navigation_handle_callback) override;
 
  private:
+  std::u16string GetElidedSelectionText(size_t max_length,
+                                        gfx::BreakType break_type);
+
+  void ExecGlic();
+  void ExecGlicSmartSuggestion();
+
   friend class RenderViewContextMenuTest;
   friend class TestRenderViewContextMenu;
   friend class FormatUrlForClipboardTest;
 
   static bool IsDevToolsURL(const GURL& url);
-
-  // Returns true if the command id is gated by fenced frame untrusted network
-  // status.
-  static bool IsCommandGatedByFencedFrameUntrustedNetworkStatus(int id);
 
   // Formats a URL to be written to the clipboard and returns the formatted
   // string. Used by WriteURLToClipboard(), but kept in a separate function so
@@ -296,6 +350,7 @@ class RenderViewContextMenu
   void AppendVideoItems();
   void AppendMediaItems();
   void AppendPluginItems();
+  bool IsFullPagePlugin() const;
   void AppendPageItems();
   void AppendExitFullscreenItem();
   void AppendCopyItem();
@@ -303,8 +358,12 @@ class RenderViewContextMenu
   void AppendPrintItem();
   void AppendPartialTranslateItem();
   void AppendTranslateItem();
+  void AppendTranslateOrPartialTranslateItem();
   void AppendMediaRouterItem();
   void AppendReadAnythingItem();
+  void AppendSaveToMemoryBanksItem();
+  void AppendBrowseMemoryBanksItem();
+  bool CanSaveImageToMemoryBanks() const;
   void AppendGlicItems();
   void AppendRotationItems();
   void AppendSpellingAndSearchSuggestionItems();
@@ -314,6 +373,7 @@ class RenderViewContextMenu
   // Returns true if the items were appended. This might not happen in all
   // cases, e.g. these are only appended if a screen reader is enabled.
   bool AppendAccessibilityLabelsItems();
+  void AppendDictationItems();
   void AppendSearchProvider();
 #if BUILDFLAG(ENABLE_EXTENSIONS)
   void AppendCurrentExtensionItems();
@@ -321,16 +381,26 @@ class RenderViewContextMenu
   void AppendPrintPreviewItems();
   void AppendSearchWebForImageItems();
   void AppendGlicShareImageItem();
+  void AppendIndigoItem();
+  bool CanAppendRegionSearchItem() const;
+  bool CanAppendGlicShareImageItem() const;
+  bool CanAppendIndigoItem() const;
+  void AppendLensGeminiSection();
+  void AppendRevisedTextSelectionSection();
   void AppendProtocolHandlerSubMenu();
   void AppendSharingItems();
-  void AppendClickToCallItem();
   void AppendRegionSearchItem();
   void AppendLiveCaptionItem();
   void AppendSendTabToSelfItem(bool add_separator);
-  void AppendUserNotesItems();
   bool AppendQRCodeGeneratorItem(bool for_image,
                                  bool draw_icon,
-                                 bool add_separator);
+                                 bool add_separator,
+                                 bool ignore_simplification = false);
+  void AddItemWithOptionalIcon(int command,
+                               int string,
+                               const gfx::VectorIcon& icon);
+  bool IsPasswordField() const;
+  bool ShouldUseSimplifiedTextSelection() const;
 
   std::unique_ptr<ui::DataTransferEndpoint> CreateDataEndpoint(
       bool notify_if_restricted) const;
@@ -338,10 +408,8 @@ class RenderViewContextMenu
   // Helper function for checking policies.
   bool IsSaveAsItemAllowedByPolicy(const GURL& item_url) const;
 
-  // Helper function for checking fenced frame tree untrusted network access
-  // status. For context menu commands that are gated on fenced frame untrusted
-  // network status, this check should be applied.
-  bool IsUntrustedNetworkDisabled() const;
+  // Helper functions for checking policies.
+  bool IsSearchAllowedByPolicy() const;
 
   // Helper function for checking if text query should be opened in Lens. Checks
   // whether Lens is available and whether the text selection entrypoint flag is
@@ -369,15 +437,14 @@ class RenderViewContextMenu
 
   // Command execution functions.
   void ExecOpenWebApp();
-  void ExecOpenLinkPreview();
   void ExecProtocolHandler(int event_flags, int handler_index);
   void ExecOpenLinkInProfile(int profile_index);
   void ExecInspectElement();
-  void ExecInspectElementWithGemini();
   void ExecInspectBackgroundPage();
   void ExecSaveLinkAs();
   void ExecSaveAs();
   void ExecGlicShareImage();
+  void ExecIndigo();
   void ExecExitFullscreen();
   void ExecCopyLinkText();
   void ExecCopyImageAt();
@@ -408,6 +475,9 @@ class RenderViewContextMenu
   void ExecOpenCompose();
 #endif
   void ExecOpenInReadAnything();
+  void ExecListenToThisPage();
+  void ExecSaveToMemoryBanks();
+  void ExecBrowseMemoryBanks();
 
   void MediaPlayerAction(const blink::mojom::MediaPlayerAction& action);
   void SearchForVideoFrame(int event_flags,
@@ -417,6 +487,13 @@ class RenderViewContextMenu
   void PluginActionAt(const gfx::Point& location,
                       blink::mojom::PluginActionType plugin_action);
   void OpenTextQueryInLens();
+
+  // Returns the WebContents used for data control policy checks. This usually
+  // returns the source WebContents, but if the context menu is shown in a
+  // Reading Mode side panel or immersive view, it returns the WebContents of
+  // the original page being distilled.
+  content::WebContents* GetWebContentsForDataControls() const;
+
 
   // Returns a list of registered ProtocolHandlers that can handle the clicked
   // on URL.
@@ -431,9 +508,8 @@ class RenderViewContextMenu
   // or whether the current page can be translated.
   bool CanTranslate(bool menu_logging);
 
-  // Whether or not partial translation is supported for the current target
-  // language.
-  bool CanPartiallyTranslateTargetLanguage();
+  // Whether or not partial translation on this page can be triggered.
+  bool CanPartiallyTranslate();
 
   // Under the correct conditions, issues a preconnection to the Lens URL and
   // warms up a renderer process.
@@ -443,6 +519,20 @@ class RenderViewContextMenu
   void CheckSupervisedUserURLFilterAndSaveLinkAs();
   void OnSupervisedUserURLFilterChecked(
       supervised_user::WebFilteringResult result);
+
+  void MaybeAppendOpenGlicItem(bool add_separator = true);
+  bool CanAppendGlicSmartSuggestionItem() const;
+  void AppendGlicSmartSuggestionItem(const std::u16string& label);
+
+  // Appends the Glic smart suggestion item at the top of the menu if the
+  // feature is enabled, the browser/profile/page are eligible (see
+  // `CanAppendGlicSmartSuggestionItem()`), the target is not a password field,
+  // and the context is a non-empty text selection, a valid image with non-empty
+  // bounds, an editable field with non-empty bounds, a page, or a full-page
+  // plugin. Note that this does not append an item on links (unless there is a
+  // text selection or valid image), as links are handled separately in
+  // `AppendLinkItems()` so the item is placed after the "Open link..." items.
+  void MaybeAppendGlicSmartSuggestionItem();
 
   // Opens the Lens overlay to search a region defined by the given bounds of
   // the view and the image to be searched. Tab bounds and view bounds are
@@ -502,6 +592,12 @@ class RenderViewContextMenu
   // Inspect sub-menu handling.
   ui::SimpleMenuModel inspect_submenu_model_;
 
+  // Contextual tasks sub-menu handling.
+  ui::SimpleMenuModel contextual_tasks_submenu_model_;
+
+  // Video frame sub-menu handling.
+  ui::SimpleMenuModel video_frame_submenu_model_;
+
   // An observer that handles spelling suggestions, "Add to dictionary", and
   // "Use enhanced spell check" items.
   std::unique_ptr<SpellingMenuObserver> spelling_suggestions_menu_observer_;
@@ -540,14 +636,12 @@ class RenderViewContextMenu
 
   std::unique_ptr<LinkToTextMenuObserver> link_to_text_menu_observer_;
 
+  std::unique_ptr<dictation::DictationMenuObserver> dictation_menu_observer_;
+
   // In the case of a MimeHandlerView this will point to the WebContents that
   // embeds the MimeHandlerViewGuest. Otherwise this will be the same as
   // |source_web_contents_|.
   const raw_ptr<content::WebContents, DanglingUntriaged> embedder_web_contents_;
-
-  // Click to call menu observer.
-  std::unique_ptr<ClickToCallContextMenuObserver>
-      click_to_call_context_menu_observer_;
 
 #if BUILDFLAG(IS_CHROMEOS)
   // The system app (if any) associated with the WebContents we're in.
@@ -568,48 +662,22 @@ class RenderViewContextMenu
   // Whether the "Paste" menu item should be enabled.
   const bool is_paste_enabled_;
 
-  // Fenced frame can disable its untrusted network in exchange for access to
-  // unpartitioned cross-site data. To prevent cross-site data from leaking out
-  // of fenced frame, context menu commands should be gated on untrusted network
-  // status if:
-  // 1. It can be executed within a fenced frame.
-  // 2. It can transfer information out of fenced frame. Network request is the
-  // primary concern.
-  //
-  // See:
-  // https://github.com/WICG/fenced-frame/blob/master/explainer/fenced_frames_with_local_unpartitioned_data_access.md#revoking-network-access
+  // Whether the "Paste and Match Style" menu item should be enabled.
+  const bool is_paste_and_match_style_enabled_;
 
-  // Note: Add `NO_IFTTT=<reason>` in the CL description if the linter is not
-  // applicable. For example, if a new command that is not gated on fenced frame
-  // network status is added, the following look up table does not require any
-  // change.
-  //
-  // LINT.IfChange(CommandsGatedOnFencedFrameUntrustedNetworkStatus)
-  static constexpr auto kFencedFrameUntrustedNetworkStatusGatedCommands =
-      base::MakeFixedFlatSet<int>(
-          {// For opening a link.
-           IDC_CONTENT_CONTEXT_OPENLINKNEWTAB,
-           IDC_CONTENT_CONTEXT_OPENLINKNEWWINDOW,
-           IDC_CONTENT_CONTEXT_OPENLINKOFFTHERECORD,
-           IDC_OPEN_LINK_IN_PROFILE_FIRST, IDC_OPEN_LINK_IN_PROFILE_LAST,
-           IDC_CONTENT_CONTEXT_OPENLINKSPLITVIEW,
+  std::unique_ptr<ui::SimpleMenuModel> send_tab_to_self_submenu_;
 
-           // Open link commands that appear in certain scenarios.
-           IDC_CONTENT_CONTEXT_OPENLINKBOOKMARKAPP,
-           IDC_CONTENT_CONTEXT_OPENLINKINPROFILE, IDC_CONTENT_CONTEXT_GOTOURL,
-           IDC_CONTENT_CONTEXT_OPENLINKWITH, IDC_CONTENT_CONTEXT_OPENAVNEWTAB,
-           IDC_CONTENT_CONTEXT_OPENIMAGENEWTAB,
+  //  Used for CTR metrics of menu item for opening Glic.
+  bool glic_item_shown_ = false;
+  bool glic_item_executed_ = false;
 
-           // Link preview feature.
-           IDC_CONTENT_CONTEXT_OPENLINKPREVIEW,
+  // Used for CTR metrics of the Glic share image menu item.
+  bool glic_share_image_item_shown_ = false;
+  bool glic_share_image_item_executed_ = false;
 
-           // Image loading commands.
-           IDC_CONTENT_CONTEXT_LOAD_IMAGE,
-           IDC_CONTENT_CONTEXT_OPEN_ORIGINAL_IMAGE_NEW_TAB,
-
-           // Autofill commands.
-           IDC_CONTENT_CONTEXT_AUTOFILL_FALLBACK_AT_MEMORY});
-  // LINT.ThenChange(//chrome/app/chrome_command_ids.h:ChromeCommandIds)
+  // Tracks the originating document at menu-open time so Glic actions can bail
+  // out if the tab navigated while the menu was open.
+  const content::WeakDocumentPtr source_document_at_menu_open_;
 
   base::WeakPtrFactory<RenderViewContextMenu> weak_pointer_factory_{this};
 };

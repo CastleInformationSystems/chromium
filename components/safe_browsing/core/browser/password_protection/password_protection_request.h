@@ -120,21 +120,6 @@ class PasswordProtectionRequest
 
   virtual base::WeakPtr<PasswordProtectionRequest> AsWeakPtr() = 0;
 
-  // Returns true if this request has an OTP phishing verdict callback.
-  bool HasOtpPhishingVerdictCallback() const {
-    return otp_phishing_verdict_callback_.has_value();
-  }
-
-  // Moves and returns the OTP phishing verdict callback.
-  // HasOtpPhishingVerdictCallback should be called before this to ensure
-  // callback is valid.
-  OtpPhishingVerdictCallback TakeOtpPhishingVerdictCallback() {
-    CHECK(otp_phishing_verdict_callback_.has_value());
-    auto callback = std::move(otp_phishing_verdict_callback_.value());
-    otp_phishing_verdict_callback_.reset();
-    return callback;
-  }
-
  protected:
   friend class base::RefCountedThreadSafe<PasswordProtectionRequest>;
 
@@ -211,8 +196,8 @@ class PasswordProtectionRequest
   // Returns whether client side detection feature collection is available.
   virtual bool IsClientSideDetectionEnabled();
 
-  // Extracts DOM features.
-  virtual void GetDomFeatures() = 0;
+  // Add debugging metadata from CSD feature cache.
+  virtual void AddDebuggingMetadata() = 0;
 
   // Returns whether visual feature collection is available.
   virtual bool IsVisualFeaturesEnabled();

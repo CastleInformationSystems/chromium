@@ -96,8 +96,8 @@ void UrlLoader::Open(const UrlRequest& request, OpenCallback callback) {
   // that we probably don't need in the new process model.
   blink::WebURLRequest blink_request;
   blink_request.SetUrl(
-      client_->CompleteURL(blink::WebString::FromUTF8(request.url)));
-  blink_request.SetHttpMethod(blink::WebString::FromASCII(request.method));
+      client_->CompleteURL(blink::WebString::FromUtf8(request.url)));
+  blink_request.SetHttpMethod(blink::WebString::FromAscii(request.method));
 
   blink_request.SetSiteForCookies(client_->SiteForCookies());
   blink_request.SetSkipServiceWorker(true);
@@ -106,8 +106,8 @@ void UrlLoader::Open(const UrlRequest& request, OpenCallback callback) {
   if (!request.headers.empty()) {
     net::HttpUtil::HeadersIterator it(request.headers, "\n\r");
     while (it.GetNext()) {
-      blink_request.AddHttpHeaderField(blink::WebString::FromUTF8(it.name()),
-                                       blink::WebString::FromUTF8(it.values()));
+      blink_request.AddHttpHeaderField(blink::WebString::FromUtf8(it.name()),
+                                       blink::WebString::FromUtf8(it.values()));
     }
   }
 
@@ -195,8 +195,12 @@ void UrlLoader::DidReceiveResponse(const blink::WebURLResponse& response) {
   // Modeled on `content::DataFromWebURLResponse()`.
   response_.status_code = response.HttpStatusCode();
 
-  HeadersToString headers_to_string(response_.headers);
-  response.VisitHttpHeaderFields(&headers_to_string);
+  // `headers_to_string` holds a `raw_ref` to `response_.headers`. Destroy it
+  // before running `open_callback_`, which may synchronously destroy `this`.
+  {
+    HeadersToString headers_to_string(response_.headers);
+    response.VisitHttpHeaderFields(&headers_to_string);
+  }
 
   state_ = LoadingState::kStreamingData;
   std::move(open_callback_).Run(Result::kSuccess);

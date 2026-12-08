@@ -7,6 +7,8 @@ package org.chromium.chrome.browser.price_change;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -21,8 +23,6 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.view.View;
 import android.view.View.OnClickListener;
-
-import androidx.test.filters.SmallTest;
 
 import org.junit.After;
 import org.junit.Before;
@@ -62,19 +62,17 @@ import org.chromium.components.image_fetcher.ImageFetcher;
 import org.chromium.components.image_fetcher.ImageFetcher.Params;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.shadows.ShadowAppCompatResources;
+import org.chromium.ui.test.util.MockitoHelper;
 import org.chromium.url.GURL;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
 /** Test relating to {@link PriceChangeModuleMediator} */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(
-        manifest = Config.NONE,
-        shadows = {ShadowAppCompatResources.class})
+@Config(shadows = {ShadowAppCompatResources.class})
 @EnableFeatures(ChromeFeatureList.PRICE_CHANGE_MODULE)
 public class PriceChangeModuleMediatorUnitTest {
 
@@ -114,7 +112,7 @@ public class PriceChangeModuleMediatorUnitTest {
         doReturn(true).when(mTabModelSelector).isTabStateInitialized();
         ShoppingPersistedTabDataService.setServiceForTesting(mService);
 
-        mContext = RuntimeEnvironment.application;
+        mContext = RuntimeEnvironment.getApplication();
         mModel = new PropertyModel(PriceChangeModuleProperties.ALL_KEYS);
         mMediator =
                 new PriceChangeModuleMediator(
@@ -141,7 +139,6 @@ public class PriceChangeModuleMediatorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testShowModule_ServiceNotInitialized() {
         MockTab tab1 = new MockTab(456, mProfile);
         MockTab tab2 = new MockTab(789, mProfile);
@@ -162,20 +159,15 @@ public class PriceChangeModuleMediatorUnitTest {
         mMediator.showModule();
 
         verify(mService).initialize(eq(new HashSet<>(Arrays.asList(tab1, tab2))));
-        verify(mService).getAllShoppingPersistedTabDataWithPriceDrop(any(Callback.class));
+        verify(mService).getAllShoppingPersistedTabDataWithPriceDrop(MockitoHelper.anyCallback());
     }
 
     @Test
-    @SmallTest
     public void testShowModule_ServiceInitialized() {
         showModuleWithInitializedService();
 
         assertEquals(
-                mContext.getResources()
-                        .getQuantityString(
-                                org.chromium.chrome.browser.price_change.R.plurals
-                                        .price_change_module_title,
-                                1),
+                mContext.getResources().getQuantityString(R.plurals.price_change_module_title, 1),
                 mModel.get(PriceChangeModuleProperties.MODULE_TITLE));
         assertEquals(
                 PRODUCT_TITLE, mModel.get(PriceChangeModuleProperties.MODULE_PRODUCT_NAME_STRING));
@@ -205,6 +197,7 @@ public class PriceChangeModuleMediatorUnitTest {
                         eq(mProfile),
                         eq(PRODUCT_URL),
                         eq(mFaviconSize),
+                        anyBoolean(),
                         faviconCallbackCaptor.capture());
         faviconCallbackCaptor.getValue().onFaviconAvailable(mFaviconBitmap, new GURL(""));
 
@@ -212,7 +205,7 @@ public class PriceChangeModuleMediatorUnitTest {
 
         // Mock return value of ImageFetcher.
         ArgumentCaptor<Callback<Bitmap>> productImageCallbackCaptor =
-                ArgumentCaptor.forClass(Callback.class);
+                MockitoHelper.callbackCaptor();
         verify(mImageFetcher).fetchImage(any(Params.class), productImageCallbackCaptor.capture());
         productImageCallbackCaptor.getValue().onResult(mProductImageBitmap);
 
@@ -222,12 +215,11 @@ public class PriceChangeModuleMediatorUnitTest {
 
         // Check onClickListener setup.
         OnClickListener listener = mModel.get(PriceChangeModuleProperties.MODULE_ON_CLICK_LISTENER);
-        listener.onClick(mock(View.class));
+        listener.onClick(new View(mContext));
         verify(mModuleDelegate).onTabClicked(eq(123), eq(ModuleType.PRICE_CHANGE));
     }
 
     @Test
-    @SmallTest
     public void testShowModule_UseDefaultFavicon() {
         showModuleWithInitializedService();
 
@@ -239,6 +231,7 @@ public class PriceChangeModuleMediatorUnitTest {
                         eq(mProfile),
                         eq(PRODUCT_URL),
                         eq(mFaviconSize),
+                        anyBoolean(),
                         faviconCallbackCaptor.capture());
         faviconCallbackCaptor.getValue().onFaviconAvailable(null, new GURL(""));
 
@@ -247,22 +240,20 @@ public class PriceChangeModuleMediatorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testShowModule_NoData() {
         doReturn(true).when(mService).isInitialized();
 
         mMediator.showModule();
 
         ArgumentCaptor<Callback<List<PriceChangeItem>>> dataCallbackCaptor =
-                ArgumentCaptor.forClass(Callback.class);
+                MockitoHelper.callbackCaptor();
         verify(mService).getAllShoppingPersistedTabDataWithPriceDrop(dataCallbackCaptor.capture());
         dataCallbackCaptor.getValue().onResult(new ArrayList<>());
-        verify(mService, times(0)).initialize(any(Set.class));
+        verify(mService, times(0)).initialize(anySet());
         verify(mModuleDelegate).onDataFetchFailed(eq(ModuleType.PRICE_CHANGE));
     }
 
     @Test
-    @SmallTest
     public void testShowModule_TabStateNotInitialized() {
         doReturn(false).when(mTabModelSelector).isTabStateInitialized();
 
@@ -273,13 +264,11 @@ public class PriceChangeModuleMediatorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testGetModuleType() {
         assertEquals(ModuleType.PRICE_CHANGE, mMediator.getModuleType());
     }
 
     @Test
-    @SmallTest
     public void testPriceAnnotationSettingChange() {
         // Enabling the price annotation won't trigger any change.
         mSharedPreferenceManager.writeBoolean(PriceTrackingUtilities.TRACK_PRICES_ON_TABS, true);
@@ -295,7 +284,6 @@ public class PriceChangeModuleMediatorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testDestroy() {
         mMediator.destroy();
 
@@ -305,7 +293,6 @@ public class PriceChangeModuleMediatorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testShowModule_NullTab() {
         doReturn(true).when(mService).isInitialized();
 
@@ -314,15 +301,14 @@ public class PriceChangeModuleMediatorUnitTest {
         ShoppingPersistedTabData data = mock(ShoppingPersistedTabData.class);
         PriceChangeItem item = new PriceChangeItem(null, data);
         ArgumentCaptor<Callback<List<PriceChangeItem>>> dataCallbackCaptor =
-                ArgumentCaptor.forClass(Callback.class);
+                MockitoHelper.callbackCaptor();
         verify(mService).getAllShoppingPersistedTabDataWithPriceDrop(dataCallbackCaptor.capture());
         dataCallbackCaptor.getValue().onResult(new ArrayList<>(Arrays.asList(item)));
-        verify(mService, times(0)).initialize(any(Set.class));
+        verify(mService, times(0)).initialize(anySet());
         verify(mModuleDelegate).onDataFetchFailed(eq(ModuleType.PRICE_CHANGE));
     }
 
     @Test
-    @SmallTest
     public void testShowModule_TabFromOtherModel() {
         doReturn(true).when(mService).isInitialized();
 
@@ -334,15 +320,14 @@ public class PriceChangeModuleMediatorUnitTest {
         doReturn(0).when(mTabModel).getCount();
         doReturn(null).when(mTabModel).getTabById(mTab.getId());
         ArgumentCaptor<Callback<List<PriceChangeItem>>> dataCallbackCaptor =
-                ArgumentCaptor.forClass(Callback.class);
+                MockitoHelper.callbackCaptor();
         verify(mService).getAllShoppingPersistedTabDataWithPriceDrop(dataCallbackCaptor.capture());
         dataCallbackCaptor.getValue().onResult(new ArrayList<>(Arrays.asList(item)));
-        verify(mService, times(0)).initialize(any(Set.class));
+        verify(mService, times(0)).initialize(anySet());
         verify(mModuleDelegate).onDataFetchFailed(eq(ModuleType.PRICE_CHANGE));
     }
 
     @Test
-    @SmallTest
     public void testOnTabStateInitialized() {
         MockTab tab1 = new MockTab(456, mProfile);
         MockTab tab2 = new MockTab(789, mProfile);
@@ -364,7 +349,7 @@ public class PriceChangeModuleMediatorUnitTest {
 
         verify(mTabModelSelector).removeObserver(eq(mMediator));
         verify(mService).initialize(eq(new HashSet<>(Arrays.asList(tab1, tab2))));
-        verify(mService).getAllShoppingPersistedTabDataWithPriceDrop(any(Callback.class));
+        verify(mService).getAllShoppingPersistedTabDataWithPriceDrop(MockitoHelper.anyCallback());
     }
 
     public void showModuleWithInitializedService() {
@@ -381,10 +366,10 @@ public class PriceChangeModuleMediatorUnitTest {
 
         // Mock return value of ShoppingPersistedTabDataService.
         ArgumentCaptor<Callback<List<PriceChangeItem>>> dataCallbackCaptor =
-                ArgumentCaptor.forClass(Callback.class);
+                MockitoHelper.callbackCaptor();
         verify(mService).getAllShoppingPersistedTabDataWithPriceDrop(dataCallbackCaptor.capture());
         PriceChangeItem item = new PriceChangeItem(mTab, data);
         dataCallbackCaptor.getValue().onResult(new ArrayList<>(Arrays.asList(item)));
-        verify(mService, times(0)).initialize(any(Set.class));
+        verify(mService, times(0)).initialize(anySet());
     }
 }

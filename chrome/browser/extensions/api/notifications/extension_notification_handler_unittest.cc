@@ -9,22 +9,26 @@
 
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/memory/scoped_refptr.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/testing_profile_manager.h"
 #include "content/public/test/browser_task_environment.h"
+#include "extensions/buildflags/buildflags.h"
+#include "extensions/common/event_args.h"
 #include "extensions/common/extension_id.h"
 #include "testing/gtest/include/gtest/gtest.h"
+
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
 namespace extensions {
 namespace {
 
-static const char kChromeExtensionOrigin[] =
+constexpr char kChromeExtensionOrigin[] =
     "chrome-extension://gclcddgeeaknflkijpcbplmhbkonmlij/";
-static const char kChromeExtensionId[] = "gclcddgeeaknflkijpcbplmhbkonmlij";
-static const char kChromeNotificationId[] =
-    "gclcddgeeaknflkijpcbplmhbkonmlij-id1";
+constexpr char kChromeExtensionId[] = "gclcddgeeaknflkijpcbplmhbkonmlij";
+constexpr char kChromeNotificationId[] = "gclcddgeeaknflkijpcbplmhbkonmlij-id1";
 
 class TestExtensionNotificationHandler : public ExtensionNotificationHandler {
  public:
@@ -43,18 +47,17 @@ class TestExtensionNotificationHandler : public ExtensionNotificationHandler {
                  events::HistogramValue histogram_value,
                  const std::string& event_name,
                  EventRouter::UserGestureState user_gesture,
-                 base::ListValue args) final {
+                 scoped_refptr<const EventArgs> args) final {
     EXPECT_EQ(event_name_, event_name);
     EXPECT_EQ(extension_id_, extension_id);
-    EXPECT_EQ(param_count_, args.size());
+    EXPECT_EQ(param_count_, args ? args->data.size() : 0);
   }
 
  private:
   ExtensionId extension_id_;
   std::string event_name_;
-  size_t param_count_;
+  size_t param_count_ = 0;
 };
-}  // namespace
 
 class ExtensionNotificationHandlerTest : public testing::Test {
  public:
@@ -65,7 +68,6 @@ class ExtensionNotificationHandlerTest : public testing::Test {
 };
 
 TEST_F(ExtensionNotificationHandlerTest, CloseHandler) {
-  EXPECT_TRUE(true);
   TestingProfile::Builder builder;
   std::unique_ptr<TestingProfile> profile = builder.Build();
 
@@ -77,7 +79,6 @@ TEST_F(ExtensionNotificationHandlerTest, CloseHandler) {
 }
 
 TEST_F(ExtensionNotificationHandlerTest, ClickHandler) {
-  EXPECT_TRUE(true);
   TestingProfile::Builder builder;
   std::unique_ptr<TestingProfile> profile = builder.Build();
 
@@ -89,7 +90,6 @@ TEST_F(ExtensionNotificationHandlerTest, ClickHandler) {
 }
 
 TEST_F(ExtensionNotificationHandlerTest, ClickHandlerButton) {
-  EXPECT_TRUE(true);
   TestingProfile::Builder builder;
   std::unique_ptr<TestingProfile> profile = builder.Build();
 
@@ -101,4 +101,5 @@ TEST_F(ExtensionNotificationHandlerTest, ClickHandlerButton) {
                   std::nullopt /* reply */, base::DoNothing());
 }
 
+}  // namespace
 }  // namespace extensions

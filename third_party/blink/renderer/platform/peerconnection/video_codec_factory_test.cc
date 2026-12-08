@@ -4,11 +4,16 @@
 
 #include "third_party/blink/renderer/platform/peerconnection/video_codec_factory.h"
 
+#include <memory>
+#include <optional>
+#include <vector>
+
 #include "base/functional/callback_helpers.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/test/task_environment.h"
-#include "media/base/mock_filters.h"
-#include "media/base/video_encoder_metrics_provider.h"
+#include "media/base/video_codecs.h"
+#include "media/media_buildflags.h"
 #include "media/mojo/clients/mock_mojo_video_encoder_metrics_provider_factory.h"
 #include "media/video/mock_gpu_video_accelerator_factories.h"
 #include "media/video/video_encode_accelerator.h"
@@ -17,9 +22,13 @@
 #include "third_party/blink/renderer/platform/peerconnection/stats_collector.h"
 #include "third_party/blink/renderer/platform/peerconnection/webrtc_util.h"
 #include "third_party/webrtc/api/environment/environment_factory.h"
+#include "third_party/webrtc/api/video_codecs/h264_profile_level_id.h"
 #include "third_party/webrtc/api/video_codecs/sdp_video_format.h"
+#include "third_party/webrtc/api/video_codecs/video_decoder_factory.h"
+#include "third_party/webrtc/api/video_codecs/video_encoder_factory.h"
 #include "third_party/webrtc/media/engine/internal_encoder_factory.h"
 #include "third_party/webrtc/modules/video_coding/codecs/h264/include/h264.h"
+#include "ui/gfx/geometry/size.h"
 
 using ::testing::Return;
 using ::testing::ValuesIn;
@@ -130,5 +139,49 @@ INSTANTIATE_TEST_SUITE_P(
         // no supported profile.
         webrtc::SdpVideoFormat("bogus"),
     }));
+
+class VideoDecoderFactoryTest : public testing::Test {
+ public:
+  VideoDecoderFactoryTest() = default;
+  ~VideoDecoderFactoryTest() override = default;
+
+ protected:
+  base::test::TaskEnvironment task_environment_;
+};
+
+// This test exercises the OpenH264/FFmpeg software decoder path, which is only
+// available when both ENABLE_OPENH264 and ENABLE_FFMPEG_VIDEO_DECODERS are set.
+#if BUILDFLAG(ENABLE_OPENH264)
+TEST_F(VideoDecoderFactoryTest, CreateSoftwareDecoderForH264HighProfile) {
+  testing::NiceMock<media::MockGpuVideoAcceleratorFactories> mock_gpu_factories{
+      nullptr};
+  ON_CALL(mock_gpu_factories, GetTaskRunner())
+      .WillByDefault(Return(base::SequencedTaskRunner::GetCurrentDefault()));
+  ON_CALL(mock_gpu_factories, IsDecoderSupportKnown())
+      .WillByDefault(Return(true));
+
+  // Hardware support is unavailable, so this exercises the software decoder
+  // path.
+  EXPECT_CALL(mock_gpu_factories, IsDecoderConfigSupported(testing::_))
+      .WillRepeatedly(
+          Return(media::GpuVideoAcceleratorFactories::Supported::kFalse));
+
+  std::unique_ptr<webrtc::VideoDecoderFactory> decoder_factory =
+      CreateWebrtcVideoDecoderFactory(&mock_gpu_factories, gfx::ColorSpace(),
+                                      base::NullCallback());
+  ASSERT_TRUE(decoder_factory);
+
+  webrtc::EnvironmentFactory environment_factory;
+  webrtc::SdpVideoFormat high_profile_format = webrtc::CreateH264Format(
+      webrtc::H264Profile::kProfileHigh, webrtc::H264Level::kLevel1,
+      /*packetization_mode=*/"1");
+
+  // Creation succeeds because the software decoder's QueryCodecSupport()
+  // allows H.264 High via subset matching.
+  EXPECT_NE(decoder_factory->Create(environment_factory.Create(),
+                                    high_profile_format),
+            nullptr);
+}
+#endif  // BUILDFLAG(ENABLE_OPENH264)
 
 }  // namespace blink

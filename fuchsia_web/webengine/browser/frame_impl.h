@@ -25,6 +25,7 @@
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/read_only_shared_memory_region.h"
+#include "base/memory/weak_ptr.h"
 #include "base/timer/timer.h"
 #include "build/chromecast_buildflags.h"
 #include "components/media_control/browser/media_blocker.h"
@@ -40,6 +41,7 @@
 #include "third_party/blink/public/common/web_preferences/web_preferences.h"
 #include "ui/accessibility/platform/fuchsia/accessibility_bridge_fuchsia_impl.h"
 #include "ui/aura/window_tree_host.h"
+#include "ui/base/mojom/window_open_disposition.mojom-forward.h"
 #include "ui/platform_window/fuchsia/view_ref_pair.h"
 #include "ui/wm/core/focus_controller.h"
 #include "url/gurl.h"
@@ -146,6 +148,8 @@ class WEB_ENGINE_EXPORT FrameImpl : public fuchsia::web::Frame,
     device_scale_factor_for_test_ = device_scale_factor;
   }
 
+  base::WeakPtr<FrameImpl> GetWeakPtr() { return weak_factory_.GetWeakPtr(); }
+
  private:
   FRIEND_TEST_ALL_PREFIXES(FrameImplTest, DelayedNavigationEventAck);
   FRIEND_TEST_ALL_PREFIXES(FrameImplTest, NavigationObserverDisconnected);
@@ -156,13 +160,13 @@ class WEB_ENGINE_EXPORT FrameImpl : public fuchsia::web::Frame,
 
   // Used for storing awaiting popup frames in |pending_popups_|
   struct PendingPopup {
-    PendingPopup(FrameImpl* frame_ptr,
+    PendingPopup(base::WeakPtr<FrameImpl> frame_ptr,
                  fidl::InterfaceHandle<fuchsia::web::Frame> handle,
                  fuchsia::web::PopupFrameCreationInfo creation_info);
     PendingPopup(PendingPopup&& other);
     ~PendingPopup();
 
-    FrameImpl* frame_ptr;
+    base::WeakPtr<FrameImpl> frame_ptr;
     fidl::InterfaceHandle<fuchsia::web::Frame> handle;
     fuchsia::web::PopupFrameCreationInfo creation_info;
   };
@@ -178,6 +182,9 @@ class WEB_ENGINE_EXPORT FrameImpl : public fuchsia::web::Frame,
   // Sends the next entry in |pending_popups_| to |popup_listener_|.
   void MaybeSendPopup();
 
+  // Resumes loading for a newly created popup window.
+  void ResumePopupLoading();
+
   void OnPopupListenerDisconnected(zx_status_t status);
 
   // Cleans up the MediaPlayerImpl on disconnect.
@@ -187,19 +194,11 @@ class WEB_ENGINE_EXPORT FrameImpl : public fuchsia::web::Frame,
   bool OnAccessibilityError(zx_status_t error);
 
   // Creates and initializes WindowTreeHost for the view with the specified
-  // |view_token|. |view_token| may be uninitialized in headless mode.
-  void SetupWindowTreeHost(fuchsia::ui::views::ViewToken view_token,
-                           ui::ViewRefPair view_ref_pair);
-
-  // Creates and initializes WindowTreeHost for the view with the specified
   // |view_creation_token|. |view_creation_token| may be uninitialized in
   // headless mode.
   void SetupWindowTreeHost(
       fuchsia::ui::views::ViewCreationToken view_creation_token,
       ui::ViewRefPair view_ref_pair);
-
-  // Initializes WindowTreeHost.
-  void InitWindowTreeHost();
 
   // Destroys the WindowTreeHost along with its view or other associated
   // resources.
@@ -227,11 +226,6 @@ class WEB_ENGINE_EXPORT FrameImpl : public fuchsia::web::Frame,
   // Helper method for connecting to AccessibilityBridge on
   // |accessibility_bridge_|.
   void ConnectToAccessibilityBridge();
-
-  // Shared implementation of CreateView and CreateViewWithViewRef.
-  void CreateViewImpl(fuchsia::ui::views::ViewToken view_token,
-                      fuchsia::ui::views::ViewRefControl control_ref,
-                      fuchsia::ui::views::ViewRef view_ref);
 
   // fuchsia::web::Frame implementation.
   void CreateView(fuchsia::ui::views::ViewToken view_token) override;
@@ -303,6 +297,7 @@ class WEB_ENGINE_EXPORT FrameImpl : public fuchsia::web::Frame,
                               const std::u16string& message,
                               int32_t line_no,
                               const std::u16string& source_id) override;
+  bool ShouldResumeRequestsForCreatedWindow() override;
   bool IsWebContentsCreationOverridden(
       content::RenderFrameHost* opener,
       content::SiteInstance* source_site_instance,
@@ -311,8 +306,7 @@ class WEB_ENGINE_EXPORT FrameImpl : public fuchsia::web::Frame,
       const std::string& frame_name,
       const GURL& target_url) override;
   void WebContentsCreated(content::WebContents* source_contents,
-                          int opener_render_process_id,
-                          int opener_render_frame_id,
+                          const content::GlobalRenderFrameHostId& opener_id,
                           const std::string& frame_name,
                           const GURL& target_url,
                           content::WebContents* new_contents) override;
@@ -320,7 +314,7 @@ class WEB_ENGINE_EXPORT FrameImpl : public fuchsia::web::Frame,
       content::WebContents* source,
       std::unique_ptr<content::WebContents> new_contents,
       const GURL& target_url,
-      WindowOpenDisposition disposition,
+      ui::mojom::WindowOpenDisposition disposition,
       const blink::mojom::WindowFeatures& window_features,
       bool user_gesture,
       bool* was_blocked) override;
@@ -347,6 +341,7 @@ class WEB_ENGINE_EXPORT FrameImpl : public fuchsia::web::Frame,
   void ResourceLoadComplete(
       content::RenderFrameHost* render_frame_host,
       const content::GlobalRequestID& request_id,
+      const GURL& original_url,
       const blink::mojom::ResourceLoadInfo& resource_load_info) override;
   void MediaStartedPlaying(const MediaPlayerInfo& video_type,
                            const content::MediaPlayerId& id) override;
@@ -378,7 +373,7 @@ class WEB_ENGINE_EXPORT FrameImpl : public fuchsia::web::Frame,
   // Parameters applied to popups created by content running in this Frame.
   const fuchsia::web::CreateFrameParams params_for_popups_;
 
-  base::RepeatingCallback<void(fuchsia::media::AudioRenderUsage output_usage)>
+  base::RepeatingCallback<void(fuchsia::media::AudioRenderUsage2 output_usage)>
       set_audio_output_usage_callback_;
 
   std::unique_ptr<FrameWindowTreeHost> window_tree_host_;

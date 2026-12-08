@@ -8,6 +8,7 @@
 #include "build/build_config.h"
 #include "chrome/browser/favicon/favicon_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/search/search.h"
 #include "chrome/common/url_constants.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/platform_locale_settings.h"
@@ -43,11 +44,6 @@ namespace {
 // contrast.
 constexpr SkColor kFallbackIconLetterColor = SK_ColorWHITE;
 
-// Desaturate favicon HSL shift values.
-const double kDesaturateHue = -1.0;
-const double kDesaturateSaturation = 0.0;
-const double kDesaturateLightness = 0.6;
-
 // Returns a color based on the hash of |icon_url|'s origin.
 SkColor ComputeBackgroundColorForUrl(const GURL& icon_url) {
   if (!icon_url.is_valid())
@@ -70,7 +66,7 @@ gfx::Image GetDefaultFaviconForColorScheme(bool is_dark) {
 
 void CreateContentFaviconDriverForWebContents(
     content::WebContents* web_contents) {
-  DCHECK(web_contents);
+  CHECK(web_contents, base::NotFatalUntil::M161);
   if (ContentFaviconDriver::FromWebContents(web_contents))
     return;
 
@@ -102,35 +98,6 @@ SkBitmap GenerateMonogramFavicon(GURL url, int icon_size, int circle_size) {
   return bitmap;
 }
 
-gfx::Image TabFaviconFromWebContents(content::WebContents* contents) {
-  DCHECK(contents);
-
-  favicon::FaviconDriver* favicon_driver =
-      favicon::ContentFaviconDriver::FromWebContents(contents);
-  // TODO(crbug.com/40190724): Investigate why some WebContents do not have
-  // an attached ContentFaviconDriver.
-  if (!favicon_driver) {
-    return gfx::Image();
-  }
-
-  gfx::Image favicon = favicon_driver->GetFavicon();
-
-  // Desaturate the favicon if the navigation entry contains a network error.
-  if (!contents->ShouldShowLoadingUI()) {
-    content::NavigationController& controller = contents->GetController();
-
-    content::NavigationEntry* entry = controller.GetLastCommittedEntry();
-    if (entry && (entry->GetPageType() == content::PAGE_TYPE_ERROR)) {
-      color_utils::HSL shift = {kDesaturateHue, kDesaturateSaturation,
-                                kDesaturateLightness};
-      return gfx::Image(gfx::ImageSkiaOperations::CreateHSLShiftedImage(
-          *favicon.ToImageSkia(), shift));
-    }
-  }
-
-  return favicon;
-}
-
 gfx::Image GetDefaultFavicon() {
   return GetDefaultFaviconForColorScheme(
       ui::NativeTheme::GetInstanceForNativeUi()->preferred_color_scheme() ==
@@ -146,6 +113,20 @@ ui::ImageModel GetDefaultFaviconModel(ui::ColorId bg_color) {
                         .ToImageSkia();
           },
           bg_color),
+      gfx::Size(gfx::kFaviconSize, gfx::kFaviconSize));
+}
+
+ui::ImageModel GetDefaultFaviconModel(
+    base::RepeatingCallback<ui::ColorId()> bg_color_id_resolver) {
+  return ui::ImageModel::FromImageGenerator(
+      base::BindRepeating(
+          [](const base::RepeatingCallback<ui::ColorId()>& resolver,
+             const ui::ColorProvider* provider) {
+            return *GetDefaultFaviconForColorScheme(
+                        color_utils::IsDark(provider->GetColor(resolver.Run())))
+                        .ToImageSkia();
+          },
+          std::move(bg_color_id_resolver)),
       gfx::Size(gfx::kFaviconSize, gfx::kFaviconSize));
 }
 
@@ -202,12 +183,8 @@ bool ShouldThemifyFaviconForEntry(content::NavigationEntry* entry) {
   }
 
   // Themify favicon for the default NTP and incognito NTP.
-  if (actual_url.SchemeIs(content::kChromeUIScheme)) {
-    return actual_url.host() == chrome::kChromeUINewTabPageHost ||
-           actual_url.host() == chrome::kChromeUINewTabHost;
-  }
-
-  return false;
+  return search::IsNewTabPageOrigin(actual_url) ||
+         search::IsNewTabOrigin(actual_url);
 }
 
 gfx::ImageSkia ThemeFavicon(const gfx::ImageSkia& source,

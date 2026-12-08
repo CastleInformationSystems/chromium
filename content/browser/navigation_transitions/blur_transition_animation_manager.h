@@ -9,6 +9,7 @@
 
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/scoped_observation.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "base/types/expected.h"
@@ -18,8 +19,12 @@
 #include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_widget_host_view.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
+#include "ui/android/view_android.h"
+#include "ui/android/view_android_observer.h"
+#include "ui/android/window_android.h"
 #include "ui/android/window_android_observer.h"
 #include "ui/gfx/native_ui_types.h"
 
@@ -75,6 +80,7 @@ class WebContentsViewAndroid;
 class CONTENT_EXPORT BlurTransitionAnimationManager
     : public WebContentsObserver,
       public base::SupportsUserData::Data,
+      public ui::ViewAndroidObserver,
       public ui::WindowAndroidObserver {
  public:
   // Interface to delegate the Android-specific view operations.
@@ -110,10 +116,14 @@ class CONTENT_EXPORT BlurTransitionAnimationManager
   void PrimaryMainFrameRenderProcessGone(
       base::TerminationStatus status) override;
 
+  // ui::ViewAndroidObserver:
+  void OnDetachedFromWindow() override;
+  void OnViewAndroidDestroyed() override;
+
   // ui::WindowAndroidObserver:
   void OnRootWindowVisibilityChanged(bool visible) override {}
   void OnAttachCompositor() override {}
-  void OnDetachCompositor() override {}
+  void OnDetachCompositor() override;
   void OnAnimate(base::TimeTicks frame_begin_time) override;
   void OnActivityStopped() override {}
   void OnActivityStarted() override {}
@@ -169,11 +179,10 @@ class CONTENT_EXPORT BlurTransitionAnimationManager
   void ShowBlurTransitionLayer();
   void HideBlurTransitionLayer();
   // Removes the layer from the tree, releases the reference (freeing memory),
-  // and unregisters the window observer.
+  // and unregisters the window and view observers.
   void DestroyLayer();
 
   void RegisterWindowObserver();
-  void UnregisterWindowObserver();
 
   // The ID of the navigation handle that triggered the blur transition.
   int64_t navigation_id_ = 0;
@@ -202,11 +211,16 @@ class CONTENT_EXPORT BlurTransitionAnimationManager
   float initial_blur_opacity_ = 0.0f;
   float initial_fallback_opacity_ = 0.0f;
 
-  bool is_window_observer_registered_ = false;
+  base::ScopedObservation<ui::ViewAndroid, ui::ViewAndroidObserver>
+      view_observation_{this};
+  base::ScopedObservation<ui::WindowAndroid, ui::WindowAndroidObserver>
+      window_observation_{this};
   TransitionExitReason last_exit_reason_ =
       TransitionExitReason::kAnimationTimerExpired;
   std::unique_ptr<WebContentsViewAndroidDelegate>
       web_contents_view_android_delegate_;
+
+  std::optional<WebContents::ScopedIgnoreInputEvents> ignore_input_scope_;
 
   base::WeakPtrFactory<BlurTransitionAnimationManager> weak_factory_{this};
 };

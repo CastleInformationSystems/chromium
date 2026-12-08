@@ -24,13 +24,11 @@
 #include "chrome/browser/lens/core/mojom/page_content_type.mojom.h"
 #include "chrome/browser/lens/core/mojom/text.mojom.h"
 #include "chrome/browser/themes/theme_service.h"
-#include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
-#include "chrome/browser/ui/exclusive_access/fullscreen_observer.h"
+#include "base/callback_list.h"
 #include "chrome/browser/ui/lens/lens_overlay_blur_layer_delegate.h"
 #include "chrome/browser/ui/lens/lens_overlay_colors.h"
 #include "chrome/browser/ui/lens/lens_overlay_gen204_controller.h"
 #include "chrome/browser/ui/lens/lens_overlay_languages_controller.h"
-#include "chrome/browser/ui/lens/lens_overlay_query_controller.h"
 #include "chrome/browser/ui/lens/lens_overlay_translate_options.h"
 #include "chrome/browser/ui/lens/lens_query_flow_router.h"
 #include "chrome/browser/ui/lens/overlay_base_controller.h"
@@ -86,10 +84,6 @@ class LensOverlayUrlResponse;
 }  // namespace proto
 }  // namespace lens
 
-namespace ui {
-class TrackedElement;
-}  // namespace ui
-
 class LensSearchController;
 class PrefService;
 enum class SidePanelEntryHideReason;
@@ -99,7 +93,6 @@ enum class SidePanelEntryHideReason;
 // thread.
 class LensOverlayController : public OverlayBaseController,
                               public lens::mojom::LensPageHandler,
-                              public FullscreenObserver,
                               public OmniboxTabHelper::Observer,
                               public find_in_page::FindResultObserver {
  public:
@@ -109,6 +102,10 @@ class LensOverlayController : public OverlayBaseController,
   ~LensOverlayController() override;
 
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kOverlaySidePanelWebViewId);
+
+  // Gets the LensOverlayController associated with `tab`. May return nullptr
+  // if no LensOverlayController is associated with `tab`.
+  static LensOverlayController* From(tabs::TabInterface* tab);
 
   // A simple utility that gets the the LensOverlayController TabFeature set by
   // the embedding tab of a lens WebUI hosted in `webui_web_contents`.
@@ -132,10 +129,8 @@ class LensOverlayController : public OverlayBaseController,
       mojo::PendingRemote<lens::mojom::LensPage> page);
 
   // Returns the screenshot initially displayed on this overlay. If no
-  // screenshot is showing, will return nullptr.
-  const SkBitmap& initial_screenshot() {
-    return initialization_data_->initial_screenshot_;
-  }
+  // screenshot is showing, will return an empty SkBitmap.
+  virtual const SkBitmap& initial_screenshot() const;
 
   // Returns the screenshot of the live page which may have been updated after
   // the overlay is hidden and the live page is shown. If no screenshot is
@@ -145,9 +140,6 @@ class LensOverlayController : public OverlayBaseController,
   }
 
   // Returns the dynamic color palette identifier based on the screenshot.
-  lens::PaletteId color_palette() {
-    return initialization_data_->color_palette_;
-  }
 
   // Returns whether visual searches should be fulfilled by AIM rather than
   // load immediately in the results panel.
@@ -166,7 +158,6 @@ class LensOverlayController : public OverlayBaseController,
   void SendRegionText(lens::mojom::TextPtr text, bool is_injected_image);
 
   // Creates theme with data obtained from `palette_id` to be sent to the WebUI.
-  lens::mojom::OverlayThemePtr CreateTheme(lens::PaletteId palette_id);
 
   // Send overlay object data to the WebUI, or stores it to be sent when the
   // WebUI is ready.
@@ -179,7 +170,10 @@ class LensOverlayController : public OverlayBaseController,
   void TriggerCopy();
 
   // Returns true if the overlay has a region selection.
-  bool HasRegionSelection() const;
+  virtual bool HasRegionSelection() const;
+
+  // Returns true if the results side panel is currently showing, or is opening.
+  bool IsResultsSidePanelShowingOrWillOpen();
 
   // Pass a result frame URL to load in the side panel.
   void LoadURLInResultsFrame(const GURL& url);
@@ -248,9 +242,22 @@ class LensOverlayController : public OverlayBaseController,
   void IssueSearchBoxRequestForTesting(
       base::Time query_start_time,
       const std::string& search_box_text,
-      AutocompleteMatchType::Type match_type,
+      omnibox::AutocompleteMatchType match_type,
       bool is_zero_prefix_suggestion,
       std::map<std::string, std::string> additional_query_params);
+
+  // Gets the invocation source enum.
+  lens::LensOverlayInvocationSource invocation_source() const {
+    return invocation_source_;
+  }
+
+  // Returns true if the CoBrowse panel with Lens overlay is enabled.
+  bool CoBrowsePanelWithLensOverlayEnabled() const;
+
+  // Returns true if the non-blocking privacy notice should be hidden. Note that
+  // non-blocking permission flows may still apply if this is true; the notice
+  // is just not displayed.
+  bool ShouldHideNonBlockingPrivacyNotice() const;
 
   // Gets string for invocation source enum, used for logging metrics.
   std::string GetInvocationSourceString();
@@ -292,7 +299,7 @@ class LensOverlayController : public OverlayBaseController,
   void SetInvocationTimeForWebUIBinding(base::TimeTicks time);
 
   // Clears the selected region.
-  void ClearRegionSelection();
+  virtual void ClearRegionSelection();
 
   // Returns the lens suggest inputs stored in this controller for testing.
   lens::proto::LensOverlaySuggestInputs GetLensSuggestInputsForTesting();
@@ -303,6 +310,13 @@ class LensOverlayController : public OverlayBaseController,
 
   const lens::mojom::CenterRotatedBoxPtr& get_selected_region_for_testing() {
     return initialization_data_->selected_region_;
+  }
+
+  // Returns the active selected region, or empty if none.
+  virtual const lens::mojom::CenterRotatedBoxPtr& selected_region() const;
+
+  LensSearchController* get_lens_search_controller_for_testing() {
+    return lens_search_controller_;
   }
 
   const std::optional<std::pair<int, int>> get_selected_text_for_region() {
@@ -333,7 +347,7 @@ class LensOverlayController : public OverlayBaseController,
   void IssueTextSearchRequest(
       std::string query_text,
       std::map<std::string, std::string> additional_query_parameters,
-      AutocompleteMatchType::Type match_type,
+      omnibox::AutocompleteMatchType match_type,
       bool is_zero_prefix_suggestion,
       lens::LensOverlayInvocationSource invocation_source);
 
@@ -402,7 +416,7 @@ class LensOverlayController : public OverlayBaseController,
   void IssueSearchBoxRequest(
       base::Time query_start_time,
       const std::string& search_box_text,
-      AutocompleteMatchType::Type match_type,
+      omnibox::AutocompleteMatchType match_type,
       bool is_zero_prefix_suggestion,
       std::map<std::string, std::string> additional_query_params,
       std::optional<lens::LensOverlayInvocationSource> invocation_source);
@@ -435,6 +449,9 @@ class LensOverlayController : public OverlayBaseController,
   // on the live page.
   void ReshowOverlay() override;
 
+  // OverlayBaseController overrides allowed for testing:
+  bool IsResultsSidePanelShowing() override;
+
  private:
   // Data class for constructing overlay and storing overlay state for
   // kSuspended state.
@@ -448,7 +465,6 @@ class LensOverlayController : public OverlayBaseController,
     // ownership of the Bitmap to OverlayInitializationData.
     OverlayInitializationData(const SkBitmap& screenshot,
                               SkBitmap rgb_screenshot,
-                              lens::PaletteId color_palette,
                               GURL page_url,
                               std::optional<std::string> page_title);
     ~OverlayInitializationData();
@@ -472,7 +488,6 @@ class LensOverlayController : public OverlayBaseController,
     SkBitmap updated_screenshot_;
 
     // The dynamic color palette identifier based on the screenshot.
-    lens::PaletteId color_palette_;
 
     // The page url. Empty if it is not allowed to be shared.
     GURL page_url_;
@@ -540,7 +555,7 @@ class LensOverlayController : public OverlayBaseController,
       base::Time query_start_time,
       std::string query_text,
       std::map<std::string, std::string> additional_query_parameters,
-      AutocompleteMatchType::Type match_type,
+      omnibox::AutocompleteMatchType match_type,
       bool is_zero_prefix_suggestion,
       lens::LensOverlayInvocationSource invocation_source);
 
@@ -595,23 +610,28 @@ class LensOverlayController : public OverlayBaseController,
   // Returns true if the searchbox is a CONTEXTUAL_SEARCHBOX.
   bool IsContextualSearchbox();
 
+  // Returns true if the current query flow is in region-only mode.
+  bool IsSelectedRegionOnlyMode();
+
   // OverlayBaseController overrides:
-  bool IsResultsSidePanelShowing() override;
   void RequestSyncClose(DismissalSource source) override;
   GURL GetInitialURL() override;
   void NotifyIsOverlayShowing(bool is_showing) override;
   int GetToolResourceId() override;
-  ui::ElementIdentifier GetViewContainerId() override;
-  SidePanelEntry::PanelType GetSidePanelType() override;
+  ui::ElementIdentifier GetViewContainerId() const override;
+  SidePanelType GetSidePanelType() override;
   bool ShouldCloseSidePanel() override;
   void StartScreenshotFlow() override;
   void FinishedWaitingForReflow(base::TimeTicks reflow_start_time) override;
   bool ShouldShowPreselectionBubble() override;
+  void ShowPreselectionBubble() override;
+  void HideOverlay(bool entering_background) override;
   bool UseOverlayBlur() override;
   void NotifyPageNavigated() override;
   void NotifyOverlayClosing() override;
   void NotifyTabForegrounded() override;
   void NotifyTabWillEnterBackground() override;
+  PreselectionUIConfig GetPreselectionBubbleConfig() override;
   bool IsOverlayViewShared() const override;
 
   // content::WebContentsDelegate:
@@ -620,8 +640,8 @@ class LensOverlayController : public OverlayBaseController,
   bool HandleKeyboardEvent(content::WebContents* source,
                            const input::NativeWebKeyboardEvent& event) override;
 
-  // FullscreenObserver:
-  void OnFullscreenStateChanged() override;
+  // Called when the browser window's fullscreen state changes.
+  void OnFullscreenStateChanged();
 
   // OmniboxTabHelper::Observer:
   void OnOmniboxInputStateChanged() override {}
@@ -695,8 +715,6 @@ class LensOverlayController : public OverlayBaseController,
   void RecordLensOverlaySemanticEvent(
       lens::mojom::SemanticEvent event) override;
   void SaveAsImage(lens::mojom::CenterRotatedBoxPtr region) override;
-  void MaybeShowTranslateFeaturePromo() override;
-  void MaybeCloseTranslateFeaturePromo(bool feature_engaged) override;
   void FetchSupportedLanguages(
       FetchSupportedLanguagesCallback callback) override;
   void FinishReshowOverlay() override;
@@ -706,10 +724,6 @@ class LensOverlayController : public OverlayBaseController,
   // content::WebContentsObserver:
   void DidFinishNavigation(
       content::NavigationHandle* navigation_handle) override;
-
-  // Tries to show the translate feature promo after the translate button
-  // element is shown.
-  void TryShowTranslateFeaturePromo(ui::TrackedElement* element);
 
   // Performs shared logic for IssueTextSelectionRequest() and
   // IssueTranslateSelectionRequest().
@@ -723,7 +737,7 @@ class LensOverlayController : public OverlayBaseController,
   void IssueSearchBoxRequestPart2(
       base::Time query_start_time,
       const std::string& search_box_text,
-      AutocompleteMatchType::Type match_type,
+      omnibox::AutocompleteMatchType match_type,
       bool is_zero_prefix_suggestion,
       std::map<std::string, std::string> additional_query_params,
       std::optional<lens::LensOverlayInvocationSource> invocation_source);
@@ -760,7 +774,7 @@ class LensOverlayController : public OverlayBaseController,
       base::Time query_start_time,
       std::string query_text,
       std::map<std::string, std::string> additional_query_parameters,
-      AutocompleteMatchType::Type match_type,
+      omnibox::AutocompleteMatchType match_type,
       bool is_zero_prefix_suggestion,
       lens::LensOverlayInvocationSource invocation_source);
 
@@ -814,6 +828,13 @@ class LensOverlayController : public OverlayBaseController,
 
   // Shorthand to grab the LensSessionMetricsLogger for this instance of Lens.
   lens::LensSessionMetricsLogger* GetLensSessionMetricsLogger();
+
+  // Suspends media playback on the tab if media is actively playing and Lens
+  // was invoked from the video context menu entrypoint.
+  void MaybeSuspendMedia();
+
+  // Resumes media playback on the tab if it was suspended by the overlay.
+  void MaybeResumeMedia();
 
   // Owns this class.
   raw_ptr<LensSearchController> lens_search_controller_;
@@ -885,9 +906,6 @@ class LensOverlayController : public OverlayBaseController,
   // if the text response came back before the initialization data was ready.
   std::optional<lens::mojom::TextPtr> pre_initialization_text_;
 
-  // The callback subscription for the element shown callback used to show the
-  // translate feature promo.
-  base::CallbackListSubscription translate_button_shown_subscription_;
 
   // Matcher for URLs that are eligible to have the tutorial IPH shown.
   std::unique_ptr<url_matcher::URLMatcher> tutorial_iph_url_matcher_;
@@ -915,9 +933,8 @@ class LensOverlayController : public OverlayBaseController,
   // State that is scoped to the browser window must be reset when the tab is
   // backgrounded, since the tab may move between browser windows.
 
-  // Observer to check for browser window entering fullscreen.
-  base::ScopedObservation<FullscreenController, FullscreenObserver>
-      fullscreen_observation_{this};
+  // Subscription to be notified when the browser window enters fullscreen.
+  base::CallbackListSubscription fullscreen_subscription_;
 
   // Observer to check if the user is using CTRL/CMD+F while the overlay is
   // open.
@@ -944,6 +961,9 @@ class LensOverlayController : public OverlayBaseController,
   // Whether the user performed an interaction without accepting the privacy
   // notice.
   bool user_interacted_without_accepting_privacy_notice = false;
+
+  // Whether media playback on the tab was suspended by the overlay.
+  bool did_suspend_media_ = false;
 
   // --------------------Browser window scoped state: END---------------------
 

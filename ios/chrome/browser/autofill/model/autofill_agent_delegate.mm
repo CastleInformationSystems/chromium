@@ -8,13 +8,13 @@
 #import "ios/chrome/browser/shared/public/commands/snackbar_commands.h"
 
 @implementation AutofillAgentDelegate {
-  __weak id<SnackbarCommands> _commandHandler;
+  __weak id<SnackbarCommands> _snackbarHandler;
 }
 
-- (instancetype)initWithCommandHandler:(id<SnackbarCommands>)commandHandler {
+- (instancetype)initWithSnackbarHandler:(id<SnackbarCommands>)snackbarHandler {
   if ((self = [super init])) {
-    _commandHandler = commandHandler;
-    DCHECK(_commandHandler);
+    _snackbarHandler = snackbarHandler;
+    DCHECK(_snackbarHandler);
   }
   return self;
 }
@@ -23,11 +23,11 @@
                      buttonText:(NSString*)buttonText
                   messageAction:(void (^)(void))messageAction
                completionAction:(void (^)(BOOL))completionAction {
-  DCHECK(_commandHandler);
-  [_commandHandler showSnackbarWithMessage:messageText
-                                buttonText:buttonText
-                             messageAction:messageAction
-                          completionAction:completionAction];
+  DCHECK(_snackbarHandler);
+  [_snackbarHandler showSnackbarWithMessage:messageText
+                                 buttonText:buttonText
+                              messageAction:messageAction
+                           completionAction:completionAction];
 }
 
 @end

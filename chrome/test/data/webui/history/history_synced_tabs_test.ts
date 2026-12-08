@@ -3,27 +3,29 @@
 // found in the LICENSE file.
 
 import type {ForeignSession, HistorySyncedDeviceCardElement, HistorySyncedDeviceManagerElement} from 'chrome://history/history.js';
-import {BrowserServiceImpl, HistorySignInState, SyncState} from 'chrome://history/history.js';
+import {BrowserProxyImpl, foreignSessionBrowserProxyFactory, HistorySignInState, SyncState} from 'chrome://history/history.js';
+import {webUIListenerCallback} from 'chrome://resources/js/cr.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {assertEquals, assertFalse, assertNotEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {microtasksFinished} from 'chrome://webui-test/test_util.js';
-import {webUIListenerCallback} from 'chrome://resources/js/cr.js';
 
 // <if expr="not is_chromeos">
-import { isChildVisible } from 'chrome://webui-test/test_util.js';
+import {isChildVisible} from 'chrome://webui-test/test_util.js';
 // </if>
 
-import {TestBrowserService} from './test_browser_service.js';
-import {createSession, createWindow} from './test_util.js';
+import {FakeForeignSessionPageHandler} from './fake_foreign_session_page_handler.js';
+import {TestHistoryBrowserProxy} from './test_browser_proxy.js';
+import {assertPx, createSession, createWindow} from './test_util.js';
 
 function getCards(manager: HistorySyncedDeviceManagerElement):
     NodeListOf<HistorySyncedDeviceCardElement> {
   return manager.shadowRoot.querySelectorAll('history-synced-device-card');
 }
 
-function numWindowSeparators(card: HistorySyncedDeviceCardElement): number {
-  return card.shadowRoot.querySelectorAll(':not([hidden]).window-separator')
-      .length;
+function getWindowHeaders(card: HistorySyncedDeviceCardElement):
+    NodeListOf<HTMLElement> {
+  return card.shadowRoot.querySelectorAll<HTMLElement>(
+      ':not([hidden]).window-header');
 }
 
 function assertNoSyncedTabsMessageShown(
@@ -35,7 +37,8 @@ function assertNoSyncedTabsMessageShown(
 
 suite('<history-synced-device-manager>', function() {
   let element: HistorySyncedDeviceManagerElement;
-  let testService: TestBrowserService;
+  let testProxy: TestHistoryBrowserProxy;
+  let foreignSessionProxy: FakeForeignSessionPageHandler;
 
   function setForeignSessions(sessions: ForeignSession[]) {
     element.sessionList = sessions;
@@ -44,9 +47,13 @@ suite('<history-synced-device-manager>', function() {
   setup(function() {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
     window.history.replaceState({}, '', '/');
-    testService = new TestBrowserService();
-    BrowserServiceImpl.setInstance(testService);
-    testService.setInitialIdentityState({
+    testProxy = new TestHistoryBrowserProxy();
+    BrowserProxyImpl.setInstance(testProxy);
+    foreignSessionProxy = new FakeForeignSessionPageHandler();
+    const {instance} =
+        foreignSessionBrowserProxyFactory.createForTest(foreignSessionProxy);
+    foreignSessionBrowserProxyFactory.setInstance(instance);
+    testProxy.setInitialIdentityState({
       signIn: HistorySignInState.SIGNED_IN,
       tabsSync: SyncState.TURNED_ON,
       historySync: SyncState.TURNED_OFF,
@@ -54,7 +61,7 @@ suite('<history-synced-device-manager>', function() {
     element = document.createElement('history-synced-device-manager');
     // |signInState| is generally set after |searchTerm| in Polymer 2. Set in
     // the same order in tests, in order to catch regressions like
-    // https://crbug.com/915641.
+    // https://crbug.com/40606784.
     element.searchTerm = '';
     element.configureSignInForTest({
       signInAllowed: true,
@@ -77,7 +84,9 @@ suite('<history-synced-device-manager>', function() {
         'http://www.google.com',
         card.shadowRoot.querySelectorAll<HTMLElement>(
                            '.website-title')[0]!.textContent.trim());
-    assertEquals(2, card.tabs.length);
+    assertEquals(1, card.windows.length);
+    assertEquals(2, card.windows[0]!.tabs.length);
+    assertEquals(0, getWindowHeaders(card).length);
   });
 
   test('two cards, multiple windows', async () => {
@@ -98,9 +107,39 @@ suite('<history-synced-device-manager>', function() {
     const cards = getCards(element);
     assertEquals(2, cards.length);
 
-    // Ensure separators between windows are added appropriately.
-    assertEquals(0, numWindowSeparators(cards[0]!));
-    assertEquals(1, numWindowSeparators(cards[1]!));
+    // Single-window device card renders 0 window headers (progressive
+    // disclosure).
+    assertEquals(0, getWindowHeaders(cards[0]!).length);
+
+    // Multi-window device card renders one window header per window with
+    // singular/plural titles and an open-window button.
+    const windowHeaders = getWindowHeaders(cards[1]!);
+    assertEquals(2, windowHeaders.length);
+    assertEquals(
+        'Window 1 · 1 tab',
+        windowHeaders[0]!.querySelector('.window-title')!.textContent.trim());
+    assertEquals(
+        'Window 2 · 2 tabs',
+        windowHeaders[1]!.querySelector('.window-title')!.textContent.trim());
+    const openWindowButton0 =
+        windowHeaders[0]!.querySelector<HTMLElement>('.open-window-button')!;
+    assertEquals(
+        'Open Window 1 (1 tab) in a new window', openWindowButton0.title);
+    assertEquals(
+        'Open Window 1 (1 tab) in a new window',
+        openWindowButton0.getAttribute('aria-label'));
+    const openWindowButton1 =
+        windowHeaders[1]!.querySelector<HTMLElement>('.open-window-button')!;
+    assertEquals(
+        'Open Window 2 (2 tabs) in a new window', openWindowButton1.title);
+    assertEquals(
+        'Open Window 2 (2 tabs) in a new window',
+        openWindowButton1.getAttribute('aria-label'));
+    for (const header of windowHeaders) {
+      const openButton = header.querySelector<HTMLElement>(
+          'cr-icon-button.open-window-button[iron-icon="cr:open-in-new"]');
+      assertTrue(!!openButton);
+    }
   });
 
   test('updating sessions', async () => {
@@ -127,7 +166,14 @@ suite('<history-synced-device-manager>', function() {
     assertEquals(2, cards.length);
 
     // There are now 2 windows in the first device.
-    assertEquals(1, numWindowSeparators(cards[0]!));
+    const windowHeaders = getWindowHeaders(cards[0]!);
+    assertEquals(2, windowHeaders.length);
+    assertEquals(
+        'Window 1 · 2 tabs',
+        windowHeaders[0]!.querySelector('.window-title')!.textContent.trim());
+    assertEquals(
+        'Window 2 · 1 tab',
+        windowHeaders[1]!.querySelector('.window-title')!.textContent.trim());
     // Check that the actual link changes.
     assertEquals(
         'http://crbug.com/new',
@@ -154,27 +200,40 @@ suite('<history-synced-device-manager>', function() {
     let cards = getCards(element);
     assertEquals(2, cards.length);
 
-    // Ensure separators between windows are added appropriately.
-    assertEquals(0, numWindowSeparators(cards[0]!));
-    assertEquals(2, numWindowSeparators(cards[1]!));
+    // Ensure headers for windows are added appropriately.
+    assertEquals(0, getWindowHeaders(cards[0]!).length);
+    const card2Headers = getWindowHeaders(cards[1]!);
+    assertEquals(3, card2Headers.length);
+    assertEquals(
+        'Window 1 · 2 tabs',
+        card2Headers[0]!.querySelector('.window-title')!.textContent.trim());
+    assertEquals(
+        'Window 2 · 1 tab',
+        card2Headers[1]!.querySelector('.window-title')!.textContent.trim());
+    assertEquals(
+        'Window 3 · 2 tabs',
+        card2Headers[2]!.querySelector('.window-title')!.textContent.trim());
     element.searchTerm = 'g';
     await microtasksFinished();
 
     cards = getCards(element);
-    assertEquals(0, numWindowSeparators(cards[0]!));
-    assertEquals(1, cards[0]!.tabs.length);
-    assertEquals('http://www.google.com', cards[0]!.tabs[0]!.title);
-    assertEquals(1, numWindowSeparators(cards[1]!));
-    assertEquals(3, cards[1]!.tabs.length);
-    assertEquals('http://www.gmail.com', cards[1]!.tabs[0]!.title);
-    assertEquals('http://www.gmail.com', cards[1]!.tabs[1]!.title);
-    assertEquals('http://bagssl.com', cards[1]!.tabs[2]!.title);
+    assertEquals(0, getWindowHeaders(cards[0]!).length);
+    assertEquals(1, cards[0]!.windows.length);
+    assertEquals(1, cards[0]!.windows[0]!.tabs.length);
+    assertEquals('http://www.google.com', cards[0]!.windows[0]!.tabs[0]!.title);
+    assertEquals(0, getWindowHeaders(cards[1]!).length);
+    assertEquals(2, cards[1]!.windows.length);
+    assertEquals(1, cards[1]!.windows[0]!.tabs.length);
+    assertEquals('http://www.gmail.com', cards[1]!.windows[0]!.tabs[0]!.title);
+    assertEquals(2, cards[1]!.windows[1]!.tabs.length);
+    assertEquals('http://www.gmail.com', cards[1]!.windows[1]!.tabs[0]!.title);
+    assertEquals('http://bagssl.com', cards[1]!.windows[1]!.tabs[1]!.title);
 
     // Ensure the title text is rendered during searches.
-    assertEquals(
-        'http://www.google.com',
-        cards[0]!.shadowRoot.querySelectorAll<HTMLElement>(
-                                '.website-title')[0]!.textContent.trim());
+    const searchedLabel = cards[0]!.shadowRoot.querySelectorAll<HTMLElement>(
+        'history-searched-label.website-title')[0]!;
+    assertTrue(!!searchedLabel);
+    assertEquals('http://www.google.com', searchedLabel.textContent.trim());
 
     element.searchTerm = 'Sans';
     await microtasksFinished();
@@ -199,7 +258,7 @@ suite('<history-synced-device-manager>', function() {
 
     element.shadowRoot.querySelector<HTMLElement>('#menuDeleteButton')!.click();
     const deletedSessionTag =
-        await testService.whenCalled('deleteForeignSession');
+        await foreignSessionProxy.whenCalled('deleteForeignSession');
     assertEquals('Nexus 5', deletedSessionTag);
 
     // Simulate deleting the first device.
@@ -207,7 +266,7 @@ suite('<history-synced-device-manager>', function() {
     await microtasksFinished();
     cards = getCards(element);
     assertEquals(1, cards.length);
-    assertEquals('http://www.badssl.com', cards[0]!.tabs[0]!.title);
+    assertEquals('http://www.badssl.com', cards[0]!.windows[0]!.tabs[0]!.title);
   });
 
   test('delete a collapsed session', async () => {
@@ -238,13 +297,57 @@ suite('<history-synced-device-manager>', function() {
     const cards = getCards(element);
     const anchor = cards[0]!.shadowRoot.querySelector('a')!;
     anchor.click();
-    const args = await testService.whenCalled('openForeignSessionTab');
-    assertEquals('Chromebook', args.sessionTag, 'sessionTag is correct');
-    assertEquals(456, args.tabId, 'tabId is correct');
-    assertFalse(args.e.altKey, 'altKey is defined');
-    assertFalse(args.e.ctrlKey, 'ctrlKey is defined');
-    assertFalse(args.e.metaKey, 'metaKey is defined');
-    assertFalse(args.e.shiftKey, 'shiftKey is defined');
+    const [sessionTag, tabId, modifiers] =
+        await foreignSessionProxy.whenCalled('openForeignSessionTab');
+    assertEquals('Chromebook', sessionTag, 'sessionTag is correct');
+    assertEquals(456, tabId, 'tabId is correct');
+    assertFalse(modifiers.altKey, 'altKey is defined');
+    assertFalse(modifiers.ctrlKey, 'ctrlKey is defined');
+    assertFalse(modifiers.metaKey, 'metaKey is defined');
+    assertFalse(modifiers.shiftKey, 'shiftKey is defined');
+  });
+
+  test('middle-click synced tab', async () => {
+    setForeignSessions(
+        [createSession('Chromebook', [createWindow(['https://example.com'])])]);
+    await microtasksFinished();
+    const cards = getCards(element);
+    const anchor = cards[0]!.shadowRoot.querySelector('a')!;
+
+    // Dispatch auxclick with button 1 (middle click).
+    anchor.dispatchEvent(new MouseEvent('auxclick', {
+      button: 1,
+      cancelable: true,
+      bubbles: true,
+      composed: true,
+    }));
+
+    const [sessionTag, tabId, modifiers] =
+        await foreignSessionProxy.whenCalled('openForeignSessionTab');
+    assertEquals('Chromebook', sessionTag, 'sessionTag is correct');
+    assertEquals(456, tabId, 'tabId is correct');
+    assertTrue(modifiers.middleButton, 'middleButton is true');
+  });
+
+  test('open foreign session window', async () => {
+    const win1 = createWindow(['https://example.com']);
+    win1.sessionId = 100;
+    const win2 = createWindow(['https://www.google.com', 'https://crbug.com']);
+    win2.sessionId = 200;
+    setForeignSessions([createSession('Chromebook', [win1, win2])]);
+    await microtasksFinished();
+
+    const cards = getCards(element);
+    const windowHeaders = getWindowHeaders(cards[0]!);
+    assertEquals(2, windowHeaders.length);
+    windowHeaders[1]!.querySelector<HTMLElement>(
+                         '.open-window-button')!.click();
+    assertEquals(
+        1, foreignSessionProxy.getCallCount('openForeignSessionWindow'));
+    const [sessionTag, windowId] =
+        await foreignSessionProxy.whenCalled('openForeignSessionWindow');
+    assertEquals('Chromebook', sessionTag);
+    assertEquals(200, windowId);
   });
 
   test('show actions menu', async () => {
@@ -257,9 +360,9 @@ suite('<history-synced-device-manager>', function() {
   });
 
   // <if expr="is_chromeos">
-  // On ChromeOS only, the kReplaceSyncPromosWithSignInPromos flag is false and
-  // this promo may be shown. For other platforms, the flag is true so this
-  // promo is not shown (checked in other tests below).
+  // On ChromeOS, this promo may be shown depending on the
+  // replaceSyncPromosWithSignInPromos loadTimeData value. For other platforms,
+  // the flag is true so this promo is not shown (checked in other tests below).
   test('show sign in promo', async () => {
     webUIListenerCallback('history-identity-state-changed', {
       signIn: HistorySignInState.SIGNED_OUT,
@@ -267,7 +370,9 @@ suite('<history-synced-device-manager>', function() {
       historySync: SyncState.TURNED_OFF,
     });
     await microtasksFinished();
-    assertFalse(element.$.signInGuide.hidden);
+    assertEquals(
+        loadTimeData.getBoolean('replaceSyncPromosWithSignInPromos'),
+        element.$.signInGuide.hidden);
     webUIListenerCallback('history-identity-state-changed', {
       signIn: HistorySignInState.SIGNED_IN,
       tabsSync: SyncState.TURNED_ON,
@@ -367,41 +472,80 @@ suite('<history-synced-device-manager>', function() {
     setForeignSessions([]);
     element.clearSyncedDevicesForTest();
     // Should show no synced tabs message on initial load. Regression test for
-    // https://crbug.com/915641.
+    // https://crbug.com/40606784.
     await microtasksFinished();
     assertNoSyncedTabsMessageShown(element, 'noSyncedResults');
     const cards = getCards(element);
     assertEquals(0, cards.length);
   });
+
+  test('WindowHeaderAlignsWithRows', async () => {
+    setForeignSessions([createSession('Nexus 6', [
+      createWindow(['http://test.com']),
+      createWindow(['http://www.gmail.com']),
+    ])]);
+    await microtasksFinished();
+    const card = getCards(element)[0]!;
+    const title = getWindowHeaders(card)[0]!.querySelector('.window-title');
+    const icon = card.shadowRoot.querySelector('.website-icon');
+    assertTrue(!!title);
+    assertTrue(!!icon);
+    assertPx(
+        icon.getBoundingClientRect().left, title.getBoundingClientRect().left);
+  });
+
+  // <if expr="is_android">
+  test('EmptyStateIllustrationAndroid', async () => {
+    assertNoSyncedTabsMessageShown(element, 'loading');
+    assertEquals(null, element.$.noSyncedTabs.querySelector('svg'));
+
+    setForeignSessions([]);
+    element.clearSyncedDevicesForTest();
+    await microtasksFinished();
+    assertNoSyncedTabsMessageShown(element, 'noSyncedResults');
+    assertTrue(!!element.$.noSyncedTabs.querySelector('svg'));
+  });
+  // </if>
+
+  // <if expr="not is_android">
+  test('EmptyStateNonAndroid', async () => {
+    setForeignSessions([]);
+    element.clearSyncedDevicesForTest();
+    await microtasksFinished();
+    assertNoSyncedTabsMessageShown(element, 'noSyncedResults');
+    assertEquals(null, element.$.noSyncedTabs.querySelector('svg'));
+  });
+  // </if>
 });
 
 // <if expr="not is_chromeos">
+import {AccessPoint} from 'chrome://history/history.js';
+
 // history-sync-optin elements is not shown for ChromeOS.
 suite('<history-sync-optin>', function() {
   let element: HistorySyncedDeviceManagerElement;
-  let testService: TestBrowserService;
+  let testProxy: TestHistoryBrowserProxy;
+  let foreignSessionProxy: FakeForeignSessionPageHandler;
 
   setup(function() {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
     window.history.replaceState({}, '', '/');
-    testService = new TestBrowserService();
-    BrowserServiceImpl.setInstance(testService);
-    testService.setInitialIdentityState({
+    testProxy = new TestHistoryBrowserProxy();
+    BrowserProxyImpl.setInstance(testProxy);
+    foreignSessionProxy = new FakeForeignSessionPageHandler();
+    const {instance} =
+        foreignSessionBrowserProxyFactory.createForTest(foreignSessionProxy);
+    foreignSessionBrowserProxyFactory.setInstance(instance);
+    testProxy.setInitialIdentityState({
       signIn: HistorySignInState.WEB_ONLY_SIGNED_IN,
       tabsSync: SyncState.TURNED_OFF,
       historySync: SyncState.TURNED_OFF,
     });
 
-    // history-sync-optin elements are only shown when the
-    // replaceSyncPromosWithSignInPromos is true
-    loadTimeData.overrideValues({
-      replaceSyncPromosWithSignInPromos: true,
-    });
-
     element = document.createElement('history-synced-device-manager');
     // |signInState| is generally set after |searchTerm| in Polymer 2. Set in
     // the same order in tests, in order to catch regressions like
-    // https://crbug.com/915641.
+    // https://crbug.com/40606784.
     element.searchTerm = '';
     // Setting the sign in state to WEB_ONLY_SIGNED_IN, because user's name,
     // email and profile icon are only shown on the page when the sign in
@@ -426,6 +570,15 @@ suite('<history-sync-optin>', function() {
     assertTrue(isChildVisible(element, '#account-name'));
     assertTrue(isChildVisible(element, '#account-email'));
     assertTrue(isChildVisible(element, '#profile-icon'));
+    assertTrue(
+        isChildVisible(element, '#web-only-signed-in-sync-history-promo-desc'));
+    assertFalse(isChildVisible(element, '#signed-out-sync-history-promo-desc'));
+    assertEquals(
+        loadTimeData.getString('syncHistoryPromoBodyWebOnlySignedIn'),
+        element.shadowRoot
+            .querySelector<HTMLElement>(
+                '#web-only-signed-in-sync-history-promo-desc')!.textContent
+            .trim());
   });
 
   test('check elements in signed out state', async () => {
@@ -435,7 +588,6 @@ suite('<history-sync-optin>', function() {
       historySync: SyncState.TURNED_OFF,
     });
     await microtasksFinished();
-    // Should not be visible with kReplaceSyncPromosWithSignInPromos enabled.
     assertFalse(isChildVisible(element, '#signInGuide'));
     // The other states promo elements should not be visible.
     assertFalse(isChildVisible(element, '#signed-in-sync-history-promo-desc'));
@@ -447,6 +599,13 @@ suite('<history-sync-optin>', function() {
     // The history sync promo elements for SIGNED_OUT state are shown correctly.
     assertTrue(isChildVisible(element, '#sync-history-button'));
     assertTrue(isChildVisible(element, '#signed-out-sync-history-promo-desc'));
+    assertFalse(
+        isChildVisible(element, '#web-only-signed-in-sync-history-promo-desc'));
+    assertEquals(
+        loadTimeData.getString('syncHistoryPromoBodySignedOut'),
+        element.shadowRoot
+            .querySelector<HTMLElement>(
+                '#signed-out-sync-history-promo-desc')!.textContent.trim());
   });
 
   test('check elements in pending signin without tabs sync state', async () => {
@@ -511,7 +670,7 @@ suite('<history-sync-optin>', function() {
   });
 
   test('initializes account info', async () => {
-    await testService.handler.whenCalled('requestAccountInfo');
+    await testProxy.handler.whenCalled('requestAccountInfo');
     await microtasksFinished();
 
     assertEquals(
@@ -529,7 +688,7 @@ suite('<history-sync-optin>', function() {
   });
 
   test('updates account info', async () => {
-    await testService.handler.whenCalled('requestAccountInfo');
+    await testProxy.handler.whenCalled('requestAccountInfo');
     await microtasksFinished();
 
     const newAccountInfo = {
@@ -538,7 +697,7 @@ suite('<history-sync-optin>', function() {
       accountImageSrc: 'http://image.com/img2.png',
     };
 
-    testService.pageRemote.sendAccountInfo(newAccountInfo);
+    testProxy.pageRemote.sendAccountInfo(newAccountInfo);
     await microtasksFinished();
 
     assertEquals(
@@ -556,8 +715,8 @@ suite('<history-sync-optin>', function() {
   });
 
   test('calls turnOnHistorySync when button is clicked', async () => {
-      // For the sake of diversity, using other signin state in this test,
-      // different from WEB_ONLY_SIGN_IN
+    // For the sake of diversity, using other signin state in this test,
+    // different from WEB_ONLY_SIGN_IN
     webUIListenerCallback('history-identity-state-changed', {
       signIn: HistorySignInState.SIGNED_IN,
       tabsSync: SyncState.TURNED_OFF,
@@ -568,7 +727,8 @@ suite('<history-sync-optin>', function() {
     assertTrue(!!button);
     button.click();
 
-    await testService.handler.whenCalled('turnOnHistorySync');
+    const accessPoint = await testProxy.handler.whenCalled('turnOnHistorySync');
+    assertEquals(AccessPoint.kRecentTabs, accessPoint);
   });
 
   test('check recorded metrics in pending signin', async () => {
@@ -579,7 +739,10 @@ suite('<history-sync-optin>', function() {
       historySync: SyncState.TURNED_OFF,
     });
     await microtasksFinished();
-    assertEquals(1, testService.getCallCount('recordSigninPendingOffered'));
+    assertEquals(1, testProxy.getCallCount('recordSigninPendingOffered'));
+    assertEquals(
+        AccessPoint.kRecentTabs,
+        await testProxy.whenCalled('recordSigninPendingOffered'));
 
     // Firing a sign in pending state again does not record again.
     webUIListenerCallback('history-identity-state-changed', {
@@ -588,7 +751,7 @@ suite('<history-sync-optin>', function() {
       historySync: SyncState.TURNED_OFF,
     });
     await microtasksFinished();
-    assertEquals(1, testService.getCallCount('recordSigninPendingOffered'));
+    assertEquals(1, testProxy.getCallCount('recordSigninPendingOffered'));
 
     // Signing in and then getting into sign in pending state again records the
     // histogram again.
@@ -605,7 +768,7 @@ suite('<history-sync-optin>', function() {
     });
     await microtasksFinished();
 
-    assertEquals(2, testService.getCallCount('recordSigninPendingOffered'));
+    assertEquals(2, testProxy.getCallCount('recordSigninPendingOffered'));
   });
 });
 // </if>

@@ -11,10 +11,17 @@ source_set("content_settings") {
     "//base",
     "//chrome/app/vector_icons",
     "//chrome/browser/ui/blocked_content",
+    "//components/browser_apis/ui_controllers/toolbar:mojom_data_model",
     "//components/content_settings/browser",
     "//components/content_settings/core/common",
     "//components/custom_handlers",
+    "//components/permissions",
+    "//components/tabs:public",
+    "//components/user_education/common",
     "//services/device/public/cpp/geolocation:buildflags",
+    "//skia",
+    "//third_party/blink/public:buildflags",
+    "//ui/base/interaction",
   ]
 
   if (!is_android) {
@@ -23,6 +30,8 @@ source_set("content_settings") {
       "content_setting_bubble_model_delegate.h",
       "content_setting_image_model.h",
       "content_setting_image_model_states.h",
+      "content_setting_image_view_delegate.h",
+      "primary_page_deactivation_helper.h",
     ]
     public_deps += [ "//chrome/app/vector_icons" ]
   }
@@ -37,20 +46,21 @@ source_set("impl") {
       "content_setting_bubble_model.cc",
       "content_setting_image_model.cc",
       "content_setting_image_model_states.cc",
+      "primary_page_deactivation_helper.cc",
     ]
     deps += [
       "//chrome/browser/custom_handlers",
+      "//chrome/browser/ui/views/site_data",
       "//chrome/browser/ui/web_applications",
     ]
   }
-
-  public_deps = [ "//chrome/browser:browser_public_dependencies" ]
 
   deps += [
     ":content_settings",
     "//chrome/app:generated_resources",
     "//chrome/app/theme:theme_resources",
     "//chrome/browser:browser_process",
+    "//chrome/browser:browser_process_platform_part",
     "//chrome/browser/content_settings",
     "//chrome/browser/content_settings:content_settings_factory",
     "//chrome/browser/content_settings:content_settings_util",
@@ -60,16 +70,21 @@ source_set("impl") {
     "//chrome/browser/ui:layout_constants",
     "//chrome/browser/ui:ui_features",
     "//chrome/browser/ui:url_identity",
+    "//chrome/browser/ui/browser_window",
     "//chrome/browser/web_applications",
     "//chrome/common:non_code_constants",
     "//components/content_settings/core/browser",
     "//components/content_settings/core/browser:cookie_settings",
-    "//components/infobars/content",
+    "//components/feature_engagement/public",
     "//components/no_state_prefetch/browser",
     "//components/subresource_filter/content/browser",
     "//components/subresource_filter/core/browser",
     "//services/device/public/cpp:device_features",
   ]
+
+  if (is_mac) {
+    deps += [ "//chrome/browser/apps/app_shim" ]
+  }
 }
 
 source_set("browser_tests") {
@@ -92,10 +107,18 @@ source_set("browser_tests") {
     "//chrome/browser/content_settings:content_settings_factory",
     "//chrome/browser/content_settings:content_settings_util",
     "//chrome/browser/profiles:profile",
+    "//chrome/browser/ui:browser_content_setting_bubble_model_delegate",
+    "//chrome/browser/ui:browser_window_header",
+    "//chrome/browser/ui:chrome_pages",
     "//chrome/browser/ui/browser_window",
+    "//chrome/browser/ui/views:content_setting_bubble_contents",
     "//chrome/test:test_support",
     "//components/content_settings/core/test:test_support",
+    "//components/permissions:test_support",
     "//components/subresource_filter/core/browser",
+    "//components/tabs:public",
+    "//ui/events:test_support",
+    "//ui/views:test_support",
   ]
 }
 
@@ -142,9 +165,12 @@ source_set("unit_tests") {
     "//chrome/browser/ui:ui_features",
     "//chrome/browser/web_applications:web_applications_test_support",
     "//chrome/test:test_support",
+    "//chrome/test/base:chrome_render_view_host_test_harness",
+    "//chrome/test/base:testing_browser_process",
     "//components/custom_handlers:test_support",
     "//components/infobars/content",
     "//components/no_state_prefetch/browser",
+    "//components/tabs:test_support",
     "//services/data_decoder/public/cpp:test_support",
   ]
 }

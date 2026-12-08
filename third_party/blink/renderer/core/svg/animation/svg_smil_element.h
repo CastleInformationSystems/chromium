@@ -26,6 +26,7 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_SVG_ANIMATION_SVG_SMIL_ELEMENT_H_
 #define THIRD_PARTY_BLINK_RENDERER_CORE_SVG_ANIMATION_SVG_SMIL_ELEMENT_H_
 
+#include "base/containers/span.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/svg/animation/smil_repeat_count.h"
 #include "third_party/blink/renderer/core/svg/animation/smil_time.h"
@@ -57,9 +58,9 @@ class CORE_EXPORT SMILInstanceTimeList {
   wtf_size_t size() const { return instance_times_.size(); }
   bool IsEmpty() const { return instance_times_.empty(); }
 
-  using const_iterator = typename Vector<SMILTimeWithOrigin>::const_iterator;
-  const_iterator begin() const { return instance_times_.begin(); }
-  const_iterator end() const { return instance_times_.end(); }
+  base::span<const SMILTimeWithOrigin> AsSpan() const {
+    return base::span<const SMILTimeWithOrigin>(instance_times_);
+  }
 
  private:
   void RemoveTimeOriginIfNotFound(SMILTimeOrigin origin);
@@ -69,7 +70,7 @@ class CORE_EXPORT SMILInstanceTimeList {
 };
 
 // This class implements SMIL interval timing model as needed for SVG animation.
-class CORE_EXPORT SVGSMILElement : public SVGElement, public SVGTests {
+class CORE_EXPORT SVGSMILElement : public SVGElement {
  public:
   SVGSMILElement(const QualifiedName&, Document&);
   ~SVGSMILElement() override;
@@ -140,10 +141,17 @@ class CORE_EXPORT SVGSMILElement : public SVGElement, public SVGTests {
 
   void Trace(Visitor*) const override;
 
+  // SVGTests mixin forwarders.
+  SVGStringListTearOff* requiredExtensions();
+  SVGStringListTearOff* systemLanguage();
+
  protected:
   enum BeginOrEnd { kBegin, kEnd };
 
-  void AddInstanceTimeAndUpdate(BeginOrEnd, SMILTime, SMILTimeOrigin);
+  void AddInstanceTimeAndUpdate(BeginOrEnd,
+                                SMILTime,
+                                SMILTimeOrigin,
+                                bool propagate_to_instances = true);
 
   void SetTargetElement(SVGElement*);
 
@@ -156,6 +164,8 @@ class CORE_EXPORT SVGSMILElement : public SVGElement, public SVGTests {
     unsigned repeat;
   };
   const ProgressState& GetProgressState() const { return last_progress_; }
+
+  bool SvgTestsIsValid() const { return !tests_ || tests_->IsValid(); }
 
  private:
   bool IsPresentationAttribute(const QualifiedName&) const override;
@@ -174,7 +184,6 @@ class CORE_EXPORT SVGSMILElement : public SVGElement, public SVGTests {
   void ClearConditions();
 
   void StartedActiveInterval();
-  void EndedActiveInterval();
   void PruneOldInstanceTimes(SMILInstanceTimeList& instance_times);
 
   bool LayoutObjectIsNeeded(const DisplayStyle&) const override {
@@ -198,6 +207,10 @@ class CORE_EXPORT SVGSMILElement : public SVGElement, public SVGTests {
   void AddInstanceTime(BeginOrEnd begin_or_end,
                        SMILTime time,
                        SMILTimeOrigin origin);
+  void ImportInstanceTimes(const SVGSMILElement& corresponding);
+  void PropagateInstanceTimeToInstances(BeginOrEnd begin_or_end,
+                                        SMILTime time,
+                                        SMILTimeOrigin origin);
   void InstanceListChanged();
   void IntervalStateChanged();
 
@@ -220,6 +233,7 @@ class CORE_EXPORT SVGSMILElement : public SVGElement, public SVGTests {
 
     Type GetType() const { return type_; }
     BeginOrEnd GetBeginOrEnd() const { return begin_or_end_; }
+    bool HasExplicitBase() const { return !base_id_.empty(); }
     const AtomicString& GetName() const { return name_; }
     SMILTime Offset() const { return offset_; }
     unsigned Repeat() const { return repeat_; }
@@ -255,6 +269,8 @@ class CORE_EXPORT SVGSMILElement : public SVGElement, public SVGTests {
 
   void NotifyDependentsOnNewInterval(const SMILInterval& interval);
   void NotifyDependentsOnRepeat(unsigned repeat_nr, SMILTime repeat_time);
+
+  SVGTests& EnsureSvgTests() const;
 
   struct NotifyDependentsInfo;
   void NotifyDependents(const NotifyDependentsInfo& info);
@@ -319,20 +335,19 @@ class CORE_EXPORT SVGSMILElement : public SVGElement, public SVGTests {
   bool interval_needs_revalidation_;
   bool is_notifying_dependents_;
 
+  mutable Member<SVGTests> tests_;
+
   friend class ConditionEventListener;
 };
 
 template <>
 struct DowncastTraits<SVGSMILElement> {
   static bool AllowFrom(const Node& node) {
-    auto* svg_element = DynamicTo<SVGElement>(node);
-    return svg_element && AllowFrom(*svg_element);
-  }
-  static bool AllowFrom(const SVGElement& svg_element) {
-    return svg_element.HasTagName(svg_names::kSetTag) ||
-           svg_element.HasTagName(svg_names::kAnimateTag) ||
-           svg_element.HasTagName(svg_names::kAnimateMotionTag) ||
-           svg_element.HasTagName(svg_names::kAnimateTransformTag);
+    const ElementType type = node.GetElementType();
+    return type == ElementType::kSVGSetElement ||
+           type == ElementType::kSVGAnimateElement ||
+           type == ElementType::kSVGAnimateMotionElement ||
+           type == ElementType::kSVGAnimateTransformElement;
   }
 };
 

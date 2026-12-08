@@ -4,17 +4,12 @@
 
 #include "chrome/browser/ui/read_anything/read_anything_side_panel_web_view.h"
 
-#include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/read_anything/read_anything_controller.h"
 #include "chrome/browser/ui/side_panel/side_panel_entry_scope.h"
-#include "chrome/browser/ui/views/side_panel/side_panel_web_ui_view.h"
-#include "chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.h"
-#include "chrome/common/webui_url_constants.h"
-#include "chrome/grit/generated_resources.h"
+#include "components/input/native_web_keyboard_event.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/context_menu_params.h"
-#include "ui/accessibility/accessibility_features.h"
+#include "content/public/browser/web_contents_delegate.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 
 using SidePanelWebUIViewT_ReadAnythingUntrustedUI =
@@ -25,20 +20,6 @@ BEGIN_TEMPLATE_METADATA(SidePanelWebUIViewT_ReadAnythingUntrustedUI,
 END_METADATA
 
 ReadAnythingSidePanelWebView::ReadAnythingSidePanelWebView(
-    Profile* profile,
-    SidePanelEntryScope& scope)
-    : SidePanelWebUIViewT(
-          scope,
-          base::RepeatingClosure(),
-          base::RepeatingClosure(),
-          std::make_unique<WebUIContentsWrapperT<ReadAnythingUntrustedUI>>(
-              GURL(chrome::kChromeUIUntrustedReadAnythingSidePanelURL),
-              profile,
-              IDS_READING_MODE_TITLE,
-              /*esc_closes_ui=*/false)) {}
-
-ReadAnythingSidePanelWebView::ReadAnythingSidePanelWebView(
-    Profile* profile,
     SidePanelEntryScope& scope,
     std::unique_ptr<WebUIContentsWrapperT<ReadAnythingUntrustedUI>>
         contents_wrapper)
@@ -49,11 +30,9 @@ ReadAnythingSidePanelWebView::ReadAnythingSidePanelWebView(
   // If the UI has been shown once, the reused WebUI will be available but
   // won't send a new "showUI" message. Manually call ShowUI() to unblock the
   // SidePanelEntryWaiter and make the view visible.
-  if (features::IsImmersiveReadAnythingEnabled()) {
-    auto* controller = ReadAnythingController::From(&scope.GetTabInterface());
-    if (controller && controller->has_shown_ui()) {
-      ShowUI();
-    }
+  auto* controller = ReadAnythingController::From(&scope.GetTabInterface());
+  if (controller && controller->has_shown_ui()) {
+    ShowUI();
   }
 }
 
@@ -62,11 +41,11 @@ content::WebContents* ReadAnythingSidePanelWebView::OpenURLFromTab(
     const content::OpenURLParams& params,
     base::OnceCallback<void(content::NavigationHandle&)>
         navigation_handle_callback) {
-  ReadAnythingSidePanelController* controller =
-      ReadAnythingSidePanelControllerGlue::FromWebContents(web_contents())
-          ->controller();
-  controller->tab()->GetBrowserWindowInterface()->OpenURL(
-      params, std::move(navigation_handle_callback));
+  auto* glue = ReadAnythingControllerGlue::FromWebContents(web_contents());
+  if (glue && glue->controller()) {
+    return glue->controller()->OpenURLFromTab(
+        source, params, std::move(navigation_handle_callback));
+  }
   return nullptr;
 }
 
@@ -74,6 +53,17 @@ bool ReadAnythingSidePanelWebView::HandleContextMenu(
     content::RenderFrameHost& render_frame_host,
     const content::ContextMenuParams& params) {
   return false;
+}
+
+bool ReadAnythingSidePanelWebView::HandleKeyboardEvent(
+    content::WebContents* source,
+    const input::NativeWebKeyboardEvent& event) {
+  auto* glue = ReadAnythingControllerGlue::FromWebContents(web_contents());
+  if (glue && glue->controller() &&
+      glue->controller()->HandleEscapeKey(event)) {
+    return true;
+  }
+  return views::WebView::HandleKeyboardEvent(source, event);
 }
 
 base::WeakPtr<ReadAnythingSidePanelWebView>
@@ -84,6 +74,7 @@ ReadAnythingSidePanelWebView::GetWeakPtr() {
 std::unique_ptr<WebUIContentsWrapperT<ReadAnythingUntrustedUI>>
 ReadAnythingSidePanelWebView::TakeContentsWrapper() {
   SetWebContents(nullptr);
+  contents_wrapper_->SetHost(nullptr);
   return std::move(contents_wrapper_);
 }
 

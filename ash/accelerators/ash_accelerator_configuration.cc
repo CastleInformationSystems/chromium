@@ -134,10 +134,6 @@ std::vector<ash::AcceleratorData> GetDefaultAccelerators() {
     AppendAcceleratorData(accelerators,
                           ash::kDisableWithNewMappingAcceleratorData);
   }
-  if (ash::features::IsSameAppWindowCycleEnabled()) {
-    AppendAcceleratorData(accelerators,
-                          ash::kEnableWithSameAppWindowCycleAcceleratorData);
-  }
 
   if (ash::features::IsTilingWindowResizeEnabled()) {
     AppendAcceleratorData(accelerators,
@@ -159,14 +155,10 @@ std::vector<ash::AcceleratorData> GetDefaultAccelerators() {
     AppendAcceleratorData(accelerators, ash::kDeveloperAcceleratorData);
   }
 
-  if (ash::features::IsAppLaunchShortcutEnabled()) {
-    AppendAcceleratorData(accelerators, ash::kGeminiAcceleratorData);
-  }
+  AppendAcceleratorData(accelerators, ash::kGeminiAcceleratorData);
 
-  if (ash::features::IsToggleCameraShortcutEnabled()) {
-    AppendAcceleratorData(accelerators,
-                          ash::kToggleCameraAllowedAcceleratorData);
-  }
+  AppendAcceleratorData(accelerators,
+                        ash::kToggleCameraAllowedAcceleratorData);
 
   return accelerators;
 }
@@ -203,6 +195,8 @@ void AshAcceleratorConfiguration::OnActiveUserPrefServiceChanged(
     return;
   }
 
+  const bool had_overrides = !accelerator_overrides_.empty();
+
   // Store a copy of the pref overrides.
   accelerator_overrides_ =
       pref_service->GetDict(prefs::kShortcutCustomizationOverrides).Clone();
@@ -215,7 +209,10 @@ void AshAcceleratorConfiguration::OnActiveUserPrefServiceChanged(
     VLOG(1) << "ResetShortcutCustomizations flag enabled, "
             << "resetting all shortcuts.";
     RestoreAllDefaults();
-  } else {
+  } else if (had_overrides || !accelerator_overrides_.empty()) {
+    // Only reset and apply overrides when overrides exist or existed
+    // previously, to avoid redundantly re-registering all accelerators on
+    // login.
     ResetAllAccelerators();
     ApplyPrefOverrides();
   }

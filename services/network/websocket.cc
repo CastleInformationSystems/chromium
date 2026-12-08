@@ -30,13 +30,18 @@
 #include "net/base/io_buffer.h"
 #include "net/base/ip_endpoint.h"
 #include "net/base/net_errors.h"
+#include "net/base/network_handle.h"
 #include "net/cookies/static_cookie_policy.h"
 #include "net/http/http_request_headers.h"
 #include "net/http/http_response_headers.h"
 #include "net/http/http_util.h"
+#include "net/log/net_log_capture_mode.h"
+#include "net/log/net_log_entry.h"
+#include "net/log/net_log_event_type.h"
 #include "net/ssl/ssl_info.h"
 #include "net/storage_access_api/status.h"
 #include "net/url_request/url_request_context.h"
+#include "net/url_request/url_request_http_transaction_factory_override.h"
 #include "net/websockets/websocket_basic_stream.h"
 #include "net/websockets/websocket_channel.h"
 #include "net/websockets/websocket_errors.h"
@@ -44,6 +49,7 @@
 #include "net/websockets/websocket_handshake_request_info.h"
 #include "net/websockets/websocket_handshake_response_info.h"
 #include "services/network/local_network_access_checker.h"
+#include "services/network/network_context.h"
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/ip_address_space_util.h"
 #include "services/network/public/cpp/local_network_access_check_result.h"
@@ -198,10 +204,75 @@ void WebSocket::WebSocketEventHandler::OnCreateURLRequest(
     net::URLRequest* url_request) {
   url_request->SetUserData(WebSocket::kUserDataKey,
                            std::make_unique<UnownedPointer>(impl_));
+  impl_->net_log_source_id_ = url_request->net_log().source().id;
   if (impl_->throttling_profile_id_) {
     impl_->frame_interceptor_ = std::make_unique<WebSocketInterceptor>(
         url_request->net_log().source().id, url_request->url(),
         impl_->throttling_profile_id_);
+    // Route the handshake - and the connection it establishes - through the
+    // profile's isolated delayed-socket session when socket-layer network
+    // conditions are configured, matching URLLoader-created requests. The
+    // handle was resolved in the WebSocket constructor (see the member
+    // comment) so that a profile update during the per-renderer throttling
+    // delay cannot move this connection to a different session than the one
+    // that was configured when CreateWebSocket() was called.
+    if (impl_->isolated_transaction_factory_handle_) {
+      net::HttpTransactionFactoryOverride::Set(
+          url_request, impl_->isolated_transaction_factory_handle_);
+    }
+  }
+
+  // If the request is to a URL that we can determine is an LNA request from
+  // just the URL, then trigger the LNA prompt. We only trigger this for request
+  // where GetAddressSpaceFromUrl() returns a value as those would also trigger
+  // if and when we move the LNA check to after hostname resolution but before
+  // connection.
+  if (impl_->client_security_state_ &&
+      impl_->client_security_state_->local_network_access_request_policy ==
+          mojom::LocalNetworkAccessRequestPolicy::kPermissionBlock &&
+      impl_->url_loader_network_observer_) {
+    std::optional<mojom::IPAddressSpace> url_address_space =
+        GetAddressSpaceFromUrl(url_request->url());
+    if (url_address_space) {
+      LocalNetworkAccessChecker lna_checker(
+          url_request->url(), impl_->origin_, impl_->required_ip_address_space_,
+          impl_->client_security_state_.get(), impl_->options_);
+      if (lna_checker.CheckAddressSpace(*url_address_space) ==
+          LocalNetworkAccessCheckResult::kLNAPermissionRequired) {
+        // This passes in `TransportType::kDirect`, regardless of how the
+        // request may end up being connected -- the cases where we know this
+        // is an LNA request from the URL alone are ones where we have high
+        // confidence in triggering the LNA prompt.
+        //
+        // Ignoring the result of the permission here because the point of this
+        // call is to get the permission prompt shown if the permission is
+        // "prompt". Later LNA checks will check the permission and use the
+        // result.
+        impl_->url_loader_network_observer_
+            ->OnLocalNetworkAccessPermissionRequired(
+                mojom::TransportType::kDirect, *url_address_space,
+                base::BindOnce(
+                    [](const net::NetLogWithSource& net_log,
+                       const mojom::IPAddressSpace address_space,
+                       mojom::LocalNetworkAccessResult result) {
+                      net_log.AddEvent(
+                          net::NetLogEventType::
+                              LOCAL_NETWORK_ACCESS_PERMISSION_REQUESTED,
+                          [&] {
+                            return base::DictValue()
+                                .Set("address_space",
+                                     IPAddressSpaceToStringPiece(address_space))
+                                .Set("transport_type",
+                                     TransportTypeToStringPiece(
+                                         mojom::TransportType::kDirect))
+                                .Set("result",
+                                     LocalNetworkAccessResultToStringPiece(
+                                         result));
+                          });
+                    },
+                    url_request->net_log(), *url_address_space));
+      }
+    }
   }
 }
 
@@ -210,7 +281,8 @@ int WebSocket::WebSocketEventHandler::OnURLRequestConnected(
     const net::TransportInfo& info,
     net::CompletionOnceCallback callback) {
   // Grab Metrics first, then do actual LNA checks.
-  if (impl_->url_loader_network_observer_) {
+  if (impl_->url_loader_network_observer_ &&
+      impl_->required_ip_address_space_ == mojom::IPAddressSpace::kUnknown) {
     impl_->url_loader_network_observer_->OnWebSocketConnectedToLocalNetwork(
         request->url(), TransportInfoToIPAddressSpace(info));
   }
@@ -222,12 +294,8 @@ int WebSocket::WebSocketEventHandler::OnURLRequestConnected(
     return net::OK;
   }
 
-  // required_ip_address_space is always kUnknown as websockets API doesn't have
-  // a targetAddressSpace parameter like fetch() does to bypass mixed content
-  // checks.
   LocalNetworkAccessChecker checker(
-      request->url(), request->initiator(),
-      /*required_ip_address_space=*/network::mojom::IPAddressSpace::kUnknown,
+      request->url(), request->initiator(), impl_->required_ip_address_space_,
       impl_->client_security_state_.get(), impl_->options_);
 
   LocalNetworkAccessCheckResult check_result = checker.Check(info);
@@ -430,8 +498,12 @@ void WebSocket::WebSocketEventHandler::OnStartOpeningHandshake(
   net::HttpRequestHeaders::Iterator it(request->headers);
   while (it.GetNext()) {
     if (!impl_->has_raw_headers_access_ &&
-        base::EqualsCaseInsensitiveASCII(it.name(),
-                                         net::HttpRequestHeaders::kCookie)) {
+        (base::EqualsCaseInsensitiveASCII(it.name(),
+                                          net::HttpRequestHeaders::kCookie) ||
+         base::EqualsCaseInsensitiveASCII(
+             it.name(), net::HttpRequestHeaders::kAuthorization) ||
+         base::EqualsCaseInsensitiveASCII(
+             it.name(), net::HttpRequestHeaders::kProxyAuthorization))) {
       continue;
     }
     mojom::HttpHeaderPtr header(mojom::HttpHeader::New());
@@ -518,19 +590,24 @@ WebSocket::WebSocket(
     std::optional<WebSocketThrottler::PendingConnection>
         pending_connection_tracker,
     base::TimeDelta delay,
-    const std::optional<base::UnguessableToken>& throttling_profile_id)
+    const std::optional<base::UnguessableToken>& throttling_profile_id,
+    mojom::IPAddressSpace required_ip_address_space,
+    net::handles::NetworkHandle target_network)
     : factory_(factory),
       url_loader_network_observer_(std::move(url_loader_network_observer)),
       handshake_client_(std::move(handshake_client)),
       auth_handler_(std::move(auth_handler)),
       header_client_(std::move(header_client)),
       pending_connection_tracker_(std::move(pending_connection_tracker)),
+      url_(url),
       delay_(delay),
       options_(options),
       traffic_annotation_(traffic_annotation),
       origin_(std::move(origin)),
       client_security_state_(std::move(client_security_state)),
+      required_ip_address_space_(required_ip_address_space),
       isolation_info_(isolation_info),
+      target_network_(target_network),
       has_raw_headers_access_(has_raw_headers_access),
       writable_watcher_(FROM_HERE,
                         mojo::SimpleWatcher::ArmingPolicy::MANUAL,
@@ -540,6 +617,18 @@ WebSocket::WebSocket(
                         base::SingleThreadTaskRunner::GetCurrentDefault()),
       throttling_profile_id_(throttling_profile_id) {
   DCHECK(handshake_client_);
+  // Resolve the isolated throttling session now rather than in
+  // OnCreateURLRequest(), so this connection uses the session that was
+  // configured when it was requested. WebSocketPerProcessThrottler can delay
+  // the handshake by seconds (see `delay_` below), and a profile update or
+  // clear during that window would otherwise silently retarget - or
+  // unthrottle - the connection. This matches URLLoader, which captures its
+  // handle in its constructor.
+  if (throttling_profile_id_) {
+    isolated_transaction_factory_handle_ =
+        factory_->context()->GetIsolatedTransactionFactory(
+            *throttling_profile_id_, url_);
+  }
   // |delay| should be zero if this connection is not throttled.
   DCHECK(pending_connection_tracker_.has_value() || delay.is_zero());
   if (auth_handler_) {
@@ -644,32 +733,12 @@ bool WebSocket::AllowCookies(const GURL& url) const {
              url, isolation_info_.site_for_cookies()) == net::OK;
 }
 
-bool WebSocket::RevokeIfNonceMatches(const base::UnguessableToken& nonce) {
-  if (isolation_info_.nonce() != nonce) {
-    return false;
-  }
-
-  std::string message =
-      "This WebSocket is in a frame whose network access "
-      "is being revoked.";
-  DVLOG(3) << "WebSocketEventHandler::RevokeIfNonceMatches @"
-           << reinterpret_cast<void*>(this) << " " << message;
-  // OnAddChannelResponse may have already reset |impl_->handshake_client_| if
-  // the failure happened after a successful connection.
-  if (handshake_client_.is_bound()) {
-    handshake_client_->OnFailure(message, net::kWebSocketErrorGoingAway, -1);
-  }
-  client_.ResetWithReason(0, message);
-
-  return true;
-}
-
 int WebSocket::OnBeforeStartTransaction(
     const net::HttpRequestHeaders& headers,
     net::NetworkDelegate::OnBeforeStartTransactionCallback callback) {
   if (header_client_) {
     header_client_->OnBeforeSendHeaders(
-        headers,
+        url_, headers,
         base::BindOnce(&WebSocket::OnBeforeSendHeadersComplete,
                        weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
     return net::ERR_IO_PENDING;
@@ -744,9 +813,13 @@ void WebSocket::AddChannel(
       headers_to_pass.SetHeader(header->name, header->value);
     }
   }
-  channel_->SendAddChannelRequest(socket_url, requested_protocols, origin_,
-                                  storage_access_api_status, isolation_info,
-                                  headers_to_pass, traffic_annotation_);
+  channel_->SendAddChannelRequest(
+      socket_url, requested_protocols, origin_, storage_access_api_status,
+      isolation_info, headers_to_pass,
+      (options_ & mojom::kWebSocketOptionMaximumPriority)
+          ? net::WebSocketPriorityHint::kMaximum
+          : net::WebSocketPriorityHint::kDefault,
+      traffic_annotation_, target_network_);
 }
 
 void WebSocket::OnWritable(MojoResult result,
@@ -1016,7 +1089,8 @@ void WebSocket::OnAuthRequiredComplete(
 void WebSocket::OnBeforeSendHeadersComplete(
     net::NetworkDelegate::OnBeforeStartTransactionCallback callback,
     int result,
-    const std::optional<net::HttpRequestHeaders>& headers) {
+    const std::optional<net::HttpRequestHeaders>& headers,
+    std::optional<base::DictValue> extended_net_log_events) {
   if (!channel_) {
     // Something happened before the OnBeforeSendHeaders response arrives.
     return;
@@ -1054,6 +1128,41 @@ void WebSocket::Reset() {
 
   // deletes |this|.
   factory_->Remove(this);
+}
+
+void WebSocket::AddActiveEntryIfActive(
+    net::NetLog::ThreadSafeObserver* observer) const {
+  if (!channel_) {
+    return;
+  }
+  // Use kDefault capture mode because observer->GetCaptureMode() cannot be
+  // called before the observer starts observing (see net_log_util.cc for the
+  // same pattern). kDefault always redacts URL credentials, which is the safe
+  // default.
+  net::NetLogEntry entry(
+      net::NetLogEventType::WEBSOCKET_ALIVE, channel_->net_log().source(),
+      net::NetLogEventPhase::BEGIN, channel_->creation_time(),
+      channel_->GetStateAsValue(net::NetLogCaptureMode::kDefault));
+  observer->OnAddEntry(entry);
+}
+
+// static
+bool WebSocket::CompareForNetlog(const WebSocket& lhs, const WebSocket& rhs) {
+  // Put connections without channels (pending/throttled) at the end.
+  if (!lhs.channel_ && !rhs.channel_) {
+    return false;
+  }
+  if (!lhs.channel_) {
+    return false;
+  }
+  if (!rhs.channel_) {
+    return true;
+  }
+  if (lhs.channel_->creation_time() != rhs.channel_->creation_time()) {
+    return lhs.channel_->creation_time() < rhs.channel_->creation_time();
+  }
+  return lhs.channel_->net_log().source().id <
+         rhs.channel_->net_log().source().id;
 }
 
 }  // namespace network

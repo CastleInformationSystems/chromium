@@ -11,7 +11,6 @@
 #include "ash/login_status.h"
 #include "ash/session/session_controller_impl.h"
 #include "ash/shell.h"
-#include "ash/system/diagnostics/diagnostics_browser_delegate.h"
 #include "ash/system/diagnostics/keyboard_input_log.h"
 #include "ash/system/diagnostics/networking_log.h"
 #include "ash/system/diagnostics/routine_log.h"
@@ -22,7 +21,11 @@
 #include "base/sequence_checker.h"
 #include "base/strings/string_util.h"
 #include "base/task/thread_pool.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
 #include "components/session_manager/session_manager_types.h"
+#include "components/user_manager/user.h"
+#include "components/user_manager/user_manager.h"
 
 namespace ash {
 namespace diagnostics {
@@ -40,6 +43,7 @@ const char kRoutineLogSubsectionHeader[] = "--- Test Routines --- \n";
 const char kSystemLogSectionHeader[] = "=== System === \n";
 const char kNetworkingLogSectionHeader[] = "=== Networking === \n";
 const char kKeyboardLogSectionHeader[] = "=== Keyboard === \n";
+const char kNetworkingLogNetworkEventsHeader[] = "--- Network Events ---";
 const char kNoRoutinesRun[] =
     "No routines of this type were run in the session.\n";
 
@@ -89,6 +93,13 @@ bool ShouldUseActiveUserProfileDir(session_manager::SessionState state,
 
 }  // namespace
 
+DiagnosticsLogController::SessionLogData::SessionLogData() = default;
+DiagnosticsLogController::SessionLogData::~SessionLogData() = default;
+DiagnosticsLogController::SessionLogData::SessionLogData(SessionLogData&&) =
+    default;
+DiagnosticsLogController::SessionLogData&
+DiagnosticsLogController::SessionLogData::operator=(SessionLogData&&) = default;
+
 DiagnosticsLogController::DiagnosticsLogController()
     : log_base_path_(kDiaganosticsTmpDir) {
   DCHECK_EQ(nullptr, g_instance);
@@ -111,15 +122,14 @@ DiagnosticsLogController* DiagnosticsLogController::Get() {
 
 // static
 bool DiagnosticsLogController::IsInitialized() {
-  return g_instance && g_instance->delegate_;
+  return g_instance && g_instance->is_initialized_;
 }
 
 // static
-void DiagnosticsLogController::Initialize(
-    std::unique_ptr<DiagnosticsBrowserDelegate> delegate) {
+void DiagnosticsLogController::Initialize() {
   DCHECK(g_instance);
   DCHECK_CALLED_ON_VALID_SEQUENCE(g_instance->sequence_checker_);
-  g_instance->delegate_ = std::move(delegate);
+  g_instance->is_initialized_ = true;
   g_instance->previous_status_ =
       ash::Shell::Get()->session_controller()->login_status();
   g_instance->ResetAndInitializeLogWriters();
@@ -132,38 +142,69 @@ void DiagnosticsLogController::Initialize(
                      g_instance->log_base_path_));
 }
 
-std::string DiagnosticsLogController::GenerateSessionStringOnBlockingPool()
-    const {
-  std::vector<std::string> log_pieces;
+DiagnosticsLogController::SessionLogData
+DiagnosticsLogController::GetSessionLogData() const {
+  SessionLogData log_data;
 
-  // Fetch system data from TelemetryLog.
-  const std::string system_log_contents = telemetry_log_->GetContents();
-  log_pieces.push_back(kSystemLogSectionHeader);
-  if (!system_log_contents.empty()) {
-    log_pieces.push_back(system_log_contents);
+  // 1. Extract fast in-memory data on the UI thread
+  if (telemetry_log_) {
+    log_data.telemetry_contents = telemetry_log_->GetContents();
+  }
+  if (networking_log_) {
+    log_data.network_info = networking_log_->GetNetworkInfo();
   }
 
-  // Fetch system routines from RoutineLog.
-  const std::string system_routines = routine_log_->GetContentsForCategory(
-      RoutineLog::RoutineCategory::kSystem);
-  // Add the routine section for the system category.
+  // 2. Extract file paths on the UI thread to avoid blocking on file I/O.
+  if (routine_log_) {
+    log_data.system_routine_log_path =
+        routine_log_->GetLogFilePath(RoutineLog::RoutineCategory::kSystem);
+    log_data.network_routine_log_path =
+        routine_log_->GetLogFilePath(RoutineLog::RoutineCategory::kNetwork);
+  }
+  if (networking_log_) {
+    log_data.network_events_path = networking_log_->GetLogFilePath();
+  }
+  if (keyboard_input_log_) {
+    log_data.keyboard_input_path = keyboard_input_log_->GetLogFilePath();
+  }
+
+  return log_data;
+}
+
+// static
+std::string DiagnosticsLogController::GenerateSessionStringOnBlockingPool(
+    SessionLogData log_data) {
+  std::vector<std::string> log_pieces;
+
+  // 1. System Section
+  log_pieces.push_back(kSystemLogSectionHeader);
+  if (!log_data.telemetry_contents.empty()) {
+    log_pieces.push_back(std::move(log_data.telemetry_contents));
+  }
+
+  // 2. System Routines
+  std::string system_routines;
+  base::ReadFileToString(log_data.system_routine_log_path, &system_routines);
   log_pieces.push_back(GetRoutineResultsString(system_routines));
 
-  // Add networking category.
+  // 3. Networking Section
   log_pieces.push_back(kNetworkingLogSectionHeader);
+  log_pieces.push_back(std::move(log_data.network_info));
 
-  // Add the network info section.
-  log_pieces.push_back(networking_log_->GetNetworkInfo());
-
-  // Add the routine section for the network category.
-  const std::string network_routines = routine_log_->GetContentsForCategory(
-      RoutineLog::RoutineCategory::kNetwork);
+  // 4. Network Routines
+  std::string network_routines;
+  base::ReadFileToString(log_data.network_routine_log_path, &network_routines);
   log_pieces.push_back(GetRoutineResultsString(network_routines));
 
-  // Add the network events section.
-  log_pieces.push_back(networking_log_->GetNetworkEvents());
+  // 5. Network Events
+  std::string network_events;
+  base::ReadFileToString(log_data.network_events_path, &network_events);
+  log_pieces.push_back(std::string(kNetworkingLogNetworkEventsHeader) + "\n" +
+                       network_events);
 
-  std::string input_log_contents = keyboard_input_log_->GetLogContents();
+  // 6. Keyboard Input
+  std::string input_log_contents;
+  base::ReadFileToString(log_data.keyboard_input_path, &input_log_contents);
   if (!input_log_contents.empty()) {
     log_pieces.push_back(kKeyboardLogSectionHeader);
     log_pieces.push_back(std::move(input_log_contents));
@@ -172,10 +213,14 @@ std::string DiagnosticsLogController::GenerateSessionStringOnBlockingPool()
   return base::JoinString(log_pieces, "\n");
 }
 
+// static
 bool DiagnosticsLogController::GenerateSessionLogOnBlockingPool(
-    const base::FilePath& save_file_path) {
+    const base::FilePath& save_file_path,
+    SessionLogData log_data) {
   DCHECK(!save_file_path.empty());
-  return base::WriteFile(save_file_path, GenerateSessionStringOnBlockingPool());
+
+  return base::WriteFile(
+      save_file_path, GenerateSessionStringOnBlockingPool(std::move(log_data)));
 }
 
 void DiagnosticsLogController::ResetAndInitializeLogWriters() {
@@ -207,23 +252,34 @@ TelemetryLog& DiagnosticsLogController::GetTelemetryLog() {
 }
 
 void DiagnosticsLogController::ResetLogBasePath() {
+  const SessionControllerImpl* const session_controller =
+      ash::Shell::Get()->session_controller();
   const session_manager::SessionState state =
-      ash::Shell::Get()->session_controller()->GetSessionState();
+      session_controller->GetSessionState();
   // g_instance->previous_status_ is updated OnLoginStatusChanged after
   // ResetLogBasePath. To ensure we have the current status we need to query the
   // session_controller for it.
-  const LoginStatus status =
-      ash::Shell::Get()->session_controller()->login_status();
+  const LoginStatus status = session_controller->login_status();
 
   // Check if there is an active user and profile is ready based on session and
   // login state.
   if (ShouldUseActiveUserProfileDir(state, status)) {
-    base::FilePath user_dir = g_instance->delegate_->GetActiveUserProfileDir();
+    // SessionController and SessionManager are updated independently, so the
+    // state above does not guarantee the session is there yet.
+    const session_manager::Session* const session =
+        session_manager::SessionManager::Get()->GetActiveSession();
+    const user_manager::User* const user =
+        session
+            ? user_manager::UserManager::Get()->FindUser(session->account_id())
+            : nullptr;
+    // The path is unset until the user's cryptohome is mounted.
+    const std::optional<base::FilePath> user_dir =
+        user ? user->GetPath() : std::nullopt;
 
-    // Update |log_base_path_| when path is non-empty. Otherwise fallback to
+    // Update |log_base_path_| when a path is available. Otherwise fallback to
     // |kDiaganosticsTmpDir|.
-    if (!user_dir.empty()) {
-      g_instance->log_base_path_ = user_dir.Append(kDiaganosticsDirName);
+    if (user_dir.has_value() && !user_dir->empty()) {
+      g_instance->log_base_path_ = user_dir->Append(kDiaganosticsDirName);
       return;
     }
   }

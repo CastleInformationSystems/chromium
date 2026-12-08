@@ -10,7 +10,7 @@
 WebUIAllowlistProvider::WebUIAllowlistProvider(
     scoped_refptr<WebUIAllowlist> allowlist)
     : allowlist_(std::move(allowlist)) {
-  DCHECK(allowlist_);
+  CHECK(allowlist_, base::NotFatalUntil::M163);
   allowlist_->SetWebUIAllowlistProvider(this);
 }
 
@@ -41,7 +41,7 @@ bool WebUIAllowlistProvider::SetWebsiteSetting(
     const ContentSettingsPattern& primary_pattern,
     const ContentSettingsPattern& secondary_pattern,
     ContentSettingsType content_type,
-    base::Value&& value,
+    const base::Value& value,
     const content_settings::ContentSettingConstraints& constraints) {
   // WebUIAllowlistProvider doesn't support settings Website settings.
   return false;
@@ -53,7 +53,7 @@ void WebUIAllowlistProvider::ClearAllContentSettingsRules(
 }
 
 void WebUIAllowlistProvider::ShutdownOnUIThread() {
-  DCHECK(CalledOnValidThread());
+  CHECK(CalledOnValidThread(), base::NotFatalUntil::M163);
 
   RemoveAllObservers();
   allowlist_->ResetWebUIAllowlistProvider();

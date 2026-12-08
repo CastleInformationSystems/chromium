@@ -59,6 +59,10 @@ component("input") {
     "render_widget_host_view_input_observer.h",
     "render_widget_targeter.cc",
     "render_widget_targeter.h",
+    "stylus_handwriting_handler.cc",
+    "stylus_handwriting_handler.h",
+    "stylus_handwriting_handler_factory.cc",
+    "stylus_handwriting_handler_factory.h",
     "switches.cc",
     "switches.h",
     "tap_suppression_controller.cc",
@@ -101,6 +105,13 @@ component("input") {
   ]
   if (use_aura) {
     sources += [ "native_web_keyboard_event_aura.cc" ]
+  }
+  if (is_win) {
+    sources += [
+      "stylus_handwriting_handler_win.cc",
+      "stylus_handwriting_handler_win.h",
+    ]
+    deps += [ "//components/stylus_handwriting/win" ]
   }
   if (is_android) {
     sources += [
@@ -152,6 +163,7 @@ component("input") {
 mojom_component("mojom") {
   sources = [ "render_input_router.mojom" ]
   public_deps = [
+    "//cc/mojom",
     "//services/viz/public/mojom",
     "//third_party/blink/public/mojom:mojom_platform",
     "//ui/events/mojom",
@@ -206,6 +218,13 @@ source_set("unit_tests") {
     sources += [
       "native_web_keyboard_event_mac_unittest.mm",
       "web_input_event_builders_mac_unittest.mm",
+    ]
+  }
+  if (is_win) {
+    sources += [ "stylus_handwriting_handler_win_unittest.cc" ]
+    deps += [
+      "//components/stylus_handwriting/win",
+      "//ui/gfx",
     ]
   }
 }

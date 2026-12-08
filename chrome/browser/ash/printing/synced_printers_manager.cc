@@ -14,7 +14,6 @@
 #include "base/values.h"
 #include "chrome/browser/ash/printing/printers_sync_bridge.h"
 #include "chrome/browser/ash/printing/specifics_translation.h"
-#include "chrome/common/pref_names.h"
 #include "chromeos/ash/components/settings/cros_settings_names.h"
 #include "chromeos/printing/printer_configuration.h"
 #include "chromeos/printing/printer_translator.h"
@@ -95,7 +94,8 @@ class SyncedPrintersManagerImpl : public SyncedPrintersManager,
 
   void UpdateSavedPrinterLocked(const chromeos::Printer& printer_arg) {
     lock_.AssertAcquired();
-    DCHECK_EQ(chromeos::Printer::SRC_USER_PREFS, printer_arg.source());
+    CHECK_EQ(chromeos::Printer::SRC_USER_PREFS, printer_arg.source(),
+             base::NotFatalUntil::M160);
 
     // Need a local copy since we may set the id.
     chromeos::Printer printer = printer_arg;

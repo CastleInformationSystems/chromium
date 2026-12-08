@@ -45,19 +45,24 @@ DeveloperToolsPolicyChecker::GetDevToolsAvailabilityForUrl(
     return DevToolsAvailability::kAllowed;
   }
 
-#if !BUILDFLAG(IS_ANDROID)
   if (!pref_service_->GetList(prefs::kDeveloperToolsAvailabilityAllowlist)
            .empty() &&
       pref_service_->GetList(prefs::kDeveloperToolsAvailabilityBlocklist)
           .empty()) {
     return DevToolsAvailability::kDisallowed;
   }
-#endif
 
   if (url_state == URLBlocklist::URLBlocklistState::URL_IN_BLOCKLIST) {
     return DevToolsAvailability::kDisallowed;
   }
   return DevToolsAvailability::kNotSet;
+}
+
+bool DeveloperToolsPolicyChecker::HasUrlRules() const {
+  return !pref_service_->GetList(prefs::kDeveloperToolsAvailabilityAllowlist)
+              .empty() ||
+         !pref_service_->GetList(prefs::kDeveloperToolsAvailabilityBlocklist)
+              .empty();
 }
 
 }  // namespace policy

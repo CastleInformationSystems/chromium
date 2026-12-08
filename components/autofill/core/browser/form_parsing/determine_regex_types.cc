@@ -4,22 +4,36 @@
 
 #include "components/autofill/core/browser/form_parsing/determine_regex_types.h"
 
+#include <stddef.h>
+
+#include <functional>
 #include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
 
 #include "base/containers/flat_map.h"
-#include "base/containers/to_vector.h"
+#include "base/containers/span.h"
+#include "base/feature_list.h"
 #include "base/metrics/histogram_macros.h"
+#include "build/buildflag.h"
 #include "components/autofill/core/browser/country_type.h"
+#include "components/autofill/core/browser/field_types.h"
+#include "components/autofill/core/browser/form_parsing/autofill_parsing_util.h"
 #include "components/autofill/core/browser/form_parsing/field_candidates.h"
 #include "components/autofill/core/browser/form_parsing/form_field_parser.h"
+#include "components/autofill/core/browser/form_parsing/regex_patterns.h"
 #include "components/autofill/core/browser/form_qualifiers.h"
 #include "components/autofill/core/browser/form_structure.h"
 #include "components/autofill/core/browser/form_structure_rationalizer.h"
-#include "components/autofill/core/browser/form_structure_sectioning_util.h"
+#include "components/autofill/core/browser/heuristic_source.h"
 #include "components/autofill/core/browser/logging/log_manager.h"
+#include "components/autofill/core/browser/metrics/log_event.h"
 #include "components/autofill/core/browser/metrics/prediction_quality_metrics.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/language_code.h"
+#include "components/autofill/core/common/signatures.h"
+#include "components/autofill/core/common/unique_ids.h"
 
 namespace autofill {
 
@@ -33,10 +47,13 @@ FieldCandidatesMap ParseFieldTypesWithPatterns(const FormData& form,
                                                bool ignore_small_forms) {
   FieldCandidatesMap field_type_map;
 
-  if (ShouldRunHeuristics(form, ignore_small_forms)) {
+  const DenseSet<FormParsingPermission> parsing_permissions =
+      GetFormParsingPermissions(form, ignore_small_forms);
+  if (parsing_permissions.contains(FormParsingPermission::kHeuristics)) {
     FormFieldParser::ParseFormFields(context, form.fields(), field_type_map,
                                      ignore_small_forms);
-  } else if (ShouldRunHeuristicsForSingleFields(form)) {
+  } else if (parsing_permissions.contains(
+                 FormParsingPermission::kSingleFieldHeuristics)) {
     FormFieldParser::ParseSingleFields(context, form.fields(), field_type_map);
     FormFieldParser::ParseStandaloneCVCFields(context, form.fields(),
                                               field_type_map);
@@ -63,7 +80,7 @@ RegexPredictions::RegexPredictions(HeuristicSource source,
                                    base::span<const FormFieldData> fields)
     : source_(source) {
   const HeuristicSource active_source = GetActiveHeuristicSource();
-  std::vector<std::pair<FieldGlobalId, FieldType>> field_predictions;
+  std::vector<std::pair<FieldGlobalId, FieldCandidate>> field_predictions;
   for (const FormFieldData& field : fields) {
     auto iter = field_type_map.find(field.global_id());
     if (iter == field_type_map.end()) {
@@ -77,7 +94,7 @@ RegexPredictions::RegexPredictions(HeuristicSource source,
     }
 
     field_predictions.emplace_back(field.global_id(),
-                                   candidates.BestHeuristicType());
+                                   candidates.BestHeuristicCandidate());
   }
   predictions_ = base::flat_map(std::move(field_predictions));
 }
@@ -107,7 +124,10 @@ void RegexPredictions::ApplyTo(
     if (it == predictions_.end()) {
       continue;
     }
-    field->set_heuristic_type(source_, it->second);
+
+    const FieldCandidate& candidate = it->second;
+    field->set_heuristic_type(source_, candidate.type);
+    field->set_regex_match_info(candidate.match_info);
 
     const size_t field_rank = ++field_rank_map.at(field->GetFieldSignature());
     // Log the field type predicted from local heuristics.

@@ -25,6 +25,7 @@
 #include "chrome/browser/ash/browser_delegate/browser_controller_impl.h"
 #include "chrome/browser/ash/login/demo_mode/demo_components.h"
 #include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
+#include "chrome/browser/ash/settings/scoped_cros_settings_test_helper.h"
 #include "chrome/browser/ash/wallpaper_handlers/test_wallpaper_fetcher_delegate.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part.h"
@@ -44,6 +45,7 @@
 #include "components/session_manager/core/session_manager.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "components/user_manager/scoped_user_manager.h"
+#include "components/user_manager/test_helper.h"
 #include "content/public/test/browser_task_environment.h"
 #include "extensions/browser/app_window/app_window.h"
 #include "extensions/common/extension_builder.h"
@@ -82,6 +84,7 @@ class DemoSessionTest : public testing::Test {
     InitializeComponentManager();
     session_manager_ = std::make_unique<session_manager::SessionManager>(
         std::make_unique<session_manager::FakeSessionManagerDelegate>());
+    session_manager_->OnUserManagerCreated(fake_user_manager_.Get());
     wallpaper_controller_client_ = std::make_unique<
         WallpaperControllerClientImpl>(
         CHECK_DEREF(TestingBrowserProcess::GetGlobal()->local_state()),
@@ -104,6 +107,10 @@ class DemoSessionTest : public testing::Test {
     component_manager_ash_ = nullptr;
     browser_process_platform_part_test_api_.ShutdownComponentManager();
     profile_manager_->DeleteAllTestingProfiles();
+
+    // The SessionManager has to outlive the things observing it above, but be
+    // destroyed before the UserManager it observes in turn.
+    session_manager_.reset();
   }
 
  protected:
@@ -142,8 +149,22 @@ class DemoSessionTest : public testing::Test {
         account_id.GetUserEmail(), std::move(prefs), u"Test profile",
         /*avatar_id=*/1, TestingProfile::TestingFactories());
 
-    fake_user_manager_->LoginUser(account_id);
+    session_manager_->CreateSession(
+        account_id, user_manager::TestHelper::GetFakeUsernameHash(account_id),
+        /*new_user=*/false, /*has_active_session=*/false);
+    fake_user_manager_->SimulateUserProfileLoad(account_id);
     return profile;
+  }
+
+  DemoSession* StartDemoSessionIfInDemoMode() {
+    return DemoSession::StartIfInDemoMode(
+        TestingBrowserProcess::GetGlobal()->local_state(),
+        TestingBrowserProcess::GetGlobal()
+            ->GetFeatures()
+            ->application_locale_storage(),
+        TestingBrowserProcess::GetGlobal()
+            ->platform_part()
+            ->component_manager_ash());
   }
 
   raw_ptr<FakeComponentManagerAsh> component_manager_ash_ = nullptr;
@@ -165,11 +186,7 @@ class DemoSessionTest : public testing::Test {
 
 TEST_F(DemoSessionTest, StartForDeviceInDemoMode) {
   EXPECT_FALSE(DemoSession::Get());
-  DemoSession* demo_session = DemoSession::StartIfInDemoMode(
-      TestingBrowserProcess::GetGlobal()->local_state(),
-      TestingBrowserProcess::GetGlobal()
-          ->GetFeatures()
-          ->application_locale_storage());
+  DemoSession* demo_session = StartDemoSessionIfInDemoMode();
   ASSERT_TRUE(demo_session);
   EXPECT_TRUE(demo_session->started());
   EXPECT_EQ(demo_session, DemoSession::Get());
@@ -178,33 +195,21 @@ TEST_F(DemoSessionTest, StartForDeviceInDemoMode) {
 TEST_F(DemoSessionTest, StartForDemoDeviceNotInDemoMode) {
   cros_settings_test_helper_.InstallAttributes()->SetConsumerOwned();
   EXPECT_FALSE(DemoSession::Get());
-  EXPECT_FALSE(DemoSession::StartIfInDemoMode(
-      TestingBrowserProcess::GetGlobal()->local_state(),
-      TestingBrowserProcess::GetGlobal()
-          ->GetFeatures()
-          ->application_locale_storage()));
+  EXPECT_FALSE(StartDemoSessionIfInDemoMode());
   EXPECT_FALSE(DemoSession::Get());
 
   EXPECT_FALSE(component_manager_ash_->HasPendingInstall(kResourcesComponent));
 }
 
 TEST_F(DemoSessionTest, ShutdownResetsInstance) {
-  ASSERT_TRUE(DemoSession::StartIfInDemoMode(
-      TestingBrowserProcess::GetGlobal()->local_state(),
-      TestingBrowserProcess::GetGlobal()
-          ->GetFeatures()
-          ->application_locale_storage()));
+  ASSERT_TRUE(StartDemoSessionIfInDemoMode());
   EXPECT_TRUE(DemoSession::Get());
   DemoSession::ShutDownIfInitialized();
   EXPECT_FALSE(DemoSession::Get());
 }
 
 TEST_F(DemoSessionTest, LoginDemoSession) {
-  DemoSession* demo_session = DemoSession::StartIfInDemoMode(
-      TestingBrowserProcess::GetGlobal()->local_state(),
-      TestingBrowserProcess::GetGlobal()
-          ->GetFeatures()
-          ->application_locale_storage());
+  DemoSession* demo_session = StartDemoSessionIfInDemoMode();
   ASSERT_TRUE(demo_session);
   // There should be no user action DemoMode.DemoSessionStarts reported
   // before the user login
@@ -218,22 +223,16 @@ TEST_F(DemoSessionTest, LoginDemoSession) {
 }
 
 TEST_F(DemoSessionTest, CannotLockScreen) {
-  ASSERT_TRUE(DemoSession::StartIfInDemoMode(
-      TestingBrowserProcess::GetGlobal()->local_state(),
-      TestingBrowserProcess::GetGlobal()
-          ->GetFeatures()
-          ->application_locale_storage()));
+  ASSERT_TRUE(StartDemoSessionIfInDemoMode());
   EXPECT_TRUE(DemoSession::Get());
   EXPECT_FALSE(SessionControllerClientImpl::CanLockScreen());
 }
 
 TEST_F(DemoSessionTest, ShowAndRemoveSplashScreen) {
-  DemoSession* demo_session = DemoSession::StartIfInDemoMode(
-      TestingBrowserProcess::GetGlobal()->local_state(),
-      TestingBrowserProcess::GetGlobal()
-          ->GetFeatures()
-          ->application_locale_storage());
+  DemoSession* demo_session = StartDemoSessionIfInDemoMode();
   ASSERT_TRUE(demo_session);
+  // InstallDemoResources() reads the active user's Downloads folder.
+  LoginDemoUser();
 
   std::unique_ptr<base::MockOneShotTimer> timer =
       std::make_unique<base::MockOneShotTimer>();
@@ -282,12 +281,10 @@ TEST_F(DemoSessionTest, ShowAndRemoveSplashScreen) {
 }
 
 TEST_F(DemoSessionTest, RemoveSplashScreenWhenTimeout) {
-  DemoSession* demo_session = DemoSession::StartIfInDemoMode(
-      TestingBrowserProcess::GetGlobal()->local_state(),
-      TestingBrowserProcess::GetGlobal()
-          ->GetFeatures()
-          ->application_locale_storage());
+  DemoSession* demo_session = StartDemoSessionIfInDemoMode();
   ASSERT_TRUE(demo_session);
+  // InstallDemoResources() reads the active user's Downloads folder.
+  LoginDemoUser();
 
   std::unique_ptr<base::MockOneShotTimer> timer =
       std::make_unique<base::MockOneShotTimer>();
@@ -339,11 +336,7 @@ TEST_F(DemoSessionTest, RemoveSplashScreenWhenTimeout) {
 using DemoSessionLocaleTest = DemoSessionTest;
 
 TEST_F(DemoSessionLocaleTest, InitializeDefaultLocale) {
-  DemoSession* demo_session = DemoSession::StartIfInDemoMode(
-      TestingBrowserProcess::GetGlobal()->local_state(),
-      TestingBrowserProcess::GetGlobal()
-          ->GetFeatures()
-          ->application_locale_storage());
+  DemoSession* demo_session = StartDemoSessionIfInDemoMode();
   ASSERT_TRUE(demo_session);
 
   TestingProfile* profile = LoginDemoUser();
@@ -362,11 +355,7 @@ TEST_F(DemoSessionLocaleTest, InitializeDefaultLocale) {
 }
 
 TEST_F(DemoSessionLocaleTest, DefaultAndCurrentLocaleDifferent) {
-  DemoSession* demo_session = DemoSession::StartIfInDemoMode(
-      TestingBrowserProcess::GetGlobal()->local_state(),
-      TestingBrowserProcess::GetGlobal()
-          ->GetFeatures()
-          ->application_locale_storage());
+  DemoSession* demo_session = StartDemoSessionIfInDemoMode();
   ASSERT_TRUE(demo_session);
 
   TestingProfile* profile = LoginDemoUser();
@@ -386,11 +375,7 @@ TEST_F(DemoSessionLocaleTest, DefaultAndCurrentLocaleDifferent) {
 }
 
 TEST_F(DemoSessionLocaleTest, DefaultAndCurrentLocaleIdentical) {
-  DemoSession* demo_session = DemoSession::StartIfInDemoMode(
-      TestingBrowserProcess::GetGlobal()->local_state(),
-      TestingBrowserProcess::GetGlobal()
-          ->GetFeatures()
-          ->application_locale_storage());
+  DemoSession* demo_session = StartDemoSessionIfInDemoMode();
   ASSERT_TRUE(demo_session);
 
   TestingProfile* profile = LoginDemoUser();

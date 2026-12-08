@@ -13,7 +13,7 @@
 
 namespace ash {
 
-// Do not add constant colors in this file. Get the colors from AshColorProvider
+// Do not add constant colors in this file. Get the colors from ColorProvider
 // instead.
 
 // The size delta between the default font and the font size found in tray
@@ -259,7 +259,6 @@ inline constexpr auto kPrivacyScreenToastInsets = gfx::Insets::VH(10, 16);
 inline constexpr int kPrivacyScreenToastSpacing = 16;
 
 // Constants used for media tray.
-inline constexpr int kMediaTrayPadding = 8;
 inline constexpr int kMediaNotificationListViewBottomPadding = 8;
 
 // There is no active user session during oobe, which means it doesn't support

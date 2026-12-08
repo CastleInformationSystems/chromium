@@ -20,6 +20,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ptr_exclusion.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/thread_annotations.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "base/unguessable_token.h"
@@ -71,7 +72,7 @@ class OutputController : public media::AudioOutputStream::AudioSourceCallback,
     virtual void OnLog(std::string_view message) = 0;
 
    protected:
-    virtual ~EventHandler() {}
+    virtual ~EventHandler() = default;
   };
 
   // A synchronous reader interface used by OutputController for synchronous
@@ -80,7 +81,7 @@ class OutputController : public media::AudioOutputStream::AudioSourceCallback,
   // now that it can handle synchronized I/O.
   class SyncReader {
    public:
-    virtual ~SyncReader() {}
+    virtual ~SyncReader() = default;
 
     // This is used by SyncReader to prepare more data and perform
     // synchronization. Also inform about output delay at a certain moment and
@@ -141,6 +142,8 @@ class OutputController : public media::AudioOutputStream::AudioSourceCallback,
   OutputController& operator=(const OutputController&) = delete;
 
   ~OutputController() override;
+
+  const base::UnguessableToken& id() const { return id_; }
 
   // Methods to control playback of the stream.
 
@@ -213,12 +216,14 @@ class OutputController : public media::AudioOutputStream::AudioSourceCallback,
   // Elements in this enum should not be deleted or rearranged; the only
   // permitted operation is to add new elements before kMaxValue and update
   // kMaxValue.
+  // LINT.IfChange(StreamCreationResult)
   enum class StreamCreationResult {
     kOk = 0,
     kCreateFailed = 1,
     kOpenFailed = 2,
     kMaxValue = kOpenFailed,
   };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/media/enums.xml:AudioOutputStreamCreationResult)
 
   // Used to store various stats about a stream. The lifetime of this object is
   // from play until pause. The underlying physical stream may be changed when
@@ -240,7 +245,13 @@ class OutputController : public media::AudioOutputStream::AudioSourceCallback,
    private:
     void WedgeCheck();
 
-    void LogGlitchStats(const std::string& call_name, base::TimeTicks now);
+    void LogGlitchStats(const char* call_name,
+                        base::TimeTicks now,
+                        bool post_to_task_runner);
+    void DoLogGlitchStats(const char* call_name,
+                          base::TimeDelta total_duration,
+                          media::AudioGlitchInfo glitch_info,
+                          double glitch_percentage);
 
     // RAW_PTR_EXCLUSION: OutputController object will outlive the
     // ErrorStatisticsTracker object.
@@ -259,6 +270,11 @@ class OutputController : public media::AudioOutputStream::AudioSourceCallback,
     // Flags when we've asked for a stream to start but it never did.
     base::AtomicRefCount on_more_io_data_called_;
     base::OneShotTimer wedge_timer_;
+
+    const scoped_refptr<base::SingleThreadTaskRunner> task_runner_;
+
+    base::WeakPtr<ErrorStatisticsTracker> weak_this_;
+    base::WeakPtrFactory<ErrorStatisticsTracker> weak_ptr_factory_{this};
   };
 
   // Reports UMA statistics for stream creation.
@@ -271,9 +287,6 @@ class OutputController : public media::AudioOutputStream::AudioSourceCallback,
   // reason is LOCAL_OUTPUT_TOGGLE, the new stream will be a fake one and UMA
   // counts will not be incremented.
   void RecreateStream(RecreateReason reason);
-
-  // Notifies the EventHandler that an error has occurred.
-  void ReportError();
 
   // Helper method that starts the physical stream. Must only be called in state
   // kCreated or kPaused.
@@ -299,6 +312,8 @@ class OutputController : public media::AudioOutputStream::AudioSourceCallback,
   // a new stream, and then transition back to an equivalent state prior to
   // being called.
   void ProcessDeviceChange();
+
+  const base::UnguessableToken id_;
 
   const raw_ptr<media::AudioManager> audio_manager_;
   const media::AudioParameters params_;
@@ -335,7 +350,7 @@ class OutputController : public media::AudioOutputStream::AudioSourceCallback,
   // The snoopers examining or grabbing a copy of the audio data from the
   // OnMoreData() calls.
   base::Lock snooper_lock_;
-  std::vector<raw_ptr<Snooper>> snoopers_;
+  std::vector<raw_ptr<Snooper>> snoopers_ GUARDED_BY(snooper_lock_);
 
   // The current volume of the audio stream.
   double volume_;
@@ -347,6 +362,12 @@ class OutputController : public media::AudioOutputStream::AudioSourceCallback,
 
   // Scans audio samples from OnMoreData() as input to compute power levels.
   media::AudioPowerMonitor power_monitor_;
+
+  // Timestamp of the last `power_monitor_.Scan()` call in `OnMoreData()`. Used
+  // to avoid returning stale power readings when `OnMoreData()` stops being
+  // called (e.g. a wedged/suspended platform stream) or continuously times out.
+  base::Lock power_lock_;
+  base::TimeTicks last_power_monitor_scan_time_ GUARDED_BY(power_lock_);
 
   // Updated each time a power measurement is logged.
   base::TimeTicks last_audio_level_log_time_;

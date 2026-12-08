@@ -13,13 +13,14 @@
 #import "components/signin/public/identity_manager/identity_manager.h"
 #import "ios/chrome/browser/browser_content/ui_bundled/browser_edit_menu_utils.h"
 #import "ios/chrome/browser/intelligence/bwg/metrics/gemini_metrics.h"
-#import "ios/chrome/browser/intelligence/bwg/model/bwg_service.h"
-#import "ios/chrome/browser/intelligence/bwg/model/bwg_service_factory.h"
-#import "ios/chrome/browser/intelligence/bwg/model/bwg_tab_helper.h"
+#import "ios/chrome/browser/intelligence/bwg/model/gemini_service.h"
+#import "ios/chrome/browser/intelligence/bwg/model/gemini_service_factory.h"
+#import "ios/chrome/browser/intelligence/bwg/model/gemini_tab_helper.h"
+#import "ios/chrome/browser/intelligence/bwg/utils/gemini_availability.h"
 #import "ios/chrome/browser/intelligence/bwg/utils/gemini_constants.h"
 #import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
-#import "ios/chrome/browser/shared/public/commands/bwg_commands.h"
+#import "ios/chrome/browser/shared/public/commands/gemini_commands.h"
 #import "ios/chrome/browser/shared/public/commands/open_new_tab_command.h"
 #import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
@@ -58,11 +59,9 @@ typedef void (^ProceduralBlockWithBlockWithItemArray)(
 - (BOOL)canPerformExplainWithGeminiInWebState:(web::WebState*)webState {
   ProfileIOS* profile =
       ProfileIOS::FromBrowserState(webState->GetBrowserState());
-  raw_ptr<BwgService> geminiService = BwgServiceFactory::GetForProfile(profile);
-  BwgTabHelper* geminiTabHelper = BwgTabHelper::FromWebState(webState);
   const BOOL geminiAvailable =
-      geminiService && geminiService->IsProfileEligibleForGemini() &&
-      geminiTabHelper && geminiTabHelper->IsGeminiAvailableForWebState();
+      gemini::IsGeminiAvailable(gemini::EntryPoint::EditMenu, profile, webState)
+          .enabled;
   if (!geminiAvailable) {
     return NO;
   }
@@ -73,6 +72,10 @@ typedef void (^ProceduralBlockWithBlockWithItemArray)(
 
 // Returns the title of button Explain With Gemini.
 - (NSString*)buttonTitle {
+  if (ExplainGeminiEditMenuPosition() ==
+      PositionForExplainGeminiEditMenu::kAdjacent) {
+    return l10n_util::GetNSString(IDS_IOS_ASK_GEMINI_EDIT_MENU);
+  }
   return l10n_util::GetNSString(IDS_IOS_EXPLAIN_GEMINI_EDIT_MENU);
 }
 
@@ -80,11 +83,10 @@ typedef void (^ProceduralBlockWithBlockWithItemArray)(
 // with the Gemini icon to match the style of the other items in the list.
 - (UIImage*)imageSymbol {
 #if BUILDFLAG(IOS_USE_BRANDED_ASSETS)
-  return CustomSymbolWithPointSize(kGeminiBrandedLogoSymbol,
-                                   kSymbolActionPointSize);
+  return SymbolWithPointSize(SymbolGeminiBrandedLogo, kSymbolActionPointSize);
 #else
-  return DefaultSymbolWithPointSize(kGeminiNonBrandedLogoSymbol,
-                                    kSymbolActionPointSize);
+  return SymbolWithPointSize(SymbolGeminiNonBrandedLogo,
+                             kSymbolActionPointSize);
 #endif
 }
 
@@ -103,9 +105,11 @@ typedef void (^ProceduralBlockWithBlockWithItemArray)(
       WebSelectionTabHelper::FromWebState(webState);
   __weak __typeof(self) weakSelf = self;
   tabHelper->GetSelectedText(base::BindOnce(^(WebSelectionResponse* response) {
-    if (weakSelf && response.valid && response.selectedText.length) {
+    web::WebState* capturedWebState = weakWebState.get();
+    if (weakSelf && capturedWebState && response.valid &&
+        response.selectedText.length) {
       [weakSelf triggerExplainWithGeminiForText:response.selectedText
-                                       webState:webState];
+                                       webState:capturedWebState];
     }
   }));
 }
@@ -127,10 +131,11 @@ typedef void (^ProceduralBlockWithBlockWithItemArray)(
 
   __weak __typeof(self) weakSelf = self;
   tabHelper->GetSelectedText(base::BindOnce(^(WebSelectionResponse* response) {
-    if (weakSelf) {
+    web::WebState* capturedWebState = weakWebState.get();
+    if (weakSelf && capturedWebState) {
       [weakSelf addItemWithResponse:response
                          completion:completion
-                           webState:webState];
+                           webState:capturedWebState];
       return;
     }
     completion(@[]);
@@ -156,8 +161,12 @@ typedef void (^ProceduralBlockWithBlockWithItemArray)(
   }
 
   __weak __typeof(self) weakSelf = self;
+  base::WeakPtr<web::WebState> weakWebState = webState->GetWeakPtr();
   UIAction* action = [self actionWithHandler:^(UIAction* a) {
-    [weakSelf triggerExplainWithGeminiForText:text webState:webState];
+    web::WebState* capturedWebState = weakWebState.get();
+    if (weakSelf && capturedWebState) {
+      [weakSelf triggerExplainWithGeminiForText:text webState:capturedWebState];
+    }
   }];
   RecordGeminiEntryPointAvailable(gemini::EntryPoint::EditMenu);
   completion(@[ action ]);
@@ -183,7 +192,11 @@ typedef void (^ProceduralBlockWithBlockWithItemArray)(
   GeminiStartupState* startupState = [[GeminiStartupState alloc]
       initWithEntryPoint:gemini::EntryPoint::EditMenu];
   startupState.prepopulatedPrompt = prepopulatedPrompt;
-  [self.BWGHandler startGeminiFlowWithStartupState:startupState];
+  [self.geminiHandler
+      startGeminiEntryFlowWithStartupState:startupState
+                        baseViewController:self.baseViewController
+                  showSnackbarOnCompletion:YES
+                                completion:nil];
 }
 
 // Returns the action to trigger the search with feature. Calls `handler` on
@@ -225,6 +238,12 @@ typedef void (^ProceduralBlockWithBlockWithItemArray)(
     menuElement = [UIDeferredMenuElement elementWithProvider:provider];
   }
 
+  if (ExplainGeminiEditMenuPosition() ==
+      PositionForExplainGeminiEditMenu::kAdjacent) {
+    edit_menu::AddElementToChromeMenu(builder, menuElement,
+                                      /*primary*/ YES);
+    return;
+  }
   if (ExplainGeminiEditMenuPosition() ==
       PositionForExplainGeminiEditMenu::kAfterSearch) {
     edit_menu::AddElementToChromeMenu(builder, menuElement,

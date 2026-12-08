@@ -35,7 +35,7 @@ class ClientImpl : public Client {
   ClientImpl& operator=(const ClientImpl&) = delete;
 
   // Client overrides:
-  void EstablishConnection() override;
+  void EstablishConnection(proto::FeatureName feature_name) override;
   void SendTextRequest(proto::FeatureName feature_name,
                        const std::string& text,
                        OnTextRequestCompletedCallback callback,
@@ -50,23 +50,21 @@ class ClientImpl : public Client {
                        OnPaicMessageRequestCompletedCallback callback,
                        const RequestOptions& options) override;
 
-  PrivateAiLogger* GetLogger() override;
-
  private:
   // Callback for when a `SendRequest` operation completes.
   // If the operation is successful, the result will contain the server's
-  // response. Otherwise, it will contain an `ErrorCode` error.
+  // response. Otherwise, it will contain an `StatusCode` error.
   using OnRequestCompletedCallback = base::OnceCallback<void(
-      base::expected<proto::PrivateAiResponse, ErrorCode> result)>;
+      base::expected<proto::PrivateAiResponse, StatusCode> result)>;
 
   void SendRequest(proto::FeatureName feature_name,
                    proto::PrivateAiRequest private_ai_request,
                    OnRequestCompletedCallback callback,
                    const RequestOptions& options);
 
-  void OnReponseReceived(
+  void OnResponseReceived(
       OnRequestCompletedCallback cb,
-      base::expected<proto::PrivateAiResponse, ErrorCode> private_ai_response);
+      base::expected<proto::PrivateAiResponse, StatusCode> private_ai_response);
 
   raw_ptr<PrivateAiLogger> logger_;
 

@@ -9,8 +9,10 @@
 
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/task_environment.h"
 #include "base/values.h"
+#include "components/device_signals/core/browser/os_signals_collector_test_base.h"
 #include "components/device_signals/core/browser/signals_types.h"
 #include "components/device_signals/core/browser/user_permission_service.h"
 #include "components/device_signals/core/common/signals_constants.h"
@@ -27,73 +29,44 @@ using testing::ContainerEq;
 using testing::Return;
 using testing::StrictMock;
 
+namespace device_signals {
+
 namespace {
 
-constexpr char kFakeBrowserEnrollmentDomain[] = "fake.domain.google.com";
+constexpr char kCollectionSuccessHistogram[] =
+    "Enterprise.DeviceSignals.Collection.Success";
+constexpr char kCollectionFailureHistogram[] =
+    "Enterprise.DeviceSignals.Collection.Failure";
+constexpr char kOsSignalsSuccessLatencyHistogram[] =
+    "Enterprise.DeviceSignals.Collection.Success.OsSignals.Latency";
 
 }  // namespace
 
-namespace device_signals {
-
-class DesktopOsSignalsCollectorTest : public testing::Test {
+class DesktopOsSignalsCollectorTest : public GenericOsSignalsCollectorTestBase {
  protected:
   void SetUp() override {
-    auto mock_browser_cloud_policy_store =
-        std::make_unique<policy::MockCloudPolicyStore>(
-            policy::dm_protocol::GetChromeUserPolicyType());
-    mock_browser_cloud_policy_store_ = mock_browser_cloud_policy_store.get();
-    std::unique_ptr<policy::MockCloudPolicyStore>
-        mock_browser_cloud_policy_extension_install_store;
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-    mock_browser_cloud_policy_extension_install_store =
-        std::make_unique<policy::MockCloudPolicyStore>(
-            policy::dm_protocol::kChromeExtensionInstallUserCloudPolicyType);
-#endif
-    mock_browser_cloud_policy_extension_install_store_ =
-        mock_browser_cloud_policy_extension_install_store.get();
-    mock_browser_cloud_policy_manager_ =
-        std::make_unique<policy::MockCloudPolicyManager>(
-            std::move(mock_browser_cloud_policy_store),
-            std::move(mock_browser_cloud_policy_extension_install_store),
-            task_environment_.GetMainThreadTaskRunner());
+    task_environment_ = std::make_unique<base::test::TaskEnvironment>();
+    GenericOsSignalsCollectorTestBase::SetUp();
     signal_collector_ = std::make_unique<DesktopOsSignalsCollector>(
         mock_browser_cloud_policy_manager_.get());
   }
 
-  void TearDown() override {
-    mock_browser_cloud_policy_store_ = nullptr;
-    mock_browser_cloud_policy_extension_install_store_ = nullptr;
+  // Verifies that exactly one successful OS signals collection was recorded.
+  void ExpectCollectionSuccessLogged() {
+    histogram_tester_.ExpectUniqueSample(kCollectionSuccessHistogram,
+                                         SignalName::kOsSignals, 1);
+    histogram_tester_.ExpectTotalCount(kOsSignalsSuccessLatencyHistogram, 1);
+    histogram_tester_.ExpectTotalCount(kCollectionFailureHistogram, 0);
   }
 
-  void SetFakeBrowserPolicyData() {
-    auto policy_data = std::make_unique<enterprise_management::PolicyData>();
-    policy_data->set_managed_by(kFakeBrowserEnrollmentDomain);
-    mock_browser_cloud_policy_store_->set_policy_data_for_testing(
-        std::move(policy_data));
+  // Verifies that no OS signals collection outcome was recorded.
+  void ExpectNoCollectionOutcomeLogged() {
+    histogram_tester_.ExpectTotalCount(kCollectionSuccessHistogram, 0);
+    histogram_tester_.ExpectTotalCount(kOsSignalsSuccessLatencyHistogram, 0);
+    histogram_tester_.ExpectTotalCount(kCollectionFailureHistogram, 0);
   }
 
-  // Helper function to check a subset of signals that should or should not be
-  // collected based on permission. Not all signals are checked due to testing
-  // limitation.
-  void CheckSignalsCollected(OsSignalsResponse& response,
-                             bool can_collect_pii) {
-    EXPECT_EQ(response.device_enrollment_domain, kFakeBrowserEnrollmentDomain);
-    EXPECT_EQ(response.browser_version, version_info::GetVersionNumber());
-    EXPECT_EQ(response.operating_system, policy::GetOSPlatform());
-
-    if (can_collect_pii) {
-      EXPECT_EQ(response.display_name, policy::GetDeviceName());
-    } else {
-      EXPECT_FALSE(response.display_name);
-    }
-  }
-
-  base::test::TaskEnvironment task_environment_;
-  std::unique_ptr<policy::MockCloudPolicyManager>
-      mock_browser_cloud_policy_manager_;
-  raw_ptr<policy::MockCloudPolicyStore> mock_browser_cloud_policy_store_;
-  raw_ptr<policy::MockCloudPolicyStore>
-      mock_browser_cloud_policy_extension_install_store_;
+  base::HistogramTester histogram_tester_;
   std::unique_ptr<DesktopOsSignalsCollector> signal_collector_;
 };
 
@@ -126,7 +99,8 @@ TEST_F(DesktopOsSignalsCollectorTest, GetSignal_Success) {
   ASSERT_FALSE(response.top_level_error.has_value());
   ASSERT_TRUE(response.os_signals_response);
   CheckSignalsCollected(response.os_signals_response.value(),
-                        /*can_collect_pii=*/true);
+                        /*can_collect_pii=*/true, policy::GetDeviceName());
+  ExpectCollectionSuccessLogged();
 }
 
 // Tests that an unsupported signal is marked as unsupported.
@@ -143,6 +117,7 @@ TEST_F(DesktopOsSignalsCollectorTest, GetOsSignal_Unsupported) {
   ASSERT_TRUE(response.top_level_error.has_value());
   EXPECT_EQ(response.top_level_error.value(),
             SignalCollectionError::kUnsupported);
+  ExpectNoCollectionOutcomeLogged();
 }
 
 // Tests that signal collection is still complete even when consent is missing.
@@ -161,7 +136,8 @@ TEST_F(DesktopOsSignalsCollectorTest, GetSignal_MissingConsent) {
   ASSERT_FALSE(response.top_level_error.has_value());
   ASSERT_TRUE(response.os_signals_response);
   CheckSignalsCollected(response.os_signals_response.value(),
-                        /*can_collect_pii=*/false);
+                        /*can_collect_pii=*/false, policy::GetDeviceName());
+  ExpectCollectionSuccessLogged();
 }
 
 // Tests that signal collection is halted if permission is not sufficient.
@@ -177,6 +153,7 @@ TEST_F(DesktopOsSignalsCollectorTest, GetSignal_MissingUser) {
 
   ASSERT_FALSE(response.top_level_error.has_value());
   ASSERT_FALSE(response.os_signals_response);
+  ExpectNoCollectionOutcomeLogged();
 }
 
 }  // namespace device_signals

@@ -27,9 +27,6 @@ class MockAutofillManagerObserver : public AutofillManager::Observer {
                AutofillManager::LifecycleState),
               (override));
 
-  MOCK_METHOD(void, OnBeforeLanguageDetermined, (AutofillManager&), (override));
-  MOCK_METHOD(void, OnAfterLanguageDetermined, (AutofillManager&), (override));
-
   MOCK_METHOD(void,
               OnBeforeFormsSeen,
               (AutofillManager&,
@@ -123,11 +120,11 @@ class MockAutofillManagerObserver : public AutofillManager::Observer {
 
   MOCK_METHOD(void,
               OnBeforeLoadedServerPredictions,
-              (AutofillManager&),
+              (AutofillManager&, base::span<const FormGlobalId>),
               (override));
   MOCK_METHOD(void,
               OnAfterLoadedServerPredictions,
-              (AutofillManager&),
+              (AutofillManager&, base::span<const FormGlobalId>),
               (override));
 
   MOCK_METHOD(void,
@@ -136,13 +133,25 @@ class MockAutofillManagerObserver : public AutofillManager::Observer {
               (override));
 
   MOCK_METHOD(void,
-              OnFillOrPreviewForm,
-              (AutofillManager&,
-               FormGlobalId,
-               mojom::ActionPersistence,
-               (const base::flat_set<FieldGlobalId>&),
-               (const FillingPayload&)),
+              OnSuggestionsShown,
+              (AutofillManager&, base::span<const Suggestion>),
               (override));
+  MOCK_METHOD(void,
+              OnSuggestionsHidden,
+              (AutofillManager&, SuggestionHidingReason),
+              (override));
+
+  MOCK_METHOD(
+      void,
+      OnFillOrPreviewForm,
+      (AutofillManager&,
+       FormGlobalId,
+       FieldGlobalId,
+       mojom::ActionPersistence,
+       (const base::flat_set<FieldGlobalId>&),
+       (const base::flat_map<FieldGlobalId, DenseSet<FieldFillingSkipReason>>&),
+       (const FillingPayload&)),
+      (override));
 
   MOCK_METHOD(void,
               OnBeforeFormSubmitted,

@@ -30,6 +30,7 @@
 #include "net/base/url_util.h"
 #include "services/network/public/cpp/is_potentially_trustworthy.h"
 #include "third_party/blink/public/mojom/devtools/console_message.mojom.h"
+#include "ui/base/page_transition_types.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
@@ -83,82 +84,9 @@ const base::FeatureParam<std::string> kWarnExtensionList(
     "");
 
 const char kSafeExtensions[] =
-    ("txt,css,json,csv,tsv,jpg,jpeg,png,gif,tif,tiff,ico,webp,aac,midi,ogg,"
-     "wav,webm,mp3,webm,mp4,mpeg,mov,wmv");
-
-// Map the string file extension to the corresponding histogram enum.
-InsecureDownloadExtensions GetExtensionEnumFromString(
-    const std::string& extension) {
-  if (extension.empty())
-    return InsecureDownloadExtensions::kNone;
-
-  auto lower_extension = base::ToLowerASCII(extension);
-  for (auto candidate : kExtensionsToEnum) {
-    if (candidate.extension == lower_extension)
-      return candidate.value;
-  }
-  return InsecureDownloadExtensions::kUnknown;
-}
-
-// Get the appropriate histogram metric name for the initiator/download security
-// state combo.
-std::string GetDownloadBlockingExtensionMetricName(
-    InsecureDownloadSecurityStatus status) {
-  switch (status) {
-    case InsecureDownloadSecurityStatus::kInitiatorUnknownFileSecure:
-      return GetDLBlockingHistogramName(
-          kInsecureDownloadExtensionInitiatorUnknown,
-          kInsecureDownloadHistogramTargetSecure);
-    case InsecureDownloadSecurityStatus::kInitiatorUnknownFileInsecure:
-      return GetDLBlockingHistogramName(
-          kInsecureDownloadExtensionInitiatorUnknown,
-          kInsecureDownloadHistogramTargetInsecure);
-    case InsecureDownloadSecurityStatus::kInitiatorSecureFileSecure:
-      return GetDLBlockingHistogramName(
-          kInsecureDownloadExtensionInitiatorSecure,
-          kInsecureDownloadHistogramTargetSecure);
-    case InsecureDownloadSecurityStatus::kInitiatorSecureFileInsecure:
-      return GetDLBlockingHistogramName(
-          kInsecureDownloadExtensionInitiatorSecure,
-          kInsecureDownloadHistogramTargetInsecure);
-    case InsecureDownloadSecurityStatus::kInitiatorInsecureFileSecure:
-      return GetDLBlockingHistogramName(
-          kInsecureDownloadExtensionInitiatorInsecure,
-          kInsecureDownloadHistogramTargetSecure);
-    case InsecureDownloadSecurityStatus::kInitiatorInsecureFileInsecure:
-      return GetDLBlockingHistogramName(
-          kInsecureDownloadExtensionInitiatorInsecure,
-          kInsecureDownloadHistogramTargetInsecure);
-    case InsecureDownloadSecurityStatus::kInitiatorInferredSecureFileSecure:
-      return GetDLBlockingHistogramName(
-          kInsecureDownloadExtensionInitiatorInferredSecure,
-          kInsecureDownloadHistogramTargetSecure);
-    case InsecureDownloadSecurityStatus::kInitiatorInferredSecureFileInsecure:
-      return GetDLBlockingHistogramName(
-          kInsecureDownloadExtensionInitiatorInferredSecure,
-          kInsecureDownloadHistogramTargetInsecure);
-    case InsecureDownloadSecurityStatus::kInitiatorInferredInsecureFileSecure:
-      return GetDLBlockingHistogramName(
-          kInsecureDownloadExtensionInitiatorInferredInsecure,
-          kInsecureDownloadHistogramTargetSecure);
-    case InsecureDownloadSecurityStatus::kInitiatorInferredInsecureFileInsecure:
-      return GetDLBlockingHistogramName(
-          kInsecureDownloadExtensionInitiatorInferredInsecure,
-          kInsecureDownloadHistogramTargetInsecure);
-    case InsecureDownloadSecurityStatus::kDownloadIgnored:
-      NOTREACHED();
-    case InsecureDownloadSecurityStatus::kInitiatorInsecureNonUniqueFileSecure:
-      return GetDLBlockingHistogramName(
-          kInsecureDownloadExtensionInitiatorInsecureNonUnique,
-          kInsecureDownloadHistogramTargetSecure);
-    case InsecureDownloadSecurityStatus::
-        kInitiatorInsecureNonUniqueFileInsecure:
-      return GetDLBlockingHistogramName(
-          kInsecureDownloadExtensionInitiatorInsecureNonUnique,
-          kInsecureDownloadHistogramTargetInsecure);
-  }
-  NOTREACHED();
-}
+    ("txt,css,json,csv,tsv,"
+     "jpg,jpeg,png,gif,tif,tiff,ico,webp,avif,"
+     "aac,midi,ogg,wav,webm,mp3,mp4,m4a,flac,mpeg,mov,wmv");
 
 // Get appropriate enum value for the initiator/download security state combo
 // for histogram reporting. |dl_secure| signifies whether the download was
@@ -240,7 +168,7 @@ struct InsecureDownloadData {
     extension_ = path.FinalExtension();
 #endif
     if (!extension_.empty()) {
-      DCHECK_EQ(extension_[0], '.');
+      CHECK_EQ(extension_[0], '.', base::NotFatalUntil::M161);
       extension_ = extension_.substr(1);  // Omit leading dot.
     }
 
@@ -292,12 +220,16 @@ struct InsecureDownloadData {
     auto download_source = item->GetDownloadSource();
     auto transition_type = item->GetTransitionType();
     if (download_source == DownloadSource::RETRY ||
-        (transition_type & ui::PAGE_TRANSITION_RELOAD) ||
-        (transition_type & ui::PAGE_TRANSITION_TYPED) ||
+        ui::PageTransitionCoreTypeIs(transition_type,
+                                     ui::PAGE_TRANSITION_RELOAD) ||
+        ui::PageTransitionCoreTypeIs(transition_type,
+                                     ui::PAGE_TRANSITION_TYPED) ||
         (transition_type & ui::PAGE_TRANSITION_FROM_ADDRESS_BAR) ||
         (transition_type & ui::PAGE_TRANSITION_FORWARD_BACK) ||
-        (transition_type & ui::PAGE_TRANSITION_AUTO_TOPLEVEL) ||
-        (transition_type & ui::PAGE_TRANSITION_AUTO_BOOKMARK) ||
+        ui::PageTransitionCoreTypeIs(transition_type,
+                                     ui::PAGE_TRANSITION_AUTO_TOPLEVEL) ||
+        ui::PageTransitionCoreTypeIs(transition_type,
+                                     ui::PAGE_TRANSITION_AUTO_BOOKMARK) ||
         (transition_type & ui::PAGE_TRANSITION_FROM_API) ||
         download_source == DownloadSource::OFFLINE_PAGE ||
         download_source == DownloadSource::INTERNAL_API ||
@@ -312,17 +244,8 @@ struct InsecureDownloadData {
       auto security_status =
           GetDownloadBlockingEnum(initiator_, download_delivered_securely,
                                   initiator_inferred, insecure_nonunique);
-      std::string metric_name =
-          GetDownloadBlockingExtensionMetricName(security_status);
-      base::UmaHistogramEnumeration(metric_name,
-                                    GetExtensionEnumFromString(extension_));
       base::UmaHistogramEnumeration(kInsecureDownloadHistogramName,
                                     security_status);
-      download::RecordDownloadValidationMetrics(
-          download::DownloadMetricsCallsite::kMixContentDownloadBlocking,
-          download::CheckDownloadConnectionSecurity(item->GetURL(),
-                                                    item->GetUrlChain()),
-          download::DownloadContentFromMimeType(item->GetMimeType(), false));
 
       // Mixed downloads are those initiated by a secure initiator but not
       // delivered securely.
@@ -337,7 +260,8 @@ struct InsecureDownloadData {
     // downloads. For example, downloads are blocked even if they're initiated
     // from the omnibox.
     if (download_source == DownloadSource::RETRY ||
-        (transition_type & ui::PAGE_TRANSITION_RELOAD) ||
+        ui::PageTransitionCoreTypeIs(transition_type,
+                                     ui::PAGE_TRANSITION_RELOAD) ||
         (transition_type & ui::PAGE_TRANSITION_FROM_API) ||
         download_source == DownloadSource::OFFLINE_PAGE ||
         download_source == DownloadSource::INTERNAL_API ||
@@ -400,7 +324,7 @@ bool ContainsExtension(const std::string& extension_list,
   for (const auto& item :
        base::SplitStringPiece(extension_list, ",", base::TRIM_WHITESPACE,
                               base::SPLIT_WANT_NONEMPTY)) {
-    DCHECK_EQ(base::ToLowerASCII(item), item);
+    CHECK_EQ(base::ToLowerASCII(item), item, base::NotFatalUntil::M161);
     if (base::EqualsCaseInsensitiveASCII(extension, item))
       return true;
   }
@@ -467,8 +391,10 @@ bool IsDownloadPermittedByContentSettings(
 
   // When there's only one rule, it's the default wildcard rule.
   if (settings.size() == 1) {
-    DCHECK(settings[0].primary_pattern == ContentSettingsPattern::Wildcard());
-    DCHECK(settings[0].secondary_pattern == ContentSettingsPattern::Wildcard());
+    CHECK(settings[0].primary_pattern == ContentSettingsPattern::Wildcard(),
+          base::NotFatalUntil::M161);
+    CHECK(settings[0].secondary_pattern == ContentSettingsPattern::Wildcard(),
+          base::NotFatalUntil::M161);
     return settings[0].GetContentSetting() == CONTENT_SETTING_ALLOW;
   }
 

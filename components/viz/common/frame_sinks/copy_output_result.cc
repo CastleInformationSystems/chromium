@@ -181,7 +181,7 @@ gfx::ColorSpace CopyOutputResult::GetRGBAColorSpace() const {
   if (!bitmap.readyToDraw())
     return gfx::ColorSpace();
   DCHECK(bitmap.colorSpace());
-  return gfx::ColorSpace(*(bitmap.colorSpace()));
+  return gfx::ColorSpace(bitmap.colorSpace());
 }
 
 CopyOutputSkBitmapResult::CopyOutputSkBitmapResult(const gfx::Rect& rect,
@@ -229,6 +229,20 @@ const SkBitmap& CopyOutputSkBitmapResult::AsSkBitmap() const {
 
 CopyOutputSkBitmapResult::~CopyOutputSkBitmapResult() = default;
 
+// static
+scoped_refptr<gpu::ClientSharedImage>
+CopyOutputSharedImageResult::CreateUnownedSharedImage(
+    Format format,
+    const gfx::Size& size,
+    const gpu::Mailbox& mailbox,
+    const gfx::ColorSpace& color_space,
+    std::string_view debug_label) {
+  return base::WrapRefCounted(new gpu::ClientSharedImage(
+      mailbox,
+      gpu::SharedImageInfo{GetSharedImageFormatFor(format), size, color_space,
+                           kDefaultSharedImageUsage, debug_label}));
+}
+
 CopyOutputSharedImageResult::CopyOutputSharedImageResult(
     Format format,
     const gfx::Rect& rect,
@@ -236,15 +250,14 @@ CopyOutputSharedImageResult::CopyOutputSharedImageResult(
     const gfx::ColorSpace& color_space,
     std::string_view debug_label,
     ReleaseCallback release_callback)
-    : CopyOutputSharedImageResult(
-          format,
-          rect,
-          base::WrapRefCounted(new gpu::ClientSharedImage(
-              mailbox,
-              gpu::SharedImageInfo{GetSharedImageFormatFor(format), rect.size(),
-                                   color_space, kDefaultSharedImageUsage,
-                                   debug_label})),
-          std::move(release_callback)) {}
+    : CopyOutputSharedImageResult(format,
+                                  rect,
+                                  CreateUnownedSharedImage(format,
+                                                           rect.size(),
+                                                           mailbox,
+                                                           color_space,
+                                                           debug_label),
+                                  std::move(release_callback)) {}
 
 CopyOutputSharedImageResult::CopyOutputSharedImageResult(
     Format format,
@@ -280,6 +293,25 @@ CopyOutputSharedImageResult::GetSharedImage() {
 ReleaseCallback CopyOutputSharedImageResult::TakeSharedImageOwnership() {
   return std::move(release_callback_);
 }
+
+CopyOutputBitmapWithMetadata::CopyOutputBitmapWithMetadata() = default;
+
+CopyOutputBitmapWithMetadata::CopyOutputBitmapWithMetadata(SkBitmap bitmap)
+    : CopyOutputBitmapWithMetadata(std::move(bitmap), TrackedElementRects()) {}
+
+CopyOutputBitmapWithMetadata::CopyOutputBitmapWithMetadata(
+    SkBitmap bitmap,
+    TrackedElementRects tracked_element_rects)
+    : bitmap(std::move(bitmap)),
+      tracked_element_rects(std::move(tracked_element_rects)) {}
+
+CopyOutputBitmapWithMetadata::CopyOutputBitmapWithMetadata(
+    const CopyOutputBitmapWithMetadata& other) = default;
+
+CopyOutputBitmapWithMetadata& CopyOutputBitmapWithMetadata::operator=(
+    const CopyOutputBitmapWithMetadata& other) = default;
+
+CopyOutputBitmapWithMetadata::~CopyOutputBitmapWithMetadata() = default;
 
 CopyOutputResult::ScopedSkBitmap::ScopedSkBitmap() = default;
 
@@ -354,7 +386,9 @@ CopyOutputResult::ScopedSkBitmap::GetOutScopedBitmapAndMetadata() const {
         CopyOutputResult::Error::kUnknown);
   }
 
-  return CopyOutputBitmapWithMetadata{.bitmap = std::move(bitmap)};
+  return CopyOutputBitmapWithMetadata(
+      std::move(bitmap),
+      result_ ? result_->tracked_element_rects_ : TrackedElementRects());
 }
 
 VIZ_COMMON_EXPORT SharedImageFormat

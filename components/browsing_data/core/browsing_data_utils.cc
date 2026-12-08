@@ -22,7 +22,6 @@
 #include "components/browsing_data/core/pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/strings/grit/components_strings.h"
-#include "components/sync/base/features.h"
 #include "ui/base/l10n/l10n_util.h"
 
 namespace {
@@ -60,9 +59,7 @@ std::u16string CreatePasswordDomainExamples(
 std::u16string CreateHistoryCounterString(
     const browsing_data::HistoryCounter::HistoryResult* history_result) {
   CHECK(history_result->source()->GetPrefName() ==
-            browsing_data::prefs::kDeleteBrowsingHistoryBasic ||
-        history_result->source()->GetPrefName() ==
-            browsing_data::prefs::kDeleteBrowsingHistory);
+        browsing_data::prefs::kDeleteBrowsingHistory);
 
   if (!history_result->Finished()) {
     // The counter is still counting.
@@ -70,7 +67,7 @@ std::u16string CreateHistoryCounterString(
   }
 
   browsing_data::BrowsingDataCounter::ResultInt unique_domains_count =
-      history_result->unique_domains_result();
+      history_result->Value();
 
   if (unique_domains_count == 0) {
     if (history_result->has_synced_visits()) {
@@ -283,35 +280,19 @@ std::u16string GetCounterTextFromResult(
                                             count);
   }
 
-  if (pref_name == prefs::kDeleteBrowsingHistoryBasic) {
-    // The basic tab doesn't show history counter results.
-    NOTREACHED();
+  if (pref_name == prefs::kDeleteSkills) {
+    const BrowsingDataCounter::SyncResult* skills_result =
+        static_cast<const BrowsingDataCounter::SyncResult*>(result);
+    return l10n_util::GetPluralStringFUTF16(skills_result->is_sync_enabled()
+                                                ? IDS_DEL_SKILLS_COUNTER_SYNCED
+                                                : IDS_DEL_SKILLS_COUNTER,
+                                            skills_result->Value());
   }
 
   if (pref_name == prefs::kDeleteBrowsingHistory) {
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
     // History counter.
     return CreateHistoryCounterString(
         static_cast<const HistoryCounter::HistoryResult*>(result));
-#else   // !(BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS))
-    // History counter.
-    if (base::FeatureList::IsEnabled(features::kDbdRevampDesktop)) {
-      return CreateHistoryCounterString(
-          static_cast<const HistoryCounter::HistoryResult*>(result));
-    }
-
-    // TODO(crbug.com/397187800): Clean up item count strings logic once
-    // kDbdRevampDesktop is launched.
-    const HistoryCounter::HistoryResult* history_result =
-        static_cast<const HistoryCounter::HistoryResult*>(result);
-    BrowsingDataCounter::ResultInt local_item_count = history_result->Value();
-    bool has_synced_visits = history_result->has_synced_visits();
-    return has_synced_visits
-               ? l10n_util::GetPluralStringFUTF16(
-                     IDS_DEL_BROWSING_HISTORY_COUNTER_SYNCED, local_item_count)
-               : l10n_util::GetPluralStringFUTF16(
-                     IDS_DEL_BROWSING_HISTORY_COUNTER, local_item_count);
-#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
   }
 
   if (pref_name == prefs::kDeleteFormData) {
@@ -323,6 +304,8 @@ std::u16string GetCounterTextFromResult(
         autofill_result->num_credit_cards();
     AutofillCounter::ResultInt num_addresses = autofill_result->num_addresses();
     AutofillCounter::ResultInt num_entities = autofill_result->num_entities();
+    AutofillCounter::ResultInt num_suppressions =
+        autofill_result->num_suppressions();
 
     std::vector<std::u16string> displayed_strings;
 
@@ -335,36 +318,15 @@ std::u16string GetCounterTextFromResult(
           IDS_DEL_AUTOFILL_COUNTER_ADDRESSES, num_addresses));
     }
 
-    auto num_suggestions_and_entities = num_suggestions + num_entities;
-    if (num_suggestions_and_entities > 0) {
-      // We use a different wording for autocomplete suggestions based on the
-      // length of the entire string.
-      switch (displayed_strings.size()) {
-        case 0:
-          displayed_strings.push_back(l10n_util::GetPluralStringFUTF16(
-              IDS_DEL_AUTOFILL_COUNTER_SUGGESTIONS,
-              num_suggestions_and_entities));
-          break;
-        case 1:
-          displayed_strings.push_back(l10n_util::GetPluralStringFUTF16(
-              IDS_DEL_AUTOFILL_COUNTER_SUGGESTIONS_LONG,
-              num_suggestions_and_entities));
-          break;
-        case 2:
-          displayed_strings.push_back(l10n_util::GetPluralStringFUTF16(
-              IDS_DEL_AUTOFILL_COUNTER_SUGGESTIONS_SHORT,
-              num_suggestions_and_entities));
-          break;
-        default:
-          NOTREACHED();
-      }
+    // Autocomplete suggestions, Autofill AI entities and entity suppressions
+    // are not enumerated with a count. They are either shown as "Other data"
+    // on their own, or appended as "and more" to the enumeration of payment
+    // methods and addresses.
+    if (num_suggestions + num_entities + num_suppressions > 0) {
+      displayed_strings.push_back(l10n_util::GetStringUTF16(
+          displayed_strings.empty() ? IDS_DEL_AUTOFILL_COUNTER_OTHER_DATA
+                                    : IDS_DEL_AUTOFILL_COUNTER_AND_MORE));
     }
-
-    // TODO(crbug.com/40066949): Clean this up once Sync-the-feature is gone on
-    // all platforms.
-    bool synced = !base::FeatureList::IsEnabled(
-                      syncer::kReplaceSyncPromosWithSignInPromos) &&
-                  autofill_result->is_sync_enabled();
 
     // TODO(crbug.com/371539581): Exclude payment methods from this part,
     // because it can be attributed as "synced", while payment methods are
@@ -377,25 +339,19 @@ std::u16string GetCounterTextFromResult(
         break;
       case 1:
         payment_methods_addresses_autocomplete_entries_part =
-            synced ? l10n_util::GetStringFUTF16(
-                         IDS_DEL_AUTOFILL_COUNTER_ONE_TYPE_SYNCED,
-                         displayed_strings[0])
-                   : displayed_strings[0];
+            displayed_strings[0];
         break;
       case 2:
         payment_methods_addresses_autocomplete_entries_part =
-            l10n_util::GetStringFUTF16(
-                synced ? IDS_DEL_AUTOFILL_COUNTER_TWO_TYPES_SYNCED
-                       : IDS_DEL_AUTOFILL_COUNTER_TWO_TYPES,
-                displayed_strings[0], displayed_strings[1]);
+            l10n_util::GetStringFUTF16(IDS_DEL_AUTOFILL_COUNTER_TWO_TYPES,
+                                       displayed_strings[0],
+                                       displayed_strings[1]);
         break;
       case 3:
         payment_methods_addresses_autocomplete_entries_part =
             l10n_util::GetStringFUTF16(
-                synced ? IDS_DEL_AUTOFILL_COUNTER_THREE_TYPES_SYNCED
-                       : IDS_DEL_AUTOFILL_COUNTER_THREE_TYPES,
-                displayed_strings[0], displayed_strings[1],
-                displayed_strings[2]);
+                IDS_DEL_AUTOFILL_COUNTER_THREE_TYPES, displayed_strings[0],
+                displayed_strings[1], displayed_strings[2]);
         break;
       default:
         NOTREACHED();
@@ -407,37 +363,12 @@ std::u16string GetCounterTextFromResult(
   NOTREACHED();
 }
 
-const char* GetTimePeriodPreferenceName(
-    ClearBrowsingDataTab clear_browsing_data_tab) {
-  return clear_browsing_data_tab == ClearBrowsingDataTab::BASIC
-             ? prefs::kDeleteTimePeriodBasic
-             : prefs::kDeleteTimePeriod;
+const char* GetTimePeriodPreferenceName() {
+  return prefs::kDeleteTimePeriod;
 }
 
-bool GetDeletionPreferenceFromDataType(
-    BrowsingDataType data_type,
-    ClearBrowsingDataTab clear_browsing_data_tab,
-    std::string* out_pref) {
-  if (clear_browsing_data_tab == ClearBrowsingDataTab::BASIC) {
-    switch (data_type) {
-      case BrowsingDataType::HISTORY:
-        *out_pref = prefs::kDeleteBrowsingHistoryBasic;
-        return true;
-      case BrowsingDataType::CACHE:
-        *out_pref = prefs::kDeleteCacheBasic;
-        return true;
-      case BrowsingDataType::SITE_DATA:
-        *out_pref = prefs::kDeleteCookiesBasic;
-        return true;
-      case BrowsingDataType::PASSWORDS:
-      case BrowsingDataType::FORM_DATA:
-      case BrowsingDataType::SITE_SETTINGS:
-      case BrowsingDataType::DOWNLOADS:
-      case BrowsingDataType::HOSTED_APPS_DATA:
-      case BrowsingDataType::TABS:
-        return false;  // No corresponding preference on basic tab.
-    }
-  }
+bool GetDeletionPreferenceFromDataType(BrowsingDataType data_type,
+                                       std::string* out_pref) {
   switch (data_type) {
     case BrowsingDataType::HISTORY:
       *out_pref = prefs::kDeleteBrowsingHistory;
@@ -466,6 +397,9 @@ bool GetDeletionPreferenceFromDataType(
     case BrowsingDataType::TABS:
       *out_pref = prefs::kCloseTabs;
       return true;
+    case BrowsingDataType::SKILLS:
+      *out_pref = prefs::kDeleteSkills;
+      return true;
   }
   NOTREACHED();
 }
@@ -476,16 +410,14 @@ std::optional<BrowsingDataType> GetDataTypeFromDeletionPreference(
   static base::NoDestructor<DataTypeMap> preference_to_datatype(
       std::initializer_list<DataTypeMap::value_type>{
           {prefs::kDeleteBrowsingHistory, BrowsingDataType::HISTORY},
-          {prefs::kDeleteBrowsingHistoryBasic, BrowsingDataType::HISTORY},
           {prefs::kDeleteCache, BrowsingDataType::CACHE},
-          {prefs::kDeleteCacheBasic, BrowsingDataType::CACHE},
           {prefs::kDeleteCookies, BrowsingDataType::SITE_DATA},
-          {prefs::kDeleteCookiesBasic, BrowsingDataType::SITE_DATA},
           {prefs::kDeletePasswords, BrowsingDataType::PASSWORDS},
           {prefs::kDeleteFormData, BrowsingDataType::FORM_DATA},
           {prefs::kDeleteSiteSettings, BrowsingDataType::SITE_SETTINGS},
           {prefs::kDeleteDownloadHistory, BrowsingDataType::DOWNLOADS},
           {prefs::kDeleteHostedAppsData, BrowsingDataType::HOSTED_APPS_DATA},
+          {prefs::kDeleteSkills, BrowsingDataType::SKILLS},
       });
 
   auto iter = preference_to_datatype->find(pref_name);

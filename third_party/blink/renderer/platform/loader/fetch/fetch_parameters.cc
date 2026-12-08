@@ -31,6 +31,7 @@
 #include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h"
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+#include "third_party/blink/renderer/platform/wtf/wtf.h"
 
 namespace blink {
 
@@ -54,6 +55,7 @@ FetchParameters::~FetchParameters() = default;
 void FetchParameters::SetCrossOriginAccessControl(
     const SecurityOrigin* origin,
     CrossOriginAttributeValue cross_origin) {
+  cross_origin_attribute_value_ = cross_origin;
   switch (cross_origin) {
     case kCrossOriginAttributeNotSet:
       NOTREACHED();

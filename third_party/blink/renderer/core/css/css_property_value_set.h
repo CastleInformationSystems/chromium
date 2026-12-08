@@ -32,19 +32,91 @@
 #include "third_party/blink/renderer/platform/heap/persistent.h"
 #include "third_party/blink/renderer/platform/wtf/bit_field.h"
 #include "third_party/blink/renderer/platform/wtf/casting.h"
+#include "third_party/blink/renderer/platform/wtf/hash_map.h"
+#include "third_party/blink/renderer/platform/wtf/text/atomic_string_hash.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 
 namespace blink {
 
+// TODO(crbug.com/578573238): Consolidate these aliases. Keep in sync with
+// property_registry.h for now.
+using PrivateNameMap = HashMap<AtomicString, AtomicString>;
+
 class CSSStyleDeclaration;
 class ExecutionContext;
 class ImmutableCSSPropertyValueSet;
 class MutableCSSPropertyValueSet;
+class PropertyRegistry;
+class ResourceFetcher;
 class StyleSheetContents;
 enum class CSSValueID;
 enum class SecureContextMode;
 
+// Handling of the CSS 'all' property:
+//
+// Per the CSS spec, 'all' is a shorthand that expands to nearly all longhand
+// properties. However, expanding it into individual longhands would be
+// expensive in both storage and insertion time, so we instead store 'all' as
+// a single entry alongside regular longhands. (Expansion into actual
+// longhands happens only during cascade resolution, not here.)
+//
+// This choice has the following consequences:
+//
+//   setProperty("all"):
+//     When SetLonghandProperty("all") is called, existing affected longhands
+//     are removed via RemovePropertiesAffectedByAll(), since 'all' overrides
+//     them. This ensures that any property set after 'all' is appended to
+//     the end of the set, preserving the intended order of appearance.
+//     e.g.: setProperty("width", "50px")  -> [width:50px]
+//           setProperty("all", "revert")  -> [all:revert]
+//           setProperty("width", "100px") -> [all:revert, width:100px]
+//
+//   getPropertyValue("all"):
+//     Since 'all' is treated as a longhand, it is not serialized by
+//     StylePropertySerializer::SerializeShorthand(). Instead,
+//     SerializeShorthand() in css_property_value_set.cc checks whether any
+//     affected longhand after 'all' has a different value. If they all have
+//     the same value as 'all', returns 'all's value. Otherwise, returns an
+//     empty string.
+//     e.g.: [all:revert, width:50px, height:100px]
+//             -> getPropertyValue("all") == ""
+//           [width:50px, height:100px, all:revert]
+//             -> getPropertyValue("all") == "revert"
+//           [width:50px, all:revert, height:100px]
+//             -> getPropertyValue("all") == ""
+//
+//   getPropertyValue(shorthand):
+//     Shorthands are handled within StylePropertySerializer and
+//     CSSPropertyValueSetForSerializer by accounting for the 'all' property.
+//     See the comments in
+//     CSSPropertyValueSetForSerializer::IsIndexInPropertySet() for further
+//     details.
+//     e.g.: [all:revert, overflow-x:hidden, overflow-y:auto]
+//             -> getPropertyValue("overflow") == "hidden auto"
+//           [overflow-x:hidden, overflow-y:auto, all:revert]
+//             -> getPropertyValue("overflow") == "revert"
+//           [overflow-x:hidden, all:revert, overflow-y:auto]
+//             -> getPropertyValue("overflow") == ""
+//
+//   getPropertyValue(longhand):
+//     Since 'all' is stored as a single entry instead of expanded into
+//     individual longhands, GetPropertyValue() in css_property_value_set.cc
+//     compares the order of appearance between 'all' and the longhand,
+//     returning the value of whichever appears later. If the longhand has
+//     no entry in the set, 'all's value is returned.
+//     e.g.: [all:revert, width:50px, height:100px]
+//             -> getPropertyValue("width") == "50px"
+//           [width:50px, height:100px, all:revert]
+//             -> getPropertyValue("width") == "revert"
+//           [all:revert, height:100px]
+//             -> getPropertyValue("width") == "revert"
+//
+//   HasAllField bit flag:
+//     A bit flag is used to quickly check for the presence of 'all' without
+//     performing a full search of the property set. It is set to true when
+//     'all' is added to the set and reset to false when the property is
+//     removed or the set is cleared.
 class CORE_EXPORT CSSPropertyValueSet
     : public GarbageCollected<CSSPropertyValueSet> {
   friend class PropertyReference;
@@ -103,12 +175,15 @@ class CORE_EXPORT CSSPropertyValueSet
   MutableCSSPropertyValueSet* CopyPropertiesInSet(
       const Vector<const CSSProperty*>&) const;
 
-  String AsText() const;
+  String AsText(
+      const PropertyRegistry* private_property_registry = nullptr) const;
 
   bool IsMutable() const { return bits_.get<IsMutableField>(); }
   bool ContainsCursorHand() const {
     return bits_.get<ContainsCursorHandField>();
   }
+
+  bool HasAllProperty() const { return bits_.get<HasAllField>(); }
 
   // Computes a hash of the contents of this property value set
   // (cached after first call). Note that hash equality may have
@@ -120,27 +195,27 @@ class CORE_EXPORT CSSPropertyValueSet
   // been modified after we've stored them into the MPC
   // (MatchedPropertiesCache). If you call GetHash() and then later modify the
   // property set (in any way that would change the hash), all future calls to
-  // GetHash() for this object will return HashTraits<unsigned>::DeletedValue(),
+  // GetHash() for this object will return HashTraits<uint32_t>::DeletedValue(),
   // making them invalid for cache lookup uses. (This status can be reset if you
   // clone the object, such as calling ImmutableCopyIfNeeded().) This protects
   // the MPC from returning false positives when a mutable CSSPropertyValueSet
   // has changed, such as for SVG objects' “direct update” of the presentation
   // attribute style.
   //
-  // Can never return HashTraits<unsigned>::EmptyValue() (it is used
+  // Can never return HashTraits<uint32_t>::EmptyValue() (it is used
   // internally).
-  unsigned GetHash() const {
-    if (hash_ == HashTraits<unsigned>::EmptyValue()) {
+  uint32_t GetHash() const {
+    if (hash_ == HashTraits<uint32_t>::EmptyValue()) {
       hash_ = ComputeHash();
     }
     return hash_;
   }
-  unsigned GetExistingHash() const {
-    DCHECK_NE(hash_, HashTraits<unsigned>::EmptyValue());
+  uint32_t GetExistingHash() const {
+    DCHECK_NE(hash_, HashTraits<uint32_t>::EmptyValue());
     return hash_;
   }
   bool ModifiedSinceHashing() const {
-    return hash_ == HashTraits<unsigned>::DeletedValue();
+    return hash_ == HashTraits<uint32_t>::DeletedValue();
   }
 
   bool Equals(const CSSPropertyValueSet& other) {
@@ -150,7 +225,7 @@ class CORE_EXPORT CSSPropertyValueSet
     return Properties() == other.Properties();
   }
 
-  bool HasFailedOrCanceledSubresources() const;
+  bool HasFailedOrCanceledSubresources(ResourceFetcher*) const;
 
   static unsigned AverageSizeInBytes();
 
@@ -169,11 +244,15 @@ class CORE_EXPORT CSSPropertyValueSet
   bool ShorthandPropertyMatches(CSSPropertyID shorthand_id,
                                 const CSSStyleDeclaration& style) const;
 
+  // Returns true if all property values can be pre-computed hover effects on
+  // the compositor.
+  bool ContainsPrecomputableHoverStyleOnly() const;
+
   void Trace(Visitor*) const;
   void TraceAfterDispatch(blink::Visitor* visitor) const {}
 
  protected:
-  static constexpr unsigned kMaxArraySize = (1 << 25) - 1;
+  static constexpr unsigned kMaxArraySize = (1 << 24) - 1;
 
   explicit CSSPropertyValueSet(CSSParserMode css_parser_mode)
       : bits_(ArraySizeField::encode(0) |
@@ -193,7 +272,7 @@ class CORE_EXPORT CSSPropertyValueSet
               IsMutableField::encode(false) |
               ContainsCursorHandField::encode(contains_cursor_hand)) {}
 
-  unsigned ComputeHash() const;
+  uint32_t ComputeHash() const;
 
   // Trace() branches on is_mutable_,
   // other member functions modify may_have_logical_properties_,
@@ -202,18 +281,19 @@ class CORE_EXPORT CSSPropertyValueSet
   // instead of C++ bitfields.
   using BitField = ConcurrentlyReadBitField<uint32_t>;
   using ArraySizeField =
-      BitField::DefineFirstValue<uint32_t, 25>;  // Only for immutable sets.
+      BitField::DefineFirstValue<uint32_t, 24>;  // Only for immutable sets.
   using CSSParserModeField = ArraySizeField::DefineNextValue<uint32_t, 4>;
   using IsMutableField = CSSParserModeField::DefineNextValue<bool, 1>;
   using ContainsCursorHandField = IsMutableField::DefineNextValue<bool, 1>;
   using MayHaveLogicalPropertiesField =
       ContainsCursorHandField::DefineNextValue<bool,
                                                1>;  // Only for mutable sets.
+  using HasAllField = MayHaveLogicalPropertiesField::DefineNextValue<bool, 1>;
   BitField bits_;
 
   // EmptyValue() means “not computed yet”. DeletedValue() means “invalid”
   // (see GetHash()).
-  mutable unsigned hash_ = HashTraits<unsigned>::EmptyValue();
+  mutable uint32_t hash_ = HashTraits<uint32_t>::EmptyValue();
 
   friend class PropertySetCSSStyleDeclaration;
 };
@@ -267,7 +347,8 @@ ImmutableCSSPropertyValueSet::Properties() const {
   }
   // SAFETY: By funneling all allocation of ImmutableCSSPropertyValueSet through
   // Create(), we guarantee that the array will have the size we expect.
-  return UNSAFE_BUFFERS(base::span(ArrayBase(), bits_.get<ArraySizeField>()));
+  return UNSAFE_BUFFERS(
+      base::span(base::unchecked, ArrayBase(), bits_.get<ArraySizeField>()));
 }
 
 template <>
@@ -369,7 +450,6 @@ class CORE_EXPORT MutableCSSPropertyValueSet : public CSSPropertyValueSet {
   // TODO (crbug.com/488310961): We may want to refactor these functions
   // including the logic about shorthand.
   void RemoveEquivalentProperties(const CSSPropertyValueSet*);
-  void RemoveEquivalentProperties(const CSSStyleDeclaration*);
   // Instead of comparing isolated longhand properties,
   // RemoveEquivalentPropertiesPreservingShorthands evaluates a serialized
   // shorthand so it's only removed if all its associated longhand properties
@@ -383,6 +463,11 @@ class CORE_EXPORT MutableCSSPropertyValueSet : public CSSPropertyValueSet {
   void ParseDeclarationList(const String& style_declaration,
                             SecureContextMode,
                             StyleSheetContents* context_style_sheet);
+  void ParseDeclarationListForPrivate(const String&,
+                                      SecureContextMode,
+                                      StyleSheetContents*,
+                                      PropertyRegistry&,
+                                      PrivateNameMap&);
 
   CSSStyleDeclaration* EnsureCSSStyleDeclaration(
       ExecutionContext* execution_context);
@@ -410,7 +495,6 @@ class CORE_EXPORT MutableCSSPropertyValueSet : public CSSPropertyValueSet {
   bool RemoveShorthandProperty(const AtomicString& custom_property_name) {
     return false;
   }
-  CSSPropertyValue* FindCSSPropertyWithName(const CSSPropertyName&);
 
   void InvalidateHashIfComputed() {
     if (hash_ != HashTraits<unsigned>::EmptyValue()) {

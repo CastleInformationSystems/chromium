@@ -5,11 +5,13 @@
 #include "chrome/browser/ui/webui/chrome_content_browser_client_webui_part.h"
 
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_user_profile.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/security_principal.h"
 #include "content/public/browser/web_contents.h"
 #include "extensions/common/constants.h"
 #include "third_party/blink/public/common/web_preferences/web_preferences.h"
@@ -72,15 +74,6 @@ void ChromeContentBrowserClientWebUiPart::OverrideWebPreferences(
   blink::web_pref::WebPreferences default_prefs;
   CopyFontPrefs(/*source=*/default_prefs, /*destination=*/web_prefs);
 
-#if BUILDFLAG(ENABLE_WEBUI_TAB_STRIP)
-  // Set some non-font prefs for webui tabstrip. The tabstrip renderer is never
-  // navigated to or from, so we don't need to replicate this logic in
-  // OverrideWebPreferencesAfterNavigation.
-  if (url.host() == chrome::kChromeUITabStripHost) {
-    web_prefs->touch_drag_drop_enabled = true;
-    web_prefs->touch_dragend_context_menu = true;
-  }
-#endif
 }
 
 bool ChromeContentBrowserClientWebUiPart::OverrideWebPreferencesAfterNavigation(
@@ -95,8 +88,9 @@ bool ChromeContentBrowserClientWebUiPart::OverrideWebPreferencesAfterNavigation(
   }
 
   // Extensions are handled by ChromeContentBrowserClientExtensionsPart.
-  const GURL& site_url = main_frame_site.GetSiteURL();
-  if (site_url.SchemeIs(extensions::kExtensionScheme)) {
+  const content::SecurityPrincipal& security_principal =
+      main_frame_site.GetSecurityPrincipal();
+  if (security_principal.SchemeIs(extensions::kExtensionScheme)) {
     return false;
   }
 
@@ -105,10 +99,9 @@ bool ChromeContentBrowserClientWebUiPart::OverrideWebPreferencesAfterNavigation(
     // Use default prefs for WebUi. Not further modifications necessary for
     // web_prefs_source.
   } else {
-    // Use profile prefs for normal websites.
-    Profile* profile =
-        Profile::FromBrowserContext(web_contents->GetBrowserContext());
-    PrefService* prefs = profile->GetPrefs();
+    // Use profile prefs for normal websites. A WebContents in
+    // TopChromeWebUIProfile, which has no user prefs, uses its user profile.
+    PrefService* prefs = webui::GetUserProfile(web_contents)->GetPrefs();
     web_prefs_source.default_font_size =
         prefs->GetInteger(prefs::kWebKitDefaultFontSize);
     web_prefs_source.default_fixed_font_size =

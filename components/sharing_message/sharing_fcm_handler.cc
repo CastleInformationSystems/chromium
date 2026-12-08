@@ -6,7 +6,6 @@
 
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
-#include "base/no_destructor.h"
 #include "base/notimplemented.h"
 #include "base/strings/strcat.h"
 #include "base/time/time.h"
@@ -14,8 +13,8 @@
 #include "components/gcm_driver/gcm_driver.h"
 #include "components/sharing_message/features.h"
 #include "components/sharing_message/proto/sharing_message_type.pb.h"
+#include "components/sharing_message/sharing_channel_sender.h"
 #include "components/sharing_message/sharing_constants.h"
-#include "components/sharing_message/sharing_fcm_sender.h"
 #include "components/sharing_message/sharing_handler_registry.h"
 #include "components/sharing_message/sharing_message_handler.h"
 #include "components/sharing_message/sharing_metrics.h"
@@ -42,10 +41,9 @@ const char kMessageIdRegexPattern[] = "(0:[0-9]+%)([0-9]+#)?([a-f0-9]+)";
 // Retrns |message_id| with userId stripped, or |message_id| if it is not
 // confined to the format.
 std::string GetStrippedMessageId(const std::string& message_id) {
-  std::string stripped_message_id, type_timestamp, hashcode;
-  static const base::NoDestructor<re2::RE2> kMessageIdRegex(
-      kMessageIdRegexPattern);
-  if (!re2::RE2::FullMatch(message_id, *kMessageIdRegex, &type_timestamp,
+  std::string type_timestamp, hashcode;
+  static constexpr re2::LazyRE2 message_id_regex = {kMessageIdRegexPattern};
+  if (!re2::RE2::FullMatch(message_id, *message_id_regex, &type_timestamp,
                            nullptr, &hashcode)) {
     return message_id;
   }
@@ -57,11 +55,11 @@ std::string GetStrippedMessageId(const std::string& message_id) {
 SharingFCMHandler::SharingFCMHandler(
     gcm::GCMDriver* gcm_driver,
     syncer::DeviceInfoTracker* device_info_tracker,
-    SharingFCMSender* sharing_fcm_sender,
+    SharingChannelSender* sharing_channel_sender,
     SharingHandlerRegistry* handler_registry)
     : gcm_driver_(gcm_driver),
       device_info_tracker_(device_info_tracker),
-      sharing_fcm_sender_(sharing_fcm_sender),
+      sharing_channel_sender_(sharing_channel_sender),
       handler_registry_(handler_registry) {}
 
 SharingFCMHandler::~SharingFCMHandler() {
@@ -92,7 +90,7 @@ void SharingFCMHandler::ShutdownHandler() {
 
 void SharingFCMHandler::OnMessage(const std::string& app_id,
                                   const gcm::IncomingMessage& message) {
-  TRACE_EVENT_BEGIN0("sharing", "SharingFCMHandler::OnMessage");
+  TRACE_EVENT_BEGIN("sharing", "SharingFCMHandler::OnMessage");
 
   components_sharing_message::SharingMessage sharing_message;
   if (!sharing_message.ParseFromString(message.raw_data)) {
@@ -132,13 +130,8 @@ void SharingFCMHandler::OnMessage(const std::string& app_id,
     handler->OnMessage(std::move(sharing_message), std::move(done_callback));
   }
 
-  TRACE_EVENT_END1("sharing", "SharingFCMHandler::OnMessage", "message_type",
-                   SharingMessageTypeToString(message_type));
-}
-
-void SharingFCMHandler::OnSendAcknowledged(const std::string& app_id,
-                                           const std::string& message_id) {
-  NOTIMPLEMENTED();
+  TRACE_EVENT_END("sharing", "message_type",
+                  SharingMessageTypeToString(message_type));
 }
 
 void SharingFCMHandler::OnSendError(
@@ -174,7 +167,7 @@ SharingFCMHandler::GetServerChannel(
 SharingDevicePlatform SharingFCMHandler::GetSenderPlatform(
     const components_sharing_message::SharingMessage& original_message) {
   const syncer::DeviceInfo* device_info =
-      device_info_tracker_->GetDeviceInfo(original_message.sender_guid());
+      device_info_tracker_->GetChromeDeviceInfo(original_message.sender_guid());
   if (!device_info) {
     return SharingDevicePlatform::kUnknown;
   }
@@ -191,8 +184,8 @@ void SharingFCMHandler::SendAckMessage(
         server_channel,
     SharingDevicePlatform sender_device_type,
     std::unique_ptr<components_sharing_message::ResponseMessage> response) {
+  // Some SharingMessage types do not require ack messages. Skip in that case.
   if (!fcm_channel && !server_channel) {
-    LOG(ERROR) << "Unable to find ack channel configuration";
     return;
   }
 
@@ -210,7 +203,7 @@ void SharingFCMHandler::SendAckMessage(
   }
 
   if (server_channel) {
-    sharing_fcm_sender_->SendMessageToServerTarget(
+    sharing_channel_sender_->SendMessageToServerTarget(
         *server_channel, std::move(sharing_message),
         base::BindOnce(&SharingFCMHandler::OnAckMessageSent,
                        weak_ptr_factory_.GetWeakPtr(),
@@ -219,7 +212,7 @@ void SharingFCMHandler::SendAckMessage(
     return;
   }
 
-  sharing_fcm_sender_->SendMessageToFcmTarget(
+  sharing_channel_sender_->SendMessageToFcmTarget(
       *fcm_channel, kSharingAckMessageTTL, std::move(sharing_message),
       base::BindOnce(&SharingFCMHandler::OnAckMessageSent,
                      weak_ptr_factory_.GetWeakPtr(),

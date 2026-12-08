@@ -7,8 +7,11 @@
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_pref_names.h"
 #include "base/memory/raw_ptr.h"
+#include "base/test/gtest_util.h"
 #include "base/test/test_future.h"
 #include "base/values.h"
+#include "build/build_config.h"
+#include "chrome/browser/ash/login/quick_unlock/pin_backend.h"
 #include "chrome/browser/ash/login/quick_unlock/quick_unlock_factory.h"
 #include "chrome/browser/ash/login/quick_unlock/quick_unlock_storage.h"
 #include "chrome/browser/ash/login/test/cryptohome_mixin.h"
@@ -18,7 +21,6 @@
 #include "chrome/browser/extensions/api/quick_unlock_private/quick_unlock_private_ash_utils.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/common/extensions/api/quick_unlock_private.h"
 #include "chrome/test/base/mixin_based_in_process_browser_test.h"
 #include "chromeos/ash/components/login/auth/public/authentication_error.h"
@@ -35,19 +37,30 @@
 namespace ash::auth {
 
 using extensions::api::quick_unlock_private::TokenInfo;
+using CheckPinComplexityResult =
+    ash::auth::mojom::PinFactorEditor::CheckPinComplexityResult;
 
 namespace {
 
 // A complex password of length 12 containing lowercase and uppercase
 // characters, digits, and symbols.
-constexpr std::string kComplexPassword = "abcDEF123+-%";
+constexpr char kComplexPassword[] = "abcDEF123+-%";
 
 // A simple password of length 14. It passes the original check which was only
 // checking that the length was at least 8.
-constexpr std::string kSimplePassword = "simplepassword";
+constexpr char kSimplePassword[] = "simplepassword";
+
+// A short password of length 5.
+constexpr char kShortPassword[] = "short";
 
 // An invalid token.
-constexpr std::string kInvalidToken = "invalid_token";
+constexpr char kInvalidToken[] = "invalid_token";
+
+// A PIN that fails complexity requirements.
+constexpr char kWeakPin[] = "111111";
+
+// A PIN that passes complexity requirements.
+constexpr char kStrongPin[] = "1122334455";
 
 }  // namespace
 
@@ -98,6 +111,13 @@ class AuthFactorConfigTestBase : public MixinBasedInProcessBrowserTest {
 
     CHECK(result.Get<1>().has_value());
     return std::nullopt;
+  }
+
+  mojom::PinFactorEditor& pin_editor() {
+    auto* pin_backend = ::ash::quick_unlock::PinBackend::GetInstance();
+    return ash::auth::GetPinFactorEditor(
+        quick_unlock::QuickUnlockFactory::GetDelegate(),
+        g_browser_process->local_state(), *pin_backend);
   }
 
   mojom::PasswordFactorEditor& password_editor() {
@@ -155,6 +175,20 @@ class AuthFactorConfigTestBase : public MixinBasedInProcessBrowserTest {
         ash::prefs::kLocalAuthFactorsComplexity, static_cast<int>(complexity));
   }
 
+  CheckPinComplexityResult CheckPinComplexity(const std::string& auth_token,
+                                              const std::string& pin) {
+    base::test::TestFuture<CheckPinComplexityResult> future;
+    pin_editor().CheckPinComplexity(auth_token, pin, future.GetCallback());
+    return future.Take();
+  }
+
+  mojom::ConfigureResult SetPin(const std::string& auth_token,
+                                const std::string& pin) {
+    base::test::TestFuture<mojom::ConfigureResult> future;
+    pin_editor().SetPin(auth_token, pin, future.GetCallback());
+    return future.Get();
+  }
+
  protected:
   std::unique_ptr<LoggedInUserMixin> logged_in_user_mixin_;
   raw_ptr<CryptohomeMixin> cryptohome_{nullptr};
@@ -198,7 +232,7 @@ IN_PROC_BROWSER_TEST_F(AuthFactorConfigTestWithLocalPassword,
 // insufficiently complex passwords.
 IN_PROC_BROWSER_TEST_F(AuthFactorConfigTestWithLocalPassword,
                        UpdateLocalPasswordComplexityFailure) {
-  static const std::string kBadPassword = "asdfas∆";
+  static constexpr char kBadPassword[] = "asdfas∆";
 
   std::optional<std::string> auth_token = MakeAuthToken(test::kLocalPassword);
   ASSERT_TRUE(auth_token.has_value());
@@ -299,8 +333,6 @@ IN_PROC_BROWSER_TEST_F(AuthFactorConfigTestWithGaiaPassword,
 // to enforce appropriate complexity.
 IN_PROC_BROWSER_TEST_F(AuthFactorConfigTestWithGaiaPassword,
                        UpdateOnlinePasswordNoComplexityCheck) {
-  static const std::string kShortPassword = "short";
-
   std::optional<std::string> auth_token = MakeAuthToken(test::kGaiaPassword);
   ASSERT_TRUE(auth_token.has_value());
   mojom::PasswordFactorEditor& password_editor =
@@ -407,7 +439,7 @@ IN_PROC_BROWSER_TEST_F(
   std::optional<std::string> auth_token = MakeAuthToken(test::kLocalPassword);
   ASSERT_TRUE(auth_token.has_value());
 
-  auto result = CheckLocalPasswordComplexity(*auth_token, kSimplePassword);
+  auto result = CheckLocalPasswordComplexity(*auth_token, kShortPassword);
 
   EXPECT_EQ(result, mojom::PasswordComplexity::kTooShort);
 }
@@ -538,6 +570,88 @@ IN_PROC_BROWSER_TEST_F(
 
   EXPECT_EQ(SetOnlinePassword(*auth_token, kSimplePassword),
             mojom::ConfigureResult::kSuccess);
+}
+
+// Checks that CheckPinComplexity returns kInvalidTokenError for a bad token.
+IN_PROC_BROWSER_TEST_F(
+    AuthFactorConfigTestWithCryptohomePinAndLocalAuthFactorsComplexity,
+    CheckPinComplexity_InvalidToken) {
+  SetComplexityPolicy(ash::LocalAuthFactorsComplexity::kHigh);
+  std::optional<std::string> auth_token = MakeAuthToken(test::kAuthPin);
+  ASSERT_TRUE(auth_token.has_value());
+
+  auto result = CheckPinComplexity(kInvalidToken, kStrongPin);
+
+  EXPECT_EQ(result.error(), mojom::ConfigureResult::kInvalidTokenError);
+}
+
+// Checks that CheckPinComplexity returns kOk for a strong PIN.
+IN_PROC_BROWSER_TEST_F(
+    AuthFactorConfigTestWithCryptohomePinAndLocalAuthFactorsComplexity,
+    CheckPinComplexity_Success) {
+  SetComplexityPolicy(ash::LocalAuthFactorsComplexity::kHigh);
+  std::optional<std::string> auth_token = MakeAuthToken(test::kAuthPin);
+  ASSERT_TRUE(auth_token.has_value());
+
+  auto result = CheckPinComplexity(*auth_token, kStrongPin);
+
+  EXPECT_EQ(result.value(), mojom::PinComplexity::kOk);
+}
+
+// Checks that CheckPinComplexity returns kContainsRepeatingDigits for a simple
+// PIN.
+IN_PROC_BROWSER_TEST_F(
+    AuthFactorConfigTestWithCryptohomePinAndLocalAuthFactorsComplexity,
+    CheckPinComplexity_TooWeak) {
+  SetComplexityPolicy(ash::LocalAuthFactorsComplexity::kHigh);
+  std::optional<std::string> auth_token = MakeAuthToken(test::kAuthPin);
+  ASSERT_TRUE(auth_token.has_value());
+
+  auto result = CheckPinComplexity(*auth_token, "11111111");
+
+  EXPECT_EQ(result.value(), mojom::PinComplexity::kContainsRepeatingDigits);
+}
+
+// Checks that CheckPinComplexity returns kOk for a weak PIN when the policy
+// is NOT configured (fallback behavior).
+IN_PROC_BROWSER_TEST_F(
+    AuthFactorConfigTestWithCryptohomePinAndLocalAuthFactorsComplexity,
+    CheckPinComplexity_TooWeak_NoPolicy) {
+  // Do not set complexity policy.
+  std::optional<std::string> auth_token = MakeAuthToken(test::kAuthPin);
+  ASSERT_TRUE(auth_token.has_value());
+
+  auto result = CheckPinComplexity(*auth_token, kWeakPin);
+
+  EXPECT_EQ(result.value(), mojom::PinComplexity::kOk);
+}
+
+// Checks that SetPin enforces the complexity policy.
+IN_PROC_BROWSER_TEST_F(
+    AuthFactorConfigTestWithLocalPasswordAndLocalAuthFactorsComplexity,
+    SetPin_EnforcesPolicy) {
+  SetComplexityPolicy(ash::LocalAuthFactorsComplexity::kHigh);
+  std::optional<std::string> auth_token = MakeAuthToken(test::kLocalPassword);
+  ASSERT_TRUE(auth_token.has_value());
+
+  // 1. Verify SetPin rejects weak PIN.
+  EXPECT_EQ(SetPin(*auth_token, kWeakPin), mojom::ConfigureResult::kFatalError);
+
+  // 2. Verify SetPin accepts strong PIN.
+  auto accept_result = SetPin(*auth_token, kStrongPin);
+  EXPECT_EQ(accept_result, mojom::ConfigureResult::kSuccess);
+}
+
+// Checks that SetPin accepts weak PINs when no policy is configured.
+IN_PROC_BROWSER_TEST_F(
+    AuthFactorConfigTestWithLocalPasswordAndLocalAuthFactorsComplexity,
+    SetPin_NoPolicy) {
+  // Do not set complexity policy.
+  std::optional<std::string> auth_token = MakeAuthToken(test::kLocalPassword);
+  ASSERT_TRUE(auth_token.has_value());
+
+  auto result = SetPin(*auth_token, kWeakPin);
+  EXPECT_EQ(result, mojom::ConfigureResult::kSuccess);
 }
 
 // -----------------------------------------------------------------------------

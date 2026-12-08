@@ -7,23 +7,28 @@
 #import "base/apple/foundation_util.h"
 #import "base/memory/raw_ptr.h"
 #import "base/strings/sys_string_conversions.h"
+#import "base/test/metrics/histogram_tester.h"
 #import "base/test/scoped_feature_list.h"
 #import "base/test/task_environment.h"
-#import "components/autofill/core/common/autofill_prefs.h"
+#import "components/feature_engagement/public/feature_constants.h"
+#import "components/feature_engagement/test/mock_tracker.h"
 #import "components/keyed_service/core/service_access_type.h"
 #import "components/password_manager/core/browser/password_manager_test_utils.h"
 #import "components/password_manager/core/browser/password_store/test_password_store.h"
-#import "components/password_manager/core/common/password_manager_pref_names.h"
-#import "components/plus_addresses/core/common/features.h"
 #import "components/policy/core/common/policy_loader_ios_constants.h"
 #import "components/policy/policy_constants.h"
 #import "components/search_engines/template_url_service.h"
+#import "components/signin/public/base/consent_level.h"
 #import "components/signin/public/base/signin_metrics.h"
 #import "components/signin/public/base/signin_pref_names.h"
+#import "components/subscription_eligibility/subscription_eligibility_prefs.h"
 #import "components/sync/test/test_sync_service.h"
 #import "components/sync/test/test_sync_user_settings.h"
+#import "components/universal_optout/features.h"
 #import "ios/chrome/browser/authentication/ui_bundled/cells/table_view_account_item.h"
+#import "ios/chrome/browser/default_browser/model/features.h"
 #import "ios/chrome/browser/discover_feed/model/discover_feed_visibility_browser_agent.h"
+#import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
 #import "ios/chrome/browser/passwords/model/ios_chrome_profile_password_store_factory.h"
 #import "ios/chrome/browser/photos/model/photos_service_factory.h"
 #import "ios/chrome/browser/policy/model/policy_util.h"
@@ -49,11 +54,13 @@
 #import "ios/chrome/browser/shared/ui/table_view/legacy_chrome_table_view_controller_test.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
-#import "ios/chrome/browser/signin/model/fake_authentication_service_delegate.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity_manager.h"
 #import "ios/chrome/browser/sync/model/sync_service_factory.h"
+#import "ios/chrome/browser/sync/model/test_sync_service_utils.h"
 #import "ios/chrome/browser/voice/model/voice_search_prefs.h"
+#import "ios/chrome/browser/web_extension/model/extension_service_factory.h"
+#import "ios/chrome/browser/web_extension/model/fake_extension_service.h"
 #import "ios/chrome/grit/ios_branded_strings.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
@@ -67,6 +74,16 @@
 
 using web::WebTaskEnvironment;
 
+@interface SettingsTableViewController ()
+- (BOOL)triggerPassivePromoIfNeeded:(const base::Feature&)feature;
+- (void)didTapDefaultBrowserPromoCardCloseButton:(UIButton*)sender;
+@end
+
+std::unique_ptr<KeyedService> BuildFeatureEngagementMockTracker(
+    ProfileIOS* profile) {
+  return std::make_unique<feature_engagement::test::MockTracker>();
+}
+
 class SettingsTableViewControllerTest
     : public LegacyChromeTableViewControllerTest {
  public:
@@ -78,11 +95,10 @@ class SettingsTableViewControllerTest
 
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(
-        SyncServiceFactory::GetInstance(),
-        base::BindOnce(
-            [](ProfileIOS* profile) -> std::unique_ptr<KeyedService> {
-              return std::make_unique<syncer::TestSyncService>();
-            }));
+        feature_engagement::TrackerFactory::GetInstance(),
+        base::BindOnce(&BuildFeatureEngagementMockTracker));
+    builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
+                              base::BindRepeating(&CreateTestSyncService));
     builder.AddTestingFactory(
         ios::TemplateURLServiceFactory::GetInstance(),
         ios::TemplateURLServiceFactory::GetDefaultFactory());
@@ -90,12 +106,17 @@ class SettingsTableViewControllerTest
                               PhotosServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(
         AuthenticationServiceFactory::GetInstance(),
-        AuthenticationServiceFactory::GetFactoryWithDelegate(
-            std::make_unique<FakeAuthenticationServiceDelegate>()));
+        AuthenticationServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(
         IOSChromeProfilePasswordStoreFactory::GetInstance(),
         base::BindOnce(&password_manager::BuildPasswordStore<
                        ProfileIOS, password_manager::TestPasswordStore>));
+    builder.AddTestingFactory(
+        ExtensionServiceFactory::GetInstance(),
+        base::BindRepeating(
+            [](ProfileIOS* profile) -> std::unique_ptr<KeyedService> {
+              return std::make_unique<FakeExtensionService>();
+            }));
     profile_ = profile_manager_.AddProfileWithBuilder(std::move(builder));
 
     // Prepare mocks for PushNotificationClient dependency
@@ -211,6 +232,19 @@ class SettingsTableViewControllerTest
               BadgeType::kNotificationDot == default_browser_item.badgeType);
   }
 
+  TableViewDetailIconItem* GetPrivacyDetailItem() {
+    NSArray<TableViewItem*>* advanced_items = [controller().tableViewModel
+        itemsInSectionWithIdentifier:SettingsSectionIdentifier::
+                                         SettingsSectionIdentifierAdvanced];
+    for (TableViewItem* item in advanced_items) {
+      if ([item.accessibilityIdentifier
+              isEqualToString:kSettingsPrivacyCellId]) {
+        return base::apple::ObjCCast<TableViewDetailIconItem>(item);
+      }
+    }
+    return nil;
+  }
+
  protected:
   // Needed for test profile created by TestProfileIOS().
   web::WebTaskEnvironment task_environment_;
@@ -261,11 +295,249 @@ TEST_F(SettingsTableViewControllerTest, AccountSectionIfSignedIn) {
   auto* account_item = static_cast<TableViewAccountItem*>(account_items[0]);
   auto* google_services_item =
       static_cast<TableViewDetailIconItem*>(account_items[1]);
-  EXPECT_NSEQ(fake_identity_.userFullName, account_item.text);
-  EXPECT_NSEQ(fake_identity_.userEmail, account_item.detailText);
+  EXPECT_NSEQ(fake_identity_.userFullName, account_item.name);
+  EXPECT_NSEQ(fake_identity_.userEmail, account_item.email);
   EXPECT_NSEQ(l10n_util::GetNSString(IDS_IOS_GOOGLE_SERVICES_SETTINGS_TITLE),
               google_services_item.text);
   EXPECT_NSEQ(nil, google_services_item.detailText);
+}
+
+// Verifies the correct relative section placement of the Default Passive
+// section when the user is signed in.
+TEST_F(SettingsTableViewControllerTest,
+       DefaultPassiveSectionPlacementWhenSignedIn) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      kIOSSettingsDefaultBrowserPromoV2,
+      {{kIOSSettingsDefaultBrowserPromoTypeParam, "1"}});
+
+  feature_engagement::test::MockTracker* tracker =
+      static_cast<feature_engagement::test::MockTracker*>(
+          feature_engagement::TrackerFactory::GetForProfile(profile_));
+  EXPECT_CALL(
+      *tracker,
+      ShouldTriggerHelpUI(testing::Ref(
+          feature_engagement::kIPHiOSPromoSettingsCellDefaultBrowserFeature)))
+      .WillRepeatedly(testing::Return(true));
+  EXPECT_CALL(
+      *tracker,
+      Dismissed(testing::Ref(
+          feature_engagement::kIPHiOSPromoSettingsCellDefaultBrowserFeature)))
+      .Times(testing::AnyNumber());
+
+  auth_service_->SignIn(fake_identity_,
+                        signin_metrics::AccessPoint::kStartPage);
+  sync_service_->SetSignedIn(signin::ConsentLevel::kSignin);
+
+  CreateController();
+  CheckController();
+
+  TableViewModel<TableViewItem*>* model = controller().tableViewModel;
+
+  ASSERT_TRUE(
+      [model hasSectionForSectionIdentifier:
+                 SettingsSectionIdentifier::SettingsSectionIdentifierAccount]);
+  ASSERT_TRUE([model hasSectionForSectionIdentifier:
+                         SettingsSectionIdentifier::
+                             SettingsSectionIdentifierDefaultPassiveCell]);
+
+  NSInteger account_index =
+      [model sectionForSectionIdentifier:SettingsSectionIdentifier::
+                                             SettingsSectionIdentifierAccount];
+  NSInteger default_passive_index =
+      [model sectionForSectionIdentifier:
+                 SettingsSectionIdentifier::
+                     SettingsSectionIdentifierDefaultPassiveCell];
+
+  EXPECT_EQ(default_passive_index, account_index + 1);
+}
+
+// Test that the Card promo persists within the same session even if
+// ShouldTriggerHelpUI subsequently returns false.
+TEST_F(SettingsTableViewControllerTest,
+       DefaultBrowserCardPromoSameSessionPersistence) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      kIOSSettingsDefaultBrowserPromoV2,
+      {{kIOSSettingsDefaultBrowserPromoTypeParam, "0"}});
+
+  feature_engagement::test::MockTracker* tracker =
+      static_cast<feature_engagement::test::MockTracker*>(
+          feature_engagement::TrackerFactory::GetForProfile(profile_));
+  EXPECT_CALL(
+      *tracker,
+      ShouldTriggerHelpUI(testing::Ref(
+          feature_engagement::kIPHiOSPromoSettingsCardDefaultBrowserFeature)))
+      .WillOnce(testing::Return(true))
+      .WillRepeatedly(testing::Return(false));
+  EXPECT_CALL(
+      *tracker,
+      Dismissed(testing::Ref(
+          feature_engagement::kIPHiOSPromoSettingsCardDefaultBrowserFeature)))
+      .Times(testing::AnyNumber());
+
+  auth_service_->SignIn(fake_identity_,
+                        signin_metrics::AccessPoint::kStartPage);
+  sync_service_->SetSignedIn(signin::ConsentLevel::kSignin);
+
+  CreateController();
+  CheckController();
+
+  TableViewModel<TableViewItem*>* model = controller().tableViewModel;
+  ASSERT_TRUE([model hasSectionForSectionIdentifier:
+                         SettingsSectionIdentifier::
+                             SettingsSectionIdentifierDefaultPassiveCard]);
+
+  // Verify that calling triggerPassivePromoIfNeeded again in the same session
+  // returns YES even when ShouldTriggerHelpUI now returns false, because
+  // card_shown_in_current_session is YES.
+  BOOL triggered = [static_cast<SettingsTableViewController*>(controller())
+      triggerPassivePromoIfNeeded:
+          feature_engagement::kIPHiOSPromoSettingsCardDefaultBrowserFeature];
+  ASSERT_TRUE(triggered);
+}
+
+// Test that dismissing the Card promo resets session state and logs UMA,
+// preventing subsequent automatic triggers without ShouldTriggerHelpUI.
+TEST_F(SettingsTableViewControllerTest,
+       DefaultBrowserCardPromoDismissalResetsSessionState) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      kIOSSettingsDefaultBrowserPromoV2,
+      {{kIOSSettingsDefaultBrowserPromoTypeParam, "0"}});
+
+  base::HistogramTester histogram_tester;
+
+  feature_engagement::test::MockTracker* tracker =
+      static_cast<feature_engagement::test::MockTracker*>(
+          feature_engagement::TrackerFactory::GetForProfile(profile_));
+  EXPECT_CALL(
+      *tracker,
+      ShouldTriggerHelpUI(testing::Ref(
+          feature_engagement::kIPHiOSPromoSettingsCardDefaultBrowserFeature)))
+      .WillOnce(testing::Return(true))
+      .WillRepeatedly(testing::Return(false));
+  EXPECT_CALL(
+      *tracker,
+      Dismissed(testing::Ref(
+          feature_engagement::kIPHiOSPromoSettingsCardDefaultBrowserFeature)))
+      .Times(testing::AnyNumber());
+
+  auth_service_->SignIn(fake_identity_,
+                        signin_metrics::AccessPoint::kStartPage);
+  sync_service_->SetSignedIn(signin::ConsentLevel::kSignin);
+
+  CreateController();
+  CheckController();
+
+  TableViewModel<TableViewItem*>* model = controller().tableViewModel;
+  ASSERT_TRUE([model hasSectionForSectionIdentifier:
+                         SettingsSectionIdentifier::
+                             SettingsSectionIdentifierDefaultPassiveCard]);
+
+  // Simulate tapping the close button on the card promo.
+  [static_cast<SettingsTableViewController*>(controller())
+      didTapDefaultBrowserPromoCardCloseButton:nil];
+
+  histogram_tester.ExpectUniqueSample(
+      "IOS.Settings.DefaultBrowserSettingsPassivePromo", 0 /* kClosed */, 1);
+
+  // Calling triggerPassivePromoIfNeeded should now return NO because
+  // card_shown_in_current_session was reset to NO and ShouldTriggerHelpUI
+  // returns false.
+  BOOL triggered = [static_cast<SettingsTableViewController*>(controller())
+      triggerPassivePromoIfNeeded:
+          feature_engagement::kIPHiOSPromoSettingsCardDefaultBrowserFeature];
+  ASSERT_FALSE(triggered);
+}
+
+// Verifies the correct relative section placement of the Default Passive
+// section when the user is signed out.
+TEST_F(SettingsTableViewControllerTest,
+       DefaultPassiveSectionPlacementWhenSignedOut) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      kIOSSettingsDefaultBrowserPromoV2,
+      {{kIOSSettingsDefaultBrowserPromoTypeParam, "1"}});
+
+  feature_engagement::test::MockTracker* tracker =
+      static_cast<feature_engagement::test::MockTracker*>(
+          feature_engagement::TrackerFactory::GetForProfile(profile_));
+  EXPECT_CALL(
+      *tracker,
+      ShouldTriggerHelpUI(testing::Ref(
+          feature_engagement::kIPHiOSPromoSettingsCellDefaultBrowserFeature)))
+      .WillRepeatedly(testing::Return(true));
+  EXPECT_CALL(
+      *tracker,
+      Dismissed(testing::Ref(
+          feature_engagement::kIPHiOSPromoSettingsCellDefaultBrowserFeature)))
+      .Times(testing::AnyNumber());
+
+  auth_service_->SignOut(signin_metrics::ProfileSignout::kTest);
+  ASSERT_FALSE(auth_service_->HasPrimaryIdentity());
+
+  CreateController();
+  CheckController();
+
+  TableViewModel<TableViewItem*>* model = controller().tableViewModel;
+
+  ASSERT_TRUE(
+      [model hasSectionForSectionIdentifier:
+                 SettingsSectionIdentifier::SettingsSectionIdentifierSignIn]);
+  ASSERT_TRUE(
+      [model hasSectionForSectionIdentifier:
+                 SettingsSectionIdentifier::SettingsSectionIdentifierAccount]);
+  ASSERT_TRUE([model hasSectionForSectionIdentifier:
+                         SettingsSectionIdentifier::
+                             SettingsSectionIdentifierDefaultPassiveCell]);
+
+  NSInteger signin_index =
+      [model sectionForSectionIdentifier:SettingsSectionIdentifier::
+                                             SettingsSectionIdentifierSignIn];
+  NSInteger account_index =
+      [model sectionForSectionIdentifier:SettingsSectionIdentifier::
+                                             SettingsSectionIdentifierAccount];
+  NSInteger default_passive_index =
+      [model sectionForSectionIdentifier:
+                 SettingsSectionIdentifier::
+                     SettingsSectionIdentifierDefaultPassiveCell];
+
+  EXPECT_EQ(account_index, signin_index + 1);
+  EXPECT_EQ(default_passive_index, account_index + 1);
+}
+
+// Verifies that the FET feature is properly dismissed (Dismissed(...)) when
+// closing/dismissing settings.
+TEST_F(SettingsTableViewControllerTest,
+       DefaultBrowserPassivePromoDismissedWhenSettingsClosed) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      kIOSSettingsDefaultBrowserPromoV2,
+      {{kIOSSettingsDefaultBrowserPromoTypeParam, "1"}});
+
+  feature_engagement::test::MockTracker* tracker =
+      static_cast<feature_engagement::test::MockTracker*>(
+          feature_engagement::TrackerFactory::GetForProfile(profile_));
+  EXPECT_CALL(
+      *tracker,
+      ShouldTriggerHelpUI(testing::Ref(
+          feature_engagement::kIPHiOSPromoSettingsCellDefaultBrowserFeature)))
+      .WillRepeatedly(testing::Return(true));
+
+  // Expect that Dismissed is called exactly once when settings is dismissed.
+  EXPECT_CALL(
+      *tracker,
+      Dismissed(testing::Ref(
+          feature_engagement::kIPHiOSPromoSettingsCellDefaultBrowserFeature)))
+      .Times(1);
+
+  CreateController();
+  CheckController();
+
+  // Dismiss settings.
+  [static_cast<SettingsTableViewController*>(controller())
+      settingsWillBeDismissed];
 }
 
 // Verifies that the sign-in setting item is replaced by the managed sign-in
@@ -392,6 +664,37 @@ TEST_F(SettingsTableViewControllerTest, HasDownloadsMenuItem) {
        sectionIdentifier:SettingsSectionIdentifierInfo]);
 }
 
+// Verifies that if kDomainLevelSitePermissions is enabled, then there is a
+// Site Settings item in the Info section.
+TEST_F(SettingsTableViewControllerTest, HasSiteSettingsMenuItem) {
+  base::test::ScopedFeatureList features;
+  features.InitAndEnableFeature(kDomainLevelSitePermissions);
+
+  CreateController();
+  CheckController();
+
+  EXPECT_TRUE([controller().tableViewModel
+      hasItemForItemType:SettingsItemTypeSiteSettings
+       sectionIdentifier:SettingsSectionIdentifierInfo]);
+}
+
+// Verifies that Backend Promo Debug Tools item is in the Debug section when
+// enabled.
+TEST_F(SettingsTableViewControllerTest, HasBackendPromoDebugToolsItem) {
+  [[NSUserDefaults standardUserDefaults] setBool:YES
+                                          forKey:@"ShowBackendPromoDebugTools"];
+
+  CreateController();
+  CheckController();
+
+  EXPECT_TRUE([controller().tableViewModel
+      hasItemForItemType:SettingsItemTypeBackendPromoDebugTools
+       sectionIdentifier:SettingsSectionIdentifierDebug]);
+
+  [[NSUserDefaults standardUserDefaults]
+      removeObjectForKey:@"ShowBackendPromoDebugTools"];
+}
+
 // Verifies that the default browser blue dot is displayed when indicated.
 TEST_F(SettingsTableViewControllerTest, TestHasDefaultBrowserBlueDot) {
   VerifyDefaultBrowwserBlueDot(true);
@@ -412,9 +715,15 @@ TEST_F(SettingsTableViewControllerTest,
 
   OCMExpect([mock_popup_menu_handler_ updateToolsMenuBlueDotVisibility]);
 
+  TableViewModel<TableViewItem*>* model = controller().tableViewModel;
+  NSInteger defaults_section =
+      [model sectionForSectionIdentifier:SettingsSectionIdentifier::
+                                             SettingsSectionIdentifierDefaults];
+
   // Tap on the default browser settings.
   [controller() tableView:controller().tableView
-      didSelectRowAtIndexPath:[NSIndexPath indexPathForItem:0 inSection:1]];
+      didSelectRowAtIndexPath:[NSIndexPath indexPathForItem:0
+                                                  inSection:defaults_section]];
 
   EXPECT_OCMOCK_VERIFY((id)mock_popup_menu_handler_);
 }
@@ -429,9 +738,15 @@ TEST_F(SettingsTableViewControllerTest,
 
   OCMReject([mock_popup_menu_handler_ updateToolsMenuBlueDotVisibility]);
 
+  TableViewModel<TableViewItem*>* model = controller().tableViewModel;
+  NSInteger defaults_section =
+      [model sectionForSectionIdentifier:SettingsSectionIdentifier::
+                                             SettingsSectionIdentifierDefaults];
+
   // Tap on the default browser settings.
   [controller() tableView:controller().tableView
-      didSelectRowAtIndexPath:[NSIndexPath indexPathForItem:0 inSection:1]];
+      didSelectRowAtIndexPath:[NSIndexPath indexPathForItem:0
+                                                  inSection:defaults_section]];
 
   EXPECT_OCMOCK_VERIFY((id)mock_popup_menu_handler_);
 }
@@ -456,11 +771,167 @@ TEST_F(SettingsTableViewControllerTest, SearchEngineChangedDoesntCrash) {
 TEST_F(SettingsTableViewControllerTest, ObservedPreferencesChangedDoesntCrash) {
   CreateControllerWithoutView();
   profile_->GetPrefs()->SetString(prefs::kVoiceSearchLocale, "en-US");
-  profile_->GetPrefs()->SetBoolean(
-      password_manager::prefs::kCredentialsEnableService, NO);
-  profile_->GetPrefs()->SetBoolean(autofill::prefs::kAutofillProfileEnabled,
-                                   NO);
-  profile_->GetPrefs()->SetBoolean(autofill::prefs::kAutofillCreditCardEnabled,
-                                   NO);
   CheckController();
+}
+
+// Verifies that the Basics section only shows the Autofill and Passwords row.
+TEST_F(SettingsTableViewControllerTest, BasicsSection) {
+  CreateController();
+  CheckController();
+
+  NSArray* basics_items = [controller().tableViewModel
+      itemsInSectionWithIdentifier:SettingsSectionIdentifier::
+                                       SettingsSectionIdentifierBasics];
+  ASSERT_EQ(1U, basics_items.count);
+
+  TableViewItem* item = static_cast<TableViewItem*>(basics_items[0]);
+  EXPECT_EQ(SettingsItemTypeAutofillAndPasswords, item.type);
+}
+
+// Test that the account item displays the AI tier ring when the user is
+// eligible and has no authentication error, and updates when the tier changes.
+TEST_F(SettingsTableViewControllerTest, ShowsAITierRingWhenEligibleAndNoError) {
+  base::test::ScopedFeatureList feature_list{
+      kAiSubscriptionAvatarRingFollowupIOS};
+  profile_->GetPrefs()->SetInteger(
+      subscription_eligibility::prefs::kAiSubscriptionTier, 1);
+
+  CreateController();
+  CheckController();
+
+  NSArray* account_items = [controller().tableViewModel
+      itemsInSectionWithIdentifier:SettingsSectionIdentifier::
+                                       SettingsSectionIdentifierAccount];
+  ASSERT_NE(0U, account_items.count);
+
+  TableViewAccountItem* identity_account_item =
+      base::apple::ObjCCast<TableViewAccountItem>(account_items[0]);
+  ASSERT_TRUE(identity_account_item != nil);
+  EXPECT_EQ(TableViewAccountDetailImage::kAITierRing,
+            identity_account_item.detailImage);
+
+  // Updating the AI subscription tier to 0 should remove the ring.
+  profile_->GetPrefs()->SetInteger(
+      subscription_eligibility::prefs::kAiSubscriptionTier, 0);
+  EXPECT_EQ(TableViewAccountDetailImage::kNone,
+            identity_account_item.detailImage);
+}
+
+// Test that the account item hides the AI tier ring when an account error
+// exists and shows it once the error is resolved.
+TEST_F(SettingsTableViewControllerTest, HidesAITierRingWhenAccountErrorExists) {
+  base::test::ScopedFeatureList feature_list{
+      kAiSubscriptionAvatarRingFollowupIOS};
+  profile_->GetPrefs()->SetInteger(
+      subscription_eligibility::prefs::kAiSubscriptionTier, 1);
+
+  const char kSyncPassphrase[] = "passphrase";
+  sync_service_->GetUserSettings()->SetPassphraseRequired(kSyncPassphrase);
+
+  CreateController();
+  CheckController();
+
+  NSArray* account_items = [controller().tableViewModel
+      itemsInSectionWithIdentifier:SettingsSectionIdentifier::
+                                       SettingsSectionIdentifierAccount];
+  ASSERT_NE(0U, account_items.count);
+
+  TableViewAccountItem* identity_account_item =
+      base::apple::ObjCCast<TableViewAccountItem>(account_items[0]);
+  ASSERT_TRUE(identity_account_item != nil);
+  EXPECT_EQ(TableViewAccountDetailImage::kError,
+            identity_account_item.detailImage);
+
+  // Resolve the account error and fire a sync state change.
+  sync_service_->GetUserSettings()->SetDecryptionPassphrase(kSyncPassphrase);
+  sync_service_->FireStateChanged();
+
+  account_items = [controller().tableViewModel
+      itemsInSectionWithIdentifier:SettingsSectionIdentifier::
+                                       SettingsSectionIdentifierAccount];
+  ASSERT_NE(0U, account_items.count);
+  identity_account_item =
+      base::apple::ObjCCast<TableViewAccountItem>(account_items[0]);
+  ASSERT_TRUE(identity_account_item != nil);
+  EXPECT_EQ(TableViewAccountDetailImage::kAITierRing,
+            identity_account_item.detailImage);
+}
+
+// Tests that the privacy detail item displays a warning badge when the
+// extension service has a load error, and clears the badge when the error is
+// resolved.
+TEST_F(SettingsTableViewControllerTest, TestPrivacyItemErrorBadge) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      universal_optout::features::kUniversalOptOutSettings);
+
+  CreateController();
+  CheckController();
+
+  FakeExtensionService* fake_service = static_cast<FakeExtensionService*>(
+      ExtensionServiceFactory::GetForProfile(profile_.get()));
+  ASSERT_TRUE(fake_service != nullptr);
+
+  TableViewDetailIconItem* privacy_item = GetPrivacyDetailItem();
+  ASSERT_TRUE(privacy_item != nil);
+  EXPECT_TRUE(privacy_item.badgeType == BadgeType::kNone);
+
+  // Simulate extension load error.
+  fake_service->SetHasGPCLoadError(true);
+  EXPECT_TRUE(privacy_item.badgeType == BadgeType::kWarning);
+
+  // Simulate error resolution.
+  fake_service->SetHasGPCLoadError(false);
+  EXPECT_TRUE(privacy_item.badgeType == BadgeType::kNone);
+}
+
+// Tests that the privacy detail item does not display a warning badge when
+// kUniversalOptOutSettings is disabled even if the extension service reports a
+// load error.
+TEST_F(SettingsTableViewControllerTest,
+       TestPrivacyItemUniversalOptOutSettingsDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      universal_optout::features::kUniversalOptOutSettings);
+
+  CreateController();
+  CheckController();
+
+  FakeExtensionService* fake_service = static_cast<FakeExtensionService*>(
+      ExtensionServiceFactory::GetForProfile(profile_.get()));
+  ASSERT_TRUE(fake_service != nullptr);
+
+  TableViewDetailIconItem* privacy_item = GetPrivacyDetailItem();
+  ASSERT_TRUE(privacy_item != nil);
+  EXPECT_TRUE(privacy_item.badgeType == BadgeType::kNone);
+
+  // Simulate extension load error while the feature is disabled.
+  fake_service->SetHasGPCLoadError(true);
+  EXPECT_TRUE(privacy_item.badgeType == BadgeType::kNone);
+}
+
+// Tests that the privacy detail item does not display a warning badge when the
+// extension service is in silent mode even if it reports a load error.
+TEST_F(SettingsTableViewControllerTest, TestPrivacyItemSilentModeNoErrorBadge) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures(
+      /*enabled_features=*/
+      {universal_optout::features::kUniversalOptOutExtensionSilent},
+      /*disabled_features=*/
+      {universal_optout::features::kUniversalOptOutSettings});
+
+  CreateController();
+  CheckController();
+
+  FakeExtensionService* fake_service = static_cast<FakeExtensionService*>(
+      ExtensionServiceFactory::GetForProfile(profile_.get()));
+  ASSERT_TRUE(fake_service != nullptr);
+
+  TableViewDetailIconItem* privacy_item = GetPrivacyDetailItem();
+  ASSERT_TRUE(privacy_item != nil);
+  EXPECT_TRUE(privacy_item.badgeType == BadgeType::kNone);
+
+  // Simulate extension load error while in silent mode.
+  fake_service->SetHasGPCLoadError(true);
+  EXPECT_TRUE(privacy_item.badgeType == BadgeType::kNone);
 }

@@ -1,11 +1,11 @@
 Name: Wuffs (Wrangling Untrusted File Formats Safely)
 Short name: Wuffs
 URL: https://github.com/google/wuffs-mirror-release-c
-Version: 0.3.3
-Revision: e3f919ccfe3ef542cfc983a82146070258fb57f8
-Update Mechanism: Manual
+Version: v0.3.6
+Revision: 3bbda65fd6e7266f6cd80bc48f0c7ebce4e8f24b
+Update Mechanism: Autoroll
 Security critical: yes
-License: Apache-2.0
+License: MIT, Apache-2.0
 License File: src/LICENSE
 Shipped: yes
 

@@ -9,7 +9,6 @@
 #include "base/time/time.h"
 #include "base/values.h"
 #include "components/prefs/scoped_user_pref_update.h"
-#include "components/sharing_message/fake_device_info.h"
 #include "components/sharing_message/pref_names.h"
 #include "components/sharing_message/proto/sharing_message.pb.h"
 #include "components/sync/protocol/device_info_specifics.pb.h"
@@ -42,8 +41,8 @@ class SharingSyncPreferenceTest : public testing::Test {
         {kDeviceSenderIdFcmToken, kDeviceSenderIdP256dh,
          kDeviceSenderIdAuthToken},
         /*chime_representative_target_id=*/std::string(),
-        std::set<sync_pb::SharingSpecificFields::EnabledFeatures>{
-            sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2});
+        std::set<syncer::DeviceInfo::SharingFeature>{
+            syncer::DeviceInfo::SharingFeature::kRemoteCopy});
   }
 
   void AddEnabledFeature(int feature) {
@@ -89,6 +88,24 @@ TEST_F(SharingSyncPreferenceTest, SyncAndRemoveLocalDevice) {
   // Clearing SharingInfo should trigger RefreshLocalDeviceInfoCount.
   sharing_sync_preference_.ClearLocalSharingInfo();
   EXPECT_EQ(2, fake_device_info_sync_service_.RefreshLocalDeviceInfoCount());
+  EXPECT_FALSE(SharingSyncPreference::GetLocalSharingInfoForSync(&prefs_));
+}
+
+TEST_F(SharingSyncPreferenceTest,
+       SetAndClearLocalSharingInfo_NullLocalDeviceInfoUpdatesPref) {
+  fake_device_info_sync_service_.GetLocalDeviceInfoProvider()->SetReady(false);
+  ASSERT_FALSE(fake_device_info_sync_service_.GetLocalDeviceInfoProvider()
+                   ->GetLocalDeviceInfo());
+
+  syncer::DeviceInfo::SharingInfo sharing_info = GetDefaultSharingInfo();
+  sharing_sync_preference_.SetLocalSharingInfo(sharing_info);
+  EXPECT_EQ(sharing_info,
+            SharingSyncPreference::GetLocalSharingInfoForSync(&prefs_));
+
+  // Simulate sign-out where LocalDeviceInfoProvider is cleared before
+  // ClearLocalSharingInfo() is invoked.
+  sharing_sync_preference_.ClearLocalSharingInfo();
+  EXPECT_FALSE(SharingSyncPreference::GetLocalSharingInfoForSync(&prefs_));
 }
 
 TEST_F(SharingSyncPreferenceTest, FCMRegistrationGetSet) {

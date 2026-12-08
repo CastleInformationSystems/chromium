@@ -11,6 +11,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -25,7 +26,6 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
-import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.RuntimeEnvironment;
@@ -34,17 +34,15 @@ import org.robolectric.annotation.Config;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.base.test.util.Features;
-import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.base.test.util.DisabledTest;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabCreator;
 import org.chromium.chrome.browser.tabmodel.TabCreatorManager;
 import org.chromium.chrome.browser.tabstrip.StripVisibilityState;
 import org.chromium.chrome.browser.toolbar.optional_button.ButtonData;
-import org.chromium.chrome.browser.toolbar.optional_button.ButtonDataProvider;
+import org.chromium.chrome.browser.toolbar.optional_button.ButtonDataProvider.ButtonDataObserver;
 import org.chromium.chrome.browser.user_education.IphCommandBuilder;
 import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.components.feature_engagement.FeatureConstants;
@@ -55,7 +53,6 @@ import java.util.function.Supplier;
 
 /** Unit tests for {@link OptionalNewTabButtonController}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 public final class OptionalNewTabButtonControllerUnitTest {
     private static final int WIDTH_DELTA = 50;
 
@@ -69,7 +66,7 @@ public final class OptionalNewTabButtonControllerUnitTest {
     @Mock TabCreator mTabCreator;
     @Mock private Supplier<Tab> mTabSupplier;
     @Mock private Tracker mTracker;
-    @Mock private ButtonDataProvider.ButtonDataObserver mButtonDataObserver;
+    @Mock private ButtonDataObserver mButtonDataObserver;
 
     private final SettableMonotonicObservableSupplier<Integer> mTabStripVisibilitySupplier =
             ObservableSuppliers.createMonotonic();
@@ -79,7 +76,7 @@ public final class OptionalNewTabButtonControllerUnitTest {
 
     @Before
     public void setUp() {
-        mContext = RuntimeEnvironment.application;
+        mContext = RuntimeEnvironment.getApplication();
 
         doReturn(JUnitTestGURLs.EXAMPLE_URL).when(mTab).getUrl();
         doReturn(mContext).when(mTab).getContext();
@@ -103,8 +100,8 @@ public final class OptionalNewTabButtonControllerUnitTest {
         TrackerFactory.setTrackerForTests(mTracker);
     }
 
-    @EnableFeatures(ChromeFeatureList.ADAPTIVE_BUTTON_IN_TOP_TOOLBAR_CUSTOMIZATION_V2)
     @Test
+    @DisabledTest(message = "crbug.com/550515015")
     public void testIphCommandHelper() {
         assertNull(
                 mOptionalNewTabButtonController
@@ -126,7 +123,6 @@ public final class OptionalNewTabButtonControllerUnitTest {
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.ADAPTIVE_BUTTON_IN_TOP_TOOLBAR_CUSTOMIZATION_V2)
     public void testIphEvent() {
         doReturn(true)
                 .when(mTracker)
@@ -134,7 +130,7 @@ public final class OptionalNewTabButtonControllerUnitTest {
                         FeatureConstants
                                 .ADAPTIVE_BUTTON_IN_TOP_TOOLBAR_CUSTOMIZATION_NEW_TAB_FEATURE);
 
-        View view = Mockito.mock(View.class);
+        View view = new View(mContext);
         mOptionalNewTabButtonController
                 .get(mTab)
                 .getButtonSpec()
@@ -152,16 +148,7 @@ public final class OptionalNewTabButtonControllerUnitTest {
 
     @Test
     @Config(qualifiers = "sw600dp")
-    @Features.DisableFeatures(ChromeFeatureList.TOOLBAR_TABLET_RESIZE_REFACTOR)
-    public void testShouldShowButton_tablet_resizeRefactorDisabled() {
-        mTabStripVisibilitySupplier.set(StripVisibilityState.HIDDEN_BY_FADE);
-        assertFalse(mOptionalNewTabButtonController.shouldShowButton(mTab));
-    }
-
-    @Test
-    @Config(qualifiers = "sw600dp")
-    @Features.EnableFeatures(ChromeFeatureList.TOOLBAR_TABLET_RESIZE_REFACTOR)
-    public void testShouldShowButton_tablet_resizeRefactorEnabled() {
+    public void testShouldShowButton_tablet() {
         // Hide the tab strip.
         mTabStripVisibilitySupplier.set(StripVisibilityState.HIDDEN_BY_FADE);
         assertTrue(mOptionalNewTabButtonController.shouldShowButton(mTab));
@@ -173,7 +160,6 @@ public final class OptionalNewTabButtonControllerUnitTest {
 
     @Test
     @Config(qualifiers = "sw600dp")
-    @Features.EnableFeatures(ChromeFeatureList.TOOLBAR_TABLET_RESIZE_REFACTOR)
     public void testShouldShowButton_onTabStripVisibilityStateChanged() {
         mOptionalNewTabButtonController.addObserver(mButtonDataObserver);
 
@@ -183,7 +169,7 @@ public final class OptionalNewTabButtonControllerUnitTest {
         assertTrue(buttonData.canShow());
         verify(mButtonDataObserver).buttonDataChanged(eq(true));
 
-        Mockito.clearInvocations(mButtonDataObserver);
+        clearInvocations(mButtonDataObserver);
 
         // Show the tab strip.
         mTabStripVisibilitySupplier.set(StripVisibilityState.VISIBLE);

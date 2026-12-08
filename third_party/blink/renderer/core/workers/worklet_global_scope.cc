@@ -11,6 +11,7 @@
 #include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
 #include "third_party/blink/public/mojom/devtools/inspector_issue.mojom-blink.h"
 #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
+#include "third_party/blink/public/mojom/loader/code_cache.mojom-blink.h"
 #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
 #include "third_party/blink/public/platform/task_type.h"
 #include "third_party/blink/renderer/bindings/core/v8/worker_or_worklet_script_controller.h"
@@ -132,6 +133,8 @@ WorkletGlobalScope::WorkletGlobalScope(
 
   SetOutsideContentSecurityPolicies(
       mojo::Clone(creation_params->outside_content_security_policies));
+  SetOutsideSettingsReporter(
+      std::move(creation_params->outside_settings_reporter));
 
   // https://drafts.css-houdini.org/worklets/#creating-a-workletglobalscope
   // Step 6: "Invoke the initialize a global object's CSP list algorithm given
@@ -167,7 +170,6 @@ WorkletGlobalScope::~WorkletGlobalScope() = default;
 const BrowserInterfaceBrokerProxy&
 WorkletGlobalScope::GetBrowserInterfaceBroker() const {
   if (browser_interface_broker_proxy_.is_bound()) {
-    CHECK(IsSharedStorageWorkletGlobalScope());
     return browser_interface_broker_proxy_;
   }
 
@@ -195,7 +197,13 @@ bool WorkletGlobalScope::IsContextThread() const {
 void WorkletGlobalScope::AddConsoleMessageImpl(ConsoleMessage* console_message,
                                                bool discard_duplicates) {
   if (IsMainThreadWorkletGlobalScope()) {
+    if (!frame_) {
+      return;
+    }
     frame_->Console().AddMessage(console_message, discard_duplicates);
+    return;
+  }
+  if (!worker_thread_) {
     return;
   }
   worker_thread_->GetWorkerReportingProxy().ReportConsoleMessage(
@@ -207,21 +215,35 @@ void WorkletGlobalScope::AddConsoleMessageImpl(ConsoleMessage* console_message,
 
 void WorkletGlobalScope::AddInspectorIssue(AuditsIssue issue) {
   if (IsMainThreadWorkletGlobalScope()) {
+    if (!frame_) {
+      return;
+    }
     frame_->DomWindow()->AddInspectorIssue(std::move(issue));
   } else {
+    if (!worker_thread_) {
+      return;
+    }
     worker_thread_->GetInspectorIssueStorage()->AddInspectorIssue(
         this, std::move(issue));
   }
 }
 
-void WorkletGlobalScope::ExceptionThrown(ErrorEvent* error_event) {
+void WorkletGlobalScope::ExceptionThrown(
+    ErrorEvent* error_event,
+    SanitizeScriptErrors sanitize_script_errors) {
   if (IsMainThreadWorkletGlobalScope()) {
+    if (!frame_) {
+      return;
+    }
     MainThreadDebugger::Instance(GetIsolate())
         ->ExceptionThrown(this, error_event);
     return;
   }
+  if (!worker_thread_) {
+    return;
+  }
   if (WorkerThreadDebugger* debugger =
-          WorkerThreadDebugger::From(GetThread()->GetIsolate())) {
+          WorkerThreadDebugger::From(worker_thread_->GetIsolate())) {
     debugger->ExceptionThrown(worker_thread_, error_event);
   }
 }
@@ -303,7 +325,7 @@ void WorkletGlobalScope::FetchAndInvokeScript(
   // Step 3 to 5 are implemented in
   // WorkletModuleTreeClient::NotifyModuleTreeLoadFinished.
   auto* client = MakeGarbageCollected<WorkletModuleTreeClient>(
-      ScriptController()->GetScriptState(),
+      ScriptController()->GetScriptState(), module_url_record,
       std::move(outside_settings_task_runner), pending_tasks);
 
   auto request_context_type = mojom::blink::RequestContextType::SCRIPT;
@@ -349,7 +371,6 @@ ukm::SourceId WorkletGlobalScope::UkmSourceID() const {
 
 mojo::PendingRemote<mojom::blink::BlobURLStore>
 WorkletGlobalScope::TakeBlobUrlStorePendingRemote() {
-  DCHECK(blob_url_store_pending_remote_.is_valid());
   return std::move(blob_url_store_pending_remote_);
 }
 

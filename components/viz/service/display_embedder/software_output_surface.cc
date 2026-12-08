@@ -81,7 +81,7 @@ void SoftwareOutputSurface::SwapBuffers(OutputSurfaceFrame frame) {
       base::BindOnce(&SoftwareOutputSurface::SwapBuffersCallback,
                      weak_factory_.GetWeakPtr(), swap_time,
                      frame.data.swap_trace_id),
-      frame.data);
+      std::move(frame.data));
 
   gfx::VSyncProvider* vsync_provider = software_device()->GetVSyncProvider();
   if (vsync_provider && update_vsync_parameters_callback_) {
@@ -109,7 +109,7 @@ void SoftwareOutputSurface::SwapBuffersCallback(base::TimeTicks swap_time,
   params.swap_response.timings = {swap_time, swap_time};
   params.swap_response.result = gfx::SwapResult::SWAP_ACK;
   params.swap_trace_id = swap_trace_id;
-  client_->DidReceiveSwapBuffersAck(params,
+  client_->DidReceiveSwapBuffersAck(std::move(params),
                                     /*release_fence=*/gfx::GpuFenceHandle());
 
   base::TimeTicks now = base::TimeTicks::Now();

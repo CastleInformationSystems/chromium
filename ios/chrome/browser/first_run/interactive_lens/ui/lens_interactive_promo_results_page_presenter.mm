@@ -51,7 +51,6 @@ const CGFloat kOpacityAnimationDuration = 0.4;
   if (self) {
     _baseViewController = baseViewController;
     _resultViewController = resultViewController;
-    _visibleAreaLayoutGuide = [[UILayoutGuide alloc] init];
   }
 
   return self;
@@ -174,6 +173,14 @@ const CGFloat kOpacityAnimationDuration = 0.4;
   // No-op. Sheet size is constant in this presentation.
 }
 
+- (void)hideSearchBar {
+  // No-op.
+}
+
+- (void)showSearchBar {
+  // No-op.
+}
+
 - (void)adjustForSelectionResult {
   [self adjustSelectionOcclusionInsets];
 }
@@ -214,9 +221,9 @@ const CGFloat kOpacityAnimationDuration = 0.4;
       kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
 
   // Activate the final layout constraints.
-  AddSameConstraintsToSides(
-      _resultViewController.view, _baseViewController.view,
-      LayoutSides::kLeading | LayoutSides::kTrailing | LayoutSides::kBottom);
+  AddSameConstraintsToSides(_resultViewController.view,
+                            _baseViewController.view,
+                            LayoutSides::kBottom | LayoutSides::kHorizontal);
   [NSLayoutConstraint activateConstraints:@[
     [_resultViewController.view.heightAnchor
         constraintEqualToAnchor:_baseViewController.view.heightAnchor
@@ -224,7 +231,7 @@ const CGFloat kOpacityAnimationDuration = 0.4;
   ]];
 
   [self adjustSelectionOcclusionInsets];
-  [self setUpVisibleAreaLayoutGuideIfNeeded];
+  [self setUpVisibleAreaLayoutGuide];
 
   // Before the animation, place the view off-screen.
   _resultViewController.view.transform = CGAffineTransformMakeTranslation(
@@ -247,16 +254,14 @@ const CGFloat kOpacityAnimationDuration = 0.4;
 
 // Sets up the layout guide that defines the area not obstructed by the results
 // page.
-- (void)setUpVisibleAreaLayoutGuideIfNeeded {
-  if ([_baseViewController.view.layoutGuides
-          containsObject:_visibleAreaLayoutGuide]) {
-    return;
-  }
+- (void)setUpVisibleAreaLayoutGuide {
+  [_visibleAreaLayoutGuide.owningView
+      removeLayoutGuide:_visibleAreaLayoutGuide];
+  _visibleAreaLayoutGuide = [[UILayoutGuide alloc] init];
 
   [_baseViewController.view addLayoutGuide:_visibleAreaLayoutGuide];
-  AddSameConstraintsToSides(
-      _visibleAreaLayoutGuide, _baseViewController.view,
-      LayoutSides::kLeading | LayoutSides::kTrailing | LayoutSides::kTop);
+  AddSameConstraintsToSides(_visibleAreaLayoutGuide, _baseViewController.view,
+                            LayoutSides::kTop | LayoutSides::kHorizontal);
   [NSLayoutConstraint activateConstraints:@[
     [_visibleAreaLayoutGuide.bottomAnchor
         constraintEqualToAnchor:_baseViewController.view.bottomAnchor
@@ -287,6 +292,10 @@ const CGFloat kOpacityAnimationDuration = 0.4;
   CGFloat offsetNeeded = sheetHeight + kSelectionOffsetPadding;
   [_delegate lensOverlayResultsPagePresenter:self
                updateVerticalOcclusionOffset:offsetNeeded];
+  // Recenter the image.
+  UIEdgeInsets edgeInsets = UIEdgeInsetsMake(-offsetNeeded, 0, 0, 0);
+  [_delegate lensOverlayResultsPagePresenter:self
+                     shouldZoomImageToCenter:edgeInsets];
 }
 
 // Performs setup tasks immediately before the results page is presented.

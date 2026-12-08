@@ -15,6 +15,7 @@
 #include "mojo/public/cpp/bindings/direct_receiver.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "third_party/blink/public/common/input/web_coalesced_input_event.h"
+#include "third_party/blink/public/mojom/dom/dom_node_id.mojom-blink.h"
 #include "third_party/blink/public/mojom/input/input_handler.mojom-blink.h"
 
 namespace blink {
@@ -30,12 +31,11 @@ class WidgetInputHandlerImpl : public mojom::blink::WidgetInputHandler {
  public:
   // The `widget` and `frame_widget_input_handler` should be invalidated
   // at the same time.
-  WidgetInputHandlerImpl(
-      scoped_refptr<WidgetInputHandlerManager> manager,
-      scoped_refptr<MainThreadEventQueue> input_event_queue,
-      base::WeakPtr<WidgetBase> widget,
-      base::WeakPtr<mojom::blink::FrameWidgetInputHandler>
-          frame_widget_input_handler);
+  WidgetInputHandlerImpl(scoped_refptr<WidgetInputHandlerManager> manager,
+                         scoped_refptr<MainThreadEventQueue> input_event_queue,
+                         base::WeakPtr<WidgetBase> widget,
+                         base::WeakPtr<mojom::blink::FrameWidgetInputHandler>
+                             frame_widget_input_handler);
   WidgetInputHandlerImpl(const WidgetInputHandlerImpl&) = delete;
   WidgetInputHandlerImpl& operator=(const WidgetInputHandlerImpl&) = delete;
   ~WidgetInputHandlerImpl() override;
@@ -54,12 +54,16 @@ class WidgetInputHandlerImpl : public mojom::blink::WidgetInputHandler {
                          int32_t start,
                          int32_t end,
                          mojom::blink::ImeState ime_state,
+                         mojom::blink::DOMNodeIdPtr target_dom_node_id,
                          ImeSetCompositionCallback callback) override;
   void ImeCommitText(const String& text,
                      const Vector<ui::ImeTextSpan>& ime_text_spans,
                      const gfx::Range& range,
                      int32_t relative_cursor_position,
+                     mojom::blink::DOMNodeIdPtr target_dom_node_id,
                      ImeCommitTextCallback callback) override;
+  void PasteIntoNode(const String& text,
+                     mojom::blink::DOMNodeIdPtr target_dom_node_id) override;
   void ImeFinishComposingText(bool keep_selection) override;
   void RequestTextInputStateUpdate() override;
   void RequestCompositionUpdates(bool immediate_request,
@@ -95,7 +99,6 @@ class WidgetInputHandlerImpl : public mojom::blink::WidgetInputHandler {
   void InputWasProcessed();
 
  private:
-  bool ShouldProxyToMainThread() const;
   void RunOnMainThread(base::OnceClosure closure);
   void Release();
 

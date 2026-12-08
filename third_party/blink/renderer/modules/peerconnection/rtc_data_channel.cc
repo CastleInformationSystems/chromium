@@ -24,46 +24,69 @@
 
 #include "third_party/blink/renderer/modules/peerconnection/rtc_data_channel.h"
 
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <memory>
-#include <string>
+#include <optional>
 #include <utility>
 
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/containers/span.h"
+#include "base/location.h"
+#include "base/logging.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/notreached.h"
+#include "base/numerics/checked_math.h"
 #include "base/numerics/safe_conversions.h"
+#include "base/sequence_checker.h"
 #include "base/task/single_thread_task_runner.h"
 #include "components/webrtc/thread_wrapper.h"
+#include "third_party/blink/public/mojom/devtools/console_message.mojom-blink.h"
 #include "third_party/blink/public/platform/task_type.h"
+#include "third_party/blink/renderer/bindings/core/v8/active_script_wrappable.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_binary_type.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_data_channel_state.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_priority_type.h"
+#include "third_party/blink/renderer/core/dom/events/event.h"
+#include "third_party/blink/renderer/core/event_type_names.h"
 #include "third_party/blink/renderer/core/events/message_event.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context_lifecycle_observer.h"
 #include "third_party/blink/renderer/core/fileapi/blob.h"
 #include "third_party/blink/renderer/core/fileapi/file_error.h"
 #include "third_party/blink/renderer/core/fileapi/file_reader_client.h"
+#include "third_party/blink/renderer/core/fileapi/file_reader_data.h"
 #include "third_party/blink/renderer/core/fileapi/file_reader_loader.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/inspector/console_message.h"
+#include "third_party/blink/renderer/core/typed_arrays/array_buffer_view_helpers.h"
 #include "third_party/blink/renderer/core/typed_arrays/dom_array_buffer.h"
 #include "third_party/blink/renderer/core/typed_arrays/dom_array_buffer_view.h"
-#include "third_party/blink/renderer/modules/peerconnection/adapters/web_rtc_cross_thread_copier.h"
 #include "third_party/blink/renderer/modules/peerconnection/rtc_error_event.h"
 #include "third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.h"
-#include "third_party/blink/renderer/modules/peerconnection/rtc_peer_connection_handler.h"
+#include "third_party/blink/renderer/platform/bindings/exception_code.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+#include "third_party/blink/renderer/platform/blob/blob_data.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/heap/persistent.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
 #include "third_party/blink/renderer/platform/scheduler/public/scheduling_policy.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_base.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_std.h"
+#include "third_party/blink/renderer/platform/wtf/casting.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
-#include "third_party/blink/renderer/platform/wtf/thread_safe_ref_counted.h"
+#include "third_party/blink/renderer/platform/wtf/functional.h"
+#include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
+#include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
+#include "third_party/webrtc/api/data_channel_interface.h"
 #include "third_party/webrtc/api/priority.h"
+#include "third_party/webrtc/api/rtc_error.h"
+#include "third_party/webrtc/api/scoped_refptr.h"
+#include "third_party/webrtc/rtc_base/copy_on_write_buffer.h"
 
 namespace blink {
 
@@ -243,6 +266,13 @@ void RTCDataChannel::Observer::OnBufferedAmountChange(uint64_t sent_data_size) {
                           base::checked_cast<unsigned>(sent_data_size)));
 }
 
+void RTCDataChannel::Observer::OnMaxMessageSize(int max_message_size) {
+  PostCrossThreadTask(
+      *main_thread_, FROM_HERE,
+      CrossThreadBindOnce(&RTCDataChannel::Observer::OnMaxMessageSizeImpl,
+                          scoped_refptr<Observer>(this), max_message_size));
+}
+
 void RTCDataChannel::Observer::OnMessage(const webrtc::DataBuffer& buffer) {
   PostCrossThreadTask(
       *main_thread_, FROM_HERE,
@@ -252,6 +282,13 @@ void RTCDataChannel::Observer::OnMessage(const webrtc::DataBuffer& buffer) {
 
 bool RTCDataChannel::Observer::IsOkToCallOnTheNetworkThread() {
   return true;
+}
+
+void RTCDataChannel::Observer::OnSendFailed(webrtc::RTCErrorType type) {
+  PostCrossThreadTask(
+      *main_thread_, FROM_HERE,
+      CrossThreadBindOnce(&RTCDataChannel::Observer::OnSendFailedImpl,
+                          scoped_refptr<Observer>(this), type));
 }
 
 void RTCDataChannel::Observer::OnStateChangeImpl(
@@ -268,10 +305,24 @@ void RTCDataChannel::Observer::OnBufferedAmountChangeImpl(
     blink_channel_->OnBufferedAmountChange(sent_data_size);
 }
 
+void RTCDataChannel::Observer::OnMaxMessageSizeImpl(int max_message_size) {
+  DCHECK(main_thread_->BelongsToCurrentThread());
+  if (blink_channel_) {
+    blink_channel_->OnMaxMessageSizeChange(max_message_size);
+  }
+}
+
 void RTCDataChannel::Observer::OnMessageImpl(webrtc::DataBuffer buffer) {
   DCHECK(main_thread_->BelongsToCurrentThread());
   if (blink_channel_)
     blink_channel_->OnMessage(std::move(buffer));
+}
+
+void RTCDataChannel::Observer::OnSendFailedImpl(webrtc::RTCErrorType type) {
+  DCHECK(main_thread_->BelongsToCurrentThread());
+  if (blink_channel_) {
+    blink_channel_->OnSendFailed(type);
+  }
 }
 
 // static
@@ -300,7 +351,7 @@ RTCDataChannel::RTCDataChannel(
     RegisterObserver();
   }
 
-  IncrementCounters(*channel().get());
+  IncrementCounters(*channel());
 }
 
 RTCDataChannel::~RTCDataChannel() {
@@ -330,7 +381,7 @@ void RTCDataChannel::RegisterObserver() {
 
 String RTCDataChannel::label() const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  return String::FromUTF8(channel()->label());
+  return String::FromUtf8(channel()->label());
 }
 
 bool RTCDataChannel::reliable() const {
@@ -359,7 +410,7 @@ std::optional<uint16_t> RTCDataChannel::maxRetransmits() const {
 
 String RTCDataChannel::protocol() const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  return String::FromUTF8(channel()->protocol());
+  return String::FromUtf8(channel()->protocol());
 }
 
 bool RTCDataChannel::negotiated() const {
@@ -436,10 +487,20 @@ void RTCDataChannel::setBinaryType(const V8BinaryType& binary_type) {
 
 bool RTCDataChannel::ValidateSendLength(uint64_t length,
                                         ExceptionState& exception_state) {
-  // Send algorithm: https://w3c.github.io/webrtc-pc/#datachannel-send
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  // TODO(orphis): Throw TypeError if length > transport.maxMessageSize
+  // If the byte size of data exceeds the value of maxMessageSize on
+  // channel's associated RTCSctpTransport, throw a TypeError.
+  CHECK(max_message_size_.has_value());
+  if (length > max_message_size_) {
+    exception_state.ThrowTypeError(
+        "Trying to send message larger than max-message-size");
+    return false;
+  }
 
+  // Queue data for transmission on channel's underlying data transport.
+  // If queuing data is not possible because not enough buffer space is
+  // available, throw an OperationError.
   auto updated_buffered_amount =
       base::CheckedNumeric<unsigned>(buffered_amount_) + length;
   if (!updated_buffered_amount.IsValid() ||
@@ -454,8 +515,13 @@ bool RTCDataChannel::ValidateSendLength(uint64_t length,
 
 void RTCDataChannel::send(const String& data, ExceptionState& exception_state) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  // Send algorithm: https://w3c.github.io/webrtc-pc/#datachannel-send
+
+  // Set channel.[[IsTransferable]] to false.
   is_transferable_ = false;
 
+  // If channel.[[ReadyState]] is not "open", throw an InvalidStateError.
   if (state_ != webrtc::DataChannelInterface::kOpen) {
     ThrowNotOpenException(&exception_state);
     return;
@@ -466,28 +532,34 @@ void RTCDataChannel::send(const String& data, ExceptionState& exception_state) {
   if (!ValidateSendLength(data_buffer.size(), exception_state))
     return;
 
+  // Increase the value of the [[BufferedAmount]] slot by the byte size of data.
   buffered_amount_ += data_buffer.size();
-  RecordMessageSent(*channel().get(), data_buffer.size());
+  RecordMessageSent(*channel(), data_buffer.size());
   SendDataBuffer(std::move(data_buffer));
 }
 
 void RTCDataChannel::send(DOMArrayBuffer* data,
                           ExceptionState& exception_state) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  // Send algorithm: https://w3c.github.io/webrtc-pc/#datachannel-send
+
+  // Set channel.[[IsTransferable]] to false.
   is_transferable_ = false;
 
+  // If channel.[[ReadyState]] is not "open", throw an InvalidStateError.
   if (state_ != webrtc::DataChannelInterface::kOpen) {
     ThrowNotOpenException(&exception_state);
     return;
   }
 
-  size_t data_length = data->ByteLength();
-
-  if (!ValidateSendLength(data_length, exception_state))
+  if (!ValidateSendLength(data->ByteLength(), exception_state)) {
     return;
+  }
 
-  buffered_amount_ += data_length;
-  SendRawData(static_cast<const char*>((data->Data())), data_length);
+  // Increase the value of the [[BufferedAmount]] slot by the byte size of data.
+  buffered_amount_ += data->ByteLength();
+  SendRawData(data->ByteSpan());
 }
 
 void RTCDataChannel::send(NotShared<DOMArrayBufferView> data,
@@ -504,8 +576,7 @@ void RTCDataChannel::send(NotShared<DOMArrayBufferView> data,
     return;
 
   buffered_amount_ += data->byteLength();
-  SendRawData(static_cast<const char*>(data->BaseAddress()),
-              data->byteLength());
+  SendRawData(data->ByteSpan());
 }
 
 void RTCDataChannel::send(Blob* data, ExceptionState& exception_state) {
@@ -634,10 +705,11 @@ void RTCDataChannel::Trace(Visitor* visitor) const {
   ExecutionContextLifecycleObserver::Trace(visitor);
 }
 
-void RTCDataChannel::SetStateToOpenWithoutEvent() {
+void RTCDataChannel::SetStateToOpenWithoutEvent(int max_message_size) {
   DCHECK_NE(state_, webrtc::DataChannelInterface::kOpen);
   IncrementCounter(DataChannelCounters::kOpened);
   state_ = webrtc::DataChannelInterface::kOpen;
+  max_message_size_ = max_message_size;
   CreateFeatureHandleForScheduler();
 }
 
@@ -711,6 +783,13 @@ void RTCDataChannel::OnBufferedAmountChange(unsigned sent_data_size) {
   }
 }
 
+void RTCDataChannel::OnMaxMessageSizeChange(int max_message_size) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  DVLOG(1) << "OnMaxMessageSize " << max_message_size;
+  max_message_size_ = max_message_size;
+}
+
 void RTCDataChannel::OnMessage(webrtc::DataBuffer buffer) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
@@ -734,7 +813,7 @@ void RTCDataChannel::OnMessage(webrtc::DataBuffer buffer) {
     NOTREACHED();
   } else {
     String text =
-        buffer.data.size() > 0 ? String::FromUTF8(buffer.data) : g_empty_string;
+        !buffer.data.empty() ? String::FromUtf8(buffer.data) : g_empty_string;
     if (!text) {
       LOG(ERROR) << "Failed convert received data to UTF16";
       return;
@@ -760,12 +839,12 @@ RTCDataChannel::channel() const {
   return observer_->channel();
 }
 
-void RTCDataChannel::SendRawData(const char* data, size_t length) {
+void RTCDataChannel::SendRawData(base::span<const uint8_t> data) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(!was_transferred_);
-  webrtc::CopyOnWriteBuffer buffer(data, length);
+  webrtc::CopyOnWriteBuffer buffer(data);
   webrtc::DataBuffer data_buffer(buffer, true);
-  RecordMessageSent(*channel().get(), data_buffer.size());
+  RecordMessageSent(*channel(), data_buffer.size());
 
   if (pending_messages_.empty()) {
     SendDataBuffer(std::move(data_buffer));
@@ -783,25 +862,35 @@ void RTCDataChannel::SendDataBuffer(webrtc::DataBuffer data_buffer) {
 
   // SCTP data channels queue the packet on failure and always return true, so
   // Send can be called asynchronously for them.
-  channel()->SendAsync(std::move(data_buffer), [](webrtc::RTCError error) {
-    // TODO(orphis): Use this callback in combination with SendAsync to report
-    // completion of the send API to the JS layer.
-    // The possible failures per the spec are:
-    // - Channel not in open state. Although we check the state in each Send()
-    // implementation, it's possible to have a short race between the WebRTC
-    // state and the Chrome state, i.e. sending while a remote close event is
-    // pending. In this case, it's safe to ignore send failures.
-    // - Data longer than the transport maxMessageSize (not yet implemented in
-    // WebRTC or Blink).
-    // - Send Buffers full (buffered amount accounting in Blink layer to check
-    // for it).
-    if (!error.ok()) {
-      // TODO(orphis): Add collect UMA stats about failure.
-      // Note that when we get this callback, we're on WebRTC's network thread
-      // So the callback needs to be propagated to the main (JS) thread.
-      LOG(ERROR) << "Send failed" << webrtc::ToString(error.type());
-    }
-  });
+  // The possible failures per the spec are:
+  // - Channel not in open state. Although we check the state in each Send()
+  // implementation, it's possible to have a short race between the WebRTC
+  // state and the Chrome state, i.e. sending while a remote close event is
+  // pending.
+  // - Data longer than the transport maxMessageSize (not yet implemented in
+  // WebRTC or Blink).
+  // - Send Buffers full (buffered amount accounting in Blink layer to check
+  // for it).
+  channel()->SendAsync(std::move(data_buffer),
+                       [observer = observer_](webrtc::RTCError error) {
+                         if (!error.ok()) {
+                           observer->OnSendFailed(error.type());
+                         }
+                       });
+}
+
+void RTCDataChannel::OnSendFailed(webrtc::RTCErrorType type) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  // TODO(orphis): Add collect UMA stats about failure.
+  LOG(ERROR) << "Send failed: " << webrtc::ToString(type);
+  // A failure racing with a close is reported by the close itself.
+  if (state_ != webrtc::DataChannelInterface::kOpen) {
+    return;
+  }
+  webrtc::RTCError error(type, "Failed to send data");
+  error.set_error_detail(webrtc::RTCErrorDetailType::DATA_CHANNEL_FAILURE);
+  DispatchEvent(
+      *MakeGarbageCollected<RTCErrorEvent>(event_type_names::kError, error));
 }
 
 void RTCDataChannel::CreateFeatureHandleForScheduler() {
@@ -857,9 +946,7 @@ void RTCDataChannel::PendingMessage::Trace(Visitor* visitor) const {
 void RTCDataChannel::BlobReader::DidFinishLoading(FileReaderData data) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DOMArrayBuffer* array_buffer = std::move(data).AsDOMArrayBuffer();
-  webrtc::CopyOnWriteBuffer buffer(
-      static_cast<const char*>((array_buffer->Data())),
-      array_buffer->ByteLength());
+  webrtc::CopyOnWriteBuffer buffer(array_buffer->ByteSpan());
   message_->buffer_ = webrtc::DataBuffer(buffer, true);
   message_->type_ = RTCDataChannel::PendingMessage::Type::kBufferReady;
   data_channel_->ProcessSendQueue();
@@ -886,7 +973,7 @@ RTCDataChannel::BlobReader::BlobReader(ExecutionContext* context,
           GetExecutionContext()->GetTaskRunner(TaskType::kFileReading))),
       data_channel_(data_channel),
       message_(message),
-      keep_alive_(this) {}
+      keep_alive_({}, this) {}
 
 RTCDataChannel::BlobReader::~BlobReader() = default;
 

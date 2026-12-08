@@ -62,7 +62,7 @@ class COMPONENT_EXPORT(VULKAN) VulkanDeviceQueue
       uint32_t heap_memory_limit,
       const bool is_thread_safe = false);
 
-  bool InitializeFromANGLE();
+  bool InitializeFromANGLE(const bool is_thread_safe);
 
   bool InitializeForWebView(VkPhysicalDevice vk_physical_device,
                             VkDevice vk_device,
@@ -156,12 +156,14 @@ class COMPONENT_EXPORT(VULKAN) VulkanDeviceQueue
                   VkDevice vk_device,
                   VkQueue vk_queue,
                   uint32_t vk_queue_index,
-                  gfx::ExtensionSet enabled_extensions);
+                  gfx::ExtensionSet enabled_extensions,
+                  const bool is_thread_safe);
 
   gfx::ExtensionSet enabled_extensions_;
   VkPhysicalDevice vk_physical_device_ = VK_NULL_HANDLE;
-  VkPhysicalDeviceProperties vk_physical_device_properties_;
-  VkPhysicalDeviceDriverProperties vk_physical_device_driver_properties_;
+  VkPhysicalDeviceProperties vk_physical_device_properties_{};
+  VkPhysicalDeviceDriverProperties vk_physical_device_driver_properties_{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
   uint64_t drm_device_id_ = 0;
   VkDevice owned_vk_device_ = VK_NULL_HANDLE;
   VkDevice vk_device_ = VK_NULL_HANDLE;

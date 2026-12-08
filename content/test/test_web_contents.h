@@ -24,6 +24,7 @@
 #include "content/test/test_render_frame_host.h"
 #include "content/test/test_render_view_host.h"
 #include "third_party/blink/public/mojom/loader/pause_subresource_loading_handle.mojom-forward.h"
+#include "ui/base/mojom/window_open_disposition.mojom-forward.h"
 #include "ui/base/page_transition_types.h"
 
 class GURL;
@@ -77,7 +78,9 @@ class TestWebContents : public WebContentsImpl, public WebContentsTester {
   // Override to cache the tab switch start time without going through
   // VisibleTimeRequestTrigger.
   void SetTabSwitchStartTime(base::TimeTicks start_time,
-                             bool destination_is_loaded) final;
+                             bool destination_is_loaded,
+                             bool had_saved_frame_at_start,
+                             bool destination_is_frozen) final;
 
   // WebContentsTester implementation.
   void CommitPendingNavigation() override;
@@ -90,6 +93,8 @@ class TestWebContents : public WebContentsImpl, public WebContentsTester {
   void TestSetIsLoading(bool value) override;
   void SetOpener(WebContents* opener) override;
   void SetOriginalOpener(WebContents* opener) override;
+  void SetOriginalWindowOpenDisposition(
+      ui::mojom::WindowOpenDisposition disposition) override;
   void SetIsCrashed(base::TerminationStatus status, int error_code) override;
   const std::string& GetSaveFrameHeaders() override;
   const std::u16string& GetSuggestedFileName() override;
@@ -209,6 +214,8 @@ class TestWebContents : public WebContentsImpl, public WebContentsTester {
   void SetMediaCaptureRawDeviceIdsOpened(blink::mojom::MediaStreamType type,
                                          std::vector<std::string> ids) override;
   void SetCurrentlyPlayingVideoCount(int count) override;
+  void SetHasPictureInPictureDocument(
+      bool has_picture_in_picture_document) override;
 
   void OnIgnoredUIEvent() override;
   bool GetIgnoredUIEventCalled() const;
@@ -235,7 +242,7 @@ class TestWebContents : public WebContentsImpl, public WebContentsTester {
       const mojom::CreateNewWindowParams& params,
       bool is_new_browsing_instance,
       bool has_user_gesture,
-      SessionStorageNamespace* session_storage_namespace) override;
+      SessionStorageNamespaceHandle* session_storage_namespace) override;
   RenderWidgetHostImpl* CreateNewPopupWidget(
       base::SafeRef<SiteInstanceGroup> site_instance_group,
       int32_t route_id,
@@ -243,15 +250,15 @@ class TestWebContents : public WebContentsImpl, public WebContentsTester {
           blink_popup_widget_host,
       mojo::PendingAssociatedReceiver<blink::mojom::WidgetHost>
           blink_widget_host,
-      mojo::PendingAssociatedRemote<blink::mojom::Widget> blink_widget)
-      override;
+      mojo::PendingAssociatedRemote<blink::mojom::Widget> blink_widget,
+      GlobalRenderFrameHostId creator_frame_id) override;
   WebContents* ShowCreatedWindow(
       RenderFrameHostImpl* opener,
       int route_id,
-      WindowOpenDisposition disposition,
+      ui::mojom::WindowOpenDisposition disposition,
       const blink::mojom::WindowFeatures& window_features,
       bool user_gesture) override;
-  void ShowCreatedWidget(int process_id,
+  void ShowCreatedWidget(ChildProcessId process_id,
                          int route_id,
                          const gfx::Rect& initial_rect,
                          const gfx::Rect& initial_anchor_rect) override;

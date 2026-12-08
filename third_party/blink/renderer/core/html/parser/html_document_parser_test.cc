@@ -9,11 +9,18 @@
 
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/tracing/trace_event_analyzer.h"
+#include "base/test/tracing/trace_test_utils.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/common/features.h"
+#include "third_party/blink/renderer/core/dom/document_init.h"
+#include "third_party/blink/renderer/core/dom/dom_implementation.h"
 #include "third_party/blink/renderer/core/dom/processing_instruction.h"
 #include "third_party/blink/renderer/core/dom/qualified_name.h"
+#include "third_party/blink/renderer/core/html/html_div_element.h"
 #include "third_party/blink/renderer/core/html/html_document.h"
 #include "third_party/blink/renderer/core/html/html_iframe_element.h"
+#include "third_party/blink/renderer/core/html/parser/html_tree_builder.h"
 #include "third_party/blink/renderer/core/html/parser/text_resource_decoder.h"
 #include "third_party/blink/renderer/core/html/parser/text_resource_decoder_builder.h"
 #include "third_party/blink/renderer/core/loader/no_state_prefetch_client.h"
@@ -49,7 +56,8 @@ class HTMLDocumentParserTest
 
  protected:
   HTMLDocumentParserTest()
-      : original_force_synchronous_parsing_for_testing_(
+      : PageTestBase(base::test::TaskEnvironment::TimeSource::MOCK_TIME),
+        original_force_synchronous_parsing_for_testing_(
             Document::ForceSynchronousParsingForTesting()) {
     Document::SetForceSynchronousParsingForTesting(Policy() ==
                                                    kForceSynchronousParsing);
@@ -69,12 +77,23 @@ class HTMLDocumentParserTest
 
   HTMLDocumentParser* CreateParser(HTMLDocument& document) {
     auto* parser =
-        MakeGarbageCollected<HTMLDocumentParser>(document, GetParam());
+        MakeGarbageCollected<HTMLDocumentParser>(document, GetParam(), nullptr);
     std::unique_ptr<TextResourceDecoder> decoder(
         BuildTextResourceDecoder(document.GetFrame(), document.Url(),
                                  AtomicString("text/html"), g_null_atom));
     parser->SetDecoder(std::move(decoder));
     return parser;
+  }
+
+  HTMLDocumentParser* CreateTextDocumentParser() {
+    Document* document =
+        DocumentInit::Create()
+            .WithWindow(GetFrame().DomWindow(), /*owner_document=*/nullptr)
+            .WithTypeFrom(String("text/plain"))
+            .CreateDocument();
+    DCHECK(document->IsTextDocument());
+    return static_cast<HTMLDocumentParser*>(document->OpenForNavigation(
+        GetParam(), AtomicString("text/plain"), g_null_atom));
   }
 
  private:
@@ -96,6 +115,28 @@ class ScopedParserDetacher {
   UntracedMember<DocumentParser> parser_;
 };
 
+// Enables the kDeferTreeBuilderFlush feature with deterministic backoff
+// parameters, and refreshes HTMLTreeBuilder's cached feature values.
+//
+// The parameters are chosen to mirror production while keeping the clock
+// arithmetic in the tests simple:
+//   - initial_interval (16ms) and multiplier (2.0) match the production
+//     defaults (see blink::features::kDeferTreeBuilderFlush*). 16ms is also
+//     small enough that a single FastForwardBy() just past it (20ms) crosses
+//     exactly one interval.
+//   - max_interval is deliberately shortened from the production default of 2s
+//     to 160ms so the tests never have to advance the clock by seconds.
+void EnableDeferTreeBuilderFlushForTest(
+    base::test::ScopedFeatureList& scoped_feature_list) {
+  base::FieldTrialParams params;
+  params["initial_interval"] = "16ms";
+  params["max_interval"] = "160ms";
+  params["multiplier"] = "2.0";
+  scoped_feature_list.InitAndEnableFeatureWithParameters(
+      features::kDeferTreeBuilderFlush, params);
+  HTMLTreeBuilder::ResetCachedFeaturesForTesting();
+}
+
 }  // namespace
 
 INSTANTIATE_TEST_SUITE_P(HTMLDocumentParserTest,
@@ -112,6 +153,225 @@ TEST_P(HTMLDocumentParserTest, StopThenPrepareToStopShouldNotCrash) {
   // practice it can happen (e.g. if navigation is aborted).
   parser->StopParsing();
   parser->PrepareToStopParsing();
+}
+
+TEST_P(HTMLDocumentParserTest, DeferTreeBuilderFlush) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  EnableDeferTreeBuilderFlushForTest(scoped_feature_list);
+  auto& document = To<HTMLDocument>(GetDocument());
+  if (document.documentElement()) {
+    document.removeChild(document.documentElement());
+  }
+  auto* parser = CreateParser(document);
+  ScopedParserDetacher detacher(parser);
+
+  // Append a chunk of data with a script tag (kTextMode) and run the
+  // tasks that were queued by Flush() without advancing the clock.
+  parser->AppendBytes(base::byte_span_from_cstring("<script>aaa"));
+  parser->Flush();
+  task_environment().FastForwardBy(base::TimeDelta());
+
+  // The first flush in kTextMode is allowed immediately.
+  Element* script = document.QuerySelector(AtomicString("script"));
+  ASSERT_TRUE(script);
+  ASSERT_TRUE(script->firstChild());
+  EXPECT_EQ(Node::kTextNode, script->firstChild()->getNodeType());
+  EXPECT_EQ("aaa", script->firstChild()->nodeValue());
+
+  // Append a second chunk. Flushes should now be deferred.
+  parser->AppendBytes(base::byte_span_from_cstring("bbb"));
+  parser->Flush();
+  task_environment().FastForwardBy(base::TimeDelta());
+
+  // Text node should still only contain "aaa".
+  EXPECT_EQ("aaa", script->firstChild()->nodeValue());
+
+  // Fast forward by more than the initial interval (16ms).
+  task_environment().FastForwardBy(base::Milliseconds(20));
+  parser->AppendBytes(base::byte_span_from_cstring("ccc"));
+  task_environment().FastForwardBy(base::TimeDelta());
+
+  // Now it should contain "aaabbbccc".
+  EXPECT_EQ(1u, script->childNodes()->length());
+  EXPECT_EQ("aaabbbccc", script->firstChild()->nodeValue());
+
+  // Append a fourth chunk. Flushes should now be deferred again because the
+  // interval doubled to 32ms.
+  parser->AppendBytes(base::byte_span_from_cstring("ddd"));
+  // Check that it is deferred.
+  EXPECT_EQ("aaabbbccc", script->firstChild()->nodeValue());
+
+  // Now close the script. Leaving kTextMode should cause everything to be
+  // flushed.
+  parser->AppendBytes(base::byte_span_from_cstring("</script>"));
+  parser->Flush();
+  task_environment().FastForwardBy(base::TimeDelta());
+
+  ASSERT_TRUE(script->firstChild());
+  EXPECT_EQ(Node::kTextNode, script->firstChild()->getNodeType());
+  EXPECT_EQ("aaabbbcccddd", script->firstChild()->nodeValue());
+}
+
+TEST_P(HTMLDocumentParserTest, DeferTreeBuilderFlushEOF) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  EnableDeferTreeBuilderFlushForTest(scoped_feature_list);
+  auto& document = To<HTMLDocument>(GetDocument());
+  if (document.documentElement()) {
+    document.removeChild(document.documentElement());
+  }
+  auto* parser = CreateParser(document);
+  ScopedParserDetacher detacher(parser);
+
+  // Append a chunk of data with a script tag (kTextMode) and run the tasks
+  // that were queued by Flush() without advancing the clock.
+  parser->AppendBytes(base::byte_span_from_cstring("<script>aaa"));
+  parser->Flush();
+  task_environment().FastForwardBy(base::TimeDelta());
+
+  // The first flush in kTextMode is allowed immediately.
+  Element* script = document.QuerySelector(AtomicString("script"));
+  ASSERT_TRUE(script);
+  ASSERT_TRUE(script->firstChild());
+  EXPECT_EQ("aaa", script->firstChild()->nodeValue());
+
+  // Append a second chunk (this should be deferred).
+  parser->AppendBytes(base::byte_span_from_cstring("bbb"));
+  parser->Flush();
+  task_environment().FastForwardBy(base::TimeDelta());
+
+  // Should still be "aaa".
+  EXPECT_EQ("aaa", script->firstChild()->nodeValue());
+
+  // Close the stream without an explicit end tag to make sure the text node is
+  // still created.
+  static_cast<DocumentParser*>(parser)->Finish();
+
+  // Run any queued tasks without advancing the clock.
+  task_environment().FastForwardBy(base::TimeDelta());
+
+  ASSERT_TRUE(script->firstChild());
+  EXPECT_EQ(Node::kTextNode, script->firstChild()->getNodeType());
+  EXPECT_EQ("aaabbb", script->firstChild()->nodeValue());
+}
+
+TEST_P(HTMLDocumentParserTest, DeferTreeBuilderFlushDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(features::kDeferTreeBuilderFlush);
+  HTMLTreeBuilder::ResetCachedFeaturesForTesting();
+  auto& document = To<HTMLDocument>(GetDocument());
+  if (document.documentElement()) {
+    document.removeChild(document.documentElement());
+  }
+  auto* parser = CreateParser(document);
+  ScopedParserDetacher detacher(parser);
+
+  // With the flush deferring feature disabled, flushes in kTextMode should
+  // happen immediately.
+  parser->AppendBytes(base::byte_span_from_cstring("<script>aaa"));
+  parser->Flush();
+  // Run the tasks that were queued by Flush() without advancing the clock.
+  task_environment().FastForwardBy(base::TimeDelta());
+
+  Element* script = document.QuerySelector(AtomicString("script"));
+  ASSERT_TRUE(script);
+  ASSERT_TRUE(script->firstChild());
+  EXPECT_EQ(Node::kTextNode, script->firstChild()->getNodeType());
+  EXPECT_EQ("aaa", script->firstChild()->nodeValue());
+
+  // Append a second chunk. It should also flush immediately.
+  parser->AppendBytes(base::byte_span_from_cstring("bbb"));
+  parser->Flush();
+  task_environment().FastForwardBy(base::TimeDelta());
+
+  EXPECT_EQ("aaabbb", script->firstChild()->nodeValue());
+}
+
+TEST_P(HTMLDocumentParserTest, DeferTreeBuilderFlushInTextDocument) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  EnableDeferTreeBuilderFlushForTest(scoped_feature_list);
+  // In-body flush deferral is active for text documents.
+  auto* parser = CreateTextDocumentParser();
+  ScopedParserDetacher detacher(parser);
+  Document* document = parser->GetDocument();
+
+  // The TextDocumentParser inserts the UA <pre> and switches the tokenizer to
+  // PLAINTEXT on the first AppendBytes(), so the raw text below becomes an
+  // in-body text run inside that <pre>. TextDocumentParser automatically
+  // inserts the fake <pre> and flushes the initial setup immediately.
+  parser->AppendBytes(base::byte_span_from_cstring("aaa"));
+  parser->Flush();
+  task_environment().FastForwardBy(base::TimeDelta());
+
+  // The first in-body flush is allowed immediately.
+  Element* pre = document->QuerySelector(AtomicString("pre"));
+  ASSERT_TRUE(pre);
+  ASSERT_TRUE(pre->firstChild());
+  EXPECT_EQ(Node::kTextNode, pre->firstChild()->getNodeType());
+  EXPECT_EQ("aaa", pre->firstChild()->nodeValue());
+
+  // Append a second chunk. Flushes should now be deferred.
+  parser->AppendBytes(base::byte_span_from_cstring("bbb"));
+  parser->Flush();
+  task_environment().FastForwardBy(base::TimeDelta());
+
+  // Text node should still only contain "aaa".
+  EXPECT_EQ("aaa", pre->firstChild()->nodeValue());
+
+  // Fast forward by more than the initial interval (16ms).
+  task_environment().FastForwardBy(base::Milliseconds(20));
+  parser->AppendBytes(base::byte_span_from_cstring("ccc"));
+  task_environment().FastForwardBy(base::TimeDelta());
+
+  // Now it should contain "aaabbbccc", and remain a single coalesced Text node
+  // (no O(n^2) fragmentation into multiple sibling nodes).
+  EXPECT_EQ(1u, pre->childNodes()->length());
+  EXPECT_EQ("aaabbbccc", pre->firstChild()->nodeValue());
+
+  // Append a fourth chunk. Flushes should be deferred again because the
+  // interval doubled to 32ms.
+  parser->AppendBytes(base::byte_span_from_cstring("ddd"));
+  EXPECT_EQ("aaabbbccc", pre->firstChild()->nodeValue());
+
+  // Finish the parser stream to force the final flush.
+  static_cast<DocumentParser*>(parser)->Finish();
+  task_environment().FastForwardBy(base::TimeDelta());
+
+  ASSERT_TRUE(pre->firstChild());
+  EXPECT_EQ(Node::kTextNode, pre->firstChild()->getNodeType());
+  EXPECT_EQ(1u, pre->childNodes()->length());
+  EXPECT_EQ("aaabbbcccddd", pre->firstChild()->nodeValue());
+}
+
+TEST_P(HTMLDocumentParserTest,
+       DeferTreeBuilderFlushNotDeferredForHtmlDocument) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  EnableDeferTreeBuilderFlushForTest(scoped_feature_list);
+  // In-body deferral is scoped to text documents, so an ordinary HTML
+  // document's in-body text run must not be deferred.
+  auto& document = To<HTMLDocument>(GetDocument());
+  ASSERT_FALSE(document.IsTextDocument());
+  if (document.documentElement()) {
+    document.removeChild(document.documentElement());
+  }
+  auto* parser = CreateParser(document);
+  ScopedParserDetacher detacher(parser);
+
+  parser->AppendBytes(base::byte_span_from_cstring("<pre>aaa"));
+  parser->Flush();
+  task_environment().FastForwardBy(base::TimeDelta());
+
+  Element* pre = document.QuerySelector(AtomicString("pre"));
+  ASSERT_TRUE(pre);
+  ASSERT_TRUE(pre->firstChild());
+  EXPECT_EQ("aaa", pre->firstChild()->nodeValue());
+
+  // The second chunk flushes immediately even without advancing the clock,
+  // because deferral does not apply to HTML documents.
+  parser->AppendBytes(base::byte_span_from_cstring("bbb"));
+  parser->Flush();
+  task_environment().FastForwardBy(base::TimeDelta());
+
+  EXPECT_EQ("aaabbb", pre->firstChild()->nodeValue());
 }
 
 TEST_P(HTMLDocumentParserTest, HasNoPendingWorkAfterStopParsing) {
@@ -240,8 +500,8 @@ TEST_P(HTMLDocumentParserTest, ProcessingInstructionAttributeChange) {
   EXPECT_EQ("target", pi->target());
   EXPECT_EQ("name=\"n\"", pi->data());
   EXPECT_EQ("n", pi->getAttribute(AtomicString("name")));
-  pi->setData("name=\"m\" value=v");
-  EXPECT_EQ("name=\"m\" value=v", pi->data());
+  pi->setData("name=\"m\" value=\"v\"");
+  EXPECT_EQ("name=\"m\" value=\"v\"", pi->data());
   EXPECT_EQ("m", pi->getAttribute(AtomicString("name")));
   EXPECT_EQ("v", pi->getAttribute(AtomicString("value")));
 
@@ -260,11 +520,18 @@ TEST_P(HTMLDocumentParserTest, ProcessingInstructionGTSign) {
   ASSERT_TRUE(last);
   EXPECT_EQ(Node::kProcessingInstructionNode, last->getNodeType());
   ProcessingInstruction* pi = To<ProcessingInstruction>(last);
+
+  // Unquoted attributes are invalid XML and fail to parse entirely.
   pi->setData("name=n > value=v");
   EXPECT_EQ("target", pi->target());
   EXPECT_EQ("name=n > value=v", pi->data());
-  EXPECT_EQ("n", pi->getAttribute(AtomicString("name")));
+  EXPECT_EQ(g_null_atom, pi->getAttribute(AtomicString("name")));
   EXPECT_EQ(g_null_atom, pi->getAttribute(AtomicString("value")));
+
+  // Quoted attribute containing '>' is valid XML.
+  pi->setData("name=\"n > value=v\"");
+  EXPECT_EQ("name=\"n > value=v\"", pi->data());
+  EXPECT_EQ("n > value=v", pi->getAttribute(AtomicString("name")));
 
   static_cast<DocumentParser*>(parser)->StopParsing();
 }
@@ -288,7 +555,7 @@ TEST_P(HTMLDocumentParserTest, ProcessingInstructionEmptyAttribute) {
   static_cast<DocumentParser*>(parser)->StopParsing();
 }
 
-TEST_P(HTMLDocumentParserTest, ProcessingInstructionttributeNoQuotes) {
+TEST_P(HTMLDocumentParserTest, ProcessingInstructionAttributeNoQuotes) {
   auto& document = To<HTMLDocument>(GetDocument());
   HTMLDocumentParser* parser = CreateParser(document);
   ScopedParserDetacher detacher(parser);
@@ -302,7 +569,7 @@ TEST_P(HTMLDocumentParserTest, ProcessingInstructionttributeNoQuotes) {
   ProcessingInstruction* pi = To<ProcessingInstruction>(last);
   EXPECT_EQ("target", pi->target());
   EXPECT_EQ("name=v", pi->data());
-  EXPECT_EQ("v", pi->getAttribute(AtomicString("name")));
+  EXPECT_EQ(g_null_atom, pi->getAttribute(AtomicString("name")));
 
   static_cast<DocumentParser*>(parser)->StopParsing();
 }
@@ -377,8 +644,8 @@ class HTMLDocumentParserThreadedPreloadScannerTest : public PageTestBase {
   }
 
   HTMLDocumentParser* CreateParser(HTMLDocument& document) {
-    return MakeGarbageCollected<HTMLDocumentParser>(document,
-                                                    kAllowDeferredParsing);
+    return MakeGarbageCollected<HTMLDocumentParser>(
+        document, kAllowDeferredParsing, nullptr);
   }
 
  private:
@@ -427,7 +694,7 @@ class HTMLDocumentParserProcessImmediatelyTest : public PageTestBase {
 
   static HTMLDocumentParser* CreateParser(HTMLDocument& document) {
     auto* parser = MakeGarbageCollected<HTMLDocumentParser>(
-        document, kAllowDeferredParsing);
+        document, kAllowDeferredParsing, nullptr);
     std::unique_ptr<TextResourceDecoder> decoder(
         BuildTextResourceDecoder(document.GetFrame(), document.Url(),
                                  AtomicString("text/html"), g_null_atom));
@@ -439,11 +706,11 @@ class HTMLDocumentParserProcessImmediatelyTest : public PageTestBase {
       frame_test_helpers::WebViewHelper& web_view_helper) {
     std::string base_url = "http://internal.test/";
     url_test_helpers::RegisterMockedURLLoadFromBase(
-        WebString::FromUTF8(base_url), test::CoreTestDataPath(),
-        WebString::FromUTF8("visible_iframe.html"));
+        WebString::FromUtf8(base_url), test::CoreTestDataPath(),
+        WebString("visible_iframe.html"));
     url_test_helpers::RegisterMockedURLLoadFromBase(
-        WebString::FromUTF8(base_url), test::CoreTestDataPath(),
-        WebString::FromUTF8("single_iframe.html"));
+        WebString::FromUtf8(base_url), test::CoreTestDataPath(),
+        WebString("single_iframe.html"));
 
     WebViewImpl* web_view_impl =
         web_view_helper.InitializeAndLoad(base_url + "single_iframe.html");
@@ -542,6 +809,146 @@ TEST_F(HTMLDocumentParserProcessImmediatelyTest, FirstChunkDelayedChildFrame) {
   // Cancel any pending work to make sure that RuntimeFeatures DCHECKs do not
   // fire.
   static_cast<DocumentParser*>(parser)->StopParsing();
+}
+
+TEST_P(HTMLDocumentParserTest, TraceExportPrivacyGatingWhenDebugDisabled) {
+  base::test::TracingEnvironment tracing_environment;
+  auto& document = To<HTMLDocument>(GetDocument());
+  auto* div = MakeGarbageCollected<HTMLDivElement>(document);
+  div->SetIdAttribute(AtomicString("slot-1"));
+  document.body()->AppendChild(div);
+
+  trace_analyzer::Start("blink");
+
+  document.write("<p>written</p>");
+  div->SetInnerHTMLWithoutTrustedTypes("<span>fast</span>");
+
+  auto* parser = CreateParser(document);
+  ScopedParserDetacher detacher(parser);
+  parser->AppendBytes(
+      base::byte_span_from_cstring("<div id='stream'>hello</div>"));
+  parser->Flush();
+  static_cast<DocumentParser*>(parser)->StopParsing();
+
+  auto analyzer = trace_analyzer::Stop();
+  analyzer->AssociateBeginEndEvents();
+  analyzer->MergeAssociatedEventArgs();
+
+  using trace_analyzer::Query;
+  Query is_slice_start = Query::EventPhaseIs(TRACE_EVENT_PHASE_BEGIN) ||
+                         Query::EventPhaseIs(TRACE_EVENT_PHASE_COMPLETE);
+
+  trace_analyzer::TraceEventVector insert_events;
+  analyzer->FindEvents(
+      Query::EventNameIs("HTMLDocumentParser::insert") && is_slice_start,
+      &insert_events);
+  ASSERT_GE(insert_events.size(), 1u);
+  EXPECT_TRUE(insert_events[0]->HasNumberArg("size"));
+  EXPECT_TRUE(insert_events[0]->HasNumberArg("is_detached_doc"));
+  EXPECT_FALSE(insert_events[0]->HasStringArg("html_content"));
+  EXPECT_FALSE(insert_events[0]->HasStringArg("html_preview"));
+  EXPECT_FALSE(insert_events[0]->HasStringArg("document_url"));
+
+  trace_analyzer::TraceEventVector fragment_events;
+  analyzer->FindEvents(
+      Query::EventNameIs("ParseHTMLFragment") && is_slice_start,
+      &fragment_events);
+  ASSERT_GE(fragment_events.size(), 1u);
+  EXPECT_TRUE(fragment_events[0]->HasNumberArg("size"));
+  EXPECT_TRUE(fragment_events[0]->HasNumberArg("parsed_fast_path"));
+  EXPECT_FALSE(fragment_events[0]->HasStringArg("html_content"));
+  EXPECT_FALSE(fragment_events[0]->HasStringArg("context_element"));
+  EXPECT_FALSE(fragment_events[0]->HasStringArg("context_element_id"));
+
+  trace_analyzer::TraceEventVector append_events;
+  analyzer->FindEvents(
+      Query::EventNameIs("HTMLDocumentParser::append") && is_slice_start,
+      &append_events);
+  ASSERT_GE(append_events.size(), 1u);
+  EXPECT_TRUE(append_events.back()->HasNumberArg("size"));
+  EXPECT_TRUE(append_events.back()->HasNumberArg("is_fragment"));
+  EXPECT_FALSE(append_events.back()->HasStringArg("html_content"));
+}
+
+TEST_P(HTMLDocumentParserTest, TraceExportStreamingAppendWithHtmlContent) {
+  base::test::TracingEnvironment tracing_environment;
+  auto& document = To<HTMLDocument>(GetDocument());
+  auto* parser = CreateParser(document);
+  ScopedParserDetacher detacher(parser);
+
+  trace_analyzer::Start(
+      "blink," TRACE_DISABLED_BY_DEFAULT("blink.debug.html_content"));
+
+  const char kChunk[] = "<div id='streamed'>chunk1</div>";
+  parser->AppendBytes(base::byte_span_from_cstring(kChunk));
+  parser->Flush();
+  static_cast<DocumentParser*>(parser)->StopParsing();
+
+  auto analyzer = trace_analyzer::Stop();
+  analyzer->AssociateBeginEndEvents();
+  analyzer->MergeAssociatedEventArgs();
+
+  using trace_analyzer::Query;
+  Query is_slice_start = Query::EventPhaseIs(TRACE_EVENT_PHASE_BEGIN) ||
+                         Query::EventPhaseIs(TRACE_EVENT_PHASE_COMPLETE);
+
+  trace_analyzer::TraceEventVector append_events;
+  analyzer->FindEvents(
+      Query::EventNameIs("HTMLDocumentParser::append") && is_slice_start,
+      &append_events);
+  ASSERT_EQ(1u, append_events.size());
+  const auto* ev = append_events[0];
+  EXPECT_EQ(static_cast<int>(sizeof(kChunk) - 1), ev->GetKnownArgAsInt("size"));
+  EXPECT_FALSE(ev->GetKnownArgAsBool("is_fragment"));
+  EXPECT_FALSE(ev->GetKnownArgAsBool("is_detached_doc"));
+  EXPECT_EQ("https://example.test/", ev->GetKnownArgAsString("document_url"));
+  EXPECT_FALSE(ev->GetKnownArgAsString("frame").empty());
+  EXPECT_EQ(kChunk, ev->GetKnownArgAsString("html_content"));
+  EXPECT_EQ(kChunk, ev->GetKnownArgAsString("html_preview"));
+}
+
+TEST_P(HTMLDocumentParserTest, TraceExportDocumentWriteAndDetachedDocWrite) {
+  base::test::TracingEnvironment tracing_environment;
+  auto& document = To<HTMLDocument>(GetDocument());
+  Document* detached_doc =
+      document.implementation().createHTMLDocument(g_empty_string);
+  ASSERT_TRUE(detached_doc);
+  ASSERT_EQ(nullptr, detached_doc->GetFrame());
+
+  trace_analyzer::Start(
+      "blink," TRACE_DISABLED_BY_DEFAULT("blink.debug.html_content"));
+
+  const char kLiveHtml[] = "<div id='live'>live</div>";
+  const char kDetachedHtml[] =
+      "<script>window.jsl.dh('slot-1','<b>aio</b>');</script>";
+  document.write(kLiveHtml);
+  detached_doc->write(kDetachedHtml);
+
+  auto analyzer = trace_analyzer::Stop();
+  analyzer->AssociateBeginEndEvents();
+  analyzer->MergeAssociatedEventArgs();
+
+  using trace_analyzer::Query;
+  Query is_slice_start = Query::EventPhaseIs(TRACE_EVENT_PHASE_BEGIN) ||
+                         Query::EventPhaseIs(TRACE_EVENT_PHASE_COMPLETE);
+
+  trace_analyzer::TraceEventVector insert_events;
+  analyzer->FindEvents(
+      Query::EventNameIs("HTMLDocumentParser::insert") && is_slice_start,
+      &insert_events);
+  ASSERT_EQ(2u, insert_events.size());
+
+  EXPECT_FALSE(insert_events[0]->GetKnownArgAsBool("is_detached_doc"));
+  EXPECT_EQ("https://example.test/",
+            insert_events[0]->GetKnownArgAsString("document_url"));
+  EXPECT_EQ(kLiveHtml, insert_events[0]->GetKnownArgAsString("html_content"));
+
+  EXPECT_TRUE(insert_events[1]->GetKnownArgAsBool("is_detached_doc"));
+  EXPECT_EQ("https://example.test/",
+            insert_events[1]->GetKnownArgAsString("document_url"));
+  EXPECT_FALSE(insert_events[1]->GetKnownArgAsString("frame").empty());
+  EXPECT_EQ(kDetachedHtml,
+            insert_events[1]->GetKnownArgAsString("html_content"));
 }
 
 }  // namespace blink

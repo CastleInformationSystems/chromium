@@ -5,8 +5,9 @@
 /**
  * @fileoverview Plugin for rollup to correctly resolve resources.
  */
-import * as path from 'path';
 import * as assert from 'node:assert';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 
 function normalizeSlashes(filepath) {
   return filepath.replace(/\\/gi, '/');
@@ -47,6 +48,12 @@ function combinePaths(origin, source) {
  *     corresponding to |source|. Otherwise, returns the full path for |source|.
  */
 function getPathForUrl(source, origin, urlPrefix, urlSrcPath, excludes, isCss) {
+  assert.ok(
+      !(source.startsWith('/') && !source.startsWith('//') && !!origin &&
+        origin.startsWith(normalizeSlashes(urlSrcPath))),
+      `Root-relative import '${source}' in external path '${origin}' ` +
+      `is not allowed.`);
+
   if (source === urlPrefix) {
     // Handle case where 'urlPrefix` matches the entire `source` URL and
     // therefore is not just a prefix, but a complete URL.
@@ -150,7 +157,7 @@ export default function plugin(
       // path before combining with the origin path.
       const fullSourcePath =
           (source.startsWith('/') && !source.startsWith(rootPath)) ?
-          path.join(rootPath, source) :
+          joinPaths(rootPath, source) :
           combinePaths(origin, source);
       if (fullSourcePath.startsWith(rootPath)) {
         const pathFromRoot = relativePath(rootPath, fullSourcePath);
@@ -162,6 +169,14 @@ export default function plugin(
         }
       }
 
+      return null;
+    },
+
+    load(id) {
+      if (hostUrl.startsWith('chrome-untrusted://') && id.endsWith('.css.js')) {
+        const code = fs.readFileSync(id, 'utf8');
+        return code.replaceAll('url(chrome://resources/', 'url(//resources/');
+      }
       return null;
     },
   };

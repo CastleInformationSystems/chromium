@@ -7,6 +7,7 @@ package org.chromium.chrome.test;
 import android.app.ActivityOptions;
 import android.content.Intent;
 import android.os.Bundle;
+import android.provider.Browser;
 import android.text.TextUtils;
 
 import androidx.test.core.app.ApplicationProvider;
@@ -36,7 +37,6 @@ import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelObserver;
 import org.chromium.chrome.test.util.ChromeTabUtils;
 import org.chromium.chrome.test.util.MenuUtils;
-import org.chromium.chrome.test.util.NewTabPageTestUtils;
 
 import java.util.concurrent.TimeoutException;
 
@@ -58,10 +58,24 @@ public class ChromeTabbedActivityTestRule extends ChromeActivityTestRule<ChromeT
 
     public void resumeMainActivityFromLauncher() throws Exception {
         Assert.assertNotNull(getActivity());
+        int state = ApplicationStatus.getStateForActivity(getActivity());
         Assert.assertTrue(
-                ApplicationStatus.getStateForActivity(getActivity()) == ActivityState.STOPPED
-                        || ApplicationStatus.getStateForActivity(getActivity())
-                                == ActivityState.PAUSED);
+                "Activity should be STOPPED or PAUSED before resuming, but state is " + state,
+                state == ActivityState.STOPPED || state == ActivityState.PAUSED);
+
+        launchMainActivityFromLauncher();
+    }
+
+    /**
+     * Simulates launching the main activity from the Android launcher by firing its launch intent.
+     *
+     * <p>This brings the activity to the foreground and waits for it to reach the RESUMED state.
+     * Because it does not assert the prior lifecycle state, it is particularly useful for scenarios
+     * where the activity is already in the foreground but needs to be expanded (e.g., expanding
+     * from a Picture-in-Picture window).
+     */
+    public void launchMainActivityFromLauncher() throws Exception {
+        Assert.assertNotNull(getActivity());
 
         Intent launchIntent =
                 getActivity()
@@ -91,8 +105,21 @@ public class ChromeTabbedActivityTestRule extends ChromeActivityTestRule<ChromeT
     }
 
     /**
-     * Starts the Main activity and open a blank page.
-     * This is faster and less flakiness-prone than starting on the NTP.
+     * Starts the Main activity on the specified URL. Passing a null URL ensures the default page is
+     * loaded, which is the NTP with a new profile .
+     */
+    public void startMainActivityWithTrustedURL(String url) {
+        Assert.assertFalse(TextUtils.isEmpty(url));
+        // Only launch Chrome.
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        prepareUrlIntent(intent, url);
+        IntentUtils.addTrustedIntentExtras(intent);
+        startMainActivityFromIntent(intent, url);
+    }
+
+    /**
+     * Starts the Main activity and open a blank page. This is faster and less flakiness-prone than
+     * starting on the NTP.
      */
     public void startMainActivityOnBlankPage() {
         startMainActivityWithURL("about:blank");
@@ -105,7 +132,7 @@ public class ChromeTabbedActivityTestRule extends ChromeActivityTestRule<ChromeT
         intent.putExtra(IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_TAB, true);
         prepareUrlIntent(intent, "about:blank");
         intent.putExtra(
-                android.provider.Browser.EXTRA_APPLICATION_ID,
+                Browser.EXTRA_APPLICATION_ID,
                 ApplicationProvider.getApplicationContext().getPackageName());
         IntentUtils.addTrustedIntentExtras(intent);
         startMainActivityFromIntent(intent, "about:blank");
@@ -190,7 +217,7 @@ public class ChromeTabbedActivityTestRule extends ChromeActivityTestRule<ChromeT
         Tab tab = getActivityTab();
 
         ChromeTabUtils.waitForTabPageLoaded(tab, (String) null);
-        NewTabPageTestUtils.waitForNtpLoaded(tab);
+        ChromeTabUtils.waitForNtpLoaded(tab);
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
         Log.d(TAG, "newIncognitoTabFromMenu <<");
         return tab;

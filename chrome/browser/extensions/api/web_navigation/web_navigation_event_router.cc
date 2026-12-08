@@ -10,7 +10,6 @@
 #include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "components/tabs/public/tab_interface.h"
 #include "extensions/browser/extension_api_frame_id_map.h"
 #include "extensions/browser/view_type_utils.h"
@@ -26,6 +25,7 @@
 #else
 #include "chrome/browser/ui/browser_tab_strip_tracker.h"
 #include "chrome/browser/ui/browser_tab_strip_tracker_delegate.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #endif
 
@@ -66,16 +66,17 @@ class WebNavigationEventRouter::TabHelper : public TabModelListObserver,
   TabHelper& operator=(const TabHelper&) = delete;
   ~TabHelper() override {
     tab_model_observations_.RemoveAllObservations();
-    TabModelList::RemoveObserver(this);
+    TabModelList::RemoveGlobalObserver(this);
   }
 
   void Init() {
     // Equivalent to observing for new windows (a TabModel is like a window).
-    TabModelList::AddObserver(this);
+    TabModelList::AddGlobalObserver(this);
     // Add models for existing windows.
-    for (TabModel* model : TabModelList::models()) {
+    TabModelList::ForEachAll([this](TabModel* model) {
       OnTabModelAdded(model);
-    }
+      return true;
+    });
   }
 
   // TabModelListObserver:
@@ -115,9 +116,12 @@ class WebNavigationEventRouter::TabHelper : public TabModelListObserver,
   // Returns true if we should track tabs in this model (window).
   bool ShouldTrackModel(TabModel* model) const {
     // Only track tabs in the profile we're observing. Only observe standard
-    // tab models, which should always have tabs with WebContents.
+    // tab models, which should always have tabs with WebContents. Ignore empty
+    // regular tab models for ephemeral or incognito CCTs as they will never
+    // navigate other than loading about:blank.
     return profile_->IsSameOrParent(model->GetProfile()) &&
-           model->GetTabModelType() == TabModel::TabModelType::kStandard;
+           model->GetTabModelType() == TabModel::TabModelType::kStandard &&
+           !model->IsEmptyRegularModelForEphemeralOrIncognitoCct();
   }
 
   raw_ptr<WebNavigationEventRouter> router_;
@@ -183,7 +187,8 @@ void WebNavigationEventRouter::TabReplaced(content::WebContents* old_contents,
   if (!tab_observer) {
     // If you hit this DCHECK(), please add reproduction steps to
     // http://crbug.com/40135496.
-    DCHECK(GetViewType(old_contents) != mojom::ViewType::kTabContents);
+    CHECK(GetViewType(old_contents) != mojom::ViewType::kTabContents,
+          base::NotFatalUntil::M161);
     return;
   }
   if (!FrameNavigationState::IsValidUrl(old_contents->GetLastCommittedURL()) ||
@@ -210,7 +215,8 @@ void WebNavigationEventRouter::RecordNewWebContents(
   if (!tab_observer) {
     // If you hit this DCHECK(), please add reproduction steps to
     // http://crbug.com/40135496.
-    DCHECK(GetViewType(source_web_contents) != mojom::ViewType::kTabContents);
+    CHECK(GetViewType(source_web_contents) != mojom::ViewType::kTabContents,
+          base::NotFatalUntil::M161);
     return;
   }
 

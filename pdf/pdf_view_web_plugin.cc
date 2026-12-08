@@ -74,7 +74,6 @@
 #include "pdf/ui/thumbnail.h"
 #include "printing/metafile_skia.h"
 #include "printing/units.h"
-#include "services/network/public/mojom/referrer_policy.mojom-shared.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
 #include "third_party/blink/public/common/input/web_coalesced_input_event.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
@@ -130,6 +129,7 @@
 #include "pdf/pdf_ink_metrics_handler.h"
 #include "pdf/pdf_ink_module.h"
 #include "pdf/pdf_ink_module_client.h"
+#include "pdf/pdf_ink_text.h"
 #include "third_party/skia/include/core/SkCanvas.h"
 #endif
 
@@ -198,7 +198,7 @@ class PerProcessInitializer final {
     return *instance;
   }
 
-  void Acquire(bool use_skia) {
+  void Acquire(bool enable_xfa, bool use_skia) {
     DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
     DCHECK_GE(init_count_, 0);
@@ -207,7 +207,8 @@ class PerProcessInitializer final {
     }
 
     DCHECK(!IsSDKInitializedViaPlugin());
-    InitializeSDK(/*enable_v8=*/true, use_skia, FontMappingMode::kBlink);
+    InitializeSDK(/*enable_v8=*/true, enable_xfa, use_skia,
+                  FontMappingMode::kBlink);
     SetIsSDKInitializedViaPlugin(true);
   }
 
@@ -245,7 +246,8 @@ bool IsPrintPreviewUrl(std::string_view url) {
 }
 
 int ExtractPrintPreviewPageIndex(std::string_view src_url) {
-  // Sample `src_url` format: chrome-untrusted://print/id/page_index/print.pdf
+  // Sample `src_url` format:
+  // chrome-untrusted://print/token/page_index/print.pdf
   // The page_index is zero-based, but can be negative with special meanings.
   std::vector<std::string_view> url_substr =
       base::SplitStringPiece(src_url.substr(kChromeUntrustedPrintHost.size()),
@@ -311,10 +313,28 @@ class PdfViewWebPlugin::PdfInkModuleClientImpl : public PdfInkModuleClient {
   ~PdfInkModuleClientImpl() override = default;
 
   // PdfInkModuleClient:
+  void AddFont(FontId font_id,
+               const std::string& font_name,
+               base::span<const uint8_t> serialized_typeface) override {
+    plugin_->engine_->AddFont(font_id, font_name, serialized_typeface);
+  }
+
   void ClearSelection() override { plugin_->engine_->ClearTextSelection(); }
 
   void DiscardStroke(int page_index, InkStrokeId id) override {
     plugin_->engine_->DiscardStroke(page_index, id);
+  }
+
+  void DiscardText(InkTextId id) override { plugin_->engine_->DiscardText(id); }
+
+  void DrawText(int page_index,
+                InkTextId id,
+                base::span<const InkTextLine> text_lines,
+                float ascent,
+                double pdf_zoom,
+                const InkTextBoxAttributes& attributes) override {
+    plugin_->engine_->DrawText(page_index, id, text_lines, ascent, pdf_zoom,
+                               attributes);
   }
 
   void ExtendSelectionByPoint(const gfx::PointF& point) override {
@@ -351,11 +371,6 @@ class PdfViewWebPlugin::PdfInkModuleClientImpl : public PdfInkModuleClient {
     return plugin_->engine_->GetSelectionRectMap();
   }
 
-  gfx::Size GetThumbnailSize(int page_index) override {
-    return plugin_->engine_->GetThumbnailSize(page_index,
-                                              plugin_->device_scale_);
-  }
-
   gfx::Vector2dF GetViewportOriginOffset() override {
     return plugin_->available_area_.OffsetFromOrigin();
   }
@@ -368,12 +383,12 @@ class PdfViewWebPlugin::PdfInkModuleClientImpl : public PdfInkModuleClient {
     return plugin_->Invalidate(rect);
   }
 
-  bool IsPageVisible(int page_index) override {
-    return plugin_->engine_->IsPageVisible(page_index);
-  }
-
   bool IsSelectableTextOrLinkArea(const gfx::PointF& point) override {
     return plugin_->engine_->IsSelectableTextOrLinkArea(point);
+  }
+
+  DocumentInkTextBoxesMap LoadTextAnnotationsFromPdf() override {
+    return plugin_->engine_->LoadTextAnnotationsFromPdf();
   }
 
   DocumentV2InkPathShapesMap LoadV2InkPathsFromPdf() override {
@@ -402,10 +417,6 @@ class PdfViewWebPlugin::PdfInkModuleClientImpl : public PdfInkModuleClient {
   void OnTextOrLinkAreaClick(const gfx::PointF& point,
                              int click_count) override {
     plugin_->engine_->OnTextOrLinkAreaClick(point, click_count);
-  }
-
-  int PageIndexFromPoint(const gfx::PointF& point) override {
-    return PageIndexFromPointImpl(point, /*must_be_visible=*/false);
   }
 
   void PostMessage(base::DictValue message) override {
@@ -459,14 +470,13 @@ class PdfViewWebPlugin::PdfInkModuleClientImpl : public PdfInkModuleClient {
     plugin_->engine_->UpdateStrokeActive(page_index, id, active);
   }
 
-  int VisiblePageIndexFromPoint(const gfx::PointF& point) override {
-    return PageIndexFromPointImpl(point, /*must_be_visible=*/true);
+  void UpdateTextActiveAndInvalidate(TextId id, bool active) override {
+    plugin_->engine_->UpdateTextActiveAndInvalidate(id, active);
   }
 
- private:
-  int PageIndexFromPointImpl(const gfx::PointF& point, bool must_be_visible) {
+  int VisiblePageIndexFromPoint(const gfx::PointF& point) override {
     for (int i = 0; i < plugin_->engine_->GetNumberOfPages(); ++i) {
-      if (must_be_visible && !IsPageVisible(i)) {
+      if (!plugin_->engine_->IsPageVisible(i)) {
         continue;
       }
 
@@ -481,6 +491,7 @@ class PdfViewWebPlugin::PdfInkModuleClientImpl : public PdfInkModuleClient {
     return -1;
   }
 
+ private:
   const raw_ref<PdfViewWebPlugin> plugin_;
 };
 #endif  // BUILDFLAG(ENABLE_PDF_INK2)
@@ -563,7 +574,10 @@ bool PdfViewWebPlugin::InitializeCommon() {
   base::debug::SetCrashKeyString(subresource_url, params->original_url);
 
   use_skia_renderer_ = params->use_skia;
-  PerProcessInitializer::GetInstance().Acquire(params->use_skia);
+  PerProcessInitializer::GetInstance().Acquire(
+      /*enable_xfa=*/params->script_option ==
+          PDFiumFormFiller::ScriptOption::kJavaScriptAndXFA,
+      params->use_skia);
   initialized_ = true;
 
   // Check if the PDF is being loaded in the PDF chrome extension. We only allow
@@ -949,6 +963,11 @@ bool PdfViewWebPlugin::CanCopy() const {
   return engine_->HasPermission(DocumentPermission::kCopy);
 }
 
+std::optional<base::i18n::TextDirection>
+PdfViewWebPlugin::GetFocusedFormTextDirection() const {
+  return engine_->GetFocusedFormTextDirection();
+}
+
 bool PdfViewWebPlugin::ExecuteEditCommand(const blink::WebString& name,
                                           const blink::WebString& value) {
   if (name == "SelectAll") {
@@ -978,6 +997,20 @@ bool PdfViewWebPlugin::ExecuteEditCommand(const blink::WebString& name,
 
   if (name == "Redo") {
     return Redo();
+  }
+
+  if (name == "MakeTextWritingDirectionLeftToRight") {
+    return SetFocusedFormTextDirection(base::i18n::LEFT_TO_RIGHT);
+  }
+
+  if (name == "MakeTextWritingDirectionRightToLeft") {
+    return SetFocusedFormTextDirection(base::i18n::RIGHT_TO_LEFT);
+  }
+
+  if (name == "MakeTextWritingDirectionNatural") {
+    // Setting base::i18n::UNKNOWN_DIRECTION falls back to PDFium's
+    // auto-direction logic.
+    return SetFocusedFormTextDirection(base::i18n::UNKNOWN_DIRECTION);
   }
 
   return false;
@@ -1047,6 +1080,10 @@ blink::WebTextInputType PdfViewWebPlugin::GetPluginTextInputType() {
 
 gfx::Rect PdfViewWebPlugin::GetPluginCaretBounds() {
   return caret_rect_;
+}
+
+gfx::Rect PdfViewWebPlugin::GetPluginSelectionBounds() {
+  return selection_bounding_box_;
 }
 
 void PdfViewWebPlugin::ImeSetCompositionForPlugin(
@@ -1282,18 +1319,18 @@ void PdfViewWebPlugin::Beep() {
 }
 
 void PdfViewWebPlugin::Alert(const std::string& message) {
-  client_->Alert(blink::WebString::FromUTF8(message));
+  client_->Alert(blink::WebString::FromUtf8(message));
 }
 
 bool PdfViewWebPlugin::Confirm(const std::string& message) {
-  return client_->Confirm(blink::WebString::FromUTF8(message));
+  return client_->Confirm(blink::WebString::FromUtf8(message));
 }
 
 std::string PdfViewWebPlugin::Prompt(const std::string& question,
                                      const std::string& default_answer) {
   return client_
-      ->Prompt(blink::WebString::FromUTF8(question),
-               blink::WebString::FromUTF8(default_answer))
+      ->Prompt(blink::WebString::FromUtf8(question),
+               blink::WebString::FromUtf8(default_answer))
       .Utf8();
 }
 
@@ -1346,8 +1383,7 @@ void PdfViewWebPlugin::Print() {
 }
 
 void PdfViewWebPlugin::SubmitForm(const std::string& url,
-                                  const void* data,
-                                  int length) {
+                                  base::span<const uint8_t> data) {
   // `url` might be a relative URL. Resolve it against the document's URL.
   // TODO(crbug.com/40224475): Probably redundant with `Client::CompleteURL()`.
   GURL resolved_url = GURL(url_).Resolve(url);
@@ -1358,7 +1394,7 @@ void PdfViewWebPlugin::SubmitForm(const std::string& url,
   UrlRequest request;
   request.url = resolved_url.spec();
   request.method = "POST";
-  request.body.assign(static_cast<const char*>(data), length);
+  request.body.assign(base::as_string_view(data));
 
   form_loader_ = std::make_unique<UrlLoader>(weak_factory_.GetWeakPtr());
   form_loader_->Open(request, base::BindOnce(&PdfViewWebPlugin::DidFormOpen,
@@ -1490,6 +1526,19 @@ void PdfViewWebPlugin::DocumentLoadComplete() {
   pdf_host_->UpdateContentRestrictions(GetContentRestrictions());
 }
 
+void PdfViewWebPlugin::OnFirstContentPainted() {
+  // Only a full-page PDF represents what the user navigated to; a PDF embedded
+  // in an HTML page is already covered by that page's own paint timing.
+  if (!full_frame_) {
+    return;
+  }
+
+  // The engine fires this at most once, so this is not re-entrant. Sampled
+  // here rather than in the engine so the timestamp is taken on the same clock
+  // the browser compares it against.
+  pdf_host_->OnPdfFirstContentPainted(base::TimeTicks::Now());
+}
+
 void PdfViewWebPlugin::DocumentLoadFailed() {
   DCHECK_EQ(DocumentLoadState::kLoading, document_load_state_);
   document_load_state_ = DocumentLoadState::kFailed;
@@ -1577,7 +1626,8 @@ SkColor PdfViewWebPlugin::GetBackgroundColor() const {
 }
 
 void PdfViewWebPlugin::SelectionChanged(const gfx::Rect& left,
-                                        const gfx::Rect& right) {
+                                        const gfx::Rect& right,
+                                        const gfx::Rect& bounding_box) {
 #if BUILDFLAG(ENABLE_PDF_INK2)
   // Ignore the selected text if `ink_module_` is currently text highlighting.
   // This prevents `pdf_host_` from showing touch handles for touch text
@@ -1586,6 +1636,11 @@ void PdfViewWebPlugin::SelectionChanged(const gfx::Rect& left,
     return;
   }
 #endif  // BUILDFLAG(ENABLE_PDF_INK2)
+
+  selection_bounding_box_ =
+      bounding_box.IsEmpty()
+          ? gfx::Rect()
+          : bounding_box + available_area_.OffsetFromOrigin();
 
   gfx::PointF left_point(left.x() + available_area_.x(), left.y());
   gfx::PointF right_point(right.x() + available_area_.x(), right.y());
@@ -1600,6 +1655,9 @@ void PdfViewWebPlugin::SelectionChanged(const gfx::Rect& left,
   if (accessibility_state_ == AccessibilityState::kLoaded) {
     PrepareAndSetAccessibilityViewportInfo();
   }
+
+  client_->UpdateSelectionBounds();
+  // Warning: `this` may be destroyed at this point.
 }
 
 void PdfViewWebPlugin::EnteredEditMode() {
@@ -1622,7 +1680,7 @@ void PdfViewWebPlugin::SetSelectedText(const std::string& selected_text) {
     return;
   }
 #endif  // BUILDFLAG(ENABLE_PDF_INK2)
-  selected_text_ = blink::WebString::FromUTF8(selected_text);
+  selected_text_ = blink::WebString::FromUtf8(selected_text);
   client_->TextSelectionChanged(selected_text_, /*offset=*/0,
                                 gfx::Range(0, selected_text_.length()));
 }
@@ -1719,10 +1777,8 @@ void PdfViewWebPlugin::MoveRangeSelectionExtent(const gfx::PointF& extent) {
   engine_->MoveRangeSelectionExtent(FrameToPdfCoordinates(extent));
 }
 
-void PdfViewWebPlugin::SetSelectionBounds(const gfx::PointF& base,
-                                          const gfx::PointF& extent) {
-  engine_->SetSelectionBounds(FrameToPdfCoordinates(base),
-                              FrameToPdfCoordinates(extent));
+void PdfViewWebPlugin::SetSelectionBase(const gfx::PointF& base) {
+  engine_->SetSelectionBase(FrameToPdfCoordinates(base));
 }
 
 void PdfViewWebPlugin::GetPdfBytes(uint32_t size_limit,
@@ -1748,6 +1804,19 @@ void PdfViewWebPlugin::GetMostVisiblePageIndex(
   std::move(callback).Run(page_index);
 }
 
+void PdfViewWebPlugin::HasMeaningfulText(HasMeaningfulTextCallback callback) {
+  std::move(callback).Run(engine_ && engine_->HasMeaningfulText());
+}
+
+void PdfViewWebPlugin::HasJavaScript(HasJavaScriptCallback callback) {
+  std::move(callback).Run(engine_ && engine_->HasJavaScript());
+}
+
+void PdfViewWebPlugin::IsPasswordProtected(
+    IsPasswordProtectedCallback callback) {
+  std::move(callback).Run(engine_ && engine_->IsPasswordProtected());
+}
+
 void PdfViewWebPlugin::GetPageText(int32_t page_index,
                                    GetPageTextCallback callback) {
   if (page_index < 0 || page_index >= engine_->GetNumberOfPages()) {
@@ -1766,6 +1835,12 @@ void PdfViewWebPlugin::GetSaveDataBufferHandlerForDrive(
     buffer_handler = std::make_unique<OriginalDataHandlerForDrive>(this);
   } else {
     buffer_handler = std::make_unique<ModifiedDataBufferHandlerForDrive>(this);
+#if BUILDFLAG(ENABLE_PDF_INK2)
+    if (request_type == pdf::mojom::SaveRequestType::kAnnotation &&
+        ink_module_) {
+      ink_module_->RecordMetricsOnSave();
+    }
+#endif  // BUILDFLAG(ENABLE_PDF_INK2)
   }
   const uint32_t file_size = buffer_handler->GetFileSize();
   if (!file_size) {
@@ -1869,12 +1944,13 @@ void PdfViewWebPlugin::HandleGetNamedDestinationMessage(
   std::optional<PDFiumEngine::NamedDestination> named_destination =
       engine_->GetNamedDestination(*message.FindString("namedDestination"));
 
-  const int page_number = named_destination.has_value()
-                              ? base::checked_cast<int>(named_destination->page)
-                              : -1;
+  const int page_index =
+      named_destination.has_value()
+          ? base::checked_cast<int>(named_destination->page_index)
+          : -1;
 
   base::DictValue reply = PrepareReplyMessage(message);
-  reply.Set("pageNumber", page_number);
+  reply.Set("pageIndex", page_index);
 
   if (named_destination.has_value() && !named_destination->view.empty()) {
     std::ostringstream view_stream;
@@ -1944,7 +2020,8 @@ void PdfViewWebPlugin::HandleGetSaveDataBlockMessage(
 void PdfViewWebPlugin::HandleGetSuggestedFileName(
     const base::DictValue& message) {
   client_->PostMessage(PrepareReplyMessage(message).Set(
-      "fileName", GetFileNameForSaveFromUrl(url_)));
+      "fileName", GetFileNameForSaveFromUrlAndSuggestion(
+                      url_, engine_->GetFileNameFromContentDisposition())));
 }
 
 void PdfViewWebPlugin::HandleGetThumbnailMessage(
@@ -1961,7 +2038,7 @@ void PdfViewWebPlugin::HandleGetThumbnailMessage(
 void PdfViewWebPlugin::HandleHighlightTextFragmentsMessage(
     const base::DictValue& message) {
   const auto* text_fragment_value_list = message.FindList("textFragments");
-  std::vector<std::string> text_fragments;
+  std::vector<std::string_view> text_fragments;
   text_fragments.reserve(text_fragment_value_list->size());
   for (const base::Value& fragment : *text_fragment_value_list) {
     text_fragments.push_back(fragment.GetString());
@@ -2174,8 +2251,7 @@ void PdfViewWebPlugin::HandleViewportMessage(const base::DictValue& message) {
     }
 
     paint_manager_.SetTransform(zoom_ratio, pinch_center,
-                                pinch_vector + paint_offset + scroll_delta,
-                                true);
+                                pinch_vector + paint_offset + scroll_delta);
     needs_reraster_ = false;
     return;
   }
@@ -2219,10 +2295,19 @@ void PdfViewWebPlugin::SaveToBuffer(pdf::mojom::SaveRequestType request_type,
 
   engine_->KillFormFocus();
 
-  auto message = base::DictValue()
-                     .Set("type", "saveData")
-                     .Set("token", token)
-                     .Set("fileName", GetFileNameForSaveFromUrl(url_));
+#if BUILDFLAG(ENABLE_PDF_INK2)
+  if (request_type == pdf::mojom::SaveRequestType::kAnnotation && ink_module_) {
+    ink_module_->RecordMetricsOnSave();
+  }
+#endif  // BUILDFLAG(ENABLE_PDF_INK2)
+
+  auto message =
+      base::DictValue()
+          .Set("type", "saveData")
+          .Set("token", token)
+          .Set("fileName",
+               GetFileNameForSaveFromUrlAndSuggestion(
+                   url_, engine_->GetFileNameFromContentDisposition()));
 
   // Expose `edit_mode_` state for integration testing.
   message.Set("editModeForTesting", edit_mode_);
@@ -2325,6 +2410,12 @@ PdfViewWebPlugin::SaveDataBlock PdfViewWebPlugin::SaveBlockToBuffer(
 
   if (offset == 0) {
     PopulateBufferWithModifiedFileData(save_data_buffer_);
+#if BUILDFLAG(ENABLE_PDF_INK2)
+    if (request_type == pdf::mojom::SaveRequestType::kAnnotation &&
+        ink_module_) {
+      ink_module_->RecordMetricsOnSave();
+    }
+#endif  // BUILDFLAG(ENABLE_PDF_INK2)
   } else {
     CHECK(save_data_buffer_.size());
   }
@@ -2349,7 +2440,7 @@ void PdfViewWebPlugin::SaveToFile(const std::string& token) {
   client_->PostMessage(
       base::DictValue().Set("type", "consumeSaveToken").Set("token", token));
 
-  pdf_host_->SaveUrlAs(GURL(url_), network::mojom::ReferrerPolicy::kDefault);
+  pdf_host_->SavePdf();
 }
 
 void PdfViewWebPlugin::SetPluginCanSave(bool can_save) {
@@ -2457,18 +2548,8 @@ void PdfViewWebPlugin::DoPaint(const std::vector<gfx::Rect>& paint_rects,
 
   engine_->PostPaint();
 
-  if (base::FeatureList::IsEnabled(features::kPdfBufferedPaintManager)) {
-    for (const gfx::Rect& ready_rect : ready_rects) {
-      ready.emplace_back(ready_rect, nullptr);
-    }
-  } else {
-    // TODO(crbug.com/40203030): Write pixels directly to the `SkSurface` in
-    // `PaintManager`, rather than using an intermediate `SkBitmap` and
-    // `SkImage`.
-    sk_sp<SkImage> painted_image = image_data_.asImage();
-    for (const gfx::Rect& ready_rect : ready_rects) {
-      ready.emplace_back(ready_rect, painted_image);
-    }
+  for (const gfx::Rect& ready_rect : ready_rects) {
+    ready.emplace_back(ready_rect);
   }
 
   InvalidateAfterPaintDone();
@@ -2483,13 +2564,8 @@ void PdfViewWebPlugin::PrepareForFirstPaint(
   // Fill the image data buffer with the background color.
   first_paint_ = false;
   image_data_.eraseColor(background_color_);
-  if (base::FeatureList::IsEnabled(features::kPdfBufferedPaintManager)) {
-    ready.emplace_back(gfx::SkIRectToRect(image_data_.bounds()), nullptr,
-                       /*flush_now=*/true);
-  } else {
-    ready.emplace_back(gfx::SkIRectToRect(image_data_.bounds()),
-                       image_data_.asImage(), /*flush_now=*/true);
-  }
+  ready.emplace_back(gfx::SkIRectToRect(image_data_.bounds()),
+                     /*flush_now=*/true);
 }
 
 void PdfViewWebPlugin::OnGeometryChanged(double old_zoom,
@@ -2591,8 +2667,10 @@ void PdfViewWebPlugin::ClearDeferredInvalidates() {
   deferred_invalidates_.clear();
 }
 
-SkBitmap* PdfViewWebPlugin::InstallBuffer(SkImageInfo image_info, void* data) {
-  image_data_.installPixels(image_info, data, image_info.minRowBytes());
+SkBitmap* PdfViewWebPlugin::InstallBuffer(SkImageInfo image_info,
+                                          base::span<uint8_t> data) {
+  CHECK_GE(data.size(), image_info.computeMinByteSize());
+  image_data_.installPixels(image_info, data.data(), image_info.minRowBytes());
   first_paint_ = true;
   return &image_data_;
 }
@@ -2696,22 +2774,6 @@ void PdfViewWebPlugin::OnViewportChanged(
   SkAlphaType alpha_type =
       UseSkiaPremultipliedAlpha() ? kPremul_SkAlphaType : kUnpremul_SkAlphaType;
   paint_manager_.SetSize(plugin_rect_.size(), device_scale_, alpha_type);
-  // In the PdfBufferedPaintManager experiment, all these calculations and
-  // allocations are done in the PaintManager.
-  if (!base::FeatureList::IsEnabled(features::kPdfBufferedPaintManager)) {
-    // Initialize the image data buffer if the context size changes.
-    const gfx::Size old_image_size =
-        gfx::SkISizeToSize(image_data_.dimensions());
-    const gfx::Size new_image_size =
-        PaintManager::GetNewContextSize(old_image_size, plugin_rect_.size());
-    if (new_image_size != old_image_size) {
-      // Ignore the result. If the allocation fails, the image data buffer
-      // will be empty and the code below will handle that.
-      (void)image_data_.tryAllocPixels(SkImageInfo::MakeN32(
-          new_image_size.width(), new_image_size.height(), alpha_type));
-      first_paint_ = true;
-    }
-  }
 
   // Skip updating the geometry if the new image data buffer is empty.
   if (image_data_.drawsNothing()) {
@@ -2760,6 +2822,15 @@ bool PdfViewWebPlugin::Redo() {
 
   engine_->Redo();
   return true;
+}
+
+bool PdfViewWebPlugin::SetFocusedFormTextDirection(
+    base::i18n::TextDirection direction) {
+  if (!CanEditText()) {
+    return false;
+  }
+
+  return engine_->SetFocusedFormTextDirection(direction);
 }
 
 bool PdfViewWebPlugin::HandleWebInputEvent(const blink::WebInputEvent& event) {
@@ -2853,8 +2924,10 @@ void PdfViewWebPlugin::RecordDocumentMetrics() {
   if (ink_module_) {
     // Use a timeout limit of 100ms, which will capture over 90 percent of PDFs
     // without increasing the PDF load time a significant amount.
-    RecordPdfLoadedWithV2InkAnnotations(
-        engine_->ContainsV2InkPath(base::Milliseconds(100)));
+    PDFiumEngine::InkIdentifiers ink_identifiers =
+        engine_->ScanForInkAnnotations(base::Milliseconds(100));
+    RecordPdfLoadedWithV2InkAnnotations(ink_identifiers.v2_ink_path);
+    RecordPdfLoadedWithInkTextAnnotations(ink_identifiers.ink_text_annotations);
   }
 #endif  // BUILDFLAG(ENABLE_PDF_INK2)
 }
@@ -2922,8 +2995,12 @@ void PdfViewWebPlugin::SendMetadata() {
 
   metadata.Set("linearized", document_metadata.linearized);
 
-  if (!document_metadata.title.empty()) {
-    metadata.Set("title", document_metadata.title);
+  std::string title = document_metadata.title;
+  if (title.empty()) {
+    title = engine_->GetFileNameFromContentDisposition();
+  }
+  if (!title.empty()) {
+    metadata.Set("title", std::move(title));
   }
 
   if (!document_metadata.author.empty()) {
@@ -3005,6 +3082,10 @@ void PdfViewWebPlugin::HandleResetPrintPreviewModeMessage(
   preview_pages_info_ = base::queue<PreviewPageInfo>();
   preview_document_load_state_ = DocumentLoadState::kComplete;
   document_load_state_ = DocumentLoadState::kLoading;
+  // Reload accessibility once the new document finishes loading.
+  if (accessibility_state_ == AccessibilityState::kLoaded) {
+    accessibility_state_ = AccessibilityState::kPending;
+  }
   last_progress_sent_ = 0;
   LoadUrl(url_, base::BindOnce(&PdfViewWebPlugin::DidOpen,
                                weak_factory_.GetWeakPtr()));
@@ -3165,13 +3246,6 @@ void PdfViewWebPlugin::SendThumbnail(base::DictValue reply,
   reply.Set("width", thumbnail.image_size().width());
   reply.Set("height", thumbnail.image_size().height());
   client_->PostMessage(std::move(reply));
-
-#if BUILDFLAG(ENABLE_PDF_INK2)
-  if (ink_module_) {
-    ink_module_->GenerateAndSendInkThumbnail(page_index,
-                                             thumbnail.image_size());
-  }
-#endif
 }
 
 #if BUILDFLAG(ENABLE_PDF_INK2)
@@ -3215,6 +3289,10 @@ PdfViewWebPlugin::GetAccessibilityDocInfo() const {
   doc_info->text_accessible =
       engine_->HasPermission(DocumentPermission::kCopyAccessible);
   doc_info->text_copyable = engine_->HasPermission(DocumentPermission::kCopy);
+  const auto& language_tag = engine_->GetDocumentMetadata().language_tag;
+  if (language_tag.has_value()) {
+    doc_info->language = std::string(language_tag->tag_string());
+  }
   return doc_info;
 }
 
@@ -3316,8 +3394,7 @@ void PdfViewWebPlugin::LoadAccessibility() {
 }
 
 void PdfViewWebPlugin::ApplyAndObserveRendererPreferences() {
-  if (!features::kPdfInk2TextHighlighting.Get() || IsPrintPreview() ||
-      !Container()) {
+  if (IsPrintPreview() || !Container()) {
     return;
   }
 

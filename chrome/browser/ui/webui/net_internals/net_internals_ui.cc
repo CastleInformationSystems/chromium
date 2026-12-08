@@ -44,6 +44,7 @@
 #include "net/dns/public/host_resolver_results.h"
 #include "net/dns/public/resolve_error_info.h"
 #include "net/extras/shared_dictionary/shared_dictionary_usage_info.h"
+#include "net/proxy_resolution/proxy_host_matching_rules.h"
 #include "net/shared_dictionary/shared_dictionary_isolation_key.h"
 #include "services/network/public/cpp/request_destination.h"
 #include "services/network/public/mojom/clear_data_filter.mojom.h"
@@ -187,6 +188,7 @@ class NetInternalsMessageHandler : public content::WebUIMessageHandler {
 
   void OnReloadProxySettings(const base::ListValue& list);
   void OnClearBadProxies(const base::ListValue& list);
+  void OnGetProxySettings(const base::ListValue& list);
   void OnResolveHost(const base::ListValue& list);
   void OnClearHostResolverCache(const base::ListValue& list);
   void OnDomainSecurityPolicyDelete(const base::ListValue& list);
@@ -203,6 +205,7 @@ class NetInternalsMessageHandler : public content::WebUIMessageHandler {
   void OnClearSharedDictionaryCacheForIsolationKey(const base::ListValue& list);
   void OnGetSharedDictionaryUsageInfo(const base::ListValue& list);
   void OnGetSharedDictionaryInfo(const base::ListValue& list);
+  void OnTestProxyConfigurationUrlMatcher(const base::ListValue& list);
 
   void OnClearSharedDictionaryDone(const std::string& callback_id);
   void OnClearSharedDictionaryForIsolationKeyDone(
@@ -225,7 +228,7 @@ NetInternalsMessageHandler::NetInternalsMessageHandler(content::WebUI* web_ui)
     : web_ui_(web_ui) {}
 
 void NetInternalsMessageHandler::RegisterMessages() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
 
   web_ui()->RegisterMessageCallback(
       "reloadProxySettings",
@@ -234,6 +237,10 @@ void NetInternalsMessageHandler::RegisterMessages() {
   web_ui()->RegisterMessageCallback(
       "clearBadProxies",
       base::BindRepeating(&NetInternalsMessageHandler::OnClearBadProxies,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      "getProxySettings",
+      base::BindRepeating(&NetInternalsMessageHandler::OnGetProxySettings,
                           base::Unretained(this)));
   web_ui()->RegisterMessageCallback(
       "resolveHost",
@@ -282,6 +289,11 @@ void NetInternalsMessageHandler::RegisterMessages() {
       base::BindRepeating(
           &NetInternalsMessageHandler::OnGetSharedDictionaryInfo,
           base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      "testProxyConfigurationUrlMatcher",
+      base::BindRepeating(
+          &NetInternalsMessageHandler::OnTestProxyConfigurationUrlMatcher,
+          base::Unretained(this)));
 }
 
 void NetInternalsMessageHandler::OnJavascriptDisallowed() {
@@ -298,11 +310,22 @@ void NetInternalsMessageHandler::OnClearBadProxies(
   GetNetworkContext()->ClearBadProxiesCache(base::NullCallback());
 }
 
+void NetInternalsMessageHandler::OnGetProxySettings(
+    const base::ListValue& list) {
+  const std::string* callback_id = list[0].GetIfString();
+  CHECK(callback_id, base::NotFatalUntil::M163);
+
+  AllowJavascript();
+  GetNetworkContext()->GetProxySettings(
+      base::BindOnce(&NetInternalsMessageHandler::ResolveCallbackWithResult,
+                     weak_factory_.GetWeakPtr(), *callback_id));
+}
+
 void NetInternalsMessageHandler::OnResolveHost(const base::ListValue& list) {
   const std::string* callback_id = list[0].GetIfString();
   const std::string* hostname = list[1].GetIfString();
-  DCHECK(callback_id);
-  DCHECK(hostname);
+  CHECK(callback_id, base::NotFatalUntil::M162);
+  CHECK(hostname, base::NotFatalUntil::M162);
 
   // Intentionally using https scheme to trigger a HTTPS DNS resource record
   // query.
@@ -333,7 +356,7 @@ void NetInternalsMessageHandler::OnClearHostResolverCache(
 void NetInternalsMessageHandler::OnClearSharedDictionary(
     const base::ListValue& list) {
   const std::string* callback_id = list[0].GetIfString();
-  DCHECK(callback_id);
+  CHECK(callback_id, base::NotFatalUntil::M162);
 
   GetNetworkContext()->ClearSharedDictionaryCache(
       base::Time::Min(), base::Time::Max(), /*filter=*/nullptr,
@@ -346,9 +369,9 @@ void NetInternalsMessageHandler::OnClearSharedDictionaryCacheForIsolationKey(
   const std::string* callback_id = list[0].GetIfString();
   const std::string* frame_origin = list[1].GetIfString();
   const std::string* top_frame_site = list[2].GetIfString();
-  DCHECK(callback_id);
-  DCHECK(frame_origin);
-  DCHECK(top_frame_site);
+  CHECK(callback_id, base::NotFatalUntil::M162);
+  CHECK(frame_origin, base::NotFatalUntil::M162);
+  CHECK(top_frame_site, base::NotFatalUntil::M162);
 
   GetNetworkContext()->ClearSharedDictionaryCacheForIsolationKey(
       net::SharedDictionaryIsolationKey(
@@ -362,7 +385,7 @@ void NetInternalsMessageHandler::OnClearSharedDictionaryCacheForIsolationKey(
 void NetInternalsMessageHandler::OnGetSharedDictionaryUsageInfo(
     const base::ListValue& list) {
   const std::string* callback_id = list[0].GetIfString();
-  DCHECK(callback_id);
+  CHECK(callback_id, base::NotFatalUntil::M162);
   GetNetworkContext()->GetSharedDictionaryUsageInfo(base::BindOnce(
       &NetInternalsMessageHandler::OnGetSharedDictionaryUsageInfoDone,
       weak_factory_.GetWeakPtr(), *callback_id));
@@ -373,9 +396,9 @@ void NetInternalsMessageHandler::OnGetSharedDictionaryInfo(
   const std::string* callback_id = list[0].GetIfString();
   const std::string* frame_origin = list[1].GetIfString();
   const std::string* top_frame_site = list[2].GetIfString();
-  DCHECK(callback_id);
-  DCHECK(frame_origin);
-  DCHECK(top_frame_site);
+  CHECK(callback_id, base::NotFatalUntil::M162);
+  CHECK(frame_origin, base::NotFatalUntil::M162);
+  CHECK(top_frame_site, base::NotFatalUntil::M162);
   GetNetworkContext()->GetSharedDictionaryInfo(
       net::SharedDictionaryIsolationKey(
           url::Origin::Create(GURL(*frame_origin)),
@@ -388,7 +411,7 @@ void NetInternalsMessageHandler::OnDomainSecurityPolicyDelete(
     const base::ListValue& list) {
   // |list| should be: [<domain to query>].
   const std::string* domain = list[0].GetIfString();
-  DCHECK(domain);
+  CHECK(domain, base::NotFatalUntil::M162);
   if (!base::IsStringASCII(*domain)) {
     // There cannot be a unicode entry in the HSTS set.
     return;
@@ -400,7 +423,7 @@ void NetInternalsMessageHandler::OnDomainSecurityPolicyDelete(
 void NetInternalsMessageHandler::OnHSTSQuery(const base::ListValue& list) {
   const std::string* callback_id = list[0].GetIfString();
   const std::string* domain = list[1].GetIfString();
-  DCHECK(callback_id && domain);
+  CHECK(callback_id && domain, base::NotFatalUntil::M162);
 
   AllowJavascript();
   GetNetworkContext()->GetHSTSState(
@@ -416,11 +439,11 @@ void NetInternalsMessageHandler::ResolveCallbackWithResult(
 }
 
 void NetInternalsMessageHandler::OnHSTSAdd(const base::ListValue& list) {
-  DCHECK_GE(2u, list.size());
+  CHECK_GE(2u, list.size(), base::NotFatalUntil::M162);
 
   // |list| should be: [<domain to query>, <STS include subdomains>]
   const std::string* domain = list[0].GetIfString();
-  DCHECK(domain);
+  CHECK(domain, base::NotFatalUntil::M162);
   if (!base::IsStringASCII(*domain)) {
     // Silently fail. The user will get a helpful error if they query for the
     // name.
@@ -449,7 +472,8 @@ void NetInternalsMessageHandler::OnResolveHostDone(
     const net::AddressList& resolved_addresses,
     const net::HostResolverEndpointResults& alternative_endpoints,
     NetInternalsResolveHostClient* dns_lookup_client) {
-  DCHECK_EQ(dns_lookup_clients_.count(dns_lookup_client), 1u);
+  CHECK_EQ(dns_lookup_clients_.count(dns_lookup_client), 1u,
+           base::NotFatalUntil::M162);
   auto it = dns_lookup_clients_.find(dns_lookup_client);
   dns_lookup_clients_.erase(it);
 
@@ -510,6 +534,40 @@ void NetInternalsMessageHandler::OnGetSharedDictionaryInfoDone(
   }
   AllowJavascript();
   ResolveJavascriptCallback(base::Value(callback_id), std::move(dict_list));
+}
+
+void NetInternalsMessageHandler::OnTestProxyConfigurationUrlMatcher(
+    const base::ListValue& list) {
+  const std::string* callback_id = list[0].GetIfString();
+  const std::string* matcher_text = list[1].GetIfString();
+  const std::string* url_text = list[2].GetIfString();
+  CHECK(callback_id && matcher_text && url_text);
+
+  net::ProxyHostMatchingRules rule;
+  bool is_valid = rule.AddRuleFromString(*matcher_text);
+  rule.AddRulesToSubtractImplicit();
+
+  // For user friendliness, prepend "http://" if no scheme is present. This
+  // allows users to enter just a hostname (e.g., "google.com") and have it
+  // parsed as a valid URL by GURL, which requires a scheme. This modified URL
+  // is also returned to the JS side to update the input textbox.
+  std::string final_url = *url_text;
+  if (final_url.find("://") == std::string::npos) {
+    final_url = "http://" + final_url;
+  }
+
+  GURL test_gurl(final_url);
+  bool is_url_valid = test_gurl.is_valid();
+  bool matched = is_url_valid && rule.Matches(test_gurl);
+
+  base::DictValue result;
+  result.Set("matched", matched);
+  result.Set("is_valid", is_valid);
+  result.Set("is_url_valid", is_url_valid);
+  result.Set("final_url", final_url);
+
+  AllowJavascript();
+  ResolveJavascriptCallback(base::Value(*callback_id), std::move(result));
 }
 
 void NetInternalsMessageHandler::OnClearSharedDictionaryDone(

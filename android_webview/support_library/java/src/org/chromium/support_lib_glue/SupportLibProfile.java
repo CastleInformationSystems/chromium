@@ -11,10 +11,10 @@ import android.os.SystemClock;
 import android.webkit.CookieManager;
 import android.webkit.GeolocationPermissions;
 import android.webkit.ServiceWorkerController;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebStorage;
 
 import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 
 import com.android.webview.chromium.PrefetchOperationCallback;
 import com.android.webview.chromium.PrefetchOperationStatusCode;
@@ -26,19 +26,25 @@ import org.chromium.android_webview.AwOriginMatchedHeader;
 import org.chromium.android_webview.common.Lifetime;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.TraceEvent;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.support_lib_boundary.PrefetchOperationCallbackBoundaryInterface;
 import org.chromium.support_lib_boundary.ProfileBoundaryInterface;
+import org.chromium.support_lib_boundary.RequestMatcherConfig;
 import org.chromium.support_lib_boundary.SpeculativeLoadingConfigBoundaryInterface;
 import org.chromium.support_lib_boundary.SpeculativeLoadingParametersBoundaryInterface;
 import org.chromium.support_lib_boundary.util.BoundaryInterfaceReflectionUtil;
+import org.chromium.support_lib_boundary.util.Features;
 import org.chromium.support_lib_glue.SupportLibWebViewChromiumFactory.ApiCall;
 
 import java.lang.reflect.InvocationHandler;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /** The support-lib glue implementation for Profile, delegates all the calls to {@link Profile}. */
 @Lifetime.Profile
@@ -172,21 +178,75 @@ public class SupportLibProfile implements ProfileBoundaryInterface {
     }
 
     @Override
+    public void setMaxPrerenders(int maxPrerenders) {
+        recordApiCall(ApiCall.SET_MAX_PRERENDERS);
+        mProfileImpl.setMaxPrerenders(maxPrerenders);
+    }
+
+    @Override
     public void setMaxPrerenders(@Nullable Integer maxPrerenders) {
         recordApiCall(ApiCall.SET_MAX_PRERENDERS);
         mProfileImpl.setMaxPrerenders(maxPrerenders);
     }
 
     @Override
+    public void clearMaxPrerenders() {
+        recordApiCall(ApiCall.CLEAR_MAX_PRERENDERS);
+        mProfileImpl.clearMaxPrerenders();
+    }
+
+    @Override
     public void setMaxPrefetches(@Nullable Integer maxPrefetches) {
         recordApiCall(ApiCall.SET_MAX_PREFETCHES);
-        mProfileImpl.setMaxPrerenders(maxPrefetches);
+        mProfileImpl.setMaxPrefetches(maxPrefetches);
     }
 
     @Override
     public void setPrefetchTtlSeconds(@Nullable Integer prefetchTtlSeconds) {
         recordApiCall(ApiCall.SET_PREFETCH_TTL_SECONDS);
-        mProfileImpl.setMaxPrerenders(prefetchTtlSeconds);
+        mProfileImpl.setPrefetchTtlSeconds(prefetchTtlSeconds);
+    }
+
+    @Override
+    public void setMaxPrefetches(int maxPrefetches) {
+        recordApiCall(ApiCall.SET_MAX_PREFETCHES);
+        mProfileImpl.setMaxPrefetches(maxPrefetches);
+    }
+
+    @Override
+    public void setPrefetchTtlSeconds(int prefetchTtlSeconds) {
+        recordApiCall(ApiCall.SET_PREFETCH_TTL_SECONDS);
+        mProfileImpl.setPrefetchTtlSeconds(prefetchTtlSeconds);
+    }
+
+    @Override
+    public void clearMaxPrefetches() {
+        recordApiCall(ApiCall.CLEAR_MAX_PREFETCHES);
+        mProfileImpl.clearMaxPrefetches();
+    }
+
+    @Override
+    public void clearPrefetchTtl() {
+        recordApiCall(ApiCall.CLEAR_PREFETCH_TTL);
+        mProfileImpl.clearPrefetchTtl();
+    }
+
+    @Override
+    public int getMaxPrerenders() {
+        recordApiCall(ApiCall.GET_MAX_PRERENDERS);
+        return mProfileImpl.getMaxPrerenders();
+    }
+
+    @Override
+    public int getMaxPrefetches() {
+        recordApiCall(ApiCall.GET_MAX_PREFETCHES);
+        return mProfileImpl.getMaxPrefetches();
+    }
+
+    @Override
+    public int getPrefetchTtlSeconds() {
+        recordApiCall(ApiCall.GET_PREFETCH_TTL_SECONDS);
+        return mProfileImpl.getPrefetchTtlSeconds();
     }
 
     /**
@@ -213,10 +273,29 @@ public class SupportLibProfile implements ProfileBoundaryInterface {
         PrefetchOperationCallbackBoundaryInterface operationCallback =
                 BoundaryInterfaceReflectionUtil.castToSuppLibClass(
                         PrefetchOperationCallbackBoundaryInterface.class, callback);
+        // Ensure WebMessageCallbackCompat.onMessage() is supported by the support library before
+        // calling it.
         return new PrefetchOperationCallback() {
             @Override
-            public void onSuccess() {
-                operationCallback.onSuccess();
+            public void onResult(@PrefetchOperationStatusCode int resultCode) {
+                String[] supportedFeatures;
+                try {
+                    supportedFeatures = operationCallback.getSupportedFeatures();
+                } catch (IllegalArgumentException e) {
+                    // PrefetchOperationCallbackBoundaryInterface did not originally implement
+                    // FeatureFlagHolderBoundaryInterface, so it is possible that the call to
+                    // `getSupportedFeatures` will fail with IllegalArgumentException in
+                    // Method#invoke.
+                    // This means that we should call the old `onSuccess` method instead.
+                    operationCallback.onSuccess();
+                    return;
+                }
+                if (BoundaryInterfaceReflectionUtil.containsFeature(
+                        supportedFeatures, Features.PREFETCH_WITH_CALLBACK_RESULT_V1)) {
+                    mapResult(operationCallback, resultCode);
+                } else {
+                    operationCallback.onSuccess();
+                }
             }
 
             @Override
@@ -229,6 +308,21 @@ public class SupportLibProfile implements ProfileBoundaryInterface {
         };
     }
 
+    private void mapResult(
+            PrefetchOperationCallbackBoundaryInterface callback,
+            @PrefetchOperationStatusCode int resultCode) {
+        int type =
+                switch (resultCode) {
+                    case PrefetchOperationStatusCode.DUPLICATE_REQUEST ->
+                            PrefetchOperationCallbackBoundaryInterface
+                                    .PrefetchResultTypeBoundaryInterface.DUPLICATE;
+                    default ->
+                            PrefetchOperationCallbackBoundaryInterface
+                                    .PrefetchResultTypeBoundaryInterface.SUCCESS;
+                };
+        callback.onResult(type);
+    }
+
     private void mapFailure(
             PrefetchOperationCallbackBoundaryInterface callback,
             @PrefetchOperationStatusCode int errorCode,
@@ -236,21 +330,19 @@ public class SupportLibProfile implements ProfileBoundaryInterface {
             int networkErrorCode) {
         int type =
                 switch (errorCode) {
-                    case PrefetchOperationStatusCode
-                            .SERVER_FAILURE -> PrefetchOperationCallbackBoundaryInterface
-                            .PrefetchExceptionTypeBoundaryInterface.NETWORK;
-                    case PrefetchOperationStatusCode
-                            .DUPLICATE_REQUEST -> PrefetchOperationCallbackBoundaryInterface
-                            .PrefetchExceptionTypeBoundaryInterface.DUPLICATE;
-                    default -> PrefetchOperationCallbackBoundaryInterface
-                            .PrefetchExceptionTypeBoundaryInterface.GENERIC;
+                    case PrefetchOperationStatusCode.SERVER_FAILURE ->
+                            PrefetchOperationCallbackBoundaryInterface
+                                    .PrefetchExceptionTypeBoundaryInterface.NETWORK;
+                    default ->
+                            PrefetchOperationCallbackBoundaryInterface
+                                    .PrefetchExceptionTypeBoundaryInterface.GENERIC;
                 };
         callback.onFailure(type, message, networkErrorCode);
     }
 
     @Override
     public void warmUpRendererProcess() {
-        assert ThreadUtils.runningOnUiThread();
+        ThreadUtils.checkUiThread();
         recordApiCall(ApiCall.PROFILE_WARM_UP_RENDERER_PROCESS);
         mProfileImpl.warmUpRendererProcess();
     }
@@ -340,6 +432,32 @@ public class SupportLibProfile implements ProfileBoundaryInterface {
     }
 
     @Override
+    public Runnable addHeaderInterceptor(
+            Consumer<BiConsumer<@RequestMatcherConfig Integer, Object>> buildRequestMatcherConfig,
+            Function<WebResourceRequest, Map<String, @Nullable String>> headerInterceptor) {
+        recordApiCall(ApiCall.PROFILE_ADD_HEADER_INTERCEPTOR);
+        try (TraceEvent event =
+                TraceEvent.scoped("WebView.APICall.AndroidX.PROFILE_ADD_HEADER_INTERCEPTOR")) {
+            if (headerInterceptor == null) {
+                throw new NullPointerException("The HeaderInterceptor shouldn't be null");
+            }
+
+            RequestMatcherBuilder requestMatcherBuilder = new RequestMatcherBuilder();
+            buildRequestMatcherConfig.accept(requestMatcherBuilder);
+
+            int id =
+                    mProfileImpl
+                            .getBrowserContext()
+                            .getHeaderInterceptorStore()
+                            .addInterceptor(
+                                    new SupportLibHeaderInterceptorAdapter(headerInterceptor),
+                                    requestMatcherBuilder.getUrlPatterns());
+
+            return new SupportLibProfileHeaderInterceptorHandle(mProfileImpl, id);
+        }
+    }
+
+    @Override
     public void preconnect(String url) {
         recordApiCall(ApiCall.PRECONNECT);
         try (TraceEvent event = TraceEvent.scoped("WebView.APICall.AndroidX.PRECONNECT")) {
@@ -348,10 +466,67 @@ public class SupportLibProfile implements ProfileBoundaryInterface {
     }
 
     @Override
+    public void enqueuePreconnect(String url) {
+        recordApiCall(ApiCall.ENQUEUE_PRECONNECT);
+        try (TraceEvent event = TraceEvent.scoped("WebView.APICall.AndroidX.ENQUEUE_PRECONNECT")) {
+            mProfileImpl.enqueuePreconnect(url);
+        }
+    }
+
+    @Override
     public void addQuicHints(Set<String> origins) {
         recordApiCall(ApiCall.ADD_QUIC_HINTS);
         try (TraceEvent event = TraceEvent.scoped("WebView.APICall.AndroidX.ADD_QUIC_HINTS")) {
             mProfileImpl.addQuicHints(origins);
+        }
+    }
+
+    @NonNull
+    @Override
+    public /* HttpCacheBoundaryInterface */ InvocationHandler getHttpCache() {
+        recordApiCall(ApiCall.GET_HTTP_CACHE);
+        try (TraceEvent event = TraceEvent.scoped("WebView.APICall.AndroidX.GET_HTTP_CACHE")) {
+            return BoundaryInterfaceReflectionUtil.createInvocationHandlerFor(
+                    new SupportLibHttpCache(mProfileImpl.getHttpCacheManager()));
+        }
+    }
+
+    @Override
+    public void setCrossOriginIsolatedAllowList(@NonNull Set<String> originPatterns) {
+        recordApiCall(ApiCall.SET_CROSS_ORIGIN_ISOLATED_ALLOW_LIST);
+        try (TraceEvent event =
+                TraceEvent.scoped(
+                        "WebView.APICall.AndroidX.SET_CROSS_ORIGIN_ISOLATED_ALLOW_LIST")) {
+            mProfileImpl.setCrossOriginIsolatedAllowList(originPatterns);
+        }
+    }
+
+    @NonNull
+    @Override
+    public Set<String> getCrossOriginIsolatedAllowList() {
+        recordApiCall(ApiCall.GET_CROSS_ORIGIN_ISOLATED_ALLOW_LIST);
+        try (TraceEvent event =
+                TraceEvent.scoped(
+                        "WebView.APICall.AndroidX.GET_CROSS_ORIGIN_ISOLATED_ALLOW_LIST")) {
+            return mProfileImpl.getCrossOriginIsolatedAllowList();
+        }
+    }
+
+    @Override
+    public void configureIsolatedSites(@NonNull Set<String> sites) {
+        recordApiCall(ApiCall.CONFIGURE_ISOLATED_SITES);
+        try (TraceEvent event =
+                TraceEvent.scoped("WebView.APICall.AndroidX.CONFIGURE_ISOLATED_SITES")) {
+            mProfileImpl.configureIsolatedSites(sites);
+        }
+    }
+
+    @Override
+    public boolean canConfigureIsolatedSites() {
+        recordApiCall(ApiCall.CAN_CONFIGURE_ISOLATED_SITES);
+        try (TraceEvent event =
+                TraceEvent.scoped("WebView.APICall.AndroidX.CAN_CONFIGURE_ISOLATED_SITES")) {
+            return mProfileImpl.canConfigureIsolatedSites();
         }
     }
 }

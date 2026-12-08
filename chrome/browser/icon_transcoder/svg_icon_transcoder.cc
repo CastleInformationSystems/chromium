@@ -7,6 +7,7 @@
 #include "base/base64.h"
 #include "base/containers/span.h"
 #include "base/files/file_util.h"
+#include "base/logging.h"
 #include "base/strings/string_util.h"
 #include "base/strings/string_view_util.h"
 #include "base/task/thread_pool.h"
@@ -32,7 +33,7 @@ std::string ReadSvgOnFileThread(base::FilePath svg_path) {
 
 void SaveIconOnFileThread(const base::FilePath& icon_path,
                           const std::string& content) {
-  DCHECK(!content.empty());
+  CHECK(!content.empty(), base::NotFatalUntil::M161);
 
   base::File::Error file_error;
   if (!base::CreateDirectoryAndGetError(icon_path.DirName(), &file_error)) {

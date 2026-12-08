@@ -5,11 +5,13 @@
 #include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
 
 #include <tuple>
+#include <utility>
 
 #include "base/notreached.h"
 #include "base/strings/stringprintf.h"
 #include "build/build_config.h"
 #include "components/viz/common/resources/shared_image_format_utils.h"
+#include "gpu/command_buffer/service/graphite_shared_context.h"
 #include "gpu/command_buffer/service/shared_context_state.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_format_service_utils.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_manager.h"
@@ -113,12 +115,33 @@ SharedImageRepresentation::~SharedImageRepresentation() {
   }
 }
 
+void SharedImageRepresentation::OnContextLost() {
+  has_context_ = false;
+  backing_->OnContextLost();
+}
+
 size_t SharedImageRepresentation::NumPlanesExpected() const {
   if (format().PrefersExternalSampler()) {
     return 1;
   }
 
   return static_cast<size_t>(format().NumberOfPlanes());
+}
+
+bool SharedImageRepresentation::IsCleared() const {
+  return ClearedRect() == gfx::Rect(size());
+}
+
+void SharedImageRepresentation::SetCleared() {
+  SetClearedRect(gfx::Rect(size()));
+}
+
+gfx::Rect SharedImageRepresentation::ClearedRect() const {
+  return backing_->ClearedRect();
+}
+
+void SharedImageRepresentation::SetClearedRect(const gfx::Rect& cleared_rect) {
+  backing_->SetClearedRect(cleared_rect);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -136,6 +159,14 @@ GLTextureImageRepresentationBase::BeginScopedAccess(
   }
 
   if (!BeginAccess(mode)) {
+    return nullptr;
+  }
+
+  if (allow_uncleared != AllowUnclearedAccess::kYes && !IsBackingCleared()) {
+    LOG(ERROR) << "Attempt to access an uninitialized SharedImage backing. "
+                  "debug_label: "
+               << debug_label();
+    EndAccess();
     return nullptr;
   }
 
@@ -157,6 +188,10 @@ gpu::TextureBase* GLTextureImageRepresentationBase::GetTextureBase() {
   return GetTextureBase(0);
 }
 
+bool GLTextureImageRepresentationBase::IsBackingCleared() const {
+  return IsCleared();
+}
+
 bool GLTextureImageRepresentationBase::SupportsMultipleConcurrentReadAccess() {
   return false;
 }
@@ -165,7 +200,7 @@ bool GLTextureImageRepresentationBase::SupportsMultipleConcurrentReadAccess() {
 // GLTextureImageRepresentation
 
 gpu::TextureBase* GLTextureImageRepresentation::GetTextureBase(
-    int plane_index) {
+    size_t plane_index) {
   return GetTexture(plane_index);
 }
 
@@ -198,7 +233,7 @@ void GLTextureImageRepresentation::UpdateClearedStateOnBeginAccess() {
 // GLTexturePassthroughImageRepresentation
 
 gpu::TextureBase* GLTexturePassthroughImageRepresentation::GetTextureBase(
-    int plane_index) {
+    size_t plane_index) {
   return GetTexturePassthrough(plane_index).get();
 }
 
@@ -218,8 +253,10 @@ bool GLTexturePassthroughImageRepresentation::
 
 SkiaImageRepresentation::SkiaImageRepresentation(SharedImageManager* manager,
                                                  SharedImageBacking* backing,
-                                                 MemoryTypeTracker* tracker)
-    : SharedImageRepresentation(manager, backing, tracker) {}
+                                                 MemoryTypeTracker* tracker,
+                                                 bool is_graphite)
+    : SharedImageRepresentation(manager, backing, tracker),
+      is_graphite_(is_graphite) {}
 
 SkiaImageRepresentation::~SkiaImageRepresentation() = default;
 
@@ -232,7 +269,14 @@ bool SkiaImageRepresentation::SupportsDeferredGraphiteSubmit() {
 }
 
 bool SkiaImageRepresentation::NeedGraphiteContextSubmitBeforeEndAccess() {
-  if (!features::kSkiaGraphiteEnableDeferredSubmit.Get()) {
+  // If this is not a Graphite representation, we don't need to submit to a
+  // Graphite context. It is important to not check the feature param here
+  // if we are not using Graphite to avoid unwanted feature study registration.
+  if (!is_graphite_) {
+    return false;
+  }
+
+  if (!features::SkiaGraphiteEnableDeferredSubmit()) {
     // If deferred submit is disabled, then a submit is always required.
     return true;
   }
@@ -313,7 +357,7 @@ SkiaGaneshImageRepresentation::SkiaGaneshImageRepresentation(
     SharedImageManager* manager,
     SharedImageBacking* backing,
     MemoryTypeTracker* tracker)
-    : SkiaImageRepresentation(manager, backing, tracker),
+    : SkiaImageRepresentation(manager, backing, tracker, /*is_graphite=*/false),
       gr_context_(gr_context) {}
 
 SkiaGaneshImageRepresentation::ScopedGaneshWriteAccess::ScopedGaneshWriteAccess(
@@ -515,7 +559,7 @@ SkiaGaneshImageRepresentation::ScopedGaneshReadAccess::CreateSkImage(
 
 sk_sp<SkImage>
 SkiaGaneshImageRepresentation::ScopedGaneshReadAccess::CreateSkImageForPlane(
-    int plane_index,
+    size_t plane_index,
     SharedContextState* context_state,
     SkImages::TextureReleaseProc texture_release_proc,
     SkImages::ReleaseContext release_context) {
@@ -588,14 +632,17 @@ SkiaGraphiteImageRepresentation::SkiaGraphiteImageRepresentation(
     SharedImageManager* manager,
     SharedImageBacking* backing,
     MemoryTypeTracker* tracker)
-    : SkiaImageRepresentation(manager, backing, tracker) {}
+    : SkiaImageRepresentation(manager, backing, tracker, /*is_graphite=*/true) {
+}
 
 SkiaGraphiteImageRepresentation::ScopedGraphiteWriteAccess::
     ScopedGraphiteWriteAccess(
         base::PassKey<SkiaGraphiteImageRepresentation> /* pass_key */,
         SkiaImageRepresentation* representation,
-        std::vector<sk_sp<SkSurface>> surfaces)
-    : ScopedWriteAccess(representation, std::move(surfaces)) {
+        std::vector<sk_sp<SkSurface>> surfaces,
+        EndAccessState end_access_state)
+    : ScopedWriteAccess(representation, std::move(surfaces)),
+      end_access_state_(std::move(end_access_state)) {
   CHECK(!surfaces_.empty());
 }
 
@@ -603,8 +650,10 @@ SkiaGraphiteImageRepresentation::ScopedGraphiteWriteAccess::
     ScopedGraphiteWriteAccess(
         base::PassKey<SkiaGraphiteImageRepresentation> /* pass_key */,
         SkiaImageRepresentation* representation,
-        std::vector<scoped_refptr<GraphiteTextureHolder>> backend_textures)
-    : ScopedWriteAccess(representation, std::move(backend_textures)) {
+        std::vector<scoped_refptr<GraphiteTextureHolder>> backend_textures,
+        EndAccessState end_access_state)
+    : ScopedWriteAccess(representation, std::move(backend_textures)),
+      end_access_state_(std::move(end_access_state)) {
   CHECK(!graphite_texture_holders_.empty());
 }
 
@@ -613,13 +662,13 @@ SkiaGraphiteImageRepresentation::ScopedGraphiteWriteAccess::
 
 bool SkiaGraphiteImageRepresentation::ScopedGraphiteWriteAccess::
     HasBackendSurfaceEndState() {
-  return false;
+  return end_access_state_.NeedsApply();
 }
 
-// Graphite-Dawn backend handles Vulkan transitions by itself, so nothing to do
-// here.
 void SkiaGraphiteImageRepresentation::ScopedGraphiteWriteAccess::
-    ApplyBackendSurfaceEndState() {}
+    ApplyBackendSurfaceEndState() {
+  end_access_state_.Apply();
+}
 
 std::unique_ptr<SkiaImageRepresentation::ScopedWriteAccess>
 SkiaGraphiteImageRepresentation::BeginScopedWriteAccess(
@@ -645,8 +694,9 @@ SkiaGraphiteImageRepresentation::BeginScopedWriteAccess(
   }
 
   if (use_sk_surface) {
+    EndAccessState end_access_state;
     std::vector<sk_sp<SkSurface>> surfaces =
-        BeginWriteAccess(surface_props, update_rect);
+        BeginWriteAccess(surface_props, update_rect, end_access_state);
     if (surfaces.empty()) {
       LOG(ERROR) << "Unable to initialize SkSurface";
       return nullptr;
@@ -654,18 +704,20 @@ SkiaGraphiteImageRepresentation::BeginScopedWriteAccess(
 
     return std::make_unique<ScopedGraphiteWriteAccess>(
         base::PassKey<SkiaGraphiteImageRepresentation>(), this,
-        std::move(surfaces));
+        std::move(surfaces), std::move(end_access_state));
   }
+
+  EndAccessState end_access_state;
   std::vector<scoped_refptr<GraphiteTextureHolder>> graphite_textures =
-      BeginWriteAccess();
+      BeginWriteAccess(end_access_state);
   if (graphite_textures.empty()) {
     LOG(ERROR) << "Unable to initialize graphite::BackendTextures";
     return nullptr;
   }
 
   return std::make_unique<ScopedGraphiteWriteAccess>(
-      base::PassKey<SkiaGraphiteImageRepresentation>(), this,
-      graphite_textures);
+      base::PassKey<SkiaGraphiteImageRepresentation>(), this, graphite_textures,
+      std::move(end_access_state));
 }
 
 std::unique_ptr<SkiaImageRepresentation::ScopedWriteAccess>
@@ -696,8 +748,10 @@ SkiaGraphiteImageRepresentation::ScopedGraphiteReadAccess::
     ScopedGraphiteReadAccess(
         base::PassKey<SkiaGraphiteImageRepresentation> /* pass_key */,
         SkiaImageRepresentation* representation,
-        std::vector<scoped_refptr<GraphiteTextureHolder>> graphite_textures)
-    : ScopedReadAccess(representation, graphite_textures) {
+        std::vector<scoped_refptr<GraphiteTextureHolder>> graphite_textures,
+        EndAccessState end_access_state)
+    : ScopedReadAccess(representation, graphite_textures),
+      end_access_state_(std::move(end_access_state)) {
   CHECK(!graphite_texture_holders_.empty());
 }
 
@@ -754,7 +808,7 @@ SkiaGraphiteImageRepresentation::ScopedGraphiteReadAccess::CreateSkImage(
 }
 
 sk_sp<SkImage> SkiaGraphiteImageRepresentation::ScopedGraphiteReadAccess::
-    CreateSkImageForPlane(int plane_index,
+    CreateSkImageForPlane(size_t plane_index,
                           SharedContextState* context_state,
                           SkImages::TextureReleaseProc texture_release_proc,
                           SkImages::ReleaseContext release_context) {
@@ -775,13 +829,13 @@ sk_sp<SkImage> SkiaGraphiteImageRepresentation::ScopedGraphiteReadAccess::
 
 bool SkiaGraphiteImageRepresentation::ScopedGraphiteReadAccess::
     HasBackendSurfaceEndState() {
-  return false;
+  return end_access_state_.NeedsApply();
 }
 
-// Graphite-Dawn backend handles Vulkan transitions by itself, so nothing to do
-// here.
 void SkiaGraphiteImageRepresentation::ScopedGraphiteReadAccess::
-    ApplyBackendSurfaceEndState() {}
+    ApplyBackendSurfaceEndState() {
+  end_access_state_.Apply();
+}
 
 std::unique_ptr<SkiaImageRepresentation::ScopedReadAccess>
 SkiaGraphiteImageRepresentation::BeginScopedReadAccess(
@@ -797,16 +851,17 @@ SkiaGraphiteImageRepresentation::BeginScopedReadAccess(
     return nullptr;
   }
 
+  EndAccessState end_access_state;
   std::vector<scoped_refptr<GraphiteTextureHolder>> graphite_textures =
-      BeginReadAccess();
+      BeginReadAccess(end_access_state);
   if (graphite_textures.empty()) {
     LOG(ERROR) << "Unable to initialize graphite::BackendTextures";
     return nullptr;
   }
 
   return std::make_unique<ScopedGraphiteReadAccess>(
-      base::PassKey<SkiaGraphiteImageRepresentation>(), this,
-      graphite_textures);
+      base::PassKey<SkiaGraphiteImageRepresentation>(), this, graphite_textures,
+      std::move(end_access_state));
 }
 
 std::string SkiaGraphiteImageRepresentation::WrappedTextureDebugLabel(
@@ -864,6 +919,11 @@ Microsoft::WRL::ComPtr<ID3D12Resource>
 WebNNTensorRepresentation::GetD3D12Buffer() const {
   NOTREACHED();
 }
+
+base::win::ScopedHandle WebNNTensorRepresentation::GetD3D12HeapHandle() const {
+  NOTREACHED();
+}
+
 #endif
 
 #if BUILDFLAG(IS_APPLE)
@@ -1083,58 +1143,6 @@ MemoryImageRepresentation::BeginScopedReadAccess() {
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-// RasterImageRepresentation
-
-RasterImageRepresentation::ScopedReadAccess::ScopedReadAccess(
-    base::PassKey<RasterImageRepresentation> pass_key,
-    RasterImageRepresentation* representation,
-    const cc::PaintOpBuffer* paint_op_buffer,
-    const std::optional<SkColor4f>& clear_color)
-    : ScopedAccessBase(representation, AccessMode::kRead),
-      paint_op_buffer_(paint_op_buffer),
-      clear_color_(clear_color) {}
-
-RasterImageRepresentation::ScopedReadAccess::~ScopedReadAccess() {
-  representation()->EndReadAccess();
-}
-
-RasterImageRepresentation::ScopedWriteAccess::ScopedWriteAccess(
-    base::PassKey<RasterImageRepresentation> pass_key,
-    RasterImageRepresentation* representation,
-    cc::PaintOpBuffer* paint_op_buffer)
-    : ScopedAccessBase(representation, AccessMode::kWrite),
-      paint_op_buffer_(paint_op_buffer) {}
-
-RasterImageRepresentation::ScopedWriteAccess::~ScopedWriteAccess() {
-  representation()->EndWriteAccess(std::move(callback_));
-}
-
-std::unique_ptr<RasterImageRepresentation::ScopedReadAccess>
-RasterImageRepresentation::BeginScopedReadAccess() {
-  std::optional<SkColor4f> clear_color;
-  auto* paint_op_buffer = BeginReadAccess(clear_color);
-  if (!paint_op_buffer) {
-    return nullptr;
-  }
-  return std::make_unique<ScopedReadAccess>(
-      base::PassKey<RasterImageRepresentation>(), this, paint_op_buffer,
-      clear_color);
-}
-
-std::unique_ptr<RasterImageRepresentation::ScopedWriteAccess>
-RasterImageRepresentation::BeginScopedWriteAccess(
-    scoped_refptr<SharedContextState> context_state,
-    int final_msaa_count,
-    const SkSurfaceProps& surface_props,
-    const std::optional<SkColor4f>& clear_color,
-    bool visible) {
-  return std::make_unique<ScopedWriteAccess>(
-      base::PassKey<RasterImageRepresentation>(), this,
-      BeginWriteAccess(std::move(context_state), final_msaa_count,
-                       surface_props, clear_color, visible));
-}
-
-///////////////////////////////////////////////////////////////////////////////
 // VideoImageRepresentation
 
 #if BUILDFLAG(IS_WIN)
@@ -1159,14 +1167,37 @@ VideoImageRepresentation::VideoImageRepresentation(SharedImageManager* manager,
 
 VideoImageRepresentation::~VideoImageRepresentation() = default;
 
+#if BUILDFLAG(IS_WIN)
+void VideoImageRepresentation::EndWriteAccessVideo(
+    scoped_refptr<gfx::D3DSharedFence> fence) {
+  // We do not expect any fences in the default case. They are only handled in
+  // the `D3DVideoImageRepresentation`, therefore CHECK that the caller doesn't
+  // expect any fence management for this implementation.
+  CHECK(!fence);
+  EndWriteAccess();
+}
+#endif
+
 VideoImageRepresentation::ScopedWriteAccess::ScopedWriteAccess(
     base::PassKey<VideoImageRepresentation> /* pass_key */,
     VideoImageRepresentation* representation)
     : ScopedAccessBase(representation, AccessMode::kWrite) {}
 
 VideoImageRepresentation::ScopedWriteAccess::~ScopedWriteAccess() {
+#if BUILDFLAG(IS_WIN)
+  representation()->EndWriteAccessVideo(std::move(end_access_fence_));
+#else
   representation()->EndWriteAccess();
+#endif
 }
+
+#if BUILDFLAG(IS_WIN)
+void VideoImageRepresentation::ScopedWriteAccess::SetEndAccessFence(
+    scoped_refptr<gfx::D3DSharedFence> fence) {
+  CHECK(fence);
+  end_access_fence_ = std::move(fence);
+}
+#endif
 
 std::unique_ptr<VideoImageRepresentation::ScopedWriteAccess>
 VideoImageRepresentation::BeginScopedWriteAccess() {
@@ -1180,7 +1211,7 @@ VideoImageRepresentation::BeginScopedWriteAccess() {
 VideoImageRepresentation::ScopedReadAccess::ScopedReadAccess(
     base::PassKey<VideoImageRepresentation> /* pass_key */,
     VideoImageRepresentation* representation)
-    : ScopedAccessBase(representation, AccessMode::kWrite) {}
+    : ScopedAccessBase(representation, AccessMode::kRead) {}
 
 VideoImageRepresentation::ScopedReadAccess::~ScopedReadAccess() {
   representation()->EndReadAccess();
@@ -1188,6 +1219,13 @@ VideoImageRepresentation::ScopedReadAccess::~ScopedReadAccess() {
 
 std::unique_ptr<VideoImageRepresentation::ScopedReadAccess>
 VideoImageRepresentation::BeginScopedReadAccess() {
+  if (!IsCleared()) {
+    LOG(ERROR)
+        << "Attempt to read from an uninitialized SharedImage. debug_label: "
+        << debug_label();
+    return nullptr;
+  }
+
   if (!BeginReadAccess()) {
     return nullptr;
   }
@@ -1221,12 +1259,13 @@ VulkanImageRepresentation::~VulkanImageRepresentation() {
 VulkanImageRepresentation::ScopedAccess::ScopedAccess(
     VulkanImageRepresentation* representation,
     AccessMode access_mode,
-    std::vector<VkSemaphore> begin_semaphores,
-    VkSemaphore end_semaphore)
+    std::vector<base::RawPtrIfPtrT<VkSemaphore, DanglingUntriaged>>
+        begin_semaphores,
+    base::RawPtrIfPtrT<VkSemaphore, DanglingUntriaged> end_semaphore)
     : ScopedAccessBase(representation, access_mode),
       is_read_only_(access_mode == AccessMode::kRead),
-      begin_semaphores_(begin_semaphores),
-      end_semaphore_(end_semaphore) {}
+      begin_semaphores_(std::move(begin_semaphores)),
+      end_semaphore_(std::move(end_semaphore)) {}
 
 VulkanImageRepresentation::ScopedAccess::~ScopedAccess() {
   representation()->EndAccess(is_read_only_, end_semaphore_);
@@ -1250,17 +1289,30 @@ VulkanImageRepresentation::BeginScopedAccess(
     AccessMode access_mode,
     std::vector<VkSemaphore>& begin_semaphores,
     std::vector<VkSemaphore>& end_semaphores) {
-  if (!BeginAccess(access_mode, begin_semaphores, end_semaphores)) {
+  std::vector<base::RawPtrIfPtrT<VkSemaphore, DanglingUntriaged>>
+      local_begin_semaphores;
+  std::vector<base::RawPtrIfPtrT<VkSemaphore, DanglingUntriaged>>
+      local_end_semaphores;
+  if (!BeginAccess(access_mode, local_begin_semaphores, local_end_semaphores)) {
     return nullptr;
   }
-
-  VkSemaphore end_semaphore = VK_NULL_HANDLE;
-  if (!end_semaphores.empty()) {
-    end_semaphore = end_semaphores.back();
+  // Append all semaphores from local_* to the passed vectors.
+  for (const auto& sem : local_begin_semaphores) {
+    begin_semaphores.push_back(sem);
+  }
+  for (const auto& sem : local_end_semaphores) {
+    end_semaphores.push_back(sem);
   }
 
-  return std::make_unique<ScopedAccess>(this, access_mode, begin_semaphores,
-                                        end_semaphore);
+  base::RawPtrIfPtrT<VkSemaphore, DanglingUntriaged> end_semaphore =
+      VK_NULL_HANDLE;
+  if (!local_end_semaphores.empty()) {
+    end_semaphore = local_end_semaphores.back();
+  }
+
+  return std::make_unique<ScopedAccess>(this, access_mode,
+                                        std::move(local_begin_semaphores),
+                                        std::move(end_semaphore));
 }
 #endif
 

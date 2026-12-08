@@ -5,11 +5,11 @@
 #ifndef COMPONENTS_SYNC_SESSIONS_FAKE_OPEN_TABS_UI_DELEGATE_H_
 #define COMPONENTS_SYNC_SESSIONS_FAKE_OPEN_TABS_UI_DELEGATE_H_
 
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "base/containers/flat_map.h"
-#include "base/notimplemented.h"
 #include "components/sync_sessions/open_tabs_ui_delegate.h"
 #include "components/sync_sessions/synced_session.h"
 
@@ -43,13 +43,33 @@ class FakeOpenTabsUIDelegate : public OpenTabsUIDelegate {
 
   bool GetLocalSession(const SyncedSession** local) override;
 
-  // Test helpers. FakeOpenTabsUIDelegate does not take ownership of the
-  // SyncedSession instances, so they need to outlive the delegate.
-  void SetForeignSessions(
-      const std::vector<raw_ptr<const SyncedSession>>& sessions);
+  SyncedSession* local_session() { return local_session_.get(); }
+
+  SyncedSession* SetLocalSession(std::unique_ptr<SyncedSession> local_session);
+
+  // Creates a new SyncedSession with the given tag and modified time, and
+  // takes ownership of it. Returns a pointer to the created session.
+  SyncedSession* AddForeignSession(
+      const std::string& tag,
+      base::Time modified_time = base::Time::Now());
+
+  // Takes ownership of a pre-constructed SyncedSession. Returns a pointer to
+  // the added session.
+  SyncedSession* AddForeignSession(std::unique_ptr<SyncedSession> session);
+
+  sessions::SessionTab* AddTabToLocalSession(
+      const GURL& url = GURL(),
+      const SessionID& tab_id = SessionID::NewUnique());
+  sessions::SessionTab* AddTabToForeignSession(
+      const std::string& session_tag,
+      const GURL& url = GURL(),
+      const SessionID& tab_id = SessionID::NewUnique());
 
  private:
-  std::vector<raw_ptr<const SyncedSession>> foreign_sessions_;
+  SyncedSession* FindForeignSession(const std::string& tag);
+
+  std::vector<std::unique_ptr<SyncedSession>> foreign_sessions_;
+  std::unique_ptr<SyncedSession> local_session_;
 };
 
 }  // namespace sync_sessions

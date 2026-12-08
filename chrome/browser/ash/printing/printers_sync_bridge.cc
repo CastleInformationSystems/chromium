@@ -61,8 +61,9 @@ bool MigrateMakeAndModel(sync_pb::PrinterSpecifics* specifics) {
 bool ResolveInvalidPpdReference(sync_pb::PrinterSpecifics* specifics) {
   auto* ppd_ref = specifics->mutable_ppd_reference();
 
-  if (!ppd_ref->autoconf())
+  if (!ppd_ref->autoconf()) {
     return false;
+  }
 
   if (!ppd_ref->has_user_supplied_ppd_url() &&
       !ppd_ref->has_effective_make_and_model()) {
@@ -89,15 +90,16 @@ class PrintersSyncBridge::StoreProxy {
   // Returns true if the store has been initialized.
   bool Ready() { return store_.get() != nullptr; }
 
-  // Returns a new WriteBatch.
-  std::unique_ptr<DataTypeStore::WriteBatch> CreateWriteBatch() {
-    DCHECK(store_);
-    return store_->CreateWriteBatch();
+  // Returns a new WriteBatch with metadata changes.
+  std::unique_ptr<DataTypeStore::WriteBatch> CreateWriteBatch(
+      std::unique_ptr<MetadataChangeList> metadata_change_list) {
+    CHECK(store_);
+    return store_->CreateWriteBatch(std::move(metadata_change_list));
   }
 
   // Commits writes to the database and updates metadata.
   void Commit(std::unique_ptr<DataTypeStore::WriteBatch> batch) {
-    DCHECK(store_);
+    CHECK(store_, base::NotFatalUntil::M160);
     store_->CommitWriteBatch(
         std::move(batch),
         base::BindOnce(&StoreProxy::OnCommit, weak_ptr_factory_.GetWeakPtr()));
@@ -192,18 +194,14 @@ PrintersSyncBridge::PrintersSyncBridge(
 
 PrintersSyncBridge::~PrintersSyncBridge() = default;
 
-std::unique_ptr<MetadataChangeList>
-PrintersSyncBridge::CreateMetadataChangeList() {
-  return DataTypeStore::WriteBatch::CreateMetadataChangeList();
-}
 
 std::optional<syncer::ModelError> PrintersSyncBridge::MergeFullSyncData(
     std::unique_ptr<MetadataChangeList> metadata_change_list,
     syncer::EntityChangeList entity_data) {
-  DCHECK(change_processor()->IsTrackingMetadata());
+  CHECK(change_processor()->IsTrackingMetadata(), base::NotFatalUntil::M160);
 
   std::unique_ptr<DataTypeStore::WriteBatch> batch =
-      store_delegate_->CreateWriteBatch();
+      store_delegate_->CreateWriteBatch(std::move(metadata_change_list));
   std::set<std::string> sync_entity_ids;
   {
     base::AutoLock lock(data_lock_);
@@ -212,7 +210,8 @@ std::optional<syncer::ModelError> PrintersSyncBridge::MergeFullSyncData(
       const sync_pb::PrinterSpecifics& specifics =
           change->data().specifics.printer();
 
-      DCHECK_EQ(change->storage_key(), specifics.id());
+      CHECK_EQ(change->storage_key(), specifics.id(),
+               base::NotFatalUntil::M160);
       sync_entity_ids.insert(specifics.id());
 
       // Write the update to local storage even if we already have it.
@@ -236,13 +235,12 @@ std::optional<syncer::ModelError> PrintersSyncBridge::MergeFullSyncData(
         // which there was a remote copy are overwritten.
         change_processor()->Put(local_entity_id,
                                 CopyToEntityData(*entry.second),
-                                metadata_change_list.get());
+                                batch->GetMetadataChangeList());
       }
     }
   }
 
   NotifyPrintersUpdated();
-  batch->TakeMetadataChangesFrom(std::move(metadata_change_list));
   store_delegate_->Commit(std::move(batch));
   return {};
 }
@@ -252,7 +250,7 @@ PrintersSyncBridge::ApplyIncrementalSyncChanges(
     std::unique_ptr<MetadataChangeList> metadata_change_list,
     EntityChangeList entity_changes) {
   std::unique_ptr<DataTypeStore::WriteBatch> batch =
-      store_delegate_->CreateWriteBatch();
+      store_delegate_->CreateWriteBatch(std::move(metadata_change_list));
   {
     base::AutoLock lock(data_lock_);
     // For all the entities from the server, apply changes.
@@ -268,7 +266,7 @@ PrintersSyncBridge::ApplyIncrementalSyncChanges(
         // guarantees that this will be the newest version of the object.
         const sync_pb::PrinterSpecifics& specifics =
             change->data().specifics.printer();
-        DCHECK_EQ(id, specifics.id());
+        CHECK_EQ(id, specifics.id(), base::NotFatalUntil::M160);
         StoreSpecifics(std::make_unique<sync_pb::PrinterSpecifics>(specifics),
                        batch.get());
       }
@@ -276,9 +274,6 @@ PrintersSyncBridge::ApplyIncrementalSyncChanges(
   }
 
   NotifyPrintersUpdated();
-  // Update the local database with metadata for the incoming changes.
-  batch->TakeMetadataChangesFrom(std::move(metadata_change_list));
-
   store_delegate_->Commit(std::move(batch));
   return {};
 }
@@ -317,13 +312,21 @@ std::string PrintersSyncBridge::GetClientTag(
 
 std::string PrintersSyncBridge::GetStorageKey(
     const EntityData& entity_data) const {
-  DCHECK(entity_data.specifics.has_printer());
+  CHECK(entity_data.specifics.has_printer(), base::NotFatalUntil::M160);
   return entity_data.specifics.printer().id();
+}
+
+sync_pb::EntitySpecifics
+PrintersSyncBridge::TrimAllSupportedFieldsFromRemoteSpecifics(
+    const sync_pb::EntitySpecifics& entity_specifics) const {
+  // Clears all fields by default to avoid the memory and I/O overhead of an
+  // additional copy of the data.
+  return sync_pb::EntitySpecifics();
 }
 
 bool PrintersSyncBridge::IsEntityDataValid(
     const syncer::EntityData& entity_data) const {
-  DCHECK(entity_data.specifics.has_printer());
+  CHECK(entity_data.specifics.has_printer(), base::NotFatalUntil::M160);
   return !entity_data.specifics.printer().id().empty();
 }
 
@@ -331,6 +334,8 @@ bool PrintersSyncBridge::IsEntityDataValid(
 ConflictResolution PrintersSyncBridge::ResolveConflict(
     const std::string& storage_key,
     const EntityData& remote_data) const {
+  // TODO(crbug.com/576116695): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(remote_data.specifics.has_printer());
 
   auto iter = all_data_.find(storage_key);
@@ -374,7 +379,7 @@ bool PrintersSyncBridge::UpdatePrinter(
 bool PrintersSyncBridge::UpdatePrinterLocked(
     std::unique_ptr<sync_pb::PrinterSpecifics> printer) {
   data_lock_.AssertAcquired();
-  DCHECK(printer->has_id());
+  CHECK(printer->has_id(), base::NotFatalUntil::M160);
   auto iter = all_data_.find(printer->id());
   if (iter == all_data_.end()) {
     AddPrinterLocked(std::move(printer));
@@ -392,10 +397,10 @@ bool PrintersSyncBridge::UpdatePrinterLocked(
 }
 
 bool PrintersSyncBridge::RemovePrinter(const std::string& id) {
-  DCHECK(store_delegate_->Ready());
+  CHECK(store_delegate_->Ready(), base::NotFatalUntil::M160);
 
   std::unique_ptr<DataTypeStore::WriteBatch> batch =
-      store_delegate_->CreateWriteBatch();
+      store_delegate_->CreateWriteBatch(/*metadata_change_list=*/nullptr);
   {
     base::AutoLock lock(data_lock_);
     if (!DeleteSpecifics(id, batch.get())) {
@@ -443,7 +448,7 @@ bool PrintersSyncBridge::HasPrinter(const std::string& id) const {
 void PrintersSyncBridge::CommitPrinterPut(
     const sync_pb::PrinterSpecifics& printer) {
   std::unique_ptr<DataTypeStore::WriteBatch> batch =
-      store_delegate_->CreateWriteBatch();
+      store_delegate_->CreateWriteBatch(/*metadata_change_list=*/nullptr);
   if (change_processor()->IsTrackingMetadata()) {
     change_processor()->Put(printer.id(), CopyToEntityData(printer),
                             batch->GetMetadataChangeList());

@@ -22,6 +22,8 @@
 #include "chrome/test/base/testing_profile.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
 #include "components/sessions/content/session_tab_helper.h"
+#include "components/sessions/core/session_id.h"
+#include "components/tabs/public/mock_tab_interface.h"
 #include "components/variations/scoped_variations_ids_provider.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/test/navigation_simulator.h"
@@ -52,8 +54,10 @@ class MockLoadingDataCollector : public LoadingDataCollector {
                void(NavigationId, ukm::SourceId, const GURL&, base::TimeTicks));
 
   MOCK_METHOD3(RecordFinishNavigation, void(NavigationId, const GURL&, bool));
-  MOCK_METHOD2(RecordResourceLoadComplete,
-               void(NavigationId, const blink::mojom::ResourceLoadInfo&));
+  MOCK_METHOD3(RecordResourceLoadComplete,
+               void(NavigationId,
+                    const GURL&,
+                    const blink::mojom::ResourceLoadInfo&));
   MOCK_METHOD1(RecordMainFrameLoadComplete, void(NavigationId));
   MOCK_METHOD2(RecordPageDestroyed,
                void(NavigationId,
@@ -89,8 +93,8 @@ class LoadingPredictorTabHelperTest : public ChromeRenderViewHostTestHarness,
   // Owned elsewhere.
   raw_ptr<NiceMock<MockOptimizationGuideKeyedService>, DanglingUntriaged>
       mock_optimization_guide_keyed_service_;
-  // Owned by |web_contents()|.
-  raw_ptr<LoadingPredictorTabHelper, DanglingUntriaged> tab_helper_;
+  tabs::MockTabInterface mock_tab_;
+  std::unique_ptr<LoadingPredictorTabHelper> tab_helper_;
 
   base::test::ScopedFeatureList scoped_feature_list_;
 };
@@ -108,8 +112,8 @@ void LoadingPredictorTabHelperTest::SetUp() {
                     return std::make_unique<
                         NiceMock<MockOptimizationGuideKeyedService>>();
                   })));
-  LoadingPredictorTabHelper::CreateForWebContents(web_contents());
-  tab_helper_ = LoadingPredictorTabHelper::FromWebContents(web_contents());
+  tab_helper_ =
+      std::make_unique<LoadingPredictorTabHelper>(mock_tab_, web_contents());
 
   LoadingPredictorConfig config;
   PopulateTestConfig(&config);
@@ -130,6 +134,7 @@ void LoadingPredictorTabHelperTest::SetUp() {
 }
 
 void LoadingPredictorTabHelperTest::TearDown() {
+  tab_helper_.reset();
   loading_predictor_->Shutdown();
   ChromeRenderViewHostTestHarness::TearDown();
 }
@@ -188,7 +193,7 @@ TEST_P(LoadingPredictorTabHelperTest, MainFrameNavigationWithRedirects) {
       main_frame_url, main_rfh());
   // The problem here is that mock_collector_ is a strict mock, which expects
   // a particular set of loading events and fails when extra is present.
-  // TOOO(https://crbug.com/1467792): Consider refactoring this to rely on
+  // TOOO(https://crbug.com/40276923): Consider refactoring this to rely on
   // loading events in NavigationSimulator.
   navigation->SetKeepLoading(true);
   ukm::SourceId ukm_source_id;
@@ -228,7 +233,7 @@ TEST_P(LoadingPredictorTabHelperTest, MainFrameNavigationFailed) {
   navigation->SetKeepLoading(true);
   // The problem here is that mock_collector_ is a strict mock, which expects
   // a particular set of loading events and fails when extra is present.
-  // TOOO(https://crbug.com/1467792): Consider refactoring this to rely on
+  // TOOO(https://crbug.com/40276923): Consider refactoring this to rely on
   // loading events in NavigationSimulator.
   ukm::SourceId ukm_source_id;
   EXPECT_CALL(*mock_collector_, RecordStartNavigation(_, _, url, _))
@@ -276,9 +281,11 @@ TEST_P(LoadingPredictorTabHelperTest, ResourceLoadComplete) {
 
   auto resource_load_info = CreateResourceLoadInfo(
       "http://test.org/script.js", network::mojom::RequestDestination::kScript);
-  EXPECT_CALL(*mock_collector_,
-              RecordResourceLoadComplete(_, Eq(ByRef(*resource_load_info))));
+  EXPECT_CALL(*mock_collector_, RecordResourceLoadComplete(
+                                    _, Eq(resource_load_info->original_url),
+                                    Eq(ByRef(*resource_load_info))));
   tab_helper_->ResourceLoadComplete(main_rfh(), content::GlobalRequestID(),
+                                    resource_load_info->original_url,
                                     *resource_load_info);
 }
 
@@ -296,6 +303,7 @@ TEST_P(LoadingPredictorTabHelperTest, ResourceLoadCompleteInSubFrame) {
                              network::mojom::RequestDestination::kScript,
                              /*always_access_network=*/false);
   tab_helper_->ResourceLoadComplete(subframe, content::GlobalRequestID(),
+                                    resource_load_info->original_url,
                                     *resource_load_info);
 }
 
@@ -309,7 +317,8 @@ TEST_P(LoadingPredictorTabHelperTest, LoadResourceFromMemoryCache) {
   resource_load_info->mime_type = "application/javascript";
   resource_load_info->network_info->network_accessed = false;
   EXPECT_CALL(*mock_collector_,
-              RecordResourceLoadComplete(_, Eq(ByRef(*resource_load_info))));
+              RecordResourceLoadComplete(_, resource_load_info->original_url,
+                                         Eq(ByRef(*resource_load_info))));
   tab_helper_->DidLoadResourceFromMemoryCache(
       main_rfh(), GURL("http://test.org/script.js"), "application/javascript",
       network::mojom::RequestDestination::kScript);
@@ -422,7 +431,8 @@ TEST_P(LoadingPredictorTabHelperOptimizationGuideDeciderTest,
   PreconnectPrediction preconnect_prediction = CreatePreconnectPrediction(
       "", false,
       {{url::Origin::Create(GURL("http://other.org")), 1,
-        net::NetworkAnonymizationKey::CreateSameSite(main_frame_site)}});
+        net::NetworkAnonymizationKey::CreateSameSite(
+            std::move(main_frame_site))}});
   prediction->preconnect_prediction = preconnect_prediction;
   prediction->predicted_subresources = {GURL("http://test.org/resource1"),
                                         GURL("http://other.org/resource2"),
@@ -477,7 +487,8 @@ TEST_P(LoadingPredictorTabHelperOptimizationGuideDeciderTest,
   PreconnectPrediction preconnect_prediction = CreatePreconnectPrediction(
       "", false,
       {{url::Origin::Create(GURL("http://other.org")), 1,
-        net::NetworkAnonymizationKey::CreateSameSite(main_frame_site)}});
+        net::NetworkAnonymizationKey::CreateSameSite(
+            std::move(main_frame_site))}});
   prediction->preconnect_prediction = preconnect_prediction;
   prediction->predicted_subresources = {GURL("http://test.org/resource1"),
                                         GURL("http://other.org/resource2"),
@@ -755,7 +766,7 @@ TEST_P(LoadingPredictorTabHelperOptimizationGuideDeciderWithPrefetchTest,
   net::SchemefulSite main_frame_site =
       net::SchemefulSite(GURL("http://test.org"));
   auto network_anonymization_key =
-      net::NetworkAnonymizationKey::CreateSameSite(main_frame_site);
+      net::NetworkAnonymizationKey::CreateSameSite(std::move(main_frame_site));
   network::mojom::RequestDestination destination =
       network::mojom::RequestDestination::kEmpty;
   PreconnectPrediction preconnect_prediction = CreatePreconnectPrediction(
@@ -795,6 +806,7 @@ class TestLoadingDataCollector : public LoadingDataCollector {
                               bool is_error_page) override {}
   void RecordResourceLoadComplete(
       NavigationId navigation_id,
+      const GURL& original_url,
       const blink::mojom::ResourceLoadInfo& resource_load_info) override {
     ++count_resource_loads_completed_;
     EXPECT_EQ(expected_request_priority_, resource_load_info.request_priority);
@@ -835,8 +847,8 @@ class LoadingPredictorTabHelperTestCollectorTest
 void LoadingPredictorTabHelperTestCollectorTest::SetUp() {
   ChromeRenderViewHostTestHarness::SetUp();
   CreateSessionServiceTabHelper(web_contents());
-  LoadingPredictorTabHelper::CreateForWebContents(web_contents());
-  tab_helper_ = LoadingPredictorTabHelper::FromWebContents(web_contents());
+  tab_helper_ =
+      std::make_unique<LoadingPredictorTabHelper>(mock_tab_, web_contents());
 
   LoadingPredictorConfig config;
   PopulateTestConfig(&config);
@@ -859,6 +871,7 @@ TEST_P(LoadingPredictorTabHelperTestCollectorTest, ResourceLoadComplete) {
   auto resource_load_info = CreateResourceLoadInfo(
       "http://test.org/script.js", network::mojom::RequestDestination::kScript);
   tab_helper_->ResourceLoadComplete(main_rfh(), content::GlobalRequestID(),
+                                    resource_load_info->original_url,
                                     *resource_load_info);
   EXPECT_EQ(1u, test_collector_->count_resource_loads_completed());
 
@@ -867,6 +880,7 @@ TEST_P(LoadingPredictorTabHelperTestCollectorTest, ResourceLoadComplete) {
   resource_load_info = CreateLowPriorityResourceLoadInfo(
       "http://test.org/script.js", network::mojom::RequestDestination::kScript);
   tab_helper_->ResourceLoadComplete(main_rfh(), content::GlobalRequestID(),
+                                    resource_load_info->original_url,
                                     *resource_load_info);
   EXPECT_EQ(2u, test_collector_->count_resource_loads_completed());
 }
@@ -908,12 +922,14 @@ TEST_P(LoadingPredictorTabHelperTestCollectorFencedFramesTest,
   auto resource_load_info = CreateResourceLoadInfo(
       "http://test.org/script.js", network::mojom::RequestDestination::kScript);
   tab_helper_->ResourceLoadComplete(main_rfh(), content::GlobalRequestID(),
+                                    resource_load_info->original_url,
                                     *resource_load_info);
   EXPECT_EQ(1u, test_collector_->count_resource_loads_completed());
 
   // Load a sub resource on the fenced frame and do not record it.
   tab_helper_->ResourceLoadComplete(
-      fenced_frame_root, content::GlobalRequestID(), *resource_load_info);
+      fenced_frame_root, content::GlobalRequestID(),
+      resource_load_info->original_url, *resource_load_info);
   EXPECT_EQ(1u, test_collector_->count_resource_loads_completed());
 }
 

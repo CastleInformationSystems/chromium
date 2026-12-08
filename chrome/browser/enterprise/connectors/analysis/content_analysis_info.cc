@@ -8,9 +8,11 @@
 #include "base/feature_list.h"
 #include "base/strings/string_number_conversions.h"
 #include "chrome/browser/enterprise/connectors/referrer_cache_utils.h"
+#include "chrome/browser/enterprise/connectors/reporting/event_initiator_utils.h"
 #include "chrome/browser/safe_browsing/download_protection/download_protection_util.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "components/download/public/common/download_item.h"
+#include "components/enterprise/connectors/core/cloud_content_scanning/deep_scanning_utils.h"
 #include "components/enterprise/connectors/core/content_area_user_provider.h"
 #include "components/enterprise/connectors/core/features.h"
 #include "components/enterprise/connectors/core/reporting_utils.h"
@@ -28,52 +30,7 @@ namespace enterprise_connectors {
 void ContentAnalysisInfo::InitializeRequest(
     BinaryUploadRequest* request,
     bool include_enterprise_only_fields) {
-  if (include_enterprise_only_fields) {
-    if (settings().cloud_or_local_settings.is_cloud_analysis()) {
-      request->set_device_token(settings().cloud_or_local_settings.dm_token());
-    }
-
-    // Include tab page title in local content analysis requests.
-    if (settings().cloud_or_local_settings.is_local_analysis()) {
-      request->set_tab_title(tab_title());
-    }
-
-    if (settings().client_metadata) {
-      request->set_client_metadata(*settings().client_metadata);
-    }
-
-    request->set_per_profile_request(settings().per_profile);
-
-    if (reason() != ContentAnalysisRequest::UNKNOWN) {
-      request->set_reason(reason());
-    }
-
-    if (base::FeatureList::IsEnabled(safe_browsing::kEnhancedFieldsForSecOps)) {
-      request->set_referrer_chain(referrer_chain());
-    }
-
-    std::string email = GetContentAreaAccountEmail();
-    if (!email.empty()) {
-      request->set_content_area_account_email(email);
-    }
-
-    if (base::FeatureList::IsEnabled(kEnterpriseIframeDlpRulesSupport)) {
-      request->set_frame_url_chain(frame_url_chain());
-    }
-  }
-
-  request->set_user_action_requests_count(user_action_requests_count());
-  request->set_user_action_id(user_action_id());
-  request->set_email(email());
-  request->set_url(url());
-  request->set_tab_url(tab_url());
-
-  for (const auto& tag : settings().tags) {
-    request->add_tag(tag.first);
-  }
-
-  request->set_blocking(settings().block_until_verdict !=
-                        BlockUntilVerdict::kNoBlock);
+  InitializeBinaryUploadRequest(request, *this, include_enterprise_only_fields);
 }
 
 std::string ContentAnalysisInfo::GetContentAreaAccountEmail() const {
@@ -115,13 +72,17 @@ std::string ContentAnalysisInfo::GetContentAreaAccountEmail() const {
   return GetDefaultActiveUser(identity_manager(), tab_url());
 }
 
+std::optional<::safe_browsing::ExtensionTelemetryReportRequest::ExtensionInfo>
+ContentAnalysisInfo::extension_initiator() const {
+  return std::nullopt;
+}
+
 // static
 std::string ContentAreaUserProvider::GetUser(Profile* profile,
                                              content::WebContents* web_contents,
                                              const GURL& tab_url) {
-  return ContentAreaUserProvider(
-             IdentityManagerFactory::GetForProfile(profile),
-             web_contents, tab_url)
+  return ContentAreaUserProvider(IdentityManagerFactory::GetForProfile(profile),
+                                 web_contents, tab_url)
       .GetContentAreaAccountEmail();
 }
 
@@ -219,8 +180,15 @@ DownloadContentAreaUserProvider::DownloadContentAreaUserProvider(
                     &download_item)
                     ->GetWeakPtr()
               : nullptr) {
-  referrer_chain_ =
-      safe_browsing::GetOrIdentifyReferrerChainForEnterprise(download_item);
+  if (base::FeatureList::IsEnabled(safe_browsing::kEnhancedFieldsForSecOps)) {
+    referrer_chain_ =
+        safe_browsing::GetOrIdentifyReferrerChainForEnterprise(download_item);
+  }
+  frame_url_chain_ = enterprise_connectors::CollectFrameUrls(
+      web_contents_.get(), enterprise_connectors::DeepScanAccessPoint::DOWNLOAD,
+      std::make_optional(
+          content::DownloadItemUtils::GetRenderFrameHostId(&download_item)));
+  extension_initiator_ = GetExtensionInitiatorInfo(&download_item);
 }
 
 DownloadContentAreaUserProvider::~DownloadContentAreaUserProvider() = default;
@@ -276,6 +244,11 @@ DownloadContentAreaUserProvider::referrer_chain() const {
 google::protobuf::RepeatedPtrField<std::string>
 DownloadContentAreaUserProvider::frame_url_chain() const {
   return frame_url_chain_;
+}
+
+std::optional<::safe_browsing::ExtensionTelemetryReportRequest::ExtensionInfo>
+DownloadContentAreaUserProvider::extension_initiator() const {
+  return extension_initiator_;
 }
 
 }  // namespace enterprise_connectors

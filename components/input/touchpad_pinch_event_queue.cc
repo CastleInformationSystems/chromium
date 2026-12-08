@@ -81,15 +81,17 @@ class QueuedTouchpadPinchEvent : public GestureEventWithLatencyInfo {
                            DispatchToRendererCallback callback)
       : GestureEventWithLatencyInfo(original_event),
         dispatch_callback(std::move(callback)) {
-    TRACE_EVENT_BEGIN("input", "TouchpadPinchEventQueue::QueueEvent",
-                      perfetto::Track::FromPointer(this));
+    TRACE_EVENT_BEGIN(
+        "input", "TouchpadPinchEventQueue::QueueEvent",
+        perfetto::NamedTrack::FromPointer("TouchpadPinchEventQueue", this));
   }
 
   QueuedTouchpadPinchEvent(const QueuedTouchpadPinchEvent&) = delete;
   QueuedTouchpadPinchEvent& operator=(const QueuedTouchpadPinchEvent&) = delete;
 
   ~QueuedTouchpadPinchEvent() {
-    TRACE_EVENT_END("input", perfetto::Track::FromPointer(this));
+    TRACE_EVENT_END("input", perfetto::NamedTrack::FromPointer(
+                                 "TouchpadPinchEventQueue", this));
   }
 
   DispatchToRendererCallback dispatch_callback;
@@ -114,15 +116,14 @@ void TouchpadPinchEventQueue::QueueEvent(
       // Terminate the LatencyInfo of the event before it gets coalesced away.
       event.latency.Terminate();
 
-      std::move(dispatch_callback)
-          .Run(event.event, DispatchToRendererResult::kNotDispatched);
       last_event->CoalesceWith(event);
       DCHECK_EQ(blink::WebInputEvent::Type::kGesturePinchUpdate,
                 last_event->event.GetType());
-      TRACE_EVENT_INSTANT1("input",
-                           "TouchpadPinchEventQueue::CoalescedPinchEvent",
-                           TRACE_EVENT_SCOPE_THREAD, "scale",
-                           last_event->event.data.pinch_update.scale);
+      TRACE_EVENT_INSTANT("input",
+                          "TouchpadPinchEventQueue::CoalescedPinchEvent",
+                          "scale", last_event->event.data.pinch_update.scale);
+      std::move(dispatch_callback)
+          .Run(event.event, DispatchToRendererResult::kNotDispatched);
       return;
     }
   }
@@ -147,8 +148,12 @@ void TouchpadPinchEventQueue::ProcessMouseWheelAck(
         (ack_result == blink::mojom::InputEventResultState::kConsumed);
 
   pinch_event_awaiting_ack_->latency.AddNewLatencyFrom(ack_event.latency);
+  auto weak_this = weak_ptr_factory_.GetWeakPtr();
   client_->OnGestureEventForPinchAck(*pinch_event_awaiting_ack_, ack_source,
                                      ack_result);
+  if (!weak_this) {
+    return;
+  }
 
   pinch_event_awaiting_ack_.reset();
   TryForwardNextEventToRenderer();
@@ -166,13 +171,22 @@ void TouchpadPinchEventQueue::TryForwardNextEventToRenderer() {
 
   if (pinch_event_awaiting_ack_->event.GetType() ==
       blink::WebInputEvent::Type::kGesturePinchBegin) {
+    auto weak_this = weak_ptr_factory_.GetWeakPtr();
+    auto dispatch_callback =
+        std::move(pinch_event_awaiting_ack_->dispatch_callback);
+    const blink::WebGestureEvent event = pinch_event_awaiting_ack_->event;
     client_->OnGestureEventForPinchAck(
         *pinch_event_awaiting_ack_,
         blink::mojom::InputEventResultSource::kBrowser,
         blink::mojom::InputEventResultState::kIgnored);
-    std::move(pinch_event_awaiting_ack_->dispatch_callback)
-        .Run(pinch_event_awaiting_ack_->event,
-             DispatchToRendererResult::kNotDispatched);
+    if (!weak_this) {
+      return;
+    }
+    std::move(dispatch_callback)
+        .Run(event, DispatchToRendererResult::kNotDispatched);
+    if (!weak_this) {
+      return;
+    }
     pinch_event_awaiting_ack_.reset();
     TryForwardNextEventToRenderer();
     return;
@@ -211,11 +225,17 @@ void TouchpadPinchEventQueue::TryForwardNextEventToRenderer() {
   const MouseWheelEventWithLatencyInfo synthetic_wheel(
       wheel_event_awaiting_ack, pinch_event_awaiting_ack_->latency);
 
+  // Keep stack-local copies of `pinch_event` and `dispatch_callback` so they
+  // stay valid if `SendMouseWheelEventForPinchImmediately` synchronously
+  // destroys `this`.
+  const blink::WebGestureEvent pinch_event = pinch_event_awaiting_ack_->event;
+  DispatchToRendererCallback dispatch_callback =
+      std::move(pinch_event_awaiting_ack_->dispatch_callback);
   client_->SendMouseWheelEventForPinchImmediately(
-      pinch_event_awaiting_ack_->event, synthetic_wheel,
+      pinch_event, synthetic_wheel,
       base::BindOnce(&TouchpadPinchEventQueue::ProcessMouseWheelAck,
-                     base::Unretained(this)),
-      pinch_event_awaiting_ack_->dispatch_callback);
+                     weak_ptr_factory_.GetWeakPtr()),
+      dispatch_callback);
 }
 
 bool TouchpadPinchEventQueue::has_pending() const {

@@ -9,7 +9,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
-#include "chrome/browser/ui/views/page_action/page_action_observer.h"
+#include "chrome/browser/ui/page_action/page_action_observer.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
 
 class ScopedCallToActionLock;
@@ -78,6 +78,9 @@ class DiscountsPageActionViewController final
   // Keeps the browser-window “call-to-action” highlight alive while the chip
   // label is expanded. Automatically clears when reset or when the controller
   // is destroyed.
+  //
+  // TODO(https://crbug.com/549071859): Remove this once CallToAction is
+  // deprecated.
   std::unique_ptr<ScopedCallToActionLock> scoped_call_to_action_lock_;
 
   ui::ScopedUnownedUserData<DiscountsPageActionViewController>

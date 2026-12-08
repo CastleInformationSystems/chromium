@@ -7,10 +7,13 @@
 #include <stddef.h>
 
 #include <algorithm>
+#include <atomic>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
+#include <vector>
 
 #include "base/base_switches.h"
 #include "base/check_is_test.h"
@@ -19,7 +22,9 @@
 #include "base/containers/span.h"
 #include "base/debug/crash_logging.h"
 #include "base/debug/dump_without_crashing.h"
+#include "base/feature_list_internal.h"
 #include "base/feature_visitor.h"
+#include "base/functional/callback.h"
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
@@ -27,11 +32,13 @@
 #include "base/metrics/field_trial.h"
 #include "base/metrics/field_trial_param_associator.h"
 #include "base/metrics/field_trial_params.h"
+#include "base/metrics/histogram_functions.h"
+#include "base/metrics/metrics_hashes.h"
 #include "base/metrics/persistent_memory_allocator.h"
+#include "base/metrics/runtime_field_trial_overrides.h"
 #include "base/no_destructor.h"
 #include "base/notreached.h"
 #include "base/pickle.h"
-#include "base/rand_util.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
@@ -45,6 +52,91 @@ namespace {
 // FeatureList::SetInstance(). Does not use base/memory/singleton.h in order to
 // have more control over initialization timing. Leaky.
 FeatureList* g_feature_list_instance = nullptr;
+
+using FeatureStateCache = base::Feature::FeatureStateCache;
+using base::internal::RuntimeMutabilityResult;
+using enum base::FeatureList::OverrideState;
+
+// Logs the result of a runtime feature update attempt to UMA.
+void LogRuntimeMutabilityResult(std::string_view feature_name,
+                                RuntimeMutabilityResult result) {
+  if (result != RuntimeMutabilityResult::kSuccess) {
+    base::UmaHistogramSparse(
+        "Variations.RuntimeMutability.Error.FeatureName",
+        static_cast<int>(base::HashFieldTrialName(feature_name)));
+  }
+  base::UmaHistogramEnumeration("Variations.RuntimeMutability.Result", result);
+}
+
+// Returns true if all of the bits in `flags_mask` are set in
+// `feature_cached_value`.
+inline constexpr bool HasFlags(FeatureStateCache feature_cached_value,
+                               FeatureStateCache flags_mask) {
+  return (feature_cached_value & flags_mask) == flags_mask;
+}
+
+// Unpacks the override state and caching context from the packed cache value.
+// Bits 24 and 25 store the resolved enabled state and whether the feature was
+// explicitly overridden. The caching context is stored in bits 0 to 15.
+std::pair<FeatureList::OverrideState, uint16_t> UnpackFeatureState(
+    Feature::FeatureStateCache packed_cache_value) {
+  if ((packed_cache_value & internal::kCachedExplicitOverrideMask) == 0) {
+    return {FeatureList::OVERRIDE_USE_DEFAULT,
+            static_cast<uint16_t>(packed_cache_value &
+                                  internal::kCachingContextMask)};
+  }
+  return {(packed_cache_value & internal::kCachedResolvedEnabledMask)
+              ? FeatureList::OVERRIDE_ENABLE_FEATURE
+              : FeatureList::OVERRIDE_DISABLE_FEATURE,
+          static_cast<uint16_t>(packed_cache_value &
+                                internal::kCachingContextMask)};
+}
+
+// Packs the override state, resolved enabled state, and caching context into
+// the packed cache value.
+Feature::FeatureStateCache PackFeatureState(
+    FeatureList::OverrideState override_state,
+    bool resolved_enabled,
+    uint32_t caching_context) {
+  return (resolved_enabled ? internal::kCachedResolvedEnabledMask : 0) |
+         (override_state != FeatureList::OVERRIDE_USE_DEFAULT
+              ? internal::kCachedExplicitOverrideMask
+              : 0) |
+         (caching_context & internal::kCachingContextMask);
+}
+
+// Atomically sets the override state and caching context in the packed cache
+// value. The resolved state and explicit-override marker are updated together,
+// while the flags in the packed cache value are preserved.
+void AtomicSetFeatureState(std::atomic_ref<FeatureStateCache> state,
+                           FeatureList::OverrideState override_state,
+                           bool resolved_enabled,
+                           uint32_t caching_context) {
+  // The new value to store, with the override, resolved state, and caching
+  // context but no flags.
+  const FeatureStateCache new_value =
+      PackFeatureState(override_state, resolved_enabled, caching_context);
+
+  // When updating the currently cached value, we need to preserve all of its
+  // flag bits (bits 16 through 23). A simple store could clear those bits.
+  Feature::FeatureStateCache current_value =
+      state.load(std::memory_order_relaxed);
+  Feature::FeatureStateCache value_to_store;
+  do {
+    // Combine the new value with the flags from the current value.
+    value_to_store = new_value | (current_value & internal::kAllFlagsMask);
+    // Note that compare_exchange_weak() will update `current_value` if the
+    // `current_value` doesn't match `state`.
+  } while (!state.compare_exchange_weak(current_value, value_to_store,
+                                        std::memory_order_relaxed,
+                                        std::memory_order_relaxed));
+}
+
+// Returns true if the feature is runtime mutable, i.e. if its enabled/disabled
+// state can be changed after initialization.
+bool FeatureIsRuntimeMutable(FeatureStateCache feature_cached_value) {
+  return HasFlags(feature_cached_value, internal::kRuntimeMutabilityMask);
+}
 
 // Tracks access to Feature state before FeatureList registration.
 class EarlyFeatureAccessTracker {
@@ -287,25 +379,29 @@ bool ParseEnableFeatures(const std::string& enable_features,
   return true;
 }
 
-std::pair<FeatureList::OverrideState, uint16_t> UnpackFeatureCache(
-    uint32_t packed_cache_value) {
-  return std::make_pair(
-      static_cast<FeatureList::OverrideState>(packed_cache_value >> 24),
-      packed_cache_value & 0xFFFF);
-}
-
-uint32_t PackFeatureCache(FeatureList::OverrideState override_state,
-                          uint32_t caching_context) {
-  return (static_cast<uint32_t>(override_state) << 24) |
-         (caching_context & 0xFFFF);
-}
-
 // A monotonically increasing id, passed to `FeatureList`s as they are created
-// to invalidate the cache member of `base::Feature` objects that were queried
-// with a different `FeatureList` installed.
+// to invalidate the state cached for `base::Feature` objects that were queried
+// with a different `FeatureList` installed. Wraps around to 1, never to 0: a
+// caching context of 0 marks a feature whose state has never been cached.
 uint16_t g_current_caching_context = 1;
 
 }  // namespace
+
+bool Feature::IsRuntimeMutable() const {
+  return FeatureIsRuntimeMutable(internal::GetFeatureStateCache(tagged_state)
+                                     .load(std::memory_order_relaxed));
+}
+
+bool Feature::WasAccessedEarlyForTesting() const {
+  return HasFlags(internal::GetFeatureStateCache(tagged_state)
+                      .load(std::memory_order_relaxed),
+                  internal::kCachedLogEarlyMask);
+}
+
+FeatureState Feature::GetDefaultState() const {
+  return static_cast<FeatureState>(
+      internal::GetFeatureDefaultStateTag(tagged_state));
+}
 
 #if BUILDFLAG(DCHECK_IS_CONFIGURABLE)
 BASE_FEATURE(kDCheckIsFatalFeature,
@@ -313,7 +409,9 @@ BASE_FEATURE(kDCheckIsFatalFeature,
              FEATURE_DISABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(DCHECK_IS_CONFIGURABLE)
 
-FeatureList::FeatureList() : caching_context_(g_current_caching_context++) {}
+FeatureList::FeatureList()
+    : caching_context_(
+          internal::NextCachingContext(g_current_caching_context)) {}
 
 FeatureList::~FeatureList() = default;
 
@@ -394,6 +492,275 @@ void FeatureList::InitFromSharedMemory(PersistentMemoryAllocator* allocator) {
   }
 }
 
+void FeatureList::SetVariationCountry(std::string_view variation_country) {
+  DCHECK(!initialized_);
+  variation_country_ = ToLowerASCII(variation_country);
+}
+
+void FeatureList::EnableRuntimeMutability(
+    const base::Feature& feature,
+    OnRuntimeMutableFeatureStateChangedCallback pre_mutation_callback,
+    OnRuntimeMutableFeatureStateChangedCallback post_mutation_callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  // EnableRuntimeMutability() may only be called during initialization and on
+  // the main sequence.
+  CHECK(!initialized_);
+
+  DCHECK(IsValidFeatureOrFieldTrialName(feature.name)) << feature.name;
+  DCHECK(CheckFeatureIdentity(feature))
+      << feature.name
+      << " has multiple definitions. Either it is defined more than once in "
+         "code or (for component builds) the code is built into multiple "
+         "components (shared libraries) without a corresponding export "
+         "statement";
+
+  // Feature was not declared as runtime mutable. This is a programming error.
+  CHECK(feature.IsRuntimeMutable());
+
+  // Runtime mutable features must be registered at most once per FeatureList
+  // initialization.
+  bool inserted =
+      runtime_mutable_overrides_
+          .try_emplace(feature.name, feature, std::move(pre_mutation_callback),
+                       std::move(post_mutation_callback))
+          .second;
+  CHECK(inserted);
+}
+
+void FeatureList::EnableRuntimeMutability(
+    const base::Feature& feature,
+    OnRuntimeMutableFeatureStateChangedCallback post_mutation_callback) {
+  EnableRuntimeMutability(feature,
+                          /*pre_mutation_callback=*/
+                          OnRuntimeMutableFeatureStateChangedCallback(),
+                          /*post_mutation_callback=*/
+                          std::move(post_mutation_callback));
+}
+
+const base::flat_map<std::string, internal::RuntimeMutableFeatureState>&
+FeatureList::GetRuntimeMutableFeatureState(
+    PassKey<metrics::RuntimeMutableFeaturesHandlerBase> pass_key) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  return runtime_mutable_overrides_;
+}
+
+FeatureList::RuntimeMutableFeatureUpdate::RuntimeMutableFeatureUpdate(
+    internal::RuntimeMutableFeatureState& state_entry,
+    RuntimeFieldTrialInfo* override_info,
+    OverrideState override_state,
+    bool old_is_enabled,
+    bool new_is_enabled)
+    : state_entry_(&state_entry),
+      override_info_(override_info),
+      override_state_(override_state),
+      old_is_enabled_(old_is_enabled),
+      new_is_enabled_(new_is_enabled) {
+  CHECK(override_info_);
+}
+
+FeatureList::RuntimeMutableFeatureUpdate::RuntimeMutableFeatureUpdate(
+    RuntimeMutableFeatureUpdate&& other) noexcept
+    : state_entry_(other.state_entry_),
+      override_info_(std::move(other.override_info_)),
+      override_state_(other.override_state_),
+      old_is_enabled_(other.old_is_enabled_),
+      new_is_enabled_(other.new_is_enabled_),
+      stage_(std::exchange(other.stage_, Stage::kMovedFrom)) {}
+
+FeatureList::RuntimeMutableFeatureUpdate&
+FeatureList::RuntimeMutableFeatureUpdate::operator=(
+    RuntimeMutableFeatureUpdate&& other) noexcept {
+  if (this != &other) {
+    CHECK(stage_ == Stage::kInitial || stage_ == Stage::kPostMutationRun ||
+          stage_ == Stage::kMovedFrom);
+    state_entry_ = other.state_entry_;
+    override_info_ = std::move(other.override_info_);
+    override_state_ = other.override_state_;
+    old_is_enabled_ = other.old_is_enabled_;
+    new_is_enabled_ = other.new_is_enabled_;
+    stage_ = std::exchange(other.stage_, Stage::kMovedFrom);
+  }
+  return *this;
+}
+
+FeatureList::RuntimeMutableFeatureUpdate::~RuntimeMutableFeatureUpdate() {
+  CHECK(stage_ == Stage::kInitial || stage_ == Stage::kPostMutationRun ||
+        stage_ == Stage::kMovedFrom);
+}
+
+void FeatureList::RuntimeMutableFeatureUpdate::RunPreMutationCallback() {
+  CHECK_EQ(stage_, Stage::kInitial);
+  stage_ = Stage::kPreMutationRun;
+  if (!state_entry_->pre_mutation_callback.is_null()) {
+    state_entry_->pre_mutation_callback.Run(
+        state_entry_->feature.get(), override_info_->trial_name(),
+        override_info_->group_name(), old_is_enabled_, new_is_enabled_);
+  }
+}
+
+void FeatureList::RuntimeMutableFeatureUpdate::UpdateState() {
+  CHECK_EQ(stage_, Stage::kPreMutationRun);
+  stage_ = Stage::kStateUpdated;
+  state_entry_->override_state = override_state_;
+  state_entry_->override_info = override_info_;
+  LogRuntimeMutabilityResult(state_entry_->feature.get().name,
+                             internal::RuntimeMutabilityResult::kSuccess);
+}
+
+void FeatureList::RuntimeMutableFeatureUpdate::RunPostMutationCallback() {
+  CHECK_EQ(stage_, Stage::kStateUpdated);
+  stage_ = Stage::kPostMutationRun;
+  if (!state_entry_->post_mutation_callback.is_null()) {
+    state_entry_->post_mutation_callback.Run(
+        state_entry_->feature.get(), override_info_->trial_name(),
+        override_info_->group_name(), old_is_enabled_, new_is_enabled_);
+  }
+}
+
+std::optional<FeatureList::RuntimeMutableFeatureUpdate>
+FeatureList::PrepareRuntimeMutableFeatureStateUpdate(
+    base::PassKey<variations::VariationsService>,
+    RuntimeFieldTrialInfo* override_info,
+    std::string_view feature_name,
+    OverrideState override_state) {
+  return PrepareRuntimeMutableFeatureStateUpdateImpl(
+      override_info, feature_name, override_state);
+}
+
+std::optional<FeatureList::RuntimeMutableFeatureUpdate>
+FeatureList::PrepareRuntimeMutableFeatureStateUpdateForTesting(
+    base::PassKey<base::test::ScopedFeatureList, FeatureListTest>,
+    RuntimeFieldTrialInfo* override_info,
+    std::string_view feature_name,
+    OverrideState override_state) {
+  return PrepareRuntimeMutableFeatureStateUpdateImpl(
+      override_info, feature_name, override_state);
+}
+
+std::optional<FeatureList::RuntimeMutableFeatureUpdate>
+FeatureList::PrepareRuntimeMutableFeatureStateUpdateImpl(
+    RuntimeFieldTrialInfo* override_info,
+    std::string_view feature_name,
+    OverrideState override_state) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  CHECK(override_info);
+
+  // Don't allow runtime mutability to override a feature that is already
+  // overridden from the command line.
+  if (IsFeatureOverriddenFromCommandLine(feature_name)) {
+    LogRuntimeMutabilityResult(
+        feature_name,
+        internal::RuntimeMutabilityResult::kFailure_CommandLineOverride);
+    return std::nullopt;
+  }
+
+  // Find the runtime override entry for the feature.
+  auto it = runtime_mutable_overrides_.find(feature_name);
+  if (it == runtime_mutable_overrides_.end()) {
+    // The feature is not enabled for runtime mutability. This could be because
+    // the feature is not runtime mutable, or because EnableRuntimeMutability()
+    // has not been called for the feature.
+    LogRuntimeMutabilityResult(feature_name,
+                               internal::RuntimeMutabilityResult::kFailure);
+    return std::nullopt;
+  }
+
+  // If we get here, the feature is registered for runtime mutability. The
+  // feature pointer in the entry is guaranteed to be non-null and the feature
+  // has its runtime mutability bits properly set.
+  const Feature& feature = it->second.feature.get();
+  // Compute the effective enabled states before and after the update, without
+  // activating any field trial.
+  const bool old_is_enabled = IsFeatureEnabledForOverrideState(
+      feature, GetOverrideStateImpl(feature, /*activate_trial=*/false));
+  const bool new_is_enabled =
+      IsFeatureEnabledForOverrideState(feature, override_state);
+  return RuntimeMutableFeatureUpdate(it->second, override_info, override_state,
+                                     old_is_enabled, new_is_enabled);
+}
+
+bool FeatureList::HasRuntimeMutabilityEnabledByFeatureName(
+    std::string_view feature_name) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  CHECK(initialized_);
+  DCHECK(IsValidFeatureOrFieldTrialName(feature_name)) << feature_name;
+
+  return runtime_mutable_overrides_.contains(feature_name);
+}
+
+std::optional<const RuntimeFieldTrialInfo*>
+FeatureList::GetAssociatedRuntimeFieldTrialOverrideInfoByFeatureName(
+    std::string_view feature_name) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  CHECK(initialized_);
+  DCHECK(IsValidFeatureOrFieldTrialName(feature_name)) << feature_name;
+
+  auto it = runtime_mutable_overrides_.find(feature_name);
+  if (it == runtime_mutable_overrides_.end()) {
+    return std::nullopt;
+  }
+  return it->second.override_info.get();
+}
+
+FeatureList::ControllingTrialInfo
+FeatureList::GetControllingTrialInfoByFeatureName(
+    std::string_view feature_name) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  CHECK(initialized_);
+  DCHECK(IsValidFeatureOrFieldTrialName(feature_name)) << feature_name;
+
+  auto override_info =
+      GetAssociatedRuntimeFieldTrialOverrideInfoByFeatureName(feature_name);
+  if (override_info.has_value() && override_info.value()) {
+    return ControllingTrialInfo{
+        .trial_name = override_info.value()->trial_name(),
+        .is_runtime_override = true};
+  }
+
+  base::FieldTrial* trial = GetAssociatedFieldTrialByFeatureName(feature_name);
+  if (trial) {
+    return ControllingTrialInfo{.trial_name = trial->trial_name(),
+                                .is_runtime_override = false};
+  }
+
+  return ControllingTrialInfo();
+}
+
+base::flat_set<std::string> FeatureList::GetFeaturesAssociatedWithTrial(
+    const ControllingTrialInfo& controlling_trial_info) const {
+  // The non-runtime lookup is served by `trial_to_features_`, which is only
+  // built once initialization is complete.
+  CHECK(initialized_);
+
+  base::flat_set<std::string> associated_features;
+  if (controlling_trial_info.is_runtime_override) {
+    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+    // TODO(crbug.com/482450632): Optimize this code path. This iterates over
+    // every runtime mutable features, so may become slow as more and more
+    // features are enabled for runtime mutability.
+    for (const auto& [feature_name, runtime_override_info] :
+         runtime_mutable_overrides_) {
+      if (runtime_override_info.override_info &&
+          runtime_override_info.override_info->trial_name() ==
+              controlling_trial_info.trial_name) {
+        associated_features.insert(feature_name);
+      }
+    }
+  } else {
+    // `trial_to_features_` holds views into the keys of `overrides_`, so verify
+    // that `overrides_` has not been mutated since the index was built.
+    CHECK_EQ(overrides_.size(), overrides_size_when_indexed_);
+
+    auto it = trial_to_features_.find(controlling_trial_info.trial_name);
+    if (it != trial_to_features_.end()) {
+      associated_features =
+          base::flat_set<std::string>(it->second.begin(), it->second.end());
+    }
+  }
+  return associated_features;
+}
+
 bool FeatureList::IsFeatureOverridden(std::string_view feature_name) const {
   return GetOverrideEntryByFeatureName(feature_name);
 }
@@ -416,6 +783,10 @@ void FeatureList::AssociateReportingFieldTrial(
     const std::string& feature_name,
     OverrideState for_overridden_state,
     FieldTrial* field_trial) {
+  // Mutating an entry's field trial after initialization would make
+  // `trial_to_features_` stale.
+  CHECK(!initialized_);
+
   DCHECK(
       IsFeatureOverriddenFromCommandLine(feature_name, for_overridden_state));
 
@@ -491,12 +862,17 @@ void FeatureList::GetCommandLineFeatureOverrides(
 
 // static
 bool FeatureList::IsEnabled(const Feature& feature) {
+  RegisterFeatureAccess(feature, internal::kCachedLogGeneralMask);
+
   if (!g_feature_list_instance ||
       !g_feature_list_instance->AllowFeatureAccess(feature)) {
+    RegisterFeatureAccess(feature, internal::kCachedLogEarlyMask);
     EarlyFeatureAccessTracker::GetInstance()->AccessedFeature(
         feature, g_feature_list_instance &&
                      g_feature_list_instance->IsEarlyAccessInstance());
-    return feature.default_state == FEATURE_ENABLED_BY_DEFAULT;
+    const FeatureState default_state = feature.GetDefaultState();
+    return default_state == FEATURE_ENABLED_BY_DEFAULT ||
+           default_state == FEATURE_DISABLED_FOR_COUNTRIES;
   }
   return g_feature_list_instance->IsFeatureEnabled(feature);
 }
@@ -643,14 +1019,6 @@ void FeatureList::SetInstance(std::unique_ptr<FeatureList> instance) {
 
   EarlyFeatureAccessTracker::GetInstance()->AssertNoAccess();
 
-  // Don't configure random bytes field trials for a possibly early access
-  // FeatureList instance, as the state of the involved Features might change
-  // with the final FeatureList for this process.
-  if (!g_feature_list_instance->IsEarlyAccessInstance()) {
-    // Configured first because it takes precedence over the getrandom() trial.
-    internal::ConfigureBoringSSLBackedRandBytesFieldTrial();
-  }
-
 #if BUILDFLAG(DCHECK_IS_CONFIGURABLE)
   // Update the behaviour of LOGGING_DCHECK to match the Feature configuration.
   // DCHECK is also forced to be FATAL if we are running a death-test.
@@ -711,6 +1079,20 @@ void FeatureList::ResetEarlyFeatureAccessTrackerForTesting() {
   EarlyFeatureAccessTracker::GetInstance()->Reset();
 }
 
+// static
+void FeatureList::ClearFeatureCachedValueForTesting(const Feature& feature) {
+  // Keep the bits that are fixed when the feature is defined.
+  internal::GetFeatureStateCache(feature.tagged_state)
+      .fetch_and(internal::kFeatureImmutableStateMask,
+                 std::memory_order_relaxed);
+}
+
+bool FeatureList::IsRuntimeMutabilityEnabledForTesting(
+    const Feature& feature) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  return runtime_mutable_overrides_.contains(feature.name);
+}
+
 void FeatureList::AddEarlyAllowedFeatureForTesting(std::string feature_name) {
   CHECK(IsEarlyAccessInstance());
   allowed_feature_names_.insert(std::move(feature_name));
@@ -766,22 +1148,103 @@ void FeatureList::VisitFeaturesAndParams(FeatureVisitor& visitor,
   }
 }
 
+// static
+void FeatureList::RegisterFeatureAccess(
+    const Feature& feature,
+    Feature::FeatureStateCache logging_mask) {
+  std::atomic_ref<Feature::FeatureStateCache> state =
+      internal::GetFeatureStateCache(feature.tagged_state);
+  Feature::FeatureStateCache expected = state.load(std::memory_order_relaxed);
+
+  while ((expected & logging_mask) != logging_mask) {
+    Feature::FeatureStateCache new_value = expected | logging_mask;
+    // Note that compare_exchange_weak() will update `expected` if the value
+    // doesn't match.
+    if (state.compare_exchange_weak(expected, new_value,
+                                    std::memory_order_relaxed,
+                                    std::memory_order_relaxed)) {
+      if ((logging_mask & internal::kCachedLogGeneralMask) &&
+          (expected & internal::kCachedLogGeneralMask) == 0) {
+        base::UmaHistogramSparse(
+            "Variations.FeatureAccess",
+            static_cast<int>(base::HashFieldTrialName(feature.name)));
+      }
+      if ((logging_mask & internal::kCachedLogEarlyMask) &&
+          (expected & internal::kCachedLogEarlyMask) == 0) {
+        base::UmaHistogramSparse(
+            "Variations.FeatureAccessEarly",
+            static_cast<int>(base::HashFieldTrialName(feature.name)));
+      }
+      return;
+    }
+  }
+}
+
 void FeatureList::FinalizeInitialization() {
   DCHECK(!initialized_);
   // Store the field trial list pointer for DCHECKing.
   field_trial_list_ = FieldTrialList::GetInstance();
+  BuildTrialToFeaturesIndex();
   initialized_ = true;
 }
 
-bool FeatureList::IsFeatureEnabled(const Feature& feature) const {
-  OverrideState overridden_state = GetOverrideState(feature);
+void FeatureList::BuildTrialToFeaturesIndex() {
+  // The index is built exactly once, from the final contents of `overrides_`.
+  CHECK(!initialized_);
+  CHECK(trial_to_features_.empty());
 
+  for (const auto& [feature_name, override_entry] : overrides_) {
+    if (!override_entry.field_trial) {
+      continue;
+    }
+    trial_to_features_[override_entry.field_trial->trial_name()].push_back(
+        feature_name);
+  }
+
+  overrides_size_when_indexed_ = overrides_.size();
+}
+
+bool FeatureList::IsFeatureEnabled(const Feature& feature) const {
+  const Feature::FeatureStateCache cached_value =
+      internal::GetFeatureStateCache(feature.tagged_state)
+          .load(std::memory_order_relaxed);
+  if (!FeatureIsRuntimeMutable(cached_value) &&
+      (cached_value & internal::kCachingContextMask) == caching_context_) {
+    return (cached_value & internal::kCachedResolvedEnabledMask) != 0;
+  }
+  return ResolveFeatureEnabledState(feature);
+}
+
+bool FeatureList::ResolveFeatureEnabledState(const Feature& feature) const {
+  return IsFeatureEnabledForOverrideState(
+      feature, GetOverrideStateImpl(feature, /*activate_trial=*/true));
+}
+
+bool FeatureList::IsFeatureEnabledForOverrideState(
+    const Feature& feature,
+    OverrideState overridden_state) const {
   // If marked as OVERRIDE_USE_DEFAULT, simply return the default state below.
   if (overridden_state != OVERRIDE_USE_DEFAULT) {
     return overridden_state == OVERRIDE_ENABLE_FEATURE;
   }
 
-  return feature.default_state == FEATURE_ENABLED_BY_DEFAULT;
+  const FeatureState default_state = feature.GetDefaultState();
+  if (IsCountrySpecificFeatureState(default_state)) [[unlikely]] {
+    const auto& restricted_feature =
+        static_cast<const FeatureWithCountryRestriction&>(feature);
+    switch (default_state) {
+      case FEATURE_DISABLED_FOR_COUNTRIES:
+        return !std::ranges::contains(restricted_feature.countries,
+                                      variation_country_);
+      case FEATURE_ENABLED_FOR_COUNTRIES:
+        return std::ranges::contains(restricted_feature.countries,
+                                     variation_country_);
+      default:
+        NOTREACHED();
+    }
+  }
+
+  return default_state == FEATURE_ENABLED_BY_DEFAULT;
 }
 
 std::optional<bool> FeatureList::IsFeatureEnabledIfOverridden(
@@ -798,7 +1261,49 @@ std::optional<bool> FeatureList::IsFeatureEnabledIfOverridden(
 
 FeatureList::OverrideState FeatureList::GetOverrideState(
     const Feature& feature) const {
+  return GetOverrideStateImpl(feature, /*activate_trial=*/true);
+}
+
+FeatureList::OverrideState FeatureList::GetOverrideStateWithoutActivation(
+    const Feature& feature,
+    PassKey<metrics::RuntimeMutableFeaturesHandlerBase> pass_key) const {
+  return GetOverrideStateImpl(feature, /*activate_trial=*/false);
+}
+
+FeatureList::OverrideState FeatureList::GetOverrideStateImpl(
+    const Feature& feature,
+    bool activate_trial) const {
   DCHECK(initialized_);
+  Feature::FeatureStateCache current_cached_value =
+      internal::GetFeatureStateCache(feature.tagged_state)
+          .load(std::memory_order_relaxed);
+
+  // If the feature is runtime mutable, then we need to check if there is a
+  // runtime override state and use that if it exists.
+  auto optional_runtime_override = MaybeGetRuntimeOverrideState(
+      feature, current_cached_value, activate_trial);
+  if (optional_runtime_override.has_value()) {
+    return *optional_runtime_override;
+  }
+
+  // Fall through to using the static override state. We can use this, including
+  // the cached state, because if a runtime-override does eventually get set,
+  // it will be picked up by the logic above.
+  const auto [cached_state, caching_context] =
+      UnpackFeatureState(current_cached_value);
+
+  // If the cached state is valid, use it.
+  if (caching_context == caching_context_) {
+    return cached_state;
+  }
+
+  // It is safe to defer these checks until after the cache check above:
+  // `feature.tagged_state` points to storage unique to this `Feature` instance
+  // and only gets populated with `caching_context_` after passing the checks
+  // below on a cache miss. Any duplicate `Feature` definition with the same
+  // `name` at a different address has its own state storage (initially
+  // uncached), so its first query will also miss the cache and fail
+  // `CheckFeatureIdentity()` below.
   DCHECK(IsValidFeatureOrFieldTrialName(feature.name)) << feature.name;
   DCHECK(CheckFeatureIdentity(feature))
       << feature.name
@@ -807,40 +1312,76 @@ FeatureList::OverrideState FeatureList::GetOverrideState(
          "components (shared libraries) without a corresponding export "
          "statement";
 
-  uint32_t current_cache_value =
-      feature.cached_value.load(std::memory_order_relaxed);
+  // Otherwise, look up the static override state by feature name.
+  const OverrideState state =
+      GetOverrideStateByFeatureNameImpl(feature.name, activate_trial);
 
-  auto unpacked = UnpackFeatureCache(current_cache_value);
-
-  if (unpacked.second == caching_context_) {
-    return unpacked.first;
+  // Update the cache with the override state ONLY if we are performing an
+  // activating query.
+  if (activate_trial) {
+    const bool resolved_enabled =
+        IsFeatureEnabledForOverrideState(feature, state);
+    AtomicSetFeatureState(internal::GetFeatureStateCache(feature.tagged_state),
+                          state, resolved_enabled, caching_context_);
   }
-
-  OverrideState state = GetOverrideStateByFeatureName(feature.name);
-  uint32_t new_cache_value = PackFeatureCache(state, caching_context_);
-
-  // Update the cache with the new value.
-  // In non-test code, this value can be in one of 2 states: either it's unset,
-  // or another thread has updated it to the same value we're about to write.
-  // Because of this, a plain `store` yields the correct result in all cases.
-  // In test code, it's possible for a different thread to have installed a new
-  // `ScopedFeatureList` and written a value that's different than the one we're
-  // about to write, although that would be a thread safety violation already
-  // and such tests should be fixed.
-  feature.cached_value.store(new_cache_value, std::memory_order_relaxed);
 
   return state;
 }
 
+std::optional<FeatureList::OverrideState>
+FeatureList::MaybeGetRuntimeOverrideState(
+    const Feature& feature,
+    Feature::FeatureStateCache current_cached_value,
+    bool activate_trial) const {
+  const bool is_runtime_mutable = FeatureIsRuntimeMutable(current_cached_value);
+  if (is_runtime_mutable) {
+    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+    // The feature is runtime-mutable, so we should use the override state if
+    // it is set.
+    auto it = runtime_mutable_overrides_.find(feature.name);
+    CHECK(it != runtime_mutable_overrides_.end())
+        << "Feature " << feature.name << " is marked as runtime-mutable but "
+           "has no runtime override state. Has the runtime-mutability of the "
+           "feature been set using EnableRuntimeMutability(...)? Are we in "
+           "the browser process? Both must be true to query a runtime-mutable "
+           "feature's state.";
+    const auto& override_entry = it->second;
+    DCHECK_EQ(&override_entry.feature.get(), &feature);
+    if (override_entry.override_state.has_value()) {
+      CHECK(override_entry.override_info);
+      if (activate_trial) {
+        override_entry.override_info->Activate();
+      }
+      return override_entry.override_state;
+    }
+  }
+
+  return std::nullopt;
+}
+
 FeatureList::OverrideState FeatureList::GetOverrideStateByFeatureName(
     std::string_view feature_name) const {
+  return GetOverrideStateByFeatureNameImpl(feature_name,
+                                           /*activate_trial=*/true);
+}
+
+FeatureList::OverrideState FeatureList::GetOverrideStateByFeatureNameImpl(
+    std::string_view feature_name,
+    bool activate_trial) const {
   DCHECK(initialized_);
   DCHECK(IsValidFeatureOrFieldTrialName(feature_name)) << feature_name;
 
+  // TODO: http://crbug.com/482450776 - This function is used for non-runtime-
+  // mutable features and runtime-mutable features that have not yet had a
+  // runtime-mutable override applied. We should consider removing the by-name
+  // lookup for non-runtime-mutable features to simplify the logic and force all
+  // clients to use the by-feature lookup, where the identity of the feature and
+  // its runtime mutability state are checked.
+
   if (const OverrideEntry* entry =
           GetOverrideEntryByFeatureName(feature_name)) {
-    // Activate the corresponding field trial, if necessary.
-    if (entry->field_trial) {
+    // Activate the corresponding field trial, if necessary and requested.
+    if (activate_trial && entry->field_trial) {
       entry->field_trial->Activate();
     }
 
@@ -875,6 +1416,9 @@ FieldTrial* FeatureList::GetAssociatedFieldTrialByFeatureName(
     std::string_view name) const {
   DCHECK(initialized_);
 
+  // TODO: http://crbug.com/482450776 - Add support for updated field trial
+  // associations for runtime-mutable features
+
   if (const OverrideEntry* entry = GetOverrideEntryByFeatureName(name)) {
     return entry->field_trial;
   }
@@ -895,8 +1439,7 @@ FieldTrial* FeatureList::GetEnabledFieldTrialByFeatureName(
 
   const base::FeatureList::OverrideEntry* entry =
       GetOverrideEntryByFeatureName(name);
-  if (entry &&
-      entry->overridden_state == base::FeatureList::OVERRIDE_ENABLE_FEATURE) {
+  if (entry && entry->overridden_state == OVERRIDE_ENABLE_FEATURE) {
     return entry->field_trial;
   }
   return nullptr;
@@ -938,7 +1481,10 @@ void FeatureList::RegisterOverride(std::string_view feature_name,
                                    OverrideState overridden_state,
                                    FieldTrial* field_trial,
                                    bool replace_use_default_overrides) {
-  DCHECK(!initialized_);
+  // Registering an override after initialization would make
+  // `trial_to_features_` stale.
+  CHECK(!initialized_);
+
   DCheckOverridesAllowed();
   if (field_trial) {
     DCHECK(IsValidFeatureOrFieldTrialName(field_trial->trial_name()))
@@ -951,23 +1497,21 @@ void FeatureList::RegisterOverride(std::string_view feature_name,
 
   // When `replace_use_default_overrides` is true, if an `OVERRIDE_USE_DEFAULT`
   // entry exists, it should be replaced.
-  const std::string feature_name_str(feature_name);
   if (replace_use_default_overrides) {
-    auto found = overrides_.find(feature_name_str);
+    auto found = overrides_.find(feature_name);
     if (found != overrides_.end() &&
         found->second.overridden_state == OVERRIDE_USE_DEFAULT) {
       // Also, keep the existing trial if a null trial was passed.
-      auto* trial = field_trial ? field_trial : &*found->second.field_trial;
+      auto* trial = field_trial ? field_trial : found->second.field_trial.get();
       found->second = OverrideEntry(overridden_state, trial);
       return;
     }
   }
 
-  // Note: The semantics of emplace() is that it does not overwrite the entry if
-  // one already exists for the key. Thus, only the first override for a given
-  // feature name takes effect.
-  overrides_.emplace(feature_name_str,
-                     OverrideEntry(overridden_state, field_trial));
+  // Note: The semantics of try_emplace() is that it does not overwrite the
+  // entry if one already exists for the key. Thus, only the first override for
+  // a given feature name takes effect.
+  overrides_.try_emplace(feature_name, overridden_state, field_trial);
 }
 
 void FeatureList::GetFeatureOverridesImpl(std::string* enable_overrides,
@@ -1030,14 +1574,11 @@ void FeatureList::GetFeatureOverridesImpl(std::string* enable_overrides,
 bool FeatureList::CheckFeatureIdentity(const Feature& feature) const {
   AutoLock auto_lock(feature_identity_tracker_lock_);
 
-  auto it = feature_identity_tracker_.find(feature.name);
-  if (it == feature_identity_tracker_.end()) {
-    // If it's not tracked yet, register it.
-    feature_identity_tracker_[feature.name] = &feature;
-    return true;
-  }
-  // Compare address of |feature| to the existing tracked entry.
-  return it->second == &feature;
+  auto [it, inserted] =
+      feature_identity_tracker_.try_emplace(feature.name, &feature);
+  // If it wasn't tracked yet, it is now registered; otherwise compare the
+  // address of `feature` to the existing tracked entry.
+  return inserted || it->second == &feature;
 }
 
 bool FeatureList::IsEarlyAccessInstance() const {
@@ -1070,7 +1611,7 @@ FeatureList::OverrideState FeatureList::Accessor::GetOverrideStateByFeatureName(
 
 bool FeatureList::Accessor::GetParamsByFeatureName(
     std::string_view feature_name,
-    std::map<std::string, std::string>* params) {
+    FieldTrialParams* params) {
   base::FieldTrial* trial =
       feature_list_->GetAssociatedFieldTrialByFeatureName(feature_name);
   return FieldTrialParamAssociator::GetInstance()->GetFieldTrialParams(trial,

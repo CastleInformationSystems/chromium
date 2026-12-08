@@ -4,7 +4,9 @@
 
 #include "ui/accessibility/android/accessibility_state.h"
 
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/android/jni_android.h"
@@ -17,6 +19,14 @@
 #include "ui/accessibility/ax_jni_headers/AccessibilityState_jni.h"
 
 namespace ui {
+
+namespace {
+
+// Test override for whether Samsung TalkBack is enabled. Set via
+// `ScopedSamsungTalkBackForTesting`.
+std::optional<bool> g_is_samsung_talkback_enabled_for_testing;
+
+}  // namespace
 
 static void JNI_AccessibilityState_OnAnimatorDurationScaleChanged(JNIEnv* env) {
   AccessibilityState::Get()->NotifyAnimatorDurationScaleObservers();
@@ -141,6 +151,26 @@ base::TimeDelta AccessibilityState::GetTextCursorBlinkInterval() {
 bool AccessibilityState::PrefersReducedMotion() {
   return Java_AccessibilityState_prefersReducedMotion(
       base::android::AttachCurrentThread());
+}
+
+// static
+bool AccessibilityState::IsSamsungTalkBackEnabled() {
+  if (g_is_samsung_talkback_enabled_for_testing.has_value()) {
+    return *g_is_samsung_talkback_enabled_for_testing;
+  }
+  // Pull the state from Java instead of Java pushing the state to C++ because
+  // there is a bug where AccessibilityStateDelegate#initializeOnStartup() is
+  // never called. See https://crbug.com/575695837
+  return Java_AccessibilityState_isSamsungTalkBackEnabled(
+      base::android::AttachCurrentThread());
+}
+
+ScopedSamsungTalkBackForTesting::ScopedSamsungTalkBackForTesting(bool enabled)
+    : previous_value_(
+          std::exchange(g_is_samsung_talkback_enabled_for_testing, enabled)) {}
+
+ScopedSamsungTalkBackForTesting::~ScopedSamsungTalkBackForTesting() {
+  g_is_samsung_talkback_enabled_for_testing = previous_value_;
 }
 
 // static

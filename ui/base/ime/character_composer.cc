@@ -4,13 +4,11 @@
 
 #include "ui/base/ime/character_composer.h"
 
-#include <algorithm>
-#include <iterator>
 #include <optional>
 #include <string>
 
 #include "base/check.h"
-#include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/logging.h"
 #include "base/notreached.h"
 #include "base/strings/string_util.h"
@@ -44,9 +42,7 @@ bool UTF32CharacterToUTF16(uint32_t character, std::u16string* output) {
   if (!CBU_IS_UNICODE_CHAR(character))
     return false;
   if (character) {
-    output->resize(CBU16_LENGTH(character));
-    size_t i = 0;
-    UNSAFE_TODO(CBU16_APPEND_UNSAFE(&(*output)[0], i, character));
+    base::WriteUnicodeCharacter(character, output);
   }
   return true;
 }
@@ -153,7 +149,7 @@ bool CharacterComposer::FilterKeyPress(const ui::KeyEvent& event) {
 }
 
 bool CharacterComposer::FilterKeyPressSequenceMode(const KeyEvent& event) {
-  DCHECK(composition_mode_ == KEY_SEQUENCE_MODE);
+  CHECK(composition_mode_ == KEY_SEQUENCE_MODE, base::NotFatalUntil::M163);
   compose_buffer_.push_back(event.GetDomKey());
 
   // Check compose table.
@@ -224,7 +220,7 @@ void CharacterComposer::UpdatePreeditStringSequenceMode() {
 }
 
 bool CharacterComposer::FilterKeyPressHexMode(const KeyEvent& event) {
-  DCHECK(composition_mode_ == HEX_MODE);
+  CHECK(composition_mode_ == HEX_MODE, base::NotFatalUntil::M163);
   const size_t kMaxHexSequenceLength = 8;
   char16_t c = event.GetCharacter();
   int hex_digit = 0;
@@ -266,11 +262,11 @@ bool CharacterComposer::FilterKeyPressHexMode(const KeyEvent& event) {
 }
 
 void CharacterComposer::CommitHex() {
-  DCHECK(composition_mode_ == HEX_MODE);
+  CHECK(composition_mode_ == HEX_MODE, base::NotFatalUntil::M163);
   uint32_t composed_character_utf32 = 0;
   for (size_t i = 0; i != hex_buffer_.size(); ++i) {
     const uint32_t digit = hex_buffer_[i];
-    DCHECK(0 <= digit && digit < 16);
+    CHECK(0 <= digit && digit < 16, base::NotFatalUntil::M163);
     composed_character_utf32 <<= 4;
     composed_character_utf32 |= digit;
   }
@@ -286,7 +282,7 @@ void CharacterComposer::UpdatePreeditStringHexMode() {
   std::string preedit_string_ascii("u");
   for (size_t i = 0; i != hex_buffer_.size(); ++i) {
     const int digit = hex_buffer_[i];
-    DCHECK(0 <= digit && digit < 16);
+    CHECK(0 <= digit && digit < 16, base::NotFatalUntil::M163);
     preedit_string_ascii += digit <= 9 ? ('0' + digit) : ('a' + (digit - 10));
   }
   preedit_string_ = base::ASCIIToUTF16(preedit_string_ascii);
@@ -301,16 +297,14 @@ ComposeChecker::CheckSequenceResult TreeComposeChecker::CheckSequence(
 
   uint16_t tree_index = 0;
   for (const auto& keystroke : sequence) {
-    DCHECK(tree_index < data_->tree_entries);
+    CHECK(tree_index < data_->tree.size(), base::NotFatalUntil::M163);
 
     // If we are looking up a dead key or the Compose key, skip over the
     // character tables.
     int32_t character = -1;
     if (keystroke.IsDeadKey() || keystroke.IsComposeKey()) {
-      tree_index += 2 * UNSAFE_TODO(data_->tree[tree_index]) +
-                    1;  // internal unicode table
-      tree_index +=
-          2 * UNSAFE_TODO(data_->tree[tree_index]) + 1;  // leaf unicode table
+      tree_index += 2 * data_->tree[tree_index] + 1;  // internal unicode table
+      tree_index += 2 * data_->tree[tree_index] + 1;  // leaf unicode table
       // The generate_character_composer_data.py script assigns 0 to the Compose
       // key.
       character = keystroke.IsComposeKey()
@@ -324,7 +318,7 @@ ComposeChecker::CheckSequenceResult TreeComposeChecker::CheckSequence(
 
     // Check the internal subtree table.
     uint16_t result = 0;
-    uint16_t entries = UNSAFE_TODO(data_->tree[tree_index++]);
+    uint16_t entries = data_->tree[tree_index++];
     if (entries &&
         Find(tree_index, entries, static_cast<uint16_t>(character), &result)) {
       tree_index = result;
@@ -333,7 +327,7 @@ ComposeChecker::CheckSequenceResult TreeComposeChecker::CheckSequence(
 
     // Skip over the internal subtree table and check the leaf table.
     tree_index += 2 * entries;
-    entries = UNSAFE_TODO(data_->tree[tree_index++]);
+    entries = data_->tree[tree_index++];
     if (entries &&
         Find(tree_index, entries, static_cast<uint16_t>(character), &result)) {
       *composed_character = result;
@@ -356,7 +350,7 @@ bool TreeComposeChecker::Find(uint16_t index,
     }
   };
   const TableEntry* a =
-      reinterpret_cast<const TableEntry*>(&UNSAFE_TODO(data_->tree[index]));
+      reinterpret_cast<const TableEntry*>(&data_->tree[index]);
   const TableEntry* z = UNSAFE_TODO(a + size);
   const TableEntry target = {key, 0};
   const TableEntry* it = std::lower_bound(a, z, target);

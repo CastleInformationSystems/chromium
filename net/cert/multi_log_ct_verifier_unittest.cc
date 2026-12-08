@@ -100,8 +100,8 @@ class MultiLogCTVerifierTest : public ::testing::Test {
   // successfully extracted.
   bool VerifySinglePrecertificateChain(scoped_refptr<X509Certificate> chain) {
     SignedCertificateTimestampAndStatusList scts;
-    verifier_->Verify(chain.get(), std::string_view(), std::string_view(),
-                      base::Time::Now(), &scts, NetLogWithSource());
+    verifier_->Verify(chain.get(), std::string_view(), base::Time::Now(), &scts,
+                      NetLogWithSource());
     return !scts.empty();
   }
 
@@ -113,8 +113,8 @@ class MultiLogCTVerifierTest : public ::testing::Test {
     RecordingNetLogObserver net_log_observer(NetLogCaptureMode::kDefault);
     NetLogWithSource net_log = NetLogWithSource::Make(
         NetLog::Get(), NetLogSourceType::SSL_CONNECT_JOB);
-    verifier_->Verify(chain.get(), std::string_view(), std::string_view(),
-                      base::Time::Now(), &scts, net_log);
+    verifier_->Verify(chain.get(), std::string_view(), base::Time::Now(), &scts,
+                      net_log);
     return ct::CheckForSingleVerifiedSCTInResult(scts, kLogDescription) &&
            ct::CheckForSCTOrigin(
                scts, ct::SignedCertificateTimestamp::SCT_EMBEDDED) &&
@@ -138,11 +138,6 @@ class MultiLogCTVerifierTest : public ::testing::Test {
   int NumEmbeddedSCTsInHistogram() {
     return GetValueFromHistogram("Net.CertificateTransparency.SCTOrigin",
                                  ct::SignedCertificateTimestamp::SCT_EMBEDDED);
-  }
-
-  int NumValidSCTsInStatusHistogram() {
-    return GetValueFromHistogram("Net.CertificateTransparency.SCTStatus",
-                                 ct::SCT_STATUS_OK);
   }
 
  protected:
@@ -188,47 +183,47 @@ TEST_F(MultiLogCTVerifierTest, VerifiesSCTOverX509Cert) {
   std::string sct_list = ct::GetSCTListForTesting();
 
   SignedCertificateTimestampAndStatusList scts;
-  verifier_->Verify(chain_.get(), std::string_view(), sct_list,
-                    base::Time::Now(), &scts, NetLogWithSource());
+  verifier_->Verify(chain_.get(), sct_list, base::Time::Now(), &scts,
+                    NetLogWithSource());
   ASSERT_TRUE(ct::CheckForSingleVerifiedSCTInResult(scts, kLogDescription));
   ASSERT_TRUE(ct::CheckForSCTOrigin(
       scts, ct::SignedCertificateTimestamp::SCT_FROM_TLS_EXTENSION));
+}
+
+TEST_F(MultiLogCTVerifierTest, FreshSCTsOnlyAcceptedWithinGracePeriod) {
+  std::string sct_list = ct::GetSCTListForTesting();
+
+  // The basic SCT verifies fine at now().
+  SignedCertificateTimestampAndStatusList scts;
+  verifier_->Verify(chain_.get(), sct_list, base::Time::Now(), &scts,
+                    NetLogWithSource());
+  ASSERT_EQ(1U, scts.size());
+  base::Time sct_timestamp = scts[0].sct->timestamp;
+
+  // The SCT should still verify when it was issued 50 seconds in the future.
+  SignedCertificateTimestampAndStatusList graced_scts;
+  verifier_->Verify(chain_.get(), sct_list, sct_timestamp - base::Seconds(50),
+                    &graced_scts, NetLogWithSource());
+  ASSERT_EQ(1U, graced_scts.size());
+  EXPECT_EQ(ct::SCT_STATUS_OK, graced_scts[0].status);
+
+  // The SCT should fail to verify when it was issued 70 seconds in the future.
+  SignedCertificateTimestampAndStatusList too_far_scts;
+  verifier_->Verify(chain_.get(), sct_list, sct_timestamp - base::Seconds(70),
+                    &too_far_scts, NetLogWithSource());
+  ASSERT_EQ(1U, too_far_scts.size());
+  EXPECT_EQ(ct::SCT_STATUS_INVALID_TIMESTAMP, too_far_scts[0].status);
 }
 
 TEST_F(MultiLogCTVerifierTest, IdentifiesSCTFromUnknownLog) {
   std::string sct_list = ct::GetSCTListWithInvalidSCT();
   SignedCertificateTimestampAndStatusList scts;
 
-  verifier_->Verify(chain_.get(), std::string_view(), sct_list,
-                    base::Time::Now(), &scts, NetLogWithSource());
+  verifier_->Verify(chain_.get(), sct_list, base::Time::Now(), &scts,
+                    NetLogWithSource());
   EXPECT_EQ(1U, scts.size());
   EXPECT_EQ("", scts[0].sct->log_description);
   EXPECT_EQ(ct::SCT_STATUS_LOG_UNKNOWN, scts[0].status);
-}
-
-TEST_F(MultiLogCTVerifierTest, CountsValidSCTsInStatusHistogram) {
-  int num_valid_scts = NumValidSCTsInStatusHistogram();
-
-  ASSERT_TRUE(VerifySinglePrecertificateChain(embedded_sct_chain_));
-
-  EXPECT_EQ(num_valid_scts + 1, NumValidSCTsInStatusHistogram());
-}
-
-TEST_F(MultiLogCTVerifierTest, CountsInvalidSCTsInStatusHistogram) {
-  std::string sct_list = ct::GetSCTListWithInvalidSCT();
-  SignedCertificateTimestampAndStatusList scts;
-
-  int num_valid_scts = NumValidSCTsInStatusHistogram();
-  int num_invalid_scts = GetValueFromHistogram(
-      "Net.CertificateTransparency.SCTStatus", ct::SCT_STATUS_LOG_UNKNOWN);
-
-  verifier_->Verify(chain_.get(), std::string_view(), sct_list,
-                    base::Time::Now(), &scts, NetLogWithSource());
-
-  ASSERT_EQ(num_valid_scts, NumValidSCTsInStatusHistogram());
-  ASSERT_EQ(num_invalid_scts + 1,
-            GetValueFromHistogram("Net.CertificateTransparency.SCTStatus",
-                                  ct::SCT_STATUS_LOG_UNKNOWN));
 }
 
 TEST_F(MultiLogCTVerifierTest, CountsSingleEmbeddedSCTInOriginsHistogram) {

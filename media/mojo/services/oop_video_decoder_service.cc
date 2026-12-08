@@ -93,19 +93,20 @@ void OOPVideoDecoderService::Construct(
     const gfx::ColorSpace& target_color_space) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (video_decoder_client_receiver_.is_bound()) {
+    CHECK(mojo::IsInMessageDispatch());
     mojo::ReportBadMessage("Construct() already called");
     return;
   }
 
-  DCHECK(!video_decoder_client_receiver_.is_bound());
-  DCHECK(!video_decoder_client_remote_.is_bound());
+  CHECK(!video_decoder_client_receiver_.is_bound(), base::NotFatalUntil::M163);
+  CHECK(!video_decoder_client_remote_.is_bound(), base::NotFatalUntil::M163);
   video_decoder_client_remote_.Bind(std::move(video_decoder_client_remote));
 
-  DCHECK(!media_log_receiver_.is_bound());
-  DCHECK(!media_log_remote_.is_bound());
+  CHECK(!media_log_receiver_.is_bound(), base::NotFatalUntil::M163);
+  CHECK(!media_log_remote_.is_bound(), base::NotFatalUntil::M163);
   media_log_remote_.Bind(std::move(media_log_remote));
 
-  DCHECK(!video_frame_handle_releaser_);
+  CHECK(!video_frame_handle_releaser_, base::NotFatalUntil::M163);
   mojo::Remote<mojom::VideoFrameHandleReleaser> dst_releaser_remote;
 
   dst_video_decoder_remote_->Construct(
@@ -128,10 +129,12 @@ void OOPVideoDecoderService::Initialize(const VideoDecoderConfig& config,
   // The client of the OOPVideoDecoderService is the OOPVideoDecoder which lives
   // in the GPU process and is therefore up the trust gradient. The
   // OOPVideoDecoder doesn't call Initialize() with a cdm id (it calls
-  // Initialize() with a cdm context instead). Thus, it's appropriate to crash
-  // here via a NOTREACHED().
+  // Initialize() with a cdm context instead). Thus, it's appropriate to report
+  // a bad message.
   if (cdm && !cdm->is_cdm_context()) {
-    NOTREACHED();
+    CHECK(mojo::IsInMessageDispatch());
+    mojo::ReportBadMessage("OOPVideoDecoder only supports CdmContext");
+    return;
   }
 
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -146,7 +149,7 @@ void OOPVideoDecoderService::Initialize(const VideoDecoderConfig& config,
   }
 
   // The |config| should have been validated at deserialization time.
-  DCHECK(config.IsValidConfig());
+  CHECK(config.IsValidConfig(), base::NotFatalUntil::M163);
   if (config.is_encrypted()) {
 #if BUILDFLAG(IS_CHROMEOS)
     if (!cdm_id_) {
@@ -250,8 +253,9 @@ void OOPVideoDecoderService::OnOverlayInfoChanged(
   // The client of the OOPVideoDecoderService is the OOPVideoDecoder which lives
   // in the GPU process and is therefore up the trust gradient. The
   // OOPVideoDecoder doesn't call OnOverlayInfoChanged(). Thus, it's appropriate
-  // to crash here via a NOTREACHED().
-  NOTREACHED();
+  // to report a bad message.
+  CHECK(mojo::IsInMessageDispatch());
+  mojo::ReportBadMessage("OnOverlayInfoChanged() is not supported");
 }
 
 void OOPVideoDecoderService::OnVideoFrameDecoded(
@@ -259,11 +263,10 @@ void OOPVideoDecoderService::OnVideoFrameDecoded(
     bool can_read_without_stalling,
     const std::optional<base::UnguessableToken>& release_token) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(video_decoder_client_remote_.is_bound());
-  DCHECK(release_token.has_value());
+  CHECK(video_decoder_client_remote_.is_bound(), base::NotFatalUntil::M163);
+  CHECK(release_token.has_value(), base::NotFatalUntil::M163);
 
   // The mojo traits have been coded assuming these conditions.
-  CHECK(frame->metadata().allow_overlay);
   CHECK(!frame->metadata().end_of_stream);
   CHECK(frame->metadata().power_efficient);
   CHECK(!frame->HasMappableSharedImage());
@@ -274,7 +277,7 @@ void OOPVideoDecoderService::OnVideoFrameDecoded(
 
 void OOPVideoDecoderService::OnWaiting(WaitingReason reason) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(video_decoder_client_remote_.is_bound());
+  CHECK(video_decoder_client_remote_.is_bound(), base::NotFatalUntil::M163);
   video_decoder_client_remote_->OnWaiting(reason);
 }
 
@@ -285,7 +288,7 @@ void OOPVideoDecoderService::RequestOverlayInfo() {
 
 void OOPVideoDecoderService::AddLogRecord(const MediaLogRecord& event) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(media_log_remote_.is_bound());
+  CHECK(media_log_remote_.is_bound(), base::NotFatalUntil::M163);
   media_log_remote_->AddLogRecord(event);
 }
 

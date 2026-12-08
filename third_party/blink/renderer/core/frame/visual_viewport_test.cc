@@ -19,6 +19,7 @@
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/widget/device_emulation_params.h"
 #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
+#include "third_party/blink/public/mojom/scroll/scroll_enums.mojom-shared.h"
 #include "third_party/blink/public/web/web_ax_context.h"
 #include "third_party/blink/public/web/web_document.h"
 #include "third_party/blink/public/web/web_local_frame_client.h"
@@ -77,7 +78,7 @@ namespace blink {
 
 namespace {
 
-const cc::EffectNode* GetEffectNode(const cc::Layer* layer) {
+const cc::EffectNode& GetEffectNode(const cc::Layer* layer) {
   return layer->layer_tree_host()->property_trees()->effect_tree().Node(
       layer->effect_tree_index());
 }
@@ -129,8 +130,8 @@ class VisualViewportTest : public testing::Test,
     // TODO(crbug.com/751425): We should use the mock functionality
     // via |helper_|.
     url_test_helpers::RegisterMockedURLLoadFromBase(
-        WebString::FromUTF8(base_url_), blink::test::CoreTestDataPath(),
-        WebString::FromUTF8(fileName));
+        WebString::FromUtf8(base_url_), blink::test::CoreTestDataPath(),
+        WebString::FromUtf8(fileName));
   }
 
   void RegisterMockedHttpURLLoad(const std::string& url,
@@ -139,7 +140,7 @@ class VisualViewportTest : public testing::Test,
     // via |helper_|.
     url_test_helpers::RegisterMockedURLLoad(
         ToKURL(url),
-        blink::test::CoreTestDataPath(WebString::FromUTF8(fileName)));
+        blink::test::CoreTestDataPath(WebString::FromUtf8(fileName)));
   }
 
   WebViewImpl* WebView() const { return helper_.GetWebView(); }
@@ -275,8 +276,9 @@ TEST_P(VisualViewportTest, TestResizeAtFullyScrolledPreservesViewportLocation) {
   ASSERT_EQ(ScrollOffset(200, 1400),
             frame_view.LayoutViewport()->GetScrollOffset());
 
-  gfx::Point expected_location =
-      frame_view.GetScrollableArea()->VisibleContentRect().origin();
+  gfx::Point expected_location = frame_view.GetScrollableArea()
+                                     ->VisibleContentRect(kExcludeScrollbars)
+                                     .origin();
 
   // Shrink the WebView, this should cause both viewports to shrink and
   // WebView should do whatever it needs to do to preserve the visible
@@ -286,16 +288,18 @@ TEST_P(VisualViewportTest, TestResizeAtFullyScrolledPreservesViewportLocation) {
       WebView()->GetBrowserControls().Params());
   UpdateAllLifecyclePhases();
 
-  EXPECT_EQ(expected_location,
-            frame_view.GetScrollableArea()->VisibleContentRect().origin());
+  EXPECT_EQ(expected_location, frame_view.GetScrollableArea()
+                                   ->VisibleContentRect(kExcludeScrollbars)
+                                   .origin());
 
   WebView()->ResizeWithBrowserControls(
       gfx::Size(800, 600), gfx::Size(800, 600),
       WebView()->GetBrowserControls().Params());
   UpdateAllLifecyclePhases();
 
-  EXPECT_EQ(expected_location,
-            frame_view.GetScrollableArea()->VisibleContentRect().origin());
+  EXPECT_EQ(expected_location, frame_view.GetScrollableArea()
+                                   ->VisibleContentRect(kExcludeScrollbars)
+                                   .origin());
 }
 
 // Test that the VisualViewport works as expected in case of a scaled
@@ -690,7 +694,7 @@ TEST_P(VisualViewportTest, TestOffsetClampingWithResizeAndScale) {
   UpdateAllLifecyclePhases();
   EXPECT_EQ(WebView()->MainFrameViewWidget()->Size(), visual_viewport.Size());
   EXPECT_EQ(WebView()->MainFrameViewWidget()->Size(),
-            GetFrame()->View()->FrameRect().size());
+            GetFrame()->View()->Size());
   visual_viewport.SetLocation(gfx::PointF(1000, 1000));
   EXPECT_POINTF_EQ(gfx::PointF(320, 240),
                    visual_viewport.VisibleRect().origin());
@@ -720,7 +724,7 @@ TEST_P(VisualViewportTest, TestFrameViewSizedToContent) {
   // Note: the size is ceiled and should match the behavior in CC's
   // LayerImpl::bounds().
   EXPECT_EQ(gfx::Size(200, 267),
-            WebView()->MainFrameImpl()->GetFrameView()->FrameRect().size());
+            WebView()->MainFrameImpl()->GetFrameView()->Size());
 }
 
 // The main LocalFrameView's size should be set such that its the size of the
@@ -737,7 +741,7 @@ TEST_P(VisualViewportTest, TestFrameViewSizedToMinimumScale) {
   UpdateAllLifecyclePhases();
 
   EXPECT_EQ(gfx::Size(100, 160),
-            WebView()->MainFrameImpl()->GetFrameView()->FrameRect().size());
+            WebView()->MainFrameImpl()->GetFrameView()->Size());
 }
 
 // Test that attaching a new frame view resets the size of the inner viewport
@@ -789,7 +793,7 @@ TEST_P(VisualViewportTest, TestFrameViewSizedToViewportMetaMinimumScale) {
   UpdateAllLifecyclePhases();
 
   EXPECT_EQ(gfx::Size(50, 80),
-            WebView()->MainFrameImpl()->GetFrameView()->FrameRect().size());
+            WebView()->MainFrameImpl()->GetFrameView()->Size());
 }
 
 // Test that the visual viewport still gets sized in AutoSize/AutoResize mode.
@@ -948,7 +952,7 @@ TEST_P(VisualViewportTest,
       ScrollOffset(0, 1000), mojom::blink::ScrollType::kProgrammatic,
       cc::ScrollSourceType::kNone);
 
-  EXPECT_EQ(gfx::Size(1000, 1000), frame_view->FrameRect().size());
+  EXPECT_EQ(gfx::Size(1000, 1000), frame_view->Size());
 
   VisualViewport& visual_viewport = GetFrame()->GetPage()->GetVisualViewport();
   visual_viewport.SetScale(2);
@@ -974,7 +978,7 @@ TEST_P(VisualViewportTest,
                            ->Loader()
                            .GetDocumentLoader()
                            ->GetHistoryItem());
-  EXPECT_LT(frame_view->FrameRect().size().width(), 1000);
+  EXPECT_LT(frame_view->Width(), 1000);
   EXPECT_EQ(ScrollOffset(0, 1000), firstItem->GetViewState()->scroll_offset_);
 }
 
@@ -1035,7 +1039,7 @@ class VisualViewportMockWebFrameClient
  public:
   MOCK_METHOD2(UpdateContextMenuDataForTesting,
                void(const ContextMenuData&, const std::optional<gfx::Point>&));
-  MOCK_METHOD0(DidChangeScrollOffset, void());
+  MOCK_METHOD1(DidChangeScrollOffset, void(blink::mojom::ScrollType));
 };
 
 MATCHER_P2(ContextMenuAtLocation,
@@ -1092,7 +1096,8 @@ TEST_P(VisualViewportTest, TestContextMenuShownInCorrectLocation) {
   // should still appear at the location of the event, relative to the WebView.
   VisualViewport& visual_viewport = GetFrame()->GetPage()->GetVisualViewport();
   WebView()->SetPageScaleFactor(2);
-  EXPECT_CALL(mock_web_frame_client, DidChangeScrollOffset());
+  EXPECT_CALL(mock_web_frame_client,
+              DidChangeScrollOffset(blink::mojom::ScrollType::kProgrammatic));
   visual_viewport.SetLocation(gfx::PointF(60, 80));
   EXPECT_CALL(
       mock_web_frame_client,
@@ -1126,18 +1131,29 @@ TEST_P(VisualViewportTest, TestClientNotifiedOfScrollEvents) {
   WebView()->SetPageScaleFactor(2);
   VisualViewport& visual_viewport = GetFrame()->GetPage()->GetVisualViewport();
 
-  EXPECT_CALL(mock_web_frame_client, DidChangeScrollOffset());
+  EXPECT_CALL(mock_web_frame_client,
+              DidChangeScrollOffset(blink::mojom::ScrollType::kProgrammatic));
   visual_viewport.SetLocation(gfx::PointF(60, 80));
   Mock::VerifyAndClearExpectations(&mock_web_frame_client);
 
   // Scroll vertically.
-  EXPECT_CALL(mock_web_frame_client, DidChangeScrollOffset());
+  EXPECT_CALL(mock_web_frame_client,
+              DidChangeScrollOffset(blink::mojom::ScrollType::kProgrammatic));
   visual_viewport.SetLocation(gfx::PointF(60, 90));
   Mock::VerifyAndClearExpectations(&mock_web_frame_client);
 
   // Scroll horizontally.
-  EXPECT_CALL(mock_web_frame_client, DidChangeScrollOffset());
+  EXPECT_CALL(mock_web_frame_client,
+              DidChangeScrollOffset(blink::mojom::ScrollType::kProgrammatic));
   visual_viewport.SetLocation(gfx::PointF(70, 90));
+  Mock::VerifyAndClearExpectations(&mock_web_frame_client);
+
+  // Clamping scroll when visual viewport size increases, shrinking scroll
+  // bounds.
+  EXPECT_CALL(mock_web_frame_client,
+              DidChangeScrollOffset(blink::mojom::ScrollType::kClamping));
+  visual_viewport.SetSize(gfx::Size(300, 500));
+  visual_viewport.ClampToBoundaries();
 
   // Reset the old client so destruction can occur naturally.
   WebView()->MainFrameImpl()->SetClient(old_client);
@@ -1248,9 +1264,9 @@ static ScrollOffset expectedMaxLayoutViewportScrollOffset(
     LocalFrameView& frame_view) {
   float aspect_ratio = visual_viewport.VisibleRect().width() /
                        visual_viewport.VisibleRect().height();
-  float new_height = frame_view.FrameRect().width() / aspect_ratio;
+  float new_height = frame_view.Width() / aspect_ratio;
   gfx::Size contents_size = frame_view.LayoutViewport()->ContentsSize();
-  return ScrollOffset(contents_size.width() - frame_view.FrameRect().width(),
+  return ScrollOffset(contents_size.width() - frame_view.Width(),
                       contents_size.height() - new_height);
 }
 
@@ -1268,7 +1284,7 @@ TEST_P(VisualViewportTest, TestBrowserControlsAdjustment) {
 
   visual_viewport.SetScale(1);
   EXPECT_EQ(gfx::SizeF(500, 450), visual_viewport.VisibleRect().size());
-  EXPECT_EQ(gfx::Size(1000, 900), frame_view.FrameRect().size());
+  EXPECT_EQ(gfx::Size(1000, 900), frame_view.Size());
 
   // Simulate bringing down the browser controls by 20px.
   WebView()->MainFrameViewWidget()->ApplyViewportChangesForTesting(
@@ -1322,7 +1338,7 @@ TEST_P(VisualViewportTest, TestBrowserControlsAdjustmentWithScale) {
 
   visual_viewport.SetScale(2);
   EXPECT_EQ(gfx::SizeF(250, 225), visual_viewport.VisibleRect().size());
-  EXPECT_EQ(gfx::Size(1000, 900), frame_view.FrameRect().size());
+  EXPECT_EQ(gfx::Size(1000, 900), frame_view.Size());
 
   // Simulate bringing down the browser controls by 20px. Since we're zoomed in,
   // the browser controls take up half as much space (in document-space) than
@@ -1381,6 +1397,107 @@ TEST_P(VisualViewportTest, TestBrowserControlsAdjustmentWithScale) {
             frame_view.LayoutViewport()->GetScrollOffset());
 }
 
+// Tests that bottom browser controls adjust both the visible rect and
+// transient scroll bounds to match the compositor.
+TEST_P(VisualViewportTest, TestBottomBrowserControlsAdjustmentWithScale) {
+  InitializeWithAndroidSettings();
+  WebView()->ResizeWithBrowserControls(gfx::Size(500, 450), 0, 20, true);
+  UpdateAllLifecyclePhases();
+
+  RegisterMockedHttpURLLoad("content-width-1000.html");
+  NavigateTo(base_url_ + "content-width-1000.html");
+  UpdateAllLifecyclePhases();
+
+  VisualViewport& visual_viewport = GetFrame()->GetPage()->GetVisualViewport();
+  LocalFrameView& frame_view = *WebView()->MainFrameImpl()->GetFrameView();
+
+  visual_viewport.SetScale(2);
+  EXPECT_EQ(gfx::Size(1000, 900), frame_view.Size());
+
+  // Fully show the bottom controls. Since the controls shrink the layout,
+  // fully shown controls need no scroll bounds adjustment.
+  WebView()->MainFrameViewWidget()->ApplyViewportChangesForTesting(
+      {gfx::Vector2dF(), gfx::Vector2dF(), 1, false, 0, 1,
+       cc::BrowserControlsState::kBoth});
+  EXPECT_EQ(gfx::SizeF(250, 225), visual_viewport.VisibleRect().size());
+
+  visual_viewport.Move(ScrollOffset(10000, 10000));
+  EXPECT_EQ(ScrollOffset(750, 675), visual_viewport.GetScrollOffset());
+
+  // Simulate hiding the bottom controls. The visible height grows by
+  // 20 / scale = 10, and the scroll bounds also expand: the maximum
+  // offset grows by 20 / min_scale - 20 / scale = 40 - 10 = 30.
+  WebView()->MainFrameViewWidget()->ApplyViewportChangesForTesting(
+      {gfx::Vector2dF(), gfx::Vector2dF(), 1, false, 0, -1,
+       cc::BrowserControlsState::kBoth});
+  EXPECT_EQ(gfx::SizeF(250, 235), visual_viewport.VisibleRect().size());
+
+  visual_viewport.Move(ScrollOffset(10000, 10000));
+  EXPECT_EQ(ScrollOffset(750, 705), visual_viewport.GetScrollOffset());
+}
+
+TEST_P(VisualViewportTest,
+       TestBottomBrowserControlsAdjustmentWithMinHeightAndResize) {
+  constexpr float kControlsHeight = 40;
+  constexpr float kControlsMinHeight = 10;
+
+  InitializeWithAndroidSettings();
+
+  cc::BrowserControlsParams controls;
+  controls.bottom_controls_height = kControlsHeight;
+  controls.bottom_controls_min_height = kControlsMinHeight;
+  controls.browser_controls_shrink_blink_size = true;
+  WebView()->ResizeWithBrowserControls(gfx::Size(500, 400), gfx::Size(500, 400),
+                                       controls);
+  UpdateAllLifecyclePhases();
+  WebView()->GetBrowserControls().SetShownRatio(0, 1);
+
+  RegisterMockedHttpURLLoad("content-width-1000.html");
+  NavigateTo(base_url_ + "content-width-1000.html");
+  UpdateAllLifecyclePhases();
+
+  VisualViewport& visual_viewport = GetFrame()->GetPage()->GetVisualViewport();
+  LocalFrameView& frame_view = *WebView()->MainFrameImpl()->GetFrameView();
+  auto* layout_viewport = frame_view.LayoutViewport();
+
+  visual_viewport.SetScale(2);
+  ASSERT_EQ(gfx::Size(1000, 800), frame_view.Size());
+  EXPECT_EQ(gfx::SizeF(250, 200), visual_viewport.VisibleRect().size());
+  EXPECT_EQ(ScrollOffset(750, 600), visual_viewport.MaximumScrollOffset());
+
+  // Hide the controls down to their minimum height without a browser resize.
+  WebView()->GetBrowserControls().SetShownRatio(
+      0, kControlsMinHeight / kControlsHeight);
+
+  // The revealed 30px add 15 CSS px to the visible height and 60 CSS px
+  // to the layout viewport bounds at minimum scale 0.5.
+  EXPECT_EQ(gfx::SizeF(250, 215), visual_viewport.VisibleRect().size());
+  EXPECT_EQ(ScrollOffset(750, 645), visual_viewport.MaximumScrollOffset());
+
+  visual_viewport.Move(ScrollOffset(10000, 10000));
+  layout_viewport->ScrollBy(ScrollOffset(10000, 10000),
+                            mojom::blink::ScrollType::kUser);
+  EXPECT_EQ(ScrollOffset(750, 645), visual_viewport.GetScrollOffset());
+
+  const ScrollOffset offset_before_resize =
+      visual_viewport.GetScrollOffset() + layout_viewport->GetScrollOffset();
+
+  // Confirm the revealed area. The remaining 10px of controls are already
+  // excluded from the new viewport size.
+  controls.browser_controls_shrink_blink_size = false;
+  WebView()->ResizeWithBrowserControls(gfx::Size(500, 430), gfx::Size(500, 430),
+                                       controls);
+  UpdateAllLifecyclePhases();
+
+  EXPECT_EQ(gfx::Size(500, 430), visual_viewport.Size());
+  EXPECT_EQ(gfx::Size(1000, 860), frame_view.Size());
+  EXPECT_EQ(gfx::SizeF(250, 215), visual_viewport.VisibleRect().size());
+  EXPECT_EQ(ScrollOffset(750, 645), visual_viewport.MaximumScrollOffset());
+  EXPECT_EQ(ScrollOffset(750, 645), visual_viewport.GetScrollOffset());
+  EXPECT_EQ(offset_before_resize, visual_viewport.GetScrollOffset() +
+                                      layout_viewport->GetScrollOffset());
+}
+
 // Tests that a scroll all the way to the bottom of the page, while hiding the
 // browser controls doesn't cause a clamp in the viewport scroll offset when the
 // top controls initiated resize occurs.
@@ -1420,7 +1537,7 @@ TEST_P(VisualViewportTest, TestBrowserControlsAdjustmentAndResize) {
             visual_viewport.VisibleRect().size());
   EXPECT_EQ(gfx::Size(1000, layout_viewport_height -
                                 browser_controls_height / min_page_scale),
-            frame_view.FrameRect().size());
+            frame_view.Size());
   EXPECT_EQ(gfx::Size(500, visual_viewport_height - browser_controls_height),
             visual_viewport.Size());
 
@@ -1457,8 +1574,7 @@ TEST_P(VisualViewportTest, TestBrowserControlsAdjustmentAndResize) {
   EXPECT_EQ(gfx::Size(500, visual_viewport_height), visual_viewport.Size());
   EXPECT_EQ(gfx::SizeF(250, visual_viewport_height / page_scale),
             visual_viewport.VisibleRect().size());
-  EXPECT_EQ(gfx::Size(1000, layout_viewport_height),
-            frame_view.FrameRect().size());
+  EXPECT_EQ(gfx::Size(1000, layout_viewport_height), frame_view.Size());
 
   EXPECT_EQ(total_expected, visual_viewport.GetScrollOffset() +
                                 frame_view.LayoutViewport()->GetScrollOffset());
@@ -1497,8 +1613,7 @@ TEST_P(VisualViewportTest, TestBrowserControlsShrinkAdjustmentAndResize) {
   visual_viewport.SetScale(page_scale);
   EXPECT_EQ(gfx::SizeF(250, visual_viewport_height / page_scale),
             visual_viewport.VisibleRect().size());
-  EXPECT_EQ(gfx::Size(1000, layout_viewport_height),
-            frame_view.FrameRect().size());
+  EXPECT_EQ(gfx::Size(1000, layout_viewport_height), frame_view.Size());
   EXPECT_EQ(gfx::Size(500, visual_viewport_height), visual_viewport.Size());
 
   // Scroll all the way to the bottom, showing the the browser controls in the
@@ -1541,7 +1656,7 @@ TEST_P(VisualViewportTest, TestBrowserControlsShrinkAdjustmentAndResize) {
             visual_viewport.VisibleRect().size());
   EXPECT_EQ(gfx::Size(1000, layout_viewport_height -
                                 browser_controls_height / min_page_scale),
-            frame_view.FrameRect().size());
+            frame_view.Size());
   EXPECT_EQ(total_expected, visual_viewport.GetScrollOffset() +
                                 frame_view.LayoutViewport()->GetScrollOffset());
 }
@@ -1787,7 +1902,7 @@ TEST_P(VisualViewportTest, TestMainFrameInitializationSizing) {
   local_frame->CreateFrameView();
 
   LocalFrameView& frame_view = *local_frame->GetFrameView();
-  EXPECT_EQ(gfx::Size(200, 400), frame_view.FrameRect().size());
+  EXPECT_EQ(gfx::Size(200, 400), frame_view.Size());
   frame_view.Dispose();
 }
 
@@ -2284,8 +2399,8 @@ TEST_P(VisualViewportTest, EnsureEffectNodeForScrollbars) {
   EXPECT_EQ(horizontal_scrollbar->offset_to_transform_parent(),
             gfx::Vector2dF(0, 400 - scrollbar_thickness));
 
-  EXPECT_EQ(GetEffectNode(vertical_scrollbar)->parent_id,
-            GetEffectNode(horizontal_scrollbar)->parent_id);
+  EXPECT_EQ(GetEffectNode(vertical_scrollbar).parent_id,
+            GetEffectNode(horizontal_scrollbar).parent_id);
 }
 
 // Make sure we don't crash when the visual viewport's height is 0. This can
@@ -2444,16 +2559,15 @@ TEST_F(VisualViewportScrollIntoViewTest, ScrollingToFixed) {
       /*make_visible_in_visual_viewport=*/true,
       mojom::blink::ScrollBehavior::kInstant);
   WebView().GetPage()->GetVisualViewport().ScrollIntoView(
-      bottom_element->BoundingBox(), PhysicalBoxStrut(), scroll_params);
+      bottom_element->BoundingBox(), PhysicalBoxStrut(), scroll_params,
+      nullptr);
   EXPECT_EQ(100.f, visual_viewport.GetScrollOffset().y());
 }
 
 TEST_F(VisualViewportScrollIntoViewTest, ScrollingToFixedFromJavascript) {
   VisualViewport& visual_viewport = WebView().GetPage()->GetVisualViewport();
   EXPECT_EQ(0.f, visual_viewport.GetScrollOffset().y());
-  GetDocument()
-      .getElementById(AtomicString("bottom"))
-      ->scrollIntoViewForTesting();
+  GetElementById("bottom")->scrollIntoViewForTesting();
   EXPECT_EQ(100.f, visual_viewport.GetScrollOffset().y());
 }
 
@@ -2561,7 +2675,7 @@ TEST_P(VisualViewportTest, PaintScrollbar) {
                              ->property_trees()
                              ->transform_tree()
                              .Node(scrollbar->transform_tree_index())
-                             ->local);
+                             .local);
   };
 
   // The last layer should be the vertical scrollbar.

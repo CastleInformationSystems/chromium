@@ -103,18 +103,21 @@ class BookmarkUIOperationsHelperTest : public testing::Test {
           model_.get(), parent);
     } else if (std::is_same<T,
                             BookmarkUIOperationsHelperMergedSurfaces>::value) {
-      parent_folder_ = BookmarkParentFolder::FromFolderNode(parent);
+      BookmarkParentFolder parent_folder =
+          BookmarkParentFolder::FromFolderNode(parent);
       helper_ = std::make_unique<BookmarkUIOperationsHelperMergedSurfaces>(
-          bookmark_merged_surface_service_.get(), &parent_folder_.value());
+          bookmark_merged_surface_service_.get(), &parent_folder);
     }
     return helper_.get();
   }
 
+#if !BUILDFLAG(IS_MAC)
   bool CanPasteFromClipboardSync(internal::BookmarkUIOperationsHelper* helper) {
     base::test::TestFuture<bool> future;
     helper->CanPasteFromClipboard(future.GetCallback());
     return future.Get();
   }
+#endif  // !BUILDFLAG(IS_MAC)
 
  private:
   content::BrowserTaskEnvironment task_environment_;
@@ -122,7 +125,6 @@ class BookmarkUIOperationsHelperTest : public testing::Test {
   raw_ptr<bookmarks::BookmarkModel> model_ = nullptr;
   raw_ptr<BookmarkMergedSurfaceService> bookmark_merged_surface_service_ =
       nullptr;
-  std::optional<BookmarkParentFolder> parent_folder_;
   std::unique_ptr<internal::BookmarkUIOperationsHelper> helper_;
 };
 
@@ -214,11 +216,17 @@ TYPED_TEST(BookmarkUIOperationsHelperTest, DropBookmarksFromAnotherProfile) {
   EXPECT_EQ(folder->children()[1].get(), folder_child_node);
 }
 
+#if !BUILDFLAG(IS_MAC)
+bool ClipboardContainsBookmarksSync() {
+  base::test::TestFuture<bool> future;
+  bookmarks::BookmarkNodeData::ClipboardContainsBookmarks(future.GetCallback());
+  return future.Get();
+}
+
 // `BookmarkNodeData` has a different implementation on Mac. It doesn't use
 // `TestClipboard` if it is set. Given the clipboard is a shared resource,
 // testing on Mac will be flaky. Refactoring is required to be able to test
 // copy/paste to clipboard on Mac.
-#if !BUILDFLAG(IS_MAC)
 TYPED_TEST(BookmarkUIOperationsHelperTest, PasteBookmarkFromURL) {
   BookmarkModel* model = this->model();
   const std::u16string url_text = u"http://www.google.com/";
@@ -231,7 +239,7 @@ TYPED_TEST(BookmarkUIOperationsHelperTest, PasteBookmarkFromURL) {
   }
 
   // Now we shouldn't be able to paste from the clipboard.
-  EXPECT_FALSE(bookmarks::BookmarkNodeData::ClipboardContainsBookmarks());
+  EXPECT_FALSE(ClipboardContainsBookmarksSync());
 
   internal::BookmarkUIOperationsHelper* helper = this->CreateHelper(new_folder);
   EXPECT_FALSE(this->CanPasteFromClipboardSync(helper));
@@ -254,6 +262,128 @@ TYPED_TEST(BookmarkUIOperationsHelperTest, PasteBookmarkFromURL) {
   // Url for added node should be same as url_text.
   EXPECT_EQ(url_text,
             ASCIIToUTF16(new_folder->children().front()->url().spec()));
+}
+
+TYPED_TEST(BookmarkUIOperationsHelperTest, PasteBookmarksFromMultilineUrls) {
+  BookmarkModel* model = this->model();
+  const BookmarkNode* bookmark_bar_node = model->bookmark_bar_node();
+  const BookmarkNode* source = model->AddURL(bookmark_bar_node, 0, u"source",
+                                             GURL("https://source.example/"));
+  internal::BookmarkUIOperationsHelper* helper =
+      this->CreateHelper(bookmark_bar_node);
+
+  {
+    ui::ScopedClipboardWriter clipboard_writer(ui::ClipboardBuffer::kCopyPaste);
+    clipboard_writer.WriteText(
+        u"https://www.google.com/\nhttps://www.example.com/");
+  }
+
+  ASSERT_TRUE(this->CanPasteFromClipboardSync(helper));
+
+  {
+    base::test::TestFuture<void> future;
+    helper->PasteFromClipboard(1, future.GetCallback());
+    EXPECT_TRUE(future.Wait());
+  }
+
+  ASSERT_EQ(3u, bookmark_bar_node->children().size());
+  EXPECT_EQ(source, bookmark_bar_node->children()[0].get());
+  EXPECT_EQ(GURL("https://www.google.com/"),
+            bookmark_bar_node->children()[1]->url());
+  EXPECT_EQ(u"https://www.google.com/",
+            bookmark_bar_node->children()[1]->GetTitle());
+  EXPECT_EQ(GURL("https://www.example.com/"),
+            bookmark_bar_node->children()[2]->url());
+  EXPECT_EQ(u"https://www.example.com/",
+            bookmark_bar_node->children()[2]->GetTitle());
+}
+
+TYPED_TEST(BookmarkUIOperationsHelperTest,
+           PasteBookmarksFromMultilineUrlsWithBlankLines) {
+  BookmarkModel* model = this->model();
+  const BookmarkNode* bookmark_bar_node = model->bookmark_bar_node();
+  internal::BookmarkUIOperationsHelper* helper =
+      this->CreateHelper(bookmark_bar_node);
+
+  {
+    ui::ScopedClipboardWriter clipboard_writer(ui::ClipboardBuffer::kCopyPaste);
+    clipboard_writer.WriteText(
+        u"\n  https://www.google.com/  \r\n\r\n"
+        u"https://www.example.com/  \n");
+  }
+
+  ASSERT_TRUE(this->CanPasteFromClipboardSync(helper));
+
+  {
+    base::test::TestFuture<void> future;
+    helper->PasteFromClipboard(0, future.GetCallback());
+    EXPECT_TRUE(future.Wait());
+  }
+
+  ASSERT_EQ(2u, bookmark_bar_node->children().size());
+  EXPECT_EQ(GURL("https://www.google.com/"),
+            bookmark_bar_node->children()[0]->url());
+  EXPECT_EQ(GURL("https://www.example.com/"),
+            bookmark_bar_node->children()[1]->url());
+}
+
+TYPED_TEST(BookmarkUIOperationsHelperTest,
+           PasteBookmarksFromMultilineUrlsMakesTitlesUniqueInOrder) {
+  BookmarkModel* model = this->model();
+  const BookmarkNode* bookmark_bar_node = model->bookmark_bar_node();
+  model->AddURL(bookmark_bar_node, 0, u"https://www.google.com/",
+                GURL("https://www.google.com/"));
+  internal::BookmarkUIOperationsHelper* helper =
+      this->CreateHelper(bookmark_bar_node);
+
+  {
+    ui::ScopedClipboardWriter clipboard_writer(ui::ClipboardBuffer::kCopyPaste);
+    clipboard_writer.WriteText(
+        u"https://www.google.com/\nhttps://www.google.com/");
+  }
+
+  ASSERT_TRUE(this->CanPasteFromClipboardSync(helper));
+
+  {
+    base::test::TestFuture<void> future;
+    helper->PasteFromClipboard(1, future.GetCallback());
+    EXPECT_TRUE(future.Wait());
+  }
+
+  ASSERT_EQ(3u, bookmark_bar_node->children().size());
+  EXPECT_EQ(u"https://www.google.com/",
+            bookmark_bar_node->children()[0]->GetTitle());
+  EXPECT_EQ(u"https://www.google.com/ (1)",
+            bookmark_bar_node->children()[1]->GetTitle());
+  EXPECT_EQ(u"https://www.google.com/ (2)",
+            bookmark_bar_node->children()[2]->GetTitle());
+  EXPECT_TRUE(bookmark_bar_node->children()[1]->uuid().is_valid());
+  EXPECT_TRUE(bookmark_bar_node->children()[2]->uuid().is_valid());
+  EXPECT_NE(bookmark_bar_node->children()[1]->uuid(),
+            bookmark_bar_node->children()[2]->uuid());
+}
+
+TYPED_TEST(BookmarkUIOperationsHelperTest,
+           CannotPasteMultilineTextWithInvalidUrl) {
+  BookmarkModel* model = this->model();
+  const BookmarkNode* bookmark_bar_node = model->bookmark_bar_node();
+  internal::BookmarkUIOperationsHelper* helper =
+      this->CreateHelper(bookmark_bar_node);
+
+  {
+    ui::ScopedClipboardWriter clipboard_writer(ui::ClipboardBuffer::kCopyPaste);
+    clipboard_writer.WriteText(u"https://www.google.com/\nnot a url");
+  }
+
+  EXPECT_FALSE(this->CanPasteFromClipboardSync(helper));
+
+  {
+    base::test::TestFuture<void> future;
+    helper->PasteFromClipboard(0, future.GetCallback());
+    EXPECT_TRUE(future.Wait());
+  }
+
+  EXPECT_TRUE(bookmark_bar_node->children().empty());
 }
 
 // Test for updating title such that url and title pair are unique among the
@@ -468,7 +598,7 @@ TYPED_TEST(BookmarkUIOperationsHelperTest, PasteBookmarkFromEmptyBookmarkNode) {
 
   // Now we shouldn't be able to paste from the clipboard.
   EXPECT_FALSE(this->CanPasteFromClipboardSync(helper));
-  EXPECT_FALSE(bookmarks::BookmarkNodeData::ClipboardContainsBookmarks());
+  EXPECT_FALSE(ClipboardContainsBookmarksSync());
 
   // Write empty bookmark node to the clipboard.
   std::string url = "http://www.google.com/";
@@ -476,7 +606,8 @@ TYPED_TEST(BookmarkUIOperationsHelperTest, PasteBookmarkFromEmptyBookmarkNode) {
   bookmarks::BookmarkNodeData().WriteToPickle(base::FilePath(), &pickle);
   {
     ui::ScopedClipboardWriter clipboard_writer(ui::ClipboardBuffer::kCopyPaste);
-    clipboard_writer.WriteBookmark(u"foobar", url);
+    clipboard_writer.WriteURL(
+        ui::ClipboardUrlInfo{.url = GURL(url), .title = u"foobar"});
     clipboard_writer.WritePickledData(
         pickle, ui::ClipboardFormatType::CustomPlatformType(
                     std::string("chromium/x-bookmark-entries")));
@@ -484,7 +615,7 @@ TYPED_TEST(BookmarkUIOperationsHelperTest, PasteBookmarkFromEmptyBookmarkNode) {
 
   // Now we should be able to paste from the clipboard.
   EXPECT_TRUE(this->CanPasteFromClipboardSync(helper));
-  EXPECT_TRUE(bookmarks::BookmarkNodeData::ClipboardContainsBookmarks());
+  EXPECT_TRUE(ClipboardContainsBookmarksSync());
 
   // Load from the pickle data first; the bookmark node data is empty at this
   // point, fall back to loading from Clipboard::BookmarkData. Otherwise, the
@@ -497,6 +628,35 @@ TYPED_TEST(BookmarkUIOperationsHelperTest, PasteBookmarkFromEmptyBookmarkNode) {
   }
   ASSERT_EQ(1u, bar_folder->children().size());
   EXPECT_EQ(url, bar_folder->children()[0]->url().spec());
+}
+
+TYPED_TEST(BookmarkUIOperationsHelperTest,
+           PasteFromClipboardAfterParentFolderRemoved) {
+  BookmarkModel* model = this->model();
+  const BookmarkNode* folder =
+      model->AddFolder(model->bookmark_bar_node(), 0, u"Folder");
+  model->AddURL(folder, 0, u"existing", GURL("https://existing.example/"));
+
+  {
+    ui::ScopedClipboardWriter clipboard_writer(ui::ClipboardBuffer::kCopyPaste);
+    clipboard_writer.WriteText(u"https://www.google.com/");
+  }
+
+  internal::BookmarkUIOperationsHelper* helper = this->CreateHelper(folder);
+  EXPECT_TRUE(this->CanPasteFromClipboardSync(helper));
+
+  // Remove the target folder before PasteFromClipboard completes.
+  model->Remove(folder, bookmarks::metrics::BookmarkEditSource::kOther,
+                FROM_HERE);
+
+  EXPECT_FALSE(this->CanPasteFromClipboardSync(helper));
+
+  {
+    base::test::TestFuture<void> future;
+    helper->PasteFromClipboard(1, future.GetCallback());
+    EXPECT_TRUE(future.Wait());
+  }
+  EXPECT_TRUE(model->bookmark_bar_node()->children().empty());
 }
 
 #endif  // !BUILDFLAG(IS_MAC)

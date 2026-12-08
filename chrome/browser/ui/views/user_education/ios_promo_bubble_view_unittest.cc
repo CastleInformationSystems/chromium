@@ -20,11 +20,13 @@
 #include "components/desktop_to_mobile_promos/promos_types.h"
 #include "components/sync/protocol/sync_enums.pb.h"
 #include "components/sync_device_info/fake_device_info_tracker.h"
+#include "components/sync_device_info/test_device_info_builder.h"
 #include "components/sync_preferences/features.h"
 #include "content/public/browser/page_navigator.h"
 #include "content/public/common/referrer.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/views/bubble/bubble_border.h"
 #include "ui/views/view.h"
 #include "ui/views/widget/widget.h"
@@ -39,12 +41,15 @@ class MockIOSPromoTriggerService : public IOSPromoTriggerService {
  public:
   explicit MockIOSPromoTriggerService(Profile* profile)
       : IOSPromoTriggerService(profile) {
+    syncer::TestDeviceInfoBuilder builder(syncer::DeviceInfo::OsType::kIOS);
+    fake_device_info_ = builder.Build();
+
     // Add a fake iOS device.
-    fake_device_info_tracker_.Add(&fake_device_info_);
+    fake_device_info_tracker_.Add(fake_device_info_.get());
   }
 
   const syncer::DeviceInfo* GetIOSDeviceToRemind() override {
-    return &fake_device_info_;
+    return fake_device_info_.get();
   }
 
   MOCK_METHOD(void,
@@ -52,32 +57,13 @@ class MockIOSPromoTriggerService : public IOSPromoTriggerService {
               (PromoType promo_type, const std::string& device_guid),
               (override));
 
-  const syncer::DeviceInfo* GetFakeDeviceInfo() { return &fake_device_info_; }
+  const syncer::DeviceInfo* GetFakeDeviceInfo() {
+    return fake_device_info_.get();
+  }
 
  private:
   syncer::FakeDeviceInfoTracker fake_device_info_tracker_;
-  syncer::DeviceInfo fake_device_info_{
-      "guid",
-      "iPhone",
-      "Chrome 100",
-      "User Agent",
-      sync_pb::SyncEnums::TYPE_PHONE,
-      syncer::DeviceInfo::OsType::kIOS,
-      syncer::DeviceInfo::FormFactor::kPhone,
-      "device_id",
-      "manufacturer",
-      "model",
-      "full_hardware_class",
-      base::Time::Now(),
-      base::TimeDelta(),
-      /*send_tab_to_self_receiving_enabled=*/true,
-      sync_pb::SyncEnums::SEND_TAB_RECEIVING_TYPE_CHROME_OR_UNSPECIFIED,
-      /*sharing_info=*/std::nullopt,
-      /*paask_info=*/std::nullopt,
-      /*fcm_registration_token=*/"token",
-      /*interested_data_types=*/syncer::DataTypeSet::All(),
-      /*auto_sign_out_last_signin_timestamp=*/std::nullopt,
-      /*desktop_to_ios_promo_receiving_enabled=*/false};
+  std::unique_ptr<syncer::DeviceInfo> fake_device_info_;
 };
 
 std::unique_ptr<KeyedService> CreateMockIOSPromoTriggerService(
@@ -135,8 +121,8 @@ class IOSPromoBubbleViewTest : public ChromeViewsTestBase {
   void CreateAndShowBubble(PromoType promo_type = PromoType::kLens,
                            BubbleType bubble_type = BubbleType::kQRCode) {
     auto bubble = std::make_unique<IOSPromoBubbleView>(
-        nullptr, GetProfile(), promo_type, bubble_type, anchor_view_,
-        views::BubbleBorder::TOP_RIGHT);
+        nullptr, GetProfile(), promo_type, bubble_type,
+        views::BubbleAnchor(anchor_view_), views::BubbleBorder::TOP_RIGHT);
     bubble_view_ = bubble.get();
     user_action_subscription_ =
         bubble_view_->AddUserActionCallback(user_action_callback_.Get());
@@ -272,7 +258,7 @@ TEST_F(IOSPromoBubbleViewTest, AcceptOpensUrl_QRCode) {
         EXPECT_TRUE(params.url.query().contains("ios-campaign"));
         EXPECT_TRUE(params.url.query().contains("android-campaign"));
         EXPECT_EQ(params.disposition,
-                  WindowOpenDisposition::NEW_FOREGROUND_TAB);
+                  ui::mojom::WindowOpenDisposition::kNewForegroundTab);
       });
 
   // Click Accept. Expect it to return true (close bubble).

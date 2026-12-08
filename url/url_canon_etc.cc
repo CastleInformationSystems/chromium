@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "base/strings/span_printf.h"
+#include "base/strings/string_util.h"
 #include "url/third_party/mozilla/url_parse.h"
 #include "url/url_canon.h"
 #include "url/url_canon_internal.h"
@@ -64,14 +65,19 @@ std::basic_string_view<CHAR> DoRemoveUrlWhitespace(
     return input;
   }
 
-  // Skip whitespace removal for `data:` URLs.
-  //
-  // TODO(mkwst): Ideally, this would use something like `base::StartsWith`, but
-  // that turns out to be difficult to do correctly given this function's
-  // character type templating.
-  if (input.length() > 5 && input[0] == 'd' && input[1] == 'a' &&
-      input[2] == 't' && input[3] == 'a' && input[4] == ':') {
-    return input;
+  // Skip whitespace removal for `data:` URLs. The scheme is matched
+  // ASCII-case-insensitively and after stepping over any leading removable
+  // whitespace, so that the result is the same regardless of how the scheme
+  // is spelled.
+  size_t scheme_start = 0;
+  while (scheme_start < input.length() &&
+         IsRemovableURLWhitespace(input[scheme_start])) {
+    ++scheme_start;
+  }
+  std::basic_string_view<CHAR> trimmed = input.substr(scheme_start);
+  if (trimmed.length() > 5 &&
+      base::EqualsCaseInsensitiveASCII(trimmed.substr(0, 5), "data:")) {
+    return trimmed;
   }
 
   // Remove the whitespace into the new buffer and return it.

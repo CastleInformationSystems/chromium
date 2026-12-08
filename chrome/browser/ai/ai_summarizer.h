@@ -11,6 +11,7 @@
 #include "base/memory/weak_ptr.h"
 #include "chrome/browser/ai/ai_context_bound_object.h"
 #include "chrome/browser/ai/ai_on_device_session.h"
+#include "components/optimization_guide/core/model_execution/multimodal_message.h"
 #include "components/optimization_guide/core/model_execution/on_device_capability.h"
 #include "components/optimization_guide/proto/features/summarize.pb.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
@@ -47,26 +48,27 @@ class AISummarizer : public AIContextBoundObject,
   static std::unique_ptr<optimization_guide::proto::SummarizeOptions>
   ToProtoOptions(const blink::mojom::AISummarizerCreateOptionsPtr& options);
 
-  // Joins `shared` and `input` contexts with a space and newline as needed.
-  static std::string CombineContexts(std::string_view shared,
-                                     std::string_view input);
+  static optimization_guide::MultimodalMessage ToInitialRequest(
+      const blink::mojom::AISummarizerCreateOptionsPtr& options);
+
+  static uint32_t GetInputContextLimit(
+      const blink::mojom::AISummarizerCreateOptionsPtr& options);
 
   // Returns a set of BCP 47 base language codes that are supported and enabled,
   // or nullopt if all languages are enabled (e.g. via local flags).
   static std::optional<base::flat_set<std::string>>
   GetEnabledLanguageBaseCodes();
   static base::flat_set<std::string> GetDefaultSupportedLanguageBaseCodes();
+  static base::flat_set<std::string> GetSupportedLanguagesForSpeedPreference();
 
  private:
   friend class AITestUtils;
 
-  void DidGetExecutionInputSizeForSummarize(
+  // Checks the total input size (prefilled input context plus execution input)
+  // against the input quota before executing `request`.
+  void DidGetInputSizeForSummarize(
       mojo::RemoteSetElementId responder_id,
       const optimization_guide::proto::SummarizeRequest& request,
-      std::optional<uint32_t> result);
-
-  void DidGetExecutionInputSizeInTokensForMeasure(
-      MeasureUsageCallback callback,
       std::optional<uint32_t> result);
 
   void ModelExecutionCallback(

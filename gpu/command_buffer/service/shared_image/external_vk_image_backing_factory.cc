@@ -4,14 +4,17 @@
 
 #include "gpu/command_buffer/service/shared_image/external_vk_image_backing_factory.h"
 
+#include "base/check.h"
 #include "base/feature_list.h"
+#include "base/logging.h"
+#include "base/notreached.h"
 #include "build/build_config.h"
-#include "components/viz/common/gpu/vulkan_context_provider.h"
 #include "components/viz/common/resources/shared_image_format.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
 #include "gpu/command_buffer/service/shared_image/external_vk_image_backing.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_format_service_utils.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
+#include "gpu/command_buffer/service/vulkan_context_provider.h"
 #include "gpu/config/gpu_finch_features.h"
 #include "gpu/vulkan/vulkan_command_buffer.h"
 #include "gpu/vulkan/vulkan_command_pool.h"
@@ -39,10 +42,14 @@ VkImageUsageFlags GetMaximalImageUsageFlags(
   // support is required when SAMPLED_IMAGE is supported. In Vulkan 1.0 all
   // formats support these features implicitly. See discussion in
   // https://github.com/KhronosGroup/Vulkan-Docs/issues/1223
-  if (feature_flags & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)
+  // FILTER_LINEAR is additionally required to match ANGLE as the
+  // image may be exported to it.
+  if ((feature_flags & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) &&
+      (feature_flags & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) {
     usage_flags |= VK_IMAGE_USAGE_SAMPLED_BIT |
                    VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                    VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  }
 
   // VUID-VkImageViewCreateInfo-usage-02652: support for INPUT_ATTACHMENT is
   // implied by both of COLOR_ATTACHNENT and DEPTH_STENCIL_ATTACHMENT
@@ -111,6 +118,12 @@ bool IsFormatSupported(viz::SharedImageFormat format,
       return false;
     }
   }
+
+  // Don't allow creating for a client provided GMB outside of Fuchsia. That is
+  // handled by OzoneImageBacking instead.
+  if (gmb_type != gfx::GpuMemoryBufferType::EMPTY_BUFFER) {
+    return false;
+  }
 #endif
 
   if (format.is_multi_plane()) {
@@ -133,11 +146,6 @@ bool IsFormatSupported(viz::SharedImageFormat format,
         }
       }
     }
-  }
-
-  // ALPHA_8 is only used by UI and should never need GL/Vulkan interop.
-  if (format == viz::SinglePlaneFormat::kALPHA_8) {
-    return false;
   }
 
   return true;
@@ -191,85 +199,66 @@ ExternalVkImageBackingFactory::~ExternalVkImageBackingFactory() {
 }
 
 std::unique_ptr<SharedImageBacking>
-ExternalVkImageBackingFactory::CreateSharedImage(
-    const Mailbox& mailbox,
-    viz::SharedImageFormat format,
-    SurfaceHandle surface_handle,
-    const gfx::Size& size,
-    const gfx::ColorSpace& color_space,
-    GrSurfaceOrigin surface_origin,
-    SkAlphaType alpha_type,
-    SharedImageUsageSet usage,
-    std::string debug_label,
-    bool is_thread_safe) {
+ExternalVkImageBackingFactory::CreateSharedImage(const Mailbox& mailbox,
+                                                 const SharedImageInfo& si_info,
+                                                 SurfaceHandle surface_handle,
+                                                 bool is_thread_safe) {
+  if (si_info.array_layers > 1) {
+    return nullptr;
+  }
   CHECK(!is_thread_safe);
   return ExternalVkImageBacking::Create(
       context_state_, enable_webgpu_on_vk_via_gl_interop_, command_pool_.get(),
-      mailbox, format, size, color_space, surface_origin, alpha_type,
-      SharedImageUsageSet(usage), std::move(debug_label), image_usage_cache_,
-      base::span<const uint8_t>());
+      mailbox, si_info, image_usage_cache_, base::span<const uint8_t>());
 }
 
 std::unique_ptr<SharedImageBacking>
 ExternalVkImageBackingFactory::CreateSharedImage(
     const Mailbox& mailbox,
-    viz::SharedImageFormat format,
-    const gfx::Size& size,
-    const gfx::ColorSpace& color_space,
-    GrSurfaceOrigin surface_origin,
-    SkAlphaType alpha_type,
-    SharedImageUsageSet usage,
-    std::string debug_label,
+    const SharedImageInfo& si_info,
     bool is_thread_safe,
     base::span<const uint8_t> pixel_data) {
+  if (si_info.array_layers > 1) {
+    return nullptr;
+  }
   CHECK(!is_thread_safe);
   return ExternalVkImageBacking::Create(
       context_state_, enable_webgpu_on_vk_via_gl_interop_, command_pool_.get(),
-      mailbox, format, size, color_space, surface_origin, alpha_type,
-      SharedImageUsageSet(usage), std::move(debug_label), image_usage_cache_,
-      pixel_data);
+      mailbox, si_info, image_usage_cache_, pixel_data);
 }
 
 std::unique_ptr<SharedImageBacking>
 ExternalVkImageBackingFactory::CreateSharedImage(
     const Mailbox& mailbox,
-    viz::SharedImageFormat format,
-    const gfx::Size& size,
-    const gfx::ColorSpace& color_space,
-    GrSurfaceOrigin surface_origin,
-    SkAlphaType alpha_type,
-    SharedImageUsageSet usage,
-    std::string debug_label,
+    const SharedImageInfo& si_info,
     bool is_thread_safe,
     gfx::GpuMemoryBufferHandle handle) {
+  if (si_info.array_layers > 1) {
+    return nullptr;
+  }
   DCHECK(!is_thread_safe);
   CHECK(CanImportGpuMemoryBuffer(handle.type));
   return ExternalVkImageBacking::CreateFromGMB(
       context_state_, enable_webgpu_on_vk_via_gl_interop_, command_pool_.get(),
-      mailbox, std::move(handle), format, size, color_space, surface_origin,
-      alpha_type, usage, std::move(debug_label));
+      mailbox, si_info, std::move(handle));
 }
 
 std::unique_ptr<SharedImageBacking>
 ExternalVkImageBackingFactory::CreateSharedImage(
     const Mailbox& mailbox,
-    viz::SharedImageFormat format,
+    const SharedImageInfo& si_info,
     SurfaceHandle surface_handle,
-    const gfx::Size& size,
-    const gfx::ColorSpace& color_space,
-    GrSurfaceOrigin surface_origin,
-    SkAlphaType alpha_type,
-    SharedImageUsageSet usage,
-    std::string debug_label,
     bool is_thread_safe,
     gfx::BufferUsage buffer_usage) {
+  if (si_info.array_layers > 1) {
+    return nullptr;
+  }
   DCHECK(!is_thread_safe);
 #if BUILDFLAG(IS_OZONE)
   // Creating the backing with a native pixmap so that it can be CPU mappable.
   return ExternalVkImageBacking::CreateWithPixmap(
       context_state_, enable_webgpu_on_vk_via_gl_interop_, command_pool_.get(),
-      mailbox, format, surface_handle, size, color_space, surface_origin,
-      alpha_type, usage, std::move(debug_label), buffer_usage);
+      mailbox, si_info, surface_handle, buffer_usage);
 #else
   // A CPU mappable backing of this type can only be requested for OZONE
   // platforms.
@@ -318,9 +307,50 @@ bool ExternalVkImageBackingFactory::IsSupported(
       // Only support GL vulkan webgpu interop.
       return false;
     }
+
+    // WebGPU interop requires a single allocation aliased into both APIs. When
+    // ExternalVkImageBacking cannot do that it falls back to allocating an
+    // independent GL texture next to the VkImage and keeping the two in sync
+    // by reading back and re-uploading pixels on access. Nothing in this
+    // configuration is supposed to reach that fallback: the drivers it is
+    // enabled on all support external objects, and Blink always allocates the
+    // WebGPU swap texture with the preferred canvas format, which is RGBA on
+    // Linux (see GPU::GetPreferredCanvasFormat()). The format is
+    // renderer-controlled though, so enforce the invariant rather than relying
+    // on a well-behaved client - the fallback is untested here and exposes
+    // uninitialized memory when a copy fails.
+    if (ExternalVkImageBacking::UseSeparateGLTexture(context_state_.get(),
+                                                     format)) {
+      return false;
+    }
   }
 #endif
   return true;
+}
+
+bool ExternalVkImageBackingFactory::IsSupportedForAccessStream(
+    SharedImageAccessStream stream,
+    viz::SharedImageFormat format,
+    const AccessParams* params) const {
+  // `ExternalVkImageBackingFactory` is strictly bound to the
+  // `SharedContextState` it was created with. If a request is made from a
+  // different thread/context, we must return false early to protect the
+  // subsequent `IsSupported` call which accesses `context_state_`.
+  // Note that this currently restricts this factory to only be selected and
+  // used on the GPU main thread. If it's refactored in the future to remove its
+  // dependency on `SharedContextState` in `IsSupported`, this restriction can
+  // be relaxed.
+  if (params && params->context_state &&
+      params->context_state != context_state_) {
+    return false;
+  }
+
+  AccessParams access_params = params ? *params : AccessParams();
+  if (!access_params.context_state) {
+    access_params.context_state = context_state_;
+  }
+  return ExternalVkImageBacking::CheckSupportForAccessStream(stream, format,
+                                                             access_params);
 }
 
 SharedImageBackingType ExternalVkImageBackingFactory::GetBackingType() {

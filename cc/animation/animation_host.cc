@@ -5,6 +5,7 @@
 #include "cc/animation/animation_host.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <memory>
 #include <utility>
 
@@ -50,6 +51,46 @@ AnimationWorkletMutationState ToAnimationWorkletMutationState(
   }
 }
 
+// Returns true if `candidate_interval` is a harmonic divisor of
+// `animation_interval` (i.e. `animation_interval ≈ k * candidate_interval`
+// for an integer k >= 1) such that cumulative phase drift does not exceed
+// one candidate tick over `min_acceptable_drift_duration`.
+bool IsHarmonicInterval(
+    base::TimeDelta candidate_interval,
+    base::TimeDelta animation_interval,
+    base::TimeDelta min_acceptable_drift_duration = base::Seconds(3)) {
+  CHECK_GT(candidate_interval, base::TimeDelta());
+  if (animation_interval < candidate_interval) {
+    return false;
+  }
+
+  const int64_t candidate_us = candidate_interval.InMicroseconds();
+  const int64_t anim_us = animation_interval.InMicroseconds();
+
+  // Fast path: exact integer harmonic (zero drift).
+  if (anim_us % candidate_us == 0) {
+    return true;
+  }
+
+  // Nearest integer cadence: round(anim_us / candidate_us)
+  const int64_t cadence = (anim_us + candidate_us / 2) / candidate_us;
+  if (cadence <= 0) {
+    return false;
+  }
+
+  // Phase drift accumulated per animation cycle.
+  const int64_t drift_us = std::abs(anim_us - cadence * candidate_us);
+  if (drift_us == 0) {
+    return true;
+  }
+
+  // Check whether cumulative drift over `min_acceptable_drift_duration`
+  // stays within one candidate tick interval (cross-multiplied to avoid
+  // division truncation):
+  return candidate_us * anim_us >=
+         min_acceptable_drift_duration.InMicroseconds() * drift_us;
+}
+
 }  // namespace
 
 std::unique_ptr<AnimationHost> AnimationHost::CreateMainInstance() {
@@ -68,7 +109,7 @@ AnimationHost::AnimationHost(ThreadInstance thread_instance)
 
 AnimationHost::~AnimationHost() {
   ClearMutators();
-  DCHECK(!mutator_host_client());
+  DCHECK(!mutator_host_delegate());
 }
 
 std::unique_ptr<MutatorHost> AnimationHost::CreateImplInstance() const {
@@ -118,17 +159,60 @@ void AnimationHost::ClearMutators() {
 }
 
 base::TimeDelta AnimationHost::MinimumTickInterval() const {
-  base::TimeDelta min_interval = base::TimeDelta::Max();
+  // Cap harmonic subdivisions at 32 (matching Viz's MixedFixedIntervalMatcher)
+  // to guarantee O(1) termination.
+  constexpr int kMaxHarmonics = 32;
+  int total_harmonics = 1;
+  base::TimeDelta candidate = base::TimeDelta::Max();
+
   for (const auto& animation : ticking_animations_.Read(*this)) {
     DCHECK(animation->keyframe_effect());
     base::TimeDelta interval =
         animation->keyframe_effect()->MinimumTickInterval();
-    if (interval.is_zero())
-      return interval;
-    if (interval < min_interval)
-      min_interval = interval;
+    // A zero interval indicates a continuous animation that must tick on every
+    // frame; disqualify the entire host from rate throttling.
+    if (interval.is_zero()) {
+      return base::TimeDelta();
+    }
+    CHECK_GT(interval, base::TimeDelta());
+    if (interval == base::TimeDelta::Max()) {
+      continue;
+    }
+
+    if (candidate == base::TimeDelta::Max()) {
+      candidate = interval;
+      continue;
+    }
+
+    if (IsHarmonicInterval(candidate, interval)) {
+      continue;
+    }
+
+    // Subdivide `candidate` until it harmonizes with `interval`. Because any
+    // integer subdivision of `candidate` remains a valid harmonic divisor of
+    // all previously matched animations, a single pass is sufficient.
+    bool matched = false;
+    for (int n = 2; n * total_harmonics <= kMaxHarmonics; ++n) {
+      base::TimeDelta sub_candidate = candidate / n;
+      // Integer microsecond division can round down to zero for tiny intervals.
+      if (!sub_candidate.is_positive()) {
+        break;
+      }
+      if (IsHarmonicInterval(sub_candidate, interval)) {
+        candidate = sub_candidate;
+        total_harmonics *= n;
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) {
+      // No common harmonic found within the maximum multiple; treat as
+      // continuous.
+      return base::TimeDelta();
+    }
   }
-  return min_interval;
+
+  return candidate;
 }
 
 void AnimationHost::EraseTimeline(scoped_refptr<AnimationTimeline> timeline) {
@@ -165,6 +249,8 @@ void AnimationHost::RemoveAnimationTimeline(
 }
 
 void AnimationHost::RemoveTrigger(scoped_refptr<AnimationTrigger> trigger) {
+  DCHECK(trigger->id());
+  EraseTrigger(trigger);
   id_to_trigger_map_.Write(*this).erase(trigger->id());
   SetNeedsPushProperties();
 }
@@ -239,6 +325,8 @@ bool AnimationHost::NextFrameHasPendingRAF() const {
 }
 
 void AnimationHost::InitClientAnimationState() {
+  WaitForProtectedSequenceCompletion();
+  RemoveStaleTimelines();
   for (auto map_entry : element_to_animations_map_.Write(*this))
     map_entry.second->InitClientAnimationState();
 }
@@ -267,12 +355,12 @@ void AnimationHost::RegisterAnimationForElement(ElementId element_id,
     DCHECK(cc_keyframe_model->affects_active_elements() ||
            cc_keyframe_model->affects_pending_elements());
     DCHECK(!cc_keyframe_model->affects_active_elements() ||
-           mutator_host_client()->IsElementInPropertyTrees(
+           mutator_host_delegate()->IsElementInPropertyTrees(
                model_element_id, ElementListType::ACTIVE));
     // Test thread_instance_ because LayerTreeHost has no pending tree.
     DCHECK(thread_instance_ == ThreadInstance::kMain ||
            !cc_keyframe_model->affects_pending_elements() ||
-           mutator_host_client()->IsElementInPropertyTrees(
+           mutator_host_delegate()->IsElementInPropertyTrees(
                model_element_id, ElementListType::PENDING));
   }
 #endif
@@ -324,24 +412,25 @@ void AnimationHost::UpdateClientAnimationStateForElementAnimations(
     element_animations->UpdateClientAnimationState();
 }
 
-void AnimationHost::SetMutatorHostClient(MutatorHostClient* client) {
-  if (mutator_host_client() == client)
+void AnimationHost::SetMutatorHostDelegate(MutatorHostDelegate* delegate) {
+  if (mutator_host_delegate() == delegate) {
     return;
+  }
 
   WaitForProtectedSequenceCompletion();
 
-  if (!client) {
+  if (!delegate) {
     scroll_offset_animations_impl_.Write(*this).reset();
     scroll_offset_animations_.Write(*this).reset();
     ClearMutators();
   }
 
-  mutator_host_client_ = client;
+  mutator_host_delegate_ = delegate;
 
   // Creating ScrollOffsetAnimationsImpl calls back into this, triggering
-  // DCHECKs that are easier to verify once `mutator_host_client_` has been
+  // DCHECKs that are easier to verify once `mutator_host_delegate_` has been
   // set.
-  if (mutator_host_client() && !scroll_offset_animations_impl_.Read(*this)) {
+  if (mutator_host_delegate() && !scroll_offset_animations_impl_.Read(*this)) {
     if (thread_instance_ == ThreadInstance::kImpl) {
       scroll_offset_animations_impl_.Write(*this) =
           std::make_unique<ScrollOffsetAnimationsImpl>(this);
@@ -351,38 +440,42 @@ void AnimationHost::SetMutatorHostClient(MutatorHostClient* client) {
     }
   }
 
-  if (mutator_host_client() && needs_push_properties_.Read(*this))
-    mutator_host_client()->SetMutatorsNeedCommit();
+  if (mutator_host_delegate() && needs_push_properties_.Read(*this)) {
+    mutator_host_delegate()->SetMutatorsNeedCommit();
+  }
 }
 
 bool AnimationHost::IsOwnerThread() const {
-  return !mutator_host_client_ || mutator_host_client_->IsOwnerThread();
+  return !mutator_host_delegate_ || mutator_host_delegate_->IsOwnerThread();
 }
 
 bool AnimationHost::InProtectedSequence() const {
-  return !mutator_host_client_ || mutator_host_client_->InProtectedSequence();
+  return !mutator_host_delegate_ ||
+         mutator_host_delegate_->InProtectedSequence();
 }
 
 void AnimationHost::WaitForProtectedSequenceCompletion() const {
-  if (mutator_host_client_)
-    mutator_host_client_->WaitForProtectedSequenceCompletion();
+  if (mutator_host_delegate_) {
+    mutator_host_delegate_->WaitForProtectedSequenceCompletion();
+  }
 }
 
 void AnimationHost::SetNeedsCommit() {
-  DCHECK(mutator_host_client());
+  DCHECK(mutator_host_delegate());
   DCHECK(IsOwnerThread());
   DCHECK(!InProtectedSequence());
-  mutator_host_client()->SetMutatorsNeedCommit();
+  mutator_host_delegate()->SetMutatorsNeedCommit();
   // TODO(loyso): Invalidate property trees only if really needed.
-  mutator_host_client()->SetMutatorsNeedRebuildPropertyTrees();
+  mutator_host_delegate()->SetMutatorsNeedRebuildPropertyTrees();
 }
 
 void AnimationHost::SetNeedsPushProperties() {
   if (needs_push_properties())
     return;
   needs_push_properties_.Write(*this) = true;
-  if (mutator_host_client())
-    mutator_host_client()->SetMutatorsNeedCommit();
+  if (mutator_host_delegate()) {
+    mutator_host_delegate()->SetMutatorsNeedCommit();
+  }
 }
 
 void AnimationHost::ResetNeedsPushProperties() {
@@ -614,8 +707,8 @@ void AnimationHost::TickMutator(base::TimeTicks monotonic_time,
   auto on_done = base::BindOnce(
       [](base::WeakPtr<AnimationHost> animation_host, ElementListType tree_type,
          MutateStatus status) {
-        if (animation_host->mutator_host_client()) {
-          animation_host->mutator_host_client()
+        if (animation_host->mutator_host_delegate()) {
+          animation_host->mutator_host_delegate()
               ->NotifyAnimationWorkletStateChange(
                   ToAnimationWorkletMutationState(status), tree_type);
         }
@@ -626,7 +719,7 @@ void AnimationHost::TickMutator(base::TimeTicks monotonic_time,
       is_active_tree ? MutateQueuingStrategy::kQueueAndReplaceNormalPriority
                      : MutateQueuingStrategy::kQueueHighPriority;
   if (mutator->Mutate(std::move(state), queuing_strategy, std::move(on_done))) {
-    mutator_host_client()->NotifyAnimationWorkletStateChange(
+    mutator_host_delegate()->NotifyAnimationWorkletStateChange(
         AnimationWorkletMutationState::STARTED, tree_type);
   }
 }
@@ -648,10 +741,18 @@ bool AnimationHost::ActivateAnimations(MutatorEvents* mutator_events) {
   return true;
 }
 
-bool AnimationHost::TickAnimations(base::TimeTicks monotonic_time,
-                                   const ScrollTree& scroll_tree,
-                                   bool is_active_tree,
-                                   MutatorEvents* mutator_events) {
+AnimationTickResult AnimationHost::TickAnimations(
+    base::TimeTicks monotonic_time,
+    const ScrollTree& scroll_tree,
+    bool is_active_tree,
+    MutatorEvents* mutator_events) {
+  if (is_active_tree) {
+    // We update triggers first since they affect whether an animation is in
+    // effect or not.
+    auto* animation_events = static_cast<AnimationEvents*>(mutator_events);
+    UpdateTriggers(scroll_tree, animation_events, monotonic_time);
+  }
+
   TRACE_EVENT0("cc", "AnimationHost::TickAnimations");
   // We tick animations in the following order:
   // 1. regular animations 2. mutator 3. worklet animations
@@ -663,19 +764,12 @@ bool AnimationHost::TickAnimations(base::TimeTicks monotonic_time,
   // The ticking of worklet animations is deferred until draw to ensure that
   // mutator output takes effect in the same impl frame that it was mutated.
   if (is_active_tree && !NeedsTickAnimations()) {
-    return false;
+    return {};
   }
 
-  TRACE_EVENT_INSTANT0("cc", "NeedsTickAnimations", TRACE_EVENT_SCOPE_THREAD);
+  TRACE_EVENT_INSTANT("cc", "NeedsTickAnimations");
 
-  if (is_active_tree) {
-    // We update triggers first since they affect whether an animation is in
-    // effect or not.
-    auto* animation_events = static_cast<AnimationEvents*>(mutator_events);
-    UpdateTriggers(scroll_tree, animation_events);
-  }
-
-  bool animated = false;
+  AnimationTickResult result;
 
   std::vector<AnimationTimeline*> scroll_timelines;
   for (auto& kv : id_to_timeline_map_.Read(*this)) {
@@ -683,15 +777,20 @@ bool AnimationHost::TickAnimations(base::TimeTicks monotonic_time,
     if (timeline->IsScrollTimeline()) {
       scroll_timelines.push_back(timeline);
     } else {
-      animated |= timeline->TickTimeLinkedAnimations(
-          ticking_animations_.Read(*this), monotonic_time, !is_active_tree);
+      if (timeline->TickTimeLinkedAnimations(ticking_animations_.Read(*this),
+                                             monotonic_time, !is_active_tree)) {
+        result.animated = true;
+        result.needs_next_frame = true;
+      }
     }
   }
   // Tick the scroll-linked animations last, since a smooth scroll (time-linked)
   // might update the scroll offset.
   for (auto* timeline : scroll_timelines) {
-    animated |= timeline->TickScrollLinkedAnimations(
-        ticking_animations_.Read(*this), scroll_tree, is_active_tree);
+    if (timeline->TickScrollLinkedAnimations(ticking_animations_.Read(*this),
+                                             scroll_tree, is_active_tree)) {
+      result.animated = true;
+    }
   }
 
   // TODO(majidvp): At the moment we call this for both active and pending
@@ -703,7 +802,7 @@ bool AnimationHost::TickAnimations(base::TimeTicks monotonic_time,
   // handle these mutations are performed on receiving the asynchronous results.
   TickMutator(monotonic_time, scroll_tree, is_active_tree);
 
-  return animated;
+  return result;
 }
 
 void AnimationHost::TickScrollAnimations(base::TimeTicks monotonic_time,
@@ -936,7 +1035,7 @@ bool AnimationHost::HasImplOnlyAutoScrollAnimatingElement() const {
 
 bool AnimationHost::IsElementInPropertyTrees(ElementId element_id,
                                              bool commits_to_active) const {
-  return mutator_host_client()->IsElementInPropertyTrees(
+  return mutator_host_delegate()->IsElementInPropertyTrees(
       element_id,
       commits_to_active ? ElementListType::ACTIVE : ElementListType::PENDING);
 }
@@ -973,7 +1072,7 @@ AnimationHost::element_animations_for_testing() const {
 void AnimationHost::SetLayerTreeMutator(
     std::unique_ptr<LayerTreeMutator> mutator) {
   mutator_.Write(*this) = std::move(mutator);
-  mutator_.Write(*this)->SetClient(this);
+  mutator_.Write(*this)->SetDelegate(this);
 }
 
 WorkletAnimation* AnimationHost::FindWorkletAnimation(WorkletAnimationId id) {
@@ -1073,12 +1172,12 @@ bool AnimationHost::HasScrollLinkedAnimation(ElementId for_scroller) const {
 }
 
 void AnimationHost::UpdateTriggers(const ScrollTree& scroll_tree,
-                                   AnimationEvents* events) const {
+                                   AnimationEvents* events,
+                                   base::TimeTicks monotonic_time) const {
   for (const auto& kv : id_to_trigger_map_.Read(*this)) {
     AnimationTrigger* trigger = kv.second.get();
     // NOTE(crbug.com/451238244): Only timeline triggers are supported for now.
-    DCHECK(trigger->IsTimelineTrigger());
-    static_cast<TimelineTrigger*>(trigger)->Update(scroll_tree, events);
+    ToTimelineTrigger(trigger)->Update(scroll_tree, events, monotonic_time);
   }
 }
 

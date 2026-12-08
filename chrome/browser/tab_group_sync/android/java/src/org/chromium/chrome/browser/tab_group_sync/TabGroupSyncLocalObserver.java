@@ -6,6 +6,8 @@ package org.chromium.chrome.browser.tab_group_sync;
 
 import static org.chromium.build.NullUtil.assertNonNull;
 
+import android.util.Pair;
+
 import org.chromium.base.Log;
 import org.chromium.base.Token;
 import org.chromium.base.metrics.RecordUserAction;
@@ -13,10 +15,11 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabCreationState;
+import org.chromium.chrome.browser.tab.TabId;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab.TabSelectionType;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilterObserver;
+import org.chromium.chrome.browser.tabmodel.TabGroupObserver;
+import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelObserver;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabmodel.TabModelUtils;
@@ -25,6 +28,7 @@ import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.SavedTabGroupTab;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
 import org.chromium.components.tab_groups.TabGroupColorId;
+import org.chromium.url.GURL;
 
 import java.util.Collections;
 import java.util.HashSet;
@@ -40,13 +44,12 @@ import java.util.Locale;
 @NullMarked
 public final class TabGroupSyncLocalObserver {
     private static final String TAG = "TG.LocalObserver";
-    private final TabGroupModelFilter mTabGroupModelFilter;
+    private final TabModel mTabModel;
     private final TabGroupSyncService mTabGroupSyncService;
     private final RemoteTabGroupMutationHelper mRemoteTabGroupMutationHelper;
 
     private final TabModelObserver mTabModelObserver;
-    private final TabGroupModelFilterObserver mTabGroupModelFilterObserver;
-    private final NavigationTracker mNavigationTracker;
+    private final TabGroupObserver mTabGroupObserver;
     private final NavigationObserver mNavigationObserver;
     private final HashSet<Integer> mTabIdsSelectedInSession = new HashSet<>();
     private boolean mIsObserving;
@@ -55,38 +58,36 @@ public final class TabGroupSyncLocalObserver {
      * Constructor.
      *
      * @param tabModelSelector The {@link TabModelSelector} to observe for local tab changes.
-     * @param tabGroupModelFilter The {@link TabGroupModelFilter} to observe for local tab group
-     *     changes.
+     * @param tabModel The {@link TabModel} to observe for local tab group changes.
      * @param tabGroupSyncService The sync backend to be notified of local changes.
      * @param remoteTabGroupMutationHelper Helper class for mutation of sync.
      * @param navigationTracker Tracker tracking navigations initiated by sync.
      */
     public TabGroupSyncLocalObserver(
             TabModelSelector tabModelSelector,
-            TabGroupModelFilter tabGroupModelFilter,
+            TabModel tabModel,
             TabGroupSyncService tabGroupSyncService,
             RemoteTabGroupMutationHelper remoteTabGroupMutationHelper,
             NavigationTracker navigationTracker) {
-        mTabGroupModelFilter = tabGroupModelFilter;
+        mTabModel = tabModel;
         mTabGroupSyncService = tabGroupSyncService;
         mRemoteTabGroupMutationHelper = remoteTabGroupMutationHelper;
-        mNavigationTracker = navigationTracker;
 
         // Start observing tab groups and tab model.
         mTabModelObserver = createTabModelObserver();
-        mTabGroupModelFilterObserver = createTabGroupModelFilterObserver();
-        mTabGroupModelFilter.addObserver(mTabModelObserver);
-        mTabGroupModelFilter.addTabGroupObserver(mTabGroupModelFilterObserver);
+        mTabGroupObserver = createTabGroupObserver();
+        mTabModel.addObserver(mTabModelObserver);
+        mTabModel.addTabGroupObserver(mTabGroupObserver);
 
         // Start observing navigations.
         mNavigationObserver =
-                new NavigationObserver(tabModelSelector, mTabGroupSyncService, mNavigationTracker);
+                new NavigationObserver(tabModelSelector, mTabGroupSyncService, navigationTracker);
     }
 
     /** Called on destroy. */
     public void destroy() {
-        mTabGroupModelFilter.removeTabGroupObserver(mTabGroupModelFilterObserver);
-        mTabGroupModelFilter.removeObserver(mTabModelObserver);
+        mTabModel.removeTabGroupObserver(mTabGroupObserver);
+        mTabModel.removeObserver(mTabModelObserver);
     }
 
     /**
@@ -113,8 +114,13 @@ public final class TabGroupSyncLocalObserver {
                 if (!mIsObserving || localTabGroupId == null) return;
                 LogUtils.log(TAG, "didAddTab");
 
+                if (TabGroupSyncPendingReconciliation.isSuppressed(tab)) {
+                    reconcilePendingTab(localTabGroupId, tab);
+                    return;
+                }
+
                 mRemoteTabGroupMutationHelper.addTab(
-                        localTabGroupId, tab, mTabGroupModelFilter.getIndexOfTabInGroup(tab));
+                        localTabGroupId, tab, mTabModel.getIndexOfTabInGroup(tab));
             }
 
             @Override
@@ -139,8 +145,15 @@ public final class TabGroupSyncLocalObserver {
                 LogUtils.log(TAG, "willCloseAllTabs");
 
                 mRemoteTabGroupMutationHelper.handleWillCloseTabs(
-                        TabModelUtils.convertTabListToListOfTabs(
-                                mTabGroupModelFilter.getTabModel()));
+                        TabModelUtils.convertTabListToListOfTabs(mTabModel));
+            }
+
+            @Override
+            public void willCloseTabs(List<Tab> tabs, boolean isAllTabs, boolean allowUndo) {
+                if (!mIsObserving || tabs.isEmpty()) return;
+                LogUtils.log(TAG, "willCloseTabs, tabs# " + tabs.size());
+
+                mRemoteTabGroupMutationHelper.handleWillCloseTabs(tabs);
             }
 
             @Override
@@ -201,22 +214,20 @@ public final class TabGroupSyncLocalObserver {
         };
     }
 
-    private TabGroupModelFilterObserver createTabGroupModelFilterObserver() {
-        return new TabGroupModelFilterObserver() {
+    private TabGroupObserver createTabGroupObserver() {
+        return new TabGroupObserver() {
             @Override
             public void didChangeTabGroupColor(Token tabGroupId, @TabGroupColorId int newColor) {
                 if (!mIsObserving) return;
                 LogUtils.log(TAG, "didChangeTabGroupColor, tabGroupId = " + tabGroupId);
-                updateVisualData(
-                        TabGroupSyncUtils.getLocalTabGroupId(mTabGroupModelFilter, tabGroupId));
+                updateVisualData(tabGroupId);
             }
 
             @Override
             public void didChangeTabGroupTitle(Token tabGroupId, String newTitle) {
                 if (!mIsObserving) return;
                 LogUtils.log(TAG, "didChangeTabGroupTitle, tabGroupId = " + tabGroupId);
-                updateVisualData(
-                        TabGroupSyncUtils.getLocalTabGroupId(mTabGroupModelFilter, tabGroupId));
+                updateVisualData(tabGroupId);
             }
 
             @Override
@@ -225,11 +236,14 @@ public final class TabGroupSyncLocalObserver {
                 LogUtils.log(TAG, "didMergeTabToGroup, tabGroupId = " + movedTab.getTabGroupId());
 
                 LocalTabGroupId localTabGroupId =
-                        assertNonNull(
-                                TabGroupSyncUtils.getLocalTabGroupId(
-                                        mTabGroupModelFilter, movedTab.getTabGroupId()));
+                        assertNonNull(TabGroupSyncUtils.getLocalTabGroupId(movedTab));
+                if (TabGroupSyncPendingReconciliation.isSuppressed(movedTab)) {
+                    assert groupExistsInSync(localTabGroupId);
+                    reconcilePendingTab(localTabGroupId, movedTab);
+                    return;
+                }
                 if (groupExistsInSync(localTabGroupId)) {
-                    int positionInGroup = mTabGroupModelFilter.getIndexOfTabInGroup(movedTab);
+                    int positionInGroup = mTabModel.getIndexOfTabInGroup(movedTab);
                     mRemoteTabGroupMutationHelper.addTab(
                             localTabGroupId, movedTab, positionInGroup);
                 } else {
@@ -250,25 +264,22 @@ public final class TabGroupSyncLocalObserver {
                                 + tabModelNewIndex);
 
                 // The tab position was changed. Update sync.
-                int positionInGroup = mTabGroupModelFilter.getIndexOfTabInGroup(movedTab);
+                int positionInGroup = mTabModel.getIndexOfTabInGroup(movedTab);
                 LocalTabGroupId localTabGroupId =
-                        assertNonNull(
-                                TabGroupSyncUtils.getLocalTabGroupId(
-                                        mTabGroupModelFilter, movedTab.getTabGroupId()));
+                        assertNonNull(TabGroupSyncUtils.getLocalTabGroupId(movedTab));
                 Log.w(
                         TAG,
                         String.format(
                                 Locale.getDefault(),
                                 "movedTab positionInGroup %d out of %d",
                                 positionInGroup,
-                                mTabGroupModelFilter.getTabCountForGroup(
-                                        localTabGroupId.tabGroupId)));
+                                mTabModel.getTabCountForGroup(localTabGroupId.tabGroupId)));
                 mRemoteTabGroupMutationHelper.moveTab(
                         localTabGroupId, movedTab.getId(), positionInGroup);
             }
 
             @Override
-            public void willMoveTabOutOfGroup(Tab movedTab, @Nullable Token destinationTabGroupId) {
+            public void willMoveTabOutOfGroup(Tab movedTab) {
                 if (!mIsObserving) return;
                 LogUtils.log(TAG, "willMoveTabOutOfGroup, tab id = " + movedTab.getId());
 
@@ -279,13 +290,10 @@ public final class TabGroupSyncLocalObserver {
             }
 
             @Override
-            public void didCreateNewGroup(Tab destinationTab, TabGroupModelFilter filter) {
+            public void onTabGroupCreated(Token tabGroupId) {
                 if (!mIsObserving) return;
-                LogUtils.log(TAG, "didCreateNewGroup");
-                LocalTabGroupId localTabGroupId =
-                        assertNonNull(
-                                TabGroupSyncUtils.getLocalTabGroupId(
-                                        mTabGroupModelFilter, destinationTab.getTabGroupId()));
+                LogUtils.log(TAG, "onTabGroupCreated");
+                LocalTabGroupId localTabGroupId = new LocalTabGroupId(tabGroupId);
                 if (groupExistsInSync(localTabGroupId)) return;
 
                 mRemoteTabGroupMutationHelper.createRemoteTabGroup(localTabGroupId);
@@ -307,13 +315,9 @@ public final class TabGroupSyncLocalObserver {
 
             @Override
             public void didRemoveTabGroup(
-                    int oldRootId,
-                    @Nullable Token oldTabGroupId,
-                    @DidRemoveTabGroupReason int removalReason) {
+                    Token oldTabGroupId, @DidRemoveTabGroupReason int removalReason) {
                 if (!mIsObserving) return;
-                LogUtils.log(TAG, "didRemoveTabGroup, oldRootId " + oldRootId);
-                if (oldTabGroupId == null) return;
-
+                LogUtils.log(TAG, "didRemoveTabGroup, oldTabGroupId = " + oldTabGroupId);
                 LocalTabGroupId localTabGroupId = new LocalTabGroupId(oldTabGroupId);
                 if (removalReason == DidRemoveTabGroupReason.MERGE
                         || removalReason == DidRemoveTabGroupReason.UNGROUP) {
@@ -323,20 +327,45 @@ public final class TabGroupSyncLocalObserver {
         };
     }
 
-    private void updateVisualData(@Nullable LocalTabGroupId tabGroupId) {
+    private void updateVisualData(Token tabGroupId) {
         // During group creation from sync, we set the title and color before the group is actually
-        // created. Hence, tab group ID could be null.
-        if (tabGroupId == null) return;
-        mRemoteTabGroupMutationHelper.updateVisualData(tabGroupId);
+        // created.
+        if (!mTabModel.containsTabGroup(tabGroupId)) return;
+        mRemoteTabGroupMutationHelper.updateVisualData(new LocalTabGroupId(tabGroupId));
     }
 
     private boolean groupExistsInSync(LocalTabGroupId localTabGroupId) {
         return mTabGroupSyncService.getGroup(localTabGroupId) != null;
     }
 
-    private @Nullable SavedTabGroupTab getSavedTab(SavedTabGroup savedGroup, int tabId) {
+    private void reconcilePendingTab(LocalTabGroupId localTabGroupId, Tab tab) {
+        assert groupExistsInSync(localTabGroupId);
+        SavedTabGroup savedGroup = assertNonNull(mTabGroupSyncService.getGroup(localTabGroupId));
+
+        @TabId int replacedId = TabGroupSyncPendingReconciliation.getReplacedLocalTabId(tab);
+        assert replacedId != Tab.INVALID_TAB_ID;
+        SavedTabGroupTab targetSavedTab = getSavedTab(savedGroup, replacedId);
+        assert targetSavedTab != null;
+
+        targetSavedTab.localId = tab.getId();
+        mTabGroupSyncService.updateLocalTabId(
+                localTabGroupId, assertNonNull(targetSavedTab.syncId), tab.getId());
+        Pair<GURL, String> urlAndTitle =
+                TabGroupSyncUtils.getFilteredUrlAndTitle(tab.getUrl(), tab.getTitle());
+        mTabGroupSyncService.updateTab(
+                localTabGroupId,
+                tab.getId(),
+                urlAndTitle.second,
+                urlAndTitle.first,
+                mTabModel.getIndexOfTabInGroup(tab));
+        TabGroupSyncPendingReconciliation.clear(tab);
+    }
+
+    private @Nullable SavedTabGroupTab getSavedTab(SavedTabGroup savedGroup, @TabId int tabId) {
         for (SavedTabGroupTab savedTab : savedGroup.savedTabs) {
-            if (savedTab.localId != null && savedTab.localId == tabId) return savedTab;
+            if (savedTab.localId != null && savedTab.localId == tabId) {
+                return savedTab;
+            }
         }
         return null;
     }

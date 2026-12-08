@@ -132,7 +132,7 @@ class FrameInjectingDemuxerStream
   // Called by |current_buffer_provider_->ReadBufferAsync()|.
   void OnNewBuffer(scoped_refptr<media::DecoderBuffer> buffer) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-    DCHECK(!!pending_read_cb_ != was_read_aborted_);
+    CHECK(!!pending_read_cb_ != was_read_aborted_, base::NotFatalUntil::M163);
 
     was_read_aborted_ = false;
     if (!pending_read_cb_) {
@@ -155,7 +155,7 @@ class FrameInjectingDemuxerStream
   // Called by |current_buffer_provider_->GetConfigAsync()|.
   void OnNewConfig(ConfigType config) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-    DCHECK(!!pending_read_cb_ != was_read_aborted_);
+    CHECK(!!pending_read_cb_ != was_read_aborted_, base::NotFatalUntil::M163);
 
     decoder_config_ = std::move(config);
     was_read_aborted_ = false;
@@ -203,8 +203,9 @@ class FrameInjectingDemuxerStream
   void Read(uint32_t /*count*/, ReadCB read_cb) final {
     DVLOG(3) << __func__;
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-    DCHECK(!pending_read_cb_);
-    DCHECK(!buffer_requester_ || current_buffer_provider_);
+    CHECK(!pending_read_cb_, base::NotFatalUntil::M163);
+    CHECK(!buffer_requester_ || current_buffer_provider_,
+          base::NotFatalUntil::M163);
 
     pending_read_cb_ = std::move(read_cb);
 
@@ -239,7 +240,10 @@ class FrameInjectingDemuxerStream
   }
 
   void EnableBitstreamConverter() final {
-    DCHECK(buffer_requester_);
+    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+    if (!buffer_requester_) {
+      return;
+    }
     is_bitstream_enable_in_progress_ = true;
     buffer_requester_->EnableBitstreamConverterAsync(base::BindOnce(
         &FrameInjectingDemuxerStream::OnBitstreamConverterEnabled,
@@ -312,45 +316,25 @@ class FrameInjectingVideoDemuxerStream final
 };
 
 FrameInjectingDemuxer::FrameInjectingDemuxer(
-    DemuxerConnector* demuxer_connector,
+    scoped_refptr<DemuxerStreamConfigBuffer> config_buffer,
     scoped_refptr<base::SequencedTaskRunner> media_task_runner)
     : media_task_runner_(std::move(media_task_runner)),
-      original_task_runner_(base::SequencedTaskRunner::GetCurrentDefault()),
-      demuxer_connector_(demuxer_connector),
-      weak_factory_(this) {
+      config_buffer_(std::move(config_buffer)) {
   DVLOG(1) << __func__;
-  DCHECK(demuxer_connector_);
+  CHECK(config_buffer_, base::NotFatalUntil::M163);
 }
 
 FrameInjectingDemuxer::~FrameInjectingDemuxer() {
   DVLOG(1) << __func__;
-
-  if (was_initialization_successful_) {
-    original_task_runner_->PostTask(
-        FROM_HERE, base::BindOnce(&DemuxerConnector::OnDemuxerDestroyed,
-                                  base::Unretained(demuxer_connector_)));
-  }
-}
-
-void FrameInjectingDemuxer::OnStreamsInitialized(
-    mojom::AudioStreamInitializationInfoPtr audio_stream_info,
-    mojom::VideoStreamInitializationInfoPtr video_stream_info) {
-  DVLOG(1) << __func__;
-  DCHECK(!media_task_runner_->RunsTasksInCurrentSequence());
-
-  media_task_runner_->PostTask(
-      FROM_HERE,
-      base::BindOnce(&FrameInjectingDemuxer::OnStreamsInitializedOnMediaThread,
-                     weak_factory_.GetWeakPtr(), std::move(audio_stream_info),
-                     std::move(video_stream_info)));
 }
 
 void FrameInjectingDemuxer::OnStreamsInitializedOnMediaThread(
     mojom::AudioStreamInitializationInfoPtr audio_stream_info,
     mojom::VideoStreamInitializationInfoPtr video_stream_info) {
   DVLOG(1) << __func__;
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
-  DCHECK(initialized_cb_);
+  CHECK(media_task_runner_->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M163);
+  CHECK(initialized_cb_, base::NotFatalUntil::M163);
 
   if (!audio_stream_info && !video_stream_info) {
     std::move(initialized_cb_).Run(media::DEMUXER_ERROR_COULD_NOT_OPEN);
@@ -381,8 +365,9 @@ void FrameInjectingDemuxer::OnStreamsInitializedOnMediaThread(
 }
 
 void FrameInjectingDemuxer::OnStreamInitializationComplete() {
-  DCHECK_GE(pending_stream_initialization_callbacks_, 1);
-  DCHECK(initialized_cb_);
+  CHECK_GE(pending_stream_initialization_callbacks_, 1,
+           base::NotFatalUntil::M163);
+  CHECK(initialized_cb_, base::NotFatalUntil::M163);
 
   pending_stream_initialization_callbacks_--;
   if (pending_stream_initialization_callbacks_ != 0) {
@@ -393,11 +378,13 @@ void FrameInjectingDemuxer::OnStreamInitializationComplete() {
   std::move(initialized_cb_).Run(media::PIPELINE_OK);
 }
 
-std::vector<media::DemuxerStream*> FrameInjectingDemuxer::GetAllStreams() {
+std::vector<raw_ptr<media::DemuxerStream>>
+FrameInjectingDemuxer::GetAllStreams() {
   DVLOG(1) << __func__;
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  CHECK(media_task_runner_->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M163);
 
-  std::vector<media::DemuxerStream*> streams;
+  std::vector<raw_ptr<media::DemuxerStream>> streams;
   if (video_stream_) {
     streams.push_back(video_stream_.get());
   }
@@ -419,24 +406,28 @@ void FrameInjectingDemuxer::Initialize(
     media::DemuxerHost* host,
     media::PipelineStatusCallback status_cb) {
   DVLOG(1) << __func__;
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  CHECK(media_task_runner_->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M163);
   host_ = host;
 
   // Live streams have infinite duration.
   host_->SetDuration(media::kInfiniteDuration);
   initialized_cb_ = std::move(status_cb);
 
-  original_task_runner_->PostTask(
-      FROM_HERE, base::BindOnce(&DemuxerConnector::SetDemuxer,
-                                base::Unretained(demuxer_connector_),
-                                base::Unretained(this)));
+  config_buffer_->ReadConfigs(
+      media_task_runner_,
+      base::BindOnce(&FrameInjectingDemuxer::OnStreamsInitializedOnMediaThread,
+                     weak_factory_.GetWeakPtr()));
 }
 
 void FrameInjectingDemuxer::AbortPendingReads() {
   DVLOG(2) << __func__;
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  CHECK(media_task_runner_->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M163);
 
-  timestamp_tracker_->ResetPosition();
+  if (timestamp_tracker_) {
+    timestamp_tracker_->ResetPosition();
+  }
 
   if (audio_stream_) {
     audio_stream_->AbortPendingRead();
@@ -455,7 +446,9 @@ void FrameInjectingDemuxer::CancelPendingSeek(base::TimeDelta seek_time) {}
 // Not supported.
 void FrameInjectingDemuxer::Seek(base::TimeDelta time,
                                  media::PipelineStatusCallback status_cb) {
-  timestamp_tracker_->ResetPosition();
+  if (timestamp_tracker_) {
+    timestamp_tracker_->ResetPosition();
+  }
   std::move(status_cb).Run(media::PIPELINE_OK);
 }
 
@@ -465,7 +458,8 @@ bool FrameInjectingDemuxer::IsSeekable() const {
 
 void FrameInjectingDemuxer::Stop() {
   DVLOG(1) << __func__;
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  CHECK(media_task_runner_->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M163);
 
   if (audio_stream_) {
     audio_stream_.reset();
@@ -473,6 +467,7 @@ void FrameInjectingDemuxer::Stop() {
   if (video_stream_) {
     video_stream_.reset();
   }
+  weak_factory_.InvalidateWeakPtrs();
 }
 
 base::TimeDelta FrameInjectingDemuxer::GetStartTime() const {

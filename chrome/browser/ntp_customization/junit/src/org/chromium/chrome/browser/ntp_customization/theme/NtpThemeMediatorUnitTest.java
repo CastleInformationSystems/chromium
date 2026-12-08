@@ -63,6 +63,7 @@ import org.chromium.chrome.browser.ntp_customization.theme.theme_collections.Ntp
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.components.image_fetcher.ImageFetcher;
 import org.chromium.ui.modelutil.PropertyModel;
+import org.chromium.ui.test.util.MockitoHelper;
 import org.chromium.url.GURL;
 
 import java.util.ArrayList;
@@ -75,9 +76,8 @@ public class NtpThemeMediatorUnitTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
     @Mock private Profile mProfile;
-    @Mock private Callback<Bitmap> mOnImageSelectedCallback;
+    @Mock private NtpCustomizationUtils.OnImageLoadedCallback mOnImageSelectedCallback;
     @Mock private BottomSheetDelegate mBottomSheetDelegate;
-    @Mock private View mView;
     @Mock private NtpCustomizationConfigManager mNtpCustomizationConfigManager;
     @Mock private Uri mUri;
     @Mock private NtpThemeDelegate mNtpThemeDelegate;
@@ -88,6 +88,7 @@ public class NtpThemeMediatorUnitTest {
     private PropertyModel mThemePropertyModel;
     private NtpThemeMediator mMediator;
     private Context mContext;
+    private View mView;
 
     @Before
     public void setUp() {
@@ -95,7 +96,7 @@ public class NtpThemeMediatorUnitTest {
                 new ContextThemeWrapper(
                         ApplicationProvider.getApplicationContext(),
                         R.style.Theme_BrowserUI_DayNight);
-        when(mView.getContext()).thenReturn(mContext);
+        mView = new View(mContext);
         NtpCustomizationUtils.setImageFetcherForTesting(mImageFetcher);
 
         mBottomSheetPropertyModel =
@@ -152,8 +153,8 @@ public class NtpThemeMediatorUnitTest {
                         histogramName, BottomSheetType.CHROME_DEFAULT);
 
         mMediator.handleChromeDefaultSectionClick(mView);
-        verify(mNtpCustomizationConfigManager).onBackgroundReset();
-        verify(mNtpThemeCollectionManager).resetCustomBackground();
+        verify(mNtpCustomizationConfigManager).onBackgroundDataChanged(eq(mContext), eq(null));
+        verify(mNtpThemeCollectionManager).cancelPendingSelection();
         histogramWatcher.assertExpected();
     }
 
@@ -169,7 +170,7 @@ public class NtpThemeMediatorUnitTest {
                             return null;
                         })
                 .when(mNtpThemeCollectionManager)
-                .getBackgroundCollections(any(Callback.class));
+                .getBackgroundCollections(MockitoHelper.anyCallback());
 
         mMediator.handleThemeCollectionsSectionClick(mView);
 
@@ -186,6 +187,7 @@ public class NtpThemeMediatorUnitTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked") // any(Pair.class) widens to raw Pair.
     public void testSetLeadingIconFromBitmaps() {
         createMediator(true);
         Bitmap bitmap1 = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
@@ -266,7 +268,7 @@ public class NtpThemeMediatorUnitTest {
 
         mMediator.onUploadImageResult(null);
         histogramWatcher.assertExpected();
-        verify(mNtpThemeCollectionManager, never()).selectLocalBackgroundImage();
+        verify(mNtpThemeCollectionManager, never()).cancelPendingSelection();
     }
 
     @Test
@@ -279,7 +281,7 @@ public class NtpThemeMediatorUnitTest {
 
         mMediator.onUploadImageResult(mUri);
         histogramWatcher.assertExpected();
-        verify(mNtpThemeCollectionManager).selectLocalBackgroundImage();
+        verify(mNtpThemeCollectionManager).cancelPendingSelection();
     }
 
     private void createMediator(boolean shouldShowAlone) {
@@ -299,11 +301,11 @@ public class NtpThemeMediatorUnitTest {
     }
 
     @Test
-    public void testUpdateForChoosingDefaultOrChromeColorOption() {
+    public void testOnChromeColorSelected() {
         createMediator(true);
         reset(mThemePropertyModel);
 
-        mMediator.updateForChoosingDefaultOrChromeColorOption(CHROME_COLOR);
+        mMediator.onChromeColorSelected();
 
         verify(mThemePropertyModel)
                 .set(eq(IS_SECTION_SELECTED), eq(new Pair<>(CHROME_COLOR, true)));
@@ -313,13 +315,31 @@ public class NtpThemeMediatorUnitTest {
         verify(mThemePropertyModel)
                 .set(eq(IS_SECTION_SELECTED), eq(new Pair<>(THEME_COLLECTION, false)));
 
-        verify(mNtpThemeCollectionManager).resetCustomBackground();
+        verify(mNtpThemeCollectionManager).cancelPendingSelection();
+    }
+
+    @Test
+    public void testResetCustomizedTheme() {
+        createMediator(true);
+        reset(mThemePropertyModel);
+
+        mMediator.resetCustomizedTheme();
+
+        verify(mThemePropertyModel).set(eq(IS_SECTION_SELECTED), eq(new Pair<>(DEFAULT, true)));
+        verify(mThemePropertyModel)
+                .set(eq(IS_SECTION_SELECTED), eq(new Pair<>(CHROME_COLOR, false)));
+        verify(mThemePropertyModel)
+                .set(eq(IS_SECTION_SELECTED), eq(new Pair<>(IMAGE_FROM_DISK, false)));
+        verify(mThemePropertyModel)
+                .set(eq(IS_SECTION_SELECTED), eq(new Pair<>(THEME_COLLECTION, false)));
+
+        verify(mNtpThemeCollectionManager).cancelPendingSelection();
     }
 
     @Test
     public void testFetchImageOrRunCallback_withUrl() {
         createMediator(true);
-        Callback<Bitmap> callback = mock(Callback.class);
+        Callback<Bitmap> callback = MockitoHelper.mockCallback();
         GURL url = new GURL("http://test.com");
         mMediator.fetchImageOrRunCallback(mImageFetcher, url, callback);
         verify(mImageFetcher).fetchImage(any(), eq(callback));
@@ -357,7 +377,7 @@ public class NtpThemeMediatorUnitTest {
                             return null;
                         })
                 .when(mNtpThemeCollectionManager)
-                .getBackgroundCollections(any(Callback.class));
+                .getBackgroundCollections(MockitoHelper.anyCallback());
 
         mMediator.fetchAndSetThemeCollectionsLeadingIcon();
 

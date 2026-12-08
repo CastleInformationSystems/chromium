@@ -86,7 +86,7 @@ ci.builder(
             "debug_static_builder",
             "remoteexec",
             "arm64",
-            "webview_trichrome",
+            "webview_debug_package_name",
         ],
     ),
     targets = targets.bundle(
@@ -133,7 +133,7 @@ ci.builder(
             "minimal_symbols",
             "arm64",
             "strip_debug_info",
-            "webview_trichrome",
+            "webview_debug_package_name",
         ],
     ),
     targets = targets.bundle(
@@ -176,7 +176,7 @@ ci.builder(
             "debug_static_builder",
             "remoteexec",
             "x64",
-            "webview_trichrome",
+            "webview_debug_package_name",
             "webview_shell",
         ],
     ),
@@ -224,7 +224,7 @@ ci.builder(
             "minimal_symbols",
             "x64",
             "strip_debug_info",
-            "webview_trichrome",
+            "webview_debug_package_name",
             "webview_shell",
         ],
     ),
@@ -274,19 +274,20 @@ ci.thin_tester(
                 mixins = [
                     "15-desktop-x64-emulator",
                     "emulator-8-cores",
+                    "force-desktop-android",
                 ],
             ),
             targets.bundle(
                 targets = "android_desktop_isolated_script_tests",
                 mixins = [
                     "15-desktop-x64-emulator",
+                    "android_desktop_wpt_args",
                     "emulator-8-cores",
                 ],
             ),
         ],
         mixins = [
             "isolate_profile_data",
-            "retry_only_failed_tests",
         ],
         per_test_modifications = {
             "android_browsertests": targets.mixin(
@@ -294,22 +295,17 @@ ci.thin_tester(
                     "--test-launcher-filter-file=../../testing/buildbot/filters/android.desktop.emulator_15.android_browsertests.filter",
                     "--emulator-debug-tags=all",
                 ],
+                enable_rts_filtering = True,
                 swarming = targets.swarming(
                     shards = 50,
                 ),
             ),
-            "chrome_public_test_apk": targets.mixin(
-                args = [
-                    "--test-launcher-filter-file=../../testing/buildbot/filters/android.desktop.chrome_public_test_apk_desktop.filter",
-                    "--test-launcher-filter-file=../../testing/buildbot/filters/android.desktop.emulator_15.chrome_public_test_apk.filter",
-                ],
-            ),
             "chrome_public_test_apk_desktop": targets.mixin(
                 args = [
-                    "--test-launcher-filter-file=../../testing/buildbot/filters/android.desktop.chrome_public_test_apk_desktop.filter",
+                    "--annotation=Restriction=Desktop,Restriction=TabletOrDesktop,ImportantFormFactors=Desktop,ImportantFormFactors=TabletOrDesktop",
                 ],
                 swarming = targets.swarming(
-                    shards = 3,
+                    shards = 6,
                 ),
             ),
             "chrome_public_unit_test_apk": targets.mixin(
@@ -335,7 +331,9 @@ ci.thin_tester(
     targets_settings = targets.settings(
         os_type = targets.os_type.ANDROID,
     ),
+    builderless = True,
     cores = 8,
+    ssd = None,
     gardener_rotations = gardener_rotations.ANDROID,
     console_view_entry = consoles.console_view_entry(
         category = "tester|x64",

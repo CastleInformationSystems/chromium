@@ -23,6 +23,7 @@
 #include "base/check_deref.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/scoped_observation.h"
@@ -36,19 +37,19 @@
 #include "chrome/browser/ash/mahi/mahi_availability.h"
 #include "chrome/browser/ash/mahi/mahi_cache_manager.h"
 #include "chrome/browser/feedback/show_feedback_page.h"
-#include "chrome/browser/history/history_service_factory.h"
-#include "chrome/browser/manta/manta_service_factory.h"
-#include "chrome/browser/profiles/profile_manager.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
+#include "chromeos/ash/components/history/history_service_provider.h"
+#include "chromeos/ash/components/manta/manta_service_provider.h"
 #include "chromeos/ash/experiences/settings_ui/settings_app_manager.h"
 #include "chromeos/components/magic_boost/public/cpp/magic_boost_state.h"
 #include "chromeos/components/mahi/public/cpp/mahi_manager.h"
 #include "chromeos/components/mahi/public/cpp/mahi_media_app_content_manager.h"
 #include "chromeos/components/mahi/public/cpp/mahi_types.h"
 #include "chromeos/components/mahi/public/cpp/mahi_web_contents_manager.h"
-#include "chromeos/constants/chromeos_features.h"
 #include "chromeos/strings/grit/chromeos_strings.h"
+#include "components/account_id/account_id.h"
 #include "components/feedback/feedback_constants.h"
 #include "components/manta/manta_service.h"
 #include "components/session_manager/core/session.h"
@@ -102,8 +103,7 @@ void LogProviderCreationStatus(ProviderCreationStatus status) {
 std::optional<std::string> MaybeGetUrl(
     const chromeos::MahiPageInfo& mahi_page_info) {
   // Do not send the fake URL of media app PDF files.
-  return chromeos::features::IsMahiSendingUrl() &&
-                 !mahi_page_info.url.spec().starts_with(kMediaAppPDFUrlPrefix)
+  return !mahi_page_info.url.spec().starts_with(kMediaAppPDFUrlPrefix)
              ? std::make_optional(mahi_page_info.url.spec())
              : std::nullopt;
 }
@@ -188,14 +188,18 @@ MahiResponseStatus GetMahiResponseStatusFromMantaStatus(
 }
 
 std::unique_ptr<manta::MahiProvider> CreateProvider() {
-  Profile* profile = ProfileManager::GetActiveUserProfile();
-  if (!profile) {
+  // TODO(crbug.com/278643115): Take the account_id from the callers.
+  const auto* session =
+      session_manager::SessionManager::Get()->GetActiveSession();
+  if (!session ||
+      !ash::BrowserContextHelper::Get()->GetBrowserContextByAccountId(
+          session->account_id())) {
     LogProviderCreationStatus(ProviderCreationStatus::kProfileUnavailable);
     return nullptr;
   }
 
   if (manta::MantaService* service =
-          manta::MantaServiceFactory::GetForProfile(profile)) {
+          ash::MantaServiceProvider::Get().Find(session->account_id())) {
     auto provider = service->CreateMahiProvider();
     if (!provider) {
       LogProviderCreationStatus(
@@ -224,10 +228,14 @@ bool IsMahiApproved() {
 
 namespace ash {
 
-MahiManagerImpl::MahiManagerImpl()
-    : cache_manager_(std::make_unique<MahiCacheManager>()),
+MahiManagerImpl::MahiManagerImpl(
+    const variations::VariationsService* variations_service)
+    : variations_service_(CHECK_DEREF(variations_service)),
+      cache_manager_(std::make_unique<MahiCacheManager>()),
       mahi_nudge_controller_(std::make_unique<MahiNudgeController>()) {
   magic_boost_state_observation_.Observe(chromeos::MagicBoostState::Get());
+  CHECK(SessionController::Get());
+  session_observation_.Observe(SessionController::Get());
 }
 
 MahiManagerImpl::~MahiManagerImpl() {
@@ -609,9 +617,16 @@ void MahiManagerImpl::OpenFeedbackDialog() {
   base::DictValue ai_metadata;
   ai_metadata.Set(feedback::kMahiMetadataKey, "true");
 
+  // TODO(crbug.com/278643115): Take the account_id from the callers.
+  const auto* session =
+      session_manager::SessionManager::Get()->GetActiveSession();
+  CHECK(session);
+  Profile* profile = Profile::FromBrowserContext(
+      ash::BrowserContextHelper::Get()->GetBrowserContextByAccountId(
+          session->account_id()));
   chrome::ShowFeedbackPage(
-      /*browser=*/chrome::FindBrowserWithProfile(
-          ProfileManager::GetActiveUserProfile()),
+      /*browser=*/ProfileBrowserCollection::GetForProfile(profile)
+          ->GetLastActiveBrowser(),
       /*source=*/feedback::kFeedbackSourceAI, description_template,
       /*description_placeholder_text=*/
       base::UTF16ToUTF8(
@@ -625,6 +640,7 @@ void MahiManagerImpl::OpenMahiPanel(int64_t display_id,
                                     const gfx::Rect& mahi_menu_bounds) {
   ui_controller_.OpenMahiPanel(display_id, mahi_menu_bounds,
                                /*elucidation_in_use=*/false);
+  ObservePanelWidget();
 }
 
 void MahiManagerImpl::OpenMahiPanelForElucidation(
@@ -632,11 +648,12 @@ void MahiManagerImpl::OpenMahiPanelForElucidation(
     const gfx::Rect& mahi_menu_bounds) {
   ui_controller_.OpenMahiPanel(display_id, mahi_menu_bounds,
                                /*elucidation_in_use=*/true);
+  ObservePanelWidget();
 }
 
 bool MahiManagerImpl::IsEnabled() {
-  return (mahi_availability::IsMahiAvailable().has_value() &&
-          mahi_availability::IsMahiAvailable().value()) &&
+  return mahi_availability::IsMahiAvailable(variations_service_.get())
+             .value_or(false) &&
          chromeos::MagicBoostState::Get()->hmr_enabled().value_or(false);
 }
 
@@ -750,6 +767,49 @@ void MahiManagerImpl::OnIsDeleting() {
   magic_boost_state_observation_.Reset();
 }
 
+void MahiManagerImpl::OnActiveUserSessionChanged(const AccountId& account_id) {
+  weak_ptr_factory_for_requests_.InvalidateWeakPtrs();
+  cache_manager_->ClearCache();
+}
+
+void MahiManagerImpl::OnWidgetClosing(views::Widget* widget) {
+  MaybeClearPanelState(widget);
+}
+
+void MahiManagerImpl::OnWidgetDestroying(views::Widget* widget) {
+  panel_widget_observations_.RemoveObservation(widget);
+  MaybeClearPanelState(widget);
+}
+
+void MahiManagerImpl::MaybeClearPanelState(views::Widget* widget) {
+  // Keep the state if `widget` was replaced by a newly opened panel.
+  views::Widget* panel_widget = ui_controller_.mahi_panel_widget();
+  if (panel_widget && panel_widget != widget) {
+    return;
+  }
+
+  // Discard in-flight requests for the closing panel so late responses do not
+  // repopulate panel state or hit CHECKs on cleared fields.
+  weak_ptr_factory_for_requests_.InvalidateWeakPtrs();
+
+  // Release the panel's page content, which can be several MB, and the
+  // other panel state once the panel is closed.
+  current_panel_content_ = chromeos::MahiPageContent();
+  current_panel_info_ = chromeos::MahiPageInfo();
+  current_panel_qa_.clear();
+  current_selected_text_.reset();
+  latest_summary_.clear();
+  latest_elucidation_.clear();
+}
+
+void MahiManagerImpl::ObservePanelWidget() {
+  views::Widget* panel_widget = ui_controller_.mahi_panel_widget();
+  if (panel_widget &&
+      !panel_widget_observations_.IsObservingSource(panel_widget)) {
+    panel_widget_observations_.AddObservation(panel_widget);
+  }
+}
+
 bool MahiManagerImpl::MaybeInitializeAndDiscardPendingRequests() {
   if (!mahi_provider_) {
     mahi_provider_ = CreateProvider();
@@ -769,13 +829,17 @@ bool MahiManagerImpl::MaybeInitializeAndDiscardPendingRequests() {
 }
 
 void MahiManagerImpl::MaybeObserveHistoryService() {
-  Profile* profile = ProfileManager::GetActiveUserProfile();
-  if (!profile) {
+  const session_manager::Session* session =
+      session_manager::SessionManager::Get()->GetActiveSession();
+  // TODO(crbug.com/447287122): Production always has an active session here, so
+  // this should CHECK(session); it returns early only because
+  // MahiManagerImplTest (NoSessionAshTestBase) reaches here without one.
+  if (!session) {
     return;
   }
 
   history::HistoryService* service =
-      HistoryServiceFactory::GetForProfileWithoutCreating(profile);
+      ash::HistoryServiceProvider::Get().Find(session->account_id());
   if (service && !scoped_history_service_observer_.IsObserving()) {
     scoped_history_service_observer_.Observe(service);
   }
@@ -865,7 +929,7 @@ void MahiManagerImpl::OnGetPageContentForSummary(
     return;
   }
 
-  std::optional<std::string> context = std::nullopt;
+  std::optional<std::string> context;
   if (current_selected_text_ != std::nullopt) {
     context = base::UTF16ToUTF8(current_panel_content_.page_content);
   }

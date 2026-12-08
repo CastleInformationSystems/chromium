@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "base/containers/span.h"
+#include "base/memory/raw_ptr.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
 #include "services/network/public/cpp/permissions_policy/permissions_policy_declaration.h"
@@ -178,6 +179,12 @@ class OriginTrialContextTest : public testing::Test {
   }
 
   std::unique_ptr<Vector<mojom::blink::OriginTrialFeature>>
+  GetInheritedTrialFeatures() {
+    return execution_context_->GetOriginTrialContext()
+        ->GetInheritedTrialFeatures();
+  }
+
+  std::unique_ptr<Vector<mojom::blink::OriginTrialFeature>>
   GetEnabledNavigationFeatures() {
     return execution_context_->GetOriginTrialContext()
         ->GetEnabledNavigationFeatures();
@@ -198,7 +205,8 @@ class OriginTrialContextTest : public testing::Test {
 
  protected:
   test::TaskEnvironment task_environment_;
-  MockTokenValidator* token_validator_;
+  raw_ptr<MockTokenValidator, UnprotectedInRelease | DanglingUntriaged>
+      token_validator_;
   Persistent<NullExecutionContext> execution_context_;
 };
 
@@ -456,6 +464,78 @@ TEST_F(OriginTrialContextTest, ActivateNavigationFeature) {
       mojom::blink::OriginTrialFeature::kOriginTrialsSampleAPINavigation));
   EXPECT_FALSE(ActivateNavigationFeature(
       mojom::blink::OriginTrialFeature::kOriginTrialsSampleAPI));
+  EXPECT_TRUE(IsFeatureEnabled(
+      mojom::blink::OriginTrialFeature::kOriginTrialsSampleAPINavigation));
+  EXPECT_FALSE(IsFeatureEnabled(
+      mojom::blink::OriginTrialFeature::kOriginTrialsSampleAPI));
+}
+
+TEST_F(OriginTrialContextTest, GetInheritedTrialFeaturesAndWorkerActivation) {
+  EXPECT_EQ(nullptr, GetInheritedTrialFeatures());
+
+  // Navigation-activated features are enabled in this context, but are not
+  // part of `enabled_features_` returned by `GetInheritedTrialFeatures()`.
+  EXPECT_TRUE(ActivateNavigationFeature(
+      mojom::blink::OriginTrialFeature::kOriginTrialsSampleAPINavigation));
+  EXPECT_EQ(nullptr, GetInheritedTrialFeatures());
+
+  UpdateSecurityOrigin(kFrobulateEnabledOrigin);
+  AddTokenWithResponse(kFrobulateTrialName, OriginTrialTokenStatus::kSuccess);
+  // Adding an already-enabled feature again should not produce duplicates.
+  execution_context_->GetOriginTrialContext()->AddFeature(
+      mojom::blink::OriginTrialFeature::kOriginTrialsSampleAPI);
+
+  std::unique_ptr<Vector<mojom::blink::OriginTrialFeature>> inherited =
+      GetInheritedTrialFeatures();
+  ASSERT_NE(nullptr, inherited);
+  EXPECT_EQ(2u, inherited->size());
+  EXPECT_TRUE(inherited->Contains(
+      mojom::blink::OriginTrialFeature::kOriginTrialsSampleAPI));
+  EXPECT_TRUE(inherited->Contains(
+      mojom::blink::OriginTrialFeature::kOriginTrialsSampleAPIImplied));
+
+  ScopedNullExecutionContext worker_context;
+  OriginTrialContext* worker_ot_context =
+      worker_context.GetExecutionContext().GetOriginTrialContext();
+  worker_ot_context->ActivateWorkerInheritedFeatures(*inherited);
+  EXPECT_TRUE(worker_ot_context->IsFeatureEnabled(
+      mojom::blink::OriginTrialFeature::kOriginTrialsSampleAPI));
+  EXPECT_TRUE(worker_ot_context->IsFeatureEnabled(
+      mojom::blink::OriginTrialFeature::kOriginTrialsSampleAPIImplied));
+  EXPECT_FALSE(worker_ot_context->IsFeatureEnabled(
+      mojom::blink::OriginTrialFeature::kNonExisting));
+}
+
+TEST_F(OriginTrialContextTest, InstallAndReinitializeFeaturesIdempotent) {
+  auto page_holder = std::make_unique<DummyPageHolder>();
+  LocalDOMWindow* window = page_holder->GetFrame().DomWindow();
+  OriginTrialContext* context = window->GetOriginTrialContext();
+
+  // No-op when neither enabled nor navigation-activated features are present.
+  context->InitializePendingFeatures();
+  EXPECT_FALSE(context->IsFeatureEnabled(
+      mojom::blink::OriginTrialFeature::kOriginTrialsSampleAPI));
+
+  context->AddFeature(mojom::blink::OriginTrialFeature::kOriginTrialsSampleAPI);
+  context->ActivateNavigationFeaturesFromInitiator(
+      {mojom::blink::OriginTrialFeature::kOriginTrialsSampleAPINavigation});
+  EXPECT_TRUE(context->IsFeatureEnabled(
+      mojom::blink::OriginTrialFeature::kOriginTrialsSampleAPI));
+  EXPECT_TRUE(context->IsFeatureEnabled(
+      mojom::blink::OriginTrialFeature::kOriginTrialsSampleAPINavigation));
+  EXPECT_TRUE(context->IsNavigationFeatureActivated(
+      mojom::blink::OriginTrialFeature::kOriginTrialsSampleAPINavigation));
+  EXPECT_FALSE(context->IsNavigationFeatureActivated(
+      mojom::blink::OriginTrialFeature::kOriginTrialsSampleAPI));
+
+  // Re-adding and re-initializing already-installed features should remain
+  // enabled without errors.
+  context->AddFeature(mojom::blink::OriginTrialFeature::kOriginTrialsSampleAPI);
+  context->InitializePendingFeatures();
+  EXPECT_TRUE(context->IsFeatureEnabled(
+      mojom::blink::OriginTrialFeature::kOriginTrialsSampleAPI));
+  EXPECT_TRUE(context->IsFeatureEnabled(
+      mojom::blink::OriginTrialFeature::kOriginTrialsSampleAPINavigation));
 }
 
 TEST_F(OriginTrialContextTest, GetTokenExpiryTimeIgnoresIrrelevantTokens) {
@@ -545,29 +625,6 @@ TEST_F(OriginTrialContextTest, ImpliedFeatureExpiryTimesAreUpdated) {
           mojom::blink::OriginTrialFeature::kOriginTrialsSampleAPIImplied));
 }
 
-TEST_F(OriginTrialContextTest, SettingFeatureUpdatesDocumentSettings) {
-  // Create a page holder window/document with an OriginTrialContext.
-  auto page_holder = std::make_unique<DummyPageHolder>();
-  LocalDOMWindow* window = page_holder->GetFrame().DomWindow();
-  OriginTrialContext* context = window->GetOriginTrialContext();
-
-  // Force-disabled the AutoDarkMode feature in the page holder's settings.
-  ASSERT_TRUE(page_holder->GetDocument().GetSettings());
-  page_holder->GetDocument().GetSettings()->SetForceDarkModeEnabled(false);
-
-  // Enable a settings-based origin trial API ("AutoDarkMode").
-  context->AddFeature(mojom::blink::OriginTrialFeature::kAutoDarkMode);
-  EXPECT_TRUE(context->IsFeatureEnabled(
-      mojom::blink::OriginTrialFeature::kAutoDarkMode));
-
-  // Expect the AutoDarkMode setting to have been enabled.
-  EXPECT_TRUE(
-      page_holder->GetDocument().GetSettings()->GetForceDarkModeEnabled());
-
-  // TODO(crbug.com/1260410): Switch this test away from using the AutoDarkMode
-  // feature towards an OriginTrialsSampleAPI* feature.
-}
-
 // This test ensures that the feature and token data are correctly mapped. The
 // assertions mirror the code that is used to send origin trial overrides to the
 // browser process via RuntimeFeatureStateOverrideContext's IPC.
@@ -639,9 +696,9 @@ TEST_F(OriginTrialContextDevtoolsTest, DependentFeatureNotEnabled) {
   // will disable the origin trial. If you delete the following trial or
   // `base::Feature`, update these to another case that appears inside
   // `OriginTrialContext::CanEnableTrialFromName()`.
-  static constexpr char kTrialName[] = "SoftNavigationHeuristics";
-  const base::Feature& feature = blink::features::kSoftNavigationDetection;
-  auto ot_feature = mojom::blink::OriginTrialFeature::kSoftNavigationHeuristics;
+  static constexpr char kTrialName[] = "UserMediaElement";
+  const base::Feature& feature = blink::features::kUserMediaElement;
+  auto ot_feature = mojom::blink::OriginTrialFeature::kUserMediaElementLegacy;
 
   UpdateSecurityOrigin(kFrobulateEnabledOrigin);
 
@@ -651,6 +708,32 @@ TEST_F(OriginTrialContextDevtoolsTest, DependentFeatureNotEnabled) {
   AddTokenWithResponse(kTrialName, OriginTrialTokenStatus::kSuccess);
 
   EXPECT_FALSE(IsFeatureEnabled(ot_feature));
+  HashMap<String, OriginTrialResult> origin_trial_results =
+      GetOriginTrialResultsForDevtools();
+  EXPECT_EQ(origin_trial_results.size(), 1u);
+  ExpectTrialResultContains(
+      origin_trial_results, kTrialName, OriginTrialStatus::kTrialNotAllowed,
+      {{OriginTrialTokenStatus::kSuccess, /* token_parsable */ true}});
+}
+
+TEST_F(OriginTrialContextDevtoolsTest,
+       RTCDiagnosticLoggingTrialNotAllowedWhenBaseFeatureDisabled) {
+  // The browser process rejects RTCLoggingDispatcher messages (and kills the
+  // renderer) when the RTCDiagnosticLogging base::Feature is disabled, so the
+  // origin trial must not be able to expose the API in that case.
+  static constexpr char kTrialName[] = "RTCDiagnosticLogging";
+
+  UpdateSecurityOrigin(kFrobulateEnabledOrigin);
+
+  base::test::ScopedFeatureList feature_list_;
+  feature_list_.InitAndDisableFeature(blink::features::kRTCDiagnosticLogging);
+
+  AddTokenWithResponse(kTrialName, OriginTrialTokenStatus::kSuccess);
+
+  EXPECT_FALSE(IsFeatureEnabled(
+      mojom::blink::OriginTrialFeature::kRTCDiagnosticLogging));
+  EXPECT_FALSE(IsFeatureEnabled(
+      mojom::blink::OriginTrialFeature::kRTCLegacyDiagnosticLogging));
   HashMap<String, OriginTrialResult> origin_trial_results =
       GetOriginTrialResultsForDevtools();
   EXPECT_EQ(origin_trial_results.size(), 1u);

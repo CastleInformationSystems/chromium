@@ -22,13 +22,14 @@
 #define THIRD_PARTY_BLINK_RENDERER_CORE_LAYOUT_SVG_LAYOUT_SVG_TRANSFORMABLE_CONTAINER_H_
 
 #include "third_party/blink/renderer/core/layout/svg/layout_svg_container.h"
+#include "ui/gfx/geometry/transform.h"
 #include "ui/gfx/geometry/vector2d_f.h"
 
 namespace blink {
 
 class SVGGraphicsElement;
 
-class LayoutSVGTransformableContainer final : public LayoutSVGContainer {
+class LayoutSVGTransformableContainer : public LayoutSVGContainer {
  public:
   explicit LayoutSVGTransformableContainer(SVGGraphicsElement*);
 
@@ -42,18 +43,29 @@ class LayoutSVGTransformableContainer final : public LayoutSVGContainer {
     NOT_DESTROYED();
     return additional_translation_;
   }
-
- private:
-  void StyleDidChange(StyleDifference,
-                      const ComputedStyle* old_style,
-                      const StyleChangeContext&) override;
-  void WillBeDestroyed() override;
-  SVGTransformChange UpdateLocalTransform(
-      const gfx::RectF& reference_box) override;
   AffineTransform LocalSVGTransform() const override {
     NOT_DESTROYED();
     return local_transform_;
   }
+
+  // The local transform (CSS transform, motion transform and the <use>
+  // element x/y translation), preserving 3D components. LocalSVGTransform()
+  // is the flattened version of this.
+  gfx::Transform ComputeLocalTransform3D(const gfx::RectF& reference_box) const;
+
+  virtual bool HasAdditionalTransform() const {
+    NOT_DESTROYED();
+    return !additional_translation_.IsZero();
+  }
+
+ protected:
+  void StyleDidChange(StyleDifference,
+                      const ComputedStyle* old_style,
+                      const ComputedStyle& new_style,
+                      const StyleChangeContext&) override;
+  void WillBeDestroyed(const ComputedStyle*) override;
+  SVGTransformChange UpdateLocalTransform(
+      const gfx::RectF& reference_box) override;
 
   AffineTransform local_transform_;
   gfx::Vector2dF additional_translation_;

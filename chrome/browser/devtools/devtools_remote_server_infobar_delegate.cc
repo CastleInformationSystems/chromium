@@ -15,20 +15,21 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "chrome/browser/devtools/global_confirm_info_bar.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_navigator.h"
-#include "chrome/browser/ui/browser_navigator_params.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/infobars/core/confirm_infobar_delegate.h"
 #include "components/infobars/core/infobar_delegate.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/gfx/text_constants.h"
 #include "ui/strings/grit/ui_strings.h"
 
-DevToolsRemoteServerInfobarDelegate::DevToolsRemoteServerInfobarDelegate(
-    Browser* browser)
-    : browser_(browser) {}
+DevToolsRemoteServerInfobarDelegate::DevToolsRemoteServerInfobarDelegate() =
+    default;
 
 DevToolsRemoteServerInfobarDelegate::~DevToolsRemoteServerInfobarDelegate() =
     default;
@@ -65,10 +66,14 @@ std::u16string DevToolsRemoteServerInfobarDelegate::GetButtonLabel(
 
 bool DevToolsRemoteServerInfobarDelegate::Accept() {
   // See comment in GetButtons() above.
-  CHECK(browser_);
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->GetLastActiveBrowser();
+  if (!browser) {
+    return ConfirmInfoBarDelegate::Accept();
+  }
   GURL internal_url("chrome://inspect#remote-debugging");
-  NavigateParams params(browser_, internal_url, ui::PAGE_TRANSITION_LINK);
-  params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  NavigateParams params(browser, internal_url, ui::PAGE_TRANSITION_LINK);
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
   Navigate(&params);
   return ConfirmInfoBarDelegate::Accept();
 }

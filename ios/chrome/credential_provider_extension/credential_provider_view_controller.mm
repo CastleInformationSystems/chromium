@@ -12,6 +12,7 @@
 #import "base/ios/block_types.h"
 #import "base/not_fatal_until.h"
 #import "base/notreached.h"
+#import "components/password_manager/core/common/browser_assisted_login_type.h"
 #import "components/webauthn/core/browser/passkey_model_utils.h"
 #import "components/webauthn/ios/passkey_types.h"
 #import "ios/chrome/common/app_group/app_group_metrics.h"
@@ -28,6 +29,7 @@
 #import "ios/chrome/common/ui/colors/semantic_color_names.h"
 #import "ios/chrome/common/ui/confirmation_alert/confirmation_alert_action_handler.h"
 #import "ios/chrome/common/ui/reauthentication/reauthentication_module.h"
+#import "ios/chrome/common/ui/reauthentication/reauthentication_protocol.h"
 #import "ios/chrome/common/ui/util/constraints_ui_util.h"
 #import "ios/chrome/credential_provider_extension/account_verification_provider.h"
 #import "ios/chrome/credential_provider_extension/font_provider.h"
@@ -48,6 +50,7 @@
 #import "ios/components/credential_provider_extension/password_util.h"
 
 using app_group::UserDefaultsStringForKey;
+using webauthn::PasskeyUserVerificationStatus;
 
 namespace {
 
@@ -76,22 +79,14 @@ enum class PasskeyCreationEligibility {
   kExcludedPasskey,
 };
 
-enum class PasskeyUserVerificationStatus {
-  kNotRequired,
-  kRequired,
-  kCompleted
-};
-
 }  // namespace
 
-// TODO(crbug.com/454307667): Add unit tests for the whole file.
 @interface CredentialProviderViewController () <
     ConfirmationAlertActionHandler,
     CredentialResponseHandler,
+    MultiProfilePasskeyCreationViewControllerDelegate,
     PasskeyKeychainProviderBridgeDelegate,
     PasskeyWelcomeScreenViewControllerDelegate,
-    MultiProfilePasskeyCreationViewControllerDelegate,
-    SuccessfulReauthTimeAccessor,
     UIAdaptivePresentationControllerDelegate>
 
 // Interface for the persistent credential store.
@@ -104,18 +99,16 @@ enum class PasskeyUserVerificationStatus {
 // enable the extension.
 @property(nonatomic, strong) ConsentCoordinator* consentCoordinator;
 
-// Date kept for ReauthenticationModule.
-@property(nonatomic, strong) NSDate* lastSuccessfulReauthTime;
-
 // Reauthentication Module used for reauthentication.
-@property(nonatomic, strong) ReauthenticationModule* reauthenticationModule;
+@property(nonatomic, strong) id<ReauthenticationProtocol>
+    reauthenticationModule;
 
 // Interface for `reauthenticationModule`, handling mostly the case when no
 // hardware for authentication is available.
 @property(nonatomic, strong) ReauthenticationHandler* reauthenticationHandler;
 
-// Interface for verified that accounts are still valid.
-@property(nonatomic, strong) AccountVerificationProvider* accountVerificator;
+// Interface for verifying that accounts are still valid.
+@property(nonatomic, strong) id<AccountVerificationProvider> accountVerificator;
 
 // Loading indicator used for user validation, which APIs can take a long time.
 @property(nonatomic, strong) UIActivityIndicatorView* activityIndicatorView;
@@ -161,9 +154,18 @@ enum class PasskeyUserVerificationStatus {
 
   UINavigationBar* navigationBar = [self createNavigationBar];
   [self.view addSubview:navigationBar];
-  AddSameConstraintsToSides(
-      navigationBar, self.view.safeAreaLayoutGuide,
-      LayoutSides::kTrailing | LayoutSides::kTop | LayoutSides::kLeading);
+  AddSameConstraintsToSides(navigationBar, self.view.safeAreaLayoutGuide,
+                            LayoutSides::kTop | LayoutSides::kHorizontal);
+
+  NSNotificationCenter* defaultCenter = [NSNotificationCenter defaultCenter];
+  [defaultCenter addObserver:self
+                    selector:@selector(extensionDidEnterBackground)
+                        name:UIApplicationDidEnterBackgroundNotification
+                      object:nil];
+  [defaultCenter addObserver:self
+                    selector:@selector(extensionDidEnterBackground)
+                        name:NSExtensionHostDidEnterBackgroundNotification
+                      object:nil];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -324,9 +326,8 @@ enum class PasskeyUserVerificationStatus {
   }
 }
 
-// Only available in iOS 18.0+.
 - (void)performPasskeyRegistrationWithoutUserInteractionIfPossible:
-    (ASPasskeyCredentialRequest*)registrationRequest API_AVAILABLE(ios(18.0)) {
+    (ASPasskeyCredentialRequest*)registrationRequest {
   PasskeyRequestDetails* passkeyRequestDetails =
       [self passkeyDetailsFromConditionalCreateRequest:registrationRequest];
   if (![passkeyRequestDetails
@@ -382,13 +383,7 @@ enum class PasskeyUserVerificationStatus {
       [self exitWithErrorCode:ASExtensionErrorCodeFailed];
       return;
     case PasskeyCreationEligibility::kExcludedPasskey:
-      // Note: ASExtensionErrorCodeMatchedExcludedCredential is iOS 18.0+ only,
-      // but so is the excludedCredentials array, so we can't reach this point
-      // if the iOS version is below 18.0, which is why there's no need for an
-      // else statement.
-      if (@available(iOS 18.0, *)) {
-        [self exitWithErrorCode:ASExtensionErrorCodeMatchedExcludedCredential];
-      }
+      [self exitWithErrorCode:ASExtensionErrorCodeMatchedExcludedCredential];
       return;
     case PasskeyCreationEligibility::kCanCreateWithUserInteraction:
       if ([self isUsingMultiProfile]) {
@@ -409,9 +404,6 @@ enum class PasskeyUserVerificationStatus {
 
 - (void)reportUnknownPublicKeyCredentialForRelyingParty:(NSString*)relyingParty
                                            credentialID:(NSData*)credentialID {
-  if (!IsSignalAPIEnabled()) {
-    return;
-  }
 
   NSArray<id<Credential>>* credentials = self.credentialStore.credentials;
   NSUInteger credentialIndex =
@@ -433,9 +425,6 @@ enum class PasskeyUserVerificationStatus {
 - (void)reportPublicKeyCredentialUpdateForRelyingParty:(NSString*)relyingParty
                                             userHandle:(NSData*)userHandle
                                                newName:(NSString*)newName {
-  if (!IsSignalAPIEnabled()) {
-    return;
-  }
 
   NSArray<id<Credential>>* credentials = self.credentialStore.credentials;
   NSUInteger credentialIndex =
@@ -467,9 +456,6 @@ enum class PasskeyUserVerificationStatus {
                                        acceptedCredentialIDs:
                                            (NSArray<NSData*>*)
                                                acceptedCredentialIDs {
-  if (!IsSignalAPIEnabled()) {
-    return;
-  }
 
   NSArray<id<Credential>>* credentials = self.credentialStore.credentials;
   NSUInteger credentialIndex =
@@ -528,15 +514,14 @@ enum class PasskeyUserVerificationStatus {
   return _reauthenticationHandler;
 }
 
-- (ReauthenticationModule*)reauthenticationModule {
+- (id<ReauthenticationProtocol>)reauthenticationModule {
   if (!_reauthenticationModule) {
-    _reauthenticationModule = [[ReauthenticationModule alloc]
-        initWithSuccessfulReauthTimeAccessor:self];
+    _reauthenticationModule = [[ReauthenticationModule alloc] init];
   }
   return _reauthenticationModule;
 }
 
-- (AccountVerificationProvider*)accountVerificator {
+- (id<AccountVerificationProvider>)accountVerificator {
   if (!_accountVerificator) {
     _accountVerificator = [[AccountVerificationProvider alloc] init];
   }
@@ -548,6 +533,7 @@ enum class PasskeyUserVerificationStatus {
     self.passkeyNavigationController = [[UINavigationController alloc] init];
     self.passkeyNavigationController.modalPresentationStyle =
         UIModalPresentationCurrentContext;
+    self.passkeyNavigationController.presentationController.delegate = self;
   }
   return _passkeyNavigationController;
 }
@@ -615,8 +601,7 @@ enum class PasskeyUserVerificationStatus {
 }
 
 - (void)completeExtensionConfigurationRequest {
-  [self.consentCoordinator stop];
-  self.consentCoordinator = nil;
+  [self cleanUpPresentedUI];
   [self.extensionContext completeExtensionConfigurationRequest];
 }
 
@@ -653,9 +638,10 @@ enum class PasskeyUserVerificationStatus {
 
 #pragma mark - PasskeyKeychainProviderBridgeDelegate
 
-- (void)performUserVerificationIfNeeded:(ProceduralBlock)completion {
+- (void)performUserVerificationIfNeeded:
+    (UserVerificationCompletionBlock)completion {
   if (_userVerificationStatus != PasskeyUserVerificationStatus::kRequired) {
-    completion();
+    completion(YES);
     return;
   }
 
@@ -663,9 +649,10 @@ enum class PasskeyUserVerificationStatus {
   [self
       reauthenticateIfNeededToAccessPasskeys:YES
                        withCompletionHandler:^(ReauthenticationResult result) {
-                         if (result != ReauthenticationResult::kFailure) {
-                           completion();
-                         } else {
+                         BOOL success =
+                             (result != ReauthenticationResult::kFailure);
+                         completion(success);
+                         if (!success) {
                            [weakSelf
                                exitWithErrorCode:ASExtensionErrorCodeFailed];
                          }
@@ -688,10 +675,6 @@ enum class PasskeyUserVerificationStatus {
 
 - (void)passkeyWelcomeScreenViewControllerShouldBeDismissed:
     (PasskeyWelcomeScreenViewController*)passkeyWelcomeScreenViewController {
-  if (self.passkeyNavigationController.topViewController ==
-      passkeyWelcomeScreenViewController) {
-    [self.passkeyNavigationController popViewControllerAnimated:YES];
-  }
   [self exitWithErrorCode:ASExtensionErrorCodeUserCanceled];
 }
 
@@ -716,13 +699,6 @@ enum class PasskeyUserVerificationStatus {
     }
     [weakSelf createPasskeyWithDetails:passkeyRequestDetails gaia:gaia];
   }];
-}
-
-#pragma mark - SuccessfulReauthTimeAccessor
-
-- (void)updateSuccessfulReauthTime {
-  self.lastSuccessfulReauthTime = [[NSDate alloc] init];
-  UpdateUMACountForKey(app_group::kCredentialExtensionReauthCount);
 }
 
 #pragma mark - UIAdaptivePresentationControllerDelegate
@@ -836,11 +812,10 @@ enum class PasskeyUserVerificationStatus {
 // or an access to passwords (when `NO`).
 - (void)reauthenticateIfNeededToAccessPasskeys:(BOOL)forPasskeys
                          withCompletionHandler:
-                             (void (^)(ReauthenticationResult))
-                                 completionHandler {
+                             (ReauthenticationResultBlock)completionHandler {
   __weak __typeof__(self) weakSelf = self;
   auto handlerWrapper = ^(ReauthenticationResult result) {
-    if (result == ReauthenticationResult::kSuccess) {
+    if (result != ReauthenticationResult::kFailure) {
       weakSelf.userVerificationStatus =
           PasskeyUserVerificationStatus::kCompleted;
     }
@@ -1019,15 +994,13 @@ enum class PasskeyUserVerificationStatus {
        credentialResponseHandler:self];
   self.listCoordinator.passkeyRequestDetails = _passkeyRequestDetails;
   [self.listCoordinator start];
-  UpdateUMACountForKey(app_group::kCredentialExtensionDisplayCount);
 }
 
 // Convenience wrapper for
 // -completeRequestWithSelectedCredential:completionHandler:.
 - (void)completeRequestWithSelectedCredential:
     (ASPasswordCredential*)credential {
-  [self.listCoordinator stop];
-  self.listCoordinator = nil;
+  [self cleanUpPresentedUI];
   [self.extensionContext completeRequestWithSelectedCredential:credential
                                              completionHandler:nil];
 }
@@ -1036,8 +1009,12 @@ enum class PasskeyUserVerificationStatus {
 // -completeAssertionRequestWithSelectedPasskeyCredential:completionHandler:.
 - (void)completeAssertionRequestWithSelectedPasskeyCredential:
     (ASPasskeyAssertionCredential*)credential {
-  [self.listCoordinator stop];
-  self.listCoordinator = nil;
+  UpdateHistogramCount(
+      @"PasswordManager.BrowserAssistedLogin.Type",
+      static_cast<int>(
+          password_manager::metrics_util::BrowserAssistedLoginType::
+              kPasskeyStoredInGPMFacilitatedThroughIOSUI));
+  [self cleanUpPresentedUI];
   [self.extensionContext
       completeAssertionRequestWithSelectedPasskeyCredential:credential
                                           completionHandler:nil];
@@ -1047,8 +1024,7 @@ enum class PasskeyUserVerificationStatus {
 // -completeRegistrationRequestWithSelectedPasskeyCredential:completionHandler:.
 - (void)completeRegistrationRequestWithSelectedPasskeyCredential:
     (ASPasskeyRegistrationCredential*)credential {
-  [self.listCoordinator stop];
-  self.listCoordinator = nil;
+  [self cleanUpPresentedUI];
   [self.extensionContext
       completeRegistrationRequestWithSelectedPasskeyCredential:credential
                                              completionHandler:nil];
@@ -1056,12 +1032,41 @@ enum class PasskeyUserVerificationStatus {
 
 // Convenience wrapper for -cancelRequestWithError.
 - (void)exitWithErrorCode:(ASExtensionErrorCode)errorCode {
-  [self.listCoordinator stop];
-  self.listCoordinator = nil;
+  [self cleanUpPresentedUI];
   NSError* error = [[NSError alloc] initWithDomain:ASExtensionErrorDomain
                                               code:errorCode
                                           userInfo:nil];
   [self.extensionContext cancelRequestWithError:error];
+}
+
+// Stops observing background notifications, stops active coordinators, and
+// dismisses and clears `passkeyNavigationController` if it was created.
+- (void)cleanUpPresentedUI {
+  NSNotificationCenter* defaultCenter = [NSNotificationCenter defaultCenter];
+  [defaultCenter removeObserver:self
+                           name:UIApplicationDidEnterBackgroundNotification
+                         object:nil];
+  [defaultCenter removeObserver:self
+                           name:NSExtensionHostDidEnterBackgroundNotification
+                         object:nil];
+  [self.consentCoordinator stop];
+  self.consentCoordinator = nil;
+  [self.listCoordinator stop];
+  self.listCoordinator = nil;
+  if (!_passkeyNavigationController) {
+    return;
+  }
+  [_passkeyNavigationController.presentingViewController
+      dismissViewControllerAnimated:NO
+                         completion:nil];
+  _passkeyNavigationController.viewControllers = @[];
+  _passkeyNavigationController = nil;
+}
+
+// Cancels the extension request and cleans up presented coordinators/navigation
+// controllers when the extension enters the background.
+- (void)extensionDidEnterBackground {
+  [self exitWithErrorCode:ASExtensionErrorCodeUserCanceled];
 }
 
 // Displays sheet with information that credential saving is disabled by the
@@ -1179,7 +1184,7 @@ enum class PasskeyUserVerificationStatus {
       _userVerificationStatus == PasskeyUserVerificationStatus::kCompleted;
 
   if (passkeyRequestDetails.userVerificationRequired) {
-    CHECK(didCompleteUserVerification, base::NotFatalUntil::M144);
+    CHECK(didCompleteUserVerification);
   }
 
   ASPasskeyRegistrationCredential* passkeyRegistrationCredential =
@@ -1228,7 +1233,7 @@ enum class PasskeyUserVerificationStatus {
       _userVerificationStatus == PasskeyUserVerificationStatus::kCompleted;
 
   if (passkeyRequestDetails.userVerificationRequired) {
-    CHECK(didCompleteUserVerification, base::NotFatalUntil::M144);
+    CHECK(didCompleteUserVerification);
   }
 
   ASPasskeyAssertionCredential* passkeyCredential = [passkeyRequestDetails
@@ -1252,7 +1257,7 @@ enum class PasskeyUserVerificationStatus {
   if (userVerificationRequired) {
     _userVerificationStatus = PasskeyUserVerificationStatus::kRequired;
     // Since UV is required, do not allow a previous reauth to be reused.
-    self.lastSuccessfulReauthTime = nil;
+    [self.reauthenticationModule clearAuthValidity];
   } else {
     _userVerificationStatus = PasskeyUserVerificationStatus::kNotRequired;
   }
@@ -1400,11 +1405,8 @@ enum class PasskeyUserVerificationStatus {
   // In this case, all that's left to do is dismiss the bootstrapping UI.
   // Otherwise, it means that the bootstrapping UI hasn't been shown, hence the
   // ConsentViewController needs to be presented.
-  if (self.passkeyNavigationController.visibleViewController) {
-    [self.passkeyNavigationController.presentingViewController
-        dismissViewControllerAnimated:YES
-                           completion:nil];
-    [self.extensionContext completeExtensionConfigurationRequest];
+  if (_passkeyNavigationController.visibleViewController) {
+    [self completeExtensionConfigurationRequest];
   } else {
     [self presentConsentViewController];
   }

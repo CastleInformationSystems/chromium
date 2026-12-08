@@ -5,16 +5,25 @@
 #include "components/enterprise/browser/reporting/saas_usage/saas_usage_reporting_controller.h"
 
 #include <memory>
+#include <optional>
+#include <string>
 #include <string_view>
+#include <utility>
 
 #include "base/check_deref.h"
+#include "base/functional/bind.h"
 #include "components/enterprise/browser/reporting/common_pref_names.h"
 #include "components/enterprise/browser/reporting/pref_url_list_matcher.h"
+#include "components/enterprise/browser/reporting/reporting_features.h"
 #include "components/enterprise/browser/reporting/saas_usage/saas_usage_aggregation_utils.h"
 #include "components/prefs/pref_service.h"
 #include "url/gurl.h"
 
 namespace enterprise_reporting {
+
+namespace {
+constexpr char kGeminiInChromeUsageUrl[] = "https://gemini-in-chrome/";
+}  // namespace
 
 SaasUsageReportingController::SaasUsageReportingController(
     PrefService* local_state_pref_service,
@@ -33,23 +42,45 @@ SaasUsageReportingController::~SaasUsageReportingController() = default;
 
 void SaasUsageReportingController::RecordNavigation(
     const NavigationDataDelegate& delegate) const {
-  GURL url = delegate.GetUrl();
-  std::string encryption_protocol = delegate.GetEncryptionProtocol();
-  std::optional<std::string> profile_matched_domain =
-      profile_matcher_->GetMatchedURL(url);
-  if (profile_matched_domain) {
-    enterprise_reporting::RecordNavigation(profile_pref_service_.get(),
-                                           profile_matched_domain.value(),
-                                           encryption_protocol);
+  if (DomainMatches matches = MatchDomains(delegate.GetUrl());
+      matches.HasMatch()) {
+    delegate.GetEncryptionProtocol(base::BindOnce(
+        &SaasUsageReportingController::OnEncryptionProtocolFetched,
+        weak_ptr_factory_.GetWeakPtr(), std::move(matches)));
   }
+}
 
-  std::optional<std::string> browser_matched_domain =
-      browser_matcher_->GetMatchedURL(url);
-  if (browser_matched_domain) {
-    enterprise_reporting::RecordNavigation(local_state_pref_service_.get(),
-                                           browser_matched_domain.value(),
+void SaasUsageReportingController::RecordGeminiInChromeUsage() const {
+  if (!base::FeatureList::IsEnabled(kGeminiInChromeUsageReporting)) {
+    return;
+  }
+  if (DomainMatches matches = MatchDomains(GURL(kGeminiInChromeUsageUrl));
+      matches.HasMatch()) {
+    OnEncryptionProtocolFetched(std::move(matches), /*encryption_protocol=*/"");
+  }
+}
+
+void SaasUsageReportingController::OnEncryptionProtocolFetched(
+    DomainMatches matches,
+    std::string_view encryption_protocol) const {
+  if (matches.profile_domain) {
+    enterprise_reporting::RecordNavigation(profile_pref_service_.get(),
+                                           matches.profile_domain.value(),
                                            encryption_protocol);
   }
+  if (matches.browser_domain) {
+    enterprise_reporting::RecordNavigation(local_state_pref_service_.get(),
+                                           matches.browser_domain.value(),
+                                           encryption_protocol);
+  }
+}
+
+SaasUsageReportingController::DomainMatches
+SaasUsageReportingController::MatchDomains(const GURL& url) const {
+  return {
+      .browser_domain = browser_matcher_->GetMatchedURL(url),
+      .profile_domain = profile_matcher_->GetMatchedURL(url),
+  };
 }
 
 }  // namespace enterprise_reporting

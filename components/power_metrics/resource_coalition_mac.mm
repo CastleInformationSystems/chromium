@@ -2,16 +2,12 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "components/power_metrics/resource_coalition_mac.h"
 
 #include <libproc.h>
 
 #include "base/check_op.h"
+#include "base/compiler_specific.h"
 #include "components/power_metrics/energy_impact_mac.h"
 #include "components/power_metrics/mach_time_mac.h"
 
@@ -159,8 +155,9 @@ std::optional<CoalitionResourceUsageRate> GetCoalitionResourceUsageRate(
                begin.platform_idle_wakeups, begin.bytesread, begin.byteswritten,
                begin.gpu_time, begin.energy);
   for (int i = 0; i < COALITION_NUM_THREAD_QOS_TYPES; ++i) {
-    if (end.cpu_time_eqos[i] < begin.cpu_time_eqos[i])
+    if (end.cpu_time_eqos[i] < begin.cpu_time_eqos[i]) {
       end_greater_or_equal_begin = false;
+    }
   }
   if (!end_greater_or_equal_begin)
     return std::nullopt;

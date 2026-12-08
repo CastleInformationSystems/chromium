@@ -11,7 +11,6 @@
 #include <string>
 #include <vector>
 
-#include "ash/constants/ash_features.h"
 #include "base/check_op.h"
 #include "base/files/file.h"
 #include "base/files/file_error_or.h"
@@ -72,7 +71,7 @@ storage::FileSystemOperationRunner::OperationID StartCopyOnIOThread(
     storage::FileSystemOperation::ErrorBehavior error_behavior,
     std::unique_ptr<storage::CopyOrMoveHookDelegate> copy_or_move_hook_delegate,
     storage::FileSystemOperation::StatusCallback complete_callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
+  CHECK_CURRENTLY_ON(content::BrowserThread::IO, base::NotFatalUntil::M161);
   return file_system_context->operation_runner()->Copy(
       source_url, destination_url, options, error_behavior,
       std::move(copy_or_move_hook_delegate), std::move(complete_callback));
@@ -87,7 +86,7 @@ storage::FileSystemOperationRunner::OperationID StartMoveOnIOThread(
     storage::FileSystemOperation::ErrorBehavior error_behavior,
     std::unique_ptr<storage::CopyOrMoveHookDelegate> copy_or_move_hook_delegate,
     storage::FileSystemOperation::StatusCallback complete_callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
+  CHECK_CURRENTLY_ON(content::BrowserThread::IO, base::NotFatalUntil::M161);
   return file_system_context->operation_runner()->Move(
       source_url, destination_url, options, error_behavior,
       std::move(copy_or_move_hook_delegate), std::move(complete_callback));
@@ -99,7 +98,7 @@ storage::FileSystemOperationRunner::OperationID StartMoveOnIOThread(
 bool IsCrossFileSystem(Profile* const profile,
                        const storage::FileSystemURL& source_url,
                        const storage::FileSystemURL& destination_url) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 
   file_manager::VolumeManager* const volume_manager =
       file_manager::VolumeManager::Get(profile);
@@ -142,9 +141,11 @@ CopyOrMoveIOTaskImpl::CopyOrMoveIOTaskImpl(
       file_system_context_(file_system_context),
       source_sizes_(progress_->sources.size()),
       item_progresses(progress_->sources.size()) {
-  DCHECK(type == OperationType::kCopy || type == OperationType::kMove);
+  CHECK(type == OperationType::kCopy || type == OperationType::kMove,
+        base::NotFatalUntil::M161);
   if (!destination_file_names.empty()) {
-    DCHECK_EQ(progress_->sources.size(), destination_file_names.size());
+    CHECK_EQ(progress_->sources.size(), destination_file_names.size(),
+             base::NotFatalUntil::M161);
   }
   destination_file_names_ = std::move(destination_file_names);
 }
@@ -203,16 +204,6 @@ void CopyOrMoveIOTaskImpl::Resume(ResumeParams params) {
     Complete(State::kError);
     return;
   }
-  if (!params.conflict_params.has_value()) {
-    LOG(ERROR) << "Missing resume conflict params";
-    Complete(State::kError);
-  }
-
-  LOG_IF(ERROR, !resume_callback_) << "Resume but no resume_callback_";
-
-  if (resume_callback_) {
-    std::move(resume_callback_).Run(std::move(params));
-  }
 }
 
 void CopyOrMoveIOTaskImpl::Cancel() {
@@ -269,7 +260,7 @@ void CopyOrMoveIOTaskImpl::StartTransfer() {
 // Computes the total size of all source files and stores it in
 // |progress_.total_bytes|.
 void CopyOrMoveIOTaskImpl::GetFileSize(size_t idx) {
-  DCHECK(idx < progress_->sources.size());
+  CHECK(idx < progress_->sources.size(), base::NotFatalUntil::M161);
 
   const base::FilePath& source = progress_->sources[idx].url.path();
   const base::FilePath& destination = progress_->GetDestinationFolder().path();
@@ -324,7 +315,7 @@ void CopyOrMoveIOTaskImpl::GotFileSize(size_t idx,
     return;
   }
 
-  DCHECK(idx < progress_->sources.size());
+  CHECK(idx < progress_->sources.size(), base::NotFatalUntil::M161);
   if (error != base::File::FILE_OK) {
     progress_->sources[idx].error = error;
     LOG(ERROR) << "Could not get size of source file: error " << error << " "
@@ -338,7 +329,8 @@ void CopyOrMoveIOTaskImpl::GotFileSize(size_t idx,
   progress_->sources[idx].is_directory = file_info.is_directory;
 
   // Return early if we didn't yet get the file size for all files.
-  DCHECK_LT(files_preprocessed_, progress_->sources.size());
+  CHECK_LT(files_preprocessed_, progress_->sources.size(),
+           base::NotFatalUntil::M161);
   if (++files_preprocessed_ < progress_->sources.size()) {
     return;
   }
@@ -368,7 +360,7 @@ void CopyOrMoveIOTaskImpl::GotFileSize(size_t idx,
 }
 
 // Ensures that there is enough free space on the destination volume.
-// TODO(crbug.com/429140103): Migrate this to ByteCount.
+// TODO(crbug.com/429140103): Migrate this to ByteSize.
 void CopyOrMoveIOTaskImpl::GotFreeDiskSpace(std::optional<int64_t> free_space) {
   int64_t free_space_bytes = free_space.value_or(-1);
   auto* drive_integration_service =
@@ -485,7 +477,7 @@ void CopyOrMoveIOTaskImpl::GotSharedDriveMetadata(
 // Tries to find an unused filename in the destination folder for a specific
 // entry being transferred.
 void CopyOrMoveIOTaskImpl::GenerateDestinationURL(size_t idx) {
-  DCHECK(idx < progress_->sources.size());
+  CHECK(idx < progress_->sources.size(), base::NotFatalUntil::M161);
 
   // In the event no `destination_file_names_` exist, fall back to the
   // `BaseName` from the source URL.
@@ -505,7 +497,7 @@ void CopyOrMoveIOTaskImpl::GenerateDestinationURL(size_t idx) {
 void CopyOrMoveIOTaskImpl::CopyOrMoveFile(
     size_t idx,
     base::FileErrorOr<storage::FileSystemURL> destination_result) {
-  DCHECK(idx < progress_->sources.size());
+  CHECK(idx < progress_->sources.size(), base::NotFatalUntil::M161);
 
   if (!destination_result.has_value()) {
     progress_->outputs.emplace_back(progress_->GetDestinationFolder(),
@@ -514,160 +506,22 @@ void CopyOrMoveIOTaskImpl::CopyOrMoveFile(
     return;
   }
 
-  progress_->outputs.emplace_back(destination_result.value(), std::nullopt);
-  DCHECK_EQ(idx + 1, progress_->outputs.size());
-
-  const storage::FileSystemURL& source_url = progress_->sources[idx].url;
+  // We extract the URL here so we can use it below.
   const storage::FileSystemURL& destination_url = destination_result.value();
 
-  // If the conflict dialog feature is disabled, use the destination url to
-  // implement default files app behavior: 'keepboth'.
-  if (!ash::features::IsFilesConflictDialogEnabled()) {
-    ContinueCopyOrMoveFile(idx, std::move(destination_url));
-    return;
-  }
+  progress_->outputs.emplace_back(destination_url, std::nullopt);
+  CHECK_EQ(idx + 1, progress_->outputs.size(), base::NotFatalUntil::M161);
 
-  // Create a replace url using the source base name and destination folder
-  // as the parent directory.
-  auto basename = source_url.path().BaseName();
-  auto replace_url = file_system_context_->CreateCrackedFileSystemURL(
-      progress_->GetDestinationFolder().storage_key(),
-      progress_->GetDestinationFolder().mount_type(),
-      progress_->GetDestinationFolder().virtual_path().Append(
-          base::FilePath::FromUTF8Unsafe(basename.AsUTF8Unsafe())));
-
-  // If the source url and replace url are the same, the copy/move operation
-  // must use the destination url: default files app behavior 'keepboth'.
-  if (source_url == replace_url) {
-    ContinueCopyOrMoveFile(idx, std::move(destination_url));
-    return;
-  }
-
-  // Otherwise, if the base names are the same, there is no conflict and the
-  // copy/move operation can use the destination url.
-  if (basename == destination_url.path().BaseName()) {
-    ContinueCopyOrMoveFile(idx, std::move(destination_url));
-    return;
-  }
-
-  // If the base names are not the same, then the destination url exists and
-  // we must resolve the file name conflict.  If the user's previous resolve
-  // was 'ApplyToAll', |conflict_resolve_| contains 'keepboth' or 'replace'.
-  // Use it to automatically resolve the conflict (no need to ask the UI).
-  if (!conflict_resolve_.empty()) {
-    ResumeParams params;
-    params.conflict_params.emplace();
-    params.conflict_params->conflict_resolve = conflict_resolve_;
-    params.conflict_params->conflict_apply_to_all = true;
-    ResumeCopyOrMoveFile(idx, std::move(replace_url),
-                         std::move(destination_url), std::move(params));
-    return;
-  }
-
-  // Setup the resume callback prior to entering state::PAUSED. ResumeIOTask
-  // will invoke this callback, once the user has resolved the conflict. See
-  // CopyOrMoveIOTaskImpl::Resume().
-  DCHECK(!resume_callback_);
-  resume_callback_ = google_apis::CreateRelayCallback(
-      base::BindOnce(&CopyOrMoveIOTaskImpl::ResumeCopyOrMoveFile,
-                     weak_ptr_factory_.GetWeakPtr(), idx,
-                     std::move(replace_url), std::move(destination_url)));
-
-  // Enter state PAUSED: send pause params to the UI, to ask the user how to
-  // resolve the file name conflict.
-  auto destination_folder = file_system_context_->CreateCrackedFileSystemURL(
-      progress_->GetDestinationFolder().storage_key(),
-      progress_->GetDestinationFolder().mount_type(),
-      progress_->GetDestinationFolder().virtual_path());
-  progress_->state = State::kPaused;
-  progress_->pause_params.conflict_params.emplace();
-  progress_->pause_params.conflict_params->conflict_name =
-      basename.AsUTF8Unsafe();
-  progress_->pause_params.conflict_params->conflict_is_directory =
-      progress_->sources[idx].is_directory;
-  progress_->pause_params.conflict_params->conflict_multiple =
-      (idx < progress_->sources.size() - 1);
-  progress_->pause_params.conflict_params->conflict_target_url =
-      destination_folder.ToGURL().spec();
-  progress_callback_.Run(*progress_);
-}
-
-void CopyOrMoveIOTaskImpl::ResumeCopyOrMoveFile(
-    size_t idx,
-    storage::FileSystemURL replace_url,
-    storage::FileSystemURL destination_url,
-    ResumeParams params) {
-  DCHECK(idx < progress_->sources.size());
-  DCHECK(idx < progress_->outputs.size());
-
-  // Re-enter state progress if needed.
-  if (progress_->state != State::kInProgress) {
-    progress_->state = State::kInProgress;
-    progress_callback_.Run(*progress_);
-  }
-
-  // Get the user's conflict resolve choice.
-  const std::string& conflict_resolve =
-      params.conflict_params->conflict_resolve;
-  const bool resolve_keepboth = conflict_resolve == "keepboth";
-  const bool resolve_replace = conflict_resolve == "replace";
-
-  // The Files app UI always returns valid conflict resolve values.
-  if (!resolve_keepboth && !resolve_replace) {
-    LOG(ERROR) << "Invalid conflict resolve: " << conflict_resolve;
-    OnCopyOrMoveComplete(idx, base::File::FILE_ERROR_INVALID_OPERATION);
-    return;
-  }
-
-  // Remember the 'ApplyToAll' choice for future conflict handling.
-  if (conflict_resolve_.empty() &&
-      params.conflict_params->conflict_apply_to_all) {
-    conflict_resolve_ = conflict_resolve;
-  }
-
-  // For 'keepboth' resolve, use the destination url as the target.
-  if (resolve_keepboth) {
-    ContinueCopyOrMoveFile(idx, destination_url);
-    return;
-  }
-
-  // For 'replace': delete replace_url so it can become the target.
-  auto did_delete_callback = google_apis::CreateRelayCallback(
-      base::BindOnce(&CopyOrMoveIOTaskImpl::DidDeleteDestinationURL,
-                     weak_ptr_factory_.GetWeakPtr(), idx, replace_url));
-
-  content::GetIOThreadTaskRunner({})->PostTaskAndReplyWithResult(
-      FROM_HERE,
-      base::BindOnce(&StartDeleteOnIOThread, file_system_context_, replace_url,
-                     std::move(did_delete_callback)),
-      base::BindOnce(&CopyOrMoveIOTaskImpl::SetCurrentOperationID,
-                     weak_ptr_factory_.GetWeakPtr()));
-}
-
-void CopyOrMoveIOTaskImpl::DidDeleteDestinationURL(
-    size_t idx,
-    storage::FileSystemURL replace_url,
-    base::File::Error error) {
-  DCHECK(idx < progress_->sources.size());
-  DCHECK(idx < progress_->outputs.size());
-
-  operation_id_.reset();
-
-  // If replace_url delete failed, a copy/move of the source to that url will
-  // also fail. Report the error to OnCopyOrMoveComplete. Otherwise, call the
-  // ContinueCopyOrMoveFile() flow with the replace url as the target.
-  if (error) {
-    OnCopyOrMoveComplete(idx, error);
-  } else {
-    ContinueCopyOrMoveFile(idx, replace_url);
-  }
+  // Historical behavior: automatically rename the file (keepboth) if there
+  // is a conflict. This is handled by the backend during the copy/move process.
+  ContinueCopyOrMoveFile(idx, std::move(destination_url));
 }
 
 void CopyOrMoveIOTaskImpl::ContinueCopyOrMoveFile(
     size_t idx,
     storage::FileSystemURL destination_url) {
-  DCHECK(idx < progress_->sources.size());
-  DCHECK(idx < progress_->outputs.size());
+  CHECK(idx < progress_->sources.size(), base::NotFatalUntil::M161);
+  CHECK(idx < progress_->outputs.size(), base::NotFatalUntil::M161);
 
   const storage::FileSystemURL& source_url = progress_->sources[idx].url;
 
@@ -792,7 +646,7 @@ void CopyOrMoveIOTaskImpl::OnCopyOrMoveProgress(
   }
 
   // The |size| is only valid for ProgressType::kProgress.
-  DCHECK_EQ(ProgressType::kProgress, type);
+  CHECK_EQ(ProgressType::kProgress, type, base::NotFatalUntil::M161);
   int64_t& last_size = individual_progress.at(destination_path);
   int64_t delta = size - last_size;
   last_size = size;
@@ -813,7 +667,7 @@ void CopyOrMoveIOTaskImpl::OnCopyOrMoveProgress(
 
 void CopyOrMoveIOTaskImpl::OnEncryptedFileSkipped(size_t idx,
                                                   storage::FileSystemURL url) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   progress_->skipped_encrypted_files.emplace_back(std::move(url));
   progress_->sources[idx].error = base::File::FILE_ERROR_FAILED;
   progress_->outputs[idx].error = base::File::FILE_ERROR_FAILED;
@@ -821,8 +675,8 @@ void CopyOrMoveIOTaskImpl::OnEncryptedFileSkipped(size_t idx,
 
 void CopyOrMoveIOTaskImpl::OnCopyOrMoveComplete(size_t idx,
                                                 base::File::Error error) {
-  DCHECK(idx < progress_->sources.size());
-  DCHECK(idx < progress_->outputs.size());
+  CHECK(idx < progress_->sources.size(), base::NotFatalUntil::M161);
+  CHECK(idx < progress_->outputs.size(), base::NotFatalUntil::M161);
 
   operation_id_.reset();
 
@@ -855,7 +709,7 @@ void CopyOrMoveIOTaskImpl::OnCopyOrMoveComplete(size_t idx,
   // Look for source errors and set the complete state to State::Error if any
   // source errors are found.
   for (const auto& source : progress_->sources) {
-    DCHECK(source.error.has_value());
+    CHECK(source.error.has_value(), base::NotFatalUntil::M161);
     if (source.error.value() != base::File::FILE_OK) {
       LOG(ERROR) << "Cannot copy or move " << Redact(source.url) << ": "
                  << base::File::ErrorToString(source.error.value());

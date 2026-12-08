@@ -7,12 +7,12 @@
 
 #include "base/files/scoped_temp_dir.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/metrics/statistics_recorder.h"
+#include "base/process/process.h"
 #include "base/strings/stringprintf.h"
 #include "base/task/common/task_annotator.h"
-#include "base/test/test_trace_processor.h"
-#include "base/test/trace_test_utils.h"
+#include "base/test/tracing/test_trace_processor.h"
+#include "base/test/tracing/trace_test_utils.h"
 #include "build/build_config.h"
 #include "components/variations/active_field_trials.h"
 #include "content/public/browser/browser_child_process_host_iterator.h"
@@ -23,9 +23,9 @@
 #include "content/public/test/content_browser_test_utils.h"
 #include "services/resource_coordinator/public/cpp/memory_instrumentation/tracing_observer_proto.h"
 #include "services/tracing/public/cpp/perfetto/metadata_data_source.h"
+#include "services/tracing/public/cpp/perfetto/perfetto_data_source_names.h"
 #include "services/tracing/public/cpp/perfetto/track_name_recorder.h"
 #include "services/tracing/public/cpp/stack_sampling/tracing_sampler_profiler.h"
-#include "services/tracing/public/mojom/perfetto_service.mojom.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/perfetto/protos/perfetto/config/chrome/chrome_config.gen.h"
 #include "third_party/perfetto/protos/perfetto/config/chrome/histogram_samples.gen.h"
@@ -71,7 +71,7 @@ perfetto::protos::gen::TraceConfig TraceConfigWithHistograms(
 
   auto* histogram_data_source = perfetto_config.add_data_sources();
   auto* histogram_source_config = histogram_data_source->mutable_config();
-  histogram_source_config->set_name(tracing::mojom::kHistogramSampleSourceName);
+  histogram_source_config->set_name(tracing::kHistogramSampleSourceName);
   histogram_source_config->set_target_buffer(0);
 
   if (!histograms.empty()) {
@@ -255,7 +255,8 @@ IN_PROC_BROWSER_TEST_F(TracingEndToEndBrowserTest, TaskExecutionEvent) {
     base::PendingTask task;
     task.task = base::DoNothing();
     task.posted_from = base::Location::CreateForTesting(
-        "my_func", "my_file", 0, /*program_counter=*/&task);
+        "my_func", "my_file", 0,
+        /*program_counter=*/reinterpret_cast<uintptr_t>(&task));
     // TaskAnnotator::RunTask is responsible for emitting the task execution
     // event.
     task_annotator.RunTask("RunTaskForTesting", task);
@@ -278,7 +279,13 @@ IN_PROC_BROWSER_TEST_F(TracingEndToEndBrowserTest, TaskExecutionEvent) {
                              std::vector<std::string>{"my_file", "my_func"}));
 }
 
-IN_PROC_BROWSER_TEST_F(TracingEndToEndBrowserTest, ThreadAndProcessName) {
+// TODO(crbug.com/519488198): Flaky on Fuchsia.
+#if BUILDFLAG(IS_FUCHSIA)
+#define MAYBE_ThreadAndProcessName DISABLED_ThreadAndProcessName
+#else
+#define MAYBE_ThreadAndProcessName ThreadAndProcessName
+#endif
+IN_PROC_BROWSER_TEST_F(TracingEndToEndBrowserTest, MAYBE_ThreadAndProcessName) {
   base::test::TestTraceProcessor ttp;
   ttp.StartTrace("foo");
 
@@ -827,9 +834,9 @@ IN_PROC_BROWSER_TEST_F(TracingEndToEndBrowserTest, AddTraceEventWithProcessId) {
   std::vector<base::ProcessId> child_pids;
   content::BrowserChildProcessHostIterator iterator;
   while (!iterator.Done()) {
-    const content::ChildProcessData& data = iterator.GetData();
-    if (data.GetProcess().IsValid()) {
-      child_pids.push_back(data.GetProcess().Pid());
+    const base::Process& process = iterator.GetProcess();
+    if (process.IsValid()) {
+      child_pids.push_back(process.Pid());
     }
     ++iterator;
   }
@@ -985,9 +992,8 @@ class SystemTracingEndToEndBrowserTest : public ContentBrowserTest {
   // Waits for the current process to connect to the tracing service as a
   // producer.
   bool WaitForCurrentProcessConnected() {
-    std::string current_process_name = tracing::PerfettoTracedProcess::Get()
-                                           .perfetto_platform_for_testing()
-                                           ->GetCurrentProcessName();
+    std::string current_process_name =
+        base::tracing::PerfettoPlatform::Get().GetCurrentProcessName();
     std::unique_ptr<perfetto::TracingSession> session =
         perfetto::Tracing::NewTrace(perfetto::kSystemBackend);
     for (size_t i = 0; i < 100; i++) {
@@ -1064,7 +1070,7 @@ IN_PROC_BROWSER_TEST_F(SystemTracingEndToEndBrowserTest,
   // sure that at least one of them is there.
   std::vector<char> trace;
   size_t i = 0;
-  for (; i < 300; i++) {
+  for (; i < 1000; i++) {
     EXPECT_TRUE(ExecJs(tab, "performance.mark('mark1');"));
 
     base::RunLoop flush;
@@ -1080,7 +1086,7 @@ IN_PROC_BROWSER_TEST_F(SystemTracingEndToEndBrowserTest,
       break;
     }
   }
-  ASSERT_LT(i, 300U);
+  ASSERT_LT(i, 1000U);
 
   base::test::TestTraceProcessorImpl ttp;
   absl::Status status = ttp.ParseTrace(trace);

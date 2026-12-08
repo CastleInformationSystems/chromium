@@ -44,31 +44,40 @@ class AndroidBrowserWindowUnitTest : public testing::Test {
   }
 
   void TearDown() override {
-    SetProfileManager(nullptr);
+    // Destroy the native AndroidBrowserWindow before resetting the
+    // ProfileManager. This matches the production destruction order, where
+    // AndroidBrowserWindow is destroyed before its associated Profile.
     InvokeJavaResetAndDestroy();
+    SetProfileManager(nullptr);
   }
 
   AndroidBrowserWindow* InvokeJavaGetOrCreateNativePtr() const {
-    return reinterpret_cast<AndroidBrowserWindow*>(
+    return static_cast<AndroidBrowserWindow*>(
         Java_AndroidBrowserWindowNativeUnitTestSupport_invokeGetOrCreateNativePtr(
             AttachCurrentThread(), java_test_support_));
   }
 
   AndroidBrowserWindow* InvokeJavaGetNativePtr() const {
-    return reinterpret_cast<AndroidBrowserWindow*>(
+    return static_cast<AndroidBrowserWindow*>(
         Java_AndroidBrowserWindowNativeUnitTestSupport_invokeGetNativePtr(
+            AttachCurrentThread(), java_test_support_));
+  }
+
+  BrowserWindowInterface* InvokeJavaGetOrCreateLegacyNativePtr() const {
+    return reinterpret_cast<BrowserWindowInterface*>(
+        Java_AndroidBrowserWindowNativeUnitTestSupport_invokeGetOrCreateLegacyNativePtr(
+            AttachCurrentThread(), java_test_support_));
+  }
+
+  BrowserWindowInterface* InvokeJavaGetLegacyNativePtr() const {
+    return reinterpret_cast<BrowserWindowInterface*>(
+        Java_AndroidBrowserWindowNativeUnitTestSupport_invokeGetLegacyNativePtr(
             AttachCurrentThread(), java_test_support_));
   }
 
   AndroidBaseWindow* InvokeJavaGetOrCreateNativeBaseWindowPtr() const {
     return reinterpret_cast<AndroidBaseWindow*>(
         Java_AndroidBrowserWindowNativeUnitTestSupport_invokeGetOrCreateNativeBaseWindowPtr(
-            AttachCurrentThread(), java_test_support_));
-  }
-
-  AndroidBrowserWindow* InvokeJavaGetNativePtrForTesting() const {
-    return reinterpret_cast<AndroidBrowserWindow*>(
-        Java_AndroidBrowserWindowNativeUnitTestSupport_invokeGetNativePtrForTesting(
             AttachCurrentThread(), java_test_support_));
   }
 
@@ -140,8 +149,20 @@ TEST_F(AndroidBrowserWindowUnitTest, JavaGetNativePtrMethodReturnsCreatedPtr) {
 }
 
 TEST_F(AndroidBrowserWindowUnitTest,
-       JavaGetNativePtrMethodCrashesIfNoPtrWasCreated) {
-  EXPECT_DEATH(InvokeJavaGetNativePtr(), "");
+       JavaLegacyNativePtrMethodsReturnAddressOfNativePtr) {
+  // Arrange & Act.
+  BrowserWindowInterface* legacy_ptr = InvokeJavaGetOrCreateLegacyNativePtr();
+
+  // Assert.
+  AndroidBrowserWindow* ptr = InvokeJavaGetNativePtr();
+  EXPECT_NE(nullptr, ptr);
+  EXPECT_EQ(ptr, legacy_ptr);
+  EXPECT_EQ(ptr, InvokeJavaGetLegacyNativePtr());
+}
+
+TEST_F(AndroidBrowserWindowUnitTest,
+       JavaGetLegacyNativePtrMethodReturnsNullBeforeCreation) {
+  EXPECT_EQ(nullptr, InvokeJavaGetLegacyNativePtr());
 }
 
 TEST_F(AndroidBrowserWindowUnitTest,
@@ -165,8 +186,7 @@ TEST_F(AndroidBrowserWindowUnitTest,
   InvokeJavaResetAndDestroy();
 
   // Assert: the native pointers on the Java side should be set to null.
-  AndroidBrowserWindow* android_browser_window =
-      InvokeJavaGetNativePtrForTesting();
+  AndroidBrowserWindow* android_browser_window = InvokeJavaGetNativePtr();
   AndroidBaseWindow* android_base_window =
       InvokeJavaGetNativeBaseWindowPtrForTesting();
   EXPECT_EQ(nullptr, android_browser_window);
@@ -203,14 +223,12 @@ TEST_F(AndroidBrowserWindowUnitTest, GetSessionIDReturnsUniqueID) {
       Java_AndroidBrowserWindowNativeUnitTestSupport_Constructor(
           AttachCurrentThread(), profile->GetJavaObject());
 
-  AndroidBrowserWindow* android_browser_window1 = reinterpret_cast<
-      AndroidBrowserWindow*>(
+  BrowserWindowInterface* android_browser_window1 =
       Java_AndroidBrowserWindowNativeUnitTestSupport_invokeGetOrCreateNativePtr(
-          AttachCurrentThread(), java_test_support1));
-  AndroidBrowserWindow* android_browser_window2 = reinterpret_cast<
-      AndroidBrowserWindow*>(
+          AttachCurrentThread(), java_test_support1);
+  BrowserWindowInterface* android_browser_window2 =
       Java_AndroidBrowserWindowNativeUnitTestSupport_invokeGetOrCreateNativePtr(
-          AttachCurrentThread(), java_test_support2));
+          AttachCurrentThread(), java_test_support2);
 
   const SessionID& session_id1 = android_browser_window1->GetSessionID();
   const SessionID& session_id2 = android_browser_window2->GetSessionID();
@@ -231,10 +249,9 @@ TEST_F(AndroidBrowserWindowUnitTest, GetTypeReturnsBrowserWindowInterfaceType) {
       Java_AndroidBrowserWindowNativeUnitTestSupport_Constructor(
           AttachCurrentThread(), BrowserWindowInterface::TYPE_POPUP,
           profile->GetJavaObject());
-  AndroidBrowserWindow* android_browser_window = reinterpret_cast<
-      AndroidBrowserWindow*>(
+  BrowserWindowInterface* android_browser_window =
       Java_AndroidBrowserWindowNativeUnitTestSupport_invokeGetOrCreateNativePtr(
-          AttachCurrentThread(), java_test_support));
+          AttachCurrentThread(), java_test_support);
 
   // Assert.
   EXPECT_EQ(BrowserWindowInterface::TYPE_POPUP,
@@ -256,6 +273,29 @@ TEST_F(AndroidBrowserWindowUnitTest, GetProfileReturnsCorrectProfile) {
 
   // Assert.
   EXPECT_EQ(expected_profile, actual_profile);
+}
+
+TEST_F(AndroidBrowserWindowUnitTest, NotifiesBrowserDidClose) {
+  // Arrange: Ensure the native pointer is created.
+  AndroidBrowserWindow* android_browser_window =
+      InvokeJavaGetOrCreateNativePtr();
+
+  bool callback_run = false;
+  // Register a callback to be notified when the window closes.
+  base::CallbackListSubscription subscription =
+      android_browser_window->RegisterBrowserDidClose(base::BindRepeating(
+          [](bool* run_flag, BrowserWindowInterface* window) {
+            *run_flag = true;
+          },
+          base::Unretained(&callback_run)));
+
+  EXPECT_FALSE(callback_run);
+
+  // Act: Trigger destruction via the Java-facing API.
+  InvokeJavaResetAndDestroy();
+
+  // Assert: Verify the notification was sent.
+  EXPECT_TRUE(callback_run);
 }
 
 DEFINE_JNI(AndroidBrowserWindowNativeUnitTestSupport)

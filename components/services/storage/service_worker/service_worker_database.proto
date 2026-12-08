@@ -168,8 +168,9 @@ message ServiceWorkerRegistrationData {
             kDictionaryDestination = 24;
             kSpeculationRulesDestination = 25;
             kJsonDestination = 26;
-            kSharedStorageWorkletDestination = 27;
+            reserved 27;  // Deprecated kSharedStorageWorkletDestination.
             kEmailVerificationDestination = 28;
+            kTextDestination = 29;
           }
           optional Destination destination = 3;
         }

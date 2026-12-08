@@ -5,7 +5,7 @@
 package org.jni_zero;
 
 // To regenerate .class file:
-//   ../../third_party/jdk/current/bin/javac test/java/src/org/jni_zero/JavapClass.java
+//   $(../../build/android/java_home.py)/bin/javac test/java/src/org/jni_zero/JavapClass.java
 public class JavapClass<T> {
     public static final int CONST_INT = 3;
     public static final String CONST_STR = "VaLuE";
@@ -28,14 +28,20 @@ public class JavapClass<T> {
     static int[][] staticIntMethod(String arg) {
         return null;
     }
-    static int staticIntMethod(String arg1, JavapClass arg2) {
+
+    static <T> int staticIntMethod(String arg1, JavapClass<T> arg2) {
         return 0;
     }
+
     static void needsMangling(int a) {}
+
     static void needsMangling(String s) {}
-    static void needsMangling(java.util.ArrayList<String> x){}
+
+    static void needsMangling(java.util.ArrayList<String> x) {}
 
     <T2 extends Runnable> Class objTest(T thing, T2[] other) {
         return null;
     }
+
+    public native boolean nativeMethod(int a, String b);
 }

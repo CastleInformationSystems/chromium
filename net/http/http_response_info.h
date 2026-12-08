@@ -6,9 +6,10 @@
 #define NET_HTTP_HTTP_RESPONSE_INFO_H_
 
 #include <optional>
-#include <set>
 #include <string>
 
+#include "base/byte_size.h"
+#include "base/containers/flat_set.h"
 #include "base/time/time.h"
 #include "net/base/auth.h"
 #include "net/base/ip_endpoint.h"
@@ -73,6 +74,14 @@ class NET_EXPORT HttpResponseInfo {
   // unique_ptr because base::Pickle doesn't support std::move().
   std::unique_ptr<base::Pickle> MakePickle(bool skip_transient_headers,
                                            bool response_truncated) const;
+
+  // As MakePickle(), but replaces `encoded_body_size` with the given
+  // `signed_body_size`. For testing backwards-compatibility with pickles
+  // created when `encoded_body_size` was an int64_t.
+  std::unique_ptr<base::Pickle> MakePickleWithSignedBodySizeForTesting(
+      bool skip_transient_headers,
+      bool response_truncated,
+      int64_t signed_body_size) const;
 
   // Whether QUIC is used or not.
   bool DidUseQuic() const;
@@ -191,11 +200,7 @@ class NET_EXPORT HttpResponseInfo {
   // Any DNS aliases for the remote endpoint. Includes all known aliases, e.g.
   // from A, AAAA, or HTTPS, not just from the address used for the connection,
   // in no particular order.
-  std::set<std::string> dns_aliases;
-
-  // If not null, this indicates the response is stored during a certain browser
-  // session. Used for filtering cache access.
-  std::optional<int64_t> browser_run_id;
+  base::flat_set<std::string> dns_aliases;
 
   // True if the request matched a shared dictionary and advertised it as being
   // available with an "Available-Dictionary" request header.
@@ -212,7 +217,30 @@ class NET_EXPORT HttpResponseInfo {
   // (which stores the decoded body), we can still report the correct
   // encodedBodySize for Resource Timing.
   // Only set after the full body has been received.
-  std::optional<int64_t> encoded_body_size;
+  std::optional<base::ByteSize> encoded_body_size;
+
+  // When present, the response body stored on disk is zstd-compressed
+  // (a cache storage optimization, distinct from any wire Content-Encoding).
+  // The value is the count of bytes the writer streamed into zstd at write
+  // time — i.e., exactly the number of bytes the read path's zstd
+  // decompressor must produce on a successful read.
+  //
+  // This is the only signal: presence ⇒ "decompress on read";
+  // absence ⇒ "stored verbatim". The two facts cannot drift.
+  //
+  // We do not use the wire Content-Length for this purpose. Content-Length
+  // describes the wire body, while the cache may store a different shape
+  // (e.g., for Content-Encoding: dcz the cache stores the dictionary-decoded
+  // plaintext, not the wire bytes).
+  std::optional<int64_t> zstd_uncompressed_body_size;
+
+ private:
+  // Implements MakePickle(), writing `encoded_body_size` as a signed int for
+  // backwards compatibility.
+  std::unique_ptr<base::Pickle> MakePickleImpl(
+      bool skip_transient_headers,
+      bool response_truncated,
+      std::optional<int64_t> signed_body_size) const;
 };
 
 }  // namespace net

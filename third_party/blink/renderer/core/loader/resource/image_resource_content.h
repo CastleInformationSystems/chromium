@@ -6,9 +6,9 @@
 #define THIRD_PARTY_BLINK_RENDERER_CORE_LOADER_RESOURCE_IMAGE_RESOURCE_CONTENT_H_
 
 #include <cstddef>
+#include <optional>
 
 #include "base/auto_reset.h"
-#include "base/dcheck_is_on.h"
 #include "base/memory/scoped_refptr.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/loader/resource/image_resource_observer.h"
@@ -21,6 +21,7 @@
 #include "third_party/blink/renderer/platform/loader/fetch/ad_tagging_utils.h"
 #include "third_party/blink/renderer/platform/loader/fetch/media_timing.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_status.h"
+#include "third_party/blink/renderer/platform/wtf/casting.h"
 #include "ui/gfx/geometry/size.h"
 
 namespace base {
@@ -137,16 +138,18 @@ class CORE_EXPORT ImageResourceContent final
     // use this for images as well as videos.
     return base::TimeTicks();
   }
+  bool IsImage() const override { return true; }
 
   // Redirecting methods to Resource.
   const KURL& Url() const override;
+  bool IsAutomaticUpgrade() const;
   bool IsDataUrl() const override;
   base::TimeTicks LoadResponseEnd() const;
   base::TimeTicks DiscoveryTime() const override;
   base::TimeTicks LoadStart() const override;
   base::TimeTicks LoadEnd() const override;
   AtomicString MediaType() const override;
-  bool IsAccessAllowed() const;
+  bool IsCorsSameOrigin() const override;
   const ResourceResponse& GetResponse() const;
   std::optional<ResourceError> GetResourceError() const;
 
@@ -214,6 +217,10 @@ class CORE_EXPORT ImageResourceContent final
   }
   bool CanBeSpeculativelyDecoded() const;
   ImageDecoder::CompressionFormat GetCompressionFormat() const;
+
+  // Returns the number of bytes of image data as held by the contained
+  // Image. Returns std::nullopt if there's no image, or the image has no data.
+  std::optional<size_t> ImageDataSize() const;
 
   // Returns the number of bytes of image data which should be used for entropy
   // calculations. Ideally this should exclude metadata from within the image
@@ -297,9 +304,12 @@ class CORE_EXPORT ImageResourceContent final
 
   bool is_broken_ = false;
 
-#if DCHECK_IS_ON()
   bool is_update_image_being_called_ = false;
-#endif
+};
+
+template <>
+struct DowncastTraits<ImageResourceContent> {
+  static bool AllowFrom(const MediaTiming& timing) { return timing.IsImage(); }
 };
 
 }  // namespace blink

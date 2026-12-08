@@ -21,6 +21,7 @@
 #include "third_party/blink/renderer/core/css/properties/css_parsing_utils.h"
 #include "third_party/blink/renderer/core/css/properties/css_property.h"
 #include "third_party/blink/renderer/core/frame/web_feature.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 
 namespace blink {
 
@@ -92,6 +93,8 @@ bool IsSupportedFontFormat(String font_format) {
 
 CSSFontFaceSrcValue::FontTechnology ValueIDToTechnology(CSSValueID valueID) {
   switch (valueID) {
+    case CSSValueID::kAvar2:
+      return CSSFontFaceSrcValue::FontTechnology::kTechnologyAvar2;
     case CSSValueID::kFeaturesAat:
       return CSSFontFaceSrcValue::FontTechnology::kTechnologyFeaturesAAT;
     case CSSValueID::kFeaturesOpentype:
@@ -108,6 +111,8 @@ CSSFontFaceSrcValue::FontTechnology ValueIDToTechnology(CSSValueID valueID) {
       return CSSFontFaceSrcValue::FontTechnology::kTechnologyCDBT;
     case CSSValueID::kColorSbix:
       return CSSFontFaceSrcValue::FontTechnology::kTechnologySBIX;
+    case CSSValueID::kIncremental:
+      return CSSFontFaceSrcValue::FontTechnology::kTechnologyIncremental;
     default:
       NOTREACHED();
   }
@@ -293,8 +298,8 @@ CSSValue* ConsumeDescriptor(StyleRule::RuleType rule_type,
     case StyleRule::kMixin:
       return Parser::ParseAtFunctionOrMixinDescriptor(rule_type, id, stream,
                                                       context);
-    case StyleRule::kRoute:
-      return Parser::ParseAtRouteDescriptor(id, stream, context);
+    case StyleRule::kLocation:
+      return Parser::ParseAtLocationDescriptor(id, stream, context);
     case StyleRule::kCharset:
     case StyleRule::kContainer:
     case StyleRule::kStyle:
@@ -316,6 +321,7 @@ CSSValue* ConsumeDescriptor(StyleRule::RuleType rule_type,
     case StyleRule::kSupports:
     case StyleRule::kStartingStyle:
     case StyleRule::kResult:
+    case StyleRule::kPrivate:
     case StyleRule::kApplyMixin:
     case StyleRule::kContents:
     case StyleRule::kPositionTry:
@@ -436,20 +442,6 @@ CSSValue* AtRuleDescriptorParser::ParseFontFaceDescriptor(
   return ParseFontFaceDescriptor(id, stream, context);
 }
 
-CSSValue* AtRuleDescriptorParser::ParseFontFaceDeclaration(
-    CSSParserTokenStream& stream,
-    const CSSParserContext& context) {
-  DCHECK_EQ(stream.Peek().GetType(), kIdentToken);
-  const CSSParserToken& token = stream.ConsumeIncludingWhitespace();
-  AtRuleDescriptorID id = token.ParseAsAtRuleDescriptorID();
-
-  if (stream.Consume().GetType() != kColonToken) {
-    return nullptr;  // Parse error
-  }
-
-  return ParseFontFaceDescriptor(id, stream, context);
-}
-
 CSSValue* AtRuleDescriptorParser::ParseAtPropertyDescriptor(
     AtRuleDescriptorID id,
     CSSParserTokenStream& stream,
@@ -511,15 +503,32 @@ CSSValue* AtRuleDescriptorParser::ParseAtViewTransitionDescriptor(
   switch (id) {
     case AtRuleDescriptorID::Navigation:
       stream.ConsumeWhitespace();
-      parsed_value =
-          css_parsing_utils::ConsumeIdent<CSSValueID::kAuto, CSSValueID::kNone>(
-              stream);
+      if (RuntimeEnabledFeatures::TwoPhaseViewTransitionEnabled()) {
+        parsed_value = css_parsing_utils::ConsumeIdent<
+            CSSValueID::kAuto, CSSValueID::kNone, CSSValueID::kPreview>(stream);
+      } else {
+        parsed_value =
+            css_parsing_utils::ConsumeIdent<CSSValueID::kAuto,
+                                            CSSValueID::kNone>(stream);
+      }
       break;
     case AtRuleDescriptorID::Types: {
+      stream.ConsumeWhitespace();
+      if (CSSIdentifierValue* none =
+              css_parsing_utils::ConsumeIdent<CSSValueID::kNone>(stream)) {
+        parsed_value = none;
+        break;
+      }
+
       CSSValueList* types = CSSValueList::CreateSpaceSeparated();
-      parsed_value = types;
       while (!stream.AtEnd()) {
         stream.ConsumeWhitespace();
+        if (stream.AtEnd()) {
+          break;
+        }
+        if (stream.Peek().GetType() != kIdentToken) {
+          return nullptr;
+        }
         if (stream.Peek().Id() == CSSValueID::kNone) {
           return nullptr;
         }
@@ -532,6 +541,12 @@ CSSValue* AtRuleDescriptorParser::ParseAtViewTransitionDescriptor(
         }
         types->Append(*ident);
       }
+
+      if (!types->length()) {
+        return nullptr;
+      }
+
+      parsed_value = types;
       break;
     }
     default:
@@ -571,7 +586,7 @@ CSSValue* AtRuleDescriptorParser::ParseAtFunctionOrMixinDescriptor(
                                                            &context);
 }
 
-CSSValue* AtRuleDescriptorParser::ParseAtRouteDescriptor(
+CSSValue* AtRuleDescriptorParser::ParseAtLocationDescriptor(
     AtRuleDescriptorID id,
     CSSParserTokenStream& stream,
     const CSSParserContext& context) {

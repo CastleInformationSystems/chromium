@@ -7,7 +7,6 @@ package org.chromium.chrome.browser.ntp_customization.theme.chrome_colors;
 import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinator.BottomSheetType.CHROME_COLORS;
 import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinator.BottomSheetType.THEME;
 
-import android.app.Activity;
 import android.content.Context;
 import android.graphics.Color;
 import android.view.LayoutInflater;
@@ -17,6 +16,7 @@ import android.widget.CompoundButton;
 import androidx.annotation.ColorInt;
 import androidx.annotation.VisibleForTesting;
 import androidx.recyclerview.widget.GridLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 
 import org.chromium.base.Log;
 import org.chromium.build.annotations.NullMarked;
@@ -28,6 +28,11 @@ import org.chromium.chrome.browser.ntp_customization.NtpCustomizationMetricsUtil
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils.NtpBackgroundType;
 import org.chromium.chrome.browser.ntp_customization.R;
+import org.chromium.chrome.browser.ntp_customization.theme.ThemeBottomSheetObserver;
+import org.chromium.chrome.browser.ntp_customization.theme_sync.data.NtpBackgroundDataBase;
+import org.chromium.chrome.browser.ntp_customization.theme_sync.data.NtpBackgroundDataColor;
+import org.chromium.chrome.browser.ntp_customization.theme_sync.data.NtpBackgroundDataCustomizedColor;
+import org.chromium.chrome.browser.ntp_customization.theme_sync.data.PlatformType;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
 import org.chromium.ui.text.EmptyTextWatcher;
@@ -37,9 +42,10 @@ import java.util.List;
 
 /** Coordinator for the NTP appearance chrome colors bottom sheet in the NTP customization. */
 @NullMarked
-public class NtpChromeColorsCoordinator {
+public class NtpChromeColorsCoordinator implements ThemeBottomSheetObserver {
     private static final String TAG = "NtpChromeColor";
     private static final int MAX_NUMBER_OF_COLORS_PER_ROW = 7;
+    static final int DAILY_REFRESH_DEFAULT_COLOR_POSITION = 0;
 
     private final List<NtpThemeColorInfo> mChromeColorsList = new ArrayList<>();
     private final Context mContext;
@@ -165,7 +171,9 @@ public class NtpChromeColorsCoordinator {
                         != NtpBackgroundType.CHROME_COLOR) {
             // If the current background type isn't Chrome color and user turns on daily refresh,
             // highlights the first color info.
-            mPropertyModel.set(NtpChromeColorsProperties.HIGHLIGHTED_ITEM_INDEX, 0);
+            mPropertyModel.set(
+                    NtpChromeColorsProperties.HIGHLIGHTED_ITEM_INDEX,
+                    DAILY_REFRESH_DEFAULT_COLOR_POSITION);
         }
     }
 
@@ -179,24 +187,23 @@ public class NtpChromeColorsCoordinator {
         mDelegate.onNewColorSelected(
                 !NtpThemeColorUtils.isPrimaryColorMatched(
                         mContext, mPrimaryColorInfo, ntpThemeColorInfo));
-        @NtpBackgroundType
-        int newType =
-                ntpThemeColorInfo instanceof NtpThemeColorFromHexInfo
-                        ? NtpBackgroundType.COLOR_FROM_HEX
-                        : NtpBackgroundType.CHROME_COLOR;
 
-        // Applies the primary theme color to the activity before calculating the background color
-        // which is a themed color depending on the activity's theme.
-        if (mContext instanceof Activity activity) {
-            NtpCustomizationUtils.applyDynamicColorToActivity(
-                    activity,
-                    NtpThemeColorUtils.getPrimaryColorFromColorInfo(mContext, ntpThemeColorInfo));
+        NtpBackgroundDataBase backgroundData;
+        if (ntpThemeColorInfo instanceof NtpThemeColorFromHexInfo colorFromHexInfo) {
+            backgroundData =
+                    new NtpBackgroundDataCustomizedColor(PlatformType.ANDROID, colorFromHexInfo);
+            mLastClickedColorInfo = null;
+        } else {
+            backgroundData =
+                    new NtpBackgroundDataColor(
+                            PlatformType.ANDROID, mIsDailyRefreshEnabled, ntpThemeColorInfo);
+            mLastClickedColorInfo = ntpThemeColorInfo;
         }
+
         NtpCustomizationConfigManager.getInstance()
-                .onBackgroundColorChanged(mContext, ntpThemeColorInfo, newType);
+                .onBackgroundDataChanged(mContext, backgroundData);
 
         mOnChromeColorSelectedCallback.run();
-        mLastClickedColorInfo = ntpThemeColorInfo;
     }
 
     /** Cleans up the resources used by this coordinator. */
@@ -289,6 +296,19 @@ public class NtpChromeColorsCoordinator {
                 new NtpThemeColorFromHexInfo(
                         mContext, mTypedBackgroundColor.intValue(), mTypedPrimaryColor.intValue());
         onItemClicked(colorInfo);
+    }
+
+    @Override
+    public void onBackgroundTypeChanged() {
+        @NtpBackgroundType
+        int backgroundType = NtpCustomizationConfigManager.getInstance().getBackgroundType();
+
+        if (backgroundType != NtpBackgroundType.CHROME_COLOR) {
+            mPropertyModel.set(
+                    NtpChromeColorsProperties.HIGHLIGHTED_ITEM_INDEX, RecyclerView.NO_POSITION);
+            mPropertyModel.set(NtpChromeColorsProperties.IS_DAILY_REFRESH_SWITCH_CHECKED, false);
+            mIsDailyRefreshEnabled = false;
+        }
     }
 
     public @Nullable NtpThemeColorInfo getPrimaryColorInfoForTesting() {

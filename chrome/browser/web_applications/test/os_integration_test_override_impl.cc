@@ -5,7 +5,6 @@
 #include "chrome/browser/web_applications/test/os_integration_test_override_impl.h"
 
 #include <algorithm>
-#include <map>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -14,7 +13,9 @@
 #include <vector>
 
 #include "base/base_paths.h"
+#include "base/check.h"
 #include "base/check_is_test.h"
+#include "base/check_op.h"
 #include "base/containers/span.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_path.h"
@@ -22,9 +23,11 @@
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/callback_helpers.h"
 #include "base/i18n/file_util_icu.h"
+#include "base/logging.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/no_destructor.h"
+#include "base/notreached.h"
 #include "base/run_loop.h"
 #include "base/strings/string_util.h"
 #include "base/synchronization/lock.h"
@@ -33,19 +36,19 @@
 #include "base/types/expected.h"
 #include "build/build_config.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/web_applications/model/web_app_icon_types.h"
 #include "chrome/browser/web_applications/os_integration/os_integration_test_override.h"
 #include "chrome/browser/web_applications/os_integration/web_app_file_handler_registration.h"
+#include "chrome/browser/web_applications/os_integration/web_app_shortcut.h"
 #include "chrome/browser/web_applications/test/fake_environment.h"
 #include "chrome/browser/web_applications/web_app.h"
 #include "chrome/browser/web_applications/web_app_icon_generator.h"
 #include "chrome/browser/web_applications/web_app_icon_manager.h"
-#include "chrome/browser/web_applications/web_app_install_info.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "components/webapps/common/web_app_id.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
-
 #if BUILDFLAG(IS_LINUX)
 #include "base/nix/xdg_util.h"
 #endif
@@ -70,7 +73,6 @@
 #include <shellapi.h>
 
 #include "base/command_line.h"
-#include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_split.h"
@@ -130,12 +132,12 @@ std::optional<SkBitmap> IconManagerReadIconForSize(
   if (!icon_manager.HasIcons(app_id, IconPurpose::ANY, {size_px})) {
     return std::nullopt;
   }
-  std::optional<SkBitmap> result = std::nullopt;
+  std::optional<SkBitmap> result;
   base::RunLoop run_loop;
   icon_manager.ReadTrustedIconsWithFallbackToManifestIcons(
       app_id, {size_px}, IconPurpose::ANY,
       base::BindLambdaForTesting([&](IconMetadataFromDisk icon_metadata) {
-        SizeToBitmap icon_bitmaps = std::move(icon_metadata.icons_map);
+        OrderedSizeToBitmap icon_bitmaps = std::move(icon_metadata.icons_map);
         CHECK(icon_bitmaps.contains(size_px));
         result = icon_bitmaps[size_px];
         run_loop.Quit();
@@ -524,6 +526,7 @@ base::FilePath OsIntegrationTestOverrideImpl::GetShortcutPath(
     }
   }
 #elif BUILDFLAG(IS_MAC)
+  base::ScopedAllowBlockingForTesting allow_blocking;
   AppShimRegistry* registry = AppShimRegistry::Get();
   std::set<base::FilePath> app_installed_profiles =
       registry->GetInstalledProfilesForApp(app_id);
@@ -575,6 +578,18 @@ bool OsIntegrationTestOverrideImpl::IsShortcutCreated(
 #else
   NOTREACHED() << "Not implemented on ChromeOS";
 #endif
+}
+
+bool OsIntegrationTestOverrideImpl::IsAppPinnedToTaskbar(
+    const webapps::AppId& app_id) const {
+  return taskbar_pinned_apps_.contains(app_id);
+}
+
+bool OsIntegrationTestOverrideImpl::HasOsIntegrationResourcesDirectory(
+    Profile* profile,
+    const webapps::AppId& app_id) {
+  return base::PathExists(GetOsIntegrationResourcesDirectoryForApp(
+      profile->GetPath(), app_id, GURL()));
 }
 
 bool OsIntegrationTestOverrideImpl::AreShortcutsMenuRegistered() {
@@ -731,6 +746,16 @@ void OsIntegrationTestOverrideImpl::DeleteShortcutsMenuJumpListEntryForApp(
   shortcut_menu_apps_registered_.erase(app_user_model_id);
 }
 
+void OsIntegrationTestOverrideImpl::RecordPinAppToTaskbar(
+    const webapps::AppId& app_id) {
+  taskbar_pinned_apps_.insert(app_id);
+}
+
+void OsIntegrationTestOverrideImpl::RecordUnpinAppFromTaskbar(
+    const webapps::AppId& app_id) {
+  taskbar_pinned_apps_.erase(app_id);
+}
+
 base::FilePath OsIntegrationTestOverrideImpl::desktop() {
   return desktop_.GetPath();
 }
@@ -773,7 +798,7 @@ base::FilePath OsIntegrationTestOverrideImpl::applications() {
 base::FilePath OsIntegrationTestOverrideImpl::xdg_data_home_dir() {
   return xdg_data_home_dir_.GetPath();
 }
-base::Environment* OsIntegrationTestOverrideImpl::environment() {
+FakeEnvironment* OsIntegrationTestOverrideImpl::environment() {
   return &environment_;
 }
 #endif  // BUILDFLAG(IS_LINUX)
@@ -905,7 +930,6 @@ OsIntegrationTestOverrideImpl::~OsIntegrationTestOverrideImpl() {
   SetUpdateMimeInfoDatabaseOnLinuxCallbackForTesting(base::NullCallback());
 #endif
 }
-
 
 #if BUILDFLAG(IS_WIN)
 SkColor OsIntegrationTestOverrideImpl::ReadColorFromShortcutMenuIcoFile(

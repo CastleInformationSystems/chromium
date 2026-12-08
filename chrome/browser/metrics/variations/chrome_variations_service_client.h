@@ -36,8 +36,13 @@ class ChromeVariationsServiceClient
   std::unique_ptr<variations::SeedResponse>
   TakeSeedFromNativeVariationsSeedStore() override;
   bool IsEnterprise() override;
-  void RemoveGoogleGroupsFromPrefsForDeletedProfiles(
+  std::optional<base::flat_set<std::string>> GetAllProfilesKeys(
       PrefService* local_state) override;
+  bool IsChromeEnterpriseCoreSupported() override;
+  metrics::MetricsService::RotateUmaLogResult RotateUmaLogForRuntimeMutability(
+      metrics::MetricsService::RuntimeMutabilityPassKey passkey) override;
+  bool ShouldDelayRuntimeMutability(
+      metrics::MetricsService::RuntimeMutabilityPassKey passkey) override;
 
  private:
   // variations::VariationsServiceClient:

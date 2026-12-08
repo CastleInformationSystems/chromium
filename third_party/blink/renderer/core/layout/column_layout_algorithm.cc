@@ -13,6 +13,7 @@
 #include "third_party/blink/renderer/core/layout/column_spanner_path.h"
 #include "third_party/blink/renderer/core/layout/constraint_space_builder.h"
 #include "third_party/blink/renderer/core/layout/fragmentation_utils.h"
+#include "third_party/blink/renderer/core/layout/fragmented_oof_container.h"
 #include "third_party/blink/renderer/core/layout/geometry/fragment_geometry.h"
 #include "third_party/blink/renderer/core/layout/geometry/layout_unit_diffuser.h"
 #include "third_party/blink/renderer/core/layout/geometry/logical_size.h"
@@ -27,7 +28,6 @@
 #include "third_party/blink/renderer/core/layout/simplified_oof_layout_algorithm.h"
 #include "third_party/blink/renderer/core/layout/space_utils.h"
 #include "third_party/blink/renderer/core/layout/table/table_layout_utils.h"
-#include "third_party/blink/renderer/core/layout/text_autosizer.h"
 #include "third_party/blink/renderer/core/style/computed_style.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 
@@ -165,8 +165,7 @@ void MulticolPartWalker::UpdateCurrent() {
       if (child_break_token->InputNode() == multicol_container_) {
         current_.descendant_node = nullptr;
       } else {
-        current_.descendant_node =
-            To<BlockNode>(child_break_token->InputNode());
+        current_.descendant_node = child_break_token->InputNode();
         DCHECK(current_.descendant_node.IsColumnSpanAll() ||
                (current_.descendant_node.IsOutOfFlowPositioned() &&
                 RuntimeEnabledFeatures::FragmentedOofInCbEnabled()));
@@ -250,6 +249,16 @@ LayoutUnit CombinedColumnGapSize(const ComputedStyle& style,
 ColumnLayoutAlgorithm::ColumnLayoutAlgorithm(
     const LayoutAlgorithmParams& params)
     : LayoutAlgorithm(params) {
+  if (const FragmentedOofContainer* fragmented_oof_container =
+          container_builder_.GetFragmentedOofContainer()) {
+    if (!GetConstraintSpace().HasBlockFragmentation()) {
+      // Set up the FragmentedOofContainer tree for children. The outermost
+      // fragmentation context root (this node) doesn't participate in block
+      // fragmentation on its own, so this is just for the subtree.
+      fragmented_oof_container_for_children_ = fragmented_oof_container;
+      container_builder_.SetFragmentedOofContainer(nullptr);
+    }
+  }
   // When a list item has multicol, |ColumnLayoutAlgorithm| needs to keep
   // track of the list marker instead of the child layout algorithm. See
   // |BlockLayoutAlgorithm|.
@@ -265,6 +274,31 @@ ColumnLayoutAlgorithm::ColumnLayoutAlgorithm(
 }
 
 const LayoutResult* ColumnLayoutAlgorithm::Layout() {
+  const LayoutResult* result = LayoutInternal();
+
+  if (result->Status() == LayoutResult::kDisableFragmentation) {
+    return RelayoutWithoutFragmentation<ColumnLayoutAlgorithm>();
+  }
+
+  if ((relayout_mode_ & kRelayoutForFragmentedOof) ||
+      GetConstraintSpace().HasBlockFragmentation()) {
+    return result;
+  }
+
+  // We're at the outermost fragmentation context root. If there are OOFs
+  // inside, we need to relayout in order to place them correctly.
+  do {
+    if (!BuildFragmentedOofContainerTree(*result, &container_builder_)) {
+      return result;
+    }
+
+    // Need to lay out again, because there may be OOFs that were incorrectly
+    // positioned and/or sized.
+    result = RelayoutWithPrecollectedOofs<ColumnLayoutAlgorithm>();
+  } while (true);
+}
+
+const LayoutResult* ColumnLayoutAlgorithm::LayoutInternal() {
   const LogicalSize border_box_size = container_builder_.InitialBorderBoxSize();
   DCHECK_GE(ChildAvailableSize().inline_size, LayoutUnit());
   row_gap_size_ =
@@ -285,7 +319,21 @@ const LayoutResult* ColumnLayoutAlgorithm::Layout() {
   LayoutUnit column_gap_size_until_overflow = CombinedColumnGapSize(
       Style(), ChildAvailableSize().inline_size, used_column_count_);
 
-  column_gap_size_ = column_gap_size_until_overflow / used_column_count_;
+  LayoutUnit column_gap_size =
+      column_gap_size_until_overflow / used_column_count_;
+
+  if (Style().HasGapRule()) {
+    gap_accumulator_.emplace(column_gap_size, row_gap_size_,
+                             Style().ColumnCount(),
+                             Style().HasAutoColumnCount());
+    if (const auto* break_token = GetBreakToken()) {
+      if (const auto* data =
+              DynamicTo<MulticolBreakTokenData>(break_token->TokenData())) {
+        first_unprocessed_row_gap_index_ =
+            data->GetFirstUnprocessedRowGapIndex();
+      }
+    }
+  }
 
   // Calculate the space (along the inline axis) needed by column boxes within
   // the content box.
@@ -340,6 +388,7 @@ const LayoutResult* ColumnLayoutAlgorithm::Layout() {
   intrinsic_block_size_ =
       std::max(intrinsic_block_size_, BorderScrollbarPadding().block_start);
 
+  std::optional<LayoutUnit> final_column_row_block_end;
   if (!Style().HasAutoColumnHeight()) {
     // Use all of column-height on the last row as well, but don't let that
     // overflow the outer fragmentainer, if nested.
@@ -354,6 +403,10 @@ const LayoutResult* ColumnLayoutAlgorithm::Layout() {
     if (remaining_column_height < RowHeight()) {
       intrinsic_block_size_ += remaining_column_height;
     }
+
+    // This is the final column row's block-end after accounting for its used
+    // column-height, which may differ from the container's content edge.
+    final_column_row_block_end = intrinsic_block_size_;
   }
 
   intrinsic_block_size_ += BorderScrollbarPadding().block_end;
@@ -378,8 +431,6 @@ const LayoutResult* ColumnLayoutAlgorithm::Layout() {
 
   container_builder_.SetFragmentsTotalBlockSize(block_size);
   container_builder_.SetIntrinsicBlockSize(intrinsic_block_size_);
-  container_builder_.SetBlockOffsetForAdditionalColumns(
-      CurrentContentBlockOffset(intrinsic_block_size_));
 
   PositionAnyUnclaimedListMarker();
 
@@ -414,79 +465,53 @@ const LayoutResult* ColumnLayoutAlgorithm::Layout() {
                       unconstrained_intrinsic_block_size, container_builder_);
   }
 
-  container_builder_.HandleOofsAndSpecialDescendants();
+  if (!GetConstraintSpace().HasBlockFragmentation()) {
+    // If at the outermost fragmentation context root, grab any OOFs that don't
+    // participate in block fragmentation. These are either contained by the
+    // outermost multicol container (this one) itself, or by something on the
+    // outside. If we relayout for OOF fragmentation, these will not be
+    // automatically discovered in that pass, since discovery is then managed by
+    // FragmentedOofContainer.
+    container_builder_.CollectUnfragmentedOofs();
+  }
 
-  // If we don't create any columns, then we don't bother dealing with gap
-  // decorations.
-  if (RuntimeEnabledFeatures::CSSGapDecorationEnabled() &&
-      Style().HasGapRule() && (!cross_gaps_.empty() || !main_gaps_.empty()) &&
-      first_column_offset_.has_value()) {
-    auto* gap_geometry =
-        MakeGarbageCollected<GapGeometry>(GapGeometry::kMultiColumn);
+  LayoutResult::EStatus oof_status =
+      container_builder_.HandleOofsAndSpecialDescendants();
+  if (oof_status != LayoutResult::kSuccess) {
+    return container_builder_.Abort(oof_status);
+  }
 
-    // In the case where we didn't create as many columns as specified in
-    // `column-count`, we need to add a cross gap for each remaining column
-    // that would have been created, until we reach the specified column count.
-    for (wtf_size_t i = max_columns_in_row_; i < Style().ColumnCount(); ++i) {
-      LayoutUnit inline_offset;
-      if (!cross_gaps_.empty()) {
-        inline_offset = cross_gaps_.back().GetGapOffset().inline_offset +
-                        column_gap_size_ / 2 + ColumnInlineSize() +
-                        column_gap_size_;
+  if (gap_accumulator_) {
+    const GapGeometry* gap_geometry = gap_accumulator_->BuildGapGeometry(
+        container_builder_, ColumnInlineSize(), final_column_row_block_end);
+    if (gap_geometry) {
+      container_builder_.SetGapGeometry(gap_geometry);
+    }
+
+    // Carry row-gap progress into the next fragment. Preserve any row
+    // block-size progress already recorded when a row itself fragmented.
+    if (GetConstraintSpace().HasBlockFragmentation()) {
+      const wtf_size_t first_unprocessed_row_gap_index =
+          first_unprocessed_row_gap_index_ +
+          (gap_geometry ? gap_geometry->PaintableGapCount(kForRows) : 0u) +
+          suppressed_row_gap_count_;
+      if (auto* existing_data = container_builder_.GetBreakTokenData()) {
+        To<MulticolBreakTokenData>(existing_data)
+            ->first_unprocessed_row_gap_index = first_unprocessed_row_gap_index;
+      } else {
+        container_builder_.SetBreakTokenData(
+            MakeGarbageCollected<MulticolBreakTokenData>(
+                /*consumed_row_block_size=*/LayoutUnit(),
+                first_unprocessed_row_gap_index));
       }
-      AddCrossGap(inline_offset);
     }
-
-    // For the content inline and block ends, we must take the max of where the
-    // fragment starts and ends and where the last cross gap and main gap are.
-    // This is so that when content overflows the container, we still paint the
-    // gap decorations.
-    LayoutUnit content_inline_end = container_builder_.FragmentInlineSize() -
-                                    BorderScrollbarPadding().inline_end;
-    if (!cross_gaps_.empty()) {
-      content_inline_end = std::max(
-          content_inline_end, cross_gaps_.back().GetGapOffset().inline_offset);
-
-      if (columns_per_row_.has_value()) {
-        UpdateCrossGapSegmentStates();
-      }
-
-      gap_geometry->SetCrossGaps(std::move(cross_gaps_));
-      gap_geometry->SetInlineGapSize(column_gap_size_);
-    }
-
-    LayoutUnit content_block_end =
-        container_builder_.FragmentBlockSize() -
-        container_builder_.ApplicableBorders().block_end -
-        container_builder_.ApplicableScrollbar().block_end -
-        container_builder_.ApplicablePadding().block_end;
-    if (!main_gaps_.empty()) {
-      // TODO(crbug.com/357648037): There is content beyond the last main gap,
-      // so using this as the offset isn't right. The bug here is that if the
-      // multicol container is overflowed, the column gaps in the last row will
-      // be missing.
-      content_block_end =
-          std::max(content_block_end, main_gaps_.back().GetGapOffset());
-      gap_geometry->SetMainGaps(std::move(main_gaps_));
-      gap_geometry->SetBlockGapSize(row_gap_size_);
-    }
-
-    gap_geometry->SetContentInlineOffsets(first_column_offset_->inline_offset,
-                                          content_inline_end);
-    gap_geometry->SetContentBlockOffsets(first_column_offset_->block_offset,
-                                         content_block_end);
-
-    // For multicol, the main direction will always be the rows.
-    gap_geometry->SetMainDirection(kForRows);
-
-    container_builder_.SetGapGeometry(gap_geometry);
   }
 
   return container_builder_.ToBoxFragment();
 }
 
 MinMaxSizesResult ColumnLayoutAlgorithm::ComputeMinMaxSizes(
-    const MinMaxSizesFloatInput&) {
+    const MinMaxSizesInput& input) {
   const LayoutUnit override_intrinsic_inline_size =
       Node().OverrideIntrinsicContentInlineSize();
   if (override_intrinsic_inline_size != kIndefiniteSize) {
@@ -495,13 +520,22 @@ MinMaxSizesResult ColumnLayoutAlgorithm::ComputeMinMaxSizes(
     return {{size, size}, /* depends_on_block_constraints */ false};
   }
 
+  const int column_count = Style().ColumnCount();
+  DCHECK_GE(column_count, 1);
+  const LayoutUnit column_gap =
+      ResolveColumnGapForMulticol(Style(), LayoutUnit());
+  const LayoutUnit gap_extra = column_gap * (column_count - 1);
+
   // First calculate the min/max sizes of columns.
   ConstraintSpace space = CreateConstraintSpaceForMinMax();
   FragmentGeometry fragment_geometry = CalculateInitialFragmentGeometry(
       space, Node(), /* break_token */ nullptr, /* is_intrinsic */ true);
   BlockLayoutAlgorithm algorithm({Node(), fragment_geometry, space});
-  MinMaxSizesResult result =
-      algorithm.ComputeMinMaxSizes(MinMaxSizesFloatInput());
+  MinMaxSizesInput column_input = input;
+  column_input.constrained_inline_size =
+      (input.constrained_inline_size - gap_extra).ClampNegativeToZero() /
+      column_count;
+  MinMaxSizesResult result = algorithm.ComputeMinMaxSizes(column_input);
 
   // How column-width affects min/max sizes is currently not defined in any
   // spec, but there used to be a definition, which everyone still follows to
@@ -527,10 +561,6 @@ MinMaxSizesResult ColumnLayoutAlgorithm::ComputeMinMaxSizes(
 
   // Now convert those column min/max values to multicol container min/max
   // values. We typically have multiple columns and also gaps between them.
-  int column_count = Style().ColumnCount();
-  DCHECK_GE(column_count, 1);
-  LayoutUnit column_gap = ResolveColumnGapForMulticol(Style(), LayoutUnit());
-  LayoutUnit gap_extra = column_gap * (column_count - 1);
 
   // Another peculiarity in the (old and only) spec (see above) is that
   // column-count (and therefore also column-gap) is ignored in intrinsic min
@@ -546,7 +576,7 @@ MinMaxSizesResult ColumnLayoutAlgorithm::ComputeMinMaxSizes(
   // they shouldn't be part of the column-count multiplication above). Calculate
   // min/max inline-size for spanners now.
   if (!Node().ShouldApplyInlineSizeContainment())
-    result.sizes.Encompass(ComputeSpannersMinMaxSizes(Node()).sizes);
+    result.sizes.Encompass(ComputeSpannersMinMaxSizes(Node(), input).sizes);
 
   result.sizes += BorderScrollbarPadding().InlineSum();
   return result;
@@ -564,11 +594,11 @@ const PhysicalBoxFragment& ColumnLayoutAlgorithm::CreateEmptyColumn(
   ConstraintSpace child_space = CreateConstraintSpaceForFragmentainer(
       parent_space, kFragmentColumn, column_size,
       /*percentage_resolution_size=*/column_size, /*balance_columns=*/false,
-      kBreakAppealLastResort);
+      kBreakAppealLastResort, /*block_start_annotation_space=*/LayoutUnit());
   FragmentGeometry fragment_geometry =
       CalculateInitialFragmentGeometry(child_space, node, break_token);
-  LayoutAlgorithmParams params(node, fragment_geometry, child_space,
-                               break_token);
+  LayoutAlgorithmParams params(node, fragment_geometry, child_space);
+  params.fragmentation.break_token = break_token;
   SimplifiedOofLayoutAlgorithm child_algorithm(params, previous_column);
   child_algorithm.ResumeColumnLayout(break_token);
   return To<PhysicalBoxFragment>(
@@ -576,7 +606,8 @@ const PhysicalBoxFragment& ColumnLayoutAlgorithm::CreateEmptyColumn(
 }
 
 MinMaxSizesResult ColumnLayoutAlgorithm::ComputeSpannersMinMaxSizes(
-    const BlockNode& search_parent) const {
+    const BlockNode& search_parent,
+    const MinMaxSizesInput& input) const {
   MinMaxSizesResult result;
   for (LayoutInputNode child = search_parent.FirstChild(); child;
        child = child.NextSibling()) {
@@ -589,14 +620,14 @@ MinMaxSizesResult ColumnLayoutAlgorithm::ComputeSpannersMinMaxSizes(
       // they need to be in its formatting context.
       if (child_block->CreatesNewFormattingContext())
         continue;
-      child_result = ComputeSpannersMinMaxSizes(*child_block);
+      child_result = ComputeSpannersMinMaxSizes(*child_block, input);
     } else {
       MinMaxConstraintSpaceBuilder builder(GetConstraintSpace(), Style(),
                                            *child_block, /* is_new_fc */ true);
       builder.SetAvailableBlockSize(ChildAvailableSize().block_size);
       const ConstraintSpace child_space = builder.ToConstraintSpace();
       child_result = ComputeMinAndMaxContentContribution(Style(), *child_block,
-                                                         child_space);
+                                                         child_space, input);
     }
     result.sizes.Encompass(child_result.sizes);
   }
@@ -673,8 +704,8 @@ BreakStatus ColumnLayoutAlgorithm::LayoutChildren() {
       // multicol container.
       DCHECK(RuntimeEnabledFeatures::FragmentedOofInCbEnabled());
       CHECK(child_break_token);
-      container_builder_.AddOutOfFlowChildCandidate(entry.descendant_node,
-                                                    *child_break_token);
+      container_builder_.AddOutOfFlowChildCandidate(
+          entry.descendant_node, LogicalStaticPosition(), child_break_token);
       walker.Next();
       continue;
     }
@@ -778,13 +809,8 @@ const LayoutResult* ColumnLayoutAlgorithm::LayoutFragmentationContext(
     // row-gap.
     LayoutUnit line_offset = intrinsic_block_size_ + margin_strut->Sum();
 
-    if (RuntimeEnabledFeatures::CSSGapDecorationEnabled() && is_first_row &&
-        Style().HasGapRule() && !main_gaps_.empty() &&
-        main_gaps_.back().IsStartSpannerMainGap()) {
-      // We are preceded by one or more spanners. Carve another mark, denoting
-      // the end of the column rules break that started at the first (or only)
-      // spanner, so that column rules may resume from now on.
-      AddMainGap(line_offset, SpannerMainGapType::kEnd);
+    if (gap_accumulator_ && is_first_row) {
+      gap_accumulator_->AddEndSpannerMainGapIfNeeded(line_offset);
     }
 
     // If we're done with one row, move to the next, by consuming any remaining
@@ -801,18 +827,35 @@ const LayoutResult* ColumnLayoutAlgorithm::LayoutFragmentationContext(
       if (GetConstraintSpace().HasKnownFragmentainerBlockSize() &&
           !is_first_row && HasRowHeight() &&
           RowHeight() > FragmentainerSpaceLeftForChildren() - line_offset) {
-        // Another row doesn't fit in the outer fragmentainer. Break.
-        return result;
+        // Another row doesn't fit in the outer fragmentainer. Break. Its
+        // preceding row gap is suppressed at the fragmentation boundary.
+        if (HasRowGap()) {
+          ++suppressed_row_gap_count_;
+        }
+        break;
       }
+    }
+
+    LayoutUnit block_start_annotation_space;
+    if (RuntimeEnabledFeatures::AnnotationSpaceForMultiColEnabled() &&
+        GetConstraintSpace().ContainsAnnotations() &&
+        !IsBreakInside(GetBreakToken()) &&
+        line_offset == BorderScrollbarPadding().block_start) {
+      block_start_annotation_space = Padding().block_start;
     }
 
     const LayoutResult* new_result =
         LayoutLine(next_column_token, line_offset, minimum_column_block_size,
-                   !is_first_row, margin_strut);
+                   !is_first_row, block_start_annotation_space, margin_strut);
 
     if (!new_result) {
       // An outer fragmentainer break was inserted before this line.
       DCHECK(GetConstraintSpace().HasBlockFragmentation());
+      if (!is_first_row && HasRowGap()) {
+        // `LayoutLine` returned before adding the row gap before this line. The
+        // gap is suppressed at the fragmentation boundary, so record it here.
+        ++suppressed_row_gap_count_;
+      }
       return result;
     }
 
@@ -828,8 +871,11 @@ const LayoutResult* ColumnLayoutAlgorithm::LayoutFragmentationContext(
         // There wasn't even enough room for one row in the outer
         // fragmentainer. Resume the row in the next fragmentainer.
         container_builder_.SetBreakTokenData(
-            MakeGarbageCollected<MulticolBreakTokenData>(RowHeight() -
-                                                         overflow));
+            MakeGarbageCollected<MulticolBreakTokenData>(
+                RowHeight() - overflow, first_unprocessed_row_gap_index_));
+        // Stop before attempting the next row. This row continues in the next
+        // fragmentainer, so its following row gap is not suppressed here.
+        break;
       }
     }
     is_first_row = false;
@@ -861,6 +907,7 @@ const LayoutResult* ColumnLayoutAlgorithm::LayoutLine(
     LayoutUnit line_offset,
     LayoutUnit minimum_column_block_size,
     bool has_wrapped,
+    LayoutUnit block_start_annotation_space,
     MarginStrut* margin_strut) {
   LogicalSize column_size(ColumnInlineSize(), remaining_content_block_size_);
   if (!Style().HasAutoColumnHeight()) {
@@ -992,16 +1039,16 @@ const LayoutResult* ColumnLayoutAlgorithm::LayoutLine(
           GetConstraintSpace(), kFragmentColumn, column_size,
           ColumnPercentageResolutionSize(), balance_columns,
           min_break_appeal.value_or(kBreakAppealLastResort),
-          &container_builder_);
-
-      TextAutosizer::ForceInlineSizeForColumn(Node(), column_size.inline_size);
+          block_start_annotation_space, &container_builder_);
 
       FragmentGeometry fragment_geometry = CalculateInitialFragmentGeometry(
           child_space, Node(), GetBreakToken());
 
-      LayoutAlgorithmParams params(Node(), fragment_geometry, child_space,
-                                   column_break_token);
-      params.column_spanner_path = spanner_path_;
+      LayoutAlgorithmParams params(Node(), fragment_geometry, child_space);
+      params.fragmentation.break_token = column_break_token;
+      params.fragmentation.column_spanner_path = spanner_path_;
+      params.fragmentation.fragmented_oof_container =
+          FragmentedOofContainerForColumns();
 
       BlockLayoutAlgorithm child_algorithm(params);
       child_algorithm.SetBoxType(PhysicalFragment::kColumnBox);
@@ -1123,7 +1170,7 @@ const LayoutResult* ColumnLayoutAlgorithm::LayoutLine(
             // ourselves recursively.
             return LayoutLine(next_column_token, line_offset,
                               minimum_column_block_size, has_wrapped,
-                              margin_strut);
+                              block_start_annotation_space, margin_strut);
           }
         }
       }
@@ -1321,13 +1368,12 @@ const LayoutResult* ColumnLayoutAlgorithm::LayoutLine(
     num_columns = next_column_token->SequenceNumber() + 1;
   }
 
-  if (RuntimeEnabledFeatures::CSSGapDecorationEnabled() && has_wrapped &&
-      Style().HasGapRule() && row_gap_size_ > LayoutUnit()) {
+  if (gap_accumulator_ && has_wrapped && row_gap_size_ > LayoutUnit()) {
     // This is right after a column wrap. Since we're here, we're finally
     // positive that another line of columns is created. Add the preceding row
     // gap to allow for a row rule before this new row, and also so that column
     // rules belonging to the previous row are properly terminated.
-    AddMainGap(line_offset - row_gap_size_);
+    gap_accumulator_->AddMainGap(line_offset - row_gap_size_);
   }
 
   wtf_size_t column_index_in_row = 0;
@@ -1355,33 +1401,30 @@ const LayoutResult* ColumnLayoutAlgorithm::LayoutLine(
       container_builder_.AddSnapAreaForColumn(column_pseudo);
     }
 
-    if (RuntimeEnabledFeatures::CSSGapDecorationEnabled() &&
-        Style().HasGapRule()) {
+    if (gap_accumulator_) {
       // The first column in a row has no associated column intersections.
       if (column_index_in_row > 0) {
         // Only add a cross gap if we haven't already added one at this column
         // position in a previous row. Since column gaps line up across rows,
         // we just need to check if this row has more columns than any previous
         // row.
-        if (column_index_in_row >= max_columns_in_row_) {
-          AddCrossGap(column_logical_rect.InlineStartOffset());
+        if (gap_accumulator_->ShouldAddCrossGapAt(column_index_in_row)) {
+          gap_accumulator_->AddCrossGap(
+              column_logical_rect.InlineStartOffset());
         }
       }
 
-      if (!first_column_offset_.has_value()) {
-        first_column_offset_.emplace(column_logical_rect.InlineStartOffset(),
-                                     column_logical_rect.BlockStartOffset());
-      }
+      gap_accumulator_->SetFirstColumnOffsetIfNeeded(
+          LogicalOffset(column_logical_rect.InlineStartOffset(),
+                        column_logical_rect.BlockStartOffset()));
     }
 
     column_index_in_row++;
   }
 
-  max_columns_in_row_ = std::max(max_columns_in_row_, new_columns.size());
-
-  if (RuntimeEnabledFeatures::CSSGapDecorationEnabled() &&
-      Style().HasGapRule()) {
-    AddNumberOfColumnsForCurrentRow(new_columns.size());
+  if (gap_accumulator_) {
+    gap_accumulator_->UpdateMaxColumnsInRow(new_columns.size());
+    gap_accumulator_->AddNumberOfColumnsForCurrentRow(new_columns.size());
   }
 
   // If there were superfluous ::column pseudo-elements from the previous pass,
@@ -1412,18 +1455,14 @@ BreakStatus ColumnLayoutAlgorithm::LayoutSpanner(
   // of an immediately preceding spanner, if any.
   margin_strut->Append(margins.block_start, /* is_quirky */ false);
 
-  const EarlyBreak* early_break_in_child = nullptr;
-  if (early_break_) [[unlikely]] {
-    early_break_in_child = EnterEarlyBreakInChild(spanner_node, *early_break_);
-  }
-
   LayoutUnit block_offset;
   auto layout = [&]() {
     block_offset = intrinsic_block_size_ + margin_strut->Sum();
     auto spanner_space =
         CreateConstraintSpaceForSpanner(spanner_node, block_offset);
-    return spanner_node.Layout(spanner_space, break_token,
-                               early_break_in_child);
+    FragmentationLayoutInput fragmentation =
+        GetFragmentationLayoutInputForChild(spanner_node, break_token);
+    return spanner_node.Layout(spanner_space, fragmentation);
   };
   const LayoutResult* result = layout();
 
@@ -1439,10 +1478,9 @@ BreakStatus ColumnLayoutAlgorithm::LayoutSpanner(
       intrinsic_block_size_ +=
           RemainingRowHeightAtOffset(intrinsic_block_size_);
 
-      if (RuntimeEnabledFeatures::CSSGapDecorationEnabled() &&
-          Style().HasGapRule()) {
+      if (gap_accumulator_) {
         // There's a row gap right here.
-        AddMainGap(intrinsic_block_size_);
+        gap_accumulator_->AddMainGap(intrinsic_block_size_);
       }
 
       intrinsic_block_size_ += row_gap_size_;
@@ -1491,7 +1529,7 @@ BreakStatus ColumnLayoutAlgorithm::LayoutSpanner(
   LogicalOffset offset(
       BorderScrollbarPadding().inline_start + margins.inline_start,
       block_offset);
-  container_builder_.AddResult(*result, offset);
+  container_builder_.AddResult(*result, offset, margins);
 
   // According to the spec, the first spanner that has a baseline contributes
   // with its baseline to the multicol container. This is in contrast to column
@@ -1503,109 +1541,14 @@ BreakStatus ColumnLayoutAlgorithm::LayoutSpanner(
   *margin_strut = MarginStrut();
   margin_strut->Append(margins.block_end, /* is_quirky */ false);
 
-  if (RuntimeEnabledFeatures::CSSGapDecorationEnabled() &&
-      Style().HasGapRule()) {
-    if (main_gaps_.empty() || !main_gaps_.back().IsStartSpannerMainGap()) {
-      // This spanner is preceded by column content (because there are cross
-      // gaps, and no preceding adjacent spanner). Insert a break for column
-      // rules. They are not to overlap with the margin box of spanners.
-      AddMainGap(intrinsic_block_size_, SpannerMainGapType::kStart);
-
-      // For the purposes of segments for CSSGapDecorations, we treat the
-      // number of "columns" in a spanner as kNotFound, since they can be
-      // assumed to span the number of columns specified by the author.
-      AddNumberOfColumnsForCurrentRow(kNotFound);
-    }
+  if (gap_accumulator_) {
+    gap_accumulator_->AddStartSpannerMainGapIfNeeded(intrinsic_block_size_);
   }
 
   intrinsic_block_size_ = offset.block_offset + logical_fragment.BlockSize();
   has_processed_first_child_ = true;
 
   return BreakStatus::kContinue;
-}
-
-void ColumnLayoutAlgorithm::AddMainGap(LayoutUnit block_offset,
-                                       SpannerMainGapType gap_type) {
-  // If the main gap is not a spanner main gap, it should be offset by half the
-  // row gap size so that it's placed in the middle of the gap.
-  if (gap_type == SpannerMainGapType::kNone) {
-    block_offset += row_gap_size_ / 2;
-  }
-
-  main_gaps_.emplace_back(block_offset, gap_type);
-}
-
-void ColumnLayoutAlgorithm::AddCrossGap(LayoutUnit column_inline_start_offset) {
-  LayoutUnit gap_center = column_inline_start_offset - (column_gap_size_ / 2);
-
-  CHECK(first_column_offset_.has_value());
-
-  cross_gaps_.emplace_back(
-      LogicalOffset(gap_center, first_column_offset_.value().block_offset));
-}
-
-void ColumnLayoutAlgorithm::AddNumberOfColumnsForCurrentRow(
-    wtf_size_t cols_in_row) {
-  if (!columns_per_row_.has_value()) {
-    columns_per_row_ = Vector<wtf_size_t>();
-  }
-  columns_per_row_->push_back(cols_in_row);
-}
-
-void ColumnLayoutAlgorithm::UpdateCrossGapSegmentStates() {
-  // Computes per-row segment states for each cross gap based on how many
-  // columns are present in each row of the multicol container.
-  //
-  // Cross gaps are treated as global vertical separators between column slots.
-  // For a given row with N columns:
-  //   - If `cross_gap_index` >= N, the gap has no adjacent columns (empty on
-  //   both sides)
-  //   - If `cross_gap_index` == N - 1, the gap is after the last column (empty
-  //   after)
-  //   - Otherwise, the gap is between two columns and has no empty side
-  //
-  // Rows with kNotFound are treated as blocked and produce blocked gap
-  // segments, these are decoration segments that would exist behind spanners.
-  for (wtf_size_t cross_gap_index = 0; cross_gap_index < cross_gaps_.size();
-       ++cross_gap_index) {
-    CrossGap& cross_gap = cross_gaps_[cross_gap_index];
-    for (wtf_size_t cols_in_row_index = 0;
-         cols_in_row_index < columns_per_row_->size(); ++cols_in_row_index) {
-      wtf_size_t cols_in_row = (*columns_per_row_)[cols_in_row_index];
-      wtf_size_t segment_start = cols_in_row_index;
-      wtf_size_t segment_end = cols_in_row_index + 1;
-
-      // There are columns around this cross gap, so we don't mark it
-      // empty on either side.
-      if (cols_in_row != kNotFound && cross_gap_index + 1 < cols_in_row) {
-        continue;
-      }
-
-      // If the cross gap index is greater than or equal to the number of
-      // columns in the row, then the cross gap is outside of the specified
-      // column count, and should be treated as blocked in the case where it's
-      // not in between column content.
-      bool is_cross_gap_outside_specified_column_count =
-          cross_gap_index + 1 >= Style().ColumnCount() &&
-          !Style().HasAutoColumnCount();
-
-      GapSegmentState state;
-      if (cols_in_row == kNotFound &&
-          !is_cross_gap_outside_specified_column_count) {
-        state = GapSegmentState(GapSegmentState::kBlocked);
-      } else if (cross_gap_index + 1 == cols_in_row) {
-        // The cross gap is after the last column in this row, so it's
-        // empty on the right side.
-        state = GapSegmentState(GapSegmentState::kEmptyAfter);
-      } else {
-        // Empty on both sides.
-        state = GapSegmentState();
-      }
-
-      cross_gap.AddGapSegmentStateRange(
-          GapSegmentStateRange(segment_start, segment_end, state));
-    }
-  }
 }
 
 void ColumnLayoutAlgorithm::AttemptToPositionListMarker(
@@ -1794,9 +1737,9 @@ LayoutUnit ColumnLayoutAlgorithm::ResolveColumnAutoBlockSizeInternal(
   bool consider_all_columns = ColumnsOverflowInInlineDirection(
       /*column_known_to_fit_in_outer_fragmentainer=*/false);
   do {
-    TextAutosizer::ForceInlineSizeForColumn(Node(), column_size.inline_size);
-    LayoutAlgorithmParams params(Node(), fragment_geometry, space, break_token);
-    params.column_spanner_path = spanner_path_;
+    LayoutAlgorithmParams params(Node(), fragment_geometry, space);
+    params.fragmentation.break_token = break_token;
+    params.fragmentation.column_spanner_path = spanner_path_;
     BlockLayoutAlgorithm balancing_algorithm(params);
     balancing_algorithm.SetBoxType(PhysicalFragment::kColumnBox);
     const LayoutResult* result = balancing_algorithm.Layout();

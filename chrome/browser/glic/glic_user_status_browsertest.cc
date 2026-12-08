@@ -2,6 +2,11 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <string>
+#include <string_view>
+#include <utility>
+
+#include "base/command_line.h"
 #include "base/json/json_writer.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
@@ -27,12 +32,11 @@
 #include "chrome/browser/signin/chrome_signin_client_test_util.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/common/chrome_features.h"
-#include "chrome/common/pref_names.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/testing_profile.h"
+#include "components/optimization_guide/core/feature_registry/feature_registration.h"
 #include "components/policy/core/common/management/scoped_management_service_override_for_testing.h"
 #include "components/prefs/pref_service.h"
 #include "components/signin/public/base/consent_level.h"
@@ -40,6 +44,7 @@
 #include "components/signin/public/identity_manager/account_info.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
+#include "components/variations/variations_switches.h"
 #include "content/public/test/browser_test.h"
 #include "google_apis/common/api_error_codes.h"
 #include "net/base/net_errors.h"
@@ -55,14 +60,14 @@ const char kGlicUserStatusRelativeTestUrl[] = "/userstatus";
 
 // Simple wrapper to serves as a POD for the test accounts.
 struct TestAccount {
-  const std::string email;
-  const std::string host_domain;
+  std::string_view email;
+  std::string_view host_domain;
 };
 
-TestAccount nonEnterpriseAccount = {"foo@testbar.com", ""};
-TestAccount enterpriseAccount = {"foo@testenterprise.com",
-                                 "testenterprise.com"};
-TestAccount googleDotComAccount = {"foo@google.com", "google.com"};
+constexpr TestAccount kNonEnterpriseAccount = {"foo@testbar.com", ""};
+constexpr TestAccount kEnterpriseAccount = {"foo@testenterprise.com",
+                                            "testenterprise.com"};
+constexpr TestAccount kGoogleDotComAccount = {"foo@google.com", "google.com"};
 
 class GlicUserStatusBrowserTest : public InProcessBrowserTest {
  protected:
@@ -75,6 +80,13 @@ class GlicUserStatusBrowserTest : public InProcessBrowserTest {
         {/* disabled_features */});
 
     RegisterGeminiSettingsPrefs(pref_service_.registry());
+  }
+
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    // Add a dummy variation ID so that the X-Client-Data header is appended to
+    // eligible requests to select Google servers.
+    command_line->AppendSwitchASCII(variations::switches::kForceVariationIds,
+                                    "224466");
   }
 
   void SetUpBrowserContextKeyedServices(
@@ -100,8 +112,9 @@ class GlicUserStatusBrowserTest : public InProcessBrowserTest {
     host_resolver()->AddRule("*", "127.0.0.1");
 
     profile()->GetPrefs()->SetInteger(
-        ::prefs::kGeminiSettings,
-        static_cast<int>(glic::prefs::SettingsPolicyState::kEnabled));
+        optimization_guide::prefs::kGeminiSettings,
+        std::to_underlying(
+            optimization_guide::prefs::GeminiSettingsPolicyState::kEnabled));
 
 #if !BUILDFLAG(IS_CHROMEOS)
     // TODO(crbug.com/460830699): Evaluate whether this is necessary on
@@ -141,14 +154,14 @@ class GlicUserStatusBrowserTest : public InProcessBrowserTest {
         }));
   }
   // Simulates user signing in and getting a refresh token.
-  void SimulatePrimaryAccountChangedSignIn(TestAccount* account,
+  void SimulatePrimaryAccountChangedSignIn(const TestAccount* account,
                                            bool fetch_account_info = true) {
     identity_test_env_->SetAutomaticIssueOfAccessTokens(true);
 
     AccountInfo account_info = identity_test_env_->MakePrimaryAccountAvailable(
         account->email, signin::ConsentLevel::kSignin);
 
-    AccountCapabilitiesTestMutator mutator(&account_info.capabilities);
+    AccountCapabilitiesTestMutator mutator(&account_info);
     SetGlicCapability(mutator, true);
     mutator.set_is_subject_to_enterprise_features(
         !account->host_domain.empty());
@@ -162,8 +175,8 @@ class GlicUserStatusBrowserTest : public InProcessBrowserTest {
   void SimulateSuccessfulFetchOfAccountInfo(const TestAccount* test_account,
                                             const AccountInfo* account_info) {
     identity_test_env_->SimulateSuccessfulFetchOfAccountInfo(
-        account_info->account_id, account_info->email, account_info->gaia,
-        test_account->host_domain,
+        account_info->GetAccountId(), account_info->GetEmail(),
+        account_info->GetGaiaId(), test_account->host_domain,
         base::StrCat({"full_name-", test_account->email}),
         base::StrCat({"given_name-", test_account->email}),
         base::StrCat({"local-", test_account->email}),
@@ -171,7 +184,7 @@ class GlicUserStatusBrowserTest : public InProcessBrowserTest {
   }
 
   void SetGlicUserStatusUrlForTest() {
-    GlicKeyedServiceFactory::GetGlicKeyedService(browser()->profile())
+    GlicKeyedServiceFactory::GetGlicKeyedService(browser()->GetProfile())
         ->enabling()
         .SetGlicUserStatusUrlForTest(
             embedded_test_server()->GetURL(kGlicUserStatusRelativeTestUrl));
@@ -217,7 +230,7 @@ class GlicUserStatusBrowserTest : public InProcessBrowserTest {
   }
 
   bool IsGlicEnabled() { return GlicEnabling::IsEnabledForProfile(profile()); }
-  Profile* profile() { return browser()->profile(); }
+  Profile* profile() { return browser()->GetProfile(); }
 
   net::test_server::HttpRequest& most_recent_request() {
     return most_recent_request_.value();
@@ -248,7 +261,7 @@ IN_PROC_BROWSER_TEST_F(GlicUserStatusBrowserTest, EnterpriseSignInEnabled) {
 
   SetGlicUserStatusUrlForTest();
 
-  SimulatePrimaryAccountChangedSignIn(&enterpriseAccount);
+  SimulatePrimaryAccountChangedSignIn(&kEnterpriseAccount);
 
   // Verify Prefs
   ASSERT_TRUE(base::test::RunUntil(
@@ -305,7 +318,7 @@ IN_PROC_BROWSER_TEST_F(GlicUserStatusBrowserTest,
 
   SetGlicUserStatusUrlForTest();
 
-  SimulatePrimaryAccountChangedSignIn(&enterpriseAccount);
+  SimulatePrimaryAccountChangedSignIn(&kEnterpriseAccount);
 
   // Verify request is sent by the existence of the Prefs and request handler is
   // inovked.
@@ -322,11 +335,12 @@ IN_PROC_BROWSER_TEST_F(GlicUserStatusBrowserTest,
 
   // Setting kGeminiSettings to disabled so that no RPC would be sent.
   profile()->GetPrefs()->SetInteger(
-      ::prefs::kGeminiSettings,
-      static_cast<int>(glic::prefs::SettingsPolicyState::kDisabled));
+      optimization_guide::prefs::kGeminiSettings,
+      std::to_underlying(
+          optimization_guide::prefs::GeminiSettingsPolicyState::kDisabled));
 
   // Sign in again and wait for a while.
-  SimulatePrimaryAccountChangedSignIn(&enterpriseAccount);
+  SimulatePrimaryAccountChangedSignIn(&kEnterpriseAccount);
 
   // Verifying the absence of a request by verifying the absence for a time
   // period longer than the polling interval.
@@ -344,11 +358,12 @@ IN_PROC_BROWSER_TEST_F(GlicUserStatusBrowserTest,
 
   // Make the account enterprise again by setting kGeminiSettings to enabled.
   profile()->GetPrefs()->SetInteger(
-      ::prefs::kGeminiSettings,
-      static_cast<int>(glic::prefs::SettingsPolicyState::kEnabled));
+      optimization_guide::prefs::kGeminiSettings,
+      std::to_underlying(
+          optimization_guide::prefs::GeminiSettingsPolicyState::kEnabled));
 
   // Sign in again.
-  SimulatePrimaryAccountChangedSignIn(&enterpriseAccount);
+  SimulatePrimaryAccountChangedSignIn(&kEnterpriseAccount);
 
   // Verify request is sent again by the existence of the Prefs and request
   // handler is inovked.
@@ -390,7 +405,7 @@ IN_PROC_BROWSER_TEST_F(GlicUserStatusBrowserTest,
 
   SetGlicUserStatusUrlForTest();
 
-  SimulatePrimaryAccountChangedSignIn(&enterpriseAccount);
+  SimulatePrimaryAccountChangedSignIn(&kEnterpriseAccount);
 
   // Verify request is sent by the existence of the Prefs and request handler is
   // inovked.
@@ -401,8 +416,9 @@ IN_PROC_BROWSER_TEST_F(GlicUserStatusBrowserTest,
   // Setting kGeminiSettings to disabled so that no RPC would be sent.
   request_received = false;
   profile()->GetPrefs()->SetInteger(
-      ::prefs::kGeminiSettings,
-      static_cast<int>(glic::prefs::SettingsPolicyState::kDisabled));
+      optimization_guide::prefs::kGeminiSettings,
+      std::to_underlying(
+          optimization_guide::prefs::GeminiSettingsPolicyState::kDisabled));
 
   // Verifying the absence of a request by verifying the absence for a time
   // period longer than the polling interval.
@@ -416,8 +432,9 @@ IN_PROC_BROWSER_TEST_F(GlicUserStatusBrowserTest,
 
   // Make the account enterprise again by setting kGeminiSettings to enabled.
   profile()->GetPrefs()->SetInteger(
-      ::prefs::kGeminiSettings,
-      static_cast<int>(glic::prefs::SettingsPolicyState::kEnabled));
+      optimization_guide::prefs::kGeminiSettings,
+      std::to_underlying(
+          optimization_guide::prefs::GeminiSettingsPolicyState::kEnabled));
 
   // Verify request handler is inovked.
   ASSERT_TRUE(base::test::RunUntil([&]() { return request_received; }));
@@ -438,7 +455,7 @@ IN_PROC_BROWSER_TEST_F(GlicUserStatusBrowserTest,
 
   SetGlicUserStatusUrlForTest();
 
-  SimulatePrimaryAccountChangedSignIn(&enterpriseAccount);
+  SimulatePrimaryAccountChangedSignIn(&kEnterpriseAccount);
 
   // Verify Prefs
   ASSERT_TRUE(base::test::RunUntil(
@@ -468,7 +485,7 @@ IN_PROC_BROWSER_TEST_F(GlicUserStatusBrowserTest,
 
   SetGlicUserStatusUrlForTest();
 
-  SimulatePrimaryAccountChangedSignIn(&enterpriseAccount);
+  SimulatePrimaryAccountChangedSignIn(&kEnterpriseAccount);
 
   // Verify Prefs
   ASSERT_TRUE(base::test::RunUntil(
@@ -497,9 +514,9 @@ IN_PROC_BROWSER_TEST_F(
 
   identity_test_env_->SetAutomaticIssueOfAccessTokens(true);
   AccountInfo account_info = identity_test_env_->MakePrimaryAccountAvailable(
-      enterpriseAccount.email, signin::ConsentLevel::kSignin);
+      kEnterpriseAccount.email, signin::ConsentLevel::kSignin);
   enterprise_util::SetUserAcceptedAccountManagement(profile(), true);
-  AccountCapabilitiesTestMutator mutator(&account_info.capabilities);
+  AccountCapabilitiesTestMutator mutator(&account_info);
   SetGlicCapability(mutator, true);
   identity_test_env_->UpdateAccountInfoForAccount(account_info);
   base::RunLoop().RunUntilIdle();
@@ -508,7 +525,7 @@ IN_PROC_BROWSER_TEST_F(
   // Only now, after the fetch would have happened, does the information about
   // the account's managed status become available. This should cause an RPC
   // to be sent.
-  SimulateSuccessfulFetchOfAccountInfo(&enterpriseAccount, &account_info);
+  SimulateSuccessfulFetchOfAccountInfo(&kEnterpriseAccount, &account_info);
   policy::ScopedManagementServiceOverrideForTesting platform_management(
       policy::ManagementServiceFactory::GetForProfile(profile()),
       policy::EnterpriseManagementAuthority::CLOUD);
@@ -543,16 +560,16 @@ IN_PROC_BROWSER_TEST_F(
   // account managed status as pending.
   identity_test_env_->SetAutomaticIssueOfAccessTokens(true);
   AccountInfo account_info = identity_test_env_->MakePrimaryAccountAvailable(
-      enterpriseAccount.email, signin::ConsentLevel::kSignin);
+      kEnterpriseAccount.email, signin::ConsentLevel::kSignin);
   enterprise_util::SetUserAcceptedAccountManagement(profile(), true);
-  AccountCapabilitiesTestMutator mutator(&account_info.capabilities);
+  AccountCapabilitiesTestMutator mutator(&account_info);
   SetGlicCapability(mutator, true);
   identity_test_env_->UpdateAccountInfoForAccount(account_info);
   EXPECT_FALSE(GetCachedStatusDict().has_value());
 
   // Revoke the refresh token. This should cause the managed status check to
   // fail, and no RPC will be sent.
-  identity_test_env_->RemoveRefreshTokenForAccount(account_info.account_id);
+  identity_test_env_->RemoveRefreshTokenForAccount(account_info.GetAccountId());
 
   // Verify no request is sent.
   {
@@ -565,16 +582,16 @@ IN_PROC_BROWSER_TEST_F(
 
   // Now, restore the refresh token and provide account info. This should allow
   // the fetcher to retry and succeed.
-  identity_test_env_->MakeAccountAvailable(account_info.email);
+  identity_test_env_->MakeAccountAvailable(account_info.GetEmail());
 
   // Re-apply capabilities, as they are lost when the token is restored.
   account_info = identity_manager_->FindExtendedAccountInfoByAccountId(
-      account_info.account_id);
-  AccountCapabilitiesTestMutator refreshed_mutator(&account_info.capabilities);
+      account_info.GetAccountId());
+  AccountCapabilitiesTestMutator refreshed_mutator(&account_info);
   SetGlicCapability(refreshed_mutator, true);
   identity_test_env_->UpdateAccountInfoForAccount(account_info);
 
-  SimulateSuccessfulFetchOfAccountInfo(&enterpriseAccount, &account_info);
+  SimulateSuccessfulFetchOfAccountInfo(&kEnterpriseAccount, &account_info);
   policy::ScopedManagementServiceOverrideForTesting platform_management(
       policy::ManagementServiceFactory::GetForProfile(profile()),
       policy::EnterpriseManagementAuthority::CLOUD);
@@ -608,7 +625,7 @@ IN_PROC_BROWSER_TEST_F(GlicUserStatusBrowserTest,
 
   SetGlicUserStatusUrlForTest();
 
-  SimulatePrimaryAccountChangedSignIn(&googleDotComAccount);
+  SimulatePrimaryAccountChangedSignIn(&kGoogleDotComAccount);
 
   // Verify Prefs
   ASSERT_TRUE(base::test::RunUntil(
@@ -653,7 +670,7 @@ IN_PROC_BROWSER_TEST_F(GlicUserStatusBrowserTestWithPolicyManagementService,
 
   SetGlicUserStatusUrlForTest();
 
-  SimulatePrimaryAccountChangedSignIn(&enterpriseAccount);
+  SimulatePrimaryAccountChangedSignIn(&kEnterpriseAccount);
 
   // Verify Prefs
   ASSERT_TRUE(base::test::RunUntil(
@@ -683,7 +700,7 @@ IN_PROC_BROWSER_TEST_F(GlicUserStatusBrowserTest,
 
   SetGlicUserStatusUrlForTest();
 
-  SimulatePrimaryAccountChangedSignIn(&enterpriseAccount);
+  SimulatePrimaryAccountChangedSignIn(&kEnterpriseAccount);
 
   // Verify that when the user status code is SERVER_UNAVAILABLE, the glic user
   // status result is not stored.
@@ -708,7 +725,7 @@ IN_PROC_BROWSER_TEST_F(GlicUserStatusBrowserTest,
 
   SetGlicUserStatusUrlForTest();
 
-  SimulatePrimaryAccountChangedSignIn(&enterpriseAccount);
+  SimulatePrimaryAccountChangedSignIn(&kEnterpriseAccount);
 
   auto user_status_code = UserStatusCode::DISABLED_BY_ADMIN;
   SetGlicUserStatus(user_status_code);
@@ -745,7 +762,7 @@ IN_PROC_BROWSER_TEST_F(GlicUserStatusBrowserTest, MAYBE_EnterpriseSignOut) {
 
   SetGlicUserStatusUrlForTest();
 
-  SimulatePrimaryAccountChangedSignIn(&enterpriseAccount);
+  SimulatePrimaryAccountChangedSignIn(&kEnterpriseAccount);
 
   ASSERT_TRUE(base::test::RunUntil(
       [&]() { return GetCachedStatusDict().has_value(); }));
@@ -789,7 +806,7 @@ IN_PROC_BROWSER_TEST_F(GlicUserStatusBrowserTest, NonEnterpriseSignIn) {
 
   SetGlicUserStatusUrlForTest();
 
-  SimulatePrimaryAccountChangedSignIn(&nonEnterpriseAccount);
+  SimulatePrimaryAccountChangedSignIn(&kNonEnterpriseAccount);
 
   // wait for a while.
   base::RunLoop run_loop;
@@ -818,7 +835,7 @@ IN_PROC_BROWSER_TEST_F(GlicUserStatusBrowserTest, EnterpriseDataProtection) {
 
   SetGlicUserStatusUrlForTest();
 
-  SimulatePrimaryAccountChangedSignIn(&enterpriseAccount);
+  SimulatePrimaryAccountChangedSignIn(&kEnterpriseAccount);
 
   ASSERT_TRUE(base::test::RunUntil(
       [&]() { return GetCachedStatusDict().has_value(); }));
@@ -846,7 +863,7 @@ IN_PROC_BROWSER_TEST_F(GlicUserStatusBrowserTest,
 
   SetGlicUserStatusUrlForTest();
 
-  SimulatePrimaryAccountChangedSignIn(&enterpriseAccount);
+  SimulatePrimaryAccountChangedSignIn(&kEnterpriseAccount);
 
   ASSERT_TRUE(base::test::RunUntil(
       [&]() { return GetCachedStatusDict().has_value(); }));
@@ -873,7 +890,7 @@ IN_PROC_BROWSER_TEST_F(GlicUserStatusBrowserTest, ClientDataHeaderExists) {
 
   SetGlicUserStatusUrlForTest();
 
-  SimulatePrimaryAccountChangedSignIn(&enterpriseAccount);
+  SimulatePrimaryAccountChangedSignIn(&kEnterpriseAccount);
 
   ASSERT_TRUE(base::test::RunUntil(
       [&]() { return GetCachedStatusDict().has_value(); }));
@@ -901,12 +918,12 @@ IN_PROC_BROWSER_TEST_F(GlicShareImageEnablementBrowserTest, LiveEligibility) {
   auto* const identity_manager =
       IdentityManagerFactory::GetForProfile(profile());
 
-  SimulatePrimaryAccountChangedSignIn(&nonEnterpriseAccount);
+  SimulatePrimaryAccountChangedSignIn(&kNonEnterpriseAccount);
   AccountInfo primary_account =
       identity_manager->FindExtendedAccountInfoByAccountId(
           identity_manager->GetPrimaryAccountId(signin::ConsentLevel::kSignin));
   ASSERT_FALSE(primary_account.IsEmpty());
-  AccountCapabilitiesTestMutator mutator(&primary_account.capabilities);
+  AccountCapabilitiesTestMutator mutator(&primary_account);
 
   // Set the account capability to true.
   mutator.set_can_use_model_execution_features(true);

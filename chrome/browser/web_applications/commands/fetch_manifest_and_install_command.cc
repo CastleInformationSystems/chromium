@@ -19,9 +19,10 @@
 #include "build/build_config.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/web_applications/commands/command_metrics.h"
+#include "chrome/browser/web_applications/commands/launch_or_reparent_web_contents_into_app_command.h"
 #include "chrome/browser/web_applications/commands/web_app_command.h"
 #include "chrome/browser/web_applications/install_bounce_metric.h"
-#include "chrome/browser/web_applications/jobs/finalize_install_job.h"
+#include "chrome/browser/web_applications/jobs/finalize_install_or_update_job.h"
 #include "chrome/browser/web_applications/jobs/manifest_to_web_app_install_info_job.h"
 #include "chrome/browser/web_applications/locks/app_lock.h"
 #include "chrome/browser/web_applications/locks/noop_lock.h"
@@ -35,6 +36,7 @@
 #include "chrome/browser/web_applications/web_app_install_info.h"
 #include "chrome/browser/web_applications/web_app_install_params.h"
 #include "chrome/browser/web_applications/web_app_install_utils.h"
+#include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_registrar.h"
 #include "chrome/browser/web_applications/web_app_tab_helper.h"
 #include "chrome/browser/web_applications/web_app_utils.h"
@@ -57,6 +59,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/common/url_constants.h"
+#include "third_party/blink/public/common/manifest/manifest.h"
 #include "url/origin.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -90,8 +93,8 @@ struct PlayStoreIntent {
 // the details necessary to redirect the user to the app's listing in the Play
 // Store.
 std::optional<PlayStoreIntent> GetPlayStoreIntentFromManifest(
-    const blink::mojom::Manifest& manifest) {
-  for (const auto& app : manifest.related_applications) {
+    const blink::Manifest& manifest) {
+  for (const auto& app : manifest.related_applications()) {
     std::string id = base::UTF16ToUTF8(app.id.value_or(std::u16string()));
     if (!base::EqualsASCII(app.platform.value_or(std::u16string()),
                            kChromeOsPlayPlatform)) {
@@ -125,16 +128,6 @@ void LogInstallInfoForFallbackData(base::DictValue& dict,
   dict.Set("name", install_info.title.AsDebugValue());
 }
 
-bool IsShortcutCreated(WebAppRegistrar& registrar,
-                       const webapps::AppId& app_id) {
-  auto os_state = registrar.GetAppCurrentOsIntegrationState(app_id);
-  if (!os_state.has_value()) {
-    return false;
-  }
-
-  return os_state->has_shortcut();
-}
-
 static bool& ShouldBypassVisibilityChecks() {
   static bool g_bypass_visibility_checking = false;
   return g_bypass_visibility_checking;
@@ -143,18 +136,17 @@ static bool& ShouldBypassVisibilityChecks() {
 // Fallback to using `kMinimumScreenshotSizeInPx` if there are no sizes
 // specified in the manifest for the screenshots, or if the size has been set to
 // `any`, which gets parsed as (0, 0).
-int ComputeIdealScreenshotSize(
-    const blink::mojom::ManifestScreenshotPtr& screenshot) {
-  return screenshot->image.sizes.empty() || screenshot->image.sizes[0].IsEmpty()
+int ComputeIdealScreenshotSize(const blink::Manifest::Screenshot& screenshot) {
+  return screenshot.image.sizes.empty() || screenshot.image.sizes[0].IsEmpty()
              ? webapps::kMinimumScreenshotSizeInPx
-             : std::max(screenshot->image.sizes[0].width(),
-                        screenshot->image.sizes[0].height());
+             : std::max(screenshot.image.sizes[0].width(),
+                        screenshot.image.sizes[0].height());
 }
 
 bool IsValidScreenshotForDownload(
-    const blink::mojom::ManifestScreenshotPtr& screenshot) {
-  return screenshot->form_factor ==
-         blink::mojom::ManifestScreenshot::FormFactor::kWide;
+    const blink::Manifest::Screenshot& screenshot) {
+  return screenshot.form_factor ==
+         blink::Manifest::Screenshot::FormFactor::kWide;
 }
 
 }  // namespace
@@ -199,6 +191,7 @@ FetchManifestAndInstallCommand::FetchManifestAndInstallCommand(
                              base::ToString(install_surface_));
   GetMutableDebugValue().Set("fallback_behavior",
                              base::ToString(fallback_behavior_));
+  GetMutableDebugValue().Set("dialog_shown", dialog_shown_);
 }
 
 FetchManifestAndInstallCommand::~FetchManifestAndInstallCommand() = default;
@@ -320,10 +313,18 @@ void FetchManifestAndInstallCommand::OnVisibilityChanged(
     return;
   }
 
-  // This prevents us from closing the dialog if the visibility of the window
-  // itself changes but the tab doesn't. A more thorough fix here is to listen
-  // to the tab strip changing (AKA a different tab being opened / changed to),
-  // but due to needing to use code in `ui`, this is a bit hard to do.
+  // Once the install dialog is shown, `WebAppModalDialogDelegate` owns
+  // visibility-driven closure (`CloseDialogAsIgnored()`) while pre-acceptance,
+  // and accepted installs should finish in the background without aborting.
+  if (dialog_shown_) {
+    return;
+  }
+
+  // This prevents us from cancelling the installation before the dialog is
+  // shown if the visibility of the window itself changes but the tab doesn't.
+  // A more thorough fix here is to listen to the tab strip changing (AKA a
+  // different tab being opened / changed to), but due to needing to use code in
+  // `ui`, this is a bit hard to do.
   if (ui_manager_->IsWebContentsActiveTabInBrowser(web_contents())) {
     return;
   }
@@ -340,11 +341,12 @@ void FetchManifestAndInstallCommand::WebContentsDestroyed() {
 
 void FetchManifestAndInstallCommand::Abort(webapps::InstallResultCode code,
                                            const base::Location& location) {
-  GetMutableDebugValue().Set("result_code", base::ToString(code));
-  webapps::InstallableMetrics::TrackInstallResult(false, install_surface_);
   Observe(nullptr);
-  MeasureUserInstalledAppHistogram(code);
-  CompleteAndSelfDestruct(CommandResult::kFailure, webapps::AppId(), code,
+  MeasureUserInstalledAppHistograms(code);
+  if (acceptance_result_callback_) {
+    std::move(acceptance_result_callback_).Run(false, base::DoNothing());
+  }
+  CompleteAndSelfDestruct(CommandResult::kSuccess, webapps::AppId(), code,
                           location);
 }
 
@@ -354,7 +356,7 @@ bool FetchManifestAndInstallCommand::IsWebContentsDestroyed() {
 
 void FetchManifestAndInstallCommand::OnGetWebAppInstallInfo(
     std::unique_ptr<WebAppInstallInfo> fallback_web_app_info) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   if (IsWebContentsDestroyed()) {
     Abort(webapps::InstallResultCode::kWebContentsDestroyed);
     return;
@@ -399,13 +401,13 @@ void FetchManifestAndInstallCommand::FetchManifest() {
 }
 
 void FetchManifestAndInstallCommand::OnDidPerformInstallableCheck(
-    blink::mojom::ManifestPtr opt_manifest,
+    std::optional<blink::Manifest> opt_manifest,
     bool valid_manifest_for_web_app,
     webapps::InstallableStatusCode error_code) {
   valid_manifest_for_crafted_web_app_ = valid_manifest_for_web_app;
   GetMutableDebugValue().Set(
       "manifest_url",
-      opt_manifest ? opt_manifest->manifest_url.possibly_invalid_spec() : "");
+      opt_manifest ? opt_manifest->manifest_url().possibly_invalid_spec() : "");
   GetMutableDebugValue().Set("valid_manifest_for_web_app",
                              valid_manifest_for_web_app);
   GetMutableDebugValue().Set("installable_error_code",
@@ -425,14 +427,14 @@ void FetchManifestAndInstallCommand::OnDidPerformInstallableCheck(
     case FallbackBehavior::kCraftedManifestOnly:
       if (!valid_manifest_for_web_app) {
         LOG(WARNING) << "Did not install "
-                     << (opt_manifest->manifest_url.is_valid()
-                             ? opt_manifest->manifest_url.spec()
+                     << (opt_manifest->manifest_url().is_valid()
+                             ? opt_manifest->manifest_url().spec()
                              : web_contents()->GetLastCommittedURL().spec())
                      << " because it didn't have a manifest for web app";
         Abort(webapps::InstallResultCode::kNotValidManifestForWebApp);
         return;
       }
-      CHECK(!opt_manifest->icons.empty())
+      CHECK(!opt_manifest->icons().empty())
           << "kValidManifestIgnoreDisplay guarantees a manifest icon.";
       skip_page_favicons_on_initial_download_ = true;
       break;
@@ -448,15 +450,17 @@ void FetchManifestAndInstallCommand::OnDidPerformInstallableCheck(
 
   GetMutableDebugValue().Set("skip_page_favicons_on_initial_download",
                              skip_page_favicons_on_initial_download_);
-  CHECK(opt_manifest->start_url.is_valid());
-  CHECK(opt_manifest->id.is_valid());
+  CHECK(opt_manifest->start_url().is_valid());
   opt_manifest_ = std::move(opt_manifest);
   StartPreloadingScreenshots();
+  std::optional<webapps::ManifestId> manifest_id =
+      webapps::ManifestId::Create(opt_manifest_->id());
+  CHECK(manifest_id.has_value());
 
   app_lock_ = std::make_unique<AppLock>();
   command_manager()->lock_manager().UpgradeAndAcquireLock(
       std::move(noop_lock_), *app_lock_,
-      {GenerateAppIdFromManifestId(webapps::ManifestId(opt_manifest_->id))},
+      {GenerateAppIdFromManifestId(*manifest_id)},
       base::BindOnce(
           &FetchManifestAndInstallCommand::CheckForPlayStoreIntentOrGetIcons,
           weak_ptr_factory_.GetWeakPtr()));
@@ -530,7 +534,7 @@ void FetchManifestAndInstallCommand::OnDidCheckForIntentToPlayStore(
 
   // Only use the fallback information if the installation is for a path that
   // doesn't enforce a crafted manifest.
-  std::optional<WebAppInstallInfo> fallback_info = std::nullopt;
+  std::optional<WebAppInstallInfo> fallback_info;
   if (web_app_info_ &&
       fallback_behavior_ != FallbackBehavior::kCraftedManifestOnly) {
     fallback_info = web_app_info_->Clone();
@@ -583,7 +587,10 @@ void FetchManifestAndInstallCommand::OnInstallInfoObtainedMergeAndShowDialog(
       GetMutableDebugValue().Set("used_fallback_after_icon_download_failed",
                                  true);
       valid_manifest_for_crafted_web_app_ = false;
+
+      web_app_info_ = std::move(install_info);
       web_app_info_->is_diy_app = true;
+
       data_retriever_->GetIcons(
           web_contents_.get(), {},
           /*download_page_favicons=*/true,
@@ -634,8 +641,17 @@ void FetchManifestAndInstallCommand::OnIconsDownloadedForFallbackInfoShowDialog(
 
 void FetchManifestAndInstallCommand::ShowInstallDialog() {
   if (!dialog_callback_) {
-    OnDialogCompleted(/*user_accepted=*/true, std::move(web_app_info_));
+    OnDialogCompleted(
+        /*user_accepted=*/true, std::move(web_app_info_),
+        base::BindOnce(
+            [](bool success, base::OnceClosure reparent_or_launch_app) {
+              if (success && reparent_or_launch_app) {
+                std::move(reparent_or_launch_app).Run();
+              }
+            }));
   } else {
+    dialog_shown_ = true;
+    GetMutableDebugValue().Set("dialog_shown", dialog_shown_);
     std::move(dialog_callback_)
         .Run((!screenshot_sizes_.empty() ? weak_ptr_factory_.GetWeakPtr()
                                          : nullptr),
@@ -647,7 +663,9 @@ void FetchManifestAndInstallCommand::ShowInstallDialog() {
 
 void FetchManifestAndInstallCommand::OnDialogCompleted(
     bool user_accepted,
-    std::unique_ptr<WebAppInstallInfo> web_app_info) {
+    std::unique_ptr<WebAppInstallInfo> web_app_info,
+    WebAppInstallationAcceptanceResultCallback result_callback) {
+  acceptance_result_callback_ = std::move(result_callback);
   if (IsWebContentsDestroyed()) {
     Abort(webapps::InstallResultCode::kWebContentsDestroyed);
     return;
@@ -666,14 +684,17 @@ void FetchManifestAndInstallCommand::OnDialogCompleted(
       proto::InstallState::INSTALLED_WITH_OS_INTEGRATION;
   finalize_options.overwrite_existing_manifest_fields = true;
   finalize_options.add_to_applications_menu = true;
-  finalize_options.add_to_desktop = true;
-  finalize_options.add_to_quick_launch_bar = kAddAppsToQuickLaunchBarByDefault;
+  finalize_options.add_to_desktop =
+      web_app_info_->add_to_desktop.value_or(true);
+  finalize_options.add_to_quick_launch_bar =
+      web_app_info_->add_to_quick_launch_bar.value_or(
+          kAddAppsToQuickLaunchBarByDefault);
 
-  DCHECK(app_lock_);
+  CHECK(app_lock_, base::NotFatalUntil::M162);
   auto* profile =
       Profile::FromBrowserContext(web_contents()->GetBrowserContext());
 
-  install_job_ = std::make_unique<FinalizeInstallJob>(
+  install_job_ = std::make_unique<FinalizeInstallOrUpdateJob>(
       *profile, app_lock_.get(), app_lock_.get(), *web_app_info_,
       finalize_options);
 
@@ -704,12 +725,7 @@ void FetchManifestAndInstallCommand::OnInstallFinalizedMaybeReparentTab(
           ->GetPrefs(),
       app_id, install_surface_);
 
-  bool is_shortcut_created = IsShortcutCreated(app_lock_->registrar(), app_id);
   CHECK(app_lock_);
-
-  const bool can_reparent_tab =
-      app_lock_->ui_manager().CanReparentAppTabToWindow(
-          app_id, is_shortcut_created, web_contents_.get());
 
   SCOPED_CRASH_KEY_NUMBER("PWA", "install_surface",
                           static_cast<int>(install_surface_));
@@ -724,31 +740,25 @@ void FetchManifestAndInstallCommand::OnInstallFinalizedMaybeReparentTab(
                               tab_helper->window_app_id().value_or("<none>"));
   }
 
-  if (can_reparent_tab &&
-      (web_app_info_->user_display_mode != mojom::UserDisplayMode::kBrowser) &&
-      (install_surface_ != webapps::WebappInstallSource::DEVTOOLS)) {
-    app_lock_->ui_manager().ReparentAppTabToWindow(web_contents_.get(), app_id,
-                                                   is_shortcut_created);
+  base::OnceClosure reparent_closure = base::BindOnce(
+      &WebAppCommandScheduler::LaunchOrReparentWebContentsIntoApp,
+      app_lock_->scheduler().GetWeakPtr(), app_id, web_contents_->GetWeakPtr(),
+      base::DoNothing(), FROM_HERE);
+
+  if (acceptance_result_callback_) {
+    std::move(acceptance_result_callback_)
+        .Run(true, std::move(reparent_closure));
   }
 
-  OnInstallCompleted(app_id, code);
+  MeasureUserInstalledAppHistograms(code);
+  CompleteAndSelfDestruct(CommandResult::kSuccess, app_id, code);
 }
 
-void FetchManifestAndInstallCommand::OnInstallCompleted(
-    const webapps::AppId& app_id,
+void FetchManifestAndInstallCommand::MeasureUserInstalledAppHistograms(
     webapps::InstallResultCode code) {
   GetMutableDebugValue().Set("result_code", base::ToString(code));
-
   webapps::InstallableMetrics::TrackInstallResult(webapps::IsSuccess(code),
                                                   install_surface_);
-  MeasureUserInstalledAppHistogram(code);
-  CompleteAndSelfDestruct(webapps::IsSuccess(code) ? CommandResult::kSuccess
-                                                   : CommandResult::kFailure,
-                          app_id, code);
-}
-
-void FetchManifestAndInstallCommand::MeasureUserInstalledAppHistogram(
-    webapps::InstallResultCode code) {
   if (!web_app_info_) {
     RecordInstallMetrics(InstallCommand::kFetchManifestAndInstall,
                          WebAppType::kUnknown, code, install_surface_);
@@ -772,7 +782,7 @@ void FetchManifestAndInstallCommand::MeasureUserInstalledAppHistogram(
 void FetchManifestAndInstallCommand::StartPreloadingScreenshots() {
   CHECK(opt_manifest_);
   int count_screenshots = 0;
-  for (const auto& screenshot : opt_manifest_->screenshots) {
+  for (const auto& screenshot : opt_manifest_->screenshots()) {
     if (!IsValidScreenshotForDownload(screenshot)) {
       continue;
     }
@@ -780,7 +790,7 @@ void FetchManifestAndInstallCommand::StartPreloadingScreenshots() {
     // Filter out too large screenshots earlier, so that the number of "spots"
     // to be used in the detailed install dialog is accurately identified.
     bool should_skip_large_screenshot = false;
-    for (const gfx::Size& size : screenshot->image.sizes) {
+    for (const gfx::Size& size : screenshot.image.sizes) {
       if (size.width() > webapps::kMaximumScreenshotSizeInPx ||
           size.height() > webapps::kMaximumScreenshotSizeInPx) {
         should_skip_large_screenshot = true;
@@ -801,25 +811,25 @@ void FetchManifestAndInstallCommand::StartPreloadingScreenshots() {
     int ideal_size = ComputeIdealScreenshotSize(screenshot);
     gfx::Size size_to_use = (ideal_size == webapps::kMinimumScreenshotSizeInPx)
                                 ? gfx::Size(ideal_size, ideal_size)
-                                : screenshot->image.sizes[0];
+                                : screenshot.image.sizes[0];
     screenshot_sizes_.push_back(size_to_use);
 
     // Suppress console warnings by the `ManifestIconDownloader` if installation
     // is triggered for a chrome:// url.
     bool suppress_warnings =
-        screenshot->image.src.SchemeIs(content::kChromeUIScheme);
+        screenshot.image.src.SchemeIs(content::kChromeUIScheme);
 
     // Do not pass in a maximum icon size so that screenshots larger than
     // kMaximumScreenshotSizeInPx are not downscaled to the maximum size by
     // `ManifestIconDownloader::Download`. Screenshots with size larger than
     // kMaximumScreenshotSizeInPx are already filtered out at this point.
     content::ManifestIconDownloader::Download(
-        web_contents(), screenshot->image.src, ideal_size,
+        web_contents(), screenshot.image.src, ideal_size,
         webapps::kMinimumScreenshotSizeInPx,
         /*maximum_icon_size_in_px=*/0,
         base::BindOnce(&FetchManifestAndInstallCommand::OnScreenshotFetched,
                        weak_ptr_factory_.GetWeakPtr(), count_screenshots - 1,
-                       screenshot->label),
+                       screenshot.label),
         /*square_only=*/false, content::GlobalRenderFrameHostId(),
         suppress_warnings);
   }

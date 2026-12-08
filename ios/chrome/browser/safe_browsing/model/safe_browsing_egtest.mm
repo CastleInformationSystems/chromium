@@ -4,6 +4,7 @@
 
 #import <memory>
 #import <string>
+#import <string_view>
 #import <vector>
 
 #import "base/check.h"
@@ -20,7 +21,9 @@
 #import "components/enterprise/connectors/core/realtime_reporting_test_environment.h"
 #import "components/policy/core/common/policy_loader_ios_constants.h"
 #import "components/policy/core/common/policy_types.h"
+#import "components/safe_browsing/core/common/client_side_detection_enums.h"
 #import "components/safe_browsing/core/common/features.h"
+#import "components/safe_browsing/core/common/proto/csd.pb.h"
 #import "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #import "components/strings/grit/components_strings.h"
 #import "ios/chrome/browser/bookmarks/model/bookmark_storage_type.h"
@@ -28,15 +31,19 @@
 #import "ios/chrome/browser/bookmarks/test/bookmark_earl_grey_ui.h"
 #import "ios/chrome/browser/infobars/ui_bundled/banners/infobar_banner_constants.h"
 #import "ios/chrome/browser/metrics/model/metrics_app_interface.h"
+#import "ios/chrome/browser/safe_browsing/model/safe_browsing_app_interface.h"
 #import "ios/chrome/browser/settings/ui_bundled/privacy/privacy_constants.h"
+#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/chrome/test/earl_grey/chrome_earl_grey.h"
 #import "ios/chrome/test/earl_grey/chrome_matchers.h"
 #import "ios/chrome/test/earl_grey/chrome_test_case.h"
 #import "ios/testing/earl_grey/app_launch_configuration.h"
 #import "ios/testing/earl_grey/earl_grey_test.h"
+#import "ios/testing/test_tag_registry.h"
 #import "ios/web/common/features.h"
 #import "ios/web/public/test/element_selector.h"
+#import "net/base/net_errors.h"
 #import "net/test/embedded_test_server/embedded_test_server.h"
 #import "net/test/embedded_test_server/http_request.h"
 #import "net/test/embedded_test_server/http_response.h"
@@ -90,12 +97,31 @@ NSString* const kPrimaryButtonID = @"primary-button";
 // Duration to wait for an enterprise security event report.
 constexpr base::TimeDelta kReportUploadTimeout = base::Seconds(15);
 
-// Request handler for net::EmbeddedTestServer that returns the request URL's
-// path as the body of the response if the request URL's path starts with
-// "/echo". Otherwise, returns nulltpr to allow other handlers to handle the
-// request.
+// Duration to wait for client-side detection classification to finish and cache
+// a verdict. On loaded simulator bots and high-resolution devices (e.g. iPad
+// Pro 13-inch), cold-start model loading, snapshot generation, and BEST_EFFORT
+// background ML visual feature extraction require additional time beyond
+// default action timeouts.
+constexpr base::TimeDelta kClassificationVerdictTimeout = base::Seconds(60);
+
+// Path for a page that closes the connection after sending partial content,
+// triggering a post-commit navigation failure.
+constexpr std::string_view kPostCommitFailurePath = "/post_commit_failure";
+
+// Request handler for net::EmbeddedTestServer that returns a truncated HTTP
+// response for `kPostCommitFailurePath`, or the request URL's path as the body
+// of the response if the request URL's path starts with "/echo". Otherwise,
+// returns nullptr to allow other handlers to handle the request.
 std::unique_ptr<net::test_server::HttpResponse> HandleRequest(
     const net::test_server::HttpRequest& request) {
+  if (request.relative_url == kPostCommitFailurePath) {
+    // The declared `Content-Length` exceeds the body, so the connection closes
+    // after the headers commit, failing the navigation post-commit.
+    return std::make_unique<net::test_server::RawHttpResponse>(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; "
+        "charset=utf-8\r\nContent-Length: 1024\r\n\r\n",
+        "<html><body><h1>Partial</h1>");
+  }
   if (!base::StartsWith(request.relative_url, "/echo",
                         base::CompareCase::SENSITIVE)) {
     return nullptr;
@@ -115,6 +141,9 @@ id<GREYMatcher> EnhancedSafeBrowsingInfobarButtonMatcher() {
 }
 
 // Enables the prefs needed for testing Enterprise Url Filtering.
+//
+// Tests that cover enterprise reporting and use HPRT lookups require these
+// prefs to be explicitly enabled.
 void EnableEnterpriseUrlFilteringPrefs() {
   [ChromeEarlGrey
       setIntegerValue:enterprise_connectors::
@@ -137,6 +166,8 @@ void EnableEnterpriseUrlFilteringPrefs() {
   GURL _realTimePhishingURL;
   // Text that is found on the real-time phishing page.
   std::string _realTimePhishingContent;
+  // A URL that commits a partial response and then fails mid-body.
+  GURL _postCommitFailureURL;
   // A URL that is flagged by Enterprise real-time lookups.
   GURL _enterpriseWarnURL;
   // Text that is found in the page flagged by Enterprise lookups.
@@ -162,6 +193,11 @@ void EnableEnterpriseUrlFilteringPrefs() {
   GURL _safeURL2;
   // Text that is found on the safe page.
   std::string _safeContent2;
+  // A URL that passes navigation-time URL checks and is flagged post-navigation
+  // by Client-Side Detection.
+  GURL _scamURL;
+  // Text that is found on the scam page.
+  std::string _scamContent;
   // The default value for SafeBrowsingEnabled pref.
   BOOL _safeBrowsingEnabledPrefDefault;
   // The default value for SafeBrowsingEnhanced pref.
@@ -185,7 +221,7 @@ void EnableEnterpriseUrlFilteringPrefs() {
   config.additional_args.push_back(std::string("--mark_as_malware=") +
                                    _malwareURL.spec());
   config.additional_args.push_back(
-      std::string("--mark_as_hash_prefix_real_time_phishing=") +
+      std::string("--mark_as_v5_search_hashes_phishing=") +
       _phishingURL.spec());
 
   // Disable HPRT for malware URL related tests since artificial verdict caching
@@ -229,21 +265,48 @@ void EnableEnterpriseUrlFilteringPrefs() {
         _enterpriseBlockURL.spec());
   } else if ([self isRunningTest:@selector(testEnterpriseWarningPage)] ||
              [self isRunningTest:@selector(testEnterpriseWarningPageBypass)] ||
-             [self isRunningTest:@selector
-                   (testEnterpriseWarningPageRefreshedThenBypass)]) {
+             [self
+                 isRunningTest:
+                     @selector(testEnterpriseWarningPageRefreshedThenBypass)]) {
     config.additional_args.push_back(
         std::string("--mark_as_enterprise_warned=") +
         _enterpriseWarnURL.spec());
 
+  } else if (
+      [self isRunningTest:
+                @selector(
+                    testPostCommitFailureLateAsyncVerdictShowsInterstitial)]) {
+    config.additional_args.push_back(
+        std::string("--mark_as_real_time_phishing=") +
+        _postCommitFailureURL.spec());
   } else {
     config.additional_args.push_back(
         std::string("--mark_as_real_time_phishing=") +
         _realTimePhishingURL.spec());
   }
 
+  if ([self isRunningTest:@selector(testClientSideDetectionRuns)] ||
+      [self isRunningTest:@selector(testClientSideDetectionForceRequest)]) {
+    config.additional_args.push_back(
+        std::string("--enable-features=") +
+        safe_browsing::kClientSideDetectionEnabledIos.name);
+  } else if ([self
+                 isRunningTest:
+                     @selector(
+                         testClientSideDetectionIntelligentScanForceRequest)]) {
+    config.additional_args.push_back(base::StrCat(
+        {"--enable-features=",
+         safe_browsing::kClientSideDetectionEnabledIos.name, ":",
+         safe_browsing::kCsdEnforceIos.name, "/true,",
+         safe_browsing::kClientSideDetectionServerModelForScamDetectionIos
+             .name}));
+  }
+
   config.additional_args.push_back(
       std::string("--mark_as_allowlisted_for_real_time=") + _safeURL1.spec());
-  config.relaunch_policy = ForceRelaunchByKilling;
+  config.relaunch_policy = ForceRelaunchByCleanShutdown;
+  config.features_enabled.push_back(kChromeNextIa);
+  config.features_enabled.push_back(kFullscreenRefactoring);
   return config;
 }
 
@@ -275,6 +338,11 @@ void EnableEnterpriseUrlFilteringPrefs() {
   _safeURL2 = self.testServer->GetURL("/echo_also_safe");
   _safeContent2 = "also_safe";
 
+  _scamURL = self.testServer->GetURL("/echo_scam_page");
+  _scamContent = "scam_page";
+
+  _postCommitFailureURL = self.testServer->GetURL(kPostCommitFailurePath);
+
   // Artificial verdict caching for hash prefix real time causes URLs with the
   // same host to be seen as unsafe. Replacing the host string with localhost
   // allows for proper testing between safe browsing v5 and iframe queries.
@@ -282,6 +350,7 @@ void EnableEnterpriseUrlFilteringPrefs() {
   replacements.SetHostStr("localhost");
   _safeURL1 = _safeURL1.ReplaceComponents(replacements);
   _safeURL2 = _safeURL2.ReplaceComponents(replacements);
+  _scamURL = _scamURL.ReplaceComponents(replacements);
   _iframeWithPhishingURL =
       _iframeWithPhishingURL.ReplaceComponents(replacements);
 
@@ -355,30 +424,41 @@ void EnableEnterpriseUrlFilteringPrefs() {
   // value.
   [ChromeEarlGrey setURLKeyedAnonymizedDataCollectionEnabled:NO];
 
+  // Clear browsing history (which also clears Safe Browsing verdict caches)
+  // for good test hygiene.
+  [ChromeEarlGrey clearBrowsingHistory];
+
+  // Clear mock scorer in ClientSideDetectionService for test isolation.
+  [SafeBrowsingAppInterface clearScorer];
+  [SafeBrowsingAppInterface setBypassLocalResourceCheckForTesting:NO];
+  [SafeBrowsingAppInterface resumeAsyncQueriesForTesting];
+
   [super tearDownHelper];
 }
 
 #pragma mark - Helper methods
 
 - (BOOL)isRunningEnterpriseReportingTest {
-  return [self isRunningTest:@selector
-               (testProceedingPastPhishingWarningReported)] ||
-         [self isRunningTest:@selector
-               (testProceedingPastMalwareWarningReported)] ||
-         [self isRunningTest:@selector(testEnterpriseBlockingPage)] ||
-         [self isRunningTest:@selector(testEnterpriseWarningPage)] ||
-         [self isRunningTest:@selector(testEnterpriseWarningPageBypass)] ||
-         [self isRunningTest:@selector
-               (testEnterpriseWarningPageRefreshedThenBypass)];
+  return
+      [self
+          isRunningTest:@selector(testProceedingPastPhishingWarningReported)] ||
+      [self
+          isRunningTest:@selector(testProceedingPastMalwareWarningReported)] ||
+      [self isRunningTest:@selector(testEnterpriseBlockingPage)] ||
+      [self isRunningTest:@selector(testEnterpriseWarningPage)] ||
+      [self isRunningTest:@selector(testEnterpriseWarningPageBypass)] ||
+      [self isRunningTest:@selector(
+                              testEnterpriseWarningPageRefreshedThenBypass)];
 }
 
 - (BOOL)isRunningEntepriseUrlFilteringTest {
   return [self isRunningTest:@selector(testEnterpriseBlockingPage)] ||
          [self isRunningTest:@selector(testEnterpriseWarningPage)] ||
          [self isRunningTest:@selector(testEnterpriseWarningPageBypass)] ||
-         [self isRunningTest:@selector
-               (testEnterpriseWarningPageRefreshedThenBypass)];
+         [self isRunningTest:@selector(
+                                 testEnterpriseWarningPageRefreshedThenBypass)];
 }
+
 - (void)waitForEnterpriseReports:(int)count {
   // Use metrics to detect that the report upload completed. This is the best
   // known way to wait because a task environment isn't available here for the
@@ -466,6 +546,7 @@ void EnableEnterpriseUrlFilteringPrefs() {
 
 // Tests that a phishing page is blocked, and the "Back to safety" button on
 // the warning page works as expected.
+TAG_SMOKE_TEST(SafeBrowsingTestCase, testPhishingPage);
 - (void)testPhishingPage {
   [ChromeEarlGrey loadURL:_safeURL1];
   [ChromeEarlGrey waitForWebStateContainingText:_safeContent1];
@@ -543,6 +624,8 @@ void EnableEnterpriseUrlFilteringPrefs() {
 // Tests expanding the details on a phishing warning, and proceeding past the
 // warning is reported to an enterprise connector.
 - (void)testProceedingPastPhishingWarningReported {
+  EnableEnterpriseUrlFilteringPrefs();
+
   [ChromeEarlGrey loadURL:_safeURL1];
   [ChromeEarlGrey waitForWebStateContainingText:_safeContent1];
 
@@ -778,6 +861,9 @@ void EnableEnterpriseUrlFilteringPrefs() {
                  @"Failed to toggle-on Enhanced Safe Browsing");
   [[EarlGrey selectElementWithMatcher:SettingsDoneButton()]
       performAction:grey_tap()];
+  [[EarlGrey
+      selectElementWithMatcher:chrome_test_util::SettingsCollectionView()]
+      assertWithMatcher:grey_notVisible()];
 
   // Verify that a dark red box prompting to turn on Enhanced Protection is not
   // visible.
@@ -1059,7 +1145,13 @@ void EnableEnterpriseUrlFilteringPrefs() {
 
 // Verifies that the Enteprise warning interstitial allows to bypass the warning
 // and navigate to urls flagged by Enterprise organizations.
+// TODO(crbug.com/522400526): Test fails on physical iOS 18 devices.
 - (void)testEnterpriseWarningPageBypass {
+#if !TARGET_OS_SIMULATOR
+  if (!@available(iOS 26.0, *)) {
+    EARL_GREY_TEST_DISABLED(@"Fails on physical iOS 18 devices.");
+  }
+#endif
   EnableEnterpriseUrlFilteringPrefs();
 
   [ChromeEarlGrey loadURL:_safeURL1];
@@ -1105,7 +1197,13 @@ void EnableEnterpriseUrlFilteringPrefs() {
 // Verifies that the Enteprise warning interstitial allows to bypass the warning
 // after refreshing the warning page and navigate to urls flagged by Enterprise
 // organizations.
+// TODO(crbug.com/522400526): Test fails on physical iOS 18 devices.
 - (void)testEnterpriseWarningPageRefreshedThenBypass {
+#if !TARGET_OS_SIMULATOR
+  if (!@available(iOS 26.0, *)) {
+    EARL_GREY_TEST_DISABLED(@"Fails on physical iOS 18 devices.");
+  }
+#endif
   EnableEnterpriseUrlFilteringPrefs();
 
   [ChromeEarlGrey loadURL:_safeURL1];
@@ -1193,6 +1291,237 @@ void EnableEnterpriseUrlFilteringPrefs() {
   // contents are loaded.
   [ChromeEarlGrey tapWebStateElementWithID:kPrimaryButtonID];
   [ChromeEarlGrey waitForWebStateContainingText:_safeContent1];
+}
+
+// Tests that client-side detection triggers classification when enabled and a
+// scorer is present.
+- (void)testClientSideDetectionRuns {
+  [SafeBrowsingAppInterface setMockScorer];
+  // Embedded test server URLs resolve to localhost. Bypass localhost/local
+  // resource pre-classification checks for client-side detection testing.
+  [SafeBrowsingAppInterface setBypassLocalResourceCheckForTesting:YES];
+
+  GREYAssertTrue([SafeBrowsingAppInterface isScorerSet],
+                 @"Scorer was not set.");
+
+  NSString* targetURL = base::SysUTF8ToNSString(_safeURL2.spec());
+  GREYAssertFalse([SafeBrowsingAppInterface hasCachedVerdictForURL:targetURL],
+                  @"Verdict should not be cached prior to navigation.");
+
+  [ChromeEarlGrey loadURL:_safeURL2];
+  [ChromeEarlGrey waitForWebStateContainingText:_safeContent2];
+
+  // Wait for pre-classification & snapshot generation to complete.
+  GREYAssertTrue(
+      base::test::ios::WaitUntilConditionOrTimeout(
+          kClassificationVerdictTimeout,
+          ^{
+            NSError* error = [MetricsAppInterface
+                 expectCount:1
+                   forBucket:static_cast<int>(
+                                 safe_browsing::PreClassificationCheckResult::
+                                     CLASSIFY)
+                forHistogram:@"SBClientPhishing.PreClassificationCheckResult"];
+            return error == nil;
+          }),
+      @"Timed out waiting for CSD pre-classification checks and snapshot to "
+      @"finish.");
+
+  // Verify that client-side detection classification completed and cached a
+  // verdict for the URL.
+  GREYAssertTrue(
+      base::test::ios::WaitUntilConditionOrTimeout(
+          kClassificationVerdictTimeout,
+          ^{
+            return [SafeBrowsingAppInterface hasCachedVerdictForURL:targetURL];
+          }),
+      @"Timed out waiting for CSD classification verdict to be cached.");
+}
+
+// Tests that a FORCE_REQUEST real-time verdict triggers client-side detection
+// reporting even if the local model does not detect phishing.
+- (void)testClientSideDetectionForceRequest {
+  // Embedded test server URLs resolve to localhost. Bypass localhost/local
+  // resource pre-classification checks for client-side detection testing.
+  [SafeBrowsingAppInterface setBypassLocalResourceCheckForTesting:YES];
+
+  // Enable Enhanced Safe Browsing, which is required for force request caching.
+  [ChromeEarlGrey setBoolValue:YES forUserPref:prefs::kSafeBrowsingEnhanced];
+
+  // Inject the `FORCE_REQUEST` verdict into the cache for `_safeURL2`. Unlike
+  // `_safeURL1`, `_safeURL2` is not marked as high-confidence allowlisted in
+  // `appConfigurationForTestCase`, so no sampled real-time lookup ping (which
+  // bypasses the verdict cache and overwrites it with the server's response) is
+  // sent when it is loaded.
+  NSString* url = base::SysUTF8ToNSString(_safeURL2.spec());
+  [SafeBrowsingAppInterface cacheRealTimeVerdictForURL:url
+                                          forceRequest:YES
+                                       intelligentScan:NO];
+
+  // Verify that it was correctly cached.
+  NSInteger type = [SafeBrowsingAppInterface
+      cachedRealTimeURLClientSideDetectionTypeForURL:url];
+  GREYAssertEqual(type,
+                  static_cast<NSInteger>(
+                      safe_browsing::ClientSideDetectionType::FORCE_REQUEST),
+                  @"Type in cache was not FORCE_REQUEST. Actual: %ld", type);
+
+  // Load the safe URL.
+  [ChromeEarlGrey loadURL:_safeURL2];
+  [ChromeEarlGrey waitForWebStateContainingText:_safeContent2];
+
+  // Trigger visual classification completion with non-phishing scores. This
+  // simulates the classifier completing with a non-phishing result.
+  NSArray<NSNumber*>* nonPhishingScores = @[ @0.1, @0.2 ];
+  [SafeBrowsingAppInterface triggerClassificationDoneWithURL:url
+                                                visualScores:nonPhishingScores];
+
+  // Verify image classification completed event is logged.
+  GREYAssertTrue(
+      base::test::ios::WaitUntilConditionOrTimeout(
+          base::test::ios::kWaitForActionTimeout,
+          ^{
+            NSError* error = [MetricsAppInterface
+                 expectCount:1
+                   forBucket:static_cast<NSInteger>(
+                                 safe_browsing::ClientSideDetectionEvent::
+                                     kImageClassificationComplete)
+                forHistogram:@"SBClientPhishing.ClientSideDetectionEvent"];
+            return error == nil;
+          }),
+      @"Timed out waiting for kImageClassificationComplete.");
+
+  // Verify local model result complete event is logged.
+  GREYAssertTrue(
+      base::test::ios::WaitUntilConditionOrTimeout(
+          base::test::ios::kWaitForActionTimeout,
+          ^{
+            NSError* error = [MetricsAppInterface
+                 expectCount:1
+                   forBucket:static_cast<NSInteger>(
+                                 safe_browsing::ClientSideDetectionEvent::
+                                     kLocalModelResultComplete)
+                forHistogram:@"SBClientPhishing.ClientSideDetectionEvent"];
+            return error == nil;
+          }),
+      @"Timed out waiting for kLocalModelResultComplete.");
+
+  // Verify that the phishing report network request was sent.
+  GREYAssertTrue(
+      base::test::ios::WaitUntilConditionOrTimeout(
+          base::test::ios::kWaitForActionTimeout,
+          ^{
+            NSError* error = [MetricsAppInterface
+                 expectCount:1
+                   forBucket:static_cast<NSInteger>(
+                                 safe_browsing::ClientSideDetectionEvent::
+                                     kNetworkRequestSent)
+                forHistogram:@"SBClientPhishing.ClientSideDetectionEvent"];
+            return error == nil;
+          }),
+      @"Timed out waiting for ClientSideDetectionEvent histogram with "
+      @"kNetworkRequestSent.");
+}
+
+// Test that an intelligent scan force request verdict triggers client-side
+// detection workflow, sends a report containing intelligent scan info, and
+// displays the user-visible Safe Browsing Scam Warning interstitial blocking
+// page.
+- (void)testClientSideDetectionIntelligentScanForceRequest {
+  // Allow localhost testing.
+  [SafeBrowsingAppInterface setBypassLocalResourceCheckForTesting:YES];
+  [SafeBrowsingAppInterface setUpMockScamVerdictPhishingReportServer];
+
+  // Enable Enhanced Safe Browsing, which is required for force request caching.
+  [ChromeEarlGrey setBoolValue:YES forUserPref:prefs::kSafeBrowsingEnhanced];
+
+  // Load a safe URL first so there is history to go back to when "Back to
+  // safety" is tapped on the interstitial.
+  [ChromeEarlGrey loadURL:_safeURL1];
+  [ChromeEarlGrey waitForWebStateContainingText:_safeContent1];
+
+  // Inject the intelligent scan FORCE_REQUEST verdict into the cache for
+  // `_scamURL`.
+  [SafeBrowsingAppInterface
+      cacheRealTimeVerdictForURL:base::SysUTF8ToNSString(_scamURL.spec())
+                    forceRequest:YES
+                 intelligentScan:YES];
+
+  // Verify that it was correctly cached.
+  NSInteger type = [SafeBrowsingAppInterface
+      cachedRealTimeURLClientSideDetectionTypeForURL:base::SysUTF8ToNSString(
+                                                         _scamURL.spec())];
+  GREYAssertEqual(type,
+                  static_cast<NSInteger>(
+                      safe_browsing::ClientSideDetectionType::FORCE_REQUEST),
+                  @"Type in cache was not FORCE_REQUEST. Actual: %ld", type);
+
+  // Load the scam URL which will trigger CSD force request.
+  [ChromeEarlGrey loadURL:_scamURL];
+  [ChromeEarlGrey waitForWebStateContainingText:_scamContent];
+
+  // Trigger visual classification completion with non-phishing scores. This
+  // simulates the classifier completing with a non-phishing result.
+  NSArray<NSNumber*>* nonPhishingScores = @[ @0.1, @0.2 ];
+  [SafeBrowsingAppInterface
+      triggerClassificationDoneWithURL:base::SysUTF8ToNSString(_scamURL.spec())
+                          visualScores:nonPhishingScores];
+
+  // Verify that a ClientPhishingRequest containing intelligent scan info was
+  // sent to the phishing report server.
+  ConditionBlock requestCondition = ^{
+    return [SafeBrowsingAppInterface
+        lastSentPhishingRequestHasIntelligentScanInfo];
+  };
+  GREYAssert(base::test::ios::WaitUntilConditionOrTimeout(
+                 base::test::ios::kWaitForPageLoadTimeout, requestCondition),
+             @"Intelligent scan phishing report was not sent.");
+
+  // Verify that the user-visible Safe Browsing Scam Warning interstitial
+  // blocking page is displayed in the WebState.
+  [ChromeEarlGrey waitForWebStateContainingText:l10n_util::GetStringUTF8(
+                                                    IDS_SAFEBROWSING_HEADING)];
+
+  // Tap on the "Back to safety" button and verify that the previous page's
+  // contents are loaded.
+  [ChromeEarlGrey tapWebStateElementWithID:kPrimaryButtonID];
+  [ChromeEarlGrey waitForWebStateContainingText:_safeContent1];
+}
+
+// Tests that when a navigation suffers a post-commit failure while an
+// asynchronous real-time Safe Browsing check is in flight, the late unsafe
+// verdict reloads the page and presents the Safe Browsing interstitial.
+// `SafeBrowsingQueryManager`'s async queries are paused during the navigation
+// so that the post-commit load error occurs deterministically before the unsafe
+// verdict is delivered.
+- (void)testPostCommitFailureLateAsyncVerdictShowsInterstitial {
+  [ChromeEarlGrey setBoolValue:YES forUserPref:prefs::kSafeBrowsingEnhanced];
+
+  [ChromeEarlGrey loadURL:_safeURL1];
+  [ChromeEarlGrey waitForWebStateContainingText:_safeContent1];
+
+  // Pause async queries so that the post-commit load error occurs before
+  // the late async verdict is delivered.
+  GREYAssertTrue([SafeBrowsingAppInterface pauseAsyncQueriesForTesting],
+                 @"Failed to pause async Safe Browsing queries.");
+
+  [ChromeEarlGrey loadURL:_postCommitFailureURL waitForCompletion:NO];
+
+  // Wait for the post-commit error page, and assert that the Safe Browsing
+  // interstitial is not showing yet.
+  [ChromeEarlGrey
+      waitForWebStateContainingText:net::ErrorToShortString(
+                                        net::ERR_CONNECTION_CLOSED)];
+  [ChromeEarlGrey
+      waitForWebStateNotContainingText:l10n_util::GetStringUTF8(
+                                           IDS_SAFEBROWSING_HEADING)];
+
+  // Resume the paused async query, delivering the unsafe verdict.
+  [SafeBrowsingAppInterface resumeAsyncQueriesForTesting];
+
+  // The late verdict should reload the page and display the interstitial.
+  [ChromeEarlGrey waitForWebStateContainingText:l10n_util::GetStringUTF8(
+                                                    IDS_SAFEBROWSING_HEADING)];
 }
 
 @end

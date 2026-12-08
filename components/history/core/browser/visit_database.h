@@ -277,9 +277,6 @@ class VisitDatabase {
       base::Time end_time,
       VisitQuery404sPolicy policy_for_404_visits);
 
-  // Get the time of the first item in our database.
-  bool GetStartDate(base::Time* first_visit);
-
   // Returns the maximum VisitID that is currently used in the DB. Due to
   // AUTOINCREMENT, any VisitIDs created after this call are guaranteed to be
   // larger than the returned value.
@@ -300,6 +297,10 @@ class VisitDatabase {
   // Gets whether the URL is known to sync. A URL is considered known to sync
   // if there is at least one visit with the URL that is known to sync.
   bool GetIsUrlKnownToSync(URLID url_id, bool* is_known_to_sync);
+
+  // Sets the local device Originator Cache GUID.
+  void SetLocalDeviceOriginatorCacheGuid(
+      std::string local_device_originator_cache_guid);
 
  protected:
   // Returns the database for the functions in this interface.
@@ -385,6 +386,10 @@ class VisitDatabase {
   bool PrepareVisibleVisitsQuery(const QueryOptions& options,
                                  std::optional<URLID> url_id_to_bind,
                                  sql::Statement& out_statement);
+
+ private:
+  // The local sync client ID.
+  std::string local_device_originator_cache_guid_;
 };
 
 // Columns, in order, of the visit table.

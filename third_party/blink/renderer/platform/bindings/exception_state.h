@@ -72,13 +72,9 @@ class PLATFORM_EXPORT ExceptionState {
   ExceptionState(const ExceptionState&) = delete;
   ExceptionState& operator=(const ExceptionState&) = delete;
 
-#if DCHECK_IS_ON()
   ~ExceptionState() {
     DCHECK(!had_exception_ || !isolate_ || isolate_->HasPendingException());
   }
-#else
-  ~ExceptionState() = default;
-#endif
 
   // Throws a DOMException due to the given exception code.
   NOINLINE void ThrowDOMException(DOMExceptionCode, const String& message);
@@ -98,9 +94,6 @@ class PLATFORM_EXPORT ExceptionState {
   NOINLINE void ThrowTypeError(const String& message);
   NOINLINE void ThrowSyntaxError(const String& message);
 
-  // Throws WebAssembly Error object.
-  NOINLINE void ThrowWasmCompileError(const String& message);
-
   // These overloads reduce the binary code size because the call sites do not
   // need the conversion by String::String(const char*) that is inlined at each
   // call site. As there are many call sites that pass in a const char*, this
@@ -112,7 +105,6 @@ class PLATFORM_EXPORT ExceptionState {
   NOINLINE void ThrowRangeError(const char* message);
   NOINLINE void ThrowTypeError(const char* message);
   NOINLINE void ThrowSyntaxError(const char* message);
-  NOINLINE void ThrowWasmCompileError(const char* message);
 
   // Report the given value as the exception being thrown, but rethrow it
   // immediately via the v8::TryCatch instead of in the destructor.
@@ -127,6 +119,10 @@ class PLATFORM_EXPORT ExceptionState {
   v8::Isolate* GetIsolate() const { return isolate_; }
 
   ExceptionState& ReturnThis() { return *this; }
+
+  // A helper for correctly asserting no pending v8 exception (which,
+  // as it happens, involved properly excluding a termination exception).
+  static void AssertNoPendingException(v8::Isolate* isolate);
 
  protected:
   // Delegated constructor for NonThrowableExceptionState

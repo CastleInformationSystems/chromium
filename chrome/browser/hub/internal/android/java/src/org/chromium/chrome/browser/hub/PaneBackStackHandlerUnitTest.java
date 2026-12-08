@@ -10,8 +10,6 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.when;
 
-import androidx.test.filters.SmallTest;
-
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -29,6 +27,7 @@ import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.RobolectricUtil;
+import org.chromium.chrome.browser.ui.actions.button.DisplayButtonData;
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler.BackPressResult;
 
 /** Tests for {@link PaneBackStackHandler}. */
@@ -86,7 +85,6 @@ public class PaneBackStackHandlerUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testReset() {
         mBackStackHandler = new PaneBackStackHandler(mPaneManager);
         assertTrue(hasObservers(mPaneManager.getFocusedPaneSupplier()));
@@ -122,7 +120,6 @@ public class PaneBackStackHandlerUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testBackStack() {
         mBackStackHandler = new PaneBackStackHandler(mPaneManager);
         assertTrue(hasObservers(mPaneManager.getFocusedPaneSupplier()));
@@ -154,7 +151,6 @@ public class PaneBackStackHandlerUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testRepeatedlyFocusSamePane() {
         mBackStackHandler = new PaneBackStackHandler(mPaneManager);
         assertTrue(hasObservers(mPaneManager.getFocusedPaneSupplier()));
@@ -187,7 +183,6 @@ public class PaneBackStackHandlerUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testDeduplicatedOldEntries() {
         mBackStackHandler = new PaneBackStackHandler(mPaneManager);
         assertTrue(hasObservers(mPaneManager.getFocusedPaneSupplier()));
@@ -216,7 +211,6 @@ public class PaneBackStackHandlerUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testSkipOnFailToFocus() {
         mBackStackHandler = new PaneBackStackHandler(mPaneManager);
         assertTrue(hasObservers(mPaneManager.getFocusedPaneSupplier()));
@@ -267,7 +261,6 @@ public class PaneBackStackHandlerUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testCompletelyFailToFocus() {
         mBackStackHandler = new PaneBackStackHandler(mPaneManager);
         assertTrue(hasObservers(mPaneManager.getFocusedPaneSupplier()));
@@ -303,7 +296,6 @@ public class PaneBackStackHandlerUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testBackStackIsIgnoredByEscape() {
         mBackStackHandler = new PaneBackStackHandler(mPaneManager);
         assertTrue(hasObservers(mPaneManager.getFocusedPaneSupplier()));

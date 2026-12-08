@@ -11,19 +11,19 @@ import androidx.test.filters.MediumTest;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.RuleChain;
 import org.junit.runner.RunWith;
 
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.CallbackHelper;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.HistogramWatcher;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.modaldialog.ChromeTabModalPresenter;
-import org.chromium.chrome.browser.permissions.RuntimePermissionTestUtils.TestAndroidPermissionDelegate;
-import org.chromium.chrome.browser.tab.EmptyTabObserver;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.tab.TabObserver;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
+import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
+import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.util.browser.LocationSettingsTestUtil;
 import org.chromium.components.permissions.DismissalType;
 import org.chromium.content_public.browser.NavigationHandle;
@@ -31,22 +31,24 @@ import org.chromium.ui.modaldialog.ModalDialogManager.ModalDialogType;
 
 /** Test suite for interaction between permissions requests and navigation. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 public class PermissionNavigationTest {
-    @Rule public PermissionTestRule mPermissionRule = new PermissionTestRule();
+    public AutoResetCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.autoResetCtaActivityRule();
+    public PermissionTestRule mPermissionRule = new PermissionTestRule(mActivityTestRule);
+
+    @Rule
+    public RuleChain mRuleChain = RuleChain.outerRule(mActivityTestRule).around(mPermissionRule);
 
     private static final String TEST_FILE = "/content/test/data/android/permission_navigation.html";
 
     private static final String DISMISS_TYPE_HISTOGRAM =
-            "Permissions.Prompt.Geolocation.ModalDialog.Dismissed.Method";
-
-    private TestAndroidPermissionDelegate mTestAndroidPermissionDelegate;
+            "Permissions.Prompt.GeolocationApproximateOrPrecise.ModalDialog.Dismissed.Method";
 
     public PermissionNavigationTest() {}
 
     @Before
     public void setUp() throws Exception {
-        mPermissionRule.setUpActivity();
+        mActivityTestRule.startOnBlankPage();
 
         // Some bots on continuous integration may have the system-level location setting off, in
         // which case the permission request would be auto-denied as it will not have a user
@@ -63,13 +65,14 @@ public class PermissionNavigationTest {
     @Feature({"Permissions"})
     public void testNavigationDismissesModalPermissionPrompt() throws Exception {
         mPermissionRule.setUpUrl(TEST_FILE);
-        mPermissionRule.runJavaScriptCodeInCurrentTab("requestGeolocationPermission()");
+        mActivityTestRule.runJavaScriptCodeWithUserGestureInCurrentTab(
+                "requestGeolocationPermission()");
         mPermissionRule.waitForDialogShownState(true);
 
-        Tab tab = mPermissionRule.getActivityTab();
+        Tab tab = mActivityTestRule.getActivityTab();
         final CallbackHelper callbackHelper = new CallbackHelper();
-        EmptyTabObserver navigationWaiter =
-                new EmptyTabObserver() {
+        TabObserver navigationWaiter =
+                new TabObserver() {
                     @Override
                     public void onDidFinishNavigationInPrimaryMainFrame(
                             Tab tab, NavigationHandle navigation) {
@@ -78,7 +81,7 @@ public class PermissionNavigationTest {
                 };
         ThreadUtils.runOnUiThreadBlocking(() -> tab.addObserver(navigationWaiter));
 
-        mPermissionRule.runJavaScriptCodeInCurrentTab("navigate()");
+        mActivityTestRule.runJavaScriptCodeInCurrentTab("navigate()");
 
         callbackHelper.waitForCallback(0);
         ThreadUtils.runOnUiThreadBlocking(() -> tab.removeObserver(navigationWaiter));
@@ -92,7 +95,8 @@ public class PermissionNavigationTest {
     public void testUmaMetricsForDismissalReasonsNavigateBackAndTouchOutsideTheScrim()
             throws Exception {
         mPermissionRule.setUpUrl(TEST_FILE);
-        mPermissionRule.runJavaScriptCodeInCurrentTab("requestGeolocationPermission()");
+        mActivityTestRule.runJavaScriptCodeWithUserGestureInCurrentTab(
+                "requestGeolocationPermission()");
         mPermissionRule.waitForDialogShownState(true);
 
         // Verify dismissing by pressing back is recorded in UMA
@@ -101,28 +105,29 @@ public class PermissionNavigationTest {
                         .expectIntRecord(DISMISS_TYPE_HISTOGRAM, DismissalType.NAVIGATE_BACK)
                         .build();
 
-        PermissionTestRule.waitForDialog(mPermissionRule.getActivity());
+        PermissionTestRule.waitForDialog(mActivityTestRule.getActivity());
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    mPermissionRule.getActivity().onBackPressed();
+                    mActivityTestRule.getActivity().onBackPressed();
                 });
 
         histogramExpectation.assertExpected(
                 "Should record tapping back to dismiss permission prompt in UMA");
 
         // Verify touching outside the scrim is recorded in UMA
-        mPermissionRule.runJavaScriptCodeInCurrentTab("requestGeolocationPermission()");
+        mActivityTestRule.runJavaScriptCodeWithUserGestureInCurrentTab(
+                "requestGeolocationPermission()");
         mPermissionRule.waitForDialogShownState(true);
 
         histogramExpectation =
                 HistogramWatcher.newBuilder()
                         .expectIntRecord(DISMISS_TYPE_HISTOGRAM, DismissalType.TOUCH_OUTSIDE)
                         .build();
-        PermissionTestRule.waitForDialog(mPermissionRule.getActivity());
+        PermissionTestRule.waitForDialog(mActivityTestRule.getActivity());
 
         ChromeTabModalPresenter tabModalPresenter =
                 (ChromeTabModalPresenter)
-                        mPermissionRule
+                        mActivityTestRule
                                 .getActivity()
                                 .getModalDialogManager()
                                 .getPresenterForTest(ModalDialogType.TAB);

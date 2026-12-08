@@ -193,12 +193,11 @@ class VIEWS_EXPORT TableView : public View, public ui::TableModelObserver {
             TableType table_type,
             bool single_selection);
 
-  // Assigns a new model to the table view, detaching the old one if present.
-  // If |model| is NULL, the table view cannot be used after this call. This
-  // should be called in the containing view's destructor to avoid destruction
-  // issues when the model needs to be deleted before the table.
-  void SetModel(ui::TableModel* model);
   ui::TableModel* model() const { return model_; }
+
+  // This should be called in the containing view's destructor to avoid
+  // destruction issues when the model needs to be deleted before the table.
+  void ClearModel();
 
   void SetColumns(const std::vector<ui::TableColumn>& columns);
 
@@ -214,6 +213,10 @@ class VIEWS_EXPORT TableView : public View, public ui::TableModelObserver {
 
   // Determines whether to draw the TableGrouper on the left side of the table.
   void SetGrouperVisibility(bool visible);
+
+  // Creates `hover_view_` which provides the TableView instance with row
+  // highlight when the mouse cursor hovers over a row(s).
+  void InitializeHoverView();
 
   // Returns the number of rows in the TableView.
   size_t GetRowCount() const;
@@ -231,9 +234,15 @@ class VIEWS_EXPORT TableView : public View, public ui::TableModelObserver {
     return selection_model_;
   }
 
-  // Changes the visibility of the specified column (by id).
+  // Changes the visibility of the specified column (by id). The last visible
+  // column cannot be hidden: a request to hide it is ignored, so a table that
+  // has columns always shows at least one of them.
   void SetColumnVisibility(int id, bool is_visible);
   bool IsColumnVisible(int id) const;
+
+  // Returns true if the column with the specified id is the only visible
+  // column, i.e. the one SetColumnVisibility() refuses to hide.
+  bool IsLastVisibleColumn(int id) const;
 
   // Returns true if the column with the specified id is known (either visible
   // or not).
@@ -292,6 +301,9 @@ class VIEWS_EXPORT TableView : public View, public ui::TableModelObserver {
 
   bool GetSelectOnRemove() const;
   void SetSelectOnRemove(bool select_on_remove);
+
+  bool GetSelectOnFocus() const;
+  void SetSelectOnFocus(bool select_on_focus);
 
   // WARNING: this function forces a sort on every paint, and is therefore
   // expensive! It assumes you are calling SchedulePaint() at intervals for
@@ -362,7 +374,6 @@ class VIEWS_EXPORT TableView : public View, public ui::TableModelObserver {
   std::u16string GetRenderedTooltipText(const gfx::Point& p) const override;
   bool HandleAccessibleAction(const ui::AXActionData& action_data) override;
   void OnBoundsChanged(const gfx::Rect& previous_bounds) override;
-  void OnThemeChanged() override;
 
   // ui::TableModelObserver overrides:
   void OnModelChanged() override;
@@ -400,6 +411,9 @@ class VIEWS_EXPORT TableView : public View, public ui::TableModelObserver {
     size_t max_column = 0;
   };
 
+  // Sets the model for the table view. `model` must not be null
+  void SetModel(ui::TableModel* model);
+
   void OnPaintImpl(gfx::Canvas* canvas);
 
   // Draws a string with the desired parameters in an efficient way by reusing
@@ -417,6 +431,7 @@ class VIEWS_EXPORT TableView : public View, public ui::TableModelObserver {
                         const std::u16string& text,
                         int flags,
                         SkColor color,
+                        gfx::ElideBehavior elide_behavior,
                         gfx::RenderText* render_text);
 
   // Returns the horizontal margin between the bounds of a cell and its
@@ -436,7 +451,7 @@ class VIEWS_EXPORT TableView : public View, public ui::TableModelObserver {
   // Used to sort the two rows. Returns a value < 0, == 0 or > 0 indicating
   // whether the row2 comes before row1, row2 is the same as row1 or row1 comes
   // after row2. This invokes CompareValues on the model with the sorted column.
-  int CompareRows(size_t model_row1, size_t model_row2);
+  int CompareRows(size_t model_row1, size_t model_row2) const;
 
   // Returns the bounds of the specified row.
   gfx::Rect GetRowBounds(size_t row) const;
@@ -490,6 +505,10 @@ class VIEWS_EXPORT TableView : public View, public ui::TableModelObserver {
   // Advances the active visible column (from the active visible column index)
   // in the specified direction.
   void AdvanceActiveVisibleColumn(AdvanceDirection direction);
+
+  // Selects the first row when the TableView gets focused based on whether
+  // the implementor of this View has explicitly requested it.
+  void MaybeSelectFirstRowWhenFocused();
 
   // Sets the selection to the specified index (in terms of the view).
   void SelectByViewIndex(std::optional<size_t> view_index);
@@ -691,6 +710,12 @@ class VIEWS_EXPORT TableView : public View, public ui::TableModelObserver {
   // is selected then.
   bool select_on_remove_ = true;
 
+  // If |select_on_focus_| is true: when the TableView itself gains focus,
+  // it will automatically select the first row.
+  // If |select_on_focus_| is false: when the TableView itself gains focus,
+  // the entire table itself will be focused.
+  bool select_on_focus_ = false;
+
   // TODO(327473315): Only one of raw_ptr in this class is dangling. Find which
   // one.
   raw_ptr<TableViewObserver, LeakedDanglingUntriaged> observer_ = nullptr;
@@ -742,17 +767,15 @@ class VIEWS_EXPORT TableView : public View, public ui::TableModelObserver {
   // tokens are refined on all platforms.
   bool hovering_enabled_ = false;
 
-  // Hover Layer used to highlight a row based on mouse cursor position.
-  ui::Layer hover_layer_{ui::LAYER_SOLID_COLOR};
+  // A 1x1 view which paints to a solid colored layer. The layer is used to
+  // highlight row(s) based on mouse cursor position.
+  raw_ptr<views::View> hover_view_ = nullptr;
 
   // RenderText cache from row,col.
   std::vector<std::vector<std::unique_ptr<gfx::RenderText>>> render_text_cache_;
 
-  // Callback subscriptions.
+  // Callback subscriptions for when the scroll view is scrolled.
   base::CallbackListSubscription on_scroll_view_scrolled_;
-
-  // Last received offset from the on_scroll_view_scrolled_ callback
-  gfx::Point scroll_offset_{0, 0};
 
   // Weak pointer factory, enables using PostTask safely.
   base::WeakPtrFactory<TableView> weak_factory_;
@@ -763,7 +786,6 @@ VIEW_BUILDER_PROPERTY(std::optional<size_t>, ActiveVisibleColumnIndex)
 VIEW_BUILDER_PROPERTY(const std::vector<ui::TableColumn>&,
                       Columns,
                       std::vector<ui::TableColumn>)
-VIEW_BUILDER_PROPERTY(ui::TableModel*, Model)
 VIEW_BUILDER_PROPERTY(TableType, TableType)
 VIEW_BUILDER_PROPERTY(bool, SingleSelection)
 VIEW_BUILDER_PROPERTY(TableGrouper*, Grouper)

@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/342213636): Remove this and spanify to fix the errors.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "ui/accessibility/platform/browser_accessibility_com_win.h"
 
 #include <algorithm>
@@ -24,18 +19,20 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/trace_event/typed_macros.h"
 #include "base/win/enum_variant.h"
+#include "base/win/shlwapi.h"
 #include "base/win/win_util.h"
 #include "base/win/windows_version.h"
-#include "ui/accessibility/platform/browser_accessibility_manager_win.h"
-#include "ui/accessibility/platform/browser_accessibility_win.h"
+#include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
 #include "ui/accessibility/ax_common.h"
 #include "ui/accessibility/ax_enum_localization_util.h"
 #include "ui/accessibility/ax_enum_util.h"
 #include "ui/accessibility/ax_mode.h"
 #include "ui/accessibility/ax_role_properties.h"
 #include "ui/accessibility/platform/ax_platform.h"
+#include "ui/accessibility/platform/ax_platform_node_win.h"
+#include "ui/accessibility/platform/browser_accessibility_manager_win.h"
+#include "ui/accessibility/platform/browser_accessibility_win.h"
 #include "ui/base/win/accessibility_ids_win.h"
-#include "ui/base/win/atl_module.h"
 
 namespace ui {
 
@@ -64,6 +61,13 @@ BrowserAccessibilityComWin::BrowserAccessibilityComWin()
       previous_scroll_y_(0) {}
 
 BrowserAccessibilityComWin::~BrowserAccessibilityComWin() = default;
+
+void BrowserAccessibilityComWin::Destroy() {
+  // Clears transient update state to prevent dangling pointers to
+  // `update_states` if this node is destroyed mid-atomic-update.
+  update_state_ = nullptr;
+  AXPlatformNodeWin::Destroy();
+}
 
 void BrowserAccessibilityComWin::OnReferenced() {
   TRACE_EVENT_INSTANT("accessibility", "OnReferenced",
@@ -101,7 +105,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_appName(BSTR* app_name) {
     return E_INVALIDARG;
   *app_name = SysAllocString(
       base::UTF8ToWide(AXPlatform::GetInstance().GetProductName()).c_str());
-  DCHECK(*app_name);
+  CHECK(*app_name, base::NotFatalUntil::M163);
   return *app_name ? S_OK : E_FAIL;
 }
 
@@ -114,7 +118,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_appVersion(BSTR* app_version) {
 
   *app_version = SysAllocString(
       base::UTF8ToWide(AXPlatform::GetInstance().GetProductVersion()).c_str());
-  DCHECK(*app_version);
+  CHECK(*app_version, base::NotFatalUntil::M163);
   return *app_version ? S_OK : E_FAIL;
 }
 
@@ -125,7 +129,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_toolkitName(BSTR* toolkit_name) {
     return E_INVALIDARG;
 
   *toolkit_name = SysAllocString(FRAMEWORK_ID);
-  DCHECK(*toolkit_name);
+  CHECK(*toolkit_name, base::NotFatalUntil::M163);
   return *toolkit_name ? S_OK : E_FAIL;
 }
 
@@ -141,7 +145,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_toolkitVersion(
 
   *toolkit_version = SysAllocString(
       base::UTF8ToWide(AXPlatform::GetInstance().GetToolkitVersion()).c_str());
-  DCHECK(*toolkit_version);
+  CHECK(*toolkit_version, base::NotFatalUntil::M163);
   return *toolkit_version ? S_OK : E_FAIL;
 }
 
@@ -164,7 +168,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_description(BSTR* desc) {
 
   *desc = SysAllocString(description().c_str());
 
-  DCHECK(*desc);
+  CHECK(*desc, base::NotFatalUntil::M163);
   return S_OK;
 }
 
@@ -238,7 +242,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_characterExtents(
     return E_INVALIDARG;
   }
 
-  OnInlineTextBoxesUsed();
+  OnInlineTextBoxesUsed(WinApiType::kMsaa);
 
   const std::u16string& text_str = GetHypertext();
   HandleSpecialTextOffset(&offset);
@@ -292,7 +296,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_text(LONG start_offset,
     return E_INVALIDARG;
   }
 
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   const std::u16string& text_str = GetHypertext();
   HandleSpecialTextOffset(&start_offset);
@@ -314,7 +318,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_text(LONG start_offset,
     return S_FALSE;
 
   *text = SysAllocString(base::as_wcstr(substr));
-  DCHECK(*text);
+  CHECK(*text, base::NotFatalUntil::M163);
   return S_OK;
 }
 
@@ -332,7 +336,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_newText(
     return E_FAIL;
   }
 
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   size_t start, old_len, new_len;
   ComputeHypertextRemovedAndInserted(update_state_->old_hypertext, &start,
@@ -360,7 +364,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_oldText(
     return E_FAIL;
   }
 
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   size_t start, old_len, new_len;
   ComputeHypertextRemovedAndInserted(update_state_->old_hypertext, &start,
@@ -387,7 +391,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::scrollSubstringTo(
   }
   // This is a sign that a screen reader is active, so treat it like inline
   // text box usage.
-  OnInlineTextBoxesUsed();
+  OnInlineTextBoxesUsed(WinApiType::kMsaa);
   // TODO(dmazzoni): adjust this for the start and end index, too.
   // TODO(grt): Call an impl fn rather than the COM method.
   return scrollTo(scroll_type);
@@ -406,12 +410,12 @@ IFACEMETHODIMP BrowserAccessibilityComWin::scrollSubstringToPoint(
   }
   // This is a sign that a screen reader is active, so treat it like inline
   // text box usage.
-  OnInlineTextBoxesUsed();
+  OnInlineTextBoxesUsed(WinApiType::kMsaa);
 
   if (start_index > end_index)
     std::swap(start_index, end_index);
   LONG length = end_index - start_index + 1;
-  DCHECK_GE(length, 0);
+  CHECK_GE(length, 0, base::NotFatalUntil::M163);
 
   BrowserAccessibilityWin* const owner = GetOwner();
   gfx::Rect string_bounds = owner->GetRootFrameHypertextRangeBoundsRect(
@@ -429,7 +433,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::setCaretOffset(LONG offset) {
   if (IsDestroyed()) {
     return E_FAIL;
   }
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
   SetIA2HypertextSelection(offset, offset);
   return S_OK;
 }
@@ -444,7 +448,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::setSelection(LONG selection_index,
   }
   if (selection_index != 0)
     return E_INVALIDARG;
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
   SetIA2HypertextSelection(start_offset, end_offset);
   return S_OK;
 }
@@ -464,7 +468,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_attributes(
   if (!start_offset || !end_offset || !text_attributes)
     return E_INVALIDARG;
 
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
   *start_offset = *end_offset = 0;
   *text_attributes = nullptr;
 
@@ -498,7 +502,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_attributes(
   // This is better than returning S_FALSE which the screen reader
   // may not recognize as valid attributes.
   *text_attributes = SysAllocString(attributes_str.c_str());
-  DCHECK(*text_attributes);
+  CHECK(*text_attributes, base::NotFatalUntil::M163);
   return S_OK;
 }
 
@@ -516,7 +520,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_nHyperlinks(
   if (!hyperlink_count)
     return E_INVALIDARG;
 
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   *hyperlink_count = hypertext_.hyperlink_offset_to_index.size();
 
@@ -539,7 +543,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_hyperlink(
       index >= static_cast<LONG>(hypertext_.hyperlinks.size())) {
     return E_INVALIDARG;
   }
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
   *hyperlink = nullptr;
 
   DCHECK(!IsIframe(GetOwner()->GetRole()) || index == 0)
@@ -563,11 +567,13 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_hyperlink(
                << "\nroot=" << manager->GetRootManager()->GetRoot();
     return E_FAIL;
   }
-  auto* link = static_cast<BrowserAccessibilityComWin*>(node);
-  if (!link)
+  Microsoft::WRL::ComPtr<IAccessibleHyperlink> hyperlink_result;
+  if (FAILED(node->GetNativeViewAccessible()->QueryInterface(
+          IID_PPV_ARGS(&hyperlink_result)))) {
     return E_FAIL;
+  }
 
-  *hyperlink = static_cast<IAccessibleHyperlink*>(link->NewReference());
+  *hyperlink = hyperlink_result.Detach();
   return S_OK;
 }
 
@@ -586,7 +592,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_hyperlinkIndex(
     return E_INVALIDARG;
   }
 
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   auto it = hypertext_.hyperlink_offset_to_index.find(char_index);
   if (it == hypertext_.hyperlink_offset_to_index.end()) {
@@ -615,10 +621,10 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_anchor(LONG index,
   if (index != 0 || !anchor)
     return E_INVALIDARG;
 
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   BSTR ia2_hypertext = SysAllocString(base::as_wcstr(GetHypertext()));
-  DCHECK(ia2_hypertext);
+  CHECK(ia2_hypertext, base::NotFatalUntil::M163);
   anchor->vt = VT_BSTR;
   anchor->bstrVal = ia2_hypertext;
 
@@ -645,7 +651,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_anchorTarget(
   if (index != 0 || !anchor_target)
     return E_INVALIDARG;
 
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   BSTR target;
   if (!(MSAAState() & STATE_SYSTEM_LINKED) ||
@@ -653,7 +659,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_anchorTarget(
                                       &target))) {
     target = SysAllocString(L"");
   }
-  DCHECK(target);
+  CHECK(target, base::NotFatalUntil::M163);
   anchor_target->vt = VT_BSTR;
   anchor_target->bstrVal = target;
 
@@ -674,7 +680,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_startIndex(LONG* index) {
   if (!index)
     return E_INVALIDARG;
 
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   int32_t hypertext_offset = 0;
   auto* parent = GetOwner()->PlatformGetParent();
@@ -692,7 +698,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_endIndex(LONG* index) {
   if (IsDestroyed()) {
     return E_FAIL;
   }
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
   LONG start_index;
   // TODO(grt): Call an impl fn rather than the COM method.
   HRESULT hr = get_startIndex(&start_index);
@@ -709,7 +715,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_valid(boolean* valid) {
 }
 
 //
-// IAccessibleAction partly implemented.
+// IAccessibleAction methods.
 //
 
 IFACEMETHODIMP BrowserAccessibilityComWin::nActions(LONG* n_actions) {
@@ -721,7 +727,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::nActions(LONG* n_actions) {
   if (!n_actions)
     return E_INVALIDARG;
 
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   BrowserAccessibilityWin* const owner = GetOwner();
   *n_actions = static_cast<LONG>(
@@ -738,11 +744,11 @@ IFACEMETHODIMP BrowserAccessibilityComWin::doAction(LONG action_index) {
     return E_FAIL;
   }
 
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   BrowserAccessibilityWin* const owner = GetOwner();
   const std::vector<ax::mojom::Action> actions = owner->GetSupportedActions();
-  const std::vector<int32_t>& aria_actions =
+  base::span<const int32_t> aria_actions =
       owner->GetIntListAttribute(ax::mojom::IntListAttribute::kActionsIds);
 
   // Actions can be from Blink for the given markup, or from the aria-actions
@@ -765,8 +771,12 @@ IFACEMETHODIMP BrowserAccessibilityComWin::doAction(LONG action_index) {
   // aria-actions vector. To find the corresponding index in the aria_actions
   // vector, subtract the number of Blink actions.
   int32_t aria_action_id = aria_actions[action_index - actions.size()];
+  BrowserAccessibilityComWin* aria_action_obj = GetFromID(aria_action_id);
+  if (!aria_action_obj) {
+    return E_FAIL;
+  }
   data.action = ax::mojom::Action::kDoDefault;
-  GetFromID(aria_action_id)->GetOwner()->AccessibilityPerformAction(data);
+  aria_action_obj->GetOwner()->AccessibilityPerformAction(data);
   return S_OK;
 }
 
@@ -778,8 +788,27 @@ BrowserAccessibilityComWin::get_description(LONG action_index,
   if (IsDestroyed()) {
     return E_FAIL;
   }
-  OnExtendedPropertiesUsed();
-  return E_NOTIMPL;
+
+  if (!description) {
+    return E_INVALIDARG;
+  }
+
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
+
+  BrowserAccessibilityWin* const owner = GetOwner();
+  const std::vector<ax::mojom::Action> actions = owner->GetSupportedActions();
+  base::span<const int32_t> aria_actions =
+      owner->GetIntListAttribute(ax::mojom::IntListAttribute::kActionsIds);
+
+  if (action_index < 0 ||
+      action_index >= static_cast<LONG>(actions.size() + aria_actions.size())) {
+    *description = nullptr;
+    return E_INVALIDARG;
+  }
+
+  // No descriptions are currently defined for any action type.
+  *description = nullptr;
+  return S_FALSE;
 }
 
 IFACEMETHODIMP BrowserAccessibilityComWin::get_keyBinding(LONG action_index,
@@ -796,14 +825,18 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_keyBinding(LONG action_index,
     return E_INVALIDARG;
   }
 
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   *key_bindings = nullptr;
   *n_bindings = 0;
 
   BrowserAccessibilityWin* const owner = GetOwner();
   const std::vector<ax::mojom::Action> actions = owner->GetSupportedActions();
-  if (action_index < 0 || action_index >= static_cast<LONG>(actions.size())) {
+  base::span<const int32_t> aria_actions =
+      owner->GetIntListAttribute(ax::mojom::IntListAttribute::kActionsIds);
+
+  if (action_index < 0 ||
+      action_index >= static_cast<LONG>(actions.size() + aria_actions.size())) {
     return E_INVALIDARG;
   }
 
@@ -834,11 +867,11 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_name(LONG action_index,
     return E_INVALIDARG;
   }
 
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   BrowserAccessibilityWin* const owner = GetOwner();
   const std::vector<ax::mojom::Action> actions = owner->GetSupportedActions();
-  const std::vector<int32_t>& aria_actions =
+  base::span<const int32_t> aria_actions =
       owner->GetIntListAttribute(ax::mojom::IntListAttribute::kActionsIds);
 
   if (action_index < 0 ||
@@ -862,6 +895,10 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_name(LONG action_index,
     // vector, subtract the number of Blink actions.
     int32_t aria_action_id = aria_actions[action_index - actions.size()];
     BrowserAccessibilityComWin* aria_action_obj = GetFromID(aria_action_id);
+    if (!aria_action_obj) {
+      *name = nullptr;
+      return E_FAIL;
+    }
     const std::string& html_id = aria_action_obj->GetStringAttribute(
         ax::mojom::StringAttribute::kHtmlId);
     action_verb = html_id.empty()
@@ -875,7 +912,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_name(LONG action_index,
   }
 
   *name = SysAllocString(base::as_wcstr(base::UTF8ToUTF16(action_verb)));
-  DCHECK(name);
+  CHECK(name, base::NotFatalUntil::M163);
   return S_OK;
 }
 
@@ -892,11 +929,11 @@ BrowserAccessibilityComWin::get_localizedName(LONG action_index,
     return E_INVALIDARG;
   }
 
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   BrowserAccessibilityWin* const owner = GetOwner();
   const std::vector<ax::mojom::Action> actions = owner->GetSupportedActions();
-  const std::vector<int32_t>& aria_actions =
+  base::span<const int32_t> aria_actions =
       owner->GetIntListAttribute(ax::mojom::IntListAttribute::kActionsIds);
 
   if (action_index < 0 ||
@@ -926,6 +963,10 @@ BrowserAccessibilityComWin::get_localizedName(LONG action_index,
     // vector, subtract the number of Blink actions.
     int32_t aria_action_id = aria_actions[action_index - actions.size()];
     BrowserAccessibilityComWin* aria_action_obj = GetFromID(aria_action_id);
+    if (!aria_action_obj) {
+      *localized_name = nullptr;
+      return E_FAIL;
+    }
 
     action_verb = aria_action_obj->GetName();
   }
@@ -937,7 +978,7 @@ BrowserAccessibilityComWin::get_localizedName(LONG action_index,
 
   *localized_name =
       SysAllocString(base::as_wcstr(base::UTF8ToUTF16(action_verb)));
-  DCHECK(localized_name);
+  CHECK(localized_name, base::NotFatalUntil::M163);
   return S_OK;
 }
 
@@ -963,14 +1004,14 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_URL(BSTR* url) {
     return E_FAIL;
   }
 
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::string str = manager->GetTreeData().url;
   if (str.empty())
     return S_FALSE;
 
   *url = SysAllocString(base::UTF8ToWide(str).c_str());
-  DCHECK(*url);
+  CHECK(*url, base::NotFatalUntil::M163);
 
   return S_OK;
 }
@@ -989,14 +1030,14 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_title(BSTR* title) {
   if (!title)
     return E_INVALIDARG;
 
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::string str = manager->GetTreeData().title;
   if (str.empty())
     return S_FALSE;
 
   *title = SysAllocString(base::UTF8ToWide(str).c_str());
-  DCHECK(*title);
+  CHECK(*title, base::NotFatalUntil::M163);
 
   return S_OK;
 }
@@ -1015,14 +1056,14 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_mimeType(BSTR* mime_type) {
   if (!mime_type)
     return E_INVALIDARG;
 
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::string str = manager->GetTreeData().mimetype;
   if (str.empty())
     return S_FALSE;
 
   *mime_type = SysAllocString(base::UTF8ToWide(str).c_str());
-  DCHECK(*mime_type);
+  CHECK(*mime_type, base::NotFatalUntil::M163);
 
   return S_OK;
 }
@@ -1041,14 +1082,14 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_docType(BSTR* doc_type) {
   if (!doc_type)
     return E_INVALIDARG;
 
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   std::string str = manager->GetTreeData().doctype;
   if (str.empty())
     return S_FALSE;
 
   *doc_type = SysAllocString(base::UTF8ToWide(str).c_str());
-  DCHECK(*doc_type);
+  CHECK(*doc_type, base::NotFatalUntil::M163);
 
   return S_OK;
 }
@@ -1061,7 +1102,7 @@ BrowserAccessibilityComWin::get_nameSpaceURIForID(SHORT name_space_id,
   if (IsDestroyed()) {
     return E_FAIL;
   }
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
   return E_NOTIMPL;
 }
 
@@ -1073,7 +1114,7 @@ BrowserAccessibilityComWin::put_alternateViewMediaTypes(
   if (IsDestroyed()) {
     return E_FAIL;
   }
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
   return E_NOTIMPL;
 }
 
@@ -1099,7 +1140,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_nodeInfo(
     return E_INVALIDARG;
   }
 
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   BrowserAccessibilityWin* const owner = GetOwner();
   std::u16string tag;
@@ -1147,11 +1188,13 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_attributes(USHORT max_attribs,
 
   AXPlatform::GetInstance().OnHTMLAttributesUsed();
 
-#define ADD_ATTRIBUTE(name, value)                                          \
-  if (index < max_attribs) {                                                \
-    attrib_names[index] = SysAllocString(base::UTF8ToWide(name).c_str());   \
-    attrib_values[index] = SysAllocString(base::UTF8ToWide(value).c_str()); \
-    ++index;                                                                \
+#define ADD_ATTRIBUTE(name, value)                       \
+  if (index < max_attribs) {                             \
+    UNSAFE_TODO(attrib_names[index]) =                   \
+        SysAllocString(base::UTF8ToWide(name).c_str());  \
+    UNSAFE_TODO(attrib_values[index]) =                  \
+        SysAllocString(base::UTF8ToWide(value).c_str()); \
+    ++index;                                             \
   }
 
   BrowserAccessibilityWin* const owner = GetOwner();
@@ -1327,18 +1370,13 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_previousSibling(
   if (!node)
     return E_INVALIDARG;
 
-  BrowserAccessibilityWin* const owner = GetOwner();
-  std::optional<size_t> index_in_parent = std::nullopt;
-  if (owner->PlatformGetParent()) {
-    index_in_parent = GetIndexInParent();
-  }
-  if (!index_in_parent.has_value() || index_in_parent.value() == 0) {
+  BrowserAccessibilityComWin* sibling = ToBrowserAccessibilityComWin(
+      GetOwner()->InternalGetPreviousSibling());
+  if (!sibling) {
     *node = NULL;
     return S_FALSE;
   }
-
-  *node = ToBrowserAccessibilityComWin(owner->InternalGetPreviousSibling())
-              ->NewReference();
+  *node = sibling->NewReference();
   return S_OK;
 }
 
@@ -1353,20 +1391,13 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_nextSibling(
   if (!node)
     return E_INVALIDARG;
 
-  BrowserAccessibilityWin* const owner = GetOwner();
-  std::optional<size_t> index_in_parent = std::nullopt;
-  if (owner->PlatformGetParent()) {
-    index_in_parent = GetIndexInParent();
-  }
-  if (!index_in_parent.has_value() ||
-      (index_in_parent.value() + 1) >=
-          owner->PlatformGetParent()->InternalChildCount()) {
+  BrowserAccessibilityComWin* sibling =
+      ToBrowserAccessibilityComWin(GetOwner()->InternalGetNextSibling());
+  if (!sibling) {
     *node = NULL;
     return S_FALSE;
   }
-
-  *node = ToBrowserAccessibilityComWin(owner->InternalGetNextSibling())
-              ->NewReference();
+  *node = sibling->NewReference();
   return S_OK;
 }
 
@@ -1407,7 +1438,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_innerHTML(BSTR* innerHTML) {
     return E_FAIL;
   }
   // Inner HTML is exposed only for math, only when kExtendedProperties is on.
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
   BrowserAccessibilityWin* const owner = GetOwner();
   if (owner->GetRole() != ax::mojom::Role::kMath &&
       owner->GetRole() != ax::mojom::Role::kMathMLMath) {
@@ -1418,7 +1449,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_innerHTML(BSTR* innerHTML) {
   std::u16string inner_html =
       owner->GetString16Attribute(ax::mojom::StringAttribute::kMathContent);
   *innerHTML = SysAllocString(base::as_wcstr(inner_html));
-  DCHECK(*innerHTML);
+  CHECK(*innerHTML, base::NotFatalUntil::M163);
   return S_OK;
 }
 
@@ -1439,7 +1470,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_language(BSTR* language) {
     return E_INVALIDARG;
   }
 
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
   *language = nullptr;
 
   std::wstring lang = base::UTF8ToWide(GetOwner()->node()->GetLanguage());
@@ -1447,7 +1478,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_language(BSTR* language) {
     lang = L"en-US";
 
   *language = SysAllocString(lang.c_str());
-  DCHECK(*language);
+  CHECK(*language, base::NotFatalUntil::M163);
   return S_OK;
 }
 
@@ -1480,7 +1511,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_clippedSubstringBounds(
   if (IsDestroyed()) {
     return E_FAIL;
   }
-  OnInlineTextBoxesUsed();
+  OnInlineTextBoxesUsed(WinApiType::kMsaa);
   // TODO(dmazzoni): fully support this API by intersecting the
   // rect with the container's rect.
   return get_unclippedSubstringBounds(start_index, end_index, out_x, out_y,
@@ -1503,7 +1534,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_unclippedSubstringBounds(
   if (!out_x || !out_y || !out_width || !out_height)
     return E_INVALIDARG;
 
-  OnInlineTextBoxesUsed();
+  OnInlineTextBoxesUsed(WinApiType::kMsaa);
 
   unsigned int text_length = static_cast<unsigned int>(GetHypertext().size());
   if (start_index > text_length || end_index > text_length ||
@@ -1533,7 +1564,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::scrollToSubstring(
   if (!manager)
     return E_FAIL;
 
-  OnInlineTextBoxesUsed();
+  OnInlineTextBoxesUsed(WinApiType::kMsaa);
 
   unsigned int text_length = static_cast<unsigned int>(GetHypertext().size());
   if (start_index > text_length || end_index > text_length ||
@@ -1560,7 +1591,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_fontFamily(BSTR* font_family) {
     return E_INVALIDARG;
   }
 
-  OnExtendedPropertiesUsed();
+  OnExtendedPropertiesUsed(WinApiType::kMsaa);
 
   *font_family = nullptr;
   std::u16string family = GetOwner()->GetInheritedString16Attribute(
@@ -1569,7 +1600,7 @@ IFACEMETHODIMP BrowserAccessibilityComWin::get_fontFamily(BSTR* font_family) {
     return S_FALSE;
 
   *font_family = SysAllocString(base::as_wcstr(family));
-  DCHECK(*font_family);
+  CHECK(*font_family, base::NotFatalUntil::M163);
   return S_OK;
 }
 
@@ -1623,44 +1654,59 @@ IFACEMETHODIMP BrowserAccessibilityComWin::QueryService(REFGUID guid_service,
   return E_FAIL;
 }
 
+IFACEMETHODIMP_(ULONG) BrowserAccessibilityComWin::AddRef() {
+  return AXPlatformNodeWin::AddRef();
+}
+
+IFACEMETHODIMP_(ULONG) BrowserAccessibilityComWin::Release() {
+  return AXPlatformNodeWin::Release();
+}
+
+IFACEMETHODIMP
+BrowserAccessibilityComWin::QueryInterface(REFIID iid, void** ppvObject) {
+  return AXPlatformNodeWin::QueryInterface(iid, ppvObject);
+}
+
 //
-// CComObjectRootEx methods.
+// QueryInterface override for conditional interface filtering.
 //
 
-// static
-STDMETHODIMP BrowserAccessibilityComWin::InternalQueryInterface(
-    void* this_ptr,
-    const _ATL_INTMAP_ENTRY* entries,
-    REFIID iid,
-    void** object) {
-  BrowserAccessibilityComWin* accessibility =
-      reinterpret_cast<BrowserAccessibilityComWin*>(this_ptr);
-
-  if (!accessibility || accessibility->IsDestroyed()) {
-    *object = nullptr;
-    return E_NOINTERFACE;
-  }
-
+HRESULT BrowserAccessibilityComWin::ResolveInterfaces(REFIID iid,
+                                                      void** ppvObject) {
+  // Conditional interfaces - reject based on role/state before resolving.
   if (iid == IID_IAccessibleImage) {
-    const ax::mojom::Role role = accessibility->GetOwner()->GetRole();
-    if (!IsImage(role)) {
-      *object = nullptr;
+    if (!IsImage(GetOwner()->GetRole())) {
       return E_NOINTERFACE;
     }
   } else if (iid == IID_ISimpleDOMDocument) {
-    if (!ui::IsPlatformDocument(accessibility->GetRole())) {
-      *object = nullptr;
+    if (!ui::IsPlatformDocument(GetRole())) {
       return E_NOINTERFACE;
     }
   } else if (iid == IID_IAccessibleHyperlink) {
-    if (!accessibility->IsHyperlink()) {
-      *object = nullptr;
+    if (!IsHyperlink()) {
       return E_NOINTERFACE;
     }
   }
 
-  return AXPlatformNodeWin::InternalQueryInterface(this_ptr, entries, iid,
-                                                   object);
+  static const QITAB qit[] = {
+      // IAccessibleAction resolves through IAccessibleHyperlink.
+      QITABENTMULTI(BrowserAccessibilityComWin, IAccessibleAction,
+                    IAccessibleHyperlink),
+      QITABENT(BrowserAccessibilityComWin, IAccessibleApplication),
+      QITABENT(BrowserAccessibilityComWin, IAccessibleHyperlink),
+      QITABENT(BrowserAccessibilityComWin, IAccessibleImage),
+      QITABENT(BrowserAccessibilityComWin, ISimpleDOMDocument),
+      QITABENT(BrowserAccessibilityComWin, ISimpleDOMNode),
+      QITABENT(BrowserAccessibilityComWin, ISimpleDOMText),
+      {nullptr, 0},
+  };
+  HRESULT hr = QISearch(this, qit, iid, ppvObject);
+  if (SUCCEEDED(hr)) {
+    return hr;
+  }
+
+  // Chain to parent class for all other interfaces.
+  return AXPlatformNodeWin::ResolveInterfaces(iid, ppvObject);
 }
 
 void BrowserAccessibilityComWin::ComputeStylesIfNeeded() {
@@ -1680,16 +1726,23 @@ void BrowserAccessibilityComWin::ComputeStylesIfNeeded() {
 
 void BrowserAccessibilityComWin::UpdateStep1ComputeWinAttributes(
     UpdateState* update_state) {
-  DCHECK(!update_state_);
-  DCHECK(win_attributes_);
+  CHECK(win_attributes_, base::NotFatalUntil::M163);
 
   BrowserAccessibilityWin* const owner = GetOwner();
 
   // Move win_attributes_ and hypertext_ into update_state, allowing us to see
   // exactly what changed and fire appropriate events. Note that update_state is
-  // destroyed after UpdateStep3FireEvents.
-  update_state->old_win_attributes = std::move(win_attributes_);
-  update_state->old_hypertext = std::move(hypertext_);
+  // destroyed after UpdateStep3FireEvents. If a re-entrant atomic update
+  // occurs while an outer update is in UpdateStep3FireEvents, preserve the
+  // baseline state from before the outer update.
+  if (update_state_) {
+    update_state->old_win_attributes =
+        std::move(update_state_->old_win_attributes);
+    update_state->old_hypertext = std::move(update_state_->old_hypertext);
+  } else {
+    update_state->old_win_attributes = std::move(win_attributes_);
+    update_state->old_hypertext = std::move(hypertext_);
+  }
 
   // Hold a pointer to this node's update state (which the caller of this
   // function shall keep valid) until the end of UpdateStep3FireEvents.
@@ -1716,14 +1769,32 @@ void BrowserAccessibilityComWin::UpdateStep1ComputeWinAttributes(
 }
 
 void BrowserAccessibilityComWin::UpdateStep2ComputeHypertext() {
-  DCHECK(update_state_);
+  CHECK(update_state_, base::NotFatalUntil::M163);
   UpdateComputedHypertext();
 }
 
 void BrowserAccessibilityComWin::UpdateStep3FireEvents() {
-  DCHECK(update_state_);
-  DCHECK(update_state_->old_win_attributes);
+  // `update_state_` is null if a re-entrant atomic update during an earlier
+  // node's event dispatch already ran Step 3 and cleared `update_state_` for
+  // this node.
+  if (!update_state_) {
+    return;
+  }
+  CHECK(update_state_->old_win_attributes, base::NotFatalUntil::M163);
 
+  // Hold a reference to `this` only when calling `FireNativeEvent`, as pumping
+  // in-context WinEvent hooks can destroy `owner` and drop its reference to
+  // `this`, while unconditionally calling `AddRef()`/`Release()` wakes dormant
+  // nodes and emits trace events. `this_ref` must be declared before
+  // `clear_update_state` so that `clear_update_state` runs before `this_ref` is
+  // released and potentially deletes `this`.
+  Microsoft::WRL::ComPtr<BrowserAccessibilityComWin> this_ref;
+
+  absl::Cleanup clear_update_state = [this] { update_state_ = nullptr; };
+
+  if (IsDestroyed()) {
+    return;
+  }
   BrowserAccessibilityWin* const owner = GetOwner();
   const bool ignored = owner->IsIgnored();
 
@@ -1734,7 +1805,6 @@ void BrowserAccessibilityComWin::UpdateStep3FireEvents() {
   if (ignored || (old_win_attributes.ignored != ignored &&
                   !owner->GetData().IsContainedInActiveLiveRegion() &&
                   !owner->GetData().IsActiveLiveRegionRoot())) {
-    update_state_ = nullptr;
     return;
   }
 
@@ -1743,7 +1813,13 @@ void BrowserAccessibilityComWin::UpdateStep3FireEvents() {
   if (old_win_attributes.ia_role != 0) {
     // Fire an event if the description, help, or value changes.
     if (description() != old_win_attributes.description) {
+      if (!this_ref) {
+        this_ref = this;
+      }
       FireNativeEvent(EVENT_OBJECT_DESCRIPTIONCHANGE);
+      if (IsDestroyed() || !update_state_) {
+        return;
+      }
     }
 
     // Fire an event if this container object has scrolled.
@@ -1751,10 +1827,17 @@ void BrowserAccessibilityComWin::UpdateStep3FireEvents() {
     int sy = 0;
     if (owner->GetIntAttribute(ax::mojom::IntAttribute::kScrollX, &sx) &&
         owner->GetIntAttribute(ax::mojom::IntAttribute::kScrollY, &sy)) {
-      if (sx != previous_scroll_x_ || sy != previous_scroll_y_)
+      if (sx != previous_scroll_x_ || sy != previous_scroll_y_) {
+        previous_scroll_x_ = sx;
+        previous_scroll_y_ = sy;
+        if (!this_ref) {
+          this_ref = this;
+        }
         FireNativeEvent(EVENT_SYSTEM_SCROLLINGEND);
-      previous_scroll_x_ = sx;
-      previous_scroll_y_ = sy;
+        if (IsDestroyed() || !update_state_) {
+          return;
+        }
+      }
     }
 
     // Fire hypertext-related events.
@@ -1769,17 +1852,27 @@ void BrowserAccessibilityComWin::UpdateStep3FireEvents() {
       if (old_len > 0) {
         // In-process screen readers may call IAccessibleText::get_oldText
         // in reaction to this event to retrieve the text that was removed.
+        if (!this_ref) {
+          this_ref = this;
+        }
         FireNativeEvent(IA2_EVENT_TEXT_REMOVED);
+        if (IsDestroyed() || !update_state_) {
+          return;
+        }
       }
       if (new_len > 0) {
         // In-process screen readers may call IAccessibleText::get_newText
         // in reaction to this event to retrieve the text that was inserted.
+        if (!this_ref) {
+          this_ref = this;
+        }
         FireNativeEvent(IA2_EVENT_TEXT_INSERTED);
+        if (IsDestroyed() || !update_state_) {
+          return;
+        }
       }
     }
   }
-
-  update_state_ = nullptr;
 }
 
 BrowserAccessibilityWin* BrowserAccessibilityComWin::GetOwner() const {
@@ -1788,7 +1881,7 @@ BrowserAccessibilityWin* BrowserAccessibilityComWin::GetOwner() const {
 
 BrowserAccessibilityManager* BrowserAccessibilityComWin::Manager() const {
   auto* manager = GetOwner()->manager();
-  DCHECK(manager);
+  CHECK(manager, base::NotFatalUntil::M163);
   return manager;
 }
 
@@ -1816,8 +1909,13 @@ BrowserAccessibilityComWin* BrowserAccessibilityComWin::GetTargetFromChildID(
     return ToBrowserAccessibilityComWin(owner->PlatformGetChild(child_id - 1));
   }
 
-  auto* child = static_cast<BrowserAccessibilityComWin*>(
-      AXPlatformNodeWin::GetFromUniqueId(-child_id));
+  auto* platform_node = AXPlatformNodeWin::GetFromUniqueId(-child_id);
+  if (!platform_node) {
+    return nullptr;
+  }
+  auto* child = ToBrowserAccessibilityComWin(
+      BrowserAccessibility::FromAXPlatformNodeDelegate(
+          platform_node->GetDelegate()));
   if (child && child->GetOwner()->IsDescendantOf(owner)) {
     return child;
   }
@@ -1838,7 +1936,7 @@ HRESULT BrowserAccessibilityComWin::GetStringAttributeAsBstr(
   }
 
   *value_bstr = SysAllocString(base::as_wcstr(str));
-  DCHECK(*value_bstr);
+  CHECK(*value_bstr, base::NotFatalUntil::M163);
 
   return S_OK;
 }
@@ -1851,7 +1949,7 @@ HRESULT BrowserAccessibilityComWin::GetNameAsBstr(BSTR* value_bstr) {
   std::u16string str;
   str = GetOwner()->GetNameAsString16();
   *value_bstr = SysAllocString(base::as_wcstr(str));
-  DCHECK(*value_bstr);
+  CHECK(*value_bstr, base::NotFatalUntil::M163);
 
   return S_OK;
 }
@@ -1867,8 +1965,8 @@ LONG BrowserAccessibilityComWin::FindStartOfStyle(
     LONG start_offset,
     ax::mojom::MoveDirection direction) {
   LONG text_length = static_cast<LONG>(GetHypertext().length());
-  DCHECK_GE(start_offset, 0);
-  DCHECK_LE(start_offset, text_length);
+  CHECK_GE(start_offset, 0, base::NotFatalUntil::M163);
+  CHECK_LE(start_offset, text_length, base::NotFatalUntil::M163);
 
   switch (direction) {
     case ax::mojom::MoveDirection::kNone:

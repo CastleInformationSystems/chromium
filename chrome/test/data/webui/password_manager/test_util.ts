@@ -37,7 +37,7 @@ export function makeRecipientInfo(isEligible: boolean = true):
     userId: 'user-id',
     email: 'user@example.com',
     displayName: 'New User',
-    profileImageUrl: 'data://image/url',
+    profileImageUrl: 'https://image/url',
     isEligible: isEligible,
   };
 }
@@ -57,6 +57,7 @@ export interface PasswordEntryParams {
   changePasswordUrl?: string;
   affiliatedDomains?: chrome.passwordsPrivate.DomainInfo[];
   hidden?: boolean;
+  compromisedInfo?: chrome.passwordsPrivate.CompromisedInfo;
 }
 
 /**
@@ -105,6 +106,7 @@ export function createPasswordEntry(params?: PasswordEntryParams):
     affiliatedDomains: params.affiliatedDomains || [domain],
     creationTime: params.isPasskey ? 1000000000 : undefined,
     hidden: params.hidden || false,
+    compromisedInfo: params.compromisedInfo,
   };
 }
 
@@ -143,45 +145,47 @@ export function createBlockedSiteEntry(
   };
 }
 
-export function makePasswordManagerPrefs() {
-  return {
-    credentials_enable_service: {
+export function makePasswordManagerPrefs():
+    chrome.settingsPrivate.PrefObject[] {
+  return [
+    {
       key: 'credentials_enable_service',
       type: chrome.settingsPrivate.PrefType.BOOLEAN,
       value: true,
     },
-    credentials_enable_autosignin: {
+    {
       key: 'credentials_enable_autosignin',
       type: chrome.settingsPrivate.PrefType.BOOLEAN,
       value: true,
     },
-    credentials_enable_automatic_passkey_upgrades: {
+    {
       key: 'credentials_enable_automatic_passkey_upgrades',
       type: chrome.settingsPrivate.PrefType.BOOLEAN,
       value: true,
     },
-    profile: {
-      password_dismiss_compromised_alert: {
-        key: 'profile.password_dismiss_compromised_alert',
-        type: chrome.settingsPrivate.PrefType.BOOLEAN,
-        value: true,
-      },
+    {
+      key: 'automated_password_change_enabled',
+      type: chrome.settingsPrivate.PrefType.BOOLEAN,
+      value: true,
     },
-    password_manager: {
-      // <if expr="is_win or is_macosx or is_chromeos">
-      biometric_authentication_filling: {
-        key: 'password_manager.biometric_authentication_filling',
-        type: chrome.settingsPrivate.PrefType.BOOLEAN,
-        value: true,
-      },
-      // </if>
-      password_sharing_enabled: {
-        key: 'password_manager.password_sharing_enabled',
-        type: chrome.settingsPrivate.PrefType.BOOLEAN,
-        value: true,
-      },
+    {
+      key: 'profile.password_dismiss_compromised_alert',
+      type: chrome.settingsPrivate.PrefType.BOOLEAN,
+      value: true,
     },
-  };
+    // <if expr="is_win or is_macosx or is_chromeos">
+    {
+      key: 'password_manager.biometric_authentication_filling',
+      type: chrome.settingsPrivate.PrefType.BOOLEAN,
+      value: true,
+    },
+    // </if>
+    {
+      key: 'password_manager.password_sharing_enabled',
+      type: chrome.settingsPrivate.PrefType.BOOLEAN,
+      value: true,
+    },
+  ];
 }
 
 export interface InsecureCredentialsParams {
@@ -192,6 +196,7 @@ export interface InsecureCredentialsParams {
   id?: number;
   elapsedMinSinceCompromise?: number;
   isMuted?: boolean;
+  isAutomaticPasswordChangeSupported?: boolean;
 }
 
 /**
@@ -222,6 +227,8 @@ export function makeInsecureCredential(params: InsecureCredentialsParams):
     id: id || 0,
     storedIn: chrome.passwordsPrivate.PasswordStoreSet.DEVICE,
     changePasswordUrl: `https://${url}/`,
+    isAutomaticPasswordChangeSupported:
+        params.isAutomaticPasswordChangeSupported ?? false,
     username: username,
     password: params.password,
     note: '',

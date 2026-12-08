@@ -119,8 +119,36 @@ class CORE_EXPORT ContentSecurityPolicyDelegate : public GarbageCollectedMixin {
   // Directives support.
   virtual void SetSandboxFlags(network::mojom::blink::WebSandboxFlags) = 0;
   virtual void SetRequireTrustedTypes() = 0;
-  virtual void AddInsecureRequestPolicy(
+  // Apply the insecure-request policy change to the renderer-local
+  // SecurityContext (and the associated insecure-navigations upgrade
+  // set). This is the local state change; it does NOT send any IPC. It
+  // is therefore safe to call while binding CSP to a document that has
+  // not yet committed. For the initial commit path the browser receives
+  // the same authoritative values via DidCommitProvisionalLoadParams
+  // (see RenderFrameImpl::MakeDidCommitProvisionalLoadParams and
+  // Navigator::DidNavigate). See crbug/40580002.
+  virtual void ApplyInsecureRequestPolicy(
       mojom::blink::InsecureRequestPolicy) = 0;
+
+  // Send the EnforceInsecureRequestPolicy / EnforceInsecureNavigationsSet
+  // IPCs so the browser can update replicated state and propagate to
+  // cross-process proxies. This does not modify local renderer state.
+  //
+  // Only safe to call once the document has committed and CSP is bound
+  // to the corresponding LocalFrame: otherwise the IPC will route via
+  // GetLocalFrameHostRemote() to the previously committed document's
+  // RenderFrameHost, producing an insecure-request-policy mismatch
+  // (crbug/40580002). Callers on the initial-commit path must not use
+  // this method and should instead rely on DidCommitProvisionalLoadParams
+  // (see ApplyInsecureRequestPolicy above).
+  //
+  // |added_policy| is the delegate's current cumulative insecure-request
+  // policy (i.e. the value ContentSecurityPolicy holds in
+  // |insecure_request_policy_| after applying local side effects). The
+  // insecure-navigations set IPC is gated on kUpgradeInsecureRequests: the
+  // set can only change when the incoming policy contained UIR.
+  virtual void NotifyBrowserOfInsecureRequestPolicy(
+      mojom::blink::InsecureRequestPolicy added_policy) = 0;
 
   // Violation reporting.
 
@@ -151,6 +179,23 @@ class CORE_EXPORT ContentSecurityPolicyDelegate : public GarbageCollectedMixin {
   virtual void DidAddContentSecurityPolicies(
       Vector<network::mojom::blink::ContentSecurityPolicyPtr>) = 0;
   virtual bool ScriptSrcExtendedHashesEnabled() = 0;
+
+  // Reports the CSP violation on the outside context and returns true, if the
+  // violation is detected while fetching the module graph of a worker or
+  // worklet and the outside context can receive it. In this case, the worker
+  // or worklet context doesn't report the violation. Otherwise returns false.
+  // https://w3c.github.io/webappsec-csp/#create-violation-for-request
+  virtual bool ReportViolationOnOutsideSettingsIfNeeded(
+      CSPDirectiveName effective_type,
+      const String& console_message,
+      const KURL& blocked_url,
+      const Vector<String>& report_endpoints,
+      bool use_reporting_api,
+      const String& header,
+      network::mojom::ContentSecurityPolicyType header_type,
+      const SourceLocation* source_location) {
+    return false;
+  }
 };
 
 class CORE_EXPORT ContentSecurityPolicy final
@@ -230,9 +275,8 @@ class CORE_EXPORT ContentSecurityPolicy final
   bool AllowWasmCodeGeneration(ReportingDisposition,
                                ExceptionStatus,
                                const String& script_content);
-  bool AllowTrustedTypesEval(ReportingDisposition, ExceptionStatus);
 
-  HashSet<HashAlgorithm> HashesToReport() const;
+  HashAlgorithmSet HashesToReport() const;
   void AddHashReportIfNeeded(
       LocalFrame* frame,
       const String& url,
@@ -288,7 +332,7 @@ class CORE_EXPORT ContentSecurityPolicy final
                    const String& content,
                    const String& nonce,
                    const String& context_url,
-                   const OrdinalNumber& context_line,
+                   const TextPosition& context_position,
                    ReportingDisposition = ReportingDisposition::kReport);
 
   static bool IsScriptInlineType(InlineType);
@@ -318,7 +362,6 @@ class CORE_EXPORT ContentSecurityPolicy final
   void UsesHashAlgorithm(IntegrityAlgorithm algorithm);
 
   void SetOverrideAllowInlineStyle(bool);
-  void SetOverrideURLForSelf(const KURL&);
 
   bool IsActive() const;
   bool IsActiveForConnections() const;
@@ -341,7 +384,25 @@ class CORE_EXPORT ContentSecurityPolicy final
   // reported on the issue. This is useful to provide a link from the
   // JavaScript TypeError to the inspector issue in the DevTools front-end.
   void ReportViolation(
-      const String& directive_text,
+      CSPDirectiveName effective_type,
+      const KURL& blocked_url,
+      const Vector<String>& report_endpoints,
+      bool use_reporting_api,
+      const String& header,
+      network::mojom::ContentSecurityPolicyType,
+      ContentSecurityPolicyViolationType,
+      SourceLocation* source_location,
+      LocalFrame* context_frame = nullptr,
+      Element* element = nullptr,
+      const String& source = g_empty_string,
+      const String& source_prefix = g_empty_string,
+      std::optional<base::UnguessableToken> issue_id = std::nullopt,
+      const String& eval_hash = String(),
+      const String& url_hash = String());
+
+  // Same as ReportViolation(), but also logs |console_message| to the console
+  // if the message is not empty.
+  void LogToConsoleAndReportViolation(
       CSPDirectiveName effective_type,
       const String& console_message,
       const KURL& blocked_url,
@@ -350,13 +411,14 @@ class CORE_EXPORT ContentSecurityPolicy final
       const String& header,
       network::mojom::ContentSecurityPolicyType,
       ContentSecurityPolicyViolationType,
-      SourceLocation*,
-      LocalFrame* = nullptr,
-      Element* = nullptr,
+      SourceLocation* source_location,
+      LocalFrame* context_frame = nullptr,
+      Element* element = nullptr,
       const String& source = g_empty_string,
       const String& source_prefix = g_empty_string,
       std::optional<base::UnguessableToken> issue_id = std::nullopt,
-      std::optional<String> eval_hash = std::nullopt);
+      const String& eval_hash = String(),
+      const String& url_hash = String());
 
   // Strip a URL to make it safe to report it.
   static String StripURLForUseInReport(const SecurityOrigin* security_origin,
@@ -388,6 +450,7 @@ class CORE_EXPORT ContentSecurityPolicy final
   }
 
   bool ExperimentalFeaturesEnabled() const;
+  bool ScriptSrcExtendedHashesEnabled() const;
 
   // CSP can be set from multiple sources; if a directive is set by multiple
   // sources, the strictest one will be used. A CSP can be considered strict
@@ -411,7 +474,17 @@ class CORE_EXPORT ContentSecurityPolicy final
   // main world CSP. See ExecutionContext::GetContentSecurityPolicyForWorld.
   static bool ShouldBypassMainWorldDeprecated(const DOMWrapperWorld* world);
 
+  static bool AllowBaseURI(
+      const KURL&,
+      const Vector<network::mojom::blink::ContentSecurityPolicyPtr>&);
+
   static bool IsNonceableElement(const Element*);
+
+  // Returns true if the attribute name or value contains a dangling markup
+  // signal ("<SCRIPT", "<STYLE", or "<LINK"), indicating a potential nonce
+  // hijacking attempt.
+  static bool ContainsDanglingMarkupSignal(const String& attribute_name,
+                                           const String& attribute_value);
 
   static const char* GetDirectiveName(CSPDirectiveName type);
   static CSPDirectiveName GetDirectiveType(const String& name);
@@ -460,6 +533,8 @@ class CORE_EXPORT ContentSecurityPolicy final
   FRIEND_TEST_ALL_PREFIXES(ContentSecurityPolicyTest, NonceSinglePolicy);
   FRIEND_TEST_ALL_PREFIXES(ContentSecurityPolicyTest, NonceMultiplePolicy);
   FRIEND_TEST_ALL_PREFIXES(ContentSecurityPolicyTest, EmptyCSPIsNoOp);
+  FRIEND_TEST_ALL_PREFIXES(ContentSecurityPolicyTest,
+                           ReportViolationBypassingScheme);
   FRIEND_TEST_ALL_PREFIXES(BaseFetchContextTest, CanRequest);
   FRIEND_TEST_ALL_PREFIXES(BaseFetchContextTest, CheckCSPForRequest);
   FRIEND_TEST_ALL_PREFIXES(BaseFetchContextTest,
@@ -521,7 +596,7 @@ class CORE_EXPORT ContentSecurityPolicy final
   // We put the hash functions used on the policy object so that we only need
   // to calculate digests using those hashing algorithms which show up in the
   // policy.
-  HashSet<IntegrityAlgorithm> hash_algorithms_used_;
+  IntegrityAlgorithmSet hash_algorithms_used_;
 
   // State flags used to configure the environment after parsing a policy.
   network::mojom::blink::WebSandboxFlags sandbox_mask_;

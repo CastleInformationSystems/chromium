@@ -86,8 +86,8 @@ void SetupFakeTrustedVaultPages(
   test_server->RegisterRequestHandler(base::BindRepeating(
       &HttpServerRedirect,
       /*from_prefix=*/
-      GaiaUrls::GetInstance()
-          ->signin_chrome_sync_keys_recoverability_degraded_url(),
+      GaiaUrls::GetInstance()->SigninChromeSyncKeysRecoverabilityDegradedUrl(
+          /*account_index=*/0),
       /*to=*/recoverability_url));
 
   const GURL retrieval_url = GetFakeTrustedVaultRetrievalURL(
@@ -95,7 +95,8 @@ void SetupFakeTrustedVaultPages(
   test_server->RegisterRequestHandler(base::BindRepeating(
       &HttpServerRedirect,
       /*from_prefix=*/
-      GaiaUrls::GetInstance()->signin_chrome_sync_keys_retrieval_url(),
+      GaiaUrls::GetInstance()->SigninChromeSyncKeysRetrievalUrl(
+          /*account_index=*/0),
       /*to=*/retrieval_url));
 }
 
@@ -146,7 +147,7 @@ ServerNigoriKeyNameChecker::ServerNigoriKeyNameChecker(
 bool ServerNigoriKeyNameChecker::IsExitConditionSatisfied(std::ostream* os) {
   std::vector<sync_pb::SyncEntity> nigori_entities =
       fake_server()->GetPermanentSyncEntitiesByDataType(syncer::NIGORI);
-  DCHECK_EQ(nigori_entities.size(), 1U);
+  CHECK_EQ(nigori_entities.size(), 1U, base::NotFatalUntil::M163);
 
   const std::string given_key_name =
       nigori_entities[0].specifics().nigori().encryption_keybag().key_name();
@@ -165,6 +166,16 @@ bool PassphraseRequiredChecker::IsExitConditionSatisfied(std::ostream* os) {
   *os << "Checking whether passhrase is required";
   return service()->IsEngineInitialized() &&
          service()->GetUserSettings()->IsPassphraseRequired();
+}
+
+KeystoreKeysRequiredChecker::KeystoreKeysRequiredChecker(
+    syncer::SyncServiceImpl* service)
+    : SingleClientStatusChangeChecker(service) {}
+
+bool KeystoreKeysRequiredChecker::IsExitConditionSatisfied(std::ostream* os) {
+  *os << "Checking whether keystore keys are required";
+  return service()->IsEngineInitialized() &&
+         service()->GetUserSettings()->IsKeystoreKeyRequiredForTesting();
 }
 
 PassphraseAcceptedChecker::PassphraseAcceptedChecker(

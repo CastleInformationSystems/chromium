@@ -6,10 +6,12 @@
 
 #include <optional>
 
+#include "base/bits.h"
 #include "base/memory/scoped_refptr.h"
 #include "build/build_config.h"
 #include "components/viz/common/resources/shared_image_format.h"
 #include "components/viz/common/resources/shared_image_format_utils.h"
+#include "gpu/command_buffer/common/iosurface_validation.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
 #include "gpu/command_buffer/service/service_utils.h"
 #include "gpu/command_buffer/service/shared_context_state.h"
@@ -20,7 +22,6 @@
 #include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
 #include "gpu/command_buffer/service/skia_utils.h"
 #include "gpu/command_buffer/service/texture_manager.h"
-#include "gpu/config/gpu_finch_features.h"
 #include "ui/gfx/buffer_types.h"
 #include "ui/gfx/gpu_memory_buffer_handle.h"
 #include "ui/gfx/mac/io_surface.h"
@@ -86,14 +87,8 @@ bool IsFormatSupported(viz::SharedImageFormat format,
     return flags.chromium_image_ab30;
   }
 
-  if (format == viz::SinglePlaneFormat::kR_8 ||
-      format == viz::SinglePlaneFormat::kRG_88) {
+  if (format == viz::SinglePlaneFormat::kR_8) {
     return flags.ext_texture_rg;
-  }
-
-  if (format == viz::SinglePlaneFormat::kR_16 ||
-      format == viz::SinglePlaneFormat::kRG_1616) {
-    return flags.ext_texture_norm16;
   }
 
   return false;
@@ -134,6 +129,12 @@ bool IsPixelDataValid(viz::SharedImageFormat format,
   if (pixel_data.empty()) {
     return true;
   }
+
+  if (format.is_multi_plane()) {
+    LOG(ERROR) << "Initial data is not supported for multiplanar formats.";
+    return false;
+  }
+
   // If we have initial data to upload, ensure it is sized appropriately
 
   auto estimated_size = format.MaybeEstimatedSizeInBytes(size);
@@ -202,72 +203,42 @@ IOSurfaceImageBackingFactory::CreateGpuMemoryBufferHandle(
 }
 
 std::unique_ptr<SharedImageBacking>
-IOSurfaceImageBackingFactory::CreateSharedImage(
-    const Mailbox& mailbox,
-    viz::SharedImageFormat format,
-    SurfaceHandle surface_handle,
-    const gfx::Size& size,
-    const gfx::ColorSpace& color_space,
-    GrSurfaceOrigin surface_origin,
-    SkAlphaType alpha_type,
-    SharedImageUsageSet usage,
-    std::string debug_label,
-    bool is_thread_safe) {
-  return CreateSharedImageInternal(mailbox, format, surface_handle, size,
-                                   color_space, surface_origin, alpha_type,
-                                   usage, std::move(debug_label),
+IOSurfaceImageBackingFactory::CreateSharedImage(const Mailbox& mailbox,
+                                                const SharedImageInfo& si_info,
+                                                SurfaceHandle surface_handle,
+                                                bool is_thread_safe) {
+  return CreateSharedImageInternal(mailbox, si_info, surface_handle,
                                    is_thread_safe, base::span<const uint8_t>());
 }
 
 std::unique_ptr<SharedImageBacking>
 IOSurfaceImageBackingFactory::CreateSharedImage(
     const Mailbox& mailbox,
-    viz::SharedImageFormat format,
-    const gfx::Size& size,
-    const gfx::ColorSpace& color_space,
-    GrSurfaceOrigin surface_origin,
-    SkAlphaType alpha_type,
-    SharedImageUsageSet usage,
-    std::string debug_label,
+    const SharedImageInfo& si_info,
     bool is_thread_safe,
     base::span<const uint8_t> pixel_data) {
-  return CreateSharedImageInternal(
-      mailbox, format, kNullSurfaceHandle, size, color_space, surface_origin,
-      alpha_type, usage, std::move(debug_label), is_thread_safe, pixel_data);
+  return CreateSharedImageInternal(mailbox, si_info, kNullSurfaceHandle,
+                                   is_thread_safe, pixel_data);
 }
 
 std::unique_ptr<SharedImageBacking>
 IOSurfaceImageBackingFactory::CreateSharedImage(
     const Mailbox& mailbox,
-    viz::SharedImageFormat format,
-    const gfx::Size& size,
-    const gfx::ColorSpace& color_space,
-    GrSurfaceOrigin surface_origin,
-    SkAlphaType alpha_type,
-    SharedImageUsageSet usage,
-    std::string debug_label,
+    const SharedImageInfo& si_info,
     bool is_thread_safe,
     gfx::GpuMemoryBufferHandle handle) {
   // MacOS does not support external sampler.
-  CHECK(!format.PrefersExternalSampler());
-  return CreateSharedImageGMBs(
-      mailbox, format, size, color_space, surface_origin, alpha_type, usage,
-      std::move(debug_label), std::move(handle), is_thread_safe);
+  CHECK(!si_info.format.PrefersExternalSampler());
+  return CreateSharedImageGMBs(mailbox, si_info, std::move(handle),
+                               is_thread_safe);
 }
 
 std::unique_ptr<SharedImageBacking>
-IOSurfaceImageBackingFactory::CreateSharedImage(
-    const Mailbox& mailbox,
-    viz::SharedImageFormat format,
-    SurfaceHandle surface_handle,
-    const gfx::Size& size,
-    const gfx::ColorSpace& color_space,
-    GrSurfaceOrigin surface_origin,
-    SkAlphaType alpha_type,
-    SharedImageUsageSet usage,
-    std::string debug_label,
-    bool is_thread_safe,
-    gfx::BufferUsage buffer_usage) {
+IOSurfaceImageBackingFactory::CreateSharedImage(const Mailbox& mailbox,
+                                                const SharedImageInfo& si_info,
+                                                SurfaceHandle surface_handle,
+                                                bool is_thread_safe,
+                                                gfx::BufferUsage buffer_usage) {
   // |scoped_progress_reporter| will notify |progress_reporter_| upon
   // construction and destruction. We limit the scope so that progress is
   // reported immediately after allocation/upload and before other GL
@@ -282,19 +253,18 @@ IOSurfaceImageBackingFactory::CreateSharedImage(
 #else
         gr_context_type_ == GrContextType::kGL;
 #endif
-    io_surface =
-        gfx::CreateIOSurface(size, format, should_clear, override_rgba_to_bgra);
+    io_surface = gfx::CreateIOSurface(si_info.size, si_info.format,
+                                      should_clear, override_rgba_to_bgra);
     if (!io_surface) {
       LOG(ERROR) << "CreateSharedImage: Failed to create bindable image";
       return nullptr;
     }
   }
-  SetIOSurfaceColorSpace(io_surface.get(), color_space);
+  SetIOSurfaceColorSpace(io_surface.get(), si_info.color_space);
 
-  CHECK(!format.PrefersExternalSampler());
+  CHECK(!si_info.format.PrefersExternalSampler());
   return CreateSharedImageGMBs(
-      mailbox, format, size, color_space, surface_origin, alpha_type, usage,
-      std::move(debug_label), gfx::GpuMemoryBufferHandle(std::move(io_surface)),
+      mailbox, si_info, gfx::GpuMemoryBufferHandle(std::move(io_surface)),
       is_thread_safe, std::move(buffer_usage));
 }
 
@@ -306,10 +276,18 @@ bool IOSurfaceImageBackingFactory::IsSupported(
     gfx::GpuMemoryBufferType gmb_type,
     GrContextType gr_context_type,
     base::span<const uint8_t> pixel_data) {
-  // Only allow WebGPU shared buffer for WebNN use case for now.
-  if (usage.Has(SHARED_IMAGE_USAGE_WEBGPU_SHARED_BUFFER) &&
-      !usage.Has(SHARED_IMAGE_USAGE_WEBNN_SHARED_TENSOR)) {
-    return false;
+  if (usage.Has(SHARED_IMAGE_USAGE_WEBGPU_SHARED_BUFFER)) {
+    // If the SharedImage can be used as a WebGPU buffer, that means it's
+    // readable and writable and must have those usages.
+    if (!usage.HasAll(gpu::SHARED_IMAGE_USAGE_WEBGPU_READ |
+                      gpu::SHARED_IMAGE_USAGE_WEBGPU_WRITE)) {
+      return false;
+    }
+
+    // Only allow WebGPU shared buffer for WebNN use case for now.
+    if (!usage.Has(SHARED_IMAGE_USAGE_WEBNN_SHARED_TENSOR)) {
+      return false;
+    }
   }
 
   // This is the only format that can be used as MLMultiArray for WebNN.
@@ -317,11 +295,6 @@ bool IOSurfaceImageBackingFactory::IsSupported(
     if (format != viz::SinglePlaneFormat::kR_F16) {
       return false;
     }
-  }
-
-  if (thread_safe &&
-      !base::FeatureList::IsEnabled(features::kIOSurfaceMultiThreading)) {
-    return false;
   }
 
   // Never used with shared memory GMBs.
@@ -336,6 +309,10 @@ bool IOSurfaceImageBackingFactory::IsSupported(
   }
 
   if (!IsFormatSupported(format, feature_info_->feature_flags())) {
+    return false;
+  }
+
+  if (!IsValidSize(size, max_texture_size_)) {
     return false;
   }
 
@@ -369,18 +346,15 @@ bool IOSurfaceImageBackingFactory::IsSupported(
 std::unique_ptr<SharedImageBacking>
 IOSurfaceImageBackingFactory::CreateSharedImageInternal(
     const Mailbox& mailbox,
-    viz::SharedImageFormat format,
+    const SharedImageInfo& si_info,
     SurfaceHandle surface_handle,
-    const gfx::Size& size,
-    const gfx::ColorSpace& color_space,
-    GrSurfaceOrigin surface_origin,
-    SkAlphaType alpha_type,
-    gpu::SharedImageUsageSet usage,
-    std::string debug_label,
     bool is_thread_safe,
     base::span<const uint8_t> pixel_data) {
-  if (!IsValidSize(size, max_texture_size_) ||
-      !IsPixelDataValid(format, size, pixel_data)) {
+  const auto format = si_info.format;
+  const auto size = si_info.size;
+  const auto usage = si_info.usage;
+
+  if (!IsPixelDataValid(format, size, pixel_data)) {
     return nullptr;
   }
 
@@ -410,7 +384,7 @@ IOSurfaceImageBackingFactory::CreateSharedImageInternal(
       return nullptr;
     }
   }
-  SetIOSurfaceColorSpace(io_surface.get(), color_space);
+  SetIOSurfaceColorSpace(io_surface.get(), si_info.color_space);
 
   const bool is_cleared = !pixel_data.empty() || should_clear;
   const bool framebuffer_attachment_angle =
@@ -418,8 +392,7 @@ IOSurfaceImageBackingFactory::CreateSharedImageInternal(
       feature_info_->feature_flags().angle_texture_usage;
 
   auto backing = std::make_unique<IOSurfaceImageBacking>(
-      io_surface, mailbox, format, size, color_space, surface_origin,
-      alpha_type, usage, std::move(debug_label), texture_target_,
+      io_surface, mailbox, si_info, texture_target_,
       framebuffer_attachment_angle, is_cleared, is_thread_safe,
       gr_context_type_);
   if (!pixel_data.empty()) {
@@ -432,58 +405,37 @@ IOSurfaceImageBackingFactory::CreateSharedImageInternal(
 std::unique_ptr<SharedImageBacking>
 IOSurfaceImageBackingFactory::CreateSharedImageGMBs(
     const Mailbox& mailbox,
-    viz::SharedImageFormat format,
-    const gfx::Size& size,
-    const gfx::ColorSpace& color_space,
-    GrSurfaceOrigin surface_origin,
-    SkAlphaType alpha_type,
-    gpu::SharedImageUsageSet usage,
-    std::string debug_label,
+    const SharedImageInfo& si_info,
     gfx::GpuMemoryBufferHandle handle,
     bool is_thread_safe,
     std::optional<gfx::BufferUsage> buffer_usage) {
+  const auto format = si_info.format;
+  const auto size = si_info.size;
+  const bool cpu_access = si_info.usage.HasAny(
+      SHARED_IMAGE_USAGE_CPU_READ | SHARED_IMAGE_USAGE_CPU_WRITE_ONLY |
+      SHARED_IMAGE_USAGE_CPU_ONLY_READ_WRITE | SHARED_IMAGE_USAGE_CPU_UPLOAD);
+
   if (handle.type != gfx::IO_SURFACE_BUFFER || !handle.io_surface()) {
     LOG(ERROR) << "Invalid IOSurface GpuMemoryBufferHandle.";
     return nullptr;
   }
 
   auto io_surface = std::move(handle).io_surface();
-
-  // Ensure that the IOSurface has the same size and pixel format as those
-  // specified by `size` and `format`. A malicious client could lie about
-  // this, which, if subsequently used to determine parameters for bounds
-  // checking, could result in an out-of-bounds memory access.
-  {
-    uint32_t io_surface_format = IOSurfaceGetPixelFormat(io_surface.get());
-    const bool override_rgba_to_bgra =
-#if BUILDFLAG(IS_IOS)
-        false;
-#else
-        gr_context_type_ == GrContextType::kGL;
-#endif
-    if (io_surface_format != SharedImageFormatToIOSurfacePixelFormat(
-                                 format, override_rgba_to_bgra)) {
-      LOG(ERROR) << "IOSurface pixel format does not match specified shared "
-                    "image format.";
-      return nullptr;
-    }
-    gfx::Size io_surface_size(IOSurfaceGetWidth(io_surface.get()),
-                              IOSurfaceGetHeight(io_surface.get()));
-    if (io_surface_size != size) {
-      LOG(ERROR) << "IOSurface size does not match specified size.";
-      return nullptr;
-    }
+  std::string validation_error;
+  if (!ValidateIOSurface(io_surface, format, size, cpu_access,
+                         &validation_error)) {
+    LOG(ERROR) << validation_error;
+    return nullptr;
   }
 
   const bool for_framebuffer_attachment =
-      UsageWillResultInGLWrite(usage, gr_context_type_);
+      UsageWillResultInGLWrite(si_info.usage, gr_context_type_);
   const bool framebuffer_attachment_angle =
       for_framebuffer_attachment &&
       feature_info_->feature_flags().angle_texture_usage;
 
   return std::make_unique<IOSurfaceImageBacking>(
-      std::move(io_surface), mailbox, format, size, color_space, surface_origin,
-      alpha_type, usage, std::move(debug_label), texture_target_,
+      std::move(io_surface), mailbox, si_info, texture_target_,
       framebuffer_attachment_angle, /*is_cleared=*/true, is_thread_safe,
       gr_context_type_, std::move(buffer_usage));
 }

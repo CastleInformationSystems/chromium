@@ -5,8 +5,14 @@
 #include "ui/views/widget/desktop_aura/desktop_drag_drop_client_win.h"
 
 #include <memory>
+#include <utility>
 
-#include "base/metrics/histogram_macros.h"
+#include "base/auto_reset.h"
+#include "base/check_op.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
+#include "base/no_destructor.h"
 #include "base/notimplemented.h"
 #include "base/scoped_observation.h"
 #include "base/threading/hang_watcher.h"
@@ -26,6 +32,11 @@
 namespace views {
 
 namespace {
+
+base::RepeatingClosure& GetOnDragStartedCallback() {
+  static base::NoDestructor<base::RepeatingClosure> callback;
+  return *callback;
+}
 
 class SourceWindowObserver : public aura::WindowObserver {
  public:
@@ -48,19 +59,42 @@ class SourceWindowObserver : public aura::WindowObserver {
       scoped_observation_;
 };
 
+bool g_is_dragging = false;
+
+// Number of live ScopedSuppressForWindowMove() scopes. A counter allows
+// independent scopes, such as a pre-threshold click-hold and a move loop, to
+// overlap and be destroyed in any order without leaving drags permanently
+// suppressed or prematurely enabled.
+int g_window_move_suppression_count = 0;
+
 }  // namespace
+
+// static
+base::ScopedClosureRunner
+DesktopDragDropClientWin::ScopedSuppressForWindowMove() {
+  ++g_window_move_suppression_count;
+  return base::ScopedClosureRunner(base::BindOnce([] {
+    CHECK_GT(g_window_move_suppression_count, 0);
+    --g_window_move_suppression_count;
+  }));
+}
+
+// static
+bool DesktopDragDropClientWin::IsDragInProgressOrSuppressedForTesting() {
+  return g_is_dragging || g_window_move_suppression_count > 0;
+}
 
 DesktopDragDropClientWin::DesktopDragDropClientWin(
     aura::Window* root_window,
     HWND window,
     DesktopWindowTreeHostWin* desktop_host)
-    : drag_drop_in_progress_(false), desktop_host_(desktop_host) {
+    : desktop_host_(desktop_host) {
   drop_target_ = new DesktopDropTargetWin(root_window);
   drop_target_->Init(window);
 }
 
 DesktopDragDropClientWin::~DesktopDragDropClientWin() {
-  if (drag_drop_in_progress_) {
+  if (g_is_dragging) {
     DragCancel();
   }
 }
@@ -72,9 +106,14 @@ ui::mojom::DragOperation DesktopDragDropClientWin::StartDragAndDrop(
     const gfx::Point& screen_location,
     int allowed_operations,
     ui::mojom::DragEventSource source) {
+  CHECK(!g_is_dragging);
+  if (desktop_host_->IsInNativeMoveResizeLoop() ||
+      g_window_move_suppression_count > 0) {
+    return ui::PreferredDragOperation(
+        ui::DragDropTypes::DropEffectToDragOperation(DROPEFFECT_NONE));
+  }
   gfx::Point touch_screen_point;
   if (source == ui::mojom::DragEventSource::kTouch) {
-    source_window->GetHost()->ConvertDIPToPixels(&touch_screen_point);
     display::Screen* screen = display::Screen::Get();
     CHECK(screen);
     aura::Window* window =
@@ -97,7 +136,6 @@ ui::mojom::DragOperation DesktopDragDropClientWin::StartDragAndDrop(
   SourceWindowObserver source_window_observer(source_window);
   base::WeakPtr<DesktopDragDropClientWin> alive(weak_factory_.GetWeakPtr());
 
-  drag_drop_in_progress_ = true;
   drag_source_ = ui::DragSourceWin::Create();
   Microsoft::WRL::ComPtr<ui::DragSourceWin> drag_source_copy = drag_source_;
   drag_source_copy->set_data(data.get());
@@ -105,11 +143,16 @@ ui::mojom::DragOperation DesktopDragDropClientWin::StartDragAndDrop(
       true);
 
   DWORD effect;
+  base::AutoReset<bool> drag_scoper(&g_is_dragging, true);
 
   // Never consider the current scope as hung. The hang watching deadline (if
   // any) is not valid since the user can take unbounded time to complete the
   // drag. (http://crbug.com/806174)
   base::HangWatcher::InvalidateActiveExpectations();
+
+  if (auto& callback = GetOnDragStartedCallback()) {
+    callback.Run();
+  }
 
   HRESULT result = ::DoDragDrop(
       ui::OSExchangeDataProviderWin::GetIDataObject(*data.get()),
@@ -128,10 +171,6 @@ ui::mojom::DragOperation DesktopDragDropClientWin::StartDragAndDrop(
   }
   drag_source_copy->set_data(nullptr);
 
-  if (alive) {
-    drag_drop_in_progress_ = false;
-  }
-
   if (result != DRAGDROP_S_DROP) {
     effect = DROPEFFECT_NONE;
   }
@@ -141,11 +180,13 @@ ui::mojom::DragOperation DesktopDragDropClientWin::StartDragAndDrop(
 }
 
 void DesktopDragDropClientWin::DragCancel() {
-  drag_source_->CancelDrag();
+  if (drag_source_) {
+    drag_source_->CancelDrag();
+  }
 }
 
 bool DesktopDragDropClientWin::IsDragDropInProgress() {
-  return drag_drop_in_progress_;
+  return g_is_dragging;
 }
 
 void DesktopDragDropClientWin::AddObserver(
@@ -156,6 +197,12 @@ void DesktopDragDropClientWin::AddObserver(
 void DesktopDragDropClientWin::RemoveObserver(
     aura::client::DragDropClientObserver* observer) {
   NOTIMPLEMENTED();
+}
+
+// static
+void DesktopDragDropClientWin::SetOnDragStartedCallbackForTesting(
+    base::RepeatingClosure callback) {
+  GetOnDragStartedCallback() = std::move(callback);
 }
 
 void DesktopDragDropClientWin::OnNativeWidgetDestroying(HWND window) {

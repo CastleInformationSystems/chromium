@@ -10,6 +10,7 @@
 #include "chrome/browser/login_detection/login_detection_prefs.h"
 #include "chrome/browser/login_detection/login_detection_type.h"
 #include "chrome/browser/login_detection/login_detection_util.h"
+#include "chrome/browser/password_manager/chrome_password_manager_client.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/password_manager/core/browser/password_manager_metrics_util.h"
 #include "components/prefs/pref_service.h"
@@ -22,6 +23,8 @@
 #include "content/public/browser/web_contents.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/base/page_transition_types.h"
 
 namespace login_detection {
 
@@ -90,14 +93,14 @@ LoginDetectionTabHelper::LoginDetectionTabHelper(
       oauth_login_detector_(std::make_unique<OAuthLoginDetector>()),
       ukm_source_id_(
           web_contents->GetPrimaryMainFrame()->GetPageUkmSourceId()) {
-  DCHECK(IsLoginDetectionFeatureEnabled());
+  CHECK(IsLoginDetectionFeatureEnabled(), base::NotFatalUntil::M161);
 }
 
 LoginDetectionTabHelper::~LoginDetectionTabHelper() = default;
 
 void LoginDetectionTabHelper::DidFinishNavigation(
     content::NavigationHandle* navigation_handle) {
-  DCHECK(navigation_handle);
+  CHECK(navigation_handle, base::NotFatalUntil::M161);
   if (!navigation_handle->IsInPrimaryMainFrame())
     return;
   if (!navigation_handle->HasCommitted())
@@ -136,12 +139,13 @@ void LoginDetectionTabHelper::DidOpenRequestedURL(
     content::RenderFrameHost* source_render_frame_host,
     const GURL& url,
     const content::Referrer& referrer,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     ui::PageTransition transition,
     bool started_from_context_menu,
     bool renderer_initiated) {
-  if (disposition != WindowOpenDisposition::NEW_POPUP)
+  if (disposition != ui::mojom::WindowOpenDisposition::kNewPopup) {
     return;
+  }
   // DidOpenRequestedURL may be called before `new_contents` has been added to
   // the tab strip, and as such tab helpers may not yet have been initialized.
   // Explicitly instantiate the login detector for the `new_contents` here to
@@ -177,6 +181,12 @@ void LoginDetectionTabHelper::ProcessNewSignedInSite(
   prefs::SaveSiteToOAuthSignedInList(GetPrefs(web_contents()), signedin_site);
   site_isolation::SiteIsolationPolicy::IsolateNewOAuthURL(
       web_contents()->GetBrowserContext(), signedin_site);
+
+  ChromePasswordManagerClient* password_manager_client =
+      ChromePasswordManagerClient::FromWebContents(web_contents());
+  if (password_manager_client) {
+    password_manager_client->OnNonFedCmFederatedLogin();
+  }
 }
 
 WEB_CONTENTS_USER_DATA_KEY_IMPL(LoginDetectionTabHelper);

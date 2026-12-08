@@ -7,7 +7,6 @@
 <translation id="1049926623896334335">Idokhumenti ye-Word</translation>
 <translation id="1056775291175587022">Akuna-network</translation>
 <translation id="1056898198331236512">Isexwayiso</translation>
-<translation id="1060368002126861100">Ukuze uvule amafayela nge-<ph name="APP_NAME" />, wahambise kuqala kufolda lamafayela we-Windows.</translation>
 <translation id="1062407476771304334">Faka esikhundleni</translation>
 <translation id="1119383441774809183">Bonisa umyalezo obhaliwe</translation>
 <translation id="1119447706177454957">Iphutha langaphakathi</translation>
@@ -30,6 +29,7 @@
 <translation id="1209796539517632982">Amaseva wegama elizenzakalelayo</translation>
 <translation id="1210831758834677569">Isi-Lao</translation>
 <translation id="1221555006497674479">Isitoreji siphansi <ph name="REMAINING_PERCENTAGE" />% osele wesitoreji sakho sedrayivu eyabiwe esingu-<ph name="TOTAL_SPACE" />.</translation>
+<translation id="1239594683407221485">Hlola okuqukethwe kwedivayisi kuhlelo lokusebenza lamafayela.</translation>
 <translation id="1243314992276662751">Layisha</translation>
 <translation id="1249250836236328755">Uhlobo</translation>
 <translation id="1254593899333212300">Qondisa ukuxhumeka kwe-inthanethi</translation>
@@ -41,6 +41,7 @@
 <translation id="1306130176943817227">Ayikwazi ukususa. Into iyasetshenziswa.</translation>
 <translation id="1307931752636661898">Ayikwazi ukubuka amafayela e-Linux</translation>
 <translation id="1313405956111467313">Ukulungiselelwa kommeleli ozenzakalelayo</translation>
+<translation id="1340527397989195812">Yenza imidiya isipele kusuka kudivayisi usebenzisa uhlelo lokusebenza lamafayela.</translation>
 <translation id="134645005685694099">Idivayisi yakho ayinayo indawo ekusitoreji yokugcina ukuvumelanisa ifayela kuvuliwe. Amafayela amasha ngeke esavunyelaniswa ngokuzenzekelayo.</translation>
 <translation id="1353686479385938207"><ph name="PROVIDER_NAME" />: <ph name="NETWORK_NAME" /></translation>
 <translation id="1358735829858566124">Ifayela noma umkhombandlela awusebenziseki.</translation>
@@ -53,10 +54,11 @@
 <translation id="1399511500114202393">Asikho isitifiketi somsebenzisi</translation>
 <translation id="1403008701842173542">Yonke indawo</translation>
 <translation id="1404323374378969387">Norwegian</translation>
-<translation id="1433628812591023318">Ukuze udedele amafayela ku-Parallels Desktop, ifayela kufanele lihanjiswe kumafayela e-Windows.</translation>
-<translation id="1435838927755162558">Yabelana ngefolda ne-Parallels Desktop</translation>
+<translation id="1408504635543854729">Hlola okuqukethwe kwedivayisi kuhlelo lokusebenza lwamafayela. Okuqukethwe kukhawulelwe umqondisi futhi akukwazi ukushintshwa.</translation>
+<translation id="1412476183660741812">Inqwaba Yewebhu Esayiniwe</translation>
 <translation id="1439919885608649279">Umuntu onezimbali</translation>
 <translation id="1458457385801829801">Khipha u-<ph name="TARGET_NAME" /></translation>
+<translation id="1464781208867302907">Ngokusebenza kwedivayisi, iya kuzilungiselelo.</translation>
 <translation id="146691674290220697">Amafayela angu-<ph name="NUMBER_OF_FILES" /> awakwazanga ukukopishwa ngoba abethelwe.</translation>
 <translation id="1471718551822868769">Isi-Slovak</translation>
 <translation id="1482884275703521657">Finnish</translation>
@@ -71,6 +73,7 @@
 <translation id="1577977504532381335">Buyekeza inqubomgomo yomqondisi</translation>
 <translation id="158849752021629804">Idinga inethiwekhi yasekhaya</translation>
 <translation id="1589128298353575783"><ph name="NUMBER_OF_PB" /> PB</translation>
+<translation id="1593594475886691512">Iyafometha...</translation>
 <translation id="1601786938618212857">I-Zip</translation>
 <translation id="1620510694547887537">Ikhamela</translation>
 <translation id="162175252992296058">Portuguese nge-US International keyboard</translation>
@@ -126,6 +129,7 @@
 <translation id="2001796770603320721">Phatha kuDrayivu</translation>
 <translation id="2004942826429452291">Amafayela azogcinwa ku-cloud nakule Chromebook.</translation>
 <translation id="2009067268969781306">Ukufometha idrayivu kuzosula yonke idatha elondolozwe kuyo. Lesi senzo asikwazi ukuhlehliswa.</translation>
+<translation id="2018352199541442911">Uxolo, idivayisi yakho yesitoreji sangaphandle ayisekelwa ngalesi sikhathi.</translation>
 <translation id="2025955442973426285">Tigrinya</translation>
 <translation id="2029385776150020336">US extended</translation>
 <translation id="2037845485764049925">Isi-Russian</translation>
@@ -148,6 +152,7 @@
 <translation id="2142680004883808240">Isi-Russian esinekhibhodi ye-Phonetic YaZHert</translation>
 <translation id="2143778271340628265">Ukulungiselelwa okwenziwa ngesandla kommeleli</translation>
 <translation id="2148716181193084225">Namhlanje</translation>
+<translation id="2148756636027685713">Ukufometha kuqediwe</translation>
 <translation id="2161573825856688200">Iphrojekthi yeGoogle</translation>
 <translation id="2163152940313951844">Inhlamvu engavumelekile: <ph name="CHARACTER_NAME" /></translation>
 <translation id="2178056538281447670">I-Microsoft 365</translation>
@@ -193,6 +198,7 @@
 <translation id="2468402215065996499">I-Tamagotchi</translation>
 <translation id="2468470447085858632">Finyelela amafayela akho e-Google Drive ungaxhunyiwe ku-inthanethi ngokuvumelanisa ifayela</translation>
 <translation id="2470939964922472929">Iphinikhodi engalungile ifakwe izikhathi eziningi kakhulu. Ukusetha Iphinikhodi entsha, faka ukhiye we-Personal Unblocking Key (PUK) onamadijithi ayi-8 onikezwe inkampani yakho yenethiwekhi.</translation>
+<translation id="249113932447298600">Uxolo, idivayisi ye-<ph name="DEVICE_LABEL" /> ayisekelwe ngalesi sikhathi.</translation>
 <translation id="2500392669976258912">Gujarati Phonetic</translation>
 <translation id="2515586267016047495">I-Alt</translation>
 <translation id="2517472476991765520">Skena</translation>
@@ -215,17 +221,19 @@
 <translation id="2653059201992392941">Unemizamo engu-<ph name="RETRIES" /> esele.</translation>
 <translation id="2663066752008346276">Isi-Burmese/Myanmar ngekhibhodi ye-Myansan</translation>
 <translation id="2664412712123763093">Indawo yefayela</translation>
+<translation id="2665919335226618153">Hawu, iphutha! Kube nephutha ngesikhathi sokufometha.</translation>
 <translation id="2672394942808662069">Canadian Multilingual</translation>
 <translation id="2707357721402813583">Irish</translation>
 <translation id="2708477391501452176">French BÉPO</translation>
 <translation id="2719020180254996569">Inethiwekhi <ph name="NETWORK_INDEX" /> ye-<ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="CONNECTION_STATUS" />, imininingwane</translation>
 <translation id="2724954091494693138">Turkish esinekhibhodi ye-F</translation>
+<translation id="2727633948226935816">Ungaphindi ungikhumbuze futhi</translation>
 <translation id="2728450421877450246">French</translation>
 <translation id="2732288874651063549">Lawula ukwabelana no-<ph name="VM_NAME" /></translation>
 <translation id="2732839045120506979">I-Vietnamese VNI</translation>
-<translation id="2735623501230989521">Nikeza i-Parallels Desktop imvume yokufinyelela amafayela kufolda ye-<ph name="FOLDER_NAME" /></translation>
 <translation id="2764206540577097904">Usisebenzise sonke isitoreji sakho ngasinye se-Google Workspace</translation>
 <translation id="2771816809568414714">Ushizi</translation>
+<translation id="2783909841122647548">Ukufakwa kwephakheji yeDebian akusasekelwa. <ph name="BEGIN_LINK" />Funda kabanzi<ph name="END_LINK" /></translation>
 <translation id="2802583107108007218">Funda kabanzi mayelana nale mikhawulo</translation>
 <translation id="2803375539583399270">Faka iphinikhodi</translation>
 <translation id="2817444452774702982">Georgian</translation>
@@ -255,7 +263,6 @@
 <translation id="303198083543495566">Ukuma komhlaba</translation>
 <translation id="3044404008258011032">Ukuze ubuyisele lezi zinto, zihudulele kufolda entsha ngaphandle kukadoti. Ifolda yokuqala ethi "<ph name="PARENT_FOLDER_NAME" />" yalezi zinto isuliwe.</translation>
 <translation id="3047197340186497470">Chinese Dayi</translation>
-<translation id="3067790092342515856">Amafayela e-Windows</translation>
 <translation id="3083975830683400843">Ama-Chromebit</translation>
 <translation id="3085752524577180175">Umsingathi we-SOCKS</translation>
 <translation id="3091469289665833668">Romanian</translation>
@@ -287,9 +294,11 @@
 <translation id="3293023191599135697">Amanethiwekhi we-WEP awasekelwe</translation>
 <translation id="3295006446256079333">Le volumu</translation>
 <translation id="3295357220137379386">Idivayisi imatasa</translation>
+<translation id="3305389145870741612">Inqubo yokufometha ingathatha amasekhondi ambalwa. Sicela ulinde.</translation>
 <translation id="3307875152560779385">Ukrainian</translation>
 <translation id="3326821416087822643">Izipha i-<ph name="FILE_NAME" />...</translation>
 <translation id="3335337277364016868">Unyaka okurekhodwe ngawo</translation>
+<translation id="3348038390189153836">Kutholwe idivayisi engasuseka</translation>
 <translation id="3353984535370177728">Khetha ifolda okumele uyilayishe</translation>
 <translation id="3356580349448036450">Qedile</translation>
 <translation id="3358452157379365236">Isiginci</translation>
@@ -315,7 +324,6 @@
 <translation id="3529424493985988200">Xhumana nomlawuli wakho ukuze uthole imininingwane.</translation>
 <translation id="3548125359243647069">Iphinikhodi engalungile ifakwe izikhathi eziningi kakhulu.</translation>
 <translation id="3549797760399244642">Hamba ku-drive.google.com...</translation>
-<translation id="3553048479571901246">Ukuze uvule amafayela nge-<ph name="APP_NAME" />, kukopishe kuqala kufolda lamafayela we-Windows.</translation>
 <translation id="3556731189587832921">English (US) enekhibhodi yamazwe ngamazwe ye-PC</translation>
 <translation id="3557414470514932909">Ukuhambisa i-<ph name="FILE_NAME" /> kudoti</translation>
 <translation id="3560848236447534728">Armenian Phonetic</translation>
@@ -369,6 +377,7 @@
 <translation id="3971140002794351170">Landa iphrofayela yeselula, Inethiwekhi engu-<ph name="NETWORK_INDEX" /> kwezingu-<ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="NETWORK_PROVIDER_NAME" /></translation>
 <translation id="3973925058222872294">English (UK)</translation>
 <translation id="3975895378829046965">I-Bangla Phonetic</translation>
+<translation id="3983764759749072418">Izinhlelo zokusebenza ze-Google Play Isitolo zinokufinyelela kule divayisi.</translation>
 <translation id="3999574733850440202">Amafayela e-Microsoft asanda kuvulwa athuthelwe ku-OneDrive</translation>
 <translation id="4002066346123236978">Isihloko</translation>
 <translation id="4017788180641807848">English (US) enekhibhodi ye-Workman</translation>
@@ -394,6 +403,7 @@
 <translation id="421017592316736757">Kumele ube ku-inthanethi ukuze ufinyelele kule fayela.</translation>
 <translation id="4212740939091998969">Ifolda enegama "<ph name="FOLDER_NAME" />" isivele ikhona. Sicela ukhethe igama elihlukile.</translation>
 <translation id="4218274196133425560">Susa okuhlukile kwe-<ph name="HOST_NAME" /></translation>
+<translation id="4242533952199664413">Vula izilungiselelo</translation>
 <translation id="4261901459838235729">Iphrezentheshini ye-Google</translation>
 <translation id="4277536868133419688">Isihlungi esithi <ph name="FILTER_NAME" /> sivuliwe.</translation>
 <translation id="4290535918735525311">1 ifolda yabiwe nge-Linux</translation>
@@ -434,7 +444,6 @@
 <translation id="4477002475007461989">Isi-Romanian</translation>
 <translation id="4508265954913339219">Ukwenza kusebenze kuhlulekile</translation>
 <translation id="4509667233588080747">English (US) enekhibhodi yamazwe ngamazwe ye-Workman</translation>
-<translation id="4527800702232535228">Le folda yabiwa Nedeskithophu ye-Parallels</translation>
 <translation id="4552678318981539154">Thenga isitoreji esiningi</translation>
 <translation id="4552759165874948005"><ph name="NETWORK_TYPE" /> inethiwekhi, amandla wesignali <ph name="SIGNAL_STRENGTH" />%</translation>
 <translation id="4559767610552730302">I-Bokeh</translation>
@@ -468,8 +477,8 @@
 <translation id="4779136857077979611">I-Onigiri</translation>
 <translation id="4784330909746505604">Iphrezentheshini ye-PowerPoint</translation>
 <translation id="4788401404269709922"><ph name="NUMBER_OF_KB" /> KB</translation>
-<translation id="4789067489790477934">Nikeza i-Parallels Desktop imvume yokufinyelela amafayela akho ku-Google Drayivu. Izinguquko zizovumelanisa kwamanye amadivayisi akho.</translation>
 <translation id="4790766916287588578">Isi-Hindi esinekhibhodi ye-InScript</translation>
+<translation id="4798645114741131062">Idivayisi yakho yeChromeOS Flex izoyeka ukuthola izibuyekezo maduze. Cabanga ngokuthuthukela kudivayisi yeChromeOS.</translation>
 <translation id="4801956050125744859">Gcina kokubili</translation>
 <translation id="4802185962157240723">Hungarian</translation>
 <translation id="4804827417948292437">Ukotapeya</translation>
@@ -487,12 +496,10 @@
 <translation id="4880214202172289027">Isilayida sevolumu</translation>
 <translation id="4881695831933465202">Vula</translation>
 <translation id="4891091358278567964">Ukuze ubuyisele lezi zinto, zihudulele kufolda entsha ngaphandle kukadoti. Amafolda okuqala alezi zinto asuliwe.</translation>
-<translation id="4900532980794411603">Yabelana ne-Parallels Desktop</translation>
 <translation id="4902546322522096650">Inethiwekhi <ph name="NETWORK_INDEX" /> ye-<ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="SECURITY_STATUS" />, amandla esignali <ph name="SIGNAL_STRENGTH" />%, Xhuma</translation>
 <translation id="4906580650526544301">Inethiwekhi ye-<ph name="NETWORK_INDEX" /> kwangu-<ph name="NETWORK_COUNT" />, <ph name="PHONE_NAME" />, <ph name="PROVIDER_NAME" />, <ph name="CONNECTION_STATUS" />, Amandla Esignali <ph name="SIGNAL_STRENGTH" />%, Ibhethri Lefoni <ph name="BATTERY_STATUS" />%, Imininingwane</translation>
 <translation id="4935975195727477204">Imbali ye-Gazania</translation>
 <translation id="4943368462779413526">Ibhola lezinyawo</translation>
-<translation id="4961158930123534723">Ifolda e-1 yabelenwe ne-Parallels Desktop</translation>
 <translation id="4965874878399872778">Ukuhlola amafayela maqondana nezinqubomgomo zokuvikeleka zenhlangano yakho...</translation>
 <translation id="496656650103537022">I-<ph name="FILE_NAME" /> ibuyiseliwe</translation>
 <translation id="4969785127455456148">Albhamu</translation>
@@ -507,16 +514,15 @@
 <translation id="5011233892417813670">I-Chromebook</translation>
 <translation id="5024856940085636730">Umsebenzi uthatha isikhathi eside kunokulindelekile. Ingabe ufuna ukuwukhansela?</translation>
 <translation id="5036141350290856713">Russian phonetic</translation>
-<translation id="5036159836254554629">Phatha ukwabelana ne-Parallels Desktop</translation>
 <translation id="5038625366300922036">Bona okuningi...</translation>
 <translation id="5044852990838351217">Armenian</translation>
 <translation id="5045550434625856497">Iphasiwedi engalungile</translation>
 <translation id="5059127710849015030">Ukuguqulwa kwamaletha esi-Nepali</translation>
 <translation id="5068919226082848014">I-Pizza</translation>
+<translation id="5075336522277785691">I-<ph name="EXTENSION_NAME" /> isethe imithetho yokukhipha ummeleli</translation>
 <translation id="5081517858322016911"><ph name="TOTAL_FILE_SIZE" /> wamafayela uzosulwa</translation>
 <translation id="508423945471810158">Ihambisa izinto ezi-<ph name="NUMBER_OF_ITEMS" /> ku-<ph name="FOLDER_NAME" /></translation>
 <translation id="509429900233858213">Kuvele iphutha.</translation>
-<translation id="5102922915594634436">Phatha amafolda avumelanisiwe</translation>
 <translation id="5109254780565519649">Kuvele iphutha. Ezinye zezinto kungenzeka azibuyiselwanga.</translation>
 <translation id="5110329002213341433">English (Canada)</translation>
 <translation id="5119780910075847424">Ukuvumelanisa kumiswe</translation>
@@ -547,6 +553,7 @@
 <translation id="5275973617553375938">Amafayela atholiwe kusuka ku-Google Drayivu</translation>
 <translation id="5278111733643988471">Ukuze ubuyisele le nto, yihudulele kufolda entsha ngaphandle kukadoti. Ifolda yokuqala ethi "<ph name="PARENT_FOLDER_NAME" />" yale nto isuliwe.</translation>
 <translation id="5288441970121584418">Ibhega</translation>
+<translation id="529175790091471945">Fometha le divayisi</translation>
 <translation id="5293615890992542006">Ukuhambisa leli fayela kuvinjelwe yinqubomgomo yomlawuli</translation>
 <translation id="5305688511332277257">Lutho okufakiwe</translation>
 <translation id="5317780077021120954">Londoloza</translation>
@@ -562,6 +569,7 @@
 <translation id="5411472733320185105">Ungasebenzisi izilungiselelo zommeleli zalaba basingathi nezizinda:</translation>
 <translation id="541890217011173530">Isi-Sorani Kurdish esinekhibhodi esekelwe ku-English</translation>
 <translation id="5422221874247253874">Iphoyinti lokufinyelela</translation>
+<translation id="5422781158178868512">Uxolo, idivayisi yakho yangaphandle yesitoreji ayikwazanga ukubonwa.</translation>
 <translation id="5438282218546237410">Ayikho imiphumela ye-<ph name="SEARCH_TERM" />.</translation>
 <translation id="5447680084201416734">Asikho isitoreji esanele.</translation>
 <translation id="5449551289610225147">Iphasiwedi engavumelekile</translation>
@@ -582,6 +590,7 @@
 <translation id="5580591966435005537">umshini we-virtual</translation>
 <translation id="5583640892426849032">I-Backspace</translation>
 <translation id="5583664733673201137">Ububanzi bezimpawu zokubhala Bugcwele</translation>
+<translation id="5585912436068747822">Ukufometha kuhlulekile</translation>
 <translation id="5596627076506792578">Izinketho eziningi</translation>
 <translation id="5602622065581044566">Isi-Bulgarian esinekhibhodi ye-Phonetic</translation>
 <translation id="5604409170937514933">Swedish</translation>
@@ -608,10 +617,12 @@
 <translation id="5760252553414789727">Kukhethwe izinto ezingu-<ph name="SELECTED_FILES_COUNT" /></translation>
 <translation id="5763377084591234761">German (Switzerland)</translation>
 <translation id="5769519078756170258">Umsingathi noma isizinda esizokhishwa</translation>
+<translation id="5774295353725270860">Vula uhlelo lokusebenza lamafayela</translation>
 <translation id="5775750595919327203">Isi-Urdu</translation>
 <translation id="5776325638577448643">Susa futhi ufomethe</translation>
 <translation id="57838592816432529">Thulisa</translation>
 <translation id="5788127256798019331">Amafayela e-Google Play</translation>
+<translation id="5788367137662787332">Uxolo, okungenani ingxenye eyodwa kudivayisi engu-<ph name="DEVICE_LABEL" /> ayikwazanga ukukhwezwa.</translation>
 <translation id="5804245609861364054">Ukuguqulwa kwamaletha kwesi-Kannada</translation>
 <translation id="5814126672212206791">Uhlobo lokuxhumeka</translation>
 <translation id="5817397429773072584">Chinese Sosiko</translation>
@@ -619,6 +630,7 @@
 <translation id="5819442873484330149">Isethi ye-Hangul 3 (Kokugcina)</translation>
 <translation id="5832976493438355584">Ikhiyiwe</translation>
 <translation id="5833610766403489739">Leli fayela selilibele kwenye indawo. Sicela uhlole ukulungiselelwa kwendawo yakho yokulanda uphinde uzame futhi.</translation>
+<translation id="5833859326857395309">Isibuyekezo sokugcina</translation>
 <translation id="5838451609423551646">Kususwe konke okungenayo kusuka okhethweni.</translation>
 <translation id="5845721951356578987">Umhlengikazi</translation>
 <translation id="5858478190805449225">Imodi yesilondolozi sebhethri ivuliwe Zama futhi uma imodi yesilondolozi sebhethrii icishiwe.</translation>
@@ -667,6 +679,7 @@
 <translation id="6220423280121890987">Isi-Phunjabi</translation>
 <translation id="6224240818060029162">Danish</translation>
 <translation id="6224253798271602650">Ifomethi <ph name="DRIVE_NAME" /></translation>
+<translation id="6224481128663248237">Ukufometha kuqede ngempumelelo!</translation>
 <translation id="6241349547798190358">Dutch (Belgium)</translation>
 <translation id="6267547857941397424">Inethiwekhi <ph name="NETWORK_INDEX" /> ye-<ph name="NETWORK_COUNT" />, <ph name="PHONE_NAME" />, amandla esignali <ph name="SIGNAL_STRENGTH" />%, Ibhethri lefoni <ph name="BATTERY_STATUS" />%, xhuma</translation>
 <translation id="6269630227984243955">Malay</translation>
@@ -712,9 +725,7 @@
 <translation id="656398493051028875">Isusa i-"<ph name="FILENAME" />"...</translation>
 <translation id="6581162200855843583">Isixhumanisi se-Google Drayivu</translation>
 <translation id="6588648400954570689">Amasethingi okuvumelanisa ifayela</translation>
-<translation id="6594855146910089723">Le folda yabiwa ne-Linux kanye Nedeskithophu ye-Parallels</translation>
 <translation id="6607272825297743757">Ulwazi lwefayela</translation>
-<translation id="6609332149380188670">amafolda angu-<ph name="NUMBER_OF_ITEMS" /> abelenwe ne-Parallels Desktop</translation>
 <translation id="6629518321609546825">Faka izinombolo ezi-4 okungenani</translation>
 <translation id="6643016212128521049">Sula</translation>
 <translation id="6650726141019353908">Uvemvane ophinki</translation>
@@ -802,9 +813,11 @@
 <translation id="7224162581405244205">Icelandic</translation>
 <translation id="7229570126336867161">Idinga i-EVDO</translation>
 <translation id="7230898482850090046">Umlawuli wakho ukucele ukuthi uvale isethingi elithi "Khiya i-SIM"</translation>
+<translation id="7232750842195536390">Ukuqamba kabusha kwehlulekile</translation>
 <translation id="7238097264433196391">Igama ledrayivu</translation>
 <translation id="7238643356913091553"><ph name="NETWORK_NAME" />, Imininingwane</translation>
 <translation id="7246947237293279874">Ummeleli we-FTP</translation>
+<translation id="725109152065019550">Uxolo, umlawuli wakho ukhubaze isitoreji sangaphandle ku-akhawunti yakho.</translation>
 <translation id="7256405249507348194">Iphutha elingabonwa: <ph name="DESC" /></translation>
 <translation id="7268659760406822741">Amasevisi atholakalayo</translation>
 <translation id="7291818353625820805">Ufuna okhiye baphinde? Vala izimpawu zokuphimisa kumasethingi ekhibhodi</translation>
@@ -827,9 +840,9 @@
 <translation id="7417705661718309329">Imephu ye-Google</translation>
 <translation id="7419668828140929293">Ibuyisela i-"<ph name="FILENAME" />"</translation>
 <translation id="7435577899926900307">US Dvorak</translation>
+<translation id="7436921188514130341">Hawu, iphutha! Kube nephutha ngesikhathi sokuqamba kabusha.</translation>
 <translation id="7458955835361612701">Ayikho imifanekiso yakamuva</translation>
 <translation id="7469894403370665791">Xhumeka ngokuzenzakalela kule nethiwekhi</translation>
-<translation id="7486315294984620427">Ukuze udedele amafayela ku-Parallels Desktop, ifayela kufanele likopishelwe kumafayela e-Windows.</translation>
 <translation id="749452993132003881">Isi-Hiragana</translation>
 <translation id="7495372004724182530">I-Malayalam Phonetic</translation>
 <translation id="7505167922889582512">Bonisa amafayela afihliwe</translation>
@@ -842,6 +855,7 @@
 <translation id="7551643184018910560">Phina kushelufu</translation>
 <translation id="7553492409867692754">Nika izinhlelo zokusebenza ze-Linux imvume yokufinyelela amafayela kufolda ye-<ph name="FOLDER_NAME" /></translation>
 <translation id="7555339735447658365">Okwamanje awuxhunyiwe ku-inthanethi. Ukuvumelanisa ifayela kuzoqala kabusha uma uxhumeke ku-inthanethi.</translation>
+<translation id="7589461650300748890">Ima kancane, lapho. Qaphela.</translation>
 <translation id="7589661784326793847">Linda isekhondi nje</translation>
 <translation id="7600126690270271294">Isi-Serbian</translation>
 <translation id="7603724359189955920">Ama-grid</translation>
@@ -855,7 +869,6 @@
 <translation id="7663224033570512922">Hindi</translation>
 <translation id="7665680517722058469">Zama olunye usesho</translation>
 <translation id="7689532716264131859">Izinto ezingu-<ph name="NUMBER_OF_ITEMS" /> zihanjiswe kudoti</translation>
-<translation id="7693909743393669729">Ukufometha idrayivu kuzosula yonke idatha egcinwe kuyo kuphinde kususe zonke izingxenye ezikhona, okufaka zonke izingxenye okungenzeka zingabonakali. Lesi senzo asikwazi ukuhlehliswa.</translation>
 <translation id="7695430100978772476">Ayikwazanga ukufometha i-<ph name="DRIVE_NAME" /></translation>
 <translation id="76959938259365003">Yehlulekile ukuthulula udoti.</translation>
 <translation id="7705251383879779343">kukopishwe okungu-<ph name="FILE_NAME" />.</translation>
@@ -887,6 +900,7 @@
 <translation id="7814857791038398352">I-Microsoft OneDrive</translation>
 <translation id="7827012282502221009"><ph name="NUMBER_OF_TB" /> TB</translation>
 <translation id="7831491651892296503">Iphutha lokulungiselela inethiwekhi</translation>
+<translation id="7839051173341654115">Buka/Yenza isipele semidiya</translation>
 <translation id="7839804798877833423">Ukulanda lama fayela cishe kuzosebenzisa idatha yeselula engu-<ph name="FILE_SIZE" />.</translation>
 <translation id="7846076177841592234">Khansela ukukhetha</translation>
 <translation id="7857117644404132472">Engeza okuhlukile</translation>
@@ -894,9 +908,10 @@
 <translation id="7868774406711971383">Polish</translation>
 <translation id="7874321682039004450">Filipino</translation>
 <translation id="78946041517601018">Amadrayivu abiwayo</translation>
+<translation id="7897900149154324287">Ngokuzayo, qiniseka ukukhipha idivayisi yakho ekhiphekayo kuhlelo lokusebenza lwamafayela ngaphambi kokuyikhipha. Uma kungenjalo, ungalahlekelwa yidatha.</translation>
 <translation id="7901567919203965902">US Workman international</translation>
 <translation id="7903984238293908205">I-Katakana</translation>
-<translation id="7908793776359722643">Ukufometha ingxenye kuzosula yonke idatha egcinwe kuyo. Lesi senzo asikwazi ukuhlehliswa.</translation>
+<translation id="7908378463497120834">Uxolo, okungenani ingxenye eyodwa kudivayisi yakho yesitoreji esingaphandle ayikwazanga ukugitshezwa.</translation>
 <translation id="7911118814695487383">I-Linux</translation>
 <translation id="7920501309908018401">Amafayela akho kokuthi Idrayivu Yami azovumelaniswa ku-Chromebook yakho ngokuzenzekelayo ukuze ukwazi ukuwafinyelela ngaphandle koxhumano lwe-inthanethi.</translation>
 <translation id="7925247922861151263">Ukuhlolwa kwe-AAA kuhlulekile</translation>
@@ -1029,6 +1044,7 @@
 <translation id="8873014196523807561">Ukuze ubuyisele lezi zinto, zihudulele kufolda entsha. Amafolda asekuqaleni kwezinye zalezi zinto asuliwe.</translation>
 <translation id="8874184842967597500">Ayixhunyiwe</translation>
 <translation id="8876368061475701452">Kukulayini</translation>
+<translation id="8893928184421379330">Uxolo, idivayisi ye-<ph name="DEVICE_LABEL" /> ayikwazanga ukubonwa.</translation>
 <translation id="8902208737522818687">US international (PC)</translation>
 <translation id="8903931173357132290">Thola iziqu</translation>
 <translation id="8912078710089354287">Inja enyakazisa umsila</translation>

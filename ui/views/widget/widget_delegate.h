@@ -53,6 +53,7 @@ class SimpleWebViewDialog;
 class TabModalConfirmDialogViews;
 class TestBaseWidgetDelegate;
 class UpdateRecommendedMessageBox;
+class ViewTracker;
 class WebDialogBrowserTest;
 FORWARD_DECLARE_TEST(AcceleratorCommandsFullscreenBrowserTest,
                      ToggleFullscreen);
@@ -70,16 +71,15 @@ class ArcVmDataMigrationConfirmationDialog;
 }  // namespace arc
 
 namespace ash {
-class AccessibilityPanel;
 class ActiveSessionAuthControllerImpl;
 class AmbientWidgetDelegate;
 class AppListView;
-class AppsCollectionsDismissDialog;
 class AssistantWebContainerView;
 class AuthDialogContentsViewPixelTest;
 class AuthDialogContentsViewTest;
 class BootingAnimationController;
 class CaptureModeSessionFocusCycler;
+class ChromeVoxPanel;
 class ClientControlledStateTestWidgetDelegate;
 class ConnectionErrorDialogDelegateView;
 class DeferredUpdateDialog;
@@ -91,7 +91,6 @@ class DropTargetView;
 class ExitWarningWidgetDelegateView;
 class FrameCaptionButtonContainerViewTest;
 class FrameSizeButtonTestWidgetDelegate;
-class GuestSessionConfirmationDialog;
 class HotseatWidgetDelegateView;
 class IdleAppNameNotificationDelegateView;
 class InSessionAuthDialog;
@@ -196,9 +195,6 @@ namespace native_app_window {
 class NativeAppWindowViews;
 }
 
-namespace plus_addresses {
-class PlusAddressCreationDialogDelegate;
-}
 
 namespace remoting {
 class MessageBoxCore;
@@ -228,10 +224,6 @@ FORWARD_DECLARE_TEST(NativeWidgetAuraTest, TransientChildModalWindowVisibility);
 FORWARD_DECLARE_TEST(NativeViewHostAuraTest,
                      FocusManagerUpdatedDuringDestruction);
 
-namespace borealis {
-class BorealisDisallowedDialog;
-class BorealisLaunchErrorDialog;
-}  // namespace borealis
 
 namespace test {
 FORWARD_DECLARE_TEST(DesktopWidgetTest, LockPaintAsActiveAndCloseParent);
@@ -322,7 +314,7 @@ class VIEWS_EXPORT WidgetDelegate {
 
     // The widget's initially focused view, if any. This can only be set before
     // this WidgetDelegate is used to initialize a Widget.
-    std::optional<View*> initially_focused_view;
+    std::unique_ptr<ViewTracker> initially_focused_view;
 
     // This is used by modal dialogs to override and constrain desired bounds
     // calculations.
@@ -397,16 +389,15 @@ class VIEWS_EXPORT WidgetDelegate {
                              AnchoredWidgetHidesOnScroll);
     friend class ::arc::ArcTaskWindowBuilder;
     friend class ::arc::ArcVmDataMigrationConfirmationDialog;
-    friend class ::ash::AccessibilityPanel;
     friend class ::ash::ActiveSessionAuthControllerImpl;
     friend class ::ash::AmbientWidgetDelegate;
     friend class ::ash::AuthDialogContentsViewPixelTest;
     friend class ::ash::AuthDialogContentsViewTest;
     friend class ::ash::BootingAnimationController;
     friend class ::ash::CaptureModeSessionFocusCycler;
+    friend class ::ash::ChromeVoxPanel;
     friend class ::ash::DeferredUpdateDialog;
     friend class ::ash::DisclaimerView;
-    friend class ::ash::GuestSessionConfirmationDialog;
     friend class ::ash::InSessionAuthDialog;
     friend class ::ash::InSessionAuthDialogControllerImpl;
     friend class ::ash::LocalAuthenticationWithPinControllerImpl;
@@ -436,8 +427,6 @@ class VIEWS_EXPORT WidgetDelegate {
     friend class BubbleDialogModelHost;
     friend class FocusTraversalTest;
     FRIEND_TEST_ALL_PREFIXES(BubbleUmaLoggerTest, LogMetricFromDelegate);
-    friend class borealis::BorealisDisallowedDialog;
-    friend class borealis::BorealisLaunchErrorDialog;
     friend class ::web_app::IsolatedWebAppInstallerViewController;
     friend class ::web_app::SubAppsInstallDialogController;
 
@@ -469,7 +458,6 @@ class VIEWS_EXPORT WidgetDelegate {
     friend class ::SigninViewControllerDelegateViews;
     friend class ::ash::InformedRestoreController;
     friend class ::native_app_window::NativeAppWindowViews;
-    friend class ::plus_addresses::PlusAddressCreationDialogDelegate;
     friend class ::remoting::MessageBoxCore;
     friend class DefaultWidgetDelegate;
     friend class TableViewFocusTest;
@@ -693,7 +681,7 @@ class VIEWS_EXPORT WidgetDelegate {
   // NULL for no overlay. The overlay View will fill the Widget and sit on top
   // of the ClientView and FrameView (both visually and wrt click
   // targeting).
-  virtual View* CreateOverlayView();
+  virtual std::unique_ptr<View> CreateOverlayView();
 
   // Returns true if window has a hit-test mask.
   virtual bool WidgetHasHitTestMask() const;
@@ -922,7 +910,6 @@ class VIEWS_EXPORT WidgetDelegateView : public WidgetDelegate, public View {
   FRIEND_TEST_ALL_PREFIXES(::AcceleratorCommandsFullscreenBrowserTest,
                            ToggleFullscreen);
   friend class ::ash::AppListView;
-  friend class ::ash::AppsCollectionsDismissDialog;
   friend class ::ash::AssistantWebContainerView;
   friend class ::ash::ClientControlledStateTestWidgetDelegate;
   friend class ::ash::ConnectionErrorDialogDelegateView;

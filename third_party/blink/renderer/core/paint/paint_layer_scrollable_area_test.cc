@@ -26,6 +26,7 @@
 #include "third_party/blink/renderer/core/testing/color_scheme_helper.h"
 #include "third_party/blink/renderer/platform/graphics/compositing/paint_artifact_compositor.h"
 #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
+#include "ui/display/screen_info.h"
 
 using testing::_;
 
@@ -34,6 +35,8 @@ namespace {
 
 class ScrollableAreaMockChromeClient : public RenderingTestChromeClient {
  public:
+  ScrollableAreaMockChromeClient() { screen_info_.device_scale_factor = 1.0f; }
+
   MOCK_METHOD3(MockUpdateTooltipUnderCursor,
                void(LocalFrame*, const String&, TextDirection));
   void UpdateTooltipUnderCursor(LocalFrame& frame,
@@ -41,6 +44,21 @@ class ScrollableAreaMockChromeClient : public RenderingTestChromeClient {
                                 TextDirection dir) override {
     MockUpdateTooltipUnderCursor(&frame, tooltip_text, dir);
   }
+
+  void SetDeviceScaleFactor(float device_scale_factor) {
+    screen_info_.device_scale_factor = device_scale_factor;
+  }
+
+  const display::ScreenInfo& GetScreenInfo(LocalFrame&) const override {
+    return screen_info_;
+  }
+
+  float WindowToViewportScalar(LocalFrame*, const float value) const override {
+    return value * screen_info_.device_scale_factor;
+  }
+
+ private:
+  display::ScreenInfo screen_info_;
 };
 
 }  // namespace
@@ -174,7 +192,7 @@ TEST_P(PaintLayerScrollableAreaTest, OpaqueLayersDepromotedOnStyleChange) {
     <div id="scroller"><div id="scrolled"></div></div>
   )HTML");
 
-  Element* scroller = GetDocument().getElementById(AtomicString("scroller"));
+  Element* scroller = GetElementById("scroller");
   EXPECT_TRUE(UsesCompositedScrolling(scroller->GetLayoutBox()));
 
   // Change the background to transparent
@@ -195,7 +213,7 @@ TEST_P(PaintLayerScrollableAreaTest, OpaqueLayersPromotedOnStyleChange) {
     <div id="scroller"><div id="scrolled"></div></div>
   )HTML");
 
-  Element* scroller = GetDocument().getElementById(AtomicString("scroller"));
+  Element* scroller = GetElementById("scroller");
   EXPECT_FALSE(UsesCompositedScrolling(scroller->GetLayoutBox()));
 
   // Change the background to opaque
@@ -220,8 +238,8 @@ TEST_P(PaintLayerScrollableAreaTest,
     </div>
   )HTML");
 
-  Element* parent = GetDocument().getElementById(AtomicString("parent"));
-  Element* scroller = GetDocument().getElementById(AtomicString("scroller"));
+  Element* parent = GetElementById("parent");
+  Element* scroller = GetElementById("scroller");
   EXPECT_TRUE(UsesCompositedScrolling(scroller->GetLayoutBox()));
 
   // Change the parent to have a transform.
@@ -255,8 +273,8 @@ TEST_P(PaintLayerScrollableAreaTest,
     </div>
   )HTML");
 
-  Element* parent = GetDocument().getElementById(AtomicString("parent"));
-  Element* scroller = GetDocument().getElementById(AtomicString("scroller"));
+  Element* parent = GetElementById("parent");
+  Element* scroller = GetElementById("scroller");
   EXPECT_TRUE(UsesCompositedScrolling(scroller->GetLayoutBox()));
 
   // Change the parent to be partially translucent.
@@ -286,7 +304,7 @@ TEST_P(PaintLayerScrollableAreaTest, CompositedScrollOnWillChangeTransform) {
     <div id="scroller"><div id="scrolled"></div></div>
   )HTML");
 
-  Element* scroller = GetDocument().getElementById(AtomicString("scroller"));
+  Element* scroller = GetElementById("scroller");
   EXPECT_FALSE(UsesCompositedScrolling(scroller->GetLayoutBox()));
 
   scroller->setAttribute(html_names::kStyleAttr,
@@ -311,7 +329,7 @@ TEST_P(PaintLayerScrollableAreaTest, ScrollLayerOnPointerEvents) {
     <div id="scroller"><div id="scrolled"></div></div>
   )HTML");
 
-  Element* scroller = GetDocument().getElementById(AtomicString("scroller"));
+  Element* scroller = GetElementById("scroller");
   EXPECT_TRUE(UsesCompositedScrolling(scroller->GetLayoutBox()));
 
   // pointer-events: none does not affect whether composited scrolling is
@@ -345,7 +363,7 @@ TEST_P(PaintLayerScrollableAreaTest, InputElementPromotionTest) {
     <input id='input' width=10 style='font-size:40pt;'/>
   )HTML");
 
-  Element* element = GetDocument().getElementById(AtomicString("input"));
+  Element* element = GetElementById("input");
   EXPECT_FALSE(HasDirectCompositingReasons(element->GetLayoutObject()));
   EXPECT_FALSE(UsesCompositedScrolling(element->GetLayoutBox()));
 
@@ -371,7 +389,7 @@ TEST_P(PaintLayerScrollableAreaTest, SelectElementPromotionTest) {
     </select>
   )HTML");
 
-  Element* element = GetDocument().getElementById(AtomicString("select"));
+  Element* element = GetElementById("select");
   EXPECT_FALSE(HasDirectCompositingReasons(element->GetLayoutObject()));
   EXPECT_FALSE(UsesCompositedScrolling(element->GetLayoutBox()));
 
@@ -506,7 +524,7 @@ TEST_P(PaintLayerScrollableAreaTest, HideTooltipWhenScrollPositionChanges) {
     <div id="scroller"><div id="scrolled"></div></div>
   )HTML");
 
-  Element* scroller = GetDocument().getElementById(AtomicString("scroller"));
+  Element* scroller = GetElementById("scroller");
   PaintLayerScrollableArea* scrollable_area =
       scroller->GetLayoutBox()->GetScrollableArea();
   ASSERT_TRUE(scrollable_area);
@@ -539,7 +557,7 @@ TEST_P(PaintLayerScrollableAreaTest, IncludeOverlayScrollbarsInVisibleWidth) {
     <div id="scroller"><div id="scrolled"></div></div>
   )HTML");
 
-  Element* scroller = GetDocument().getElementById(AtomicString("scroller"));
+  Element* scroller = GetElementById("scroller");
   ASSERT_TRUE(scroller);
   PaintLayerScrollableArea* scrollable_area =
       scroller->GetLayoutBox()->GetScrollableArea();
@@ -571,7 +589,7 @@ TEST_P(PaintLayerScrollableAreaTest, ShowAutoScrollbarsForVisibleContent) {
     </div>
   )HTML");
 
-  Element* outer_div = GetDocument().getElementById(AtomicString("outerDiv"));
+  Element* outer_div = GetElementById("outerDiv");
   ASSERT_TRUE(outer_div);
   outer_div->GetLayoutBox()->SetNeedsLayout("test");
   UpdateAllLifecyclePhasesForTest();
@@ -601,7 +619,7 @@ TEST_P(PaintLayerScrollableAreaTest, FloatOverflowInRtlContainer) {
     </div>
   )HTML");
 
-  Element* container = GetDocument().getElementById(AtomicString("container"));
+  Element* container = GetElementById("container");
   ASSERT_TRUE(container);
   PaintLayerScrollableArea* scrollable_area =
       container->GetLayoutBox()->GetScrollableArea();
@@ -629,7 +647,7 @@ TEST_P(PaintLayerScrollableAreaTest, ScrollOriginInRtlContainer) {
     </div>
   )HTML");
 
-  Element* container = GetDocument().getElementById(AtomicString("container"));
+  Element* container = GetElementById("container");
   ASSERT_TRUE(container);
   PaintLayerScrollableArea* scrollable_area =
       container->GetLayoutBox()->GetScrollableArea();
@@ -1318,7 +1336,7 @@ TEST_P(PaintLayerScrollableAreaTest, IgnoreDelayedScrollOnDestroyedLayer) {
       <div style="height: 1000px;"></div>
     </div>
   )HTML");
-  Element* scroller = GetDocument().getElementById(AtomicString("scroller"));
+  Element* scroller = GetElementById("scroller");
   {
     PaintLayerScrollableArea::DelayScrollOffsetClampScope scope;
     PaintLayerScrollableArea::DelayScrollOffsetClampScope::SetNeedsClamp(
@@ -1508,6 +1526,37 @@ TEST_P(PaintLayerScrollableAreaTest, CompositeWithTrivial3D) {
   EXPECT_TRUE(UsesCompositedScrolling(GetLayoutBoxByElementId("scroller")));
 }
 
+TEST_P(PaintLayerScrollableAreaTest, OverscrollContainerRtlScrollProperties) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      #target {
+        direction: rtl;
+        width: 100px;
+        height: 100px;
+      }
+      #child {
+        width: 300px;
+        height: 100px;
+      }
+    </style>
+    <div id="target" overscrollcontainer>
+      <div id="child"></div>
+    </div>
+  )HTML");
+
+  auto* target_box = GetLayoutBoxByElementId("target");
+  ASSERT_TRUE(target_box);
+  EXPECT_FALSE(target_box->IsScrollContainer());
+  EXPECT_TRUE(target_box->IsOverscrollContainer());
+
+  auto* scrollable_area = target_box->GetScrollableArea();
+  ASSERT_TRUE(scrollable_area);
+
+  EXPECT_EQ(200, scrollable_area->ScrollOrigin().x());
+  EXPECT_EQ(0, scrollable_area->MinimumScrollOffsetInt().x());
+  EXPECT_EQ(0, scrollable_area->MaximumScrollOffsetInt().x());
+}
+
 class PaintLayerScrollableAreaTestLowEndPlatform
     : public TestingPlatformSupport {
  public:
@@ -1661,7 +1710,7 @@ TEST_P(PaintLayerScrollableAreaTest,
     </div>
   )HTML");
 
-  auto* scroller = GetDocument().getElementById(AtomicString("scroller"));
+  auto* scroller = GetElementById("scroller");
   auto* scrollable_area = scroller->GetLayoutBox()->GetScrollableArea();
   ASSERT_TRUE(scrollable_area);
   EXPECT_FALSE(scrollable_area->HasScrollbar());
@@ -1690,7 +1739,7 @@ TEST_P(PaintLayerScrollableAreaTest, RemoveAddResizerWithoutScrollbars) {
     </div>
   )HTML");
 
-  auto* target = GetDocument().getElementById(AtomicString("target"));
+  auto* target = GetElementById("target");
   auto* scrollable_area = target->GetLayoutBox()->GetScrollableArea();
   ASSERT_TRUE(scrollable_area);
   EXPECT_FALSE(scrollable_area->HasScrollbar());
@@ -2048,7 +2097,7 @@ TEST_P(PaintLayerScrollableAreaTest,
   EXPECT_EQ(PhysicalRect(35, 20, 320, 105),
             scroll->GetLayoutBox()->ScrollableOverflowRect());
   EXPECT_EQ(PhysicalRect(20, 20, 120, 105),
-            scroll->GetLayoutBox()->OverflowClipRect(PhysicalOffset()));
+            scroll->GetLayoutBox()->OverflowClipRect());
   EXPECT_EQ(gfx::Point(), scroll->ScrollOrigin());
 }
 
@@ -2074,7 +2123,7 @@ TEST_P(PaintLayerScrollableAreaTest,
   EXPECT_EQ(PhysicalRect(35, 20, 90, 320),
             scroll->GetLayoutBox()->ScrollableOverflowRect());
   EXPECT_EQ(PhysicalRect(20, 20, 105, 120),
-            scroll->GetLayoutBox()->OverflowClipRect(PhysicalOffset()));
+            scroll->GetLayoutBox()->OverflowClipRect());
   EXPECT_EQ(gfx::Point(), scroll->ScrollOrigin());
 }
 
@@ -2100,7 +2149,7 @@ TEST_P(PaintLayerScrollableAreaTest,
   EXPECT_EQ(PhysicalRect(35, 20, 320, 320),
             scroll->GetLayoutBox()->ScrollableOverflowRect());
   EXPECT_EQ(PhysicalRect(20, 20, 105, 105),
-            scroll->GetLayoutBox()->OverflowClipRect(PhysicalOffset()));
+            scroll->GetLayoutBox()->OverflowClipRect());
   EXPECT_EQ(gfx::Point(), scroll->ScrollOrigin());
 }
 
@@ -2126,7 +2175,7 @@ TEST_P(PaintLayerScrollableAreaTest,
   EXPECT_EQ(PhysicalRect(35, 20, 120, 120),
             scroll->GetLayoutBox()->ScrollableOverflowRect());
   EXPECT_EQ(PhysicalRect(20, 20, 120, 120),
-            scroll->GetLayoutBox()->OverflowClipRect(PhysicalOffset()));
+            scroll->GetLayoutBox()->OverflowClipRect());
   EXPECT_EQ(gfx::Point(), scroll->ScrollOrigin());
 }
 
@@ -2153,7 +2202,7 @@ TEST_P(PaintLayerScrollableAreaTest,
   EXPECT_EQ(PhysicalRect(-195, 20, 320, 105),
             scroll->GetLayoutBox()->ScrollableOverflowRect());
   EXPECT_EQ(PhysicalRect(20, 20, 120, 105),
-            scroll->GetLayoutBox()->OverflowClipRect(PhysicalOffset()));
+            scroll->GetLayoutBox()->OverflowClipRect());
   EXPECT_EQ(gfx::Point(230, 0), scroll->ScrollOrigin());
 }
 
@@ -2180,7 +2229,7 @@ TEST_P(PaintLayerScrollableAreaTest,
   EXPECT_EQ(PhysicalRect(35, 20, 90, 320),
             scroll->GetLayoutBox()->ScrollableOverflowRect());
   EXPECT_EQ(PhysicalRect(35, 20, 105, 120),
-            scroll->GetLayoutBox()->OverflowClipRect(PhysicalOffset()));
+            scroll->GetLayoutBox()->OverflowClipRect());
   EXPECT_EQ(gfx::Point(0, 0), scroll->ScrollOrigin());
 }
 
@@ -2207,7 +2256,7 @@ TEST_P(PaintLayerScrollableAreaTest,
   EXPECT_EQ(PhysicalRect(-195, 20, 320, 320),
             scroll->GetLayoutBox()->ScrollableOverflowRect());
   EXPECT_EQ(PhysicalRect(35, 20, 105, 105),
-            scroll->GetLayoutBox()->OverflowClipRect(PhysicalOffset()));
+            scroll->GetLayoutBox()->OverflowClipRect());
   EXPECT_EQ(gfx::Point(230, 0), scroll->ScrollOrigin());
 }
 
@@ -2300,6 +2349,35 @@ TEST_F(PaintLayerScrollableAreaWithWebFrameTest,
   EXPECT_TRUE(box->FirstFragment().PaintProperties()->Scroll());
 }
 
+TEST_P(PaintLayerScrollableAreaTest, SingleAxisOverflowClipScrollbar) {
+  USE_NON_OVERLAY_SCROLLBARS_OR_QUIT();
+  ScopedSingleAxisScrollContainersForTest scoped_feature(true);
+
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      #scroller-y { overflow-y: scroll; overflow-x: clip; width: 100px; height: 100px; }
+      #scroller-x { overflow-x: scroll; overflow-y: clip; width: 100px; height: 100px; }
+      .content { height: 200px; width: 200px; }
+    </style>
+    <div id="scroller-y"><div class="content"></div></div>
+    <div id="scroller-x"><div class="content"></div></div>
+  )HTML");
+
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* scroller_y =
+      To<LayoutBoxModelObject>(GetLayoutObjectByElementId("scroller-y"))
+          ->GetScrollableArea();
+  EXPECT_FALSE(scroller_y->HasHorizontalScrollbar());
+  EXPECT_TRUE(scroller_y->HasVerticalScrollbar());
+
+  auto* scroller_x =
+      To<LayoutBoxModelObject>(GetLayoutObjectByElementId("scroller-x"))
+          ->GetScrollableArea();
+  EXPECT_TRUE(scroller_x->HasHorizontalScrollbar());
+  EXPECT_FALSE(scroller_x->HasVerticalScrollbar());
+}
+
 TEST_P(PaintLayerScrollableAreaTest, SingleAxisScrollableAxes) {
   ScopedSingleAxisScrollContainersForTest scoped_feature(true);
   SetBodyInnerHTML(R"HTML(
@@ -2384,4 +2462,125 @@ TEST_P(PaintLayerScrollableAreaTest, SingleAxisScrollableAxes) {
   GetDocument().GetFrame()->EndPrinting();
   UpdateAllLifecyclePhasesForTest();
 }
+
+TEST_P(PaintLayerScrollableAreaTest,
+       CanvasContentDrawableOverlayScrollbarShowHide) {
+  ScopedCanvasDrawElementForTest forced_canvas_draw_element_feature(true);
+  SetBodyInnerHTML(R"HTML(
+    <canvas id="canvas" style="width: 200px; height: 200px" content=drawable>
+      <div id="scroller" drawable style="width: 100px; height: 100px; overflow: scroll">
+        <div style="width: 200px; height: 200px; background: white"></div>
+      </div>
+    </canvas>
+  )HTML");
+
+  auto* scroller = GetLayoutBoxByElementId("scroller")->GetScrollableArea();
+  ASSERT_TRUE(scroller);
+  ASSERT_TRUE(scroller->GetPageScrollbarTheme().UsesOverlayScrollbars());
+  if (!scroller->GetPageScrollbarTheme().BlinkControlsOverlayVisibility()) {
+    GTEST_SKIP();
+  }
+  scroller->SetScrollbarsHiddenForTesting(true);
+  EXPECT_TRUE(scroller->ScrollbarsHiddenIfOverlay());
+  scroller->SetScrollOffset(ScrollOffset(10, 10),
+                            mojom::blink::ScrollType::kProgrammatic,
+                            cc::ScrollSourceType::kNone);
+  // A programmatic scroll should show the non-composited overlay scrollbars
+  // in the canvas layout subtree.
+  EXPECT_FALSE(scroller->ScrollbarsHiddenIfOverlay());
+}
+
+TEST_P(PaintLayerScrollableAreaTest, TextareaResizerFixedSize) {
+  GetPage().GetSettings().SetTextAreasAreResizable(true);
+  SetBodyInnerHTML(R"HTML(
+    <!doctype HTML>
+    <style>
+      textarea {
+        width: 200px;
+        height: 100px;
+      }
+    </style>
+    <textarea id="target"></textarea>
+  )HTML");
+
+  // Test with feature enabled (default)
+  {
+    ScopedTextAreaResizerFixedSizeForTest scoped_feature(true);
+    const auto* paint_layer = GetPaintLayerByElementId("target");
+    ASSERT_TRUE(paint_layer);
+    auto* scrollable_area = paint_layer->GetScrollableArea();
+    ASSERT_TRUE(scrollable_area);
+
+    // By default, textareas have overlay scrollbars (or no scrollbars if no
+    // overflow). So they should use the fixed resizer corner size. 15 DIP is
+    // the default fixed size.
+    float scale = scrollable_area->ScaleFromDIP();
+    EXPECT_EQ(scale, 1.0f);
+    int expected_size = std::round(15.0f * scale);
+
+    gfx::Rect pointer_resizer_rect =
+        scrollable_area->ResizerCornerRect(kResizerForPointer);
+    EXPECT_EQ(pointer_resizer_rect.width(), expected_size);
+    EXPECT_EQ(pointer_resizer_rect.height(), expected_size);
+
+    gfx::Rect touch_resizer_rect =
+        scrollable_area->ResizerCornerRect(kResizerForTouch);
+    EXPECT_EQ(touch_resizer_rect.width(), expected_size * 2);
+    EXPECT_EQ(touch_resizer_rect.height(), expected_size * 2);
+  }
+
+  // Test with feature disabled
+  {
+    ScopedTextAreaResizerFixedSizeForTest scoped_feature(false);
+    const auto* paint_layer = GetPaintLayerByElementId("target");
+    auto* scrollable_area = paint_layer->GetScrollableArea();
+
+    // When disabled, it should use the default scrollbar thickness.
+    // On Linux desktop, this is also 15px by default, so the values might be
+    // the same, but we verify it runs without issues.
+    float scale = scrollable_area->ScaleFromDIP();
+    int expected_size =
+        scrollable_area->GetPageScrollbarTheme().ScrollbarThickness(
+            scale, EScrollbarWidth::kAuto);
+
+    gfx::Rect pointer_resizer_rect =
+        scrollable_area->ResizerCornerRect(kResizerForPointer);
+    EXPECT_EQ(pointer_resizer_rect.width(), expected_size);
+    EXPECT_EQ(pointer_resizer_rect.height(), expected_size);
+
+    gfx::Rect touch_resizer_rect =
+        scrollable_area->ResizerCornerRect(kResizerForTouch);
+    EXPECT_EQ(touch_resizer_rect.width(), expected_size * 2);
+    EXPECT_EQ(touch_resizer_rect.height(), expected_size * 2);
+  }
+
+  // Test with device scale factor 2.0 and feature enabled
+  {
+    ScopedTextAreaResizerFixedSizeForTest scoped_feature(true);
+    GetChromeClient().SetDeviceScaleFactor(2.0f);
+    // Re-layout to apply scale factor changes
+    UpdateAllLifecyclePhasesForTest();
+
+    const auto* paint_layer = GetPaintLayerByElementId("target");
+    auto* scrollable_area = paint_layer->GetScrollableArea();
+    float scale = scrollable_area->ScaleFromDIP();
+    EXPECT_EQ(scale, 2.0f);
+    int expected_size = std::round(15.0f * scale);
+
+    gfx::Rect pointer_resizer_rect =
+        scrollable_area->ResizerCornerRect(kResizerForPointer);
+    EXPECT_EQ(pointer_resizer_rect.width(), expected_size);
+    EXPECT_EQ(pointer_resizer_rect.height(), expected_size);
+
+    gfx::Rect touch_resizer_rect =
+        scrollable_area->ResizerCornerRect(kResizerForTouch);
+    EXPECT_EQ(touch_resizer_rect.width(), expected_size * 2);
+    EXPECT_EQ(touch_resizer_rect.height(), expected_size * 2);
+
+    // Reset scale factor
+    GetChromeClient().SetDeviceScaleFactor(1.0f);
+    UpdateAllLifecyclePhasesForTest();
+  }
+}
+
 }  // namespace blink

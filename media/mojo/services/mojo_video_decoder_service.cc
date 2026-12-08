@@ -49,6 +49,13 @@ static int32_t g_num_active_mvd_instances = 0;
 const char kInitializeTraceName[] = "MojoVideoDecoderService::Initialize";
 const char kDecodeTraceName[] = "MojoVideoDecoderService::Decode";
 const char kResetTraceName[] = "MojoVideoDecoderService::Reset";
+const char kMojoVideoDecoderServiceTrackName[] =
+    "media::MojoVideoDecoderService";
+
+perfetto::NamedTrack GetTracingTrack(const MojoVideoDecoderService* service) {
+  return perfetto::NamedTrack::FromPointer(
+      perfetto::StaticString(kMojoVideoDecoderServiceTrackName), service);
+}
 
 base::debug::CrashKeyString* GetNumVideoDecodersCrashKeyString() {
   static base::debug::CrashKeyString* codec_count_crash_key =
@@ -97,11 +104,13 @@ class VideoFrameHandleReleaserImpl final
             : "null");
     auto it = video_frames_.find(release_token);
     if (it == video_frames_.end()) {
+      CHECK(mojo::IsInMessageDispatch());
       mojo::ReportBadMessage("Unknown |release_token|.");
       return;
     }
     if (it->second->HasReleaseMailboxCB()) {
       if (!release_export_result) {
+        CHECK(mojo::IsInMessageDispatch());
         mojo::ReportBadMessage(
             "A SyncToken is required to release frames that have a callback "
             "for releasing mailboxes.");
@@ -135,8 +144,8 @@ MojoVideoDecoderService::MojoVideoDecoderService(
       oop_video_decoder_pending_remote_(
           std::move(oop_video_decoder_pending_remote)) {
   DVLOG(1) << __func__;
-  DCHECK(mojo_media_client_);
-  DCHECK(mojo_cdm_service_context_);
+  CHECK(mojo_media_client_, base::NotFatalUntil::M163);
+  CHECK(mojo_cdm_service_context_, base::NotFatalUntil::M163);
   weak_this_ = weak_factory_.GetWeakPtr();
 }
 
@@ -159,7 +168,7 @@ MojoVideoDecoderService::~MojoVideoDecoderService() {
 
   // Destruct the VideoDecoder here so its destruction duration is included by
   // the histogram timer below.
-  weak_factory_.InvalidateWeakPtrs();
+  weak_factory_.InvalidateWeakPtrsAndDoom();
   decoder_.reset();
 
   mojo_media_client_ = nullptr;
@@ -172,8 +181,9 @@ void MojoVideoDecoderService::GetSupportedConfigs(
   TRACE_EVENT0("media", "MojoVideoDecoderService::GetSupportedConfigs");
 
   auto configs = mojo_media_client_->GetSupportedVideoDecoderConfigs();
-  DCHECK(std::all_of(configs.begin(), configs.end(),
-                     [](const auto& config) { return config.IsValid(); }));
+  CHECK(std::all_of(configs.begin(), configs.end(),
+                    [](const auto& config) { return config.IsValid(); }),
+        base::NotFatalUntil::M163);
 
   std::move(callback).Run(std::move(configs),
                           mojo_media_client_->GetDecoderImplementationType());
@@ -191,6 +201,7 @@ void MojoVideoDecoderService::Construct(
   TRACE_EVENT0("media", "MojoVideoDecoderService::Construct");
 
   if (media_log_) {
+    CHECK(mojo::IsInMessageDispatch());
     mojo::ReportBadMessage("Construct() already called");
     return;
   }
@@ -249,12 +260,17 @@ void MojoVideoDecoderService::Initialize(const VideoDecoderConfig& config,
   DVLOG(1) << __func__ << " config = " << config.AsHumanReadableString()
            << ", cdm_id = "
            << CdmContext::CdmIdToString(base::OptionalToPtr(cdm_id));
-  DCHECK(!init_cb_);
-  DCHECK(callback);
+  CHECK(!init_cb_, base::NotFatalUntil::M163);
+  CHECK(callback, base::NotFatalUntil::M163);
 
-  TRACE_EVENT_BEGIN("media", kInitializeTraceName,
-                    perfetto::Track::FromPointer(this), "config",
-                    config.AsHumanReadableString(), "cdm_id",
+  if (!config.IsValidConfig()) {
+    CHECK(mojo::IsInMessageDispatch());
+    mojo::ReportBadMessage("Invalid VideoDecoderConfig");
+    return;
+  }
+
+  TRACE_EVENT_BEGIN("media", kInitializeTraceName, GetTracingTrack(this),
+                    "config", config.AsHumanReadableString(), "cdm_id",
                     CdmContext::CdmIdToString(base::OptionalToPtr(cdm_id)));
 
   init_cb_ = std::move(callback);
@@ -281,13 +297,14 @@ void MojoVideoDecoderService::Initialize(const VideoDecoderConfig& config,
   // general we don't support resetting CDM in the media pipeline.
   if (cdm_id) {
     if (!cdm_id_) {
-      DCHECK(!cdm_context_ref_);
+      CHECK(!cdm_context_ref_, base::NotFatalUntil::M163);
       cdm_id_ = cdm_id;
       cdm_context_ref_ =
           mojo_cdm_service_context_->GetCdmContextRef(cdm_id.value());
     } else if (cdm_id != cdm_id_) {
-      // TODO(xhwang): Replace with mojo::ReportBadMessage().
-      NOTREACHED() << "The caller should not switch CDM";
+      CHECK(mojo::IsInMessageDispatch());
+      mojo::ReportBadMessage("The caller should not switch CDM");
+      return;
     }
   }
 
@@ -324,10 +341,23 @@ void MojoVideoDecoderService::Initialize(const VideoDecoderConfig& config,
 
 void MojoVideoDecoderService::Decode(mojom::DecoderBufferPtr buffer,
                                      DecodeCallback callback) {
-  DCHECK(callback);
+  CHECK(callback, base::NotFatalUntil::M163);
 
   if (buffer->is_eos()) {
     DVLOG(3) << __func__ << " EOS";
+    if (auto& config = buffer->get_eos()->next_config) {
+      if (!config->is_next_video_config()) {
+        CHECK(mojo::IsInMessageDispatch());
+        mojo::ReportBadMessage("Invalid AudioConfig in VideoBuffer");
+        return;
+      }
+      const auto& video_config = config->get_next_video_config();
+      if (!video_config.IsValidConfig()) {
+        CHECK(mojo::IsInMessageDispatch());
+        mojo::ReportBadMessage("Invalid VideoDecoderConfig");
+        return;
+      }
+    }
   } else {
     DVLOG(3) << __func__
              << " pts=" << buffer->get_data()->timestamp.InMilliseconds();
@@ -376,10 +406,9 @@ void MojoVideoDecoderService::Decode(mojom::DecoderBufferPtr buffer,
 
 void MojoVideoDecoderService::Reset(ResetCallback callback) {
   DVLOG(2) << __func__;
-  TRACE_EVENT_BEGIN("media", kResetTraceName,
-                    perfetto::Track::FromPointer(this));
-  DCHECK(callback);
-  DCHECK(!reset_cb_);
+  TRACE_EVENT_BEGIN("media", kResetTraceName, GetTracingTrack(this));
+  CHECK(callback, base::NotFatalUntil::M163);
+  CHECK(!reset_cb_, base::NotFatalUntil::M163);
 
   reset_cb_ = std::move(callback);
 
@@ -395,10 +424,9 @@ void MojoVideoDecoderService::Reset(ResetCallback callback) {
 
 void MojoVideoDecoderService::OnDecoderInitialized(DecoderStatus status) {
   DVLOG(1) << __func__;
-  DCHECK(!status.is_ok() || decoder_);
-  DCHECK(init_cb_);
-  TRACE_EVENT_END("media", perfetto::Track::FromPointer(this), "success",
-                  status.code());
+  CHECK(!status.is_ok() || decoder_, base::NotFatalUntil::M163);
+  CHECK(init_cb_, base::NotFatalUntil::M163);
+  TRACE_EVENT_END("media", GetTracingTrack(this), "success", status.code());
 
   if (!status.is_ok()) {
     std::move(init_cb_).Run(
@@ -420,8 +448,7 @@ void MojoVideoDecoderService::OnReaderRead(
     scoped_refptr<DecoderBuffer> buffer) {
   DVLOG(3) << __func__;
   if (trace_event) {
-    TRACE_EVENT_INSTANT("media", "ReadDecoderBuffer",
-                        perfetto::Track::FromPointer(trace_event.get()),
+    TRACE_EVENT_INSTANT("media", "ReadDecoderBuffer", trace_event->track(),
                         "decoder_buffer",
                         buffer ? buffer->AsHumanReadableString() : "null");
   }
@@ -436,6 +463,26 @@ void MojoVideoDecoderService::OnReaderRead(
       !std::holds_alternative<VideoDecoderConfig>(*buffer->next_config())) {
     std::move(bad_message_callback)
         .Run("Invalid DecoderBuffer::next_config() for video.");
+    return;
+  }
+
+  if (!DecoderBuffer::DoSubsamplesMatch(*buffer)) {
+    std::move(bad_message_callback)
+        .Run("Invalid DecoderBuffer::subsamples for video.");
+    return;
+  }
+
+  // The renderer must never set secure_handle. Legitimate secure handles are
+  // always attached on the GPU side by V4L2VideoDecoder::AttachSecureBuffer
+  // (via the V4L2_CID_MPEG_MTK_GET_SECURE_HANDLE ioctl) AFTER the buffer has
+  // crossed the Mojo boundary. A non-zero handle arriving from the renderer is
+  // a forgery: it would cause DecoderBufferTranscryptor::DecryptPendingBuffer
+  // to skip AttachSecureBuffer and propagate an attacker-chosen value through
+  // the browser process to the cdm-oemcrypto daemon and the TrustZone TA.
+  if (!buffer->end_of_stream() && buffer->side_data() &&
+      buffer->side_data()->secure_handle) {
+    std::move(bad_message_callback)
+        .Run("Renderer sent non-zero DecoderBufferSideData.secure_handle.");
     return;
   }
 
@@ -456,8 +503,7 @@ void MojoVideoDecoderService::OnDecoderDecoded(
     media::DecoderStatus status) {
   DVLOG(3) << __func__;
   if (trace_event) {
-    TRACE_EVENT_INSTANT("media", "Decode",
-                        perfetto::Track::FromPointer(trace_event.get()));
+    TRACE_EVENT_INSTANT("media", "Decode", trace_event->track());
     trace_event->EndTrace(status);
   }
 
@@ -466,22 +512,22 @@ void MojoVideoDecoderService::OnDecoderDecoded(
 
 void MojoVideoDecoderService::OnDecoderReset() {
   DVLOG(2) << __func__;
-  DCHECK(reset_cb_);
-  TRACE_EVENT_END("media", perfetto::Track::FromPointer(this));
+  CHECK(reset_cb_, base::NotFatalUntil::M163);
+  TRACE_EVENT_END("media", GetTracingTrack(this));
   std::move(reset_cb_).Run();
 }
 
 void MojoVideoDecoderService::OnDecoderOutput(scoped_refptr<VideoFrame> frame) {
   DVLOG(3) << __func__ << " pts=" << frame->timestamp().InMilliseconds();
-  DCHECK(client_);
-  DCHECK(decoder_);
+  CHECK(client_, base::NotFatalUntil::M163);
+  CHECK(decoder_, base::NotFatalUntil::M163);
   TRACE_EVENT1("media", "MojoVideoDecoderService::OnDecoderOutput",
                "video_frame", frame->AsHumanReadableString());
 
   // All MojoVideoDecoder-based decoders are hardware decoders. If you're the
   // first to implement an out-of-process decoder that is not power efficient,
   // you can remove this DCHECK.
-  DCHECK(frame->metadata().power_efficient);
+  CHECK(frame->metadata().power_efficient, base::NotFatalUntil::M163);
 
   std::optional<base::UnguessableToken> release_token;
   if ((decoder_->FramesHoldExternalResources() ||
@@ -502,7 +548,7 @@ void MojoVideoDecoderService::OnDecoderOutput(scoped_refptr<VideoFrame> frame) {
 
 void MojoVideoDecoderService::OnDecoderWaiting(WaitingReason reason) {
   DVLOG(3) << __func__;
-  DCHECK(client_);
+  CHECK(client_, base::NotFatalUntil::M163);
   TRACE_EVENT1("media", "MojoVideoDecoderService::OnDecoderWaiting", "reason",
                static_cast<int>(reason));
   client_->OnWaiting(reason);
@@ -511,9 +557,9 @@ void MojoVideoDecoderService::OnDecoderWaiting(WaitingReason reason) {
 void MojoVideoDecoderService::OnOverlayInfoChanged(
     const OverlayInfo& overlay_info) {
   DVLOG(2) << __func__;
-  DCHECK(client_);
-  DCHECK(decoder_);
-  DCHECK(provide_overlay_info_cb_);
+  CHECK(client_, base::NotFatalUntil::M163);
+  CHECK(decoder_, base::NotFatalUntil::M163);
+  CHECK(provide_overlay_info_cb_, base::NotFatalUntil::M163);
   TRACE_EVENT0("media", "MojoVideoDecoderService::OnOverlayInfoChanged");
   provide_overlay_info_cb_.Run(overlay_info);
 }
@@ -521,9 +567,9 @@ void MojoVideoDecoderService::OnOverlayInfoChanged(
 void MojoVideoDecoderService::OnDecoderRequestedOverlayInfo(
     ProvideOverlayInfoCB provide_overlay_info_cb) {
   DVLOG(2) << __func__;
-  DCHECK(client_);
-  DCHECK(decoder_);
-  DCHECK(!provide_overlay_info_cb_);
+  CHECK(client_, base::NotFatalUntil::M163);
+  CHECK(decoder_, base::NotFatalUntil::M163);
+  CHECK(!provide_overlay_info_cb_, base::NotFatalUntil::M163);
   TRACE_EVENT0("media",
                "MojoVideoDecoderService::OnDecoderRequestedOverlayInfo");
 

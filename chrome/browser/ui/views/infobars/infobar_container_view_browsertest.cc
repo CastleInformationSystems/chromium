@@ -8,10 +8,11 @@
 #include <string>
 #include <vector>
 
-#include "base/memory/raw_ptr.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
+#include "chrome/browser/infobars/confirm_infobar_creation_allowlist.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/tabs/split_tab_metrics.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -23,12 +24,14 @@
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/infobars/content/content_infobar_manager.h"
 #include "components/infobars/core/confirm_infobar_delegate.h"
-#include "components/infobars/core/features.h"
 #include "components/infobars/core/infobar.h"
 #include "components/infobars/core/infobar_manager.h"
 #include "content/public/test/browser_test.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/gfx/animation/animation_test_api.h"
+#include "ui/views/controls/label.h"
+#include "ui/views/test/widget_activation_waiter.h"
 #include "ui/views/view_utils.h"
 #include "url/gurl.h"
 
@@ -37,8 +40,9 @@ namespace {
 class PriorityInfoBarDelegate : public ConfirmInfoBarDelegate {
  public:
   PriorityInfoBarDelegate(infobars::InfoBarDelegate::InfobarPriority priority,
-                          const std::u16string& message)
-      : priority_(priority), message_(message) {}
+                          const std::u16string& message,
+                          bool closeable = true)
+      : priority_(priority), message_(message), closeable_(closeable) {}
 
   infobars::InfoBarDelegate::InfoBarIdentifier GetIdentifier() const override {
     return infobars::InfoBarDelegate::TEST_INFOBAR;
@@ -50,6 +54,8 @@ class PriorityInfoBarDelegate : public ConfirmInfoBarDelegate {
 
   std::u16string GetMessageText() const override { return message_; }
 
+  bool IsCloseable() const override { return closeable_; }
+
   // Ensure each infobar is treated as unique.
   bool EqualsDelegate(infobars::InfoBarDelegate* delegate) const override {
     return false;
@@ -58,13 +64,18 @@ class PriorityInfoBarDelegate : public ConfirmInfoBarDelegate {
  private:
   const infobars::InfoBarDelegate::InfobarPriority priority_;
   const std::u16string message_;
+  const bool closeable_;
 };
 
 }  // namespace
 
 class InfoBarContainerViewBrowserTest : public InProcessBrowserTest {
  protected:
-  InfoBarContainerViewBrowserTest() = default;
+  InfoBarContainerViewBrowserTest() {
+    // Disable animations to avoid flaky tests.
+    animation_mode_reset_ = gfx::AnimationTestApi::SetRichAnimationRenderMode(
+        gfx::Animation::RichAnimationRenderMode::FORCE_DISABLED);
+  }
 
   InfoBarContainerView* GetInfoBarContainer() {
     BrowserView* browser_view =
@@ -74,16 +85,24 @@ class InfoBarContainerViewBrowserTest : public InProcessBrowserTest {
 
   infobars::InfoBarManager* GetInfoBarManager() {
     return infobars::ContentInfoBarManager::FromWebContents(
-        browser()->tab_strip_model()->GetActiveWebContents());
+        browser()->GetTabStripModel()->GetActiveWebContents());
   }
 
   infobars::InfoBar* AddInfoBar(
       infobars::InfoBarDelegate::InfobarPriority priority,
-      const std::string& message) {
+      const std::string& message,
+      bool closeable = true) {
     auto delegate = std::make_unique<PriorityInfoBarDelegate>(
-        priority, base::UTF8ToUTF16(message));
-    return GetInfoBarManager()->AddInfoBar(
-        std::make_unique<ConfirmInfoBar>(std::move(delegate)));
+        priority, base::UTF8ToUTF16(message), closeable);
+    return GetInfoBarManager()->AddInfoBar(ConfirmInfoBar::Create(
+        ConfirmInfoBarCreationAllowlist::GetPassKeyForTesting(),
+        std::move(delegate)));
+  }
+
+  infobars::InfoBar* AddNonCloseableInfoBar(
+      infobars::InfoBarDelegate::InfobarPriority priority,
+      const std::string& message) {
+    return AddInfoBar(priority, message, /*closeable=*/false);
   }
 
   // Returns the message text of all currently visible infobar views.
@@ -104,84 +123,8 @@ class InfoBarContainerViewBrowserTest : public InProcessBrowserTest {
 
  protected:
   base::test::ScopedFeatureList feature_list_;
+  gfx::AnimationTestApi::RenderModeResetter animation_mode_reset_;
 };
-
-//
-// Tests for standard (non-prioritized) behavior.
-//
-class InfoBarContainerStandardTest : public InfoBarContainerViewBrowserTest {
- protected:
-  InfoBarContainerStandardTest() {
-    feature_list_.InitAndDisableFeature(
-        infobars::features::kInfobarPrioritization);
-  }
-};
-
-IN_PROC_BROWSER_TEST_F(InfoBarContainerStandardTest, AllAddedInfobarsAreShown) {
-  AddInfoBar(infobars::InfoBarDelegate::InfobarPriority::kDefault, "InfoBar 1");
-  AddInfoBar(infobars::InfoBarDelegate::InfobarPriority::kCriticalSecurity,
-             "InfoBar 2");
-  AddInfoBar(infobars::InfoBarDelegate::InfobarPriority::kLow, "InfoBar 3");
-
-  // In standard mode, all infobars are visible regardless of priority.
-  std::vector<std::string> visible_messages = GetVisibleInfoBarMessages();
-  EXPECT_EQ(3u, visible_messages.size());
-  EXPECT_EQ("InfoBar 1", visible_messages[0]);
-  EXPECT_EQ("InfoBar 2", visible_messages[1]);
-  EXPECT_EQ("InfoBar 3", visible_messages[2]);
-}
-
-IN_PROC_BROWSER_TEST_F(InfoBarContainerStandardTest, RemoveInfoBar) {
-  infobars::InfoBar* infobar1 = AddInfoBar(
-      infobars::InfoBarDelegate::InfobarPriority::kDefault, "InfoBar 1");
-  AddInfoBar(infobars::InfoBarDelegate::InfobarPriority::kDefault, "InfoBar 2");
-
-  ASSERT_EQ(2u, GetVisibleInfoBarMessages().size());
-  GetInfoBarManager()->RemoveInfoBar(infobar1);
-
-  std::vector<std::string> visible_messages = GetVisibleInfoBarMessages();
-  EXPECT_EQ(1u, visible_messages.size());
-  EXPECT_EQ("InfoBar 2", visible_messages[0]);
-}
-
-IN_PROC_BROWSER_TEST_F(InfoBarContainerStandardTest, ReplaceInfoBar) {
-  infobars::InfoBar* old_bar = AddInfoBar(
-      infobars::InfoBarDelegate::InfobarPriority::kDefault, "Original Message");
-
-  ASSERT_EQ(1u, GetVisibleInfoBarMessages().size());
-
-  // Create a new delegate/infobar to replace the old one.
-  auto new_delegate = std::make_unique<PriorityInfoBarDelegate>(
-      infobars::InfoBarDelegate::InfobarPriority::kDefault,
-      u"Replacement Message");
-
-  GetInfoBarManager()->ReplaceInfoBar(
-      old_bar, std::make_unique<ConfirmInfoBar>(std::move(new_delegate)));
-
-  std::vector<std::string> messages = GetVisibleInfoBarMessages();
-  ASSERT_EQ(1u, messages.size());
-  EXPECT_EQ("Replacement Message", messages[0]);
-}
-
-// TODO(crbug.com/476366053): Re-enable this test.
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
-#define Maybe_NavigationDismissesInfoBar DISABLED_NavigationDismissesInfoBar
-#else
-#define Maybe_NavigationDismissesInfoBar NavigationDismissesInfoBar
-#endif
-IN_PROC_BROWSER_TEST_F(InfoBarContainerStandardTest,
-                       Maybe_NavigationDismissesInfoBar) {
-  AddInfoBar(infobars::InfoBarDelegate::InfobarPriority::kDefault, "Transient");
-  ASSERT_EQ(1u, GetVisibleInfoBarMessages().size());
-
-  // Navigate to a new URL. Most delegates (like ConfirmInfoBarDelegate)
-  // are configured to expire on navigation by default.
-  ASSERT_TRUE(
-      ui_test_utils::NavigateToURL(browser(), GURL("chrome://version")));
-
-  EXPECT_TRUE(GetInfoBarContainer()->IsEmpty());
-  EXPECT_TRUE(GetVisibleInfoBarMessages().empty());
-}
 
 //
 // Tests for priority-based behavior.
@@ -189,12 +132,7 @@ IN_PROC_BROWSER_TEST_F(InfoBarContainerStandardTest,
 class InfoBarContainerPriorityTest : public InfoBarContainerViewBrowserTest {
  protected:
   InfoBarContainerPriorityTest() {
-    // These caps match the design doc's defaults.
-    feature_list_.InitAndEnableFeatureWithParameters(
-        infobars::features::kInfobarPrioritization,
-        {{"max_visible_critical", "2"},
-         {"max_visible_default", "1"},
-         {"max_visible_low", "1"}});
+    feature_list_.InitAndEnableFeature(features::kInfoBarQueuedCountPill);
   }
 
   // Helper to get the currently focused or stored view. On Wayland, the focused
@@ -203,7 +141,260 @@ class InfoBarContainerPriorityTest : public InfoBarContainerViewBrowserTest {
     views::View* focused_view = focus_manager->GetFocusedView();
     return focused_view ? focused_view : focus_manager->GetStoredFocusView();
   }
+
+  // Returns the queued-count pill of `infobar`, or null if it was never
+  // created.
+  views::Label* GetQueuedCountPill(infobars::InfoBar* infobar) {
+    views::View* pill = static_cast<InfoBarView*>(infobar)->GetViewByElementId(
+        InfoBarView::kQueuedCountPillElementId);
+    return pill ? views::AsViewClass<views::Label>(pill) : nullptr;
+  }
+
+  // Returns true if `infobar` currently shows the queued-count pill.
+  bool IsPillVisibleOn(infobars::InfoBar* infobar) {
+    views::Label* pill = GetQueuedCountPill(infobar);
+    return pill && pill->GetVisible();
+  }
+
+  // Returns the pill's label text, e.g. u"+2". The pill must exist.
+  std::u16string PillTextOn(infobars::InfoBar* infobar) {
+    return std::u16string(GetQueuedCountPill(infobar)->GetText());
+  }
 };
+
+IN_PROC_BROWSER_TEST_F(InfoBarContainerPriorityTest,
+                       QueuedCountPillTracksQueue) {
+  infobars::InfoBar* visible_bar = AddInfoBar(
+      infobars::InfoBarDelegate::InfobarPriority::kDefault, "Default 1");
+  // Nothing queued: no pill.
+  EXPECT_FALSE(IsPillVisibleOn(visible_bar));
+
+  infobars::InfoBar* queued_bar =
+      AddInfoBar(infobars::InfoBarDelegate::InfobarPriority::kDefault,
+                 "Default 2 (Queued)");
+  EXPECT_TRUE(IsPillVisibleOn(visible_bar));
+  EXPECT_EQ(u"+1", PillTextOn(visible_bar));
+
+  AddInfoBar(infobars::InfoBarDelegate::InfobarPriority::kLow, "Low (Queued)");
+  EXPECT_EQ(u"+2", PillTextOn(visible_bar));
+
+  // Removing an infobar straight out of the queue updates the count.
+  GetInfoBarManager()->RemoveInfoBar(queued_bar);
+  EXPECT_TRUE(IsPillVisibleOn(visible_bar));
+  EXPECT_EQ(u"+1", PillTextOn(visible_bar));
+
+  // Dismissing the host promotes the queued infobar; with the queue drained,
+  // the promoted bar carries no pill.
+  GetInfoBarManager()->RemoveInfoBar(visible_bar);
+  ASSERT_EQ(1u, GetVisibleInfoBarMessages().size());
+  ASSERT_EQ("Low (Queued)", GetVisibleInfoBarMessages()[0]);
+  EXPECT_FALSE(IsPillVisibleOn(GetInfoBarManager()->infobars()[0]));
+}
+
+IN_PROC_BROWSER_TEST_F(InfoBarContainerPriorityTest,
+                       QueuedCountPillSuppressedOnCriticalInfoBars) {
+  infobars::InfoBar* critical_1 =
+      AddInfoBar(infobars::InfoBarDelegate::InfobarPriority::kCriticalSecurity,
+                 "Critical 1");
+  infobars::InfoBar* critical_2 =
+      AddInfoBar(infobars::InfoBarDelegate::InfobarPriority::kCriticalSecurity,
+                 "Critical 2");
+  AddInfoBar(infobars::InfoBarDelegate::InfobarPriority::kDefault,
+             "Default 1 (Queued)");
+  AddInfoBar(infobars::InfoBarDelegate::InfobarPriority::kDefault,
+             "Default 2 (Queued)");
+
+  // Both visible bars are security warnings: no pill anywhere, even though
+  // two infobars are queued.
+  EXPECT_FALSE(IsPillVisibleOn(critical_1));
+  EXPECT_FALSE(IsPillVisibleOn(critical_2));
+
+  // After the warnings drain, the promoted default still has one queued
+  // behind it and re-hosts the pill.
+  GetInfoBarManager()->RemoveInfoBar(critical_1);
+  GetInfoBarManager()->RemoveInfoBar(critical_2);
+  ASSERT_EQ(1u, GetVisibleInfoBarMessages().size());
+  ASSERT_EQ("Default 1 (Queued)", GetVisibleInfoBarMessages()[0]);
+  infobars::InfoBar* promoted = GetInfoBarManager()->infobars()[0];
+  EXPECT_TRUE(IsPillVisibleOn(promoted));
+  EXPECT_EQ(u"+1", PillTextOn(promoted));
+}
+
+IN_PROC_BROWSER_TEST_F(InfoBarContainerPriorityTest,
+                       QueuedCountPillSuppressedOnNonClosableInfoBars) {
+  infobars::InfoBar* default_1 = AddInfoBar(
+      infobars::InfoBarDelegate::InfobarPriority::kDefault, "Default 1");
+  AddInfoBar(infobars::InfoBarDelegate::InfobarPriority::kDefault,
+             "Default 2 (Queued)");
+  ASSERT_TRUE(IsPillVisibleOn(default_1));
+
+  infobars::InfoBar* non_closable_1 = AddNonCloseableInfoBar(
+      infobars::InfoBarDelegate::InfobarPriority::kDefault, "Non closable 1");
+  infobars::InfoBar* non_closable_2 = AddNonCloseableInfoBar(
+      infobars::InfoBarDelegate::InfobarPriority::kDefault, "Non closable 2");
+
+  // Non-closeable bars bypass the queue and sit at the bottom: no pill
+  // anywhere, even though an infobar is queued.
+  EXPECT_FALSE(IsPillVisibleOn(default_1));
+  EXPECT_FALSE(IsPillVisibleOn(non_closable_1));
+  EXPECT_FALSE(IsPillVisibleOn(non_closable_2));
+
+  // After the non-closeable bars are removed, the visible default still has
+  // one queued behind it and re-hosts the pill.
+  GetInfoBarManager()->RemoveInfoBar(non_closable_1);
+  GetInfoBarManager()->RemoveInfoBar(non_closable_2);
+  ASSERT_EQ(1u, GetVisibleInfoBarMessages().size());
+  ASSERT_EQ("Default 1", GetVisibleInfoBarMessages()[0]);
+  ASSERT_TRUE(IsPillVisibleOn(default_1));
+  EXPECT_EQ(u"+1", PillTextOn(default_1));
+}
+
+IN_PROC_BROWSER_TEST_F(InfoBarContainerPriorityTest,
+                       QueuedCountPillHidesWhenCriticalArrives) {
+  infobars::InfoBar* default_bar = AddInfoBar(
+      infobars::InfoBarDelegate::InfobarPriority::kDefault, "Default 1");
+  AddInfoBar(infobars::InfoBarDelegate::InfobarPriority::kLow, "Low (Queued)");
+  ASSERT_TRUE(IsPillVisibleOn(default_bar));
+
+  // A critical infobar is admitted below the pill's host. The bottom-most
+  // bar is now a warning, so the pill disappears entirely.
+  infobars::InfoBar* critical_bar =
+      AddInfoBar(infobars::InfoBarDelegate::InfobarPriority::kCriticalSecurity,
+                 "Critical");
+  EXPECT_EQ(2u, GetVisibleInfoBarMessages().size());
+  EXPECT_FALSE(IsPillVisibleOn(default_bar));
+
+  // Resolving the warning makes the default bar bottom-most again; the pill
+  // returns because an infobar is still queued behind it.
+  GetInfoBarManager()->RemoveInfoBar(critical_bar);
+  ASSERT_EQ(1u, GetVisibleInfoBarMessages().size());
+  EXPECT_TRUE(IsPillVisibleOn(default_bar));
+  EXPECT_EQ(u"+1", PillTextOn(default_bar));
+}
+
+IN_PROC_BROWSER_TEST_F(InfoBarContainerPriorityTest,
+                       QueuedCountPillSurvivesEqualQueueTabSwitch) {
+  // Tab 0: one visible default, one queued.
+  infobars::InfoBar* tab0_bar = AddInfoBar(
+      infobars::InfoBarDelegate::InfobarPriority::kDefault, "Tab0 Default");
+  AddInfoBar(infobars::InfoBarDelegate::InfobarPriority::kDefault,
+             "Tab0 Queued");
+  ASSERT_TRUE(IsPillVisibleOn(tab0_bar));
+
+  // Tab 1: the same shape. Equal pending counts across the switch must not
+  // suppress the pill on the newly attached tab.
+  ASSERT_TRUE(AddTabAtIndex(1, GURL("about:blank"), ui::PAGE_TRANSITION_TYPED));
+  browser()->GetTabStripModel()->ActivateTabAt(1);
+  infobars::InfoBar* tab1_bar = AddInfoBar(
+      infobars::InfoBarDelegate::InfobarPriority::kDefault, "Tab1 Default");
+  AddInfoBar(infobars::InfoBarDelegate::InfobarPriority::kDefault,
+             "Tab1 Queued");
+  EXPECT_TRUE(IsPillVisibleOn(tab1_bar));
+  EXPECT_EQ(u"+1", PillTextOn(tab1_bar));
+
+  // Switch back: tab 0's bar re-attaches with the same count as tab 1 had.
+  browser()->GetTabStripModel()->ActivateTabAt(0);
+  EXPECT_TRUE(IsPillVisibleOn(tab0_bar));
+  EXPECT_EQ(u"+1", PillTextOn(tab0_bar));
+}
+
+IN_PROC_BROWSER_TEST_F(
+    InfoBarContainerPriorityTest,
+    ReplaceVisibleDefaultWithLowPromotesQueuedDefaultAndPreservesPillMetrics) {
+  base::HistogramTester histogram_tester;
+
+  infobars::InfoBar* default_1 = AddInfoBar(
+      infobars::InfoBarDelegate::InfobarPriority::kDefault, "Default 1");
+  infobars::InfoBar* default_2 = AddInfoBar(
+      infobars::InfoBarDelegate::InfobarPriority::kDefault, "Default 2");
+  ASSERT_TRUE(IsPillVisibleOn(default_1));
+  ASSERT_EQ(u"+1", PillTextOn(default_1));
+  histogram_tester.ExpectUniqueSample("InfoBar.PendingIndicator.Shown",
+                                      infobars::InfoBarDelegate::TEST_INFOBAR,
+                                      1);
+  histogram_tester.ExpectUniqueSample("InfoBar.PendingIndicator.CountAtShow", 1,
+                                      1);
+  histogram_tester.ExpectTotalCount("InfoBar.PendingIndicator.HostResolveTime",
+                                    0);
+
+  // Replacing the visible default with a low while a default is queued must
+  // promote the queued default and move the pill without a new Shown sample.
+  auto low_delegate = std::make_unique<PriorityInfoBarDelegate>(
+      infobars::InfoBarDelegate::InfobarPriority::kLow, u"Low 1");
+  infobars::InfoBar* low_1 = GetInfoBarManager()->ReplaceInfoBar(
+      default_1, ConfirmInfoBar::Create(
+                     ConfirmInfoBarCreationAllowlist::GetPassKeyForTesting(),
+                     std::move(low_delegate)));
+
+  EXPECT_EQ(std::vector<std::string>({"Default 2"}),
+            GetVisibleInfoBarMessages());
+  EXPECT_TRUE(IsPillVisibleOn(default_2));
+  EXPECT_EQ(u"+1", PillTextOn(default_2));
+  EXPECT_FALSE(IsPillVisibleOn(low_1));
+  histogram_tester.ExpectUniqueSample("InfoBar.PendingIndicator.Shown",
+                                      infobars::InfoBarDelegate::TEST_INFOBAR,
+                                      1);
+  histogram_tester.ExpectUniqueSample("InfoBar.PendingIndicator.CountAtShow", 1,
+                                      1);
+  histogram_tester.ExpectTotalCount("InfoBar.PendingIndicator.HostResolveTime",
+                                    0);
+
+  // HostResolveTime is recorded once, when the pill finally goes away.
+  GetInfoBarManager()->RemoveInfoBar(default_2);
+  EXPECT_EQ(std::vector<std::string>({"Low 1"}), GetVisibleInfoBarMessages());
+  EXPECT_FALSE(IsPillVisibleOn(low_1));
+  histogram_tester.ExpectUniqueSample("InfoBar.PendingIndicator.Shown",
+                                      infobars::InfoBarDelegate::TEST_INFOBAR,
+                                      1);
+  histogram_tester.ExpectUniqueSample("InfoBar.PendingIndicator.CountAtShow", 1,
+                                      1);
+  histogram_tester.ExpectTotalCount("InfoBar.PendingIndicator.HostResolveTime",
+                                    1);
+}
+
+IN_PROC_BROWSER_TEST_F(InfoBarContainerPriorityTest,
+                       ReplaceVisibleDefaultInPlacePreservesPillMetrics) {
+  base::HistogramTester histogram_tester;
+
+  infobars::InfoBar* default_1 = AddInfoBar(
+      infobars::InfoBarDelegate::InfobarPriority::kDefault, "Default 1");
+  infobars::InfoBar* default_2 = AddInfoBar(
+      infobars::InfoBarDelegate::InfobarPriority::kDefault, "Default 2");
+  ASSERT_TRUE(IsPillVisibleOn(default_1));
+  ASSERT_EQ(u"+1", PillTextOn(default_1));
+  histogram_tester.ExpectUniqueSample("InfoBar.PendingIndicator.Shown",
+                                      infobars::InfoBarDelegate::TEST_INFOBAR,
+                                      1);
+  histogram_tester.ExpectUniqueSample("InfoBar.PendingIndicator.CountAtShow", 1,
+                                      1);
+
+  auto replacement_delegate = std::make_unique<PriorityInfoBarDelegate>(
+      infobars::InfoBarDelegate::InfobarPriority::kDefault,
+      u"Default Replacement");
+  infobars::InfoBar* replacement = GetInfoBarManager()->ReplaceInfoBar(
+      default_1, ConfirmInfoBar::Create(
+                     ConfirmInfoBarCreationAllowlist::GetPassKeyForTesting(),
+                     std::move(replacement_delegate)));
+
+  EXPECT_EQ(std::vector<std::string>({"Default Replacement"}),
+            GetVisibleInfoBarMessages());
+  EXPECT_TRUE(IsPillVisibleOn(replacement));
+  EXPECT_EQ(u"+1", PillTextOn(replacement));
+  histogram_tester.ExpectUniqueSample("InfoBar.PendingIndicator.Shown",
+                                      infobars::InfoBarDelegate::TEST_INFOBAR,
+                                      1);
+  histogram_tester.ExpectUniqueSample("InfoBar.PendingIndicator.CountAtShow", 1,
+                                      1);
+  histogram_tester.ExpectTotalCount("InfoBar.PendingIndicator.HostResolveTime",
+                                    0);
+
+  GetInfoBarManager()->RemoveInfoBar(replacement);
+  EXPECT_EQ(std::vector<std::string>({"Default 2"}),
+            GetVisibleInfoBarMessages());
+  EXPECT_FALSE(IsPillVisibleOn(default_2));
+  histogram_tester.ExpectTotalCount("InfoBar.PendingIndicator.HostResolveTime",
+                                    1);
+}
 
 IN_PROC_BROWSER_TEST_F(InfoBarContainerPriorityTest, CriticalStacksUpToCap) {
   AddInfoBar(infobars::InfoBarDelegate::InfobarPriority::kCriticalSecurity,
@@ -311,13 +502,13 @@ IN_PROC_BROWSER_TEST_F(InfoBarContainerPriorityTest,
 
   // Open and switch to a new tab.
   ASSERT_TRUE(AddTabAtIndex(1, GURL("about:blank"), ui::PAGE_TRANSITION_TYPED));
-  browser()->tab_strip_model()->ActivateTabAt(1);
+  browser()->GetTabStripModel()->ActivateTabAt(1);
 
   // The new tab should have an existing, but empty, infobar container.
   ASSERT_TRUE(GetInfoBarContainer()->IsEmpty());
 
   // Switch back to the first tab.
-  browser()->tab_strip_model()->ActivateTabAt(0);
+  browser()->GetTabStripModel()->ActivateTabAt(0);
 
   // The state should be preserved.
   EXPECT_EQ(1u, GetVisibleInfoBarMessages().size());
@@ -326,9 +517,11 @@ IN_PROC_BROWSER_TEST_F(InfoBarContainerPriorityTest,
 
 IN_PROC_BROWSER_TEST_F(InfoBarContainerPriorityTest,
                        PromotionRestoresFocusWhenFocusWasInInfobars) {
-  // Disable animations to avoid flaky tests related to focus management.
-  auto animation_mode_reset = gfx::AnimationTestApi::SetRichAnimationRenderMode(
-      gfx::Animation::RichAnimationRenderMode::FORCE_DISABLED);
+  // Ensure the browser window is active to avoid focus races.
+  views::Widget* widget =
+      BrowserView::GetBrowserViewForBrowser(browser())->GetWidget();
+  widget->Activate();
+  views::test::WaitForWidgetActive(widget, true);
 
   infobars::InfoBar* first = AddInfoBar(
       infobars::InfoBarDelegate::InfobarPriority::kDefault, "Default 1");
@@ -373,7 +566,7 @@ IN_PROC_BROWSER_TEST_F(InfoBarContainerPriorityTest,
 
   // Put focus in web contents (outside infobars).
   content::WebContents* contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(contents);
   contents->Focus();
 
@@ -399,37 +592,23 @@ IN_PROC_BROWSER_TEST_F(InfoBarContainerPriorityTest,
 // Tests for split tab behavior, parameterized by whether prioritization is
 // enabled.
 //
-class InfoBarContainerSplitTabTest : public InfoBarContainerViewBrowserTest,
-                                     public testing::WithParamInterface<bool> {
+class InfoBarContainerSplitTabTest : public InfoBarContainerViewBrowserTest {
  protected:
-  InfoBarContainerSplitTabTest() {
-    std::vector<base::test::FeatureRef> enabled_features;
-    std::vector<base::test::FeatureRef> disabled_features;
+  InfoBarContainerSplitTabTest() = default;
 
-    if (IsPrioritizationEnabled()) {
-      enabled_features.push_back(infobars::features::kInfobarPrioritization);
-    } else {
-      disabled_features.push_back(infobars::features::kInfobarPrioritization);
-    }
-    feature_list_.InitWithFeatures(enabled_features, disabled_features);
-  }
-
-  bool IsPrioritizationEnabled() const { return GetParam(); }
-
- protected:
   // Splits the tab at `index_to_split` with the currently active tab.
   void SplitTabWithActive(int index_to_split) {
-    browser()->tab_strip_model()->AddToNewSplit(
+    browser()->GetTabStripModel()->AddToNewSplit(
         {index_to_split},
-        split_tabs::SplitTabVisualData(split_tabs::SplitTabLayout::kVertical,
+        split_tabs::SplitTabVisualData(split_tabs::SplitTabLayout::kSideBySide,
                                        0.5f),
         split_tabs::SplitTabCreatedSource::kToolbarButton);
   }
 
   // Switches focus between the two panes of the active split tab.
   void SwitchSplitTabFocus() {
-    TabStripModel* tab_strip_model = browser()->tab_strip_model();
-    ASSERT_TRUE(tab_strip_model->IsActiveTabSplit());
+    TabStripModel* tab_strip_model = browser()->GetTabStripModel();
+    ASSERT_TRUE(tab_strip_model->GetActiveTab()->IsSplit());
 
     // In this test setup with exactly two tabs (0 and 1) involved in a split,
     // switching focus simply means activating the other index.
@@ -442,9 +621,9 @@ class InfoBarContainerSplitTabTest : public InfoBarContainerViewBrowserTest,
   }
 };
 
-IN_PROC_BROWSER_TEST_P(InfoBarContainerSplitTabTest,
+IN_PROC_BROWSER_TEST_F(InfoBarContainerSplitTabTest,
                        InfobarsAreIndependentInSplitTabs) {
-  TabStripModel* tab_strip_model = browser()->tab_strip_model();
+  TabStripModel* tab_strip_model = browser()->GetTabStripModel();
 
   // 1. Set up two tabs. The browser starts with one tab, so navigate it and
   // add one more.
@@ -460,29 +639,19 @@ IN_PROC_BROWSER_TEST_P(InfoBarContainerSplitTabTest,
   AddInfoBar(infobars::InfoBarDelegate::InfobarPriority::kDefault,
              "Default on Tab 2");
 
-  if (IsPrioritizationEnabled()) {
-    ASSERT_EQ(1u, GetVisibleInfoBarMessages().size());
-    EXPECT_EQ("Critical on Tab 2", GetVisibleInfoBarMessages()[0]);
-  } else {
-    ASSERT_EQ(2u, GetVisibleInfoBarMessages().size());
-    EXPECT_EQ("Critical on Tab 2", GetVisibleInfoBarMessages()[0]);
-    EXPECT_EQ("Default on Tab 2", GetVisibleInfoBarMessages()[1]);
-  }
+  ASSERT_EQ(1u, GetVisibleInfoBarMessages().size());
+  EXPECT_EQ("Critical on Tab 2", GetVisibleInfoBarMessages()[0]);
 
   // 3. Split tab 0 with the active tab (tab 1).
   SplitTabWithActive(0);
   // The tabs are now split but remain as distinct indices in the model.
   ASSERT_EQ(2, tab_strip_model->count());
-  ASSERT_TRUE(tab_strip_model->IsActiveTabSplit());
+  ASSERT_TRUE(tab_strip_model->GetActiveTab()->IsSplit());
 
   // 4. Verify the infobars are still visible in the active pane (Tab 1).
   EXPECT_EQ(GURL("chrome://version"),
             tab_strip_model->GetActiveWebContents()->GetURL());
-  if (IsPrioritizationEnabled()) {
-    EXPECT_EQ(1u, GetVisibleInfoBarMessages().size());
-  } else {
-    EXPECT_EQ(2u, GetVisibleInfoBarMessages().size());
-  }
+  EXPECT_EQ(1u, GetVisibleInfoBarMessages().size());
 
   // 5. Switch focus to the other pane (which was tab 0).
   SwitchSplitTabFocus();
@@ -503,21 +672,6 @@ IN_PROC_BROWSER_TEST_P(InfoBarContainerSplitTabTest,
   SwitchSplitTabFocus();
   EXPECT_EQ(GURL("chrome://version"),
             tab_strip_model->GetActiveWebContents()->GetURL());
-  if (IsPrioritizationEnabled()) {
-    ASSERT_EQ(1u, GetVisibleInfoBarMessages().size());
-    EXPECT_EQ("Critical on Tab 2", GetVisibleInfoBarMessages()[0]);
-  } else {
-    ASSERT_EQ(2u, GetVisibleInfoBarMessages().size());
-    EXPECT_EQ("Critical on Tab 2", GetVisibleInfoBarMessages()[0]);
-    EXPECT_EQ("Default on Tab 2", GetVisibleInfoBarMessages()[1]);
-  }
+  ASSERT_EQ(1u, GetVisibleInfoBarMessages().size());
+  EXPECT_EQ("Critical on Tab 2", GetVisibleInfoBarMessages()[0]);
 }
-
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    InfoBarContainerSplitTabTest,
-    testing::Bool(),
-    [](const testing::TestParamInfo<InfoBarContainerSplitTabTest::ParamType>&
-           info) {
-      return info.param ? "PrioritizationEnabled" : "PrioritizationDisabled";
-    });

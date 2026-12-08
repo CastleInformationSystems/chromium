@@ -6,27 +6,28 @@
 #define CHROME_BROWSER_GLIC_HOST_HOST_H_
 
 #include <deque>
+#include <optional>
 #include <vector>
 
 #include "base/callback_list.h"
+#include "base/containers/flat_map.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
 #include "base/observer_list_types.h"
+#include "base/time/time.h"
+#include "chrome/browser/glic/glic_enums.h"
 #include "chrome/browser/glic/host/context/glic_sharing_manager_provider.h"
 #include "chrome/browser/glic/host/glic.mojom.h"
 #include "chrome/browser/glic/host/glic_web_client_access.h"
-#include "chrome/browser/glic/host/host_metrics.h"
+#include "chrome/browser/glic/host/glic_webui.mojom.h"
 #include "chrome/browser/glic/public/glic_instance.h"
 #include "chrome/browser/glic/public/glic_passkeys.h"
-#include "chrome/common/actor/task_id.h"
+#include "chrome/browser/glic/public/glic_provider_change.h"
 #include "components/autofill/core/browser/integrators/actor/actor_form_filling_types.h"
 #include "components/tabs/public/tab_interface.h"
-
-namespace actor {
-class ActorTaskDelegate;
-class AutofillSelectionDialogEventHandler;
-}  // namespace actor
+#include "content/public/browser/visibility.h"
+#include "mojo/public/cpp/bindings/pending_receiver.h"
 
 class Profile;
 namespace content {
@@ -36,12 +37,16 @@ class RenderProcessHost;
 namespace glic {
 class GlicKeyedService;
 class GlicPageHandler;
-class GlicWindowController;
-class WebUIContentsContainer;
+class GlicWebClientManager;
+class GlicWebContentsManager;
 class GlicInstanceMetrics;
 class GlicInstanceMetricsBackwardsCompatibility;
-class EmptyInstanceDelegate;
+
+class GlicPinCandidateProvider;
 class GlicSkillsManager;
+class GlicExperimentalTriggeringManager;
+class GlicWebClientAccess;
+class ScopedModalDialogManagerDelegate;
 
 // The host owns the WebUI that contains the main glic UI and the web client.
 // TODO(crbug.com/409332639): Better encapsulate details here.
@@ -51,29 +56,25 @@ class Host : public GlicSharingManagerProvider {
    public:
     virtual ~EmbedderDelegate() = default;
 
-    // Sets the size of the glic window to the specified dimensions. Callback
-    // runs when the animation finishes or is destroyed, or soon if the window
-    // doesn't exist yet. In this last case `size` will be used for the
-    // initial size when creating the widget later.
+    // Optional, does nothing by default.
+    // If supported, ensure `callback` is invoked after the animation finishes
+    // or is destroyed.
     virtual void Resize(const gfx::Size& size,
                         base::TimeDelta duration,
-                        base::OnceClosure callback) = 0;
+                        base::OnceClosure callback);
 
     // Allows the user to manually resize the widget by dragging. If the widget
     // hasn't been created yet, apply this setting when it is created. No effect
     // if the widget doesn't exist or the feature flag is disabled.
-    virtual void EnableDragResize(bool enabled) = 0;
+    virtual void SetDragResizeEnabled(bool enabled);
 
     // Attaches glic to the last focused Chrome window.
     virtual void Attach() = 0;
     virtual void Detach() = 0;
     virtual void ClosePanel() = 0;
-    virtual void OnReload() = 0;
     // Sets the minimum widget size that the widget will allow the user to
     // resize to.
-    virtual void SetMinimumWidgetSize(const gfx::Size& size) = 0;
-    virtual void CaptureScreenshot(
-        glic::mojom::WebClientHandler::CaptureScreenshotCallback callback) = 0;
+    virtual void SetMinimumWidgetSize(const gfx::Size& size);
 
     // Returns true if the glic widget is visible.
     virtual bool IsShowing() const = 0;
@@ -93,40 +94,12 @@ class Host : public GlicSharingManagerProvider {
   class InstanceDelegate {
    public:
     virtual ~InstanceDelegate() = default;
-    virtual tabs::TabInterface* CreateTab(
+    virtual void CreateTab(
         const ::GURL& url,
         bool open_in_background,
         const std::optional<int32_t>& window_id,
-        glic::mojom::WebClientHandler::CreateTabCallback callback) = 0;
-    // TODO(mcnee): `delegate` appears unused.
-    virtual void CreateTask(
-        base::WeakPtr<actor::ActorTaskDelegate> delegate,
-        actor::webui::mojom::TaskOptionsPtr options,
-        mojom::WebClientHandler::CreateTaskCallback callback) = 0;
-    virtual void PerformActions(
-        const std::vector<uint8_t>& actions_proto,
-        mojom::WebClientHandler::PerformActionsCallback callback) = 0;
-    virtual void CancelActions(
-        actor::TaskId task_id,
-        mojom::WebClientHandler::CancelActionsCallback callback) = 0;
-    virtual void StopActorTask(actor::TaskId task_id,
-                               mojom::ActorTaskStopReason stop_reason) = 0;
-    virtual void PauseActorTask(actor::TaskId task_id,
-                                mojom::ActorTaskPauseReason pause_reason,
-                                tabs::TabInterface::Handle tab_handle) = 0;
-    virtual void ResumeActorTask(
-        actor::TaskId task_id,
-        const mojom::GetTabContextOptions& context_options,
-        glic::mojom::WebClientHandler::ResumeActorTaskCallback callback) = 0;
-    virtual void InterruptActorTask(actor::TaskId task_id) = 0;
-    virtual void UninterruptActorTask(actor::TaskId task_id) = 0;
-
-    virtual void CreateActorTab(
-        actor::TaskId task_id,
-        bool open_in_background,
-        const std::optional<int32_t>& initiator_tab_id,
-        const std::optional<int32_t>& initiator_window_id,
-        glic::mojom::WebClientHandler::CreateActorTabCallback callback) = 0;
+        glic::mojom::WebClientHandler::CreateTabCallback callback,
+        bool show_side_panel = true) = 0;
 
     virtual void FetchZeroStateSuggestions(
         bool is_first_run,
@@ -134,11 +107,11 @@ class Host : public GlicSharingManagerProvider {
         glic::mojom::WebClientHandler::
             GetZeroStateSuggestionsForFocusedTabCallback callback) = 0;
 
-    virtual void GetZeroStateSuggestionsAndSubscribe(
-        bool has_active_subscription,
-        const mojom::ZeroStateSuggestionsOptions& options,
-        mojom::WebClientHandler::GetZeroStateSuggestionsAndSubscribeCallback
-            callback) = 0;
+    virtual void CreateZeroStateSuggestionsHandler(
+        mojo::PendingReceiver<mojom::ZeroStateSuggestionsHandler> receiver) = 0;
+
+    virtual void CreateGeminiEnterpriseHandler(
+        mojo::PendingReceiver<mojom::GeminiEnterpriseHandler> receiver) = 0;
 
     virtual void RegisterConversation(
         glic::mojom::ConversationInfoPtr info,
@@ -146,17 +119,32 @@ class Host : public GlicSharingManagerProvider {
 
     virtual void OnWebClientCleared() = 0;
     virtual void PrepareForOpen() = 0;
+    virtual void OnUserInputSubmitted(mojom::WebClientMode mode,
+                                      mojom::PromptType prompt_type) = 0;
 
     virtual void OnInteractionModeChange(mojom::WebClientMode new_mode) = 0;
-    virtual GlicInstanceMetrics* instance_metrics() = 0;
+    virtual GlicInstanceMetrics& instance_metrics() = 0;
     virtual GlicInstanceMetricsBackwardsCompatibility&
     instance_metrics_backwards_compatibility() = 0;
 
-    virtual bool IsActive() = 0;
+    virtual GlicSkillsManager& skills_manager() = 0;
+
+    virtual std::unique_ptr<GlicWebContentsManager>
+    CreateWebContentsManager() = 0;
+    virtual GlicExperimentalTriggeringManager*
+    GetExperimentalTriggeringManager() = 0;
   };
 
   class Observer : public base::CheckedObserver {
    public:
+    // Called when Glic is connected to the WebClient.
+    virtual void WebClientConnected() {}
+    // Called when Glic is disconnected from the WebClient.
+    virtual void WebClientDisconnected() {}
+
+    // Called when the web client state changes.
+    virtual void WebClientStateChanged(mojom::WebClientState state) {}
+
     // Called when the client is ready to show, invoked sometime after
     // `Host::PanelWillOpen()` is called.
     virtual void ClientReadyToShow(const mojom::OpenPanelInfo&) {}
@@ -168,10 +156,32 @@ class Host : public GlicSharingManagerProvider {
     virtual void WebClientInitializeFailed() {}
     // The webview reached a login page.
     virtual void LoginPageCommitted() {}
+    // Called when the active WebContents in the host changes (e.g. in
+    // NoWebview mode when swapping between the overlay WebUI and guest).
+    virtual void ActiveWebContentsChanged(content::WebContents* new_contents) {}
+    // Called after the host creates new contents in `Awaken()` (when waking
+    // from hibernation or reloading). Note that active UI embedders
+    // (`GlicFloatingUi`, `GlicSidePanelUi`) are constructed after `Awaken()`
+    // when waking from hibernation, so they handle initial setup in their
+    // constructors and only observe `ContentsCreated()` during `Reload()`.
+    virtual void ContentsCreated() {}
+
     // Called when the WebUI state changes in the glic WebUI.
     // If the glic WebUI is destroyed, the webUI state is returned to
     // kUninitialized.
     virtual void WebUiStateChanged(mojom::WebUiState state) {}
+
+    // Called when the client failed to become usable. Unlike
+    // WebUiStateChanged() this describes the cause rather than the panel, and
+    // it is reported in both the webview and no-webview worlds.
+    virtual void ClientLoadErrorOccurred(ClientLoadErrorReason reason) {}
+
+    // Called when the client load state changes.
+    virtual void ClientLoadStateChanged(ClientLoadState state) {}
+
+    // Called when the native loading placeholder visibility changes.
+    virtual void NativeLoadingStateChanged(bool is_showing) {}
+
     virtual void ContextAccessIndicatorChanged(bool enabled) {}
   };
 
@@ -185,6 +195,7 @@ class Host : public GlicSharingManagerProvider {
   Host& operator=(const Host&) = delete;
 
   Profile* profile() const { return profile_; }
+  GlicInstance* glic_instance() const { return glic_instance_; }
 
   void SetDelegate(EmbedderDelegate* delegate);
 
@@ -207,54 +218,66 @@ class Host : public GlicSharingManagerProvider {
     // active first.
     std::optional<std::vector<glic::mojom::ConversationInfoPtr>>
         recently_active_conversations;
+    // An override for the First Run Experience.
+    mojom::FreOverride fre_override = mojom::FreOverride::kUnspecified;
   };
+
+  // Sets whether the host is visible in an embedder. This signal is debounced
+  // on hide, so it will receive a slightly delayed off signal.
+  void SetDebouncedVisibility(bool is_visible);
+
   void PanelWillOpen(mojom::InvocationSource invocation_source,
                      PanelWillOpenOptions options);
 
   void PanelWasClosed();
 
-  // Requests the primary web client to stop microphone recording.
-  void StopMicrophone(base::OnceClosure done);
+  // Requests the primary web client to stop microphone recording. Virtual for
+  // testing.
+  virtual void StopMicrophone(base::OnceClosure done);
 
   void SwitchConversation(
       glic::mojom::ConversationInfoPtr info,
       mojom::WebClientHandler::SwitchConversationCallback callback);
 
-  void RegisterConversation(
-      glic::mojom::ConversationInfoPtr info,
-      mojom::WebClientHandler::RegisterConversationCallback callback);
+  // Wakes up the host. When awake, the host will maintain a web client.
+  void Awaken();
+  // Frees resources, no longer maintaining the web client.
+  void Hibernate();
+  // Returns true if the host should maintain the web client.
+  bool IsAwake() const;
 
-  // Delete the owned web contents and prepare for destruction.
-  void Shutdown();
+  // The provider change that was pending when this host was created. It's
+  // fixed for the host's lifetime, so a provider change never affects an
+  // existing instance, even across hibernation or reloads.
+  GlicProviderChange pending_provider_change() const {
+    return pending_provider_change_;
+  }
 
   // Request panel closing.
   void Close();
   // Reload the web contents.
   void Reload();
 
-  // Called when the WebUI web contents has navigated.
-  void OnWebContentsNavigated();
-
-  // Creates the web contents that will own the Glic WebUI.
-  // `initially_hidden` value is only relevant when
-  // `kGlicGuestContentsVisibilityState` flag is enabled, otherwise the default
-  // value is used (i.e. false).
-  void CreateContents(bool initially_hidden);
-
   // Signals the glic WebUI that the glic window will be shown soon.
   void NotifyWindowIntentToShow();
 
+  // Waits for the client load to finish, or runs `callback` immediately if
+  // loading has already succeeded or failed.
+  void WaitForLoad(base::OnceCallback<void(bool failed)> callback);
+
   // Signals the glic WebUI to adjust the zoom level of its hosted webview.
-  void Zoom(mojom::ZoomAction zoom_action);
+  void Zoom(mojom::ZoomAction zoom_action, ZoomSource source);
 
   // GlicSharingManagerProvider Implementation.
-  GlicSharingManager& sharing_manager() override;
+  GlicSharingManagerInternal& GetSharingManagerInternal() override;
 
-  GlicSkillsManager& skills_manager();
+  GlicPinCandidateProvider& pin_candidate_provider() override;
 
   Host::InstanceDelegate& instance_delegate();
 
-  GlicInstanceMetrics* instance_metrics() {
+  GlicInstance& instance() { return *glic_instance_; }
+
+  GlicInstanceMetrics& instance_metrics() {
     return instance_delegate().instance_metrics();
   }
 
@@ -263,9 +286,24 @@ class Host : public GlicSharingManagerProvider {
     return instance_delegate().instance_metrics_backwards_compatibility();
   }
 
-  WebUIContentsContainer* contents_container() { return contents_.get(); }
+  InstanceId GetInstanceId() const;
+
+  void OnGuestWebClientCleared(bool had_web_client);
+
+  GlicWebContentsManager* contents_manager() { return contents_.get(); }
   // Returns the WebUI web contents. May be null.
   content::WebContents* webui_contents() const;
+
+  // Attaches `delegate` to all WebContents managed by this host.
+  void AttachModalDialogManagerDelegate(
+      ScopedModalDialogManagerDelegate& delegate);
+
+  // Sets the visibility override of the WebUI web contents.
+  void SetWebContentsVisibilityOverride(
+      std::optional<content::Visibility> visibility_override);
+  content::Visibility web_contents_visibility() const {
+    return web_contents_visibility_;
+  }
 
   // Returns the WebClient web contents. May be null.
   content::WebContents* web_client_contents() const;
@@ -279,16 +317,26 @@ class Host : public GlicSharingManagerProvider {
   // Returns the list of page handlers for glic WebUI pages.
   std::vector<GlicPageHandler*> GetPageHandlersForTesting();
   GlicPageHandler* GetPrimaryPageHandlerForTesting();
+  GlicWebClientManager* GetWebClientManagerForTesting();
 
   // TODO(b/409332639): Hide direct access to the web client.
-  GlicWebClientAccess* GetPrimaryWebClient();
+  // TODO(harringtond): Rename to GetWebClient() if we can't remove this.
+  GlicWebClientAccess* GetPrimaryWebClient() const;
+
+  void CreateWebClient(
+      mojo::PendingReceiver<glic::mojom::WebClientHandler> web_client_receiver);
+
+  void ManualResizeChanged(bool resizing);
 
   // Whether the primary client is alive and has returned from PanelWillOpen().
   // This transitions to false after PanelWasClosed() is called.
-  bool IsPrimaryClientOpen();
+  bool IsPrimaryClientOpen() const;
 
-  // Whether the primary web client is connected.
-  bool IsReady() const;
+  mojom::WebClientState web_client_state() const;
+
+  // Whether the primary web client is connected. Guaranteed not to be true
+  // until the initialize() handshake has completed.
+  virtual bool IsWebClientConnected() const;
   bool IsContextAccessIndicatorEnabled() const;
 
   std::optional<mojom::InvocationSource> invocation_source() const {
@@ -306,20 +354,53 @@ class Host : public GlicSharingManagerProvider {
   void AddObserver(Observer* observer);
   void RemoveObserver(Observer* observer);
 
-  void AddPanelStateObserver(PanelStateObserver* observer);
-  void RemovePanelStateObserver(PanelStateObserver* observer);
-
   // Returns the current WebUI state, or kUninitialized if there is no active
   // glic WebUI.
   const mojom::WebUiState& GetPrimaryWebUiState() const {
     return primary_webui_state_;
   }
 
-  // Informs the host that the Zero State Suggestions have changed.
-  void NotifyZeroStateSuggestion(mojom::ZeroStateSuggestionsV2Ptr suggestions,
-                                 mojom::ZeroStateSuggestionsOptions options);
+  // The load state of the glic client. `kReady` if and only if
+  // `web_client_state()` is `kResponsive` or `kUnresponsive`.
+  ClientLoadState client_load_state() const { return client_load_state_; }
+
+  // Returns whether the embedder should currently display the native loading
+  // placeholder view.
+  virtual bool IsShowingNativeLoading() const;
+
+  // The reason for the current client load failure when `client_load_state()`
+  // is `ClientLoadState::kError`, or `std::nullopt` when no failure reason has
+  // been reported. Set from `ClientLoadErrorOccurred()` or
+  // `SetClientLoadFailed()` before `client_load_state()` transitions to
+  // `kError`, and cleared by `ClearClientLoadFailed()`, when the client
+  // becomes ready, or when the host hibernates, so it never describes an
+  // earlier load.
+  std::optional<ClientLoadErrorReason> client_load_error_reason() const {
+    return client_load_error_reason_;
+  }
+
+  // Called by whatever is hosting the client (the glic WebUI, or
+  // `GlicNoWebviewContentsManager`) when the client enters or leaves a state
+  // it cannot recover from without being reloaded.
+  //
+  // Hosts report failure only. Readiness is derived here from the web client
+  // state machine, so a host cannot claim a client is usable when it is not,
+  // and `client_load_state()` is `kError` or `kLoading` only while the client
+  // has yet to come up.
+  void SetClientLoadFailed(ClientLoadErrorReason error_reason);
+  void ClearClientLoadFailed();
+
+  // As above, for reports coming from a WebUI page handler. Ignored unless
+  // `page_handler` is the current page handler: the glic window supports
+  // right-click->Reload, during which two page handlers briefly coexist, and a
+  // late report from the outgoing one must not overwrite the new load's state.
+  void SetClientLoadFailed(GlicPageHandler* page_handler,
+                           ClientLoadErrorReason error_reason);
+  void ClearClientLoadFailed(GlicPageHandler* page_handler);
 
   void NotifyInstanceActivationChanged(bool is_active);
+  void OnActuatingChanged(bool actuating);
+  void OnTaskTabsVisibilityChanged(bool has_visible_tab);
 
   // Informs the web client that additional context is available.
   void NotifyAdditionalContext(mojom::AdditionalContextPtr context);
@@ -331,9 +412,6 @@ class Host : public GlicSharingManagerProvider {
   GlicPageHandler* FindPageHandlerForWebUiContents(
       const content::WebContents* webui_contents);
 
-  // Called when a glic guest (webview web contents) is added.
-  void GuestAdded(content::WebContents* guest_contents);
-
   //////////////////////////////////////////////////////////////////////////
   // Methods intended to be used by page handler or web client handler
   //////////////////////////////////////////////////////////////////////////
@@ -341,20 +419,22 @@ class Host : public GlicSharingManagerProvider {
   // Called when a login page was committed in a glic webview.
   void LoginPageCommitted(GlicPageHandler* page_handler);
 
-  // Called when a page handler's web client is created or destroyed.
-  void SetWebClient(GlicWebClientAccess* web_client);
-  void UnsetWebClient(GlicWebClientAccess* web_client);
-  void WebClientInitializeFailed(GlicWebClientAccess* web_client);
+  void WebClientInitialized();
+  void WebClientInitializeFailed();
 
-  void SetContextAccessIndicator(GlicPageHandler*, bool enabled);
+  void SetContextAccessIndicator(bool enabled);
 
   // Informs the host that the WebUi state has changed.
   void WebUiStateChanged(GlicPageHandler* page_handler,
                          mojom::WebUiState new_state);
 
+  // Informs the host that the client failed to become usable, and why.
+  // Repeated errors are not deduplicated; an error after a reload is a
+  // genuinely new event.
+  void ClientLoadErrorOccurred(ClientLoadErrorReason reason);
+
   // Called when the web client changes its mode.
-  void OnInteractionModeChange(GlicPageHandler* page_handler,
-                               mojom::WebClientMode new_mode);
+  void OnInteractionModeChange(mojom::WebClientMode new_mode);
 
   // Called when the microphone status changes in the web client.
   void OnMicrophoneStatusChanged(mojom::MicrophoneStatus status);
@@ -363,60 +443,27 @@ class Host : public GlicSharingManagerProvider {
   // runs when the animation finishes or is destroyed, or soon if the window
   // doesn't exist yet. In this last case `size` will be used for the
   // initial size when creating the widget later.
-  void ResizePanel(GlicPageHandler* page_handler,
-                   const gfx::Size& size,
+  void ResizePanel(const gfx::Size& size,
                    base::TimeDelta duration,
                    base::OnceClosure callback);
 
   // Allows the user to manually resize the widget by dragging. If the widget
   // hasn't been created yet, apply this setting when it is created. No effect
   // if the widget doesn't exist or the feature flag is disabled.
-  void EnableDragResize(GlicPageHandler* page_handler, bool enabled);
-
-  void AttachPanel(GlicPageHandler* page_handler);
-  void DetachPanel(GlicPageHandler* page_handler);
-  void ClosePanel(GlicPageHandler* page_handler);
-  // Sets the areas of the view from which it should be draggable.
-  void SetPanelDraggableAreas(GlicPageHandler* page_handler,
-                              const std::vector<gfx::Rect>& draggable_areas);
+  void SetDragResizeEnabled(bool enabled);
+  void HibernateImpl(bool is_destroying);
+  void AttachPanel();
+  void DetachPanel();
+  void ClosePanel();
 
   // Sets the minimum widget size that the widget will allow the user to resize
   // to.
-  void SetMinimumWidgetSize(GlicPageHandler* page_handler,
-                            const gfx::Size& size);
-
-  void CaptureScreenshot(
-      glic::mojom::WebClientHandler::CaptureScreenshotCallback callback);
+  void SetMinimumWidgetSize(const gfx::Size& size);
 
   // Returns true if the widget is visible.
   bool IsWidgetShowing(GlicWebClientAccess* client) const;
-  // Returns the current panel state.
-  mojom::PanelState GetPanelState(GlicWebClientAccess* client) const;
 
   base::WeakPtr<Host> GetWeakPtr() { return weak_ptr_factory_.GetWeakPtr(); }
-
-  void RequestToShowCredentialSelectionDialog(
-      actor::TaskId task_id,
-      const base::flat_map<std::string, gfx::Image>& icons,
-      const std::vector<actor_login::Credential>& credentials,
-      actor::ActorTaskDelegate::CredentialSelectedCallback callback);
-
-  void RequestToShowUserConfirmationDialog(
-      actor::TaskId task_id,
-      const url::Origin& navigation_origin,
-      bool for_blocklisted_origin,
-      actor::ActorTaskDelegate::UserConfirmationDialogCallback callback);
-
-  void RequestToConfirmNavigation(
-      actor::TaskId task_id,
-      const url::Origin& navigation_origin,
-      actor::ActorTaskDelegate::NavigationConfirmationCallback callback);
-
-  void RequestToShowAutofillSuggestionsDialog(
-      actor::TaskId task_id,
-      std::vector<autofill::ActorFormFillingRequest> requests,
-      base::WeakPtr<actor::AutofillSelectionDialogEventHandler> event_handler,
-      actor::ActorTaskDelegate::AutofillSuggestionSelectedCallback callback);
 
   void FloatingPanelCanAttachChanged(bool can_attach);
 
@@ -426,93 +473,112 @@ class Host : public GlicSharingManagerProvider {
 
   void NotifyActorTaskListRowClicked(int32_t task_id);
 
-  void NotifySkillToInvokeChanged(mojom::SkillPtr skill);
-
-  void Invoke(mojom::InvokeOptionsPtr options, base::OnceClosure callback);
+  virtual void Invoke(mojom::InvokeOptionsPtr options,
+                      base::OnceClosure callback);
   void InvokeWithAutoSubmit(InvokeWithAutoSubmitPasskey auto_submit_passkey,
                             mojom::InvokeOptionsPtr options,
                             base::OnceClosure callback);
 
-  void NotifyContextualSkillsChanged(
-      std::vector<mojom::SkillPreviewPtr> contextual_skill_previews);
-
- private:
-  friend class HostManager;
-
-  void InvokeInternal(mojom::InvokeOptionsPtr options,
-                      base::OnceClosure callback);
-
   void WebUIPageHandlerAdded(GlicPageHandler* page_handler);
   void WebUIPageHandlerRemoved(GlicPageHandler* page_handler);
+
+  class Metrics {
+   public:
+    void OnContentsCreated();
+    void OnContentsDestroyed();
+
+   private:
+    base::TimeTicks contents_creation_time_;
+  };
+
+ private:
+  friend class GlicWebClientManager;
+
+  void UnsetWebClient();
+  void InvokeInternal(mojom::InvokeOptionsPtr options,
+                      base::OnceClosure callback);
+  void OnWebClientStateChanged(mojom::WebClientState state);
+
   GlicKeyedService& glic_service();
   GlicPageHandler* page_handler() const;
   bool IsGlicWebUiHost(content::RenderProcessHost* host) const;
 
-  // Information about the page handler which is cleared when the page handler
-  // goes away.
-  struct PageHandlerInfo {
-    PageHandlerInfo();
-    ~PageHandlerInfo();
-    PageHandlerInfo(PageHandlerInfo&&);
-    PageHandlerInfo& operator=(PageHandlerInfo&&);
-
-    raw_ptr<GlicPageHandler> page_handler = nullptr;
+  struct ClientState {
     // True if the response to PanelWillOpen was received. Cleared when
-    // PanelWasClosed() is called.
+    // PanelWasClosed() is called or when the web client is disconnected.
     bool open_complete = false;
     bool context_access_indicator_enabled = false;
-    raw_ptr<GlicWebClientAccess> web_client = nullptr;
   };
 
   void PanelWillOpenComplete(GlicWebClientAccess* client,
                              mojom::OpenPanelInfoPtr open_info);
-  PageHandlerInfo* FindInfo(GlicPageHandler* handler);
-  const PageHandlerInfo* FindInfo(GlicPageHandler* handler) const {
-    return const_cast<Host*>(this)->FindInfo(handler);
-  }
-  PageHandlerInfo* FindInfoForClient(GlicWebClientAccess* client);
-  PageHandlerInfo* FindInfoForWebUiContents(content::WebContents* web_contents);
-  const PageHandlerInfo* FindInfoForWebUiContents(
-      content::WebContents* web_contents) const {
-    return const_cast<Host*>(this)->FindInfoForWebUiContents(web_contents);
-  }
+  GlicWebClientManager* web_client_manager();
+  const GlicWebClientManager* web_client_manager() const;
+  content::Visibility GetExpectedVisibility() const;
+  void UpdateVisibility();
+
+  // Recomputes `client_load_state_` from `client_load_failed_` and web client
+  // connectivity, notifying observers if it changed.
+  void UpdateClientLoadState();
+
+  void UpdateNativeLoadingState();
+  bool ComputeIsShowingNativeLoading() const;
+  void OnNativeLoadingChanged(bool is_showing);
+  void OnGuestNavigationStarted();
+
+  void OnActiveWebContentsChanged(content::WebContents* new_contents);
 
   raw_ptr<Profile> profile_;
 
+  const GlicProviderChange pending_provider_change_;
+
   // The instance that owns this host.
   raw_ptr<InstanceDelegate> instance_delegate_;
-  // May be null for hosts which are bound to chrome://glic tabs.
+  // Never null, GlicInstance owns this.
   raw_ptr<GlicInstance> glic_instance_;
 
   // Null before `Initialize()` and after `Shutdown()`.
   raw_ptr<EmbedderDelegate> delegate_;
   base::ReentrantObserverList<Observer> observers_;
 
-  // The invocation source if the panel is open. nullopt while the panel is
-  // closed.
+  // The invocation source if the panel was opened. This remains present even
+  // after the panel is closed.
   std::optional<mojom::InvocationSource> invocation_source_;
+  bool panel_open_ = false;
+  // Whether the host is (or was recently) showing on an embedder.
+  bool debounced_visibility_ = false;
+  bool is_manually_resizing_ = false;
   std::optional<PanelWillOpenOptions> pending_panel_open_options_;
+  base::flat_map<mojom::AdditionalContextSource, mojom::AdditionalContextPtr>
+      pending_additional_contexts_;
   mojom::WebUiState primary_webui_state_ = mojom::WebUiState::kUninitialized;
+  // Whether the current client load has failed; set by `SetClientLoadFailed()`
+  // and cleared by `ClearClientLoadFailed()`.
+  bool client_load_failed_ = false;
+  // The cause reported for the current failure, if any; see
+  // `client_load_error_reason()`.
+  std::optional<ClientLoadErrorReason> client_load_error_reason_;
+  // Derived from `client_load_failed_` and web client connectivity.
+  ClientLoadState client_load_state_ = ClientLoadState::kLoading;
   std::optional<mojom::PanelState> pending_panel_state_;
+  ClientState client_state_;
+  bool drag_resize_enabled_ = false;
 
-  // Owns the WebUI contents. May be null for glic hosts in chrome://glic tabs.
-  // Keep profile alive as long as the glic web contents. This object should be
-  // destroyed when the profile needs to be destroyed.
-  std::unique_ptr<WebUIContentsContainer> contents_;
-  std::optional<PageHandlerInfo> handler_info_;
+  Metrics metrics_;
+
+  std::unique_ptr<GlicWebContentsManager> contents_;
+  base::CallbackListSubscription contents_changed_subscription_;
+  base::CallbackListSubscription native_loading_changed_subscription_;
+  bool is_showing_native_loading_ = false;
+  bool login_page_committed_ = false;
+  raw_ptr<GlicPageHandler> page_handler_ = nullptr;
 
   raw_ptr<GlicSharingManagerProvider> sharing_manager_provider_;
 
-  // Responsible for skill update logic.
-  std::unique_ptr<GlicSkillsManager> skills_manager_;
-
-  base::WeakPtr<content::WebContents> web_client_contents_;
-
   mojom::MicrophoneStatus microphone_status_ =
       mojom::MicrophoneStatus::kUnknown;
-
-  HostMetrics metrics_;
-
+  std::optional<content::Visibility> visibility_override_;
+  content::Visibility web_contents_visibility_ = content::Visibility::HIDDEN;
   base::WeakPtrFactory<Host> weak_ptr_factory_{this};
 };
 
@@ -524,15 +590,11 @@ class EmptyEmbedderDelegate : public Host::EmbedderDelegate {
   void Resize(const gfx::Size& size,
               base::TimeDelta duration,
               base::OnceClosure callback) override;
-  void EnableDragResize(bool enabled) override {}
+  void SetDragResizeEnabled(bool enabled) override {}
   void Attach() override {}
   void Detach() override {}
   void ClosePanel() override {}
-  void OnReload() override {}
   void SetMinimumWidgetSize(const gfx::Size& size) override {}
-  void CaptureScreenshot(
-      glic::mojom::WebClientHandler::CaptureScreenshotCallback callback)
-      override;
   bool IsShowing() const override;
   void SwitchConversation(
       glic::mojom::ConversationInfoPtr info,
@@ -544,50 +606,6 @@ class EmptyEmbedderDelegate : public Host::EmbedderDelegate {
       mojom::PanelState(mojom::PanelStateKind::kDetached, std::nullopt);
 };
 
-// Manages hosts. Note, this is a stopgap that will be replaced by something
-// else soon.
-class HostManager {
- public:
-  HostManager(Profile* profile,
-              base::WeakPtr<GlicWindowController> window_controller);
-  ~HostManager();
-
-  void Shutdown();
-
-  // Called when a `GlicPageHandler` is created.
-  void WebUIPageHandlerAdded(GlicPageHandler* page_handler, Host* host);
-  // Called when a `GlicPageHandler` is about to be destroyed.
-  void WebUIPageHandlerRemoved(GlicPageHandler* page_handler);
-
-  // Called when a glic guest (webview web contents) is added.
-  void GuestAdded(content::WebContents* guest_contents);
-
-  // Returns whether `host` is the glic WebUI render process host.
-  bool IsGlicWebUiHost(content::RenderProcessHost* host);
-
-  // Returns whether `contents` is the glic WebUI web contents.
-  bool IsGlicWebUi(content::WebContents* contents);
-
-  // Get pointers to all Hosts, including those for chrome://glic in a tab.
-  std::vector<Host*> GetAllHosts();
-
-  // Returns the host for the given web contents, creating one if necessary
-  // (e.g. if the web contents is a tab).
-  Host* GetOrCreateHostForTab(content::WebContents* web_contents);
-
-  Host* FindHostForTabForTesting(tabs::TabInterface& tab);
-
- private:
-  std::vector<Host*> GetPrimaryHosts();
-  raw_ptr<Profile> profile_;
-  base::WeakPtr<GlicWindowController> window_controller_;
-  std::unique_ptr<EmptyEmbedderDelegate> empty_embedder_delegate_;
-  std::unique_ptr<EmptyInstanceDelegate> instance_delegate_stub_;
-  // Hosts for any unclaimed page handlers, which is approximately limited to
-  // chrome://glic in tabs. These are only important for developers, and do not
-  // need to be fully functional.
-  std::vector<std::unique_ptr<Host>> tab_hosts_;
-};
-
 }  // namespace glic
+
 #endif  // CHROME_BROWSER_GLIC_HOST_HOST_H_

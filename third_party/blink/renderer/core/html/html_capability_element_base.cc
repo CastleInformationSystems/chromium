@@ -17,6 +17,7 @@
 #include "third_party/blink/public/strings/grit/blink_strings.h"
 #include "third_party/blink/public/strings/grit/permission_element_strings.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_permission_state.h"
+#include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
 #include "third_party/blink/renderer/core/css/css_selector.h"
 #include "third_party/blink/renderer/core/css/font_size_functions.h"
 #include "third_party/blink/renderer/core/css/properties/css_property_instances.h"
@@ -24,6 +25,8 @@
 #include "third_party/blink/renderer/core/css/properties/longhands.h"
 #include "third_party/blink/renderer/core/css/resolver/style_resolver.h"
 #include "third_party/blink/renderer/core/css/style_change_reason.h"
+#include "third_party/blink/renderer/core/css/style_color.h"
+#include "third_party/blink/renderer/core/dom/dom_exception.h"
 #include "third_party/blink/renderer/core/dom/dom_node_ids.h"
 #include "third_party/blink/renderer/core/dom/dom_token_list.h"
 #include "third_party/blink/renderer/core/dom/element.h"
@@ -36,7 +39,7 @@
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/frame/csp/content_security_policy.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
-#include "third_party/blink/renderer/core/frame/local_frame_ukm_aggregator.h"
+#include "third_party/blink/renderer/core/frame/local_frame_metrics_aggregator.h"
 #include "third_party/blink/renderer/core/frame/visual_viewport.h"
 #include "third_party/blink/renderer/core/frame/web_feature.h"
 #include "third_party/blink/renderer/core/geometry/dom_rect.h"
@@ -67,6 +70,7 @@
 #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
 #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
+#include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_utf8_adaptor.h"
 #include "ui/gfx/color_utils.h"
 #include "ui/gfx/geometry/rect_conversions.h"
@@ -114,45 +118,16 @@ constexpr float kDefaultMaxPercentRadiusHeight = 50;
 // with the layout in unsupported ways. Additionally, all "table" styles are
 // also not allowed.
 constexpr EDisplay kInvalidDisplayStyles[] = {
-    EDisplay::kContents, EDisplay::kInline,   EDisplay::kListItem,
-    EDisplay::kRuby,     EDisplay::kRubyText,
+    EDisplay::kContents,
+    EDisplay::kInline,
+    EDisplay::kListItem,
+    EDisplay::kInlineListItem,
+    EDisplay::kFlowRootListItem,
+    EDisplay::kInlineFlowRootListItem,
+    EDisplay::kRuby,
+    EDisplay::kBlockRuby,
+    EDisplay::kRubyText,
 };
-
-// Helper to get permission text resource ID for the given map which has only
-// one element.
-uint16_t GetUntranslatedMessageIDSinglePermission(PermissionName name,
-                                                  bool granted,
-                                                  bool is_precise_location) {
-  if (name == PermissionName::VIDEO_CAPTURE) {
-    return granted ? IDS_PERMISSION_REQUEST_CAMERA_ALLOWED
-                   : IDS_PERMISSION_REQUEST_CAMERA;
-  }
-
-  if (name == PermissionName::AUDIO_CAPTURE) {
-    return granted ? IDS_PERMISSION_REQUEST_MICROPHONE_ALLOWED
-                   : IDS_PERMISSION_REQUEST_MICROPHONE;
-  }
-
-  if (name == PermissionName::GEOLOCATION) {
-    if (is_precise_location) {
-      // This element uses precise location.
-      return granted ? IDS_PERMISSION_REQUEST_PRECISE_GEOLOCATION_ALLOWED
-                     : IDS_PERMISSION_REQUEST_PRECISE_GEOLOCATION;
-    }
-    return granted ? IDS_PERMISSION_REQUEST_GEOLOCATION_ALLOWED
-                   : IDS_PERMISSION_REQUEST_GEOLOCATION;
-  }
-
-  return 0;
-}
-
-// Helper to get permission text resource ID for the given map which has
-// multiple elements. Currently we only support "camera microphone" grouped
-// permissions.
-uint16_t GetUntranslatedMessageIDMultiplePermissions(bool granted) {
-  return granted ? IDS_PERMISSION_REQUEST_CAMERA_MICROPHONE_ALLOWED
-                 : IDS_PERMISSION_REQUEST_CAMERA_MICROPHONE;
-}
 
 // Helper to get `PermissionsPolicyFeature` from permission name
 network::mojom::PermissionsPolicyFeature
@@ -294,6 +269,8 @@ HTMLCapabilityElementBase::HTMLCapabilityElementBase(
             document.GetExecutionContext()) ||
         RuntimeEnabledFeatures::UserMediaElementEnabled(
             document.GetExecutionContext()) ||
+        RuntimeEnabledFeatures::CameraAndMicrophoneElementsEnabled(
+            document.GetExecutionContext()) ||
         RuntimeEnabledFeatures::InstallElementEnabled(
             document.GetExecutionContext()));
   SetHasCustomStyleCallbacks();
@@ -345,13 +322,17 @@ void HTMLCapabilityElementBase::OnPermissionStatusInitialized(
 Node::InsertionNotificationRequest HTMLCapabilityElementBase::InsertedInto(
     ContainerNode& insertion_point) {
   HTMLElement::InsertedInto(insertion_point);
+  MaybeRegisterCacheClient();
+  return kInsertionDone;
+}
+
+void HTMLCapabilityElementBase::MaybeRegisterCacheClient() {
   if (!is_cache_registered_ && !permission_descriptors_.empty() &&
       GetExecutionContext()) {
     CachedPermissionStatus::From(GetExecutionContext())
         ->RegisterClient(this, permission_descriptors_);
     is_cache_registered_ = true;
   }
-  return kInsertionDone;
 }
 
 void HTMLCapabilityElementBase::AttachLayoutTree(AttachContext& context) {
@@ -368,7 +349,7 @@ void HTMLCapabilityElementBase::AttachLayoutTree(AttachContext& context) {
         GetDocument(),
         BindRepeating(&HTMLCapabilityElementBase::OnIntersectionChanged,
                       WrapWeakPersistent(this)),
-        LocalFrameUkmAggregator::kPermissionElementIntersectionObserver,
+        LocalFrameMetricsAggregator::kPermissionElementIntersectionObserver,
         IntersectionObserver::Params{
             .margin = {Length::Fixed(kMarginVisibleContent)},
             .margin_target = IntersectionObserver::kApplyMarginToTarget,
@@ -388,6 +369,10 @@ void HTMLCapabilityElementBase::DetachLayoutTree(bool performing_reattach) {
   Element::DetachLayoutTree(performing_reattach);
   if (auto* view = GetDocument().View()) {
     view->UnregisterFromLifecycleNotifications(this);
+  }
+  if (!performing_reattach && intersection_observer_) {
+    intersection_observer_->disconnect();
+    intersection_observer_ = nullptr;
   }
 }
 
@@ -412,10 +397,12 @@ void HTMLCapabilityElementBase::Focus(const FocusParams& params) {
   if (fallback_mode_) {
     return HTMLElement::Focus(params);
   }
-  // This will only apply to `focus` and `blur` JS API. Other focus types (like
+  // This will only apply to script-initiated focusing. Other focus types (like
   // accessibility focusing and manual user focus), will still be permitted as
-  // usual.
-  if (params.type == mojom::blink::FocusType::kScript &&
+  // usual. `FocusTrigger` (rather than `FocusType`) is used because internal
+  // script-driven paths such as dialog.showModal() / popover autofocus reach
+  // this with FocusType::kNone.
+  if (params.focus_trigger == FocusTrigger::kScript &&
       !LocalFrame::HasTransientUserActivation(GetDocument().GetFrame())) {
     return;
   }
@@ -447,9 +434,11 @@ bool HTMLCapabilityElementBase::CanGeneratePseudoElement(PseudoId id) const {
   switch (id) {
     case PseudoId::kPseudoIdAfter:
     case PseudoId::kPseudoIdBefore:
+    case PseudoId::kPseudoIdMarker:
     case PseudoId::kPseudoIdCheckMark:
     case PseudoId::kPseudoIdPickerIcon:
-    case PseudoId::kPseudoIdInterestHint:
+    case PseudoId::kPseudoIdExpandIcon:
+    case PseudoId::kPseudoIdInterestButton:
       return false;
     default:
       return Element::CanGeneratePseudoElement(id);
@@ -494,61 +483,6 @@ uint16_t HTMLCapabilityElementBase::GetTranslatedMessageID(
       .value_or(message_id);
 }
 
-void HTMLCapabilityElementBase::UpdateAppearance() {
-  bool permission_granted;
-  PermissionName permission_name;
-  wtf_size_t permission_count;
-  if (permission_status_map_.size() == 0U) {
-    // Use |permission_descriptors_| instead and assume a "not granted" state.
-    if (permission_descriptors_.size() == 0U) {
-      return;
-    }
-    permission_granted = false;
-    permission_name = permission_descriptors_[0]->name;
-    permission_count = permission_descriptors_.size();
-  } else {
-    CHECK_LE(permission_status_map_.size(), 2u);
-    permission_granted = PermissionsGranted();
-    permission_name = permission_status_map_.begin()->key;
-    permission_count = permission_status_map_.size();
-  }
-
-  UpdateIcon(permission_count == 1 ? permission_name
-                                   : PermissionName::VIDEO_CAPTURE);
-
-  AtomicString language_string = ComputeInheritedLanguage().LowerASCII();
-
-  uint16_t untranslated_message_id =
-      permission_count == 1
-          ? GetUntranslatedMessageIDSinglePermission(
-                permission_name, permission_granted, is_precise_location_)
-          : GetUntranslatedMessageIDMultiplePermissions(permission_granted);
-  uint16_t translated_message_id =
-      GetTranslatedMessageID(untranslated_message_id, language_string);
-  CHECK(translated_message_id);
-  permission_text_span_->setInnerText(
-      GetLocale().QueryString(translated_message_id));
-}
-
-void HTMLCapabilityElementBase::UpdateIcon(PermissionName permission) {
-  PermissionIconType icon_type;
-  switch (permission) {
-    case PermissionName::GEOLOCATION:
-      icon_type = is_precise_location_ ? PermissionIconType::kLocationPrecise
-                                       : PermissionIconType::kLocation;
-      break;
-    case PermissionName::VIDEO_CAPTURE:
-      icon_type = PermissionIconType::kCamera;
-      break;
-    case PermissionName::AUDIO_CAPTURE:
-      icon_type = PermissionIconType::kMicrophone;
-      break;
-    default:
-      return;
-  }
-  permission_internal_icon_->SetIcon(icon_type);
-}
-
 void HTMLCapabilityElementBase::UpdatePermissionStatusAndAppearance() {
   UpdatePermissionStatus();
   PseudoStateChanged(CSSSelector::kPseudoPermissionGranted);
@@ -563,6 +497,40 @@ void HTMLCapabilityElementBase::SetPreciseLocation(bool is_precise_location) {
                              kDefaultDisableTimeout);
   is_precise_location_ = is_precise_location;
   UpdateAppearance();
+}
+
+bool HTMLCapabilityElementBase::IsIconOnly() const {
+  if (IsHTMLInstallElement() || IsHTMLUserMediaElement() ||
+      !RuntimeEnabledFeatures::CapabilityElementIconOnlyModeEnabled(
+          GetDocument().GetExecutionContext())) {
+    return false;
+  }
+  return EqualIgnoringAsciiCase(FastGetAttribute(html_names::kDisplaymodeAttr),
+                                "icon-only");
+}
+
+const String& HTMLCapabilityElementBase::AccessibleLabel() const {
+  return accessible_label_;
+}
+
+void HTMLCapabilityElementBase::SetPermissionText(const String& text) {
+  bool label_changed = accessible_label_ != text;
+  accessible_label_ = text;
+  String displayed_text = IsIconOnly() ? g_empty_string : text;
+  if (permission_text_span_ &&
+      permission_text_span_->textContent() != displayed_text) {
+    permission_text_span_->setInnerText(displayed_text);
+    label_changed = true;
+  }
+  if (label_changed) {
+    if (AXObjectCache* cache = GetDocument().ExistingAXObjectCache()) {
+      if (LayoutObject* layout_object = GetLayoutObject()) {
+        cache->TextChanged(layout_object);
+      } else {
+        cache->MarkElementDirty(this);
+      }
+    }
+  }
 }
 
 void HTMLCapabilityElementBase::UpdatePermissionStatus() {
@@ -584,15 +552,6 @@ void HTMLCapabilityElementBase::UpdatePermissionStatus() {
   }
 }
 
-void HTMLCapabilityElementBase::HandleInstallDataError() {
-  // TODO(crbug.com/481519343): ValidationChange is not what we normally expect
-  // after an interaction error. Revisit how to best surface this for <install>
-  // as a long-term solution (a separate error attribute linked to the install
-  // result, etc.).
-  DisableClickingIndefinitely(DisableReason::kInstallDataError);
-  return;
-}
-
 // static
 String HTMLCapabilityElementBase::DisableReasonToString(DisableReason reason) {
   switch (reason) {
@@ -608,8 +567,6 @@ String HTMLCapabilityElementBase::DisableReasonToString(DisableReason reason) {
       return "invalid style";
     case DisableReason::kAttributeChanged:
       return "an attribute changed";
-    case DisableReason::kInstallDataError:
-      return "web app installation data error";
     case DisableReason::kUnknown:
       NOTREACHED();
   }
@@ -634,8 +591,6 @@ HTMLCapabilityElementBase::DisableReasonToUserInteractionDeniedReason(
       return UserInteractionDeniedReason::kInvalidStyle;
     case DisableReason::kAttributeChanged:
       return UserInteractionDeniedReason::kAttributeChanged;
-    case DisableReason::kInstallDataError:
-      return UserInteractionDeniedReason::kInstallDataError;
     case DisableReason::kUnknown:
       NOTREACHED();
   }
@@ -657,8 +612,6 @@ AtomicString HTMLCapabilityElementBase::DisableReasonToInvalidReasonString(
       return AtomicString("style_invalid");
     case DisableReason::kAttributeChanged:
       return AtomicString("attribute_changed");
-    case DisableReason::kInstallDataError:
-      return AtomicString("install_data_invalid");
     case DisableReason::kUnknown:
       NOTREACHED();
   }
@@ -714,6 +667,23 @@ bool HTMLCapabilityElementBase::MaybeRegisterPageEmbeddedPermissionControl() {
     return false;
   }
 
+  // TODO(crbug.com/493534965): Evaluate sandbox restrictions. In the meantime,
+  // disallow in sandboxed documents. If we
+  // continue to block it in all subframes, we should likely create a new issue
+  // type.
+  if (HasTagName(html_names::kInstallTag) &&
+      GetExecutionContext()->GetSandboxFlags() !=
+          network::mojom::blink::WebSandboxFlags::kNone) {
+    return false;
+  }
+
+  // TODO(crbug.com/490139152): Evaluate <install> support in subframes. If we
+  // continue to block it in all subframes, we should likely create a new issue
+  // type.
+  if (HasTagName(html_names::kInstallTag) && !frame->IsMainFrame()) {
+    return false;
+  }
+
   for (const PermissionDescriptorPtr& descriptor : permission_descriptors_) {
     if (!GetExecutionContext()->IsFeatureEnabled(
             PermissionNameToPermissionsPolicyFeature(descriptor->name))) {
@@ -731,13 +701,25 @@ bool HTMLCapabilityElementBase::MaybeRegisterPageEmbeddedPermissionControl() {
     return false;
   }
 
+  // `CreateEmbeddedPermissionRequestDescriptor()` computes `BoundsInWidget()`,
+  // which forces a synchronous style and layout update. That update can
+  // re-entrantly register this control, detach the frame, or change whether
+  // the element is rendered, so re-verify these conditions afterwards.
+  auto descriptor = CreateEmbeddedPermissionRequestDescriptor();
+  if (embedded_permission_control_receiver_.is_bound()) {
+    return true;
+  }
+  if (!GetDocument().GetFrame() || !IsRendered()) {
+    return false;
+  }
+
   mojo::PendingRemote<EmbeddedPermissionControlClient> client;
   embedded_permission_control_receiver_.Bind(
       client.InitWithNewPipeAndPassReceiver(), GetTaskRunner());
   CHECK(embedded_permission_control_receiver_.is_bound());
   GetPermissionService()->RegisterPageEmbeddedPermissionControl(
-      mojo::Clone(permission_descriptors_),
-      CreateEmbeddedPermissionRequestDescriptor(), std::move(client));
+      mojo::Clone(permission_descriptors_), std::move(descriptor),
+      std::move(client));
   return true;
 }
 
@@ -761,6 +743,14 @@ void HTMLCapabilityElementBase::ParseAttribute(
 
   if (params.name == html_names::kPreciselocationAttr) {
     SetPreciseLocation(params.new_value != nullptr);
+  } else if (params.name == html_names::kDisplaymodeAttr) {
+    if (!IsHTMLInstallElement() && !IsHTMLUserMediaElement() &&
+        RuntimeEnabledFeatures::CapabilityElementIconOnlyModeEnabled(
+            GetDocument().GetExecutionContext()) &&
+        EqualIgnoringAsciiCase(params.old_value, "icon-only") !=
+            EqualIgnoringAsciiCase(params.new_value, "icon-only")) {
+      UpdateAppearance();
+    }
   }
 
   HTMLElement::ParseAttribute(params);
@@ -994,14 +984,32 @@ void HTMLCapabilityElementBase::AdjustStyle(ComputedStyleBuilder& builder) {
     }
   }
 
-  // These webkit-prefixed properties are not supported by the permission
-  // element. But since they are inherited by default, they are passed through
-  // to the internal permission text span, even if they're not on the list of
-  // allowed CSS properties.
+  // These properties are not supported by the permission element. But since
+  // they are inherited by default, they are passed through to the internal
+  // permission text span, even if they're not on the list of allowed CSS
+  // properties.
   // Reset them here to avoid any side effects.
   builder.ResetTextStrokeWidth();
   builder.ResetTextFillColor();
   builder.ResetTextStrokeColor();
+  // TODO(crbug.com/560222073): Handle vertical writing mode properly.
+  builder.ResetWritingMode();
+  builder.ResetTextOrientation();
+  builder.ResetTextCombine();
+  builder.UpdateFontOrientation();
+
+  // Reset inherited SVG marker properties so ancestors cannot attach arbitrary
+  // <marker> graphics onto the internal permission icon's SVG path vertices.
+  builder.SetMarkerStartResource(nullptr);
+  builder.SetMarkerMidResource(nullptr);
+  builder.SetMarkerEndResource(nullptr);
+
+  // To prevent CSS :visited history leaks and ensure the button remains
+  // fully legible and active in all states, we force the element to pretend
+  // it is not inside a visited link. This automatically makes all
+  // VisitedDependentColor() lookups fall back to the unvisited colors,
+  // future-proofing against new CSS visited colors being added.
+  builder.SetInsideLink(EInsideLink::kNotInsideLink);
 }
 
 void HTMLCapabilityElementBase::DidRecalcStyle(const StyleRecalcChange change) {
@@ -1017,21 +1025,15 @@ void HTMLCapabilityElementBase::DidRecalcStyle(const StyleRecalcChange change) {
   }
   EnableClickingAfterDelay(DisableReason::kInvalidStyle,
                            kDefaultDisableTimeout);
-  gfx::Rect intersection_rect =
-      ComputeIntersectionRectWithViewport(GetDocument().GetPage());
-  if (intersection_rect_.has_value() &&
-      intersection_rect_.value() != intersection_rect) {
-    DisableClickingTemporarily(DisableReason::kIntersectionWithViewportChanged,
-                               kDefaultDisableTimeout);
-  }
-  intersection_rect_ = intersection_rect;
+  RefreshCachedIntersectionWithViewport();
 }
 
 void HTMLCapabilityElementBase::HandleActivation(Event& event,
                                                  base::OnceClosure on_success) {
   event.SetDefaultHandled();
   if (event.IsFullyTrusted() ||
-      RuntimeEnabledFeatures::BypassPepcSecurityForTestingEnabled()) {
+      RuntimeEnabledFeatures::BypassPepcSecurityForTestingEnabled() ||
+      WebTestSupport::IsRunningWebTest()) {
     // TODO(crbug.com/352496162): After confirming all permission requests
     // eventually call |OnEmbeddedPermissionsDecided|, block multiple
     // permission requests when one is in progress, instead of temporairly
@@ -1044,6 +1046,7 @@ void HTMLCapabilityElementBase::HandleActivation(Event& event,
           protocol::Audits::PermissionElementIssueTypeEnum::RequestInProgress,
           GetType(), /*is_warning=*/false);
       RecordPermissionElementUserInteractionAccepted(TagQName(), false);
+      OnActivationFailed("A permission request is already in progress.");
       return;
     }
 
@@ -1052,6 +1055,8 @@ void HTMLCapabilityElementBase::HandleActivation(Event& event,
                                                    is_user_interaction_enabled);
     if (is_user_interaction_enabled) {
       std::move(on_success).Run();
+    } else {
+      OnActivationFailed(GetActivationErrorMessage());
     }
   } else {
     // For automated testing purposes this behavior can be overridden by
@@ -1065,7 +1070,66 @@ void HTMLCapabilityElementBase::HandleActivation(Event& event,
 
     RecordPermissionElementUserInteractionDeniedReason(
         TagQName(), UserInteractionDeniedReason::kUntrustedEvent);
+    OnActivationFailed(
+        "The permission element activation must be triggered by a user "
+        "gesture.");
   }
+}
+
+String HTMLCapabilityElementBase::GetActivationErrorMessage() const {
+  String error_message = "The permission element is disabled.";
+
+  if (permission_descriptors_.empty()) {
+    error_message = "The permission element is not fully initialized.";
+  } else if (!is_registered_in_browser_process_) {
+    error_message =
+        "The permission element is not registered in the browser process.";
+  } else if (!clicking_disabled_reasons_.empty()) {
+    Vector<String> reasons;
+    for (const auto& it : clicking_disabled_reasons_) {
+      reasons.push_back(DisableReasonToString(it.key));
+    }
+    StringBuilder builder;
+    builder.Append("The permission element is disabled due to: ");
+    for (wtf_size_t i = 0; i < reasons.size(); ++i) {
+      if (i > 0) {
+        builder.Append(", ");
+      }
+      builder.Append(reasons[i]);
+    }
+    builder.Append(".");
+    error_message = builder.ToString();
+  }
+
+  return error_message;
+}
+
+bool HTMLCapabilityElementBase::HasActivationBehavior() const {
+  if (!RuntimeEnabledFeatures::CleanUpActivationBehaviorEnabled()) {
+    return false;
+  }
+  return !fallback_mode_;
+}
+
+void HTMLCapabilityElementBase::RunActivationBehavior(
+    Event& event,
+    EventDispatchHandlingState* handling_state) {
+  if (!RuntimeEnabledFeatures::CleanUpActivationBehaviorEnabled()) {
+    HTMLElement::RunActivationBehavior(event, handling_state);
+    return;
+  }
+  if (event.defaultPrevented() || event.DefaultHandled()) {
+    return;
+  }
+  if (fallback_mode_) {
+    HTMLElement::RunActivationBehavior(event, handling_state);
+    return;
+  }
+
+  HandleActivation(
+      event,
+      blink::BindOnce(&HTMLCapabilityElementBase::RequestPageEmbededPermissions,
+                      WrapWeakPersistent(this)));
 }
 
 void HTMLCapabilityElementBase::DefaultEventHandler(Event& event) {
@@ -1074,7 +1138,8 @@ void HTMLCapabilityElementBase::DefaultEventHandler(Event& event) {
     return;
   }
 
-  if (event.type() == event_type_names::kDOMActivate) {
+  if (!RuntimeEnabledFeatures::CleanUpActivationBehaviorEnabled() &&
+      event.type() == event_type_names::kDOMActivate) {
     HandleActivation(
         event, blink::BindOnce(
                    &HTMLCapabilityElementBase::RequestPageEmbededPermissions,
@@ -1094,9 +1159,15 @@ void HTMLCapabilityElementBase::RequestPageEmbededPermissions() {
   CHECK_LE(permission_descriptors_.size(), 2U);
   pending_request_created_ = base::TimeTicks::Now();
 
+  // `CreateEmbeddedPermissionRequestDescriptor()` forces a synchronous layout
+  // update, which may detach the frame or make the element unrendered.
+  auto descriptor = CreateEmbeddedPermissionRequestDescriptor();
+  if (!GetDocument().GetFrame() || !IsRendered()) {
+    return;
+  }
+
   GetPermissionService()->RequestPageEmbeddedPermission(
-      mojo::Clone(permission_descriptors_),
-      CreateEmbeddedPermissionRequestDescriptor(),
+      mojo::Clone(permission_descriptors_), std::move(descriptor),
       BindOnce(&HTMLCapabilityElementBase::OnEmbeddedPermissionsDecided,
                WrapWeakPersistent(this)));
 }
@@ -1210,6 +1281,31 @@ bool HTMLCapabilityElementBase::IsClickingEnabled() {
     return true;
   }
 
+  // TODO(crbug.com/493534965): Evaluate <install> support in sandboxed
+  // contexts. For now, check this before `is_registered_in_browser_process_`
+  // so we don't fall through to SecurityChecksFailed, which DevTools
+  // maps to a misleading "quota exceeded" message.
+  if (HasTagName(html_names::kInstallTag) &&
+      GetExecutionContext()->GetSandboxFlags() !=
+          network::mojom::blink::WebSandboxFlags::kNone) {
+    RecordPermissionElementUserInteractionDeniedReason(
+        TagQName(), UserInteractionDeniedReason::kFailedOrHasNotBeenRegistered);
+    return false;
+  }
+
+  if (LocalFrame* frame = GetDocument().GetFrame()) {
+    // TODO(crbug.com/490139152): Evaluate <install> support in subframes.
+    // For now, check this before `is_registered_in_browser_process_`
+    // so we don't fall through to SecurityChecksFailed, which DevTools
+    // maps to a misleading "quota exceeded" message.
+    if (HasTagName(html_names::kInstallTag) && !frame->IsMainFrame()) {
+      RecordPermissionElementUserInteractionDeniedReason(
+          TagQName(),
+          UserInteractionDeniedReason::kFailedOrHasNotBeenRegistered);
+      return false;
+    }
+  }
+
   if (!is_registered_in_browser_process_) {
     AuditsIssue::ReportPermissionElementIssue(
         GetExecutionContext(), GetDomNodeId(),
@@ -1250,8 +1346,8 @@ void HTMLCapabilityElementBase::DisableClickingTemporarily(
   base::TimeTicks timeout_time = base::TimeTicks::Now() + duration;
 
   // If there is already an entry that expires later, keep the existing one.
-  if (clicking_disabled_reasons_.Contains(reason) &&
-      clicking_disabled_reasons_.at(reason) > timeout_time) {
+  if (auto it = clicking_disabled_reasons_.find(reason);
+      it != clicking_disabled_reasons_.end() && it->value > timeout_time) {
     return;
   }
 
@@ -1307,6 +1403,19 @@ HTMLCapabilityElementBase::GetClickingEnabledState() const {
         return {false, AtomicString("illegal_subframe")};
       }
     }
+
+    // TODO(crbug.com/493534965): Evaluate <install> support in sandboxed
+    // contexts.
+    if (HasTagName(html_names::kInstallTag) &&
+        GetExecutionContext()->GetSandboxFlags() !=
+            network::mojom::blink::WebSandboxFlags::kNone) {
+      return {false, AtomicString("illegal_sandbox")};
+    }
+
+    // TODO(crbug.com/490139152): Evaluate <install> support in subframes.
+    if (HasTagName(html_names::kInstallTag) && !frame->IsMainFrame()) {
+      return {false, AtomicString("illegal_subframe")};
+    }
   }
 
   if (!is_registered_in_browser_process_) {
@@ -1335,27 +1444,23 @@ HTMLCapabilityElementBase::GetClickingEnabledState() const {
 
 void HTMLCapabilityElementBase::RefreshDisableReasonsAndUpdateTimer() {
   base::TimeTicks now = base::TimeTicks::Now();
+  clicking_disabled_reasons_.erase_if(
+      [&now](const auto& it) { return it.value <= now; });
+
   base::TimeTicks max_time_ticks = base::TimeTicks::Min();
   DisableReason reason = DisableReason::kUnknown;
-  HashMap<DisableReason, base::TimeTicks> swap_clicking_disabled_reasons;
-  for (auto it = clicking_disabled_reasons_.begin();
-       it != clicking_disabled_reasons_.end(); ++it) {
-    if (it->value == base::TimeTicks::Max()) {
-      StopTimerDueToIndefiniteReason(it->key);
+  for (const auto& it : clicking_disabled_reasons_) {
+    if (it.value == base::TimeTicks::Max()) {
+      StopTimerDueToIndefiniteReason(it.key);
       return;
     }
 
-    if (it->value < now) {
+    if (it.value <= max_time_ticks) {
       continue;
     }
 
-    swap_clicking_disabled_reasons.Set(it->key, it->value);
-    if (it->value <= max_time_ticks) {
-      continue;
-    }
-
-    max_time_ticks = it->value;
-    reason = it->key;
+    max_time_ticks = it.value;
+    reason = it.key;
   }
   // Restart the timer to match with  "longest alive, not indefinitely disabling
   // reason". That's the one has the max timeticks on
@@ -1365,7 +1470,6 @@ void HTMLCapabilityElementBase::RefreshDisableReasonsAndUpdateTimer() {
                                                           max_time_ticks - now);
   }
 
-  clicking_disabled_reasons_.swap(swap_clicking_disabled_reasons);
   MaybeDispatchValidationChangeEvent();
 }
 
@@ -1381,10 +1485,7 @@ void HTMLCapabilityElementBase::OnIntersectionChanged(
   // bound is clipped by the viewport or styling effects). In this case, the
   // `isVisible` false means the element is occluded by something else or has
   // distorted visual effect applied.
-  // Note: It's unlikely we'll encounter an empty target rectangle (height or
-  // width is 0), but if it happens, we can consider the element as visible.
-  if (!latest_observation->isVisible() &&
-      !latest_observation->GetGeometry().TargetRect().IsEmpty()) {
+  if (!latest_observation->isVisible()) {
     new_intersection_visibility =
         latest_observation->intersectionRatio() >= kIntersectionThreshold
             ? IntersectionVisibility::kOccludedOrDistorted
@@ -1581,21 +1682,19 @@ LengthSize HTMLCapabilityElementBase::AdjustedPercentBoundedRadius(
   return adjusted_length_size;
 }
 
+void HTMLCapabilityElementBase::DidFinishLayout() {
+  // Runs after the layout phase of every lifecycle update beyond LayoutClean,
+  // including those that only target PrePaintClean (e.g. for input hit-testing)
+  // where DidFinishLifecycleUpdate is not dispatched.
+  RefreshCachedIntersectionWithViewport();
+}
+
 void HTMLCapabilityElementBase::DidFinishLifecycleUpdate(
     const LocalFrameView& local_frame_view) {
-  // This code monitors the stability of the HTMLCapabilityElementBase and
-  // temporarily disables the element if it detects an unstable state.
-  // "Unstable state" in this context occurs when the intersection rectangle
-  // between the viewport and the element's layout box changes, indicating that
-  // the element has been moved or resized.
-  gfx::Rect intersection_rect = ComputeIntersectionRectWithViewport(
-      local_frame_view.GetFrame().GetPage());
-  if (intersection_rect_.has_value() &&
-      intersection_rect_.value() != intersection_rect) {
-    DisableClickingTemporarily(DisableReason::kIntersectionWithViewportChanged,
-                               kDefaultDisableTimeout);
-  }
-  intersection_rect_ = intersection_rect;
+  // Re-check after all lifecycle phases have completed, since the intersection
+  // rect may also depend on state that changes after layout (e.g. scroll
+  // offsets adjusted during pre-paint).
+  RefreshCachedIntersectionWithViewport();
 
   if (IsRendered()) {
     MaybeRegisterPageEmbeddedPermissionControl();
@@ -1626,12 +1725,28 @@ gfx::Rect HTMLCapabilityElementBase::ComputeIntersectionRectWithViewport(
   return IntersectRects(viewport_in_root_frame, ToEnclosingRect(rect));
 }
 
+void HTMLCapabilityElementBase::RefreshCachedIntersectionWithViewport() {
+  // This code monitors the stability of the HTMLCapabilityElementBase and
+  // temporarily disables the element if it detects an unstable state.
+  // "Unstable state" in this context occurs when the intersection rectangle
+  // between the viewport and the element's layout box changes, indicating that
+  // the element has been moved or resized.
+  gfx::Rect intersection_rect =
+      ComputeIntersectionRectWithViewport(GetDocument().GetPage());
+  if (intersection_rect_.has_value() &&
+      intersection_rect_.value() != intersection_rect) {
+    DisableClickingTemporarily(DisableReason::kIntersectionWithViewportChanged,
+                               kDefaultDisableTimeout);
+  }
+  intersection_rect_ = intersection_rect;
+}
+
 std::optional<base::TimeDelta>
 HTMLCapabilityElementBase::GetRecentlyAttachedTimeoutRemaining() const {
   base::TimeTicks now = base::TimeTicks::Now();
   auto it = clicking_disabled_reasons_.find(
       DisableReason::kRecentlyAttachedToLayoutTree);
-  if (it == clicking_disabled_reasons_.end()) {
+  if (it == clicking_disabled_reasons_.end() || it->value <= now) {
     return std::nullopt;
   }
 

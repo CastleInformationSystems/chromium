@@ -4,6 +4,7 @@
 
 #include "chromecast/media/cdm/cast_cdm.h"
 
+#include <array>
 #include <memory>
 #include <utility>
 
@@ -30,7 +31,7 @@ constexpr size_t kKeyStatusCount =
 class CastCdmContextImpl : public CastCdmContext {
  public:
   explicit CastCdmContextImpl(CastCdm* cast_cdm) : cast_cdm_(cast_cdm) {
-    DCHECK(cast_cdm_);
+    CHECK(cast_cdm_, base::NotFatalUntil::M163);
   }
 
   CastCdmContextImpl(const CastCdmContextImpl&) = delete;
@@ -102,7 +103,7 @@ CastCdm::CastCdm(MediaResourceTracker* media_resource_tracker)
 }
 
 CastCdm::~CastCdm() {
-  DCHECK(thread_checker_.CalledOnValidThread());
+  CHECK(thread_checker_.CalledOnValidThread(), base::NotFatalUntil::M163);
 }
 
 void CastCdm::Initialize(
@@ -110,7 +111,7 @@ void CastCdm::Initialize(
     const ::media::SessionClosedCB& session_closed_cb,
     const ::media::SessionKeysChangeCB& session_keys_change_cb,
     const ::media::SessionExpirationUpdateCB& session_expiration_update_cb) {
-  DCHECK(thread_checker_.CalledOnValidThread());
+  CHECK(thread_checker_.CalledOnValidThread(), base::NotFatalUntil::M163);
 
   if (media_resource_tracker_) {
     media_resource_usage_ = std::make_unique<MediaResourceTracker::ScopedUsage>(
@@ -161,16 +162,17 @@ void CastCdm::OnSessionKeysChange(const std::string& session_id,
                                   ::media::CdmKeysInfo keys_info) {
   logging::LogMessage log_message(__FILE__, __LINE__, logging::LOGGING_INFO);
   log_message.stream() << "keystatuseschange ";
-  int status_count[kKeyStatusCount] = {};
+  std::array<int, kKeyStatusCount> status_count = {};
   for (const auto& key_info : keys_info) {
-    UNSAFE_TODO(status_count[key_info->status])++;
+    size_t status_idx = static_cast<size_t>(key_info->status);
+    status_count[status_idx]++;
   }
-  for (int i = 0; i != ::media::CdmKeyInformation::KEY_STATUS_MAX; ++i) {
-    if (UNSAFE_TODO(status_count[i]) == 0) {
+  for (size_t i = 0; i < status_count.size(); ++i) {
+    if (status_count[i] == 0) {
       continue;
     }
-    log_message.stream() << UNSAFE_TODO(status_count[i]) << " "
-                         << static_cast<KeyStatus>(i) << " ";
+    log_message.stream() << status_count[i] << " " << static_cast<KeyStatus>(i)
+                         << " ";
   }
 
   session_keys_change_cb_.Run(session_id, newly_usable_keys,
@@ -189,7 +191,7 @@ void CastCdm::OnSessionExpirationUpdate(const std::string& session_id,
 
 void CastCdm::KeyIdAndKeyPairsToInfo(const ::media::KeyIdAndKeyPairs& keys,
                                      ::media::CdmKeysInfo* keys_info) {
-  DCHECK(keys_info);
+  CHECK(keys_info, base::NotFatalUntil::M163);
   for (const std::pair<std::string, std::string>& key : keys) {
     keys_info->push_back(std::make_unique<::media::CdmKeyInformation>(
         key.first, ::media::CdmKeyInformation::USABLE, 0));

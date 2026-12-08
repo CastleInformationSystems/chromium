@@ -18,6 +18,7 @@
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/metrics/user_action_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
@@ -32,13 +33,20 @@
 #include "chrome/browser/ui/page_info/chrome_page_info_ui_delegate.h"
 #include "chrome/browser/usb/usb_chooser_context.h"
 #include "chrome/browser/usb/usb_chooser_context_factory.h"
+#include "chrome/common/chrome_features.h"
+#include "chrome/common/pref_names.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
+#include "components/content_settings/core/browser/content_settings_uma_util.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
+#include "components/content_settings/core/browser/permission_settings_info.h"
+#include "components/content_settings/core/browser/permission_settings_registry.h"
 #include "components/content_settings/core/common/content_settings.h"
 #include "components/content_settings/core/common/content_settings_constraints.h"
 #include "components/content_settings/core/common/content_settings_types.h"
+#include "components/content_settings/core/common/content_settings_utils.h"
+#include "components/content_settings/core/common/features.h"
 #include "components/infobars/content/content_infobar_manager.h"
 #include "components/infobars/core/infobar.h"
 #include "components/page_info/core/features.h"
@@ -46,17 +54,25 @@
 #include "components/permissions/features.h"
 #include "components/permissions/permission_decision_auto_blocker.h"
 #include "components/permissions/permission_recovery_success_rate_tracker.h"
+#include "components/permissions/permission_request_manager.h"
+#include "components/permissions/test/mock_permission_prompt_factory.h"
+#include "components/permissions/test/mock_permission_request.h"
+#include "components/prefs/pref_service.h"
+#include "components/privacy_sandbox/privacy_sandbox_features.h"
 #include "components/privacy_sandbox/privacy_sandbox_prefs.h"
 #include "components/safe_browsing/buildflags.h"
-#include "components/safe_browsing/core/browser/safe_browsing_metrics_collector.h"
+#include "components/safe_browsing/core/browser/metrics_collector/safe_browsing_metrics_collector.h"
 #include "components/security_interstitials/content/stateful_ssl_host_state_delegate.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/subresource_filter/content/browser/subresource_filter_content_settings_manager.h"
 #include "components/subresource_filter/content/browser/subresource_filter_profile_context.h"
+#include "components/tabs/public/mock_tab_interface.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/ssl_host_state_delegate.h"
 #include "content/public/browser/ssl_status.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/test/web_contents_tester.h"
+#include "media/base/media_switches.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "net/base/features.h"
 #include "net/base/net_errors.h"
@@ -77,12 +93,8 @@
 
 #if BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/android/android_theme_resources.h"
-#include "media/base/media_switches.h"
 #else
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
-#include "chrome/common/pref_names.h"
-#include "components/prefs/pref_service.h"
-#include "media/base/media_switches.h"
 #endif
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -126,9 +138,6 @@ class MockPageInfoUI : public PageInfoUI {
   MOCK_METHOD(void, SetPermissionInfoStub, ());
   MOCK_METHOD(void, SetIdentityInfo, (const IdentityInfo& identity_info));
   MOCK_METHOD(void, SetPageFeatureInfo, (const PageFeatureInfo& info));
-  MOCK_METHOD(void,
-              SetAdPersonalizationInfo,
-              (const AdPersonalizationInfo& info));
 
   void SetPermissionInfo(
       const PermissionInfoList& permission_info_list,
@@ -155,11 +164,13 @@ class PageInfoTest : public ChromeRenderViewHostTestHarness {
     // TODO(crbug.com/40231917): Fix tests and enable the feature.
     scoped_feature_list_.InitWithFeatures(
         {
+    // Enabled features
 #if !BUILDFLAG(IS_ANDROID)
             features::kFileSystemAccessPersistentPermissions,
 #endif
         },
-        {});
+        {// Disabled features
+         privacy_sandbox::kPrivacySandboxAdPrivacyUxDeprecation});
 
     ChromeRenderViewHostTestHarness::SetUp();
 
@@ -186,9 +197,9 @@ class PageInfoTest : public ChromeRenderViewHostTestHarness {
   void TearDown() override {
     ASSERT_TRUE(page_info_ || incognito_page_info_)
         << "No PageInfo instance created.";
-    incognito_web_contents_.reset();
     page_info_.reset();
     incognito_page_info_.reset();
+    incognito_web_contents_.reset();
     ChromeRenderViewHostTestHarness::TearDown();
   }
 
@@ -269,6 +280,21 @@ class PageInfoTest : public ChromeRenderViewHostTestHarness {
       page_info_->InitializeUiState(mock_ui(), run_loop.QuitClosure());
       run_loop.Run();
     }
+    return page_info_.get();
+  }
+
+  // Creates `page_info_` for the given `surface`. Must be called at most once
+  // per test, before any call to `page_info()`.
+  PageInfo* CreatePageInfoWithSurface(PageInfo::Surface surface) {
+    CHECK(!page_info_);
+    auto delegate = std::make_unique<ChromePageInfoDelegate>(web_contents());
+    delegate->SetSecurityStateForTests(security_level_,
+                                       visible_security_state_);
+    page_info_ = std::make_unique<PageInfo>(std::move(delegate), web_contents(),
+                                            url(), surface);
+    base::RunLoop run_loop;
+    page_info_->InitializeUiState(mock_ui(), run_loop.QuitClosure());
+    run_loop.Run();
     return page_info_.get();
   }
 
@@ -373,9 +399,7 @@ TEST_F(PageInfoTest, PermissionStringsHaveMidSentenceVersion) {
       case ContentSettingsType::MIDI_SYSEX:
       case ContentSettingsType::NFC:
       case ContentSettingsType::USB_GUARD:
-#if !BUILDFLAG(IS_ANDROID)
       case ContentSettingsType::HID_GUARD:
-#endif
         EXPECT_EQ(normal, mid_sentence);
         break;
 #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
@@ -404,17 +428,23 @@ TEST_F(PageInfoTest, NonFactoryDefaultAndRecentlyChangedPermissionsShown) {
   // Geolocation is always allowed to pass through to Android-specific logic to
   // check for DSE settings (so expect 1 item), but isn't actually shown later
   // on because this test isn't testing with a default search engine origin.
-  expected_visible_permissions.insert(ContentSettingsType::GEOLOCATION);
+  expected_visible_permissions.insert(
+      content_settings::GeolocationContentSettingsType());
 #endif
   ExpectPermissionInfoList(expected_visible_permissions,
                            last_permission_info_list());
 
   // Change some default-ask settings away from the default.
-  page_info()->OnSitePermissionChanged(ContentSettingsType::GEOLOCATION,
-                                       CONTENT_SETTING_ALLOW,
-                                       /*requesting_origin=*/std::nullopt,
-                                       /*is_one_time=*/false);
-  expected_visible_permissions.insert(ContentSettingsType::GEOLOCATION);
+  page_info()->OnSitePermissionChanged(
+      content_settings::GeolocationContentSettingsType(),
+      content_settings::PermissionSettingsRegistry::GetInstance()
+          ->Get(content_settings::GeolocationContentSettingsType())
+          ->delegate()
+          .ToPermissionSetting(CONTENT_SETTING_ALLOW),
+      /*requesting_origin=*/std::nullopt,
+      /*is_one_time=*/false);
+  expected_visible_permissions.insert(
+      content_settings::GeolocationContentSettingsType());
   page_info()->OnSitePermissionChanged(ContentSettingsType::NOTIFICATIONS,
                                        CONTENT_SETTING_ALLOW,
                                        /*requesting_origin=*/std::nullopt,
@@ -555,11 +585,18 @@ class PageInfoUnusedPermissionRevocationForAllSurfacesTest
 
 TEST_F(PageInfoUnusedPermissionRevocationForAllSurfacesTest,
        OnSitePermissionChanged_LastVisited_EligibleType) {
+  const content_settings::PermissionSettingsInfo* geolocation_info =
+      content_settings::PermissionSettingsRegistry::GetInstance()->Get(
+          content_settings::GeolocationContentSettingsType());
+  PermissionSetting allow_setting =
+      geolocation_info->delegate().ToPermissionSetting(CONTENT_SETTING_ALLOW);
+  PermissionSetting block_setting =
+      geolocation_info->delegate().ToPermissionSetting(CONTENT_SETTING_BLOCK);
   {
     // Simulate the user switching toggle to "Allow".
-    page_info()->OnSitePermissionChanged(ContentSettingsType::GEOLOCATION,
-                                         CONTENT_SETTING_ALLOW, std::nullopt,
-                                         false);
+    page_info()->OnSitePermissionChanged(
+        content_settings::GeolocationContentSettingsType(), allow_setting,
+        std::nullopt, false);
 
     // Verify that `last_visited` was recorded and lies within the past 7 days.
     //
@@ -569,21 +606,23 @@ TEST_F(PageInfoUnusedPermissionRevocationForAllSurfacesTest,
     // components/content_settings/core/browser/content_settings_utils.cc
     content_settings::SettingInfo info;
     base::Time now = base::Time::Now();
-    map_->GetWebsiteSetting(url(), url(), ContentSettingsType::GEOLOCATION,
-                            &info);
+    map_->GetPermissionSetting(
+        url(), url(), content_settings::GeolocationContentSettingsType(),
+        &info);
     EXPECT_GE(info.metadata.last_visited(), now - base::Days(7));
     EXPECT_LE(info.metadata.last_visited(), now);
   }
   {
     // Simulate the user switching toggle to "Block".
-    page_info()->OnSitePermissionChanged(ContentSettingsType::GEOLOCATION,
-                                         CONTENT_SETTING_BLOCK, std::nullopt,
-                                         false);
+    page_info()->OnSitePermissionChanged(
+        content_settings::GeolocationContentSettingsType(), block_setting,
+        std::nullopt, false);
 
     // Verify that 'last_visited` is not recorded unless the value is ALLOW.
     content_settings::SettingInfo info;
-    map_->GetContentSetting(url(), url(), ContentSettingsType::GEOLOCATION,
-                            &info);
+    map_->GetPermissionSetting(
+        url(), url(), content_settings::GeolocationContentSettingsType(),
+        &info);
     EXPECT_EQ(base::Time(), info.metadata.last_visited());
   }
 }
@@ -610,15 +649,21 @@ TEST_F(PageInfoUnusedPermissionRevocationForAllSurfacesTest,
       permissions::features::
           kSafetyHubUnusedPermissionRevocationForAllSurfaces);
 
+  const content_settings::PermissionSettingsInfo* geolocation_info =
+      content_settings::PermissionSettingsRegistry::GetInstance()->Get(
+          content_settings::GeolocationContentSettingsType());
+  PermissionSetting allow_setting =
+      geolocation_info->delegate().ToPermissionSetting(CONTENT_SETTING_ALLOW);
+
   // Simulate the user switching toggle to "Allow".
-  page_info()->OnSitePermissionChanged(ContentSettingsType::GEOLOCATION,
-                                       CONTENT_SETTING_ALLOW, std::nullopt,
-                                       false);
+  page_info()->OnSitePermissionChanged(
+      content_settings::GeolocationContentSettingsType(), allow_setting,
+      std::nullopt, false);
 
   // Verify that `last_visited` is not recorded when the feature is off.
   content_settings::SettingInfo info;
-  map_->GetContentSetting(url(), url(), ContentSettingsType::GEOLOCATION,
-                          &info);
+  map_->GetPermissionSetting(
+      url(), url(), content_settings::GeolocationContentSettingsType(), &info);
   EXPECT_EQ(base::Time(), info.metadata.last_visited());
 }
 
@@ -644,7 +689,8 @@ TEST_F(PageInfoTest, StorageAccessGrantsAreFiltered) {
   // Geolocation is always allowed to pass through to Android-specific logic to
   // check for DSE settings (so expect 1 item), but isn't actually shown later
   // on because this test isn't testing with a default search engine origin.
-  expected_visible_permissions.insert(ContentSettingsType::GEOLOCATION);
+  expected_visible_permissions.insert(
+      content_settings::GeolocationContentSettingsType());
 #endif
   ExpectPermissionInfoList(expected_visible_permissions,
                            last_permission_info_list());
@@ -672,7 +718,8 @@ TEST_F(PageInfoTest, StorageAccessGrantsDisplayedWhenDefaultBlocked) {
   // Geolocation is always allowed to pass through to Android-specific logic to
   // check for DSE settings (so expect 1 item), but isn't actually shown later
   // on because this test isn't testing with a default search engine origin.
-  expected_visible_permissions.insert(ContentSettingsType::GEOLOCATION);
+  expected_visible_permissions.insert(
+      content_settings::GeolocationContentSettingsType());
 #endif
   ExpectPermissionInfoList(expected_visible_permissions,
                            last_permission_info_list());
@@ -702,38 +749,8 @@ class PageInfoRelatedWebsiteSetsTest : public PageInfoTest {
   }
 };
 
-TEST_F(PageInfoRelatedWebsiteSetsTest, ShowAutograntedRWSPermissions) {
-  std::set<ContentSettingsType> expected_visible_permissions;
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(
-      permissions::features::kShowRelatedWebsiteSetsPermissionGrants);
-  SetURL("https://firstparty.com");
-  constexpr char kToplevelURL[] = "https://firstparty.com";
-  constexpr char kEmbeddedURL[] = "https://embedded.com";
-  auto* map = HostContentSettingsMapFactory::GetForProfile(profile());
-  content_settings::ContentSettingConstraints constraint;
-  constraint.set_session_model(content_settings::mojom::SessionModel::DURABLE);
-  constraint.set_decided_by_related_website_sets(true);
-  map->SetContentSettingDefaultScope(GURL(kEmbeddedURL), GURL(kToplevelURL),
-                                     ContentSettingsType::STORAGE_ACCESS,
-                                     CONTENT_SETTING_BLOCK, constraint);
-  page_info()->PresentSitePermissionsForTesting();
-  expected_visible_permissions.insert(ContentSettingsType::STORAGE_ACCESS);
-#if BUILDFLAG(IS_ANDROID)
-  // Geolocation is always allowed to pass through to Android-specific logic to
-  // check for DSE settings (so expect 1 item), but isn't actually shown later
-  // on because this test isn't testing with a default search engine origin.
-  expected_visible_permissions.insert(ContentSettingsType::GEOLOCATION);
-#endif
-  ExpectPermissionInfoList(expected_visible_permissions,
-                           last_permission_info_list());
-}
-
 TEST_F(PageInfoRelatedWebsiteSetsTest, HideAutograntedRWSPermissions) {
   std::set<ContentSettingsType> expected_visible_permissions;
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(
-      permissions::features::kShowRelatedWebsiteSetsPermissionGrants);
   SetURL("https://firstparty.com");
   constexpr char kToplevelURL[] = "https://firstparty.com";
   constexpr char kEmbeddedURL[] = "https://embedded.com";
@@ -749,7 +766,8 @@ TEST_F(PageInfoRelatedWebsiteSetsTest, HideAutograntedRWSPermissions) {
   // Geolocation is always allowed to pass through to Android-specific logic to
   // check for DSE settings (so expect 1 item), but isn't actually shown later
   // on because this test isn't testing with a default search engine origin.
-  expected_visible_permissions.insert(ContentSettingsType::GEOLOCATION);
+  expected_visible_permissions.insert(
+      content_settings::GeolocationContentSettingsType());
 #endif
   ExpectPermissionInfoList(expected_visible_permissions,
                            last_permission_info_list());
@@ -762,7 +780,10 @@ TEST_F(PageInfoTest, AutoPictureInPicturePermissionShownOnChange) {
   std::set<ContentSettingsType> expected_visible_permissions;
 
   // Create the tab helper.
-  AutoPictureInPictureTabHelper::CreateForWebContents(web_contents());
+  tabs::MockTabInterface mock_tab;
+  tabs::TabLookupFromWebContents::CreateForWebContents(web_contents(),
+                                                       &mock_tab);
+  AutoPictureInPictureTabHelper tab_helper_instance(mock_tab, web_contents());
 
   // Initially, the permission should not be shown.
   page_info()->PresentSitePermissionsForTesting();
@@ -791,25 +812,18 @@ TEST_F(PageInfoTest, AutoPictureInPicturePermissionShownOnChange) {
 }
 #endif  // !BUILDFLAG(IS_ANDROID)
 
-// Test that Local Network Access permissions are filtered based on the
-// kLocalNetworkAccessChecksSplitPermissions feature flag.
-TEST_F(PageInfoTest, LocalNetworkAccessPermissionsWithSplitEnabled) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
-      network::features::kLocalNetworkAccessChecksSplitPermissions);
-
+// Test that Local Network Access permissions are correctly displayed in Page
+// Info.
+TEST_F(PageInfoTest, LocalNetworkAccessPermissions) {
   std::set<ContentSettingsType> expected_visible_permissions;
 #if BUILDFLAG(IS_ANDROID)
   // Geolocation is always allowed to pass through to Android-specific logic to
   // check for DSE settings (so expect 1 item), but isn't actually shown later
   // on because this test isn't testing with a default search engine origin.
-  expected_visible_permissions.insert(ContentSettingsType::GEOLOCATION);
+  expected_visible_permissions.insert(
+      content_settings::GeolocationContentSettingsType());
 #endif
-  // Set permissions for all three Local Network Access types
-  page_info()->OnSitePermissionChanged(
-      ContentSettingsType::LOCAL_NETWORK_ACCESS, CONTENT_SETTING_ALLOW,
-      /*requesting_origin=*/std::nullopt,
-      /*is_one_time=*/false);
+  // Set permissions for both Local Network Access types
   page_info()->OnSitePermissionChanged(ContentSettingsType::LOCAL_NETWORK,
                                        CONTENT_SETTING_ALLOW,
                                        /*requesting_origin=*/std::nullopt,
@@ -819,45 +833,9 @@ TEST_F(PageInfoTest, LocalNetworkAccessPermissionsWithSplitEnabled) {
                                        /*requesting_origin=*/std::nullopt,
                                        /*is_one_time=*/false);
 
-  // When split permissions are enabled, only LOCAL_NETWORK and LOOPBACK_NETWORK
-  // should be visible, not LOCAL_NETWORK_ACCESS
+  // LOCAL_NETWORK and LOOPBACK_NETWORK should be visible.
   expected_visible_permissions.insert(ContentSettingsType::LOCAL_NETWORK);
   expected_visible_permissions.insert(ContentSettingsType::LOOPBACK_NETWORK);
-
-  ExpectPermissionInfoList(expected_visible_permissions,
-                           last_permission_info_list());
-}
-
-TEST_F(PageInfoTest, LocalNetworkAccessPermissionsWithSplitDisabled) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndDisableFeature(
-      network::features::kLocalNetworkAccessChecksSplitPermissions);
-
-  std::set<ContentSettingsType> expected_visible_permissions;
-#if BUILDFLAG(IS_ANDROID)
-  // Geolocation is always allowed to pass through to Android-specific logic to
-  // check for DSE settings (so expect 1 item), but isn't actually shown later
-  // on because this test isn't testing with a default search engine origin.
-  expected_visible_permissions.insert(ContentSettingsType::GEOLOCATION);
-#endif
-  // Set permissions for all three Local Network Access types
-  page_info()->OnSitePermissionChanged(
-      ContentSettingsType::LOCAL_NETWORK_ACCESS, CONTENT_SETTING_ALLOW,
-      /*requesting_origin=*/std::nullopt,
-      /*is_one_time=*/false);
-  page_info()->OnSitePermissionChanged(ContentSettingsType::LOCAL_NETWORK,
-                                       CONTENT_SETTING_ALLOW,
-                                       /*requesting_origin=*/std::nullopt,
-                                       /*is_one_time=*/false);
-  page_info()->OnSitePermissionChanged(ContentSettingsType::LOOPBACK_NETWORK,
-                                       CONTENT_SETTING_ALLOW,
-                                       /*requesting_origin=*/std::nullopt,
-                                       /*is_one_time=*/false);
-
-  // When split permissions are disabled, only LOCAL_NETWORK_ACCESS should be
-  // visible, not LOCAL_NETWORK or LOOPBACK_NETWORK
-  expected_visible_permissions.insert(
-      ContentSettingsType::LOCAL_NETWORK_ACCESS);
 
   ExpectPermissionInfoList(expected_visible_permissions,
                            last_permission_info_list());
@@ -876,15 +854,24 @@ TEST_F(PageInfoTest, IncognitoPermissionsDontShowAsk) {
   // Geolocation is always allowed to pass through to Android-specific logic to
   // check for DSE settings (so expect 1 item), but isn't actually shown later
   // on because this test isn't testing with a default search engine origin.
-  expected_permissions.insert(ContentSettingsType::GEOLOCATION);
+  expected_permissions.insert(
+      content_settings::GeolocationContentSettingsType());
 #endif
   ExpectPermissionInfoList(expected_permissions, last_permission_info_list());
 
+  const content_settings::PermissionSettingsInfo* geolocation_info =
+      content_settings::PermissionSettingsRegistry::GetInstance()->Get(
+          content_settings::GeolocationContentSettingsType());
+  PermissionSetting allow_setting =
+      geolocation_info->delegate().ToPermissionSetting(CONTENT_SETTING_ALLOW);
+  PermissionSetting block_setting =
+      geolocation_info->delegate().ToPermissionSetting(CONTENT_SETTING_BLOCK);
+
   // Add some permissions to regular page info.
-  page_info()->OnSitePermissionChanged(ContentSettingsType::GEOLOCATION,
-                                       CONTENT_SETTING_ALLOW,
-                                       /*requesting_origin=*/std::nullopt,
-                                       /*is_one_time=*/false);
+  page_info()->OnSitePermissionChanged(
+      content_settings::GeolocationContentSettingsType(), allow_setting,
+      /*requesting_origin=*/std::nullopt,
+      /*is_one_time=*/false);
 
   page_info()->OnSitePermissionChanged(ContentSettingsType::MEDIASTREAM_MIC,
                                        CONTENT_SETTING_BLOCK,
@@ -904,16 +891,18 @@ TEST_F(PageInfoTest, IncognitoPermissionsDontShowAsk) {
 
   // Changing the permission to BLOCK should show it.
   incognito_page_info()->OnSitePermissionChanged(
-      ContentSettingsType::GEOLOCATION, CONTENT_SETTING_BLOCK,
+      content_settings::GeolocationContentSettingsType(), block_setting,
       /*requesting_origin=*/std::nullopt,
       /*is_one_time=*/false);
-  expected_incognito_permissions.insert(ContentSettingsType::GEOLOCATION);
+  expected_incognito_permissions.insert(
+      content_settings::GeolocationContentSettingsType());
   ExpectPermissionInfoList(expected_incognito_permissions,
                            last_permission_info_list());
 
   // Switching a permission back to default should not hide the permission.
   incognito_page_info()->OnSitePermissionChanged(
-      ContentSettingsType::GEOLOCATION, /*value=*/std::nullopt,
+      content_settings::GeolocationContentSettingsType(),
+      /*value=*/std::nullopt,
       /*requesting_origin=*/std::nullopt,
       /*is_one_time=*/false);
   ExpectPermissionInfoList(expected_incognito_permissions,
@@ -930,9 +919,13 @@ TEST_F(PageInfoTest, OnPermissionsChanged) {
   ContentSetting setting = content_settings->GetContentSetting(
       url(), url(), ContentSettingsType::POPUPS);
   EXPECT_EQ(setting, CONTENT_SETTING_BLOCK);
-  setting = content_settings->GetContentSetting(
-      url(), url(), ContentSettingsType::GEOLOCATION);
-  EXPECT_EQ(setting, CONTENT_SETTING_ASK);
+  const content_settings::PermissionSettingsInfo* geolocation_info =
+      content_settings::PermissionSettingsRegistry::GetInstance()->Get(
+          content_settings::GeolocationContentSettingsType());
+  EXPECT_EQ(
+      content_settings->GetPermissionSetting(
+          url(), url(), content_settings::GeolocationContentSettingsType()),
+      geolocation_info->delegate().ToPermissionSetting(CONTENT_SETTING_ASK));
   setting = content_settings->GetContentSetting(
       url(), url(), ContentSettingsType::NOTIFICATIONS);
   EXPECT_EQ(setting, CONTENT_SETTING_ASK);
@@ -967,10 +960,11 @@ TEST_F(PageInfoTest, OnPermissionsChanged) {
                                        CONTENT_SETTING_ALLOW,
                                        /*requesting_origin=*/std::nullopt,
                                        /*is_one_time=*/false);
-  page_info()->OnSitePermissionChanged(ContentSettingsType::GEOLOCATION,
-                                       CONTENT_SETTING_ALLOW,
-                                       /*requesting_origin=*/std::nullopt,
-                                       /*is_one_time=*/false);
+  page_info()->OnSitePermissionChanged(
+      content_settings::GeolocationContentSettingsType(),
+      geolocation_info->delegate().ToPermissionSetting(CONTENT_SETTING_ALLOW),
+      /*requesting_origin=*/std::nullopt,
+      /*is_one_time=*/false);
   page_info()->OnSitePermissionChanged(ContentSettingsType::NOTIFICATIONS,
                                        CONTENT_SETTING_ALLOW,
                                        /*requesting_origin=*/std::nullopt,
@@ -998,9 +992,10 @@ TEST_F(PageInfoTest, OnPermissionsChanged) {
   setting = content_settings->GetContentSetting(url(), url(),
                                                 ContentSettingsType::POPUPS);
   EXPECT_EQ(setting, CONTENT_SETTING_ALLOW);
-  setting = content_settings->GetContentSetting(
-      url(), url(), ContentSettingsType::GEOLOCATION);
-  EXPECT_EQ(setting, CONTENT_SETTING_ALLOW);
+  EXPECT_EQ(
+      content_settings->GetPermissionSetting(
+          url(), url(), content_settings::GeolocationContentSettingsType()),
+      geolocation_info->delegate().ToPermissionSetting(CONTENT_SETTING_ALLOW));
   setting = content_settings->GetContentSetting(
       url(), url(), ContentSettingsType::NOTIFICATIONS);
   EXPECT_EQ(setting, CONTENT_SETTING_ALLOW);
@@ -1488,10 +1483,15 @@ TEST_F(PageInfoTest, ShowInfoBar) {
   EXPECT_CALL(*mock_ui(), SetPermissionInfoStub()).Times(2);
 
   EXPECT_EQ(0u, infobar_manager()->infobars().size());
-  page_info()->OnSitePermissionChanged(ContentSettingsType::GEOLOCATION,
-                                       CONTENT_SETTING_ALLOW,
-                                       /*requesting_origin=*/std::nullopt,
-                                       /*is_one_time=*/false);
+  const content_settings::PermissionSettingsInfo* geolocation_info =
+      content_settings::PermissionSettingsRegistry::GetInstance()->Get(
+          content_settings::GeolocationContentSettingsType());
+  PermissionSetting allow_setting =
+      geolocation_info->delegate().ToPermissionSetting(CONTENT_SETTING_ALLOW);
+  page_info()->OnSitePermissionChanged(
+      content_settings::GeolocationContentSettingsType(), allow_setting,
+      /*requesting_origin=*/std::nullopt,
+      /*is_one_time=*/false);
   bool unused;
   page_info()->OnUIClosing(&unused);
   ASSERT_EQ(1u, infobar_manager()->infobars().size());
@@ -1551,10 +1551,10 @@ TEST_F(PageInfoTest, ShowInfobarWhenMediaChanged) {
   EXPECT_EQ(1u, infobar_manager()->infobars().size());
 
   histograms.ExpectUniqueSample(
-      "Permissions.PageInfo.Changed.VideoCapture.ReloadInfobarShown",
+      "Permissions.PageInfo.OnChanged.VideoCapture.ReloadInfobarShown",
       permissions::PermissionChangeAction::REALLOWED, 1);
   histograms.ExpectUniqueSample(
-      "Permissions.PageInfo.Changed.AudioCapture.ReloadInfobarShown",
+      "Permissions.PageInfo.OnChanged.AudioCapture.ReloadInfobarShown",
       permissions::PermissionChangeAction::REALLOWED, 1);
 }
 
@@ -1589,10 +1589,10 @@ TEST_F(PageInfoTest, SuppressInfobarWhenMediaChangedToBlock) {
   EXPECT_EQ(0u, infobar_manager()->infobars().size());
 
   histograms.ExpectUniqueSample(
-      "Permissions.PageInfo.Changed.VideoCapture.ReloadInfobarNotShown",
+      "Permissions.PageInfo.OnChanged.VideoCapture.ReloadInfobarNotShown",
       permissions::PermissionChangeAction::REALLOWED, 1);
   histograms.ExpectUniqueSample(
-      "Permissions.PageInfo.Changed.AudioCapture.ReloadInfobarNotShown",
+      "Permissions.PageInfo.OnChanged.AudioCapture.ReloadInfobarNotShown",
       permissions::PermissionChangeAction::REALLOWED, 1);
 }
 
@@ -1627,11 +1627,11 @@ TEST_F(PageInfoTest, SuppressInfobarWhenMediaChangedToAllow) {
   EXPECT_EQ(0u, infobar_manager()->infobars().size());
 
   histograms.ExpectUniqueSample(
-      "Permissions.PageInfo.Changed.VideoCapture.ReloadInfobarNotShown",
+      "Permissions.PageInfo.OnChanged.VideoCapture.ReloadInfobarNotShown",
       permissions::PermissionChangeAction::REALLOWED, 1);
 
   histograms.ExpectUniqueSample(
-      "Permissions.PageInfo.Changed.AudioCapture.ReloadInfobarNotShown",
+      "Permissions.PageInfo.OnChanged.AudioCapture.ReloadInfobarNotShown",
       permissions::PermissionChangeAction::REALLOWED, 1);
 }
 
@@ -1668,11 +1668,11 @@ TEST_F(PageInfoTest, SuppressInfobarWhenMediaChangedToDefault) {
   EXPECT_EQ(0u, infobar_manager()->infobars().size());
 
   histograms.ExpectUniqueSample(
-      "Permissions.PageInfo.Changed.VideoCapture.ReloadInfobarNotShown",
+      "Permissions.PageInfo.OnChanged.VideoCapture.ReloadInfobarNotShown",
       permissions::PermissionChangeAction::RESET_FROM_DENIED, 1);
 
   histograms.ExpectUniqueSample(
-      "Permissions.PageInfo.Changed.AudioCapture.ReloadInfobarNotShown",
+      "Permissions.PageInfo.OnChanged.AudioCapture.ReloadInfobarNotShown",
       permissions::PermissionChangeAction::RESET_FROM_DENIED, 1);
 }
 
@@ -1683,22 +1683,32 @@ TEST_F(PageInfoTest, ShowInfobarWhenGeolocationChangedToAllow) {
   ASSERT_EQ(0u, infobar_manager()->infobars().size());
   HostContentSettingsMap* map =
       HostContentSettingsMapFactory::GetForProfile(profile());
-  map->SetContentSettingDefaultScope(
-      url(), url(), ContentSettingsType::GEOLOCATION, CONTENT_SETTING_BLOCK);
+
+  const content_settings::PermissionSettingsInfo* geolocation_info =
+      content_settings::PermissionSettingsRegistry::GetInstance()->Get(
+          content_settings::GeolocationContentSettingsType());
+  PermissionSetting allow_setting =
+      geolocation_info->delegate().ToPermissionSetting(CONTENT_SETTING_ALLOW);
+  PermissionSetting block_setting =
+      geolocation_info->delegate().ToPermissionSetting(CONTENT_SETTING_BLOCK);
+
+  map->SetPermissionSettingDefaultScope(
+      url(), url(), content_settings::GeolocationContentSettingsType(),
+      block_setting);
 
   // The infobar can be suppressed only if an origin subscribed to permission
   // status change.
   page_info()->SetSubscribedToPermissionChangeForTesting();
 
-  page_info()->OnSitePermissionChanged(ContentSettingsType::GEOLOCATION,
-                                       CONTENT_SETTING_ALLOW,
-                                       /*requesting_origin=*/std::nullopt,
-                                       /*is_one_time=*/false);
+  page_info()->OnSitePermissionChanged(
+      content_settings::GeolocationContentSettingsType(), allow_setting,
+      /*requesting_origin=*/std::nullopt,
+      /*is_one_time=*/false);
 
   page_info()->OnUIClosing(nullptr);
   EXPECT_EQ(1u, infobar_manager()->infobars().size());
   histograms.ExpectUniqueSample(
-      "Permissions.PageInfo.Changed.Geolocation.ReloadInfobarShown",
+      "Permissions.PageInfo.OnChanged.Geolocation.ReloadInfobarShown",
       permissions::PermissionChangeAction::REALLOWED, 0);
 }
 
@@ -1713,15 +1723,21 @@ TEST_F(PageInfoTest, NotSuppressedInfobarWhenGeolocationChangedToBlock) {
   // status change.
   page_info()->SetSubscribedToPermissionChangeForTesting();
 
-  page_info()->OnSitePermissionChanged(ContentSettingsType::GEOLOCATION,
-                                       CONTENT_SETTING_BLOCK,
-                                       /*requesting_origin=*/std::nullopt,
-                                       /*is_one_time=*/false);
+  const content_settings::PermissionSettingsInfo* geolocation_info =
+      content_settings::PermissionSettingsRegistry::GetInstance()->Get(
+          content_settings::GeolocationContentSettingsType());
+  PermissionSetting block_setting =
+      geolocation_info->delegate().ToPermissionSetting(CONTENT_SETTING_BLOCK);
+
+  page_info()->OnSitePermissionChanged(
+      content_settings::GeolocationContentSettingsType(), block_setting,
+      /*requesting_origin=*/std::nullopt,
+      /*is_one_time=*/false);
 
   page_info()->OnUIClosing(nullptr);
   EXPECT_EQ(1u, infobar_manager()->infobars().size());
   histograms.ExpectUniqueSample(
-      "Permissions.PageInfo.Changed.Geolocation.ReloadInfobarShown",
+      "Permissions.PageInfo.OnChanged.Geolocation.ReloadInfobarShown",
       permissions::PermissionChangeAction::REVOKED, 0);
 }
 
@@ -1734,15 +1750,16 @@ TEST_F(PageInfoTest, ShowInfobarWhenGeolocationChangedToDefault) {
   // status change.
   page_info()->SetSubscribedToPermissionChangeForTesting();
 
-  page_info()->OnSitePermissionChanged(ContentSettingsType::GEOLOCATION,
-                                       /*value=*/std::nullopt,
-                                       /*requesting_origin=*/std::nullopt,
-                                       /*is_one_time=*/false);
+  page_info()->OnSitePermissionChanged(
+      content_settings::GeolocationContentSettingsType(),
+      /*value=*/std::nullopt,
+      /*requesting_origin=*/std::nullopt,
+      /*is_one_time=*/false);
 
   page_info()->OnUIClosing(nullptr);
   EXPECT_EQ(1u, infobar_manager()->infobars().size());
   histograms.ExpectUniqueSample(
-      "Permissions.PageInfo.Changed.Geolocation.ReloadInfobarShown",
+      "Permissions.PageInfo.OnChanged.Geolocation.ReloadInfobarShown",
       permissions::PermissionChangeAction::RESET_FROM_ALLOWED, 0);
 }
 
@@ -1765,10 +1782,15 @@ TEST_F(PageInfoTest, ShowInfobarWhenGeolocationAndMediaChangedToBlock) {
   // status change.
   page_info()->SetSubscribedToPermissionChangeForTesting();
 
-  page_info()->OnSitePermissionChanged(ContentSettingsType::GEOLOCATION,
-                                       CONTENT_SETTING_BLOCK,
-                                       /*requesting_origin=*/std::nullopt,
-                                       /*is_one_time=*/false);
+  const content_settings::PermissionSettingsInfo* geolocation_info =
+      content_settings::PermissionSettingsRegistry::GetInstance()->Get(
+          content_settings::GeolocationContentSettingsType());
+
+  page_info()->OnSitePermissionChanged(
+      content_settings::GeolocationContentSettingsType(),
+      geolocation_info->delegate().ToPermissionSetting(CONTENT_SETTING_BLOCK),
+      /*requesting_origin=*/std::nullopt,
+      /*is_one_time=*/false);
   page_info()->OnSitePermissionChanged(ContentSettingsType::MEDIASTREAM_CAMERA,
                                        CONTENT_SETTING_ALLOW,
                                        /*requesting_origin=*/std::nullopt,
@@ -1782,13 +1804,13 @@ TEST_F(PageInfoTest, ShowInfobarWhenGeolocationAndMediaChangedToBlock) {
   EXPECT_EQ(1u, infobar_manager()->infobars().size());
 
   histograms.ExpectUniqueSample(
-      "Permissions.PageInfo.Changed.Geolocation.ReloadInfobarShown",
+      "Permissions.PageInfo.OnChanged.Geolocation.ReloadInfobarShown",
       permissions::PermissionChangeAction::REVOKED, 0);
   histograms.ExpectUniqueSample(
-      "Permissions.PageInfo.Changed.VideoCapture.ReloadInfobarNotShown",
+      "Permissions.PageInfo.OnChanged.VideoCapture.ReloadInfobarNotShown",
       permissions::PermissionChangeAction::REALLOWED, 1);
   histograms.ExpectUniqueSample(
-      "Permissions.PageInfo.Changed.AudioCapture.ReloadInfobarNotShown",
+      "Permissions.PageInfo.OnChanged.AudioCapture.ReloadInfobarNotShown",
       permissions::PermissionChangeAction::REALLOWED, 1);
 }
 
@@ -1931,6 +1953,44 @@ TEST_F(PageInfoTest, ReEnableWarnings) {
   page_info();
 }
 
+// Tests that "Re-Enable Warnings" button on PageInfo is shown when HTTPS-First
+// Balanced Mode is bypassed, and that clicking it revokes the bypass decision.
+TEST_F(PageInfoTest, ReEnableWarningsHttpsFirstBalancedMode) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(features::kHttpsFirstBalancedMode);
+
+  profile()->GetPrefs()->SetBoolean(prefs::kHttpsFirstBalancedMode, true);
+
+  StatefulSSLHostStateDelegate* ssl_state =
+      StatefulSSLHostStateDelegateFactory::GetForProfile(profile());
+  auto* storage_partition =
+      web_contents()->GetPrimaryMainFrame()->GetStoragePartition();
+
+  std::string host = "example.test";
+  ssl_state->AllowHttpForHost(host, storage_partition);
+
+  ResetMockUI();
+  SetURL("http://" + host);
+
+  security_level_ = security_state::WARNING;
+  visible_security_state_.url = GURL("http://" + host);
+  visible_security_state_.connection_info_initialized = false;
+
+  PageInfoUI::IdentityInfo identity_info;
+  EXPECT_CALL(*mock_ui(), SetIdentityInfo(_))
+      .WillOnce(::testing::SaveArg<0>(&identity_info));
+
+  // Instantiating page_info() triggers UI initialization and calls SetIdentityInfo.
+  page_info();
+  EXPECT_TRUE(identity_info.show_ssl_decision_revoke_button);
+
+  // Click the button
+  page_info()->OnRevokeSSLErrorBypassButtonPressed();
+
+  // Verify exception is removed
+  EXPECT_FALSE(ssl_state->HasAllowException(host, storage_partition));
+}
+
 // Tests that the duration of time the PageInfo is open is recorded for pages
 // with various security levels.
 TEST_F(PageInfoTest, TimeOpenMetrics) {
@@ -1992,44 +2052,9 @@ TEST_F(PageInfoTest, TimeOpenMetrics) {
   page_info();
 }
 
-TEST_F(PageInfoTest, AdPersonalization) {
-  constexpr int kTaxonomyVersion = 1;
-  privacy_sandbox::CanonicalTopic kFirstTopic(
-      browsing_topics::Topic(24),  // "Blues"
-      kTaxonomyVersion);
-  privacy_sandbox::CanonicalTopic kSecondTopic(
-      browsing_topics::Topic(23),  // "Music & audio"
-      kTaxonomyVersion);
-
-  std::vector<privacy_sandbox::CanonicalTopic> accessed_topics = {kFirstTopic,
-                                                                  kSecondTopic};
-  EXPECT_CALL(*mock_ui(),
-              SetAdPersonalizationInfo(::testing::Field(
-                  &PageInfoUI::AdPersonalizationInfo::accessed_topics,
-                  accessed_topics)));
-
-  content_settings::PageSpecificContentSettings* pscs =
-      content_settings::PageSpecificContentSettings::GetForFrame(
-          web_contents()->GetPrimaryMainFrame());
-  EXPECT_FALSE(pscs->HasAccessedTopics());
-  EXPECT_THAT(pscs->GetAccessedTopics(), testing::IsEmpty());
-
-  pscs->OnTopicAccessed(url::Origin::Create(GURL("https://foo.com")), false,
-                        kSecondTopic);
-  pscs->OnTopicAccessed(url::Origin::Create(GURL("https://foo.com")), false,
-                        kFirstTopic);
-  page_info();
-}
-
-// Tests that metrics are recorded on a PageInfo for pages with
+// Tests that metrics are recorded on a `PageInfo` for pages with
 // various Safety Tip statuses.
-// See https://crbug.com/1114659 for why the test is disabled on Android.
-#if BUILDFLAG(IS_ANDROID)
-#define MAYBE_SafetyTipMetrics DISABLED_SafetyTipMetrics
-#else
-#define MAYBE_SafetyTipMetrics SafetyTipMetrics
-#endif
-TEST_F(PageInfoTest, MAYBE_SafetyTipMetrics) {
+TEST_F(PageInfoTest, SafetyTipMetrics) {
   struct TestCase {
     const security_state::SafetyTipInfo safety_tip_info;
   };
@@ -2296,7 +2321,11 @@ TEST_F(PageInfoTest, AutoPictureInPicturePermissionInfoIncognito) {
   base::test::ScopedFeatureList feature_list;
   feature_list.InitAndEnableFeature(media::kAutoPictureInPictureAndroid);
 
-  AutoPictureInPictureTabHelper::CreateForWebContents(incognito_web_contents());
+  tabs::MockTabInterface mock_tab;
+  tabs::TabLookupFromWebContents::CreateForWebContents(incognito_web_contents(),
+                                                       &mock_tab);
+  AutoPictureInPictureTabHelper tab_helper_instance(mock_tab,
+                                                    incognito_web_contents());
   auto* tab_helper =
       AutoPictureInPictureTabHelper::FromWebContents(incognito_web_contents());
   std::vector<media_session::mojom::MediaSessionAction> actions;
@@ -2318,7 +2347,10 @@ TEST_F(PageInfoTest, AutoPictureInPicturePermissionInfoRegular) {
   base::test::ScopedFeatureList feature_list;
   feature_list.InitAndEnableFeature(media::kAutoPictureInPictureAndroid);
 
-  AutoPictureInPictureTabHelper::CreateForWebContents(web_contents());
+  tabs::MockTabInterface mock_tab;
+  tabs::TabLookupFromWebContents::CreateForWebContents(web_contents(),
+                                                       &mock_tab);
+  AutoPictureInPictureTabHelper tab_helper_instance(mock_tab, web_contents());
   auto* tab_helper =
       AutoPictureInPictureTabHelper::FromWebContents(web_contents());
   std::vector<media_session::mojom::MediaSessionAction> actions;
@@ -2546,6 +2578,10 @@ TEST_F(PageInfoToggleStatesUnitTest,
 // allow once and default setting ask.
 TEST_F(PageInfoToggleStatesUnitTest,
        TogglePermissionWithAllowOnceDefaultAskTest) {
+  base::test::ScopedFeatureList disable_approx_location;
+  disable_approx_location.InitAndDisableFeature(
+      content_settings::features::kApproximateGeolocationPermission);
+
   PageInfo::PermissionInfo location_permission;
   location_permission.type = ContentSettingsType::GEOLOCATION;
   location_permission.setting = CONTENT_SETTING_ALLOW;
@@ -2576,6 +2612,10 @@ TEST_F(PageInfoToggleStatesUnitTest,
 // allow once and default setting block.
 TEST_F(PageInfoToggleStatesUnitTest,
        TogglePermissionWithAllowOnceDefaultBlockTest) {
+  base::test::ScopedFeatureList disable_approx_location;
+  disable_approx_location.InitAndDisableFeature(
+      content_settings::features::kApproximateGeolocationPermission);
+
   PageInfo::PermissionInfo location_permission;
   location_permission.type = ContentSettingsType::GEOLOCATION;
   location_permission.setting = std::nullopt;
@@ -2728,7 +2768,8 @@ TEST_F(PageInfoTest, MidiGrantsAreFilteredWhenAllowSysex) {
   // Geolocation is always allowed to pass through to Android-specific logic to
   // check for DSE settings (so expect 1 item), but isn't actually shown later
   // on because this test isn't testing with a default search engine origin.
-  expected_visible_permissions.insert(ContentSettingsType::GEOLOCATION);
+  expected_visible_permissions.insert(
+      content_settings::GeolocationContentSettingsType());
 #endif
   ExpectPermissionInfoList(expected_visible_permissions,
                            last_permission_info_list());
@@ -2865,23 +2906,224 @@ TEST_F(PageInfoTest, ResetPermissionClearsEmbargo) {
   GURL target_url = url();
 
   // Record 3 dismissals to trigger embargo.
-  autoblocker->RecordDismissAndEmbargo(target_url,
-                                       ContentSettingsType::GEOLOCATION,
-                                       /*dismissed_prompt_was_quiet=*/false);
-  autoblocker->RecordDismissAndEmbargo(target_url,
-                                       ContentSettingsType::GEOLOCATION,
-                                       /*dismissed_prompt_was_quiet=*/false);
-  autoblocker->RecordDismissAndEmbargo(target_url,
-                                       ContentSettingsType::GEOLOCATION,
-                                       /*dismissed_prompt_was_quiet=*/false);
+  autoblocker->RecordDismissAndEmbargo(
+      target_url, content_settings::GeolocationContentSettingsType(),
+      /*dismissed_prompt_was_quiet=*/false);
+  autoblocker->RecordDismissAndEmbargo(
+      target_url, content_settings::GeolocationContentSettingsType(),
+      /*dismissed_prompt_was_quiet=*/false);
+  autoblocker->RecordDismissAndEmbargo(
+      target_url, content_settings::GeolocationContentSettingsType(),
+      /*dismissed_prompt_was_quiet=*/false);
 
-  EXPECT_TRUE(
-      autoblocker->IsEmbargoed(target_url, ContentSettingsType::GEOLOCATION));
+  EXPECT_TRUE(autoblocker->IsEmbargoed(
+      target_url, content_settings::GeolocationContentSettingsType()));
 
   // Reset the permission
-  page_info()->OnSitePermissionChanged(ContentSettingsType::GEOLOCATION,
-                                       std::nullopt, std::nullopt, false);
+  page_info()->OnSitePermissionChanged(
+      content_settings::GeolocationContentSettingsType(), std::nullopt,
+      std::nullopt, false);
 
-  EXPECT_FALSE(
-      autoblocker->IsEmbargoed(target_url, ContentSettingsType::GEOLOCATION));
+  EXPECT_FALSE(autoblocker->IsEmbargoed(
+      target_url, content_settings::GeolocationContentSettingsType()));
+}
+
+#if BUILDFLAG(IS_ANDROID)
+TEST_F(PageInfoTest, PermanentNotificationSubscribeShowPermission) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      permissions::features::kPermanentNotificationSubscribeInPageInfo);
+
+  // By default, notification permission should not be shown.
+  page_info()->PresentSitePermissionsForTesting();
+  {
+    std::set<ContentSettingsType> expected_visible_permissions;
+    expected_visible_permissions.insert(
+        content_settings::GeolocationContentSettingsType());
+    ExpectPermissionInfoList(expected_visible_permissions,
+                             last_permission_info_list());
+  }
+
+  // Initialize PermissionRequestManager.
+  permissions::PermissionRequestManager::CreateForWebContents(web_contents());
+  permissions::PermissionRequestManager* manager =
+      permissions::PermissionRequestManager::FromWebContents(web_contents());
+  ASSERT_TRUE(manager);
+
+  auto prompt_factory =
+      std::make_unique<permissions::MockPermissionPromptFactory>(manager);
+
+  // Simulate notification request.
+  auto request = std::make_unique<permissions::MockPermissionRequest>(
+      permissions::RequestType::kNotifications);
+  base::RunLoop run_loop;
+  request->RegisterOnPermissionDecidedCallback(run_loop.QuitClosure());
+  prompt_factory->set_response_type(
+      permissions::PermissionRequestManager::AutoResponseType::DISMISS);
+  manager->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                      std::move(request));
+
+  run_loop.Run();
+
+  // Even if the permission request has been dismissed, the notification entry
+  // should be shown in Page Info.
+  page_info()->PresentSitePermissionsForTesting();
+  {
+    std::set<ContentSettingsType> expected_visible_permissions;
+    expected_visible_permissions.insert(
+        content_settings::GeolocationContentSettingsType());
+    expected_visible_permissions.insert(ContentSettingsType::NOTIFICATIONS);
+    ExpectPermissionInfoList(expected_visible_permissions,
+                             last_permission_info_list());
+  }
+
+  // Simulate navigation to reset the state.
+  ClearPageInfo();
+  SetURL("http://www.example.com/new_page");
+  NavigateAndCommit(url());
+
+  // Recreate PageInfo and present permissions.
+  page_info()->PresentSitePermissionsForTesting();
+
+  // Notification permission should not be shown anymore.
+  {
+    std::set<ContentSettingsType> expected_visible_permissions;
+    expected_visible_permissions.insert(
+        content_settings::GeolocationContentSettingsType());
+    ExpectPermissionInfoList(expected_visible_permissions,
+                             last_permission_info_list());
+  }
+}
+#endif  // BUILDFLAG(IS_ANDROID)
+
+TEST_F(PageInfoTest, DefaultSurfaceHistograms) {
+  base::HistogramTester histograms;
+  SetURL("https://example.test");
+  NavigateAndCommit(url());
+  ResetMockUI();
+  EXPECT_CALL(*mock_ui(), SetPermissionInfoStub()).Times(testing::AnyNumber());
+  EXPECT_CALL(*mock_ui(), SetIdentityInfo(_)).Times(testing::AnyNumber());
+  ExpectInitialSetCookieInfoCall(mock_ui());
+
+  page_info()->OnSitePermissionChanged(ContentSettingsType::POPUPS,
+                                       CONTENT_SETTING_ALLOW, std::nullopt,
+                                       /*is_one_time=*/false);
+
+  int popups_histogram_value =
+      content_settings_uma_util::ContentSettingTypeToHistogramValue(
+          ContentSettingsType::POPUPS);
+
+  histograms.ExpectBucketCount("WebsiteSettings.Action",
+                               page_info::PAGE_INFO_OPENED, 1);
+  histograms.ExpectBucketCount("WebsiteSettings.Action.Default",
+                               page_info::PAGE_INFO_OPENED, 1);
+  histograms.ExpectTotalCount("WebsiteSettings.Action.ContextualTasks", 0);
+
+  histograms.ExpectBucketCount("WebsiteSettings.OriginInfo.PermissionChanged",
+                               popups_histogram_value, 1);
+  histograms.ExpectBucketCount(
+      "WebsiteSettings.OriginInfo.PermissionChanged.Default",
+      popups_histogram_value, 1);
+  histograms.ExpectTotalCount(
+      "WebsiteSettings.OriginInfo.PermissionChanged.ContextualTasks", 0);
+  histograms.ExpectBucketCount(
+      "WebsiteSettings.OriginInfo.PermissionChanged.Allowed",
+      popups_histogram_value, 1);
+  histograms.ExpectBucketCount(
+      "WebsiteSettings.OriginInfo.PermissionChanged.Allowed.Default",
+      popups_histogram_value, 1);
+}
+
+TEST_F(PageInfoTest, ContextualTasksSurfaceActionHistogram) {
+  base::HistogramTester histograms;
+  SetURL("https://example.test");
+  NavigateAndCommit(url());
+  ResetMockUI();
+  SetDefaultUIExpectations(mock_ui());
+
+  PageInfo* contextual_page_info =
+      CreatePageInfoWithSurface(PageInfo::Surface::kContextualTasks);
+
+  histograms.ExpectBucketCount("WebsiteSettings.Action",
+                               page_info::PAGE_INFO_OPENED, 1);
+  histograms.ExpectBucketCount("WebsiteSettings.Action.ContextualTasks",
+                               page_info::PAGE_INFO_OPENED, 1);
+  histograms.ExpectTotalCount("WebsiteSettings.Action.Default", 0);
+
+  contextual_page_info->RecordPageInfoAction(
+      page_info::PAGE_INFO_COOKIES_PAGE_OPENED);
+  histograms.ExpectBucketCount("WebsiteSettings.Action",
+                               page_info::PAGE_INFO_COOKIES_PAGE_OPENED, 1);
+  histograms.ExpectBucketCount("WebsiteSettings.Action.ContextualTasks",
+                               page_info::PAGE_INFO_COOKIES_PAGE_OPENED, 1);
+}
+
+TEST_F(PageInfoTest, ExtensionsMenuAction) {
+  base::HistogramTester histograms;
+  base::UserActionTester user_actions;
+  SetURL("https://example.test");
+  NavigateAndCommit(url());
+  ResetMockUI();
+  SetDefaultUIExpectations(mock_ui());
+
+  page_info()->RecordPageInfoAction(
+      page_info::PAGE_INFO_EXTENSIONS_MENU_OPENED);
+  histograms.ExpectBucketCount("WebsiteSettings.Action",
+                               page_info::PAGE_INFO_EXTENSIONS_MENU_OPENED, 1);
+  EXPECT_EQ(1, user_actions.GetActionCount("PageInfo.ExtensionsMenu.Opened"));
+}
+
+TEST_F(PageInfoTest, ContextualTasksSurfacePermissionChangeHistogram) {
+  base::HistogramTester histograms;
+  SetURL("https://example.test");
+  NavigateAndCommit(url());
+  ResetMockUI();
+  EXPECT_CALL(*mock_ui(), SetPermissionInfoStub()).Times(testing::AnyNumber());
+  EXPECT_CALL(*mock_ui(), SetIdentityInfo(_)).Times(testing::AnyNumber());
+  ExpectInitialSetCookieInfoCall(mock_ui());
+
+  PageInfo* contextual_page_info =
+      CreatePageInfoWithSurface(PageInfo::Surface::kContextualTasks);
+
+  contextual_page_info->OnSitePermissionChanged(
+      ContentSettingsType::POPUPS, CONTENT_SETTING_ALLOW, std::nullopt,
+      /*is_one_time=*/false);
+
+  int popups_histogram_value =
+      content_settings_uma_util::ContentSettingTypeToHistogramValue(
+          ContentSettingsType::POPUPS);
+
+  // Even with a non-default surface, the unsliced base histogram is still
+  // recorded so that existing dashboards keep counting all PageInfo traffic
+  // (and do not show a drop when a new surface is introduced). The
+  // `.ContextualTasks` variant is recorded in addition, to allow slicing.
+  histograms.ExpectBucketCount("WebsiteSettings.OriginInfo.PermissionChanged",
+                               popups_histogram_value, 1);
+  histograms.ExpectBucketCount(
+      "WebsiteSettings.OriginInfo.PermissionChanged.ContextualTasks",
+      popups_histogram_value, 1);
+  histograms.ExpectTotalCount(
+      "WebsiteSettings.OriginInfo.PermissionChanged.Default", 0);
+  histograms.ExpectBucketCount(
+      "WebsiteSettings.OriginInfo.PermissionChanged.Allowed",
+      popups_histogram_value, 1);
+  histograms.ExpectBucketCount(
+      "WebsiteSettings.OriginInfo.PermissionChanged.Allowed.ContextualTasks",
+      popups_histogram_value, 1);
+
+  contextual_page_info->OnSitePermissionChanged(
+      ContentSettingsType::POPUPS, CONTENT_SETTING_BLOCK, std::nullopt,
+      /*is_one_time=*/false);
+
+  histograms.ExpectBucketCount("WebsiteSettings.OriginInfo.PermissionChanged",
+                               popups_histogram_value, 2);
+  histograms.ExpectBucketCount(
+      "WebsiteSettings.OriginInfo.PermissionChanged.ContextualTasks",
+      popups_histogram_value, 2);
+  histograms.ExpectBucketCount(
+      "WebsiteSettings.OriginInfo.PermissionChanged.Blocked",
+      popups_histogram_value, 1);
+  histograms.ExpectBucketCount(
+      "WebsiteSettings.OriginInfo.PermissionChanged.Blocked.ContextualTasks",
+      popups_histogram_value, 1);
 }

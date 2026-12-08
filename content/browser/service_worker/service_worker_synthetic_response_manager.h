@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "url/gurl.h"
+
 #ifndef CONTENT_BROWSER_SERVICE_WORKER_SERVICE_WORKER_SYNTHETIC_RESPONSE_MANAGER_H_
 #define CONTENT_BROWSER_SERVICE_WORKER_SERVICE_WORKER_SYNTHETIC_RESPONSE_MANAGER_H_
 
@@ -52,6 +54,7 @@ class CONTENT_EXPORT ServiceWorkerSyntheticResponseManager {
                               blink::mojom::FetchAPIResponsePtr,
                               blink::mojom::ServiceWorkerStreamHandlePtr,
                               blink::mojom::ServiceWorkerFetchEventTimingPtr,
+                              blink::mojom::ServiceWorkerFetchHandlerErrorsPtr,
                               scoped_refptr<ServiceWorkerVersion>)>;
 
   explicit ServiceWorkerSyntheticResponseManager(
@@ -163,9 +166,11 @@ class CONTENT_EXPORT ServiceWorkerSyntheticResponseManager {
   bool is_initiated_by_prefetch_ = false;
   bool is_guest_ = false;
   size_t factory_interceptor_count_ = 0;
+  bool bypass_redirect_checks_ = false;
 
   base::TimeTicks request_start_time_;
   base::TimeTicks response_received_time_;
+  GURL request_url_;
 
   static bool dry_run_mode_for_testing_;
 

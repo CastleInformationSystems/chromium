@@ -12,6 +12,17 @@
 
 namespace content {
 
+DownloadUrlMetadata::DownloadUrlMetadata() = default;
+DownloadUrlMetadata::~DownloadUrlMetadata() = default;
+
+DownloadUrlMetadata::DownloadUrlMetadata(const DownloadUrlMetadata&) = default;
+DownloadUrlMetadata& DownloadUrlMetadata::operator=(
+    const DownloadUrlMetadata&) = default;
+
+DownloadUrlMetadata::DownloadUrlMetadata(DownloadUrlMetadata&&) = default;
+DownloadUrlMetadata& DownloadUrlMetadata::operator=(DownloadUrlMetadata&&) =
+    default;
+
 // static
 DropData::Metadata DropData::Metadata::CreateForMimeType(
     Kind kind,
@@ -34,11 +45,9 @@ DropData::Metadata DropData::Metadata::CreateForFilePath(
 }
 
 // static
-DropData::Metadata DropData::Metadata::CreateForFileSystemUrl(
-    const GURL& file_system_url) {
+DropData::Metadata DropData::Metadata::CreateForFileSystemFile() {
   Metadata metadata;
   metadata.kind = Kind::FILESYSTEMFILE;
-  metadata.file_system_url = file_system_url;
   return metadata;
 }
 

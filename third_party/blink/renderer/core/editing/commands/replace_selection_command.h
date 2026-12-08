@@ -33,6 +33,7 @@
 namespace blink {
 
 class DocumentFragment;
+class HTMLSpanElement;
 class ReplacementFragment;
 
 class CORE_EXPORT ReplaceSelectionCommand final : public CompositeEditCommand {
@@ -46,7 +47,7 @@ class CORE_EXPORT ReplaceSelectionCommand final : public CompositeEditCommand {
     kSanitizeFragment = 1 << 5
   };
 
-  typedef unsigned CommandOptions;
+  using CommandOptions = uint8_t;
 
   ReplaceSelectionCommand(Document&,
                           DocumentFragment*,
@@ -55,8 +56,6 @@ class CORE_EXPORT ReplaceSelectionCommand final : public CompositeEditCommand {
                           InputEvent::InputType = InputEvent::InputType::kNone,
                           DataTransfer* = nullptr);
 
-  EphemeralRange InsertedRange() const;
-
   void Trace(Visitor*) const override;
 
   String TextDataForInputEvent() const final;
@@ -64,9 +63,9 @@ class CORE_EXPORT ReplaceSelectionCommand final : public CompositeEditCommand {
  private:
   void DoApply(EditingState*) override;
   InputEvent::InputType GetInputType() const override;
-  bool IsReplaceSelectionCommand() const override;
-  void HandleStyleSpansBeforeInsertion(ReplacementFragment& fragment,
-                                       const Position& insertion_pos);
+  HTMLSpanElement* PreserveWhiteSpaceForNode(Node* node, EditingState*);
+  void HandleStyleSpansBeforeInsertion(const Position& insertion_pos,
+                                       ReplacementFragment& fragment);
 
   class InsertedNodes {
     STACK_ALLOCATED();
@@ -103,6 +102,7 @@ class CORE_EXPORT ReplaceSelectionCommand final : public CompositeEditCommand {
                           const Position&,
                           InsertedNodes&,
                           EditingState*);
+  EphemeralRange InsertedRange() const;
 
   void UpdateNodesInserted(Node*);
   bool ShouldRemoveEndBR(HTMLBRElement*, const VisiblePosition&);
@@ -121,14 +121,13 @@ class CORE_EXPORT ReplaceSelectionCommand final : public CompositeEditCommand {
       const InsertedNodes&,
       EditingState*);
   void MoveElementOutOfAncestor(Element*, Element* ancestor, EditingState*);
-  void HandleStyleSpans(InsertedNodes&, EditingState*);
 
   VisiblePosition PositionAtStartOfInsertedContent() const;
   VisiblePosition PositionAtEndOfInsertedContent() const;
 
   bool ShouldPerformSmartReplace() const;
   void AddSpacesForSmartReplace(EditingState*);
-  void CompleteHTMLReplacement(const Position& last_position_to_select,
+  void CompleteHtmlReplacement(const Position& last_position_to_select,
                                EditingState*);
   void MergeTextNodesAroundPosition(Position&,
                                     Position& position_only_to_be_updated,
@@ -138,6 +137,8 @@ class CORE_EXPORT ReplaceSelectionCommand final : public CompositeEditCommand {
                              EditingState*,
                              PasswordEchoBehavior);
   void SetUpStyle(const VisibleSelection&);
+  bool ShouldNormalizeNbspInInsertedContent(EditingState*) const;
+  void NormalizeNbspInInsertedContent(EditingState*);
   void InsertParagraphSeparatorIfNeeds(const VisibleSelection&,
                                        const ReplacementFragment&,
                                        EditingState*);
@@ -154,7 +155,7 @@ class CORE_EXPORT ReplaceSelectionCommand final : public CompositeEditCommand {
   PasswordEchoBehavior password_echo_behavior_;
   InputEvent::InputType input_type_;
   const bool sanitize_fragment_;
-  bool should_merge_end_;
+  bool should_merge_end_ = false;
   String input_event_data_;
 
   Position start_of_inserted_range_;

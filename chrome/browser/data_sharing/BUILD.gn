@@ -30,7 +30,8 @@ if (is_android) {
     ]
   }
 
-  # TODO(crbug.com/380154734): Move this to collaboration/ directory near messages factory.
+  # TODO(crbug.com/380154734): Move this to collaboration/ directory near
+  # messages factory.
   android_library("instant_message_delegate_factory_java") {
     sources = [ "android/java/src/org/chromium/chrome/browser/data_sharing/InstantMessageDelegateFactory.java" ]
 
@@ -84,7 +85,6 @@ if (is_android) {
       "//base:base_java",
       "//chrome/browser/android/intents:java",
       "//chrome/browser/collaboration:utils_java",
-      "//chrome/browser/flags:java",
       "//chrome/browser/notifications:java",
       "//chrome/browser/profiles/android:java",
       "//chrome/browser/share:java",
@@ -97,7 +97,6 @@ if (is_android) {
       "//chrome/browser/ui/android/strings:ui_strings_grd",
       "//chrome/browser/url_constants/android:java",
       "//components/browser_ui/bottomsheet/android:java",
-      "//components/browser_ui/notifications/android:java",
       "//components/browser_ui/share/android:java",
       "//components/browser_ui/styles/android:java_resources",
       "//components/collaboration/public:java",
@@ -131,7 +130,6 @@ if (is_android) {
     deps = [
       ":java_resources",
       "//base:callback_java",
-      "//base:supplier_java",
       "//chrome/browser/ui/android/strings:ui_strings_grd",
       "//components/browser_ui/bottomsheet/android:java",
       "//components/browser_ui/bottomsheet/android:java_resources",
@@ -158,8 +156,6 @@ if (is_android) {
     deps = [
       ":java_resources",
       "//base:callback_java",
-      "//base:supplier_java",
-      "//base:tasks_java",
       "//chrome/browser/data_sharing:recent_activity_java",
       "//chrome/browser/profiles/android:java",
       "//chrome/browser/ui/android/favicon:java",
@@ -276,7 +272,7 @@ if (is_android) {
     ]
     deps = [
       "//base:callback_java",
-      "//base:supplier_java",
+      "//build/android:build_java",
       "//chrome/android:chrome_app_java_resources",
       "//chrome/browser/preferences:java",
       "//chrome/browser/profiles/android:java",
@@ -309,12 +305,11 @@ if (is_android) {
       "//base:base_java",
       "//base:holder_java",
       "//base:service_loader_java",
-      "//base:supplier_java",
       "//chrome/android:chrome_app_java_resources",
-      "//chrome/browser/android/intents:java",
       "//chrome/browser/notifications:java",
       "//chrome/browser/profiles/android:java",
       "//chrome/browser/tab:java",
+      "//chrome/browser/tab_group_sync:java",
       "//chrome/browser/tabmodel:java",
       "//chrome/browser/url_constants/android:java",
       "//components/browser_ui/notifications/android:java",
@@ -428,18 +423,36 @@ if (is_android) {
   android_library("javatests") {
     testonly = true
 
-    sources = [ "android/java/src/org/chromium/chrome/browser/data_sharing/DataSharingServiceFactoryTest.java" ]
+    sources = [
+      "android/java/src/org/chromium/chrome/browser/data_sharing/DataSharingServiceFactoryTest.java",
+      "android/java/src/org/chromium/chrome/browser/data_sharing/ui/recent_activity/RecentActivityBottomSheetRenderTest.java",
+    ]
     deps = [
+      ":data_sharing_public_java",
       ":factory_java",
+      ":recent_activity_java",
       "//base:base_java",
       "//base:base_java_test_support",
       "//chrome/browser/flags:java",
       "//chrome/browser/profiles/android:java",
+      "//chrome/browser/tab_group_sync:java",
       "//chrome/test/android:chrome_java_integration_test_support",
       "//chrome/test/android:chrome_java_transit",
+      "//components/browser_ui/bottomsheet/android:factory_java",
+      "//components/browser_ui/bottomsheet/android:java",
+      "//components/browser_ui/bottomsheet/android:manager_java",
+      "//components/browser_ui/bottomsheet/android/test:java",
+      "//components/browser_ui/desktop_windowing/android:java",
+      "//components/browser_ui/widget/android:java",
+      "//components/collaboration/public:java",
       "//components/data_sharing:test_support_java",
       "//components/data_sharing/public:public_java",
+      "//components/saved_tab_groups/public:java",
       "//content/public/test/android:content_java_test_support",
+      "//google_apis/gaia/android:java",
+      "//third_party/androidx:androidx_annotation_annotation_java",
+      "//third_party/androidx:androidx_test_espresso_espresso_core_java",
+      "//third_party/androidx:androidx_test_monitor_java",
       "//third_party/androidx:androidx_test_runner_java",
       "//third_party/hamcrest:hamcrest_core_java",
       "//third_party/hamcrest:hamcrest_library_java",
@@ -447,6 +460,7 @@ if (is_android) {
       "//third_party/mockito:mockito_java",
       "//ui/android:ui_java",
       "//ui/android:ui_java_test_support",
+      "//url:url_java",
     ]
   }
 
@@ -460,6 +474,130 @@ if (is_android) {
 }
 
 source_set("data_sharing") {
-  sources = [ "data_sharing_service_factory.h" ]
-  public_deps = [ "//chrome/browser/profiles:profile" ]
+  sources = [
+    "data_sharing_navigation_throttle.h",
+    "data_sharing_navigation_utils.h",
+    "data_sharing_service_factory.h",
+    "migration/migratable_sync_service_coordinator_factory.h",
+    "personal_collaboration_data/personal_collaboration_data_service_factory.h",
+  ]
+  public_deps = [
+    "//chrome/browser/profiles:profile",
+    "//components/collaboration/public",
+    "//content/public/browser",
+  ]
+
+  if (is_android) {
+    sources += [
+      "android/data_sharing_ui_delegate_android.h",
+      "data_sharing_service_factory_bridge.h",
+    ]
+  } else {
+    sources += [
+      "desktop/data_sharing_conversion_utils.h",
+      "desktop/data_sharing_sdk_delegate_desktop.h",
+      "desktop/data_sharing_ui_delegate_desktop.h",
+    ]
+
+    public_deps += [
+      "//chrome/browser/ui/webui/data_sharing",
+      "//components/data_sharing/public/protocol:mojo_bindings",
+    ]
+  }
+}
+
+# The reason why `impl` target can't be merged into `data_sharing` target
+# above is that data_sharing_ui_delegate_desktop.cc includes headers from
+# //c/b/ui:ui that are not componentized yet, namely:
+#
+# - c/b/ui/webui/data_sharing/data_sharing_page_handler.h
+# - c/b/ui/browser.h
+#
+# Hence, depending on //c/b/ui:ui isn't itself a problem. However, in this case,
+# if `data_sharing` depends on it, there will be non-trivial circular dependency
+# errors.
+source_set("impl") {
+  sources = [
+    "data_sharing_navigation_throttle.cc",
+    "data_sharing_navigation_utils.cc",
+    "data_sharing_service_factory.cc",
+    "migration/migratable_sync_service_coordinator_factory.cc",
+    "personal_collaboration_data/personal_collaboration_data_service_factory.cc",
+  ]
+  deps = [
+    ":data_sharing",
+    "//chrome/browser/collaboration",
+    "//chrome/browser/profiles:profile",
+    "//chrome/browser/signin",
+    "//chrome/browser/sync",
+    "//chrome/browser/sync:factories",
+    "//chrome/common:channel_info",
+    "//components/data_sharing/internal",
+    "//components/data_sharing/internal:personal_collaboration_data_internal",
+    "//components/data_sharing/migration/internal",
+    "//components/data_sharing/public:personal_collaboration_data",
+    "//content/public/browser",
+  ]
+
+  if (is_android) {
+    sources += [
+      "android/data_sharing_service_factory_android.cc",
+      "android/data_sharing_ui_delegate_android.cc",
+      "data_sharing_service_factory_bridge.cc",
+    ]
+    deps += [ ":jni_headers" ]
+  } else {
+    sources += [
+      "desktop/data_sharing_conversion_utils.cc",
+      "desktop/data_sharing_sdk_delegate_desktop.cc",
+      "desktop/data_sharing_ui_delegate_desktop.cc",
+    ]
+    deps += [
+      "//chrome/browser/ui/browser_window",
+      "//chrome/browser/ui/views/data_sharing",
+    ]
+  }
+}
+
+source_set("unit_tests") {
+  testonly = true
+  sources = [
+    "data_sharing_navigation_throttle_unittest.cc",
+    "data_sharing_service_factory_unittest.cc",
+    "personal_collaboration_data/personal_collaboration_data_service_factory_unittest.cc",
+  ]
+  deps = [
+    ":data_sharing",
+    "//base/test:test_support",
+    "//chrome/browser/collaboration",
+    "//chrome/test:test_support",
+    "//chrome/test/base:chrome_render_view_host_test_harness",
+    "//components/collaboration:test_support",
+    "//components/data_sharing/internal",
+    "//components/data_sharing/public:personal_collaboration_data",
+    "//content/test:test_support",
+  ]
+
+  if (!is_android) {
+    sources += [ "desktop/data_sharing_conversion_utils_unittest.cc" ]
+  }
+}
+
+if (!is_android) {
+  source_set("browser_tests") {
+    testonly = true
+    defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+    sources = [
+      "desktop/data_sharing_sdk_delegate_desktop_browsertest.cc",
+      "desktop/data_sharing_service_browsertest.cc",
+    ]
+    deps = [
+      ":data_sharing",
+      "//base",
+      "//base/test:test_support",
+      "//chrome/common",
+      "//chrome/test/base:in_process_browser_test",
+      "//components/data_sharing/public",
+    ]
+  }
 }

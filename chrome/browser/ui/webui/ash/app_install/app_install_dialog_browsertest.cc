@@ -17,8 +17,8 @@
 #include "chrome/browser/apps/app_service/app_registry_cache_waiter.h"
 #include "chrome/browser/apps/app_service/app_service_proxy.h"
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
 #include "chrome/browser/ui/web_applications/test/web_app_browsertest_util.h"
@@ -38,6 +38,7 @@
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 
 namespace ash::app_install {
 
@@ -80,7 +81,7 @@ IN_PROC_BROWSER_TEST_F(AppInstallDialogBrowserTest, InstallApp) {
   const GURL app_url(app_install_server()->GetUrl("/web_apps/basic.html"));
 
   ui_test_utils::NavigateToURLWithDispositionBlockUntilNavigationsComplete(
-      browser(), app_url, 1, WindowOpenDisposition::CURRENT_TAB,
+      browser(), app_url, 1, ui::mojom::WindowOpenDisposition::kCurrentTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
 
   content::TestNavigationObserver navigation_observer_dialog(
@@ -93,8 +94,8 @@ IN_PROC_BROWSER_TEST_F(AppInstallDialogBrowserTest, InstallApp) {
   base::test::TestFuture<bool> dialog_accepted_future;
 
   dialog_handle->ShowApp(
-      browser()->profile(),
-      /*parent=*/browser()->window()->GetNativeWindow(),
+      browser()->GetProfile(),
+      /*parent=*/browser()->GetWindow()->GetNativeWindow(),
       apps::PackageId(apps::PackageType::kWeb, app_url.spec()),
       /*app_name=*/"Test app",
       /*app_url=*/app_url,
@@ -124,7 +125,7 @@ IN_PROC_BROWSER_TEST_F(AppInstallDialogBrowserTest, InstallApp) {
   EXPECT_TRUE(dialog_accepted_future.Get<bool>());
 
   // Install the app.
-  web_app::InstallWebAppFromPageAndCloseAppBrowser(browser(), app_url);
+  web_app::InstallWebAppInNewTabAndClose(browser(), app_url);
   dialog_handle->SetInstallSucceeded();
 
   // Wait for the button text to say "Open app", which means it knows the app
@@ -147,7 +148,7 @@ IN_PROC_BROWSER_TEST_F(AppInstallDialogBrowserTest, InstallApp) {
 
   // Expect the browser tab was not closed.
   EXPECT_EQ(
-      browser()->tab_strip_model()->GetActiveWebContents()->GetVisibleURL(),
+      browser()->GetTabStripModel()->GetActiveWebContents()->GetVisibleURL(),
       app_url);
 }
 
@@ -158,16 +159,16 @@ IN_PROC_BROWSER_TEST_F(AppInstallDialogBrowserTest, AlreadyInstalled) {
 
   SetUpAlmanacPayload(kAppUrl);
 
-  web_app::test::InstallDummyWebApp(browser()->profile(), "Test app",
+  web_app::test::InstallDummyWebApp(browser()->GetProfile(), "Test app",
                                     GURL(kAppUrl));
-  apps::AppReadinessWaiter(browser()->profile(), app_id).Await();
+  apps::AppReadinessWaiter(browser()->GetProfile(), app_id).Await();
 
   content::TestNavigationObserver navigation_observer_dialog(
       (GURL(ash::kChromeUIAppInstallDialogURL)));
   navigation_observer_dialog.StartWatchingNewWebContents();
 
   auto* proxy =
-      apps::AppServiceProxyFactory::GetForProfile(browser()->profile());
+      apps::AppServiceProxyFactory::GetForProfile(browser()->GetProfile());
   proxy->AppInstallService().InstallApp(
       apps::AppInstallSurface::kAppInstallUriUnknown,
       apps::PackageId(apps::PackageType::kWeb, kAppUrl),
@@ -204,8 +205,8 @@ IN_PROC_BROWSER_TEST_F(AppInstallDialogBrowserTest, FailedInstall) {
   // TODO(b/331310950): Add a test that sends a retry callback.
   constexpr char kAppUrl[] = "https://example.org/";
   dialog_handle->ShowApp(
-      browser()->profile(),
-      /*parent=*/browser()->window()->GetNativeWindow(),
+      browser()->GetProfile(),
+      /*parent=*/browser()->GetWindow()->GetNativeWindow(),
       apps::PackageId(apps::PackageType::kWeb, kAppUrl),
       /*app_name=*/"Test app",
       /*app_url=*/GURL(kAppUrl),
@@ -250,7 +251,7 @@ IN_PROC_BROWSER_TEST_F(AppInstallDialogBrowserTest, NoAppError) {
   app_install_server()->SetUpResponseCode(package_id, net::HTTP_NOT_FOUND);
 
   auto* proxy =
-      apps::AppServiceProxyFactory::GetForProfile(browser()->profile());
+      apps::AppServiceProxyFactory::GetForProfile(browser()->GetProfile());
   proxy->AppInstallService().InstallApp(
       apps::AppInstallSurface::kAppInstallUriUnknown, package_id,
       /*anchor_window=*/std::nullopt,
@@ -275,7 +276,7 @@ IN_PROC_BROWSER_TEST_F(AppInstallDialogBrowserTest, ConnectionError) {
                                           net::HTTP_INTERNAL_SERVER_ERROR);
 
   auto* proxy =
-      apps::AppServiceProxyFactory::GetForProfile(browser()->profile());
+      apps::AppServiceProxyFactory::GetForProfile(browser()->GetProfile());
   proxy->AppInstallService().InstallApp(
       apps::AppInstallSurface::kAppInstallUriUnknown, package_id,
       /*anchor_window=*/std::nullopt,
@@ -288,6 +289,51 @@ IN_PROC_BROWSER_TEST_F(AppInstallDialogBrowserTest, ConnectionError) {
 
   EXPECT_EQ(GetDialogTitle(web_contents), "Can't install app");
   EXPECT_EQ(GetDialogActionButton(web_contents), "Try again");
+}
+
+// Regression test for crbug.com/497513818.
+IN_PROC_BROWSER_TEST_F(AppInstallDialogBrowserTest,
+                       CrossWebUINavigationTriggersTypeConfusion) {
+  // 1. Open the AppInstallDialog (browser-side; in the real attack the user
+  //    would have triggered this via an app-install flow).
+  base::WeakPtr<ash::app_install::AppInstallDialog> dialog =
+      ash::app_install::AppInstallDialog::CreateDialog();
+
+  // Showing the no-app error path is the simplest way to get the dialog up
+  // without external dependencies.
+  dialog->ShowNoAppError(/*parent=*/nullptr);
+
+  // Wait for the dialog WebUI to load.
+  ash::SystemWebDialogDelegate* delegate =
+      ash::SystemWebDialogDelegate::FindInstance(
+          ash::kChromeUIAppInstallDialogURL);
+  ASSERT_TRUE(delegate);
+  content::WebUI* webui = delegate->GetWebUIForTest();
+  ASSERT_TRUE(webui);
+  content::WebContents* web_contents = webui->GetWebContents();
+  ASSERT_TRUE(web_contents);
+  ASSERT_TRUE(content::WaitForLoadStop(web_contents));
+
+  // 2. Simulate the compromised renderer: same-tab navigate the dialog
+  //    WebContents to a different WebDialogUI host. This is exactly what
+  //    window.location.href = "chrome://cloud-upload/" would do from
+  //    inside the chrome://app-install-dialog renderer.
+  EXPECT_DEATH_IF_SUPPORTED(
+      {
+        content::TestNavigationObserver nav_observer(web_contents);
+        ASSERT_TRUE(content::ExecJs(
+            web_contents, "window.location.href = 'chrome://cloud-upload/';"));
+        nav_observer.Wait();
+      },
+      "");
+
+  // 3. When CloudUploadUI's render frame is created,
+  //    WebDialogUI::HandleRenderFrameCreated fetches the original
+  //    AppInstallDialog delegate from WebContents UserData and calls its
+  //    OnDialogShown(), which static_casts the CloudUploadUI controller
+  //    to AppInstallDialogUI* and calls SetDialogArgs() — writing a large
+  //    std::optional<AppInstallDialogArgs> over CloudUploadUI's members.
+  base::RunLoop().RunUntilIdle();
 }
 
 }  // namespace ash::app_install

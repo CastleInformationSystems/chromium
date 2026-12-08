@@ -15,7 +15,6 @@
 #include "base/i18n/rtl.h"
 #include "base/memory/ref_counted_memory.h"
 #include "base/memory/scoped_refptr.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/strings/string_util.h"
 #include "base/strings/string_view_util.h"
 #include "base/strings/stringprintf.h"
@@ -23,6 +22,8 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
+#include "base/time/time.h"
+#include "base/token.h"
 #include "chrome/browser/new_tab_page/one_google_bar/one_google_bar_data.h"
 #include "chrome/browser/new_tab_page/one_google_bar/one_google_bar_service_factory.h"
 #include "chrome/browser/policy/chrome_policy_blocklist_service_factory.h"
@@ -87,6 +88,21 @@ std::string AsyncParamDataAsCSV(
   return csv.substr(1);
 }
 
+// Validates that the background image path is either exactly "background.jpg"
+// or a 32-character hex token followed by "background.jpg". This prevents
+// directory traversal (crbug.com/497241148). The analogous serialization
+// logic can be found in
+// `NtpCustomBackgroundService::SetBackgroundToLocalResourceWithId()` and
+// `WallpaperSearchBackgroundManager::SelectLocalBackgroundImage()`.
+bool IsValidBackgroundImagePath(std::string_view path) {
+  std::optional<std::string_view> prefix =
+      base::RemoveSuffix(path, "background.jpg");
+  if (!prefix) {
+    return false;
+  }
+  return prefix->empty() || base::Token::FromString(*prefix).has_value();
+}
+
 std::map<std::string, std::string> ExtractQueryParams(
     std::string_view query_params) {
   std::map<std::string, std::string> params;
@@ -149,12 +165,12 @@ void UntrustedSource::StartDataRequest(
     const GURL& url,
     const content::WebContents::Getter& wc_getter,
     content::URLDataSource::GotDataCallback callback) {
-  GURL url_param = GURL(url.GetQuery());
+  GURL url_param = GURL(url.query());
   if (url_param.is_valid() && IsURLBlockedByPolicy(url_param)) {
     std::move(callback).Run(base::MakeRefCounted<base::RefCountedString>());
     return;
   }
-  const std::string path = url.has_path() ? url.GetPath().substr(1) : "";
+  std::string_view path = url.has_path() ? url.path().substr(1) : "";
   if (path == "one-google-bar" && one_google_bar_service_) {
     std::map<std::string, std::string> params;
 
@@ -231,16 +247,24 @@ void UntrustedSource::StartDataRequest(
     // Parse all query parameters to hash map and decode values.
     std::map<std::string, std::string> params = ExtractQueryParams(url.query());
 
+    auto lookup_or_default = [&params](const std::string& key,
+                                       absl::string_view default_value) {
+      if (auto it = params.find(key); it != params.end()) {
+        return std::string_view(it->second);
+      }
+      return default_value;
+    };
+
     // Extract desired values.
-    ServeBackgroundImage(
-        params.count("url") == 1 ? GURL(params["url"]) : GURL(),
-        params.count("url2x") == 1 ? GURL(params["url2x"]) : GURL(),
-        params.count("size") == 1 ? params["size"] : "cover",
-        params.count("repeatX") == 1 ? params["repeatX"] : "no-repeat",
-        params.count("repeatY") == 1 ? params["repeatY"] : "no-repeat",
-        params.count("positionX") == 1 ? params["positionX"] : "center",
-        params.count("positionY") == 1 ? params["positionY"] : "center", "none",
-        std::move(callback));
+    ServeBackgroundImage(GURL(lookup_or_default("url", "")),
+                         GURL(lookup_or_default("url2x", "")),
+                         lookup_or_default("size", "cover"),
+                         lookup_or_default("repeatX", "no-repeat"),
+                         lookup_or_default("repeatY", "no-repeat"),
+                         lookup_or_default("positionX", "center"),
+                         lookup_or_default("positionY", "center"),
+                         lookup_or_default("scrimDisplay", "none"),
+                         std::move(callback));
     return;
   }
   if (path == "background_image.js") {
@@ -249,7 +273,7 @@ void UntrustedSource::StartDataRequest(
         IDR_NEW_TAB_PAGE_UNTRUSTED_BACKGROUND_IMAGE_JS));
     return;
   }
-  if (base::EndsWith(path, "background.jpg")) {
+  if (IsValidBackgroundImagePath(path)) {
     base::ThreadPool::PostTaskAndReplyWithResult(
         FROM_HERE, {base::TaskPriority::USER_VISIBLE, base::MayBlock()},
         base::BindOnce(&ReadBackgroundImageData,
@@ -293,11 +317,11 @@ bool UntrustedSource::ShouldServiceRequest(
   if (!url.SchemeIs(content::kChromeUIUntrustedScheme) || !url.has_path()) {
     return false;
   }
-  const std::string path = url.GetPath().substr(1);
+  std::string_view path = url.path().substr(1);
   return path == "one-google-bar" || path == "one_google_bar.js" ||
          path == "one_google_bar_api.js" || path == "image" ||
          path == "background_image" || path == "custom_background_image" ||
-         path == "background_image.js" || path.contains("background.jpg");
+         path == "background_image.js" || IsValidBackgroundImagePath(path);
 }
 
 void UntrustedSource::OnOneGoogleBarDataUpdated() {
@@ -345,12 +369,12 @@ void UntrustedSource::OnOneGoogleBarServiceShuttingDown() {
 void UntrustedSource::ServeBackgroundImage(
     const GURL& url,
     const GURL& url_2x,
-    const std::string& size,
-    const std::string& repeat_x,
-    const std::string& repeat_y,
-    const std::string& position_x,
-    const std::string& position_y,
-    const std::string& scrim_display,
+    std::string_view size,
+    std::string_view repeat_x,
+    std::string_view repeat_y,
+    std::string_view position_x,
+    std::string_view position_y,
+    std::string_view scrim_display,
     content::URLDataSource::GotDataCallback callback) {
   if (!IsURLAllowed(url)) {
     std::move(callback).Run(base::MakeRefCounted<base::RefCountedString>());

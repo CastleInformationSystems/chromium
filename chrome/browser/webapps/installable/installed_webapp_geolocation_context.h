@@ -35,9 +35,14 @@ class InstalledWebappGeolocationContext
   // permission control), so the `has_precise_permission` parameter is ignored.
   void BindGeolocation(
       mojo::PendingReceiver<device::mojom::Geolocation> receiver,
-      const GURL& requesting_url,
+      const url::Origin& requesting_origin,
       device::mojom::GeolocationClientId client_id,
       bool has_precise_permission) override;
+  // Installed web applications do not maintain a cached location, and their
+  // clients are not expected to request one. This will trigger a bad message.
+  void QueryCachedPosition(
+      device::mojom::GeolocationContext::QueryCachedPositionCallback callback)
+      override;
   void OnPermissionUpdated(
       const url::Origin& origin,
       device::mojom::GeolocationPermissionLevel permission_level) override;

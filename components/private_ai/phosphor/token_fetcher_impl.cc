@@ -90,7 +90,8 @@ void TokenFetcherImpl::GetAuthnTokens(int batch_size,
   }
   // If we are in a state where the OAuth token has persistent errors then don't
   // try to request tokens.
-  if (last_get_authn_tokens_backoff_ &&
+  if (oauth_token_provider_->IsTokenFetchEnabled() &&
+      last_get_authn_tokens_backoff_ &&
       *last_get_authn_tokens_backoff_ == base::TimeDelta::Max()) {
     GetAuthnTokensComplete(proxy_layer, std::nullopt, std::move(callback),
                            GetAuthnTokensResult::kFailedOAuthTokenPersistent);
@@ -197,9 +198,7 @@ void TokenFetcherImpl::GetAuthnTokensComplete(
   base::UmaHistogramEnumeration(
       "PrivateAi.Phosphor.TokenFetcher.GetAuthnTokens.Result", result);
 
-  std::optional<base::TimeDelta> backoff = CalculateBackoff(result);
   if (bsa_tokens.has_value()) {
-    DCHECK(!backoff.has_value());
     logger_->LogInfo(FROM_HERE,
                      "Successfully fetched " +
                          base::NumberToString(bsa_tokens->size()) +
@@ -213,7 +212,9 @@ void TokenFetcherImpl::GetAuthnTokensComplete(
   logger_->LogError(FROM_HERE,
                     "Failed to fetch tokens. Result: " +
                         base::NumberToString(static_cast<int>(result)));
-  DCHECK(backoff.has_value());
+
+  std::optional<base::TimeDelta> backoff = CalculateBackoff(result);
+  CHECK(backoff.has_value());
   const base::Time try_again_after = (*backoff == base::TimeDelta::Max())
                                          ? base::Time::Max()
                                          : base::Time::Now() + *backoff;
@@ -240,6 +241,7 @@ std::optional<base::TimeDelta> TokenFetcherImpl::CalculateBackoff(
     case kSuccess:
       break;
     case kFailedNoAccount:
+    case kFailedAccountInErrorState:
     case kFailedOAuthTokenPersistent:
       backoff = base::TimeDelta::Max();
       break;

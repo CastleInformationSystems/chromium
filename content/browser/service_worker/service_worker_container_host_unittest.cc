@@ -16,6 +16,8 @@
 #include "base/memory/weak_ptr.h"
 #include "base/run_loop.h"
 #include "base/scoped_observation.h"
+#include "base/test/bind.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "content/browser/renderer_host/frame_tree_node.h"
 #include "content/browser/service_worker/embedded_worker_test_helper.h"
@@ -24,28 +26,31 @@
 #include "content/browser/service_worker/service_worker_context_core_observer.h"
 #include "content/browser/service_worker/service_worker_context_wrapper.h"
 #include "content/browser/service_worker/service_worker_host.h"
+#include "content/browser/service_worker/service_worker_metrics.h"
 #include "content/browser/service_worker/service_worker_register_job.h"
 #include "content/browser/service_worker/service_worker_registration.h"
 #include "content/browser/service_worker/service_worker_security_utils.h"
 #include "content/browser/service_worker/service_worker_test_utils.h"
 #include "content/browser/service_worker/service_worker_version.h"
 #include "content/common/content_navigation_policy.h"
+#include "content/common/features.h"
 #include "content/common/url_schemes.h"
 #include "content/public/browser/child_process_host.h"
-#include "content/public/common/content_features.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/common/origin_util.h"
 #include "content/public/test/back_forward_cache_util.h"
 #include "content/public/test/browser_task_environment.h"
+#include "content/public/test/test_content_browser_client.h"
+#include "content/public/test/test_content_client.h"
 #include "content/public/test/test_utils.h"
-#include "content/test/test_content_browser_client.h"
-#include "content/test/test_content_client.h"
 #include "mojo/public/cpp/system/functions.h"
 #include "net/cookies/site_for_cookies.h"
 #include "services/network/public/cpp/is_potentially_trustworthy.h"
+#include "services/network/public/mojom/web_sandbox_flags.mojom-shared.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/blink/public/common/tokens/tokens.h"
+#include "third_party/blink/public/mojom/service_worker/service_worker_ancestor_frame_type.mojom.h"
 #include "third_party/blink/public/mojom/service_worker/service_worker_object.mojom.h"
 #include "third_party/blink/public/mojom/service_worker/service_worker_registration.mojom.h"
 #include "third_party/blink/public/mojom/service_worker/service_worker_registration_options.mojom.h"
@@ -65,7 +70,8 @@ class ServiceWorkerTestContentClient : public TestContentClient {
   }
 };
 
-class ServiceWorkerTestContentBrowserClient : public TestContentBrowserClient {
+class DisallowServiceWorkerWithLogsContentBrowserClient
+    : public TestContentBrowserClient {
  public:
   struct AllowServiceWorkerCallLog {
     AllowServiceWorkerCallLog(
@@ -83,7 +89,7 @@ class ServiceWorkerTestContentBrowserClient : public TestContentBrowserClient {
     const GURL script_url;
   };
 
-  ServiceWorkerTestContentBrowserClient() {}
+  DisallowServiceWorkerWithLogsContentBrowserClient() = default;
 
   AllowServiceWorkerResult AllowServiceWorker(
       const GURL& scope,
@@ -167,11 +173,13 @@ class ServiceWorkerContainerHostTest : public testing::Test {
 
   // Creates a committed ServiceWorkerContainerHost.
   CommittedServiceWorkerClient PrepareServiceWorkerContainerHost(
-      const GURL& document_url) {
+      const GURL& document_url,
+      const PolicyContainerPolicies& policies = PolicyContainerPolicies()) {
     return CommittedServiceWorkerClient(
         CreateServiceWorkerClient(context_.get(), document_url),
         GlobalRenderFrameHostId(helper_->mock_render_process_id(),
-                                /*mock frame_routing_id=*/1));
+                                /*mock frame_routing_id=*/1),
+        policies);
   }
 
   CommittedServiceWorkerClient FinishNavigation(
@@ -253,6 +261,18 @@ class ServiceWorkerContainerHostTest : public testing::Test {
         &error));
     base::RunLoop().RunUntilIdle();
     return error;
+  }
+
+  void GetRegistrationForReady(
+      blink::mojom::ServiceWorkerContainerHost* container_host) {
+    base::RunLoop run_loop;
+    container_host->GetRegistrationForReady(base::BindOnce(
+        [](base::OnceClosure quit_closure,
+           blink::mojom::ServiceWorkerRegistrationObjectInfoPtr info) {
+          std::move(quit_closure).Run();
+        },
+        run_loop.QuitClosure()));
+    run_loop.Run();
   }
 
   void OnMojoError(const std::string& error) { bad_messages_.push_back(error); }
@@ -379,6 +399,22 @@ TEST_F(ServiceWorkerContainerHostTest, ContextSecurity) {
   EXPECT_FALSE(CreateServiceWorkerClient(context_.get(), url, origin,
                                          /*is_parent_frame_secure=*/false)
                    ->IsEligibleForServiceWorkerController());
+}
+
+TEST_F(ServiceWorkerContainerHostTest,
+       CommitResponse_IneligibleClientClearsMatchingRegistrations) {
+  ScopedServiceWorkerClient client = CreateServiceWorkerClient(
+      context_.get(), GURL("https://www.example.com/example1"));
+  ASSERT_EQ(registration2_, client->MatchRegistration());
+
+  client->SetDisallowsServiceWorkerControl();
+  EXPECT_FALSE(client->IsEligibleForServiceWorkerController());
+
+  CommittedServiceWorkerClient committed_client(
+      std::move(client),
+      GlobalRenderFrameHostId(helper_->mock_render_process_id(),
+                              /*mock frame_routing_id=*/1));
+  EXPECT_EQ(nullptr, committed_client->MatchRegistration());
 }
 
 TEST_F(ServiceWorkerContainerHostTest, UpdateUrls_SameOriginRedirect) {
@@ -574,7 +610,8 @@ TEST_F(ServiceWorkerContainerHostTest, Controller) {
       registration1_.get(), GURL("https://www.example.com/sw.js"),
       blink::mojom::ScriptType::kClassic, 1 /* version_id */,
       mojo::PendingRemote<storage::mojom::ServiceWorkerLiveVersionRef>(),
-      helper_->context()->AsWeakPtr());
+      helper_->context()->AsWeakPtr(), std::nullopt, std::nullopt,
+      PolicyContainerPolicies());
   version->set_fetch_handler_type(
       ServiceWorkerVersion::FetchHandlerType::kNotSkippable);
   version->SetStatus(ServiceWorkerVersion::ACTIVATED);
@@ -607,7 +644,8 @@ TEST_F(ServiceWorkerContainerHostTest, UncontrolledWithMatchingRegistration) {
       registration1_.get(), GURL("https://www.example.com/sw.js"),
       blink::mojom::ScriptType::kClassic, 1 /* version_id */,
       mojo::PendingRemote<storage::mojom::ServiceWorkerLiveVersionRef>(),
-      helper_->context()->AsWeakPtr());
+      helper_->context()->AsWeakPtr(), std::nullopt, std::nullopt,
+      PolicyContainerPolicies());
   registration1_->SetInstallingVersion(version);
 
   // Finish the navigation.
@@ -633,7 +671,7 @@ TEST_F(ServiceWorkerContainerHostTest, UncontrolledWithMatchingRegistration) {
 
 TEST_F(ServiceWorkerContainerHostTest,
        Register_ContentSettingsDisallowsServiceWorker) {
-  ServiceWorkerTestContentBrowserClient test_browser_client;
+  DisallowServiceWorkerWithLogsContentBrowserClient test_browser_client;
   ContentBrowserClient* old_browser_client =
       SetBrowserClientForTesting(&test_browser_client);
 
@@ -681,6 +719,43 @@ TEST_F(ServiceWorkerContainerHostTest,
   SetBrowserClientForTesting(old_browser_client);
 }
 
+// Tests that the container host's registration logic correctly forwards and
+// stores the ancestor frame type (specifically kFencedFrame) that was cached
+// on the ServiceWorkerClient.
+TEST_F(ServiceWorkerContainerHostTest, Register_AncestorFrameType) {
+  // Set up a ServiceWorkerClient and its associated container host for
+  // a mock window client.
+  CommittedServiceWorkerClient service_worker_client =
+      PrepareServiceWorkerContainerHost(GURL("https://www.example.com/foo"));
+
+  // Manually set the ancestor frame type of the client to kFencedFrame.
+  // This simulates the client having been determined to be nested within a
+  // fenced frame during navigation commit.
+  service_worker_client->SetAncestorFrameTypeForTesting(
+      blink::mojom::AncestorFrameType::kFencedFrame);
+
+  // Trigger registration of a service worker using the container host's
+  // Mojo interface. This exercises the path that forwards the cached ancestor
+  // frame type from the client to the context registration logic.
+  const GURL kScope("https://www.example.com/new_scope");
+  EXPECT_EQ(blink::mojom::ServiceWorkerErrorType::kNone,
+            Register(service_worker_client.host_remote().get(), kScope,
+                     GURL("https://www.example.com/bar")));
+
+  // Verify that the resulting service worker registration was correctly
+  // created and populated with the correct ancestor frame type (kFencedFrame).
+  scoped_refptr<ServiceWorkerRegistration> registration;
+  for (const auto& [id, reg] : context_->GetLiveRegistrations()) {
+    if (reg->scope() == kScope) {
+      registration = reg;
+      break;
+    }
+  }
+  ASSERT_TRUE(registration);
+  EXPECT_EQ(registration->ancestor_frame_type(),
+            blink::mojom::AncestorFrameType::kFencedFrame);
+}
+
 TEST_F(ServiceWorkerContainerHostTest, AllowServiceWorker) {
   // Create an active version.
   scoped_refptr<ServiceWorkerVersion> version =
@@ -688,7 +763,8 @@ TEST_F(ServiceWorkerContainerHostTest, AllowServiceWorker) {
           registration1_.get(), GURL("https://www.example.com/sw.js"),
           blink::mojom::ScriptType::kClassic, 1 /* version_id */,
           mojo::PendingRemote<storage::mojom::ServiceWorkerLiveVersionRef>(),
-          helper_->context()->AsWeakPtr());
+          helper_->context()->AsWeakPtr(), std::nullopt, std::nullopt,
+          PolicyContainerPolicies());
   registration1_->SetActiveVersion(version);
 
   std::unique_ptr<ServiceWorkerHost> worker_host = CreateServiceWorkerHost(
@@ -696,7 +772,7 @@ TEST_F(ServiceWorkerContainerHostTest, AllowServiceWorker) {
       *version, helper_->context()->AsWeakPtr());
   ServiceWorkerContainerHost* container_host = worker_host->container_host();
 
-  ServiceWorkerTestContentBrowserClient test_browser_client;
+  DisallowServiceWorkerWithLogsContentBrowserClient test_browser_client;
   ContentBrowserClient* old_browser_client =
       SetBrowserClientForTesting(&test_browser_client);
 
@@ -710,6 +786,137 @@ TEST_F(ServiceWorkerContainerHostTest, AllowServiceWorker) {
       net::SiteForCookies::FromUrl(GURL("https://www.example.com/sw.js"))));
   EXPECT_EQ(url::Origin::Create(GURL("https://example.com")),
             test_browser_client.logs()[0].top_frame_origin);
+  SetBrowserClientForTesting(old_browser_client);
+}
+
+class ServiceWorkerContainerHostContextValidationTest
+    : public ServiceWorkerContainerHostTest,
+      public testing::WithParamInterface<bool> {
+ public:
+  ServiceWorkerContainerHostContextValidationTest() {
+    if (GetParam()) {
+      feature_list_.InitAndEnableFeature(
+          features::kServiceWorkerStrictContextValidation);
+    } else {
+      feature_list_.InitAndDisableFeature(
+          features::kServiceWorkerStrictContextValidation);
+    }
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         ServiceWorkerContainerHostContextValidationTest,
+                         testing::Bool(),
+                         [](const testing::TestParamInfo<bool>& info) {
+                           return info.param ? "StrictValidationEnabled"
+                                             : "StrictValidationDisabled";
+                         });
+
+TEST_P(ServiceWorkerContainerHostContextValidationTest,
+       DispatchExtendableMessageEvent_ContentSettingsDisallowsServiceWorker) {
+  scoped_refptr<ServiceWorkerVersion> version =
+      base::MakeRefCounted<ServiceWorkerVersion>(
+          registration1_.get(), GURL("https://www.example.com/sw.js"),
+          blink::mojom::ScriptType::kClassic, 1 /* version_id */,
+          mojo::PendingRemote<storage::mojom::ServiceWorkerLiveVersionRef>(),
+          helper_->context()->AsWeakPtr(), std::nullopt, std::nullopt,
+          PolicyContainerPolicies());
+  registration1_->SetActiveVersion(version);
+
+  std::unique_ptr<ServiceWorkerHost> worker_host = CreateServiceWorkerHost(
+      helper_->mock_render_process_id(), true /* is_parent_frame_secure */,
+      *version, helper_->context()->AsWeakPtr());
+  ServiceWorkerContainerHost* container_host = worker_host->container_host();
+
+  DisallowServiceWorkerWithLogsContentBrowserClient test_browser_client;
+  ContentBrowserClient* old_browser_client =
+      SetBrowserClientForTesting(&test_browser_client);
+
+  base::HistogramTester histogram_tester;
+  blink::ServiceWorkerStatusCode result_status =
+      blink::ServiceWorkerStatusCode::kOk;
+  base::RunLoop loop;
+  container_host->DispatchExtendableMessageEvent(
+      version, blink::TransferableMessage(),
+      base::BindLambdaForTesting([&](blink::ServiceWorkerStatusCode status) {
+        result_status = status;
+        loop.Quit();
+      }));
+  loop.Run();
+
+  if (GetParam()) {
+    EXPECT_EQ(blink::ServiceWorkerStatusCode::kErrorDisallowed, result_status);
+  } else {
+    EXPECT_NE(blink::ServiceWorkerStatusCode::kErrorDisallowed, result_status);
+  }
+
+  ASSERT_EQ(1ul, test_browser_client.logs().size());
+  EXPECT_EQ(GURL("https://www.example.com/"),
+            test_browser_client.logs()[0].scope);
+  EXPECT_EQ(GURL("https://www.example.com/sw.js"),
+            test_browser_client.logs()[0].script_url);
+
+  histogram_tester.ExpectUniqueSample(
+      "ServiceWorker.MessageDispatch.ContextValidation",
+      ServiceWorkerMessageDispatchContextValidationResult::kDisallowed, 1);
+
+  SetBrowserClientForTesting(old_browser_client);
+}
+
+TEST_P(
+    ServiceWorkerContainerHostContextValidationTest,
+    DispatchExtendableMessageEvent_Client_ContentSettingsDisallowsServiceWorker) {
+  scoped_refptr<ServiceWorkerVersion> version =
+      base::MakeRefCounted<ServiceWorkerVersion>(
+          registration1_.get(), GURL("https://www.example.com/sw.js"),
+          blink::mojom::ScriptType::kClassic, 1 /* version_id */,
+          mojo::PendingRemote<storage::mojom::ServiceWorkerLiveVersionRef>(),
+          helper_->context()->AsWeakPtr(), std::nullopt, std::nullopt,
+          PolicyContainerPolicies());
+  registration1_->SetActiveVersion(version);
+
+  CommittedServiceWorkerClient service_worker_client =
+      PrepareServiceWorkerContainerHost(GURL("https://www.example.com/foo"));
+  ServiceWorkerContainerHost& container_host =
+      service_worker_client.container_host();
+
+  DisallowServiceWorkerWithLogsContentBrowserClient test_browser_client;
+  ContentBrowserClient* old_browser_client =
+      SetBrowserClientForTesting(&test_browser_client);
+
+  base::HistogramTester histogram_tester;
+  blink::ServiceWorkerStatusCode result_status =
+      blink::ServiceWorkerStatusCode::kOk;
+  base::RunLoop loop;
+  container_host.DispatchExtendableMessageEvent(
+      version, blink::TransferableMessage(),
+      base::BindLambdaForTesting([&](blink::ServiceWorkerStatusCode status) {
+        result_status = status;
+        loop.Quit();
+      }));
+  loop.Run();
+
+  if (GetParam()) {
+    EXPECT_EQ(blink::ServiceWorkerStatusCode::kErrorDisallowed, result_status);
+  } else {
+    EXPECT_NE(blink::ServiceWorkerStatusCode::kErrorDisallowed, result_status);
+  }
+
+  ASSERT_EQ(1ul, test_browser_client.logs().size());
+  EXPECT_EQ(GURL("https://www.example.com/"),
+            test_browser_client.logs()[0].scope);
+  EXPECT_EQ(GURL("https://www.example.com/sw.js"),
+            test_browser_client.logs()[0].script_url);
+  EXPECT_EQ(url::Origin::Create(GURL("https://www.example.com")),
+            test_browser_client.logs()[0].top_frame_origin);
+
+  histogram_tester.ExpectUniqueSample(
+      "ServiceWorker.MessageDispatch.ContextValidation",
+      ServiceWorkerMessageDispatchContextValidationResult::kDisallowed, 1);
+
   SetBrowserClientForTesting(old_browser_client);
 }
 
@@ -803,6 +1010,211 @@ TEST_F(ServiceWorkerContainerHostTest, Register_CrossOriginShouldFail) {
   EXPECT_EQ(6u, bad_messages_.size());
 }
 
+TEST_F(ServiceWorkerContainerHostTest, Register_SandboxedDocumentRejected) {
+  PolicyContainerPolicies policies;
+  policies.sandbox_flags = network::mojom::WebSandboxFlags::kOrigin;
+  CommittedServiceWorkerClient service_worker_client =
+      PrepareServiceWorkerContainerHost(GURL("https://www.example.com/foo"),
+                                        policies);
+
+  EXPECT_TRUE(bad_messages_.empty());
+  Register(service_worker_client.host_remote().get(),
+           GURL("https://www.example.com/"),
+           GURL("https://www.example.com/sw.js"));
+  EXPECT_EQ(1u, bad_messages_.size());
+}
+
+TEST_F(ServiceWorkerContainerHostTest,
+       Register_SandboxedDocumentWithAllowSameOrigin) {
+  PolicyContainerPolicies policies;
+  policies.sandbox_flags = network::mojom::WebSandboxFlags::kAutomaticFeatures;
+  CommittedServiceWorkerClient service_worker_client =
+      PrepareServiceWorkerContainerHost(GURL("https://www.example.com/foo"),
+                                        policies);
+
+  EXPECT_TRUE(bad_messages_.empty());
+  Register(service_worker_client.host_remote().get(),
+           GURL("https://www.example.com/"),
+           GURL("https://www.example.com/sw.js"));
+  EXPECT_TRUE(bad_messages_.empty());
+}
+
+TEST_F(ServiceWorkerContainerHostTest,
+       GetRegistration_SandboxedDocumentRejected) {
+  PolicyContainerPolicies policies;
+  policies.sandbox_flags = network::mojom::WebSandboxFlags::kOrigin;
+  CommittedServiceWorkerClient service_worker_client =
+      PrepareServiceWorkerContainerHost(GURL("https://www.example.com/foo"),
+                                        policies);
+
+  EXPECT_TRUE(bad_messages_.empty());
+  GetRegistration(service_worker_client.host_remote().get(),
+                  GURL("https://www.example.com/"));
+  EXPECT_EQ(1u, bad_messages_.size());
+}
+
+TEST_F(ServiceWorkerContainerHostTest,
+       GetRegistrations_SandboxedDocumentRejected) {
+  PolicyContainerPolicies policies;
+  policies.sandbox_flags = network::mojom::WebSandboxFlags::kOrigin;
+  CommittedServiceWorkerClient service_worker_client =
+      PrepareServiceWorkerContainerHost(GURL("https://www.example.com/foo"),
+                                        policies);
+
+  EXPECT_TRUE(bad_messages_.empty());
+  GetRegistrations(service_worker_client.host_remote().get());
+  EXPECT_EQ(1u, bad_messages_.size());
+}
+
+TEST_F(ServiceWorkerContainerHostTest,
+       GetRegistrationForReady_SandboxedDocumentRejected) {
+  PolicyContainerPolicies policies;
+  policies.sandbox_flags = network::mojom::WebSandboxFlags::kOrigin;
+  CommittedServiceWorkerClient service_worker_client =
+      PrepareServiceWorkerContainerHost(GURL("https://www.example.com/foo"),
+                                        policies);
+
+  EXPECT_TRUE(bad_messages_.empty());
+  GetRegistrationForReady(service_worker_client.host_remote().get());
+  EXPECT_EQ(1u, bad_messages_.size());
+}
+
+TEST_F(ServiceWorkerContainerHostTest,
+       OnExecutionReady_SandboxedDocumentRejected) {
+  PolicyContainerPolicies policies;
+  policies.sandbox_flags = network::mojom::WebSandboxFlags::kOrigin;
+  CommittedServiceWorkerClient service_worker_client =
+      PrepareServiceWorkerContainerHost(GURL("https://www.example.com/foo"),
+                                        policies);
+
+  EXPECT_TRUE(bad_messages_.empty());
+  service_worker_client.host_remote()->OnExecutionReady();
+  service_worker_client.host_remote().FlushForTesting();
+  EXPECT_EQ(1u, bad_messages_.size());
+}
+
+TEST_F(ServiceWorkerContainerHostTest,
+       HintToUpdateServiceWorker_SandboxedDocumentRejected) {
+  PolicyContainerPolicies policies;
+  policies.sandbox_flags = network::mojom::WebSandboxFlags::kOrigin;
+  CommittedServiceWorkerClient service_worker_client =
+      PrepareServiceWorkerContainerHost(GURL("https://www.example.com/foo"),
+                                        policies);
+
+  EXPECT_TRUE(bad_messages_.empty());
+  service_worker_client.host_remote()->HintToUpdateServiceWorker();
+  service_worker_client.host_remote().FlushForTesting();
+  EXPECT_EQ(1u, bad_messages_.size());
+}
+
+TEST_F(ServiceWorkerContainerHostTest,
+       EnsureControllerServiceWorker_SandboxedDocumentRejected) {
+  PolicyContainerPolicies policies;
+  policies.sandbox_flags = network::mojom::WebSandboxFlags::kOrigin;
+  CommittedServiceWorkerClient service_worker_client =
+      PrepareServiceWorkerContainerHost(GURL("https://www.example.com/foo"),
+                                        policies);
+
+  EXPECT_TRUE(bad_messages_.empty());
+  mojo::PendingRemote<blink::mojom::ControllerServiceWorker> remote;
+  service_worker_client.host_remote()->EnsureControllerServiceWorker(
+      remote.InitWithNewPipeAndPassReceiver(),
+      blink::mojom::ControllerServiceWorkerPurpose::FETCH_SUB_RESOURCE);
+  service_worker_client.host_remote().FlushForTesting();
+  EXPECT_EQ(1u, bad_messages_.size());
+}
+
+TEST_F(ServiceWorkerContainerHostTest,
+       EnsureFileAccess_SandboxedDocumentRejected) {
+  PolicyContainerPolicies policies;
+  policies.sandbox_flags = network::mojom::WebSandboxFlags::kOrigin;
+  CommittedServiceWorkerClient service_worker_client =
+      PrepareServiceWorkerContainerHost(GURL("https://www.example.com/foo"),
+                                        policies);
+
+  EXPECT_TRUE(bad_messages_.empty());
+  base::RunLoop run_loop;
+  service_worker_client.host_remote()->EnsureFileAccess({},
+                                                        run_loop.QuitClosure());
+  run_loop.Run();
+  EXPECT_EQ(1u, bad_messages_.size());
+}
+
+TEST_F(ServiceWorkerContainerHostTest,
+       CloneContainerHost_SandboxedDocumentRejected) {
+  PolicyContainerPolicies policies;
+  policies.sandbox_flags = network::mojom::WebSandboxFlags::kOrigin;
+  CommittedServiceWorkerClient service_worker_client =
+      PrepareServiceWorkerContainerHost(GURL("https://www.example.com/foo"),
+                                        policies);
+
+  EXPECT_TRUE(bad_messages_.empty());
+  mojo::PendingRemote<blink::mojom::ServiceWorkerContainerHost> cloned_remote;
+  service_worker_client.host_remote()->CloneContainerHost(
+      cloned_remote.InitWithNewPipeAndPassReceiver());
+  service_worker_client.host_remote().FlushForTesting();
+  EXPECT_EQ(1u, bad_messages_.size());
+}
+
+TEST_F(ServiceWorkerContainerHostTest,
+       IsEligibleForServiceWorkerController_SandboxedDocumentFalse) {
+  PolicyContainerPolicies policies;
+  policies.sandbox_flags = network::mojom::WebSandboxFlags::kOrigin;
+  CommittedServiceWorkerClient service_worker_client =
+      PrepareServiceWorkerContainerHost(GURL("https://www.example.com/foo"),
+                                        policies);
+
+  EXPECT_FALSE(service_worker_client->IsEligibleForServiceWorkerController());
+}
+
+TEST_F(ServiceWorkerContainerHostTest, SandboxedWorker_FeatureEnabledRejected) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      features::kServiceWorkerDropHandleForCSPSandboxedWorker);
+
+  GURL url("https://www.example.com/worker.js");
+  ScopedServiceWorkerClient client(
+      helper_->context()
+          ->service_worker_client_owner()
+          .CreateServiceWorkerClientForWorker(
+              helper_->mock_render_process_id(),
+              ServiceWorkerClientInfo(blink::DedicatedWorkerToken())));
+  client->UpdateUrls(
+      url, url::Origin::Create(url),
+      blink::StorageKey::CreateFirstParty(url::Origin::Create(url)));
+
+  PolicyContainerPolicies policies;
+  policies.sandbox_flags = network::mojom::WebSandboxFlags::kOrigin;
+  CommittedServiceWorkerClient committed_client(std::move(client), policies);
+
+  EXPECT_FALSE(committed_client->IsEligibleForServiceWorkerController());
+  EXPECT_FALSE(committed_client->container_host()->HasValidSandboxFlags());
+}
+
+TEST_F(ServiceWorkerContainerHostTest, SandboxedWorker_FeatureDisabledAllowed) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      features::kServiceWorkerDropHandleForCSPSandboxedWorker);
+
+  GURL url("https://www.example.com/worker.js");
+  ScopedServiceWorkerClient client(
+      helper_->context()
+          ->service_worker_client_owner()
+          .CreateServiceWorkerClientForWorker(
+              helper_->mock_render_process_id(),
+              ServiceWorkerClientInfo(blink::DedicatedWorkerToken())));
+  client->UpdateUrls(
+      url, url::Origin::Create(url),
+      blink::StorageKey::CreateFirstParty(url::Origin::Create(url)));
+
+  PolicyContainerPolicies policies;
+  policies.sandbox_flags = network::mojom::WebSandboxFlags::kOrigin;
+  CommittedServiceWorkerClient committed_client(std::move(client), policies);
+
+  EXPECT_TRUE(committed_client->IsEligibleForServiceWorkerController());
+  EXPECT_TRUE(committed_client->container_host()->HasValidSandboxFlags());
+}
+
 TEST_F(ServiceWorkerContainerHostTest, Register_BadCharactersShouldFail) {
   CommittedServiceWorkerClient service_worker_client =
       PrepareServiceWorkerContainerHost(GURL("https://www.example.com"));
@@ -884,39 +1296,22 @@ TEST_F(ServiceWorkerContainerHostTest,
   EXPECT_EQ(3u, bad_messages_.size());
 }
 
-class WebUIUntrustedServiceWorkerContainerHostTest
-    : public ServiceWorkerContainerHostTest,
-      public testing::WithParamInterface<bool> {
- public:
-  WebUIUntrustedServiceWorkerContainerHostTest() {
-    if (GetParam()) {
-      features_.InitAndEnableFeature(
-          features::kEnableServiceWorkersForChromeUntrusted);
-    } else {
-      features_.InitAndDisableFeature(
-          features::kEnableServiceWorkersForChromeUntrusted);
-    }
-  }
-
- private:
-  base::test::ScopedFeatureList features_;
-};
-
-// Test that chrome:// webuis can't register service workers even if the
-// chrome-untrusted:// SW flag is on.
-TEST_P(WebUIUntrustedServiceWorkerContainerHostTest,
-       Register_RegistrationShouldFail) {
+// Test that chrome:// service workers are natively disallowed.
+TEST_F(ServiceWorkerContainerHostTest, Register_ChromeRegistrationShouldFail) {
   CommittedServiceWorkerClient service_worker_client =
       PrepareServiceWorkerContainerHost(GURL("chrome://testwebui/"));
 
   ASSERT_TRUE(bad_messages_.empty());
   Register(service_worker_client.host_remote().get(),
            GURL("chrome://testwebui/"), GURL("chrome://testwebui/sw.js"));
+
+  // Registration should trigger a bad message since the scheme is unsupported.
   EXPECT_EQ(1u, bad_messages_.size());
 }
 
-TEST_P(WebUIUntrustedServiceWorkerContainerHostTest,
-       Register_UntrustedRegistrationShouldFail) {
+// Test that chrome-untrusted:// service workers are natively disallowed.
+TEST_F(ServiceWorkerContainerHostTest,
+       Register_ChromeUntrustedRegistrationShouldFail) {
   CommittedServiceWorkerClient service_worker_client =
       PrepareServiceWorkerContainerHost(GURL("chrome-untrusted://testwebui/"));
 
@@ -924,70 +1319,10 @@ TEST_P(WebUIUntrustedServiceWorkerContainerHostTest,
   Register(service_worker_client.host_remote().get(),
            GURL("chrome-untrusted://testwebui/"),
            GURL("chrome-untrusted://testwebui/sw.js"));
+
+  // Registration should trigger a bad message since the scheme is unsupported.
   EXPECT_EQ(1u, bad_messages_.size());
 }
-
-INSTANTIATE_TEST_SUITE_P(All,
-                         WebUIUntrustedServiceWorkerContainerHostTest,
-                         testing::Bool(),
-                         [](const ::testing::TestParamInfo<bool>& info) {
-                           if (info.param) {
-                             return "ServiceWorkersForChromeUntrustedEnabled";
-                           }
-                           return "ServiceWorkersForChromeUntrustedDisabled";
-                         });
-
-class WebUIServiceWorkerContainerHostTest
-    : public ServiceWorkerContainerHostTest,
-      public testing::WithParamInterface<bool> {
- public:
-  WebUIServiceWorkerContainerHostTest() {
-    if (GetParam()) {
-      features_.InitAndEnableFeature(
-          features::kEnableServiceWorkersForChromeScheme);
-    } else {
-      features_.InitAndDisableFeature(
-          features::kEnableServiceWorkersForChromeScheme);
-    }
-  }
-
- private:
-  base::test::ScopedFeatureList features_;
-};
-
-TEST_P(WebUIServiceWorkerContainerHostTest, Register_RegistrationShouldFail) {
-  CommittedServiceWorkerClient service_worker_client =
-      PrepareServiceWorkerContainerHost(GURL("chrome://testwebui/"));
-
-  ASSERT_TRUE(bad_messages_.empty());
-  Register(service_worker_client.host_remote().get(),
-           GURL("chrome://testwebui/"), GURL("chrome://testwebui/sw.js"));
-  EXPECT_EQ(1u, bad_messages_.size());
-}
-
-// Test that chrome-untrusted:// service workers are disallowed with the
-// chrome:// flag turned on.
-TEST_P(WebUIServiceWorkerContainerHostTest,
-       Register_UntrustedRegistrationShouldFail) {
-  CommittedServiceWorkerClient service_worker_client =
-      PrepareServiceWorkerContainerHost(GURL("chrome-untrusted://testwebui/"));
-
-  ASSERT_TRUE(bad_messages_.empty());
-  Register(service_worker_client.host_remote().get(),
-           GURL("chrome-untrusted://testwebui/"),
-           GURL("chrome-untrusted://testwebui/sw.js"));
-  EXPECT_EQ(1u, bad_messages_.size());
-}
-
-INSTANTIATE_TEST_SUITE_P(All,
-                         WebUIServiceWorkerContainerHostTest,
-                         testing::Bool(),
-                         [](const ::testing::TestParamInfo<bool>& info) {
-                           if (info.param) {
-                             return "ServiceWorkersForChromeEnabled";
-                           }
-                           return "ServiceWorkersForChromeDisabled";
-                         });
 
 TEST_F(ServiceWorkerContainerHostTest, EarlyContextDeletion) {
   CommittedServiceWorkerClient service_worker_client =
@@ -1085,7 +1420,6 @@ class ServiceWorkerContainerHostTestByClientType
  public:
   ServiceWorkerContainerHostTestByClientType() = default;
 
-  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
   ScopedServiceWorkerClient CreateClient() {
     switch (GetParam()) {
       case ClientType::kWindow:
@@ -1095,16 +1429,14 @@ class ServiceWorkerContainerHostTestByClientType
             helper_->context()
                 ->service_worker_client_owner()
                 .CreateServiceWorkerClientForWorker(
-                    ChildProcessId::FromUnsafeValue(
-                        helper_->mock_render_process_id()),
+                    helper_->mock_render_process_id(),
                     ServiceWorkerClientInfo(blink::DedicatedWorkerToken())));
       case ClientType::kSharedWorker:
         return ScopedServiceWorkerClient(
             helper_->context()
                 ->service_worker_client_owner()
                 .CreateServiceWorkerClientForWorker(
-                    ChildProcessId::FromUnsafeValue(
-                        helper_->mock_render_process_id()),
+                    helper_->mock_render_process_id(),
                     ServiceWorkerClientInfo(blink::SharedWorkerToken())));
     }
   }
@@ -1379,7 +1711,8 @@ void ServiceWorkerContainerHostTest::TestBackForwardCachedClientsAreNotExposed(
             registration1_.get(), url, blink::mojom::ScriptType::kClassic,
             1 /* version_id */,
             mojo::PendingRemote<storage::mojom::ServiceWorkerLiveVersionRef>(),
-            helper_->context()->AsWeakPtr());
+            helper_->context()->AsWeakPtr(), std::nullopt, std::nullopt,
+            PolicyContainerPolicies());
     registration1_->SetActiveVersion(version);
 
     worker_host = CreateServiceWorkerHost(
@@ -1465,7 +1798,8 @@ TEST_F(ServiceWorkerContainerHostTestWithBackForwardCache, ControlleeEvents) {
       registration1_.get(), GURL("https://www.example.com/sw.js"),
       blink::mojom::ScriptType::kClassic, 1 /* version_id */,
       mojo::PendingRemote<storage::mojom::ServiceWorkerLiveVersionRef>(),
-      helper_->context()->AsWeakPtr());
+      helper_->context()->AsWeakPtr(), std::nullopt, std::nullopt,
+      PolicyContainerPolicies());
   version->set_fetch_handler_type(
       ServiceWorkerVersion::FetchHandlerType::kNotSkippable);
   version->SetStatus(ServiceWorkerVersion::ACTIVATED);
@@ -1529,7 +1863,8 @@ TEST_F(ServiceWorkerContainerHostTest, UpdateServiceWorkerOnDestruction) {
         registration1_.get(), GURL("https://www.example.com/sw.js"),
         blink::mojom::ScriptType::kClassic, 1 /* version_id */,
         mojo::PendingRemote<storage::mojom::ServiceWorkerLiveVersionRef>(),
-        helper_->context()->AsWeakPtr());
+        helper_->context()->AsWeakPtr(), std::nullopt, std::nullopt,
+        PolicyContainerPolicies());
     version1->set_fetch_handler_type(
         ServiceWorkerVersion::FetchHandlerType::kNotSkippable);
     version1->SetStatus(ServiceWorkerVersion::ACTIVATED);
@@ -1539,7 +1874,8 @@ TEST_F(ServiceWorkerContainerHostTest, UpdateServiceWorkerOnDestruction) {
         registration2_.get(), GURL("https://www.example.com/sw.js"),
         blink::mojom::ScriptType::kClassic, 2 /* version_id */,
         mojo::PendingRemote<storage::mojom::ServiceWorkerLiveVersionRef>(),
-        helper_->context()->AsWeakPtr());
+        helper_->context()->AsWeakPtr(), std::nullopt, std::nullopt,
+        PolicyContainerPolicies());
     version2->set_fetch_handler_type(
         ServiceWorkerVersion::FetchHandlerType::kNotSkippable);
     version2->SetStatus(ServiceWorkerVersion::ACTIVATED);
@@ -1567,7 +1903,8 @@ TEST_F(ServiceWorkerContainerHostTest, HintToUpdateServiceWorker) {
       registration1_.get(), GURL("https://www.example.com/sw.js"),
       blink::mojom::ScriptType::kClassic, 1 /* version_id */,
       mojo::PendingRemote<storage::mojom::ServiceWorkerLiveVersionRef>(),
-      helper_->context()->AsWeakPtr());
+      helper_->context()->AsWeakPtr(), std::nullopt, std::nullopt,
+      PolicyContainerPolicies());
   version1->set_fetch_handler_type(
       ServiceWorkerVersion::FetchHandlerType::kNotSkippable);
   version1->SetStatus(ServiceWorkerVersion::ACTIVATED);
@@ -1606,7 +1943,8 @@ TEST_F(ServiceWorkerContainerHostTest,
       registration1_.get(), GURL("https://www.example.com/sw.js"),
       blink::mojom::ScriptType::kClassic, 1 /* version_id */,
       mojo::PendingRemote<storage::mojom::ServiceWorkerLiveVersionRef>(),
-      helper_->context()->AsWeakPtr());
+      helper_->context()->AsWeakPtr(), std::nullopt, std::nullopt,
+      PolicyContainerPolicies());
   version1->set_fetch_handler_type(
       ServiceWorkerVersion::FetchHandlerType::kNotSkippable);
   version1->SetStatus(ServiceWorkerVersion::ACTIVATED);
@@ -1632,7 +1970,8 @@ TEST_F(ServiceWorkerContainerHostTest, HintToUpdateServiceWorkerMultiple) {
       registration1_.get(), GURL("https://www.example.com/sw.js"),
       blink::mojom::ScriptType::kClassic, 1 /* version_id */,
       mojo::PendingRemote<storage::mojom::ServiceWorkerLiveVersionRef>(),
-      helper_->context()->AsWeakPtr());
+      helper_->context()->AsWeakPtr(), std::nullopt, std::nullopt,
+      PolicyContainerPolicies());
   version1->set_fetch_handler_type(
       ServiceWorkerVersion::FetchHandlerType::kNotSkippable);
   version1->SetStatus(ServiceWorkerVersion::ACTIVATED);
@@ -1642,7 +1981,8 @@ TEST_F(ServiceWorkerContainerHostTest, HintToUpdateServiceWorkerMultiple) {
       registration2_.get(), GURL("https://www.example.com/sw.js"),
       blink::mojom::ScriptType::kClassic, 2 /* version_id */,
       mojo::PendingRemote<storage::mojom::ServiceWorkerLiveVersionRef>(),
-      helper_->context()->AsWeakPtr());
+      helper_->context()->AsWeakPtr(), std::nullopt, std::nullopt,
+      PolicyContainerPolicies());
   version2->set_fetch_handler_type(
       ServiceWorkerVersion::FetchHandlerType::kNotSkippable);
   version2->SetStatus(ServiceWorkerVersion::ACTIVATED);
@@ -1652,7 +1992,8 @@ TEST_F(ServiceWorkerContainerHostTest, HintToUpdateServiceWorkerMultiple) {
       registration3_.get(), GURL("https://other.example.com/sw.js"),
       blink::mojom::ScriptType::kClassic, 3 /* version_id */,
       mojo::PendingRemote<storage::mojom::ServiceWorkerLiveVersionRef>(),
-      helper_->context()->AsWeakPtr());
+      helper_->context()->AsWeakPtr(), std::nullopt, std::nullopt,
+      PolicyContainerPolicies());
   version3->set_fetch_handler_type(
       ServiceWorkerVersion::FetchHandlerType::kNotSkippable);
   version3->SetStatus(ServiceWorkerVersion::ACTIVATED);

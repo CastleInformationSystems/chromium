@@ -7,14 +7,15 @@
 #include <algorithm>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include "base/check.h"
+#include "base/check_deref.h"
 #include "base/check_op.h"
-#include "base/feature_list.h"
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
@@ -53,7 +54,6 @@
 #include "chrome/browser/ash/policy/status_collector/managed_session_service.h"
 #include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/ash/settings/device_settings_service.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/chromeos/reporting/metric_default_utils.h"
 #include "chrome/browser/chromeos/reporting/metric_reporting_prefs.h"
 #include "chrome/browser/chromeos/reporting/network/network_bandwidth_sampler.h"
@@ -67,19 +67,24 @@
 #include "chromeos/ash/components/settings/cros_settings.h"
 #include "chromeos/ash/components/settings/cros_settings_names.h"
 #include "chromeos/ash/services/cros_healthd/public/mojom/cros_healthd_probe.mojom-shared.h"
-#include "chromeos/constants/chromeos_features.h"
 #include "components/policy/proto/device_management_backend.pb.h"
 #include "components/reporting/client/report_queue_configuration.h"
+#include "components/reporting/client/report_queue_factory.h"
 #include "components/reporting/metrics/collector_base.h"
 #include "components/reporting/metrics/delayed_sampler.h"
+#include "components/reporting/metrics/manual_collector.h"
 #include "components/reporting/metrics/metric_event_observer.h"
 #include "components/reporting/metrics/metric_event_observer_manager.h"
 #include "components/reporting/metrics/metric_report_queue.h"
+#include "components/reporting/metrics/one_shot_collector.h"
+#include "components/reporting/metrics/periodic_collector.h"
 #include "components/reporting/metrics/periodic_event_collector.h"
 #include "components/reporting/metrics/sampler.h"
 #include "components/reporting/proto/synced/metric_data.pb.h"
 #include "components/reporting/proto/synced/record.pb.h"
 #include "components/reporting/proto/synced/record_constants.pb.h"
+#include "components/reporting/util/rate_limiter_interface.h"
+#include "components/reporting/util/rate_limiter_slide_window.h"
 #include "components/user_manager/user.h"
 
 namespace em = enterprise_management;
@@ -100,14 +105,135 @@ constexpr char kDeviceActivityTelemetry[] = "device_activity_telemetry";
 constexpr char kKioskHeartbeatTelemetry[] = "kiosk_heartbeat_telemetry";
 constexpr char kWebsiteTelemetry[] = "website_telemetry";
 
+std::unique_ptr<::reporting::ReportQueue, base::OnTaskRunnerDeleter>
+CreateReportQueue(EventType event_type,
+                  Destination destination,
+                  std::unique_ptr<RateLimiterInterface> rate_limiter,
+                  std::optional<SourceInfo> source_info) {
+  return ReportQueueFactory::CreateSpeculativeReportQueue(
+      ReportQueueConfiguration::Create(
+          {.event_type = event_type, .destination = destination})
+          .SetRateLimiter(std::move(rate_limiter))
+          .SetSourceInfo(std::move(source_info)));
+}
+
 }  // namespace
 
 // static
 BASE_FEATURE(kEnableFatalCrashEventsObserver,
-             "EnableFatalCrashEventsObserver",
              base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kEnableChromeFatalCrashEventsObserver,
              base::FEATURE_ENABLED_BY_DEFAULT);
+
+std::unique_ptr<MetricReportQueue>
+MetricReportingManager::Delegate::CreateMetricReportQueue(
+    EventType event_type,
+    Destination destination,
+    Priority priority,
+    std::unique_ptr<RateLimiterInterface> rate_limiter,
+    std::optional<SourceInfo> source_info) {
+  std::unique_ptr<MetricReportQueue> metric_report_queue;
+  auto report_queue = CreateReportQueue(
+      event_type, destination, std::move(rate_limiter), std::move(source_info));
+  if (report_queue) {
+    metric_report_queue =
+        std::make_unique<MetricReportQueue>(std::move(report_queue), priority);
+  } else {
+    LOG(ERROR) << "Cannot create metric report queue, report queue is null";
+  }
+  return metric_report_queue;
+}
+
+std::unique_ptr<MetricReportQueue>
+MetricReportingManager::Delegate::CreatePeriodicUploadReportQueue(
+    EventType event_type,
+    Destination destination,
+    Priority priority,
+    ReportingSettings* reporting_settings,
+    const std::string& rate_setting_path,
+    base::TimeDelta default_rate,
+    int rate_unit_to_ms,
+    std::optional<SourceInfo> source_info) {
+  std::unique_ptr<MetricReportQueue> metric_report_queue;
+  auto report_queue =
+      CreateReportQueue(event_type, destination, /*rate_limiter=*/nullptr,
+                        std::move(source_info));
+  if (report_queue) {
+    metric_report_queue = std::make_unique<MetricReportQueue>(
+        std::move(report_queue), priority, reporting_settings,
+        rate_setting_path, default_rate, rate_unit_to_ms);
+  } else {
+    LOG(ERROR)
+        << "Cannot create periodic upload report queue, report queue is null";
+  }
+  return metric_report_queue;
+}
+
+std::unique_ptr<CollectorBase>
+MetricReportingManager::Delegate::CreatePeriodicCollector(
+    Sampler* sampler,
+    MetricReportQueue* metric_report_queue,
+    ReportingSettings* reporting_settings,
+    const std::string& enable_setting_path,
+    bool setting_enabled_default_value,
+    const std::string& rate_setting_path,
+    base::TimeDelta default_rate,
+    int rate_unit_to_ms,
+    base::TimeDelta init_delay) {
+  return std::make_unique<PeriodicCollector>(
+      sampler, metric_report_queue, reporting_settings, enable_setting_path,
+      setting_enabled_default_value, rate_setting_path, default_rate,
+      rate_unit_to_ms, init_delay);
+}
+
+std::unique_ptr<CollectorBase>
+MetricReportingManager::Delegate::CreateOneShotCollector(
+    Sampler* sampler,
+    MetricReportQueue* metric_report_queue,
+    ReportingSettings* reporting_settings,
+    const std::string& enable_setting_path,
+    bool setting_enabled_default_value,
+    base::TimeDelta init_delay) {
+  return std::make_unique<OneShotCollector>(
+      sampler, metric_report_queue, reporting_settings, enable_setting_path,
+      setting_enabled_default_value, init_delay);
+}
+
+std::unique_ptr<CollectorBase>
+MetricReportingManager::Delegate::CreateManualCollector(
+    Sampler* sampler,
+    MetricReportQueue* metric_report_queue,
+    ReportingSettings* reporting_settings,
+    const std::string& enable_setting_path,
+    bool setting_enabled_default_value) {
+  return std::make_unique<ManualCollector>(
+      sampler, metric_report_queue, reporting_settings, enable_setting_path,
+      setting_enabled_default_value);
+}
+
+std::unique_ptr<MetricEventObserverManager>
+MetricReportingManager::Delegate::CreateEventObserverManager(
+    std::unique_ptr<MetricEventObserver> event_observer,
+    MetricReportQueue* metric_report_queue,
+    ReportingSettings* reporting_settings,
+    const std::string& enable_setting_path,
+    bool setting_enabled_default_value,
+    EventDrivenTelemetryCollectorPool* collector_pool,
+    base::TimeDelta init_delay) {
+  return std::make_unique<MetricEventObserverManager>(
+      std::move(event_observer), metric_report_queue, reporting_settings,
+      enable_setting_path, setting_enabled_default_value, collector_pool,
+      init_delay);
+}
+
+std::unique_ptr<RateLimiterSlideWindow>
+MetricReportingManager::Delegate::CreateSlidingWindowRateLimiter(
+    size_t total_size,
+    base::TimeDelta time_window,
+    size_t bucket_count) {
+  return std::make_unique<RateLimiterSlideWindow>(total_size, time_window,
+                                                  bucket_count);
+}
 
 bool MetricReportingManager::Delegate::IsUserAffiliated(
     Profile& profile) const {
@@ -139,11 +265,21 @@ bool MetricReportingManager::Delegate::IsAppServiceAvailableForProfile(
       profile);
 }
 
+base::TimeDelta MetricReportingManager::Delegate::GetInitDelay() const {
+  return metrics::kInitialCollectionDelay;
+}
+
+base::TimeDelta MetricReportingManager::Delegate::GetInitialUploadDelay()
+    const {
+  return metrics::kInitialUploadDelay;
+}
+
 // static
 std::unique_ptr<MetricReportingManager> MetricReportingManager::Create(
+    ::network::NetworkQualityTracker* network_quality_tracker,
     policy::ManagedSessionService* managed_session_service) {
-  auto manager = base::WrapUnique(
-      new MetricReportingManager(std::make_unique<Delegate>()));
+  auto manager = base::WrapUnique(new MetricReportingManager(
+      network_quality_tracker, std::make_unique<Delegate>()));
   manager->DelayedInit(managed_session_service);
   return manager;
 }
@@ -189,16 +325,12 @@ void MetricReportingManager::OnLogin(Profile* profile) {
   website_event_report_queue_ = delegate_->CreateMetricReportQueue(
       EventType::kUser, Destination::EVENT_METRIC, Priority::SLOW_BATCH,
       std::move(website_event_rate_limiter), source_info);
-  if (base::FeatureList::IsEnabled(
-          chromeos::features::kKioskHeartbeatsViaERP)) {
-    kiosk_heartbeat_telemetry_report_queue_ =
-        delegate_->CreatePeriodicUploadReportQueue(
-            EventType::kUser, Destination::KIOSK_HEARTBEAT_EVENTS,
-            Priority::IMMEDIATE, &reporting_settings_,
-            ::ash::kHeartbeatFrequency,
-            metrics::GetDefaultKioskHeartbeatUploadFrequency(),
-            /*rate_unit_to_ms=*/1, source_info);
-  }
+  kiosk_heartbeat_telemetry_report_queue_ =
+      delegate_->CreatePeriodicUploadReportQueue(
+          EventType::kUser, Destination::KIOSK_HEARTBEAT_EVENTS,
+          Priority::IMMEDIATE, &reporting_settings_, ::ash::kHeartbeatFrequency,
+          metrics::GetDefaultKioskHeartbeatUploadFrequency(),
+          /*rate_unit_to_ms=*/1, source_info);
   user_peripheral_events_and_telemetry_report_queue_ =
       delegate_->CreateMetricReportQueue(
           EventType::kUser, Destination::PERIPHERAL_EVENTS, Priority::SECURITY,
@@ -240,8 +372,10 @@ MetricReportingManager::GetTelemetryCollectors(MetricEventType event_type) {
 }
 
 MetricReportingManager::MetricReportingManager(
+    ::network::NetworkQualityTracker* network_quality_tracker,
     std::unique_ptr<Delegate> delegate)
-    : delegate_(std::move(delegate)) {}
+    : network_quality_tracker_(CHECK_DEREF(network_quality_tracker)),
+      delegate_(std::move(delegate)) {}
 
 void MetricReportingManager::Shutdown() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -374,17 +508,14 @@ void MetricReportingManager::InitOnAffiliatedLogin(Profile* profile) {
   InitPeripheralsCollectors();
 
   // External display events observer.
-  if (base::FeatureList::IsEnabled(
-          chromeos::features::kExternalDisplayEventTelemetry)) {
-    // External display events falls under peripheral events group as well, but
-    // has to be tracked separately as graphics status events.
-    event_observer_managers_.emplace_back(delegate_->CreateEventObserverManager(
-        std::make_unique<DisplayEventsObserver>(),
-        user_event_report_queue_.get(), &reporting_settings_,
-        ::ash::kReportDeviceGraphicsStatus,
-        metrics::kReportDeviceGraphicsStatusDefaultValue,
-        /*collector_pool=*/this));
-  }
+  // External display events falls under peripheral events group as well, but
+  // has to be tracked separately as graphics status events.
+  InitEventObserverManager(
+      std::make_unique<DisplayEventsObserver>(), user_event_report_queue_.get(),
+      &reporting_settings_,
+      /*enable_setting_path=*/::ash::kReportDeviceGraphicsStatus,
+      metrics::kReportDeviceGraphicsStatusDefaultValue,
+      /*init_delay=*/base::TimeDelta());
 
   // Start observing app/website events and telemetry only if the app service is
   // available for the given profile.
@@ -567,7 +698,7 @@ void MetricReportingManager::InitNetworkCollectors(Profile* profile) {
 
   // Network bandwidth telemetry.
   auto network_bandwidth_sampler = std::make_unique<NetworkBandwidthSampler>(
-      g_browser_process->network_quality_tracker(), profile->GetWeakPtr());
+      &network_quality_tracker_.get(), profile->GetWeakPtr());
   network_bandwidth_collector_ = delegate_->CreatePeriodicCollector(
       network_bandwidth_sampler.get(), user_telemetry_report_queue_.get(),
       &reporting_settings_,

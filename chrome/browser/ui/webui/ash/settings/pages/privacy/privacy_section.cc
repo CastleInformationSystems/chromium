@@ -23,22 +23,21 @@
 #include "chrome/browser/ash/auth/legacy_fingerprint_engine.h"
 #include "chrome/browser/ash/login/quick_unlock/quick_unlock_utils.h"
 #include "chrome/browser/ash/privacy_hub/privacy_hub_util.h"
-#include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/ash/system/timezone_util.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/ui/webui/ash/settings/os_settings_features_util.h"
-#include "chrome/browser/ui/webui/ash/settings/pages/privacy/metrics_consent_handler.h"
+#include "chrome/browser/ui/webui/ash/settings/pages/privacy/metrics_choice_handler.h"
 #include "chrome/browser/ui/webui/ash/settings/pages/privacy/peripheral_data_access_handler.h"
 #include "chrome/browser/ui/webui/ash/settings/pages/privacy/privacy_hub_handler.h"
 #include "chrome/browser/ui/webui/ash/settings/search/search_tag_registry.h"
 #include "chrome/browser/ui/webui/settings/settings_secure_dns_handler.h"
 #include "chrome/browser/ui/webui/settings/shared_settings_localized_strings_provider.h"
-#include "chrome/common/chrome_features.h"
 #include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/dbus/userdataauth/userdataauth_client.h"
 #include "chromeos/ash/experiences/arc/arc_util.h"
+#include "components/metrics/metrics_reporting_choice_service.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/web_ui_data_source.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -86,7 +85,7 @@ base::span<const SearchConcept> GetPrivacySearchConceptsSharedWithGuestMode() {
 
 base::span<const SearchConcept> GetPrivacySearchConcepts(
     const user_manager::User& user) {
-  DCHECK(!IsGuestModeActive(user));
+  CHECK(!IsGuestModeActive(user), base::NotFatalUntil::M162);
   static constexpr auto tags = std::to_array<SearchConcept>({
       {IDS_OS_SETTINGS_TAG_MANAGE_OTHER_PEOPLE_PAGE,
        mojom::kManageOtherPeopleSubpagePathV2,
@@ -208,8 +207,9 @@ base::span<const SearchConcept> GetPciguardSearchConcepts() {
 }
 
 base::span<const SearchConcept> GetSmartPrivacySearchConcepts() {
-  DCHECK(ash::features::IsSnoopingProtectionEnabled() &&
-         ash::features::IsQuickDimEnabled());
+  CHECK(ash::features::IsSnoopingProtectionEnabled() &&
+            ash::features::IsQuickDimEnabled(),
+        base::NotFatalUntil::M162);
   static constexpr auto tags = std::to_array<SearchConcept>({
       {IDS_OS_SETTINGS_TAG_SMART_PRIVACY,
        mojom::kSmartPrivacySubpagePath,
@@ -257,7 +257,7 @@ base::span<const SearchConcept> GetPrivacyGoogleChromeSearchConcepts() {
 
 base::span<const SearchConcept> GetPrivacyControlsSearchConcepts(
     const user_manager::User& user) {
-  DCHECK(!IsGuestModeActive(user));
+  CHECK(!IsGuestModeActive(user), base::NotFatalUntil::M162);
   static constexpr auto tags = std::to_array<SearchConcept>({
       {IDS_OS_SETTINGS_TAG_PRIVACY_CONTROLS,
        mojom::kPrivacyHubSubpagePath,
@@ -283,8 +283,8 @@ base::span<const SearchConcept> GetPrivacyControlsSearchConcepts(
 
 base::span<const SearchConcept> GetPrivacyControlsLocationSearchConcepts(
     const user_manager::User& user) {
-  DCHECK(!IsGuestModeActive(user));
-  DCHECK(features::IsCrosPrivacyHubLocationEnabled());
+  CHECK(!IsGuestModeActive(user), base::NotFatalUntil::M162);
+  CHECK(features::IsCrosPrivacyHubLocationEnabled(), base::NotFatalUntil::M162);
   static constexpr auto tags = std::to_array<SearchConcept>(
       {{IDS_OS_SETTINGS_TAG_GEOLOCATION,
         mojom::kPrivacyHubGeolocationSubpagePath,
@@ -329,11 +329,17 @@ void AddChromeOsSecureDnsStrings(content::WebUIDataSource* html_source) {
 
 }  // namespace
 
-PrivacySection::PrivacySection(Profile* profile,
-                               SearchTagRegistry* search_tag_registry,
-                               PrefService* pref_service)
+PrivacySection::PrivacySection(
+    PrefService* local_state,
+    const ApplicationLocaleStorage* application_locale_storage,
+    Profile* profile,
+    SearchTagRegistry* search_tag_registry,
+    PrefService* pref_service)
     : OsSettingsSection(profile, search_tag_registry),
-      sync_subsection_(profile, search_tag_registry),
+      local_state_(CHECK_DEREF(local_state)),
+      sync_subsection_(application_locale_storage,
+                       profile,
+                       search_tag_registry),
       pref_service_(pref_service),
       auth_performer_(UserDataAuthClient::Get()),
       fp_engine_(&auth_performer_) {
@@ -369,8 +375,8 @@ PrivacySection::PrivacySection(Profile* profile,
   // one day.
   //
   // For now, assume they are always equal.
-  DCHECK_EQ(ash::features::IsSnoopingProtectionEnabled(),
-            ash::features::IsQuickDimEnabled());
+  CHECK_EQ(ash::features::IsSnoopingProtectionEnabled(),
+           ash::features::IsQuickDimEnabled(), base::NotFatalUntil::M162);
   if (ash::features::IsQuickDimEnabled()) {
     updater.AddSearchTags(GetSmartPrivacySearchConcepts());
   }
@@ -388,10 +394,10 @@ PrivacySection::PrivacySection(Profile* profile,
 PrivacySection::~PrivacySection() = default;
 
 void PrivacySection::AddHandlers(content::WebUI* web_ui) {
-  web_ui->AddMessageHandler(
-      std::make_unique<PeripheralDataAccessHandler>(profile()));
+  web_ui->AddMessageHandler(std::make_unique<PeripheralDataAccessHandler>(
+      &local_state_.get(), profile()));
 
-  web_ui->AddMessageHandler(std::make_unique<MetricsConsentHandler>(
+  web_ui->AddMessageHandler(std::make_unique<MetricsChoiceHandler>(
       profile(), g_browser_process->metrics_service(),
       user_manager::UserManager::Get()));
 
@@ -408,10 +414,6 @@ void PrivacySection::AddLoadTimeData(content::WebUIDataSource* html_source) {
       {"enableLoggingDesc", IDS_OS_SETTINGS_ENABLE_LOGGING_TOGGLE_DESCRIPTION},
       {"enableContentProtectionAttestation",
        IDS_SETTINGS_ENABLE_CONTENT_PROTECTION_ATTESTATION},
-      {"enableSuggestedContent",
-       IDS_OS_SETTINGS_ENABLE_SUGGESTED_CONTENT_TITLE},
-      {"enableSuggestedContentDesc",
-       IDS_OS_SETTINGS_ENABLE_SUGGESTED_CONTENT_DESCRIPTION},
       {"peripheralDataAccessProtectionToggleTitle",
        IDS_OS_SETTINGS_DATA_ACCESS_PROTECTION_TOGGLE_TITLE},
       {"peripheralDataAccessProtectionToggleDescription",
@@ -637,9 +639,6 @@ void PrivacySection::AddLoadTimeData(content::WebUIDataSource* html_source) {
   html_source->AddString("smartPrivacyLearnMoreURL",
                          ash::external_urls::kSmartPrivacySettingsLearnMoreURL);
 
-  html_source->AddString("suggestedContentLearnMoreURL",
-                         ash::external_urls::kSuggestedContentLearnMoreURL);
-
   html_source->AddString(
       "syncAndGoogleServicesLearnMoreURL",
       ash::chrome_external_urls::kSyncAndGoogleServicesLearnMoreURL);
@@ -665,6 +664,9 @@ void PrivacySection::AddLoadTimeData(content::WebUIDataSource* html_source) {
 
   html_source->AddBoolean("showSecureDnsSetting", true);
   html_source->AddBoolean("showSecureDnsOsSettingLink", false);
+  html_source->AddBoolean("shouldUseMetricsConsentRestructure",
+                          metrics::MetricsReportingChoiceService::
+                              ShouldUseMetricsConsentRestructure());
 
   ::settings::AddSecureDnsStrings(html_source);
   AddChromeOsSecureDnsStrings(html_source);
@@ -737,7 +739,6 @@ void PrivacySection::RegisterHierarchy(HierarchyGenerator* generator) const {
       mojom::Setting::kLockScreenV2,
       mojom::Setting::kChangeAuthPinV2,
       mojom::Setting::kPeripheralDataAccessProtection,
-      mojom::Setting::kLockScreenNotification,
       mojom::Setting::kDataRecovery,
   };
   RegisterNestedSettingBulk(mojom::Subpage::kSecurityAndSignInV2,

@@ -2,10 +2,12 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import type {Container} from './tab_strip_internals.mojom-webui.js';
-import {DataModelAdapter, type ModelNode} from './tab_strip_internals_adapter.js';
-import {TabStripInternalsApiProxyImpl} from './tab_strip_internals_api_proxy.js';
-import type {TabStripInternalsApiProxy} from './tab_strip_internals_api_proxy.js';
+import {assert} from '//resources/js/assert.js';
+
+import {browserProxyFactory} from './tab_strip_internals.mojom-webui.js';
+import type {BrowserProxy, Container} from './tab_strip_internals.mojom-webui.js';
+import {DataModelAdapter} from './tab_strip_internals_adapter.js';
+import type {ModelNode} from './tab_strip_internals_adapter.js';
 
 // Observer interface implemented by Views that want to be notified when the
 // ViewModel's observable state changes.
@@ -27,12 +29,11 @@ export enum ViewModelChange {
  * ViewModel layer: Handles application state and communication with backend.
  */
 export class TabStripInternalsViewModel {
-  private readonly proxy_: TabStripInternalsApiProxy =
-      TabStripInternalsApiProxyImpl.getInstance();
+  private readonly proxy_: BrowserProxy = browserProxyFactory.getInstance();
 
   // View state
   /** Represents the root node of the navigation pane hierarchy. */
-  private root_!: ModelNode;
+  private root_: ModelNode|null = null;
   /** Currently selected node's unique identifier. */
   private selectedNodeId_: string|null = null;
   /** A set of expanded nodes represented by their unique Ids. */
@@ -98,14 +99,14 @@ export class TabStripInternalsViewModel {
    */
   async initialize(): Promise<void> {
     try {
-      const {data} = await this.proxy_.getTabStripData();
+      const {data} = await this.proxy_.handler.getTabStripData();
       this.buildModelHierarchy_(data);
     } catch (e) {
       this.setError_('Failed to load TabStrip data', e);
       return;
     }
 
-    this.proxy_.getCallbackRouter().onTabStripUpdated.addListener(
+    this.proxy_.callbackRouter.onTabStripUpdated.addListener(
         (data: Container) => {
           try {
             this.buildModelHierarchy_(data);
@@ -252,9 +253,10 @@ export class TabStripInternalsViewModel {
     this.root_ = DataModelAdapter.build(data);
     this.rebuildNodeMap_();
 
+    assert(this.root_);
     // Default selection to root node and ensure it's always expanded.
     if (!this.selectedNodeId_) {
-      this.selectedNodeId_ = this.root.path;
+      this.selectedNodeId_ = this.root_.path;
     }
     this.expandedNodeIds_.add(this.root_.path);
 
@@ -285,6 +287,7 @@ export class TabStripInternalsViewModel {
       return;
     }
     // DFS traversal.
+    assert(this.root_);
     const stack = [this.root_];
     while (stack.length) {
       const node = stack.pop()!;

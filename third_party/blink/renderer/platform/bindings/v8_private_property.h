@@ -7,7 +7,6 @@
 
 #include "base/memory/ptr_util.h"
 #include "third_party/blink/renderer/platform/bindings/scoped_persistent.h"
-#include "third_party/blink/renderer/platform/bindings/v8_binding_macros.h"
 #include "third_party/blink/renderer/platform/bindings/v8_per_isolate_data.h"
 #include "third_party/blink/renderer/platform/platform_export.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
@@ -109,12 +108,6 @@ class PLATFORM_EXPORT V8PrivateProperty {
   // Returns a Symbol to access a private property. Symbol instances from same
   // |key| are guaranteed to access the same property.
   static Symbol GetSymbol(v8::Isolate* isolate, const SymbolKey& key);
-
-  // This function is always called after NOTREACHED(). The Symbol returned from
-  // this function must not be used.
-  static Symbol GetEmptySymbol() {
-    return Symbol(nullptr, v8::Local<v8::Private>());
-  }
 
  private:
   static v8::Local<v8::Private> CreateV8Private(v8::Isolate*,

@@ -22,10 +22,12 @@
 #include "ui/base/ui_base_features.h"
 #include "ui/gfx/animation/animation_delegate.h"
 #include "ui/gfx/animation/slide_animation.h"
+#include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/vector_icon_types.h"
 #include "ui/views/context_menu_controller.h"
 #include "ui/views/controls/button/label_button.h"
+#include "ui/views/controls/button/single_animated_image_container.h"
 #include "ui/views/controls/highlight_path_generator.h"
 #include "ui/views/metadata/view_factory.h"
 
@@ -53,7 +55,11 @@ class ToolbarButton : public views::LabelButton,
  public:
   enum class Edge {
     kLeft = 0,
+    kTopLeft,
+    kTopRight,
     kRight,
+    kBottomLeft,
+    kBottomRight,
   };
 
   // More convenient form of the ctor below, when |model| and |tab_strip_model|
@@ -142,6 +148,10 @@ class ToolbarButton : public views::LabelButton,
   // button will have no accessible name.
   std::u16string GetAlternativeAccessibleName() const override;
 
+  ChromeColorIds GetDefaultBackgroundColorId() const {
+    return default_background_color_id_;
+  }
+
   // views::ContextMenuController:
   void ShowContextMenuForViewImpl(
       View* source,
@@ -160,6 +170,8 @@ class ToolbarButton : public views::LabelButton,
 
   bool GetVectorIconsHasValueForTesting() { return vector_icons_.has_value(); }
 
+  void SetInternalPadding(gfx::Insets insets);
+
  protected:
   struct VectorIcons {
     // RAW_PTR_EXCLUSION: Never allocated by PartitionAlloc (always points to a
@@ -170,12 +182,6 @@ class ToolbarButton : public views::LabelButton,
 
   // Returns if menu should be shown. Override this to change default behavior.
   virtual bool ShouldShowMenu();
-
-  // Returns if the button inkdrop should persist after the user interacts with
-  // IPH for the button. Override this to change default behavior.
-  // TODO(crbug.com/40258442): Investigate if this is still needed and if so how
-  // it can be applied to all Buttons rather than just ToolbarButtons.
-  virtual bool ShouldShowInkdropAfterIphInteraction();
 
   // Function to show the dropdown menu.
   virtual void ShowDropDownMenu(ui::mojom::MenuSourceType source_type);
@@ -203,11 +209,6 @@ class ToolbarButton : public views::LabelButton,
   // Retuns true if the background highlight color should be blended
   // with the toolbar color.
   virtual bool ShouldBlendHighlightColor() const;
-
-  // Returns whether to directly use the highlight as background instead
-  // of blending it with the toolbar colors.
-  // TODO(shibalik): remove this method after fixing for profile button.
-  virtual bool ShouldDirectlyUseHighlightAsBackground() const;
 
   // Virtual method to explicitly set the highlighted text color instead of the
   // default behavior of the HighlightColorAnimation.
@@ -242,6 +243,17 @@ class ToolbarButton : public views::LabelButton,
                              SkColor disabled_color);
 
   std::optional<SkColor> GetBackgroundColor() const;
+
+  // views::LabelButton:
+  // Callers should use SetHighlight() instead which sets an optional color as
+  // well.
+  void SetText(std::u16string_view text) override;
+
+  views::SingleAnimatedImageContainer& animated_image_container() {
+    CHECK(image_container());
+    return *static_cast<views::SingleAnimatedImageContainer*>(
+        image_container());
+  }
 
  private:
   friend test::ToolbarButtonTestApi;
@@ -306,11 +318,6 @@ class ToolbarButton : public views::LabelButton,
 
   // Callback for MenuModelAdapter.
   void OnMenuClosed();
-
-  // views::LabelButton:
-  // This is private to avoid a foot-shooter. Callers should use SetHighlight()
-  // instead which sets an optional color as well.
-  void SetText(std::u16string_view text) override;
 
   // Sets the in product help promo. Called after the kHasInProductHelpPromoKey
   // property changes. When this button has an in product help promo, the button

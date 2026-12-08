@@ -12,6 +12,7 @@ import androidx.annotation.IntDef;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.ObserverList;
 import org.chromium.base.shared_preferences.SharedPreferencesManager;
+import org.chromium.build.BuildConfig;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
@@ -28,8 +29,8 @@ public class BookmarkUiPrefs {
             BookmarkRowSortOrder.MANUAL;
 
     // These values are persisted to prefs/logs. Entries should not be renumbered and numeric
-    // values should never be reused. Keep up-to-date with the
-    // MobileBookmarkManagerBookmarkRowDisplayPref enum in tools/metrics/histograms/enums.xml.
+    // values should never be reused.
+    // LINT.IfChange(BookmarkRowDisplayPref)
     @IntDef({
         BookmarkRowDisplayPref.COMPACT,
         BookmarkRowDisplayPref.VISUAL,
@@ -42,9 +43,11 @@ public class BookmarkUiPrefs {
         int COUNT = 2;
     }
 
+    // LINT.ThenChange(//tools/metrics/histograms/metadata/bookmarks/enums.xml:MobileBookmarkManagerBookmarkRowDisplayPref)
+
     // These values are persisted to prefs/logs. Entries should not be renumbered and numeric
-    // values should never be reused. Keep up-to-date with the
-    // MobileBookmarkManagerBookmarkRowSortOrder enum in tools/metrics/histograms/enums.xml.
+    // values should never be reused.
+    // LINT.IfChange(BookmarkRowSortOrder)
     @IntDef({
         BookmarkRowSortOrder.CHRONOLOGICAL,
         BookmarkRowSortOrder.REVERSE_CHRONOLOGICAL,
@@ -65,6 +68,8 @@ public class BookmarkUiPrefs {
         int MANUAL = 5;
         int COUNT = 6;
     }
+
+    // LINT.ThenChange(//tools/metrics/histograms/metadata/bookmarks/enums.xml:MobileBookmarkManagerBookmarkRowSortOrder)
 
     /** Observer for changes to prefs. */
     public interface Observer {
@@ -105,6 +110,11 @@ public class BookmarkUiPrefs {
                 .registerOnSharedPreferenceChangeListener(mPrefsListener);
     }
 
+    public void destroy() {
+        ContextUtils.getAppSharedPreferences()
+                .unregisterOnSharedPreferenceChangeListener(mPrefsListener);
+    }
+
     /** Add the given observer to the list. */
     public void addObserver(Observer observer) {
         mObservers.addObserver(observer);
@@ -117,8 +127,11 @@ public class BookmarkUiPrefs {
 
     /** Returns how the bookmark rows should be displayed, doesn't write anything to prefs. */
     public @BookmarkRowDisplayPref int getBookmarkRowDisplayPref() {
-        return mPrefsManager.readInt(
-                ChromePreferenceKeys.BOOKMARKS_VISUALS_PREF, INITIAL_BOOKMARK_ROW_DISPLAY_PREF);
+        int fallback =
+                BuildConfig.IS_DESKTOP_ANDROID
+                        ? BookmarkRowDisplayPref.COMPACT
+                        : INITIAL_BOOKMARK_ROW_DISPLAY_PREF;
+        return mPrefsManager.readInt(ChromePreferenceKeys.BOOKMARKS_VISUALS_PREF, fallback);
     }
 
     /**
@@ -157,20 +170,21 @@ public class BookmarkUiPrefs {
     public String getSortOrderAccessibilityAnnouncementText(
             Context context, @BookmarkRowSortOrder int sortOrder) {
         int stringRes = 0;
-        if (sortOrder == BookmarkRowSortOrder.CHRONOLOGICAL) {
-            stringRes = R.string.sort_by_oldest_announcement;
-        } else if (sortOrder == BookmarkRowSortOrder.REVERSE_CHRONOLOGICAL) {
-            stringRes = R.string.sort_by_newest_announcement;
-        } else if (sortOrder == BookmarkRowSortOrder.ALPHABETICAL) {
-            stringRes = R.string.sort_by_alpha_announcement;
-        } else if (sortOrder == BookmarkRowSortOrder.REVERSE_ALPHABETICAL) {
-            stringRes = R.string.sort_by_reverse_alpha_announcement;
-        } else if (sortOrder == BookmarkRowSortOrder.RECENTLY_USED) {
-            stringRes = R.string.sort_by_last_opened_announcement;
-        } else if (sortOrder == BookmarkRowSortOrder.MANUAL) {
-            stringRes = R.string.sort_by_manual_announcement;
-        } else {
-            assert false;
+        switch (sortOrder) {
+            case BookmarkRowSortOrder.CHRONOLOGICAL ->
+                    stringRes = R.string.sort_by_oldest_announcement;
+            case BookmarkRowSortOrder.REVERSE_CHRONOLOGICAL ->
+                    stringRes = R.string.sort_by_newest_announcement;
+            case BookmarkRowSortOrder.ALPHABETICAL ->
+                    stringRes = R.string.sort_by_alpha_announcement;
+            case BookmarkRowSortOrder.REVERSE_ALPHABETICAL ->
+                    stringRes = R.string.sort_by_reverse_alpha_announcement;
+            case BookmarkRowSortOrder.RECENTLY_USED ->
+                    stringRes = R.string.sort_by_last_opened_announcement;
+            case BookmarkRowSortOrder.MANUAL -> stringRes = R.string.sort_by_manual_announcement;
+            default -> {
+                assert false;
+            }
         }
 
         return context.getString(stringRes);

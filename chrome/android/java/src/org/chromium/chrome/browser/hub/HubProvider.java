@@ -10,7 +10,6 @@ import android.app.Activity;
 
 import org.chromium.base.Callback;
 import org.chromium.base.CallbackController;
-import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.supplier.LazyOneshotSupplier;
 import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.base.supplier.NonNullObservableSupplier;
@@ -23,9 +22,11 @@ import org.chromium.chrome.browser.profiles.ProfileProvider;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.toolbar.menu_button.MenuButtonCoordinator;
+import org.chromium.chrome.browser.ui.bottombar.BottomBarHostManager;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeController;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.chrome.browser.ui.searchactivityutils.SearchActivityClient;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.widget.MenuOrKeyboardActionController;
 
 import java.util.function.Supplier;
@@ -69,8 +70,10 @@ public class HubProvider {
             BackPressManager backPressManager,
             MenuOrKeyboardActionController menuOrKeyboardActionController,
             Supplier<SnackbarManager> snackbarManagerSupplier,
+            Supplier<@Nullable BottomSheetController> bottomSheetControllerSupplier,
+            @Nullable BottomBarHostManager bottomBarHostManager,
             Supplier<TabModelSelector> tabModelSelectorSupplier,
-            Supplier<MenuButtonCoordinator> menuButtonCoordinatorSupplier,
+            Supplier<@Nullable MenuButtonCoordinator> menuButtonCoordinatorSupplier,
             MonotonicObservableSupplier<EdgeToEdgeController> edgeToEdgeSupplier,
             SearchActivityClient searchActivityClient,
             NonNullObservableSupplier<Boolean> xrSpaceModeObservableSupplier,
@@ -84,10 +87,15 @@ public class HubProvider {
                             assert tabModelSelectorSupplier.get() != null;
                             NullableObservableSupplier<Tab> tabSupplier =
                                     tabModelSelectorSupplier.get().getCurrentTabSupplier();
-                            assert menuButtonCoordinatorSupplier.get() != null;
+                            MenuButtonCoordinator menuButtonCoordinator =
+                                    menuButtonCoordinatorSupplier.get();
+                            assert menuButtonCoordinator != null;
 
                             SnackbarManager snackbarManager = snackbarManagerSupplier.get();
                             assert snackbarManager != null;
+                            BottomSheetController bottomSheetController =
+                                    bottomSheetControllerSupplier.get();
+                            assert bottomSheetController != null;
                             return HubManagerFactory.createHubManager(
                                     activity,
                                     profileProviderSupplier,
@@ -95,8 +103,10 @@ public class HubProvider {
                                     backPressManager,
                                     menuOrKeyboardActionController,
                                     snackbarManager,
+                                    bottomSheetController,
+                                    bottomBarHostManager,
                                     tabSupplier,
-                                    menuButtonCoordinatorSupplier.get(),
+                                    menuButtonCoordinator,
                                     mHubShowPaneHelper,
                                     edgeToEdgeSupplier,
                                     searchActivityClient,
@@ -112,11 +122,6 @@ public class HubProvider {
 
                     selector.commitAllTabClosures();
                     selector.selectModel(isIncognito);
-                    if (isIncognito) {
-                        int tabCount = selector.getCurrentModelTabCountSupplier().get();
-                        RecordHistogram.recordBooleanHistogram(
-                                "Android.TabSwitcher.IncognitoClickedIsEmpty", tabCount == 0);
-                    }
                 };
         assumeNonNull(mCallbackController);
         mHubManagerSupplier.onAvailable(

@@ -16,6 +16,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/scoped_observation.h"
+#include "base/types/pass_key.h"
 #include "base/values.h"
 #include "base/version.h"
 #include "components/sync/model/string_ordinal.h"
@@ -73,7 +74,7 @@ class ScopedBrowserContextKeepAlive;
 // IMPORTANT: Callers should keep a reference to a CrxInstaller while they are
 // working with it, eg:
 //
-// scoped_refptr<CrxInstaller> installer(new CrxInstaller(...));
+// scoped_refptr<CrxInstaller> installer(CrxInstaller::Create(...));
 // installer->set_foo();
 // installer->set_bar();
 // installer->InstallCrx(...);
@@ -100,8 +101,19 @@ class CrxInstaller : public SandboxedUnpackerClient {
   // installation.
   enum WithholdingBehavior { kWithholdPermissions, kDontWithholdPermissions };
 
-  CrxInstaller(const CrxInstaller&) = delete;
-  CrxInstaller& operator=(const CrxInstaller&) = delete;
+  // LINT.IfChange(CrxInstallerReloadManifestVerificationResult)
+  // Recorded in `CrxInstaller::ReloadExtensionAfterInstall` to track whether
+  // the manifest reloaded from the final install directory matched the
+  // unpacked manifest validated in `OnUnpackSuccess`.
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  enum class ReloadManifestVerificationResult {
+    kMatch = 0,
+    kMismatch = 1,
+    kSharedCopyMismatchFallback = 2,
+    kMaxValue = kSharedCopyMismatchFallback,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/extensions/enums.xml:ExtensionCrxInstallerReloadManifestVerificationResult)
 
   static void EnsureShutdownNotifierFactoryBuilt();
 
@@ -123,6 +135,13 @@ class CrxInstaller : public SandboxedUnpackerClient {
       std::unique_ptr<ExtensionInstallPromptClient> client,
       const InstallApproval* approval);
 
+  CrxInstaller(base::PassKey<CrxInstaller>,
+               content::BrowserContext* context,
+               std::unique_ptr<ExtensionInstallPromptClient> client,
+               const InstallApproval* approval);
+  CrxInstaller(const CrxInstaller&) = delete;
+  CrxInstaller& operator=(const CrxInstaller&) = delete;
+
   // Install the crx in `source_file`. The file must be a CRX3. A publisher
   // proof in the file is required unless off-webstore installation is allowed.
   void InstallCrx(const base::FilePath& source_file);
@@ -136,10 +155,6 @@ class CrxInstaller : public SandboxedUnpackerClient {
   void InstallUnpackedCrx(const ExtensionId& extension_id,
                           const std::string& public_key,
                           const base::FilePath& unpacked_dir);
-
-  // Convert the specified user script into an extension and install it.
-  void InstallUserScript(const base::FilePath& source_file,
-                         const GURL& download_url);
 
   // Update the extension `extension_id` with the unpacked crx in
   // `unpacked_dir`.
@@ -166,6 +181,9 @@ class CrxInstaller : public SandboxedUnpackerClient {
   void set_creation_flags(int val) { creation_flags_ = val; }
 
   const base::FilePath& source_file() const { return source_file_; }
+
+  const GURL& download_url() const { return download_url_; }
+  void set_download_url(const GURL& val) { download_url_ = val; }
 
   mojom::ManifestLocation install_source() const { return install_source_; }
   void set_install_source(mojom::ManifestLocation source) {
@@ -197,6 +215,9 @@ class CrxInstaller : public SandboxedUnpackerClient {
 
   bool grant_permissions() const { return grant_permissions_; }
   void set_grant_permissions(bool val) { grant_permissions_ = val; }
+
+  bool is_update() const { return is_update_; }
+  void set_is_update(bool val) { is_update_ = val; }
 
   bool is_gallery_install() const {
     return (creation_flags_ & Extension::FROM_WEBSTORE) > 0;
@@ -286,9 +307,6 @@ class CrxInstaller : public SandboxedUnpackerClient {
                std::unique_ptr<ExtensionInstallPromptClient> client,
                const InstallApproval* approval);
   ~CrxInstaller() override;
-
-  // Converts the source user script to an extension.
-  void ConvertUserScriptOnSharedFileThread();
 
   // Called after OnUnpackSuccess check to see whether the install expectations
   // are met and the install process should continue.
@@ -553,6 +571,9 @@ class CrxInstaller : public SandboxedUnpackerClient {
   // Whether the update is initiated by the user from the extension settings
   // page.
   bool update_from_settings_page_;
+
+  // Whether the operation is an extension update.
+  bool is_update_ = false;
 
   // The flags for ExtensionService::OnExtensionInstalled.
   int install_flags_;

@@ -44,9 +44,10 @@ class TestTabStripModelDelegate : public TabStripModelDelegate {
                 bool foregroud,
                 std::optional<tab_groups::TabGroupId> group,
                 bool pinned) override;
-  Browser* CreateNewStripWithTabs(std::vector<NewStripContents> tabs,
-                                  const gfx::Rect& window_bounds,
-                                  bool maximize) override;
+  BrowserWindowInterface* CreateNewStripWithTabs(
+      std::vector<NewStripContents> tabs,
+      const gfx::Rect& window_bounds,
+      bool maximize) override;
   void WillAddWebContents(content::WebContents* contents) override;
   int GetDragActions() const override;
   bool CanDuplicateContentsAt(int index) override;
@@ -61,12 +62,17 @@ class TestTabStripModelDelegate : public TabStripModelDelegate {
   std::optional<SessionID> CreateHistoricalTab(
       content::WebContents* contents) override;
   void CreateHistoricalGroup(const tab_groups::TabGroupId& group) override;
+  void CreateHistoricalSplit(const split_tabs::SplitTabId& split_id) override;
   void GroupAdded(const tab_groups::TabGroupId& group) override;
   void WillCloseGroup(const tab_groups::TabGroupId& group) override;
+  void WillCloseSplit(const split_tabs::SplitTabId& split_id) override;
+  void SplitClosed(const split_tabs::SplitTabId& split_id) override;
+  void SplitCloseStopped(const split_tabs::SplitTabId& split_id) override;
   void GroupCloseStopped(const tab_groups::TabGroupId& group) override;
   bool ShouldRunUnloadListenerBeforeClosing(
       content::WebContents* contents) override;
   bool RunUnloadListenerBeforeClosing(content::WebContents* contents) override;
+  bool IsTabClosable(const tabs::TabInterface* tab) const override;
   bool CanReload() const override;
   void AddToReadLater(std::vector<content::WebContents*> web_contents) override;
   bool SupportsReadLater() override;
@@ -77,6 +83,7 @@ class TestTabStripModelDelegate : public TabStripModelDelegate {
   bool IsNormalWindow() override;
   BrowserWindowInterface* GetBrowserWindowInterface() override;
   void NewSplitTab(std::vector<int> indices,
+                   split_tabs::SplitTabLayout layout,
                    split_tabs::SplitTabCreatedSource source) override;
   void OnGroupsDestruction(const std::vector<tab_groups::TabGroupId>& group_ids,
                            base::OnceCallback<void()> callback,
@@ -84,12 +91,11 @@ class TestTabStripModelDelegate : public TabStripModelDelegate {
   void OnRemovingAllTabsFromGroups(
       const std::vector<tab_groups::TabGroupId>& group_ids,
       base::OnceCallback<void()> callback) override;
-  bool IsTabGlicPinned(tabs::TabHandle tab_handle) override;
-  bool GlicPinTabs(base::span<const tabs::TabHandle> tab_handles) override;
-  bool GlicUnpinTabs(base::span<const tabs::TabHandle> tab_handles) override;
-  void OpenGlicWindowFromSharedTab() override;
   void GlicUnpinTabsFromAllConversations(
       base::span<const tabs::TabHandle> tab_handles) override;
+  void CloseTab(const tabs::TabInterface* tab,
+                CloseTabSource source,
+                base::OnceCallback<void(CloseTabSource)> on_approved) override;
 
  private:
   raw_ptr<BrowserWindowInterface> browser_window_interface_;

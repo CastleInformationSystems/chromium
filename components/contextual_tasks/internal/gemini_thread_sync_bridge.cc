@@ -9,7 +9,6 @@
 #include "base/uuid.h"
 #include "components/sync/base/deletion_origin.h"
 #include "components/sync/model/data_batch.h"
-#include "components/sync/model/in_memory_metadata_change_list.h"
 #include "components/sync/model/mutable_data_batch.h"
 #include "components/sync/protocol/gemini_thread_specifics.pb.h"
 
@@ -48,11 +47,6 @@ GeminiThreadSyncBridge::GeminiThreadSyncBridge(
 
 GeminiThreadSyncBridge::~GeminiThreadSyncBridge() = default;
 
-std::unique_ptr<syncer::MetadataChangeList>
-GeminiThreadSyncBridge::CreateMetadataChangeList() {
-  return std::make_unique<syncer::InMemoryMetadataChangeList>();
-}
-
 std::optional<syncer::ModelError> GeminiThreadSyncBridge::MergeFullSyncData(
     std::unique_ptr<syncer::MetadataChangeList> metadata_change_list,
     syncer::EntityChangeList entity_change_list) {
@@ -65,7 +59,7 @@ GeminiThreadSyncBridge::ApplyIncrementalSyncChanges(
     std::unique_ptr<syncer::MetadataChangeList> metadata_change_list,
     syncer::EntityChangeList entity_changes) {
   std::unique_ptr<syncer::DataTypeStore::WriteBatch> batch =
-      data_type_store_->CreateWriteBatch();
+      data_type_store_->CreateWriteBatch(std::move(metadata_change_list));
   std::vector<sync_pb::GeminiThreadSpecifics> added_or_updated;
   std::vector<base::Uuid> removed;
   for (const std::unique_ptr<syncer::EntityChange>& change : entity_changes) {
@@ -91,7 +85,6 @@ GeminiThreadSyncBridge::ApplyIncrementalSyncChanges(
     }
   }
 
-  batch->TakeMetadataChangesFrom(std::move(metadata_change_list));
   data_type_store_->CommitWriteBatch(
       std::move(batch),
       base::BindOnce(&GeminiThreadSyncBridge::OnDataTypeStoreCommit,
@@ -142,7 +135,8 @@ std::string GeminiThreadSyncBridge::GetStorageKey(
 void GeminiThreadSyncBridge::ApplyDisableSyncChanges(
     std::unique_ptr<syncer::MetadataChangeList> delete_metadata_change_list) {
   gemini_thread_specifics_.clear();
-  data_type_store_->DeleteAllDataAndMetadata(base::DoNothing());
+  data_type_store_->DeleteAllDataAndMetadata(
+      std::move(delete_metadata_change_list), base::DoNothing());
   weak_ptr_factory_.InvalidateWeakPtrs();
 }
 

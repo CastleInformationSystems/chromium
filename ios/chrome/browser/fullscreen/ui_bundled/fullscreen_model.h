@@ -10,6 +10,7 @@
 #include <cmath>
 
 #import "base/observer_list.h"
+#include "base/memory/weak_ptr.h"
 #import "ios/chrome/browser/broadcaster/ui_bundled/chrome_broadcast_observer_bridge.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/scoped_fullscreen_disabler.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
@@ -81,8 +82,10 @@ class FullscreenModel : public ChromeBroadcastObserverInterface,
 
   // Whether the view is scrolled all the way to the bottom.
   bool is_scrolled_to_bottom() const {
+    static constexpr CGFloat kScrollToBottomTolerance = 1.0;
     if (ios::provider::IsFullscreenSmoothScrollingSupported()) {
-      return y_content_offset_ + scroll_view_height_ >= content_height_;
+      return y_content_offset_ + scroll_view_height_ >=
+             content_height_ - kScrollToBottomTolerance;
     } else {
       return y_content_offset_ -
                  (GetCollapsedTopToolbarHeight() +
@@ -90,7 +93,7 @@ class FullscreenModel : public ChromeBroadcastObserverInterface,
                   safe_area_insets_.top) +
                  (scroll_view_height_ + GetExpandedTopToolbarHeight() +
                   GetExpandedBottomToolbarHeight()) >=
-             content_height_;
+             content_height_ - kScrollToBottomTolerance;
     }
   }
 
@@ -104,7 +107,10 @@ class FullscreenModel : public ChromeBroadcastObserverInterface,
   UIEdgeInsets current_toolbar_insets() const {
     return GetToolbarInsetsAtProgress(progress_);
   }
-
+  // Setter for whether the force fullscreen mode was triggered manually.
+  void set_manually_forced(bool manually_forced) {
+    manually_forced_ = manually_forced;
+  }
   // Returns the toolbar insets at `progress`.
   UIEdgeInsets GetToolbarInsetsAtProgress(CGFloat progress) const {
     return UIEdgeInsetsMake(GetCollapsedTopToolbarHeight() +
@@ -268,7 +274,12 @@ class FullscreenModel : public ChromeBroadcastObserverInterface,
   void OnTopToolbarHeightChanged() override;
   void OnBottomToolbarHeightChanged() override;
   // The observers for this model.
-  base::ObserverList<FullscreenModelObserver, true> observers_;
+  // TODO(crbug.com/484371187): Investigate if reentrancy can be removed.
+  base::ObserverList<
+      FullscreenModelObserver,
+      true,
+      base::ObserverListReentrancyPolicy::kAllowReentrancyUntriaged>
+      observers_;
   // The percentage of the toolbar that should be visible, where 1.0 denotes a
   // fully visible toolbar and 0.0 denotes a completely hidden one.
   CGFloat progress_ = 0.0;
@@ -319,13 +330,21 @@ class FullscreenModel : public ChromeBroadcastObserverInterface,
   std::optional<base::TimeTicks> start_scrolling_time_ = std::nullopt;
   // True is the scrolling time have been recorded.
   bool is_scrolling_time_recorded_ = false;
+  // Time when fullscreen mode was entered.
+  std::optional<base::TimeTicks> time_entered_fullscreen_ = std::nullopt;
+  // Time when fullscreen mode was exited.
+  std::optional<base::TimeTicks> time_exited_fullscreen_ = std::nullopt;
   // The minimum scroll amount that will result in beginning to enter or exit
   // fullscreen.
   CGFloat scroll_threshold_ = 0.0;
   // The content offset when the most recent drag event started.
   CGFloat offset_at_start_of_drag_ = 0;
+  // Whether the force fullscreen mode was triggered manually.
+  bool manually_forced_ = false;
 
   friend class FullscreenModelTest;
+
+  base::WeakPtrFactory<FullscreenModel> weak_factory_{this};
 };
 
 #endif  // IOS_CHROME_BROWSER_FULLSCREEN_UI_BUNDLED_FULLSCREEN_MODEL_H_

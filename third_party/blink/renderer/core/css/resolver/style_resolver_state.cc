@@ -26,15 +26,18 @@
 #include "third_party/blink/renderer/core/animation/css/css_animations.h"
 #include "third_party/blink/renderer/core/css/css_crossfade_value.h"
 #include "third_party/blink/renderer/core/css/css_gradient_value.h"
+#include "third_party/blink/renderer/core/css/css_identifier_value.h"
 #include "third_party/blink/renderer/core/css/css_image_set_value.h"
 #include "third_party/blink/renderer/core/css/css_light_dark_value_pair.h"
 #include "third_party/blink/renderer/core/css/css_property_value_set.h"
 #include "third_party/blink/renderer/core/css/css_uri_value.h"
 #include "third_party/blink/renderer/core/css/resolver/style_resolver.h"
+#include "third_party/blink/renderer/core/css/style_color.h"
 #include "third_party/blink/renderer/core/css/style_engine.h"
 #include "third_party/blink/renderer/core/dom/flat_tree_traversal.h"
 #include "third_party/blink/renderer/core/dom/node.h"
 #include "third_party/blink/renderer/core/dom/pseudo_element.h"
+#include "third_party/blink/renderer/core/html/html_area_element.h"
 #include "third_party/blink/renderer/core/style/computed_style.h"
 
 namespace blink {
@@ -74,6 +77,23 @@ Element* ComputeStyledElement(const StyleRequest& style_request,
         style_request.pseudo_id, style_request.pseudo_argument);
   }
   return styled_element;
+}
+
+// image(transparent) is used to substitute 'none' inside light-dark() image
+// values per CSS Color 5.
+// https://drafts.csswg.org/css-color-5/#valdef-light-dark-none
+cssvalue::CSSColorImageValue& TransparentImage() {
+  DEFINE_STATIC_LOCAL(
+      Persistent<cssvalue::CSSColorImageValue>, image,
+      (MakeGarbageCollected<cssvalue::CSSColorImageValue>(
+          CSSIdentifierValue::Create(CSSValueID::kTransparent))));
+  CHECK(IsMainThread());
+  return *image;
+}
+
+bool IsNoneValue(const CSSValue& value) {
+  const auto* ident = DynamicTo<CSSIdentifierValue>(value);
+  return ident && ident->GetValueID() == CSSValueID::kNone;
 }
 
 }  // namespace
@@ -127,6 +147,20 @@ StyleResolverState::~StyleResolverState() {
   animation_update_.Clear();
 }
 
+bool StyleResolverState::CanExposeSystemAccentColor() const {
+  return GetDocument().IsInWebAppScope() && GetDocument().IsInitialProfile();
+}
+
+ColorThemeInfo StyleResolverState::GetColorThemeInfo() const {
+  const mojom::blink::ColorScheme color_scheme =
+      StyleBuilder().UsedColorScheme();
+  return {
+      .color_provider = GetDocument().GetColorProviderForPainting(color_scheme),
+      .color_scheme = color_scheme,
+      .accent_color = StyleBuilder().ResolveMirroredAccentColor(color_scheme),
+      .can_expose_system_accent_color = CanExposeSystemAccentColor()};
+}
+
 bool StyleResolverState::IsInheritedForUnset(
     const CSSProperty& property) const {
   return property.IsInherited() || IsForHighlight();
@@ -152,6 +186,10 @@ EInsideLink StyleResolverState::InsideLink() const {
     // [1] https://drafts.csswg.org/css-pseudo-4/#highlight-cascade
     inside_link_ = ElementLinkState();
   }
+  if (*inside_link_ == EInsideLink::kInsideVisitedLink &&
+      GetElement().IsInCanvasSubtree()) {
+    inside_link_ = EInsideLink::kInsideUnvisitedLink;
+  }
   return *inside_link_;
 }
 
@@ -175,12 +213,18 @@ const ComputedStyle* StyleResolverState::CloneStyle() const {
 }
 
 void StyleResolverState::UpdateLengthConversionData() const {
+  if (!style_builder_) [[unlikely]] {
+    css_to_length_conversion_data_dirty_ = false;
+    element_style_resources_.UpdateLengthConversionData(
+        &css_to_length_conversion_data_);
+    return;
+  }
   css_to_length_conversion_data_ = CSSToLengthConversionData(
       *style_builder_, ParentStyle(), RootElementStyle(),
       GetDocument().GetStyleEngine().GetViewportSize(),
       CSSToLengthConversionData::ContainerSizes(ContainerUnitContext()),
       CSSToLengthConversionData::AnchorData(
-          GetAnchorEvaluator(), StyleBuilder().PositionAnchor(),
+          GetAnchorEvaluator(), StyleBuilder().GetDefaultAnchorData(),
           StyleBuilder().PositionAreaOffsets()),
       StyleBuilder().EffectiveZoom(), length_conversion_flags_, &GetElement());
   if (should_update_line_height_) {
@@ -209,7 +253,7 @@ CSSToLengthConversionData StyleResolverState::UnzoomedLengthConversionData(
   CSSToLengthConversionData::ContainerSizes container_sizes(
       ContainerUnitContext());
   CSSToLengthConversionData::AnchorData anchor_data(
-      GetAnchorEvaluator(), StyleBuilder().PositionAnchor(),
+      GetAnchorEvaluator(), StyleBuilder().GetDefaultAnchorData(),
       StyleBuilder().PositionAreaOffsets());
   return CSSToLengthConversionData(StyleBuilder().GetWritingMode(), font_sizes,
                                    line_height_size, viewport_size,
@@ -226,19 +270,22 @@ CSSToLengthConversionData StyleResolverState::UnzoomedLengthConversionData() {
 }
 
 Element* StyleResolverState::ContainerUnitContext() const {
-  // TODO(crbug.com/396016391): Always provide a StyleRecalcContext.
+  // StyleRecalcContext caches the closest ancestor size_container candidate.
+  // If that is not available, use the closest flat tree ancestor as the start
+  // candidate to search from.
   return style_recalc_context_ ? style_recalc_context_->size_container
                                : FlatTreeTraversal::ParentElement(GetElement());
 }
 
 AnchorEvaluator* StyleResolverState::GetAnchorEvaluator() const {
-  // TODO(crbug.com/396016391): Always provide a StyleRecalcContext.
+  // We only have a non-null AnchorEvaluator when we are in an interleaved style
+  // recalc for anchor positioning.
   return style_recalc_context_ ? style_recalc_context_->anchor_evaluator
                                : nullptr;
 }
 
-void StyleResolverState::SetParentStyle(const ComputedStyle* parent_style) {
-  parent_style_ = std::move(parent_style);
+void StyleResolverState::SetParentStyle(const ComputedStyle& parent_style) {
+  parent_style_ = &parent_style;
   if (style_builder_) {
     // Need to update conversion data for 'lh' units.
     InvalidateLengthConversionData();
@@ -258,9 +305,11 @@ void StyleResolverState::SetLayoutParentStyle(
 }
 
 void StyleResolverState::LoadPendingResources() {
+  if (!element_style_resources_.HasPendingResources()) {
+    return;
+  }
   if (pseudo_request_type_ == StyleRequest::kForComputedStyle ||
-      (ParentStyle() && ParentStyle()->IsEnsuredInDisplayNone()) ||
-      StyleBuilder().IsEnsuredOutsideFlatTree()) {
+      (ParentStyle() && ParentStyle()->IsEnsuredInDisplayNone())) {
     return;
   }
   if (StyleBuilder().Display() == EDisplay::kNone && GetStyledElement() &&
@@ -272,6 +321,13 @@ void StyleResolverState::LoadPendingResources() {
     Element* animating_element = GetAnimatingElement();
     if (!animating_element || !CSSAnimations::IsAnimatingDisplayProperty(
                                   animating_element->GetElementAnimations())) {
+      // A default-styled <area> has no box, but its cursor applies while
+      // hovering the region of the <img> that uses its <map>. Its other
+      // resources are never rendered.
+      if (IsA<HTMLAreaElement>(GetStyledElement())) {
+        element_style_resources_.LoadPendingCursorImages(
+            StyleBuilder(), CssToLengthConversionData());
+      }
       return;
     }
   }
@@ -362,24 +418,52 @@ void StyleResolverState::SetTextOrientation(ETextOrientation text_orientation) {
 
 void StyleResolverState::SetPositionAnchor(
     const StylePositionAnchor& position_anchor) {
-  if (StyleBuilder().PositionAnchor() != position_anchor) {
-    StyleBuilder().SetPositionAnchor(position_anchor);
-    MutableCssToLengthConversionData().SetAnchorData(
-        CSSToLengthConversionData::AnchorData(
-            GetAnchorEvaluator(), position_anchor,
-            StyleBuilder().PositionAreaOffsets()));
+  if (StyleBuilder().PositionAnchor() == position_anchor) {
+    return;
   }
+
+  StyleBuilder().SetPositionAnchor(position_anchor);
+  MutableCssToLengthConversionData().SetAnchorData(
+      CSSToLengthConversionData::AnchorData(
+          GetAnchorEvaluator(), StyleBuilder().GetDefaultAnchorData(),
+          StyleBuilder().PositionAreaOffsets()));
 }
 
-void StyleResolverState::SetPositionAreaOffsets(
-    const std::optional<PositionAreaOffsets>& position_area_offsets) {
-  if (StyleBuilder().PositionAreaOffsets() != position_area_offsets) {
-    StyleBuilder().SetPositionAreaOffsets(position_area_offsets);
-    MutableCssToLengthConversionData().SetAnchorData(
-        CSSToLengthConversionData::AnchorData(GetAnchorEvaluator(),
-                                              StyleBuilder().PositionAnchor(),
-                                              position_area_offsets));
+void StyleResolverState::SetPositionArea(PositionArea position_area) {
+  if (StyleBuilder().GetPositionArea() == position_area) {
+    return;
   }
+
+  // Update the position-area.
+  StyleBuilder().SetPositionArea(position_area);
+  MutableCssToLengthConversionData().SetAnchorData(
+      CSSToLengthConversionData::AnchorData(
+          GetAnchorEvaluator(), StyleBuilder().GetDefaultAnchorData(),
+          StyleBuilder().PositionAreaOffsets()));
+
+  if (position_area.IsNone()) {
+    return;
+  }
+  StyleBuilder().SetHasAnchorFunctions();
+
+  // Now update the position-area offsets.
+  AnchorEvaluator* evaluator = GetAnchorEvaluator();
+  if (!evaluator) {
+    return;
+  }
+
+  const std::optional<PositionAreaOffsets> position_area_offsets =
+      evaluator->ComputePositionAreaOffsetsForLayout(
+          StyleBuilder().GetDefaultAnchorData());
+  if (StyleBuilder().PositionAreaOffsets() == position_area_offsets) {
+    return;
+  }
+
+  StyleBuilder().SetPositionAreaOffsets(position_area_offsets);
+  MutableCssToLengthConversionData().SetAnchorData(
+      CSSToLengthConversionData::AnchorData(
+          evaluator, StyleBuilder().GetDefaultAnchorData(),
+          position_area_offsets));
 }
 
 WritingDirectionMode StyleResolverState::GetAnchoredContainerWritingDirection()
@@ -408,43 +492,61 @@ PseudoElement* StyleResolverState::GetPseudoElement() const {
 }
 
 const CSSValue& StyleResolverState::ResolveLightDarkPair(
-    const CSSValue& value) {
+    const CSSValue& value) const {
   if (const auto* pair = DynamicTo<CSSLightDarkValuePair>(value)) {
-    if (StyleBuilder().UsedColorScheme() == mojom::blink::ColorScheme::kLight) {
-      return pair->First();
-    }
-    return pair->Second();
+    const CSSValue& resolved =
+        StyleBuilder().UsedColorScheme() == mojom::blink::ColorScheme::kLight
+            ? pair->First()
+            : pair->Second();
+    // Recurse to handle nested light-dark() pairs.
+    return ResolveLightDarkPair(resolved);
   }
   return value;
 }
 
 const CSSValue& StyleResolverState::ResolveGradients(
     const CSSValue& value) const {
+  const bool was_light_dark_pair = IsA<CSSLightDarkValuePair>(value);
+  const CSSValue& resolved_value = ResolveLightDarkPair(value);
+  // Per CSS Color 5: 'none' inside a light-dark() image value computes to
+  // image(transparent).
+  // https://drafts.csswg.org/css-color-5/#valdef-light-dark-none
+  if (was_light_dark_pair && IsNoneValue(resolved_value)) {
+    return TransparentImage();
+  }
   if (const auto* gradient_value =
-          DynamicTo<cssvalue::CSSGradientValue>(value)) {
+          DynamicTo<cssvalue::CSSGradientValue>(resolved_value)) {
     return gradient_value->ResolveValuesIfNeeded(*this);
   }
-  if (const auto* image_set_value = DynamicTo<CSSImageSetValue>(value)) {
+  if (const auto* image_set_value =
+          DynamicTo<CSSImageSetValue>(resolved_value)) {
     return image_set_value->ResolveValuesIfNeeded(*this);
   }
   if (const auto* cross_fade_value =
-          DynamicTo<cssvalue::CSSCrossfadeValue>(value)) {
+          DynamicTo<cssvalue::CSSCrossfadeValue>(resolved_value)) {
     return cross_fade_value->ResolveValuesIfNeeded(*this);
   }
-  return value;
+  return resolved_value;
 }
 
 CSSValue& StyleResolverState::ResolveGradients(CSSValue& value) const {
-  if (auto* gradient_value = DynamicTo<cssvalue::CSSGradientValue>(value)) {
+  const bool was_light_dark_pair = IsA<CSSLightDarkValuePair>(value);
+  CSSValue& resolved_value = const_cast<CSSValue&>(ResolveLightDarkPair(value));
+  if (was_light_dark_pair && IsNoneValue(resolved_value)) {
+    return TransparentImage();
+  }
+  if (auto* gradient_value =
+          DynamicTo<cssvalue::CSSGradientValue>(resolved_value)) {
     return gradient_value->ResolveValuesIfNeeded(*this);
   }
-  if (auto* image_set_value = DynamicTo<CSSImageSetValue>(value)) {
+  if (auto* image_set_value = DynamicTo<CSSImageSetValue>(resolved_value)) {
     return image_set_value->ResolveValuesIfNeeded(*this);
   }
-  if (auto* cross_fade_value = DynamicTo<cssvalue::CSSCrossfadeValue>(value)) {
+  if (auto* cross_fade_value =
+          DynamicTo<cssvalue::CSSCrossfadeValue>(resolved_value)) {
     return cross_fade_value->ResolveValuesIfNeeded(*this);
   }
-  return value;
+  return resolved_value;
 }
 
 void StyleResolverState::UpdateFont() {

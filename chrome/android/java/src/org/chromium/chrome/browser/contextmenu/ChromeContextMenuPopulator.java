@@ -12,9 +12,11 @@ import static org.chromium.chrome.browser.contextmenu.ContextMenuItemWithIconBut
 import static org.chromium.chrome.browser.incognito.IncognitoUtils.shouldOpenIncognitoAsWindow;
 import static org.chromium.ui.listmenu.ListMenuItemProperties.ENABLED;
 import static org.chromium.ui.listmenu.ListMenuItemProperties.MENU_ITEM_ID;
+import static org.chromium.ui.listmenu.ListMenuItemProperties.SHORTCUT_TEXT;
 import static org.chromium.ui.listmenu.ListMenuItemProperties.TEXT_APPEARANCE_ID;
 import static org.chromium.ui.listmenu.ListMenuItemProperties.TITLE;
 
+import android.app.Activity;
 import android.app.ActivityOptions;
 import android.app.PendingIntent;
 import android.content.ContentResolver;
@@ -36,46 +38,64 @@ import androidx.browser.customtabs.CustomTabsIntent;
 import org.chromium.base.ApiCompatibilityUtils;
 import org.chromium.base.Callback;
 import org.chromium.base.ContextUtils;
+import org.chromium.base.LocaleUtils;
 import org.chromium.base.Log;
 import org.chromium.base.ResettersForTesting;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.base.shared_preferences.SharedPreferencesManager;
+import org.chromium.blink_public.common.BlinkFeatures;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
+import org.chromium.chrome.browser.KeyboardShortcuts;
 import org.chromium.chrome.browser.bookmarks.BookmarkUtils;
 import org.chromium.chrome.browser.contextmenu.ChromeContextMenuItem.Item;
 import org.chromium.chrome.browser.contextmenu.ContextMenuCoordinator.ContextMenuItemType;
+import org.chromium.chrome.browser.contextual_tasks.ContextualTasksUtils;
 import org.chromium.chrome.browser.devtools.DevToolsWindowAndroid;
 import org.chromium.chrome.browser.download.DownloadUtils;
 import org.chromium.chrome.browser.enterprise.util.DataProtectionBridge;
 import org.chromium.chrome.browser.ephemeraltab.EphemeralTabCoordinator;
-import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.firstrun.FirstRunStatus;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.gsa.GSAUtils;
+import org.chromium.chrome.browser.glic.GlicContextMenuUtils;
+import org.chromium.chrome.browser.glic.GlicKeyedService.GlicInvocationSource;
+import org.chromium.chrome.browser.glic.GlicKeyedServiceHandler;
+import org.chromium.chrome.browser.glic.GlicMetrics;
+import org.chromium.chrome.browser.incognito.IncognitoUtils;
 import org.chromium.chrome.browser.lens.LensController;
 import org.chromium.chrome.browser.lens.LensEntryPoint;
+import org.chromium.chrome.browser.lens.LensIdentityUtils;
 import org.chromium.chrome.browser.lens.LensIntentParams;
 import org.chromium.chrome.browser.lens.LensMetrics;
+import org.chromium.chrome.browser.lens.LensSupportStatusHelper;
 import org.chromium.chrome.browser.locale.LocaleManager;
+import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
 import org.chromium.chrome.browser.share.ChromeShareExtras;
-import org.chromium.chrome.browser.share.LensUtils;
 import org.chromium.chrome.browser.share.ShareDelegate;
 import org.chromium.chrome.browser.share.ShareDelegate.ShareOrigin;
 import org.chromium.chrome.browser.share.ShareHelper;
 import org.chromium.chrome.browser.share.ShareUtils;
 import org.chromium.chrome.browser.share.link_to_text.LinkToTextHelper;
+import org.chromium.chrome.browser.share.qrcode.QrCodeCoordinator;
+import org.chromium.chrome.browser.share.send_tab_to_self.SendTabToSelfAndroidBridge;
+import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabContextMenuItemDelegate;
+import org.chromium.chrome.browser.tab.TabUtils;
+import org.chromium.chrome.browser.translate.TranslateBridge;
+import org.chromium.chrome.browser.translate.TranslateUtils;
+import org.chromium.chrome.browser.ui.lens.LensOverlayCoordinator;
+import org.chromium.chrome.browser.ui.lens.LensOverlayInvocationSource;
+import org.chromium.chrome.browser.ui.lens.LensOverlayTabHelper;
+import org.chromium.chrome.browser.ui.signin.ForcedSigninStatusProvider;
 import org.chromium.components.browser_ui.share.ShareParams;
 import org.chromium.components.browser_ui.widget.BrowserUiListMenuUtils;
 import org.chromium.components.embedder_support.contextmenu.ChipDelegate;
-import org.chromium.components.embedder_support.contextmenu.ChipRenderParams;
 import org.chromium.components.embedder_support.contextmenu.ContextMenuImageFormat;
 import org.chromium.components.embedder_support.contextmenu.ContextMenuItemDelegate;
 import org.chromium.components.embedder_support.contextmenu.ContextMenuNativeDelegate;
@@ -84,17 +104,14 @@ import org.chromium.components.embedder_support.contextmenu.ContextMenuPopulator
 import org.chromium.components.embedder_support.contextmenu.ContextMenuUtils;
 import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.components.embedder_support.util.UrlUtilities;
-import org.chromium.components.externalauth.ExternalAuthUtils;
-import org.chromium.components.feature_engagement.FeatureConstants;
-import org.chromium.components.feature_engagement.Tracker;
 import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.components.ukm.UkmRecorder;
 import org.chromium.components.url_formatter.UrlFormatter;
+import org.chromium.components.web_distiller.core.WebDistillerUrlUtils;
 import org.chromium.content_public.browser.BrowserStartupController;
+import org.chromium.content_public.browser.ContentFeatureMap;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.common.ContentUrlConstants;
-import org.chromium.ui.base.DeviceFormFactor;
-import org.chromium.ui.base.DeviceInput;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.listmenu.ListItemType;
 import org.chromium.ui.listmenu.ListMenuItemProperties;
@@ -109,7 +126,10 @@ import org.chromium.url.GURL;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /** A {@link ContextMenuPopulator} used for showing the default Chrome context menu. */
@@ -138,9 +158,13 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
     private final boolean mIsDownloadRestrictedByPolicy;
     private final SparseArray<CustomContentAction> mCustomActionMap;
 
+    /** Glic invocation sources of the Glic items shown in this menu. */
+    private final Set<Integer> mShownGlicSources = new HashSet<>();
+
+    /** Glic invocation source of the Glic item the user clicked, or null if none. */
+    private @Nullable Integer mClickedGlicSource;
+
     private PendingIntentSender mPendingIntentSender;
-    // True when the tracker indicates IPH in the form of "new" label needs to be shown.
-    private @Nullable Boolean mShowEphemeralTabNewLabel;
 
     /** Defines the context menu modes */
     @IntDef({
@@ -237,12 +261,25 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
             Action.SAVE_PAGE,
             Action.SHARE_PAGE,
             Action.PRINT_PAGE,
+            Action.BACK,
+            Action.FORWARD,
+            Action.RELOAD,
             Action.INSPECT_ELEMENT,
             Action.SHOW_INTEREST_IN_ELEMENT,
             Action.ENTER_PICTURE_IN_PICTURE,
             Action.EXIT_PICTURE_IN_PICTURE,
             Action.OPEN_IN_INCOGNITO_WINDOW,
             Action.VIEW_PAGE_SOURCE,
+            Action.COPY_VIDEO_FRAME,
+            Action.DOWNLOAD_VIDEO_FRAME,
+            Action.READING_MODE,
+            Action.SEND_TAB_TO_SELF,
+            Action.TRANSLATE,
+            Action.CREATE_QR_CODE,
+            Action.ASK_GEMINI,
+            Action.ASK_GEMINI_IMAGE,
+            Action.ASK_GOOGLE_ABOUT_PAGE,
+            Action.ASK_GOOGLE_ABOUT_IMAGE,
         })
         @Retention(RetentionPolicy.SOURCE)
         public @interface Action {
@@ -290,16 +327,26 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
             int SAVE_PAGE = 41;
             int SHARE_PAGE = 42;
             int PRINT_PAGE = 43;
-            // int BACK = 44;  Deprecated since 05/2025.
-            // int FORWARD = 45;  Deprecated since 05/2025.
-            // int RELOAD = 46;  Deprecated since 05/2025.
+            int BACK = 44;
+            int FORWARD = 45;
+            int RELOAD = 46;
             int INSPECT_ELEMENT = 47;
             int SHOW_INTEREST_IN_ELEMENT = 48;
             int ENTER_PICTURE_IN_PICTURE = 49;
             int EXIT_PICTURE_IN_PICTURE = 50;
             int OPEN_IN_INCOGNITO_WINDOW = 51;
             int VIEW_PAGE_SOURCE = 52;
-            int NUM_ENTRIES = 53;
+            int COPY_VIDEO_FRAME = 53;
+            int DOWNLOAD_VIDEO_FRAME = 54;
+            int READING_MODE = 55;
+            int SEND_TAB_TO_SELF = 56;
+            int TRANSLATE = 57;
+            int CREATE_QR_CODE = 58;
+            int ASK_GEMINI = 59;
+            int ASK_GEMINI_IMAGE = 60;
+            int ASK_GOOGLE_ABOUT_PAGE = 61;
+            int ASK_GOOGLE_ABOUT_IMAGE = 62;
+            int NUM_ENTRIES = 63;
         }
 
         // LINT.ThenChange(/tools/metrics/histograms/enums.xml:ContextMenuOptionAndroid)
@@ -322,8 +369,8 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
                 assert histogramName.equals(
                         "ContextMenu.SelectedOptionAndroid.SharedHighlightingInteraction");
                 if (action != Action.SHARE_HIGHLIGHT
-                        || action != Action.REMOVE_HIGHLIGHT
-                        || action != Action.LEARN_MORE) {
+                        && action != Action.REMOVE_HIGHLIGHT
+                        && action != Action.LEARN_MORE) {
                     histogramName = "ContextMenu.SelectedOptionAndroid.Link";
                 }
             }
@@ -432,101 +479,265 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
         return UrlFormatter.formatUrlForDisplayOmitSchemeOmitTrivialSubdomains(url.getSpec());
     }
 
-    @VisibleForTesting
-    boolean isTabletScreen() {
-        return DeviceFormFactor.isNonMultiDisplayContextOnTablet(mContext);
+    private boolean areMandatoryFlowsCompleted(Profile profile) {
+        return FirstRunStatus.getFirstRunFlowComplete()
+                && !ForcedSigninStatusProvider.getForProfile(profile).isForcedSigninShowing();
     }
 
     @VisibleForTesting
     boolean shouldShowEmptySpaceContextMenu() {
-        // Enable empty space context menu from mouse-right click on all device form factors, while
-        // long press (touch) should only work for large screen devices (crbug.com/429262357).
+        // Enable empty space context menu from mouse-right click on all device form factors, and
+        // from keyboard when keyboard context menu support is enabled.
+        // Limit long press (touch) as trigger only when desktop agent is used, because
+        //   * some phones always identify as having a touchpad (crbug.com/429262357), and
+        //   * known web compatibility issue on tablet devices (crbug.com/45188879).
         return (mParams.getSourceType() == MenuSourceType.MOUSE
-                     || (DeviceFormFactor.isNonMultiDisplayContextOnTablet(mContext)
-                         && mParams.getSourceType() == MenuSourceType.LONG_PRESS))
-                && ChromeFeatureList.isEnabled(ChromeFeatureList.CONTEXT_MENU_EMPTY_SPACE);
+                || (mParams.getSourceType() == MenuSourceType.KEYBOARD
+                        && ContentFeatureMap.isEnabled(BlinkFeatures.ANDROID_KEYBOARD_CONTEXT_MENU))
+                || (mParams.getSourceType() == MenuSourceType.LONG_PRESS
+                        && TabUtils.isUsingDesktopUserAgent(mItemDelegate.getWebContents())));
+    }
+
+    @VisibleForTesting
+    boolean shouldEnableTranslateItem() {
+        Tab tab = getTab();
+        if (tab == null || !TranslateUtils.canTranslateCurrentTab(tab)) {
+            return false;
+        }
+        String pageLanguage = TranslateBridge.getCurrentLanguage(tab);
+        if (TextUtils.isEmpty(pageLanguage)) return false;
+        String targetLanguage = TranslateBridge.getTargetLanguageForChromium(getProfile());
+        if (TextUtils.isEmpty(targetLanguage)) return false;
+        return !LocaleUtils.isBaseLanguageEqual(pageLanguage, targetLanguage);
     }
 
     @VisibleForTesting
     boolean shouldShowDeveloperMenu() {
         return DevToolsWindowAndroid.isDevToolsAllowedFor(
-                        getProfile(), mItemDelegate.getWebContents())
-                && DeviceInput.supportsAlphabeticKeyboard()
-                && DeviceInput.supportsPrecisionPointer();
+                mContext, getProfile(), mItemDelegate.getWebContents());
     }
 
     @VisibleForTesting
     boolean shouldShowViewPageSourceMenu() {
-        return DevToolsWindowAndroid.canViewSource(getProfile(), mItemDelegate.getWebContents());
+        return DevToolsWindowAndroid.canViewSource(
+                mContext, getProfile(), mItemDelegate.getWebContents());
+    }
+
+    @VisibleForTesting
+    boolean shouldShowAskGeminiForLink() {
+        return UrlUtilities.isHttpOrHttps(mParams.getLinkUrl())
+                && GlicContextMenuUtils.shouldShowAskGeminiForLink(getProfile(), mContext);
+    }
+
+    @VisibleForTesting
+    boolean shouldShowAskGeminiForPage() {
+        return GlicContextMenuUtils.shouldShowAskGeminiForPage(getProfile(), mContext);
+    }
+
+    @VisibleForTesting
+    boolean shouldShowAskGeminiForImage() {
+        return GlicContextMenuUtils.shouldShowAskGeminiForImage(getProfile());
+    }
+
+    /** Returns the Glic invocation source of the "Ask Gemini" item for this menu's target. */
+    private @GlicInvocationSource int getAskGeminiInvocationSource() {
+        return mParams.isAnchor()
+                ? GlicInvocationSource.WEB_CONTENTS_CONTEXT_MENU_LINK
+                : GlicInvocationSource.WEB_CONTENTS_CONTEXT_MENU_PAGE;
+    }
+
+    private static void recordGlicEntryPointClick(
+            @GlicInvocationSource int source, @Nullable Tab tab) {
+        boolean isNtp = tab != null && UrlUtilities.isNtpUrl(tab.getUrl());
+        GlicMetrics.recordEntryPointClick(source, isNtp);
     }
 
     @Override
     public List<ModelList> buildContextMenu() {
         int nextCustomMenuItemId = CUSTOM_MENU_ITEM_ID_START;
-        mShowEphemeralTabNewLabel = null;
         mCustomActionMap.clear();
+        mShownGlicSources.clear();
 
         List<ModelList> groupedItems = new ArrayList<>();
 
         if (mParams.isPage() && shouldShowEmptySpaceContextMenu()) {
-            ModelList pageGroup = new ModelList();
-            if (UrlUtilities.isDownloadableScheme(mParams.getPageUrl())) {
+            ModelList pageNavigationGroup = new ModelList();
+            if (mMode == ContextMenuMode.THIN_WEB_VIEW) {
+                pageNavigationGroup.add(createListItem(Item.RELOAD));
+                if (mItemDelegate.isPrintSupported()) {
+                    pageNavigationGroup.add(createListItem(Item.PRINT_PAGE));
+                }
+            } else {
+                if (mItemDelegate instanceof TabContextMenuItemDelegate tabDelegate) {
+                    pageNavigationGroup.add(
+                            createListItem(
+                                    Item.BACK,
+                                    /* showInProductHelp= */ false,
+                                    tabDelegate.canCurrentTabGoBack()));
+                    pageNavigationGroup.add(
+                            createListItem(
+                                    Item.FORWARD,
+                                    /* showInProductHelp= */ false,
+                                    tabDelegate.canCurrentTabGoForward()));
+                }
+                pageNavigationGroup.add(createListItem(Item.RELOAD));
+            }
+            groupedItems.add(pageNavigationGroup);
+
+            if (shouldShowAskGeminiForPage()) {
+                ModelList geminiGroup = new ModelList();
+                geminiGroup.add(createListItem(Item.ASK_GEMINI));
+                mShownGlicSources.add(getAskGeminiInvocationSource());
+                groupedItems.add(geminiGroup);
+            }
+
+            if (mMode != ContextMenuMode.THIN_WEB_VIEW) {
+                ModelList pageGroup = new ModelList();
                 pageGroup.add(
-                        createListItem(Item.SAVE_PAGE, false, !mIsDownloadRestrictedByPolicy));
+                        createListItem(
+                                Item.SAVE_PAGE,
+                                /* showInProductHelp= */ false,
+                                !mIsDownloadRestrictedByPolicy
+                                        && UrlUtilities.isDownloadableScheme(
+                                                mParams.getPageUrl())));
+                pageGroup.add(
+                        createListItem(
+                                Item.PRINT_PAGE,
+                                /* showInProductHelp= */ false,
+                                mItemDelegate.isPrintSupported()));
+                if (enableShareFromContextMenu()) {
+                    pageGroup.add(createShareListItem(Item.SHARE_PAGE, Item.DIRECT_SHARE_LINK));
+                }
+                if (shouldShowLensOverlay()) {
+                    Tab tab = getTab();
+                    boolean isEnabled = !LensOverlayTabHelper.isOverlayShowing(tab);
+                    pageGroup.add(
+                            createListItem(
+                                    Item.SEARCH_TAB_WITH_GOOGLE_LENS,
+                                    /* showInProductHelp= */ true,
+                                    isEnabled));
+                    maybeRecordUkmLensShown();
+                }
+                if (ContextualTasksUtils.shouldShowAskGoogleEntryPoint(
+                        getTab(), ChromeFeatureList.sContextualTasksEntryPointsPageContextMenu)) {
+                    pageGroup.add(createListItem(Item.ASK_GOOGLE_ABOUT_PAGE));
+                }
+                boolean isChromeOrNativePage =
+                        UrlUtilities.isChromeScheme(mParams.getPageUrl())
+                                || (getTab() != null && getTab().isNativePage());
+                pageGroup.add(
+                        createListItem(
+                                Item.READING_MODE,
+                                /* showInProductHelp= */ false,
+                                !isChromeOrNativePage
+                                        && !WebDistillerUrlUtils.isDistilledPage(
+                                                mParams.getPageUrl())));
+                groupedItems.add(pageGroup);
+
+                ModelList shareGroup = new ModelList();
+                Integer sendTabToSelfDisplayReason =
+                        SendTabToSelfAndroidBridge.getEntryPointDisplayReason(
+                                getProfile(), mParams.getPageUrl().getSpec());
+                shareGroup.add(
+                        createListItem(
+                                Item.SEND_TAB_TO_SELF,
+                                /* showInProductHelp= */ false,
+                                sendTabToSelfDisplayReason != null));
+                shareGroup.add(
+                        createListItem(
+                                Item.CREATE_QR_CODE,
+                                /* showInProductHelp= */ false,
+                                !isEmptyUrl(mParams.getPageUrl())));
+                groupedItems.add(shareGroup);
+
+                ModelList utilGroup = new ModelList();
+                utilGroup.add(
+                        createListItem(
+                                Item.TRANSLATE,
+                                /* showInProductHelp= */ false,
+                                shouldEnableTranslateItem()));
+                groupedItems.add(utilGroup);
             }
-            if (enableShareFromContextMenu()) {
-                pageGroup.add(createShareListItem(Item.SHARE_PAGE, Item.DIRECT_SHARE_LINK));
-            }
-            if (mItemDelegate.isPrintSupported()) {
-                pageGroup.add(createListItem(Item.PRINT_PAGE));
-            }
-            groupedItems.add(pageGroup);
         }
         if (mParams.isAnchor()) {
             ModelList linkGroup = new ModelList();
-            if (FirstRunStatus.getFirstRunFlowComplete()
+            if (areMandatoryFlowsCompleted(getProfile())
                     && !isEmptyUrl(mParams.getUrl())
                     && UrlUtilities.isAcceptedScheme(mParams.getUrl())) {
                 if (mMode == ContextMenuMode.NORMAL) {
-                    linkGroup.add(createListItem(Item.OPEN_IN_NEW_TAB));
-                    linkGroup.add(createListItem(Item.OPEN_IN_NEW_TAB_IN_GROUP));
+                    boolean isIncognitoForced = IncognitoUtils.isIncognitoModeForced(getProfile());
+                    ListItem openInNewTabItem =
+                            createManagedListItem(Item.OPEN_IN_NEW_TAB, isIncognitoForced);
+                    ListItem openInNewTabInGroupItem =
+                            createManagedListItem(Item.OPEN_IN_NEW_TAB_IN_GROUP, isIncognitoForced);
+                    linkGroup.add(openInNewTabItem);
+                    linkGroup.add(openInNewTabInGroupItem);
                     if (!mItemDelegate.isIncognito()
                             && mItemDelegate.isIncognitoSupported()
                             && !shouldOpenIncognitoAsWindow()) {
                         linkGroup.add(createListItem(Item.OPEN_IN_INCOGNITO_TAB));
                     }
-                    if (mItemDelegate.isOpenInOtherWindowSupported()) {
+                    if (MultiWindowUtils.isLinkNavigationToNewWindowSupported()) {
+                        ListItem openInNewWindowItem =
+                                createManagedListItem(Item.OPEN_IN_NEW_WINDOW, isIncognitoForced);
+                        linkGroup.add(openInNewWindowItem);
+                    } else if (mItemDelegate.isOpenInOtherWindowSupported()) {
                         linkGroup.add(createListItem(Item.OPEN_IN_OTHER_WINDOW));
-                    } else if (isTabletScreen() && mItemDelegate.canEnterMultiWindowMode()) {
+                    }
+                    if (!mItemDelegate.isIncognito()
+                            && mItemDelegate.isIncognitoSupported()
+                            && MultiWindowUtils.isLinkNavigationToIncognitoWindowSupported()) {
+                        linkGroup.add(createListItem(Item.OPEN_IN_INCOGNITO_WINDOW));
+                    }
+                } else if (mMode == ContextMenuMode.THIN_WEB_VIEW) {
+                    if (mItemDelegate.supportsOpenInNewTab()) {
+                        linkGroup.add(createListItem(Item.OPEN_IN_NEW_TAB));
+                    }
+                    if (mItemDelegate.supportsOpenInNewTabInGroup()) {
+                        linkGroup.add(createListItem(Item.OPEN_IN_NEW_TAB_IN_GROUP));
+                    }
+                    if (!mItemDelegate.isIncognito()
+                            && mItemDelegate.isIncognitoSupported()
+                            && !shouldOpenIncognitoAsWindow()
+                            && mItemDelegate.supportsOpenInNewIncognitoTab()) {
+                        linkGroup.add(createListItem(Item.OPEN_IN_INCOGNITO_TAB));
+                    }
+                    if (MultiWindowUtils.isLinkNavigationToNewWindowSupported()
+                            && mItemDelegate.supportsOpenInNewWindow()) {
                         linkGroup.add(createListItem(Item.OPEN_IN_NEW_WINDOW));
                     }
                     if (!mItemDelegate.isIncognito()
                             && mItemDelegate.isIncognitoSupported()
-                            && shouldOpenIncognitoAsWindow()) {
+                            && MultiWindowUtils.isLinkNavigationToIncognitoWindowSupported()
+                            && mItemDelegate.supportsOpenInIncognitoWindow()) {
                         linkGroup.add(createListItem(Item.OPEN_IN_INCOGNITO_WINDOW));
                     }
                 }
                 if (mParams.getOpenedFromInterestFor()) {
                     // This is a context menu for a link with `interestfor`. Add a context menu
-                    // item to show interest in the link. This item will only be created if the
-                    // HTMLInterestForAttribute runtime flag is enabled.
+                    // item to show interest in the link.
                     linkGroup.add(createListItem(Item.SHOW_INTEREST_IN_ELEMENT));
                     // Additionally record `interestfor` activations in a separate category,
                     // "LinkWithInterestFor", which only records activations from links that
                     // have the `interestfor` attribute.
                     maybeRecordBooleanUkm("ContextMenuAndroid.Shown", "LinkWithInterestFor");
                 }
-                if ((mMode == ContextMenuMode.NORMAL || mMode == ContextMenuMode.CUSTOM_TAB)
+                if ((mMode == ContextMenuMode.NORMAL
+                                || mMode == ContextMenuMode.CUSTOM_TAB
+                                || (mMode == ContextMenuMode.THIN_WEB_VIEW
+                                        && mItemDelegate.supportsOpenInEphemeralTab()))
                         && EphemeralTabCoordinator.isSupported()) {
-                    boolean showNewLabel = shouldTriggerEphemeralTabHelpUi();
                     boolean isDataUrl =
                             mParams.getUrl().getScheme().equals(UrlConstants.DATA_SCHEME);
                     if (!isDataUrl) {
                         // Do not show the item if BrApp/CCT opens data: url as it could potentially
                         // cause a security issue.
-                        linkGroup.add(createListItem(Item.OPEN_IN_EPHEMERAL_TAB, showNewLabel));
-                        mShowEphemeralTabNewLabel = showNewLabel;
+                        linkGroup.add(createListItem(Item.OPEN_IN_EPHEMERAL_TAB));
                     }
+                }
+                if (shouldShowAskGeminiForLink()) {
+                    linkGroup.add(createListItem(Item.ASK_GEMINI));
+                    mShownGlicSources.add(getAskGeminiInvocationSource());
                 }
             }
             if (!MailTo.isMailTo(mParams.getLinkUrl().getSpec())
@@ -536,9 +747,11 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
                     linkGroup.add(createListItem(Item.COPY_LINK_TEXT));
                 }
             }
-            if (FirstRunStatus.getFirstRunFlowComplete()) {
+            if (areMandatoryFlowsCompleted(getProfile())) {
                 if (!mItemDelegate.isIncognito()
-                        && UrlUtilities.isDownloadableScheme(mParams.getLinkUrl())) {
+                        && UrlUtilities.isDownloadableScheme(mParams.getLinkUrl())
+                        && (mMode != ContextMenuMode.THIN_WEB_VIEW
+                                || mItemDelegate.supportsSaveLinkAs())) {
                     linkGroup.add(
                             createListItem(
                                     Item.SAVE_LINK_AS,
@@ -565,8 +778,9 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
                 }
                 if (!mParams.isImage()
                         && BookmarkUtils.isReadingListSupported(mParams.getLinkUrl())
-                        && mMode != ContextMenuMode.THIN_WEB_VIEW) {
-                    linkGroup.add(createListItem(Item.READ_LATER, shouldTriggerReadLaterHelpUi()));
+                        && (mMode != ContextMenuMode.THIN_WEB_VIEW
+                                || mItemDelegate.supportsReadLater())) {
+                    linkGroup.add(createListItem(Item.READ_LATER));
                 }
                 if (enableShareFromContextMenu()) {
                     linkGroup.add(createShareListItem(Item.SHARE_LINK, Item.DIRECT_SHARE_LINK));
@@ -601,7 +815,7 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
             }
         }
 
-        if (mParams.isImage() && FirstRunStatus.getFirstRunFlowComplete()) {
+        if (mParams.isImage() && areMandatoryFlowsCompleted(getProfile())) {
             ModelList imageGroup = new ModelList();
             boolean isSrcDownloadableScheme =
                     UrlUtilities.isDownloadableScheme(mParams.getSrcUrl());
@@ -610,20 +824,16 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
                     && !mItemDelegate.getPageUrl().equals(mParams.getSrcUrl())) {
                 imageGroup.add(createListItem(Item.OPEN_IMAGE));
             }
-            if (mMode == ContextMenuMode.NORMAL) {
+            if (mItemDelegate.supportsOpenImageInNewTab()) {
                 imageGroup.add(createListItem(Item.OPEN_IMAGE_IN_NEW_TAB));
             }
-            if ((mMode == ContextMenuMode.NORMAL || mMode == ContextMenuMode.CUSTOM_TAB)
-                    && EphemeralTabCoordinator.isSupported()) {
-                if (mShowEphemeralTabNewLabel == null) {
-                    mShowEphemeralTabNewLabel = shouldTriggerEphemeralTabHelpUi();
-                }
-                imageGroup.add(
-                        createListItem(
-                                Item.OPEN_IMAGE_IN_EPHEMERAL_TAB, mShowEphemeralTabNewLabel));
+            if (mItemDelegate.supportsOpenInEphemeralTab()
+                    && EphemeralTabCoordinator.isSupported()
+                    && !mParams.getSrcUrl().getScheme().equals(UrlConstants.DATA_SCHEME)) {
+                imageGroup.add(createListItem(Item.OPEN_IMAGE_IN_EPHEMERAL_TAB));
             }
             imageGroup.add(createListItem(Item.COPY_IMAGE));
-            if (isSrcDownloadableScheme) {
+            if (shouldShowSaveImage(isSrcDownloadableScheme)) {
                 imageGroup.add(
                         createListItem(
                                 Item.SAVE_IMAGE,
@@ -650,17 +860,30 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
                 }
             }
 
-            if (mMode == ContextMenuMode.CUSTOM_TAB || mMode == ContextMenuMode.NORMAL) {
+            if (mItemDelegate.supportsSearchByImage()) {
                 if (checkSupportsGoogleSearchByImage(isSrcDownloadableScheme)) {
                     // Determine which image search menu item would be shown.
+                    @Nullable
+                    @LensMetrics.LensSupportStatus
+                    Integer supportStatus =
+                            LensSupportStatusHelper.getLensSupportStatus(
+                                    getProfile(), mItemDelegate.isIncognito());
+                    if (supportStatus != null) {
+                        LensMetrics.recordLensSupportStatus(
+                                LENS_SUPPORT_STATUS_HISTOGRAM_NAME, supportStatus);
+                    }
+
                     boolean shouldShowSearchImageWithLens =
-                            shouldShowSearchWithLensAndRecordMetrics(mItemDelegate.isIncognito());
+                            (supportStatus != null
+                                            && supportStatus
+                                                    == LensMetrics.LensSupportStatus
+                                                            .LENS_SEARCH_SUPPORTED)
+                                    || shouldShowLensOverlay();
                     if (shouldShowSearchImageWithLens) {
-                        imageGroup.add(createListItem(Item.SEARCH_WITH_GOOGLE_LENS, true));
+                        imageGroup.add(createListItem(Item.SEARCH_IMAGE_WITH_GOOGLE_LENS));
                         maybeRecordUkmLensShown();
                     } else {
                         imageGroup.add(createListItem(Item.SEARCH_BY_IMAGE));
-                        maybeRecordUkmSearchByImageShown();
                     }
                 } else {
                     LensMetrics.recordLensSupportStatus(
@@ -673,21 +896,51 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
                 imageGroup.add(createShareListItem(Item.SHARE_IMAGE, Item.DIRECT_SHARE_IMAGE));
             }
 
+            if (ContextualTasksUtils.shouldShowAskGoogleEntryPoint(
+                    getTab(), ChromeFeatureList.sContextualTasksEntryPointsImageContextMenu)) {
+                imageGroup.add(createListItem(Item.ASK_GOOGLE_ABOUT_IMAGE));
+            }
+
+            if (shouldShowAskGeminiForImage()) {
+                imageGroup.add(createListItem(Item.ASK_GEMINI_IMAGE));
+                mShownGlicSources.add(GlicInvocationSource.SHARED_IMAGE);
+            }
+
             groupedItems.add(imageGroup);
         }
 
-        if (mParams.isVideo() && FirstRunStatus.getFirstRunFlowComplete()) {
+        if (mParams.isVideo() && areMandatoryFlowsCompleted(getProfile())) {
             ModelList videoGroup = new ModelList();
-            if (mParams.canSaveMedia() && UrlUtilities.isDownloadableScheme(mParams.getSrcUrl())) {
+            if (mParams.canSaveMedia()
+                    && UrlUtilities.isDownloadableScheme(mParams.getSrcUrl())
+                    && mMode != ContextMenuMode.THIN_WEB_VIEW) {
                 videoGroup.add(
                         createListItem(
                                 Item.SAVE_VIDEO,
                                 /* showInProductHelp= */ false,
                                 !mIsDownloadRestrictedByPolicy));
             }
-            if (ChromeFeatureList.isEnabled(
-                            ChromeFeatureList.CONTEXT_MENU_PICTURE_IN_PICTURE_ANDROID)
-                    && mParams.canPictureInPicture()) {
+            if (!mParams.isEncrypted() && mParams.hasReadableVideoFrame()) {
+                if (ChromeFeatureList.sContextMenuCopyVideoFrame.isEnabled()) {
+                    videoGroup.add(
+                            createListItem(
+                                    Item.COPY_VIDEO_FRAME,
+                                    /* showInProductHelp= */ false,
+                                    /* enabled= */ true));
+                }
+                if (ChromeFeatureList.sContextMenuDownloadVideoFrame.isEnabled()
+                        && mMode != ContextMenuMode.THIN_WEB_VIEW) {
+                    videoGroup.add(
+                            createListItem(
+                                    Item.DOWNLOAD_VIDEO_FRAME,
+                                    /* showInProductHelp= */ false,
+                                    /* enabled= */ !mIsDownloadRestrictedByPolicy));
+                }
+            }
+
+            if (mParams.canPictureInPicture()
+                    && ChromeFeatureList.isEnabled(
+                            ChromeFeatureList.CONTEXT_MENU_PICTURE_IN_PICTURE_ANDROID)) {
                 int titleResId =
                         mParams.isPictureInPicture()
                                 ? R.string.contextmenu_exit_picture_in_picture
@@ -718,7 +971,7 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
         // Only add below items to the front of link group iff it's in the CUSTOM_TAB or WEB_APP
         // mode.
         if ((mMode == ContextMenuMode.WEB_APP || mMode == ContextMenuMode.CUSTOM_TAB)
-                && FirstRunStatus.getFirstRunFlowComplete()) {
+                && areMandatoryFlowsCompleted(getProfile())) {
             ModelList items =
                     groupedItems.isEmpty()
                             ? new ModelList()
@@ -748,35 +1001,29 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
             }
         }
 
-        if (shouldShowDeveloperMenu() && FirstRunStatus.getFirstRunFlowComplete()) {
-            ModelList developerGroup = new ModelList();
-            if (mParams.isPage()
-                    && shouldShowEmptySpaceContextMenu()
-                    && shouldShowViewPageSourceMenu()) {
-                developerGroup.add(createListItem(Item.VIEW_PAGE_SOURCE));
-            }
-            developerGroup.add(createListItem(Item.INSPECT_ELEMENT));
-            groupedItems.add(developerGroup);
+        if (mMode != ContextMenuMode.THIN_WEB_VIEW) {
+            ModelList modelList = mParams.getMenuModelBridge().populateModelList();
+            if (!modelList.isEmpty()) groupedItems.add(modelList);
         }
 
-        ModelList modelList = mParams.getMenuModelBridge().populateModelList();
-        if (!modelList.isEmpty()) groupedItems.add(modelList);
+        if (shouldShowDeveloperMenu() && areMandatoryFlowsCompleted(getProfile())) {
+            ModelList developerGroup = new ModelList();
+            if (mMode != ContextMenuMode.THIN_WEB_VIEW) {
+                if (mParams.isPage()
+                        && shouldShowEmptySpaceContextMenu()
+                        && shouldShowViewPageSourceMenu()) {
+                    developerGroup.add(createListItem(Item.VIEW_PAGE_SOURCE));
+                }
+            }
+            if (mMode != ContextMenuMode.THIN_WEB_VIEW || mItemDelegate.supportsInspectElement()) {
+                developerGroup.add(createListItem(Item.INSPECT_ELEMENT));
+            }
+            if (!developerGroup.isEmpty()) {
+                groupedItems.add(developerGroup);
+            }
+        }
 
         return groupedItems;
-    }
-
-    @VisibleForTesting
-    boolean shouldTriggerEphemeralTabHelpUi() {
-        Tracker tracker = TrackerFactory.getTrackerForProfile(getProfile());
-        return tracker.isInitialized()
-                && tracker.shouldTriggerHelpUi(FeatureConstants.EPHEMERAL_TAB_FEATURE);
-    }
-
-    @VisibleForTesting
-    boolean shouldTriggerReadLaterHelpUi() {
-        Tracker tracker = TrackerFactory.getTrackerForProfile(getProfile());
-        return tracker.isInitialized()
-                && tracker.shouldTriggerHelpUi(FeatureConstants.READ_LATER_CONTEXT_MENU_FEATURE);
     }
 
     @Override
@@ -856,6 +1103,10 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
                             intent.putExtra(
                                     CustomTabsIntent.EXTRA_CONTEXT_IMAGE_ALT_TEXT,
                                     getTitleOrGuessIfNotPresent());
+                            mItemDelegate.getPageTitle();
+                            intent.putExtra(
+                                    CustomTabsIntent.EXTRA_CONTEXT_PAGE_TITLE,
+                                    mItemDelegate.getPageTitle());
 
                             intent.setData(Uri.parse(mItemDelegate.getPageUrl().getSpec()));
 
@@ -875,6 +1126,16 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
         if (itemId == R.id.contextmenu_copy_image) {
             recordContextMenuSelection(ContextMenuUma.Action.COPY_IMAGE);
             copyImageToClipboard();
+        } else if (itemId == R.id.contextmenu_copy_video_frame) {
+            recordContextMenuSelection(ContextMenuUma.Action.COPY_VIDEO_FRAME);
+            copyVideoFrameToClipboard();
+        } else if (itemId == R.id.contextmenu_download_video_frame) {
+            recordContextMenuSelection(ContextMenuUma.Action.DOWNLOAD_VIDEO_FRAME);
+            if (mIsDownloadRestrictedByPolicy) {
+                showDownloadRestrictedToast();
+            } else {
+                downloadVideoFrame();
+            }
         } else if (itemId == R.id.contextmenu_copy_link_address) {
             recordContextMenuSelection(ContextMenuUma.Action.COPY_LINK_ADDRESS);
             copyLinkUrlIfAllowedByPolicy(
@@ -924,25 +1185,35 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
                                     TabContextMenuItemDelegate.ClipboardType.LINK_TEXT));
         } else if (itemId == R.id.contextmenu_save_image) {
             recordContextMenuSelection(ContextMenuUma.Action.SAVE_IMAGE);
+            // In ThinWebView, images might be rendered using local blob URIs (e.g.
+            // blob:https://...),
+            // which cannot be downloaded directly. Fall back to the permanent link URL if valid.
+            GURL url =
+                    (mMode == ContextMenuMode.THIN_WEB_VIEW
+                                    && mParams.getLinkUrl() != null
+                                    && mParams.getLinkUrl().isValid()
+                                    && !mParams.getLinkUrl().isEmpty())
+                            ? mParams.getLinkUrl()
+                            : mParams.getSrcUrl();
             if (mIsDownloadRestrictedByPolicy) {
                 showDownloadRestrictedToast();
-            } else if (mItemDelegate.startDownload(mParams.getSrcUrl(), false)) {
-                mNativeDelegate.startDownload(mParams.getSrcUrl(), true);
+            } else if (mItemDelegate.startDownload(url, /* isLink= */ false)) {
+                mNativeDelegate.startDownload(url, /* isMedia= */ true);
             }
         } else if (itemId == R.id.contextmenu_save_video) {
             recordContextMenuSelection(ContextMenuUma.Action.SAVE_VIDEO);
             if (mIsDownloadRestrictedByPolicy) {
                 showDownloadRestrictedToast();
-            } else if (mItemDelegate.startDownload(mParams.getSrcUrl(), false)) {
-                mNativeDelegate.startDownload(mParams.getSrcUrl(), true);
+            } else if (mItemDelegate.startDownload(mParams.getSrcUrl(), /* isLink= */ false)) {
+                mNativeDelegate.startDownload(mParams.getSrcUrl(), /* isMedia= */ true);
             }
         } else if (itemId == R.id.contextmenu_save_link_as) {
             recordContextMenuSelection(ContextMenuUma.Action.SAVE_LINK);
             GURL url = mParams.getUnfilteredLinkUrl();
             if (mIsDownloadRestrictedByPolicy) {
                 showDownloadRestrictedToast();
-            } else if (mItemDelegate.startDownload(url, true)) {
-                mNativeDelegate.startDownload(url, false);
+            } else if (mItemDelegate.startDownload(url, /* isLink= */ true)) {
+                mNativeDelegate.startDownload(url, /* isMedia= */ false);
             }
         } else if (itemId == R.id.contextmenu_save_page) {
             recordContextMenuSelection(ContextMenuUma.Action.SAVE_PAGE);
@@ -957,7 +1228,7 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
             ShareParams linkShareParams =
                     new ShareParams.Builder(
                                     getWindow(),
-                                    ContextMenuUtils.getTitle(mParams),
+                                    ContextMenuUtils.getAltText(mParams),
                                     mParams.getPageUrl().getSpec())
                             .build();
             assumeNonNull(mShareDelegateSupplier.get())
@@ -968,13 +1239,56 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
         } else if (itemId == R.id.contextmenu_print_page) {
             recordContextMenuSelection(ContextMenuUma.Action.PRINT_PAGE);
             mItemDelegate.startPrint();
+        } else if (itemId == R.id.contextmenu_search_tab_with_google_lens) {
+            // TODO(b/510385469): Add a new Action enum for Lens Overlay.
+            recordContextMenuSelection(ContextMenuUma.Action.SEARCH_WITH_GOOGLE_LENS);
+            Tab tab = getTab();
+            if (tab != null) {
+                LensOverlayCoordinator.getOrCreateForTab(tab)
+                        .start(LensOverlayInvocationSource.CONTEXT_MENU);
+            }
+            SharedPreferencesManager prefManager = ChromeSharedPreferences.getInstance();
+            prefManager.writeBoolean(
+                    ChromePreferenceKeys.CONTEXT_MENU_SEARCH_TAB_WITH_GOOGLE_LENS_CLICKED, true);
+        } else if (itemId == R.id.contextmenu_ask_google_about_page) {
+            recordContextMenuSelection(ContextMenuUma.Action.ASK_GOOGLE_ABOUT_PAGE);
+            ContextualTasksUtils.openAskGoogleAboutThisPage(
+                    getTab(),
+                    LensOverlayInvocationSource.CONTENT_AREA_CONTEXT_MENU_PAGE_ASK_GOOGLE);
+        } else if (itemId == R.id.contextmenu_ask_google_about_image) {
+            recordContextMenuSelection(ContextMenuUma.Action.ASK_GOOGLE_ABOUT_IMAGE);
+            ContextualTasksUtils.openAskGoogleAboutThisImage(
+                    getTab(), mNativeDelegate.getRenderFrameHost(), getTitleOrGuessIfNotPresent());
+        } else if (itemId == R.id.contextmenu_send_tab_to_self) {
+            recordContextMenuSelection(ContextMenuUma.Action.SEND_TAB_TO_SELF);
+            Tab tab = getTab();
+            if (tab != null) {
+                assumeNonNull(mShareDelegateSupplier.get()).sendTabToSelf(tab);
+            }
+        } else if (itemId == R.id.contextmenu_translate) {
+            recordContextMenuSelection(ContextMenuUma.Action.TRANSLATE);
+            Tab tab = getTab();
+            if (tab != null) {
+                TranslateBridge.translateTabWhenReady(tab);
+            }
+        } else if (itemId == R.id.contextmenu_create_qr_code) {
+            recordContextMenuSelection(ContextMenuUma.Action.CREATE_QR_CODE);
+            WindowAndroid window = getWindow();
+            if (window != null) {
+                Activity activity = window.getActivity().get();
+                if (activity != null) {
+                    QrCodeCoordinator qrCodeCoordinator =
+                            new QrCodeCoordinator(activity, mParams.getPageUrl().getSpec(), window);
+                    qrCodeCoordinator.show();
+                }
+            }
         } else if (itemId == R.id.contextmenu_share_link) {
             recordContextMenuSelection(ContextMenuUma.Action.SHARE_LINK);
             // TODO(crbug.com/40549331): Migrate ShareParams to GURL.
             ShareParams linkShareParams =
                     new ShareParams.Builder(
                                     getWindow(),
-                                    ContextMenuUtils.getTitle(mParams),
+                                    ContextMenuUtils.getAltText(mParams),
                                     mParams.getUrl().getSpec())
                             .build();
             assumeNonNull(mShareDelegateSupplier.get())
@@ -990,8 +1304,10 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
             final ShareParams shareParams =
                     new ShareParams.Builder(
                                     getWindow(),
-                                    ContextMenuUtils.getTitle(mParams),
-                                    mParams.getUrl().getSpec())
+                                    ContextMenuUtils.getAltText(mParams),
+                                    mParams.isAnchor()
+                                            ? mParams.getUrl().getSpec()
+                                            : mParams.getPageUrl().getSpec())
                             .build();
             assumeNonNull(mShareDelegateSupplier.get())
                     .share(
@@ -1001,12 +1317,20 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
                                     .setRenderFrameHost(mNativeDelegate.getRenderFrameHost())
                                     .build(),
                             ShareOrigin.CONTEXT_MENU);
-        } else if (itemId == R.id.contextmenu_search_with_google_lens) {
+        } else if (itemId == R.id.contextmenu_search_image_with_google_lens) {
             recordContextMenuSelection(ContextMenuUma.Action.SEARCH_WITH_GOOGLE_LENS);
-            searchWithGoogleLens(LensEntryPoint.CONTEXT_MENU_SEARCH_MENU_ITEM);
-            SharedPreferencesManager prefManager = ChromeSharedPreferences.getInstance();
-            prefManager.writeBoolean(
-                    ChromePreferenceKeys.CONTEXT_MENU_SEARCH_WITH_GOOGLE_LENS_CLICKED, true);
+            // The Image Entry Point only triggers the Lens Overlay flow when the "WebUI"
+            // implementation is explicitly enabled via flags. Otherwise, it falls back
+            // to the AGSA Intent-based flow.
+            if (shouldShowLensOverlay() && LensOverlayCoordinator.isWebUiImplementationEnabled()) {
+                Tab tab = getTab();
+                if (tab != null) {
+                    LensOverlayCoordinator.getOrCreateForTab(tab)
+                            .start(LensOverlayInvocationSource.CONTEXT_MENU);
+                }
+            } else {
+                searchWithGoogleLens(LensEntryPoint.CONTEXT_MENU_SEARCH_MENU_ITEM);
+            }
         } else if (itemId == R.id.contextmenu_search_by_image) {
             LensMetrics.recordAmbientSearchQuery(
                     LensMetrics.AmbientSearchEntryPoint.CONTEXT_MENU_SEARCH_IMAGE_WITH_WEB);
@@ -1040,6 +1364,9 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
         } else if (itemId == R.id.contextmenu_remove_highlight) {
             recordContextMenuSelection(ContextMenuUma.Action.REMOVE_HIGHLIGHT);
             LinkToTextHelper.removeHighlightsAllFrames(mItemDelegate.getWebContents());
+        } else if (itemId == R.id.contextmenu_reload) {
+            recordContextMenuSelection(ContextMenuUma.Action.RELOAD);
+            mItemDelegate.onReloadCurrentTab();
         } else if (itemId == R.id.contextmenu_view_page_source) {
             recordContextMenuSelection(ContextMenuUma.Action.VIEW_PAGE_SOURCE);
             mItemDelegate.getWebContents().getMainFrame().viewSource();
@@ -1056,8 +1383,146 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
             mNativeDelegate.setPictureInPicture(enterPiP);
         } else if (itemId == R.id.contextmenu_show_interest_in_element) {
             recordContextMenuSelection(ContextMenuUma.Action.SHOW_INTEREST_IN_ELEMENT);
-            WebContents webContents = mItemDelegate.getWebContents();
-            webContents.showInterestInElement(mParams.getInterestForNodeID());
+            mNativeDelegate.showInterestInElement();
+        } else if (itemId == R.id.contextmenu_open_image_in_new_tab) {
+            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IMAGE_IN_NEW_TAB);
+            GURL url =
+                    (mMode == ContextMenuMode.THIN_WEB_VIEW
+                                    && mParams.getLinkUrl() != null
+                                    && mParams.getLinkUrl().isValid()
+                                    && !mParams.getLinkUrl().isEmpty())
+                            ? mParams.getLinkUrl()
+                            : mParams.getSrcUrl();
+            var additionalNavigationParams = mParams.takeAdditionalNavigationParams();
+            verifyGenericCopyImageActionIsAllowedByPolicy(
+                    url.getSpec(),
+                    (isAllowed) -> {
+                        if (isAllowed) {
+                            mItemDelegate.onOpenImageInNewTab(
+                                    url, mParams.getReferrer(), additionalNavigationParams);
+                        } else if (additionalNavigationParams != null) {
+                            additionalNavigationParams.destroy();
+                        }
+                    });
+        } else if (itemId == R.id.contextmenu_open_image_in_ephemeral_tab) {
+            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IMAGE_IN_EPHEMERAL_TAB);
+            GURL url =
+                    (mMode == ContextMenuMode.THIN_WEB_VIEW
+                                    && mParams.getLinkUrl() != null
+                                    && mParams.getLinkUrl().isValid()
+                                    && !mParams.getLinkUrl().isEmpty())
+                            ? mParams.getLinkUrl()
+                            : mParams.getSrcUrl();
+            var additionalNavigationParams = mParams.takeAdditionalNavigationParams();
+            verifyGenericCopyImageActionIsAllowedByPolicy(
+                    url.getSpec(),
+                    (isAllowed) -> {
+                        if (isAllowed) {
+                            String title = getTitleOrGuessIfNotPresent();
+                            mItemDelegate.onOpenInEphemeralTab(
+                                    url, title, additionalNavigationParams);
+                        } else if (additionalNavigationParams != null) {
+                            additionalNavigationParams.destroy();
+                        }
+                    });
+        } else if (itemId == R.id.contextmenu_open_in_new_tab) {
+            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IN_NEW_TAB);
+            RecordUserAction.record("TabContextMenu.OpenInNewTab");
+            mItemDelegate.onOpenInNewTab(
+                    mParams.getUrl(),
+                    mParams.getReferrer(),
+                    /* navigateToTab= */ false,
+                    mParams.takeAdditionalNavigationParams());
+        } else if (itemId == R.id.contextmenu_open_in_new_tab_in_group) {
+            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IN_NEW_TAB_IN_GROUP);
+            RecordUserAction.record("TabContextMenu.OpenInNewTabInGroup");
+            mItemDelegate.onOpenInNewTabInGroup(
+                    mParams.getUrl(),
+                    mParams.getReferrer(),
+                    mParams.takeAdditionalNavigationParams());
+        } else if (itemId == R.id.contextmenu_open_in_incognito_tab) {
+            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IN_INCOGNITO_TAB);
+            mItemDelegate.onOpenInNewIncognitoTab(mParams.getUrl());
+        } else if (itemId == R.id.contextmenu_open_in_incognito_window) {
+            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IN_INCOGNITO_WINDOW);
+            mItemDelegate.openInIncognitoWindow(mParams.getUrl());
+        } else if (itemId == R.id.contextmenu_open_in_other_window) {
+            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IN_OTHER_WINDOW);
+            mItemDelegate.openInOtherWindow(
+                    mParams.getUrl(),
+                    mParams.getReferrer(),
+                    mItemDelegate.isIncognito(),
+                    /* preferNew= */ false,
+                    mParams.takeAdditionalNavigationParams());
+        } else if (itemId == R.id.contextmenu_open_in_new_window) {
+            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IN_NEW_WINDOW);
+            mItemDelegate.openInOtherWindow(
+                    mParams.getUrl(),
+                    mParams.getReferrer(),
+                    mItemDelegate.isIncognito(),
+                    /* preferNew= */ true,
+                    mParams.takeAdditionalNavigationParams());
+        } else if (itemId == R.id.contextmenu_open_in_ephemeral_tab) {
+            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IN_EPHEMERAL_TAB);
+            mItemDelegate.onOpenInEphemeralTab(
+                    mParams.getUrl(),
+                    mParams.getLinkText(),
+                    mParams.takeAdditionalNavigationParams());
+        } else if (itemId == R.id.contextmenu_open_image) {
+            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IMAGE);
+            mItemDelegate.onOpenImageUrl(
+                    mParams.getSrcUrl(),
+                    mParams.getReferrer(),
+                    mParams.takeAdditionalNavigationParams());
+        } else if (itemId == R.id.contextmenu_read_later) {
+            recordContextMenuSelection(ContextMenuUma.Action.READ_LATER);
+            String title = mParams.getTitleText();
+            if (TextUtils.isEmpty(title)) {
+                title = mParams.getLinkText();
+            }
+            mItemDelegate.onReadLater(mParams.getUrl(), title);
+        } else if (itemId == R.id.contextmenu_open_in_chrome) {
+            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IN_CHROME);
+            mItemDelegate.onOpenInChrome(mParams.getUrl(), mParams.getPageUrl());
+        } else if (itemId == R.id.contextmenu_open_in_new_chrome_tab) {
+            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IN_NEW_CHROME_TAB);
+            mItemDelegate.onOpenInNewChromeTabFromCct(mParams.getUrl(), false);
+        } else if (itemId == R.id.contextmenu_open_in_chrome_incognito_tab) {
+            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IN_CHROME_INCOGNITO_TAB);
+            mItemDelegate.onOpenInNewChromeTabFromCct(mParams.getUrl(), true);
+        } else if (itemId == R.id.contextmenu_learn_more) {
+            recordContextMenuSelection(ContextMenuUma.Action.LEARN_MORE);
+            mItemDelegate.onOpenInNewTab(
+                    new GURL(LinkToTextHelper.SHARED_HIGHLIGHTING_SUPPORT_URL),
+                    mParams.getReferrer(),
+                    /* navigateToTab= */ true,
+                    /* additionalNavigationParams= */ null);
+        } else if (itemId == R.id.contextmenu_open_in_reading_mode) {
+            recordContextMenuSelection(ContextMenuUma.Action.READING_MODE);
+            if (mItemDelegate instanceof TabContextMenuItemDelegate tabDelegate) {
+                tabDelegate.onOpenInReadingMode();
+            }
+        } else if (itemId == R.id.contextmenu_ask_gemini) {
+            recordContextMenuSelection(ContextMenuUma.Action.ASK_GEMINI);
+            @GlicInvocationSource int source = getAskGeminiInvocationSource();
+            Tab askGeminiTab = getTab();
+            recordGlicEntryPointClick(source, askGeminiTab);
+            mClickedGlicSource = source;
+            if (askGeminiTab != null) {
+                GlicKeyedServiceHandler.invoke(getProfile(), askGeminiTab, source);
+            }
+        } else if (itemId == R.id.contextmenu_ask_gemini_image) {
+            recordContextMenuSelection(ContextMenuUma.Action.ASK_GEMINI_IMAGE);
+            Tab askGeminiImageTab = getTab();
+            recordGlicEntryPointClick(GlicInvocationSource.SHARED_IMAGE, askGeminiImageTab);
+            mClickedGlicSource = GlicInvocationSource.SHARED_IMAGE;
+            if (askGeminiImageTab != null) {
+                GlicKeyedServiceHandler.shareContextImage(
+                        getProfile(),
+                        askGeminiImageTab,
+                        mNativeDelegate.getRenderFrameHost(),
+                        mParams.getSrcUrl());
+            }
         } else {
             onTabBackedItemSelected(itemId);
         }
@@ -1067,83 +1532,14 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
 
     private void onTabBackedItemSelected(int itemId) {
         assert mItemDelegate instanceof TabContextMenuItemDelegate;
-        TabContextMenuItemDelegate tabItemDelegate = (TabContextMenuItemDelegate) mItemDelegate;
+        TabContextMenuItemDelegate tabDelegate = (TabContextMenuItemDelegate) mItemDelegate;
 
-        if (itemId == R.id.contextmenu_open_in_new_tab) {
-            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IN_NEW_TAB);
-            RecordUserAction.record("TabContextMenu.OpenInNewTab");
-            tabItemDelegate.onOpenInNewTab(
-                    mParams.getUrl(),
-                    mParams.getReferrer(),
-                    /* navigateToTab= */ false,
-                    mParams.getAdditionalNavigationParams());
-        } else if (itemId == R.id.contextmenu_open_in_new_tab_in_group) {
-            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IN_NEW_TAB_IN_GROUP);
-            RecordUserAction.record("TabContextMenu.OpenInNewTabInGroup");
-            tabItemDelegate.onOpenInNewTabInGroup(mParams.getUrl(), mParams.getReferrer());
-        } else if (itemId == R.id.contextmenu_open_in_incognito_tab) {
-            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IN_INCOGNITO_TAB);
-            tabItemDelegate.onOpenInNewIncognitoTab(mParams.getUrl());
-        } else if (itemId == R.id.contextmenu_open_in_incognito_window) {
-            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IN_INCOGNITO_WINDOW);
-            tabItemDelegate.openInAnotherWindow(
-                    mParams.getUrl(), /* referrer= */ null, /* isIncognito= */ true);
-        } else if (itemId == R.id.contextmenu_open_in_other_window) {
-            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IN_OTHER_WINDOW);
-            tabItemDelegate.openInOtherWindow(
-                    mParams.getUrl(), mParams.getReferrer(), tabItemDelegate.isIncognito());
-        } else if (itemId == R.id.contextmenu_open_in_new_window) {
-            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IN_NEW_WINDOW);
-            // TODO(crbug.com/458784417): Update openInOtherWindow to handle all cases of opening
-            // URLs.
-            // |openInOtherWindow| can handle opening in a new window as well.
-            tabItemDelegate.openInOtherWindow(
-                    mParams.getUrl(), mParams.getReferrer(), tabItemDelegate.isIncognito());
-        } else if (itemId == R.id.contextmenu_open_in_ephemeral_tab) {
-            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IN_EPHEMERAL_TAB);
-            tabItemDelegate.onOpenInEphemeralTab(mParams.getUrl(), mParams.getLinkText());
-        } else if (itemId == R.id.contextmenu_open_image) {
-            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IMAGE);
-            tabItemDelegate.onOpenImageUrl(mParams.getSrcUrl(), mParams.getReferrer());
-        } else if (itemId == R.id.contextmenu_open_image_in_new_tab) {
-            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IMAGE_IN_NEW_TAB);
-            verifyGenericCopyImageActionIsAllowedByPolicy(
-                    mParams.getSrcUrl().getSpec(),
-                    () ->
-                            tabItemDelegate.onOpenImageInNewTab(
-                                    mParams.getSrcUrl(), mParams.getReferrer()));
-        } else if (itemId == R.id.contextmenu_open_image_in_ephemeral_tab) {
-            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IMAGE_IN_EPHEMERAL_TAB);
-            verifyGenericCopyImageActionIsAllowedByPolicy(
-                    mParams.getSrcUrl().getSpec(),
-                    () -> {
-                        String title = getTitleOrGuessIfNotPresent();
-                        tabItemDelegate.onOpenInEphemeralTab(mParams.getSrcUrl(), title);
-                    });
-        } else if (itemId == R.id.contextmenu_read_later) {
-            recordContextMenuSelection(ContextMenuUma.Action.READ_LATER);
-            // TODO(crbug.com/40156623): Download the page to offline page backend.
-            String title = mParams.getTitleText();
-            if (TextUtils.isEmpty(title)) {
-                title = mParams.getLinkText();
-            }
-            tabItemDelegate.onReadLater(mParams.getUrl(), title);
-        } else if (itemId == R.id.contextmenu_open_in_chrome) {
-            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IN_CHROME);
-            tabItemDelegate.onOpenInChrome(mParams.getUrl(), mParams.getPageUrl());
-        } else if (itemId == R.id.contextmenu_open_in_new_chrome_tab) {
-            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IN_NEW_CHROME_TAB);
-            tabItemDelegate.onOpenInNewChromeTabFromCct(mParams.getUrl(), false);
-        } else if (itemId == R.id.contextmenu_open_in_chrome_incognito_tab) {
-            recordContextMenuSelection(ContextMenuUma.Action.OPEN_IN_CHROME_INCOGNITO_TAB);
-            tabItemDelegate.onOpenInNewChromeTabFromCct(mParams.getUrl(), true);
-        } else if (itemId == R.id.contextmenu_learn_more) {
-            recordContextMenuSelection(ContextMenuUma.Action.LEARN_MORE);
-            tabItemDelegate.onOpenInNewTab(
-                    new GURL(LinkToTextHelper.SHARED_HIGHLIGHTING_SUPPORT_URL),
-                    mParams.getReferrer(),
-                    /* navigateToTab= */ true,
-                    /* additionalNavigationParams= */ null);
+        if (itemId == R.id.contextmenu_back) {
+            recordContextMenuSelection(ContextMenuUma.Action.BACK);
+            tabDelegate.onCurrentTabGoBack();
+        } else if (itemId == R.id.contextmenu_forward) {
+            recordContextMenuSelection(ContextMenuUma.Action.FORWARD);
+            tabDelegate.onCurrentTabGoForward();
         } else {
             assert false;
         }
@@ -1151,10 +1547,13 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
 
     @Override
     public void onMenuClosed() {
-        if (mShowEphemeralTabNewLabel != null && mShowEphemeralTabNewLabel) {
-            Tracker tracker = TrackerFactory.getTrackerForProfile(getProfile());
-            if (tracker.isInitialized()) tracker.dismissed(FeatureConstants.EPHEMERAL_TAB_FEATURE);
+        Profile profile = getProfile();
+        for (int source : mShownGlicSources) {
+            GlicMetrics.recordWebContentsContextMenuResult(
+                    profile, source, Objects.equals(mClickedGlicSource, source));
         }
+        mShownGlicSources.clear();
+        mClickedGlicSource = null;
     }
 
     @Override
@@ -1219,14 +1618,24 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
                                 }));
     }
 
-    private void verifyGenericCopyImageActionIsAllowedByPolicy(
-            String imageUri, Runnable continueIfCopyAllowed) {
-        DataProtectionBridge.verifyGenericCopyImageActionIsAllowedByPolicy(
-                imageUri,
-                mItemDelegate.getWebContents().getMainFrame(),
+    /** Copy the video frame, that triggered the current context menu, to system clipboard. */
+    private void copyVideoFrameToClipboard() {
+        verifyGenericCopyImageActionIsAllowedByPolicy(
+                mParams.getSrcUrl().getSpec(),
                 (isAllowed) -> {
-                    if (isAllowed) continueIfCopyAllowed.run();
+                    if (isAllowed) mNativeDelegate.copyVideoFrame();
                 });
+    }
+
+    /** Download the video frame, that triggered the current context menu, to the device. */
+    private void downloadVideoFrame() {
+        mNativeDelegate.downloadVideoFrame();
+    }
+
+    private void verifyGenericCopyImageActionIsAllowedByPolicy(
+            String imageUri, Callback<Boolean> callback) {
+        DataProtectionBridge.verifyGenericCopyImageActionIsAllowedByPolicy(
+                imageUri, mItemDelegate.getWebContents().getMainFrame(), callback);
     }
 
     /**
@@ -1235,6 +1644,13 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
      * menu was displayed.
      */
     private void shareImage() {
+        GURL url =
+                (mMode == ContextMenuMode.THIN_WEB_VIEW
+                                && mParams.getLinkUrl() != null
+                                && mParams.getLinkUrl().isValid()
+                                && !mParams.getLinkUrl().isEmpty())
+                        ? mParams.getLinkUrl()
+                        : mParams.getSrcUrl();
         mNativeDelegate.retrieveImageForShare(
                 ContextMenuImageFormat.ORIGINAL,
                 (Uri imageUri) -> {
@@ -1245,7 +1661,7 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
                     ShareParams imageShareParams =
                             new ShareParams.Builder(
                                             getWindow(),
-                                            ContextMenuUtils.getTitle(mParams),
+                                            ContextMenuUtils.getAltText(mParams),
                                             /* url= */ "")
                                     .setSingleImageUri(imageUri)
                                     .setFileContentType(mimeType)
@@ -1261,8 +1677,11 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
                                     imageShareParams,
                                     new ChromeShareExtras.Builder()
                                             .setSaveLastUsed(true)
-                                            .setImageSrcUrl(mParams.getSrcUrl())
-                                            .setContentUrl(mParams.getPageUrl())
+                                            .setImageSrcUrl(url)
+                                            .setContentUrl(
+                                                    mMode == ContextMenuMode.THIN_WEB_VIEW
+                                                            ? url
+                                                            : mParams.getPageUrl())
                                             .setDetailedContentType(detailedContentType)
                                             .setRenderFrameHost(
                                                     mNativeDelegate.getRenderFrameHost())
@@ -1305,48 +1724,16 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
                 .withImageTitleOrAltText(mParams.getTitleText())
                 .withSrcUrl(mParams.getSrcUrl().getValidSpecOrEmpty())
                 .withPageUrl(mParams.getPageUrl().getValidSpecOrEmpty())
+                .withAccountName(LensIdentityUtils.getAccountName(getProfile()))
+                // Unlocking orientation is mainly to help landscape mode (seen in Desktop
+                // Android), but made unconditional here for simplicity and consistency.
+                .withForceUnlockOrientation(true)
                 .build();
     }
 
     @Override
     public @Nullable ChipDelegate getChipDelegate() {
-        if (LensChipDelegate.isEnabled(isIncognito(), isTabletScreen())) {
-            // TODO(crbug.com/40549331): Migrate LensChipDelegate to GURL.
-            return new LensChipDelegate(
-                    mParams.getPageUrl().getSpec(),
-                    mParams.getTitleText(),
-                    mParams.getSrcUrl().getSpec(),
-                    getPageTitle(),
-                    isIncognito(),
-                    isTabletScreen(),
-                    mItemDelegate.getWebContents(),
-                    mNativeDelegate,
-                    getOnChipClickedCallback(),
-                    getOnChipShownCallback());
-        }
         return null;
-    }
-
-    private Callback<Integer> getOnChipShownCallback() {
-        return (Integer result) -> {
-            int chipType = result.intValue();
-            maybeRecordUkmLensChipShown(chipType);
-        };
-    }
-
-    private Callback<Integer> getOnChipClickedCallback() {
-        return (Integer result) -> {
-            int chipType = result.intValue();
-            switch (chipType) {
-                case ChipRenderParams.ChipType.LENS_TRANSLATE_CHIP:
-                    recordContextMenuSelection(
-                            ContextMenuUma.Action.TRANSLATE_WITH_GOOGLE_LENS_CHIP);
-                    return;
-                default:
-                    // Unreachable value.
-                    throw new IllegalArgumentException("Invalid chip type provided to callback.");
-            }
-        };
     }
 
     private static boolean isDefaultBrowser() {
@@ -1371,78 +1758,45 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
     /** Record a UMA ping and a UKM ping if enabled. */
     protected void recordContextMenuSelection(int actionId) {
         ContextMenuUma.record(mParams, actionId);
-        if (LensUtils.shouldLogUkmForLensContextMenuFeatures()) {
-            maybeRecordActionUkm("ContextMenuAndroid.Selected", actionId);
-        }
+
         if (mParams.getOpenedFromInterestFor()) {
-          // Additionally record `interestfor` activations in a separate category,
-          // "LinkWithInterestFor", which only records activations from links that
-          // have the `interestfor` attribute.
-          String histogramName = "ContextMenu.SelectedOptionAndroid.LinkWithInterestFor";
-          ContextMenuUma.recordWithManualName(histogramName, actionId);
+            // Additionally record `interestfor` activations in a separate category,
+            // "LinkWithInterestFor", which only records activations from links that
+            // have the `interestfor` attribute.
+            String histogramName = "ContextMenu.SelectedOptionAndroid.LinkWithInterestFor";
+            ContextMenuUma.recordWithManualName(histogramName, actionId);
         }
     }
 
-    /**
-     * Whether the lens menu items should be shown based on a set of application compatibility
-     * checks.
-     *
-     * @param isIncognito Whether the user is incognito.
-     * @return A boolean. True if "Search image with Google Lens" should be enabled, otherwise
-     *     False.
-     */
-    private boolean shouldShowSearchWithLensAndRecordMetrics(boolean isIncognito) {
-        // If Google Lens feature is not supported, show search by image menu item.
-        if (!LensUtils.isGoogleLensFeatureEnabled(isIncognito)) {
-            return false;
+    private @Nullable Tab getTab() {
+        if (mItemDelegate instanceof TabContextMenuItemDelegate tabDelegate) {
+            return tabDelegate.getTab();
         }
+        return null;
+    }
 
-        final TemplateUrlService templateUrlServiceInstance = getTemplateUrlService();
-        String versionName = LensUtils.getLensActivityVersionNameIfAvailable(mContext);
-        if (!templateUrlServiceInstance.isDefaultSearchEngineGoogle()) {
-            LensMetrics.recordLensSupportStatus(
-                    LENS_SUPPORT_STATUS_HISTOGRAM_NAME,
-                    LensMetrics.LensSupportStatus.NON_GOOGLE_SEARCH_ENGINE);
-            return false;
-        }
-        if (TextUtils.isEmpty(versionName)) {
-            LensMetrics.recordLensSupportStatus(
-                    LENS_SUPPORT_STATUS_HISTOGRAM_NAME,
-                    LensMetrics.LensSupportStatus.ACTIVITY_NOT_ACCESSIBLE);
-            return false;
-        }
-        if (GSAUtils.isAgsaVersionBelowMinimum(
-                versionName, LensUtils.getMinimumAgsaVersionForLensSupport())) {
-            LensMetrics.recordLensSupportStatus(
-                    LENS_SUPPORT_STATUS_HISTOGRAM_NAME, LensMetrics.LensSupportStatus.OUT_OF_DATE);
-            return false;
-        }
-
-        if (!LensUtils.isValidAgsaPackage()) {
-            LensMetrics.recordLensSupportStatus(
-                    LENS_SUPPORT_STATUS_HISTOGRAM_NAME,
-                    LensMetrics.LensSupportStatus.INVALID_PACKAGE);
-            return false;
-        }
-
-        LensMetrics.recordLensSupportStatus(
-                LENS_SUPPORT_STATUS_HISTOGRAM_NAME,
-                LensMetrics.LensSupportStatus.LENS_SEARCH_SUPPORTED);
-        return true;
+    private boolean shouldShowLensOverlay() {
+        return LensOverlayTabHelper.shouldShowLensOverlay(getTab());
     }
 
     private ListItem createListItem(@Item int item) {
         return createListItem(item, /* showInProductHelp= */ false, /* enabled= */ true);
     }
 
-    private ListItem createListItem(@Item int item, boolean showInProductHelp) {
-        return createListItem(item, showInProductHelp, /* enabled= */ true);
-    }
-
     private ListItem createListItem(@Item int item, boolean showInProductHelp, boolean enabled) {
         CharSequence title =
                 ChromeContextMenuItem.getTitle(mContext, getProfile(), item, showInProductHelp);
         return createListItem(item, title, enabled);
+    }
+
+    private ListItem createManagedListItem(@Item int item, boolean isIncognitoForced) {
+        ListItem listItem =
+                createListItem(
+                        item, /* showInProductHelp= */ false, /* enabled= */ !isIncognitoForced);
+        if (isIncognitoForced) {
+            listItem.model.set(ListMenuItemProperties.START_ICON_ID, R.drawable.ic_domain);
+        }
+        return listItem;
     }
 
     private ListItem createListItem(@Item int item, CharSequence title, boolean enabled) {
@@ -1474,12 +1828,14 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
                 .with(TITLE, title)
                 .with(ENABLED, enabled)
                 .with(TEXT_APPEARANCE_ID, BrowserUiListMenuUtils.getDefaultTextAppearanceStyle())
+                .with(SHORTCUT_TEXT, KeyboardShortcuts.getShortcutText(mContext, menuItemId))
                 .build();
     }
 
     private ListItem createShareListItem(@Item int item, @Item int iconButtonItem) {
         final boolean isLink = (item == Item.SHARE_LINK || item == Item.SHARE_PAGE);
-        final Pair<Drawable, CharSequence> shareInfo = createRecentShareAppInfo(isLink);
+        final Pair<@Nullable Drawable, @Nullable CharSequence> shareInfo =
+                createRecentShareAppInfo(isLink);
         final PropertyModel model =
                 new PropertyModel.Builder(ContextMenuItemWithIconButtonProperties.ALL_KEYS)
                         .with(MENU_ITEM_ID, ChromeContextMenuItem.getMenuId(item))
@@ -1500,7 +1856,7 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
                 new PropertyModel.Builder(ListMenuSubmenuItemProperties.ALL_KEYS)
                         .with(TITLE, title)
                         .with(ENABLED, true)
-                        .with(ListMenuSubmenuItemProperties.SUBMENU_ITEMS, submenuItems)
+                        .with(ListMenuSubmenuItemProperties.SUBMENU_PROVIDER, () -> submenuItems)
                         .build();
         return new ListItem(ListItemType.MENU_ITEM_WITH_SUBMENU, model);
     }
@@ -1510,7 +1866,8 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
      *
      * @param isLink Whether the item is SHARE_LINK.
      */
-    private static Pair<Drawable, CharSequence> createRecentShareAppInfo(boolean isLink) {
+    private static Pair<@Nullable Drawable, @Nullable CharSequence> createRecentShareAppInfo(
+            boolean isLink) {
         return isLink
                 ? ShareHelper.getShareableIconAndNameForText()
                 // Use jpeg as a generic image type to be shared. Most apps accepting jpeg
@@ -1526,37 +1883,9 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
         return title;
     }
 
-    /**
-     * If not disabled record a UKM for opening the context menu with the search by image option.
-     */
-    private void maybeRecordUkmSearchByImageShown() {
-        if (LensUtils.shouldLogUkmForLensContextMenuFeatures()) {
-            maybeRecordBooleanUkm("ContextMenuAndroid.Shown", "SearchByImage");
-        }
-    }
-
     /** If not disabled record a UKM for opening the context menu with the lens item. */
     private void maybeRecordUkmLensShown() {
         maybeRecordBooleanUkm("ContextMenuAndroid.Shown", "SearchWithGoogleLens");
-    }
-
-    private void maybeRecordUkmLensChipShown(int chipType) {
-        String actionName = null;
-        switch (chipType) {
-            case ChipRenderParams.ChipType.LENS_TRANSLATE_CHIP:
-                if (!LensUtils.shouldLogUkmByFeature(
-                        ChromeFeatureList.CONTEXT_MENU_TRANSLATE_WITH_GOOGLE_LENS)) {
-                    return;
-                }
-                actionName = "TranslateWithGoogleLensChip";
-                break;
-            default:
-                // Unreachable value.
-                assert false : "Invalid chip type provided to callback.";
-        }
-        // Required by NullAway.
-        assert actionName != null;
-        maybeRecordBooleanUkm("ContextMenuAndroid.Shown", actionName);
     }
 
     /**
@@ -1574,23 +1903,17 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
         }
     }
 
-    /**
-     * Record a UKM for a menu action if the lens feature is enabled.
-     *
-     * @param eventName The name of the boolean UKM event to record.
-     * @param actionId The id of the action corresponding the ContextMenuUma.Action enum.
-     */
-    private void maybeRecordActionUkm(String eventName, int actionId) {
-        // Disable UKM reporting when incognito.
-        if (mItemDelegate.isIncognito()) return;
-        WebContents webContents = mItemDelegate.getWebContents();
-        if (webContents != null) {
-            new UkmRecorder(webContents, eventName).addMetric("Action", actionId).record();
+    private boolean shouldShowSaveImage(boolean isSrcDownloadableScheme) {
+        if (!isSrcDownloadableScheme) return false;
+        if (mMode == ContextMenuMode.THIN_WEB_VIEW) {
+            return mItemDelegate.supportsSaveImage();
         }
+        return true;
     }
 
     /**
      * Check if the search by image is supported.
+     *
      * @param isSrcDownloadableScheme Whether the source url has a downloadable scheme.
      * @return True if search by image is supported.
      */
@@ -1616,7 +1939,8 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
                         || mMode == ContextMenuMode.THIN_WEB_VIEW);
     }
 
-    private void showDownloadRestrictedToast() {
+    @VisibleForTesting
+    void showDownloadRestrictedToast() {
         Toast.makeText(
                         mContext,
                         R.string.download_message_single_download_blocked,

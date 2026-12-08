@@ -41,16 +41,13 @@ import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
-import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.annotation.Config;
 
 import org.chromium.base.Callback;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.chrome.R;
-import org.chromium.chrome.browser.magic_stack.HomeModulesMetricsUtils;
 import org.chromium.chrome.browser.magic_stack.ModuleDelegate;
 import org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType;
 import org.chromium.chrome.browser.tab.Tab;
@@ -67,19 +64,18 @@ import org.chromium.components.browser_ui.widget.displaystyle.UiConfig.DisplaySt
 import org.chromium.components.browser_ui.widget.displaystyle.VerticalDisplayStyle;
 import org.chromium.components.embedder_support.util.UrlUtilities;
 import org.chromium.ui.modelutil.PropertyModel;
+import org.chromium.ui.test.util.MockitoHelper;
 import org.chromium.url.GURL;
 import org.chromium.url.JUnitTestGURLs;
 
 /** Tests for {@link SingleTabSwitcherOnNtpMediator}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 public class SingleTabSwitcherOnNtpMediatorUnitTest {
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
 
     private final int mTabId = 1;
     private final String mTitle = "test";
     private final GURL mUrl = JUnitTestGURLs.URL_1;
-    private final String mUrlHost = mUrl.getHost();
     private final String mTitle2 = "test2";
     private PropertyModel mPropertyModel;
 
@@ -168,10 +164,7 @@ public class SingleTabSwitcherOnNtpMediatorUnitTest {
         verify(mTabContentManager)
                 .getTabThumbnailWithCallback(eq(mTabId), eq(thumbnailSize), any());
         assertEquals(mTitle, mPropertyModel.get(TITLE));
-        String expectedUrl =
-                HomeModulesMetricsUtils.useMagicStack()
-                        ? UrlUtilities.getDomainAndRegistry(mUrl.getSpec(), false)
-                        : mUrlHost;
+        String expectedUrl = UrlUtilities.getDomainAndRegistry(mUrl.getSpec(), false);
         assertEquals(expectedUrl, mPropertyModel.get(URL));
         assertTrue(mPropertyModel.get(IS_VISIBLE));
         if (moduleDelegate != null) {
@@ -350,7 +343,7 @@ public class SingleTabSwitcherOnNtpMediatorUnitTest {
 
     @Test
     public void testSingleTabCardClickCallback() {
-        Callback<Integer> callback = Mockito.mock(Callback.class);
+        Callback<Integer> callback = MockitoHelper.mockCallback();
         int tabId = 3;
         when(mTab3.getId()).thenReturn(tabId);
         new SingleTabSwitcherOnNtpMediator(

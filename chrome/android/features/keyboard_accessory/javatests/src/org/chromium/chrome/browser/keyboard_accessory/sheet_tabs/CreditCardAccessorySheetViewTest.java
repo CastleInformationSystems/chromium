@@ -41,16 +41,16 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.test.util.CommandLineFlags;
+import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.chrome.browser.autofill.AutofillImageFetcher;
 import org.chromium.chrome.browser.autofill.AutofillImageFetcherFactory;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.keyboard_accessory.AccessorySuggestionType;
 import org.chromium.chrome.browser.keyboard_accessory.AccessoryTabType;
 import org.chromium.chrome.browser.keyboard_accessory.R;
 import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData;
+import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData.IbanInfo;
 import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData.LoyaltyCardInfo;
 import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData.PromoCodeInfo;
 import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData.UserInfo;
@@ -70,8 +70,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** View tests for the credit card accessory sheet. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 @SuppressWarnings("DoNotMock") // Mocks GURL
+@Batch(Batch.PER_CLASS)
 public class CreditCardAccessorySheetViewTest {
     private static final String CUSTOM_ICON_URL = "https://www.example.com/image.png";
     private static final Bitmap TEST_CARD_ART_IMAGE =
@@ -151,11 +151,10 @@ public class CreditCardAccessorySheetViewTest {
         assertThat(mView.get().getChildCount(), is(0));
 
         ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    mModel.add(
-                            new AccessorySheetDataPiece(
-                                    "Credit Cards", AccessorySheetDataPiece.Type.TITLE));
-                });
+                () ->
+                        mModel.add(
+                                new AccessorySheetDataPiece(
+                                        "Credit Cards", AccessorySheetDataPiece.Type.TITLE)));
 
         CriteriaHelper.pollUiThread(() -> Criteria.checkThat(mView.get().getChildCount(), is(1)));
         View title = mView.get().findViewById(R.id.tab_title);
@@ -199,7 +198,7 @@ public class CreditCardAccessorySheetViewTest {
         assertThat(getChipText(R.id.exp_year), is("2034"));
         assertThat(getChipText(R.id.cardholder), is("Kirby Puckett"));
         // Verify that the icon is correctly set.
-        ImageView iconImageView = (ImageView) mView.get().getChildAt(0).findViewById(R.id.icon);
+        ImageView iconImageView = mView.get().getChildAt(0).findViewById(R.id.icon);
         Drawable expectedIcon =
                 mActivityTestRule.getActivity().getDrawable(R.drawable.visa_metadata_card);
         assertTrue(getBitmap(expectedIcon).sameAs(getBitmap(iconImageView.getDrawable())));
@@ -250,7 +249,7 @@ public class CreditCardAccessorySheetViewTest {
         assertThat(getChipText(R.id.cardholder), is("Kirby Puckett"));
         // Verify that the icon is set to the cached image returned by
         // AutofillImageFetcher.getImageIfAvailable.
-        ImageView iconImageView = (ImageView) mView.get().getChildAt(0).findViewById(R.id.icon);
+        ImageView iconImageView = mView.get().getChildAt(0).findViewById(R.id.icon);
         assertTrue(
                 ((BitmapDrawable) iconImageView.getDrawable())
                         .getBitmap()
@@ -296,7 +295,7 @@ public class CreditCardAccessorySheetViewTest {
         assertThat(getChipText(R.id.exp_year), is("2034"));
         assertThat(getChipText(R.id.cardholder), is("Kirby Puckett"));
         // Verify that the icon is set to the drawable corresponding to `visaCC`.
-        ImageView iconImageView = (ImageView) mView.get().getChildAt(0).findViewById(R.id.icon);
+        ImageView iconImageView = mView.get().getChildAt(0).findViewById(R.id.icon);
         Drawable expectedIcon =
                 mActivityTestRule.getActivity().getDrawable(R.drawable.visa_metadata_card);
         assertTrue(getBitmap(expectedIcon).sameAs(getBitmap(iconImageView.getDrawable())));
@@ -359,6 +358,80 @@ public class CreditCardAccessorySheetViewTest {
         assertThat(getChipText(R.id.cc_number), is("4111111111111111"));
         assertThat(findChipView(R.id.cc_number).isShown(), is(true));
         assertThat(findChipView(R.id.cc_number).isEnabled(), is(false));
+    }
+
+    @Test
+    @MediumTest
+    public void testAddingUnselectableIbanRendersUnclickableChip() {
+        assertThat(mView.get().getChildCount(), is(0));
+
+        final String kIbanValue = "FR7630006000011234567890189";
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    IbanInfo ibanInfo = new IbanInfo();
+                    ibanInfo.setValue(
+                            new UserInfoField.Builder()
+                                    .setSuggestionType(AccessorySuggestionType.IBAN)
+                                    .setDisplayText(kIbanValue)
+                                    .setA11yDescription(kIbanValue)
+                                    .setId("iban_guid")
+                                    .setIsObfuscated(true)
+                                    .build());
+                    mModel.add(
+                            new AccessorySheetDataPiece(
+                                    ibanInfo, AccessorySheetDataPiece.Type.IBAN_INFO));
+                    mModel.add(
+                            new AccessorySheetDataPiece(
+                                    new KeyboardAccessoryData.FooterCommand(
+                                            "Manage credit cards", null),
+                                    AccessorySheetDataPiece.Type.FOOTER_COMMAND));
+                });
+
+        CriteriaHelper.pollUiThread(() -> Criteria.checkThat(mView.get().getChildCount(), is(2)));
+
+        assertThat(getChipText(R.id.value), is(kIbanValue));
+        assertThat(findChipView(R.id.value).isShown(), is(true));
+        assertThat(findChipView(R.id.value).isEnabled(), is(false));
+        assertThat(findChipView(R.id.value).hasOnClickListeners(), is(false));
+    }
+
+    @Test
+    @MediumTest
+    public void testAddingSelectableIbanRendersClickableChip() {
+        final AtomicBoolean clicked = new AtomicBoolean();
+        assertThat(mView.get().getChildCount(), is(0));
+
+        final String kIbanValue = "FR7630006000011234567890189";
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    IbanInfo ibanInfo = new IbanInfo();
+                    ibanInfo.setValue(
+                            new UserInfoField.Builder()
+                                    .setSuggestionType(AccessorySuggestionType.IBAN)
+                                    .setDisplayText(kIbanValue)
+                                    .setA11yDescription(kIbanValue)
+                                    .setId("iban_guid")
+                                    .setIsObfuscated(true)
+                                    .setCallback(item -> clicked.set(true))
+                                    .build());
+                    mModel.add(
+                            new AccessorySheetDataPiece(
+                                    ibanInfo, AccessorySheetDataPiece.Type.IBAN_INFO));
+                    mModel.add(
+                            new AccessorySheetDataPiece(
+                                    new KeyboardAccessoryData.FooterCommand(
+                                            "Manage credit cards", null),
+                                    AccessorySheetDataPiece.Type.FOOTER_COMMAND));
+                });
+
+        CriteriaHelper.pollUiThread(() -> Criteria.checkThat(mView.get().getChildCount(), is(2)));
+
+        assertThat(getChipText(R.id.value), is(kIbanValue));
+        assertThat(findChipView(R.id.value).isShown(), is(true));
+        assertThat(findChipView(R.id.value).isEnabled(), is(true));
+        assertThat(findChipView(R.id.value).isClickable(), is(true));
+        ThreadUtils.runOnUiThreadBlocking(findChipView(R.id.value)::performClick);
+        assertThat(clicked.get(), is(true));
     }
 
     @Test
@@ -468,7 +541,7 @@ public class CreditCardAccessorySheetViewTest {
         assertThat(detailsText.getText(), is(kDetailsText));
 
         // Verify that the icon is correctly set.
-        ImageView iconImageView = (ImageView) mView.get().getChildAt(0).findViewById(R.id.icon);
+        ImageView iconImageView = mView.get().getChildAt(0).findViewById(R.id.icon);
         Drawable expectedIcon =
                 mActivityTestRule
                         .getActivity()

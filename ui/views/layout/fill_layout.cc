@@ -30,19 +30,27 @@ FillLayout& FillLayout::SetIncludeInsets(bool include_insets) {
   return *this;
 }
 
+FillLayout& FillLayout::SetIncludeHiddenViews(bool include_hidden_views) {
+  if (include_hidden_views_ != include_hidden_views) {
+    include_hidden_views_ = include_hidden_views;
+    InvalidateHost(true);
+  }
+  return *this;
+}
+
 ProposedLayout FillLayout::CalculateProposedLayout(
     const SizeBounds& size_bounds) const {
   // Because we explicitly override GetPreferredSize and
   // GetPreferredHeightForWidth(), we should always call this method with well-
   // defined bounds.
-  DCHECK(size_bounds.is_fully_bounded());
+  CHECK(size_bounds.is_fully_bounded(), base::NotFatalUntil::M163);
 
   ProposedLayout layout;
   layout.host_size = host_view()->size();
 
   const gfx::Rect contents_bounds = host_view()->GetContentsBounds();
   for (View* child : host_view()->children()) {
-    if (!child->GetProperty(kViewIgnoredByLayoutKey)) {
+    if (IsChildIncludedInLayout(child, include_hidden_views_)) {
       layout.child_layouts.push_back(
           ChildLayout{child, child->GetVisible(), contents_bounds,
                       SizeBounds(contents_bounds.size())});
@@ -53,13 +61,13 @@ ProposedLayout FillLayout::CalculateProposedLayout(
 }
 
 gfx::Size FillLayout::GetPreferredSize(const View* host) const {
-  DCHECK_EQ(host_view(), host);
+  CHECK_EQ(host_view(), host, base::NotFatalUntil::M163);
 
   gfx::Size result;
 
   bool has_child = false;
   for (const View* child : host->children()) {
-    if (!child->GetProperty(kViewIgnoredByLayoutKey)) {
+    if (IsChildIncludedInLayout(child, include_hidden_views_)) {
       has_child = true;
       result.SetToMax(child->GetPreferredSize(GetContentsSizeBounds(host)));
     }
@@ -77,7 +85,7 @@ gfx::Size FillLayout::GetPreferredSize(const View* host) const {
 
 gfx::Size FillLayout::GetPreferredSize(const View* host,
                                        const SizeBounds& available_size) const {
-  DCHECK_EQ(host_view(), host);
+  CHECK_EQ(host_view(), host, base::NotFatalUntil::M163);
 
   gfx::Size result;
 
@@ -86,7 +94,7 @@ gfx::Size FillLayout::GetPreferredSize(const View* host,
       include_insets_ ? available_size.Inset(host->GetInsets())
                       : available_size;
   for (const View* child : host->children()) {
-    if (!child->GetProperty(kViewIgnoredByLayoutKey)) {
+    if (IsChildIncludedInLayout(child, include_hidden_views_)) {
       has_child = true;
       result.SetToMax(child->GetPreferredSize(new_available_size));
     }
@@ -103,7 +111,7 @@ gfx::Size FillLayout::GetPreferredSize(const View* host,
 }
 
 gfx::Size FillLayout::GetMinimumSize(const View* host) const {
-  DCHECK_EQ(host_view(), host);
+  CHECK_EQ(host_view(), host, base::NotFatalUntil::M163);
 
   if (!minimum_size_enabled_) {
     return host->GetPreferredSize(GetContentsSizeBounds(host));
@@ -113,7 +121,7 @@ gfx::Size FillLayout::GetMinimumSize(const View* host) const {
 
   bool has_child = false;
   for (const View* child : host->children()) {
-    if (!child->GetProperty(kViewIgnoredByLayoutKey)) {
+    if (IsChildIncludedInLayout(child, include_hidden_views_)) {
       has_child = true;
       result.SetToMax(child->GetMinimumSize());
     }
@@ -130,13 +138,13 @@ gfx::Size FillLayout::GetMinimumSize(const View* host) const {
 }
 
 int FillLayout::GetPreferredHeightForWidth(const View* host, int width) const {
-  DCHECK_EQ(host_view(), host);
+  CHECK_EQ(host_view(), host, base::NotFatalUntil::M163);
 
   const gfx::Insets insets = host->GetInsets();
   width -= insets.width();
   int height = 0;
   for (const View* child : host->children()) {
-    if (!child->GetProperty(kViewIgnoredByLayoutKey)) {
+    if (IsChildIncludedInLayout(child, include_hidden_views_)) {
       height =
           std::max(height, insets.height() + child->GetHeightForWidth(width));
     }

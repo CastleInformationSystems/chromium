@@ -17,6 +17,7 @@
 #include "third_party/blink/renderer/core/testing/page_test_base.h"
 #include "third_party/blink/renderer/platform/geometry/calculation_value.h"
 #include "third_party/blink/renderer/platform/geometry/length.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 
 namespace blink {
 
@@ -32,14 +33,13 @@ class TestAnchorEvaluator : public AnchorEvaluator {
 
   std::optional<LayoutUnit> Evaluate(
       const AnchorQuery&,
-      const StylePositionAnchor& position_anchor,
+      const DefaultAnchorData&,
       const std::optional<PositionAreaOffsets>&) override {
     return result_;
   }
   std::optional<PositionAreaOffsets> ComputePositionAreaOffsetsForLayout(
-      const StylePositionAnchor&,
-      PositionArea) override {
-    return PositionAreaOffsets();
+      const DefaultAnchorData&) override {
+    return std::nullopt;
   }
   std::optional<PhysicalOffset> ComputeAnchorCenterOffsets(
       const ComputedStyleBuilder&) override {
@@ -84,7 +84,7 @@ class CSSToLengthConversionDataTest : public PageTestBase {
     DCHECK(root);
     if (options.css_zoom.has_value()) {
       root->SetInlineStyleProperty(CSSPropertyID::kZoom,
-                                   String::Format("%f", *options.css_zoom));
+                                   Format("{:f}", *options.css_zoom));
     }
     root->SetInlineStyleProperty(CSSPropertyID::kFontSize, "10px");
     root->SetInlineStyleProperty(CSSPropertyID::kFontFamily, "Ahem");
@@ -104,7 +104,9 @@ class CSSToLengthConversionDataTest : public PageTestBase {
         CSSToLengthConversionData::ContainerSizes(),
         CSSToLengthConversionData::AnchorData(
             options.anchor_evaluator,
-            StylePositionAnchor(StylePositionAnchor::Type::kNone),
+            DefaultAnchorData(
+                StylePositionAnchor(StylePositionAnchor::Type::kNormal),
+                PositionArea()),
             /* position_area_offsets */ std::nullopt),
         options.data_zoom.value_or(div->GetComputedStyle()->EffectiveZoom()),
         options.flags ? *options.flags : ignored_flags_, /*element=*/nullptr);
@@ -264,7 +266,7 @@ TEST_F(CSSToLengthConversionDataTest, StyleLessContainerUnitConversion) {
 TEST_F(CSSToLengthConversionDataTest, SetLineHeightSize) {
   CSSToLengthConversionData data = ConversionData();
   EXPECT_FLOAT_EQ(100.0f, ConvertPx(data, "1lh"));
-  Element* div = GetDocument().getElementById(AtomicString("div"));
+  Element* div = GetElementById("div");
   ASSERT_TRUE(div);
   SetLineHeightSize(*div, data);
   EXPECT_FLOAT_EQ(200.0f, ConvertPx(data, "1lh"));
@@ -540,9 +542,7 @@ TEST_F(CSSToLengthConversionDataTest, ContainerUnitsWithContainerName) {
       GetDocument().documentElement()->GetComputedStyle(),
       CSSToLengthConversionData::ViewportSize(GetDocument().GetLayoutView()),
       CSSToLengthConversionData::ContainerSizes(child),
-      CSSToLengthConversionData::AnchorData(
-          nullptr, StylePositionAnchor(StylePositionAnchor::Type::kNone),
-          /* position_area_offsets */ std::nullopt),
+      CSSToLengthConversionData::AnchorData(),
       child->GetComputedStyle()->EffectiveZoom(), flags, /*element=*/nullptr);
 
   ScopedCSSName* name = MakeGarbageCollected<ScopedCSSName>(

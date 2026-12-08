@@ -7,6 +7,10 @@
 
 #import <Foundation/Foundation.h>
 
+#import <string>
+
+#import "url/origin.h"
+
 class AuthenticationService;
 class ChromeAccountManagerService;
 @protocol GoogleOneCommands;
@@ -49,6 +53,8 @@ extern NSString* const kGooglePhotosAppURLScheme;
 // image to be saved in their Photos library e.g. Google Photos. It lets the
 // user select an account as destination and notifies the user of progress and
 // completion.
+// All identities handled by this mediator are on the device and match
+// `kRestrictAccountsToPatterns`.
 @interface SaveToPhotosMediator : NSObject
 
 @property(nonatomic, weak) id<SaveToPhotosMediatorDelegate> delegate;
@@ -77,13 +83,18 @@ extern NSString* const kGooglePhotosAppURLScheme;
 //      b. Otherwise, the account picker is presented through the `delegate`.
 - (void)startWithImageURL:(const GURL&)imageURL
                  referrer:(const web::Referrer&)referrer
-                 webState:(web::WebState*)webState;
+                 webState:(web::WebState*)webState
+                  frameID:(const std::string&)frameID
+              frameOrigin:(const url::Origin&)frameOrigin;
 
 // Resumes the process of saving the image with the given `identity`. If
 // `askEveryTime` is NO, then the Gaia ID of `identity` will be memorized so the
 // account picker can be skipped next time the user saves an image.
 - (void)accountPickerDidSelectIdentity:(id<SystemIdentity>)identity
                           askEveryTime:(BOOL)askEveryTime;
+
+// Called after the user signed in to save an image with the given `identity`.
+- (void)userSignedInToSaveImageWithIdentity:(id<SystemIdentity>)identity;
 
 // Called when the user taps "Cancel" in the account picker.
 - (void)accountPickerDidCancel;
@@ -104,6 +115,9 @@ extern NSString* const kGooglePhotosAppURLScheme;
 
 // Called when the user taps "Cancel" in the "Manage Storage" alert.
 - (void)manageStorageAlertDidCancel;
+
+// Informs the mediator that the user reauth is done.
+- (void)userIsReauth;
 
 @end
 

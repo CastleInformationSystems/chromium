@@ -5,22 +5,33 @@
 #include "components/on_device_translation/service_controller_manager.h"
 
 #include "base/check_is_test.h"
+#include "base/functional/bind.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/types/expected.h"
 #include "components/on_device_translation/features.h"
+#include "components/on_device_translation/service/service_launcher.h"
 #include "components/on_device_translation/service_controller.h"
 
 namespace on_device_translation {
 
 ServiceControllerManager::ServiceControllerManager(
     PrefService* local_state,
+    LauncherFactory launcher_factory,
     base::PassKey<ServiceControllerManagerFactory>)
     : service_controllers_(kTranslationAPIMaxServiceCount.Get()),
-      local_state_(local_state) {}
+      launcher_factory_(std::move(launcher_factory)),
+      local_state_(local_state) {
+  CHECK_GT(service_controllers_.max_size(), 0u);
+}
 
-ServiceControllerManager::ServiceControllerManager(PrefService* local_state)
+ServiceControllerManager::ServiceControllerManager(
+    PrefService* local_state,
+    LauncherFactory launcher_factory)
     : service_controllers_(kTranslationAPIMaxServiceCount.Get()),
-      local_state_(local_state) {}
+      launcher_factory_(std::move(launcher_factory)),
+      local_state_(local_state) {
+  CHECK_GT(service_controllers_.max_size(), 0u);
+}
 
 ServiceControllerManager::~ServiceControllerManager() = default;
 
@@ -29,6 +40,13 @@ OnDeviceTranslationController* ServiceControllerManager::GetOrCreateController(
   auto it = service_controllers_.Get(origin);
   if (it != service_controllers_.end()) {
     return it->second.get();
+  }
+
+  OnDeviceTranslationInstaller* installer =
+      installer_for_test_ ? installer_for_test_.get()
+                          : OnDeviceTranslationInstaller::GetInstance();
+  if (installer == nullptr) {
+    return nullptr;
   }
 
   // If we are at maximum capacity and the least-used item is running, we cannot
@@ -40,7 +58,7 @@ OnDeviceTranslationController* ServiceControllerManager::GetOrCreateController(
 
   auto service_controller =
       std::make_unique<OnDeviceTranslationServiceController>(
-          local_state_, origin.Serialize());
+          launcher_factory_.Run(), origin.Serialize(), installer);
   auto it_inserted =
       service_controllers_.Put(origin, std::move(service_controller));
   return it_inserted->second.get();
@@ -97,9 +115,17 @@ void ServiceControllerManager::SetServiceIdleTimeoutForTesting(
     base::TimeDelta service_idle_timeout) {
   CHECK_IS_TEST();
 
-  static_cast<OnDeviceTranslationServiceController*>(
-      GetOrCreateController(origin))
-      ->SetServiceIdleTimeoutForTesting(service_idle_timeout);
+  auto* controller = GetOrCreateController(origin);
+  if (controller) {
+    static_cast<OnDeviceTranslationServiceController*>(controller)
+        ->SetServiceIdleTimeoutForTesting(service_idle_timeout);  // IN-TEST
+  }
+}
+
+void ServiceControllerManager::SetInstallerForTesting(  // IN-TEST
+    OnDeviceTranslationInstaller* installer) {
+  CHECK_IS_TEST();
+  installer_for_test_ = installer;
 }
 
 }  // namespace on_device_translation

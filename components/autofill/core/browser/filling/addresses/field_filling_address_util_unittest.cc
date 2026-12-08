@@ -14,16 +14,17 @@
 #include "base/test/task_environment.h"
 #include "components/autofill/core/browser/autofill_field.h"
 #include "components/autofill/core/browser/autofill_type.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_i18n_api.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
 #include "components/autofill/core/browser/data_model/transliterator.h"
 #include "components/autofill/core/browser/data_quality/addresses/address_normalizer.h"
 #include "components/autofill/core/browser/data_quality/addresses/address_normalizer_impl.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/form_parsing/regex_patterns.h"
-#include "components/autofill/core/browser/geo/alternative_state_name_map_test_utils.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/geo/alternative_state_name_map_test_util.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/autofill/core/common/autofill_features.h"
-#include "components/autofill/core/common/autofill_test_utils.h"
+#include "components/autofill/core/common/autofill_test_util.h"
 #include "components/autofill/core/common/autofill_util.h"
 #include "components/prefs/pref_service.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -53,11 +54,11 @@ AutofillField CreateTestSelectAutofillField(
 
 std::u16string GetValueForProfile(const AutofillProfile& profile,
                                   const std::string& app_locale,
-                                  const AutofillType& field_type,
-                                  const FormFieldData& field_data,
+                                  FieldType field_type,
+                                  const AutofillField& field,
                                   AddressNormalizer* address_normalizer) {
   return GetFillingValueAndTypeForProfile(profile, app_locale, field_type,
-                                          field_data, address_normalizer)
+                                          field, address_normalizer)
       .value;
 }
 
@@ -78,9 +79,9 @@ TEST_F(FieldFillingAddressUtilTest,
 
   AutofillProfile profile(i18n_model_definition::kLegacyHierarchyCountryCode);
   profile.SetRawInfo(NAME_FIRST, u"Test");
-  EXPECT_EQ(u"Test", GetValueForProfile(profile, kAppLocale,
-                                        AutofillType(NAME_FIRST), field,
-                                        /*address_normalizer=*/nullptr));
+  EXPECT_EQ(GetValueForProfile(profile, kAppLocale, NAME_FIRST, field,
+                               /*address_normalizer=*/nullptr),
+            u"Test");
 }
 
 struct FieldFillingAddressUtilTestCase {
@@ -123,9 +124,8 @@ TEST_P(PhoneNumberTest, FillPhoneNumber) {
   AutofillProfile profile(AddressCountryCode("US"));
   profile.SetRawInfo(PHONE_HOME_WHOLE_NUMBER,
                      test_case.phone_home_whole_number_value);
-  AutofillType type = AutofillType(
-      HtmlFieldTypeToBestCorrespondingFieldType(test_case.field_type),
-      /*is_country_code=*/test_case.field_type == HtmlFieldType::kCountryCode);
+  FieldType type =
+      HtmlFieldTypeToBestCorrespondingFieldType(test_case.field_type);
   EXPECT_EQ(test_case.expected_value,
             GetValueForProfile(profile, kAppLocale, type, field,
                                /*address_normalizer=*/nullptr));
@@ -231,8 +231,7 @@ TEST_P(AutofillSelectWithStatesTest, FillSelectWithStates) {
   // nullptr means we expect them not to match without normalization.
   if (test_case.expected_value_without_normalization != nullptr) {
     EXPECT_EQ(test_case.expected_value_without_normalization,
-              GetValueForProfile(profile, kAppLocale,
-                                 AutofillType(ADDRESS_HOME_STATE), field,
+              GetValueForProfile(profile, kAppLocale, ADDRESS_HOME_STATE, field,
                                  /*address_normalizer=*/nullptr));
   }
 
@@ -240,9 +239,8 @@ TEST_P(AutofillSelectWithStatesTest, FillSelectWithStates) {
   AutofillProfile canadian_profile = test::GetFullCanadianProfile();
   canadian_profile.SetRawInfo(ADDRESS_HOME_STATE, test_case.input_value);
   // Fill a first time without loading the rules for the region.
-  std::u16string value_to_fill =
-      GetValueForProfile(canadian_profile, kAppLocale,
-                         AutofillType(ADDRESS_HOME_STATE), field, normalizer());
+  std::u16string value_to_fill = GetValueForProfile(
+      canadian_profile, kAppLocale, ADDRESS_HOME_STATE, field, normalizer());
   // If the expectation with normalization is nullptr, this means that the same
   // result than without a normalizer is expected.
   if (test_case.expected_value_with_normalization == nullptr) {
@@ -256,8 +254,7 @@ TEST_P(AutofillSelectWithStatesTest, FillSelectWithStates) {
     normalizer()->LoadRulesForRegion("CA");
     EXPECT_EQ(test_case.expected_value_with_normalization,
               GetValueForProfile(canadian_profile, kAppLocale,
-                                 AutofillType(ADDRESS_HOME_STATE), field,
-                                 normalizer()));
+                                 ADDRESS_HOME_STATE, field, normalizer()));
   }
 }
 
@@ -319,21 +316,24 @@ TEST_F(FieldFillingAddressUtilTest, FillSelectWithCountryName) {
 
   AutofillField field = CreateTestSelectAutofillField({"Albania", "Canada"},
                                                       ADDRESS_HOME_COUNTRY);
-  EXPECT_EQ(u"Canada",
-            GetValueForProfile(profile, kAppLocale, field.Type(), field,
-                               /*address_normalizer=*/nullptr));
-
-  field.SetTypeTo(AutofillType(ADDRESS_HOME_COUNTRY, /*is_country_code=*/true),
-                  AutofillPredictionSource::kHeuristics);
-  EXPECT_EQ(u"Canada",
-            GetValueForProfile(profile, kAppLocale, field.Type(), field,
-                               /*address_normalizer=*/nullptr));
+  EXPECT_EQ(GetValueForProfile(profile, kAppLocale,
+                               field.Type().GetAddressType(), field,
+                               /*address_normalizer=*/nullptr),
+            u"Canada");
 
   field.SetTypeTo(AutofillType(ADDRESS_HOME_COUNTRY),
                   AutofillPredictionSource::kHeuristics);
-  EXPECT_EQ(u"Canada",
-            GetValueForProfile(profile, kAppLocale, field.Type(), field,
-                               /*address_normalizer=*/nullptr));
+  EXPECT_EQ(GetValueForProfile(profile, kAppLocale,
+                               field.Type().GetAddressType(), field,
+                               /*address_normalizer=*/nullptr),
+            u"Canada");
+
+  field.SetTypeTo(AutofillType(ADDRESS_HOME_COUNTRY),
+                  AutofillPredictionSource::kHeuristics);
+  EXPECT_EQ(GetValueForProfile(profile, kAppLocale,
+                               field.Type().GetAddressType(), field,
+                               /*address_normalizer=*/nullptr),
+            u"Canada");
 }
 
 // Tests that a select element is properly filled if it contains country codes.
@@ -342,18 +342,24 @@ TEST_F(FieldFillingAddressUtilTest, FillSelectWithCountryCode) {
 
   AutofillField field =
       CreateTestSelectAutofillField({"FR", "CA", "BR"}, ADDRESS_HOME_COUNTRY);
-  EXPECT_EQ(u"CA", GetValueForProfile(profile, kAppLocale, field.Type(), field,
-                                      /*address_normalizer=*/nullptr));
-
-  field.SetTypeTo(AutofillType(ADDRESS_HOME_COUNTRY, /*is_country_code=*/true),
-                  AutofillPredictionSource::kHeuristics);
-  EXPECT_EQ(u"CA", GetValueForProfile(profile, kAppLocale, field.Type(), field,
-                                      /*address_normalizer=*/nullptr));
+  EXPECT_EQ(GetValueForProfile(profile, kAppLocale,
+                               field.Type().GetAddressType(), field,
+                               /*address_normalizer=*/nullptr),
+            u"CA");
 
   field.SetTypeTo(AutofillType(ADDRESS_HOME_COUNTRY),
                   AutofillPredictionSource::kHeuristics);
-  EXPECT_EQ(u"CA", GetValueForProfile(profile, kAppLocale, field.Type(), field,
-                                      /*address_normalizer=*/nullptr));
+  EXPECT_EQ(GetValueForProfile(profile, kAppLocale,
+                               field.Type().GetAddressType(), field,
+                               /*address_normalizer=*/nullptr),
+            u"CA");
+
+  field.SetTypeTo(AutofillType(ADDRESS_HOME_COUNTRY),
+                  AutofillPredictionSource::kHeuristics);
+  EXPECT_EQ(GetValueForProfile(profile, kAppLocale,
+                               field.Type().GetAddressType(), field,
+                               /*address_normalizer=*/nullptr),
+            u"CA");
 }
 
 // Tests that a text input field is properly filled with a country name or code,
@@ -365,20 +371,25 @@ TEST_F(FieldFillingAddressUtilTest, FillInputWithCountry) {
   field.set_form_control_type(FormControlType::kInputText);
   field.set_heuristic_type(GetActiveHeuristicSource(), ADDRESS_HOME_COUNTRY);
 
-  EXPECT_EQ(u"Canada",
-            GetValueForProfile(profile, kAppLocale, field.Type(), field,
-                               /*address_normalizer=*/nullptr));
+  EXPECT_EQ(GetValueForProfile(profile, kAppLocale,
+                               field.Type().GetAddressType(), field,
+                               /*address_normalizer=*/nullptr),
+            u"Canada");
 
   field.SetTypeTo(AutofillType(ADDRESS_HOME_COUNTRY),
                   AutofillPredictionSource::kHeuristics);
-  EXPECT_EQ(u"Canada",
-            GetValueForProfile(profile, kAppLocale, field.Type(), field,
-                               /*address_normalizer=*/nullptr));
+  EXPECT_EQ(GetValueForProfile(profile, kAppLocale,
+                               field.Type().GetAddressType(), field,
+                               /*address_normalizer=*/nullptr),
+            u"Canada");
 
-  field.SetTypeTo(AutofillType(ADDRESS_HOME_COUNTRY, /*is_country_code=*/true),
+  field.SetHtmlType(HtmlFieldType::kCountryCode, HtmlFieldMode::kNone);
+  field.SetTypeTo(AutofillType(ADDRESS_HOME_COUNTRY),
                   AutofillPredictionSource::kHeuristics);
-  EXPECT_EQ(u"CA", GetValueForProfile(profile, kAppLocale, field.Type(), field,
-                                      /*address_normalizer=*/nullptr));
+  EXPECT_EQ(GetValueForProfile(profile, kAppLocale,
+                               field.Type().GetAddressType(), field,
+                               /*address_normalizer=*/nullptr),
+            u"CA");
 }
 
 TEST_F(FieldFillingAddressUtilTest, FillStreetAddressTextArea) {
@@ -389,19 +400,17 @@ TEST_F(FieldFillingAddressUtilTest, FillStreetAddressTextArea) {
                            ADDRESS_HOME_STREET_ADDRESS);
 
   std::u16string value = u"123 Fake St.\nApt. 42";
-  profile.SetInfo(AutofillType(ADDRESS_HOME_STREET_ADDRESS), value, "en-US");
-  EXPECT_EQ(value,
-            GetValueForProfile(profile, kAppLocale,
-                               AutofillType(ADDRESS_HOME_STREET_ADDRESS), field,
-                               /*address_normalizer=*/nullptr));
+  profile.SetInfo(ADDRESS_HOME_STREET_ADDRESS, value, "en-US");
+  EXPECT_EQ(value, GetValueForProfile(profile, kAppLocale,
+                                      ADDRESS_HOME_STREET_ADDRESS, field,
+                                      /*address_normalizer=*/nullptr));
 
   std::u16string ja_value = u"桜丘町26-1\nセルリアンタワー6階";
-  profile.SetInfo(AutofillType(ADDRESS_HOME_STREET_ADDRESS), ja_value, "ja-JP");
+  profile.SetInfo(ADDRESS_HOME_STREET_ADDRESS, ja_value, "ja-JP");
   profile.set_language_code("ja-JP");
-  EXPECT_EQ(ja_value,
-            GetValueForProfile(profile, /*app_locale=*/"ja-JP",
-                               AutofillType(ADDRESS_HOME_STREET_ADDRESS), field,
-                               /*address_normalizer=*/nullptr));
+  EXPECT_EQ(ja_value, GetValueForProfile(profile, /*app_locale=*/"ja-JP",
+                                         ADDRESS_HOME_STREET_ADDRESS, field,
+                                         /*address_normalizer=*/nullptr));
 }
 
 TEST_F(FieldFillingAddressUtilTest, FillStreetAddressTextField) {
@@ -409,22 +418,22 @@ TEST_F(FieldFillingAddressUtilTest, FillStreetAddressTextField) {
   AutofillProfile profile(i18n_model_definition::kLegacyHierarchyCountryCode);
   field.set_form_control_type(FormControlType::kInputText);
   field.set_server_predictions(
-      {::autofill::test::CreateFieldPrediction(ADDRESS_HOME_STREET_ADDRESS)});
+      {test::CreateFieldPrediction(ADDRESS_HOME_STREET_ADDRESS)});
 
   std::u16string value = u"123 Fake St.\nApt. 42";
-  profile.SetInfo(AutofillType(ADDRESS_HOME_STREET_ADDRESS), value, "en-US");
-  EXPECT_EQ(u"123 Fake St., Apt. 42",
-            GetValueForProfile(profile, kAppLocale,
-                               AutofillType(ADDRESS_HOME_STREET_ADDRESS), field,
-                               /*address_normalizer=*/nullptr));
+  profile.SetInfo(ADDRESS_HOME_STREET_ADDRESS, value, "en-US");
+  EXPECT_EQ(GetValueForProfile(profile, kAppLocale, ADDRESS_HOME_STREET_ADDRESS,
+                               field,
+                               /*address_normalizer=*/nullptr),
+            u"123 Fake St., Apt. 42");
 
   std::u16string ja_value = u"桜丘町26-1\nセルリアンタワー6階";
-  profile.SetInfo(AutofillType(ADDRESS_HOME_STREET_ADDRESS), ja_value, "ja-JP");
+  profile.SetInfo(ADDRESS_HOME_STREET_ADDRESS, ja_value, "ja-JP");
   profile.set_language_code("ja-JP");
-  EXPECT_EQ(u"桜丘町26-1セルリアンタワー6階",
-            GetValueForProfile(profile, /*app_locale=*/"ja-JP",
-                               AutofillType(ADDRESS_HOME_STREET_ADDRESS), field,
-                               /*address_normalizer=*/nullptr));
+  EXPECT_EQ(GetValueForProfile(profile, /*app_locale=*/"ja-JP",
+                               ADDRESS_HOME_STREET_ADDRESS, field,
+                               /*address_normalizer=*/nullptr),
+            u"桜丘町26-1セルリアンタワー6階");
 }
 
 // Tests that text state fields are filled correctly depending on their
@@ -449,9 +458,9 @@ TEST_P(AutofillStateTextTest, FillStateText) {
 
   AutofillProfile profile = test::GetFullProfile();
   profile.SetRawInfo(ADDRESS_HOME_STATE, test_case.value_to_fill);
-  std::u16string value_to_fill = GetValueForProfile(
-      profile, kAppLocale, AutofillType(ADDRESS_HOME_STATE), field,
-      /*address_normalizer=*/nullptr);
+  std::u16string value_to_fill =
+      GetValueForProfile(profile, kAppLocale, ADDRESS_HOME_STATE, field,
+                         /*address_normalizer=*/nullptr);
 
   EXPECT_EQ(test_case.should_fill, !value_to_fill.empty());
   if (!value_to_fill.empty()) {
@@ -498,32 +507,17 @@ INSTANTIATE_TEST_SUITE_P(
 struct FillAugmentedPhoneCountryCodeTestCase {
   std::vector<SelectOption> phone_country_code_selection_options;
   std::u16string phone_home_whole_number_value;
-
-  // When `AutofillEnableFillingPhoneCountryCodesByAddressCountryCodes` is off.
   std::u16string expected_value;
   std::optional<std::u16string> expected_text;
-
-  // When `AutofillEnableFillingPhoneCountryCodesByAddressCountryCodes` is on.
-  std::u16string expected_value_with_new_cc_filling;
-  std::optional<std::u16string> expected_text_with_new_cc_filling;
 };
-
-// The first parameter indicates whether
-// kAutofillEnableFillingPhoneCountryCodesByAddressCountryCodes is enabled.
 class AutofillFillAugmentedPhoneCountryCodeTest
     : public FieldFillingAddressUtilTest,
       public testing::WithParamInterface<
-          std::tuple<bool, FillAugmentedPhoneCountryCodeTestCase>> {};
+          FillAugmentedPhoneCountryCodeTestCase> {};
 
 void DoTestFillAugmentedPhoneCountryCodeField(
-    bool enable_filling_phone_country_codes_by_address_country_codes,
     const FillAugmentedPhoneCountryCodeTestCase& test_case,
     FormControlType field_type) {
-  base::test::ScopedFeatureList features;
-  features.InitWithFeatureState(
-      features::kAutofillEnableFillingPhoneCountryCodesByAddressCountryCodes,
-      enable_filling_phone_country_codes_by_address_country_codes);
-
   AutofillField field(test::CreateTestSelectField(
       /*label=*/"", /*name=*/"", /*value=*/"", /*autocomplete=*/"",
       /*values=*/{}, /*contents=*/{}, field_type));
@@ -534,255 +528,212 @@ void DoTestFillAugmentedPhoneCountryCodeField(
   profile.SetRawInfo(PHONE_HOME_WHOLE_NUMBER,
                      test_case.phone_home_whole_number_value);
 
-  std::u16string expected_value =
-      enable_filling_phone_country_codes_by_address_country_codes
-          ? test_case.expected_value_with_new_cc_filling
-          : test_case.expected_value;
-  std::optional<std::u16string> expected_text =
-      enable_filling_phone_country_codes_by_address_country_codes
-          ? test_case.expected_text_with_new_cc_filling
-          : test_case.expected_text;
-
   FillingValueAndType filling_value_and_type = GetFillingValueAndTypeForProfile(
-      profile, kAppLocale, AutofillType(PHONE_HOME_COUNTRY_CODE), field,
+      profile, kAppLocale, PHONE_HOME_COUNTRY_CODE, field,
       /*address_normalizer=*/nullptr);
 
   ASSERT_EQ(filling_value_and_type.filling_type, PHONE_HOME_COUNTRY_CODE);
-  EXPECT_EQ(expected_value, filling_value_and_type.value);
-  EXPECT_EQ(expected_text, filling_value_and_type.select_text);
+  EXPECT_EQ(test_case.expected_value, filling_value_and_type.value);
+  EXPECT_EQ(test_case.expected_text, filling_value_and_type.select_text);
 }
 
 TEST_P(AutofillFillAugmentedPhoneCountryCodeTest,
        FillAugmentedPhoneCountryCodeField) {
-  DoTestFillAugmentedPhoneCountryCodeField(std::get<0>(GetParam()),
-                                           std::get<1>(GetParam()),
+  DoTestFillAugmentedPhoneCountryCodeField(GetParam(),
                                            FormControlType::kSelectOne);
 }
 
 INSTANTIATE_TEST_SUITE_P(
     FieldFillingAddressUtilTest,
     AutofillFillAugmentedPhoneCountryCodeTest,
-    testing::Combine(
-        testing::Bool(),
-        testing::Values(
-            // Filling phone country code selection field when one of the
-            // options exactly matches the phone country code.
-            FillAugmentedPhoneCountryCodeTestCase{
-                .phone_country_code_selection_options = {{u"91", u"91"},
-                                                         {u"1", u"1"},
-                                                         {u"20", u"20"},
-                                                         {u"49", u"49"}},
-                .phone_home_whole_number_value = u"+15145554578",
-                .expected_value = u"1",
-                .expected_text = u"1",
-                .expected_value_with_new_cc_filling = u"1",
-                .expected_text_with_new_cc_filling = u"1",
-            },
-            // Filling phone country code selection field when the options
-            // are preceded by a plus sign and the field is of
-            // `PHONE_HOME_COUNTRY_CODE` type.
-            FillAugmentedPhoneCountryCodeTestCase{
-                .phone_country_code_selection_options = {{u"+91", u"+91"},
-                                                         {u"+1", u"+1"},
-                                                         {u"+20", u"+20"},
-                                                         {u"+49", u"+49"}},
-                .phone_home_whole_number_value = u"+918890888888",
-                .expected_value = u"+91",
-                .expected_text = u"+91",
-                .expected_value_with_new_cc_filling = u"+91",
-                .expected_text_with_new_cc_filling = u"+91",
-            },
-            // Filling phone country code selection field when the options
-            // are preceded by a '00' and the field is of
-            // `PHONE_HOME_COUNTRY_CODE` type.
-            FillAugmentedPhoneCountryCodeTestCase{
-                .phone_country_code_selection_options = {{u"0091", u"0091"},
-                                                         {u"001", u"001"},
-                                                         {u"0020", u"0020"},
-                                                         {u"0049", u"0049"}},
-                .phone_home_whole_number_value = u"+918890888888",
-                .expected_value = u"0091",
-                .expected_text = u"0091",
-                .expected_value_with_new_cc_filling = u"0091",
-                .expected_text_with_new_cc_filling = u"0091",
-            },
-            // Filling phone country code selection field when the options are
-            // composed of the country code and the country name.
-            FillAugmentedPhoneCountryCodeTestCase{
-                .phone_country_code_selection_options =
-                    {{u"Please select an option", u"Please select an option"},
-                     {u"+91 (India)", u"+91 (India)"},
-                     {u"+1 (United States)", u"+1 (United States)"},
-                     {u"+20 (Egypt)", u"+20 (Egypt)"},
-                     {u"+49 (Germany)", u"+49 (Germany)"}},
-                .phone_home_whole_number_value = u"+49151669087345",
-                .expected_value = u"+49 (Germany)",
-                .expected_text = u"+49 (Germany)",
-                .expected_value_with_new_cc_filling = u"+49 (Germany)",
-                .expected_text_with_new_cc_filling = u"+49 (Germany)",
-            },
-            // Filling phone country code selection field when the options are
-            // composed of the country code having whitespace and the country
-            // name.
-            FillAugmentedPhoneCountryCodeTestCase{
-                .phone_country_code_selection_options =
-                    {{u"Please select an option", u"Please select an option"},
-                     {u"(00 91) India", u"(00 91) India"},
-                     {u"(00 1) United States", u"(00 1) United States"},
-                     {u"(00 20) Egypt", u"(00 20) Egypt"},
-                     {u"(00 49) Germany", u"(00 49) Germany"}},
-                .phone_home_whole_number_value = u"+49151669087345",
-                .expected_value = u"(00 49) Germany",
-                .expected_text = u"(00 49) Germany",
-                .expected_value_with_new_cc_filling = u"(00 49) Germany",
-                .expected_text_with_new_cc_filling = u"(00 49) Germany",
-            },
-            // Filling phone country code selection field when the options are
-            // composed of the country code that is preceded by '00' and the
-            // country name.
-            FillAugmentedPhoneCountryCodeTestCase{
-                .phone_country_code_selection_options =
-                    {{u"Please select an option", u"Please select an option"},
-                     {u"(0091) India", u"(0091) India"},
-                     {u"(001) United States", u"(001) United States"},
-                     {u"(0020) Egypt", u"(0020) Egypt"},
-                     {u"(0049) Germany", u"(0049) Germany"}},
-                .phone_home_whole_number_value = u"+49151669087345",
-                .expected_value = u"(0049) Germany",
-                .expected_text = u"(0049) Germany",
-                .expected_value_with_new_cc_filling = u"(0049) Germany",
-                .expected_text_with_new_cc_filling = u"(0049) Germany",
-            },
-            // Checking that the filling is smart about the filling of country
-            // codes if the select options are identified by 2-character country
-            // codes. In this case we, we try to use the country of the address
-            // profile (unless that contradicts the phone country code).
-            FillAugmentedPhoneCountryCodeTestCase{
-                .phone_country_code_selection_options =
-                    {
-                        {u"AF", u"Afghanistan (+93)"},
-                        {u"AX", u"Åland Islands (+358)"},
-                        {u"AG", u"Antigua & Barbuda (+1)"},
-                        {u"CA", u"Canada (+1)"},
-                        {u"US", u"United States (+1)"},
-                    },
-                .phone_home_whole_number_value = u"+13124568754",
-                // This is undesired default behavior w/o the fix.
-                .expected_value = u"AG",
-                .expected_text = u"Antigua & Barbuda (+1)",
-                .expected_value_with_new_cc_filling = u"US",
-                .expected_text_with_new_cc_filling = u"United States (+1)",
-            },
-            // If matches for the phone country code exist but a) they are
-            // ambiguous and b) the entry selected by the address country code
-            // does not contain a matching phone country code, we pick the first
-            // match of the phone country code.
-            FillAugmentedPhoneCountryCodeTestCase{
-                .phone_country_code_selection_options =
-                    {
-                        {u"AF", u"Afghanistan (+93)"},
-                        {u"AX", u"Åland Islands (+358)"},
-                        {u"AG", u"Antigua & Barbuda (+1)"},
-                        {u"CA", u"Canada (+1)"},
-                        {u"US", u"United States (+49)"},
-                    },
-                .phone_home_whole_number_value = u"+13124568754",
-                .expected_value = u"AG",
-                .expected_text = u"Antigua & Barbuda (+1)",
-                .expected_value_with_new_cc_filling = u"AG",
-                .expected_text_with_new_cc_filling = u"Antigua & Barbuda (+1)",
-            },
-            // Check that if the option values don't match a country code, we
-            // can match based on country name in the option label.
-            FillAugmentedPhoneCountryCodeTestCase{
-                .phone_country_code_selection_options =
-                    {
-                        {u"AF-93", u"Afghanistan (+93)"},
-                        {u"AX-358", u"Åland Islands (+358)"},
-                        {u"AG-1", u"Antigua & Barbuda (+1)"},
-                        {u"CA-1", u"Canada (+1)"},
-                        {u"US-1", u"United States (+1)"},
-                    },
-                .phone_home_whole_number_value = u"+13124568754",
-                // This is undesired default behavior w/o the fix.
-                .expected_value = u"AG-1",
-                .expected_text = u"Antigua & Barbuda (+1)",
-                .expected_value_with_new_cc_filling = u"US-1",
-                .expected_text_with_new_cc_filling = u"United States (+1)",
-            },
-            // Test that autofill is capable of selecting "USA" even though it
-            // matches neither the country code (US) nor the fully spelled out
-            // name used in Chrome ("United States").
-            FillAugmentedPhoneCountryCodeTestCase{
-                .phone_country_code_selection_options =
-                    {
-                        // Entries have a pending whitespace to make life extra
-                        // difficult for the test.
-                        {u"uuid1", u"(+93) Afghanistan"},
-                        {u"uuid2", u"(+358) Åland Islands"},
-                        {u"uuid3", u"(+1) Antigua & Barbuda"},
-                        {u"uuid4", u"(+1) Canada"},
-                        {u"uuid5", u"(+1) USA"},
-                    },
-                .phone_home_whole_number_value = u"+13124568754",
-                // This is undesired default behavior w/o the fix.
-                .expected_value = u"uuid3",
-                .expected_text = u"(+1) Antigua & Barbuda",
-                .expected_value_with_new_cc_filling = u"uuid5",
-                .expected_text_with_new_cc_filling = u"(+1) USA",
-            },
-            // If the values are set randomly, make sure Autofill still
-            // prioritizes relevant information.
-            FillAugmentedPhoneCountryCodeTestCase{
-                .phone_country_code_selection_options =
-                    {
-                        {u"1", u"Afghanistan (+93)"},
-                        {u"2", u"Åland Islands (+358)"},
-                        {u"3", u"Antigua & Barbuda (+1)"},
-                        {u"4", u"Canada (+1)"},
-                        {u"5", u"United States (+1)"},
-                    },
-                .phone_home_whole_number_value = u"+13124568754",
-                .expected_value = u"1",
-                .expected_text = u"Afghanistan (+93)",
-                .expected_value_with_new_cc_filling = u"5",
-                .expected_text_with_new_cc_filling = u"United States (+1)",
-            },
-            // Test that everything works if no phone country code can be
-            // identified and only country names are presented.
-            FillAugmentedPhoneCountryCodeTestCase{
-                .phone_country_code_selection_options =
-                    {
-                        {u"AF", u"Afghanistan"},
-                        {u"AX", u"Åland Islands"},
-                        {u"AG", u"Antigua & Barbuda"},
-                        {u"CA", u"Canada"},
-                        {u"US", u"United States"},
-                    },
-                .phone_home_whole_number_value = u"+13124568754",
-                // This is undesired default behavior w/o the fix.
-                .expected_value = u"",
-                .expected_text = std::nullopt,
-                .expected_value_with_new_cc_filling = u"US",
-                .expected_text_with_new_cc_filling = u"United States",
-            },
-            // Test that when the select options match in value, Autofill
-            // chooses the correct option based on the labels. In such cases,
-            // Autofill uses the country coming from the address country code to
-            // determine the correct country.
-            FillAugmentedPhoneCountryCodeTestCase{
-                .phone_country_code_selection_options =
-                    {
-                        {u"1", u"Canada (+1)"},
-                        {u"1", u"United States (+1)"},
-                        {u"49", u"Germany (+49)"},
-                    },
-                .phone_home_whole_number_value = u"+13124568754",
-                .expected_value = u"1",
-                .expected_text = u"Canada (+1)",
-                .expected_value_with_new_cc_filling = u"1",
-                .expected_text_with_new_cc_filling = u"United States (+1)",
-            })));
+    testing::Values(
+        // Filling phone country code selection field when one of the
+        // options exactly matches the phone country code.
+        FillAugmentedPhoneCountryCodeTestCase{
+            .phone_country_code_selection_options =
+                {{u"91", u"91"}, {u"1", u"1"}, {u"20", u"20"}, {u"49", u"49"}},
+            .phone_home_whole_number_value = u"+15145554578",
+            .expected_value = u"1",
+            .expected_text = u"1",
+        },
+        // Filling phone country code selection field when the options
+        // are preceded by a plus sign and the field is of
+        // `PHONE_HOME_COUNTRY_CODE` type.
+        FillAugmentedPhoneCountryCodeTestCase{
+            .phone_country_code_selection_options = {{u"+91", u"+91"},
+                                                     {u"+1", u"+1"},
+                                                     {u"+20", u"+20"},
+                                                     {u"+49", u"+49"}},
+            .phone_home_whole_number_value = u"+918890888888",
+            .expected_value = u"+91",
+            .expected_text = u"+91",
+        },
+        // Filling phone country code selection field when the options
+        // are preceded by a '00' and the field is of
+        // `PHONE_HOME_COUNTRY_CODE` type.
+        FillAugmentedPhoneCountryCodeTestCase{
+            .phone_country_code_selection_options = {{u"0091", u"0091"},
+                                                     {u"001", u"001"},
+                                                     {u"0020", u"0020"},
+                                                     {u"0049", u"0049"}},
+            .phone_home_whole_number_value = u"+918890888888",
+            .expected_value = u"0091",
+            .expected_text = u"0091",
+        },
+        // Filling phone country code selection field when the options are
+        // composed of the country code and the country name.
+        FillAugmentedPhoneCountryCodeTestCase{
+            .phone_country_code_selection_options =
+                {{u"Please select an option", u"Please select an option"},
+                 {u"+91 (India)", u"+91 (India)"},
+                 {u"+1 (United States)", u"+1 (United States)"},
+                 {u"+20 (Egypt)", u"+20 (Egypt)"},
+                 {u"+49 (Germany)", u"+49 (Germany)"}},
+            .phone_home_whole_number_value = u"+49151669087345",
+            .expected_value = u"+49 (Germany)",
+            .expected_text = u"+49 (Germany)",
+        },
+        // Filling phone country code selection field when the options are
+        // composed of the country code having whitespace and the country
+        // name.
+        FillAugmentedPhoneCountryCodeTestCase{
+            .phone_country_code_selection_options =
+                {{u"Please select an option", u"Please select an option"},
+                 {u"(00 91) India", u"(00 91) India"},
+                 {u"(00 1) United States", u"(00 1) United States"},
+                 {u"(00 20) Egypt", u"(00 20) Egypt"},
+                 {u"(00 49) Germany", u"(00 49) Germany"}},
+            .phone_home_whole_number_value = u"+49151669087345",
+            .expected_value = u"(00 49) Germany",
+            .expected_text = u"(00 49) Germany",
+        },
+        // Filling phone country code selection field when the options are
+        // composed of the country code that is preceded by '00' and the
+        // country name.
+        FillAugmentedPhoneCountryCodeTestCase{
+            .phone_country_code_selection_options =
+                {{u"Please select an option", u"Please select an option"},
+                 {u"(0091) India", u"(0091) India"},
+                 {u"(001) United States", u"(001) United States"},
+                 {u"(0020) Egypt", u"(0020) Egypt"},
+                 {u"(0049) Germany", u"(0049) Germany"}},
+            .phone_home_whole_number_value = u"+49151669087345",
+            .expected_value = u"(0049) Germany",
+            .expected_text = u"(0049) Germany",
+        },
+        // Checking that the filling is smart about the filling of country
+        // codes if the select options are identified by 2-character country
+        // codes. In this case we, we try to use the country of the address
+        // profile (unless that contradicts the phone country code).
+        FillAugmentedPhoneCountryCodeTestCase{
+            .phone_country_code_selection_options =
+                {
+                    {u"AF", u"Afghanistan (+93)"},
+                    {u"AX", u"Åland Islands (+358)"},
+                    {u"AG", u"Antigua & Barbuda (+1)"},
+                    {u"CA", u"Canada (+1)"},
+                    {u"US", u"United States (+1)"},
+                },
+            .phone_home_whole_number_value = u"+13124568754",
+            .expected_value = u"US",
+            .expected_text = u"United States (+1)",
+        },
+        // If matches for the phone country code exist but a) they are
+        // ambiguous and b) the entry selected by the address country code
+        // does not contain a matching phone country code, we pick the first
+        // match of the phone country code.
+        FillAugmentedPhoneCountryCodeTestCase{
+            .phone_country_code_selection_options =
+                {
+                    {u"AF", u"Afghanistan (+93)"},
+                    {u"AX", u"Åland Islands (+358)"},
+                    {u"AG", u"Antigua & Barbuda (+1)"},
+                    {u"CA", u"Canada (+1)"},
+                    {u"US", u"United States (+49)"},
+                },
+            .phone_home_whole_number_value = u"+13124568754",
+            .expected_value = u"AG",
+            .expected_text = u"Antigua & Barbuda (+1)",
+        },
+        // Check that if the option values don't match a country code, we
+        // can match based on country name in the option label.
+        FillAugmentedPhoneCountryCodeTestCase{
+            .phone_country_code_selection_options =
+                {
+                    {u"AF-93", u"Afghanistan (+93)"},
+                    {u"AX-358", u"Åland Islands (+358)"},
+                    {u"AG-1", u"Antigua & Barbuda (+1)"},
+                    {u"CA-1", u"Canada (+1)"},
+                    {u"US-1", u"United States (+1)"},
+                },
+            .phone_home_whole_number_value = u"+13124568754",
+            .expected_value = u"US-1",
+            .expected_text = u"United States (+1)",
+        },
+        // Test that autofill is capable of selecting "USA" even though it
+        // matches neither the country code (US) nor the fully spelled out
+        // name used in Chrome ("United States").
+        FillAugmentedPhoneCountryCodeTestCase{
+            .phone_country_code_selection_options =
+                {
+                    // Entries have a pending whitespace to make life extra
+                    // difficult for the test.
+                    {u"uuid1", u"(+93) Afghanistan"},
+                    {u"uuid2", u"(+358) Åland Islands"},
+                    {u"uuid3", u"(+1) Antigua & Barbuda"},
+                    {u"uuid4", u"(+1) Canada"},
+                    {u"uuid5", u"(+1) USA"},
+                },
+            .phone_home_whole_number_value = u"+13124568754",
+            // This is undesired default behavior w/o the fix.
+            .expected_value = u"uuid5",
+            .expected_text = u"(+1) USA",
+        },
+        // If the values are set randomly, make sure Autofill still
+        // prioritizes relevant information.
+        FillAugmentedPhoneCountryCodeTestCase{
+            .phone_country_code_selection_options =
+                {
+                    {u"1", u"Afghanistan (+93)"},
+                    {u"2", u"Åland Islands (+358)"},
+                    {u"3", u"Antigua & Barbuda (+1)"},
+                    {u"4", u"Canada (+1)"},
+                    {u"5", u"United States (+1)"},
+                },
+            .phone_home_whole_number_value = u"+13124568754",
+            .expected_value = u"5",
+            .expected_text = u"United States (+1)",
+        },
+        // Test that everything works if no phone country code can be
+        // identified and only country names are presented.
+        FillAugmentedPhoneCountryCodeTestCase{
+            .phone_country_code_selection_options =
+                {
+                    {u"AF", u"Afghanistan"},
+                    {u"AX", u"Åland Islands"},
+                    {u"AG", u"Antigua & Barbuda"},
+                    {u"CA", u"Canada"},
+                    {u"US", u"United States"},
+                },
+            .phone_home_whole_number_value = u"+13124568754",
+            .expected_value = u"US",
+            .expected_text = u"United States",
+        },
+        // Test that when the select options match in value, Autofill
+        // chooses the correct option based on the labels. In such cases,
+        // Autofill uses the country coming from the address country code to
+        // determine the correct country.
+        FillAugmentedPhoneCountryCodeTestCase{
+            .phone_country_code_selection_options =
+                {
+                    {u"1", u"Canada (+1)"},
+                    {u"1", u"United States (+1)"},
+                    {u"49", u"Germany (+49)"},
+                },
+            .phone_home_whole_number_value = u"+13124568754",
+            .expected_value = u"1",
+            .expected_text = u"United States (+1)",
+        }));
 
 // Tests that the abbreviated state names are selected correctly.
 TEST_F(FieldFillingAddressUtilTest, FillSelectAbbreviatedState) {
@@ -794,9 +745,9 @@ TEST_F(FieldFillingAddressUtilTest, FillSelectAbbreviatedState) {
   AutofillProfile profile(AddressCountryCode("DE"));
   profile.SetRawInfo(ADDRESS_HOME_STATE, u"Bavaria");
 
-  EXPECT_EQ(u"BY", GetValueForProfile(profile, kAppLocale,
-                                      AutofillType(ADDRESS_HOME_STATE), field,
-                                      /*address_normalizer=*/nullptr));
+  EXPECT_EQ(GetValueForProfile(profile, kAppLocale, ADDRESS_HOME_STATE, field,
+                               /*address_normalizer=*/nullptr),
+            u"BY");
 }
 
 // Tests that the localized state names are selected correctly.
@@ -808,10 +759,9 @@ TEST_F(FieldFillingAddressUtilTest, FillSelectLocalizedState) {
       {"Bayern", "Berlin", "Brandenburg", "Bremen"}, ADDRESS_HOME_STATE);
   AutofillProfile profile(AddressCountryCode("DE"));
   profile.SetRawInfo(ADDRESS_HOME_STATE, u"Bavaria");
-  EXPECT_EQ(u"Bayern",
-            GetValueForProfile(profile, kAppLocale,
-                               AutofillType(ADDRESS_HOME_STATE), field,
-                               /*address_normalizer=*/nullptr));
+  EXPECT_EQ(GetValueForProfile(profile, kAppLocale, ADDRESS_HOME_STATE, field,
+                               /*address_normalizer=*/nullptr),
+            u"Bayern");
 }
 
 // Tests that the state names are selected correctly when the state name exists
@@ -824,10 +774,9 @@ TEST_F(FieldFillingAddressUtilTest, FillSelectLocalizedStateSubstring) {
       {"Bavaria Has Munich", "Berlin has Berlin"}, ADDRESS_HOME_STATE);
   AutofillProfile profile(AddressCountryCode("DE"));
   profile.SetRawInfo(ADDRESS_HOME_STATE, u"Bavaria");
-  EXPECT_EQ(u"Bavaria Has Munich",
-            GetValueForProfile(profile, kAppLocale,
-                               AutofillType(ADDRESS_HOME_STATE), field,
-                               /*address_normalizer=*/nullptr));
+  EXPECT_EQ(GetValueForProfile(profile, kAppLocale, ADDRESS_HOME_STATE, field,
+                               /*address_normalizer=*/nullptr),
+            u"Bavaria Has Munich");
 }
 
 // Tests that the state abbreviations are filled in the text field when the
@@ -843,9 +792,9 @@ TEST_F(FieldFillingAddressUtilTest, FillStateAbbreviationInTextField) {
 
   AutofillProfile profile(AddressCountryCode("DE"));
   profile.SetRawInfo(ADDRESS_HOME_STATE, u"Bavaria");
-  EXPECT_EQ(u"BY", GetValueForProfile(profile, kAppLocale,
-                                      AutofillType(ADDRESS_HOME_STATE), field,
-                                      /*address_normalizer=*/nullptr));
+  EXPECT_EQ(GetValueForProfile(profile, kAppLocale, ADDRESS_HOME_STATE, field,
+                               /*address_normalizer=*/nullptr),
+            u"BY");
 }
 
 // Tests that the state names are selected correctly even though the state
@@ -858,10 +807,9 @@ TEST_F(FieldFillingAddressUtilTest, FillStateFieldWithSavedValueInProfile) {
       {"Bavari", "Berlin", "Lower Saxony"}, ADDRESS_HOME_STATE);
   AutofillProfile profile(AddressCountryCode("DE"));
   profile.SetRawInfo(ADDRESS_HOME_STATE, u"Bavari");
-  EXPECT_EQ(u"Bavari",
-            GetValueForProfile(profile, kAppLocale,
-                               AutofillType(ADDRESS_HOME_STATE), field,
-                               /*address_normalizer=*/nullptr));
+  EXPECT_EQ(GetValueForProfile(profile, kAppLocale, ADDRESS_HOME_STATE, field,
+                               /*address_normalizer=*/nullptr),
+            u"Bavari");
 }
 
 // Tests that Autofill does not wrongly fill the state when the appropriate
@@ -879,8 +827,7 @@ TEST_F(FieldFillingAddressUtilTest, FillStateFieldWhenStateIsNotInOptions) {
       {"Connecticut", "California"}, ADDRESS_HOME_STATE);
   AutofillProfile profile(AddressCountryCode("US"));
   profile.SetRawInfo(ADDRESS_HOME_STATE, u"CO");
-  EXPECT_TRUE(GetValueForProfile(profile, kAppLocale,
-                                 AutofillType(ADDRESS_HOME_STATE), field,
+  EXPECT_TRUE(GetValueForProfile(profile, kAppLocale, ADDRESS_HOME_STATE, field,
                                  /*address_normalizer=*/nullptr)
                   .empty());
 }
@@ -895,10 +842,9 @@ TEST_F(FieldFillingAddressUtilTest,
       {"Colorado", "Connecticut", "California"}, ADDRESS_HOME_STATE);
   AutofillProfile profile(AddressCountryCode("US"));
   profile.SetRawInfo(ADDRESS_HOME_STATE, u"CO");
-  EXPECT_EQ(u"Colorado",
-            GetValueForProfile(profile, kAppLocale,
-                               AutofillType(ADDRESS_HOME_STATE), field,
-                               /*address_normalizer=*/nullptr));
+  EXPECT_EQ(GetValueForProfile(profile, kAppLocale, ADDRESS_HOME_STATE, field,
+                               /*address_normalizer=*/nullptr),
+            u"Colorado");
 }
 
 // Tests that Autofill fills upper case abbreviation in the input field when
@@ -917,9 +863,9 @@ TEST_F(FieldFillingAddressUtilTest, FillUpperCaseAbbreviationInStateTextField) {
 
   AutofillProfile profile(AddressCountryCode("DE"));
   profile.SetRawInfo(ADDRESS_HOME_STATE, u"Bavaria");
-  EXPECT_EQ(u"BY", GetValueForProfile(profile, kAppLocale,
-                                      AutofillType(ADDRESS_HOME_STATE), field,
-                                      /*address_normalizer=*/nullptr));
+  EXPECT_EQ(GetValueForProfile(profile, kAppLocale, ADDRESS_HOME_STATE, field,
+                               /*address_normalizer=*/nullptr),
+            u"BY");
 }
 
 // Tests that Autofill does not fill the state when abbreviated data is stored
@@ -932,8 +878,7 @@ TEST_F(FieldFillingAddressUtilTest,
       {"Colombia", "Connecticut", "California"}, ADDRESS_HOME_STATE);
   AutofillProfile profile(AddressCountryCode("US"));
   profile.SetRawInfo(ADDRESS_HOME_STATE, u"CO");
-  EXPECT_TRUE(GetValueForProfile(profile, kAppLocale,
-                                 AutofillType(ADDRESS_HOME_STATE), field,
+  EXPECT_TRUE(GetValueForProfile(profile, kAppLocale, ADDRESS_HOME_STATE, field,
                                  /*address_normalizer=*/nullptr)
                   .empty());
 }
@@ -955,8 +900,6 @@ class AlternativeNameFillingTest
 };
 
 TEST_P(AlternativeNameFillingTest, FillAlternativeName) {
-  base::test::ScopedFeatureList features{
-      autofill::features::kAutofillSupportPhoneticNameForJP};
   const FieldType& field_type = std::get<0>(GetParam());
   const AlternativeNameFillingTestCase& test_case = std::get<1>(GetParam());
 
@@ -970,7 +913,7 @@ TEST_P(AlternativeNameFillingTest, FillAlternativeName) {
   base::HistogramTester histogram_tester;
 
   std::u16string actual_value =
-      GetValueForProfile(profile, kAppLocale, AutofillType(field_type), field,
+      GetValueForProfile(profile, kAppLocale, field_type, AutofillField(field),
                          /*address_normalizer=*/nullptr);
   if (test_case.country_code != "JP") {
     EXPECT_THAT(actual_value, testing::IsEmpty());
@@ -979,9 +922,6 @@ TEST_P(AlternativeNameFillingTest, FillAlternativeName) {
     histogram_tester.ExpectUniqueSample(
         "Autofill.Filling.DidAlternativeNameFieldRequireConversion",
         actual_value != test_case.value_to_fill, 1);
-    histogram_tester.ExpectUniqueSample(
-        "Autofill.TransliteratorInitStatus", true,
-        actual_value != test_case.value_to_fill ? 1 : 0);
   }
 }
 

@@ -14,7 +14,6 @@ import './timezone_selector.js';
 import '../os_privacy_page/privacy_hub_geolocation_dialog.js';
 import '../os_privacy_page/privacy_hub_geolocation_warning_text.js';
 
-import {PrefsMixin} from '/shared/settings/prefs/prefs_mixin.js';
 import {I18nMixin} from 'chrome://resources/ash/common/cr_elements/i18n_mixin.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
@@ -23,11 +22,14 @@ import {DeepLinkingMixin} from '../common/deep_linking_mixin.js';
 import {isChild} from '../common/load_time_booleans.js';
 import {RouteObserverMixin} from '../common/route_observer_mixin.js';
 import type {SettingsDropdownMenuElement} from '../controls/settings_dropdown_menu.js';
+import type {BrowserProxy as DateTimeBrowserProxy, PageCallbackRouter as DateTimePageCallbackRouter, PageHandlerInterface as DateTimePageHandlerInterface} from '../mojom-webui/date_time_handler.mojom-webui.js';
+import {browserProxyFactory} from '../mojom-webui/date_time_handler.mojom-webui.js';
 import {Setting} from '../mojom-webui/setting.mojom-webui.js';
 import {GeolocationAccessLevel} from '../os_privacy_page/privacy_hub_geolocation_subpage.js';
-import {type Route, routes} from '../router.js';
+import type {Route} from '../os_settings_routes.js';
+import {PrefsMixin} from '../prefs/prefs_mixin.js';
+import {routes} from '../router.js';
 
-import {DateTimeBrowserProxy, type DateTimePageCallbackRouter, type DateTimePageHandlerRemote} from './date_time_browser_proxy.js';
 import {TimeZoneAutoDetectMethod} from './date_time_types.js';
 import type {TimezoneSelectorElement} from './timezone_selector.js';
 import {getTemplate} from './timezone_subpage.html.js';
@@ -88,23 +90,23 @@ export class TimezoneSubpageElement extends TimezoneSubpageElementBase {
     };
   }
 
-  activeTimeZoneDisplayName: string;
+  declare activeTimeZoneDisplayName: string;
 
   // DeepLinkingMixin override
   override supportedSettingIds = new Set<Setting>([
     Setting.kChangeTimeZone,
   ]);
 
-  private canSetSystemTimezone_: boolean;
+  declare private canSetSystemTimezone_: boolean;
   private browserProxy_: DateTimeBrowserProxy;
-  private geolocationWarningText_: string;
-  private showEnableSystemGeolocationDialog_: boolean;
-  private shouldShowGeolocationWarningText_: boolean;
+  declare private geolocationWarningText_: string;
+  declare private showEnableSystemGeolocationDialog_: boolean;
+  declare private shouldShowGeolocationWarningText_: boolean;
 
   /**
    * Returns the browser proxy page handler (to invoke functions).
    */
-  get pageHandler(): DateTimePageHandlerRemote {
+  get pageHandler(): DateTimePageHandlerInterface {
     return this.browserProxy_.handler;
   }
 
@@ -112,13 +114,13 @@ export class TimezoneSubpageElement extends TimezoneSubpageElementBase {
    * Returns the browser proxy callback router (to receive async messages).
    */
   get callbackRouter(): DateTimePageCallbackRouter {
-    return this.browserProxy_.observer;
+    return this.browserProxy_.callbackRouter;
   }
 
   constructor() {
     super();
 
-    this.browserProxy_ = DateTimeBrowserProxy.getInstance();
+    this.browserProxy_ = browserProxyFactory.getInstance();
   }
 
   override connectedCallback(): void {
@@ -137,7 +139,13 @@ export class TimezoneSubpageElement extends TimezoneSubpageElementBase {
    * 'access-code-validation-complete' event is triggered which invokes
    * enableTimeZoneSetting_.
    */
-  override currentRouteChanged(newRoute: Route, _oldRoute?: Route): void {
+  override currentRouteChanged(newRoute: Route, oldRoute?: Route): void {
+    if (oldRoute === routes.DATETIME_TIMEZONE_SUBPAGE) {
+      if (isChild()) {
+        this.disableTimeZoneSetting_();
+        this.pageHandler.onSubpageClosed();
+      }
+    }
     if (newRoute !== routes.DATETIME_TIMEZONE_SUBPAGE) {
       return;
     }
@@ -156,8 +164,9 @@ export class TimezoneSubpageElement extends TimezoneSubpageElementBase {
       return '';
     }
 
-    if (this.prefs.ash.user.geolocation_access_level.enforcement ===
-        chrome.settingsPrivate.Enforcement.ENFORCED) {
+    if (this.getPref<GeolocationAccessLevel>(
+                'ash.user.geolocation_access_level')
+            .enforcement === chrome.settingsPrivate.Enforcement.ENFORCED) {
       return loadTimeData.getStringF(
           'timeZoneGeolocationManagedWarningText',
           this.activeTimeZoneDisplayName);
@@ -169,10 +178,12 @@ export class TimezoneSubpageElement extends TimezoneSubpageElementBase {
 
   private computeShouldShowGeolocationWarningText_(): boolean {
     return (
-        this.prefs.generated.resolve_timezone_by_geolocation_on_off.value ===
-            true &&
-        this.prefs.ash.user.geolocation_access_level.value ===
-            GeolocationAccessLevel.DISALLOWED);
+        this.getPref<boolean>(
+                'generated.resolve_timezone_by_geolocation_on_off')
+                .value === true &&
+        this.getPref<GeolocationAccessLevel>(
+                'ash.user.geolocation_access_level')
+                .value === GeolocationAccessLevel.DISALLOWED);
   }
 
   /**

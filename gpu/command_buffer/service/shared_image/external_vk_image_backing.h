@@ -12,7 +12,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/types/pass_key.h"
-#include "components/viz/common/gpu/vulkan_context_provider.h"
+#include "gpu/command_buffer/common/shared_image_info.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
 #include "gpu/command_buffer/service/external_semaphore.h"
 #include "gpu/command_buffer/service/external_semaphore_pool.h"
@@ -20,6 +20,8 @@
 #include "gpu/command_buffer/service/shared_image/shared_image_backing.h"
 #include "gpu/command_buffer/service/shared_image/texture_holder_vk.h"
 #include "gpu/command_buffer/service/shared_memory_region_wrapper.h"
+#include "gpu/command_buffer/service/vulkan_context_provider.h"
+#include "gpu/gpu_gles2_export.h"
 #include "gpu/ipc/common/surface_handle.h"
 #include "gpu/vulkan/vulkan_device_queue.h"
 #include "third_party/skia/include/private/chromium/GrPromiseImageTexture.h"
@@ -31,20 +33,15 @@ class GLTextureHolder;
 class VulkanCommandPool;
 class VulkanImage;
 
-class ExternalVkImageBacking final : public ClearTrackingSharedImageBacking {
+class GPU_GLES2_EXPORT ExternalVkImageBacking final
+    : public ClearTrackingSharedImageBacking {
  public:
   static std::unique_ptr<ExternalVkImageBacking> Create(
       scoped_refptr<SharedContextState> context_state,
       bool enable_webgpu_on_vk_via_gl_interop,
       VulkanCommandPool* command_pool,
       const Mailbox& mailbox,
-      viz::SharedImageFormat format,
-      const gfx::Size& size,
-      const gfx::ColorSpace& color_space,
-      GrSurfaceOrigin surface_origin,
-      SkAlphaType alpha_type,
-      SharedImageUsageSet usage,
-      std::string debug_label,
+      const SharedImageInfo& si_info,
       const base::flat_map<VkFormat, VkImageUsageFlags>& image_usage_cache,
       base::span<const uint8_t> pixel_data);
 
@@ -53,14 +50,8 @@ class ExternalVkImageBacking final : public ClearTrackingSharedImageBacking {
       bool enable_webgpu_on_vk_via_gl_interop,
       VulkanCommandPool* command_pool,
       const Mailbox& mailbox,
+      const SharedImageInfo& si_info,
       gfx::GpuMemoryBufferHandle handle,
-      viz::SharedImageFormat format,
-      const gfx::Size& size,
-      const gfx::ColorSpace& color_space,
-      GrSurfaceOrigin surface_origin,
-      SkAlphaType alpha_type,
-      gpu::SharedImageUsageSet usage,
-      std::string debug_label,
       std::optional<gfx::BufferUsage> buffer_usage = std::nullopt);
 
   static std::unique_ptr<ExternalVkImageBacking> CreateWithPixmap(
@@ -68,26 +59,21 @@ class ExternalVkImageBacking final : public ClearTrackingSharedImageBacking {
       bool enable_webgpu_on_vk_via_gl_interop,
       VulkanCommandPool* command_pool,
       const Mailbox& mailbox,
-      viz::SharedImageFormat format,
+      const SharedImageInfo& si_info,
       SurfaceHandle surface_handle,
-      const gfx::Size& size,
-      const gfx::ColorSpace& color_space,
-      GrSurfaceOrigin surface_origin,
-      SkAlphaType alpha_type,
-      SharedImageUsageSet usage,
-      std::string debug_label,
       gfx::BufferUsage buffer_usage);
+
+  static bool UseSeparateGLTexture(SharedContextState* context_state,
+                                   viz::SharedImageFormat format);
+
+  static bool CheckSupportForAccessStream(SharedImageAccessStream stream,
+                                          viz::SharedImageFormat format,
+                                          const AccessParams& params);
 
   ExternalVkImageBacking(
       base::PassKey<ExternalVkImageBacking>,
       const Mailbox& mailbox,
-      viz::SharedImageFormat format,
-      const gfx::Size& size,
-      const gfx::ColorSpace& color_space,
-      GrSurfaceOrigin surface_origin,
-      SkAlphaType alpha_type,
-      SharedImageUsageSet usage,
-      std::string debug_label,
+      const SharedImageInfo& si_info,
       size_t estimated_size_bytes,
       scoped_refptr<SharedContextState> context_state,
       std::vector<TextureHolderVk> vk_textures,
@@ -107,7 +93,7 @@ class ExternalVkImageBacking final : public ClearTrackingSharedImageBacking {
     return vk_textures_[0].backend_texture;
   }
   VulkanImage* image() const { return vk_textures_[0].vulkan_image.get(); }
-  viz::VulkanContextProvider* context_provider() const {
+  VulkanContextProvider* context_provider() const {
     return context_state()->vk_context_provider();
   }
   VulkanImplementation* vulkan_implementation() const {
@@ -122,6 +108,9 @@ class ExternalVkImageBacking final : public ClearTrackingSharedImageBacking {
   bool use_separate_gl_texture() const { return use_separate_gl_texture_; }
   bool enable_webgpu_on_vk_via_gl_interop() const {
     return enable_webgpu_on_vk_via_gl_interop_;
+  }
+  bool HasLatestContentInVkImage() const {
+    return (latest_content_ & kInVkImage) != 0;
   }
 
   bool need_synchronization() const {
@@ -144,6 +133,15 @@ class ExternalVkImageBacking final : public ClearTrackingSharedImageBacking {
   }
   uint32_t reads_in_progress() const { return reads_in_progress_; }
   uint32_t gl_reads_in_progress() const { return gl_reads_in_progress_; }
+  // Returns true if the most recent write access to the backing was done via
+  // GL (i.e. GL wrote the image and signaled the end access semaphore).
+  bool get_and_reset_wait_for_gl_finish() {
+    bool needs_wait = wait_for_gl_finish_;
+    if (wait_for_gl_finish_) {
+      wait_for_gl_finish_ = false;
+    }
+    return needs_wait;
+  }
 
   // Returns VkImage layouts for each plane as GL layouts.
   std::vector<GLenum> GetVkImageLayoutsForGL();
@@ -167,7 +165,9 @@ class ExternalVkImageBacking final : public ClearTrackingSharedImageBacking {
 
   // SharedImageBacking implementation.
   SharedImageBackingType GetType() const override;
-  void Update(std::unique_ptr<gfx::GpuFence> in_fence) override;
+  bool SupportsAccess(SharedImageAccessStream stream,
+                      const AccessParams& params) const override;
+  void Update(gfx::GpuFenceHandle in_fence) override;
   bool UploadFromMemory(const std::vector<SkPixmap>& pixmaps) override;
   bool ReadbackToMemory(const std::vector<SkPixmap>& pixmaps) override;
   scoped_refptr<gfx::NativePixmap> GetNativePixmap() override;
@@ -234,8 +234,8 @@ class ExternalVkImageBacking final : public ClearTrackingSharedImageBacking {
   // mapping VkImage.
   std::pair<std::vector<MapPlaneData>, size_t> GetMapPlaneData() const;
 
-  void CopyPixelsFromGLTextureToVkImage();
-  void CopyPixelsFromVkImageToGLTexture();
+  [[nodiscard]] bool CopyPixelsFromGLTextureToVkImage();
+  [[nodiscard]] bool CopyPixelsFromVkImageToGLTexture();
 
   scoped_refptr<SharedContextState> context_state_;
   std::vector<TextureHolderVk> vk_textures_;
@@ -251,8 +251,9 @@ class ExternalVkImageBacking final : public ClearTrackingSharedImageBacking {
   uint32_t reads_in_progress_ = 0;
   bool is_updating_content_ = false;
   uint32_t gl_reads_in_progress_ = 0;
+  bool wait_for_gl_finish_ = false;
 
-  std::vector<GLTextureHolder> gl_textures_;
+  std::vector<scoped_refptr<GLTextureHolder>> gl_textures_;
 
   enum LatestContent {
     kInVkImage = 1 << 0,

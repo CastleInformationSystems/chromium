@@ -7,6 +7,8 @@
 
 #include <memory>
 
+#include "base/callback_list.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_multi_source_observation.h"
@@ -17,7 +19,11 @@
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_observer.h"
 
-class MediaToolbarButtonView;
+class MediaToolbarButton;
+
+namespace ui {
+class TrackedElement;
+}  // namespace ui
 
 namespace media_router {
 
@@ -85,17 +91,22 @@ class MediaRouterDialogControllerViews
   void ShowGlobalMediaControlsDialogAsync(
       std::unique_ptr<StartPresentationContext> context);
   void ShowGlobalMediaControlsDialog();
+  void OnMediaButtonShown(ui::TrackedElement* element);
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
   // Returns the media button from the browser that initiates the request to
   // open the dialog. Returns nullptr if:
   // (1) the browser does not have a media button (i.e. the browser is
   // running a PWA.) or (2) |hide_media_button_for_testing_| is true.
-  MediaToolbarButtonView* GetMediaButton();
+  MediaToolbarButton* GetMediaButton();
 
   // CastToolbarButtonController is responsible for showing and hiding the
   // toolbar action. It's owned by MediaRouterUIService and it may be nullptr.
   CastToolbarButtonController* GetActionController();
+
+  // Called after the dialog is created to complete post-creation steps.
+  void OnDialogCreated(MediaRouterDialogActivationLocation activation_location,
+                       ShowCastDialogStatus status);
 
   MediaRouterUI* ui() { return ui_.get(); }
 
@@ -115,6 +126,10 @@ class MediaRouterDialogControllerViews
   const raw_ptr<MediaRouterUIService> media_router_ui_service_;
 
   bool hide_media_button_for_testing_ = false;
+
+  base::CallbackListSubscription media_button_shown_subscription_;
+
+  base::ScopedClosureRunner fullscreen_blocker_;
 
   base::WeakPtrFactory<MediaRouterDialogControllerViews> weak_ptr_factory_{
       this};

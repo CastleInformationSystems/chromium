@@ -6,18 +6,23 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include "base/auto_reset.h"
+#include "base/check_deref.h"
 #include "base/command_line.h"
 #include "base/feature_list.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
+#include "base/notreached.h"
 #include "base/observer_list.h"
+#include "base/time/time.h"
 #include "build/build_config.h"
+#include "components/metrics/profile_metrics_service.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
 #include "components/signin/internal/identity_manager/account_tracker_service.h"
@@ -30,13 +35,17 @@
 #include "components/signin/public/base/signin_prefs.h"
 #include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/account_info.h"
-#include "components/sync/base/features.h"
 #include "google_apis/gaia/core_account_id.h"
 #include "google_apis/gaia/gaia_id.h"
 
 using signin::PrimaryAccountChangeEvent;
 
 namespace {
+
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+constexpr std::string_view kExplicitSigninDatatypeMigrationHistogram =
+    "Signin.ExplicitSigninDatatypeMigration";
+#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
 enum class InitializePrefState {
   kWithPrimaryAccountId_NotConsentedForSync = 0,
@@ -46,7 +55,9 @@ enum class InitializePrefState {
   kMaxValue = kEmptyPrimaryAccountId_ConsentedForSync,
 };
 
-void LogPrimaryAccountChangeMetrics(PrimaryAccountChangeEvent event_details) {
+void LogPrimaryAccountChangeMetrics(
+    PrimaryAccountChangeEvent event_details,
+    metrics::ProfileMetricsService* profile_metrics_service) {
   switch (event_details.GetEventTypeFor(signin::ConsentLevel::kSignin)) {
     case PrimaryAccountChangeEvent::Type::kNone:
       break;
@@ -60,14 +71,14 @@ void LogPrimaryAccountChangeMetrics(PrimaryAccountChangeEvent event_details) {
       }
 
       DCHECK(event_details.GetSetPrimaryAccountAccessPoint().has_value());
-      base::UmaHistogramEnumeration(
+      profile_metrics_service->UmaHistogramEnumeration(
           "Signin.SignIn.Completed",
           event_details.GetSetPrimaryAccountAccessPoint().value());
       break;
 
     case PrimaryAccountChangeEvent::Type::kCleared:
       DCHECK(event_details.GetClearPrimaryAccountSource().has_value());
-      base::UmaHistogramEnumeration(
+      profile_metrics_service->UmaHistogramEnumeration(
           "Signin.SignOut.Completed",
           event_details.GetClearPrimaryAccountSource().value());
       break;
@@ -79,14 +90,14 @@ void LogPrimaryAccountChangeMetrics(PrimaryAccountChangeEvent event_details) {
 
     case PrimaryAccountChangeEvent::Type::kSet:
       DCHECK(event_details.GetSetPrimaryAccountAccessPoint().has_value());
-      base::UmaHistogramEnumeration(
+      profile_metrics_service->UmaHistogramEnumeration(
           "Signin.SyncOptIn.Completed",
           event_details.GetSetPrimaryAccountAccessPoint().value());
       break;
 
     case PrimaryAccountChangeEvent::Type::kCleared:
       DCHECK(event_details.GetClearPrimaryAccountSource().has_value());
-      base::UmaHistogramEnumeration(
+      profile_metrics_service->UmaHistogramEnumeration(
           "Signin.SyncTurnOff.Completed",
           event_details.GetClearPrimaryAccountSource().value());
       break;
@@ -109,69 +120,6 @@ void LogPrimaryAccountPrefsOnInitialize(const std::string& pref_account_id,
             : InitializePrefState::kWithPrimaryAccountId_NotConsentedForSync);
   }
 }
-
-// Enabling bookmarks, reading lists and extensions of non-desktop platforms are
-// gated behind `syncer::kReplaceSyncPromosWithSignInPromos` and require no
-// changes to bookmarks/extensions explicit signin pref.
-#if BUILDFLAG(ENABLE_DICE_SUPPORT)
-bool ShouldEnableExtensionsExplicitBrowserSigninPrefForSignedInUser() {
-  // Returns true if extensions should be enabled for existing signed-in users
-  // with `syncer::kReplaceSyncPromosWithSignInPromos` enabled.
-  //
-  // Background: Originally (when syncer::kExplicitSigninForExtensions is OFF),
-  // all data types were enabled in transport mode for existing sessions during
-  // sync-to-signin migration. In the new behavior (when
-  // syncer::kExplicitSigninForExtensions is ON), extensions are disabled for
-  // existing sessions (requiring a new sign-in to be enabled). This function
-  // identifies users from the original migration group to ensure they maintain
-  // their existing behavior.
-  return switches::IsExtensionsExplicitBrowserSigninEnabled() &&
-         base::FeatureList::IsEnabled(
-             syncer::kReplaceSyncPromosWithSignInPromos) &&
-         !syncer::kExplicitSigninForExtensions.Get();
-}
-
-bool ShouldEnableBookmarksExplicitBrowserSigninPrefForSignedInUser() {
-  // Returns true if bookmarks should be enabled for existing signed-in users
-  // with `syncer::kReplaceSyncPromosWithSignInPromos` enabled.
-  //
-  // Background:Originally (when syncer::kExplicitSigninForExtensions is OFF),
-  // all data types were enabled in transport mode for existing sessions during
-  // sync-to-signin migration. In the new behavior (when
-  // syncer::kExplicitSigninForExtensions is ON), bookmarks are disabled for
-  // existing sessions (requiring a new sign-in to be enabled). This function
-  // identifies users from the original migration group to ensure they maintain
-  // their existing behavior.
-  return base::FeatureList::IsEnabled(
-             switches::kSyncEnableBookmarksInTransportMode) &&
-         base::FeatureList::IsEnabled(
-             syncer::kReplaceSyncPromosWithSignInPromos) &&
-         !syncer::kExplicitSigninForBookmarks.Get();
-}
-
-bool ShouldEnableExtensionExplicitBrowserSigninPrefOnSignIn(
-    signin_metrics::AccessPoint access_point) {
-  if (!switches::IsExtensionsExplicitBrowserSigninEnabled()) {
-    return false;
-  }
-  // For all user groups, for new sign-in enable extensions.
-  return access_point == signin_metrics::AccessPoint::kExtensionInstallBubble ||
-         base::FeatureList::IsEnabled(
-             syncer::kReplaceSyncPromosWithSignInPromos);
-}
-
-bool ShouldEnableBookmarksExplicitBrowserSigninPrefOnSignIn(
-    signin_metrics::AccessPoint access_point) {
-  if (!base::FeatureList::IsEnabled(
-          switches::kSyncEnableBookmarksInTransportMode)) {
-    return false;
-  }
-  // For all user groups, for new sign-in enable bookmarks.
-  return access_point == signin_metrics::AccessPoint::kBookmarkBubble ||
-         base::FeatureList::IsEnabled(
-             syncer::kReplaceSyncPromosWithSignInPromos);
-}
-#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
 }  // namespace
 
@@ -254,10 +202,12 @@ PrimaryAccountManager::PrimaryAccount::PrimaryAccount(
 PrimaryAccountManager::PrimaryAccountManager(
     SigninClient* client,
     ProfileOAuth2TokenService* token_service,
-    AccountTrackerService* account_tracker_service)
+    AccountTrackerService* account_tracker_service,
+    metrics::ProfileMetricsService* profile_metrics_service)
     : client_(client),
       token_service_(token_service),
-      account_tracker_service_(account_tracker_service) {
+      account_tracker_service_(account_tracker_service),
+      profile_metrics_service_(CHECK_DEREF(profile_metrics_service)) {
   DCHECK(client_);
   DCHECK(account_tracker_service_);
   ScopedPrefCommit scoped_pref_commit(client_->GetPrefs(),
@@ -290,6 +240,7 @@ PrimaryAccountManager::PrimaryAccountManager(
       SetPrimaryAccountInternal(account_info, /*consented_to_sync=*/true,
                                 scoped_pref_commit);
 
+#if !BUILDFLAG(IS_IOS)
       // Ensure that the last syncing account data is consistent with the
       // primary account. The last signed-in account data is written inside
       // SetPrimaryAccountInternal().
@@ -297,6 +248,7 @@ PrimaryAccountManager::PrimaryAccountManager(
                                    account_info.gaia.ToString());
       scoped_pref_commit.SetString(prefs::kGoogleServicesLastSyncingUsername,
                                    account_info.email);
+#endif  // !BUILDFLAG(IS_IOS)
     } else {
       SetPrimaryAccountInternal(account_info, /*consented_to_sync=*/false,
                                 scoped_pref_commit);
@@ -315,6 +267,17 @@ PrimaryAccountManager::PrimaryAccountManager(
     // opted in to sync.
     scoped_pref_commit.SetBoolean(prefs::kExplicitBrowserSignin, true);
   }
+
+  if (base::FeatureList::IsEnabled(switches::kRecordChromeLastSigninTime)) {
+    const GaiaId& primary_gaia_id = GetPrimaryAccount().account_info.gaia;
+    SigninPrefs signin_prefs(*prefs);
+    if (!primary_gaia_id.empty() &&
+        !signin_prefs.GetChromeLastSigninTime(primary_gaia_id).has_value()) {
+      signin_prefs.SetChromeLastSigninTime(primary_gaia_id, base::Time::Now());
+    }
+  } else {
+    SigninPrefs(*prefs).ClearAllChromeLastSigninTime();
+  }
 #endif
 
   // `prefs::kPrefsThemesSearchEnginesAccountStorageEnabled` is set for sync
@@ -330,38 +293,28 @@ PrimaryAccountManager::PrimaryAccountManager(
         prefs::kPrefsThemesSearchEnginesAccountStorageEnabled);
   }
 
-  SigninPrefs signin_prefs(*prefs);
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
   if (HasPrimaryAccount(signin::ConsentLevel::kSignin) &&
       !HasPrimaryAccount(signin::ConsentLevel::kSync)) {
-    if (ShouldEnableExtensionsExplicitBrowserSigninPrefForSignedInUser()) {
-      signin_prefs.SetExtensionsExplicitBrowserSignin(
-          GetPrimaryAccount().account_info.gaia, true);
-    }
+    SigninPrefs signin_prefs(*prefs);
+    base::UmaHistogramEnumeration(
+        kExplicitSigninDatatypeMigrationHistogram,
+        ExplicitSigninDatatypeMigrationState::kSignedIn);
 
-    if (ShouldEnableBookmarksExplicitBrowserSigninPrefForSignedInUser()) {
-      signin_prefs.SetBookmarksExplicitBrowserSignin(
-          GetPrimaryAccount().account_info.gaia, true);
+    if (signin_prefs.GetBookmarksExplicitBrowserSignin(
+            GetPrimaryAccount().account_info.gaia)) {
+      base::UmaHistogramEnumeration(
+          kExplicitSigninDatatypeMigrationHistogram,
+          ExplicitSigninDatatypeMigrationState::kSignedInWithExplicitBookmarks);
+    }
+    if (signin_prefs.GetExtensionsExplicitBrowserSignin(
+            GetPrimaryAccount().account_info.gaia)) {
+      base::UmaHistogramEnumeration(kExplicitSigninDatatypeMigrationHistogram,
+                                    ExplicitSigninDatatypeMigrationState::
+                                        kSignedInWithExplicitExtensions);
     }
   }
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
-
-  std::vector<AccountInfo> accounts_in_tracker_service =
-      account_tracker_service_->GetAccounts();
-
-  for (const auto& account : accounts_in_tracker_service) {
-    // Clear the extensions explicit sign in pref if the feature flag is not
-    // enabled.
-    if (!switches::IsExtensionsExplicitBrowserSigninEnabled()) {
-      signin_prefs.SetExtensionsExplicitBrowserSignin(account.gaia, false);
-    }
-    // Clear the bookmarks explicit sign in pref if the feature flag is not
-    // enabled.
-    if (!base::FeatureList::IsEnabled(
-            switches::kSyncEnableBookmarksInTransportMode)) {
-      signin_prefs.SetBookmarksExplicitBrowserSignin(account.gaia, false);
-    }
-  }
 
   // It is important to only load credentials after starting to observe the
   // token service.
@@ -374,10 +327,12 @@ PrimaryAccountManager::~PrimaryAccountManager() = default;
 
 // static
 void PrimaryAccountManager::RegisterProfilePrefs(PrefRegistrySimple* registry) {
+#if !BUILDFLAG(IS_IOS)
   registry->RegisterStringPref(prefs::kGoogleServicesLastSyncingGaiaId,
                                std::string());
   registry->RegisterStringPref(prefs::kGoogleServicesLastSyncingUsername,
                                std::string());
+#endif  // !BUILDFLAG(IS_IOS)
   registry->RegisterStringPref(prefs::kGoogleServicesLastSignedInUsername,
                                std::string());
   registry->RegisterStringPref(prefs::kGoogleServicesAccountId, std::string());
@@ -425,11 +380,12 @@ void PrimaryAccountManager::PrepareToLoadPrefs() {
   if (!pref_account_id.empty()) {
     if (account_tracker_service_->GetMigrationState() ==
         AccountTrackerService::MIGRATION_IN_PROGRESS) {
-      CoreAccountInfo account_info =
+      AccountInfo account_info =
           account_tracker_service_->FindAccountInfoByEmail(pref_account_id);
-      // |account_info.gaia| could be empty if |account_id| is already gaia id.
-      if (!account_info.gaia.empty()) {
-        pref_account_id = account_info.gaia.ToString();
+      // |account_info.GetGaiaId()| could be empty if |account_id| is already
+      // gaia id.
+      if (!account_info.GetGaiaId().empty()) {
+        pref_account_id = account_info.GetGaiaId().ToString();
         prefs->SetString(prefs::kGoogleServicesAccountId, pref_account_id);
       }
     }
@@ -450,7 +406,7 @@ PrimaryAccountManager::GetOrRestorePrimaryAccountInfoOnInitialize(
   CHECK(!account_id.empty());
 
   CoreAccountInfo account_info =
-      account_tracker_service_->GetAccountInfo(account_id);
+      account_tracker_service_->GetAccountInfo(account_id).GetCoreAccountInfo();
   if (!account_info.IsEmpty()) {
     return std::make_pair(account_info,
                           InitializeAccountInfoState::kAccountInfoAvailable);
@@ -462,6 +418,9 @@ PrimaryAccountManager::GetOrRestorePrimaryAccountInfoOnInitialize(
                               kEmptyAccountInfo_RestoreFailedNotSyncConsented);
   }
 
+#if BUILDFLAG(IS_IOS)
+  NOTREACHED();
+#else
   PrefService* prefs = client_->GetPrefs();
   const GaiaId last_syncing_gaia_id =
       GaiaId(prefs->GetString(prefs::kGoogleServicesLastSyncingGaiaId));
@@ -492,9 +451,11 @@ PrimaryAccountManager::GetOrRestorePrimaryAccountInfoOnInitialize(
           last_syncing_gaia_id, last_syncing_email,
           signin_metrics::AccessPoint::kRestorePrimaryAccountOnProfileLoad));
 
-  return std::make_pair(account_tracker_service_->GetAccountInfo(account_id),
-                        InitializeAccountInfoState::
-                            kEmptyAccountInfo_RestoreSuccessFromLastSyncInfo);
+  return std::make_pair(
+      account_tracker_service_->GetAccountInfo(account_id).GetCoreAccountInfo(),
+      InitializeAccountInfoState::
+          kEmptyAccountInfo_RestoreSuccessFromLastSyncInfo);
+#endif  // BUILDFLAG(IS_IOS)
 }
 
 const PrimaryAccountManager::PrimaryAccount&
@@ -600,6 +561,7 @@ void PrimaryAccountManager::SetSyncPrimaryAccountInternal(
   SetPrimaryAccountInternal(account_info, /*consented_to_sync=*/true,
                             scoped_pref_commit);
 
+#if !BUILDFLAG(IS_IOS)
   // Go ahead and update the last signed in account info here as well. Once a
   // user is signed in the corresponding preferences should match. Doing it here
   // as opposed to on signin allows us to catch the upgrade scenario.
@@ -607,6 +569,7 @@ void PrimaryAccountManager::SetSyncPrimaryAccountInternal(
                                account_info.gaia.ToString());
   scoped_pref_commit.SetString(prefs::kGoogleServicesLastSyncingUsername,
                                account_info.email);
+#endif  // !BUILDFLAG(IS_IOS)
 }
 
 void PrimaryAccountManager::SetPrimaryAccountInternal(
@@ -645,7 +608,8 @@ void PrimaryAccountManager::UpdatePrimaryAccountInfo() {
   CHECK(!primary_account_id.empty());
 
   const CoreAccountInfo updated_account_info =
-      account_tracker_service_->GetAccountInfo(primary_account_id);
+      account_tracker_service_->GetAccountInfo(primary_account_id)
+          .GetCoreAccountInfo();
   CHECK_EQ(primary_account_id, updated_account_info.account_id);
 
   // Calling SetPrimaryAccountInternal() is avoided in this case as the
@@ -679,6 +643,38 @@ void PrimaryAccountManager::RevokeSyncConsent(
     signin_metrics::ProfileSignout signout_source_metric) {
   StartSignOut(signout_source_metric, RemoveAccountsOption::kKeepAllAccounts);
 }
+
+bool PrimaryAccountManager::IsCallingPrimaryAccountObservers() const {
+  return is_calling_primary_account_observers_;
+}
+
+#if BUILDFLAG(IS_IOS)
+bool PrimaryAccountManager::IsBatchOfPrimaryAccountChangesInProgress() const {
+  return batch_of_primary_account_changes_in_progress_;
+}
+
+base::ScopedClosureRunner
+PrimaryAccountManager::StartBatchOfPrimaryAccountChanges() {
+  CHECK(!batch_of_primary_account_changes_in_progress_);
+  batch_of_primary_account_changes_in_progress_ = true;
+  return base::ScopedClosureRunner(
+      base::BindOnce(&PrimaryAccountManager::BatchOfPrimaryAccountChangesDone,
+                     weak_factory_.GetWeakPtr()));
+}
+
+void PrimaryAccountManager::BatchOfPrimaryAccountChangesDone() {
+  CHECK(batch_of_primary_account_changes_in_progress_);
+  batch_of_primary_account_changes_in_progress_ = false;
+  FireOnEndBatchOfPrimaryAccountChanges();
+}
+
+void PrimaryAccountManager::FireOnEndBatchOfPrimaryAccountChanges() {
+  CHECK(!batch_of_primary_account_changes_in_progress_);
+  for (Observer& observer : observers_) {
+    observer.OnEndBatchOfPrimaryAccountChanges();
+  }
+}
+#endif  // BUILDFLAG(IS_IOS)
 
 void PrimaryAccountManager::StartSignOut(
     signin_metrics::ProfileSignout signout_source_metric,
@@ -776,11 +772,8 @@ void PrimaryAccountManager::SetExplicitBrowserSigninPrefs(
       return;
     case PrimaryAccountChangeEvent::Type::kSet:
       CHECK(event_details.GetSetPrimaryAccountAccessPoint().has_value());
-      if (base::FeatureList::IsEnabled(
-              syncer::kReplaceSyncPromosWithSignInPromos)) {
-        scoped_pref_commit.SetBoolean(
-            prefs::kPrimaryAccountSetAfterSigninMigration, true);
-      }
+      scoped_pref_commit.SetBoolean(
+          prefs::kPrimaryAccountSetAfterSigninMigration, true);
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
       signin_metrics::AccessPoint access_point =
@@ -812,36 +805,28 @@ void PrimaryAccountManager::SetExplicitBrowserSigninPrefs(
       }
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
-      if (ShouldEnableExtensionExplicitBrowserSigninPrefOnSignIn(
-              access_point)) {
-        // Record an opt in for the extensions explicit signin feature and use
-        // the existing pref to determine if it's a new or existing opt in.
-        bool is_new_opt_in =
-            !SigninPrefs(*client_->GetPrefs())
-                 .GetExtensionsExplicitBrowserSignin(current_gaia_id);
+      // Record an opt in for the extensions explicit signin feature and use
+      // the existing pref to determine if it's a new or existing opt in.
+      bool is_new_opt_in =
+          !SigninPrefs(*client_->GetPrefs())
+               .GetExtensionsExplicitBrowserSignin(current_gaia_id);
 
-        if (access_point ==
-            signin_metrics::AccessPoint::kExtensionInstallBubble) {
-          base::UmaHistogramBoolean(
-              "Signin.Extensions.ExplicitSigninFromExtensionInstallBubble",
-              is_new_opt_in);
-        }
+      if (access_point ==
+          signin_metrics::AccessPoint::kExtensionInstallBubble) {
         base::UmaHistogramBoolean(
-            "Signin.Extensions.ExplicitSigninFromAnyAccessPoint",
+            "Signin.Extensions.ExplicitSigninFromExtensionInstallBubble",
             is_new_opt_in);
-        SigninPrefs(*client_->GetPrefs())
-            .SetExtensionsExplicitBrowserSignin(current_gaia_id, true);
       }
+      base::UmaHistogramBoolean(
+          "Signin.Extensions.ExplicitSigninFromAnyAccessPoint", is_new_opt_in);
+      SigninPrefs(*client_->GetPrefs())
+          .SetExtensionsExplicitBrowserSignin(current_gaia_id, true);
 
-      if (ShouldEnableBookmarksExplicitBrowserSigninPrefOnSignIn(
-              access_point)) {
-        // Record an explicit signin for bookmarks for this account only. This
-        // should happen for every new sign in if `kExplicitSigninForBookmarks`
-        // is enabled, as this pref will be used to determine whether users are
-        // eligible for account storage or not.
-        SigninPrefs(*client_->GetPrefs())
-            .SetBookmarksExplicitBrowserSignin(current_gaia_id, true);
-      }
+      // Record an explicit signin for bookmarks for this account only. This
+      // should happen for every new sign in, as this pref will be used to
+      // determine whether users are eligible for account storage or not.
+      SigninPrefs(*client_->GetPrefs())
+          .SetBookmarksExplicitBrowserSignin(current_gaia_id, true);
 #endif  //  BUILDFLAG(ENABLE_DICE_SUPPORT)
   }
 
@@ -881,24 +866,45 @@ void PrimaryAccountManager::FirePrimaryAccountChanged(
              PrimaryAccountChangeEvent::Type::kNone)
       << "PrimaryAccountChangeEvent with no change: " << event_details;
 
-  LogPrimaryAccountChangeMetrics(event_details);
+  LogPrimaryAccountChangeMetrics(event_details,
+                                 &profile_metrics_service_.get());
 
   SetExplicitBrowserSigninPrefs(event_details, scoped_pref_commit);
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
-  if (event_details.GetEventTypeFor(signin::ConsentLevel::kSignin) ==
-      PrimaryAccountChangeEvent::Type::kCleared) {
-    SigninPrefs(*client_->GetPrefs())
-        .SetChromeLastSignoutTime(previous_state.primary_account.gaia,
-                                  base::Time::Now());
+  switch (event_details.GetEventTypeFor(signin::ConsentLevel::kSignin)) {
+    case PrimaryAccountChangeEvent::Type::kNone:
+      break;
+    case PrimaryAccountChangeEvent::Type::kSet:
+      if (base::FeatureList::IsEnabled(switches::kRecordChromeLastSigninTime)) {
+        SigninPrefs(*client_->GetPrefs())
+            .SetChromeLastSigninTime(current_state.primary_account.gaia,
+                                     base::Time::Now());
+      }
+      break;
+    case PrimaryAccountChangeEvent::Type::kCleared:
+      SigninPrefs(*client_->GetPrefs())
+          .SetChromeLastSignoutTime(previous_state.primary_account.gaia,
+                                    base::Time::Now());
+      break;
   }
 #endif
 
-  client_->OnPrimaryAccountChanged(event_details);
+  {
+    base::AutoReset<bool> calling_primary_account_observers(
+        &is_calling_primary_account_observers_, true);
 
-  for (Observer& observer : observers_) {
-    observer.OnPrimaryAccountChanged(event_details);
+    client_->OnPrimaryAccountChanged(event_details);
+
+    for (Observer& observer : observers_) {
+      observer.OnPrimaryAccountChanged(event_details);
+    }
   }
+#if BUILDFLAG(IS_IOS)
+  if (!batch_of_primary_account_changes_in_progress_) {
+    FireOnEndBatchOfPrimaryAccountChanges();
+  }
+#endif  // BUILDFLAG(IS_IOS)
 }
 
 void PrimaryAccountManager::OnRefreshTokensLoaded() {
@@ -921,11 +927,11 @@ void PrimaryAccountManager::OnRefreshTokensLoaded() {
     const CoreAccountId primary_account_id_ =
         GetPrimaryAccountId(signin::ConsentLevel::kSignin);
     for (const auto& account : accounts_in_tracker_service) {
-      if (primary_account_id_ != account.account_id &&
-          !token_service_->RefreshTokenIsAvailable(account.account_id)) {
+      if (primary_account_id_ != account.GetAccountId() &&
+          !token_service_->RefreshTokenIsAvailable(account.GetAccountId())) {
         VLOG(0) << "Removed account from account tracker service: "
-                << account.account_id;
-        account_tracker_service_->RemoveAccount(account.account_id);
+                << account.GetAccountId();
+        account_tracker_service_->RemoveAccount(account.GetAccountId());
       }
     }
   }

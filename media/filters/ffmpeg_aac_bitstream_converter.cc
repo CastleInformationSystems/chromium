@@ -2,13 +2,11 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "media/filters/ffmpeg_aac_bitstream_converter.h"
 
+#include <algorithm>
+
+#include "base/containers/span.h"
 #include "base/logging.h"
 #include "media/ffmpeg/ffmpeg_common.h"
 
@@ -17,26 +15,25 @@ namespace media {
 namespace {
 
 // Creates an ADTS header and stores in |hdr|
-// Assumes |hdr| points to an array of length |kAdtsHeaderSize|
 // Returns false if parameter values are for an unsupported configuration.
-bool GenerateAdtsHeader(int codec,
-                        int layer,
-                        int audio_profile,
-                        int sample_rate_index,
-                        int private_stream,
-                        int channel_configuration,
-                        int originality,
-                        int home,
-                        int copyrighted_stream,
-                        int copyright_start,
-                        int frame_length,
-                        int buffer_fullness,
-                        int number_of_frames_minus_one,
-                        uint8_t* hdr) {
+bool GenerateAdtsHeader(
+    int codec,
+    int layer,
+    int audio_profile,
+    int sample_rate_index,
+    int private_stream,
+    int channel_configuration,
+    int originality,
+    int home,
+    int copyrighted_stream,
+    int copyright_start,
+    int frame_length,
+    int buffer_fullness,
+    int number_of_frames_minus_one,
+    base::span<uint8_t, FFmpegAACBitstreamConverter::kAdtsHeaderSize> hdr) {
   DCHECK_EQ(codec, AV_CODEC_ID_AAC);
 
-  memset(reinterpret_cast<void *>(hdr), 0,
-         FFmpegAACBitstreamConverter::kAdtsHeaderSize);
+  std::ranges::fill(hdr, 0);
   // Ref: http://wiki.multimedia.cx/index.php?title=ADTS
   // ADTS header structure is the following
   // AAAAAAAA  AAAABCCD  EEFFFFGH  HHIJKLMM  MMMMMMMM  MMMOOOOO  OOOOOOPP
@@ -158,25 +155,18 @@ bool GenerateAdtsHeader(int codec,
 
   return true;
 }
-
 }
 
 FFmpegAACBitstreamConverter::FFmpegAACBitstreamConverter(
     AVCodecParameters* stream_codec_parameters)
-    : stream_codec_parameters_(stream_codec_parameters),
-      header_generated_(false),
-      codec_(),
-      audio_profile_(),
-      sample_rate_index_(),
-      channel_configuration_(),
-      frame_length_() {
+    : stream_codec_parameters_(stream_codec_parameters) {
   CHECK(stream_codec_parameters_);
 }
 
 FFmpegAACBitstreamConverter::~FFmpegAACBitstreamConverter() = default;
 
 bool FFmpegAACBitstreamConverter::ConvertPacket(AVPacket* packet) {
-  if (packet == nullptr || !packet->data) {
+  if (packet == nullptr || !packet->data || packet->size <= 0) {
     return false;
   }
 
@@ -190,9 +180,10 @@ bool FFmpegAACBitstreamConverter::ConvertPacket(AVPacket* packet) {
     DLOG(ERROR) << "extradata too small to contain MP4A header";
     return false;
   }
+  base::span<const uint8_t> extradata =
+      AVCodecParametersExtraDataToSpan(stream_codec_parameters_.get());
   int sample_rate_index =
-      ((stream_codec_parameters_->extradata[0] & 0x07) << 1) |
-      ((stream_codec_parameters_->extradata[1] & 0x80) >> 7);
+      ((extradata[0] & 0x07) << 1) | ((extradata[1] & 0x80) >> 7);
   if (sample_rate_index > 12) {
     sample_rate_index = 4;
   }
@@ -233,9 +224,10 @@ bool FFmpegAACBitstreamConverter::ConvertPacket(AVPacket* packet) {
   if (av_new_packet(&dest_packet, header_plus_packet_size) != 0)
     return false;  // Memory allocation failure.
 
-  memcpy(dest_packet.data, hdr_, kAdtsHeaderSize);
-  memcpy(reinterpret_cast<void*>(dest_packet.data + kAdtsHeaderSize),
-         reinterpret_cast<void*>(packet->data), packet->size);
+  auto [dest_header, dest_payload] =
+      AVPacketData(dest_packet).split_at<kAdtsHeaderSize>();
+  dest_header.copy_from_nonoverlapping(hdr_);
+  dest_payload.copy_from_nonoverlapping(AVPacketData(*packet));
 
   // This is a bit tricky: since the interface does not allow us to replace
   // the pointer of the old packet with a new one, we will initially copy the
@@ -246,7 +238,7 @@ bool FFmpegAACBitstreamConverter::ConvertPacket(AVPacket* packet) {
   av_packet_unref(packet);
 
   // Finally, replace the values in the input packet.
-  memcpy(packet, &dest_packet, sizeof(*packet));
+  *packet = dest_packet;
   return true;
 }
 

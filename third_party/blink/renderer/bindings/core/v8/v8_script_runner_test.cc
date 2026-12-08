@@ -7,11 +7,14 @@
 #include "base/location.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/tracing/trace_event_analyzer.h"
+#include "base/test/tracing/trace_test_utils.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/platform/scheduler/test/renderer_scheduler_test_support.h"
 #include "third_party/blink/renderer/bindings/core/v8/referrer_script_info.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_cache_consumer_client.h"
+#include "third_party/blink/renderer/bindings/core/v8/script_evaluation_result.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_testing.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_code_cache.h"
@@ -25,9 +28,9 @@
 #include "third_party/blink/renderer/platform/loader/fetch/webui_bundled_cached_metadata_handler.h"
 #include "third_party/blink/renderer/platform/testing/task_environment.h"
 #include "third_party/blink/renderer/platform/testing/testing_platform_support.h"
-#include "third_party/blink/renderer/platform/testing/testing_platform_support_with_mock_scheduler.h"
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "third_party/blink/renderer/platform/weborigin/scheme_registry.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_utf8_adaptor.h"
 #include "third_party/blink/renderer/platform/wtf/text/text_encoding.h"
 #include "v8/include/v8.h"
@@ -51,10 +54,10 @@ class V8ScriptRunnerTest : public testing::Test {
     // Simple function for testing. Note:
     // - Add counter to trick V8 code cache.
     // - Pad counter to 1000 digits, to trick minimal cacheability threshold.
-    return String::Format("a = function() { 1 + 1; } // %01000d\n", counter_);
+    return Format("a = function() {{ 1 + 1; }} // {:01000d}\n", counter_);
   }
   String DifferentCode() const {
-    return String::Format("a = function() { 1 + 12; } // %01000d\n", counter_);
+    return Format("a = function() {{ 1 + 12; }} // {:01000d}\n", counter_);
   }
   KURL Url() const { return KURL(StrCat({url_, String::Number(counter_)})); }
   unsigned TagForCodeCache(CachedMetadataHandler* cache_handler) const {
@@ -203,8 +206,8 @@ class V8ScriptRunnerTest : public testing::Test {
  protected:
   static int counter_;
   String url_ = "http://bla.com/bla";
-  test::TaskEnvironment task_environment_;
   base::test::ScopedFeatureList feature_list_;
+  test::TaskEnvironment task_environment_;
   base::RunLoop run_loop_;
 };
 
@@ -277,7 +280,7 @@ TEST_F(V8ScriptRunnerTest, consumeCodeOption) {
   V8CodeCache::ProduceCacheOptions produce_cache_options;
   v8::ScriptCompiler::NoCacheReason no_cache_reason;
   std::tie(compile_options, produce_cache_options, no_cache_reason) =
-      V8CodeCache::GetCompileOptions(mojom::blink::V8CacheOptions::kDefault,
+      V8CodeCache::GetCompileOptions(mojom::blink::V8CacheOptions::kCode,
                                      *classic_script);
   EXPECT_EQ(produce_cache_options,
             V8CodeCache::ProduceCacheOptions::kNoProduceCache);
@@ -298,7 +301,7 @@ TEST_F(V8ScriptRunnerTest, produceAndConsumeCodeOption) {
   // Cold run - should set the timestamp.
   EXPECT_TRUE(CompileScript(scope.GetIsolate(), scope.GetScriptState(),
                             *classic_script,
-                            mojom::blink::V8CacheOptions::kDefault));
+                            mojom::blink::V8CacheOptions::kCode));
   EXPECT_TRUE(cache_handler->GetCachedMetadata(TagForTimeStamp(cache_handler)));
   EXPECT_FALSE(
       cache_handler->GetCachedMetadata(TagForCodeCache(cache_handler)));
@@ -306,7 +309,7 @@ TEST_F(V8ScriptRunnerTest, produceAndConsumeCodeOption) {
   // Warm run - should produce code cache.
   EXPECT_TRUE(CompileScript(scope.GetIsolate(), scope.GetScriptState(),
                             *classic_script,
-                            mojom::blink::V8CacheOptions::kDefault));
+                            mojom::blink::V8CacheOptions::kCode));
   EXPECT_TRUE(cache_handler->GetCachedMetadata(TagForCodeCache(cache_handler)));
 
   // Hot run - should consume code cache.
@@ -314,7 +317,7 @@ TEST_F(V8ScriptRunnerTest, produceAndConsumeCodeOption) {
   V8CodeCache::ProduceCacheOptions produce_cache_options;
   v8::ScriptCompiler::NoCacheReason no_cache_reason;
   std::tie(compile_options, produce_cache_options, no_cache_reason) =
-      V8CodeCache::GetCompileOptions(mojom::blink::V8CacheOptions::kDefault,
+      V8CodeCache::GetCompileOptions(mojom::blink::V8CacheOptions::kCode,
                                      *classic_script);
   EXPECT_EQ(produce_cache_options,
             V8CodeCache::ProduceCacheOptions::kNoProduceCache);
@@ -335,7 +338,7 @@ TEST_F(V8ScriptRunnerTest, cacheDataTypeMismatch) {
       cache_handler->GetCachedMetadata(TagForTimeStamp(cache_handler)));
   EXPECT_TRUE(CompileScript(scope.GetIsolate(), scope.GetScriptState(),
                             *classic_script,
-                            mojom::blink::V8CacheOptions::kDefault));
+                            mojom::blink::V8CacheOptions::kCode));
   EXPECT_TRUE(cache_handler->GetCachedMetadata(TagForTimeStamp(cache_handler)));
   EXPECT_FALSE(
       cache_handler->GetCachedMetadata(TagForCodeCache(cache_handler)));
@@ -360,7 +363,7 @@ TEST_F(V8ScriptRunnerTest, successfulCodeCacheWithHashing) {
   // Cold run - should set the timestamp.
   EXPECT_TRUE(CompileScript(scope.GetIsolate(), scope.GetScriptState(),
                             *classic_script,
-                            mojom::blink::V8CacheOptions::kDefault));
+                            mojom::blink::V8CacheOptions::kCode));
   EXPECT_TRUE(cache_handler->GetCachedMetadata(TagForTimeStamp(cache_handler)));
   EXPECT_FALSE(
       cache_handler->GetCachedMetadata(TagForCodeCache(cache_handler)));
@@ -368,7 +371,7 @@ TEST_F(V8ScriptRunnerTest, successfulCodeCacheWithHashing) {
   // Warm run - should produce code cache.
   EXPECT_TRUE(CompileScript(scope.GetIsolate(), scope.GetScriptState(),
                             *classic_script,
-                            mojom::blink::V8CacheOptions::kDefault));
+                            mojom::blink::V8CacheOptions::kCode));
   EXPECT_TRUE(cache_handler->GetCachedMetadata(TagForCodeCache(cache_handler)));
 
   // Hot run - should consume code cache.
@@ -376,7 +379,7 @@ TEST_F(V8ScriptRunnerTest, successfulCodeCacheWithHashing) {
   V8CodeCache::ProduceCacheOptions produce_cache_options;
   v8::ScriptCompiler::NoCacheReason no_cache_reason;
   std::tie(compile_options, produce_cache_options, no_cache_reason) =
-      V8CodeCache::GetCompileOptions(mojom::blink::V8CacheOptions::kDefault,
+      V8CodeCache::GetCompileOptions(mojom::blink::V8CacheOptions::kCode,
                                      *classic_script);
   EXPECT_EQ(produce_cache_options,
             V8CodeCache::ProduceCacheOptions::kNoProduceCache);
@@ -410,7 +413,7 @@ TEST_F(V8ScriptRunnerTest, codeCacheWithFailedHashCheck) {
   // Cold run - should set the timestamp.
   EXPECT_TRUE(CompileScript(scope.GetIsolate(), scope.GetScriptState(),
                             *classic_script_1,
-                            mojom::blink::V8CacheOptions::kDefault));
+                            mojom::blink::V8CacheOptions::kCode));
   EXPECT_TRUE(cache_handler_1->GetCachedMetadata(
       TagForTimeStamp(cache_handler_1),
       CachedMetadataHandler::kCrashIfUnchecked));
@@ -431,7 +434,7 @@ TEST_F(V8ScriptRunnerTest, codeCacheWithFailedHashCheck) {
   // Warm run - should produce code cache.
   EXPECT_TRUE(CompileScript(scope.GetIsolate(), scope.GetScriptState(),
                             *classic_script_2,
-                            mojom::blink::V8CacheOptions::kDefault));
+                            mojom::blink::V8CacheOptions::kCode));
   EXPECT_TRUE(cache_handler_2->GetCachedMetadata(
       TagForCodeCache(cache_handler_2),
       CachedMetadataHandler::kCrashIfUnchecked));
@@ -451,7 +454,7 @@ TEST_F(V8ScriptRunnerTest, codeCacheWithFailedHashCheck) {
   // be updated back to a timestamp like it would during a cold run.
   EXPECT_TRUE(CompileScript(scope.GetIsolate(), scope.GetScriptState(),
                             *classic_script_3,
-                            mojom::blink::V8CacheOptions::kDefault));
+                            mojom::blink::V8CacheOptions::kCode));
   EXPECT_TRUE(cache_handler_3->GetCachedMetadata(
       TagForTimeStamp(cache_handler_3),
       CachedMetadataHandler::kCrashIfUnchecked));
@@ -473,7 +476,7 @@ TEST_F(V8ScriptRunnerTest, codeCacheWithFailedHashCheck) {
   // content has changed again.
   EXPECT_TRUE(CompileScript(scope.GetIsolate(), scope.GetScriptState(),
                             *classic_script_4,
-                            mojom::blink::V8CacheOptions::kDefault));
+                            mojom::blink::V8CacheOptions::kCode));
   EXPECT_TRUE(cache_handler_4->GetCachedMetadata(
       TagForTimeStamp(cache_handler_4),
       CachedMetadataHandler::kCrashIfUnchecked));
@@ -523,7 +526,9 @@ TEST_F(V8ScriptRunnerTest, successfulOffThreadCodeCache) {
   auto* consumer_client = MakeGarbageCollected<StubScriptCacheConsumerClient>(
       run_loop_.QuitClosure());
   classic_script->CacheConsumer()->NotifyClientWaiting(
-      consumer_client, classic_script,
+      consumer_client, classic_script->CacheHandler(),
+      V8String(scope.GetIsolate(), classic_script->SourceText()),
+      classic_script->CreateScriptOrigin(scope.GetIsolate()),
       scheduler::GetSingleThreadTaskRunnerForTesting());
 
   // Wait until the ScriptCacheConsumer completes. ScriptCacheConsumer will
@@ -719,7 +724,9 @@ TEST_F(V8ScriptRunnerTest, discardOffThreadCodeCacheWithDifferentSource) {
   auto* consumer_client = MakeGarbageCollected<StubScriptCacheConsumerClient>(
       run_loop_.QuitClosure());
   classic_script->CacheConsumer()->NotifyClientWaiting(
-      consumer_client, classic_script,
+      consumer_client, classic_script->CacheHandler(),
+      V8String(scope.GetIsolate(), classic_script->SourceText()),
+      classic_script->CreateScriptOrigin(scope.GetIsolate()),
       scheduler::GetSingleThreadTaskRunnerForTesting());
 
   // Wait until the ScriptCacheConsumer completes. ScriptCacheConsumer will
@@ -731,7 +738,7 @@ TEST_F(V8ScriptRunnerTest, discardOffThreadCodeCacheWithDifferentSource) {
   V8CodeCache::ProduceCacheOptions produce_cache_options;
   v8::ScriptCompiler::NoCacheReason no_cache_reason;
   std::tie(compile_options, produce_cache_options, no_cache_reason) =
-      V8CodeCache::GetCompileOptions(mojom::blink::V8CacheOptions::kDefault,
+      V8CodeCache::GetCompileOptions(mojom::blink::V8CacheOptions::kCode,
                                      *classic_script);
   EXPECT_EQ(produce_cache_options,
             V8CodeCache::ProduceCacheOptions::kNoProduceCache);
@@ -765,7 +772,9 @@ TEST_F(V8ScriptRunnerTest, discardOffThreadCodeCacheWithBitCorruption) {
   auto* consumer_client = MakeGarbageCollected<StubScriptCacheConsumerClient>(
       run_loop_.QuitClosure());
   classic_script->CacheConsumer()->NotifyClientWaiting(
-      consumer_client, classic_script,
+      consumer_client, classic_script->CacheHandler(),
+      V8String(scope.GetIsolate(), classic_script->SourceText()),
+      classic_script->CreateScriptOrigin(scope.GetIsolate()),
       scheduler::GetSingleThreadTaskRunnerForTesting());
 
   // Wait until the ScriptCacheConsumer completes. ScriptCacheConsumer will
@@ -777,7 +786,7 @@ TEST_F(V8ScriptRunnerTest, discardOffThreadCodeCacheWithBitCorruption) {
   V8CodeCache::ProduceCacheOptions produce_cache_options;
   v8::ScriptCompiler::NoCacheReason no_cache_reason;
   std::tie(compile_options, produce_cache_options, no_cache_reason) =
-      V8CodeCache::GetCompileOptions(mojom::blink::V8CacheOptions::kDefault,
+      V8CodeCache::GetCompileOptions(mojom::blink::V8CacheOptions::kCode,
                                      *classic_script);
   EXPECT_EQ(produce_cache_options,
             V8CodeCache::ProduceCacheOptions::kNoProduceCache);
@@ -788,6 +797,69 @@ TEST_F(V8ScriptRunnerTest, discardOffThreadCodeCacheWithBitCorruption) {
                             produce_cache_options));
   // Code cache should have been cleared after being rejected.
   EXPECT_FALSE(V8CodeCache::HasCodeCache(resource->CacheHandler()));
+}
+
+TEST_F(V8ScriptRunnerTest, TraceScriptIdAndNestedCallFunctionAttribution) {
+  base::test::TracingEnvironment tracing_environment;
+  V8TestingScope scope;
+  v8::Isolate* isolate = scope.GetIsolate();
+  ScriptState* script_state = scope.GetScriptState();
+  ExecutionContext* execution_context = ExecutionContext::From(script_state);
+
+  trace_analyzer::Start("v8");
+
+  String source_code =
+      "function myNestedCallback() { return 42; }\n"
+      "myNestedCallback;\n";
+  ClassicScript* classic_script =
+      ClassicScript::Create(source_code, Url(), Url(), ScriptFetchOptions(),
+                            ScriptSourceLocationType::kInline);
+  ScriptEvaluationResult eval_result =
+      classic_script->RunScriptOnScriptStateAndReturnValue(script_state);
+  ASSERT_EQ(eval_result.GetResultType(),
+            ScriptEvaluationResult::ResultType::kSuccess);
+  ASSERT_TRUE(eval_result.GetSuccessValue()->IsFunction());
+  v8::Local<v8::Function> callback_fn =
+      eval_result.GetSuccessValue().As<v8::Function>();
+  int expected_script_id = callback_fn->ScriptId();
+  EXPECT_GT(expected_script_id, 0);
+
+  // Invoke V8ScriptRunner::CallFunction at nested microtask depth (depth > 0).
+  {
+    v8::MicrotasksScope nested_scope(isolate,
+                                     ToMicrotaskQueue(execution_context),
+                                     v8::MicrotasksScope::kDoNotRunMicrotasks);
+    v8::MaybeLocal<v8::Value> call_result = V8ScriptRunner::CallFunction(
+        callback_fn, execution_context, scope.GetContext()->Global(), 0,
+        nullptr, isolate);
+    EXPECT_FALSE(call_result.IsEmpty());
+  }
+
+  auto analyzer = trace_analyzer::Stop();
+
+  // 1. Verify v8.run has scriptId matching the compiled script.
+  trace_analyzer::TraceEventVector run_events;
+  analyzer->FindEvents(trace_analyzer::Query::EventNameIs("v8.run"),
+                       &run_events);
+  ASSERT_FALSE(run_events.empty());
+  EXPECT_EQ(run_events.back()->GetKnownArgAsInt("scriptId"),
+            expected_script_id);
+
+  // 2. Verify nested v8.callFunction (depth > 0) has scriptId, startPosition,
+  // and data.functionName.
+  trace_analyzer::TraceEventVector call_events;
+  analyzer->FindEvents(trace_analyzer::Query::EventNameIs("v8.callFunction"),
+                       &call_events);
+  ASSERT_FALSE(call_events.empty());
+  const trace_analyzer::TraceEvent* call_event = call_events.back();
+  EXPECT_EQ(call_event->GetKnownArgAsInt("scriptId"), expected_script_id);
+  EXPECT_EQ(call_event->GetKnownArgAsInt("startPosition"),
+            callback_fn->GetScriptStartPosition());
+  ASSERT_TRUE(call_event->HasDictArg("data"));
+  auto call_data = call_event->GetKnownArgAsDict("data");
+  const std::string* call_fn_name = call_data.FindString("functionName");
+  ASSERT_NE(call_fn_name, nullptr);
+  EXPECT_EQ(*call_fn_name, "myNestedCallback");
 }
 
 }  // namespace

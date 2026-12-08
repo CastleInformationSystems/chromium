@@ -6,6 +6,7 @@
 
 #include <utility>
 
+#include "base/check_deref.h"
 #include "base/feature_list.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/rand_util.h"
@@ -172,11 +173,12 @@ KURL GetBestFitImageURL(const Document& document,
                         const KURL& href,
                         const String& image_srcset,
                         const String& image_sizes) {
-  float source_size = SizesAttributeParser(media_values, image_sizes,
-                                           document.GetExecutionContext())
-                          .Size();
+  SizesAttributeParser sizes_parser(media_values, image_sizes,
+                                    document.GetExecutionContext());
+  // A link element has no dimension attribute aspect ratio.
   ImageCandidate candidate = BestFitSourceForImageAttributes(
-      media_values->DevicePixelRatio(), source_size, href, image_srcset);
+      media_values->DevicePixelRatio(), sizes_parser.Size(),
+      /*default_aspect_ratio=*/std::nullopt, href, image_srcset);
   return base_url.IsNull() ? document.CompleteURL(candidate.ToString())
                            : KURL(base_url, candidate.ToString());
 }
@@ -383,6 +385,10 @@ void PreloadHelper::PreconnectIfNeeded(
       web_prescient_networking->Preconnect(
           params.href, params.cross_origin != kCrossOriginAttributeAnonymous);
     }
+    if (document && document->Fetcher()) {
+      document->Fetcher()->RecordPreconnect(params.href, params.cross_origin,
+                                            /*early_hints=*/false);
+    }
   }
 }
 
@@ -393,7 +399,7 @@ void PreloadHelper::PreconnectIfNeeded(
 // to disable these preloads.
 std::optional<ResourceType> PreloadHelper::GetResourceTypeFromAsAttribute(
     const String& as) {
-  DCHECK_EQ(as.DeprecatedLower(), as);
+  DCHECK(as.ContainsNoAsciiUpper());
   if (as == "image")
     return ResourceType::kImage;
   if (as == "script")
@@ -531,11 +537,11 @@ void PreloadHelper::PreloadIfNeeded(
       resource_type == ResourceType::kFont) {
     if (!integrity_attr.empty()) {
       IntegrityMetadataSet metadata_set;
-      SubresourceIntegrity::ParseIntegrityAttribute(
-          integrity_attr, metadata_set, document.GetExecutionContext());
+      SubresourceIntegrity::ParseIntegrityAttribute(integrity_attr,
+                                                    metadata_set);
       link_fetch_params.SetIntegrityMetadata(metadata_set);
       link_fetch_params.MutableResourceRequest().SetFetchIntegrity(
-          integrity_attr, document.GetExecutionContext());
+          integrity_attr);
     }
   } else {
     if (!integrity_attr.empty()) {
@@ -727,8 +733,7 @@ void PreloadHelper::ModulePreloadIfNeeded(
   if (!integrity_value.empty()) {
     IntegrityReport integrity_report;
     SubresourceIntegrity::ParseIntegrityAttribute(
-        params.integrity, integrity_metadata, document.GetExecutionContext(),
-        &integrity_report);
+        params.integrity, integrity_metadata, &integrity_report);
     integrity_report.SendReports(document.GetExecutionContext());
   } else if (integrity_value.IsNull()) {
     // Step 10. "If el does not have an integrity attribute, then set integrity
@@ -742,23 +747,29 @@ void PreloadHelper::ModulePreloadIfNeeded(
   // referrerpolicy attribute." [spec text]
   // |referrer_policy| parameter is the value of the referrerpolicy attribute.
 
-  // Step 12. "Let options be a script fetch options whose cryptographic nonce
+  // Step 12. "Let fetch priority be the current state of the element's
+  // fetchpriority attribute." [spec text]
+  // |fetch_priority_hint| parameter is the value of the fetchpriority
+  // attribute.
+
+  // Step 13. "Let options be a script fetch options whose cryptographic nonce
   // is cryptographic nonce, integrity metadata is integrity metadata, parser
   // metadata is "not-parser-inserted", credentials mode is credentials mode,
-  // and referrer policy is referrer policy." [spec text]
+  // referrer policy is referrer policy, and fetch priority is fetch priority."
+  // [spec text]
   ModuleScriptFetchRequest request(
       params.href, module_type, context_type, destination,
-      ScriptFetchOptions(params.nonce, integrity_metadata, integrity_value,
-                         kNotParserInserted, credentials_mode,
-                         params.referrer_policy,
-                         mojom::blink::FetchPriorityHint::kAuto,
-                         RenderBlockingBehavior::kNonBlocking),
+      ScriptFetchOptions(
+          params.nonce, integrity_metadata, integrity_value, kNotParserInserted,
+          credentials_mode, params.referrer_policy,
+          GetFetchPriorityAttributeValue(params.fetch_priority_hint),
+          RenderBlockingBehavior::kNonBlocking),
       RuntimeEnabledFeatures::ModulePreloadReferrerEnabled()
           ? Referrer::ClientReferrerString()
           : Referrer::NoReferrer(),
       TextPosition::MinimumPosition(), ModuleImportPhase::kEvaluation);
 
-  // Step 13. "Fetch a modulepreload module script graph given url, destination,
+  // Step 14. "Fetch a modulepreload module script graph given url, destination,
   // settings object, and options. Wait until the algorithm asynchronously
   // completes with result." [spec text]
   //
@@ -1040,20 +1051,37 @@ void PreloadHelper::FetchCompressionDictionaryIfNeeded(
            << params.href.GetString().Utf8();
   ResourceRequest resource_request(params.href);
 
-  resource_request.SetReferrerString(Referrer::NoReferrer());
-  resource_request.SetCredentialsMode(network::mojom::CredentialsMode::kOmit);
-  resource_request.SetReferrerPolicy(network::mojom::ReferrerPolicy::kNever);
-  resource_request.SetMode(network::mojom::RequestMode::kCors);
+  if (!RuntimeEnabledFeatures::CDTNewCrossOriginHandlingEnabled()) {
+    resource_request.SetMode(network::mojom::RequestMode::kCors);
+    resource_request.SetCredentialsMode(network::mojom::CredentialsMode::kOmit);
+  }
+  if (RuntimeEnabledFeatures::
+          CDTNewReferrerAndReferrerPolicyHandlingEnabled()) {
+    resource_request.SetReferrerPolicy(params.referrer_policy);
+  } else {
+    resource_request.SetReferrerString(Referrer::NoReferrer());
+    resource_request.SetReferrerPolicy(network::mojom::ReferrerPolicy::kNever);
+  }
   resource_request.SetRequestDestination(
-      network::mojom::RequestDestination::kDictionary);
+      network::mojom::RequestDestination::kCompressionDictionary);
 
   ResourceLoaderOptions options(
       document.GetExecutionContext()->GetCurrentWorld());
   options.initiator_info.name = fetch_initiator_type_names::kLink;
 
   FetchParameters link_fetch_params(std::move(resource_request), options);
+  if (RuntimeEnabledFeatures::CDTNewCrossOriginHandlingEnabled()) {
+    CrossOriginAttributeValue cross_origin = params.cross_origin;
+    // Default to anonymous.
+    // https://github.com/whatwg/html/pull/11620
+    if (cross_origin == kCrossOriginAttributeNotSet) {
+      cross_origin = kCrossOriginAttributeAnonymous;
+    }
+    link_fetch_params.SetCrossOriginAccessControl(
+        document.GetExecutionContext()->GetSecurityOrigin(), cross_origin);
+  }
   IdleRequestOptions* idle_options = IdleRequestOptions::Create();
-  ScriptedIdleTaskController::From(*document.GetExecutionContext())
+  ScriptedIdleTaskController::From(CHECK_DEREF(document.domWindow()))
       .RegisterCallback(MakeGarbageCollected<LoadDictionaryWhenIdleTask>(
                             std::move(link_fetch_params), document.Fetcher(),
                             pending_preload),

@@ -15,7 +15,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/task_environment.h"
-#include "base/test/trace_test_utils.h"
+#include "base/test/tracing/trace_test_utils.h"
 #include "base/trace_event/memory_dump_manager.h"
 #include "base/trace_event/traced_value.h"
 #include "base/tracing/trace_time.h"
@@ -45,8 +45,6 @@ class TracingObserverProtoTest : public testing::Test {
         false);
     memory_instrumentation::TracingObserverProto::GetInstance()
         ->ResetForTesting();
-    tracing::PerfettoTracedProcess::DataSourceBase::ResetTaskRunner(
-        base::SingleThreadTaskRunner::GetCurrentDefault());
   }
 
   void TearDown() override {
@@ -91,8 +89,8 @@ class TracingObserverProtoTest : public testing::Test {
   }
 
  protected:
-  base::test::TracingEnvironment tracing_environment_;
   base::test::TaskEnvironment task_environment_;
+  base::test::TracingEnvironment tracing_environment_;
 };
 
 const base::ProcessId kTestPid = 1;

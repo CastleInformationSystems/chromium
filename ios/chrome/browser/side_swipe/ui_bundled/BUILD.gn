@@ -38,6 +38,7 @@ source_set("ui_bundled") {
     "//components/reading_list/core",
     "//ios/chrome/app/theme",
     "//ios/chrome/browser/feature_engagement/model",
+    "//ios/chrome/browser/fullscreen/model",
     "//ios/chrome/browser/fullscreen/ui_bundled",
     "//ios/chrome/browser/lens_overlay/model",
     "//ios/chrome/browser/ntp/model:util",
@@ -62,6 +63,7 @@ source_set("ui_bundled") {
     "//ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/grid:grid_ui_constants",
     "//ios/chrome/browser/toolbar/legacy/ui_bundled/public",
     "//ios/chrome/browser/toolbar/legacy/ui_bundled/public:constants",
+    "//ios/chrome/browser/toolbar/ui:constants",
     "//ios/chrome/browser/web/model",
     "//ios/chrome/browser/web/model:page_placeholder",
     "//ios/chrome/common",
@@ -91,7 +93,9 @@ source_set("unit_tests") {
   deps = [
     ":ui_bundled",
     "//base",
+    "//base/i18n:test_support",
     "//base/test:test_support",
+    "//components/feature_engagement/test:test_support",
     "//ios/chrome/browser/fullscreen/ui_bundled",
     "//ios/chrome/browser/reader_mode/model:test_support",
     "//ios/chrome/browser/shared/model/browser/test:test_support",
@@ -103,7 +107,6 @@ source_set("unit_tests") {
     "//ios/chrome/test:test_support",
     "//ios/web/common",
     "//ios/web/public/test",
-    "//ios/web/web_state:web_view_internal_creation_util",
     "//testing/gtest",
     "//third_party/ocmock",
   ]
@@ -116,11 +119,11 @@ source_set("eg2_tests") {
   deps = [
     "//base",
     "//components/omnibox/browser:pref_names",
+    "//ios/chrome/browser/metrics/model:eg_test_support+eg2",
     "//ios/chrome/browser/shared/model/prefs:pref_names",
     "//ios/chrome/browser/shared/public/features",
     "//ios/chrome/test/earl_grey:eg_test_support+eg2",
     "//ios/testing/earl_grey:eg_test_support+eg2",
-    "//ios/web/public/test/http_server",
     "//net:test_support",
   ]
   frameworks = [ "UIKit.framework" ]

@@ -4,23 +4,21 @@
 
 #include "chrome/browser/ash/first_run/first_run.h"
 
+#include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
+#include "ash/webui/help_app_ui/help_app_prefs.h"
+#include "base/check_deref.h"
 #include "base/command_line.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
-#include "base/metrics/histogram_macros.h"
 #include "chrome/browser/ash/arc/arc_util.h"
 #include "chrome/browser/ash/login/wizard_controller.h"
 #include "chrome/browser/ash/system_web_apps/system_web_app_manager.h"
-#include "chrome/browser/policy/profile_policy_connector.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_observer.h"
-#include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/ui/ash/login/login_display_host.h"
 #include "chrome/browser/ui/ash/system_web_apps/system_web_app_ui_utils.h"
-#include "chrome/common/chrome_switches.h"
-#include "chrome/common/extensions/extension_constants.h"
-#include "chrome/common/pref_names.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/login/login_state/login_state.h"
 #include "chromeos/ash/experiences/arc/arc_prefs.h"
 #include "chromeos/ash/experiences/arc/session/arc_service_manager.h"
@@ -28,9 +26,8 @@
 #include "components/prefs/pref_service.h"
 #include "components/session_manager/core/session_manager.h"
 #include "components/session_manager/core/session_manager_observer.h"
-#include "components/signin/public/identity_manager/account_info.h"
-#include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/sync_preferences/pref_service_syncable.h"
+#include "components/user_manager/user.h"
 #include "components/user_manager/user_manager.h"
 #include "content/public/common/content_switches.h"
 #include "extensions/browser/extension_registry.h"
@@ -48,8 +45,8 @@ namespace {
 // Returns true if this user type is probably a human who wants to configure
 // their device through the help app. Other user types are robots, guests or
 // public accounts.
-bool IsRegularUserOrSupervisedChild(user_manager::UserManager* user_manager) {
-  switch (user_manager->GetActiveUser()->GetType()) {
+bool IsRegularUserOrSupervisedChild(const user_manager::User& user) {
+  switch (user.GetType()) {
     case user_manager::UserType::kRegular:
     case user_manager::UserType::kChild:
       return true;
@@ -59,15 +56,19 @@ bool IsRegularUserOrSupervisedChild(user_manager::UserManager* user_manager) {
 }
 
 // Getting started module is shown to unmanaged regular and child accounts.
-bool ShouldShowGetStarted(Profile* profile,
-                          user_manager::UserManager* user_manager) {
-  // Child users return true for IsManaged. These are not EDU accounts though,
-  // should still see the getting started module.
+bool ShouldShowGetStarted(Profile* profile, const user_manager::User& user) {
+  // TODO(crbug.com/278643115): IsChild() is redundant with UserType::kChild.
+  // Drop it so this no longer needs the Profile.
+  // Child users are managed. These are not EDU accounts though, should still
+  // see the getting started module.
   if (profile->IsChild())
     return true;
-  switch (user_manager->GetActiveUser()->GetType()) {
+  switch (user.GetType()) {
     case user_manager::UserType::kRegular:
-      return !profile->GetProfilePolicyConnector()->IsManaged();
+      // The user's policy status is known once its Profile has been added,
+      // which happened before the session started. If it isn't, treat the
+      // user as unmanaged, matching ProfileUserManagerController's default.
+      return !user.is_managed().value_or(false);
     default:
       return false;
   }
@@ -81,7 +82,7 @@ class AppLauncher final : public ProfileObserver {
   // App launcher owns itself and will be deleted when the app is launched or
   // the profile is destroyed.
   static void LaunchHelpAfterSWALoad(Profile* profile) {
-    DCHECK(ShouldLaunchHelpApp(profile));
+    CHECK(ShouldLaunchHelpApp(profile), base::NotFatalUntil::M160);
     new AppLauncher(profile);
   }
   // ProfileObserver:
@@ -104,7 +105,7 @@ class AppLauncher final : public ProfileObserver {
     params.url = GURL("chrome://help-app?launchSource=first-run");
     params.launch_source = apps::LaunchSource::kFromFirstRun;
     LaunchSystemWebAppAsync(profile_, SystemWebAppType::HELP, params);
-    profile_->GetPrefs()->SetBoolean(prefs::kFirstRunTutorialShown, true);
+    profile_->GetPrefs()->SetBoolean(ash::prefs::kFirstRunTutorialShown, true);
     delete this;
   }
   raw_ptr<Profile> profile_;
@@ -117,22 +118,21 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
   // This preference used to be syncable, change it to non-syncable so new
   // users will always see the welcome app on a new device.
   // See crbug.com/41337695
-  registry->RegisterBooleanPref(prefs::kFirstRunTutorialShown, false);
-  registry->RegisterBooleanPref(prefs::kHelpAppShouldShowGetStarted, false);
-  registry->RegisterBooleanPref(prefs::kHelpAppShouldShowParentalControl,
-                                false);
-  registry->RegisterBooleanPref(prefs::kHelpAppTabletModeDuringOobe, false);
+  registry->RegisterBooleanPref(ash::prefs::kFirstRunTutorialShown, false);
 }
 
 bool ShouldLaunchHelpApp(Profile* profile) {
   base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
   user_manager::UserManager* user_manager = user_manager::UserManager::Get();
+  user_manager::User& user = CHECK_DEREF(
+      BrowserContextHelper::Get()->GetUserByBrowserContext(profile));
+  PrefService& prefs = CHECK_DEREF(user.GetProfilePrefs());
   // Even if we don't launch the help app now, define the preferences for what
   // should be shown in the app when it is launched.
-  profile->GetPrefs()->SetBoolean(prefs::kHelpAppShouldShowGetStarted,
-                                  ShouldShowGetStarted(profile, user_manager));
-  profile->GetPrefs()->SetBoolean(prefs::kHelpAppTabletModeDuringOobe,
-                                  display::Screen::Get()->InTabletMode());
+  prefs.SetBoolean(ash::help_app::prefs::kHelpAppShouldShowGetStarted,
+                   ShouldShowGetStarted(profile, user));
+  prefs.SetBoolean(ash::help_app::prefs::kHelpAppTabletModeDuringOobe,
+                   display::Screen::Get()->InTabletMode());
 
   if (WizardController::default_controller())
     WizardController::default_controller()->PrepareFirstRunPrefs();
@@ -140,8 +140,9 @@ bool ShouldLaunchHelpApp(Profile* profile) {
   if (!SystemWebAppManager::Get(profile))
     return false;
 
-  if (!IsRegularUserOrSupervisedChild(user_manager))
+  if (!IsRegularUserOrSupervisedChild(user)) {
     return false;
+  }
 
   if (switches::ShouldSkipOobePostLogin())
     return false;
@@ -164,8 +165,9 @@ bool ShouldLaunchHelpApp(Profile* profile) {
   if (!user_manager->IsCurrentUserNew())
     return false;
 
-  if (profile->GetPrefs()->GetBoolean(prefs::kFirstRunTutorialShown))
+  if (prefs.GetBoolean(ash::prefs::kFirstRunTutorialShown)) {
     return false;
+  }
 
   if (user_manager->IsCurrentUserNonCryptohomeDataEphemeral())
     return false;
@@ -174,8 +176,9 @@ bool ShouldLaunchHelpApp(Profile* profile) {
   if (profile->IsChild())
     return true;
 
-  if (profile->GetProfilePolicyConnector()->IsManaged())
+  if (user.is_managed().value_or(false)) {
     return false;
+  }
 
   return true;
 }

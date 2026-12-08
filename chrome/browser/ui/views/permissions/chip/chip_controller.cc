@@ -9,18 +9,22 @@
 #include <utility>
 
 #include "base/check.h"
-#include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/time/time.h"
+#include "chrome/browser/ui/content_settings/content_setting_image_view_delegate.h"
 #include "chrome/browser/ui/location_bar/location_bar.h"
+#include "chrome/browser/ui/omnibox/omnibox_controller.h"
+#include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
 #include "chrome/browser/ui/page_info/page_info_dialog.h"
 #include "chrome/browser/ui/views/content_setting_bubble_contents.h"
 #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
 #include "chrome/browser/ui/views/page_info/page_info_bubble_specification.h"
 #include "chrome/browser/ui/views/page_info/page_info_bubble_view.h"
+#include "chrome/browser/ui/views/permissions/chip/permission_chip_constants.h"
 #include "chrome/browser/ui/views/permissions/chip/permission_dashboard_controller.h"
 #include "chrome/browser/ui/views/permissions/chip/permission_dashboard_view.h"
 #include "chrome/browser/ui/views/permissions/chip/permission_prompt_chip_model.h"
@@ -28,7 +32,6 @@
 #include "chrome/browser/ui/views/permissions/permission_prompt_style.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/generated_resources.h"
-#include "components/content_settings/core/common/features.h"
 #include "components/permissions/features.h"
 #include "components/permissions/permission_prompt.h"
 #include "components/permissions/permission_request_manager.h"
@@ -38,59 +41,32 @@
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/visibility.h"
 #include "ui/base/ui_base_features.h"
+#include "ui/gfx/animation/animation.h"
 #include "ui/gfx/paint_vector_icon.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/button/button.h"
 #include "ui/views/controls/button/button_controller.h"
 #include "ui/views/widget/widget.h"
 
-namespace {
-
-constexpr auto kConfirmationDisplayDuration = base::Seconds(4);
-
-}  // namespace
-
-class BubbleButtonController : public views::ButtonController {
- public:
-  BubbleButtonController(
-      views::Button* button,
-      BubbleOwnerDelegate* bubble_owner,
-      std::unique_ptr<views::ButtonControllerDelegate> delegate)
-      : views::ButtonController(button, std::move(delegate)),
-        bubble_owner_(bubble_owner) {}
-
-  // TODO(crbug.com/40205454): Add keyboard support.
-  void OnMouseEntered(const ui::MouseEvent& event) override {
-    if (bubble_owner_->IsBubbleShowing() || bubble_owner_->IsAnimating()) {
-      return;
-    }
-    bubble_owner_->RestartTimersOnMouseHover();
-  }
-
- private:
-  raw_ptr<BubbleOwnerDelegate, DanglingUntriaged> bubble_owner_ = nullptr;
-};
-
 ChipController::ChipController(
     LocationBar* location_bar,
     ContentSettingImageViewDelegate* content_settings_image_delegate,
-    PermissionChipView* chip_view,
-    PermissionDashboardView* permission_dashboard_view,
+    PermissionChipInterface* chip,
+    PermissionDashboardInterface* permission_dashboard,
     PermissionDashboardController* permission_dashboard_controller)
     : location_bar_(location_bar),
       content_settings_image_delegate_(content_settings_image_delegate),
-      chip_(chip_view),
-      permission_dashboard_view_(permission_dashboard_view),
+      chip_(chip),
+      permission_dashboard_(permission_dashboard),
       permission_dashboard_controller_(permission_dashboard_controller) {
   chip_->SetVisible(false);
 }
 
 ChipController::~ChipController() {
-  views::Widget* current = GetBubbleWidget();
-  if (current) {
-    current->RemoveObserver(this);
-    current->Close();
+  if (chip_) {
+    chip_->SetBubbleOwner(nullptr);
   }
+  ResetPermissionPromptChip();
   if (active_chip_permission_request_manager_.has_value()) {
     active_chip_permission_request_manager_.value()->RemoveObserver(this);
   }
@@ -144,12 +120,10 @@ void ChipController::OnRequestDecided(
       permission_action == permissions::PermissionAction::REVOKED ||
       // Do not show the confirmation chip for Camera and Mic because they will
       // be displayed as LHS indicator.
-      (base::FeatureList::IsEnabled(
-           content_settings::features::kLeftHandSideActivityIndicators) &&
-       (permission_prompt_model_->content_settings_type() ==
-            ContentSettingsType::MEDIASTREAM_CAMERA ||
-        permission_prompt_model_->content_settings_type() ==
-            ContentSettingsType::MEDIASTREAM_MIC))) {
+      permission_prompt_model_->content_settings_type() ==
+          ContentSettingsType::MEDIASTREAM_CAMERA ||
+      permission_prompt_model_->content_settings_type() ==
+          ContentSettingsType::MEDIASTREAM_MIC) {
     // Reset everything and hide chip if:
     // - `LocationBar` isn't visible
     // - Permission request was ignored or dismissed as we do not confirm such
@@ -166,44 +140,54 @@ bool ChipController::IsBubbleShowing() {
 }
 
 bool ChipController::IsAnimating() const {
-  return chip_->is_animating();
+  return chip_->IsAnimating();
 }
 
 void ChipController::RestartTimersOnMouseHover() {
   ResetTimers();
-  if (!permission_prompt_model_ || IsBubbleShowing() || IsAnimating()) {
+  if (!permission_prompt_model_ || IsBubbleShowing() ||
+      is_waiting_for_anchor_ || IsAnimating()) {
     return;
   }
 
   if (is_confirmation_showing_) {
-    collapse_timer_.Start(FROM_HERE, kConfirmationDisplayDuration, this,
-                          &ChipController::CollapseConfirmation);
-  } else if (chip_->is_fully_collapsed()) {
-    // Quiet chip can collapse from a verbose state to an icon state. After it
-    // is collapsed, it should be dismissed.
-    StartDismissTimer();
+    collapse_timer_.Start(FROM_HERE, kPermissionConfirmationDisplayDuration,
+                          this, &ChipController::CollapseConfirmation);
   } else {
-    StartCollapseTimer();
+    StartCollapseOrDismissTimer();
   }
 }
 
 void ChipController::OnWidgetDestroying(views::Widget* widget) {
-  DCHECK_EQ(GetBubbleWidget(), widget);
+  CHECK_EQ(GetBubbleWidget(), widget, base::NotFatalUntil::M162);
   ResetTimers();
 
   disallowed_custom_cursors_scope_.RunAndReset();
 
+  // Notify observers before `OnPromptBubbleDismissed()` below, which can
+  // resolve the permission request and destroy `PermissionPromptChip`.
+  permission_prompt_observers_.Notify(&Observer::OnPermissionPromptHidden);
+
   if (!prompt_decision_.has_value()) {
-    observation_.Reset();
     widget->RemoveObserver(this);
     bubble_tracker_.SetView(nullptr);
-    // This method will be called only if a user dismissed permission prompt
-    // popup bubble. In case the user made decision, prompt_decision_ will not
-    // be empty.
-    OnPromptBubbleDismissed();
+    if (IsPermissionPromptChipVisible() &&
+        permission_prompt_model_->ShouldKeepChipOnBubbleClose()) {
+      // The request stays pending. The user can reopen the bubble from the
+      // chip, which collapses and expires like a chip without a bubble.
+      // TODO(crbug.com/567563304): Remember on the request that the user
+      // closed the bubble, so that a recreated prompt, e.g. after switching
+      // tabs, starts with only the chip. Currently, the bubble opens again
+      // and the timers start over.
+      StartCollapseOrDismissTimer();
+    } else {
+      observation_.Reset();
+      // This method will be called only if a user dismissed permission prompt
+      // popup bubble. In case the user made decision, prompt_decision_ will
+      // not be empty.
+      OnPromptBubbleDismissed();
+    }
   }
-
-  permission_prompt_observers_.Notify(&Observer::OnPermissionPromptHidden);
 }
 
 void ChipController::OnWidgetDestroyed(views::Widget* widget) {
@@ -248,7 +232,7 @@ void ChipController::OnWidgetDestroyed(views::Widget* widget) {
 
 void ChipController::OnWidgetActivationChanged(views::Widget* widget,
                                                bool active) {
-  // This logic prevents clickjacking. See https://crbug.com/1160485
+  // This logic prevents clickjacking. See https://crbug.com/40054242
   auto* prompt_bubble_widget = GetBubbleWidget();
   if (active && !parent_was_visible_when_activation_changed_) {
     // If the widget is active and the primary window wasn't active the last
@@ -291,7 +275,7 @@ void ChipController::InitializePermissionPrompt(
 
   ResetPermissionPromptChip();
 
-  if (!delegate) {
+  if (!delegate || delegate->Requests().empty()) {
     return;
   }
 
@@ -300,9 +284,9 @@ void ChipController::InitializePermissionPrompt(
   // a request chip is shown --> only once a confirmation should be displayed,
   // the chip should become visible.
   chip_->SetVisible(false);
-  if (permission_dashboard_view_ &&
-      !permission_dashboard_view_->GetIndicatorChip()->GetVisible()) {
-    permission_dashboard_view_->SetVisible(false);
+  if (permission_dashboard_ &&
+      !permission_dashboard_->GetIndicatorChip()->GetVisible()) {
+    permission_dashboard_->SetVisible(false);
   }
   permission_prompt_model_ =
       std::make_unique<PermissionPromptChipModel>(delegate);
@@ -340,11 +324,19 @@ void ChipController::ShowPermissionUi(
     return;
   }
 
-  if (!delegate) {
+  if (!delegate || delegate->Requests().empty()) {
+    ResetPermissionRequestChip();
     return;
   }
 
   InitializePermissionPrompt(delegate);
+
+  // `InitializePermissionPrompt` calls `ResetPermissionPromptChip()`, which can
+  // synchronously clear `delegate->Requests()` (e.g. via `Ignore()` when user
+  // input is in progress in the omnibox) and abort model creation.
+  if (!permission_prompt_model_) {
+    return;
+  }
 
   // HaTS surveys may be triggered while a quiet chip is displayed. If that
   // happens, the quiet chip should not collapse anymore, because otherwise a
@@ -364,20 +356,19 @@ void ChipController::ShowPermissionUi(
 
   chip_->SetVisible(true);
 
-  if (permission_dashboard_view_) {
-    permission_dashboard_view_->SetVisible(true);
-    permission_dashboard_view_->UpdateDividerViewVisibility();
+  if (permission_dashboard_) {
+    permission_dashboard_->SetVisible(true);
   }
 
   SyncChipWithModel();
 
-  chip_->SetButtonController(std::make_unique<BubbleButtonController>(
-      chip_.get(), this,
-      std::make_unique<views::Button::DefaultButtonControllerDelegate>(
-          chip_.get())));
-  chip_->SetCallback(base::BindRepeating(
-      &ChipController::OnRequestChipButtonPressed, weak_factory_.GetWeakPtr()));
-  chip_->ResetAnimation();
+  chip_->SetBubbleOwner(this);
+  // Discard `is_pointer_interaction` (indicating pointer vs. keyboard event)
+  // as it is not needed when handling request chip presses.
+  chip_->SetPressedCallback(base::IgnoreArgs<bool>(
+      base::BindRepeating(&ChipController::OnRequestChipButtonPressed,
+                          weak_factory_.GetWeakPtr())));
+  chip_->ResetAnimation(PermissionChipInterface::AnimationState::kCollapsed);
   ObservePromptBubble();
 
   if (permission_prompt_model_->IsExpandAnimationAllowed()) {
@@ -415,16 +406,19 @@ void ChipController::PromptDecided(permissions::PermissionAction action) {
 }
 
 void ChipController::RemoveBubbleObserverAndResetTimersAndChipCallbacks() {
+  is_waiting_for_anchor_ = false;
+  anchor_weak_factory_.InvalidateWeakPtrs();
+  disallowed_custom_cursors_scope_.RunAndReset();
+
   views::Widget* const bubble_widget = GetBubbleWidget();
   if (bubble_widget) {
-    disallowed_custom_cursors_scope_.RunAndReset();
     bubble_widget->RemoveObserver(this);
     bubble_widget->Close();
     permission_prompt_observers_.Notify(&Observer::OnPermissionPromptHidden);
   }
 
   // Reset button click callback
-  chip_->SetCallback(base::RepeatingCallback<void()>(base::DoNothing()));
+  chip_->SetPressedCallback(base::RepeatingCallback<void(bool)>());
 
   ResetTimers();
 }
@@ -456,11 +450,18 @@ void ChipController::ResetPermissionPromptChip() {
               ->web_contents()
               ->GetLastCommittedURL();
       bool should_ignore_omnibox_state_check =
-          visible_url == GURL(chrome::kChromeUINewTabURL) ||
+          visible_url == chrome::ChromeUINewTabURLAsGURL() ||
+          visible_url == chrome::ChromeUINewTabPageURLAsGURL() ||
           committed_url.host() == chrome::kChromeUIOmniboxPopupHost ||
           committed_url.host() == chrome::kChromeUIContextualTasksHost;
 
-      if (GetLocationBar()->IsEditingOrEmpty() &&
+      const bool is_user_input_in_progress =
+          GetLocationBar() && GetLocationBar()->GetOmniboxController() &&
+          GetLocationBar()
+              ->GetOmniboxController()
+              ->edit_model()
+              ->user_input_in_progress();
+      if (is_user_input_in_progress &&
           active_chip_permission_request_manager_.value()
               ->IsRequestInProgress() &&
           !should_ignore_omnibox_state_check) {
@@ -493,13 +494,18 @@ void ChipController::ShowPageInfoDialog() {
     return;
   }
 
+  views::BubbleAnchor anchor = chip_->GetAnchor();
+  if (anchor.IsNull()) {
+    return;
+  }
+
   // Prevent chip from collapsing while prompt bubble is open.
   ResetTimers();
 
   std::unique_ptr<PageInfoBubbleSpecification> specification =
-      PageInfoBubbleSpecification::Builder(
-          chip_, chip_->GetWidget()->GetNativeWindow(), contents,
-          entry->GetVirtualURL())
+      PageInfoBubbleSpecification::Builder(anchor,
+                                           contents->GetTopLevelNativeWindow(),
+                                           contents, entry->GetVirtualURL())
           .AddInitializedCallback(
               GetPageInfoDialogCreatedCallbackForTesting()
                   ? std::move(GetPageInfoDialogCreatedCallbackForTesting())
@@ -508,6 +514,7 @@ void ChipController::ShowPageInfoDialog() {
               base::BindOnce(&ChipController::OnPageInfoBubbleClosed,
                              weak_factory_.GetWeakPtr()))
           .Build();
+  GetLocationBar()->ConfigurePageInfoBubbleSpecification(*specification);
 
   views::BubbleDialogDelegateView* const bubble =
       PageInfoBubbleView::CreatePageInfoBubble(std::move(specification));
@@ -534,18 +541,18 @@ bool ChipController::should_expand_for_testing() {
 }
 
 void ChipController::AnimateExpand() {
-  chip_->ResetAnimation();
+  chip_->ResetAnimation(PermissionChipInterface::AnimationState::kCollapsed);
   chip_->AnimateExpand(
       gfx::Animation::RichAnimationDuration(base::Milliseconds(350)));
   chip_->SetVisible(true);
-  if (permission_dashboard_view_) {
-    permission_dashboard_view_->SetVisible(true);
+  if (permission_dashboard_) {
+    permission_dashboard_->SetVisible(true);
   }
 }
 
 void ChipController::HandleConfirmation(
     permissions::PermissionAction user_decision) {
-  DCHECK(permission_prompt_model_);
+  CHECK(permission_prompt_model_, base::NotFatalUntil::M162);
   permission_prompt_model_->UpdateWithUserDecision(user_decision);
   SyncChipWithModel();
   if (active_chip_permission_request_manager_.has_value() &&
@@ -563,14 +570,21 @@ void ChipController::HandleConfirmation(
       AnimateExpand();
     }
 
-    chip_->SetCallback(base::BindRepeating(&ChipController::ShowPageInfoDialog,
-                                           weak_factory_.GetWeakPtr()));
+    // Page Info shows the setting of the permission, so clicking the chip opens
+    // it only if the permission has one. E.g. ambient login has none.
+    if (permission_prompt_model_->content_settings_type() !=
+        ContentSettingsType::DEFAULT) {
+      // Discard `is_pointer_interaction` (indicating pointer vs. keyboard
+      // event) as it is not needed when showing the page info dialog.
+      chip_->SetPressedCallback(base::IgnoreArgs<bool>(base::BindRepeating(
+          &ChipController::ShowPageInfoDialog, weak_factory_.GetWeakPtr())));
+    }
     AnnouncePermissionRequestForAccessibility(
         permission_prompt_model_->GetAccessibilityChipText());
 
     if (!do_no_collapse_for_testing_) {
-      collapse_timer_.Start(FROM_HERE, kConfirmationDisplayDuration, this,
-                            &ChipController::CollapseConfirmation);
+      collapse_timer_.Start(FROM_HERE, kPermissionConfirmationDisplayDuration,
+                            this, &ChipController::CollapseConfirmation);
     }
   } else {
     ResetPermissionPromptChip();
@@ -579,7 +593,7 @@ void ChipController::HandleConfirmation(
 
 void ChipController::AnnouncePermissionRequestForAccessibility(
     const std::u16string& text) {
-  chip_->GetViewAccessibility().AnnounceText(text);
+  chip_->AnnounceText(text);
 }
 
 void ChipController::CollapsePrompt(bool allow_restart) {
@@ -589,7 +603,7 @@ void ChipController::CollapsePrompt(bool allow_restart) {
     permission_prompt_model_->UpdateAutoCollapsePromptChipState(true);
     SyncChipWithModel();
 
-    if (!chip_->is_fully_collapsed()) {
+    if (!chip_->IsFullyCollapsed()) {
       chip_->AnimateCollapse(
           gfx::Animation::RichAnimationDuration(base::Milliseconds(250)));
     }
@@ -625,14 +639,11 @@ void ChipController::HideChip() {
   }
 
   chip_->SetVisible(false);
-  if (permission_dashboard_view_) {
-    // The request chip is gone, the divider view is no longer needed.
-    permission_dashboard_view_->UpdateDividerViewVisibility();
-
-    // Hide the parent view `permission_dashboard_view_` if no children are
+  if (permission_dashboard_) {
+    // Hide the parent view `permission_dashboard_` if no children are
     // visible.
-    if (!permission_dashboard_view_->GetIndicatorChip()->GetVisible()) {
-      permission_dashboard_view_->SetVisible(false);
+    if (!permission_dashboard_->GetIndicatorChip()->GetVisible()) {
+      permission_dashboard_->SetVisible(false);
     }
   }
   // When the chip visibility changed from visible -> hidden, the locationbar
@@ -641,16 +652,47 @@ void ChipController::HideChip() {
 }
 
 void ChipController::OpenPermissionPromptBubble() {
-  DCHECK(!IsBubbleShowing());
+  CHECK(!IsBubbleShowing(), base::NotFatalUntil::M162);
   if (!permission_prompt_model_ || !permission_prompt_model_->GetDelegate() ||
+      permission_prompt_model_->GetDelegate()->Requests().empty() ||
       !location_bar_->GetWebContents()) {
     return;
   }
 
-  Browser* browser = location_bar_->GetBrowser();
+  BrowserWindowInterface* browser = location_bar_->GetBrowser();
   if (!browser) {
     DLOG(WARNING) << "Permission prompt suppressed because the WebContents is "
                      "not attached to any Browser window.";
+    return;
+  }
+
+  // Prevent re-entrancy while waiting for an asynchronous anchor resolution
+  // (e.g. if the user clicks the chip again before WebUI finishes registering
+  // the tracked element over Mojo).
+  if (is_waiting_for_anchor_) {
+    return;
+  }
+
+  // Prevent chip from collapsing while prompt bubble is open.
+  ResetTimers();
+
+  is_waiting_for_anchor_ = true;
+  chip_->WaitForAnchor(
+      base::BindOnce(&ChipController::OnPromptBubbleAnchorReady,
+                     anchor_weak_factory_.GetWeakPtr()));
+}
+
+void ChipController::OnPromptBubbleAnchorReady() {
+  is_waiting_for_anchor_ = false;
+
+  if (IsBubbleShowing() || !permission_prompt_model_ ||
+      !permission_prompt_model_->GetDelegate() ||
+      permission_prompt_model_->GetDelegate()->Requests().empty() ||
+      !location_bar_->GetWebContents() || !IsPermissionPromptChipVisible() ||
+      is_bubble_suppressed_) {
+    if (!IsBubbleShowing() && IsPermissionPromptChipVisible()) {
+      StartCollapseOrDismissTimer();
+    }
     return;
   }
 
@@ -659,15 +701,13 @@ void ChipController::OpenPermissionPromptBubble() {
           ->GetAssociatedWebContents()
           ->CreateDisallowCustomCursorScope(/*max_dimension_dips=*/0);
 
-  // Prevent chip from collapsing while prompt bubble is open.
-  ResetTimers();
-
   if (permission_prompt_model_->GetPromptStyle() ==
       PermissionPromptStyle::kChip) {
     // Loud prompt bubble.
     raw_ptr<PermissionPromptBubbleBaseView> prompt_bubble =
         CreatePermissionPromptBubbleView(
-            browser, permission_prompt_model_->GetDelegate(),
+            location_bar_->GetWebContents(),
+            permission_prompt_model_->GetDelegate(),
             PermissionPromptStyle::kChip);
     bubble_tracker_.SetView(prompt_bubble);
     prompt_bubble->Show();
@@ -678,39 +718,45 @@ void ChipController::OpenPermissionPromptBubble() {
         content_settings_image_delegate_->GetContentSettingWebContents();
 
     if (web_contents) {
-      std::unique_ptr<ContentSettingQuietRequestBubbleModel>
-          content_setting_bubble_model =
-              std::make_unique<ContentSettingQuietRequestBubbleModel>(
-                  content_settings_image_delegate_
-                      ->GetContentSettingBubbleModelDelegate(),
-                  web_contents);
-      ui::TrackedElement* anchor = location_bar_->GetAnchorOrNull();
-      DCHECK(anchor);  // We should get here only if location bar is visible.
-      ContentSettingBubbleContents* quiet_request_bubble =
-          new ContentSettingBubbleContents(
-              std::move(content_setting_bubble_model), web_contents, anchor,
-              views::BubbleBorder::TOP_LEFT);
-      quiet_request_bubble->set_close_on_deactivate(false);
-      views::Widget* bubble_widget =
-          views::BubbleDialogDelegateView::CreateBubble(quiet_request_bubble);
-      quiet_request_bubble->set_close_on_deactivate(false);
-      bubble_tracker_.SetView(quiet_request_bubble);
-      bubble_widget->Show();
+      if (ui::TrackedElement* anchor = location_bar_->GetAnchorOrNull()) {
+        std::unique_ptr<ContentSettingQuietRequestBubbleModel>
+            content_setting_bubble_model =
+                std::make_unique<ContentSettingQuietRequestBubbleModel>(
+                    content_settings_image_delegate_
+                        ->GetContentSettingBubbleModelDelegate(),
+                    web_contents->GetPrimaryPage());
+        ContentSettingBubbleContents* quiet_request_bubble =
+            new ContentSettingBubbleContents(
+                std::move(content_setting_bubble_model), web_contents,
+                views::BubbleAnchor(anchor), views::BubbleBorder::TOP_LEFT);
+        quiet_request_bubble->set_close_on_deactivate(false);
+        views::Widget* bubble_widget =
+            views::BubbleDialogDelegateView::CreateBubble(quiet_request_bubble);
+        quiet_request_bubble->set_close_on_deactivate(false);
+        bubble_tracker_.SetView(quiet_request_bubble);
+        bubble_widget->Show();
+      }
     }
   }
 
   // It is possible that a Chip got reset while the permission prompt bubble was
-  // displayed.
+  // displayed, or that no bubble could be shown (e.g. when the quiet-chip
+  // location bar anchor is not tracked).
   if (permission_prompt_model_ && IsBubbleShowing()) {
     ObservePromptBubble();
     permission_prompt_model_->GetDelegate()->SetPromptShown();
     permission_prompt_observers_.Notify(&Observer::OnPermissionPromptShown);
+  } else {
+    disallowed_custom_cursors_scope_.RunAndReset();
+    if (IsPermissionPromptChipVisible()) {
+      StartCollapseOrDismissTimer();
+    }
   }
 }
 
 void ChipController::ClosePermissionPromptBubbleWithReason(
     views::Widget::ClosedReason reason) {
-  DCHECK(IsBubbleShowing());
+  CHECK(IsBubbleShowing(), base::NotFatalUntil::M162);
   GetBubbleWidget()->CloseWithReason(reason);
 }
 
@@ -724,7 +770,7 @@ void ChipController::ObservePromptBubble() {
 }
 
 void ChipController::OnPromptBubbleDismissed() {
-  DCHECK(permission_prompt_model_);
+  CHECK(permission_prompt_model_, base::NotFatalUntil::M162);
   if (!permission_prompt_model_) {
     return;
   }
@@ -762,8 +808,9 @@ void ChipController::OnPromptExpired() {
 
 void ChipController::OnRequestChipButtonPressed() {
   if (IsBubbleShowing()) {
-    // A mouse click on chip while a permission prompt is open should dismiss
-    // the prompt and collapse the chip
+    // A mouse click on chip while a permission prompt is open should close
+    // the prompt, which dismisses the request unless it keeps the chip. See
+    // OnWidgetDestroying().
     ClosePermissionPromptBubbleWithReason(
         views::Widget::ClosedReason::kCloseButtonClicked);
   } else {
@@ -809,6 +856,16 @@ void ChipController::StartDismissTimer() {
                            // hence the dismiss timer should be longer.
                            : base::Seconds(18),
                        this, &ChipController::OnPromptExpired);
+}
+
+void ChipController::StartCollapseOrDismissTimer() {
+  if (chip_->IsFullyCollapsed()) {
+    // Quiet chip can collapse from a verbose state to an icon state. After it
+    // is collapsed, it should be dismissed.
+    StartDismissTimer();
+  } else {
+    StartCollapseTimer();
+  }
 }
 
 void ChipController::ResetTimers() {

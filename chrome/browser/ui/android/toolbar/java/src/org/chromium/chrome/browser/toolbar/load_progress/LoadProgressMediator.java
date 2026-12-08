@@ -10,9 +10,10 @@ import org.chromium.base.MathUtils;
 import org.chromium.base.supplier.NullableObservableSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.tab.CurrentTabObserver;
-import org.chromium.chrome.browser.tab.EmptyTabObserver;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.tab.TabObserver;
 import org.chromium.chrome.browser.toolbar.load_progress.LoadProgressProperties.CompletionState;
 import org.chromium.chrome.browser.ui.native_page.NativePage;
 import org.chromium.components.embedder_support.util.UrlUtilities;
@@ -42,7 +43,7 @@ public class LoadProgressMediator {
         mTabObserver =
                 new CurrentTabObserver(
                         tabSupplier,
-                        new EmptyTabObserver() {
+                        new TabObserver() {
                             @Override
                             public void onDidStartNavigationInPrimaryMainFrame(
                                     Tab tab, NavigationHandle navigation) {
@@ -61,6 +62,18 @@ public class LoadProgressMediator {
                                 mLoadProgressSimulator.cancel();
                                 startLoadProgress();
                                 updateLoadProgress(tab.getProgress());
+                            }
+
+                            @Override
+                            public void onDidFinishNavigationInPrimaryMainFrame(
+                                    Tab tab, NavigationHandle navigation) {
+                                if (ChromeFeatureList.sAndroidProgressBarCancelOnWindowInvisible
+                                                .isEnabled()
+                                        && !navigation.isSameDocument()
+                                        && !navigation.hasCommitted()
+                                        && !tab.isLoading()) {
+                                    finishLoadProgress(false);
+                                }
                             }
 
                             @Override
@@ -87,6 +100,13 @@ public class LoadProgressMediator {
                                                         && assumeNonNull(tab.getNativePage())
                                                                 .isPdf())) {
                                     return;
+                                }
+
+                                if (progress < 1
+                                        && mModel.get(LoadProgressProperties.COMPLETION_STATE)
+                                                != CompletionState.UNFINISHED) {
+                                    if (!tab.isLoading()) return;
+                                    startLoadProgress();
                                 }
 
                                 updateLoadProgress(progress);

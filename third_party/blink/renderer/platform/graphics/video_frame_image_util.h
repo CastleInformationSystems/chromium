@@ -7,10 +7,18 @@
 
 #include <memory>
 
+#include "base/functional/function_ref.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/memory/weak_ptr.h"
+#include "cc/paint/paint_image.h"
+#include "cc/paint/paint_record.h"
+#include "components/viz/common/gpu/context_lost_observer.h"
+#include "components/viz/common/gpu/raster_context_provider.h"
 #include "components/viz/common/resources/shared_image_format.h"
+#include "gpu/command_buffer/client/shared_image_pool.h"
 #include "media/base/video_transformation.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_snapshot_provider.h"
+#include "third_party/blink/renderer/platform/graphics/canvas_resource.h"
+#include "third_party/blink/renderer/platform/graphics/canvas_snapshot_info.h"
 #include "third_party/blink/renderer/platform/graphics/image_orientation.h"
 #include "third_party/blink/renderer/platform/platform_export.h"
 #include "third_party/skia/include/core/SkAlphaType.h"
@@ -25,10 +33,6 @@ class PaintCanvasVideoRenderer;
 class VideoFrame;
 }  // namespace media
 
-namespace viz {
-class RasterContextProvider;
-}
-
 namespace cc {
 class PaintCanvas;
 class PaintFlags;
@@ -36,6 +40,64 @@ class PaintFlags;
 
 namespace blink {
 class StaticBitmapImage;
+class WebGraphicsContext3DProviderWrapper;
+
+// Pool of accelerated SharedImages used to produce AcceleratedStaticBitmapImage
+// snapshots from media::VideoFrames.
+class PLATFORM_EXPORT VideoFrameAcceleratedSnapshotPool
+    : public viz::ContextLostObserver {
+ public:
+  static std::unique_ptr<VideoFrameAcceleratedSnapshotPool> Create(
+      const CanvasSnapshotInfo& info);
+
+  VideoFrameAcceleratedSnapshotPool(const VideoFrameAcceleratedSnapshotPool&) =
+      delete;
+  VideoFrameAcceleratedSnapshotPool& operator=(
+      const VideoFrameAcceleratedSnapshotPool&) = delete;
+  ~VideoFrameAcceleratedSnapshotPool() override;
+
+  bool IsValid() const;
+  gfx::Size Size() const { return info_.size; }
+  CanvasSnapshotInfo GetInfo() const { return info_; }
+
+  scoped_refptr<StaticBitmapImage> DoExternalOverdrawAndSnapshot(
+      base::FunctionRef<void(cc::PaintCanvas&)> draw_callback);
+
+ private:
+  static constexpr int kMaxRecycledCanvasResources = 3;
+
+  VideoFrameAcceleratedSnapshotPool(
+      const CanvasSnapshotInfo& info,
+      base::WeakPtr<WebGraphicsContext3DProviderWrapper>
+          context_provider_wrapper);
+
+  static void OnResourceReleased(
+      base::WeakPtr<VideoFrameAcceleratedSnapshotPool> pool,
+      scoped_refptr<CanvasResourceSharedImage> resource,
+      const gpu::SyncToken& sync_token,
+      bool is_lost);
+
+  // viz::ContextLostObserver:
+  void OnContextLost() override;
+
+  void FlushRecording(cc::PaintRecord last_recording);
+  void EnsureResourceReadyForDraw();
+  bool ShouldReplaceTargetBuffer(cc::PaintImage::ContentId content_id);
+  scoped_refptr<CanvasResourceSharedImage> NewOrRecycledResource();
+  gpu::raster::RasterInterface* RasterInterface() const;
+
+  const CanvasSnapshotInfo info_;
+  base::WeakPtr<WebGraphicsContext3DProviderWrapper> context_provider_wrapper_;
+  scoped_refptr<viz::RasterContextProvider> raster_context_provider_;
+  std::unique_ptr<gpu::SharedImagePool<CanvasResourceSharedImage>> image_pool_;
+  scoped_refptr<CanvasResourceSharedImage> resource_;
+  cc::PaintImage::ContentId cached_content_id_ =
+      cc::PaintImage::kInvalidContentId;
+  bool is_cleared_ = false;
+
+  base::WeakPtrFactory<VideoFrameAcceleratedSnapshotPool> weak_ptr_factory_{
+      this};
+};
 
 // Converts a media orientation into a blink one or vice versa.
 PLATFORM_EXPORT ImageOrientationEnum
@@ -43,59 +105,71 @@ VideoTransformationToImageOrientation(media::VideoTransformation transform);
 PLATFORM_EXPORT media::VideoTransformation
 ImageOrientationToVideoTransformation(ImageOrientationEnum orientation);
 
+// Controls whether orientation is baked into the generated image ("hard flip")
+// or tagged on the image metadata ("soft flip").
+enum class VideoOrientationBehavior {
+  kHardFlip,
+  kTagOrientation,
+};
+
+// Controls whether the video frame's color space is reinterpreted as sRGB.
+enum class VideoColorSpaceInterpretation {
+  kPreserve,
+  kReinterpretAsSRGB,
+};
+
 // Returns true if CreateImageFromVideoFrame() expects to create an
 // AcceleratedStaticBitmapImage. Note: This may be overridden if a software
 // `snapshot_provider` is given to CreateImageFromVideoFrame().
 PLATFORM_EXPORT bool WillCreateAcceleratedImagesFromVideoFrame();
 
 // Returns an accelerated StaticBitmapImage for the given frame.
-// `snapshot_provider` should have a size equal to frame->natural_size() and
+// `snapshot_pool` should have a size equal to frame->natural_size() and
 // color space equal to frame->CompatRGBColorSpace().
 //
 // `video_renderer` may optionally be provided in cases where the same frame may
 // end up repeatedly converted.
 //
-// If `prefer_tagged_orientation` is true, the method will just tag the
+// If `orientation_behavior` is kTagOrientation, the method will just tag the
 // StaticBitmapImage with the correct orientation ("soft flip") instead of
 // drawing the frame with the correct orientation ("hard flip").
 //
-// If `reinterpret_video_as_srgb` true, then the video will be reinterpreted as
-// being originally having been in sRGB.
+// If `color_space_interpretation` is kReinterpretAsSRGB, then the video will be
+// reinterpreted as being originally having been in sRGB.
 //
 // Returns nullptr if a StaticBitmapImage can't be created.
 PLATFORM_EXPORT scoped_refptr<StaticBitmapImage>
 CreateAcceleratedImageFromVideoFrame(
     scoped_refptr<media::VideoFrame> frame,
-    CanvasNon2DResourceProviderSharedImage* snapshot_provider,
+    VideoFrameAcceleratedSnapshotPool* snapshot_pool,
     media::PaintCanvasVideoRenderer* video_renderer = nullptr,
-    bool prefer_tagged_orientation = true,
-    bool reinterpret_video_as_srgb = false);
+    VideoOrientationBehavior orientation_behavior =
+        VideoOrientationBehavior::kTagOrientation,
+    VideoColorSpaceInterpretation color_space_interpretation =
+        VideoColorSpaceInterpretation::kPreserve);
 
 // Returns an unaccelerated StaticBitmapImage for the given frame.
 //
 // `video_renderer` may optionally be provided in cases where the same frame may
 // end up repeatedly converted.
 //
-// If `prefer_tagged_orientation` is true, the method will just tag the
+// If `orientation_behavior` is kTagOrientation, the method will just tag the
 // StaticBitmapImage with the correct orientation ("soft flip") instead of
 // drawing the frame with the correct orientation ("hard flip").
 //
-// If `reinterpret_video_as_srgb` true, then the video will be reinterpreted as
-// being originally having been in sRGB.
-//
-// The client may optionally provide a cached SkSurface for the software draw to
-// occur into; if not provided, the draw will create a new SkSurface to draw
-// into.
+// If `color_space_interpretation` is kReinterpretAsSRGB, then the video will be
+// reinterpreted as being originally having been in sRGB.
 //
 // Returns nullptr if a StaticBitmapImage can't be created.
 PLATFORM_EXPORT scoped_refptr<StaticBitmapImage>
 CreateUnacceleratedImageFromVideoFrame(
     scoped_refptr<media::VideoFrame> frame,
-    const CanvasSnapshotProvider::Info& draw_info,
-    sk_sp<SkSurface> cached_draw_surface,
+    const CanvasSnapshotInfo& draw_info,
     media::PaintCanvasVideoRenderer* video_renderer = nullptr,
-    bool prefer_tagged_orientation = true,
-    bool reinterpret_video_as_srgb = false);
+    VideoOrientationBehavior orientation_behavior =
+        VideoOrientationBehavior::kTagOrientation,
+    VideoColorSpaceInterpretation color_space_interpretation =
+        VideoColorSpaceInterpretation::kPreserve);
 
 PLATFORM_EXPORT bool ShouldCreateAcceleratedImages(
     viz::RasterContextProvider* raster_context_provider);
@@ -106,6 +180,12 @@ PLATFORM_EXPORT void DrawVideoFrameIntoCanvas(
     const cc::PaintFlags& flags,
     bool ignore_video_transformation = false);
 
+// Renders to a RAM-backed bitmap via an external (client-supplied) draw.
+PLATFORM_EXPORT scoped_refptr<StaticBitmapImage> DrawAndSnapshotToImage(
+    const CanvasSnapshotInfo& info,
+    base::FunctionRef<void(cc::PaintCanvas&)> draw_callback,
+    ImageOrientation orientation);
+
 // Extract a RasterContextProvider from the current SharedGpuContext.
 PLATFORM_EXPORT scoped_refptr<viz::RasterContextProvider>
 GetRasterContextProvider();
@@ -115,17 +195,19 @@ GetRasterContextProvider();
 //   alpha_type: kOpaque_SkAlphaType for opaque frames, kPremul_SkAlphaType
 //   otherwise.
 //
-//   color_space: If `reinterpret_video_as_srgb` was true, then this
-//   is sRGB, otherwise frame.CompatRGBColorSpace().
+//   color_space: If `color_space_interpretation` is kReinterpretAsSRGB, then
+//   this is sRGB, otherwise frame.CompatRGBColorSpace().
 //
-//   format: Always GetN32FormatForCanvas() at the time of writing.
-//
-//   size: Set to frame.natural_size() unless `scaled_size` is provided.
-PLATFORM_EXPORT CanvasSnapshotProvider::Info
-CreateSnapshotProviderInfoForVideoFrame(
+//   size: Set to frame.natural_size() unless `scaled_size` is provided. If
+//   `orientation_behavior` is kHardFlip and the transformation is orthogonal,
+//   `size` is transposed.
+PLATFORM_EXPORT CanvasSnapshotInfo CreateSnapshotProviderInfoForVideoFrame(
     const media::VideoFrame& frame,
     std::optional<gfx::Size> scaled_size = std::nullopt,
-    bool reinterpret_video_as_srgb = false);
+    VideoColorSpaceInterpretation color_space_interpretation =
+        VideoColorSpaceInterpretation::kPreserve,
+    VideoOrientationBehavior orientation_behavior =
+        VideoOrientationBehavior::kHardFlip);
 
 }  // namespace blink
 

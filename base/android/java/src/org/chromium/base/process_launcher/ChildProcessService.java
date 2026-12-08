@@ -9,19 +9,18 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.ApplicationInfo;
 import android.os.Binder;
-import android.os.Build;
+import android.os.Debug;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Process;
 import android.os.RemoteException;
-import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.SparseArray;
 
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.base.AndroidInfo;
@@ -33,11 +32,8 @@ import org.chromium.base.DeviceInfo;
 import org.chromium.base.EarlyTraceEvent;
 import org.chromium.base.JavaUtils;
 import org.chromium.base.Log;
-import org.chromium.base.MemoryPressureLevel;
-import org.chromium.base.ThreadUtils;
 import org.chromium.base.library_loader.IRelroLibInfo;
 import org.chromium.base.library_loader.LibraryLoader;
-import org.chromium.base.memory.MemoryPressureMonitor;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.version_info.VersionConstantsBridge;
 import org.chromium.build.annotations.Initializer;
@@ -117,17 +113,6 @@ public class ChildProcessService {
         mApplicationContext = applicationContext;
     }
 
-    // These are the strings we will use to compare a child to parent process to ensure they are
-    // running the same code.
-    public static String[] convertToStrings(ApplicationInfo appInfo) {
-        String sourceDir = appInfo.sourceDir;
-        String sharedLibraryFiles = null;
-        if (appInfo.sharedLibraryFiles != null) {
-            sharedLibraryFiles = TextUtils.join(":", appInfo.sharedLibraryFiles);
-        }
-        return new String[] {sourceDir, sharedLibraryFiles};
-    }
-
     // Binder object used by clients for this service.
     private final IChildProcessService.Stub mBinder =
             new IChildProcessService.Stub() {
@@ -160,9 +145,8 @@ public class ChildProcessService {
                 }
 
                 @Override
-                public String[] getAppInfoStrings() {
-                    ApplicationInfo appInfo = mApplicationContext.getApplicationInfo();
-                    return convertToStrings(appInfo);
+                public String getSourceDir() {
+                    return mApplicationContext.getApplicationInfo().sourceDir;
                 }
 
                 @Override
@@ -207,36 +191,6 @@ public class ChildProcessService {
                 public void forceKill() {
                     assert mServiceBound;
                     Process.killProcess(Process.myPid());
-                }
-
-                @Override
-                public void onMemoryPressure(@MemoryPressureLevel int pressure) {
-                    // This method is called by the host process when the host process reports
-                    // pressure to its native side. The key difference between the host process
-                    // and its services is that the host process polls memory pressure when it
-                    // gets CRITICAL, and periodically invokes pressure listeners until pressure
-                    // subsides. (See MemoryPressureMonitor for more info.)
-                    //
-                    // Services don't poll, so this side-channel is used to notify services about
-                    // memory pressure from the host process's POV.
-                    //
-                    // However, since both host process and services listen to ComponentCallbacks2,
-                    // we can't be sure that the host process won't get better signals than their
-                    // services.
-                    // I.e. we need to watch out for a situation where a service gets CRITICAL, but
-                    // the host process gets MODERATE - in this case we need to ignore MODERATE.
-                    //
-                    // So we're ignoring pressure from the host process if it's better than the last
-                    // reported pressure. I.e. the host process can drive pressure up, but it'll go
-                    // down only when we the service get a signal through ComponentCallbacks2.
-                    ThreadUtils.postOnUiThread(
-                            () -> {
-                                if (pressure
-                                        >= MemoryPressureMonitor.INSTANCE
-                                                .getLastReportedPressure()) {
-                                    MemoryPressureMonitor.INSTANCE.notifyPressure(pressure);
-                                }
-                            });
                 }
 
                 @Override
@@ -315,6 +269,9 @@ public class ChildProcessService {
             }
             assert mServiceBound;
             CommandLine.init(mChildProcessArgs.commandLine);
+            // Must happen before anything uses ApkInfo, since isolated child processes cannot
+            // compute it themselves.
+            ApkInfo.initFromParentProcess(mChildProcessArgs.apkInfo);
 
             if (CommandLine.getInstance()
                     .hasSwitch(BaseSwitches.ANDROID_SKIP_CHILD_SERVICE_INIT_FOR_TESTING)) {
@@ -322,7 +279,7 @@ public class ChildProcessService {
             }
 
             if (CommandLine.getInstance().hasSwitch(BaseSwitches.RENDERER_WAIT_FOR_JAVA_DEBUGGER)) {
-                android.os.Debug.waitForDebugger();
+                Debug.waitForDebugger();
             }
 
             EarlyTraceEvent.onCommandLineAvailableInChildProcess();
@@ -366,17 +323,6 @@ public class ChildProcessService {
                 Log.e(TAG, "Failed to call reportExceptionInInit.", re);
             }
             JavaUtils.throwUnchecked(e);
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            // Record process startup time histograms.
-            long startTime = SystemClock.uptimeMillis() - Process.getStartUptimeMillis();
-            String baseHistogramName = "Android.ChildProcessStartTimeV2";
-            String suffix = ContextUtils.isIsolatedProcess() ? ".Isolated" : ".NotIsolated";
-            RecordHistogram.deprecatedRecordMediumTimesHistogram(
-                    baseHistogramName + ".All", startTime);
-            RecordHistogram.deprecatedRecordMediumTimesHistogram(
-                    baseHistogramName + suffix, startTime);
         }
 
         mDelegate.runMain();
@@ -452,7 +398,12 @@ public class ChildProcessService {
          * FileDescriptorStore. This includes the IPC channel, the crash dump signals and resource
          * related files.
          */
-        void registerFileDescriptors(String[] keys, int[] id, int[] fd, long[] offset, long[] size);
+        void registerFileDescriptors(
+                @JniType("std::vector<std::optional<std::string>>") String[] keys,
+                @JniType("std::vector<int32_t>") int[] id,
+                @JniType("std::vector<int32_t>") int[] fd,
+                @JniType("std::vector<int64_t>") long[] offset,
+                @JniType("std::vector<int64_t>") long[] size);
 
         /** Force the child process to exit. */
         void exitChildProcess();

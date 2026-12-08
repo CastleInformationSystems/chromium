@@ -50,12 +50,6 @@ BirchBarMenuModelAdapter::BirchBarMenuModelAdapter(
 
 BirchBarMenuModelAdapter::~BirchBarMenuModelAdapter() = default;
 
-void BirchBarMenuModelAdapter::OnButtonSelected(OptionButtonBase* button) {}
-
-void BirchBarMenuModelAdapter::OnButtonClicked(OptionButtonBase* button) {
-  button->SetSelected(!button->selected());
-}
-
 views::MenuItemView* BirchBarMenuModelAdapter::AppendMenuItem(
     views::MenuItemView* menu,
     ui::MenuModel* model,
@@ -75,6 +69,7 @@ views::MenuItemView* BirchBarMenuModelAdapter::AppendMenuItem(
       views::MenuItemView* item_view = menu->AppendMenuItem(command_id);
       item_view->SetTitle(std::u16string());
       item_view->SetHighlightWhenSelectedWithChildViews(true);
+      item_view->SetTriggerActionWithNonIconChildViews(true);
 
       // Set the name so that this is compatible with
       // `MenuItemView::GetAccessibleNodeData()`.
@@ -99,13 +94,14 @@ views::MenuItemView* BirchBarMenuModelAdapter::AppendMenuItem(
       switch_container->SetFlexForView(spacer, 1);
 
       auto switch_button = std::make_unique<Switch>(base::BindRepeating(
-          [](bool from_chip) {
+          [](views::Widget* widget_owner, bool from_chip) {
             auto* birch_bar_controller = BirchBarController::Get();
             CHECK(birch_bar_controller);
             birch_bar_controller->ExecuteMenuCommand(
-                std::to_underlying(CommandId::kShowSuggestions), from_chip);
+                std::to_underlying(CommandId::kShowSuggestions), from_chip,
+                widget_owner);
           },
-          for_chip_menu_));
+          widget_owner(), for_chip_menu_));
       switch_button->SetIsOn(
           BirchBarController::Get()->GetShowBirchSuggestions());
       switch_button->GetViewAccessibility().SetName(label);
@@ -131,6 +127,7 @@ views::MenuItemView* BirchBarMenuModelAdapter::AppendMenuItem(
       // margins to 0.
       item_view->set_vertical_margin(0);
       item_view->SetHighlightWhenSelectedWithChildViews(true);
+      item_view->SetTriggerActionWithNonIconChildViews(true);
       item_view->GetViewAccessibility().SetName(label);
 
       // Creates a checkbox. The argument `button_width` is the minimum width of
@@ -139,11 +136,11 @@ views::MenuItemView* BirchBarMenuModelAdapter::AppendMenuItem(
       auto* checkbox = item_view->AddChildView(std::make_unique<Checkbox>(
           /*button_width=*/0,
           base::BindRepeating(
-              [](int command_id, bool from_chip) {
-                BirchBarController::Get()->ExecuteMenuCommand(command_id,
-                                                              from_chip);
+              [](int command_id, views::Widget* widget_owner, bool from_chip) {
+                BirchBarController::Get()->ExecuteMenuCommand(
+                    command_id, from_chip, widget_owner);
               },
-              command_id, for_chip_menu_),
+              command_id, widget_owner(), for_chip_menu_),
           label, gfx::Insets::VH(0, menu_item_padding), menu_item_padding));
       bool enabled = item_view->GetEnabled();
       checkbox->SetEnabled(enabled);
@@ -151,7 +148,6 @@ views::MenuItemView* BirchBarMenuModelAdapter::AppendMenuItem(
           enabled &&
           BirchBarController::Get()->GetShowSuggestionType(
               birch_bar_util::CommandIdToSuggestionType(command_id)));
-      checkbox->set_delegate(this);
       checkbox->GetViewAccessibility().SetName(label);
       checkbox->SetLabelFontList(font_list);
       checkbox->SetLabelColorId(cros_tokens::kCrosSysOnSurface);

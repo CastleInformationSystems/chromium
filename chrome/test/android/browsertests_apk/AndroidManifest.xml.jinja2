@@ -9,6 +9,8 @@
     xmlns:tools="http://schemas.android.com/tools"
   package="{{ manifest_package|default(default_manifest_package) }}">
 
+    <permission android:name="{{ manifest_package|default(default_manifest_package) }}.permission.CHILD_SERVICE" android:protectionLevel="signature" />
+
     <uses-feature android:glEsVersion="0x00020000" />
 
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
@@ -22,12 +24,21 @@
     <uses-permission android:name="android.permission.USE_FINGERPRINT" />
     <uses-permission android:name="android.permission.VIBRATE"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
     {% block extra_uses_permissions %}
     {% endblock %}
 
+    <queries>
+        <intent>
+            <action android:name="org.chromium.chrome.browser.extensions.messaging.action.NATIVE_MESSAGING" />
+        </intent>
+    </queries>
+
     <application android:name="org.chromium.android_browsertests_apk.ChromeBrowserTestsApplication"
             android:label="ChromeBrowserTests"
+            android:zygotePreloadName="org.chromium.content_public.app.ZygotePreload"
+            android:zygotePreloadNativeLib="lib{{ library_name }}.so"
             android:requestLegacyExternalStorage="true">
 
         <!--
@@ -37,7 +48,7 @@
         <activity android:name="org.chromium.android_browsertests_apk.ChromeBrowserTestsActivity"
                   android:launchMode="singleTask"
                   android:theme="@style/Theme.Chromium.TabbedMode"
-                  android:configChanges="orientation|keyboardHidden|keyboard|screenSize"
+                  android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|smallestScreenSize"
                   android:hardwareAccelerated="true"
                   android:exported="true"
                   android:process=":test_process">
@@ -62,7 +73,7 @@
                   android:exported="true"
                   android:launchMode="singleTask"
                   android:taskAffinity=""
-                  android:configChanges="orientation|keyboardHidden|keyboard|screenSize"
+                  android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|smallestScreenSize"
                   android:hardwareAccelerated="true"
                   android:process=":test_process">
 
@@ -84,6 +95,26 @@
                     android:configChanges="orientation|keyboardHidden|keyboard|screenSize|mcc|mnc|screenLayout|smallestScreenSize|uiMode|navigation|density|touchscreen|colorMode"
           android:hardwareAccelerated="false"
           android:process=":test_process">
+        </activity>
+
+        <activity android:name="org.chromium.chrome.browser.devtools.DevToolsActivity"
+          android:theme="@style/Theme.Chromium.Activity"
+          android:exported="false"
+          android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|smallestScreenSize"
+          android:hardwareAccelerated="false"
+          android:process=":test_process">
+        </activity>
+
+        <!--
+         The `windowSoftInputMode` is set to `adjustNothing` to avoid visual glitch when the
+         fullscreen sign-in is started when a keyboard is shown on the screen. See crbug.com/414419626
+        -->
+        <activity android:name="org.chromium.chrome.browser.signin.SigninAndHistorySyncActivity"
+            android:theme="@style/Theme.Chromium.SigninAndHistorySyncActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustNothing"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|mcc|mnc|screenLayout|smallestScreenSize|uiMode"
+            android:process=":test_process">
         </activity>
 
         <activity android:name="org.chromium.chrome.browser.media.MediaLauncherActivity"
@@ -165,14 +196,13 @@
 
         <!-- NOTE: If you change the values of "android:process" for any of the below services,
              you also need to update kHelperProcessExecutableName in chrome_constants.cc. -->
-        {% set num_sandboxed_services = 40 %}
-        <meta-data android:name="org.chromium.content.browser.NUM_SANDBOXED_SERVICES"
-                   android:value="{{ num_sandboxed_services }}"/>
-
-        {% for i in range(num_sandboxed_services) %}
+        {% for i in range(2) %}
         <service android:name="org.chromium.content.app.SandboxedProcessService{{ i }}"
                  android:process=":sandboxed_process{{ i }}"
                  android:isolatedProcess="true"
+                 {% if (i == 0) %}
+                 android:useAppZygote="true"
+                 {% endif %}
                  android:exported="false" />
         {% endfor %}
 
@@ -187,12 +217,30 @@
                  android:exported="false" />
         {% endfor %}
 
-        <!-- Disables at startup init of Emoji2. See http://crbug.com/1205141 -->
+        <!-- Disables at startup init of Emoji2. See http://crbug.com/40764422 -->
         <provider
             android:authorities="{{ manifest_package|default(default_manifest_package) }}.androidx-startup"
             android:name="androidx.startup.InitializationProvider"
             android:exported="false"
             tools:node="remove" />
+
+        <!-- Restricting to just 2 native-only services, one for zygote and one for non-zygote. -->
+        {% for i in range(2) %}
+        <service android:name="org.chromium.content.app.NativeOnlySandboxedProcessService{{ i }}"
+            android:nativeService="true"
+            android:process=":sandboxed_process{{ i }}"
+            android:permission="{{ manifest_package|default(default_manifest_package) }}.permission.CHILD_SERVICE"
+            android:isolatedProcess="true"
+            {% if (i == 0) %}
+            android:useAppZygote="true"
+            {% endif %}
+            android:exported="false" >
+            <property android:name="android.app.PROPERTY_NATIVE_SERVICE_LIBRARY_NAME"
+                android:value="lib{{ library_name }}.so" />
+            <property android:name="android.app.PROPERTY_NATIVE_SERVICE_FUNCTION_NAME"
+                android:value="NativeChildProcessService_onCreate" />
+        </service>
+        {% endfor %}
 
         <service android:name="org.chromium.build.gtest_apk.ProcessKeepaliveService"
             android:process=":test_process"

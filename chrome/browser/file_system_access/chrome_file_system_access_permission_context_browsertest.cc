@@ -4,20 +4,26 @@
 
 #include "chrome/browser/file_system_access/chrome_file_system_access_permission_context.h"
 
+#include <optional>
 #include <tuple>
 
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/strings/strcat.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_file_util.h"
 #include "base/test/test_future.h"
+#include "base/threading/thread_restrictions.h"
 #include "chrome/browser/apps/platform_apps/app_browsertest_util.h"
 #include "chrome/browser/file_system_access/file_system_access_features.h"
 #include "chrome/browser/file_system_access/file_system_access_permission_request_manager.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/permissions/features.h"
@@ -42,6 +48,33 @@
 #endif
 
 namespace {
+
+namespace {
+// Helper to grant write permission to the parent directory of a target file.
+void GrantParentDirectoryAccess(
+    content::FileSystemAccessPermissionContext* permission_context,
+    content::WebContents* web_contents,
+    const url::Origin& origin,
+    const base::FilePath& parent_dir) {
+  auto parent_grant = permission_context->GetWritePermissionGrant(
+      origin, content::PathInfo(parent_dir),
+      ChromeFileSystemAccessPermissionContext::HandleType::kDirectory,
+      ChromeFileSystemAccessPermissionContext::AccessTrigger::kOpen);
+  base::test::TestFuture<
+      content::FileSystemAccessPermissionGrant::PermissionRequestOutcome>
+      parent_grant_future;
+  auto* rfh = web_contents->GetPrimaryMainFrame();
+  parent_grant->RequestPermission(
+      content::GlobalRenderFrameHostId(rfh->GetProcess()->GetDeprecatedID(),
+                                       rfh->GetRoutingID()),
+      content::FileSystemAccessPermissionGrant::UserActivationState::
+          kNotRequired,
+      parent_grant_future.GetCallback());
+  ASSERT_EQ(parent_grant_future.Get(),
+            content::FileSystemAccessPermissionGrant::PermissionRequestOutcome::
+                kUserGranted);
+}
+}  // namespace
 
 class TestFileSystemAccessPermissionContext
     : public ChromeFileSystemAccessPermissionContext {
@@ -83,16 +116,20 @@ class TestFileSystemAccessPermissionContext
       const url::Origin& origin,
       const content::PathInfo& path_info,
       HandleType handle_type,
-      UserAction user_action,
+      AccessTrigger access_trigger,
       content::GlobalRenderFrameHostId frame_id,
       base::OnceCallback<void(SensitiveEntryResult)> callback) override {
     confirm_sensitive_entry_access_ = true;
-    if (auto_abort_on_confirm_sensitive_entry_access_) {
+    last_sensitive_entry_path_info_ = path_info;
+    last_sensitive_entry_handle_type_ = handle_type;
+    last_sensitive_entry_access_trigger_ = access_trigger;
+    if (auto_abort_on_confirm_sensitive_entry_access_ ||
+        (auto_abort_on_save_ && access_trigger == AccessTrigger::kSave)) {
       std::move(callback).Run(SensitiveEntryResult::kAbort);
       return;
     }
     ChromeFileSystemAccessPermissionContext::ConfirmSensitiveEntryAccess(
-        origin, path_info, handle_type, user_action, frame_id,
+        origin, path_info, handle_type, access_trigger, frame_id,
         std::move(callback));
   }
 
@@ -104,15 +141,42 @@ class TestFileSystemAccessPermissionContext
     auto_abort_on_confirm_sensitive_entry_access_ = true;
   }
 
+  // Aborts `ConfirmSensitiveEntryAccess()` for AccessTrigger::kSave only.
+  // Because for a blocked path, `DidCheckPathAgainstBlocklist()` posts a
+  // tab-modal dialog when the action is `kSave`, which a browser test has no
+  // way to dismiss. Checks made with `kProgrammaticRead` /
+  // `kProgrammaticWrite` resolve synchronously without any UI, so those are
+  // deliberately left to run against the real blocklist.
+  void set_auto_abort_on_save() { auto_abort_on_save_ = true; }
+
+  // Arguments of the most recent ConfirmSensitiveEntryAccess() call.
+  const std::optional<content::PathInfo>& last_sensitive_entry_path_info()
+      const {
+    return last_sensitive_entry_path_info_;
+  }
+
+  HandleType last_sensitive_entry_handle_type() const {
+    return last_sensitive_entry_handle_type_;
+  }
+
+  AccessTrigger last_sensitive_entry_access_trigger() const {
+    return last_sensitive_entry_access_trigger_;
+  }
+
   void reset() {
     performed_after_write_checks_ = false;
     confirm_sensitive_entry_access_ = false;
+    last_sensitive_entry_path_info_.reset();
   }
 
  private:
   bool performed_after_write_checks_ = false;
   bool confirm_sensitive_entry_access_ = false;
   bool auto_abort_on_confirm_sensitive_entry_access_ = false;
+  bool auto_abort_on_save_ = false;
+  std::optional<content::PathInfo> last_sensitive_entry_path_info_;
+  HandleType last_sensitive_entry_handle_type_ = HandleType::kFile;
+  AccessTrigger last_sensitive_entry_access_trigger_ = AccessTrigger::kOpen;
   base::OnceClosure quit_callback_;
 };
 
@@ -134,15 +198,23 @@ class ChromeFileSystemAccessPermissionContextBrowserTestBase
     ASSERT_TRUE(embedded_test_server()->Start());
     permission_context_ =
         std::make_unique<ChromeFileSystemAccessPermissionContext>(
-            browser()->profile());
-    content::SetFileSystemAccessPermissionContext(browser()->profile(),
+            browser()->GetProfile());
+    content::SetFileSystemAccessPermissionContext(browser()->GetProfile(),
                                                   permission_context_.get());
+  }
+
+  void TearDownOnMainThread() override {
+    ui::SelectFileDialog::SetFactory(nullptr);
+    content::SetFileSystemAccessPermissionContext(
+        browser()->GetProfile(),
+        /*permission_context=*/nullptr);
+    permission_context_.reset();
+    InProcessBrowserTest::TearDownOnMainThread();
   }
 
   void TearDown() override {
     InProcessBrowserTest::TearDown();
     ASSERT_TRUE(temp_dir_.Delete());
-    permission_context_.reset();
   }
 
  protected:
@@ -155,7 +227,7 @@ class ChromeFileSystemAccessPermissionContextBrowserTestBase
   }
 
   content::WebContents* GetWebContents() {
-    return browser()->tab_strip_model()->GetActiveWebContents();
+    return browser()->GetTabStripModel()->GetActiveWebContents();
   }
 
   url::Origin GetOrigin() {
@@ -181,12 +253,14 @@ class ChromeFileSystemAccessPermissionContextBrowserTestBase
     // Checks permissions.
     auto read_grant = permission_context()->GetReadPermissionGrant(
         origin, content::PathInfo(path), handle_type,
-        ChromeFileSystemAccessPermissionContext::UserAction::kNone);
+        ChromeFileSystemAccessPermissionContext::AccessTrigger::
+            kProgrammaticRead);
     EXPECT_EQ(read_grant->GetStatus(), expected_read_status);
 
     auto write_grant = permission_context()->GetWritePermissionGrant(
         origin, content::PathInfo(path), handle_type,
-        ChromeFileSystemAccessPermissionContext::UserAction::kNone);
+        ChromeFileSystemAccessPermissionContext::AccessTrigger::
+            kProgrammaticRead);
     EXPECT_EQ(write_grant->GetStatus(), expected_write_status);
 
     // Checks extended permissions.
@@ -261,6 +335,48 @@ class ChromeFileSystemAccessPermissionContextBrowserTest
                                                              handle_name)));
   }
 
+  // Evaluates `script_body` in the page with `hooks` bound to the directory
+  // handle for `<git_dir_name>/hooks` inside the picked directory, and
+  // `dirHandle` bound to the picked directory itself.
+  // The `hooks` handle is resolved with {create: false}, which the blocklist
+  // always permits -- `.git/hooks` is BlockType::kBlockWrite, so reads are
+  // unaffected. This keeps the helper itself from failing, so a rejection
+  // always originates from `script_body`.
+  // Returns "ALLOWED" if `script_body` resolved, or "BLOCKED: <DOMException
+  // name>" if it rejected.
+  std::string RunInGitHooks(std::string_view git_dir_name,
+                            std::string_view script_body) {
+    const std::string script = base::StrCat({content::JsReplace(
+                                                 R"((async () => {
+                  try {
+                    const dirHandle = self.dirHandle;
+                    const hooks = await (await dirHandle
+                        .getDirectoryHandle($1)).getDirectoryHandle('hooks');
+                  )",
+                                                 git_dir_name),
+                                             script_body,
+                                             R"(
+                    return 'ALLOWED';
+                  } catch (e) {
+                    return 'BLOCKED: ' + e.name;
+                  }
+                })())"});
+    return content::EvalJs(GetWebContents(), script).ExtractString();
+  }
+
+  // Picks `dir` with the fake file picker and exposes it to the page as
+  // `self.dirHandle` with readwrite permission.
+  void PickDirectoryAsDirHandle(const base::FilePath& dir) {
+    ui::SelectFileDialog::SetFactory(
+        std::make_unique<content::FakeSelectFileDialogFactory>(
+            std::vector<base::FilePath>{dir}));
+    FileSystemAccessPermissionRequestManager::FromWebContents(GetWebContents())
+        ->set_auto_response_for_test(permissions::PermissionAction::GRANTED);
+    ASSERT_TRUE(content::ExecJs(GetWebContents(), R"((async () => {
+          self.dirHandle = await self.showDirectoryPicker({mode: 'readwrite'});
+        })())"));
+  }
+
  private:
   base::test::ScopedFeatureList scoped_feature_list_;
 };
@@ -303,6 +419,419 @@ IN_PROC_BROWSER_TEST_F(ChromeFileSystemAccessPermissionContextBrowserTest,
   ui::SelectFileDialog::SetFactory(nullptr);
 }
 
+// Verifies that if a `FileSystemFileHandle`'s underlying file is removed and
+// replaced with a directory at the same path, both in-place rename and
+// cross-directory `move()` reject with `TypeMismatchError` instead of moving
+// the directory.
+IN_PROC_BROWSER_TEST_F(ChromeFileSystemAccessPermissionContextBrowserTest,
+                       MoveSourceFileReplacedByDirectoryRejected) {
+  base::ScopedAllowBlockingForTesting allow_blocking;
+
+  const base::FilePath test_dir = temp_dir().GetPath().AppendASCII("test");
+  ASSERT_TRUE(base::CreateDirectory(test_dir));
+
+  const GURL url = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+
+  base::ScopedClosureRunner reset_dialog_factory(
+      base::BindOnce([]() { ui::SelectFileDialog::SetFactory(nullptr); }));
+  ASSERT_NO_FATAL_FAILURE(PickDirectoryAsDirHandle(test_dir));
+
+  EXPECT_EQ(content::EvalJs(GetWebContents(), R"((async () => {
+        const fileHandle = await self.dirHandle.getFileHandle(
+            'staging.ext', {create: true});
+        await self.dirHandle.removeEntry('staging.ext');
+        const stagingDir = await self.dirHandle.getDirectoryHandle(
+            'staging.ext', {create: true});
+        await stagingDir.getFileHandle('nested.txt', {create: true});
+        const destDir = await self.dirHandle.getDirectoryHandle(
+            'dest', {create: true});
+
+        const renameResult = await fileHandle.move('renamed.ext')
+            .then(() => 'ALLOWED')
+            .catch(e => 'BLOCKED: ' + e.name);
+        const moveResult = await fileHandle.move(destDir, 'moved.ext')
+            .then(() => 'ALLOWED')
+            .catch(e => 'BLOCKED: ' + e.name);
+
+        return renameResult + ' / ' + moveResult;
+      })())")
+                .ExtractString(),
+            "BLOCKED: TypeMismatchError / BLOCKED: TypeMismatchError");
+
+  EXPECT_TRUE(base::PathExists(
+      test_dir.AppendASCII("staging.ext").AppendASCII("nested.txt")));
+  EXPECT_FALSE(base::PathExists(test_dir.AppendASCII("renamed.ext")));
+  EXPECT_FALSE(
+      base::PathExists(test_dir.AppendASCII("dest").AppendASCII("moved.ext")));
+}
+
+// Verifies that creating `.git` or writing into non-allowlisted paths under
+// `.git` (such as `hooks` and `commondir`, including case variations) is
+// rejected, while reads and writes elsewhere are unaffected. See
+// crbug.com/545006893 and crbug.com/577352729.
+//
+// This test deliberately runs against the real
+// ChromeFileSystemAccessPermissionContext installed by SetUpOnMainThread(),
+// i.e. against the real blocklist. Every check it exercises is made with
+// AccessTrigger::kProgrammaticRead or kProgrammaticWrite, for which
+// DidCheckPathAgainstBlocklist() resolves synchronously without showing any
+// dialog, so no test double is required.
+IN_PROC_BROWSER_TEST_F(ChromeFileSystemAccessPermissionContextBrowserTest,
+                       GitHooksWriteBlocked) {
+  base::ScopedAllowBlockingForTesting allow_blocking;
+
+  // Set up a repo directory containing `.git/hooks` and the case variant
+  // `.Git/hooks`, each with a pre-existing hook file, plus a `src` directory
+  // that is not on the blocklist to act as a negative control.
+  constexpr char kHookContents[] = "#!/bin/sh\nexit 0\n";
+  const base::FilePath test_dir = temp_dir().GetPath().AppendASCII("test");
+  for (const char* git_dir : {".git", ".Git"}) {
+    const base::FilePath hooks =
+        test_dir.AppendASCII(git_dir).AppendASCII("hooks");
+    ASSERT_TRUE(base::CreateDirectory(hooks));
+    ASSERT_TRUE(
+        base::WriteFile(hooks.AppendASCII("pre-commit"), kHookContents));
+  }
+  const base::FilePath src_dir = test_dir.AppendASCII("src");
+  ASSERT_TRUE(base::CreateDirectory(src_dir));
+
+  const GURL url = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+
+  base::ScopedClosureRunner reset_dialog_factory(
+      base::BindOnce([]() { ui::SelectFileDialog::SetFactory(nullptr); }));
+  ASSERT_NO_FATAL_FAILURE(PickDirectoryAsDirHandle(test_dir));
+
+  for (const char* git_dir : {".git", ".Git"}) {
+    SCOPED_TRACE(git_dir);
+    const base::FilePath git_path = test_dir.AppendASCII(git_dir);
+    const base::FilePath hooks = git_path.AppendASCII("hooks");
+
+    // Reading an existing hook is still allowed: `.git` is blocked for write
+    // only. This also establishes that the rejections below come from the
+    // write operation rather than from resolving the handle.
+    EXPECT_EQ(
+        RunInGitHooks(git_dir, "await hooks.getFileHandle('pre-commit');"),
+        "ALLOWED");
+
+    // Calling getDirectoryHandle('.git', {create: true}) or writing entries
+    // directly under `.git` (such as `commondir`) is blocked.
+    EXPECT_EQ(content::EvalJs(GetWebContents(), content::JsReplace(
+                                                    R"((async () => {
+                        try {
+                          await self.dirHandle.getDirectoryHandle(
+                              $1, {create: true});
+                          return 'ALLOWED';
+                        } catch (e) {
+                          return 'BLOCKED: ' + e.name;
+                        }
+                      })())",
+                                                    git_dir))
+                  .ExtractString(),
+              "BLOCKED: SecurityError");
+    EXPECT_EQ(content::EvalJs(GetWebContents(), content::JsReplace(
+                                                    R"((async () => {
+                        try {
+                          const git =
+                              await self.dirHandle.getDirectoryHandle($1);
+                          await git.getFileHandle('commondir', {create: true});
+                          return 'ALLOWED';
+                        } catch (e) {
+                          return 'BLOCKED: ' + e.name;
+                        }
+                      })())",
+                                                    git_dir))
+                  .ExtractString(),
+              "BLOCKED: SecurityError");
+    EXPECT_FALSE(base::PathExists(git_path.AppendASCII("commondir")));
+
+    // Creating a new `.git` file or `.git` directory inside an unblocked
+    // directory (`src`) is also blocked.
+    EXPECT_EQ(content::EvalJs(GetWebContents(), content::JsReplace(
+                                                    R"((async () => {
+                        try {
+                          const src =
+                              await self.dirHandle.getDirectoryHandle('src');
+                          await src.getFileHandle($1, {create: true});
+                          return 'ALLOWED';
+                        } catch (e) {
+                          return 'BLOCKED: ' + e.name;
+                        }
+                      })())",
+                                                    git_dir))
+                  .ExtractString(),
+              "BLOCKED: SecurityError");
+    EXPECT_EQ(content::EvalJs(GetWebContents(), content::JsReplace(
+                                                    R"((async () => {
+                        try {
+                          const src =
+                              await self.dirHandle.getDirectoryHandle('src');
+                          await src.getDirectoryHandle($1, {create: true});
+                          return 'ALLOWED';
+                        } catch (e) {
+                          return 'BLOCKED: ' + e.name;
+                        }
+                      })())",
+                                                    git_dir))
+                  .ExtractString(),
+              "BLOCKED: SecurityError");
+    EXPECT_FALSE(base::PathExists(src_dir.AppendASCII(git_dir)));
+
+    // FileSystemAccessDirectoryHandleImpl::GetFileResolved(): creating a new
+    // hook file is blocked.
+    EXPECT_EQ(RunInGitHooks(
+                  git_dir,
+                  "await hooks.getFileHandle('post-commit', {create: true});"),
+              "BLOCKED: SecurityError");
+    EXPECT_FALSE(base::PathExists(hooks.AppendASCII("post-commit")));
+
+    // FileSystemAccessFileHandleImpl::CreateFileWriterImpl(): overwriting an
+    // existing hook file is blocked. The handle is obtained with
+    // {create: false} so that the rejection can only come from
+    // createWritable().
+    EXPECT_EQ(RunInGitHooks(git_dir,
+                            "const h = await hooks.getFileHandle('pre-commit');"
+                            "await h.createWritable();"),
+              "BLOCKED: SecurityError");
+    std::string contents;
+    EXPECT_TRUE(
+        base::ReadFileToString(hooks.AppendASCII("pre-commit"), &contents));
+    EXPECT_EQ(contents, kHookContents);
+
+    // FileSystemAccessDirectoryHandleImpl::GetDirectoryResolved(): creating a
+    // subdirectory under the hooks directory is blocked.
+    EXPECT_EQ(
+        RunInGitHooks(git_dir,
+                      "await hooks.getDirectoryHandle('sub', {create: true});"),
+        "BLOCKED: SecurityError");
+    EXPECT_FALSE(base::PathExists(hooks.AppendASCII("sub")));
+  }
+
+  // Negative control: the same operations succeed in a sibling directory that
+  // is not on the blocklist (including dotfiles like `.gitignore`), so the
+  // rejections above are specific to `.git` rather than a blanket denial.
+  // `abort()` is used instead of `close()` to keep after-write (Safe Browsing)
+  // checks out of this test.
+  EXPECT_EQ(content::EvalJs(GetWebContents(), R"((async () => {
+        try {
+          const src = await self.dirHandle.getDirectoryHandle('src');
+          const f = await src.getFileHandle('post-commit', {create: true});
+          await (await f.createWritable()).abort();
+          const ignore = await src.getFileHandle('.gitignore', {create: true});
+          await (await ignore.createWritable()).abort();
+          await src.getDirectoryHandle('sub', {create: true});
+          return 'ALLOWED';
+        } catch (e) {
+          return 'BLOCKED: ' + e.name;
+        }
+      })())")
+                .ExtractString(),
+            "ALLOWED");
+  EXPECT_TRUE(base::PathExists(src_dir.AppendASCII("post-commit")));
+  EXPECT_TRUE(base::PathExists(src_dir.AppendASCII(".gitignore")));
+  EXPECT_TRUE(base::DirectoryExists(src_dir.AppendASCII("sub")));
+}
+
+// Verifies end-to-end that web-based Git clients holding a readwrite directory
+// grant on an existing repository can update allowlisted data, ref, and index
+// paths under `.git` (including lockfile rename to `index`), while
+// `.git/config` and `.git/objects/info` remain blocked with `SecurityError`.
+IN_PROC_BROWSER_TEST_F(ChromeFileSystemAccessPermissionContextBrowserTest,
+                       GitSafeDataPathsWriteAllowed) {
+  base::ScopedAllowBlockingForTesting allow_blocking;
+
+  // Each case variant of `.git` lives in its own repository directory so that
+  // the variants do not alias each other on case-insensitive file systems (the
+  // default on macOS and Windows).
+  static constexpr struct {
+    const char* repo;
+    const char* git_dir;
+  } kRepos[] = {{"repo1", ".git"}, {"repo2", ".Git"}};
+
+  const base::FilePath test_dir = temp_dir().GetPath().AppendASCII("test");
+  for (const auto& [repo, git_dir] : kRepos) {
+    ASSERT_TRUE(base::CreateDirectory(
+        test_dir.AppendASCII(repo).AppendASCII(git_dir).AppendASCII(
+            "objects")));
+  }
+
+  const GURL url = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+
+  base::ScopedClosureRunner reset_dialog_factory(
+      base::BindOnce([]() { ui::SelectFileDialog::SetFactory(nullptr); }));
+  ASSERT_NO_FATAL_FAILURE(PickDirectoryAsDirHandle(test_dir));
+
+  for (const auto& [repo, git_dir] : kRepos) {
+    SCOPED_TRACE(git_dir);
+    const base::FilePath git_path =
+        test_dir.AppendASCII(repo).AppendASCII(git_dir);
+
+    // Allowlisted repository data, ref, and index writes (including atomic
+    // `index.lock` -> `index` rename) succeed on an existing `.git` directory.
+    // `abort()` is used instead of `close()` to keep after-write (Safe
+    // Browsing) checks out of this test. No writable is opened on `index.lock`
+    // before it is moved: `abort()` resolves in the renderer before the browser
+    // releases the writer's lock, so the move could fail with
+    // `NoModificationAllowedError`.
+    EXPECT_EQ(content::EvalJs(GetWebContents(), content::JsReplace(
+                                                    R"((async () => {
+                        try {
+                          const repo =
+                              await self.dirHandle.getDirectoryHandle($1);
+                          const git = await repo.getDirectoryHandle($2);
+                          const head =
+                              await git.getFileHandle('HEAD', {create: true});
+                          await (await head.createWritable()).abort();
+
+                          const lock = await git.getFileHandle(
+                              'index.lock', {create: true});
+                          await lock.move('index');
+
+                          const refs = await git.getDirectoryHandle(
+                              'refs', {create: true});
+                          const heads = await refs.getDirectoryHandle(
+                              'heads', {create: true});
+                          const mainRef =
+                              await heads.getFileHandle('main', {create: true});
+                          await (await mainRef.createWritable()).abort();
+
+                          const objects =
+                              await git.getDirectoryHandle('objects');
+                          const looseDir = await objects.getDirectoryHandle(
+                              'aa', {create: true});
+                          const looseObj = await looseDir.getFileHandle(
+                              'bbccdd', {create: true});
+                          await (await looseObj.createWritable()).abort();
+                          return 'ALLOWED';
+                        } catch (e) {
+                          return 'BLOCKED: ' + e.name;
+                        }
+                      })())",
+                                                    repo, git_dir))
+                  .ExtractString(),
+              "ALLOWED");
+    EXPECT_TRUE(base::PathExists(git_path.AppendASCII("HEAD")));
+    EXPECT_TRUE(base::PathExists(git_path.AppendASCII("index")));
+    EXPECT_FALSE(base::PathExists(git_path.AppendASCII("index.lock")));
+    EXPECT_TRUE(base::PathExists(
+        git_path.AppendASCII("refs").AppendASCII("heads").AppendASCII("main")));
+    EXPECT_TRUE(base::PathExists(
+        git_path.AppendASCII("objects").AppendASCII("aa").AppendASCII(
+            "bbccdd")));
+
+    // `.git/objects/info` and `.git/config` remain blocked for write even
+    // though `.git/objects` is allowlisted.
+    EXPECT_EQ(content::EvalJs(GetWebContents(), content::JsReplace(
+                                                    R"((async () => {
+                        try {
+                          const repo =
+                              await self.dirHandle.getDirectoryHandle($1);
+                          const git = await repo.getDirectoryHandle($2);
+                          const objects =
+                              await git.getDirectoryHandle('objects');
+                          await objects.getDirectoryHandle(
+                              'info', {create: true});
+                          return 'ALLOWED';
+                        } catch (e) {
+                          return 'BLOCKED: ' + e.name;
+                        }
+                      })())",
+                                                    repo, git_dir))
+                  .ExtractString(),
+              "BLOCKED: SecurityError");
+    EXPECT_FALSE(
+        base::PathExists(git_path.AppendASCII("objects").AppendASCII("info")));
+
+    EXPECT_EQ(content::EvalJs(GetWebContents(), content::JsReplace(
+                                                    R"((async () => {
+                        try {
+                          const repo =
+                              await self.dirHandle.getDirectoryHandle($1);
+                          const git = await repo.getDirectoryHandle($2);
+                          await git.getFileHandle('config', {create: true});
+                          return 'ALLOWED';
+                        } catch (e) {
+                          return 'BLOCKED: ' + e.name;
+                        }
+                      })())",
+                                                    repo, git_dir))
+                  .ExtractString(),
+              "BLOCKED: SecurityError");
+    EXPECT_FALSE(base::PathExists(git_path.AppendASCII("config")));
+  }
+}
+
+// Verifies that moving a file into `.git/hooks` consults
+// ConfirmSensitiveEntryAccess() for the resolved destination path, and that
+// aborting that check rejects the move.
+//
+// Unlike GitHooksWriteBlocked above, the move path checks its destination with
+// AccessTrigger::kSave, for which a blocked path posts a tab-modal dialog that
+// a browser test cannot dismiss. The verdict is therefore stubbed out, and the
+// test asserts on the arguments the destination check was made with.
+IN_PROC_BROWSER_TEST_F(ChromeFileSystemAccessPermissionContextBrowserTest,
+                       GitHooksMoveBlocked) {
+  base::ScopedAllowBlockingForTesting allow_blocking;
+
+  // The probe file is created on disk rather than through the API: writing it
+  // via the API would have to go through close(), and
+  // TestFileSystemAccessPermissionContext blocks all after-write checks.
+  const base::FilePath test_dir = temp_dir().GetPath().AppendASCII("test");
+  const base::FilePath git_hooks_dir =
+      test_dir.AppendASCII(".git").AppendASCII("hooks");
+  ASSERT_TRUE(base::CreateDirectory(git_hooks_dir));
+  ASSERT_TRUE(base::WriteFile(test_dir.AppendASCII("probe.txt"), "probe"));
+
+  const GURL url = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+
+  Profile* const profile = browser()->GetProfile();
+  TestFileSystemAccessPermissionContext permission_context(profile);
+  content::SetFileSystemAccessPermissionContext(profile, &permission_context);
+  // Restore unconditionally: leaving the profile pointing at this stack object
+  // would dangle if an assertion below returns early.
+  base::ScopedClosureRunner restore_permission_context(base::BindOnce(
+      [](Profile* profile,
+         content::FileSystemAccessPermissionContext* context) {
+        content::SetFileSystemAccessPermissionContext(profile, context);
+      },
+      profile, this->permission_context()));
+  base::ScopedClosureRunner reset_dialog_factory(
+      base::BindOnce([]() { ui::SelectFileDialog::SetFactory(nullptr); }));
+
+  ASSERT_NO_FATAL_FAILURE(PickDirectoryAsDirHandle(test_dir));
+
+  // Only stub out kSave, which is what move() uses for its destination check.
+  // The kProgrammaticRead check that getFileHandle() performs must still run
+  // against the real blocklist so that resolving `probe.txt` succeeds.
+  permission_context.reset();
+  permission_context.set_auto_abort_on_save();
+
+  // Note: move() returns kInvalidArgument (TypeError) when its destination
+  // sensitive entry check is aborted, following existing
+  // FileSystemHandle::move() conventions, whereas CreateFileWriter and
+  // GetFile/GetDirectory return kSecurityError (SecurityError).
+  EXPECT_EQ(RunInGitHooks(".git",
+                          "const probe = await dirHandle"
+                          ".getFileHandle('probe.txt');"
+                          "await probe.move(hooks, 'post-commit');"),
+            "BLOCKED: TypeError");
+
+  // The destination check must have been made against the resolved path inside
+  // the hooks directory, not against the source path.
+  ASSERT_TRUE(permission_context.last_sensitive_entry_path_info().has_value());
+  EXPECT_EQ(permission_context.last_sensitive_entry_path_info()->path,
+            git_hooks_dir.AppendASCII("post-commit"));
+  EXPECT_EQ(permission_context.last_sensitive_entry_access_trigger(),
+            ChromeFileSystemAccessPermissionContext::AccessTrigger::kSave);
+  EXPECT_EQ(permission_context.last_sensitive_entry_handle_type(),
+            ChromeFileSystemAccessPermissionContext::HandleType::kFile);
+  EXPECT_FALSE(base::PathExists(git_hooks_dir.AppendASCII("post-commit")));
+  EXPECT_TRUE(base::PathExists(test_dir.AppendASCII("probe.txt")));
+}
+
 // Tests that renaming a file to a destination with a pre-existing permission
 // grant should work correctly.
 IN_PROC_BROWSER_TEST_F(ChromeFileSystemAccessPermissionContextBrowserTest,
@@ -321,6 +850,10 @@ IN_PROC_BROWSER_TEST_F(ChromeFileSystemAccessPermissionContextBrowserTest,
   // Create a new file handle at a different path.
   const base::FilePath test_file_path2 = CreateTestFile("test file contents 2");
   SetUpAndGetHandleWithInitialPermissions("handle2", test_file_path2);
+
+  // Grant write permission to the parent directory.
+  GrantParentDirectoryAccess(permission_context(), GetWebContents(),
+                             GetOrigin(), temp_dir().GetPath());
 
   // Rename the new file to the removed file path.
   ASSERT_TRUE(content::ExecJs(
@@ -464,6 +997,87 @@ IN_PROC_BROWSER_TEST_F(
   ui::SelectFileDialog::SetFactory(nullptr);
 }
 
+// Tests that recreation of a removed file and calling createWritable with
+// keepExistingData fails and preserves read permission revocation.
+IN_PROC_BROWSER_TEST_F(
+    ChromeFileSystemAccessPermissionContextRevokeAndRestoreBrowserTest,
+    BypassRevocationViaCreateWritableWithKeepExistingData) {
+  const base::FilePath test_file = CreateTestFile("test file contents");
+  ui::SelectFileDialog::SetFactory(
+      std::make_unique<content::FakeSelectFileDialogFactory>(
+          std::vector<base::FilePath>{test_file}));
+
+  // Auto-grant permissions.
+  FileSystemAccessPermissionRequestManager::FromWebContents(GetWebContents())
+      ->set_auto_response_for_test(permissions::PermissionAction::GRANTED);
+
+  // Navigate to a test page.
+  const GURL url = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+
+  // Get a handle via showSaveFilePicker. This should grant read/write.
+  ASSERT_TRUE(content::ExecJs(GetWebContents(),
+                              "(async () => {"
+                              "  self.handle = await self.showSaveFilePicker();"
+                              "})()"));
+
+  // Verify initial permissions are granted, including extended permissions.
+  EXPECT_EQ("granted", content::EvalJs(GetWebContents(), R"((async () => {
+             return await self.handle.queryPermission({mode: 'readwrite'});
+            })())"));
+  const url::Origin origin = GetOrigin();
+  permission_context()->SetOriginHasExtendedPermissionForTesting(origin);
+  VerifyPermissions(origin, test_file,
+                    ChromeFileSystemAccessPermissionContext::HandleType::kFile,
+                    content::PermissionStatus::GRANTED,
+                    content::PermissionStatus::GRANTED,
+                    /*expected_extended_read=*/true,
+                    /*expected_extended_write=*/true);
+
+  // Remove the file via the handle.
+  ASSERT_TRUE(content::ExecJs(GetWebContents(), "self.handle.remove()"));
+
+  // Verify read permission is revoked, and it's in downgraded read paths.
+  VerifyPermissions(origin, test_file,
+                    ChromeFileSystemAccessPermissionContext::HandleType::kFile,
+                    content::PermissionStatus::DENIED,
+                    content::PermissionStatus::GRANTED,
+                    /*expected_extended_read=*/false,
+                    /*expected_extended_write=*/true);
+  EXPECT_TRUE(permission_context()->IsPathInDowngradedReadPathsForTesting(
+      origin, test_file));
+
+  // Recreate the file on disk using base::WriteFile.
+  {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    ASSERT_TRUE(base::WriteFile(test_file, "secret data"));
+  }
+
+  // Attempt to call self.handle.createWritable({keepExistingData: true}).
+  // It should fail with NotAllowedError DOMException.
+  auto result = content::EvalJs(GetWebContents(), R"((async () => {
+    try {
+      await self.handle.createWritable({keepExistingData: true});
+      return 'success';
+    } catch (e) {
+      return e.name;
+    }
+  })())");
+  EXPECT_EQ("NotAllowedError", result.ExtractString());
+
+  // Verify that the read permission remains denied and is in downgraded paths.
+  VerifyPermissions(origin, test_file,
+                    ChromeFileSystemAccessPermissionContext::HandleType::kFile,
+                    content::PermissionStatus::DENIED,
+                    content::PermissionStatus::GRANTED,
+                    /*expected_extended_read=*/false,
+                    /*expected_extended_write=*/true);
+  EXPECT_TRUE(permission_context()->IsPathInDowngradedReadPathsForTesting(
+      origin, test_file));
+
+  ui::SelectFileDialog::SetFactory(nullptr);
+}
+
 // Tests that after fileHandle.remove() is called, both the initial file handle
 // and a copy of the handle retrieved from IndexedDB have their read permissions
 // revoked.
@@ -592,7 +1206,7 @@ IN_PROC_BROWSER_TEST_F(
   auto grant = permission_context()->GetWritePermissionGrant(
       GetOrigin(), content::PathInfo(test_dir),
       ChromeFileSystemAccessPermissionContext::HandleType::kDirectory,
-      ChromeFileSystemAccessPermissionContext::UserAction::kOpen);
+      ChromeFileSystemAccessPermissionContext::AccessTrigger::kOpen);
   base::test::TestFuture<
       content::FileSystemAccessPermissionGrant::PermissionRequestOutcome>
       future;
@@ -847,8 +1461,7 @@ IN_PROC_BROWSER_TEST_F(
   const url::Origin origin = GetOrigin();
 
   // Grant the origin Extended Permission at the start of the test.
-  // Unlike `RestoreReadOnWrite_Rename` test case which doesn't use
-  // `showDirectoryPicker()`, this step is necessary in this test to prevent the
+  // This step is necessary in this test to prevent the
   // subsequent `showDirectoryPicker()` call from wiping all pre-existing
   // "dormant" grants from the two files handles when it reaches
   // `UpdateGrantsOnPermissionRequestResult()`.
@@ -890,6 +1503,178 @@ IN_PROC_BROWSER_TEST_F(
   ui::SelectFileDialog::SetFactory(nullptr);
 }
 
+// Verifies that once remove() revokes a file handle's read grant, moving the
+// handle into a directory the site can read is denied. Otherwise the site could
+// read an externally-recreated file via the destination directory's read grant,
+// bypassing the revocation. Regression test for crbug.com/523741272.
+IN_PROC_BROWSER_TEST_F(
+    ChromeFileSystemAccessPermissionContextRevokeAndRestoreBrowserTest,
+    MoveOfRevokedHandleIntoReadableDirectoryIsDenied) {
+  // Navigate to a test page.
+  const GURL url = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+
+  const url::Origin origin = GetOrigin();
+
+  // Grant the origin Extended Permission so the later showDirectoryPicker()
+  // call does not wipe the file handle's dormant write grant.
+  permission_context()->SetOriginHasExtendedPermissionForTesting(origin);
+
+  // Get a read/write handle to a file.
+  const base::FilePath test_file_path = CreateTestFile("test file contents");
+  SetUpAndGetHandleWithInitialPermissions("handle", test_file_path,
+                                          /*expect_extended_grants=*/true);
+
+  // Remove the file.
+  RemoveFileAndVerifyPermissionsRevoked("handle", origin, test_file_path,
+                                        /*expect_extended_write=*/true);
+
+  // Simulate an external application recreating the file with sensitive data
+  // that the site is no longer authorized to read.
+  {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    ASSERT_TRUE(base::WriteFile(test_file_path, "sensitive external data"));
+  }
+
+  // Get a read/write handle to a separate directory the site controls. Moving
+  // the file here would expose it via this directory's read grant.
+  base::FilePath dest_dir_path;
+  {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    ASSERT_TRUE(base::CreateTemporaryDirInDir(
+        temp_dir().GetPath(), FILE_PATH_LITERAL("dest"), &dest_dir_path));
+  }
+  ui::SelectFileDialog::SetFactory(
+      std::make_unique<content::FakeSelectFileDialogFactory>(
+          std::vector<base::FilePath>{dest_dir_path}));
+  ASSERT_TRUE(content::ExecJs(GetWebContents(), R"((async () => {
+        self.dirHandle = await self.showDirectoryPicker({mode: 'readwrite'});
+      })())"));
+
+  // Moving the revoked handle into that readable directory must be denied,
+  // since the source handle no longer has read permission.
+  EXPECT_EQ("NotAllowedError",
+            content::EvalJs(GetWebContents(), R"((async () => {
+        try {
+          await self.handle.move(self.dirHandle);
+          return 'moved';
+        } catch (e) {
+          return e.name;
+        }
+      })())"));
+
+  // The file must not have been relocated into the readable directory.
+  {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    EXPECT_TRUE(base::PathExists(test_file_path));
+    EXPECT_FALSE(
+        base::PathExists(dest_dir_path.Append(test_file_path.BaseName())));
+  }
+
+  // Read permission for the removed path must remain revoked.
+  VerifyPermissions(origin, test_file_path,
+                    ChromeFileSystemAccessPermissionContext::HandleType::kFile,
+                    content::PermissionStatus::DENIED,
+                    content::PermissionStatus::GRANTED,
+                    /*expected_extended_read=*/false,
+                    /*expected_extended_write=*/true);
+
+  ui::SelectFileDialog::SetFactory(nullptr);
+}
+
+// Verifies that after remove() revokes a directory handle's read grant, an
+// external application recreating the directory (with contents) does not
+// restore read access. The site loses read access to both the directory and any
+// file inside it, while retaining only its write grant. See
+// crbug.com/523741272.
+IN_PROC_BROWSER_TEST_F(
+    ChromeFileSystemAccessPermissionContextRevokeAndRestoreBrowserTest,
+    RemovedDirectoryRecreatedExternallyKeepsReadRevoked) {
+  // Navigate to a test page.
+  const GURL url = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+
+  const url::Origin origin = GetOrigin();
+
+  // Grant the origin Extended Permission so the picker call below does not wipe
+  // pre-existing grants. See `RestoreReadOnWrite_Move` for details.
+  permission_context()->SetOriginHasExtendedPermissionForTesting(origin);
+
+  // Create a directory with no readable ancestor grant (so removing it actually
+  // revokes read) and obtain a read/write handle to it.
+  base::FilePath test_dir_path;
+  {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    ASSERT_TRUE(base::CreateTemporaryDirInDir(
+        temp_dir().GetPath(), FILE_PATH_LITERAL("target"), &test_dir_path));
+  }
+  ui::SelectFileDialog::SetFactory(
+      std::make_unique<content::FakeSelectFileDialogFactory>(
+          std::vector<base::FilePath>{test_dir_path}));
+  FileSystemAccessPermissionRequestManager::FromWebContents(GetWebContents())
+      ->set_auto_response_for_test(permissions::PermissionAction::GRANTED);
+  ASSERT_TRUE(content::ExecJs(GetWebContents(), R"((async () => {
+        self.dirHandle = await self.showDirectoryPicker({mode: 'readwrite'});
+      })())"));
+
+  // Verify initial read/write permissions are granted to the directory.
+  VerifyPermissions(
+      origin, test_dir_path,
+      ChromeFileSystemAccessPermissionContext::HandleType::kDirectory,
+      content::PermissionStatus::GRANTED, content::PermissionStatus::GRANTED,
+      /*expected_extended_read=*/true, /*expected_extended_write=*/true);
+
+  // Remove the directory. Read permission is revoked while write is retained.
+  ASSERT_TRUE(content::ExecJs(GetWebContents(), R"((async () => {
+        await self.dirHandle.remove({recursive: true});
+      })())"));
+  VerifyPermissions(
+      origin, test_dir_path,
+      ChromeFileSystemAccessPermissionContext::HandleType::kDirectory,
+      content::PermissionStatus::DENIED, content::PermissionStatus::GRANTED,
+      /*expected_extended_read=*/false, /*expected_extended_write=*/true);
+  ASSERT_TRUE(permission_context()->IsPathInDowngradedReadPathsForTesting(
+      origin, test_dir_path));
+
+  // Simulate an external application recreating the directory with a file
+  // inside it that the site is not authorized to read.
+  const base::FilePath secret_file = test_dir_path.AppendASCII("secret.txt");
+  {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    ASSERT_TRUE(base::CreateDirectory(test_dir_path));
+    ASSERT_TRUE(base::WriteFile(secret_file, "secret contents"));
+  }
+
+  // External recreation must not restore read. It stays revoked and the path
+  // stays downgraded, while the write grant is retained.
+  VerifyPermissions(
+      origin, test_dir_path,
+      ChromeFileSystemAccessPermissionContext::HandleType::kDirectory,
+      content::PermissionStatus::DENIED, content::PermissionStatus::GRANTED,
+      /*expected_extended_read=*/false, /*expected_extended_write=*/true);
+  EXPECT_TRUE(permission_context()->IsPathInDowngradedReadPathsForTesting(
+      origin, test_dir_path));
+
+  // The revocation is observable to the site via the existing handle.
+  EXPECT_EQ("denied", content::EvalJs(GetWebContents(), R"((async () => {
+             return await self.dirHandle.queryPermission({mode: 'read'});
+            })())"));
+
+  // The site also cannot reach the externally-planted file through the
+  // revoked directory handle. Obtaining a child handle requires read access.
+  EXPECT_EQ("NotAllowedError",
+            content::EvalJs(GetWebContents(), R"((async () => {
+        try {
+          await self.dirHandle.getFileHandle('secret.txt');
+          return 'got handle';
+        } catch (e) {
+          return e.name;
+        }
+      })())"));
+
+  ui::SelectFileDialog::SetFactory(nullptr);
+}
+
 // Tests that after a file is renamed to the removed file path, the read
 // permission for that file path is restored.
 IN_PROC_BROWSER_TEST_F(
@@ -899,17 +1684,37 @@ IN_PROC_BROWSER_TEST_F(
   const GURL url = embedded_test_server()->GetURL("/empty.html");
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
 
+  const url::Origin origin = GetOrigin();
+  // Granting parent directory permission implicitly activates the origin's
+  // persistent permission state. Grant the origin Extended Permission at the
+  // start of the test in order to avoid changing the expected persistent
+  // permission state in mid-test.
+  permission_context()->SetOriginHasExtendedPermissionForTesting(origin);
+
   // Create a file and get its handle.
   const base::FilePath test_file_path = CreateTestFile("test file contents");
-  SetUpAndGetHandleWithInitialPermissions("handle", test_file_path);
+  SetUpAndGetHandleWithInitialPermissions("handle", test_file_path,
+                                          /*expect_extended_grants=*/true);
 
   // Remove the file.
-  const url::Origin origin = GetOrigin();
-  RemoveFileAndVerifyPermissionsRevoked("handle", origin, test_file_path);
+  RemoveFileAndVerifyPermissionsRevoked("handle", origin, test_file_path,
+                                        /*expect_extended_write=*/true);
 
   // Create a new file handle at a different path.
   const base::FilePath test_file_path2 = CreateTestFile("test file contents 2");
-  SetUpAndGetHandleWithInitialPermissions("handle2", test_file_path2);
+  SetUpAndGetHandleWithInitialPermissions("handle2", test_file_path2,
+                                          /*expect_extended_grants=*/true);
+
+  // Grant write permission to the parent directory.
+  GrantParentDirectoryAccess(permission_context(), GetWebContents(), origin,
+                             temp_dir().GetPath());
+
+  // Wait for database write of handle2 to finish to avoid race condition
+  // between `ObjectPermissionContextBase::GrantObjectPermission()` called by
+  // `SetUpAndGetHandleWithInitialPermissions()` above and
+  // `ObjectPermissionContextBase::GetGrantedObject()` called by
+  // `handle2.move()` below.
+  content::RunAllTasksUntilIdle();
 
   // Rename the new file to the removed file path.
   ASSERT_TRUE(content::ExecJs(
@@ -921,7 +1726,8 @@ IN_PROC_BROWSER_TEST_F(
 
   // After renaming, read permission should be restored for the previously
   // removed file path.
-  VerifyPermissionsRestored(origin, test_file_path);
+  VerifyPermissionsRestored(origin, test_file_path,
+                            /*expect_extended_grants=*/true);
 
   ui::SelectFileDialog::SetFactory(nullptr);
 }
@@ -973,7 +1779,7 @@ class ChromeFileSystemAccessPermissionContextPrerenderingBrowserTest
   }
 
   content::WebContents* GetWebContents() {
-    return browser()->tab_strip_model()->GetActiveWebContents();
+    return browser()->GetTabStripModel()->GetActiveWebContents();
   }
 
  private:
@@ -994,7 +1800,7 @@ IN_PROC_BROWSER_TEST_F(
           std::vector<base::FilePath>{expected_file_path}));
 
   // Initialize permission context.
-  Profile* const profile = browser()->profile();
+  Profile* const profile = browser()->GetProfile();
   TestFileSystemAccessPermissionContext permission_context(profile);
   content::SetFileSystemAccessPermissionContext(profile, &permission_context);
   FileSystemAccessPermissionRequestManager::FromWebContents(GetWebContents())
@@ -1041,8 +1847,8 @@ IN_PROC_BROWSER_TEST_F(
           std::vector<base::FilePath>{test_file}));
 
   TestFileSystemAccessPermissionContext permission_context(
-      browser()->profile());
-  content::SetFileSystemAccessPermissionContext(browser()->profile(),
+      browser()->GetProfile());
+  content::SetFileSystemAccessPermissionContext(browser()->GetProfile(),
                                                 &permission_context);
   FileSystemAccessPermissionRequestManager::FromWebContents(GetWebContents())
       ->set_auto_response_for_test(permissions::PermissionAction::GRANTED);
@@ -1116,8 +1922,8 @@ IN_PROC_BROWSER_TEST_F(
           std::vector<base::FilePath>{test_file}));
 
   TestFileSystemAccessPermissionContext permission_context(
-      browser()->profile());
-  content::SetFileSystemAccessPermissionContext(browser()->profile(),
+      browser()->GetProfile());
+  content::SetFileSystemAccessPermissionContext(browser()->GetProfile(),
                                                 &permission_context);
   FileSystemAccessPermissionRequestManager::FromWebContents(GetWebContents())
       ->set_auto_response_for_test(permissions::PermissionAction::GRANTED);
@@ -1158,6 +1964,12 @@ IN_PROC_BROWSER_TEST_F(
   // manual click.
   permission_context.set_auto_abort_on_confirm_sensitive_entry_access();
 
+  // Grant write permission to the parent directory.
+  GrantParentDirectoryAccess(
+      &permission_context, GetWebContents(),
+      GetWebContents()->GetPrimaryMainFrame()->GetLastCommittedOrigin(),
+      test_file.DirName());
+
   EXPECT_THAT(
       EvalJs(GetWebContents(),
              R"(
@@ -1186,33 +1998,6 @@ class FileSystemChromeAppTest : public extensions::PlatformAppBrowserTest {
 };
 
 IN_PROC_BROWSER_TEST_F(FileSystemChromeAppTest,
-                       FileSystemAccessPermissionRequestManagerExists) {
-  ASSERT_TRUE(embedded_test_server()->Start());
-  ExtensionTestMessageListener launched_listener("Launched");
-
-  // Install Platform App
-  content::CreateAndLoadWebContentsObserver app_loaded_observer;
-  const extensions::Extension* extension =
-      InstallPlatformApp("file_system_test");
-  ASSERT_TRUE(extension);
-
-#if BUILDFLAG(IS_CHROMEOS)
-  apps::chrome_app_deprecation::ScopedAddAppToAllowlistForTesting allowlist(
-      extension->id());
-#endif
-
-  // Launch Platform App
-  LaunchPlatformApp(extension);
-  app_loaded_observer.Wait();
-  ASSERT_TRUE(launched_listener.WaitUntilSatisfied());
-
-  content::WebContents* web_contents = GetFirstAppWindowWebContents();
-  EXPECT_TRUE(web_contents);
-  EXPECT_NE(nullptr, FileSystemAccessPermissionRequestManager::FromWebContents(
-                         web_contents));
-}
-
-IN_PROC_BROWSER_TEST_F(FileSystemChromeAppTest,
                        FileSystemAccessPersistentPermissionsPrompt) {
   ASSERT_TRUE(embedded_test_server()->Start());
   ExtensionTestMessageListener launched_listener("Launched");
@@ -1235,11 +2020,9 @@ IN_PROC_BROWSER_TEST_F(FileSystemChromeAppTest,
 
   // Initialize permission context.
   content::WebContents* web_contents = GetFirstAppWindowWebContents();
-  Profile* const profile = browser()->profile();
+  Profile* const profile = browser()->GetProfile();
   TestFileSystemAccessPermissionContext permission_context(profile);
   content::SetFileSystemAccessPermissionContext(profile, &permission_context);
-  FileSystemAccessPermissionRequestManager::FromWebContents(web_contents)
-      ->set_auto_response_for_test(permissions::PermissionAction::GRANTED);
 
   // Initialize file permission grant.
   const url::Origin kTestOrigin = extension->origin();
@@ -1247,7 +2030,7 @@ IN_PROC_BROWSER_TEST_F(FileSystemChromeAppTest,
   auto grant = permission_context.GetReadPermissionGrant(
       kTestOrigin, kTestPathInfo,
       ChromeFileSystemAccessPermissionContext::HandleType::kFile,
-      ChromeFileSystemAccessPermissionContext::UserAction::kOpen);
+      ChromeFileSystemAccessPermissionContext::AccessTrigger::kOpen);
   EXPECT_EQ(grant->GetStatus(), content::PermissionStatus::GRANTED);
 
   // Dormant grants exist after tabs are backgrounded for the amount of time
@@ -1273,4 +2056,50 @@ IN_PROC_BROWSER_TEST_F(FileSystemChromeAppTest,
   auto result = future.Get();
   EXPECT_NE(result, content::FileSystemAccessPermissionGrant::
                         PermissionRequestOutcome::kGrantedByRestorePrompt);
+}
+
+class ChromeFileSystemAccessPermissionContextParentWriteRequiredBrowserTest
+    : public ChromeFileSystemAccessPermissionContextBrowserTestBase {
+ public:
+  ChromeFileSystemAccessPermissionContextParentWriteRequiredBrowserTest() {
+    // On some bots, a temporary directory and the home directory are the same,
+    // and on others they are not. Enable the feature and set `OnlyInHomedir` to
+    // false so the test always blocks renaming.
+    scoped_feature_list_.InitFromCommandLine(
+        "FileSystemAccessRenameRequiresParentWritePermission:OnlyInHomedir/"
+        "false",
+        "");
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+// Verify that renaming a local file fails with NotAllowedError when the website
+// does not have write access to the parent directory.
+IN_PROC_BROWSER_TEST_F(
+    ChromeFileSystemAccessPermissionContextParentWriteRequiredBrowserTest,
+    Rename_NoParentWriteAccessFails) {
+  // Navigate to a test page.
+  const GURL url = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+  // Create a file and get its handle.
+  const base::FilePath test_file_path = CreateTestFile("test file contents");
+  SetUpAndGetHandleWithInitialPermissions("handle", test_file_path);
+  // We do not grant write permission to the parent directory.
+  // Rename the file. It should fail with NotAllowedError.
+  EXPECT_EQ(
+      "NotAllowedError",
+      content::EvalJs(GetWebContents(), content::JsReplace(R"((async () => {
+                              try {
+                                await self.handle.move($1);
+                                return "success";
+                              } catch (e) {
+                                return e.name;
+                              }
+                            })())",
+                                                           "new_name.txt")));
+  // Verify the file was not renamed and old file still exists on disk.
+  base::ScopedAllowBlockingForTesting allow_blocking;
+  EXPECT_TRUE(base::PathExists(test_file_path));
 }

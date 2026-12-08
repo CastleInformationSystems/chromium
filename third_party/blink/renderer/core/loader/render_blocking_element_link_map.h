@@ -20,16 +20,11 @@ namespace blink {
 //   <link id="link1" rel="expect" href="#target-id1" blocking="render"/>
 //   <link id="link2" rel="expect" href="#target-id1" blocking="render"/>
 //   <link id="link3" rel="expect" href="#target-id2" blocking="render"/>
-//   <link id="link4" rel="expect" href="#target-id3"
-//   blocking="full-framerate"/>
 // will be stored as the map:
 // {
 //  render: {
 //    "target-id1":{link1, link2},
 //    "target-id2":{link3}
-//  },
-//  full-framerate: {
-//    "target-id3":{link4}
 //  }
 // }.
 class CORE_EXPORT RenderBlockingElementLinkMap
@@ -52,8 +47,9 @@ class CORE_EXPORT RenderBlockingElementLinkMap
                                 const HTMLLinkElement* link,
                                 RenderBlockingLevel level);
   // Remove the #target_element_id element, all the related links will be
-  // removed.
-  void RemoveTargetElement(const AtomicString& target_element_id);
+  // removed. Returns true if |target_element_id| (or its URL-escaped form) had
+  // pending links at any blocking level, which have now been removed.
+  bool RemoveTargetElement(const AtomicString& target_element_id);
   // Remove the <link rel="expect" href="#target_element_id" blocking="level"/>,
   // the #target_element_id will be removed only when there are no other
   // blocking links referring to the same id.
@@ -78,7 +74,7 @@ class CORE_EXPORT RenderBlockingElementLinkMap
   void AddToElementLinkMap(ElementLinkMap* element_link_map,
                            const AtomicString& target_element_id,
                            const HTMLLinkElement* link);
-  void RemoveTargetElementFromElementLinkMap(
+  bool RemoveTargetElementFromElementLinkMap(
       ElementLinkMap* element_link_map,
       RenderBlockingLevel level,
       const AtomicString& target_element_id);

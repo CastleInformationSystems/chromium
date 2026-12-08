@@ -13,7 +13,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
 
-import androidx.annotation.NonNull;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceCategory;
 import androidx.preference.PreferenceGroupAdapter;
@@ -24,8 +23,10 @@ import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
 import org.chromium.components.browser_ui.widget.containment.ContainmentViewStyler;
+import org.chromium.components.browser_ui.widget.containment.SectionIdProvider;
 
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Controls the highlight of the selected main menu item. We should consider migrating this into
@@ -53,8 +54,8 @@ class SelectionDecoration extends RecyclerView.ItemDecoration {
     /** Card background of unselected items. */
     private @Nullable Drawable mUnselectedBackground;
 
-    /** Corner radius of the card background. */
-    private final float mRadiusPx;
+    /** Corner radii of the card background. */
+    private final float[] mCornerRadii;
 
     /** Color of the card background. */
     private int mSelectedBackgroundColor;
@@ -74,12 +75,25 @@ class SelectionDecoration extends RecyclerView.ItemDecoration {
     /** A flag to re-draw background decoration. */
     private boolean mIsDirty = true;
 
+    /** Extra space added above the first item of a section reported by the provider. */
+    private final int mSectionGapPx;
+
+    /** Splits rows into sections without category headers. */
+    private final SectionIdProvider mSectionIdProvider;
+
     SelectionDecoration(
-            int verticalMarginPx, int leftMarginPx, float radiusPx, int selectedBackgroundColor) {
+            int verticalMarginPx,
+            int leftMarginPx,
+            float radiusPx,
+            int selectedBackgroundColor,
+            int sectionGapPx,
+            SectionIdProvider sectionIdProvider) {
         mVerticalMarginPx = verticalMarginPx;
         mLeftMarginPx = leftMarginPx;
-        mRadiusPx = radiusPx;
+        mCornerRadii = ContainmentViewStyler.cornerRadii(radiusPx, radiusPx, radiusPx, radiusPx);
         mSelectedBackgroundColor = selectedBackgroundColor;
+        mSectionGapPx = sectionGapPx;
+        mSectionIdProvider = sectionIdProvider;
     }
 
     private static @Nullable String dedup(@Nullable String key) {
@@ -125,27 +139,45 @@ class SelectionDecoration extends RecyclerView.ItemDecoration {
 
         ViewGroup.MarginLayoutParams layoutParams =
                 (ViewGroup.MarginLayoutParams) view.getLayoutParams();
+        int topMargin = mVerticalMarginPx + (startsNewSection(view, parent) ? mSectionGapPx : 0);
         layoutParams.setMargins(
-                mLeftMarginPx, mVerticalMarginPx, layoutParams.rightMargin, mVerticalMarginPx);
+                mLeftMarginPx, topMargin, layoutParams.rightMargin, mVerticalMarginPx);
         view.setLayoutParams(layoutParams);
     }
 
+    /** Returns whether {@code view} begins a different section than the row above it. */
+    private boolean startsNewSection(View view, RecyclerView parent) {
+        if (!(parent.getAdapter() instanceof PreferenceGroupAdapter adapter)) {
+            return false;
+        }
+
+        int position = parent.getChildAdapterPosition(view);
+        if (position == RecyclerView.NO_POSITION || position == 0) return false;
+
+        Preference current = adapter.getItem(position);
+        Preference above = adapter.getItem(position - 1);
+        if (current == null || above == null) return false;
+
+        return !Objects.equals(
+                mSectionIdProvider.getSectionId(above), mSectionIdProvider.getSectionId(current));
+    }
+
     @Override
-    public void onDraw(@NonNull Canvas c, RecyclerView parent, @NonNull RecyclerView.State state) {
+    public void onDraw(Canvas c, RecyclerView parent, RecyclerView.State state) {
         int currentColor =
                 SemanticColorUtils.getSettingsMainMenuSelectedBackgroundColor(parent.getContext());
         if (currentColor != mSelectedBackgroundColor || mSelectedBackground == null) {
             mSelectedBackgroundColor = currentColor;
             mSelectedBackground =
                     ContainmentViewStyler.createInteractiveRoundedDrawable(
-                            parent.getContext(), mRadiusPx, mRadiusPx, currentColor);
+                            parent.getContext(), mCornerRadii, currentColor);
             mIsDirty = true;
         }
 
         if (mUnselectedBackground == null) {
             mUnselectedBackground =
                     ContainmentViewStyler.createInteractiveRoundedDrawable(
-                            parent.getContext(), mRadiusPx, mRadiusPx, Color.TRANSPARENT);
+                            parent.getContext(), mCornerRadii, Color.TRANSPARENT);
             mIsDirty = true;
         }
 
@@ -182,14 +214,16 @@ class SelectionDecoration extends RecyclerView.ItemDecoration {
                 }
             }
 
-            if (mKey != null && preference instanceof PreferenceCategory) {
+            if (preference instanceof PreferenceCategory) {
+                // Style a category header (e.g. "Basics").
+                view.setBackground(null);
                 TextView headerTitleView = findTextView(view);
                 if (headerTitleView != null) {
                     headerTitleView.setTextAppearance(
                             R.style.TextAppearance_PreferenceCategoryStandard);
                 }
-            }
-            if (selected) {
+            } else if (selected) {
+                // Style a selected category (e.g. "Google services").
                 highlightFound = true;
                 if (mSelectedBackground != null && mSelectedBackground.getConstantState() != null) {
                     view.setBackground(
@@ -202,6 +236,7 @@ class SelectionDecoration extends RecyclerView.ItemDecoration {
                             R.style.TextAppearance_SettingsSelectedMainMenuItemTitle);
                 }
             } else {
+                // Style an unselected category.
                 if (mUnselectedBackground != null
                         && mUnselectedBackground.getConstantState() != null) {
                     view.setBackground(

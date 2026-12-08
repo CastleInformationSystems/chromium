@@ -7,9 +7,7 @@
 #import <map>
 
 #import "base/apple/foundation_util.h"
-#import "base/feature_list.h"
 #import "base/metrics/user_metrics.h"
-#import "ios/chrome/browser/badges/model/features.h"
 #import "ios/chrome/browser/badges/ui_bundled/badge_button.h"
 #import "ios/chrome/browser/badges/ui_bundled/badge_button_factory.h"
 #import "ios/chrome/browser/badges/ui_bundled/badge_consumer.h"
@@ -35,22 +33,21 @@
 #import "ios/chrome/browser/overlays/model/public/overlay_presenter.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_presenter_observer_bridge.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_request_queue.h"
-#import "ios/chrome/browser/reader_mode/model/features.h"
 #import "ios/chrome/browser/reader_mode/model/reader_mode_tab_helper.h"
 #import "ios/chrome/browser/reader_mode/model/reader_mode_tab_helper_observer_bridge.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list_observer_bridge.h"
 #import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
 #import "ios/chrome/browser/shared/public/commands/location_bar_badge_commands.h"
+#import "ios/chrome/browser/shared/public/commands/page_info_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/list_model/list_model.h"
 #import "ios/chrome/browser/shared/ui/symbols/symbols.h"
-#import "ios/web/public/browser_state.h"
 #import "ios/web/public/permissions/permissions.h"
 #import "ios/web/public/web_state_observer_bridge.h"
 
 namespace {
-// Historgram name for when an overflow badge was tapped.
+// Histogram name for when an overflow badge was tapped.
 const char kInfobarOverflowBadgeTappedUserAction[] =
     "MobileMessagesOverflowBadgeTapped";
 // Histogram name for when the overflow badge is shown
@@ -59,13 +56,11 @@ const char kInfobarOverflowBadgeShownUserAction[] =
 
 // Helper method to determine if the `infobarType` is supported in Reader
 // Mode.
-bool IsInfobarTypeSupportedInReaderMode(InfobarType infobarType,
-                                        bool is_incognito) {
+bool IsInfobarTypeSupportedInReaderMode(InfobarType infobarType) {
   switch (infobarType) {
     case InfobarType::kInfobarTypePermissions:
       return true;
     case InfobarType::kInfobarTypeReaderMode:
-      return IsProactiveSuggestionsFrameworkEnabled() && !is_incognito;
     case InfobarType::kInfobarTypeConfirm:
     case InfobarType::kInfobarTypePasswordSave:
     case InfobarType::kInfobarTypePasswordUpdate:
@@ -79,14 +74,15 @@ bool IsInfobarTypeSupportedInReaderMode(InfobarType infobarType,
     case InfobarType::kInfobarTypeCollaborationGroup:
     case InfobarType::kInfobarTypeCollaborationOutOfDate:
     case InfobarType::kInfobarTypeSaveCvc:
+    case InfobarType::kInfobarTypeContextualCue:
       return IsProactiveSuggestionsFrameworkEnabled();
     case InfobarType::kInfobarTypeAutofillAiSaveEntity:
-      // This infobar does not support badges.
+      // This infobar is not supported in reader mode since forms are not shown
+      // in reader mode, so the user shouldn't be able to submit a form.
       return false;
   }
 }
 
-// TODO(crbug.com/458142962): Migrate to LocationBarBadgeType.
 // Helper method to convert a `BadgeType` to a `LocationBarBadgeType. Serves as
 // a strict switch case to ensure that there's parity between both types.
 LocationBarBadgeType LocationBarBadgeTypeFromBadgeType(BadgeType badgeType) {
@@ -160,6 +156,9 @@ LocationBarBadgeType LocationBarBadgeTypeFromBadgeType(BadgeType badgeType) {
                     overlayPresenter:(OverlayPresenter*)overlayPresenter {
   self = [super init];
   if (self) {
+    if (!IsChromeNextIaEnabled()) {
+      _active = YES;
+    }
     // Set up the OverlayPresenterObserver for the infobar banner presentation.
     _overlayPresenterObserver =
         std::make_unique<OverlayPresenterObserverBridge>(self);
@@ -176,7 +175,9 @@ LocationBarBadgeType LocationBarBadgeTypeFromBadgeType(BadgeType badgeType) {
     _webStateObserver = std::make_unique<web::WebStateObserverBridge>(self);
 
     if (_webState) {
-      InfobarBadgeTabHelper::FromWebState(_webState)->SetDelegate(self);
+      if (!IsChromeNextIaEnabled()) {
+        InfobarBadgeTabHelper::FromWebState(_webState)->SetDelegate(self);
+      }
       if (ReaderModeTabHelper* readerModeTabHelper =
               ReaderModeTabHelper::FromWebState(_webState)) {
         readerModeTabHelper->AddObserver(_readerModeObserver.get());
@@ -184,10 +185,6 @@ LocationBarBadgeType LocationBarBadgeTypeFromBadgeType(BadgeType badgeType) {
       _webState->AddObserver(_webStateObserver.get());
     }
     _badgeButtonFactory = [[BadgeButtonFactory alloc] init];
-    if (_webState) {
-      _badgeButtonFactory.incognito =
-          _webState->GetBrowserState()->IsOffTheRecord();
-    }
   }
   return self;
 }
@@ -235,6 +232,19 @@ LocationBarBadgeType LocationBarBadgeTypeFromBadgeType(BadgeType badgeType) {
 
 #pragma mark - Accessors
 
+- (void)setActive:(BOOL)active {
+  if (_active == active) {
+    return;
+  }
+  _active = active;
+  if (active) {
+    if (self.badgeTabHelper) {
+      self.badgeTabHelper->SetDelegate(self);
+      [self updateBadgesShownForWebState:self.webState];
+    }
+  }
+}
+
 - (NSArray<id<BadgeItem>>*)badges {
   if (!self.badgeTabHelper) {
     return [NSArray array];
@@ -255,12 +265,9 @@ LocationBarBadgeType LocationBarBadgeTypeFromBadgeType(BadgeType badgeType) {
 
   std::map<InfobarType, BadgeState> badgeStatesForInfobarType =
       self.badgeTabHelper->GetInfobarBadgeStates();
-  const bool is_incognito =
-      self.webState && self.webState->GetBrowserState()->IsOffTheRecord();
   for (auto& infobarTypeBadgeStatePair : badgeStatesForInfobarType) {
     if (isReaderModeActive &&
-        !IsInfobarTypeSupportedInReaderMode(infobarTypeBadgeStatePair.first,
-                                            is_incognito)) {
+        !IsInfobarTypeSupportedInReaderMode(infobarTypeBadgeStatePair.first)) {
       continue;
     }
     BadgeType badgeType =
@@ -279,8 +286,7 @@ LocationBarBadgeType LocationBarBadgeTypeFromBadgeType(BadgeType badgeType) {
     if (infobarTypeBadgeStatePair.first ==
         InfobarType::kInfobarTypePermissions) {
       // TODO(crbug.com/458307626): Migrate to LocationBarBadge.
-      if (IsProactiveSuggestionsFrameworkEnabled() && self.webState &&
-          !self.webState->GetBrowserState()->IsOffTheRecord()) {
+      if (IsProactiveSuggestionsFrameworkEnabled() && self.webState) {
         // Check camera permission.
         if (self.webState->GetStateForPermission(web::PermissionCamera) ==
             web::PermissionStateAllowed) {
@@ -336,7 +342,9 @@ LocationBarBadgeType LocationBarBadgeTypeFromBadgeType(BadgeType badgeType) {
     return;
   }
   if (_webState) {
-    InfobarBadgeTabHelper::FromWebState(_webState)->SetDelegate(nil);
+    if (self.active) {
+      InfobarBadgeTabHelper::FromWebState(_webState)->SetDelegate(nil);
+    }
     if (ReaderModeTabHelper* readerModeTabHelper =
             ReaderModeTabHelper::FromWebState(_webState)) {
       readerModeTabHelper->RemoveObserver(_readerModeObserver.get());
@@ -345,14 +353,14 @@ LocationBarBadgeType LocationBarBadgeTypeFromBadgeType(BadgeType badgeType) {
   }
   _webState = webState;
   if (_webState) {
-    InfobarBadgeTabHelper::FromWebState(_webState)->SetDelegate(self);
+    if (self.active) {
+      InfobarBadgeTabHelper::FromWebState(_webState)->SetDelegate(self);
+    }
     if (ReaderModeTabHelper* readerModeTabHelper =
             ReaderModeTabHelper::FromWebState(_webState)) {
       readerModeTabHelper->AddObserver(_readerModeObserver.get());
     }
     _webState->AddObserver(_webStateObserver.get());
-    _badgeButtonFactory.incognito =
-        _webState->GetBrowserState()->IsOffTheRecord();
   }
   [self updateConsumer];
 }
@@ -420,31 +428,6 @@ LocationBarBadgeType LocationBarBadgeTypeFromBadgeType(BadgeType badgeType) {
   return badgeTypes;
 }
 
-- (void)passwordsBadgeButtonTapped:(id)sender {
-  CHECK(!base::FeatureList::IsEnabled(kAutofillBadgeRemoval));
-  BadgeButton* badgeButton = base::apple::ObjCCastStrict<BadgeButton>(sender);
-  DCHECK(badgeButton.badgeType == kBadgeTypePasswordSave ||
-         badgeButton.badgeType == kBadgeTypePasswordUpdate);
-
-  [self handleTappedBadgeButton:badgeButton];
-}
-
-- (void)saveAddressProfileBadgeButtonTapped:(id)sender {
-  CHECK(!base::FeatureList::IsEnabled(kAutofillBadgeRemoval));
-  BadgeButton* badgeButton = base::apple::ObjCCastStrict<BadgeButton>(sender);
-  DCHECK_EQ(badgeButton.badgeType, kBadgeTypeSaveAddressProfile);
-
-  [self handleTappedBadgeButton:badgeButton];
-}
-
-- (void)saveCardBadgeButtonTapped:(id)sender {
-  CHECK(!base::FeatureList::IsEnabled(kAutofillBadgeRemoval));
-  BadgeButton* badgeButton = base::apple::ObjCCastStrict<BadgeButton>(sender);
-  DCHECK_EQ(badgeButton.badgeType, kBadgeTypeSaveCard);
-
-  [self handleTappedBadgeButton:badgeButton];
-}
-
 - (void)translateBadgeButtonTapped:(id)sender {
   BadgeButton* badgeButton = base::apple::ObjCCastStrict<BadgeButton>(sender);
   DCHECK_EQ(badgeButton.badgeType, kBadgeTypeTranslate);
@@ -468,46 +451,22 @@ LocationBarBadgeType LocationBarBadgeTypeFromBadgeType(BadgeType badgeType) {
 }
 
 - (void)showModalForBadgeType:(BadgeType)badgeType {
-  [self addModalRequestForInfobarType:InfobarTypeForBadgeType(badgeType)];
+  [self handleActionForInfobarType:InfobarTypeForBadgeType(badgeType)];
 }
 
 #pragma mark - InfobarBadgeTabHelperDelegate
 
 - (BOOL)badgeSupportedForInfobarType:(InfobarType)infobarType {
-  if (base::FeatureList::IsEnabled(kAutofillBadgeRemoval)) {
-    // TODO(crbug.com/440366193): Remove this ad hoc logic once we can fully
-    // cleanup the autofill and password badges code once we are done
-    // experimenting.
-    switch (infobarType) {
-      case InfobarType::kInfobarTypePasswordSave:
-      case InfobarType::kInfobarTypePasswordUpdate:
-      case InfobarType::kInfobarTypeSaveCard:
-      case InfobarType::kInfobarTypeSaveAutofillAddressProfile:
-      case InfobarType::kInfobarTypeAutofillAiSaveEntity:
-        // Special case where we dynamically want to exclude the badge for
-        // certain infobars while still keeping a badge type for the infobar
-        // in BadgeTypeForInfobarType(). This ad hoc logic is temporary the
-        // time we sunset these badges.
-        return false;
-      case InfobarType::kInfobarTypeConfirm:
-      case InfobarType::kInfobarTypeTranslate:
-      case InfobarType::kInfobarTypePermissions:
-      case InfobarType::kInfobarTypeTailoredSecurityService:
-      case InfobarType::kInfobarTypeSyncError:
-      case InfobarType::kInfobarTypeEnhancedSafeBrowsing:
-      case InfobarType::kInfobarTypeSignin:
-      case InfobarType::kInfobarTypeCollaborationGroup:
-      case InfobarType::kInfobarTypeCollaborationOutOfDate:
-      case InfobarType::kInfobarTypeSaveCvc:
-      case InfobarType::kInfobarTypeReaderMode:
-        return BadgeTypeForInfobarType(infobarType) != kBadgeTypeNone;
-    }
-  } else {
-    return BadgeTypeForInfobarType(infobarType) != kBadgeTypeNone;
+  if (!self.active) {
+    return NO;
   }
+  return IsBadgeSupportedForInfobarType(infobarType);
 }
 
 - (void)updateBadgesShownForWebState:(web::WebState*)webState {
+  if (!self.active) {
+    return;
+  }
   if (webState != self.webStateList->GetActiveWebState()) {
     // Don't update badges if the update request is not coming from the
     // currently active WebState.
@@ -516,8 +475,7 @@ LocationBarBadgeType LocationBarBadgeTypeFromBadgeType(BadgeType badgeType) {
 
   NSArray<id<BadgeItem>>* badges = self.badges;
 
-  if (IsProactiveSuggestionsFrameworkEnabled() && self.webState &&
-      !self.webState->GetBrowserState()->IsOffTheRecord()) {
+  if (IsProactiveSuggestionsFrameworkEnabled() && self.webState) {
     [self handleMultiBadgeDisplay:badges];
   } else {
     [self handleSingleBadgeDisplay:badges];
@@ -679,11 +637,21 @@ LocationBarBadgeType LocationBarBadgeTypeFromBadgeType(BadgeType badgeType) {
   }
 }
 
-// Shows the modal UI when `button` is tapped.
+// Shows the UI when `button` is tapped.
 - (void)handleTappedBadgeButton:(BadgeButton*)button {
   InfobarType infobarType = InfobarTypeForBadgeType(button.badgeType);
-  [self addModalRequestForInfobarType:infobarType];
+  [self handleActionForInfobarType:infobarType];
   [self recordMetricsForBadgeButton:button infobarType:infobarType];
+}
+
+// Presents the UI associated with the Infobar of `infobarType`.
+- (void)handleActionForInfobarType:(InfobarType)infobarType {
+  if (infobarType == InfobarType::kInfobarTypePermissions &&
+      IsDomainLevelSitePermissionsEnabled()) {
+    [self.pageInfoHandler showPageInfo];
+    return;
+  }
+  [self addModalRequestForInfobarType:infobarType];
 }
 
 // Adds a modal request for the Infobar of `infobarType`.

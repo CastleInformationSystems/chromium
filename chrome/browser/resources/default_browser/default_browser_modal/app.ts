@@ -5,12 +5,13 @@
 import '/strings.m.js';
 import 'chrome://resources/cr_elements/cr_button/cr_button.js';
 
+import {ColorChangeUpdater} from 'chrome://resources/cr_components/color_change_listener/colors_css_updater.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
 import {getCss} from './app.css.js';
 import {getHtml} from './app.html.js';
-import {BrowserProxy} from './browser_proxy.js';
+import {browserProxyFactory} from './default_browser_modal.mojom-webui.js';
 
 export class DefaultBrowserModalAppElement extends CrLitElement {
   static get is() {
@@ -31,40 +32,92 @@ export class DefaultBrowserModalAppElement extends CrLitElement {
         type: Boolean,
         reflect: true,
       },
+      hasAccepted_: {type: Boolean},
     };
   }
 
+  private boundOnFocus_: () => void = () => this.onWindowFocus_();
+  private hasAcceptedListenerId_: number|null = null;
+
+  override connectedCallback() {
+    super.connectedCallback();
+    if (!this.isStickyModal_) {
+      return;
+    }
+
+    window.addEventListener('focus', this.boundOnFocus_);
+    this.hasAcceptedListenerId_ =
+        browserProxyFactory.getInstance()
+            .callbackRouter.onHasAcceptedChanged.addListener(
+                (hasAccepted: boolean) => {
+                  this.hasAccepted_ = hasAccepted;
+                });
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    if (!this.isStickyModal_) {
+      return;
+    }
+
+    window.removeEventListener('focus', this.boundOnFocus_);
+
+    if (this.hasAcceptedListenerId_ !== null) {
+      browserProxyFactory.getInstance().callbackRouter.removeListener(
+          this.hasAcceptedListenerId_);
+      this.hasAcceptedListenerId_ = null;
+    }
+  }
+
   override firstUpdated() {
-    requestAnimationFrame(() => {
-      // Prefer using `document.body.offsetHeight` instead of
-      // `document.body.scrollHeight` as it returns the correct height of the
-      // page even when the page zoom in Chrome is different than 100% or the
-      // system display scale.
-      if (!this.isModal_) {
-        return;
-      }
-      BrowserProxy.getInstance().handler.contentReady(
-          document.body.offsetHeight);
-      // The web dialog size has been initialized, so reset the body width to
-      // auto to make sure that the body only takes up the viewable width.
-      document.body.style.width = 'auto';
-    });
+    ColorChangeUpdater.forDocument().start();
+
+    if (!this.isModal_) {
+      return;
+    }
+    browserProxyFactory.getInstance().handler.showUI();
   }
 
   accessor useSettingsIllustration: boolean =
       loadTimeData.getBoolean('useSettingsIllustration');
 
+  protected accessor hasAccepted_: boolean = false;
+  private isStickyModal_: boolean = loadTimeData.getBoolean('isStickyModal');
+
   private isModal_: boolean = loadTimeData.getBoolean('isModal');
 
+  protected showRetryAndClose_(): boolean {
+    return this.isStickyModal_ && this.hasAccepted_;
+  }
+
   protected onCancelClick_() {
-    BrowserProxy.getInstance().handler.cancel();
+    browserProxyFactory.getInstance().handler.cancel();
   }
 
   protected onConfirmClick_() {
-    BrowserProxy.getInstance().handler.confirm();
+    browserProxyFactory.getInstance().handler.confirm();
+  }
+
+  protected onTryAgainClick_() {
+    browserProxyFactory.getInstance().handler.tryAgain();
+  }
+
+  protected onCloseClick_() {
+    browserProxyFactory.getInstance().handler.cancel();
+  }
+
+  private async onWindowFocus_() {
+    if (document.visibilityState === 'hidden') {
+      return;
+    }
+    if (!this.hasAccepted_) {
+      return;
+    }
+
+    await browserProxyFactory.getInstance()
+        .handler.checkDefaultStatusAndMaybeClose();
   }
 }
-
 
 declare global {
   interface HTMLElementTagNameMap {

@@ -4,12 +4,14 @@
 
 package org.chromium.content.browser;
 
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Process;
 
-import org.chromium.base.AconfigFlaggedApiDelegate;
 import org.chromium.base.ContextUtils;
+import org.chromium.base.TriState;
+import org.chromium.base.TriStateUtils;
 import org.chromium.base.library_loader.LibraryProcessType;
-import org.chromium.build.BuildConfig;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.content_public.browser.JavalessRenderersFeatureList;
@@ -35,6 +37,7 @@ public class ChildProcessCreationParamsImpl {
     // Use only the explicit WebContents.setImportance signal, and ignore other implicit
     // signals in content.
     private static boolean sIgnoreVisibilityForImportance;
+    private static @TriState int sForceNativeSandboxedService;
 
     private static boolean sInitialized;
 
@@ -47,14 +50,19 @@ public class ChildProcessCreationParamsImpl {
             boolean isExternalSandboxedService,
             int libraryProcessType,
             boolean bindToCallerCheck,
-            boolean ignoreVisibilityForImportance) {
+            boolean ignoreVisibilityForImportance,
+            boolean forceNativeSandboxedService) {
         assert !sInitialized;
+        if (forceNativeSandboxedService && !isNativeSandboxedServiceSupported()) {
+            throw new IllegalStateException("Native sandboxed service forced but not available");
+        }
         sPackageNameForPrivilegedService = privilegedPackageName;
         sPackageNameForSandboxedService = sandboxedPackageName;
         sIsSandboxedServiceExternal = isExternalSandboxedService;
         sLibraryProcessType = libraryProcessType;
         sBindToCallerCheck = bindToCallerCheck;
         sIgnoreVisibilityForImportance = ignoreVisibilityForImportance;
+        sForceNativeSandboxedService = TriStateUtils.from(forceNativeSandboxedService);
         sInitialized = true;
     }
 
@@ -98,27 +106,37 @@ public class ChildProcessCreationParamsImpl {
         return PRIVILEGED_SERVICES_NAME;
     }
 
-    public static String getSandboxedServicesName() {
-        AconfigFlaggedApiDelegate delegate = AconfigFlaggedApiDelegate.getInstance();
-        if (delegate != null && delegate.areNativeOnlyServicesEnabled()) {
-            if (BuildConfig.JAVALESS_RENDERERS_AVAILABLE
-                    // Incremental install disables isolated processes, which are required for
-                    // javaless renderers.
-                    && !BuildConfig.IS_INCREMENTAL_INSTALL
-                    && JavalessRenderersFeatureList.isEnabled()) {
-                return NATIVE_SANDBOXED_SERVICES_NAME;
-            }
+    private static boolean isPrimaryAbi64Bit() {
+        if (Build.SUPPORTED_ABIS.length == 0) return false;
+        String primaryAbi = Build.SUPPORTED_ABIS[0];
+        for (String abi : Build.SUPPORTED_64_BIT_ABIS) {
+            if (primaryAbi.equals(abi)) return true;
         }
-        return SANDBOXED_SERVICES_NAME;
+        return false;
     }
 
-    public static @Nullable String getBackupSandboxedServicesName() {
-        // We only have a backup for javaless services, and only temporarily while native services
-        // are stabilizing. We should get rid of this once UMA stats show a low incidence of
-        // Android.ChildProcessConnection.FallbackService.
-        if (getSandboxedServicesName().equals(SANDBOXED_SERVICES_NAME)) {
-            return null;
+    private static boolean isRunningInSecondaryAbi() {
+        return Process.is64Bit() != isPrimaryAbi64Bit();
+    }
+
+    private static boolean isNativeSandboxedServiceSupported() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN
+                // Native App Zygote (/system/bin/zygote_next) is built only for the device's
+                // primary ABI. If Chrome is running in a secondary ABI, disable native
+                // sandboxed services to avoid dlopen failures in zygote_next.
+                && !isRunningInSecondaryAbi();
+    }
+
+    public static boolean isNativeSandboxedServiceEnabled() {
+        if (sForceNativeSandboxedService != TriState.NOT_SET) {
+            return sForceNativeSandboxedService == TriState.TRUE;
         }
-        return SANDBOXED_SERVICES_NAME;
+        return isNativeSandboxedServiceSupported() && JavalessRenderersFeatureList.isEnabled();
+    }
+
+    public static String getSandboxedServicesName() {
+        return isNativeSandboxedServiceEnabled()
+                ? NATIVE_SANDBOXED_SERVICES_NAME
+                : SANDBOXED_SERVICES_NAME;
     }
 }

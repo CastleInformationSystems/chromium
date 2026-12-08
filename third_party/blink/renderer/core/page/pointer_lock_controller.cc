@@ -34,6 +34,7 @@
 #include "third_party/blink/renderer/core/dom/dom_exception.h"
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/dom/events/event.h"
+#include "third_party/blink/renderer/core/editing/frame_selection.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
@@ -112,6 +113,31 @@ void PointerLockController::RequestPointerLock(
               "sandboxed and the 'allow-pointer-lock' permission is not set.",
         "");
     return;
+  }
+
+  // Rate limit pointer lock requests if the page has been unlocking too
+  // frequently. This prevents abuse where a page rapidly locks/unlocks the
+  // pointer to deny user input or bog down the browser process with too many
+  // inter-process messages. Uses a sliding window over the timestamps of
+  // recent requests: if more than `kMaxLocksInWindow` requests have landed
+  // within the trailing `kLockRateLimitWindow`, reject this request until
+  // enough age out of the window.
+  if (RuntimeEnabledFeatures::RateLimitPointerLockRequestsEnabled() &&
+      element_ == nullptr && !lock_pending_) {
+    const base::TimeTicks now = base::TimeTicks::Now();
+    while (!recent_lock_request_timestamps_.empty() &&
+           now - recent_lock_request_timestamps_.front() >=
+               kLockRateLimitWindow) {
+      recent_lock_request_timestamps_.pop_front();
+    }
+    if (recent_lock_request_timestamps_.size() >= kMaxLocksInWindow) {
+      EnqueueEvent(event_type_names::kPointerlockerror, target);
+      resolver->RejectWithDOMException(
+          DOMExceptionCode::kNotAllowedError,
+          "Too many pointer lock requests in a short window of time.");
+      return;
+    }
+    recent_lock_request_timestamps_.push_back(now);
   }
 
   bool unadjusted_movement_requested = options && options->unadjustedMovement();
@@ -210,8 +236,9 @@ void PointerLockController::ProcessResult(
     ResultCallback callback,
     bool unadjusted_movement_requested,
     mojom::blink::PointerLockResult result) {
-  if (result == mojom::blink::PointerLockResult::kSuccess)
+  if (result == mojom::blink::PointerLockResult::kSuccess) {
     current_unadjusted_movement_setting_ = unadjusted_movement_requested;
+  }
   std::move(callback).Run(result);
 }
 
@@ -270,6 +297,7 @@ void PointerLockController::ExitPointerLock() {
   if (pointer_lock_document && pointer_lock_document->GetFrame()) {
     LocalFrame* frame = pointer_lock_document->GetFrame();
     frame->GetEventHandler().ResetMousePositionForPointerUnlock();
+    frame->GetWidgetForLocalRoot()->SetPointerLocked(false);
   }
 
   ClearElement();
@@ -323,6 +351,8 @@ void PointerLockController::DidAcquirePointerLock() {
         frame->GetPage()->GetFocusController().FocusedFrame();
     if (focused_frame) {
       focused_frame->GetEventHandler().ReleaseMousePointerCapture();
+      // Locked mouse events bypass the normal mouse-up caret cleanup.
+      focused_frame->Selection().SetCaretBlinkingSuspended(false);
     }
 
     // Mouse Lock removes the system cursor and provides all mouse motion as
@@ -332,6 +362,7 @@ void PointerLockController::DidAcquirePointerLock() {
     // sends all mouse events to the initial target of the drag.
     // If Lock is entered it supersedes any in progress Capture.
     frame->GetWidgetForLocalRoot()->MouseCaptureLost();
+    frame->GetWidgetForLocalRoot()->SetPointerLocked(true);
     // Acquiring the mouse pointer lock is a strong indication of a high-end web
     // experience, which would benefit from higher framerates. In particular,
     // this is the case for gaming, where pointer lock is essential for most

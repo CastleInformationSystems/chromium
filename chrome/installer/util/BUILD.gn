@@ -2,7 +2,7 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//base/win/embedded_i18n/generate_embedded_i18n.gni")
+import("//base/i18n/win/embedded_i18n/generate_embedded_i18n.gni")
 import("//build/config/chrome_build.gni")
 
 import("//testing/test.gni")
@@ -104,20 +104,23 @@ if (is_win) {
 static_library("with_no_strings") {
   public_deps = [ ":constants" ]
 
+  sources = [
+    "client_id_backup_file_manager.cc",
+    "client_id_backup_file_manager.h",
+    "google_update_settings.h",
+  ]
+
   deps = [
     "//base",
     "//chrome:strings",
     "//chrome/common:constants",
+    "//components/metrics:client_info",
     "//components/variations",
     "//third_party/abseil-cpp:absl",
   ]
 
-  # The constants target checks the Chrome distribution from this target. Both
-  # targets have to be linked together in practice.
-  allow_circular_includes_from = [ "//chrome/common:constants" ]
-
   if (is_win) {
-    sources = [
+    sources += [
       "additional_parameters.cc",
       "additional_parameters.h",
       "advanced_firewall_manager_win.cc",
@@ -134,8 +137,7 @@ static_library("with_no_strings") {
       "delete_old_versions.h",
       "firewall_manager_win.cc",
       "firewall_manager_win.h",
-      "google_update_settings.cc",
-      "google_update_settings.h",
+      "google_update_settings_win.cc",
       "google_update_util.cc",
       "google_update_util.h",
       "helper.cc",
@@ -185,7 +187,6 @@ static_library("with_no_strings") {
       "//chrome/install_static:install_static_util",
       "//components/app_launch_prefetch",
       "//components/base32",
-      "//components/metrics:client_info",
       "//components/version_info:channel",
       "//crypto",
       "//rlz/buildflags",
@@ -199,10 +200,13 @@ static_library("with_no_strings") {
 
     configs += [ "//build/config:precompiled_headers" ]
   } else {
-    sources = [
+    sources += [
+      "google_update_settings_posix.cc",
       "initial_preferences.cc",
       "initial_preferences.h",
     ]
+
+    deps += [ "//components/crash/core/app" ]
   }
 }
 
@@ -255,10 +259,7 @@ source_set("constants") {
       "util_constants.h",
     ]
 
-    sources += [
-      "google_update_constants.cc",
-      "util_constants.cc",
-    ]
+    sources += [ "google_update_constants.cc" ]
 
     public_deps = [ "//base" ]
   }
@@ -329,6 +330,7 @@ if (is_win) {
       "auto_launch_util_unittest.cc",
       "beacons_unittest.cc",
       "callback_work_item_unittest.cc",
+      "client_id_backup_file_manager_unittest.cc",
       "conditional_work_item_unittest.cc",
       "copy_tree_work_item_unittest.cc",
       "create_dir_work_item_unittest.cc",
@@ -392,4 +394,20 @@ if (is_win) {
       "//chrome/test/data/installer/",
     ]
   }
-}  # is_win
+}
+
+if (!is_win) {
+  test("installer_util_unittests") {
+    sources = [ "client_id_backup_file_manager_unittest.cc" ]
+
+    deps = [
+      ":with_no_strings",
+      "//base",
+      "//base/test:run_all_unittests",
+      "//base/test:test_support",
+      "//chrome/common:constants",
+      "//testing/gmock",
+      "//testing/gtest",
+    ]
+  }
+}

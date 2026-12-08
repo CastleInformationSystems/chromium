@@ -8,13 +8,12 @@ import {WebUiListenerMixinLit} from '//resources/cr_elements/web_ui_listener_mix
 import {loadTimeData} from '//resources/js/load_time_data.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 
-import type {SettingsPrefs, ShowAtConfigPrefs} from '../content/read_anything_types.js';
-import {DEFAULT_SETTINGS, ToolbarEvent} from '../content/read_anything_types.js';
-import {ReadAloudSettingsChange} from '../shared/metrics_browser_proxy.js';
-import {ReadAnythingLogger} from '../shared/read_anything_logger.js';
+import type {ShowAtConfigPrefs} from '../content/read_anything_types.js';
+import {ToolbarEvent} from '../content/read_anything_types.js';
+import type {AudioBrowserProxy} from '../read_aloud/audio_browser_proxy.js';
+import {AudioBrowserProxyImpl} from '../read_aloud/audio_browser_proxy.js';
 
 import {getHtml} from './highlight_menu.html.js';
-import {getIndexOfSetting} from './menu_util.js';
 import type {MenuStateItem, ToolbarMenu} from './menu_util.js';
 import type {SimpleActionMenuElement} from './simple_action_menu.js';
 
@@ -39,38 +38,42 @@ export class HighlightMenuElement extends HighlightMenuElementBase implements
 
   static override get properties() {
     return {
-      settingsPrefs: {type: Object},
+      highlightGranularity: {type: Number},
       nonModal: {type: Boolean},
+      options_: {type: Array},
     };
   }
 
-  accessor settingsPrefs: SettingsPrefs = DEFAULT_SETTINGS;
+  accessor highlightGranularity: number = 0;
   accessor nonModal: boolean = false;
 
-  protected options_: Array<MenuStateItem<number>> = [
+  private audioBrowserProxy_: AudioBrowserProxy =
+      AudioBrowserProxyImpl.getInstance();
+
+  protected accessor options_: Array<MenuStateItem<number>> = [
     {
       title: loadTimeData.getString('autoHighlightTitle'),
-      data: chrome.readingMode.autoHighlighting,
+      data: this.audioBrowserProxy_.getAutoHighlighting(),
     },
     {
       title: loadTimeData.getString('wordHighlightTitle'),
-      data: chrome.readingMode.wordHighlighting,
+      data: this.audioBrowserProxy_.getWordHighlighting(),
     },
-    ...(chrome.readingMode.isPhraseHighlightingEnabled?[{
+    // TODO: b/444029483 - Don't show the phrase highlighting option on
+    // non-English pages, since phrase highlighting only supports English.
+    ...(this.audioBrowserProxy_.isPhraseHighlightingEnabled()?[{
       title: loadTimeData.getString('phraseHighlightTitle'),
-      data: chrome.readingMode.phraseHighlighting,
+      data: this.audioBrowserProxy_.getPhraseHighlighting(),
     }]: []),
     {
       title: loadTimeData.getString('sentenceHighlightTitle'),
-      data: chrome.readingMode.sentenceHighlighting,
+      data: this.audioBrowserProxy_.getSentenceHighlighting(),
     },
     {
       title: loadTimeData.getString('noHighlightTitle'),
-      data: chrome.readingMode.noHighlighting,
+      data: this.audioBrowserProxy_.getNoHighlighting(),
     },
   ];
-
-  private logger_: ReadAnythingLogger = ReadAnythingLogger.getInstance();
 
   open(anchor: HTMLElement, showAtConfig?: ShowAtConfigPrefs) {
     this.$.menu.open(anchor, showAtConfig);
@@ -80,16 +83,7 @@ export class HighlightMenuElement extends HighlightMenuElementBase implements
     this.$.menu.close();
   }
 
-  protected restoredHighlightIndex_(): number {
-    return getIndexOfSetting(
-        this.options_, this.settingsPrefs['highlightGranularity']);
-  }
-
-  protected onHighlightChange_(event: CustomEvent<{data: number}>) {
-    chrome.readingMode.onHighlightGranularityChanged(event.detail.data);
-    this.logger_.logSpeechSettingsChange(
-        ReadAloudSettingsChange.HIGHLIGHT_CHANGE);
-    this.logger_.logHighlightGranularity(event.detail.data);
+  protected onHighlightChange_() {
     this.fire(ToolbarEvent.CLOSE_ALL_MENUS);
   }
 }

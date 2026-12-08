@@ -58,7 +58,7 @@ void EventTarget::RemovePreTargetHandler(EventHandler* handler) {
 }
 
 void EventTarget::AddPostTargetHandler(EventHandler* handler) {
-  DCHECK(handler);
+  CHECK(handler, base::NotFatalUntil::M163);
   post_target_list_.push_back(handler);
 }
 
@@ -94,8 +94,9 @@ void EventTarget::GetPreTargetHandlers(EventHandlerList* list) {
   std::stable_sort(temp.begin(), temp.end());
 
   // Add the sorted handlers to the result list, in order.
-  for (size_t i = 0; i < temp.size(); ++i)
-    list->insert(list->end(), temp[i].handler);
+  for (auto& t : temp) {
+    list->insert(list->end(), t.handler.get());
+  }
 }
 
 void EventTarget::GetPostTargetHandlers(EventHandlerList* list) {

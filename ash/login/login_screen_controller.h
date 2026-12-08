@@ -93,7 +93,6 @@ class ASH_EXPORT LoginScreenController : public LoginScreen,
   void HandleAccelerator(ash::LoginAcceleratorAction action);
   void ShowAccountAccessHelpApp(gfx::NativeWindow parent_window);
   void ShowParentAccessHelpApp();
-  void ShowLockScreenNotificationSettings();
   void FocusOobeDialog();
 
   // Enable or disable authentication for the debug overlay.
@@ -161,7 +160,7 @@ class ASH_EXPORT LoginScreenController : public LoginScreen,
 
   LoginDataDispatcher login_data_dispatcher_;
 
-  raw_ptr<LoginScreenClient, DanglingUntriaged> client_ = nullptr;
+  raw_ptr<LoginScreenClient> client_ = nullptr;
 
   AuthenticationStage authentication_stage_ = AuthenticationStage::kIdle;
 

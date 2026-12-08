@@ -26,48 +26,57 @@
 
 #include "third_party/blink/renderer/core/css/css_selector_list.h"
 
+#include <cstring>
 #include <memory>
 
 #include "base/compiler_specific.h"
 #include "third_party/blink/renderer/core/css/css_selector.h"
+#include "third_party/blink/renderer/platform/heap/persistent.h"
+#include "third_party/blink/renderer/platform/wtf/leak_annotations.h"
+#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
+#include "third_party/blink/renderer/platform/wtf/thread_specific.h"
 
 namespace blink {
 
 CSSSelectorList* CSSSelectorList::Empty() {
-  CSSSelectorList* list =
-      MakeGarbageCollected<CSSSelectorList>(base::PassKey<CSSSelectorList>());
-  new (list->first_selector_) CSSSelector();
-  list->first_selector_[0].SetMatch(CSSSelector::kInvalidList);
-  DCHECK(!list->IsValid());
-  return list;
+  DEFINE_THREAD_SAFE_STATIC_LOCAL(ThreadSpecific<Persistent<CSSSelectorList>>,
+                                  empty_list, ());
+  Persistent<CSSSelectorList>& persistent = *empty_list;
+  if (!persistent) [[unlikely]] {
+    persistent =
+        MakeGarbageCollected<CSSSelectorList>(base::PassKey<CSSSelectorList>());
+    DCHECK(persistent->IsInvalidWithoutUnparsed());
+    LEAK_SANITIZER_IGNORE_OBJECT(&persistent);
+  }
+  return persistent.Get();
 }
 
 CSSSelectorList* CSSSelectorList::Copy() const {
-  if (!IsValid()) {
+  if (IsInvalidWithoutUnparsed()) {
     return CSSSelectorList::Empty();
   }
 
   unsigned length = ComputeLength();
   DCHECK(length);
-  CSSSelectorList* list = MakeGarbageCollected<CSSSelectorList>(
+  return MakeGarbageCollected<CSSSelectorList>(
       AdditionalBytes(sizeof(CSSSelector) * (length - 1)),
-      base::PassKey<CSSSelectorList>());
-  for (unsigned i = 0; i < length; ++i) {
-    UNSAFE_BUFFERS(new (&list->first_selector_[i])
-                       CSSSelector(first_selector_[i]));
-  }
-
-  return list;
+      base::PassKey<CSSSelectorList>(), *this, length);
 }
 
 HeapVector<CSSSelector> CSSSelectorList::Copy(
     const CSSSelector* selector_list) {
   HeapVector<CSSSelector> selectors;
-  for (const CSSSelector* selector = selector_list; selector;
-       selector = selector->IsLastInSelectorList()
-                      ? nullptr
-                      : UNSAFE_BUFFERS(selector + 1)) {
+
+  const CSSSelector* selector = selector_list;
+
+  if (!selector || CSSSelectorList::IsInvalidWithoutUnparsed(*selector)) {
+    return selectors;
+  }
+
+  for (; selector; selector = selector->IsLastInSelectorList()
+                                  ? nullptr
+                                  : UNSAFE_BUFFERS(selector + 1)) {
     selectors.push_back(*selector);
   }
   return selectors;
@@ -76,10 +85,20 @@ HeapVector<CSSSelector> CSSSelectorList::Copy(
 void CSSSelectorList::AdoptSelectorVector(
     base::span<CSSSelector> selector_vector,
     CSSSelector* selector_array) {
-  std::uninitialized_move(selector_vector.begin(), selector_vector.end(),
-                          selector_array);
-  UNSAFE_BUFFERS(selector_array[selector_vector.size() - 1])
-      .SetLastInSelectorList(true);
+  // CSSSelector's move constructor is a memcpy() of the source followed by
+  // a memset() of it (see its definition), so moving a whole range is the
+  // same as one memcpy() and one memset(). Doing it that way is
+  // considerably faster than std::uninitialized_move() element by element
+  // through checked iterators, and this runs once per style rule.
+  const size_t num_bytes = selector_vector.size() * sizeof(CSSSelector);
+  // SAFETY: The caller guarantees that selector_array has room for
+  // selector_vector.size() elements.
+  UNSAFE_BUFFERS({
+    memcpy(static_cast<void*>(selector_array), selector_vector.data(),
+           num_bytes);
+    memset(static_cast<void*>(selector_vector.data()), 0, num_bytes);
+    selector_array[selector_vector.size() - 1].SetLastInSelectorList(true);
+  });
 }
 
 CSSSelectorList* CSSSelectorList::AdoptSelectorVector(
@@ -88,18 +107,17 @@ CSSSelectorList* CSSSelectorList::AdoptSelectorVector(
     return CSSSelectorList::Empty();
   }
 
-  CSSSelectorList* list = MakeGarbageCollected<CSSSelectorList>(
-      AdditionalBytes(sizeof(CSSSelector) * (selector_vector.size() - 1)),
-      base::PassKey<CSSSelectorList>());
-  AdoptSelectorVector(selector_vector, list->first_selector_);
-  return list;
+  return MakeGarbageCollected<CSSSelectorList>(
+      AdditionalBytes(base::checked_cast<uint32_t>(
+          sizeof(CSSSelector) * (selector_vector.size() - 1))),
+      base::PassKey<CSSSelectorList>(), selector_vector);
 }
 
 unsigned CSSSelectorList::ComputeLength() const {
-  if (!IsValid()) {
+  if (IsInvalidWithoutUnparsed()) {
     return 0;
   }
-  const CSSSelector* current = First();
+  const CSSSelector* current = FirstIncludingUnparsedInvalid();
   while (!current->IsLastInSelectorList()) {
     UNSAFE_BUFFERS(++current);
   }
@@ -149,7 +167,7 @@ const CSSSelectorList* CSSSelectorList::Renest(StyleRule* new_parent) const {
 String CSSSelectorList::SelectorsText(const CSSSelector* first) {
   StringBuilder result;
 
-  for (const CSSSelector* s = first; s; s = Next(*s)) {
+  for (const CSSSelector* s = first; s; s = NextIncludingUnparsedInvalid(*s)) {
     if (s != first) {
       result.Append(", ");
     }
@@ -160,13 +178,13 @@ String CSSSelectorList::SelectorsText(const CSSSelector* first) {
 }
 
 void CSSSelectorList::Trace(Visitor* visitor) const {
-  if (!IsValid()) {
+  if (IsInvalidWithoutUnparsed()) {
     return;
   }
 
   for (int i = 0;; ++i) {
     visitor->Trace(UNSAFE_BUFFERS(first_selector_[i]));
-    if (UNSAFE_BUFFERS(first_selector_[i].IsLastInSelectorList())) {
+    if (UNSAFE_BUFFERS(first_selector_[i].IsLastInSelectorListForOilpan())) {
       break;
     }
   }

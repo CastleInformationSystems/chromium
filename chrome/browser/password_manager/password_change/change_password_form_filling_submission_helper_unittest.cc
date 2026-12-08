@@ -16,24 +16,27 @@
 #include "base/test/mock_callback.h"
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
+#include "base/types/expected.h"
 #include "base/types/pass_key.h"
 #include "chrome/browser/optimization_guide/mock_optimization_guide_keyed_service.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
 #include "chrome/browser/password_manager/chrome_password_manager_client.h"
 #include "chrome/browser/password_manager/chrome_webauthn_credentials_delegate_factory.h"
+#include "chrome/browser/password_manager/factories/password_manager_settings_service_factory.h"
+#include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/password_manager/password_change/annotated_page_content_capturer.h"
+#include "chrome/browser/password_manager/password_change/change_password_form_filler.h"
 #include "chrome/browser/password_manager/password_change/change_password_form_waiter.h"
-#include "chrome/browser/password_manager/password_change/form_filling_helper.h"
+#include "chrome/browser/password_manager/password_change/fake_annotated_page_content_capturer.h"
 #include "chrome/browser/password_manager/password_change/model_quality_logs_uploader.h"
-#include "chrome/browser/password_manager/password_manager_settings_service_factory.h"
-#include "chrome/browser/password_manager/profile_password_store_factory.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
-#include "components/autofill/core/common/autofill_test_utils.h"
+#include "components/affiliations/core/browser/match_type.h"
+#include "components/autofill/core/common/autofill_test_util.h"
+#include "components/optimization_guide/content/browser/page_content_proto_provider.h"
 #include "components/optimization_guide/core/model_execution/test/mock_remote_model_executor.h"
 #include "components/optimization_guide/core/optimization_guide_proto_util.h"
-#include "components/os_crypt/sync/os_crypt_mocker.h"
 #include "components/password_manager/core/browser/fake_form_fetcher.h"
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/mock_password_form_cache.h"
@@ -44,6 +47,7 @@
 #include "components/password_manager/core/browser/password_save_manager_impl.h"
 #include "components/password_manager/core/browser/password_store/mock_password_store_interface.h"
 #include "components/password_manager/core/browser/password_store/test_password_store.h"
+#include "components/password_manager/core/browser/password_string.h"
 #include "components/password_manager/core/browser/stub_password_manager_client.h"
 #include "components/password_manager/core/browser/stub_password_manager_driver.h"
 #include "components/sync/test/test_sync_service.h"
@@ -54,7 +58,6 @@
 
 namespace {
 
-using autofill::test::CreateTestFormField;
 using ::base::test::RunOnceCallback;
 using ::testing::_;
 using ::testing::DoAll;
@@ -73,6 +76,13 @@ const std::u16string kNewPassword = u"cE1L45Vgxyzlu8";
 const char kUrlString[] = "https://www.foo.com/";
 const int password_renderer_id = 1;
 const int new_password_renderer_id = 2;
+
+template <typename... Args>
+autofill::FormFieldData CreateTestFormField(Args&&... args) {
+  auto field = autofill::test::CreateTestFormField(std::forward<Args>(args)...);
+  field.set_is_enabled(true);
+  return field;
+}
 
 class MockChromePasswordManagerClient
     : public password_manager::StubPasswordManagerClient {
@@ -101,8 +111,8 @@ class MockStubPasswordManagerDriver
       (autofill::FieldRendererId,
        autofill::FieldRendererId,
        autofill::FieldRendererId,
-       const std::u16string&,
-       const std::u16string&,
+       const password_manager::PasswordString&,
+       const password_manager::PasswordString&,
        base::OnceCallback<void(const std::optional<autofill::FormData>&)>),
       (override));
   MOCK_METHOD(void,
@@ -171,29 +181,21 @@ void PostResponseForUserIntervention(
   auto result = optimization_guide::OptimizationGuideModelExecutionResult(
       optimization_guide::AnyWrapProto(response),
       /*execution_info=*/nullptr);
-  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(std::move(callback), std::move(result),
-                                /*log_entry=*/nullptr));
+  std::move(callback).Run(std::move(result), /*log_entry=*/nullptr);
 }
 
 }  // namespace
 
 class ChangePasswordFormFillingSubmissionHelperTest
-    : public ChromeRenderViewHostTestHarness,
-      public testing::WithParamInterface<bool> {
+    : public ChromeRenderViewHostTestHarness {
  public:
   ChangePasswordFormFillingSubmissionHelperTest()
       : ChromeRenderViewHostTestHarness(
-            base::test::TaskEnvironment::TimeSource::MOCK_TIME) {
-    scoped_feature_list_.InitWithFeatureStates(
-        {{password_manager::features::kFillChangePasswordFormByTyping,
-          GetParam()}});
-  }
+            base::test::TaskEnvironment::TimeSource::MOCK_TIME) {}
   ~ChangePasswordFormFillingSubmissionHelperTest() override = default;
 
   void SetUp() override {
     ChromeRenderViewHostTestHarness::SetUp();
-    OSCryptMocker::SetUp();
     OptimizationGuideKeyedServiceFactory::GetInstance()
         ->SetTestingFactoryAndUse(
             profile(), base::BindRepeating(&CreateOptimizationService));
@@ -211,22 +213,26 @@ class ChangePasswordFormFillingSubmissionHelperTest
         std::make_unique<ModelQualityLogsUploader>(web_contents(), GURL());
 
     existing_credential_.username_value = kUsername;
-    existing_credential_.password_value = kOldPassword;
+    existing_credential_.password_value =
+        password_manager::PasswordString(std::u16string(kOldPassword));
     existing_credential_.url = url();
-    existing_credential_.match_type =
-        password_manager::PasswordForm::MatchType::kExact;
+    existing_credential_.match_type = affiliations::MatchType::kExact;
     existing_credential_.in_store =
         password_manager::PasswordForm::Store::kProfileStore;
     existing_credential_.scheme = password_manager::PasswordForm::Scheme::kHtml;
 
-    ON_CALL(capture_content_for_submit_form_step_, Run)
-        .WillByDefault(base::test::RunOnceCallback<0>(
-            optimization_guide::AIPageContentResult()));
+    AnnotatedPageContentCapturer::SetFactoryForTesting(base::BindRepeating(
+        [](content::WebContents* web_contents,
+           blink::mojom::AIPageContentOptionsPtr options,
+           optimization_guide::OnAIPageContentDone callback)
+            -> std::unique_ptr<AnnotatedPageContentCapturer> {
+          return std::make_unique<FakeAnnotatedPageContentCapturer>(
+              std::move(callback));
+        }));
   }
 
   void TearDown() override {
     logs_uploader_.reset();
-    OSCryptMocker::TearDown();
     ChromeRenderViewHostTestHarness::TearDown();
   }
 
@@ -260,9 +266,7 @@ class ChangePasswordFormFillingSubmissionHelperTest
       password_manager::PasswordFormManager* manager,
       base::OnceCallback<void(SubmissionResult)> result_callback) {
     auto verifier = std::make_unique<ChangePasswordFormFillingSubmissionHelper>(
-        base::PassKey<class ChangePasswordFormFillingSubmissionHelperTest>(),
         web_contents(), client(), logs_uploader_.get(),
-        capture_content_for_submit_form_step_.Get(),
         std::move(result_callback));
     return verifier;
   }
@@ -270,22 +274,17 @@ class ChangePasswordFormFillingSubmissionHelperTest
   void CompleteFormFilling(password_manager::PasswordFormManager* manager,
                            ChangePasswordFormFillingSubmissionHelper* verifier,
                            std::optional<autofill::FormData> result) {
-    if (base::FeatureList::IsEnabled(
-            password_manager::features::kFillChangePasswordFormByTyping)) {
-      EXPECT_CALL(driver(), FillChangePasswordForm).Times(0);
-      verifier->FillChangePasswordForm(manager, kUsername, kOldPassword,
-                                       kNewPassword);
-      ASSERT_TRUE(verifier->form_filler());
-      verifier->form_filler()->SimulateFillingResult(result);
-    } else {
-      base::RunLoop run_loop;
-      EXPECT_CALL(driver(), FillChangePasswordForm)
-          .WillOnce(DoAll(Invoke(&run_loop, &base::RunLoop::Quit),
-                          base::test::RunOnceCallback<5>(result)));
-      verifier->FillChangePasswordForm(manager, kUsername, kOldPassword,
-                                       kNewPassword);
-      run_loop.Run();
-    }
+    base::RunLoop run_loop;
+    EXPECT_CALL(driver(),
+                FillChangePasswordForm(_, _, _, testing::Eq(kOldPassword),
+                                       testing::Eq(kNewPassword), _))
+        .WillOnce(DoAll(Invoke(&run_loop, &base::RunLoop::Quit),
+                        base::test::RunOnceCallback<5>(result)));
+    verifier->FillChangePasswordForm(
+        manager, kUsername,
+        password_manager::PasswordString(std::u16string(kOldPassword)),
+        password_manager::PasswordString(std::u16string(kNewPassword)));
+    run_loop.Run();
   }
 
   void WaitForFillingAndSuccessfulSubmission(
@@ -301,6 +300,9 @@ class ChangePasswordFormFillingSubmissionHelperTest
                   std::move(callback).Then(run_loop.QuitClosure()));
             }));
     CompleteFormFilling(manager, verifier, CreateFilledTestPasswordFormData());
+    ASSERT_TRUE(verifier->capturer());
+    static_cast<FakeAnnotatedPageContentCapturer*>(verifier->capturer())
+        ->SimulateResponse(optimization_guide::AIPageContentResult());
     run_loop.Run();
   }
 
@@ -327,16 +329,9 @@ class ChangePasswordFormFillingSubmissionHelperTest
     return password_store_.get();
   }
 
-  base::MockCallback<
-      base::OnceCallback<void(optimization_guide::OnAIPageContentDone)>>*
-  capture_content_for_submit_form_step() {
-    return &capture_content_for_submit_form_step_;
-  }
-
  private:
   autofill::test::AutofillUnitTestEnvironment autofill_environment_{
       {.disable_server_communication = true}};
-  base::test::ScopedFeatureList scoped_feature_list_;
   MockChromePasswordManagerClient client_;
   scoped_refptr<password_manager::MockPasswordStoreInterface> password_store_ =
       base::MakeRefCounted<password_manager::MockPasswordStoreInterface>();
@@ -346,14 +341,11 @@ class ChangePasswordFormFillingSubmissionHelperTest
   std::unique_ptr<ModelQualityLogsUploader> logs_uploader_;
   MockStubPasswordManagerDriver driver_;
   password_manager::PasswordForm existing_credential_;
-  base::MockCallback<
-      base::OnceCallback<void(optimization_guide::OnAIPageContentDone)>>
-      capture_content_for_submit_form_step_;
   std::vector<std::unique_ptr<password_manager::PasswordFormManager>> managers_;
 };
 
 // If the password being changed was stored, we will update it.
-TEST_P(ChangePasswordFormFillingSubmissionHelperTest,
+TEST_F(ChangePasswordFormFillingSubmissionHelperTest,
        SucceededForExistingCredential) {
   base::HistogramTester histogram_tester;
   auto* form_manager =
@@ -364,19 +356,15 @@ TEST_P(ChangePasswordFormFillingSubmissionHelperTest,
   task_environment()->AdvanceClock(base::Milliseconds(1534));
 
   // Presave generated password as backup
-  password_manager::PasswordForm presaved_generated_password_form;
+  password_manager::StoredCredential presaved_generated_password_form;
   password_manager::PasswordForm saved_generated_password_form;
   EXPECT_CALL(*profile_password_store(), UpdateLogin)
-      .WillOnce(testing::SaveArg<0>(&presaved_generated_password_form));
+      .WillOnce(MoveArg<0>(&presaved_generated_password_form));
 
   WaitForFillingAndSuccessfulSubmission(form_manager, verifier.get());
-  // Simulate submission detected.
-  verifier->OnPasswordFormSubmission(web_contents());
+  verifier->click_helper()->SimulateClickResult(true);
 
   EXPECT_TRUE(completion_future.Get().has_value());
-  histogram_tester.ExpectUniqueSample(
-      "PasswordManager.PasswordChangeVerificationTriggeredAutomatically", true,
-      1);
   EXPECT_EQ(presaved_generated_password_form.username_value,
             existing_credential()->username_value);
   EXPECT_EQ(presaved_generated_password_form.password_value,
@@ -398,25 +386,21 @@ TEST_P(ChangePasswordFormFillingSubmissionHelperTest,
 }
 
 // If the password being changed was not stored, we will add a new credential.
-TEST_P(ChangePasswordFormFillingSubmissionHelperTest, SucceededNewCredential) {
+TEST_F(ChangePasswordFormFillingSubmissionHelperTest, SucceededNewCredential) {
   base::HistogramTester histogram_tester;
   auto* form_manager = CreateFormManager(/*credentials_to_seed=*/{});
 
   base::test::TestFuture<SubmissionResult> completion_future;
   auto verifier = CreateVerifier(form_manager, completion_future.GetCallback());
 
-  password_manager::PasswordForm presaved_generated_password_form;
+  password_manager::StoredCredential presaved_generated_password_form;
   // Presave generated password as backup
   EXPECT_CALL(*profile_password_store(), AddLogin)
-      .WillOnce(testing::SaveArg<0>(&presaved_generated_password_form));
+      .WillOnce(MoveArg<0>(&presaved_generated_password_form));
   WaitForFillingAndSuccessfulSubmission(form_manager, verifier.get());
-
-  verifier->OnPasswordFormSubmission(web_contents());
+  verifier->click_helper()->SimulateClickResult(true);
 
   EXPECT_TRUE(completion_future.Get().has_value());
-  histogram_tester.ExpectUniqueSample(
-      "PasswordManager.PasswordChangeVerificationTriggeredAutomatically", true,
-      1);
   EXPECT_EQ(presaved_generated_password_form.username_value, kUsername);
   EXPECT_EQ(presaved_generated_password_form.password_value, kOldPassword);
   EXPECT_EQ(presaved_generated_password_form.url, url());
@@ -426,22 +410,26 @@ TEST_P(ChangePasswordFormFillingSubmissionHelperTest, SucceededNewCredential) {
 
 // Tests that we do not overwrite the stored password during the presave phase
 // if the password used for log in doesn't match the stored password.
-TEST_P(ChangePasswordFormFillingSubmissionHelperTest,
+TEST_F(ChangePasswordFormFillingSubmissionHelperTest,
        PresaveGeneratedPasswordForDifferentInputPassword) {
   password_manager::PasswordForm* stored_form = existing_credential();
-  stored_form->password_value = u"stored_password";
+  stored_form->password_value =
+      password_manager::PasswordString(u"stored_password");
   auto* form_manager =
       CreateFormManager(/*credentials_to_seed=*/{*stored_form});
   auto verifier = CreateVerifier(form_manager, base::DoNothing());
 
-  password_manager::PasswordForm presaved_generated_password_form;
+  password_manager::StoredCredential presaved_generated_password_form;
   base::RunLoop run_loop;
   // Presave generated password.
   EXPECT_CALL(*profile_password_store(), UpdateLogin)
       .WillOnce(DoAll(Invoke(&run_loop, &base::RunLoop::Quit),
-                      testing::SaveArg<0>(&presaved_generated_password_form)));
+                      MoveArg<0>(&presaved_generated_password_form)));
   CompleteFormFilling(form_manager, verifier.get(),
                       CreateFilledTestPasswordFormData());
+  ASSERT_TRUE(verifier->capturer());
+  static_cast<FakeAnnotatedPageContentCapturer*>(verifier->capturer())
+      ->SimulateResponse(optimization_guide::AIPageContentResult());
   run_loop.Run();
 
   EXPECT_EQ(presaved_generated_password_form.username_value,
@@ -454,7 +442,7 @@ TEST_P(ChangePasswordFormFillingSubmissionHelperTest,
   EXPECT_EQ(presaved_generated_password_form.GetPasswordBackup(), kNewPassword);
 }
 
-TEST_P(ChangePasswordFormFillingSubmissionHelperTest,
+TEST_F(ChangePasswordFormFillingSubmissionHelperTest,
        FailsCapturingAnnotatedPageContent) {
   base::HistogramTester histogram_tester;
   auto* form_manager = CreateFormManager(/*credentials_to_seed=*/{});
@@ -462,14 +450,20 @@ TEST_P(ChangePasswordFormFillingSubmissionHelperTest,
 
   auto verifier = CreateVerifier(form_manager, completion_future.GetCallback());
 
-  EXPECT_CALL(*capture_content_for_submit_form_step(), Run)
-      .WillOnce(base::test::RunOnceCallback<0>(
-          base::unexpected("APC Capture Failed")));
-
   // Execution isn't triggered because page content capture failed.
   EXPECT_CALL(*optimization_service(), ExecuteModel).Times(0);
   CompleteFormFilling(form_manager, verifier.get(),
                       CreateFilledTestPasswordFormData());
+
+  EXPECT_FALSE(completion_future.IsReady());
+
+  ASSERT_TRUE(verifier->capturer());
+  static_cast<FakeAnnotatedPageContentCapturer*>(verifier->capturer())
+      ->SimulateResponse(
+          base::unexpected(optimization_guide::AIPageContentError{
+              optimization_guide::AIPageContentExtractionStatus::
+                  kMainFrameNotLive,
+              "APC Capture Failed"}));
 
   EXPECT_EQ(completion_future.Get().error(),
             SubmissionError::kFailedToCaptureContent);
@@ -479,57 +473,30 @@ TEST_P(ChangePasswordFormFillingSubmissionHelperTest,
       1);
 }
 
-TEST_P(ChangePasswordFormFillingSubmissionHelperTest, FailedDueToTimeout) {
+TEST_F(ChangePasswordFormFillingSubmissionHelperTest, FailedDueToTimeout) {
   base::HistogramTester histogram_tester;
   auto* form_manager =
       CreateFormManager(/*credentials_to_seed=*/{*existing_credential()});
 
   base::test::TestFuture<SubmissionResult> completion_future;
   auto verifier = CreateVerifier(form_manager, completion_future.GetCallback());
-  verifier->FillChangePasswordForm(form_manager, kUsername, kOldPassword,
-                                   kNewPassword);
+  verifier->FillChangePasswordForm(
+      form_manager, kUsername,
+      password_manager::PasswordString(std::u16string(kOldPassword)),
+      password_manager::PasswordString(std::u16string(kNewPassword)));
 
   EXPECT_FALSE(completion_future.IsReady());
   task_environment()->AdvanceClock(
       ChangePasswordFormFillingSubmissionHelper::kSubmissionWaitingTimeout);
 
   EXPECT_EQ(completion_future.Get().error(), SubmissionError::kTimeout);
+  CheckSubmitFormStatus(
+      logs_uploader()->GetFinalLog(),
+      QualityStatus::
+          PasswordChangeQuality_StepQuality_SubmissionStatus_TIME_OUT);
 }
 
-TEST_P(ChangePasswordFormFillingSubmissionHelperTest, SubmissionOnTimeout) {
-  base::HistogramTester histogram_tester;
-  auto* form_manager =
-      CreateFormManager(/*credentials_to_seed=*/{*existing_credential()});
-
-  base::test::TestFuture<SubmissionResult> completion_future;
-  auto verifier = CreateVerifier(form_manager, completion_future.GetCallback());
-  password_manager::PasswordForm presaved_generated_password_form;
-  // Presave generated password as backup
-  EXPECT_CALL(*profile_password_store(), UpdateLogin)
-      .WillOnce(testing::SaveArg<0>(&presaved_generated_password_form));
-  WaitForFillingAndSuccessfulSubmission(form_manager, verifier.get());
-
-  EXPECT_FALSE(completion_future.IsReady());
-  task_environment()->AdvanceClock(
-      ChangePasswordFormFillingSubmissionHelper::kSubmissionWaitingTimeout);
-
-  EXPECT_TRUE(completion_future.Wait());
-  EXPECT_TRUE(completion_future.Take().has_value());
-
-  EXPECT_EQ(presaved_generated_password_form.username_value,
-            existing_credential()->username_value);
-  EXPECT_EQ(presaved_generated_password_form.password_value,
-            existing_credential()->password_value);
-  EXPECT_EQ(presaved_generated_password_form.url, existing_credential()->url);
-  EXPECT_EQ(presaved_generated_password_form.signon_realm,
-            existing_credential()->signon_realm);
-  EXPECT_EQ(presaved_generated_password_form.GetPasswordBackup(), kNewPassword);
-  histogram_tester.ExpectUniqueSample(
-      "PasswordManager.PasswordChangeVerificationTriggeredAutomatically", false,
-      1);
-}
-
-TEST_P(ChangePasswordFormFillingSubmissionHelperTest, FailedFilling) {
+TEST_F(ChangePasswordFormFillingSubmissionHelperTest, FailedFilling) {
   auto* form_manager =
       CreateFormManager(/*credentials_to_seed=*/{*existing_credential()});
 
@@ -540,10 +507,10 @@ TEST_P(ChangePasswordFormFillingSubmissionHelperTest, FailedFilling) {
 
   // Expect a call to FillChangePasswordForm, although don't invoke completion
   // callback.
-  password_manager::PasswordForm presaved_generated_password_form;
+  password_manager::StoredCredential presaved_generated_password_form;
   // Presave generated password as backup
   EXPECT_CALL(*profile_password_store(), UpdateLogin)
-      .WillOnce(testing::SaveArg<0>(&presaved_generated_password_form));
+      .WillOnce(MoveArg<0>(&presaved_generated_password_form));
   // Password change isn't verified.
   EXPECT_CALL(*optimization_service(), ExecuteModel).Times(0);
 
@@ -570,127 +537,67 @@ TEST_P(ChangePasswordFormFillingSubmissionHelperTest, FailedFilling) {
                 .request_latency_ms());
 }
 
-TEST_P(ChangePasswordFormFillingSubmissionHelperTest, ProvisionallySaveFailed) {
+TEST_F(ChangePasswordFormFillingSubmissionHelperTest,
+       FailedFillingFormWaiterTimeout) {
+  auto* form_manager = CreateFormManager(/*credentials_to_seed=*/{});
+
+  base::test::TestFuture<SubmissionResult> completion_future;
+  auto verifier = CreateVerifier(form_manager, completion_future.GetCallback());
+
+  CompleteFormFilling(form_manager, verifier.get(), std::nullopt);
+
+  ASSERT_TRUE(verifier->form_filler()->form_waiter());
+
+  task_environment()->AdvanceClock(base::Seconds(10));
+
+  EXPECT_EQ(completion_future.Get().error(),
+            SubmissionError::kFailedToFillForm);
+
+  CheckSubmitFormStatus(
+      logs_uploader()->GetFinalLog(),
+      QualityStatus::
+          PasswordChangeQuality_StepQuality_SubmissionStatus_FORM_FILLING_FAILED);
+}
+
+TEST_F(ChangePasswordFormFillingSubmissionHelperTest, ProvisionallySaveFailed) {
   auto* form_manager =
       CreateFormManager(/*credentials_to_seed=*/{*existing_credential()});
 
   auto verifier = CreateVerifier(form_manager, base::DoNothing());
 
-  EXPECT_CALL(*capture_content_for_submit_form_step(), Run).Times(0);
   // Expect a call to FillChangePasswordForm, although the returned form is
   // empty.
   CompleteFormFilling(form_manager, verifier.get(),
                       CreateEmptyTestPasswordFormData());
 
-  EXPECT_TRUE(verifier->form_waiter());
+  EXPECT_TRUE(verifier->form_filler()->form_waiter());
 
-  auto* new_form_manager = CreateFormManagerFromFormData(
-      CreateTestPasswordFormData("", "", 101, 102), /*credentials_to_seed=*/{});
+  autofill::FormData new_form_data =
+      CreateTestPasswordFormData("", "", 101, 102);
+  new_form_data.set_renderer_id(autofill::test::MakeFormRendererId());
+  auto* new_form_manager =
+      CreateFormManagerFromFormData(new_form_data, /*credentials_to_seed=*/{});
 
   // Verify that Chrome attempts to fill and submit a newly found form.
-  if (!base::FeatureList::IsEnabled(
-          password_manager::features::kFillChangePasswordFormByTyping)) {
-    EXPECT_CALL(driver(), FillChangePasswordForm)
-        .WillOnce(
-            base::test::RunOnceCallback<5>(CreateFilledTestPasswordFormData()));
-  }
-  EXPECT_CALL(*capture_content_for_submit_form_step(), Run)
-      .WillOnce(base::test::RunOnceCallback<0>(
-          optimization_guide::AIPageContentResult()));
+  autofill::FormData filled_form = CreateFilledTestPasswordFormData();
+  filled_form.set_renderer_id(new_form_data.renderer_id());
+
+  EXPECT_CALL(driver(), FillChangePasswordForm)
+      .WillOnce(base::test::RunOnceCallback<5>(filled_form));
   static_cast<password_manager::PasswordFormManagerObserver*>(
-      verifier->form_waiter())
+      verifier->form_filler()->form_waiter())
       ->OnPasswordFormParsed(new_form_manager);
 
-  if (base::FeatureList::IsEnabled(
-          password_manager::features::kFillChangePasswordFormByTyping)) {
-    ASSERT_TRUE(verifier->form_filler());
-    verifier->form_filler()->SimulateFillingResult(
-        CreateFilledTestPasswordFormData());
-  }
+  EXPECT_TRUE(
+      base::test::RunUntil([&]() { return verifier->capturer() != nullptr; }));
+
+  ASSERT_TRUE(verifier->capturer());
+  static_cast<FakeAnnotatedPageContentCapturer*>(verifier->capturer())
+      ->SimulateResponse(optimization_guide::AIPageContentResult());
   task_environment()->RunUntilIdle();
 }
 
-TEST_P(ChangePasswordFormFillingSubmissionHelperTest,
-       SubmissionBeforeFillingIsDoneIgnored_FillingWithDriver) {
-  if (base::FeatureList::IsEnabled(
-          password_manager::features::kFillChangePasswordFormByTyping)) {
-    return;
-  }
-  auto* form_manager = CreateFormManager(/*credentials_to_seed=*/{});
-
-  base::test::TestFuture<SubmissionResult> completion_future;
-  auto verifier = CreateVerifier(form_manager, completion_future.GetCallback());
-  base::RunLoop run_loop;
-  base::OnceCallback<void(const std::optional<autofill::FormData>&)> callback;
-  EXPECT_CALL(driver(), FillChangePasswordForm)
-      .WillOnce(DoAll(Invoke(&run_loop, &base::RunLoop::Quit),
-                      MoveArg<5>(&callback)));
-  verifier->FillChangePasswordForm(form_manager, kUsername, kOldPassword,
-                                   kNewPassword);
-  run_loop.Run();
-
-  // Verify that `ExecuteModel` isn't called.
-  EXPECT_CALL(*optimization_service(), ExecuteModel).Times(0);
-  verifier->OnPasswordFormSubmission(web_contents());
-  EXPECT_FALSE(completion_future.IsReady());
-  testing::Mock::VerifyAndClearExpectations(optimization_service());
-
-  EXPECT_CALL(*optimization_service(), ExecuteModel)
-      .WillOnce(WithArg<3>(&PostResponseForSubmissionButtonClick<true>));
-  std::move(callback).Run(CreateFilledTestPasswordFormData());
-
-  // Submission detected after filling.
-  verifier->OnPasswordFormSubmission(web_contents());
-  EXPECT_TRUE(completion_future.Get().has_value());
-}
-
-TEST_P(ChangePasswordFormFillingSubmissionHelperTest,
-       SubmissionBeforeFillingIsDoneIgnored_FillingByTyping) {
-  if (!base::FeatureList::IsEnabled(
-          password_manager::features::kFillChangePasswordFormByTyping)) {
-    return;
-  }
-  auto* form_manager = CreateFormManager(/*credentials_to_seed=*/{});
-
-  base::test::TestFuture<SubmissionResult> completion_future;
-  auto verifier = CreateVerifier(form_manager, completion_future.GetCallback());
-
-  verifier->FillChangePasswordForm(form_manager, kUsername, kOldPassword,
-                                   kNewPassword);
-  ASSERT_TRUE(verifier->form_filler());
-
-  // Verify that `ExecuteModel` isn't called.
-  EXPECT_CALL(*optimization_service(), ExecuteModel).Times(0);
-  verifier->OnPasswordFormSubmission(web_contents());
-  testing::Mock::VerifyAndClearExpectations(optimization_service());
-
-  // Now the filling is complete.
-  EXPECT_CALL(*optimization_service(), ExecuteModel)
-      .WillOnce(WithArg<3>(&PostResponseForSubmissionButtonClick<true>));
-  verifier->form_filler()->SimulateFillingResult(
-      CreateFilledTestPasswordFormData());
-
-  // Submission detected after filling.
-  verifier->OnPasswordFormSubmission(web_contents());
-  EXPECT_TRUE(completion_future.Get().has_value());
-}
-
-TEST_P(ChangePasswordFormFillingSubmissionHelperTest,
-       MultipleSubmissionsAreIgnored) {
-  auto* form_manager = CreateFormManager(/*credentials_to_seed=*/{});
-
-  base::test::TestFuture<SubmissionResult> completion_future;
-  auto verifier = CreateVerifier(form_manager, completion_future.GetCallback());
-  WaitForFillingAndSuccessfulSubmission(form_manager, verifier.get());
-
-  verifier->OnPasswordFormSubmission(web_contents());
-  verifier->OnPasswordFormSubmission(web_contents());
-  verifier->OnPasswordFormSubmission(web_contents());
-
-  EXPECT_TRUE(completion_future.Get().has_value());
-}
-
-TEST_P(ChangePasswordFormFillingSubmissionHelperTest,
+TEST_F(ChangePasswordFormFillingSubmissionHelperTest,
        ClickingSubmitButtonWorks) {
   auto* form_manager = CreateFormManager(/*credentials_to_seed=*/{});
 
@@ -702,9 +609,6 @@ TEST_P(ChangePasswordFormFillingSubmissionHelperTest,
   // Expects MES to be called for checking if the submission was successful.
   verifier->click_helper()->SimulateClickResult(true);
 
-  // Simulates successful form submission detection.
-  verifier->OnPasswordFormSubmission(web_contents());
-
   // Expects that form submission succeeded.
   EXPECT_TRUE(completion_future.Get().has_value());
 
@@ -714,7 +618,29 @@ TEST_P(ChangePasswordFormFillingSubmissionHelperTest,
           PasswordChangeQuality_StepQuality_SubmissionStatus_ACTION_SUCCESS);
 }
 
-TEST_P(ChangePasswordFormFillingSubmissionHelperTest, SubmitButtonNotFound) {
+TEST_F(ChangePasswordFormFillingSubmissionHelperTest,
+       NoTimeoutAfterClickHelperCreated) {
+  auto* form_manager = CreateFormManager(/*credentials_to_seed=*/{});
+
+  base::test::TestFuture<SubmissionResult> completion_future;
+  auto verifier = CreateVerifier(form_manager, completion_future.GetCallback());
+  WaitForFillingAndSuccessfulSubmission(form_manager, verifier.get());
+
+  ASSERT_TRUE(verifier->click_helper());
+
+  // Advance clock by timeout duration.
+  task_environment()->AdvanceClock(
+      ChangePasswordFormFillingSubmissionHelper::kSubmissionWaitingTimeout);
+
+  // Verify that it did not time out.
+  EXPECT_FALSE(completion_future.IsReady());
+
+  // Complete the click to avoid leaks or dangling callbacks if any.
+  verifier->click_helper()->SimulateClickResult(true);
+  EXPECT_TRUE(completion_future.Get().has_value());
+}
+
+TEST_F(ChangePasswordFormFillingSubmissionHelperTest, SubmitButtonNotFound) {
   base::test::ScopedFeatureList feature_list;
   auto* form_manager = CreateFormManager(/*credentials_to_seed=*/{});
 
@@ -727,6 +653,10 @@ TEST_P(ChangePasswordFormFillingSubmissionHelperTest, SubmitButtonNotFound) {
   CompleteFormFilling(form_manager, verifier.get(),
                       CreateFilledTestPasswordFormData());
 
+  ASSERT_TRUE(verifier->capturer());
+  static_cast<FakeAnnotatedPageContentCapturer*>(verifier->capturer())
+      ->SimulateResponse(optimization_guide::AIPageContentResult());
+
   EXPECT_FALSE(verifier->click_helper());
 
   EXPECT_EQ(completion_future.Get().error(),
@@ -738,7 +668,7 @@ TEST_P(ChangePasswordFormFillingSubmissionHelperTest, SubmitButtonNotFound) {
           PasswordChangeQuality_StepQuality_SubmissionStatus_ELEMENT_NOT_FOUND);
 }
 
-TEST_P(ChangePasswordFormFillingSubmissionHelperTest, SubmitButtonClickFailed) {
+TEST_F(ChangePasswordFormFillingSubmissionHelperTest, SubmitButtonClickFailed) {
   base::test::ScopedFeatureList feature_list;
   auto* form_manager = CreateFormManager(/*credentials_to_seed=*/{});
 
@@ -757,13 +687,12 @@ TEST_P(ChangePasswordFormFillingSubmissionHelperTest, SubmitButtonClickFailed) {
           PasswordChangeQuality_StepQuality_SubmissionStatus_ELEMENT_NOT_FOUND);
 }
 
-TEST_P(ChangePasswordFormFillingSubmissionHelperTest,
+TEST_F(ChangePasswordFormFillingSubmissionHelperTest,
        WhenFormFillingFailedHelpersLooksForNewForm) {
   auto* form_manager = CreateFormManager(/*credentials_to_seed=*/{});
 
   base::test::TestFuture<SubmissionResult> completion_future;
   auto verifier = CreateVerifier(form_manager, completion_future.GetCallback());
-  EXPECT_CALL(*capture_content_for_submit_form_step(), Run).Times(0);
   CompleteFormFilling(form_manager, verifier.get(), std::nullopt);
 
   CheckSubmitFormStatus(
@@ -771,38 +700,33 @@ TEST_P(ChangePasswordFormFillingSubmissionHelperTest,
       QualityStatus::
           PasswordChangeQuality_StepQuality_SubmissionStatus_FORM_FILLING_FAILED);
 
-  EXPECT_TRUE(verifier->form_waiter());
-  auto* new_form_manager = CreateFormManagerFromFormData(
-      CreateTestPasswordFormData("", "", 101, 102), /*credentials_to_seed=*/{});
+  EXPECT_TRUE(verifier->form_filler()->form_waiter());
+  autofill::FormData new_form_data =
+      CreateTestPasswordFormData("", "", 101, 102);
+  new_form_data.set_renderer_id(autofill::test::MakeFormRendererId());
+  auto* new_form_manager =
+      CreateFormManagerFromFormData(new_form_data, /*credentials_to_seed=*/{});
 
-  if (!base::FeatureList::IsEnabled(
-          password_manager::features::kFillChangePasswordFormByTyping)) {
-    EXPECT_CALL(driver(), FillChangePasswordForm)
-        .WillOnce(
-            base::test::RunOnceCallback<5>(CreateFilledTestPasswordFormData()));
-  }
-  EXPECT_CALL(*capture_content_for_submit_form_step(), Run)
-      .WillOnce(base::test::RunOnceCallback<0>(
-          optimization_guide::AIPageContentResult()));
+  autofill::FormData filled_form = CreateFilledTestPasswordFormData();
+  filled_form.set_renderer_id(new_form_data.renderer_id());
+
+  EXPECT_CALL(driver(), FillChangePasswordForm)
+      .WillOnce(base::test::RunOnceCallback<5>(filled_form));
   static_cast<password_manager::PasswordFormManagerObserver*>(
-      verifier->form_waiter())
+      verifier->form_filler()->form_waiter())
       ->OnPasswordFormParsed(new_form_manager);
 
-  if (base::FeatureList::IsEnabled(
-          password_manager::features::kFillChangePasswordFormByTyping)) {
-    ASSERT_TRUE(verifier->form_filler());
-    verifier->form_filler()->SimulateFillingResult(
-        CreateFilledTestPasswordFormData());
-  }
+  EXPECT_TRUE(
+      base::test::RunUntil([&]() { return verifier->capturer() != nullptr; }));
+
+  ASSERT_TRUE(verifier->capturer());
+  static_cast<FakeAnnotatedPageContentCapturer*>(verifier->capturer())
+      ->SimulateResponse(optimization_guide::AIPageContentResult());
   task_environment()->RunUntilIdle();
 }
 
-TEST_P(ChangePasswordFormFillingSubmissionHelperTest,
-       ReturnsUserInterventionNeeded_UserInterventionEnabled) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
-      password_manager::features::kUserInterventionForPasswordChange);
-
+TEST_F(ChangePasswordFormFillingSubmissionHelperTest,
+       ReturnsUserInterventionNeeded) {
   auto* form_manager = CreateFormManager(/*credentials_to_seed=*/{});
 
   base::test::TestFuture<SubmissionResult> completion_future;
@@ -811,32 +735,16 @@ TEST_P(ChangePasswordFormFillingSubmissionHelperTest,
       .WillOnce(WithArg<3>(&PostResponseForUserIntervention));
   CompleteFormFilling(form_manager, verifier.get(),
                       CreateFilledTestPasswordFormData());
+  ASSERT_TRUE(verifier->capturer());
+  static_cast<FakeAnnotatedPageContentCapturer*>(verifier->capturer())
+      ->SimulateResponse(optimization_guide::AIPageContentResult());
 
   EXPECT_EQ(completion_future.Get().error(),
             SubmissionError::kInterventionDetected);
   EXPECT_FALSE(verifier->click_helper());
 }
 
-TEST_P(ChangePasswordFormFillingSubmissionHelperTest,
-       IgnoresUserIntervention_UserInterventionDisabled) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndDisableFeature(
-      password_manager::features::kUserInterventionForPasswordChange);
-  auto* form_manager = CreateFormManager(/*credentials_to_seed=*/{});
-
-  base::test::TestFuture<SubmissionResult> completion_future;
-  auto verifier = CreateVerifier(form_manager, completion_future.GetCallback());
-  EXPECT_CALL(*optimization_service(), ExecuteModel)
-      .WillOnce(WithArg<3>(&PostResponseForUserIntervention));
-
-  CompleteFormFilling(form_manager, verifier.get(),
-                      CreateFilledTestPasswordFormData());
-  EXPECT_EQ(completion_future.Get().error(),
-            SubmissionError::kSubmitButtonNotFound);
-  EXPECT_FALSE(verifier->click_helper());
-}
-
-TEST_P(ChangePasswordFormFillingSubmissionHelperTest,
+TEST_F(ChangePasswordFormFillingSubmissionHelperTest,
        WhenFormFillingFailedItIgnoresTheSameForm) {
   auto* form_manager = CreateFormManager(/*credentials_to_seed=*/{});
 
@@ -846,13 +754,13 @@ TEST_P(ChangePasswordFormFillingSubmissionHelperTest,
   CompleteFormFilling(form_manager, verifier.get(), std::nullopt);
 
   // A form waiter should be created.
-  ASSERT_TRUE(verifier->form_waiter());
+  ASSERT_TRUE(verifier->form_filler()->form_waiter());
 
   // If the same form is parsed again, it should be ignored.
   // No new filling attempt should be made.
   EXPECT_CALL(driver(), FillChangePasswordForm).Times(0);
   static_cast<password_manager::PasswordFormManagerObserver*>(
-      verifier->form_waiter())
+      verifier->form_filler()->form_waiter())
       ->OnPasswordFormParsed(form_manager);
 
   // To ensure no async tasks are pending that would call
@@ -861,7 +769,7 @@ TEST_P(ChangePasswordFormFillingSubmissionHelperTest,
   testing::Mock::VerifyAndClearExpectations(&driver());
 }
 
-TEST_P(ChangePasswordFormFillingSubmissionHelperTest,
+TEST_F(ChangePasswordFormFillingSubmissionHelperTest,
        PasswordChangeFormInfoIsLogged) {
   auto* form_manager = CreateFormManager(/*credentials_to_seed=*/{});
 
@@ -874,7 +782,3 @@ TEST_P(ChangePasswordFormFillingSubmissionHelperTest,
       logs_uploader()->GetFinalLog().password_change_submission().quality();
   EXPECT_TRUE(quality.has_change_password_form_data());
 }
-
-INSTANTIATE_TEST_SUITE_P(,
-                         ChangePasswordFormFillingSubmissionHelperTest,
-                         testing::Bool());

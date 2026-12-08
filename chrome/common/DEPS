@@ -3,7 +3,10 @@ include_rules = [
   "+chrome/grit",
   "+chrome/install_static",
   "+chrome/services/file_util/public",
+  "+chromeos/ash/experiences/extensions/common",
   "+chromeos/startup/startup.h",
+  "+components/actor/public",
+  "+components/actor/core",
   "+components/autofill/content/common",
   "+components/autofill/core/common",
   "+components/bookmarks/common",
@@ -17,7 +20,6 @@ include_rules = [
   "+components/optimization_guide/optimization_guide_internals/webui",
   "+components/crash/core/common",
   "+components/crx_file",
-  "+components/dom_distiller/core",
   "+components/embedder_support/android/common",
   "+components/embedder_support/origin_trials",
   "+components/embedder_support/user_agent_utils.h",
@@ -57,6 +59,7 @@ include_rules = [
   "+components/url_formatter",
   "+components/variations/net",
   "+components/version_info",
+  "+components/web_distiller/core",
   "+components/webui/flags/flags_ui_switches.h",
   "+device/vr/buildflags/buildflags.h",
   "+extensions/buildflags",
@@ -88,9 +91,16 @@ specific_include_rules = {
   ],
   "logging_chrome\\.cc": [
     "+ash/constants/ash_switches.h",
+    "+chromeos/ash/components/logging",
+  ],
+  "chrome_switches\\.h": [
+    "+ash/constants/chrome_switches.h",
   ],
   "pdf_util_unittest\\.cc": [
     "+pdf/content_restriction.h",
+  ],
+  "pref_names\\.h": [
+    "+ash/constants/chrome_pref_names.h",
   ],
   "url_constants\\.h": [
     "+ash/constants/chrome_url_constants.h",

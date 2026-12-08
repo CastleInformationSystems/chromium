@@ -9,7 +9,6 @@
 #include "base/memory/raw_ptr.h"
 #include "chrome/browser/ash/app_list/search/test/test_search_controller.h"
 #include "chrome/browser/ash/app_list/test/test_app_list_controller_delegate.h"
-#include "chrome/browser/profiles/profile.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile_manager.h"
 #include "content/public/test/browser_task_environment.h"
@@ -60,8 +59,6 @@ class DesksAdminTemplateProviderTest : public testing::Test {
         profile_, &list_controller_);
     provider_ = provider.get();
     search_controller_->AddProvider(std::move(provider));
-
-    Wait();
   }
 
   void TearDown() override {
@@ -77,8 +74,6 @@ class DesksAdminTemplateProviderTest : public testing::Test {
   const SearchProvider::Results& LastResults() {
     return search_controller_->last_results();
   }
-
-  void Wait() { task_environment_.RunUntilIdle(); }
 
  protected:
   content::BrowserTaskEnvironment task_environment_;
@@ -99,7 +94,6 @@ TEST_F(DesksAdminTemplateProviderTest, NoResultsWhenNoAdminTemplates) {
   EXPECT_CALL(mock, GetAdminTemplateMetadata()).WillOnce(Return(empty_result));
 
   StartZeroStateSearch();
-  Wait();
 
   EXPECT_TRUE(LastResults().empty());
 }
@@ -118,7 +112,6 @@ TEST_F(DesksAdminTemplateProviderTest, Basic) {
       .WillOnce(Return(true));
 
   StartZeroStateSearch();
-  Wait();
 
   ASSERT_EQ(1u, LastResults().size());
 

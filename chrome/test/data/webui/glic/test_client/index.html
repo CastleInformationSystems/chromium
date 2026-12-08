@@ -18,6 +18,14 @@ found in the LICENSE file.
     margin: 0;
     overflow: hidden;
   }
+  #onboarding {
+    background-color: white;
+    color: black;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
   #pageHeader.connected {
     background-color: green;
   }
@@ -198,6 +206,9 @@ found in the LICENSE file.
   <button id="closebn" class="not-draggable">❌</button>
   <button id="shutdownbn" class="not-draggable">⏻</button>
 </div>
+<div id="onboarding">
+  <button id="onboardingbn" class="not-draggable">Continue</button>
+</div>
 <div id="content">
   <div class="section">
     <h1>Initialization</h1>
@@ -276,6 +287,7 @@ found in the LICENSE file.
           <option value="none">None</option>
           <option value="osHotkey">Keyboard shortcut</option>
           <option value="osEntrypointToggle">OS Entrypoint</option>
+          <option value="locationPermission">Location Permission</option>
         </select>
       </div>
     </div>
@@ -469,8 +481,7 @@ found in the LICENSE file.
     <label id="screenWakeLockStatus" lockStatus="released" />
   </div>
   <div class="section">
-    <h1>Desktop Screenshot</h1>
-    <button id="desktopScreenshot">Capture</button>
+    <h1>Panel Screenshot</h1>
     <button id="panelScreenshot">Capture Panel</button>
     <span id="desktopScreenshotErrorReason"></span>
     <img id="desktopScreenshotImg" />
@@ -478,7 +489,15 @@ found in the LICENSE file.
   <div class="section">
     <h1>Region Capture</h1>
     <button id="captureRegionBtn">Capture Region</button>
+    <!-- Enabled while a CAPTURE_REGION_HOTKEY invoke is held back by the
+         `hold_capture_region_hotkey` URL parameter. -->
+    <button id="releaseCaptureRegionHotkey" disabled>
+      Answer held capture-region hotkey
+    </button>
     <ul id="captureRegionResultList"></ul>
+    <label for="deleteCaptureRegion">Delete Region ID:</label>
+    <input type="text" id="deleteCaptureRegion" name="deleteCaptureRegion" />
+    <button id="deleteCaptureRegionBtn">Delete Region</button>
   </div>
   <div class="section">
     <h1>Scroll-To and Highlight</h1>
@@ -637,6 +656,26 @@ found in the LICENSE file.
       <label>Skill ID: <input id="skillIdInput" type="text" /></label>
     </div>
     <div>
+      <label>Skill Name: <input id="skillNameInput" type="text" /></label>
+    </div>
+    <div>
+      <label>Skill Icon: <input id="skillIconInput" type="text" /></label>
+    </div>
+    <div>
+      <!-- LINT.IfChange(SkillSource) -->
+      <label>Skill Source:
+        <select id="skillSourceSelect">
+          <option value="0">Unknown</option>
+          <option value="1" selected>First Party</option>
+          <option value="2">User Created</option>
+          <option value="3">Derived from First Party</option>
+          <option value="4">Enterprise</option>
+          <option value="5">Derived from Enterprise</option>
+        </select>
+      </label>
+      <!-- LINT.ThenChange(//components/skills/public/skill.mojom:SkillSource) -->
+    </div>
+    <div>
       <label>Skill Prompt: <input id="skillPromptInput" type="text" /></label>
     </div>
     <div>
@@ -644,6 +683,36 @@ found in the LICENSE file.
       <button id="updateSkillBtn">Update Skill</button>
       <button id="getSkillBtn">Get Skill</button>
       <button id="manageSkillsBtn">Manage Skills</button>
+      <button id="browseSkillsBtn">Browse Skills</button>
+    </div>
+  </div>
+  <div class="section">
+    <h1>Chrome Tools</h1>
+    <div>
+      <button id="getChromeToolsBtn">Get Chrome Tools</button>
+    </div>
+    <p id="toolsStatus" style="white-space: pre-wrap; font-family: monospace; font-size: 12px;">Click Get Chrome Tools to query available host tools.</p>
+    <div>
+      <label>Select Tool:
+        <select id="toolSelect">
+          <option value="">-- No tools loaded --</option>
+        </select>
+      </label>
+    </div>
+    <div style="margin-top: 8px;">
+      <label>JSON Arguments:
+        <br />
+        <textarea id="toolArgumentsInput" rows="4" style="width: 100%; font-family: monospace;" placeholder='{"url": "https://google.com", "new_tab": true}'></textarea>
+      </label>
+    </div>
+    <div style="margin-top: 8px;">
+      <button id="executeToolBtn">Execute Tool</button>
+    </div>
+    <div>
+      <label>Execution Result:
+        <br />
+        <textarea id="executeToolResult" rows="4" readonly style="width: 100%; font-family: monospace; background: #f0f0f0;"></textarea>
+      </label>
     </div>
   </div>
   <div class="section">
@@ -663,6 +732,25 @@ found in the LICENSE file.
     <h1>Stress</h1>
     <button id="stressTestEngageBtn">Engage</button>
     <button id="stressTestEngageRetainBtn">Engage with retaining memory</button>
+  </div>
+  <div class="section">
+    <h1>Counter Abuse Verdict</h1>
+    <label>
+      Show Interstitial:
+      <input id="counterAbuseShowInterstitial" type="checkbox" checked />
+    </label>
+    <br />
+    <label>
+      Threat Type:
+      <select id="counterAbuseThreatType">
+        <option value="UNSPECIFIED">UNSPECIFIED</option>
+        <option value="SOCIAL_ENGINEERING">SOCIAL_ENGINEERING</option>
+        <option value="MALWARE">MALWARE</option>
+        <option value="UNWANTED_SOFTWARE">UNWANTED_SOFTWARE</option>
+      </select>
+    </label>
+    <br />
+    <button id="processCounterAbuseVerdictTestEngageBtn">Trigger Verdict</button>
   </div>
   <br />
   <div id="status"></div>

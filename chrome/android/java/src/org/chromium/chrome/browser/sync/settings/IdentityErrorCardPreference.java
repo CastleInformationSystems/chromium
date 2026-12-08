@@ -8,12 +8,7 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.content.Context;
 import android.util.AttributeSet;
-import android.view.View;
-import android.widget.Button;
-import android.widget.ImageView;
-import android.widget.TextView;
 
-import androidx.appcompat.content.res.AppCompatResources;
 import androidx.preference.PreferenceViewHolder;
 
 import org.chromium.base.metrics.RecordHistogram;
@@ -22,10 +17,13 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.chrome.browser.sync.SyncServiceFactory;
-import org.chromium.chrome.browser.sync.settings.SyncSettingsUtils.ErrorCardDetails;
-import org.chromium.chrome.browser.sync.settings.SyncSettingsUtils.ErrorUiAction;
+import org.chromium.chrome.browser.sync.SyncSettingsUtils;
+import org.chromium.chrome.browser.sync.SyncSettingsUtils.ErrorUiAction;
+import org.chromium.chrome.browser.sync.ui.IdentityErrorCardViewBinder;
 import org.chromium.components.browser_ui.settings.ChromeBasePreference;
+import org.chromium.components.signin.base.AccountInfo;
 import org.chromium.components.sync.SyncService;
 import org.chromium.components.sync.UserActionableError;
 
@@ -90,8 +88,22 @@ public class IdentityErrorCardPreference extends ChromeBasePreference
         if (mIdentityError == UserActionableError.NONE) {
             return;
         }
+        assert mProfile != null;
+        AccountInfo accountInfo =
+                assumeNonNull(IdentityServicesProvider.get().getIdentityManager(mProfile))
+                        .getPrimaryAccountInfo();
+        if (accountInfo == null) {
+            // onBindViewHolder is invoked asynchronously by RecyclerView, so it may arrive right
+            // after a sign-out happens. The card will be hidden, skip the update.
+            return;
+        }
         holder.setDividerAllowedAbove(false);
-        setupIdentityErrorCardView(holder.findViewById(R.id.signin_settings_card));
+        IdentityErrorCardViewBinder.bind(
+                getContext(),
+                holder.findViewById(R.id.signin_settings_card),
+                mIdentityError,
+                accountInfo,
+                () -> mListener.onIdentityErrorCardButtonClicked(mIdentityError));
     }
 
     private void update() {
@@ -118,33 +130,6 @@ public class IdentityErrorCardPreference extends ChromeBasePreference
                 mListener.onIdentityErrorCardVisibilityChanged();
             }
         }
-    }
-
-    private void setupIdentityErrorCardView(View card) {
-        Context context = getContext();
-
-        ImageView image = (ImageView) card.findViewById(R.id.signin_settings_card_icon);
-        image.setContentDescription(
-                context.getString(R.string.accessibility_account_management_row_account_error));
-        image.setImageDrawable(AppCompatResources.getDrawable(context, R.drawable.ic_error));
-
-        TextView error = card.findViewById(R.id.signin_settings_card_description);
-        Button button = card.findViewById(R.id.signin_settings_card_button);
-
-        ErrorCardDetails error_card_details =
-                assumeNonNull(SyncSettingsUtils.getIdentityErrorErrorCardDetails(mIdentityError));
-        error.setText(context.getString(error_card_details.message));
-        button.setText(context.getString(error_card_details.buttonLabel));
-
-        button.setOnClickListener(
-                v -> {
-                    RecordHistogram.recordEnumeratedHistogram(
-                            "Sync.IdentityErrorCard"
-                                    + SyncSettingsUtils.getHistogramSuffixForError(mIdentityError),
-                            ErrorUiAction.BUTTON_CLICKED,
-                            ErrorUiAction.NUM_ENTRIES);
-                    mListener.onIdentityErrorCardButtonClicked(mIdentityError);
-                });
     }
 
     /** {@link SyncService.SyncStateChangedListener} implementation. */

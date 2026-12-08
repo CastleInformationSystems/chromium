@@ -7,7 +7,6 @@
 #include "base/android/jni_android.h"
 #include "base/android/jni_string.h"
 #include "base/memory/ptr_util.h"
-#include "base/metrics/histogram_macros.h"
 #include "components/javascript_dialogs/app_modal_dialog_controller.h"
 #include "components/javascript_dialogs/app_modal_dialog_manager.h"
 #include "components/javascript_dialogs/app_modal_dialog_queue.h"
@@ -15,6 +14,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_delegate.h"
 #include "content/public/common/javascript_dialog_type.h"
+#include "third_party/jni_zero/jni_zero.h"
 #include "ui/android/window_android.h"
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
@@ -30,12 +30,15 @@ namespace javascript_dialogs {
 
 AppModalDialogViewAndroid::AppModalDialogViewAndroid(
     JNIEnv* env,
-    AppModalDialogController* controller,
+    std::unique_ptr<javascript_dialogs::AppModalDialogController> controller,
     gfx::NativeWindow parent)
-    : controller_(controller),
-      parent_jobject_weak_ref_(env, parent->GetJavaObject()) {
-  controller->web_contents()->GetDelegate()->ActivateContents(
-      controller->web_contents());
+    : controller_(std::move(controller)),
+      // Some calls may not have an associated `parent`, such as extension
+      // contexts without a visible window.
+      parent_jobject_weak_ref_(env,
+                               parent ? parent->GetJavaObject() : nullptr) {
+  controller_->web_contents()->GetDelegate()->ActivateContents(
+      controller_->web_contents());
 }
 
 void AppModalDialogViewAndroid::ShowAppModalDialog() {
@@ -49,10 +52,8 @@ void AppModalDialogViewAndroid::ShowAppModalDialog() {
   }
 
   ScopedJavaLocalRef<jobject> dialog_object;
-  ScopedJavaLocalRef<jstring> title =
-      ConvertUTF16ToJavaString(env, controller_->title());
-  ScopedJavaLocalRef<jstring> message =
-      ConvertUTF16ToJavaString(env, controller_->message_text());
+  const std::u16string& title = controller_->title();
+  const std::u16string& message = controller_->message_text();
 
   switch (controller_->javascript_dialog_type()) {
     case content::JAVASCRIPT_DIALOG_TYPE_ALERT: {
@@ -72,11 +73,9 @@ void AppModalDialogViewAndroid::ShowAppModalDialog() {
       break;
     }
     case content::JAVASCRIPT_DIALOG_TYPE_PROMPT: {
-      ScopedJavaLocalRef<jstring> default_prompt_text =
-          ConvertUTF16ToJavaString(env, controller_->default_prompt_text());
       dialog_object = Java_JavascriptAppModalDialog_createPromptDialog(
           env, title, message, controller_->display_suppress_checkbox(),
-          default_prompt_text);
+          controller_->default_prompt_text());
       break;
     }
     default:
@@ -87,7 +86,7 @@ void AppModalDialogViewAndroid::ShowAppModalDialog() {
   dialog_jobject_.Reset(dialog_object);
 
   Java_JavascriptAppModalDialog_showJavascriptAppModalDialog(
-      env, dialog_object, parent_jobj, reinterpret_cast<intptr_t>(this));
+      env, dialog_object, parent_jobj, jni_zero::MakeRaw(this));
 }
 
 void AppModalDialogViewAndroid::ActivateAppModalDialog() {
@@ -109,12 +108,9 @@ void AppModalDialogViewAndroid::AcceptAppModalDialog() {
 }
 
 void AppModalDialogViewAndroid::DidAcceptAppModalDialog(
-    JNIEnv* env,
-    const JavaRef<jstring>& prompt,
+    const std::u16string& prompt,
     bool should_suppress_js_dialogs) {
-  std::u16string prompt_text =
-      base::android::ConvertJavaStringToUTF16(env, prompt);
-  controller_->OnAccept(prompt_text, should_suppress_js_dialogs);
+  controller_->OnAccept(prompt, should_suppress_js_dialogs);
   delete this;
 }
 
@@ -128,7 +124,6 @@ bool AppModalDialogViewAndroid::IsShowing() const {
 }
 
 void AppModalDialogViewAndroid::DidCancelAppModalDialog(
-    JNIEnv* env,
     bool should_suppress_js_dialogs) {
   controller_->OnCancel(should_suppress_js_dialogs);
   delete this;

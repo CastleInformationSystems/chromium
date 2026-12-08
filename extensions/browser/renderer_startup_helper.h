@@ -11,11 +11,12 @@
 
 #include "base/compiler_specific.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory/singleton.h"
+#include "base/no_destructor.h"
 #include "components/keyed_service/content/browser_context_keyed_service_factory.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "content/public/browser/render_process_host_creation_observer.h"
 #include "content/public/browser/render_process_host_observer.h"
+#include "content/public/common/child_process_id.h"
 #include "extensions/common/extension_id.h"
 #include "extensions/common/mojom/renderer.mojom.h"
 #include "extensions/common/mojom/renderer_host.mojom.h"
@@ -127,7 +128,7 @@ class RendererStartupHelper : public KeyedService,
   mojom::Renderer* GetRenderer(content::RenderProcessHost* process);
 
   static void BindForRenderer(
-      int process_id,
+      content::ChildProcessId process_id,
       mojo::PendingAssociatedReceiver<mojom::RendererHost> receiver);
 
   // Flushes any pending Mojo calls for all tracked render processes.
@@ -180,7 +181,8 @@ class RendererStartupHelper : public KeyedService,
       process_mojo_map_;
 
   // Associate each renderer with the RenderProcessHost id.
-  mojo::AssociatedReceiverSet<mojom::RendererHost, int> receivers_;
+  mojo::AssociatedReceiverSet<mojom::RendererHost, content::ChildProcessId>
+      receivers_;
 };
 
 // Factory for RendererStartupHelpers. Declared here because this header is
@@ -197,7 +199,7 @@ class RendererStartupHelperFactory : public BrowserContextKeyedServiceFactory {
   static RendererStartupHelperFactory* GetInstance();
 
  private:
-  friend struct base::DefaultSingletonTraits<RendererStartupHelperFactory>;
+  friend base::NoDestructor<RendererStartupHelperFactory>;
 
   RendererStartupHelperFactory();
   ~RendererStartupHelperFactory() override;

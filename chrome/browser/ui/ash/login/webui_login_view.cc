@@ -2,13 +2,13 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-
 #include "chrome/browser/ui/ash/login/webui_login_view.h"
 
 #include <memory>
 #include <utility>
 
 #include "ash/focus/scoped_arrow_key_traversal_controller.h"
+#include "ash/login/resources/grit/ash_login_strings.h"
 #include "ash/public/cpp/login_accelerators.h"
 #include "ash/public/cpp/login_screen.h"
 #include "base/functional/bind.h"
@@ -19,9 +19,7 @@
 #include "base/trace_event/trace_event.h"
 #include "base/values.h"
 #include "chrome/browser/ash/app_mode/kiosk_chrome_app_manager.h"
-#include "chrome/browser/ash/browser_delegate/browser_controller.h"
 #include "chrome/browser/ash/profiles/profile_helper.h"
-#include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
 #include "chrome/browser/password_manager/chrome_password_manager_client.h"
 #include "chrome/browser/renderer_preferences_util.h"
 #include "chrome/browser/sessions/session_tab_helper_factory.h"
@@ -29,19 +27,22 @@
 #include "chrome/browser/ui/ash/login/login_screen_client_impl.h"
 #include "chrome/browser/ui/ash/system/system_tray_client_impl.h"
 #include "chrome/browser/ui/webui/ash/login/oobe_ui.h"
-#include "chrome/grit/generated_resources.h"
+#include "chromeos/ash/components/browser_delegate/browser_controller.h"
 #include "chromeos/ash/components/dbus/session_manager/session_manager_client.h"
 #include "chromeos/ash/components/network/network_state.h"
 #include "chromeos/ash/components/network/network_state_handler.h"
 #include "components/content_settings/core/common/content_settings_pattern.h"
 #include "components/password_manager/core/browser/password_manager.h"
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
+#include "components/webrtc/media_capture_dispatcher.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_view_host.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
+#include "content/public/browser/web_ui_controller.h"
 #include "extensions/browser/view_type_utils.h"
 #include "extensions/common/mojom/view_type.mojom.h"
 #include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
@@ -56,7 +57,7 @@
 #include "ui/views/widget/widget.h"
 
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
-#include "chrome/browser/safe_browsing/chrome_password_reuse_detection_manager_client.h"
+#include "chrome/browser/safe_browsing/password_protection/chrome_password_reuse_detection_manager_client.h"
 #endif
 
 namespace ash {
@@ -149,19 +150,26 @@ WebUILoginView::~WebUILoginView() {
 
 void WebUILoginView::Init() {
   // Init() should only be called once.
-  DCHECK(!web_view_);
+  CHECK(!web_view_, base::NotFatalUntil::M162);
   auto web_view =
       std::make_unique<views::WebView>(ProfileHelper::GetSigninProfile());
   WebContents* web_contents = web_view->GetWebContents();
 
   InitializeWebView(web_view.get());
-  web_view->set_allow_accelerators(true);
 
   web_view_ = AddChildView(std::move(web_view));
 
   WebContentsModalDialogManager::FromWebContents(web_contents)
       ->SetDelegate(this);
   web_contents->SetDelegate(this);
+  SetAcceleratorHandling(views::WebContentsAcceleratorHandling::kEnabled);
+  content::WebContentsObserver::Observe(web_contents);
+}
+
+void WebUILoginView::PrimaryPageChanged(content::Page& page) {
+  if (GetWebUI() && GetWebUI()->GetController() && !GetOobeUI() && GetWidget()) {
+    GetWidget()->Close();
+  }
 }
 
 void WebUILoginView::RequestFocus() {
@@ -234,7 +242,7 @@ OobeUI* WebUILoginView::GetOobeUI() {
     return nullptr;
   }
 
-  return static_cast<OobeUI*>(GetWebUI()->GetController());
+  return GetWebUI()->GetController()->GetAs<OobeUI>();
 }
 
 void WebUILoginView::OnPostponedShow() {
@@ -251,7 +259,7 @@ void WebUILoginView::SetKeyboardEventsAndSystemTrayEnabled(bool enabled) {
 // WebUILoginView protected: ---------------------------------------------------
 
 void WebUILoginView::Layout(PassKey) {
-  DCHECK(web_view_);
+  CHECK(web_view_, base::NotFatalUntil::M162);
   web_view_->SetBoundsRect(bounds());
 
   for (auto& observer : observer_list_) {
@@ -306,9 +314,7 @@ bool WebUILoginView::HandleKeyboardEvent(content::WebContents* source,
     // Disable arrow key traversal because arrow keys are handled via
     // accelerator when this view has focus.
     ScopedArrowKeyTraversalDisabler disabler;
-
-    handled = unhandled_keyboard_event_handler_.HandleKeyboardEvent(
-        event, GetFocusManager());
+    handled = WebContentsDelegateViews::HandleKeyboardEvent(source, event);
   }
 
   return handled;
@@ -335,15 +341,15 @@ void WebUILoginView::RequestMediaAccessPermission(
     content::MediaResponseCallback callback) {
   // Note: This is needed for taking photos when selecting new user images
   // and SAML logins. Must work for all user types (including supervised).
-  MediaCaptureDevicesDispatcher::GetInstance()->ProcessMediaAccessRequest(
-      web_contents, request, std::move(callback), nullptr /* extension */);
+  webrtc::MediaCaptureDispatcher::GetInstance()->ProcessMediaAccessRequest(
+      web_contents, request, std::move(callback));
 }
 
 bool WebUILoginView::CheckMediaAccessPermission(
     content::RenderFrameHost* render_frame_host,
     const url::Origin& security_origin,
     blink::mojom::MediaStreamType type) {
-  return MediaCaptureDevicesDispatcher::GetInstance()
+  return webrtc::MediaCaptureDispatcher::GetInstance()
       ->CheckMediaAccessPermission(render_frame_host, security_origin, type);
 }
 

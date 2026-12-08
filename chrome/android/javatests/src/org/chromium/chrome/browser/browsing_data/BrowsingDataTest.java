@@ -17,12 +17,10 @@ import org.junit.runner.RunWith;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CallbackHelper;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.RequiresRestart;
 import org.chromium.base.test.util.Restriction;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.password_manager.PasswordManagerTestHelper;
 import org.chromium.chrome.browser.password_manager.PasswordStoreBridge;
 import org.chromium.chrome.browser.password_manager.PasswordStoreCredential;
@@ -43,9 +41,6 @@ import java.util.concurrent.TimeoutException;
 
 /** Integration tests for browsing data deletion. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({
-    ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE,
-})
 @Batch(Batch.PER_CLASS)
 public class BrowsingDataTest {
     private static final String TEST_FILE = "/content/test/data/browsing_data/site_data.html";
@@ -96,6 +91,7 @@ public class BrowsingDataTest {
                                     BrowsingDataType.SITE_DATA);
                 });
         helper.waitForCallback(0);
+        ThreadUtils.runOnUiThreadBlocking(() -> counter[0].destroy());
         // The counter returns a result like "3 sites" or "None".
         if (out[0].equals("None")) return 0;
         String cookieCount = out[0].replaceAll("[^0-9]", "");
@@ -158,7 +154,7 @@ public class BrowsingDataTest {
 
     /**
      * Test all data deletion for incognito profile. This only checks to see if an android specific
-     * code crashes or not. For details see, crbug.com/990624.
+     * code crashes or not. For details see, crbug.com/40638886.
      */
     @Test
     @SmallTest

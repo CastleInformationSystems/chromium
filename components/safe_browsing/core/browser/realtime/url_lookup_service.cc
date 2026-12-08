@@ -6,17 +6,14 @@
 
 #include "base/base64url.h"
 #include "base/metrics/field_trial_params.h"
-#include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/no_destructor.h"
 #include "base/rand_util.h"
-#include "base/strings/strcat.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "components/enterprise/common/proto/connectors.pb.h"
 #include "components/prefs/pref_service.h"
 #include "components/safe_browsing/buildflags.h"
-#include "components/safe_browsing/core/browser/db/v4_protocol_manager_util.h"
+#include "components/safe_browsing/core/browser/db/sb_protocol_manager_util.h"
 #include "components/safe_browsing/core/browser/intelligent_scan_delegate.h"
 #include "components/safe_browsing/core/browser/realtime/policy_engine.h"
 #include "components/safe_browsing/core/browser/referrer_chain_provider.h"
@@ -42,8 +39,6 @@ constexpr int kDefaultRealTimeUrlLookupReferrerLength = 2;
 // Probability for sending protego requests for urls on the allowlist
 const float kProbabilityForSendingSampledRequests = 0.01;
 
-constexpr char kCookieHistogramPrefix[] = "SafeBrowsing.RT.Request.HadCookie";
-
 GURL* GetRealTimeLookupUrlTestOverride() {
   static base::NoDestructor<GURL> test_override;
   return test_override.get();
@@ -68,7 +63,9 @@ RealTimeUrlLookupService::RealTimeUrlLookupService(
         min_allowed_timestamp_for_referrer_chains_getter,
     ReferrerChainProvider* referrer_chain_provider,
     WebUIDelegate* delegate,
-    IntelligentScanDelegate* intelligent_scan_delegate)
+    IntelligentScanDelegate* intelligent_scan_delegate,
+    base::RepeatingCallback<network::mojom::NetworkContext*()>
+        network_context_getter)
     : RealTimeUrlLookupServiceBase(url_loader_factory,
                                    cache_manager,
                                    get_user_population_callback,
@@ -76,7 +73,8 @@ RealTimeUrlLookupService::RealTimeUrlLookupService(
                                    std::move(token_fetcher),
                                    pref_service,
                                    delegate,
-                                   intelligent_scan_delegate),
+                                   intelligent_scan_delegate,
+                                   std::move(network_context_getter)),
       pref_service_(pref_service),
       client_token_config_callback_(client_token_config_callback),
       is_off_the_record_(is_off_the_record),
@@ -186,6 +184,7 @@ RealTimeUrlLookupService::GetTrafficAnnotationTag() const {
             "lookup is not already cached, this will be sent."
           data: "The main frame URL that did not match the local safelist."
           destination: GOOGLE_OWNED_SERVICE
+          api_service_name: "safebrowsingrealtime.googleapis.com"
         }
         policy {
           cookies_allowed: YES
@@ -250,23 +249,6 @@ void RealTimeUrlLookupService::MaybeLogLastProtegoPingTimeToPrefs(
             ? prefs::kSafeBrowsingEsbProtegoPingWithTokenLastLogTime
             : prefs::kSafeBrowsingEsbProtegoPingWithoutTokenLastLogTime,
         base::Time::Now());
-  }
-}
-
-void RealTimeUrlLookupService::MaybeLogProtegoPingCookieHistograms(
-    bool request_had_cookie,
-    bool was_first_request,
-    bool sent_with_token) {
-  std::string histogram_name = kCookieHistogramPrefix;
-  base::StrAppend(&histogram_name,
-                  {was_first_request ? ".FirstRequest" : ".SubsequentRequest"});
-  base::UmaHistogramBoolean(histogram_name, request_had_cookie);
-  // `pref_service_` can be null in tests.
-  // This histogram variant is only logged for signed-out ESB users.
-  if (!sent_with_token && pref_service_ &&
-      IsEnhancedProtectionEnabled(*pref_service_)) {
-    base::StrAppend(&histogram_name, {".SignedOutEsbUser"});
-    base::UmaHistogramBoolean(histogram_name, request_had_cookie);
   }
 }
 

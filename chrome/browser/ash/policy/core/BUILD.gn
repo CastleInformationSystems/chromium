@@ -2,8 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/config/chromeos/ui_mode.gni")
-
 assert(is_chromeos)
 
 static_library("core") {
@@ -46,8 +44,6 @@ static_library("core") {
     "file_util.h",
     "policy_oauth2_token_fetcher.cc",
     "policy_oauth2_token_fetcher.h",
-    "policy_pref_names.cc",
-    "policy_pref_names.h",
     "reporting_user_tracker.cc",
     "reporting_user_tracker.h",
     "user_cloud_policy_manager_ash.cc",
@@ -62,7 +58,7 @@ static_library("core") {
     "user_cloud_policy_token_forwarder_factory.h",
   ]
 
-  public_deps = [ "//chrome/browser:browser_public_dependencies" ]
+  public_deps = [ "//chrome/browser/policy" ]
 
   deps = [
     "//ash",
@@ -70,15 +66,15 @@ static_library("core") {
     "//base",
     "//build:buildflag_header_h",
     "//chrome/browser:browser_process",
+    "//chrome/browser:browser_process_platform_part",
+    "//chrome/browser/ash/app_mode/auto_sleep",
     "//chrome/browser/ash/ownership",
-    "//chrome/browser/ash/policy/dev_mode",
     "//chrome/browser/ash/policy/enrollment",
     "//chrome/browser/ash/policy/networking",
     "//chrome/browser/ash/policy/rsu",
     "//chrome/browser/ash/policy/scheduled_task_handler",
     "//chrome/browser/ash/policy/server_backed_state",
     "//chrome/browser/ash/policy/tools:device_policy_remover_generated",
-    "//chrome/browser/ash/policy/value_validation",
     "//chrome/browser/ash/power/ml:user_activity_event_proto",
     "//chrome/browser/ash/printing/enterprise",
     "//chrome/browser/ash/profiles",
@@ -86,12 +82,14 @@ static_library("core") {
     "//chrome/browser/ash/system",
     "//chrome/browser/ash/tpm",
     "//chrome/browser/chromeos/extensions/external_loader",
-    "//chrome/browser/device_identity",
+    "//chrome/browser/enterprise",
     "//chrome/browser/invalidation",
+    "//chrome/browser/net",
     "//chrome/browser/policy:policy_util",
     "//chrome/browser/policy/messaging_layer/proto:user_session_activity_proto",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/signin",
+    "//chrome/browser/support_tool:support_tool_proto",
     "//chrome/common",
     "//chrome/common:chrome_features",
     "//chrome/common:constants",
@@ -105,9 +103,12 @@ static_library("core") {
     "//chromeos/ash/components/dbus/userdataauth:userdataauth_proto",
     "//chromeos/ash/components/install_attributes",
     "//chromeos/ash/components/network",
+    "//chromeos/ash/components/policy/dev_mode",
     "//chromeos/ash/components/policy/device_local_account",
+    "//chromeos/ash/components/policy/value_validation",
     "//chromeos/ash/components/settings",
     "//chromeos/ash/components/system",
+    "//chromeos/ash/components/timezone:util",
     "//chromeos/ash/experiences/arc:arc_features",
     "//chromeos/constants",
     "//chromeos/dbus/constants",
@@ -115,7 +116,6 @@ static_library("core") {
     "//components/account_id",
     "//components/enterprise",
     "//components/invalidation",
-    "//components/invalidation:legacy_topics_cleanup",
     "//components/keyed_service/content",
     "//components/keyed_service/core",
     "//components/ownership",
@@ -142,15 +142,18 @@ static_library("core") {
     "//ui/base",
     "//url",
 
-    # TODO: Use //chrome/browser/ash/attestation instead after fixing cyclic dependency.
+    # TODO: Use //chrome/browser/ash/attestation instead after fixing cyclic
+    # dependency.
     "//chromeos/ash/components/dbus/attestation:attestation_proto",
 
-    # TODO: Use //chrome/browser/ash/login/reporting instead after fixing cyclic dependency.
+    # TODO: Use //chrome/browser/ash/login/reporting instead after fixing cyclic
+    # dependency.
     "//chrome/browser/policy/messaging_layer/proto:lock_unlock_event_proto",
     "//chrome/browser/policy/messaging_layer/proto:login_logout_event_proto",
     "//chrome/browser/policy/messaging_layer/proto:os_events_proto",
     "//chromeos/ash/services/cros_healthd/public/mojom",
     "//components/webapps/browser",
+    "//remoting/host/mojom",
   ]
 
   allow_circular_includes_from = [
@@ -159,6 +162,9 @@ static_library("core") {
     "//chrome/browser/ash/settings",
     "//chrome/browser/ash/system",
     "//chrome/browser/ash/tpm",
+
+    # enterprise headers include device_attributes.h.
+    "//chrome/browser/enterprise",
   ]
 }
 
@@ -170,8 +176,6 @@ static_library("test_support") {
     "device_policy_cros_browser_test.h",
     "device_policy_cros_test_helper.cc",
     "device_policy_cros_test_helper.h",
-    "fake_device_cloud_policy_manager.cc",
-    "fake_device_cloud_policy_manager.h",
     "user_policy_test_helper.cc",
     "user_policy_test_helper.h",
   ]
@@ -182,7 +186,7 @@ static_library("test_support") {
     "//base",
     "//chrome/browser",
     "//chrome/browser:browser_process",
-    "//chrome/browser/ash/policy/remote_commands/crd:test_support",
+    "//chrome/browser:browser_process_platform_part",
     "//chrome/browser/ash/policy/test_support",
     "//chrome/browser/profiles:profile",
     "//chrome/common:constants",
@@ -232,6 +236,7 @@ source_set("unit_tests") {
     "//base",
     "//base/test:test_support",
     "//chrome/browser",
+    "//chrome/browser:browser_process_platform_part",
     "//chrome/browser/ash/login/users:test_support",
     "//chrome/browser/ash/login/users/avatar",
     "//chrome/browser/ash/ownership",
@@ -249,10 +254,12 @@ source_set("unit_tests") {
     "//chrome/browser/signin",
     "//chrome/browser/ui/ash/wallpaper",
     "//chrome/browser/ui/ash/wallpaper:test_support",
+    "//chrome/browser/ui/webui/certificate_manager",
     "//chrome/common:chrome_features",
     "//chrome/common:constants",
     "//chrome/common:non_code_constants",
     "//chrome/test:test_support",
+    "//chrome/test/base:testing_browser_process",
     "//chromeos/ash/components/attestation:test_support",
     "//chromeos/ash/components/cryptohome",
     "//chromeos/ash/components/dbus",
@@ -334,10 +341,9 @@ source_set("browser_tests") {
     "//ash/public/cpp",
     "//base",
     "//base/test:test_support",
-    "//chrome/app:branded_strings",
-    "//chrome/app:generated_resources",
     "//chrome/browser",
     "//chrome/browser:browser_process",
+    "//chrome/browser:browser_process_platform_part",
     "//chrome/browser/apps/app_service",
     "//chrome/browser/ash/extensions",
     "//chrome/browser/ash/login",
@@ -358,17 +364,19 @@ source_set("browser_tests") {
     "//chrome/browser/chromeos/extensions/external_loader",
     "//chrome/browser/extensions",
     "//chrome/browser/extensions:test_support",
+    "//chrome/browser/net",
     "//chrome/browser/policy:onc",
     "//chrome/browser/policy:test_support",
+    "//chrome/browser/prefs:util",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/signin",
-    "//chrome/browser/ui",
+    "//chrome/browser/ui:browser_window_header",
     "//chrome/browser/ui/ash/login",
     "//chrome/browser/ui/webui/ash/login",
+    "//chrome/browser/unified_consent",
     "//chrome/browser/web_applications",
     "//chrome/common",
     "//chrome/common:constants",
-    "//chrome/common:non_code_constants",
     "//chrome/test:test_support",
     "//chrome/test:test_support_ui",
     "//chromeos/ash/components/browser_context_helper",
@@ -379,6 +387,7 @@ source_set("browser_tests") {
     "//chromeos/ash/components/policy/device_policy:test_support",
     "//chromeos/ash/components/settings",
     "//chromeos/ash/components/system",
+    "//chromeos/ash/components/timezone:util",
     "//chromeos/ash/experiences/arc:prefs",
     "//chromeos/components/mgs",
     "//components/crx_file",

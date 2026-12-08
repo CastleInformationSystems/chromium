@@ -5,6 +5,8 @@
 #ifndef MEDIA_REMOTING_FAKE_REMOTER_H_
 #define MEDIA_REMOTING_FAKE_REMOTER_H_
 
+#include "base/containers/span.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/scoped_refptr.h"
 #include "media/base/decoder_buffer.h"
 #include "media/mojo/common/mojo_data_pipe_read_write.h"
@@ -64,7 +66,9 @@ class FakeRemoter final : public mojom::Remoter {
  public:
   // |start_will_fail| indicates whether starting remoting will fail.
   FakeRemoter(mojo::PendingRemote<mojom::RemotingSource> source,
-              bool start_will_fail);
+              bool start_will_fail,
+              base::RepeatingCallback<void(base::span<const uint8_t>)>
+                  send_message_to_sink_cb = base::NullCallback());
 
   FakeRemoter(const FakeRemoter&) = delete;
   FakeRemoter& operator=(const FakeRemoter&) = delete;
@@ -73,7 +77,6 @@ class FakeRemoter final : public mojom::Remoter {
 
   // mojom::Remoter implementations.
   void Start() override;
-  void StartWithPermissionAlreadyGranted() override;
   void StartDataStreams(mojo::ScopedDataPipeConsumerHandle audio_pipe,
                         mojo::ScopedDataPipeConsumerHandle video_pipe,
                         mojo::PendingReceiver<mojom::RemotingDataStreamSender>
@@ -82,8 +85,6 @@ class FakeRemoter final : public mojom::Remoter {
                             video_sender_receiver) override;
   void Stop(mojom::RemotingStopReason reason) override;
   void SendMessageToSink(const std::vector<uint8_t>& message) override;
-  void EstimateTransmissionCapacity(
-      mojom::Remoter::EstimateTransmissionCapacityCallback callback) override;
 
  private:
   void Started();
@@ -96,13 +97,19 @@ class FakeRemoter final : public mojom::Remoter {
   std::unique_ptr<FakeRemotingDataStreamSender> audio_stream_sender_;
   std::unique_ptr<FakeRemotingDataStreamSender> video_stream_sender_;
 
+  base::RepeatingCallback<void(base::span<const uint8_t>)>
+      send_message_to_sink_cb_;
+
   base::WeakPtrFactory<FakeRemoter> weak_factory_{this};
 };
 
 class FakeRemoterFactory final : public mojom::RemoterFactory {
  public:
   // |start_will_fail| indicates whether starting remoting will fail.
-  explicit FakeRemoterFactory(bool start_will_fail);
+  explicit FakeRemoterFactory(
+      bool start_will_fail,
+      base::RepeatingCallback<void(base::span<const uint8_t>)>
+          send_message_to_sink_cb = base::NullCallback());
 
   FakeRemoterFactory(const FakeRemoterFactory&) = delete;
   FakeRemoterFactory& operator=(const FakeRemoterFactory&) = delete;
@@ -114,10 +121,14 @@ class FakeRemoterFactory final : public mojom::RemoterFactory {
               mojo::PendingReceiver<mojom::Remoter> receiver) override;
 
   static std::unique_ptr<RendererController> CreateController(
-      bool start_will_fail);
+      bool start_will_fail,
+      base::RepeatingCallback<void(base::span<const uint8_t>)>
+          send_message_to_sink_cb = base::NullCallback());
 
  private:
   bool start_will_fail_;
+  base::RepeatingCallback<void(base::span<const uint8_t>)>
+      send_message_to_sink_cb_;
 };
 
 }  // namespace media::remoting

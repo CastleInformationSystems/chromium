@@ -5,9 +5,11 @@
 #include "ui/ozone/platform/x11/x11_window.h"
 
 #include <algorithm>
+#include <vector>
 
 #include "base/compiler_specific.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/nix/xdg_util.h"
 #include "base/no_destructor.h"
 #include "base/notimplemented.h"
 #include "base/notreached.h"
@@ -41,7 +43,7 @@
 #include "ui/gfx/geometry/skia_conversions.h"
 #include "ui/gfx/geometry/transform.h"
 #include "ui/gfx/image/image_skia_rep.h"
-#include "ui/gfx/x/atom_cache.h"
+#include "ui/gfx/x/connection.h"
 #include "ui/gfx/x/geometry_cache.h"
 #include "ui/gfx/x/visual_manager.h"
 #include "ui/gfx/x/window_event_manager.h"
@@ -246,8 +248,8 @@ X11Window::X11Window(PlatformWindowDelegate* platform_window_delegate)
     : platform_window_delegate_(platform_window_delegate),
       connection_(*x11::Connection::Get()),
       x_root_window_(GetX11RootWindow()) {
-  DCHECK_NE(x_root_window_, x11::Window::None);
-  DCHECK(platform_window_delegate_);
+  CHECK_NE(x_root_window_, x11::Window::None, base::NotFatalUntil::M163);
+  CHECK(platform_window_delegate_, base::NotFatalUntil::M163);
 
   // Set a class property key, which allows |this| to be used for interactive
   // events, e.g. move or resize.
@@ -264,8 +266,24 @@ X11Window::~X11Window() {
   Close();
 }
 
+base::WeakPtr<X11Window> X11Window::GetWeakPtr() {
+  return weak_ptr_factory_.GetWeakPtr();
+}
+
 void X11Window::Initialize(PlatformWindowInitProperties properties) {
   CreateXWindow(properties);
+
+  std::string startup_id = properties.startup_id;
+  if (startup_id.empty()) {
+    if (auto token = base::nix::TakeXdgActivationToken()) {
+      startup_id = token.value();
+    }
+  }
+  if (!startup_id.empty()) {
+    connection_->SetStringProperty(
+        xwindow_, connection_->GetAtom("_NET_STARTUP_ID"),
+        connection_->GetAtom("UTF8_STRING"), startup_id);
+  }
 
   // It can be a status icon window.  If it fails to initialize, don't provide
   // it with a native window handle, close ourselves and let the client destroy
@@ -281,7 +299,7 @@ void X11Window::Initialize(PlatformWindowInitProperties properties) {
   X11WindowManager::GetInstance()->AddWindow(this);
 
   connection_->AddEventObserver(this);
-  DCHECK(X11EventSource::HasInstance());
+  CHECK(X11EventSource::HasInstance(), base::NotFatalUntil::M163);
   X11EventSource::GetInstance()->AddPlatformEventDispatcher(this);
 
   x11_window_move_client_ =
@@ -309,16 +327,16 @@ void X11Window::Initialize(PlatformWindowInitProperties properties) {
   }
 
   std::vector<x11::Atom> protocols = {
-      x11::GetAtom("WM_DELETE_WINDOW"),
-      x11::GetAtom("_NET_WM_PING"),
+      connection_->GetAtom("WM_DELETE_WINDOW"),
+      connection_->GetAtom("_NET_WM_PING"),
 
       // Request the _NET_WM_SYNC_REQUEST protocol which is used for
       // synchronizing between chrome and desktop compositor (or WM) during
       // resizing. The protocol is documented at
       // https://specifications.freedesktop.org/wm-spec/1.3/ar01s06.html
-      x11::GetAtom("_NET_WM_SYNC_REQUEST"),
+      connection_->GetAtom("_NET_WM_SYNC_REQUEST"),
   };
-  connection_->SetArrayProperty(xwindow_, x11::GetAtom("WM_PROTOCOLS"),
+  connection_->SetArrayProperty(xwindow_, connection_->GetAtom("WM_PROTOCOLS"),
                                 x11::Atom::ATOM, protocols);
 
   // We need a WM_CLIENT_MACHINE value so we integrate with the desktop
@@ -332,29 +350,30 @@ void X11Window::Initialize(PlatformWindowInitProperties properties) {
   static_assert(sizeof(uint32_t) >= sizeof(pid_t),
                 "pid_t should not be larger than uint32_t");
   uint32_t pid = getpid();
-  connection_->SetProperty(xwindow_, x11::GetAtom("_NET_WM_PID"),
+  connection_->SetProperty(xwindow_, connection_->GetAtom("_NET_WM_PID"),
                            x11::Atom::CARDINAL, pid);
 
   x11::Atom window_type;
   switch (properties.type) {
     case PlatformWindowType::kMenu:
-      window_type = x11::GetAtom("_NET_WM_WINDOW_TYPE_MENU");
+      window_type = connection_->GetAtom("_NET_WM_WINDOW_TYPE_MENU");
       break;
     case PlatformWindowType::kTooltip:
-      window_type = x11::GetAtom("_NET_WM_WINDOW_TYPE_TOOLTIP");
+      window_type = connection_->GetAtom("_NET_WM_WINDOW_TYPE_TOOLTIP");
       break;
     case PlatformWindowType::kBubble:
     case PlatformWindowType::kPopup:
-      window_type = x11::GetAtom("_NET_WM_WINDOW_TYPE_NOTIFICATION");
+      window_type = connection_->GetAtom("_NET_WM_WINDOW_TYPE_NOTIFICATION");
       break;
     case PlatformWindowType::kDrag:
-      window_type = x11::GetAtom("_NET_WM_WINDOW_TYPE_DND");
+      window_type = connection_->GetAtom("_NET_WM_WINDOW_TYPE_DND");
       break;
     default:
-      window_type = x11::GetAtom("_NET_WM_WINDOW_TYPE_NORMAL");
+      window_type = connection_->GetAtom("_NET_WM_WINDOW_TYPE_NORMAL");
       break;
   }
-  connection_->SetProperty(xwindow_, x11::GetAtom("_NET_WM_WINDOW_TYPE"),
+  connection_->SetProperty(xwindow_,
+                           connection_->GetAtom("_NET_WM_WINDOW_TYPE"),
                            x11::Atom::ATOM, window_type);
 
   // The changes to |window_properties_| here will be sent to the X server just
@@ -363,14 +382,15 @@ void X11Window::Initialize(PlatformWindowInitProperties properties) {
   // Remove popup windows from taskbar.
   if ((properties.type == PlatformWindowType::kPopup ||
        properties.type == PlatformWindowType::kBubble)) {
-    window_properties_.insert(x11::GetAtom("_NET_WM_STATE_SKIP_TASKBAR"));
+    window_properties_.insert(
+        connection_->GetAtom("_NET_WM_STATE_SKIP_TASKBAR"));
   }
 
   // If the window should stay on top of other windows, add the
   // _NET_WM_STATE_ABOVE property.
   is_always_on_top_ = properties.keep_on_top;
   if (is_always_on_top_) {
-    window_properties_.insert(x11::GetAtom("_NET_WM_STATE_ABOVE"));
+    window_properties_.insert(connection_->GetAtom("_NET_WM_STATE_ABOVE"));
   }
 
   is_security_surface_ = properties.is_security_surface;
@@ -387,13 +407,14 @@ void X11Window::Initialize(PlatformWindowInitProperties properties) {
 
   workspace_ = std::nullopt;
   if (properties.visible_on_all_workspaces) {
-    window_properties_.insert(x11::GetAtom("_NET_WM_STATE_STICKY"));
-    connection_->SetProperty(xwindow_, x11::GetAtom("_NET_WM_DESKTOP"),
+    window_properties_.insert(connection_->GetAtom("_NET_WM_STATE_STICKY"));
+    connection_->SetProperty(xwindow_, connection_->GetAtom("_NET_WM_DESKTOP"),
                              x11::Atom::CARDINAL, kAllWorkspaces);
   } else if (!properties.workspace.empty()) {
     int32_t workspace;
     if (base::StringToInt(properties.workspace, &workspace)) {
-      connection_->SetProperty(xwindow_, x11::GetAtom("_NET_WM_DESKTOP"),
+      connection_->SetProperty(xwindow_,
+                               connection_->GetAtom("_NET_WM_DESKTOP"),
                                x11::Atom::CARDINAL, workspace);
     }
   }
@@ -434,9 +455,9 @@ void X11Window::Initialize(PlatformWindowInitProperties properties) {
   }
 
   if (properties.prefer_dark_theme) {
-    connection_->SetStringProperty(xwindow_, x11::GetAtom("_GTK_THEME_VARIANT"),
-                                   x11::GetAtom("UTF8_STRING"),
-                                   kDarkGtkThemeVariant);
+    connection_->SetStringProperty(
+        xwindow_, connection_->GetAtom("_GTK_THEME_VARIANT"),
+        connection_->GetAtom("UTF8_STRING"), kDarkGtkThemeVariant);
   }
 
   if (IsSyncExtensionAvailable()) {
@@ -445,17 +466,17 @@ void X11Window::Initialize(PlatformWindowInitProperties properties) {
     connection_->sync().CreateCounter(update_counter_, value);
 
     // The compositor will listen for counter updates during resizing.
-    connection_->SetProperty(xwindow_,
-                             x11::GetAtom("_NET_WM_SYNC_REQUEST_COUNTER"),
-                             x11::Atom::CARDINAL, update_counter_);
+    connection_->SetProperty(
+        xwindow_, connection_->GetAtom("_NET_WM_SYNC_REQUEST_COUNTER"),
+        x11::Atom::CARDINAL, update_counter_);
   }
 
   // Always composite Chromium windows if a compositing WM is used.  Sometimes,
   // WMs will not composite fullscreen windows as an optimization, but this can
   // lead to tearing of fullscreen videos.
-  connection_->SetProperty<uint32_t>(xwindow_,
-                                     x11::GetAtom("_NET_WM_BYPASS_COMPOSITOR"),
-                                     x11::Atom::CARDINAL, 2);
+  connection_->SetProperty<uint32_t>(
+      xwindow_, connection_->GetAtom("_NET_WM_BYPASS_COMPOSITOR"),
+      x11::Atom::CARDINAL, 2);
 
   if (properties.icon) {
     SetWindowIcons(gfx::ImageSkia(), *properties.icon);
@@ -504,6 +525,7 @@ void X11Window::Hide() {
 
   connection_->WithdrawWindow(xwindow_);
   window_mapped_in_client_ = false;
+  map_pending_ = false;
 }
 
 void X11Window::Close() {
@@ -532,7 +554,7 @@ void X11Window::PrepareForShutdown() {
     X11WindowManager::GetInstance()->UngrabEvents(this);
   }
   connection_->RemoveEventObserver(this);
-  DCHECK(X11EventSource::HasInstance());
+  CHECK(X11EventSource::HasInstance(), base::NotFatalUntil::M163);
   X11EventSource::GetInstance()->RemovePlatformEventDispatcher(this);
 }
 
@@ -540,10 +562,11 @@ void X11Window::SetBoundsInPixels(const gfx::Rect& bounds) {
   gfx::Rect new_bounds_in_pixels(bounds.origin(),
                                  AdjustSizeForDisplay(bounds.size()));
 
+  const gfx::Rect current_bounds = GetBoundsInPixels();
   const bool size_changed =
-      GetBoundsInPixels().size() != new_bounds_in_pixels.size();
+      current_bounds.size() != new_bounds_in_pixels.size();
   const bool origin_changed =
-      GetBoundsInPixels().origin() != new_bounds_in_pixels.origin();
+      current_bounds.origin() != new_bounds_in_pixels.origin();
 
   // Assume that the resize will go through as requested, which should be the
   // case if we're running without a window manager.  If there's a window
@@ -615,6 +638,18 @@ gfx::Rect X11Window::GetBoundsInDIP() const {
   return platform_window_delegate_->ConvertRectToDIP(GetBoundsInPixels());
 }
 
+void X11Window::SetWindowClass(const std::string& wm_class_name,
+                               const std::string& wm_class_class,
+                               const std::string& wayland_app_id) {
+  // ICCCM only allows changing WM_CLASS while the window is withdrawn, but
+  // remapping the window would be disruptive. Many window managers, e.g.
+  // mutter, muffin and i3, pick up changes to mapped windows anyway, and
+  // others keep using the old value, which is no worse than not updating it.
+  SetWindowClassHint(&connection_.get(), xwindow_, wm_class_name,
+                     wm_class_class);
+  connection_->Flush();
+}
+
 void X11Window::SetTitle(const std::u16string& title) {
   if (window_title_ == title) {
     return;
@@ -622,10 +657,15 @@ void X11Window::SetTitle(const std::u16string& title) {
 
   window_title_ = title;
   std::string utf8str = base::UTF16ToUTF8(title);
-  connection_->SetStringProperty(xwindow_, x11::GetAtom("_NET_WM_NAME"),
-                                 x11::GetAtom("UTF8_STRING"), utf8str);
+  connection_->SetStringProperty(xwindow_, connection_->GetAtom("_NET_WM_NAME"),
+                                 connection_->GetAtom("UTF8_STRING"), utf8str);
   connection_->SetStringProperty(xwindow_, x11::Atom::WM_NAME,
-                                 x11::GetAtom("UTF8_STRING"), utf8str);
+                                 connection_->GetAtom("UTF8_STRING"), utf8str);
+  connection_->SetStringProperty(xwindow_, x11::Atom::WM_ICON_NAME,
+                                 x11::Atom::STRING, utf8str);
+  connection_->SetStringProperty(xwindow_,
+                                 connection_->GetAtom("_NET_WM_ICON_NAME"),
+                                 connection_->GetAtom("UTF8_STRING"), utf8str);
 }
 
 void X11Window::SetCapture() {
@@ -657,7 +697,8 @@ bool X11Window::HasCapture() const {
 
 void X11Window::SetFullscreen(bool fullscreen, int64_t target_display_id) {
   // TODO(crbug.com/40111909) Support `target_display_id` on this platform.
-  DCHECK_EQ(target_display_id, display::kInvalidDisplayId);
+  CHECK_EQ(target_display_id, display::kInvalidDisplayId,
+           base::NotFatalUntil::M163);
   if (fullscreen) {
     CancelResize();
   }
@@ -764,16 +805,18 @@ void X11Window::Maximize() {
 
 void X11Window::Minimize() {
   if (window_mapped_in_client_) {
-    SendClientMessage(xwindow_, x_root_window_, x11::GetAtom("WM_CHANGE_STATE"),
+    SendClientMessage(xwindow_, x_root_window_,
+                      connection_->GetAtom("WM_CHANGE_STATE"),
                       {x11::WM_STATE_ICONIC, 0, 0, 0, 0});
   } else {
-    SetWMSpecState(true, x11::GetAtom("_NET_WM_STATE_HIDDEN"), x11::Atom::None);
+    SetWMSpecState(true, connection_->GetAtom("_NET_WM_STATE_HIDDEN"),
+                   x11::Atom::None);
   }
 }
 
 void X11Window::Restore() {
   if (IsMinimized()) {
-    SetWMSpecState(false, x11::GetAtom("_NET_WM_STATE_HIDDEN"),
+    SetWMSpecState(false, connection_->GetAtom("_NET_WM_STATE_HIDDEN"),
                    x11::Atom::None);
   } else if (IsFullscreen()) {
     SetFullscreen(false, display::kInvalidDisplayId);
@@ -783,11 +826,15 @@ void X11Window::Restore() {
   }
 }
 
-void X11Window::ShowWindowControlsMenu(const gfx::Point& point) {
+void X11Window::ShowWindowControlsMenu(const gfx::Point& point_in_dip) {
+  const gfx::Point point_in_pixels =
+      platform_window_delegate_->ConvertPointToPixels(point_in_dip);
+  const uint32_t x = static_cast<uint32_t>(point_in_pixels.x());
+  const uint32_t y = static_cast<uint32_t>(point_in_pixels.y());
+
   SendClientMessage(xwindow_, x_root_window_,
-                    x11::GetAtom("_GTK_SHOW_WINDOW_MENU"),
-                    {/*device_id=*/0, base::bit_cast<uint32_t>(point.x()),
-                     base::bit_cast<uint32_t>(point.y()), 0, 0});
+                    connection_->GetAtom("_GTK_SHOW_WINDOW_MENU"),
+                    {/*device_id=*/0, x, y, 0, 0});
 }
 
 PlatformWindowState X11Window::GetPlatformWindowState() const {
@@ -799,6 +846,12 @@ void X11Window::Activate() {
     return;
   }
 
+  if (auto token = base::nix::TakeXdgActivationToken()) {
+    connection_->SetStringProperty(
+        xwindow_, connection_->GetAtom("_NET_STARTUP_ID"),
+        connection_->GetAtom("UTF8_STRING"), token.value());
+  }
+
   BeforeActivationStateChanged();
 
   ignore_keyboard_input_ = false;
@@ -807,7 +860,7 @@ void X11Window::Activate() {
   // https://code.google.com/p/wmii/issues/detail?id=266
   static bool wm_supports_active_window =
       GuessWindowManager() != WM_WMII &&
-      connection_->WmSupportsHint(x11::GetAtom("_NET_ACTIVE_WINDOW"));
+      connection_->WmSupportsHint(connection_->GetAtom("_NET_ACTIVE_WINDOW"));
 
   x11::Time timestamp = X11EventSource::GetInstance()->GetTimestamp();
 
@@ -826,7 +879,7 @@ void X11Window::Activate() {
         0,
     };
     SendClientMessage(xwindow_, x_root_window_,
-                      x11::GetAtom("_NET_ACTIVE_WINDOW"), data);
+                      connection_->GetAtom("_NET_ACTIVE_WINDOW"), data);
   } else {
     connection_->RaiseWindow(xwindow_);
     // Directly ask the X server to give focus to the window. Note that the call
@@ -866,7 +919,7 @@ bool X11Window::ShouldUseNativeFrame() const {
 }
 
 void X11Window::SetCursor(scoped_refptr<PlatformCursor> cursor) {
-  DCHECK(cursor);
+  CHECK(cursor, base::NotFatalUntil::M163);
 
   // When a DnD loop is running, DesktopDragDropClientOzone may change the
   // cursor type based on the current dnd operation. Setting cursor type with
@@ -886,10 +939,11 @@ void X11Window::SetCursor(scoped_refptr<PlatformCursor> cursor) {
 }
 
 void X11Window::MoveCursorTo(const gfx::Point& location_px) {
+  const gfx::Rect bounds = GetBoundsInPixels();
   connection_->WarpPointer(x11::WarpPointerRequest{
       .dst_window = x_root_window_,
-      .dst_x = static_cast<int16_t>(GetBoundsInPixels().x() + location_px.x()),
-      .dst_y = static_cast<int16_t>(GetBoundsInPixels().y() + location_px.y()),
+      .dst_x = static_cast<int16_t>(bounds.x() + location_px.x()),
+      .dst_y = static_cast<int16_t>(bounds.y() + location_px.y()),
   });
   // The cached cursor location is no longer valid.
   X11EventSource::GetInstance()->ClearLastCursorLocation();
@@ -954,7 +1008,7 @@ void X11Window::SetZOrderLevel(ZOrderLevel order) {
   // collapsing the z-order enum into kNormal = normal, everything else = always
   // on top.
   is_always_on_top_ = (z_order_ != ui::ZOrderLevel::kNormal);
-  SetWMSpecState(is_always_on_top_, x11::GetAtom("_NET_WM_STATE_ABOVE"),
+  SetWMSpecState(is_always_on_top_, connection_->GetAtom("_NET_WM_STATE_ABOVE"),
                  x11::Atom::None);
 }
 
@@ -974,7 +1028,7 @@ ZOrderLevel X11Window::GetZOrderLevel() const {
 void X11Window::StackAbove(gfx::AcceleratedWidget widget) {
   // Check comment in the GetWidget method about this cast.
   auto window = static_cast<x11::Window>(widget);
-  DCHECK(window != x11::Window::None);
+  CHECK(window != x11::Window::None, base::NotFatalUntil::M163);
 
   // Find all parent windows up to the root.
   std::vector<x11::Window> window_below_parents =
@@ -1074,7 +1128,8 @@ void X11Window::SetWindowIcons(const gfx::ImageSkia& window_icon,
   }
 
   if (!data.empty()) {
-    connection_->SetArrayProperty(xwindow_, x11::GetAtom("_NET_WM_ICON"),
+    connection_->SetArrayProperty(xwindow_,
+                                  connection_->GetAtom("_NET_WM_ICON"),
                                   x11::Atom::CARDINAL, data);
   }
 }
@@ -1096,19 +1151,23 @@ void X11Window::SetOpacity(float opacity) {
 
   if (cardinality == 0xffffffff) {
     connection_->DeleteProperty(xwindow_,
-                                x11::GetAtom("_NET_WM_WINDOW_OPACITY"));
+                                connection_->GetAtom("_NET_WM_WINDOW_OPACITY"));
   } else {
-    connection_->SetProperty(xwindow_, x11::GetAtom("_NET_WM_WINDOW_OPACITY"),
+    connection_->SetProperty(xwindow_,
+                             connection_->GetAtom("_NET_WM_WINDOW_OPACITY"),
                              x11::Atom::CARDINAL, cardinality);
   }
 }
 
 bool X11Window::CanSetDecorationInsets() const {
-  // Xfwm handles _GTK_FRAME_EXTENTS a bit unexpected way.  That is a known bug
-  // that will be eventually fixed, but for now we have to disable the function
-  // for Xfce.  The block below should be removed when Xfwm is updated with the
-  // fix and is known to work properly.
-  // See https://crbug.com/1260821.
+  // Xfwm4 releases before 4.17.0 do not handle removal of _GTK_FRAME_EXTENTS
+  // (fixed by xfwm4 commit 488288f6), so maximized windows end up larger than
+  // the screen. See https://crbug.com/40201996 and https://crbug.com/378898637.
+  // Xfwm4 does not publish its version, but releases since 4.17.0 no longer
+  // advertise _NET_SYSTEM_TRAY_OPCODE in _NET_SUPPORTED (xfwm4 commit
+  // c26c9394), while all older releases do, so use that to detect a buggy
+  // Xfwm4. The block below should be removed once Xfwm4 4.16 and older are no
+  // longer supported. See https://crbug.com/40804717.
   {
     static WindowManagerName wm_name = WM_OTHER;
     static bool checked_for_wm = false;
@@ -1116,16 +1175,18 @@ bool X11Window::CanSetDecorationInsets() const {
       wm_name = GuessWindowManager();
       checked_for_wm = true;
     }
-    if (wm_name == WM_XFWM4) {
+    if (wm_name == WM_XFWM4 && connection_->WmSupportsHint(connection_->GetAtom(
+                                   "_NET_SYSTEM_TRAY_OPCODE"))) {
       return false;
     }
   }
-  return connection_->WmSupportsHint(x11::GetAtom("_GTK_FRAME_EXTENTS"));
+  return connection_->WmSupportsHint(
+      connection_->GetAtom("_GTK_FRAME_EXTENTS"));
 }
 
 void X11Window::SetOpaqueRegion(
     std::optional<std::vector<gfx::Rect>> region_px) {
-  auto atom = x11::GetAtom("_NET_WM_OPAQUE_REGION");
+  auto atom = connection_->GetAtom("_NET_WM_OPAQUE_REGION");
   if (!region_px) {
     connection_->DeleteProperty(xwindow_, atom);
     return;
@@ -1143,7 +1204,6 @@ void X11Window::SetOpaqueRegion(
 void X11Window::SetInputRegion(
     std::optional<std::vector<gfx::Rect>> region_px) {
   if (!region_px.has_value() || region_px->empty()) {
-    // Reset the input region.
     connection_->shape().Mask({
         .operation = x11::Shape::So::Set,
         .destination_kind = x11::Shape::Sk::Input,
@@ -1151,16 +1211,22 @@ void X11Window::SetInputRegion(
     });
     return;
   }
-  DCHECK_EQ(1u, region_px->size());
+
+  // The rectangles in a Shape::Rectangles request must be in YXBanded order,
+  // so build a region from all of them rather than assuming there is exactly
+  // one rectangle.
+  SkRegion native_region;
+  for (const gfx::Rect& rect : *region_px) {
+    native_region.op(gfx::RectToSkIRect(rect), SkRegion::kUnion_Op);
+  }
+  std::unique_ptr<std::vector<x11::Rectangle>> region =
+      x11::CreateRegionFromSkRegion(native_region);
   connection_->shape().Rectangles(x11::Shape::RectanglesRequest{
       .operation = x11::Shape::So::Set,
       .destination_kind = x11::Shape::Sk::Input,
       .ordering = x11::ClipOrdering::YXBanded,
       .destination_window = xwindow_,
-      .rectangles = {{static_cast<int16_t>((*region_px)[0].x()),
-                      static_cast<int16_t>((*region_px)[0].y()),
-                      static_cast<uint16_t>((*region_px)[0].width()),
-                      static_cast<uint16_t>((*region_px)[0].height())}},
+      .rectangles = *region,
   });
 }
 
@@ -1178,10 +1244,10 @@ void X11Window::NotifyStartupComplete(const std::string& startup_id) {
   x11::ClientMessageEvent event{
       .format = 8,
       .window = window,
-      .type = x11::GetAtom("_NET_STARTUP_INFO_BEGIN"),
+      .type = connection_->GetAtom("_NET_STARTUP_INFO_BEGIN"),
   };
   constexpr size_t kChunkSize = event.data.data8.size();
-  const x11::Atom net_startup_info = x11::GetAtom("_NET_STARTUP_INFO");
+  const x11::Atom net_startup_info = connection_->GetAtom("_NET_STARTUP_INFO");
 
   // X11 ClientMessageEvents are fixed size, but we need to send a variable
   // sized message.  Send the message `kChunkSize` bytes at a time with the
@@ -1199,7 +1265,6 @@ void X11Window::NotifyStartupComplete(const std::string& startup_id) {
     event.type = net_startup_info;
   }
 
-  geometry_cache_.reset();
   connection_->DestroyWindow(window);
   connection_->Flush();
 }
@@ -1211,7 +1276,7 @@ std::string X11Window::GetWorkspace() const {
 }
 
 void X11Window::SetVisibleOnAllWorkspaces(bool always_visible) {
-  SetWMSpecState(always_visible, x11::GetAtom("_NET_WM_STATE_STICKY"),
+  SetWMSpecState(always_visible, connection_->GetAtom("_NET_WM_STATE_STICKY"),
                  x11::Atom::None);
 
   int new_desktop = 0;
@@ -1224,7 +1289,8 @@ void X11Window::SetVisibleOnAllWorkspaces(bool always_visible) {
   }
 
   workspace_ = kAllWorkspaces;
-  SendClientMessage(xwindow_, x_root_window_, x11::GetAtom("_NET_WM_DESKTOP"),
+  SendClientMessage(xwindow_, x_root_window_,
+                    connection_->GetAtom("_NET_WM_DESKTOP"),
                     {static_cast<uint32_t>(new_desktop), 0, 0, 0, 0});
 }
 
@@ -1346,7 +1412,7 @@ bool X11Window::CanDispatchEvent(const PlatformEvent& xev) {
   if (is_shutting_down_) {
     return false;
   }
-  DCHECK_NE(window(), x11::Window::None);
+  CHECK_NE(window(), x11::Window::None, base::NotFatalUntil::M163);
   auto* dispatching_event = connection_->dispatching_event();
   return dispatching_event && IsTargetedBy(*dispatching_event);
 }
@@ -1355,8 +1421,8 @@ uint32_t X11Window::DispatchEvent(const PlatformEvent& event) {
   TRACE_EVENT1("views", "X11PlatformWindow::Dispatch", "event->type()",
                event->type());
 
-  DCHECK_NE(window(), x11::Window::None);
-  DCHECK(event);
+  CHECK_NE(window(), x11::Window::None, base::NotFatalUntil::M163);
+  CHECK(event, base::NotFatalUntil::M163);
 
   auto& current_xevent = *connection_->dispatching_event();
 
@@ -1375,10 +1441,14 @@ uint32_t X11Window::DispatchEvent(const PlatformEvent& event) {
 
 void X11Window::DispatchUiEvent(ui::Event* event, const x11::Event& xev) {
   auto* window_manager = X11WindowManager::GetInstance();
-  DCHECK(window_manager);
+  CHECK(window_manager, base::NotFatalUntil::M163);
 
   // Process X11-specific bits
+  auto weak_this = weak_ptr_factory_.GetWeakPtr();
   HandleEvent(xev);
+  if (!weak_this) {
+    return;
+  }
 
   x11::Event last_xev;
   std::unique_ptr<ui::Event> last_motion;
@@ -1399,6 +1469,8 @@ void X11Window::DispatchUiEvent(ui::Event* event, const x11::Event& xev) {
   auto* located_events_grabber = window_manager->located_events_grabber();
   if (event->IsLocatedEvent() && located_events_grabber &&
       located_events_grabber != this) {
+    base::WeakPtr<X11Window> weak_grabber =
+        located_events_grabber->GetWeakPtr();
     if (event->IsMouseEvent() ||
         (event->IsTouchEvent() &&
          event->type() == ui::EventType::kTouchPressed)) {
@@ -1408,7 +1480,11 @@ void X11Window::DispatchUiEvent(ui::Event* event, const x11::Event& xev) {
           located_events_grabber->GetBoundsInPixels().origin(),
           GetBoundsInPixels().origin(), event->AsLocatedEvent());
     }
-    return located_events_grabber->DispatchUiEvent(event, xev);
+    if (weak_grabber &&
+        window_manager->located_events_grabber() == weak_grabber.get()) {
+      weak_grabber->DispatchUiEvent(event, xev);
+    }
+    return;
   }
 
   // If after CoalescePendingMotionEvents the type of xev is resolved to
@@ -1418,13 +1494,16 @@ void X11Window::DispatchUiEvent(ui::Event* event, const x11::Event& xev) {
   // Linux are checked with cmt-device path, and can include DT_CMT_SCROLL_
   // data. See more discussion in https://crrev.com/c/853953
   UpdateWMUserTime(event);
+  if (event->IsTouchEvent()) {
+    window_manager->OnTouchEventDispatched(this, *event->AsTouchEvent());
+  }
   DispatchEventFromNativeUiEvent(
       event, base::BindOnce(&PlatformWindowDelegate::DispatchEvent,
                             base::Unretained(platform_window_delegate())));
 }
 
 void X11Window::UpdateDecorationInsets() {
-  auto atom = x11::GetAtom("_GTK_FRAME_EXTENTS");
+  auto atom = connection_->GetAtom("_GTK_FRAME_EXTENTS");
   auto insets_dip =
       platform_window_delegate_->CalculateInsetsInDIP(GetPlatformWindowState());
 
@@ -1537,12 +1616,12 @@ void X11Window::OnXWindowLostPointerGrab() {
 }
 
 void X11Window::OnXWindowSelectionEvent(const x11::SelectionNotifyEvent& xev) {
-  DCHECK(drag_drop_client_);
+  CHECK(drag_drop_client_, base::NotFatalUntil::M163);
   drag_drop_client_->OnSelectionNotify(xev);
 }
 
 void X11Window::OnXWindowDragDropEvent(const x11::ClientMessageEvent& xev) {
-  DCHECK(drag_drop_client_);
+  CHECK(drag_drop_client_, base::NotFatalUntil::M163);
   drag_drop_client_->HandleXdndEvent(xev);
 }
 
@@ -1579,7 +1658,14 @@ void X11Window::DispatchHostWindowDragMovement(
 }
 
 bool X11Window::RunMoveLoop(const gfx::Vector2d& drag_offset) {
-  return x11_window_move_client_->RunMoveLoop(!HasCapture(), drag_offset);
+  auto alive = weak_ptr_factory_.GetWeakPtr();
+  const bool moved =
+      x11_window_move_client_->RunMoveLoop(!HasCapture(), drag_offset);
+  if (alive) {
+    CancelTouchesEndedByMoveLoop(x11_window_move_client_->TakeConsumedTouches(),
+                                 x11_window_move_client_->grabbed_pointer());
+  }
+  return moved;
 }
 
 void X11Window::EndMoveLoop() {
@@ -1595,8 +1681,8 @@ bool X11Window::StartDrag(
     base::OnceClosure drag_started_callback,
     WmDragHandler::DragFinishedCallback drag_finished_callback,
     WmDragHandler::LocationDelegate* location_delegate) {
-  DCHECK(drag_drop_client_);
-  DCHECK(!drag_location_delegate_);
+  CHECK(drag_drop_client_, base::NotFatalUntil::M163);
+  CHECK(!drag_location_delegate_, base::NotFatalUntil::M163);
 
   drag_finished_callback_ = std::move(drag_finished_callback);
   drag_location_delegate_ = location_delegate;
@@ -1604,7 +1690,9 @@ bool X11Window::StartDrag(
   allowed_drag_operations_ = 0;
   notified_enter_ = false;
 
-  drag_loop_ = std::make_unique<X11WholeScreenMoveLoop>(this);
+  auto drag_loop = std::make_unique<X11WholeScreenMoveLoop>(this);
+  X11WholeScreenMoveLoop* const whole_screen_drag_loop = drag_loop.get();
+  drag_loop_ = std::move(drag_loop);
 
   auto alive = weak_ptr_factory_.GetWeakPtr();
   const bool dropped =
@@ -1614,10 +1702,49 @@ bool X11Window::StartDrag(
     return false;
   }
 
+  auto consumed_touches = whole_screen_drag_loop->TakeConsumedTouches();
+  const bool grabbed_pointer = whole_screen_drag_loop->grabbed_pointer();
   drag_loop_.reset();
   drag_location_delegate_ = nullptr;
   drag_drop_client_->CleanupDrag();
+  CancelTouchesEndedByMoveLoop(std::move(consumed_touches), grabbed_pointer);
   return dropped;
+}
+
+// static
+void X11Window::CancelTouchesEndedByMoveLoop(
+    std::vector<PointerId> consumed_touches,
+    bool grabbed_pointer) {
+  auto* window_manager = X11WindowManager::GetInstance();
+  // Releasing the loop's own pointer grab ends every touch sequence that was
+  // still active, not just those whose release the loop consumed.
+  std::vector<X11WindowManager::ActiveTouch> touches =
+      grabbed_pointer ? window_manager->TakeAllActiveTouches()
+                      : window_manager->TakeActiveTouches(consumed_touches);
+
+  struct PendingCancel {
+    base::WeakPtr<X11Window> window;
+    PointerId id;
+    gfx::PointF location;
+    gfx::PointF root_location;
+  };
+  std::vector<PendingCancel> cancels;
+  for (const auto& touch : touches) {
+    cancels.push_back({touch.window->GetWeakPtr(), touch.id, touch.location,
+                       touch.root_location});
+  }
+  touches.clear();
+
+  // Dispatching may destroy any window.
+  for (const auto& cancel : cancels) {
+    if (!cancel.window) {
+      continue;
+    }
+    TouchEvent event(EventType::kTouchCancelled, cancel.location,
+                     cancel.root_location, EventTimeForNow(),
+                     PointerDetails(EventPointerType::kTouch, cancel.id));
+    cancel.window->platform_window_delegate()->DispatchEvent(&event);
+  }
 }
 
 void X11Window::CancelDrag() {
@@ -1630,7 +1757,7 @@ void X11Window::UpdateDragImage(const gfx::ImageSkia& image,
 }
 
 std::optional<gfx::AcceleratedWidget> X11Window::GetDragWidget() {
-  DCHECK(drag_location_delegate_);
+  CHECK(drag_location_delegate_, base::NotFatalUntil::M163);
   return drag_location_delegate_->GetDragWidget();
 }
 
@@ -1640,7 +1767,7 @@ int X11Window::UpdateDrag(const gfx::Point& connection_point) {
     return DragDropTypes::DRAG_NONE;
   }
 
-  DCHECK(drag_drop_client_);
+  CHECK(drag_drop_client_, base::NotFatalUntil::M163);
   auto* target_current_context = drag_drop_client_->target_current_context();
   if (!target_current_context) {
     return DragDropTypes::DRAG_NONE;
@@ -1666,22 +1793,33 @@ int X11Window::UpdateDrag(const gfx::Point& connection_point) {
       XDragDropClient::GetForWindow(target_current_context->source_window());
   gfx::PointF local_point_in_dip =
       platform_window_delegate_->ConvertScreenPointToLocalDIP(connection_point);
+  base::WeakPtr<X11Window> alive = weak_ptr_factory_.GetWeakPtr();
   if (!notified_enter_) {
     drop_handler->OnDragEnter(local_point_in_dip, suggested_operations,
                               GetKeyModifiers(source_client));
+    if (!alive) {
+      return DragDropTypes::DRAG_NONE;
+    }
 
     // TODO(crbug.com/40073696): Factor DataFetched out of Enter callback.
     drop_handler->OnDragDataAvailable(std::move(data));
+    if (!alive) {
+      return DragDropTypes::DRAG_NONE;
+    }
 
     notified_enter_ = true;
   }
-  allowed_drag_operations_ = drop_handler->OnDragMotion(
+  int allowed_operations = drop_handler->OnDragMotion(
       local_point_in_dip, suggested_operations, GetKeyModifiers(source_client));
+  if (!alive) {
+    return DragDropTypes::DRAG_NONE;
+  }
+  allowed_drag_operations_ = allowed_operations;
   return allowed_drag_operations_;
 }
 
 void X11Window::UpdateCursor(DragOperation negotiated_operation) {
-  DCHECK(drag_location_delegate_);
+  CHECK(drag_location_delegate_, base::NotFatalUntil::M163);
   drag_location_delegate_->OnDragOperationChanged(negotiated_operation);
 }
 
@@ -1700,7 +1838,11 @@ void X11Window::OnBeforeDragLeave() {
   if (!drop_handler) {
     return;
   }
+  base::WeakPtr<X11Window> alive = weak_ptr_factory_.GetWeakPtr();
   drop_handler->OnDragLeave();
+  if (!alive) {
+    return;
+  }
   notified_enter_ = false;
 }
 
@@ -1715,14 +1857,18 @@ DragOperation X11Window::PerformDrop() {
     return DragOperation::kNone;
   }
 
+  base::WeakPtr<X11Window> alive = weak_ptr_factory_.GetWeakPtr();
   drop_handler->OnDragDrop(GetKeyModifiers(
       XDragDropClient::GetForWindow(target_current_context->source_window())));
+  if (!alive) {
+    return DragOperation::kNone;
+  }
   notified_enter_ = false;
   return PreferredDragOperation(allowed_drag_operations_);
 }
 
 void X11Window::EndDragLoop() {
-  DCHECK(!drag_finished_callback_.is_null());
+  CHECK(!drag_finished_callback_.is_null(), base::NotFatalUntil::M163);
   std::move(drag_finished_callback_)
       .Run(PreferredDragOperation(allowed_drag_operations_));
   drag_loop_->EndMoveLoop();
@@ -1756,7 +1902,7 @@ gfx::Size X11Window::GetSize() {
 }
 
 void X11Window::QuitDragLoop() {
-  DCHECK(drag_loop_);
+  CHECK(drag_loop_, base::NotFatalUntil::M163);
   drag_loop_->EndMoveLoop();
 }
 
@@ -1808,16 +1954,11 @@ void X11Window::CreateXWindow(const PlatformWindowInitProperties& properties) {
                              : connection_->default_screen().white_pixel;
 
   switch (properties.type) {
-    case PlatformWindowType::kMenu:
-      req.override_redirect = x11::Bool32(true);
-      break;
-    case PlatformWindowType::kTooltip:
-      req.override_redirect = x11::Bool32(true);
-      break;
-    case PlatformWindowType::kPopup:
-      req.override_redirect = x11::Bool32(true);
-      break;
+    case PlatformWindowType::kBubble:
     case PlatformWindowType::kDrag:
+    case PlatformWindowType::kMenu:
+    case PlatformWindowType::kPopup:
+    case PlatformWindowType::kTooltip:
       req.override_redirect = x11::Bool32(true);
       break;
     default:
@@ -1850,11 +1991,12 @@ void X11Window::CreateXWindow(const PlatformWindowInitProperties& properties) {
     std::string atom_name =
         "_NET_SYSTEM_TRAY_S" +
         base::NumberToString(connection_->DefaultScreenId());
-    auto selection =
-        connection_->GetSelectionOwner({x11::GetAtom(atom_name.c_str())});
+    auto selection = connection_->GetSelectionOwner(
+        {connection_->GetAtom(atom_name.c_str())});
     if (auto reply = selection.Sync()) {
       connection_->GetPropertyAs(
-          reply->owner, x11::GetAtom("_NET_SYSTEM_TRAY_VISUAL"), &visual_id_);
+          reply->owner, connection_->GetAtom("_NET_SYSTEM_TRAY_VISUAL"),
+          &visual_id_);
     }
   }
 
@@ -1907,9 +2049,7 @@ void X11Window::CloseXWindow() {
   UnconfineCursor();
   // Unregister from the global security surface list if necessary.
   if (is_security_surface_) {
-    auto& security_surfaces = GetSecuritySurfaces();
-    security_surfaces.erase(std::ranges::find(security_surfaces, xwindow_),
-                            security_surfaces.end());
+    std::erase(GetSecuritySurfaces(), xwindow_);
   }
 
   geometry_cache_.reset();
@@ -1928,8 +2068,9 @@ void X11Window::Map(bool inactive) {
   x11::SizeHints size_hints = {};
   connection_->GetWmNormalHints(xwindow_, &size_hints);
   size_hints.flags |= x11::SIZE_HINT_P_POSITION;
-  size_hints.x = GetBoundsInPixels().x();
-  size_hints.y = GetBoundsInPixels().y();
+  const gfx::Rect bounds = GetBoundsInPixels();
+  size_hints.x = bounds.x();
+  size_hints.y = bounds.y();
   // Set STATIC_GRAVITY so that the window position is not affected by the
   // frame width when running with window manager.
   size_hints.flags |= x11::SIZE_HINT_P_WIN_GRAVITY;
@@ -1941,7 +2082,8 @@ void X11Window::Map(bool inactive) {
                              ? x11::Time::CurrentTime
                              : X11EventSource::GetInstance()->GetTimestamp();
   if (inactive || wm_user_time_ms != x11::Time::CurrentTime) {
-    connection_->SetProperty(xwindow_, x11::GetAtom("_NET_WM_USER_TIME"),
+    connection_->SetProperty(xwindow_,
+                             connection_->GetAtom("_NET_WM_USER_TIME"),
                              x11::Atom::CARDINAL, wm_user_time_ms);
   }
 
@@ -1950,29 +2092,31 @@ void X11Window::Map(bool inactive) {
   UpdateDecorationInsets();
 
   if (window_properties_.empty()) {
-    connection_->DeleteProperty(xwindow_, x11::GetAtom("_NET_WM_STATE"));
+    connection_->DeleteProperty(xwindow_,
+                                connection_->GetAtom("_NET_WM_STATE"));
   } else {
     connection_->SetArrayProperty(
-        xwindow_, x11::GetAtom("_NET_WM_STATE"), x11::Atom::ATOM,
+        xwindow_, connection_->GetAtom("_NET_WM_STATE"), x11::Atom::ATOM,
         std::vector<x11::Atom>(std::begin(window_properties_),
                                std::end(window_properties_)));
   }
 
   connection_->MapWindow({xwindow_});
   window_mapped_in_client_ = true;
+  OnMapPending();
 
   // TODO(thomasanderson): Find out why this flush is necessary.
   connection_->Flush();
 }
 
 void X11Window::SetWMStateFullscreen(bool fullscreen) {
-  SetWMSpecState(fullscreen, x11::GetAtom("_NET_WM_STATE_FULLSCREEN"),
+  SetWMSpecState(fullscreen, connection_->GetAtom("_NET_WM_STATE_FULLSCREEN"),
                  x11::Atom::None);
 }
 
 void X11Window::SetWMStateMaximize(bool maximize) {
-  SetWMSpecState(maximize, x11::GetAtom("_NET_WM_STATE_MAXIMIZED_VERT"),
-                 x11::GetAtom("_NET_WM_STATE_MAXIMIZED_HORZ"));
+  SetWMSpecState(maximize, connection_->GetAtom("_NET_WM_STATE_MAXIMIZED_VERT"),
+                 connection_->GetAtom("_NET_WM_STATE_MAXIMIZED_HORZ"));
 }
 
 bool X11Window::IsActive() const {
@@ -1985,7 +2129,7 @@ bool X11Window::IsActive() const {
 
 bool X11Window::IsMinimized() const {
   return HasWMSpecProperty(window_properties_,
-                           x11::GetAtom("_NET_WM_STATE_HIDDEN"));
+                           connection_->GetAtom("_NET_WM_STATE_HIDDEN"));
 }
 
 bool X11Window::IsMaximized() const {
@@ -1994,15 +2138,16 @@ bool X11Window::IsMaximized() const {
   if (IsMinimized()) {
     return false;
   }
-  return (HasWMSpecProperty(window_properties_,
-                            x11::GetAtom("_NET_WM_STATE_MAXIMIZED_VERT")) &&
-          HasWMSpecProperty(window_properties_,
-                            x11::GetAtom("_NET_WM_STATE_MAXIMIZED_HORZ")));
+  return (
+      HasWMSpecProperty(window_properties_,
+                        connection_->GetAtom("_NET_WM_STATE_MAXIMIZED_VERT")) &&
+      HasWMSpecProperty(window_properties_,
+                        connection_->GetAtom("_NET_WM_STATE_MAXIMIZED_HORZ")));
 }
 
 bool X11Window::IsFullscreen() const {
   return HasWMSpecProperty(window_properties_,
-                           x11::GetAtom("_NET_WM_STATE_FULLSCREEN"));
+                           connection_->GetAtom("_NET_WM_STATE_FULLSCREEN"));
 }
 
 gfx::Rect X11Window::GetOuterBounds() const {
@@ -2303,24 +2448,25 @@ void X11Window::HandleEvent(const x11::Event& xev) {
     OnWindowMapped();
   } else if (xev.As<x11::UnmapNotifyEvent>()) {
     window_mapped_in_server_ = false;
+    map_pending_ = false;
     has_pointer_ = false;
     has_pointer_grab_ = false;
     has_pointer_focus_ = false;
     has_window_focus_ = false;
   } else if (auto* client = xev.As<x11::ClientMessageEvent>()) {
     x11::Atom message_type = client->type;
-    if (message_type == x11::GetAtom("WM_PROTOCOLS")) {
+    if (message_type == connection_->GetAtom("WM_PROTOCOLS")) {
       x11::Atom protocol = static_cast<x11::Atom>(client->data.data32[0]);
-      if (protocol == x11::GetAtom("WM_DELETE_WINDOW")) {
+      if (protocol == connection_->GetAtom("WM_DELETE_WINDOW")) {
         // We have received a close message from the window manager.
         OnXWindowCloseRequested();
-      } else if (protocol == x11::GetAtom("_NET_WM_PING")) {
+      } else if (protocol == connection_->GetAtom("_NET_WM_PING")) {
         x11::ClientMessageEvent reply_event = *client;
         reply_event.window = x_root_window_;
         connection_->SendEvent(reply_event, x_root_window_,
                                x11::EventMask::SubstructureNotify |
                                    x11::EventMask::SubstructureRedirect);
-      } else if (protocol == x11::GetAtom("_NET_WM_SYNC_REQUEST")) {
+      } else if (protocol == connection_->GetAtom("_NET_WM_SYNC_REQUEST")) {
         configure_counter_value_.reset();
         const int32_t hi = static_cast<int32_t>(client->data.data32[3]);
         const uint32_t lo = client->data.data32[2];
@@ -2335,11 +2481,11 @@ void X11Window::HandleEvent(const x11::Event& xev) {
     }
   } else if (auto* property = xev.As<x11::PropertyNotifyEvent>()) {
     x11::Atom changed_atom = property->atom;
-    if (changed_atom == x11::GetAtom("_NET_WM_STATE")) {
+    if (changed_atom == connection_->GetAtom("_NET_WM_STATE")) {
       OnWMStateUpdated();
-    } else if (changed_atom == x11::GetAtom("_NET_FRAME_EXTENTS")) {
+    } else if (changed_atom == connection_->GetAtom("_NET_FRAME_EXTENTS")) {
       OnFrameExtentsUpdated();
-    } else if (changed_atom == x11::GetAtom("_NET_WM_DESKTOP")) {
+    } else if (changed_atom == connection_->GetAtom("_NET_WM_DESKTOP")) {
       OnWorkspaceUpdated();
     }
   } else if (auto* selection = xev.As<x11::SelectionNotifyEvent>()) {
@@ -2354,18 +2500,29 @@ void X11Window::UpdateWMUserTime(Event* event) {
   if (!IsActive()) {
     return;
   }
-  DCHECK(event);
+  CHECK(event, base::NotFatalUntil::M163);
   EventType type = event->type();
   if (type == EventType::kMousePressed || type == EventType::kKeyPressed ||
       type == EventType::kTouchPressed) {
-    connection_->SetProperty(xwindow_, x11::GetAtom("_NET_WM_USER_TIME"),
-                             x11::Atom::CARDINAL,
-                             X11EventSource::GetInstance()->GetTimestamp());
+    connection_->SetProperty(
+        xwindow_, connection_->GetAtom("_NET_WM_USER_TIME"),
+        x11::Atom::CARDINAL, X11EventSource::GetInstance()->GetTimestamp());
+  }
+}
+
+void X11Window::OnMapPending() {
+  map_pending_ = true;
+  // If no pointer events are being delivered, any cached pointer location may
+  // be arbitrarily old.  Drop it so that the first query made while the map is
+  // pending fetches a fresh location; see X11ScreenOzone::GetCursorScreenPoint.
+  if (!X11WindowManager::GetInstance()->IsTrackingPointer()) {
+    X11EventSource::GetInstance()->ClearLastCursorLocation();
   }
 }
 
 void X11Window::OnWindowMapped() {
   window_mapped_in_server_ = true;
+  map_pending_ = false;
   // Some WMs only respect maximize hints after the window has been mapped.
   // Check whether we need to re-do a maximization.
   if (should_maximize_after_map_) {
@@ -2380,7 +2537,7 @@ void X11Window::OnWindowMapped() {
 }
 
 void X11Window::OnConfigureEvent(const x11::ConfigureNotifyEvent& configure) {
-  DCHECK_EQ(xwindow_, configure.window);
+  CHECK_EQ(xwindow_, configure.window, base::NotFatalUntil::M163);
 
   if (configure_counter_value_ && !last_configure_size_) {
     last_configure_size_ = gfx::Size(configure.width, configure.height);
@@ -2414,8 +2571,8 @@ void X11Window::OnWMStateUpdated() {
   // unmapped, leave the state unchanged so it will be restored when the window
   // is remapped.
   std::vector<x11::Atom> atom_list;
-  if (connection_->GetArrayProperty(xwindow_, x11::GetAtom("_NET_WM_STATE"),
-                                    &atom_list) ||
+  if (connection_->GetArrayProperty(
+          xwindow_, connection_->GetAtom("_NET_WM_STATE"), &atom_list) ||
       window_mapped_in_client_) {
     UpdateWindowProperties(
         base::flat_set<x11::Atom>(std::begin(atom_list), std::end(atom_list)));
@@ -2424,9 +2581,9 @@ void X11Window::OnWMStateUpdated() {
 
 WindowTiledEdges X11Window::GetTiledState() const {
   const bool vert = HasWMSpecProperty(
-      window_properties_, x11::GetAtom("_NET_WM_STATE_MAXIMIZED_VERT"));
+      window_properties_, connection_->GetAtom("_NET_WM_STATE_MAXIMIZED_VERT"));
   const bool horz = HasWMSpecProperty(
-      window_properties_, x11::GetAtom("_NET_WM_STATE_MAXIMIZED_HORZ"));
+      window_properties_, connection_->GetAtom("_NET_WM_STATE_MAXIMIZED_HORZ"));
   return WindowTiledEdges{vert, vert, horz, horz};
 }
 
@@ -2438,15 +2595,24 @@ void X11Window::UpdateWindowProperties(
     return;
   }
 
+  const bool was_minimized = IsMinimized();
   window_properties_ = new_window_properties;
+
+  // A window manager restoring a minimized window clears _NET_WM_STATE_HIDDEN
+  // and maps it.  Until the resulting MapNotify arrives we are in the same
+  // situation as after Map(): the server has not yet been able to tell us
+  // whether the pointer is inside the window.
+  if (was_minimized && !IsMinimized() && !window_mapped_in_server_) {
+    OnMapPending();
+  }
 
   // Ignore requests by the window manager to enter or exit fullscreen (e.g. as
   // a result of pressing a window manager accelerator key). Chrome does not
   // handle window manager initiated fullscreen. In particular, Chrome needs to
   // do preprocessing before the x window's fullscreen state is toggled.
 
-  is_always_on_top_ = HasWMSpecProperty(window_properties_,
-                                        x11::GetAtom("_NET_WM_STATE_ABOVE"));
+  is_always_on_top_ = HasWMSpecProperty(
+      window_properties_, connection_->GetAtom("_NET_WM_STATE_ABOVE"));
   OnXWindowStateChanged();
   MaybeUpdateOcclusionState();
   ResetWindowRegion();
@@ -2455,7 +2621,7 @@ void X11Window::UpdateWindowProperties(
 void X11Window::OnFrameExtentsUpdated() {
   std::vector<int32_t> insets;
   if (connection_->GetArrayProperty(
-          xwindow_, x11::GetAtom("_NET_FRAME_EXTENTS"), &insets) &&
+          xwindow_, connection_->GetAtom("_NET_FRAME_EXTENTS"), &insets) &&
       insets.size() == 4) {
     // |insets| are returned in the order: [left, right, top, bottom].
     native_window_frame_borders_in_pixels_ =
@@ -2556,14 +2722,15 @@ bool X11Window::InitializeAsStatusIcon() {
   std::string atom_name = "_NET_SYSTEM_TRAY_S" +
                           base::NumberToString(connection_->DefaultScreenId());
   auto reply =
-      connection_->GetSelectionOwner({x11::GetAtom(atom_name.c_str())}).Sync();
+      connection_->GetSelectionOwner({connection_->GetAtom(atom_name.c_str())})
+          .Sync();
   if (!reply || reply->owner == x11::Window::None) {
     return false;
   }
   auto manager = reply->owner;
 
   connection_->SetArrayProperty(
-      xwindow_, x11::GetAtom("_XEMBED_INFO"), x11::Atom::CARDINAL,
+      xwindow_, connection_->GetAtom("_XEMBED_INFO"), x11::Atom::CARDINAL,
       std::vector<uint32_t>{kXembedInfoProtocolVersion, kXembedInfoFlags});
 
   x11::ChangeWindowAttributesRequest req{xwindow_};
@@ -2571,7 +2738,7 @@ bool X11Window::InitializeAsStatusIcon() {
     req.background_pixel = 0;
   } else {
     connection_->SetProperty(xwindow_,
-                             x11::GetAtom("CHROMIUM_COMPOSITE_WINDOW"),
+                             connection_->GetAtom("CHROMIUM_COMPOSITE_WINDOW"),
                              x11::Atom::CARDINAL, static_cast<uint32_t>(1));
     req.background_pixmap =
         static_cast<x11::Pixmap>(x11::BackPixmap::ParentRelative);
@@ -2579,7 +2746,7 @@ bool X11Window::InitializeAsStatusIcon() {
   connection_->ChangeWindowAttributes(req);
 
   auto future = SendClientMessage(
-      manager, manager, x11::GetAtom("_NET_SYSTEM_TRAY_OPCODE"),
+      manager, manager, connection_->GetAtom("_NET_SYSTEM_TRAY_OPCODE"),
       {static_cast<uint32_t>(X11EventSource::GetInstance()->GetTimestamp()),
        kSystemTrayRequestDock, static_cast<uint32_t>(xwindow_), 0, 0},
       x11::EventMask::NoEvent);

@@ -101,7 +101,8 @@ class CC_EXPORT ImageController {
                        ImageDecodedCallback callback,
                        scoped_refptr<TileTask> task,
                        bool need_unref,
-                       bool has_external_dependency);
+                       bool has_external_dependency,
+                       bool too_large_to_pin);
     ImageDecodeRequest(ImageDecodeRequest&& other);
     ~ImageDecodeRequest();
 
@@ -113,6 +114,7 @@ class CC_EXPORT ImageController {
     scoped_refptr<TileTask> task;
     bool need_unref;
     bool has_external_dependency;
+    bool too_large_to_pin;
   };
 
   enum class WorkerTaskState {
@@ -137,7 +139,10 @@ class CC_EXPORT ImageController {
     WorkerTaskState task_state GUARDED_BY(lock) = WorkerTaskState::kNoTask;
 
     const scoped_refptr<base::SequencedTaskRunner> origin_task_runner;
-    const base::WeakPtr<ImageController> weak_ptr;
+    // `weak_ptr` may be replaced while worker tasks are running so access is
+    // guarded by the lock. WeakPtr is not thread safe and copies of `weak_ptr`
+    // can still only be dereferenced on `origin_task_runner`.
+    base::WeakPtr<ImageController> weak_ptr GUARDED_BY(lock);
   };
 
   void ForEachDecodeRequest(base::FunctionRef<void(ImageDecodeRequest&)>);

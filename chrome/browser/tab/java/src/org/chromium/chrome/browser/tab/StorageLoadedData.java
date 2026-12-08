@@ -4,10 +4,14 @@
 
 package org.chromium.chrome.browser.tab;
 
+import androidx.annotation.VisibleForTesting;
+
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniPtr;
 import org.jni_zero.JniType;
-import org.jni_zero.NativeMethods;
+import org.jni_zero.JniTypeToken;
+import org.jni_zero.JniUniquePtr;
 
 import org.chromium.base.Token;
 import org.chromium.base.lifetime.Destroyable;
@@ -24,66 +28,79 @@ import java.nio.ByteBuffer;
 @NullMarked
 @JNINamespace("tabs")
 public class StorageLoadedData implements Destroyable {
-    /** Simple data container for a TabState and its corresponding creation callback. */
+    @JniType("::tabs::StorageLoadedDataAndroid")
+    interface NativeStorageLoadedDataAndroid extends JniTypeToken {}
+
+    /** Simple data container for a TabState and its corresponding tab ID. */
     public static class LoadedTabState {
         public final @TabId int tabId;
         public final TabState tabState;
 
+        /**
+         * Constructor for {@link LoadedTabState}.
+         *
+         * @param tabId The tab ID.
+         * @param tabState The loaded tab state.
+         */
         public LoadedTabState(@TabId int tabId, TabState tabState) {
             this.tabId = tabId;
             this.tabState = tabState;
         }
     }
 
-    private long mNativePtr;
+    /** Simple data container for a warning which occurred during the load process. */
+    public static class StorageLoadWarning {
+        public final @StorageLoadWarningCode int code;
+        public final String message;
+
+        public StorageLoadWarning(@StorageLoadWarningCode int code, String message) {
+            this.code = code;
+            this.message = message;
+        }
+    }
+
+    private @Nullable JniUniquePtr<NativeStorageLoadedDataAndroid> mNativePtr;
     private final LoadedTabState[] mLoadedTabStates;
     private final TabGroupCollectionData[] mGroupsData;
     private final int mActiveTabIndex;
-    private final @StorageLoadingStatus int mLoadingStatus;
-    private final @Nullable String mErrorMessage;
+    private final StorageLoadWarning[] mWarnings;
 
     private StorageLoadedData(
-            long nativePtr,
+            JniUniquePtr<NativeStorageLoadedDataAndroid> nativePtr,
             LoadedTabState[] loadedTabStates,
             TabGroupCollectionData[] groupsData,
             int activeTabIndex,
-            @StorageLoadingStatus int loadingStatus,
-            @Nullable String errorMessage) {
+            StorageLoadWarning[] warnings) {
         mNativePtr = nativePtr;
         mLoadedTabStates = loadedTabStates;
         mGroupsData = groupsData;
         mActiveTabIndex = activeTabIndex;
-        mLoadingStatus = loadingStatus;
-        mErrorMessage = errorMessage;
-    }
-
-    @Override
-    public void destroy() {
-        for (TabGroupCollectionData groupData : getGroupsData()) {
-            groupData.destroy();
-        }
-
-        assert mNativePtr != 0;
-        StorageLoadedDataJni.get().destroy(mNativePtr);
-        mNativePtr = 0;
+        mWarnings = warnings;
     }
 
     @CalledByNative
-    public long getNativePtr() {
+    @Override
+    public void destroy() {
+        assert mNativePtr != null;
+        mNativePtr.destroy();
+        mNativePtr = null;
+    }
+
+    @CalledByNative
+    @Nullable JniPtr<NativeStorageLoadedDataAndroid> getNativePtr() {
         return mNativePtr;
     }
 
     @CalledByNative
-    public static StorageLoadedData createData(
-            long nativePtr,
+    static StorageLoadedData createData(
+            JniUniquePtr<NativeStorageLoadedDataAndroid> nativePtr,
             @JniType("std::vector<tabs_pb::TabState>") LoadedTabState[] loadedTabStates,
-            @JniType("std::vector<tabs::TabGroupCollectionDataAndroid*>")
+            @JniType("std::vector<std::unique_ptr<tabs::TabGroupCollectionData>>")
                     TabGroupCollectionData[] groups,
             int activeTabIndex,
-            int loadingStatus,
-            @Nullable @JniType("std::optional<std::string>") String errorMessage) {
-        return new StorageLoadedData(
-                nativePtr, loadedTabStates, groups, activeTabIndex, loadingStatus, errorMessage);
+            @JniType("std::vector<tabs::StorageLoadingContext::Warning>")
+                    StorageLoadWarning[] warnings) {
+        return new StorageLoadedData(nativePtr, loadedTabStates, groups, activeTabIndex, warnings);
     }
 
     @CalledByNative
@@ -92,17 +109,24 @@ public class StorageLoadedData implements Destroyable {
     }
 
     @CalledByNative
-    public static TabState createTabState(
-            int parentTabId,
-            int rootId,
+    public static StorageLoadWarning createStorageLoadWarning(
+            @StorageLoadWarningCode int code, @JniType("std::string") String message) {
+        return new StorageLoadWarning(code, message);
+    }
+
+    // Invoked via JNI on the background DB sequence; must not call UI-thread-restricted
+    // WebContentsState methods.
+    @CalledByNative
+    @VisibleForTesting
+    static TabState createTabState(
+            @TabId int parentTabId,
             long timestampMillis,
             @Nullable ByteBuffer webContentsStateBuffer,
             int webContentsStateVersion,
-            long webContentsStateStringPointer,
             @Nullable @JniType("std::string") String openerAppId,
             int themeColor,
-            int launchTypeAtCreation,
-            int userAgent,
+            @TabLaunchType int launchTypeAtCreation,
+            @TabUserAgent int userAgent,
             long lastNavigationCommittedTimestampMillis,
             @Nullable Token tabGroupId,
             boolean tabHasSensitiveContent,
@@ -110,15 +134,10 @@ public class StorageLoadedData implements Destroyable {
             @Nullable @JniType("std::string") String url) {
         TabState tabState = new TabState();
         tabState.parentId = parentTabId;
-        tabState.rootId = rootId;
         tabState.timestampMillis = timestampMillis;
         if (webContentsStateBuffer != null) {
-            assert webContentsStateStringPointer != 0;
             tabState.contentsState =
-                    new WebContentsState(
-                            webContentsStateBuffer,
-                            webContentsStateVersion,
-                            webContentsStateStringPointer);
+                    new WebContentsState(webContentsStateBuffer, webContentsStateVersion);
         }
         tabState.openerAppId = openerAppId;
         tabState.themeColor = themeColor;
@@ -152,18 +171,8 @@ public class StorageLoadedData implements Destroyable {
         return mActiveTabIndex;
     }
 
-    /** Returns the loading status. */
-    public @StorageLoadingStatus int getLoadingStatus() {
-        return mLoadingStatus;
-    }
-
-    /** Returns the error message if any. */
-    public @Nullable String getErrorMessage() {
-        return mErrorMessage;
-    }
-
-    @NativeMethods
-    interface Natives {
-        void destroy(long nativeStorageLoadedDataAndroid);
+    /** Returns the warnings which occurred during the load process. */
+    public StorageLoadWarning[] getWarnings() {
+        return mWarnings;
     }
 }

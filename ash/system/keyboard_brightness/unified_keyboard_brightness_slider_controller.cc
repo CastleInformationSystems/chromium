@@ -7,7 +7,6 @@
 #include <memory>
 
 #include "ash/constants/ash_features.h"
-#include "ash/constants/personalization_entry_point.h"
 #include "ash/constants/quick_settings_catalogs.h"
 #include "ash/public/cpp/new_window_delegate.h"
 #include "ash/public/cpp/resources/grit/ash_public_unscaled_resources.h"
@@ -17,7 +16,6 @@
 #include "ash/session/session_controller_impl.h"
 #include "ash/shell.h"
 #include "ash/strings/grit/ash_strings.h"
-#include "ash/style/ash_color_provider.h"
 #include "ash/system/keyboard_brightness/keyboard_backlight_color_controller.h"
 #include "ash/system/keyboard_brightness_control_delegate.h"
 #include "ash/system/unified/unified_system_tray_model.h"
@@ -110,10 +108,6 @@ class UnifiedKeyboardBrightnessView : public UnifiedSliderView,
   }
 
   void OnKeyboardBacklightColorIconPressed() {
-    // Record entry point metric to Personalization Hub.
-    base::UmaHistogramEnumeration(
-        kPersonalizationEntryPointHistogramName,
-        PersonalizationEntryPoint::kKeyboardBrightnessSlider);
     NewWindowDelegate* primary_delegate = NewWindowDelegate::GetInstance();
     primary_delegate->OpenPersonalizationHub();
     return;

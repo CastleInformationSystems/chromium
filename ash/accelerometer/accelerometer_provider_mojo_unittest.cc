@@ -61,9 +61,7 @@ class FakeObserver : public AccelerometerReader::Observer {
 class AccelerometerProviderMojoTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    ash::AshTestHelper::InitParams init_params;
-    init_params.start_session = false;
-    ash_test_helper_.SetUp(std::move(init_params));
+    ash_test_helper_.SetUp(ash::AshTestHelper::InitParams());
 
     sensor_hal_server_ =
         std::make_unique<chromeos::sensors::FakeSensorHalServer>();
@@ -76,6 +74,7 @@ class AccelerometerProviderMojoTest : public ::testing::Test {
 
   void TearDown() override {
     chromeos::sensors::SensorHalDispatcher::Shutdown();
+    ash_test_helper_.TearDown();
   }
 
   void AddDevice(int32_t iio_device_id,

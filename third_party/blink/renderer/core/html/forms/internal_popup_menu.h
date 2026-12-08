@@ -6,6 +6,7 @@
 #define THIRD_PARTY_BLINK_RENDERER_CORE_HTML_FORMS_INTERNAL_POPUP_MENU_H_
 
 #include "base/gtest_prod_util.h"
+#include "base/memory/raw_ptr.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/html/forms/popup_menu.h"
 #include "third_party/blink/renderer/core/page/page_popup_client.h"
@@ -66,6 +67,7 @@ class CORE_EXPORT InternalPopupMenu final : public PopupMenu,
                              bool is_keyboard_event) override;
   void SetValue(const String&) override;
   void CancelPopup() override;
+  bool HasOwnerElement() const override { return owner_element_ != nullptr; }
   Element& OwnerElement() override;
   ChromeClient& GetChromeClient() override;
   float ZoomFactor() override { return 1.0; }
@@ -76,7 +78,7 @@ class CORE_EXPORT InternalPopupMenu final : public PopupMenu,
 
   Member<ChromeClient> chrome_client_;
   Member<HTMLSelectElement> owner_element_;
-  PagePopup* popup_;
+  raw_ptr<PagePopup, UnprotectedInRelease | DanglingUntriaged> popup_;
   bool needs_update_;
 };
 

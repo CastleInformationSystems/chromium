@@ -9,6 +9,7 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/document_fragment.h"
+#include "third_party/blink/renderer/core/dom/events/native_event_listener.h"
 #include "third_party/blink/renderer/core/dom/parser_content_policy.h"
 #include "third_party/blink/renderer/core/dom/text.h"
 #include "third_party/blink/renderer/core/editing/frame_selection.h"
@@ -16,16 +17,56 @@
 #include "third_party/blink/renderer/core/editing/selection_template.h"
 #include "third_party/blink/renderer/core/editing/testing/editing_test_base.h"
 #include "third_party/blink/renderer/core/editing/visible_selection.h"
+#include "third_party/blink/renderer/core/event_type_names.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
 #include "third_party/blink/renderer/core/frame/settings.h"
+#include "third_party/blink/renderer/core/html/forms/text_control_element.h"
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/layout/layout_view.h"
+#include "third_party/blink/renderer/core/page/focus_controller.h"
 #include "third_party/blink/renderer/core/testing/dummy_page_holder.h"
 #include "third_party/blink/renderer/core/testing/page_test_base.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 
 namespace blink {
+
+namespace {
+
+class MutateTextOnBlurListener final : public NativeEventListener {
+ public:
+  MutateTextOnBlurListener(Text* text_node,
+                           const String& new_data,
+                           bool remove_node = false)
+      : text_node_(text_node), new_data_(new_data), remove_node_(remove_node) {}
+
+  void Invoke(ExecutionContext*, Event*) override {
+    if (invoked_ || !text_node_) {
+      return;
+    }
+    invoked_ = true;
+    if (remove_node_) {
+      text_node_->remove();
+    } else {
+      text_node_->setData(new_data_);
+    }
+  }
+
+  bool invoked() const { return invoked_; }
+
+  void Trace(Visitor* visitor) const override {
+    visitor->Trace(text_node_);
+    NativeEventListener::Trace(visitor);
+  }
+
+ private:
+  Member<Text> text_node_;
+  String new_data_;
+  bool remove_node_ = false;
+  bool invoked_ = false;
+};
+
+}  // namespace
 
 class ReplaceSelectionCommandTest : public EditingTestBase {};
 
@@ -36,7 +77,7 @@ TEST_F(ReplaceSelectionCommandTest, pastingEmptySpan) {
 
   LocalFrame* frame = GetDocument().GetFrame();
   frame->Selection().SetSelection(
-      SelectionInDOMTree::Builder()
+      SelectionInDomTree::Builder()
           .Collapse(Position(GetDocument().body(), 0))
           .Build(),
       SetSelectionOptions());
@@ -69,7 +110,7 @@ TEST_F(ReplaceSelectionCommandTest, pasteSpanInText) {
   Element* b_element = QuerySelector("b");
   LocalFrame* frame = GetDocument().GetFrame();
   frame->Selection().SetSelection(
-      SelectionInDOMTree::Builder()
+      SelectionInDomTree::Builder()
           .Collapse(Position(b_element->firstChild(), 1))
           .Build(),
       SetSelectionOptions());
@@ -88,54 +129,6 @@ TEST_F(ReplaceSelectionCommandTest, pasteSpanInText) {
       << "'bar' should have been inserted";
 }
 
-// Helper function to set autosizing multipliers on a document.
-bool SetTextAutosizingMultiplier(Document* document, float multiplier) {
-  bool multiplier_set = false;
-  for (LayoutObject* layout_object = document->GetLayoutView(); layout_object;
-       layout_object = layout_object->NextInPreOrder()) {
-    if (layout_object->Style()) {
-      ComputedStyleBuilder builder(layout_object->StyleRef());
-      builder.SetTextAutosizingMultiplier(multiplier);
-      layout_object->SetStyle(builder.TakeStyle(),
-                              LayoutObject::ApplyStyleChanges::kNo);
-      multiplier_set = true;
-    }
-  }
-  return multiplier_set;
-}
-
-// This is a regression test for https://crbug.com/768261
-TEST_F(ReplaceSelectionCommandTest, TextAutosizingDoesntInflateText) {
-  GetDocument().GetSettings()->SetTextAutosizingEnabled(true);
-  GetDocument().setDesignMode("on");
-  SetBodyContent("<div><span style='font-size: 12px;'>foo bar</span></div>");
-  SetTextAutosizingMultiplier(&GetDocument(), 2.0);
-
-  Element* div = QuerySelector("div");
-  Element* span = QuerySelector("span");
-
-  // Select "bar".
-  GetDocument().GetFrame()->Selection().SetSelection(
-      SelectionInDOMTree::Builder()
-          .Collapse(Position(span->firstChild(), 4))
-          .Extend(Position(span->firstChild(), 7))
-          .Build(),
-      SetSelectionOptions());
-
-  DocumentFragment* fragment = GetDocument().createDocumentFragment();
-  fragment->ParseHTML("baz", span, /*registry*/ nullptr);
-
-  ReplaceSelectionCommand::CommandOptions options =
-      ReplaceSelectionCommand::kMatchStyle;
-
-  auto* command = MakeGarbageCollected<ReplaceSelectionCommand>(
-      GetDocument(), fragment, options,
-      EditCommand::PasswordEchoBehavior::kDoNotEcho);
-
-  EXPECT_TRUE(command->Apply()) << "the replace command should have succeeded";
-  // The span element should not have been split to increase the font size.
-  EXPECT_EQ(1u, div->CountChildren());
-}
 
 // This is a regression test for https://crbug.com/781282
 TEST_F(ReplaceSelectionCommandTest, TrailingNonVisibleTextCrash) {
@@ -201,7 +194,7 @@ TEST_F(ReplaceSelectionCommandTest, TableAndImages) {
   Element* tbody = QuerySelector("tbody");
   tbody->AppendChild(GetDocument().CreateRawElement(html_names::kImgTag));
   Selection().SetSelection(
-      SelectionInDOMTree::Builder().Collapse(Position(tbody, 1)).Build(),
+      SelectionInDomTree::Builder().Collapse(Position(tbody, 1)).Build(),
       SetSelectionOptions());
 
   DocumentFragment* fragment = GetDocument().createDocumentFragment();
@@ -321,7 +314,8 @@ TEST_F(ReplaceSelectionCommandTest, InsertLineFeedsToTextArea) {
   EXPECT_TRUE(command.Apply());
   EXPECT_EQ(
       "<textarea><div><br>foo|<br>"
-      "<br id=\"textarea-placeholder-break\"></div></textarea>",
+      "<br id=\"textarea-placeholder-break\">"
+      "</div></textarea>",
       GetSelectionTextInFlatTreeFromBody(
           Selection().ComputeVisibleSelectionInFlatTree().AsSelection()));
 }
@@ -368,7 +362,7 @@ TEST_F(ReplaceSelectionCommandTest,
 
   // Place the caret in the middle of "text" (between "te" and "xt").
   doc.GetFrame()->Selection().SetSelection(
-      SelectionInDOMTree::Builder()
+      SelectionInDomTree::Builder()
           .Collapse(Position(inner->firstChild(), 2))
           .Build(),
       SetSelectionOptions());
@@ -408,7 +402,7 @@ TEST_F(ReplaceSelectionCommandTest,
 
   // Place the caret in the middle of "text" (between "te" and "xt").
   doc.GetFrame()->Selection().SetSelection(
-      SelectionInDOMTree::Builder()
+      SelectionInDomTree::Builder()
           .Collapse(Position(inner->firstChild(), 2))
           .Build(),
       SetSelectionOptions());
@@ -444,7 +438,7 @@ TEST_F(ReplaceSelectionCommandTest,
 
   // Place the caret in the middle of "text" (between "te" and "xt").
   doc.GetFrame()->Selection().SetSelection(
-      SelectionInDOMTree::Builder()
+      SelectionInDomTree::Builder()
           .Collapse(Position(inner->firstChild(), 2))
           .Build(),
       SetSelectionOptions());
@@ -467,6 +461,388 @@ TEST_F(ReplaceSelectionCommandTest,
   // inline text merged into the existing content.
   EXPECT_EQ("<div id=\"outer\"><div id=\"inner\">tebarxt</div></div>",
             doc.body()->GetInnerHTMLString());
+}
+
+TEST_F(ReplaceSelectionCommandTest,
+       NormalizeNbspSkippedForInsertReplacementText) {
+  Selection().SetSelection(
+      SetSelectionTextToBody("<div contenteditable>|</div>"),
+      SetSelectionOptions());
+
+  DocumentFragment& fragment = *GetDocument().createDocumentFragment();
+  fragment.appendChild(Text::Create(GetDocument(), u"Hello\u00A0World"));
+
+  auto& command = *MakeGarbageCollected<ReplaceSelectionCommand>(
+      GetDocument(), &fragment, /* options */ 0,
+      EditCommand::PasswordEchoBehavior::kDoNotEcho,
+      InputEvent::InputType::kInsertReplacementText);
+
+  EXPECT_TRUE(command.Apply());
+  EXPECT_EQ("<div contenteditable>Hello\u00A0World|</div>",
+            GetSelectionTextFromBody());
+}
+
+TEST_F(ReplaceSelectionCommandTest, NormalizeNbspSkippedForInsertHTML) {
+  Selection().SetSelection(
+      SetSelectionTextToBody("<div contenteditable>|</div>"),
+      SetSelectionOptions());
+
+  DocumentFragment& fragment = *GetDocument().createDocumentFragment();
+  Element* span = GetDocument().CreateRawElement(html_names::kSpanTag);
+  span->setAttribute(html_names::kIdAttr, AtomicString("inserted"));
+  span->appendChild(Text::Create(GetDocument(), u"Hello\u00A0World"));
+  fragment.appendChild(span);
+
+  auto& command = *MakeGarbageCollected<ReplaceSelectionCommand>(
+      GetDocument(), &fragment, /* options */ 0,
+      EditCommand::PasswordEchoBehavior::kDoNotEcho,
+      InputEvent::InputType::kNone);
+
+  EXPECT_TRUE(command.Apply());
+  EXPECT_EQ(String(u"Hello\u00A0World"),
+            GetElementById("inserted")->textContent());
+}
+
+TEST_F(ReplaceSelectionCommandTest, NormalizeNbspInMiddleOfText) {
+  Selection().SetSelection(
+      SetSelectionTextToBody("<div contenteditable>|</div>"),
+      SetSelectionOptions());
+
+  DocumentFragment& fragment = *GetDocument().createDocumentFragment();
+  fragment.appendChild(Text::Create(GetDocument(), u"Hello\u00A0World"));
+
+  auto& command = *MakeGarbageCollected<ReplaceSelectionCommand>(
+      GetDocument(), &fragment, /* options */ 0,
+      EditCommand::PasswordEchoBehavior::kDoNotEcho,
+      InputEvent::InputType::kInsertFromPaste);
+
+  EXPECT_TRUE(command.Apply());
+  EXPECT_EQ("<div contenteditable>Hello World|</div>",
+            GetSelectionTextFromBody());
+}
+
+TEST_F(ReplaceSelectionCommandTest, NormalizeNbspLeadingPreserved) {
+  Selection().SetSelection(
+      SetSelectionTextToBody("<div contenteditable>|</div>"),
+      SetSelectionOptions());
+
+  DocumentFragment& fragment = *GetDocument().createDocumentFragment();
+  fragment.appendChild(Text::Create(GetDocument(), u"\u00A0Hello"));
+
+  auto& command = *MakeGarbageCollected<ReplaceSelectionCommand>(
+      GetDocument(), &fragment, /* options */ 0,
+      EditCommand::PasswordEchoBehavior::kDoNotEcho,
+      InputEvent::InputType::kInsertFromPaste);
+
+  EXPECT_TRUE(command.Apply());
+  EXPECT_EQ("<div contenteditable>\u00A0Hello|</div>",
+            GetSelectionTextFromBody());
+}
+
+TEST_F(ReplaceSelectionCommandTest, NormalizeNbspTrailingPreserved) {
+  Selection().SetSelection(
+      SetSelectionTextToBody("<div contenteditable>|</div>"),
+      SetSelectionOptions());
+
+  DocumentFragment& fragment = *GetDocument().createDocumentFragment();
+  fragment.appendChild(Text::Create(GetDocument(), u"Hello\u00A0"));
+
+  auto& command = *MakeGarbageCollected<ReplaceSelectionCommand>(
+      GetDocument(), &fragment, /* options */ 0,
+      EditCommand::PasswordEchoBehavior::kDoNotEcho,
+      InputEvent::InputType::kInsertFromPaste);
+
+  EXPECT_TRUE(command.Apply());
+  EXPECT_EQ("<div contenteditable>Hello\u00A0|</div>",
+            GetSelectionTextFromBody());
+}
+
+TEST_F(ReplaceSelectionCommandTest,
+       NormalizeNbspTrailingBoundaryInMergedTextNode) {
+  Selection().SetSelection(
+      SetSelectionTextToBody("<div contenteditable>hello |world</div>"),
+      SetSelectionOptions());
+
+  DocumentFragment& fragment = *GetDocument().createDocumentFragment();
+  fragment.appendChild(Text::Create(GetDocument(), u"hello\u00A0"));
+
+  auto& command = *MakeGarbageCollected<ReplaceSelectionCommand>(
+      GetDocument(), &fragment, /* options */ 0,
+      EditCommand::PasswordEchoBehavior::kDoNotEcho,
+      InputEvent::InputType::kInsertFromPaste);
+
+  EXPECT_TRUE(command.Apply());
+  EXPECT_EQ("<div contenteditable>hello hello |world</div>",
+            GetSelectionTextFromBody());
+}
+
+TEST_F(ReplaceSelectionCommandTest, NormalizeNbspAtInsertedRangeBoundaries) {
+  Selection().SetSelection(
+      SetSelectionTextToBody("<div contenteditable>foo|bar</div>"),
+      SetSelectionOptions());
+
+  DocumentFragment& fragment = *GetDocument().createDocumentFragment();
+  Element* span = GetDocument().CreateRawElement(html_names::kSpanTag);
+  span->setAttribute(html_names::kClassAttr, AtomicString("inserted"));
+  span->appendChild(Text::Create(GetDocument(), u"\u00A0baz\u00A0"));
+  fragment.appendChild(span);
+
+  auto& command = *MakeGarbageCollected<ReplaceSelectionCommand>(
+      GetDocument(), &fragment, /* options */ 0,
+      EditCommand::PasswordEchoBehavior::kDoNotEcho,
+      InputEvent::InputType::kInsertFromPaste);
+
+  EXPECT_TRUE(command.Apply());
+  EXPECT_EQ(
+      "<div contenteditable>foo<span class=\"inserted\"> baz |</span>"
+      "bar</div>",
+      GetSelectionTextFromBody());
+}
+
+TEST_F(ReplaceSelectionCommandTest, NormalizeNbspDoesNotTouchExistingText) {
+  Selection().SetSelection(
+      SetSelectionTextToBody("<div contenteditable>A\u00A0B|</div>"),
+      SetSelectionOptions());
+
+  DocumentFragment& fragment = *GetDocument().createDocumentFragment();
+  fragment.appendChild(Text::Create(GetDocument(), "X"));
+
+  auto& command = *MakeGarbageCollected<ReplaceSelectionCommand>(
+      GetDocument(), &fragment, /* options */ 0,
+      EditCommand::PasswordEchoBehavior::kDoNotEcho,
+      InputEvent::InputType::kInsertFromPaste);
+
+  EXPECT_TRUE(command.Apply());
+  EXPECT_EQ("<div contenteditable>A\u00A0BX|</div>",
+            GetSelectionTextFromBody());
+}
+
+TEST_F(ReplaceSelectionCommandTest, NormalizeNbspCrossNodeBoundaries) {
+  Selection().SetSelection(
+      SetSelectionTextToBody("<div contenteditable>|</div>"),
+      SetSelectionOptions());
+
+  DocumentFragment& fragment = *GetDocument().createDocumentFragment();
+  fragment.appendChild(Text::Create(GetDocument(), u"Some\u00A0"));
+  Element* span_a = GetDocument().CreateRawElement(html_names::kSpanTag);
+  span_a->setAttribute(html_names::kClassAttr, AtomicString("a"));
+  span_a->appendChild(Text::Create(GetDocument(), "cats"));
+  fragment.appendChild(span_a);
+  fragment.appendChild(Text::Create(GetDocument(), u"\u00A0and\u00A0"));
+  Element* span_b = GetDocument().CreateRawElement(html_names::kSpanTag);
+  span_b->setAttribute(html_names::kClassAttr, AtomicString("b"));
+  span_b->appendChild(Text::Create(GetDocument(), "dogs"));
+  fragment.appendChild(span_b);
+  fragment.appendChild(Text::Create(GetDocument(), u"\u00A0for\u00A0you"));
+
+  auto& command = *MakeGarbageCollected<ReplaceSelectionCommand>(
+      GetDocument(), &fragment, /* options */ 0,
+      EditCommand::PasswordEchoBehavior::kDoNotEcho,
+      InputEvent::InputType::kInsertFromPaste);
+
+  EXPECT_TRUE(command.Apply());
+  EXPECT_EQ(
+      "<div contenteditable>Some <span class=\"a\">cats</span>"
+      " and <span class=\"b\">dogs</span> for you|</div>",
+      GetSelectionTextFromBody());
+}
+
+TEST_F(ReplaceSelectionCommandTest, NormalizeNbspSkippedForPlaintextOnly) {
+  Selection().SetSelection(
+      SetSelectionTextToBody("<div contenteditable=\"plaintext-only\">|</div>"),
+      SetSelectionOptions());
+
+  DocumentFragment& fragment = *GetDocument().createDocumentFragment();
+  fragment.appendChild(Text::Create(GetDocument(), u"Hello\u00A0World"));
+
+  auto& command = *MakeGarbageCollected<ReplaceSelectionCommand>(
+      GetDocument(), &fragment, /* options */ 0,
+      EditCommand::PasswordEchoBehavior::kDoNotEcho,
+      InputEvent::InputType::kInsertFromPaste);
+
+  EXPECT_TRUE(command.Apply());
+  EXPECT_EQ("<div contenteditable=\"plaintext-only\">Hello\u00A0World|</div>",
+            GetSelectionTextFromBody());
+}
+
+TEST_F(ReplaceSelectionCommandTest,
+       NormalizeNbspSkippedForPlaintextOnlyFromHTML) {
+  Selection().SetSelection(
+      SetSelectionTextToBody("<div contenteditable=\"plaintext-only\">|</div>"),
+      SetSelectionOptions());
+
+  DocumentFragment& fragment = *GetDocument().createDocumentFragment();
+  Element* span = GetDocument().CreateRawElement(html_names::kSpanTag);
+  span->appendChild(Text::Create(GetDocument(), u"Hello\u00A0World"));
+  fragment.appendChild(span);
+
+  auto& command = *MakeGarbageCollected<ReplaceSelectionCommand>(
+      GetDocument(), &fragment, /* options */ 0,
+      EditCommand::PasswordEchoBehavior::kDoNotEcho,
+      InputEvent::InputType::kInsertFromPaste);
+
+  EXPECT_TRUE(command.Apply());
+  EXPECT_EQ("<div contenteditable=\"plaintext-only\">Hello\u00A0World|</div>",
+            GetSelectionTextFromBody());
+}
+
+TEST_F(ReplaceSelectionCommandTest, NormalizeNbspSkippedForInput) {
+  SetBodyContent("<input>");
+  auto* input = ToTextControl(QuerySelector("input"));
+  input->Focus();
+
+  DocumentFragment& fragment = *GetDocument().createDocumentFragment();
+  fragment.appendChild(Text::Create(GetDocument(), u"Hello\u00A0World"));
+
+  auto& command = *MakeGarbageCollected<ReplaceSelectionCommand>(
+      GetDocument(), &fragment, /* options */ 0,
+      EditCommand::PasswordEchoBehavior::kDoNotEcho,
+      InputEvent::InputType::kInsertFromPaste);
+
+  EXPECT_TRUE(command.Apply());
+  EXPECT_EQ(String(u"Hello\u00A0World"), input->InnerEditorValue());
+}
+
+TEST_F(ReplaceSelectionCommandTest, NormalizeNbspSkippedForTextarea) {
+  SetBodyContent("<textarea></textarea>");
+  auto* textarea = ToTextControl(QuerySelector("textarea"));
+  textarea->Focus();
+
+  DocumentFragment& fragment = *GetDocument().createDocumentFragment();
+  fragment.appendChild(Text::Create(GetDocument(), u"Hello\u00A0World"));
+
+  auto& command = *MakeGarbageCollected<ReplaceSelectionCommand>(
+      GetDocument(), &fragment, /* options */ 0,
+      EditCommand::PasswordEchoBehavior::kDoNotEcho,
+      InputEvent::InputType::kInsertFromPaste);
+
+  EXPECT_TRUE(command.Apply());
+  EXPECT_EQ(String(u"Hello\u00A0World"), textarea->InnerEditorValue());
+}
+
+TEST_F(ReplaceSelectionCommandTest,
+       TrivialReplaceWithParkableTextMutatedDuringBlur) {
+  GetPage().GetFocusController().SetActive(true);
+  GetPage().GetFocusController().SetFocused(true);
+  SetBodyContent(
+      "<fieldset id='fs' contenteditable>"
+      "<legend><button id='btn'></button></legend>hello</fieldset>");
+  Element* fieldset = GetElementById("fs");
+  Element* button = GetElementById("btn");
+  ASSERT_TRUE(fieldset);
+  ASSERT_TRUE(button);
+  auto* target_text = To<Text>(fieldset->lastChild());
+
+  Selection().SetSelection(SelectionInDomTree::Builder()
+                               .Collapse(Position(target_text, 0))
+                               .Extend(Position(target_text, 5))
+                               .Build(),
+                           SetSelectionOptions());
+
+  button->Focus();
+  button->SetBooleanAttribute(html_names::kDisabledAttr, true);
+  ASSERT_EQ(button, GetDocument().FocusedElement());
+
+  DocumentFragment& fragment = *GetDocument().createDocumentFragment();
+  Text* replacement_text = Text::Create(GetDocument(), "replacement text");
+  replacement_text->MakeParkable();
+  fragment.appendChild(replacement_text);
+
+  auto* listener = MakeGarbageCollected<MutateTextOnBlurListener>(
+      replacement_text, "modified data");
+  button->addEventListener(event_type_names::kBlur, listener, false);
+
+  auto& command = *MakeGarbageCollected<ReplaceSelectionCommand>(
+      GetDocument(), &fragment, /*options=*/0,
+      EditCommand::PasswordEchoBehavior::kDoNotEcho);
+
+  EXPECT_TRUE(command.Apply());
+  EXPECT_TRUE(listener->invoked());
+  EXPECT_EQ("replacement text", target_text->data());
+  EXPECT_EQ(Position(target_text, 16),
+            Selection().GetSelectionInDomTree().Focus());
+}
+
+TEST_F(ReplaceSelectionCommandTest,
+       TrivialReplaceWithTargetTextShortenedDuringBlur) {
+  GetPage().GetFocusController().SetActive(true);
+  GetPage().GetFocusController().SetFocused(true);
+  SetBodyContent(
+      "<fieldset id='fs' contenteditable>"
+      "<legend><button id='btn'></button></legend>hello</fieldset>");
+  Element* fieldset = GetElementById("fs");
+  Element* button = GetElementById("btn");
+  ASSERT_TRUE(fieldset);
+  ASSERT_TRUE(button);
+  auto* target_text = To<Text>(fieldset->lastChild());
+
+  Selection().SetSelection(SelectionInDomTree::Builder()
+                               .Collapse(Position(target_text, 3))
+                               .Extend(Position(target_text, 5))
+                               .Build(),
+                           SetSelectionOptions());
+
+  button->Focus();
+  button->SetBooleanAttribute(html_names::kDisabledAttr, true);
+  ASSERT_EQ(button, GetDocument().FocusedElement());
+
+  DocumentFragment& fragment = *GetDocument().createDocumentFragment();
+  fragment.appendChild(Text::Create(GetDocument(), "replacement text"));
+
+  auto* listener =
+      MakeGarbageCollected<MutateTextOnBlurListener>(target_text, "ab");
+  button->addEventListener(event_type_names::kBlur, listener, false);
+
+  auto& command = *MakeGarbageCollected<ReplaceSelectionCommand>(
+      GetDocument(), &fragment, ReplaceSelectionCommand::kSelectReplacement,
+      EditCommand::PasswordEchoBehavior::kDoNotEcho);
+
+  EXPECT_FALSE(command.Apply());
+  EXPECT_TRUE(listener->invoked());
+  EXPECT_EQ("ab", target_text->data());
+  EXPECT_EQ(Position(target_text, 0),
+            Selection().GetSelectionInDomTree().Anchor());
+  EXPECT_EQ(Position(target_text, 0),
+            Selection().GetSelectionInDomTree().Focus());
+}
+
+TEST_F(ReplaceSelectionCommandTest,
+       TrivialReplaceWithTargetTextRemovedDuringBlur) {
+  GetPage().GetFocusController().SetActive(true);
+  GetPage().GetFocusController().SetFocused(true);
+  SetBodyContent(
+      "<fieldset id='fs' contenteditable>"
+      "<legend><button id='btn'></button></legend>hello</fieldset>");
+  Element* fieldset = GetElementById("fs");
+  Element* button = GetElementById("btn");
+  ASSERT_TRUE(fieldset);
+  ASSERT_TRUE(button);
+  auto* target_text = To<Text>(fieldset->lastChild());
+
+  Selection().SetSelection(SelectionInDomTree::Builder()
+                               .Collapse(Position(target_text, 0))
+                               .Extend(Position(target_text, 5))
+                               .Build(),
+                           SetSelectionOptions());
+
+  button->Focus();
+  button->SetBooleanAttribute(html_names::kDisabledAttr, true);
+  ASSERT_EQ(button, GetDocument().FocusedElement());
+
+  DocumentFragment& fragment = *GetDocument().createDocumentFragment();
+  fragment.appendChild(Text::Create(GetDocument(), "replacement text"));
+
+  auto* listener = MakeGarbageCollected<MutateTextOnBlurListener>(
+      target_text, g_empty_string, /*remove_node=*/true);
+  button->addEventListener(event_type_names::kBlur, listener, false);
+
+  auto& command = *MakeGarbageCollected<ReplaceSelectionCommand>(
+      GetDocument(), &fragment, /*options=*/0,
+      EditCommand::PasswordEchoBehavior::kDoNotEcho);
+
+  EXPECT_FALSE(command.Apply());
+  EXPECT_TRUE(listener->invoked());
+  EXPECT_FALSE(target_text->isConnected());
 }
 
 }  // namespace blink

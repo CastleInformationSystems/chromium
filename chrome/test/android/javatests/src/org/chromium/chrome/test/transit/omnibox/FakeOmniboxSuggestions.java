@@ -7,6 +7,7 @@ package org.chromium.chrome.test.transit.omnibox;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.when;
 
 import static org.chromium.components.omnibox.GroupConfigTestSupport.SECTION_QUERY_TILES;
@@ -15,6 +16,7 @@ import org.mockito.Mock;
 
 import org.chromium.base.ThreadUtils;
 import org.chromium.chrome.browser.omnibox.suggestions.AutocompleteController;
+import org.chromium.chrome.browser.omnibox.suggestions.AutocompleteController.OnSuggestionsReceivedListener;
 import org.chromium.chrome.browser.omnibox.suggestions.AutocompleteControllerJni;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.components.omnibox.AutocompleteMatch;
@@ -41,8 +43,7 @@ public class FakeOmniboxSuggestions {
     @Mock AutocompleteControllerJni mControllerJni;
 
     private final Map<Profile, AutocompleteController> mControllers = new HashMap<>();
-    private final Map<Profile, Set<AutocompleteController.OnSuggestionsReceivedListener>>
-            mListenersMap = new HashMap<>();
+    private final Map<Profile, Set<OnSuggestionsReceivedListener>> mListenersMap = new HashMap<>();
 
     public FakeOmniboxSuggestions() {
         if (sInstance != null) {
@@ -52,6 +53,19 @@ public class FakeOmniboxSuggestions {
     }
 
     public void destroy() {
+        // Reset mocks to release any references Mockito's invocation history holds onto
+        // (e.g., listener arguments captured via addOnSuggestionsReceivedListener that
+        // transitively retain AutocompleteMediator -> ChromeTabbedActivity).
+        for (AutocompleteController controller : mControllers.values()) {
+            reset(controller);
+        }
+        mControllers.clear();
+        mListenersMap.clear();
+        if (mControllerJni != null) {
+            reset(mControllerJni);
+            AutocompleteControllerJni.setInstanceForTesting(null);
+            mControllerJni = null;
+        }
         sInstance = null;
     }
 
@@ -76,10 +90,9 @@ public class FakeOmniboxSuggestions {
                         GroupsInfo.newBuilder().putGroupConfigs(1, SECTION_QUERY_TILES).build());
 
         // Simulate suggestions received.
-        Set<AutocompleteController.OnSuggestionsReceivedListener> listeners =
-                mListenersMap.get(profile);
+        Set<OnSuggestionsReceivedListener> listeners = mListenersMap.get(profile);
         if (listeners != null) {
-            for (AutocompleteController.OnSuggestionsReceivedListener listener : listeners) {
+            for (OnSuggestionsReceivedListener listener : listeners) {
                 ThreadUtils.postOnUiThread(
                         () -> listener.onSuggestionsReceived(result, /* isFinal= */ true));
             }

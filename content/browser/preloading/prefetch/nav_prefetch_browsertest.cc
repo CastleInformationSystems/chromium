@@ -2,32 +2,56 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <optional>
+
+#include "base/location.h"
 #include "base/memory/weak_ptr.h"
+#include "base/run_loop.h"
+#include "base/strings/stringprintf.h"
 #include "base/synchronization/lock.h"
+#include "base/task/sequenced_task_runner.h"
+#include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/test_future.h"
 #include "base/thread_annotations.h"
+#include "base/time/time.h"
 #include "base/timer/elapsed_timer.h"
 #include "content/browser/back_forward_cache_test_util.h"
+#include "content/browser/browser_context_impl.h"
+#include "content/browser/preloading/prefetch/pre_prefetch_service_impl.h"
 #include "content/browser/preloading/prefetch/prefetch_document_manager.h"
+#include "content/browser/preloading/prefetch/prefetch_features.h"
+#include "content/browser/preloading/prefetch/prefetch_service.h"
+#include "content/browser/preloading/preload_activation_report_manager.h"
+#include "content/browser/preloading/preload_activation_report_utils.h"
 #include "content/browser/preloading/preloading.h"
 #include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/pre_prefetch_handle.h"
+#include "content/public/browser/pre_prefetch_service.h"
+#include "content/public/browser/prerender_handle.h"
+#include "content/public/browser/restore_type.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_delegate.h"
 #include "content/public/common/content_features.h"
+#include "content/public/test/back_forward_cache_util.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/content_browser_test.h"
+#include "content/public/test/content_browser_test_content_browser_client.h"
 #include "content/public/test/content_browser_test_utils.h"
 #include "content/public/test/prefetch_test_util.h"
 #include "content/public/test/preloading_test_util.h"
+#include "content/public/test/prerender_test_util.h"
 #include "content/public/test/test_frame_navigation_observer.h"
 #include "content/public/test/test_navigation_observer.h"
+#include "content/public/test/url_loader_interceptor.h"
 #include "content/shell/browser/shell.h"
 #include "net/cookies/canonical_cookie_test_helpers.h"
 #include "net/dns/mock_host_resolver.h"
+#include "net/http/http_status_code.h"
 #include "net/test/embedded_test_server/controllable_http_response.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "third_party/blink/public/mojom/loader/referrer.mojom.h"
@@ -36,12 +60,31 @@
 namespace content {
 namespace {
 
+class MockContentBrowserClient : public ContentBrowserTestContentBrowserClient {
+ public:
+  void LogWebFeatureForCurrentPage(RenderFrameHost* render_frame_host,
+                                   blink::mojom::WebFeature feature) override {
+    logged_features_.push_back(feature);
+  }
+  const std::vector<blink::mojom::WebFeature>& logged_features() const {
+    return logged_features_;
+  }
+
+ private:
+  std::vector<blink::mojom::WebFeature> logged_features_;
+};
+
 using net::test_server::ControllableHttpResponse;
 
 class NavPrefetchBrowserTest : public ContentBrowserTest,
                                public BackForwardCacheMetricsTestMatcher {
  public:
-  NavPrefetchBrowserTest() {
+  NavPrefetchBrowserTest()
+      : prerender_helper_(test::PrerenderTestHelper(base::BindRepeating(
+            [](NavPrefetchBrowserTest* that) {
+              return that->shell()->web_contents();
+            },
+            base::Unretained(this)))) {
     feature_list_.InitAndEnableFeature(
         features::kPreloadingRespectUserAgentOverride);
   }
@@ -67,6 +110,7 @@ class NavPrefetchBrowserTest : public ContentBrowserTest,
         PrefetchDocumentManager::GetOrCreateForCurrentDocument(
             shell()->web_contents()->GetPrimaryMainFrame());
     auto candidate = blink::mojom::SpeculationCandidate::New();
+    candidate->tags = {std::nullopt};
     candidate->url = url;
     candidate->action = blink::mojom::SpeculationAction::kPrefetch;
     candidate->eagerness = blink::mojom::SpeculationEagerness::kImmediate;
@@ -90,6 +134,7 @@ class NavPrefetchBrowserTest : public ContentBrowserTest,
         ->GetPrimaryPage()
         .GetMainDocument();
   }
+
   void MonitorResourceRequest(const net::test_server::HttpRequest& request) {
     // This should be called on `EmbeddedTestServer::io_thread_`.
     EXPECT_FALSE(BrowserThread::CurrentlyOn(content::BrowserThread::UI));
@@ -100,6 +145,24 @@ class NavPrefetchBrowserTest : public ContentBrowserTest,
         ua_it != request.headers.end()) {
       request_user_agent_by_path_[path] = ua_it->second;
     }
+    if (request_quit_closures_.contains(path)) {
+      std::move(request_quit_closures_[path]).Run();
+      request_quit_closures_.erase(path);
+    }
+  }
+
+  void WaitForRequest(const GURL& url) {
+    EXPECT_TRUE(BrowserThread::CurrentlyOn(BrowserThread::UI));
+    std::string path = url.PathForRequest();
+    base::RunLoop loop;
+    {
+      base::AutoLock auto_lock(lock_);
+      if (request_count_by_path_[path] > 0) {
+        return;
+      }
+      request_quit_closures_[path] = loop.QuitClosure();
+    }
+    loop.Run();
   }
 
   int GetRequestCount(const GURL& url) {
@@ -128,12 +191,38 @@ class NavPrefetchBrowserTest : public ContentBrowserTest,
     return *attempt_ukm_entry_builder_;
   }
 
+  WebContentsImpl& web_contents() {
+    return static_cast<WebContentsImpl&>(*shell()->web_contents());
+  }
+
+  BrowserContextImpl& browser_context() {
+    return *BrowserContextImpl::From(web_contents().GetBrowserContext());
+  }
+
+  RenderFrameHostImpl& render_frame_host_impl() {
+    RenderFrameHost& rfh = *web_contents().GetPrimaryMainFrame();
+    return static_cast<RenderFrameHostImpl&>(rfh);
+  }
+
+  PrefetchService& prefetch_service() {
+    return *browser_context().GetPrefetchService();
+  }
+
+  test::PrerenderTestHelper& prerender_helper() { return prerender_helper_; }
+
  protected:
   GURL GetUrl(const std::string& host, const std::string& path) const {
     return ssl_server_.GetURL(host, path);
   }
 
+  std::unique_ptr<ControllableHttpResponse> RegisterControllableHttpResponse(
+      const std::string& path) {
+    return std::make_unique<ControllableHttpResponse>(&ssl_server_, path);
+  }
+
  private:
+  test::PrerenderTestHelper prerender_helper_;
+
   base::test::ScopedFeatureList feature_list_;
   base::ScopedMockElapsedTimersForTest test_timer_;
 
@@ -142,6 +231,8 @@ class NavPrefetchBrowserTest : public ContentBrowserTest,
 
   std::map<std::string, int> request_count_by_path_ GUARDED_BY(lock_);
   std::map<std::string, std::string> request_user_agent_by_path_
+      GUARDED_BY(lock_);
+  std::map<std::string, base::OnceClosure> request_quit_closures_
       GUARDED_BY(lock_);
 
   base::HistogramTester histogram_tester_;
@@ -670,6 +761,1299 @@ IN_PROC_BROWSER_TEST_F(NavPrefetchBrowserTest,
     EXPECT_EQ(GetRequestCount(destination_url_2), 1);
     ASSERT_EQ(GetLastReceivedUserAgent(destination_url_2), default_ua);
   }
+}
+
+class PrePrefetchBrowserTest : public NavPrefetchBrowserTest {
+ public:
+  PrePrefetchBrowserTest() {
+    feature_list_.InitAndEnableFeature(features::kPrefetchOffTheMainThread);
+  }
+
+  void SetUpOnMainThread() override {
+    NavPrefetchBrowserTest::SetUpOnMainThread();
+    pre_prefetch_service_ = PrePrefetchService::Create(
+        shell()->web_contents()->GetBrowserContext(),
+        /*embedder_non_ui_thread_update_headers_callbacks=*/{},
+        /*initial_origin_hint=*/url::Origin::Create(GetUrl("a.test", "/")),
+        /*initial_javascript_enabled_hint=*/true,
+        /*initial_should_append_variations_header_hint=*/false);
+    ASSERT_NE(pre_prefetch_service_, nullptr);
+  }
+
+  void TearDownOnMainThread() override {
+    pre_prefetch_service_.reset();
+    NavPrefetchBrowserTest::TearDownOnMainThread();
+  }
+
+ protected:
+  // Creates a `PrePrefetchContainer` for `url` on a non-UI thread, which starts
+  // the PrePrefetch network request, and returns its handle. `url` should be
+  // same-origin with `GetUrl("a.test", "/")`, i.e. the origin hint of
+  // `pre_prefetch_service_`; otherwise this may return nullptr.
+  [[nodiscard]] std::unique_ptr<PrePrefetchHandle> StartPrePrefetch(
+      const GURL& url) {
+    base::test::TestFuture<std::unique_ptr<PrePrefetchHandle>> handle_future;
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock()},
+        base::BindOnce(
+            [](PrePrefetchService* service_ptr, const GURL& url) {
+              base::ScopedAllowBaseSyncPrimitivesForTesting allow_blocking;
+              return service_ptr->StartPrePrefetchRequest(
+                  url, test::kPreloadingEmbedderHistogramSuffixForTesting,
+                  /*javascript_enabled=*/true,
+                  /*no_vary_search_hint=*/std::nullopt,
+                  /*priority=*/content::PrefetchPriority::kHighest,
+                  /*additional_headers=*/{},
+                  /*request_status_listener=*/nullptr,
+                  /*ttl=*/base::Seconds(60),
+                  /*should_append_variations_header=*/false,
+                  /*should_disable_block_until_head_timeout=*/true,
+                  /*should_bypass_http_cache=*/false);
+            },
+            pre_prefetch_service_.get(), url),
+        handle_future.GetCallback());
+    return handle_future.Take();
+  }
+
+ private:
+  std::unique_ptr<PrePrefetchService> pre_prefetch_service_;
+  base::test::ScopedFeatureList feature_list_;
+};
+
+// Tests that PrePrefetch is consumed and served successfully.
+IN_PROC_BROWSER_TEST_F(PrePrefetchBrowserTest, PrePrefetchConsumption) {
+  const std::string prefetch_path = "/title1.html";
+  GURL initiator_url = GetUrl("a.test", "/empty.html");
+  GURL prefetch_url = GetUrl("a.test", prefetch_path);
+
+  ASSERT_TRUE(NavigateToURL(shell(), initiator_url));
+
+  test::TestPrefetchWatcher test_prefetch_watcher;
+
+  std::unique_ptr<PrePrefetchHandle> handle = StartPrePrefetch(prefetch_url);
+  EXPECT_NE(handle, nullptr);
+
+  // Wait for PrePrefetch network request.
+  WaitForRequest(prefetch_url);
+  EXPECT_EQ(GetRequestCount(prefetch_url), 1);
+
+  // `PrePrefetchContainer` consumption.
+  auto* prefetch_service = PrefetchService::GetFromFrameTreeNodeId(
+      shell()->web_contents()->GetPrimaryMainFrame()->GetFrameTreeNodeId());
+  ASSERT_NE(prefetch_service, nullptr);
+
+  std::unique_ptr<PrefetchHandle> prefetch_handle =
+      prefetch_service->AddPrefetchRequestFromPrePrefetch(std::move(handle));
+  ASSERT_NE(prefetch_handle, nullptr);
+
+  // Start a navigation and wait its completion.
+  ASSERT_TRUE(NavigateToURL(shell(), prefetch_url));
+
+  // After the navigation ended, check `EmbeddedTestServer`'s observed request
+  // is still equal to 1, which means that the PrePrefetch request was served.
+  EXPECT_TRUE(test_prefetch_watcher.PrefetchUsedInLastNavigation());
+  EXPECT_EQ(GetRequestCount(prefetch_url), 1);
+}
+
+class PrePrefetchServiceWorkerBrowserTest : public PrePrefetchBrowserTest {
+ public:
+  void SetUpOnMainThread() override {
+    hold_activation_response_ =
+        RegisterControllableHttpResponse("/service_worker/hold_activation");
+    PrePrefetchBrowserTest::SetUpOnMainThread();
+  }
+
+ protected:
+  // Requested by `hold_activation_worker.js` during its activation. The
+  // activation is held until this is responded to.
+  std::unique_ptr<ControllableHttpResponse> hold_activation_response_;
+};
+
+// Tests that a prefetch constructed from a PrePrefetch fails without crashing
+// when it finds a controlling ServiceWorker while a navigation is already
+// waiting for it with its `PrefetchServiceWorkerState` still `kAllowed`.
+// Regression test for crbug.com/561909563.
+IN_PROC_BROWSER_TEST_F(PrePrefetchServiceWorkerBrowserTest,
+                       ControllingServiceWorkerFoundDuringMatching) {
+  GURL initiator_url =
+      GetUrl("a.test", "/service_worker/create_service_worker.html");
+  GURL prefetch_url = GetUrl("a.test", "/service_worker/empty.html");
+
+  ASSERT_TRUE(NavigateToURL(shell(), initiator_url));
+
+  // Register a ServiceWorker whose scope covers `prefetch_url`, and keep it in
+  // the `activating` state. While the ServiceWorker is `activating`, the
+  // controlling ServiceWorker check of the prefetch below is blocked, and thus
+  // its `PrefetchServiceWorkerState` remains `kAllowed`.
+  ASSERT_EQ("DONE",
+            EvalJs(shell(), JsReplace("registerWithoutAwaitingReady($1)",
+                                      "hold_activation_worker.js")));
+  hold_activation_response_->WaitForRequest();
+
+  test::TestPrefetchWatcher test_prefetch_watcher;
+
+  // Start a PrePrefetch. Its network request doesn't go through the
+  // ServiceWorker.
+  std::unique_ptr<PrePrefetchHandle> handle = StartPrePrefetch(prefetch_url);
+  ASSERT_NE(handle, nullptr);
+
+  // Wait for PrePrefetch network request.
+  WaitForRequest(prefetch_url);
+  EXPECT_EQ(GetRequestCount(prefetch_url), 1);
+
+  // `PrePrefetchContainer` consumption.
+  std::unique_ptr<PrefetchHandle> prefetch_handle =
+      prefetch_service().AddPrefetchRequestFromPrePrefetch(std::move(handle));
+  ASSERT_NE(prefetch_handle, nullptr);
+
+  // Start a navigation to `prefetch_url`. Right after `DidStartNavigation()`,
+  // in the same task, the navigation starts matching and speculatively waits
+  // for the prefetch, whose `PrefetchServiceWorkerState` is still `kAllowed`.
+  TestNavigationObserver nav_observer(shell()->web_contents());
+  DidStartNavigationObserver start_observer(shell()->web_contents());
+  shell()->LoadURL(prefetch_url);
+  start_observer.Wait();
+
+  // Complete the ServiceWorker activation. Then the prefetch finds the
+  // controlling ServiceWorker and fails.
+  hold_activation_response_->Send(net::HTTP_OK, "text/plain");
+  hold_activation_response_->Done();
+
+  // The navigation doesn't use the prefetch (and doesn't crash), and is loaded
+  // via a new network request.
+  nav_observer.Wait();
+  EXPECT_TRUE(nav_observer.last_navigation_succeeded());
+  EXPECT_FALSE(test_prefetch_watcher.PrefetchUsedInLastNavigation());
+  EXPECT_EQ(GetRequestCount(prefetch_url), 2);
+
+  // The navigation actually waited for the prefetch.
+  histogram_tester().ExpectUniqueSample(
+      "Prefetch.PrefetchMatchingBlockedNavigation.PerMatchingCandidate."
+      "Embedder_EmbedderHistogramSuffixForTesting",
+      true, 1);
+}
+
+// Tests that a prefetch constructed from a PrePrefetch fails without crashing
+// when its URL is controlled by an already activated ServiceWorker, e.g. after
+// a navigation to a page in the ServiceWorker's scope.
+IN_PROC_BROWSER_TEST_F(PrePrefetchServiceWorkerBrowserTest,
+                       ControllingServiceWorkerAlreadyActivated) {
+  GURL initiator_url =
+      GetUrl("a.test", "/service_worker/create_service_worker.html");
+  GURL controlled_url = GetUrl("a.test", "/service_worker/empty.html");
+  GURL prefetch_url = GetUrl("a.test", "/service_worker/empty2.html");
+
+  ASSERT_TRUE(NavigateToURL(shell(), initiator_url));
+  ASSERT_EQ("DONE",
+            EvalJs(shell(), JsReplace("register($1)",
+                                      "fetch_event_respond_with_fetch.js")));
+
+  // Load a page that the ServiceWorker controls before the prefetch.
+  ASSERT_TRUE(NavigateToURL(shell(), controlled_url));
+  ASSERT_EQ(true, EvalJs(shell(), "!!navigator.serviceWorker.controller"));
+
+  test::TestPrefetchWatcher test_prefetch_watcher;
+
+  // Start a PrePrefetch. Its network request doesn't go through the
+  // ServiceWorker.
+  std::unique_ptr<PrePrefetchHandle> handle = StartPrePrefetch(prefetch_url);
+  ASSERT_NE(handle, nullptr);
+  WaitForRequest(prefetch_url);
+  EXPECT_EQ(GetRequestCount(prefetch_url), 1);
+
+  // `PrePrefetchContainer` consumption. The prefetch finds the controlling
+  // ServiceWorker and fails.
+  std::unique_ptr<PrefetchHandle> prefetch_handle =
+      prefetch_service().AddPrefetchRequestFromPrePrefetch(std::move(handle));
+  ASSERT_NE(prefetch_handle, nullptr);
+
+  // The navigation doesn't use the prefetch (and doesn't crash), and is loaded
+  // via the ServiceWorker with a new network request.
+  ASSERT_TRUE(NavigateToURL(shell(), prefetch_url));
+  EXPECT_FALSE(test_prefetch_watcher.PrefetchUsedInLastNavigation());
+  EXPECT_EQ(GetRequestCount(prefetch_url), 2);
+}
+
+class PrefetchActivationBeaconBrowserTest
+    : public NavPrefetchBrowserTest,
+      public ::testing::WithParamInterface<bool> {
+ public:
+  PrefetchActivationBeaconBrowserTest() {
+    std::vector<base::test::FeatureRefAndParams> enabled_features =
+        GetDefaultEnabledBackForwardCacheFeaturesForTesting(
+            {{features::kPrefetchActivationBeacon, {}}});
+    std::vector<base::test::FeatureRef> disabled_features =
+        GetDefaultDisabledBackForwardCacheFeaturesForTesting();
+
+    if (GetParam()) {
+      enabled_features.push_back(
+          {features::kPreloadActivationReportWithExtensionInterception, {}});
+    } else {
+      disabled_features.push_back(
+          features::kPreloadActivationReportWithExtensionInterception);
+    }
+    feature_list_.InitWithFeaturesAndParameters(enabled_features,
+                                                disabled_features);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         PrefetchActivationBeaconBrowserTest,
+                         ::testing::Bool());
+
+IN_PROC_BROWSER_TEST_P(PrefetchActivationBeaconBrowserTest,
+                       ActivationBeaconSent) {
+  MockContentBrowserClient mock_client;
+  GURL referrer_url = GetUrl("a.test", "/empty.html");
+  GURL prefetch_url = GetUrl("a.test", "/prefetch");
+  GURL beacon_url = GetUrl("a.test", "/beacon");
+
+  ASSERT_TRUE(NavigateToURL(shell(), referrer_url));
+
+  base::RunLoop prefetch_run_loop;
+  base::RunLoop beacon_run_loop;
+  bool beacon_seen = false;
+
+  URLLoaderInterceptor interceptor(base::BindLambdaForTesting(
+      [&](URLLoaderInterceptor::RequestParams* params) {
+        if (params->url_request.url == prefetch_url &&
+            params->url_request.headers.HasHeader("Sec-Purpose")) {
+          // Serve prefetch response with header.
+          std::string headers =
+              "HTTP/1.1 200 OK\r\n"
+              "Content-Type: text/html\r\n"
+              "on-prefetch-activation: /beacon\r\n\r\n";
+          URLLoaderInterceptor::WriteResponse(headers, "content",
+                                              params->client.get(),
+                                              std::nullopt, prefetch_url);
+          prefetch_run_loop.Quit();
+          return true;
+        }
+        if (params->url_request.url == beacon_url) {
+          beacon_seen = true;
+          EXPECT_EQ(params->url_request.method, "GET");
+          URLLoaderInterceptor::WriteResponse("", "", params->client.get());
+          beacon_run_loop.Quit();
+          return true;
+        }
+        return false;
+      }));
+
+  // Prefetch the page.
+  StartPrefetch(prefetch_url);
+  prefetch_run_loop.Run();
+
+  // Navigate to the prefetched page.
+  RenderFrameHostImpl* rfh = &GetPrimaryMainFrameHost();
+  TestFrameNavigationObserver nav_observer(rfh);
+  ASSERT_TRUE(BeginNavigateToURLFromRenderer(rfh, prefetch_url));
+
+  // Wait for the beacon request.
+  beacon_run_loop.Run();
+
+  // The navigation should now succeed.
+  nav_observer.Wait();
+  EXPECT_EQ(nav_observer.last_committed_url(), prefetch_url);
+  EXPECT_TRUE(beacon_seen);
+  EXPECT_TRUE(std::ranges::contains(
+      mock_client.logged_features(),
+      blink::mojom::WebFeature::kPrefetchAndPrerenderActivationBeacon));
+  histogram_tester().ExpectUniqueSample(
+      "Preloading.ActivationBeacon.StatusOnResponseStarted",
+      PreloadActivationBeaconStatus::kHandledByPrefetch, 1);
+  histogram_tester().ExpectTotalCount(
+      "Preloading.ActivationBeacon.NonPreloadNavigationType", 0);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    PrefetchActivationBeaconBrowserTest,
+    BackForwardCacheRestorePrefetchedPageDoesNotResendBeacon) {
+  GURL referrer_url = GetUrl("a.test", "/empty.html");
+  GURL prefetch_url = GetUrl("a.test", "/prefetch");
+  GURL other_url = GetUrl("a.test", "/other");
+  GURL beacon_url = GetUrl("a.test", "/beacon");
+
+  int beacon_count = 0;
+  base::RunLoop prefetch_run_loop;
+  base::RunLoop beacon_run_loop;
+
+  URLLoaderInterceptor interceptor(base::BindLambdaForTesting(
+      [&](URLLoaderInterceptor::RequestParams* params) {
+        if (params->url_request.url == prefetch_url &&
+            params->url_request.headers.HasHeader("Sec-Purpose")) {
+          std::string headers =
+              "HTTP/1.1 200 OK\r\n"
+              "Content-Type: text/html\r\n"
+              "on-prefetch-activation: /beacon\r\n\r\n";
+          URLLoaderInterceptor::WriteResponse(headers, "content",
+                                              params->client.get(),
+                                              std::nullopt, prefetch_url);
+          prefetch_run_loop.Quit();
+          return true;
+        }
+        if (params->url_request.url == other_url) {
+          URLLoaderInterceptor::WriteResponse(
+              "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", "other",
+              params->client.get(), std::nullopt, other_url);
+          return true;
+        }
+        if (params->url_request.url == beacon_url) {
+          beacon_count++;
+          URLLoaderInterceptor::WriteResponse("", "", params->client.get());
+          beacon_run_loop.Quit();
+          return true;
+        }
+        return false;
+      }));
+
+  ASSERT_TRUE(NavigateToURL(shell(), referrer_url));
+
+  // Prefetch the page.
+  StartPrefetch(prefetch_url);
+  prefetch_run_loop.Run();
+
+  // Navigate to the prefetched page.
+  RenderFrameHostImpl* rfh = &GetPrimaryMainFrameHost();
+  TestFrameNavigationObserver nav_observer(rfh);
+  ASSERT_TRUE(BeginNavigateToURLFromRenderer(rfh, prefetch_url));
+
+  // Wait for the beacon request.
+  beacon_run_loop.Run();
+  nav_observer.Wait();
+  EXPECT_EQ(nav_observer.last_committed_url(), prefetch_url);
+  EXPECT_EQ(beacon_count, 1);
+  histogram_tester().ExpectUniqueSample(
+      "Preloading.ActivationBeacon.StatusOnResponseStarted",
+      PreloadActivationBeaconStatus::kHandledByPrefetch, 1);
+
+  RenderFrameHostWrapper rfh_wrapper(
+      shell()->web_contents()->GetPrimaryMainFrame());
+
+  // Navigate away to another page.
+  ASSERT_TRUE(NavigateToURL(shell(), other_url));
+  ASSERT_TRUE(static_cast<RenderFrameHostImpl*>(rfh_wrapper.get())
+                  ->IsInBackForwardCache());
+
+  // Navigate back to restore the prefetched page from BFCache.
+  ASSERT_TRUE(HistoryGoBack(shell()->web_contents()));
+  EXPECT_EQ(shell()->web_contents()->GetPrimaryMainFrame(), rfh_wrapper.get());
+
+  // The activation beacon should NOT be sent again upon BFCache restore.
+  EXPECT_EQ(beacon_count, 1);
+  histogram_tester().ExpectBucketCount(
+      "Preloading.ActivationBeacon.StatusOnResponseStarted",
+      PreloadActivationBeaconStatus::kNotInPreloadContext, 1);
+  histogram_tester().ExpectBucketCount(
+      "Preloading.ActivationBeacon.NonPreloadNavigationType",
+      PreloadActivationBeaconNonPreloadNavigationType::kBackForward, 1);
+}
+
+IN_PROC_BROWSER_TEST_P(PrefetchActivationBeaconBrowserTest,
+                       SubframeActivationBeaconHeaderDoesNotRecordHistogram) {
+  GURL main_page_url = GetUrl("a.test", "/main_page");
+  GURL subframe_url = GetUrl("a.test", "/subframe_page");
+
+  URLLoaderInterceptor interceptor(base::BindLambdaForTesting(
+      [&](URLLoaderInterceptor::RequestParams* params) {
+        if (params->url_request.url == main_page_url) {
+          std::string headers =
+              "HTTP/1.1 200 OK\r\n"
+              "Content-Type: text/html\r\n\r\n";
+          std::string body = base::StringPrintf(
+              "<html><body><iframe id='test_iframe' "
+              "src='%s'></iframe></body></html>",
+              subframe_url.spec().c_str());
+          URLLoaderInterceptor::WriteResponse(
+              headers, body, params->client.get(), std::nullopt, main_page_url);
+          return true;
+        }
+        if (params->url_request.url == subframe_url) {
+          std::string headers =
+              "HTTP/1.1 200 OK\r\n"
+              "Content-Type: text/html\r\n"
+              "on-prefetch-activation: /beacon\r\n\r\n";
+          URLLoaderInterceptor::WriteResponse(headers, "subframe content",
+                                              params->client.get(),
+                                              std::nullopt, subframe_url);
+          return true;
+        }
+        return false;
+      }));
+
+  ASSERT_TRUE(NavigateToURL(shell(), main_page_url));
+  histogram_tester().ExpectTotalCount(
+      "Preloading.ActivationBeacon.StatusOnResponseStarted", 0);
+  histogram_tester().ExpectTotalCount(
+      "Preloading.ActivationBeacon.NonPreloadNavigationType", 0);
+}
+
+IN_PROC_BROWSER_TEST_P(PrefetchActivationBeaconBrowserTest,
+                       NonPreloadNavigationRecordsHistogram) {
+  GURL page_url = GetUrl("a.test", "/page_with_beacon");
+  GURL other_url = GetUrl("a.test", "/other_page");
+  GURL beacon_url = GetUrl("a.test", "/beacon");
+  bool beacon_seen = false;
+
+  URLLoaderInterceptor interceptor(base::BindLambdaForTesting(
+      [&](URLLoaderInterceptor::RequestParams* params) {
+        if (params->url_request.url == page_url) {
+          std::string headers =
+              "HTTP/1.1 200 OK\r\n"
+              "Content-Type: text/html\r\n"
+              "on-prefetch-activation: /beacon\r\n\r\n";
+          URLLoaderInterceptor::WriteResponse(
+              headers, "content", params->client.get(), std::nullopt, page_url);
+          return true;
+        }
+        if (params->url_request.url == other_url) {
+          URLLoaderInterceptor::WriteResponse(
+              "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", "other",
+              params->client.get(), std::nullopt, other_url);
+          return true;
+        }
+        if (params->url_request.url == beacon_url) {
+          beacon_seen = true;
+          return true;
+        }
+        return false;
+      }));
+
+  // 1. Common navigation (not prefetched) with activation beacon header.
+  ASSERT_TRUE(NavigateToURL(shell(), page_url));
+  EXPECT_FALSE(beacon_seen);
+  histogram_tester().ExpectUniqueSample(
+      "Preloading.ActivationBeacon.StatusOnResponseStarted",
+      PreloadActivationBeaconStatus::kNotInPreloadContext, 1);
+  histogram_tester().ExpectUniqueSample(
+      "Preloading.ActivationBeacon.NonPreloadNavigationType",
+      PreloadActivationBeaconNonPreloadNavigationType::kCommonNavigation, 1);
+
+  // 2. Reload navigation with activation beacon header.
+  TestNavigationObserver reload_observer(shell()->web_contents());
+  shell()->Reload();
+  reload_observer.Wait();
+  EXPECT_FALSE(beacon_seen);
+  histogram_tester().ExpectUniqueSample(
+      "Preloading.ActivationBeacon.StatusOnResponseStarted",
+      PreloadActivationBeaconStatus::kNotInPreloadContext, 2);
+  histogram_tester().ExpectBucketCount(
+      "Preloading.ActivationBeacon.NonPreloadNavigationType",
+      PreloadActivationBeaconNonPreloadNavigationType::kRefresh, 1);
+
+  // 3. Back/forward navigation with activation beacon header.
+  ASSERT_TRUE(NavigateToURL(shell(), other_url));
+  ASSERT_TRUE(HistoryGoBack(shell()->web_contents()));
+  EXPECT_FALSE(beacon_seen);
+  histogram_tester().ExpectUniqueSample(
+      "Preloading.ActivationBeacon.StatusOnResponseStarted",
+      PreloadActivationBeaconStatus::kNotInPreloadContext, 3);
+  histogram_tester().ExpectBucketCount(
+      "Preloading.ActivationBeacon.NonPreloadNavigationType",
+      PreloadActivationBeaconNonPreloadNavigationType::kBackForward, 1);
+
+  // 4. Tab restore navigation with activation beacon header.
+  Shell* restored_shell =
+      Shell::CreateNewWindow(shell()->web_contents()->GetBrowserContext(),
+                             GURL(), nullptr, gfx::Size());
+  std::unique_ptr<NavigationEntry> restored_entry =
+      NavigationController::CreateNavigationEntry(
+          page_url, Referrer(), /*initiator_origin=*/std::nullopt,
+          /*initiator_base_url=*/std::nullopt, ui::PAGE_TRANSITION_RELOAD,
+          /*is_renderer_initiated=*/false, std::string(),
+          restored_shell->web_contents()->GetBrowserContext(),
+          /*blob_url_loader_factory=*/nullptr);
+  std::vector<std::unique_ptr<NavigationEntry>> entries;
+  entries.push_back(std::move(restored_entry));
+  NavigationController& restore_controller =
+      restored_shell->web_contents()->GetController();
+  restore_controller.Restore(0, RestoreType::kRestored, &entries);
+  TestNavigationObserver restore_observer(restored_shell->web_contents());
+  restore_controller.LoadIfNecessary();
+  restore_observer.Wait();
+  EXPECT_FALSE(beacon_seen);
+  histogram_tester().ExpectUniqueSample(
+      "Preloading.ActivationBeacon.StatusOnResponseStarted",
+      PreloadActivationBeaconStatus::kNotInPreloadContext, 4);
+  histogram_tester().ExpectBucketCount(
+      "Preloading.ActivationBeacon.NonPreloadNavigationType",
+      PreloadActivationBeaconNonPreloadNavigationType::kTabRestore, 1);
+}
+
+IN_PROC_BROWSER_TEST_P(PrefetchActivationBeaconBrowserTest,
+                       ActivationBeaconCrossOriginNotSent) {
+  GURL referrer_url = GetUrl("a.test", "/empty.html");
+  GURL prefetch_url = GetUrl("a.test", "/prefetch");
+  GURL beacon_url = GetUrl("b.test", "/beacon");
+
+  ASSERT_TRUE(NavigateToURL(shell(), referrer_url));
+
+  base::RunLoop prefetch_run_loop;
+  bool beacon_seen = false;
+
+  URLLoaderInterceptor interceptor(base::BindLambdaForTesting(
+      [&](URLLoaderInterceptor::RequestParams* params) {
+        if (params->url_request.url == prefetch_url &&
+            params->url_request.headers.HasHeader("Sec-Purpose")) {
+          // Serve prefetch response with cross-origin header.
+          std::string headers =
+              "HTTP/1.1 200 OK\r\n"
+              "Content-Type: text/html\r\n"
+              "on-prefetch-activation: " +
+              beacon_url.spec() + "\r\n\r\n";
+          URLLoaderInterceptor::WriteResponse(headers, "content",
+                                              params->client.get(),
+                                              std::nullopt, prefetch_url);
+          prefetch_run_loop.Quit();
+          return true;
+        }
+        if (params->url_request.url == beacon_url) {
+          beacon_seen = true;
+          return true;
+        }
+        return false;
+      }));
+
+  // Prefetch the page.
+  StartPrefetch(prefetch_url);
+  prefetch_run_loop.Run();
+
+  // Navigate to the prefetched page.
+  RenderFrameHostImpl* rfh = &GetPrimaryMainFrameHost();
+  TestFrameNavigationObserver nav_observer(rfh);
+  ASSERT_TRUE(BeginNavigateToURLFromRenderer(rfh, prefetch_url));
+
+  // The navigation should now succeed.
+  nav_observer.Wait();
+  EXPECT_FALSE(beacon_seen);
+  histogram_tester().ExpectUniqueSample(
+      "Preloading.ActivationBeacon.StatusOnResponseStarted",
+      PreloadActivationBeaconStatus::kCrossOrigin, 1);
+}
+
+class PrefetchActivationBeaconOriginTrialBrowserTest
+    : public NavPrefetchBrowserTest {
+ public:
+  PrefetchActivationBeaconOriginTrialBrowserTest() {
+    feature_list_.InitWithEmptyFeatureAndFieldTrialLists();
+  }
+
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    NavPrefetchBrowserTest::SetUpCommandLine(command_line);
+    command_line->AppendSwitch("disable-field-trial-config");
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(PrefetchActivationBeaconOriginTrialBrowserTest,
+                       NoOriginTrialTokenRecordsHistogram) {
+  base::HistogramTester histogram_tester;
+  GURL page_url = GetUrl("a.test", "/page_with_beacon");
+
+  URLLoaderInterceptor interceptor(base::BindLambdaForTesting(
+      [&](URLLoaderInterceptor::RequestParams* params) {
+        if (params->url_request.url == page_url) {
+          std::string headers =
+              "HTTP/1.1 200 OK\r\n"
+              "Content-Type: text/html\r\n"
+              "on-prefetch-activation: /beacon\r\n\r\n";
+          URLLoaderInterceptor::WriteResponse(
+              headers, "content", params->client.get(), std::nullopt, page_url);
+          return true;
+        }
+        return false;
+      }));
+
+  ASSERT_TRUE(NavigateToURL(shell(), page_url));
+  histogram_tester.ExpectUniqueSample(
+      "Preloading.ActivationBeacon.StatusOnResponseStarted",
+      PreloadActivationBeaconStatus::kNoOriginTrialToken, 1);
+  histogram_tester.ExpectTotalCount(
+      "Preloading.ActivationBeacon.NonPreloadNavigationType", 0);
+}
+
+class PrefetchActivationBeaconDisabledBrowserTest
+    : public NavPrefetchBrowserTest {
+ public:
+  PrefetchActivationBeaconDisabledBrowserTest() {
+    feature_list_.InitAndDisableFeature(features::kPrefetchActivationBeacon);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(PrefetchActivationBeaconDisabledBrowserTest,
+                       DisabledByFeatureFlagRecordsHistogram) {
+  base::HistogramTester histogram_tester;
+  GURL page_url = GetUrl("a.test", "/page_with_beacon");
+
+  URLLoaderInterceptor interceptor(base::BindLambdaForTesting(
+      [&](URLLoaderInterceptor::RequestParams* params) {
+        if (params->url_request.url == page_url) {
+          std::string headers =
+              "HTTP/1.1 200 OK\r\n"
+              "Content-Type: text/html\r\n"
+              "on-prefetch-activation: /beacon\r\n\r\n";
+          URLLoaderInterceptor::WriteResponse(
+              headers, "content", params->client.get(), std::nullopt, page_url);
+          return true;
+        }
+        return false;
+      }));
+
+  ASSERT_TRUE(NavigateToURL(shell(), page_url));
+  histogram_tester.ExpectUniqueSample(
+      "Preloading.ActivationBeacon.StatusOnResponseStarted",
+      PreloadActivationBeaconStatus::kDisabledByFeatureFlag, 1);
+  histogram_tester.ExpectTotalCount(
+      "Preloading.ActivationBeacon.NonPreloadNavigationType", 0);
+}
+
+// `StartPrefetch()` triggers prefetch by calling
+// `PrefetchDocumentManager::ProcessCandidates()` directly, and allows
+// triggering only one prefetch. So, we can't write a test of the following
+// scenario:
+//
+// ```
+// Tests that a navigation cancels unrelated not servable prefetch among
+// multiple prefetches.
+//
+// Scenario:
+//
+// - Start prefetches for URL `url_navigated`, `url_unrelated_servable`,
+//   `url_unrelated_not_servable`.
+// - Start navigation for URL `url_navigated`.
+//   - It only cancels prefetch for `url_unrelated_not_servable`.
+// ```
+//
+// TODO(crbug.com/502629255): Resolve the limitation and add it.
+class NavPrefetchBrowserTest_CancelUnrelatedPrefetchEnabled
+    : public NavPrefetchBrowserTest {
+ public:
+  NavPrefetchBrowserTest_CancelUnrelatedPrefetchEnabled() {
+    feature_list_.InitAndEnableFeature(
+        features::kPrefetchCancelUnrelatedPrefetch);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+// Tests that a navigation cancels unrelated not servable prefetch.
+//
+// Scenario:
+//
+// - Start prefetch A for URL `url_cancelled`.
+// - Start navigation for URL `url_navigated`.
+//   - It cancels A as it is not servable yet.
+IN_PROC_BROWSER_TEST_F(NavPrefetchBrowserTest_CancelUnrelatedPrefetchEnabled,
+                       NavigationCancelsUnrelatedNotServablePrefetch) {
+  ControllableHttpResponse response_cancelled(embedded_test_server(),
+                                              "/title1.html?cancelled=1");
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  GURL url_navigated =
+      embedded_test_server()->GetURL("/title1.html?navigated=1");
+  GURL url_cancelled =
+      embedded_test_server()->GetURL("/title1.html?cancelled=1");
+
+  ASSERT_TRUE(
+      NavigateToURL(shell(), embedded_test_server()->GetURL("/empty.html")));
+
+  // Lifetime: Available until cross-document navigation happens, especially
+  // BFCache disabled case.
+  auto& rfhi = render_frame_host_impl();
+  const blink::DocumentToken document_token = rfhi.GetDocumentToken();
+
+  StartPrefetch(url_cancelled);
+
+  TestFrameNavigationObserver nav_observer(&rfhi);
+  ASSERT_TRUE(BeginNavigateToURLFromRenderer(&rfhi, url_navigated));
+  nav_observer.Wait();
+  ASSERT_EQ(nav_observer.last_committed_url(), url_navigated);
+  ASSERT_TRUE(nav_observer.last_navigation_succeeded());
+
+  // The navigation cancelled A.
+  PrefetchKey key(document_token, url_cancelled);
+  const auto* prefetch_container =
+      prefetch_service().GetPrefetchContainerForTesting(key);
+  ASSERT_FALSE(prefetch_container);
+  histogram_tester().ExpectUniqueSample(
+      "Preloading.Prefetch.PrefetchStatus",
+      PrefetchStatus::kPrefetchCancelledOnUserNavigation, 1);
+}
+
+// Tests that a navigation doesn't cancel unrelated servable prefetch.
+//
+// Scenario:
+//
+// - Start prefetch A for URL `url_not_cancelled`.
+// - Response for A completed. A is servable now.
+// - Start navigation for URL `url_navigated`.
+//   - It doesn't cancel A as it is servable.
+IN_PROC_BROWSER_TEST_F(NavPrefetchBrowserTest_CancelUnrelatedPrefetchEnabled,
+                       NavigationDoesntCancelUnrelatedServablePrefetch) {
+  if (!base::FeatureList::IsEnabled(features::kBackForwardCache)) {
+    // We assume BFCache so that we can check `PrefetchContainer` after
+    // `DidFinishNavigation()`, which clears `DocumentAssociatedData` and
+    // `PrefetchDocumentManager` if BFCache is disabled.
+    GTEST_SKIP();
+  }
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  GURL url_navigated =
+      embedded_test_server()->GetURL("/title1.html?navigated=1");
+  GURL url_not_cancelled =
+      embedded_test_server()->GetURL("/title1.html?notCancelled=1");
+
+  auto& rfhi = render_frame_host_impl();
+
+  ASSERT_TRUE(
+      NavigateToURL(shell(), embedded_test_server()->GetURL("/empty.html")));
+
+  {
+    test::TestPrefetchWatcher watcher;
+    StartPrefetch(url_not_cancelled);
+    watcher.WaitUntilPrefetchResponseCompleted(rfhi.GetDocumentToken(),
+                                               url_not_cancelled);
+  }
+
+  TestFrameNavigationObserver nav_observer(&rfhi);
+  ASSERT_TRUE(BeginNavigateToURLFromRenderer(&rfhi, url_navigated));
+  nav_observer.Wait();
+  ASSERT_EQ(nav_observer.last_committed_url(), url_navigated);
+  ASSERT_TRUE(nav_observer.last_navigation_succeeded());
+
+  // The navigation didn't cancel A.
+  PrefetchKey key(rfhi.GetDocumentToken(), url_not_cancelled);
+  const auto* prefetch_container =
+      prefetch_service().GetPrefetchContainerForTesting(key);
+  ASSERT_TRUE(prefetch_container);
+  ASSERT_EQ(prefetch_container->GetMatchResolverAction().ToServableState(),
+            PrefetchServableState::kServable);
+}
+
+// Tests that a navigation doesn't cancel related prefetch.
+//
+// Scenario:
+//
+// - Start prefetch A for URL `url_navigated`.
+// - Start navigation for URL `url_navigated`.
+//   - It doesn't cancel A as it is related.
+IN_PROC_BROWSER_TEST_F(NavPrefetchBrowserTest_CancelUnrelatedPrefetchEnabled,
+                       NavigationDoesntCancelRelatedPrefetch) {
+  if (!base::FeatureList::IsEnabled(features::kBackForwardCache)) {
+    // We assume BFCache so that we can check `PrefetchContainer` after
+    // `DidFinishNavigation()`, which clears `DocumentAssociatedData` and
+    // `PrefetchDocumentManager` if BFCache is disabled.
+    GTEST_SKIP();
+  }
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  GURL url_navigated =
+      embedded_test_server()->GetURL("/title1.html?navigated=1");
+
+  auto& rfhi = render_frame_host_impl();
+
+  ASSERT_TRUE(
+      NavigateToURL(shell(), embedded_test_server()->GetURL("/empty.html")));
+
+  StartPrefetch(url_navigated);
+
+  TestFrameNavigationObserver nav_observer(&rfhi);
+  ASSERT_TRUE(BeginNavigateToURLFromRenderer(&rfhi, url_navigated));
+  nav_observer.Wait();
+  ASSERT_EQ(nav_observer.last_committed_url(), url_navigated);
+  ASSERT_TRUE(nav_observer.last_navigation_succeeded());
+
+  // The navigation didn't cancel A.
+  PrefetchKey key(rfhi.GetDocumentToken(), url_navigated);
+  const auto* prefetch_container =
+      prefetch_service().GetPrefetchContainerForTesting(key);
+  ASSERT_TRUE(prefetch_container);
+  ASSERT_EQ(prefetch_container->GetMatchResolverAction().ToServableState(),
+            PrefetchServableState::kServable);
+
+  // The navigation used A.
+  histogram_tester().ExpectTotalCount(
+      "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NonPrerender."
+      "Served.SpeculationRule_Immediate2",
+      1);
+}
+
+// Tests that a prerender doesn't cancel prefetch.
+//
+// Scenario:
+//
+// - Start prefetch A for URL `url_not_cancelled`.
+// - Start prerender for URL `url_navigated`.
+//   - It doesn't cancel A as it is prerender.
+IN_PROC_BROWSER_TEST_F(NavPrefetchBrowserTest_CancelUnrelatedPrefetchEnabled,
+                       PrerenderDoesntCancelPrefetch) {
+  ControllableHttpResponse response_not_cancelled(
+      embedded_test_server(), "/title1.html?notCancelled=1");
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  GURL url_prerendered =
+      embedded_test_server()->GetURL("/title1.html?prerendered=1");
+  GURL url_not_cancelled =
+      embedded_test_server()->GetURL("/title1.html?notCancelled=1");
+
+  auto& rfhi = render_frame_host_impl();
+
+  ASSERT_TRUE(
+      NavigateToURL(shell(), embedded_test_server()->GetURL("/empty.html")));
+
+  test::TestPrefetchWatcher watcher;
+  StartPrefetch(url_not_cancelled);
+
+  // Note that
+  //
+  // - `StartPrefetch()` triggers prefetch by calling
+  //   `PrefetchDocumentManager::ProcessCandidates()` directly.
+  // - `PrerenderTestHelper::AddPrerender()` triggers prerender by
+  //   adding SpeculationRules via JS.
+  //
+  // So, `PrerenderTestHelper::AddPrerender()` cancels prefetch and we can't use
+  // it. So, we use an embedder trigger instead.
+  //
+  // TODO(crbug.com/502629255): Use SpeculationRules trigger.
+  std::unique_ptr<PrerenderHandle> handle =
+      prerender_helper().AddEmbedderTriggeredPrerenderAsync(
+          url_prerendered, PreloadingTriggerType::kEmbedder, "TestTrigger",
+          ui::PageTransitionFromInt(ui::PAGE_TRANSITION_TYPED |
+                                    ui::PAGE_TRANSITION_FROM_ADDRESS_BAR));
+  ASSERT_TRUE(handle);
+  prerender_helper().WaitForPrerenderLoadCompletion(url_prerendered);
+
+  response_not_cancelled.WaitForRequest();
+  response_not_cancelled.Send(net::HTTP_OK);
+  response_not_cancelled.Done();
+  watcher.WaitUntilPrefetchResponseCompleted(rfhi.GetDocumentToken(),
+                                             url_not_cancelled);
+
+  // The navigation didn't cancel A.
+  PrefetchKey key(rfhi.GetDocumentToken(), url_not_cancelled);
+  const auto* prefetch_container =
+      prefetch_service().GetPrefetchContainerForTesting(key);
+  ASSERT_TRUE(prefetch_container);
+  ASSERT_EQ(prefetch_container->GetMatchResolverAction().ToServableState(),
+            PrefetchServableState::kServable);
+}
+
+// Tests that a navigation with redirect cancels prefetch for the redirected URL
+// not servable yet.
+//
+// Unfortunately, it is unavoidable as there is no way to tell `url_redirect_to`
+// will be used by `url_redirect_from`.
+//
+// Scenario:
+//
+// - Start prefetch A for URL `url_redirect_to`.
+// - Start navigation for URL `url_redirect_from`, which redirects to
+//   `url_redirect_to`.
+//   - It cancels A as it is not servable yet.
+IN_PROC_BROWSER_TEST_F(NavPrefetchBrowserTest_CancelUnrelatedPrefetchEnabled,
+                       NavigationWithRedirectCancelPrefetchForRedirect) {
+  ControllableHttpResponse response_cancelled(embedded_test_server(),
+                                              "/title1.html?cancelled=1");
+  embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
+      [](const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        if (request.relative_url == "/redirect.html") {
+          auto response =
+              std::make_unique<net::test_server::BasicHttpResponse>();
+          response->set_code(net::HTTP_MOVED_PERMANENTLY);
+          response->AddCustomHeader("Location", "/title1.html?cancelled=1");
+          return response;
+        }
+        return nullptr;
+      }));
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  GURL url_redirect_from = embedded_test_server()->GetURL("/redirect.html");
+  GURL url_redirect_to =
+      embedded_test_server()->GetURL("/title1.html?cancelled=1");
+
+  ASSERT_TRUE(
+      NavigateToURL(shell(), embedded_test_server()->GetURL("/empty.html")));
+
+  // Lifetime: Available until cross-document navigation happens, especially
+  // BFCache disabled case.
+  auto& rfhi = render_frame_host_impl();
+  const blink::DocumentToken document_token = rfhi.GetDocumentToken();
+
+  {
+    StartPrefetch(url_redirect_to);
+
+    // Wait a sec to ensure the `PrefetchContainer` is started, to prevent
+    // flakiness due to the navigation below hits the controlled response.
+    base::RunLoop run_loop;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE, run_loop.QuitClosure(), base::Seconds(1));
+    run_loop.Run();
+  }
+
+  TestFrameNavigationObserver nav_observer(&rfhi);
+  ASSERT_TRUE(BeginNavigateToURLFromRenderer(&rfhi, url_redirect_from));
+  nav_observer.Wait();
+  ASSERT_EQ(nav_observer.last_committed_url(), url_redirect_to);
+  ASSERT_TRUE(nav_observer.last_navigation_succeeded());
+
+  // The navigation cancelled A.
+  PrefetchKey key(document_token, url_redirect_to);
+  const auto* prefetch_container =
+      prefetch_service().GetPrefetchContainerForTesting(key);
+  ASSERT_FALSE(prefetch_container);
+  histogram_tester().ExpectUniqueSample(
+      "Preloading.Prefetch.PrefetchStatus",
+      PrefetchStatus::kPrefetchCancelledOnUserNavigation, 1);
+}
+
+// Tests that a subframe navigation doesn't cancel prefetch.
+//
+// Scenario:
+//
+// - Start prefetch A for URL `url_not_cancelled`.
+// - Start subframe navigation for URL `url_subframe`.
+//   - It doesn't cancel A as it is subframe loading.
+IN_PROC_BROWSER_TEST_F(NavPrefetchBrowserTest_CancelUnrelatedPrefetchEnabled,
+                       SubframeNavigationDoesntCancelPrefetch) {
+  ControllableHttpResponse response_not_cancelled(
+      embedded_test_server(), "/title1.html?notCancelled=1");
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  GURL url_subframe = embedded_test_server()->GetURL("/title1.html?subframe=1");
+  GURL url_not_cancelled =
+      embedded_test_server()->GetURL("/title1.html?notCancelled=1");
+
+  auto& rfhi = render_frame_host_impl();
+
+  GURL main_document_url =
+      embedded_test_server()->GetURL("/page_with_blank_iframe.html");
+  ASSERT_TRUE(NavigateToURL(shell(), main_document_url));
+
+  test::TestPrefetchWatcher watcher;
+  StartPrefetch(url_not_cancelled);
+
+  RenderFrameHost* subframe =
+      ChildFrameAt(shell()->web_contents()->GetPrimaryMainFrame(), 0);
+  ASSERT_TRUE(subframe);
+  TestFrameNavigationObserver nav_observer(subframe);
+  ASSERT_TRUE(BeginNavigateToURLFromRenderer(subframe, url_subframe));
+  nav_observer.Wait();
+  ASSERT_EQ(nav_observer.last_committed_url(), url_subframe);
+  ASSERT_TRUE(nav_observer.last_navigation_succeeded());
+
+  response_not_cancelled.WaitForRequest();
+  response_not_cancelled.Send(net::HTTP_OK);
+  response_not_cancelled.Done();
+  watcher.WaitUntilPrefetchResponseCompleted(rfhi.GetDocumentToken(),
+                                             url_not_cancelled);
+
+  // The navigation didn't cancel A.
+  PrefetchKey key(rfhi.GetDocumentToken(), url_not_cancelled);
+  const auto* prefetch_container =
+      prefetch_service().GetPrefetchContainerForTesting(key);
+  ASSERT_TRUE(prefetch_container);
+  ASSERT_EQ(prefetch_container->GetMatchResolverAction().ToServableState(),
+            PrefetchServableState::kServable);
+}
+
+class NavPrefetchBrowserTest_CancelUnrelatedPrefetchSameInitiatorDocument
+    : public NavPrefetchBrowserTest {
+ public:
+  NavPrefetchBrowserTest_CancelUnrelatedPrefetchSameInitiatorDocument() {
+    feature_list_.InitAndEnableFeatureWithParameters(
+        features::kPrefetchCancelUnrelatedPrefetch,
+        {{"prefetch_cancel_unrelated_prefetch_cancel_policy",
+          "NotServableSameInitiatorDocument"}});
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+// Tests that a renderer-initiated navigation cancels unrelated not servable
+// prefetch because they share the same initiator.
+IN_PROC_BROWSER_TEST_F(
+    NavPrefetchBrowserTest_CancelUnrelatedPrefetchSameInitiatorDocument,
+    NavigationCancelsUnrelatedNotServablePrefetchSameInitiator) {
+  ControllableHttpResponse response_cancelled(embedded_test_server(),
+                                              "/title1.html?cancelled=1");
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  GURL url_navigated =
+      embedded_test_server()->GetURL("/title1.html?navigated=1");
+  GURL url_cancelled =
+      embedded_test_server()->GetURL("/title1.html?cancelled=1");
+
+  ASSERT_TRUE(
+      NavigateToURL(shell(), embedded_test_server()->GetURL("/empty.html")));
+
+  // Lifetime: Available until cross-document navigation happens, especially
+  // BFCache disabled case.
+  auto& rfhi = render_frame_host_impl();
+  const blink::DocumentToken document_token = rfhi.GetDocumentToken();
+
+  StartPrefetch(url_cancelled);
+
+  TestFrameNavigationObserver nav_observer(&rfhi);
+  ASSERT_TRUE(BeginNavigateToURLFromRenderer(&rfhi, url_navigated));
+  nav_observer.Wait();
+  ASSERT_EQ(nav_observer.last_committed_url(), url_navigated);
+  ASSERT_TRUE(nav_observer.last_navigation_succeeded());
+
+  // The navigation cancelled the prefetch because they share the same
+  // initiator.
+  PrefetchKey key(document_token, url_cancelled);
+  const auto* prefetch_container =
+      prefetch_service().GetPrefetchContainerForTesting(key);
+  ASSERT_FALSE(prefetch_container);
+}
+
+// Tests that a browser-initiated navigation does not cancel unrelated not
+// servable prefetch because they have different initiators.
+IN_PROC_BROWSER_TEST_F(
+    NavPrefetchBrowserTest_CancelUnrelatedPrefetchSameInitiatorDocument,
+    NavigationDoesntCancelUnrelatedNotServablePrefetchDifferentInitiator) {
+  if (!base::FeatureList::IsEnabled(features::kBackForwardCache)) {
+    // We assume BFCache so that we can check `PrefetchContainer` after
+    // `DidFinishNavigation()`.
+    GTEST_SKIP();
+  }
+
+  ControllableHttpResponse response_cancelled(embedded_test_server(),
+                                              "/title1.html?cancelled=1");
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  GURL url_navigated =
+      embedded_test_server()->GetURL("/title1.html?navigated=1");
+  GURL url_cancelled =
+      embedded_test_server()->GetURL("/title1.html?cancelled=1");
+
+  auto& rfhi = render_frame_host_impl();
+
+  ASSERT_TRUE(
+      NavigateToURL(shell(), embedded_test_server()->GetURL("/empty.html")));
+
+  StartPrefetch(url_cancelled);
+
+  // Browser-initiated navigation.
+  ASSERT_TRUE(NavigateToURL(shell(), url_navigated));
+
+  // The navigation did NOT cancel the prefetch because the initiator of
+  // navigation is browser, while the initiator of prefetch is the renderer
+  // (rfhi).
+  PrefetchKey key(rfhi.GetDocumentToken(), url_cancelled);
+  const auto* prefetch_container =
+      prefetch_service().GetPrefetchContainerForTesting(key);
+  ASSERT_TRUE(prefetch_container);
+}
+
+class PreloadActivationReportProxyFactory
+    : public network::mojom::URLLoaderFactory {
+ public:
+  PreloadActivationReportProxyFactory(
+      mojo::PendingReceiver<network::mojom::URLLoaderFactory> receiver,
+      mojo::PendingRemote<network::mojom::URLLoaderFactory> target_factory,
+      base::RepeatingCallback<void(const GURL&)> request_callback)
+      : receiver_(this, std::move(receiver)),
+        target_factory_(std::move(target_factory)),
+        request_callback_(std::move(request_callback)) {}
+
+  // network::mojom::URLLoaderFactory:
+  void CreateLoaderAndStart(
+      mojo::PendingReceiver<network::mojom::URLLoader> loader,
+      int32_t request_id,
+      uint32_t options,
+      const network::ResourceRequest& request,
+      mojo::PendingRemote<network::mojom::URLLoaderClient> client,
+      const net::MutableNetworkTrafficAnnotationTag& traffic_annotation)
+      override {
+    request_callback_.Run(request.url);
+    target_factory_->CreateLoaderAndStart(std::move(loader), request_id,
+                                          options, request, std::move(client),
+                                          traffic_annotation);
+  }
+
+  // Not used in test, intentionally empty.
+  void Clone(mojo::PendingReceiver<network::mojom::URLLoaderFactory> receiver)
+      override {}
+
+ private:
+  mojo::Receiver<network::mojom::URLLoaderFactory> receiver_;
+  mojo::Remote<network::mojom::URLLoaderFactory> target_factory_;
+  base::RepeatingCallback<void(const GURL&)> request_callback_;
+};
+
+class PreloadActivationReportInterceptionBrowserClient
+    : public ContentBrowserTestContentBrowserClient {
+ public:
+  PreloadActivationReportInterceptionBrowserClient() = default;
+  ~PreloadActivationReportInterceptionBrowserClient() override = default;
+
+  void WillCreateURLLoaderFactory(
+      BrowserContext* browser_context,
+      RenderFrameHost* frame,
+      int render_process_id,
+      URLLoaderFactoryType type,
+      const url::Origin& request_initiator,
+      const net::IsolationInfo& isolation_info,
+      std::optional<int64_t> navigation_id,
+      ukm::SourceIdObj ukm_source_id,
+      network::URLLoaderFactoryBuilder& factory_builder,
+      mojo::PendingRemote<network::mojom::TrustedURLLoaderHeaderClient>*
+          header_client,
+      bool* bypass_redirect_checks,
+      bool* disable_secure_dns,
+      network::mojom::URLLoaderFactoryOverridePtr* factory_override,
+      scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner,
+      bool is_for_network_service) override {
+    if (type == URLLoaderFactoryType::kDocumentSubResource &&
+        factory_override) {
+      auto factory_override_ptr =
+          network::mojom::URLLoaderFactoryOverride::New();
+      mojo::PendingRemote<network::mojom::URLLoaderFactory> overridden_factory;
+      mojo::PendingReceiver<network::mojom::URLLoaderFactory>
+          overriding_receiver = factory_override_ptr->overriding_factory
+                                    .InitWithNewPipeAndPassReceiver();
+      factory_override_ptr->overridden_factory_receiver =
+          overridden_factory.InitWithNewPipeAndPassReceiver();
+      factory_override_ptr->skip_cors_enabled_scheme_check = true;
+      *factory_override = std::move(factory_override_ptr);
+
+      proxy_factories_.push_back(
+          std::make_unique<PreloadActivationReportProxyFactory>(
+              std::move(overriding_receiver), std::move(overridden_factory),
+              base::BindRepeating(
+                  &PreloadActivationReportInterceptionBrowserClient::OnRequest,
+                  base::Unretained(this))));
+    }
+    ContentBrowserTestContentBrowserClient::WillCreateURLLoaderFactory(
+        browser_context, frame, render_process_id, type, request_initiator,
+        isolation_info, std::move(navigation_id), ukm_source_id,
+        factory_builder, header_client, bypass_redirect_checks,
+        disable_secure_dns, factory_override,
+        std::move(navigation_response_task_runner), is_for_network_service);
+  }
+
+  void OnRequest(const GURL& url) { intercepted_urls_.push_back(url); }
+
+  const std::vector<GURL>& intercepted_urls() const {
+    return intercepted_urls_;
+  }
+
+  void reset() {
+    intercepted_urls_.clear();
+    proxy_factories_.clear();
+  }
+
+ private:
+  std::vector<GURL> intercepted_urls_;
+  std::vector<std::unique_ptr<PreloadActivationReportProxyFactory>>
+      proxy_factories_;
+};
+
+class PrefetchActivationBeaconInterceptionBrowserTest
+    : public NavPrefetchBrowserTest,
+      public ::testing::WithParamInterface<bool> {
+ public:
+  PrefetchActivationBeaconInterceptionBrowserTest() {
+    std::vector<base::test::FeatureRef> enabled_features = {
+        features::kPrefetchActivationBeacon};
+    std::vector<base::test::FeatureRef> disabled_features;
+
+    if (GetParam()) {
+      enabled_features.push_back(
+          features::kPreloadActivationReportWithExtensionInterception);
+    } else {
+      disabled_features.push_back(
+          features::kPreloadActivationReportWithExtensionInterception);
+    }
+    feature_list_.InitWithFeatures(enabled_features, disabled_features);
+  }
+
+  void SetUpOnMainThread() override {
+    prefetch_response_ = RegisterControllableHttpResponse("/prefetch");
+    beacon_response_ = RegisterControllableHttpResponse("/beacon");
+
+    NavPrefetchBrowserTest::SetUpOnMainThread();
+    browser_client_ =
+        std::make_unique<PreloadActivationReportInterceptionBrowserClient>();
+  }
+
+  void TearDownOnMainThread() override {
+    browser_client_.reset();
+    NavPrefetchBrowserTest::TearDownOnMainThread();
+  }
+
+ protected:
+  std::unique_ptr<PreloadActivationReportInterceptionBrowserClient>
+      browser_client_;
+  std::unique_ptr<net::test_server::ControllableHttpResponse>
+      prefetch_response_;
+  std::unique_ptr<net::test_server::ControllableHttpResponse> beacon_response_;
+  base::test::ScopedFeatureList feature_list_;
+};
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         PrefetchActivationBeaconInterceptionBrowserTest,
+                         ::testing::Bool());
+
+IN_PROC_BROWSER_TEST_P(PrefetchActivationBeaconInterceptionBrowserTest,
+                       InterceptionVariation) {
+  GURL prefetch_url = GetUrl("a.test", "/prefetch");
+  GURL beacon_url = GetUrl("a.test", "/beacon");
+
+  GURL referrer_url = GetUrl("a.test", "/empty.html");
+  ASSERT_TRUE(NavigateToURL(shell(), referrer_url));
+
+  StartPrefetch(prefetch_url);
+
+  prefetch_response_->WaitForRequest();
+  std::string headers =
+      "HTTP/1.1 200 OK\r\n"
+      "Content-Type: text/html\r\n"
+      "on-prefetch-activation: " +
+      beacon_url.spec() + "\r\n\r\n";
+  prefetch_response_->Send(headers);
+  prefetch_response_->Send("content");
+  prefetch_response_->Done();
+
+  RenderFrameHostImpl& rfhi = render_frame_host_impl();
+  test::TestPrefetchWatcher watcher;
+  watcher.WaitUntilPrefetchResponseCompleted(rfhi.GetDocumentToken(),
+                                             prefetch_url);
+
+  browser_client_->reset();
+
+  TestFrameNavigationObserver nav_observer(&rfhi);
+  ASSERT_TRUE(BeginNavigateToURLFromRenderer(&rfhi, prefetch_url));
+
+  beacon_response_->WaitForRequest();
+  EXPECT_EQ(beacon_response_->http_request()->method,
+            net::test_server::METHOD_GET);
+  beacon_response_->Send("HTTP/1.1 200 OK\r\n\r\n");
+  beacon_response_->Done();
+
+  nav_observer.Wait();
+
+  bool intercepted_beacon = false;
+  for (const auto& url : browser_client_->intercepted_urls()) {
+    if (url == beacon_url) {
+      intercepted_beacon = true;
+      break;
+    }
+  }
+  EXPECT_EQ(intercepted_beacon, GetParam());
 }
 
 }  // namespace

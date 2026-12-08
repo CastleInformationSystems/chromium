@@ -21,8 +21,7 @@ template <>
 struct COMPONENT_EXPORT(GFX_SHARED_MOJOM_TRAITS)
     EnumTraits<gfx::mojom::ContentColorUsage, gfx::ContentColorUsage> {
   static gfx::mojom::ContentColorUsage ToMojom(gfx::ContentColorUsage input);
-  static bool FromMojom(gfx::mojom::ContentColorUsage input,
-                        gfx::ContentColorUsage* output);
+  static gfx::ContentColorUsage FromMojom(gfx::mojom::ContentColorUsage input);
 };
 
 template <>
@@ -42,6 +41,9 @@ struct COMPONENT_EXPORT(GFX_SHARED_MOJOM_TRAITS)
   static float hdr_max_luminance_relative(
       const gfx::DisplayColorSpaces& input) {
     return input.GetHDRMaxLuminanceRelative();
+  }
+  static bool srgb_is_gamma22(const gfx::DisplayColorSpaces& input) {
+    return input.srgb_is_gamma22();
   }
   static bool Read(gfx::mojom::DisplayColorSpacesDataView data,
                    gfx::DisplayColorSpaces* out);

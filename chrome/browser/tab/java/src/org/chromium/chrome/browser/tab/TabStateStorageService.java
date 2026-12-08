@@ -6,7 +6,10 @@ package org.chromium.chrome.browser.tab;
 
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniPtr;
 import org.jni_zero.JniType;
+import org.jni_zero.JniTypeToken;
+import org.jni_zero.JniUniquePtr;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.base.Callback;
@@ -14,23 +17,28 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.components.tabs.TabStripCollection;
 
+import java.util.List;
+
 /** Java counterpart to keyed service in native that writes tab data to disk. */
 @JNINamespace("tabs")
 @NullMarked
 public class TabStateStorageService {
-    private static class ScopedStorageBatchImpl implements ScopedStorageBatch {
-        private long mNativeScopedBatch;
+    @JniType("::tabs::TabStateStorageServiceAndroid::ScopedBatchAndroid")
+    interface NativeScopedBatchAndroid extends JniTypeToken {}
 
-        private ScopedStorageBatchImpl(long nativeScopedBatch) {
+    private static class ScopedStorageBatchImpl implements ScopedStorageBatch {
+        private @Nullable JniUniquePtr<NativeScopedBatchAndroid> mNativeScopedBatch;
+
+        private ScopedStorageBatchImpl(JniUniquePtr<NativeScopedBatchAndroid> nativeScopedBatch) {
             mNativeScopedBatch = nativeScopedBatch;
         }
 
         @Override
         public void close() {
-            assert mNativeScopedBatch != 0;
-            if (mNativeScopedBatch != 0) {
-                TabStateStorageServiceJni.get().commitBatch(mNativeScopedBatch);
-                mNativeScopedBatch = 0;
+            assert mNativeScopedBatch != null;
+            if (mNativeScopedBatch != null) {
+                mNativeScopedBatch.destroy();
+                mNativeScopedBatch = null;
             }
         }
     }
@@ -61,6 +69,20 @@ public class TabStateStorageService {
      */
     public void saveTabData(Tab tab) {
         TabStateStorageServiceJni.get().save(mNativeTabStateStorageService, tab);
+    }
+
+    /**
+     * Saves a tab explicitly with the provided metadata which avoids resolving data via the tab's
+     * parent collection.
+     *
+     * @param windowTag The window tag to save under.
+     * @param isOffTheRecord true if off the record.
+     * @param tab The tab to save.
+     */
+    public void saveTabData(String windowTag, boolean isOffTheRecord, Tab tab) {
+        assert !windowTag.isEmpty();
+        TabStateStorageServiceJni.get()
+                .saveWithMetadata(mNativeTabStateStorageService, windowTag, isOffTheRecord, tab);
     }
 
     /**
@@ -108,6 +130,16 @@ public class TabStateStorageService {
     }
 
     /**
+     * Clears all windows except for those with the provided tags.
+     *
+     * @param windowTags The window tags to keep.
+     */
+    public void clearAllWindowsExcept(List<String> windowTags) {
+        TabStateStorageServiceJni.get()
+                .clearAllWindowsExcept(mNativeTabStateStorageService, windowTags);
+    }
+
+    /**
      * Clears all unused nodes for a given window from persistent storage. Any node that is not a
      * child of the given collection will be deleted.
      *
@@ -118,7 +150,7 @@ public class TabStateStorageService {
     public void clearUnusedNodesForWindow(
             String windowTag,
             boolean isOffTheRecord,
-            @Nullable TabStripCollection tabStripCollection) {
+            @Nullable JniPtr<TabStripCollection> tabStripCollection) {
         if (tabStripCollection != null) {
             TabStateStorageServiceJni.get()
                     .clearUnusedNodesForWindow(
@@ -140,8 +172,8 @@ public class TabStateStorageService {
 
     /** Starts a scoped batch of operations. */
     public ScopedStorageBatch createBatch() {
-        long batchPtr = TabStateStorageServiceJni.get().createBatch(mNativeTabStateStorageService);
-        return new ScopedStorageBatchImpl(batchPtr);
+        return new ScopedStorageBatchImpl(
+                TabStateStorageServiceJni.get().createBatch(mNativeTabStateStorageService));
     }
 
     /**
@@ -180,6 +212,12 @@ public class TabStateStorageService {
 
         void save(long nativeTabStateStorageServiceAndroid, @JniType("TabAndroid*") Tab tab);
 
+        void saveWithMetadata(
+                long nativeTabStateStorageServiceAndroid,
+                @JniType("std::string") String windowTag,
+                boolean isOffTheRecord,
+                @JniType("TabAndroid*") Tab tab);
+
         void loadAllData(
                 long nativeTabStateStorageServiceAndroid,
                 @JniType("std::string") String windowTag,
@@ -190,14 +228,19 @@ public class TabStateStorageService {
                 long nativeTabStateStorageServiceAndroid,
                 @JniType("std::string") String windowTag,
                 boolean isOffTheRecord,
-                Callback<Integer> countCallback);
+                @JniType("base::OnceCallback<void(int)>") Callback<Integer> countCallback);
 
         void clearState(long nativeTabStateStorageServiceAndroid);
 
         void clearWindow(
                 long nativeTabStateStorageServiceAndroid, @JniType("std::string") String windowTag);
 
-        long createBatch(long nativeTabStateStorageServiceAndroid);
+        void clearAllWindowsExcept(
+                long nativeTabStateStorageServiceAndroid,
+                @JniType("std::vector<std::string>") List<String> windowTags);
+
+        JniUniquePtr<NativeScopedBatchAndroid> createBatch(
+                long nativeTabStateStorageServiceAndroid);
 
         void clearWindowWithOtrStatus(
                 long nativeTabStateStorageServiceAndroid,
@@ -208,11 +251,10 @@ public class TabStateStorageService {
                 long nativeTabStateStorageServiceAndroid,
                 @JniType("std::string") String windowTag,
                 boolean isOffTheRecord,
-                @JniType("TabStripCollection*") TabStripCollection tabStripCollection);
+                @JniType("const tabs::TabStripCollection*")
+                        JniPtr<TabStripCollection> tabStripCollection);
 
         void printAll(long nativeTabStateStorageServiceAndroid);
-
-        void commitBatch(long scopedBatchAndroid);
 
         void setKey(
                 long nativeTabStateStorageServiceAndroid,

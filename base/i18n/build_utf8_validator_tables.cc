@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "base/command_line.h"
+#include "base/containers/span.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/logging.h"
@@ -64,19 +65,18 @@ const char kProlog[] =
     "\n"
     "#include \"base/i18n/utf8_validator_tables.h\"\n"
     "\n"
-    "namespace base {\n"
-    "namespace internal {\n"
+    "#include <array>\n"
     "\n"
-    "const uint8_t kUtf8ValidatorTables[] = {\n";
+    "namespace base::internal {\n"
+    "\n"
+    "// clang-format off\n"
+    "const std::array<uint8_t, 168> kUtf8ValidatorTables = {\n";
 
 const char kEpilog[] =
     "};\n"
+    "// clang-format on\n"
     "\n"
-    "const size_t kUtf8ValidatorTablesSize = "
-    "std::size(kUtf8ValidatorTables);\n"
-    "\n"
-    "}  // namespace internal\n"
-    "}  // namespace base\n";
+    "}  // namespace base::internal\n";
 
 // Ranges are inclusive at both ends--they represent [from, to]
 class Range {
@@ -323,7 +323,7 @@ uint8_t MakeState(const StringSet& set,
                        std::end(new_state_initializer));
   const uint8_t new_state_number =
       base::checked_cast<uint8_t>(states->size() - 1);
-  CHECK(state_map->insert(std::make_pair(set, new_state_number)).second);
+  CHECK(state_map->try_emplace(set, new_state_number).second);
   return new_state_number;
 }
 
@@ -331,7 +331,7 @@ std::vector<State> GenerateStates(const PairVector& pairs) {
   // States 0 and 1 are the initial/valid state and invalid state, respectively.
   std::vector<State> states(2, GenerateInvalidState());
   StateMap state_map;
-  state_map.insert(std::make_pair(StringSet(), 0));
+  state_map.try_emplace(StringSet(), 0);
   for (auto it = pairs.begin(); it != pairs.end(); ++it) {
     DCHECK(it->character.empty());
     DCHECK(!it->set.empty());

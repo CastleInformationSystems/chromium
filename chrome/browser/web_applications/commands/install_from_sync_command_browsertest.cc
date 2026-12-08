@@ -15,6 +15,7 @@
 #include "base/test/test_future.h"
 #include "base/threading/thread_restrictions.h"
 #include "chrome/browser/ui/web_applications/web_app_browsertest_base.h"
+#include "chrome/browser/web_applications/model/web_app_icon_types.h"
 #include "chrome/browser/web_applications/mojom/user_display_mode.mojom.h"
 #include "chrome/browser/web_applications/proto/web_app_install_state.pb.h"
 #include "chrome/browser/web_applications/test/web_app_icon_test_utils.h"
@@ -22,7 +23,6 @@
 #include "chrome/browser/web_applications/web_app_helpers.h"
 #include "chrome/browser/web_applications/web_app_icon_generator.h"
 #include "chrome/browser/web_applications/web_app_icon_manager.h"
-#include "chrome/browser/web_applications/web_app_install_info.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_registrar.h"
 #include "chrome/browser/web_applications/web_app_utils.h"
@@ -51,11 +51,11 @@ class InstallFromSyncCommandTest : public WebAppBrowserTestBase {
   ~InstallFromSyncCommandTest() override = default;
 
   GURL GetManifestIcon() {
-    return https_server()->GetURL("/banners/launcher-icon-2x.png");
+    return embedded_https_test_server().GetURL("/banners/launcher-icon-2x.png");
   }
 
   GURL GetTrustedIcon() {
-    return https_server()->GetURL("/banners/image-512px.png");
+    return embedded_https_test_server().GetURL("/banners/image-512px.png");
   }
 
   base::FilePath LoadImageFile() {
@@ -71,10 +71,10 @@ class InstallFromSyncCommandTest : public WebAppBrowserTestBase {
   // Get the primary icon for `app_id` of `size` from the disk.
   SkBitmap GetAppIconOfSize(const webapps::AppId& app_id, int size) {
     WebAppProvider* web_app_provider = WebAppProvider::GetForTest(profile());
-    base::test::TestFuture<SizeToBitmap> test_future;
+    base::test::TestFuture<OrderedSizeToBitmap> test_future;
     web_app_provider->icon_manager().ReadIconAndResize(
         app_id, IconPurpose::ANY, size, test_future.GetCallback());
-    SizeToBitmap bitmaps = test_future.Take();
+    OrderedSizeToBitmap bitmaps = test_future.Take();
     CHECK(bitmaps.contains(size));
     return bitmaps[size];
   }
@@ -98,7 +98,7 @@ class InstallFromSyncCommandTest : public WebAppBrowserTestBase {
 };
 
 IN_PROC_BROWSER_TEST_F(InstallFromSyncCommandTest, SimpleInstall) {
-  GURL test_url = https_server()->GetURL(
+  GURL test_url = embedded_https_test_server().GetURL(
       "/banners/"
       "manifest_test_page.html");
   webapps::AppId id = GenerateAppId(std::nullopt, test_url);
@@ -108,7 +108,7 @@ IN_PROC_BROWSER_TEST_F(InstallFromSyncCommandTest, SimpleInstall) {
   InstallFromSyncCommand::Params params = InstallFromSyncCommand::Params(
       id, GenerateManifestIdFromStartUrlOnly(test_url), /*start_url=*/test_url,
       "Test Title",
-      /*scope=*/https_server()->GetURL("/banners/"),
+      /*scope=*/embedded_https_test_server().GetURL("/banners/"),
       /*theme_color=*/std::nullopt, mojom::UserDisplayMode::kStandalone,
       {apps::IconInfo(GetManifestIcon(), kIconSize)},
       {apps::IconInfo(GetTrustedIcon(), kIconSize)},
@@ -134,11 +134,11 @@ IN_PROC_BROWSER_TEST_F(InstallFromSyncCommandTest, SimpleInstall) {
 }
 
 IN_PROC_BROWSER_TEST_F(InstallFromSyncCommandTest, TwoInstalls) {
-  GURL test_url = https_server()->GetURL(
+  GURL test_url = embedded_https_test_server().GetURL(
       "/banners/"
       "manifest_test_page.html");
   webapps::AppId id = GenerateAppId(std::nullopt, test_url);
-  GURL other_test_url = https_server()->GetURL(
+  GURL other_test_url = embedded_https_test_server().GetURL(
       "/banners/"
       "manifest_no_service_worker.html");
   webapps::AppId other_id = GenerateAppId(std::nullopt, other_test_url);
@@ -150,7 +150,7 @@ IN_PROC_BROWSER_TEST_F(InstallFromSyncCommandTest, TwoInstalls) {
     InstallFromSyncCommand::Params params = InstallFromSyncCommand::Params(
         id, GenerateManifestIdFromStartUrlOnly(test_url),
         /*start_url=*/test_url, "Test Title",
-        /*scope=*/https_server()->GetURL("/banners/"),
+        /*scope=*/embedded_https_test_server().GetURL("/banners/"),
         /*theme_color=*/std::nullopt, mojom::UserDisplayMode::kStandalone,
         {apps::IconInfo(GetManifestIcon(), kIconSize)},
         {apps::IconInfo(GetTrustedIcon(), kIconSize)},
@@ -168,7 +168,7 @@ IN_PROC_BROWSER_TEST_F(InstallFromSyncCommandTest, TwoInstalls) {
     InstallFromSyncCommand::Params params = InstallFromSyncCommand::Params(
         other_id, GenerateManifestIdFromStartUrlOnly(other_test_url),
         /*start_url=*/other_test_url, "Test Title",
-        /*scope=*/https_server()->GetURL("/banners/"),
+        /*scope=*/embedded_https_test_server().GetURL("/banners/"),
         /*theme_color=*/std::nullopt, mojom::UserDisplayMode::kStandalone,
         {apps::IconInfo(GetManifestIcon(), other_icon_size)},
         {apps::IconInfo(GetTrustedIcon(), other_icon_size)},

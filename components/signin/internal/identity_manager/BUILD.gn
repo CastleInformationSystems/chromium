@@ -48,8 +48,6 @@ source_set("identity_manager") {
     "profile_oauth2_token_service_observer.h",
   ]
 
-  configs += [ "//build/config/compiler:wexit_time_destructors" ]
-
   public_deps = [
     ":capabilities",
     "//base",
@@ -64,6 +62,7 @@ source_set("identity_manager") {
 
   deps = [
     "//components/image_fetcher/core",
+    "//components/metrics",
     "//components/prefs",
     "//components/signin/public/identity_manager:tribool",
     "//components/signin/public/webdata",
@@ -102,6 +101,8 @@ source_set("identity_manager") {
     sources += [
       "mutable_profile_oauth2_token_service_delegate.cc",
       "mutable_profile_oauth2_token_service_delegate.h",
+      "oauth2_upgrade_token_flow.cc",
+      "oauth2_upgrade_token_flow.h",
       "token_binding_helper.cc",
       "token_binding_helper.h",
       "token_binding_oauth2_access_token_fetcher.cc",
@@ -174,8 +175,9 @@ source_set("unit_tests") {
     "//base/test:test_support",
     "//components/image_fetcher/core",
     "//components/image_fetcher/core:test_support",
-    "//components/os_crypt/async/browser:key_provider_interface",
-    "//components/os_crypt/async/browser:test_support",
+    "//components/metrics",
+    "//components/os_crypt/browser:key_provider_interface",
+    "//components/os_crypt/browser:test_support",
     "//components/prefs",
     "//components/prefs:test_support",
     "//components/signin/public/base",
@@ -212,6 +214,7 @@ source_set("unit_tests") {
       "//ash/constants",
       "//chromeos/ash/components/account_manager",
       "//components/account_manager_core:test_support",
+      "//components/policy/core/common:common_constants",
     ]
   }
 
@@ -224,12 +227,13 @@ source_set("unit_tests") {
   if (enable_dice_support) {
     sources += [
       "mutable_profile_oauth2_token_service_delegate_unittest.cc",
+      "oauth2_upgrade_token_flow_unittest.cc",
       "token_binding_helper_unittest.cc",
       "token_binding_oauth2_access_token_fetcher_unittest.cc",
     ]
 
     deps += [
-      "//components/os_crypt/async/browser:test_support",
+      "//components/os_crypt/browser:test_support",
       "//components/unexportable_keys",
       "//components/unexportable_keys:test_support",
       "//crypto:test_support",
@@ -269,7 +273,6 @@ static_library("test_support") {
       "test_profile_oauth2_token_service_delegate_chromeos.cc",
       "test_profile_oauth2_token_service_delegate_chromeos.h",
     ]
-    deps = [ "//chromeos/crosapi/mojom" ]
   }
 
   public_deps = [

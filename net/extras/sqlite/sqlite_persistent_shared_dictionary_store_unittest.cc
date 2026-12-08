@@ -5,8 +5,10 @@
 #include "net/extras/sqlite/sqlite_persistent_shared_dictionary_store.h"
 
 #include <optional>
+#include <set>
 #include <tuple>
 
+#include "base/byte_size.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/logging.h"
 #include "base/memory/scoped_refptr.h"
@@ -27,6 +29,7 @@
 #include "sql/test/test_helpers.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 
 using ::testing::ElementsAre;
 using ::testing::ElementsAreArray;
@@ -308,11 +311,12 @@ bool CreateV3Schema(sql::Database* db) {
 }
 
 SQLitePersistentSharedDictionaryStore::RegisterDictionaryResult
-RegisterDictionaryImpl(SQLitePersistentSharedDictionaryStore* store,
-                       const SharedDictionaryIsolationKey& isolation_key,
-                       SharedDictionaryInfo dictionary_info,
-                       uint64_t max_size_per_site = 1000000,
-                       uint64_t max_count_per_site = 1000) {
+RegisterDictionaryImpl(
+    SQLitePersistentSharedDictionaryStore* store,
+    const SharedDictionaryIsolationKey& isolation_key,
+    SharedDictionaryInfo dictionary_info,
+    std::optional<base::ByteSize> max_size_per_site = base::ByteSize(1000000),
+    uint64_t max_count_per_site = 1000) {
   std::optional<SQLitePersistentSharedDictionaryStore::RegisterDictionaryResult>
       result_out;
   base::RunLoop run_loop;
@@ -551,9 +555,9 @@ class SQLitePersistentSharedDictionaryStoreTest : public ::testing::Test,
     return origins;
   }
 
-  std::set<base::UnguessableToken> ClearAllDictionaries() {
+  absl::flat_hash_set<base::UnguessableToken> ClearAllDictionaries() {
     base::RunLoop run_loop;
-    std::set<base::UnguessableToken> tokens;
+    absl::flat_hash_set<base::UnguessableToken> tokens;
     store_->ClearAllDictionaries(base::BindLambdaForTesting(
         [&](SQLitePersistentSharedDictionaryStore::UnguessableTokenSetOrError
                 result) {
@@ -565,12 +569,12 @@ class SQLitePersistentSharedDictionaryStoreTest : public ::testing::Test,
     return tokens;
   }
 
-  std::set<base::UnguessableToken> ClearDictionaries(
+  absl::flat_hash_set<base::UnguessableToken> ClearDictionaries(
       const base::Time start_time,
       const base::Time end_time,
       base::RepeatingCallback<bool(const GURL&)> url_matcher) {
     base::RunLoop run_loop;
-    std::set<base::UnguessableToken> tokens;
+    absl::flat_hash_set<base::UnguessableToken> tokens;
     store_->ClearDictionaries(
         start_time, end_time, std::move(url_matcher),
         base::BindLambdaForTesting([&](SQLitePersistentSharedDictionaryStore::
@@ -583,10 +587,10 @@ class SQLitePersistentSharedDictionaryStoreTest : public ::testing::Test,
     return tokens;
   }
 
-  std::set<base::UnguessableToken> ClearDictionariesForIsolationKey(
+  absl::flat_hash_set<base::UnguessableToken> ClearDictionariesForIsolationKey(
       const SharedDictionaryIsolationKey& isolation_key) {
     base::RunLoop run_loop;
-    std::set<base::UnguessableToken> tokens;
+    absl::flat_hash_set<base::UnguessableToken> tokens;
     store_->ClearDictionariesForIsolationKey(
         isolation_key,
         base::BindLambdaForTesting([&](SQLitePersistentSharedDictionaryStore::
@@ -599,10 +603,10 @@ class SQLitePersistentSharedDictionaryStoreTest : public ::testing::Test,
     return tokens;
   }
 
-  std::set<base::UnguessableToken> DeleteExpiredDictionaries(
+  absl::flat_hash_set<base::UnguessableToken> DeleteExpiredDictionaries(
       const base::Time now) {
     base::RunLoop run_loop;
-    std::set<base::UnguessableToken> tokens;
+    absl::flat_hash_set<base::UnguessableToken> tokens;
     store_->DeleteExpiredDictionaries(
         now,
         base::BindLambdaForTesting([&](SQLitePersistentSharedDictionaryStore::
@@ -615,13 +619,13 @@ class SQLitePersistentSharedDictionaryStoreTest : public ::testing::Test,
     return tokens;
   }
 
-  std::set<base::UnguessableToken> ProcessEviction(
-      uint64_t cache_max_size,
-      uint64_t size_low_watermark,
+  absl::flat_hash_set<base::UnguessableToken> ProcessEviction(
+      std::optional<base::ByteSize> cache_max_size,
+      std::optional<base::ByteSize> size_low_watermark,
       uint64_t cache_max_count,
       uint64_t count_low_watermark) {
     base::RunLoop run_loop;
-    std::set<base::UnguessableToken> tokens;
+    absl::flat_hash_set<base::UnguessableToken> tokens;
     store_->ProcessEviction(
         cache_max_size, size_low_watermark, cache_max_count,
         count_low_watermark,
@@ -635,9 +639,9 @@ class SQLitePersistentSharedDictionaryStoreTest : public ::testing::Test,
     return tokens;
   }
 
-  std::set<base::UnguessableToken> GetAllDiskCacheKeyTokens() {
+  absl::flat_hash_set<base::UnguessableToken> GetAllDiskCacheKeyTokens() {
     base::RunLoop run_loop;
-    std::set<base::UnguessableToken> tokens;
+    absl::flat_hash_set<base::UnguessableToken> tokens;
     store_->GetAllDiskCacheKeyTokens(base::BindLambdaForTesting(
         [&](SQLitePersistentSharedDictionaryStore::UnguessableTokenSetOrError
                 result) {
@@ -651,7 +655,7 @@ class SQLitePersistentSharedDictionaryStoreTest : public ::testing::Test,
 
   SQLitePersistentSharedDictionaryStore::Error
   DeleteDictionariesByDiskCacheKeyTokens(
-      std::set<base::UnguessableToken> disk_cache_key_tokens) {
+      absl::flat_hash_set<base::UnguessableToken> disk_cache_key_tokens) {
     base::RunLoop run_loop;
     SQLitePersistentSharedDictionaryStore::Error error_out;
     store_->DeleteDictionariesByDiskCacheKeyTokens(
@@ -862,7 +866,7 @@ void SQLitePersistentSharedDictionaryStoreTest::RunMultipleDictionariesTest(
   base::Time latest_response_time = std::max(dictionary_info1.response_time(),
                                              dictionary_info2.response_time());
 
-  std::set<base::UnguessableToken> registered_tokens;
+  absl::flat_hash_set<base::UnguessableToken> registered_tokens;
 
   if (isolation_key1 == isolation_key2) {
     if (expect_merged) {
@@ -1127,7 +1131,8 @@ void SQLitePersistentSharedDictionaryStoreTest::
   CreateStore();
   base::RunLoop run_loop;
   store_->RegisterDictionary(
-      isolation_key_, dictionary_info_, /*max_size_per_site=*/1000000,
+      isolation_key_, dictionary_info_,
+      /*max_size_per_site=*/base::ByteSize(1000000),
       /*max_count_per_site=*/1000,
       base::BindLambdaForTesting(
           [&](SQLitePersistentSharedDictionaryStore::
@@ -1203,7 +1208,8 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest,
   // Register the dictionary which size is dictionary_info_.size() + 1.
   base::RunLoop run_loop;
   store_->RegisterDictionary(
-      isolation_key_, dictionary_info, /*max_size_per_site=*/1000000,
+      isolation_key_, dictionary_info,
+      /*max_size_per_site=*/base::ByteSize(1000000),
       /*max_count_per_site=*/1000,
       base::BindLambdaForTesting(
           [&](SQLitePersistentSharedDictionaryStore::
@@ -1228,7 +1234,7 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest,
 TEST_F(SQLitePersistentSharedDictionaryStoreTest,
        RegisterDictionaryErrorTooBigDictionary) {
   CreateStore();
-  uint64_t max_size_per_site = 10000;
+  const base::ByteSize max_size_per_site = base::ByteSize(10000);
   base::RunLoop run_loop;
   store_->RegisterDictionary(
       isolation_key_,
@@ -1238,7 +1244,8 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest,
           /*expiration*/ base::Seconds(100), "/pattern*",
           /*match_dest_string=*/"", /*id=*/"",
           /*last_used_time*/ base::Time::Now(),
-          /*size=*/max_size_per_site + 1, SHA256HashValue({{0x00, 0x01}}),
+          /*size=*/max_size_per_site.InBytes() + 1,
+          SHA256HashValue({{0x00, 0x01}}),
           /*disk_cache_key_token=*/base::UnguessableToken::Create(),
           /*primary_key_in_database=*/std::nullopt),
       max_size_per_site,
@@ -1260,7 +1267,7 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest,
        RegisterDictionaryPerSiteEvictionWhenExceededSizeLimit) {
   CreateStore();
 
-  uint64_t max_size_per_site = 10000;
+  const base::ByteSize max_size_per_site = base::ByteSize(10000);
   uint64_t max_count_per_site = 100;
 
   auto isolation_key1 = CreateIsolationKey("https://origin1.test",
@@ -1271,7 +1278,7 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest,
       /*expiration*/ base::Seconds(100), "/pattern*", /*match_dest_string=*/"",
       /*id=*/"",
       /*last_used_time*/ base::Time::Now(),
-      /*size=*/max_size_per_site, SHA256HashValue({{0x00, 0x01}}),
+      /*size=*/max_size_per_site.InBytes(), SHA256HashValue({{0x00, 0x01}}),
       /*disk_cache_key_token=*/base::UnguessableToken::Create(),
       /*primary_key_in_database=*/std::nullopt);
   auto result1 = RegisterDictionaryImpl(store_.get(), isolation_key1, dict1,
@@ -1291,7 +1298,8 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest,
       /*expiration*/ base::Seconds(100), "/pattern*", /*match_dest_string=*/"",
       /*id=*/"",
       /*last_used_time*/ base::Time::Now(),
-      /*size=*/max_size_per_site / 2, SHA256HashValue({{0x00, 0x02}}),
+      /*size=*/(max_size_per_site / 2).InBytes(),
+      SHA256HashValue({{0x00, 0x02}}),
       /*disk_cache_key_token=*/base::UnguessableToken::Create(),
       /*primary_key_in_database=*/std::nullopt);
   auto result2 = RegisterDictionaryImpl(store_.get(), isolation_key2, dict2,
@@ -1310,7 +1318,8 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest,
       /*expiration*/ base::Seconds(100), "/pattern*", /*match_dest_string=*/"",
       /*id=*/"",
       /*last_used_time*/ base::Time::Now(),
-      /*size=*/max_size_per_site / 2, SHA256HashValue({{0x00, 0x03}}),
+      /*size=*/(max_size_per_site / 2).InBytes(),
+      SHA256HashValue({{0x00, 0x03}}),
       /*disk_cache_key_token=*/base::UnguessableToken::Create(),
       /*primary_key_in_database=*/std::nullopt);
   auto result3 = RegisterDictionaryImpl(store_.get(), isolation_key2, dict3,
@@ -1343,7 +1352,7 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest,
   // dict2.size() + dict3.size() + dict4.size() exceeds `max_size_per_site`. So
   // the oldest dictionary `dict2` must be evicted.
   EXPECT_THAT(result4.evicted_disk_cache_key_tokens(),
-              ElementsAreArray({dict2.disk_cache_key_token()}));
+              UnorderedElementsAreArray({dict2.disk_cache_key_token()}));
   EXPECT_THAT(GetAllDictionaries(),
               ElementsAre(Pair(isolation_key1, ElementsAreArray({dict1})),
                           Pair(isolation_key2, ElementsAreArray({dict3})),
@@ -1356,7 +1365,7 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest,
        RegisterDictionaryPerSiteEvictionWhenExceededCountLimit) {
   CreateStore();
 
-  uint64_t max_size_per_site = 10000;
+  const base::ByteSize max_size_per_site = base::ByteSize(10000);
   uint64_t max_count_per_site = 2;
 
   auto isolation_key1 = CreateIsolationKey("https://origin1.test",
@@ -1439,7 +1448,7 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest,
   // The dictionary count on "https://top-frame-site2.test" exceeds
   // `max_count_per_site`. So the oldest dictionary `dict2` must be evicted.
   EXPECT_THAT(result4.evicted_disk_cache_key_tokens(),
-              ElementsAreArray({dict2.disk_cache_key_token()}));
+              UnorderedElementsAreArray({dict2.disk_cache_key_token()}));
   EXPECT_THAT(GetAllDictionaries(),
               ElementsAre(Pair(isolation_key1, ElementsAreArray({dict1})),
                           Pair(isolation_key2, ElementsAreArray({dict3})),
@@ -1453,7 +1462,7 @@ TEST_F(
     RegisterDictionaryPerSiteEvictionWhenExceededCountLimitWithoutSizeLimit) {
   CreateStore();
 
-  uint64_t max_size_per_site = 0;
+  std::optional<base::ByteSize> max_size_per_site = std::nullopt;
   uint64_t max_count_per_site = 2;
 
   auto isolation_key1 = CreateIsolationKey("https://origin1.test",
@@ -1536,7 +1545,7 @@ TEST_F(
   // The dictionary count on "https://top-frame-site2.test" exceeds
   // `max_count_per_site`. So the oldest dictionary `dict2` must be evicted.
   EXPECT_THAT(result4.evicted_disk_cache_key_tokens(),
-              ElementsAreArray({dict2.disk_cache_key_token()}));
+              UnorderedElementsAreArray({dict2.disk_cache_key_token()}));
   EXPECT_THAT(GetAllDictionaries(),
               ElementsAre(Pair(isolation_key1, ElementsAreArray({dict1})),
                           Pair(isolation_key2, ElementsAreArray({dict3})),
@@ -1549,7 +1558,7 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest,
        RegisterDictionaryPerSiteEvictionWhenExceededBothSizeAndCountLimit) {
   CreateStore();
 
-  uint64_t max_size_per_site = 800;
+  const base::ByteSize max_size_per_site = base::ByteSize(800);
   uint64_t max_count_per_site = 2;
 
   auto isolation_key1 = CreateIsolationKey("https://origin1.test",
@@ -2010,7 +2019,8 @@ void SQLitePersistentSharedDictionaryStoreTest::RunProcessEvictionFailureTest(
   CreateStore();
   base::RunLoop run_loop;
   store_->ProcessEviction(
-      /*cache_max_size=*/1, /*size_low_watermark=*/1,
+      /*cache_max_size=*/base::ByteSize(1),
+      /*size_low_watermark=*/base::ByteSize(1),
       /*cache_max_count=*/1, /*count_low_watermark=*/1,
       base::BindLambdaForTesting(
           [&](SQLitePersistentSharedDictionaryStore::UnguessableTokenSetOrError
@@ -2076,7 +2086,8 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest,
       UnorderedElementsAreArray({dictionary_info_.disk_cache_key_token()}));
   // So ProcessEviction() should succeed.
   EXPECT_TRUE(ProcessEviction(
-                  /*cache_max_size=*/1, /*size_low_watermark=*/1,
+                  /*cache_max_size=*/base::ByteSize(1),
+                  /*size_low_watermark=*/base::ByteSize(1),
                   /*cache_max_count=*/1, /*count_low_watermark=*/1)
                   .empty());
 }
@@ -2295,7 +2306,7 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest,
   CreateStore();
   store_->RegisterDictionary(
       isolation_key_, dictionary_info_,
-      /*max_size_per_site=*/1000000,
+      /*max_size_per_site=*/base::ByteSize(1000000),
       /*max_count_per_site=*/1000,
       base::BindLambdaForTesting(
           [](SQLitePersistentSharedDictionaryStore::
@@ -2430,7 +2441,7 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest, ClearDictionaries) {
                                 base::RepeatingCallback<bool(const GURL&)>())
                   .empty());
 
-  std::set<base::UnguessableToken> tokens =
+  absl::flat_hash_set<base::UnguessableToken> tokens =
       ClearDictionaries(base::Time::Now() - base::Seconds(3),
                         base::Time::Now() - base::Seconds(1),
                         base::RepeatingCallback<bool(const GURL&)>());
@@ -2542,13 +2553,13 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest,
                    GURL("https://c2.example/"), GURL("https://c3.example/")}));
 
   // Deletes dict3.
-  std::set<base::UnguessableToken> tokens =
+  absl::flat_hash_set<base::UnguessableToken> tokens =
       ClearDictionaries(base::Time::Now() - base::Seconds(3),
                         base::Time::Now() - base::Seconds(1),
                         base::BindRepeating([](const GURL& url) {
                           return url == GURL("https://c3.example/");
                         }));
-  EXPECT_THAT(tokens, ElementsAreArray({token3}));
+  EXPECT_THAT(tokens, UnorderedElementsAreArray({token3}));
 
   // Check the remaining dictionaries.
   EXPECT_THAT(GetAllDictionaries(),
@@ -2642,7 +2653,7 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest,
 
   // Deletes dictionaries for `isolation_key1`.
   EXPECT_THAT(ClearDictionariesForIsolationKey(isolation_key1),
-              ElementsAreArray({token1}));
+              UnorderedElementsAreArray({token1}));
 
   // Check the remaining dictionaries.
   EXPECT_THAT(GetAllDictionaries(),
@@ -2775,7 +2786,7 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest, DeleteExpiredDictionaries) {
   // No matching dictionaries to be deleted.
   EXPECT_TRUE(DeleteExpiredDictionaries(now + base::Seconds(99)).empty());
 
-  std::set<base::UnguessableToken> tokens =
+  absl::flat_hash_set<base::UnguessableToken> tokens =
       DeleteExpiredDictionaries(now + base::Seconds(100));
   // The dict1 and dict2 must be deleted.
   EXPECT_THAT(tokens, UnorderedElementsAreArray({token1, token2}));
@@ -2800,7 +2811,9 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest, ProcessEvictionNotExceeded) {
   //   dict2: size=3000 last_used_time=now+4
 
   // No matching dictionaries to be deleted.
-  EXPECT_TRUE(ProcessEviction(16000, 15000, 10, 9).empty());
+  EXPECT_TRUE(
+      ProcessEviction(base::ByteSize(16000), base::ByteSize(15000), 10, 9)
+          .empty());
   // Check the remaining dictionaries.
   EXPECT_THAT(
       GetAllDictionaries(),
@@ -2822,8 +2835,8 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest, ProcessEvictionSizeExceeded) {
   //   dict4: size=7000 last_used_time=now+3
   //   dict2: size=3000 last_used_time=now+4
 
-  std::set<base::UnguessableToken> tokens =
-      ProcessEviction(15000, 10000, 10, 9);
+  absl::flat_hash_set<base::UnguessableToken> tokens =
+      ProcessEviction(base::ByteSize(15000), base::ByteSize(10000), 10, 9);
   // The dict1 and dict3 must be deleted.
   EXPECT_THAT(tokens,
               UnorderedElementsAreArray({dict1.disk_cache_key_token(),
@@ -2848,8 +2861,8 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest,
   //   dict4: size=7000 last_used_time=now+3
   //   dict2: size=3000 last_used_time=now+4
 
-  std::set<base::UnguessableToken> tokens =
-      ProcessEviction(15000, 10000, 10, 1);
+  absl::flat_hash_set<base::UnguessableToken> tokens =
+      ProcessEviction(base::ByteSize(15000), base::ByteSize(10000), 10, 1);
   // The dict1 and dict3 and dict4 must be deleted.
   EXPECT_THAT(tokens,
               UnorderedElementsAreArray({dict1.disk_cache_key_token(),
@@ -2876,7 +2889,8 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest,
   //   dict4: size=7000 last_used_time=now+3
   //   dict2: size=3000 last_used_time=now+4
 
-  std::set<base::UnguessableToken> tokens = ProcessEviction(20000, 20000, 3, 2);
+  absl::flat_hash_set<base::UnguessableToken> tokens =
+      ProcessEviction(base::ByteSize(20000), base::ByteSize(20000), 3, 2);
   // The dict1 and dict3 must be deleted.
   EXPECT_THAT(tokens,
               UnorderedElementsAreArray({dict1.disk_cache_key_token(),
@@ -2902,7 +2916,8 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest,
   //   dict4: size=7000 last_used_time=now+3
   //   dict2: size=3000 last_used_time=now+4
 
-  std::set<base::UnguessableToken> tokens = ProcessEviction(20000, 3000, 3, 2);
+  absl::flat_hash_set<base::UnguessableToken> tokens =
+      ProcessEviction(base::ByteSize(20000), base::ByteSize(3000), 3, 2);
   // The dict1 and dict3 and dict4 must be deleted.
   EXPECT_THAT(tokens,
               UnorderedElementsAreArray({dict1.disk_cache_key_token(),
@@ -2916,7 +2931,8 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest,
   EXPECT_EQ(dict2.size(), GetTotalDictionarySize());
 }
 
-TEST_F(SQLitePersistentSharedDictionaryStoreTest, ProcessEvictionZeroMaxSize) {
+TEST_F(SQLitePersistentSharedDictionaryStoreTest,
+       ProcessEvictionUnlimitedMaxSize) {
   CreateStore();
 
   auto [dict1, dict2, dict3, dict4] =
@@ -2928,9 +2944,10 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest, ProcessEvictionZeroMaxSize) {
   //   dict4: size=7000 last_used_time=now+3
   //   dict2: size=3000 last_used_time=now+4
 
-  EXPECT_TRUE(ProcessEviction(0, 0, 4, 2).empty());
+  EXPECT_TRUE(ProcessEviction(std::nullopt, std::nullopt, 4, 2).empty());
 
-  std::set<base::UnguessableToken> tokens = ProcessEviction(0, 0, 3, 2);
+  absl::flat_hash_set<base::UnguessableToken> tokens =
+      ProcessEviction(std::nullopt, std::nullopt, 3, 2);
   // The dict1 and dict3 and dict4 must be deleted.
   EXPECT_THAT(tokens,
               UnorderedElementsAreArray({dict1.disk_cache_key_token(),
@@ -2941,6 +2958,25 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest, ProcessEvictionZeroMaxSize) {
                                UnorderedElementsAreArray({dict2, dict4}))));
   // Check the total size of remaining dictionaries.
   EXPECT_EQ(dict2.size() + dict4.size(), GetTotalDictionarySize());
+}
+
+TEST_F(SQLitePersistentSharedDictionaryStoreTest, ProcessEvictionZeroMaxSize) {
+  CreateStore();
+
+  auto [dict1, dict2, dict3, dict4] =
+      RegisterSharedDictionariesForProcessEvictionTest(store_.get(),
+                                                       isolation_key_);
+  // Evict with cache_max_size = 0 bytes (which should delete all dictionaries).
+  absl::flat_hash_set<base::UnguessableToken> tokens = ProcessEviction(
+      /*cache_max_size=*/base::ByteSize(0),
+      /*size_low_watermark=*/base::ByteSize(0), 4, 4);
+  EXPECT_THAT(
+      tokens,
+      UnorderedElementsAreArray(
+          {dict1.disk_cache_key_token(), dict2.disk_cache_key_token(),
+           dict3.disk_cache_key_token(), dict4.disk_cache_key_token()}));
+  EXPECT_TRUE(GetAllDictionaries().empty());
+  EXPECT_EQ(0u, GetTotalDictionarySize());
 }
 
 TEST_F(SQLitePersistentSharedDictionaryStoreTest, ProcessEvictionDeletesAll) {
@@ -2977,7 +3013,8 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest, ProcessEvictionDeletesAll) {
   //   dict1: size=1000 last_used_time=now
   //   dict2: size=3000 last_used_time=now+1
 
-  std::set<base::UnguessableToken> tokens = ProcessEviction(1000, 900, 10, 9);
+  absl::flat_hash_set<base::UnguessableToken> tokens =
+      ProcessEviction(base::ByteSize(1000), base::ByteSize(900), 10, 9);
   // The dict1 and dict2 must be deleted.
   EXPECT_THAT(tokens, UnorderedElementsAreArray({token1, token2}));
 
@@ -3004,7 +3041,7 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest, GetAllDiskCacheKeyTokens) {
       /*primary_key_in_database=*/std::nullopt);
   RegisterDictionary(isolation_key_, dict1);
 
-  EXPECT_THAT(GetAllDiskCacheKeyTokens(), ElementsAreArray({token1}));
+  EXPECT_THAT(GetAllDiskCacheKeyTokens(), UnorderedElementsAreArray({token1}));
 
   auto token2 = base::UnguessableToken::Create();
   SharedDictionaryInfo dict2 = SharedDictionaryInfo(
@@ -3042,7 +3079,7 @@ TEST_F(SQLitePersistentSharedDictionaryStoreTest,
   auto result1 = RegisterDictionary(isolation_key_, dict1);
   dict1.set_primary_key_in_database(result1.primary_key_in_database());
 
-  EXPECT_THAT(GetAllDiskCacheKeyTokens(), ElementsAreArray({token1}));
+  EXPECT_THAT(GetAllDiskCacheKeyTokens(), UnorderedElementsAreArray({token1}));
 
   auto token2 = base::UnguessableToken::Create();
   SharedDictionaryInfo dict2 = SharedDictionaryInfo(

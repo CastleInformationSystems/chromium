@@ -16,14 +16,12 @@ import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.annotation.Config;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.chrome.browser.partnercustomizations.PartnerBrowserCustomizations;
 
 /** Unit tests for PartnerBookmarksReader. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 public class PartnerBookmarksReaderTest {
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
@@ -111,7 +109,6 @@ public class PartnerBookmarksReaderTest {
 
     @Test
     public void partnerBookmarksCreationComplete_NotCalledWithoutBrowserCustomizations() {
-
         PartnerBookmarksReader reader =
                 createPartnerBookmarksReader(
                         /* browserCustomizationsInitialized= */ true,
@@ -157,5 +154,54 @@ public class PartnerBookmarksReaderTest {
         mBrowserCustomizationsInitCallback.getValue().run();
 
         Mockito.verify(mJniMock).partnerBookmarksCreationComplete(Mockito.anyLong());
+    }
+
+    @Test
+    public void shutDown_Called_WithBookmarksFirstThenCustomizations() {
+        PartnerBookmarksReader reader =
+                createPartnerBookmarksReader(
+                        /* browserCustomizationsInitialized= */ true,
+                        /* hasNullNativePointer= */ false);
+        Mockito.when(mBrowserCustomizations.isBookmarksEditingDisabled()).thenReturn(false);
+        reader.onBookmarksRead();
+        mBrowserCustomizationsInitCallback.getValue().run();
+
+        Mockito.verify(mJniMock, Mockito.times(1))
+                .destroy(PartnerBookmarksReader.NULL_NATIVE_POINTER + 1);
+    }
+
+    @Test
+    public void shutDown_Called_WithCustomizationsFirstThenBookmarks() {
+        PartnerBookmarksReader reader =
+                createPartnerBookmarksReader(
+                        /* browserCustomizationsInitialized= */ true,
+                        /* hasNullNativePointer= */ false);
+        Mockito.when(mBrowserCustomizations.isBookmarksEditingDisabled()).thenReturn(false);
+        mBrowserCustomizationsInitCallback.getValue().run();
+        reader.onBookmarksRead();
+
+        Mockito.verify(mJniMock, Mockito.times(1))
+                .destroy(PartnerBookmarksReader.NULL_NATIVE_POINTER + 1);
+    }
+
+    @Test
+    public void shutDown_NotCalled_WithoutBookmarksRead() {
+        createPartnerBookmarksReader(
+                /* browserCustomizationsInitialized= */ true, /* hasNullNativePointer= */ false);
+        Mockito.when(mBrowserCustomizations.isBookmarksEditingDisabled()).thenReturn(false);
+        mBrowserCustomizationsInitCallback.getValue().run();
+
+        Mockito.verify(mJniMock, Mockito.never()).destroy(Mockito.anyLong());
+    }
+
+    @Test
+    public void shutDown_NotCalled_WithoutBrowserCustomizations() {
+        PartnerBookmarksReader reader =
+                createPartnerBookmarksReader(
+                        /* browserCustomizationsInitialized= */ true,
+                        /* hasNullNativePointer= */ false);
+        reader.onBookmarksRead();
+
+        Mockito.verify(mJniMock, Mockito.never()).destroy(Mockito.anyLong());
     }
 }

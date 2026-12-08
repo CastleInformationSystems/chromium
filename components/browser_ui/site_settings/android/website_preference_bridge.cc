@@ -26,6 +26,7 @@
 #include "base/notreached.h"
 #include "base/strings/string_util.h"
 #include "components/browser_ui/site_settings/android/site_settings_jni_headers/GeolocationSetting_jni.h"
+#include "components/browser_ui/site_settings/android/site_settings_jni_headers/PermissionSetting_jni.h"
 #include "components/browser_ui/site_settings/android/storage_info_fetcher.h"
 #include "components/browser_ui/site_settings/android/website_preference_bridge_util.h"
 #include "components/browsing_data/content/cookie_helper.h"
@@ -34,6 +35,7 @@
 #include "components/content_settings/browser/ui/cookie_controls_util.h"
 #include "components/content_settings/core/browser/content_settings_registry.h"
 #include "components/content_settings/core/browser/content_settings_uma_util.h"
+#include "components/content_settings/core/browser/content_settings_utils.h"
 #include "components/content_settings/core/browser/cookie_settings.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/content_settings/core/browser/permission_settings_registry.h"
@@ -89,10 +91,39 @@ using content_settings::ToPermissionOption;
 using permissions::PermissionActionsHistory;
 using permissions::PermissionDecisionAutoBlocker;
 
+namespace jni_zero {
+
+template <>
+GeolocationSetting FromJniType<GeolocationSetting>(
+    JNIEnv* env,
+    const JavaRef<jobject>& input) {
+  return GeolocationSetting{
+      .approximate = ToPermissionOption(static_cast<ContentSetting>(
+          Java_GeolocationSetting_approximate(env, input))),
+      .precise = ToPermissionOption(static_cast<ContentSetting>(
+          Java_GeolocationSetting_precise(env, input))),
+  };
+}
+
+template <>
+ScopedJavaLocalRef<jobject> ToJniType<GeolocationSetting>(
+    JNIEnv* env,
+    const GeolocationSetting& input) {
+  return Java_GeolocationSetting_Constructor(
+      env, ToContentSetting(input.approximate),
+      ToContentSetting(input.precise));
+}
+
+}  // namespace jni_zero
+
 namespace {
 
 const char kHttpPortSuffix[] = ":80";
 const char kHttpsPortSuffix[] = ":443";
+const char kExtensionSlashSuffix[] = "/";
+constexpr char kHttpsPrefix[] = "https://";
+constexpr char kHttpPrefix[] = "http://";
+constexpr char kExtensionPrefix[] = "chrome-extension://";
 
 BrowserContext* unwrap(const JavaRef<jobject>& jbrowser_context_handle) {
   return content::BrowserContextFromJavaHandle(jbrowser_context_handle);
@@ -141,18 +172,24 @@ ScopedJavaLocalRef<jstring> ConvertOriginToJavaString(
   // HostContentSettingsMap: once to get all the 'interesting' hosts, and once
   // (on SingleWebsitePreferences) to find permission patterns which match
   // each of these hosts.
-  if (base::StartsWith(origin, url::kHttpsScheme,
+  if (base::StartsWith(origin, kHttpsPrefix,
                        base::CompareCase::INSENSITIVE_ASCII) &&
       base::EndsWith(origin, kHttpsPortSuffix,
                      base::CompareCase::INSENSITIVE_ASCII)) {
     return ConvertUTF8ToJavaString(
         env, origin.substr(0, origin.size() - strlen(kHttpsPortSuffix)));
-  } else if (base::StartsWith(origin, url::kHttpScheme,
+  } else if (base::StartsWith(origin, kHttpPrefix,
                               base::CompareCase::INSENSITIVE_ASCII) &&
              base::EndsWith(origin, kHttpPortSuffix,
                             base::CompareCase::INSENSITIVE_ASCII)) {
     return ConvertUTF8ToJavaString(
         env, origin.substr(0, origin.size() - strlen(kHttpPortSuffix)));
+  } else if (base::StartsWith(origin, kExtensionPrefix,
+                              base::CompareCase::INSENSITIVE_ASCII) &&
+             base::EndsWith(origin, kExtensionSlashSuffix,
+                            base::CompareCase::INSENSITIVE_ASCII)) {
+    return ConvertUTF8ToJavaString(
+        env, origin.substr(0, origin.size() - strlen(kExtensionSlashSuffix)));
   } else {
     return ConvertUTF8ToJavaString(env, origin);
   }
@@ -164,8 +201,7 @@ typedef void (*InfoListInsertionFunction)(
     const base::android::JavaRef<jobject>&,
     const base::android::JavaRef<jstring>&,
     const base::android::JavaRef<jstring>&,
-    bool,
-    JniIntWrapper);
+    bool);
 
 void GetOrigins(JNIEnv* env,
                 const JavaRef<jobject>& jbrowser_context_handle,
@@ -207,8 +243,7 @@ void GetOrigins(JNIEnv* env,
     seen_origins.push_back(origin);
     insertionFunc(env, static_cast<int>(content_type), list,
                   ConvertOriginToJavaString(env, origin), jembedder,
-                  /*is_embargoed=*/false,
-                  static_cast<int>(settings_it.metadata.session_model()));
+                  /*is_embargoed=*/false);
   }
 
   // Add any origins which have a default content setting value (thus skipped
@@ -230,7 +265,7 @@ void GetOrigins(JNIEnv* env,
       seen_origins.push_back(origin);
       insertionFunc(env, static_cast<int>(content_type), list,
                     ConvertOriginToJavaString(env, origin), jembedder,
-                    /*is_embargoed=*/true, /*is_one_time=*/false);
+                    /*is_embargoed=*/true);
     }
   }
 }
@@ -239,14 +274,18 @@ PermissionSetting GetPermissionSettingWithEmbargo(
     BrowserContext* browser_context,
     ContentSettingsType type,
     GURL origin_url,
-    GURL embedder_url) {
-  content_settings::SettingInfo info;
+    GURL embedder_url,
+    content_settings::SettingInfo* info = nullptr) {
+  content_settings::SettingInfo local_info;
+  if (!info) {
+    info = &local_info;
+  }
   PermissionSetting setting =
       GetHostContentSettingsMap(browser_context)
-          ->GetPermissionSetting(origin_url, embedder_url, type, &info);
+          ->GetPermissionSetting(origin_url, embedder_url, type, info);
 
   if (PermissionDecisionAutoBlocker::IsEnabledForContentSetting(type) &&
-      info.source == content_settings::SettingSource::kUser) {
+      info->source == content_settings::SettingSource::kUser) {
     if (GetPermissionDecisionAutoBlocker(browser_context)
             ->IsEmbargoed(origin_url, type)) {
       auto* permission_info =
@@ -254,31 +293,6 @@ PermissionSetting GetPermissionSettingWithEmbargo(
       setting = permission_info->delegate().ApplyPermissionEmbargo(setting);
     }
   }
-  return setting;
-}
-
-ContentSetting GetPermissionSettingForOrigin(
-    JNIEnv* env,
-    const JavaRef<jobject>& jbrowser_context_handle,
-    ContentSettingsType content_type,
-    const base::android::JavaRef<jstring>& origin,
-    const base::android::JavaRef<jstring>& embedder) {
-  GURL requesting_origin(ConvertJavaStringToUTF8(env, origin));
-  std::string embedder_str = ConvertJavaStringToUTF8(env, embedder);
-  GURL embedding_origin;
-  // TODO(raymes): This check to see if '*' is the embedder is a hack that fixes
-  // crbug.com/738377. In general querying the settings for patterns is broken
-  // and needs to be fixed. See crbug.com/738757.
-  if (embedder_str == "*") {
-    embedding_origin = requesting_origin;
-  } else {
-    embedding_origin = GURL(embedder_str);
-  }
-
-  ContentSetting setting =
-      std::get<ContentSetting>(GetPermissionSettingWithEmbargo(
-          unwrap(jbrowser_context_handle), content_type, requesting_origin,
-          embedding_origin));
   return setting;
 }
 
@@ -365,6 +379,24 @@ bool IsContentSettingUserModifiable(
   return provider >= content_settings::ProviderType::kPrefProvider;
 }
 
+void SetEphemeralGrantForTesting(  // IN-TEST
+    JNIEnv* env,
+    const JavaRef<jobject>& jbrowser_context_handle,
+    ContentSettingsType content_settings_type,
+    const JavaRef<jobject>& jprimary_url,
+    const JavaRef<jobject>& jsecondary_url,
+    const PermissionSetting& setting) {
+  BrowserContext* browser_context = unwrap(jbrowser_context_handle);
+  content_settings::ContentSettingConstraints constraints;
+  constraints.set_session_model(
+      content_settings::mojom::SessionModel::ONE_TIME);
+  GetHostContentSettingsMap(browser_context)
+      ->SetPermissionSettingDefaultScope(
+          url::GURLAndroid::ToNativeGURL(env, jprimary_url),
+          url::GURLAndroid::ToNativeGURL(env, jsecondary_url),
+          content_settings_type, setting, constraints);
+}
+
 }  // anonymous namespace
 
 static bool JNI_WebsitePreferenceBridge_IsNotificationEmbargoedForOrigin(
@@ -430,7 +462,8 @@ static void JNI_WebsitePreferenceBridge_ReportNotificationRevokedForOrigin(
       url.DeprecatedGetOriginAsURL(), unwrap(jbrowser_context_handle));
 }
 
-static int32_t JNI_WebsitePreferenceBridge_GetPermissionSettingForOrigin(
+static ScopedJavaLocalRef<jobject>
+JNI_WebsitePreferenceBridge_GetPermissionSettingWithEmbargo(
     JNIEnv* env,
     const JavaRef<jobject>& jbrowser_context_handle,
     int32_t content_settings_type,
@@ -438,10 +471,36 @@ static int32_t JNI_WebsitePreferenceBridge_GetPermissionSettingForOrigin(
     const JavaRef<jstring>& embedder) {
   ContentSettingsType type =
       static_cast<ContentSettingsType>(content_settings_type);
-  CHECK(content_settings::ContentSettingsRegistry::GetInstance()->Get(type))
+  CHECK(content_settings::PermissionSettingsRegistry::GetInstance()->Get(type))
       << type;
-  return GetPermissionSettingForOrigin(env, jbrowser_context_handle, type,
-                                       origin, embedder);
+
+  GURL requesting_origin(ConvertJavaStringToUTF8(env, origin));
+  std::string embedder_str = ConvertJavaStringToUTF8(env, embedder);
+  GURL embedding_origin =
+      (embedder_str == "*") ? requesting_origin : GURL(embedder_str);
+
+  content_settings::SettingInfo info;
+  PermissionSetting setting = GetPermissionSettingWithEmbargo(
+      unwrap(jbrowser_context_handle), type, requesting_origin,
+      embedding_origin, &info);
+
+  ScopedJavaLocalRef<jobject> j_geo_setting;
+  std::optional<int32_t> c_setting;
+  if (GeolocationSetting* geo_setting =
+          std::get_if<GeolocationSetting>(&setting)) {
+    j_geo_setting = Java_GeolocationSetting_Constructor(
+        env, ToContentSetting(geo_setting->approximate),
+        ToContentSetting(geo_setting->precise));
+  } else {
+    c_setting = static_cast<int32_t>(std::get<ContentSetting>(setting));
+  }
+
+  bool is_one_time = info.metadata.session_model() ==
+                     content_settings::mojom::SessionModel::ONE_TIME;
+
+  return Java_PermissionSetting_Constructor(
+      env, j_geo_setting, jni_zero::ToJniType(env, c_setting), is_one_time,
+      static_cast<int32_t>(info.source));
 }
 
 static void JNI_WebsitePreferenceBridge_SetPermissionSettingForOrigin(
@@ -480,29 +539,6 @@ JNI_WebsitePreferenceBridge_CanAddExceptionsForJavascriptOptimizerSetting(
   // for suborigins (ex bar.foo.com).
   return site_isolation::SiteIsolationPolicy::
       IsOriginIsolationForJsOptExceptionsSupported();
-}
-
-static ScopedJavaLocalRef<jobject>
-JNI_WebsitePreferenceBridge_GetGeolocationSettingForOrigin(
-    JNIEnv* env,
-    const JavaRef<jobject>& jbrowser_context_handle,
-    int32_t content_settings_type,
-    const JavaRef<jstring>& origin,
-    const JavaRef<jstring>& embedder) {
-  ContentSettingsType type =
-      static_cast<ContentSettingsType>(content_settings_type);
-  GURL origin_url(ConvertJavaStringToUTF8(env, origin));
-  GURL embedder_url =
-      embedder ? GURL(ConvertJavaStringToUTF8(env, embedder)) : GURL();
-  BrowserContext* browser_context = unwrap(jbrowser_context_handle);
-
-  GeolocationSetting geo_setting =
-      std::get<GeolocationSetting>(GetPermissionSettingWithEmbargo(
-          browser_context, type, origin_url, embedder_url));
-
-  return Java_GeolocationSetting_Constructor(
-      env, ToContentSetting(geo_setting.approximate),
-      ToContentSetting(geo_setting.precise));
 }
 
 static void JNI_WebsitePreferenceBridge_SetGeolocationSettingForOrigin(
@@ -559,20 +595,21 @@ static void JNI_WebsitePreferenceBridge_SetEphemeralGrantForTesting(  // IN-TEST
     int32_t content_settings_type,
     const JavaRef<jobject>& jprimary_url,
     const JavaRef<jobject>& jsecondary_url) {
-  BrowserContext* browser_context = unwrap(jbrowser_context_handle);
-  auto type = static_cast<ContentSettingsType>(content_settings_type);
-  PermissionSetting setting = PermissionSettingsRegistry::GetInstance()
-                                  ->Get(type)
-                                  ->delegate()
-                                  .ToPermissionSetting(CONTENT_SETTING_ALLOW);
-  content_settings::ContentSettingConstraints constraints;
-  constraints.set_session_model(
-      content_settings::mojom::SessionModel::ONE_TIME);
-  GetHostContentSettingsMap(browser_context)
-      ->SetPermissionSettingDefaultScope(
-          url::GURLAndroid::ToNativeGURL(env, jprimary_url),
-          url::GURLAndroid::ToNativeGURL(env, jsecondary_url), type, setting,
-          constraints);
+  SetEphemeralGrantForTesting(  // IN-TEST
+      env, jbrowser_context_handle,
+      static_cast<ContentSettingsType>(content_settings_type), jprimary_url,
+      jsecondary_url, ContentSetting::CONTENT_SETTING_ALLOW);
+}
+
+static void
+JNI_WebsitePreferenceBridge_SetGeolocationEphemeralGrantForTesting(  // IN-TEST
+    JNIEnv* env,
+    const JavaRef<jobject>& jbrowser_context_handle,
+    const JavaRef<jobject>& jorigin,
+    const GeolocationSetting& geolocation_setting) {
+  SetEphemeralGrantForTesting(env, jbrowser_context_handle,  // IN-TEST
+                              ContentSettingsType::GEOLOCATION_WITH_OPTIONS,
+                              jorigin, jorigin, geolocation_setting);
 }
 
 static bool JNI_WebsitePreferenceBridge_HasHeuristicDataForTesting(  // IN-TEST
@@ -653,7 +690,7 @@ static void JNI_WebsitePreferenceBridge_GetChosenObjects(
     ScopedJavaLocalRef<jstring> jorigin = ConvertUTF8ToJavaString(env, origin);
 
     ScopedJavaLocalRef<jstring> jname = ConvertUTF16ToJavaString(
-        env, context->GetObjectDisplayName(object->value));
+        env, context->GetObjectDisplayNameForUI(object->value));
 
     std::string serialized;
     bool written = base::JSONWriter::Write(object->value, &serialized);
@@ -953,13 +990,12 @@ static void JNI_WebsitePreferenceBridge_ClearMediaLicenses(
       base::DoNothing());
 }
 
-static bool JNI_WebsitePreferenceBridge_IsDSEOrigin(
+static bool JNI_WebsitePreferenceBridge_IsDseOrigin(
     JNIEnv* env,
     const JavaRef<jobject>& jbrowser_context_handle,
-    const JavaRef<jstring>& jorigin) {
+    const GURL& jorigin) {
   return permissions::PermissionsClient::Get()->IsDseOrigin(
-      unwrap(jbrowser_context_handle),
-      url::Origin::Create(GURL(ConvertJavaStringToUTF8(env, jorigin))));
+      unwrap(jbrowser_context_handle), url::Origin::Create(jorigin));
 }
 
 static bool JNI_WebsitePreferenceBridge_GetAdBlockingActivated(
@@ -1031,9 +1067,9 @@ static void JNI_WebsitePreferenceBridge_SetContentSettingEnabled(
       case ContentSettingsType::GEOLOCATION:
       case ContentSettingsType::GEOLOCATION_WITH_OPTIONS:
       case ContentSettingsType::HAND_TRACKING:
+      case ContentSettingsType::HID_GUARD:
       case ContentSettingsType::IDLE_DETECTION:
       case ContentSettingsType::LOCAL_NETWORK:
-      case ContentSettingsType::LOCAL_NETWORK_ACCESS:
       case ContentSettingsType::LOOPBACK_NETWORK:
       case ContentSettingsType::MEDIASTREAM_CAMERA:
       case ContentSettingsType::MEDIASTREAM_MIC:
@@ -1271,6 +1307,14 @@ JNI_WebsitePreferenceBridge_GetDefaultContentSettingProviderSource(
       static_cast<ContentSettingsType>(content_settings_type)));
 }
 
+static int32_t JNI_WebsitePreferenceBridge_GetSettingSourceFromProviderType(
+    JNIEnv* env,
+    int provider_type) {
+  return static_cast<int32_t>(
+      content_settings::GetSettingSourceFromProviderType(
+          static_cast<content_settings::ProviderType>(provider_type)));
+}
+
 static bool JNI_WebsitePreferenceBridge_GetLocationAllowedByPolicy(
     JNIEnv* env,
     const JavaRef<jobject>& jbrowser_context_handle) {
@@ -1312,5 +1356,14 @@ JNI_WebsitePreferenceBridge_ToHostOnlyPattern(JNIEnv* env,
   return ConvertUTF8ToJavaString(env, host_only_pattern.ToString());
 }
 
+static void JNI_WebsitePreferenceBridge_RecordContentSettingsHistogram(
+    JNIEnv* env,
+    const std::string& histogram_name,
+    int content_settings_type) {
+  content_settings_uma_util::RecordContentSettingsHistogram(
+      histogram_name, static_cast<ContentSettingsType>(content_settings_type));
+}
+
 DEFINE_JNI(GeolocationSetting)
+DEFINE_JNI(PermissionSetting)
 DEFINE_JNI(WebsitePreferenceBridge)

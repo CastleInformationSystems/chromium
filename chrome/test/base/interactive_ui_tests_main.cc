@@ -7,10 +7,12 @@
 #include "base/command_line.h"
 #include "base/memory/discardable_memory_allocator.h"
 #include "base/test/launcher/test_launcher.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/test_discardable_memory_allocator.h"
 #include "base/test/test_switches.h"
 #include "build/build_config.h"
 #include "build/chromeos_buildflags.h"
+#include "chrome/browser/preloading/preloading_features.h"
 #include "chrome/browser/ssl/https_upgrades_navigation_throttle.h"
 #include "chrome/test/base/chrome_test_launcher.h"
 #include "chrome/test/base/chrome_test_suite.h"
@@ -21,6 +23,10 @@
 #include "ui/base/interaction/interactive_test_internal.h"
 #include "ui/base/test/ui_controls.h"
 #include "ui/compositor/compositor_switches.h"
+
+#if BUILDFLAG(IS_LINUX)
+#include "ui/linux/display_server_utils.h"
+#endif
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/test/ui_controls_ash.h"
@@ -34,9 +40,42 @@
 #endif  // defined(USE_AURA) && BUILDFLAG(IS_OZONE)
 
 #if BUILDFLAG(IS_WIN)
+#include <windows.h>
+
+#include <vector>
+
+#include "base/functional/bind.h"
 #include "base/win/scoped_com_initializer.h"
 #include "base/win/win_util.h"
 #include "chrome/test/base/always_on_top_window_killer_win.h"
+#include "ui/base/test/ui_controls_internal_win.h"
+#include "ui/views/widget/desktop_aura/desktop_drag_drop_client_win.h"
+
+namespace {
+
+// Releases any mouse buttons left pressed in the global Windows input state by
+// a test (for example, a drag test that cancelled via Escape or timed out
+// without sending MOUSEEVENTF_*UP). Left-over pressed buttons cause subsequent
+// tests' mouse events to include unintended modifier flags such as MK_LBUTTON.
+void ReleasePressedMouseButtons() {
+  std::vector<INPUT> inputs;
+  auto maybe_add_button_up = [&inputs](int vkey, DWORD flag) {
+    if (::GetAsyncKeyState(vkey) & 0x8000) {
+      INPUT input = {};
+      input.type = INPUT_MOUSE;
+      input.mi.dwFlags = flag;
+      inputs.push_back(input);
+    }
+  };
+  maybe_add_button_up(VK_LBUTTON, MOUSEEVENTF_LEFTUP);
+  maybe_add_button_up(VK_RBUTTON, MOUSEEVENTF_RIGHTUP);
+  maybe_add_button_up(VK_MBUTTON, MOUSEEVENTF_MIDDLEUP);
+  if (!inputs.empty()) {
+    ::SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
+  }
+}
+
+}  // namespace
 #endif
 
 class InteractiveUITestSuite : public ChromeTestSuite {
@@ -52,12 +91,20 @@ class InteractiveUITestSuite : public ChromeTestSuite {
 #if BUILDFLAG(IS_CHROMEOS)
     ash::test::EnableUIControlsAsh();
 #elif BUILDFLAG(IS_WIN)
+    ReleasePressedMouseButtons();
     com_initializer_ = std::make_unique<base::win::ScopedCOMInitializer>();
     aura::test::EnableUIControlsAuraWin();
+    views::DesktopDragDropClientWin::SetOnDragStartedCallbackForTesting(
+        base::BindRepeating(&ui_controls::internal::QueueDragUnblockNudge));
 #elif BUILDFLAG(IS_OZONE)
     // Notifies the platform that test config is needed. For Wayland, for
     // example, makes it possible to use emulated input.
     ui::test::EnableTestConfigForPlatformWindows();
+
+#if BUILDFLAG(IS_LINUX)
+    ui::SetOzonePlatformForLinuxIfNeeded(
+        *base::CommandLine::ForCurrentProcess());
+#endif
 
     ui::OzonePlatform::InitParams params;
     params.single_process = true;
@@ -78,12 +125,20 @@ class InteractiveUITestSuite : public ChromeTestSuite {
     HttpsUpgradesNavigationThrottle::set_timeout_for_testing(base::TimeDelta());
 #endif
 
+    // Prewarming the default search engine background page causes significant
+    // latency and timeouts in interactive UI tests (especially on Mac due to
+    // Cocoa event queue processing). Disable it for interactive_ui_tests.
+    scoped_feature_list_.InitAndDisableFeature(features::kPrewarm);
+
     base::DiscardableMemoryAllocator::SetInstance(
         &discardable_memory_allocator_);
   }
 
   void Shutdown() override {
 #if BUILDFLAG(IS_WIN)
+    ReleasePressedMouseButtons();
+    views::DesktopDragDropClientWin::SetOnDragStartedCallbackForTesting(
+        base::NullCallback());
     com_initializer_.reset();
 #endif
   }
@@ -93,6 +148,7 @@ class InteractiveUITestSuite : public ChromeTestSuite {
   std::unique_ptr<base::win::ScopedCOMInitializer> com_initializer_;
 #endif
   base::TestDiscardableMemoryAllocator discardable_memory_allocator_;
+  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 class InteractiveUITestLauncherDelegate : public ChromeTestLauncherDelegate {
@@ -118,6 +174,7 @@ class InteractiveUITestLauncherDelegate : public ChromeTestLauncherDelegate {
 
   void OnTestTimedOut(const base::CommandLine& command_line) override {
 #if BUILDFLAG(IS_WIN)
+    ReleasePressedMouseButtons();
     // Take a snapshot of the screen and check for any always-on-top windows
     // present before terminating the test. Attempt to close any that are system
     // dialogs.
@@ -126,7 +183,17 @@ class InteractiveUITestLauncherDelegate : public ChromeTestLauncherDelegate {
     ChromeTestLauncherDelegate::OnTestTimedOut(command_line);
   }
 
-#if BUILDFLAG(IS_MAC)
+#if BUILDFLAG(IS_WIN)
+  void PreRunTest() override {
+    ReleasePressedMouseButtons();
+    ChromeTestLauncherDelegate::PreRunTest();
+  }
+
+  void PostRunTest(base::TestResult* test_result) override {
+    ReleasePressedMouseButtons();
+    ChromeTestLauncherDelegate::PostRunTest(test_result);
+  }
+#elif BUILDFLAG(IS_MAC)
   void PreRunTest() override {
     // Clear currently pressed modifier keys (if any) before the test starts.
     ui_test_utils::ClearKeyEventModifiers();

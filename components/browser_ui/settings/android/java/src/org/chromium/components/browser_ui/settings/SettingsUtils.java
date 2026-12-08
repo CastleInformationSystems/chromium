@@ -6,9 +6,11 @@ package org.chromium.components.browser_ui.settings;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.res.TypedArray;
 import android.graphics.PorterDuff;
 import android.graphics.drawable.Drawable;
 import android.os.StrictMode;
+import android.util.AttributeSet;
 import android.view.View;
 import android.view.ViewTreeObserver.OnScrollChangedListener;
 
@@ -81,8 +83,7 @@ public class SettingsUtils {
         Drawable icon = AppCompatResources.getDrawable(context, resId);
         // DrawableCompat.setTint() doesn't work well on BitmapDrawables on older versions.
         icon.setColorFilter(
-                AppCompatResources.getColorStateList(context, colorId).getDefaultColor(),
-                PorterDuff.Mode.SRC_IN);
+                context.getColorStateList(colorId).getDefaultColor(), PorterDuff.Mode.SRC_IN);
         return icon;
     }
 
@@ -117,9 +118,7 @@ public class SettingsUtils {
 
         Drawable tintableDrawable = DrawableCompat.wrap(builder.build());
         DrawableCompat.setTintList(
-                tintableDrawable,
-                AppCompatResources.getColorStateList(
-                        context, R.color.default_icon_color_tint_list));
+                tintableDrawable, context.getColorStateList(R.color.default_icon_color_tint_list));
         return tintableDrawable;
     }
 
@@ -159,5 +158,39 @@ public class SettingsUtils {
                 }
             }
         }
+    }
+
+    /**
+     * Initializes default attributes on the given preference.
+     *
+     * <p>AndroidX Preference defaults iconSpaceReserved to true and persistent to true.
+     *
+     * <p>When hosted inside an Activity that does not define preferenceTheme in its theme (such as
+     * ChromeTabbedActivity in SettingsInTab), PreferenceFragmentCompat falls back to
+     * PreferenceThemeOverlay, which keeps iconSpaceReserved as true. Explicitly default
+     * iconSpaceReserved to false unless overridden in attrs so unused icon_frame space is
+     * collapsed.
+     *
+     * <p>Chrome preference widgets generally do not use the default SharedPreferences file for
+     * persistence (preferring native prefs or declared SharedPreferences keys), and writing
+     * auto-persisted values causes unnecessary disk I/O and shared prefs pollution. Explicitly
+     * default persistent to false unless overridden in attrs.
+     *
+     * @param context The context for the preference.
+     * @param attrs The XML attribute set, or null if constructed programmatically.
+     * @param preference The preference to initialize.
+     */
+    public static void initializePreferenceDefaults(
+            Context context, @Nullable AttributeSet attrs, Preference preference) {
+        TypedArray preferenceAttrs = context.obtainStyledAttributes(attrs, R.styleable.Preference);
+        if (!preferenceAttrs.hasValue(R.styleable.Preference_iconSpaceReserved)
+                && !preferenceAttrs.hasValue(R.styleable.Preference_android_iconSpaceReserved)) {
+            preference.setIconSpaceReserved(false);
+        }
+        if (!preferenceAttrs.hasValue(R.styleable.Preference_persistent)
+                && !preferenceAttrs.hasValue(R.styleable.Preference_android_persistent)) {
+            preference.setPersistent(false);
+        }
+        preferenceAttrs.recycle();
     }
 }

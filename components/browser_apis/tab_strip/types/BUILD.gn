@@ -10,6 +10,9 @@ source_set("types") {
     "path.h",
     "position.cc",
     "position.h",
+    "tab.cc",
+    "tab.h",
+    "tab_states.h",
   ]
 
   public_deps = [
@@ -17,6 +20,8 @@ source_set("types") {
     "//components/split_tabs",
     "//components/tab_groups",
     "//components/tabs:public",
+    "//ui/gfx",
+    "//url",
   ]
 }
 
@@ -27,7 +32,7 @@ source_set("unit_tests") {
     "node_id_unittest.cc",
     "path_unittest.cc",
     "position_unittest.cc",
-    "tab_strip_service_traits_unittest.cc",
+    "tab_strip_service_mojom_traits_unittest.cc",
   ]
 
   deps = [

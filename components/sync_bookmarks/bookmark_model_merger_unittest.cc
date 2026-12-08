@@ -23,6 +23,7 @@
 #include "components/favicon/core/test/mock_favicon_service.h"
 #include "components/signin/public/base/signin_switches.h"
 #include "components/sync/base/client_tag_hash.h"
+#include "components/sync/base/server_defined_unique_tags.h"
 #include "components/sync/base/unique_position.h"
 #include "components/sync/protocol/entity_metadata.pb.h"
 #include "components/sync_bookmarks/bookmark_model_view.h"
@@ -98,7 +99,6 @@ enum class ExpectedBookmarksUuidDuplicates {
 };
 
 const char kBookmarkBarId[] = "bookmark_bar_id";
-const char kBookmarkBarTag[] = "bookmark_bar";
 
 // Fork of enum RemoteBookmarkUpdateError.
 enum class ExpectedRemoteBookmarkUpdateError {
@@ -225,7 +225,7 @@ syncer::UpdateResponseData CreateUpdateResponseData(
 syncer::UpdateResponseData CreateBookmarkBarNodeUpdateData() {
   syncer::EntityData data;
   data.id = kBookmarkBarId;
-  data.server_defined_unique_tag = kBookmarkBarTag;
+  data.server_defined_unique_tag = syncer::kBookmarkBarTag;
 
   data.specifics.mutable_bookmark();
 
@@ -408,52 +408,19 @@ TEST(BookmarkModelMergerTest, ShouldMergeLocalAndRemoteModels) {
 
   std::unique_ptr<SyncedBookmarkTracker> tracker =
       Merge(std::move(updates), &bookmark_model);
-  ASSERT_THAT(bookmark_bar_node->children().size(), Eq(3u));
-
-  // Verify Folder 1.
-  EXPECT_THAT(bookmark_bar_node->children()[0]->GetTitle(), Eq(kFolder1Title));
-  ASSERT_THAT(bookmark_bar_node->children()[0]->children().size(), Eq(3u));
-
-  EXPECT_THAT(bookmark_bar_node->children()[0]->children()[0]->GetTitle(),
-              Eq(kUrl1Title));
-  EXPECT_THAT(bookmark_bar_node->children()[0]->children()[0]->url(),
-              Eq(GURL(kUrl1)));
-
-  EXPECT_THAT(bookmark_bar_node->children()[0]->children()[1]->GetTitle(),
-              Eq(kUrl2Title));
-  EXPECT_THAT(bookmark_bar_node->children()[0]->children()[1]->url(),
-              Eq(GURL(kAnotherUrl2)));
-
-  EXPECT_THAT(bookmark_bar_node->children()[0]->children()[2]->GetTitle(),
-              Eq(kUrl2Title));
-  EXPECT_THAT(bookmark_bar_node->children()[0]->children()[2]->url(),
-              Eq(GURL(kUrl2)));
-
-  // Verify Folder 3.
-  EXPECT_THAT(bookmark_bar_node->children()[1]->GetTitle(), Eq(kFolder3Title));
-  ASSERT_THAT(bookmark_bar_node->children()[1]->children().size(), Eq(2u));
-
-  EXPECT_THAT(bookmark_bar_node->children()[1]->children()[0]->GetTitle(),
-              Eq(kUrl3Title));
-  EXPECT_THAT(bookmark_bar_node->children()[1]->children()[0]->url(),
-              Eq(GURL(kUrl3)));
-  EXPECT_THAT(bookmark_bar_node->children()[1]->children()[1]->GetTitle(),
-              Eq(kUrl4Title));
-  EXPECT_THAT(bookmark_bar_node->children()[1]->children()[1]->url(),
-              Eq(GURL(kUrl4)));
-
-  // Verify Folder 2.
-  EXPECT_THAT(bookmark_bar_node->children()[2]->GetTitle(), Eq(kFolder2Title));
-  ASSERT_THAT(bookmark_bar_node->children()[2]->children().size(), Eq(2u));
-
-  EXPECT_THAT(bookmark_bar_node->children()[2]->children()[0]->GetTitle(),
-              Eq(kUrl3Title));
-  EXPECT_THAT(bookmark_bar_node->children()[2]->children()[0]->url(),
-              Eq(GURL(kUrl3)));
-  EXPECT_THAT(bookmark_bar_node->children()[2]->children()[1]->GetTitle(),
-              Eq(kUrl4Title));
-  EXPECT_THAT(bookmark_bar_node->children()[2]->children()[1]->url(),
-              Eq(GURL(kUrl4)));
+  EXPECT_THAT(
+      bookmark_bar_node->children(),
+      ElementsAre(
+          IsFolder(kFolder1Title,
+                   ElementsAre(IsUrlBookmark(kUrl1Title, GURL(kUrl1)),
+                               IsUrlBookmark(kUrl2Title, GURL(kAnotherUrl2)),
+                               IsUrlBookmark(kUrl2Title, GURL(kUrl2)))),
+          IsFolder(kFolder3Title,
+                   ElementsAre(IsUrlBookmark(kUrl3Title, GURL(kUrl3)),
+                               IsUrlBookmark(kUrl4Title, GURL(kUrl4)))),
+          IsFolder(kFolder2Title,
+                   ElementsAre(IsUrlBookmark(kUrl3Title, GURL(kUrl3)),
+                               IsUrlBookmark(kUrl4Title, GURL(kUrl4))))));
 
   EXPECT_THAT(histogram_tester.GetTotalSum(
                   "Sync.BookmarkModelMerger.UnsyncedEntitiesUponCompletion"),
@@ -1043,10 +1010,8 @@ TEST(BookmarkModelMergerTest, ShouldMergeBookmarkByUuidAndReparent) {
 }
 
 TEST(BookmarkModelMergerTest, ShouldMergeFolderByUuidAndNotSemantics) {
-  const std::string kFolderId = "Folder Id";
   const std::u16string kTitle1 = u"Title 1";
   const std::u16string kTitle2 = u"Title 2";
-  const std::string kUrl = "http://www.foo.com/";
   const base::Uuid kUuid1 = base::Uuid::GenerateRandomV4();
   const base::Uuid kUuid2 = base::Uuid::GenerateRandomV4();
 
@@ -1107,7 +1072,6 @@ TEST(BookmarkModelMergerTest, ShouldMergeFolderByUuidAndNotSemantics) {
 }
 
 TEST(BookmarkModelMergerTest, ShouldIgnoreChildrenForNonFolderNodes) {
-  const std::string kChildId = "child_id";
   const std::u16string kParentTitle = u"Parent Title";
   const std::u16string kChildTitle = u"Child Title";
   const base::Uuid kUuid1 = base::Uuid::GenerateRandomV4();
@@ -1164,8 +1128,6 @@ TEST(BookmarkModelMergerTest, ShouldIgnoreChildrenForNonFolderNodes) {
 TEST(
     BookmarkModelMergerTest,
     ShouldIgnoreFolderSemanticsMatchAndLaterMatchByUuidWithSemanticsNodeFirst) {
-  const std::string kFolderId1 = "Folder Id 1";
-  const std::string kFolderId2 = "Folder Id 2";
   const std::u16string kOriginalTitle = u"Original Title";
   const std::u16string kNewTitle = u"New Title";
   const base::Uuid kUuid1 = base::Uuid::GenerateRandomV4();
@@ -1245,8 +1207,6 @@ TEST(
 
 TEST(BookmarkModelMergerTest,
      ShouldIgnoreFolderSemanticsMatchAndLaterMatchByUuidWithUuidNodeFirst) {
-  const std::string kFolderId1 = "Folder Id 1";
-  const std::string kFolderId2 = "Folder Id 2";
   const std::u16string kOriginalTitle = u"Original Title";
   const std::u16string kNewTitle = u"New Title";
   const base::Uuid kUuid1 = base::Uuid::GenerateRandomV4();
@@ -1481,7 +1441,6 @@ TEST(BookmarkModelMergerTest,
 // remote node should be ignored and the local bookmark included in the merged
 // tree.
 TEST(BookmarkModelMergerTest, ShouldIgnoreRemoteUuidIfOrphanNode) {
-  const std::string kInexistentParentId = "InexistentParentId";
   const std::u16string kTitle = u"Title";
   const std::string kUrl = "http://www.foo.com/";
   const base::Uuid kUuid = base::Uuid::GenerateRandomV4();
@@ -1666,7 +1625,6 @@ TEST(BookmarkModelMergerTest,
 
   const base::Uuid kFolder1Uuid = base::Uuid::GenerateRandomV4();
   const base::Uuid kFolder2Uuid = base::Uuid::GenerateRandomV4();
-  const std::string kUrl1Id = "Url1Id";
 
   // It is needed to use at least two folders to reproduce the crash. It is
   // needed because the bookmarks are processed in the order of remote entities
@@ -2071,8 +2029,8 @@ TEST(BookmarkModelMergerTest, ShouldRemoveMatchingFolderDuplicatesByUuid) {
       "Sync.BookmarksGUIDDuplicates",
       /*sample=*/ExpectedBookmarksUuidDuplicates::kMatchingFolders,
       /*expected_count=*/1);
-  EXPECT_THAT(tracker->GetEntityForSyncId("Id1"), IsNull());
-  EXPECT_THAT(tracker->GetEntityForSyncId("Id2"), NotNull());
+  EXPECT_THAT(tracker->GetEntityForSyncIdExhaustively("Id1"), IsNull());
+  EXPECT_THAT(tracker->GetEntityForSyncIdExhaustively("Id2"), NotNull());
 }
 
 TEST(BookmarkModelMergerTest, ShouldRemoveDifferentFolderDuplicatesByUuid) {
@@ -2128,8 +2086,8 @@ TEST(BookmarkModelMergerTest, ShouldRemoveDifferentFolderDuplicatesByUuid) {
       "Sync.BookmarksGUIDDuplicates",
       /*sample=*/ExpectedBookmarksUuidDuplicates::kDifferentFolders,
       /*expected_count=*/1);
-  EXPECT_THAT(tracker->GetEntityForSyncId("Id1"), NotNull());
-  EXPECT_THAT(tracker->GetEntityForSyncId("Id2"), IsNull());
+  EXPECT_THAT(tracker->GetEntityForSyncIdExhaustively("Id1"), NotNull());
+  EXPECT_THAT(tracker->GetEntityForSyncIdExhaustively("Id2"), IsNull());
   EXPECT_EQ(bookmark_bar_node->children().front()->GetTitle(), kTitle1);
   EXPECT_EQ(bookmark_bar_node->children().front()->children().size(), 2u);
 }
@@ -2139,7 +2097,6 @@ TEST(BookmarkModelMergerTest, ShouldRemoveDifferentFolderDuplicatesByUuid) {
 TEST(BookmarkModelMergerTest, ShouldEnsureLimitDepthOfTree) {
   const std::u16string kLocalTitle = u"local";
   const std::u16string kRemoteTitle = u"remote";
-  const std::string folderIdPrefix = "folder_";
   // Maximum depth to sync bookmarks tree to protect against stack overflow.
   // This matches |kMaxBookmarkTreeDepth| in bookmark_model_merger.cc.
   const size_t kMaxBookmarkTreeDepth = 200;
@@ -2284,8 +2241,8 @@ TEST(BookmarkModelMergerTest, ShouldRemoveDifferentTypeDuplicatesByUuid) {
       "Sync.BookmarksGUIDDuplicates",
       /*sample=*/ExpectedBookmarksUuidDuplicates::kDifferentTypes,
       /*expected_bucket_count=*/1);
-  EXPECT_THAT(tracker->GetEntityForSyncId("Id1"), NotNull());
-  EXPECT_THAT(tracker->GetEntityForSyncId("Id2"), IsNull());
+  EXPECT_THAT(tracker->GetEntityForSyncIdExhaustively("Id1"), NotNull());
+  EXPECT_THAT(tracker->GetEntityForSyncIdExhaustively("Id2"), IsNull());
   EXPECT_EQ(bookmark_bar_node->children().front()->children().size(), 1u);
 }
 

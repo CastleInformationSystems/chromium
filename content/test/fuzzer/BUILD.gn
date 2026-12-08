@@ -4,9 +4,8 @@
 
 # Fuzzers for content/ components.
 
-import("//build/config/chromeos/ui_mode.gni")
+import("//content/test/fuzzer/content_mojolpm_fuzzer_test.gni")
 import("//mojo/public/tools/bindings/mojom.gni")
-import("//mojo/public/tools/fuzzers/mojolpm.gni")
 import("//testing/libfuzzer/fuzzer_test.gni")
 import("//third_party/libprotobuf-mutator/fuzzable_proto_library.gni")
 import("//third_party/protobuf/proto_library.gni")
@@ -33,24 +32,10 @@ source_set("fuzzer_support") {
   testonly = true
 }
 
-fuzzer_test("ad_auction_headers_util_fuzzer") {
-  sources = [ "ad_auction_headers_util_fuzzer.cc" ]
-  deps = [
-    ":fuzzer_support",
-    "//content/browser",
-    "//content/browser:for_content_tests",
-    "//content/public/browser:browser_sources",
-  ]
-  seed_corpus = "//content/test/data/fuzzer_corpus/ad_auction_headers_data/"
-}
-
 fuzzer_test("color_parser_fuzzer") {
   sources = [ "color_parser_fuzzer.cc" ]
   deps = [ ":fuzzer_support" ]
   seed_corpus = "//content/test/data/fuzzer_corpus/color_parser_data/"
-
-  # Increase the memory limit, since the fuzzer exceeds it in Debug builds.
-  libfuzzer_options = [ "rss_limit_mb=4096" ]
 }
 
 fuzzer_test("origin_trial_token_fuzzer") {
@@ -70,15 +55,22 @@ fuzzer_test("renderer_proto_tree_fuzzer") {
   sources = [ "renderer_proto_tree_fuzzer.cc" ]
   deps = [
     ":fuzzer_support",
-    ":html_tree_proto",
+    ":html_tree_proto_fuzzable",
     "//third_party/libprotobuf-mutator",
   ]
 
-  # Increase the memory limit, since the fuzzer exceeds it in Debug builds.
-  libfuzzer_options = [ "rss_limit_mb=4096" ]
+  # TODO(crbug.com/505034799): Migrate to FUZZ_TEST.
+  is_fuzztest_compatible = false
+
+  if (is_android) {
+    deps += [
+      # Provides org.chromium.ui.base.ResourceBundle.
+      "//ui/android:ui_no_recycler_view_java",
+    ]
+  }
 }
 
-proto_library("html_tree_proto") {
+fuzzable_proto_library("html_tree_proto") {
   sources = [ "html_tree.proto" ]
   testonly = true
 }
@@ -88,6 +80,7 @@ fuzzer_test("signed_exchange_envelope_fuzzer") {
   deps = [
     "//base:i18n",
     "//content/test:test_support",
+    "//testing/libfuzzer:libfuzzer_base_wrappers",
   ]
   seed_corpus = "//content/test/data/sxg/"
 }
@@ -113,7 +106,10 @@ fuzzer_test("signed_exchange_certificate_chain_fuzzer") {
   sources = [
     "../../browser/web_package/signed_exchange_certificate_chain_fuzzer.cc",
   ]
-  deps = [ "//content/test:test_support" ]
+  deps = [
+    "//content/test:test_support",
+    "//testing/libfuzzer:libfuzzer_base_wrappers",
+  ]
   seed_corpus = "//content/test/data/fuzzer_corpus/signed_exchange_certificate_chain_data/"
 }
 
@@ -134,7 +130,6 @@ fuzzer_test("merkle_integrity_source_stream_fuzzer") {
     "//net:test_support",
   ]
   dict = "//content/test/data/fuzzer_dictionaries/merkle_integrity_source_stream_fuzzer.dict"
-  environment_variables = [ "AFL_DRIVER_DONT_DEFER=1" ]
 }
 
 if (enable_mojom_fuzzer) {
@@ -166,31 +161,6 @@ source_set("content_mojolpm_fuzzer_test_support") {
   deps = [ "//base/test:test_support" ]
 }
 
-# A bit of explanation is necessary here. Basically, some new features to setup
-# the RendererHost process is calling `CHECK_IS_TEST`, which requires
-# AllowCheckIsTestForTesting to be called in the test initialization setup, so
-# that the runtime knowns when we're running in a test.
-# Unfortunately, those fuzzers are not being setup by our internal test setup
-# mechanism, and thus we're never calling AllowCheckIsTestForTesting. Besides,
-# this function must be called at most once per process, which prevents the
-# fuzzers from calling it in their setup method (called at every fuzzing
-# iteration).
-template("content_mojolpm_fuzzer_test") {
-  mojolpm_fuzzer_test(target_name) {
-    forward_variables_from(invoker,
-                           "*",
-                           [
-                             "exclude_main",
-                             "deps",
-                           ])
-    deps = [ ":content_mojolpm_fuzzer_test_support" ]
-    if (defined(invoker.deps)) {
-      deps += invoker.deps
-    }
-    exclude_main = true
-  }
-}
-
 content_mojolpm_fuzzer_test("code_cache_host_mojolpm_fuzzer") {
   sources = [ "code_cache_host_mojolpm_fuzzer.cc" ]
 
@@ -212,33 +182,6 @@ content_mojolpm_fuzzer_test("code_cache_host_mojolpm_fuzzer") {
   ]
 }
 
-content_mojolpm_fuzzer_test("idb_factory_mojolpm_fuzzer") {
-  sources = [ "idb_factory_mojolpm_fuzzer.cc" ]
-
-  proto_source = "idb_factory_mojolpm_fuzzer.proto"
-  testcase_proto_kind = "content.fuzzing.idb_factory.proto.Testcase"
-
-  deps = [
-    ":mojolpm_fuzzer_support",
-    "//content/browser:for_content_tests",
-    "//content/browser/indexed_db",
-    "//content/browser/indexed_db:unit_tests",
-    "//content/public/browser:browser_sources",
-    "//third_party/blink/public/mojom:mojom_modules_mojolpm",
-  ]
-
-  proto_deps = [ "//third_party/blink/public/mojom:mojom_modules_mojolpm" ]
-
-  seed_corpus_sources = [
-    "//content/test/data/fuzzer_corpus/idb_factory_mojolpm_fuzzer/basic_blob.textproto",
-    "//content/test/data/fuzzer_corpus/idb_factory_mojolpm_fuzzer/basic_index_operations.textproto",
-    "//content/test/data/fuzzer_corpus/idb_factory_mojolpm_fuzzer/basic_put_get.textproto",
-    "//content/test/data/fuzzer_corpus/idb_factory_mojolpm_fuzzer/idb_factory.textproto",
-    "//content/test/data/fuzzer_corpus/idb_factory_mojolpm_fuzzer/index_cursor.textproto",
-    "//content/test/data/fuzzer_corpus/idb_factory_mojolpm_fuzzer/object_store_cursor.textproto",
-  ]
-}
-
 content_mojolpm_fuzzer_test("dom_storage_mojolpm_fuzzer") {
   sources = [ "dom_storage_mojolpm_fuzzer.cc" ]
 
@@ -254,7 +197,18 @@ content_mojolpm_fuzzer_test("dom_storage_mojolpm_fuzzer") {
 
   proto_deps = [ "//third_party/blink/public/mojom:mojom_platform_mojolpm" ]
 
-  seed_corpus_sources = [ "//content/test/data/fuzzer_corpus/dom_storage_mojolpm_fuzzer/basic_put.textproto" ]
+  seed_corpus_sources = [
+    "//content/test/data/fuzzer_corpus/dom_storage_mojolpm_fuzzer/delete_storage_key.textproto",
+    "//content/test/data/fuzzer_corpus/dom_storage_mojolpm_fuzzer/local_storage_operations.textproto",
+    "//content/test/data/fuzzer_corpus/dom_storage_mojolpm_fuzzer/multi_area_operations.textproto",
+    "//content/test/data/fuzzer_corpus/dom_storage_mojolpm_fuzzer/multiple_puts_and_get_all.textproto",
+    "//content/test/data/fuzzer_corpus/dom_storage_mojolpm_fuzzer/opaque_origin_operations.textproto",
+    "//content/test/data/fuzzer_corpus/dom_storage_mojolpm_fuzzer/purge_memory.textproto",
+    "//content/test/data/fuzzer_corpus/dom_storage_mojolpm_fuzzer/session_storage_clone.textproto",
+    "//content/test/data/fuzzer_corpus/dom_storage_mojolpm_fuzzer/session_storage_clone_internal.textproto",
+    "//content/test/data/fuzzer_corpus/dom_storage_mojolpm_fuzzer/session_storage_operations.textproto",
+    "//content/test/data/fuzzer_corpus/dom_storage_mojolpm_fuzzer/storage_area_flush.textproto",
+  ]
 }
 
 content_mojolpm_fuzzer_test("file_system_manager_mojolpm_fuzzer") {
@@ -307,7 +261,7 @@ fuzzer_test("speech_audio_encoder_fuzzer") {
 }
 
 fuzzer_test("browser_accessibility_fuzzer") {
-  sources = [ "browser_accessibility_fuzzer.cc" ]
+  sources = [ "../../browser/accessibility/browser_accessibility_fuzzer.cc" ]
   deps = [
     "//content/app:for_content_tests",
     "//content/browser",
@@ -318,89 +272,8 @@ fuzzer_test("browser_accessibility_fuzzer") {
     "//storage/browser:test_support",
     "//ui/accessibility:test_support",
   ]
-}
-
-source_set("indexed_db_fuzzer_support") {
-  public_deps = [
-    "//base",
-    "//components/services/storage",
-    "//content/browser/indexed_db",
-    "//content/public/browser:browser_sources",
-    "//content/test:test_support",
-    "//third_party/blink/public/common:headers",
-  ]
-  testonly = true
-}
-
-fuzzer_test("indexed_db_leveldb_coding_encodeidbkey_fuzzer") {
-  sources = [
-    "../../browser/indexed_db/indexed_db_leveldb_coding_encodeidbkey_fuzzer.cc",
-  ]
-  deps = [ ":indexed_db_fuzzer_support" ]
-  seed_corpus = "../../browser/indexed_db/fuzzer_corpus/indexed_db_key"
-}
-
-fuzzer_test("indexed_db_leveldb_coding_encodeidbkeypath_fuzzer") {
-  sources = [ "../../browser/indexed_db/indexed_db_leveldb_coding_encodeidbkeypath_fuzzer.cc" ]
-  deps = [ ":indexed_db_fuzzer_support" ]
-  seed_corpus = "../../browser/indexed_db/fuzzer_corpus/indexed_db_key_path"
-}
-
-fuzzer_test("indexed_db_leveldb_coding_decodeidbkey_fuzzer") {
-  sources = [
-    "../../browser/indexed_db/indexed_db_leveldb_coding_decodeidbkey_fuzzer.cc",
-  ]
-  deps = [ ":indexed_db_fuzzer_support" ]
-  seed_corpus = "../../browser/indexed_db/fuzzer_corpus/encoded_indexed_db_key"
-}
-
-fuzzer_test("indexed_db_leveldb_coding_decodeidbkeypath_fuzzer") {
-  sources = [ "../../browser/indexed_db/indexed_db_leveldb_coding_decodeidbkeypath_fuzzer.cc" ]
-  deps = [ ":indexed_db_fuzzer_support" ]
-  seed_corpus =
-      "../../browser/indexed_db/fuzzer_corpus/encoded_indexed_db_key_path"
-}
-
-if (use_fuzzing_engine) {
-  source_set("first_party_set_parser_fuzzer_support") {
-    public_deps = [
-      "//base",
-      "//base/test:test_support",
-      "//content/browser",
-      "//content/public/browser:browser_sources",
-      "//content/test:test_support",
-      "//net",
-      "//net:net_fuzzer_test_support",
-    ]
-    testonly = true
-  }
-}
-
-fuzzer_test("first_party_set_parser_json_fuzzer") {
-  sources = [
-    "../../browser/first_party_sets/test/first_party_set_parser_json_fuzzer.cc",
-  ]
-  deps = [
-    ":first_party_set_parser_fuzzer_support",
-    "//testing/libfuzzer/proto:json_proto",
-    "//testing/libfuzzer/proto:json_proto_converter",
-    "//third_party/libprotobuf-mutator",
-  ]
-}
-
-if (use_fuzzing_engine_with_lpm) {
-  fuzzer_test("first_party_set_parser_value_fuzzer") {
-    sources = [ "../../browser/first_party_sets/test/first_party_set_parser_value_fuzzer.cc" ]
-    deps = [
-      ":first_party_set_parser_fuzzer_support",
-      ":related_website_sets_proto",
-      "//third_party/libprotobuf-mutator",
-    ]
-  }
-
-  fuzzable_proto_library("related_website_sets_proto") {
-    sources =
-        [ "../../browser/first_party_sets/test/related_website_sets.proto" ]
+  if (is_android) {
+    deps += [ "//base/test:test_support" ]
   }
 }
 
@@ -495,51 +368,11 @@ content_mojolpm_fuzzer_test("clipboard_host_mojolpm_fuzzer") {
   proto_deps = [ "//third_party/blink/public/mojom:mojom_platform_mojolpm" ]
 }
 
-proto_library("ad_auction_service_mojolpm_fuzzer_stringifiers_proto") {
-  proto_in_dir = "//"
-
-  sources = [ "../../browser/interest_group/ad_auction_service_mojolpm_fuzzer_stringifiers.proto" ]
-}
-
-content_mojolpm_fuzzer_test("ad_auction_service_mojolpm_fuzzer") {
-  sources = [
-    "../../browser/interest_group/ad_auction_service_mojolpm_fuzzer.cc",
-    "../../browser/interest_group/ad_auction_service_mojolpm_fuzzer_stringifiers.cc",
-    "../../browser/interest_group/ad_auction_service_mojolpm_fuzzer_stringifiers.h",
-  ]
-
-  proto_source =
-      "../../browser/interest_group/ad_auction_service_mojolpm_fuzzer.proto"
-  testcase_proto_kind = "content.fuzzing.ad_auction_service.proto.Testcase"
-
-  deps = [
-    ":ad_auction_service_mojolpm_fuzzer_stringifiers_proto",
-    ":mojolpm_fuzzer_support",
-    "//content/browser",
-    "//content/browser:for_content_tests",
-    "//content/public/browser:browser_sources",
-    "//content/test:test_support",
-    "//services/data_decoder/public/cpp:test_support",
-    "//third_party/blink/public/mojom:mojom_platform_mojolpm",
-    "//third_party/metrics_proto",
-  ]
-
-  proto_deps = [
-    ":ad_auction_service_mojolpm_fuzzer_stringifiers",
-    "//third_party/blink/public/mojom:mojom_platform_mojolpm",
-  ]
-
-  seed_corpus_sources = [
-    "//content/test/data/fuzzer_corpus/ad_auction_service_mojolpm_fuzzer/basic_auction.textproto",
-    "//content/test/data/fuzzer_corpus/ad_auction_service_mojolpm_fuzzer/basic_join.textproto",
-    "//content/test/data/fuzzer_corpus/ad_auction_service_mojolpm_fuzzer/basic_update.textproto",
-  ]
-}
-
 if (enable_mojom_fuzzer) {
   static_library("controller_presentation_service_delegate_for_fuzzing") {
-    # Should only be used in the fuzzer this was made for
-    visibility = [ ":presentation_service_mojolpm_fuzzer" ]
+    # Should only be used in the fuzzer this was made for, and its
+    # generated rules
+    visibility = [ ":*" ]
 
     sources = [
       "controller_presentation_service_delegate_for_fuzzing.cc",

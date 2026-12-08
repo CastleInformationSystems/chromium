@@ -119,7 +119,6 @@ const char* ProtoEnumToString(
   switch (response_type) {
     ENUM_CASE(sync_pb::CommitResponse, SUCCESS);
     ENUM_CASE(sync_pb::CommitResponse, CONFLICT);
-    ENUM_CASE(sync_pb::CommitResponse, RETRY);
     ENUM_CASE(sync_pb::CommitResponse, INVALID_MESSAGE);
     ENUM_CASE(sync_pb::CommitResponse, OVER_QUOTA);
     ENUM_CASE(sync_pb::CommitResponse, TRANSIENT_ERROR);
@@ -293,6 +292,18 @@ const char* ProtoEnumToString(sync_pb::SharedTabGroup::Color color) {
     ENUM_CASE(sync_pb::SharedTabGroup, PURPLE);
     ENUM_CASE(sync_pb::SharedTabGroup, CYAN);
     ENUM_CASE(sync_pb::SharedTabGroup, ORANGE);
+  }
+  NOTREACHED();
+}
+
+const char* ProtoEnumToString(
+    sync_pb::SyncEnums::GlicExperimentalTriggeringState state) {
+  ASSERT_ENUM_BOUNDS(sync_pb::SyncEnums, GlicExperimentalTriggeringState,
+                     UNAVAILABLE, READY);
+  switch (state) {
+    ENUM_CASE(sync_pb::SyncEnums, UNAVAILABLE);
+    ENUM_CASE(sync_pb::SyncEnums, NEEDS_OPT_IN);
+    ENUM_CASE(sync_pb::SyncEnums, READY);
   }
   NOTREACHED();
 }
@@ -720,7 +731,7 @@ const char* ProtoEnumToString(
 const char* ProtoEnumToString(
     sync_pb::CardBenefit::CategoryBenefitType category_benefit_type) {
   ASSERT_ENUM_BOUNDS(sync_pb::CardBenefit, CategoryBenefitType,
-                     CATEGORY_BENEFIT_TYPE_UNKNOWN, WHOLESALE_CLUBS);
+                     CATEGORY_BENEFIT_TYPE_UNKNOWN, CAR_RENTALS);
   switch (category_benefit_type) {
     ENUM_CASE(sync_pb::CardBenefit, CATEGORY_BENEFIT_TYPE_UNKNOWN);
     ENUM_CASE(sync_pb::CardBenefit, SUBSCRIPTION);
@@ -737,6 +748,8 @@ const char* ProtoEnumToString(
     ENUM_CASE(sync_pb::CardBenefit, TRANSIT);
     ENUM_CASE(sync_pb::CardBenefit, TRAVEL);
     ENUM_CASE(sync_pb::CardBenefit, WHOLESALE_CLUBS);
+    ENUM_CASE(sync_pb::CardBenefit, HOTELS);
+    ENUM_CASE(sync_pb::CardBenefit, CAR_RENTALS);
   }
   NOTREACHED();
 }
@@ -760,17 +773,6 @@ const char* ProtoEnumToString(
     ENUM_CASE(sync_pb::WalletMetadataSpecifics, CARD);
     ENUM_CASE(sync_pb::WalletMetadataSpecifics, ADDRESS);
     ENUM_CASE(sync_pb::WalletMetadataSpecifics, IBAN);
-  }
-  NOTREACHED();
-}
-
-const char* ProtoEnumToString(sync_pb::WebApkIconInfo::Purpose purpose) {
-  ASSERT_ENUM_BOUNDS(sync_pb::WebApkIconInfo, Purpose, UNSPECIFIED, MONOCHROME);
-  switch (purpose) {
-    ENUM_CASE(sync_pb::WebApkIconInfo, UNSPECIFIED);
-    ENUM_CASE(sync_pb::WebApkIconInfo, ANY);
-    ENUM_CASE(sync_pb::WebApkIconInfo, MASKABLE);
-    ENUM_CASE(sync_pb::WebApkIconInfo, MONOCHROME);
   }
   NOTREACHED();
 }
@@ -1098,19 +1100,21 @@ const char* ProtoEnumToString(sync_pb::SharedUrlContext::Source source) {
 
 const char* ProtoEnumToString(sync_pb::SkillSource skill_source) {
   ASSERT_ENUM_BOUNDS(sync_pb, SkillSource, SKILL_SOURCE_UNKNOWN,
-                     SKILL_SOURCE_DERIVED_FROM_FIRST_PARTY);
+                     SKILL_SOURCE_DERIVED_FROM_ENTERPRISE);
   switch (skill_source) {
     ENUM_CASE(sync_pb, SKILL_SOURCE_UNKNOWN);
     ENUM_CASE(sync_pb, SKILL_SOURCE_FIRST_PARTY);
     ENUM_CASE(sync_pb, SKILL_SOURCE_USER_CREATED);
     ENUM_CASE(sync_pb, SKILL_SOURCE_DERIVED_FROM_FIRST_PARTY);
+    ENUM_CASE(sync_pb, SKILL_SOURCE_ENTERPRISE);
+    ENUM_CASE(sync_pb, SKILL_SOURCE_DERIVED_FROM_ENTERPRISE);
   }
 }
 
 const char* ProtoEnumToString(
     sync_pb::AutofillValuableMetadataSpecifics::PassType pass_type) {
   ASSERT_ENUM_BOUNDS(sync_pb::AutofillValuableMetadataSpecifics, PassType,
-                     PASS_TYPE_UNSPECIFIED, KNOWN_TRAVELER_NUMBER);
+                     PASS_TYPE_UNSPECIFIED, SHIPMENT);
   switch (pass_type) {
     ENUM_CASE(sync_pb::AutofillValuableMetadataSpecifics,
               PASS_TYPE_UNSPECIFIED);
@@ -1123,6 +1127,8 @@ const char* ProtoEnumToString(
     ENUM_CASE(sync_pb::AutofillValuableMetadataSpecifics, REDRESS_NUMBER);
     ENUM_CASE(sync_pb::AutofillValuableMetadataSpecifics,
               KNOWN_TRAVELER_NUMBER);
+    ENUM_CASE(sync_pb::AutofillValuableMetadataSpecifics, ORDER);
+    ENUM_CASE(sync_pb::AutofillValuableMetadataSpecifics, SHIPMENT);
   }
 }
 

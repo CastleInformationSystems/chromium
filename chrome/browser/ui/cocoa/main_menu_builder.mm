@@ -4,6 +4,8 @@
 
 #import "chrome/browser/ui/cocoa/main_menu_builder.h"
 
+#include <AvailabilityVersions.h>
+
 #include "base/feature_list.h"
 #include "base/i18n/rtl.h"
 #include "base/mac/mac_util.h"
@@ -14,35 +16,28 @@
 #include "chrome/browser/feedback/report_unsafe_site_dialog.h"
 #include "chrome/browser/ui/cocoa/accelerators_cocoa.h"
 #include "chrome/browser/ui/cocoa/history_menu_bridge.h"
-#include "chrome/browser/ui/tabs/features.h"
+#include "chrome/browser/ui/toolbar/app_menu_model.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
-#include "components/dom_distiller/core/dom_distiller_features.h"
 #include "components/strings/grit/components_strings.h"
+#include "components/web_distiller/core/web_distiller_features.h"
 #include "ui/base/accelerators/platform_accelerator_cocoa.h"
+#import "ui/base/cocoa/macos27_sdk.h"
 #include "ui/base/l10n/l10n_util.h"
 #import "ui/base/l10n/l10n_util_mac.h"
 #include "ui/strings/grit/ui_strings.h"
-
-@interface NSImage (SPI)
-
-// Creates a system symbol image from SF Symbols with the specified name and
-// value. Differs from +imageWithSystemSymbolName:accessibilityDescription: in
-// that it allows instantiation of private symbols, those intended for
-// Apple-only usage (see the SFSymbols.framework's bundles CoreGlyphs vs
-// CoreGlyphsPrivate).
-+ (instancetype)imageWithPrivateSystemSymbolName:(NSString*)name
-                        accessibilityDescription:(NSString*)description;
-
-@end
 
 namespace chrome {
 namespace {
 
 using Item = internal::MenuItemBuilder;
 
+// Capitalization Policy (go/chrome-capitalization):
+// Native macOS system menu bar items follow Apple Human Interface
+// Guidelines (HIG) and must use Title Case (via `_MAC` string variants or
+// `use_titlecase`).
 NSMenuItem* BuildAppMenu(NSApplication* nsapp,
                          id app_delegate,
                          const std::u16string& product_name,
@@ -71,7 +66,7 @@ NSMenuItem* BuildAppMenu(NSApplication* nsapp,
                   .command_id(IDC_WEB_APP_SETTINGS)
                   .remove_if(!is_pwa),
               Item().is_separator(),
-              Item(IDS_CLEAR_BROWSING_DATA)
+              Item(IDS_CLEAR_BROWSING_DATA_MAC)
                   .command_id(IDC_CLEAR_BROWSING_DATA)
                   .remove_if(is_pwa),
               Item(IDS_IMPORT_SETTINGS_MENU_MAC)
@@ -132,6 +127,9 @@ NSMenuItem* BuildFileMenu(NSApplication* nsapp,
                   .command_id(IDC_NEW_WINDOW),
               Item(IDS_NEW_INCOGNITO_WINDOW_MAC)
                   .command_id(IDC_NEW_INCOGNITO_WINDOW)
+                  .remove_if(is_pwa),
+              Item(IDS_NEW_ISOLATED_WINDOW_MAC)
+                  .command_id(IDC_NEW_ISOLATED_WINDOW)
                   .remove_if(is_pwa),
               Item(IDS_REOPEN_CLOSED_TABS_MAC)
                   .command_id(IDC_RESTORE_TAB)
@@ -304,13 +302,17 @@ NSMenuItem* BuildViewMenu(NSApplication* nsapp,
                   .command_id(IDC_SHOW_FULL_URLS),
               Item(IDS_CONTEXT_MENU_SHOW_GOOGLE_LENS_SHORTCUT)
                   .command_id(IDC_SHOW_GOOGLE_LENS_SHORTCUT),
-              Item(IDS_CONTEXT_MENU_SHOW_AI_MODE_OMNIBOX_BUTTON)
-                  .command_id(IDC_SHOW_AI_MODE_OMNIBOX_BUTTON),
+               Item(IDS_AI_MODE_ENTRYPOINT_CONTEXT_MENU_SHOW)
+                   .string_format_1(
+                       l10n_util::GetStringUTF16(IDS_AI_MODE_ENTRYPOINT_LABEL))
+                   .command_id(IDC_SHOW_AI_MODE_OMNIBOX_BUTTON),
               Item(IDS_CONTEXT_MENU_SHOW_SEARCH_TOOLS)
                   .command_id(IDC_SHOW_SEARCH_TOOLS),
-              Item(IDS_SWITCH_TO_VERTICAL_TAB)
-                  .command_id(IDC_TOGGLE_VERTICAL_TABS)
-                  .remove_if(!tabs::IsVerticalTabsFeatureEnabled()),
+               Item(IDS_SWITCH_TO_VERTICAL_TAB_MAC)
+                   .command_id(IDC_TOGGLE_VERTICAL_TABS),
+              Item(IDS_VERTICAL_TABS_VIEW_MENU_TOGGLE_COLLAPSE)
+                  .command_id(IDC_TOGGLE_VERTICAL_TABS_COLLAPSE)
+                  .key_equivalent(@"L", NSEventModifierFlagCommand),
               Item(IDS_CUSTOMIZE_TOUCH_BAR)
                   .tag(IDC_CUSTOMIZE_TOUCH_BAR)
                   .action(@selector(toggleTouchBarCustomizationPalette:))
@@ -396,7 +398,7 @@ NSMenuItem* BuildHistoryMenu(NSApplication* nsapp,
               Item().is_separator()
                   .tag(HistoryMenuBridge::kShowFullSeparator)
                   .remove_if(is_pwa),
-              Item(IDS_HISTORY_SHOWFULLHISTORY_LINK)
+              Item(IDS_HISTORY_SHOWFULLHISTORY_MAC)
                   .command_id(IDC_SHOW_HISTORY)
                   .sf_symbol(
                       @"clock.arrow.trianglehead.counterclockwise.rotate.90")
@@ -416,18 +418,21 @@ NSMenuItem* BuildBookmarksMenu(NSApplication* nsapp,
     return nil;
   }
 
+  const int bookmarks_manager_string_id =
+      features::IsMenuSimplificationEnabled() ? IDS_BOOKMARK_MANAGER_V2_MAC
+                                              : IDS_BOOKMARK_MANAGER_MAC;
   // clang-format off
   NSMenuItem* item =
       Item(IDS_BOOKMARKS_MENU)
-          .tag(IDC_BOOKMARKS_MENU)
+          .tag(AppMenuModel::kBookmarksMenuPlaceholder)
           .submenu({
-              Item(IDS_BOOKMARK_MANAGER)
+              Item(bookmarks_manager_string_id)
                   .command_id(IDC_SHOW_BOOKMARK_MANAGER),
               Item().is_separator()
                   .tag(IDC_BOOKMARK_THIS_TAB),
-              Item(IDS_BOOKMARK_THIS_TAB)
+              Item(IDS_BOOKMARK_THIS_TAB_MAC)
                   .command_id(IDC_BOOKMARK_THIS_TAB),
-              Item(IDS_BOOKMARK_ALL_TABS)
+              Item(IDS_BOOKMARK_ALL_TABS_MAC)
                   .command_id(IDC_BOOKMARK_ALL_TABS),
               Item().is_separator()
                   .tag(IDC_BOOKMARK_THIS_TAB),
@@ -437,37 +442,11 @@ NSMenuItem* BuildBookmarksMenu(NSApplication* nsapp,
   return item;
 }
 
-NSMenuItem* BuildGroupsMenu(NSApplication* nsapp,
-                            id app_delegate,
-                            const std::u16string& product_name,
-                            bool is_pwa,
-                            bool is_rtl) {
-  if (!base::FeatureList::IsEnabled(features::kShowTabGroupsMacSystemMenu)) {
-    return nil;
-  }
-
-  if (is_pwa) {
-    return nil;
-  }
-
-  // clang-format off
-  NSMenuItem* item =
-      Item(IDS_SAVED_TAB_GROUPS_MENU)
-          .tag(IDC_SAVED_TAB_GROUPS_MENU)
-          .submenu({
-              Item(IDS_CREATE_NEW_TAB_GROUP)
-                  .command_id(IDC_CREATE_NEW_TAB_GROUP),
-          })
-          .Build();
-  // clang-format on
-  return item;
-}
-
-NSMenuItem* BuildPeopleMenu(NSApplication* nsapp,
-                            id app_delegate,
-                            const std::u16string& product_name,
-                            bool is_pwa,
-                            bool is_rtl) {
+NSMenuItem* BuildProfilesMenu(NSApplication* nsapp,
+                              id app_delegate,
+                              const std::u16string& product_name,
+                              bool is_pwa,
+                              bool is_rtl) {
   // clang-format off
   NSMenuItem* item =
       Item(IDS_PROFILES_MENU_NAME)
@@ -498,9 +477,9 @@ NSMenuItem* BuildWindowMenu(NSApplication* nsapp,
               Item(IDS_SHOW_AS_TAB)
                   .command_id(IDC_SHOW_AS_TAB)
                   .remove_if(is_pwa),
-              Item(IDS_NAME_WINDOW)
-                  .command_id(IDC_NAME_WINDOW)
-                  .remove_if(is_pwa),
+               Item(IDS_NAME_WINDOW_MAC)
+                   .command_id(IDC_NAME_WINDOW)
+                   .remove_if(is_pwa),
               Item().is_separator()
                   .remove_if(is_pwa),
               Item(IDS_SHOW_DOWNLOADS_MAC)
@@ -542,10 +521,13 @@ NSMenuItem* BuildTabMenu(NSApplication* nsapp,
               Item(is_rtl ? IDS_TAB_CXMENU_NEWTABTOLEFT
                           : IDS_TAB_CXMENU_NEWTABTORIGHT)
                   .command_id(IDC_NEW_TAB_TO_RIGHT),
+              Item(IDS_TAB_CXMENU_NEWTABBELOW)
+                  .command_id(IDC_NEW_TAB_TO_RIGHT)
+                  .set_hidden(true),
               Item(IDS_NEXT_TAB_MAC)
-                  .command_id(IDC_SELECT_NEXT_TAB),
+                  .command_id(IDC_CYCLE_TO_NEXT_TAB),
               Item(IDS_PREV_TAB_MAC)
-                  .command_id(IDC_SELECT_PREVIOUS_TAB),
+                  .command_id(IDC_CYCLE_TO_PREV_TAB),
               Item(IDS_DUPLICATE_TAB_MAC)
                   .command_id(IDC_DUPLICATE_TAB),
               Item(IDS_DUPLICATE_TARGET_TAB_MAC)
@@ -575,8 +557,13 @@ NSMenuItem* BuildTabMenu(NSApplication* nsapp,
               Item(is_rtl ? IDS_TAB_CXMENU_CLOSETABSTOLEFT
                           : IDS_TAB_CXMENU_CLOSETABSTORIGHT)
                   .command_id(IDC_WINDOW_CLOSE_TABS_TO_RIGHT),
+              Item(IDS_TAB_CXMENU_CLOSETABSBELOW)
+                  .command_id(IDC_WINDOW_CLOSE_TABS_TO_RIGHT)
+                  .set_hidden(true),
               Item(IDS_MOVE_TAB_TO_NEW_WINDOW)
                   .command_id(IDC_MOVE_TAB_TO_NEW_WINDOW),
+              Item(IDS_TAB_CXMENU_ADD_TAB_TO_NEW_SPLIT)
+                  .command_id(IDC_NEW_SPLIT_TAB),
               Item(IDS_SEARCH_TABS)
                   .command_id(IDC_TAB_SEARCH),
               Item().is_separator(),
@@ -639,8 +626,7 @@ NSMenu* BuildMainMenu(NSApplication* nsapp,
            &BuildViewMenu,
            &BuildHistoryMenu,
            &BuildBookmarksMenu,
-           &BuildGroupsMenu,
-           &BuildPeopleMenu,
+           &BuildProfilesMenu,
            &BuildTabMenu,
            &BuildWindowMenu,
            &BuildHelpMenu,
@@ -738,12 +724,11 @@ NSMenuItem* MenuItemBuilder::Build() const {
   item.keyEquivalentModifierMask = key_equivalent_flags;
   item.alternate = is_alternate_;
   item.hidden = is_hidden_;
-  if (@available(macOS 26, *)) {
-    if (sf_symbol_name_) {
-      // Some action images that macOS uses by default are private and aren't
-      // accessible via normal lookup, so use SPI.
-      item.image = [NSImage imageWithPrivateSystemSymbolName:sf_symbol_name_
-                                    accessibilityDescription:nil];
+  if (sf_symbol_name_) {
+    item.image = [NSImage imageWithSystemSymbolName:sf_symbol_name_
+                           accessibilityDescription:nil];
+    if (@available(macOS 27, *)) {
+      item.preferredImageVisibility = NSMenuItemImageVisibilityVisible;
     }
   }
 

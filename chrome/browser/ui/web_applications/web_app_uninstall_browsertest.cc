@@ -7,11 +7,12 @@
 #include "base/test/test_future.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/web_applications/app_browser_controller.h"
 #include "chrome/browser/ui/web_applications/test/web_app_browsertest_util.h"
 #include "chrome/browser/ui/web_applications/web_app_browsertest_base.h"
 #include "chrome/browser/web_applications/test/web_app_test_observers.h"
@@ -31,7 +32,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "url/gurl.h"
 
 namespace web_app {
@@ -39,7 +40,7 @@ namespace web_app {
 class WebAppUninstallBrowserTest : public WebAppBrowserTestBase {
  public:
   GURL GetSecureAppURL() {
-    return https_server()->GetURL("app.com", "/ssl/google.html");
+    return embedded_https_test_server().GetURL("app.com", "/ssl/google.html");
   }
 
   void UninstallWebApp(const webapps::AppId& app_id) {
@@ -62,10 +63,12 @@ IN_PROC_BROWSER_TEST_F(WebAppUninstallBrowserTest,
   const webapps::AppId app_id = InstallPWA(app_url);
 
   {
-    Browser* const app_browser = LaunchWebAppBrowserAndWait(app_id);
-    ASSERT_TRUE(app_browser->is_type_app());
-    ASSERT_FALSE(app_browser->is_type_normal());
-    app_browser->window()->Close();
+    BrowserWindowInterface* const app_browser =
+        LaunchWebAppBrowserAndWait(app_id);
+    ASSERT_EQ(app_browser->GetType(), BrowserWindowInterface::Type::TYPE_APP);
+    ASSERT_NE(app_browser->GetType(),
+              BrowserWindowInterface::Type::TYPE_NORMAL);
+    app_browser->GetWindow()->Close();
   }
 
   UninstallWebApp(app_id);
@@ -77,11 +80,12 @@ IN_PROC_BROWSER_TEST_F(WebAppUninstallBrowserTest,
   service->RestoreMostRecentEntry(nullptr);
 
   content::WebContents* const restored_web_contents = waiter.Wait();
-  Browser* const restored_browser =
-      chrome::FindBrowserWithTab(restored_web_contents);
+  BrowserWindowInterface* const restored_browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+          restored_web_contents);
 
-  EXPECT_FALSE(restored_browser->is_type_app());
-  EXPECT_TRUE(restored_browser->is_type_normal());
+  EXPECT_NE(restored_browser->GetType(), BrowserWindowInterface::TYPE_APP);
+  EXPECT_EQ(restored_browser->GetType(), BrowserWindowInterface::TYPE_NORMAL);
 }
 
 // Check that uninstalling a PWA with a window opened doesn't crash.
@@ -91,7 +95,8 @@ IN_PROC_BROWSER_TEST_F(WebAppUninstallBrowserTest,
 
   const GURL app_url = GetSecureAppURL();
   const webapps::AppId app_id = InstallPWA(app_url);
-  Browser* const app_browser = LaunchWebAppBrowserAndWait(app_id);
+  BrowserWindowInterface* const app_browser =
+      LaunchWebAppBrowserAndWait(app_id);
 
   EXPECT_TRUE(IsBrowserOpen(app_browser));
 
@@ -107,11 +112,13 @@ IN_PROC_BROWSER_TEST_F(WebAppUninstallBrowserTest,
 
   const GURL app_url = GetSecureAppURL();
   const webapps::AppId app_id = InstallPWA(app_url);
-  Browser* const app_browser = LaunchWebAppBrowserAndWait(app_id);
+  BrowserWindowInterface* const app_browser =
+      LaunchWebAppBrowserAndWait(app_id);
 
   EXPECT_TRUE(IsBrowserOpen(app_browser));
 
-  Browser* const tabbed_browser = chrome::OpenInChrome(app_browser);
+  BrowserWindowInterface* const tabbed_browser =
+      chrome::OpenInChrome(app_browser);
   base::RunLoop().RunUntilIdle();
 
   EXPECT_TRUE(IsBrowserOpen(tabbed_browser));
@@ -121,7 +128,7 @@ IN_PROC_BROWSER_TEST_F(WebAppUninstallBrowserTest,
   UninstallWebApp(app_id);
 
   EXPECT_TRUE(IsBrowserOpen(tabbed_browser));
-  EXPECT_EQ(tabbed_browser->tab_strip_model()
+  EXPECT_EQ(tabbed_browser->GetTabStripModel()
                 ->GetActiveWebContents()
                 ->GetLastCommittedURL(),
             GetSecureAppURL());
@@ -131,15 +138,16 @@ IN_PROC_BROWSER_TEST_F(WebAppUninstallBrowserTest, CannotLaunchAfterUninstall) {
   const GURL app_url = GetSecureAppURL();
   const webapps::AppId app_id = InstallPWA(app_url);
 
-  apps::AppLaunchParams params(
-      app_id, apps::LaunchContainer::kLaunchContainerWindow,
-      WindowOpenDisposition::NEW_WINDOW, apps::LaunchSource::kFromTest);
+  apps::AppLaunchParams params(app_id,
+                               apps::LaunchContainer::kLaunchContainerWindow,
+                               ui::mojom::WindowOpenDisposition::kNewWindow,
+                               apps::LaunchSource::kFromTest);
 
   UninstallWebApp(app_id);
 
   web_app::WebAppProvider* provider =
       web_app::WebAppProvider::GetForLocalAppsUnchecked(profile());
-  base::test::TestFuture<base::WeakPtr<Browser>,
+  base::test::TestFuture<base::WeakPtr<BrowserWindowInterface>,
                          base::WeakPtr<content::WebContents>,
                          apps::LaunchContainer>
       future;
@@ -201,6 +209,77 @@ IN_PROC_BROWSER_TEST_F(WebAppUninstallBrowserTest, TwoUninstallCalls) {
   run_loop.Run();
   EXPECT_FALSE(
       provider->registrar_unsafe().GetInstallState(app_id).has_value());
+}
+
+// Tests that uninstalling a PWA with a window opened that has a beforeunload
+// handler still closes the window (bypassing the handler).
+IN_PROC_BROWSER_TEST_F(WebAppUninstallBrowserTest,
+                       UninstallPwaWithWindowOpenedAndBeforeunload) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  const GURL app_url = GetSecureAppURL();
+  const webapps::AppId app_id = InstallPWA(app_url);
+  BrowserWindowInterface* const app_browser =
+      LaunchWebAppBrowserAndWait(app_id);
+
+  EXPECT_TRUE(IsBrowserOpen(app_browser));
+
+  content::WebContents* const web_contents =
+      app_browser->GetTabStripModel()->GetActiveWebContents();
+
+  // Inject beforeunload handler.
+  ASSERT_TRUE(
+      content::ExecJs(web_contents,
+                      "window.addEventListener('beforeunload', (event) => {\n"
+                      "  event.preventDefault();\n"
+                      "  event.returnValue = '';\n"
+                      "});"));
+
+  // Prep contents for beforeunload (triggers user activation).
+  content::PrepContentsForBeforeUnloadTest(web_contents);
+
+  UninstallWebApp(app_id);
+
+  // The browser window should be closed because we bypassed beforeunload.
+  EXPECT_FALSE(IsBrowserOpen(app_browser));
+}
+
+// Tests that ShouldShowCustomTabBar returns true if the app is uninstalled,
+// which acts as a failsafe if the window is somehow kept open.
+IN_PROC_BROWSER_TEST_F(WebAppUninstallBrowserTest,
+                       ShouldShowCustomTabBarForUninstalledApp) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  const GURL app_url = GetSecureAppURL();
+  const webapps::AppId app_id = InstallPWA(app_url);
+  BrowserWindowInterface* const app_browser =
+      LaunchWebAppBrowserAndWait(app_id);
+
+  EXPECT_TRUE(IsBrowserOpen(app_browser));
+  auto* app_controller = web_app::AppBrowserController::From(app_browser);
+  ASSERT_TRUE(app_controller);
+
+  EXPECT_FALSE(app_controller->ShouldShowCustomTabBar());
+
+  // Create the observer before uninstalling to avoid dangling pointer issues.
+  ui_test_utils::BrowserDestroyedObserver observer(app_browser);
+
+  // Uninstall the app but do not run the loop yet.
+  WebAppProvider* const provider = WebAppProvider::GetForTest(profile());
+  base::test::TestFuture<webapps::UninstallResultCode> future;
+  DCHECK(provider->registrar_unsafe().CanUserUninstallWebApp(app_id));
+  provider->scheduler().RemoveUserUninstallableManagements(
+      app_id, webapps::WebappUninstallSource::kAppMenu, future.GetCallback());
+  EXPECT_EQ(future.Get(), webapps::UninstallResultCode::kAppRemoved);
+
+  // If the window is still open (meaning the close task hasn't run yet),
+  // verify that ShouldShowCustomTabBar() is true.
+  if (IsBrowserOpen(app_browser)) {
+    EXPECT_TRUE(app_controller->ShouldShowCustomTabBar());
+  }
+
+  // Wait for the window to close and clean up.
+  observer.Wait();
 }
 
 }  // namespace web_app

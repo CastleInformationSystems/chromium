@@ -125,7 +125,9 @@ struct DispatcherImpl {
 #endif  // PA_BUILDFLAG(USE_PARTITION_ALLOC)
 
 #if PA_BUILDFLAG(USE_ALLOCATOR_SHIM)
-  static void* AllocFn(size_t size, AllocToken alloc_token, void* context) {
+  static void* AllocFn(size_t size,
+                       allocator_shim::AllocToken alloc_token,
+                       void* context) {
     void* const address =
         allocator_dispatch_.next->alloc_function(size, alloc_token, context);
 
@@ -135,7 +137,7 @@ struct DispatcherImpl {
   }
 
   static void* AllocUncheckedFn(size_t size,
-                                AllocToken alloc_token,
+                                allocator_shim::AllocToken alloc_token,
                                 void* context) {
     void* const address = allocator_dispatch_.next->alloc_unchecked_function(
         size, alloc_token, context);
@@ -147,7 +149,7 @@ struct DispatcherImpl {
 
   static void* AllocZeroInitializedFn(size_t n,
                                       size_t size,
-                                      AllocToken alloc_token,
+                                      allocator_shim::AllocToken alloc_token,
                                       void* context) {
     void* const address =
         allocator_dispatch_.next->alloc_zero_initialized_function(
@@ -158,10 +160,11 @@ struct DispatcherImpl {
     return address;
   }
 
-  static void* AllocZeroInitializedUncheckedFn(size_t n,
-                                               size_t size,
-                                               AllocToken alloc_token,
-                                               void* context) {
+  static void* AllocZeroInitializedUncheckedFn(
+      size_t n,
+      size_t size,
+      allocator_shim::AllocToken alloc_token,
+      void* context) {
     void* const address =
         allocator_dispatch_.next->alloc_zero_initialized_unchecked_function(
             n, size, alloc_token, context);
@@ -173,7 +176,7 @@ struct DispatcherImpl {
 
   static void* AllocAlignedFn(size_t alignment,
                               size_t size,
-                              AllocToken alloc_token,
+                              allocator_shim::AllocToken alloc_token,
                               void* context) {
     void* const address = allocator_dispatch_.next->alloc_aligned_function(
         alignment, size, alloc_token, context);
@@ -183,9 +186,22 @@ struct DispatcherImpl {
     return address;
   }
 
+  static void* AllocAlignedUncheckedFn(size_t alignment,
+                                       size_t size,
+                                       allocator_shim::AllocToken alloc_token,
+                                       void* context) {
+    void* const address =
+        allocator_dispatch_.next->alloc_aligned_unchecked_function(
+            alignment, size, alloc_token, context);
+
+    DoNotifyAllocationForShim(address, size);
+
+    return address;
+  }
+
   static void* ReallocFn(void* address,
                          size_t size,
-                         AllocToken alloc_token,
+                         allocator_shim::AllocToken alloc_token,
                          void* context) {
     // Note: size == 0 actually performs free.
     DoNotifyFreeForShim(address);
@@ -200,7 +216,7 @@ struct DispatcherImpl {
 
   static void* ReallocUncheckedFn(void* address,
                                   size_t size,
-                                  AllocToken alloc_token,
+                                  allocator_shim::AllocToken alloc_token,
                                   void* context) {
     // Note: size == 0 actually performs free.
     DoNotifyFreeForShim(address);
@@ -279,7 +295,7 @@ struct DispatcherImpl {
 
   static void* AlignedMallocFn(size_t size,
                                size_t alignment,
-                               AllocToken alloc_token,
+                               allocator_shim::AllocToken alloc_token,
                                void* context) {
     void* const address = allocator_dispatch_.next->aligned_malloc_function(
         size, alignment, alloc_token, context);
@@ -291,7 +307,7 @@ struct DispatcherImpl {
 
   static void* AlignedMallocUncheckedFn(size_t size,
                                         size_t alignment,
-                                        AllocToken alloc_token,
+                                        allocator_shim::AllocToken alloc_token,
                                         void* context) {
     void* const address =
         allocator_dispatch_.next->aligned_malloc_unchecked_function(
@@ -302,10 +318,24 @@ struct DispatcherImpl {
     return address;
   }
 
+  static void* AlignedCallocUncheckedFn(size_t n,
+                                        size_t size,
+                                        size_t alignment,
+                                        allocator_shim::AllocToken alloc_token,
+                                        void* context) {
+    void* const address =
+        allocator_dispatch_.next->aligned_calloc_unchecked_function(
+            n, size, alignment, alloc_token, context);
+
+    DoNotifyAllocationForShim(address, n * size);
+
+    return address;
+  }
+
   static void* AlignedReallocFn(void* address,
                                 size_t size,
                                 size_t alignment,
-                                AllocToken alloc_token,
+                                allocator_shim::AllocToken alloc_token,
                                 void* context) {
     // Note: size == 0 actually performs free.
     DoNotifyFreeForShim(address);
@@ -320,7 +350,7 @@ struct DispatcherImpl {
   static void* AlignedReallocUncheckedFn(void* address,
                                          size_t size,
                                          size_t alignment,
-                                         AllocToken alloc_token,
+                                         allocator_shim::AllocToken alloc_token,
                                          void* context) {
     // Note: size == 0 actually performs free.
     DoNotifyFreeForShim(address);
@@ -382,6 +412,7 @@ AllocatorDispatch DispatcherImpl<ObserverTypes...>::allocator_dispatch_ = {
     .alloc_zero_initialized_unchecked_function =
         AllocZeroInitializedUncheckedFn,
     .alloc_aligned_function = AllocAlignedFn,
+    .alloc_aligned_unchecked_function = AllocAlignedUncheckedFn,
     .realloc_function = ReallocFn,
     .realloc_unchecked_function = ReallocUncheckedFn,
     .free_function = FreeFn,
@@ -396,6 +427,7 @@ AllocatorDispatch DispatcherImpl<ObserverTypes...>::allocator_dispatch_ = {
     .try_free_default_function = TryFreeDefaultFn,
     .aligned_malloc_function = AlignedMallocFn,
     .aligned_malloc_unchecked_function = AlignedMallocUncheckedFn,
+    .aligned_calloc_unchecked_function = AlignedCallocUncheckedFn,
     .aligned_realloc_function = AlignedReallocFn,
     .aligned_realloc_unchecked_function = AlignedReallocUncheckedFn,
     .aligned_free_function = AlignedFreeFn,

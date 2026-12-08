@@ -10,6 +10,7 @@
 #include "base/test/scoped_feature_list.h"
 #include "components/content_settings/core/common/content_settings.h"
 #include "components/content_settings/core/common/content_settings_types.h"
+#include "components/content_settings/core/common/features.h"
 #include "components/permissions/content_setting_permission_context_base.h"
 #include "components/permissions/features.h"
 #include "components/permissions/permission_actions_history.h"
@@ -30,7 +31,12 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/mojom/permissions/permission.mojom.h"
+#include "third_party/blink/public/mojom/permissions/permission_status.mojom-forward.h"
 #include "url/gurl.h"
+
+#if BUILDFLAG(IS_ANDROID)
+#include "components/permissions/android/android_permission_util.h"
+#endif
 
 namespace permissions {
 
@@ -51,7 +57,9 @@ class PEPCInitiatedPermissionRequestTest
   PEPCInitiatedPermissionRequestTest() {
     scoped_feature_list_.InitWithFeatures(
         /* enabled_features */ {blink::features::kUserMediaElement,
-                                blink::features::kGeolocationElement},
+                                blink::features::kUserMediaElementLegacy,
+                                blink::features::kGeolocationElement,
+                                blink::features::kBypassPepcSecurityForTesting},
         /* disabled_features */ {});
   }
   PEPCInitiatedPermissionRequestTest(
@@ -160,7 +168,8 @@ class PEPCInitiatedPermissionRequestTest
     permission_request_callback_loop_->Quit();
   }
 
-  void PermissionServiceCallback(blink::mojom::PermissionStatus result) {
+  void PermissionServiceCallback(
+      blink::mojom::PermissionStatusWithDetailsPtr result) {
     permission_request_callback_loop_->Quit();
   }
 
@@ -184,6 +193,10 @@ class PEPCInitiatedPermissionRequestTest
   std::unique_ptr<base::RunLoop> permission_request_callback_loop_;
   TestPermissionsClient client_;
   base::test::ScopedFeatureList scoped_feature_list_;
+#if BUILDFLAG(IS_ANDROID)
+  base::AutoReset<bool> enable_all_android_permissions_for_testing_ =
+      EnableAllAndroidPermissionsForTesting();
+#endif
 };
 
 TEST_F(PEPCInitiatedPermissionRequestTest, PEPCRequestWhenSettingAllowed) {
@@ -199,7 +212,6 @@ TEST_F(PEPCInitiatedPermissionRequestTest, PEPCRequestWhenSettingAllowed) {
       CreatePermissionDescriptorPtrs(ContentSettingsType::MEDIASTREAM_CAMERA)
           .front()
           .Clone(),
-      /* user_gesture= */ true,
       base::BindOnce(
           &PEPCInitiatedPermissionRequestTest::PermissionServiceCallback,
           base::Unretained(this)));
@@ -242,7 +254,6 @@ TEST_F(PEPCInitiatedPermissionRequestTest, PEPCRequestWhenSettingBlocked) {
       CreatePermissionDescriptorPtrs(ContentSettingsType::MEDIASTREAM_MIC)
           .front()
           .Clone(),
-      /* user_gesture= */ true,
       base::BindOnce(
           &PEPCInitiatedPermissionRequestTest::PermissionServiceCallback,
           base::Unretained(this)));
@@ -270,30 +281,6 @@ TEST_F(PEPCInitiatedPermissionRequestTest, PEPCRequestWhenSettingBlocked) {
   EXPECT_EQ(prompt_factory()->request_count(), 1);
   EXPECT_EQ(CONTENT_SETTING_ALLOW,
             GetContentSetting(ContentSettingsType::MEDIASTREAM_MIC));
-}
-
-TEST_F(PEPCInitiatedPermissionRequestTest, PEPCRequestBlockedInFencedFrame) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeatureWithParameters(
-      blink::features::kFencedFrames, {{"implementation_type", "mparch"}});
-
-  content::RenderFrameHost* fenced_frame =
-      content::RenderFrameHostTester::For(main_rfh())->AppendFencedFrame();
-
-  RebindPermissionService(fenced_frame);
-
-  // A PEPC request is not allowed in a fenced frame.
-  permission_service()->RequestPageEmbeddedPermission(
-      CreatePermissionDescriptorPtrs(ContentSettingsType::MEDIASTREAM_MIC),
-      CreateUserMediaEmbeddedPermissionRequestDescriptorPtr(),
-      base::BindOnce(
-          &PEPCInitiatedPermissionRequestTest::PermissionServiceCallbackPEPC,
-          base::Unretained(this)));
-
-  WaitForPermissionServiceCallback();
-
-  // No prompts have been created.
-  EXPECT_EQ(prompt_factory()->request_count(), 0);
 }
 
 TEST_F(PEPCInitiatedPermissionRequestTest,
@@ -412,16 +399,22 @@ TEST_F(PEPCInitiatedPermissionRequestTest, PEPCRequestBlockedOnInsecureOrigin) {
 
 class PEPCInitiatedPermissionRequestTestWithAutolocate
     : public PEPCInitiatedPermissionRequestTest,
-      public ::testing::WithParamInterface<bool> {};
+      public ::testing::WithParamInterface<bool> {
+ public:
+  PEPCInitiatedPermissionRequestTestWithAutolocate() {
+    scoped_feature_list_.InitWithFeatures(
+        {blink::features::kGeolocationElement,
+         permissions::features::kPermissionHeuristicAutoGrant},
+        {content_settings::features::kApproximateGeolocationPermission});
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
 
 TEST_P(PEPCInitiatedPermissionRequestTestWithAutolocate,
        PEPCRequestHeuristicallyGrantedGeolocation) {
   bool autolocate = GetParam();
-  base::test::ScopedFeatureList features;
-  features.InitWithFeatures(
-      {blink::features::kGeolocationElement,
-       permissions::features::kPermissionHeuristicAutoGrant},
-      {});
 
   auto* history =
       PermissionsClient::Get()->GetPermissionActionsHistory(browser_context());

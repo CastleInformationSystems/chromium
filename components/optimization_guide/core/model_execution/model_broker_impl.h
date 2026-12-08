@@ -12,14 +12,15 @@
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
 #include "base/types/expected.h"
+#include "components/optimization_guide/core/model_execution/broker_init.h"
 #include "components/optimization_guide/core/model_execution/model_broker_client.h"
 #include "components/optimization_guide/core/model_execution/on_device_capability.h"
 #include "components/optimization_guide/public/mojom/model_broker.mojom.h"
+#include "components/optimization_guide/public/mojom/model_broker_debug.mojom-forward.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/receiver_set.h"
 #include "mojo/public/cpp/bindings/remote_set.h"
 #include "services/on_device_model/public/mojom/on_device_model.mojom.h"
-#include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 
 namespace optimization_guide {
 
@@ -28,8 +29,10 @@ class UsageTracker;
 // A ModelBroker implementation that serves solutions fed to it.
 class ModelBrokerImpl final : public mojom::ModelBroker {
  public:
-  // A function that calls a closure once some init has been completed.
-  using EnsureInitCallback = base::RepeatingCallback<void(base::OnceClosure)>;
+  // A function that calls `BrokerInit::TaskCallback` once some init has been
+  // completed.
+  using EnsureInitCallback =
+      base::RepeatingCallback<void(BrokerInit::TaskCallback)>;
 
   // A set of (references to) compatible, versioned dependencies that implement
   // an OnDeviceFeature.
@@ -44,9 +47,6 @@ class ModelBrokerImpl final : public mojom::ModelBroker {
 
     // Creates a config describing this solution;
     virtual mojom::ModelSolutionConfigPtr MakeConfig() const = 0;
-
-    // Returns the adapter for this solution.
-    virtual const OnDeviceModelFeatureAdapter* GetAdapter() const = 0;
   };
 
   using MaybeSolution =
@@ -55,16 +55,17 @@ class ModelBrokerImpl final : public mojom::ModelBroker {
   // Keeps subscribers updated with the current solution.
   class SolutionProvider final {
    public:
-    explicit SolutionProvider(mojom::OnDeviceFeature feature);
+    explicit SolutionProvider(const std::string& use_case);
     ~SolutionProvider();
 
-    void AddSubscriber(mojo::PendingRemote<mojom::ModelSubscriber> pending);
+    void AddSubscriber(mojo::PendingRemote<mojom::ModelSubscriber> pending,
+                       const on_device_model::Capabilities& capabilities);
     void AddObserver(OnDeviceModelAvailabilityObserver* observer);
     void RemoveObserver(OnDeviceModelAvailabilityObserver* observer);
 
     void Update(MaybeSolution solution);
 
-    MaybeSolution& solution() { return solution_; }
+    const MaybeSolution& solution() const { return solution_; }
     // The local subscriber is a special subscriber that gets updated
     // synchronously.
     ModelSubscriberImpl& local_subscriber() { return local_subscriber_; }
@@ -73,8 +74,11 @@ class ModelBrokerImpl final : public mojom::ModelBroker {
     void UpdateSubscribers();
     void UpdateSubscriber(mojom::ModelSubscriber& client);
     void UpdateObservers();
+    void UpdatePossibleCapabilities(
+        mojom::ModelSubscriber& subscriber,
+        const on_device_model::Capabilities& capabilities);
 
-    mojom::OnDeviceFeature feature_;
+    std::string use_case_;
     mojo::RemoteSet<mojom::ModelSubscriber> subscribers_;
     base::ObserverList<OnDeviceModelAvailabilityObserver> observers_;
     ModelSubscriberImpl local_subscriber_;
@@ -92,32 +96,57 @@ class ModelBrokerImpl final : public mojom::ModelBroker {
   void BindBroker(mojo::PendingReceiver<mojom::ModelBroker> receiver);
 
   // Get (or construct) the solution provider for the feature.
+  SolutionProvider& GetSolutionProvider(const std::string& use_case);
   SolutionProvider& GetSolutionProvider(mojom::OnDeviceFeature feature);
+
+  // Set the feature configs for the current manifest.
+  void SetFeatureConfigs(
+      base::flat_map<mojom::OnDeviceFeature, proto::Any> feature_configs);
+
+  std::vector<mojom::BrokerUseCaseInfoPtr> GetBrokerUseCaseInfo() const;
 
  private:
   // mojom::ModelBroker:
   void Subscribe(
       mojom::ModelSubscriptionOptionsPtr options,
       mojo::PendingRemote<mojom::ModelSubscriber> subscriber) override;
-  void RequestAssetsFor(mojom::OnDeviceFeature feature) override;
+  void GetConfig(mojom::OnDeviceFeature feature,
+                 GetConfigCallback callback) override;
+  void RequestAssetsFor(const std::string& use_case) override;
 
-#if !BUILDFLAG(IS_ANDROID)
   void AddModelDownloadProgressObserver(
+      const std::string& use_case,
       mojo::PendingRemote<on_device_model::mojom::DownloadObserver> observer)
       override;
-#endif  // !BUILDFLAG(IS_ANDROID)
 
-  // Finishes Subscribe after initialization is finished.
-  void SubscribeInternal(
-      mojom::ModelSubscriptionOptionsPtr options,
-      mojo::PendingRemote<mojom::ModelSubscriber> subscriber);
+  // Finishes `AddModelDownloadProgressObserver` after initialization is
+  // finished.
+  void AddModelDownloadProgressObserverInternal(
+      const std::string& use_case,
+      mojo::PendingRemote<on_device_model::mojom::DownloadObserver> observer,
+      mojo::ReportBadMessageCallback bad_message_callback,
+      const on_device_model::Capabilities& capabilities);
+  // Finishes `Subscribe` after initialization is finished.
+  void SubscribeInternal(mojom::ModelSubscriptionOptionsPtr options,
+                         mojo::PendingRemote<mojom::ModelSubscriber> subscriber,
+                         mojo::ReportBadMessageCallback bad_message_callback,
+                         const on_device_model::Capabilities& capabilities);
   // Finishes `RequestAssetsFor` after initialization is finished.
-  void RequestAssetsForInternal(mojom::OnDeviceFeature feature);
+  void RequestAssetsForInternal(
+      const std::string& use_case,
+      mojo::ReportBadMessageCallback bad_message_callback,
+      const on_device_model::Capabilities& capabilities);
+
+  // Finishes `GetConfig` after initialization is finished.
+  void GetConfigInternal(mojom::OnDeviceFeature feature,
+                         GetConfigCallback callback,
+                         const on_device_model::Capabilities& capabilities);
 
   raw_ref<UsageTracker> usage_tracker_;
   EnsureInitCallback ensure_init_callback_;
   AddDownloadProgressObserverCallback add_download_progress_observer_callback_;
-  std::map<mojom::OnDeviceFeature, SolutionProvider> solution_providers_;
+  base::flat_map<mojom::OnDeviceFeature, proto::Any> feature_configs_;
+  std::map<std::string, SolutionProvider> solution_providers_;
   mojo::ReceiverSet<mojom::ModelBroker> receivers_;
   base::WeakPtrFactory<ModelBrokerImpl> weak_ptr_factory_{this};
 };

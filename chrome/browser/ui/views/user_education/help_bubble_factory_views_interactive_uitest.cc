@@ -2,13 +2,14 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "components/user_education/views/help_bubble_factory_views.h"
+
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/browser/user_education/user_education_service.h"
 #include "chrome/browser/user_education/user_education_service_factory.h"
 #include "chrome/test/base/in_process_browser_test.h"
@@ -16,7 +17,6 @@
 #include "chrome/test/interaction/interactive_browser_test.h"
 #include "components/user_education/common/help_bubble/help_bubble_factory_registry.h"
 #include "components/user_education/common/help_bubble/help_bubble_params.h"
-#include "components/user_education/views/help_bubble_factory_views.h"
 #include "components/user_education/views/help_bubble_view.h"
 #include "content/public/test/browser_test.h"
 #include "ui/base/interaction/element_identifier.h"
@@ -39,7 +39,7 @@ class HelpBubbleFactoryViewsUiTest : public InteractiveBrowserTest {
                       browser_widget_ = browser_view->GetWidget();
                       auto& registry =
                           UserEducationServiceFactory::GetForBrowserContext(
-                              browser()->profile())
+                              browser()->GetProfile())
                               ->help_bubble_factory_registry();
                       help_bubble_ =
                           registry.CreateHelpBubble(anchor, std::move(params));
@@ -80,8 +80,7 @@ IN_PROC_BROWSER_TEST_F(HelpBubbleFactoryViewsUiTest,
   RunTestSequence(
       ObserveState(views::test::kCurrentWidgetFocus),
       // A help bubble without buttons should not start focused.
-      CreateHelpBubble(kToolbarAppMenuButtonElementId,
-                       GetDefaultHelpBubbleParams()),
+      CreateHelpBubble(kNewTabButtonElementId, GetDefaultHelpBubbleParams()),
       // Toggle focus to the help bubble.
       Do([this]() { help_bubble_->ToggleFocusForAccessibility(); }),
       WaitForState(views::test::kCurrentWidgetFocus,
@@ -89,8 +88,7 @@ IN_PROC_BROWSER_TEST_F(HelpBubbleFactoryViewsUiTest,
       // Toggle focus to the anchor view.
       Do([this]() { help_bubble_->ToggleFocusForAccessibility(); }),
       WaitForState(views::test::kCurrentWidgetFocus, std::ref(browser_widget_)),
-      CheckViewProperty(kToolbarAppMenuButtonElementId, &views::View::HasFocus,
-                        true),
+      CheckViewProperty(kNewTabButtonElementId, &views::View::HasFocus, true),
       CloseHelpBubble());
 }
 
@@ -105,14 +103,13 @@ IN_PROC_BROWSER_TEST_F(HelpBubbleFactoryViewsUiTest,
   RunTestSequence(
       ObserveState(views::test::kCurrentWidgetFocus),
       // A help bubble with a button should start focused.
-      CreateHelpBubble(kToolbarAppMenuButtonElementId, std::move(params)),
+      CreateHelpBubble(kNewTabButtonElementId, std::move(params)),
       WaitForState(views::test::kCurrentWidgetFocus,
                    std::ref(help_bubble_widget_)),
       // Toggle focus to the anchor view.
       Do([this]() { help_bubble_->ToggleFocusForAccessibility(); }),
       WaitForState(views::test::kCurrentWidgetFocus, std::ref(browser_widget_)),
-      CheckViewProperty(kToolbarAppMenuButtonElementId, &views::View::HasFocus,
-                        true),
+      CheckViewProperty(kNewTabButtonElementId, &views::View::HasFocus, true),
       CloseHelpBubble());
 }
 
@@ -124,8 +121,7 @@ IN_PROC_BROWSER_TEST_F(HelpBubbleFactoryViewsUiTest,
 
   RunTestSequence(
       ObserveState(views::test::kCurrentWidgetFocus),
-      CreateHelpBubble(kToolbarAppMenuButtonElementId,
-                       GetDefaultHelpBubbleParams()),
+      CreateHelpBubble(kNewTabButtonElementId, GetDefaultHelpBubbleParams()),
       SendAccelerator(kBrowserViewElementId, next_pane),
       WaitForState(views::test::kCurrentWidgetFocus,
                    std::ref(help_bubble_widget_)),

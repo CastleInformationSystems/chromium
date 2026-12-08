@@ -22,13 +22,13 @@
 #include "chrome/browser/sharesheet/sharesheet_controller.h"
 #include "chrome/browser/sharesheet/sharesheet_service_delegator.h"
 #include "chrome/browser/sharesheet/sharesheet_types.h"
-#include "chrome/grit/generated_resources.h"
 #include "components/drive/drive_api_util.h"
 #include "components/services/app_service/public/cpp/app_launch_util.h"
 #include "components/services/app_service/public/cpp/app_types.h"
 #include "components/services/app_service/public/cpp/icon_effects.h"
 #include "components/services/app_service/public/cpp/intent.h"
 #include "content/public/browser/web_contents.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/display/types/display_constants.h"
 #include "ui/views/view.h"
 
@@ -86,8 +86,8 @@ void SharesheetService::ShowBubble(
     GetNativeWindowCallback get_native_window_callback,
     DeliveredCallback delivered_callback,
     CloseCallback close_callback) {
-  DCHECK(intent);
-  DCHECK(intent->IsShareIntent());
+  CHECK(intent, base::NotFatalUntil::M162);
+  CHECK(intent->IsShareIntent(), base::NotFatalUntil::M162);
   CHECK(delivered_callback);
 
   SharesheetMetrics::RecordSharesheetLaunchSource(source);
@@ -111,8 +111,8 @@ void SharesheetService::ShowNearbyShareBubbleForArc(
     DeliveredCallback delivered_callback,
     CloseCallback close_callback,
     ActionCleanupCallback cleanup_callback) {
-  DCHECK(intent);
-  DCHECK(intent->IsShareIntent());
+  CHECK(intent, base::NotFatalUntil::M162);
+  CHECK(intent->IsShareIntent(), base::NotFatalUntil::M162);
 
   ShareAction* share_action =
       share_action_cache_->GetActionFromType(ShareActionType::kNearbyShare);
@@ -186,6 +186,14 @@ void SharesheetService::OnTargetSelected(
     CHECK(intent);
     CHECK(app_name.has_value());
     LaunchApp(app_name.value(), std::move(intent));
+    // Launching the app may synchronously show/activate another window (for
+    // example, an app pause/block dialog or a new app window), which
+    // deactivates the sharesheet bubble and destroys `delegator` via
+    // OnBubbleClosed(). Re-fetch it instead of reusing the stale pointer.
+    delegator = GetDelegator(native_window);
+    if (!delegator) {
+      return;
+    }
     delegator->CloseBubble(SharesheetResult::kSuccess);
   }
 }
@@ -195,7 +203,7 @@ bool SharesheetService::OnAcceleratorPressed(
     const ShareActionType share_action_type) {
   ShareAction* share_action =
       share_action_cache_->GetActionFromType(share_action_type);
-  DCHECK(share_action);
+  CHECK(share_action, base::NotFatalUntil::M162);
   return share_action == nullptr
              ? false
              : share_action->OnAcceleratorPressed(accelerator);
@@ -365,7 +373,7 @@ void SharesheetService::OnAppIconsLoaded(
     std::vector<TargetInfo> targets) {
   gfx::NativeWindow native_window = std::move(get_native_window_callback).Run();
   // Note that checking |native_window| is not sufficient: |widget| can be null
-  // even when |native_window| is 'true': https://crbug.com/1375887#c11
+  // even when |native_window| is 'true': https://crbug.com/40873333#comment12
   views::Widget* const widget =
       views::Widget::GetWidgetForNativeWindow(native_window);
   if (!widget) {
@@ -417,7 +425,7 @@ void SharesheetService::LaunchApp(const std::u16string& target_name,
                                   apps::IntentPtr intent) {
   app_service_proxy_->LaunchAppWithIntent(
       base::UTF16ToUTF8(target_name),
-      apps::GetEventFlags(WindowOpenDisposition::NEW_WINDOW,
+      apps::GetEventFlags(ui::mojom::WindowOpenDisposition::kNewWindow,
                           /*prefer_container=*/true),
       std::move(intent), apps::LaunchSource::kFromSharesheet,
       std::make_unique<apps::WindowInfo>(display::kDefaultDisplayId),

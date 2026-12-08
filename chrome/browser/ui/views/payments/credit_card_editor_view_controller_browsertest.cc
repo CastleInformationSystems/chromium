@@ -5,8 +5,6 @@
 #include <string>
 #include <vector>
 
-#include "base/run_loop.h"
-#include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "chrome/browser/ui/views/payments/editor_view_controller.h"
@@ -14,23 +12,18 @@
 #include "chrome/browser/ui/views/payments/payment_request_dialog_view_ids.h"
 #include "chrome/browser/ui/views/payments/validating_textfield.h"
 #include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
-#include "components/autofill/core/browser/data_manager/payments/payments_data_manager_test_utils.h"
-#include "components/autofill/core/browser/data_manager/personal_data_manager.h"
+#include "components/autofill/core/browser/data_manager/payments/payments_data_manager_test_util.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/geo/test_region_data_loader.h"
-#include "components/autofill/core/browser/payments/payments_service_url.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/autofill/core/browser/test_utils/test_autofill_clock.h"
 #include "components/payments/content/payment_request.h"
 #include "components/payments/content/payment_request_spec.h"
-#include "components/payments/core/features.h"
 #include "components/strings/grit/components_strings.h"
 #include "content/public/test/browser_test.h"
-#include "content/public/test/browser_test_utils.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/views/controls/combobox/combobox.h"
-#include "ui/views/controls/styled_label.h"
 
 namespace payments {
 
@@ -42,7 +35,7 @@ const base::Time kJune2017 = base::Time::FromSecondsSinceUnixEpoch(1497552271);
 
 }  // namespace
 
-// This test suite is flaky on desktop platforms (crbug.com/1073972) and tests
+// This test suite is flaky on desktop platforms (crbug.com/40686589) and tests
 // UI that is soon to be deprecated, so it is disabled.
 using DISABLED_PaymentRequestCreditCardEditorTest =
     PaymentRequestBrowserTestBase;
@@ -50,7 +43,7 @@ using DISABLED_PaymentRequestCreditCardEditorTest =
 IN_PROC_BROWSER_TEST_F(DISABLED_PaymentRequestCreditCardEditorTest,
                        EnteringValidData) {
   NavigateTo("/payment_request_no_shipping_test.html");
-  autofill::TestAutofillClock test_clock;
+  autofill::TestAutofillClockDeprecated test_clock;
   test_clock.SetNow(kJune2017);
 
   InvokePaymentRequestUI();
@@ -97,7 +90,7 @@ IN_PROC_BROWSER_TEST_F(DISABLED_PaymentRequestCreditCardEditorTest,
 IN_PROC_BROWSER_TEST_F(DISABLED_PaymentRequestCreditCardEditorTest,
                        EnterConfirmsValidData) {
   NavigateTo("/payment_request_no_shipping_test.html");
-  autofill::TestAutofillClock test_clock;
+  autofill::TestAutofillClockDeprecated test_clock;
   test_clock.SetNow(kJune2017);
 
   // An address is needed so that the UI can choose it as a billing address.
@@ -158,7 +151,7 @@ IN_PROC_BROWSER_TEST_F(DISABLED_PaymentRequestCreditCardEditorTest,
 IN_PROC_BROWSER_TEST_F(DISABLED_PaymentRequestCreditCardEditorTest,
                        EnteringExpiredCard) {
   NavigateTo("/payment_request_no_shipping_test.html");
-  autofill::TestAutofillClock test_clock;
+  autofill::TestAutofillClockDeprecated test_clock;
   test_clock.SetNow(kJune2017);
 
   autofill::AutofillProfile billing_profile(autofill::test::GetFullProfile());
@@ -199,7 +192,7 @@ IN_PROC_BROWSER_TEST_F(DISABLED_PaymentRequestCreditCardEditorTest,
 IN_PROC_BROWSER_TEST_F(DISABLED_PaymentRequestCreditCardEditorTest,
                        EnteringNothingInARequiredField) {
   NavigateTo("/payment_request_no_shipping_test.html");
-  autofill::TestAutofillClock test_clock;
+  autofill::TestAutofillClockDeprecated test_clock;
   test_clock.SetNow(kJune2017);
 
   InvokePaymentRequestUI();
@@ -230,7 +223,7 @@ IN_PROC_BROWSER_TEST_F(DISABLED_PaymentRequestCreditCardEditorTest,
 IN_PROC_BROWSER_TEST_F(DISABLED_PaymentRequestCreditCardEditorTest,
                        EnteringInvalidCardNumber) {
   NavigateTo("/payment_request_no_shipping_test.html");
-  autofill::TestAutofillClock test_clock;
+  autofill::TestAutofillClockDeprecated test_clock;
   test_clock.SetNow(kJune2017);
 
   InvokePaymentRequestUI();
@@ -258,7 +251,7 @@ IN_PROC_BROWSER_TEST_F(DISABLED_PaymentRequestCreditCardEditorTest,
 IN_PROC_BROWSER_TEST_F(DISABLED_PaymentRequestCreditCardEditorTest,
                        EnteringUnsupportedCardType) {
   NavigateTo("/payment_request_no_shipping_test.html");
-  autofill::TestAutofillClock test_clock;
+  autofill::TestAutofillClockDeprecated test_clock;
   test_clock.SetNow(kJune2017);
 
   InvokePaymentRequestUI();
@@ -288,7 +281,7 @@ IN_PROC_BROWSER_TEST_F(DISABLED_PaymentRequestCreditCardEditorTest,
 IN_PROC_BROWSER_TEST_F(DISABLED_PaymentRequestCreditCardEditorTest,
                        EnteringInvalidCardNumber_AndFixingIt) {
   NavigateTo("/payment_request_no_shipping_test.html");
-  autofill::TestAutofillClock test_clock;
+  autofill::TestAutofillClockDeprecated test_clock;
   test_clock.SetNow(kJune2017);
   autofill::AutofillProfile billing_profile(autofill::test::GetFullProfile());
   AddAutofillProfile(billing_profile);
@@ -347,7 +340,7 @@ IN_PROC_BROWSER_TEST_F(DISABLED_PaymentRequestCreditCardEditorTest,
   AddAutofillProfile(billing_profile);
   card.set_billing_address_id(billing_profile.guid());
   AddCreditCard(card);
-  autofill::TestAutofillClock test_clock;
+  autofill::TestAutofillClockDeprecated test_clock;
   test_clock.SetNow(kJune2017);
 
   InvokePaymentRequestUI();
@@ -427,7 +420,7 @@ IN_PROC_BROWSER_TEST_F(DISABLED_PaymentRequestCreditCardEditorTest,
   card.set_billing_address_id("");
   AddCreditCard(card);
 
-  autofill::TestAutofillClock test_clock;
+  autofill::TestAutofillClockDeprecated test_clock;
   test_clock.SetNow(kJune2017);
   autofill::AutofillProfile billing_profile(autofill::test::GetFullProfile());
   AddAutofillProfile(billing_profile);
@@ -579,7 +572,7 @@ IN_PROC_BROWSER_TEST_F(DISABLED_PaymentRequestCreditCardEditorTest,
   card.set_billing_address_id("");
   AddCreditCard(card);
 
-  autofill::TestAutofillClock test_clock;
+  autofill::TestAutofillClockDeprecated test_clock;
   test_clock.SetNow(kJune2017);
 
   InvokePaymentRequestUI();
@@ -658,7 +651,7 @@ IN_PROC_BROWSER_TEST_F(DISABLED_PaymentRequestCreditCardEditorTest,
   card.set_billing_address_id(billing_profile.guid());
   AddCreditCard(card);
 
-  autofill::TestAutofillClock test_clock;
+  autofill::TestAutofillClockDeprecated test_clock;
   test_clock.SetNow(kJune2017);
 
   InvokePaymentRequestUI();
@@ -705,7 +698,7 @@ IN_PROC_BROWSER_TEST_F(DISABLED_PaymentRequestCreditCardEditorTest,
 IN_PROC_BROWSER_TEST_F(DISABLED_PaymentRequestCreditCardEditorTest,
                        DoneButtonDisabled) {
   NavigateTo("/payment_request_no_shipping_test.html");
-  autofill::TestAutofillClock test_clock;
+  autofill::TestAutofillClockDeprecated test_clock;
   test_clock.SetNow(kJune2017);
   InvokePaymentRequestUI();
 
@@ -745,7 +738,7 @@ IN_PROC_BROWSER_TEST_F(DISABLED_PaymentRequestCreditCardEditorTest,
                        EnteringValidDataInIncognito) {
   SetIncognito();
   NavigateTo("/payment_request_no_shipping_test.html");
-  autofill::TestAutofillClock test_clock;
+  autofill::TestAutofillClockDeprecated test_clock;
   test_clock.SetNow(kJune2017);
 
   InvokePaymentRequestUI();

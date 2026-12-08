@@ -14,7 +14,6 @@
 #include "base/android/jni_android.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
@@ -74,6 +73,7 @@ network::ResourceRequest CopyResourceRequest(
   new_request.url = request.url;
   new_request.mode = request.mode;
   new_request.headers = request.headers;
+  new_request.trusted_params = request.trusted_params;
   return new_request;
 }
 
@@ -151,7 +151,6 @@ AndroidStreamReaderURLLoader::AndroidStreamReaderURLLoader(
       writable_handle_watcher_(FROM_HERE,
                                mojo::SimpleWatcher::ArmingPolicy::MANUAL,
                                base::SequencedTaskRunner::GetCurrentDefault()),
-      start_time_(base::Time::Now()),
       set_cookie_header_(set_cookie_header) {
   DCHECK(response_delegate_);
   // If there is a client error, clean up the request.
@@ -177,9 +176,7 @@ AndroidStreamReaderURLLoader::AndroidStreamReaderURLLoader(
 AndroidStreamReaderURLLoader::~AndroidStreamReaderURLLoader() = default;
 
 void AndroidStreamReaderURLLoader::FollowRedirect(
-    const std::vector<std::string>& removed_headers,
-    const net::HttpRequestHeaders& modified_headers,
-    const net::HttpRequestHeaders& modified_cors_exempt_headers,
+    network::HttpRequestHeadersUpdateParams headers_update_params,
     const std::optional<GURL>& new_url) {}
 void AndroidStreamReaderURLLoader::SetPriority(net::RequestPriority priority,
                                                int intra_priority_value) {}
@@ -516,8 +513,6 @@ void AndroidStreamReaderURLLoader::RequestCompleteWithStatus(
   }
 
   client_->OnComplete(status);
-  UMA_HISTOGRAM_TIMES("Android.WebView.InputStreamTime",
-                      base::Time::Now() - start_time_);
   CleanUp();
 }
 

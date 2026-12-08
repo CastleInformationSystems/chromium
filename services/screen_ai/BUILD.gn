@@ -44,17 +44,8 @@ source_set("screen_ai") {
   ]
 
   if (is_linux) {
-    deps += [
-      "//base/allocator/partition_allocator:buildflags",
-      "//base/allocator/partition_allocator/src/partition_alloc:allocator_shim",
-    ]
-  }
-
-  if (!use_fake_screen_ai) {
     deps += [ "//components/crash/core/common:crash_key" ]
   }
-
-  configs += [ "//build/config/compiler:wexit_time_destructors" ]
 }
 
 if (is_chromeos) {
@@ -69,10 +60,6 @@ if (is_chromeos) {
       "//skia",
       "//ui/gfx/codec",
     ]
-
-    # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
-    # enable the diagnostic by removing this line.
-    configs += [ "//build/config/compiler:no_exit_time_destructors" ]
   }
 }
 
@@ -86,7 +73,6 @@ if (is_linux || is_chromeos) {
     deps = [
       "//base",
       "//components/component_updater",
-      "//components/crash/core/common:crash_key",
       "//sandbox/linux:sandbox_services",
       "//services/screen_ai/buildflags",
       "//services/screen_ai/public/cpp:utilities",
@@ -94,12 +80,6 @@ if (is_linux || is_chromeos) {
     ]
 
     public_deps = [ "//sandbox/policy" ]
-
-    configs += [ "//build/config/compiler:wexit_time_destructors" ]
-
-    # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
-    # enable the diagnostic by removing this line.
-    configs += [ "//build/config/compiler:no_exit_time_destructors" ]
   }
 }
 
@@ -132,6 +112,10 @@ source_set("unit_tests") {
     "//testing/gtest",
     "//ui/accessibility:test_support",
   ]
+
+  if (is_linux) {
+    deps += [ "//services/screen_ai/public/cpp:utilities" ]
+  }
 
   data_deps = [ ":test_support_data" ]
 }

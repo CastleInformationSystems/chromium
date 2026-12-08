@@ -12,6 +12,7 @@
 #include "base/command_line.h"
 #include "base/files/scoped_file.h"
 #include "base/functional/bind.h"
+#include "base/logging.h"
 #include "base/memory/ptr_util.h"
 #include "base/message_loop/message_pump_type.h"
 #include "base/no_destructor.h"
@@ -154,12 +155,14 @@ class OzonePlatformWayland : public OzonePlatform,
   std::unique_ptr<PlatformScreen> CreateScreen() override {
     // The WaylandConnection and the WaylandOutputManager must be created
     // before PlatformScreen.
-    DCHECK(connection_ && connection_->wayland_output_manager());
+    CHECK(connection_ && connection_->wayland_output_manager(),
+          base::NotFatalUntil::M163);
     return connection_->wayland_output_manager()->CreateWaylandScreen();
   }
 
   void InitScreen(PlatformScreen* screen) override {
-    DCHECK(connection_ && connection_->wayland_output_manager());
+    CHECK(connection_ && connection_->wayland_output_manager(),
+          base::NotFatalUntil::M163);
     // InitScreen is always called with the same screen that CreateScreen
     // hands back, so it is safe to cast here.
     connection_->wayland_output_manager()->InitWaylandScreen(
@@ -167,7 +170,7 @@ class OzonePlatformWayland : public OzonePlatform,
   }
 
   PlatformClipboard* GetPlatformClipboard() override {
-    DCHECK(connection_);
+    CHECK(connection_, base::NotFatalUntil::M163);
     return connection_->clipboard();
   }
 
@@ -234,6 +237,12 @@ class OzonePlatformWayland : public OzonePlatform,
 
   bool ShouldUseCustomFrame() override {
     return connection_->xdg_decoration_manager_v1() == nullptr;
+  }
+
+  void OnPreSandboxStartup() override {
+    // TODO(https://crbug.com/40083534): It may not be necessary to set this
+    // environment variable when using swiftshader.
+    setenv("EGL_PLATFORM", "wayland", 0);
   }
 
   bool InitializeUI(const InitParams& args) override {
@@ -359,10 +368,14 @@ class OzonePlatformWayland : public OzonePlatform,
       // arbitrary position.
       properties->supports_global_screen_coordinates = false;
 
-      // TODO(crbug.com/40800718): Revisit (and maybe remove) once proper
-      // support, probably backed by org.freedesktop.portal.Screenshot.PickColor
-      // API is implemented.
-      properties->supports_color_picker_dialog = false;
+      // Wayland has no way to map a toplevel without giving it focus, so
+      // compositors may activate windows shown with `inactive` set.
+      properties->supports_inactive_window_show = false;
+
+      // Sever communicates a preferred drm device for chrome to both composite
+      // and decode video. This is a workaround to prevent decoding and
+      // compositing on different GPUs.
+      properties->webgpu_on_vulkan_via_gl_interop = true;
 
       initialised = true;
     }
@@ -381,7 +394,7 @@ class OzonePlatformWayland : public OzonePlatform,
 
     static OzonePlatform::PlatformRuntimeProperties properties;
     if (connection_) {
-      DCHECK(has_initialized_ui());
+      CHECK(has_initialized_ui(), base::NotFatalUntil::M163);
       // These properties are set when GetPlatformRuntimeProperties is called on
       // the browser process side.
       properties.supports_server_side_window_decorations =
@@ -395,6 +408,10 @@ class OzonePlatformWayland : public OzonePlatform,
       properties.supports_single_pixel_buffer =
           ui::IsWaylandOverlayDelegationEnabled() &&
           connection_->buffer_manager_host()->SupportsSinglePixelBuffer();
+      properties.compositor_tone_maps_using_clli =
+          connection_->buffer_manager_host()->CompositorToneMapsUsingClli();
+      properties.compositor_tone_maps_using_mdcv =
+          connection_->buffer_manager_host()->CompositorToneMapsUsingMdcv();
       // Primary planes can be transluscent due to underlay strategy. As a
       // result Wayland server draws contents occluded by an accelerated widget.
       // To prevent this, an opaque background image is stacked below the
@@ -422,7 +439,7 @@ class OzonePlatformWayland : public OzonePlatform,
       GetSessionManager();
 
       if (surface_factory_) {
-        DCHECK(has_initialized_gpu());
+        CHECK(has_initialized_gpu(), base::NotFatalUntil::M163);
         properties.supports_native_pixmaps =
             surface_factory_->SupportsNativePixmaps();
       }
@@ -430,12 +447,16 @@ class OzonePlatformWayland : public OzonePlatform,
       properties.supports_global_application_menus =
           connection_->org_kde_kwin_appmenu_manager() != nullptr;
     } else if (buffer_manager_) {
-      DCHECK(has_initialized_gpu());
+      CHECK(has_initialized_gpu(), base::NotFatalUntil::M163);
       // These properties are set when the GetPlatformRuntimeProperties is
       // called on the gpu process side.
       properties.supports_single_pixel_buffer =
           ui::IsWaylandOverlayDelegationEnabled() &&
           buffer_manager_->supports_single_pixel_buffer();
+      properties.compositor_tone_maps_using_clli =
+          buffer_manager_->compositor_tone_maps_using_clli();
+      properties.compositor_tone_maps_using_mdcv =
+          buffer_manager_->compositor_tone_maps_using_mdcv();
       // See the comment above.
       properties.needs_background_image =
           buffer_manager_->supports_overlays() &&
@@ -479,7 +500,7 @@ class OzonePlatformWayland : public OzonePlatform,
   void PostCreateMainMessageLoop(
       base::OnceCallback<void()> shutdown_cb,
       scoped_refptr<base::SingleThreadTaskRunner>) override {
-    DCHECK(connection_);
+    CHECK(connection_, base::NotFatalUntil::M163);
     connection_->SetShutdownCb(std::move(shutdown_cb));
   }
 
@@ -497,7 +518,7 @@ class OzonePlatformWayland : public OzonePlatform,
       base::RepeatingCallback<void(KeyEvent* event)> callback,
       std::optional<base::flat_set<DomCode>> dom_codes,
       gfx::AcceleratedWidget accelerated_widget) override {
-    DCHECK(connection_);
+    CHECK(connection_, base::NotFatalUntil::M163);
     auto* seat = connection_->seat();
     auto* window = connection_->window_manager()->GetWindow(accelerated_widget);
     if (!seat || !seat->keyboard() || !window) {

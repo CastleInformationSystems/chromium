@@ -7,11 +7,13 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
 #include "third_party/blink/renderer/core/dom/text.h"
+#include "third_party/blink/renderer/core/dom/tree_scope.h"
 #include "third_party/blink/renderer/core/events/gesture_event.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
 #include "third_party/blink/renderer/core/frame/settings.h"
 #include "third_party/blink/renderer/core/html/html_dialog_element.h"
+#include "third_party/blink/renderer/core/html/html_map_element.h"
 #include "third_party/blink/renderer/core/layout/hit_test_location.h"
 #include "third_party/blink/renderer/core/layout/hit_test_request.h"
 #include "third_party/blink/renderer/core/page/page_animator.h"
@@ -30,7 +32,7 @@ class HTMLElementTest : public RenderingTest {
 TEST_F(HTMLElementTest, AdjustDirectionalityInFlatTree) {
   SetBodyContent("<bdi><summary><i id=target></i></summary></bdi>");
   UpdateAllLifecyclePhasesForTest();
-  GetDocument().getElementById(AtomicString("target"))->remove();
+  GetElementById("target")->remove();
   // Pass if not crashed.
 }
 
@@ -250,8 +252,7 @@ TEST_F(HTMLElementTest,
     box.focus();
   )JS");
   GetDocument().body()->appendChild(script);
-  EXPECT_EQ(GetDocument().FocusedElement(),
-            GetDocument().getElementById(AtomicString("box")));
+  EXPECT_EQ(GetDocument().FocusedElement(), GetElementById("box"));
   EXPECT_FALSE(
       GetDocument().GetPage()->Animator().has_inline_style_mutation_for_test());
 }
@@ -261,8 +262,7 @@ TEST_F(HTMLElementTest, PopoverTopLayerRemovalTiming) {
     <div id="target" popover></div>
   )HTML");
 
-  HTMLElement* target =
-      To<HTMLElement>(GetDocument().getElementById(AtomicString("target")));
+  HTMLElement* target = To<HTMLElement>(GetElementById("target"));
 
   EXPECT_FALSE(target->popoverOpen());
   EXPECT_FALSE(target->IsInTopLayer());
@@ -295,12 +295,15 @@ TEST_F(HTMLElementTest, DialogTopLayerRemovalTiming) {
     <dialog id="target"></dialog>
   )HTML");
 
-  auto* target = To<HTMLDialogElement>(
-      GetDocument().getElementById(AtomicString("target")));
+  auto* target = To<HTMLDialogElement>(GetElementById("target"));
 
   EXPECT_FALSE(target->IsInTopLayer());
   target->showModal(ASSERT_NO_EXCEPTION);
   EXPECT_TRUE(target->IsInTopLayer());
+  // close() moves focus out of the dialog when it contains it, which flushes
+  // style and processes the scheduled top layer removal. Blur first so the
+  // scheduling itself is observable.
+  GetDocument().ClearFocusedElement();
   target->close();
   EXPECT_TRUE(target->IsInTopLayer());
   UpdateAllLifecyclePhasesForTest();
@@ -319,9 +322,8 @@ TEST_F(HTMLElementTest, InertAttributeUseCounted) {
     <div id=target></div>
   )HTML");
   EXPECT_FALSE(GetDocument().IsUseCounted(WebFeature::kInertAttribute));
-  GetDocument()
-      .getElementById(AtomicString("target"))
-      ->setAttribute(html_names::kInertAttr, AtomicString("true"));
+  GetElementById("target")->setAttribute(html_names::kInertAttr,
+                                         AtomicString("true"));
   EXPECT_TRUE(GetDocument().IsUseCounted(WebFeature::kInertAttribute));
   GetDocument().ClearUseCounterForTesting(WebFeature::kInertAttribute);
 
@@ -394,7 +396,6 @@ TEST_F(HTMLElementTest, TitleAttributeDirectionality) {
 }
 
 TEST_F(HTMLElementTest, InterestForLongPressCrash) {
-  ScopedHTMLInterestForAttributeForTest interest_for(true);
   ScopedLightDismissFromClickForTest light_dismiss(true);
 
   SetBodyInnerHTML(R"HTML(
@@ -402,7 +403,7 @@ TEST_F(HTMLElementTest, InterestForLongPressCrash) {
     <div id="pop" popover>Popover</div>
   )HTML");
 
-  Element* btn = GetDocument().getElementById(AtomicString("btn"));
+  Element* btn = GetElementById("btn");
 
   WebGestureEvent gesture_event(
       WebInputEvent::Type::kGestureLongPress, WebInputEvent::kNoModifiers,
@@ -413,6 +414,73 @@ TEST_F(HTMLElementTest, InterestForLongPressCrash) {
   GestureEvent* blink_gesture_event =
       GestureEvent::Create(GetDocument().domWindow(), gesture_event);
   btn->DispatchEvent(*blink_gesture_event);
+}
+
+TEST_F(HTMLElementTest, MapElementDynamicIdAndNameChanges) {
+  SetBodyInnerHTML(R"HTML(
+    <map id="map_id" name="map_name"></map>
+  )HTML");
+
+  auto* map = To<HTMLMapElement>(GetElementById("map_id"));
+  ASSERT_TRUE(map);
+
+  TreeScope& scope = GetDocument();
+  EXPECT_EQ(map, scope.GetImageMap("#map_id"));
+  EXPECT_EQ(map, scope.GetImageMap("#map_name"));
+
+  // Change id, should be accessible by new id and old name
+  map->setAttribute(html_names::kIdAttr, AtomicString("new_id"));
+  EXPECT_EQ(nullptr, scope.GetImageMap("#map_id"));
+  EXPECT_EQ(map, scope.GetImageMap("#map_name"));
+  EXPECT_EQ(map, scope.GetImageMap("#new_id"));
+
+  // Change name, should only be accessible by new id and new name
+  map->setAttribute(html_names::kNameAttr, AtomicString("new_name"));
+  EXPECT_EQ(nullptr, scope.GetImageMap("#map_name"));
+  EXPECT_EQ(map, scope.GetImageMap("#new_id"));
+  EXPECT_EQ(map, scope.GetImageMap("#new_name"));
+
+  // Clear name, should only be accessible by id
+  map->removeAttribute(html_names::kNameAttr);
+  EXPECT_EQ(nullptr, scope.GetImageMap("#new_name"));
+  EXPECT_EQ(map, scope.GetImageMap("#new_id"));
+
+  // Clear id, should not be accessible by anything
+  map->removeAttribute(html_names::kIdAttr);
+  EXPECT_EQ(nullptr, scope.GetImageMap("#new_id"));
+}
+
+TEST_F(HTMLElementTest, PopoverHideImmediatelyCrash) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      #container {
+        position: fixed;
+        container-type: inline-size;
+        width: 200px;
+      }
+      @container (inline-size > 150px) {
+        #target { color: pink; }
+      }
+    </style>
+    <div id="container">
+      <div id="pop" popover></div>
+      <div id="target"></div>
+    </div>
+  )HTML");
+
+  HTMLElement* popover = To<HTMLElement>(GetElementById("pop"));
+  Element* container = GetElementById("container");
+
+  popover->ShowPopoverInternal(/*invoker=*/nullptr, &ASSERT_NO_EXCEPTION);
+
+  UpdateAllLifecyclePhasesForTest();
+
+  popover->HidePopoverInternal(
+      /*invoker=*/nullptr, HidePopoverFocusBehavior::kNone,
+      HidePopoverTransitionBehavior::kNoEventsNoWaiting, &ASSERT_NO_EXCEPTION);
+  container->SetInlineStyleProperty(CSSPropertyID::kWidth, "100px");
+
+  UpdateAllLifecyclePhasesForTest();
 }
 
 }  // namespace blink

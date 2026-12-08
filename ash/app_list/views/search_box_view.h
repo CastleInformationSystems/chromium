@@ -65,8 +65,7 @@ class ASH_EXPORT SearchBoxView : public SearchBoxViewBase,
     kShortcuts = 0,
     kTabs = 1,
     kSettings = 2,
-    kGames = 3,
-    kImages = 4
+    kImages = 3,
   };
 
   SearchBoxView(SearchBoxViewDelegate* delegate,
@@ -333,11 +332,6 @@ class ASH_EXPORT SearchBoxView : public SearchBoxViewBase,
   // Owned by AppListSearchView.
   raw_ptr<ResultSelectionController, DanglingUntriaged>
       result_selection_controller_ = nullptr;
-
-  // The timestamp taken when the search box model's query is updated by the
-  // user. Used in metrics. Metrics are only recorded for search model updates
-  // that occur after a search has been initiated.
-  base::TimeTicks user_initiated_model_update_time_;
 
   // If true, `SelectPlaceholderText()` always returns a fixed placeholder text
   // instead of the one picked randomly.

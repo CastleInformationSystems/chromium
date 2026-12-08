@@ -37,12 +37,14 @@ class CORE_EXPORT HTMLTableCellElement final : public HTMLTablePartElement {
  public:
   HTMLTableCellElement(const QualifiedName&, Document&);
 
+  ElementType GetElementType() const final {
+    return ElementType::kHTMLTableCellElement;
+  }
+
   int cellIndex() const;
 
   unsigned colSpan() const;
   unsigned rowSpan() const;
-
-  void SetCellIndex(int);
 
   const AtomicString& Abbr() const;
   const AtomicString& Axis() const;

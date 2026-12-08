@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "media/capture/video/win/video_capture_device_win.h"
 
 #include <objbase.h>
@@ -18,8 +13,14 @@
 #include <list>
 #include <utility>
 
+#include "base/check.h"
+#include "base/compiler_specific.h"
 #include "base/containers/heap_array.h"
+#include "base/containers/span.h"
+#include "base/dcheck_is_on.h"
 #include "base/feature_list.h"
+#include "base/logging.h"
+#include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr_exclusion.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_functions.h"
@@ -187,7 +188,8 @@ void VideoCaptureDeviceWin::GetPinCapabilityList(
         // http://crbug.com/306237.
         if (hr == S_OK && list_size > 0 && time_per_frame_list) {
           for (int k = 0; k < list_size; k++) {
-            LONGLONG time_per_frame = *(time_per_frame_list.get() + k);
+            LONGLONG time_per_frame =
+                *UNSAFE_TODO(time_per_frame_list.get() + k);
             if (time_per_frame <= 0)
               continue;
             frame_rates.push_back(kSecondsToReferenceTime /
@@ -316,35 +318,59 @@ void VideoCaptureDeviceWin::ScopedMediaType::DeleteMediaType(
 VideoCaptureDeviceWin::VideoCaptureDeviceWin(
     const VideoCaptureDeviceDescriptor& device_descriptor,
     ComPtr<IBaseFilter> capture_filter)
+    : VideoCaptureDeviceWin(device_descriptor,
+                            std::move(capture_filter),
+                            /*graph_builder=*/nullptr,
+                            /*capture_graph_builder=*/nullptr) {}
+
+// static
+std::unique_ptr<VideoCaptureDeviceWin> VideoCaptureDeviceWin::CreateForTesting(
+    const VideoCaptureDeviceDescriptor& device_descriptor,
+    ComPtr<IBaseFilter> capture_filter,
+    ComPtr<IGraphBuilder> graph_builder,
+    ComPtr<ICaptureGraphBuilder2> capture_graph_builder) {
+  return base::WrapUnique(new VideoCaptureDeviceWin(
+      device_descriptor, std::move(capture_filter), std::move(graph_builder),
+      std::move(capture_graph_builder)));
+}
+
+VideoCaptureDeviceWin::VideoCaptureDeviceWin(
+    const VideoCaptureDeviceDescriptor& device_descriptor,
+    ComPtr<IBaseFilter> capture_filter,
+    ComPtr<IGraphBuilder> graph_builder,
+    ComPtr<ICaptureGraphBuilder2> capture_graph_builder)
     : device_descriptor_(device_descriptor),
       state_(kIdle),
-      capture_filter_(std::move(capture_filter)),
       white_balance_mode_manual_(false),
       exposure_mode_manual_(false),
       focus_mode_manual_(false),
       enable_get_photo_state_(
-          base::FeatureList::IsEnabled(media::kDirectShowGetPhotoState)) {
+          base::FeatureList::IsEnabled(media::kDirectShowGetPhotoState)),
+      // The sink filter used for receiving captured frames.
+      sink_filter_(base::MakeRefCounted<SinkFilter>(this)),
+      input_sink_pin_(sink_filter_->GetPin(0)),
+      graph_builder_(std::move(graph_builder)),
+      capture_graph_builder_(std::move(capture_graph_builder)),
+      capture_filter_(std::move(capture_filter)) {
   // TODO(mcasas): Check that CoInitializeEx() has been called with the
   // appropriate Apartment model, i.e., Single Threaded.
 }
 
 VideoCaptureDeviceWin::~VideoCaptureDeviceWin() {
   DCHECK(thread_checker_.CalledOnValidThread());
-  if (media_control_.Get())
+  if (media_control_) {
     media_control_->Stop();
-
-  if (graph_builder_.Get()) {
-    if (sink_filter_.get()) {
-      graph_builder_->RemoveFilter(sink_filter_.get());
-      sink_filter_.reset();
-    }
-
-    if (capture_filter_.Get())
-      graph_builder_->RemoveFilter(capture_filter_.Get());
   }
 
-  if (capture_graph_builder_.Get())
-    capture_graph_builder_.Reset();
+  if (graph_builder_) {
+    graph_builder_->RemoveFilter(sink_filter_.get());
+    if (capture_filter_) {
+      graph_builder_->RemoveFilter(capture_filter_.Get());
+    }
+  }
+
+  // The remaining DirectShow objects are released in member destruction
+  // order, see the comment on |sink_filter_| in the header.
 }
 
 bool VideoCaptureDeviceWin::Init() {
@@ -356,22 +382,25 @@ bool VideoCaptureDeviceWin::Init() {
     return false;
   }
 
-  // Create the sink filter used for receiving Captured frames.
-  sink_filter_ = base::MakeRefCounted<SinkFilter>(this);
-  input_sink_pin_ = sink_filter_->GetPin(0);
+  HRESULT hr = S_OK;
+  if (!graph_builder_) {
+    hr = ::CoCreateInstance(CLSID_FilterGraph, nullptr, CLSCTX_INPROC_SERVER,
+                            IID_PPV_ARGS(&graph_builder_));
+    DLOG_IF_FAILED_WITH_HRESULT("Failed to create capture filter", hr);
+    if (FAILED(hr)) {
+      return false;
+    }
+  }
 
-  HRESULT hr =
-      ::CoCreateInstance(CLSID_FilterGraph, nullptr, CLSCTX_INPROC_SERVER,
-                         IID_PPV_ARGS(&graph_builder_));
-  DLOG_IF_FAILED_WITH_HRESULT("Failed to create capture filter", hr);
-  if (FAILED(hr))
-    return false;
-
-  hr = ::CoCreateInstance(CLSID_CaptureGraphBuilder2, nullptr, CLSCTX_INPROC,
-                          IID_PPV_ARGS(&capture_graph_builder_));
-  DLOG_IF_FAILED_WITH_HRESULT("Failed to create the Capture Graph Builder", hr);
-  if (FAILED(hr))
-    return false;
+  if (!capture_graph_builder_) {
+    hr = ::CoCreateInstance(CLSID_CaptureGraphBuilder2, nullptr, CLSCTX_INPROC,
+                            IID_PPV_ARGS(&capture_graph_builder_));
+    DLOG_IF_FAILED_WITH_HRESULT("Failed to create the Capture Graph Builder",
+                                hr);
+    if (FAILED(hr)) {
+      return false;
+    }
+  }
 
   hr = capture_graph_builder_->SetFiltergraph(graph_builder_.Get());
   DLOG_IF_FAILED_WITH_HRESULT("Failed to give graph to capture graph builder",
@@ -421,11 +450,14 @@ void VideoCaptureDeviceWin::AllocateAndStart(
   DCHECK(thread_checker_.CalledOnValidThread());
   TRACE_EVENT0(TRACE_DISABLED_BY_DEFAULT("video_and_image_capture"),
                "VideoCaptureDeviceWin::AllocateAndStart");
+  {
+    base::AutoLock lock(lock_);
+    if (state_ != kIdle) {
+      return;
+    }
 
-  if (state_ != kIdle)
-    return;
-
-  client_ = std::move(client);
+    client_ = std::move(client);
+  }
 
   // Get the camera capability that best match the requested format.
   const CapabilityWin found_capability =
@@ -528,14 +560,19 @@ void VideoCaptureDeviceWin::AllocateAndStart(
 
   base::UmaHistogramEnumeration(
       "Media.VideoCapture.Win.Device.InternalPixelFormat",
-      capture_format_.pixel_format, media::VideoPixelFormat::PIXEL_FORMAT_MAX);
+      capture_format_.pixel_format,
+      static_cast<media::VideoPixelFormat>(
+          media::VideoPixelFormat::PIXEL_FORMAT_MAX + 1));
   base::UmaHistogramEnumeration(
       "Media.VideoCapture.Win.Device.CapturePixelFormat",
-      capture_format_.pixel_format, media::VideoPixelFormat::PIXEL_FORMAT_MAX);
+      capture_format_.pixel_format,
+      static_cast<media::VideoPixelFormat>(
+          media::VideoPixelFormat::PIXEL_FORMAT_MAX + 1));
   base::UmaHistogramEnumeration(
       "Media.VideoCapture.Win.Device.RequestedPixelFormat",
       params.requested_format.pixel_format,
-      media::VideoPixelFormat::PIXEL_FORMAT_MAX);
+      static_cast<media::VideoPixelFormat>(
+          media::VideoPixelFormat::PIXEL_FORMAT_MAX + 1));
 
   {
     base::AutoLock lock(lock_);
@@ -548,8 +585,12 @@ void VideoCaptureDeviceWin::StopAndDeAllocate() {
   DCHECK(thread_checker_.CalledOnValidThread());
   TRACE_EVENT0(TRACE_DISABLED_BY_DEFAULT("video_and_image_capture"),
                "VideoCaptureDeviceWin::StopAndDeAllocate");
-  if (state_ != kCapturing)
-    return;
+  {
+    base::AutoLock lock(lock_);
+    if (state_ != kCapturing) {
+      return;
+    }
+  }
 
   HRESULT hr = media_control_->Stop();
   if (FAILED(hr)) {
@@ -571,6 +612,7 @@ void VideoCaptureDeviceWin::StopAndDeAllocate() {
 
 void VideoCaptureDeviceWin::TakePhoto(TakePhotoCallback callback) {
   DCHECK(thread_checker_.CalledOnValidThread());
+  base::AutoLock lock(lock_);
   // DirectShow has other means of capturing still pictures, e.g. connecting a
   // SampleGrabber filter to a PIN_CATEGORY_STILL of |capture_filter_|. This
   // way, however, is not widespread and proves too cumbersome, so we just grab
@@ -866,8 +908,7 @@ bool VideoCaptureDeviceWin::GetCameraAndVideoControls(
 }
 
 // Implements SinkFilterObserver::SinkFilterObserver.
-void VideoCaptureDeviceWin::FrameReceived(const uint8_t* buffer,
-                                          int length,
+void VideoCaptureDeviceWin::FrameReceived(base::span<const uint8_t> buffer,
                                           const VideoCaptureFormat& format,
                                           base::TimeDelta timestamp,
                                           bool flip_y) {
@@ -877,36 +918,37 @@ void VideoCaptureDeviceWin::FrameReceived(const uint8_t* buffer,
   if (!camera_rotation_.has_value() || IsAutoRotationEnabled())
     camera_rotation_ = GetCameraRotation(device_descriptor_.facing);
 
-  {
-    base::AutoLock lock(lock_);
-    if (state_ != kCapturing)
-      return;
-
-    if (first_ref_time_.is_null())
-      first_ref_time_ = base::TimeTicks::Now();
-
-    // There is a chance that the platform does not provide us with the
-    // timestamp, in which case, we use reference time to calculate a timestamp.
-    if (timestamp == kNoTimestamp)
-      timestamp = base::TimeTicks::Now() - first_ref_time_;
-
-    // TODO(julien.isorce): retrieve the color space information using the
-    // DirectShow api, AM_MEDIA_TYPE::VIDEOINFOHEADER2::dwControlFlags. If
-    // AMCONTROL_COLORINFO_PRESENT, then reinterpret dwControlFlags as a
-    // DXVA_ExtendedFormat. Then use its fields DXVA_VideoPrimaries,
-    // DXVA_VideoTransferMatrix, DXVA_VideoTransferFunction and
-    // DXVA_NominalRangeto build a gfx::ColorSpace. See http://crbug.com/959992.
-    client_->OnIncomingCapturedData(
-        buffer, length, format, gfx::ColorSpace(), camera_rotation_.value(),
-        flip_y, base::TimeTicks::Now(), timestamp,
-        /*capture_begin_timestamp=*/std::nullopt, /*metadata=*/std::nullopt);
+  base::AutoLock lock(lock_);
+  if (state_ != kCapturing) {
+    return;
   }
+
+  if (first_ref_time_.is_null()) {
+    first_ref_time_ = base::TimeTicks::Now();
+  }
+
+  // There is a chance that the platform does not provide us with the
+  // timestamp, in which case, we use reference time to calculate a timestamp.
+  if (timestamp == kNoTimestamp) {
+    timestamp = base::TimeTicks::Now() - first_ref_time_;
+  }
+
+  // TODO(julien.isorce): retrieve the color space information using the
+  // DirectShow api, AM_MEDIA_TYPE::VIDEOINFOHEADER2::dwControlFlags. If
+  // AMCONTROL_COLORINFO_PRESENT, then reinterpret dwControlFlags as a
+  // DXVA_ExtendedFormat. Then use its fields DXVA_VideoPrimaries,
+  // DXVA_VideoTransferMatrix, DXVA_VideoTransferFunction and
+  // DXVA_NominalRangeto build a gfx::ColorSpace. See http://crbug.com/959992.
+  client_->OnIncomingCapturedData(
+      buffer, format, gfx::ColorSpace(), camera_rotation_.value(), flip_y,
+      base::TimeTicks::Now(), timestamp,
+      /*capture_begin_timestamp=*/std::nullopt, /*metadata=*/std::nullopt);
 
   while (!take_photo_callbacks_.empty()) {
     TakePhotoCallback cb = std::move(take_photo_callbacks_.front());
     take_photo_callbacks_.pop();
 
-    mojom::BlobPtr blob = RotateAndBlobify(buffer, length, format, 0);
+    mojom::BlobPtr blob = RotateAndBlobify(buffer, format, 0);
     if (blob) {
       std::move(cb).Run(std::move(blob));
     }
@@ -914,6 +956,10 @@ void VideoCaptureDeviceWin::FrameReceived(const uint8_t* buffer,
 }
 
 void VideoCaptureDeviceWin::FrameDropped(VideoCaptureFrameDropReason reason) {
+  base::AutoLock lock(lock_);
+  if (state_ != kCapturing) {
+    return;
+  }
   client_->OnFrameDropped(reason);
 }
 
@@ -959,8 +1005,14 @@ void VideoCaptureDeviceWin::SetErrorState(media::VideoCaptureError error,
                                           const std::string& reason,
                                           HRESULT hr) {
   DCHECK(thread_checker_.CalledOnValidThread());
+  base::AutoLock lock(lock_);
   DLOG_IF_FAILED_WITH_HRESULT(reason, hr);
   state_ = kError;
   client_->OnError(error, from_here, reason);
 }
+void VideoCaptureDeviceWin::InvalidateBuffers() {
+  base::AutoLock lock(lock_);
+  client_->InvalidateBuffers();
+}
+
 }  // namespace media

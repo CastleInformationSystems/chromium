@@ -16,6 +16,7 @@
 #include "ash/style/style_util.h"
 #include "ash/style/typography.h"
 #include "ash/wm/overview/birch/birch_bar_controller.h"
+#include "ash/wm/window_restore/window_restore_util.h"
 #include "base/containers/flat_tree.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/utf_string_conversions.h"
@@ -223,9 +224,8 @@ class TabAppSelectionView::TabAppSelectionItemView
 
     switch (params.type) {
       case InitParams::Type::kTab: {
-        delegate->GetFaviconForUrl(params.identifier,
-                                   std::move(set_icon_image_callback),
-                                   &cancelable_favicon_task_tracker_);
+        GetFaviconForUrl(params.identifier, std::move(set_icon_image_callback),
+                         &cancelable_favicon_task_tracker_);
         return;
       }
       case InitParams::Type::kApp: {
@@ -717,7 +717,7 @@ void TabAppSelectionView::SetFocus(views::View* focus_view) {
   }
 
   if (auto* focus_ring = views::FocusRing::Get(focus_view)) {
-    focus_ring->SchedulePaint();
+    focus_ring->Refresh();
   }
 
   focus_view->GetViewAccessibility().NotifyEvent(ax::mojom::Event::kSelection,
@@ -730,7 +730,7 @@ void TabAppSelectionView::SetBlur(views::View* blur_view) {
   }
 
   if (auto* focus_ring = views::FocusRing::Get(blur_view)) {
-    focus_ring->SchedulePaint();
+    focus_ring->Refresh();
   }
 
   for (const auto& item_view : item_views_) {

@@ -5,15 +5,16 @@
 import 'chrome://password-manager/password_manager.js';
 
 import type {EditPasswordDialogElement, PasswordDetailsCardElement} from 'chrome://password-manager/password_manager.js';
-import {Page, PasswordManagerImpl, PasswordViewPageInteractions, Router, SyncBrowserProxyImpl} from 'chrome://password-manager/password_manager.js';
+import {OpenWindowProxyImpl, Page, PasswordManagerImpl, PasswordViewPageInteractions, PrefsBrowserProxy, PrefService, Router, SyncBrowserProxyImpl} from 'chrome://password-manager/password_manager.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import type {MetricsTracker} from 'chrome://webui-test/metrics_test_support.js';
 import {fakeMetricsPrivate} from 'chrome://webui-test/metrics_test_support.js';
-import {flushTasks} from 'chrome://webui-test/polymer_test_util.js';
-import {eventToPromise, isChildVisible, isVisible} from 'chrome://webui-test/test_util.js';
+import {TestOpenWindowProxy} from 'chrome://webui-test/test_open_window_proxy.js';
+import {eventToPromise, isChildVisible, isVisible, microtasksFinished} from 'chrome://webui-test/test_util.js';
 
 import {TestPasswordManagerProxy} from './test_password_manager_proxy.js';
+import {TestPrefsBrowserProxy} from './test_prefs_browser_proxy.js';
 import {TestSyncBrowserProxy} from './test_sync_browser_proxy.js';
 import {createAffiliatedDomain, createPasswordEntry, makePasswordManagerPrefs} from './test_util.js';
 
@@ -27,28 +28,32 @@ async function createCardElement(
 
   const card = document.createElement('password-details-card');
   card.password = password;
-  card.prefs = makePasswordManagerPrefs();
   document.body.appendChild(card);
-  await flushTasks();
+  await microtasksFinished();
   return card;
 }
 
 suite('PasswordDetailsCardTest', function() {
+  let openWindowProxy: TestOpenWindowProxy;
   let passwordManager: TestPasswordManagerProxy;
+  let prefsBrowserProxy: TestPrefsBrowserProxy;
   let syncProxy: TestSyncBrowserProxy;
   let metrics: MetricsTracker;
 
-  setup(function() {
-    loadTimeData.overrideValues({'passwordUploadUiUpdate': true});
-
+  setup(async function() {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
+    prefsBrowserProxy = new TestPrefsBrowserProxy(makePasswordManagerPrefs());
+    PrefsBrowserProxy.setInstance(prefsBrowserProxy);
+    PrefService.resetInstanceForTesting();
+    await PrefService.getInstance().whenInitialized();
+    openWindowProxy = new TestOpenWindowProxy();
+    OpenWindowProxyImpl.setInstance(openWindowProxy);
     passwordManager = new TestPasswordManagerProxy();
     PasswordManagerImpl.setInstance(passwordManager);
     syncProxy = new TestSyncBrowserProxy();
     SyncBrowserProxyImpl.setInstance(syncProxy);
     metrics = fakeMetricsPrivate();
     Router.getInstance().navigateTo(Page.PASSWORDS);
-    return flushTasks();
   });
 
   test('Content displayed properly', async function() {
@@ -106,8 +111,6 @@ suite('PasswordDetailsCardTest', function() {
     assertEquals(
         PasswordViewPageInteractions.PASSWORD_COPY_BUTTON_CLICKED,
         await passwordManager.whenCalled('recordPasswordViewInteraction'));
-
-    await flushTasks();
   });
 
   test('Links properly displayed', async function() {
@@ -121,7 +124,7 @@ suite('PasswordDetailsCardTest', function() {
     const card = await createCardElement(password);
 
     const listItemElements =
-        card.shadowRoot!.querySelectorAll<HTMLAnchorElement>('a.site-link');
+        card.shadowRoot.querySelectorAll<HTMLAnchorElement>('a.site-link');
     assertEquals(listItemElements.length, password.affiliatedDomains.length);
 
     password.affiliatedDomains.forEach((expectedDomain, i) => {
@@ -134,8 +137,6 @@ suite('PasswordDetailsCardTest', function() {
   });
 
   test('show/hide password', async function() {
-    const refresh_suffix =
-        loadTimeData.getBoolean('passwordUploadUiUpdate') ? '-refresh' : '';
     const password = createPasswordEntry(
         {id: 1, url: 'test.com', username: 'vik', password: 'password69'});
 
@@ -147,13 +148,13 @@ suite('PasswordDetailsCardTest', function() {
     assertEquals('password', card.$.passwordValue.type);
     assertTrue(card.$.showPasswordButton.hasAttribute('class'));
     assertEquals(
-        'icon-visibility' + refresh_suffix,
-        card.$.showPasswordButton.getAttribute('class'));
+        'icon-visibility', card.$.showPasswordButton.getAttribute('class'));
 
     card.$.showPasswordButton.click();
     assertEquals(
         PasswordViewPageInteractions.PASSWORD_SHOW_BUTTON_CLICKED,
         await passwordManager.whenCalled('recordPasswordViewInteraction'));
+    await microtasksFinished();
 
     assertEquals(
         loadTimeData.getString('hidePassword'),
@@ -161,8 +162,7 @@ suite('PasswordDetailsCardTest', function() {
     assertEquals('text', card.$.passwordValue.type);
     assertTrue(card.$.showPasswordButton.hasAttribute('class'));
     assertEquals(
-        'icon-visibility-off' + refresh_suffix,
-        card.$.showPasswordButton.getAttribute('class'));
+        'icon-visibility-off', card.$.showPasswordButton.getAttribute('class'));
   });
 
   test('clicking edit button opens an edit dialog', async function() {
@@ -178,11 +178,9 @@ suite('PasswordDetailsCardTest', function() {
     assertEquals(
         PasswordViewPageInteractions.PASSWORD_EDIT_BUTTON_CLICKED,
         await passwordManager.whenCalled('recordPasswordViewInteraction'));
-    await flushTasks();
 
-    const editDialog =
-        card.shadowRoot!.querySelector<EditPasswordDialogElement>(
-            'edit-password-dialog');
+    const editDialog = card.shadowRoot.querySelector<EditPasswordDialogElement>(
+        'edit-password-dialog');
     assertTrue(!!editDialog);
     assertTrue(editDialog.$.dialog.open);
   });
@@ -231,13 +229,13 @@ suite('PasswordDetailsCardTest', function() {
                 assertTrue(isVisible(card.$.deleteButton));
 
                 card.$.deleteButton.click();
-                await flushTasks();
+                await microtasksFinished();
 
                 // Verify that password was not deleted immediately.
                 assertEquals(
                     0, passwordManager.getCallCount('removeCredential'));
 
-                const deleteDialog = card.shadowRoot!.querySelector(
+                const deleteDialog = card.shadowRoot.querySelector(
                     'multi-store-delete-password-dialog');
                 assertTrue(!!deleteDialog);
                 assertTrue(deleteDialog.$.dialog.open);
@@ -247,12 +245,12 @@ suite('PasswordDetailsCardTest', function() {
 
                 if (store === chrome.passwordsPrivate.PasswordStoreSet.DEVICE) {
                   deleteDialog.$.removeFromAccountCheckbox.click();
-                  await deleteDialog.$.removeFromAccountCheckbox.updateComplete;
+                  await microtasksFinished();
                 } else if (
                     store ===
                     chrome.passwordsPrivate.PasswordStoreSet.ACCOUNT) {
                   deleteDialog.$.removeFromDeviceCheckbox.click();
-                  await deleteDialog.$.removeFromDeviceCheckbox.updateComplete;
+                  await microtasksFinished();
                 }
                 deleteDialog.$.removeButton.click();
 
@@ -280,19 +278,18 @@ suite('PasswordDetailsCardTest', function() {
     assertTrue(isVisible(card.$.deleteButton));
 
     card.$.deleteButton.click();
-    await flushTasks();
+    await microtasksFinished();
 
     // Verify that password was not deleted immediately.
     assertEquals(0, passwordManager.getCallCount('removeCredential'));
 
     const deleteDialog =
-        card.shadowRoot!.querySelector('multi-store-delete-password-dialog');
+        card.shadowRoot.querySelector('multi-store-delete-password-dialog');
     assertTrue(!!deleteDialog);
     assertTrue(deleteDialog.$.dialog.open);
     deleteDialog.$.removeFromAccountCheckbox.click();
-    await deleteDialog.$.removeFromAccountCheckbox.updateComplete;
     deleteDialog.$.removeFromDeviceCheckbox.click();
-    await deleteDialog.$.removeFromDeviceCheckbox.updateComplete;
+    await microtasksFinished();
 
     assertFalse(deleteDialog.$.removeFromAccountCheckbox.checked);
     assertFalse(deleteDialog.$.removeFromDeviceCheckbox.checked);
@@ -369,15 +366,20 @@ suite('PasswordDetailsCardTest', function() {
 
     assertTrue(isVisible(card.$.shareButton));
     assertEquals(card.$.shareButton.textContent.trim(), card.i18n('share'));
+    assertEquals(
+        card.i18n(
+            'passwordDetailsCardShareButtonAriaLabel',
+            card.i18n('passwordLabel'), 'vik'),
+        card.$.shareButton.getAttribute('aria-label'));
 
-    assertFalse(!!card.shadowRoot!.querySelector('share-password-flow'));
+    assertFalse(!!card.shadowRoot.querySelector('share-password-flow'));
 
     // Share flow should become available after the button click.
     card.$.shareButton.click();
     await passwordManager.whenCalled('fetchFamilyMembers');
-    await flushTasks();
+    await microtasksFinished();
 
-    const shareFlow = card.shadowRoot!.querySelector('share-password-flow');
+    const shareFlow = card.shadowRoot.querySelector('share-password-flow');
     assertTrue(!!shareFlow);
   });
 
@@ -401,14 +403,12 @@ suite('PasswordDetailsCardTest', function() {
       isSyncingPasswords: true,
     };
 
-    const card = document.createElement('password-details-card');
-    card.password = createPasswordEntry();
-    card.prefs = makePasswordManagerPrefs();
-    card.prefs.password_manager.password_sharing_enabled.value = false;
-    card.prefs.password_manager.password_sharing_enabled.enforcement =
-        chrome.settingsPrivate.Enforcement.ENFORCED;
-    document.body.appendChild(card);
-    await flushTasks();
+    prefsBrowserProxy.fakeApi.sendPrefChanges([{
+      key: 'password_manager.password_sharing_enabled',
+      value: false,
+      enforcement: chrome.settingsPrivate.Enforcement.ENFORCED,
+    }]);
+    const card = await createCardElement();
 
     assertTrue(isVisible(card.$.shareButton));
     assertTrue(card.$.shareButton.disabled);
@@ -425,7 +425,7 @@ suite('PasswordDetailsCardTest', function() {
     assertFalse(isVisible(card.$.shareButton));
 
     const sharePasswordFlow =
-        card.shadowRoot!.querySelector('share-password-flow');
+        card.shadowRoot.querySelector('share-password-flow');
     assertFalse(!!sharePasswordFlow);
   });
 
@@ -439,7 +439,7 @@ suite('PasswordDetailsCardTest', function() {
     assertFalse(isVisible(card.$.shareButton));
 
     const sharePasswordFlow =
-        card.shadowRoot!.querySelector('share-password-flow');
+        card.shadowRoot.querySelector('share-password-flow');
     assertFalse(!!sharePasswordFlow);
   });
   // </if>
@@ -457,20 +457,18 @@ suite('PasswordDetailsCardTest', function() {
     card.isPasswordVisible = true;
 
     card.password = password2;
+    await microtasksFinished();
     assertFalse(card.isPasswordVisible);
   });
 
   test('Move password container content displayed properly', async function() {
     const card = await createCardElement();
     card.isUsingAccountStore = true;
-    await flushTasks();
+    await microtasksFinished();
 
     assertTrue(isChildVisible(card, '.move-password-container'));
-    assertTrue(isChildVisible(card, '#uploadSinglePasswordLarge'));
+    assertTrue(isChildVisible(card, '#uploadSinglePasswordIcon'));
     assertTrue(isChildVisible(card, '#uploadPasswordButton'));
-
-    assertFalse(isChildVisible(card, '#uploadSinglePasswordSmall'));
-    assertFalse(isChildVisible(card, '#movePasswordLink'));
   });
 
   test(
@@ -483,13 +481,12 @@ suite('PasswordDetailsCardTest', function() {
 
         const card = await createCardElement();
         card.isUsingAccountStore = true;
-        await flushTasks();
+        await microtasksFinished();
 
-        const movePasswordButton = card.shadowRoot!.querySelector<HTMLElement>(
-            '#uploadPasswordButton');
+        const movePasswordButton =
+            card.shadowRoot.querySelector<HTMLElement>('#uploadPasswordButton');
         assertTrue(!!movePasswordButton);
         movePasswordButton.click();
-        await flushTasks();
 
         const movedIds =
             await passwordManager.whenCalled('movePasswordsToAccount');
@@ -501,64 +498,141 @@ suite('PasswordDetailsCardTest', function() {
                 'PasswordManager.AccountStorage.' +
                 'MoveToAccountStoreFlowAccepted2'));
       });
-});
 
-suite('PasswordDetailsCardWithoutUploadUiUpdateTest', function() {
-  let passwordManager: TestPasswordManagerProxy;
-  let syncProxy: TestSyncBrowserProxy;
-  let card: PasswordDetailsCardElement;
-  let metrics: MetricsTracker;
+  test('compromised password banner displayed', async function() {
+    loadTimeData.overrideValues({showCompromiseWarningInDetailsCard: true});
+    const password = createPasswordEntry({
+      url: 'test.com',
+      username: 'vik',
+      password: 'password69',
+      changePasswordUrl: 'https://test.com/change-password',
+      compromisedInfo: {
+        compromiseTypes: [chrome.passwordsPrivate.CompromiseType.LEAKED],
+        compromiseTime: 1234,
+        elapsedTimeSinceCompromise: '5 minutes ago',
+        isMuted: false,
+      },
+    });
 
-  setup(async function() {
-    loadTimeData.overrideValues({'passwordUploadUiUpdate': false});
+    const card = await createCardElement(password);
 
-    document.body.innerHTML = window.trustedTypes!.emptyHTML;
-    passwordManager = new TestPasswordManagerProxy();
-    PasswordManagerImpl.setInstance(passwordManager);
-    syncProxy = new TestSyncBrowserProxy();
-    SyncBrowserProxyImpl.setInstance(syncProxy);
-    Router.getInstance().navigateTo(Page.PASSWORDS);
-    metrics = fakeMetricsPrivate();
+    const banner = card.shadowRoot.querySelector('#warningContainer');
+    assertTrue(!!banner);
+    assertTrue(isVisible(banner as HTMLElement));
 
-    passwordManager.data.isAccountStorageActive = true;
-    syncProxy.syncInfo = {
-      isSyncingPasswords: false,
-    };
-    card = await createCardElement();
-    card.isUsingAccountStore = true;
-    return flushTasks();
+    const warningIcon =
+        card.shadowRoot.querySelector<HTMLElement>('#warningIcon');
+    assertTrue(!!warningIcon);
+    assertEquals('cr:error', warningIcon.getAttribute('icon'));
+
+    const warningDesc = card.shadowRoot.querySelector('#warningDesc');
+    assertTrue(!!warningDesc);
+    assertTrue(isVisible(warningDesc as HTMLElement));
+    assertEquals(
+        loadTimeData.getString('detailsCardCompromiseWarning'),
+        warningDesc.innerHTML);
+
+    const checkupLink = warningDesc.querySelector<HTMLAnchorElement>('a');
+    assertTrue(!!checkupLink);
+    assertEquals(
+        loadTimeData.getString('checkupTitle'), checkupLink.textContent.trim());
+    checkupLink.click();
+    assertEquals(Page.CHECKUP, Router.getInstance().currentRoute.page);
+
+    const changePasswordButton =
+        card.shadowRoot.querySelector<HTMLElement>('#changePasswordButton');
+    assertTrue(!!changePasswordButton);
+    assertTrue(isVisible(changePasswordButton));
+
+    changePasswordButton.click();
+    assertEquals(
+        'https://test.com/change-password',
+        await openWindowProxy.whenCalled('openUrl'));
+    assertEquals(
+        PasswordViewPageInteractions.CHANGE_PASSWORD_CLICKED,
+        await passwordManager.whenCalled('recordPasswordViewInteraction'));
   });
 
-  test('Move password container content displayed properly', function() {
-    assertTrue(isChildVisible(card, '.move-password-container'));
-    assertTrue(isChildVisible(card, '#uploadSinglePasswordSmall'));
-    assertTrue(isChildVisible(card, '#movePasswordLink'));
+  test('compromised password banner hidden when muted', async function() {
+    loadTimeData.overrideValues({showCompromiseWarningInDetailsCard: true});
+    const password = createPasswordEntry({
+      url: 'test.com',
+      username: 'vik',
+      password: 'password69',
+      compromisedInfo: {
+        compromiseTypes: [chrome.passwordsPrivate.CompromiseType.LEAKED],
+        compromiseTime: 1234,
+        elapsedTimeSinceCompromise: '5 minutes ago',
+        isMuted: true,
+      },
+    });
 
-    assertFalse(isChildVisible(card, '#uploadSinglePasswordLarge'));
-    assertFalse(isChildVisible(card, '#uploadPasswordButton'));
+    const card = await createCardElement(password);
+
+    const banner = card.shadowRoot.querySelector('#warningContainer');
+    assertFalse(!!banner);
   });
 
   test(
-      'clicking save password in account opens move password dialog',
+      'compromised password banner hidden when flag disabled',
       async function() {
-        const movePasswordLabel = card.shadowRoot!.querySelector<HTMLElement>(
-            '.move-password-container div');
-        assertTrue(!!movePasswordLabel);
-        assertTrue(isVisible(movePasswordLabel));
+        loadTimeData.overrideValues(
+            {showCompromiseWarningInDetailsCard: false});
+        const password = createPasswordEntry({
+          url: 'test.com',
+          username: 'vik',
+          password: 'password69',
+          compromisedInfo: {
+            compromiseTypes: [chrome.passwordsPrivate.CompromiseType.LEAKED],
+            compromiseTime: 1234,
+            elapsedTimeSinceCompromise: '5 minutes ago',
+            isMuted: false,
+          },
+        });
 
-        movePasswordLabel.click();
-        await flushTasks();
+        const card = await createCardElement(password);
 
-        const moveDialog =
-            card.shadowRoot!.querySelector('move-single-password-dialog');
-        assertTrue(!!moveDialog);
-        const dialog = moveDialog.shadowRoot!.querySelector('#dialog');
-        assertTrue(!!dialog);
-
-        assertEquals(
-            1,
-            metrics.count(
-                'PasswordManager.AccountStorage.' +
-                'MoveToAccountStoreFlowOffered'));
+        const banner = card.shadowRoot.querySelector('#warningContainer');
+        assertFalse(!!banner);
       });
+
+  test('compromised password banner hidden when only weak', async function() {
+    loadTimeData.overrideValues({showCompromiseWarningInDetailsCard: true});
+    const password = createPasswordEntry({
+      url: 'test.com',
+      username: 'vik',
+      password: 'password69',
+      compromisedInfo: {
+        compromiseTypes: [chrome.passwordsPrivate.CompromiseType.WEAK],
+        compromiseTime: 1234,
+        elapsedTimeSinceCompromise: '5 minutes ago',
+        isMuted: false,
+      },
+    });
+
+    const card = await createCardElement(password);
+
+    const banner = card.shadowRoot.querySelector('#warningContainer');
+    assertFalse(!!banner);
+  });
+
+  test('compromised password banner hidden when only reused', async function() {
+    loadTimeData.overrideValues({showCompromiseWarningInDetailsCard: true});
+    const password = createPasswordEntry({
+      url: 'test.com',
+      username: 'vik',
+      password: 'password69',
+      compromisedInfo: {
+        compromiseTypes: [chrome.passwordsPrivate.CompromiseType.REUSED],
+        compromiseTime: 1234,
+        elapsedTimeSinceCompromise: '5 minutes ago',
+        isMuted: false,
+      },
+    });
+
+    const card = await createCardElement(password);
+
+    const banner = card.shadowRoot.querySelector('#warningContainer');
+    assertFalse(!!banner);
+  });
 });

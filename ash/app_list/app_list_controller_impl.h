@@ -34,6 +34,7 @@
 #include "ash/wm/splitview/split_view_observer.h"
 #include "base/functional/callback_forward.h"
 #include "base/functional/callback_helpers.h"
+#include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
@@ -65,7 +66,6 @@ class AppListModel;
 class AppListModelProvider;
 class AppListPresenterImpl;
 enum class AppListSortOrder;
-class AppsCollectionsController;
 
 // Ash's AppListController owns the AppListModel and implements interface
 // functions that allow Chrome to modify and observe the Shelf and AppListModel
@@ -165,8 +165,6 @@ class ASH_EXPORT AppListControllerImpl
 
   // AppListViewDelegate:
   AppListNotifier* GetNotifier() override;
-  std::unique_ptr<ash::ScopedIphSession> CreateLauncherSearchIphSession()
-      override;
   std::vector<AppListSearchControlCategory> GetToggleableCategories()
       const override;
   void StartSearch(const std::u16string& raw_query) override;
@@ -222,8 +220,7 @@ class ASH_EXPORT AppListControllerImpl
   bool IsInTabletMode() const override;
   void RecordAppsDefaultVisibility(
       const std::vector<std::string>& apps_above_the_fold,
-      const std::vector<std::string>& apps_below_the_fold,
-      bool is_apps_collections_page) override;
+      const std::vector<std::string>& apps_below_the_fold) override;
 
   // Notifies observers of AppList visibility changes.
   void OnVisibilityChanged(bool visible, int64_t display_id);
@@ -353,6 +350,9 @@ class ASH_EXPORT AppListControllerImpl
   void MaybeShowSunfishLauncherNudge(views::View* launcher_button);
 
  private:
+  FRIEND_TEST_ALL_PREFIXES(AppListControllerImplTest,
+                           ShowAppListOnPrimaryDisplay);
+
   // Convenience methods for getting models from `model_provider_`.
   AppListModel* GetModel();
   SearchModel* GetSearchModel();
@@ -510,7 +510,6 @@ class ASH_EXPORT AppListControllerImpl
   base::ObserverList<
       AppListControllerObserver,
       /*check_empty=*/false,
-      /*reentrancy=*/
       base::ObserverListReentrancyPolicy::kAllowReentrancyUntriaged>
       observers_;
 
@@ -539,9 +538,6 @@ class ASH_EXPORT AppListControllerImpl
   std::optional<ui::ThroughputTracker> smoothness_tracker_;
 
   std::optional<AppWaiter> gemini_app_waiter_;
-
-  // Sub-controller to handle app collections page.
-  std::unique_ptr<AppsCollectionsController> apps_collections_controller_;
 
   base::ScopedObservation<SplitViewController, SplitViewObserver>
       split_view_observation_{this};

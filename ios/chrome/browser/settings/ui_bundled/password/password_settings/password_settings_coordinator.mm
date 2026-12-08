@@ -20,12 +20,13 @@
 #import "ios/chrome/browser/affiliations/model/ios_chrome_affiliation_service_factory.h"
 #import "ios/chrome/browser/credential_exchange/coordinator/credential_export_coordinator.h"
 #import "ios/chrome/browser/credential_provider/model/features.h"
-#import "ios/chrome/browser/passwords/coordinator/password_export_handler.h"
-#import "ios/chrome/browser/passwords/coordinator/password_utils.h"
+#import "ios/chrome/browser/device_reauth/model/reauthentication_service.h"
+#import "ios/chrome/browser/device_reauth/model/reauthentication_service_factory.h"
 #import "ios/chrome/browser/passwords/model/ios_chrome_account_password_store_factory.h"
 #import "ios/chrome/browser/passwords/model/ios_chrome_profile_password_store_factory.h"
 #import "ios/chrome/browser/passwords/model/metrics/ios_password_manager_metrics.h"
 #import "ios/chrome/browser/passwords/model/metrics/ios_password_manager_visits_recorder.h"
+#import "ios/chrome/browser/passwords/password_exporter/coordinator/password_export_handler.h"
 #import "ios/chrome/browser/settings/ui_bundled/elements/enterprise_info_popover_view_controller.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/create_password_manager_title_view.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/password_settings/password_bulk_move_handler.h"
@@ -34,7 +35,7 @@
 #import "ios/chrome/browser/settings/ui_bundled/password/password_settings/password_settings_mediator.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/password_settings/password_settings_metrics_utils.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/password_settings/password_settings_view_controller.h"
-#import "ios/chrome/browser/settings/ui_bundled/password/password_settings/scoped_password_settings_reauth_module_override.h"
+#import "ios/chrome/browser/settings/ui_bundled/password/password_utils.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/passwords_in_other_apps/passwords_in_other_apps_coordinator.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/reauthentication/local_reauthentication_coordinator.h"
 #import "ios/chrome/browser/settings/ui_bundled/settings_navigation_controller.h"
@@ -57,7 +58,7 @@
 #import "ios/chrome/browser/sync/model/sync_service_factory.h"
 #import "ios/chrome/browser/webauthn/model/ios_passkey_model_factory.h"
 #import "ios/chrome/common/ui/elements/branded_navigation_item_title_view.h"
-#import "ios/chrome/common/ui/reauthentication/reauthentication_module.h"
+#import "ios/chrome/common/ui/reauthentication/reauthentication_protocol.h"
 #import "ios/chrome/grit/ios_branded_strings.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "net/base/apple/url_conversions.h"
@@ -150,7 +151,7 @@ constexpr const char* kDeleteAllSavedDataButtonClicked =
   __weak id<SceneCommands> _dispatcher;
 
   // Module handling reauthentication before accessing sensitive data.
-  ReauthenticationModule* _reauthModule;
+  id<ReauthenticationProtocol> _reauthModule;
 
   // Coordinator for the "Passwords in Other Apps" screen.
   PasswordsInOtherAppsCoordinator* _passwordsInOtherAppsCoordinator;
@@ -188,7 +189,8 @@ constexpr const char* kDeleteAllSavedDataButtonClicked =
 - (void)start {
   ProfileIOS* profile = self.profile;
 
-  _reauthModule = password_manager::BuildReauthenticationModule();
+  _reauthModule = ReauthenticationServiceFactory::GetForProfile(self.profile)
+                      ->GetReauthModule();
 
   webauthn::PasskeyModel* passkeyModel =
       IOSPasskeyModelFactory::GetForProfile(self.browser->GetProfile());
@@ -202,9 +204,8 @@ constexpr const char* kDeleteAllSavedDataButtonClicked =
               profile, ServiceAccessType::EXPLICIT_ACCESS),
           passkeyModel);
 
-  _identity =
-      AuthenticationServiceFactory::GetForProfile(profile)->GetPrimaryIdentity(
-          signin::ConsentLevel::kSignin);
+  _identity = AuthenticationServiceFactory::GetForProfile(profile)
+                  ->GetPrimaryIdentity();
   _mediator = [[PasswordSettingsMediator alloc]
          initWithReauthenticationModule:_reauthModule
                 savedPasswordsPresenter:_savedPasswordsPresenter.get()
@@ -369,16 +370,14 @@ constexpr const char* kDeleteAllSavedDataButtonClicked =
 
 - (void)startExportFlow {
   if (@available(iOS 26, *)) {
-    if (CredentialExchangeEnabled()) {
-      _credentialExportCoordinator = [[CredentialExportCoordinator alloc]
-          initWithBaseNavigationController:_settingsNavigationController
-                                   browser:self.browser
-                          affiliatedGroups:_savedPasswordsPresenter
-                                               ->GetAffiliatedGroups()];
-      _credentialExportCoordinator.delegate = self;
-      [_credentialExportCoordinator start];
-      return;
-    }
+    _credentialExportCoordinator = [[CredentialExportCoordinator alloc]
+        initWithBaseNavigationController:_settingsNavigationController
+                                 browser:self.browser
+                        affiliatedGroups:_savedPasswordsPresenter
+                                             ->GetAffiliatedGroups()];
+    _credentialExportCoordinator.delegate = self;
+    [_credentialExportCoordinator start];
+    return;
   }
 
   UIAlertController* exportConfirmation = [UIAlertController
@@ -450,7 +449,10 @@ constexpr const char* kDeleteAllSavedDataButtonClicked =
 - (void)showOnDeviceEncryptionSetUp {
   GURL URL = google_util::AppendGoogleLocaleParam(
       GURL(kOnDeviceEncryptionOptInURL),
-      GetApplicationContext()->GetApplicationLocaleStorage()->Get());
+      std::string(GetApplicationContext()
+                      ->GetApplicationLocaleStorage()
+                      ->GetTag()
+                      .tag_string()));
   OpenNewTabCommand* command = [OpenNewTabCommand commandWithURLFromChrome:URL];
   [_dispatcher closePresentedViewsAndOpenURL:command];
 }
@@ -727,28 +729,12 @@ constexpr const char* kDeleteAllSavedDataButtonClicked =
 
 // Helper to show the "set passcode" dialog with customizable content.
 - (void)showSetPasscodeDialogWithContent:(NSString*)content {
-  UIAlertController* alertController = [UIAlertController
-      alertControllerWithTitle:l10n_util::GetNSString(
-                                   IDS_IOS_SETTINGS_SET_UP_SCREENLOCK_TITLE)
-                       message:content
-                preferredStyle:UIAlertControllerStyleAlert];
-
   __weak __typeof(self) weakSelf = self;
-  UIAlertAction* learnAction = [UIAlertAction
-      actionWithTitle:l10n_util::GetNSString(
-                          IDS_IOS_SETTINGS_SET_UP_SCREENLOCK_LEARN_HOW)
-                style:UIAlertActionStyleDefault
-              handler:^(UIAlertAction*) {
-                [weakSelf showPasscodeHelp];
-              }];
-  [alertController addAction:learnAction];
-  UIAlertAction* okAction =
-      [UIAlertAction actionWithTitle:l10n_util::GetNSString(IDS_OK)
-                               style:UIAlertActionStyleDefault
-                             handler:nil];
-  [alertController addAction:okAction];
-  alertController.preferredAction = okAction;
-  [_passwordSettingsViewController presentViewController:alertController
+  UIAlertController* alert =
+      password_manager::CreateSetUpScreenLockAlert(content, ^{
+        [weakSelf showPasscodeHelp];
+      });
+  [_passwordSettingsViewController presentViewController:alert
                                                 animated:YES
                                               completion:nil];
 }
@@ -791,7 +777,6 @@ constexpr const char* kDeleteAllSavedDataButtonClicked =
   _reauthCoordinator = [[LocalReauthenticationCoordinator alloc]
       initWithBaseNavigationController:_settingsNavigationController
                                browser:self.browser
-                reauthenticationModule:_reauthModule
                            authOnStart:authOnStart];
 
   _reauthCoordinator.delegate = self;

@@ -12,11 +12,13 @@
 #import "base/test/scoped_mock_clock_override.h"
 #import "base/test/simple_test_clock.h"
 #import "base/threading/thread_restrictions.h"
+#import "base/values.h"
 #import "components/feature_engagement/public/event_constants.h"
 #import "components/feature_engagement/public/tracker.h"
 #import "components/prefs/scoped_user_pref_update.h"
 #import "components/safe_browsing/core/common/safe_browsing_prefs.h"
-#import "ios/chrome/browser/authentication/ui_bundled/signin_presenter.h"
+#import "components/sync/test/test_sync_service.h"
+#import "components/sync_preferences/testing_pref_service_syncable.h"
 #import "ios/chrome/browser/content_suggestions/ui/content_suggestions_commands.h"
 #import "ios/chrome/browser/default_browser/model/promo_source.h"
 #import "ios/chrome/browser/default_browser/model/utils.h"
@@ -38,14 +40,16 @@
 #import "ios/chrome/browser/shared/public/commands/credential_provider_promo_commands.h"
 #import "ios/chrome/browser/shared/public/commands/promos_manager_commands.h"
 #import "ios/chrome/browser/shared/public/commands/scene_commands.h"
+#import "ios/chrome/browser/shared/public/commands/scene_sign_in_commands.h"
 #import "ios/chrome/browser/shared/public/commands/settings_commands.h"
 #import "ios/chrome/browser/shared/public/commands/whats_new_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
-#import "ios/chrome/browser/signin/model/fake_authentication_service_delegate.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity_manager.h"
+#import "ios/chrome/browser/sync/model/sync_service_factory.h"
+#import "ios/chrome/browser/sync/model/test_sync_service_utils.h"
 #import "ios/chrome/browser/tips_notifications/model/utils.h"
 #import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
 #import "ios/testing/scoped_block_swizzler.h"
@@ -58,28 +62,6 @@
 
 using startup_metric_utils::FirstRunSentinelCreationResult;
 
-// A simple class that stubs `PrepareToPresentModal:` by immediately calling
-// the provided `completion` callback.
-@interface PrepareToPresentModalStub : NSObject
-@end
-
-@implementation PrepareToPresentModalStub
-- (void)prepareToPresentModalWithSnackbarDismissal:(BOOL)dismissSnackbars
-                                        completion:(ProceduralBlock)completion {
-  completion();
-}
-
-// Allow registering the stub as a SceneCommands handler.
-// Any call to one of these methods will crash.
-- (BOOL)conformsToProtocol:(Protocol*)protocol {
-  if (protocol == @protocol(SceneCommands)) {
-    return YES;
-  }
-  return [super conformsToProtocol:protocol];
-}
-
-@end
-
 class TipsNotificationClientTest : public PlatformTest {
  protected:
   TipsNotificationClientTest() {
@@ -89,14 +71,14 @@ class TipsNotificationClientTest : public PlatformTest {
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(
         AuthenticationServiceFactory::GetInstance(),
-        AuthenticationServiceFactory::GetFactoryWithDelegate(
-            std::make_unique<FakeAuthenticationServiceDelegate>()));
+        AuthenticationServiceFactory::GetDefaultFactory());
+    builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
+                              base::BindRepeating(&CreateTestSyncService));
     profile_ = profile_manager_.AddProfileWithBuilder(std::move(builder));
     BrowserList* list = BrowserListFactory::GetForProfile(profile_);
-    mock_scene_state_ = OCMClassMock([SceneState class]);
-    OCMStub([mock_scene_state_ activationLevel])
-        .andReturn(SceneActivationLevelForegroundActive);
-    browser_ = std::make_unique<TestBrowser>(profile_, mock_scene_state_);
+    scene_state_ = [[SceneState alloc] init];
+    scene_state_.activationLevel = SceneActivationLevelForegroundActive;
+    browser_ = std::make_unique<TestBrowser>(profile_, scene_state_);
     list->AddBrowser(browser_.get());
     client_ = std::make_unique<TipsNotificationClient>();
     ScopedDictPrefUpdate update(GetApplicationContext()->GetLocalState(),
@@ -232,11 +214,15 @@ class TipsNotificationClientTest : public PlatformTest {
 
   // Stubs the `-prepareToPresentModalWithSnackbarDismissal:` method from
   // `SceneCommands` so that it immediately calls the completion block.
-  void StubPrepareToPresentModal() {
-    prepare_to_present_modal_stub_ = [[PrepareToPresentModalStub alloc] init];
-    [browser_->GetCommandDispatcher()
-        startDispatchingToTarget:prepare_to_present_modal_stub_
-                     forProtocol:@protocol(SceneCommands)];
+  id StubPrepareToPresentModal() {
+    id mock_handler = MockHandler(@protocol(SceneCommands));
+    OCMStub([mock_handler
+        prepareToPresentModalWithSnackbarDismissal:YES
+                                        completion:[OCMArg invokeBlock]]);
+    OCMStub([mock_handler
+        prepareToPresentModalWithSnackbarDismissal:NO
+                                        completion:[OCMArg invokeBlock]]);
+    return mock_handler;
   }
 
   // Sets up an OCMock expectation that a notification will be requested.
@@ -314,14 +300,13 @@ class TipsNotificationClientTest : public PlatformTest {
   TestProfileManagerIOS profile_manager_;
   raw_ptr<feature_engagement::Tracker> tracker_;
   base::SimpleTestClock test_clock_;
-  id mock_scene_state_;
+  SceneState* scene_state_;
   UNNotificationResponse* mock_notification_response_;
   std::unique_ptr<TestBrowser> browser_;
   std::unique_ptr<TipsNotificationClient> client_;
   id mock_notification_center_;
   std::unique_ptr<ScopedBlockSwizzler> notification_center_swizzler_;
-  raw_ptr<ProfileIOS> profile_;
-  PrepareToPresentModalStub* prepare_to_present_modal_stub_;
+  raw_ptr<TestProfileIOS> profile_;
   UNNotificationResponse* mock_response_;
 };
 
@@ -363,18 +348,19 @@ TEST_F(TipsNotificationClientTest, DefaultBrowserHandle) {
 // Tests that the client handles a SignIn notification response.
 TEST_F(TipsNotificationClientTest, SigninHandle) {
   StubPrepareToPresentModal();
-  id mock_handler = MockHandler(@protocol(SigninPresenter));
-  OCMExpect([mock_handler showSignin:[OCMArg any]]);
+  id mock_scene_sign_in_handler = MockHandler(@protocol(SceneSignInCommands));
+  OCMExpect([mock_scene_sign_in_handler showSignin:[OCMArg any]
+                                baseViewController:nil]);
 
   mock_response_ = MockRequestResponse(TipsNotificationType::kSignin);
   client_->HandleNotificationInteraction(mock_response_);
 
-  EXPECT_OCMOCK_VERIFY(mock_handler);
+  EXPECT_OCMOCK_VERIFY(mock_scene_sign_in_handler);
   histogram_tester_.ExpectUniqueSample("IOS.Notifications.Tips.Interaction",
                                        TipsNotificationType::kSignin, 1);
 
   SigninWithFakeIdentity();
-  mock_handler = MockHandler(@protocol(SettingsCommands));
+  id mock_handler = MockHandler(@protocol(SettingsCommands));
   OCMExpect([mock_handler showAccountsSettingsFromViewController:nil
                                             skipIfUINotAvailable:NO]);
   client_->HandleNotificationInteraction(mock_response_);
@@ -548,11 +534,11 @@ TEST_F(TipsNotificationClientTest, EnhancedSafeBrowsingRequest) {
 }
 
 // Tests that the client will not register an Enhanced Safe Browsing promo
-// notification if ESB is disabled by policy.
+// notification if `prefs::kSafeBrowsingEnhanced` is disabled by policy.
 TEST_F(TipsNotificationClientTest,
        EnhancedSafeBrowsingRequestWhenDisabledByPolicy) {
-  // Disable pref that stores the policy setting.
-  profile_->GetPrefs()->SetBoolean(prefs::kAdvancedProtectionAllowed, false);
+  profile_->GetTestingPrefService()->SetManagedPref(
+      prefs::kSafeBrowsingEnhanced, base::Value(false));
 
   SetFalseChromeLikelyDefaultBrowser();
   ClearDefaultBrowserPromoLastAction();
@@ -758,7 +744,7 @@ TEST_F(TipsNotificationClientTest,
 // Tests that the client handles a CPE Promo notification response.
 TEST_F(TipsNotificationClientTest, CPEHandle) {
   StubPrepareToPresentModal();
-  id mock_handler = MockHandler(@protocol(CredentialProviderPromoCommands));
+  id mock_handler = MockHandler(@protocol(PromosManagerCommands));
   OCMExpect(
       [mock_handler showCredentialProviderPromoWithTrigger:
                         CredentialProviderPromoTrigger::TipsNotification]);

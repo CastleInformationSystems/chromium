@@ -5,6 +5,7 @@ import 'chrome://resources/cr_elements/cr_button/cr_button.js';
 import 'chrome://resources/cr_elements/cr_chip/cr_chip.js';
 
 import {assert} from 'chrome://resources/js/assert.js';
+import {htmlEscape} from 'chrome://resources/js/util.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
@@ -84,7 +85,7 @@ export class CalendarEventElement extends CalendarEventElementBase {
 
   protected accessor attachmentListClass_: string = '';
   protected accessor formattedStartTime_: string = '';
-  protected intersectionObserver_: IntersectionObserver|null = null;
+  private intersectionObserver_: IntersectionObserver|null = null;
   protected accessor timeStatus_: string = '';
 
   override willUpdate(changedProperties: PropertyValues<this>) {
@@ -140,7 +141,7 @@ export class CalendarEventElement extends CalendarEventElementBase {
     // Start time of event in milliseconds since Windows epoch.
     const startTime = toJsTimestamp(this.event.startTime);
     // Current time in milliseconds since Windows epoch.
-    const now = WindowProxy.getInstance().now().valueOf();
+    const now = WindowProxy.getInstance().currentTimeMs();
 
     const minutesUntilMeeting =
         Math.round((startTime - now) / kMillisecondsInMinute);
@@ -193,6 +194,11 @@ export class CalendarEventElement extends CalendarEventElementBase {
     recordCalendarAction(action, this.moduleName);
     recordSmallCount(
         `NewTabPage.${this.moduleName}.EventClickIndex`, this.index);
+  }
+
+  protected getConferenceButtonAriaLabel_(): string {
+    return this.i18n(
+        'modulesCalendarJoinMeetingButtonAcc', htmlEscape(this.event.title));
   }
 
   protected showConferenceButton_(): boolean {

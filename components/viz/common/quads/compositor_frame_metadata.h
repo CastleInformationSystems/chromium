@@ -23,6 +23,7 @@
 #include "components/viz/common/surfaces/region_capture_bounds.h"
 #include "components/viz/common/surfaces/surface_id.h"
 #include "components/viz/common/surfaces/surface_range.h"
+#include "components/viz/common/surfaces/tracked_element_rects.h"
 #include "components/viz/common/viz_common_export.h"
 #include "third_party/blink/public/common/tokens/tokens.h"
 #include "third_party/skia/include/core/SkColor.h"
@@ -44,37 +45,39 @@ class TracedValue;
 
 namespace viz {
 
+struct VIZ_COMMON_EXPORT SurfaceIdAndDeadline {
+  constexpr SurfaceIdAndDeadline() = default;
+  constexpr explicit SurfaceIdAndDeadline(SurfaceId surface_id)
+      : surface_id(surface_id), deadline_in_frames(std::nullopt) {}
+  constexpr SurfaceIdAndDeadline(SurfaceId surface_id,
+                                 std::optional<uint32_t> deadline_in_frames)
+      : surface_id(surface_id), deadline_in_frames(deadline_in_frames) {}
+
+  SurfaceId surface_id;
+  // An empty optional means "use the default deadline".
+  std::optional<uint32_t> deadline_in_frames;
+
+  friend bool operator==(const SurfaceIdAndDeadline&,
+                         const SurfaceIdAndDeadline&) = default;
+  friend bool operator==(const SurfaceIdAndDeadline& a, const SurfaceId& b) {
+    return a.surface_id == b;
+  }
+};
+
 // A frame token value of 0 indicates an invalid token.
 inline constexpr uint32_t kInvalidFrameToken = 0;
-
-// A frame token value of `kLocalFrameToken` indicates a local frame token. A
-// local frame token is used inside viz when it creates its own CompositorFrame
-// for a surface.
-inline constexpr uint32_t kLocalFrameToken =
-    std::numeric_limits<uint32_t>::max();
-
-// Compares two frame tokens, handling cases where the token wraps around the
-// 32-bit max value.
-inline bool FrameTokenGT(uint32_t token1, uint32_t token2) {
-  // There will be underflow in the subtraction if token1 was created
-  // after token2.
-  return (token2 - token1) > 0x80000000u;
-}
 
 class VIZ_COMMON_EXPORT FrameTokenGenerator {
  public:
   inline uint32_t operator++() {
+    CHECK_LT(frame_token_, std::numeric_limits<uint32_t>::max());
     ++frame_token_;
-    if (frame_token_ == kLocalFrameToken) {
-      ++frame_token_;
-    }
-    if (frame_token_ == kInvalidFrameToken) {
-      ++frame_token_;
-    }
     return frame_token_;
   }
 
   inline uint32_t operator*() const { return frame_token_; }
+
+  void SetValueForTesting(uint32_t value) { frame_token_ = value; }
 
  private:
   uint32_t frame_token_ = kInvalidFrameToken;
@@ -103,12 +106,16 @@ class VIZ_COMMON_EXPORT CompositorFrameMetadata {
   gfx::PointF root_scroll_offset;
   float page_scale_factor = 0.f;
 
+  // Requested scale for retained surface root render-pass backings, matching
+  // the resolution at which the frame content was rasterized. This changes
+  // backing resolution, not its intended on-screen scale. Invalid values and a
+  // missing Mojo field are treated as 1.
+  float surface_backing_size_scale_factor = 1.f;
+
   gfx::SizeF scrollable_viewport_size;
 
-  // The size of the viewport for the visible region in DIP.
+  // The size of the viewport for the visible region in pixels.
   gfx::Size visible_viewport_size;
-
-  gfx::ContentColorUsage content_color_usage = gfx::ContentColorUsage::kSRGB;
 
   bool may_contain_video = false;
 
@@ -146,12 +153,14 @@ class VIZ_COMMON_EXPORT CompositorFrameMetadata {
   // dependencies, each member of referenced_surfaces can have a boolean flag
   // that determines whether activation of this particular SurfaceId blocks the
   // activation of the CompositorFrame.
-  std::vector<SurfaceId> activation_dependencies;
+  std::vector<SurfaceIdAndDeadline> activation_dependencies;
 
   // This specifies a deadline for this CompositorFrame to synchronize with its
   // activation dependencies. Once this deadline passes, this CompositorFrame
   // should be forcibly activated. This deadline may be lower-bounded by the
   // default synchronization deadline specified by the system.
+  // TODO(crbug.com/540877772): remove the global `deadline` when
+  // kPerDependencyDeadlines is launched.
   FrameDeadline deadline;
 
   // BeginFrameAck for the BeginFrame that this CompositorFrame answers.
@@ -181,16 +190,15 @@ class VIZ_COMMON_EXPORT CompositorFrameMetadata {
   // value set.
   std::optional<float> top_controls_visible_height;
 
+  // The deadline in frames for view transitions.
+  std::optional<uint32_t> view_transition_deadline_in_frames;
+
   // Display transform hint when the frame is generated. Note this is only
   // applicable to frames of the root surface.
   gfx::OverlayTransform display_transform_hint = gfx::OVERLAY_TRANSFORM_NONE;
 
   // Please refer RenderFrameMetadata::is_mobile_optimized for detailed comment.
   bool is_mobile_optimized = false;
-
-  // If true, viz will set an Android-only cap on CPU performance, intended to
-  // reduce power consumption in idle periods.
-  bool prefer_efficient_scheduling = false;
 
   // Contains the metadata required for drawing a delegated ink trail onto the
   // end of a rendered ink stroke. This should only be present when two
@@ -242,6 +250,10 @@ class VIZ_COMMON_EXPORT CompositorFrameMetadata {
 
   // Timestamps for TreesInViz metric reporting.
   TreesInVizTiming trees_in_viz_timing_details;
+
+  // Tracked element rects for the frame. The tracked elements are in the
+  // coordinate space of the root render pass.
+  TrackedElementRects tracked_element_rects;
 
  private:
   CompositorFrameMetadata(const CompositorFrameMetadata& other);

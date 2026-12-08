@@ -15,7 +15,7 @@
 #import "ios/chrome/browser/credential_exchange/ui/credential_export_favicon_provider.h"
 #import "ios/chrome/browser/credential_exchange/ui/credential_export_view_controller.h"
 #import "ios/chrome/browser/credential_exchange/ui/credential_export_view_controller_presentation_delegate.h"
-#import "ios/chrome/browser/passwords/coordinator/password_export_handler.h"
+#import "ios/chrome/browser/passwords/password_exporter/coordinator/password_export_handler.h"
 
 namespace password_manager {
 class AffiliatedGroup;
@@ -51,8 +51,8 @@ class FaviconLoader;
 
 // Mediator for the credential exchange export flow.
 @interface CredentialExportMediator
-    : NSObject <CredentialExportViewControllerPresentationDelegate,
-                CredentialExportFaviconProvider>
+    : NSObject <CredentialExportFaviconProvider,
+                CredentialExportViewControllerPresentationDelegate>
 
 // The consumer that receives updates about the credentials.
 @property(nonatomic, weak) id<CredentialExportConsumer> consumer;
@@ -72,6 +72,9 @@ class FaviconLoader;
     NS_DESIGNATED_INITIALIZER;
 
 - (instancetype)init NS_UNAVAILABLE;
+
+// Cancels the password export flow.
+- (void)exportFlowCancelled;
 
 @end
 

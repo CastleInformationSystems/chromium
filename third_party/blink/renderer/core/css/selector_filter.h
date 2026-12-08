@@ -138,6 +138,10 @@ class CORE_EXPORT SelectorFilter {
       const CSSSelector* selector,
       Element::AttributesToExcludeHashesFor attributes_to_exclude,
       Element::TinyBloomFilter& subject_filter);
+  static void CollectSingleSelectorIdentifierHashes(
+      const CSSSelector* selector,
+      Element::AttributesToExcludeHashesFor attributes_to_exclude,
+      Element::TinyBloomFilter& subject_filter);
 
   void Trace(Visitor*) const;
 
@@ -151,8 +155,6 @@ class CORE_EXPORT SelectorFilter {
 
  private:
   void PushAncestors(const Node& node);
-  void PushParentStackFrame(Element& parent);
-  void PopParentStackFrame();
 
   HeapVector<Member<Element>> parent_stack_;
   Vector<uint16_t> set_bits_;

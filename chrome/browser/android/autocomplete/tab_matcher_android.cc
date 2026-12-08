@@ -4,9 +4,10 @@
 
 #include "chrome/browser/android/autocomplete/tab_matcher_android.h"
 
+#include "base/android/device_info.h"
+#include "base/android/jni_array.h"
 #include "base/feature_list.h"
 #include "base/memory/raw_ptr.h"
-#include "base/metrics/histogram_macros.h"
 #include "chrome/browser/android/tab_android.h"
 #include "chrome/browser/android/tab_android_user_data.h"
 #include "chrome/browser/flags/android/chrome_session_state.h"
@@ -15,11 +16,13 @@
 #include "chrome/browser/ui/android/tab_model/tab_model_list.h"
 #include "components/omnibox/browser/autocomplete_input.h"
 #include "components/omnibox/browser/autocomplete_match.h"
+#include "components/omnibox/browser/page_classification_functions.h"
 #include "components/omnibox/browser/tab_matcher.h"
 #include "components/omnibox/common/omnibox_features.h"
 #include "components/search_engines/template_url_service.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_user_data.h"
+#include "third_party/jni_zero/default_conversions.h"
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
 #include "chrome/browser/ui/android/omnibox/jni_headers/ChromeAutocompleteProviderClient_jni.h"
@@ -60,7 +63,7 @@ class AutocompleteClientTabAndroidUserData
 
  private:
   explicit AutocompleteClientTabAndroidUserData(TabAndroid* tab) : tab_(tab) {
-    DCHECK(tab);
+    CHECK(tab, base::NotFatalUntil::M161);
     tab->AddObserver(this);
   }
   friend class TabAndroidUserData<AutocompleteClientTabAndroidUserData>;
@@ -74,9 +77,19 @@ class AutocompleteClientTabAndroidUserData
 TAB_ANDROID_USER_DATA_KEY_IMPL(AutocompleteClientTabAndroidUserData)
 }  // namespace
 
+TabMatcherAndroid::TabMatcherAndroid(
+    const TemplateURLService* template_url_service,
+    Profile* profile,
+    WebContentsGetter web_contents_getter)
+    : template_url_service_{template_url_service},
+      profile_{profile},
+      web_contents_getter_{std::move(web_contents_getter)} {}
+
+TabMatcherAndroid::~TabMatcherAndroid() = default;
+
 bool TabMatcherAndroid::IsTabOpenWithURL(const GURL& url,
                                          const AutocompleteInput* input) const {
-  DCHECK(input);
+  CHECK(input, base::NotFatalUntil::M161);
   const AutocompleteInput empty_input;
   if (!input)
     input = &empty_input;
@@ -95,8 +108,8 @@ bool TabMatcherAndroid::IsTabOpenWithURL(const GURL& url,
 
 void TabMatcherAndroid::FindMatchingTabs(GURLToTabInfoMap* map,
                                          const AutocompleteInput* input) const {
-  DCHECK(map);
-  DCHECK(input);
+  CHECK(map, base::NotFatalUntil::M161);
+  CHECK(input, base::NotFatalUntil::M161);
   const AutocompleteInput empty_input;
   if (!input)
     input = &empty_input;
@@ -119,7 +132,10 @@ std::vector<TabMatcher::TabWrapper> TabMatcherAndroid::GetOpenTabs(
     const AutocompleteInput* input,
     bool unused_exclude_active_tab) const {
   std::vector<TabMatcher::TabWrapper> open_tabs;
-  for (auto& open_tab : GetOpenAndroidTabs(input)) {
+  for (TabAndroid* open_tab : GetOpenAndroidTabs(input)) {
+    if (!open_tab) {
+      continue;
+    }
     open_tabs.emplace_back(open_tab->GetTitle(), open_tab->GetURL(),
                            open_tab->GetLastShownTimestamp());
   }
@@ -127,50 +143,54 @@ std::vector<TabMatcher::TabWrapper> TabMatcherAndroid::GetOpenTabs(
   return open_tabs;
 }
 
-std::vector<raw_ptr<TabAndroid, VectorExperimental>>
-TabMatcherAndroid::GetOpenAndroidTabs(const AutocompleteInput* input) const {
+std::vector<TabAndroid*> TabMatcherAndroid::GetOpenAndroidTabs(
+    const AutocompleteInput* input) const {
   using chrome::android::ActivityType;
+  static const bool is_desktop = base::android::device_info::is_desktop();
   // Collect tab models that host tabs eligible for SwitchToTab.
   // Ignore:
   // - tab models for not matching profile (eg. incognito vs non-incognito)
   // - custom and trusted tabs.
   std::vector<TabModel*> tab_models;
-  for (TabModel* model : TabModelList::models()) {
-    if (profile_ != model->GetProfile())
-      continue;
-
+  TabModelList::ForEach(profile_, [&](TabModel* model) {
     auto type = model->activity_type();
     if (type == ActivityType::kCustomTab ||
         type == ActivityType::kTrustedWebActivity) {
-      continue;
+      return true;
+    }
+
+    // Ignore tab models for closed/persisted windows (headless) on Desktop
+    // Android.
+    if (is_desktop &&
+        model->GetTabModelType() == TabModel::TabModelType::kHeadless) {
+      return true;
     }
 
     tab_models.push_back(model);
-  }
+    return true;
+  });
 
   CHECK(input);
-  if (input->current_page_classification() ==
-          metrics::OmniboxEventProto_PageClassification_ANDROID_HUB &&
+  if (omnibox::IsAndroidHubOrTabSearch(input->current_page_classification()) &&
       profile_->IsRegularProfile()) {
-    TabModel* archived_tab_model = TabModelList::GetArchivedTabModel();
+    TabModel* archived_tab_model = TabModelList::GetArchivedTabModel(profile_);
     if (archived_tab_model) {
       tab_models.push_back(archived_tab_model);
     }
   }
 
   // Short circuit in the event we have no tab models hosting eligible tabs.
-  if (tab_models.size() == 0)
-    return std::vector<raw_ptr<TabAndroid, VectorExperimental>>();
+  if (tab_models.size() == 0) {
+    return std::vector<TabAndroid*>();
+  }
 
   // Create and populate an array of Java TabModels.
   // The most expensive series of calls that reach to Java for every single tab
   // at least once start here and span until the end of this method.
   JNIEnv* env = base::android::AttachCurrentThread();
   jclass tab_model_clazz = TabModelJniBridge::GetClazz(env);
-  auto j_tab_model_array =
-      base::android::ScopedJavaLocalRef<jobjectArray>::Adopt(
-          env,
-          env->NewObjectArray(tab_models.size(), tab_model_clazz, nullptr));
+  auto j_tab_model_array = jni_zero::AdoptRef(
+      env, env->NewObjectArray(tab_models.size(), tab_model_clazz, nullptr));
   // Get all the hidden and non CCT tabs. Filter the tabs in CCT tabmodel first.
   for (size_t i = 0; i < tab_models.size(); ++i) {
     env->SetObjectArrayElement(j_tab_model_array.obj(), i,
@@ -178,13 +198,20 @@ TabMatcherAndroid::GetOpenAndroidTabs(const AutocompleteInput* input) const {
   }
 
   // Retrieve all Tabs associated with previously built TabModels array.
-  base::android::ScopedJavaLocalRef<jobjectArray> j_tabs =
-      Java_ChromeAutocompleteProviderClient_getAllEligibleTabs(
-          env, j_tab_model_array, input->current_page_classification());
-  if (j_tabs.is_null())
-    return std::vector<raw_ptr<TabAndroid, VectorExperimental>>();
+  int active_tab_id = TabAndroid::kInvalidTabId;
+  if (web_contents_getter_) {
+    content::WebContents* active_web_contents = web_contents_getter_.Run();
+    if (active_web_contents) {
+      TabAndroid* active_tab = TabAndroid::FromWebContents(active_web_contents);
+      if (active_tab) {
+        active_tab_id = active_tab->GetAndroidId();
+      }
+    }
+  }
 
-  return TabAndroid::GetAllNativeTabs(env, j_tabs);
+  return Java_ChromeAutocompleteProviderClient_getAllEligibleTabs(
+      env, j_tab_model_array, input->current_page_classification(),
+      active_tab_id);
 }
 
 TabMatcher::GURLToTabInfoMap TabMatcherAndroid::GetAllHiddenAndNonCCTTabInfos(
@@ -193,12 +220,15 @@ TabMatcher::GURLToTabInfoMap TabMatcherAndroid::GetAllHiddenAndNonCCTTabInfos(
   GURLToTabInfoMap tab_infos;
 
   for (TabAndroid* tab : GetOpenAndroidTabs(input)) {
+    if (!tab) {
+      continue;
+    }
     // Browser did not load the tab yet after Chrome started. To avoid
     // reloading WebContents, we just compare URLs.
     AutocompleteClientTabAndroidUserData::CreateForTabAndroid(tab);
     AutocompleteClientTabAndroidUserData* user_data =
         AutocompleteClientTabAndroidUserData::FromTabAndroid(tab);
-    DCHECK(user_data);
+    CHECK(user_data, base::NotFatalUntil::M161);
     if (!user_data->IsInitialized()) {
       user_data->UpdateStrippedURL(tab->GetURL(), template_url_service_,
                                    /*keep_search_intent_params=*/true);

@@ -8,52 +8,63 @@
 #include <optional>
 #include <vector>
 
+#include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/observer_list.h"
+#include "base/rand_util.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/thread_pool.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/download/download_item_warning_data.h"
 #include "chrome/browser/download/download_prefs.h"
 #include "chrome/browser/enterprise/connectors/analysis/content_analysis_downloads_delegate.h"
+#include "chrome/browser/enterprise/connectors/common.h"
+#include "chrome/browser/enterprise/connectors/connectors_service.h"
 #include "chrome/browser/enterprise/connectors/reporting/reporting_event_router_factory.h"
 #include "chrome/browser/enterprise/data_protection/data_protection_features.h"
 #include "chrome/browser/policy/dm_token_utils.h"
 #include "chrome/browser/safe_browsing/cloud_content_scanning/deep_scanning_utils.h"
 #include "chrome/browser/safe_browsing/cloud_content_scanning/file_analysis_request.h"
-#include "chrome/browser/safe_browsing/cloud_content_scanning/file_opening_job.h"
 #include "chrome/browser/safe_browsing/download_protection/download_protection_service.h"
 #include "chrome/browser/safe_browsing/download_protection/download_protection_util.h"
 #include "chrome/browser/safe_browsing/download_protection/download_request_maker.h"
-#include "chrome/browser/safe_browsing/safe_browsing_navigation_observer_manager_factory.h"
+#include "chrome/browser/safe_browsing/navigation_observer/safe_browsing_navigation_observer_manager_factory.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/common/pref_names.h"
+#include "chrome/grit/generated_resources.h"
 #include "components/download/public/common/download_item.h"
 #include "components/enterprise/common/proto/connectors.pb.h"
 #include "components/enterprise/connectors/core/cloud_content_scanning/binary_upload_service.h"
 #include "components/enterprise/connectors/core/cloud_content_scanning/deep_scanning_utils.h"
+#include "components/enterprise/connectors/core/cloud_content_scanning/file_opening_job.h"
 #include "components/enterprise/connectors/core/common.h"
+#include "components/enterprise/connectors/core/features.h"
 #include "components/enterprise/connectors/core/reporting_constants.h"
 #include "components/enterprise/connectors/core/reporting_utils.h"
 #include "components/policy/core/common/cloud/dm_token.h"
 #include "components/policy/core/common/policy_pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/safe_browsing/content/browser/web_ui/web_ui_content_info_singleton.h"
-#include "components/safe_browsing/core/browser/download_check_result.h"
+#include "components/safe_browsing/core/browser/download/download_check_result.h"
 #include "components/safe_browsing/core/common/proto/csd.pb.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "components/url_matcher/url_matcher.h"
 #include "content/public/browser/download_item_utils.h"
+#include "content/public/common/content_switches.h"
+#include "ui/base/l10n/l10n_util.h"
 
 #if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
 #include "chrome/browser/enterprise/connectors/analysis/content_analysis_dialog_controller.h"
-#include "chrome/browser/enterprise/connectors/common.h"
-#include "chrome/browser/enterprise/connectors/connectors_service.h"
 #endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+
+#if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 using DeepScanTrigger = DownloadItemWarningData::DeepScanTrigger;
 
@@ -68,20 +79,41 @@ TriggeredRule::ForceSaveToCloudDestination
 GetHighestPrecedenceForceSaveToCloudDestination(
     TriggeredRule::ForceSaveToCloudDestination destination_1,
     TriggeredRule::ForceSaveToCloudDestination destination_2) {
+  // Force download to Google Drive/One Drive is only applicable to desktop.
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
   // Prefer G_DRIVE over ONEDRIVE.
   if (base::FeatureList::IsEnabled(
           enterprise_data_protection::kEnableForceDownloadToCloud) &&
       (destination_1 == TriggeredRule::CORP_G_DRIVE ||
        destination_2 == TriggeredRule::CORP_G_DRIVE)) {
     return TriggeredRule::CORP_G_DRIVE;
-  } else if (base::FeatureList::IsEnabled(
-                 enterprise_data_protection::kEnableForceDownloadToOneDrive) &&
-             (destination_1 == TriggeredRule::CORP_ONEDRIVE ||
-              destination_2 == TriggeredRule::CORP_ONEDRIVE)) {
+  } else if (destination_1 == TriggeredRule::CORP_ONEDRIVE ||
+             destination_2 == TriggeredRule::CORP_ONEDRIVE) {
     return TriggeredRule::CORP_ONEDRIVE;
   }
+#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
   return TriggeredRule::UNSPECIFIED;
 }
+
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+TriggeredRule::CustomRuleMessage GetForceSaveToCloudCustomRuleMessage(
+    const enterprise_connectors::ContentAnalysisResponse& response) {
+  for (const auto& result : response.results()) {
+    for (const auto& rule : result.triggered_rules()) {
+      if (rule.action() == TriggeredRule::FORCE_SAVE_TO_CLOUD &&
+          rule.has_custom_rule_message()) {
+        return rule.custom_rule_message();
+      }
+    }
+  }
+  return TriggeredRule::CustomRuleMessage();
+}
+
+bool CanBypassForceSaveDialogForAutomation() {
+  return base::CommandLine::ForCurrentProcess()->HasSwitch(
+      switches::kEnableAutomation);
+}
+#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
 
 DownloadCheckResult GetHighestPrecedenceResult(DownloadCheckResult result_1,
                                                DownloadCheckResult result_2) {
@@ -210,6 +242,7 @@ GetFinalAction(enterprise_connectors::EventResult event_result) {
     // BLOCKED behaviour.
     case enterprise_connectors::EventResult::FORCED_SAVE_TO_CLOUD:
     case enterprise_connectors::EventResult::BLOCKED:
+    case enterprise_connectors::EventResult::CANCELLED:
       final_action =
           enterprise_connectors::ContentAnalysisAcknowledgement::BLOCK;
       break;
@@ -309,7 +342,8 @@ DownloadCheckResult ResponseToDownloadCheckResult(
             dlp_action, rule.action());
 
         if (rule.has_force_save_to_cloud_destination()) {
-          DCHECK(rule.action() == TriggeredRule::FORCE_SAVE_TO_CLOUD);
+          CHECK(rule.action() == TriggeredRule::FORCE_SAVE_TO_CLOUD,
+                base::NotFatalUntil::M162);
           force_save_to_cloud_destination =
               GetHighestPrecedenceForceSaveToCloudDestination(
                   force_save_to_cloud_destination,
@@ -330,8 +364,10 @@ DownloadCheckResult ResponseToDownloadCheckResult(
       case enterprise_connectors::TriggeredRule::WARN:
         return DownloadCheckResult::POTENTIALLY_UNWANTED;
       case enterprise_connectors::TriggeredRule::REPORT_ONLY:
+      case enterprise_connectors::TriggeredRule::KEEP_IN_MANAGED_CHROME:
       case enterprise_connectors::TriggeredRule::ACTION_UNSPECIFIED:
         break;
+      case enterprise_connectors::TriggeredRule::JUSTIFICATION_REQUIRED:
       case enterprise_connectors::TriggeredRule::FORCE_SAVE_TO_CLOUD:
         NOTREACHED();
     }
@@ -352,8 +388,10 @@ DownloadCheckResult ResponseToDownloadCheckResult(
       case enterprise_connectors::TriggeredRule::BLOCK:
         return DownloadCheckResult::SENSITIVE_CONTENT_BLOCK;
       case enterprise_connectors::TriggeredRule::WARN:
+      case enterprise_connectors::TriggeredRule::JUSTIFICATION_REQUIRED:
         return DownloadCheckResult::SENSITIVE_CONTENT_WARNING;
       case enterprise_connectors::TriggeredRule::REPORT_ONLY:
+      case enterprise_connectors::TriggeredRule::KEEP_IN_MANAGED_CHROME:
       case enterprise_connectors::TriggeredRule::ACTION_UNSPECIFIED:
         break;
     }
@@ -369,7 +407,6 @@ DownloadCheckResult ResponseToDownloadCheckResult(
 /* static */
 std::optional<enterprise_connectors::AnalysisSettings>
 DeepScanningRequest::ShouldUploadBinary(const DeepScanningMetadata& metadata) {
-#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
   // Files already on the disk shouldn't be uploaded for scanning.
   if (metadata.GetURL().SchemeIsFile()) {
     return std::nullopt;
@@ -392,9 +429,6 @@ DeepScanningRequest::ShouldUploadBinary(const DeepScanningMetadata& metadata) {
   return service->GetAnalysisSettings(
       metadata.GetURL(),
       enterprise_connectors::AnalysisConnector::FILE_DOWNLOADED);
-#else
-  return std::nullopt;
-#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
 }
 
 DeepScanningRequest::DeepScanningRequest(
@@ -414,6 +448,7 @@ DeepScanningRequest::DeepScanningRequest(
       pre_scan_download_check_result_(pre_scan_download_check_result),
       password_(password.CopyAsOptional()),
       reason_(enterprise_connectors::ContentAnalysisRequest::NORMAL_DOWNLOAD),
+      user_action_id_(base::HexEncode(base::RandBytesAsVector(128))),
       weak_ptr_factory_(this) {
   base::UmaHistogramEnumeration("SBClientDownload.DeepScanType",
                                 DeepScanType::NORMAL);
@@ -437,6 +472,7 @@ DeepScanningRequest::DeepScanningRequest(
       pending_scan_requests_(save_package_files_.size()),
       pre_scan_download_check_result_(pre_scan_download_check_result),
       reason_(enterprise_connectors::ContentAnalysisRequest::SAVE_AS_DOWNLOAD),
+      user_action_id_(base::HexEncode(base::RandBytesAsVector(128))),
       weak_ptr_factory_(this) {
   base::UmaHistogramEnumeration("SBClientDownload.DeepScanType",
                                 DeepScanType::SAVE_PACKAGE);
@@ -480,10 +516,12 @@ void DeepScanningRequest::Start() {
 }
 
 void DeepScanningRequest::StartSingleFileScan() {
-  DCHECK(!scanning_started_);
+  CHECK(!scanning_started_, base::NotFatalUntil::M162);
   scanning_started_ = true;
-  IncrementCrashKey(ScanningCrashKey::PENDING_FILE_DOWNLOADS);
-  IncrementCrashKey(ScanningCrashKey::TOTAL_FILE_DOWNLOADS);
+  enterprise_connectors::IncrementCrashKey(
+      enterprise_connectors::ScanningCrashKey::PENDING_FILE_DOWNLOADS);
+  enterprise_connectors::IncrementCrashKey(
+      enterprise_connectors::ScanningCrashKey::TOTAL_FILE_DOWNLOADS);
 
   auto request = std::make_unique<FileAnalysisRequest>(
       analysis_settings_, metadata_->GetFullPath(),
@@ -523,12 +561,14 @@ void DeepScanningRequest::StartSingleFileScan() {
 }
 
 void DeepScanningRequest::StartSavePackageScan() {
-  DCHECK(!scanning_started_);
+  CHECK(!scanning_started_, base::NotFatalUntil::M162);
   scanning_started_ = true;
-  IncrementCrashKey(ScanningCrashKey::PENDING_FILE_DOWNLOADS,
-                    pending_scan_requests_);
-  IncrementCrashKey(ScanningCrashKey::TOTAL_FILE_DOWNLOADS,
-                    pending_scan_requests_);
+  enterprise_connectors::IncrementCrashKey(
+      enterprise_connectors::ScanningCrashKey::PENDING_FILE_DOWNLOADS,
+      pending_scan_requests_);
+  enterprise_connectors::IncrementCrashKey(
+      enterprise_connectors::ScanningCrashKey::TOTAL_FILE_DOWNLOADS,
+      pending_scan_requests_);
 
   Profile* profile =
       Profile::FromBrowserContext(metadata_->GetBrowserContext());
@@ -552,12 +592,14 @@ void DeepScanningRequest::StartSavePackageScan() {
         &DeepScanningRequest::OnGetPackageFileRequestData,
         weak_ptr_factory_.GetWeakPtr(), tmp_path_and_final_path.second,
         file_location, std::move(request)));
-    DCHECK_LT(i, tasks.size());
+    CHECK_LT(i, tasks.size(), base::NotFatalUntil::M162);
     tasks[i++].request = request_raw;
   }
-  DCHECK_EQ(i, tasks.size());
+  CHECK_EQ(i, tasks.size(), base::NotFatalUntil::M162);
 
-  file_opening_job_ = std::make_unique<FileOpeningJob>(std::move(tasks));
+  // Keep a reference to `file_opening_job` in each task to ensure
+  // its lifetime will be longer than the request.
+  file_opening_job_ = base::MakeRefCounted<FileOpeningJob>(std::move(tasks));
 }
 
 void DeepScanningRequest::PopulateRequest(FileAnalysisRequest* request,
@@ -594,6 +636,16 @@ void DeepScanningRequest::OnGetPackageFileRequestData(
   file_metadata_.insert({current_path, enterprise_connectors::FileMetadata(
                                            final_path.AsUTF8Unsafe(), data.hash,
                                            data.mime_type, data.size)});
+
+  // If block large files is enabled, then the file is too large if it exceeds
+  // the max upload size limit which is currently 50MB.
+  if (result == enterprise_connectors::ScanRequestUploadResult::kSuccess &&
+      analysis_settings_.block_large_files &&
+      data.size >
+          enterprise_connectors::BinaryUploadService::kMaxUploadSizeBytes) {
+    result = enterprise_connectors::ScanRequestUploadResult::kFileTooLarge;
+  }
+
   if (ShouldTerminateEarly(result)) {
     // We record the scan here because the request is terminated early and won't
     // be uploaded to CloudBinaryUploadService.
@@ -613,6 +665,13 @@ void DeepScanningRequest::OnGetFileRequestData(
     std::unique_ptr<FileAnalysisRequest> request,
     enterprise_connectors::ScanRequestUploadResult result,
     BinaryUploadRequest::Data data) {
+  if (result == enterprise_connectors::ScanRequestUploadResult::kSuccess &&
+      analysis_settings_.block_large_files &&
+      data.size >
+          enterprise_connectors::BinaryUploadService::kMaxUploadSizeBytes) {
+    result = enterprise_connectors::ScanRequestUploadResult::kFileTooLarge;
+  }
+
   if (ShouldTerminateEarly(result)) {
     // We record the scan here because the request is terminated early and won't
     // be uploaded to CloudBinaryUploadService.
@@ -654,7 +713,7 @@ void DeepScanningRequest::OnScanComplete(
     const base::FilePath& current_path,
     enterprise_connectors::ScanRequestUploadResult result,
     enterprise_connectors::ContentAnalysisResponse response) {
-  RecordDeepScanMetrics(
+  enterprise_connectors::RecordDeepScanMetrics(
       analysis_settings_.cloud_or_local_settings.is_cloud_analysis(),
       /*access_point=*/enterprise_connectors::DeepScanAccessPoint::DOWNLOAD,
       /*duration=*/base::TimeTicks::Now() - upload_start_times_[current_path],
@@ -705,7 +764,7 @@ void DeepScanningRequest::OnConsumerScanComplete(
   LogDeepScanResult(download_result, trigger_,
                     metadata_->IsTopLevelEncryptedArchive());
 
-  DCHECK(file_metadata_.count(current_path));
+  CHECK(file_metadata_.count(current_path), base::NotFatalUntil::M162);
   file_metadata_.at(current_path).scan_response = std::move(response);
   MaybeFinishRequest(download_result);
 }
@@ -737,63 +796,20 @@ void DeepScanningRequest::OnEnterpriseScanComplete(
              enterprise_connectors::ScanRequestUploadResult::kSuccess) {
     request_tokens_.push_back(response.request_token());
     download_result = ResponseToDownloadCheckResult(response);
-
-    // Handle force save to cloud if the feature is enabled.
-    if (download_result == DownloadCheckResult::FORCE_SAVE_TO_GDRIVE ||
-        download_result == DownloadCheckResult::FORCE_SAVE_TO_ONEDRIVE) {
-      const auto& force_save_to_cloud_feature =
-          download_result == DownloadCheckResult::FORCE_SAVE_TO_GDRIVE
-              ? enterprise_data_protection::kEnableForceDownloadToCloud
-              : enterprise_data_protection::kEnableForceDownloadToOneDrive;
-
-      if (!base::FeatureList::IsEnabled(force_save_to_cloud_feature)) {
-        download_result = DownloadCheckResult::SENSITIVE_CONTENT_BLOCK;
-      } else if (web_contents()) {
-        // `web_contents()` may be nullptr in several cases, if the tab owning
-        // the download was opened by a download link, a restored page, or an
-        // external application. For those cases, download to drive directly.
-
-#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
-        // ProcessEnterpriseDownloadResult will run via
-        // dialog callback.
-        base::OnceClosure keep_closure = base::BindOnce(
-            &DeepScanningRequest::ProcessEnterpriseDownloadResult,
-            weak_ptr_factory_.GetWeakPtr(), download_result);
-        base::OnceClosure discard_closure = base::BindOnce(
-            &DeepScanningRequest::ProcessEnterpriseDownloadResult,
-            weak_ptr_factory_.GetWeakPtr(),
-            DownloadCheckResult::SENSITIVE_CONTENT_BLOCK);
-
-        new enterprise_connectors::ContentAnalysisDialogController(
-            std::make_unique<
-                enterprise_connectors::ContentAnalysisDownloadsDelegate>(
-                metadata_->GetTargetFilePath().BaseName().AsUTF16Unsafe(), u"",
-                GURL(), false, std::move(keep_closure),
-                std::move(discard_closure), nullptr,
-                enterprise_connectors::ContentAnalysisResponse::Result::
-                    TriggeredRule::CustomRuleMessage()),
-            true,  // Downloads are always cloud-based for now.
-            web_contents(),
-            enterprise_connectors::DeepScanAccessPoint::DOWNLOAD,
-            /* file_count */ 1,
-            enterprise_connectors::FinalContentAnalysisResult::
-                FORCE_SAVE_TO_CLOUD,
-            nullptr);
-        return;
-#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
-      }
-    }
   } else if (enterprise_connectors::ResultIsFailClosed(result) &&
              analysis_settings_.default_action ==
                  enterprise_connectors::DefaultAction::kBlock) {
     download_result = DownloadCheckResult::BLOCKED_SCAN_FAILED;
   }
 
+  content::WebContents* force_save_web_contents =
+      MaybeGetWebContentsForForceSave(download_result);
+
   // Reporting happens unconditionally and does not depend on
   // DownloadCheckResult. Can be kept here.
   Profile* profile =
       Profile::FromBrowserContext(metadata_->GetBrowserContext());
-  DCHECK(file_metadata_.count(current_path));
+  CHECK(file_metadata_.count(current_path), base::NotFatalUntil::M162);
   file_metadata_.at(current_path).scan_response = std::move(response);
   if (profile) {
     const auto& file_metadata = file_metadata_.at(current_path);
@@ -804,11 +820,40 @@ void DeepScanningRequest::OnEnterpriseScanComplete(
         reporting_event_router, this, /*source=*/"",
         /*destination=*/GetDestinationString(download_result),
         file_metadata.filename, file_metadata.sha256, file_metadata.mime_type,
-        enterprise_connectors::kFileDownloadDataTransferEventTrigger,
+        enterprise_connectors::DataTransferEventTrigger::FILE_DOWNLOAD,
         /*content_transfer_method=*/"", GetContentAreaAccountEmail(),
         file_metadata.size, result, file_metadata.scan_response));
 
     metadata_->AddScanResultMetadata(file_metadata);
+  }
+
+  if (force_save_web_contents) {
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+    if (CanBypassForceSaveDialogForAutomation()) {
+      ProcessEnterpriseDownloadResult(download_result);
+      return;
+    }
+    if (save_package_files_.empty()) {
+      // ProcessEnterpriseDownloadResult will run via
+      // dialog callback.
+      base::OnceClosure keep_closure =
+          base::BindOnce(&DeepScanningRequest::ProcessEnterpriseDownloadResult,
+                         weak_ptr_factory_.GetWeakPtr(), download_result);
+      base::OnceClosure discard_closure =
+          base::BindOnce(&DeepScanningRequest::ProcessEnterpriseDownloadResult,
+                         weak_ptr_factory_.GetWeakPtr(),
+                         DownloadCheckResult::SENSITIVE_CONTENT_BLOCK);
+
+      enterprise_connectors::ContentAnalysisResponse::Result::TriggeredRule::
+          CustomRuleMessage custom_message =
+              GetForceSaveToCloudCustomRuleMessage(
+                  file_metadata_.at(current_path).scan_response);
+      ShowForceSaveToCloudDialog(
+          std::move(keep_closure), std::move(discard_closure),
+          force_save_web_contents, custom_message, /*file_count=*/1);
+      return;
+    }
+#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
   }
 
   ProcessEnterpriseDownloadResult(download_result);
@@ -835,6 +880,10 @@ void DeepScanningRequest::OnDownloadUpdated(download::DownloadItem* download) {
       StartSavePackageScan();
     }
   }
+
+  if (download->GetState() == download::DownloadItem::CANCELLED) {
+    is_cancelled_ = true;
+  }
 }
 
 void DeepScanningRequest::OnDownloadDestroyed(
@@ -851,10 +900,38 @@ void DeepScanningRequest::OnDownloadDestroyed(
   // scan has finished.
   callback_.Reset();
 
-  // `FinishRequest` always clears the `download_observation` and `metadata`,
-  // preventing use-after-free issues for `download_item` after it's been
-  // destroyed.
-  FinishRequest(DownloadCheckResult::UNKNOWN);
+  // Store a weak pointer to `this` before executing cancellation. If the cancel
+  // request processes synchronously, it might execute request callbacks that
+  // synchronously trigger `CallbackAndCleanup()` and destroy this instance.
+  base::WeakPtr<DeepScanningRequest> weak_this = weak_ptr_factory_.GetWeakPtr();
+
+  content::BrowserContext* browser_context =
+      metadata_ ? metadata_->GetBrowserContext() : nullptr;
+  if (browser_context) {
+    Profile* profile = Profile::FromBrowserContext(browser_context);
+    enterprise_connectors::BinaryUploadService* upload_service =
+        download_service_->GetBinaryUploadService(profile, analysis_settings_);
+
+    if (upload_service) {
+      auto cancel =
+          std::make_unique<enterprise_connectors::BinaryUploadCancelRequests>(
+              analysis_settings_.cloud_or_local_settings);
+      cancel->set_user_action_id(user_action_id_);
+
+      // We do the best effort to cancel the requests in upload service.
+      // 'This' may be destroyed in the call below.
+      upload_service->MaybeCancelRequests(std::move(cancel));
+    }
+  }
+
+  // Only proceed to finish the request and clean up if this instance has not
+  // been synchronously destroyed during the cancel call above.
+  if (weak_this) {
+    // `FinishRequest` always clears the `download_observation` and `metadata`
+    // (if it was not cleared yet), preventing use-after-free issues for
+    // `download_item` after it's been destroyed.
+    FinishRequest(DownloadCheckResult::UNKNOWN);
+  }
 }
 
 const enterprise_connectors::AnalysisSettings& DeepScanningRequest::settings()
@@ -879,7 +956,7 @@ std::string DeepScanningRequest::tab_title() const {
 }
 
 std::string DeepScanningRequest::user_action_id() const {
-  return "";
+  return user_action_id_;
 }
 
 std::string DeepScanningRequest::email() const {
@@ -892,7 +969,6 @@ const GURL& DeepScanningRequest::url() const {
     return metadata_->GetURL();
   }
   return GURL::EmptyGURL();
-  ;
 }
 
 const GURL& DeepScanningRequest::tab_url() const {
@@ -916,6 +992,11 @@ DeepScanningRequest::frame_url_chain() const {
   return metadata_->CollectFrameUrls();
 }
 
+std::optional<ExtensionTelemetryReportRequest::ExtensionInfo>
+DeepScanningRequest::extension_initiator() const {
+  return metadata_->extension_initiator();
+}
+
 content::WebContents* DeepScanningRequest::web_contents() const {
   return metadata_->web_contents();
 }
@@ -923,25 +1004,70 @@ content::WebContents* DeepScanningRequest::web_contents() const {
 void DeepScanningRequest::MaybeFinishRequest(DownloadCheckResult result) {
   download_check_result_ =
       GetHighestPrecedenceResult(download_check_result_, result);
-  DecrementCrashKey(ScanningCrashKey::PENDING_FILE_DOWNLOADS);
+  enterprise_connectors::DecrementCrashKey(
+      enterprise_connectors::ScanningCrashKey::PENDING_FILE_DOWNLOADS);
 
   if ((--pending_scan_requests_) == 0) {
+    if (!save_package_files_.empty()) {
+      content::WebContents* force_save_web_contents =
+          MaybeGetWebContentsForForceSave(download_check_result_);
+      if (force_save_web_contents) {
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+        if (CanBypassForceSaveDialogForAutomation()) {
+          FinishRequest(download_check_result_);
+          return;
+        }
+        base::OnceClosure keep_closure = base::BindOnce(
+            &DeepScanningRequest::FinishRequest, weak_ptr_factory_.GetWeakPtr(),
+            download_check_result_);
+        base::OnceClosure discard_closure = base::BindOnce(
+            &DeepScanningRequest::FinishRequest, weak_ptr_factory_.GetWeakPtr(),
+            DownloadCheckResult::SENSITIVE_CONTENT_BLOCK);
+
+        enterprise_connectors::ContentAnalysisResponse::Result::TriggeredRule::
+            CustomRuleMessage custom_message;
+        for (const auto& metadata : file_metadata_) {
+          custom_message = GetForceSaveToCloudCustomRuleMessage(
+              metadata.second.scan_response);
+          if (custom_message.message_segments_size() > 0) {
+            break;
+          }
+        }
+
+        ShowForceSaveToCloudDialog(std::move(keep_closure),
+                                   std::move(discard_closure),
+                                   force_save_web_contents, custom_message,
+                                   save_package_files_.size());
+        return;
+#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+      }
+    }
     FinishRequest(download_check_result_);
   }
 }
 
 void DeepScanningRequest::FinishRequest(DownloadCheckResult result) {
+  // Metadata could be already destroyed in the previous call to
+  // `MaybeFinishRequest`.
+  if (!metadata_ || !metadata_->GetBrowserContext()) {
+    return;
+  }
+
   enterprise_connectors::EventResult event_result =
       enterprise_connectors::EventResult::UNKNOWN;
 
   if (!report_callbacks_.empty()) {
-    DCHECK(IsEnterpriseTriggered());
+    CHECK(IsEnterpriseTriggered(), base::NotFatalUntil::M162);
 
     if (ReportOnlyScan()) {
       // The event result in report-only will always match whatever danger
       // type known before deep scanning since the UI will never be updated
       // based on `result`.
       event_result = metadata_->GetPreScanEventResult(pre_scan_danger_type_);
+    } else if (is_cancelled_ && base::FeatureList::IsEnabled(
+                                    enterprise_connectors::
+                                        kEnableCancelUploadOnContentAnalysis)) {
+      event_result = enterprise_connectors::EventResult::CANCELLED;
     } else {
       Profile* profile =
           Profile::FromBrowserContext(metadata_->GetBrowserContext());
@@ -956,7 +1082,17 @@ void DeepScanningRequest::FinishRequest(DownloadCheckResult result) {
               : GetEventResult(result, profile);
     }
 
-    report_callbacks_.Notify(event_result);
+    if (!ReportOnlyScan() &&
+        base::FeatureList::IsEnabled(
+            enterprise_data_protection::
+                kEnableForceSaveToCloudDeferredReporting) &&
+        (result == DownloadCheckResult::FORCE_SAVE_TO_GDRIVE ||
+         result == DownloadCheckResult::FORCE_SAVE_TO_ONEDRIVE)) {
+      // Skip reporting entirely as the force save to cloud reporting is
+      // handled in a separate flow.
+    } else {
+      report_callbacks_.Notify(event_result);
+    }
   }
 
   // If the deep-scanning result is unknown for whatever reason, `callback_`
@@ -984,6 +1120,11 @@ void DeepScanningRequest::FinishRequest(DownloadCheckResult result) {
        event_result == enterprise_connectors::EventResult::BYPASSED ||
        result == DownloadCheckResult::UNKNOWN) &&
       metadata_->IsObfuscated()) {
+    // Guard against the DOWNLOAD_DANGER_TYPE_USER_VALIDATED path, which a
+    // single user bypass also reaches, deobfuscating the file a second time.
+    // Must happen before `metadata_` is reset below.
+    metadata_->MarkDeobfuscated();
+
     base::ThreadPool::PostTaskAndReplyWithResult(
         FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
         base::BindOnce(&enterprise_obfuscation::DeobfuscateFileInPlace,
@@ -1021,6 +1162,72 @@ void DeepScanningRequest::CallbackAndCleanup(DownloadCheckResult result) {
   metadata_.reset();
   download_service_->RequestFinished(this);
 }
+
+content::WebContents* DeepScanningRequest::MaybeGetWebContentsForForceSave(
+    DownloadCheckResult& result) {
+#if BUILDFLAG(IS_ANDROID)
+  return nullptr;
+#else
+  if (result != DownloadCheckResult::FORCE_SAVE_TO_GDRIVE &&
+      result != DownloadCheckResult::FORCE_SAVE_TO_ONEDRIVE) {
+    return nullptr;
+  }
+
+  if (result == DownloadCheckResult::FORCE_SAVE_TO_GDRIVE &&
+      !base::FeatureList::IsEnabled(
+          enterprise_data_protection::kEnableForceDownloadToCloud)) {
+    result = DownloadCheckResult::SENSITIVE_CONTENT_BLOCK;
+    return nullptr;
+  }
+
+  if (ReportOnlyScan()) {
+    return nullptr;
+  }
+
+  content::WebContents* force_save_web_contents = web_contents();
+
+  // `web_contents()` may be nullptr in several cases, if the tab owning
+  // the download was opened by a download link, a restored page, or an
+  // external application. For those cases, try to find the active web
+  // contents of the browser to show the dialog on.
+  if (!force_save_web_contents) {
+    BrowserWindowInterface* browser =
+        ProfileBrowserCollection::GetForProfile(
+            Profile::FromBrowserContext(metadata_->GetBrowserContext()))
+            ->GetLastActiveBrowser();
+    if (browser) {
+      force_save_web_contents =
+          browser->GetTabStripModel()->GetActiveWebContents();
+    }
+  }
+
+  return force_save_web_contents;
+#endif  // BUILDFLAG(IS_ANDROID)
+}
+
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+void DeepScanningRequest::ShowForceSaveToCloudDialog(
+    base::OnceClosure keep_closure,
+    base::OnceClosure discard_closure,
+    content::WebContents* web_contents,
+    const enterprise_connectors::ContentAnalysisResponse::Result::
+        TriggeredRule::CustomRuleMessage& custom_message,
+    size_t file_count) {
+  new enterprise_connectors::ContentAnalysisDialogController(
+      std::make_unique<enterprise_connectors::ContentAnalysisDownloadsDelegate>(
+          metadata_->GetTargetFilePath().BaseName().AsUTF16Unsafe(), u"",
+          GURL(), false, std::move(keep_closure), std::move(discard_closure),
+          nullptr, custom_message,
+          l10n_util::GetStringFUTF16(
+              IDS_DEEP_SCANNING_DIALOG_SAVE_TO_CLOUD_STORAGE_MESSAGE,
+              metadata_->GetTargetFilePath().BaseName().AsUTF16Unsafe())),
+      true,  // Downloads are always cloud-based for now.
+      web_contents, enterprise_connectors::DeepScanAccessPoint::DOWNLOAD,
+      file_count,
+      enterprise_connectors::FinalContentAnalysisResult::FORCE_SAVE_TO_CLOUD,
+      nullptr);
+}
+#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
 
 void DeepScanningRequest::MaybeUpdateDownloadCheckResult(
     const enterprise_connectors::ContentAnalysisResponse& response,

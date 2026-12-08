@@ -13,7 +13,8 @@
 #include <vector>
 
 #include "base/gtest_prod_util.h"
-#include "base/memory/advanced_memory_safety_checks.h"
+#include "base/memory/sanitized_object.h"
+#include "base/time/time.h"
 #include "build/build_config.h"
 #include "components/omnibox/browser/actions/omnibox_action.h"
 #include "components/omnibox/browser/autocomplete_match.h"
@@ -40,13 +41,15 @@ class TemplateURLService;
 // match.
 class AutocompleteResult {
   // TODO(crbug.com/449894891): Remove this macro once it gets fixed.
-  ADVANCED_MEMORY_SAFETY_CHECKS();
+  SANITIZED_OBJECT();
 
  public:
   typedef ACMatches::const_iterator const_iterator;
   typedef ACMatches::iterator iterator;
-  using MatchDedupComparator = ACMatchKey<std::string,  // URL
-                                          AutocompleteMatchDedupeType>;
+  using MatchDedupComparator =
+      ACMatchKey<std::string,  // URL
+                 AutocompleteMatchDedupeType,
+                 std::string>;  // Suggest template behavior.
 
   // Max number of matches we'll show from the various providers. This limit
   // may be different for zero suggest and non zero suggest. Does not take into
@@ -64,12 +67,19 @@ class AutocompleteResult {
   ~AutocompleteResult();
   AutocompleteResult(const AutocompleteResult&) = delete;
   AutocompleteResult& operator=(const AutocompleteResult&) = delete;
+  AutocompleteResult(AutocompleteResult&&) noexcept;
+  AutocompleteResult& operator=(AutocompleteResult&&) noexcept;
+
+  // Returns a copy of this result with its matches and associated metadata for
+  // snapshot retention.
+  AutocompleteResult CopyForSnapshot() const;
 
 #if BUILDFLAG(IS_ANDROID)
   // Returns a corresponding Java object, creating it if necessary.
   // NOTE: Android specific methods are defined in autocomplete_match_android.cc
   base::android::ScopedJavaLocalRef<jobject> GetOrCreateJavaObject(
-      JNIEnv* env) const;
+      JNIEnv* env,
+      const TemplateURLService* template_url_service) const;
 
   // Notify the Java object that its native counterpart is about to be
   // destroyed.
@@ -78,7 +88,8 @@ class AutocompleteResult {
   // Construct an array of AutocompleteMatch objects arranged in the exact same
   // order as |matches_|.
   base::android::ScopedJavaLocalRef<jobjectArray> BuildJavaMatches(
-      JNIEnv* env) const;
+      JNIEnv* env,
+      const TemplateURLService* template_url_service) const;
 
   // Group suggestions in specified range by search vs url.
   // The range used is [first_index, last_index), which contains all the
@@ -189,7 +200,11 @@ class AutocompleteResult {
                              const AutocompleteProviderClient& client);
 
   // Sets a takeover action on all matches to issue a contextual search.
-  void AttachContextualSearchFulfillmentActionToMatches();
+  // If `include_lens_search_matches` is true, the action is also attached to
+  // matches that the server marked as fulfillable by Lens; this is used when
+  // contextual suggestions are fulfilled without Lens (e.g. desktop Android).
+  void AttachContextualSearchFulfillmentActionToMatches(
+      bool include_lens_search_matches = false);
 
   // Sets a takeover action on all matches to open Lens.
   void AttachContextualSearchOpenLensActionToMatches();
@@ -240,13 +255,6 @@ class AutocompleteResult {
   static ACMatches::iterator FindTopMatch(const AutocompleteInput& input,
                                           ACMatches* matches);
 
-  // If the top match is a Search Entity, and it was deduplicated with a
-  // non-entity match, splits off the non-entity match from the list of
-  // duplicates and returns true. Otherwise returns false.
-  // The non-entity duplicate is promoted to the top, unless the entity match
-  // has Action in Suggest where it remains at the top.
-  static bool UndedupTopSearchEntityMatch(ACMatches* matches);
-
   // Just a helper function to encapsulate the logic of deciding how many
   // matches to keep, with respect to configured maximums, URL limits,
   // and relevancies.
@@ -256,13 +264,12 @@ class AutocompleteResult {
       const ACMatches& matches,
       const CompareWithDemoteByType<AutocompleteMatch>& comparing_object);
   // Determines how many matches to keep depending on how many URLs would be
-  // shown. Increases the match limit if there are TYPE_UNSCOPED_EXTENSION
-  // suggestions available so they don't replace other match types.
-  // CalculateNumMatches defers to CalculateNumMatchesPerUrlCount if
-  // all of the following are true:
-  // 1) not in zero suggest.
-  // 2) not in exact featured keyword mode.
-  // 3) `kDynamicMaxAutocomplete` feature is enabled.
+  // shown. Increases the match limit if there are
+  // AutocompleteProvider::Type::kUnscopedExtension suggestions available so
+  // they don't replace other match types. CalculateNumMatches defers to
+  // CalculateNumMatchesPerUrlCount if all of the following are true: 1) not in
+  // zero suggest. 2) not in exact featured keyword mode. 3)
+  // `kDynamicMaxAutocomplete` feature is enabled.
   static size_t CalculateNumMatchesPerUrlCount(
       const ACMatches& matches,
       const CompareWithDemoteByType<AutocompleteMatch>& comparing_object);
@@ -306,6 +313,12 @@ class AutocompleteResult {
   void clear_gws_event_id_hashes_in_session() {
     session_.gws_event_id_hashes.clear();
   }
+
+  const std::vector<omnibox::metrics::ChromeSearchboxStats::ExperimentStatsV2>&
+  experiment_stats_v2s_in_session() const;
+
+  void add_experiment_stat_v2_in_session(
+      const omnibox::metrics::ChromeSearchboxStats::ExperimentStatsV2& stat);
 
   std::pair<bool, bool> contextual_suggestions_shown_in_session() {
     return {session_.contextual_search_suggestions_shown_in_session,
@@ -357,6 +370,10 @@ class AutocompleteResult {
         default:
           break;
       }
+    }
+
+    if (match.IsAgenticUpdateSuggestion()) {
+      session_.agentic_update_suggestions_shown_in_session |= true;
     }
   }
 
@@ -430,8 +447,14 @@ class AutocompleteResult {
     return std::erase_if(matches_, predicate);
   }
 
+  // Refreshes the ready state for this result.
+  void RefreshReadyState();
+
   // Read-only access to `sequence_id_` for async use verification.
   uint32_t sequence_id() const { return sequence_id_; }
+
+  // Read-only access to `result_ready_time_` for metric association.
+  base::TimeTicks result_ready_time() const { return result_ready_time_; }
 
   // This method implements a stateful stable partition. Matches which are
   // search types, and their submatches regardless of type, are shifted
@@ -453,6 +476,10 @@ class AutocompleteResult {
   FRIEND_TEST_ALL_PREFIXES(AutocompleteResultTest, Desktop_TwoColumnRealbox);
   FRIEND_TEST_ALL_PREFIXES(AutocompleteResultTest, Android_TrimOmniboxActions);
   FRIEND_TEST_ALL_PREFIXES(AutocompleteResultTest, SwapMatches);
+  FRIEND_TEST_ALL_PREFIXES(AutocompleteResultTimeTest,
+                           ResultReadyTimeSwapAndCopy);
+  FRIEND_TEST_ALL_PREFIXES(WebuiOmniboxHandlerTest,
+                           OpenAutocompleteMatch_HistoricalSnapshot);
 
   typedef std::map<AutocompleteProvider*, ACMatches> ProviderToMatches;
 
@@ -493,6 +520,16 @@ class AutocompleteResult {
       ACMatches* matches,
       const CompareWithDemoteByType<AutocompleteMatch>& comparing_object);
 
+  // If the top match is a Search Entity, and it was deduplicated with a
+  // non-entity match, splits off the non-entity match from the list of
+  // duplicates and returns true. Otherwise returns false.
+  // The non-entity duplicate is promoted to the top, unless the entity match
+  // has Action in Suggest where it remains at the top.
+  static bool UndedupeTopSearchEntityMatch(ACMatches* matches);
+
+  // Positions inline location matches relative to their parents.
+  void ArrangeInlineLocationSignalingMatch();
+
   // Populates |provider_to_matches| from |matches_|. This AutocompleteResult
   // should not be used after the 'move' version.
   void BuildProviderToMatchesCopy(ProviderToMatches* provider_to_matches) const;
@@ -512,7 +549,7 @@ class AutocompleteResult {
   // This method reduces the number of navigation suggestions to that of
   // `max_url_matches_` but will allow more if there are no other types to
   // replace them.
-  void LimitNumberOfURLsShown(
+  void LimitNumberOfUrlsShown(
       size_t max_matches,
       const CompareWithDemoteByType<AutocompleteMatch>& comparing_object);
 
@@ -560,6 +597,11 @@ class AutocompleteResult {
   // A simple mechanism to measure and prevent use of stale data while
   // interoperating asynchronously with the webui omnibox popup.
   uint32_t sequence_id_;
+
+  // The time at which this result was refreshed. This must be manually
+  // refreshed by calling `RefreshReadyState()` whenever the content of this
+  // result is updated.
+  base::TimeTicks result_ready_time_;
 
 #if BUILDFLAG(IS_ANDROID)
   // Corresponding Java object.

@@ -16,7 +16,7 @@
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/testing_profile_manager.h"
-#include "components/optimization_guide/core/optimization_guide_prefs.h"
+#include "components/optimization_guide/core/hints/prefs.h"
 #include "components/optimization_guide/core/optimization_guide_proto_util.h"
 #include "components/optimization_guide/proto/string_value.pb.h"
 #include "components/prefs/pref_service.h"
@@ -64,7 +64,7 @@ class OptimizationGuideBridgeTest : public testing::Test {
                                         -> std::unique_ptr<KeyedService> {
                   return std::make_unique<MockOptimizationGuideKeyedService>();
                 })));
-    j_test_ = JOptimizationGuideBridgeNativeUnitTestClass::Constructor(
+    j_test_ = OptimizationGuideBridgeNativeUnitTestJni::New(
         env_, optimization_guide_keyed_service_->GetJavaObject());
   }
 

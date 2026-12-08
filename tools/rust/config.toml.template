@@ -20,7 +20,7 @@ static-libstdcpp = true
 
 [rust]
 download-rustc = false
-channel = "dev"
+channel = "nightly"  # See https://crbug.com/506182737
 
 [build]
 # Check that vendored dependencies match the root Cargo.lock.
@@ -45,6 +45,8 @@ tools = [
     "rustfmt",
     "rust-analyzer",
     "rust-analyzer-proc-macro-srv",
+    "rust-src",
+    # TODO(https://crbug.com/568298322): Remove "src" after next rust roll
     "src",
 ]
 
@@ -71,6 +73,7 @@ ar = "$LLVM_BIN/llvm-ar"
 cc = "$LLVM_BIN/clang"
 cxx = "$LLVM_BIN/clang++"
 linker = "$LLVM_BIN/clang"
+jemalloc = true
 
 [target.x86_64-apple-darwin]
 llvm-config = "$LLVM_BIN/llvm-config"
@@ -80,6 +83,7 @@ ar = "$LLVM_BIN/llvm-ar"
 cc = "$LLVM_BIN/clang"
 cxx = "$LLVM_BIN/clang++"
 linker = "$LLVM_BIN/clang"
+jemalloc = true
 
 [target.x86_64-unknown-linux-gnu]
 llvm-config = "$LLVM_BIN/llvm-config"
@@ -89,4 +93,5 @@ ar = "$LLVM_BIN/llvm-ar"
 cc = "$LLVM_BIN/clang"
 cxx = "$LLVM_BIN/clang++"
 linker = "$LLVM_BIN/clang"
+jemalloc = true
 

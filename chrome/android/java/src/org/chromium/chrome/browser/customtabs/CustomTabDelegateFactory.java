@@ -4,30 +4,39 @@
 
 package org.chromium.chrome.browser.customtabs;
 
+import static org.chromium.build.NullUtil.assertNonNull;
 import static org.chromium.build.NullUtil.assumeNonNull;
 import static org.chromium.chrome.browser.url_constants.UrlConstantResolver.getOriginalNativeNtpUrl;
 
+import android.Manifest;
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Rect;
 import android.text.TextUtils;
 
 import androidx.annotation.VisibleForTesting;
+import androidx.browser.trusted.TrustedWebActivityIntentBuilder;
 
 import org.chromium.base.ApiCompatibilityUtils;
 import org.chromium.base.CallbackUtils;
-import org.chromium.base.metrics.RecordHistogram;
+import org.chromium.base.Log;
 import org.chromium.base.supplier.SupplierUtils;
 import org.chromium.blink.mojom.DisplayMode;
 import org.chromium.blink.mojom.DisplayMode.EnumType;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.cc.input.BrowserControlsState;
+import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.app.tab_activity_glue.ActivityTabWebContentsDelegateAndroid;
+import org.chromium.chrome.browser.app.tab_activity_glue.ReparentingTask;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
 import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider;
 import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider.CustomTabsUiType;
+import org.chromium.chrome.browser.browserservices.intents.WebApkExtras;
 import org.chromium.chrome.browser.browserservices.intents.WebappExtras;
 import org.chromium.chrome.browser.browserservices.permissiondelegation.InstalledWebappPermissionManager;
 import org.chromium.chrome.browser.browserservices.ui.controller.AuthTabVerifier;
@@ -44,6 +53,7 @@ import org.chromium.chrome.browser.fullscreen.FullscreenManager;
 import org.chromium.chrome.browser.init.ChromeActivityNativeDelegate;
 import org.chromium.chrome.browser.native_page.NativePageFactory;
 import org.chromium.chrome.browser.pdf.PdfInfo;
+import org.chromium.chrome.browser.printing.PrintingDelegate;
 import org.chromium.chrome.browser.share.ShareDelegate;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabAssociatedApp;
@@ -53,6 +63,7 @@ import org.chromium.chrome.browser.tab.TabStateBrowserControlsVisibilityDelegate
 import org.chromium.chrome.browser.tab.TabWebContentsDelegateAndroid;
 import org.chromium.chrome.browser.tabmodel.TabCreatorManager;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+import org.chromium.chrome.browser.tabmodel.TabModelType;
 import org.chromium.chrome.browser.ui.ExclusiveAccessManager;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.chrome.browser.ui.native_page.NativePage;
@@ -69,6 +80,7 @@ import org.chromium.components.external_intents.ExternalNavigationParams;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.url.GURL;
+import org.chromium.webapk.lib.common.WebApkConstants;
 
 import java.util.List;
 import java.util.function.Supplier;
@@ -87,7 +99,7 @@ public class CustomTabDelegateFactory implements TabDelegateFactory {
         private final Verifier mVerifier;
         private final @ActivityType int mActivityType;
         private final @Nullable BrowserServicesIntentDataProvider mIntentDataProvider;
-        private final AuthTabVerifier mAuthTabVerifier;
+        private final @Nullable AuthTabVerifier mAuthTabVerifier;
 
         /** Constructs a new instance of {@link CustomTabNavigationDelegate}. */
         CustomTabNavigationDelegate(
@@ -95,7 +107,7 @@ public class CustomTabDelegateFactory implements TabDelegateFactory {
                 Verifier verifier,
                 @ActivityType int activityType,
                 @Nullable BrowserServicesIntentDataProvider intentDataProvider,
-                AuthTabVerifier authTabVerifier) {
+                @Nullable AuthTabVerifier authTabVerifier) {
             super(tab);
             mClientPackageName = TabAssociatedApp.from(tab).getAppId();
             mVerifier = verifier;
@@ -135,9 +147,25 @@ public class CustomTabDelegateFactory implements TabDelegateFactory {
             boolean isUrlInVerifiedScope =
                     mVerifier != null && mVerifier.isUrlInVerifiedScope(params.getUrl().getSpec());
 
-            // http://crbug.com/647569 : Do not forward URL requests to external intents for URLs
+            // http://crbug.com/40485189 : Do not forward URL requests to external intents for URLs
             // within the Webapp/TWA's scope.
             return isUrlInVerifiedScope;
+        }
+
+        @Override
+        public boolean isUrlInPwaScope(GURL url) {
+            return mVerifier != null && mVerifier.isUrlInVerifiedScope(url.getSpec());
+        }
+
+        @Override
+        public void reparentTabToSamePwa() {
+            if (mIntentDataProvider != null && mIntentDataProvider.getIntent() != null) {
+                Intent intent = new Intent(mIntentDataProvider.getIntent());
+                intent.removeExtra(TrustedWebActivityIntentBuilder.EXTRA_SPLASH_SCREEN_PARAMS);
+                intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+                intent.putExtra(IntentHandler.EXTRA_SKIP_LOAD_ON_REPARENTING, true);
+                ReparentingTask.from(getTab()).begin(getAvailableContext(), intent, null, null);
+            }
         }
 
         @Override
@@ -167,15 +195,14 @@ public class CustomTabDelegateFactory implements TabDelegateFactory {
 
         @Override
         public boolean shouldDisableAllExternalIntents() {
-            return mActivityType == ActivityType.AUTH_TAB
-                    && ChromeFeatureList.sCctAuthTabDisableAllExternalIntents.isEnabled();
+            return false;
         }
 
         @Override
         public boolean shouldReturnAsActivityResult(GURL url) {
             if (mActivityType != ActivityType.AUTH_TAB) return false;
 
-            var authTabVerifier = mAuthTabVerifier;
+            var authTabVerifier = assumeNonNull(mAuthTabVerifier);
             return authTabVerifier.isCustomScheme(url)
                     || authTabVerifier.shouldRedirectHttpsAuthUrl(url);
         }
@@ -184,39 +211,25 @@ public class CustomTabDelegateFactory implements TabDelegateFactory {
         public void returnAsActivityResult(GURL url) {
             assert mIntentDataProvider != null;
             assert mIntentDataProvider.isAuthTab();
-            mAuthTabVerifier.returnAsActivityResult(url);
+            assumeNonNull(mAuthTabVerifier).returnAsActivityResult(url);
         }
 
         @Override
-        public void maybeRecordExternalNavigationSchemeHistogram(GURL url) {
-            if (assumeNonNull(mIntentDataProvider).isAuthTab()) return;
-
-            // Only record for Custom Tabs that we think are launched for auth purposes.
-            GURL urlToLoad = new GURL(mIntentDataProvider.getUrlToLoad());
-            String redirectUri = UrlUtilities.getValueForKeyInQuery(urlToLoad, "redirect_uri");
-
-            if (TextUtils.isEmpty(redirectUri)) return;
-
-            int schemeEnum = CustomTabAuthUrlHeuristics.getAuthSchemeEnum(url.getScheme());
-            RecordHistogram.recordEnumeratedHistogram(
-                    "CustomTabs.AuthTab.ExternalNavigationScheme",
-                    schemeEnum,
-                    CustomTabAuthUrlHeuristics.AuthScheme.COUNT);
-        }
-
-        @Override
-        public boolean allowExternalNavigationForHttpProtocols(GURL url) {
-            return false;
+        public boolean allowExternalNavigationForHttpProtocols(
+                GURL url, Supplier<List<ResolveInfo>> resolveInfoSupplier) {
+            return true;
         }
 
         public void resumeDelayedVerificationForTesting() {
-            mAuthTabVerifier.onFinishNativeInitialization();
+            assumeNonNull(mAuthTabVerifier).onFinishNativeInitialization();
         }
     }
 
     private static class CustomTabWebContentsDelegate
             extends ActivityTabWebContentsDelegateAndroid {
         private static final String TAG = "CustomTabWebContentsDelegate";
+        private static final String TWA_FOCUS_ACTIVITY_CLASS_NAME =
+                "com.google.androidbrowserhelper.trusted.FocusActivity";
 
         private final @Nullable Activity mActivity;
         private final @ActivityType int mActivityType;
@@ -242,9 +255,10 @@ public class CustomTabDelegateFactory implements TabDelegateFactory {
                 BrowserControlsStateProvider browserControlsStateProvider,
                 FullscreenManager fullscreenManager,
                 TabCreatorManager tabCreatorManager,
-                Supplier<TabModelSelector> tabModelSelectorSupplier,
+                Supplier<@Nullable TabModelSelector> tabModelSelectorSupplier,
                 Supplier<@Nullable CompositorViewHolder> compositorViewHolderSupplier,
                 Supplier<@Nullable ModalDialogManager> modalDialogManagerSupplier,
+                Supplier<SnackbarManager> snackbarManagerSupplier,
                 Supplier<Boolean> headerControlsVisibilitySupplier,
                 Supplier<Boolean> headerAsOverlaySupplier,
                 @Nullable ExclusiveAccessManager exclusiveAccessManager,
@@ -260,6 +274,7 @@ public class CustomTabDelegateFactory implements TabDelegateFactory {
                     tabModelSelectorSupplier,
                     compositorViewHolderSupplier,
                     modalDialogManagerSupplier,
+                    snackbarManagerSupplier,
                     exclusiveAccessManager);
             mActivity = activity;
             mActivityType = activityType;
@@ -280,6 +295,20 @@ public class CustomTabDelegateFactory implements TabDelegateFactory {
         @Override
         protected void bringActivityToForeground() {
             assert mActivity != null;
+
+            if (ChromeFeatureList.sUseAppTaskForCustomTabActivation.isEnabled()) {
+                if (tryBringingWebApkToForeground()) return;
+                if (tryBringingTwaToForeground()) return;
+            }
+
+            // Fallback for when the flag is disabled, or when starting the client activity fails.
+            // Note on the fallback path: Calling moveTaskToFront() directly from the host browser
+            // works reliably to restore occluded/covered windows, but cannot restore minimized
+            // windows due to Android's Background Activity Launch (BAL) restrictions. Full
+            // minimization support requires the client app (such as a TWA) to properly configure
+            // its manifest with REORDER_TASKS permission and a valid taskAffinity.
+            // TODO(crbug.com/555937489): Some 1P TWA configs are pending uprev to declare
+            // REORDER_TASKS and valid taskAffinity.
             ApiCompatibilityUtils.moveTaskToFront(mActivity, mActivity.getTaskId(), 0);
         }
 
@@ -304,6 +333,10 @@ public class CustomTabDelegateFactory implements TabDelegateFactory {
 
         @Override
         public @DisplayMode.EnumType int getDisplayMode() {
+            if (isFullscreen()) {
+                return DisplayMode.FULLSCREEN;
+            }
+
             // A page using `window-controls-overlay` and `minimal-ui` display modes expects certain
             // UI features to be in the web app header. If these features cannot be rendred for
             // whatever reason (e.g. desktop window is too small) then it is not accurate to set the
@@ -360,6 +393,115 @@ public class CustomTabDelegateFactory implements TabDelegateFactory {
                 mDesktopWindowStateManager.updateSystemGestureExclusionRects(regions);
             }
         }
+
+        /**
+         * Tries to restore a minimized WebAPK activity to the foreground by starting its
+         * OpaqueMainActivity with the {@link WebApkConstants#EXTRA_BRING_TO_FRONT} instruction.
+         *
+         * <p>This acts as a bypass for Background Activity Launch (BAL) restrictions where
+         * moveTaskToFront() is blocked if the host browser is in the background.
+         *
+         * @return true if the WebAPK activity start was successfully triggered, false otherwise.
+         */
+        private boolean tryBringingWebApkToForeground() {
+            if (mActivity == null
+                    || mIntentDataProvider == null
+                    || !mIntentDataProvider.isWebApkActivity()) {
+                return false;
+            }
+
+            WebApkExtras webApkExtras = mIntentDataProvider.getWebApkExtras();
+            if (webApkExtras == null) return false;
+
+            String webApkPackageName = webApkExtras.webApkPackageName;
+            if (TextUtils.isEmpty(webApkPackageName)) return false;
+
+            // TODO(crbug.com/512117951): This extra hoop of launching an activity in the target
+            // task and then calling moveTaskToFront() internally is a workaround for an Android OS
+            // bug where startActivity() (even with FLAG_ACTIVITY_REORDER_TO_FRONT) fails to
+            // foreground an occluded task. Once crbug.com/512117951 is addressed, we should be able
+            // to simplify this and rely on the OS to correctly foreground the task via
+            // startActivity().
+            Intent intent = new Intent();
+            intent.setComponent(
+                    new ComponentName(
+                            webApkPackageName,
+                            WebApkConstants.WEBAPK_OPAQUE_MAIN_ACTIVITY_CLASS_NAME));
+            intent.putExtra(WebApkConstants.EXTRA_BRING_TO_FRONT, /* bringToFront= */ true);
+            intent.addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
+            try {
+                mActivity.startActivity(intent);
+                return true;
+            } catch (ActivityNotFoundException | SecurityException e) {
+                Log.e(TAG, "Failed to start WebAPK activity via startActivity", e);
+            }
+
+            return false;
+        }
+
+        /**
+         * Tries to restore a minimized TWA activity to the foreground by starting its
+         * FocusActivity.
+         *
+         * <p>This acts as a bypass for Background Activity Launch (BAL) restrictions where
+         * moveTaskToFront() is blocked if the host browser is in the background.
+         *
+         * @return true if the TWA activity start was successfully triggered, false otherwise.
+         */
+        private boolean tryBringingTwaToForeground() {
+            if (mActivity == null || mIntentDataProvider == null) return false;
+            if (!mIntentDataProvider.isTrustedWebActivity()) return false;
+
+            String twaPackageName = mIntentDataProvider.getClientPackageName();
+            if (TextUtils.isEmpty(twaPackageName)) return false;
+
+            PackageManager packageManager = mActivity.getPackageManager();
+            if (packageManager != null) {
+                // FocusActivity requires REORDER_TASKS to invoke moveTaskToFront().
+                if (packageManager.checkPermission(
+                                Manifest.permission.REORDER_TASKS, twaPackageName)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    Log.w(
+                            TAG,
+                            "TWA package %s lacks REORDER_TASKS permission; skipping"
+                                    + " FocusActivity.",
+                            twaPackageName);
+                    return false;
+                }
+
+                // If taskAffinity is empty (e.g. android:taskAffinity=""), FocusActivity
+                // launches in a separate task and cannot bring the TWA task to front.
+                Intent resolveIntent = new Intent();
+                resolveIntent.setComponent(
+                        new ComponentName(twaPackageName, TWA_FOCUS_ACTIVITY_CLASS_NAME));
+                ResolveInfo resolveInfo = packageManager.resolveActivity(resolveIntent, 0);
+                if (resolveInfo == null || resolveInfo.activityInfo == null) {
+                    Log.w(TAG, "FocusActivity not found in %s; skipping.", twaPackageName);
+                    return false;
+                }
+                if (TextUtils.isEmpty(resolveInfo.activityInfo.taskAffinity)) {
+                    Log.w(
+                            TAG,
+                            "FocusActivity in %s has empty taskAffinity; skipping.",
+                            twaPackageName);
+                    return false;
+                }
+            }
+
+            Intent intent = new Intent();
+            intent.setComponent(new ComponentName(twaPackageName, TWA_FOCUS_ACTIVITY_CLASS_NAME));
+            intent.addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
+            try {
+                mActivity.startActivity(intent);
+                return true;
+            } catch (ActivityNotFoundException | SecurityException e) {
+                Log.e(TAG, "Failed to start TWA FocusActivity via startActivity", e);
+            }
+
+            return false;
+        }
     }
 
     private final Activity mActivity;
@@ -377,22 +519,22 @@ public class CustomTabDelegateFactory implements TabDelegateFactory {
     private final FullscreenManager mFullscreenManager;
     private final TabCreatorManager mTabCreatorManager;
     private final BrowserControlsManager mBrowserControlsManager;
-    private final Supplier<TabModelSelector> mTabModelSelectorSupplier;
+    private final Supplier<@Nullable TabModelSelector> mTabModelSelectorSupplier;
     private final Supplier<@Nullable CompositorViewHolder> mCompositorViewHolderSupplier;
     private final Supplier<@Nullable ModalDialogManager> mModalDialogManagerSupplier;
     // Should only be used after inflation.
     private final Supplier<SnackbarManager> mSnackbarManager;
     private final Supplier<@Nullable ShareDelegate> mShareDelegateSupplier;
     // Should only be used after inflation.
-    private final Supplier<BottomSheetController> mBottomSheetController;
-    private final AuthTabVerifier mAuthTabVerifier;
+    private final Supplier<@Nullable BottomSheetController> mBottomSheetController;
+    private final @Nullable AuthTabVerifier mAuthTabVerifier;
     private final boolean mContextMenuEnabled;
     private final Supplier<Boolean> mHeaderControlsVisibilitySupplier;
     private final Supplier<Boolean> mHeaderAsOverlaySupplier;
 
     private @Nullable TabWebContentsDelegateAndroid mWebContentsDelegateAndroid;
     private @Nullable ExternalNavigationDelegateImpl mNavigationDelegate;
-    private @Nullable Supplier<EphemeralTabCoordinator> mEphemeralTabCoordinatorSupplier;
+    private @Nullable Supplier<@Nullable EphemeralTabCoordinator> mEphemeralTabCoordinatorSupplier;
     private final @Nullable ExclusiveAccessManager mExclusiveAccessManager;
     private final @Nullable DesktopWindowStateManager mDesktopWindowStateManager;
 
@@ -433,14 +575,14 @@ public class CustomTabDelegateFactory implements TabDelegateFactory {
             BrowserControlsStateProvider browserControlsStateProvider,
             FullscreenManager fullscreenManager,
             TabCreatorManager tabCreatorManager,
-            Supplier<TabModelSelector> tabModelSelectorSupplier,
+            Supplier<@Nullable TabModelSelector> tabModelSelectorSupplier,
             Supplier<@Nullable CompositorViewHolder> compositorViewHolderSupplier,
             Supplier<@Nullable ModalDialogManager> modalDialogManagerSupplier,
             Supplier<SnackbarManager> snackbarManager,
             Supplier<@Nullable ShareDelegate> shareDelegateSupplier,
             @ActivityType int activityType,
-            Supplier<BottomSheetController> bottomSheetController,
-            AuthTabVerifier authTabVerifier,
+            Supplier<@Nullable BottomSheetController> bottomSheetController,
+            @Nullable AuthTabVerifier authTabVerifier,
             BrowserControlsManager browserControlsManager,
             Supplier<Boolean> headerControlsVisibilitySupplier,
             Supplier<Boolean> headerAsOverlaySupplier,
@@ -560,6 +702,7 @@ public class CustomTabDelegateFactory implements TabDelegateFactory {
                         mTabModelSelectorSupplier,
                         mCompositorViewHolderSupplier,
                         mModalDialogManagerSupplier,
+                        mSnackbarManager,
                         mHeaderControlsVisibilitySupplier,
                         mHeaderAsOverlaySupplier,
                         mExclusiveAccessManager,
@@ -581,7 +724,7 @@ public class CustomTabDelegateFactory implements TabDelegateFactory {
 
     @VisibleForTesting
     TabContextMenuItemDelegate createTabContextMenuItemDelegate(Tab tab) {
-        TabModelSelector tabModelSelector = mTabModelSelectorSupplier.get();
+        TabModelSelector tabModelSelector = assertNonNull(mTabModelSelectorSupplier.get());
         return new TabContextMenuItemDelegate(
                 mActivity,
                 mActivityType,
@@ -589,9 +732,9 @@ public class CustomTabDelegateFactory implements TabDelegateFactory {
                 tabModelSelector,
                 () -> assumeNonNull(mEphemeralTabCoordinatorSupplier).get(),
                 CallbackUtils.emptyRunnable(),
-                () -> mSnackbarManager.get(),
-                () -> mBottomSheetController.get(),
-                null);
+                mSnackbarManager,
+                mBottomSheetController,
+                PrintingDelegate.getInstance());
     }
 
     @Override
@@ -612,7 +755,7 @@ public class CustomTabDelegateFactory implements TabDelegateFactory {
     public @Nullable NativePage createNativePage(
             String url, @Nullable NativePage candidatePage, Tab tab, @Nullable PdfInfo pdfInfo) {
         // Navigation comes from user pressing "Back to safety" on an interstitial so close the tab.
-        // See crbug.com/1270695
+        // See crbug.com/40205452
         if (getOriginalNativeNtpUrl().equals(url) && tab.isShowingErrorPage()) {
             mActivity.finish();
         }
@@ -627,7 +770,8 @@ public class CustomTabDelegateFactory implements TabDelegateFactory {
                 mActivity);
     }
 
-    public void setEphemeralTabCoordinatorSupplier(Supplier<EphemeralTabCoordinator> supplier) {
+    public void setEphemeralTabCoordinatorSupplier(
+            Supplier<@Nullable EphemeralTabCoordinator> supplier) {
         mEphemeralTabCoordinatorSupplier = supplier;
     }
 
@@ -667,5 +811,34 @@ public class CustomTabDelegateFactory implements TabDelegateFactory {
         return isWebappOrWebApk(activityType)
                 ? ChromeContextMenuPopulator.ContextMenuMode.WEB_APP
                 : ChromeContextMenuPopulator.ContextMenuMode.CUSTOM_TAB;
+    }
+
+    @Override
+    public @TabModelType int getTabModelType() {
+        return TabModelType.STANDARD;
+    }
+
+    @Override
+    public boolean isCustomTab() {
+        return mActivityType == ActivityType.CUSTOM_TAB
+                || mActivityType == ActivityType.AUTH_TAB
+                || mActivityType == ActivityType.TRUSTED_WEB_ACTIVITY;
+    }
+
+    @Override
+    public boolean isTabInPwa() {
+        return mActivityType == ActivityType.WEB_APK
+                || mActivityType == ActivityType.TRUSTED_WEB_ACTIVITY;
+    }
+
+    @Override
+    public boolean isTabInBrowser() {
+        return false;
+    }
+
+    @Override
+    public boolean isTabInPopup() {
+        return mIntentDataProvider != null
+                && mIntentDataProvider.getUiType() == CustomTabsUiType.POPUP;
     }
 }

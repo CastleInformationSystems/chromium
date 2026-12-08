@@ -4,12 +4,13 @@
 
 #import "ios/chrome/browser/ai_prototyping/ui/ai_prototyping_view_controller.h"
 
-#import "ios/chrome/browser/ai_prototyping/ui/ai_prototyping_actuation_view_controller.h"
+#import "ios/chrome/browser/ai_prototyping/ui/ai_prototyping_actor_view_controller.h"
 #import "ios/chrome/browser/ai_prototyping/ui/ai_prototyping_apc_view_controller.h"
 #import "ios/chrome/browser/ai_prototyping/ui/ai_prototyping_calendar_view_controller.h"
 #import "ios/chrome/browser/ai_prototyping/ui/ai_prototyping_consumer.h"
 #import "ios/chrome/browser/ai_prototyping/ui/ai_prototyping_freeform_view_controller.h"
 #import "ios/chrome/browser/ai_prototyping/ui/ai_prototyping_tab_organization_view_controller.h"
+#import "ios/chrome/browser/ai_prototyping/ui/ai_prototyping_ui_catalog_view_controller.h"
 #import "ios/chrome/browser/ai_prototyping/utils/ai_prototyping_constants.h"
 #import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/common/ui/colors/semantic_color_names.h"
@@ -24,33 +25,42 @@
   // The controller allowing for navigation between the menu sheets.
   UIPageViewController* _pageController;
 
-  // The view controller for the actuation tools page.
-  AIPrototypingActuationViewController* _actuationViewController;
+  // The view controller for the actor tools page.
+  AIPrototypingActorViewController* _actorViewController;
 }
 
 @end
 
 @implementation AIPrototypingViewController
 
-- (instancetype)init {
-  self = [super init];
+- (instancetype)initWithTTCViewController:
+    (UIViewController<AIPrototypingViewControllerProtocol>*)ttcViewController {
+  self = [super initWithNibName:nil bundle:nil];
   if (self) {
-    _actuationViewController = [[AIPrototypingActuationViewController alloc]
-        initForFeature:AIPrototypingFeature::kActuationTools];
-    _menuPages = [NSArray
+    _actorViewController = [[AIPrototypingActorViewController alloc]
+        initForFeature:AIPrototypingFeature::kActorTools];
+    NSMutableArray* pages = [NSMutableArray
         arrayWithObjects:
             [[AIPrototypingFreeformViewController alloc]
                 initForFeature:AIPrototypingFeature::kFreeform],
+            [[AIPrototypingUICatalogNavigationController alloc]
+                initForFeature:AIPrototypingFeature::kUICatalog],
             [[AIPrototypingTabOrganizationViewController alloc]
                 initForFeature:AIPrototypingFeature::kSmartTabGrouping],
             [[AIPrototypingCalendarViewController alloc]
                 initForFeature:AIPrototypingFeature::kEnhancedCalendar],
             [[AIPrototypingAPCViewController alloc]
                 initForFeature:AIPrototypingFeature::kAPC],
-            _actuationViewController, nil];
+            _actorViewController, nil];
+    if (ttcViewController) {
+      [pages addObject:ttcViewController];
+    }
+    _menuPages = [pages copy];
   }
   return self;
 }
+
+#pragma mark - UIViewController
 
 - (void)viewDidLoad {
   [super viewDidLoad];
@@ -104,8 +114,20 @@
   }
 }
 
+- (void)updateWindowId:(NSString*)windowId {
+  [_actorViewController updateWindowId:windowId];
+}
+
 - (void)updateTabList:(NSArray<NSDictionary*>*)tabs {
-  [_actuationViewController updateTabList:tabs];
+  [_actorViewController updateTabList:tabs];
+}
+
+- (void)updateFrameList:(NSArray<NSDictionary*>*)frames {
+  [_actorViewController updateFrameList:frames];
+}
+
+- (void)updateFramesAndContentNodesDebugString:(NSString*)debugString {
+  [_actorViewController updateFramesAndContentNodesDebugString:debugString];
 }
 
 #pragma mark - UIPageViewControllerDataSource
@@ -114,8 +136,14 @@
                     pageViewController:(UIPageViewController*)pageViewController
     viewControllerBeforeViewController:
         (UIViewController<AIPrototypingViewControllerProtocol>*)viewController {
+  if ([_menuPages count] <= 1) {
+    return nil;
+  }
   NSUInteger currentIndex = [_menuPages indexOfObject:viewController];
-  if (currentIndex > 0) {
+  if (currentIndex == 0) {
+    return [_menuPages lastObject];
+  }
+  if (currentIndex != NSNotFound) {
     return [_menuPages objectAtIndex:(currentIndex - 1)];
   }
   return nil;
@@ -125,8 +153,14 @@
                    pageViewController:(UIPageViewController*)pageViewController
     viewControllerAfterViewController:
         (UIViewController<AIPrototypingViewControllerProtocol>*)viewController {
+  if ([_menuPages count] <= 1) {
+    return nil;
+  }
   NSUInteger currentIndex = [_menuPages indexOfObject:viewController];
-  if (currentIndex < ([_menuPages count] - 1)) {
+  if (currentIndex == ([_menuPages count] - 1)) {
+    return [_menuPages firstObject];
+  }
+  if (currentIndex != NSNotFound) {
     return [_menuPages objectAtIndex:(currentIndex + 1)];
   }
   return nil;

@@ -9,11 +9,13 @@
 #include <vector>
 
 #include "base/android/content_uri_utils.h"
+#include "base/byte_size.h"
 #include "base/command_line.h"
 #include "base/files/file.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/strings/string_util.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
@@ -97,6 +99,8 @@ void GetMimeType(const network::ResourceRequest& request,
 
   if (out_mime_type->empty())
     *out_mime_type = base::GetContentUriMimeType(content_path);
+
+  *out_mime_type = base::ToLowerASCII(*out_mime_type);
 }
 
 class ContentURLLoader : public network::mojom::URLLoader {
@@ -118,9 +122,7 @@ class ContentURLLoader : public network::mojom::URLLoader {
 
   // network::mojom::URLLoader:
   void FollowRedirect(
-      const std::vector<std::string>& removed_headers,
-      const net::HttpRequestHeaders& modified_headers,
-      const net::HttpRequestHeaders& modified_cors_exempt_headers,
+      network::HttpRequestHeadersUpdateParams headers_update_params,
       const std::optional<GURL>& new_url) override {}
   void SetPriority(net::RequestPriority priority,
                    int32_t intra_priority_value) override {}
@@ -162,7 +164,7 @@ class ContentURLLoader : public network::mojom::URLLoader {
     mojo::Remote<network::mojom::URLLoaderClient> client(
         std::move(client_remote));
 
-    DCHECK(request.url.SchemeIs("content"));
+    CHECK(request.url.SchemeIs("content"), base::NotFatalUntil::M159);
     base::FilePath path = base::FilePath(request.url.spec());
 
     // Get the file length.
@@ -260,9 +262,9 @@ class ContentURLLoader : public network::mojom::URLLoader {
 
     if (result == MOJO_RESULT_OK) {
       network::URLLoaderCompletionStatus status(net::OK);
-      status.encoded_data_length = total_bytes_written_;
-      status.encoded_body_length = total_bytes_written_;
-      status.decoded_body_length = total_bytes_written_;
+      status.encoded_data_length = base::ByteSize(total_bytes_written_);
+      status.encoded_body_length = base::ByteSize(total_bytes_written_);
+      status.decoded_body_length = base::ByteSize(total_bytes_written_);
       client_->OnComplete(status);
     } else {
       client_->OnComplete(network::URLLoaderCompletionStatus(net::ERR_FAILED));
@@ -285,8 +287,9 @@ class ContentURLLoader : public network::mojom::URLLoader {
 
 ContentURLLoaderFactory::ContentURLLoaderFactory(
     scoped_refptr<base::SequencedTaskRunner> task_runner,
-    mojo::PendingReceiver<network::mojom::URLLoaderFactory> factory_receiver)
-    : network::SelfDeletingURLLoaderFactory(std::move(factory_receiver)),
+    mojo::PendingReceiver<network::mojom::URLLoaderFactory> factory_receiver,
+    base::SelfDeletingPassKey key)
+    : network::SelfDeletingURLLoaderFactory(std::move(factory_receiver), key),
       task_runner_(std::move(task_runner)) {}
 
 ContentURLLoaderFactory::~ContentURLLoaderFactory() = default;
@@ -311,7 +314,7 @@ ContentURLLoaderFactory::Create() {
   // The ContentURLLoaderFactory will delete itself when there are no more
   // receivers - see the network::SelfDeletingURLLoaderFactory::OnDisconnect
   // method.
-  new ContentURLLoaderFactory(
+  base::MakeSelfDeleting<ContentURLLoaderFactory>(
       base::ThreadPool::CreateSequencedTaskRunner(
           {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
            base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN}),

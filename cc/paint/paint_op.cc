@@ -31,8 +31,8 @@
 #include "cc/paint/paint_op_reader.h"
 #include "cc/paint/paint_op_writer.h"
 #include "cc/paint/paint_record.h"
+#include "cc/paint/raster_inducing_values.h"
 #include "cc/paint/skottie_serialization_history.h"
-#include "cc/paint/tone_map_util.h"
 #include "skia/ext/draw_gainmap_image.h"
 #include "third_party/skia/include/core/SkAnnotation.h"
 #include "third_party/skia/include/core/SkCanvas.h"
@@ -49,9 +49,11 @@
 #include "third_party/skia/include/core/SkTiledImageUtils.h"
 #include "third_party/skia/include/core/SkVertices.h"
 #include "third_party/skia/include/docs/SkPDFDocument.h"
+#include "third_party/skia/include/effects/SkImageFilters.h"
 #include "third_party/skia/include/private/chromium/Slug.h"
 #include "third_party/skia/src/core/SkCanvasPriv.h"
 #include "ui/gfx/geometry/skia_conversions.h"
+#include "ui/gfx/tone_map_util.h"
 
 namespace cc {
 namespace {
@@ -165,6 +167,7 @@ PaintFlags::ScalingOperation MatrixToScalingOperation(SkMatrix m) {
   M(DrawSkottieOp)           \
   M(DrawSlugOp)              \
   M(DrawTextBlobOp)          \
+  M(DrawTextSlugsOp)         \
   M(DrawVerticesOp)          \
   M(NoopOp)                  \
   M(RestoreOp)               \
@@ -281,12 +284,11 @@ constexpr std::array<SerializeFunction, kNumOpTypes> g_serialize_functions = {
 #undef M
 
 using DeserializeFunction = PaintOp* (*)(PaintOpReader& reader,
-                                         void* output,
-                                         size_t output_size);
+                                         base::span<uint8_t> output);
 template <typename T>
-PaintOp* Deserialize(PaintOpReader& reader, void* output, size_t output_size) {
-  DCHECK_GE(output_size, sizeof(T));
-  T* op = static_cast<T*>(T::Deserialize(reader, output));
+PaintOp* Deserialize(PaintOpReader& reader, base::span<uint8_t> output) {
+  DCHECK_GE(output.size(), sizeof(T));
+  T* op = static_cast<T*>(T::Deserialize(reader, output.data()));
   if (!op) {
     return nullptr;
   }
@@ -374,30 +376,35 @@ std::string PaintOpTypeToString(PaintOpType type) {
   NOTREACHED();
 }
 
-bool IsDiscardableImage(const PaintImage& image,
-                        gfx::ContentColorUsage* content_color_usage) {
-  if (!image || image.IsTextureBacked()) {
-    return false;
-  }
-  if (content_color_usage) {
-    *content_color_usage =
-        std::max(*content_color_usage, image.GetContentColorUsage());
-  }
-  return true;
+bool IsDiscardableImage(const PaintImage& image) {
+  return image && !image.IsTextureBacked();
 }
 
 bool OpHasDiscardableImagesImpl(const PaintOp& op) {
-  gfx::ContentColorUsage* const unused_content_color_usage = nullptr;
-  if (op.IsPaintOpWithFlags() &&
-      static_cast<const PaintOpWithFlags&>(op).HasDiscardableImagesFromFlags(
-          unused_content_color_usage)) {
+  if (op.IsPaintOpWithFlags() && static_cast<const PaintOpWithFlags&>(op)
+                                     .HasDiscardableImagesFromFlags()) {
     return true;
   }
   switch (op.GetType()) {
-#define M(T)                                               \
-  case T::kType:                                           \
-    return static_cast<const T&>(op).HasDiscardableImages( \
-        unused_content_color_usage);
+#define M(T)     \
+  case T::kType: \
+    return static_cast<const T&>(op).HasDiscardableImages();
+
+    TYPES(M)
+#undef M
+  }
+}
+
+bool OpHasReadBackDisallowedContentImpl(const PaintOp& op) {
+  if (op.IsPaintOpWithFlags() && static_cast<const PaintOpWithFlags&>(op)
+                                     .HasReadBackDisallowedContentFromFlags()) {
+    return true;
+  }
+  switch (op.GetType()) {
+#define M(T)                         \
+  case T::kType:                     \
+    return static_cast<const T&>(op) \
+        .HasReadBackDisallowedContentIgnoringFlags();
 
     TYPES(M)
 #undef M
@@ -741,6 +748,13 @@ void DrawTextBlobOp::Serialize(PaintOpWriter& writer,
                                const PaintFlags* flags_to_serialize,
                                const SkM44& current_ctm,
                                const SkM44& original_ctm) const {
+  NOTREACHED();
+}
+
+void DrawTextSlugsOp::Serialize(PaintOpWriter& writer,
+                                const PaintFlags* flags_to_serialize,
+                                const SkM44& current_ctm,
+                                const SkM44& original_ctm) const {
   DrawSlugOp::SerializeSlugs(slug, extra_slugs, writer, flags_to_serialize,
                              current_ctm);
 }
@@ -1144,6 +1158,10 @@ PaintOp* DrawTextBlobOp::Deserialize(PaintOpReader& reader, void* output) {
   NOTREACHED();
 }
 
+PaintOp* DrawTextSlugsOp::Deserialize(PaintOpReader& reader, void* output) {
+  NOTREACHED();
+}
+
 PaintOp* NoopOp::Deserialize(PaintOpReader& reader, void* output) {
   return new (output) NoopOp;
 }
@@ -1281,9 +1299,13 @@ static float ComputeEffectiveHdrHeadroom(const PaintFlags* flags,
   if (!flags) {
     return params.destination_hdr_headroom;
   }
+  // The effective HDR headroom should not be computed when doing no tone
+  // mapping.
+  DCHECK_NE(flags->getTargetedHdrHeadroom(),
+            PaintFlags::TargetedHdrHeadroom::kDisableEverything);
   const float targeted_hdr_headroom =
       flags->getTargetedHdrHeadroom() ==
-              PaintFlags::kTargetedHdrHeadroomFromPlaybackParams
+              PaintFlags::TargetedHdrHeadroom::kFromPlaybackParams
           ? params.destination_hdr_headroom
           : flags->getTargetedHdrHeadroom();
   return flags->getDynamicRangeLimit().ComputeEffectiveHdrHeadroom(
@@ -1323,7 +1345,6 @@ void DrawImageOp::RasterWithFlags(const DrawImageOp* op,
   // Retrieve the SkImages and sampling.
   sk_sp<SkImage> sk_image;
   sk_sp<SkImage> gainmap_sk_image;
-  gfx::HDRMetadata hdr_metadata;
   SkSamplingOptions sampling = op->sampling;
   // If the SkImages are from an ImageProvider, keep them in scope.
   ImageProvider::ScopedResult scoped_result;
@@ -1344,7 +1365,6 @@ void DrawImageOp::RasterWithFlags(const DrawImageOp* op,
 
     sk_image = decoded_image.image();
     gainmap_sk_image = decoded_image.gainmap_image();
-    hdr_metadata = decoded_image.hdr_metadata();
     SkSize scale_adjustment = SkSize::Make(
         op->scale_adjustment.width() * decoded_image.scale_adjustment().width(),
         op->scale_adjustment.height() *
@@ -1366,7 +1386,6 @@ void DrawImageOp::RasterWithFlags(const DrawImageOp* op,
       sk_image = op->image.GetSwSkImage();
     }
     gainmap_sk_image = op->image.gainmap_sk_image_;
-    hdr_metadata = op->image.hdr_metadata_;
     if (!IsScaleAdjustmentIdentity(op->scale_adjustment)) {
       save_restore.emplace(canvas, /*doSave=*/true);
       canvas->scale(1.f / op->scale_adjustment.width(),
@@ -1377,21 +1396,29 @@ void DrawImageOp::RasterWithFlags(const DrawImageOp* op,
     return;
   }
 
-  // If this uses a gainmap shader, then replace DrawImage with a shader.
-  if (op->image.HasGainmapInfo() && gainmap_sk_image) {
-    skia::DrawGainmapImage(
-        canvas, sk_image, gainmap_sk_image, op->image.gainmap_info_.value(),
-        std::exp2(ComputeEffectiveHdrHeadroom(flags, params)), op->left,
-        op->top, sampling, paint);
-    return;
-  }
+  const bool disable_tone_mapping =
+      flags && flags->getTargetedHdrHeadroom() ==
+                   PaintFlags::TargetedHdrHeadroom::kDisableEverything;
+  if (!disable_tone_mapping) {
+    const float targeted_hdr_headroom =
+        ComputeEffectiveHdrHeadroom(flags, params);
 
-  // Add a tone mapping filter to `paint` if needed.
-  if (ToneMapUtil::UseGlobalToneMapFilter(sk_image.get(),
-                                          canvas->imageInfo().colorSpace())) {
-    ToneMapUtil::AddGlobalToneMapFilterToPaint(
-        paint, sk_image.get(), hdr_metadata,
-        ComputeEffectiveHdrHeadroom(flags, params));
+    // If this uses a gainmap shader, then replace DrawImage with a shader.
+    if (op->image.HasGainmapInfo() && gainmap_sk_image) {
+      skia::DrawGainmapImage(
+          canvas, sk_image, gainmap_sk_image, op->image.gainmap_info_.value(),
+          std::exp2(targeted_hdr_headroom), op->left, op->top, sampling, paint);
+      return;
+    }
+
+    // Add a tone mapping filter to `paint` if needed.
+    if (gfx::ToneMapUtil::UseGlobalToneMapFilter(sk_image->colorSpace(),
+                                                 op->image.hdr_metadata_,
+                                                 targeted_hdr_headroom)) {
+      gfx::ToneMapUtil::AddGlobalToneMapFilterToPaint(paint, sk_image.get(),
+                                                      op->image.hdr_metadata_,
+                                                      targeted_hdr_headroom);
+    }
   }
   SkTiledImageUtils::DrawImage(canvas, sk_image.get(), op->left, op->top,
                                sampling, &paint);
@@ -1441,7 +1468,6 @@ void DrawImageRectOp::RasterWithFlags(const DrawImageRectOp* op,
   // Retrieve the SkImages, adjusted source rect, and sampling.
   sk_sp<SkImage> sk_image;
   sk_sp<SkImage> gainmap_sk_image;
-  gfx::HDRMetadata hdr_metadata;
   SkRect adjusted_src;
   SkSamplingOptions sampling;
   // If the SkImages are from an ImageProvider, keep them in scope.
@@ -1477,7 +1503,6 @@ void DrawImageRectOp::RasterWithFlags(const DrawImageRectOp* op,
         decoded_image.filter_quality(), scale);
     sk_image = decoded_image.image();
     gainmap_sk_image = decoded_image.gainmap_image();
-    hdr_metadata = decoded_image.hdr_metadata();
   } else {
     adjusted_src = AdjustSrcRectForScale(op->src, op->scale_adjustment);
     SkM44 matrix = canvas->getLocalToDevice() *
@@ -1494,36 +1519,43 @@ void DrawImageRectOp::RasterWithFlags(const DrawImageRectOp* op,
       sk_image = op->image.GetSwSkImage();
     }
     gainmap_sk_image = op->image.gainmap_sk_image_;
-    hdr_metadata = op->image.hdr_metadata_;
   }
   if (!sk_image) {
     return;
   }
 
   auto draw_proc = [op, adjusted_src, sampling, sk_image, gainmap_sk_image,
-                    flags, params,
-                    hdr_metadata](SkCanvas* c, const SkPaint& p) {
-    // If the PaintImage uses a gainmap shader, then replace DrawImage with
-    // a shader.
-    if (op->image.HasGainmapInfo() && gainmap_sk_image) {
-      skia::DrawGainmapImageRect(
-          c, sk_image, gainmap_sk_image, op->image.gainmap_info_.value(),
-          std::exp2(ComputeEffectiveHdrHeadroom(flags, params)), adjusted_src,
-          op->dst, sampling, p);
-      return;
-    }
+                    flags, params](SkCanvas* c, const SkPaint& p) {
+    const bool disable_tone_mapping =
+        flags && flags->getTargetedHdrHeadroom() ==
+                     PaintFlags::TargetedHdrHeadroom::kDisableEverything;
+    if (!disable_tone_mapping) {
+      const float targeted_hdr_headroom =
+          ComputeEffectiveHdrHeadroom(flags, params);
 
-    // If this uses a global tone map filter, then incorporate that filter
-    // into the paint.
-    if (ToneMapUtil::UseGlobalToneMapFilter(sk_image.get(),
-                                            c->imageInfo().colorSpace())) {
-      SkPaint tonemap_paint = p;
-      ToneMapUtil::AddGlobalToneMapFilterToPaint(
-          tonemap_paint, sk_image.get(), hdr_metadata,
-          ComputeEffectiveHdrHeadroom(flags, params));
-      DrawImageRect(c, sk_image.get(), adjusted_src, op->dst, sampling,
-                    &tonemap_paint, op->constraint);
-      return;
+      // If the PaintImage uses a gainmap shader, then replace DrawImage with
+      // a shader.
+      if (op->image.HasGainmapInfo() && gainmap_sk_image) {
+        skia::DrawGainmapImageRect(c, sk_image, gainmap_sk_image,
+                                   op->image.gainmap_info_.value(),
+                                   std::exp2(targeted_hdr_headroom),
+                                   adjusted_src, op->dst, sampling, p);
+        return;
+      }
+
+      // If this uses a global tone map filter, then incorporate that filter
+      // into the paint.
+      if (gfx::ToneMapUtil::UseGlobalToneMapFilter(sk_image->colorSpace(),
+                                                   op->image.hdr_metadata_,
+                                                   targeted_hdr_headroom)) {
+        SkPaint tonemap_paint = p;
+        gfx::ToneMapUtil::AddGlobalToneMapFilterToPaint(
+            tonemap_paint, sk_image.get(), op->image.hdr_metadata_,
+            targeted_hdr_headroom);
+        DrawImageRect(c, sk_image.get(), adjusted_src, op->dst, sampling,
+                      &tonemap_paint, op->constraint);
+        return;
+      }
     }
 
     DrawImageRect(c, sk_image.get(), adjusted_src, op->dst, sampling, &p,
@@ -1661,9 +1693,9 @@ void DrawScrollingContentsOp::Raster(const DrawScrollingContentsOp* op,
                                      SkCanvas* canvas,
                                      const PlaybackParams& params) {
   canvas->save();
-  CHECK(params.raster_inducing_scroll_offsets);
+  CHECK(params.raster_inducing_values);
   gfx::PointF scroll_offset =
-      params.raster_inducing_scroll_offsets->at(op->scroll_element_id);
+      params.raster_inducing_values->scroll_offsets.at(op->scroll_element_id);
   canvas->translate(-scroll_offset.x(), -scroll_offset.y());
   op->display_item_list->Raster(canvas, params);
   canvas->restore();
@@ -1744,30 +1776,43 @@ void DrawTextBlobOp::RasterWithFlags(const DrawTextBlobOp* op,
                                      const PaintFlags* flags,
                                      SkCanvas* canvas,
                                      const PlaybackParams& params) {
-  if (op->node_id)
+  DCHECK(!params.is_analyzing);
+  if (op->node_id) {
     SkPDF::SetNodeId(canvas, op->node_id);
+  }
 
-  // The PaintOpBuffer could be rasterized with different global matrix. It is
-  // used for over scall on Android. So we cannot reuse slugs, they have to be
-  // recreated.
-  if (params.is_analyzing) {
-    op->slug.reset();
-    op->extra_slugs.clear();
+  flags->DrawToSk(canvas, [op](SkCanvas* c, const SkPaint& p) {
+    DCHECK(op->blob);
+    c->drawTextBlob(op->blob.get(), op->x, op->y, p);
+  });
+
+  if (op->node_id) {
+    SkPDF::SetNodeId(canvas, 0);
+  }
+}
+
+void DrawTextSlugsOp::RasterWithFlags(const DrawTextSlugsOp* op,
+                                      const PaintFlags* flags,
+                                      SkCanvas* canvas,
+                                      const PlaybackParams& params) {
+  DCHECK(params.is_analyzing);
+  DCHECK(!op->slug.get());
+  DCHECK(op->extra_slugs.empty());
+  if (op->node_id) {
+    SkPDF::SetNodeId(canvas, op->node_id);
   }
 
   // flags may contain DrawLooper for shadow effect, so we need to convert
   // SkTextBlob to slug for each run.
   size_t i = 0;
-  flags->DrawToSk(canvas, [op, &params, &i](SkCanvas* c, const SkPaint& p) {
+  flags->DrawToSk(canvas, [op, &i](SkCanvas* c, const SkPaint& p) {
     DCHECK(op->blob);
     c->drawTextBlob(op->blob.get(), op->x, op->y, p);
-    if (params.is_analyzing) {
-      auto s = sktext::gpu::Slug::ConvertBlob(c, *op->blob, {op->x, op->y}, p);
-      if (i == 0) {
-        op->slug = std::move(s);
-      } else {
-        op->extra_slugs.push_back(std::move(s));
-      }
+    auto s = sktext::gpu::Slug::ConvertBlob(c, *op->blob, {op->x, op->y}, p);
+    if (i == 0) {
+      op->slug = std::move(s);
+    } else {
+      op->extra_slugs.push_back(std::move(s));
     }
     i++;
   });
@@ -1847,16 +1892,21 @@ void SaveLayerFiltersOp::RasterWithFlags(const SaveLayerFiltersOp* op,
                                          SkCanvas* canvas,
                                          const PlaybackParams& params) {
   SkPaint paint = flags->ToSkPaint();
-  // Backdrop filter is the only thing using bounds, but Skia does not use
-  // the bound when a backdrop filter is present. Instead, clip to the bound.
+
+  // Backdrop filter is the only thing using `op->bounds`, but Skia does not use
+  // the bounds when a backdrop filter is present. Instead, clip the filter to
+  // the bounds.
   PaintFilter* backdrop_filter = op->backdrop_filter.get();
-  if (backdrop_filter && !backdrop_filter->GetCropRect() &&
+  sk_sp<SkImageFilter> sk_backdrop_filter =
+      PaintFilter::GetSkFilter(backdrop_filter);
+  if (sk_backdrop_filter && !backdrop_filter->GetCropRect() &&
       op->bounds.left() != SK_ScalarInfinity) {
-    canvas->clipRect(op->bounds);
+    sk_backdrop_filter =
+        SkImageFilters::Crop(op->bounds, std::move(sk_backdrop_filter));
   }
+
   canvas->saveLayer(SkCanvasPriv::ScaledBackdropLayer(
-      /* bounds */ nullptr, &paint,
-      PaintFilter::GetSkFilter(backdrop_filter).get(),
+      /* bounds */ nullptr, &paint, sk_backdrop_filter.get(),
       /*backdropScale=*/1.0f, /*saveLayerFlags=*/0,
       PaintFilter::ToSkImageFilters(op->filters)));
 }
@@ -2023,6 +2073,11 @@ bool DrawTextBlobOp::EqualsForTesting(const DrawTextBlobOp& other) const {
          x == other.x && y == other.y && node_id == other.node_id;
 }
 
+bool DrawTextSlugsOp::EqualsForTesting(const DrawTextSlugsOp& other) const {
+  return flags.EqualsForTesting(other.flags) &&  // IN-TEST
+         x == other.x && y == other.y && node_id == other.node_id;
+}
+
 bool DrawSlugOp::EqualsForTesting(const DrawSlugOp& other) const {
   return flags.EqualsForTesting(other.flags) &&  // IN-TEST
          !slug == !other.slug &&
@@ -2104,60 +2159,57 @@ void PaintOp::Raster(SkCanvas* canvas, const PlaybackParams& params) const {
   g_raster_functions[type](this, canvas, params);
 }
 
-size_t PaintOp::Serialize(void* memory,
-                          size_t size,
+size_t PaintOp::Serialize(base::span<uint8_t> memory,
                           const SerializeOptions& options,
                           const PaintFlags* flags_to_serialize,
                           const SkM44& current_ctm,
                           const SkM44& original_ctm) const {
   // Need at least enough room for the header.
-  if (size < PaintOpWriter::kHeaderBytes) {
+  if (memory.size() < PaintOpWriter::kHeaderBytes) {
     return 0u;
   }
 
-  PaintOpWriter writer(memory, size, options);
+  PaintOpWriter writer(memory, options);
   writer.ReserveOpHeader();
   g_serialize_functions[type](*this, writer, flags_to_serialize, current_ctm,
                               original_ctm);
 
-  // Convert DrawTextBlobOp to DrawSlugOp.
-  if (GetType() == PaintOpType::kDrawTextBlob) {
+  // Convert DrawTextSlugsOp to DrawSlugOp.
+  DCHECK(GetType() != PaintOpType::kDrawTextBlob);
+  if (GetType() == PaintOpType::kDrawTextSlugs) {
     return writer.FinishOp(static_cast<uint8_t>(PaintOpType::kDrawSlug));
   }
   return writer.FinishOp(type);
 }
 
-PaintOp* PaintOp::Deserialize(const volatile void* input,
-                              size_t input_size,
-                              void* output,
-                              size_t output_size,
+PaintOp* PaintOp::Deserialize(base::span<const volatile uint8_t> input,
+                              base::span<uint8_t> output,
                               size_t* read_bytes,
                               const DeserializeOptions& options) {
-  DCHECK_GE(output_size, kLargestPaintOpAlignedSize);
+  DCHECK_GE(output.size(), kLargestPaintOpAlignedSize);
 
   uint8_t type;
-  PaintOpReader reader(input, input_size, options);
+  PaintOpReader reader(input, options);
   if (!reader.ReadAndValidateOpHeader(&type, read_bytes)) {
     return nullptr;
   }
-  return g_deserialize_functions[type](reader, output, output_size);
+  return g_deserialize_functions[type](reader, output);
 }
 
 PaintOp* PaintOp::DeserializeIntoPaintOpBuffer(
-    const volatile void* input,
-    size_t input_size,
+    base::span<const volatile uint8_t> input,
     PaintOpBuffer* buffer,
     size_t* read_bytes,
     const DeserializeOptions& options) {
   uint8_t type;
-  PaintOpReader reader(input, input_size, options);
+  PaintOpReader reader(input, options);
   if (!reader.ReadAndValidateOpHeader(&type, read_bytes)) {
     return nullptr;
   }
 
   uint16_t op_aligned_size = g_type_to_aligned_size[type];
-  if (auto* op = g_deserialize_functions[type](
-          reader, buffer->AllocatePaintOp(op_aligned_size), op_aligned_size)) {
+  base::span<uint8_t> output = buffer->AllocatePaintOp(op_aligned_size);
+  if (auto* op = g_deserialize_functions[type](reader, output)) {
     g_analyze_op_functions[type](buffer, op);
     return op;
   }
@@ -2273,6 +2325,12 @@ bool PaintOp::GetBounds(const PaintOp& op, SkRect* rect) {
     case PaintOpType::kDrawTextBlob: {
       const auto& text_op = static_cast<const DrawTextBlobOp&>(op);
       *rect = text_op.blob->bounds().makeOffset(text_op.x, text_op.y);
+      rect->sort();
+      return true;
+    }
+    case PaintOpType::kDrawTextSlugs: {
+      const auto& slugs_op = static_cast<const DrawTextSlugsOp&>(op);
+      *rect = slugs_op.blob->bounds().makeOffset(slugs_op.x, slugs_op.y);
       rect->sort();
       return true;
     }
@@ -2392,6 +2450,11 @@ bool PaintOp::OpHasDiscardableImages(const PaintOp& op) {
 }
 
 // static
+bool PaintOp::OpHasReadBackDisallowedContent(const PaintOp& op) {
+  return OpHasReadBackDisallowedContentImpl(op);
+}
+
+// static
 bool PaintOp::OpHasDrawTextOps(const PaintOp& op) {
   return OpHasDrawTextOpsImpl(op);
 }
@@ -2407,9 +2470,17 @@ void PaintOp::DestroyThis() {
     func(this);
 }
 
-bool PaintOpWithFlags::HasDiscardableImagesFromFlags(
-    gfx::ContentColorUsage* content_color_usage) const {
-  return flags.HasDiscardableImages(content_color_usage);
+bool PaintOpWithFlags::HasDiscardableImagesFromFlags() const {
+  return flags.HasDiscardableImages();
+}
+
+bool PaintOpWithFlags::HasReadBackDisallowedContentFromFlags() const {
+  return flags.HasReadBackDisallowedContent();
+}
+
+void PaintOpWithFlags::UnionColorVolumeFromFlagsInto(
+    gfx::ContentColorVolume& color_volume) const {
+  flags.UnionColorVolumeInto(color_volume);
 }
 
 void PaintOpWithFlags::RasterWithFlags(SkCanvas* canvas,
@@ -2467,10 +2538,6 @@ bool DrawRecordOp::HasDrawTextOps() const {
   return record.has_draw_text_ops();
 }
 
-bool DrawRecordOp::HasSaveLayerOps() const {
-  return record.has_save_layer_ops();
-}
-
 bool DrawRecordOp::HasSaveLayerAlphaOps() const {
   return record.has_save_layer_alpha_ops();
 }
@@ -2479,14 +2546,17 @@ bool DrawRecordOp::HasEffectsPreventingLCDTextForSaveLayerAlpha() const {
   return record.has_effects_preventing_lcd_text_for_save_layer_alpha();
 }
 
-bool DrawRecordOp::HasDiscardableImages(
-    gfx::ContentColorUsage* content_color_usage) const {
-  bool has_discardable_images = record.has_discardable_images();
-  if (has_discardable_images && content_color_usage) {
-    *content_color_usage =
-        std::max(*content_color_usage, record.content_color_usage());
-  }
-  return has_discardable_images;
+bool DrawRecordOp::HasDiscardableImages() const {
+  return record.has_discardable_images();
+}
+
+bool DrawRecordOp::HasReadBackDisallowedContentIgnoringFlags() const {
+  return record.has_read_back_disallowed_content();
+}
+
+void DrawRecordOp::UnionColorVolumeInto(
+    gfx::ContentColorVolume& color_volume) const {
+  color_volume.UnionWith(record.content_color_volume());
 }
 
 int DrawScrollingContentsOp::CountSlowPaths() const {
@@ -2501,10 +2571,6 @@ bool DrawScrollingContentsOp::HasDrawTextOps() const {
   return display_item_list->has_draw_text_ops();
 }
 
-bool DrawScrollingContentsOp::HasSaveLayerOps() const {
-  return display_item_list->has_save_layer_ops();
-}
-
 bool DrawScrollingContentsOp::HasSaveLayerAlphaOps() const {
   return display_item_list->has_save_layer_alpha_ops();
 }
@@ -2515,14 +2581,18 @@ bool DrawScrollingContentsOp::HasEffectsPreventingLCDTextForSaveLayerAlpha()
       ->has_effects_preventing_lcd_text_for_save_layer_alpha();
 }
 
-bool DrawScrollingContentsOp::HasDiscardableImages(
-    gfx::ContentColorUsage* content_color_usage) const {
-  bool has_discardable_images = display_item_list->has_discardable_images();
-  if (has_discardable_images && content_color_usage) {
-    *content_color_usage = std::max(*content_color_usage,
-                                    display_item_list->content_color_usage());
-  }
-  return has_discardable_images;
+bool DrawScrollingContentsOp::HasDiscardableImages() const {
+  return display_item_list->has_discardable_images();
+}
+
+bool DrawScrollingContentsOp::HasReadBackDisallowedContentIgnoringFlags()
+    const {
+  return display_item_list->has_read_back_disallowed_content();
+}
+
+void DrawScrollingContentsOp::UnionColorVolumeInto(
+    gfx::ContentColorVolume& color_volume) const {
+  color_volume.UnionWith(display_item_list->content_color_volume());
 }
 
 AnnotateOp::AnnotateOp() : PaintOpBaseInternal(kType) {}
@@ -2556,9 +2626,17 @@ DrawImageOp::DrawImageOp(const PaintImage& image,
       top(top),
       sampling(sampling) {}
 
-bool DrawImageOp::HasDiscardableImages(
-    gfx::ContentColorUsage* content_color_usage) const {
-  return IsDiscardableImage(image, content_color_usage);
+bool DrawImageOp::HasDiscardableImages() const {
+  return IsDiscardableImage(image);
+}
+
+bool DrawImageOp::HasReadBackDisallowedContentIgnoringFlags() const {
+  return image && image.is_read_back_disallowed();
+}
+
+void DrawImageOp::UnionColorVolumeInto(
+    gfx::ContentColorVolume& color_volume) const {
+  image.UnionColorVolumeInto(color_volume);
 }
 
 PaintFlags::FilterQuality DrawImageOp::GetImageQuality() const {
@@ -2592,9 +2670,17 @@ DrawImageRectOp::DrawImageRectOp(const PaintImage& image,
       sampling(sampling),
       constraint(constraint) {}
 
-bool DrawImageRectOp::HasDiscardableImages(
-    gfx::ContentColorUsage* content_color_usage) const {
-  return IsDiscardableImage(image, content_color_usage);
+bool DrawImageRectOp::HasDiscardableImages() const {
+  return IsDiscardableImage(image);
+}
+
+bool DrawImageRectOp::HasReadBackDisallowedContentIgnoringFlags() const {
+  return image && image.is_read_back_disallowed();
+}
+
+void DrawImageRectOp::UnionColorVolumeInto(
+    gfx::ContentColorVolume& color_volume) const {
+  image.UnionColorVolumeInto(color_volume);
 }
 
 PaintFlags::FilterQuality DrawImageRectOp::GetImageQuality() const {
@@ -2641,8 +2727,8 @@ DrawVerticesOp::DrawVerticesOp(
     scoped_refptr<RefCountedBuffer<SkPoint>> vertices,
     scoped_refptr<RefCountedBuffer<SkPoint>> uvs,
     scoped_refptr<RefCountedBuffer<uint16_t>> indices,
-    const PaintFlags& flags)
-    : PaintOpWithFlagsBaseInternal(kType, flags),
+    const PaintFlags& paint_flags)
+    : PaintOpWithFlagsBaseInternal(kType, paint_flags),
       vertices(std::move(vertices)),
       uvs(std::move(uvs)),
       indices(std::move(indices)) {}
@@ -2667,18 +2753,24 @@ DrawSkottieOp::DrawSkottieOp() : PaintOpBaseInternal(kType) {}
 
 DrawSkottieOp::~DrawSkottieOp() = default;
 
-bool DrawSkottieOp::HasDiscardableImages(
-    gfx::ContentColorUsage* content_color_usage) const {
-  if (images.empty()) {
-    return false;
-  }
-  if (content_color_usage) {
-    for (auto& [_, frame_data] : images) {
-      *content_color_usage = std::max(*content_color_usage,
-                                      frame_data.image.GetContentColorUsage());
+bool DrawSkottieOp::HasDiscardableImages() const {
+  return !images.empty();
+}
+
+bool DrawSkottieOp::HasReadBackDisallowedContentIgnoringFlags() const {
+  for (const auto& [_, frame_data] : images) {
+    if (frame_data.image && frame_data.image.is_read_back_disallowed()) {
+      return true;
     }
   }
-  return true;
+  return false;
+}
+
+void DrawSkottieOp::UnionColorVolumeInto(
+    gfx::ContentColorVolume& color_volume) const {
+  for (const auto& [_, frame_data] : images) {
+    frame_data.image.UnionColorVolumeInto(color_volume);
+  }
 }
 
 DrawTextBlobOp::DrawTextBlobOp() : PaintOpWithFlagsBaseInternal(kType) {}
@@ -2686,8 +2778,8 @@ DrawTextBlobOp::DrawTextBlobOp() : PaintOpWithFlagsBaseInternal(kType) {}
 DrawTextBlobOp::DrawTextBlobOp(sk_sp<SkTextBlob> blob,
                                SkScalar x,
                                SkScalar y,
-                               const PaintFlags& flags)
-    : PaintOpWithFlagsBaseInternal(kType, flags),
+                               const PaintFlags& paint_flags)
+    : PaintOpWithFlagsBaseInternal(kType, paint_flags),
       blob(std::move(blob)),
       x(x),
       y(y) {}
@@ -2696,8 +2788,8 @@ DrawTextBlobOp::DrawTextBlobOp(sk_sp<SkTextBlob> blob,
                                SkScalar x,
                                SkScalar y,
                                NodeId node_id,
-                               const PaintFlags& flags)
-    : PaintOpWithFlagsBaseInternal(kType, flags),
+                               const PaintFlags& paint_flags)
+    : PaintOpWithFlagsBaseInternal(kType, paint_flags),
       blob(std::move(blob)),
       x(x),
       y(y),
@@ -2705,18 +2797,28 @@ DrawTextBlobOp::DrawTextBlobOp(sk_sp<SkTextBlob> blob,
 
 DrawTextBlobOp::~DrawTextBlobOp() = default;
 
+DrawTextSlugsOp::DrawTextSlugsOp(const DrawTextBlobOp& op)
+    : PaintOpWithFlagsBaseInternal(kType, op.flags),
+      blob(op.blob),
+      x(op.x),
+      y(op.y),
+      node_id(op.node_id) {}
+
+DrawTextSlugsOp::~DrawTextSlugsOp() = default;
+
 DrawSlugOp::DrawSlugOp() : PaintOpWithFlagsBaseInternal(kType) {}
 
-DrawSlugOp::DrawSlugOp(sk_sp<sktext::gpu::Slug> slug, const PaintFlags& flags)
-    : PaintOpWithFlagsBaseInternal(kType, flags), slug(std::move(slug)) {}
+DrawSlugOp::DrawSlugOp(sk_sp<sktext::gpu::Slug> slug,
+                       const PaintFlags& paint_flags)
+    : PaintOpWithFlagsBaseInternal(kType, paint_flags), slug(std::move(slug)) {}
 
 DrawSlugOp::~DrawSlugOp() = default;
 
 SaveLayerFiltersOp::SaveLayerFiltersOp(
     base::span<const sk_sp<PaintFilter>> filters,
     const sk_sp<PaintFilter> backdrop_filter,
-    const PaintFlags& flags)
-    : PaintOpWithFlagsBaseInternal(kType, flags),
+    const PaintFlags& paint_flags)
+    : PaintOpWithFlagsBaseInternal(kType, paint_flags),
       bounds(kUnsetRect),
       filters(filters.begin(), filters.end()),
       backdrop_filter(backdrop_filter) {}
@@ -2725,8 +2827,8 @@ SaveLayerFiltersOp::SaveLayerFiltersOp(
     const SkRect& bounds,
     base::span<const sk_sp<PaintFilter>> filters,
     const sk_sp<PaintFilter> backdrop_filter,
-    const PaintFlags& flags)
-    : PaintOpWithFlagsBaseInternal(kType, flags),
+    const PaintFlags& paint_flags)
+    : PaintOpWithFlagsBaseInternal(kType, paint_flags),
       bounds(bounds),
       filters(filters.begin(), filters.end()),
       backdrop_filter(backdrop_filter) {}
@@ -2735,6 +2837,18 @@ SaveLayerFiltersOp::SaveLayerFiltersOp()
     : PaintOpWithFlagsBaseInternal(kType), bounds(kUnsetRect) {}
 
 SaveLayerFiltersOp::~SaveLayerFiltersOp() = default;
+
+bool SaveLayerFiltersOp::HasReadBackDisallowedContentIgnoringFlags() const {
+  if (backdrop_filter && backdrop_filter->has_read_back_disallowed_content()) {
+    return true;
+  }
+  for (const auto& filter : filters) {
+    if (filter && filter->has_read_back_disallowed_content()) {
+      return true;
+    }
+  }
+  return false;
+}
 
 bool AreLiteOpsEnabled() {
   static const bool enabled = base::FeatureList::IsEnabled(kUseLitePaintOps);

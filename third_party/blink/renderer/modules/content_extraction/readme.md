@@ -55,7 +55,10 @@ its content to be mapped to visual representations of the page like screenshots.
 * **Text (`TextInfo`):** The text content, along with styling information like
 size, emphasis, and color.
 * **Images (`ImageInfo`):** The image's alt text or caption, its URL, and
-security origin.
+  security origin. SVG image titles and descriptions supply captions. For HTML
+  images without an `alt` attribute, `title` supplies the caption. These caption
+  sources do not also supply fallback labels, even when redundant label removal
+  is disabled. Separate tooltips and ARIA labels can still supply labels.
 * **Links (`AnchorData`):** The destination URL and the link's `rel` attribute.
 * **Forms (`FormInfo`, `FormControlData`):** Includes the form's name/ID and
 data for individual controls like field name, value, and type. Password field
@@ -184,25 +187,23 @@ third_party/blink/tools/run_web_tests.py -C out/Default content_extraction --res
 
 ### Feature Flags and APC-on-load
 
-Two Blink runtime flags control the experimental geometry and automatic build
-behaviour:
+`AIPageContentOuterBoxMapToAncestorSpace` reuses the GeometryMapper mapping for
+both the `outer_bounding_box` and `visible_bounding_box`. It is enabled by
+default because it is a stable Blink runtime feature.
 
-* `AIPageContentOuterBoxMapToAncestorSpace` reuses the GeometryMapper mapping
-  for both the `outer_bounding_box` and `visible_bounding_box`. Enable it to
-  exercise the new geometry pipeline.
-* `AIPageContentBuildOnLoadForTesting` forces every local root frame to build APC (in
-  actionable mode) immediately after load. This mirrors the behaviour used by
-  the AnnotatedPageContentExtraction Finch trial.
+`AIPageContentBuildOnLoadForTesting` forces every local root frame to build APC
+(in actionable mode) immediately after load. This mirrors the behaviour used by
+the AnnotatedPageContentExtraction Finch trial.
 
-For example, to launch content_shell with both Blink flags:
+For example, to launch content_shell with APC-on-load enabled:
 
 ```bash
 out/Default/content_shell \
-  --enable-blink-features=AIPageContentBuildOnLoadForTesting,AIPageContentOuterBoxMapToAncestorSpace
+  --enable-blink-features=AIPageContentBuildOnLoadForTesting
 ```
 
 A dedicated virtual test suite (`content-extraction`) exercises existing
-layout tests with these flags enabled:
+layout tests with APC-on-load enabled while reusing the default geometry path:
 
 ```bash
 third_party/blink/tools/run_web_tests.py \

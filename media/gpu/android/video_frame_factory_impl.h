@@ -12,7 +12,6 @@
 #include "base/sequence_checker.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
-#include "gpu/config/gpu_preferences.h"
 #include "media/base/video_frame.h"
 #include "media/gpu/android/codec_buffer_wait_coordinator.h"
 #include "media/gpu/android/codec_image.h"
@@ -52,7 +51,6 @@ class MEDIA_GPU_EXPORT VideoFrameFactoryImpl
   // |get_stub_cb| will be run on |gpu_task_runner|.
   VideoFrameFactoryImpl(
       scoped_refptr<base::SingleThreadTaskRunner> gpu_task_runner,
-      const gpu::GpuPreferences& gpu_preferences,
       std::unique_ptr<SharedImageVideoProvider> image_provider,
       std::unique_ptr<MaybeRenderEarlyManager> mre_manager,
       std::unique_ptr<FrameInfoHelper> frame_info_helper,
@@ -70,6 +68,8 @@ class MEDIA_GPU_EXPORT VideoFrameFactoryImpl
       std::unique_ptr<CodecOutputBuffer> output_buffer,
       base::TimeDelta timestamp,
       gfx::Size natural_size,
+      const gfx::ColorSpace& color_space,
+      const gfx::HDRMetadata& hdr_metadata,
       PromotionHintAggregator::NotifyPromotionHintCB promotion_hint_cb,
       OnceOutputCB output_cb) override;
   void RunAfterPendingVideoFrames(base::OnceClosure closure) override;
@@ -83,6 +83,7 @@ class MEDIA_GPU_EXPORT VideoFrameFactoryImpl
 
  private:
   void RequestImage(std::unique_ptr<CodecOutputBufferRenderer> buffer_renderer,
+                    const gfx::ColorSpace& image_color_space,
                     ImageWithInfoReadyCB image_ready_cb);
   // ImageReadyCB that will construct a VideoFrame, and forward it to
   // |output_cb| if construction succeeds.  This is static for two reasons.
@@ -100,11 +101,11 @@ class MEDIA_GPU_EXPORT VideoFrameFactoryImpl
       OnceOutputCB output_cb,
       base::TimeDelta timestamp,
       gfx::Size natural_size,
+      gfx::HDRMetadata hdr_metadata,
       bool is_texture_owner_backed,
       PromotionHintAggregator::NotifyPromotionHintCB promotion_hint_cb,
       VideoPixelFormat pixel_format,
       OverlayMode overlay_mode,
-      bool video_frame_copy_required,
       scoped_refptr<base::SequencedTaskRunner> gpu_task_runner,
       std::unique_ptr<CodecOutputBufferRenderer> output_buffer_renderer,
       FrameInfoHelper::FrameInfo frame_info,
@@ -112,6 +113,7 @@ class MEDIA_GPU_EXPORT VideoFrameFactoryImpl
 
   void CreateVideoFrame_OnFrameInfoReady(
       ImageWithInfoReadyCB image_ready_cb,
+      gfx::ColorSpace image_color_space,
       std::unique_ptr<CodecOutputBufferRenderer> output_buffer_renderer,
       FrameInfoHelper::FrameInfo frame_info);
 
@@ -124,9 +126,6 @@ class MEDIA_GPU_EXPORT VideoFrameFactoryImpl
   scoped_refptr<CodecBufferWaitCoordinator> codec_buffer_wait_coordinator_;
 
   OverlayMode overlay_mode_ = OverlayMode::kDontRequestPromotionHints;
-
-  // Is the video frame copy required?
-  bool video_frame_copy_required_ = false;
 
   // Current group that new CodecImages should belong to.  Do not use this on
   // our thread; everything must be posted to the gpu main thread, including

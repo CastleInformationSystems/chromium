@@ -4,9 +4,11 @@
 
 #include "net/socket/connect_job.h"
 
-#include <set>
+#include <optional>
+#include <string>
 #include <utility>
 
+#include "base/containers/flat_set.h"
 #include "base/trace_event/trace_event.h"
 #include "net/base/connection_endpoint_metadata.h"
 #include "net/base/net_errors.h"
@@ -142,6 +144,10 @@ ConnectionAttempts ConnectJob::GetConnectionAttempts() const {
   return ConnectionAttempts();
 }
 
+std::optional<ResolutionDetails> ConnectJob::GetResolutionDetails() const {
+  return std::nullopt;
+}
+
 bool ConnectJob::IsSSLError() const {
   return false;
 }
@@ -150,8 +156,18 @@ scoped_refptr<SSLCertRequestInfo> ConnectJob::GetCertRequestInfo() {
   return nullptr;
 }
 
-void ConnectJob::set_done_closure(base::OnceClosure done_closure) {
-  done_closure_ = base::ScopedClosureRunner(std::move(done_closure));
+void ConnectJob::set_done_closure(OnConnectJobCompleteCallback done_closure) {
+  // Note that we're passing in a base::Unretained(this) to access `net_error_`.
+  // This is OK because `this` is guaranteed to outlive the closure, since the
+  // closure is called on `this`'s destructor.
+  done_closure_ = base::ScopedClosureRunner(base::BindOnce(
+      [](ConnectJob* job, OnConnectJobCompleteCallback closure) {
+        // If we didn't set the `net_error_`, then the `ConnectJob` was aborted
+        // before it completed.
+        int error = job->net_error_.value_or(ERR_ABORTED);
+        std::move(closure).Run(error);
+      },
+      base::Unretained(this), std::move(done_closure)));
 }
 
 std::optional<HostResolverEndpointResult>
@@ -159,8 +175,13 @@ ConnectJob::GetHostResolverEndpointResult() const {
   return std::nullopt;
 }
 
-void ConnectJob::SetSocket(std::unique_ptr<StreamSocket> socket,
-                           std::optional<std::set<std::string>> dns_aliases) {
+bool ConnectJob::IsConnectedViaStaleDns() const {
+  return false;
+}
+
+void ConnectJob::SetSocket(
+    std::unique_ptr<StreamSocket> socket,
+    std::optional<base::flat_set<std::string>> dns_aliases) {
   if (socket) {
     net_log().AddEventReferencingSource(NetLogEventType::CONNECT_JOB_SET_SOCKET,
                                         socket->NetLog().source());
@@ -210,6 +231,7 @@ void ConnectJob::StopTimerAndLogConnectCompletion(int net_error) {
   // generally deleted immediately, anyways, but best to be safe.
   timer_.Stop();
 
+  net_error_ = net_error;
   connect_timing_.connect_end = base::TimeTicks::Now();
   net_log().EndEventWithNetErrorCode(net_log_connect_event_type_, net_error);
 }

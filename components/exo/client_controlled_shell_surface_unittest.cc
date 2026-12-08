@@ -4,6 +4,7 @@
 
 #include "components/exo/client_controlled_shell_surface.h"
 
+#include "ash/constants/ash_features.h"
 #include "ash/display/screen_orientation_controller.h"
 #include "ash/frame/frame_view_ash.h"
 #include "ash/frame/wide_frame_view.h"
@@ -26,6 +27,7 @@
 #include "ash/wm/work_area_insets.h"
 #include "ash/wm/workspace_controller_test_api.h"
 #include "base/memory/raw_ptr.h"
+#include "base/strings/stringprintf.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "cc/paint/display_item_list.h"
@@ -35,6 +37,7 @@
 #include "chromeos/ui/frame/caption_buttons/caption_button_model.h"
 #include "chromeos/ui/frame/caption_buttons/frame_caption_button_container_view.h"
 #include "chromeos/ui/frame/caption_buttons/snap_controller.h"
+#include "chromeos/ui/frame/default_frame_header.h"
 #include "chromeos/ui/frame/header_view.h"
 #include "chromeos/ui/wm/constants.h"
 #include "chromeos/ui/wm/window_util.h"
@@ -56,9 +59,11 @@
 #include "ui/aura/window_targeter.h"
 #include "ui/aura/window_tree_host.h"
 #include "ui/compositor/layer.h"
+#include "ui/compositor/layer_animation_element.h"
 #include "ui/compositor/layer_animator.h"
 #include "ui/compositor/test/layer_animation_stopped_waiter.h"
-#include "ui/compositor_extra/shadow.h"
+#include "ui/decoration/decoration.h"
+#include "ui/decoration/shadow.h"
 #include "ui/display/display.h"
 #include "ui/display/test/display_manager_test_api.h"
 #include "ui/display/types/display_constants.h"
@@ -67,12 +72,13 @@
 #include "ui/events/event_targeter.h"
 #include "ui/events/test/event_generator.h"
 #include "ui/gfx/geometry/insets.h"
+#include "ui/gfx/geometry/transform.h"
 #include "ui/gfx/scoped_animation_duration_scale_mode.h"
 #include "ui/views/paint_info.h"
 #include "ui/views/test/test_widget_builder.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/window/caption_button_types.h"
-#include "ui/wm/core/shadow_controller.h"
+#include "ui/wm/core/decoration_controller.h"
 #include "ui/wm/core/shadow_types.h"
 
 using chromeos::WindowStateType;
@@ -132,7 +138,7 @@ TEST_F(ClientControlledShellSurfaceTest, SetPinned) {
   auto shell_surface = exo::test::ShellSurfaceBuilder({256, 256})
                            .BuildClientControlledShellSurface();
 
-  shell_surface->SetPinned(chromeos::WindowPinType::kLockedFullscreen);
+  shell_surface->SetPinned(chromeos::WindowPinType::kTrustedPinned);
   EXPECT_FALSE(IsWidgetPinned(shell_surface->GetWidget()));
   shell_surface->root_surface()->Commit();
   EXPECT_TRUE(IsWidgetPinned(shell_surface->GetWidget()));
@@ -286,7 +292,7 @@ TEST_F(ClientControlledShellSurfaceTest, SurfaceShadow) {
   aura::Window* window = shell_surface->GetWidget()->GetNativeWindow();
 
   // 1) Initial state, no shadow (SurfaceFrameType is NONE);
-  EXPECT_FALSE(wm::ShadowController::GetShadowForWindow(window));
+  EXPECT_FALSE(wm::DecorationController::GetDecorationForWindow(window));
   std::unique_ptr<Display> display(new Display);
 
   // 2) Just creating a sub surface won't create a shadow.
@@ -294,17 +300,18 @@ TEST_F(ClientControlledShellSurfaceTest, SurfaceShadow) {
       test::ShellSurfaceBuilder::AddChildSurface(surface, {0, 0, 128, 128});
   surface->Commit();
 
-  EXPECT_FALSE(wm::ShadowController::GetShadowForWindow(window));
+  EXPECT_FALSE(wm::DecorationController::GetDecorationForWindow(window));
 
   // 3) Create a shadow.
   surface->SetFrame(SurfaceFrameType::SHADOW);
   shell_surface->SetShadowBounds(gfx::Rect(10, 10, 100, 100));
   surface->Commit();
-  ui::Shadow* shadow = wm::ShadowController::GetShadowForWindow(window);
-  ASSERT_TRUE(shadow);
-  EXPECT_TRUE(shadow->layer()->visible());
+  ui::Decoration* decoration =
+      wm::DecorationController::GetDecorationForWindow(window);
+  ASSERT_TRUE(decoration);
+  EXPECT_TRUE(decoration->layer()->visible());
 
-  gfx::Rect before = shadow->layer()->bounds();
+  gfx::Rect before = decoration->layer()->bounds();
 
   // 4) Shadow bounds is independent of the sub surface.
   constexpr gfx::Size kNewBufferSize(256, 256);
@@ -313,7 +320,7 @@ TEST_F(ClientControlledShellSurfaceTest, SurfaceShadow) {
   child->Commit();
   surface->Commit();
 
-  EXPECT_EQ(before, shadow->layer()->bounds());
+  EXPECT_EQ(before, decoration->layer()->bounds());
 
   // 4) Updating the widget's window bounds should not change the shadow bounds.
   // TODO(oshima): The following scenario only worked with Xdg/ShellSurface,
@@ -328,14 +335,14 @@ TEST_F(ClientControlledShellSurfaceTest, SurfaceShadow) {
   surface->Commit();
 
   EXPECT_EQ(wm::kShadowElevationNone, GetShadowElevation(window));
-  EXPECT_FALSE(shadow->layer()->visible());
+  EXPECT_FALSE(decoration->layer()->visible());
 
   // 6) This should enable non surface shadow again.
   shell_surface->SetShadowBounds(gfx::Rect(10, 10, 100, 100));
   surface->Commit();
 
   EXPECT_EQ(wm::kShadowElevationDefault, GetShadowElevation(window));
-  EXPECT_TRUE(shadow->layer()->visible());
+  EXPECT_TRUE(decoration->layer()->visible());
 }
 
 TEST_F(ClientControlledShellSurfaceTest, ShadowWithStateChange) {
@@ -352,37 +359,38 @@ TEST_F(ClientControlledShellSurfaceTest, ShadowWithStateChange) {
 
   views::Widget* widget = shell_surface->GetWidget();
   aura::Window* window = widget->GetNativeWindow();
-  ui::Shadow* shadow = wm::ShadowController::GetShadowForWindow(window);
+  ui::Decoration* decoration =
+      wm::DecorationController::GetDecorationForWindow(window);
 
   shell_surface->SetShadowBounds(kShadowBounds);
   surface->Commit();
   EXPECT_EQ(wm::kShadowElevationDefault, GetShadowElevation(window));
 
-  EXPECT_TRUE(shadow->layer()->visible());
+  EXPECT_TRUE(decoration->layer()->visible());
   // Origin must be in sync.
-  EXPECT_EQ(kShadowBounds.origin(), shadow->content_bounds().origin());
+  EXPECT_EQ(kShadowBounds.origin(), decoration->content_bounds().origin());
 
   const gfx::Rect work_area =
       display::Screen::Get()->GetPrimaryDisplay().work_area();
   // Maximizing window hides the shadow.
   widget->Maximize();
   ASSERT_TRUE(widget->IsMaximized());
-  EXPECT_FALSE(shadow->layer()->visible());
+  EXPECT_FALSE(decoration->layer()->visible());
 
   shell_surface->SetShadowBounds(work_area);
   surface->Commit();
-  EXPECT_FALSE(shadow->layer()->visible());
+  EXPECT_FALSE(decoration->layer()->visible());
 
   // Restoring bounds will re-enable shadow. It's content size is set to work
   // area,/ thus not visible until new bounds is committed.
   widget->Restore();
-  EXPECT_TRUE(shadow->layer()->visible());
-  EXPECT_EQ(work_area, shadow->content_bounds());
+  EXPECT_TRUE(decoration->layer()->visible());
+  EXPECT_EQ(work_area, decoration->content_bounds());
 
   // The bounds is updated.
   shell_surface->SetShadowBounds(kShadowBounds);
   surface->Commit();
-  EXPECT_EQ(kShadowBounds, shadow->content_bounds());
+  EXPECT_EQ(kShadowBounds, decoration->content_bounds());
 }
 
 TEST_F(ClientControlledShellSurfaceTest, ShadowWithTransform) {
@@ -394,7 +402,8 @@ TEST_F(ClientControlledShellSurfaceTest, ShadowWithTransform) {
                            .BuildClientControlledShellSurface();
   auto* surface = shell_surface->root_surface();
   aura::Window* window = shell_surface->GetWidget()->GetNativeWindow();
-  ui::Shadow* shadow = wm::ShadowController::GetShadowForWindow(window);
+  ui::Decoration* decoration =
+      wm::DecorationController::GetDecorationForWindow(window);
 
   // In parent coordinates.
   constexpr gfx::Rect kShadowBounds(gfx::Point(-10, -10), kContentSize);
@@ -405,8 +414,8 @@ TEST_F(ClientControlledShellSurfaceTest, ShadowWithTransform) {
   window->SetTransform(transform);
   shell_surface->SetShadowBounds(kShadowBounds);
   surface->Commit();
-  EXPECT_TRUE(shadow->layer()->visible());
-  EXPECT_EQ(gfx::Rect(-10, -10, 100, 100), shadow->content_bounds());
+  EXPECT_TRUE(decoration->layer()->visible());
+  EXPECT_EQ(gfx::Rect(-10, -10, 100, 100), decoration->content_bounds());
 }
 
 TEST_F(ClientControlledShellSurfaceTest, ShadowStartMaximized) {
@@ -420,20 +429,21 @@ TEST_F(ClientControlledShellSurfaceTest, ShadowStartMaximized) {
   aura::Window* window = widget->GetNativeWindow();
 
   // There is no shadow when started in maximized state.
-  EXPECT_FALSE(wm::ShadowController::GetShadowForWindow(window));
+  EXPECT_FALSE(wm::DecorationController::GetDecorationForWindow(window));
 
   // Sending a shadow bounds in maximized state won't create a shadow.
   shell_surface->SetShadowBounds(gfx::Rect(10, 10, 100, 100));
   surface->Commit();
-  EXPECT_FALSE(wm::ShadowController::GetShadowForWindow(window));
+  EXPECT_FALSE(wm::DecorationController::GetDecorationForWindow(window));
 
   // Restore the window and make sure the shadow is created, visible and
   // has the latest bounds.
   widget->Restore();
-  ui::Shadow* shadow = wm::ShadowController::GetShadowForWindow(window);
-  ASSERT_TRUE(shadow);
-  EXPECT_TRUE(shadow->layer()->visible());
-  EXPECT_EQ(gfx::Rect(10, 10, 100, 100), shadow->content_bounds());
+  ui::Decoration* decoration =
+      wm::DecorationController::GetDecorationForWindow(window);
+  ASSERT_TRUE(decoration);
+  EXPECT_TRUE(decoration->layer()->visible());
+  EXPECT_EQ(gfx::Rect(10, 10, 100, 100), decoration->content_bounds());
 }
 
 TEST_F(ClientControlledShellSurfaceTest, Frame) {
@@ -603,24 +613,25 @@ TEST_F(ClientControlledShellSurfaceTest,
   ASSERT_TRUE(widget);
 
   aura::Window* window = widget->GetNativeWindow();
-  ui::Shadow* shadow = wm::ShadowController::GetShadowForWindow(window);
-  ASSERT_TRUE(shadow);
-  EXPECT_EQ(shadow->rounded_corner_radius_for_testing(),
+  ui::Decoration* decoration =
+      wm::DecorationController::GetDecorationForWindow(window);
+  ASSERT_TRUE(decoration);
+  EXPECT_EQ(decoration->rounded_corners().upper_left(),
             chromeos::kRoundedWindowSmallCornerRadius);
 
   shell_surface->SetPip();
   root_surface->Commit();
 
-  shadow = wm::ShadowController::GetShadowForWindow(window);
-  ASSERT_TRUE(shadow);
-  EXPECT_EQ(shadow->rounded_corner_radius_for_testing(),
+  decoration = wm::DecorationController::GetDecorationForWindow(window);
+  ASSERT_TRUE(decoration);
+  EXPECT_EQ(decoration->rounded_corners().upper_left(),
             chromeos::kPipRoundedCornerRadius);
 
   shell_surface->UnsetPip();
   root_surface->Commit();
 
-  ASSERT_TRUE(shadow);
-  EXPECT_EQ(shadow->rounded_corner_radius_for_testing(),
+  ASSERT_TRUE(decoration);
+  EXPECT_EQ(decoration->rounded_corners().upper_left(),
             chromeos::kRoundedWindowSmallCornerRadius);
 }
 
@@ -1699,7 +1710,7 @@ TEST_F(ClientControlledShellSurfaceTest, NoFrameOnModalContainer) {
 
 TEST_F(ClientControlledShellSurfaceTest,
        SetGeometryReparentsToDisplayOnFirstCommit) {
-  UpdateDisplay("100x200,100x200");
+  UpdateDisplay("200x320,200x320");
   const auto* screen = display::Screen::Get();
 
   {
@@ -1716,7 +1727,7 @@ TEST_F(ClientControlledShellSurfaceTest,
   }
 
   {
-    gfx::Rect geometry(116, 16, 32, 32);
+    gfx::Rect geometry{216, 16, 32, 32};
     auto shell_surface = exo::test::ShellSurfaceBuilder({64, 64})
                              .SetGeometry(geometry)
                              .BuildClientControlledShellSurface();
@@ -1732,7 +1743,7 @@ TEST_F(ClientControlledShellSurfaceTest,
 }
 
 TEST_F(ClientControlledShellSurfaceTest, SetBoundsReparentsToDisplay) {
-  UpdateDisplay("100x200,100x200");
+  UpdateDisplay("200x320,200x320");
 
   const auto* screen = display::Screen::Get();
   gfx::Rect geometry(16, 16, 32, 32);
@@ -1758,7 +1769,7 @@ TEST_F(ClientControlledShellSurfaceTest, SetBoundsReparentsToDisplay) {
   // Move to secondary display with bounds inside display.
   shell_surface->SetBounds(secondary_display.id(), geometry);
   surface->Commit();
-  EXPECT_EQ(gfx::Rect(116, 16, 32, 32),
+  EXPECT_EQ((gfx::Rect{216, 16, 32, 32}),
             shell_surface->GetWidget()->GetWindowBoundsInScreen());
 
   display = screen->GetDisplayNearestWindow(
@@ -1779,7 +1790,7 @@ TEST_F(ClientControlledShellSurfaceTest, SetBoundsReparentsToDisplay) {
   // Move to secondary display with bounds outside display.
   shell_surface->SetBounds(secondary_display.id(), geometry);
   surface->Commit();
-  EXPECT_EQ(gfx::Rect(94, 0, 32, 32),
+  EXPECT_EQ((gfx::Rect{194, 0, 32, 32}),
             shell_surface->GetWidget()->GetWindowBoundsInScreen());
 
   display = screen->GetDisplayNearestWindow(
@@ -2024,7 +2035,36 @@ TEST_F(ClientControlledShellSurfaceDisplayTest,
   EXPECT_EQ(gfx::Rect(0, 0, 100, 100), delegate->requested_bounds().back());
 }
 
-TEST_F(ClientControlledShellSurfaceTest, SetPipWindowBoundsAnimates) {
+namespace {
+
+class ClientControlledShellSurfacePipAnimationTest
+    : public ClientControlledShellSurfaceTest,
+      public testing::WithParamInterface<bool> {
+ public:
+  ClientControlledShellSurfacePipAnimationTest() {
+    scoped_feature_list_.InitWithFeatureState(
+        ash::features::kCrossFadeBoundsChangeAnimation, GetParam());
+  }
+
+  ClientControlledShellSurfacePipAnimationTest(
+      const ClientControlledShellSurfacePipAnimationTest&) = delete;
+  ClientControlledShellSurfacePipAnimationTest& operator=(
+      const ClientControlledShellSurfacePipAnimationTest&) = delete;
+
+  ~ClientControlledShellSurfacePipAnimationTest() override = default;
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+}  // namespace
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         ClientControlledShellSurfacePipAnimationTest,
+                         testing::Bool());
+
+TEST_P(ClientControlledShellSurfacePipAnimationTest,
+       SetPipWindowBoundsAnimates) {
   constexpr gfx::Rect kClientBounds(256, 256);
   auto shell_surface = exo::test::ShellSurfaceBuilder(kClientBounds.size())
                            .SetWindowState(chromeos::WindowStateType::kPip)
@@ -2042,9 +2082,22 @@ TEST_F(ClientControlledShellSurfaceTest, SetPipWindowBoundsAnimates) {
   aura::Window* window = shell_surface->GetWidget()->GetNativeWindow();
   EXPECT_EQ(gfx::Rect(8, 8, 256, 256), window->layer()->GetTargetBounds());
   EXPECT_EQ(gfx::Rect(8, 8, 256, 256), window->layer()->bounds());
+  EXPECT_TRUE(window->layer()->transform().IsIdentity());
   window->SetBounds(gfx::Rect(10, 10, 256, 256));
   EXPECT_EQ(gfx::Rect(8, 10, 256, 256), window->layer()->GetTargetBounds());
-  EXPECT_EQ(gfx::Rect(8, 8, 256, 256), window->layer()->bounds());
+  if (ash::features::IsCrossFadeBoundsChangeAnimationEnabled()) {
+    EXPECT_EQ((gfx::Rect{8, 10, 256, 256}), window->layer()->bounds());
+    EXPECT_TRUE(window->layer()->GetAnimator()->IsAnimatingProperty(
+        ui::LayerAnimationElement::TRANSFORM));
+    EXPECT_EQ(gfx::Transform::MakeTranslation(0.f, -2.f),
+              window->layer()->transform());
+    EXPECT_TRUE(window->layer()->GetTargetTransform().IsIdentity());
+
+    ui::LayerAnimationStoppedWaiter().Wait(window->layer());
+    EXPECT_TRUE(window->layer()->transform().IsIdentity());
+  } else {
+    EXPECT_EQ(gfx::Rect(8, 8, 256, 256), window->layer()->bounds());
+  }
 }
 
 TEST_F(ClientControlledShellSurfaceTest, PipWindowDragDoesNotAnimate) {
@@ -2136,8 +2189,8 @@ TEST_F(ClientControlledShellSurfaceTest,
                            .SetWindowState(chromeos::WindowStateType::kPip)
                            .BuildClientControlledShellSurface();
   auto* surface = shell_surface->root_surface();
-  auto primary_window = CreateTestWindow();
-  auto secondary_window = CreateTestWindow();
+  auto primary_window = CreateWindowWithAppType();
+  auto secondary_window = CreateWindowWithAppType();
 
   split_view_controller->SnapWindow(primary_window.get(),
                                     ash::SnapPosition::kPrimary);
@@ -2164,8 +2217,8 @@ TEST_F(ClientControlledShellSurfaceTest,
                            .SetWindowState(chromeos::WindowStateType::kPip)
                            .BuildClientControlledShellSurface();
   auto* surface = shell_surface->root_surface();
-  auto primary_window = CreateTestWindow();
-  auto secondary_window = CreateTestWindow();
+  auto primary_window = CreateWindowWithAppType();
+  auto secondary_window = CreateWindowWithAppType();
 
   split_view_controller->SnapWindow(primary_window.get(),
                                     ash::SnapPosition::kPrimary);
@@ -2321,7 +2374,7 @@ TEST_F(ClientControlledShellSurfaceTest,
   shell_surface->SetGeometry(gfx::Rect(gfx::Point(20, 50), kBufferSize));
   surface->Commit();
   EXPECT_EQ(gfx::Rect(20, 50, 256, 256), window->bounds());
-  window_state->DeleteDragDetails();
+  event_generator->ReleaseLeftButton();
   ASSERT_FALSE(window_state->is_dragged());
 
   ash::Shell::Get()->pip_controller()->TuckWindow(/*left=*/true);
@@ -2359,22 +2412,7 @@ TEST_F(ClientControlledShellSurfaceTest,
   EXPECT_FALSE(shell_surface->get_shadow_bounds_changed_for_testing());
 }
 
-namespace {
-
-class ClientControlledShellSurfaceScaleTest : public test::ExoTestBase {
- public:
-  ClientControlledShellSurfaceScaleTest() = default;
-  ~ClientControlledShellSurfaceScaleTest() override = default;
-
- private:
-  ClientControlledShellSurfaceScaleTest(
-      const ClientControlledShellSurfaceScaleTest&) = delete;
-  ClientControlledShellSurfaceScaleTest& operator=(
-      const ClientControlledShellSurfaceScaleTest&) = delete;
-};
-
-}  // namespace
-
+using ClientControlledShellSurfaceScaleTest = test::ExoTestBase;
 TEST_F(ClientControlledShellSurfaceScaleTest, ScaleSetOnInitialCommit) {
   UpdateDisplay("1200x800*2.0");
 
@@ -2432,6 +2470,157 @@ TEST_F(ClientControlledShellSurfaceScaleTest,
 
   EXPECT_EQ(1.f, shell_surface->GetClientToDpScale());
   EXPECT_EQ(0, delegate->bounds_change_count());
+}
+
+TEST_F(ClientControlledShellSurfaceScaleTest,
+       OnBoundsChangeEventSizeRemainsStableDuringDrag) {
+  auto shell_surface = exo::test::ShellSurfaceBuilder({20, 20})
+                           .SetGeometry(gfx::Rect(20, 20))
+                           .SetNoCommit()
+                           .BuildClientControlledShellSurface();
+  auto* surface = shell_surface->root_surface();
+
+  auto* delegate =
+      TestClientControlledShellSurfaceDelegate::SetUp(shell_surface.get());
+  surface->Commit();
+
+  EXPECT_EQ(0, delegate->bounds_change_count());
+
+  int64_t display_id = display::Screen::Get()->GetPrimaryDisplay().id();
+
+  int bounds_change_count = 0;
+  for (const auto& bucket : display::kZoomListBucketsForDsf) {
+    float dsf = bucket.first;
+    UpdateDisplay(base::StringPrintf("1200x800*%f", dsf));
+
+    for (int width : {11, 23, 31, 47, 51}) {
+      SCOPED_TRACE(
+          base::StringPrintf("Testing dsf: %f, width: %d", dsf, width));
+
+      const gfx::Rect requested_bounds(10, 10, width, width);
+      shell_surface->OnBoundsChangeEvent(chromeos::WindowStateType::kNormal,
+                                         chromeos::WindowStateType::kNormal,
+                                         display_id, requested_bounds, 0,
+                                         /*is_adjusted_bounds=*/false);
+
+      bounds_change_count++;
+      ASSERT_EQ(bounds_change_count, delegate->bounds_change_count());
+
+      gfx::Rect bounds = delegate->requested_bounds().back();
+
+      gfx::Size expected_size =
+          gfx::ScaleToRoundedSize(requested_bounds.size(), dsf);
+
+      EXPECT_EQ(expected_size, bounds.size());
+
+      // Move the shell surface.
+      const gfx::Rect moved_bounds(12, 12, width, width);
+      shell_surface->OnBoundsChangeEvent(chromeos::WindowStateType::kNormal,
+                                         chromeos::WindowStateType::kNormal,
+                                         display_id, moved_bounds, 0,
+                                         /*is_adjusted_bounds=*/false);
+
+      bounds_change_count++;
+      ASSERT_EQ(bounds_change_count, delegate->bounds_change_count());
+
+      gfx::Rect bounds_after_move = delegate->requested_bounds().back();
+      EXPECT_EQ(expected_size, bounds_after_move.size());
+    }
+  }
+}
+
+TEST_F(ClientControlledShellSurfaceScaleTest,
+       UpdateFrameWidthStableDuringDrag) {
+  auto shell_surface = exo::test::ShellSurfaceBuilder({20, 20})
+                           .SetNoCommit()
+                           .BuildClientControlledShellSurface();
+  auto* surface = shell_surface->root_surface();
+
+  surface->SetFrame(SurfaceFrameType::NORMAL);
+  surface->Commit();
+
+  auto* frame_view = static_cast<ash::FrameViewAsh*>(
+      shell_surface->GetWidget()->non_client_view()->frame_view());
+  auto* header_view =
+      static_cast<chromeos::HeaderView*>(frame_view->GetHeaderView());
+  auto* frame_header =
+      static_cast<chromeos::DefaultFrameHeader*>(header_view->GetFrameHeader());
+
+  for (const auto& bucket : display::kZoomListBucketsForDsf) {
+    float dsf = bucket.first;
+    UpdateDisplay(base::StringPrintf("1200x800*%f", dsf));
+
+    shell_surface->SetScaleFactor(dsf);
+
+    for (int width : {11, 23, 31, 47, 51}) {
+      SCOPED_TRACE(
+          base::StringPrintf("Testing dsf: %f, width: %d", dsf, width));
+
+      shell_surface->SetShadowBounds(gfx::Rect(10, 10, width, 11));
+      surface->Commit();
+
+      // shadow bounds in pixels -> shadow bounds in dp -> width in pixels.
+      // (See `ClientControlledShellSurface::UpdateFrameWidth()`)
+      int expected_width_in_pixels =
+          std::round(std::round(width * 1.f / dsf) * dsf);
+
+      ASSERT_TRUE(frame_header->width_in_pixels().has_value());
+      EXPECT_EQ(expected_width_in_pixels,
+                frame_header->width_in_pixels().value());
+
+      // Move the shell surface.
+      shell_surface->SetShadowBounds(gfx::Rect(12, 12, width, 11));
+      surface->Commit();
+
+      EXPECT_EQ(expected_width_in_pixels,
+                frame_header->width_in_pixels().value());
+    }
+  }
+}
+
+TEST_F(ClientControlledShellSurfaceScaleTest,
+       SetBoundsSizeRemainsStableDuringDrag) {
+  auto shell_surface = exo::test::ShellSurfaceBuilder({20, 20})
+                           .SetNoCommit()
+                           .BuildClientControlledShellSurface();
+  auto* surface = shell_surface->root_surface();
+
+  auto* delegate =
+      TestClientControlledShellSurfaceDelegate::SetUp(shell_surface.get());
+
+  for (const auto& bucket : display::kZoomListBucketsForDsf) {
+    float dsf = bucket.first;
+    UpdateDisplay(base::StringPrintf("1200x800*%f", dsf));
+
+    display::Display primary_display =
+        display::Screen::Get()->GetPrimaryDisplay();
+
+    shell_surface->SetScaleFactor(dsf);
+
+    for (int width : {11, 23, 31, 47, 51}) {
+      SCOPED_TRACE(
+          base::StringPrintf("Testing dsf: %f, width: %d", dsf, width));
+
+      shell_surface->SetBounds(primary_display.id(),
+                               gfx::Rect(10, 10, width, 11));
+      surface->Commit();
+
+      // The client scale factor is dsf, so the client-to-dp scale is 1.f / dsf.
+      // The bounds size is (width, 11). The expected width in DP is
+      // Round(width * 1.f / dsf).
+      int expected_width_in_dp = std::round(width * 1.f / dsf);
+      EXPECT_EQ(expected_width_in_dp,
+                delegate->geometry_bounds().back().width());
+
+      // Move the shell surface.
+      shell_surface->SetBounds(primary_display.id(),
+                               gfx::Rect(12, 12, width, 11));
+
+      surface->Commit();
+      EXPECT_EQ(expected_width_in_dp,
+                delegate->geometry_bounds().back().width());
+    }
+  }
 }
 
 TEST_F(ClientControlledShellSurfaceTest, SnappedClientBounds) {
@@ -2696,7 +2885,7 @@ TEST_F(ClientControlledShellSurfaceTest, FrameOverlap) {
   EXPECT_FALSE(frame_view->GetHeaderView()->GetVisible());
   EXPECT_FALSE(frame_view->GetFrameEnabled());
   EXPECT_FALSE(frame_view->GetFrameOverlapped());
-  EXPECT_FALSE(wm::ShadowController::GetShadowForWindow(window));
+  EXPECT_FALSE(wm::DecorationController::GetDecorationForWindow(window));
   EXPECT_EQ(kWindowBounds, widget->GetWindowBoundsInScreen());
   EXPECT_EQ(kWindowBounds,
             frame_view->GetWindowBoundsForClientBounds(kWindowBounds));
@@ -2708,7 +2897,7 @@ TEST_F(ClientControlledShellSurfaceTest, FrameOverlap) {
   EXPECT_TRUE(frame_view->GetHeaderView()->GetVisible());
   EXPECT_TRUE(frame_view->GetFrameEnabled());
   EXPECT_TRUE(frame_view->GetFrameOverlapped());
-  EXPECT_TRUE(wm::ShadowController::GetShadowForWindow(window));
+  EXPECT_TRUE(wm::DecorationController::GetDecorationForWindow(window));
   EXPECT_EQ(kWindowBounds, widget->GetWindowBoundsInScreen());
   EXPECT_EQ(kWindowBounds,
             frame_view->GetWindowBoundsForClientBounds(kClientViewBounds));

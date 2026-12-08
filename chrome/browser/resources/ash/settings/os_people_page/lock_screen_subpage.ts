@@ -16,10 +16,10 @@
 
 import 'chrome://resources/ash/common/cr_elements/cr_button/cr_button.js';
 import 'chrome://resources/ash/common/cr_elements/cr_radio_button/cr_radio_button.js';
-import 'chrome://resources/ash/common/cr_elements/cr_radio_group/cr_radio_group.js';
 import 'chrome://resources/ash/common/cr_elements/cr_shared_vars.css.js';
 import 'chrome://resources/ash/common/cr_elements/policy/cr_policy_indicator.js';
 import '../controls/settings_toggle_button.js';
+import '../controls/settings_radio_group.js';
 import './setup_pin_dialog.js';
 import './pin_autosubmit_dialog.js';
 import './local_data_recovery_dialog.js';
@@ -28,7 +28,6 @@ import '../multidevice_page/multidevice_smartlock_item.js';
 import './password_settings.js';
 import './pin_settings.js';
 
-import {PrefsMixin} from '/shared/settings/prefs/prefs_mixin.js';
 import {fireAuthTokenInvalidEvent} from 'chrome://resources/ash/common/quick_unlock/utils.js';
 import {assert} from 'chrome://resources/js/assert.js';
 import {focusWithoutInk} from 'chrome://resources/js/focus_without_ink.js';
@@ -44,7 +43,8 @@ import {RouteObserverMixin} from '../common/route_observer_mixin.js';
 import type {SettingsToggleButtonElement} from '../controls/settings_toggle_button.js';
 import {LockStateMixin} from '../lock_state_mixin.js';
 import {Setting} from '../mojom-webui/setting.mojom-webui.js';
-import type {Route} from '../router.js';
+import type {Route} from '../os_settings_routes.js';
+import {PrefsMixin} from '../prefs/prefs_mixin.js';
 import {Router, routes} from '../router.js';
 
 import type {FingerprintBrowserProxy} from './fingerprint_browser_proxy.js';
@@ -100,31 +100,6 @@ export class SettingsLockScreenElement extends SettingsLockScreenElementBase {
       },
 
       /**
-       * Whether notifications on the lock screen are enable by the feature
-       * flag.
-       */
-      lockScreenNotificationsEnabled_: {
-        type: Boolean,
-        value() {
-          return loadTimeData.getBoolean('lockScreenNotificationsEnabled');
-        },
-        readOnly: true,
-      },
-
-      /**
-       * Whether the "hide sensitive notification" option on the lock screen can
-       * be enable by the feature flag.
-       */
-      lockScreenHideSensitiveNotificationSupported_: {
-        type: Boolean,
-        value() {
-          return loadTimeData.getBoolean(
-              'lockScreenHideSensitiveNotificationsSupported');
-        },
-        readOnly: true,
-      },
-
-      /**
        * State of the recovery toggle. Is |null| iff recovery is not a
        * available.
        */
@@ -167,33 +142,31 @@ export class SettingsLockScreenElement extends SettingsLockScreenElementBase {
     };
   }
 
-  authToken: string|undefined;
+  declare authToken: string|undefined;
 
   // DeepLinkingMixin override
   override supportedSettingIds = new Set<Setting>([
     Setting.kLockScreenV2,
     Setting.kChangeAuthPinV2,
-    Setting.kLockScreenNotification,
     Setting.kDataRecovery,
   ]);
 
-  private fingerprintUnlockEnabled_: boolean;
-  private numFingerprints_: number;
-  private numFingerprintDescription_: string;
-  private lockScreenNotificationsEnabled_: boolean;
-  private lockScreenHideSensitiveNotificationSupported_: boolean;
-  private recovery_: chrome.settingsPrivate.PrefObject|null;
-  private noRecoveryVirtualPref_: chrome.settingsPrivate.PrefObject;
-  private recoveryChangeInProcess_: boolean;
-  private showPasswordSettings_: boolean;
-  private showDisableRecoveryDialog_: boolean;
+  declare private fingerprintUnlockEnabled_: boolean;
+  declare private numFingerprints_: number;
+  declare private numFingerprintDescription_: string;
+  declare private recovery_: chrome.settingsPrivate.PrefObject|null;
+  declare private noRecoveryVirtualPref_: chrome.settingsPrivate.PrefObject;
+  declare private recoveryChangeInProcess_: boolean;
+  declare private showPasswordSettings_: boolean;
+  declare private showDisableRecoveryDialog_: boolean;
   private fingerprintBrowserProxy_: FingerprintBrowserProxy;
-  private deviceAccountManaged_: boolean;
+  declare private deviceAccountManaged_: boolean;
 
   static get observers() {
     return [
       'updateRecoveryState_(authToken)',
       'updatePasswordState_(authToken)',
+      'updateCurrentUnlockMethodLabel_(authToken)',
     ];
   }
 
@@ -353,18 +326,52 @@ export class SettingsLockScreenElement extends SettingsLockScreenElementBase {
   /**
    * Called by chrome when the state of an auth factor changes.
    * */
-  onFactorChanged(factor: AuthFactor): void {
+  onFactorChanged(factor: AuthFactor, _result: ConfigureResult): void {
+    // We want to update the state of the UI regardless of success or failure
+    // which is why we do not use `_result`.
     switch (factor) {
       case AuthFactor.kRecovery:
         this.updateRecoveryState_(this.authToken);
         break;
       case AuthFactor.kGaiaPassword:
       case AuthFactor.kLocalPassword:
-        this.updatePasswordState_(this.authToken);
+      case AuthFactor.kCryptohomePin:
+      case AuthFactor.kCryptohomePinV2:
+        this.updateCurrentUnlockMethodLabel_(this.authToken);
         break;
       default:
         break;
     }
+  }
+
+
+
+  private async updateCurrentUnlockMethodLabel_(authToken: string|undefined):
+      Promise<void> {
+    if (authToken === undefined) {
+      return;
+    }
+
+    const [
+      {configured: hasGaiaPassword},
+      {configured: hasLocalPassword},
+      {configured: hasCryptohomePin},
+      {configured: hasCryptohomePinV2},
+      numFingerprints,
+    ] = await Promise.all([
+      this.authFactorConfig.isConfigured(authToken, AuthFactor.kGaiaPassword),
+      this.authFactorConfig.isConfigured(authToken, AuthFactor.kLocalPassword),
+      this.authFactorConfig.isConfigured(authToken, AuthFactor.kCryptohomePin),
+      this.authFactorConfig.isConfigured(
+          authToken, AuthFactor.kCryptohomePinV2),
+      this.fingerprintBrowserProxy_.getNumFingerprints(),
+    ]);
+
+    const hasPassword = hasGaiaPassword || hasLocalPassword;
+    const hasPin = hasCryptohomePin || hasCryptohomePinV2;
+    const hasFingerprint = numFingerprints > 0;
+
+    this.determineUnlockType(hasPassword, hasPin, hasFingerprint);
   }
 
   /**
@@ -523,8 +530,10 @@ export class SettingsLockScreenElement extends SettingsLockScreenElementBase {
   }
 
   private isLocalPasswordAllowed(): boolean {
-    const allowedLocalAuthFactors = this.getPref(AllowedLocalAuthFactorsPref);
-    const authFactorsSet = new Set(allowedLocalAuthFactors.value);
+    const allowedLocalAuthFactors =
+        this.getPref<AllowedLocalAuthFactors[]>(AllowedLocalAuthFactorsPref)
+            .value;
+    const authFactorsSet = new Set(allowedLocalAuthFactors);
     return authFactorsSet.has(AllowedLocalAuthFactors.ALL) ||
         authFactorsSet.has(AllowedLocalAuthFactors.LOCAL_PASSWORD);
   }

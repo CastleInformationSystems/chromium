@@ -4,6 +4,7 @@
 
 export interface PageElementTypes {
   actuationOnWebSwitch: HTMLInputElement;
+  onboarding: HTMLElement;
   content: HTMLElement;
   status: HTMLElement;
   pageHeader: HTMLElement;
@@ -66,6 +67,7 @@ export interface PageElementTypes {
   attachpanelbn: HTMLButtonElement;
   detachpanelbn: HTMLButtonElement;
   refreshbn: HTMLButtonElement;
+  onboardingbn: HTMLButtonElement;
   navigateWebviewUrl: HTMLInputElement;
   audioCapStop: HTMLButtonElement;
   audioCapStart: HTMLButtonElement;
@@ -73,11 +75,13 @@ export interface PageElementTypes {
   mic: HTMLAudioElement;
   audioDuckingOn: HTMLButtonElement;
   audioDuckingOff: HTMLButtonElement;
-  desktopScreenshot: HTMLButtonElement;
   desktopScreenshotImg: HTMLImageElement;
   desktopScreenshotErrorReason: HTMLSpanElement;
   panelScreenshot: HTMLButtonElement;
   captureRegionBtn: HTMLButtonElement;
+  releaseCaptureRegionHotkey: HTMLButtonElement;
+  deleteCaptureRegion: HTMLInputElement;
+  deleteCaptureRegionBtn: HTMLButtonElement;
   captureRegionResultList: HTMLUListElement;
   createTabInBackground: HTMLInputElement;
   canAttachCheckbox: HTMLInputElement;
@@ -183,11 +187,21 @@ export interface PageElementTypes {
   updateSkillBtn: HTMLButtonElement;
   getSkillBtn: HTMLButtonElement;
   manageSkillsBtn: HTMLButtonElement;
+  browseSkillsBtn: HTMLButtonElement;
   skillsList: HTMLUListElement;
+  getChromeToolsBtn: HTMLButtonElement;
+  toolSelect: HTMLSelectElement;
+  toolArgumentsInput: HTMLTextAreaElement;
+  executeToolBtn: HTMLButtonElement;
+  toolsStatus: HTMLParagraphElement;
+  executeToolResult: HTMLTextAreaElement;
   stressTestEngageBtn: HTMLButtonElement;
   stressTestEngageRetainBtn: HTMLButtonElement;
   invocationLog: HTMLDivElement;
   clearInvocationLog: HTMLButtonElement;
+  counterAbuseShowInterstitial: HTMLInputElement;
+  counterAbuseThreatType: HTMLSelectElement;
+  processCounterAbuseVerdictTestEngageBtn: HTMLButtonElement;
 }
 
 export const $: PageElementTypes = new Proxy({}, {

@@ -35,9 +35,9 @@
 #include "cc/tiles/tile_priority.h"
 #include "cc/trees/damage_reason.h"
 #include "cc/trees/target_property.h"
-#include "cc/trees/tracked_element_bounds.h"
 #include "components/viz/common/quads/shared_quad_state.h"
 #include "components/viz/common/surfaces/region_capture_bounds.h"
+#include "components/viz/common/surfaces/tracked_element_rects.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/gfx/display_color_spaces.h"
 #include "ui/gfx/geometry/point3_f.h"
@@ -151,6 +151,10 @@ class CC_EXPORT LayerImpl {
                            AppendQuadsData* append_quads_data) {}
   virtual void DidDraw(viz::ClientResourceProvider* resource_provider) {}
 
+  virtual bool HasMissingTiles() const;
+
+  virtual bool ComputeCheckerboardedNeedsRecord();
+
   // Verify that the resource ids in the quad are valid.
   void ValidateQuadResources(viz::DrawQuad* quad) const {
 #if DCHECK_IS_ON()
@@ -221,6 +225,18 @@ class CC_EXPORT LayerImpl {
   gfx::Transform DrawTransform() const;
   gfx::Transform ScreenSpaceTransform() const;
 
+  // Returns the visible rect of this layer in layer space.
+  //
+  // Use VisibleLayerRect() when querying the visible rect of a layer that may
+  // not draw content or contribute to a drawn render surface (e.g., a layer
+  // containing tracked element rects, selection handles, or region capture
+  // bounds).
+  //
+  // If `contributes_to_drawn_render_surface()` is true, this returns the cached
+  // `draw_properties().visible_layer_rect`. Otherwise, it dynamically computes
+  // the visible rect on demand using property trees.
+  gfx::Rect VisibleLayerRect() const;
+
   // Setter for draw_properties_.
   void SetVisibleLayerRectForTesting(const gfx::Rect& visible_rect) {
     draw_properties_.visible_layer_rect = visible_rect;
@@ -236,6 +252,12 @@ class CC_EXPORT LayerImpl {
   gfx::Rect visible_drawable_content_rect() const {
     return draw_properties_.visible_drawable_content_rect;
   }
+  // Shortcut accessor for draw_properties_.visible_layer_rect.
+  //
+  // WARNING: This returns the cached value computed during
+  // UpdateDrawProperties(). If `contributes_to_drawn_render_surface()` is
+  // false, this cached rect is NOT updated and will remain empty. When querying
+  // a layer that may not draw content, use VisibleLayerRect() instead.
   gfx::Rect visible_layer_rect() const {
     return draw_properties_.visible_layer_rect;
   }
@@ -267,11 +289,12 @@ class CC_EXPORT LayerImpl {
     // The bounds of elements marked for potential region capture, stored in
     // the coordinate space of this layer.
     viz::RegionCaptureBounds capture_bounds;
-    TrackedElementBounds tracked_element_bounds;
+    viz::TrackedElementRects tracked_element_rects;
 
     Region main_thread_scroll_hit_test_region;
     std::vector<ScrollHitTestRect> non_composited_scroll_hit_test_rects;
     Region wheel_event_handler_region;
+    ElementId canvas_drawable_id;
     PaintFlags::FilterQuality filter_quality = PaintFlags::FilterQuality::kLow;
     PaintFlags::DynamicRangeLimitMixture dynamic_range_limit{
         PaintFlags::DynamicRangeLimit::kHigh};
@@ -333,10 +356,16 @@ class CC_EXPORT LayerImpl {
     return rare_properties_ ? &rare_properties_->capture_bounds : nullptr;
   }
 
-  void SetTrackedElementBounds(TrackedElementBounds bounds);
-  const TrackedElementBounds* tracked_element_bounds() const {
-    return rare_properties_ ? &rare_properties_->tracked_element_bounds
+  void SetTrackedElementRects(viz::TrackedElementRects rects);
+  const viz::TrackedElementRects* tracked_element_rects() const {
+    return rare_properties_ ? &rare_properties_->tracked_element_rects
                             : nullptr;
+  }
+
+  void SetCanvasDrawableId(ElementId id);
+  ElementId canvas_drawable_id() const {
+    return rare_properties_ ? rare_properties_->canvas_drawable_id
+                            : ElementId();
   }
 
   // Set or get the region that contains wheel event handler.
@@ -414,7 +443,11 @@ class CC_EXPORT LayerImpl {
 
   virtual std::unique_ptr<LayerImpl> CreateLayerImpl(
       LayerTreeImpl* tree_impl) const;
-  virtual void PushPropertiesTo(LayerImpl* layer);
+  // Non-destructive and can be called repeatedly with different `layer` args.
+  virtual void CopyPropertiesTo(LayerImpl* layer) const;
+  // May changed state on `this`. This does the same thing as CopyPropertiesTo
+  // and additionally destructively moves non-copied bits of state.
+  virtual void MovePropertiesToActiveLayer(LayerImpl* active_layer);
 
   // Internal to property tree construction (which only happens in tests on a
   // LayerImpl tree. See Layer::IsSnappedToPixelGridInTarget() for explanation,
@@ -438,6 +471,7 @@ class CC_EXPORT LayerImpl {
   // pending tree while syncing layers from main thread, or when we recompute
   // visible layer properties on the pending tree.
   void SetNeedsPushProperties(uint8_t changed_props = kChangedGeneralProperty);
+  bool needs_push_properties() const { return needs_push_properties_; }
 
   virtual void RunMicroBenchmark(MicroBenchmarkImpl* benchmark);
 
@@ -518,13 +552,14 @@ class CC_EXPORT LayerImpl {
 
   std::string DebugName() const;
 
-  virtual gfx::ContentColorUsage GetContentColorUsage() const;
-
   virtual void NotifyKnownResourceIdsBeforeAppendQuads(
       const base::flat_set<viz::ViewTransitionElementResourceId>&
           known_resource_ids) {}
 
   virtual viz::ViewTransitionElementResourceId ViewTransitionResourceId() const;
+
+  // Returns true if this layer is part of an unbounded element.
+  bool IsUnboundedMember() const;
 
   virtual void SetInInvisibleLayerTree() {}
 
@@ -557,13 +592,13 @@ class CC_EXPORT LayerImpl {
                              AppendQuadsData* append_quads_data,
                              SkColor4f color,
                              float width) const;
+  gfx::Transform GetScaledDrawTransform(float layer_to_content_scale) const;
 
   static float GetPreferredRasterScale(
       gfx::Vector2dF raster_space_scale_factor);
 
  private:
   void ValidateQuadResourcesInternal(viz::DrawQuad* quad) const;
-  gfx::Transform GetScaledDrawTransform(float layer_to_content_scale) const;
 
   const int layer_id_;
   const raw_ptr<LayerTreeImpl> layer_tree_impl_;

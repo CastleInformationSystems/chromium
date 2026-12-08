@@ -6,22 +6,15 @@
 
 #import <Foundation/Foundation.h>
 
-#import "base/strings/sys_string_conversions.h"
-#import "net/base/apple/url_conversions.h"
-#import "net/http/http_request_headers.h"
+#pragma mark - GaiaAuthFetcherIOSBridge::Delegate
 
-#pragma mark - GaiaAuthFetcherIOSBridge::GaiaAuthFetcherIOSBridgeDelegate
+GaiaAuthFetcherIOSBridge::Delegate::Delegate() {}
 
-GaiaAuthFetcherIOSBridge::GaiaAuthFetcherIOSBridgeDelegate::
-    GaiaAuthFetcherIOSBridgeDelegate() {}
-
-GaiaAuthFetcherIOSBridge::GaiaAuthFetcherIOSBridgeDelegate::
-    ~GaiaAuthFetcherIOSBridgeDelegate() {}
+GaiaAuthFetcherIOSBridge::Delegate::~Delegate() {}
 
 #pragma mark - GaiaAuthFetcherIOSBridge
 
-GaiaAuthFetcherIOSBridge::GaiaAuthFetcherIOSBridge(
-    GaiaAuthFetcherIOSBridgeDelegate* delegate)
+GaiaAuthFetcherIOSBridge::GaiaAuthFetcherIOSBridge(Delegate* delegate)
     : delegate_(delegate) {}
 
 GaiaAuthFetcherIOSBridge::~GaiaAuthFetcherIOSBridge() {}

@@ -12,19 +12,22 @@
 #include "base/check.h"
 #include "base/check_deref.h"
 #include "base/run_loop.h"
-#include "base/test/with_feature_override.h"
+#include "base/scoped_observation.h"
 #include "base/values.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
-#include "chrome/test/base/in_process_browser_test.h"
+#include "chrome/test/base/platform_browser_test.h"
 #include "components/prefs/pref_service.h"
 #include "components/regional_capabilities/regional_capabilities_switches.h"
 #include "components/regional_capabilities/regional_capabilities_utils.h"
 #include "components/search_engines/default_search_manager.h"
+#include "components/search_engines/search_engines_pref_names.h"
+#include "components/search_engines/search_engines_switches.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_data_util.h"
 #include "components/search_engines/template_url_prepopulate_data.h"
 #include "components/search_engines/template_url_service.h"
+#include "components/search_engines/template_url_service_observer.h"
 #include "components/search_engines/template_url_starter_pack_data.h"
 #include "content/public/test/browser_test.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -94,8 +97,8 @@ const PrepopulatedEngine android_codesearch_next = {
 };
 
 using RegionalAndNonRegionalEngines =
-    std::pair<std::vector<const PrepopulatedEngine*>,
-              std::vector<const PrepopulatedEngine*>>;
+    std::pair<std::vector<raw_ptr<const PrepopulatedEngine>>,
+              std::vector<raw_ptr<const PrepopulatedEngine>>>;
 
 // Sample set of prepopulated engines. This version is the basic,
 // pre-migration one: android search in the current region, and chrome and
@@ -142,6 +145,7 @@ struct SearchProviderSummary {
   std::optional<bool> is_default;
   std::optional<std::string> search_url;
   std::optional<std::u16string> name;
+  std::optional<bool> created_by_regulatory_program;
 
   bool operator==(const SearchProviderSummary& other) const {
     if (id != other.id || keyword != other.keyword) {
@@ -162,6 +166,12 @@ struct SearchProviderSummary {
       return false;
     }
 
+    if (created_by_regulatory_program.has_value() &&
+        other.created_by_regulatory_program.has_value() &&
+        created_by_regulatory_program != other.created_by_regulatory_program) {
+      return false;
+    }
+
     return true;
   }
 };
@@ -172,7 +182,7 @@ std::ostream& operator<<(std::ostream& os,
   os << "{ id: " << summary.id << ", keyword: " << summary.keyword;
   if (summary.is_default.has_value()) {
     os << ", is_default: " << (*summary.is_default ? "true" : "false");
-  };
+  }
   if (summary.search_url.has_value()) {
     os << ", search_url: "
        << (summary.search_url == TemplateURLPrepopulateData::google.search_url
@@ -183,6 +193,10 @@ std::ostream& operator<<(std::ostream& os,
   }
   if (summary.name.has_value()) {
     os << ", name: " << *summary.name;
+  }
+  if (summary.created_by_regulatory_program.has_value()) {
+    os << ", created_by_regulatory_program: "
+       << (*summary.created_by_regulatory_program ? "true" : "false");
   }
   os << " }";
   return os;
@@ -199,6 +213,28 @@ std::ostream& operator<<(std::ostream& os,
   (*os) << "}";
 }
 
+class TemplateURLServiceChangedOnceObserver
+    : public TemplateURLServiceObserver {
+ public:
+  TemplateURLServiceChangedOnceObserver(TemplateURLService* service,
+                                        base::OnceClosure closure)
+      : closure_(std::move(closure)) {
+    CHECK(closure_);
+    observation_.Observe(service);
+  }
+
+  void OnTemplateURLServiceChanged() override {
+    std::move(closure_).Run();
+    observation_.Reset();
+  }
+
+ private:
+  base::OnceClosure closure_;
+  base::ScopedObservation<TemplateURLService,
+                          TemplateURLServiceChangedOnceObserver>
+      observation_{this};
+};
+
 // Tests related to Prepopulated engine migration.
 //
 // Assuming we have regional lists like
@@ -209,20 +245,29 @@ std::ostream& operator<<(std::ostream& os,
 // runs where we might be using one set or the other, to represent changing
 // regions or the application of a client update that changes the built-in set.
 class PrepopulatedEnginesMigrationBrowserTestBase
-    : public InProcessBrowserTest,
-      public base::test::WithFeatureOverride {
+    : public PlatformBrowserTest,
+      public testing::WithParamInterface<bool> {
  protected:
   explicit PrepopulatedEnginesMigrationBrowserTestBase(
-      std::vector<RegionalAndNonRegionalEngines> engine_set_load_order)
-      : base::test::WithFeatureOverride(
-            switches::kPrepopulatedEnginesMigration) {
+      std::vector<RegionalAndNonRegionalEngines> engine_set_load_order) {
+    if (GetParam()) {
+      scoped_feature_list_.InitWithFeatures(
+          {switches::kPrepopulatedEnginesMigration,
+           switches::kApplySearchEngineTypeMigration},
+          {});
+    } else {
+      scoped_feature_list_.InitWithFeatures(
+          {}, {switches::kPrepopulatedEnginesMigration,
+               switches::kApplySearchEngineTypeMigration});
+    }
+
     // GetTestPreCount() returns 0, 1, 2 respectively for Foo, PRE_Foo,
     // PRE_PRE_Foo. Here we flip the queried index so that we can list the
     // engine sets in the intuitive order (i.e. {first, second, third}) in the
     // constructor.
-    int set_to_load_index =
+    size_t set_to_load_index =
         engine_set_load_order.size() - 1 - GetTestPreCount();
-    CHECK_GE(set_to_load_index, 0);
+    CHECK_GE(set_to_load_index, 0u);
     CHECK_LT(set_to_load_index, engine_set_load_order.size());
     active_engines_config_ = engine_set_load_order[set_to_load_index];
 
@@ -235,18 +280,19 @@ class PrepopulatedEnginesMigrationBrowserTestBase
             active_engines_config_.first, active_engines_config_.second));
   }
 
+  bool IsParamFeatureEnabled() const { return GetParam(); }
+
   void SetUpOnMainThread() override {
-    InProcessBrowserTest::SetUpOnMainThread();
+    PlatformBrowserTest::SetUpOnMainThread();
     WaitForTemplateURLServiceLoad();
   }
 
   TemplateURLService& template_url_service() {
-    return CHECK_DEREF(
-        TemplateURLServiceFactory::GetForProfile(browser()->profile()));
+    return CHECK_DEREF(TemplateURLServiceFactory::GetForProfile(GetProfile()));
   }
 
-  PrefService& profile_prefs() {
-    return CHECK_DEREF(browser()->profile()->GetPrefs());
+  const PrefService& profile_prefs() {
+    return CHECK_DEREF(GetProfile()->GetPrefs());
   }
 
   void WaitForTemplateURLServiceLoad() {
@@ -258,6 +304,31 @@ class PrepopulatedEnginesMigrationBrowserTestBase
     }
     ASSERT_TRUE(template_url_service().loaded());
   }
+
+#if BUILDFLAG(IS_ANDROID)
+  void SetDeviceChoice(std::u16string keyword,
+                       std::u16string name,
+                       std::string search_url) {
+    TemplateURLData data = template_url_service().CreatePlayAPITemplateURLData(
+        keyword, name, search_url,
+        /*suggest_url=*/"",
+        /*favicon_url=*/"",
+        /*new_tab_url=*/"",
+        /*image_url=*/"",
+        /*image_url_post_params=*/"",
+        /*image_translate_url=*/"",
+        /*image_translate_source_language_param_key=*/"",
+        /*image_translate_target_language_param_key=*/"");
+
+    base::RunLoop run_loop;
+    TemplateURLServiceChangedOnceObserver changed_once_observer(
+        &template_url_service(), run_loop.QuitClosure());
+
+    ASSERT_TRUE(template_url_service().ResetPlayAPISearchEngine(data));
+
+    run_loop.Run();
+  }
+#endif
 
   std::vector<SearchProviderSummary> GetServiceSearchProviders() {
     std::vector<SearchProviderSummary> actuals;
@@ -279,6 +350,7 @@ class PrepopulatedEnginesMigrationBrowserTestBase
           .is_default = turl.get() == dse,
           .search_url = turl->url(),
           .name = turl->short_name(),
+          .created_by_regulatory_program = turl->CreatedByRegulatoryProgram(),
       });
     }
     return actuals;
@@ -287,12 +359,12 @@ class PrepopulatedEnginesMigrationBrowserTestBase
   SearchProviderSummary GetSearchProviderFromPrefs(std::string_view pref_name) {
     std::unique_ptr<TemplateURLData> turl_data =
         TemplateURLDataFromDictionary(profile_prefs().GetDict(pref_name));
-    CHECK(turl_data);
-    return {
+    return turl_data ? SearchProviderSummary{
         .id = turl_data->prepopulate_id,
         .keyword = turl_data->keyword(),
         .search_url = turl_data->url(),
-    };
+        .created_by_regulatory_program = turl_data->CreatedByRegulatoryProgram(),
+    } : SearchProviderSummary{};
   }
 
  protected:
@@ -385,6 +457,70 @@ IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesMigrationBrowserTest, Dse) {
       (SearchProviderSummary{IsParamFeatureEnabled() ? new_id : generic_id,
                              android_codesearch.keyword}));
 }
+
+#if BUILDFLAG(IS_ANDROID)
+IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesMigrationBrowserTest,
+                       PRE_AndroidEeaDse) {
+  ASSERT_EQ(active_engines_config_, android_region_engines);
+
+  SetDeviceChoice(android_keyword, android_codesearch.name,
+                  android_codesearch.search_url);
+
+  std::vector<SearchProviderSummary> expectations = {
+      {google.id, google.keyword, false},
+      {bing.id, bing.keyword, false},
+      {.id = generic_id,
+       .keyword = android_keyword,
+       .is_default = false,
+       .created_by_regulatory_program = false},
+      {.id = generic_id,
+       .keyword = android_keyword,
+       .is_default = true,
+       .created_by_regulatory_program = true},
+  };
+  EXPECT_THAT(GetServiceSearchProviders(), ElementsAreArray(expectations));
+
+  EXPECT_EQ(GetSearchProviderFromPrefs(
+                DefaultSearchManager::kDefaultSearchProviderDataPrefName),
+            (SearchProviderSummary{.id = generic_id,
+                                   .keyword = android_codesearch.keyword,
+                                   .created_by_regulatory_program = true}));
+  EXPECT_EQ(
+      GetSearchProviderFromPrefs(
+          DefaultSearchManager::kMirroredDefaultSearchProviderDataPrefName),
+      (SearchProviderSummary{.id = generic_id,
+                             .keyword = android_codesearch.keyword,
+                             .created_by_regulatory_program = true}));
+}
+IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesMigrationBrowserTest, AndroidEeaDse) {
+  ASSERT_EQ(active_engines_config_, android_migrated_region_engines);
+
+  std::vector<SearchProviderSummary> expectations{
+      {google.id, google.keyword, false},
+      {bing.id, bing.keyword, false},
+      {.id = IsParamFeatureEnabled() ? new_id : generic_id,
+       .keyword = android_keyword,
+       .is_default = true,
+       .created_by_regulatory_program = true}};
+  EXPECT_THAT(GetServiceSearchProviders(), ElementsAreArray(expectations));
+
+  // .
+  EXPECT_EQ(GetSearchProviderFromPrefs(
+                DefaultSearchManager::kDefaultSearchProviderDataPrefName),
+            (SearchProviderSummary{
+                .id = IsParamFeatureEnabled() ? new_id : generic_id,
+                .keyword = android_codesearch.keyword,
+                .created_by_regulatory_program = true}))
+      << "When migrating, the prefs should be updated to refer to the new ID";
+  EXPECT_EQ(
+      GetSearchProviderFromPrefs(
+          DefaultSearchManager::kMirroredDefaultSearchProviderDataPrefName),
+      (SearchProviderSummary{
+          .id = IsParamFeatureEnabled() ? new_id : generic_id,
+          .keyword = android_codesearch.keyword,
+          .created_by_regulatory_program = true}));
+}
+#endif
 
 // -- UserModified ------------------------------------------------------------
 
@@ -525,18 +661,90 @@ IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesCrossRegionMigrationBrowserTest,
       {IsParamFeatureEnabled() ? new_id : generic_id, android_keyword, true}};
   EXPECT_THAT(GetServiceSearchProviders(), ElementsAreArray(expectations));
 
-  // When migrating, the prefs are updated to refer to the new ID.
   EXPECT_EQ(
       GetSearchProviderFromPrefs(
           DefaultSearchManager::kDefaultSearchProviderDataPrefName),
       (SearchProviderSummary{IsParamFeatureEnabled() ? new_id : generic_id,
-                             android_codesearch.keyword}));
+                             android_codesearch.keyword}))
+      << "When migrating, the prefs should be updated to refer to the new ID.";
   EXPECT_EQ(
       GetSearchProviderFromPrefs(
           DefaultSearchManager::kMirroredDefaultSearchProviderDataPrefName),
       (SearchProviderSummary{IsParamFeatureEnabled() ? new_id : generic_id,
                              android_codesearch.keyword}));
 }
+
+#if BUILDFLAG(IS_ANDROID)
+IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesCrossRegionMigrationBrowserTest,
+                       PRE_PRE_AndroidEeaDse) {
+  ASSERT_EQ(active_engines_config_, android_region_engines);
+
+  SetDeviceChoice(android_keyword, android_codesearch.name,
+                  android_codesearch.search_url);
+
+  std::vector<SearchProviderSummary> expectations = {
+      {google.id, google.keyword, false},
+      {bing.id, bing.keyword, false},
+      {.id = generic_id,
+       .keyword = android_keyword,
+       .is_default = false,
+       .created_by_regulatory_program = false},
+      {.id = generic_id,
+       .keyword = android_keyword,
+       .is_default = true,
+       .created_by_regulatory_program = true},
+  };
+  EXPECT_THAT(GetServiceSearchProviders(), ElementsAreArray(expectations));
+
+  EXPECT_EQ(GetSearchProviderFromPrefs(
+                DefaultSearchManager::kDefaultSearchProviderDataPrefName),
+            (SearchProviderSummary{.id = generic_id,
+                                   .keyword = android_codesearch.keyword,
+                                   .created_by_regulatory_program = true}));
+}
+IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesCrossRegionMigrationBrowserTest,
+                       PRE_AndroidEeaDse) {
+  ASSERT_EQ(active_engines_config_, chrome_region_engines);
+
+  std::vector<SearchProviderSummary> expectations = {
+      {google.id, google.keyword, false},
+      {bing.id, bing.keyword, false},
+      {.id = generic_id,
+       .keyword = android_keyword,
+       .is_default = true,
+       .created_by_regulatory_program = true},
+  };
+
+  EXPECT_THAT(GetServiceSearchProviders(), ElementsAreArray(expectations));
+
+  EXPECT_EQ(GetSearchProviderFromPrefs(
+                DefaultSearchManager::kDefaultSearchProviderDataPrefName),
+            (SearchProviderSummary{.id = generic_id,
+                                   .keyword = android_codesearch.keyword,
+                                   .created_by_regulatory_program = true}));
+}
+IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesCrossRegionMigrationBrowserTest,
+                       AndroidEeaDse) {
+  ASSERT_EQ(active_engines_config_, android_migrated_region_engines);
+
+  std::vector<SearchProviderSummary> expectations{
+      {google.id, google.keyword, false},
+      {bing.id, bing.keyword, false},
+      {.id = IsParamFeatureEnabled() ? new_id : generic_id,
+       .keyword = android_keyword,
+       .is_default = true,
+       .created_by_regulatory_program = true}};
+  EXPECT_THAT(GetServiceSearchProviders(), ElementsAreArray(expectations));
+
+  // When migrating, the prefs are updated to refer to the new ID.
+  EXPECT_EQ(GetSearchProviderFromPrefs(
+                DefaultSearchManager::kDefaultSearchProviderDataPrefName),
+            (SearchProviderSummary{
+                .id = IsParamFeatureEnabled() ? new_id : generic_id,
+                .keyword = android_codesearch.keyword,
+                .created_by_regulatory_program = true}));
+}
+#endif
 
 // -- CrossRegion No Migration ------------------------------------------------
 // Starts from a definition of the engine that is not targeted from migration,
@@ -545,21 +753,21 @@ IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesCrossRegionMigrationBrowserTest,
 // PRE_1: uses android_region_engines, simulating a region switch
 // PRE_0: uses android_migrated_region_engines, triggering the migration
 
-class PrepopulatedEnginesXRegionNoMigrationBrowserTest
+class PrepopulatedEnginesCrossRegionNoMigrationBrowserTest
     : public PrepopulatedEnginesMigrationBrowserTestBase {
  protected:
-  PrepopulatedEnginesXRegionNoMigrationBrowserTest()
+  PrepopulatedEnginesCrossRegionNoMigrationBrowserTest()
       : PrepopulatedEnginesMigrationBrowserTestBase(
             {chrome_region_engines, android_region_engines,
              android_migrated_region_engines}) {}
 };
 
 INSTANTIATE_TEST_SUITE_P(,
-                         PrepopulatedEnginesXRegionNoMigrationBrowserTest,
+                         PrepopulatedEnginesCrossRegionNoMigrationBrowserTest,
                          testing::Bool(),  // Feature states
                          &ParamToTestSuffix);
 
-IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesXRegionNoMigrationBrowserTest,
+IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesCrossRegionNoMigrationBrowserTest,
                        PRE_PRE_Dse) {
   ASSERT_EQ(active_engines_config_, chrome_region_engines);
 
@@ -580,7 +788,7 @@ IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesXRegionNoMigrationBrowserTest,
           DefaultSearchManager::kMirroredDefaultSearchProviderDataPrefName),
       expectations[2]);
 }
-IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesXRegionNoMigrationBrowserTest,
+IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesCrossRegionNoMigrationBrowserTest,
                        PRE_Dse) {
   ASSERT_EQ(active_engines_config_, android_region_engines);
 
@@ -601,7 +809,8 @@ IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesXRegionNoMigrationBrowserTest,
           DefaultSearchManager::kMirroredDefaultSearchProviderDataPrefName),
       (SearchProviderSummary{generic_id, chrome_codesearch.keyword}));
 }
-IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesXRegionNoMigrationBrowserTest, Dse) {
+IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesCrossRegionNoMigrationBrowserTest,
+                       Dse) {
   ASSERT_EQ(active_engines_config_, android_migrated_region_engines);
 
   std::vector<SearchProviderSummary> expectations;
@@ -843,6 +1052,7 @@ IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesExtendedCrossRegionsBrowserTest,
 
 // -- Extended Cross-Region Migration : DSE with user modifications -----------
 
+// Regression test for https://crbug.com/480071119.
 IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesExtendedCrossRegionsBrowserTest,
                        PRE_PRE_PRE_PRE_PRE_UserModifiedDse) {
   // Sets up the environment, customising `android_codesearch` and setting it as
@@ -867,37 +1077,32 @@ IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesExtendedCrossRegionsBrowserTest,
        u"Searchy Search"}};
   EXPECT_THAT(GetServiceSearchProviders(), ElementsAreArray(expectations));
 
-  // TODO(crbug.com/480071119): Prefs match the state of the engine when it was
-  // set as DSE, do not take the changes since into account.
   EXPECT_EQ(GetSearchProviderFromPrefs(
                 DefaultSearchManager::kDefaultSearchProviderDataPrefName),
             (SearchProviderSummary{.id = generic_id,
                                    .keyword = custom_keyword,
-                                   .name = android_codesearch.name}));
+                                   .name = u"Searchy Search"}));
   EXPECT_EQ(
       GetSearchProviderFromPrefs(
           DefaultSearchManager::kMirroredDefaultSearchProviderDataPrefName),
       (SearchProviderSummary{.id = generic_id,
                              .keyword = custom_keyword,
-                             .name = android_codesearch.name}));
+                             .search_url = android_codesearch.search_url,
+                             .name = u"Searchy Search"}));
 }
 
 IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesExtendedCrossRegionsBrowserTest,
                        PRE_PRE_PRE_PRE_UserModifiedDse) {
-  // The region changed from the "android" one to the "chrome" one. The DSE
-  // changes to be the "chrome" codesearch variant but keeps the
-  // "android"-specific name. This issue persists throughout the test, see
-  // crbug.com/480071119.
   ASSERT_EQ(active_engines_config_, chrome_region_engines);
 
   std::vector<SearchProviderSummary> expectations = {
       {google.id, google.keyword, false},
       {bing.id, bing.keyword, false},
       // Since the keyword was changed, the entry is not `safe_for_autoreplace`
-      // anymore. So the name of the android variant is being applied to the
-      // chrome variant.
+      // anymore. So the variant is switched to the "chrome" one, but keeping
+      // the custom name.
       {generic_id, custom_keyword, true, chrome_codesearch.search_url,
-       android_codesearch.name}};
+       u"Searchy Search"}};
 
   EXPECT_THAT(GetServiceSearchProviders(), ElementsAreArray(expectations));
 
@@ -905,7 +1110,8 @@ IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesExtendedCrossRegionsBrowserTest,
                 DefaultSearchManager::kDefaultSearchProviderDataPrefName),
             (SearchProviderSummary{.id = generic_id,
                                    .keyword = custom_keyword,
-                                   .name = android_codesearch.name}));
+                                   .search_url = android_codesearch.search_url,
+                                   .name = u"Searchy Search"}));
 }
 
 IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesExtendedCrossRegionsBrowserTest,
@@ -913,37 +1119,14 @@ IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesExtendedCrossRegionsBrowserTest,
   // The region changed from the "chrome" one to the "android" one, and it also
   // changes to the data set that includes the migration. The DSE changes to be
   // the "android" codesearch variant.When the feature is
-  // enabled it gets the new ID, but the migration causes another entry matching
-  // the regional "chrome" search to be added, but with
-  // the user modifications normally associated with the DSE.
-  // be also added.
-  // TODO(crbug.com/446637115): Fix the propagation of user changes to the wrong
-  // engine.
+  // enabled it gets the new ID.
   ASSERT_EQ(active_engines_config_, android_migrated_region_engines);
 
   std::vector<SearchProviderSummary> expectations = {
       {google.id, google.keyword, false},
       {bing.id, bing.keyword, false},
-  };
-  if (IsParamFeatureEnabled()) {
-    // Engine migrated from keyword DB and merged with
-    // `android_codesearch_migrating` without migration, since the URLs don't
-    // match.
-    expectations.push_back({generic_id, custom_keyword, false,
-                            chrome_codesearch.search_url,
-                            android_codesearch.name});
-    // DSE reconciled from prefs with `android_codesearch_migrating` and
-    // migrated since the URLs match.
-    expectations.push_back({new_id, custom_keyword, true,
-                            android_codesearch.search_url,
-                            android_codesearch.name});
-  } else {
-    // TODO(crbug.com/480071119): Avoid freezing both keyword and name when only
-    // one is changed, which leads to wrong name and URLs associations.
-    expectations.push_back({generic_id, custom_keyword, true,
-                            android_codesearch.search_url,
-                            android_codesearch.name});
-  }
+      {IsParamFeatureEnabled() ? new_id : generic_id, custom_keyword, true,
+       android_codesearch.search_url, u"Searchy Search"}};
 
   EXPECT_THAT(GetServiceSearchProviders(), ElementsAreArray(expectations));
 
@@ -952,7 +1135,8 @@ IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesExtendedCrossRegionsBrowserTest,
             (SearchProviderSummary{
                 .id = IsParamFeatureEnabled() ? new_id : generic_id,
                 .keyword = custom_keyword,
-                .name = android_codesearch.name}));
+                .search_url = android_codesearch.search_url,
+                .name = u"Searchy Search"}));
 }
 
 IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesExtendedCrossRegionsBrowserTest,
@@ -964,24 +1148,8 @@ IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesExtendedCrossRegionsBrowserTest,
   std::vector<SearchProviderSummary> expectations = {
       {google.id, google.keyword, false},
       {bing.id, bing.keyword, false},
-  };
-  if (IsParamFeatureEnabled()) {
-    // [crbug.com/446637115 TDD] Bug: Inconsistent data.
-
-    // Engine from keywords DB kept because it's not `safe_for_autoreplace`.
-    expectations.push_back({generic_id, custom_keyword, false,
-                            chrome_codesearch.search_url,
-                            android_codesearch.name});
-
-    // DSE reconciled from prefs with `android_codesearch_next`
-    expectations.push_back({new_id, custom_keyword, true,
-                            android_codesearch.search_url,
-                            android_codesearch.name});
-  } else {
-    expectations.push_back({generic_id, custom_keyword, true,
-                            android_codesearch.search_url,
-                            android_codesearch.name});
-  }
+      {IsParamFeatureEnabled() ? new_id : generic_id, custom_keyword, true,
+       android_codesearch.search_url, u"Searchy Search"}};
 
   EXPECT_THAT(GetServiceSearchProviders(), ElementsAreArray(expectations));
 
@@ -990,15 +1158,15 @@ IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesExtendedCrossRegionsBrowserTest,
             (SearchProviderSummary{
                 .id = IsParamFeatureEnabled() ? new_id : generic_id,
                 .keyword = custom_keyword,
-                .name = android_codesearch.name}));
+                .name = u"Searchy Search"}));
 }
 
 IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesExtendedCrossRegionsBrowserTest,
                        PRE_UserModifiedDse) {
   // The region changed from the post-migration "android" one to the "chrome"
-  // one. The DSE is switched back to "chrome" codesearch, even when the feature
-  // was enabled, but an entry associated with the new, modified ID is
-  // preserved.
+  // one. When the feature is enabled, the "android" variant stays DSE while
+  // an entry associated with the regional "chrome" variant is added, instead of
+  // replacing the DSE.
   ASSERT_EQ(active_engines_config_, chrome_migrated_region_engines);
 
   std::vector<SearchProviderSummary> expectations = {
@@ -1007,22 +1175,18 @@ IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesExtendedCrossRegionsBrowserTest,
   };
 
   if (IsParamFeatureEnabled()) {
-    // [crbug.com/446637115 TDD] Bug: Inconsistent data.
-
-    // Engine migrated from keyword DB and merged with `chrome_codesearch`, but
-    // keeping the user-modifiable properties since it's marked
-    // `safe_for_autoreplace`.
-    expectations.push_back({generic_id, custom_keyword, false,
-                            chrome_codesearch.search_url,
-                            android_codesearch_next.name});
     // DSE reconciled from prefs with `android_codesearch_next`
     expectations.push_back({new_id, custom_keyword, true,
                             android_codesearch_next.search_url,
-                            android_codesearch_next.name});
+                            u"Searchy Search"});
+
+    // New engine from prepopulated entries
+    expectations.push_back({generic_id, chrome_codesearch.keyword, false,
+                            chrome_codesearch.search_url,
+                            chrome_codesearch.name});
   } else {
     expectations.push_back({generic_id, custom_keyword, true,
-                            chrome_codesearch.search_url,
-                            android_codesearch.name});
+                            chrome_codesearch.search_url, u"Searchy Search"});
   }
 
   EXPECT_THAT(GetServiceSearchProviders(), ElementsAreArray(expectations));
@@ -1032,38 +1196,20 @@ IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesExtendedCrossRegionsBrowserTest,
             (SearchProviderSummary{
                 .id = IsParamFeatureEnabled() ? new_id : generic_id,
                 .keyword = custom_keyword,
-                .name = android_codesearch.name}));
+                .name = u"Searchy Search"}));
 }
 
 IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesExtendedCrossRegionsBrowserTest,
                        UserModifiedDse) {
   // The region changed from the post-migration "chrome" one to the "android"
-  // one, and the DSE is switched back to "android". Slight variation from the
-  // similar transition made previously, the DSE is the second of the duplicated
-  // entries now.
+  // one, and the DSE is switched back to "android".
   ASSERT_EQ(active_engines_config_, android_migrated_region_engines);
 
   std::vector<SearchProviderSummary> expectations = {
       {google.id, google.keyword, false},
       {bing.id, bing.keyword, false},
-  };
-  if (IsParamFeatureEnabled()) {
-    // [crbug.com/446637115 TDD] Bug: Inconsistent data.
-
-    // Engine from keywords DB kept because it's not `safe_for_autoreplace`.
-    expectations.push_back({generic_id, custom_keyword, false,
-                            chrome_codesearch.search_url,
-                            android_codesearch_next.name});
-    // DSE reconciled from prefs with `android_codesearch_next`
-    expectations.push_back({new_id, custom_keyword, true,
-                            android_codesearch_next.search_url,
-                            android_codesearch_next.name});
-
-  } else {
-    expectations.push_back({generic_id, custom_keyword, true,
-                            android_codesearch_migrating.search_url,
-                            android_codesearch_migrating.name});
-  }
+      {IsParamFeatureEnabled() ? new_id : generic_id, custom_keyword, true,
+       android_codesearch.search_url, u"Searchy Search"}};
 
   EXPECT_THAT(GetServiceSearchProviders(), ElementsAreArray(expectations));
 
@@ -1072,7 +1218,76 @@ IN_PROC_BROWSER_TEST_P(PrepopulatedEnginesExtendedCrossRegionsBrowserTest,
             (SearchProviderSummary{
                 .id = IsParamFeatureEnabled() ? new_id : generic_id,
                 .keyword = custom_keyword,
-                .name = android_codesearch.name}));
+                .name = u"Searchy Search"}));
+}
+
+// -- Prepopulated Engines interactions with Search Provider Overrides --------
+
+class PrepopulatedEnginesOverridesBrowserTest : public PlatformBrowserTest {
+ protected:
+  PrepopulatedEnginesOverridesBrowserTest() {
+    if (GetTestPreCount() > 0) {
+      // Feature is disabled in PRE_ step.
+      feature_list_.InitAndDisableFeature(
+          switches::kIgnoreSearchProviderOverrides);
+    } else {
+      // Feature is enabled in the main step.
+      feature_list_.InitAndEnableFeature(
+          switches::kIgnoreSearchProviderOverrides);
+    }
+  }
+
+  TemplateURLService& template_url_service() {
+    return CHECK_DEREF(TemplateURLServiceFactory::GetForProfile(GetProfile()));
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(PrepopulatedEnginesOverridesBrowserTest,
+                       PRE_OverriddenDseIgnored) {
+  {
+    base::ListValue overrides;
+    // Mandatory properties for search provider overrides
+    // See `TemplateURLDataFromOverrideDictionary`
+    base::DictValue entry;
+    entry.Set("name", u"override");
+    entry.Set("keyword", u"override");
+    entry.Set("search_url", "https://override.com/s?q={searchTerms}");
+    entry.Set("favicon_url", "http://override.com/favicon.ico");
+    entry.Set("encoding", "UTF-8");
+    entry.Set("id", 9999);
+    overrides.Append(std::move(entry));
+
+    PrefService* prefs = GetProfile()->GetPrefs();
+    prefs->SetList(prefs::kSearchProviderOverrides, std::move(overrides));
+    prefs->SetInteger(prefs::kSearchProviderOverridesVersion, 1);
+  }
+
+  // The overridden engine should be available and set as DSE based on the prefs
+  // observer.
+  TemplateURL* override_turl =
+      template_url_service().GetTemplateURLForKeyword(u"override");
+  ASSERT_TRUE(override_turl);
+
+  EXPECT_EQ(template_url_service().GetDefaultSearchProvider(), override_turl);
+  EXPECT_EQ(template_url_service().GetDefaultSearchProvider()->prepopulate_id(),
+            9999);
+}
+
+IN_PROC_BROWSER_TEST_F(PrepopulatedEnginesOverridesBrowserTest,
+                       OverriddenDseIgnored) {
+  // The overridden engine might still be in the keyword map because it's
+  // persisted in the WebData database and we don't automatically purge it.
+  // However, it should NOT be the default search provider anymore because it
+  // should have failed reconciliation and fell back to a default.
+  const TemplateURL* dse = template_url_service().GetDefaultSearchProvider();
+  ASSERT_TRUE(dse);
+  EXPECT_NE(dse->keyword(), u"foo")
+      << "DSE should not be the overridden engine. Current DSE: "
+      << dse->keyword() << " (ID: " << dse->prepopulate_id() << ")";
+  EXPECT_NE(dse->prepopulate_id(), 9999);
 }
 
 }  // namespace

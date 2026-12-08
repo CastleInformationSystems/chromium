@@ -6,17 +6,20 @@
 
 #import <UIKit/UIKit.h>
 
-#import "base/functional/callback_helpers.h"
+#import "base/check.h"
 #import "base/metrics/histogram_functions.h"
+#import "base/not_fatal_until.h"
 #import "base/strings/sys_string_conversions.h"
 #import "components/signin/core/browser/account_reconcilor.h"
 #import "components/signin/ios/browser/account_consistency_service.h"
+#import "components/signin/public/base/consent_level.h"
 #import "components/signin/public/identity_manager/identity_manager.h"
-#import "ios/chrome/browser/authentication/ui_bundled/continuation.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_coordinator.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_utils.h"
+#import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
-#import "ios/chrome/browser/shared/model/profile/features.h"
+#import "ios/chrome/browser/shared/model/browser/browser.h"
+#import "ios/chrome/browser/shared/model/browser/browser_provider_interface.h"
 #import "ios/chrome/browser/shared/model/profile/profile_attributes_storage_ios.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/model/profile/profile_manager_ios.h"
@@ -25,13 +28,11 @@
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/open_new_tab_command.h"
 #import "ios/chrome/browser/shared/public/commands/scene_commands.h"
+#import "ios/chrome/browser/shared/public/commands/scene_sign_in_commands.h"
 #import "ios/chrome/browser/shared/public/commands/settings_commands.h"
-#import "ios/chrome/browser/shared/public/commands/show_signin_command.h"
 #import "ios/chrome/browser/signin/model/account_consistency_service_factory.h"
 #import "ios/chrome/browser/signin/model/account_reconcilor_factory.h"
-#import "ios/chrome/browser/signin/model/chrome_account_manager_service_factory.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
-#import "ios/chrome/browser/tabs/model/tabs_dependency_installer.h"
 #import "ios/chrome/browser/web/model/web_navigation_browser_agent.h"
 #import "ios/web/public/navigation/referrer.h"
 
@@ -45,18 +46,18 @@ AccountConsistencyBrowserAgent::AccountConsistencyBrowserAgent(
   StartObserving(browser);
   application_handler_ =
       HandlerForProtocol(browser_->GetCommandDispatcher(), SceneCommands);
+  scene_sign_in_handler_ =
+      HandlerForProtocol(browser_->GetCommandDispatcher(), SceneSignInCommands);
   settings_handler_ =
       HandlerForProtocol(browser_->GetCommandDispatcher(), SettingsCommands);
 }
 
 AccountConsistencyBrowserAgent::~AccountConsistencyBrowserAgent() {
-  StopSigninCoordinator(SigninCoordinatorResultInterrupted, nil);
+  StopSigninCoordinator();
   StopObserving();
 }
 
-void AccountConsistencyBrowserAgent::StopSigninCoordinator(
-    SigninCoordinatorResult result,
-    id<SystemIdentity> identity) {
+void AccountConsistencyBrowserAgent::StopSigninCoordinator() {
   [add_account_coordinator_ stop];
   add_account_coordinator_ = nil;
 }
@@ -91,31 +92,41 @@ void AccountConsistencyBrowserAgent::OnActiveWebStateChanged(
 }
 
 void AccountConsistencyBrowserAgent::OnRestoreGaiaCookies() {
+  AccountReconcilor* reconcilor =
+      ios::AccountReconcilorFactory::GetForProfile(browser_->GetProfile());
+  CHECK(reconcilor);
   signin_metrics::LogAccountReconcilorStateOnGaiaResponse(
-      ios::AccountReconcilorFactory::GetForProfile(browser_->GetProfile())
-          ->GetState());
+      reconcilor->GetState());
   [application_handler_
       showSigninAccountNotificationFromViewController:base_view_controller_];
 }
 
-void AccountConsistencyBrowserAgent::OnManageAccounts(const GURL& url) {
+void AccountConsistencyBrowserAgent::OnManageAccounts(
+    const GURL& url,
+    web::WebState* web_state) {
+  CHECK(SigninEnabled(), base::NotFatalUntil::M160);
   Browser::Type browser_type = browser_->type();
   base::UmaHistogramEnumeration("Signin.ShowManageAccountFromGaia.BrowserType",
                                 browser_type);
   if (browser_type != Browser::Type::kRegular) {
     return;
   }
+  AccountReconcilor* reconcilor =
+      ios::AccountReconcilorFactory::GetForProfile(browser_->GetProfile());
+  CHECK(reconcilor);
   signin_metrics::LogAccountReconcilorStateOnGaiaResponse(
-      ios::AccountReconcilorFactory::GetForProfile(browser_->GetProfile())
-          ->GetState());
+      reconcilor->GetState());
 
+  if (!IsActiveWebState(web_state)) {
+    return;
+  }
   size_t num_profiles = GetApplicationContext()
                             ->GetProfileManager()
                             ->GetProfileAttributesStorage()
                             ->GetNumberOfProfiles();
   // If there are any profiles beside the current one, it's likely the user
   // wanted to switch to another profile rather than add/manage accounts.
-  if (num_profiles > 1 && CanShowAccountMenu()) {
+  if (num_profiles > 1 && HasPrimaryAccount()) {
     ShowAccountMenu(url);
   } else {
     [settings_handler_
@@ -127,21 +138,28 @@ void AccountConsistencyBrowserAgent::OnManageAccounts(const GURL& url) {
 void AccountConsistencyBrowserAgent::OnShowConsistencyPromo(
     const GURL& url,
     web::WebState* web_state) {
-  signin_metrics::LogAccountReconcilorStateOnGaiaResponse(
-      ios::AccountReconcilorFactory::GetForProfile(browser_->GetProfile())
-          ->GetState());
-  web::WebState* current_web_state =
-      browser_->GetWebStateList()->GetActiveWebState();
-  if (current_web_state == web_state) {
-    [application_handler_
-        showWebSigninPromoFromViewController:base_view_controller_
-                                         URL:url];
+  if (!IsActiveWebState(web_state)) {
+    return;
   }
+  AccountReconcilor* reconcilor =
+      ios::AccountReconcilorFactory::GetForProfile(browser_->GetProfile());
+  CHECK(reconcilor);
+  signin_metrics::LogAccountReconcilorStateOnGaiaResponse(
+      reconcilor->GetState());
+  [scene_sign_in_handler_
+      showWebSigninPromoFromViewController:base_view_controller_
+                                       URL:url];
 }
 
 void AccountConsistencyBrowserAgent::OnAddAccount(
     const GURL& url,
-    const std::string& prefilled_email) {
+    const std::string& prefilled_email,
+    web::WebState* web_state) {
+  CHECK(SigninEnabled(), base::NotFatalUntil::M160);
+  if (!IsActiveWebState(web_state)) {
+    return;
+  }
+
   if ([base_view_controller_ presentedViewController]) {
     // If the base view controller is already presenting a view, the sign-in
     // should not appear on top of it.
@@ -159,6 +177,7 @@ void AccountConsistencyBrowserAgent::OnAddAccount(
 void AccountConsistencyBrowserAgent::OnAddPrefilledAccount(
     const GURL& url,
     const std::string& prefilled_email) {
+  CHECK(SigninEnabled(), base::NotFatalUntil::M160);
   CHECK(!prefilled_email.empty());
   BOOL email_in_identity_on_device =
       signin::GetAccountInfoOnDeviceWithEmail(
@@ -177,14 +196,14 @@ void AccountConsistencyBrowserAgent::OnAddPrefilledAccount(
                        prefilledEmail:base::SysUTF8ToNSString(prefilled_email)];
     return;
   }
-  if (CanShowAccountMenu()) {
+  if (HasPrimaryAccount()) {
     // The user is signed-in, so they must select the account in the account
     // menu.
     ShowAccountMenu(url);
   } else {
     // The user is signed-out and the account is on the device, so they must
     // select the account in the account consistency view.
-    [application_handler_
+    [scene_sign_in_handler_
         showWebSigninPromoFromViewController:base_view_controller_
                                          URL:url];
   }
@@ -197,7 +216,7 @@ void AccountConsistencyBrowserAgent::OnAddUnkwownAccount(const GURL& url) {
                             ->GetNumberOfProfiles();
   // If there are any profiles beside the current one, it's likely the user
   // wanted to switch to another profile rather than add/manage accounts.
-  if (num_profiles > 1 && CanShowAccountMenu()) {
+  if (num_profiles > 1 && HasPrimaryAccount()) {
     ShowAccountMenu(url);
   } else {
     id<BrowserCoordinatorCommands> browser_coordinator_handler =
@@ -210,12 +229,17 @@ void AccountConsistencyBrowserAgent::OnAddUnkwownAccount(const GURL& url) {
   }
 }
 
-void AccountConsistencyBrowserAgent::OnGoIncognito(const GURL& url) {
+void AccountConsistencyBrowserAgent::OnGoIncognito(const GURL& url,
+                                                   web::WebState* web_state) {
+  if (!IsActiveWebState(web_state)) {
+    return;
+  }
+
   // The user taps on go incognito from the mobile U-turn webpage (the web
-  // page that displays all users accounts available in the content area). As
+  // page that displays all user accounts available in the content area). As
   // the user chooses to go to incognito, the mobile U-turn page is no longer
-  // neeeded. The current solution is to go back in history. This has the
-  // advantage of keeping the current browsing session and give a good user
+  // needed. The current solution is to go back in history. This has the
+  // advantage of keeping the current browsing session and giving a good user
   // experience when the user comes back from incognito.
   WebNavigationBrowserAgent::FromBrowser(browser_)->GoBack();
 
@@ -236,7 +260,10 @@ bool AccountConsistencyBrowserAgent::SigninEnabled() const {
   return signin_enabled_data_source_->SigninEnabled();
 }
 
-bool AccountConsistencyBrowserAgent::CanShowAccountMenu() const {
+bool AccountConsistencyBrowserAgent::HasPrimaryAccount() const {
+  // Web responses are handled asynchronously, so sign-in could have been
+  // disabled since the web page was loaded.
+  CHECK(SigninEnabled(), base::NotFatalUntil::M160);
   ProfileIOS* profile = browser_->GetProfile()->GetOriginalProfile();
   signin::IdentityManager* identity_manager =
       IdentityManagerFactory::GetForProfile(profile);
@@ -246,4 +273,16 @@ bool AccountConsistencyBrowserAgent::CanShowAccountMenu() const {
 
 void AccountConsistencyBrowserAgent::ShowAccountMenu(const GURL& url) {
   [application_handler_ showAccountMenuFromWebWithURL:url];
+}
+
+bool AccountConsistencyBrowserAgent::IsActiveWebState(
+    web::WebState* web_state) {
+  if (web_state != browser_->GetWebStateList()->GetActiveWebState()) {
+    return false;
+  }
+  SceneState* scene_state = browser_->GetSceneState();
+  if (!scene_state) {
+    return false;
+  }
+  return browser_ == scene_state.browserProviderInterface.currentBrowser;
 }

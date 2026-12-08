@@ -38,6 +38,7 @@
 #include "third_party/blink/renderer/platform/wtf/date_math.h"
 #include "third_party/blink/renderer/platform/wtf/math_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/ascii_ctype.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 
@@ -85,10 +86,6 @@ static int DayOfWeek(int year, int month, int day) {
   return result;
 }
 
-int DateComponents::WeekDay() const {
-  return DayOfWeek(year_, month_, month_day_);
-}
-
 int DateComponents::MaxWeekNumberInYear() const {
   int day = DayOfWeek(year_, 0, 1);  // January 1.
   return day == kThursday || (day == kWednesday && IsLeapYear(year_))
@@ -96,11 +93,12 @@ int DateComponents::MaxWeekNumberInYear() const {
              : kMaximumWeekNumber - 1;
 }
 
-static unsigned CountDigits(const String& src, unsigned start) {
-  unsigned index = start;
+static wtf_size_t CountDigits(const String& src, wtf_size_t start) {
+  wtf_size_t index = start;
   for (; index < src.length(); ++index) {
-    if (!IsASCIIDigit(src[index]))
+    if (!IsAsciiDigit(src[index])) {
       break;
+    }
   }
   return index - start;
 }
@@ -108,19 +106,20 @@ static unsigned CountDigits(const String& src, unsigned start) {
 // Very strict integer parser. Do not allow leading or trailing whitespace
 // unlike charactersToIntStrict().
 static bool ToInt(const String& src,
-                  unsigned parse_start,
-                  unsigned parse_length,
+                  wtf_size_t parse_start,
+                  wtf_size_t parse_length,
                   int& out) {
   if (parse_start + parse_length > src.length() || !parse_length)
     return false;
   int value = 0;
-  unsigned current = parse_start;
-  unsigned end = current + parse_length;
+  wtf_size_t current = parse_start;
+  wtf_size_t end = current + parse_length;
 
   // We don't need to handle negative numbers for ISO 8601.
   for (; current < end; ++current) {
-    if (!IsASCIIDigit(src[current]))
+    if (!IsAsciiDigit(src[current])) {
       return false;
+    }
     int digit = src[current] - '0';
     if (value > (INT_MAX - digit) / 10)  // Check for overflow.
       return false;
@@ -131,9 +130,9 @@ static bool ToInt(const String& src,
 }
 
 bool DateComponents::ParseYear(const String& src,
-                               unsigned start,
-                               unsigned& end) {
-  unsigned digits_length = CountDigits(src, start);
+                               wtf_size_t start,
+                               wtf_size_t& end) {
+  wtf_size_t digits_length = CountDigits(src, start);
   // Needs at least 4 digits according to the standard.
   if (digits_length < 4)
     return false;
@@ -147,7 +146,7 @@ bool DateComponents::ParseYear(const String& src,
   return true;
 }
 
-static bool WithinHTMLDateLimits(int year, int month) {
+static bool WithinHtmlDateLimits(int year, int month) {
   if (year < DateComponents::MinimumYear())
     return false;
   if (year < DateComponents::MaximumYear())
@@ -155,7 +154,7 @@ static bool WithinHTMLDateLimits(int year, int month) {
   return month <= kMaximumMonthInMaximumYear;
 }
 
-static bool WithinHTMLDateLimits(int year, int month, int month_day) {
+static bool WithinHtmlDateLimits(int year, int month, int month_day) {
   if (year < DateComponents::MinimumYear())
     return false;
   if (year < DateComponents::MaximumYear())
@@ -165,7 +164,7 @@ static bool WithinHTMLDateLimits(int year, int month, int month_day) {
   return month_day <= kMaximumDayInMaximumMonth;
 }
 
-static bool WithinHTMLDateLimits(int year,
+static bool WithinHtmlDateLimits(int year,
                                  int month,
                                  int month_day,
                                  int hour,
@@ -188,9 +187,9 @@ static bool WithinHTMLDateLimits(int year,
 }
 
 bool DateComponents::ParseMonth(const String& src,
-                                unsigned start,
-                                unsigned& end) {
-  unsigned index;
+                                wtf_size_t start,
+                                wtf_size_t& end) {
+  wtf_size_t index;
   if (!ParseYear(src, start, index))
     return false;
   if (index >= src.length() || src[index] != '-')
@@ -201,8 +200,9 @@ bool DateComponents::ParseMonth(const String& src,
   if (!ToInt(src, index, 2, month) || month < 1 || month > 12)
     return false;
   --month;
-  if (!WithinHTMLDateLimits(year_, month))
+  if (!WithinHtmlDateLimits(year_, month)) {
     return false;
+  }
   month_ = month;
   end = index + 2;
   type_ = kMonth;
@@ -210,9 +210,9 @@ bool DateComponents::ParseMonth(const String& src,
 }
 
 bool DateComponents::ParseDate(const String& src,
-                               unsigned start,
-                               unsigned& end) {
-  unsigned index;
+                               wtf_size_t start,
+                               wtf_size_t& end) {
+  wtf_size_t index;
   if (!ParseMonth(src, start, index))
     return false;
   // '-' and 2-digits are needed.
@@ -226,8 +226,9 @@ bool DateComponents::ParseDate(const String& src,
   if (!ToInt(src, index, 2, day) || day < 1 ||
       day > MaxDayOfMonth(year_, month_))
     return false;
-  if (!WithinHTMLDateLimits(year_, month_, day))
+  if (!WithinHtmlDateLimits(year_, month_, day)) {
     return false;
+  }
   month_day_ = day;
   end = index + 2;
   type_ = kDate;
@@ -235,9 +236,9 @@ bool DateComponents::ParseDate(const String& src,
 }
 
 bool DateComponents::ParseWeek(const String& src,
-                               unsigned start,
-                               unsigned& end) {
-  unsigned index;
+                               wtf_size_t start,
+                               wtf_size_t& end) {
+  wtf_size_t index;
   if (!ParseYear(src, start, index))
     return false;
 
@@ -264,12 +265,12 @@ bool DateComponents::ParseWeek(const String& src,
 }
 
 bool DateComponents::ParseTime(const String& src,
-                               unsigned start,
-                               unsigned& end) {
+                               wtf_size_t start,
+                               wtf_size_t& end) {
   int hour;
   if (!ToInt(src, start, 2, hour) || hour < 0 || hour > 23)
     return false;
-  unsigned index = start + 2;
+  wtf_size_t index = start + 2;
   if (index >= src.length())
     return false;
   if (src[index] != ':')
@@ -291,7 +292,7 @@ bool DateComponents::ParseTime(const String& src,
 
       // Optional fractional second part.
       if (index < src.length() && src[index] == '.') {
-        unsigned digits_length = CountDigits(src, index + 1);
+        wtf_size_t digits_length = CountDigits(src, index + 1);
         if (digits_length > 0) {
           ++index;
           bool ok;
@@ -322,9 +323,9 @@ bool DateComponents::ParseTime(const String& src,
 }
 
 bool DateComponents::ParseDateTimeLocal(const String& src,
-                                        unsigned start,
-                                        unsigned& end) {
-  unsigned index;
+                                        wtf_size_t start,
+                                        wtf_size_t& end) {
+  wtf_size_t index;
   if (!ParseDate(src, start, index))
     return false;
   if (index >= src.length())
@@ -334,9 +335,10 @@ bool DateComponents::ParseDateTimeLocal(const String& src,
   ++index;
   if (!ParseTime(src, index, end))
     return false;
-  if (!WithinHTMLDateLimits(year_, month_, month_day_, hour_, minute_, second_,
-                            millisecond_))
+  if (!WithinHtmlDateLimits(year_, month_, month_day_, hour_, minute_, second_,
+                            millisecond_)) {
     return false;
+  }
   type_ = kDateTimeLocal;
   return true;
 }
@@ -371,7 +373,7 @@ void DateComponents::SetMillisecondsSinceMidnightInternal(int ms_in_day) {
 }
 
 bool DateComponents::SetMillisecondsSinceEpochForDateInternal(double ms) {
-  if (ms < kMinimumECMADateInMs || ms > kMaximumECMADateInMs) {
+  if (ms < kMinimumEcmaDateInMs || ms > kMaximumEcmaDateInMs) {
     return false;
   }
   year_ = MsToYear(ms);
@@ -387,8 +389,9 @@ bool DateComponents::SetMillisecondsSinceEpochForDate(double ms) {
     return false;
   if (!SetMillisecondsSinceEpochForDateInternal(round(ms)))
     return false;
-  if (!WithinHTMLDateLimits(year_, month_, month_day_))
+  if (!WithinHtmlDateLimits(year_, month_, month_day_)) {
     return false;
+  }
   type_ = kDate;
   return true;
 }
@@ -401,9 +404,10 @@ bool DateComponents::SetMillisecondsSinceEpochForDateTimeLocal(double ms) {
   SetMillisecondsSinceMidnightInternal(ToMillisecondsSinceMidnight(ms));
   if (!SetMillisecondsSinceEpochForDateInternal(ms))
     return false;
-  if (!WithinHTMLDateLimits(year_, month_, month_day_, hour_, minute_, second_,
-                            millisecond_))
+  if (!WithinHtmlDateLimits(year_, month_, month_day_, hour_, minute_, second_,
+                            millisecond_)) {
     return false;
+  }
   type_ = kDateTimeLocal;
   return true;
 }
@@ -414,8 +418,9 @@ bool DateComponents::SetMillisecondsSinceEpochForMonth(double ms) {
     return false;
   if (!SetMillisecondsSinceEpochForDateInternal(round(ms)))
     return false;
-  if (!WithinHTMLDateLimits(year_, month_))
+  if (!WithinHtmlDateLimits(year_, month_)) {
     return false;
+  }
   type_ = kMonth;
   return true;
 }
@@ -439,8 +444,9 @@ bool DateComponents::SetMonthsSinceEpoch(double months) {
     return false;
   int year = static_cast<int>(double_year);
   int month = static_cast<int>(double_month);
-  if (!WithinHTMLDateLimits(year, month))
+  if (!WithinHtmlDateLimits(year, month)) {
     return false;
+  }
   year_ = year;
   month_ = month;
   type_ = kMonth;
@@ -550,12 +556,12 @@ String DateComponents::ToStringForTime(SecondFormat format) const {
 
   switch (effective_format) {
     case SecondFormat::kNone:
-      return String::Format("%02d:%02d", hour_, minute_);
+      return Format("{:02}:{:02}", hour_, minute_);
     case SecondFormat::kSecond:
-      return String::Format("%02d:%02d:%02d", hour_, minute_, second_);
+      return Format("{:02}:{:02}:{:02}", hour_, minute_, second_);
     case SecondFormat::kMillisecond:
-      return String::Format("%02d:%02d:%02d.%03d", hour_, minute_, second_,
-                            millisecond_);
+      return Format("{:02}:{:02}:{:02}.{:03}", hour_, minute_, second_,
+                    millisecond_);
     default:
       NOTREACHED();
   }
@@ -564,17 +570,16 @@ String DateComponents::ToStringForTime(SecondFormat format) const {
 String DateComponents::ToString(SecondFormat format) const {
   switch (type_) {
     case kDate:
-      return String::Format("%04d-%02d-%02d", year_, month_ + 1, month_day_);
+      return Format("{:04}-{:02}-{:02}", year_, month_ + 1, month_day_);
     case kDateTimeLocal:
-      return StrCat(
-          {String::Format("%04d-%02d-%02dT", year_, month_ + 1, month_day_),
-           ToStringForTime(format)});
+      return Format("{:04}-{:02}-{:02}T{}", year_, month_ + 1, month_day_,
+                    ToStringForTime(format));
     case kMonth:
-      return String::Format("%04d-%02d", year_, month_ + 1);
+      return Format("{:04}-{:02}", year_, month_ + 1);
     case kTime:
       return ToStringForTime(format);
     case kWeek:
-      return String::Format("%04d-W%02d", year_, week_);
+      return Format("{:04}-W{:02}", year_, week_);
     case kInvalid:
       break;
   }

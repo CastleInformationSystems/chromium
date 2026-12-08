@@ -17,16 +17,19 @@
 #include "components/autofill/core/browser/country_type.h"
 #include "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
 #include "components/autofill/core/browser/data_manager/addresses/test_address_data_manager.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_i18n_api.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
 #include "components/autofill/core/browser/data_quality/addresses/profile_token_quality_test_api.h"
 #include "components/autofill/core/browser/field_types.h"
+#include "components/autofill/core/browser/filling/filling_product.h"
 #include "components/autofill/core/browser/form_structure.h"
+#include "components/autofill/core/browser/foundations/autofill_manager_test_api.h"
 #include "components/autofill/core/browser/foundations/test_autofill_client.h"
 #include "components/autofill/core/browser/foundations/test_autofill_driver.h"
 #include "components/autofill/core/browser/foundations/test_browser_autofill_manager.h"
 #include "components/autofill/core/browser/foundations/with_test_autofill_client_driver_manager.h"
-#include "components/autofill/core/browser/test_utils/autofill_form_test_utils.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/test_utils/autofill_form_test_util.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/autofill/core/common/form_data.h"
 #include "components/autofill/core/common/form_data_test_api.h"
 #include "components/autofill/core/common/form_field_data.h"
@@ -61,8 +64,9 @@ class ProfileTokenQualityTest : public testing::Test,
                       std::u16string new_value) {
     FormFieldData& field = test_api(form).field(field_index);
     field.set_value(std::move(new_value));
-    autofill_manager().OnTextFieldValueChanged(form, field.global_id(),
-                                               base::TimeTicks::Now());
+    autofill_manager().OnTextFieldValueChanged(
+        form, field.global_id(), base::TimeTicks::Now(),
+        AutofillManagerTestApi::pass_key());
   }
 
   // Fills the `form` with the `profile`, as-if autofilling was triggered from
@@ -71,9 +75,10 @@ class ProfileTokenQualityTest : public testing::Test,
                 const AutofillProfile& profile,
                 size_t triggering_field_index = 0) {
     autofill_manager().FillOrPreviewForm(
-        mojom::ActionPersistence::kFill, form,
-        form.fields()[triggering_field_index].global_id(), &profile,
-        AutofillTriggerSource::kPopup);
+        mojom::ActionPersistence::kFill, form.global_id(),
+        form.fields()[triggering_field_index].global_id(),
+        FillingProduct::kAddress, &profile, AutofillTriggerSource::kPopup,
+        /*require_user_confirmation=*/false, /*blocked_fields=*/{});
   }
 
   TestAddressDataManager& adm() { return adm_; }
@@ -124,8 +129,7 @@ TEST_F(ProfileTokenQualityTest, AddObservationsForFilledForm_Accepted) {
 
   const FormStructure* form_structure =
       autofill_manager().FindCachedFormById(form.global_id());
-  EXPECT_TRUE(
-      quality.AddObservationsForFilledForm(*form_structure, form, adm()));
+  EXPECT_TRUE(quality.AddObservationsForFilledForm(*form_structure, adm()));
 
   EXPECT_THAT(quality.GetObservationTypesForFieldType(NAME_FIRST),
               UnorderedElementsAre(ObservationType::kAccepted));
@@ -158,8 +162,7 @@ TEST_F(ProfileTokenQualityTest, AddObservationsForFilledForm_Edited) {
 
   const FormStructure* form_structure =
       autofill_manager().FindCachedFormById(form.global_id());
-  EXPECT_TRUE(
-      quality.AddObservationsForFilledForm(*form_structure, form, adm()));
+  EXPECT_TRUE(quality.AddObservationsForFilledForm(*form_structure, adm()));
 
   EXPECT_THAT(quality.GetObservationTypesForFieldType(NAME_FIRST),
               UnorderedElementsAre(ObservationType::kEditedValueCleared));
@@ -195,8 +198,7 @@ TEST_F(ProfileTokenQualityTest,
 
   const FormStructure* form_structure =
       autofill_manager().FindCachedFormById(form.global_id());
-  EXPECT_TRUE(
-      quality.AddObservationsForFilledForm(*form_structure, form, adm()));
+  EXPECT_TRUE(quality.AddObservationsForFilledForm(*form_structure, adm()));
 
   EXPECT_THAT(
       quality.GetObservationTypesForFieldType(EMAIL_ADDRESS),
@@ -217,12 +219,10 @@ TEST_F(ProfileTokenQualityTest, AddObservationsForFilledForm_SameField) {
 
   const FormStructure* form_structure =
       autofill_manager().FindCachedFormById(form.global_id());
-  EXPECT_TRUE(
-      quality.AddObservationsForFilledForm(*form_structure, form, adm()));
+  EXPECT_TRUE(quality.AddObservationsForFilledForm(*form_structure, adm()));
   EXPECT_THAT(quality.GetObservationTypesForFieldType(NAME_FIRST),
               UnorderedElementsAre(ObservationType::kAccepted));
-  EXPECT_FALSE(
-      quality.AddObservationsForFilledForm(*form_structure, form, adm()));
+  EXPECT_FALSE(quality.AddObservationsForFilledForm(*form_structure, adm()));
   EXPECT_THAT(quality.GetObservationTypesForFieldType(NAME_FIRST),
               UnorderedElementsAre(ObservationType::kAccepted));
 }
@@ -241,8 +241,7 @@ TEST_F(ProfileTokenQualityTest, AddObservationsForFilledForm_DynamicChange) {
       test_api(autofill_manager()).FindCachedFormById(form.global_id());
   form_structure->field(0)->SetTypeTo(AutofillType(NAME_LAST),
                                       AutofillPredictionSource::kHeuristics);
-  EXPECT_TRUE(
-      quality.AddObservationsForFilledForm(*form_structure, form, adm()));
+  EXPECT_TRUE(quality.AddObservationsForFilledForm(*form_structure, adm()));
   EXPECT_THAT(quality.GetObservationTypesForFieldType(NAME_FIRST),
               UnorderedElementsAre(ObservationType::kAccepted));
 }
@@ -266,7 +265,7 @@ TEST_F(ProfileTokenQualityTest,
   FillForm(form, profile2, /*triggering_field_index=*/1);
 
   ProfileTokenQuality::SaveObservationsForFilledFormForAllSubmittedProfiles(
-      *autofill_manager().FindCachedFormById(form.global_id()), form, adm());
+      *autofill_manager().FindCachedFormById(form.global_id()), adm());
 
   // Expect that observations for both profiles were collected. Since
   // `SaveObservationsForFilledFormForAllSubmittedProfiles()` operates on the
@@ -356,7 +355,7 @@ TEST_P(ProfileTokenQualityObservationDroppingTest,
   FillForm(form, profile);
 
   EXPECT_TRUE(quality.AddObservationsForFilledForm(
-      *autofill_manager().FindCachedFormById(form.global_id()), form, adm()));
+      *autofill_manager().FindCachedFormById(form.global_id()), adm()));
   EXPECT_EQ(test.expected_number_of_observations,
             std::ranges::count_if(test.form_types, [&](FieldType type) {
               return !quality.GetObservationTypesForFieldType(type).empty();

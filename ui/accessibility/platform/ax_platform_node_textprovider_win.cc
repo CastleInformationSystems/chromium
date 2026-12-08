@@ -24,35 +24,24 @@
 
 namespace ui {
 
-AXPlatformNodeTextProviderWin::AXPlatformNodeTextProviderWin() {}
+AXPlatformNodeTextProviderWin::AXPlatformNodeTextProviderWin(
+    AXPlatformNodeWin* owner)
+    : owner_(owner) {}
 
 AXPlatformNodeTextProviderWin::~AXPlatformNodeTextProviderWin() {}
 
 // static
-Microsoft::WRL::ComPtr<AXPlatformNodeTextProviderWin>
-AXPlatformNodeTextProviderWin::Create(AXPlatformNodeWin* owner) {
-  CComObject<AXPlatformNodeTextProviderWin>* text_provider = nullptr;
-  if (SUCCEEDED(CComObject<AXPlatformNodeTextProviderWin>::CreateInstance(
-          &text_provider))) {
-    DCHECK(text_provider);
-    text_provider->owner_ = owner;
-    return text_provider;
-  }
-
-  return nullptr;
+Microsoft::WRL::ComPtr<ITextEditProvider> AXPlatformNodeTextProviderWin::Create(
+    AXPlatformNodeWin* owner) {
+  return Microsoft::WRL::Make<AXPlatformNodeTextProviderWin>(owner);
 }
 
 // static
 void AXPlatformNodeTextProviderWin::CreateIUnknown(AXPlatformNodeWin* owner,
                                                    IUnknown** unknown) {
-  Microsoft::WRL::ComPtr<AXPlatformNodeTextProviderWin> text_provider(
-      Create(owner));
-  if (!text_provider) {
-    *unknown = nullptr;
-    return;
-  }
-  ITextEditProvider* provider_ptr = text_provider.Detach();
-  *unknown = provider_ptr;
+  Microsoft::WRL::ComPtr<ITextEditProvider> text_provider(Create(owner));
+  if (text_provider)
+    *unknown = text_provider.Detach();
 }
 
 //
@@ -87,8 +76,10 @@ HRESULT AXPlatformNodeTextProviderWin::GetSelection(SAFEARRAY** selection) {
   AXNodePosition::AXPositionInstance end =
       focus_object->GetDelegate()->CreatePositionAt(end_offset);
 
+  // TODO(crbug.com/580103833): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(!start->IsNullPosition());
-  DCHECK(!end->IsNullPosition());
+  CHECK(!end->IsNullPosition(), base::NotFatalUntil::M163);
 
   start->SnapToMaxTextOffsetIfBeyond();
   end->SnapToMaxTextOffsetIfBeyond();
@@ -114,7 +105,7 @@ HRESULT AXPlatformNodeTextProviderWin::GetSelection(SAFEARRAY** selection) {
   LONG index = 0;
   HRESULT hr = ::SafeArrayPutElement(selections_to_return.Get(), &index,
                                      text_range_provider.Get());
-  DCHECK(SUCCEEDED(hr));
+  CHECK(SUCCEEDED(hr), base::NotFatalUntil::M163);
 
   // Since DCHECK only happens in debug builds, return immediately to ensure
   // that we're not leaking the SAFEARRAY on release builds.
@@ -152,7 +143,7 @@ HRESULT AXPlatformNodeTextProviderWin::GetVisibleRanges(
 
   const auto start = delegate->CreateTextPositionAt(0);
   const auto end = start->CreatePositionAtEndOfAnchor();
-  DCHECK(start->GetAnchor() == end->GetAnchor());
+  CHECK(start->GetAnchor() == end->GetAnchor(), base::NotFatalUntil::M163);
 
   // SAFEARRAYs are not dynamic, so fill the visible ranges in a vector
   // and then transfer to an appropriately-sized SAFEARRAY
@@ -244,13 +235,13 @@ HRESULT AXPlatformNodeTextProviderWin::RangeFromPoint(
 
   AXPlatformNodeWin* nearest_node =
       static_cast<AXPlatformNodeWin*>(owner()->NearestLeafToPoint(point));
-  DCHECK(nearest_node);
-  DCHECK(nearest_node->IsLeaf());
+  CHECK(nearest_node, base::NotFatalUntil::M163);
+  CHECK(nearest_node->IsLeaf(), base::NotFatalUntil::M163);
 
   AXNodePosition::AXPositionInstance start, end;
   start = nearest_node->GetDelegate()->CreateTextPositionAt(
       nearest_node->NearestTextIndexToPoint(point));
-  DCHECK(!start->IsNullPosition());
+  CHECK(!start->IsNullPosition(), base::NotFatalUntil::M163);
   end = start->Clone();
 
   AXPlatformNodeTextRangeProviderWin::CreateTextRangeProvider(
@@ -307,10 +298,10 @@ void AXPlatformNodeTextProviderWin::GetRangeFromChild(
     AXPlatformNodeWin* ancestor,
     AXPlatformNodeWin* descendant,
     ITextRangeProvider** range) {
-  DCHECK(ancestor);
-  DCHECK(descendant);
-  DCHECK(descendant->GetDelegate());
-  DCHECK(ancestor->IsDescendant(descendant));
+  CHECK(ancestor, base::NotFatalUntil::M163);
+  CHECK(descendant, base::NotFatalUntil::M163);
+  CHECK(descendant->GetDelegate(), base::NotFatalUntil::M163);
+  CHECK(ancestor->IsDescendant(descendant), base::NotFatalUntil::M163);
   ScopedAXEmbeddedObjectBehaviorSetter ax_embedded_object_behavior(
       AXEmbeddedObjectBehavior::kUIAExposeCharacterForTextContent);
 
@@ -353,8 +344,8 @@ void AXPlatformNodeTextProviderWin::GetRangeFromChild(
 void AXPlatformNodeTextProviderWin::CreateDegenerateRangeAtStart(
     AXPlatformNodeWin* node,
     ITextRangeProvider** text_range_provider) {
-  DCHECK(node);
-  DCHECK(node->GetDelegate());
+  CHECK(node, base::NotFatalUntil::M163);
+  CHECK(node->GetDelegate(), base::NotFatalUntil::M163);
 
   // Create a degenerate range positioned at the node's start.
   AXNodePosition::AXPositionInstance start, end;

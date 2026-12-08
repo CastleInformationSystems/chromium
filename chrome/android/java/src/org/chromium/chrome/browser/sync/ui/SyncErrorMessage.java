@@ -5,6 +5,7 @@
 package org.chromium.chrome.browser.sync.ui;
 
 import static org.chromium.base.ContextUtils.getApplicationContext;
+import static org.chromium.build.NullUtil.assertNonNull;
 import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.app.Activity;
@@ -12,7 +13,6 @@ import android.content.Context;
 import android.content.res.Resources;
 
 import androidx.annotation.DrawableRes;
-import androidx.annotation.StringRes;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.ApiCompatibilityUtils;
@@ -28,13 +28,13 @@ import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.settings.SettingsCustomTabLauncherImpl;
 import org.chromium.chrome.browser.settings.SettingsNavigationFactory;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.chrome.browser.sync.SyncServiceFactory;
-import org.chromium.chrome.browser.sync.TrustedVaultClient;
+import org.chromium.chrome.browser.sync.SyncSettingsUtils;
+import org.chromium.chrome.browser.sync.SyncSettingsUtils.ErrorUiAction;
 import org.chromium.chrome.browser.sync.settings.ManageSyncSettings;
-import org.chromium.chrome.browser.sync.settings.SyncSettingsUtils;
-import org.chromium.chrome.browser.sync.settings.SyncSettingsUtils.ErrorUiAction;
 import org.chromium.components.browser_ui.settings.SettingsNavigation;
 import org.chromium.components.messages.DismissReason;
 import org.chromium.components.messages.MessageBannerProperties;
@@ -43,12 +43,13 @@ import org.chromium.components.messages.MessageDispatcherProvider;
 import org.chromium.components.messages.MessageIdentifier;
 import org.chromium.components.messages.PrimaryActionClickBehavior;
 import org.chromium.components.signin.AccountManagerFacadeProvider;
-import org.chromium.components.signin.base.CoreAccountInfo;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
+import org.chromium.components.signin.base.AccountInfo;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.sync.BookmarksLimitExceededHelpClickedSource;
 import org.chromium.components.sync.SyncService;
 import org.chromium.components.sync.UserActionableError;
+import org.chromium.components.trusted_vault.SecurityDomainId;
+import org.chromium.components.trusted_vault.TrustedVaultClient;
 import org.chromium.components.trusted_vault.TrustedVaultUserActionTriggerForUMA;
 import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.ui.base.WindowAndroid;
@@ -72,11 +73,11 @@ public class SyncErrorMessage implements SyncService.SyncStateChangedListener {
     private final SyncService mSyncService;
     private final MessageDispatcher mMessageDispatcher;
     private final PropertyModel mModel;
+    private final TrustedVaultClient mTrustedVaultClient;
     private static @Nullable MessageDispatcher sMessageDispatcherForTesting;
 
     private static final UnownedUserDataKey<SyncErrorMessage> SYNC_ERROR_MESSAGE_KEY =
             new UnownedUserDataKey<>();
-    private static final String PASSWORDS_SYNC_ERROR_MESSAGE_VERSION_PARAM_NAME = "version";
     private static final String TAG = "SyncErrorMessage";
 
     @VisibleForTesting
@@ -137,6 +138,7 @@ public class SyncErrorMessage implements SyncService.SyncStateChangedListener {
         mIdentityManager = identityManager;
         mSyncService = assumeNonNull(SyncServiceFactory.getForProfile(mProfile));
         mSyncService.addSyncStateChangedListener(this);
+        mTrustedVaultClient = TrustedVaultClient.get(SecurityDomainId.CHROME_SYNC);
 
         String errorMessage = getMessage(activity);
         String title = getTitle(activity);
@@ -174,9 +176,7 @@ public class SyncErrorMessage implements SyncService.SyncStateChangedListener {
     }
 
     private @DrawableRes int getNotificationIconResourceId() {
-        if (mError == UserActionableError.NEEDS_TRUSTED_VAULT_KEY_FOR_PASSWORDS
-                && ChromeFeatureList.isEnabled(
-                        ChromeFeatureList.SYNC_ENABLE_PASSWORDS_SYNC_ERROR_MESSAGE_ALTERNATIVE)) {
+        if (mError == UserActionableError.NEEDS_TRUSTED_VAULT_KEY_FOR_PASSWORDS) {
             return R.drawable.ic_password_manager_key_off;
         }
         return R.drawable.ic_sync_error_legacy_24dp;
@@ -200,8 +200,10 @@ public class SyncErrorMessage implements SyncService.SyncStateChangedListener {
             case UserActionableError.SIGN_IN_NEEDS_UPDATE:
                 startUpdateCredentialsFlow(mActivity);
                 break;
+            case UserActionableError.DEVICE_MANAGEMENT_ERROR:
+                SyncSettingsUtils.openDeviceManagementResolution(mActivity, mSyncService);
+                break;
             case UserActionableError.NEEDS_PASSPHRASE:
-            case UserActionableError.NEEDS_SETTINGS_CONFIRMATION:
             case UserActionableError.NEEDS_CLIENT_UPGRADE:
                 openSettings();
                 break;
@@ -253,31 +255,12 @@ public class SyncErrorMessage implements SyncService.SyncStateChangedListener {
     private void recordHistogram(@ErrorUiAction int action) {
         assert mError != UserActionableError.NONE;
         String name =
-                (mSyncService.hasSyncConsent()
-                                ? "Signin.SyncErrorMessage"
-                                : "Sync.IdentityErrorMessage")
-                        + SyncSettingsUtils.getHistogramSuffixForError(mError);
+                "Sync.IdentityErrorMessage" + SyncSettingsUtils.getHistogramSuffixForError(mError);
         RecordHistogram.recordEnumeratedHistogram(name, action, ErrorUiAction.NUM_ENTRIES);
     }
 
     private String getPrimaryButtonText(Context context) {
         assert mError != UserActionableError.NONE;
-        // Check if this is for a sync error.
-        if (mSyncService.hasSyncConsent()) {
-            switch (mError) {
-                case UserActionableError.SIGN_IN_NEEDS_UPDATE:
-                    return context.getString(R.string.password_error_sign_in_button_title);
-                case UserActionableError.NEEDS_TRUSTED_VAULT_KEY_FOR_EVERYTHING:
-                case UserActionableError.NEEDS_TRUSTED_VAULT_KEY_FOR_PASSWORDS:
-                case UserActionableError.TRUSTED_VAULT_RECOVERABILITY_DEGRADED_FOR_EVERYTHING:
-                case UserActionableError.TRUSTED_VAULT_RECOVERABILITY_DEGRADED_FOR_PASSWORDS:
-                    return context.getString(R.string.trusted_vault_error_card_button);
-                case UserActionableError.BOOKMARKS_LIMIT_EXCEEDED:
-                    return context.getString(R.string.learn_more);
-                default:
-                    return context.getString(R.string.open_settings_button);
-            }
-        }
 
         // Strings for identity error.
         switch (mError) {
@@ -288,7 +271,10 @@ public class SyncErrorMessage implements SyncService.SyncStateChangedListener {
                 // Reuse the same string as that for the identity error card button.
                 return context.getString(R.string.identity_error_card_button_client_out_of_date);
             case UserActionableError.NEEDS_TRUSTED_VAULT_KEY_FOR_PASSWORDS:
-                return context.getString(getButtonTextForTrustedVaultErrorInfobarStudy());
+                return context.getString(R.string.identity_error_card_button_get);
+            case UserActionableError.DEVICE_MANAGEMENT_ERROR:
+                return context.getString(
+                        R.string.identity_error_card_button_device_management_error);
             case UserActionableError.SIGN_IN_NEEDS_UPDATE:
             case UserActionableError.NEEDS_TRUSTED_VAULT_KEY_FOR_EVERYTHING:
             case UserActionableError.TRUSTED_VAULT_RECOVERABILITY_DEGRADED_FOR_EVERYTHING:
@@ -296,42 +282,14 @@ public class SyncErrorMessage implements SyncService.SyncStateChangedListener {
                 return context.getString(R.string.identity_error_message_button_verify);
             case UserActionableError.BOOKMARKS_LIMIT_EXCEEDED:
                 return context.getString(R.string.learn_more);
-            case UserActionableError.NEEDS_SETTINGS_CONFIRMATION:
-            case UserActionableError.UNRECOVERABLE_ERROR:
             default:
                 assert false;
                 return "";
         }
     }
 
-    private @StringRes int getButtonTextForTrustedVaultErrorInfobarStudy() {
-        if (ChromeFeatureList.isEnabled(
-                ChromeFeatureList.SYNC_ENABLE_PASSWORDS_SYNC_ERROR_MESSAGE_ALTERNATIVE)) {
-            switch (getTrustedVaultErrorMessageVersion()) {
-                case 1:
-                    return R.string.identity_error_message_button_verify;
-                case 2:
-                    return R.string.identity_error_card_button_okay;
-                case 3:
-                    return R.string.identity_error_card_button_get;
-                default:
-                    // This should never happen, as there are only two versions.
-                    assert false
-                            : "Invalid version for SyncEnablePasswordsSyncErrorMessageAlternative: "
-                                    + getTrustedVaultErrorMessageVersion();
-                    break;
-            }
-        }
-        return R.string.identity_error_message_button_verify;
-    }
-
     private @Nullable String getTitle(Context context) {
         assert mError != UserActionableError.NONE;
-        // Check if this is for a sync error.
-        if (mSyncService.hasSyncConsent()) {
-            // Use the same title with sync error card of sync settings.
-            return SyncSettingsUtils.getSyncErrorCardTitle(context, mError);
-        }
 
         // Strings for identity error.
         switch (mError) {
@@ -340,7 +298,10 @@ public class SyncErrorMessage implements SyncService.SyncStateChangedListener {
             case UserActionableError.NEEDS_CLIENT_UPGRADE:
                 return context.getString(R.string.identity_error_message_title_client_out_of_date);
             case UserActionableError.NEEDS_TRUSTED_VAULT_KEY_FOR_PASSWORDS:
-                return context.getString(getTitleForTrustedVaultErrorMessageStudy());
+                return context.getString(R.string.password_sync_trusted_vault_error_title);
+            case UserActionableError.DEVICE_MANAGEMENT_ERROR:
+                return context.getString(
+                        R.string.identity_error_card_button_device_management_error);
             case UserActionableError.SIGN_IN_NEEDS_UPDATE:
             case UserActionableError.NEEDS_TRUSTED_VAULT_KEY_FOR_EVERYTHING:
             case UserActionableError.TRUSTED_VAULT_RECOVERABILITY_DEGRADED_FOR_EVERYTHING:
@@ -349,35 +310,19 @@ public class SyncErrorMessage implements SyncService.SyncStateChangedListener {
                 return context.getString(R.string.identity_error_card_button_verify);
             case UserActionableError.BOOKMARKS_LIMIT_EXCEEDED:
                 return context.getString(R.string.bookmark_sync_limit_error_title);
-            case UserActionableError.NEEDS_SETTINGS_CONFIRMATION:
-            case UserActionableError.UNRECOVERABLE_ERROR:
             default:
                 assert false;
                 return "";
         }
     }
 
-    private @StringRes int getTitleForTrustedVaultErrorMessageStudy() {
-        if (ChromeFeatureList.isEnabled(
-                ChromeFeatureList.SYNC_ENABLE_PASSWORDS_SYNC_ERROR_MESSAGE_ALTERNATIVE)) {
-            return R.string.password_sync_trusted_vault_error_title;
-        }
-        return R.string.identity_error_card_button_verify;
-    }
-
     private @Nullable String getMessage(Context context) {
         assert mError != UserActionableError.NONE;
-        // Check if this is for a sync error.
-        if (mSyncService.hasSyncConsent()) {
-            return mError == UserActionableError.NEEDS_SETTINGS_CONFIRMATION
-                    ? context.getString(R.string.sync_settings_not_confirmed_title)
-                    : SyncSettingsUtils.getSyncErrorHint(context, mError);
-        }
 
         // Strings for identity error.
         switch (mError) {
             case UserActionableError.NEEDS_TRUSTED_VAULT_KEY_FOR_PASSWORDS:
-                return context.getString(getContentForTrustedVaultErrorMessageStudy());
+                return context.getString(R.string.password_sync_trusted_vault_error_hint);
             case UserActionableError.TRUSTED_VAULT_RECOVERABILITY_DEGRADED_FOR_EVERYTHING:
                 return context.getString(
                         R.string
@@ -386,6 +331,10 @@ public class SyncErrorMessage implements SyncService.SyncStateChangedListener {
                 return context.getString(
                         R.string
                                 .identity_error_message_body_sync_recoverability_degraded_for_passwords);
+            case UserActionableError.DEVICE_MANAGEMENT_ERROR:
+                return context.getString(
+                        R.string.identity_error_card_device_management_error,
+                        assertNonNull(mIdentityManager.getPrimaryAccountInfo()).getEmail());
             case UserActionableError.NEEDS_PASSPHRASE:
             case UserActionableError.NEEDS_CLIENT_UPGRADE:
             case UserActionableError.SIGN_IN_NEEDS_UPDATE:
@@ -393,52 +342,38 @@ public class SyncErrorMessage implements SyncService.SyncStateChangedListener {
                 return context.getString(R.string.identity_error_message_body);
             case UserActionableError.BOOKMARKS_LIMIT_EXCEEDED:
                 return context.getString(R.string.bookmark_sync_limit_error_description);
-            case UserActionableError.NEEDS_SETTINGS_CONFIRMATION:
-            case UserActionableError.UNRECOVERABLE_ERROR:
             default:
                 assert false;
                 return "";
         }
     }
 
-    private @StringRes int getContentForTrustedVaultErrorMessageStudy() {
-        if (ChromeFeatureList.isEnabled(
-                ChromeFeatureList.SYNC_ENABLE_PASSWORDS_SYNC_ERROR_MESSAGE_ALTERNATIVE)) {
-            return R.string.password_sync_trusted_vault_error_hint;
-        }
-        return R.string.identity_error_message_body_sync_retrieve_keys_for_passwords;
-    }
-
-    private int getTrustedVaultErrorMessageVersion() {
-        return ChromeFeatureList.getFieldTrialParamByFeatureAsInt(
-                ChromeFeatureList.SYNC_ENABLE_PASSWORDS_SYNC_ERROR_MESSAGE_ALTERNATIVE,
-                PASSWORDS_SYNC_ERROR_MESSAGE_VERSION_PARAM_NAME,
-                /* defaultValue= */ 3);
-    }
-
     private void openBookmarkLimitHelpPage() {
         SyncSettingsUtils.openBookmarkLimitHelpPage(
                 mActivity,
                 mSyncService,
-                BookmarksLimitExceededHelpClickedSource.SYNC_ERROR_MESSAGE);
+                BookmarksLimitExceededHelpClickedSource.SYNC_ERROR_MESSAGE,
+                new SettingsCustomTabLauncherImpl());
     }
 
     private void openTrustedVaultKeyRetrievalActivity() {
-        CoreAccountInfo primaryAccountInfo =
-                mIdentityManager.getPrimaryAccountInfo(ConsentLevel.SIGNIN);
+        @Nullable AccountInfo primaryAccountInfo = mIdentityManager.getPrimaryAccountInfo();
         if (primaryAccountInfo == null) {
             return;
         }
-        TrustedVaultClient.get()
+        mTrustedVaultClient
                 .createKeyRetrievalIntent(primaryAccountInfo)
                 .then(
                         (intent) -> {
                             IntentUtils.safeStartActivity(
                                     getApplicationContext(),
-                                    SyncTrustedVaultProxyActivity.createKeyRetrievalProxyIntent(
-                                            intent,
-                                            TrustedVaultUserActionTriggerForUMA
-                                                    .NEW_TAB_PAGE_INFOBAR));
+                                    mTrustedVaultClient
+                                            .getProxyIntentFactory()
+                                            .createKeyRetrievalProxyIntent(
+                                                    intent,
+                                                    TrustedVaultUserActionTriggerForUMA
+                                                            .NEW_TAB_PAGE_INFOBAR,
+                                                    SecurityDomainId.CHROME_SYNC));
                         },
                         (exception) -> {
                             var error = exception == null ? "unknown error." : exception;
@@ -450,20 +385,20 @@ public class SyncErrorMessage implements SyncService.SyncStateChangedListener {
     }
 
     private void openTrustedVaultRecoverabilityDegradedActivity() {
-        CoreAccountInfo primaryAccountInfo =
-                mIdentityManager.getPrimaryAccountInfo(ConsentLevel.SIGNIN);
+        @Nullable AccountInfo primaryAccountInfo = mIdentityManager.getPrimaryAccountInfo();
         if (primaryAccountInfo == null) {
             return;
         }
-        TrustedVaultClient.get()
+        mTrustedVaultClient
                 .createRecoverabilityDegradedIntent(primaryAccountInfo)
                 .then(
                         (intent) -> {
                             var action = TrustedVaultUserActionTriggerForUMA.NEW_TAB_PAGE_INFOBAR;
                             var proxyIntent =
-                                    SyncTrustedVaultProxyActivity
+                                    mTrustedVaultClient
+                                            .getProxyIntentFactory()
                                             .createRecoverabilityDegradedProxyIntent(
-                                                    intent, action);
+                                                    intent, action, SecurityDomainId.CHROME_SYNC);
                             IntentUtils.safeStartActivity(getApplicationContext(), proxyIntent);
                         },
                         (exception) -> {
@@ -482,18 +417,20 @@ public class SyncErrorMessage implements SyncService.SyncStateChangedListener {
     }
 
     private void startUpdateCredentialsFlow(Activity activity) {
-        final CoreAccountInfo primaryAccountInfo =
-                mIdentityManager.getPrimaryAccountInfo(ConsentLevel.SIGNIN);
-        assert primaryAccountInfo != null;
+        final @Nullable AccountInfo primaryAccountInfo = mIdentityManager.getPrimaryAccountInfo();
+        if (primaryAccountInfo == null) {
+            // Can happen in case of a race condition between a sign-out (because the primary
+            // account got removed from the device) and the user tapping the sync error message.
+            return;
+        }
         AccountManagerFacadeProvider.getInstance()
-                .updateCredentials(primaryAccountInfo, activity, null);
+                .updateCredentials(primaryAccountInfo.getId(), activity, null);
     }
 
     private static @UserActionableError int getError(Profile profile) {
         @UserActionableError int error = SyncSettingsUtils.getSyncError(profile);
-        // Do not show sync error message for UPM_BACKEND_OUTDATED or OTHER_ERRORS.
-        if (error == UserActionableError.NEEDS_UPM_BACKEND_UPGRADE
-                || error == UserActionableError.UNRECOVERABLE_ERROR) {
+        // Do not show sync error message for UPM_BACKEND_OUTDATED.
+        if (error == UserActionableError.NEEDS_UPM_BACKEND_UPGRADE) {
             return UserActionableError.NONE;
         }
         return error;

@@ -4,16 +4,19 @@
 
 #import "ios/chrome/browser/variations/model/ios_chrome_variations_service_client.h"
 
+#import "base/check.h"
 #import "base/path_service.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/time/time.h"
 #import "base/version.h"
+#import "components/metrics/metrics_service.h"
 #import "components/variations/seed_response.h"
 #import "components/variations/synthetic_trials.h"
 #import "components/version_info/version_info.h"
 #import "ios/chrome/browser/policy/model/browser_policy_connector_ios.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/paths/paths.h"
+#import "ios/chrome/browser/shared/model/profile/profile_attributes_storage_ios.h"
 #import "ios/chrome/browser/variations/model/ios_chrome_variations_seed_store.h"
 #import "ios/chrome/common/channel_info.h"
 #import "services/network/public/cpp/shared_url_loader_factory.h"
@@ -66,9 +69,31 @@ bool IOSChromeVariationsServiceClient::IsEnterprise() {
            policyConnector->HasMachineLevelPolicies()));
 }
 
-// Nothing to do, as iOS doesn't support multiple profiles.
-void IOSChromeVariationsServiceClient::
-    RemoveGoogleGroupsFromPrefsForDeletedProfiles(PrefService* local_state) {}
+std::optional<base::flat_set<std::string>>
+IOSChromeVariationsServiceClient::GetAllProfilesKeys(PrefService* local_state) {
+  return ProfileAttributesStorageIOS::GetAllProfileNames(local_state);
+}
+
+bool IOSChromeVariationsServiceClient::IsChromeEnterpriseCoreSupported() {
+  return true;
+}
+
+metrics::MetricsService::RotateUmaLogResult
+IOSChromeVariationsServiceClient::RotateUmaLogForRuntimeMutability(
+    metrics::MetricsService::RuntimeMutabilityPassKey passkey) {
+  metrics::MetricsService* metrics_service =
+      GetApplicationContext()->GetMetricsService();
+  CHECK(metrics_service);
+  return metrics_service->RotateUmaLogForRuntimeMutability(passkey);
+}
+
+bool IOSChromeVariationsServiceClient::ShouldDelayRuntimeMutability(
+    metrics::MetricsService::RuntimeMutabilityPassKey passkey) {
+  metrics::MetricsService* metrics_service =
+      GetApplicationContext()->GetMetricsService();
+  CHECK(metrics_service);
+  return metrics_service->ShouldDelayRuntimeMutability(passkey);
+}
 
 version_info::Channel IOSChromeVariationsServiceClient::GetChannel() {
   return ::GetChannel();

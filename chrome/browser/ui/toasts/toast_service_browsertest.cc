@@ -6,36 +6,46 @@
 
 #include "base/containers/enum_set.h"
 #include "base/test/scoped_feature_list.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/dictation/features.h"
+#include "chrome/browser/ttc/core/features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
 #include "chrome/browser/ui/toasts/api/toast_id.h"
 #include "chrome/browser/ui/toasts/api/toast_registry.h"
+#include "chrome/browser/ui/toasts/toast_controller.h"
 #include "chrome/browser/ui/toasts/toast_features.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/data_sharing/public/features.h"
-#include "components/plus_addresses/core/common/features.h"
+#include "components/multistep_filter/core/features.h"
 #include "components/safe_browsing/core/common/features.h"
 #include "content/public/test/browser_test.h"
 
 namespace {
 
-using ToastIdEnumSet =
-    base::EnumSet<ToastId, ToastId::kMinValue, ToastId::kMaxValue>;
+using ToastIdEnumSet = base::EnumSet<ToastId>;
 
 // Toast IDs that have been deprecated and no longer have a registered
 // specification.
 constexpr auto kDeprecatedToastIds =
     std::to_array<std::underlying_type_t<ToastId>>(
         {/*kLensOverlay=*/4, /*kAddedToComparisonTable=*/6,
-         /*kSavedAutofillAiEntityToWallet=*/26});
+         /*kPlusAddressOverride=*/8, /*kMultistepFilterSuggestion=*/31,
+         /*kMultistepFilterSuggestionRecent=*/32});
 
 ToastIdEnumSet GetActiveToastIds() {
   auto result = ToastIdEnumSet::All();
   for (auto toast_id : kDeprecatedToastIds) {
     result.Remove(static_cast<ToastId>(toast_id));
   }
+#if BUILDFLAG(IS_CHROMEOS)
+  result.Remove(ToastId::kDefaultBrowserUpdateSuccess);
+#endif
+#if !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_LINUX)
+  result.Remove(ToastId::kScheduledRestartOnIdle);
+#endif
   return result;
 }
 
@@ -44,11 +54,17 @@ class ToastServiceBrowserTest : public InProcessBrowserTest {
   void SetUp() override {
     feature_list_.InitWithFeaturesAndParameters(
         {{autofill::features::kAutofillAiWalletPrivatePasses, {}},
-         {plus_addresses::features::kPlusAddressesEnabled, {}},
          {safe_browsing::kEsbAsASyncedSetting, {}},
          {data_sharing::features::kDataSharingFeature, {}},
          {toast_features::kTranslateToast, {}},
-         {features::kGlicActorUi, {{features::kGlicActorUiToastName, "true"}}}},
+         {features::kGlicActorUi, {{features::kGlicActorUiToastName, "true"}}},
+         {multistep_filter::kMultistepFilter, {}},
+         {features::kIndigo, {}},
+         {autofill::features::kAutofillAmbientAutofill, {}},
+         {autofill::features::kAutofillAmbientAutofillSuppression, {}},
+         {autofill::features::kAutofillAtMemory, {}},
+         {dictation::kDictation, {}},
+         {ttc::kTtc, {}}},
         /*disabled_features*/ {});
     InProcessBrowserTest::SetUp();
   }
@@ -60,8 +76,7 @@ class ToastServiceBrowserTest : public InProcessBrowserTest {
 // Verifies that all ToastIds are registered with the toast registry owned by
 // the toast service.
 IN_PROC_BROWSER_TEST_F(ToastServiceBrowserTest, RegisterAllToastIds) {
-  ToastService* const toast_service =
-      browser()->browser_window_features()->toast_service();
+  ToastService* const toast_service = ToastService::From(browser());
   const ToastRegistry* const toast_registry = toast_service->toast_registry();
 
   for (ToastId id : GetActiveToastIds()) {
@@ -73,34 +88,32 @@ IN_PROC_BROWSER_TEST_F(ToastServiceBrowserTest, RegisterAllToastIds) {
 // browser windows, and PWAs. The ToastService and ToastController should be
 // null for other browser types since toasts are not supported on them.
 IN_PROC_BROWSER_TEST_F(ToastServiceBrowserTest, ServiceExistForBrowserTypes) {
-  BrowserWindowFeatures* const normal_window_features =
-      browser()->browser_window_features();
-  EXPECT_TRUE(normal_window_features->toast_service());
-  EXPECT_TRUE(normal_window_features->toast_controller());
-  Profile* const profile = browser()->profile();
+  EXPECT_TRUE(ToastService::From(browser()));
+  EXPECT_TRUE(ToastController::From(browser()));
+  Profile* const profile = browser()->GetProfile();
 
-  BrowserWindowFeatures* const popup_window_features =
-      CreateBrowserForPopup(profile)->browser_window_features();
-  EXPECT_FALSE(popup_window_features->toast_service());
-  EXPECT_FALSE(popup_window_features->toast_controller());
+  BrowserWindowInterface* const popup_browser = CreateBrowserForPopup(profile);
+  EXPECT_FALSE(ToastService::From(popup_browser));
+  EXPECT_FALSE(ToastController::From(popup_browser));
 
-  BrowserWindowFeatures* const app_window_features =
-      CreateBrowserForApp("test_app_name", profile)->browser_window_features();
-  EXPECT_TRUE(app_window_features->toast_service());
-  EXPECT_TRUE(app_window_features->toast_controller());
+  BrowserWindowInterface* const app_browser =
+      CreateBrowserForApp("test_app_name", profile);
+  EXPECT_TRUE(ToastService::From(app_browser));
+  EXPECT_TRUE(ToastController::From(app_browser));
 
-  BrowserWindowFeatures* const pip_window_features =
-      Browser::Create(Browser::CreateParams::CreateForPictureInPicture(
-                          "test_app_name", false, profile, false))
-          ->browser_window_features();
-  EXPECT_FALSE(pip_window_features->toast_service());
-  EXPECT_FALSE(pip_window_features->toast_controller());
+  BrowserWindowInterface* const pip_browser =
+      CreateBrowserWindow(BrowserWindowCreateParams::CreateForPictureInPicture(
+          "test_app_name", /*trusted_source=*/false, profile,
+          /*user_gesture=*/false));
+  AddBlankTabAndShow(pip_browser);
+  EXPECT_FALSE(ToastService::From(pip_browser));
+  EXPECT_FALSE(ToastController::From(pip_browser));
 
-  BrowserWindowFeatures* const devtools_window_features =
-      Browser::Create(Browser::CreateParams::CreateForDevTools(profile))
-          ->browser_window_features();
-  EXPECT_FALSE(devtools_window_features->toast_service());
-  EXPECT_FALSE(devtools_window_features->toast_controller());
+  BrowserWindowInterface* const devtools_browser = CreateBrowserWindow(
+      BrowserWindowCreateParams::CreateForDevTools(profile));
+  AddBlankTabAndShow(devtools_browser);
+  EXPECT_FALSE(ToastService::From(devtools_browser));
+  EXPECT_FALSE(ToastController::From(devtools_browser));
 }
 
 }  // namespace

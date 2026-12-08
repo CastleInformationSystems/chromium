@@ -5,6 +5,7 @@
 #ifndef CHROME_BROWSER_UI_WEBUI_SEARCHBOX_CONTEXTUAL_SEARCHBOX_TEST_UTILS_H_
 #define CHROME_BROWSER_UI_WEBUI_SEARCHBOX_CONTEXTUAL_SEARCHBOX_TEST_UTILS_H_
 
+#include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
 #include "base/test/bind.h"
 #include "base/test/gmock_move_support.h"
@@ -26,6 +27,7 @@
 #include "testing/gmock/include/gmock/gmock.h"
 
 namespace content {
+class BrowserContext;
 class WebContents;
 }
 
@@ -34,7 +36,11 @@ class IdentityManager;
 }
 
 class FakeVariationsClient;
+class KeyedService;
 class TemplateURLService;
+
+std::unique_ptr<KeyedService> BuildMockContextualSearchServiceInstance(
+    content::BrowserContext* context);
 
 class MockQueryController
     : public contextual_search::TestComposeboxQueryController {
@@ -52,6 +58,7 @@ class MockQueryController
   ~MockQueryController() override;
 
   MOCK_METHOD(void, InitializeIfNeeded, (), (override));
+  MOCK_METHOD(void, TriggerFetchClusterInfo, (), (override));
   MOCK_METHOD(void,
               StartFileUploadFlow,
               (const base::UnguessableToken& file_token,
@@ -71,8 +78,47 @@ class MockQueryController
               (const base::UnguessableToken& file_token),
               (override));
 
+  const contextual_search::FileInfo* FakeGetFileInfo(
+      const base::UnguessableToken& file_token);
+
+  void FakeStartFileUploadFlow(
+      const base::UnguessableToken& file_token,
+      std::unique_ptr<lens::ContextualInputData> contextual_input,
+      std::optional<lens::ImageEncodingOptions> image_options);
+
+  void FakeCreateSearchUrl(
+      std::unique_ptr<CreateSearchUrlRequestInfo> search_url_request_info,
+      base::OnceCallback<void(GURL)> callback);
+
+  void AddFileInfoForTesting(const base::UnguessableToken& file_token,
+                             lens::MimeType mime_type) {
+    auto file_info = std::make_unique<contextual_search::FileInfo>();
+    file_info->file_token = file_token;
+    file_info->mime_type = mime_type;
+    files_[file_token] = std::move(file_info);
+  }
+
+  void AddTabFileInfoForTesting(
+      const base::UnguessableToken& file_token,
+      GURL tab_url,
+      lens::MimeType mime_type = lens::MimeType::kAnnotatedPageContent,
+      std::optional<SessionID> tab_session_id = std::nullopt) {
+    auto file_info = std::make_unique<contextual_search::FileInfo>();
+    file_info->file_token = file_token;
+    file_info->mime_type = mime_type;
+    file_info->tab_url = tab_url;
+    file_info->tab_session_id =
+        tab_session_id.value_or(SessionID::FromSerializedValue(1));
+    file_info->request_id = lens::LensOverlayRequestId();
+    files_[file_token] = std::move(file_info);
+  }
+
   void InitializeIfNeededBase() {
     TestComposeboxQueryController::InitializeIfNeeded();
+  }
+
+  void TriggerFetchClusterInfoBase() {
+    TestComposeboxQueryController::TriggerFetchClusterInfo();
   }
 
   void CreateSearchUrlBase(std::unique_ptr<CreateSearchUrlRequestInfo>
@@ -94,10 +140,11 @@ class MockQueryController
     TestComposeboxQueryController::RemoveObserver(obs);
   }
 
-  void NotifySuccess(const base::UnguessableToken& file_token) {
+  void NotifySuccess(const base::UnguessableToken& file_token,
+                     lens::MimeType mime_type = lens::MimeType::kHtml) {
     for (auto& observer : observers_) {
       observer.OnContextUploadStatusChanged(
-          file_token, lens::MimeType::kHtml,
+          file_token, mime_type,
           contextual_search::ContextUploadStatus::kUploadSuccessful,
           std::nullopt);
     }
@@ -107,12 +154,15 @@ class MockQueryController
   base::ObserverList<contextual_search::ContextualSearchContextController::
                          ContextUploadStatusObserver>
       observers_;
+  std::map<base::UnguessableToken, std::unique_ptr<contextual_search::FileInfo>>
+      files_;
+  base::WeakPtrFactory<MockQueryController> weak_ptr_factory_{this};
 };
 
 class TestWebContentsDelegate : public content::WebContentsDelegate {
  public:
-  TestWebContentsDelegate() = default;
-  ~TestWebContentsDelegate() override = default;
+  TestWebContentsDelegate();
+  ~TestWebContentsDelegate() override;
 
   // WebContentsDelegate:
   content::WebContents* OpenURLFromTab(
@@ -120,6 +170,15 @@ class TestWebContentsDelegate : public content::WebContentsDelegate {
       const content::OpenURLParams& params,
       base::OnceCallback<void(content::NavigationHandle&)>
           navigation_handle_callback) override;
+
+  base::OnceCallback<void(content::NavigationHandle&)> TakeCallback() {
+    return std::move(callback_);
+  }
+
+  void ClearCallback() { callback_.Reset(); }
+
+ private:
+  base::OnceCallback<void(content::NavigationHandle&)> callback_;
 };
 
 class MockContextualSearchMetricsRecorder
@@ -137,23 +196,26 @@ class MockContextualSearchMetricsRecorder
               (bool has_tab_context,
                bool has_non_tab_context,
                int query_text_length,
-               int file_count),
+               int file_count,
+               bool has_drive_context),
               (override));
   MOCK_METHOD(void, ActivateMetricsFunnel, (const std::string&), (override));
-  MOCK_METHOD(void,
-              RecordToolMode,
-              (composebox_query::mojom::ToolMode tool_mode),
-              (override));
+  MOCK_METHOD(void, RecordToolMode, (omnibox::ToolMode tool_mode), (override));
   MOCK_METHOD(void,
               RecordModelMode,
-              (composebox_query::mojom::ModelMode model_mode),
+              (omnibox::ModelMode model_mode),
               (override));
   MOCK_METHOD(void,
               RecordModesOnSubmission,
-              (composebox_query::mojom::ToolMode tool_mode,
-               composebox_query::mojom::ModelMode model_mode),
+              (omnibox::ToolMode tool_mode,
+               omnibox::ModelMode model_mode,
+               const std::vector<omnibox::InputType>& input_types),
               (override));
   MOCK_METHOD(void, RecordZeroSuggestClick, (bool is_contextual), (override));
+  MOCK_METHOD(void,
+              RecordTypedSuggestNavigation,
+              (bool is_verbatim),
+              (override));
 
   void NotifySessionStateChangedBase(
       contextual_search::SessionState session_state) {
@@ -163,28 +225,35 @@ class MockContextualSearchMetricsRecorder
   void NotifyQuerySubmittedBase(bool has_tab_context,
                                 bool has_non_tab_context,
                                 int query_text_length,
-                                int file_count) {
+                                int file_count,
+                                bool has_drive_context) {
     ContextualSearchMetricsRecorder::NotifyQuerySubmitted(
-        has_tab_context, has_non_tab_context, query_text_length, file_count);
+        has_tab_context, has_non_tab_context, query_text_length, file_count,
+        has_drive_context);
   }
 
-  void RecordToolModeBase(composebox_query::mojom::ToolMode tool_mode) {
+  void RecordToolModeBase(omnibox::ToolMode tool_mode) {
     ContextualSearchMetricsRecorder::RecordToolMode(tool_mode);
   }
 
-  void RecordModelModeBase(composebox_query::mojom::ModelMode model_mode) {
+  void RecordModelModeBase(omnibox::ModelMode model_mode) {
     ContextualSearchMetricsRecorder::RecordModelMode(model_mode);
   }
 
   void RecordModesOnSubmissionBase(
-      composebox_query::mojom::ToolMode tool_mode,
-      composebox_query::mojom::ModelMode model_mode) {
-    ContextualSearchMetricsRecorder::RecordModesOnSubmission(tool_mode,
-                                                             model_mode);
+      omnibox::ToolMode tool_mode,
+      omnibox::ModelMode model_mode,
+      const std::vector<omnibox::InputType>& input_types) {
+    ContextualSearchMetricsRecorder::RecordModesOnSubmission(
+        tool_mode, model_mode, input_types);
   }
 
   void RecordZeroSuggestClickBase(bool is_contextual) {
     ContextualSearchMetricsRecorder::RecordZeroSuggestClick(is_contextual);
+  }
+
+  void RecordTypedSuggestNavigationBase(bool is_verbatim) {
+    ContextualSearchMetricsRecorder::RecordTypedSuggestNavigation(is_verbatim);
   }
 };
 

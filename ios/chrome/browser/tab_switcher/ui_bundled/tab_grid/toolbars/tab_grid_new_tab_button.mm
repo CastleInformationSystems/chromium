@@ -13,75 +13,104 @@
 #import "ios/chrome/common/ui/util/constraints_ui_util.h"
 #import "ios/chrome/common/ui/util/pointer_interaction_util.h"
 #import "ios/chrome/grit/ios_strings.h"
-#import "ui/base/device_form_factor.h"
 #import "ui/base/l10n/l10n_util.h"
 
 namespace {
 
 // The size of the small symbol image.
-const CGFloat kSmallSymbolSize = 24;
+constexpr CGFloat kSmallSymbolSize = 24;
 // Size of the button when using a large symbol.
-const CGFloat kSmallSize = 38;
+constexpr CGFloat kSmallSize = 38;
 // The size of the large symbol image.
-const CGFloat kLargeSymbolSize = 28;
+constexpr CGFloat kLargeSymbolSize = 28;
 // Size of the button when using a large symbol.
-const CGFloat kLargeSize = 44;
+constexpr CGFloat kLargeSize = 44;
 // The size of the large symbol image.
-const CGFloat kLargeSymbolSizeIPad = 34;
+constexpr CGFloat kLargeSymbolSizeIPad = 34;
 // Size of the button when using a large symbol.
-const CGFloat kLargeSizeIPad = 52;
+constexpr CGFloat kLargeSizeIPad = 52;
 // The corner radius to display the button in a square container.
-const CGFloat kSquareCornerRadius = 10;
+constexpr CGFloat kSquareCornerRadius = 10;
+// The duration of the animation for changes to the button's appearance.
+constexpr CGFloat kAnimationDuration = 0.15;
+
+// Returns a configuration update handler that animates changes to the button's
+// appearance.
+UIButtonConfigurationUpdateHandler ConfigurationUpdateHandler() {
+  return ^(UIButton* button) {
+    TabGridNewTabButton* newTabButton =
+        static_cast<TabGridNewTabButton*>(button);
+    UIButtonConfiguration* config = button.configuration;
+
+    switch (newTabButton.page) {
+      case TabGridPageIncognitoTabs:
+        config.background.backgroundColor = UIColor.whiteColor;
+        config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+        break;
+      case TabGridPageRegularTabs:
+        config.background.backgroundColor = newTabButton.buttonColor;
+        config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+        break;
+      case TabGridPageTabGroups:
+        config.background.backgroundColor = newTabButton.buttonColor;
+        config.cornerStyle = UIButtonConfigurationCornerStyleFixed;
+        config.background.cornerRadius = kSquareCornerRadius;
+        break;
+    }
+
+    [UIView animateWithDuration:kAnimationDuration
+                     animations:^{
+                       button.configuration = config;
+                     }];
+  };
+}
+
 }  // namespace
 
 @implementation TabGridNewTabButton {
-  // The symbol for this button.
-  UIImage* _symbol;
   // The image container, centered with the button. Not using the image of the
   // button to avoid alignment issues.
   UIImageView* _imageContainer;
+  // Constraint setting the height (and width) of the button.
+  NSLayoutConstraint* _heightConstraint;
 }
 
 - (instancetype)initWithLargeSize:(BOOL)largeSize {
   self = [super initWithFrame:CGRectZero];
   if (self) {
     _buttonColor = [UIColor colorNamed:kStaticBlue400Color];
-    CGFloat symbolSize;
-    CGFloat buttonSize;
-    if (largeSize) {
-      if (ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET) {
-        symbolSize = kLargeSymbolSizeIPad;
-        buttonSize = kLargeSizeIPad;
-      } else {
-        symbolSize = kLargeSymbolSize;
-        buttonSize = kLargeSize;
-      }
-    } else {
-      symbolSize = kSmallSymbolSize;
-      buttonSize = kSmallSize;
+
+    self.configuration = [UIButtonConfiguration filledButtonConfiguration];
+    self.tintColor = UIColor.blackColor;
+    if (@available(iOS 26, *)) {
+      self.configuration = [UIButtonConfiguration glassButtonConfiguration];
     }
+    self.configurationUpdateHandler = ConfigurationUpdateHandler();
 
-    _symbol = CustomSymbolWithPointSize(kPlusCircleFillSymbol, symbolSize);
-
-    if (@available(iOS 18, *)) {
-      self.configuration = [UIButtonConfiguration filledButtonConfiguration];
-      _symbol = DefaultSymbolWithPointSize(kPlusSymbol, symbolSize);
-      self.tintColor = UIColor.blackColor;
-      if (@available(iOS 26, *)) {
-        self.configuration = [UIButtonConfiguration glassButtonConfiguration];
-      }
-    }
-
-    _imageContainer = [[UIImageView alloc] initWithImage:_symbol];
+    _imageContainer = [[UIImageView alloc] init];
     _imageContainer.translatesAutoresizingMaskIntoConstraints = NO;
     [self addSubview:_imageContainer];
 
     AddSameCenterConstraints(self, _imageContainer);
 
+    _heightConstraint =
+        [self.heightAnchor constraintEqualToConstant:kSmallSize];
     [NSLayoutConstraint activateConstraints:@[
-      [self.heightAnchor constraintEqualToConstant:buttonSize],
+      _heightConstraint,
       [self.widthAnchor constraintEqualToAnchor:self.heightAnchor],
     ]];
+
+    // Only the large button's size depends on the size class.
+    if (largeSize) {
+      [self updateLargeSize];
+      [self registerForTraitChanges:@[
+        UITraitHorizontalSizeClass.class, UITraitVerticalSizeClass.class
+      ]
+                         withAction:@selector(updateLargeSize)];
+    } else {
+      _imageContainer.image = SymbolWithPointSize(SymbolPlus, kSmallSymbolSize);
+    }
+
     self.pointerInteractionEnabled = YES;
     self.pointerStyleProvider = CreateLiftEffectCirclePointerStyleProvider();
   }
@@ -109,63 +138,36 @@ const CGFloat kSquareCornerRadius = 10;
 
 #pragma mark - Private
 
+// Updates the button and symbol sizes of the large button. It is bigger in
+// Regular x Regular.
+- (void)updateLargeSize {
+  BOOL isRegularRegular =
+      self.traitCollection.horizontalSizeClass ==
+          UIUserInterfaceSizeClassRegular &&
+      self.traitCollection.verticalSizeClass == UIUserInterfaceSizeClassRegular;
+  _heightConstraint.constant = isRegularRegular ? kLargeSizeIPad : kLargeSize;
+  _imageContainer.image = SymbolWithPointSize(
+      SymbolPlus, isRegularRegular ? kLargeSymbolSizeIPad : kLargeSymbolSize);
+}
+
 // Sets page using a symbol image.
 - (void)setSymbolPage:(TabGridPage)page {
   switch (page) {
     case TabGridPageIncognitoTabs:
       self.accessibilityLabel =
           l10n_util::GetNSString(IDS_IOS_TAB_GRID_CREATE_NEW_INCOGNITO_TAB);
-
-      if (@available(iOS 18, *)) {
-        UIButtonConfiguration* config = self.configuration;
-        config.background.backgroundColor = UIColor.whiteColor;
-        // Set the corner style to display a circle button.
-        config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-        self.configuration = config;
-      } else {
-        _imageContainer.image = SymbolWithPalette(_symbol, @[
-          UIColor.blackColor,
-          self.enabled ? UIColor.whiteColor : UIColor.whiteColor
-        ]);
-      }
-
       break;
     case TabGridPageRegularTabs:
       self.accessibilityLabel =
           l10n_util::GetNSString(IDS_IOS_TAB_GRID_CREATE_NEW_TAB);
-
-      if (@available(iOS 18, *)) {
-        UIButtonConfiguration* config = self.configuration;
-        config.background.backgroundColor = _buttonColor;
-        // Set the corner style to display a circle button.
-        config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-        self.configuration = config;
-      } else {
-        _imageContainer.image =
-            SymbolWithPalette(_symbol, @[ UIColor.blackColor, _buttonColor ]);
-      }
-
       break;
     case TabGridPageTabGroups:
-      if (base::FeatureList::IsEnabled(kTabRecallNewTabGroupButton)) {
-        self.accessibilityLabel =
-            l10n_util::GetNSString(IDS_IOS_TAB_GRID_CREATE_NEW_TAB_GROUP);
-
-        if (@available(iOS 18, *)) {
-          UIButtonConfiguration* config = self.configuration;
-          config.background.backgroundColor = _buttonColor;
-          // Set the corner style and radius to display a square button.
-          config.cornerStyle = UIButtonConfigurationCornerStyleFixed;
-          config.background.cornerRadius = kSquareCornerRadius;
-          self.configuration = config;
-        } else {
-          _imageContainer.image =
-              SymbolWithPalette(_symbol, @[ UIColor.blackColor, _buttonColor ]);
-        }
-      }
+      self.accessibilityLabel =
+          l10n_util::GetNSString(IDS_IOS_TAB_GRID_CREATE_NEW_TAB_GROUP);
       break;
   }
   _page = page;
+  [self setNeedsUpdateConfiguration];
 }
 
 @end

@@ -8,6 +8,7 @@
 #include <shlguid.h>
 
 #include <algorithm>
+#include <array>
 #include <iomanip>
 #include <map>
 #include <string>
@@ -19,6 +20,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/time/time.h"
 #include "base/values.h"
+#include "base/win/scoped_bstr.h"
 #include "chrome/common/chrome_version.h"
 #include "chrome/credential_provider/common/gcp_strings.h"
 #include "chrome/credential_provider/gaiacp/associated_user_validator.h"
@@ -38,18 +40,19 @@ namespace credential_provider {
 
 #define W2CW(p) const_cast<wchar_t*>(p)
 
-static const CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR g_field_desc[] = {
-    {FID_DESCRIPTION, CPFT_LARGE_TEXT, W2CW(L"Description"), GUID_NULL},
-    {FID_CURRENT_PASSWORD_FIELD, CPFT_PASSWORD_TEXT, W2CW(L"Windows Password"),
-     GUID_NULL},
-    {FID_SUBMIT, CPFT_SUBMIT_BUTTON, W2CW(L"Submit button"), GUID_NULL},
-    {FID_FORGOT_PASSWORD_LINK, CPFT_COMMAND_LINK, W2CW(L"Forgot Password"),
-     GUID_NULL},
-    {FID_PROVIDER_LOGO, CPFT_TILE_IMAGE, W2CW(L"Provider logo"),
-     CPFG_CREDENTIAL_PROVIDER_LOGO},
-    {FID_PROVIDER_LABEL, CPFT_LARGE_TEXT, W2CW(L"Provider label"),
-     CPFG_CREDENTIAL_PROVIDER_LABEL},
-};
+static const auto g_field_desc =
+    std::to_array<CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR>({
+        {FID_DESCRIPTION, CPFT_LARGE_TEXT, W2CW(L"Description"), GUID_NULL},
+        {FID_CURRENT_PASSWORD_FIELD, CPFT_PASSWORD_TEXT,
+         W2CW(L"Windows Password"), GUID_NULL},
+        {FID_SUBMIT, CPFT_SUBMIT_BUTTON, W2CW(L"Submit button"), GUID_NULL},
+        {FID_FORGOT_PASSWORD_LINK, CPFT_COMMAND_LINK, W2CW(L"Forgot Password"),
+         GUID_NULL},
+        {FID_PROVIDER_LOGO, CPFT_TILE_IMAGE, W2CW(L"Provider logo"),
+         CPFG_CREDENTIAL_PROVIDER_LOGO},
+        {FID_PROVIDER_LABEL, CPFT_LARGE_TEXT, W2CW(L"Provider label"),
+         CPFG_CREDENTIAL_PROVIDER_LABEL},
+    });
 
 static_assert(std::size(g_field_desc) == FIELD_COUNT,
               "g_field_desc does not match FIELDID enum");
@@ -85,16 +88,16 @@ HRESULT InitializeReauthCredential(
   if (FAILED(hr))
     email[0] = 0;
 
-  hr = reauth->SetOSUserInfo(CComBSTR(W2COLE(sid.c_str())),
-                             CComBSTR(W2COLE(domain.c_str())),
-                             CComBSTR(W2COLE(username.c_str())));
+  hr = reauth->SetOSUserInfo(base::win::ScopedBstr(sid.c_str()).Get(),
+                             base::win::ScopedBstr(domain.c_str()).Get(),
+                             base::win::ScopedBstr(username.c_str()).Get());
   if (FAILED(hr)) {
     LOGFN(ERROR) << "cred->SetOSUserInfo hr=" << putHR(hr);
     return hr;
   }
 
   if (email[0]) {
-    hr = reauth->SetEmailForReauth(CComBSTR(email));
+    hr = reauth->SetEmailForReauth(base::win::ScopedBstr(email).Get());
     if (FAILED(hr))
       LOGFN(ERROR) << "reauth->SetEmailForReauth hr=" << putHR(hr);
   } else {
@@ -164,7 +167,7 @@ BackgroundTokenHandleUpdater::~BackgroundTokenHandleUpdater() {
     // Tell the background thread to quit and then make sure it does.  This
     // prevents it from accessing data members that have been freed.
     token_update_quit_event_.Signal();
-    ::WaitForSingleObject(token_update_thread_.Get(), INFINITE);
+    ::WaitForSingleObject(token_update_thread_.get(), INFINITE);
   }
 }
 
@@ -390,8 +393,6 @@ HRESULT CGaiaCredentialProvider::CreateAnonymousCredentialIfNeeded(
 HRESULT CGaiaCredentialProvider::CreateReauthCredentials(
     ICredentialProviderUserArray* users,
     GaiaCredentialComPtrStorage* auto_logon_credential) {
-  std::map<std::wstring, std::pair<std::wstring, std::wstring>> sid_to_username;
-
   // Get the SIDs of all users being shown in the logon UI.
   if (!users) {
     LOGFN(ERROR) << "hr=" << putHR(E_INVALIDARG);
@@ -512,7 +513,6 @@ void CGaiaCredentialProvider::AddCredentialAndCheckAutoLogon(
     const Microsoft::WRL::ComPtr<IGaiaCredential>& cred,
     const std::wstring& sid,
     GaiaCredentialComPtrStorage* auto_logon_credential) {
-  USES_CONVERSION;
   users_.emplace_back(cred);
 
   if (!auto_logon_credential)
@@ -600,7 +600,7 @@ HRESULT CGaiaCredentialProvider::OnUserAuthenticatedImpl(
       events_->CredentialsChanged(advise_context_);
   }
 
-  LOGFN(VERBOSE) << "Signing in authenticated sid=" << OLE2CW(sid);
+  LOGFN(VERBOSE) << "Signing in authenticated sid=" << sid;
   return S_OK;
 }
 
@@ -803,7 +803,7 @@ HRESULT CGaiaCredentialProvider::GetFieldDescriptorAt(
     *ppcpfd = reinterpret_cast<CREDENTIAL_PROVIDER_FIELD_DESCRIPTOR*>(
         ::CoTaskMemAlloc(sizeof(**ppcpfd)));
     if (*ppcpfd) {
-      **ppcpfd = UNSAFE_TODO(g_field_desc[index]);
+      **ppcpfd = g_field_desc[index];
       // The password field has special greyed out text that is not set through
       // calls to ICredentialProviderCredential::GetStringValue so we need to
       // localize it manually here.

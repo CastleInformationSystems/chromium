@@ -10,7 +10,7 @@
 #include "components/prefs/pref_member.h"
 
 namespace features {
-BASE_DECLARE_FEATURE(kShowOnDeviceAiSettings);
+BASE_DECLARE_FEATURE(kOnDeviceModelAdvancedSettings);
 }
 
 namespace settings {
@@ -38,6 +38,10 @@ class OnDeviceAiSettingsHandler : public SettingsPageUIHandler {
   // Handles the "setOnDeviceAiEnabled" message from the UI. Protected for
   // testing.
   void HandleSetOnDeviceAiEnabled(const base::ListValue& args);
+
+  // Handles the "openOnDeviceAiFeedbackDialog" message from the UI. Protected
+  // for testing.
+  void HandleOpenFeedbackDialog(const base::ListValue& args);
 
  private:
   // Returns the current state of the on-device AI setting.

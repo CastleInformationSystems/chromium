@@ -4,7 +4,8 @@
 
 #include "third_party/blink/renderer/core/layout/inline/line_truncator.h"
 
-#include "base/containers/adapters.h"
+#include <ranges>
+
 #include "third_party/blink/renderer/core/layout/inline/inline_box_state.h"
 #include "third_party/blink/renderer/core/layout/inline/inline_item_result.h"
 #include "third_party/blink/renderer/core/layout/inline/line_info.h"
@@ -31,6 +32,51 @@ bool IsRightMostOffset(const ShapeResult& shape_result, unsigned offset) {
   return offset == shape_result.NumCharacters();
 }
 
+// Forced line breaks per CSS Text 3: a preserved segment break (line feed) or
+// any character in the UAX#14 BK/NL line-breaking class.
+// https://drafts.csswg.org/css-text-3/#forced-line-break
+bool IsForcedLineBreak(UChar c) {
+  return c == uchar::kLineFeed || c == uchar::kLineTabulation ||
+         c == uchar::kFormFeed || c == uchar::kNextLine ||
+         c == uchar::kLineSeparator || c == uchar::kParagraphSeparator;
+}
+
+String SuppressLineBreaks(const String& text) {
+  const wtf_size_t first_break = text.Find(IsForcedLineBreak);
+  if (first_break == kNotFound) {
+    return text;
+  }
+
+  StringBuilder builder;
+  builder.ReserveCapacity(text.length());
+  if (first_break > 0) {
+    builder.Append(StringView(text, 0, first_break));
+  }
+  wtf_size_t i = first_break;
+  while (i < text.length()) {
+    UChar c = text[i++];
+    if (!IsForcedLineBreak(c)) {
+      builder.Append(c);
+      continue;
+    }
+    // Collapse forced line breaks.
+    for (; i < text.length(); ++i) {
+      if (!IsForcedLineBreak(text[i])) {
+        break;
+      }
+    }
+    // TODO(crbug.com/487634228): Implement the segment break transformation for
+    // east asian width until CSSWG resolves the spec, which is deferred the
+    // behavior of Discarding Line Breaks Adjacent to Ambiguous Characters to
+    // Level 4 of css-text.
+    // https://github.com/w3c/csswg-drafts/issues/5017
+    // https://drafts.csswg.org/css-text-3/#line-break-transform
+    builder.Append(uchar::kSpace);
+  }
+
+  return builder.ToString();
+}
+
 }  // namespace
 
 LineTruncator::LineTruncator(const LineInfo& line_info,
@@ -52,7 +98,7 @@ String LineTruncator::ComputeEllipsisText() const {
   const ComputedStyle& style = EllipsisStyle();
   const TextOverflowData& text_overflow = style.TextOverflow();
   if (text_overflow.IsString() && !is_ellipsis_caused_by_line_clamp_) {
-    return text_overflow.StringValue();
+    return SuppressLineBreaks(text_overflow.StringValue());
   }
   return ellipsis_font_data_ && ellipsis_font_data_->GlyphForCharacter(
                                     uchar::kHorizontalEllipsis)
@@ -67,14 +113,13 @@ void LineTruncator::SetupEllipsis() {
   String ellipsis_text = ComputeEllipsisText();
   if (BidiParagraph bidi;
       RuntimeEnabledFeatures::TextOverflowStringEnabled() &&
-      Character::MaybeBidiRtl(ellipsis_text) &&
+      unicode::MaybeBidiRtl(ellipsis_text) &&
       bidi.SetParagraph(ellipsis_text, line_direction_) &&
       (!bidi.IsUnidirectional() || IsRtl(bidi.BaseDirection()))) {
     BidiParagraph::Runs bidi_runs;
     bidi.GetVisualRuns(ellipsis_text, &bidi_runs);
     for (const BidiParagraph::Run& bidi_run : bidi_runs) {
-      String run_text =
-          ellipsis_text.Substring(bidi_run.start, bidi_run.Length());
+      String run_text = ellipsis_text.substr(bidi_run.start, bidi_run.Length());
       HarfBuzzShaper shaper(run_text);
       TextDirection run_direction = DirectionFromLevel(bidi_run.level);
       const ShapeResultView* run_shape_result =
@@ -184,7 +229,7 @@ LayoutUnit LineTruncator::TruncateLine(LayoutUnit line_width,
   std::optional<LogicalLineItem> truncated_child;
   if (IsLtr(line_direction_)) {
     LogicalLineItem* first_child = line_box->FirstInFlowChild();
-    for (auto& child : base::Reversed(*line_box)) {
+    for (auto& child : std::views::reverse(*line_box)) {
       if (EllipsizeChild(line_width, ellipsis_width_, &child == first_child,
                          &child, &truncated_child)) {
         ellipsized_child = &child;
@@ -468,7 +513,7 @@ void LineTruncator::HideChild(LogicalLineItem* child) {
   }
 
   if (child->inline_item) {
-    child->is_hidden_for_paint = true;
+    child->is_hidden_due_to_layout = true;
     return;
   }
 

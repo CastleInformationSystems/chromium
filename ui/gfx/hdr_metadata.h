@@ -10,153 +10,88 @@
 #include <optional>
 #include <string>
 
+#include "base/check.h"
+#include "base/containers/span.h"
 #include "skia/ext/skcolorspace_primaries.h"
 #include "third_party/skia/include/private/SkHdrMetadata.h"
 #include "ui/gfx/color_space_export.h"
 #include "ui/gfx/geometry/point_f.h"
 
-struct SkColorSpacePrimaries;
-
 namespace gfx {
 
 class ColorSpace;
 
-// Content light level info (CLLI) metadata from CTA 861.3.
-struct COLOR_SPACE_EXPORT HdrMetadataCta861_3 {
-  constexpr HdrMetadataCta861_3() = default;
-  constexpr HdrMetadataCta861_3(unsigned max_content_light_level,
-                                unsigned max_frame_average_light_level)
-      : max_content_light_level(max_content_light_level),
-        max_frame_average_light_level(max_frame_average_light_level) {}
-
-  // Max content light level (CLL), i.e. maximum brightness level present in the
-  // stream), in nits.
-  unsigned max_content_light_level = 0;
-
-  // Max frame-average light level (FALL), i.e. maximum average brightness of
-  // the brightest frame in the stream), in nits.
-  unsigned max_frame_average_light_level = 0;
-
-  std::string ToString() const;
-  bool IsValid() const {
-    return max_content_light_level > 0 || max_frame_average_light_level > 0;
-  }
-  friend bool operator==(const HdrMetadataCta861_3&,
-                         const HdrMetadataCta861_3&) = default;
-  friend auto operator<=>(const HdrMetadataCta861_3&,
-                          const HdrMetadataCta861_3&) = default;
-};
-
-// SMPTE ST 2086 color volume metadata.
-struct COLOR_SPACE_EXPORT HdrMetadataSmpteSt2086 {
-  SkColorSpacePrimaries primaries = SkNamedPrimariesExt::kInvalid;
-  float luminance_max = 0;
-  float luminance_min = 0;
-
-  constexpr HdrMetadataSmpteSt2086() = default;
-  constexpr HdrMetadataSmpteSt2086(const HdrMetadataSmpteSt2086& rhs) = default;
-  constexpr HdrMetadataSmpteSt2086(const SkColorSpacePrimaries& primaries,
-                                   float luminance_max,
-                                   float luminance_min)
-      : primaries(primaries),
-        luminance_max(luminance_max),
-        luminance_min(luminance_min) {}
-  HdrMetadataSmpteSt2086& operator=(const HdrMetadataSmpteSt2086& rhs);
-
-  std::string ToString() const;
-
-  bool IsValid() const {
-    return primaries != SkNamedPrimariesExt::kInvalid || luminance_max != 0.f ||
-           luminance_min != 0.f;
-  }
-
-  bool operator==(const HdrMetadataSmpteSt2086&) const = default;
-  std::partial_ordering operator<=>(const HdrMetadataSmpteSt2086&) const;
-};
-
-// Nominal diffuse white level (NDWL) metadata.
-struct COLOR_SPACE_EXPORT HdrMetadataNdwl {
-  constexpr HdrMetadataNdwl() = default;
-  constexpr explicit HdrMetadataNdwl(float nits) : nits(nits) {}
-
-  // The number of nits of SDR white. Default to 203 nits from ITU-R BT.2408 and
-  // ISO 22028-5.
-  float nits = 203.f;
-
-  std::string ToString() const;
-
-  friend bool operator==(const HdrMetadataNdwl&,
-                         const HdrMetadataNdwl&) = default;
-  friend auto operator<=>(const HdrMetadataNdwl&,
-                          const HdrMetadataNdwl&) = default;
-};
-
-// HDR metadata for extended range color spaces.
-struct COLOR_SPACE_EXPORT HdrMetadataExtendedRange {
-  constexpr HdrMetadataExtendedRange() = default;
-  constexpr HdrMetadataExtendedRange(float current_headroom,
-                                     float desired_headroom)
-      : current_headroom(current_headroom),
-        desired_headroom(desired_headroom) {}
-
-  // The HDR headroom of the contents of the current buffer.
-  float current_headroom = 1.f;
-
-  // The desired HDR headroom of the content in the current buffer. This may be
-  // greater than `current_headroom` if the content in the current buffer had
-  // to be tonemapped to fit into `current_headroom`.
-  float desired_headroom = 1.f;
-
-  // For HDR content that does not specify a headroom, this value is the
-  // headroom of HLG and most PQ content.
-  static constexpr float kDefaultHdrHeadroom = 1000.f / 203.f;
-
-  std::string ToString() const;
-
-  friend bool operator==(const HdrMetadataExtendedRange&,
-                         const HdrMetadataExtendedRange&) = default;
-  friend auto operator<=>(const HdrMetadataExtendedRange&,
-                          const HdrMetadataExtendedRange&) = default;
-};
-
-// Return whether or not use of AGTM metadata is enabled by default or not.
-struct COLOR_SPACE_EXPORT HdrMetadataAgtm {
-  static bool IsEnabled();
-};
-
 // HDR metadata common for HDR10 and WebM/VP9-based HDR formats.
 struct COLOR_SPACE_EXPORT HDRMetadata {
-  // Mastering display color volume (MDCV) metadata.
-  std::optional<HdrMetadataSmpteSt2086> smpte_st_2086;
-
-  // Content light level information (CLLI) metadata.
-  std::optional<HdrMetadataCta861_3> cta_861_3;
-
-  // The number of nits of SDR white.
-  std::optional<HdrMetadataNdwl> ndwl;
-
-  // Brightness points for extended range color spaces.
-  std::optional<HdrMetadataExtendedRange> extended_range;
-
   HDRMetadata();
   HDRMetadata(const skhdr::Metadata& sk_hdr_metadata);
-  HDRMetadata(const HdrMetadataSmpteSt2086& smpte_st_2086,
-              const HdrMetadataCta861_3& cta_861_3);
-  explicit HDRMetadata(const HdrMetadataSmpteSt2086& smpte_st_2086);
-  explicit HDRMetadata(const HdrMetadataCta861_3& cta_861_3);
+  HDRMetadata(const skhdr::MasteringDisplayColorVolume& smpte_st_2086,
+              const skhdr::ContentLightLevelInformation& cta_861_3);
+  explicit HDRMetadata(const skhdr::MasteringDisplayColorVolume& smpte_st_2086);
+  explicit HDRMetadata(const skhdr::ContentLightLevelInformation& cta_861_3);
   HDRMetadata(const HDRMetadata& rhs);
   HDRMetadata& operator=(const HDRMetadata& rhs);
   ~HDRMetadata();
 
-  // Return true if this structure holds no metadata.
-  bool IsEmpty() const {
-    return !smpte_st_2086.has_value() && !cta_861_3.has_value() &&
-           !ndwl.has_value() && !extended_range.has_value() && !agtm_;
+  // Adaptive global tone mapping (AGTM) metadata.
+  void SetAgtm(const skhdr::AdaptiveGlobalToneMap& agtm) { agtm_ = agtm; }
+  bool HasAgtm() const { return agtm_.has_value(); }
+  const skhdr::AdaptiveGlobalToneMap& GetAgtm() const {
+    CHECK(agtm_.has_value());
+    return agtm_.value();
   }
 
-  bool IsValid() const {
-    return (cta_861_3 && cta_861_3->IsValid()) ||
-           (smpte_st_2086 && smpte_st_2086->IsValid()) || extended_range;
+  // Parse `data` to AGTM metadata. If parsing succeeds, then set the AGTM
+  // metadata to the parsed value. Otherwise leave it unchanged.
+  void SetSerializedAgtm(base::span<const uint8_t> data);
+
+  // Set the HDR reference white (the number of nits of SDR white) in the AGTM
+  // metadata. If there is no AGTM metadata, then default AGTM metadata will be
+  // created first.
+  void SetHdrReferenceWhite(float nits);
+
+  // Set the AGTM headroom-adaptive tone map (HATM) to specify only a baseline
+  // HDR headroom of `hdr_headroom` (in log2 stops), with no alternate images.
+  // This indicates that the content uses up to `hdr_headroom` of HDR headroom,
+  // and should be clamped (not tone mapped) when displayed with less headroom.
+  // Any existing HATM is replaced, but the AGTM HDR reference white is left
+  // unchanged (or set to the default if no AGTM was present).
+  void SetExtendedRangeWithHeadroom(float hdr_headroom);
+
+  // For HDR content that does not specify a headroom, this value is the
+  // (linear) headroom of HLG and most PQ content.
+  static constexpr float kDefaultHdrHeadroom = 1000.f / 203.f;
+
+  // Mastering display color volume (MDCV) metadata.
+  void SetMDCV(const skhdr::MasteringDisplayColorVolume& smpte) {
+    mdcv_ = smpte;
+  }
+  bool HasMDCV() const { return mdcv_.has_value(); }
+  const skhdr::MasteringDisplayColorVolume& GetMDCV() const {
+    CHECK(mdcv_.has_value());
+    return mdcv_.value();
+  }
+
+  // Content light level information (CLLI) metadata.
+  void SetCLLI(const skhdr::ContentLightLevelInformation& cta) { clli_ = cta; }
+  bool HasCLLI() const { return clli_.has_value(); }
+  const skhdr::ContentLightLevelInformation& GetCLLI() const {
+    CHECK(clli_.has_value());
+    return clli_.value();
+  }
+
+  // Reset all metadata to be unspecified.
+  void Reset();
+
+  // For each metadata item of `other` that is specified, replace `this`
+  // metadata item with that of `other`. E.g, if `other` has CLLI and MDCV
+  // metadata, and `this` has MDCV and AGTM metadata, then after this call,
+  // `this` will have its original AGTM, but the CLLI and MDCV from `other`.
+  void MergeMetadataFrom(const HDRMetadata& other);
+
+  // Return true if this structure holds no metadata.
+  bool IsEmpty() const {
+    return !mdcv_.has_value() && !clli_.has_value() && !agtm_.has_value();
   }
 
   // Compute the maximum luminance for the specified HDR metadata. This will
@@ -180,18 +115,14 @@ struct COLOR_SPACE_EXPORT HDRMetadata {
 
   std::string ToString() const;
 
-  // Accessors for AGTM metadata. These do not match the Chromium style guide
-  // because this structure will be replaced by skhdr::Metadata once all of
-  // the members are made private.
-  // https://crbug.com/395659818
-  void setSerializedAgtm(sk_sp<const SkData> agtm) { agtm_ = std::move(agtm); }
-  const SkData* getSerializedAgtm() const { return agtm_.get(); }
-
+  // A default weak ordering for use with maps, sets, and caches.
   bool operator==(const HDRMetadata&) const;
-  std::partial_ordering operator<=>(const HDRMetadata&) const;
+  std::weak_ordering operator<=>(const HDRMetadata&) const;
 
  private:
-  sk_sp<const SkData> agtm_;
+  std::optional<skhdr::MasteringDisplayColorVolume> mdcv_;
+  std::optional<skhdr::ContentLightLevelInformation> clli_;
+  std::optional<skhdr::AdaptiveGlobalToneMap> agtm_;
 };
 
 // HDR metadata types as described in

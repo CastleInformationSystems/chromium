@@ -4,10 +4,13 @@
 
 #include "third_party/blink/renderer/modules/ml/ml_context.h"
 
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "base/feature_list.h"
 #include "base/numerics/checked_math.h"
+#include "base/time/time.h"
 #include "base/types/expected.h"
 #include "base/types/expected_macros.h"
 #include "base/types/pass_key.h"
@@ -24,9 +27,11 @@
 #include "services/webnn/public/mojom/webnn_context_provider.mojom-blink.h"
 #include "services/webnn/public/mojom/webnn_graph_builder.mojom-blink.h"
 #include "services/webnn/public/mojom/webnn_tensor.mojom-blink.h"
+#include "third_party/blink/public/common/tokens/tokens.h"
 #include "third_party/blink/public/platform/task_type.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_union_arraybufferallowshared_arraybufferviewallowshared.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_ml_batch_normalization_support_limits.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_ml_binary_support_limits.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_ml_concat_support_limits.h"
@@ -56,6 +61,7 @@
 #include "third_party/blink/renderer/bindings/modules/v8/v8_ml_where_support_limits.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/typed_arrays/array_buffer_view_helpers.h"
+#include "third_party/blink/renderer/core/typed_arrays/dom_array_buffer_util.h"
 #include "third_party/blink/renderer/modules/ml/webnn/ml_error.h"
 #include "third_party/blink/renderer/modules/ml/webnn/ml_graph.h"
 #include "third_party/blink/renderer/modules/ml/webnn/ml_graph_utils.h"
@@ -64,6 +70,10 @@
 #include "third_party/blink/renderer/platform/bindings/exception_code.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
+#include "third_party/blink/renderer/platform/wtf/text/strcat.h"
+#include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 
 #if BUILDFLAG(IS_MAC)
 #include "gpu/command_buffer/common/capabilities.h"
@@ -72,6 +82,12 @@
 namespace blink {
 
 namespace {
+
+// How long a compiler context may stay idle (no connected graph builders and
+// no in-flight compile calls) before it is automatically reset. Once all
+// contexts disconnect, the Compiler process shuts down after its own idle
+// timeout.
+constexpr base::TimeDelta kCompilerContextIdleTimeout = base::Minutes(3);
 
 MLTensorLimits* SupportedDataTypesAndRanksToTensorLimits(
     const webnn::SupportedDataTypes& supported_data_types,
@@ -157,12 +173,10 @@ base::expected<viz::SharedImageFormat, String>
 OperandDataTypeToSharedImageFormat(webnn::OperandDataType data_type) {
 // TODO(crbug.com/427252761): Support other data types in CoreML backend.
 #if BUILDFLAG(IS_MAC)
-  if (data_type != webnn::OperandDataType::kFloat16) {
-    return base::unexpected(UNSAFE_TODO(String::Format(
-        "Invalid operand data type: %s", ToBlinkDataType(data_type).AsCStr())));
-  }
   // The only format supported by CoreML `MLMultiArray::initWithPixelBuffer`.
-  return viz::SinglePlaneFormat::kR_F16;
+  if (data_type == webnn::OperandDataType::kFloat16) {
+    return viz::SinglePlaneFormat::kR_F16;
+  }
 #else
   // Maps data_type to equivalent element size.
   switch (data_type) {
@@ -183,11 +197,11 @@ OperandDataTypeToSharedImageFormat(webnn::OperandDataType data_type) {
       return viz::SinglePlaneFormat::kRGBA_8888;
     // Default case is for new format types added to MLTensor.
     default:
-      return base::unexpected(
-          UNSAFE_TODO(String::Format("Invalid operand data type: %s",
-                                     ToBlinkDataType(data_type).AsCStr())));
+      break;
   }
 #endif  // BUILDFLAG(IS_MAC)
+  return base::unexpected(StrCat({"Invalid operand data type: ",
+                                  ToBlinkDataType(data_type).AsStringView()}));
 }
 
 gpu::SharedImageUsageSet OperandUsageToSharedImageUsageSet(
@@ -201,7 +215,9 @@ gpu::SharedImageUsageSet OperandUsageToSharedImageUsageSet(
     shared_image_usage_set |= gpu::SHARED_IMAGE_USAGE_WEBNN_SHARED_TENSOR_WRITE;
   }
   if (usage.Has(webnn::MLTensorUsageFlags::kWebGpuInterop)) {
-    shared_image_usage_set |= gpu::SHARED_IMAGE_USAGE_WEBGPU_SHARED_BUFFER;
+    shared_image_usage_set |= gpu::SHARED_IMAGE_USAGE_WEBGPU_READ |
+                              gpu::SHARED_IMAGE_USAGE_WEBGPU_WRITE |
+                              gpu::SHARED_IMAGE_USAGE_WEBGPU_SHARED_BUFFER;
   }
   return shared_image_usage_set;
 }
@@ -219,7 +235,8 @@ base::expected<void, std::string> IsValidTensorSize(
       return base::unexpected("Tensor size is too large.");
     }
     if (descriptor.Rank() > 1) {
-      int height = descriptor.NumberOfElements() / width;
+      int height =
+          base::checked_cast<int>(descriptor.NumberOfElements() / width);
       if (height > max_texture_size) {
         return base::unexpected("Tensor size is too large.");
       }
@@ -228,6 +245,88 @@ base::expected<void, std::string> IsValidTensorSize(
   return base::ok();
 }
 #endif  // BUILDFLAG(IS_MAC)
+
+#define THROW_AND_RETURN_IF_ERROR(func, msg)                      \
+  RETURN_IF_ERROR(func, [&exception_state](const String& error) { \
+    exception_state.ThrowTypeError(StrCat({msg, error}));         \
+    return;                                                       \
+  });
+
+template <typename T>
+void AppendVectorOfNumbers(const std::vector<T>& vector,
+                           StringBuilder& builder) {
+  builder.AppendRange(vector, ", ");
+}
+
+base::expected<void, String> ValidateNamedMLTensors(
+    const MLContext* context,
+    const MLNamedTensors& named_tensors,
+    const MLGraph::NamedOperandDescriptors& expected_named_descriptors) {
+  if (named_tensors.size() !=
+      base::checked_cast<wtf_size_t>(expected_named_descriptors.size())) {
+    return base::unexpected(Format(
+        "The number ({}) of MLTensor(s) doesn't match the expectation ({}).",
+        named_tensors.size(), expected_named_descriptors.size()));
+  }
+  for (const auto& [name, tensor] : named_tensors) {
+    if (!expected_named_descriptors.Contains(name)) {
+      return base::unexpected(
+          StrCat({"The name \"", name, "\" isn't part of the graph."}));
+    }
+    const auto& info = expected_named_descriptors.at(name);
+    if (tensor->DataType() != info->data_type()) {
+      return base::unexpected(
+          StrCat({"The data type \"", tensor->dataType().AsStringView(),
+                  "\", of the MLTensor with name \"", name,
+                  "\" doesn't match the expected data type (",
+                  V8MLOperandDataType(ToBlinkDataType(info->data_type()))
+                      .AsStringView(),
+                  ")."}));
+    }
+    if (tensor->Shape() != info->shape()) {
+      StringBuilder message;
+      message.Append("The shape [");
+      AppendVectorOfNumbers(tensor->Shape(), message);
+      message.Append("], of the MLTensor with name \"");
+      message.Append(name);
+      message.Append("\" doesn't match the expected shape: [");
+      AppendVectorOfNumbers(info->shape(), message);
+      message.Append("]");
+      return base::unexpected(message.ToString());
+    }
+    if (tensor->context() != context) {
+      return base::unexpected(
+          StrCat({"The context of MLGraph doesn't match the context of the "
+                  "MLTensor with name \"",
+                  name, "\"."}));
+    }
+  }
+  return base::ok();
+}
+
+base::expected<void, String> ValidateMLTensorUsage(
+    const MLNamedTensors& named_inputs,
+    const MLNamedTensors& named_outputs) {
+  // Validate that output tensors are unique.
+  HeapHashSet<Member<MLTensor>> output_tensors;
+  for (const auto& named_output : named_outputs) {
+    output_tensors.insert(named_output.second);
+  }
+
+  if (output_tensors.size() != named_outputs.size()) {
+    return base::unexpected(
+        "The same MLTensor cannot be used more than once as output.");
+  }
+
+  // Validate tensors used for input and output are unique.
+  for (const auto& named_input : named_inputs) {
+    if (output_tensors.Contains(named_input.second)) {
+      return base::unexpected(
+          "The same MLTensor cannot be used as input and output.");
+    }
+  }
+  return base::ok();
+}
 
 }  // namespace
 
@@ -240,17 +339,38 @@ MLContext::MLContext(
       power_preference_(power_preference),
       lost_property_(MakeGarbageCollected<LostProperty>(execution_context)),
       context_remote_(execution_context),
+      compiler_context_remote_(execution_context),
       properties_(std::move(create_context_success->context_properties)),
       write_tensor_producer_(
           std::move(create_context_success->write_tensor_producer)),
       read_tensor_consumer_(
           std::move(create_context_success->read_tensor_consumer)),
-      webnn_handle_(std::move(create_context_success->context_handle)) {
-  context_remote_.Bind(
-      std::move(create_context_success->context_remote),
-      execution_context->GetTaskRunner(TaskType::kMachineLearning));
+      webnn_handle_(std::move(create_context_success->context_handle)),
+      command_buffer_id_(gpu::CommandBufferId::FromUnsafeValue(
+          create_context_success->command_buffer_id)),
+      task_runner_(
+          execution_context->GetTaskRunner(TaskType::kMachineLearning)) {
+  context_remote_.Bind(std::move(create_context_success->context_remote),
+                       task_runner_);
   context_remote_.set_disconnect_with_reason_handler(
       BindOnce(&MLContext::OnLost, WrapWeakPersistent(this)));
+
+  // Non-null when this context's backend runs in this renderer process,
+  // letting dispatch() bypass Mojo (see InRendererContextHandle).
+  in_renderer_context_handle_ =
+      webnn::InRendererContextRegistry::Get(webnn_handle_);
+
+  if (create_context_success->compiler_context_remote) {
+    // The GPU returned a Compiler remote, so this backend uses a Compiler
+    // process. Record it for reconnect; the renderer never decides this.
+    backend_uses_compiler_process_ = true;
+    compiler_context_remote_.Bind(
+        std::move(create_context_success->compiler_context_remote),
+        task_runner_);
+    compiler_context_remote_.set_disconnect_handler(BindOnce(
+        &MLContext::OnCompilerContextDisconnected, WrapWeakPersistent(this)));
+    compiler_context_remote_.reset_on_idle_timeout(kCompilerContextIdleTimeout);
+  }
 }
 
 MLContext::~MLContext() = default;
@@ -266,6 +386,7 @@ V8MLPowerPreference MLContext::GetPowerPreference() const {
 void MLContext::Trace(Visitor* visitor) const {
   visitor->Trace(lost_property_);
   visitor->Trace(context_remote_);
+  visitor->Trace(compiler_context_remote_);
   visitor->Trace(pending_resolvers_);
   visitor->Trace(graphs_);
   visitor->Trace(graph_builders_);
@@ -312,10 +433,30 @@ MLGraphBuilder* MLContext::CreateWebNNGraphBuilder(
     return nullptr;
   }
 
-  mojo::PendingAssociatedRemote<webnn::mojom::blink::WebNNGraphBuilder>
-      pending_remote;
-  context_remote_->CreateGraphBuilder(
-      pending_remote.InitWithNewEndpointAndPassReceiver());
+  // The GPU/browser side decides whether a Compiler process is used; the
+  // branches below only route the receiver per that decision.
+  mojo::PendingRemote<webnn::mojom::blink::WebNNGraphBuilder> pending_remote;
+  if (compiler_context_remote_.is_bound()) {
+    compiler_context_remote_->CreateGraphBuilder(
+        pending_remote.InitWithNewPipeAndPassReceiver());
+  } else if (backend_uses_compiler_process_) {
+    // Compiler context is reset (e.g. idle timeout or Compiler process crash).
+    // Reconnect by creating a new CompilerContext pipe pair: bind the remote
+    // end locally and send the receiver to the GPU process (which forwards it
+    // to the Browser → Compiler process). Mojo buffers all messages sent on the
+    // remote until the receiver is bound in the Compiler process, so we can
+    // call CreateGraphBuilder immediately below.
+    context_remote_->RequestCompilerContext(
+        compiler_context_remote_.BindNewPipeAndPassReceiver(task_runner_));
+    compiler_context_remote_.set_disconnect_handler(BindOnce(
+        &MLContext::OnCompilerContextDisconnected, WrapWeakPersistent(this)));
+    compiler_context_remote_.reset_on_idle_timeout(kCompilerContextIdleTimeout);
+    compiler_context_remote_->CreateGraphBuilder(
+        pending_remote.InitWithNewPipeAndPassReceiver());
+  } else {
+    context_remote_->CreateGraphBuilder(
+        pending_remote.InitWithNewPipeAndPassReceiver());
+  }
 
   auto* graph_builder = MakeGarbageCollected<MLGraphBuilder>(
       ExecutionContext::From(script_state), this, std::move(pending_remote));
@@ -324,15 +465,23 @@ MLGraphBuilder* MLContext::CreateWebNNGraphBuilder(
   return graph_builder;
 }
 
+void MLContext::OnCompilerContextDisconnected() {
+  // Do not eagerly reconnect. The next CreateWebNNGraphBuilder() call will
+  // trigger a reconnect on demand.
+  compiler_context_remote_.reset();
+}
+
 void MLContext::OnLost(uint32_t custom_reason, const std::string& description) {
   context_remote_.reset();
+  compiler_context_remote_.reset();
+  in_renderer_context_handle_.reset();
 
   auto* context_lost_info = MLContextLostInfo::Create();
   if (description.empty()) {
     context_lost_info->setMessage(
         "WebNN context is lost due to connection error.");
   } else {
-    context_lost_info->setMessage(String::FromUTF8(description));
+    context_lost_info->setMessage(String::FromUtf8(description));
   }
 
   CHECK_EQ(lost_property_->GetState(), LostProperty::kPending);
@@ -343,6 +492,15 @@ void MLContext::OnLost(uint32_t custom_reason, const std::string& description) {
                                      "Context is lost.");
   }
   pending_resolvers_.clear();
+}
+
+gpu::SyncToken MLContext::GenerateVerifiedReleaseToken() {
+  gpu::SyncToken token(gpu::CommandBufferNamespace::WEBNN_CONTEXT_INTERFACE,
+                       command_buffer_id_, ++last_sync_token_release_id_);
+  // Verify the sync token since it will be passed to WebGPU which requires
+  // verification.
+  token.SetVerifyFlush();
+  return token;
 }
 
 const MLOpSupportLimits* MLContext::opSupportLimits(ScriptState* script_state) {
@@ -1143,6 +1301,16 @@ void MLContext::OnGraphCreated(MLGraph* graph) {
   graphs_.insert(graph);
 }
 
+void MLContext::DestroyGraph(const blink::WebNNGraphToken& graph_token) {
+  if (in_renderer_context_handle_) {
+    in_renderer_context_handle_->DestroyGraph(graph_token);
+    return;
+  }
+  if (context_remote_.is_bound()) {
+    context_remote_->DestroyGraph(graph_token);
+  }
+}
+
 ScriptPromise<MLTensor> MLContext::createTensor(
     ScriptState* script_state,
     const MLTensorDescriptor* descriptor,
@@ -1191,7 +1359,7 @@ ScriptPromise<MLTensor> MLContext::createTensor(
   //
   // This assertion protects against the usage flags changing without updating
   // this mapping.
-  static_assert(std::to_underlying(webnn::MLTensorUsageFlags::kMaxValue) == 3);
+  static_assert(std::to_underlying(webnn::MLTensorUsageFlags::kMaxValue) == 2);
   webnn::MLTensorUsage usage;
   if (descriptor->readable()) {
     usage.Put(webnn::MLTensorUsageFlags::kRead);
@@ -1199,8 +1367,6 @@ ScriptPromise<MLTensor> MLContext::createTensor(
   if (descriptor->writable()) {
     usage.Put(webnn::MLTensorUsageFlags::kWrite);
   }
-  // MLTensorUsageFlags::kGraphConstant is only assigned for
-  // createConstantTensor().
 
   // MLTensorUsageFlags::kWebGpuInterop is only assigned for
   // createExportableTensor().
@@ -1214,11 +1380,13 @@ ScriptPromise<MLTensor> MLContext::createTensor(
 
   // Use `WebNNContext` to create `WebNNTensor` message pipe.
   context_remote_->CreateTensor(
-      std::move(tensor_info), mojo_base::BigBuffer(0),
+      std::move(tensor_info),
       blink::BindOnce(&MLContext::DidCreateWebNNTensor, WrapPersistent(this),
                       std::move(scoped_trace), WrapPersistent(resolver),
                       std::move(validated_descriptor), usage,
-                      /*shared_image=*/nullptr, /*gpu_device=*/nullptr));
+                      /*shared_image=*/nullptr,
+                      /*webnn_scoped_access=*/nullptr,
+                      /*gpu_device=*/nullptr));
 
   return resolver->Promise();
 }
@@ -1278,7 +1446,7 @@ ScriptPromise<MLTensor> MLContext::createExportableTensor(
   //
   // This assertion protects against the usage flags changing without updating
   // this mapping.
-  static_assert(std::to_underlying(webnn::MLTensorUsageFlags::kMaxValue) == 3);
+  static_assert(std::to_underlying(webnn::MLTensorUsageFlags::kMaxValue) == 2);
   webnn::MLTensorUsage usage;
   usage.Put(webnn::MLTensorUsageFlags::kWebGpuInterop);
   if (descriptor->readable()) {
@@ -1287,9 +1455,6 @@ ScriptPromise<MLTensor> MLContext::createExportableTensor(
   if (descriptor->writable()) {
     usage.Put(webnn::MLTensorUsageFlags::kWrite);
   }
-
-  // MLTensorUsageFlags::kGraphConstant is only assigned for
-  // createConstantTensor().
 
   scoped_refptr<gpu::ClientSharedImage> shared_image;
   gpu::SyncToken shared_image_create_finished_token;
@@ -1345,7 +1510,8 @@ ScriptPromise<MLTensor> MLContext::createExportableTensor(
       OperandUsageToSharedImageUsageSet(usage));
   CHECK(shared_image);
 
-  shared_image_create_finished_token = sii->GenVerifiedSyncToken();
+  shared_image_create_finished_token = shared_image->creation_sync_token();
+  sii->VerifySyncToken(shared_image_create_finished_token);
 
   auto tensor_info =
       webnn::mojom::blink::TensorInfo::New(validated_descriptor, usage);
@@ -1354,14 +1520,20 @@ ScriptPromise<MLTensor> MLContext::createExportableTensor(
       script_state, exception_state.GetContext());
   pending_resolvers_.insert(resolver);
 
-  // Use `WebNNContext` to create `WebNNTensor` message pipe.
-  context_remote_->CreateTensorFromMailbox(
-      std::move(tensor_info), shared_image->mailbox(),
-      shared_image_create_finished_token,
-      blink::BindOnce(&MLContext::DidCreateWebNNTensor, WrapPersistent(this),
-                      std::move(scoped_trace), WrapPersistent(resolver),
-                      std::move(validated_descriptor), usage, shared_image,
-                      WrapPersistent(device)));
+  shared_image->BeginWebNNAccess(
+      [&](std::unique_ptr<gpu::WebNNScopedAccess> scoped_access,
+          const std::vector<gpu::SyncToken>& sync_tokens) {
+        // Use `WebNNContext` to create `WebNNTensor` message pipe.
+        context_remote_->CreateTensorFromMailbox(
+            std::move(tensor_info), shared_image->mailbox(),
+            Vector<gpu::SyncToken>(sync_tokens),
+            blink::BindOnce(
+                &MLContext::DidCreateWebNNTensor, WrapPersistent(this),
+                std::move(scoped_trace), WrapPersistent(resolver),
+                std::move(validated_descriptor), usage, shared_image,
+                std::move(scoped_access), WrapPersistent(device)));
+      },
+      shared_image_create_finished_token);
 
   return resolver->Promise();
 }
@@ -1369,82 +1541,18 @@ ScriptPromise<MLTensor> MLContext::createExportableTensor(
 ScriptPromise<MLTensor> MLContext::createConstantTensor(
     ScriptState* script_state,
     const MLOperandDescriptor* descriptor,
-    AllowSharedBufferSource* src_data,
+    const V8AllowSharedBufferSource* src_data,
     ExceptionState& exception_state) {
-  webnn::ScopedTrace scoped_trace("MLContext::createConstantTensor");
-  if (!script_state->ContextIsValid()) {
-    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
-                                      "Invalid script state");
-    return EmptyPromise();
-  }
-
-  if (!base::FeatureList::IsEnabled(
-          webnn::mojom::features::kWebMachineLearningNeuralNetwork)) {
-    exception_state.ThrowDOMException(DOMExceptionCode::kNotSupportedError,
-                                      "Not implemented");
-    return EmptyPromise();
-  }
-
-  if (!context_remote_.is_bound()) {
-    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
-                                      "Context is lost.");
-    return EmptyPromise();
-  }
-
-  ASSIGN_OR_RETURN(
-      webnn::OperandDescriptor validated_descriptor,
-      webnn::OperandDescriptor::Create(
-          properties_, FromBlinkDataType(descriptor->dataType().AsEnum()),
-          descriptor->shape(), "constant_tensor"),
-      [&exception_state](std::string error) {
-        exception_state.ThrowTypeError(String(error));
-        return ScriptPromise<MLTensor>();
-      });
-
-  RETURN_IF_ERROR(webnn::ValidateTensor(properties_, validated_descriptor),
-                  [&exception_state](std::string error) {
-                    exception_state.ThrowTypeError(String(error));
-                    return ScriptPromise<MLTensor>();
-                  });
-
-  base::span<const uint8_t> bytes = AsByteSpan(*src_data);
-  if (validated_descriptor.PackedByteLength() != bytes.size()) {
-    exception_state.ThrowTypeError(
-        String::Format("The source data byte length (%zu) doesn't match the "
-                       "expected byte length (%zu).",
-                       bytes.size(), validated_descriptor.PackedByteLength()));
-    return ScriptPromise<MLTensor>();
-  }
-
-  if (!properties_.data_type_limits.constant.Supports(validated_descriptor)) {
-    exception_state.ThrowTypeError(String(webnn::NotSupportedConstantError(
-        validated_descriptor, properties_.data_type_limits.constant)));
-    return ScriptPromise<MLTensor>();
-  }
-
-  webnn::MLTensorUsage usage =
-      webnn::MLTensorUsage{webnn::MLTensorUsageFlags::kGraphConstant};
-  auto tensor_info =
-      webnn::mojom::blink::TensorInfo::New(validated_descriptor, usage);
-
-  auto* resolver = MakeGarbageCollected<ScriptPromiseResolver<MLTensor>>(
-      script_state, exception_state.GetContext());
-  pending_resolvers_.insert(resolver);
-
-  // Use `WebNNContext` to create `WebNNTensor` message pipe.
-  context_remote_->CreateTensor(
-      std::move(tensor_info), bytes,
-      blink::BindOnce(&MLContext::DidCreateWebNNTensor, WrapPersistent(this),
-                      std::move(scoped_trace), WrapPersistent(resolver),
-                      std::move(validated_descriptor), usage,
-                      /*shared_image=*/nullptr, /*gpu_device=*/nullptr));
-
-  return resolver->Promise();
+  // TODO(crbug.com/516844144): No backend currently supports constant tensors.
+  // Reject early until support is added.
+  exception_state.ThrowDOMException(DOMExceptionCode::kNotSupportedError,
+                                    "Constant tensors are not supported.");
+  return EmptyPromise();
 }
 
 void MLContext::writeTensor(ScriptState* script_state,
                             MLTensor* dst_tensor,
-                            AllowSharedBufferSource* src_data,
+                            const V8AllowSharedBufferSource* src_data,
                             ExceptionState& exception_state) {
   webnn::ScopedTrace scoped_trace("MLContext::writeTensor");
   if (!script_state->ContextIsValid()) {
@@ -1468,7 +1576,8 @@ void MLContext::writeTensor(ScriptState* script_state,
   // TODO(crbug.com/378604909): When `src_data` is an ArrayBufferView, check its
   // element type being compatible with the MLTensor data type.
 
-  base::span<const uint8_t> bytes = AsByteSpan(*src_data);
+  base::span<const uint8_t> bytes =
+      AsSpan<SharedBufferPolicy::kAllow>(*src_data);
   if (bytes.size() != dst_tensor->PackedByteLength()) {
     exception_state.ThrowTypeError(
         "The sizes of the source buffer and destination tensor do not match.");
@@ -1508,7 +1617,7 @@ ScriptPromise<DOMArrayBuffer> MLContext::readTensor(
 ScriptPromise<IDLUndefined> MLContext::readTensor(
     ScriptState* script_state,
     MLTensor* src_tensor,
-    AllowSharedBufferSource* dst_data,
+    V8AllowSharedBufferSource* dst_data,
     ExceptionState& exception_state) {
   webnn::ScopedTrace scoped_trace("MLContext::readTensor");
   if (!script_state->ContextIsValid()) {
@@ -1520,6 +1629,12 @@ ScriptPromise<IDLUndefined> MLContext::readTensor(
   if (src_tensor->context() != this) {
     exception_state.ThrowTypeError(
         "The source tensor wasn't created with this context.");
+    return EmptyPromise();
+  }
+
+  if (!src_tensor->Usage().Has(webnn::MLTensorUsageFlags::kRead)) {
+    exception_state.ThrowTypeError(
+        "The source tensor doesn't have read access.");
     return EmptyPromise();
   }
 
@@ -1542,14 +1657,87 @@ void MLContext::dispatch(ScriptState* script_state,
     return;
   }
 
-  if (graph->Context() != this) {
-    exception_state.ThrowTypeError(
-        "The graph isn't built within this context.");
+  if (!context_remote_.is_bound()) {
+    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                      "Context is lost.");
     return;
   }
 
-  return graph->Dispatch(std::move(scoped_trace), inputs, outputs,
-                         exception_state);
+  if (graph->Context() != this) {
+    exception_state.ThrowTypeError("The graph wasn't built with this context.");
+    return;
+  }
+
+  if (graph->IsDestroyed()) {
+    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                      "Graph has been destroyed.");
+    return;
+  }
+
+  // Validate the MLNamedTensors.
+  THROW_AND_RETURN_IF_ERROR(
+      ValidateNamedMLTensors(this, inputs, graph->GetInputConstraints()),
+      "Invalid inputs: ");
+  THROW_AND_RETURN_IF_ERROR(
+      ValidateNamedMLTensors(this, outputs, graph->GetOutputConstraints()),
+      "Invalid outputs: ");
+  THROW_AND_RETURN_IF_ERROR(ValidateMLTensorUsage(inputs, outputs),
+                            "Invalid dispatch: ");
+
+  // The inputs and outputs were already verified so we can pass the tensor
+  // directly with the input and output tensors.
+  HashMap<String, blink::WebNNTensorToken> mojo_inputs;
+  std::vector<std::pair<std::string, blink::WebNNTensorToken>> native_inputs;
+  for (const auto& [name, input_tensor] : inputs) {
+    if (!input_tensor->IsValid()) {
+      exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                        "Invalid input tensor state");
+      return;
+    }
+
+    if (input_tensor->is_exported_to_webgpu()) {
+      exception_state.ThrowTypeError(
+          "Input tensor has been exported to WebGPU");
+      return;
+    }
+
+    if (in_renderer_context_handle_) {
+      native_inputs.emplace_back(name.Utf8(), input_tensor->handle());
+    } else {
+      mojo_inputs.insert(name, input_tensor->handle());
+    }
+  }
+
+  HashMap<String, blink::WebNNTensorToken> mojo_outputs;
+  std::vector<std::pair<std::string, blink::WebNNTensorToken>> native_outputs;
+  for (const auto& [name, output_tensor] : outputs) {
+    if (!output_tensor->IsValid()) {
+      exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                        "Invalid output tensor state");
+      return;
+    }
+
+    if (output_tensor->is_exported_to_webgpu()) {
+      exception_state.ThrowTypeError(
+          "Output tensor has been exported to WebGPU");
+      return;
+    }
+
+    if (in_renderer_context_handle_) {
+      native_outputs.emplace_back(name.Utf8(), output_tensor->handle());
+    } else {
+      mojo_outputs.insert(name, output_tensor->handle());
+    }
+  }
+
+  if (in_renderer_context_handle_) {
+    in_renderer_context_handle_->Dispatch(graph->graph_token(),
+                                          std::move(native_inputs),
+                                          std::move(native_outputs));
+  } else {
+    context_remote_->Dispatch(graph->graph_token(), std::move(mojo_inputs),
+                              std::move(mojo_outputs));
+  }
 }
 
 void MLContext::DidCreateWebNNTensor(
@@ -1558,6 +1746,7 @@ void MLContext::DidCreateWebNNTensor(
     webnn::OperandDescriptor validated_descriptor,
     webnn::MLTensorUsage usage,
     scoped_refptr<gpu::ClientSharedImage> shared_image,
+    std::unique_ptr<gpu::WebNNScopedAccess> webnn_scoped_access,
     GPUDevice* gpu_device,
     webnn::mojom::blink::CreateTensorResultPtr result) {
   pending_resolvers_.erase(resolver);
@@ -1577,32 +1766,31 @@ void MLContext::DidCreateWebNNTensor(
 
   auto* tensor = MakeGarbageCollected<MLTensor>(
       resolver->GetExecutionContext(), this, std::move(validated_descriptor),
-      usage, std::move(shared_image), gpu_device,
-      std::move(result->get_success()), base::PassKey<MLContext>());
+      usage, std::move(shared_image), std::move(webnn_scoped_access),
+      gpu_device, std::move(result->get_success()), base::PassKey<MLContext>());
   tensors_.insert(tensor);
 
   resolver->Resolve(tensor);
 }
 
-ScriptPromise<GPUBuffer> MLContext::exportToGPU(
-    ScriptState* script_state,
-    MLTensor* tensor,
-    ExceptionState& exception_state) {
+GPUBuffer* MLContext::exportToGPU(ScriptState* script_state,
+                                  MLTensor* tensor,
+                                  ExceptionState& exception_state) {
   webnn::ScopedTrace scoped_trace("MLContext::exportToGPU");
   if (!script_state->ContextIsValid()) {
     exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
                                       "Invalid script state");
-    return EmptyPromise();
+    return nullptr;
   }
   if (!context_remote_.is_bound()) {
     exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
                                       "Context is lost.");
-    return EmptyPromise();
+    return nullptr;
   }
   if (tensor->context() != this) {
     exception_state.ThrowTypeError(
         "The source tensor was not created by this context.");
-    return EmptyPromise();
+    return nullptr;
   }
 
   return tensor->ExportToGPUImpl(std::move(scoped_trace), script_state,

@@ -4,36 +4,12 @@
 
 #include "chrome/browser/web_applications/web_app_ui_manager.h"
 
-#include "base/auto_reset.h"
 #include "base/feature_list.h"
-#include "chrome/browser/web_applications/web_app_callback_app_identity.h"
 #include "chrome/common/chrome_switches.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 
 namespace web_app {
 
-namespace {
-
-// Keeps track of whether the testing code has set an action to be performed
-// when the app identity update confirmation dialog is set to show. The behavior
-// is determined by the IdentityUpdateDialogAction enum in
-// web_app_ui_manager.h.
-std::optional<AppIdentityUpdate>
-    g_auto_resolve_app_identity_update_dialog_for_testing = std::nullopt;
-
-}  // namespace
-
-base::AutoReset<std::optional<AppIdentityUpdate>>
-SetIdentityUpdateDialogActionForTesting(  // IN-TEST
-    std::optional<AppIdentityUpdate> auto_accept_action) {
-  return base::AutoReset<std::optional<AppIdentityUpdate>>(
-      &g_auto_resolve_app_identity_update_dialog_for_testing,
-      auto_accept_action);
-}
-
-std::optional<AppIdentityUpdate>
-GetIdentityUpdateDialogActionForTesting() {  // IN-TEST
-  return g_auto_resolve_app_identity_update_dialog_for_testing;
-}
 
 // static
 apps::AppLaunchParams WebAppUiManager::CreateAppLaunchParamsWithoutWindowConfig(
@@ -44,11 +20,12 @@ apps::AppLaunchParams WebAppUiManager::CreateAppLaunchParamsWithoutWindowConfig(
     const std::optional<GURL>& file_launch_url,
     const std::vector<base::FilePath>& launch_files) {
   // At most one of these parameters should be non-empty.
-  DCHECK_LE(protocol_handler_launch_url.has_value() + !launch_files.empty(), 1);
+  CHECK_LE(protocol_handler_launch_url.has_value() + !launch_files.empty(), 1,
+           base::NotFatalUntil::M162);
 
   apps::LaunchSource launch_source = apps::LaunchSource::kFromCommandLine;
   if (!launch_files.empty()) {
-    DCHECK(file_launch_url.has_value());
+    CHECK(file_launch_url.has_value(), base::NotFatalUntil::M162);
     launch_source = apps::LaunchSource::kFromFileManager;
   }
 
@@ -58,9 +35,9 @@ apps::AppLaunchParams WebAppUiManager::CreateAppLaunchParamsWithoutWindowConfig(
     launch_source = apps::LaunchSource::kFromProtocolHandler;
   }
 
-  apps::AppLaunchParams params(app_id,
-                               apps::LaunchContainer::kLaunchContainerNone,
-                               WindowOpenDisposition::UNKNOWN, launch_source);
+  apps::AppLaunchParams params(
+      app_id, apps::LaunchContainer::kLaunchContainerNone,
+      ui::mojom::WindowOpenDisposition::kUnknown, launch_source);
   params.command_line = command_line;
   params.current_directory = current_directory;
   params.launch_files = launch_files;
@@ -99,6 +76,10 @@ void WebAppUiManager::NotifyReadyToCommitNavigation(
     content::NavigationHandle* navigation_handle) {
   for (WebAppUiManagerObserver& observer : observers_)
     observer.OnReadyToCommitNavigation(app_id, navigation_handle);
+}
+
+FakeWebAppUiManager* WebAppUiManager::AsFakeWebAppUiManagerForTesting() {
+  return nullptr;
 }
 
 }  // namespace web_app

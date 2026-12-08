@@ -17,6 +17,8 @@
 #include "base/scoped_observation.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
+#include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "build/build_config.h"
 #include "build/buildflag.h"
@@ -38,6 +40,7 @@
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/testing_profile_manager.h"
 #include "components/color/color_mixers.h"
+#include "components/profile_metrics/browser_profile_type.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "components/themes/pref_names.h"
 #include "content/public/test/browser_task_environment.h"
@@ -133,9 +136,15 @@ class LinuxUiGetterImpl : public ui::LinuxUiGetter {
 
 namespace theme_service_internal {
 
-class ThemeUpdatedTest : public ::testing::Test,
-                         public ::testing::WithParamInterface<SystemTheme> {
+class ThemeUpdatedTest
+    : public ::testing::Test,
+      public ::testing::WithParamInterface<std::tuple<SystemTheme, bool>> {
  public:
+  ThemeUpdatedTest() {
+    scoped_feature_list_.InitWithFeatureState(kCacheThemePrefs,
+                                              std::get<bool>(GetParam()));
+  }
+
 #if BUILDFLAG(IS_LINUX)
   // ::testing::Test:
   void SetUp() override {
@@ -148,14 +157,15 @@ class ThemeUpdatedTest : public ::testing::Test,
       initialized = true;
     }
 
-    linux_ui_getter_ =
-        std::make_unique<LinuxUiGetterImpl>(GetParam() == SystemTheme::kCustom);
+    linux_ui_getter_ = std::make_unique<LinuxUiGetterImpl>(
+        std::get<SystemTheme>(GetParam()) == SystemTheme::kCustom);
   }
 #endif
 
   Profile* profile() { return &profile_; }
 
  private:
+  base::test::ScopedFeatureList scoped_feature_list_;
   content::BrowserTaskEnvironment task_environment_;
   TestingProfile profile_;
 #if BUILDFLAG(IS_LINUX)
@@ -163,13 +173,20 @@ class ThemeUpdatedTest : public ::testing::Test,
 #endif
 };
 
-INSTANTIATE_TEST_SUITE_P(,
-                         ThemeUpdatedTest,
-                         ::testing::Values(SystemTheme::kDefault,
-                                           SystemTheme::kCustom));
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    ThemeUpdatedTest,
+    ::testing::Combine(::testing::Values(SystemTheme::kDefault,
+                                         SystemTheme::kCustom),
+                       ::testing::Bool()));
 
-class ThemeServiceTest : public extensions::ExtensionServiceTestBase {
+class ThemeServiceTestBase : public extensions::ExtensionServiceTestBase {
  public:
+  explicit ThemeServiceTestBase(bool cache_theme_prefs) {
+    scoped_feature_list_.InitWithFeatureState(kCacheThemePrefs,
+                                              cache_theme_prefs);
+  }
+
   void SetUp() override {
     extensions::ExtensionServiceTestBase::SetUp();
     InitializeExtensionService(ExtensionServiceInitParams());
@@ -190,6 +207,8 @@ class ThemeServiceTest : public extensions::ExtensionServiceTestBase {
   }
 
  protected:
+  void InitThemeServiceFromPrefs() { theme_service_->InitFromPrefs(); }
+
   const extensions::ExtensionRegistry* registry() const { return registry_; }
   PrefService* pref_service() { return pref_service_; }
   ThemeService* theme_service() { return theme_service_; }
@@ -244,18 +263,45 @@ class ThemeServiceTest : public extensions::ExtensionServiceTestBase {
     return registry_->disabled_extensions().GetByID(id);
   }
 
+  Profile* CreateIsolatedProfile() {
+    Profile* isolated_profile = profile()->GetOffTheRecordProfile(
+        Profile::OTRProfileID::CreateUniqueForTesting(),
+        /*create_if_needed=*/true);
+    profile_metrics::SetBrowserProfileType(
+        isolated_profile,
+        profile_metrics::BrowserProfileType::kEnterpriseIsolated);
+    return isolated_profile;
+  }
+
+  ui::ColorProviderKey GetColorProviderKey(const ui::ColorProviderKey& base_key,
+                                           const Profile* profile) const {
+    return theme_service_->GetColorProviderKey(base_key, profile);
+  }
+
  private:
+  base::test::ScopedFeatureList scoped_feature_list_;
   raw_ptr<extensions::ExtensionRegistry> registry_ = nullptr;
   raw_ptr<PrefService> pref_service_ = nullptr;
   raw_ptr<ThemeService> theme_service_ = nullptr;
 };
 
-class ColorProviderTest : public ThemeServiceTest,
+class ThemeServiceTest : public ThemeServiceTestBase,
+                         public testing::WithParamInterface<bool> {
+ public:
+  ThemeServiceTest() : ThemeServiceTestBase(/*cache_theme_prefs=*/GetParam()) {}
+};
+
+INSTANTIATE_TEST_SUITE_P(, ThemeServiceTest, ::testing::Bool());
+
+class ColorProviderTest : public ThemeServiceTestBase,
                           public testing::WithParamInterface<
                               std::tuple<ui::NativeTheme::PreferredColorScheme,
                                          ui::NativeTheme::PreferredContrast,
-                                         SystemTheme>> {
+                                         SystemTheme,
+                                         bool>> {
  public:
+  ColorProviderTest() : ThemeServiceTestBase(GetCacheThemePrefs()) {}
+
   static std::string ParamInfoToString(
       ::testing::TestParamInfo<ParamType> param_info) {
     std::string str = (GetPreferredColorScheme(param_info.param) ==
@@ -269,12 +315,15 @@ class ColorProviderTest : public ThemeServiceTest,
     if (GetSystemTheme(param_info.param) == SystemTheme::kCustom) {
       str += "SystemTheme";
     }
+    if (GetCacheThemePrefs(param_info.param)) {
+      str += "CacheThemePrefs";
+    }
     return str;
   }
 
-  // ThemeServiceTest:
+  // ThemeServiceTestBase:
   void SetUp() override {
-    ThemeServiceTest::SetUp();
+    ThemeServiceTestBase::SetUp();
 
     // Only perform mixer initialization once.
     static bool initialized_mixers = false;
@@ -333,6 +382,10 @@ class ColorProviderTest : public ThemeServiceTest,
     return std::get<SystemTheme>(param);
   }
 
+  static bool GetCacheThemePrefs(const ParamType& param = GetParam()) {
+    return std::get<bool>(param);
+  }
+
   SkColor GetColor(ui::ColorId id) const {
     const auto* native_theme = ui::NativeTheme::GetInstanceForNativeUi();
 #if BUILDFLAG(IS_LINUX)
@@ -360,7 +413,8 @@ INSTANTIATE_TEST_SUITE_P(
                           ui::NativeTheme::PreferredColorScheme::kDark),
         ::testing::Values(ui::NativeTheme::PreferredContrast::kNoPreference,
                           ui::NativeTheme::PreferredContrast::kMore),
-        ::testing::Values(SystemTheme::kDefault, SystemTheme::kCustom)),
+        ::testing::Values(SystemTheme::kDefault, SystemTheme::kCustom),
+        ::testing::Bool()),
     ColorProviderTest::ParamInfoToString);
 
 TEST_P(ThemeUpdatedTest, NoUpdateOnCreation) {
@@ -384,7 +438,7 @@ TEST_P(ThemeUpdatedTest, NoUpdateOnCreation) {
 
 // Installs then uninstalls a theme and makes sure that the ThemeService
 // reverts to the default theme after the uninstall.
-TEST_F(ThemeServiceTest, ThemeInstallUninstall) {
+TEST_P(ThemeServiceTest, ThemeInstallUninstall) {
   ThemeScoper scoper = LoadUnpackedTheme();
   EXPECT_FALSE(theme_service()->UsingDefaultTheme());
   EXPECT_TRUE(theme_service()->UsingExtensionTheme());
@@ -400,7 +454,7 @@ TEST_F(ThemeServiceTest, ThemeInstallUninstall) {
 // Test that a theme extension is disabled when not in use. A theme may be
 // installed but not in use if it there is an infobar to revert to the previous
 // theme.
-TEST_F(ThemeServiceTest, DisableUnusedTheme) {
+TEST_P(ThemeServiceTest, DisableUnusedTheme) {
   // 1) Installing a theme should disable the previously active theme.
   ThemeScoper scoper1 = LoadUnpackedTheme();
   EXPECT_FALSE(theme_service()->UsingDefaultTheme());
@@ -452,7 +506,7 @@ TEST_F(ThemeServiceTest, DisableUnusedTheme) {
 }
 
 // Test the ThemeService's behavior when a theme is upgraded.
-TEST_F(ThemeServiceTest, ThemeUpgrade) {
+TEST_P(ThemeServiceTest, ThemeUpgrade) {
   std::unique_ptr<ThemeService::ThemeReinstaller> reinstaller =
       theme_service()->BuildReinstallerForCurrentTheme();
 
@@ -480,7 +534,7 @@ TEST_F(ThemeServiceTest, ThemeUpgrade) {
   EXPECT_TRUE(IsExtensionDisabled(scoper1.extension_id()));
 }
 
-TEST_F(ThemeServiceTest, NTPLogoAlternate) {
+TEST_P(ThemeServiceTest, NTPLogoAlternate) {
   // TODO(crbug.com/40666609): Fix ScopedTempDir deletion errors on Win.
 
   const ui::ThemeProvider& theme_provider =
@@ -521,7 +575,7 @@ TEST_F(ThemeServiceTest, NTPLogoAlternate) {
 }
 
 // crbug.com/41163322
-TEST_F(ThemeServiceTest, UninstallThemeWhenNoReinstallers) {
+TEST_P(ThemeServiceTest, UninstallThemeWhenNoReinstallers) {
   ThemeScoper scoper1 = LoadUnpackedTheme();
   ASSERT_EQ(scoper1.extension_id(), theme_service()->GetThemeID());
 
@@ -549,7 +603,7 @@ TEST_F(ThemeServiceTest, UninstallThemeWhenNoReinstallers) {
   EXPECT_FALSE(registry()->GetInstalledExtension(scoper2.extension_id()));
 }
 
-TEST_F(ThemeServiceTest, BuildFromColorTest) {
+TEST_P(ThemeServiceTest, BuildFromColorTest) {
   // Set theme from color.
   theme_service()->UseDefaultTheme();
   EXPECT_TRUE(theme_service()->UsingDefaultTheme());
@@ -577,7 +631,7 @@ TEST_F(ThemeServiceTest, BuildFromColorTest) {
   EXPECT_TRUE(path.empty());
 }
 
-TEST_F(ThemeServiceTest, BuildFromColor_DisableExtensionTest) {
+TEST_P(ThemeServiceTest, BuildFromColor_DisableExtensionTest) {
   ThemeScoper scoper = LoadUnpackedTheme();
   EXPECT_EQ(scoper.extension_id(), theme_service()->GetThemeID());
   EXPECT_TRUE(registrar()->IsExtensionEnabled(scoper.extension_id()));
@@ -589,7 +643,7 @@ TEST_F(ThemeServiceTest, BuildFromColor_DisableExtensionTest) {
   EXPECT_FALSE(registrar()->IsExtensionEnabled(scoper.extension_id()));
 }
 
-TEST_F(ThemeServiceTest, UseDefaultTheme_DisableExtensionTest) {
+TEST_P(ThemeServiceTest, UseDefaultTheme_DisableExtensionTest) {
   ThemeScoper scoper = LoadUnpackedTheme();
   EXPECT_EQ(scoper.extension_id(), theme_service()->GetThemeID());
   EXPECT_TRUE(registrar()->IsExtensionEnabled(scoper.extension_id()));
@@ -600,7 +654,7 @@ TEST_F(ThemeServiceTest, UseDefaultTheme_DisableExtensionTest) {
 }
 
 // Test that setting theme to default resets the NTP theme as well.
-TEST_F(ThemeServiceTest, UseDefaultTheme_DisableNtpThemeTest) {
+TEST_P(ThemeServiceTest, UseDefaultTheme_DisableNtpThemeTest) {
   NtpCustomBackgroundServiceFactory::GetForProfile(profile());
   base::DictValue test_background_info;
   test_background_info.Set("test_data", "foo");
@@ -713,15 +767,40 @@ TEST_P(ColorProviderTest, OmniboxContrast) {
 #endif
 }
 
+// Regression test for crbug.com/571161438: with a Linux system theme (e.g.
+// GTK), the Material palettes follow the native theme's user color (the
+// toolkit accent). Otherwise, the baseline palette is used.
+TEST_P(ColorProviderTest, SystemThemeUsesNativeUserColor) {
+  constexpr SkColor kAccent = SkColorSetRGB(0xE9, 0x54, 0x20);
+  ui::ColorProviderKey base_key;
+  base_key.user_color = kAccent;
+  base_key.user_color_source = ui::ColorProviderKey::UserColorSource::kAccent;
+  const ui::ColorProviderKey key = GetColorProviderKey(base_key, profile());
+  EXPECT_EQ(key.user_color, kAccent);
+  const bool uses_system_theme =
+      theme_service()->UsingSystemTheme() &&
+      theme_service()->IsSystemThemeDistinctFromDefaultTheme();
+  EXPECT_EQ(key.user_color_source,
+            uses_system_theme || theme_service()->UsingDeviceTheme()
+                ? ui::ColorProviderKey::UserColorSource::kAccent
+                : ui::ColorProviderKey::UserColorSource::kBaseline);
+#if BUILDFLAG(IS_LINUX)
+  if (GetSystemTheme() == SystemTheme::kCustom &&
+      ui::GetDefaultLinuxUiTheme()) {
+    EXPECT_TRUE(uses_system_theme);
+  }
+#endif
+}
+
 // Sets and unsets themes using the BrowserThemeColor policy.
-TEST_F(ThemeServiceTest, PolicyThemeColorSet) {
+TEST_P(ThemeServiceTest, PolicyThemeColorSet) {
   theme_service()->UseDefaultTheme();
   EXPECT_TRUE(theme_service()->UsingDefaultTheme());
   EXPECT_FALSE(theme_service()->UsingAutogeneratedTheme());
   EXPECT_FALSE(theme_service()->UsingPolicyTheme());
 
   // Setting a blank policy color shouldn't cause any theme updates.
-  pref_service()->ClearPref(themes::prefs::kPolicyThemeColor);
+  pref_service()->ClearPref(themes::kPolicyThemeColor);
   EXPECT_TRUE(theme_service()->UsingDefaultTheme());
   EXPECT_FALSE(theme_service()->UsingAutogeneratedTheme());
   EXPECT_FALSE(theme_service()->UsingPolicyTheme());
@@ -729,7 +808,7 @@ TEST_F(ThemeServiceTest, PolicyThemeColorSet) {
   // Setting a valid policy color causes theme to update. The applied theme is
   // autogenerated based on the policy color.
   testing_profile()->GetTestingPrefService()->SetManagedPref(
-      themes::prefs::kPolicyThemeColor, std::make_unique<base::Value>(100));
+      themes::kPolicyThemeColor, std::make_unique<base::Value>(100));
   EXPECT_FALSE(theme_service()->UsingDefaultTheme());
   EXPECT_TRUE(theme_service()->UsingAutogeneratedTheme());
   EXPECT_TRUE(theme_service()->UsingPolicyTheme());
@@ -738,7 +817,7 @@ TEST_F(ThemeServiceTest, PolicyThemeColorSet) {
 
   // Unsetting policy theme and setting autogenerated theme.
   testing_profile()->GetTestingPrefService()->RemoveManagedPref(
-      themes::prefs::kPolicyThemeColor);
+      themes::kPolicyThemeColor);
   theme_service()->BuildAutogeneratedThemeFromColor(
       SkColorSetRGB(100, 100, 100));
   EXPECT_FALSE(theme_service()->UsingDefaultTheme());
@@ -748,7 +827,7 @@ TEST_F(ThemeServiceTest, PolicyThemeColorSet) {
 
   // Setting a different policy color.
   testing_profile()->GetTestingPrefService()->SetManagedPref(
-      themes::prefs::kPolicyThemeColor, std::make_unique<base::Value>(-100));
+      themes::kPolicyThemeColor, std::make_unique<base::Value>(-100));
   EXPECT_FALSE(theme_service()->UsingDefaultTheme());
   EXPECT_TRUE(theme_service()->UsingAutogeneratedTheme());
   EXPECT_TRUE(theme_service()->UsingPolicyTheme());
@@ -757,7 +836,7 @@ TEST_F(ThemeServiceTest, PolicyThemeColorSet) {
   // Removing policy color reverts the theme to the one saved in prefs, or
   // the default theme if prefs are empty.
   testing_profile()->GetTestingPrefService()->RemoveManagedPref(
-      themes::prefs::kPolicyThemeColor);
+      themes::kPolicyThemeColor);
   EXPECT_FALSE(theme_service()->UsingDefaultTheme());
   EXPECT_TRUE(theme_service()->UsingAutogeneratedTheme());
   EXPECT_FALSE(theme_service()->UsingPolicyTheme());
@@ -774,7 +853,7 @@ TEST_F(ThemeServiceTest, PolicyThemeColorSet) {
   // Applying policy theme should unset the extension theme but not disable the
   // extension..
   testing_profile()->GetTestingPrefService()->SetManagedPref(
-      themes::prefs::kPolicyThemeColor, std::make_unique<base::Value>(100));
+      themes::kPolicyThemeColor, std::make_unique<base::Value>(100));
   EXPECT_FALSE(theme_service()->UsingExtensionTheme());
   EXPECT_TRUE(theme_service()->UsingPolicyTheme());
   EXPECT_EQ(scoper.extension_id(), theme_service()->GetThemeID());
@@ -793,7 +872,7 @@ TEST_F(ThemeServiceTest, PolicyThemeColorSet) {
   // Removing policy color unsets the policy theme and restores the extension
   // theme.
   testing_profile()->GetTestingPrefService()->RemoveManagedPref(
-      themes::prefs::kPolicyThemeColor);
+      themes::kPolicyThemeColor);
   EXPECT_FALSE(theme_service()->UsingDefaultTheme());
   EXPECT_FALSE(theme_service()->UsingAutogeneratedTheme());
   EXPECT_TRUE(theme_service()->UsingExtensionTheme());
@@ -803,7 +882,7 @@ TEST_F(ThemeServiceTest, PolicyThemeColorSet) {
   EXPECT_TRUE(registry()->GetInstalledExtension(scoper.extension_id()));
 }
 
-TEST_F(ThemeServiceTest, UserColor) {
+TEST_P(ThemeServiceTest, UserColor) {
   // Default should be empty.
   EXPECT_EQ(theme_service()->GetUserColor(), std::nullopt);
 
@@ -826,7 +905,7 @@ TEST_F(ThemeServiceTest, UserColor) {
   EXPECT_EQ(ThemeService::kUserColorThemeID, theme_service()->GetThemeID());
 }
 
-TEST_F(ThemeServiceTest, SetUserColorNullopt) {
+TEST_P(ThemeServiceTest, SetUserColorNullopt) {
   // Default should be empty.
   EXPECT_EQ(theme_service()->GetUserColor(), std::nullopt);
 
@@ -852,7 +931,7 @@ TEST_F(ThemeServiceTest, SetUserColorNullopt) {
   EXPECT_EQ(ThemeHelper::kDefaultThemeID, theme_service()->GetThemeID());
 }
 
-TEST_F(ThemeServiceTest, ThemeResetClearsUserColor) {
+TEST_P(ThemeServiceTest, ThemeResetClearsUserColor) {
   theme_service()->SetUserColor(SK_ColorGREEN);
   EXPECT_EQ(theme_service()->GetUserColor(), SK_ColorGREEN);
 
@@ -862,7 +941,7 @@ TEST_F(ThemeServiceTest, ThemeResetClearsUserColor) {
   EXPECT_EQ(ThemeHelper::kDefaultThemeID, theme_service()->GetThemeID());
 }
 
-TEST_F(ThemeServiceTest, IsBaseline) {
+TEST_P(ThemeServiceTest, IsBaseline) {
   theme_service()->SetUserColor(SK_ColorGREEN);
   EXPECT_FALSE(theme_service()->GetIsBaseline());
 
@@ -870,7 +949,7 @@ TEST_F(ThemeServiceTest, IsBaseline) {
   EXPECT_TRUE(theme_service()->GetIsBaseline());
 }
 
-TEST_F(ThemeServiceTest, IsGrayscale) {
+TEST_P(ThemeServiceTest, IsGrayscale) {
   // Default should be false.
   EXPECT_FALSE(theme_service()->GetIsGrayscale());
 
@@ -892,7 +971,7 @@ TEST_F(ThemeServiceTest, IsGrayscale) {
             "foo");
 }
 
-TEST_F(ThemeServiceTest, ThemeResetClearsIsGrayscale) {
+TEST_P(ThemeServiceTest, ThemeResetClearsIsGrayscale) {
   theme_service()->SetIsGrayscale(true);
   EXPECT_TRUE(theme_service()->GetIsGrayscale());
 
@@ -901,7 +980,7 @@ TEST_F(ThemeServiceTest, ThemeResetClearsIsGrayscale) {
   EXPECT_FALSE(theme_service()->GetIsGrayscale());
 }
 
-TEST_F(ThemeServiceTest, SetUserColorAndBrowserColorVariant) {
+TEST_P(ThemeServiceTest, SetUserColorAndBrowserColorVariant) {
   // Default should be empty and system.
   EXPECT_EQ(theme_service()->GetUserColor(), std::nullopt);
   EXPECT_EQ(theme_service()->GetBrowserColorVariant(),
@@ -930,7 +1009,7 @@ TEST_F(ThemeServiceTest, SetUserColorAndBrowserColorVariant) {
   EXPECT_EQ(ThemeService::kUserColorThemeID, theme_service()->GetThemeID());
 }
 
-TEST_F(ThemeServiceTest, ThemeResetClearsBrowserColorVariant) {
+TEST_P(ThemeServiceTest, ThemeResetClearsBrowserColorVariant) {
   theme_service()->SetBrowserColorVariant(
       ui::mojom::BrowserColorVariant::kTonalSpot);
   EXPECT_EQ(theme_service()->GetBrowserColorVariant(),
@@ -943,26 +1022,26 @@ TEST_F(ThemeServiceTest, ThemeResetClearsBrowserColorVariant) {
   EXPECT_EQ(ThemeHelper::kDefaultThemeID, theme_service()->GetThemeID());
 }
 
-TEST_F(ThemeServiceTest, UseDeviceTheme_DefaultValue) {
+TEST_P(ThemeServiceTest, UseDeviceTheme_DefaultValue) {
   EXPECT_EQ(BUILDFLAG(IS_CHROMEOS), theme_service()->UsingDeviceTheme());
 }
 
 #if BUILDFLAG(IS_CHROMEOS)
 // Verify that if uses device theme is unset and the user has a chosen color,
 // they retain their chosen color.
-TEST_F(ThemeServiceTest, UseDeviceTheme_DisabledByUserColor) {
+TEST_P(ThemeServiceTest, UseDeviceTheme_DisabledByUserColor) {
   theme_service()->SetUserColor(SK_ColorGREEN);
   EXPECT_FALSE(theme_service()->UsingDeviceTheme());
 }
 
 // Verify that if the user has a theme loaded via extension and uses device
 // theme is unset, they retain the extension.
-TEST_F(ThemeServiceTest, UseDeviceTheme_DisabledByExtension) {
+TEST_P(ThemeServiceTest, UseDeviceTheme_DisabledByExtension) {
   ThemeScoper scoper = LoadUnpackedTheme();
   EXPECT_FALSE(theme_service()->UsingDeviceTheme());
 }
 
-TEST_F(ThemeServiceTest, UseDeviceTheme_DisabledByAutogeneratedTheme) {
+TEST_P(ThemeServiceTest, UseDeviceTheme_DisabledByAutogeneratedTheme) {
   theme_service()->BuildAutogeneratedThemeFromColor(
       SkColorSetRGB(100, 100, 100));
   ASSERT_TRUE(theme_service()->UsingAutogeneratedTheme());
@@ -971,7 +1050,7 @@ TEST_F(ThemeServiceTest, UseDeviceTheme_DisabledByAutogeneratedTheme) {
 
 // Verify that if uses device theme has been set by the user, it is still
 // true even if the user has a color from a different device.
-TEST_F(ThemeServiceTest, UseDeviceTheme_ExplicitlyTrue) {
+TEST_P(ThemeServiceTest, UseDeviceTheme_ExplicitlyTrue) {
   theme_service()->UseDeviceTheme(true);
   theme_service()->SetUserColor(SK_ColorGREEN);
   EXPECT_TRUE(theme_service()->UsingDeviceTheme());
@@ -980,7 +1059,7 @@ TEST_F(ThemeServiceTest, UseDeviceTheme_ExplicitlyTrue) {
 
 #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
 // Verify that UseDefaultTheme() clears the system theme follow preference.
-TEST_F(ThemeServiceTest, UseDefaultTheme_ClearsSystemThemeFollow) {
+TEST_P(ThemeServiceTest, UseDefaultTheme_ClearsSystemThemeFollow) {
   // Set the preference to true first
   theme_service()->UseDeviceTheme(true);
   EXPECT_FALSE(profile()
@@ -999,12 +1078,12 @@ TEST_F(ThemeServiceTest, UseDefaultTheme_ClearsSystemThemeFollow) {
 }
 #endif
 
-TEST_F(ThemeServiceTest, SetUseDeviceTheme) {
+TEST_P(ThemeServiceTest, SetUseDeviceTheme) {
   theme_service()->UseDeviceTheme(false);
   EXPECT_FALSE(theme_service()->UsingDeviceTheme());
 }
 
-TEST_F(ThemeServiceTest, SetBrowserColorScheme) {
+TEST_P(ThemeServiceTest, SetBrowserColorScheme) {
   // Default without anything explicitly set should be kSystem.
   ThemeService::BrowserColorScheme color_scheme =
       theme_service()->GetBrowserColorScheme();
@@ -1018,7 +1097,7 @@ TEST_F(ThemeServiceTest, SetBrowserColorScheme) {
   EXPECT_EQ(color_scheme, ThemeService::BrowserColorScheme::kLight);
 }
 
-TEST_F(ThemeServiceTest, ReinstallerRecoversExtension) {
+TEST_P(ThemeServiceTest, ReinstallerRecoversExtension) {
   ThemeScoper scoper1 = LoadUnpackedTheme();
   ASSERT_EQ(scoper1.extension_id(), theme_service()->GetThemeID());
 
@@ -1039,7 +1118,7 @@ TEST_F(ThemeServiceTest, ReinstallerRecoversExtension) {
   EXPECT_EQ(scoper1.extension_id(), theme_service()->GetThemeID());
 }
 
-TEST_F(ThemeServiceTest, ReinstallerRecoversAutogeneratedColor) {
+TEST_P(ThemeServiceTest, ReinstallerRecoversAutogeneratedColor) {
   theme_service()->BuildAutogeneratedThemeFromColor(SK_ColorBLUE);
   ASSERT_EQ(ThemeService::kAutogeneratedThemeID, theme_service()->GetThemeID());
   ASSERT_EQ(theme_service()->GetAutogeneratedThemeColor(), SK_ColorBLUE);
@@ -1060,7 +1139,7 @@ TEST_F(ThemeServiceTest, ReinstallerRecoversAutogeneratedColor) {
   EXPECT_EQ(theme_service()->GetAutogeneratedThemeColor(), SK_ColorBLUE);
 }
 
-TEST_F(ThemeServiceTest, ReinstallerRecoversUserColor) {
+TEST_P(ThemeServiceTest, ReinstallerRecoversUserColor) {
   theme_service()->SetUserColorAndBrowserColorVariant(
       SK_ColorGREEN, ui::mojom::BrowserColorVariant::kTonalSpot);
   ASSERT_EQ(ThemeService::kUserColorThemeID, theme_service()->GetThemeID());
@@ -1088,7 +1167,7 @@ TEST_F(ThemeServiceTest, ReinstallerRecoversUserColor) {
   EXPECT_EQ(theme_service()->GetAutogeneratedThemeColor(), SK_ColorTRANSPARENT);
 }
 
-TEST_F(ThemeServiceTest, ReinstallerRecoversDefaultTheme) {
+TEST_P(ThemeServiceTest, ReinstallerRecoversDefaultTheme) {
   // Default should be empty and system.
   ASSERT_EQ(theme_service()->GetUserColor(), std::nullopt);
   ASSERT_EQ(theme_service()->GetBrowserColorVariant(),
@@ -1114,5 +1193,152 @@ TEST_F(ThemeServiceTest, ReinstallerRecoversDefaultTheme) {
   EXPECT_EQ(theme_service()->GetBrowserColorVariant(),
             ui::mojom::BrowserColorVariant::kSystem);
 }
+
+TEST_P(ThemeServiceTest, RemoveUnusedThemesExemptsSavedLocalTheme) {
+  ThemeScoper scoper1 = LoadUnpackedTheme();
+  ASSERT_EQ(scoper1.extension_id(), theme_service()->GetThemeID());
+
+  // Save the first theme as the saved local theme. This is achieved by invoking
+  // `WillStartInitialSync()` which this test assumes does precisely this
+  // (verified via ASSERT_EQ below).
+  theme_service()->GetThemeSyncableService()->WillStartInitialSync();
+  ASSERT_EQ(scoper1.extension_id(), theme_service()
+                                        ->GetThemeSyncableService()
+                                        ->GetSavedLocalThemeExtensionID());
+
+  // Install another theme. The first extension shouldn't be uninstalled as it's
+  // the current theme (when it was installed) and also because it's the saved
+  // local theme.
+  ThemeScoper scoper2 = LoadUnpackedTheme();
+  EXPECT_TRUE(IsExtensionDisabled(scoper1.extension_id()));
+  EXPECT_EQ(scoper2.extension_id(), theme_service()->GetThemeID());
+
+  // Both themes should still be installed.
+  EXPECT_TRUE(registry()->GetInstalledExtension(scoper1.extension_id()));
+  EXPECT_TRUE(registry()->GetInstalledExtension(scoper2.extension_id()));
+
+  // Trigger RemoveUnusedThemes. scoper2 is the current theme, so it shouldn't
+  // be removed. scoper1 is the saved local theme, so it also shouldn't be
+  // removed.
+  theme_service()->RemoveUnusedThemes();
+  base::RunLoop().RunUntilIdle();
+
+  EXPECT_TRUE(registry()->GetInstalledExtension(scoper1.extension_id()));
+  EXPECT_TRUE(registry()->GetInstalledExtension(scoper2.extension_id()));
+
+  // Now clear the saved local theme and try again. scoper1 should be removed
+  // now because it's neither the current theme nor the saved local theme.
+  pref_service()->ClearPref(prefs::kSavedLocalTheme);
+  ASSERT_TRUE(theme_service()
+                  ->GetThemeSyncableService()
+                  ->GetSavedLocalThemeExtensionID()
+                  .empty());
+  theme_service()->RemoveUnusedThemes();
+  base::RunLoop().RunUntilIdle();
+
+  EXPECT_FALSE(registry()->GetInstalledExtension(scoper1.extension_id()));
+  EXPECT_TRUE(registry()->GetInstalledExtension(scoper2.extension_id()));
+}
+
+TEST_P(ThemeServiceTest, RecordColorSchemeOnLoad) {
+  {
+    base::HistogramTester histogram_tester;
+    theme_service()->SetBrowserColorScheme(
+        ThemeService::BrowserColorScheme::kLight);
+    InitThemeServiceFromPrefs();
+    histogram_tester.ExpectUniqueSample(
+        "ChromeColors.ColorSchemeOnLoad",
+        ThemeService::BrowserColorScheme::kLight, 1);
+  }
+
+  {
+    base::HistogramTester histogram_tester;
+    theme_service()->SetBrowserColorScheme(
+        ThemeService::BrowserColorScheme::kDark);
+    InitThemeServiceFromPrefs();
+    histogram_tester.ExpectUniqueSample("ChromeColors.ColorSchemeOnLoad",
+                                        ThemeService::BrowserColorScheme::kDark,
+                                        1);
+  }
+
+  {
+    base::HistogramTester histogram_tester;
+    theme_service()->SetBrowserColorScheme(
+        ThemeService::BrowserColorScheme::kSystem);
+    InitThemeServiceFromPrefs();
+    histogram_tester.ExpectUniqueSample(
+        "ChromeColors.ColorSchemeOnLoad",
+        ThemeService::BrowserColorScheme::kSystem, 1);
+  }
+}
+
+TEST_P(ThemeServiceTest, IsolatedProfile_GetThemeProvider) {
+  Profile* isolated_profile = CreateIsolatedProfile();
+
+  EXPECT_EQ(&ThemeService::GetThemeProviderForProfile(isolated_profile),
+            &theme_service()->GetDefaultThemeProvider());
+}
+
+TEST_P(ThemeServiceTest, IsolatedProfile_GetColorProviderKey) {
+  Profile* isolated_profile = CreateIsolatedProfile();
+
+  ui::ColorProviderKey key =
+      GetColorProviderKey(ui::ColorProviderKey(), isolated_profile);
+  EXPECT_EQ(key.color_mode, ui::ColorProviderKey::ColorMode::kLight);
+  EXPECT_FALSE(key.user_color.has_value());
+  EXPECT_EQ(key.user_color_source,
+            ui::ColorProviderKey::UserColorSource::kBaseline);
+  EXPECT_FALSE(key.scheme_variant.has_value());
+  EXPECT_EQ(key.custom_theme, nullptr);
+}
+
+TEST_P(ThemeServiceTest, InitWithNonDefaultPrefs) {
+  testing_profile()->GetTestingPrefService()->SetManagedPref(
+      themes::kPolicyThemeColor,
+      std::make_unique<base::Value>(static_cast<int>(SK_ColorRED)));
+  pref_service()->SetInteger(
+      prefs::kBrowserColorScheme,
+      static_cast<int>(ThemeService::BrowserColorScheme::kDark));
+  pref_service()->SetInteger(
+      prefs::kBrowserColorVariant,
+      static_cast<int>(ui::mojom::BrowserColorVariant::kTonalSpot));
+  pref_service()->SetBoolean(prefs::kGrayscaleThemeEnabled, true);
+  pref_service()->SetInteger(prefs::kUserColor, SK_ColorGREEN);
+  pref_service()->SetInteger(prefs::kAutogeneratedThemeColor, SK_ColorBLUE);
+#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
+  pref_service()->SetBoolean(prefs::kBrowserFollowsSystemThemeColors, true);
+#endif
+
+  ThemeService service(profile(), theme_service()->theme_helper_for_testing());
+  service.Init();
+
+  EXPECT_TRUE(service.UsingPolicyTheme());
+  EXPECT_EQ(service.GetPolicyThemeColor(), SK_ColorRED);
+  EXPECT_EQ(service.GetBrowserColorScheme(),
+            ThemeService::BrowserColorScheme::kDark);
+  EXPECT_EQ(service.GetBrowserColorVariant(),
+            ui::mojom::BrowserColorVariant::kTonalSpot);
+  EXPECT_TRUE(service.GetIsGrayscale());
+  EXPECT_EQ(service.GetUserColor(), SK_ColorGREEN);
+  EXPECT_EQ(service.GetAutogeneratedThemeColor(), SK_ColorBLUE);
+#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
+  EXPECT_TRUE(service.UsingDeviceTheme());
+#endif
+
+  service.Shutdown();
+}
+
+#if BUILDFLAG(IS_LINUX)
+TEST(LinuxUiFactoryTest, GetDefaultLinuxUiWithoutTaskRunner) {
+  // Ensure no current default sequenced task runner is set.
+  ASSERT_FALSE(base::SequencedTaskRunner::HasCurrentDefault());
+
+  // Calling ui::GetDefaultLinuxUi() shouldn't crash, even when there's no
+  // SequencedTaskRunner.
+  (void)ui::GetDefaultLinuxUi();
+  // The return value may be null or non-null depending on environment, but must
+  // not crash.
+}
+#endif
 
 }  // namespace theme_service_internal

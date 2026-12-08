@@ -4,14 +4,16 @@
 
 #import "ios/chrome/browser/safe_browsing/model/real_time_url_lookup_service_factory.h"
 
+#import <utility>
+
 #import "base/functional/bind.h"
 #import "base/functional/callback_helpers.h"
-#import "base/no_destructor.h"
 #import "components/safe_browsing/core/browser/realtime/url_lookup_service.h"
 #import "components/safe_browsing/core/browser/sync/safe_browsing_primary_account_token_fetcher.h"
 #import "components/safe_browsing/core/browser/sync/sync_utils.h"
 #import "components/safe_browsing/core/browser/verdict_cache_manager.h"
 #import "components/safe_browsing/core/common/utils.h"
+#import "components/safe_browsing/ios/browser/web_ui/web_ui_ios_info_singleton.h"
 #import "ios/chrome/browser/safe_browsing/model/user_population_helper.h"
 #import "ios/chrome/browser/safe_browsing/model/verdict_cache_manager_factory.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
@@ -30,23 +32,9 @@ variations::VariationsService* GetVariationsService() {
 
 }  // namespace
 
-// static
-safe_browsing::RealTimeUrlLookupService*
-RealTimeUrlLookupServiceFactory::GetForProfile(ProfileIOS* profile) {
-  return GetInstance()
-      ->GetServiceForProfileAs<safe_browsing::RealTimeUrlLookupService>(
-          profile, /*create=*/true);
-}
-
-// static
-RealTimeUrlLookupServiceFactory*
-RealTimeUrlLookupServiceFactory::GetInstance() {
-  static base::NoDestructor<RealTimeUrlLookupServiceFactory> instance;
-  return instance.get();
-}
-
-RealTimeUrlLookupServiceFactory::RealTimeUrlLookupServiceFactory()
-    : ProfileKeyedServiceFactoryIOS("RealTimeUrlLookupService") {
+RealTimeUrlLookupServiceFactory::RealTimeUrlLookupServiceFactory(PassKey key)
+    : TypedProfileKeyedServiceFactoryIOS(std::move(key),
+                                         "RealTimeUrlLookupService") {
   DependsOn(IdentityManagerFactory::GetInstance());
   DependsOn(SyncServiceFactory::GetInstance());
   DependsOn(VerdictCacheManagerFactory::GetInstance());
@@ -54,7 +42,7 @@ RealTimeUrlLookupServiceFactory::RealTimeUrlLookupServiceFactory()
 
 std::unique_ptr<KeyedService>
 RealTimeUrlLookupServiceFactory::BuildServiceInstanceFor(
-    ProfileIOS* profile) const {
+    ProfileIOS& profile) const {
   SafeBrowsingService* safe_browsing_service =
       GetApplicationContext()->GetSafeBrowsingService();
   if (!safe_browsing_service) {
@@ -74,15 +62,19 @@ RealTimeUrlLookupServiceFactory::BuildServiceInstanceFor(
   return std::make_unique<safe_browsing::RealTimeUrlLookupService>(
       safe_browsing_service->GetURLLoaderFactory(),
       VerdictCacheManagerFactory::GetForProfile(profile),
-      base::BindRepeating(&GetUserPopulationForProfile, profile),
-      profile->GetPrefs(),
+      base::BindRepeating(&GetUserPopulationForProfile,
+                          base::Unretained(&profile)),
+      profile.GetPrefs(),
       std::make_unique<safe_browsing::SafeBrowsingPrimaryAccountTokenFetcher>(
           IdentityManagerFactory::GetForProfile(profile)),
       base::BindRepeating(&safe_browsing::SyncUtils::
                               AreSigninAndSyncSetUpForSafeBrowsingTokenFetches,
                           SyncServiceFactory::GetForProfile(profile),
                           IdentityManagerFactory::GetForProfile(profile)),
-      profile->IsOffTheRecord(), base::BindRepeating(&GetVariationsService),
+      profile.IsOffTheRecord(), base::BindRepeating(&GetVariationsService),
       min_allowed_timestamp_for_referrer_chains_getter, referrer_chain_provider,
-      /*webui_delegate=*/nullptr, /*intelligent_scan_delegate=*/nullptr);
+      /*webui_delegate=*/safe_browsing::WebUIIOSInfoSingleton::GetInstance(),
+      /*intelligent_scan_delegate=*/nullptr,
+      // iOS doesn't support referrer chains yet.
+      /*network_context_getter=*/base::NullCallback());
 }

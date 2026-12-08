@@ -29,7 +29,6 @@
 
 #include "base/check_op.h"
 #include "base/functional/callback_helpers.h"
-#include "base/strings/to_string.h"
 #include "build/build_config.h"
 #include "media/base/media_switches.h"
 #include "third_party/blink/public/common/features.h"
@@ -76,6 +75,7 @@
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/scheduler/public/thread.h"
 #include "third_party/blink/renderer/platform/webrtc/peer_connection_remote_audio_source.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 
 namespace blink {
@@ -174,7 +174,8 @@ std::unique_ptr<WebAudioSourceProvider>
 CreateWebAudioSourceFromMediaStreamTrack(
     MediaStreamComponent* component,
     int context_sample_rate,
-    base::TimeDelta platform_buffer_duration) {
+    base::TimeDelta platform_buffer_duration,
+    uint32_t render_quantum_frames) {
   MediaStreamTrackPlatform* media_stream_track = component->GetPlatformTrack();
   if (!media_stream_track) {
     DLOG(ERROR) << "Native track missing for webaudio source.";
@@ -185,7 +186,8 @@ CreateWebAudioSourceFromMediaStreamTrack(
   DCHECK_EQ(source->GetType(), MediaStreamSource::kTypeAudio);
 
   return std::make_unique<WebAudioMediaStreamAudioSink>(
-      component, context_sample_rate, platform_buffer_duration);
+      component, context_sample_rate, platform_buffer_duration,
+      render_quantum_frames);
 }
 
 void DidCloneMediaStreamTrack(MediaStreamComponent* clone) {
@@ -279,7 +281,7 @@ MediaStreamTrackImpl::MediaStreamTrackImpl(
   // been called. Update the muted state manually.
   muted_ = ready_state_ == MediaStreamSource::kReadyStateMuted;
 
-  SendLogMessage(String::Format("%s()", __func__));
+  SendLogMessage(StrCat({__func__, "()"}));
 
   MediaStreamVideoTrack* const video_track =
       MediaStreamVideoTrack::From(Component());
@@ -317,14 +319,11 @@ MediaStreamTrackImpl::MediaStreamTrackImpl(
 MediaStreamTrackImpl::~MediaStreamTrackImpl() = default;
 
 String MediaStreamTrackImpl::kind() const {
-  DEFINE_THREAD_SAFE_STATIC_LOCAL(String, audio_kind, ("audio"));
-  DEFINE_THREAD_SAFE_STATIC_LOCAL(String, video_kind, ("video"));
-
   switch (component_->GetSourceType()) {
     case MediaStreamSource::kTypeAudio:
-      return audio_kind;
+      return String::FromLiteral<"audio">();
     case MediaStreamSource::kTypeVideo:
-      return video_kind;
+      return String::FromLiteral<"video">();
   }
 
   NOTREACHED();
@@ -354,8 +353,7 @@ void MediaStreamTrackImpl::setEnabled(bool enabled) {
     PropagateTrackEnabled(enabled);
   }
 
-  SendLogMessage(String::Format("%s({enabled=%s})", __func__,
-                                base::ToString(enabled).c_str()));
+  SendLogMessage(Format("{}({{enabled={}}})", __func__, enabled));
 }
 
 bool MediaStreamTrackImpl::muted() const {
@@ -367,8 +365,7 @@ String MediaStreamTrackImpl::ContentHint() const {
 }
 
 void MediaStreamTrackImpl::SetContentHint(const String& hint) {
-  SendLogMessage(
-      String::Format("%s({hint=%s})", __func__, hint.Utf8().c_str()));
+  SendLogMessage(StrCat({__func__, "({hint=", hint, "})"}));
   WebMediaStreamTrack::ContentHintType translated_hint =
       WebMediaStreamTrack::ContentHintType::kNone;
   switch (component_->GetSourceType()) {
@@ -418,8 +415,8 @@ void MediaStreamTrackImpl::setReadyState(
   if (ready_state_ != MediaStreamSource::kReadyStateEnded &&
       ready_state_ != ready_state) {
     ready_state_ = ready_state;
-    SendLogMessage(UNSAFE_TODO(String::Format("%s({ready_state=%s})", __func__,
-                                              readyState().AsCStr())));
+    SendLogMessage(
+        StrCat({__func__, "({ready_state=", readyState().AsCStr(), "})"}));
 
     // Observers may dispatch events which create and add new Observers;
     // take a snapshot so as to safely iterate.
@@ -431,7 +428,7 @@ void MediaStreamTrackImpl::setReadyState(
 }
 
 void MediaStreamTrackImpl::stopTrack(ExecutionContext* execution_context) {
-  SendLogMessage(String::Format("%s()", __func__));
+  SendLogMessage(StrCat({__func__, "()"}));
   if (Ended()) {
     return;
   }
@@ -457,7 +454,7 @@ void MediaStreamTrackImpl::stopTrack(ExecutionContext* execution_context) {
 
 MediaStreamTrack* MediaStreamTrackImpl::clone(
     ExecutionContext* execution_context) {
-  SendLogMessage(String::Format("%s()", __func__));
+  SendLogMessage(StrCat({__func__, "()"}));
 
   // Instantiate the clone.
   MediaStreamTrackImpl* cloned_track =
@@ -962,7 +959,7 @@ void MediaStreamTrackImpl::SourceChangedState() {
 
       break;
   }
-  SendLogMessage(String::Format("%s()", __func__));
+  SendLogMessage(StrCat({__func__, "()"}));
 }
 
 void MediaStreamTrackImpl::SourceChangedCaptureConfiguration() {
@@ -1071,10 +1068,12 @@ bool MediaStreamTrackImpl::HasPendingActivity() const {
 
 std::unique_ptr<AudioSourceProvider> MediaStreamTrackImpl::CreateWebAudioSource(
     int context_sample_rate,
-    base::TimeDelta platform_buffer_duration) {
+    base::TimeDelta platform_buffer_duration,
+    uint32_t render_quantum_frames) {
   return std::make_unique<MediaStreamWebAudioSource>(
       CreateWebAudioSourceFromMediaStreamTrack(Component(), context_sample_rate,
-                                               platform_buffer_duration));
+                                               platform_buffer_duration,
+                                               render_quantum_frames));
 }
 
 std::optional<const MediaStreamDevice> MediaStreamTrackImpl::device() const {
@@ -1155,6 +1154,11 @@ void MediaStreamTrackImpl::RegisterSink(
   registered_sinks_.insert(sink);
 }
 
+void MediaStreamTrackImpl::UnregisterSink(
+    SpeechRecognitionMediaStreamAudioSink* sink) {
+  registered_sinks_.erase(sink);
+}
+
 const AtomicString& MediaStreamTrackImpl::InterfaceName() const {
   return event_target_names::kMediaStreamTrack;
 }
@@ -1232,14 +1236,10 @@ void MediaStreamTrackImpl::AddObserver(MediaStreamTrack::Observer* observer) {
 
 void MediaStreamTrackImpl::SendLogMessage(const String& message) {
   WebRtcLogMessage(
-      UNSAFE_TODO(
-          String::Format(
-              "MST::%s [kind: %s, id: %s, label: %s, enabled: %s, muted: %s, "
-              "readyState: %s, remote=%s]",
-              message.Utf8().c_str(), kind().Utf8().c_str(),
-              id().Utf8().c_str(), label().Utf8().c_str(),
-              enabled() ? "true" : "false", muted() ? "true" : "false",
-              readyState().AsCStr(), component_->Remote() ? "true" : "false"))
+      Format("MST::{} [kind: {}, id: {}, label: {}, enabled: {}, muted: {}, "
+             "readyState: {}, remote={}]",
+             message, kind(), id(), label(), enabled(), muted(),
+             readyState().AsCStr(), component_->Remote())
           .Utf8());
 }
 

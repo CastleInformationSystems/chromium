@@ -156,29 +156,32 @@ export class FeedbackFlowElement extends PolymerElement {
     return {
       currentState: {type: String},
       feedbackContext: {type: Object, readonly: false, notify: true},
+      shouldShowBluetoothCheckbox: {type: Boolean, value: false},
+      shouldShowWifiDebugLogsCheckbox: {type: Boolean, value: false},
+      shouldShowAutofillCheckbox: {type: Boolean, value: false},
+      descriptionTemplate: {type: String, value: ''},
+      descriptionPlaceholderText: {type: String, value: ''},
+      sendReportStatus: {type: Number, value: null},
+      helpContentSearchResultCount: {type: Number, value: 0},
+      noHelpContentDisplayed: {type: Boolean, value: false},
+      isUserLoggedIn: {type: Boolean, value: false},
     };
   }
 
   /**  The id of an element on the page that is currently shown. */
-  protected currentState: FeedbackFlowState = FeedbackFlowState.SEARCH;
+  declare protected currentState: FeedbackFlowState;
 
   /**  The feedback context. */
-  protected feedbackContext: FeedbackContext|null;
+  declare protected feedbackContext: FeedbackContext|null;
 
   /**  Whether to show the bluetooth Logs checkbox in share data page. */
-  shouldShowBluetoothCheckbox: boolean = false;
+  declare shouldShowBluetoothCheckbox: boolean;
 
   /**  Whether to show the Wifi debug Logs checkbox in share data page. */
-  shouldShowWifiDebugLogsCheckbox = false;
-
-  /**
-   * Whether to show the Link Cross Device Dogfood Feedback checkbox in share
-   * data page.
-   */
-  shouldShowLinkCrossDeviceDogfoodFeedbackCheckbox = false;
+  declare shouldShowWifiDebugLogsCheckbox: boolean;
 
   /**  Whether to show the autofill checkbox in share data page. */
-  protected shouldShowAutofillCheckbox = false;
+  declare protected shouldShowAutofillCheckbox: boolean;
 
   private feedbackServiceProvider: FeedbackServiceProviderInterface;
 
@@ -186,23 +189,23 @@ export class FeedbackFlowElement extends PolymerElement {
    * The description entered by the user. It is set when the user clicks the
    * next button on the search page.
    */
-  private description: string;
+  private description = '';
 
   /**
    * The description template provided source application to help user write
    * feedback.
    */
-  protected descriptionTemplate: string;
+  declare protected descriptionTemplate: string;
 
   /**
    * The description placeholder text is used to give the user a hint on how
    * to write the description. Some apps, such as the Camera app can use a
    * custom placeholder.
    */
-  protected descriptionPlaceholderText: string;
+  declare protected descriptionPlaceholderText: string;
 
   /**  The status of sending report. */
-  private sendReportStatus: SendReportStatus|null;
+  declare private sendReportStatus: SendReportStatus|null;
 
   /**  Whether user clicks the help content or not. */
   private helpContentClicked = false;
@@ -211,10 +214,10 @@ export class FeedbackFlowElement extends PolymerElement {
   private helpContentOutcomeMetricEmitted = false;
 
   /**  Number of results returned in each search. */
-  private helpContentSearchResultCount: number;
+  declare private helpContentSearchResultCount: number;
 
   /**  Whether there is no help content shown(offline or search is down). */
-  private noHelpContentDisplayed: boolean;
+  declare private noHelpContentDisplayed: boolean;
 
   /**
    * When the feedback tool is opened as a dialog, feedback context is passed
@@ -223,10 +226,11 @@ export class FeedbackFlowElement extends PolymerElement {
   private dialogArgs: string;
 
   /**  Whether the user has logged in (not on oobe or on the login screen). */
-  private isUserLoggedIn: boolean;
+  declare private isUserLoggedIn: boolean;
 
   constructor() {
     super();
+    this.currentState = FeedbackFlowState.SEARCH;
     this.dialogArgs = chrome.getVariableValue('dialogArguments');
     this.feedbackServiceProvider = getFeedbackServiceProvider();
   }
@@ -343,8 +347,6 @@ export class FeedbackFlowElement extends PolymerElement {
       autofillMetadata: feedbackInfo.autofillMetadata ?
           JSON.stringify(feedbackInfo.autofillMetadata) :
           '{}',
-      hasLinkedCrossDevicePhone:
-          feedbackInfo.hasLinkedCrossDevicePhone ?? false,
       categoryTag: feedbackInfo.categoryTag ?? '',
       email: '',
       extraDiagnostics: '',
@@ -464,13 +466,6 @@ export class FeedbackFlowElement extends PolymerElement {
             this.isDescriptionRelatedToBluetooth(this.description);
         this.shouldShowWifiDebugLogsCheckbox =
             this.computeShouldShowWifiDebugLogsCheckbox();
-        this.shouldShowLinkCrossDeviceDogfoodFeedbackCheckbox =
-            this.feedbackContext !== null &&
-            loadTimeData.getBoolean(
-                'enableLinkCrossDeviceDogfoodFeedbackFlag') &&
-            this.feedbackContext.isInternalAccount &&
-            this.feedbackContext.hasLinkedCrossDevicePhone &&
-            this.isDescriptionRelatedToCrossDevice(this.description);
         this.fetchScreenshot();
         const shareDataPage = strictQuery(
             'share-data-page', this.shadowRoot, ShareDataPageElement);
@@ -634,24 +629,11 @@ export class FeedbackFlowElement extends PolymerElement {
      * bluetooth checkbox should be hidden and skip the relative check.
      */
     const isRelatedToBluetooth = btRegEx.test(textInput) ||
-        cantConnectRegEx.test(textInput) ||
-        this.isDescriptionRelatedToCrossDevice(textInput) ||
-        fastPairRegEx.test(textInput) || btDeviceRegEx.test(textInput);
-    return isRelatedToBluetooth;
-  }
-
-  /**
-   * If the user is not signed in with a internal google account, the Cross
-   * Device checkbox should be hidden and skip the relative check.
-   *
-   * Checks if any keywords related to Cross Device have been typed. If they
-   * are, we show the cross device checkbox, otherwise hide it.
-   */
-  protected isDescriptionRelatedToCrossDevice(textInput: string): boolean {
-    const isRelatedToCrossDevice = phoneHubRegEx.test(textInput) ||
+        cantConnectRegEx.test(textInput) || phoneHubRegEx.test(textInput) ||
         tetherRegEx.test(textInput) || smartLockRegEx.test(textInput) ||
-        nearbyShareRegEx.test(textInput);
-    return isRelatedToCrossDevice;
+        nearbyShareRegEx.test(textInput) || fastPairRegEx.test(textInput) ||
+        btDeviceRegEx.test(textInput);
+    return isRelatedToBluetooth;
   }
 }
 

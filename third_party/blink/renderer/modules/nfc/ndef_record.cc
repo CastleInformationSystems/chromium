@@ -6,6 +6,7 @@
 
 #include <string_view>
 
+#include "base/compiler_specific.h"
 #include "base/notreached.h"
 #include "services/device/public/mojom/nfc.mojom-blink.h"
 #include "third_party/blink/renderer/bindings/core/v8/idl_types.h"
@@ -19,7 +20,8 @@
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
-#include "third_party/blink/renderer/core/typed_arrays/dom_array_piece.h"
+#include "third_party/blink/renderer/core/keywords.h"
+#include "third_party/blink/renderer/core/typed_arrays/dom_array_buffer_util.h"
 #include "third_party/blink/renderer/core/typed_arrays/dom_data_view.h"
 #include "third_party/blink/renderer/modules/nfc/ndef_message.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
@@ -61,27 +63,20 @@ bool MaybeIsBufferSource(const ScriptValue& script_value) {
   if (script_value.IsEmpty())
     return false;
   const auto v8_value = script_value.V8Value();
-  return v8_value->IsArrayBuffer() || v8_value->IsSharedArrayBuffer() ||
-         v8_value->IsArrayBufferView();
+  return v8_value->IsArrayBufferBase() || v8_value->IsArrayBufferView();
 }
 
 bool GetBytesOfBufferSource(const V8BufferSource* buffer_source,
                             Vector<uint8_t>* target,
                             ExceptionState& exception_state) {
-  DOMArrayPiece array_piece;
-  if (buffer_source->IsArrayBuffer()) {
-    array_piece = DOMArrayPiece(buffer_source->GetAsArrayBuffer());
-  } else if (buffer_source->IsArrayBufferView()) {
-    array_piece = DOMArrayPiece(buffer_source->GetAsArrayBufferView().Get());
-  } else {
-    NOTREACHED();
-  }
-  if (!base::CheckedNumeric<wtf_size_t>(array_piece.ByteLength()).IsValid()) {
+  base::span<const uint8_t> bytes =
+      AsSpan<SharedBufferPolicy::kDisallow>(*buffer_source);
+  if (!base::CheckedNumeric<wtf_size_t>(bytes.size()).IsValid()) {
     exception_state.ThrowRangeError(
         "The provided buffer source exceeds the maximum supported length");
     return false;
   }
-  target->append_range(array_piece.ByteSpan());
+  target->append_range(bytes);
   return true;
 }
 
@@ -117,8 +112,9 @@ bool IsValidExternalType(const String& input) {
 
   static constexpr std::string_view kOtherCharsForCustomType(":!()+,-=@;$_*'.");
   for (wtf_size_t i = 0; i < type.length(); i++) {
-    if (!IsASCIIAlphanumeric(type[i]) &&
-        !kOtherCharsForCustomType.contains(type[i])) {
+    // SAFETY: index checked against length in loop body.
+    if (!IsAsciiAlphanumeric(UNSAFE_BUFFERS(type[i])) &&
+        !kOtherCharsForCustomType.contains(UNSAFE_BUFFERS(type[i]))) {
       return false;
     }
   }
@@ -141,8 +137,9 @@ bool IsValidLocalType(const String& input) {
     return false;
   if (input[0] != ':')
     return false;
-  if (!IsASCIILower(input[1]) && !IsASCIIDigit(input[1]))
+  if (!IsAsciiLower(input[1]) && !IsAsciiDigit(input[1])) {
     return false;
+  }
 
   // TODO(https://crbug.com/520391): Validate |input| is not equal to the record
   // type of any NDEF record defined in its containing NDEF message.
@@ -469,9 +466,9 @@ NDEFRecord* NDEFRecord::Create(const ScriptState* script_state,
     return MakeGarbageCollected<NDEFRecord>(
         device::mojom::blink::NDEFRecordTypeCategory::kStandardized,
         record_type, /*id=*/String(), Vector<uint8_t>());
-  } else if (record_type == "text") {
+  } else if (record_type == keywords::kText) {
     return CreateTextRecord(script_state, id, *record, exception_state);
-  } else if (record_type == "url" || record_type == "absolute-url") {
+  } else if (record_type == keywords::kUrl || record_type == "absolute-url") {
     return CreateUrlRecord(script_state, id, *record, exception_state);
   } else if (record_type == "mime") {
     return CreateMimeRecord(script_state, id, *record, exception_state);

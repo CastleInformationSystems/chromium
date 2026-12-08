@@ -28,15 +28,13 @@
 #include "base/strings/string_util.h"
 #include "base/threading/thread_restrictions.h"
 #include "base/values.h"
-#include "chrome/browser/extensions/cws_item_service.pb.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/chrome_switches.h"
-#include "chrome/common/initialize_extensions_client.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "crypto/sha2.h"
+#include "extensions/browser/cws_item_service.pb.h"
 #include "extensions/browser/scoped_ignore_content_verifier_for_test.h"
 #include "extensions/common/extension_urls.h"
-#include "extensions/common/extensions_client.h"
 #include "extensions/common/switches.h"
 #include "net/base/url_util.h"
 #include "net/http/http_status_code.h"
@@ -296,7 +294,7 @@ FakeCWS::~FakeCWS() {
   // If the secondary FakeCWS was desructed after primary one, secondary will
   // work without scoped_ignore_content_verifier_. We want to catch such a
   // situation, so we check that primary FakeCWS is not destroyed yet.
-  DCHECK(g_is_fakecws_active);
+  CHECK(g_is_fakecws_active, base::NotFatalUntil::M160);
 
   if (scoped_ignore_content_verifier_) {
     g_is_fakecws_active = false;
@@ -417,7 +415,7 @@ void FakeCWS::SetupWebStoreURL(const GURL& test_server_url) {
 }
 
 void FakeCWS::OverrideGalleryCommandlineSwitches() {
-  DCHECK(web_store_url_.is_valid());
+  CHECK(web_store_url_.is_valid(), base::NotFatalUntil::M160);
 
   base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
 
@@ -427,15 +425,12 @@ void FakeCWS::OverrideGalleryCommandlineSwitches() {
 
   GURL downloads_url =
       web_store_url_.Resolve(base::StrCat({kCrxDownloadPath, "%s.crx"}));
-  command_line->AppendSwitchASCII(::switches::kAppsGalleryDownloadURL,
+  command_line->AppendSwitchASCII(extensions::switches::kAppsGalleryDownloadURL,
                                   downloads_url.spec());
 
   GURL update_url = web_store_url_.Resolve(update_check_end_point_);
   command_line->AppendSwitchASCII(::switches::kAppsGalleryUpdateURL,
                                   update_url.spec());
-
-  EnsureExtensionsClientInitialized();
-  extensions::ExtensionsClient::Get()->InitializeWebStoreUrls(command_line);
 }
 
 bool FakeCWS::GetUpdateCheckContent(const std::vector<std::string>& ids,

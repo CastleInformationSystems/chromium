@@ -7,20 +7,6 @@
 #include "base/feature_list.h"
 #include "build/build_config.h"
 
-namespace {
-
-// Default maximum number of immediate requests allowed per origin (eTLD+1).
-constexpr int kDefaultMaxRequests = 10;
-// Default time window (in seconds) for the immediate request rate limit.
-constexpr int kDefaultWindowSeconds = 60;
-// Default timeout for immediate mediation requests (in milliseconds).
-constexpr int kDefaultImmediateMediationTimeoutMs = 500;
-// Default ttl (in seconds) for keeping the cached opportunistically retrieved
-// key in case its Gaia Id doesn't match to primary signed-in account.
-constexpr int kDefaultOpportunisticRetrievalTimeToKeepCachedKeySeconds = 300;
-
-}  // namespace
-
 namespace device {
 
 // Flags defined in this file should have a comment above them that either
@@ -41,9 +27,6 @@ namespace device {
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
     BUILDFLAG(IS_CHROMEOS)
-// Enabled in M146. Remove in or after M149.
-BASE_FEATURE(kPasskeyUnlockManager, base::FEATURE_ENABLED_BY_DEFAULT);
-
 // Not yet enabled by default.
 BASE_FEATURE(kPasskeyUnlockErrorUi, base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -60,7 +43,15 @@ constexpr base::FeatureParam<PasskeyUnlockErrorUiExperimentArm>
         &kPasskeyUnlockErrorUi, "passkey_unlock_ui_experiment_arm",
         PasskeyUnlockErrorUiExperimentArm::kVerify,
         &kPasskeyUnlockErrorUiExperimentArms};
+
+// Not yet enabled by default.
+BASE_FEATURE(kPasskeyUnlockIdentityErrorUi, base::FEATURE_DISABLED_BY_DEFAULT);
 #endif
+
+#if BUILDFLAG(IS_MAC)
+// Not yet enabled by default.
+BASE_FEATURE(kPasskeyUnlockICloudRecovery, base::FEATURE_DISABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(IS_MAC)
 
 #if BUILDFLAG(IS_WIN)
 // Permanent flag
@@ -69,39 +60,23 @@ BASE_FEATURE(kWebAuthUseNativeWinApi,
              base::FEATURE_ENABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_WIN)
 
-// Permanent flag
-BASE_FEATURE(kWebAuthCableExtensionAnywhere,
-             "WebAuthenticationCableExtensionAnywhere",
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
 // This is used to enable an experiment to reject WebAuthn requests
 // when actor mode is on.
 BASE_FEATURE(kWebAuthnActorCheck, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enabled in M118. Remove in or after M121.
-BASE_FEATURE(kWebAuthnICloudKeychainForGoogle,
-             "WebAuthenticationICloudKeychainForGoogle",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enabled in M118. Remove in or after M121.
-BASE_FEATURE(kWebAuthnICloudKeychainForActiveWithDrive,
-             "WebAuthenticationICloudKeychainForActiveWithDrive",
-             base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Not yet enabled by default.
 BASE_FEATURE(kWebAuthnICloudKeychainForActiveWithoutDrive,
              "WebAuthenticationICloudKeychainForActiveWithoutDrive",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-// Enabled in M118. Remove in or after M121.
-BASE_FEATURE(kWebAuthnICloudKeychainForInactiveWithDrive,
-             "WebAuthenticationICloudKeychainForInactiveWithDrive",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
 // Not yet enabled by default.
 BASE_FEATURE(kWebAuthnICloudKeychainForInactiveWithoutDrive,
              "WebAuthenticationICloudKeychainForInactiveWithoutDrive",
              base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Enabled in M156. Remove in or after M159.
+BASE_FEATURE(kWebAuthnICloudKeychainUseDeviceConfiguredForPasskeys,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Development flag. Must not be enabled by default once
 // kWebAuthnEnclaveAuthenticator is enabled.
@@ -113,10 +88,14 @@ BASE_FEATURE(kWebAuthnUseInsecureSoftwareUnexportableKeys,
 BASE_FEATURE(kWebAuthnEnclaveAuthenticatorDelay,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-// Not yet enabled by default.
+// Enabled by default for the Origin Trial. Do not remove until the Origin Trial
+// expires.
 BASE_FEATURE(kWebAuthnAmbientSignin,
              "WebAuthenticationAmbientSignin",
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Experiment flag. Enabled by default in M159. Removed when no longer needed.
+BASE_FEATURE(kWebAuthnAmbientChipOnlyTimeout, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Deprecation flag. Disabled by default in M145. Remove in or after M148.
 #if BUILDFLAG(IS_ANDROID)
@@ -139,90 +118,70 @@ BASE_FEATURE(kWebAuthnEnclaveAttestation,
              "WebAuthenticationEnclaveAttestation",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-// Default enabled in M144. Remove in or after M147.
-BASE_FEATURE(kWebAuthnSignalApiHidePasskeys,
-             "WebAuthenticationSignalApiHidePasskeys",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enabled by default as part of the WebAuthenticationImmediateGet feature. Do
-// not remove before WebAuthenticationImmediateGet is removed.
-BASE_FEATURE(kWebAuthnImmediateRequestRateLimit,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-BASE_FEATURE_PARAM(int,
-                   kWebAuthnImmediateRequestRateLimitMaxRequests,
-                   &kWebAuthnImmediateRequestRateLimit,
-                   "max_requests",
-                   kDefaultMaxRequests);
-
-BASE_FEATURE_PARAM(int,
-                   kWebAuthnImmediateRequestRateLimitWindowSeconds,
-                   &kWebAuthnImmediateRequestRateLimit,
-                   "window_seconds",
-                   kDefaultWindowSeconds);
-
-// Not yet enabled by default.
-BASE_FEATURE(kWebAuthnImmediateGet,
-             "WebAuthenticationImmediateGet",
+BASE_FEATURE(kWebAuthnCrossDeviceFallbackUrl,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE_PARAM(int,
-                   kWebAuthnImmediateMediationTimeoutMilliseconds,
-                   &kWebAuthnImmediateGet,
-                   "timeout_ms",
-                   kDefaultImmediateMediationTimeoutMs);
+BASE_FEATURE(kWebAuthnRemoteClientDataJson, base::FEATURE_DISABLED_BY_DEFAULT);
 
-// Enabled by default. Remove the flag and the logic (as if the flag is in
-// disabled state) when the WebAuthenticationImmediateGet origin trial is over.
-BASE_FEATURE(kWebAuthnImmediateGetAutoselect,
-             "WebAuthenticationImmediateGetAutoselect",
+// Enabled by default in M148. Remove in or after M152.
+BASE_FEATURE(kWebAuthnDoNotAlwaysTerminateStateMachineDuringIdentityChange,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-// Deprecation flag. Disabled by default in M142. Remove in or after M145.
-BASE_FEATURE(kWebAuthnSendPinGeneration,
-             "WebAuthenticationSendPinGeneration",
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
-// Enabled by default in M145. Remove in or after M148.
-BASE_FEATURE(kAuthenticatorPasswordsOnlyImmediateRequests,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enabled by default in M146. Remove in or after M149.
-BASE_FEATURE(kWebAuthnNewRefreshFlow,
-             "WebAuthenticationNewRefreshFlow",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Disabled by default.
-BASE_FEATURE(kWebAuthnOpportunisticRetrieval,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
-BASE_FEATURE_PARAM(int,
-                   kWebAuthnOpportunisticRetrievalTimeToKeepCachedKeySeconds,
-                   &kWebAuthnOpportunisticRetrieval,
-                   "cached_key_ttl",
-                   kDefaultOpportunisticRetrievalTimeToKeepCachedKeySeconds);
-
-// Enabled by default in M143. Remove in or after M146.
-BASE_FEATURE(kWebAuthenticationWindowsHints, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enabled by default in M144. Remove in or after M147.
-BASE_FEATURE(kWebAuthnEnableRefreshingStateOfGpmEnclaveController,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enabled by default in M146. Remove in or after M149.
-BASE_FEATURE(kWebAuthnHmacSecretMcExtension, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Not yet enabled by default.
-BASE_FEATURE(kFedCmInAuthenticator, base::FEATURE_DISABLED_BY_DEFAULT);
-
-// Not yet enabled by default.
+// Enabled by default in M149. Remove in or after M152.
 COMPONENT_EXPORT(FIDO_PUBLIC)
 BASE_FEATURE(kWebAuthnCreatePinWhenSystemUvDisabled,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Enabled by default in M150. Remove in or after M153.
+COMPONENT_EXPORT(FIDO_PUBLIC)
+BASE_FEATURE(kWebAuthnGpmPinResetUsesAccountIndex,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 #if BUILDFLAG(IS_WIN)
 // Enabled by default in M147. Remove in or after M150.
 BASE_FEATURE(kWebAuthnWinPrfOnCreate, base::FEATURE_ENABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_WIN)
 
+// Disabled by default.
+COMPONENT_EXPORT(FIDO_PUBLIC)
+BASE_FEATURE(kWebAuthnGpmPasskeyEmbeddedRecoveryUrl,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Enabled by default in M152. Remove in or after M155.
+COMPONENT_EXPORT(FIDO_PUBLIC)
+BASE_FEATURE(kWebAuthnEnclaveUseAuthDataFromEnclave,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Enabled by default in M152. Remove in or after M155.
+COMPONENT_EXPORT(FIDO_PUBLIC)
+BASE_FEATURE(kWebAuthnModalProviderIcons, base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Enabled by default in M157. Remove in or after M160.
+COMPONENT_EXPORT(FIDO_PUBLIC)
+BASE_FEATURE(kWebAuthnSoftwareKeysWhenTpmAbsent,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Enabled by default in M157. Remove in or after M160.
+COMPONENT_EXPORT(FIDO_PUBLIC)
+BASE_FEATURE(kWebAuthnU2fFallbackRequiresPreferredEs256,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Enabled by default in M157. Remove in or after M160.
+COMPONENT_EXPORT(FIDO_PUBLIC)
+BASE_FEATURE(kWebAuthnFilterAlgorithmsForAuthenticator,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Not yet enabled by default.
+COMPONENT_EXPORT(FIDO_PUBLIC)
+BASE_FEATURE(kWebAuthnLocalGpmPasskeys, base::FEATURE_DISABLED_BY_DEFAULT);
+
+constexpr base::FeatureParam<LocalGpmPasskeysMode>::Option
+    kWebAuthnLocalGpmPasskeysModes[] = {
+        {LocalGpmPasskeysMode::kNewUsersOnly, "new_users_only"},
+        {LocalGpmPasskeysMode::kAllUsers, "all_users"},
+};
+constexpr base::FeatureParam<LocalGpmPasskeysMode>
+    kWebAuthnLocalGpmPasskeysMode{&kWebAuthnLocalGpmPasskeys, "mode",
+                                  LocalGpmPasskeysMode::kNewUsersOnly,
+                                  &kWebAuthnLocalGpmPasskeysModes};
 }  // namespace device

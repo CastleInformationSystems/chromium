@@ -63,6 +63,7 @@ struct TemplateURLData {
                   const base::ListValue& alternate_urls_list,
                   bool preconnect_to_search_url,
                   bool prefetch_likely_navigations,
+                  bool send_x_geo_header,
                   int prepopulate_id,
                   const base::span<const RegulatoryExtension>& extensions);
 
@@ -104,8 +105,9 @@ struct TemplateURLData {
   // Returns whether this search engine was created by the Default Search
   // Provider Enterprise policy.
   bool CreatedByDefaultSearchProviderPolicy() const;
-  // Returns whether this search engine was created by an Enterprise policy that
-  // doesn't define the Default Search Provider.
+  // Returns whether this search engine was created by an Enterprise policy,
+  // but not by the Default Search Provider policy (e.g., created by the
+  // SiteSearchSettings or EnterpriseSearchAggregatorSettings policies).
   bool CreatedByNonDefaultSearchProviderPolicy() const;
   // Returns whether this search engine was created by the
   // EnterpriseSearchAggregatorSettings policy.
@@ -254,6 +256,11 @@ struct TemplateURLData {
   // (in addition to queries that are recommended via suggestion server). This
   // is experimental.
   bool prefetch_likely_navigations = false;
+
+  // Whether this search engine should receive the X-Geo geolocation header.
+  // This is a privacy-sensitive opt-in and should only be enabled for trusted
+  // partners.
+  bool send_x_geo_header = false;
 
   enum class ActiveStatus {
     kUnspecified = 0,  // The default value when a search engine is auto-added.

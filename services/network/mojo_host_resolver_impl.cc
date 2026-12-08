@@ -16,6 +16,7 @@
 #include "net/base/ip_address.h"
 #include "net/base/net_errors.h"
 #include "net/base/network_anonymization_key.h"
+#include "net/base/network_handle.h"
 #include "net/dns/host_resolver.h"
 #include "net/dns/public/dns_query_type.h"
 
@@ -48,8 +49,8 @@ class MojoHostResolverImpl::Job {
   void OnMojoDisconnect();
 
   raw_ptr<MojoHostResolverImpl> resolver_service_;
-  // This Job's iterator in |resolver_service_|, so the Job may be removed on
-  // completion.
+  // This Job's iterator in `resolver_service_`'s list of pending jobs, so the
+  // Job may be removed on completion.
   std::list<Job>::iterator iter_;
   mojo::Remote<proxy_resolver::mojom::HostResolverRequestClient> client_;
   const std::string hostname_;
@@ -63,6 +64,12 @@ MojoHostResolverImpl::MojoHostResolverImpl(net::HostResolver* resolver,
 
 MojoHostResolverImpl::~MojoHostResolverImpl() {
   DCHECK(thread_checker_.CalledOnValidThread());
+  // Destroy jobs one at a time, rather than letting `pending_jobs_` destroy
+  // itself, since destroying a Job may synchronously complete other Jobs,
+  // which then call DeleteJob() on themselves.
+  while (!pending_jobs_.empty()) {
+    DeleteJob(pending_jobs_.begin());
+  }
 }
 
 void MojoHostResolverImpl::Resolve(
@@ -83,7 +90,10 @@ void MojoHostResolverImpl::Resolve(
 
 void MojoHostResolverImpl::DeleteJob(std::list<Job>::iterator job) {
   DCHECK(thread_checker_.CalledOnValidThread());
-  pending_jobs_.erase(job);
+  // Splice `job` out of `pending_jobs_` before destroying it, since destroying
+  // a Job may synchronously complete other Jobs, re-entering DeleteJob().
+  std::list<Job> job_to_delete;
+  job_to_delete.splice(job_to_delete.begin(), pending_jobs_, job);
 }
 
 MojoHostResolverImpl::Job::Job(
@@ -104,9 +114,12 @@ MojoHostResolverImpl::Job::Job(
   net::HostResolver::ResolveHostParameters parameters;
   if (!is_ex)
     parameters.dns_query_type = net::DnsQueryType::A;
-  request_ =
-      resolver->CreateRequest(net::HostPortPair(hostname_, 0),
-                              network_anonymization_key, net_log, parameters);
+  request_ = resolver->CreateRequest(
+      net::HostPortPair(hostname_, 0), network_anonymization_key,
+      // There is currently no use case for targeting a specific network when
+      // ProxyResolvingClientSocket is used. Expose this capability once (if)
+      // there is a need. Until then, we always use kInvalidNetworkHandle.
+      net::handles::kInvalidNetworkHandle, net_log, parameters);
 }
 
 void MojoHostResolverImpl::Job::Start() {

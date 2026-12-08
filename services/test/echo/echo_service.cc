@@ -15,7 +15,6 @@
 #include "base/memory/shared_memory_mapping.h"
 #include "build/build_config.h"
 #include "build/chromecast_buildflags.h"
-#include "components/os_crypt/sync/os_crypt.h"
 
 #if BUILDFLAG(IS_WIN)
 #include <windows.h>
@@ -26,6 +25,9 @@
 #endif
 
 #include <string>
+
+#include "base/memory/scoped_refptr.h"
+#include "components/os_crypt/async/common/encryptor.h"
 
 namespace echo {
 
@@ -60,6 +62,8 @@ void EchoService::Crash() {
 
 #if BUILDFLAG(IS_WIN)
 void EchoService::DelayLoad() {
+  // Avoid symbolizing a stack we won't use.
+  base::debug::DisableInProcessStackDumpingForTesting();
   // This causes wevtapi.dll to be delay loaded. It should not work from inside
   // a sandboxed process.
   EVT_HANDLE handle = ::EvtCreateRenderContext(0, nullptr, 0);
@@ -101,34 +105,22 @@ void EchoService::LoadNativeLibrary(const ::base::FilePath& library,
 }
 #endif  // BUILDFLAG(IS_WIN)
 
-void EchoService::DecryptEncrypt(os_crypt_async::Encryptor encryptor,
-                                 const std::vector<uint8_t>& input,
-                                 DecryptEncryptCallback callback) {
-// OSCrypt sync services are not available because they are not initialized in
-// a child process, except on POSIX platforms where encryption is always
-// available.
-#if !(BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_APPLE) &&         \
-          !(BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CASTOS)) || \
-      BUILDFLAG(IS_FUCHSIA))
-  CHECK(!OSCrypt::IsEncryptionAvailable());
-#else
-  CHECK(OSCrypt::IsEncryptionAvailable());
-#endif  // !(BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_APPLE) &&
-        // !(BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CASTOS)) ||
-        // BUILDFLAG(IS_FUCHSIA))
-
-  CHECK(encryptor.IsDecryptionAvailable());
+void EchoService::DecryptEncrypt(
+    scoped_refptr<os_crypt_async::Encryptor> encryptor,
+    const std::vector<uint8_t>& input,
+    DecryptEncryptCallback callback) {
+  CHECK(encryptor->IsDecryptionAvailable());
   // Take the input, which was encrypted in the caller process, and decrypt it.
-  const auto plaintext = encryptor.DecryptData(input);
+  const auto plaintext = encryptor->DecryptData(input);
   if (!plaintext.has_value()) {
     std::move(callback).Run(std::nullopt);
     return;
   }
 
-  CHECK(encryptor.IsEncryptionAvailable());
+  CHECK(encryptor->IsEncryptionAvailable());
   // Encrypt it again using the key inside this process, and return the
   // encrypted ciphertext to the caller.
-  std::move(callback).Run(encryptor.EncryptString(*plaintext));
+  std::move(callback).Run(encryptor->EncryptString(*plaintext));
 }
 
 void EchoService::VerifyCheckIsTest(VerifyCheckIsTestCallback callback) {

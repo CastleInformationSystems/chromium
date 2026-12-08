@@ -16,8 +16,6 @@
 #include "base/values.h"
 #include "build/build_config.h"
 #include "chrome/browser/prefs/chrome_pref_service_factory.h"
-#include "chrome/browser/subscription_eligibility/subscription_eligibility_prefs.h"
-#include "chrome/browser/subscription_eligibility/subscription_eligibility_service.h"
 #include "chrome/browser/subscription_eligibility/subscription_eligibility_service_factory.h"
 #include "chrome/browser/sync/test/integration/committed_all_nudged_changes_checker.h"
 #include "chrome/browser/sync/test/integration/preferences_helper.h"
@@ -42,8 +40,9 @@
 #include "components/prefs/pref_service.h"
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/signin/public/base/signin_switches.h"
+#include "components/subscription_eligibility/subscription_eligibility_prefs.h"
+#include "components/subscription_eligibility/subscription_eligibility_service.h"
 #include "components/sync/base/data_type.h"
-#include "components/sync/base/features.h"
 #include "components/sync/engine/cycle/entity_change_metric_recording.h"
 #include "components/sync/protocol/entity_specifics.pb.h"
 #include "components/sync/protocol/preference_specifics.pb.h"
@@ -128,11 +127,7 @@ class SingleClientPreferencesSyncTest
   SingleClientPreferencesSyncTest() : SyncTest(SINGLE_CLIENT) {
     if (GetSetupSyncMode() == SyncTest::SetupSyncMode::kSyncTransportOnly) {
       feature_list_.InitWithFeatures(
-          /*enabled_features=*/{syncer::kReplaceSyncPromosWithSignInPromos,
-                                switches::kEnablePreferencesAccountStorage,
-                                // This is needed to enable prefs in transport
-                                // mode.
-                                syncer::kSeparateLocalAndAccountSearchEngines},
+          /*enabled_features=*/{switches::kEnablePreferencesAccountStorage},
           /*disabled_features=*/{});
     }
   }
@@ -210,8 +205,6 @@ IN_PROC_BROWSER_TEST_P(SingleClientPreferencesSyncTest,
                 syncer::DataTypeEntityChange::kRemoteInitialUpdate));
 }
 
-// TODO(crbug.com/40200835): PRE_ tests are not supported on Android.
-#if !BUILDFLAG(IS_ANDROID)
 IN_PROC_BROWSER_TEST_P(SingleClientPreferencesSyncTest,
                        PRE_PersistProgressMarkerOnRestart) {
   sync_pb::EntitySpecifics specifics;
@@ -257,7 +250,6 @@ IN_PROC_BROWSER_TEST_P(SingleClientPreferencesSyncTest,
                    "Sync.DataTypeEntityChange.PREFERENCE",
                    syncer::DataTypeEntityChange::kRemoteInitialUpdate));
 }
-#endif  // !BUILDFLAG(IS_ANDROID)
 
 // Verifies that priority synced preferences and regular synced preferences are
 // kept separate. Tests that incoming priority preference change does not have
@@ -289,10 +281,7 @@ class SingleClientPreferencesWithAccountStorageSyncTest
  public:
   SingleClientPreferencesWithAccountStorageSyncTest() {
     feature_list_.InitWithFeatures(
-        /*enabled_features=*/{switches::kEnablePreferencesAccountStorage,
-                              // This is needed to enable prefs in transport
-                              // mode.
-                              syncer::kSeparateLocalAndAccountSearchEngines},
+        /*enabled_features=*/{switches::kEnablePreferencesAccountStorage},
         /*disabled_features=*/{});
   }
 
@@ -538,8 +527,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientPreferencesWithAccountStorageSyncTest,
         types.Remove(syncer::UserSelectableType::kHistory);
         settings->SetSelectedTypes(/*sync_everything=*/false, types);
 #if !BUILDFLAG(IS_CHROMEOS)
-        settings->SetInitialSyncFeatureSetupComplete(
-            syncer::SyncFirstSetupCompleteSource::ADVANCED_FLOW_CONFIRM);
+        settings->SetInitialSyncFeatureSetupComplete();
 #endif  // !BUILDFLAG(IS_CHROMEOS)
       })));
 
@@ -651,8 +639,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientPreferencesWithAccountStorageSyncTest,
         types.Remove(syncer::UserSelectableType::kHistory);
         settings->SetSelectedTypes(/*sync_everything=*/false, types);
 #if !BUILDFLAG(IS_CHROMEOS)
-        settings->SetInitialSyncFeatureSetupComplete(
-            syncer::SyncFirstSetupCompleteSource::ADVANCED_FLOW_CONFIRM);
+        settings->SetInitialSyncFeatureSetupComplete();
 #endif  // !BUILDFLAG(IS_CHROMEOS)
       })));
 
@@ -683,7 +670,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientPreferencesWithAccountStorageSyncTest,
             local_value);
 }
 
-// Regression test for crbug.com/1456872.
+// Regression test for crbug.com/40066193.
 // ChromeOS does not support signing out of a primary account.
 #if !BUILDFLAG(IS_CHROMEOS)
 IN_PROC_BROWSER_TEST_P(SingleClientPreferencesWithAccountStorageSyncTest,
@@ -838,8 +825,6 @@ IN_PROC_BROWSER_TEST_P(SingleClientPreferencesWithAccountStorageSyncTest,
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 #endif  // !BUILDFLAG(IS_ANDROID)
 
-// TODO(crbug.com/40200835): PRE_ tests are not supported on Android.
-#if !BUILDFLAG(IS_ANDROID)
 // Adds pref values to persistent storage.
 IN_PROC_BROWSER_TEST_P(
     SingleClientPreferencesWithAccountStorageSyncTest,
@@ -904,7 +889,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientPreferencesWithAccountStorageSyncTest,
       GetPrefs(0)->GetBoolean(sync_preferences::kSyncablePrefForTesting));
 }
 
-// Regression test for crbug.com/1470161.
+// Regression test for crbug.com/40277783.
 IN_PROC_BROWSER_TEST_P(SingleClientPreferencesWithAccountStorageSyncTest,
                        ShouldNotNotifyUponSyncStart) {
   ASSERT_TRUE(SetupClients());
@@ -942,6 +927,11 @@ IN_PROC_BROWSER_TEST_P(SingleClientPreferencesWithAccountStorageSyncTest,
       GetPrefs(0)->GetBoolean(sync_preferences::kSyncablePrefForTesting));
 }
 
+// TODO(crbug.com/40200835): PRE_ tests are now supported on Android, however
+// ShouldClearAccountDataOnStartupIfSignInAllowedBitChanged and
+// ShouldClearAccountDataOnStartupIfAccountStateChanged fail on Android
+// and it is unclear as to why they are still failing.
+#if !BUILDFLAG(IS_ANDROID)
 // ChromeOS does not support sign-in allowed flag.
 #if !BUILDFLAG(IS_CHROMEOS)
 IN_PROC_BROWSER_TEST_P(
@@ -964,8 +954,7 @@ IN_PROC_BROWSER_TEST_P(
                                sync_preferences::kSyncablePrefForTesting,
                                base::Value("account value"));
 
-  ASSERT_TRUE(GetClient(0)->SignInPrimaryAccount());
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
+  ASSERT_TRUE(SignIn());
 
   // Account value is effective.
   ASSERT_EQ(GetPrefs(0)->GetString(sync_preferences::kSyncablePrefForTesting),
@@ -1019,8 +1008,7 @@ IN_PROC_BROWSER_TEST_P(
 #if BUILDFLAG(IS_CHROMEOS)
   ASSERT_TRUE(SetupSync());
 #else
-  ASSERT_TRUE(GetClient(0)->SignInPrimaryAccount());
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
+  ASSERT_TRUE(SignIn());
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
   // Account value is effective.
@@ -1329,189 +1317,25 @@ IN_PROC_BROWSER_TEST_P(SingleClientPreferencesWithAccountStorageMergeSyncTest,
 
 #if BUILDFLAG(IS_ANDROID)
 
-class SingleClientPreferencesWithMigrateAccountPrefsDisabledSyncTest
+class SingleClientPreferencesMigrateAccountPrefsSyncTest
     : public SingleClientPreferencesWithAccountStorageSyncTest {
  public:
-  SingleClientPreferencesWithMigrateAccountPrefsDisabledSyncTest() {
-    feature_list_.InitAndDisableFeature(syncer::kMigrateAccountPrefs);
-  }
+  SingleClientPreferencesMigrateAccountPrefsSyncTest() = default;
 
   base::FilePath AccountPreferencesFilePath() const {
     return GetProfile(0)->GetPath().Append(chrome::kAccountPreferencesFilename);
   }
-
- protected:
-  base::test::ScopedFeatureList feature_list_;
 };
 
 INSTANTIATE_TEST_SUITE_P(
     ,
-    SingleClientPreferencesWithMigrateAccountPrefsDisabledSyncTest,
+    SingleClientPreferencesMigrateAccountPrefsSyncTest,
     // Only transport mode is supported on Android.
     testing::Values(SyncTest::SetupSyncMode::kSyncTransportOnly),
     testing::PrintToStringParamName());
 
-IN_PROC_BROWSER_TEST_P(
-    SingleClientPreferencesWithMigrateAccountPrefsDisabledSyncTest,
-    ShouldCreateAccountPrefsFile) {
-  ASSERT_TRUE(SetupClients());
-  // Register `sync_preferences::kSyncablePrefForTesting`.
-  GetRegistry(GetProfile(0))
-      ->RegisterStringPref(sync_preferences::kSyncablePrefForTesting, "",
-                           user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
-  ASSERT_FALSE(
-      GetSyncService(0)->GetActiveDataTypes().Has(syncer::PREFERENCES));
-
-  InjectPreferenceToFakeServer(syncer::PREFERENCES,
-                               sync_preferences::kSyncablePrefForTesting,
-                               base::Value("account value"));
-
-  ASSERT_TRUE(SetupSync());
-  ASSERT_TRUE(GetSyncService(0)->GetActiveDataTypes().Has(syncer::PREFERENCES));
-
-  EXPECT_EQ(GetPrefs(0)->GetString(sync_preferences::kSyncablePrefForTesting),
-            "account value");
-
-  CommitToDiskAndWait();
-
-  base::ScopedAllowBlockingForTesting allow_blocking;
-  EXPECT_TRUE(base::PathExists(AccountPreferencesFilePath()));
-}
-
-IN_PROC_BROWSER_TEST_P(
-    SingleClientPreferencesWithMigrateAccountPrefsDisabledSyncTest,
-    ShouldCleanupAccountPreferencesFileOnDisable) {
-  ASSERT_TRUE(SetupClients());
-  // Register `sync_preferences::kSyncablePrefForTesting`.
-  GetRegistry(GetProfile(0))
-      ->RegisterStringPref(sync_preferences::kSyncablePrefForTesting, "",
-                           user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
-  ASSERT_FALSE(
-      GetSyncService(0)->GetActiveDataTypes().Has(syncer::PREFERENCES));
-
-  preferences_helper::ChangeStringPref(
-      0, sync_preferences::kSyncablePrefForTesting, "local value");
-
-  InjectPreferenceToFakeServer(syncer::PREFERENCES,
-                               sync_preferences::kSyncablePrefForTesting,
-                               base::Value("account value"));
-
-  // Enable Sync.
-  ASSERT_TRUE(SetupSync());
-  ASSERT_TRUE(GetSyncService(0)->GetActiveDataTypes().Has(syncer::PREFERENCES));
-  // Fake server value is synced to the account store and overrides local value.
-  ASSERT_EQ(GetPrefs(0)->GetString(sync_preferences::kSyncablePrefForTesting),
-            "account value");
-
-  CommitToDiskAndWait();
-
-  // Verify file content, `kSyncablePrefForTesting` is present.
-  std::optional<base::DictValue> file_content = ReadValuesFromFile(
-      GetProfile(0)->GetPath().Append(chrome::kAccountPreferencesFilename));
-  ASSERT_TRUE(file_content.has_value());
-
-  std::string* value =
-      file_content->FindString(sync_preferences::kSyncablePrefForTesting);
-  ASSERT_TRUE(value);
-  EXPECT_EQ(*value, "account value");
-
-  // Disable syncing preferences. This should lead to clearing of account prefs
-  // file.
-  ASSERT_TRUE(GetClient(0)->DisableSelectableType(
-      syncer::UserSelectableType::kPreferences));
-  ASSERT_FALSE(
-      GetSyncService(0)->GetActiveDataTypes().Has(syncer::PREFERENCES));
-  ASSERT_EQ(GetPrefs(0)->GetString(sync_preferences::kSyncablePrefForTesting),
-            "local value");
-
-  CommitToDiskAndWait();
-
-  // Account prefs have been removed from the file (but prefs with
-  // kExemptFromUserControlWhileSignedIn may still be there).
-  file_content = ReadValuesFromFile(
-      GetProfile(0)->GetPath().Append(chrome::kAccountPreferencesFilename));
-  ASSERT_TRUE(file_content.has_value());
-  EXPECT_FALSE(
-      file_content->FindString(sync_preferences::kSyncablePrefForTesting));
-}
-
-IN_PROC_BROWSER_TEST_P(
-    SingleClientPreferencesWithMigrateAccountPrefsDisabledSyncTest,
-    ShouldCleanupAccountPreferencesFileOnSignout) {
-  ASSERT_TRUE(SetupClients());
-  // Register `sync_preferences::kSyncablePrefForTesting`.
-  GetRegistry(GetProfile(0))
-      ->RegisterStringPref(sync_preferences::kSyncablePrefForTesting, "",
-                           user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
-  ASSERT_FALSE(
-      GetSyncService(0)->GetActiveDataTypes().Has(syncer::PREFERENCES));
-
-  preferences_helper::ChangeStringPref(
-      0, sync_preferences::kSyncablePrefForTesting, "local value");
-
-  InjectPreferenceToFakeServer(syncer::PREFERENCES,
-                               sync_preferences::kSyncablePrefForTesting,
-                               base::Value("account value"));
-
-  // Enable Sync.
-  ASSERT_TRUE(SetupSync());
-  ASSERT_TRUE(GetSyncService(0)->GetActiveDataTypes().Has(syncer::PREFERENCES));
-  // Fake server value is synced to the account store and overrides local value.
-  ASSERT_EQ(GetPrefs(0)->GetString(sync_preferences::kSyncablePrefForTesting),
-            "account value");
-
-  CommitToDiskAndWait();
-
-  // Verify file content, `kSyncablePrefForTesting` is present.
-  std::optional<base::DictValue> file_content = ReadValuesFromFile(
-      GetProfile(0)->GetPath().Append(chrome::kAccountPreferencesFilename));
-  ASSERT_TRUE(file_content.has_value());
-
-  std::string* value =
-      file_content->FindString(sync_preferences::kSyncablePrefForTesting);
-  ASSERT_TRUE(value);
-  EXPECT_EQ(*value, "account value");
-
-  // Signout. This should lead to clearing of account prefs file.
-  GetClient(0)->SignOutPrimaryAccount();
-  ASSERT_FALSE(
-      GetSyncService(0)->GetActiveDataTypes().Has(syncer::PREFERENCES));
-  ASSERT_EQ(GetPrefs(0)->GetString(sync_preferences::kSyncablePrefForTesting),
-            "local value");
-
-  CommitToDiskAndWait();
-
-  // Account prefs have been removed from the file.
-  file_content = ReadValuesFromFile(
-      GetProfile(0)->GetPath().Append(chrome::kAccountPreferencesFilename));
-  ASSERT_TRUE(file_content.has_value());
-  EXPECT_TRUE(file_content->empty());
-}
-
-class SingleClientPreferencesWithMigrateAccountPrefsEnabledSyncTest
-    : public SingleClientPreferencesWithAccountStorageSyncTest {
- public:
-  SingleClientPreferencesWithMigrateAccountPrefsEnabledSyncTest()
-      : feature_list_(syncer::kMigrateAccountPrefs) {}
-
-  base::FilePath AccountPreferencesFilePath() const {
-    return GetProfile(0)->GetPath().Append(chrome::kAccountPreferencesFilename);
-  }
-
- protected:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-INSTANTIATE_TEST_SUITE_P(
-    ,
-    SingleClientPreferencesWithMigrateAccountPrefsEnabledSyncTest,
-    // Only transport mode is supported on Android.
-    testing::Values(SyncTest::SetupSyncMode::kSyncTransportOnly),
-    testing::PrintToStringParamName());
-
-IN_PROC_BROWSER_TEST_P(
-    SingleClientPreferencesWithMigrateAccountPrefsEnabledSyncTest,
-    ShouldNotCreateAccountPrefsFile) {
+IN_PROC_BROWSER_TEST_P(SingleClientPreferencesMigrateAccountPrefsSyncTest,
+                       ShouldNotCreateAccountPrefsFile) {
   ASSERT_TRUE(SetupClients());
   // Register `sync_preferences::kSyncablePrefForTesting`.
   GetRegistry(GetProfile(0))
@@ -1536,9 +1360,8 @@ IN_PROC_BROWSER_TEST_P(
   EXPECT_FALSE(base::PathExists(AccountPreferencesFilePath()));
 }
 
-IN_PROC_BROWSER_TEST_P(
-    SingleClientPreferencesWithMigrateAccountPrefsEnabledSyncTest,
-    ShouldDownloadAccountPrefsWithInitialSync) {
+IN_PROC_BROWSER_TEST_P(SingleClientPreferencesMigrateAccountPrefsSyncTest,
+                       ShouldDownloadAccountPrefsWithInitialSync) {
   ASSERT_TRUE(SetupClients());
   // Register `sync_preferences::kSyncablePrefForTesting`.
   GetRegistry(GetProfile(0))
@@ -1583,9 +1406,8 @@ IN_PROC_BROWSER_TEST_P(
   EXPECT_TRUE(account_pref_values_on_disk->empty());
 }
 
-IN_PROC_BROWSER_TEST_P(
-    SingleClientPreferencesWithMigrateAccountPrefsEnabledSyncTest,
-    ShouldCleanupAccountPreferencesFileOnDisable) {
+IN_PROC_BROWSER_TEST_P(SingleClientPreferencesMigrateAccountPrefsSyncTest,
+                       ShouldCleanupAccountPreferencesFileOnDisable) {
   ASSERT_TRUE(SetupClients());
   // Register `sync_preferences::kSyncablePrefForTesting`.
   GetRegistry(GetProfile(0))
@@ -1642,9 +1464,8 @@ IN_PROC_BROWSER_TEST_P(
       file_content->FindString(sync_preferences::kSyncablePrefForTesting));
 }
 
-IN_PROC_BROWSER_TEST_P(
-    SingleClientPreferencesWithMigrateAccountPrefsEnabledSyncTest,
-    ShouldCleanupAccountPreferencesFileOnSignout) {
+IN_PROC_BROWSER_TEST_P(SingleClientPreferencesMigrateAccountPrefsSyncTest,
+                       ShouldCleanupAccountPreferencesFileOnSignout) {
   ASSERT_TRUE(SetupClients());
   // Register `sync_preferences::kSyncablePrefForTesting`.
   GetRegistry(GetProfile(0))
@@ -1934,8 +1755,8 @@ class SingleClientTrackedPreferencesSyncTestWithAttack
   }
 
   void AttackTrackedSyncablePreference() {
-    const auto& filename = IsProtectionEnforced()
-                               ? chrome::kSecurePreferencesFilename
+    const base::FilePath::StringViewType filename =
+        IsProtectionEnforced() ? chrome::kSecurePreferencesFilename
                                : chrome::kPreferencesFilename;
 
     base::FilePath user_data_dir;
@@ -2053,7 +1874,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientPreferencesGlicTieredRolloutTest, E2E) {
   ASSERT_TRUE(SetupClients());
 
   // Have user be eligible for Glic from an account perspective.
-  ASSERT_TRUE(GetClient(0)->SignInPrimaryAccount());
+  ASSERT_TRUE(SignIn());
   glic::SetGlicCapability(GetProfile(0), /*enabled=*/true);
 
   // Should not be enabled as profile not eligible for tiered rollout.
@@ -2114,72 +1935,12 @@ IN_PROC_BROWSER_TEST_P(SingleClientPreferencesSubscriptionEligibilityTest,
   EXPECT_EQ(1, service()->GetAiSubscriptionTier());
 }
 
-class SingleClientDecouplePriorityPreferencesSyncTestWithFlagDisabled
-    : public SingleClientPreferencesWithAccountStorageSyncTest {
- public:
-  SingleClientDecouplePriorityPreferencesSyncTestWithFlagDisabled() {
-    feature_list_.InitAndDisableFeature(
-        syncer::kSyncSupportAlwaysSyncingPriorityPreferences);
-  }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-INSTANTIATE_TEST_SUITE_P(
-    ,
-    SingleClientDecouplePriorityPreferencesSyncTestWithFlagDisabled,
-    GetSyncTestModes(),
-    testing::PrintToStringParamName());
-
-IN_PROC_BROWSER_TEST_P(
-    SingleClientDecouplePriorityPreferencesSyncTestWithFlagDisabled,
-    InactiveWhenUserToggleIsOff) {
-  ASSERT_TRUE(SetupClients());
-  ASSERT_TRUE(GetSyncService(0)->GetActiveDataTypes().empty());
-
-  ASSERT_TRUE(GetClient(0)->SignInPrimaryAccount());
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
-  ASSERT_TRUE(GetSyncService(0)->GetUserSettings()->GetSelectedTypes().Has(
-      syncer::UserSelectableType::kPreferences));
-  ASSERT_TRUE(GetSyncService(0)->GetActiveDataTypes().Has(syncer::PREFERENCES));
-  ASSERT_TRUE(GetSyncService(0)->GetActiveDataTypes().Has(
-      syncer::PRIORITY_PREFERENCES));
-
-  // Disable all user selectable types.
-  GetSyncService(0)->GetUserSettings()->SetSelectedTypes(
-      /*sync_everything=*/false, syncer::UserSelectableTypeSet());
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
-
-  // User toggle is off.
-  ASSERT_FALSE(GetSyncService(0)->GetUserSettings()->GetSelectedTypes().Has(
-      syncer::UserSelectableType::kPreferences));
-  // Preferences and Priority preferences are inactive.
-  ASSERT_FALSE(
-      GetSyncService(0)->GetActiveDataTypes().Has(syncer::PREFERENCES));
-  EXPECT_FALSE(GetSyncService(0)->GetActiveDataTypes().Has(
-      syncer::PRIORITY_PREFERENCES));
-}
-
-class SingleClientDecouplePriorityPreferencesSyncTest
-    : public SingleClientPreferencesWithAccountStorageSyncTest {
- private:
-  base::test::ScopedFeatureList feature_list_{
-      syncer::kSyncSupportAlwaysSyncingPriorityPreferences};
-};
-
-INSTANTIATE_TEST_SUITE_P(,
-                         SingleClientDecouplePriorityPreferencesSyncTest,
-                         GetSyncTestModes(),
-                         testing::PrintToStringParamName());
-
-IN_PROC_BROWSER_TEST_P(SingleClientDecouplePriorityPreferencesSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientPreferencesWithAccountStorageSyncTest,
                        ActiveWhenUserToggleIsOff) {
   ASSERT_TRUE(SetupClients());
   ASSERT_TRUE(GetSyncService(0)->GetActiveDataTypes().empty());
 
-  ASSERT_TRUE(GetClient(0)->SignInPrimaryAccount());
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
+  ASSERT_TRUE(SignIn());
   ASSERT_TRUE(GetSyncService(0)->GetUserSettings()->GetSelectedTypes().Has(
       syncer::UserSelectableType::kPreferences));
   ASSERT_TRUE(GetSyncService(0)->GetActiveDataTypes().Has(syncer::PREFERENCES));
@@ -2202,7 +1963,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientDecouplePriorityPreferencesSyncTest,
       syncer::PRIORITY_PREFERENCES));
 }
 
-IN_PROC_BROWSER_TEST_P(SingleClientDecouplePriorityPreferencesSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientPreferencesWithAccountStorageSyncTest,
                        ShouldSyncAllowlistedPriorityPrefWithoutOptIn) {
   ASSERT_TRUE(SetupClients());
   // Regular priority pref.
@@ -2219,7 +1980,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientDecouplePriorityPreferencesSyncTest,
   ASSERT_FALSE(GetSyncService(0)->GetActiveDataTypes().Has(
       syncer::PRIORITY_PREFERENCES));
 
-  ASSERT_TRUE(GetClient(0)->SignInPrimaryAccount());
+  ASSERT_TRUE(SignIn());
   // Disable all user selectable types.
   GetSyncService(0)->GetUserSettings()->SetSelectedTypes(
       /*sync_everything=*/false, syncer::UserSelectableTypeSet());
@@ -2270,7 +2031,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientDecouplePriorityPreferencesSyncTest,
       ConvertPrefValueToValueInSpecifics(base::Value("value1")));
 }
 
-IN_PROC_BROWSER_TEST_P(SingleClientDecouplePriorityPreferencesSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientPreferencesWithAccountStorageSyncTest,
                        ShouldSyncRegularPriorityPrefWithOptIn) {
   ASSERT_TRUE(SetupClients());
   // Regular syncable pref.
@@ -2279,7 +2040,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientDecouplePriorityPreferencesSyncTest,
           sync_preferences::kSyncablePriorityPrefForTesting, "",
           user_prefs::PrefRegistrySyncable::SYNCABLE_PRIORITY_PREF);
 
-  ASSERT_TRUE(GetClient(0)->SignInPrimaryAccount());
+  ASSERT_TRUE(SignIn());
   // Disable all user selectable types except preferences.
   GetSyncService(0)->GetUserSettings()->SetSelectedTypes(
       /*sync_everything=*/false,
@@ -2316,10 +2077,10 @@ IN_PROC_BROWSER_TEST_P(SingleClientDecouplePriorityPreferencesSyncTest,
 #if !BUILDFLAG(IS_ANDROID)
 // Regression test for crbug.com/415305009.
 class SingleClientFeatureListEarlyAccessTest
-    : public SingleClientDecouplePriorityPreferencesSyncTest {
+    : public SingleClientPreferencesWithAccountStorageSyncTest {
  public:
   void SetUpInProcessBrowserTestFixture() override {
-    SingleClientDecouplePriorityPreferencesSyncTest::
+    SingleClientPreferencesWithAccountStorageSyncTest::
         SetUpInProcessBrowserTestFixture();
     policy_provider_.SetDefaultReturns(
         /*is_initialization_complete_return=*/true,
@@ -2355,15 +2116,13 @@ IN_PROC_BROWSER_TEST_P(SingleClientFeatureListEarlyAccessTest,
 
 // Sync-the-feature is no longer supported on Android.
 #if !BUILDFLAG(IS_ANDROID)
-class
-    SingleClientPreferencesWithoutShouldUseSelectedTypesAndWithoutAccountStorageSyncTest
+class SingleClientPreferencesWithoutAccountStorageSyncTest
     : public SingleClientPreferencesSyncTest {
  public:
-  SingleClientPreferencesWithoutShouldUseSelectedTypesAndWithoutAccountStorageSyncTest() {
+  SingleClientPreferencesWithoutAccountStorageSyncTest() {
     feature_list_.InitWithFeatures(
         /*enabled_features=*/{},
         /*disabled_features=*/{
-            syncer::kSyncPreferencesUseSelectedTypes,
             switches::kEnablePreferencesAccountStorage,
             // Skip sync-to-signin migration for sync-the-feature tests. This is
             // to avoid the sync state changing between the PRE_ tests.
@@ -2376,13 +2135,12 @@ class
 
 INSTANTIATE_TEST_SUITE_P(
     ,
-    SingleClientPreferencesWithoutShouldUseSelectedTypesAndWithoutAccountStorageSyncTest,
+    SingleClientPreferencesWithoutAccountStorageSyncTest,
     testing::Values(SyncTest::SetupSyncMode::kSyncTheFeature),
     testing::PrintToStringParamName());
 
-IN_PROC_BROWSER_TEST_P(
-    SingleClientPreferencesWithoutShouldUseSelectedTypesAndWithoutAccountStorageSyncTest,
-    PRE_CommitsPreInitialMergePrefAdds) {
+IN_PROC_BROWSER_TEST_P(SingleClientPreferencesWithoutAccountStorageSyncTest,
+                       PRE_CommitsPreInitialMergePrefAdds) {
   ASSERT_TRUE(SetupClients());
   // Register `sync_preferences::kSyncablePrefForTesting`.
   GetRegistry(GetProfile(0))
@@ -2401,9 +2159,8 @@ IN_PROC_BROWSER_TEST_P(
 
 // Note that this test documents the current behavior, but is not necessarily
 // the desired behavior.
-IN_PROC_BROWSER_TEST_P(
-    SingleClientPreferencesWithoutShouldUseSelectedTypesAndWithoutAccountStorageSyncTest,
-    CommitsPreInitialMergePrefAdds) {
+IN_PROC_BROWSER_TEST_P(SingleClientPreferencesWithoutAccountStorageSyncTest,
+                       CommitsPreInitialMergePrefAdds) {
   ASSERT_TRUE(SetupClients());
   // Register `sync_preferences::kSyncablePrefForTesting`.
   GetRegistry(GetProfile(0))
@@ -2432,9 +2189,8 @@ IN_PROC_BROWSER_TEST_P(
             ConvertPrefValueToValueInSpecifics(base::Value("new value")));
 }
 
-IN_PROC_BROWSER_TEST_P(
-    SingleClientPreferencesWithoutShouldUseSelectedTypesAndWithoutAccountStorageSyncTest,
-    PRE_DoesNotCommitPreInitialMergePrefUpdates) {
+IN_PROC_BROWSER_TEST_P(SingleClientPreferencesWithoutAccountStorageSyncTest,
+                       PRE_DoesNotCommitPreInitialMergePrefUpdates) {
   ASSERT_TRUE(SetupClients());
   // Register `sync_preferences::kSyncablePrefForTesting`.
   GetRegistry(GetProfile(0))
@@ -2462,9 +2218,8 @@ IN_PROC_BROWSER_TEST_P(
 
 // Note that this test documents the current behavior, but is not necessarily
 // the desired behavior.
-IN_PROC_BROWSER_TEST_P(
-    SingleClientPreferencesWithoutShouldUseSelectedTypesAndWithoutAccountStorageSyncTest,
-    DoesNotCommitPreInitialMergePrefUpdates) {
+IN_PROC_BROWSER_TEST_P(SingleClientPreferencesWithoutAccountStorageSyncTest,
+                       DoesNotCommitPreInitialMergePrefUpdates) {
   ASSERT_TRUE(SetupClients());
   // Register `sync_preferences::kSyncablePrefForTesting`.
   GetRegistry(GetProfile(0))
@@ -2497,27 +2252,8 @@ IN_PROC_BROWSER_TEST_P(
 // TODO(crbug.com/467211652): Investigate why these PRE_ test is not yet
 // supported on Android.
 #if !BUILDFLAG(IS_ANDROID)
-class SingleClientPreferencesWithoutShouldUseSelectedTypesSyncTest
-    : public SingleClientPreferencesWithAccountStorageSyncTest {
- public:
-  SingleClientPreferencesWithoutShouldUseSelectedTypesSyncTest() {
-    feature_list_.InitAndDisableFeature(
-        syncer::kSyncPreferencesUseSelectedTypes);
-  }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-INSTANTIATE_TEST_SUITE_P(
-    ,
-    SingleClientPreferencesWithoutShouldUseSelectedTypesSyncTest,
-    GetSyncTestModes(),
-    testing::PrintToStringParamName());
-
-IN_PROC_BROWSER_TEST_P(
-    SingleClientPreferencesWithoutShouldUseSelectedTypesSyncTest,
-    PRE_DoesNotCommitPreInitialMergePrefAdds) {
+IN_PROC_BROWSER_TEST_P(SingleClientPreferencesWithAccountStorageSyncTest,
+                       PRE_CommitsPreInitialMergePrefAdds) {
   ASSERT_TRUE(SetupClients());
   // Register `sync_preferences::kSyncablePrefForTesting`.
   GetRegistry(GetProfile(0))
@@ -2534,132 +2270,8 @@ IN_PROC_BROWSER_TEST_P(
       GetFakeServer()));
 }
 
-// Note that this test documents the current behavior, but is not necessarily
-// the desired behavior.
-IN_PROC_BROWSER_TEST_P(
-    SingleClientPreferencesWithoutShouldUseSelectedTypesSyncTest,
-    DoesNotCommitPreInitialMergePrefAdds) {
-  ASSERT_TRUE(SetupClients());
-  // Register `sync_preferences::kSyncablePrefForTesting`.
-  GetRegistry(GetProfile(0))
-      ->RegisterStringPref(sync_preferences::kSyncablePrefForTesting, "",
-                           user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
-  ASSERT_FALSE(
-      GetSyncService(0)->GetActiveDataTypes().Has(syncer::PREFERENCES));
-
-  preferences_helper::ChangeStringPref(
-      0, sync_preferences::kSyncablePrefForTesting, "new value");
-
-  // Wait for sync to start.
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
-  ASSERT_TRUE(GetSyncService(0)->GetActiveDataTypes().Has(syncer::PREFERENCES));
-  ASSERT_TRUE(CommittedAllNudgedChangesChecker(GetSyncService(0)).Wait());
-
-  ASSERT_EQ(GetPrefs(0)->GetString(sync_preferences::kSyncablePrefForTesting),
-            "new value");
-  // Change is not synced to account. This is the current behavior but is not
-  // desired.
-  EXPECT_FALSE(preferences_helper::GetPreferenceInFakeServer(
-      syncer::PREFERENCES, sync_preferences::kSyncablePrefForTesting,
-      GetFakeServer()));
-}
-
-IN_PROC_BROWSER_TEST_P(
-    SingleClientPreferencesWithoutShouldUseSelectedTypesSyncTest,
-    PRE_DoesNotCommitPreInitialMergePrefUpdates) {
-  ASSERT_TRUE(SetupClients());
-  // Register `sync_preferences::kSyncablePrefForTesting`.
-  GetRegistry(GetProfile(0))
-      ->RegisterStringPref(sync_preferences::kSyncablePrefForTesting, "",
-                           user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
-
-  ASSERT_TRUE(SetupSync());
-  ASSERT_TRUE(GetSyncService(0)->GetActiveDataTypes().Has(syncer::PREFERENCES));
-
-  InjectPreferenceToFakeServer(syncer::PREFERENCES,
-                               sync_preferences::kSyncablePrefForTesting,
-                               base::Value("old value"));
-
-  // Same preference value exists on the client and the remote.
-  ASSERT_TRUE(PrefValueChecker(GetPrefs(0),
-                               sync_preferences::kSyncablePrefForTesting,
-                               base::Value("old value"))
-                  .Wait());
-  ASSERT_EQ(preferences_helper::GetPreferenceInFakeServer(
-                syncer::PREFERENCES, sync_preferences::kSyncablePrefForTesting,
-                GetFakeServer())
-                ->value(),
-            ConvertPrefValueToValueInSpecifics(base::Value("old value")));
-}
-
-// Note that this test documents the current behavior, but is not necessarily
-// the desired behavior.
-IN_PROC_BROWSER_TEST_P(
-    SingleClientPreferencesWithoutShouldUseSelectedTypesSyncTest,
-    DoesNotCommitPreInitialMergePrefUpdates) {
-  ASSERT_TRUE(SetupClients());
-  // Register `sync_preferences::kSyncablePrefForTesting`.
-  GetRegistry(GetProfile(0))
-      ->RegisterStringPref(sync_preferences::kSyncablePrefForTesting, "",
-                           user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
-  ASSERT_FALSE(
-      GetSyncService(0)->GetActiveDataTypes().Has(syncer::PREFERENCES));
-
-  preferences_helper::ChangeStringPref(
-      0, sync_preferences::kSyncablePrefForTesting, "new value");
-
-  // Wait for sync to start.
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
-  ASSERT_TRUE(GetSyncService(0)->GetActiveDataTypes().Has(syncer::PREFERENCES));
-  ASSERT_TRUE(CommittedAllNudgedChangesChecker(GetSyncService(0)).Wait());
-
-  // Remote value overwrites the new local value.
-  EXPECT_EQ(GetPrefs(0)->GetString(sync_preferences::kSyncablePrefForTesting),
-            "old value");
-  // Remote value is unchanged. This is the current behavior but is not
-  // desired.
-  EXPECT_TRUE(FakeServerPrefMatchesValueChecker(
-                  syncer::DataType::PREFERENCES,
-                  sync_preferences::kSyncablePrefForTesting,
-                  ConvertPrefValueToValueInSpecifics(base::Value("old value")))
-                  .Wait());
-}
-
-class SingleClientPreferencesWithShouldUseSelectedTypesSyncTest
-    : public SingleClientPreferencesWithAccountStorageSyncTest {
- private:
-  base::test::ScopedFeatureList feature_list_{
-      syncer::kSyncPreferencesUseSelectedTypes};
-};
-
-INSTANTIATE_TEST_SUITE_P(
-    ,
-    SingleClientPreferencesWithShouldUseSelectedTypesSyncTest,
-    GetSyncTestModes(),
-    testing::PrintToStringParamName());
-
-IN_PROC_BROWSER_TEST_P(
-    SingleClientPreferencesWithShouldUseSelectedTypesSyncTest,
-    PRE_CommitsPreInitialMergePrefAdds) {
-  ASSERT_TRUE(SetupClients());
-  // Register `sync_preferences::kSyncablePrefForTesting`.
-  GetRegistry(GetProfile(0))
-      ->RegisterStringPref(sync_preferences::kSyncablePrefForTesting, "",
-                           user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
-
-  ASSERT_TRUE(SetupSync());
-  ASSERT_TRUE(GetSyncService(0)->GetActiveDataTypes().Has(syncer::PREFERENCES));
-  // Preferences value does not exist yet.
-  ASSERT_FALSE(
-      GetPrefs(0)->GetUserPrefValue(sync_preferences::kSyncablePrefForTesting));
-  ASSERT_FALSE(preferences_helper::GetPreferenceInFakeServer(
-      syncer::PREFERENCES, sync_preferences::kSyncablePrefForTesting,
-      GetFakeServer()));
-}
-
-IN_PROC_BROWSER_TEST_P(
-    SingleClientPreferencesWithShouldUseSelectedTypesSyncTest,
-    CommitsPreInitialMergePrefAdds) {
+IN_PROC_BROWSER_TEST_P(SingleClientPreferencesWithAccountStorageSyncTest,
+                       CommitsPreInitialMergePrefAdds) {
   ASSERT_TRUE(SetupClients());
   // Register `sync_preferences::kSyncablePrefForTesting`.
   GetRegistry(GetProfile(0))
@@ -2688,9 +2300,8 @@ IN_PROC_BROWSER_TEST_P(
             ConvertPrefValueToValueInSpecifics(base::Value("new value")));
 }
 
-IN_PROC_BROWSER_TEST_P(
-    SingleClientPreferencesWithShouldUseSelectedTypesSyncTest,
-    PRE_CommitsPreInitialMergePrefUpdates) {
+IN_PROC_BROWSER_TEST_P(SingleClientPreferencesWithAccountStorageSyncTest,
+                       PRE_CommitsPreInitialMergePrefUpdates) {
   ASSERT_TRUE(SetupClients());
   // Register `sync_preferences::kSyncablePrefForTesting`.
   GetRegistry(GetProfile(0))
@@ -2716,9 +2327,8 @@ IN_PROC_BROWSER_TEST_P(
             ConvertPrefValueToValueInSpecifics(base::Value("old value")));
 }
 
-IN_PROC_BROWSER_TEST_P(
-    SingleClientPreferencesWithShouldUseSelectedTypesSyncTest,
-    CommitsPreInitialMergePrefUpdates) {
+IN_PROC_BROWSER_TEST_P(SingleClientPreferencesWithAccountStorageSyncTest,
+                       CommitsPreInitialMergePrefUpdates) {
   ASSERT_TRUE(SetupClients());
   // Register `sync_preferences::kSyncablePrefForTesting`.
   GetRegistry(GetProfile(0))
@@ -2747,5 +2357,60 @@ IN_PROC_BROWSER_TEST_P(
             ConvertPrefValueToValueInSpecifics(base::Value("new value")));
 }
 #endif  // !BUILDFLAG(IS_ANDROID)
+
+IN_PROC_BROWSER_TEST_P(SingleClientPreferencesWithAccountStorageSyncTest,
+                       ShouldStoreAccountScopedPrefInAccountStoreOnly) {
+  ASSERT_TRUE(SetupClients());
+  GetRegistry(GetProfile(0))
+      ->RegisterStringPref(
+          sync_preferences::kSyncableAccountScopedPrefForTesting, "",
+          user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+  ASSERT_FALSE(
+      GetSyncService(0)->GetActiveDataTypes().Has(syncer::PREFERENCES));
+
+  // Verify that no local value is stored for the account-scoped pref.
+  preferences_helper::ChangeStringPref(
+      0, sync_preferences::kSyncableAccountScopedPrefForTesting, "local value");
+  EXPECT_FALSE(GetPrefs(0)->GetUserPrefValue(
+      sync_preferences::kSyncableAccountScopedPrefForTesting));
+
+  InjectPreferenceToFakeServer(
+      syncer::PREFERENCES,
+      sync_preferences::kSyncableAccountScopedPrefForTesting,
+      base::Value("account value"));
+
+  // Enable Sync.
+  ASSERT_TRUE(SetupSync());
+  ASSERT_TRUE(GetSyncService(0)->GetActiveDataTypes().Has(syncer::PREFERENCES));
+
+  ASSERT_EQ(GetPrefs(0)->GetString(
+                sync_preferences::kSyncableAccountScopedPrefForTesting),
+            "account value");
+
+  // Change pref value while syncing.
+  preferences_helper::ChangeStringPref(
+      0, sync_preferences::kSyncableAccountScopedPrefForTesting, "new value");
+  ASSERT_EQ(GetPrefs(0)->GetString(
+                sync_preferences::kSyncableAccountScopedPrefForTesting),
+            "new value");
+
+  // Change is synced to account.
+  EXPECT_TRUE(FakeServerPrefMatchesValueChecker(
+                  syncer::DataType::PREFERENCES,
+                  sync_preferences::kSyncableAccountScopedPrefForTesting,
+                  ConvertPrefValueToValueInSpecifics(base::Value("new value")))
+                  .Wait());
+
+  // Disable syncing preferences.
+  ASSERT_TRUE(GetClient(0)->DisableSelectableType(
+      syncer::UserSelectableType::kPreferences));
+  ASSERT_FALSE(
+      GetSyncService(0)->GetActiveDataTypes().Has(syncer::PREFERENCES));
+
+  // Account-scoped pref is cleared from the account store and was never written
+  // to the local store.
+  EXPECT_FALSE(GetPrefs(0)->GetUserPrefValue(
+      sync_preferences::kSyncableAccountScopedPrefForTesting));
+}
 
 }  // namespace

@@ -4,232 +4,339 @@
 
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_quick_actions_view_controller.h"
 
-#import "ios/chrome/browser/content_suggestions/ui/content_suggestions_collection_utils.h"
-#import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_color_palette.h"
-#import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_constants.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_feature.h"
-#import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_image_background_trait.h"
+#import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_quick_actions_button_factory.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_shortcuts_handler.h"
-#import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_trait.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_utils.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
-#import "ios/chrome/browser/shared/ui/symbols/symbols.h"
+#import "ios/chrome/browser/shared/ui/util/layout_guide_names.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
-#import "ios/chrome/common/ui/colors/semantic_color_names.h"
+#import "ios/chrome/browser/shared/ui/util/util_swift.h"
 #import "ios/chrome/common/ui/util/constraints_ui_util.h"
+#import "ios/chrome/common/ui/util/ui_util.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ui/base/l10n/l10n_util.h"
 
 namespace {
 
 // The spacing in points between the buttons.
-const CGFloat kButtonStackViewSpacing = 8.0;
+constexpr CGFloat kButtonStackViewSpacing = 8.0;
 
-// The height for the quick actions button row.
-const CGFloat kQuickActionsHeight = 44.0;
-
-// The border radius for a quick action button.
-const CGFloat kButtonCornerRadius = 24.0;
-
-// The sise of the quick actions symbols.
-const CGFloat kSymbolPointSize = 18.0;
-
-// The maximum font size for the quick actions button.
-const CGFloat kMaximumFontSize = 20.0;
-
-// The color used to match the fakebox background.
-NSString* const kFakeboxMatchingBackgroundColor =
-    @"fake_omnibox_bottom_gradient_color";
-
-// Returns the color needed for the background of the button.
-UIColor* ButtonBackgroundColor(NewTabPageColorPalette* colorPalette) {
-  if (GetNTPMIAEntrypointVariation() ==
-      NTPMIAEntrypointVariation::kOmniboxContainedSingleButton) {
-    return colorPalette ? colorPalette.secondaryCellColor
-                        : [UIColor colorNamed:kBackgroundColor];
-  }
-
-  // All other treatments use the same color as the fakebox.
-  return colorPalette ? colorPalette.omniboxColor
-                      : [UIColor colorNamed:kFakeboxMatchingBackgroundColor];
-}
+// Width ratio of the leading quick action button to the total width of the
+// quick actions row when there are three (3) buttons in the row.
+constexpr CGFloat kLeadingActionWidthFactor = 0.36;
 
 }  // namespace
 
 @implementation NewTabPageQuickActionsViewController {
   // The stack view containing the quick actions buttons.
   UIStackView* _buttonStackView;
+
+  // Quick action buttons.
+  UIButton* _aimButton;
+  UIButton* _aimImageGenerationButton;
+  UIButton* _aimAttachImageButton;
+  UIButton* _incognitoSearchButton;
+
+  // Whether AIM image generation is allowed.
+  BOOL _aimImageGenerationAllowed;
+  // Whether attaching images to an AIM search query is allowed.
+  BOOL _aimAttachImagesAllowed;
+
+  // Constraint for the width of the AI Mode button in Split Toolbar mode.
+  NSLayoutConstraint* _aimButtonSplitToolbarWidthConstraint;
+
+  // Constraints for the width of the additional AIM buttons.
+  NSLayoutConstraint* _aimImageGenerationButtonWidthConstraint;
+  NSLayoutConstraint* _aimAttachImageButtonWidthConstraint;
+
+  // The custom title for the AIM button.
+  NSString* _aimTitle;
+  // The custom icon for the AIM button.
+  UIImage* _aimIcon;
+  // The custom accessibility label for the AIM button.
+  NSString* _aimAccessibilityLabel;
 }
+
+#pragma mark - Public
+
+- (void)setAIMTitle:(NSString*)title
+                  icon:(UIImage*)icon
+    accessibilityLabel:(NSString*)accessibilityLabel {
+  _aimTitle = [title copy];
+  _aimIcon = icon;
+  _aimAccessibilityLabel = [accessibilityLabel copy];
+  [NewTabPageQuickActionsButtonFactory updateButton:_aimButton
+                                          withTitle:_aimTitle
+                                               icon:_aimIcon
+                                 accessibilityLabel:_aimAccessibilityLabel];
+}
+
+- (void)setAIMImageGenerationAllowed:(BOOL)imageGenerationAllowed
+                 attachImagesAllowed:(BOOL)attachmentsAllowed {
+  AimButtonRefactorArm arm = GetAimButtonRefactorArm();
+  CHECK(arm == AimButtonRefactorArm::kImageGenerationQuickAction ||
+        arm == AimButtonRefactorArm::kAttachImageQuickAction);
+  if (imageGenerationAllowed == _aimImageGenerationAllowed &&
+      attachmentsAllowed == _aimAttachImagesAllowed) {
+    return;
+  }
+  _aimImageGenerationAllowed = imageGenerationAllowed;
+  _aimAttachImagesAllowed = attachmentsAllowed;
+  [self updateButtonVisibility];
+}
+
+#pragma mark - Accessors & Mutators
+
+- (void)setLayoutGuideCenter:(LayoutGuideCenter*)layoutGuideCenter {
+  if (layoutGuideCenter == _layoutGuideCenter) {
+    return;
+  }
+  _layoutGuideCenter = layoutGuideCenter;
+  if (_aimButton) {
+    [_layoutGuideCenter referenceView:_aimButton underName:kNTPAIMButtonGuide];
+  }
+}
+
+#pragma mark - UIViewController
 
 - (void)viewDidLoad {
   [super viewDidLoad];
-  _buttonStackView = [self createButtonStackView];
-  [self.view addSubview:_buttonStackView];
-
-  AddSameConstraints(_buttonStackView, self.view);
-  [NSLayoutConstraint
-      activateConstraints:@[ [_buttonStackView.heightAnchor
-                              constraintEqualToConstant:kQuickActionsHeight] ]];
-  BOOL showAIMEntrypoint = GetNTPMIAEntrypointVariation() ==
-                           NTPMIAEntrypointVariation::kAIMInQuickAction;
-  if (showAIMEntrypoint) {
-    _aimButton =
-        [self createButtonWithSymbolName:kMagnifyingglassSparkSymbol
-                                   title:l10n_util::GetNSString(
-                                             IDS_IOS_NTP_QUICK_ACTIONS_AIM)];
-    [_buttonStackView addArrangedSubview:_aimButton];
-  }
-
-  BOOL showIncognito = GetNTPMIAEntrypointVariation() !=
-                       NTPMIAEntrypointVariation::kEnlargedFakeboxNoIncognito;
-  if (showIncognito) {
-    if (showAIMEntrypoint) {
-      _incognitoButton = [self
-          createButtonWithSymbolName:kIncognitoSymbol
-                               title:l10n_util::GetNSString(
-                                         IDS_IOS_NTP_QUICK_ACTIONS_INCOGNITO)];
-    } else {
-      _incognitoButton = [self createButtonWithSymbolName:kIncognitoSymbol];
-    }
-    [_buttonStackView addArrangedSubview:_incognitoButton];
-  }
-
-  BOOL showVoiceLens = GetNTPMIAEntrypointVariation() !=
-                       NTPMIAEntrypointVariation::kAIMInQuickAction;
-
-  if (showVoiceLens) {
-    _voiceSearchButton = [self createButtonWithSymbolName:kVoiceSymbol];
-    _lensButton = [self createButtonWithSymbolName:kCameraLensSymbol];
-
-    [_buttonStackView addArrangedSubview:_voiceSearchButton];
-    [_buttonStackView addArrangedSubview:_lensButton];
-  }
-
-  [self setupQuickActionsButtonsAccessibility];
-
-  [_lensButton addTarget:self
-                  action:@selector(openLensViewFinder)
-        forControlEvents:UIControlEventTouchUpInside];
-  [_voiceSearchButton addTarget:self
-                         action:@selector(loadVoiceSearch)
-               forControlEvents:UIControlEventTouchUpInside];
-  [_voiceSearchButton addTarget:self
-                         action:@selector(preloadVoiceSearch:)
-               forControlEvents:UIControlEventTouchDown];
-  [_incognitoButton addTarget:self
-                       action:@selector(openIncognitoSearch)
-             forControlEvents:UIControlEventTouchUpInside];
-  [_aimButton addTarget:self
-                 action:@selector(openAIM)
-       forControlEvents:UIControlEventTouchUpInside];
+  [self createSubviews];
 }
 
 - (CGSize)preferredContentSize {
-  return CGSizeMake(super.preferredContentSize.width, kQuickActionsHeight);
+  return CGSizeMake(super.preferredContentSize.width, QuickActionsHeight());
 }
 
 #pragma mark - Private
 
-- (void)setupQuickActionsButtonsAccessibility {
-  _incognitoButton.accessibilityLabel =
-      l10n_util::GetNSString(IDS_IOS_ACCNAME_NEW_INCOGNITO_TAB);
-  _incognitoButton.accessibilityIdentifier = kNTPIncognitoQuickActionIdentifier;
-  _lensButton.accessibilityLabel = l10n_util::GetNSString(IDS_IOS_ACCNAME_LENS);
-  _lensButton.accessibilityIdentifier = kNTPLensQuickActionIdentifier;
-  _voiceSearchButton.accessibilityLabel =
-      l10n_util::GetNSString(IDS_IOS_ACCNAME_VOICE_SEARCH);
-  _voiceSearchButton.accessibilityIdentifier =
-      kNTPVoiceSearchQuickActionIdentifier;
+// Creates the subviews for the Quick Actions row.
+- (void)createSubviews {
+  AimButtonRefactorArm arm = GetAimButtonRefactorArm();
+  switch (arm) {
+    case AimButtonRefactorArm::kFocusComposeboxAimQuickAction:
+    case AimButtonRefactorArm::kDisabled: {
+      _aimButton = [NewTabPageQuickActionsButtonFactory
+          aimButtonWithTitle:_aimTitle
+                        icon:_aimIcon
+          accessibilityLabel:_aimAccessibilityLabel];
+      _incognitoSearchButton = [NewTabPageQuickActionsButtonFactory
+          incognitoSearchButtonWithTitle:YES];
+
+      _buttonStackView = [self createButtonStackWithArrangedSubviews:@[
+        _aimButton, _incognitoSearchButton
+      ]];
+      break;
+    }
+    case AimButtonRefactorArm::kImageGenerationQuickAction: {
+      _aimButton = [NewTabPageQuickActionsButtonFactory
+          aimButtonWithTitle:_aimTitle
+                        icon:_aimIcon
+          accessibilityLabel:_aimAccessibilityLabel];
+      _aimImageGenerationButton =
+          [NewTabPageQuickActionsButtonFactory aimImageGenerationButton];
+      // Attach Images is a fallback button if image generation is not
+      // available.
+      _aimAttachImageButton =
+          [NewTabPageQuickActionsButtonFactory aimAttachImageButton];
+      _incognitoSearchButton = [NewTabPageQuickActionsButtonFactory
+          incognitoSearchButtonWithTitle:NO];
+
+      _buttonStackView = [self createButtonStackWithArrangedSubviews:@[
+        _aimButton, _aimImageGenerationButton, _aimAttachImageButton,
+        _incognitoSearchButton
+      ]];
+
+      _aimButtonSplitToolbarWidthConstraint = [_aimButton.widthAnchor
+          constraintEqualToAnchor:_buttonStackView.widthAnchor
+                       multiplier:kLeadingActionWidthFactor];
+      _aimImageGenerationButtonWidthConstraint =
+          [_aimImageGenerationButton.widthAnchor
+              constraintEqualToAnchor:_incognitoSearchButton.widthAnchor];
+      _aimAttachImageButtonWidthConstraint = [_aimAttachImageButton.widthAnchor
+          constraintEqualToAnchor:_incognitoSearchButton.widthAnchor];
+
+      [NSLayoutConstraint activateConstraints:@[
+        _aimButtonSplitToolbarWidthConstraint,
+        _aimImageGenerationButtonWidthConstraint,
+        _aimAttachImageButtonWidthConstraint,
+      ]];
+      [self updateButtonVisibility];
+      break;
+    }
+    case AimButtonRefactorArm::kAttachImageQuickAction: {
+      _aimButton = [NewTabPageQuickActionsButtonFactory
+          aimButtonWithTitle:_aimTitle
+                        icon:_aimIcon
+          accessibilityLabel:_aimAccessibilityLabel];
+      _aimAttachImageButton =
+          [NewTabPageQuickActionsButtonFactory aimAttachImageButton];
+      _incognitoSearchButton = [NewTabPageQuickActionsButtonFactory
+          incognitoSearchButtonWithTitle:NO];
+
+      _buttonStackView = [self createButtonStackWithArrangedSubviews:@[
+        _aimButton, _aimAttachImageButton, _incognitoSearchButton
+      ]];
+
+      _aimButtonSplitToolbarWidthConstraint = [_aimButton.widthAnchor
+          constraintEqualToAnchor:_buttonStackView.widthAnchor
+                       multiplier:kLeadingActionWidthFactor];
+      _aimAttachImageButtonWidthConstraint = [_aimAttachImageButton.widthAnchor
+          constraintEqualToAnchor:_incognitoSearchButton.widthAnchor];
+
+      [NSLayoutConstraint activateConstraints:@[
+        _aimButtonSplitToolbarWidthConstraint,
+        _aimAttachImageButtonWidthConstraint,
+      ]];
+      [self updateButtonVisibility];
+      break;
+    }
+    case AimButtonRefactorArm::kAimAsModule:
+    case AimButtonRefactorArm::kAimAsMvt:
+    case AimButtonRefactorArm::kNoChips:
+      // No quick actions row.
+      return;
+  }
+
+  [self.layoutGuideCenter referenceView:_aimButton
+                              underName:kNTPAIMButtonGuide];
+
+  // Add button actions.
+  [_aimButton addTarget:self
+                 action:@selector(didTapAIMButton)
+       forControlEvents:UIControlEventTouchUpInside];
+  [_aimImageGenerationButton addTarget:self
+                                action:@selector(didTapAIMImageGenerationButton)
+                      forControlEvents:UIControlEventTouchUpInside];
+  [_aimAttachImageButton addTarget:self
+                            action:@selector(didTapAIMAttachImageButton)
+                  forControlEvents:UIControlEventTouchUpInside];
+  [_incognitoSearchButton addTarget:self
+                             action:@selector(didTapIncognitoSearchButton)
+                   forControlEvents:UIControlEventTouchUpInside];
+
+  [self.view addSubview:_buttonStackView];
+  AddSameConstraints(_buttonStackView, self.view);
+
+  [NSLayoutConstraint activateConstraints:@[
+    [_buttonStackView.heightAnchor
+        constraintEqualToConstant:QuickActionsHeight()],
+  ]];
+
+  if (arm == AimButtonRefactorArm::kImageGenerationQuickAction ||
+      arm == AimButtonRefactorArm::kAttachImageQuickAction) {
+    [self registerForTraitChanges:@[
+      UITraitHorizontalSizeClass.class, UITraitVerticalSizeClass.class
+    ]
+                       withAction:@selector(updateButtonStackConstraints)];
+    [self updateButtonStackConstraints];
+  }
 }
 
-// Creates a new horizontal button stack view.
-- (UIStackView*)createButtonStackView {
-  UIStackView* stackView = [[UIStackView alloc] init];
+// Creates a horizontal stack view for the Quick Action buttons.
+- (UIStackView*)createButtonStackWithArrangedSubviews:
+    (NSArray<UIView*>*)buttons {
+  UIStackView* stackView =
+      [[UIStackView alloc] initWithArrangedSubviews:buttons];
   stackView.translatesAutoresizingMaskIntoConstraints = NO;
-  stackView.distribution = UIStackViewDistributionFillEqually;
   stackView.alignment = UIStackViewAlignmentFill;
   stackView.axis = UILayoutConstraintAxisHorizontal;
   stackView.spacing = kButtonStackViewSpacing;
-
+  AimButtonRefactorArm arm = GetAimButtonRefactorArm();
+  if (arm == AimButtonRefactorArm::kFocusComposeboxAimQuickAction ||
+      arm == AimButtonRefactorArm::kDisabled) {
+    stackView.distribution = UIStackViewDistributionFillEqually;
+  }
   return stackView;
 }
 
-// Creates a new quick action button with the given `icon`.
-- (UIButton*)createButtonWithSymbolName:(NSString*)symbolName {
-  return [self createButtonWithSymbolName:symbolName title:nil];
-}
-
-// Creates a new quick action button with the given `icon` and title.
-- (UIButton*)createButtonWithSymbolName:(NSString*)symbolName
-                                  title:(NSString*)title {
-  UIButtonConfiguration* configuration =
-      [UIButtonConfiguration plainButtonConfiguration];
-  configuration.background.backgroundColor = ButtonBackgroundColor(nil);
-  configuration.background.cornerRadius = kButtonCornerRadius;
-  configuration.baseForegroundColor = [UIColor colorNamed:kGrey700Color];
-  UIImage* icon = CustomSymbolWithPointSize(symbolName, kSymbolPointSize);
-  configuration.image = MakeSymbolMonochrome(icon);
-
-  if (title) {
-    UIFont* font = PreferredFontForTextStyle(
-        UIFontTextStyleSubheadline, UIFontWeightRegular, kMaximumFontSize);
-    NSDictionary* attributes = @{NSFontAttributeName : font};
-    NSAttributedString* attributedTitle =
-        [[NSAttributedString alloc] initWithString:title attributes:attributes];
-    configuration.attributedTitle = attributedTitle;
-    configuration.titleLineBreakMode = NSLineBreakByTruncatingTail;
-    configuration.imagePadding = 8;
+// Updates the visibility of the AI Quick Action buttons based on eligibility.
+- (void)updateButtonVisibility {
+  AimButtonRefactorArm arm = GetAimButtonRefactorArm();
+  if (arm == AimButtonRefactorArm::kImageGenerationQuickAction) {
+    _aimImageGenerationButton.hidden = !_aimImageGenerationAllowed;
+    _aimAttachImageButton.hidden =
+        _aimImageGenerationAllowed || !_aimAttachImagesAllowed;
+    [self updateButtonStackConstraints];
+    return;
   }
 
-  UIButton* button = [[UIButton alloc] init];
-  UIColor* baseTintColor =
-      content_suggestions::DefaultIconTintColorWithAIMAllowed(YES);
-  if (GetNTPMIAEntrypointVariation() ==
-      NTPMIAEntrypointVariation::kOmniboxContainedSingleButton) {
-    button.configurationUpdateHandler =
-        CreateThemedButtonConfigurationUpdateHandler(
-            baseTintColor, ^(NewTabPageColorPalette* palette) {
-              return ButtonBackgroundColor(palette);
-            });
-  } else {
-    // Other variations change the blur background to match the omnibox.
-    button.configurationUpdateHandler =
-        CreateThemedButtonConfigurationUpdateHandler(
-            baseTintColor,
-            ^(NewTabPageColorPalette* palette) {
-              return ButtonBackgroundColor(palette);
-            },
-            UIBlurEffectStyleSystemThickMaterial);
+  if (arm == AimButtonRefactorArm::kAttachImageQuickAction) {
+    _aimAttachImageButton.hidden = !_aimAttachImagesAllowed;
+    [self updateButtonStackConstraints];
+    return;
+  }
+}
+
+// Updates the horizontal constraints for the button stack view based on the
+// layout environment.
+- (void)updateButtonStackConstraints {
+  AimButtonRefactorArm arm = GetAimButtonRefactorArm();
+  CHECK(arm == AimButtonRefactorArm::kImageGenerationQuickAction ||
+        arm == AimButtonRefactorArm::kAttachImageQuickAction);
+  NSUInteger numberOfVisibleButtons = [self numberOfVisibleButtons];
+
+  UIButton* incognitoSearchButton = _incognitoSearchButton;
+  NSString* incognitoSearchButtonTitle =
+      (numberOfVisibleButtons < 3)
+          ? l10n_util::GetNSString(IDS_IOS_NTP_QUICK_ACTIONS_INCOGNITO)
+          : nil;
+  [NewTabPageQuickActionsButtonFactory
+            updateButton:incognitoSearchButton
+               withTitle:incognitoSearchButtonTitle
+                    icon:incognitoSearchButton.configuration.image
+      accessibilityLabel:incognitoSearchButton.accessibilityLabel];
+
+  _aimImageGenerationButtonWidthConstraint.active =
+      !_aimImageGenerationButton.isHidden;
+  _aimAttachImageButtonWidthConstraint.active = !_aimAttachImageButton.isHidden;
+
+  if (!IsSplitToolbarMode(self) || numberOfVisibleButtons < 3) {
+    _aimButtonSplitToolbarWidthConstraint.active = NO;
+    _buttonStackView.distribution = UIStackViewDistributionFillEqually;
+    return;
+  }
+  _aimButtonSplitToolbarWidthConstraint.active = YES;
+  _buttonStackView.distribution = UIStackViewDistributionFill;
+}
+
+// Returns the number of visible buttons in `_buttonStackView`.
+- (NSUInteger)numberOfVisibleButtons {
+  if (!_buttonStackView) {
+    return 0;
   }
 
-  button.translatesAutoresizingMaskIntoConstraints = NO;
-  button.configuration = configuration;
-  return button;
+  NSUInteger visibleButtonsCount = 0;
+  for (UIView* button in _buttonStackView.arrangedSubviews) {
+    if (!button.isHidden) {
+      visibleButtonsCount++;
+    }
+  }
+  return visibleButtonsCount;
 }
 
-#pragma mark - Button actions
+#pragma mark - Actions
 
-- (void)openLensViewFinder {
-  [self.NTPShortcutsHandler openLensViewFinder];
+- (void)didTapAIMButton {
+  [self.NTPShortcutsHandler openAIM];
 }
 
-- (void)loadVoiceSearch {
-  [self.NTPShortcutsHandler loadVoiceSearchFromView:_voiceSearchButton];
+- (void)didTapAIMImageGenerationButton {
+  CHECK_EQ(GetAimButtonRefactorArm(),
+           AimButtonRefactorArm::kImageGenerationQuickAction);
+  [self.NTPShortcutsHandler openAIMImageGeneration];
 }
 
-- (void)preloadVoiceSearch:(id)sender {
-  [sender removeTarget:self
-                action:@selector(preloadVoiceSearch:)
-      forControlEvents:UIControlEventTouchDown];
-  [self.NTPShortcutsHandler preloadVoiceSearch];
+- (void)didTapAIMAttachImageButton {
+  AimButtonRefactorArm arm = GetAimButtonRefactorArm();
+  CHECK(arm == AimButtonRefactorArm::kAttachImageQuickAction ||
+        arm == AimButtonRefactorArm::kImageGenerationQuickAction);
+  [self.NTPShortcutsHandler openAIMAttachImage];
 }
 
-- (void)openIncognitoSearch {
+- (void)didTapIncognitoSearchButton {
   [self.NTPShortcutsHandler openIncognitoSearch];
-}
-
-- (void)openAIM {
-  [self.NTPShortcutsHandler openMIA];
 }
 
 @end

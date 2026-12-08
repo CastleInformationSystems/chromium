@@ -2,10 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and spanify to fix the errors.
-#pragma allow_unsafe_buffers
-#endif
 
 #include "media/gpu/v4l2/v4l2_stateful_video_decoder.h"
 
@@ -15,6 +11,7 @@
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
 
+#include "base/compiler_specific.h"
 #include "base/containers/heap_array.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
@@ -97,8 +94,7 @@ void WaitOnceForEvents(int device_fd,
       VLOGF(2) << "Resolution change event";
 
       // Dequeue the event otherwise it'll be stuck in the driver forever.
-      struct v4l2_event event;
-      memset(&event, 0, sizeof(event));  // Must do: v4l2_event has a union.
+      struct v4l2_event event = {};
       if (HandledIoctl(device_fd, VIDIOC_DQEVENT, &event) != kIoctlOk) {
         PLOG(ERROR) << "Failed dequeing an event";
         return;
@@ -175,8 +171,8 @@ scoped_refptr<media::DecoderBuffer> ReassembleFragments(
   uint8_t* dst = temp_buffer.data();
   for (const auto& fragment : fragments) {
     auto fragment_span = base::span(*fragment);
-    memcpy(dst, fragment_span.data(), fragment_span.size());
-    dst += fragment_span.size();
+    UNSAFE_TODO(memcpy(dst, fragment_span.data(), fragment_span.size()));
+    UNSAFE_TODO(dst += fragment_span.size());
   }
 
   auto reassembled_frame =
@@ -287,15 +283,21 @@ void V4L2StatefulVideoDecoder::Initialize(const VideoDecoderConfig& config,
   // Verify there's still room for more decoders before querying whether
   // |config| is supported because some drivers (e.g. Qualcomm Venus on SC7180)
   // would not allow for opening the device fd and we'd think it an error.
-  static const auto decoder_instances_limit =
-      V4L2StatefulVideoDecoder::GetMaxNumDecoderInstances();
-  const bool can_create_decoder =
-      num_decoder_instances_.Increment() < decoder_instances_limit;
-  if (!can_create_decoder) {
-    num_decoder_instances_.Decrement();
-    LOG(ERROR) << "Too many decoder instances, max=" << decoder_instances_limit;
-    std::move(init_cb).Run(DecoderStatus::Codes::kTooManyDecoders);
-    return;
+  // Only take a slot if this instance doesn't already hold one, e.g. when
+  // re-Initialize()d to change configuration.
+  if (!holds_decoder_instance_slot_) {
+    static const auto decoder_instances_limit =
+        V4L2StatefulVideoDecoder::GetMaxNumDecoderInstances();
+    const bool can_create_decoder =
+        num_decoder_instances_.Increment() < decoder_instances_limit;
+    if (!can_create_decoder) {
+      num_decoder_instances_.Decrement();
+      LOG(ERROR) << "Too many decoder instances, max="
+                 << decoder_instances_limit;
+      std::move(init_cb).Run(DecoderStatus::Codes::kTooManyDecoders);
+      return;
+    }
+    holds_decoder_instance_slot_ = true;
   }
 
   if (supported_configs_.empty()) {
@@ -584,7 +586,7 @@ void V4L2StatefulVideoDecoder::Reset(base::OnceClosure closure) {
   device_fd_.reset();
 
   event_task_runner_.reset();
-  num_decoder_instances_.Decrement();
+  ReleaseDecoderInstanceSlot();
   encoding_timestamps_.clear();
 
   if (flush_cb_) {
@@ -670,7 +672,7 @@ V4L2StatefulVideoDecoder::~V4L2StatefulVideoDecoder() {
 
   CAPTURE_queue_.reset();
   OUTPUT_queue_.reset();
-  num_decoder_instances_.Decrement();
+  ReleaseDecoderInstanceSlot();
 
   if (event_task_runner_) {
     // Destroy the two ScopedFDs (hence the PostTask business ISO DeleteSoon) on
@@ -726,13 +728,12 @@ bool V4L2StatefulVideoDecoder::InitializeCAPTUREQueue() {
 
   // Ask the pipeline to pick the output format from |CAPTURE_queue_|'s
   // |candidates|. If needed, it will try to instantiate an ImageProcessor.
-  CroStatus::Or<ImageProcessor::PixelLayoutCandidate> status_or_output_format =
-      client_->PickDecoderOutputFormat(
-          candidates, *visible_rect,
-          config_.aspect_ratio().GetNaturalSize(*visible_rect),
-          /*output_size=*/std::nullopt, num_codec_reference_frames,
-          /*use_protected=*/false, /*need_aux_frame_pool=*/false,
-          /*allocator=*/std::nullopt);
+  auto status_or_output_format = client_->PickDecoderOutputFormat(
+      candidates, *visible_rect,
+      config_.aspect_ratio().GetNaturalSize(*visible_rect),
+      /*output_size=*/std::nullopt, num_codec_reference_frames,
+      /*use_protected=*/false, /*need_aux_frame_pool=*/false,
+      /*allocator=*/std::nullopt);
   if (!status_or_output_format.has_value()) {
     return false;
   }
@@ -778,6 +779,21 @@ bool V4L2StatefulVideoDecoder::InitializeCAPTUREQueue() {
           << " " << chosen_size.ToString() << " (modifier: 0x" << std::hex
           << chosen_modifier << std::dec << "). Using " << v4l2_num_buffers
           << " |CAPTURE_queue_| slots.";
+
+  // We successfully picked the output format. Now setup output format again.
+  std::optional<struct v4l2_format> format =
+      CAPTURE_queue_->SetFormat(chosen_fourcc.ToV4L2PixFmt(), chosen_size, 0);
+  if (!format) {
+    LOGF(ERROR) << "Failed to set output format.";
+    return false;
+  }
+  gfx::Size adjusted_size(format->fmt.pix_mp.width, format->fmt.pix_mp.height);
+  if (!gfx::Rect(adjusted_size).Contains(gfx::Rect(chosen_size))) {
+    LOGF(ERROR) << "The adjusted coded size (" << adjusted_size.ToString()
+                << ") should contain the original coded size("
+                << chosen_size.ToString() << ").";
+    return false;
+  }
 
   const auto allocated_buffers = CAPTURE_queue_->AllocateBuffers(
       v4l2_num_buffers, buffer_type, /*incoherent=*/false);
@@ -1151,7 +1167,8 @@ bool V4L2StatefulVideoDecoder::TryAndEnqueueOUTPUTQueueBuffers() {
       auto media_buffer_span = base::span(*media_buffer);
       CHECK_GE(v4l2_buffer->GetPlaneSize(/*plane=*/0),
                media_buffer_span.size());
-      memcpy(dst, media_buffer_span.data(), media_buffer_span.size());
+      UNSAFE_TODO(
+          memcpy(dst, media_buffer_span.data(), media_buffer_span.size()));
       v4l2_buffer->SetPlaneBytesUsed(0, media_buffer_span.size());
       VLOGF(4) << "Enqueuing " << media_buffer_span.size() << " bytes.";
       v4l2_buffer->SetTimeStamp(TimeDeltaToTimeVal(media_buffer->timestamp()));
@@ -1190,6 +1207,15 @@ void V4L2StatefulVideoDecoder::PrintAndTraceQueueStates(
                                     : 0));
 }
 
+void V4L2StatefulVideoDecoder::ReleaseDecoderInstanceSlot() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!holds_decoder_instance_slot_) {
+    return;
+  }
+  num_decoder_instances_.Decrement();
+  holds_decoder_instance_slot_ = false;
+}
+
 bool V4L2StatefulVideoDecoder::IsInitialized() const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   return !!OUTPUT_queue_;
@@ -1209,8 +1235,15 @@ int V4L2StatefulVideoDecoder::GetMaxNumDecoderInstances() {
     PLOG(ERROR) << "Failed querying caps";
     return std::numeric_limits<int>::max();
   }
-  const bool is_mtk8173 =
-      std::string(reinterpret_cast<const char*>(caps.card)).contains("8173");
+  const std::string card(reinterpret_cast<const char*>(caps.card));
+
+  // bcm2835-codec decodes from a small pool of VPU firmware memory that runs
+  // out quickly, so allow far fewer decoders than other drivers.
+  if (card.contains("bcm2835")) {
+    return 2;
+  }
+
+  const bool is_mtk8173 = card.contains("8173");
   // Experimentally MTK8173 (e.g. Hana) can initialize the driver  up to 30
   // times simultaneously, however legacy code limits this to 10 [1] . All other
   // drivers used to limit this to 32 [2] but in practice I could only open up
@@ -1313,9 +1346,11 @@ H264FrameReassembler::FindH264FrameBoundary(const uint8_t* const data,
     }
 
     CHECK_GE(nalu.data.data(), data);
-    CHECK_LE(nalu.data.data(), data + data_size);
-    const auto nalu_size = nalu.data.data() - data + nalu.data.size();
-    VLOGF(4) << "H264NALU type " << kKnownNALUNames[nalu.nal_unit_type]
+    CHECK_LE(nalu.data.data(), UNSAFE_TODO(data + data_size));
+    const auto nalu_size =
+        UNSAFE_TODO(nalu.data.data() - data) + nalu.data.size();
+    VLOGF(4) << "H264NALU type "
+             << UNSAFE_TODO(kKnownNALUNames[nalu.nal_unit_type])
              << ", NALU size=" << nalu_size
              << " bytes, payload size=" << nalu.data.size() << " bytes";
 
@@ -1380,7 +1415,9 @@ H264FrameReassembler::FindH264FrameBoundary(const uint8_t* const data,
                                  .is_start_of_new_frame = true,
                                  .nalu_size = nalu_size};
       default:
-        VLOGF(4) << "Unsupported NALU " << kKnownNALUNames[nalu.nal_unit_type];
+        VLOGF(4) << "Unsupported NALU "
+                 << UNSAFE_TODO(kKnownNALUNames[nalu.nal_unit_type]);
+        break;
     }
   }
 }

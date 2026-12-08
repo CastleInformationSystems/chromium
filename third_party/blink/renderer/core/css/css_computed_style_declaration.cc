@@ -105,8 +105,7 @@ CSSComputedStyleDeclaration::ComputableProperties(
   DEFINE_STATIC_LOCAL(Vector<const CSSProperty*>, properties, ());
   if (properties.empty()) {
     CSSProperty::FilterWebExposedCSSPropertiesIntoVector(
-        execution_context, kCSSComputableProperties,
-        std::size(kCSSComputableProperties), properties);
+        execution_context, kCSSComputableProperties, properties);
   }
   return properties;
 }
@@ -179,10 +178,6 @@ const ComputedStyle* CSSComputedStyleDeclaration::ComputeComputedStyle() const {
   const ComputedStyle* style = styled_element->EnsureComputedStyle(
       (styled_element == element_) ? pseudo_element_specifier_ : kPseudoIdNone,
       pseudo_argument_);
-  if (style && style->IsEnsuredOutsideFlatTree()) {
-    UseCounter::Count(element_->GetDocument(),
-                      WebFeature::kGetComputedStyleOutsideFlatTree);
-  }
   return style;
 }
 
@@ -349,7 +344,7 @@ const CSSValue* CSSComputedStyleDeclaration::GetPropertyCSSValue(
   UpdateStyleAndLayoutTreeIfNeeded(&property_name,
                                    /*for_all_properties=*/false);
 
-  CSSPropertyRef ref(property_name, styled_element->GetDocument());
+  CSSPropertyRef ref(&property_name, styled_element->GetDocument());
   if (!ref.IsValid()) {
     return nullptr;
   }

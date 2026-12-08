@@ -22,16 +22,17 @@
 #include "base/strings/stringprintf.h"
 #include "base/test/scoped_feature_list.h"
 #include "components/prefs/pref_service.h"
-#include "ui/accessibility/accessibility_features.h"
 #include "ui/aura/client/cursor_shape_client.h"
 #include "ui/aura/test/aura_test_utils.h"
 #include "ui/aura/window.h"
 #include "ui/aura/window_tree_host.h"
 #include "ui/base/cursor/cursor.h"
+#include "ui/base/cursor/cursor_size.h"
 #include "ui/base/cursor/mojom/cursor_type.mojom-shared.h"
 #include "ui/base/resource/mock_resource_bundle_delegate.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/base/resource/resource_scale_factor.h"
+#include "ui/compositor/test/draw_waiter_for_test.h"
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
 #include "ui/display/test/display_manager_test_api.h"
@@ -114,6 +115,13 @@ class CursorWindowControllerTest : public AshTestBase {
     return cursor_window_controller()->display_.id();
   }
 
+  void SeparateCursorBitmap(const SkBitmap& original,
+                            SkBitmap* mask,
+                            SkBitmap* overlay) const {
+    cursor_window_controller()->SeparateCursorBitmapForTest(original, mask,
+                                                            overlay);
+  }
+
   void SetCursorCompositionEnabled(bool enabled) {
     // Cursor compositing will be enabled when high contrast mode is turned on.
     // Cursor compositing will be disabled when high contrast mode is the only
@@ -133,7 +141,7 @@ class CursorWindowControllerTest : public AshTestBase {
 // Test that the composited cursor moves to another display when the real cursor
 // moves to another display.
 TEST_F(CursorWindowControllerTest, MoveToDifferentDisplay) {
-  UpdateDisplay("300x200,300x200*2/r");
+  UpdateDisplay("320x200,640x400*2/r");
 
   WindowTreeHostManager* window_tree_host_manager =
       Shell::Get()->window_tree_host_manager();
@@ -164,7 +172,7 @@ TEST_F(CursorWindowControllerTest, MoveToDifferentDisplay) {
   auto* secondary_wth = secondary_ash_wth->AsWindowTreeHost();
   auto* secondary_root = secondary_wth->window();
 
-  MoveCursorTo(secondary_ash_wth, gfx::Point(299, 50), true);
+  MoveCursorTo(secondary_ash_wth, {319, 50}, true);
 
   // Chrome relies on WindowTreeHost::MoveCursorToInternal() dispatching a mouse
   // move asynchronously. This is implemented in a platform specific way.
@@ -179,7 +187,7 @@ TEST_F(CursorWindowControllerTest, MoveToDifferentDisplay) {
   hot_point = GetCursorHotPoint();
   EXPECT_EQ(gfx::Point(6, 4), hot_point);
   cursor_bounds = GetCursorBounds();
-  EXPECT_EQ(300, cursor_bounds.x() + hot_point.x());
+  EXPECT_EQ(320, cursor_bounds.x() + hot_point.x());
   EXPECT_EQ(50, cursor_bounds.y() + hot_point.y());
 }
 
@@ -283,7 +291,7 @@ TEST_F(CursorWindowControllerTest, DSF) {
   for (const float device_scale_factor : {1.0f, 1.5f, 2.0f, 2.5f}) {
     for (const float zoom : {0.8f, 1.0f, 1.25f}) {
       UpdateDisplay(
-          base::StringPrintf("1000x500*%f@%f", device_scale_factor, zoom));
+          base::StringPrintf("1000x700*%f@%f", device_scale_factor, zoom));
       const float dsf =
           display::Screen::Get()->GetPrimaryDisplay().device_scale_factor();
 
@@ -342,9 +350,9 @@ TEST_F(CursorWindowControllerTest, ShouldEnableCursorCompositing) {
   // the target large cursor size is larger than current display's maximum
   // cursor size.
   cursor_window_controller()->SetDisplay(display);
-  cursor_window_controller()->SetLargeCursorSizeInDip(
-      display_maximum_cursor_size_in_dip.height() + 1);
   prefs->SetBoolean(prefs::kAccessibilityLargeCursorEnabled, true);
+  prefs->SetInteger(prefs::kAccessibilityLargeCursorDipSize,
+                    display_maximum_cursor_size_in_dip.height() + 1);
   EXPECT_TRUE(cursor_window_controller()->is_cursor_compositing_enabled());
 
   // Disable large cursor, cursor compositing should be disabled.
@@ -354,10 +362,11 @@ TEST_F(CursorWindowControllerTest, ShouldEnableCursorCompositing) {
   // Re-enable large cursor, since large cursor size is smaller than display's
   // maximum cursor size, cursor should use hardware compositing instead of
   // software compositing.
-  cursor_window_controller()->SetDisplay(display);
-  cursor_window_controller()->SetLargeCursorSizeInDip(
-      display_maximum_cursor_size_in_dip.height() - 1);
   prefs->SetBoolean(prefs::kAccessibilityLargeCursorEnabled, true);
+  prefs->SetInteger(prefs::kAccessibilityLargeCursorDipSize,
+                    display_maximum_cursor_size_in_dip.height() - 1);
+  cursor_window_controller()->SetDisplay(display);
+  Shell::Get()->UpdateCursorCompositingEnabled();
   EXPECT_FALSE(cursor_window_controller()->is_cursor_compositing_enabled());
 }
 
@@ -459,6 +468,101 @@ TEST_F(CursorWindowControllerTest, RefreshRateChangeUpdatesMaxUpdateRates) {
   display_info_list.push_back(info);
   display_manager()->OnNativeDisplaysChanged(display_info_list);
   EXPECT_NEAR(cursor_window_controller()->max_update_rate_ms(), 22.22, 0.01f);
+}
+
+using InvertedCursorWindowControllerTest = CursorWindowControllerTest;
+
+TEST_F(InvertedCursorWindowControllerTest, InvertedCursorLayers) {
+  SetCursorCompositionEnabled(true);
+  cursor_window_controller()->SetCursorInverted(true);
+  cursor_window_controller()->SetCursor(CursorType::kPointer);
+
+  aura::Window* cursor_window =
+      const_cast<aura::Window*>(GetCursorHostWindow());
+  ASSERT_TRUE(cursor_window);
+  ui::Layer* root_layer = cursor_window->layer();
+  ASSERT_TRUE(root_layer);
+
+  // The root layer should have two children: invert_layer and overlay_layer.
+  ASSERT_EQ(2u, root_layer->children().size());
+
+  ui::Layer* invert_layer = root_layer->children()[0];
+  ui::Layer* overlay_layer = root_layer->children()[1];
+
+  EXPECT_TRUE(invert_layer->background_inverted());
+  EXPECT_FALSE(overlay_layer->background_inverted());
+
+  // invert_layer should have a mask layer.
+  EXPECT_TRUE(invert_layer->layer_mask_layer());
+}
+
+TEST_F(InvertedCursorWindowControllerTest, SeparateCursorBitmap_PureColors) {
+  SkBitmap original;
+  original.allocN32Pixels(4, 1);
+  original.eraseColor(SK_ColorTRANSPARENT);
+
+  // Create a 4-pixel bitmap: Red, Blue, Magenta, White
+  // Note: SkPreMultiplyARGB is used because SeparateCursorBitmap expects
+  // premultiplied bitmaps.
+  *original.getAddr32(0, 0) = SkPreMultiplyARGB(255, 255, 0, 0);      // Red
+  *original.getAddr32(1, 0) = SkPreMultiplyARGB(255, 0, 0, 255);      // Blue
+  *original.getAddr32(2, 0) = SkPreMultiplyARGB(255, 255, 0, 255);    // Magenta
+  *original.getAddr32(3, 0) = SkPreMultiplyARGB(255, 255, 255, 255);  // White
+
+  SkBitmap mask, overlay;
+  SeparateCursorBitmap(original, &mask, &overlay);
+
+  // 1. Pure Red pixel: Should be ignored by the mask and kept as pure red in
+  // the overlay.
+  EXPECT_EQ(SK_ColorTRANSPARENT, mask.getColor(0, 0));
+  EXPECT_EQ(SK_ColorRED, overlay.getColor(0, 0));
+
+  // 2. Pure Blue pixel: Should be ignored by the mask and kept as pure blue in
+  // the overlay.
+  EXPECT_EQ(SK_ColorTRANSPARENT, mask.getColor(1, 0));
+  EXPECT_EQ(SK_ColorBLUE, overlay.getColor(1, 0));
+
+  // 3. Pure Magenta pixel: Should be entirely captured by the mask as a black
+  // pixel (inversion mask).
+  EXPECT_EQ(SK_ColorBLACK, mask.getColor(2, 0));
+  EXPECT_EQ(SK_ColorTRANSPARENT, overlay.getColor(2, 0));
+
+  // 4. Pure White pixel: Should be ignored by the mask and kept as pure white
+  // in the overlay.
+  EXPECT_EQ(SK_ColorTRANSPARENT, mask.getColor(3, 0));
+  EXPECT_EQ(SK_ColorWHITE, overlay.getColor(3, 0));
+}
+
+TEST_F(InvertedCursorWindowControllerTest, InvertedCursorOutlineColor) {
+  cursor_window_controller()->SetCursorInverted(true);
+  SetCursorCompositionEnabled(true);
+
+  auto test_cursor_outline = [&](CursorType type) {
+    cursor_window_controller()->SetCursor(type);
+    const SkBitmap* original = GetCursorImage().bitmap();
+    SkBitmap mask, overlay;
+    SeparateCursorBitmap(*original, &mask, &overlay);
+
+    // Look through the overlay for white pixels, showing that the outline
+    // remains white. Also ensure there are no black pixels in the outline
+    // (expected for these pointer types).
+    // TODO(b:509950328) - Improve test after labeling other strokes /
+    // parts of the cursor. While this works for hand and arrow, it would
+    // not work for the copy cursor, for example.
+    bool found_outline = false;
+    for (int y = 0; y < overlay.height(); ++y) {
+      for (int x = 0; x < overlay.width(); ++x) {
+        ASSERT_NE(overlay.getColor(x, y), SK_ColorBLACK);
+        if (overlay.getColor(x, y) == SK_ColorWHITE) {
+          found_outline = true;
+        }
+      }
+    }
+    EXPECT_TRUE(found_outline);
+  };
+
+  test_cursor_outline(CursorType::kPointer);
+  test_cursor_outline(CursorType::kHand);
 }
 
 }  // namespace ash

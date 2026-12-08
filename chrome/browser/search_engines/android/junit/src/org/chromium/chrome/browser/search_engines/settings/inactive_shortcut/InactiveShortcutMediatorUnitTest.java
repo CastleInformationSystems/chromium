@@ -10,6 +10,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -23,18 +24,26 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.RuntimeEnvironment;
-import org.robolectric.annotation.Config;
 
+import org.chromium.base.Callback;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.search_engines.AimEligibilityServiceFactory;
+import org.chromium.chrome.browser.search_engines.AimEligibilityServiceFactoryJni;
 import org.chromium.chrome.browser.search_engines.R;
 import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
 import org.chromium.chrome.browser.search_engines.settings.common.SiteSearchProperties;
 import org.chromium.components.favicon.LargeIconBridgeJni;
+import org.chromium.components.omnibox.OmniboxFeatureList;
+import org.chromium.components.prefs.PrefService;
+import org.chromium.components.search_engines.SearchEngineSettingsDataProvider;
 import org.chromium.components.search_engines.StarterPackId;
 import org.chromium.components.search_engines.TemplateUrl;
 import org.chromium.components.search_engines.TemplateUrlCategory;
 import org.chromium.components.search_engines.TemplateUrlService;
+import org.chromium.components.user_prefs.UserPrefs;
+import org.chromium.components.user_prefs.UserPrefsJni;
 import org.chromium.ui.listmenu.BasicListMenu;
 import org.chromium.ui.listmenu.ListMenuDelegate;
 import org.chromium.ui.listmenu.ListMenuItemProperties;
@@ -49,13 +58,18 @@ import java.util.List;
 
 /** Unit tests for {@link InactiveShortcutMediator}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
+@EnableFeatures(OmniboxFeatureList.STARTER_PACK_EXPANSION)
 public class InactiveShortcutMediatorUnitTest {
     @Rule public MockitoRule mockitoRule = MockitoJUnit.rule();
 
     @Mock private Profile mProfile;
     @Mock private TemplateUrlService mTemplateUrlService;
     @Mock private LargeIconBridgeJni mLargeIconBridgeJni;
+    @Mock private Callback<TemplateUrl> mOnRemoveSearchEngine;
+    @Mock private AimEligibilityServiceFactory.Natives mAimEligibilityNativesMock;
+    @Mock private UserPrefs.Natives mUserPrefsJniMock;
+    @Mock private PrefService mPrefServiceMock;
+    @Mock private SearchEngineSettingsDataProvider mSettingsDataProvider;
 
     private Context mContext;
     private InactiveShortcutMediator mMediator;
@@ -63,9 +77,12 @@ public class InactiveShortcutMediatorUnitTest {
 
     @Before
     public void setUp() {
-        mContext = RuntimeEnvironment.application;
+        mContext = RuntimeEnvironment.getApplication();
+        UserPrefsJni.setInstanceForTesting(mUserPrefsJniMock);
+        doReturn(mPrefServiceMock).when(mUserPrefsJniMock).get(any(Profile.class));
         TemplateUrlServiceFactory.setInstanceForTesting(mTemplateUrlService);
         LargeIconBridgeJni.setInstanceForTesting(mLargeIconBridgeJni);
+        AimEligibilityServiceFactoryJni.setInstanceForTesting(mAimEligibilityNativesMock);
 
         mModelList = new ModelList();
 
@@ -92,15 +109,25 @@ public class InactiveShortcutMediatorUnitTest {
         for (int i = 0; i < searchEngineCount; i++) {
             urls.add(createMockTemplateUrl("keyword" + i, "test site " + i));
         }
-        when(mTemplateUrlService.getTemplateUrlsByCategory(
+        when(mSettingsDataProvider.getTemplateUrlsByCategory(
                         TemplateUrlCategory.INACTIVE_SITE_SEARCH))
                 .thenReturn(urls);
+    }
+
+    private void initMediator() {
+        mMediator =
+                new InactiveShortcutMediator(
+                        mContext,
+                        mModelList,
+                        mProfile,
+                        mSettingsDataProvider,
+                        mOnRemoveSearchEngine);
     }
 
     @Test
     public void testSiteSearchList_underMaxRows() {
         setUpTemplateUrlService(/* searchEngineCount= */ 3);
-        mMediator = new InactiveShortcutMediator(mContext, mModelList, mProfile);
+        initMediator();
 
         verifyCollapsedModelListView(/* searchEngineCount= */ 3);
     }
@@ -108,7 +135,7 @@ public class InactiveShortcutMediatorUnitTest {
     @Test
     public void testSiteSearchList_exactMaxRows() {
         setUpTemplateUrlService(/* searchEngineCount= */ 5);
-        mMediator = new InactiveShortcutMediator(mContext, mModelList, mProfile);
+        initMediator();
 
         verifyCollapsedModelListView(/* searchEngineCount= */ 5);
     }
@@ -116,7 +143,7 @@ public class InactiveShortcutMediatorUnitTest {
     @Test
     public void testSiteSearchList_overMaxRows() {
         setUpTemplateUrlService(/* searchEngineCount= */ 7);
-        mMediator = new InactiveShortcutMediator(mContext, mModelList, mProfile);
+        initMediator();
 
         verifyCollapsedModelListView(/* searchEngineCount= */ 7);
 
@@ -146,7 +173,7 @@ public class InactiveShortcutMediatorUnitTest {
     @Test
     public void testSiteSearchList_templateUrlServiceChanged() {
         setUpTemplateUrlService(7);
-        mMediator = new InactiveShortcutMediator(mContext, mModelList, mProfile);
+        initMediator();
 
         verifyCollapsedModelListView(/* searchEngineCount= */ 7);
 
@@ -157,19 +184,25 @@ public class InactiveShortcutMediatorUnitTest {
 
         mMediator.onTemplateURLServiceChanged();
 
-        assertFalse(mMediator.isExpandedForTesting());
-        verifyCollapsedModelListView(/* searchEngineCount= */ 7);
+        assertTrue(mMediator.isExpandedForTesting());
+        assertEquals(8, mModelList.size());
+        for (int i = 6; i < 8; i++) {
+            ListItem item = mModelList.get(i);
+            assertEquals(SiteSearchProperties.ViewType.SEARCH_ENGINE, item.type);
+            assertEquals("test site " + (i - 1), item.model.get(SiteSearchProperties.SITE_NAME));
+            assertEquals("keyword" + (i - 1), item.model.get(SiteSearchProperties.SITE_SHORTCUT));
+        }
     }
 
     @Test
     public void testMenuDelegate_NormalUrl() {
         TemplateUrl templateUrl = createMockTemplateUrl("keyword", "shortName");
-        when(mTemplateUrlService.getTemplateUrlsByCategory(
+        when(mSettingsDataProvider.getTemplateUrlsByCategory(
                         TemplateUrlCategory.INACTIVE_SITE_SEARCH))
                 .thenReturn(List.of(templateUrl));
         when(templateUrl.getStarterPackId()).thenReturn(StarterPackId.NONE);
 
-        mMediator = new InactiveShortcutMediator(mContext, mModelList, mProfile);
+        initMediator();
 
         PropertyModel model = mModelList.get(0).model;
         ListMenuDelegate delegate = model.get(SiteSearchProperties.MENU_DELEGATE);
@@ -198,12 +231,12 @@ public class InactiveShortcutMediatorUnitTest {
     @Test
     public void testMenuDelegate_StarterPackUrl() {
         TemplateUrl templateUrl = createMockTemplateUrl("keyword", "shortName");
-        when(mTemplateUrlService.getTemplateUrlsByCategory(
+        when(mSettingsDataProvider.getTemplateUrlsByCategory(
                         TemplateUrlCategory.INACTIVE_SITE_SEARCH))
                 .thenReturn(List.of(templateUrl));
         when(templateUrl.getStarterPackId()).thenReturn(StarterPackId.GEMINI);
 
-        mMediator = new InactiveShortcutMediator(mContext, mModelList, mProfile);
+        initMediator();
 
         PropertyModel model = mModelList.get(0).model;
         ListMenuDelegate delegate = model.get(SiteSearchProperties.MENU_DELEGATE);
@@ -221,7 +254,7 @@ public class InactiveShortcutMediatorUnitTest {
 
     @Test
     public void testActivateClicked() {
-        mMediator = new InactiveShortcutMediator(mContext, mModelList, mProfile);
+        initMediator();
         TemplateUrl templateUrl = createMockTemplateUrl("keyword", "shortName");
 
         mMediator.onMenuItemClicked(R.string.site_search_list_menu_activate, templateUrl);
@@ -231,7 +264,7 @@ public class InactiveShortcutMediatorUnitTest {
 
     @Test
     public void testMakeDefaultClicked() {
-        mMediator = new InactiveShortcutMediator(mContext, mModelList, mProfile);
+        initMediator();
         TemplateUrl templateUrl = createMockTemplateUrl("keyword", "shortName");
 
         mMediator.onMenuItemClicked(R.string.site_search_list_menu_make_default, templateUrl);
@@ -241,12 +274,12 @@ public class InactiveShortcutMediatorUnitTest {
 
     @Test
     public void testDeleteClicked() {
-        mMediator = new InactiveShortcutMediator(mContext, mModelList, mProfile);
+        initMediator();
         TemplateUrl templateUrl = createMockTemplateUrl("keyword", "shortName");
 
         mMediator.onMenuItemClicked(R.string.site_search_list_menu_delete, templateUrl);
 
-        verify(mTemplateUrlService).removeSearchEngine("keyword");
+        verify(mOnRemoveSearchEngine).onResult(templateUrl);
     }
 
     private void verifyCollapsedModelListView(int searchEngineCount) {

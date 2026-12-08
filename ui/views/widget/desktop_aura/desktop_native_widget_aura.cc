@@ -9,9 +9,11 @@
 #include <utility>
 
 #include "base/auto_reset.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_auto_reset.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
 #include "third_party/skia/include/core/SkColor.h"
@@ -48,8 +50,8 @@
 #include "ui/views/corewm/tooltip.h"
 #include "ui/views/corewm/tooltip_controller.h"
 #include "ui/views/drag_utils.h"
-#include "ui/views/view_constants_aura.h"
 #include "ui/views/views_delegate.h"
+#include "ui/views/views_features.h"
 #include "ui/views/widget/desktop_aura/desktop_capture_client.h"
 #include "ui/views/widget/desktop_aura/desktop_event_client.h"
 #include "ui/views/widget/desktop_aura/desktop_focus_rules.h"
@@ -67,10 +69,10 @@
 #include "ui/views/widget/window_reorderer.h"
 #include "ui/wm/core/compound_event_filter.h"
 #include "ui/wm/core/cursor_manager.h"
+#include "ui/wm/core/decoration_controller.h"
+#include "ui/wm/core/decoration_controller_delegate.h"
 #include "ui/wm/core/focus_controller.h"
 #include "ui/wm/core/native_cursor_manager.h"
-#include "ui/wm/core/shadow_controller.h"
-#include "ui/wm/core/shadow_controller_delegate.h"
 #include "ui/wm/core/shadow_types.h"
 #include "ui/wm/core/visibility_controller.h"
 #include "ui/wm/core/window_animations.h"
@@ -82,6 +84,7 @@
 #include "ui/base/win/shell.h"
 #include "ui/gfx/win/hwnd_util.h"
 #include "ui/views/widget/desktop_aura/desktop_native_cursor_manager_win.h"
+#include "ui/wm/core/window_properties.h"
 #endif
 
 DEFINE_EXPORTED_UI_CLASS_PROPERTY_TYPE(VIEWS_EXPORT,
@@ -126,6 +129,17 @@ class DesktopNativeWidgetTopLevelHandler : public aura::WindowObserver {
       init_params.remove_standard_frame = true;
     }
 #endif
+    if (base::FeatureList::IsEnabled(
+            ::features::kOmitNativeFrameOnShadowlessMenus) &&
+        child_window->GetProperty(wm::kShadowElevationKey) ==
+            wm::kShadowElevationNone) {
+      init_params.shadow_type = Widget::InitParams::ShadowType::kNone;
+    }
+    // If the window should be transparent, then ensure the top level widget
+    // is also not opaque.
+    if (child_window->GetTransparent()) {
+      init_params.opacity = Widget::InitParams::WindowOpacity::kTranslucent;
+    }
     init_params.bounds = bounds;
     init_params.layer_type = ui::LAYER_NOT_DRAWN;
     init_params.activatable = full_screen
@@ -142,6 +156,13 @@ class DesktopNativeWidgetTopLevelHandler : public aura::WindowObserver {
       init_params.init_properties_container.SetProperty(
           aura::client::kOwnedWindowAnchor, *anchor);
       child_window->ClearProperty(aura::client::kOwnedWindowAnchor);
+    }
+    // Forward animation suppression (e.g. from UnboundedSurfaceWindowAura,
+    // whose popped-out DOM surface must appear on its first frame without a
+    // window manager fade crossfading with the page).
+    if (child_window->GetProperty(aura::client::kAnimationsDisabledKey)) {
+      init_params.init_properties_container.SetProperty(
+          aura::client::kAnimationsDisabledKey, true);
     }
 
     // This widget instance will get deleted when the window is
@@ -183,7 +204,7 @@ class DesktopNativeWidgetTopLevelHandler : public aura::WindowObserver {
     }
 
     if (top_level_widget_) {
-      DCHECK(top_level_widget_->GetNativeView());
+      CHECK(top_level_widget_->GetNativeView(), base::NotFatalUntil::M163);
       top_level_widget_->GetNativeView()->RemoveObserver(this);
       // When we receive a notification that the child of the window created
       // above is being destroyed we go ahead and initiate the destruction of
@@ -203,6 +224,12 @@ class DesktopNativeWidgetTopLevelHandler : public aura::WindowObserver {
     // the Widget::SetBounds function.
     if (top_level_widget_ && window == child_window_) {
       top_level_widget_->SetBounds(window->GetBoundsInScreen());
+    } else if (top_level_widget_ &&
+               window == top_level_widget_->GetNativeView()) {
+      // Only the origin is realigned: the widget's size is the child's size
+      // after a DIP/pixel round trip, so copying it back would feed rounding
+      // error into the child on fractional device scale factors.
+      child_window_->SetBounds(gfx::Rect(child_window_->bounds().size()));
     }
   }
 
@@ -344,9 +371,10 @@ void DesktopNativeWidgetAura::OnHostClosed() {
     }
   }
 
-  // DesktopWindowTreeHost owns the ActivationController which ShadowController
-  // references. Make sure we destroy ShadowController early on.
-  shadow_controller_.reset();
+  // DesktopWindowTreeHost owns the ActivationController which
+  // DecorationController references. Make sure we destroy DecorationController
+  // early on.
+  decoration_controller_.reset();
   tooltip_manager_.reset();
   if (tooltip_controller_.get()) {
     host_->window()->RemovePreTargetHandler(tooltip_controller_.get());
@@ -371,7 +399,7 @@ void DesktopNativeWidgetAura::OnHostClosed() {
 
   host_->window()->RemovePreTargetHandler(root_window_event_filter_.get());
 
-  host_->RemoveObserver(this);
+  host_observation_.Reset();
   // |drag_drop_client_| holds a raw_ptr on |desktop_window_tree_host_|, so we
   // need to destroy it first.
   drag_drop_client_.reset();
@@ -447,7 +475,9 @@ void DesktopNativeWidgetAura::HandleActivationChanged(bool active) {
   // activation change event. This is needed since the activation client may
   // check whether this widget can receive activation when deciding which window
   // should receive activation next.
-  base::AutoReset<std::optional<bool>> resetter(&should_activate_, active);
+  base::WeakAutoReset resetter(weak_ptr_factory_.GetWeakPtr(),
+                               &DesktopNativeWidgetAura::should_activate_,
+                               std::make_optional(active));
 
   if (active) {
     // TODO(nektar): We need to harmonize the firing of accessibility
@@ -491,6 +521,19 @@ void DesktopNativeWidgetAura::HandleActivationChanged(bool active) {
         }
       }
 
+      // A modal transient child, e.g. a window-modal dialog shown before this
+      // widget was first activated, takes activation instead of
+      // `content_window_`, so focus wasn't restored above. As `content_window_`
+      // isn't active, it won't lose activation either, which is what normally
+      // schedules a restore (see `OnWindowActivated()`). Schedule one for when
+      // `content_window_` is activated, e.g. when the modal closes, so that a
+      // view focused while the widget is inactive (see
+      // `FocusManager::SetFocusedViewWithReason()`) gets focus then.
+      if (wm::GetModalTransient(GetWidget()->GetNativeView()) &&
+          !wm::IsActiveWindow(content_window_)) {
+        restore_focus_on_activate_ = true;
+      }
+
       // Refreshes the focus info to IMF in case that IMF cached the old info
       // about focused text input client when it was "inactive".
       GetInputMethod()->OnFocus();
@@ -515,6 +558,10 @@ void DesktopNativeWidgetAura::HandleActivationChanged(bool active) {
   // At this point the FocusController's state should have been appropriately
   // updated, propagate the NativeWidget activation notification.
   native_widget_delegate_->OnNativeWidgetActivationChanged(active);
+}
+
+bool DesktopNativeWidgetAura::IsHandlingHostDeactivation() const {
+  return should_activate_.has_value() && !should_activate_.value();
 }
 
 void DesktopNativeWidgetAura::OnHostWillClose() {
@@ -569,6 +616,19 @@ void DesktopNativeWidgetAura::InitNativeWidget(Widget::InitParams params) {
   widget_type_ = params.type;
   name_ = params.name;
 
+#if BUILDFLAG(IS_WIN)
+  // Inherit the exclusion from screen capture property from the parent or
+  // context aura::Window.
+  aura::Window* const inheritance_source =
+      params.parent ? params.parent : params.context;
+
+  if (inheritance_source &&
+      inheritance_source->GetProperty(wm::kExcludeFromScreenCaptureKey)) {
+    params.init_properties_container.SetProperty(
+        wm::kExcludeFromScreenCaptureKey, true);
+  }
+#endif
+
   if (ownership_ == Widget::InitParams::NATIVE_WIDGET_OWNS_WIDGET) {
     owned_native_widget_delegate =
         base::WrapUnique(native_widget_delegate_.get());
@@ -593,6 +653,11 @@ void DesktopNativeWidgetAura::InitNativeWidget(Widget::InitParams params) {
   }
   host_->window()->SetProperty(kDesktopNativeWidgetAuraKey, this);
   desktop_window_tree_host_->Init(params);
+
+#if BUILDFLAG(IS_WIN)
+  desktop_window_tree_host_->SetExcludeFromScreenCapture(
+      content_window_->GetProperty(wm::kExcludeFromScreenCaptureKey));
+#endif
 
   host_->window()->AddChild(content_window_);
   host_->window()->AddObserver(new RootWindowDestructionObserver(this));
@@ -634,8 +699,8 @@ void DesktopNativeWidgetAura::InitNativeWidget(Widget::InitParams params) {
           std::unique_ptr<wm::NativeCursorManager>(native_cursor_manager_));
       cursor_manager_->SetDisplay(
           display::Screen::Get()->GetDisplayNearestWindow(host_->window()));
-      if (features::IsSystemCursorSizeSupported() ||
-          features::ShouldUseCursorEventHook()) {
+      if (::features::IsSystemCursorSizeSupported() ||
+          ::features::ShouldUseCursorEventHook()) {
         native_cursor_manager_->InitSystemCursorObservers(cursor_manager_);
       }
     }
@@ -651,7 +716,7 @@ void DesktopNativeWidgetAura::InitNativeWidget(Widget::InitParams params) {
   capture_client_ = std::make_unique<DesktopCaptureClient>(host_->window());
 
   wm::FocusController* focus_controller =
-      new wm::FocusController(new DesktopFocusRules(content_window_));
+      new wm::FocusController(new DesktopFocusRules(content_window_, this));
   focus_client_.reset(focus_controller);
   aura::client::SetFocusClient(host_->window(), focus_controller);
   wm::SetActivationClient(host_->window(), focus_controller);
@@ -659,23 +724,32 @@ void DesktopNativeWidgetAura::InitNativeWidget(Widget::InitParams params) {
 
   position_client_ = desktop_window_tree_host_->CreateScreenPositionClient();
 
-  drag_drop_client_ = desktop_window_tree_host_->CreateDragDropClient();
-  // Mus returns null from CreateDragDropClient().
-  if (drag_drop_client_) {
-    aura::client::SetDragDropClient(host_->window(), drag_drop_client_.get());
+  const bool should_enable_drag_drop =
+      !base::FeatureList::IsEnabled(
+          views::features::kDisableDragDropForUnneededWidgets) ||
+      ShouldEnableDragDrop(params);
+
+  if (should_enable_drag_drop) {
+    drag_drop_client_ = desktop_window_tree_host_->CreateDragDropClient();
+    // Mus returns null from CreateDragDropClient().
+    if (drag_drop_client_) {
+      aura::client::SetDragDropClient(host_->window(), drag_drop_client_.get());
+    }
   }
 
   wm::SetActivationDelegate(content_window_, this);
 
   OnHostResized(host());
 
-  host_->AddObserver(this);
+  host_observation_.Observe(host_.get());
 
   window_parenting_client_ =
       std::make_unique<DesktopNativeWidgetAuraWindowParentingClient>(
           host_->window());
-  drop_helper_ = std::make_unique<DropHelper>(GetWidget()->GetRootView());
-  aura::client::SetDragDropDelegate(content_window_, this);
+  if (should_enable_drag_drop) {
+    drop_helper_ = std::make_unique<DropHelper>(GetWidget()->GetRootView());
+    aura::client::SetDragDropDelegate(content_window_, this);
+  }
 
   if (params.type != Widget::InitParams::TYPE_TOOLTIP) {
     tooltip_manager_ = std::make_unique<TooltipManagerAura>(this);
@@ -702,7 +776,7 @@ void DesktopNativeWidgetAura::InitNativeWidget(Widget::InitParams params) {
   event_client_ = std::make_unique<DesktopEventClient>();
   aura::client::SetEventClient(host_->window(), event_client_.get());
 
-  shadow_controller_ = std::make_unique<wm::ShadowController>(
+  decoration_controller_ = std::make_unique<wm::DecorationController>(
       wm::GetActivationClient(host_->window()), nullptr);
 
   OnSizeConstraintsChanged();
@@ -758,7 +832,9 @@ Widget* DesktopNativeWidgetAura::GetTopLevelWidget() {
 }
 
 const ui::Compositor* DesktopNativeWidgetAura::GetCompositor() const {
-  return content_window_ ? content_window_->layer()->GetCompositor() : nullptr;
+  return content_window_ && content_window_->GetHost()
+             ? content_window_->GetHost()->compositor()
+             : nullptr;
 }
 
 const ui::Layer* DesktopNativeWidgetAura::GetLayer() const {
@@ -775,12 +851,15 @@ void DesktopNativeWidgetAura::ReorderNativeViews() {
   // scope rather than after each individual change.
   // https://crbug.com/829918
   aura::WindowOcclusionTracker::ScopedPause pause_occlusion;
-  window_reorderer_->ReorderChildWindows();
+  if (window_reorderer_) {
+    window_reorderer_->ReorderChildWindows();
+  }
 }
 
 void DesktopNativeWidgetAura::ViewRemoved(View* view) {
-  DCHECK(drop_helper_.get() != nullptr);
-  drop_helper_->ResetTargetViewIfEquals(view);
+  if (drop_helper_) {
+    drop_helper_->ResetTargetViewIfEquals(view);
+  }
 }
 
 void DesktopNativeWidgetAura::ClientDestroyedWidget() {
@@ -1136,7 +1215,7 @@ void DesktopNativeWidgetAura::FlashFrame(bool flash_frame) {
   }
 }
 
-void DesktopNativeWidgetAura::RunShellDrag(
+void DesktopNativeWidgetAura::RunDragDropLoop(
     std::unique_ptr<ui::OSExchangeData> data,
     const gfx::Point& location,
     int operation,
@@ -1145,16 +1224,16 @@ void DesktopNativeWidgetAura::RunShellDrag(
     return;
   }
 
-  views::RunShellDrag(content_window_, std::move(data), location, operation,
-                      source);
+  views::RunDragDropLoop(content_window_, std::move(data), location, operation,
+                         source);
 }
 
-void DesktopNativeWidgetAura::CancelShellDrag(View* view) {
+void DesktopNativeWidgetAura::CancelDragDropLoop(View* view) {
   if (!content_window_) {
     return;
   }
 
-  views::CancelShellDrag(content_window_);
+  views::CancelDragDropLoop(content_window_);
 }
 
 void DesktopNativeWidgetAura::SchedulePaintInRect(const gfx::Rect& rect) {
@@ -1215,6 +1294,19 @@ bool DesktopNativeWidgetAura::IsMoveLoopSupported() const {
   return desktop_window_tree_host_
              ? desktop_window_tree_host_->IsMoveLoopSupported()
              : true;
+}
+
+void DesktopNativeWidgetAura::PrepareForMoveLoop(
+    Widget::MoveLoopSource source) {
+  if (desktop_window_tree_host_) {
+    desktop_window_tree_host_->PrepareForMoveLoop(source);
+  }
+}
+
+void DesktopNativeWidgetAura::SetBypassWindowManager(bool bypass) {
+  if (desktop_window_tree_host_) {
+    desktop_window_tree_host_->SetBypassWindowManager(bypass);
+  }
 }
 
 Widget::MoveLoopResult DesktopNativeWidgetAura::RunMoveLoop(
@@ -1300,6 +1392,20 @@ bool DesktopNativeWidgetAura::AreScreenshotsAllowed() {
              ? desktop_window_tree_host_->AreScreenshotsAllowed()
              : true;
 }
+
+#if BUILDFLAG(IS_WIN)
+void DesktopNativeWidgetAura::SetExcludeFromScreenCapture(bool exclude) {
+  if (content_window_->GetProperty(wm::kExcludeFromScreenCaptureKey) ==
+      exclude) {
+    return;
+  }
+
+  content_window_->SetProperty(wm::kExcludeFromScreenCaptureKey, exclude);
+  if (desktop_window_tree_host_) {
+    desktop_window_tree_host_->SetExcludeFromScreenCapture(exclude);
+  }
+}
+#endif
 
 bool DesktopNativeWidgetAura::IsDesktopNativeWidget() const {
   return true;
@@ -1422,7 +1528,7 @@ void DesktopNativeWidgetAura::OnKeyEvent(ui::KeyEvent* event) {
 }
 
 void DesktopNativeWidgetAura::OnMouseEvent(ui::MouseEvent* event) {
-  DCHECK(content_window_->IsVisible());
+  CHECK(content_window_->IsVisible(), base::NotFatalUntil::M163);
 
 #if BUILDFLAG(IS_WIN)
   if (event->type() == ui::EventType::kMouseMoved) {
@@ -1494,7 +1600,8 @@ void DesktopNativeWidgetAura::OnWindowActivated(
     wm::ActivationChangeObserver::ActivationReason reason,
     aura::Window* gained_active,
     aura::Window* lost_active) {
-  DCHECK(content_window_ == gained_active || content_window_ == lost_active);
+  CHECK(content_window_ == gained_active || content_window_ == lost_active,
+        base::NotFatalUntil::M163);
   if (gained_active == content_window_ && restore_focus_on_activate_) {
     restore_focus_on_activate_ = false;
     // For OS_LINUX, desktop native widget may not be activated when child
@@ -1504,7 +1611,7 @@ void DesktopNativeWidgetAura::OnWindowActivated(
       GetWidget()->GetFocusManager()->RestoreFocusedView();
     }
   } else if (lost_active == content_window_ && GetWidget()->HasFocusManager()) {
-    DCHECK(!restore_focus_on_activate_);
+    CHECK(!restore_focus_on_activate_, base::NotFatalUntil::M163);
     restore_focus_on_activate_ = true;
     // Pass in false so that ClearNativeFocus() isn't invoked.
     if (GetWidget()) {
@@ -1562,14 +1669,16 @@ void DesktopNativeWidgetAura::OnWindowFocused(aura::Window* gained_focus,
 // DesktopNativeWidgetAura, aura::WindowDragDropDelegate implementation:
 
 void DesktopNativeWidgetAura::OnDragEntered(const ui::DropTargetEvent& event) {
-  DCHECK(drop_helper_.get() != nullptr);
+  // Can only be called if drag and drop is enabled for this widget.
+  CHECK(drop_helper_);
   last_drop_operation_ = drop_helper_->OnDragOver(
       event.data(), event.location(), event.source_operations());
 }
 
 aura::client::DragUpdateInfo DesktopNativeWidgetAura::OnDragUpdated(
     const ui::DropTargetEvent& event) {
-  DCHECK(drop_helper_.get() != nullptr);
+  // Can only be called if drag and drop is enabled for this widget.
+  CHECK(drop_helper_);
   last_drop_operation_ = drop_helper_->OnDragOver(
       event.data(), event.location(), event.source_operations());
 
@@ -1579,13 +1688,15 @@ aura::client::DragUpdateInfo DesktopNativeWidgetAura::OnDragUpdated(
 }
 
 void DesktopNativeWidgetAura::OnDragExited() {
-  DCHECK(drop_helper_.get() != nullptr);
+  // Can only be called if drag and drop is enabled for this widget.
+  CHECK(drop_helper_);
   drop_helper_->OnDragExit();
 }
 
 aura::client::DragDropDelegate::DropCallback
 DesktopNativeWidgetAura::GetDropCallback(const ui::DropTargetEvent& event) {
-  DCHECK(drop_helper_);
+  // Can only be called if drag and drop is enabled for this widget.
+  CHECK(drop_helper_);
   auto drop_helper_cb = drop_helper_->GetDropCallback(
       event.data(), event.location(), last_drop_operation_);
   return base::BindOnce(&DesktopNativeWidgetAura::PerformDrop,

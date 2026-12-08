@@ -100,6 +100,12 @@ inline constexpr char kPatchWorkerSwitch[] = "patch-worker";
 // Run as an unzip worker.
 inline constexpr char kUnzipWorkerSwitch[] = "unzip-worker";
 
+#if BUILDFLAG(IS_MAC)
+// Command line switch to run the patch worker at background priority.
+inline constexpr char kPatchWorkerBackgroundPrioritySwitch[] =
+    "patch-worker-background-priority";
+#endif
+
 // Run as a network worker.
 inline constexpr char kNetWorkerSwitch[] = "net-worker";
 
@@ -129,6 +135,11 @@ inline constexpr char kUninstallSelfSwitch[] = "uninstall-self";
 
 // Uninstalls the updater if no apps are managed by it.
 inline constexpr char kUninstallIfUnusedSwitch[] = "uninstall-if-unused";
+
+// Specifies that the uninstaller should skip running the async uninstall script
+// (uninstall.cmd). This is used during recovery to avoid racing with the
+// subsequent install.
+inline constexpr char kSkipUninstallScriptSwitch[] = "skip-uninstall-script";
 
 // Kicks off the update service. This switch is typically used for by a
 // scheduled to invoke the updater periodically.
@@ -210,6 +221,9 @@ inline constexpr char kEnterpriseSwitch[] =
 
 // Specifies that no UI should be shown.
 inline constexpr char kSilentSwitch[] = "silent";  // backward-compatibility.
+
+// Valid values for the kSilentSwitch.
+inline constexpr char kSilentSwitchValueAllowUAC[] = "allow-uac";
 
 // The "alwayslaunchcmd" switch specifies that launch commands are to be run
 // unconditionally, even for silent modes.
@@ -563,6 +577,12 @@ inline constexpr int kErrorNoApps = kUpdaterErrorBase + 83;
 // A path references the parent directory.
 inline constexpr int kErrorPathReferencesParent = kUpdaterErrorBase + 84;
 
+// The net-worker subprocess failed to drop root privileges.
+inline constexpr int kErrorFailedToDropPrivileges = kUpdaterErrorBase + 85;
+
+// Failed to create local prefs.
+inline constexpr int kErrorFailedToCreateLocalPrefs = kUpdaterErrorBase + 86;
+
 // Policy Management constants.
 // The maximum value allowed for policy AutoUpdateCheckPeriodMinutes.
 inline constexpr int kMaxAutoUpdateCheckPeriodMinutes = 43200;
@@ -595,6 +615,9 @@ inline constexpr bool kInstallPolicyDefault = kPolicyEnabled;
 inline constexpr bool kUpdatePolicyDefault = kPolicyEnabled;
 
 // Policy manager constants.
+// Policy source strings below are persisted to event history logs (see
+// //docs/updater/history_log.md) and serialized in GetPoliciesJson Mojo
+// responses. Changing the values is a backwards-incompatible change.
 inline constexpr char kSourceDMPolicyManager[] = "Device Management";
 inline constexpr char kSourceDefaultValuesPolicyManager[] = "Default";
 inline constexpr char kSourceDictValuesPolicyManager[] = "DictValuePolicy";

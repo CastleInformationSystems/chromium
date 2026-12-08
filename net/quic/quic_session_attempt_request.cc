@@ -5,11 +5,11 @@
 #include "net/quic/quic_session_attempt_request.h"
 
 #include <optional>
-#include <set>
 #include <string>
 #include <utility>
 
 #include "base/check.h"
+#include "base/containers/flat_set.h"
 #include "net/base/completion_once_callback.h"
 #include "net/base/net_error_details.h"
 #include "net/base/net_errors.h"
@@ -33,17 +33,18 @@ int QuicSessionAttemptRequest::RequestSession(
     int cert_verify_flags,
     base::TimeTicks dns_resolution_start_time,
     base::TimeTicks dns_resolution_end_time,
+    std::optional<ResolutionDetails> dns_resolution_details,
     bool use_dns_aliases,
-    std::set<std::string> dns_aliases,
+    base::flat_set<std::string> dns_aliases,
     MultiplexedSessionCreationInitiator session_creation_initiator,
     std::optional<ConnectionManagementConfig> connection_management_config,
     const NetLogWithSource& net_log,
     CompletionOnceCallback callback) {
   int rv = manager_->RequestSession(
       this, std::move(endpoint), cert_verify_flags, dns_resolution_start_time,
-      dns_resolution_end_time, use_dns_aliases, std::move(dns_aliases),
-      session_creation_initiator, std::move(connection_management_config),
-      net_log);
+      dns_resolution_end_time, std::move(dns_resolution_details),
+      use_dns_aliases, std::move(dns_aliases), session_creation_initiator,
+      std::move(connection_management_config), net_log);
   if (rv == ERR_IO_PENDING) {
     CHECK(!completed_);
     callback_ = std::move(callback);

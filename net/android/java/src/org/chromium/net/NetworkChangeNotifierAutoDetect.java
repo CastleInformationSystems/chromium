@@ -4,20 +4,17 @@
 
 package org.chromium.net;
 
-import static android.net.ConnectivityManager.TYPE_VPN;
 import static android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET;
 import static android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN;
 import static android.net.NetworkCapabilities.TRANSPORT_VPN;
 
 import static org.chromium.build.NullUtil.assumeNonNull;
 
-import android.Manifest.permission;
 import android.annotation.SuppressLint;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.ConnectivityManager.NetworkCallback;
 import android.net.LinkProperties;
@@ -25,37 +22,29 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkInfo;
 import android.net.NetworkRequest;
-import android.net.wifi.WifiInfo;
-import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
-import android.telephony.TelephonyManager;
 
+import androidx.annotation.IntDef;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 
-import org.chromium.base.ApplicationState;
-import org.chromium.base.ApplicationStatus;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.Log;
 import org.chromium.base.ResettersForTesting;
-import org.chromium.base.StrictModeContext;
 import org.chromium.base.TraceEvent;
+import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.metrics.ScopedSysTraceEvent;
 import org.chromium.build.BuildConfig;
 import org.chromium.build.annotations.EnsuresNonNull;
-import org.chromium.build.annotations.EnsuresNonNullIf;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.NullUnmarked;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.build.annotations.RequiresNonNull;
 
-import java.io.IOException;
-import java.net.Socket;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
 import java.util.Arrays;
-
-import javax.annotation.concurrent.GuardedBy;
 
 /**
  * Used by the NetworkChangeNotifier to listens to platform changes in connectivity. Note that use
@@ -65,551 +54,6 @@ import javax.annotation.concurrent.GuardedBy;
 @SuppressLint("NewApi")
 @NullMarked
 public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
-    /** Immutable class representing the state of a device's network. */
-    public static class NetworkState {
-        private final boolean mConnected;
-        private final int mType;
-        private final int mSubtype;
-        private final boolean mIsMetered;
-        // WIFI SSID of the connection on pre-Marshmallow, NetID starting with Marshmallow. Always
-        // non-null (i.e. instead of null it'll be an empty string) to facilitate .equals().
-        private final String mNetworkIdentifier;
-        // Indicates if this network is using DNS-over-TLS.
-        private final boolean mIsPrivateDnsActive;
-        // Indicates the DNS-over-TLS server in use, if specified.
-        private final String mPrivateDnsServerName;
-
-        public NetworkState(
-                boolean connected,
-                int type,
-                int subtype,
-                boolean isMetered,
-                @Nullable String networkIdentifier,
-                boolean isPrivateDnsActive,
-                @Nullable String privateDnsServerName) {
-            mConnected = connected;
-            mType = type;
-            mSubtype = subtype;
-            mIsMetered = isMetered;
-            mNetworkIdentifier = networkIdentifier == null ? "" : networkIdentifier;
-            mIsPrivateDnsActive = isPrivateDnsActive;
-            mPrivateDnsServerName = privateDnsServerName == null ? "" : privateDnsServerName;
-        }
-
-        public boolean isConnected() {
-            return mConnected;
-        }
-
-        public int getNetworkType() {
-            return mType;
-        }
-
-        public boolean isMetered() {
-            return mIsMetered;
-        }
-
-        public int getNetworkSubType() {
-            return mSubtype;
-        }
-
-        // Always non-null to facilitate .equals().
-        public String getNetworkIdentifier() {
-            return mNetworkIdentifier;
-        }
-
-        /** Returns the connection type for the given NetworkState. */
-        @ConnectionType
-        public int getConnectionType() {
-            if (!isConnected()) {
-                return ConnectionType.CONNECTION_NONE;
-            }
-            return convertToConnectionType(getNetworkType(), getNetworkSubType());
-        }
-
-        /** Returns the connection cost for the given NetworkState. */
-        @ConnectionCost
-        public int getConnectionCost() {
-            if (isMetered()) {
-                return ConnectionCost.METERED;
-            }
-            return ConnectionCost.UNMETERED;
-        }
-
-        /** Returns the connection subtype for the given NetworkState. */
-        public int getConnectionSubtype() {
-            if (!isConnected()) {
-                return ConnectionSubtype.SUBTYPE_NONE;
-            }
-
-            switch (getNetworkType()) {
-                case ConnectivityManager.TYPE_ETHERNET:
-                case ConnectivityManager.TYPE_WIFI:
-                case ConnectivityManager.TYPE_WIMAX:
-                case ConnectivityManager.TYPE_BLUETOOTH:
-                    return ConnectionSubtype.SUBTYPE_UNKNOWN;
-                case ConnectivityManager.TYPE_MOBILE:
-                case ConnectivityManager.TYPE_MOBILE_DUN:
-                case ConnectivityManager.TYPE_MOBILE_HIPRI:
-                    // Use information from TelephonyManager to classify the connection.
-                    switch (getNetworkSubType()) {
-                        case TelephonyManager.NETWORK_TYPE_GPRS:
-                            return ConnectionSubtype.SUBTYPE_GPRS;
-                        case TelephonyManager.NETWORK_TYPE_EDGE:
-                            return ConnectionSubtype.SUBTYPE_EDGE;
-                        case TelephonyManager.NETWORK_TYPE_CDMA:
-                            return ConnectionSubtype.SUBTYPE_CDMA;
-                        case TelephonyManager.NETWORK_TYPE_1xRTT:
-                            return ConnectionSubtype.SUBTYPE_1XRTT;
-                        case TelephonyManager.NETWORK_TYPE_IDEN:
-                            return ConnectionSubtype.SUBTYPE_IDEN;
-                        case TelephonyManager.NETWORK_TYPE_UMTS:
-                            return ConnectionSubtype.SUBTYPE_UMTS;
-                        case TelephonyManager.NETWORK_TYPE_EVDO_0:
-                            return ConnectionSubtype.SUBTYPE_EVDO_REV_0;
-                        case TelephonyManager.NETWORK_TYPE_EVDO_A:
-                            return ConnectionSubtype.SUBTYPE_EVDO_REV_A;
-                        case TelephonyManager.NETWORK_TYPE_HSDPA:
-                            return ConnectionSubtype.SUBTYPE_HSDPA;
-                        case TelephonyManager.NETWORK_TYPE_HSUPA:
-                            return ConnectionSubtype.SUBTYPE_HSUPA;
-                        case TelephonyManager.NETWORK_TYPE_HSPA:
-                            return ConnectionSubtype.SUBTYPE_HSPA;
-                        case TelephonyManager.NETWORK_TYPE_EVDO_B:
-                            return ConnectionSubtype.SUBTYPE_EVDO_REV_B;
-                        case TelephonyManager.NETWORK_TYPE_EHRPD:
-                            return ConnectionSubtype.SUBTYPE_EHRPD;
-                        case TelephonyManager.NETWORK_TYPE_HSPAP:
-                            return ConnectionSubtype.SUBTYPE_HSPAP;
-                        case TelephonyManager.NETWORK_TYPE_LTE:
-                            return ConnectionSubtype.SUBTYPE_LTE;
-                        default:
-                            return ConnectionSubtype.SUBTYPE_UNKNOWN;
-                    }
-                default:
-                    return ConnectionSubtype.SUBTYPE_UNKNOWN;
-            }
-        }
-
-        /** Returns boolean indicating if this network uses DNS-over-TLS. */
-        public boolean isPrivateDnsActive() {
-            return mIsPrivateDnsActive;
-        }
-
-        /** Returns the DNS-over-TLS server in use, if specified. */
-        public String getPrivateDnsServerName() {
-            return mPrivateDnsServerName;
-        }
-    }
-
-    /** Queries the ConnectivityManager for information about the current connection. */
-    static class ConnectivityManagerDelegate {
-        @SuppressWarnings("NullAway.Init") // Due to test-only constructor.
-        private final ConnectivityManager mConnectivityManager;
-
-        ConnectivityManagerDelegate(Context context) {
-            mConnectivityManager =
-                    (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
-        }
-
-        @VisibleForTesting
-        @SuppressWarnings("NullAway")
-        ConnectivityManagerDelegate() {
-            // Tests must mock all methods.
-            mConnectivityManager = null;
-        }
-
-        /**
-         * @param networkInfo The NetworkInfo for the active network.
-         * @return the info of the network that is available to this app.
-         */
-        private @Nullable NetworkInfo processActiveNetworkInfo(@Nullable NetworkInfo networkInfo) {
-            if (networkInfo == null) {
-                return null;
-            }
-
-            if (networkInfo.isConnected()) {
-                return networkInfo;
-            }
-
-            // If |networkInfo| is BLOCKED, but the app is in the foreground, then it's likely that
-            // Android hasn't finished updating the network access permissions as BLOCKED is only
-            // meant for apps in the background.  See https://crbug.com/677365 for more details.
-
-            if (networkInfo.getDetailedState() != NetworkInfo.DetailedState.BLOCKED) {
-                // Network state is not blocked which implies that network access is
-                // unavailable (not just blocked to this app).
-                return null;
-            }
-
-            if (ApplicationStatus.getStateForApplication()
-                    != ApplicationState.HAS_RUNNING_ACTIVITIES) {
-                // The app is not in the foreground.
-                return null;
-            }
-            return networkInfo;
-        }
-
-        /** Returns connection type and status information about the current default network. */
-        NetworkState getNetworkState(@Nullable WifiManagerDelegate wifiManagerDelegate) {
-            Network network = null;
-            NetworkInfo networkInfo;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                network = getDefaultNetwork();
-                networkInfo = getNetworkInfo(network);
-            } else {
-                networkInfo = mConnectivityManager.getActiveNetworkInfo();
-            }
-            networkInfo = processActiveNetworkInfo(networkInfo);
-            if (networkInfo == null) {
-                return new NetworkState(false, -1, -1, false, null, false, "");
-            }
-
-            if (network != null) {
-                final NetworkCapabilitiesWrapper capabilities = getNetworkCapabilities(network);
-                boolean isMetered =
-                        (capabilities != null
-                                && !capabilities.hasCapability(
-                                        NetworkCapabilities.NET_CAPABILITY_NOT_METERED));
-                DnsStatus dnsStatus = AndroidNetworkLibrary.getDnsStatus(network);
-                if (dnsStatus == null) {
-                    return new NetworkState(
-                            true,
-                            networkInfo.getType(),
-                            networkInfo.getSubtype(),
-                            isMetered,
-                            String.valueOf(networkToNetId(network)),
-                            false,
-                            "");
-                } else {
-                    return new NetworkState(
-                            true,
-                            networkInfo.getType(),
-                            networkInfo.getSubtype(),
-                            isMetered,
-                            String.valueOf(networkToNetId(network)),
-                            dnsStatus.getPrivateDnsActive(),
-                            dnsStatus.getPrivateDnsServerName());
-                }
-            }
-            assert Build.VERSION.SDK_INT < Build.VERSION_CODES.M;
-            // If Wifi, then fetch SSID also
-            if (networkInfo.getType() == ConnectivityManager.TYPE_WIFI) {
-                // Since Android 4.2 the SSID can be retrieved from NetworkInfo.getExtraInfo().
-                if (networkInfo.getExtraInfo() != null && !"".equals(networkInfo.getExtraInfo())) {
-                    return new NetworkState(
-                            true,
-                            networkInfo.getType(),
-                            networkInfo.getSubtype(),
-                            false,
-                            networkInfo.getExtraInfo(),
-                            false,
-                            "");
-                }
-                // Fetch WiFi SSID directly from WifiManagerDelegate if not in NetworkInfo.
-                return new NetworkState(
-                        true,
-                        networkInfo.getType(),
-                        networkInfo.getSubtype(),
-                        false,
-                        assumeNonNull(wifiManagerDelegate).getWifiSsid(),
-                        false,
-                        "");
-            }
-            return new NetworkState(
-                    true, networkInfo.getType(), networkInfo.getSubtype(), false, null, false, "");
-        }
-
-        /**
-         * Fetches NetworkInfo for |network|. Does not account for underlying VPNs; see
-         * getNetworkInfo(Network) for a method that does.
-         */
-        @Nullable
-        NetworkInfo getRawNetworkInfo(@Nullable Network network) {
-            try {
-                return mConnectivityManager.getNetworkInfo(network);
-            } catch (NullPointerException firstException) {
-                // Rarely this unexpectedly throws. Retry or just return {@code null} if it fails.
-                try {
-                    return mConnectivityManager.getNetworkInfo(network);
-                } catch (NullPointerException secondException) {
-                    return null;
-                }
-            }
-        }
-
-        /** Fetches NetworkInfo for |network|. */
-        @Nullable
-        NetworkInfo getNetworkInfo(@Nullable Network network) {
-            NetworkInfo networkInfo = getRawNetworkInfo(network);
-            if (networkInfo != null && networkInfo.getType() == TYPE_VPN) {
-                // When a VPN is in place the underlying network type can be queried via
-                // getActiveNetworkInfo() thanks to
-                // https://android.googlesource.com/platform/frameworks/base/+/d6a7980d
-                networkInfo = mConnectivityManager.getActiveNetworkInfo();
-            }
-            return networkInfo;
-        }
-
-        /** Returns connection type for |network|. */
-        @ConnectionType
-        int getConnectionType(Network network) {
-            NetworkInfo networkInfo = getNetworkInfo(network);
-            if (networkInfo != null && networkInfo.isConnected()) {
-                return convertToConnectionType(networkInfo.getType(), networkInfo.getSubtype());
-            }
-            return ConnectionType.CONNECTION_NONE;
-        }
-
-        /**
-         * Returns all connected networks. This may include networks that aren't useful
-         * to Chrome (e.g. MMS, IMS, FOTA etc) or aren't accessible to Chrome (e.g. a VPN for
-         * another user); use {@link getAllNetworks} for a filtered list.
-         */
-        @VisibleForTesting
-        protected Network[] getAllNetworksUnfiltered() {
-            Network[] networks = mConnectivityManager.getAllNetworks();
-            // Very rarely this API inexplicably returns {@code null}, crbug.com/721116.
-            return networks == null ? new Network[0] : networks;
-        }
-
-        /**
-         * Returns {@code true} if {@code network} applies to (and hence is accessible) to the
-         * current user.
-         */
-        @VisibleForTesting
-        protected boolean vpnAccessible(Network network) {
-            // Determine if the VPN applies to the current user by seeing if a socket can be bound
-            // to the VPN.
-            Socket s = new Socket();
-            // Disable detectUntaggedSockets StrictMode policy to avoid false positives, as |s|
-            // isn't used to send or receive traffic. https://crbug.com/946531
-            try (StrictModeContext ignored = StrictModeContext.allowAllVmPolicies()) {
-                // Avoid using network.getSocketFactory().createSocket() because it leaks.
-                // https://crbug.com/805424
-                network.bindSocket(s);
-            } catch (IOException e) {
-                // Failed to bind so this VPN isn't for the current user to use.
-                return false;
-            } finally {
-                try {
-                    s.close();
-                } catch (IOException e) {
-                    // Not worth taking action on a failed close.
-                }
-            }
-            return true;
-        }
-
-        /**
-         * Return the NetworkCapabilities for {@code network}, or {@code null} if they cannot be
-         * retrieved (e.g. {@code network} has disconnected).
-         */
-        @VisibleForTesting
-        protected @Nullable NetworkCapabilitiesWrapper getNetworkCapabilities(Network network) {
-            final int retryCount = 2;
-            for (int i = 0; i < retryCount; ++i) {
-                // This try-catch is a workaround for https://crbug.com/1218536. We ignore
-                // the exception intentionally.
-                try {
-                    return new NetworkCapabilitiesWrapper(
-                            mConnectivityManager.getNetworkCapabilities(network));
-                } catch (SecurityException e) {
-                    // Do nothing.
-                }
-            }
-            return null;
-        }
-
-        /**
-         * Registers networkCallback to receive notifications about networks
-         * that satisfy networkRequest.
-         */
-        void registerNetworkCallback(
-                NetworkRequest networkRequest, NetworkCallback networkCallback, Handler handler) {
-            // Starting with Oreo specifying a Handler is allowed.  Use this to avoid thread-hops.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                try (StrictModeContext ignored = StrictModeContext.allowDiskReads()) {
-                    // Samsung Android O devices aggressively trigger StrictMode violations.
-                    // See https://crbug.com/1450175 for detail.
-                    mConnectivityManager.registerNetworkCallback(
-                            networkRequest, networkCallback, handler);
-                }
-            } else {
-                mConnectivityManager.registerNetworkCallback(networkRequest, networkCallback);
-            }
-        }
-
-        /**
-         * Registers networkCallback to receive notifications about default network. Only callable
-         * on P and newer releases.
-         */
-        @RequiresApi(Build.VERSION_CODES.P)
-        void registerDefaultNetworkCallback(NetworkCallback networkCallback, Handler handler) {
-            mConnectivityManager.registerDefaultNetworkCallback(networkCallback, handler);
-        }
-
-        /** Unregisters networkCallback from receiving notifications. */
-        void unregisterNetworkCallback(NetworkCallback networkCallback) {
-            mConnectivityManager.unregisterNetworkCallback(networkCallback);
-        }
-
-        /** Returns the current default {@link Network}, or {@code null} if disconnected. */
-        @Nullable
-        Network getDefaultNetwork() {
-            Network defaultNetwork = null;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                defaultNetwork = mConnectivityManager.getActiveNetwork();
-                // getActiveNetwork() returning null cannot be trusted to indicate disconnected
-                // as it suffers from https://crbug.com/677365.
-                if (defaultNetwork != null) {
-                    return defaultNetwork;
-                }
-            }
-            // Android Lollipop had no API to get the default network; only an
-            // API to return the NetworkInfo for the default network. To
-            // determine the default network one can find the network with
-            // type matching that of the default network.
-            final NetworkInfo defaultNetworkInfo = mConnectivityManager.getActiveNetworkInfo();
-            if (defaultNetworkInfo == null) {
-                return null;
-            }
-            final Network[] networks = getAllNetworksFiltered(this, null);
-            for (Network network : networks) {
-                final NetworkInfo networkInfo = getRawNetworkInfo(network);
-                if (networkInfo != null
-                        && (networkInfo.getType() == defaultNetworkInfo.getType()
-                                // getActiveNetworkInfo() will not return TYPE_VPN types due to
-                                // https://android.googlesource.com/platform/frameworks/base/+/d6a7980d
-                                // so networkInfo.getType() can't be matched against
-                                // defaultNetworkInfo.getType() but networkInfo.getType() should
-                                // be TYPE_VPN. In the case of a VPN, getAllNetworks() will have
-                                // returned just this VPN if it applies.
-                                || networkInfo.getType() == TYPE_VPN)) {
-                    // Android 10+ devices occasionally return multiple networks
-                    // of the same type that are stuck in the CONNECTING state.
-                    // Now that Java asserts are enabled, ignore these zombie
-                    // networks here to avoid hitting the assert below. crbug.com/1361170
-                    if (defaultNetwork != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        // If `network` is CONNECTING, ignore it.
-                        if (networkInfo.getDetailedState()
-                                == NetworkInfo.DetailedState.CONNECTING) {
-                            continue;
-                        }
-                        // If `defaultNetwork` is CONNECTING, ignore it.
-                        NetworkInfo prevDefaultNetworkInfo = getRawNetworkInfo(defaultNetwork);
-                        if (prevDefaultNetworkInfo != null
-                                && prevDefaultNetworkInfo.getDetailedState()
-                                        == NetworkInfo.DetailedState.CONNECTING) {
-                            defaultNetwork = null;
-                        }
-                    }
-                    if (defaultNetwork != null) {
-                        // TODO(crbug.com/40060873): Investigate why there are multiple
-                        // connected networks.
-                        Log.e(
-                                TAG,
-                                "There should not be multiple connected "
-                                        + "networks of the same type. At least as of Android "
-                                        + "Marshmallow this is not supported. If this becomes "
-                                        + "supported this assertion may trigger.");
-                    }
-                    defaultNetwork = network;
-                }
-            }
-            return defaultNetwork;
-        }
-    }
-
-    /** Queries the WifiManager for SSID of the current Wifi connection. */
-    static class WifiManagerDelegate {
-        @SuppressWarnings("NullAway.Init") // Due to test-only constructor.
-        private final Context mContext;
-
-        // Lock all members below.
-        private final Object mLock = new Object();
-
-        // Has mHasWifiPermission been calculated.
-        @GuardedBy("mLock")
-        private boolean mHasWifiPermissionComputed;
-
-        // Only valid when mHasWifiPermissionComputed is set.
-        @GuardedBy("mLock")
-        private boolean mHasWifiPermission;
-
-        // Only valid when mHasWifiPermission is set.
-        @GuardedBy("mLock")
-        private @Nullable WifiManager mWifiManager;
-
-        WifiManagerDelegate(Context context) {
-            // Getting SSID requires more permissions in later Android releases.
-            assert Build.VERSION.SDK_INT < Build.VERSION_CODES.M;
-            mContext = context;
-        }
-
-        @VisibleForTesting
-        @SuppressWarnings("NullAway")
-        WifiManagerDelegate() {
-            // Tests must mock all methods.
-            mContext = null;
-        }
-
-        // Lazily determine if app has ACCESS_WIFI_STATE permission.
-        @GuardedBy("mLock")
-        @SuppressLint("WifiManagerPotentialLeak")
-        @SuppressWarnings("NullAway") // Too hard for it to verify.
-        @EnsuresNonNullIf("mWifiManager")
-        private boolean hasPermissionLocked() {
-            if (mHasWifiPermissionComputed) {
-                return mHasWifiPermission;
-            }
-            mHasWifiPermission =
-                    mContext.getPackageManager()
-                                    .checkPermission(
-                                            permission.ACCESS_WIFI_STATE, mContext.getPackageName())
-                            == PackageManager.PERMISSION_GRANTED;
-            // TODO(crbug.com/40479664): Fix lint properly.
-            mWifiManager =
-                    mHasWifiPermission
-                            ? (WifiManager) mContext.getSystemService(Context.WIFI_SERVICE)
-                            : null;
-            mHasWifiPermissionComputed = true;
-            return mHasWifiPermission;
-        }
-
-        String getWifiSsid() {
-            // Synchronized because this method can be called on multiple threads (e.g. mLooper
-            // from a private caller, and another thread calling a public API like
-            // getCurrentNetworkState) and is otherwise racy.
-            synchronized (mLock) {
-                // If app has permission it's faster to query WifiManager directly.
-                if (hasPermissionLocked()) {
-                    WifiInfo wifiInfo = getWifiInfoLocked();
-                    if (wifiInfo != null) {
-                        return wifiInfo.getSSID();
-                    }
-                    return "";
-                }
-            }
-            return AndroidNetworkLibrary.getWifiSSID();
-        }
-
-        // Fetches WifiInfo and records UMA for NullPointerExceptions.
-        @GuardedBy("mLock")
-        @RequiresNonNull("mWifiManager")
-        private @Nullable WifiInfo getWifiInfoLocked() {
-            try {
-                return mWifiManager.getConnectionInfo();
-            } catch (NullPointerException firstException) {
-                // Rarely this unexpectedly throws. Retry or just return {@code null} if it fails.
-                try {
-                    return mWifiManager.getConnectionInfo();
-                } catch (NullPointerException secondException) {
-                    return null;
-                }
-            }
-        }
-    }
-
     // NetworkCallback used for listening for changes to the default network.
     private class DefaultNetworkCallback extends NetworkCallback {
         // If registered, notify connectionTypeChanged() to look for changes.
@@ -663,7 +107,9 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
             mLinkProperties = null;
             mNetworkCapabilities = null;
             if (mRegistered) {
-                connectionTypeChangedTo(new NetworkState(false, -1, -1, false, null, false, ""));
+                connectionTypeChangedTo(
+                        new ConnectivityManagerWrapper.NetworkState(
+                                false, -1, -1, false, NetId.INVALID, false, ""));
             }
         }
 
@@ -691,7 +137,7 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
         // "Do NOT call" here:
         // https://developer.android.com/reference/android/net/ConnectivityManager.NetworkCallback#onAvailable(android.net.Network)
         @NullUnmarked
-        private NetworkState getNetworkState(Network network) {
+        private ConnectivityManagerWrapper.NetworkState getNetworkState(Network network) {
             // Initialize to unknown values then extract more accurate info
             int type = -1;
             int subtype = -1;
@@ -701,35 +147,50 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
                 type = ConnectivityManager.TYPE_WIFI;
             } else if (mNetworkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
                 type = ConnectivityManager.TYPE_MOBILE;
-                // To get the subtype we need to make a synchronous ConnectivityManager call
-                // unfortunately.  It's recommended to use TelephonyManager.getDataNetworkType()
-                // but that requires an additional permission.  Worst case this might be inaccurate
-                // but getting the correct subtype is much much less important than getting the
-                // correct type.  Incorrect type could make Chrome behave like it's offline,
-                // incorrect subtype will just make cellular bandwidth estimates incorrect.
-                NetworkInfo networkInfo = mConnectivityManagerDelegate.getRawNetworkInfo(network);
-                if (networkInfo != null) {
-                    subtype = networkInfo.getSubtype();
+                if (ConnectivityManagerWrapper.getDeriveConnectionTypeFromCapabilities()) {
+                    subtype =
+                            ConnectivityManagerWrapper.cellularSubtypeFromKbps(
+                                    mNetworkCapabilities.getLinkDownstreamBandwidthKbps());
+                } else {
+                    // To get the subtype we need to make a synchronous ConnectivityManager call
+                    // unfortunately.  It's recommended to use TelephonyManager.getDataNetworkType()
+                    // but that requires an additional permission.  Worst case this might be
+                    // inaccurate but getting the correct subtype is much much less important than
+                    // getting the correct type.  Incorrect type could make Chrome behave like it's
+                    // offline, incorrect subtype will just make cellular bandwidth estimates
+                    // incorrect.
+                    NetworkInfo networkInfo =
+                            mConnectivityManagerWrapper.getRawNetworkInfo(network);
+                    if (networkInfo != null) {
+                        subtype = networkInfo.getSubtype();
+                    }
                 }
             } else if (mNetworkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
                 type = ConnectivityManager.TYPE_ETHERNET;
             } else if (mNetworkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)) {
                 type = ConnectivityManager.TYPE_BLUETOOTH;
             } else if (mNetworkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-                // Use ConnectivityManagerDelegate.getNetworkInfo(network) to find underlying
-                // network which has a more useful transport type. crbug.com/1208022
-                NetworkInfo networkInfo = mConnectivityManagerDelegate.getNetworkInfo(network);
-                type = networkInfo != null ? networkInfo.getType() : ConnectivityManager.TYPE_VPN;
+                if (ConnectivityManagerWrapper.getDeriveConnectionTypeFromCapabilities()) {
+                    type = ConnectivityManager.TYPE_VPN;
+                } else {
+                    // Use ConnectivityManagerWrapper.getNetworkInfo(network) to find underlying
+                    // network which has a more useful transport type. crbug.com/1208022
+                    NetworkInfo networkInfo = mConnectivityManagerWrapper.getNetworkInfo(network);
+                    type =
+                            networkInfo != null
+                                    ? networkInfo.getType()
+                                    : ConnectivityManager.TYPE_VPN;
+                }
             }
             boolean isMetered =
                     !mNetworkCapabilities.hasCapability(
                             NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
-            return new NetworkState(
+            return new ConnectivityManagerWrapper.NetworkState(
                     true,
                     type,
                     subtype,
                     isMetered,
-                    String.valueOf(networkToNetId(network)),
+                    network.getNetworkHandle(),
                     mLinkProperties.isPrivateDnsActive(),
                     mLinkProperties.getPrivateDnsServerName());
         }
@@ -750,12 +211,12 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
                     ScopedSysTraceEvent.scoped(
                             "NetworkChangeNotifierAutoDetect.initializeVpnInPlace")) {
                 final Network[] networks =
-                        getAllNetworksFiltered(mConnectivityManagerDelegate, null);
+                        getAllNetworksFiltered(mConnectivityManagerWrapper, null);
                 mVpnInPlace = null;
                 // If the filtered list of networks contains just a VPN, then that VPN is in place.
                 if (networks.length == 1) {
                     final NetworkCapabilitiesWrapper capabilities =
-                            mConnectivityManagerDelegate.getNetworkCapabilities(networks[0]);
+                            mConnectivityManagerWrapper.getNetworkCapabilities(networks[0]);
                     if (capabilities != null && capabilities.hasTransport(TRANSPORT_VPN)) {
                         mVpnInPlace = networks[0];
                     }
@@ -786,7 +247,7 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
             // Ignore inaccessible VPNs as they don't apply to Chrome.
             return capabilities == null
                     || (capabilities.hasTransport(TRANSPORT_VPN)
-                            && !mConnectivityManagerDelegate.vpnAccessible(network));
+                            && !mConnectivityManagerWrapper.vpnAccessible(network));
         }
 
         /**
@@ -806,7 +267,7 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
         public void onAvailable(Network network) {
             try (TraceEvent e = TraceEvent.scoped("NetworkChangeNotifierCallback::onAvailable")) {
                 NetworkCapabilitiesWrapper capabilities =
-                        mConnectivityManagerDelegate.getNetworkCapabilities(network);
+                        mConnectivityManagerWrapper.getNetworkCapabilities(network);
                 if (ignoreConnectedNetwork(network, capabilities)) {
                     return;
                 }
@@ -819,9 +280,18 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
                 if (makeVpnDefault) {
                     mVpnInPlace = network;
                 }
-                final long netId = networkToNetId(network);
-                @ConnectionType
-                final int connectionType = mConnectivityManagerDelegate.getConnectionType(network);
+                final long netId = network.getNetworkHandle();
+                // Match getNetworkState()'s capabilities-based type so the two callbacks don't
+                // report conflicting types and flap, which would cancel requests on
+                // VPN-over-cellular.
+                @ConnectionType final int connectionType;
+                if (ConnectivityManagerWrapper.getDeriveConnectionTypeFromCapabilities()) {
+                    connectionType =
+                            ConnectivityManagerWrapper.getConnectionTypeFromCapabilities(
+                                    capabilities);
+                } else {
+                    connectionType = mConnectivityManagerWrapper.getConnectionType(network);
+                }
                 runOnThread(
                         new Runnable() {
                             @Override
@@ -844,14 +314,22 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
                 Network network, NetworkCapabilities networkCapabilities) {
             try (TraceEvent e =
                     TraceEvent.scoped("NetworkChangeNotifierCallback::onCapabilitiesChanged")) {
-                if (ignoreConnectedNetwork(
-                        network, new NetworkCapabilitiesWrapper(networkCapabilities))) {
+                NetworkCapabilitiesWrapper capabilities =
+                        new NetworkCapabilitiesWrapper(networkCapabilities);
+                if (ignoreConnectedNetwork(network, capabilities)) {
                     return;
                 }
-                // A capabilities change may indicate the ConnectionType has changed,
-                // so forward the new ConnectionType along to observer.
-                final long netId = networkToNetId(network);
-                final int connectionType = mConnectivityManagerDelegate.getConnectionType(network);
+                // A capabilities change may indicate the ConnectionType has changed, so forward
+                // the new ConnectionType along to observer.
+                final long netId = network.getNetworkHandle();
+                @ConnectionType final int connectionType;
+                if (ConnectivityManagerWrapper.getDeriveConnectionTypeFromCapabilities()) {
+                    connectionType =
+                            ConnectivityManagerWrapper.getConnectionTypeFromCapabilities(
+                                    capabilities);
+                } else {
+                    connectionType = mConnectivityManagerWrapper.getConnectionType(network);
+                }
                 runOnThread(
                         new Runnable() {
                             @Override
@@ -866,11 +344,11 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
         public void onLosing(Network network, int maxMsToLive) {
             try (TraceEvent e = TraceEvent.scoped("NetworkChangeNotifierCallback::onLosing")) {
                 final NetworkCapabilitiesWrapper capabilities =
-                        mConnectivityManagerDelegate.getNetworkCapabilities(network);
+                        mConnectivityManagerWrapper.getNetworkCapabilities(network);
                 if (ignoreConnectedNetwork(network, capabilities)) {
                     return;
                 }
-                final long netId = networkToNetId(network);
+                final long netId = network.getNetworkHandle();
                 runOnThread(
                         new Runnable() {
                             @Override
@@ -891,7 +369,7 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
                         new Runnable() {
                             @Override
                             public void run() {
-                                mObserver.onNetworkDisconnect(networkToNetId(network));
+                                mObserver.onNetworkDisconnect(network.getNetworkHandle());
                             }
                         });
                 // If the VPN is going away, inform observer that other networks that were
@@ -901,7 +379,7 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
                     assert network.equals(mVpnInPlace);
                     mVpnInPlace = null;
                     for (Network newNetwork :
-                            getAllNetworksFiltered(mConnectivityManagerDelegate, network)) {
+                            getAllNetworksFiltered(mConnectivityManagerWrapper, network)) {
                         onAvailable(newNetwork);
                     }
                     updateCurrentNetworkState();
@@ -946,6 +424,13 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
             mNotifier = notifier;
         }
 
+        /** Returns true if callback registration failed. */
+        protected final boolean isRegistrationFailed() {
+            if (mNotifier == null) return false;
+            return mNotifier.registerDefaultNetworkCallbackFailed()
+                    || mNotifier.registerNetworkCallbackFailed();
+        }
+
         protected abstract void destroy();
     }
 
@@ -961,20 +446,16 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
     private final Observer mObserver;
     private final RegistrationPolicy mRegistrationPolicy;
     // Starting with Android Pie, used to detect changes in default network.
-    private @Nullable NetworkCallback mDefaultNetworkCallback;
+    // mDefaultNetworkCallback and mConnectivityManagerWrapper are only non-final for testing.
+    private ConnectivityManager.@Nullable NetworkCallback mDefaultNetworkCallback;
+    private ConnectivityManagerWrapper mConnectivityManagerWrapper;
 
-    // mConnectivityManagerDelegates and mWifiManagerDelegate are only non-final for testing.
-    private ConnectivityManagerDelegate mConnectivityManagerDelegate;
-
-    private @Nullable WifiManagerDelegate mWifiManagerDelegate;
-
-    // mNetworkCallback and mNetworkRequest are only non-null in Android L and above.
-    // mNetworkCallback will be null if ConnectivityManager.registerNetworkCallback() ever fails.
-    private @Nullable MyNetworkCallback mNetworkCallback;
+    // mNetworkCallback and mNetworkRequest are used in Android L and above.
+    private final @Nullable MyNetworkCallback mNetworkCallback;
     private final NetworkRequest mNetworkRequest;
     private boolean mRegistered;
 
-    private NetworkState mNetworkState;
+    private ConnectivityManagerWrapper.NetworkState mNetworkState;
 
     // When a BroadcastReceiver is registered for a sticky broadcast that has been sent out at
     // least once, onReceive() will immediately be called. mIgnoreNextBroadcast is set to true
@@ -990,9 +471,73 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
     // been updated to the current device state, so no signals are necessary. This is simply an
     // optimization to avoid useless work.
     private boolean mShouldSignalObserver;
-    // Indicates if ConnectivityManager.registerNetworkRequest() ever failed. When true, no
-    // network-specific callbacks (e.g. Observer.onNetwork*() ) will be issued.
+    // True if network callback is currently registered with ConnectivityManager.
+    private boolean mNetworkCallbackRegistered;
+    // True if default network callback is currently registered with ConnectivityManager.
+    private boolean mDefaultNetworkCallbackRegistered;
+    // True if default network callback registration failed due to an exception.
+    // Kept across unregister() so self-healing or re-registration knows to recover.
+    private boolean mRegisterDefaultNetworkCallbackFailed;
+    // True if network callback registration failed due to an exception.
+    // Kept across unregister() so self-healing or re-registration knows to recover.
     private boolean mRegisterNetworkCallbackFailed;
+
+    // Keep in sync with NetworkCallbackRegisterResult in
+    // tools/metrics/histograms/metadata/net/enums.xml.
+    @IntDef({
+        RegisterResult.SUCCESS_INITIAL,
+        RegisterResult.SUCCESS_INITIAL_SECURITY_RETRY,
+        RegisterResult.SUCCESS_SELF_HEAL,
+        RegisterResult.SUCCESS_SELF_HEAL_SECURITY_RETRY,
+        RegisterResult.FAILURE_SECURITY_EXCEPTION,
+        RegisterResult.FAILURE_TOO_MANY_REQUESTS,
+        RegisterResult.FAILURE_ILLEGAL_ARGUMENT,
+        RegisterResult.FAILURE_OTHER_RUNTIME_EXCEPTION,
+    })
+    @Retention(RetentionPolicy.SOURCE)
+    public @interface RegisterResult {
+        int SUCCESS_INITIAL = 0;
+        int SUCCESS_INITIAL_SECURITY_RETRY = 1;
+        int SUCCESS_SELF_HEAL = 2;
+        int SUCCESS_SELF_HEAL_SECURITY_RETRY = 3;
+        int FAILURE_SECURITY_EXCEPTION = 4;
+        int FAILURE_TOO_MANY_REQUESTS = 5;
+        int FAILURE_ILLEGAL_ARGUMENT = 6;
+        int FAILURE_OTHER_RUNTIME_EXCEPTION = 7;
+        int COUNT = 8;
+    }
+
+    // Keep in sync with NetworkCallbackRegistrationException in
+    // tools/metrics/histograms/metadata/net/enums.xml.
+    @IntDef({
+        RegistrationExceptionCategory.SECURITY_EXCEPTION,
+        RegistrationExceptionCategory.TOO_MANY_REQUESTS_EXCEPTION,
+        RegistrationExceptionCategory.ILLEGAL_ARGUMENT_EXCEPTION,
+        RegistrationExceptionCategory.ILLEGAL_STATE_EXCEPTION,
+        RegistrationExceptionCategory.OTHER_RUNTIME_EXCEPTION,
+    })
+    @Retention(RetentionPolicy.SOURCE)
+    public @interface RegistrationExceptionCategory {
+        int SECURITY_EXCEPTION = 0;
+        int TOO_MANY_REQUESTS_EXCEPTION = 1;
+        int ILLEGAL_ARGUMENT_EXCEPTION = 2;
+        int ILLEGAL_STATE_EXCEPTION = 3;
+        int OTHER_RUNTIME_EXCEPTION = 4;
+        int COUNT = 5;
+    }
+
+    // Keep in sync with NetworkCallbackSelfHealResult in
+    // tools/metrics/histograms/metadata/net/enums.xml.
+    @IntDef({
+        SelfHealResult.RECOVERED,
+        SelfHealResult.FAILED,
+    })
+    @Retention(RetentionPolicy.SOURCE)
+    public @interface SelfHealResult {
+        int RECOVERED = 0;
+        int FAILED = 1;
+        int COUNT = 2;
+    }
 
     /** Observer interface by which observer is notified of network changes. */
     public interface Observer {
@@ -1052,12 +597,8 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
             mLooper = myLooper;
             mHandler = new Handler(myLooper);
             mObserver = observer;
-            mConnectivityManagerDelegate =
-                    new ConnectivityManagerDelegate(ContextUtils.getApplicationContext());
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-                mWifiManagerDelegate =
-                        new WifiManagerDelegate(ContextUtils.getApplicationContext());
-            }
+            mConnectivityManagerWrapper =
+                    new ConnectivityManagerWrapper(ContextUtils.getApplicationContext());
             mNetworkCallback = new MyNetworkCallback();
             mNetworkRequest =
                     new NetworkRequest.Builder()
@@ -1066,19 +607,7 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
                             .removeCapability(NET_CAPABILITY_NOT_VPN)
                             .build();
 
-            // Use AndroidRDefaultNetworkCallback to fix Android R issue crbug.com/1120144.
-            // This NetworkCallback could be used on O+ (where onCapabilitiesChanged and
-            // onLinkProperties callbacks are guaranteed to be called after onAvailable)
-            // but is only necessary on Android R+.  For now it's only used on R+ to reduce
-            // churn.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                mDefaultNetworkCallback = new AndroidRDefaultNetworkCallback();
-            } else {
-                mDefaultNetworkCallback =
-                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
-                                ? new DefaultNetworkCallback()
-                                : null;
-            }
+            mDefaultNetworkCallback = createDefaultNetworkCallback();
             updateCurrentNetworkState();
             mIntentFilter = new NetworkConnectivityIntentFilter();
             mIgnoreNextBroadcast = false;
@@ -1113,18 +642,18 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
         }
     }
 
-    /** Allows overriding the ConnectivityManagerDelegate for tests. */
-    void setConnectivityManagerDelegateForTests(ConnectivityManagerDelegate delegate) {
-        var oldValue = mConnectivityManagerDelegate;
-        mConnectivityManagerDelegate = delegate;
-        ResettersForTesting.register(() -> mConnectivityManagerDelegate = oldValue);
+    /** Allows overriding the ConnectivityManagerWrapper for tests. */
+    void setConnectivityManagerWrapperForTests(ConnectivityManagerWrapper wrapper) {
+        var oldValue = mConnectivityManagerWrapper;
+        mConnectivityManagerWrapper = wrapper;
+        ResettersForTesting.register(() -> mConnectivityManagerWrapper = oldValue);
     }
 
-    /** Allows overriding the WifiManagerDelegate for tests. */
-    void setWifiManagerDelegateForTests(WifiManagerDelegate delegate) {
-        var oldValue = mWifiManagerDelegate;
-        mWifiManagerDelegate = delegate;
-        ResettersForTesting.register(() -> mWifiManagerDelegate = oldValue);
+    /** Simulates pre-Android 28 (where default network callback is null) for tests. */
+    void simulatePreAndroid28ForTesting() {
+        var oldValue = mDefaultNetworkCallback;
+        mDefaultNetworkCallback = null;
+        ResettersForTesting.register(() -> mDefaultNetworkCallback = oldValue);
     }
 
     @VisibleForTesting
@@ -1151,8 +680,8 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
             if (mRegistered) {
                 // Even when registered previously, Android may not send callbacks about change of
                 // network state when the device screen is turned on from off. Get the most
-                // up-to-date
-                // network state. See https://crbug.com/1007998 for more details.
+                // up-to-date network state. See https://crbug.com/1007998 for more details.
+                retryFailedRegistrations();
                 connectionTypeChanged();
                 return;
             }
@@ -1160,24 +689,14 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
             if (mShouldSignalObserver) {
                 connectionTypeChanged();
             }
-            if (mDefaultNetworkCallback != null) {
-                try {
-                    mConnectivityManagerDelegate.registerDefaultNetworkCallback(
-                            mDefaultNetworkCallback, mHandler);
-                } catch (RuntimeException e) {
-                    // If registering a default network callback failed, fallback to
-                    // listening for CONNECTIVITY_ACTION broadcast.
-                    mDefaultNetworkCallback = null;
-                }
-            }
-            if (mDefaultNetworkCallback == null) {
+            mDefaultNetworkCallbackRegistered =
+                    registerDefaultNetworkCallback(/* isFocusRetry= */ false);
+            if (!mDefaultNetworkCallbackRegistered) {
                 // When registering for a sticky broadcast, like CONNECTIVITY_ACTION, if
                 // registerReceiver returns non-null, it means the broadcast was previously issued
-                // and
-                // onReceive() will be immediately called with this previous Intent. Since this
-                // initial
-                // callback doesn't actually indicate a network change, we can ignore it by setting
-                // mIgnoreNextBroadcast.
+                // and onReceive() will be immediately called with this previous Intent. Since this
+                // initial callback doesn't actually indicate a network change, we can ignore it by
+                // setting mIgnoreNextBroadcast.
                 mIgnoreNextBroadcast =
                         ContextUtils.registerProtectedBroadcastReceiver(
                                         ContextUtils.getApplicationContext(), this, mIntentFilter)
@@ -1185,37 +704,24 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
             }
             mRegistered = true;
 
-            if (mNetworkCallback != null) {
-                mNetworkCallback.initializeVpnInPlace();
-                try {
-                    mConnectivityManagerDelegate.registerNetworkCallback(
-                            mNetworkRequest, mNetworkCallback, mHandler);
-                } catch (RuntimeException e) {
-                    mRegisterNetworkCallbackFailed = true;
-                    // If Android thinks this app has used up all available NetworkRequests, don't
-                    // bother trying to register any more callbacks as Android will still think
-                    // all available NetworkRequests are used up and fail again needlessly.
-                    // Also don't bother unregistering as this call didn't actually register.
-                    // See crbug.com/791025 for more info.
-                    mNetworkCallback = null;
-                }
-                if (!mRegisterNetworkCallbackFailed && mShouldSignalObserver) {
-                    // registerNetworkCallback() will rematch the NetworkRequest
-                    // against active networks, so a cached list of active networks
-                    // will be repopulated immediately after this. However we need to
-                    // purge any cached networks as they may have been disconnected
-                    // while mNetworkCallback was unregistered.
-                    final Network[] networks =
-                            getAllNetworksFiltered(mConnectivityManagerDelegate, null);
-                    // Convert Networks to NetIDs.
-                    final long[] netIds = new long[networks.length];
-                    for (int i = 0; i < networks.length; i++) {
-                        netIds[i] = networkToNetId(networks[i]);
-                    }
-                    mObserver.purgeActiveNetworkList(netIds);
-                }
-            }
+            mNetworkCallbackRegistered = registerNetworkCallback(/* isFocusRetry= */ false);
         }
+    }
+
+    private void purgeActiveNetworkList() {
+        if (!mShouldSignalObserver) return;
+        // registerNetworkCallback() will rematch the NetworkRequest
+        // against active networks, so a cached list of active networks
+        // will be repopulated immediately after this. However we need to
+        // purge any cached networks as they may have been disconnected
+        // while mNetworkCallback was unregistered.
+        final Network[] networks = getAllNetworksFiltered(mConnectivityManagerWrapper, null);
+        // Convert Networks to NetIDs.
+        final long[] netIds = new long[networks.length];
+        for (int i = 0; i < networks.length; i++) {
+            netIds[i] = networks[i].getNetworkHandle();
+        }
+        mObserver.purgeActiveNetworkList(netIds);
     }
 
     /** Unregisters a BroadcastReceiver in the given context. */
@@ -1223,13 +729,206 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
         assertOnThread();
         if (!mRegistered) return;
         mRegistered = false;
-        if (mNetworkCallback != null) {
-            mConnectivityManagerDelegate.unregisterNetworkCallback(mNetworkCallback);
+        if (mNetworkCallbackRegistered) {
+            mConnectivityManagerWrapper.unregisterNetworkCallback(assumeNonNull(mNetworkCallback));
+            mNetworkCallbackRegistered = false;
         }
-        if (mDefaultNetworkCallback != null) {
-            mConnectivityManagerDelegate.unregisterNetworkCallback(mDefaultNetworkCallback);
+        if (mDefaultNetworkCallbackRegistered) {
+            mConnectivityManagerWrapper.unregisterNetworkCallback(
+                    assumeNonNull(mDefaultNetworkCallback));
+            mDefaultNetworkCallbackRegistered = false;
         } else {
             ContextUtils.getApplicationContext().unregisterReceiver(this);
+        }
+    }
+
+    private ConnectivityManager.@Nullable NetworkCallback createDefaultNetworkCallback() {
+        // Use AndroidRDefaultNetworkCallback to fix Android R issue crbug.com/1120144.
+        // This NetworkCallback could be used on O+ (where onCapabilitiesChanged and
+        // onLinkProperties callbacks are guaranteed to be called after onAvailable)
+        // but is only necessary on Android R+.  For now it's only used on R+ to reduce
+        // churn.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return new AndroidRDefaultNetworkCallback();
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return new DefaultNetworkCallback();
+        }
+        return null;
+    }
+
+    // ConnectivityManager.TooManyRequestsException was added in API 30 (Android R).
+    // Prior to R, or on certain OEM ROMs, it is thrown as a generic RuntimeException
+    // with "used up all available NetworkRequests".
+    private static boolean isTooManyRequestsException(RuntimeException e) {
+        if (e.getClass().getSimpleName().equals("TooManyRequestsException")) {
+            return true;
+        }
+        String msg = e.getMessage();
+        if (msg != null && msg.contains("used up all available NetworkRequests")) {
+            return true;
+        }
+        return false;
+    }
+
+    private static void recordRegistrationException(RuntimeException e) {
+        int category;
+        if (e instanceof SecurityException) {
+            category = RegistrationExceptionCategory.SECURITY_EXCEPTION;
+        } else if (isTooManyRequestsException(e)) {
+            category = RegistrationExceptionCategory.TOO_MANY_REQUESTS_EXCEPTION;
+        } else if (e instanceof IllegalArgumentException) {
+            category = RegistrationExceptionCategory.ILLEGAL_ARGUMENT_EXCEPTION;
+        } else if (e instanceof IllegalStateException) {
+            category = RegistrationExceptionCategory.ILLEGAL_STATE_EXCEPTION;
+        } else {
+            category = RegistrationExceptionCategory.OTHER_RUNTIME_EXCEPTION;
+        }
+        RecordHistogram.recordEnumeratedHistogram(
+                "Net.Android.NetworkChangeNotifier.RegistrationException",
+                category,
+                RegistrationExceptionCategory.COUNT);
+    }
+
+    private static @RegisterResult int getSuccessResult(boolean isFocusRetry, int attemptIndex) {
+        if (isFocusRetry) {
+            return attemptIndex == 0
+                    ? RegisterResult.SUCCESS_SELF_HEAL
+                    : RegisterResult.SUCCESS_SELF_HEAL_SECURITY_RETRY;
+        }
+        return attemptIndex == 0
+                ? RegisterResult.SUCCESS_INITIAL
+                : RegisterResult.SUCCESS_INITIAL_SECURITY_RETRY;
+    }
+
+    private static @RegisterResult int getFailureResult(RuntimeException e) {
+        if (e instanceof SecurityException) {
+            return RegisterResult.FAILURE_SECURITY_EXCEPTION;
+        } else if (isTooManyRequestsException(e)) {
+            return RegisterResult.FAILURE_TOO_MANY_REQUESTS;
+        } else if (e instanceof IllegalArgumentException) {
+            return RegisterResult.FAILURE_ILLEGAL_ARGUMENT;
+        }
+        return RegisterResult.FAILURE_OTHER_RUNTIME_EXCEPTION;
+    }
+
+    private static void recordRegistrationFailure(
+            String histogramName, RuntimeException finalException) {
+        RecordHistogram.recordEnumeratedHistogram(
+                histogramName, getFailureResult(finalException), RegisterResult.COUNT);
+        recordRegistrationException(finalException);
+    }
+
+    /** Registers default network callback. Returns true on success, false on failure. */
+    private boolean registerDefaultNetworkCallback(boolean isFocusRetry) {
+        if (mDefaultNetworkCallback == null) {
+            mRegisterDefaultNetworkCallbackFailed = false;
+            return false;
+        }
+        // Retry once immediately to recover from transient SecurityExceptions caused by
+        // asynchronous UID network permission updates (e.g. waking from Doze).
+        RuntimeException finalException = null;
+        for (int i = 0; i < 2; i++) {
+            try {
+                mConnectivityManagerWrapper.registerDefaultNetworkCallback(
+                        assumeNonNull(mDefaultNetworkCallback), mHandler);
+                RecordHistogram.recordEnumeratedHistogram(
+                        "Net.Android.NetworkChangeNotifier.RegisterDefaultNetworkCallbackResult",
+                        getSuccessResult(isFocusRetry, i),
+                        RegisterResult.COUNT);
+                mRegisterDefaultNetworkCallbackFailed = false;
+                return true;
+            } catch (SecurityException se) {
+                finalException = se;
+                if (i == 0) {
+                    Log.w(TAG, "Failed to register default network callback, retrying once", se);
+                    continue;
+                }
+                Log.w(TAG, "Retry failed to register default network callback", se);
+            } catch (RuntimeException e) {
+                finalException = e;
+                Log.w(TAG, "Failed to register default network callback", e);
+            }
+            break;
+        }
+        mRegisterDefaultNetworkCallbackFailed = true;
+        recordRegistrationFailure(
+                "Net.Android.NetworkChangeNotifier.RegisterDefaultNetworkCallbackResult",
+                assumeNonNull(finalException));
+        return false;
+    }
+
+    /**
+     * Registers network callback with VPN initialization and active list purge. Returns true on
+     * success, false on failure.
+     */
+    private boolean registerNetworkCallback(boolean isFocusRetry) {
+        if (mNetworkCallback == null) {
+            mRegisterNetworkCallbackFailed = false;
+            return false;
+        }
+        mNetworkCallback.initializeVpnInPlace();
+        // Retry once immediately to recover from transient SecurityExceptions caused by
+        // asynchronous UID network permission updates (e.g. waking from Doze).
+        boolean registered = false;
+        RuntimeException finalException = null;
+        for (int i = 0; i < 2; i++) {
+            try {
+                mConnectivityManagerWrapper.registerNetworkCallback(
+                        mNetworkRequest, assumeNonNull(mNetworkCallback), mHandler);
+                RecordHistogram.recordEnumeratedHistogram(
+                        "Net.Android.NetworkChangeNotifier.RegisterNetworkCallbackResult",
+                        getSuccessResult(isFocusRetry, i),
+                        RegisterResult.COUNT);
+                mRegisterNetworkCallbackFailed = false;
+                registered = true;
+                break;
+            } catch (SecurityException se) {
+                finalException = se;
+                if (i == 0) {
+                    Log.w(TAG, "Failed to register network callback, retrying once", se);
+                    continue;
+                }
+                Log.w(TAG, "Retry failed to register network callback", se);
+            } catch (RuntimeException e) {
+                finalException = e;
+                Log.w(TAG, "Failed to register network callback", e);
+            }
+            break;
+        }
+        if (!registered) {
+            mRegisterNetworkCallbackFailed = true;
+            recordRegistrationFailure(
+                    "Net.Android.NetworkChangeNotifier.RegisterNetworkCallbackResult",
+                    assumeNonNull(finalException));
+            return false;
+        }
+        purgeActiveNetworkList();
+        return true;
+    }
+
+    /** Retries callback registration if it failed previously due to Doze SecurityException. */
+    private void retryFailedRegistrations() {
+        if (registerDefaultNetworkCallbackFailed()) {
+            mDefaultNetworkCallbackRegistered =
+                    registerDefaultNetworkCallback(/* isFocusRetry= */ true);
+            if (mDefaultNetworkCallbackRegistered) {
+                // Unregister the fallback BroadcastReceiver since the preferred
+                // default network callback is now active.
+                ContextUtils.getApplicationContext().unregisterReceiver(this);
+            }
+            RecordHistogram.recordEnumeratedHistogram(
+                    "Net.Android.NetworkChangeNotifier.SelfHealDefaultNetworkResult",
+                    mDefaultNetworkCallbackRegistered
+                            ? SelfHealResult.RECOVERED
+                            : SelfHealResult.FAILED,
+                    SelfHealResult.COUNT);
+        }
+        if (registerNetworkCallbackFailed()) {
+            mNetworkCallbackRegistered = registerNetworkCallback(/* isFocusRetry= */ true);
+            RecordHistogram.recordEnumeratedHistogram(
+                    "Net.Android.NetworkChangeNotifier.SelfHealNetworkResult",
+                    mNetworkCallbackRegistered ? SelfHealResult.RECOVERED : SelfHealResult.FAILED,
+                    SelfHealResult.COUNT);
         }
     }
 
@@ -1243,11 +942,11 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
         try (ScopedSysTraceEvent event =
                 ScopedSysTraceEvent.scoped(
                         "NetworkChangeNotifierAutoDetect.updateCurrentNetworkState")) {
-            mNetworkState = mConnectivityManagerDelegate.getNetworkState(mWifiManagerDelegate);
+            mNetworkState = mConnectivityManagerWrapper.getNetworkState();
         }
     }
 
-    public NetworkState getCurrentNetworkState() {
+    public ConnectivityManagerWrapper.NetworkState getCurrentNetworkState() {
         try (ScopedSysTraceEvent event =
                 ScopedSysTraceEvent.scoped(
                         "NetworkChangeNotifierAutoDetect.getCurrentNetworkState")) {
@@ -1257,12 +956,13 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
 
     /**
      * Returns all connected networks that are useful and accessible to Chrome.
+     *
      * @param ignoreNetwork ignore this network as if it is not connected.
      */
-    private static Network[] getAllNetworksFiltered(
-            ConnectivityManagerDelegate connectivityManagerDelegate,
+    static Network[] getAllNetworksFiltered(
+            ConnectivityManagerWrapper connectivityManagerWrapper,
             @Nullable Network ignoreNetwork) {
-        Network[] networks = connectivityManagerDelegate.getAllNetworksUnfiltered();
+        Network[] networks = connectivityManagerWrapper.getAllNetworksUnfiltered();
         // Whittle down |networks| into just the list of networks useful to us.
         int filteredIndex = 0;
         for (Network network : networks) {
@@ -1270,13 +970,13 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
                 continue;
             }
             final NetworkCapabilitiesWrapper capabilities =
-                    connectivityManagerDelegate.getNetworkCapabilities(network);
+                    connectivityManagerWrapper.getNetworkCapabilities(network);
             if (capabilities == null || !capabilities.hasCapability(NET_CAPABILITY_INTERNET)) {
                 continue;
             }
             if (capabilities.hasTransport(TRANSPORT_VPN)) {
                 // If we can access the VPN then...
-                if (connectivityManagerDelegate.vpnAccessible(network)) {
+                if (connectivityManagerWrapper.vpnAccessible(network)) {
                     // ...we cannot access any other network, so return just the VPN.
                     return new Network[] {network};
                 } else {
@@ -1291,7 +991,7 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
 
     /** Returns all connected networks that are useful and accessible to Chrome. */
     public Network[] getNetworksForTesting() {
-        return getAllNetworksFiltered(mConnectivityManagerDelegate, null);
+        return getAllNetworksFiltered(mConnectivityManagerWrapper, null);
     }
 
     /**
@@ -1305,12 +1005,12 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
     public long[] getNetworksAndTypes() {
         try (ScopedSysTraceEvent event =
                 ScopedSysTraceEvent.scoped("NetworkChangeNotifierAutoDetect.getNetworksAndTypes")) {
-            final Network[] networks = getAllNetworksFiltered(mConnectivityManagerDelegate, null);
+            final Network[] networks = getAllNetworksFiltered(mConnectivityManagerWrapper, null);
             final long[] networksAndTypes = new long[networks.length * 2];
             int index = 0;
             for (Network network : networks) {
-                networksAndTypes[index++] = networkToNetId(network);
-                networksAndTypes[index++] = mConnectivityManagerDelegate.getConnectionType(network);
+                networksAndTypes[index++] = network.getNetworkHandle();
+                networksAndTypes[index++] = mConnectivityManagerWrapper.getConnectionType(network);
             }
             return networksAndTypes;
         }
@@ -1322,70 +1022,37 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
      * Returns null when not implemented.
      */
     public @Nullable Network getDefaultNetwork() {
-        return mConnectivityManagerDelegate.getDefaultNetwork();
+        return mConnectivityManagerWrapper.getDefaultNetwork();
     }
 
     /**
-     * Returns NetID of device's current default connected network used for
-     * communication.
-     * Returns NetId.INVALID when not implemented.
+     * Returns NetID of device's current default connected network used for communication. Returns
+     * NetId.INVALID when not implemented.
      */
     public long getDefaultNetId() {
         Network network = getDefaultNetwork();
-        return network == null ? NetId.INVALID : networkToNetId(network);
+        return network == null ? NetId.INVALID : network.getNetworkHandle();
+    }
+
+    /**
+     * Returns {@code true} if default NetworkCallback failed to register, indicating that default
+     * network changes will not be issued. On Android < 28 (Pie), mDefaultNetworkCallback is null by
+     * design (fallback BroadcastReceiver is used), so registration is not considered failed. This
+     * failure flag is only cleared when registration subsequently succeeds and is NOT cleared when
+     * unregister() is called on backgrounding.
+     */
+    public boolean registerDefaultNetworkCallbackFailed() {
+        return mDefaultNetworkCallback != null && mRegisterDefaultNetworkCallbackFailed;
     }
 
     /**
      * Returns {@code true} if NetworkCallback failed to register, indicating that network-specific
-     * callbacks will not be issued.
+     * callbacks will not be issued. On Android < 21 (Lollipop), mNetworkCallback is null by design,
+     * so registration is not considered failed. This failure flag is only cleared when registration
+     * subsequently succeeds and is NOT cleared when unregister() is called on backgrounding.
      */
     public boolean registerNetworkCallbackFailed() {
-        return mRegisterNetworkCallbackFailed;
-    }
-
-    /** Returns the connection type for the given ConnectivityManager type and subtype. */
-    @ConnectionType
-    private static int convertToConnectionType(int type, int subtype) {
-        switch (type) {
-            case ConnectivityManager.TYPE_ETHERNET:
-                return ConnectionType.CONNECTION_ETHERNET;
-            case ConnectivityManager.TYPE_WIFI:
-                return ConnectionType.CONNECTION_WIFI;
-            case ConnectivityManager.TYPE_WIMAX:
-                return ConnectionType.CONNECTION_4G;
-            case ConnectivityManager.TYPE_BLUETOOTH:
-                return ConnectionType.CONNECTION_BLUETOOTH;
-            case ConnectivityManager.TYPE_MOBILE:
-            case ConnectivityManager.TYPE_MOBILE_DUN:
-            case ConnectivityManager.TYPE_MOBILE_HIPRI:
-                // Use information from TelephonyManager to classify the connection.
-                switch (subtype) {
-                    case TelephonyManager.NETWORK_TYPE_GPRS:
-                    case TelephonyManager.NETWORK_TYPE_EDGE:
-                    case TelephonyManager.NETWORK_TYPE_CDMA:
-                    case TelephonyManager.NETWORK_TYPE_1xRTT:
-                    case TelephonyManager.NETWORK_TYPE_IDEN:
-                        return ConnectionType.CONNECTION_2G;
-                    case TelephonyManager.NETWORK_TYPE_UMTS:
-                    case TelephonyManager.NETWORK_TYPE_EVDO_0:
-                    case TelephonyManager.NETWORK_TYPE_EVDO_A:
-                    case TelephonyManager.NETWORK_TYPE_HSDPA:
-                    case TelephonyManager.NETWORK_TYPE_HSUPA:
-                    case TelephonyManager.NETWORK_TYPE_HSPA:
-                    case TelephonyManager.NETWORK_TYPE_EVDO_B:
-                    case TelephonyManager.NETWORK_TYPE_EHRPD:
-                    case TelephonyManager.NETWORK_TYPE_HSPAP:
-                        return ConnectionType.CONNECTION_3G;
-                    case TelephonyManager.NETWORK_TYPE_LTE:
-                        return ConnectionType.CONNECTION_4G;
-                    case TelephonyManager.NETWORK_TYPE_NR:
-                        return ConnectionType.CONNECTION_5G;
-                    default:
-                        return ConnectionType.CONNECTION_UNKNOWN;
-                }
-            default:
-                return ConnectionType.CONNECTION_UNKNOWN;
-        }
+        return mNetworkCallback != null && mRegisterNetworkCallbackFailed;
     }
 
     // BroadcastReceiver
@@ -1408,14 +1075,13 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
         try (ScopedSysTraceEvent event =
                 ScopedSysTraceEvent.scoped(
                         "NetworkChangeNotifierAutoDetect.connectionTypeChanged")) {
-            connectionTypeChangedTo(
-                    mConnectivityManagerDelegate.getNetworkState(mWifiManagerDelegate));
+            connectionTypeChangedTo(mConnectivityManagerWrapper.getNetworkState());
         }
     }
 
-    private void connectionTypeChangedTo(NetworkState networkState) {
+    private void connectionTypeChangedTo(ConnectivityManagerWrapper.NetworkState networkState) {
         if (networkState.getConnectionType() != mNetworkState.getConnectionType()
-                || !networkState.getNetworkIdentifier().equals(mNetworkState.getNetworkIdentifier())
+                || networkState.getNetId() != mNetworkState.getNetId()
                 || networkState.isPrivateDnsActive() != mNetworkState.isPrivateDnsActive()
                 || !networkState
                         .getPrivateDnsServerName()
@@ -1435,23 +1101,6 @@ public class NetworkChangeNotifierAutoDetect extends BroadcastReceiver {
     private static class NetworkConnectivityIntentFilter extends IntentFilter {
         NetworkConnectivityIntentFilter() {
             addAction(ConnectivityManager.CONNECTIVITY_ACTION);
-        }
-    }
-
-    /**
-     * Extracts NetID of Network on Lollipop and NetworkHandle (which is munged NetID) on
-     * Marshmallow and newer releases. TODO(crbug.com/40283930): Rename networkToNetId to something
-     * meaningful and update javadoc comment.
-     */
-    public static long networkToNetId(Network network) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            return network.getNetworkHandle();
-        } else {
-            // NOTE(pauljensen): This depends on Android framework implementation details. These
-            // details cannot change because Lollipop is long since released.
-            // NetIDs are only 16-bit so use parseInt. This function returns a long because
-            // getNetworkHandle() returns a long.
-            return Integer.parseInt(network.toString());
         }
     }
 }

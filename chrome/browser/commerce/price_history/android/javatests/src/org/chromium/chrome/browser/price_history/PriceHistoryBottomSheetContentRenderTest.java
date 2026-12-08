@@ -37,7 +37,7 @@ import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.chrome.browser.commerce.ShoppingServiceFactory;
 import org.chromium.chrome.browser.price_insights.PriceInsightsBottomSheetCoordinator.PriceInsightsDelegate;
-import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.profiles.TestProfile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
@@ -64,19 +64,18 @@ public class PriceHistoryBottomSheetContentRenderTest {
     public static BaseActivityTestRule<BlankUiTestActivity> sActivityTestRule =
             new BaseActivityTestRule<>(BlankUiTestActivity.class);
 
-    private static Activity sActivity;
-
     @Rule
-    public RenderTestRule mRenderTestRule =
+    public final RenderTestRule mRenderTestRule =
             RenderTestRule.Builder.withPublicCorpus()
                     .setRevision(1)
                     .setBugComponent(UI_BROWSER_SHOPPING)
                     .build();
 
-    @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
+    @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
+
+    private final TestProfile mProfile = TestProfile.createRegular();
 
     @Mock private Tab mMockTab;
-    @Mock private Profile mMockProfile;
     @Mock private TabModelSelector mMockTabModelSelector;
     @Mock private PriceInsightsDelegate mMockPriceInsightsDelegate;
     @Mock private Callback<PropertyModel> mMockCallback;
@@ -118,30 +117,31 @@ public class PriceHistoryBottomSheetContentRenderTest {
 
     @BeforeClass
     public static void setupSuite() {
-        sActivity = sActivityTestRule.launchActivity(null);
+        sActivityTestRule.launchActivity(null);
     }
 
     @Before
     public void setUp() throws Exception {
-        doReturn(mMockProfile).when(mMockTab).getProfile();
+        doReturn(mProfile).when(mMockTab).getProfile();
         doReturn(PRODUCT_TITLE).when(mMockTab).getTitle();
         ShoppingServiceFactory.setShoppingServiceForTesting(mMockShoppingService);
         doReturn(true).when(mMockShoppingService).isPriceInsightsEligible();
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    mFakePriceHistoryChart = new TextView(sActivityTestRule.getActivity());
+                    Activity activity = sActivityTestRule.getActivity();
+                    mFakePriceHistoryChart = new TextView(activity);
                     mFakePriceHistoryChart.setText("Price history chart holder");
                     mFakePriceHistoryChart.setLayoutParams(
                             new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
                     mCoordinator =
                             new PriceHistoryBottomSheetContentCoordinator(
-                                    sActivity,
+                                    activity,
                                     () -> mMockTab,
                                     () -> mMockTabModelSelector,
                                     mMockPriceInsightsDelegate);
                     mContentView = mCoordinator.getContentViewForTesting();
-                    sActivity.setContentView(mContentView);
+                    activity.setContentView(mContentView);
                 });
     }
 

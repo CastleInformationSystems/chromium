@@ -4,19 +4,22 @@
 
 #include "components/autofill/core/browser/network/autofill_ai/private_pass_conversion_util.h"
 
+#include <optional>
 #include <string>
+#include <utility>
 
+#include "base/check_op.h"
+#include "base/memory/raw_ref.h"
 #include "base/notreached.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
-#include "base/time/time.h"
 #include "base/types/optional_ref.h"
-#include "components/autofill/core/browser/autofill_field.h"
 #include "components/autofill/core/browser/autofill_format_string.h"
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_instance.h"
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_type.h"
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_type_names.h"
+#include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/proto/autofill_ai_chrome_metadata.pb.h"
 #include "components/autofill/core/browser/proto/server.pb.h"
 #include "components/autofill/core/browser/webdata/autofill_ai/entity_sync_util.h"
@@ -73,7 +76,7 @@ class AttributeSetter {
       return std::nullopt;
     }
     // Note that for retrieving date components the app locale doesn't matter.
-    FieldType date_type = attribute->type().field_type();
+    std::optional<FieldType> date_type = attribute->type().field_type();
     std::u16string day = attribute->GetInfo(
         date_type, "", AutofillFormatString(u"D", FormatString_Type_DATE));
     std::u16string month = attribute->GetInfo(
@@ -182,7 +185,7 @@ PrivatePass EntityInstanceToPrivatePass(const EntityInstance& entity) {
   PrivatePass pass;
   pass.set_pass_id(entity.guid().value());
   *pass.mutable_client_data()->mutable_chrome_client_data() =
-      SerializeMetadata(entity);
+      SerializeMetadata(entity).SerializeAsString();
   switch (entity.type().name()) {
     case EntityTypeName::kPassport:
       *pass.mutable_passport() = EntityInstanceToPassport(entity);
@@ -204,6 +207,7 @@ PrivatePass EntityInstanceToPrivatePass(const EntityInstance& entity) {
     case EntityTypeName::kVehicle:
     case EntityTypeName::kFlightReservation:
     case EntityTypeName::kOrder:
+    case EntityTypeName::kShipment:
       NOTREACHED();
   }
   return pass;

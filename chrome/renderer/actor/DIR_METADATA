@@ -1,4 +1,2 @@
-team_email: "chrome-actor@google.com"
-buganizer: {
-  component_id: 1707859
-}
+mixins: "//components/actor/COMMON_METADATA"
+

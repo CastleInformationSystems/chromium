@@ -14,9 +14,11 @@
 #include "base/memory/ptr_util.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/notimplemented.h"
 #include "base/task/single_thread_task_runner.h"
 #include "build/build_config.h"
 #include "remoting/host/action_executor.h"
+#include "remoting/host/audio_injector.h"
 #include "remoting/host/base/desktop_environment_options.h"
 #include "remoting/host/base/screen_controls.h"
 #include "remoting/host/basic_desktop_environment.h"
@@ -119,6 +121,11 @@ std::string Me2MeDesktopEnvironment::GetCapabilities() const {
     capabilities += protocol::kRemoteWebAuthnCapability;
   }
 
+  if (AudioInjector::IsSupported()) {
+    capabilities += " ";
+    capabilities += protocol::kMicrophoneRemotingCapability;
+  }
+
 #if BUILDFLAG(IS_LINUX) && defined(REMOTING_USE_X11)
   capabilities += " ";
   capabilities += protocol::kMultiStreamCapability;
@@ -207,8 +214,10 @@ bool Me2MeDesktopEnvironment::InitializeSecurity(
   // function to be used here and in CurtainMode::ActivateCurtain().
   bool want_user_interface = getuid() != 0;
 #else
-  bool want_user_interface =
-      desktop_environment_options().enable_user_interface();
+  // TODO: crbug.com/499225384 - Re-enable this and extract the value from
+  // desktop_environment_options().enable_user_interface() after the network
+  // process has been split into low- and high-trust processes.
+  bool want_user_interface = true;
 #endif
 
   if (want_user_interface) {
@@ -217,11 +226,32 @@ bool Me2MeDesktopEnvironment::InitializeSecurity(
     local_input_monitor_->StartMonitoringForClientSession(
         client_session_control);
 
-    // Create the disconnect window.
+    // Create the disconnect window or privacy overlay.
 #if BUILDFLAG(IS_WIN)
+    if (desktop_environment_options().enable_privacy_overlay() &&
+        base::win::GetVersion() >= base::win::Version::WIN10_20H1) {
+      disconnect_window_ = HostWindow::CreatePrivacyOverlay(
+          interaction_strategy().CreateLocalInputMonitor());
+    } else {
+      if (desktop_environment_options().enable_privacy_overlay()) {
+        LOG(WARNING) << "Privacy overlay requires Windows 10 version 2004 "
+                        "(Build 19041) or later; falling back to standard "
+                        "disconnect window.";
+      }
+      disconnect_window_ = HostWindow::CreateAutoHidingDisconnectWindow(
+          interaction_strategy().CreateLocalInputMonitor());
+    }
+#elif BUILDFLAG(IS_MAC)
+    if (desktop_environment_options().enable_privacy_overlay()) {
+      // TODO(crbug.com/451238243): Hook up HostWindow::CreatePrivacyOverlay().
+      NOTIMPLEMENTED();
+    }
     disconnect_window_ = HostWindow::CreateAutoHidingDisconnectWindow(
         interaction_strategy().CreateLocalInputMonitor());
 #else
+    if (desktop_environment_options().enable_privacy_overlay()) {
+      NOTIMPLEMENTED();
+    }
     disconnect_window_ = HostWindow::CreateDisconnectWindow();
 #endif
     disconnect_window_ = std::make_unique<HostWindowProxy>(

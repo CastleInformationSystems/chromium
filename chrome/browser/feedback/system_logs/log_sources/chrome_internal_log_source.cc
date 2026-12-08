@@ -11,7 +11,9 @@
 #include <utility>
 #include <vector>
 
+#include "base/check_deref.h"
 #include "base/command_line.h"
+#include "base/debug/dump_without_crashing.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_string_value_serializer.h"
@@ -45,12 +47,13 @@
 #include "ui/display/types/display_constants.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
-#include "ash/public/ash_interfaces.h"
+#include "ash/constants/ash_login_pref_names.h"
+#include "ash/display/cros_display_config.h"
+#include "ash/shell.h"
 #include "base/i18n/time_formatting.h"
 #include "chrome/browser/ash/arc/arc_util.h"
 #include "chrome/browser/ash/arc/policy/arc_policy_bridge.h"
 #include "chrome/browser/ash/login/demo_mode/demo_session.h"
-#include "chrome/browser/ash/login/login_pref_names.h"
 #include "chrome/browser/metrics/chromeos_metrics_provider.h"
 #include "chrome/browser/metrics/enrollment_status.h"
 #include "chromeos/ash/components/dbus/spaced/spaced_client.h"
@@ -59,7 +62,20 @@
 #include "chromeos/ash/components/settings/cros_settings_names.h"
 #include "chromeos/ash/components/system/statistics_provider.h"
 #include "chromeos/version/version_loader.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
+#include "components/user_manager/user.h"
+#include "components/user_manager/user_manager.h"
 #include "third_party/icu/source/i18n/unicode/timezone.h"
+#else
+#include "base/base64.h"
+#include "base/feature_list.h"
+#include "components/variations/net/variations_command_line.h"
+#endif  // BUILDFLAG(IS_CHROMEOS)
+
+#if BUILDFLAG(IS_CHROMEOS) || \
+    (BUILDFLAG(IS_WIN) && BUILDFLAG(GOOGLE_CHROME_BRANDING))
+#include "base/strings/stringprintf.h"
 #endif
 
 #if BUILDFLAG(IS_WIN)
@@ -68,20 +84,13 @@
 #include "ui/base/win/hidden_window.h"
 
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
-#include "base/strings/stringprintf.h"
 #include "chrome/browser/google/google_update_win.h"
-#endif
-#endif
+#endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
+#endif  // BUILDFLAG(IS_WIN)
 
 #if BUILDFLAG(IS_MAC)
 #include "base/mac/mac_util.h"
 #include "chrome/browser/updater/updater.h"
-#endif
-
-#if !BUILDFLAG(IS_CHROMEOS)
-#include "base/base64.h"
-#include "base/feature_list.h"
-#include "components/variations/net/variations_command_line.h"
 #endif
 
 namespace system_logs {
@@ -143,15 +152,17 @@ constexpr char kCpuArch[] = "cpu_arch";
 #if BUILDFLAG(IS_CHROMEOS)
 
 std::string GetPrimaryAccountTypeString() {
-  DCHECK(user_manager::UserManager::Get());
-  const user_manager::User* primary_user =
-      user_manager::UserManager::Get()->GetPrimaryUser();
+  const auto* primary_session =
+      session_manager::SessionManager::Get()->GetPrimarySession();
 
   // In case we're on the login screen, we won't have a logged in user.
-  if (!primary_user)
+  if (!primary_session) {
     return "none";
+  }
 
-  switch (primary_user->GetType()) {
+  const user_manager::User* primary_user =
+      user_manager::UserManager::Get()->FindUser(primary_session->account_id());
+  switch (CHECK_DEREF(primary_user).GetType()) {
     case user_manager::UserType::kRegular:
       return "regular";
     case user_manager::UserType::kGuest:
@@ -184,24 +195,24 @@ std::string GetEnrollmentStatusString() {
   }
 }
 
-std::string GetDisplayInfoString(
-    const crosapi::mojom::DisplayUnitInfo& display_info) {
+std::string GetDisplayInfoString(const ash::DisplayUnitInfo& display_info) {
   std::string entry;
-  if (!display_info.name.empty())
+  if (!display_info.name.empty()) {
     base::StringAppendF(&entry, "%s : ", display_info.name.c_str());
-  if (!display_info.edid)
-    return entry;
-  const crosapi::mojom::Edid& edid = *display_info.edid;
-  if (!edid.manufacturer_id.empty()) {
-    base::StringAppendF(&entry, "Manufacturer: %s - ",
-                        edid.manufacturer_id.c_str());
   }
-  if (!edid.product_id.empty()) {
-    base::StringAppendF(&entry, "Product ID: %s - ", edid.product_id.c_str());
-  }
-  if (edid.year_of_manufacture != display::kInvalidYearOfManufacture) {
-    base::StringAppendF(&entry, "Year of Manufacture: %d",
-                        edid.year_of_manufacture);
+  if (display_info.edid.has_value()) {
+    const ash::Edid& edid = *display_info.edid;
+    if (!edid.manufacturer_id.empty()) {
+      base::StringAppendF(&entry, "Manufacturer: %s - ",
+                          edid.manufacturer_id.c_str());
+    }
+    if (!edid.product_id.empty()) {
+      base::StringAppendF(&entry, "Product ID: %s - ", edid.product_id.c_str());
+    }
+    if (edid.year_of_manufacture != display::kInvalidYearOfManufacture) {
+      base::StringAppendF(&entry, "Year of Manufacture: %d",
+                          edid.year_of_manufacture);
+    }
   }
   return entry;
 }
@@ -210,10 +221,10 @@ std::string GetDisplayInfoString(
 void PopulateEntriesAsync(std::unique_ptr<SystemLogsResponse> response,
                           SysLogsSourceCallback callback) {
   auto populate_entries = [](SystemLogsResponse* response) {
-    DCHECK(response);
+    CHECK(response, base::NotFatalUntil::M161);
 
     auto* stats = ash::system::StatisticsProvider::GetInstance();
-    DCHECK(stats);
+    CHECK(stats, base::NotFatalUntil::M161);
 
     // Get the HWID.
     std::optional<std::string_view> hwid =
@@ -278,25 +289,26 @@ void PopulateDiskSpaceLogsAsync(std::unique_ptr<SystemLogsResponse> response,
 }
 
 // Called from the main (UI) thread, invokes |callback| when complete.
-void PopulateMonitorInfoAsync(
-    crosapi::mojom::CrosDisplayConfigController* cros_display_config_ptr,
-    SystemLogsResponse* response,
-    base::OnceCallback<void()> callback) {
-  cros_display_config_ptr->GetDisplayUnitInfoList(
-      false /* single_unified */,
-      base::BindOnce(
-          [](SystemLogsResponse* response, base::OnceCallback<void()> callback,
-             std::vector<crosapi::mojom::DisplayUnitInfoPtr> info_list) {
-            std::string entry;
-            for (const crosapi::mojom::DisplayUnitInfoPtr& info : info_list) {
-              if (!entry.empty())
-                base::StringAppendF(&entry, "\n");
-              entry += GetDisplayInfoString(*info);
-            }
-            response->emplace(kMonitorInfoKey, entry);
-            std::move(callback).Run();
-          },
-          response, std::move(callback)));
+void PopulateMonitorInfoAsync(SystemLogsResponse* response,
+                              base::OnceCallback<void()> callback) {
+  if (ash::Shell::HasInstance()) {
+    std::vector<ash::DisplayUnitInfo> info_list =
+        ash::Shell::Get()->cros_display_config()->GetDisplayUnitInfoList(
+            /*single_unified=*/false);
+    std::string entry;
+    for (const auto& info : info_list) {
+      if (!entry.empty()) {
+        base::StringAppendF(&entry, "\n");
+      }
+      entry += GetDisplayInfoString(info);
+    }
+    response->emplace(kMonitorInfoKey, entry);
+    std::move(callback).Run();
+  } else {
+    // TODO(crbug.com/485123493): Remove once confirmed this does/doesn't
+    // happen.
+    base::debug::DumpWithoutCrashing();
+  }
 }
 
 void OnPopulateMonitorInfoAsync(std::unique_ptr<SystemLogsResponse> response,
@@ -408,28 +420,31 @@ void PopulateUsbKeyboardDetected(std::unique_ptr<SystemLogsResponse> response,
 }  // namespace
 
 ChromeInternalLogSource::ChromeInternalLogSource()
-    : SystemLogsSource("ChromeInternal") {
-#if BUILDFLAG(IS_CHROMEOS)
-  ash::BindCrosDisplayConfigController(
-      cros_display_config_.BindNewPipeAndPassReceiver());
-#endif  // BUILDFLAG(IS_CHROMEOS)
-}
+    : SystemLogsSource("ChromeInternal") {}
 
 ChromeInternalLogSource::~ChromeInternalLogSource() = default;
 
 void ChromeInternalLogSource::Fetch(SysLogsSourceCallback callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  DCHECK(!callback.is_null());
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
+  CHECK(!callback.is_null(), base::NotFatalUntil::M161);
 
   auto response = std::make_unique<SystemLogsResponse>();
   response->emplace(kChromeVersionTag, GetChromeVersionString());
 
 #if BUILDFLAG(IS_CHROMEOS)
+  // On ChromeOS, the kOsVersionTag information will be pulled in from the
+  // LSB_RELEASE. Add ChromeOS-specific information here.
   response->emplace(kChromeEnrollmentTag, GetEnrollmentStatusString());
+#elif BUILDFLAG(IS_MAC)
+  std::string os_version =
+      base::StrCat({base::SysInfo::OperatingSystemName(), ": ",
+                    base::SysInfo::OperatingSystemVersion(), " (",
+                    base::SysInfo::OperatingSystemBuildVersion(), ")"});
+  response->emplace(kOsVersionTag, os_version);
 #else
-  // On ChromeOS, this will be pulled in from the LSB_RELEASE.
-  std::string os_version = base::SysInfo::OperatingSystemName() + ": " +
-                           base::SysInfo::OperatingSystemVersion();
+  std::string os_version =
+      base::StrCat({base::SysInfo::OperatingSystemName(), ": ",
+                    base::SysInfo::OperatingSystemVersion()});
   response->emplace(kOsVersionTag, os_version);
 #endif
 
@@ -479,8 +494,10 @@ void ChromeInternalLogSource::Fetch(SysLogsSourceCallback callback) {
     PopulateArcPolicyStatus(response.get());
   }
   response->emplace(kAccountTypeKey, GetPrimaryAccountTypeString());
-  response->emplace(kDemoModeConfigKey, ash::DemoSession::DemoConfigToString(
-                                            ash::DemoSession::GetDemoConfig()));
+  response->emplace(
+      kDemoModeConfigKey,
+      ash::DemoSession::DemoConfigToString(ash::DemoSession::GetDemoConfig(
+          CHECK_DEREF(g_browser_process->local_state()))));
   response->emplace(
       kFailedKnowledgeFactorAttempts,
       base::NumberToString(ash::AuthEventsRecorder::Get()
@@ -493,9 +510,8 @@ void ChromeInternalLogSource::Fetch(SysLogsSourceCallback callback) {
   // Chain asynchronous fetchers: PopulateMonitorInfoAsync,
   // PopulateEntriesAsync, PopulateDiskSpaceAsync
   PopulateMonitorInfoAsync(
-      cros_display_config_.get(), response.get(),
-      base::BindOnce(&OnPopulateMonitorInfoAsync, std::move(response),
-                     std::move(callback)));
+      response.get(), base::BindOnce(&OnPopulateMonitorInfoAsync,
+                                     std::move(response), std::move(callback)));
 #elif BUILDFLAG(IS_WIN)
   // Fetch keyboard info then run callback. Keyboard info may require some
   // expensive WMI queries which should not run on the UI thread.
@@ -640,9 +656,12 @@ void ChromeInternalLogSource::PopulateOnboardingTime(
       profile->GetPrefs()->GetTime(ash::prefs::kOobeOnboardingTime);
   if (time.is_null())
     return;
+
+  base::Time::Exploded exploded;
+  time.UTCExplode(&exploded);
   response->emplace(kOnboardingTime,
-                    base::UnlocalizedTimeFormatWithPattern(
-                        time, "yyyy-MM-dd", icu::TimeZone::getGMT()));
+                    base::StringPrintf("%04d-%02d-%02d", exploded.year,
+                                       exploded.month, exploded.day_of_month));
 }
 
 #endif  // BUILDFLAG(IS_CHROMEOS)

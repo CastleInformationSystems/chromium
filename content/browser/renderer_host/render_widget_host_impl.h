@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -51,6 +52,7 @@
 #include "content/common/frame.mojom-forward.h"
 #include "content/common/input/synthetic_gesture.h"
 #include "content/common/input/synthetic_gesture_controller.h"
+#include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/render_process_host_observer.h"
 #include "content/public/browser/render_process_host_priority_client.h"
 #include "content/public/browser/render_widget_host.h"
@@ -61,6 +63,7 @@
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "services/viz/public/mojom/compositing/compositor_frame_sink.mojom-forward.h"
+#include "third_party/blink/public/common/page/content_to_visible_time_request.h"
 #include "third_party/blink/public/mojom/input/input_event_result.mojom-shared.h"
 #include "third_party/blink/public/mojom/input/input_handler.mojom.h"
 #include "third_party/blink/public/mojom/input/pointer_lock_context.mojom.h"
@@ -68,7 +71,6 @@
 #include "third_party/blink/public/mojom/manifest/display_mode.mojom.h"
 #include "third_party/blink/public/mojom/page/widget.mojom.h"
 #include "third_party/blink/public/mojom/widget/platform_widget.mojom.h"
-#include "third_party/blink/public/mojom/widget/record_content_to_visible_time_request.mojom-forward.h"
 #include "ui/base/dragdrop/mojom/drag_drop_types.mojom-forward.h"
 #include "ui/base/ime/text_input_mode.h"
 #include "ui/base/ime/text_input_type.h"
@@ -116,6 +118,7 @@ namespace content {
 class FrameTree;
 class MockRenderWidgetHost;
 class MockRenderWidgetHostImpl;
+class RenderFrameHost;
 class RenderWidgetHostFactory;
 class RenderWidgetHostOwnerDelegate;
 class SiteInstanceGroup;
@@ -188,7 +191,8 @@ class CONTENT_EXPORT RenderWidgetHostImpl
       RenderWidgetHostDelegate* delegate,
       base::SafeRef<SiteInstanceGroup> site_instance_group,
       int32_t routing_id,
-      bool hidden);
+      bool hidden,
+      GlobalRenderFrameHostId popup_creator_frame_id);
 
   RenderWidgetHostImpl(const RenderWidgetHostImpl&) = delete;
   RenderWidgetHostImpl& operator=(const RenderWidgetHostImpl&) = delete;
@@ -226,6 +230,8 @@ class CONTENT_EXPORT RenderWidgetHostImpl
     owner_delegate_ = owner_delegate;
   }
 
+  bool IsPinchToZoomEnabled() const;
+
   RenderWidgetHostOwnerDelegate* owner_delegate() { return owner_delegate_; }
 
   AgentSchedulingGroupHost& agent_scheduling_group() {
@@ -238,8 +244,29 @@ class CONTENT_EXPORT RenderWidgetHostImpl
 
   // RenderWidgetHost implementation.
   const viz::FrameSinkId& GetFrameSinkId() override;
+  std::optional<GlobalRenderFrameHostId> GetPopupCreatorFrameId()
+      const override;
+  void set_popup_creator_frame_id_for_testing(
+      std::optional<GlobalRenderFrameHostId> id) {
+    popup_creator_frame_id_ = id;
+  }
   void UpdateTextDirection(base::i18n::TextDirection direction) override;
   void NotifyTextDirection() override;
+  void SetExternallySourcedComposition(
+      const std::u16string& text,
+      const std::vector<ui::ImeTextSpan>& ime_text_spans,
+      const gfx::Range& replacement_range,
+      const GlobalDOMNodeId& target_dom_node_id,
+      base::OnceCallback<void(const gfx::Range&)> on_complete) override;
+  void CommitExternallySourcedComposition(
+      const std::u16string& text,
+      const gfx::Range& replacement_range,
+      const GlobalDOMNodeId& target_dom_node_id,
+      base::OnceClosure on_complete) override;
+  void PasteIntoNode(const std::u16string& text,
+                     const GlobalDOMNodeId& target_dom_node_id) override;
+  std::optional<std::u16string_view> GetTextPrecedingSelection(
+      const GlobalDOMNodeId& target_dom_node_id) override;
   void Focus() override;
   void Blur() override;
   void FlushForTesting() override;
@@ -250,7 +277,7 @@ class CONTENT_EXPORT RenderWidgetHostImpl
       const input::NativeWebKeyboardEvent& key_event) override;
   void ForwardGestureEvent(
       const blink::WebGestureEvent& gesture_event) override;
-  RenderProcessHost* GetProcess() override;
+  RenderProcessHost* GetProcess() const override;
   int GetRoutingID() final;
   RenderWidgetHostViewBase* GetView() override;
   const RenderWidgetHostViewBase* GetView() const override;
@@ -279,6 +306,11 @@ class CONTENT_EXPORT RenderWidgetHostImpl
   float GetDeviceScaleFactor() override;
   std::optional<cc::TouchAction> GetAllowedTouchAction() override;
   void WriteIntoTrace(perfetto::TracedValue context) override;
+
+  // blink::mojom::FrameWidgetHost:
+  void AutoscrollEnd() override;
+
+  // RenderWidgetHost:
   // |drop_data| must have been filtered. The embedder should call
   // FilterDropData before passing the drop data to RWHI.
   void DragTargetDragEnter(const DropData& drop_data,
@@ -321,6 +353,7 @@ class CONTENT_EXPORT RenderWidgetHostImpl
       const ui::mojom::MenuSourceType source_type) override;
   void InsertVisualStateCallback(VisualStateCallback callback) override;
   void SetHungRendererDelay(const base::TimeDelta& delay) override;
+  void SetReadyForInputCallbackForTesting(base::OnceClosure callback);
 
   // RenderProcessHostPriorityClient implementation.
   RenderProcessHostPriorityClient::Priority GetPriority() override;
@@ -394,18 +427,21 @@ class CONTENT_EXPORT RenderWidgetHostImpl
   bool IsInitializedAndNotDead() override;
   void OnInputEventPreDispatch(const blink::WebInputEvent& event) override;
   void OnInvalidInputEventSource() override;
-  void OnInputIgnored(const blink::WebInputEvent& event) override;
   input::StylusInterface* GetStylusInterface() override;
   void OnInputEventAckTimeout(base::TimeTicks ack_timeout_ts) override;
   void RendererIsResponsive() override;
   void DidOverscroll(blink::mojom::DidOverscrollParamsPtr params) override;
+  void OnInputRouterActive() override;
+
+  // Called when the InputRouter in the Viz process becomes active.
+  void OnVizInputRouterActive();
 
   // Update the stored set of visual properties for the renderer. If 'propagate'
   // is true, the new properties will be sent to the renderer process.
   bool UpdateVisualProperties(bool propagate);
 
   // Notification that the screen info has changed.
-  void NotifyScreenInfoChanged();
+  void NotifyScreenInfoChanged(bool ignore_ack = true);
 
   // Forces redraw in the renderer and when the update reaches the browser.
   // grabs snapshot from the compositor.
@@ -448,6 +484,10 @@ class CONTENT_EXPORT RenderWidgetHostImpl
           frame_widget_host,
       mojo::PendingAssociatedRemote<blink::mojom::FrameWidget> frame_widget);
 
+  // Bind to a non-associated pipe. Provided for MojoJS testing.
+  void BindFrameWidgetHostReceiver(
+      mojo::PendingReceiver<blink::mojom::FrameWidgetHost> receiver);
+
   // The Bind*Interfaces() methods are called before creating the renderer-side
   // Widget object, and RendererWidgetCreated() is called afterward. At that
   // point the bound mojo interfaces are connected to the renderer Widget. The
@@ -479,14 +519,14 @@ class CONTENT_EXPORT RenderWidgetHostImpl
   // Called to notify the RenderWidget that it has been hidden or restored from
   // having been hidden.
   void WasHidden();
-  void WasShown(blink::mojom::RecordContentToVisibleTimeRequestPtr
+  void WasShown(std::optional<blink::RecordContentToVisibleTimeRequest>
                     record_tab_switch_time_request);
 
   // Called to request the presentation time for the next frame or cancel any
   // requests when the RenderWidget's visibility state is not changing. If the
   // visibility state is changing call WasHidden or WasShown instead.
   void RequestSuccessfulPresentationTimeForNextFrame(
-      blink::mojom::RecordContentToVisibleTimeRequestPtr visible_time_request);
+      blink::RecordContentToVisibleTimeRequest visible_time_request);
   void CancelSuccessfulPresentationTimeRequest();
 
 #if BUILDFLAG(IS_ANDROID)
@@ -520,6 +560,12 @@ class CONTENT_EXPORT RenderWidgetHostImpl
   // it is possible in some edge cases that a view was requested to be focused
   // but it failed, thus HasFocus() returns false.
   bool is_focused() const { return is_focused_; }
+
+  // Sets and returns whether DevTools emulates focus for the renderer page.
+  void SetFocusEmulationEnabled(bool enabled) {
+    focus_emulation_enabled_ = enabled;
+  }
+  bool IsFocusEmulationEnabled() const { return focus_emulation_enabled_; }
 
   // Support for focus tracking on multi-FrameTree cases. This will notify all
   // descendants (including nested FrameTrees) to distribute a "page focus"
@@ -842,6 +888,7 @@ class CONTENT_EXPORT RenderWidgetHostImpl
 #endif  // BUILDFLAG(IS_WIN)
       ) override;
   bool IsAutoscrollInProgress() override;
+  void OnAutoscrollTargetResolved(bool success);
   void SetMouseCapture(bool capture) override;
   void SetAutoscrollSelectionActiveInMainFrame(
       bool autoscroll_selection) override;
@@ -917,6 +964,12 @@ class CONTENT_EXPORT RenderWidgetHostImpl
   // Marks all views in the frame tree as evicted.
   std::vector<viz::SurfaceId> CollectSurfaceIdsForEviction();
 
+  // Validates a renderer's attempt to notify user activation in a frame. It
+  // removes one expected user activation notification if available and returns
+  // true; otherwise, it returns false. See
+  // `AddExpectedUserActivationNotification()`.
+  bool RemoveExpectedUserActivationNotificationIfAvailable();
+
   const mojo::AssociatedRemote<blink::mojom::FrameWidget>&
   GetAssociatedFrameWidget();
 
@@ -939,6 +992,13 @@ class CONTENT_EXPORT RenderWidgetHostImpl
   widget_host_receiver_for_testing() {
     return blink_widget_host_receiver_;
   }
+
+  bool has_initial_frame_sink_for_testing() const {
+    return initial_frame_sink_pipes_ &&
+           initial_frame_sink_pipes_->receiver.is_valid();
+  }
+
+  bool is_hidden_for_testing() const { return is_hidden_; }
 
   std::optional<blink::VisualProperties> LastComputedVisualProperties() const;
 
@@ -970,13 +1030,25 @@ class CONTENT_EXPORT RenderWidgetHostImpl
       const std::optional<cc::BrowserControlsOffsetTagModifications>&
           offset_tag_modifications);
 
-  void StartDragging(blink::mojom::DragDataPtr drag_data,
-                     const url::Origin& source_origin,
+  void StartDragging(RenderFrameHost& source_rfh,
+                     blink::mojom::DragDataPtr drag_data,
                      blink::DragOperationsMask drag_operations_mask,
                      const SkBitmap& unsafe_bitmap,
                      const gfx::Vector2d& cursor_offset_in_dip,
                      const gfx::Rect& drag_obj_rect_in_dip,
                      blink::mojom::DragEventSourceInfoPtr event_info);
+
+#if BUILDFLAG(IS_ANDROID)
+  // On Android, drag and drop may need to request input back from Viz, so the
+  // actual drag and drop may be started asynchronously.
+  void AsyncStartDragging(WeakDocumentPtr source_document,
+                          blink::mojom::DragDataPtr drag_data,
+                          blink::DragOperationsMask drag_operations_mask,
+                          const SkBitmap& unsafe_bitmap,
+                          const gfx::Vector2d& cursor_offset_in_dip,
+                          const gfx::Rect& drag_obj_rect_in_dip,
+                          blink::mojom::DragEventSourceInfoPtr event_info);
+#endif
 
   // Notifies the widget that the viz::FrameSinkId assigned to it is now bound
   // to its renderer side widget. If the renderer issued a FrameSink request
@@ -1055,7 +1127,9 @@ class CONTENT_EXPORT RenderWidgetHostImpl
                        base::SafeRef<SiteInstanceGroup> site_instance_group,
                        int32_t routing_id,
                        bool hidden,
-                       bool renderer_initiated_creation);
+                       bool renderer_initiated_creation,
+                       std::optional<GlobalRenderFrameHostId>
+                           popup_creator_frame_id = std::nullopt);
   // ---------------------------------------------------------------------------
   // The following method is overridden by RenderViewHost to send upwards to
   // its delegate.
@@ -1077,6 +1151,22 @@ class CONTENT_EXPORT RenderWidgetHostImpl
  private:
   FRIEND_TEST_ALL_PREFIXES(FullscreenDetectionTest,
                            EncompassingDivNotFullscreen);
+  FRIEND_TEST_ALL_PREFIXES(NavigationControllerTest,
+                           VisuallyNonEmptyCompositorFrameRevertsPendingURL);
+  FRIEND_TEST_ALL_PREFIXES(
+      NavigationControllerTest,
+      VisuallyNonEmptyCompositorFrameAfterFailRevertsPendingURL);
+  FRIEND_TEST_ALL_PREFIXES(NavigationControllerTest,
+                           VisuallyNonEmptyCompositorFrameWithoutPendingEntry);
+  FRIEND_TEST_ALL_PREFIXES(NavigationControllerTest,
+                           VisuallyNonEmptyCompositorFrameAfterReportedAccess);
+  FRIEND_TEST_ALL_PREFIXES(
+      NavigationControllerTest,
+      VisuallyNonEmptyCompositorFrameAfterBrowserInitiatedAbort);
+  FRIEND_TEST_ALL_PREFIXES(NavigationControllerTest,
+                           VisuallyNonEmptyCompositorFrameWithFeatureDisabled);
+  FRIEND_TEST_ALL_PREFIXES(NavigationControllerTest,
+                           VisuallyNonEmptyCompositorFrameAfterCommitIsNoOp);
   FRIEND_TEST_ALL_PREFIXES(RenderWidgetHostTest,
                            DoNotAcceptPopupBoundsUntilScreenRectsAcked);
   FRIEND_TEST_ALL_PREFIXES(RenderWidgetHostTest,
@@ -1098,6 +1188,8 @@ class CONTENT_EXPORT RenderWidgetHostImpl
                            ScrollBubblingWithTouchMoveInjection);
   FRIEND_TEST_ALL_PREFIXES(RenderWidgetHostTest, EventDispatchPostDetach);
   FRIEND_TEST_ALL_PREFIXES(RenderWidgetHostTest, InputEventRWHLatencyComponent);
+  FRIEND_TEST_ALL_PREFIXES(RenderWidgetHostTest,
+                           ExpectedUserActivationNotification);
   FRIEND_TEST_ALL_PREFIXES(DevToolsAgentHostImplTest,
                            NoUnresponsiveDialogInInspectedContents);
   FRIEND_TEST_ALL_PREFIXES(RenderWidgetHostViewMacTest,
@@ -1122,6 +1214,16 @@ class CONTENT_EXPORT RenderWidgetHostImpl
   friend class RenderViewHostTester;
   friend class TestRenderViewHost;
 
+  struct InitialFrameSinkPipes {
+    InitialFrameSinkPipes();
+    ~InitialFrameSinkPipes();
+    InitialFrameSinkPipes(InitialFrameSinkPipes&&);
+    InitialFrameSinkPipes& operator=(InitialFrameSinkPipes&&);
+    mojo::PendingReceiver<viz::mojom::CompositorFrameSink> receiver;
+    mojo::PendingRemote<viz::mojom::CompositorFrameSinkClient> client;
+    mojo::PendingRemote<blink::mojom::RenderInputRouterClient> viz_rir_client;
+  };
+
   // Tell this object to destroy itself. If |also_delete| is specified, the
   // destructor is called as well.
   void Destroy(bool also_delete);
@@ -1143,7 +1245,8 @@ class CONTENT_EXPORT RenderWidgetHostImpl
   // IPC message handlers
   void OnClose();
   void OnUpdateScreenRectsAck();
-  void OnUpdateDragOperation(DragOperationCallback callback,
+  void OnUpdateDragOperation(uint64_t drag_target_session_id,
+                             DragOperationCallback callback,
                              ui::mojom::DragOperation current_op,
                              bool document_is_handling_drag);
 
@@ -1157,7 +1260,6 @@ class CONTENT_EXPORT RenderWidgetHostImpl
       blink::mojom::IntrinsicSizingInfoPtr sizing_info) override;
   void AutoscrollStart(const gfx::PointF& position) override;
   void AutoscrollFling(const gfx::Vector2dF& velocity) override;
-  void AutoscrollEnd() override;
 
   // When the RenderWidget is destroyed and recreated, this resets states in the
   // browser to match the clean start for the renderer side.
@@ -1195,6 +1297,10 @@ class CONTENT_EXPORT RenderWidgetHostImpl
 
   void OnSnapshotReceived(int snapshot_id, gfx::Image image);
 
+  // Completes all pending snapshots with an empty image. Used when the view
+  // they would be taken from goes away with the renderer.
+  void FailPendingSnapshots();
+
   // This is called after the renderer attempts to focus content eligible for
   // handwriting via mojom::blink::FrameWidget::OnStartStylusWriting. If content
   // eligible for stylus handwriting has focus, then `focus_result` will be set,
@@ -1221,6 +1327,7 @@ class CONTENT_EXPORT RenderWidgetHostImpl
 
   void SetupRenderInputRouter();
   void SetupInputRouter();
+  void MaybeNotifyReadyForInput();
 
   // Start intercepting system keyboard events.
   void LockKeyboard();
@@ -1244,6 +1351,61 @@ class CONTENT_EXPORT RenderWidgetHostImpl
   // Dispatch any buffered FrameSink requests from the renderer if the widget
   // has a view and is the owner for the FrameSinkId assigned to it.
   void MaybeDispatchBufferedFrameSinkRequest();
+
+  // Asks Viz to report the first CompositorFrame with visually non-empty
+  // content for this widget's FrameSinkId, if this widget is for a main frame
+  // initial empty document. Must be called before CreateCompositorFrameSink()
+  // is sent for the same FrameSinkId. See https://crbug.com/40055319.
+  void MaybeRequestNonEmptyCompositorFrameNotification();
+
+  // Withdraws any request made by
+  // MaybeRequestNonEmptyCompositorFrameNotification(), once the notification
+  // can no longer tell us anything about the initial empty document (e.g.,
+  // after a cross-document navigation commits). Requires a non-null `view_`.
+  void CancelNonEmptyCompositorFrameNotification();
+
+  // Returns true if this widget is for a main frame initial empty document
+  // whose first visually non-empty CompositorFrame tells us it is no longer
+  // safe to show a renderer-initiated pending URL.
+  bool ShouldRequestNonEmptyCompositorFrameNotification() const;
+
+  // Called when Viz reports that this widget activated a CompositorFrame with
+  // visually non-empty content, having been armed by
+  // MaybeRequestNonEmptyCompositorFrameNotification(). Also called directly by
+  // tests.
+  void OnFirstVisuallyNonEmptyCompositorFrame();
+
+  void UpdateFullscreenGrantCount();
+
+  // Adds one to `expected_user_activation_notifications_` when forwarding
+  // selected input events, and also sets a timer that allows a renderer to
+  // "claim" the expected activation notification within a limited time
+  // (`kUserActivationVerificationTimeout`).
+  //
+  // This deliberately tracks the earliest event in a touch sequence (to be
+  // precise, touch start instead of touch end as per the user activation spec)
+  // to support long-press and also a legacy notification call from a
+  // gesture-tap-down handler. This would cause a false notification rejection
+  // after a very-long press lasting beyond
+  // `kUserActivationVerificationTimeout`, which is a corner case we can ignore.
+  //
+  // Because of the above, we need to call this even for the events that are not
+  // dispatched to the renderer. The browser may not dispatch the earliest event
+  // in the sequence as an optimization (e.g. because there is no event
+  // listener), but a notification call from a latter event could still be
+  // expected.
+  //
+  // TODO(https://crbug.com/40091540): WebContentsImpl has a "parallel" user
+  // activation tracker through HandleUserInteractionForInputEvent which is
+  // primarily used for OS clipboard messages. We need to consolidate that
+  // tracker into RenderWidgetHostImpl. Not sure why gesture scroll begin events
+  // are included there, this is incompatible with the web exposed user
+  // activation state here.
+  void AddExpectedUserActivationNotification(const blink::WebInputEvent& event);
+
+  // Clears `expected_user_activation_notifications_`. This is called after
+  // navigations or timeouts.
+  void ClearExpectedUserActivationNotifications();
 
   raw_ptr<FrameTree> frame_tree_;
 
@@ -1279,7 +1441,7 @@ class CONTENT_EXPORT RenderWidgetHostImpl
 
   // Our delegate, which wants to know mainly about keyboard events.
   // It will remain non-null until DetachDelegate() is called.
-  raw_ptr<RenderWidgetHostDelegate, FlakyDanglingUntriaged> delegate_;
+  raw_ptr<RenderWidgetHostDelegate> delegate_;
 
   // The delegate of the owner of this object.
   // This member is non-null if and only if this RenderWidgetHost is associated
@@ -1305,14 +1467,6 @@ class CONTENT_EXPORT RenderWidgetHostImpl
   // process_->UpdateClientPriority when this value changes.
   bool is_hidden_ = true;
 
-  // Indicates whether the widget is ever shown to the user so far.  This state
-  // remains `false` until `is_hidden_` becomes `false` for the first time.
-  bool was_ever_shown_ = false;
-
-  // Records the time when `was_ever_shown_` above becomes `true` for the first
-  // time.
-  base::TimeTicks first_shown_time_;
-
   // Records the latest time when |this| widget's visibility state changes from
   // hidden to shown.
   base::TimeTicks latest_shown_time_;
@@ -1320,10 +1474,6 @@ class CONTENT_EXPORT RenderWidgetHostImpl
   // Indicates whether the renderer host has received the first metadata signal
   // implying the renderer has pushed content to cc.
   bool first_content_metadata_received_ = false;
-
-  // Records the time when `first_content_metadata_received_` above becomes
-  // `true` for the first time.
-  base::TimeTicks first_content_metadata_time_;
 
   // True if both of the following conditions are met:
   // - This widget is for the main frame of the outermost frame tree.
@@ -1371,6 +1521,13 @@ class CONTENT_EXPORT RenderWidgetHostImpl
 
   // Visual properties that were most recently sent to the renderer.
   std::unique_ptr<blink::VisualProperties> old_visual_properties_;
+
+  // Tracks the last observed value of `delegate_->IsFullscreen()` and
+  // increments `fullscreen_grant_count_` each time fullscreen is entered so
+  // that fullscreen transitions coalesced while waiting for a visual properties
+  // ack are still detected.
+  bool was_fullscreen_ = false;
+  uint64_t fullscreen_grant_count_ = 0;
 
   // True if the render widget host should track the render widget's size as
   // opposed to visa versa.
@@ -1426,7 +1583,11 @@ class CONTENT_EXPORT RenderWidgetHostImpl
   std::vector<SuppressShowingImeCallback> suppress_showing_ime_callbacks_;
 
   // Input event callbacks.
-  base::ObserverList<RenderWidgetHost::InputEventObserver>::Unchecked
+  // TODO(crbug.com/512323406): Make observer list non-reentrant.
+  base::ObserverList<
+      RenderWidgetHost::InputEventObserver,
+      /*check_empty=*/false,
+      base::ObserverListReentrancyPolicy::kAllowReentrancyUntriaged>::Unchecked
       input_event_observers_;
 
 #if BUILDFLAG(IS_ANDROID)
@@ -1477,6 +1638,8 @@ class CONTENT_EXPORT RenderWidgetHostImpl
   // True when the cursor has entered the autoscroll mode. A GSB is not
   // necessarily sent yet.
   bool autoscroll_in_progress_ = false;
+  bool autoscroll_targeting_pending_ = false;
+  std::optional<gfx::Vector2dF> pending_autoscroll_fling_velocity_;
 
   // TODO(crbug.com/40263900): The gesture controller can cause synchronous
   // destruction of the page (sending a click to the tab close button). Since
@@ -1499,8 +1662,6 @@ class CONTENT_EXPORT RenderWidgetHostImpl
 
   std::unique_ptr<input::TimeoutMonitor> new_content_rendering_timeout_;
 
-  bool paint_holding_activated_ = false;
-
   int next_browser_snapshot_id_ = 1;
   using PendingSnapshotMap = std::map<int, GetSnapshotFromBrowserCallback>;
   PendingSnapshotMap pending_browser_snapshots_;
@@ -1511,6 +1672,8 @@ class CONTENT_EXPORT RenderWidgetHostImpl
   // RenderWidgetHostView::HasFocus in that in that the focus request may fail,
   // causing HasFocus to return false when is_focused_ is true.
   bool is_focused_ = false;
+
+  bool focus_emulation_enabled_ = false;
 
   // Indicates whether what the last focus active state that was sent to the
   // renderer.
@@ -1564,7 +1727,7 @@ class CONTENT_EXPORT RenderWidgetHostImpl
   // RequestSuccessfulPresentationTimeForNextFrame is called while waiting.
   struct PendingShowParams {
     PendingShowParams(bool is_evicted,
-                      blink::mojom::RecordContentToVisibleTimeRequestPtr
+                      std::optional<blink::RecordContentToVisibleTimeRequest>
                           visible_time_request);
     ~PendingShowParams();
 
@@ -1572,7 +1735,8 @@ class CONTENT_EXPORT RenderWidgetHostImpl
     PendingShowParams& operator=(const PendingShowParams&) = delete;
 
     bool is_evicted;
-    blink::mojom::RecordContentToVisibleTimeRequestPtr visible_time_request;
+    std::optional<blink::RecordContentToVisibleTimeRequest>
+        visible_time_request;
   };
   std::optional<PendingShowParams> pending_show_params_;
 
@@ -1580,7 +1744,14 @@ class CONTENT_EXPORT RenderWidgetHostImpl
   // can be used to send messages directly to blink.
   mojo::AssociatedReceiver<blink::mojom::FrameWidgetHost>
       blink_frame_widget_host_receiver_{this};
+  // Non-associated pipe provided for MojoJS testing.
+  mojo::Receiver<blink::mojom::FrameWidgetHost> frame_widget_host_receiver_{
+      this};
   mojo::AssociatedRemote<blink::mojom::FrameWidget> blink_frame_widget_;
+
+  // Identifies the current renderer drag-target session. Enter starts a new
+  // session, while leave and drop invalidate pending enter/over replies.
+  uint64_t drag_target_session_id_ = 0;
 
   // If this is initialized with a popup this member will be valid and
   // manages the lifecycle of the popup in blink.
@@ -1604,6 +1775,25 @@ class CONTENT_EXPORT RenderWidgetHostImpl
   bool view_is_frame_sink_id_owner_{false};
 
   std::unique_ptr<CompositorMetricRecorder> compositor_metric_recorder_;
+  base::OnceClosure ready_for_input_callback_for_testing_;
+
+  std::optional<InitialFrameSinkPipes> initial_frame_sink_pipes_;
+
+  std::optional<GlobalRenderFrameHostId> popup_creator_frame_id_;
+
+  // The time limit for browser verification of user activation notification
+  // signal from the renderer, counting from the latest dispatch of a relevant
+  // input event to the renderer.
+  static constexpr base::TimeDelta kUserActivationVerificationTimeout =
+      base::Seconds(30);
+
+  // Counter for expected user activation notification calls.
+  //
+  // TODO(https://crbug.com/577959346): Prevent unlimited accumulation of this.
+  int expected_user_activation_notifications_ = 0;
+
+  // Timer to reset `expected_user_activation_notifications_` after a delay.
+  base::OneShotTimer expected_user_activation_notification_timer_;
 
   base::WeakPtrFactory<RenderWidgetHostImpl> weak_factory_{this};
 };

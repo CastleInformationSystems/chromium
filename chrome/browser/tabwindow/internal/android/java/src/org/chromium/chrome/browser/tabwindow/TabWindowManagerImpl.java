@@ -18,6 +18,7 @@ import androidx.annotation.IntDef;
 import org.chromium.base.ActivityState;
 import org.chromium.base.ApplicationStatus;
 import org.chromium.base.ApplicationStatus.ActivityStateListener;
+import org.chromium.base.CallbackController;
 import org.chromium.base.Log;
 import org.chromium.base.ObserverList;
 import org.chromium.base.Token;
@@ -30,9 +31,6 @@ import org.chromium.build.BuildConfig;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.multiwindow.InstanceInfo;
-import org.chromium.chrome.browser.multiwindow.MultiInstanceManager;
-import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.PersistedInstanceType;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileProvider;
 import org.chromium.chrome.browser.tab.Tab;
@@ -41,10 +39,11 @@ import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncServiceFactory;
 import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncUtils;
 import org.chromium.chrome.browser.tabmodel.AsyncTabParams;
 import org.chromium.chrome.browser.tabmodel.AsyncTabParamsManager;
+import org.chromium.chrome.browser.tabmodel.EmptyTabModel;
 import org.chromium.chrome.browser.tabmodel.MismatchedIndicesHandler;
 import org.chromium.chrome.browser.tabmodel.NextTabPolicy.NextTabPolicySupplier;
+import org.chromium.chrome.browser.tabmodel.SupportedProfileType;
 import org.chromium.chrome.browser.tabmodel.TabCreatorManager;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
 import org.chromium.chrome.browser.tabmodel.TabGroupVisualDataStore;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
@@ -113,10 +112,13 @@ public class TabWindowManagerImpl implements TabWindowManager {
     private final TabModelSelectorFactory mSelectorFactory;
     private final AsyncTabParamsManager mAsyncTabParamsManager;
     private final int mMaxSelectors;
+    private final CallbackController mCallbackController = new CallbackController();
 
     private @Nullable TabModelSelector mArchivedTabModelSelector;
     private boolean mKeepAllTabModelsLoaded;
     private boolean mTabStateInitialized;
+    private boolean mIsAllTabStateInitialized;
+    private boolean mIsDestroyed;
 
     TabWindowManagerImpl(
             TabModelSelectorFactory selectorFactory,
@@ -146,9 +148,9 @@ public class TabWindowManagerImpl implements TabWindowManager {
             OneshotSupplier<ProfileProvider> profileProviderSupplier,
             TabCreatorManager tabCreatorManager,
             NextTabPolicySupplier nextTabPolicySupplier,
-            MultiInstanceManager multiInstanceManager,
             MismatchedIndicesHandler mismatchedIndicesHandler,
-            @WindowId int windowId) {
+            @WindowId int windowId,
+            @SupportedProfileType int supportedProfileType) {
         if (windowId == INVALID_WINDOW_ID) return null;
 
         // Return the already existing selector if found.
@@ -213,13 +215,14 @@ public class TabWindowManagerImpl implements TabWindowManager {
                         profileProviderSupplier,
                         tabCreatorManager,
                         nextTabPolicySupplier,
-                        multiInstanceManager);
+                        supportedProfileType);
 
         mWindowIdToSelectors.put(assignedWindowId, selector);
         mSelectorsToWindowId.put(selector, assignedWindowId);
         mActivityAssignments.put(activity, selector);
 
-        Pair res = Pair.create(assignedWindowId, selector);
+        Pair<@WindowId Integer, TabModelSelector> res =
+                Pair.<@WindowId Integer, TabModelSelector>create(assignedWindowId, selector);
         Log.i(
                 TAG_MULTI_INSTANCE,
                 "Returning new selector for " + activity + " with window id: " + res);
@@ -255,9 +258,9 @@ public class TabWindowManagerImpl implements TabWindowManager {
         if (!mHeadlessAssignments.containsKey(selector)) return false;
 
         Destroyable shutdown = mHeadlessAssignments.remove(selector);
-        assumeNonNull(shutdown).destroy();
         mWindowIdToSelectors.remove(windowId);
         mSelectorsToWindowId.remove(selector);
+        assumeNonNull(shutdown).destroy();
         return true;
     }
 
@@ -416,7 +419,9 @@ public class TabWindowManagerImpl implements TabWindowManager {
                         isActivityAtRequestedWindowIdInSameTask);
         if (!handled) return originallyAssignedWindowIdForNewActivity;
         @WindowId
-        int releasedWindowId = clearSelectorAndWindowIdAssignments(activityAtRequestedWindowId);
+        int releasedWindowId =
+                clearSelectorAndWindowIdAssignments(
+                        activityAtRequestedWindowId, /* keepHeadless= */ false);
         if (releasedWindowId == INVALID_WINDOW_ID) {
             // If the window id mapping is already cleared for |activityAtRequestedWindowId| by this
             // time, simply return the requested window id.
@@ -447,6 +452,12 @@ public class TabWindowManagerImpl implements TabWindowManager {
             }
         }
 
+        for (TabModelSelector selector : getCustomTabsTabModelSelectors()) {
+            if (selector != null) {
+                count += selector.getModel(/* incognito= */ true).getCount();
+            }
+        }
+
         // Count tabs that are moving between activities (e.g. a tab that was recently reparented
         // and hasn't been attached to its new activity yet).
         SparseArray<AsyncTabParams> asyncTabParams = mAsyncTabParamsManager.getAsyncTabParams();
@@ -466,6 +477,18 @@ public class TabWindowManagerImpl implements TabWindowManager {
             }
         }
 
+        for (TabModelSelector selector : getCustomTabsTabModelSelectors()) {
+            if (selector != null) {
+                TabModel tabModel = selector.getModelForTabId(tab.getId());
+                if (tabModel != null) return tabModel;
+            }
+        }
+
+        if (mArchivedTabModelSelector != null) {
+            TabModel tabModel = mArchivedTabModelSelector.getModelForTabId(tab.getId());
+            if (tabModel != null) return tabModel;
+        }
+
         return null;
     }
 
@@ -476,16 +499,18 @@ public class TabWindowManagerImpl implements TabWindowManager {
             if (tab != null) return tab;
         }
 
+        for (TabModelSelector selector : getCustomTabsTabModelSelectors()) {
+            @Nullable final Tab tab = getTabFromTabModelSelector(selector, tabId);
+            if (tab != null) return tab;
+        }
+
         return getTabFromOtherSource(tabId);
     }
 
     @Override
     public @Nullable Tab getTabById(@TabId int tabId, @WindowId int windowId) {
         @Nullable TabModelSelector selector = getTabModelSelectorById(windowId);
-        @Nullable final Tab tab = getTabFromTabModelSelector(selector, tabId);
-        if (tab != null) return tab;
-
-        return getTabFromOtherSource(tabId);
+        return getTabFromTabModelSelector(selector, tabId);
     }
 
     @Override
@@ -500,6 +525,26 @@ public class TabWindowManagerImpl implements TabWindowManager {
                 }
             }
         }
+
+        for (TabModelSelector selector : getCustomTabsTabModelSelectors()) {
+            for (TabModel tabModel : selector.getModels()) {
+                @Nullable final Tab tab = tabModel.getTabById(tabId);
+                if (tab != null) {
+                    return new TabWindowInfo(INVALID_WINDOW_ID, selector, tabModel, tab);
+                }
+            }
+        }
+
+        if (mArchivedTabModelSelector != null) {
+            for (TabModel tabModel : mArchivedTabModelSelector.getModels()) {
+                @Nullable final Tab tab = tabModel.getTabById(tabId);
+                if (tab != null) {
+                    return new TabWindowInfo(
+                            INVALID_WINDOW_ID, mArchivedTabModelSelector, tabModel, tab);
+                }
+            }
+        }
+
         return null;
     }
 
@@ -509,11 +554,16 @@ public class TabWindowManagerImpl implements TabWindowManager {
         @Nullable TabModelSelector tabModelSelector = getTabModelSelectorById(windowId);
         if (tabModelSelector == null) return null;
 
-        @Nullable TabGroupModelFilter tabGroupModelFilter =
-                tabModelSelector.getTabGroupModelFilter(isIncognito);
-        if (tabGroupModelFilter == null) return null;
+        return tabModelSelector.getModel(isIncognito).getTabsInGroup(tabGroupId);
+    }
 
-        return tabGroupModelFilter.getTabsInGroup(tabGroupId);
+    private static boolean hasGroupInComprehensiveModel(TabModel tabModel, Token tabGroupId) {
+        for (Tab tab : tabModel.getComprehensiveModel()) {
+            if (tabGroupId.equals(tab.getTabGroupId())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
@@ -557,6 +607,9 @@ public class TabWindowManagerImpl implements TabWindowManager {
     public void setArchivedTabModelSelector(@Nullable TabModelSelector archivedTabModelSelector) {
         if (archivedTabModelSelector != null) {
             mArchivedTabModelSelector = archivedTabModelSelector;
+            TabModelUtils.runOnTabStateInitialized(
+                    mCallbackController.makeCancelable(this::maybeMarkAllModelStateInitialized),
+                    mArchivedTabModelSelector);
         } else {
             mArchivedTabModelSelector = null;
         }
@@ -580,19 +633,16 @@ public class TabWindowManagerImpl implements TabWindowManager {
 
     @Override
     public void keepAllTabModelsLoaded(
-            MultiInstanceManager multiInstanceManager, Profile profile, TabModelSelector selector) {
+            Set<Integer> windowIds, Profile profile, TabModelSelector selector) {
         if (mKeepAllTabModelsLoaded) return;
 
         mKeepAllTabModelsLoaded = true;
 
         List<TabModelSelector> tabModelSelectorList = new ArrayList<>();
-        List<InstanceInfo> instanceInfoList =
-                multiInstanceManager.getInstanceInfo(PersistedInstanceType.ANY);
-        if (instanceInfoList.isEmpty()) {
+        if (windowIds.isEmpty()) {
             tabModelSelectorList.add(selector);
         } else {
-            for (InstanceInfo instanceInfo : instanceInfoList) {
-                @WindowId int windowId = instanceInfo.instanceId;
+            for (@WindowId int windowId : windowIds) {
                 if (!mWindowIdToSelectors.containsKey(windowId)) {
                     tabModelSelectorList.add(requestSelectorWithoutActivity(windowId, profile));
                 } else {
@@ -600,34 +650,83 @@ public class TabWindowManagerImpl implements TabWindowManager {
                 }
             }
         }
+
         TabModelUtils.runOnTabStateInitialized(
-                () -> {
-                    mTabStateInitialized = true;
-                    for (Observer observer : mObservers) {
-                        observer.onTabStateInitialized();
-                    }
-
-                    TabModel model = tabModelSelectorList.get(0).getModel(/* incognito= */ false);
-
-                    // TODO(https://crbug.com/420738506): Remove this post once the order is
-                    // flipped.
-                    PostTask.postTask(
-                            TaskTraits.UI_DEFAULT,
-                            () -> {
-                                model.broadcastSessionRestoreComplete();
-                                unmapOrphanedTabGroups(profile, tabModelSelectorList);
-                                deleteOrphanedTabGroupData(tabModelSelectorList);
-                            });
-                },
+                mCallbackController.makeCancelable(
+                        () -> onTabModelsInitialized(profile, tabModelSelectorList)),
                 tabModelSelectorList.toArray(new TabModelSelector[0]));
+    }
+
+    private void onTabModelsInitialized(
+            Profile profile, List<TabModelSelector> tabModelSelectorList) {
+        if (!mKeepAllTabModelsLoaded || mSelectorsToWindowId.isEmpty()) return;
+        mTabStateInitialized = true;
+        for (Observer observer : mObservers) {
+            observer.onTabStateInitialized();
+        }
+
+        // TODO(https://crbug.com/420738506): Remove this post once the order is flipped.
+        PostTask.postTask(
+                TaskTraits.UI_DEFAULT,
+                mCallbackController.makeCancelable(
+                        () -> completeTabModelsInitializedPostTask(profile, tabModelSelectorList)));
+        maybeMarkAllModelStateInitialized();
+    }
+
+    private void completeTabModelsInitializedPostTask(
+            Profile profile, List<TabModelSelector> tabModelSelectorList) {
+        if (profile.shutdownStarted()) return;
+        for (TabModelSelector s : tabModelSelectorList) {
+            if (!mSelectorsToWindowId.containsKey(s)) {
+                continue;
+            }
+            TabModel model = s.getModel(/* incognito= */ false);
+            if (!(model instanceof EmptyTabModel)) {
+                model.broadcastSessionRestoreComplete();
+                break;
+            }
+        }
+        unmapOrphanedTabGroups(profile, tabModelSelectorList);
+        deleteOrphanedTabGroupData(tabModelSelectorList);
+    }
+
+    @Override
+    public boolean isAllTabStateInitialized() {
+        return mIsAllTabStateInitialized;
+    }
+
+    @Override
+    public @Nullable TabModelSelector getArchivedTabModelSelector() {
+        return mArchivedTabModelSelector;
+    }
+
+    void destroy() {
+        if (mIsDestroyed) return;
+        mIsDestroyed = true;
+        mCallbackController.destroy();
+        ApplicationStatus.unregisterActivityStateListener(mActivityStateListener);
+        resetLoadedTabModelsState(/* clearArchivedSelector= */ true);
+        mActivityAssignments.clear();
+        mWindowIdToSelectors.clear();
+        mSelectorsToWindowId.clear();
+        mCustomTabsSelectors.clear();
+        mObservers.clear();
+    }
+
+    private void maybeMarkAllModelStateInitialized() {
+        if (!mTabStateInitialized || isPossiblyAnArchivedTab() || mIsAllTabStateInitialized) {
+            return;
+        }
+
+        mIsAllTabStateInitialized = true;
+        for (Observer observer : mObservers) {
+            observer.onAllTabModelStateInitialized();
+        }
     }
 
     private void unmapOrphanedTabGroups(
             Profile profile, List<TabModelSelector> tabModelSelectorList) {
-        TabGroupSyncService tabGroupSyncService = TabGroupSyncServiceFactory.getForProfile(profile);
-        if (tabGroupSyncService == null) return;
-
-        List<TabGroupModelFilter> filterList = new ArrayList<>();
+        if (profile.shutdownStarted()) return;
         for (TabModelSelector selector : tabModelSelectorList) {
             // This process is async and it's possible something was shut down during
             // the wait for all these tab models to init. In that case, just bail and
@@ -635,20 +734,26 @@ public class TabWindowManagerImpl implements TabWindowManager {
             if (!mSelectorsToWindowId.containsKey(selector)) {
                 return;
             }
-
-            filterList.add(selector.getTabGroupModelFilter(/* isIncognito= */ false));
         }
-        TabGroupSyncUtils.unmapLocalIdsNotInTabGroupModelFilterList(
-                tabGroupSyncService, filterList);
+        TabGroupSyncService tabGroupSyncService = TabGroupSyncServiceFactory.getForProfile(profile);
+        if (tabGroupSyncService == null) return;
+
+        List<TabModel> tabModelList = new ArrayList<>();
+        for (TabModelSelector selector : tabModelSelectorList) {
+            tabModelList.add(selector.getModel(/* incognito= */ false));
+        }
+        TabGroupSyncUtils.unmapLocalIdsNotInTabModelList(tabGroupSyncService, tabModelList);
     }
 
     private void deleteOrphanedTabGroupData(List<TabModelSelector> tabModelSelectors) {
         Set<String> tabGroupIdTokenStrings = new HashSet<>();
         for (TabModelSelector selector : tabModelSelectors) {
+            if (!mSelectorsToWindowId.containsKey(selector)) {
+                return;
+            }
             for (boolean isIncognito : List.of(false, true)) {
-                TabGroupModelFilter filter = selector.getTabGroupModelFilter(isIncognito);
-                assumeNonNull(filter);
-                for (Token tabGroupId : filter.getAllTabGroupIds()) {
+                TabModel tabModel = selector.getModel(isIncognito);
+                for (Token tabGroupId : tabModel.getAllTabGroupIds()) {
                     tabGroupIdTokenStrings.add(tabGroupId.toString());
                 }
             }
@@ -657,17 +762,24 @@ public class TabWindowManagerImpl implements TabWindowManager {
     }
 
     @Override
-    public @WindowId int findWindowIdForTabGroup(Token tabGroupId) {
+    public @WindowId int findWindowIdForTabGroup(Token tabGroupId, boolean includeClosingGroups) {
         for (Map.Entry<TabModelSelector, @WindowId Integer> entry :
                 mSelectorsToWindowId.entrySet()) {
             TabModelSelector selector = entry.getKey();
             if (!selector.isTabStateInitialized()) continue;
 
-            TabGroupModelFilter filter = selector.getTabGroupModelFilter(/* isIncognito= */ false);
-            if (filter == null) continue;
-
-            if (TabGroupSyncUtils.isInCurrentWindow(filter, new LocalTabGroupId(tabGroupId))) {
-                return entry.getValue();
+            for (TabModel tabModel : selector.getModels()) {
+                if (tabModel.isIncognito()
+                        && !ChromeFeatureList.sCrossWindowTabGroupOperations.isEnabled()) {
+                    continue;
+                }
+                if (TabGroupSyncUtils.isInCurrentWindow(
+                        tabModel, new LocalTabGroupId(tabGroupId))) {
+                    return entry.getValue();
+                }
+                if (includeClosingGroups && hasGroupInComprehensiveModel(tabModel, tabGroupId)) {
+                    return entry.getValue();
+                }
             }
         }
 
@@ -676,19 +788,50 @@ public class TabWindowManagerImpl implements TabWindowManager {
 
     private void onActivityStateChange(Activity activity, @ActivityState int newState) {
         if (newState == ActivityState.DESTROYED) {
-            clearSelectorAndWindowIdAssignments(activity);
+            @WindowId
+            int windowId = clearSelectorAndWindowIdAssignments(activity, /* keepHeadless= */ true);
+            boolean everyActivityDestroyed = ApplicationStatus.isEveryActivityDestroyed();
             // TODO(dtrainor): Move TabModelSelector#destroy() calls here.
+            if ((windowId != INVALID_WINDOW_ID && mActivityAssignments.isEmpty())
+                    || everyActivityDestroyed) {
+                resetLoadedTabModelsState(/* clearArchivedSelector= */ everyActivityDestroyed);
+            }
         }
     }
 
-    private @WindowId int clearSelectorAndWindowIdAssignments(Activity activity) {
+    private void resetLoadedTabModelsState(boolean clearArchivedSelector) {
+        destroyAllHeadlessSelectors();
+        mKeepAllTabModelsLoaded = false;
+        mTabStateInitialized = false;
+        mIsAllTabStateInitialized = false;
+        if (clearArchivedSelector) {
+            mArchivedTabModelSelector = null;
+        }
+    }
+
+    private void destroyAllHeadlessSelectors() {
+        for (TabModelSelector selector : new ArrayList<>(mHeadlessAssignments.keySet())) {
+            Destroyable shutdown = mHeadlessAssignments.remove(selector);
+            @WindowId int windowId = getWindowIdForSelectorChecked(selector);
+            if (windowId != INVALID_WINDOW_ID && mWindowIdToSelectors.get(windowId) == selector) {
+                mWindowIdToSelectors.remove(windowId);
+            }
+            mSelectorsToWindowId.remove(selector);
+            if (shutdown != null) {
+                shutdown.destroy();
+            }
+        }
+    }
+
+    private @WindowId int clearSelectorAndWindowIdAssignments(
+            Activity activity, boolean keepHeadless) {
         if (!mActivityAssignments.containsKey(activity)) return INVALID_WINDOW_ID;
         TabModelSelector selector = mActivityAssignments.remove(activity);
         @WindowId int windowId = getWindowIdForSelectorChecked(selector);
         if (windowId >= 0) {
             mWindowIdToSelectors.remove(windowId);
             mSelectorsToWindowId.remove(selector);
-            if (mKeepAllTabModelsLoaded) {
+            if (keepHeadless && mKeepAllTabModelsLoaded) {
                 Profile profile = findActiveProfile();
                 if (profile != null) {
                     requestSelectorWithoutActivity(windowId, profile);

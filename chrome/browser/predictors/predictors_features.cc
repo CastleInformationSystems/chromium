@@ -17,6 +17,9 @@ constexpr base::FeatureState kFeatureEnabledOnlyOnAndroid =
 
 }  // namespace
 
+// Whether to update the predictor database asynchronously.
+BASE_FEATURE(kAsyncPredictorDbUpdate, base::FEATURE_ENABLED_BY_DEFAULT);
+
 // Whether local predictions should be used to make preconnect predictions.
 BASE_FEATURE(kLoadingPredictorUseLocalPredictions,
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -25,9 +28,6 @@ BASE_FEATURE(kLoadingPredictorUseLocalPredictions,
 // origins that are high priority.
 BASE_FEATURE(kLoadingOnlyLearnHighPriorityResources,
              base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Configures the loading predictor table size and other base parameters.
-BASE_FEATURE(kLoadingPredictorTableConfig, base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Modifies loading predictor so that the predictions also contain origins of
 // the redirect target of the navigation.

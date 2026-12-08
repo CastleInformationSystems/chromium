@@ -5,17 +5,45 @@
 import("//media/gpu/args.gni")
 import("//media/media_options.gni")
 
-if (media_use_symphonia) {
-  rust_static_library("symphonia_glue") {
+if (media_use_symphonia_decoder) {
+  rust_static_library("symphonia_decoder_bridge") {
     # Needed because CXX generates unsafe code, for example using export_name
     # is inherently unsafe.
     allow_unsafe = true
 
-    crate_root = "symphonia_glue.rs"
-    sources = [ "symphonia_glue.rs" ]
-    cxx_bindings = [ "symphonia_glue.rs" ]
+    crate_root = "symphonia_decoder_bridge.rs"
+    sources = [ "symphonia_decoder_bridge.rs" ]
+    cxx_bindings = [ "symphonia_decoder_bridge.rs" ]
     visibility = [ ":*" ]
-    deps = [ "//third_party/rust/symphonia/v0_5:lib" ]
+    deps = [
+      "//third_party/rust/symphonia_bundle_flac/v0_6:lib",
+      "//third_party/rust/symphonia_bundle_mp3/v0_6:lib",
+      "//third_party/rust/symphonia_codec_pcm/v0_6:lib",
+      "//third_party/rust/symphonia_codec_vorbis/v0_6:lib",
+      "//third_party/rust/symphonia_core/v0_6:lib",
+    ]
+  }
+}
+
+if (media_use_symphonia_demuxer) {
+  source_set("symphonia_source_bridge") {
+    sources = [ "symphonia_source_bridge.h" ]
+    visibility = [ ":*" ]
+    public_deps = [
+      "//base",
+      "//build/rust:cxx_cppdeps",
+    ]
+  }
+
+  rust_static_library("symphonia_demuxer_bridge") {
+    allow_unsafe = true
+
+    crate_root = "symphonia_demuxer_bridge.rs"
+    sources = [ "symphonia_demuxer_bridge.rs" ]
+    cxx_bindings = [ "symphonia_demuxer_bridge.rs" ]
+    visibility = [ ":*" ]
+    deps = [ "//third_party/rust/symphonia/v0_6:lib" ]
+    public_deps = [ ":symphonia_source_bridge" ]
   }
 }
 
@@ -58,10 +86,14 @@ source_set("filters") {
     "file_data_source.h",
     "frame_processor.cc",
     "frame_processor.h",
+    "h26x_annex_b_bitstream_builder.cc",
+    "h26x_annex_b_bitstream_builder.h",
     "memory_data_source.cc",
     "memory_data_source.h",
     "offloading_video_decoder.cc",
     "offloading_video_decoder.h",
+    "opus_audio_decoder.cc",
+    "opus_audio_decoder.h",
     "pipeline_controller.cc",
     "pipeline_controller.h",
     "source_buffer_parse_warnings.h",
@@ -94,6 +126,7 @@ source_set("filters") {
     "//media/video",
     "//net",
     "//third_party/libyuv",
+    "//third_party/opus",
     "//ui/gfx/geometry",
   ]
 
@@ -141,12 +174,30 @@ source_set("filters") {
     ]
   }
 
-  if (media_use_symphonia) {
+  if (media_use_iamf_tools) {
+    deps += [ "//third_party/iamf_tools:iamf_tools_lib" ]
+    sources += [
+      "iamf_audio_decoder.cc",
+      "iamf_audio_decoder.h",
+    ]
+  }
+
+  if (media_use_symphonia_decoder) {
     sources += [
       "symphonia_audio_decoder.cc",
       "symphonia_audio_decoder.h",
     ]
-    deps += [ ":symphonia_glue" ]
+    deps += [ ":symphonia_decoder_bridge" ]
+  }
+
+  if (media_use_symphonia_demuxer) {
+    sources += [
+      "symphonia_data_source_bridge.cc",
+      "symphonia_data_source_bridge.h",
+      "symphonia_demuxer_stream.cc",
+      "symphonia_demuxer_stream.h",
+    ]
+    deps += [ ":symphonia_demuxer_bridge" ]
   }
 
   if (media_use_libvpx) {
@@ -161,6 +212,8 @@ source_set("filters") {
     sources += [
       "dav1d_video_decoder.cc",
       "dav1d_video_decoder.h",
+      "davxd_video_decoder_base.cc",
+      "davxd_video_decoder_base.h",
     ]
     deps += [ "//third_party/dav1d" ]
   }
@@ -244,13 +297,6 @@ source_set("filters") {
         "/DELAYLOAD:packages/Microsoft.VCRTForwarders.140.1.0.6/runtimes/win10-x64/native/release/vcruntime140_app.dll",
       ]
     }
-  }
-
-  if (is_win || use_vaapi) {
-    sources += [
-      "h26x_annex_b_bitstream_builder.cc",
-      "h26x_annex_b_bitstream_builder.h",
-    ]
   }
 
   if (enable_hls_demuxer) {
@@ -346,19 +392,14 @@ source_set("unit_tests") {
   ]
 
   if (is_android) {
-    sources += [ "android/video_frame_extractor_unittest.cc" ]
     sources -= [
       "decrypting_audio_decoder_unittest.cc",
       "decrypting_video_decoder_unittest.cc",
     ]
 
-    deps += [ "//ui/gl" ]
-  }
-
-  # libvpx for running vpx test on chromecast doesn't support high bit depth.
-  # This may cause some unit tests failure. See b/65382374 for further context.
-  if (is_castos) {
-    defines = [ "LIBVPX_NO_HIGH_BIT_DEPTH" ]
+    if (media_use_ffmpeg) {
+      sources += [ "android/video_frame_extractor_unittest.cc" ]
+    }
   }
 
   if (media_use_ffmpeg) {
@@ -392,6 +433,7 @@ source_set("unit_tests") {
 
   if (media_use_libvpx) {
     sources += [ "vpx_video_decoder_unittest.cc" ]
+    deps += [ "//third_party/libvpx:libvpx_buildflags" ]
   }
 
   if (enable_dav1d_decoder) {
@@ -437,13 +479,25 @@ source_set("unit_tests") {
 
   # NOTE: if more rust tests that are not gated on Symphonia being enabled are
   # added to filters, this conditional can be dropped.
-  if (media_use_symphonia) {
+  if (media_use_symphonia_decoder) {
+    sources += [ "symphonia_audio_decoder_unittest.cc" ]
     deps += [ ":rust_unittests" ]
+  }
+  if (media_use_symphonia_demuxer) {
+    sources += [
+      "symphonia_data_source_bridge_unittest.cc",
+      "symphonia_demuxer_stream_unittest.cc",
+    ]
+    deps += [ ":symphonia_demuxer_bridge_unittests" ]
   }
 
   if (media_use_ffmpeg) {
     # Direct dependency required to inherit config.
     deps += [ "//third_party/ffmpeg" ]
+  }
+
+  if (media_use_iamf_tools) {
+    sources += [ "iamf_audio_decoder_unittest.cc" ]
   }
 }
 
@@ -453,17 +507,31 @@ source_set("unit_tests") {
 # NOTE: if more rust tests that are not gated on Symphonia being enabled are
 # added to filters, this conditional can more tightly scoped to Symphonia source
 # files.
-if (media_use_symphonia) {
+if (media_use_symphonia_decoder) {
   rust_static_library("rust_unittests") {
     testonly = true
     is_gtest_unittests = true
-    crate_root = "symphonia_glue_unittest.rs"
-    sources = [ "symphonia_glue_unittest.rs" ]
+    crate_root = "symphonia_decoder_bridge_unittest.rs"
+    sources = [ "symphonia_decoder_bridge_unittest.rs" ]
     deps = [
-      ":symphonia_glue",
+      ":symphonia_decoder_bridge",
       "//testing/rust_gtest_interop",
       "//third_party/rust/num_traits/v0_2:lib",
-      "//third_party/rust/symphonia/v0_5:lib",
+      "//third_party/rust/symphonia/v0_6:lib",
+    ]
+  }
+}
+
+if (media_use_symphonia_demuxer) {
+  rust_static_library("symphonia_demuxer_bridge_unittests") {
+    testonly = true
+    is_gtest_unittests = true
+    crate_root = "symphonia_demuxer_bridge_unittest.rs"
+    sources = [ "symphonia_demuxer_bridge_unittest.rs" ]
+    deps = [
+      ":symphonia_demuxer_bridge",
+      "//testing/rust_gtest_interop",
+      "//third_party/rust/symphonia/v0_6:lib",
     ]
   }
 }

@@ -4,10 +4,10 @@
 
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/extensions/extension_browsertest.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_command_controller.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/interaction/browser_elements.h"
 #include "chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -34,12 +34,23 @@ class WebAppFrameToolbarInteractiveUITest
       public testing::WithParamInterface<bool> {
  public:
   WebAppFrameToolbarInteractiveUITest() {
-    feature_list_.InitWithFeatureState(
-        ::features::kDesktopPWAsElidedExtensionsMenu, IsExtensionsMenuElided());
+    feature_list_.InitWithFeatureStates(
+        {{::features::kDesktopPWAsElidedExtensionsMenu,
+          IsExtensionsMenuElided()},
+         {::features::kWebAppInstallDialog, true}});
   }
 
   void LoadAndLaunchExtension() {
     ASSERT_TRUE(LoadExtension(test_data_dir_.AppendASCII("simple_with_icon/")));
+
+    // Move the mouse to the center of the browser window so that a stray cursor
+    // left by an earlier test does not hover over the app window's reload
+    // button when navigation completes (which temporarily disables the reload
+    // button).
+    ASSERT_TRUE(ui_test_utils::SendMouseMoveSync(
+        BrowserView::GetBrowserViewForBrowser(browser())
+            ->GetBoundsInScreen()
+            .CenterPoint()));
 
     const GURL app_url("https://test.org");
     helper()->InstallAndLaunchWebApp(browser(), app_url);
@@ -47,8 +58,12 @@ class WebAppFrameToolbarInteractiveUITest
 
   auto SetUpExtensionsContainer() {
     return Do([this]() {
+      // The web app frame toolbar always uses the Views-based
+      // ExtensionsToolbarDesktop, even when the WebUI extensions container is
+      // enabled for the main browser toolbar.
       ExtensionsToolbarDesktop* const extensions_container =
-          helper()->web_app_frame_toolbar()->GetExtensionsToolbarDesktop();
+          static_cast<ExtensionsToolbarDesktop*>(
+              helper()->web_app_frame_toolbar()->GetExtensionsContainerViews());
       views::test::ReduceAnimationDuration(extensions_container);
       views::test::WaitForAnimatingLayoutManager(extensions_container);
     });
@@ -65,8 +80,8 @@ class WebAppFrameToolbarInteractiveUITest
   // shortcuts for IDC_FOCUS_TOOLBAR is supported on Mac.
   auto FocusToolbar() {
     return Do([this]() {
-      helper()->app_browser()->command_controller()->ExecuteCommand(
-          IDC_FOCUS_TOOLBAR);
+      chrome::BrowserCommandController::From(helper()->app_browser())
+          ->ExecuteCommand(IDC_FOCUS_TOOLBAR);
     });
   }
 
@@ -143,6 +158,7 @@ IN_PROC_BROWSER_TEST_P(WebAppFrameToolbarInteractiveUITest, CycleFocusForward) {
       SetToolbarFocusable(),
 #endif
       FocusToolbar(), CheckViewFocused(kReloadButtonElementId),
+      CycleFocusForward(), CheckViewFocused(kWebAppUninstallButtonElementId),
       VerifyExtensionsMenuButtonIfNeeded(/*go_forward=*/true),
       CycleFocusForward(), CheckViewFocused(kToolbarAppMenuButtonElementId),
       CycleFocusForward(), CheckViewFocused(kReloadButtonElementId));
@@ -159,6 +175,7 @@ IN_PROC_BROWSER_TEST_P(WebAppFrameToolbarInteractiveUITest,
       SetToolbarFocusable(),
 #endif
       FocusToolbar(), CheckViewFocused(kReloadButtonElementId),
+      CycleFocusForward(), CheckViewFocused(kWebAppUninstallButtonElementId),
       VerifyExtensionsMenuButtonIfNeeded(/*go_forward=*/true),
       CycleFocusForward(),
       CheckViewProperty(kToolbarAppMenuButtonElementId, &views::View::HasFocus,
@@ -168,6 +185,7 @@ IN_PROC_BROWSER_TEST_P(WebAppFrameToolbarInteractiveUITest,
       CheckViewProperty(kToolbarAppMenuButtonElementId, &views::View::HasFocus,
                         true),
       VerifyExtensionsMenuButtonIfNeeded(/*go_forward=*/false),
+      CycleFocusBackward(), CheckViewFocused(kWebAppUninstallButtonElementId),
       CycleFocusBackward(), CheckViewFocused(kReloadButtonElementId));
 }
 

@@ -6,13 +6,9 @@ load("@chromium-luci//xcode.star", _xcode = "xcode")
 
 # Keep this in-sync with the versions of bots in //ios/build/bots/.
 xcode = struct(
-    # Default Xcode Version (Xcode 26.0.1 Release)
-    xcode_default = _xcode.for_ios("17a400"),
+    # Default Xcode Version (Xcode 27.0 RC)
+    xcode_default = _xcode.for_ios("27a266a"),
 
-    # Xcode 16 beta version used on beta bots.
-    x16betabots = _xcode.for_ios("16f6"),
-    # Xcode 26 beta version used on beta bots.
-    x26betabots = _xcode.for_ios("17e5170d"),
-    # in use by ios-webkit-tot
-    x14wk = _xcode.for_ios("14c18wk"),
+    # Xcode beta version used on beta bots.
+    xcode_beta = _xcode.for_ios("27c5020n"),
 )

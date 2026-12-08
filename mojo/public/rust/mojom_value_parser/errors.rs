@@ -2,9 +2,15 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-//! Errors that the parser might return. User-visible.
-//! FOR_RELEASE: Docs
+//! This module defines errors that the parser might return.
+//!
+//! These errors are user-visible. However, they unavoidably refer to internal
+//! details of the parser, so it is not expected that the typical developer will
+//! interact with them. Most of the time, if one of these errors occurs, the
+//! process will be terminated and the error description will only appear in an
+//! error log.
 
+/// This is the return type of most parsing functions.
 pub type ParsingResult<T> = Result<T, ParsingError>;
 impl std::error::Error for ParsingError {}
 
@@ -43,7 +49,7 @@ pub enum ParsingErrorType {
     /// non-extensible enum or union type
     /// We don't carry the expected values because there isn't an easy way to
     /// show them to the user
-    InvalidDiscriminant { value: u32 },
+    InvalidDiscriminant { value: i32 },
     /// Indicates that a sized array had an incorrect number of elements
     WrongArraySize { expected: usize, actual: usize },
     /// Indicates that the bytes in a string weren't UTF-8 encoded
@@ -55,7 +61,12 @@ pub enum ParsingErrorType {
     /// Indicates that the corresponding mojom feature has yet to be implemented
     NotImplemented { feature_name: String },
     /// Indicates that we failed to retrieve a handle from the given index
-    InvalidHandleIndex { idx: usize },
+    InvalidHandleIndex { idx: usize, is_interface_id: bool },
+    /// Indicates that the interface ID array contained an invalid value
+    InvalidInterfaceId { idx: usize, value: u32 },
+    /// Indicates that the parsed MojomValue wasn't able to be turned into
+    /// a Rust value using the `MojomParse` trait.
+    UnconvertibleValue { err: String },
 }
 
 impl ParsingError {
@@ -99,7 +110,7 @@ impl ParsingError {
         ParsingError { offset, ty: ParsingErrorType::WrongSize { expected_size, actual_size } }
     }
 
-    pub fn invalid_discriminant(offset: usize, value: u32) -> ParsingError {
+    pub fn invalid_discriminant(offset: usize, value: i32) -> ParsingError {
         ParsingError { offset, ty: ParsingErrorType::InvalidDiscriminant { value } }
     }
 
@@ -123,8 +134,16 @@ impl ParsingError {
         ParsingError { offset, ty: ParsingErrorType::NotImplemented { feature_name } }
     }
 
-    pub fn invalid_handle_index(offset: usize, idx: usize) -> ParsingError {
-        ParsingError { offset, ty: ParsingErrorType::InvalidHandleIndex { idx } }
+    pub fn invalid_handle_index(offset: usize, idx: usize, is_interface_id: bool) -> ParsingError {
+        ParsingError { offset, ty: ParsingErrorType::InvalidHandleIndex { idx, is_interface_id } }
+    }
+
+    pub fn invalid_interface_id(offset: usize, idx: usize, value: u32) -> ParsingError {
+        ParsingError { offset, ty: ParsingErrorType::InvalidInterfaceId { idx, value } }
+    }
+
+    pub fn unconvertible_value(offset: usize, err: String) -> ParsingError {
+        ParsingError { offset, ty: ParsingErrorType::UnconvertibleValue { err } }
     }
 }
 
@@ -205,12 +224,19 @@ impl std::fmt::Display for ParsingError {
             ParsingErrorType::NotImplemented { feature_name } => {
                 write!(f, "The rust bindings do not yet support {feature_name}")
             }
-            ParsingErrorType::InvalidHandleIndex { idx } => {
+            ParsingErrorType::InvalidHandleIndex { idx, is_interface_id } => {
+                let ty_str = if *is_interface_id { "interface ID" } else { "handle" };
                 write!(
                     f,
-                    "Failed to retrieve the handle attached to the message at index {idx}. \
+                    "Failed to retrieve the {ty_str} attached to the message at index {idx}. \
                     Either the index was invalid or it was already retrieved."
                 )
+            }
+            ParsingErrorType::InvalidInterfaceId { idx, value } => {
+                write!(f, "The interface ID at index {idx} had the invalid value {value}.")
+            }
+            ParsingErrorType::UnconvertibleValue { err } => {
+                write!(f, "Failed to convert parsed value: {err}")
             }
         }
     }

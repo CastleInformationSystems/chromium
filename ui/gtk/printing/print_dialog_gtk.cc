@@ -141,7 +141,7 @@ class StickyPrintSettingGtk {
   GtkPrintSettings* settings() { return last_used_settings_; }
 
   void SetLastUsedSettings(GtkPrintSettings* settings) {
-    DCHECK(last_used_settings_);
+    CHECK(last_used_settings_, base::NotFatalUntil::M163);
     g_object_unref(last_used_settings_.ExtractAsDangling());
     last_used_settings_ = gtk_print_settings_copy(settings);
   }
@@ -170,14 +170,12 @@ ScopedGKeyFile GetGKeyFileFromDict(const base::DictValue& data,
 }
 #endif
 
-std::vector<GtkPrintBackend*> GetPrintBackends() {
-  std::vector<GtkPrintBackend*> backends;
+void InitializePrintBackends() {
   std::unique_ptr<GList, GListDeleter> backends_list(
       gtk_print_backend_load_modules());
   for (GList* it = backends_list.get(); it; it = it->next) {
     auto* backend = reinterpret_cast<GtkPrintBackend*>(it->data);
     CHECK(backend);
-    backends.push_back(backend);
     // This is required to populate the printer list.
     if (gtk::GtkCheckVersion(4)) {
       WrapGObject(gtk_print_backend_get_printers(backend));
@@ -186,25 +184,39 @@ std::vector<GtkPrintBackend*> GetPrintBackends() {
           gtk_print_backend_get_printer_list(backend));
     }
   }
-
-  // This is required to wait for the printer list to be populated.
-  gtk_enumerate_printers(
-      [](GtkPrinter* printer, gpointer data) -> gboolean { return false; },
-      nullptr, nullptr, true);
-
-  return backends;
 }
 
-ScopedGObject<GtkPrinter> GetPrinterWithName(const char* name) {
-  static base::NoDestructor<std::vector<GtkPrintBackend*>> backends(
-      GetPrintBackends());
+ScopedGObject<GtkPrinter> GetPrinterWithName(std::string_view name) {
+  // One time initialization to ensure print backends are loaded and printer
+  // list is populated.
+  static bool initialized = []() {
+    InitializePrintBackends();
+    return true;
+  }();
+  (void)initialized;
 
-  for (GtkPrintBackend* backend : *backends) {
-    if (GtkPrinter* printer = gtk_print_backend_find_printer(backend, name)) {
-      return WrapGObject(printer);
-    }
-  }
-  return nullptr;
+  struct PrinterSearchData {
+    const std::string_view name;
+    ScopedGObject<GtkPrinter> printer;
+  };
+
+  PrinterSearchData data{name, nullptr};
+  gtk_enumerate_printers(
+      [](GtkPrinter* printer, gpointer user_data) -> gboolean {
+        auto* search_data = static_cast<PrinterSearchData*>(user_data);
+        const char* printer_name = gtk_printer_get_name(printer);
+        if (printer_name && printer_name == search_data->name) {
+          search_data->printer = WrapGObject(printer);
+        }
+        // Always return false to let GTK finish enumerating all printers, even
+        // though it has found a match. Returning true here will stop printer
+        // enumeration early, but due to gtk_enumerate_printers() implementation
+        // quirks, that can cause printer capabilities to be incorrectly
+        // populated.
+        return false;
+      },
+      &data, nullptr, true);
+  return std::move(data.printer);
 }
 
 }  // namespace
@@ -239,8 +251,8 @@ PrintDialogGtk::~PrintDialogGtk() {
 
 void PrintDialogGtk::UseDefaultSettings() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(!page_setup_);
-  DCHECK(!printer_);
+  CHECK(!page_setup_, base::NotFatalUntil::M163);
+  CHECK(!printer_, base::NotFatalUntil::M163);
 
   // |gtk_settings_| is a new copy.
   gtk_settings_ = gtk_print_settings_copy(GetLastUsedSettings().settings());
@@ -256,8 +268,7 @@ void PrintDialogGtk::UpdateSettings(
     gtk_settings_ = gtk_print_settings_copy(GetLastUsedSettings().settings());
   }
 
-  printer_ =
-      GetPrinterWithName(base::UTF16ToUTF8(settings->device_name()).c_str());
+  printer_ = GetPrinterWithName(base::UTF16ToUTF8(settings->device_name()));
   if (printer_.get()) {
     gtk_print_settings_set_printer(gtk_settings_,
                                    gtk_printer_get_name(printer_.get()));
@@ -304,6 +315,24 @@ void PrintDialogGtk::UpdateSettings(
     // files use.
     gtk_print_settings_set(gtk_settings_, "cups-Resolution", dpi.c_str());
 #endif
+  }
+
+  const auto& print_ranges = settings->ranges();
+  if (!print_ranges.empty()) {
+    // Tell the system that the caller only intends to print a subset of pages.
+    gtk_print_settings_set_print_pages(gtk_settings_, GTK_PRINT_PAGES_RANGES);
+
+    std::vector<GtkPageRange> ranges;
+    ranges.reserve(print_ranges.size());
+    for (const auto& range : print_ranges) {
+      GtkPageRange gtk_range;
+      gtk_range.start = range.from;
+      gtk_range.end = range.to;
+      ranges.push_back(gtk_range);
+    }
+
+    gtk_print_settings_set_page_ranges(gtk_settings_, ranges.data(),
+                                       ranges.size());
   }
 
 #if BUILDFLAG(USE_CUPS)
@@ -400,7 +429,7 @@ void PrintDialogGtk::LoadPrintSettings(const PrintSettings& settings) {
           printing::kLinuxSystemPrintDialogDataPrinter);
   CHECK(printer_name);
 
-  printer_ = GetPrinterWithName(printer_name->c_str());
+  printer_ = GetPrinterWithName(*printer_name);
 
   if (!gtk_settings_) {
     gtk_settings_ = gtk_print_settings_copy(GetLastUsedSettings().settings());
@@ -432,7 +461,7 @@ void PrintDialogGtk::ShowDialog(
     PrintingContextLinux::PrintSettingsCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   callback_ = std::move(callback);
-  DCHECK(callback_);
+  CHECK(callback_, base::NotFatalUntil::M163);
 
   dialog_ = gtk_print_unix_dialog_new(nullptr, nullptr);
   gtk::SetGtkTransientForAura(dialog_, parent_view, platform_);
@@ -479,14 +508,14 @@ void PrintDialogGtk::ShowDialog(
   signal_ = ScopedGSignal(
       dialog_, "response",
       base::BindRepeating(&PrintDialogGtk::OnResponse, base::Unretained(this)));
-  gtk_widget_show(dialog_);
 
+  // ShowGtkWindow() maps the dialog once its transient parent is in effect,
+  // which is asynchronous on Wayland.
   platform_->ShowGtkWindow(GTK_WINDOW(dialog_.get()));
 }
 
 void PrintDialogGtk::PrintDocument(const printing::MetafilePlayer& metafile,
                                    const std::u16string& document_name) {
-#if DCHECK_IS_ON()
   bool oop_printing =
       context_->out_of_process_behavior() !=
       printing::PrintingContext::OutOfProcessBehavior::kDisabled;
@@ -494,8 +523,8 @@ void PrintDialogGtk::PrintDocument(const printing::MetafilePlayer& metafile,
   // For in-browser printing, this runs on the print worker thread, so it does
   // not block the UI thread.  For OOP it runs on the service document task
   // runner.
-  DCHECK_EQ(task_runner_->RunsTasksInCurrentSequence(), oop_printing);
-#endif  // DCHECK_IS_ON()
+  CHECK_EQ(task_runner_->RunsTasksInCurrentSequence(), oop_printing,
+           base::NotFatalUntil::M163);
 
   bool success = base::CreateTemporaryFile(&path_to_pdf_);
 
@@ -662,7 +691,8 @@ void PrintDialogGtk::InitPrintSettings(
 
 void PrintDialogGtk::OnWindowDestroying(aura::Window* window) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK_EQ(gtk::GetAuraTransientParent(dialog_), window);
+  CHECK_EQ(gtk::GetAuraTransientParent(dialog_), window,
+           base::NotFatalUntil::M163);
 
   gtk::ClearAuraTransientParent(dialog_, window, platform_);
   window->RemoveObserver(this);

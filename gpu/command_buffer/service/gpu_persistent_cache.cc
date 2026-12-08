@@ -10,7 +10,9 @@
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/dcheck_is_on.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/functional/function_ref.h"
 #include "base/immediate_crash.h"
 #include "base/logging.h"
@@ -20,6 +22,7 @@
 #include "base/synchronization/lock.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/task_runner.h"
+#include "base/task/thread_pool.h"
 #include "base/thread_annotations.h"
 #include "base/threading/thread_restrictions.h"
 #include "base/timer/elapsed_timer.h"
@@ -30,7 +33,9 @@
 #include "components/persistent_cache/client.h"
 #include "components/persistent_cache/persistent_cache.h"
 #include "components/persistent_cache/transaction_error.h"
+#include "components/version_info/version_info.h"
 #include "gpu/command_buffer/service/memory_cache.h"
+#include "gpu/config/gpu_finch_features.h"
 #include "ipc/common/gpu_client_ids.h"
 #include "ui/gl/gl_bindings.h"
 
@@ -39,6 +44,7 @@ namespace gpu {
 namespace {
 
 constexpr size_t kMaxLoadStoreForTrackingCacheAvailable = 100;
+constexpr double kRecordCacheEntrySizeFrequency = 0.01;
 constexpr base::TimeDelta kDiskWriteDelaySeconds = base::Seconds(1);
 constexpr base::TimeDelta kDiskOpWaitTimeoutMs = base::Milliseconds(20);
 
@@ -63,15 +69,15 @@ class ScopedHistogramTimer {
 
 class DiskCacheTraceScope {
  public:
-  explicit DiskCacheTraceScope(const char* name) : name_(name) {
-    TRACE_EVENT_BEGIN0("gpu", name_);
+  explicit DiskCacheTraceScope(perfetto::StaticString name) {
+    TRACE_EVENT_BEGIN("gpu", name);
   }
   ~DiskCacheTraceScope() {
     if (pending_bytes_) {
-      TRACE_EVENT_END2("gpu", name_, "idle_id", idle_id_, "pending_bytes",
-                       pending_bytes_);
+      TRACE_EVENT_END("gpu", "idle_id", idle_id_, "pending_bytes",
+                      pending_bytes_);
     } else {
-      TRACE_EVENT_END1("gpu", name_, "idle_id", idle_id_);
+      TRACE_EVENT_END("gpu", "idle_id", idle_id_);
     }
   }
 
@@ -79,7 +85,6 @@ class DiskCacheTraceScope {
   void SetPendingBytes(size_t pending_bytes) { pending_bytes_ = pending_bytes; }
 
  private:
-  const char* name_;
   uint64_t idle_id_ = 0;
   std::optional<size_t> pending_bytes_;
 };
@@ -133,6 +138,7 @@ std::string GetHistogramName(std::string_view prefix, std::string_view metric) {
 NOINLINE NOOPT void HandlePersistentCacheError(
     GpuProcessShmCount* use_shader_cache_shm_count,
     persistent_cache::TransactionError error) {
+  LOG(ERROR) << "Persistent cache error: " << static_cast<int>(error);
   switch (error) {
     case persistent_cache::TransactionError::kPermanent:
       if (use_shader_cache_shm_count) {
@@ -160,6 +166,25 @@ bool TimedWait(base::ConditionVariable& cond_var,
   return true;
 }
 
+#if BUILDFLAG(USE_DAWN) || BUILDFLAG(SKIA_USE_DAWN)
+bool IsDawnVkPipelineCache(std::string_view key_str) {
+  // Dawn/Vulkan appends a suffix to the cache key intentionally.
+  return key_str.ends_with("MonolithicVkPipelineCache");
+}
+#endif
+
+bool IsGaneshVkPipelineCache(std::string_view key_str) {
+  // Ganesh/Vulkan uses a 4-byte uint32_t key
+  // (GrVkGpu::kPipelineCache_PersistentCacheKeyType = 1).
+  constexpr uint32_t kGaneshVkPipelineCacheKey = 1;
+  return key_str.size() == sizeof(kGaneshVkPipelineCacheKey) &&
+         base::byte_span_from_ref(kGaneshVkPipelineCacheKey) ==
+             base::as_byte_span(key_str);
+}
+
+std::string GetCacheMetadataKey() {
+  return version_info::GetProductNameAndVersionForUserAgent();
+}
 }  // namespace
 
 // AsyncDiskWriteOpts
@@ -175,6 +200,9 @@ GpuPersistentCache::AsyncDiskWriteOpts::operator=(const AsyncDiskWriteOpts&) =
 GpuPersistentCache::AsyncDiskWriteOpts&
 GpuPersistentCache::AsyncDiskWriteOpts::operator=(AsyncDiskWriteOpts&&) =
     default;
+
+// MetadataOpts
+GpuPersistentCache::MetadataOpts::MetadataOpts() = default;
 
 // Ref-counted wrapper for the persistent cache data, so it can be used safely
 // with asynchronous operations.
@@ -287,12 +315,11 @@ GpuPersistentCache::CacheLoadResult GpuPersistentCache::DiskCache::Load(
   // Notify other threads
   SignalUsingCacheComplete();
 
-  ASSIGN_OR_RETURN(auto metadata, result,
-                   [&](persistent_cache::TransactionError error) {
-                     HandlePersistentCacheError(
-                         &use_shader_cache_shm_count_->data, error);
-                     return CacheLoadResult::kMissTransactionError;
-                   });
+  ASSIGN_OR_RETURN(
+      auto metadata, result, [&](persistent_cache::TransactionError error) {
+        HandlePersistentCacheError(&use_shader_cache_shm_count_->data, error);
+        return CacheLoadResult::kMissTransactionError;
+      });
 
   // Hit if present; miss otherwise.
   return metadata.has_value() ? CacheLoadResult::kHitDisk
@@ -399,29 +426,74 @@ void GpuPersistentCache::DiskCache::DoDelayedStoreToDisk(
 // GpuPersistentCache
 GpuPersistentCache::GpuPersistentCache(std::string_view cache_prefix,
                                        scoped_refptr<MemoryCache> memory_cache,
+                                       MetadataOpts metadata_options,
                                        AsyncDiskWriteOpts async_write_options)
     : cache_prefix_(cache_prefix),
       memory_cache_(std::move(memory_cache)),
-      async_write_options_(std::move(async_write_options)) {}
+      async_write_options_(std::move(async_write_options)),
+      metadata_options_(std::move(metadata_options)) {
+  if (metadata_options_.enabled) {
+    cache_metadata_ = CacheMetadata();
+  }
+}
 
 GpuPersistentCache::~GpuPersistentCache() = default;
 
 void GpuPersistentCache::InitializeCache(
     persistent_cache::PendingBackend pending_backend,
     scoped_refptr<RefCountedGpuProcessShmCount> use_shader_cache_shm_count) {
-  CHECK(!disk_cache_initialized_.IsSet());
-  auto cache = persistent_cache::PersistentCache::Bind(
-      persistent_cache::Client::kShaderCache, std::move(pending_backend));
-  if (!cache) {
-    HandlePersistentCacheError(&use_shader_cache_shm_count->data,
-                               persistent_cache::TransactionError::kPermanent);
+  CHECK(!init_started_.IsSet());
+  init_started_.Set();
+  base::ScopedClosureRunner signal_init_complete(base::BindOnce(
+      [](scoped_refptr<GpuPersistentCache> self) {
+        self->init_complete_event_.Signal();
+      },
+      base::WrapRefCounted(this)));
+  if (async_write_options_.task_runner &&
+      !async_write_options_.task_runner->RunsTasksInCurrentSequence() &&
+      base::FeatureList::IsEnabled(
+          features::kGpuPersistentCacheAsyncInitialize)) {
+    base::ThreadPool::PostTask(
+        FROM_HERE,
+        {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
+         base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
+        base::BindOnce(&GpuPersistentCache::DoInitializeCache,
+                       base::WrapRefCounted(this), std::move(pending_backend),
+                       std::move(use_shader_cache_shm_count),
+                       std::move(signal_init_complete)));
     return;
   }
+
+  DoInitializeCache(std::move(pending_backend),
+                    std::move(use_shader_cache_shm_count),
+                    std::move(signal_init_complete));
+}
+
+void GpuPersistentCache::DoInitializeCache(
+    persistent_cache::PendingBackend pending_backend,
+    scoped_refptr<RefCountedGpuProcessShmCount> use_shader_cache_shm_count,
+    base::ScopedClosureRunner signal_init_complete) {
+  TRACE_EVENT0("gpu", "GpuPersistentCache::DoInitializeCache");
+  CHECK(!disk_cache_initialized_.IsSet());
+
+  ASSIGN_OR_RETURN(
+      auto cache,
+      persistent_cache::PersistentCache::Bind(
+          persistent_cache::Client::kShaderCache, std::move(pending_backend)),
+      [&](persistent_cache::TransactionError error) {
+        HandlePersistentCacheError(
+            use_shader_cache_shm_count ? &use_shader_cache_shm_count->data
+                                       : nullptr,
+            error);
+      });
 
   disk_cache_ = base::MakeRefCounted<DiskCache>(
       cache_prefix_, std::move(cache), async_write_options_,
       std::move(use_shader_cache_shm_count));
-  disk_cache_initialized_.Set();
+
+  base::UmaHistogramEnumeration(
+      GetHistogramName(cache_prefix_, "MetadataEvent"),
+      MetadataEvent::kCacheInitialized);
 
   if (memory_cache_) {
     // If opening the persistent cache succeeded, copy all entries from the
@@ -436,42 +508,83 @@ void GpuPersistentCache::InitializeCache(
       }
     });
   }
+
+  disk_cache_initialized_.Set();
+  signal_init_complete.RunAndReset();
+
+  if (metadata_options_.enabled) {
+    // Load and process any metadata found in the disk cache. Run it
+    // asynchronously if possible.
+    if (async_write_options_.task_runner) {
+      async_write_options_.task_runner->PostTask(
+          FROM_HERE,
+          base::BindOnce(
+              &GpuPersistentCache::LoadAndProcessMetadataFromDiskCache,
+              base::WrapRefCounted(this)));
+    } else {
+      LoadAndProcessMetadataFromDiskCache();
+    }
+  }
+}
+
+bool GpuPersistentCache::EnsureDiskCacheInitialized() const {
+  if (disk_cache_initialized_.IsSet()) {
+    return true;
+  }
+  if (!init_started_.IsSet()) {
+    return false;
+  }
+  if (!init_complete_event_.IsSignaled()) {
+    TRACE_EVENT0("gpu", "GpuPersistentCache::WaitForInitializeCache");
+    base::ScopedAllowBaseSyncPrimitives allow_wait;
+    init_complete_event_.Wait();
+  }
+  return disk_cache_initialized_.IsSet();
 }
 
 #if BUILDFLAG(USE_DAWN) || BUILDFLAG(SKIA_USE_DAWN)
-size_t GpuPersistentCache::LoadData(const void* key,
-                                    size_t key_size,
-                                    void* value,
-                                    size_t value_size) {
-  std::string_view key_str(static_cast<const char*>(key), key_size);
+size_t GpuPersistentCache::FindKey(std::string_view key) {
   size_t discovered_size = 0;
-
-  // A BufferProvider for PersistentCache that puts the size of the content, in
-  // bytes, into `discovered_size` and returns a view into the buffer at
-  // `value_out` if it is big enough or an empty span otherwise.
-  // SAFETY: Caller provides either null `value` or `value` plus `value_size`.
-  auto buffer_provider = [value = UNSAFE_BUFFERS(base::span(
-                              static_cast<uint8_t*>(value), value_size)),
-                          &discovered_size](size_t content_size) {
-    // Cache hit: retain the size.
+  auto buffer_provider = [&discovered_size](size_t content_size) {
     discovered_size = content_size;
+    return base::span<uint8_t>();
+  };
+  CacheLoadResult result =
+      LoadImpl(key, std::move(buffer_provider), /*skip_memory_cache=*/false);
+  RecordCacheLoadResultHistogram(result);
+  if (IsCacheHitResult(result) && IsDawnVkPipelineCache(key)) {
+    base::UmaHistogramMemoryKB(
+        GetHistogramName(cache_prefix_, "VkPipelineCache.LoadedSize"),
+        base::ByteSize(discovered_size));
+  }
+  return discovered_size;
+}
 
-    if (value.size() >= content_size) {
-      return value.first(content_size);
+size_t GpuPersistentCache::LoadData(std::string_view key,
+                                    base::span<uint8_t> dest) {
+  if (dest.empty()) {
+    return FindKey(key);
+  }
+
+  size_t discovered_size = 0;
+  auto buffer_provider = [dest, &discovered_size](size_t content_size) {
+    discovered_size = content_size;
+    if (dest.size() >= content_size) {
+      return dest.first(content_size);
     }
     return base::span<uint8_t>();
   };
 
-  CacheLoadResult result = LoadImpl(key_str, std::move(buffer_provider));
-  if (!IsCacheHitResult(result) || value_size == 0) {
-    // This function is called twice in the cache hit case, once to query the
-    // size of the buffer and again with a buffer to write into. To avoid
-    // skewing the metrics by generating two cache hit data points, only record
-    // a cache hit when there is no buffer provided.
+  CacheLoadResult result =
+      LoadImpl(key, std::move(buffer_provider), /*skip_memory_cache=*/false);
+  if (!IsCacheHitResult(result)) {
     RecordCacheLoadResultHistogram(result);
+  } else if (dest.size() < discovered_size) {
+    // If the buffer size provided is smaller than the data, return 0.
+    return 0;
   }
 
-  return static_cast<GLsizeiptr>(discovered_size);
+  return discovered_size;
 }
 #endif
 
@@ -490,8 +603,18 @@ sk_sp<SkData> GpuPersistentCache::load(const SkData& key) {
                    output_data->size()));
   };
 
-  CacheLoadResult result = LoadImpl(key_str, std::move(buffer_provider));
+  // Serialized VkPipelineCache entries are large and won't be loaded again
+  // until the GPU process restarts. Keeping such an entry in the memory cache
+  // isn't useful but does evict otherwise useful data.
+  const bool is_vk_pipeline_cache = IsGaneshVkPipelineCache(key_str);
+  CacheLoadResult result = LoadImpl(key_str, std::move(buffer_provider),
+                                    /*skip_memory_cache=*/is_vk_pipeline_cache);
   RecordCacheLoadResultHistogram(result);
+  if (IsCacheHitResult(result) && is_vk_pipeline_cache) {
+    base::UmaHistogramMemoryKB(
+        GetHistogramName(cache_prefix_, "VkPipelineCache.LoadedSize"),
+        base::ByteSize(output_data ? output_data->size() : 0));
+  }
 
   return output_data;
 }
@@ -522,7 +645,8 @@ int64_t GpuPersistentCache::GLBlobCacheGet(const void* key,
         return base::span<uint8_t>();
       };
 
-  CacheLoadResult result = LoadImpl(key_str, std::move(buffer_provider));
+  CacheLoadResult result = LoadImpl(key_str, std::move(buffer_provider),
+                                    /*skip_memory_cache=*/false);
   if (!IsCacheHitResult(result) || value_size == 0) {
     // This function is called twice in the cache hit case, once to query the
     // size of the buffer and again with a buffer to write into. To avoid
@@ -531,13 +655,25 @@ int64_t GpuPersistentCache::GLBlobCacheGet(const void* key,
     RecordCacheLoadResultHistogram(result);
   }
 
+  // If the buffer size provided is smaller than the data, return 0.
+  // We exclude value_size == 0 because that is used to query the size of the
+  // cached data without reading it.
+  if (value_size > 0 && static_cast<size_t>(value_size) < discovered_size) {
+    return 0;
+  }
+
   return discovered_size;
 }
 
-void GpuPersistentCache::PurgeMemory(
-    base::MemoryPressureLevel memory_pressure_level) {
+void GpuPersistentCache::OnUpdateMemoryLimit(base::MemoryLimit memory_limit) {
   if (memory_cache_) {
-    memory_cache_->PurgeMemory(memory_pressure_level);
+    memory_cache_->OnUpdateMemoryLimit(memory_limit);
+  }
+}
+
+void GpuPersistentCache::OnReleaseMemory(base::MemoryLimit memory_limit) {
+  if (memory_cache_) {
+    memory_cache_->OnReleaseMemory(memory_limit);
   }
 }
 
@@ -551,7 +687,22 @@ void GpuPersistentCache::OnMemoryDump(
 
 const persistent_cache::PersistentCache&
 GpuPersistentCache::GetPersistentCacheForTesting() const {
+  CHECK(EnsureDiskCacheInitialized());
   return disk_cache_->persistent_cache();
+}
+
+void GpuPersistentCache::FlushMetadataForTesting() {
+  if (!metadata_options_.enabled) {
+    return;
+  }
+
+  base::AutoLock lock(metadata_mutex_);
+  if (!cache_metadata_) {
+    return;
+  }
+
+  FlushCacheMetadata(std::move(cache_metadata_.value()));
+  cache_metadata_.reset();
 }
 
 bool GpuPersistentCache::IsCacheHitResult(CacheLoadResult result) {
@@ -560,8 +711,9 @@ bool GpuPersistentCache::IsCacheHitResult(CacheLoadResult result) {
 
 GpuPersistentCache::CacheLoadResult GpuPersistentCache::LoadImpl(
     std::string_view key,
-    persistent_cache::BufferProvider buffer_provider) {
-  const bool disk_cache_initialized = disk_cache_initialized_.IsSet();
+    persistent_cache::BufferProvider buffer_provider,
+    bool skip_memory_cache) {
+  const bool disk_cache_initialized = EnsureDiskCacheInitialized();
   TRACE_EVENT1("gpu", "GpuPersistentCache::LoadImpl", "persistent_cache",
                disk_cache_initialized);
 
@@ -574,7 +726,13 @@ GpuPersistentCache::CacheLoadResult GpuPersistentCache::LoadImpl(
         disk_cache_initialized);
   }
 
-  if (memory_cache_) {
+  const bool use_memory_cache = memory_cache_ && !skip_memory_cache;
+
+  if (use_memory_cache) {
+    // The metadata is only used to preload entries into the memory cache on
+    // startup, so don't record keys which are excluded from the memory cache.
+    UpdateCacheMetadataForLoad(key);
+
     if (auto memory_entry = memory_cache_->Find(key)) {
       base::span<uint8_t> output_buffer =
           buffer_provider(memory_entry->DataSize());
@@ -592,11 +750,11 @@ GpuPersistentCache::CacheLoadResult GpuPersistentCache::LoadImpl(
 
   // A BufferProvider for PersistentCache that returns one of:
   // 1.  a view into the buffer at `provided_buffer` if it is big enough
-  // 2.  an empty span if no memory_cache_ exists, or
+  // 2.  an empty span if the memory cache isn't used, or
   // 3.  a view into a new base::HeapArray (`local_allocated_buffer`)
   auto wrapped_buffer_provider =
-      [buffer_provider, memory_cache_exists = memory_cache_ != nullptr,
-       &provided_buffer, &local_allocated_buffer](size_t content_size) {
+      [buffer_provider, use_memory_cache, &provided_buffer,
+       &local_allocated_buffer](size_t content_size) {
         // First attempt to use the buffer_provider to allocate a buffer for the
         // result.
         provided_buffer = buffer_provider(content_size);
@@ -607,7 +765,7 @@ GpuPersistentCache::CacheLoadResult GpuPersistentCache::LoadImpl(
           return provided_buffer.first(content_size);  // Case 1.
         }
 
-        if (!memory_cache_exists) {
+        if (!use_memory_cache) {
           return base::span<uint8_t>();  // Case 2.
         }
 
@@ -624,9 +782,9 @@ GpuPersistentCache::CacheLoadResult GpuPersistentCache::LoadImpl(
     return disk_load_result;
   }
 
-  if (memory_cache_) {
+  if (use_memory_cache) {
     // Verify the assumptions above. There should always be data in one of the
-    // two buffers if the load was successful and a memory cache exists.
+    // two buffers if the load was successful and the memory cache is used.
     DCHECK(!local_allocated_buffer.empty() || !provided_buffer.empty());
 
     // After loading from the disk cache, copy the entry into the memory cache
@@ -645,14 +803,13 @@ GpuPersistentCache::CacheLoadResult GpuPersistentCache::LoadImpl(
 }
 
 #if BUILDFLAG(USE_DAWN) || BUILDFLAG(SKIA_USE_DAWN)
-void GpuPersistentCache::StoreData(const void* key,
-                                   size_t key_size,
-                                   const void* value,
-                                   size_t value_size) {
-  std::string_view key_str(static_cast<const char*>(key), key_size);
-  base::span<const uint8_t> value_span = UNSAFE_BUFFERS(
-      base::span(static_cast<const uint8_t*>(value), value_size));
-  StoreImpl(key_str, value_span);
+void GpuPersistentCache::StoreData(std::string_view key,
+                                   base::span<const uint8_t> src) {
+  // Serialized VkPipelineCache entries won't be loaded again until the GPU
+  // process restarts. Storing this entry in the memory cache isn't useful but
+  // does evict otherwise useful data.
+  const bool skip_memory_cache = IsDawnVkPipelineCache(key);
+  StoreImpl(key, src, skip_memory_cache);
 }
 #endif
 
@@ -660,7 +817,8 @@ void GpuPersistentCache::store(const SkData& key, const SkData& data) {
   std::string_view key_str(static_cast<const char*>(key.data()), key.size());
   base::span<const uint8_t> value_span = UNSAFE_BUFFERS(
       base::span(static_cast<const uint8_t*>(data.bytes()), data.size()));
-  StoreImpl(key_str, value_span);
+  const bool skip_memory_cache = IsGaneshVkPipelineCache(key_str);
+  StoreImpl(key_str, value_span, skip_memory_cache);
 }
 
 void GpuPersistentCache::GLBlobCacheSet(const void* key,
@@ -673,12 +831,18 @@ void GpuPersistentCache::GLBlobCacheSet(const void* key,
                            static_cast<size_t>(key_size));
   base::span<const uint8_t> value_span = UNSAFE_BUFFERS(base::span(
       static_cast<const uint8_t*>(value), static_cast<size_t>(value_size)));
-  StoreImpl(key_str, value_span);
+  StoreImpl(key_str, value_span, /*skip_memory_cache=*/false);
 }
 
 void GpuPersistentCache::StoreImpl(std::string_view key,
-                                   base::span<const uint8_t> value) {
-  const bool disk_cache_initialized = disk_cache_initialized_.IsSet();
+                                   base::span<const uint8_t> value,
+                                   bool skip_memory_cache) {
+  scoped_refptr<MemoryCacheEntry> memory_cache_entry;
+  if (memory_cache_ && !skip_memory_cache) {
+    memory_cache_entry = memory_cache_->Store(key, value);
+  }
+
+  const bool disk_cache_initialized = EnsureDiskCacheInitialized();
   TRACE_EVENT1("gpu", "GpuPersistentCache::StoreImpl", "persistent_cache",
                disk_cache_initialized);
 
@@ -691,9 +855,12 @@ void GpuPersistentCache::StoreImpl(std::string_view key,
         disk_cache_initialized);
   }
 
-  scoped_refptr<MemoryCacheEntry> memory_cache_entry;
-  if (memory_cache_) {
-    memory_cache_entry = memory_cache_->Store(key, value);
+  // Record the cache key and value sizes infrequently.
+  if (base::ShouldRecordSubsampledMetric(kRecordCacheEntrySizeFrequency)) {
+    base::UmaHistogramCounts1M(GetHistogramName(cache_prefix_, "KeySize2"),
+                               key.size());
+    base::UmaHistogramCounts1M(GetHistogramName(cache_prefix_, "ValueSize2"),
+                               value.size());
   }
 
   if (!disk_cache_initialized) {
@@ -715,6 +882,159 @@ void GpuPersistentCache::RecordCacheLoadResultHistogram(
                                 result);
 }
 
+// CacheMetadata
+GpuPersistentCache::CacheMetadata::CacheMetadata::CacheMetadata() = default;
+GpuPersistentCache::CacheMetadata::CacheMetadata(const CacheMetadata&) =
+    default;
+GpuPersistentCache::CacheMetadata::CacheMetadata(CacheMetadata&&) = default;
+GpuPersistentCache::CacheMetadata::~CacheMetadata() = default;
+GpuPersistentCache::CacheMetadata& GpuPersistentCache::CacheMetadata::operator=(
+    const CacheMetadata&) = default;
+GpuPersistentCache::CacheMetadata& GpuPersistentCache::CacheMetadata::operator=(
+    CacheMetadata&&) = default;
+
+base::HeapArray<uint8_t> GpuPersistentCache::CacheMetadata::Serialize() const {
+  base::CheckedNumeric<size_t> buffer_size_needed = 0;
+  buffer_size_needed += sizeof(uint64_t);  // Count of first_loaded_keys
+  for (const std::string& key : first_loaded_keys) {
+    buffer_size_needed += sizeof(uint64_t);
+    buffer_size_needed += key.size();
+  }
+
+  auto serialized_data =
+      base::HeapArray<uint8_t>::WithSize(buffer_size_needed.ValueOrDie());
+  size_t current_buffer_offset = 0;
+
+  auto write_serialized_data = [&serialized_data, &current_buffer_offset](
+                                   base::span<const uint8_t> data) {
+    base::span<uint8_t> dst_span =
+        serialized_data.subspan(current_buffer_offset, data.size());
+    dst_span.copy_from_nonoverlapping(data);
+    current_buffer_offset += data.size();
+  };
+
+  uint64_t first_loaded_keys_count = first_loaded_keys.size();
+  write_serialized_data(
+      base::as_byte_span(base::span_from_ref(first_loaded_keys_count)));
+  for (const std::string& key : first_loaded_keys) {
+    uint64_t key_size = key.size();
+    write_serialized_data(base::as_byte_span(base::span_from_ref(key_size)));
+    write_serialized_data(base::as_byte_span(key));
+  }
+
+  return serialized_data;
+}
+
+GpuPersistentCache::CacheMetadata
+GpuPersistentCache::CacheMetadata::Deserialize(
+    const base::HeapArray<uint8_t>& data) {
+  size_t current_buffer_offset = 0;
+
+  auto read_serialized_data =
+      [&data, &current_buffer_offset](base::span<uint8_t> dst_data) {
+        base::span<const uint8_t> src_data =
+            data.subspan(current_buffer_offset, dst_data.size());
+        dst_data.copy_from_nonoverlapping(src_data);
+        current_buffer_offset += dst_data.size();
+      };
+  auto read_serialized_string = [read_serialized_data]() {
+    uint64_t string_length = 0;
+    read_serialized_data(
+        base::as_writable_bytes(base::span_from_ref(string_length)));
+
+    std::string result;
+    result.resize(string_length);
+    read_serialized_data(base::as_writable_bytes(base::span(result)));
+
+    return result;
+  };
+
+  CacheMetadata metadata;
+
+  uint64_t first_loaded_keys_count = 0;
+  read_serialized_data(
+      base::as_writable_bytes(base::span_from_ref(first_loaded_keys_count)));
+  for (uint64_t key_index = 0; key_index < first_loaded_keys_count;
+       key_index++) {
+    metadata.first_loaded_keys.insert(read_serialized_string());
+  }
+
+  return metadata;
+}
+
+void GpuPersistentCache::UpdateCacheMetadataForLoad(std::string_view key) {
+  if (!metadata_options_.enabled) {
+    return;
+  }
+
+  base::AutoLock lock(metadata_mutex_);
+  if (!cache_metadata_) {
+    return;
+  }
+
+  if (cache_metadata_->first_loaded_keys.size() <
+      metadata_options_.preload_count) {
+    cache_metadata_->first_loaded_keys.insert(
+        std::string(key.data(), key.size()));
+  }
+
+  // Right now the metadata only contains the first_loaded_keys so flush once we
+  // can't fit any more in the set. If the metadata contains more data in the
+  // future, we may want to flush multiple times.
+  bool flush_metadata = cache_metadata_->first_loaded_keys.size() >=
+                        metadata_options_.preload_count;
+  if (flush_metadata) {
+    base::UmaHistogramEnumeration(
+        GetHistogramName(cache_prefix_, "MetadataEvent"),
+        MetadataEvent::kMetadataFlushed);
+    FlushCacheMetadata(std::move(cache_metadata_.value()));
+    cache_metadata_.reset();
+  }
+}
+
+void GpuPersistentCache::FlushCacheMetadata(CacheMetadata metadata) {
+  // If there is no disk cache to flush to, drop the metadata.
+  const bool disk_cache_initialized = EnsureDiskCacheInitialized();
+  if (!disk_cache_initialized) {
+    return;
+  }
+
+  auto entry = base::MakeRefCounted<MemoryCacheEntry>(GetCacheMetadataKey(),
+                                                      metadata.Serialize());
+  disk_cache_->Store(std::move(entry));
+}
+
+void GpuPersistentCache::LoadAndProcessMetadataFromDiskCache() {
+  CHECK(disk_cache_);
+
+  base::HeapArray<uint8_t> metadata_blob;
+  bool metadata_exists = IsCacheHitResult(disk_cache_->Load(
+      GetCacheMetadataKey(), [&metadata_blob](size_t content_size) {
+        metadata_blob = base::HeapArray<uint8_t>::WithSize(content_size);
+        return metadata_blob.first(content_size);
+      }));
+  if (metadata_exists) {
+    base::UmaHistogramEnumeration(
+        GetHistogramName(cache_prefix_, "MetadataEvent"),
+        MetadataEvent::kMetadataLoaded);
+    CHECK(!metadata_blob.empty());
+    CacheMetadata metadata = CacheMetadata::Deserialize(metadata_blob);
+    ProcessMetadata(std::move(metadata));
+  }
+}
+
+void GpuPersistentCache::ProcessMetadata(const CacheMetadata& metadata) {
+  for (const std::string& key : metadata.first_loaded_keys) {
+    base::HeapArray<uint8_t> value;
+    if (IsCacheHitResult(disk_cache_->Load(key, [&value](size_t content_size) {
+          value = base::HeapArray<uint8_t>::WithSize(content_size);
+          return value.first(content_size);
+        }))) {
+      memory_cache_->Store(key, std::move(value));
+    }
+  }
+}
+
 void BindCacheToCurrentOpenGLContext(GpuPersistentCache* cache) {
   if (!cache || !gl::g_current_gl_driver->ext.b_GL_ANGLE_blob_cache) {
     return;
@@ -734,8 +1054,10 @@ void UnbindCacheFromCurrentOpenGLContext() {
 
 GpuPersistentCacheCollection::GpuPersistentCacheCollection(
     size_t max_in_memory_cache_size,
+    GpuPersistentCache::MetadataOpts metadata_options,
     GpuPersistentCache::AsyncDiskWriteOpts async_write_options)
     : max_in_memory_cache_size_(max_in_memory_cache_size),
+      metadata_options_(metadata_options),
       async_write_options_(async_write_options) {
   if (base::SingleThreadTaskRunner::HasCurrentDefault()) {
     base::trace_event::MemoryDumpManager::GetInstance()->RegisterDumpProvider(
@@ -762,16 +1084,26 @@ scoped_refptr<GpuPersistentCache> GpuPersistentCacheCollection::GetCache(
   auto [iter, inserted] = caches_.emplace(
       handle, base::MakeRefCounted<GpuPersistentCache>(
                   GetCacheHistogramPrefix(handle), std::move(memory_cache),
-                  async_write_options_));
+                  metadata_options_, async_write_options_));
   DCHECK(inserted);
+  iter->second->OnUpdateMemoryLimit(current_memory_limit_);
   return iter->second;
 }
 
-void GpuPersistentCacheCollection::PurgeMemory(
-    base::MemoryPressureLevel memory_pressure_level) {
+void GpuPersistentCacheCollection::OnUpdateMemoryLimit(
+    base::MemoryLimit memory_limit) {
+  base::AutoLock lock(mutex_);
+  current_memory_limit_ = memory_limit;
+  for (auto& [_, cache] : caches_) {
+    cache->OnUpdateMemoryLimit(memory_limit);
+  }
+}
+
+void GpuPersistentCacheCollection::OnReleaseMemory(
+    base::MemoryLimit memory_limit) {
   base::AutoLock lock(mutex_);
   for (auto& [_, cache] : caches_) {
-    cache->PurgeMemory(memory_pressure_level);
+    cache->OnReleaseMemory(memory_limit);
   }
 }
 

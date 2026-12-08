@@ -5,11 +5,12 @@
 #ifndef COMPONENTS_AUTOFILL_CORE_BROWSER_CROWDSOURCING_RANDOMIZED_ENCODER_H_
 #define COMPONENTS_AUTOFILL_CORE_BROWSER_CROWDSOURCING_RANDOMIZED_ENCODER_H_
 
+#include <stddef.h>
+
 #include <optional>
 #include <string>
 #include <string_view>
 
-#include "base/memory/raw_ptr.h"
 #include "components/autofill/core/browser/proto/server.pb.h"
 #include "components/autofill/core/common/signatures.h"
 
@@ -108,9 +109,9 @@ class RandomizedEncoder {
 
  private:
   struct EncodingInfo {
-    size_t chunk_length_in_bytes;
-    size_t bit_offset;
-    size_t bit_stride;
+    size_t chunk_length_in_bytes = 0;
+    size_t bit_offset = 0;
+    size_t bit_stride = 0;
   };
 
   const EncodingInfo& encoding_info() const;

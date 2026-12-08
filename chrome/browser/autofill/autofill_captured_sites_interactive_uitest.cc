@@ -39,7 +39,6 @@
 #include "chrome/browser/ui/translate/translate_bubble_test_utils.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/test/base/in_process_browser_test.h"
-#include "chrome/test/base/interactive_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/autofill/content/browser/content_autofill_driver.h"
 #include "components/autofill/core/browser/field_types.h"
@@ -49,7 +48,7 @@
 #include "components/autofill/core/browser/foundations/scoped_autofill_managers_observation.h"
 #include "components/autofill/core/browser/geo/state_names.h"
 #include "components/autofill/core/browser/proto/server.pb.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/autofill/core/common/autofill_debug_features.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/autofill_regexes.h"
@@ -267,8 +266,8 @@ class AutofillCapturedSitesInteractiveTest
       translate::test_utils::CloseCurrentBubble(browser());
       TryToCloseAllPrompts(web_contents);
 
-      autofill_manager.client().HideAutofillSuggestions(
-          SuggestionHidingReason::kViewDestroyed);
+      autofill_manager.client().HideSuggestions(
+          SuggestionHidingReason::kViewDestroyed, /*product=*/std::nullopt);
 
       testing::AssertionResult suggestions_shown = ShowAutofillSuggestion(
           focus_element_css_selector, iframe_path, frame);
@@ -320,8 +319,8 @@ class AutofillCapturedSitesInteractiveTest
       return true;
     }
 
-    autofill_manager.client().HideAutofillSuggestions(
-        SuggestionHidingReason::kViewDestroyed);
+    autofill_manager.client().HideSuggestions(
+        SuggestionHidingReason::kViewDestroyed, /*product=*/std::nullopt);
     ADD_FAILURE() << "Failed to autofill the form!";
     return false;
   }
@@ -332,12 +331,12 @@ class AutofillCapturedSitesInteractiveTest
   }
 
   bool SetupAutofillProfile() override {
-    AddTestAutofillData(browser()->profile(), profile_controller_->profile(),
+    AddTestAutofillData(browser()->GetProfile(), profile_controller_->profile(),
                         profile_controller_->credit_card());
     // Disable the Password Manager to prevent password bubbles from occurring.
     // The password bubbles could overlap with the Autofill popups, in which
-    // case the Autofill popup would not be shown (crbug.com/1223898).
-    browser()->profile()->GetPrefs()->SetBoolean(
+    // case the Autofill popup would not be shown (crbug.com/40187831).
+    browser()->GetProfile()->GetPrefs()->SetBoolean(
         password_manager::prefs::kCredentialsEnableService, false);
     return true;
   }
@@ -371,8 +370,8 @@ class AutofillCapturedSitesInteractiveTest
     form_submission_counter_ =
         std::make_unique<FormSubmissionCounter>(GetWebContents());
 
-    browser()->profile()->GetPrefs()->SetBoolean(prefs::kSafeBrowsingEnabled,
-                                                 false);
+    browser()->GetProfile()->GetPrefs()->SetBoolean(prefs::kSafeBrowsingEnabled,
+                                                    false);
   }
 
   void TearDownOnMainThread() override {
@@ -409,16 +408,11 @@ class AutofillCapturedSitesInteractiveTest
     // elements in a form to determine if the form is ready for interaction.
     feature_list_.InitWithFeaturesAndParameters(
         /*enabled_features=*/
-        {{features::debug::kAutofillServerCommunication, {}},
-         {features::debug::kAutofillShowTypePredictions,
-          {
-              // TODO(crbug.com/410879924): Investigate why the test fails when
-              // kAutofillShowTypePredictions is enabled without parameters.
-              {features::debug::kAutofillShowTypePredictionsAsTitleParam.name,
-               "true"},
-          }},
-         {features::debug::kAutofillCapturedSiteTestsUseAutofillFlow, {}}},
-        /*disabled_features=*/{features::kAutofillSkipPreFilledFields});
+        {{features::kAutofillRequireFocusInFrameForSuggestions, {}},
+         {features::debug::kAutofillCapturedSiteTestsUseAutofillFlow, {}},
+         {features::debug::kAutofillServerCommunication, {}},
+         {features::debug::kAutofillShowTypePredictions, {}}},
+        /*disabled_features=*/{});
     command_line->AppendSwitchASCII(
         variations::switches::kVariationsOverrideCountry, "us");
     AutofillUiTest::SetUpCommandLine(command_line);
@@ -590,7 +584,7 @@ IN_PROC_BROWSER_TEST_P(AutofillCapturedSitesInteractiveTest, Recipe) {
 
 // This test is called with a dynamic list and will be empty during the Password
 // run instance, so adding GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST a la
-// crbug/1192206
+// crbug.com/40174793
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(
     AutofillCapturedSitesInteractiveTest);
 INSTANTIATE_TEST_SUITE_P(
@@ -675,7 +669,7 @@ IN_PROC_BROWSER_TEST_P(AutofillCapturedSitesRefresh, Recipe) {
 
 // This test is called with a dynamic list and will be empty during the Password
 // run instance, so adding GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST a la
-// crbug/1192206
+// crbug.com/40174793
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(AutofillCapturedSitesRefresh);
 INSTANTIATE_TEST_SUITE_P(
     All,

@@ -22,6 +22,12 @@ import {addEmptyRegionTextToPage, addEmptyTextToPage, addGenericRegionWordsToPag
 
 import {TestLensOverlayBrowserProxy} from './test_overlay_browser_proxy.js';
 
+type SelectedRegionContextMenuEvent = CustomEvent<{
+  selectionStartIndex: number,
+  selectionEndIndex: number,
+  text?: string,
+}>;
+
 const TEXT_RECEIVED_TIMEOUT_MS = 1000000;
 const COPY_TEXT_TIMEOUT_MS = 1000001;
 const TRANSLATE_TEXT_TIMEOUT_MS = 1000002;
@@ -145,12 +151,7 @@ suite('SimplifiedSelection', function() {
       rotation: 0,
       coordinateType: CenterRotatedBox_CoordinateType.kNormalized,
     };
-    textLayerElement.dispatchEvent(
-        new CustomEvent<CenterRotatedBox>('detect-text-in-region', {
-          bubbles: true,
-          composed: true,
-          detail: centerRotatedBox,
-        }));
+    textLayerElement.fire('detect-text-in-region', centerRotatedBox);
     await flushTasks();
   }
 
@@ -177,7 +178,8 @@ suite('SimplifiedSelection', function() {
     // When the detect text in region event is received, the context menu should
     // be shown without any detected text.
     const showSelectedRegionContextMenuEventPromise =
-        eventToPromise('show-selected-region-context-menu', document.body);
+        eventToPromise<SelectedRegionContextMenuEvent>(
+            'show-selected-region-context-menu', document.body);
 
     await dispatchDetectTextInRegionEvent();
 
@@ -320,12 +322,16 @@ suite('SimplifiedSelection', function() {
 
   test(
       'SelectedRegionContextMenuAppearsAfterTimeoutElapsesNoText', async () => {
+        const receivedTextEventPromise =
+            eventToPromise('finished-receiving-text', document.body);
         callTextReceivedTimeout();
+        await receivedTextEventPromise;
 
         // When the detect text in region event is received, the context menu
         // should be shown without any detected text.
         const showSelectedRegionContextMenuEventPromise =
-            eventToPromise('show-selected-region-context-menu', document.body);
+            eventToPromise<SelectedRegionContextMenuEvent>(
+                'show-selected-region-context-menu', document.body);
         await dispatchDetectTextInRegionEvent();
         const showSelectedRegionContextMenuEvent =
             await showSelectedRegionContextMenuEventPromise;
@@ -362,7 +368,8 @@ suite('SimplifiedSelection', function() {
     // When the detect text in region event is received, the context menu should
     // be shown without any detected text.
     const showSelectedRegionContextMenuEventPromise =
-        eventToPromise('show-selected-region-context-menu', document.body);
+        eventToPromise<SelectedRegionContextMenuEvent>(
+            'show-selected-region-context-menu', document.body);
     await dispatchDetectTextInRegionEvent();
     const showSelectedRegionContextMenuEvent =
         await showSelectedRegionContextMenuEventPromise;
@@ -378,7 +385,8 @@ suite('SimplifiedSelection', function() {
     // When the detect text in region event is received, the context menu should
     // be shown without any detected text.
     const showSelectedRegionContextMenuEventPromise =
-        eventToPromise('show-selected-region-context-menu', document.body);
+        eventToPromise<SelectedRegionContextMenuEvent>(
+            'show-selected-region-context-menu', document.body);
     await dispatchDetectTextInRegionEvent();
     const showSelectedRegionContextMenuEvent =
         await showSelectedRegionContextMenuEventPromise;
@@ -389,6 +397,36 @@ suite('SimplifiedSelection', function() {
     assertEquals(
         showSelectedRegionContextMenuEvent.detail.text, 'hello there\r\ntest');
   });
+
+  test(
+      'SelectedRegionContextMenuAppearsWithSmallTextInLargeRegion',
+      async () => {
+        await addGenericWordsToPageNormalized(callbackRouterRemote);
+
+        // Select the entire image so that the words occupy a small fraction of
+        // the region (overall selection IoU < 0.1) while still being fully
+        // contained within the region.
+        const showSelectedRegionContextMenuEventPromise =
+            eventToPromise<SelectedRegionContextMenuEvent>(
+                'show-selected-region-context-menu', document.body);
+        const largeRegionBox: CenterRotatedBox = {
+          box: {x: 0.5, y: 0.5, width: 1.0, height: 1.0},
+          rotation: 0,
+          coordinateType: CenterRotatedBox_CoordinateType.kNormalized,
+        };
+        textLayerElement.fire('detect-text-in-region', largeRegionBox);
+        await flushTasks();
+
+        const showSelectedRegionContextMenuEvent =
+            await showSelectedRegionContextMenuEventPromise;
+        assertEquals(
+            showSelectedRegionContextMenuEvent.detail.selectionStartIndex, 0);
+        assertEquals(
+            showSelectedRegionContextMenuEvent.detail.selectionEndIndex, 2);
+        assertEquals(
+            showSelectedRegionContextMenuEvent.detail.text,
+            'hello there\r\ntest');
+      });
 
   test('SelectedRegionContextMenuAppearsWithRegionText', async () => {
     // Two add text calls to have text be used from the region.
@@ -403,7 +441,8 @@ suite('SimplifiedSelection', function() {
     // When the detect text in region event is received, the context menu should
     // be shown without any detected text.
     const showSelectedRegionContextMenuEventPromise =
-        eventToPromise('show-selected-region-context-menu', document.body);
+        eventToPromise<SelectedRegionContextMenuEvent>(
+            'show-selected-region-context-menu', document.body);
     await dispatchDetectTextInRegionEvent();
     const showSelectedRegionContextMenuEvent =
         await showSelectedRegionContextMenuEventPromise;
@@ -690,12 +729,14 @@ suite('SimplifiedSelection', function() {
     await waitAfterNextRender(textLayerElement);
 
     const showSelectedRegionContextMenuEvent =
-        eventToPromise('show-selected-region-context-menu', document.body);
+        eventToPromise<SelectedRegionContextMenuEvent>(
+            'show-selected-region-context-menu', document.body);
     await dispatchDetectTextInRegionEvent();
     await showSelectedRegionContextMenuEvent;
 
     const updateSelectedRegionContextMenuEventPromise =
-        eventToPromise('update-selected-region-context-menu', document.body);
+        eventToPromise<SelectedRegionContextMenuEvent>(
+            'update-selected-region-context-menu', document.body);
     await dispatchDetectTextInRegionEvent();
     await updateSelectedRegionContextMenuEventPromise;
 
@@ -704,7 +745,8 @@ suite('SimplifiedSelection', function() {
     textLayerElement.onSelectionFinish();
 
     const showSelectedRegionContextMenuEvent2 =
-        eventToPromise('show-selected-region-context-menu', document.body);
+        eventToPromise<SelectedRegionContextMenuEvent>(
+            'show-selected-region-context-menu', document.body);
     await dispatchDetectTextInRegionEvent();
     await showSelectedRegionContextMenuEvent2;
   });
@@ -798,7 +840,8 @@ suite('SimplifiedSelection', function() {
     // Verify text responses are cleared by simulating a new selection and
     // asserting no text is detected.
     const showSelectedRegionContextMenuEventPromise =
-        eventToPromise('show-selected-region-context-menu', document.body);
+        eventToPromise<SelectedRegionContextMenuEvent>(
+            'show-selected-region-context-menu', document.body);
     callTextReceivedTimeout();
     await dispatchDetectTextInRegionEvent();
     const showSelectedRegionContextMenuEvent =
@@ -807,5 +850,38 @@ suite('SimplifiedSelection', function() {
         showSelectedRegionContextMenuEvent.detail.selectionStartIndex, -1);
     assertEquals(
         showSelectedRegionContextMenuEvent.detail.selectionEndIndex, -1);
+  });
+
+  test('ShowHighlightedRegionTextInjectedImageWithoutFullText', async () => {
+    // Verify that when an injected image's region text arrives without an
+    // accompanying full text response (e.g. region-only mode), the highlighted
+    // lines are still rendered from the region text response.
+    await addRegionTextToPage(
+        callbackRouterRemote, TOP_TO_BOTTOM_TEXT, /*isInjectedImage=*/ true);
+    await waitAfterNextRender(textLayerElement);
+    assertEquals(
+        2,
+        textLayerElement.shadowRoot.querySelectorAll('.highlighted-line')
+            .length);
+  });
+
+  test('EmptyRegionTextFallsBackToFullTextResponse', async () => {
+    // Add words to the full text response.
+    await addGenericWordsToPageNormalized(callbackRouterRemote);
+    // Add empty region text response (e.g. interaction response returned no
+    // words).
+    await addEmptyRegionTextToPage(callbackRouterRemote);
+    await waitAfterNextRender(textLayerElement);
+
+    const showSelectedRegionContextMenuEventPromise =
+        eventToPromise<SelectedRegionContextMenuEvent>(
+            'show-selected-region-context-menu', document.body);
+    await dispatchDetectTextInRegionEvent();
+    const showSelectedRegionContextMenuEvent =
+        await showSelectedRegionContextMenuEventPromise;
+    assertEquals(
+        showSelectedRegionContextMenuEvent.detail.selectionStartIndex, 0);
+    assertEquals(
+        showSelectedRegionContextMenuEvent.detail.selectionEndIndex, 2);
   });
 });

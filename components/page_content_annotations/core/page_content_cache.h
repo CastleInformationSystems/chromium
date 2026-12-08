@@ -5,15 +5,19 @@
 #ifndef COMPONENTS_PAGE_CONTENT_ANNOTATIONS_CORE_PAGE_CONTENT_CACHE_H_
 #define COMPONENTS_PAGE_CONTENT_ANNOTATIONS_CORE_PAGE_CONTENT_CACHE_H_
 
+#include <stdint.h>
+
 #include <set>
 
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
 #include "base/threading/sequence_bound.h"
-#include "base/timer/timer.h"
+#include "base/timer/elapsed_timer.h"
 #include "components/optimization_guide/proto/features/common_quality_data.pb.h"
+#include "components/os_crypt/async/common/encryptor.h"
 
 class GURL;
 
@@ -64,16 +68,23 @@ class PageContentCache {
   void GetAllTabIds(GetAllTabIdsCallback callback);
 
   // Called when a tab is backgrounded. See PageContentStore::AddPageContent().
-  void CachePageContent(
-      int64_t tab_id,
-      const GURL& url,
-      const base::Time& visit_timestamp,
-      const base::Time& extraction_timestamp,
-      const optimization_guide::proto::PageContext& page_context);
+  // TODO(crbug.com/510750128) Use a refcounted wrapper for PageContext to avoid
+  // deep copies.
+  void CachePageContent(int64_t tab_id,
+                        const GURL& url,
+                        const base::Time& visit_timestamp,
+                        const base::Time& extraction_timestamp,
+                        optimization_guide::proto::PageContext page_context);
 
   // Called when a tab is updated or closed. This will remove any contents
   // stored for the tab.
   void RemovePageContentForTab(int64_t tab_id);
+
+  // Migrates any cached page content from `old_tab_id` to `new_tab_id`. Both
+  // tab IDs must be positive. This should only be called when an existing tab
+  // is assigned a new tab ID (e.g., during session restore or when discarding
+  // a tab by replacing its `WebContents`).
+  void UpdateTabId(int64_t old_tab_id, int64_t new_tab_id);
 
   // Called when the tab state is initialized to perform cleanup of stale
   // entries.
@@ -88,7 +99,7 @@ class PageContentCache {
   void CleanUpAndRecordMetrics(const std::set<int64_t>& all_active_tab_ids,
                                const std::set<int64_t>& stale_tab_ids,
                                const std::set<int64_t>& cached_tab_ids);
-  void OnOsCryptAsyncReady(os_crypt_async::Encryptor encryptor);
+  void OnOsCryptAsyncReady(scoped_refptr<os_crypt_async::Encryptor> encryptor);
   void OnCacheSizeCalculated(const std::set<int64_t>& all_active_tab_ids,
                              const std::set<int64_t>& cached_tab_ids,
                              std::optional<int64_t> total_cache_size_optional);
@@ -111,6 +122,8 @@ class PageContentCache {
   base::SequenceBound<optimization_guide::PageContentStore> store_;
 
   base::ObserverList<Observer> observers_;
+
+  base::ElapsedTimer construction_timer_;
 
   base::WeakPtrFactory<PageContentCache> weak_ptr_factory_{this};
 };

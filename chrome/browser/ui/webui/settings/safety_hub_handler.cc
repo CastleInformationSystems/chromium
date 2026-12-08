@@ -17,7 +17,6 @@
 #include "base/values.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
-#include "chrome/browser/extensions/cws_info_service.h"
 #include "chrome/browser/extensions/cws_info_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
@@ -25,8 +24,6 @@
 #include "chrome/browser/ui/desktop_to_mobile_promos/ios_promo_trigger_service_factory.h"
 #include "chrome/browser/ui/safety_hub/extensions_result.h"
 #include "chrome/browser/ui/safety_hub/menu_notification_service_factory.h"
-#include "chrome/browser/ui/safety_hub/notification_permission_review_service.h"
-#include "chrome/browser/ui/safety_hub/notification_permission_review_service_factory.h"
 #include "chrome/browser/ui/safety_hub/password_status_check_service.h"
 #include "chrome/browser/ui/safety_hub/password_status_check_service_factory.h"
 #include "chrome/browser/ui/safety_hub/revoked_permissions_service.h"
@@ -56,6 +53,7 @@
 #include "components/signin/public/base/consent_level.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/site_engagement/content/site_engagement_service.h"
+#include "extensions/browser/cws_info_service.h"
 #include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_prefs_factory.h"
 #include "extensions/browser/extension_registry.h"
@@ -71,9 +69,13 @@ using safety_hub::SafetyHubCardState;
 
 namespace {
 
-const char kRevocationTypeKey[] = "revocation_type";
+// LINT.IfChange(RevocationTypeKey)
+const char kRevocationTypeKey[] = "revocationType";
+// LINT.ThenChange(
+//   //chrome/browser/resources/settings/safety_hub/safety_hub_browser_proxy.ts:RevocationTypeKey
+// )
 
-// Get values from |UnusedSitePermission| object in
+// Get values from |UnusedSitePermissions| object in
 // safety_hub_browser_proxy.ts.
 PermissionsData GetUnusedSitePermissionsFromDict(
     const base::DictValue& unused_site_permissions) {
@@ -88,21 +90,19 @@ PermissionsData GetUnusedSitePermissionsFromDict(
       unused_site_permissions.FindList(site_settings::kPermissions);
   CHECK(permissions);
   for (const auto& permission : *permissions) {
-    CHECK(permission.is_string());
-    const std::string& type_string = permission.GetString();
+    CHECK(permission.is_dict());
+    const std::string* type_string =
+        permission.GetDict().FindString(site_settings::kType);
+    CHECK(type_string);
+    const base::Value* setting_value =
+        permission.GetDict().Find(site_settings::kSettingValue);
     ContentSettingsType type =
-        site_settings::ContentSettingsTypeFromGroupName(type_string);
+        site_settings::ContentSettingsTypeFromGroupName(*type_string);
     CHECK(type != ContentSettingsType::DEFAULT)
         << type_string << " is not expected to have a UI representation.";
-    permissions_data.permission_types.insert(type);
+    permissions_data.permissions.insert(std::make_pair(
+        type, setting_value ? setting_value->Clone() : base::Value()));
   }
-
-  const base::DictValue* chooser_permissions_data =
-      unused_site_permissions.FindDict(
-          safety_hub::kSafetyHubChooserPermissionsData);
-  permissions_data.chooser_permissions_data =
-      chooser_permissions_data ? chooser_permissions_data->Clone()
-                               : base::DictValue();
 
   // Handle expiration and lifetime for revoked permission.
   const base::Value* js_expiration =
@@ -276,11 +276,14 @@ base::ListValue SafetyHubHandler::PopulateUnusedSitePermissionsData() {
                                  permissions_data.primary_pattern.ToString());
 
     base::ListValue permissions_value_list;
-    for (ContentSettingsType type : permissions_data.permission_types) {
+    for (const auto& [type, value] : permissions_data.permissions) {
       std::string_view permission_str =
           site_settings::ContentSettingsTypeToGroupName(type);
       if (!permission_str.empty()) {
-        permissions_value_list.Append(permission_str);
+        base::DictValue dict;
+        dict.Set(site_settings::kType, permission_str);
+        dict.Set(site_settings::kSettingValue, value.Clone());
+        permissions_value_list.Append(std::move(dict));
       }
     }
 
@@ -306,71 +309,12 @@ base::ListValue SafetyHubHandler::PopulateUnusedSitePermissionsData() {
         base::TimeDeltaToValue(permissions_data.constraints.lifetime()));
 
     revoked_permission_value.Set(
-        safety_hub::kSafetyHubChooserPermissionsData,
-        base::Value(permissions_data.chooser_permissions_data.Clone()));
-
-    revoked_permission_value.Set(
         kRevocationTypeKey, static_cast<int>(permissions_data.revocation_type));
 
     result.Append(std::move(revoked_permission_value));
   }
 
   return result;
-}
-
-void SafetyHubHandler::HandleGetNotificationPermissionReviewList(
-    const base::ListValue& args) {
-  AllowJavascript();
-
-  const base::Value& callback_id = args[0];
-
-  NotificationPermissionsReviewService* service =
-      NotificationPermissionsReviewServiceFactory::GetForProfile(profile_);
-  DCHECK(service);
-
-  if (!service) {
-    RejectJavascriptCallback(callback_id, base::Value());
-  }
-
-  base::ListValue result = service->PopulateNotificationPermissionReviewData();
-
-  ResolveJavascriptCallback(callback_id, base::Value(std::move(result)));
-}
-
-void SafetyHubHandler::HandleIgnoreOriginsForNotificationPermissionReview(
-    const base::ListValue& args) {
-  CHECK_EQ(1U, args.size());
-  const base::ListValue& origins = args[0].GetList();
-
-  NotificationPermissionsReviewService* service =
-      NotificationPermissionsReviewServiceFactory::GetForProfile(profile_);
-  CHECK(service);
-
-  for (const auto& origin : origins) {
-    const ContentSettingsPattern primary_pattern =
-        ContentSettingsPattern::FromString(origin.GetString());
-    service->AddPatternToNotificationPermissionReviewBlocklist(
-        primary_pattern, ContentSettingsPattern::Wildcard());
-  }
-
-  SendNotificationPermissionReviewList();
-}
-
-void SafetyHubHandler::HandleResetNotificationPermissionForOrigins(
-    const base::ListValue& args) {
-  CHECK_EQ(1U, args.size());
-  const base::ListValue& origins = args[0].GetList();
-
-  NotificationPermissionsReviewService* service =
-      NotificationPermissionsReviewServiceFactory::GetForProfile(profile_);
-  CHECK(service);
-
-  for (const auto& origin : origins) {
-    service->SetNotificationPermissionsForOrigin(origin.GetString(),
-                                                 CONTENT_SETTING_DEFAULT);
-  }
-
-  SendNotificationPermissionReviewList();
 }
 
 void SafetyHubHandler::HandleDismissActiveMenuNotification(
@@ -391,57 +335,6 @@ void SafetyHubHandler::HandleDismissExtensionsMenuNotification(
   SafetyHubMenuNotificationServiceFactory::GetForProfile(profile_)
       ->DismissActiveNotificationOfModule(
           safety_hub::SafetyHubModuleType::EXTENSIONS);
-}
-
-void SafetyHubHandler::HandleBlockNotificationPermissionForOrigins(
-    const base::ListValue& args) {
-  CHECK_EQ(1U, args.size());
-  const base::ListValue& origins = args[0].GetList();
-
-  NotificationPermissionsReviewService* service =
-      NotificationPermissionsReviewServiceFactory::GetForProfile(profile_);
-  CHECK(service);
-
-  for (const auto& origin : origins) {
-    service->SetNotificationPermissionsForOrigin(origin.GetString(),
-                                                 CONTENT_SETTING_BLOCK);
-  }
-
-  SendNotificationPermissionReviewList();
-}
-
-void SafetyHubHandler::HandleAllowNotificationPermissionForOrigins(
-    const base::ListValue& args) {
-  CHECK_EQ(1U, args.size());
-  const base::ListValue& origins = args[0].GetList();
-
-  NotificationPermissionsReviewService* service =
-      NotificationPermissionsReviewServiceFactory::GetForProfile(profile_);
-  CHECK(service);
-
-  for (const auto& origin : origins) {
-    service->SetNotificationPermissionsForOrigin(origin.GetString(),
-                                                 CONTENT_SETTING_ALLOW);
-  }
-
-  SendNotificationPermissionReviewList();
-}
-
-void SafetyHubHandler::HandleUndoIgnoreOriginsForNotificationPermissionReview(
-    const base::ListValue& args) {
-  CHECK_EQ(1U, args.size());
-  const base::ListValue& origins = args[0].GetList();
-  NotificationPermissionsReviewService* service =
-      NotificationPermissionsReviewServiceFactory::GetForProfile(profile_);
-  CHECK(service);
-
-  for (const auto& origin : origins) {
-    const ContentSettingsPattern& primary_pattern =
-        ContentSettingsPattern::FromString(origin.GetString());
-    service->RemovePatternFromNotificationPermissionReviewBlocklist(
-        primary_pattern, ContentSettingsPattern::Wildcard());
-  }
-  SendNotificationPermissionReviewList();
 }
 
 void SafetyHubHandler::HandleGetSafeBrowsingCardData(
@@ -510,7 +403,7 @@ void SafetyHubHandler::HandleGetSafetyHubEntryPointData(
   }
 
   // Modules in subheader should be added in the following order: Passwords,
-  // Version, Safe Browsing, Extensions, Notifications, Permissions.
+  // Version, Safe Browsing, Extensions, Permissions.
   std::u16string subheader = u"";
 
   if (modules.contains(SafetyHubModule::kPasswords)) {
@@ -533,12 +426,6 @@ void SafetyHubHandler::HandleGetSafetyHubEntryPointData(
     AppendModuleNameToString(
         subheader, IDS_SETTINGS_SAFETY_HUB_EXTENSIONS_MODULE_UPPERCASE_NAME,
         IDS_SETTINGS_SAFETY_HUB_EXTENSIONS_MODULE_LOWERCASE_NAME);
-  }
-
-  if (modules.contains(SafetyHubModule::kNotifications)) {
-    AppendModuleNameToString(
-        subheader, IDS_SETTINGS_SAFETY_HUB_NOTIFICATIONS_MODULE_UPPERCASE_NAME,
-        IDS_SETTINGS_SAFETY_HUB_NOTIFICATIONS_MODULE_LOWERCASE_NAME);
   }
 
   if (modules.contains(SafetyHubModule::kUnusedSitePermissions)) {
@@ -579,13 +466,6 @@ SafetyHubHandler::GetSafetyHubModulesWithRecommendations() {
   // Extensions module
   if (GetNumberOfExtensionsThatNeedReview() > 0) {
     modules.insert(SafetyHubModule::kExtensions);
-  }
-  // Notifications module
-  NotificationPermissionsReviewService* npr_service =
-      NotificationPermissionsReviewServiceFactory::GetForProfile(profile_);
-  CHECK(npr_service);
-  if (!npr_service->PopulateNotificationPermissionReviewData().empty()) {
-    modules.insert(SafetyHubModule::kNotifications);
   }
   // Unused site permission module
   if (!PopulateUnusedSitePermissionsData().empty()) {
@@ -640,21 +520,6 @@ void SafetyHubHandler::RegisterMessages() {
               HandleUndoAcknowledgeRevokedUnusedSitePermissionsList,
           base::Unretained(this)));
   web_ui()->RegisterMessageCallback(
-      "getNotificationPermissionReview",
-      base::BindRepeating(
-          &SafetyHubHandler::HandleGetNotificationPermissionReviewList,
-          base::Unretained(this)));
-  web_ui()->RegisterMessageCallback(
-      "ignoreNotificationPermissionReviewForOrigins",
-      base::BindRepeating(
-          &SafetyHubHandler::HandleIgnoreOriginsForNotificationPermissionReview,
-          base::Unretained(this)));
-  web_ui()->RegisterMessageCallback(
-      "resetNotificationPermissionForOrigins",
-      base::BindRepeating(
-          &SafetyHubHandler::HandleResetNotificationPermissionForOrigins,
-          base::Unretained(this)));
-  web_ui()->RegisterMessageCallback(
       "dismissActiveMenuNotification",
       base::BindRepeating(
           &SafetyHubHandler::HandleDismissActiveMenuNotification,
@@ -668,22 +533,6 @@ void SafetyHubHandler::RegisterMessages() {
       "dismissSafetyHubExtensionsMenuNotification",
       base::BindRepeating(
           &SafetyHubHandler::HandleDismissExtensionsMenuNotification,
-          base::Unretained(this)));
-  web_ui()->RegisterMessageCallback(
-      "blockNotificationPermissionForOrigins",
-      base::BindRepeating(
-          &SafetyHubHandler::HandleBlockNotificationPermissionForOrigins,
-          base::Unretained(this)));
-  web_ui()->RegisterMessageCallback(
-      "allowNotificationPermissionForOrigins",
-      base::BindRepeating(
-          &SafetyHubHandler::HandleAllowNotificationPermissionForOrigins,
-          base::Unretained(this)));
-  web_ui()->RegisterMessageCallback(
-      "undoIgnoreNotificationPermissionReviewForOrigins",
-      base::BindRepeating(
-          &SafetyHubHandler::
-              HandleUndoIgnoreOriginsForNotificationPermissionReview,
           base::Unretained(this)));
   web_ui()->RegisterMessageCallback(
       "getSafeBrowsingCardData",
@@ -723,20 +572,6 @@ void SafetyHubHandler::SendUnusedSitePermissionsReviewList() {
   // concerns, an unchanged list may be sent.
   FireWebUIListener("unused-permission-review-list-maybe-changed",
                     PopulateUnusedSitePermissionsData());
-}
-
-void SafetyHubHandler::SendNotificationPermissionReviewList() {
-  NotificationPermissionsReviewService* service =
-      NotificationPermissionsReviewServiceFactory::GetForProfile(profile_);
-  if (!service) {
-    return;
-  }
-
-  // Notify observers that the permission review list could have changed. Note
-  // that the list is not guaranteed to have changed.
-  FireWebUIListener(
-      site_settings::kNotificationPermissionsReviewListMaybeChangedEvent,
-      service->PopulateNotificationPermissionReviewData());
 }
 
 void SafetyHubHandler::InitSafetyHubExtensionResults() {
@@ -797,7 +632,7 @@ void SafetyHubHandler::OnExtensionUninstalled(
 }
 
 void SafetyHubHandler::OnExtensionPrefsWillBeDestroyed(ExtensionPrefs* prefs) {
-  DCHECK(prefs_observation_.IsObservingSource(prefs));
+  CHECK(prefs_observation_.IsObservingSource(prefs), base::NotFatalUntil::M162);
   prefs_observation_.Reset();
 }
 

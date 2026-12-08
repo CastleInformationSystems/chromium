@@ -34,13 +34,13 @@ source_set("lib") {
     "device_service.h",
   ]
 
-  configs += [ "//build/config/compiler:wexit_time_destructors" ]
-
   deps = [
     ":binder_overrides",
     "//services/device/fingerprint",
     "//services/device/generic_sensor",
     "//services/device/geolocation",
+    "//services/device/haptics",
+    "//services/device/hid",
     "//services/device/power_monitor",
     "//services/device/public/cpp:device_features",
     "//services/device/public/cpp/compute_pressure:buildflags",
@@ -66,8 +66,6 @@ source_set("lib") {
   if (is_android) {
     deps += [ ":device_service_jni_headers" ]
   } else {
-    deps += [ "//services/device/hid" ]
-
     if (!(is_ios && target_platform == "tvos")) {
       deps += [ "//services/device/battery" ]
     }
@@ -99,7 +97,6 @@ component("binder_overrides") {
     "binder_overrides.cc",
     "binder_overrides.h",
   ]
-  configs += [ "//build/config/compiler:wexit_time_destructors" ]
   public_deps = [
     "//base",
     "//mojo/public/cpp/bindings",
@@ -156,6 +153,7 @@ source_set("tests") {
     "geolocation/public_ip_address_location_notifier_unittest.cc",
     "geolocation/wifi_data_provider_common_unittest.cc",
     "geolocation/wifi_polling_policy_unittest.cc",
+    "haptics/haptics_manager_impl_unittest.cc",
     "power_monitor/power_monitor_message_broadcaster_unittest.cc",
     "public/cpp/power_monitor/power_monitor_broadcast_source_unittest.cc",
     "vibration/vibration_manager_impl_unittest.cc",
@@ -172,11 +170,13 @@ source_set("tests") {
     "//components/variations",
     "//device/base/synchronization",
     "//mojo/public/cpp/bindings",
+    "//mojo/public/cpp/test_support:test_utils",
     "//net",
     "//net:test_support",
     "//services/device/generic_sensor",
     "//services/device/geolocation",
     "//services/device/geolocation:test_support",
+    "//services/device/haptics",
     "//services/device/power_monitor",
     "//services/device/public/cpp:device_features",
     "//services/device/public/cpp/power_monitor",
@@ -207,6 +207,13 @@ source_set("tests") {
       "battery/battery_status_manager_win_unittest.cc",
       "generic_sensor/platform_sensor_and_provider_unittest_win.cc",
       "geolocation/wifi_data_provider_win_unittest.cc",
+      "hid/hid_service_win_unittest.cc",
+      "public/cpp/device_features_win_unittest.cc",
+      "public/cpp/geolocation/system_geolocation_source_win_unittest.cc",
+    ]
+    deps += [
+      "//services/device/public/proto:hid_gcpw_proto",
+      "//third_party/protobuf:protobuf_lite",
     ]
   }
 
@@ -229,12 +236,20 @@ source_set("tests") {
   }
 
   if (is_linux && use_dbus) {
-    sources += [ "battery/battery_status_manager_linux_unittest.cc" ]
-    deps += [ "//dbus:test_support" ]
-
-    if (is_linux) {
-      sources += [ "geolocation/wifi_data_provider_linux_unittest.cc" ]
-    }
+    sources += [
+      "battery/battery_status_manager_linux_unittest.cc",
+      "geolocation/location_provider_linux_portal_unittest.cc",
+      "geolocation/wifi_data_provider_linux_unittest.cc",
+      "wake_lock/power_save_blocker/power_save_blocker_linux_unittest.cc",
+    ]
+    deps += [
+      "//components/dbus",
+      "//dbus:test_support",
+      "//services/device/wake_lock/power_save_blocker",
+      "//ui/display",
+      "//ui/display:test_support",
+      "//ui/gfx",
+    ]
   }
 
   if (is_chromeos) {
@@ -259,45 +274,48 @@ source_set("tests") {
     ]
     deps += [ ":device_service_jni_headers" ]
   } else {
-    sources += [
-      "hid/hid_device_info_unittest.cc",
-      "hid/hid_manager_unittest.cc",
-      "public/cpp/hid/hid_blocklist_unittest.cc",
-    ]
-    deps += [
-      "//components/variations:test_support",
-      "//services/device/hid",
-    ]
-
     if (!(is_ios && target_platform == "tvos")) {
       sources += [ "battery/battery_monitor_impl_unittest.cc" ]
       deps += [ "//services/device/battery" ]
     }
+  }
 
-    if ((!is_linux && !is_chromeos) || use_udev) {
+  sources += [
+    "hid/hid_device_info_unittest.cc",
+    "hid/hid_manager_unittest.cc",
+    "public/cpp/hid/hid_blocklist_unittest.cc",
+  ]
+  deps += [
+    "//components/variations:test_support",
+    "//services/device/hid",
+  ]
+
+  if ((!is_linux && !is_chromeos) || use_udev) {
+    sources += [
+      "hid/hid_connection_impl_unittest.cc",
+      "hid/hid_report_descriptor_unittest.cc",
+      "public/cpp/hid/hid_device_filter_unittest.cc",
+    ]
+    if (is_linux || is_chromeos) {
       sources += [
-        "hid/hid_connection_impl_unittest.cc",
-        "public/cpp/hid/hid_device_filter_unittest.cc",
-        "public/cpp/hid/hid_report_descriptor_unittest.cc",
+        "hid/hid_service_linux_unittest.cc",
+        "hid/input_service_linux_unittest.cc",
       ]
-      if (is_linux || is_chromeos) {
-        sources += [
-          "hid/hid_service_linux_unittest.cc",
-          "hid/input_service_linux_unittest.cc",
-        ]
-      }
-      if (!is_fuchsia && !is_ios) {
-        # Fuchsia and iOS do not currently implement HidService.
-        sources += [ "hid/hid_service_unittest.cc" ]
-      }
-      if (!is_ios) {
-        sources += [ "hid/hid_connection_unittest.cc" ]
-        deps += [
-          ":usb_test_gadget",
-          "//net:test_support",
-          "//services/device/usb",
-        ]
-      }
+    }
+    if (!is_fuchsia && !is_ios) {
+      # Fuchsia and iOS do not currently implement HidService.
+      sources += [ "hid/hid_service_unittest.cc" ]
+    }
+    if (!is_ios && !is_android) {
+      sources += [ "hid/hid_connection_unittest.cc" ]
+      deps += [
+        ":usb_test_gadget",
+        "//net:test_support",
+        "//services/device/usb",
+      ]
+    }
+    if (is_android) {
+      sources += [ "hid/hid_service_android_unittest.cc" ]
     }
   }
 
@@ -324,6 +342,10 @@ source_set("tests") {
         "//services/device/serial:native_unittests_jni_headers",
         "//third_party/jni_zero:jni_zero_java",
       ]
+    }
+
+    if (is_win) {
+      sources += [ "serial/serial_device_enumerator_win_unittest.cc" ]
     }
 
     if (is_linux || is_chromeos) {
@@ -360,6 +382,7 @@ source_set("tests") {
       "//services/device/usb",
       "//services/device/usb:test_support",
       "//services/device/usb/mojo",
+      "//third_party/fuzztest",
     ]
 
     if (!is_android) {
@@ -372,6 +395,10 @@ source_set("tests") {
 
     if (is_android || is_linux) {
       sources += [ "usb/usb_interface_detach_allowlist_unittest.cc" ]
+    }
+
+    if (is_win) {
+      sources += [ "usb/usb_device_handle_win_unittest.cc" ]
     }
   }
 
@@ -489,6 +516,7 @@ if (is_android) {
       "//services/device/battery/android:battery_monitor_java",
       "//services/device/generic_sensor:java",
       "//services/device/geolocation:geolocation_java",
+      "//services/device/hid:java",
       "//services/device/nfc/android:java",
       "//services/device/public/java:nfc_java",
       "//services/device/public/mojom:mojom_java",
@@ -529,6 +557,14 @@ source_set("utility") {
       "utils/mac_utils.cc",
       "utils/mac_utils.h",
     ]
+  }
+  if (is_win) {
+    sources += [
+      "utils/setupdi_utils_win.cc",
+      "utils/setupdi_utils_win.h",
+    ]
+    libs = [ "setupapi.lib" ]
+    public_deps = [ "//components/device_event_log" ]
   }
   deps = [ "//base" ]
 }

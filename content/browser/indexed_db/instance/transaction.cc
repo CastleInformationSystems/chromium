@@ -4,6 +4,7 @@
 
 #include "content/browser/indexed_db/instance/transaction.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -21,8 +22,8 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/not_fatal_until.h"
 #include "base/notreached.h"
+#include "base/numerics/safe_math.h"
 #include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
@@ -31,14 +32,12 @@
 #include "base/types/expected_macros.h"
 #include "base/unguessable_token.h"
 #include "components/services/storage/indexed_db/locks/partitioned_lock_manager.h"
-#include "components/services/storage/privileged/mojom/indexed_db_client_state_checker.mojom-shared.h"
 #include "components/services/storage/privileged/mojom/indexed_db_internals_types.mojom.h"
 #include "components/services/storage/public/mojom/blob_storage_context.mojom-shared.h"
 #include "content/browser/indexed_db/indexed_db_external_object.h"
 #include "content/browser/indexed_db/indexed_db_external_object_storage.h"
 #include "content/browser/indexed_db/indexed_db_reporting.h"
 #include "content/browser/indexed_db/instance/bucket_context.h"
-#include "content/browser/indexed_db/instance/bucket_context_handle.h"
 #include "content/browser/indexed_db/instance/callback_helpers.h"
 #include "content/browser/indexed_db/instance/connection.h"
 #include "content/browser/indexed_db/instance/cursor.h"
@@ -59,6 +58,7 @@ using blink::IndexedDBIndexMetadata;
 using blink::IndexedDBKey;
 using blink::IndexedDBKeyPath;
 using blink::IndexedDBObjectStoreMetadata;
+using blink::mojom::IDBTransactionMode::VersionChange;
 
 namespace content::indexed_db {
 
@@ -120,14 +120,14 @@ Transaction::Transaction(
     const std::set<int64_t>& object_store_ids,
     blink::mojom::IDBTransactionMode mode,
     blink::mojom::IDBTransactionDurability durability,
-    BucketContextHandle bucket_context,
+    BucketContext& bucket_context,
     std::unique_ptr<BackingStore::Transaction> backing_store_transaction)
     : id_(id),
       object_store_ids_(object_store_ids),
       mode_(mode),
       durability_(durability),
-      connection_(connection->GetWeakPtr()),
-      bucket_context_(std::move(bucket_context)),
+      connection_(*connection),
+      bucket_context_(&bucket_context),
       backing_store_transaction_(std::move(backing_store_transaction)),
       receiver_(this) {
   TRACE_EVENT_BEGIN("IndexedDB", "Transaction::lifetime",
@@ -167,12 +167,6 @@ void Transaction::BindReceiver(
     mojo::PendingAssociatedReceiver<blink::mojom::IDBTransaction>
         mojo_receiver) {
   receiver_.Bind(std::move(mojo_receiver));
-  if (receiver_.is_bound()) {
-    // `receiver_` might not be bound in tests that pass an invalid pending
-    // receiver.
-    receiver_.set_disconnect_handler(base::BindOnce(
-        &Transaction::OnMojoReceiverDisconnected, ptr_factory_.GetWeakPtr()));
-  }
 }
 
 void Transaction::SetCommitFlag() {
@@ -197,7 +191,7 @@ void Transaction::ScheduleTask(blink::mojom::IDBTaskType type,
     return;
   }
 
-  ResetTimeoutTimer();
+  timeout_timer_.Stop();
   used_ = true;
   if (type == blink::mojom::IDBTaskType::Normal) {
     task_queue_.emplace(std::move(operation_name_for_metrics),
@@ -215,9 +209,10 @@ void Transaction::ScheduleTask(blink::mojom::IDBTaskType type,
   }
 }
 
-Status Transaction::Abort(const DatabaseError& error) {
+void Transaction::Abort(const DatabaseError& error) {
   if (state_ == FINISHED) {
-    return Status::OK();
+    bucket_context_ = nullptr;
+    return;
   }
 
   base::UmaHistogramEnumeration("WebCore.IndexedDB.TransactionAbortReason",
@@ -225,7 +220,7 @@ Status Transaction::Abort(const DatabaseError& error) {
                                 UmaIDBExceptionExclusiveMaxValue);
 
   aborted_ = true;
-  ResetTimeoutTimer();
+  timeout_timer_.Stop();
 
   SetState(FINISHED);
 
@@ -240,11 +235,10 @@ Status Transaction::Abort(const DatabaseError& error) {
   locks_receiver_.locks.clear();
   locks_receiver_.CancelLockRequest();
 
-  connection()->callbacks()->OnAbort(*this, error);
+  connection_->callbacks()->OnAbort(*this, error);
 
   bucket_context_->QueueRunTasks();
-  bucket_context_.Release();
-  return Status::OK();
+  bucket_context_ = nullptr;
 }
 
 bool Transaction::IsTaskQueueEmpty() const {
@@ -264,7 +258,7 @@ void Transaction::UnregisterOpenCursor(Cursor* cursor) {
 }
 
 void Transaction::DontAllowInactiveClientToBlockOthers(
-    storage::mojom::DisallowInactiveClientReason reason) {
+    DisallowInactiveClientReason reason) {
   if (state_ == STARTED && IsTransactionBlockingOtherClients()) {
     connection_->DisallowInactiveClient(reason, base::DoNothing());
   }
@@ -278,42 +272,31 @@ bool Transaction::IsTransactionBlockingOtherClients(
     return false;
   }
 
-  base::ElapsedTimer timer;
   std::optional<int> this_priority;
   if (consider_priority) {
     this_priority = connection_->scheduling_priority();
   }
   const base::UnguessableToken& this_token = connection_->client_token();
-  const bool is_blocking_others =
-      bucket_context_->lock_manager().IsBlockingAnyRequest(
-          lock_ids(), [&this_priority, &this_token](
-                          const PartitionedLockHolder& blocked_lock_holder) {
-            auto* lock_request_data = static_cast<LockRequestData*>(
-                blocked_lock_holder.GetUserData(LockRequestData::kKey));
-            if (!lock_request_data) {
-              return true;
-            }
-            // If `this`
-            //   * comes from a background client (priority > 0), and
-            //   * is equal or higher priority than the blocked
-            //   transaction's client
-            //     (aka equally or less severely throttled)
-            // then don't worry about blocking it.
-            if (this_priority && (*this_priority > 0) &&
-                (*this_priority <= lock_request_data->scheduling_priority)) {
-              return false;
-            }
-            return lock_request_data->client_token != this_token;
-          });
-  base::TimeDelta duration = timer.Elapsed();
-  if (duration > base::Milliseconds(2)) {
-    base::UmaHistogramTimes("IndexedDB.CalculateBlockingStatusLongTimes",
-                            duration);
-    base::UmaHistogramCounts100000(
-        "IndexedDB.CalculateBlockingStatusRequestQueueSize",
-        bucket_context_->lock_manager().RequestsWaitingForMetrics());
-  }
-  return is_blocking_others;
+  return bucket_context_->lock_manager().IsBlockingAnyRequest(
+      lock_ids(), [&this_priority, &this_token](
+                      const PartitionedLockHolder& blocked_lock_holder) {
+        auto* lock_request_data = static_cast<LockRequestData*>(
+            blocked_lock_holder.GetUserData(LockRequestData::kKey));
+        if (!lock_request_data) {
+          return true;
+        }
+        // If `this`
+        //   * comes from a background client (priority > 0), and
+        //   * is equal or higher priority than the blocked
+        //   transaction's client
+        //     (aka equally or less severely throttled)
+        // then don't worry about blocking it.
+        if (this_priority && (*this_priority > 0) &&
+            (*this_priority <= lock_request_data->scheduling_priority)) {
+          return false;
+        }
+        return lock_request_data->client_token != this_token;
+      });
 }
 
 void Transaction::Start() {
@@ -333,8 +316,7 @@ void Transaction::Start() {
   // If the client is in BFCache, the transaction will get stuck, so evict it if
   // necessary.
   DontAllowInactiveClientToBlockOthers(
-      storage::mojom::DisallowInactiveClientReason::
-          kTransactionIsStartingWhileBlockingOthers);
+      DisallowInactiveClientReason::kTransactionIsStartingWhileBlockingOthers);
 
   const base::TimeDelta time_queued =
       diagnostics_.start_time - diagnostics_.creation_time;
@@ -366,7 +348,7 @@ void Transaction::CreateObjectStore(int64_t object_store_id,
                                     const std::u16string& name,
                                     const IndexedDBKeyPath& key_path,
                                     bool auto_increment) {
-  if (!connection()
+  if (!connection_
            ->GetTransactionAndVerifyState(
                id(), blink::mojom::IDBTransactionMode::VersionChange)
            .has_value()) {
@@ -388,14 +370,15 @@ void Transaction::CreateObjectStore(int64_t object_store_id,
           [](int64_t object_store_id,
              mojo::ReportBadMessageCallback report_bad_message_callback,
              Transaction& transaction) {
-            if (transaction.connection()->database()->IsObjectStoreIdInMetadata(
+            if (transaction.connection_->database()->IsObjectStoreIdInMetadata(
                     object_store_id) ||
-                object_store_id <= transaction.connection()
-                                       ->database()
+                object_store_id <= transaction.connection_->database()
                                        ->metadata()
                                        .max_object_store_id) {
-              std::move(report_bad_message_callback)
-                  .Run("Invalid object_store_id");
+              ReportBadMessage(
+                  BadMessageReason::kTransactionCreateObjectStoreInvalidId,
+                  "Invalid object_store_id",
+                  std::move(report_bad_message_callback));
               return Status::InvalidArgument("Invalid object_store_id.");
             }
 
@@ -405,7 +388,7 @@ void Transaction::CreateObjectStore(int64_t object_store_id,
 }
 
 void Transaction::DeleteObjectStore(int64_t object_store_id) {
-  if (!connection()
+  if (!connection_
            ->GetTransactionAndVerifyState(
                id(), blink::mojom::IDBTransactionMode::VersionChange)
            .has_value()) {
@@ -430,11 +413,13 @@ void Transaction::Put(int64_t object_store_id,
                       std::vector<IndexedDBIndexKeys> index_keys,
                       blink::mojom::IDBTransaction::PutCallback callback) {
   if (mode_ == blink::mojom::IDBTransactionMode::ReadOnly) {
-    receiver_.ReportBadMessage("Attempted to Put on readonly txn.");
+    ReportBadMessage(BadMessageReason::kTransactionPutReadOnly,
+                     "Attempted to Put on readonly txn.",
+                     receiver_.GetBadMessageCallback());
     return;
   }
 
-  if (!IsAcceptingRequests() || !connection()->IsConnected()) {
+  if (!IsAcceptingRequests() || !connection_->IsConnected()) {
     DatabaseError error(blink::mojom::IDBException::kUnknownError,
                         "Not connected.");
     std::move(callback).Run(
@@ -443,29 +428,47 @@ void Transaction::Put(int64_t object_store_id,
     return;
   }
 
-  if (input_value->bits.storage_type() ==
-      mojo_base::BigBuffer::StorageType::kInvalidBuffer) {
-    receiver_.ReportBadMessage("Attempted to Put invalid SSV.");
-    return;
-  }
-
   std::vector<IndexedDBExternalObject> external_objects;
   uint64_t total_blob_size = 0;
   if (!input_value->external_objects.empty() &&
       !CreateExternalObjects(input_value, &external_objects,
                              &total_blob_size)) {
-    receiver_.ReportBadMessage("Couldn't deserialize external objects.");
+    ReportBadMessage(BadMessageReason::kTransactionPutInvalidExternalObjects,
+                     "Couldn't deserialize external objects.",
+                     receiver_.GetBadMessageCallback());
     return;
   }
 
   // Increment the total transaction size by the size of this put.
-  preliminary_size_estimate_ +=
-      input_value->bits.size() + key.size_estimate() + total_blob_size;
+  base::ClampedNumeric<int64_t> size_estimate =
+      preliminary_size_estimate_.InBytes();
+  size_estimate += base::saturated_cast<int64_t>(input_value->bits.size());
+  size_estimate += base::saturated_cast<int64_t>(key.size_estimate());
+  size_estimate += base::saturated_cast<int64_t>(total_blob_size);
+  preliminary_size_estimate_ = base::ByteSizeDelta(size_estimate.RawValue());
   // Warm up the disk space cache.
-  bucket_context()->CheckCanUseDiskSpace(preliminary_size_estimate_, {});
+  bucket_context_->CheckCanUseDiskSpace(preliminary_size_estimate_, {});
 
   IndexedDBValue value;
+  CHECK_NE(input_value->bits.storage_type(),
+           mojo_base::BigBuffer::StorageType::kInvalidBuffer)
+      << "Invalid buffer should have failed deserialization";
   value.bits = std::move(input_value->bits);
+  // If bits are in shared memory, make a copy in private memory to avoid TOCTOU
+  // attacks during processing (as the bits are later compressed before storage
+  // in SQLite). Note that we do this eagerly here to release the shmem handles,
+  // which is necessary to avoid potential FD exhaustion on Linux (see
+  // crbug.com/342779913). This may lead to some wasted work in some infrequent
+  // cases: if the transaction is aborted before the put is processed, for
+  // example.
+  if (bucket_context_->IsUsingSqlite()) {
+    value.bits.MakePrivateBytes();
+  } else if (value.bits.storage_type() ==
+             mojo_base::BigBuffer::StorageType::kSharedMemory) {
+    receiver_.ReportBadMessage(
+        "Value bits expected to be inlined, large values are blob-wrapped");
+    return;
+  }
   value.external_objects = std::move(external_objects);
 
   blink::mojom::IDBTransaction::PutCallback wrapped_callback =
@@ -475,14 +478,15 @@ void Transaction::Put(int64_t object_store_id,
 
   // This is decremented in DoPut.
   in_flight_memory_ += value.SizeEstimate();
+  auto [bad_message1, bad_message2] =
+      base::SplitOnceCallback(receiver_.GetBadMessageCallback());
   ScheduleTask(
       "PutRecord",
       base::BindOnce(&Transaction::DoPut, base::Unretained(this),
                      object_store_id, std::move(value), std::move(key), mode,
                      std::move(index_keys), std::move(wrapped_callback),
-                     // The validation checks are a bit too complex to squeeze
-                     // into a lambda, so they're performed in `DoPut`.
-                     receiver_.GetBadMessageCallback()));
+                     std::move(bad_message1)),
+      ObjectStoreMustExist(object_store_id, std::move(bad_message2)));
 }
 
 Status Transaction::DoPut(int64_t object_store_id,
@@ -508,14 +512,18 @@ Status Transaction::DoPut(int64_t object_store_id,
             blink::mojom::IDBError::New(code, message)));
   };
 
-  const IndexedDBObjectStoreMetadata* object_store =
-      connection()->database()->GetObjectStoreMetadataIfExists(object_store_id);
-  if (!object_store) {
-    std::move(bad_message_callback).Run("Invalid object_store_id");
-    return Status::InvalidArgument("Invalid object_store_id.");
+  const IndexedDBObjectStoreMetadata& object_store =
+      connection_->database()->GetObjectStoreMetadata(object_store_id);
+  for (const IndexedDBIndexKeys& it : index_keys) {
+    if (!object_store.indexes.contains(it.id)) {
+      ReportBadMessage(BadMessageReason::kTransactionDoPutInvalidIndexId,
+                       "Invalid index id", std::move(bad_message_callback));
+      return Status::InvalidArgument("Invalid index id");
+    }
   }
+
   if (put_mode != blink::mojom::IDBPutMode::CursorUpdate &&
-      object_store->auto_increment && !key.IsValid()) {
+      object_store.auto_increment && !key.IsValid()) {
     IndexedDBKey auto_inc_key = GenerateAutoIncrementKey(object_store_id);
     key_was_generated = true;
     if (!auto_inc_key.IsValid()) {
@@ -528,7 +536,8 @@ Status Transaction::DoPut(int64_t object_store_id,
   }
 
   if (!key.IsValid()) {
-    std::move(bad_message_callback).Run("Invalid key");
+    ReportBadMessage(BadMessageReason::kTransactionDoPutInvalidKey,
+                     "Invalid key", std::move(bad_message_callback));
     return Status::InvalidArgument("Invalid key");
   }
 
@@ -545,23 +554,29 @@ Status Transaction::DoPut(int64_t object_store_id,
     }
   }
 
-  std::vector<std::unique_ptr<IndexWriter>> index_writers;
-  std::string error_message;
-  bool obeys_constraints = false;
-  bool backing_store_success = MakeIndexWriters(
-      this, *object_store, key, key_was_generated, std::move(index_keys),
-      &index_writers, &error_message, &obeys_constraints);
-  if (!backing_store_success) {
-    on_put_error(std::move(callback), blink::mojom::IDBException::kUnknownError,
-                 u"Internal error: backing store error updating index keys.");
-    return Status::OK();
-  }
-  if (!obeys_constraints) {
-    on_put_error(std::move(callback),
-                 blink::mojom::IDBException::kConstraintError,
-                 base::UTF8ToUTF16(error_message));
-    return Status::OK();
-  }
+  ASSIGN_OR_RETURN(
+      std::vector<std::unique_ptr<IndexWriter>> index_writers,
+      MakeIndexWriters(this, object_store, key, key_was_generated,
+                       std::move(index_keys)),
+      [&](IndexWriterError error) {
+        switch (error.type) {
+          case IndexWriterError::Type::kInvalidKey:
+            ReportBadMessage(BadMessageReason::kTransactionDoPutInvalidIndexKey,
+                             "Invalid index key",
+                             std::move(bad_message_callback));
+            return Status::InvalidArgument("Invalid index key");
+          case IndexWriterError::Type::kBackingStoreError:
+            on_put_error(
+                std::move(callback), blink::mojom::IDBException::kUnknownError,
+                u"Internal error: backing store error updating index keys.");
+            return Status::OK();
+          case IndexWriterError::Type::kConstraintError:
+            on_put_error(std::move(callback),
+                         blink::mojom::IDBException::kConstraintError,
+                         error.message);
+            return Status::OK();
+        }
+      });
 
   // Before this point, don't do any mutation. After this point, rollback the
   // transaction in case of error.
@@ -572,7 +587,9 @@ Status Transaction::DoPut(int64_t object_store_id,
   // `ASSIGN_OR_RETURN` when SQLite is the only backing store.
   if (!new_record.has_value()) {
     if (new_record.error().IsInvalidArgument()) {
-      std::move(bad_message_callback).Run(new_record.error().ToString());
+      ReportBadMessage(BadMessageReason::kTransactionDoPutInvalidRecord,
+                       new_record.error().ToString(),
+                       std::move(bad_message_callback));
     }
     return new_record.error();
   }
@@ -586,7 +603,7 @@ Status Transaction::DoPut(int64_t object_store_id,
     }
   }
 
-  if (object_store->auto_increment &&
+  if (object_store.auto_increment &&
       put_mode != blink::mojom::IDBPutMode::CursorUpdate &&
       key.type() == blink::mojom::IDBKeyType::Number) {
     TRACE_EVENT1("IndexedDB", "Database::PutOperation.AutoIncrement", "txn.id",
@@ -606,34 +623,38 @@ Status Transaction::DoPut(int64_t object_store_id,
         blink::mojom::IDBTransactionPutResult::NewKey(std::move(key)));
   }
 
-  bucket_context()->delegate().on_content_changed.Run(
-      connection()->database()->name(), object_store->name);
+  bucket_context().delegate().on_content_changed.Run(
+      connection_->database()->name(), object_store.name);
   return Status::OK();
 }
 
 void Transaction::SetIndexKeys(int64_t object_store_id,
                                IndexedDBKey primary_key,
                                IndexedDBIndexKeys index_keys) {
-  if (!IsAcceptingRequests() || !connection()->IsConnected()) {
-    return;
-  }
-
-  if (!primary_key.IsValid()) {
-    mojo::ReportBadMessage("SetIndexKeys used with invalid key.");
+  if (!IsAcceptingRequests() || !connection_->IsConnected()) {
     return;
   }
 
   if (mode() != blink::mojom::IDBTransactionMode::VersionChange) {
-    mojo::ReportBadMessage(
+    ReportBadMessage(
+        BadMessageReason::kTransactionSetIndexKeysWrongMode,
         "SetIndexKeys must be called from a version change transaction.");
     return;
   }
 
+  if (!primary_key.IsValid() ||
+      !std::ranges::all_of(index_keys.keys, &IndexedDBKey::IsValid)) {
+    ReportBadMessage(BadMessageReason::kTransactionSetIndexKeysInvalidKey,
+                     "SetIndexKeys used with invalid key.");
+    return;
+  }
+
+  const int64_t index_id = index_keys.id;
   ScheduleTask(blink::mojom::IDBTaskType::Preemptive, "SetIndexKeys",
                base::BindOnce(&Transaction::DoSetIndexKeys,
                               base::Unretained(this), object_store_id,
                               std::move(primary_key), std::move(index_keys)),
-               ObjectStoreMustExist(object_store_id));
+               ObjectStoreAndIndexMustExist(object_store_id, index_id));
 }
 
 Status Transaction::DoSetIndexKeys(int64_t object_store_id,
@@ -648,31 +669,40 @@ Status Transaction::DoSetIndexKeys(int64_t object_store_id,
                    BackingStoreTransaction()->KeyExistsInObjectStore(
                        object_store_id, primary_key));
   if (!found_record) {
-    return Abort(
-        DatabaseError(blink::mojom::IDBException::kUnknownError,
-                      "Internal error setting index keys for object store."));
+    Abort(DatabaseError(blink::mojom::IDBException::kUnknownError,
+                        "Internal error setting index keys for object store."));
+    // TODO(crbug.com/489361938): this should probably be a corruption status.
+    return Status::OK();
   }
-
-  std::vector<std::unique_ptr<IndexWriter>> index_writers;
-  std::string error_message;
-  bool obeys_constraints = false;
 
   const IndexedDBObjectStoreMetadata& object_store_metadata =
-      connection()->database()->GetObjectStoreMetadata(object_store_id);
+      connection_->database()->GetObjectStoreMetadata(object_store_id);
   std::vector<IndexedDBIndexKeys> keys_vec;
   keys_vec.emplace_back(std::move(index_keys));
-  bool backing_store_success = MakeIndexWriters(
-      this, object_store_metadata, primary_key, false, std::move(keys_vec),
-      &index_writers, &error_message, &obeys_constraints);
-  if (!backing_store_success) {
-    return Abort(DatabaseError(blink::mojom::IDBException::kUnknownError,
-                               "Internal error: backing store error updating "
-                               "index keys."));
-  }
-  if (!obeys_constraints) {
-    return Abort(DatabaseError(blink::mojom::IDBException::kConstraintError,
-                               error_message));
-  }
+  ASSIGN_OR_RETURN(
+      std::vector<std::unique_ptr<IndexWriter>> index_writers,
+      MakeIndexWriters(this, object_store_metadata, primary_key,
+                       /*key_was_generated=*/false, std::move(keys_vec)),
+      [&](IndexWriterError error) {
+        switch (error.type) {
+          case IndexWriterError::Type::kInvalidKey:
+            // Invalid keys are rejected right away by `SetIndexKeys`.
+            NOTREACHED();
+          case IndexWriterError::Type::kBackingStoreError:
+            Abort(DatabaseError(blink::mojom::IDBException::kUnknownError,
+                                "Internal error: backing store error updating "
+                                "index keys."));
+            // TODO(crbug.com/489361938): this should probably be a corruption
+            // status.
+            return Status::OK();
+          case IndexWriterError::Type::kConstraintError:
+            Abort(DatabaseError(blink::mojom::IDBException::kConstraintError,
+                                error.message));
+            // TODO(crbug.com/489361938): this should probably be a corruption
+            // status.
+            return Status::OK();
+        }
+      });
 
   for (const auto& writer : index_writers) {
     IDB_RETURN_IF_ERROR(writer->WriteIndexKeys(
@@ -682,12 +712,13 @@ Status Transaction::DoSetIndexKeys(int64_t object_store_id,
 }
 
 void Transaction::SetIndexKeysDone() {
-  if (!IsAcceptingRequests() || !connection()->IsConnected()) {
+  if (!IsAcceptingRequests() || !connection_->IsConnected()) {
     return;
   }
 
   if (mode() != blink::mojom::IDBTransactionMode::VersionChange) {
-    mojo::ReportBadMessage(
+    ReportBadMessage(
+        BadMessageReason::kTransactionSetIndexKeysDoneWrongMode,
         "SetIndexKeysDone must be called from a version change transaction.");
     return;
   }
@@ -705,7 +736,9 @@ void Transaction::SetIndexKeysDone() {
             if (transaction.pending_preemptive_events_ == 0) {
               constexpr std::string_view kErrorMessage =
                   "SetIndexKeysDone called without beginning indexing";
-              std::move(report_bad_message_callback).Run(kErrorMessage);
+              ReportBadMessage(
+                  BadMessageReason::kTransactionSetIndexKeysDoneWithoutIndexing,
+                  kErrorMessage, std::move(report_bad_message_callback));
               return Status::InvalidArgument(kErrorMessage);
             }
             return Status::OK();
@@ -714,34 +747,27 @@ void Transaction::SetIndexKeysDone() {
 }
 
 void Transaction::Commit(int64_t num_errors_handled) {
-  if (!IsAcceptingRequests() || !connection()->IsConnected()) {
+  if (!IsAcceptingRequests() || !connection_->IsConnected()) {
     return;
   }
 
   num_errors_handled_ = num_errors_handled;
 
-  // Always allow empty or delete-only transactions.
-  if (preliminary_size_estimate_ <= 0) {
-    SetCommitFlag();
-    return;
-  }
-
-  bucket_context()->CheckCanUseDiskSpace(
+  bucket_context_->CheckCanUseDiskSpace(
       preliminary_size_estimate_, base::BindOnce(&Transaction::OnQuotaCheckDone,
                                                  ptr_factory_.GetWeakPtr()));
 }
 
 void Transaction::OnQuotaCheckDone(bool allowed) {
   // May have disconnected while quota check was pending.
-  if (!connection()->IsConnected()) {
+  if (!connection_->IsConnected()) {
     return;
   }
 
   if (allowed) {
     SetCommitFlag();
   } else {
-    connection()->AbortTransactionAndTearDownOnError(
-        this, DatabaseError(blink::mojom::IDBException::kQuotaError));
+    Abort(DatabaseError(blink::mojom::IDBException::kQuotaError));
   }
 }
 
@@ -785,8 +811,7 @@ bool Transaction::CreateExternalObjects(
         break;
     }
   }
-  *total_size = total_blob_size.ValueOrDie();
-  return true;
+  return total_blob_size.AssignIfValid(total_size);
 }
 
 void Transaction::BlobWriteComplete(base::TimeTicks start_time, Status result) {
@@ -800,13 +825,9 @@ void Transaction::BlobWriteComplete(base::TimeTicks start_time, Status result) {
             bucket_context_->GetHistogramSuffix());
 
   if (!result.ok()) {
-    Status status = Abort(
-        DatabaseError(blink::mojom::IDBException::kDataError,
-                      base::ASCIIToUTF16(absl::StrFormat(
-                          "Failed to write blobs (%s)", result.ToString()))));
-    if (!status.ok()) {
-      bucket_context_->OnDatabaseError(database_.get(), status, {});
-    }
+    Abort(DatabaseError(blink::mojom::IDBException::kDataError,
+                        base::ASCIIToUTF16(absl::StrFormat(
+                            "Failed to write blobs (%s)", result.ToString()))));
     return;
   }
 
@@ -822,9 +843,9 @@ void Transaction::BlobWriteComplete(base::TimeTicks start_time, Status result) {
 
 Status Transaction::DoPendingCommit() {
   TRACE_EVENT1("IndexedDB", "Transaction::DoPendingCommit", "txn.id", id());
-  CHECK(is_commit_pending_, base::NotFatalUntil::M145);
+  CHECK(is_commit_pending_);
 
-  ResetTimeoutTimer();
+  timeout_timer_.Stop();
 
   // In multiprocess ports, front-end may have requested a commit but
   // an abort has already been initiated asynchronously by the
@@ -854,7 +875,8 @@ Status Transaction::DoPendingCommit() {
   // properly handled.
   if (num_errors_sent_ != num_errors_handled_) {
     is_commit_pending_ = false;
-    return Abort(DatabaseError(blink::mojom::IDBException::kUnknownError));
+    Abort(DatabaseError(blink::mojom::IDBException::kUnknownError));
+    return Status::OK();
   }
 
   SetState(COMMITTING);
@@ -893,8 +915,11 @@ Status Transaction::DoPendingCommit() {
                     token_remote.Clone(
                         token_clone.InitWithNewPipeAndPassReceiver());
                     transaction->bucket_context()
-                        ->file_system_access_context()
-                        ->SerializeHandle(std::move(token_clone),
+                        .file_system_access_context()
+                        ->SerializeHandle(transaction->bucket_context()
+                                              .bucket_info()
+                                              .storage_key,
+                                          std::move(token_clone),
                                           std::move(deliver_serialized_token));
                   },
                   ptr_factory_.GetWeakPtr())),
@@ -984,7 +1009,7 @@ Status Transaction::CommitPhaseTwo() {
       TRACE_EVENT1("IndexedDB",
                    "Transaction::CommitPhaseTwo.TransactionCompleteCallbacks",
                    "txn.id", id());
-      connection()->callbacks()->OnComplete(*this);
+      connection_->callbacks()->OnComplete(*this);
     }
 
     return s;
@@ -999,7 +1024,7 @@ Status Transaction::CommitPhaseTwo() {
     error = DatabaseError(blink::mojom::IDBException::kUnknownError,
                           "Internal error committing transaction.");
   }
-  connection()->callbacks()->OnAbort(*this, error);
+  connection_->callbacks()->OnAbort(*this, error);
   return s;
 }
 
@@ -1091,9 +1116,10 @@ Status Transaction::RunTasks() {
     } else if (g_inactivity_timeout_enabled) {
       // Otherwise, start a timer in case the front-end gets wedged and never
       // requests further activity.
-      timeout_timer_.Start(FROM_HERE, kInactivityTimeoutPollPeriod,
-                           base::BindRepeating(&Transaction::TimeoutFired,
-                                               ptr_factory_.GetWeakPtr()));
+      timeout_timer_.Start(
+          FROM_HERE, kInactivityTimeout,
+          base::BindRepeating(&Transaction::OnInactivityTimeout,
+                              ptr_factory_.GetWeakPtr()));
     }
   }
 
@@ -1123,8 +1149,8 @@ storage::mojom::IdbTransactionMetadataPtr Transaction::GetIdbInternalsMetadata()
   }
 
   info->tid = id();
-  info->connection_id = connection()->id();
-  info->client_token = connection()->client_token().ToString();
+  info->connection_id = connection_->id();
+  info->client_token = connection_->client_token().ToString();
   info->age =
       (base::Time::Now() - diagnostics().creation_time).InMillisecondsF();
   if (diagnostics().start_time.InMillisecondsSinceUnixEpoch() > 0) {
@@ -1150,13 +1176,11 @@ void Transaction::NotifyOfIdbInternalsRelevantChange() {
   }
 }
 
-void Transaction::TimeoutFired() {
+void Transaction::OnInactivityTimeout() {
   // The timeout timer should only be running when these conditions are met:
-  CHECK(used_, base::NotFatalUntil::M145);
-  CHECK(!diagnostics_.mojo_receiver_disconnected, base::NotFatalUntil::M145);
-  CHECK(task_queue_.empty(), base::NotFatalUntil::M145);
-  CHECK(preemptive_task_queue_.empty(), base::NotFatalUntil::M145);
-  CHECK(connection_);
+  CHECK(used_);
+  CHECK(task_queue_.empty());
+  CHECK(preemptive_task_queue_.empty());
 
   const size_t num_transactions_across_all_connections =
       database_->GetNumTransactionsAcrossAllConnections();
@@ -1207,30 +1231,14 @@ void Transaction::TimeoutFired() {
     return;
   }
 
-  if (++timeout_strikes_ >= kMaxTimeoutStrikes) {
-    Status result =
-        Abort(DatabaseError(blink::mojom::IDBException::kTimeoutError,
-                            u"Transaction timed out due to inactivity."));
-    if (!result.ok()) {
-      bucket_context_->OnDatabaseError(database_.get(), result, {});
-    }
-    ResetTimeoutTimer();
-  }
-}
-
-void Transaction::ResetTimeoutTimer() {
-  timeout_timer_.Stop();
-  timeout_strikes_ = 0;
+  Abort(DatabaseError(blink::mojom::IDBException::kTimeoutError,
+                      u"Transaction timed out due to inactivity."));
 }
 
 void Transaction::SetState(State state) {
   state_ = state;
-  if (connection_) {
     scheduling_priority_at_last_state_change_ =
         connection_->scheduling_priority();
-  } else {
-    scheduling_priority_at_last_state_change_ = std::nullopt;
-  }
   if (!IsAcceptingRequests()) {
     CloseOpenCursors();
   }
@@ -1274,10 +1282,6 @@ IndexedDBKey Transaction::GenerateAutoIncrementKey(int64_t object_store_id) {
   return IndexedDBKey(current_number, blink::mojom::IDBKeyType::Number);
 }
 
-void Transaction::OnMojoReceiverDisconnected() {
-  diagnostics_.mojo_receiver_disconnected = true;
-}
-
 blink::mojom::IDBValuePtr Transaction::BuildMojoValue(IndexedDBValue value) {
   return backing_store_transaction_->BuildMojoValue(
       std::move(value),
@@ -1293,20 +1297,36 @@ blink::mojom::IDBValuePtr Transaction::BuildMojoValue(IndexedDBValue value) {
 
 // static
 Transaction::VerificationCallback Transaction::ObjectStoreMustExist(
-    int64_t object_store_id) {
+    int64_t object_store_id,
+    mojo::ReportBadMessageCallback report_bad_message_callback) {
   return base::BindOnce(
       [](int64_t object_store_id,
          mojo::ReportBadMessageCallback report_bad_message_callback,
          Transaction& transaction) {
-        if (!transaction.connection()->database()->IsObjectStoreIdInMetadata(
+        // For VC txns, check the object store metadata.
+        if (transaction.mode() == VersionChange &&
+            !transaction.connection_->database()->IsObjectStoreIdInMetadata(
                 object_store_id)) {
-          std::move(report_bad_message_callback).Run("Invalid object_store_id");
+          ReportBadMessage(
+              BadMessageReason::kTransactionObjectStoreMustExistInvalidId,
+              "Invalid object_store_id",
+              std::move(report_bad_message_callback));
           return Status::InvalidArgument("Invalid object_store_id.");
+        }
+
+        // For non-VC txns, check the txn scope, which was validated against
+        // metadata at creation time.
+        if (transaction.mode() != VersionChange &&
+            !transaction.scope().contains(object_store_id)) {
+          std::move(report_bad_message_callback)
+              .Run("Object store is outside transaction scope");
+          return Status::InvalidArgument(
+              "Object store is outside transaction scope.");
         }
 
         return Status::OK();
       },
-      object_store_id, mojo::GetBadMessageCallback());
+      object_store_id, std::move(report_bad_message_callback));
 }
 
 // static
@@ -1319,16 +1339,34 @@ Transaction::VerificationCallback Transaction::ObjectStoreAndIndexMustExist(
          Transaction& transaction) {
         if (index_id.has_value() &&
             *index_id == IndexedDBIndexMetadata::kInvalidId) {
-          std::move(report_bad_message_callback).Run("index_id must be valid");
+          ReportBadMessage(
+              BadMessageReason::
+                  kTransactionObjectStoreAndIndexMustExistInvalidIndexId,
+              "index_id must be valid", std::move(report_bad_message_callback));
           return Status::InvalidArgument("index_id must be valid.");
         }
-        if (!transaction.connection()
-                 ->database()
-                 ->IsObjectStoreIdAndMaybeIndexIdInMetadata(
-                     object_store_id,
-                     index_id.value_or(IndexedDBIndexMetadata::kInvalidId))) {
+        if (transaction.mode() != VersionChange &&
+            !transaction.scope().contains(object_store_id)) {
           std::move(report_bad_message_callback)
-              .Run("Invalid object_store_id or index_id");
+              .Run("Object store is outside transaction scope");
+          return Status::InvalidArgument(
+              "Object store is outside transaction scope.");
+        }
+
+        // As above, validating the object store ID against the complete object
+        // store list in the metadata is redundant with the scope check for
+        // non-VC txns.
+        const Database& database = *transaction.connection_->database();
+        if ((transaction.mode() == VersionChange &&
+             !database.IsObjectStoreIdInMetadata(object_store_id)) ||
+            (index_id.has_value() &&
+             !database.GetObjectStoreMetadata(object_store_id)
+                  .indexes.contains(*index_id))) {
+          ReportBadMessage(
+              BadMessageReason::
+                  kTransactionObjectStoreAndIndexMustExistInvalidIds,
+              "Invalid object_store_id or index_id",
+              std::move(report_bad_message_callback));
           return Status::InvalidArgument(
               "Invalid object_store_id or index_id.");
         }

@@ -4,6 +4,7 @@
 
 #include "third_party/blink/renderer/core/css/invalidation/rule_invalidation_data.h"
 
+#include "base/memory/raw_ptr.h"
 #include "base/memory/values_equivalent.h"
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/dom/space_split_string.h"
@@ -76,7 +77,7 @@ void RuleInvalidationData::Clear() {
   attributes_in_has_argument.clear();
   ids_in_has_argument.clear();
   tag_names_in_has_argument.clear();
-  pseudos_in_has_argument.clear();
+  pseudos_in_has_argument.Clear();
   max_direct_adjacent_selectors = 0;
   uses_first_line_rules = false;
   uses_window_inactive_selector = false;
@@ -346,13 +347,13 @@ bool RuleInvalidationData::NeedsHasInvalidationForInsertedOrRemovedElement(
     }
   }
 
-  return !attributes_in_has_argument.empty() ||
+  return (!attributes_in_has_argument.empty() && element.hasAttributes()) ||
          NeedsHasInvalidationForTagName(element.LocalNameForSelectorMatching());
 }
 
 bool RuleInvalidationData::NeedsHasInvalidationForPseudoClass(
     CSSSelector::PseudoType pseudo_type) const {
-  return pseudos_in_has_argument.Contains(pseudo_type);
+  return pseudos_in_has_argument.Has(pseudo_type);
 }
 
 String RuleInvalidationData::ToString() const {
@@ -371,7 +372,8 @@ String RuleInvalidationData::ToString() const {
 
   struct Entry {
     String name;
-    const InvalidationSet* set;
+    raw_ptr<const InvalidationSet, UnprotectedInRelease | DanglingUntriaged>
+        set;
     unsigned flags;
   };
 

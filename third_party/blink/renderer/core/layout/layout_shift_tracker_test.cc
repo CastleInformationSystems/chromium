@@ -171,9 +171,8 @@ TEST_F(LayoutShiftTrackerSimTest, SubframeWeighting) {
   EXPECT_FLOAT_EQ(0.1 * (60.0 / 400.0), layout_shift_tracker.WeightedScore());
 
   // Move subframe halfway outside the viewport.
-  GetDocument()
-      .getElementById(AtomicString("i"))
-      ->setAttribute(html_names::kStyleAttr, AtomicString("left: 600px"));
+  GetElementById("i")->setAttribute(html_names::kStyleAttr,
+                                    AtomicString("left: 600px"));
 
   div->removeAttribute(html_names::kStyleAttr);
 
@@ -1154,10 +1153,12 @@ TEST_F(LayoutShiftTrackerTest, ClipByVisualViewport) {
   UpdateAllLifecyclePhasesForTest();
   // The visual viewport.
   EXPECT_EQ(gfx::Rect(0, 100, 200, 500),
-            GetDocument().View()->GetScrollableArea()->VisibleContentRect());
+            GetDocument().View()->GetScrollableArea()->VisibleContentRect(
+                kExcludeScrollbars));
   // The layout viewport .
   EXPECT_EQ(gfx::Rect(0, 0, 800, 600),
-            GetDocument().View()->LayoutViewport()->VisibleContentRect());
+            GetDocument().View()->LayoutViewport()->VisibleContentRect(
+                kExcludeScrollbars));
   EXPECT_FLOAT_EQ(0, GetLayoutShiftTracker().Score());
 
   GetElementById("target")->setAttribute(html_names::kStyleAttr,

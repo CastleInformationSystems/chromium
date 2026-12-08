@@ -22,6 +22,7 @@ import org.chromium.base.supplier.OneshotSupplier;
 import org.chromium.build.annotations.EnsuresNonNull;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.privacy.settings.PrivacyPreferencesManager;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileProvider;
@@ -29,7 +30,7 @@ import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.chrome.browser.signin.services.SigninManager;
 import org.chromium.chrome.browser.signin.services.SigninMetricsUtils;
 import org.chromium.chrome.browser.ui.signin.fullscreen_signin.FullscreenSigninCoordinator;
-import org.chromium.chrome.browser.ui.signin.fullscreen_signin.FullscreenSigninMediator;
+import org.chromium.chrome.browser.ui.signin.fullscreen_signin.FullscreenSigninLoadPoint;
 import org.chromium.chrome.browser.ui.signin.fullscreen_signin.FullscreenSigninView;
 import org.chromium.chrome.browser.ui.signin.history_sync.HistorySyncConfig;
 import org.chromium.chrome.browser.ui.signin.history_sync.HistorySyncCoordinator;
@@ -38,12 +39,12 @@ import org.chromium.chrome.browser.ui.signin.history_sync.HistorySyncView;
 import org.chromium.components.browser_ui.device_lock.DeviceLockActivityLauncher;
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler.BackPressResult;
-import org.chromium.components.signin.SigninFeatureMap;
-import org.chromium.components.signin.SigninFeatures;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
+import org.chromium.components.feature_engagement.FeatureConstants;
+import org.chromium.components.signin.base.AccountInfo;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.metrics.AccountConsistencyPromoAction;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
+import org.chromium.components.signin.metrics.SigninFunnelEvent;
 import org.chromium.components.signin.metrics.SignoutReason;
 import org.chromium.google_apis.gaia.CoreAccountId;
 import org.chromium.ui.base.WindowAndroid;
@@ -58,8 +59,8 @@ public final class FullscreenSigninAndHistorySyncCoordinator extends SigninAndHi
         implements HistorySyncCoordinator.HistorySyncDelegate,
                 FullscreenSigninCoordinator.Delegate {
     public interface Delegate {
-        /** Notifies when the user clicked the "add account" button. */
-        void addAccount();
+        /** Notifies when the user clicked the "add account" button with a specified email. */
+        void addAccount(@Nullable String accountEmail);
 
         /**
          * The supplier that supplies whether reading policy value is necessary. See {@link
@@ -149,16 +150,7 @@ public final class FullscreenSigninAndHistorySyncCoordinator extends SigninAndHi
             advanceToNextPage();
             mDidShowSignin = false;
         } else {
-            mSigninCoordinator =
-                    new FullscreenSigninCoordinator(
-                            mActivity,
-                            mModalDialogManager,
-                            this,
-                            mPrivacyPreferencesManager,
-                            mConfig.signinConfig,
-                            mSigninAccessPoint);
-            mViewHolder.addView(getCurrentChildView());
-            mSigninCoordinator.setView((FullscreenSigninView) getCurrentChildView());
+            showChildView(ChildView.SIGNIN);
             // TODO(crbug.com/347657449): Record other AccountConsistencyPromoActions.
             SigninMetricsUtils.logAccountConsistencyPromoAction(
                     AccountConsistencyPromoAction.SHOWN, mSigninAccessPoint);
@@ -183,11 +175,20 @@ public final class FullscreenSigninAndHistorySyncCoordinator extends SigninAndHi
             mHistorySyncCoordinator.destroy();
             mHistorySyncCoordinator = null;
         }
+
+        if (mConfig.shouldCallTrackerDismissed) {
+            Profile profile = assumeNonNull(mProfileSupplier.get()).getOriginalProfile();
+            TrackerFactory.getTrackerForProfile(profile)
+                    .dismissed(FeatureConstants.FULLSCREEN_SIGNIN_PROMO_FEATURE);
+        }
     }
 
     /** Implements {@link SigninAndHistorySyncCoordinator}. */
     @Override
-    public void onAddAccountCanceled() {}
+    public void onAddAccountCanceled() {
+        assertNonNull(mSigninCoordinator);
+        mSigninCoordinator.onAddAccountCanceled();
+    }
 
     /** Implements {@link SigninAndHistorySyncCoordinator}. */
     @Override
@@ -212,8 +213,8 @@ public final class FullscreenSigninAndHistorySyncCoordinator extends SigninAndHi
     public @BackPressResult int handleBackPress() {
         switch (mCurrentView) {
             case ChildView.SIGNIN:
-                if (isSigninForced()) {
-                    return BackPressResult.IGNORED;
+                if (ForcedSigninController.isForcedSigninPolicyEnabled()) {
+                    break;
                 }
                 if (isSignedIn()) {
                     mSigninManager.signOut(SignoutReason.ABORT_SIGNIN);
@@ -234,8 +235,8 @@ public final class FullscreenSigninAndHistorySyncCoordinator extends SigninAndHi
 
     /** Implements {@link FullscreenSigninCoordinator.Delegate} */
     @Override
-    public void addAccount() {
-        mDelegate.addAccount();
+    public void addAccount(@Nullable String accountEmail) {
+        mDelegate.addAccount(accountEmail);
     }
 
     /** Implements {@link FullscreenSigninCoordinator.Delegate} */
@@ -258,6 +259,12 @@ public final class FullscreenSigninAndHistorySyncCoordinator extends SigninAndHi
         showChildView(ChildView.HISTORY_SYNC);
     }
 
+    /** Implements {@link FullscreenSigninCoordinator.Delegate} */
+    @Override
+    public void abortFlow() {
+        mDelegate.onFlowComplete(SigninAndHistorySyncCoordinator.Result.aborted());
+    }
+
     @Override
     public void displayDeviceLockPage(CoreAccountId selectedAccountId) {
         mDeviceLockActivityLauncher.launchDeviceLockActivity(
@@ -266,8 +273,11 @@ public final class FullscreenSigninAndHistorySyncCoordinator extends SigninAndHi
                 /* requireDeviceLockReauthentication= */ true,
                 mWindowAndroid,
                 (resultCode, data) -> {
-                    if (resultCode == Activity.RESULT_OK && mSigninCoordinator != null) {
+                    if (mSigninCoordinator == null) return;
+                    if (resultCode == Activity.RESULT_OK) {
                         mSigninCoordinator.continueSignIn();
+                    } else {
+                        mSigninCoordinator.onDeviceLockCanceled();
                     }
                 },
                 DeviceLockActivityLauncher.Source.FULLSCREEN_SIGNIN);
@@ -285,8 +295,7 @@ public final class FullscreenSigninAndHistorySyncCoordinator extends SigninAndHi
     }
 
     @Override
-    public void recordLoadCompletedHistograms(
-            @FullscreenSigninMediator.LoadPoint int slowestLoadPoint) {
+    public void recordLoadCompletedHistograms(@FullscreenSigninLoadPoint int slowestLoadPoint) {
         RecordHistogram.recordTimesHistogram(
                 "Signin.Timestamps.Android.Fullscreen.LoadCompleted",
                 SystemClock.elapsedRealtime() - mActivityStartTime);
@@ -301,6 +310,14 @@ public final class FullscreenSigninAndHistorySyncCoordinator extends SigninAndHi
 
     /** Implements {@link FullscreenSigninCoordinator.Delegate} */
     @Override
+    public void logPromoShownFunnelEventOnBackPress(
+            @SigninAccessPoint int accessPoint, @SigninFunnelEvent int event) {
+        // No-op: showChildView() recreates the sign-in coordinator on back press, and the new
+        // coordinator already logs the promo shown event once its initial load completes.
+    }
+
+    /** Implements {@link FullscreenSigninCoordinator.Delegate} */
+    @Override
     public OneshotSupplier<ProfileProvider> getProfileSupplier() {
         return mProfileSupplier;
     }
@@ -308,8 +325,9 @@ public final class FullscreenSigninAndHistorySyncCoordinator extends SigninAndHi
     /** Implements {@link FullscreenSigninCoordinator.Delegate}. */
     @Override
     public boolean shouldDisplayManagementNoticeOnManagedDevices() {
-        // Management notice shouldn't be shown in the Upgrade promo flow, even on managed devices.
-        return false;
+        // Management notice shouldn't be shown in the Upgrade promo flow, even on managed devices,
+        // unless the policy is forcing sign-in.
+        return ForcedSigninController.isForcedSigninPolicyEnabled();
     }
 
     /** Implements {@link FullscreenSigninCoordinator.Delegate} */
@@ -317,6 +335,15 @@ public final class FullscreenSigninAndHistorySyncCoordinator extends SigninAndHi
     public boolean shouldDisplayFooterText() {
         return false;
     }
+
+    /** Implements {@link FullscreenSigninCoordinator.Delegate} */
+    @Override
+    public boolean canUsePreferredAccount() {
+        return true;
+    }
+
+    // TODO(b/553341908): Implement FullscreenSigninCoordinator.Delegate#displayManagementNotice to
+    // show the enterprise signals disclaimer.
 
     @Override
     public OneshotSupplier<Boolean> getPolicyLoadListener() {
@@ -371,15 +398,17 @@ public final class FullscreenSigninAndHistorySyncCoordinator extends SigninAndHi
         Profile profile = assumeNonNull(mProfileSupplier.get()).getOriginalProfile();
         IdentityManager identityManager =
                 IdentityServicesProvider.get().getIdentityManager(profile);
-        assumeNonNull(identityManager);
-        return identityManager.hasPrimaryAccount(ConsentLevel.SIGNIN);
-    }
+        AccountInfo primaryAccount = assumeNonNull(identityManager).getPrimaryAccountInfo();
+        if (primaryAccount == null) return false;
 
-    private boolean isSigninForced() {
-        if (!SigninFeatureMap.isEnabled(SigninFeatures.SUPPORT_FORCED_SIGNIN_POLICY)) {
-            return false;
+        // If switching account, being 'signed in' refers specifically to the target account.
+        if (mConfig.signinConfig.signinFlow == SigninFlow.SWITCH_ACCOUNT) {
+            AccountInfo targetAccount =
+                    identityManager.findExtendedAccountInfoByEmailAddress(
+                            assumeNonNull(mConfig.signinConfig.selectedAccountEmail));
+            return targetAccount != null && targetAccount.getId().equals(primaryAccount.getId());
         }
-        return mSigninManager.isForceSigninEnabled();
+        return true;
     }
 
     private void showChildView(@ChildView int child) {
@@ -388,14 +417,8 @@ public final class FullscreenSigninAndHistorySyncCoordinator extends SigninAndHi
         mViewHolder.addView(getCurrentChildView());
         switch (child) {
             case ChildView.SIGNIN:
-                mSigninCoordinator =
-                        new FullscreenSigninCoordinator(
-                                mActivity,
-                                mModalDialogManager,
-                                this,
-                                mPrivacyPreferencesManager,
-                                mConfig.signinConfig,
-                                mSigninAccessPoint);
+                maybeCreateSigninCoordinator();
+                assumeNonNull(mSigninCoordinator);
                 mSigninCoordinator.setView((FullscreenSigninView) getCurrentChildView());
                 if (mHistorySyncCoordinator != null) {
                     mHistorySyncCoordinator.destroy();
@@ -425,6 +448,21 @@ public final class FullscreenSigninAndHistorySyncCoordinator extends SigninAndHi
         };
     }
 
+    private void maybeCreateSigninCoordinator() {
+        if (mSigninCoordinator != null) {
+            return;
+        }
+
+        mSigninCoordinator =
+                new FullscreenSigninCoordinator(
+                        mActivity,
+                        mModalDialogManager,
+                        this,
+                        mPrivacyPreferencesManager,
+                        mConfig.signinConfig,
+                        mSigninAccessPoint);
+    }
+
     private void maybeCreateHistorySyncCoordinator() {
         if (mHistorySyncCoordinator != null) {
             return;
@@ -442,6 +480,7 @@ public final class FullscreenSigninAndHistorySyncCoordinator extends SigninAndHi
                         mSigninAccessPoint,
                         /* showEmailInFooter= */ !mDidShowSignin,
                         /* shouldSignOutOnDecline= */ shouldSignOutOnDecline,
+                        /* isFre= */ false,
                         null);
     }
 }

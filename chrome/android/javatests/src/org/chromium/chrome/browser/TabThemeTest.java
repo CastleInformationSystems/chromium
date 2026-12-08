@@ -8,7 +8,6 @@ import static org.chromium.chrome.browser.url_constants.UrlConstantResolver.getO
 
 import android.graphics.Color;
 
-import androidx.test.core.app.ApplicationProvider;
 import androidx.test.filters.MediumTest;
 
 import org.junit.Assert;
@@ -18,16 +17,18 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CallbackHelper;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Restriction;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.ntp.NewTabPage;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.tab.TabObserver;
 import org.chromium.chrome.browser.tab.TabSelectionType;
+import org.chromium.chrome.browser.tab.TabState;
+import org.chromium.chrome.browser.tab.TabStateExtractor;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.theme.ThemeColorProvider.ThemeColorObserver;
 import org.chromium.chrome.browser.theme.TopUiThemeColorProvider;
@@ -47,7 +48,7 @@ import java.util.concurrent.TimeoutException;
 
 /** Tests related to the Tab's theme color. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
+@Batch(Batch.PER_CLASS)
 public class TabThemeTest {
     @Rule
     public FreshCtaTransitTestRule mActivityTestRule =
@@ -115,11 +116,9 @@ public class TabThemeTest {
     @Feature({"Toolbar-Theme-Color"})
     @MediumTest
     @Restriction(DeviceFormFactor.PHONE)
-    @DisabledTest(message = "Flaky: https://crbug.com/1355516")
+    @DisabledTest(message = "Flaky: https://crbug.com/40859837")
     public void testThemeColorIsCorrect() throws ExecutionException, TimeoutException {
-        EmbeddedTestServer testServer =
-                EmbeddedTestServer.createAndStartServer(
-                        ApplicationProvider.getApplicationContext());
+        EmbeddedTestServer testServer = mActivityTestRule.getTestServer();
 
         final Tab tab = mActivityTestRule.getActivityTab();
 
@@ -179,10 +178,66 @@ public class TabThemeTest {
     @Feature({"Toolbar-Theme-Color"})
     @MediumTest
     @Restriction(DeviceFormFactor.PHONE)
+    public void testThemeColorSerializationOnWebUI() throws ExecutionException, TimeoutException {
+        EmbeddedTestServer testServer = mActivityTestRule.getTestServer();
+
+        final Tab tab = mActivityTestRule.getActivityTab();
+
+        CallbackHelper initialResetHelper = new CallbackHelper();
+        CallbackHelper themeColorHelper = new CallbackHelper();
+        TabObserver observer =
+                new TabObserver() {
+                    @Override
+                    public void onDidChangeThemeColor(Tab tab, int color) {
+                        if (color == TabState.UNSPECIFIED_THEME_COLOR) {
+                            initialResetHelper.notifyCalled();
+                        } else if (color == THEME_COLOR) {
+                            themeColorHelper.notifyCalled();
+                        }
+                    }
+                };
+
+        ThreadUtils.runOnUiThreadBlocking(() -> tab.addObserver(observer));
+
+        try {
+            // 0. Ensure we start from a clean unspecified theme color.
+            // If a previous test case left the color as red, wait for the about:blank paint
+            // to reset it to UNSPECIFIED_THEME_COLOR (0).
+            int curCallCount = initialResetHelper.getCallCount();
+            int initialColor = ThreadUtils.runOnUiThreadBlocking(() -> tab.getThemeColor());
+            if (initialColor != TabState.UNSPECIFIED_THEME_COLOR) {
+                initialResetHelper.waitForCallback(curCallCount, 1);
+            }
+            int tabColorAfterReset = ThreadUtils.runOnUiThreadBlocking(() -> tab.getThemeColor());
+            assertColorsEqual(TabState.UNSPECIFIED_THEME_COLOR, tabColorAfterReset);
+
+            // 1. Navigate to a themed page and wait for the Tab theme color to update to red.
+            curCallCount = themeColorHelper.getCallCount();
+            mActivityTestRule.loadUrl(testServer.getURL(THEMED_TEST_PAGE));
+            themeColorHelper.waitForCallback(curCallCount, 1);
+
+            int tabColor = ThreadUtils.runOnUiThreadBlocking(() -> tab.getThemeColor());
+            assertColorsEqual(THEME_COLOR, tabColor);
+
+            // 2. Navigate to a WebUI page (e.g. chrome://version) which is unthemed.
+            mActivityTestRule.loadUrl("chrome://version/");
+
+            // 3. Extract TabState immediately. It should extract UNSPECIFIED_THEME_COLOR
+            // rather than leaking the themed page's color, even if the paint hasn't completed.
+            TabState state = ThreadUtils.runOnUiThreadBlocking(() -> TabStateExtractor.from(tab));
+            Assert.assertNotNull(state);
+            assertColorsEqual(TabState.UNSPECIFIED_THEME_COLOR, state.themeColor);
+        } finally {
+            ThreadUtils.runOnUiThreadBlocking(() -> tab.removeObserver(observer));
+        }
+    }
+
+    @Test
+    @Feature({"Toolbar-Theme-Color"})
+    @MediumTest
+    @Restriction(DeviceFormFactor.PHONE)
     public void testOverlayColorOnNativePages() throws ExecutionException, TimeoutException {
-        EmbeddedTestServer testServer =
-                EmbeddedTestServer.createAndStartServer(
-                        ApplicationProvider.getApplicationContext());
+        EmbeddedTestServer testServer = mActivityTestRule.getTestServer();
 
         final Tab tab = mActivityTestRule.getActivityTab();
 
@@ -197,53 +252,58 @@ public class TabThemeTest {
                     Assert.assertNotSame(
                             "Theme color should never be 0 or TRANSPARENT!",
                             Color.TRANSPARENT,
-                            colorProvider.getSceneLayerBackground(tab));
+                            colorProvider.getToolbarBackgroundColor(tab));
                 };
 
         ThreadUtils.runOnUiThreadBlocking(() -> colorProvider.addThemeColorObserver(colorObserver));
 
-        // Load the ntp.
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> tab.loadUrl(new LoadUrlParams(getOriginalNativeNtpUrl())));
+        try {
+            // Load the ntp.
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> tab.loadUrl(new LoadUrlParams(getOriginalNativeNtpUrl())));
 
-        NewTabPageTestUtils.waitForNtpLoaded(tab);
+            NewTabPageTestUtils.waitForNtpLoaded(tab);
 
-        // Load a second tab so we can freeze the first.
-        mActivityTestRule.loadUrlInNewTab(testServer.getURL(THEMED_TEST_PAGE));
+            // Load a second tab so we can freeze the first.
+            mActivityTestRule.loadUrlInNewTab(testServer.getURL(THEMED_TEST_PAGE));
 
-        // Freeze the ntp on the first tab.
-        ThreadUtils.runOnUiThreadBlocking(() -> tab.freezeNativePage());
+            // Freeze the ntp on the first tab.
+            ThreadUtils.runOnUiThreadBlocking(() -> tab.freezeNativePage());
 
-        CriteriaHelper.pollUiThread(() -> tab.getNativePage() instanceof FrozenNativePage);
+            CriteriaHelper.pollUiThread(() -> tab.getNativePage() instanceof FrozenNativePage);
 
-        // Switch back to the native tab.
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    TabModel model =
-                            mActivityTestRule
-                                    .getActivity()
-                                    .getTabModelSelectorSupplier()
-                                    .get()
-                                    .getCurrentModel();
-                    model.setIndex(model.indexOf(tab), TabSelectionType.FROM_USER);
-                });
+            // Switch back to the native tab.
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        TabModel model =
+                                mActivityTestRule
+                                        .getActivity()
+                                        .getTabModelSelectorSupplier()
+                                        .get()
+                                        .getCurrentModel();
+                        model.setIndex(model.indexOf(tab), TabSelectionType.FROM_USER);
+                    });
 
-        Assert.assertEquals(
-                "The tab shouldn't be frozen!",
-                mActivityTestRule
-                        .getActivity()
-                        .getActivityTabProvider()
-                        .get()
-                        .getNativePage()
-                        .getClass(),
-                NewTabPage.class);
+            Assert.assertEquals(
+                    "The tab shouldn't be frozen!",
+                    mActivityTestRule
+                            .getActivity()
+                            .getActivityTabProvider()
+                            .get()
+                            .getNativePage()
+                            .getClass(),
+                    NewTabPage.class);
 
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    Assert.assertNotSame(
-                            "Theme color should never be 0 or TRANSPARENT!",
-                            Color.TRANSPARENT,
-                            colorProvider.getSceneLayerBackground(tab));
-                });
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        Assert.assertNotSame(
+                                "Theme color should never be 0 or TRANSPARENT!",
+                                Color.TRANSPARENT,
+                                colorProvider.getToolbarBackgroundColor(tab));
+                    });
+        } finally {
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> colorProvider.removeThemeColorObserver(colorObserver));
+        }
     }
 }

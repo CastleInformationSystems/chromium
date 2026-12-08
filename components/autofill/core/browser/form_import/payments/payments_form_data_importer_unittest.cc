@@ -4,19 +4,25 @@
 
 #include "components/autofill/core/browser/form_import/payments/payments_form_data_importer.h"
 
+#include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
 #include "components/autofill/core/browser/data_manager/payments/test_payments_data_manager.h"
 #include "components/autofill/core/browser/form_import/addresses/address_form_data_importer_test_api.h"
 #include "components/autofill/core/browser/form_import/form_data_importer_test_api.h"
-#include "components/autofill/core/browser/form_import/form_data_importer_test_utils.h"
+#include "components/autofill/core/browser/form_import/form_data_importer_test_util.h"
 #include "components/autofill/core/browser/form_import/payments/payments_form_data_importer_test_api.h"
 #include "components/autofill/core/browser/form_structure_test_api.h"
 #include "components/autofill/core/browser/foundations/test_autofill_client.h"
 #include "components/autofill/core/browser/foundations/with_test_autofill_client_driver_manager.h"
+#include "components/autofill/core/browser/metrics/payments/wallet_reminder_notice_metrics.h"
 #include "components/autofill/core/browser/payments/test/mock_virtual_card_enrollment_manager.h"
 #include "components/autofill/core/browser/payments/test_credit_card_save_manager.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/payments/wallet_reminder_notice_manager.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
+#include "components/autofill/core/common/autofill_payments_features.h"
+#include "components/autofill/core/common/autofill_prefs.h"
 #include "components/autofill/core/common/credit_card_network_identifiers.h"
 #include "components/autofill/core/common/form_data_test_api.h"
 #include "components/sync/test/test_sync_service.h"
@@ -53,6 +59,12 @@ auto UnorderedElementsCompareEqual(Matchers... matchers) {
   return UnorderedElementsAre(Pointee(ComparesEqual(std::move(matchers)))...);
 }
 
+// Same as `ConstructDefaultFormStructure()` but for credit cards.
+std::unique_ptr<FormStructure> ConstructDefaultCreditCardFormStructure() {
+  return ConstructFormStructureFromTypeValuePairs(
+      GetDefaultCreditCardTypeValuePairs());
+}
+
 // TODO(crbug.com/40270301): Move MockCreditCardSaveManager to new header and cc
 // file.
 class MockCreditCardSaveManager : public TestCreditCardSaveManager {
@@ -67,18 +79,29 @@ class MockCreditCardSaveManager : public TestCreditCardSaveManager {
               AttemptToOfferCvcUploadSave,
               (const CreditCard& card),
               (override));
+  MOCK_METHOD(
+      bool,
+      ProceedWithSavingIfApplicable,
+      (const FormStructure& submitted_form,
+       const CreditCard& card,
+       PaymentsFormDataImporter::CreditCardImportType credit_card_import_type,
+       bool is_credit_card_upstream_enabled,
+       ukm::SourceId ukm_source_id),
+      (override));
   MOCK_METHOD(bool,
-              ProceedWithSavingIfApplicable,
-              (const FormStructure& submitted_form,
-               const CreditCard& card,
-               payments::PaymentsFormDataImporter::CreditCardImportType
-                   credit_card_import_type,
-               bool is_credit_card_upstream_enabled,
-               ukm::SourceId ukm_source_id),
+              AttemptToOfferCardholderNameUpdate,
+              (const CreditCard& card),
               (override));
 };
 
-}  // namespace
+class MockWalletReminderNoticeManager : public WalletReminderNoticeManager {
+ public:
+  explicit MockWalletReminderNoticeManager(AutofillClient* client)
+      : WalletReminderNoticeManager(client) {}
+  ~MockWalletReminderNoticeManager() override = default;
+
+  MOCK_METHOD(void, ShowWalletReminderNotice, (FlowType), (override));
+};
 
 class PaymentsFormDataImporterTest
     : public testing::Test,
@@ -91,21 +114,26 @@ class PaymentsFormDataImporterTest
     personal_data_manager().SetSyncServiceForTest(&sync_service_);
 
     payments_client().set_multiple_request_payments_network_interface(
-        std::make_unique<payments::MockMultipleRequestPaymentsNetworkInterface>(
+        std::make_unique<MockMultipleRequestPaymentsNetworkInterface>(
             autofill_client().GetURLLoaderFactory(),
             *autofill_client().GetIdentityManager()));
     auto virtual_card_enrollment_manager =
         std::make_unique<MockVirtualCardEnrollmentManager>(
             &payments_data_manager(),
-            static_cast<payments::MultipleRequestPaymentsNetworkInterface*>(
+            static_cast<MultipleRequestPaymentsNetworkInterface*>(
                 payments_client().GetMultipleRequestPaymentsNetworkInterface()),
             &autofill_client());
     payments_client().set_virtual_card_enrollment_manager(
         std::move(virtual_card_enrollment_manager));
     auto credit_card_save_manager =
-        std::make_unique<MockCreditCardSaveManager>(&autofill_client());
+        std::make_unique<testing::NiceMock<MockCreditCardSaveManager>>(
+            &autofill_client());
     test_api(form_data_importer().GetPaymentsFormDataImporter())
         .set_credit_card_save_manager(std::move(credit_card_save_manager));
+    auto wallet_reminder_notice_manager =
+        std::make_unique<MockWalletReminderNoticeManager>(&autofill_client());
+    payments_client().set_wallet_reminder_notice_manager(
+        std::move(wallet_reminder_notice_manager));
   }
 
   void TearDown() override { DestroyAutofillClient(); }
@@ -177,11 +205,11 @@ class PaymentsFormDataImporterTest
     return personal_data_manager().test_payments_data_manager();
   }
 
-  payments::TestPaymentsAutofillClient& payments_client() {
+  TestPaymentsAutofillClient& payments_client() {
     return *autofill_client().GetPaymentsAutofillClient();
   }
 
-  payments::MockMandatoryReauthManager& reauth_manager() {
+  MockMandatoryReauthManager& reauth_manager() {
     return *payments_client().GetOrCreatePaymentsMandatoryReauthManager();
   }
 
@@ -195,6 +223,11 @@ class PaymentsFormDataImporterTest
         form_data_importer()
             .GetPaymentsFormDataImporter()
             .GetCreditCardSaveManager());
+  }
+
+  MockWalletReminderNoticeManager& wallet_reminder_notice_manager() {
+    return *static_cast<MockWalletReminderNoticeManager*>(
+        payments_client().GetWalletReminderNoticeManager());
   }
 
  private:
@@ -240,29 +273,34 @@ TEST_F(PaymentsFormDataImporterTest, ExtractCreditCard_InvalidCardNumber) {
                                       AutofillMetrics::HAS_EXPIRATION_DATE_ONLY,
                                       1);
 
-  ASSERT_EQ(0U, payments_data_manager().GetCreditCards().size());
+  ASSERT_EQ(payments_data_manager().GetCreditCards().size(), 0U);
 }
 
 // Tests that FormFieldData::user_input is preferred over FormFieldData::value
-// for credit card numbers.
+// for credit card numbers and CVCs.
 // Using FormFieldData::user_input enables showing the save-card prompt for
-// sites which use JavaScript to set the credit-card <input> to '***'.
-TEST_F(PaymentsFormDataImporterTest,
-       ExtractCreditCard_PreferUserInputForCreditCardNumber) {
-  FormData form = CreateFullCreditCardForm("Jim Johansen", "4111111111111111",
+// sites which use JavaScript to set the credit-card or CVC <input> to '***'.
+TEST_F(PaymentsFormDataImporterTest, ExtractCreditCard_PreferUserInput) {
+  FormData form = CreateFullCreditCardForm("Jim Johansen", "••••••••••••••••",
                                            "02", "2999");
+  test_api(form).Append(
+      CreateTestFormField("CVC", "cvc", "•••", FormControlType::kInputText));
 
   FormFieldData* card_number_field =
       test_api(form).FindFieldByNameForTest(u"card_number");
-  ASSERT_TRUE(card_number_field != nullptr);
+  ASSERT_TRUE(card_number_field);
   card_number_field->set_user_input(u"4444333322221111");
 
-  // FormFieldData::user_input for non-credit card fields should be ignored.
-  ASSERT_EQ(nullptr, test_api(form).FindFieldByNameForTest(u"cvc"));
-  FormFieldData cvc_field =
-      CreateTestFormField("CVC", "cvc", "001", FormControlType::kInputText);
-  cvc_field.set_user_input(u"002");
-  test_api(form).Append(cvc_field);
+  FormFieldData* cvc_field = test_api(form).FindFieldByNameForTest(u"cvc");
+  ASSERT_TRUE(cvc_field);
+  cvc_field->set_user_input(u"123");
+
+  // Only the credit card number and the CVC prefer user input.
+  // Other fields like expiration month do not.
+  FormFieldData* exp_month_field =
+      test_api(form).FindFieldByNameForTest(u"exp_month");
+  ASSERT_TRUE(exp_month_field);
+  exp_month_field->set_user_input(u"05");
 
   std::unique_ptr<FormStructure> form_structure =
       ConstructFormStructureFromFormData(form);
@@ -273,7 +311,7 @@ TEST_F(PaymentsFormDataImporterTest,
   payments_data_manager().OnAcceptedLocalCreditCardSave(*extracted_credit_card);
 
   CreditCard expected = test::CreateCreditCardWithInfo(
-      "Jim Johansen", "4444333322221111", "02", "2999", "", u"001");
+      "Jim Johansen", "4444333322221111", "02", "2999", "", u"123");
   EXPECT_THAT(payments_data_manager().GetCreditCards(),
               UnorderedElementsCompareEqual(expected));
 }
@@ -319,7 +357,7 @@ TEST_F(PaymentsFormDataImporterTest, ExtractCreditCard_MonthSelectInvalidText) {
   FormData form = CreateFullCreditCardForm(
       "Biggie Smalls", "4111-1111-1111-1111", "Feb (2)", "2999");
   // Add option values and contents to the expiration month field.
-  ASSERT_EQ(u"exp_month", form.fields()[2].name());
+  ASSERT_EQ(form.fields()[2].name(), u"exp_month");
   test_api(form).field(2).set_options({
       {.value = u"1", .text = u"Jan (1)"},
       {.value = u"2", .text = u"Feb (2)"},
@@ -462,7 +500,7 @@ TEST_F(PaymentsFormDataImporterTest,
                           "01", "2999", "");
   server_card.SetNetworkForMaskedCard(kVisaCard);
   payments_data_manager().AddServerCreditCard(server_card);
-  EXPECT_EQ(1U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
 
   // Type the same data as the masked card into a form.
   FormData form = CreateFullCreditCardForm("John Dillinger", "4111111111111111",
@@ -517,7 +555,7 @@ TEST_F(PaymentsFormDataImporterTest,
       "");  // Imported cards have no billing info.
   const std::vector<const CreditCard*>& results2 =
       payments_data_manager().GetCreditCards();
-  ASSERT_EQ(1U, results2.size());
+  ASSERT_EQ(results2.size(), 1U);
   EXPECT_THAT(*results2[0], ComparesEqual(expected2));
 }
 
@@ -562,7 +600,7 @@ TEST_F(PaymentsFormDataImporterTest, ExtractCreditCard_ShouldReturnLocalCard) {
       "");  // Imported cards have no billing info.
   const std::vector<const CreditCard*>& results2 =
       payments_data_manager().GetCreditCards();
-  ASSERT_EQ(1U, results2.size());
+  ASSERT_EQ(results2.size(), 1U);
   EXPECT_THAT(*results2[0], ComparesEqual(expected2));
 }
 
@@ -579,8 +617,7 @@ TEST_F(PaymentsFormDataImporterTest,
   EXPECT_TRUE(extracted_credit_card);
   payments_data_manager().OnAcceptedLocalCreditCardSave(*extracted_credit_card);
 
-  CreditCard expected(base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                      test::kEmptyOrigin);
+  CreditCard expected(base::Uuid::GenerateRandomV4().AsLowercaseString());
   test::SetCreditCardInfo(&expected, "Biggie Smalls", "4111111111111111", "01",
                           "2998", "");  // Imported cards have no billing info.
   EXPECT_THAT(payments_data_manager().GetCreditCards(),
@@ -600,14 +637,14 @@ TEST_F(PaymentsFormDataImporterTest,
   // The local card is returned after an update.
   EXPECT_TRUE(extracted_credit_card2);
   // Verify the local card from PDM is equal to the
-  // `extracted_credit_card2` for card_number and expiration date but not for
-  // the CVC.
+  // `extracted_credit_card2` for card_number, expiration date, and CVC (since
+  // it is silently updated!).
   const CreditCard local_saved_credit_card =
       *payments_data_manager().GetLocalCreditCards()[0];
   EXPECT_TRUE(extracted_credit_card2->HasSameNumberAs(local_saved_credit_card));
   EXPECT_TRUE(
       extracted_credit_card2->HasSameExpirationDateAs(local_saved_credit_card));
-  EXPECT_NE(extracted_credit_card2->cvc(), local_saved_credit_card.cvc());
+  EXPECT_EQ(extracted_credit_card2->cvc(), local_saved_credit_card.cvc());
   EXPECT_EQ(extracted_credit_card2->cvc(), u"123");
 }
 
@@ -646,7 +683,7 @@ TEST_F(PaymentsFormDataImporterTest, ExtractCreditCard_EmptyCardWithConflict) {
       "Biggie Smalls", "4111111111111111", "01", "2998", "");
   const std::vector<const CreditCard*>& results2 =
       payments_data_manager().GetCreditCards();
-  ASSERT_EQ(1U, results2.size());
+  ASSERT_EQ(results2.size(), 1U);
   EXPECT_THAT(*results2[0], ComparesEqual(expected2));
 }
 
@@ -683,7 +720,7 @@ TEST_F(PaymentsFormDataImporterTest, ExtractCreditCard_MissingInfoInNew) {
       "Biggie Smalls", "4111111111111111", "01", "2999", "");
   const std::vector<const CreditCard*>& results2 =
       payments_data_manager().GetCreditCards();
-  ASSERT_EQ(1U, results2.size());
+  ASSERT_EQ(results2.size(), 1U);
   EXPECT_THAT(*results2[0], ComparesEqual(expected2));
 
   // Add a third credit card where the expiration date is missing.
@@ -703,7 +740,7 @@ TEST_F(PaymentsFormDataImporterTest, ExtractCreditCard_MissingInfoInNew) {
       "Biggie Smalls", "4111111111111111", "01", "2999", "");
   const std::vector<const CreditCard*>& results3 =
       payments_data_manager().GetCreditCards();
-  ASSERT_EQ(1U, results3.size());
+  ASSERT_EQ(results3.size(), 1U);
   EXPECT_THAT(*results3[0], ComparesEqual(expected3));
 }
 
@@ -711,14 +748,14 @@ TEST_F(PaymentsFormDataImporterTest, ExtractCreditCard_MissingInfoInOld) {
   // Start with a single valid credit card stored via the preferences.
   // Note the empty name.
   CreditCard saved_credit_card(
-      base::Uuid::GenerateRandomV4().AsLowercaseString(), test::kEmptyOrigin);
+      base::Uuid::GenerateRandomV4().AsLowercaseString());
   test::SetCreditCardInfo(&saved_credit_card, "", "4111111111111111" /* Visa */,
                           "01", "2998", "1");
   payments_data_manager().AddCreditCard(saved_credit_card);
 
   const std::vector<const CreditCard*>& results1 =
       payments_data_manager().GetCreditCards();
-  ASSERT_EQ(1U, results1.size());
+  ASSERT_EQ(results1.size(), 1U);
   EXPECT_EQ(saved_credit_card, *results1[0]);
 
   // Add a second different valid credit card where the year is different but
@@ -739,7 +776,7 @@ TEST_F(PaymentsFormDataImporterTest, ExtractCreditCard_MissingInfoInOld) {
       "Biggie Smalls", "4111111111111111", "01", "2999", "1");
   const std::vector<const CreditCard*>& results2 =
       payments_data_manager().GetCreditCards();
-  ASSERT_EQ(1U, results2.size());
+  ASSERT_EQ(results2.size(), 1U);
   EXPECT_THAT(*results2[0], ComparesEqual(expected2));
 }
 
@@ -749,14 +786,14 @@ TEST_F(PaymentsFormDataImporterTest, ExtractCreditCard_SameCardWithSeparators) {
   // Start with a single valid credit card stored via the preferences.
   // Note the separators in the credit card number.
   CreditCard saved_credit_card(
-      base::Uuid::GenerateRandomV4().AsLowercaseString(), test::kEmptyOrigin);
+      base::Uuid::GenerateRandomV4().AsLowercaseString());
   test::SetCreditCardInfo(&saved_credit_card, "Biggie Smalls",
                           "4111 1111 1111 1111" /* Visa */, "01", "2999", "");
   payments_data_manager().AddCreditCard(saved_credit_card);
 
   const std::vector<const CreditCard*>& results1 =
       payments_data_manager().GetCreditCards();
-  ASSERT_EQ(1U, results1.size());
+  ASSERT_EQ(results1.size(), 1U);
   EXPECT_THAT(*results1[0], ComparesEqual(saved_credit_card));
 
   // Import the same card info, but with different separators in the number.
@@ -772,7 +809,7 @@ TEST_F(PaymentsFormDataImporterTest, ExtractCreditCard_SameCardWithSeparators) {
   // Expect that no new card is saved.
   const std::vector<const CreditCard*>& results2 =
       payments_data_manager().GetCreditCards();
-  ASSERT_EQ(1U, results2.size());
+  ASSERT_EQ(results2.size(), 1U);
   EXPECT_THAT(*results2[0], ComparesEqual(saved_credit_card));
 }
 
@@ -781,14 +818,14 @@ TEST_F(PaymentsFormDataImporterTest, ExtractCreditCard_SameCardWithSeparators) {
 TEST_F(PaymentsFormDataImporterTest,
        ExtractCreditCard_ExistingVerifiedCardWithConflict) {
   // Start with a verified credit card.
-  CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                         kSettingsOrigin);
+  CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString());
+  credit_card.set_is_user_confirmed(true);
   test::SetCreditCardInfo(&credit_card, "Biggie Smalls",
                           "4111 1111 1111 1111" /* Visa */, "01", "2998", "");
-  EXPECT_TRUE(credit_card.IsVerified());
+  EXPECT_TRUE(credit_card.is_user_confirmed());
 
   payments_data_manager().AddCreditCard(credit_card);
-  EXPECT_EQ(1U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
 
   // Simulate a form submission with conflicting expiration year.
   FormData form =
@@ -804,7 +841,7 @@ TEST_F(PaymentsFormDataImporterTest,
   // Expect that the saved credit card is not modified.
   const std::vector<const CreditCard*>& results =
       payments_data_manager().GetCreditCards();
-  ASSERT_EQ(1U, results.size());
+  ASSERT_EQ(results.size(), 1U);
   EXPECT_THAT(*results[0], ComparesEqual(credit_card));
 }
 
@@ -828,7 +865,7 @@ TEST_F(PaymentsFormDataImporterTest, ExtractCreditCard_SaveAndFillOccurred) {
   histogram_tester.ExpectUniqueSample(
       "Autofill.SubmittedCardState",
       AutofillMetrics::HAS_CARD_NUMBER_AND_EXPIRATION_DATE, 1);
-  ASSERT_EQ(0U, payments_data_manager().GetCreditCards().size());
+  ASSERT_EQ(payments_data_manager().GetCreditCards().size(), 0U);
 }
 
 // Ensures that
@@ -838,14 +875,14 @@ TEST_F(PaymentsFormDataImporterTest,
        ExtractFormData_SecondImportResetsCreditCardRecordType) {
   // Start with a single valid credit card stored via the preferences.
   CreditCard saved_credit_card(
-      base::Uuid::GenerateRandomV4().AsLowercaseString(), test::kEmptyOrigin);
+      base::Uuid::GenerateRandomV4().AsLowercaseString());
   test::SetCreditCardInfo(&saved_credit_card, "Biggie Smalls",
                           "4111 1111 1111 1111" /* Visa */, "01", "2999", "");
   payments_data_manager().AddCreditCard(saved_credit_card);
 
   const std::vector<const CreditCard*>& results =
       payments_data_manager().GetCreditCards();
-  ASSERT_EQ(1U, results.size());
+  ASSERT_EQ(results.size(), 1U);
   EXPECT_THAT(*results[0], ComparesEqual(saved_credit_card));
 
   // Simulate a form submission with the same card.
@@ -862,7 +899,7 @@ TEST_F(PaymentsFormDataImporterTest,
   // upload was offered and the card is a local card already on the device.
   ASSERT_TRUE(
       test_api(payments_form_data_importer()).credit_card_import_type() ==
-      payments::PaymentsFormDataImporter::CreditCardImportType::kLocalCard);
+      PaymentsFormDataImporter::CreditCardImportType::kLocalCard);
 
   // Second form is filled with a new card so
   // `FormDataImporterTest::credit_card_import_type_` should be
@@ -880,7 +917,7 @@ TEST_F(PaymentsFormDataImporterTest,
   // imported card is not already on the device.
   ASSERT_TRUE(
       test_api(payments_form_data_importer()).credit_card_import_type() ==
-      payments::PaymentsFormDataImporter::CreditCardImportType::kNewCard);
+      PaymentsFormDataImporter::CreditCardImportType::kNewCard);
 
   // Third form is an address form and set `payment_methods_autofill_enabled` to
   // be false so that the ExtractCreditCard won't be called.
@@ -910,10 +947,10 @@ TEST_F(PaymentsFormDataImporterTest,
       /*payment_methods_autofill_enabled=*/false);
   // |credit_card_import_type_| should be NO_CARD because no
   // valid card was imported from the form.
-  EXPECT_NE(0u, extracted_data3.extracted_address_profiles.size());
+  EXPECT_NE(extracted_data3.extracted_address_profiles.size(), 0u);
   ASSERT_TRUE(
       test_api(payments_form_data_importer()).credit_card_import_type() ==
-      payments::PaymentsFormDataImporter::CreditCardImportType::kNoCard);
+      PaymentsFormDataImporter::CreditCardImportType::kNoCard);
 }
 
 // Ensures that
@@ -935,7 +972,7 @@ TEST_F(PaymentsFormDataImporterTest,
   // imported card is not already on the device.
   ASSERT_TRUE(
       test_api(payments_form_data_importer()).credit_card_import_type() ==
-      payments::PaymentsFormDataImporter::CreditCardImportType::kNewCard);
+      PaymentsFormDataImporter::CreditCardImportType::kNewCard);
 }
 
 // Ensures that `credit_card_import_type_` is set correctly.
@@ -943,14 +980,14 @@ TEST_F(PaymentsFormDataImporterTest,
        ExtractFormData_ExtractCreditCardRecordType_LocalCard) {
   // Start with a single valid credit card stored via the preferences.
   CreditCard saved_credit_card(
-      base::Uuid::GenerateRandomV4().AsLowercaseString(), test::kEmptyOrigin);
+      base::Uuid::GenerateRandomV4().AsLowercaseString());
   test::SetCreditCardInfo(&saved_credit_card, "Biggie Smalls",
                           "4111 1111 1111 1111" /* Visa */, "01", "2999", "");
   payments_data_manager().AddCreditCard(saved_credit_card);
 
   const std::vector<const CreditCard*>& results =
       payments_data_manager().GetCreditCards();
-  ASSERT_EQ(1U, results.size());
+  ASSERT_EQ(results.size(), 1U);
   EXPECT_THAT(*results[0], ComparesEqual(saved_credit_card));
 
   // Simulate a form submission with the same card.
@@ -967,7 +1004,7 @@ TEST_F(PaymentsFormDataImporterTest,
   // upload was offered and the card is a local card already on the device.
   ASSERT_TRUE(
       test_api(payments_form_data_importer()).credit_card_import_type() ==
-      payments::PaymentsFormDataImporter::CreditCardImportType::kLocalCard);
+      PaymentsFormDataImporter::CreditCardImportType::kLocalCard);
 }
 
 // Ensures that
@@ -981,7 +1018,7 @@ TEST_F(PaymentsFormDataImporterTest,
                           "01", "2999", "");
   server_card.SetNetworkForMaskedCard(kVisaCard);
   payments_data_manager().AddServerCreditCard(server_card);
-  EXPECT_EQ(1U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
 
   // Simulate a form submission with the same masked server card.
   FormData form = CreateFullCreditCardForm("Biggie Smalls",
@@ -996,7 +1033,7 @@ TEST_F(PaymentsFormDataImporterTest,
   // |credit_card_import_type_| should be SERVER_CARD.
   ASSERT_TRUE(
       test_api(payments_form_data_importer()).credit_card_import_type() ==
-      payments::PaymentsFormDataImporter::CreditCardImportType::kServerCard);
+      PaymentsFormDataImporter::CreditCardImportType::kServerCard);
 }
 
 // Ensures that `FormDataImporterTest::credit_card_import_type_` and
@@ -1025,7 +1062,7 @@ TEST_F(
       form_data_importer(), *form_structure, /*profile_autofill_enabled=*/true,
       /*payment_methods_autofill_enabled=*/true);
   EXPECT_EQ(test_api(payments_form_data_importer()).credit_card_import_type(),
-            payments::PaymentsFormDataImporter::CreditCardImportType::
+            PaymentsFormDataImporter::CreditCardImportType::
                 kDuplicateLocalServerCard);
   EXPECT_EQ(extracted_data.extracted_credit_card->record_type(),
             CreditCard::RecordType::kMaskedServerCard);
@@ -1050,7 +1087,7 @@ TEST_F(PaymentsFormDataImporterTest,
   // valid card was successfully imported from the form.
   ASSERT_TRUE(
       test_api(payments_form_data_importer()).credit_card_import_type() ==
-      payments::PaymentsFormDataImporter::CreditCardImportType::kNoCard);
+      PaymentsFormDataImporter::CreditCardImportType::kNoCard);
 }
 
 // Ensures that
@@ -1071,9 +1108,8 @@ TEST_F(PaymentsFormDataImporterTest,
   EXPECT_TRUE(extracted_data.extracted_credit_card);
   // `credit_card_import_type_` should be `kVirtualCard` because the
   // card extracted from the form was a virtual card.
-  EXPECT_EQ(
-      test_api(payments_form_data_importer()).credit_card_import_type(),
-      payments::PaymentsFormDataImporter::CreditCardImportType::kVirtualCard);
+  EXPECT_EQ(test_api(payments_form_data_importer()).credit_card_import_type(),
+            PaymentsFormDataImporter::CreditCardImportType::kVirtualCard);
 }
 
 // Ensures that
@@ -1096,7 +1132,7 @@ TEST_F(
   // was successfully imported from the form via the expiration date fix flow.
   ASSERT_TRUE(
       test_api(payments_form_data_importer()).credit_card_import_type() ==
-      payments::PaymentsFormDataImporter::CreditCardImportType::kNewCard);
+      PaymentsFormDataImporter::CreditCardImportType::kNewCard);
 }
 
 // Ensures that
@@ -1136,7 +1172,7 @@ TEST_F(PaymentsFormDataImporterTest,
   // form doesn't have credit card section.
   ASSERT_TRUE(
       test_api(payments_form_data_importer()).credit_card_import_type() ==
-      payments::PaymentsFormDataImporter::CreditCardImportType::kNoCard);
+      PaymentsFormDataImporter::CreditCardImportType::kNoCard);
 }
 
 // Ensures that `cvc` is set when a server card is found.
@@ -1148,7 +1184,7 @@ TEST_F(PaymentsFormDataImporterTest,
   test::SetCreditCardInfo(&server_card, "John Dillinger",
                           "4111 1111 1111 1111" /* Visa */, "01", "2999", "");
   payments_data_manager().AddServerCreditCard(server_card);
-  ASSERT_EQ(1U, payments_data_manager().GetCreditCards().size());
+  ASSERT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
 
   // Simulate a form submission with the same card number but different
   // expiration date.
@@ -1175,7 +1211,7 @@ TEST_F(
                           "01", "2999", "");
   server_card.SetNetworkForMaskedCard(kVisaCard);
   payments_data_manager().AddServerCreditCard(server_card);
-  ASSERT_EQ(1U, payments_data_manager().GetCreditCards().size());
+  ASSERT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
 
   // Simulate a form submission with the card with same last four but different
   // expiration date.
@@ -1193,7 +1229,7 @@ TEST_F(
   // the same card number was found, but they have different expiration date.
   ASSERT_TRUE(
       test_api(payments_form_data_importer()).credit_card_import_type() ==
-      payments::PaymentsFormDataImporter::CreditCardImportType::kNewCard);
+      PaymentsFormDataImporter::CreditCardImportType::kNewCard);
 }
 
 // Ensures that `credit_card_import_type_` is set correctly when there are two
@@ -1219,7 +1255,7 @@ TEST_F(
                           "02", "2112", "");
   server_card2.SetNetworkForMaskedCard(kVisaCard);
   payments_data_manager().AddServerCreditCard(server_card2);
-  EXPECT_EQ(2U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 2U);
 
   {
     // A user fills/enters the card's information on a checkout form but changes
@@ -1241,7 +1277,7 @@ TEST_F(
     // expiration date.
     ASSERT_TRUE(
         test_api(payments_form_data_importer()).credit_card_import_type() ==
-        payments::PaymentsFormDataImporter::CreditCardImportType::kNewCard);
+        PaymentsFormDataImporter::CreditCardImportType::kNewCard);
     histogram_tester.ExpectUniqueSample(
         "Autofill.SubmittedServerCardExpirationStatus",
         AutofillMetrics::MASKED_SERVER_CARD_EXPIRATION_DATE_DID_NOT_MATCH, 1);
@@ -1266,7 +1302,7 @@ TEST_F(
     // card with the same card number and expiration date was found.
     ASSERT_TRUE(
         test_api(payments_form_data_importer()).credit_card_import_type() ==
-        payments::PaymentsFormDataImporter::CreditCardImportType::kServerCard);
+        PaymentsFormDataImporter::CreditCardImportType::kServerCard);
     histogram_tester.ExpectUniqueSample(
         "Autofill.SubmittedServerCardExpirationStatus",
         AutofillMetrics::MASKED_SERVER_CARD_EXPIRATION_DATE_MATCHED, 1);
@@ -1358,7 +1394,7 @@ TEST_F(PaymentsFormDataImporterTest,
 
   const std::vector<const Iban*>& results =
       payments_data_manager().GetLocalIbans();
-  ASSERT_EQ(1U, results.size());
+  ASSERT_EQ(results.size(), 1U);
   EXPECT_THAT(*results[0], ComparesEqual(iban));
 
   // Simulate a form submission with the same IBAN. The IBAN can be extracted
@@ -1384,7 +1420,7 @@ TEST_F(PaymentsFormDataImporterTest, DuplicateMaskedServerCard) {
                           "0005" /* American Express */, "04", "2999", "");
   server_card2.SetNetworkForMaskedCard(kAmericanExpressCard);
   payments_data_manager().AddServerCreditCard(server_card2);
-  EXPECT_EQ(2U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 2U);
 
   // A valid credit card form. A user re-enters one of their masked cards.
   // We should not offer to save locally.
@@ -1405,6 +1441,106 @@ TEST_F(PaymentsFormDataImporterTest, DuplicateMaskedServerCard) {
       form_data_importer(), *form_structure, /*profile_autofill_enabled=*/true,
       /*payment_methods_autofill_enabled=*/true);
   ASSERT_TRUE(extracted_data.extracted_credit_card);
+}
+
+// Tests that when an extracted card matches an existing masked server card that
+// is missing a cardholder name, the valid cardholder name extracted from the
+// form is copied onto the returned card while the stored server card remains
+// unchanged.
+TEST_F(PaymentsFormDataImporterTest,
+       DuplicateMaskedServerCard_MissingCardholderName_CopiesValidName) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kAutofillEnableCardholderNameFixFlow);
+
+  CreditCard server_card(CreditCard::RecordType::kMaskedServerCard, "a123");
+  test::SetCreditCardInfo(&server_card, /*name_on_card=*/"", "1881" /* Visa */,
+                          "01", "2999", "");
+  server_card.SetNetworkForMaskedCard(kVisaCard);
+  payments_data_manager().AddServerCreditCard(server_card);
+
+  std::unique_ptr<FormStructure> form_structure =
+      ConstructFormStructureFromFormData(CreateFullCreditCardForm(
+          "John Dillinger", "4012888888881881", "01", "2999"));
+  std::optional<CreditCard> extracted_credit_card =
+      ExtractCreditCard(*form_structure);
+  ASSERT_TRUE(extracted_credit_card);
+  EXPECT_EQ(extracted_credit_card->record_type(),
+            CreditCard::RecordType::kMaskedServerCard);
+  EXPECT_EQ(extracted_credit_card->GetInfo(CREDIT_CARD_NAME_FULL, kLocale),
+            u"John Dillinger");
+  EXPECT_FALSE(payments_data_manager().GetCreditCards()[0]->HasNameOnCard());
+}
+
+// Tests that when an extracted card matches an existing masked server card that
+// already has a cardholder name, the existing name is preserved and not
+// overwritten by a different name from the form.
+TEST_F(PaymentsFormDataImporterTest,
+       DuplicateMaskedServerCard_ExistingCardholderName_DoesNotOverwrite) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kAutofillEnableCardholderNameFixFlow);
+
+  CreditCard server_card(CreditCard::RecordType::kMaskedServerCard, "a123");
+  test::SetCreditCardInfo(&server_card, "Clyde Barrow", "1881" /* Visa */, "01",
+                          "2999", "");
+  server_card.SetNetworkForMaskedCard(kVisaCard);
+  payments_data_manager().AddServerCreditCard(server_card);
+
+  std::unique_ptr<FormStructure> form_structure =
+      ConstructFormStructureFromFormData(CreateFullCreditCardForm(
+          "John Dillinger", "4012888888881881", "01", "2999"));
+  std::optional<CreditCard> extracted_credit_card =
+      ExtractCreditCard(*form_structure);
+  ASSERT_TRUE(extracted_credit_card);
+  EXPECT_EQ(extracted_credit_card->GetInfo(CREDIT_CARD_NAME_FULL, kLocale),
+            u"Clyde Barrow");
+}
+
+// Tests that an invalid cardholder name (e.g. containing digits or prohibited
+// punctuation) is not copied onto a matched server card that is missing a
+// cardholder name.
+TEST_F(PaymentsFormDataImporterTest,
+       DuplicateMaskedServerCard_MissingCardholderName_IgnoresInvalidName) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kAutofillEnableCardholderNameFixFlow);
+
+  CreditCard server_card(CreditCard::RecordType::kMaskedServerCard, "a123");
+  test::SetCreditCardInfo(&server_card, /*name_on_card=*/"", "1881" /* Visa */,
+                          "01", "2999", "");
+  server_card.SetNetworkForMaskedCard(kVisaCard);
+  payments_data_manager().AddServerCreditCard(server_card);
+
+  for (const char* invalid_name : {"John 123", "John@Doe", "John(Doe)"}) {
+    std::unique_ptr<FormStructure> form_structure =
+        ConstructFormStructureFromFormData(CreateFullCreditCardForm(
+            invalid_name, "4012888888881881", "01", "2999"));
+    std::optional<CreditCard> extracted_credit_card =
+        ExtractCreditCard(*form_structure);
+    ASSERT_TRUE(extracted_credit_card);
+    EXPECT_FALSE(extracted_credit_card->HasNameOnCard());
+  }
+}
+
+// Tests that when `kAutofillEnableCardholderNameFixFlow` is disabled, a
+// cardholder name from the form is not copied onto a matched server card.
+TEST_F(PaymentsFormDataImporterTest,
+       DuplicateMaskedServerCard_MissingCardholderName_FeatureDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      features::kAutofillEnableCardholderNameFixFlow);
+
+  CreditCard server_card(CreditCard::RecordType::kMaskedServerCard, "a123");
+  test::SetCreditCardInfo(&server_card, /*name_on_card=*/"", "1881" /* Visa */,
+                          "01", "2999", "");
+  server_card.SetNetworkForMaskedCard(kVisaCard);
+  payments_data_manager().AddServerCreditCard(server_card);
+
+  std::unique_ptr<FormStructure> form_structure =
+      ConstructFormStructureFromFormData(CreateFullCreditCardForm(
+          "John Dillinger", "4012888888881881", "01", "2999"));
+  std::optional<CreditCard> extracted_credit_card =
+      ExtractCreditCard(*form_structure);
+  ASSERT_TRUE(extracted_credit_card);
+  EXPECT_FALSE(extracted_credit_card->HasNameOnCard());
 }
 
 // Tests that a credit card form that is hidden after receiving input still
@@ -1442,7 +1578,7 @@ TEST_F(PaymentsFormDataImporterTest,
       "Biggie Smalls", "4111111111111111", "01", "2999", "");
   const std::vector<const CreditCard*>& results =
       payments_data_manager().GetCreditCards();
-  ASSERT_EQ(1U, results.size());
+  ASSERT_EQ(results.size(), 1U);
   EXPECT_THAT(*results[0], ComparesEqual(expected_card));
 }
 
@@ -1455,7 +1591,7 @@ TEST_F(PaymentsFormDataImporterTest,
                           "2111", "1");
   server_card.SetNetworkForMaskedCard(kVisaCard);
   payments_data_manager().AddServerCreditCard(server_card);
-  EXPECT_EQ(1U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
 
   // A user fills/enters the card's information on a checkout form with an empty
   // expiration date.
@@ -1487,7 +1623,7 @@ TEST_F(PaymentsFormDataImporterTest,
                           "2111", "1");
   server_card.SetNetworkForMaskedCard(kVisaCard);
   payments_data_manager().AddServerCreditCard(server_card);
-  EXPECT_EQ(1U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
 
   // A user fills/enters the card's information on a checkout form with an empty
   // expiration date.
@@ -1520,7 +1656,7 @@ TEST_F(
                           "2111", "1");
   server_card.SetNetworkForMaskedCard(kVisaCard);
   payments_data_manager().AddServerCreditCard(server_card);
-  EXPECT_EQ(1U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
 
   // A user fills/enters the card's information on a checkout form with an empty
   // expiration date.
@@ -1550,7 +1686,7 @@ TEST_F(PaymentsFormDataImporterTest,
                           "01", "2111", "");
   server_card.SetNetworkForMaskedCard(kVisaCard);
   payments_data_manager().AddServerCreditCard(server_card);
-  EXPECT_EQ(1U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
 
   // A user fills/enters the card's information on a checkout form.  Ensure that
   // an expiration date match is recorded.
@@ -1585,7 +1721,7 @@ TEST_F(PaymentsFormDataImporterTest,
                           "01", "2111", "");
   server_card.SetNetworkForMaskedCard(kVisaCard);
   payments_data_manager().AddServerCreditCard(server_card);
-  EXPECT_EQ(1U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
 
   // A user fills/enters the card's information on a checkout form but changes
   // the expiration date of the card.  Ensure that an expiration date mismatch
@@ -1706,7 +1842,7 @@ TEST_F(PaymentsFormDataImporterTest,
   // `extracted_credit_card` is the most likely scenario for a crash.
   test_api(payments_form_data_importer())
       .set_credit_card_import_type(
-          payments::PaymentsFormDataImporter::CreditCardImportType::kLocalCard);
+          PaymentsFormDataImporter::CreditCardImportType::kLocalCard);
 
   EXPECT_FALSE(
       test_api(payments_form_data_importer())
@@ -1728,8 +1864,8 @@ TEST_F(PaymentsFormDataImporterTest,
       ConstructDefaultCreditCardFormStructure();
 
   test_api(payments_form_data_importer())
-      .set_credit_card_import_type(payments::PaymentsFormDataImporter::
-                                       CreditCardImportType::kServerCard);
+      .set_credit_card_import_type(
+          PaymentsFormDataImporter::CreditCardImportType::kServerCard);
   payments_form_data_importer()
       .fetched_payments_data_context()
       .fetched_card_instrument_id = 2222;
@@ -1774,8 +1910,8 @@ TEST_F(PaymentsFormDataImporterTest,
       .SetPaymentMethodTypeIfNonInteractiveAuthenticationFlowCompleted(
           NonInteractivePaymentMethodType::kVirtualCard);
   test_api(payments_form_data_importer())
-      .set_credit_card_import_type(payments::PaymentsFormDataImporter::
-                                       CreditCardImportType::kVirtualCard);
+      .set_credit_card_import_type(
+          PaymentsFormDataImporter::CreditCardImportType::kVirtualCard);
 
   EXPECT_CALL(reauth_manager(), ShouldOfferOptin).WillOnce(Return(false));
   EXPECT_CALL(reauth_manager(), StartOptInFlow).Times(0);
@@ -1798,7 +1934,7 @@ TEST_F(PaymentsFormDataImporterTest,
           NonInteractivePaymentMethodType::kLocalCard);
   test_api(payments_form_data_importer())
       .set_credit_card_import_type(
-          payments::PaymentsFormDataImporter::CreditCardImportType::kNewCard);
+          PaymentsFormDataImporter::CreditCardImportType::kNewCard);
 
   EXPECT_CALL(reauth_manager(), ShouldOfferOptin).Times(0);
   EXPECT_CALL(reauth_manager(), StartOptInFlow).Times(0);
@@ -1809,58 +1945,17 @@ TEST_F(PaymentsFormDataImporterTest,
                                   ukm_source_id());
 }
 
-// Verifies the legacy behavior when
-// `kAutofillPrioritizeSaveCardOverMandatoryReauth` is disabled. Verifies that
-// when the conditions for offering mandatory re-auth are met, the re-auth
-// bubble is offered immediately and the save card flow is not attempted.
-TEST_F(PaymentsFormDataImporterTest,
-       ProcessExtractedCreditCard_PrioritizeSaveCard_FlagOff) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(
-      features::kAutofillPrioritizeSaveCardOverMandatoryReauth);
-  CreditCard extracted_credit_card = test::GetCreditCard2();
-  std::unique_ptr<FormStructure> form_structure =
-      ConstructDefaultCreditCardFormStructure();
-  payments_form_data_importer()
-      .SetPaymentMethodTypeIfNonInteractiveAuthenticationFlowCompleted(
-          NonInteractivePaymentMethodType::kLocalCard);
-  test_api(payments_form_data_importer())
-      .set_credit_card_import_type(
-          payments::PaymentsFormDataImporter::CreditCardImportType::kLocalCard);
-
-  EXPECT_CALL(credit_card_save_manager(), ProceedWithSavingIfApplicable)
-      .Times(0);
-  EXPECT_CALL(reauth_manager(), ShouldOfferOptin).WillOnce(Return(true));
-  EXPECT_CALL(reauth_manager(), StartOptInFlow);
-
-  EXPECT_TRUE(
-      test_api(payments_form_data_importer())
-          .ProcessExtractedCreditCard(*form_structure, extracted_credit_card,
-                                      /*is_credit_card_upstream_enabled=*/true,
-                                      ukm_source_id()));
-
-  // Ensure that we reset the record type at the end of the flow.
-  EXPECT_FALSE(
-      test_api(payments_form_data_importer())
-          .payment_method_type_if_non_interactive_authentication_flow_completed()
-          .has_value());
-}
-
-// Test that when `kAutofillPrioritizeSaveCardOverMandatoryReauth` is enabled,
-// the save card bubble is prioritized. If that bubble is shown, the mandatory
-// re-auth bubble is not offered.
+// Test that the save card bubble is prioritized. If that bubble is shown, the
+// mandatory re-auth bubble is not offered.
 TEST_F(
     PaymentsFormDataImporterTest,
     ProcessExtractedCreditCard_PrioritizeSaveCard_SaveSucceedsMandatoryReauthNotOffered) {
-  base::test::ScopedFeatureList feature_list(
-      features::kAutofillPrioritizeSaveCardOverMandatoryReauth);
-
   CreditCard card = test::GetCreditCard();
   std::unique_ptr<FormStructure> form_structure =
       ConstructDefaultCreditCardFormStructure();
   test_api(payments_form_data_importer())
       .set_credit_card_import_type(
-          payments::PaymentsFormDataImporter::CreditCardImportType::kLocalCard);
+          PaymentsFormDataImporter::CreditCardImportType::kLocalCard);
   payments_form_data_importer()
       .SetPaymentMethodTypeIfNonInteractiveAuthenticationFlowCompleted(
           NonInteractivePaymentMethodType::kLocalCard);
@@ -1877,21 +1972,17 @@ TEST_F(
                                   ukm_source_id());
 }
 
-// Test that when `kAutofillPrioritizeSaveCardOverMandatoryReauth` is enabled,
-// offering the save card bubble is prioritized. If it fails, we offer the
-// mandatory re-auth bubble as a fallback.
+// Test that offering the save card bubble is prioritized. If it fails, we offer
+// the mandatory re-auth bubble as a fallback.
 TEST_F(
     PaymentsFormDataImporterTest,
     ProcessExtractedCreditCard_PrioritizeSaveCard_SaveCardFailsMandatoryReauthOffered) {
-  base::test::ScopedFeatureList feature_list(
-      features::kAutofillPrioritizeSaveCardOverMandatoryReauth);
-
   CreditCard card = test::GetCreditCard();
   std::unique_ptr<FormStructure> form_structure =
       ConstructDefaultCreditCardFormStructure();
   test_api(payments_form_data_importer())
       .set_credit_card_import_type(
-          payments::PaymentsFormDataImporter::CreditCardImportType::kLocalCard);
+          PaymentsFormDataImporter::CreditCardImportType::kLocalCard);
   payments_form_data_importer()
       .SetPaymentMethodTypeIfNonInteractiveAuthenticationFlowCompleted(
           NonInteractivePaymentMethodType::kLocalCard);
@@ -1906,6 +1997,280 @@ TEST_F(
       .ProcessExtractedCreditCard(*form_structure, card,
                                   /*is_credit_card_upstream_enabled=*/false,
                                   ukm_source_id());
+}
+
+// Test that when a virtual card is extracted and mandatory re-auth is offered,
+// mandatory re-auth starts and the Wallet reminder notice is not shown.
+TEST_F(
+    PaymentsFormDataImporterTest,
+    ProcessExtractedCreditCard_VirtualCard_MandatoryReauthOffered_DoesNotShowWalletReminderNotice) {
+  base::test::ScopedFeatureList feature_list(
+      features::kAutofillEnableWalletReminderNotice);
+
+  CreditCard card = test::GetMaskedServerCard();
+  std::unique_ptr<FormStructure> form_structure =
+      ConstructDefaultCreditCardFormStructure();
+  test_api(payments_form_data_importer())
+      .set_credit_card_import_type(
+          PaymentsFormDataImporter::CreditCardImportType::kVirtualCard);
+  payments_form_data_importer()
+      .SetPaymentMethodTypeIfNonInteractiveAuthenticationFlowCompleted(
+          NonInteractivePaymentMethodType::kVirtualCard);
+
+  EXPECT_CALL(reauth_manager(), ShouldOfferOptin).WillOnce(Return(true));
+  EXPECT_CALL(reauth_manager(), StartOptInFlow).Times(1);
+  EXPECT_CALL(wallet_reminder_notice_manager(), ShowWalletReminderNotice)
+      .Times(0);
+
+  base::HistogramTester histogram_tester;
+  EXPECT_TRUE(
+      test_api(payments_form_data_importer())
+          .ProcessExtractedCreditCard(*form_structure, card,
+                                      /*is_credit_card_upstream_enabled=*/true,
+                                      ukm_source_id()));
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.WalletReminderNotice.ShowResult",
+      autofill_metrics::WalletReminderNoticeShowResult::
+          kNotShownDueToMandatoryReauth,
+      1);
+}
+
+// Test that when a virtual card is extracted and mandatory re-auth is not
+// offered, the Wallet reminder notice is shown if eligible.
+TEST_F(
+    PaymentsFormDataImporterTest,
+    ProcessExtractedCreditCard_VirtualCard_MandatoryReauthNotOffered_ShowsWalletReminderNotice) {
+  base::test::ScopedFeatureList feature_list(
+      features::kAutofillEnableWalletReminderNotice);
+
+  CreditCard card = test::GetMaskedServerCard();
+  std::unique_ptr<FormStructure> form_structure =
+      ConstructDefaultCreditCardFormStructure();
+  test_api(payments_form_data_importer())
+      .set_credit_card_import_type(
+          PaymentsFormDataImporter::CreditCardImportType::kVirtualCard);
+
+  EXPECT_CALL(reauth_manager(), ShouldOfferOptin).WillOnce(Return(false));
+  EXPECT_CALL(reauth_manager(), StartOptInFlow).Times(0);
+  EXPECT_CALL(wallet_reminder_notice_manager(),
+              ShowWalletReminderNotice(
+                  WalletReminderNoticeManager::FlowType::kChromeDownstream))
+      .Times(1);
+
+  EXPECT_FALSE(
+      test_api(payments_form_data_importer())
+          .ProcessExtractedCreditCard(*form_structure, card,
+                                      /*is_credit_card_upstream_enabled=*/true,
+                                      ukm_source_id()));
+}
+
+// Test that when a virtual card is extracted and mandatory re-auth is not
+// offered, the Wallet reminder notice is not shown if the flag is off.
+TEST_F(
+    PaymentsFormDataImporterTest,
+    ProcessExtractedCreditCard_VirtualCard_MandatoryReauthNotOffered_FlagOff_DoesNotShowWalletReminderNotice) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      features::kAutofillEnableWalletReminderNotice);
+
+  CreditCard card = test::GetMaskedServerCard();
+  std::unique_ptr<FormStructure> form_structure =
+      ConstructDefaultCreditCardFormStructure();
+  test_api(payments_form_data_importer())
+      .set_credit_card_import_type(
+          PaymentsFormDataImporter::CreditCardImportType::kVirtualCard);
+
+  EXPECT_CALL(wallet_reminder_notice_manager(), ShowWalletReminderNotice)
+      .Times(0);
+
+  base::HistogramTester histogram_tester;
+  EXPECT_FALSE(
+      test_api(payments_form_data_importer())
+          .ProcessExtractedCreditCard(*form_structure, card,
+                                      /*is_credit_card_upstream_enabled=*/true,
+                                      ukm_source_id()));
+  histogram_tester.ExpectTotalCount("Autofill.WalletReminderNotice.ShowResult",
+                                    0);
+}
+
+// Test that the Wallet reminder notice is shown on Google domains if eligible.
+TEST_F(PaymentsFormDataImporterTest,
+       ProcessExtractedCreditCard_GoogleDomain_ShowsWalletReminderNotice) {
+  base::test::ScopedFeatureList feature_list(
+      features::kAutofillEnableWalletReminderNotice);
+
+  CreditCard card = test::GetMaskedServerCard();
+  FormData form;
+  form.set_url(GURL("https://www.google.com"));
+  std::unique_ptr<FormStructure> form_structure =
+      ConstructFormStructureFromFormData(form);
+
+  EXPECT_CALL(wallet_reminder_notice_manager(),
+              ShowWalletReminderNotice(
+                  WalletReminderNoticeManager::FlowType::kChromeDownstream))
+      .Times(1);
+
+  EXPECT_FALSE(
+      test_api(payments_form_data_importer())
+          .ProcessExtractedCreditCard(*form_structure, card,
+                                      /*is_credit_card_upstream_enabled=*/true,
+                                      ukm_source_id()));
+}
+
+// Test that the Wallet reminder notice is not shown on Google domains if the
+// flag is off.
+TEST_F(
+    PaymentsFormDataImporterTest,
+    ProcessExtractedCreditCard_GoogleDomain_FlagOff_DoesNotShowWalletReminderNotice) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      features::kAutofillEnableWalletReminderNotice);
+
+  CreditCard card = test::GetMaskedServerCard();
+  FormData form;
+  form.set_url(GURL("https://www.google.com"));
+  std::unique_ptr<FormStructure> form_structure =
+      ConstructFormStructureFromFormData(form);
+
+  EXPECT_CALL(wallet_reminder_notice_manager(), ShowWalletReminderNotice)
+      .Times(0);
+
+  base::HistogramTester histogram_tester;
+  EXPECT_FALSE(
+      test_api(payments_form_data_importer())
+          .ProcessExtractedCreditCard(*form_structure, card,
+                                      /*is_credit_card_upstream_enabled=*/true,
+                                      ukm_source_id()));
+  histogram_tester.ExpectTotalCount("Autofill.WalletReminderNotice.ShowResult",
+                                    0);
+}
+
+// Test that if virtual card enrollment is offered, the Wallet reminder notice
+// is not shown.
+TEST_F(
+    PaymentsFormDataImporterTest,
+    ProcessExtractedCreditCard_VcnEnrollment_DoesNotShowWalletReminderNotice) {
+  base::test::ScopedFeatureList feature_list(
+      features::kAutofillEnableWalletReminderNotice);
+
+  CreditCard card = test::GetMaskedServerCard();
+  card.SetNetworkForMaskedCard(kAmericanExpressCard);
+  card.set_instrument_id(1111);
+  card.set_virtual_card_enrollment_state(
+      CreditCard::VirtualCardEnrollmentState::kUnenrolledAndEligible);
+  std::unique_ptr<FormStructure> form_structure =
+      ConstructDefaultCreditCardFormStructure();
+
+  test_api(payments_form_data_importer())
+      .set_credit_card_import_type(
+          PaymentsFormDataImporter::CreditCardImportType::kServerCard);
+  payments_form_data_importer()
+      .fetched_payments_data_context()
+      .fetched_card_instrument_id = 1111;
+
+  EXPECT_CALL(virtual_card_enrollment_manager(),
+              InitVirtualCardEnroll(_, VirtualCardEnrollmentSource::kDownstream,
+                                    _, _, _, _));
+  EXPECT_CALL(wallet_reminder_notice_manager(), ShowWalletReminderNotice)
+      .Times(0);
+
+  base::HistogramTester histogram_tester;
+  EXPECT_TRUE(
+      test_api(payments_form_data_importer())
+          .ProcessExtractedCreditCard(*form_structure, card,
+                                      /*is_credit_card_upstream_enabled=*/true,
+                                      ukm_source_id()));
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.WalletReminderNotice.ShowResult",
+      autofill_metrics::WalletReminderNoticeShowResult::
+          kNotShownDueToVcnEnrollment,
+      1);
+}
+
+// Test that if card or CVC save is offered, the Wallet reminder notice is not
+// shown.
+TEST_F(
+    PaymentsFormDataImporterTest,
+    ProcessExtractedCreditCard_CardOrCvcSave_DoesNotShowWalletReminderNotice) {
+  base::test::ScopedFeatureList feature_list(
+      features::kAutofillEnableWalletReminderNotice);
+
+  CreditCard card = test::GetMaskedServerCard();
+  std::unique_ptr<FormStructure> form_structure =
+      ConstructDefaultCreditCardFormStructure();
+  test_api(payments_form_data_importer())
+      .set_credit_card_import_type(
+          PaymentsFormDataImporter::CreditCardImportType::kServerCard);
+
+  EXPECT_CALL(credit_card_save_manager(), ProceedWithSavingIfApplicable)
+      .WillOnce(Return(true));
+  EXPECT_CALL(wallet_reminder_notice_manager(), ShowWalletReminderNotice)
+      .Times(0);
+
+  base::HistogramTester histogram_tester;
+  EXPECT_TRUE(
+      test_api(payments_form_data_importer())
+          .ProcessExtractedCreditCard(*form_structure, card,
+                                      /*is_credit_card_upstream_enabled=*/false,
+                                      ukm_source_id()));
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.WalletReminderNotice.ShowResult",
+      autofill_metrics::WalletReminderNoticeShowResult::
+          kNotShownDueToCardOrCvcSave,
+      1);
+}
+
+// Test that the Wallet reminder notice is shown as the last step when eligible.
+TEST_F(PaymentsFormDataImporterTest,
+       ProcessExtractedCreditCard_ShowsWalletReminderNotice) {
+  base::test::ScopedFeatureList feature_list(
+      features::kAutofillEnableWalletReminderNotice);
+
+  CreditCard card = test::GetMaskedServerCard();
+  std::unique_ptr<FormStructure> form_structure =
+      ConstructDefaultCreditCardFormStructure();
+
+  EXPECT_CALL(credit_card_save_manager(), ProceedWithSavingIfApplicable)
+      .WillOnce(Return(false));
+  EXPECT_CALL(wallet_reminder_notice_manager(),
+              ShowWalletReminderNotice(
+                  WalletReminderNoticeManager::FlowType::kChromeDownstream))
+      .Times(1);
+
+  EXPECT_FALSE(
+      test_api(payments_form_data_importer())
+          .ProcessExtractedCreditCard(*form_structure, card,
+                                      /*is_credit_card_upstream_enabled=*/false,
+                                      ukm_source_id()));
+}
+
+// Test that the Wallet reminder notice is not shown when the flag is off.
+TEST_F(PaymentsFormDataImporterTest,
+       ProcessExtractedCreditCard_FlagOff_DoesNotShowWalletReminderNotice) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      features::kAutofillEnableWalletReminderNotice);
+
+  CreditCard card = test::GetMaskedServerCard();
+  std::unique_ptr<FormStructure> form_structure =
+      ConstructDefaultCreditCardFormStructure();
+  test_api(payments_form_data_importer())
+      .set_credit_card_import_type(
+          PaymentsFormDataImporter::CreditCardImportType::kServerCard);
+
+  EXPECT_CALL(credit_card_save_manager(), ProceedWithSavingIfApplicable)
+      .WillOnce(Return(false));
+  EXPECT_CALL(wallet_reminder_notice_manager(), ShowWalletReminderNotice)
+      .Times(0);
+
+  base::HistogramTester histogram_tester;
+  EXPECT_FALSE(
+      test_api(payments_form_data_importer())
+          .ProcessExtractedCreditCard(*form_structure, card,
+                                      /*is_credit_card_upstream_enabled=*/false,
+                                      ukm_source_id()));
+  histogram_tester.ExpectTotalCount("Autofill.WalletReminderNotice.ShowResult",
+                                    0);
 }
 
 // Test that in the case where the MandatoryReauthManager denotes we should
@@ -1962,8 +2327,8 @@ TEST_F(PaymentsFormDataImporterTest,
   std::unique_ptr<FormStructure> form_structure =
       ConstructDefaultCreditCardFormStructure();
   test_api(payments_form_data_importer())
-      .set_credit_card_import_type(payments::PaymentsFormDataImporter::
-                                       CreditCardImportType::kServerCard);
+      .set_credit_card_import_type(
+          PaymentsFormDataImporter::CreditCardImportType::kServerCard);
 
   EXPECT_CALL(credit_card_save_manager(), ProceedWithSavingIfApplicable);
   test_api(payments_form_data_importer())
@@ -1981,12 +2346,263 @@ TEST_F(PaymentsFormDataImporterTest,
       ConstructDefaultCreditCardFormStructure();
   test_api(payments_form_data_importer())
       .set_credit_card_import_type(
-          payments::PaymentsFormDataImporter::CreditCardImportType::kLocalCard);
+          PaymentsFormDataImporter::CreditCardImportType::kLocalCard);
 
   EXPECT_CALL(credit_card_save_manager(), ProceedWithSavingIfApplicable);
   test_api(payments_form_data_importer())
       .ProcessExtractedCreditCard(*form_structure, card,
                                   /*is_credit_card_upstream_enabled=*/false,
+                                  ukm_source_id());
+}
+
+// Sets the cardholder name update feature state. Inherited before
+// `PaymentsFormDataImporterTest` so the state is set before its TaskEnvironment
+// starts threads that read features, and reset after they are stopped.
+class CardholderNameUpdateFeatureState {
+ public:
+  explicit CardholderNameUpdateFeatureState(bool is_feature_enabled) {
+    scoped_feature_list_.InitWithFeatureState(
+        features::kAutofillEnableCardholderNameFixFlow, is_feature_enabled);
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+class PaymentsFormDataImporterCardholderNameUpdateTest
+    : private CardholderNameUpdateFeatureState,
+      public PaymentsFormDataImporterTest {
+ public:
+  explicit PaymentsFormDataImporterCardholderNameUpdateTest(
+      bool is_feature_enabled = true)
+      : CardholderNameUpdateFeatureState(is_feature_enabled) {}
+
+  void SetUp() override {
+    PaymentsFormDataImporterTest::SetUp();
+    CreditCard server_card(CreditCard::RecordType::kMaskedServerCard, "a123");
+    test::SetCreditCardInfo(&server_card, /*name_on_card=*/"",
+                            "1881" /* Visa */, "01", "2999", "");
+    server_card.SetNetworkForMaskedCard(kVisaCard);
+    server_card.set_instrument_id(1111);
+    payments_data_manager().AddServerCreditCard(server_card);
+
+    extracted_card_ = server_card;
+    extracted_card_.SetInfo(CREDIT_CARD_NAME_FULL, u"John Dillinger", kLocale);
+    extracted_card_.set_cvc(u"123");
+    form_structure_ = ConstructDefaultCreditCardFormStructure();
+    test_api(payments_form_data_importer())
+        .set_credit_card_import_type(
+            PaymentsFormDataImporter::CreditCardImportType::kServerCard);
+  }
+
+  bool ProcessExtractedCreditCard(bool is_credit_card_upstream_enabled = true) {
+    return test_api(payments_form_data_importer())
+        .ProcessExtractedCreditCard(*form_structure_, extracted_card_,
+                                    is_credit_card_upstream_enabled,
+                                    ukm_source_id());
+  }
+
+ protected:
+  CreditCard extracted_card_;
+  std::unique_ptr<FormStructure> form_structure_;
+};
+
+class PaymentsFormDataImporterCardholderNameUpdateFlagDisabledTest
+    : public PaymentsFormDataImporterCardholderNameUpdateTest {
+ public:
+  PaymentsFormDataImporterCardholderNameUpdateFlagDisabledTest()
+      : PaymentsFormDataImporterCardholderNameUpdateTest(
+            /*is_feature_enabled=*/false) {}
+};
+
+// Tests that the cardholder name update is offered instead of card or CVC save
+// when eligible.
+TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest, Offered) {
+  EXPECT_CALL(credit_card_save_manager(),
+              AttemptToOfferCardholderNameUpdate(extracted_card_))
+      .WillOnce(Return(true));
+  EXPECT_CALL(credit_card_save_manager(), ProceedWithSavingIfApplicable)
+      .Times(0);
+
+  EXPECT_TRUE(ProcessExtractedCreditCard());
+}
+
+// Tests that card or CVC save is attempted if the cardholder name update can't
+// be offered, e.g. because it is blocked by strikes.
+TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest,
+       AttemptFails_ProceedsWithSaving) {
+  EXPECT_CALL(credit_card_save_manager(), AttemptToOfferCardholderNameUpdate)
+      .WillOnce(Return(false));
+  EXPECT_CALL(credit_card_save_manager(), ProceedWithSavingIfApplicable);
+
+  ProcessExtractedCreditCard();
+}
+
+TEST_F(PaymentsFormDataImporterCardholderNameUpdateFlagDisabledTest,
+       NotOffered) {
+  EXPECT_CALL(credit_card_save_manager(), AttemptToOfferCardholderNameUpdate)
+      .Times(0);
+  EXPECT_CALL(credit_card_save_manager(), ProceedWithSavingIfApplicable);
+
+  ProcessExtractedCreditCard();
+}
+
+TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest,
+       NotOffered_UpstreamDisabled) {
+  EXPECT_CALL(credit_card_save_manager(), AttemptToOfferCardholderNameUpdate)
+      .Times(0);
+  EXPECT_CALL(credit_card_save_manager(), ProceedWithSavingIfApplicable);
+
+  ProcessExtractedCreditCard(/*is_credit_card_upstream_enabled=*/false);
+}
+
+TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest,
+       NotOffered_NotMaskedServerCard) {
+  extracted_card_ = test::WithCvc(test::GetCreditCard(), u"123");
+  test_api(payments_form_data_importer())
+      .set_credit_card_import_type(
+          PaymentsFormDataImporter::CreditCardImportType::kLocalCard);
+  EXPECT_CALL(credit_card_save_manager(), AttemptToOfferCardholderNameUpdate)
+      .Times(0);
+  EXPECT_CALL(credit_card_save_manager(), ProceedWithSavingIfApplicable);
+
+  ProcessExtractedCreditCard();
+}
+
+TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest,
+       NotOffered_ServerCardHasName) {
+  CreditCard server_card = *payments_data_manager().GetCreditCardByInstrumentId(
+      extracted_card_.instrument_id());
+  server_card.SetInfo(CREDIT_CARD_NAME_FULL, u"Clyde Barrow", kLocale);
+  payments_data_manager().ClearCreditCards();
+  payments_data_manager().AddServerCreditCard(server_card);
+  EXPECT_CALL(credit_card_save_manager(), AttemptToOfferCardholderNameUpdate)
+      .Times(0);
+  EXPECT_CALL(credit_card_save_manager(), ProceedWithSavingIfApplicable);
+
+  ProcessExtractedCreditCard();
+}
+
+TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest,
+       NotOffered_NoExtractedName) {
+  extracted_card_.SetInfo(CREDIT_CARD_NAME_FULL, u"", kLocale);
+  EXPECT_CALL(credit_card_save_manager(), AttemptToOfferCardholderNameUpdate)
+      .Times(0);
+  EXPECT_CALL(credit_card_save_manager(), ProceedWithSavingIfApplicable);
+
+  ProcessExtractedCreditCard();
+}
+
+TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest,
+       NotOffered_InvalidName) {
+  extracted_card_.SetRawInfo(CREDIT_CARD_NAME_FULL, u"J0hn Dillinger");
+  EXPECT_CALL(credit_card_save_manager(), AttemptToOfferCardholderNameUpdate)
+      .Times(0);
+  EXPECT_CALL(credit_card_save_manager(), ProceedWithSavingIfApplicable);
+
+  ProcessExtractedCreditCard();
+}
+
+TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest,
+       NotOffered_InvalidCvc) {
+  extracted_card_.set_cvc(u"12");
+  EXPECT_CALL(credit_card_save_manager(), AttemptToOfferCardholderNameUpdate)
+      .Times(0);
+  EXPECT_CALL(credit_card_save_manager(), ProceedWithSavingIfApplicable);
+
+  ProcessExtractedCreditCard();
+}
+
+// Tests that the cardholder name update is not offered if the form has an
+// updated expiration date for the server card, so that card save can update the
+// expiration date instead.
+TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest,
+       NotOffered_ExpirationDateUpdated) {
+  std::unique_ptr<FormStructure> form_structure =
+      ConstructFormStructureFromFormData(CreateFullCreditCardForm(
+          "John Dillinger", "4012888888881881", "02", "2999"));
+  std::optional<CreditCard> extracted_card = ExtractCreditCard(*form_structure);
+  ASSERT_TRUE(extracted_card);
+  EXPECT_CALL(credit_card_save_manager(), AttemptToOfferCardholderNameUpdate)
+      .Times(0);
+  EXPECT_CALL(credit_card_save_manager(), ProceedWithSavingIfApplicable);
+
+  test_api(payments_form_data_importer())
+      .ProcessExtractedCreditCard(*form_structure, extracted_card,
+                                  /*is_credit_card_upstream_enabled=*/true,
+                                  ukm_source_id());
+}
+
+// Tests that the cardholder name update is not offered if virtual card
+// enrollment is offered.
+TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest,
+       NotOffered_VirtualCardEnrollmentOffered) {
+  extracted_card_.set_virtual_card_enrollment_state(
+      CreditCard::VirtualCardEnrollmentState::kUnenrolledAndEligible);
+  payments_form_data_importer()
+      .fetched_payments_data_context()
+      .fetched_card_instrument_id = extracted_card_.instrument_id();
+  EXPECT_CALL(virtual_card_enrollment_manager(), InitVirtualCardEnroll);
+  EXPECT_CALL(credit_card_save_manager(), AttemptToOfferCardholderNameUpdate)
+      .Times(0);
+
+  EXPECT_TRUE(ProcessExtractedCreditCard());
+}
+
+// Tests that the cardholder name update is offered for a duplicate local and
+// server card when the submitted form includes a valid cardholder name.
+TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest,
+       Offered_DuplicateLocalAndServerCardWithNameInForm) {
+  payments_data_manager().AddCreditCard(test::CreateCreditCardWithInfo(
+      "Clyde Barrow", "4012888888881881", "01", "2999", ""));
+  FormData form = CreateFullCreditCardForm("John Dillinger", "4012888888881881",
+                                           "01", "2999");
+  test_api(form).Append(
+      CreateTestFormField("CVC:", "cvc", "123", FormControlType::kInputText));
+  std::unique_ptr<FormStructure> form_structure =
+      ConstructFormStructureFromFormData(form);
+  std::optional<CreditCard> extracted_card = ExtractCreditCard(*form_structure);
+  ASSERT_TRUE(extracted_card);
+  ASSERT_EQ(test_api(payments_form_data_importer()).credit_card_import_type(),
+            PaymentsFormDataImporter::CreditCardImportType::
+                kDuplicateLocalServerCard);
+  EXPECT_CALL(credit_card_save_manager(),
+              AttemptToOfferCardholderNameUpdate(extracted_card_))
+      .WillOnce(Return(true));
+  EXPECT_CALL(credit_card_save_manager(), ProceedWithSavingIfApplicable)
+      .Times(0);
+
+  EXPECT_TRUE(
+      test_api(payments_form_data_importer())
+          .ProcessExtractedCreditCard(*form_structure, extracted_card,
+                                      /*is_credit_card_upstream_enabled=*/true,
+                                      ukm_source_id()));
+}
+
+// Tests that the cardholder name update is not offered when the submitted form
+// has no cardholder name field, even if a matching local card has a name.
+TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest,
+       NotOffered_DuplicateLocalAndServerCardWithoutNameInForm) {
+  payments_data_manager().AddCreditCard(test::CreateCreditCardWithInfo(
+      "Clyde Barrow", "4012888888881881", "01", "2999", ""));
+  FormData form = CreateFullCreditCardForm(
+      /*name=*/nullptr, "4012888888881881", "01", "2999");
+  test_api(form).Append(
+      CreateTestFormField("CVC:", "cvc", "123", FormControlType::kInputText));
+  std::unique_ptr<FormStructure> form_structure =
+      ConstructFormStructureFromFormData(form);
+  std::optional<CreditCard> extracted_card = ExtractCreditCard(*form_structure);
+  ASSERT_TRUE(extracted_card);
+  ASSERT_EQ(test_api(payments_form_data_importer()).credit_card_import_type(),
+            PaymentsFormDataImporter::CreditCardImportType::
+                kDuplicateLocalServerCard);
+  EXPECT_CALL(credit_card_save_manager(), AttemptToOfferCardholderNameUpdate)
+      .Times(0);
+  EXPECT_CALL(credit_card_save_manager(), ProceedWithSavingIfApplicable);
+
+  test_api(payments_form_data_importer())
+      .ProcessExtractedCreditCard(*form_structure, extracted_card,
+                                  /*is_credit_card_upstream_enabled=*/true,
                                   ukm_source_id());
 }
 
@@ -2034,8 +2650,8 @@ TEST_P(SkipSaveCardInFormDataImporterTest,
   std::unique_ptr<FormStructure> form_structure =
       ConstructDefaultCreditCardFormStructure();
   test_api(payments_form_data_importer())
-      .set_credit_card_import_type(payments::PaymentsFormDataImporter::
-                                       CreditCardImportType::kServerCard);
+      .set_credit_card_import_type(
+          PaymentsFormDataImporter::CreditCardImportType::kServerCard);
   payments_client().set_is_tab_model_popup(true);
 
   EXPECT_CALL(credit_card_save_manager(), ProceedWithSavingIfApplicable)
@@ -2053,8 +2669,8 @@ TEST_P(SkipSaveCardInFormDataImporterTest,
   std::unique_ptr<FormStructure> form_structure =
       ConstructDefaultCreditCardFormStructure();
   test_api(payments_form_data_importer())
-      .set_credit_card_import_type(payments::PaymentsFormDataImporter::
-                                       CreditCardImportType::kServerCard);
+      .set_credit_card_import_type(
+          PaymentsFormDataImporter::CreditCardImportType::kServerCard);
 
   EXPECT_CALL(credit_card_save_manager(), ProceedWithSavingIfApplicable)
       .Times(1);
@@ -2294,4 +2910,5 @@ TEST_F(FormDataImporterTest_ExtractCreditCardFromForm,
   EXPECT_FALSE(r.has_duplicate_credit_card_field_type);
 }
 
+}  // namespace
 }  // namespace autofill::payments

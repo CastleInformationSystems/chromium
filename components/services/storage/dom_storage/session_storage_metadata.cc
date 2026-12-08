@@ -10,7 +10,9 @@
 #include "base/compiler_specific.h"
 #include "base/logging.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/uuid.h"
 #include "components/services/storage/dom_storage/async_dom_storage_database.h"
+#include "third_party/blink/public/common/dom_storage/session_storage_namespace_id.h"
 #include "url/gurl.h"
 
 namespace storage {
@@ -40,7 +42,7 @@ SessionStorageMetadata::~SessionStorageMetadata() = default;
 
 void SessionStorageMetadata::Initialize(DomStorageDatabase::Metadata source) {
   namespace_storage_key_map_.clear();
-  next_map_id_ = source.next_map_id.value();
+  next_map_id_ = 0;
 
   for (DomStorageDatabase::MapMetadata& source_map : source.map_metadata) {
     int64_t map_id = source_map.map_locator.map_id().value();
@@ -174,6 +176,24 @@ SessionStorageMetadata::GetOrCreateNamespaceEntry(
       .emplace(std::piecewise_construct, std::forward_as_tuple(namespace_id),
                std::forward_as_tuple())
       .first;
+}
+
+bool IsNamespaceIdValid(const std::string& namespace_id) {
+  if (namespace_id.size() != blink::kSessionStorageNamespaceIdLength) {
+    return false;
+  }
+
+  if (namespace_id[8] != '_' || namespace_id[13] != '_' ||
+      namespace_id[18] != '_' || namespace_id[23] != '_') {
+    return false;
+  }
+
+  std::string namespace_uuid_string = namespace_id;
+  std::ranges::replace(namespace_uuid_string, '_', '-');
+
+  base::Uuid namespace_uuid =
+      base::Uuid::ParseCaseInsensitive(namespace_uuid_string);
+  return namespace_uuid.is_valid();
 }
 
 }  // namespace storage

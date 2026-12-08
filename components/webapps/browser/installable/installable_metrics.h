@@ -263,8 +263,12 @@ enum class WebappUninstallSource {
   // `kUninstallAndReplaceMigration` listed above instead.
   kAppMigration = 25,
 
+  // Uninstalled from the button on the web app's frame toolbar during a launch
+  // after the first install.
+  kToolbarPostInstall = 26,
+
   // Add any new values above this one.
-  kMaxValue = kAppMigration,
+  kMaxValue = kToolbarPostInstall,
 };
 
 // LINT.ThenChange(//tools/metrics/histograms/metadata/webapps/enums.xml:WebappUninstallSource)
@@ -286,6 +290,10 @@ class InstallableMetrics {
   // Returns whether |source| is a value that may be passed to
   // TrackInstallEvent.
   static bool IsReportableInstallSource(WebappInstallSource source);
+
+  // Returns whether |source| is considered a trusted install surface for
+  // setting trusted icons.
+  static bool IsInstallSurfaceConsideredTrusted(WebappInstallSource source);
 
   // Returns the appropriate WebappInstallSource for |web_contents| when the
   // install originates from |trigger|.

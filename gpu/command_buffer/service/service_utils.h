@@ -7,6 +7,7 @@
 
 #include "base/command_line.h"
 #include "base/memory/memory_pressure_listener.h"
+#include "base/memory_coordinator/memory_limit.h"
 #include "gpu/command_buffer/common/context_creation_attribs.h"
 #include "gpu/config/gpu_preferences.h"
 #include "gpu/gpu_gles2_export.h"
@@ -33,27 +34,22 @@ GPU_GLES2_EXPORT bool UsePassthroughCommandDecoder(
 GPU_GLES2_EXPORT GpuPreferences
 ParseGpuPreferences(const base::CommandLine* command_line);
 
-// Determine which Skia GrContext backend will be used for GPU compositing and
-// rasterization (if enabled) by checking the feature flags for Vulkan and/or
-// Graphite. If they are not enabled, default to GL.
-// If Graphite is enabled, its Dawn backend can be selected by using the
-// --skia-graphite-dawn-backend flag.
 GPU_GLES2_EXPORT GrContextType
-ParseGrContextType(const base::CommandLine* command_line);
+ParseDefaultGrContextType(const base::CommandLine* command_line);
 
 bool MSAAIsSlow(const GpuDriverBugWorkarounds& workarounds);
 
 }  // namespace gles2
 
-#if BUILDFLAG(IS_MAC)
-// Gets the texture target to use with MacOS native GpuMemoryBuffers based on
-// the current GL implementation.
-GPU_GLES2_EXPORT uint32_t GetTextureTargetForIOSurfaces();
-#endif  // BUILDFLAG(IS_MAC)
-
 GPU_GLES2_EXPORT size_t UpdateShaderCacheSizeOnMemoryPressure(
     size_t max_cache_size,
     base::MemoryPressureLevel memory_pressure_level);
+
+// Returns `max_cache_size` scaled according to the `memory_limit` received from
+// the memory coordinator. Supports values over 100%.
+GPU_GLES2_EXPORT size_t
+UpdateShaderCacheSizeOnMemoryLimit(size_t max_cache_size,
+                                   base::MemoryLimit memory_limit);
 
 }  // namespace gpu
 

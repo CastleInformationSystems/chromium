@@ -25,6 +25,7 @@
 #import "ios/chrome/common/ui/colors/semantic_color_names.h"
 #import "ios/chrome/common/ui/elements/branded_navigation_item_title_view.h"
 #import "ios/chrome/common/ui/util/constraints_ui_util.h"
+#import "ios/chrome/common/ui/util/ui_util.h"
 #import "ios/chrome/grit/ios_branded_strings.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/public/provider/chrome/browser/font/font_api.h"
@@ -53,8 +54,8 @@ BrandedNavigationItemTitleView* CreateGoogleDriveImageView(BOOL dark_mode) {
   title_view.title =
       l10n_util::GetNSString(IDS_IOS_DOWNLOAD_MANAGER_DOWNLOAD_TO_DRIVE);
 
-  UIImage* google_symbol = CustomSymbolWithPointSize(
-      kGoogleFullSymbol, UIFont.labelFontSize * kLogoTitleFontMultiplier);
+  UIImage* google_symbol = SymbolWithPointSize(
+      SymbolGoogleFull, UIFont.labelFontSize * kLogoTitleFontMultiplier);
   if (dark_mode) {
     title_view.imageLogo =
         SymbolWithPalette(google_symbol, @[ [UIColor whiteColor] ]);
@@ -200,6 +201,10 @@ void SetSearchBarText(UISearchBar* searchBar, NSString* text) {
   // Whether the view is showing the logo title (and thus must be updated for
   // dark/light mode).
   BOOL _isShowingLogoTitle;
+
+  // Registration for size-class trait changes on the presenting view
+  // controller.
+  id<UITraitChangeRegistration> _traitChangeRegistration;
 }
 
 - (instancetype)init {
@@ -297,11 +302,41 @@ void SetSearchBarText(UISearchBar* searchBar, NSString* text) {
                      withAction:@selector(userInterfaceStyleDidChange)];
 }
 
+- (void)viewWillAppear:(BOOL)animated {
+  [super viewWillAppear:animated];
+  [self
+      updateSheetGrabberVisibilityForSearchState:self.navigationItem
+                                                     .searchController.active];
+  if (self.presentingViewController && !_traitChangeRegistration) {
+    __weak __typeof(self) weakSelf = self;
+    _traitChangeRegistration = [self.presentingViewController
+        registerForTraitChanges:@[
+          UITraitHorizontalSizeClass.class, UITraitVerticalSizeClass.class
+        ]
+                    withHandler:^(id<UITraitEnvironment> traitEnvironment,
+                                  UITraitCollection* previousCollection) {
+                      [weakSelf handleTraitChangeWithPreviousCollection:
+                                    previousCollection
+                                                       traitEnvironment:
+                                                           traitEnvironment];
+                    }];
+  }
+}
+
 - (void)viewDidAppear:(BOOL)animated {
   [super viewDidAppear:animated];
   // Force VoiceOver to focus the heading of the view.
   UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification,
                                   self.navigationItem.titleView);
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+  [super viewWillDisappear:animated];
+  if (_traitChangeRegistration) {
+    [self.presentingViewController
+        unregisterForTraitChanges:_traitChangeRegistration];
+    _traitChangeRegistration = nil;
+  }
 }
 
 - (void)viewDidDisappear:(BOOL)animated {
@@ -351,6 +386,27 @@ void SetSearchBarText(UISearchBar* searchBar, NSString* text) {
 
 #pragma mark - Private
 
+// Handles size-class trait changes on the presenting view controller.
+- (void)handleTraitChangeWithPreviousCollection:
+            (UITraitCollection*)previousCollection
+                               traitEnvironment:
+                                   (id<UITraitEnvironment>)traitEnvironment {
+  if (IsRegularXRegularSizeClass(traitEnvironment) !=
+      IsRegularXRegularSizeClass(previousCollection)) {
+    [self updateSheetGrabberVisibilityForSearchState:self.navigationItem
+                                                         .searchController
+                                                         .active];
+  }
+}
+
+// Updates the sheet grabber visibility based on `searchActive` and the
+// presenting view controller's size class.
+- (void)updateSheetGrabberVisibilityForSearchState:(BOOL)searchActive {
+  self.navigationController.sheetPresentationController.prefersGrabberVisible =
+      !searchActive &&
+      !IsRegularXRegularSizeClass(self.presentingViewController);
+}
+
 // Updates `_diffableDataSource.editableItems` so it contains all items which
 // are enabled files inside of `_primaryItems` and `_secondaryItems`. For the
 // changes to become visible, the relevant items need to be reconfigured after
@@ -384,8 +440,8 @@ void SetSearchBarText(UISearchBar* searchBar, NSString* text) {
 // Initializes the toolbar filter, account and sort buttons.
 - (void)initToolbarItems {
   // Init filter button.
-  UIImage* filterIcon = DefaultSymbolTemplateWithPointSize(
-      kFilterSymbol, kSymbolAccessoryPointSize);
+  UIImage* filterIcon =
+      SymbolTemplateWithPointSize(SymbolFilter, kSymbolAccessoryPointSize);
   UIMenu* filterButtonMenu = [self createFilterButtonMenu];
   _filterButton = [[UIBarButtonItem alloc] initWithImage:filterIcon
                                                     menu:filterButtonMenu];
@@ -400,8 +456,8 @@ void SetSearchBarText(UISearchBar* searchBar, NSString* text) {
   _accountButton.accessibilityIdentifier = kDriveFilePickerIdentityIdentifier;
 
   // Init sort button.
-  UIImage* sortIcon = DefaultSymbolTemplateWithPointSize(
-      kSortSymbol, kSymbolAccessoryPointSize);
+  UIImage* sortIcon =
+      SymbolTemplateWithPointSize(SymbolSort, kSymbolAccessoryPointSize);
   UIMenu* sortButtonMenu = [self createSortButtonMenu];
   _sortButton = [[UIBarButtonItem alloc] initWithImage:sortIcon
                                                   menu:sortButtonMenu];
@@ -546,9 +602,9 @@ void SetSearchBarText(UISearchBar* searchBar, NSString* text) {
 // Initializes the sorting direction symbols.
 - (void)initSortDirectionSymbols {
   _sortAscendingSymbol =
-      DefaultSymbolWithPointSize(kChevronUpSymbol, kSymbolAccessoryPointSize);
+      SymbolWithPointSize(SymbolChevronUp, kSymbolAccessoryPointSize);
   _sortDescendingSymbol =
-      DefaultSymbolWithPointSize(kChevronDownSymbol, kSymbolAccessoryPointSize);
+      SymbolWithPointSize(SymbolChevronDown, kSymbolAccessoryPointSize);
 }
 
 // Initializes background views.
@@ -698,16 +754,8 @@ void SetSearchBarText(UISearchBar* searchBar, NSString* text) {
   cell.contentConfiguration = driveFilePickerContentConfiguration;
 
   // Set up background.
-  UIBackgroundConfiguration* backgroundConfiguration;
-  if (@available(iOS 18.0, *)) {
-    backgroundConfiguration = [UIBackgroundConfiguration listCellConfiguration];
-  }
-#if !defined(__IPHONE_18_0) || __IPHONE_OS_VERSION_MIN_REQUIRED < __IPHONE_18_0
-  else {
-    backgroundConfiguration =
-        [UIBackgroundConfiguration listGroupedCellConfiguration];
-  }
-#endif
+  UIBackgroundConfiguration* backgroundConfiguration =
+      [UIBackgroundConfiguration listCellConfiguration];
   backgroundConfiguration.backgroundColor =
       [UIColor colorNamed:kGroupedSecondaryBackgroundColor];
   cell.backgroundConfiguration = backgroundConfiguration;
@@ -989,9 +1037,9 @@ void SetSearchBarText(UISearchBar* searchBar, NSString* text) {
       break;
   }
   BOOL filterSelected = filter != DriveFilePickerFilter::kShowAllFiles;
-  NSString* symbol = filterSelected ? kSelectedFilterSymbol : kFilterSymbol;
+  Symbol symbol = filterSelected ? SymbolSelectedFilter : SymbolFilter;
   UIImage* filterIcon =
-      DefaultSymbolTemplateWithPointSize(symbol, kSymbolAccessoryPointSize);
+      SymbolTemplateWithPointSize(symbol, kSymbolAccessoryPointSize);
   _filterButton.image = filterIcon;
   // The menu needs to be reset for the new state to appear.
   _filterButton.menu = [self createFilterButtonMenu];
@@ -1065,6 +1113,7 @@ void SetSearchBarText(UISearchBar* searchBar, NSString* text) {
 }
 
 - (void)setSearchBarFocused:(BOOL)focused searchText:(NSString*)searchText {
+  [self updateSheetGrabberVisibilityForSearchState:focused];
   UISearchController* searchController = self.navigationItem.searchController;
   UISearchBar* searchBar = searchController.searchBar;
   if (searchController.active == focused) {
@@ -1125,6 +1174,10 @@ void SetSearchBarText(UISearchBar* searchBar, NSString* text) {
   self.tableView.editing = allowsMultipleSelection;
 }
 
+- (void)setAccountButtonHidden:(BOOL)hidden {
+  _accountButton.hidden = hidden;
+}
+
 #pragma mark - UI element creation helpers
 
 // Helper to create the menu presented by `_filterButton`.
@@ -1173,8 +1226,11 @@ void SetSearchBarText(UISearchBar* searchBar, NSString* text) {
       FindDriveFilePickerItem(itemIdentifier, _primaryItems, _secondaryItems);
   CHECK(item);
   if (item.enabled) {
-    // If selecting a disabled item, nothing should happen.
+    // If selecting an enabled item, notify mutator.
     [self.mutator selectOrDeselectDriveItem:itemIdentifier];
+  } else {
+    // If selecting a disabled item, notify mutator.
+    [self.mutator didTapDisabledDriveItem:itemIdentifier];
   }
   // Returning nil, items are only selected programmatically.
   return nil;
@@ -1239,10 +1295,12 @@ void SetSearchBarText(UISearchBar* searchBar, NSString* text) {
 #pragma mark - UISearchControllerDelegate
 
 - (void)willDismissSearchController:(UISearchController*)searchController {
+  [self updateSheetGrabberVisibilityForSearchState:NO];
   [self.mutator setSearchBarFocused:NO];
 }
 
 - (void)willPresentSearchController:(UISearchController*)searchController {
+  [self updateSheetGrabberVisibilityForSearchState:YES];
   [self.mutator setSearchBarFocused:YES];
 }
 

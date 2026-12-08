@@ -30,10 +30,10 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/aura/window_occlusion_tracker.h"
-#include "ui/compositor/layer.h"
 #include "ui/compositor/layer_animation_observer.h"
 #include "ui/compositor/layer_animation_sequence.h"
 #include "ui/compositor/layer_animator.h"
+#include "ui/compositor/layer_solid_color.h"
 #include "ui/compositor/scoped_layer_animation_settings.h"
 #include "ui/compositor/test/begin_main_frame_waiter.h"
 #include "ui/compositor/test/layer_animator_test_controller.h"
@@ -398,7 +398,7 @@ TEST_F(ZAuraSurfaceTest,
             aura_surface().last_sent_occlusion_state());
 
   // Create a window that occludes the surface.
-  CreateTestWindowInShell({.bounds = {0, 0, 100, 100}});
+  auto window = CreateTestWindowInShell({.bounds = {0, 0, 100, 100}});
   EXPECT_EQ(0.0f, occlusion_fraction_on_activation_loss());
   EXPECT_EQ(1.0f, aura_surface().last_sent_occlusion_fraction());
   EXPECT_EQ(aura::Window::OcclusionState::OCCLUDED,
@@ -406,13 +406,13 @@ TEST_F(ZAuraSurfaceTest,
 }
 
 TEST_F(ZAuraSurfaceTest, OcclusionIncludesOffScreenArea) {
-  UpdateDisplay("200x150");
+  UpdateDisplay("400x300");
 
   gfx::Size buffer_size(80, 100);
   auto buffer = test::ExoTestHelper::CreateBuffer(buffer_size);
-  // This is scaled by 1.5 - set the bounds to (-60, 75, 120, 150) in screen
+  // This is scaled by 1.5 - set the bounds to (-60, 225, 120, 150) in screen
   // coordinates so 75% of it is outside of the screen.
-  surface().window()->SetBounds(gfx::Rect(-40, 50, 80, 100));
+  surface().window()->SetBounds({-40, 150, 80, 100});
   surface().Attach(buffer.get());
   surface().Commit();
 
@@ -446,7 +446,7 @@ TEST_F(ZAuraSurfaceTest, OcclusionFractionDoesNotDoubleCountOutsideOfScreen) {
   auto window =
       std::make_unique<aura::Window>(nullptr, aura::client::WINDOW_TYPE_POPUP);
   window->Init(ui::LAYER_SOLID_COLOR);
-  window->layer()->SetColor(SK_ColorBLACK);
+  window->layer()->AsSolidColor()->SetColor(SkColors::kBlack);
   window->SetTransparent(false);
   window->SetBounds(gfx::Rect(-60, 75, 60, 150));
   window->Show();
@@ -736,6 +736,44 @@ TEST_F(ZAuraSurfaceCustomTest, ShowTooltipOnMenuFromKeyboard) {
                             base::TimeDelta(), base::TimeDelta());
 
   surface->RemoveSurfaceObserver(&observer);
+}
+
+TEST_F(ZAuraSurfaceCustomTest, TooltipEventsOnlyForTargetedSurface) {
+  std::unique_ptr<ShellSurface> shell_surface =
+      test::ShellSurfaceBuilder({10, 10}).BuildShellSurface();
+  std::unique_ptr<ShellSurface> other_shell_surface =
+      test::ShellSurfaceBuilder({10, 10}).BuildShellSurface();
+
+  Surface* surface = shell_surface->root_surface();
+  auto aura_surface = std::make_unique<TestAuraSurface>(surface);
+
+  Surface* other_surface = other_shell_surface->root_surface();
+  auto other_aura_surface = std::make_unique<TestAuraSurface>(other_surface);
+
+  shell_surface->GetWidget()->GetNativeWindow()->SetBounds(
+      gfx::Rect(0, 0, 10, 10));
+  shell_surface->GetWidget()->GetNativeWindow()->Show();
+  surface->window()->SetBounds(gfx::Rect(0, 0, 10, 10));
+  surface->window()->Show();
+
+  other_shell_surface->GetWidget()->GetNativeWindow()->SetBounds(
+      gfx::Rect(100, 100, 10, 10));
+  other_shell_surface->GetWidget()->GetNativeWindow()->Show();
+
+  static constexpr char16_t kText[] = u"my tooltip";
+  gfx::Point anchor_point = surface->window()->bounds().bottom_center();
+
+  // Tooltip events for `surface` must not be forwarded to `other_surface`.
+  EXPECT_CALL(*other_aura_surface, OnTooltipShown).Times(0);
+  EXPECT_CALL(*other_aura_surface, OnTooltipHidden).Times(0);
+  EXPECT_CALL(*aura_surface,
+              OnTooltipShown(surface, std::u16string_view(kText), testing::_));
+  EXPECT_CALL(*aura_surface, OnTooltipHidden(surface));
+
+  aura_surface->ShowTooltip(kText, anchor_point,
+                            ZAURA_SURFACE_TOOLTIP_TRIGGER_KEYBOARD,
+                            base::TimeDelta(), base::TimeDelta());
+  aura_surface->HideTooltip();
 }
 
 class MockAuraOutput : public AuraOutput {

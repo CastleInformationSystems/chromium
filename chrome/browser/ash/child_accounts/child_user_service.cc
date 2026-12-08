@@ -4,6 +4,7 @@
 
 #include "chrome/browser/ash/child_accounts/child_user_service.h"
 
+#include "ash/constants/ash_pref_names.h"
 #include "base/check.h"
 #include "base/functional/bind.h"
 #include "base/metrics/histogram_functions.h"
@@ -16,7 +17,6 @@
 #include "chrome/browser/ash/child_accounts/time_limits/app_types.h"
 #include "chrome/browser/ash/child_accounts/usage_time_limit_processor.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/common/pref_names.h"
 #include "components/app_constants/constants.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/browser_context.h"
@@ -71,19 +71,21 @@ const char* ChildUserService::GetTimeLimitPolicyTypesHistogramNameForTest() {
   return kTimeLimitPolicyTypesHistogramName;
 }
 
-ChildUserService::ChildUserService(content::BrowserContext* context)
+ChildUserService::ChildUserService(
+    content::BrowserContext* context,
+    supervised_user::FamilyLinkSettingsService& family_link_settings_service)
     : profile_(Profile::FromBrowserContext(context)),
       app_time_controller_(std::make_unique<app_time::AppTimeController>(
           profile_,
           base::BindRepeating(&ChildUserService::ReportTimeLimitPolicy,
                               base::Unretained(this)))),
-      website_approval_notifier_(profile_) {
-  DCHECK(profile_);
+      website_approval_notifier_(profile_, family_link_settings_service) {
+  CHECK(profile_, base::NotFatalUntil::M160);
   app_time_controller_->Init();
 
   pref_change_registrar_.Init(profile_->GetPrefs());
   pref_change_registrar_.Add(
-      prefs::kUsageTimeLimit,
+      ash::prefs::kUsageTimeLimit,
       base::BindRepeating(&ChildUserService::ReportTimeLimitPolicy,
                           base::Unretained(this)));
 }
@@ -110,7 +112,7 @@ std::optional<base::TimeDelta> ChildUserService::GetTimeLimitForApp(
 app_time::AppActivityReportInterface::ReportParams
 ChildUserService::GenerateAppActivityReport(
     enterprise_management::ChildStatusReportRequest* report) {
-  DCHECK(app_time_controller_);
+  CHECK(app_time_controller_, base::NotFatalUntil::M160);
   app_time_controller_->app_registry()->GenerateHiddenApps(report);
   return app_time_controller_->app_registry()->GenerateAppActivityReport(
       report);
@@ -118,7 +120,7 @@ ChildUserService::GenerateAppActivityReport(
 
 void ChildUserService::AppActivityReportSubmitted(
     base::Time report_generation_timestamp) {
-  DCHECK(app_time_controller_);
+  CHECK(app_time_controller_, base::NotFatalUntil::M160);
   app_time_controller_->app_registry()->OnSuccessfullyReported(
       report_generation_timestamp);
 }
@@ -132,7 +134,7 @@ bool ChildUserService::AppTimeLimitAllowlistedApp(
 
 void ChildUserService ::ReportTimeLimitPolicy() const {
   const base::DictValue& time_limit_prefs =
-      profile_->GetPrefs()->GetDict(prefs::kUsageTimeLimit);
+      profile_->GetPrefs()->GetDict(ash::prefs::kUsageTimeLimit);
 
   std::set<usage_time_limit::PolicyType> enabled_policies =
       usage_time_limit::GetEnabledTimeLimitPolicies(time_limit_prefs);
@@ -152,7 +154,7 @@ void ChildUserService ::ReportTimeLimitPolicy() const {
   }
 
   bool has_policy_enabled = !enabled_policies.empty();
-  DCHECK(app_time_controller_);
+  CHECK(app_time_controller_, base::NotFatalUntil::M160);
   if (app_time_controller_->HasAppTimeLimitRestriction()) {
     base::UmaHistogramEnumeration(
         /*name=*/kTimeLimitPolicyTypesHistogramName,
@@ -173,7 +175,7 @@ void ChildUserService::Shutdown() {
     app_time_controller_->RecordMetricsOnShutdown();
     app_time_controller_.reset();
   }
-  pref_change_registrar_.Remove(prefs::kUsageTimeLimit);
+  pref_change_registrar_.Remove(ash::prefs::kUsageTimeLimit);
 }
 
 }  // namespace ash

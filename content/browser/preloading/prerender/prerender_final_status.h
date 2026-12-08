@@ -162,7 +162,7 @@ enum class PrerenderFinalStatus {
   // Cancelled by window.close() from renderer side.
   kWindowClosed = 82,
 
-  kSlowNetwork = 83,
+  // kSlowNetwork = 83,  // No longer used.
   kOtherPrerenderedPageActivated = 84,
 
   // When the V8 optimizer is disabled by the site settings, prerendering a page
@@ -179,11 +179,15 @@ enum class PrerenderFinalStatus {
   // Prerendering cancelled but the PrerenderHost is reused for future
   // navigation.
   kPrerenderHostReused = 88,
+  // Submitting form when prerender is not allowed.
+  kFormSubmitWhenPrerendering = 89,
+  kCrossDocumentRestart = 90,
+  kPrefetchFailedCrossOriginSubframe = 91,
 
-  kMaxValue = kPrerenderHostReused,
+  kMaxValue = kPrefetchFailedCrossOriginSubframe,
 };
 // LINT.ThenChange(
-//     //third_party/blink/public/devtools_protocol/browser_protocol.pdl,
+//     //third_party/blink/public/devtools_protocol/domains/Preload.pdl,
 //     //tools/metrics/histograms/enums.xml
 // )
 

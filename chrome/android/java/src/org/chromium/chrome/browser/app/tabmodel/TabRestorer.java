@@ -8,14 +8,14 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 import static org.chromium.chrome.browser.tabmodel.TabPersistenceUtils.shouldSkipTab;
 
 import androidx.annotation.IntDef;
-import androidx.core.util.Supplier;
 
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.task.PostTask;
 import org.chromium.base.task.TaskTraits;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.actor.BackgroundTabRestorationHelper;
+import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.ScopedStorageBatch;
 import org.chromium.chrome.browser.tab.StorageLoadedData;
 import org.chromium.chrome.browser.tab.StorageLoadedData.LoadedTabState;
@@ -23,21 +23,27 @@ import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabId;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab.TabState;
+import org.chromium.chrome.browser.tab.TabStateStorageFlagHelper;
 import org.chromium.chrome.browser.tab.WebContentsState;
 import org.chromium.chrome.browser.tabmodel.TabCreator;
 import org.chromium.chrome.browser.tabmodel.TabGroupVisualDataStore;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabmodel.TabModelUtils;
+import org.chromium.chrome.browser.tabmodel.TabOrchestratorType;
 import org.chromium.content_public.browser.LoadUrlParams;
+import org.chromium.url.GURL;
+import org.chromium.url.Origin;
 
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /** Manages the tab restoration process after loading tabs from storage. */
 @NullMarked
@@ -109,8 +115,9 @@ class TabRestorer {
         void onActiveTabRestored(boolean incognito);
 
         /**
-         * Called when the details of a tab have been read {@see
-         * TabPersistentStoreObserver#onDetailsRead}.
+         * Called when the details of a tab have been read.
+         *
+         * @see TabPersistentStoreObserver#onDetailsRead
          */
         void onDetailsRead(
                 int index,
@@ -122,17 +129,22 @@ class TabRestorer {
                 boolean fromMerge);
     }
 
+    private final @TabOrchestratorType int mOrchestratorType;
     private final boolean mIncognito;
+    private final boolean mIsAuthoritative;
     private final TabRestorerDelegate mDelegate;
     private final TabCreator mTabCreator;
     private final Supplier<ScopedStorageBatch> mBatchFactory;
     private final TabModelSelector mTabModelSelector;
-    private final List<Integer> mTabIdsToIgnore = new ArrayList<>();
+    private final Set<@TabId Integer> mTabIdsToIgnore = new HashSet<>();
+    private Set<@TabId Integer> mBackgroundTabIds = Collections.emptySet();
+    private Set<@TabId Integer> mRemainingBackgroundTabIds = Collections.emptySet();
+    private final boolean mIsFromRecreating;
 
     private @State int mState = State.EMPTY;
     private @Nullable StorageLoadedData mData;
     private boolean mRestoreActiveTabImmediately;
-    private boolean mActiveTabRestoredFromCache;
+    private @Nullable @TabId Integer mCachedRestoredActiveTabId;
     private int mRestoreFilteredTabCount;
 
     /**
@@ -143,23 +155,32 @@ class TabRestorer {
     private int mIndex;
 
     /**
+     * @param orchestratorType The orchestrator type for this restorer.
      * @param incognito Whether the tab restorer is for incognito tabs.
      * @param delegate The delegate to notify when the tab restorer for certain events.
      * @param tabCreator The tab creator to use to create tabs.
      * @param batchFactory The factory to create scoped storage batches.
      * @param tabModelSelector The tab model selector.
+     * @param isFromRecreating Whether the current activity is launched from recreating.
+     * @param isAuthoritative Whether this restorer is authoritative.
      */
     TabRestorer(
+            @TabOrchestratorType int orchestratorType,
             boolean incognito,
             TabRestorerDelegate delegate,
             TabCreator tabCreator,
             Supplier<ScopedStorageBatch> batchFactory,
-            TabModelSelector tabModelSelector) {
+            TabModelSelector tabModelSelector,
+            boolean isFromRecreating,
+            boolean isAuthoritative) {
+        mOrchestratorType = orchestratorType;
         mIncognito = incognito;
         mDelegate = delegate;
         mTabCreator = tabCreator;
         mBatchFactory = batchFactory;
         mTabModelSelector = tabModelSelector;
+        mIsFromRecreating = isFromRecreating;
+        mIsAuthoritative = isAuthoritative;
     }
 
     /**
@@ -169,10 +190,7 @@ class TabRestorer {
      */
     public void onCachedActiveTabLoaded(LoadedTabState loadedTabState) {
         TabState tabState = loadedTabState.tabState;
-        if (mState == State.CANCELLED) {
-            WebContentsState contentsState = tabState.contentsState;
-            if (contentsState != null) contentsState.destroy();
-        } else if (mState >= State.LOADED) {
+        if (mState == State.CANCELLED || mState >= State.LOADED) {
             return;
         }
 
@@ -183,10 +201,13 @@ class TabRestorer {
         mTabIdsToIgnore.add(loadedTabState.tabId);
 
         int tabCount = mTabModelSelector.getModel(mIncognito).getCount();
-        Tab tab = resolveTab(tabState, loadedTabState.tabId, tabCount, /* isActiveTab= */ true);
-
-        if (tab == null) destroyLoadedTabState(loadedTabState);
-        mActiveTabRestoredFromCache = true;
+        maybeRestoreTab(
+                tabState,
+                loadedTabState.tabId,
+                tabCount,
+                /* isActiveTab= */ true,
+                mIsFromRecreating);
+        mCachedRestoredActiveTabId = loadedTabState.tabId;
     }
 
     /**
@@ -197,6 +218,13 @@ class TabRestorer {
     public void onDataLoaded(StorageLoadedData data) {
         mData = data;
         int restoredTabCount = data.getLoadedTabStates().length;
+
+        mBackgroundTabIds =
+                BackgroundTabRestorationHelper.fetchBackgroundTabIds(
+                        mOrchestratorType, mTabModelSelector, mIncognito, mIsAuthoritative);
+        mRemainingBackgroundTabIds =
+                BackgroundTabRestorationHelper.claimRemainingBackgroundTabIds(
+                        mOrchestratorType, mTabModelSelector, mIncognito, mIsAuthoritative);
 
         // Special case for when cancellation happened during loading. In this case we cancel as
         // soon as loading has finished.
@@ -249,11 +277,9 @@ class TabRestorer {
             return;
         }
 
-        maybeDestroyActiveTabState();
-
         // Synchronously restore the active tab if requested as there is no other tab already open
         // and doing this in a posted task would block user interaction with the app until finished.
-        if (restoreActiveTabImmediately && !mActiveTabRestoredFromCache) {
+        if (restoreActiveTabImmediately && !wasActiveTabRestoredFromCache()) {
             restoreActiveTabFromData();
         } else {
             // Post this task as there is an assumption that another tab is already open and this
@@ -310,6 +336,8 @@ class TabRestorer {
     }
 
     private void cancelInternal() {
+        mBackgroundTabIds = Collections.emptySet();
+        mRemainingBackgroundTabIds = Collections.emptySet();
         if (mData != null) {
             // Delegate still needs access to the StorageLoadedData before it is cleaned up.
             mDelegate.onCancelled(mIncognito);
@@ -329,6 +357,12 @@ class TabRestorer {
         assert mState == State.FINISHING;
         mState = State.FINISHED;
 
+        BackgroundTabRestorationHelper.restoreRemainingBackgroundTabs(
+                mOrchestratorType, mTabModelSelector, mRemainingBackgroundTabIds, mIsAuthoritative);
+
+        mBackgroundTabIds = Collections.emptySet();
+        mRemainingBackgroundTabIds = Collections.emptySet();
+
         // Delegate still needs access to the StorageLoadedData before it is cleaned up.
         mDelegate.onFinished(mIncognito);
         cleanupStorageLoadedData();
@@ -340,9 +374,17 @@ class TabRestorer {
     /** Cleans up the {@link StorageLoadedData}. */
     private void cleanupStorageLoadedData() {
         assumeNonNull(mData);
-        if (ChromeFeatureList.sTabStorageSqlitePrototypeAuthoritativeReadSource.getValue()) {
+        if (TabStateStorageFlagHelper.isStorageAuthoritative()) {
             TabGroupVisualDataStore.removeCachedGroups(mData.getGroupsData());
         }
+
+        if (mState != State.CANCELLED) {
+            for (LoadedTabState loadedTabState : mData.getLoadedTabStates()) {
+                assert mTabIdsToIgnore.contains(loadedTabState.tabId)
+                        : "Not all tabs were restored or ignored";
+            }
+        }
+
         mData.destroy();
         mData = null;
     }
@@ -359,7 +401,6 @@ class TabRestorer {
         for (int i = mIndex; i < loadedTabStates.length; i++) {
             LoadedTabState loadedTabState = loadedTabStates[i];
             if (!mTabIdsToIgnore.contains(loadedTabState.tabId) && predicate.test(loadedTabState)) {
-                mTabIdsToIgnore.add(loadedTabState.tabId);
                 restoreTab(loadedTabState, i, /* isActive= */ false);
                 return true;
             }
@@ -386,16 +427,12 @@ class TabRestorer {
                         ? activeTabIndex
                         : 0;
         LoadedTabState activeTabState = loadedTabStates[restoredActiveTabIndex];
-        restoreTab(
-                activeTabState,
-                restoredActiveTabIndex,
-                /* isActive= */ true);
+        restoreTab(activeTabState, restoredActiveTabIndex, /* isActive= */ true);
 
         if (loadedTabStates.length == 1) {
             postTaskToFinish();
             return;
         }
-        mTabIdsToIgnore.add(activeTabState.tabId);
         PostTask.postTask(TaskTraits.UI_DEFAULT, this::restoreNextBatchOfTabs);
     }
 
@@ -408,15 +445,17 @@ class TabRestorer {
      */
     private void restoreTab(LoadedTabState loadedTabState, int index, boolean isActive) {
         assert mState == State.RESTORING;
+
         @TabId int tabId = loadedTabState.tabId;
+        if (mTabIdsToIgnore.contains(tabId)) return;
 
         assert mData != null;
-        boolean isActiveTab = mData.getActiveTabIndex() == index;
-        assert !isActiveTab || !mActiveTabRestoredFromCache;
+        mTabIdsToIgnore.add(tabId);
+        assert mCachedRestoredActiveTabId == null || tabId != mCachedRestoredActiveTabId;
 
-        Tab tab = resolveTab(loadedTabState.tabState, tabId, index, isActiveTab);
+        Tab tab =
+                maybeRestoreTab(loadedTabState.tabState, tabId, index, isActive, mIsFromRecreating);
         if (tab == null) {
-            destroyLoadedTabState(loadedTabState);
             return;
         }
 
@@ -464,51 +503,118 @@ class TabRestorer {
         }
     }
 
-    private @Nullable Tab resolveTab(
-            TabState tabState, @TabId int tabId, int index, boolean isActiveTab) {
-        if (!isActiveTab && shouldSkipTab(tabState)) {
-            mRestoreFilteredTabCount++;
-            return null;
+    /**
+     * Restores a tab from the given {@link TabState} or via reparenting. Returns null if the tab
+     * could not be restored or if the WebContentsState had an empty buffer.
+     */
+    private @Nullable Tab maybeRestoreTab(
+            TabState tabState, int tabId, int index, boolean isActiveTab, boolean isRecreating) {
+        boolean isReparenting = mTabCreator.isReparenting(tabId);
+        if (isReparenting) {
+            Tab tab = mTabCreator.createFrozenTab(tabState, tabId, index);
+            if (tab != null) {
+                if (tabState.contentsState != null
+                        && tab.getWebContentsState() != tabState.contentsState) {
+                    tabState.contentsState = null;
+                }
+                if (isActiveTab) {
+                    TabModel model = mTabModelSelector.getModel(mIncognito);
+                    TabModelUtils.setIndex(model, model.indexOf(tab));
+                    mDelegate.onActiveTabRestored(mIncognito);
+                }
+            }
+            return tab;
         }
 
-        @Nullable Tab tab = null;
-        if (isActiveTab && tabState.contentsState == null && tabState.url != null) {
-            // Use fallback url if no contents state is available.
+        if (!isActiveTab) {
+            // If activity is recreating, we restore non-active NTPs.
+            if (!isRecreating && shouldSkipTab(tabState)) {
+                mRestoreFilteredTabCount++;
+                return null;
+            }
+        }
+
+        Tab tab = null;
+        if (BackgroundTabRestorationHelper.shouldIntercept(
+                        mOrchestratorType, mIncognito, mIsAuthoritative)
+                && mBackgroundTabIds.contains(tabId)) {
             tab =
-                    mTabCreator.createNewTab(
-                            new LoadUrlParams(tabState.url),
-                            TabLaunchType.FROM_RESTORE,
-                            null,
-                            index);
-        } else {
-            tab = mTabCreator.createFrozenTab(tabState, tabId, index);
+                    BackgroundTabRestorationHelper.maybeRestoreBackgroundTab(
+                            mOrchestratorType,
+                            mTabModelSelector,
+                            tabId,
+                            index,
+                            tabState,
+                            mIsAuthoritative);
+        }
+        GURL url = tabState.url;
+        boolean hasEmptyBuffer =
+                tabState.contentsState != null && tabState.contentsState.buffer().limit() == 0;
+        if (tab == null) {
+            maybeSynthesizeWebContentsState(tabState);
+            if (tabState.contentsState != null && !hasEmptyBuffer) {
+                tab = createFrozenTab(tabState, tabId, index);
+            } else if (url != null) {
+                tab = createTabWithoutContentsState(assumeNonNull(url), index);
+            }
         }
 
         if (isActiveTab && tab != null) {
             TabModel model = mTabModelSelector.getModel(mIncognito);
-            TabModelUtils.setIndex(model, TabModelUtils.getTabIndexById(model, tab.getId()));
+            TabModelUtils.setIndex(model, model.indexOf(tab));
             mDelegate.onActiveTabRestored(mIncognito);
         }
-        return tab;
+        return hasEmptyBuffer ? null : tab;
     }
 
-    private void maybeDestroyActiveTabState() {
-        assert mData != null;
+    /**
+     * Synthesizes a single-navigation {@link WebContentsState} for a tab being restored when {@link
+     * TabState#contentsState} is null.
+     */
+    private void maybeSynthesizeWebContentsState(TabState tabState) {
+        GURL url = tabState.url;
+        if (tabState.contentsState != null || url == null) return;
 
-        if (!mActiveTabRestoredFromCache) return;
+        TabModel model = mTabModelSelector.getModel(mIncognito);
+        Profile profile = model.getProfile();
+        if (profile == null) return;
 
-        LoadedTabState[] loadedTabStates = mData.getLoadedTabStates();
-        if (loadedTabStates.length == 0) return;
-
-        int activeTabIndex = mData.getActiveTabIndex();
-        if (activeTabIndex < 0 || activeTabIndex >= loadedTabStates.length) return;
-
-        LoadedTabState activeTabState = loadedTabStates[activeTabIndex];
-        destroyLoadedTabState(activeTabState);
+        tabState.contentsState =
+                WebContentsState.createSingleNavigationWebContentsState(
+                        profile, /* title= */ "", createRestoredLoadUrlParams(url));
+        if (tabState.contentsState != null && tabState.contentsState.buffer().limit() == 0) {
+            tabState.contentsState = null;
+        }
     }
 
-    private void destroyLoadedTabState(LoadedTabState loadedTabState) {
-        WebContentsState state = loadedTabState.tabState.contentsState;
-        if (state != null) state.destroy();
+    private static LoadUrlParams createRestoredLoadUrlParams(GURL url) {
+        LoadUrlParams params = new LoadUrlParams(url);
+        params.setIsRendererInitiated(true);
+        params.setInitiatorOrigin(Origin.createOpaqueOrigin());
+        return params;
+    }
+
+    /** Creates a Tab from the given URL when tabState.contentsState is null. */
+    private @Nullable Tab createTabWithoutContentsState(GURL url, int index) {
+        return mTabCreator.createNewTab(
+                createRestoredLoadUrlParams(url),
+                TabLaunchType.FROM_RESTORE,
+                /* parent= */ null,
+                index);
+    }
+
+    /** Creates a frozen Tab from a non-null contentsState. */
+    private @Nullable Tab createFrozenTab(TabState tabState, int tabId, int index) {
+        assert tabState.contentsState != null;
+
+        GURL url = tabState.url;
+        if (url != null) {
+            tabState.contentsState.setFallbackUrlForRestorationFailure(url.getSpec());
+        }
+        return mTabCreator.createFrozenTab(tabState, tabId, index);
+    }
+
+    private boolean wasActiveTabRestoredFromCache() {
+        return mCachedRestoredActiveTabId != null;
     }
 }

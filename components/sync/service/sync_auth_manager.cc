@@ -8,6 +8,7 @@
 
 #include "base/functional/bind.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/notreached.h"
 #include "base/time/time.h"
 #include "components/signin/public/base/oauth_consumer_id.h"
 #include "components/signin/public/identity_manager/access_token_fetcher.h"
@@ -40,8 +41,8 @@ constexpr net::BackoffEntry::Policy
         0.2,  // 20%
 
         // Maximum amount of time we are willing to delay our request in ms.
-        // TODO(crbug.com/40320443): We should retry RequestAccessToken on
-        // connection state change after backoff.
+        // TODO(crbug.com/40320443): We should retry `RequestAccessTokenNow()`
+        // on connection state change after backoff.
         1000 * 3600 * 4,  // 4 hours.
 
         // Time to keep an entry from being discarded even when it
@@ -78,8 +79,10 @@ SyncAccountInfo DetermineAccountToUse(
 
 SyncAuthManager::ActiveAccount::ActiveAccount(
     signin::IdentityManager* identity_manager,
+    base::TimeDelta managed_status_finder_timeout,
     base::RepeatingClosure account_changed_callback)
     : identity_manager_(identity_manager),
+      managed_status_finder_timeout_(managed_status_finder_timeout),
       account_changed_callback_(std::move(account_changed_callback)) {}
 
 SyncAuthManager::ActiveAccount::~ActiveAccount() = default;
@@ -94,9 +97,6 @@ const SyncAccountInfo& SyncAuthManager::ActiveAccount::Get() const {
 }
 
 void SyncAuthManager::ActiveAccount::StartDeterminingAccountType() {
-  if (!base::FeatureList::IsEnabled(kSyncDetermineAccountManagedStatus)) {
-    return;
-  }
   if (account_info_.account_info.account_id.empty()) {
     managed_status_finder_.reset();
     return;
@@ -113,7 +113,7 @@ void SyncAuthManager::ActiveAccount::StartDeterminingAccountType() {
             base::BindOnce(&SyncAuthManager::ActiveAccount::
                                AccountTypeDeterminedAsynchronously,
                            base::Unretained(this)),
-            kSyncDetermineAccountManagedStatusTimeout.Get());
+            managed_status_finder_timeout_);
     base::UmaHistogramEnumeration("Sync.AccountManagedStatusSynchronousOutcome",
                                   managed_status_finder_->GetOutcome());
   }
@@ -125,8 +125,6 @@ void SyncAuthManager::ActiveAccount::StartDeterminingAccountType() {
 }
 
 void SyncAuthManager::ActiveAccount::AccountTypeDeterminedAsynchronously() {
-  CHECK(base::FeatureList::IsEnabled(kSyncDetermineAccountManagedStatus));
-
   account_info_.managed_status = managed_status_finder_->GetOutcome();
 
   const base::TimeDelta duration =
@@ -139,12 +137,15 @@ void SyncAuthManager::ActiveAccount::AccountTypeDeterminedAsynchronously() {
   account_changed_callback_.Run();
 }
 
-SyncAuthManager::SyncAuthManager(signin::IdentityManager* identity_manager,
-                                 Delegate* delegate)
+SyncAuthManager::SyncAuthManager(
+    signin::IdentityManager* identity_manager,
+    Delegate* delegate,
+    base::TimeDelta account_managed_status_finder_timeout)
     : identity_manager_(identity_manager),
       delegate_(delegate),
       sync_account_(
           identity_manager,
+          account_managed_status_finder_timeout,
           base::BindRepeating(&SyncAuthManager::AccountManagednessDetermined,
                               base::Unretained(this))),
       request_access_token_backoff_(
@@ -232,8 +233,35 @@ SyncTokenStatus SyncAuthManager::GetSyncTokenStatus() const {
 }
 
 SyncCredentials SyncAuthManager::GetCredentials() const {
-  return {.email = sync_account_.Get().account_info.email,
-          .access_token_info = access_token_info_};
+  return {.access_token_info = access_token_info_};
+}
+
+void SyncAuthManager::FetchAccessToken(
+    base::OnceCallback<void(signin::AccessTokenInfo)> callback) {
+  CHECK(registered_for_auth_notifications_);
+  CHECK(base::FeatureList::IsEnabled(kSyncUsePropagatedAccessToken));
+
+  // This method is called by the sync engine, which only exists and requests
+  // access tokens while the connection is open.
+  CHECK(connection_open_);
+
+  if (sync_account_.Get().account_info.IsEmpty() || IsSyncPaused()) {
+    std::move(callback).Run(signin::AccessTokenInfo());
+    return;
+  }
+
+  if (!access_token_info_.token.empty()) {
+    std::move(callback).Run(access_token_info_);
+    return;
+  }
+
+  access_token_callbacks_.push_back(std::move(callback));
+
+  // Do not bypass exponential backoff if a retry is already scheduled.
+  if (!request_access_token_retry_timer_.IsRunning()) {
+    // No-op if a fetch is already ongoing.
+    RequestAccessTokenNow();
+  }
 }
 
 void SyncAuthManager::ConnectionOpened() {
@@ -248,7 +276,7 @@ void SyncAuthManager::ConnectionOpened() {
   DCHECK(!ongoing_access_token_fetch_);
   DCHECK(!request_access_token_retry_timer_.IsRunning());
 
-  RequestAccessToken();
+  RequestAccessTokenNow();
 }
 
 void SyncAuthManager::ConnectionStatusChanged(ConnectionStatus status) {
@@ -335,6 +363,7 @@ void SyncAuthManager::ClearAccessTokenAndRequest() {
   request_access_token_retry_timer_.Stop();
   ongoing_access_token_fetch_.reset();
   weak_ptr_factory_.InvalidateWeakPtrs();
+  NotifyAccessTokenCallbacks(signin::AccessTokenInfo());
 }
 
 void SyncAuthManager::ScheduleAccessTokenRequest() {
@@ -344,7 +373,7 @@ void SyncAuthManager::ScheduleAccessTokenRequest() {
 
   request_access_token_retry_timer_.Start(
       FROM_HERE, request_access_token_backoff_.GetTimeUntilRelease(),
-      base::BindRepeating(&SyncAuthManager::RequestAccessToken,
+      base::BindRepeating(&SyncAuthManager::RequestAccessTokenNow,
                           weak_ptr_factory_.GetWeakPtr()));
 }
 
@@ -410,7 +439,7 @@ void SyncAuthManager::OnRefreshTokenUpdatedForAccount(
     // If we have an open connection to the server, then also get a new access
     // token now.
     if (connection_open_) {
-      RequestAccessToken();
+      RequestAccessTokenNow();
     }
   } else if (!access_token_info_.token.empty() ||
              request_access_token_retry_timer_.IsRunning()) {
@@ -418,7 +447,7 @@ void SyncAuthManager::OnRefreshTokenUpdatedForAccount(
     // (and hence the retry timer is running), then request a fresh access token
     // now. This will also drop the current access token.
     DCHECK(!ongoing_access_token_fetch_);
-    RequestAccessToken();
+    RequestAccessTokenNow();
   }
 }
 
@@ -463,8 +492,9 @@ void SyncAuthManager::OnRefreshTokensLoaded() {
 
 void SyncAuthManager::OnIdentityManagerShutdown(
     signin::IdentityManager* identity_manager) {
-  CHECK_EQ(identity_manager, identity_manager_);
-  identity_manager_observation_.Reset();
+  // Needs to be destroyed before `IdentityManager`, similar to
+  // `SyncServiceImpl::OnIdentityManagerShutdown()`.
+  NOTREACHED();
 }
 
 bool SyncAuthManager::IsRetryingAccessTokenFetchForTest() const {
@@ -524,7 +554,7 @@ void SyncAuthManager::AccountManagednessDetermined() {
   delegate_->SyncAuthAccountStateChanged();
 }
 
-void SyncAuthManager::RequestAccessToken() {
+void SyncAuthManager::RequestAccessTokenNow() {
   DCHECK(registered_for_auth_notifications_);
   DCHECK(connection_open_);
 
@@ -572,7 +602,7 @@ void SyncAuthManager::AccessTokenFetched(
   if (error.state() == GoogleServiceAuthError::REQUEST_CANCELED &&
       !access_token_retried_) {
     access_token_retried_ = true;
-    RequestAccessToken();
+    RequestAccessTokenNow();
     return;
   }
 
@@ -591,6 +621,8 @@ void SyncAuthManager::AccessTokenFetched(
     SetLastAuthError(error);
   }
 
+  NotifyAccessTokenCallbacks(access_token_info_);
+
   delegate_->SyncAuthCredentialsChanged();
 }
 
@@ -601,6 +633,15 @@ void SyncAuthManager::SetLastAuthError(const GoogleServiceAuthError& error) {
   }
   last_auth_error_ = error;
   last_auth_error_time_ = base::Time::Now();
+}
+
+void SyncAuthManager::NotifyAccessTokenCallbacks(
+    const signin::AccessTokenInfo& token) {
+  for (base::OnceCallback<void(signin::AccessTokenInfo)>& callback :
+       access_token_callbacks_) {
+    std::move(callback).Run(token);
+  }
+  access_token_callbacks_.clear();
 }
 
 }  // namespace syncer

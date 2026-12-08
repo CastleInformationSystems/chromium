@@ -9,13 +9,13 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
@@ -28,6 +28,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import static org.chromium.chrome.browser.multiwindow.MultiWindowUtils.INVALID_TASK_ID;
 import static org.chromium.chrome.browser.tabwindow.TabWindowManager.INVALID_WINDOW_ID;
 
 import android.app.Activity;
@@ -36,8 +37,8 @@ import android.app.ActivityManager.AppTask;
 import android.app.ActivityManager.RecentTaskInfo;
 import android.app.Dialog;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.Intent;
-import android.content.res.Resources;
 import android.text.TextUtils;
 import android.util.Pair;
 import android.util.SparseBooleanArray;
@@ -52,23 +53,25 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.Captor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.mockito.stubbing.Answer;
 import org.robolectric.Robolectric;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowActivity;
+import org.robolectric.shadows.ShadowContextImpl;
 import org.robolectric.shadows.ShadowDialog;
+import org.robolectric.shadows.ShadowToast;
 
 import org.chromium.base.ActivityState;
 import org.chromium.base.ApplicationStatus;
-import org.chromium.base.ContextUtils;
 import org.chromium.base.DeviceInfo;
 import org.chromium.base.FakeTimeTestRule;
-import org.chromium.base.FeatureOverrides;
-import org.chromium.base.Token;
-import org.chromium.base.UnownedUserDataHost;
 import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.base.supplier.NonNullObservableSupplier;
 import org.chromium.base.supplier.ObservableSuppliers;
@@ -82,23 +85,23 @@ import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.IntentHandler;
-import org.chromium.chrome.browser.RecentlyClosedEntriesManagerTracker;
-import org.chromium.chrome.browser.RecentlyClosedEntriesManagerTrackerFactory;
 import org.chromium.chrome.browser.app.tabmodel.TabModelOrchestrator;
 import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
+import org.chromium.chrome.browser.multiwindow.MultiInstanceDataProto.MultiInstanceData;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.AllocatedIdInfo;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.CloseWindowAppSource;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.InstanceAllocationType;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.NewWindowAppSource;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.PersistedInstanceType;
+import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.SessionStartupPolicy;
 import org.chromium.chrome.browser.multiwindow.UiUtils.NameWindowDialogSource;
-import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
-import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileProvider;
+import org.chromium.chrome.browser.recent_tabs.RecentlyClosedEntriesManagerTracker;
+import org.chromium.chrome.browser.recent_tabs.RecentlyClosedEntriesManagerTrackerFactory;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncFeatures;
 import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncFeaturesJni;
@@ -106,10 +109,6 @@ import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncServiceFactory;
 import org.chromium.chrome.browser.tabmodel.MismatchedIndicesHandler;
 import org.chromium.chrome.browser.tabmodel.SupportedProfileType;
 import org.chromium.chrome.browser.tabmodel.TabClosingSource;
-import org.chromium.chrome.browser.tabmodel.TabGroupMetadata;
-import org.chromium.chrome.browser.tabmodel.TabGroupMetadataExtractor;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
-import org.chromium.chrome.browser.tabmodel.TabList;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelObserver;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
@@ -117,13 +116,15 @@ import org.chromium.chrome.browser.tabmodel.TabModelSelectorBase;
 import org.chromium.components.browser_ui.desktop_windowing.AppHeaderState;
 import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateManager;
 import org.chromium.components.browser_ui.widget.MenuOrKeyboardActionController;
+import org.chromium.components.messages.DismissReason;
 import org.chromium.components.messages.MessageBannerProperties;
 import org.chromium.components.messages.MessageDispatcher;
 import org.chromium.components.messages.MessageIdentifier;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
-import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.modelutil.PropertyModel;
+import org.chromium.ui.test.util.MockitoHelper;
+import org.chromium.ui.widget.ToastManager;
 import org.chromium.url.GURL;
 import org.chromium.url.JUnitTestGURLs;
 
@@ -132,121 +133,53 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /** Unit tests for {@link MultiInstanceManagerApi31}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
+@Config(shadows = {ShadowToast.class})
 @EnableFeatures({
-    ChromeFeatureList.ROBUST_WINDOW_MANAGEMENT,
-    ChromeFeatureList.RECENTLY_CLOSED_TABS_AND_WINDOWS
-})
-@DisableFeatures({
-    ChromeFeatureList.ROBUST_WINDOW_MANAGEMENT_EXPERIMENTAL,
+    ChromeFeatureList.SESSION_RESTORE_AFTER_CRASH,
+    ChromeFeatureList.INCOGNITO_AS_WINDOW_FULL_SCREEN
 })
 public class MultiInstanceManagerApi31UnitTest {
-    private static final int INSTANCE_ID_1 = 1;
-    private static final int INSTANCE_ID_2 = 2;
-    private static final int NONEXISTENT_INSTANCE_ID = 4;
-    private static final int PASSED_ID_2 = 2;
-    private static final int PASSED_ID_INVALID = INVALID_WINDOW_ID;
-    private static final int TASK_ID_56 = 56;
-    private static final int TASK_ID_57 = 57;
-    private static final int TASK_ID_58 = 58;
-    private static final int TASK_ID_59 = 59;
-    private static final int TASK_ID_60 = 60;
-    private static final int TASK_ID_61 = 61;
-    private static final int TASK_ID_62 = 62;
-    private static final int TASK_ID_63 = 63;
+    // Activity#getTaskId() has no setter in Robolectric and returns 0; this test subclass allows
+    // assigning unique task IDs.
+    private static class TestActivity extends Activity {
+        private int mTaskId;
+        private List<Activity> mFinishedActivitiesSink;
 
-    private static final int TAB_ID_1 = 1;
-    private static final int TAB_ID_2 = 2;
-    private static final int TAB_ID_3 = 3;
-    private static final GURL TAB_URL_1 = new GURL("http://amazon.com");
-    private static final GURL TAB_URL_2 = new GURL("http://youtube.com");
-    private static final GURL TAB_URL_3 = new GURL("http://facebook.com");
-    private static final Token TAB_GROUP_ID1 = new Token(2L, 2L);
-    private static final ArrayList<Map.Entry<Integer, String>> TAB_IDS_TO_URLS =
-            new ArrayList<>(List.of(Map.entry(TAB_ID_1, "https://www.youtube.com/")));
+        @Override
+        public int getTaskId() {
+            return mTaskId;
+        }
 
-    private static final String TITLE1 = "title1";
-    private static final String TITLE2 = "title2";
-    private static final String TITLE3 = "title3";
-    private static final GURL URL1 = JUnitTestGURLs.URL_1;
-    private static final GURL URL2 = JUnitTestGURLs.URL_2;
-    private static final GURL URL3 = JUnitTestGURLs.URL_3;
+        @Override
+        public void finishAndRemoveTask() {
+            super.finishAndRemoveTask();
+            if (mFinishedActivitiesSink != null) {
+                mFinishedActivitiesSink.add(this);
+            }
+        }
+    }
 
-    @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
-    @Rule public FakeTimeTestRule mFakeTimeTestRule = new FakeTimeTestRule();
+    // Minimal test subclass to assign unique task IDs and stub isIncognitoWindow() without full
+    // native initialization.
+    private static class TestChromeTabbedActivity extends ChromeTabbedActivity {
+        private int mTaskId;
+        private boolean mIsIncognitoWindow;
 
-    @Mock private MultiWindowModeStateDispatcher mMultiWindowModeStateDispatcher;
-    @Mock private TabModelOrchestrator mTabModelOrchestrator;
-    @Mock private ActivityManager mActivityManager;
-    @Mock private ModalDialogManager mModalDialogManager;
-    @Mock private ActivityLifecycleDispatcher mActivityLifecycleDispatcher;
-    @Mock private MenuOrKeyboardActionController mMenuOrKeyboardActionController;
-    @Mock private Supplier<DesktopWindowStateManager> mDesktopWindowStateManagerSupplier;
-    @Mock private DesktopWindowStateManager mDesktopWindowStateManager;
-    @Mock private AppHeaderState mAppHeaderState;
-    @Mock private TabReparentingDelegate mTabReparentingDelegate;
+        @Override
+        public int getTaskId() {
+            return mTaskId;
+        }
 
-    @Mock private TabGroupSyncFeatures.Natives mTabGroupSyncFeaturesJniMock;
-    @Mock private TabGroupSyncService mTabGroupSyncService;
-    @Mock private Profile mProfile;
-    @Mock private Profile mIncognitoProfile;
-    @Mock private ProfileProvider mProfileProvider;
-    @Mock private MismatchedIndicesHandler mMismatchedIndicesHandler;
-    @Mock private TabModelSelectorBase mTabModelSelector;
-    @Mock private TabGroupModelFilter mTabGroupModelFilter;
-    @Mock private TabModel mNormalTabModel;
-    @Mock private TabModel mIncognitoTabModel;
-    @Mock private Tab mTab1;
-    @Mock private Tab mTab2;
-    @Mock private Tab mTab3;
-
-    @Mock private Activity mActivityTask56;
-    @Mock private Activity mActivityTask57;
-    @Mock private Activity mActivityTask58;
-    @Mock private Activity mActivityTask59;
-    @Mock private Activity mActivityTask60;
-    @Mock private Activity mActivityTask61;
-    @Mock private ChromeTabbedActivity mTabbedActivityTask62;
-    @Mock private ChromeTabbedActivity mTabbedActivityTask63;
-    @Mock private ChromeTabbedActivity mTabbedActivityTask64;
-    @Mock private ChromeTabbedActivity mTabbedActivityTask65;
-    @Mock private ChromeTabbedActivity mTabbedActivityTask66;
-    @Mock private RecentlyClosedEntriesManagerTracker mRecentlyClosedTracker;
-    @Mock private MessageDispatcher mMessageDispatcher;
-
-    private final SettableMonotonicObservableSupplier<TabModelOrchestrator>
-            mTabModelOrchestratorSupplier = ObservableSuppliers.createMonotonic();
-    private SettableNonNullObservableSupplier<ModalDialogManager> mModalDialogManagerSupplier;
-    private final OneshotSupplierImpl<ProfileProvider> mProfileProviderSupplier =
-            new OneshotSupplierImpl<>();
-    private UnownedUserDataHost mUnownedUserDataHost;
-
-    Activity mCurrentActivity;
-    Activity[] mActivityPool;
-    Activity[] mTabbedActivityPool;
-    private TestMultiInstanceManagerApi31 mMultiInstanceManager;
-    private int mNormalTabCount;
-    private int mIncognitoTabCount;
-    private ArrayList<Tab> mGroupedTabs;
-    private TabGroupMetadata mTabGroupMetadata;
-
-    private TestMultiInstanceManagerApi31 createTestMultiInstanceManager(Activity activity) {
-        return new TestMultiInstanceManagerApi31(
-                activity,
-                mTabModelOrchestratorSupplier,
-                mMultiWindowModeStateDispatcher,
-                mActivityLifecycleDispatcher,
-                mModalDialogManagerSupplier,
-                mMenuOrKeyboardActionController,
-                mDesktopWindowStateManagerSupplier,
-                mTabReparentingDelegate);
+        @Override
+        public boolean isIncognitoWindow() {
+            return mIsIncognitoWindow;
+        }
     }
 
     private static class TestMultiInstanceManagerApi31 extends MultiInstanceManagerApi31 {
@@ -266,8 +199,7 @@ public class MultiInstanceManagerApi31UnitTest {
                 ActivityLifecycleDispatcher activityLifecycleDispatcher,
                 NonNullObservableSupplier<ModalDialogManager> modalDialogManagerSupplier,
                 MenuOrKeyboardActionController menuOrKeyboardActionController,
-                Supplier<DesktopWindowStateManager> desktopWindowStateManagerSupplier,
-                TabReparentingDelegate tabReparentingDelegate) {
+                Supplier<DesktopWindowStateManager> desktopWindowStateManagerSupplier) {
             super(
                     activity,
                     tabModelOrchestratorSupplier,
@@ -275,13 +207,12 @@ public class MultiInstanceManagerApi31UnitTest {
                     activityLifecycleDispatcher,
                     modalDialogManagerSupplier,
                     menuOrKeyboardActionController,
-                    desktopWindowStateManagerSupplier,
-                    tabReparentingDelegate);
+                    desktopWindowStateManagerSupplier);
             MultiWindowUtils.setAppTaskIdsForTesting(mAppTaskIds);
         }
 
         private void createInstance(int instanceId, Activity activity) {
-            MultiInstancePersistentStore.writeActiveTabUrl(
+            ChromeMultiInstancePersistentStore.writeActiveTabUrl(
                     instanceId, "https://id-" + instanceId + ".com");
             ApplicationStatus.onStateChangeForTesting(activity, ActivityState.CREATED);
             updateTasksWithoutDestroyingActivity(instanceId, activity);
@@ -293,8 +224,9 @@ public class MultiInstanceManagerApi31UnitTest {
         }
 
         private void addInstanceInfo(int instanceId, int taskId) {
-            MultiInstancePersistentStore.writeLastAccessedTime(instanceId);
-            MultiInstancePersistentStore.writeProfileType(instanceId, SupportedProfileType.REGULAR);
+            ChromeMultiInstancePersistentStore.writeLastAccessedTime(instanceId);
+            ChromeMultiInstancePersistentStore.writeProfileType(
+                    instanceId, SupportedProfileType.REGULAR);
             if (mTestBuildInstancesList) {
                 int numberOfInstances = mTestInstanceInfos.size();
                 int type =
@@ -306,14 +238,14 @@ public class MultiInstanceManagerApi31UnitTest {
                                 instanceId,
                                 taskId,
                                 type,
-                                MultiInstancePersistentStore.readActiveTabUrl(instanceId),
+                                ChromeMultiInstancePersistentStore.readActiveTabUrl(instanceId),
                                 /* title= */ "",
                                 /* customTitle= */ null,
                                 /* tabCount= */ 0,
                                 /* incognitoTabCount= */ 0,
                                 /* isIncognitoSelected= */ false,
-                                MultiInstancePersistentStore.readLastAccessedTime(instanceId),
-                                MultiInstancePersistentStore.readClosureTime(instanceId)));
+                                ChromeMultiInstancePersistentStore.readLastAccessedTime(instanceId),
+                                ChromeMultiInstancePersistentStore.readClosureTime(instanceId)));
             }
         }
 
@@ -344,61 +276,128 @@ public class MultiInstanceManagerApi31UnitTest {
         }
     }
 
+    private static final int INSTANCE_ID_1 = 1;
+    private static final int INSTANCE_ID_2 = 2;
+    private static final int PASSED_ID_2 = 2;
+    private static final int PASSED_ID_INVALID = INVALID_WINDOW_ID;
+    private static final int TASK_ID_56 = 56;
+    private static final int TASK_ID_57 = 57;
+    private static final int TASK_ID_58 = 58;
+    private static final int TASK_ID_59 = 59;
+    private static final int TASK_ID_60 = 60;
+    private static final int TASK_ID_61 = 61;
+    private static final int TASK_ID_62 = 62;
+    private static final int TASK_ID_63 = 63;
+
+    private static final String TITLE1 = "title1";
+    private static final String TITLE2 = "title2";
+    private static final String TITLE3 = "title3";
+    private static final GURL URL1 = JUnitTestGURLs.URL_1;
+    private static final GURL URL2 = JUnitTestGURLs.URL_2;
+    private static final GURL URL3 = JUnitTestGURLs.URL_3;
+
+    @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
+    @Rule public FakeTimeTestRule mFakeTimeTestRule = new FakeTimeTestRule();
+
+    @Mock private MultiWindowModeStateDispatcher mMultiWindowModeStateDispatcher;
+    @Mock private TabModelOrchestrator mTabModelOrchestrator;
+    @Mock private ActivityManager mActivityManager;
+    @Mock private ModalDialogManager mModalDialogManager;
+    @Mock private ActivityLifecycleDispatcher mActivityLifecycleDispatcher;
+    @Mock private MenuOrKeyboardActionController mMenuOrKeyboardActionController;
+    @Mock private Supplier<DesktopWindowStateManager> mDesktopWindowStateManagerSupplier;
+    @Mock private DesktopWindowStateManager mDesktopWindowStateManager;
+    @Mock private AppHeaderState mAppHeaderState;
+    @Mock private TabReparentingDelegate mTabReparentingDelegate;
+
+    @Mock private TabGroupSyncFeatures.Natives mTabGroupSyncFeaturesJniMock;
+    @Mock private TabGroupSyncService mTabGroupSyncService;
+    @Mock private Profile mProfile;
+    @Mock private Profile mIncognitoProfile;
+    @Mock private ProfileProvider mProfileProvider;
+    @Mock private MismatchedIndicesHandler mMismatchedIndicesHandler;
+    @Mock private TabModelSelectorBase mTabModelSelector;
+    @Mock private TabModel mNormalTabModel;
+    @Mock private TabModel mIncognitoTabModel;
+    @Mock private Tab mTab1;
+    @Mock private Tab mTab2;
+    @Mock private Tab mTab3;
+
+    @Mock private RecentlyClosedEntriesManagerTracker mRecentlyClosedTracker;
+    @Mock private MessageDispatcher mMessageDispatcher;
+
+    @Captor private ArgumentCaptor<List<Integer>> mIntegerListCaptor;
+    @Captor private ArgumentCaptor<List<InstanceInfo>> mInstanceInfoListCaptor;
+
+    private final SettableMonotonicObservableSupplier<TabModelOrchestrator>
+            mTabModelOrchestratorSupplier = ObservableSuppliers.createMonotonic();
+    private SettableNonNullObservableSupplier<ModalDialogManager> mModalDialogManagerSupplier;
+    private final OneshotSupplierImpl<ProfileProvider> mProfileProviderSupplier =
+            new OneshotSupplierImpl<>();
+
+    private TestActivity mActivityTask56;
+    private TestActivity mActivityTask57;
+    private TestActivity mActivityTask58;
+    private TestActivity mActivityTask59;
+    private TestActivity mActivityTask60;
+    private TestActivity mActivityTask61;
+    private TestChromeTabbedActivity mTabbedActivityTask62;
+    private TestChromeTabbedActivity mTabbedActivityTask63;
+    private TestChromeTabbedActivity mTabbedActivityTask64;
+    private TestChromeTabbedActivity mTabbedActivityTask65;
+    private TestChromeTabbedActivity mTabbedActivityTask66;
+
+    Activity mCurrentActivity;
+    Activity[] mActivityPool;
+    Activity[] mTabbedActivityPool;
+    private TestMultiInstanceManagerApi31 mMultiInstanceManager;
+    private int mNormalTabCount;
+    private int mIncognitoTabCount;
+    private final List<Activity> mFinishedActivities = new ArrayList<>();
+
+    private TestMultiInstanceManagerApi31 createTestMultiInstanceManager(Activity activity) {
+        return new TestMultiInstanceManagerApi31(
+                activity,
+                mTabModelOrchestratorSupplier,
+                mMultiWindowModeStateDispatcher,
+                mActivityLifecycleDispatcher,
+                mModalDialogManagerSupplier,
+                mMenuOrKeyboardActionController,
+                mDesktopWindowStateManagerSupplier);
+    }
+
     @Before
     public void setUp() {
         mModalDialogManagerSupplier = ObservableSuppliers.createNonNull(mModalDialogManager);
         mTabModelOrchestratorSupplier.set(mTabModelOrchestrator);
-        mUnownedUserDataHost = new UnownedUserDataHost();
+        MultiInstanceOrchestratorImpl.setTabReparentingDelegateForTesting(mTabReparentingDelegate);
+        MultiInstanceOrchestratorFactory.setInstance(MultiInstanceOrchestratorImpl.getInstance());
 
         TabGroupSyncFeaturesJni.setInstanceForTesting(mTabGroupSyncFeaturesJniMock);
         when(mTabGroupSyncFeaturesJniMock.isTabGroupSyncEnabled(any())).thenReturn(true);
 
-        when(mTab1.getId()).thenReturn(TAB_ID_1);
-        when(mTab2.getId()).thenReturn(TAB_ID_2);
-        when(mTab3.getId()).thenReturn(TAB_ID_3);
-        when(mTab1.getUrl()).thenReturn(TAB_URL_1);
-        when(mTab2.getUrl()).thenReturn(TAB_URL_2);
-        when(mTab3.getUrl()).thenReturn(TAB_URL_3);
-        when(mTab1.getTabGroupId()).thenReturn(Token.createRandom());
-        mGroupedTabs = new ArrayList<>(Arrays.asList(mTab1, mTab2, mTab3));
-        mTabGroupMetadata =
-                TabGroupMetadataExtractor.extractTabGroupMetadata(
-                        mTabGroupModelFilter,
-                        mGroupedTabs,
-                        INSTANCE_ID_1,
-                        TAB_ID_1,
-                        /* isGroupShared= */ false);
+        ShadowContextImpl shadowAppContext =
+                Shadow.extract(
+                        ((ContextWrapper) ApplicationProvider.getApplicationContext())
+                                .getBaseContext());
+        shadowAppContext.setSystemService(Context.ACTIVITY_SERVICE, mActivityManager);
+        when(mActivityManager.getAppTasks()).thenReturn(new ArrayList<>());
 
-        when(mActivityTask56.getTaskId()).thenReturn(TASK_ID_56);
-        when(mActivityTask57.getTaskId()).thenReturn(TASK_ID_57);
-        when(mActivityTask58.getTaskId()).thenReturn(TASK_ID_58);
-        when(mActivityTask59.getTaskId()).thenReturn(TASK_ID_59);
-        when(mActivityTask60.getTaskId()).thenReturn(TASK_ID_60);
-        when(mActivityTask61.getTaskId()).thenReturn(TASK_ID_61);
-        when(mTabbedActivityTask62.getTaskId()).thenReturn(TASK_ID_62);
-        when(mTabbedActivityTask63.getTaskId()).thenReturn(TASK_ID_63);
-
-        when(mActivityTask56.getSystemService(Context.ACTIVITY_SERVICE))
-                .thenReturn(mActivityManager);
-        when(mActivityTask57.getSystemService(Context.ACTIVITY_SERVICE))
-                .thenReturn(mActivityManager);
-        when(mActivityTask58.getSystemService(Context.ACTIVITY_SERVICE))
-                .thenReturn(mActivityManager);
-        when(mActivityTask59.getSystemService(Context.ACTIVITY_SERVICE))
-                .thenReturn(mActivityManager);
-        when(mActivityTask60.getSystemService(Context.ACTIVITY_SERVICE))
-                .thenReturn(mActivityManager);
-        when(mActivityTask61.getSystemService(Context.ACTIVITY_SERVICE))
-                .thenReturn(mActivityManager);
-        when(mTabbedActivityTask62.getSystemService(Context.ACTIVITY_SERVICE))
-                .thenReturn(mActivityManager);
-        when(mTabbedActivityTask63.getSystemService(Context.ACTIVITY_SERVICE))
-                .thenReturn(mActivityManager);
-
-        when(mActivityManager.getAppTasks()).thenReturn(new ArrayList());
+        mActivityTask56 = createActivity(TASK_ID_56);
+        mActivityTask57 = createActivity(TASK_ID_57);
+        mActivityTask58 = createActivity(TASK_ID_58);
+        mActivityTask59 = createActivity(TASK_ID_59);
+        mActivityTask60 = createActivity(TASK_ID_60);
+        mActivityTask61 = createActivity(TASK_ID_61);
+        mTabbedActivityTask62 = createTabbedActivity(TASK_ID_62);
+        mTabbedActivityTask63 = createTabbedActivity(TASK_ID_63);
+        mTabbedActivityTask64 = createTabbedActivity(/* taskId= */ 0);
+        mTabbedActivityTask65 = createTabbedActivity(/* taskId= */ 0);
+        mTabbedActivityTask66 = createTabbedActivity(/* taskId= */ 0);
 
         mProfileProviderSupplier.set(mProfileProvider);
         when(mIncognitoProfile.isOffTheRecord()).thenReturn(true);
+        MultiWindowTestUtils.ensureInitialized();
 
         mActivityPool =
                 new Activity[] {
@@ -430,9 +429,13 @@ public class MultiInstanceManagerApi31UnitTest {
         when(mTabGroupSyncService.getAllGroupIds()).thenReturn(new String[] {});
         when(mNormalTabModel.getProfile()).thenReturn(mProfile);
         when(mTabModelSelector.isTabStateInitialized()).thenReturn(true);
-        doNothing().when(mMultiInstanceManager).showTargetSelectorDialog(any(), anyInt(), anyInt());
+        when(mTabModelSelector.getCurrentTabModelSupplier())
+                .thenReturn(ObservableSuppliers.createMonotonic(mNormalTabModel));
+        doNothing()
+                .when(mMultiInstanceManager)
+                .showTargetSelectorDialog(MockitoHelper.anyCallback(), anyInt(), anyInt());
 
-        setupActivityForCreateNewWindowIntent(mCurrentActivity);
+        MultiWindowTestUtils.enableMultiInstance();
         RecentlyClosedEntriesManagerTrackerFactory.setInstanceForTesting(mRecentlyClosedTracker);
         doReturn(mMessageDispatcher).when(mMultiInstanceManager).getMessageDispatcher();
     }
@@ -443,17 +446,13 @@ public class MultiInstanceManagerApi31UnitTest {
         TabWindowManagerSingleton.resetTabModelSelectorFactoryForTesting();
         ApplicationStatus.destroyForJUnitTests();
         mMultiInstanceManager.mTestBuildInstancesList = false;
-    }
-
-    private void setupActivityForCreateNewWindowIntent(Activity activity) {
-        // Setup mocks to ensure that MultiWindowUtils#createNewWindowIntent() runs successfully.
-        MultiWindowTestUtils.enableMultiInstance();
-        when(activity.getPackageName())
-                .thenReturn(ContextUtils.getApplicationContext().getPackageName());
+        ShadowToast.reset();
+        ToastManager.resetForTesting();
+        DeviceInfo.setIsDesktopForTesting(false);
     }
 
     @Test
-    @SuppressWarnings("DirectInvocationOnMock")
+    @DisableFeatures(ChromeFeatureList.ALLOC_INSTANCE_ID_INCREASED_DEFAULT_RANGE)
     public void testAllocInstanceId_reachesMaximum() {
         assertTrue(mMultiInstanceManager.mMaxInstances < mActivityPool.length);
         int index = 0;
@@ -492,7 +491,77 @@ public class MultiInstanceManagerApi31UnitTest {
     }
 
     @Test
-    @SuppressWarnings("DirectInvocationOnMock")
+    @EnableFeatures(ChromeFeatureList.ON_STARTUP_WINDOW_POLICY)
+    public void
+            testAllocInstanceId_onStartupWindowPolicy_createNew_refrainsFromUsingExistingInstanceState() {
+        DeviceInfo.setIsDesktopForTesting(true);
+        // Allocate instance 0 and 1.
+        assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mActivityPool[0]));
+        assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mActivityPool[1]));
+
+        // Simulate closing instance 1 from recents (instance 1 now has persisted state).
+        removeTaskOnRecentsScreen(mActivityPool[1]);
+
+        // Reset the delegate to simulate launching in a new browser process.
+        TabbedStartupWindowPolicyDelegate.setInstanceForTesting(null);
+
+        // Mark session startup policy as CREATE_NEW.
+        ChromeMultiInstancePersistentStore.writeSessionStartupPolicy(
+                SessionStartupPolicy.CREATE_NEW);
+
+        // Allocating a new window should refrain from using instance 1 and allocate brand-new
+        // instance 2.
+        assertEquals(2, allocInstanceIndex(PASSED_ID_INVALID, mActivityPool[1]));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.SYNC_RESTORE_ON_STARTUP_PREF)
+    public void testAllocInstanceId_restoreOnStartup_newTabAllocatesNewId() {
+        DeviceInfo.setIsDesktopForTesting(true);
+
+        // Allocate instance 0 and 1.
+        assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mActivityPool[0]));
+        assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mActivityPool[1]));
+
+        // Simulate closing instance 1 from recents (instance 1 now has persisted state).
+        removeTaskOnRecentsScreen(mActivityPool[1]);
+
+        // Reset the delegate to simulate launching in a new browser process.
+        TabbedStartupWindowPolicyDelegate.setInstanceForTesting(null);
+
+        // Set the cached startup policy to NEW_TAB.
+        ChromeMultiInstancePersistentStore.writeRestoreOnStartupPrefValue(
+                SessionStartupPref.NEW_TAB);
+
+        // Allocating a new window should refrain from using instance 1 (since we want a new window)
+        // and allocate brand-new instance 2.
+        assertEquals(2, allocInstanceIndex(PASSED_ID_INVALID, mActivityPool[1]));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.SYNC_RESTORE_ON_STARTUP_PREF)
+    public void testAllocInstanceId_restoreOnStartup_UrlsAllocatesNewId() {
+        DeviceInfo.setIsDesktopForTesting(true);
+
+        // Allocate instance 0 and 1.
+        assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mActivityPool[0]));
+        assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mActivityPool[1]));
+
+        // Simulate closing instance 1 from recents (instance 1 now has persisted state).
+        removeTaskOnRecentsScreen(mActivityPool[1]);
+
+        // Reset the delegate to simulate launching in a new browser process.
+        TabbedStartupWindowPolicyDelegate.setInstanceForTesting(null);
+
+        // Set the cached startup policy to URLS.
+        ChromeMultiInstancePersistentStore.writeRestoreOnStartupPrefValue(SessionStartupPref.URLS);
+
+        // Allocating a new window should refrain from using instance 1 (since we want a new window)
+        // and allocate brand-new instance 2.
+        assertEquals(2, allocInstanceIndex(PASSED_ID_INVALID, mActivityPool[1]));
+    }
+
+    @Test
     public void testAllocInstanceId_removeTaskOnRecentScreen() {
         assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask56));
         assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask57));
@@ -552,11 +621,9 @@ public class MultiInstanceManagerApi31UnitTest {
         MultiWindowUtils.setMaxInstancesForTesting(2);
 
         // Simulate deletion of instance0, so id=0 becomes available.
-        MultiInstanceManagerApi31.removeInstanceInfo(0, CloseWindowAppSource.OTHER);
+        MultiWindowUtils.removeInstanceInfo(0, CloseWindowAppSource.OTHER);
 
         // Trying to allocate a new instance with preferNew should fail.
-        when(mActivityTask59.getSystemService(Context.ACTIVITY_SERVICE))
-                .thenReturn(mActivityManager);
         MultiInstanceManagerApi31 multiInstanceManager =
                 createTestMultiInstanceManager(mActivityTask59);
         MultiWindowUtils.setAppTaskIdsForTesting(
@@ -593,8 +660,6 @@ public class MultiInstanceManagerApi31UnitTest {
 
         // Try to allocate a new instance with preferNew. This should succeed and allocate a new
         // instance ID outside of the mMaxInstances range as we only consider active instances.
-        when(mActivityTask59.getSystemService(Context.ACTIVITY_SERVICE))
-                .thenReturn(mActivityManager);
         AllocatedIdInfo instanceIdInfo =
                 mMultiInstanceManager.allocInstanceId(
                         PASSED_ID_INVALID,
@@ -618,16 +683,17 @@ public class MultiInstanceManagerApi31UnitTest {
         removeTaskOnRecentsScreen(mActivityTask58);
 
         // New instantiation picks up the most recently used one.
-        MultiInstancePersistentStore.writeLastAccessedTime(1);
+        ChromeMultiInstancePersistentStore.writeLastAccessedTime(1);
         // These two writes can often use the same timestamp, and cause the result to be random.
         // Wait for the next millisecond to guarantee this doesn't happen.
         mFakeTimeTestRule.advanceMillis(1);
-        MultiInstancePersistentStore.writeLastAccessedTime(2); // Accessed most recently.
+        ChromeMultiInstancePersistentStore.writeLastAccessedTime(2); // Accessed most recently.
 
         assertEquals(2, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask59));
         removeTaskOnRecentsScreen(mActivityTask59);
 
-        MultiInstancePersistentStore.writeLastAccessedTime(1); // instance ID 1 is now the MRU.
+        ChromeMultiInstancePersistentStore.writeLastAccessedTime(
+                1); // instance ID 1 is now the MRU.
         assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask60));
     }
 
@@ -643,7 +709,79 @@ public class MultiInstanceManagerApi31UnitTest {
         mFakeTimeTestRule.advanceMillis(MultiInstanceManagerApi31.SIX_MONTHS_MS + 5000000);
         // Closing the two other instances that are not managing the current activity.
         assertEquals(1, mMultiInstanceManager.getInstanceInfo(PersistedInstanceType.ANY).size());
-        verify(mMultiInstanceManager, times(2))
+        verify(mMultiInstanceManager, times(1))
+                .closeWindows(
+                        mIntegerListCaptor.capture(),
+                        eq(CloseWindowAppSource.RETENTION_PERIOD_EXPIRATION));
+        List<List<Integer>> capturedLists = mIntegerListCaptor.getAllValues();
+        assertEquals(1, capturedLists.size());
+        assertEquals(2, capturedLists.get(0).size());
+    }
+
+    @Test
+    public void testRemoveInvalidInstanceData_doesNotCloseCurrentInstanceEvenIfExpired() {
+        // Setup current activity and instance.
+        assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mCurrentActivity));
+        mMultiInstanceManager.initialize(0, TASK_ID_56, SupportedProfileType.MIXED);
+
+        // Advance time by over six months.
+        mFakeTimeTestRule.advanceMillis(MultiInstanceManagerApi31.SIX_MONTHS_MS + 1000);
+
+        // Instance 0 is the current instance, it should NOT be closed.
+        assertEquals(1, mMultiInstanceManager.getInstanceInfo(PersistedInstanceType.ANY).size());
+        verify(mMultiInstanceManager, never())
+                .closeWindows(any(), eq(CloseWindowAppSource.RETENTION_PERIOD_EXPIRATION));
+    }
+
+    @Test
+    public void testRemoveInvalidInstanceData_closesExpiredInactiveInstance() {
+        // Setup current activity and instance.
+        assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mCurrentActivity));
+        mMultiInstanceManager.initialize(0, TASK_ID_56, SupportedProfileType.MIXED);
+
+        // Setup another instance and make it inactive.
+        assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask57));
+        removeTaskOnRecentsScreen(mActivityTask57);
+
+        // Advance time by over six months.
+        mFakeTimeTestRule.advanceMillis(MultiInstanceManagerApi31.SIX_MONTHS_MS + 1000);
+
+        // Instance 1 is expired and inactive, it should be closed.
+        // Instance 0 is expired but current, it should not be closed.
+        assertEquals(1, mMultiInstanceManager.getInstanceInfo(PersistedInstanceType.ANY).size());
+        assertEquals(
+                0,
+                mMultiInstanceManager.getInstanceInfo(PersistedInstanceType.ANY).get(0).instanceId);
+        verify(mMultiInstanceManager, times(1))
+                .closeWindows(any(), eq(CloseWindowAppSource.RETENTION_PERIOD_EXPIRATION));
+    }
+
+    @Test
+    public void testAllocInstanceId_cleansUpExpiredInstanceBeforeAllocation() {
+        // Setup an existing instance.
+        assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask56));
+        mMultiInstanceManager.initialize(0, TASK_ID_56, SupportedProfileType.MIXED);
+
+        // Simulate activity destruction and task removal (inactive instance).
+        removeTaskOnRecentsScreen(mActivityTask56);
+
+        // Advance time by over six months.
+        mFakeTimeTestRule.advanceMillis(MultiInstanceManagerApi31.SIX_MONTHS_MS + 1000);
+
+        // Now allocate a new instance for a new activity.
+        // The old instance 0 should be cleaned up because it is expired and not the current
+        // activity.
+        // Then ID 0 should be re-allocated as a NEW instance.
+        AllocatedIdInfo info =
+                mMultiInstanceManager.allocInstanceId(
+                        PASSED_ID_INVALID,
+                        TASK_ID_57,
+                        /* preferNew= */ false,
+                        /* isIncognitoIntent= */ false);
+
+        assertEquals(0, info.instanceId);
+        assertEquals(InstanceAllocationType.NEW_INSTANCE_NEW_TASK, info.allocationType);
+        verify(mMultiInstanceManager, times(1))
                 .closeWindows(any(), eq(CloseWindowAppSource.RETENTION_PERIOD_EXPIRATION));
     }
 
@@ -675,11 +813,11 @@ public class MultiInstanceManagerApi31UnitTest {
         assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask56));
         assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask57));
         assertEquals(2, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask58));
-        MultiInstancePersistentStore.writeTabCount(
+        ChromeMultiInstancePersistentStore.writeTabCount(
                 0, /* normalTabCount= */ 0, /* incognitoTabCount= */ 1);
-        MultiInstancePersistentStore.writeTabCount(
+        ChromeMultiInstancePersistentStore.writeTabCount(
                 1, /* normalTabCount= */ 0, /* incognitoTabCount= */ 1);
-        MultiInstancePersistentStore.writeTabCount(
+        ChromeMultiInstancePersistentStore.writeTabCount(
                 2, /* normalTabCount= */ 0, /* incognitoTabCount= */ 1);
         mMultiInstanceManager.setAdjacentInstance(mActivityTask57);
 
@@ -728,9 +866,9 @@ public class MultiInstanceManagerApi31UnitTest {
         List<InstanceInfo> instanceInfoList =
                 mMultiInstanceManager.getInstanceInfo(PersistedInstanceType.ANY);
         assertEquals(2, instanceInfoList.size());
-        assertTrue(MultiInstancePersistentStore.readMarkedForDeletion(/* instanceId= */ 1));
-        assertFalse(MultiInstancePersistentStore.readMarkedForDeletion(/* instanceId= */ 0));
-        assertFalse(MultiInstancePersistentStore.readMarkedForDeletion(/* instanceId= */ 2));
+        assertTrue(ChromeMultiInstancePersistentStore.readMarkedForDeletion(/* instanceId= */ 1));
+        assertFalse(ChromeMultiInstancePersistentStore.readMarkedForDeletion(/* instanceId= */ 0));
+        assertFalse(ChromeMultiInstancePersistentStore.readMarkedForDeletion(/* instanceId= */ 2));
     }
 
     @Test
@@ -774,7 +912,7 @@ public class MultiInstanceManagerApi31UnitTest {
         IncognitoUtils.setShouldOpenIncognitoAsWindowForTesting(true);
         assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask56));
         assertEquals(1, allocInstanceIndex(1, mActivityTask57));
-        MultiInstancePersistentStore.writeProfileType(1, SupportedProfileType.OFF_THE_RECORD);
+        ChromeMultiInstancePersistentStore.writeProfileType(1, SupportedProfileType.OFF_THE_RECORD);
 
         // Make instance1 inactive, but still usable.
         removeTaskOnRecentsScreen(mActivityTask57);
@@ -811,8 +949,8 @@ public class MultiInstanceManagerApi31UnitTest {
         assertEquals(3, mMultiInstanceManager.getInstanceInfo(PersistedInstanceType.ACTIVE).size());
 
         // Trigger a soft closure for instance ID 1.
-        when(mActivityTask57.isFinishing()).thenReturn(true);
-        long initialTime = MultiInstancePersistentStore.readClosureTime(/* instanceId= */ 1);
+        mActivityTask57.finish();
+        long initialTime = ChromeMultiInstancePersistentStore.readClosureTime(/* instanceId= */ 1);
         mFakeTimeTestRule.advanceMillis(100);
         mMultiInstanceManager.closeWindows(
                 Collections.singletonList(1), CloseWindowAppSource.WINDOW_MANAGER);
@@ -821,28 +959,30 @@ public class MultiInstanceManagerApi31UnitTest {
         assertEquals(2, mMultiInstanceManager.getInstanceInfo(PersistedInstanceType.ANY).size());
 
         // Verify that closure time is updated.
-        assertTrue(MultiInstancePersistentStore.readClosureTime(/* instanceId= */ 1) > initialTime);
+        assertTrue(
+                ChromeMultiInstancePersistentStore.readClosureTime(/* instanceId= */ 1)
+                        > initialTime);
 
         // Verify #onInstancesClosed is invoked.
-        ArgumentCaptor<List<InstanceInfo>> captor = ArgumentCaptor.forClass(List.class);
-        verify(mRecentlyClosedTracker).onInstancesClosed(captor.capture(), eq(false));
+        verify(mRecentlyClosedTracker)
+                .onInstancesClosed(mInstanceInfoListCaptor.capture(), eq(false));
 
         // Verify the captured InstanceInfo.
-        List<InstanceInfo> closedInstanceInfo = captor.getValue();
+        List<InstanceInfo> closedInstanceInfo = mInstanceInfoListCaptor.getValue();
         assertEquals("There should be exactly 1 InstanceInfo.", 1, closedInstanceInfo.size());
         assertEquals("Instance ID should be 1.", 1, closedInstanceInfo.get(0).instanceId);
 
         // Verify the instance is correctly marked for deletion.
-        assertTrue(MultiInstancePersistentStore.readMarkedForDeletion(/* instanceId= */ 1));
-        assertFalse(MultiInstancePersistentStore.readMarkedForDeletion(/* instanceId= */ 0));
-        assertFalse(MultiInstancePersistentStore.readMarkedForDeletion(/* instanceId= */ 2));
+        assertTrue(ChromeMultiInstancePersistentStore.readMarkedForDeletion(/* instanceId= */ 1));
+        assertFalse(ChromeMultiInstancePersistentStore.readMarkedForDeletion(/* instanceId= */ 0));
+        assertFalse(ChromeMultiInstancePersistentStore.readMarkedForDeletion(/* instanceId= */ 2));
 
         // Subsequent restoration should update `markedForDeletion` instance state.
         mMultiInstanceManager.openWindow(1, NewWindowAppSource.WINDOW_MANAGER);
         List<InstanceInfo> instanceInfoList =
                 mMultiInstanceManager.getInstanceInfo(PersistedInstanceType.ANY);
         assertEquals(3, instanceInfoList.size());
-        assertFalse(MultiInstancePersistentStore.readMarkedForDeletion(/* instanceId= */ 1));
+        assertFalse(ChromeMultiInstancePersistentStore.readMarkedForDeletion(/* instanceId= */ 1));
     }
 
     @Test
@@ -850,7 +990,7 @@ public class MultiInstanceManagerApi31UnitTest {
         assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask56));
         assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask57));
         assertEquals(2, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask58));
-        MultiInstancePersistentStore.writeTabCount(
+        ChromeMultiInstancePersistentStore.writeTabCount(
                 2, /* normalTabCount= */ 0, /* incognitoTabCount= */ 1);
 
         assertEquals(3, mMultiInstanceManager.getInstanceInfo(PersistedInstanceType.ANY).size());
@@ -871,9 +1011,9 @@ public class MultiInstanceManagerApi31UnitTest {
     public void testCloseWindows_OnInstancesClosedNotInvoked_WindowContainsOnlyOneNtp() {
         assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask56));
         assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask57));
-        MultiInstancePersistentStore.writeTabCount(
+        ChromeMultiInstancePersistentStore.writeTabCount(
                 1, /* normalTabCount= */ 1, /* incognitoTabCount= */ 0);
-        MultiInstancePersistentStore.writeActiveTabUrl(1, "chrome-native://newtab/");
+        ChromeMultiInstancePersistentStore.writeActiveTabUrl(1, "chrome-native://newtab/");
 
         assertEquals(2, mMultiInstanceManager.getInstanceInfo(PersistedInstanceType.ANY).size());
 
@@ -889,18 +1029,92 @@ public class MultiInstanceManagerApi31UnitTest {
     }
 
     @Test
+    @EnableFeatures(ChromeFeatureList.ON_STARTUP_WINDOW_POLICY)
+    public void testCloseWindows_KeyboardShortcut_StartupWindowPolicyEnabled() {
+        DeviceInfo.setIsDesktopForTesting(true);
+        assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask56));
+        assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask57));
+
+        // Soft closing an instance via keyboard shortcut when the startup window policy is enabled
+        // does not permanently delete persisted state for the entry and marks the instance for
+        // deletion.
+        mMultiInstanceManager.closeWindows(
+                Collections.singletonList(1), CloseWindowAppSource.KEYBOARD_SHORTCUT);
+        List<InstanceInfo> instanceInfoList =
+                mMultiInstanceManager.getInstanceInfo(PersistedInstanceType.ANY);
+        assertEquals(1, instanceInfoList.size());
+        assertTrue(ChromeMultiInstancePersistentStore.readMarkedForDeletion(1));
+        assertFalse(ChromeMultiInstancePersistentStore.readMarkedForDeletion(0));
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.ON_STARTUP_WINDOW_POLICY)
+    public void testCloseWindows_KeyboardShortcut_StartupWindowPolicyDisabled() {
+        DeviceInfo.setIsDesktopForTesting(true);
+        assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask56));
+        assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask57));
+
+        // Soft closing an instance via keyboard shortcut when the startup window policy is disabled
+        // does not permanently delete persisted state for the entry and does not mark the instance
+        // for deletion.
+        mMultiInstanceManager.closeWindows(
+                Collections.singletonList(1), CloseWindowAppSource.KEYBOARD_SHORTCUT);
+        List<InstanceInfo> instanceInfoList =
+                mMultiInstanceManager.getInstanceInfo(PersistedInstanceType.ANY);
+        assertEquals(2, instanceInfoList.size());
+        assertFalse(ChromeMultiInstancePersistentStore.readMarkedForDeletion(1));
+        assertFalse(ChromeMultiInstancePersistentStore.readMarkedForDeletion(0));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ON_STARTUP_WINDOW_POLICY)
+    public void testCloseWindows_KeyboardShortcut_StartupWindowPolicyEnabled_NonDesktop() {
+        DeviceInfo.setIsDesktopForTesting(false);
+        assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask56));
+        assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask57));
+
+        // Soft closing an instance via keyboard shortcut on a non-desktop device does not mark the
+        // instance for deletion even when the startup window policy feature is enabled.
+        mMultiInstanceManager.closeWindows(
+                Collections.singletonList(1), CloseWindowAppSource.KEYBOARD_SHORTCUT);
+        List<InstanceInfo> instanceInfoList =
+                mMultiInstanceManager.getInstanceInfo(PersistedInstanceType.ANY);
+        assertEquals(2, instanceInfoList.size());
+        assertFalse(ChromeMultiInstancePersistentStore.readMarkedForDeletion(1));
+        assertFalse(ChromeMultiInstancePersistentStore.readMarkedForDeletion(0));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ON_STARTUP_WINDOW_POLICY)
+    public void testCloseWindows_Menu_StartupWindowPolicyEnabled() {
+        DeviceInfo.setIsDesktopForTesting(true);
+        assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask56));
+        assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask57));
+
+        // Soft closing an instance via menu option when the startup window policy is enabled does
+        // not permanently delete persisted state for the entry and marks the instance for
+        // deletion.
+        mMultiInstanceManager.closeWindows(Collections.singletonList(1), CloseWindowAppSource.MENU);
+        List<InstanceInfo> instanceInfoList =
+                mMultiInstanceManager.getInstanceInfo(PersistedInstanceType.ANY);
+        assertEquals(1, instanceInfoList.size());
+        assertTrue(ChromeMultiInstancePersistentStore.readMarkedForDeletion(1));
+        assertFalse(ChromeMultiInstancePersistentStore.readMarkedForDeletion(0));
+    }
+
+    @Test
     public void testCloseAllWindows_markedForDeletion() {
         MultiWindowUtils.setMaxInstancesForTesting(5);
 
         // Setup 3 instances.
         assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mCurrentActivity));
         mMultiInstanceManager.initialize(
-                /* instanceId= */ 0,
-                /* taskId= */ TASK_ID_56,
-                SupportedProfileType.MIXED,
-                /* host= */ mUnownedUserDataHost);
+                /* instanceId= */ 0, /* taskId= */ TASK_ID_56, SupportedProfileType.MIXED);
         assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask57));
         assertEquals(2, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask58));
+
+        // Setup AppTask's for all three activities.
+        setupActivityManagerAppTasks(mCurrentActivity, mActivityTask57, mActivityTask58);
 
         // Verify that there are 3 active instances initially.
         assertEquals(3, mMultiInstanceManager.getInstanceInfo(PersistedInstanceType.ACTIVE).size());
@@ -911,23 +1125,132 @@ public class MultiInstanceManagerApi31UnitTest {
         destroyActivity(mActivityTask57);
         destroyActivity(mActivityTask58);
 
-        // Verify that the current activity is finished last.
-        InOrder inOrderVerifier = inOrder(mCurrentActivity, mActivityTask57, mActivityTask58);
-        inOrderVerifier.verify(mActivityTask57).finishAndRemoveTask();
-        inOrderVerifier.verify(mActivityTask58).finishAndRemoveTask();
-        inOrderVerifier.verify(mCurrentActivity).finishAndRemoveTask();
+        // Verify that all three activities are finished in order, with mCurrentActivity last.
+        assertEquals(
+                List.of(mActivityTask57, mActivityTask58, mCurrentActivity), mFinishedActivities);
+        assertTrue(mActivityTask57.isFinishing());
+        assertTrue(mActivityTask58.isFinishing());
+        assertTrue(mCurrentActivity.isFinishing());
 
         // Verify that we have persisted state for all 3 instances, that are now marked for
         // deletion and considered unusable.
         List<InstanceInfo> instances =
                 mMultiInstanceManager.getInstanceInfo(PersistedInstanceType.ANY);
         assertEquals(0, instances.size());
-        assertTrue(MultiInstancePersistentStore.readMarkedForDeletion(/* instanceId= */ 0));
-        assertTrue(MultiInstancePersistentStore.readMarkedForDeletion(/* instanceId= */ 1));
-        assertTrue(MultiInstancePersistentStore.readMarkedForDeletion(/* instanceId= */ 2));
+        assertTrue(ChromeMultiInstancePersistentStore.readMarkedForDeletion(/* instanceId= */ 0));
+        assertTrue(ChromeMultiInstancePersistentStore.readMarkedForDeletion(/* instanceId= */ 1));
+        assertTrue(ChromeMultiInstancePersistentStore.readMarkedForDeletion(/* instanceId= */ 2));
 
         // Verify that subsequent id allocation uses a new id, not a persisted one marked for
         // deletion.
+        var multiInstanceManager = createTestMultiInstanceManager(mActivityTask59);
+        var allocatedIdInfo =
+                multiInstanceManager.allocInstanceId(
+                        /* windowId= */ -1,
+                        TASK_ID_59,
+                        /* preferNew= */ false,
+                        /* isIncognitoIntent= */ false);
+        assertEquals(3, allocatedIdInfo.instanceId);
+    }
+
+    @Test
+    public void testCloseAllWindows_activityNotAliveInLiveTask() {
+        MultiWindowUtils.setMaxInstancesForTesting(5);
+
+        // Setup 3 instances.
+        assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mCurrentActivity));
+        mMultiInstanceManager.initialize(
+                /* instanceId= */ 0, /* taskId= */ TASK_ID_56, SupportedProfileType.MIXED);
+        assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask57));
+        assertEquals(2, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask58));
+
+        // Setup AppTask's for all three activities.
+        List<AppTask> appTasks =
+                setupActivityManagerAppTasks(mCurrentActivity, mActivityTask57, mActivityTask58);
+
+        // Verify that there are 3 active instances initially.
+        assertEquals(3, mMultiInstanceManager.getInstanceInfo(PersistedInstanceType.ACTIVE).size());
+
+        // Simulate destruction of activities prior to closing windows, so that AppTask fallback is
+        // used. mCurrentActivity cannot be destroyed before calling closeWindows since
+        // mMultiInstanceManager is attached to it, but we destroy the other two activities.
+        destroyActivity(mActivityTask57);
+        destroyActivity(mActivityTask58);
+
+        // Simulate closure of all windows from the window manager.
+        mMultiInstanceManager.closeWindows(List.of(0, 1, 2), CloseWindowAppSource.WINDOW_MANAGER);
+        destroyActivity(mCurrentActivity);
+
+        // Verify that the current activity is finished via activity reference while the others are
+        // finished via AppTask.
+        InOrder inOrderVerifier = inOrder(appTasks.get(1), appTasks.get(2));
+        inOrderVerifier.verify(appTasks.get(1)).finishAndRemoveTask();
+        inOrderVerifier.verify(appTasks.get(2)).finishAndRemoveTask();
+        verify(appTasks.get(0), never()).finishAndRemoveTask();
+        assertTrue(mCurrentActivity.isFinishing());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ON_STARTUP_WINDOW_POLICY)
+    public void testCloseWindows_lastActiveWindowClosed_setsSessionStartupPolicy() {
+        DeviceInfo.setIsDesktopForTesting(true);
+        // Allocate instance 0.
+        assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mActivityPool[0]));
+
+        // Close instance 0 (the only active instance).
+        mMultiInstanceManager.closeWindows(
+                Collections.singletonList(0), CloseWindowAppSource.NO_TABS_IN_WINDOW);
+
+        assertEquals(
+                SessionStartupPolicy.CREATE_NEW,
+                ChromeMultiInstancePersistentStore.readSessionStartupPolicy());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ON_STARTUP_WINDOW_POLICY)
+    public void
+            testCloseWindows_lastActiveWindowClosed_withInactiveInstancesInList_setsSessionStartupPolicy() {
+        DeviceInfo.setIsDesktopForTesting(true);
+        // Allocate instance 0 (active) and instance 1.
+        assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mActivityPool[0]));
+        assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mActivityPool[1]));
+
+        // Simulate closing instance 1 from recents (instance 1 is now inactive).
+        removeTaskOnRecentsScreen(mActivityPool[1]);
+
+        // Close list containing active instance 0 and inactive instance 1.
+        mMultiInstanceManager.closeWindows(
+                Arrays.asList(0, 1), CloseWindowAppSource.NO_TABS_IN_WINDOW);
+
+        assertEquals(
+                SessionStartupPolicy.CREATE_NEW,
+                ChromeMultiInstancePersistentStore.readSessionStartupPolicy());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ALLOC_INSTANCE_ID_INCREASED_DEFAULT_RANGE)
+    public void testAllocInstanceId_maxInstanceLimitWindowCountMarkedForDeletion() {
+        MultiWindowUtils.setMaxInstancesForTesting(3);
+
+        // Setup 3 instances.
+        assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mCurrentActivity));
+        mMultiInstanceManager.initialize(
+                /* instanceId= */ 0, /* taskId= */ TASK_ID_56, SupportedProfileType.MIXED);
+        assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask57));
+        assertEquals(2, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask58));
+
+        // Simulate closure of all windows from the window manager.
+        mMultiInstanceManager.closeWindows(List.of(0, 1, 2), CloseWindowAppSource.WINDOW_MANAGER);
+        destroyActivity(mCurrentActivity);
+        destroyActivity(mActivityTask57);
+        destroyActivity(mActivityTask58);
+
+        // Verify that they are marked for deletion.
+        assertTrue(ChromeMultiInstancePersistentStore.readMarkedForDeletion(/* instanceId= */ 0));
+        assertTrue(ChromeMultiInstancePersistentStore.readMarkedForDeletion(/* instanceId= */ 1));
+        assertTrue(ChromeMultiInstancePersistentStore.readMarkedForDeletion(/* instanceId= */ 2));
+
+        // Allocating a new instance should now loop past the limit and allocate a new ID (3).
         var multiInstanceManager = createTestMultiInstanceManager(mActivityTask59);
         var allocatedIdInfo =
                 multiInstanceManager.allocInstanceId(
@@ -946,20 +1269,20 @@ public class MultiInstanceManagerApi31UnitTest {
 
         // Instance 0: Active, Regular
         assertEquals(0, allocInstanceIndex(0, mTabbedActivityPool[0]));
-        MultiInstancePersistentStore.writeProfileType(0, SupportedProfileType.REGULAR);
+        ChromeMultiInstancePersistentStore.writeProfileType(0, SupportedProfileType.REGULAR);
 
         // Instance 1: Active, Incognito
         assertEquals(1, allocInstanceIndex(1, mTabbedActivityPool[1]));
-        MultiInstancePersistentStore.writeProfileType(1, SupportedProfileType.OFF_THE_RECORD);
+        ChromeMultiInstancePersistentStore.writeProfileType(1, SupportedProfileType.OFF_THE_RECORD);
 
         // Instance 2: Inactive, Regular
         assertEquals(2, allocInstanceIndex(2, mTabbedActivityPool[2]));
-        MultiInstancePersistentStore.writeProfileType(2, SupportedProfileType.REGULAR);
+        ChromeMultiInstancePersistentStore.writeProfileType(2, SupportedProfileType.REGULAR);
         removeTaskOnRecentsScreen(mTabbedActivityPool[2]);
 
         // Instance 3: Inactive, Incognito
         assertEquals(3, allocInstanceIndex(3, mTabbedActivityPool[3]));
-        MultiInstancePersistentStore.writeProfileType(3, SupportedProfileType.OFF_THE_RECORD);
+        ChromeMultiInstancePersistentStore.writeProfileType(3, SupportedProfileType.OFF_THE_RECORD);
         removeTaskOnRecentsScreen(mTabbedActivityPool[3]);
 
         // Test PersistedInstanceType.ANY
@@ -1027,12 +1350,45 @@ public class MultiInstanceManagerApi31UnitTest {
     }
 
     @Test
+    public void testGetInstanceInfo_closesInactiveInstancesExceedingLimit() {
+        // Setup 30 inactive instances with distinct lastAccessedTimes.
+        // MAX_INACTIVE_INSTANCE_COUNT is 25.
+        // Use instance IDs from 100 to 129 to avoid conflict with existing test setup IDs.
+        for (int i = 0; i < 30; i++) {
+            int instanceId = i + 100;
+            MultiWindowTestUtils.createInstance(
+                    instanceId, "https://url" + instanceId + ".com", 1, INVALID_TASK_ID);
+            // Advance time to ensure each instance has a different lastAccessedTime.
+            mFakeTimeTestRule.advanceMillis(1);
+        }
+
+        // Trigger cleanup by calling getInstanceInfo.
+        mMultiInstanceManager.getInstanceInfo(PersistedInstanceType.ANY);
+
+        // Verify closeWindows was called with the inactive instances exceeding the limit.
+        verify(mMultiInstanceManager)
+                .closeWindows(
+                        mIntegerListCaptor.capture(),
+                        eq(CloseWindowAppSource.RECENTLY_CLOSED_LIMIT_EXCEEDED));
+
+        List<Integer> closedInstances = mIntegerListCaptor.getValue();
+        // Since we have 30 inactive instances and the limit is 25, 5 should be closed.
+        assertEquals("Should have closed 5 instances", 5, closedInstances.size());
+
+        // The first 5 instances (100-104) are the oldest and should have been closed.
+        for (int i = 0; i < 5; i++) {
+            assertTrue(
+                    "Instance " + (i + 100) + " should be among closed instances.",
+                    closedInstances.contains(i + 100));
+        }
+    }
+
+    @Test
     public void testCurrentInstanceId() {
         // Ensure the single instance at non-zero position is handled okay.
         int expected = 2;
         assertEquals(expected, allocInstanceIndex(expected, mActivityTask56));
-        mMultiInstanceManager.initialize(
-                expected, TASK_ID_56, SupportedProfileType.MIXED, /* host= */ mUnownedUserDataHost);
+        mMultiInstanceManager.initialize(expected, TASK_ID_56, SupportedProfileType.MIXED);
         int id = mMultiInstanceManager.getCurrentInstanceId();
         assertEquals("Current instanceId is not as expected", expected, id);
     }
@@ -1065,90 +1421,86 @@ public class MultiInstanceManagerApi31UnitTest {
                         mActivityLifecycleDispatcher,
                         mModalDialogManagerSupplier,
                         mMenuOrKeyboardActionController,
-                        mDesktopWindowStateManagerSupplier,
-                        mTabReparentingDelegate);
-        multiInstanceManager.initialize(
-                INSTANCE_ID_1,
-                TASK_ID_57,
-                SupportedProfileType.MIXED,
-                /* host= */ mUnownedUserDataHost);
+                        mDesktopWindowStateManagerSupplier);
+        multiInstanceManager.initialize(INSTANCE_ID_1, TASK_ID_57, SupportedProfileType.MIXED);
         TabModelObserver tabModelObserver = multiInstanceManager.getTabModelObserverForTesting();
 
         when(mTabModelSelector.isTabStateInitialized()).thenReturn(true);
 
         final String customTitle = "My Custom Title";
-        MultiInstancePersistentStore.writeCustomTitle(INSTANCE_ID_1, customTitle);
+        ChromeMultiInstancePersistentStore.writeCustomTitle(INSTANCE_ID_1, customTitle);
 
         triggerSelectTab(tabModelObserver, mTab1);
         assertFalse(
                 "Normal tab should be selected",
-                MultiInstancePersistentStore.readIncognitoSelected(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readIncognitoSelected(INSTANCE_ID_1));
         assertEquals(
                 "Title should be from the active normal tab",
                 TITLE1,
-                MultiInstancePersistentStore.readActiveTabTitle(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readActiveTabTitle(INSTANCE_ID_1));
         assertEquals(
                 "URL should be from the active normal tab",
                 URL1.getSpec(),
-                MultiInstancePersistentStore.readActiveTabUrl(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readActiveTabUrl(INSTANCE_ID_1));
 
         // Update url/title as a new normal tab is selected.
         triggerSelectTab(tabModelObserver, mTab2);
         assertFalse(
                 "Normal tab should be selected",
-                MultiInstancePersistentStore.readIncognitoSelected(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readIncognitoSelected(INSTANCE_ID_1));
         assertEquals(
                 "Title should be from the active normal tab",
                 TITLE2,
-                MultiInstancePersistentStore.readActiveTabTitle(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readActiveTabTitle(INSTANCE_ID_1));
         assertEquals(
                 "URL should be from the active normal tab",
                 URL2.getSpec(),
-                MultiInstancePersistentStore.readActiveTabUrl(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readActiveTabUrl(INSTANCE_ID_1));
 
         // Incognito tab doesn't affect url/title when selected.
         triggerSelectTab(tabModelObserver, mTab3);
         assertTrue(
                 "Incognito tab should be selected",
-                MultiInstancePersistentStore.readIncognitoSelected(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readIncognitoSelected(INSTANCE_ID_1));
         assertEquals(
                 "Title should be from the active normal tab",
                 TITLE2,
-                MultiInstancePersistentStore.readActiveTabTitle(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readActiveTabTitle(INSTANCE_ID_1));
         assertEquals(
                 "URL should be from the active normal tab",
                 URL2.getSpec(),
-                MultiInstancePersistentStore.readActiveTabUrl(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readActiveTabUrl(INSTANCE_ID_1));
 
         // Nulled-tab doesn't affect url/title either.
         triggerSelectTab(tabModelObserver, null);
         assertTrue(
                 "Incognito tab should be selected",
-                MultiInstancePersistentStore.readIncognitoSelected(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readIncognitoSelected(INSTANCE_ID_1));
         assertEquals(
                 "Null tab should not affect the title",
                 TITLE2,
-                MultiInstancePersistentStore.readActiveTabTitle(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readActiveTabTitle(INSTANCE_ID_1));
         assertEquals(
                 "Null tab should not affect the URL",
                 URL2.getSpec(),
-                MultiInstancePersistentStore.readActiveTabUrl(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readActiveTabUrl(INSTANCE_ID_1));
         assertEquals(
                 "Custom title should not change when tab changes.",
                 customTitle,
-                MultiInstancePersistentStore.readCustomTitle(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readCustomTitle(INSTANCE_ID_1));
     }
 
     @Test
     public void testRenameInstanceUpdatesCustomTitle() {
         final String newTitle = "My Renamed Window";
         final int instanceId = 2;
+        ChromeMultiInstancePersistentStore.writeLastAccessedTime(instanceId);
         mMultiInstanceManager.renameInstance(instanceId, newTitle);
 
         assertEquals(
                 "Custom title should be updated in SharedPreferences.",
                 newTitle,
-                MultiInstancePersistentStore.readCustomTitle(instanceId));
+                ChromeMultiInstancePersistentStore.readCustomTitle(instanceId));
     }
 
     @Test
@@ -1174,13 +1526,8 @@ public class MultiInstanceManagerApi31UnitTest {
                         mActivityLifecycleDispatcher,
                         mModalDialogManagerSupplier,
                         mMenuOrKeyboardActionController,
-                        mDesktopWindowStateManagerSupplier,
-                        mTabReparentingDelegate);
-        multiInstanceManager.initialize(
-                INSTANCE_ID_1,
-                TASK_ID_57,
-                SupportedProfileType.MIXED,
-                /* host= */ mUnownedUserDataHost);
+                        mDesktopWindowStateManagerSupplier);
+        multiInstanceManager.initialize(INSTANCE_ID_1, TASK_ID_57, SupportedProfileType.MIXED);
         TabModelObserver tabModelObserver = multiInstanceManager.getTabModelObserverForTesting();
 
         when(mTab1.isIncognito()).thenReturn(false);
@@ -1195,61 +1542,61 @@ public class MultiInstanceManagerApi31UnitTest {
         assertEquals(
                 normalTabMessage,
                 1,
-                MultiInstancePersistentStore.readNormalTabCount(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readNormalTabCount(INSTANCE_ID_1));
         assertEquals(
                 incognitoTabMessage,
                 0,
-                MultiInstancePersistentStore.readIncognitoTabCount(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readIncognitoTabCount(INSTANCE_ID_1));
 
         triggerAddTab(tabModelObserver, mTab2); // normal tab added
         assertEquals(
                 normalTabMessage,
                 2,
-                MultiInstancePersistentStore.readNormalTabCount(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readNormalTabCount(INSTANCE_ID_1));
         assertEquals(
                 incognitoTabMessage,
                 0,
-                MultiInstancePersistentStore.readIncognitoTabCount(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readIncognitoTabCount(INSTANCE_ID_1));
 
         triggerAddTab(tabModelObserver, mTab3); // incognito tab added
         assertEquals(
                 normalTabMessage,
                 2,
-                MultiInstancePersistentStore.readNormalTabCount(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readNormalTabCount(INSTANCE_ID_1));
         assertEquals(
                 incognitoTabMessage,
                 1,
-                MultiInstancePersistentStore.readIncognitoTabCount(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readIncognitoTabCount(INSTANCE_ID_1));
 
         triggerOnFinishingTabClosure(tabModelObserver, mTab1);
         assertEquals(
                 normalTabMessage,
                 1,
-                MultiInstancePersistentStore.readNormalTabCount(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readNormalTabCount(INSTANCE_ID_1));
         assertEquals(
                 incognitoTabMessage,
                 1,
-                MultiInstancePersistentStore.readIncognitoTabCount(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readIncognitoTabCount(INSTANCE_ID_1));
 
         triggerTabRemoved(tabModelObserver, mTab3);
         assertEquals(
                 normalTabMessage,
                 1,
-                MultiInstancePersistentStore.readNormalTabCount(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readNormalTabCount(INSTANCE_ID_1));
         assertEquals(
                 incognitoTabMessage,
                 0,
-                MultiInstancePersistentStore.readIncognitoTabCount(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readIncognitoTabCount(INSTANCE_ID_1));
 
         triggerTabRemoved(tabModelObserver, mTab2);
         assertEquals(
                 normalTabMessage,
                 0,
-                MultiInstancePersistentStore.readNormalTabCount(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readNormalTabCount(INSTANCE_ID_1));
         assertEquals(
                 incognitoTabMessage,
                 0,
-                MultiInstancePersistentStore.readIncognitoTabCount(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readIncognitoTabCount(INSTANCE_ID_1));
     }
 
     @Test
@@ -1282,13 +1629,8 @@ public class MultiInstanceManagerApi31UnitTest {
                         mActivityLifecycleDispatcher,
                         mModalDialogManagerSupplier,
                         mMenuOrKeyboardActionController,
-                        mDesktopWindowStateManagerSupplier,
-                        mTabReparentingDelegate);
-        multiInstanceManager.initialize(
-                INSTANCE_ID_1,
-                TASK_ID_57,
-                SupportedProfileType.MIXED,
-                /* host= */ mUnownedUserDataHost);
+                        mDesktopWindowStateManagerSupplier);
+        multiInstanceManager.initialize(INSTANCE_ID_1, TASK_ID_57, SupportedProfileType.MIXED);
         TabModelObserver tabModelObserver = multiInstanceManager.getTabModelObserverForTesting();
 
         when(mTabModelSelector.isTabStateInitialized()).thenReturn(true);
@@ -1298,52 +1640,56 @@ public class MultiInstanceManagerApi31UnitTest {
         assertEquals(
                 "Title should be from the active normal tab",
                 TITLE1,
-                MultiInstancePersistentStore.readActiveTabTitle(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readActiveTabTitle(INSTANCE_ID_1));
         assertEquals(
                 "URL should be from the active normal tab",
                 URL1.getSpec(),
-                MultiInstancePersistentStore.readActiveTabUrl(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readActiveTabUrl(INSTANCE_ID_1));
 
         triggerAddTab(tabModelObserver, mTab2);
         triggerSelectTab(tabModelObserver, mTab2);
         assertEquals(
                 "Title should be from the active normal tab",
                 TITLE2,
-                MultiInstancePersistentStore.readActiveTabTitle(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readActiveTabTitle(INSTANCE_ID_1));
         assertEquals(
                 "URL should be from the active normal tab",
                 URL2.getSpec(),
-                MultiInstancePersistentStore.readActiveTabUrl(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readActiveTabUrl(INSTANCE_ID_1));
 
         triggerOnFinishingTabClosure(tabModelObserver, mTab1);
         triggerTabRemoved(tabModelObserver, mTab2);
         assertEquals(
                 "Tab count should be zero",
                 0,
-                MultiInstancePersistentStore.readNormalTabCount(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readNormalTabCount(INSTANCE_ID_1));
         assertTrue(
                 "Title was not cleared",
-                TextUtils.isEmpty(MultiInstancePersistentStore.readActiveTabTitle(INSTANCE_ID_1)));
+                TextUtils.isEmpty(
+                        ChromeMultiInstancePersistentStore.readActiveTabTitle(INSTANCE_ID_1)));
         assertTrue(
                 "URL was not cleared",
-                TextUtils.isEmpty(MultiInstancePersistentStore.readActiveTabUrl(INSTANCE_ID_1)));
+                TextUtils.isEmpty(
+                        ChromeMultiInstancePersistentStore.readActiveTabUrl(INSTANCE_ID_1)));
     }
 
     @Test
     public void testRemoveInstanceInfo() {
         int index = 1;
-        MultiInstancePersistentStore.writeActiveTabUrl(index, /* url= */ "url");
-        MultiInstancePersistentStore.writeActiveTabTitle(index, /* title= */ "title");
-        MultiInstancePersistentStore.writeCustomTitle(index, /* title= */ "title");
-        MultiInstancePersistentStore.writeTabCount(
+        ChromeMultiInstancePersistentStore.writeLastAccessedTime(index);
+        ChromeMultiInstancePersistentStore.writeActiveTabUrl(index, /* url= */ "url");
+        ChromeMultiInstancePersistentStore.writeActiveTabTitle(index, /* title= */ "title");
+        ChromeMultiInstancePersistentStore.writeCustomTitle(index, /* title= */ "title");
+        ChromeMultiInstancePersistentStore.writeTabCount(
                 index, /* normalTabCount= */ 1, /* incognitoTabCount= */ 1);
-        MultiInstancePersistentStore.writeTabCountForRelaunchSync(index, /* tabCount= */ 2);
-        MultiInstancePersistentStore.writeIncognitoSelected(index, /* incognitoSelected= */ true);
-        MultiInstancePersistentStore.writeLastAccessedTime(index);
-        MultiInstancePersistentStore.writeClosureTime(index);
-        MultiInstancePersistentStore.writeProfileType(
+        ChromeMultiInstancePersistentStore.writeTabCountForRelaunch(index, /* tabCount= */ 2);
+        ChromeMultiInstancePersistentStore.writeIncognitoSelected(
+                index, /* incognitoSelected= */ true);
+        ChromeMultiInstancePersistentStore.writeClosureTime(index);
+        ChromeMultiInstancePersistentStore.writeProfileType(
                 index, /* profileType= */ SupportedProfileType.MIXED);
-        MultiInstancePersistentStore.writeMarkedForDeletion(index, /* markedForDeletion= */ true);
+        ChromeMultiInstancePersistentStore.writeMarkedForDeletion(
+                index, /* markedForDeletion= */ true);
 
         var histogramWatcher =
                 HistogramWatcher.newBuilder()
@@ -1352,47 +1698,47 @@ public class MultiInstanceManagerApi31UnitTest {
                                 CloseWindowAppSource.OTHER)
                         .build();
 
-        MultiInstanceManagerApi31.removeInstanceInfo(index, CloseWindowAppSource.OTHER);
+        MultiWindowUtils.removeInstanceInfo(index, CloseWindowAppSource.OTHER);
         histogramWatcher.assertExpected();
         assertNull(
                 "Persistent store should be updated.",
-                MultiInstancePersistentStore.readActiveTabUrl(index));
+                ChromeMultiInstancePersistentStore.readActiveTabUrl(index));
         assertNull(
                 "Persistent store should be updated.",
-                MultiInstancePersistentStore.readActiveTabTitle(index));
+                ChromeMultiInstancePersistentStore.readActiveTabTitle(index));
         assertNull(
                 "Persistent store should be updated.",
-                MultiInstancePersistentStore.readCustomTitle(index));
+                ChromeMultiInstancePersistentStore.readCustomTitle(index));
         assertEquals(
                 "Persistent store should be updated.",
                 0,
-                MultiInstancePersistentStore.readNormalTabCount(index));
+                ChromeMultiInstancePersistentStore.readNormalTabCount(index));
         assertEquals(
                 "Persistent store should be updated.",
                 0,
-                MultiInstancePersistentStore.readTabCountForRelaunch(index));
+                ChromeMultiInstancePersistentStore.readTabCountForRelaunch(index));
         assertEquals(
                 "Persistent store should be updated.",
                 0,
-                MultiInstancePersistentStore.readIncognitoTabCount(index));
+                ChromeMultiInstancePersistentStore.readIncognitoTabCount(index));
         assertFalse(
                 "Persistent store should be updated.",
-                MultiInstancePersistentStore.readIncognitoSelected(index));
+                ChromeMultiInstancePersistentStore.readIncognitoSelected(index));
         assertEquals(
                 "Persistent store should be updated.",
                 0,
-                MultiInstancePersistentStore.readLastAccessedTime(index));
+                ChromeMultiInstancePersistentStore.readLastAccessedTime(index));
         assertEquals(
                 "Persistent store should be updated.",
                 0,
-                MultiInstancePersistentStore.readClosureTime(index));
+                ChromeMultiInstancePersistentStore.readClosureTime(index));
         assertEquals(
                 "Persistent store should be updated.",
                 SupportedProfileType.UNSET,
-                MultiInstancePersistentStore.readProfileType(index));
+                ChromeMultiInstancePersistentStore.readProfileType(index));
         assertFalse(
                 "Persistent store should be updated.",
-                MultiInstancePersistentStore.readMarkedForDeletion(index));
+                ChromeMultiInstancePersistentStore.readMarkedForDeletion(index));
     }
 
     private void triggerSelectTab(TabModelObserver tabModelObserver, Tab tab) {
@@ -1448,18 +1794,18 @@ public class MultiInstanceManagerApi31UnitTest {
                                 mProfileProviderSupplier,
                                 null,
                                 null,
-                                null,
                                 mMismatchedIndicesHandler,
-                                index);
+                                index,
+                                SupportedProfileType.MIXED);
         if (pair == null) return INVALID_WINDOW_ID;
 
         int instanceId = pair.first;
         mMultiInstanceManager.createInstance(instanceId, activity);
-        MultiInstancePersistentStore.writeTaskId(instanceId, activity.getTaskId());
+        ChromeMultiInstancePersistentStore.writeTaskId(instanceId, activity.getTaskId());
 
         // Store minimal data to get the instance recognized.
-        MultiInstancePersistentStore.writeActiveTabUrl(instanceId, "url" + instanceId);
-        MultiInstancePersistentStore.writeTabCount(
+        ChromeMultiInstancePersistentStore.writeActiveTabUrl(instanceId, "url" + instanceId);
+        ChromeMultiInstancePersistentStore.writeTabCount(
                 instanceId, /* normalTabCount= */ 1, /* incognitoTabCount= */ 0);
         return instanceId;
     }
@@ -1467,7 +1813,7 @@ public class MultiInstanceManagerApi31UnitTest {
     // Assert that the given task is new, and not in the task map.
     private void assertIsNewTask(int taskId) {
         for (int i = 0; i < mMultiInstanceManager.mMaxInstances; ++i) {
-            assertNotEquals(taskId, MultiInstancePersistentStore.readTaskId(i));
+            assertNotEquals(taskId, ChromeMultiInstancePersistentStore.readTaskId(i));
         }
     }
 
@@ -1492,192 +1838,21 @@ public class MultiInstanceManagerApi31UnitTest {
         mMultiInstanceManager.mTestBuildInstancesList = true;
         // Allocate and create two instances.
         assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mCurrentActivity, true));
-        mMultiInstanceManager.initialize(
-                0, TASK_ID_56, SupportedProfileType.MIXED, /* host= */ mUnownedUserDataHost);
+        mMultiInstanceManager.initialize(0, TASK_ID_56, SupportedProfileType.MIXED);
         assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mTabbedActivityTask63, true));
         var multiInstanceManager = createTestMultiInstanceManager(mTabbedActivityTask63);
-        multiInstanceManager.initialize(
-                1, TASK_ID_63, SupportedProfileType.MIXED, /* host= */ mUnownedUserDataHost);
+        multiInstanceManager.initialize(1, TASK_ID_63, SupportedProfileType.MIXED);
         assertEquals(2, mMultiInstanceManager.getInstanceInfo(PersistedInstanceType.ANY).size());
     }
 
-    private void setupMaxInstances() {
-        mMultiInstanceManager.mTestBuildInstancesList = true;
-        // Create max instances first before asking to move a tab from one to another.
-        for (int index = 0; index < mMultiInstanceManager.mMaxInstances; ++index) {
-            assertEquals(
-                    index, allocInstanceIndex(PASSED_ID_INVALID, mTabbedActivityPool[index], true));
-        }
-        assertEquals(
-                mMultiInstanceManager.mMaxInstances,
-                mMultiInstanceManager.getInstanceInfo(PersistedInstanceType.ANY).size());
-    }
-
     @Test
-    @EnableFeatures(ChromeFeatureList.ROBUST_WINDOW_MANAGEMENT_EXPERIMENTAL)
-    public void testMoveTabsToNewWindow_validInput_opensAdjacently() {
+    public void testOpenWindow() {
         setupTwoInstances();
-        List<Tab> tabs = List.of(mTab1, mTab2);
-        FeatureOverrides.overrideParam(
-                ChromeFeatureList.ROBUST_WINDOW_MANAGEMENT_EXPERIMENTAL,
-                MultiWindowUtils.OPEN_ADJACENTLY_PARAM,
-                true);
-
-        mMultiInstanceManager.moveTabsToNewWindow(
-                tabs, /* finalizeCallback= */ null, NewWindowAppSource.KEYBOARD_SHORTCUT);
-
-        verify(mTabReparentingDelegate)
-                .reparentTabsToNewWindow(
-                        tabs,
-                        INVALID_WINDOW_ID,
-                        /* openAdjacently= */ true,
-                        /* finalizeCallback= */ null,
-                        NewWindowAppSource.KEYBOARD_SHORTCUT);
-    }
-
-    @Test
-    @EnableFeatures(ChromeFeatureList.ROBUST_WINDOW_MANAGEMENT_EXPERIMENTAL)
-    public void testMoveTabsToNewWindow_validInput_opensFullScreen() {
-        setupTwoInstances();
-        List<Tab> tabs = List.of(mTab1, mTab2);
-
-        FeatureOverrides.overrideParam(
-                ChromeFeatureList.ROBUST_WINDOW_MANAGEMENT_EXPERIMENTAL,
-                MultiWindowUtils.OPEN_ADJACENTLY_PARAM,
-                false);
-
-        mMultiInstanceManager.moveTabsToNewWindow(
-                tabs, /* finalizeCallback= */ null, NewWindowAppSource.KEYBOARD_SHORTCUT);
-
-        verify(mTabReparentingDelegate)
-                .reparentTabsToNewWindow(
-                        tabs,
-                        INVALID_WINDOW_ID,
-                        /* openAdjacently= */ false,
-                        /* finalizeCallback= */ null,
-                        NewWindowAppSource.KEYBOARD_SHORTCUT);
-    }
-
-    @Test
-    @EnableFeatures(ChromeFeatureList.ROBUST_WINDOW_MANAGEMENT_EXPERIMENTAL)
-    public void testMoveTabsToNewWindow_inMultiWindowMode_opensAdjacently() {
-        setupTwoInstances();
-        List<Tab> tabs = List.of(mTab1, mTab2);
-
-        // Fieldtrial param to not open adjacently should be ignored.
-        FeatureOverrides.overrideParam(
-                ChromeFeatureList.ROBUST_WINDOW_MANAGEMENT_EXPERIMENTAL,
-                MultiWindowUtils.OPEN_ADJACENTLY_PARAM,
-                false);
-
-        mMultiInstanceManager.moveTabsToNewWindow(
-                tabs, /* finalizeCallback= */ null, NewWindowAppSource.KEYBOARD_SHORTCUT);
-
-        verify(mTabReparentingDelegate)
-                .reparentTabsToNewWindow(
-                        tabs,
-                        INVALID_WINDOW_ID,
-                        /* openAdjacently= */ false,
-                        /* finalizeCallback= */ null,
-                        NewWindowAppSource.KEYBOARD_SHORTCUT);
-    }
-
-    @Test
-    public void testMoveTabGroupToNewWindow_validInput() {
-        setupTwoInstances();
-
-        mMultiInstanceManager.moveTabGroupToNewWindow(
-                mTabGroupMetadata, NewWindowAppSource.KEYBOARD_SHORTCUT);
-
-        verify(mTabReparentingDelegate)
-                .reparentTabGroupToNewWindow(
-                        mTabGroupMetadata,
-                        INVALID_WINDOW_ID,
-                        /* openAdjacently= */ true,
-                        NewWindowAppSource.KEYBOARD_SHORTCUT);
-    }
-
-    @Test
-    public void testMoveTabsToWindowByIdChecked_InvalidParams() {
-        List<Tab> tabs = List.of(mTab1, mTab2);
-
-        // destWindowId should have persisted instance state.
-        assertThrows(
-                AssertionError.class,
-                () ->
-                        mMultiInstanceManager.moveTabsToWindowByIdChecked(
-                                /* destWindowId= */ NONEXISTENT_INSTANCE_ID,
-                                tabs,
-                                /* destTabIndex= */ 2,
-                                /* destGroupTabId= */ TabList.INVALID_TAB_INDEX));
-
-        // destTabIndex and destGroupTabId should not both be specified when moving tabs to an
-        // existing window.
-        assertThrows(
-                AssertionError.class,
-                () ->
-                        mMultiInstanceManager.moveTabsToWindowByIdChecked(
-                                /* destWindowId= */ 1,
-                                tabs,
-                                /* destTabIndex= */ 1,
-                                /* destGroupTabId= */ 2));
-    }
-
-    @Test
-    public void testMoveTabsToWindowByIdChecked_toDestTabIndex() {
-        // Setup.
-        setupTwoInstances();
-
-        // Act.
-        List<Tab> tabs = List.of(mTab1, mTab2);
-        int destTabIndex = 0;
-        mMultiInstanceManager.moveTabsToWindowByIdChecked(
-                /* destWindowId= */ 1,
-                tabs,
-                destTabIndex,
-                /* destGroupTabId= */ TabList.INVALID_TAB_INDEX);
-
-        // Verify.
-        verify(mTabReparentingDelegate)
-                .reparentTabsToExistingWindow(
-                        eq(mTabbedActivityTask63), eq(tabs), eq(destTabIndex), eq(-1));
-    }
-
-    @Test
-    public void testMoveTabsToWindowByIdChecked_toDestTabGroup() {
-        // Setup.
-        setupTwoInstances();
-        List<Tab> tabs = List.of(mTab1, mTab2);
-        when(mTab1.getTabGroupId()).thenReturn(null);
-        when(mTab2.getTabGroupId()).thenReturn(null);
-
-        // Act.
-        mMultiInstanceManager.moveTabsToWindowByIdChecked(
-                /* destWindowId= */ 1,
-                tabs,
-                /* destTabIndex= */ TabList.INVALID_TAB_INDEX,
-                /* destGroupTabId= */ 3);
-
-        // Verify.
-        verify(mTabReparentingDelegate)
-                .reparentTabsToExistingWindow(eq(mTabbedActivityTask63), eq(tabs), eq(-1), eq(3));
-    }
-
-    @Test
-    @EnableFeatures(ChromeFeatureList.ROBUST_WINDOW_MANAGEMENT_EXPERIMENTAL)
-    public void testOpenWindow_opensAdjacently_WithRobustWindowManagementExperimental() {
-        setupTwoInstances();
-        FeatureOverrides.overrideParam(
-                ChromeFeatureList.ROBUST_WINDOW_MANAGEMENT_EXPERIMENTAL,
-                MultiWindowUtils.OPEN_ADJACENTLY_PARAM,
-                true);
-        ArgumentCaptor<Intent> intentCaptor = ArgumentCaptor.forClass(Intent.class);
 
         mMultiInstanceManager.openWindow(INSTANCE_ID_2, NewWindowAppSource.WINDOW_MANAGER);
 
-        verify(mCurrentActivity).startActivity(intentCaptor.capture());
-        Intent intent = intentCaptor.getValue();
-        assertNotEquals("Intent should not be null.", null, intent);
+        Intent intent = Shadows.shadowOf(mCurrentActivity).getNextStartedActivity();
+        assertNotNull("Intent should not be null.", intent);
         assertEquals(
                 "New window source extra is incorrect.",
                 NewWindowAppSource.WINDOW_MANAGER,
@@ -1690,94 +1865,96 @@ public class MultiInstanceManagerApi31UnitTest {
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.ROBUST_WINDOW_MANAGEMENT_EXPERIMENTAL)
-    public void testOpenWindow_opensFullScreen_WithRobustWindowManagementExperimental() {
+    public void testOpenWindow_opensFullScreen_DifferentModel_RegularToIncognito() {
+        IncognitoUtils.setShouldOpenIncognitoAsWindowForTesting(true);
         setupTwoInstances();
-        FeatureOverrides.overrideParam(
-                ChromeFeatureList.ROBUST_WINDOW_MANAGEMENT_EXPERIMENTAL,
-                MultiWindowUtils.OPEN_ADJACENTLY_PARAM,
-                false);
-        ArgumentCaptor<Intent> intentCaptor = ArgumentCaptor.forClass(Intent.class);
+        ChromeMultiInstancePersistentStore.writeProfileType(0, SupportedProfileType.REGULAR);
+        ChromeMultiInstancePersistentStore.writeLastAccessedTime(INSTANCE_ID_2);
+        ChromeMultiInstancePersistentStore.writeProfileType(
+                INSTANCE_ID_2, SupportedProfileType.OFF_THE_RECORD);
 
         mMultiInstanceManager.openWindow(INSTANCE_ID_2, NewWindowAppSource.WINDOW_MANAGER);
 
-        verify(mCurrentActivity).startActivity(intentCaptor.capture());
-        Intent intent = intentCaptor.getValue();
-        assertEquals(
-                "New window source extra is incorrect.",
-                NewWindowAppSource.WINDOW_MANAGER,
-                intent.getIntExtra(
-                        IntentHandler.EXTRA_NEW_WINDOW_APP_SOURCE, NewWindowAppSource.UNKNOWN));
-        assertNotEquals("Intent should not be null.", null, intent);
+        Intent intent = Shadows.shadowOf(mCurrentActivity).getNextStartedActivity();
+        assertNotNull("Intent should not be null.", intent);
         int flags = intent.getFlags();
         assertFalse(
-                "FLAG_ACTIVITY_LAUNCH_ADJACENT should not be set.",
+                "FLAG_ACTIVITY_LAUNCH_ADJACENT should not be set for different models.",
                 (flags & Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT) != 0);
     }
 
     @Test
-    public void testMoveTabsToNewWindow_atInstanceLimit() {
-        setupMaxInstances();
-        List<Tab> tabs = List.of(mTab1, mTab2);
-        when(mCurrentActivity.getResources()).thenReturn(mock(Resources.class));
+    public void testOpenWindow_opensFullScreen_DifferentModel_IncognitoToRegular() {
+        IncognitoUtils.setShouldOpenIncognitoAsWindowForTesting(true);
+        mTabbedActivityTask62.mIsIncognitoWindow = true;
+        var manager = spy(createTestMultiInstanceManager(mTabbedActivityTask62));
+        manager.mTestBuildInstancesList = true;
 
-        // Act.
-        mMultiInstanceManager.moveTabsToNewWindow(
-                tabs, /* finalizeCallback= */ null, NewWindowAppSource.KEYBOARD_SHORTCUT);
+        assertEquals(
+                0,
+                allocInstanceIndex(
+                        PASSED_ID_INVALID, mTabbedActivityTask62, /* preferNew= */ true));
+        manager.initialize(0, TASK_ID_62, SupportedProfileType.OFF_THE_RECORD);
 
-        // Verify that tab reparenting is not initiated, and a message is shown.
-        verify(mTabReparentingDelegate, never())
-                .reparentTabsToNewWindow(any(), anyInt(), anyBoolean(), any(), anyInt());
-        verify(mMultiInstanceManager).showInstanceCreationLimitMessage();
+        ChromeMultiInstancePersistentStore.writeLastAccessedTime(INSTANCE_ID_2);
+        ChromeMultiInstancePersistentStore.writeProfileType(
+                INSTANCE_ID_2, SupportedProfileType.REGULAR);
+
+        manager.openWindow(INSTANCE_ID_2, NewWindowAppSource.WINDOW_MANAGER);
+
+        Intent intent = Shadows.shadowOf(mTabbedActivityTask62).getNextStartedActivity();
+        assertNotNull("Intent should not be null.", intent);
+        int flags = intent.getFlags();
+        assertFalse(
+                "FLAG_ACTIVITY_LAUNCH_ADJACENT should not be set for different models.",
+                (flags & Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT) != 0);
     }
 
     @Test
-    public void testMoveTabGroupToNewWindow_atInstanceLimit() {
-        setupMaxInstances();
-        when(mCurrentActivity.getResources()).thenReturn(mock(Resources.class));
+    public void testOpenWindow_opensAdjacently_SameModel_IncognitoToIncognito() {
+        IncognitoUtils.setShouldOpenIncognitoAsWindowForTesting(true);
+        mTabbedActivityTask62.mIsIncognitoWindow = true;
+        var manager = spy(createTestMultiInstanceManager(mTabbedActivityTask62));
+        manager.mTestBuildInstancesList = true;
 
-        // Act.
-        mMultiInstanceManager.moveTabGroupToNewWindow(
-                mTabGroupMetadata, NewWindowAppSource.KEYBOARD_SHORTCUT);
+        assertEquals(
+                0,
+                allocInstanceIndex(
+                        PASSED_ID_INVALID, mTabbedActivityTask62, /* preferNew= */ true));
+        manager.initialize(0, TASK_ID_62, SupportedProfileType.OFF_THE_RECORD);
 
-        // Verify that tab group reparenting is not initiated, and a message is shown.
-        verify(mTabReparentingDelegate, never())
-                .reparentTabGroupToNewWindow(any(), anyInt(), anyBoolean(), anyInt());
-        verify(mMultiInstanceManager).showInstanceCreationLimitMessage();
+        ChromeMultiInstancePersistentStore.writeLastAccessedTime(INSTANCE_ID_2);
+        ChromeMultiInstancePersistentStore.writeProfileType(
+                INSTANCE_ID_2, SupportedProfileType.OFF_THE_RECORD);
+
+        manager.openWindow(INSTANCE_ID_2, NewWindowAppSource.WINDOW_MANAGER);
+
+        Intent intent = Shadows.shadowOf(mTabbedActivityTask62).getNextStartedActivity();
+        assertNotNull("Intent should not be null.", intent);
+        int flags = intent.getFlags();
+        assertTrue(
+                "FLAG_ACTIVITY_LAUNCH_ADJACENT should be set for same models.",
+                (flags & Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT) != 0);
     }
 
     @Test
-    public void testMoveTabGroupToWindowByIdChecked_toActiveDestWindow() {
-        // Setup.
+    @DisableFeatures(ChromeFeatureList.INCOGNITO_AS_WINDOW_FULL_SCREEN)
+    public void testOpenWindow_opensAdjacently_DifferentModel_WhenFeatureDisabled() {
+        IncognitoUtils.setShouldOpenIncognitoAsWindowForTesting(true);
         setupTwoInstances();
+        ChromeMultiInstancePersistentStore.writeProfileType(0, SupportedProfileType.REGULAR);
+        ChromeMultiInstancePersistentStore.writeLastAccessedTime(INSTANCE_ID_2);
+        ChromeMultiInstancePersistentStore.writeProfileType(
+                INSTANCE_ID_2, SupportedProfileType.OFF_THE_RECORD);
 
-        // Act.
-        int destTabIndex = 0;
-        mMultiInstanceManager.moveTabGroupToWindowByIdChecked(
-                /* destWindowId= */ 1, mTabGroupMetadata, destTabIndex);
+        mMultiInstanceManager.openWindow(INSTANCE_ID_2, NewWindowAppSource.WINDOW_MANAGER);
 
-        // Verify.
-        verify(mTabReparentingDelegate)
-                .reparentTabGroupToExistingWindow(
-                        eq(mTabbedActivityTask63), eq(mTabGroupMetadata), eq(destTabIndex));
-    }
-
-    @Test
-    public void testMoveTabGroupToWindowByIdChecked_toInactiveDestWindow() {
-        // Setup.
-        setupTwoInstances();
-
-        // Act.
-        mMultiInstanceManager.moveTabGroupToWindowByIdChecked(
-                NONEXISTENT_INSTANCE_ID, mTabGroupMetadata, /* destTabIndex= */ 0);
-
-        // Verify.
-        verify(mTabReparentingDelegate)
-                .reparentTabGroupToNewWindow(
-                        mTabGroupMetadata,
-                        NONEXISTENT_INSTANCE_ID,
-                        /* openAdjacently= */ true,
-                        NewWindowAppSource.TAB_REPARENTING_TO_INSTANCE_WITH_NO_ACTIVITY);
+        Intent intent = Shadows.shadowOf(mCurrentActivity).getNextStartedActivity();
+        assertNotNull("Intent should not be null.", intent);
+        int flags = intent.getFlags();
+        assertTrue(
+                "FLAG_ACTIVITY_LAUNCH_ADJACENT should be set when feature is disabled.",
+                (flags & Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT) != 0);
     }
 
     @Test
@@ -1786,7 +1963,9 @@ public class MultiInstanceManagerApi31UnitTest {
         mMultiInstanceManager.mTestBuildInstancesList = true;
         // Create an empty instance before asking it to close. The flag that provides permission to
         // close is enabled.
-        assertEquals(INSTANCE_ID_1, allocInstanceIndex(INSTANCE_ID_1, mTabbedActivityTask62, true));
+        assertEquals(
+                INSTANCE_ID_1,
+                allocInstanceIndex(INSTANCE_ID_1, mTabbedActivityTask62, /* preferNew= */ true));
         assertEquals(1, mMultiInstanceManager.getInstanceInfo(PersistedInstanceType.ANY).size());
 
         // Act.
@@ -1885,8 +2064,8 @@ public class MultiInstanceManagerApi31UnitTest {
         mFakeTimeTestRule.advanceMillis(1);
         assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mTabbedActivityTask63));
 
-        long accessTime0 = MultiInstancePersistentStore.readLastAccessedTime(0);
-        long accessTime1 = MultiInstancePersistentStore.readLastAccessedTime(1);
+        long accessTime0 = ChromeMultiInstancePersistentStore.readLastAccessedTime(0);
+        long accessTime1 = ChromeMultiInstancePersistentStore.readLastAccessedTime(1);
 
         List<InstanceInfo> instances =
                 mMultiInstanceManager.getInstanceInfo(PersistedInstanceType.ANY);
@@ -1914,21 +2093,19 @@ public class MultiInstanceManagerApi31UnitTest {
         MultiInstanceManagerApi31 multiInstanceManager0 =
                 createTestMultiInstanceManager(mTabbedActivityTask62);
         assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mTabbedActivityTask62));
-        multiInstanceManager0.initialize(
-                0, TASK_ID_62, SupportedProfileType.MIXED, /* host= */ mUnownedUserDataHost);
+        multiInstanceManager0.initialize(0, TASK_ID_62, SupportedProfileType.MIXED);
         multiInstanceManager0.onTopResumedActivityChanged(true);
-        long instance0CreationTime = MultiInstancePersistentStore.readLastAccessedTime(0);
+        long instance0CreationTime = ChromeMultiInstancePersistentStore.readLastAccessedTime(0);
 
         // Setup instance for |mTabbedActivityTask63| with index 1, make it the top resumed
         // activity.
         MultiInstanceManagerApi31 multiInstanceManager1 =
                 createTestMultiInstanceManager(mTabbedActivityTask63);
         assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mTabbedActivityTask63));
-        multiInstanceManager1.initialize(
-                1, TASK_ID_63, SupportedProfileType.MIXED, /* host= */ mUnownedUserDataHost);
+        multiInstanceManager1.initialize(1, TASK_ID_63, SupportedProfileType.MIXED);
         multiInstanceManager0.onTopResumedActivityChanged(false);
         multiInstanceManager1.onTopResumedActivityChanged(true);
-        long instance1CreationTime = MultiInstancePersistentStore.readLastAccessedTime(1);
+        long instance1CreationTime = ChromeMultiInstancePersistentStore.readLastAccessedTime(1);
         // Advance time by 1ms to record a different access time for the instances when the top
         // resumed activity changes.
         mFakeTimeTestRule.advanceMillis(1);
@@ -1937,8 +2114,8 @@ public class MultiInstanceManagerApi31UnitTest {
         multiInstanceManager1.onTopResumedActivityChanged(false);
 
         // Verify the lastAccessedTime for both instances.
-        long accessTime0 = MultiInstancePersistentStore.readLastAccessedTime(0);
-        long accessTime1 = MultiInstancePersistentStore.readLastAccessedTime(1);
+        long accessTime0 = ChromeMultiInstancePersistentStore.readLastAccessedTime(0);
+        long accessTime1 = ChromeMultiInstancePersistentStore.readLastAccessedTime(1);
 
         assertTrue(
                 "Access time for instance0 is not updated.", accessTime0 > instance0CreationTime);
@@ -1948,20 +2125,29 @@ public class MultiInstanceManagerApi31UnitTest {
     }
 
     @Test
-    @DisableFeatures(ChromeFeatureList.ROBUST_WINDOW_MANAGEMENT)
-    public void showInstanceRestorationMessage() {
-        MultiWindowUtils.setInstanceCountForTesting(3);
-        MultiWindowUtils.setMaxInstancesForTesting(2);
-        when(mCurrentActivity.getResources()).thenReturn(mock(Resources.class));
+    public void
+            testWriteLastAccessedTime_OnTopResumedActivityChanged_whenFinishing_doesNotUpdateAccessTime() {
+        mMultiInstanceManager.mTestBuildInstancesList = true;
 
-        mMultiInstanceManager.showInstanceRestorationMessage();
-        verify(mMessageDispatcher).enqueueWindowScopedMessage(any(), eq(false));
-        assertTrue(
-                "SharedPref for tracking restoration message should be updated.",
-                ChromeSharedPreferences.getInstance()
-                        .readBoolean(
-                                ChromePreferenceKeys.MULTI_INSTANCE_RESTORATION_MESSAGE_SHOWN,
-                                false));
+        // Setup instance for |mTabbedActivityTask62| with index 0.
+        MultiInstanceManagerApi31 multiInstanceManager0 =
+                createTestMultiInstanceManager(mTabbedActivityTask62);
+        assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mTabbedActivityTask62));
+        multiInstanceManager0.initialize(0, TASK_ID_62, SupportedProfileType.MIXED);
+        multiInstanceManager0.onTopResumedActivityChanged(/* isTopResumedActivity= */ true);
+        long initialAccessTime = ChromeMultiInstancePersistentStore.readLastAccessedTime(0);
+
+        mFakeTimeTestRule.advanceMillis(1);
+        mTabbedActivityTask62.finish();
+
+        // Act: Signal top resumed activity changed while finishing.
+        multiInstanceManager0.onTopResumedActivityChanged(/* isTopResumedActivity= */ true);
+
+        // Verify: Access time for instance 0 should NOT be updated.
+        assertEquals(
+                "Access time should not be updated when activity is finishing.",
+                initialAccessTime,
+                ChromeMultiInstancePersistentStore.readLastAccessedTime(0));
     }
 
     @Test
@@ -1986,14 +2172,10 @@ public class MultiInstanceManagerApi31UnitTest {
         assertEquals(
                 "Task map for LRU activity should be updated.",
                 -1,
-                MultiInstancePersistentStore.readTaskId(0));
+                ChromeMultiInstancePersistentStore.readTaskId(0));
         assertTrue(
                 "SharedPref for tracking downgrade should be updated.",
-                ChromeSharedPreferences.getInstance()
-                        .readBoolean(
-                                ChromePreferenceKeys
-                                        .MULTI_INSTANCE_INSTANCE_LIMIT_DOWNGRADE_TRIGGERED,
-                                false));
+                ChromeMultiInstancePersistentStore.readInstanceLimitDowngradeTriggered());
 
         // Subsequent reallocation of an instance should not trigger downgrade path to finish the
         // LRU activity task.
@@ -2031,14 +2213,10 @@ public class MultiInstanceManagerApi31UnitTest {
         assertNotEquals(
                 "Task map for LRU activity should not be updated.",
                 -1,
-                MultiInstancePersistentStore.readTaskId(0));
+                ChromeMultiInstancePersistentStore.readTaskId(0));
         assertFalse(
-                "SharedPref for tracking downgrade should not be updated.",
-                ChromeSharedPreferences.getInstance()
-                        .readBoolean(
-                                ChromePreferenceKeys
-                                        .MULTI_INSTANCE_INSTANCE_LIMIT_DOWNGRADE_TRIGGERED,
-                                false));
+                "Persisted state for tracking downgrade should not be updated.",
+                ChromeMultiInstancePersistentStore.readInstanceLimitDowngradeTriggered());
     }
 
     private List<AppTask> setupActivityManagerAppTasks(Activity... activities) {
@@ -2051,16 +2229,11 @@ public class MultiInstanceManagerApi31UnitTest {
             when(appTask.getTaskInfo()).thenReturn(appTaskInfo);
             appTasks.add(appTask);
         }
-        Context spyContext = spy(ApplicationProvider.getApplicationContext());
-        when(spyContext.getSystemService(Context.ACTIVITY_SERVICE)).thenReturn(mActivityManager);
-        ContextUtils.initApplicationContextForTests(spyContext);
         when(mActivityManager.getAppTasks()).thenReturn(appTasks);
         return appTasks;
     }
 
     private void doTestOpenWindowWithValidTask(boolean isActivityAlive) {
-        setupActivityForCreateNewWindowIntent(mTabbedActivityTask62);
-
         // Create the MultiInstanceManager for current activity = |mTabbedActivityTask62| and setup
         // another instance for |mTabbedActivityTask63|.
         MultiInstanceManagerApi31 multiInstanceManager62 =
@@ -2069,11 +2242,9 @@ public class MultiInstanceManagerApi31UnitTest {
                 spy(createTestMultiInstanceManager(mTabbedActivityTask63));
 
         assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mTabbedActivityTask62));
-        multiInstanceManager62.initialize(
-                0, TASK_ID_62, SupportedProfileType.MIXED, /* host= */ mUnownedUserDataHost);
+        multiInstanceManager62.initialize(0, TASK_ID_62, SupportedProfileType.MIXED);
         assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mTabbedActivityTask63));
-        multiInstanceManager63.initialize(
-                1, TASK_ID_63, SupportedProfileType.MIXED, /* host= */ mUnownedUserDataHost);
+        multiInstanceManager63.initialize(1, TASK_ID_63, SupportedProfileType.MIXED);
 
         // Setup AppTask's for both activities. Clear test AppTask ids that are set during the test
         // manager instantiation so that ids from the current mocked AppTasks are used.
@@ -2100,13 +2271,13 @@ public class MultiInstanceManagerApi31UnitTest {
             // If |mTabbedActivityTask63| is alive, verify that its instance was restored in the
             // existing task by bringing it to the foreground.
             verify(mActivityManager).moveTaskToFront(TASK_ID_63, 0);
-            verify(mTabbedActivityTask62, never()).startActivity(any());
+            assertNull(Shadows.shadowOf(mTabbedActivityTask62).getNextStartedActivity());
             verify(appTasks.get(1), never()).finishAndRemoveTask();
         } else {
             // If |mTabbedActivityTask63| is not alive, verify that |mTabbedActivityTask62| starts a
             // new activity and finishes and removes the old task, and does not attempt to bring the
             // old task to the foreground.
-            verify(mTabbedActivityTask62).startActivity(any());
+            assertNotNull(Shadows.shadowOf(mTabbedActivityTask62).getNextStartedActivity());
             verify(appTasks.get(1)).finishAndRemoveTask();
             verify(mActivityManager, never()).moveTaskToFront(TASK_ID_63, 0);
             verify(mRecentlyClosedTracker).onInstanceRestored(1);
@@ -2115,94 +2286,14 @@ public class MultiInstanceManagerApi31UnitTest {
     }
 
     @Test
-    public void testCreateNewWindowIntent_Incognito_OpenNewIncognitoWindowExtraIsTrue() {
-        Intent intent =
-                mMultiInstanceManager.createNewWindowIntent(
-                        /* isIncognito= */ true, NewWindowAppSource.BROWSER_WINDOW_CREATOR);
-
-        assertNotNull(intent);
-        assertTrue(
-                intent.getBooleanExtra(
-                        IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_WINDOW, /* defaultValue= */ false));
-    }
-
-    @Test
-    public void testCreateNewWindowIntent_NotIncognito_OpenNewIncognitoWindowExtraIsFalse() {
-        Intent intent =
-                mMultiInstanceManager.createNewWindowIntent(
-                        /* isIncognito= */ false, NewWindowAppSource.BROWSER_WINDOW_CREATOR);
-        assertNotNull(intent);
-        assertFalse(
-                intent.getBooleanExtra(
-                        IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_WINDOW, /* defaultValue= */ true));
-    }
-
-    @Test
-    public void
-            testCreateNewWindowIntent_NonMultiWindowMode_ShouldNotOpenInAdjacentWindow_NoLaunchAdjacentFlag() {
-        // Non-multi-window mode
-        when(mMultiWindowModeStateDispatcher.canEnterMultiWindowMode()).thenReturn(true);
-        when(mMultiWindowModeStateDispatcher.isInMultiWindowMode()).thenReturn(false);
-        when(mCurrentActivity.isInMultiWindowMode()).thenReturn(false);
-
-        // The new window shouldn't be opened as an adjacent window.
-        FeatureOverrides.overrideParam(
-                ChromeFeatureList.ROBUST_WINDOW_MANAGEMENT_EXPERIMENTAL,
-                MultiWindowUtils.OPEN_ADJACENTLY_PARAM,
-                false);
-
-        Intent intent =
-                mMultiInstanceManager.createNewWindowIntent(
-                        /* isIncognito= */ false, NewWindowAppSource.BROWSER_WINDOW_CREATOR);
-
-        assertNotNull(intent);
-        assertEquals(0, (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT));
-    }
-
-    @Test
-    public void
-            testCreateNewWindowIntent_NonMultiWindowMode_ShouldOpenInAdjacentWindow_AddLaunchAdjacentFlag() {
-        // Non-multi-window mode
-        when(mMultiWindowModeStateDispatcher.canEnterMultiWindowMode()).thenReturn(true);
-        when(mMultiWindowModeStateDispatcher.isInMultiWindowMode()).thenReturn(false);
-        when(mCurrentActivity.isInMultiWindowMode()).thenReturn(false);
-
-        // The new window should be opened as an adjacent window.
-        FeatureOverrides.overrideParam(
-                ChromeFeatureList.ROBUST_WINDOW_MANAGEMENT_EXPERIMENTAL,
-                MultiWindowUtils.OPEN_ADJACENTLY_PARAM,
-                true);
-
-        Intent intent =
-                mMultiInstanceManager.createNewWindowIntent(
-                        /* isIncognito= */ false, NewWindowAppSource.BROWSER_WINDOW_CREATOR);
-
-        assertNotNull(intent);
-        assertTrue((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT) != 0);
-    }
-
-    @Test
-    public void testCreateNewWindowIntent_MultiWindowMode_AddLaunchAdjacentFlag() {
-        when(mMultiWindowModeStateDispatcher.canEnterMultiWindowMode()).thenReturn(true);
-        when(mMultiWindowModeStateDispatcher.isInMultiWindowMode()).thenReturn(true);
-        when(mCurrentActivity.isInMultiWindowMode()).thenReturn(true);
-
-        Intent intent =
-                mMultiInstanceManager.createNewWindowIntent(
-                        /* isIncognito= */ false, NewWindowAppSource.BROWSER_WINDOW_CREATOR);
-
-        assertNotNull(intent);
-        assertTrue((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT) != 0);
-    }
-
-    @Test
     public void testOpenNewWindow() {
-        ArgumentCaptor<Intent> intentCaptor = ArgumentCaptor.forClass(Intent.class);
-
         mMultiInstanceManager.openNewWindow(false);
 
-        verify(mCurrentActivity).startActivity(intentCaptor.capture());
-        Intent intent = intentCaptor.getValue();
+        ShadowActivity.IntentForResult started =
+                Shadows.shadowOf(mCurrentActivity).getNextStartedActivityForResult();
+        assertNotNull(started);
+        assertNull(started.options);
+        Intent intent = started.intent;
         assertNotNull(intent.getComponent());
         assertEquals(
                 "New window source extra is incorrect.",
@@ -2215,9 +2306,8 @@ public class MultiInstanceManagerApi31UnitTest {
     }
 
     @Test
+    @DisableFeatures(ChromeFeatureList.IN_APP_WINDOW_MANAGER_DEPRECATION)
     public void showInstanceCreationLimitMessage() {
-        when(mCurrentActivity.getResources()).thenReturn(mock(Resources.class));
-
         mMultiInstanceManager.showInstanceCreationLimitMessage();
 
         ArgumentCaptor<PropertyModel> message = ArgumentCaptor.forClass(PropertyModel.class);
@@ -2229,19 +2319,50 @@ public class MultiInstanceManagerApi31UnitTest {
     }
 
     @Test
+    @DisableFeatures(ChromeFeatureList.IN_APP_WINDOW_MANAGER_DEPRECATION)
+    public void testShowInstanceCreationLimitMessage_SuppressesDuplicates() {
+        // First invocation enqueues.
+        mMultiInstanceManager.showInstanceCreationLimitMessage();
+        ArgumentCaptor<PropertyModel> message = ArgumentCaptor.forClass(PropertyModel.class);
+        verify(mMessageDispatcher).enqueueWindowScopedMessage(message.capture(), eq(false));
+        reset(mMessageDispatcher);
+
+        // Second invocation does not enqueue again because it is already enqueued.
+        mMultiInstanceManager.showInstanceCreationLimitMessage();
+        verify(mMessageDispatcher, never()).enqueueWindowScopedMessage(any(), anyBoolean());
+
+        // Dismiss the message.
+        message.getValue()
+                .get(MessageBannerProperties.ON_DISMISSED)
+                .onResult(DismissReason.GESTURE);
+
+        // Third invocation now enqueues again because the first one was dismissed.
+        mMultiInstanceManager.showInstanceCreationLimitMessage();
+        verify(mMessageDispatcher).enqueueWindowScopedMessage(any(), eq(false));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.IN_APP_WINDOW_MANAGER_DEPRECATION)
+    public void testInstanceCreationLimitWarning_WindowManagerDeprecated() {
+        mMultiInstanceManager.showInstanceCreationLimitMessage();
+
+        // Verify that the message is NOT enqueued via message dispatcher.
+        verify(mMessageDispatcher, never()).enqueueWindowScopedMessage(any(), anyBoolean());
+
+        // Verify that the toast is shown.
+        assertNotNull("Toast should have been shown.", ShadowToast.getLatestToast());
+    }
+
+    @Test
     public void testShowNameWindowDialog_UsesCustomTitle() {
-        Activity realActivity = Robolectric.setupActivity(Activity.class);
+        Activity realActivity = Robolectric.buildActivity(Activity.class).setup().get();
         var manager = createTestMultiInstanceManager(realActivity);
-        manager.initialize(
-                INSTANCE_ID_1,
-                TASK_ID_56,
-                SupportedProfileType.MIXED,
-                /* host= */ mUnownedUserDataHost);
+        manager.initialize(INSTANCE_ID_1, TASK_ID_56, SupportedProfileType.MIXED);
 
         final String customTitle = "Custom Title";
         final String defaultTitle = "Default Title";
-        MultiInstancePersistentStore.writeCustomTitle(INSTANCE_ID_1, customTitle);
-        MultiInstancePersistentStore.writeActiveTabTitle(INSTANCE_ID_1, defaultTitle);
+        ChromeMultiInstancePersistentStore.writeCustomTitle(INSTANCE_ID_1, customTitle);
+        ChromeMultiInstancePersistentStore.writeActiveTabTitle(INSTANCE_ID_1, defaultTitle);
 
         manager.showNameWindowDialog(NameWindowDialogSource.TAB_STRIP);
 
@@ -2257,17 +2378,13 @@ public class MultiInstanceManagerApi31UnitTest {
 
     @Test
     public void testShowNameWindowDialog_UsesRegularTitleAsFallback() {
-        Activity realActivity = Robolectric.setupActivity(Activity.class);
+        Activity realActivity = Robolectric.buildActivity(Activity.class).setup().get();
         var manager = createTestMultiInstanceManager(realActivity);
-        manager.initialize(
-                INSTANCE_ID_1,
-                TASK_ID_56,
-                SupportedProfileType.MIXED,
-                /* host= */ mUnownedUserDataHost);
+        manager.initialize(INSTANCE_ID_1, TASK_ID_56, SupportedProfileType.MIXED);
 
         final String defaultTitle = "Default Title";
-        MultiInstancePersistentStore.writeActiveTabTitle(INSTANCE_ID_1, defaultTitle);
-        MultiInstancePersistentStore.writeCustomTitle(INSTANCE_ID_1, /* title= */ null);
+        ChromeMultiInstancePersistentStore.writeActiveTabTitle(INSTANCE_ID_1, defaultTitle);
+        ChromeMultiInstancePersistentStore.writeCustomTitle(INSTANCE_ID_1, /* title= */ null);
 
         manager.showNameWindowDialog(NameWindowDialogSource.TAB_STRIP);
 
@@ -2283,15 +2400,11 @@ public class MultiInstanceManagerApi31UnitTest {
 
     @Test
     public void testShowNameWindowDialog_DialogCallbackUpdatesTitle() {
-        Activity realActivity = Robolectric.setupActivity(Activity.class);
+        Activity realActivity = Robolectric.buildActivity(Activity.class).setup().get();
         var manager = createTestMultiInstanceManager(realActivity);
-        manager.initialize(
-                INSTANCE_ID_1,
-                TASK_ID_56,
-                SupportedProfileType.MIXED,
-                /* host= */ mUnownedUserDataHost);
+        manager.initialize(INSTANCE_ID_1, TASK_ID_56, SupportedProfileType.MIXED);
         final String defaultTitle = "Default Title";
-        MultiInstancePersistentStore.writeActiveTabTitle(INSTANCE_ID_1, defaultTitle);
+        ChromeMultiInstancePersistentStore.writeActiveTabTitle(INSTANCE_ID_1, defaultTitle);
 
         manager.showNameWindowDialog(NameWindowDialogSource.TAB_STRIP);
 
@@ -2308,20 +2421,16 @@ public class MultiInstanceManagerApi31UnitTest {
         assertEquals(
                 "New custom title should be saved.",
                 newTitle,
-                MultiInstancePersistentStore.readCustomTitle(INSTANCE_ID_1));
+                ChromeMultiInstancePersistentStore.readCustomTitle(INSTANCE_ID_1));
     }
 
     @Test
     public void testShowNameWindowDialog_DialogCallbackIgnoresDefaultTitle() {
-        Activity realActivity = Robolectric.setupActivity(Activity.class);
+        Activity realActivity = Robolectric.buildActivity(Activity.class).setup().get();
         var manager = createTestMultiInstanceManager(realActivity);
-        manager.initialize(
-                INSTANCE_ID_1,
-                TASK_ID_56,
-                SupportedProfileType.MIXED,
-                /* host= */ mUnownedUserDataHost);
+        manager.initialize(INSTANCE_ID_1, TASK_ID_56, SupportedProfileType.MIXED);
         final String defaultTitle = "Default Title";
-        MultiInstancePersistentStore.writeActiveTabTitle(INSTANCE_ID_1, defaultTitle);
+        ChromeMultiInstancePersistentStore.writeActiveTabTitle(INSTANCE_ID_1, defaultTitle);
 
         manager.showNameWindowDialog(NameWindowDialogSource.TAB_STRIP);
 
@@ -2336,286 +2445,7 @@ public class MultiInstanceManagerApi31UnitTest {
         assertFalse("Dialog should be dismissed.", dialog.isShowing());
         assertNull(
                 "Custom title should not be saved if identical to default title.",
-                MultiInstancePersistentStore.readCustomTitle(INSTANCE_ID_1));
-    }
-
-    @Test
-    @DisableFeatures({ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW})
-    public void testMoveTabsToOtherWindow_dialogShown() {
-        MultiWindowUtils.setInstanceCountForTesting(2);
-        List<Tab> tabs = List.of(mTab1, mTab2);
-
-        mMultiInstanceManager.moveTabsToOtherWindow(tabs, NewWindowAppSource.MENU);
-
-        verify(mMultiInstanceManager)
-                .showTargetSelectorDialog(
-                        any(),
-                        eq(PersistedInstanceType.ANY),
-                        eq(R.string.menu_move_tab_to_other_window));
-    }
-
-    @Test
-    @Config(qualifiers = "sw600dp")
-    @EnableFeatures(ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW)
-    public void testMoveTabsToOtherWindow_incognitoTabs_dialogShown() {
-        IncognitoUtils.setShouldOpenIncognitoAsWindowForTesting(true);
-        MultiWindowUtils.setInstanceCountForTesting(1);
-        MultiWindowUtils.setIncognitoInstanceCountForTesting(2);
-        List<Tab> tabs = List.of(mTab1);
-        when(mTab1.isIncognitoBranded()).thenReturn(true);
-
-        mMultiInstanceManager.moveTabsToOtherWindow(tabs, NewWindowAppSource.MENU);
-
-        verify(mMultiInstanceManager)
-                .showTargetSelectorDialog(
-                        any(),
-                        eq(PersistedInstanceType.ACTIVE | PersistedInstanceType.OFF_THE_RECORD),
-                        eq(R.string.menu_move_tab_to_other_window));
-    }
-
-    @Test
-    @EnableFeatures(ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW)
-    public void testMoveTabsToOtherWindow_incognitoTabs_dialogHidden() {
-        IncognitoUtils.setShouldOpenIncognitoAsWindowForTesting(true);
-        MultiWindowUtils.setIncognitoInstanceCountForTesting(1);
-        List<Tab> tabs = List.of(mTab1);
-        when(mTab1.isIncognitoBranded()).thenReturn(true);
-
-        mMultiInstanceManager.moveTabsToOtherWindow(tabs, NewWindowAppSource.MENU);
-
-        verify(mMultiInstanceManager, never())
-                .showTargetSelectorDialog(
-                        any(), anyInt(), eq(R.string.menu_move_tab_to_other_window));
-        verify(mTabReparentingDelegate)
-                .reparentTabsToNewWindow(
-                        tabs,
-                        INVALID_WINDOW_ID,
-                        /* openAdjacently= */ true,
-                        /* finalizeCallback= */ null,
-                        NewWindowAppSource.MENU);
-    }
-
-    @Test
-    @Config(qualifiers = "sw600dp")
-    @EnableFeatures(ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW)
-    public void testMoveTabsToOtherWindow_regularTabs_dialogShown() {
-        IncognitoUtils.setShouldOpenIncognitoAsWindowForTesting(true);
-        MultiWindowUtils.setInstanceCountForTesting(2);
-        List<Tab> tabs = List.of(mTab1, mTab2);
-        when(mTab1.isIncognitoBranded()).thenReturn(false);
-
-        mMultiInstanceManager.moveTabsToOtherWindow(tabs, NewWindowAppSource.MENU);
-
-        verify(mMultiInstanceManager)
-                .showTargetSelectorDialog(
-                        any(),
-                        eq(PersistedInstanceType.ACTIVE | PersistedInstanceType.REGULAR),
-                        eq(R.string.menu_move_tab_to_other_window));
-    }
-
-    @Test
-    @EnableFeatures(ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW)
-    public void testMoveTabsToOtherWindow_regularTabs_dialogHidden() {
-        IncognitoUtils.setShouldOpenIncognitoAsWindowForTesting(true);
-        MultiWindowUtils.setInstanceCountForTesting(1);
-        List<Tab> tabs = List.of(mTab1, mTab2);
-        when(mTab1.isIncognitoBranded()).thenReturn(false);
-
-        mMultiInstanceManager.moveTabsToOtherWindow(tabs, NewWindowAppSource.MENU);
-
-        verify(mMultiInstanceManager, never())
-                .showTargetSelectorDialog(
-                        any(), anyInt(), eq(R.string.menu_move_tab_to_other_window));
-        verify(mTabReparentingDelegate)
-                .reparentTabsToNewWindow(
-                        tabs,
-                        INVALID_WINDOW_ID,
-                        /* openAdjacently= */ true,
-                        /* finalizeCallback= */ null,
-                        NewWindowAppSource.MENU);
-    }
-
-    @Test
-    public void testOpenUrlInOtherWindow_fromRegularWindow_dialogShown() {
-        MultiWindowUtils.setInstanceCountForTesting(2);
-        LoadUrlParams urlParams = new LoadUrlParams(new GURL("about:blank"));
-
-        mMultiInstanceManager.openUrlInOtherWindow(
-                urlParams,
-                /* parentTabId= */ 1,
-                /* preferNew= */ false,
-                PersistedInstanceType.ACTIVE | PersistedInstanceType.REGULAR);
-
-        verify(mMultiInstanceManager)
-                .showTargetSelectorDialog(
-                        any(),
-                        eq(PersistedInstanceType.ACTIVE | PersistedInstanceType.REGULAR),
-                        eq(R.string.contextmenu_open_in_other_window));
-    }
-
-    @Test
-    public void testOpenUrlInOtherWindow_fromIncognitoWindow_dialogShown() {
-        MultiWindowUtils.setIncognitoInstanceCountForTesting(2);
-        LoadUrlParams urlParams = new LoadUrlParams(new GURL("about:blank"));
-
-        mMultiInstanceManager.openUrlInOtherWindow(
-                urlParams,
-                /* parentTabId= */ 1,
-                /* preferNew= */ false,
-                PersistedInstanceType.ACTIVE | PersistedInstanceType.OFF_THE_RECORD);
-
-        verify(mMultiInstanceManager)
-                .showTargetSelectorDialog(
-                        any(),
-                        eq(PersistedInstanceType.ACTIVE | PersistedInstanceType.OFF_THE_RECORD),
-                        eq(R.string.contextmenu_open_in_other_window));
-    }
-
-    @Test
-    public void testOpenUrlInOtherWindow_fromRegularWindow_dialogHidden() {
-        MultiWindowUtils.setInstanceCountForTesting(1);
-        LoadUrlParams urlParams = new LoadUrlParams(new GURL("about:blank"));
-
-        mMultiInstanceManager.openUrlInOtherWindow(
-                urlParams,
-                /* parentTabId= */ 1,
-                /* preferNew= */ false,
-                PersistedInstanceType.ACTIVE | PersistedInstanceType.REGULAR);
-
-        verify(mMultiInstanceManager, never())
-                .showTargetSelectorDialog(
-                        any(), anyInt(), eq(R.string.contextmenu_open_in_other_window));
-        verify(mMultiInstanceManager, never()).showInstanceCreationLimitMessage();
-        var intentCaptor = ArgumentCaptor.forClass(Intent.class);
-        verify(mCurrentActivity).startActivity(intentCaptor.capture());
-        assertEquals(
-                "New window source extra is incorrect.",
-                NewWindowAppSource.URL_LAUNCH,
-                intentCaptor
-                        .getValue()
-                        .getIntExtra(
-                                IntentHandler.EXTRA_NEW_WINDOW_APP_SOURCE,
-                                NewWindowAppSource.UNKNOWN));
-    }
-
-    @Test
-    public void testOpenUrlInOtherWindow_fromIncognitoWindow_dialogHidden() {
-        MultiWindowUtils.setIncognitoInstanceCountForTesting(1);
-        // Regular instance count should be irrelevant.
-        MultiWindowUtils.setInstanceCountForTesting(3);
-        LoadUrlParams urlParams = new LoadUrlParams(new GURL("about:blank"));
-
-        mMultiInstanceManager.openUrlInOtherWindow(
-                urlParams,
-                /* parentTabId= */ 1,
-                /* preferNew= */ false,
-                PersistedInstanceType.ACTIVE | PersistedInstanceType.OFF_THE_RECORD);
-
-        verify(mMultiInstanceManager, never())
-                .showTargetSelectorDialog(
-                        any(), anyInt(), eq(R.string.contextmenu_open_in_other_window));
-        verify(mMultiInstanceManager, never()).showInstanceCreationLimitMessage();
-        var intentCaptor = ArgumentCaptor.forClass(Intent.class);
-        verify(mCurrentActivity).startActivity(intentCaptor.capture());
-        assertEquals(
-                "New window source extra is incorrect.",
-                NewWindowAppSource.URL_LAUNCH,
-                intentCaptor
-                        .getValue()
-                        .getIntExtra(
-                                IntentHandler.EXTRA_NEW_WINDOW_APP_SOURCE,
-                                NewWindowAppSource.UNKNOWN));
-    }
-
-    @Test
-    @DisableFeatures({ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW})
-    public void testMoveTabGroupToOtherWindow_dialogShown() {
-        MultiWindowUtils.setInstanceCountForTesting(2);
-
-        mMultiInstanceManager.moveTabGroupToOtherWindow(
-                getTabGroupMetadata(/* isIncognito= */ false), NewWindowAppSource.MENU);
-
-        verify(mMultiInstanceManager)
-                .showTargetSelectorDialog(
-                        any(),
-                        eq(PersistedInstanceType.ANY),
-                        eq(R.string.menu_move_group_to_other_window));
-    }
-
-    @Test
-    @Config(qualifiers = "sw600dp")
-    @EnableFeatures(ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW)
-    public void testMoveTabGroupToOtherWindow_incognitoTabs_dialogShown() {
-        IncognitoUtils.setShouldOpenIncognitoAsWindowForTesting(true);
-        MultiWindowUtils.setInstanceCountForTesting(1);
-        MultiWindowUtils.setIncognitoInstanceCountForTesting(2);
-
-        mMultiInstanceManager.moveTabGroupToOtherWindow(
-                getTabGroupMetadata(/* isIncognito= */ true), NewWindowAppSource.MENU);
-
-        verify(mMultiInstanceManager)
-                .showTargetSelectorDialog(
-                        any(),
-                        eq(PersistedInstanceType.ACTIVE | PersistedInstanceType.OFF_THE_RECORD),
-                        eq(R.string.menu_move_group_to_other_window));
-    }
-
-    @Test
-    @EnableFeatures(ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW)
-    public void testMoveTabGroupToOtherWindow_incognitoTabs_dialogHidden() {
-        IncognitoUtils.setShouldOpenIncognitoAsWindowForTesting(true);
-        MultiWindowUtils.setIncognitoInstanceCountForTesting(1);
-        TabGroupMetadata tabGroupMetadata = getTabGroupMetadata(/* isIncognito= */ true);
-        when(mTab1.isIncognitoBranded()).thenReturn(true);
-
-        mMultiInstanceManager.moveTabGroupToOtherWindow(tabGroupMetadata, NewWindowAppSource.MENU);
-
-        verify(mMultiInstanceManager, never())
-                .showTargetSelectorDialog(
-                        any(), anyInt(), eq(R.string.menu_move_group_to_other_window));
-        verify(mTabReparentingDelegate)
-                .reparentTabGroupToNewWindow(
-                        tabGroupMetadata,
-                        INVALID_WINDOW_ID,
-                        /* openAdjacently= */ true,
-                        NewWindowAppSource.MENU);
-    }
-
-    @Test
-    @Config(qualifiers = "sw600dp")
-    @EnableFeatures(ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW)
-    public void testMoveTabGroupToOtherWindow_regularTabs_dialogShown() {
-        IncognitoUtils.setShouldOpenIncognitoAsWindowForTesting(true);
-        MultiWindowUtils.setInstanceCountForTesting(2);
-
-        mMultiInstanceManager.moveTabGroupToOtherWindow(
-                getTabGroupMetadata(/* isIncognito= */ false), NewWindowAppSource.MENU);
-
-        verify(mMultiInstanceManager)
-                .showTargetSelectorDialog(
-                        any(),
-                        eq(PersistedInstanceType.ACTIVE | PersistedInstanceType.REGULAR),
-                        eq(R.string.menu_move_group_to_other_window));
-    }
-
-    @Test
-    @EnableFeatures(ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW)
-    public void testMoveTabGroupToOtherWindow_regularTabs_dialogHidden() {
-        IncognitoUtils.setShouldOpenIncognitoAsWindowForTesting(true);
-        MultiWindowUtils.setInstanceCountForTesting(1);
-        TabGroupMetadata tabGroupMetadata = getTabGroupMetadata(/* isIncognito= */ false);
-
-        mMultiInstanceManager.moveTabGroupToOtherWindow(tabGroupMetadata, NewWindowAppSource.MENU);
-
-        verify(mMultiInstanceManager, never())
-                .showTargetSelectorDialog(
-                        any(), anyInt(), eq(R.string.menu_move_group_to_other_window));
-        verify(mTabReparentingDelegate)
-                .reparentTabGroupToNewWindow(
-                        tabGroupMetadata,
-                        INVALID_WINDOW_ID,
-                        /* openAdjacently= */ true,
-                        NewWindowAppSource.MENU);
+                ChromeMultiInstancePersistentStore.readCustomTitle(INSTANCE_ID_1));
     }
 
     @Test
@@ -2624,20 +2454,20 @@ public class MultiInstanceManagerApi31UnitTest {
 
         // Current activity is mActivityTask56, managed by mMultiInstanceManager.
         assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask56));
-        MultiInstancePersistentStore.writeLastAccessedTime(0);
+        ChromeMultiInstancePersistentStore.writeLastAccessedTime(0);
         mFakeTimeTestRule.advanceMillis(100);
         assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask57));
-        MultiInstancePersistentStore.writeLastAccessedTime(1);
+        ChromeMultiInstancePersistentStore.writeLastAccessedTime(1);
         mFakeTimeTestRule.advanceMillis(100);
         assertEquals(2, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask58));
-        MultiInstancePersistentStore.writeLastAccessedTime(2);
+        ChromeMultiInstancePersistentStore.writeLastAccessedTime(2);
 
         // Simulate simultaneous activity lifecycle changes for instances 0 and 1 that records
         // nearly same last accessed time.
         mFakeTimeTestRule.advanceMillis(100);
-        MultiInstancePersistentStore.writeLastAccessedTime(/* instanceId= */ 0);
+        ChromeMultiInstancePersistentStore.writeLastAccessedTime(/* instanceId= */ 0);
         mFakeTimeTestRule.advanceMillis(1);
-        MultiInstancePersistentStore.writeLastAccessedTime(/* instanceId= */ 1);
+        ChromeMultiInstancePersistentStore.writeLastAccessedTime(/* instanceId= */ 1);
 
         // Get instance info from instance 0 as the current instance.
         List<InstanceInfo> instanceInfo =
@@ -2654,16 +2484,13 @@ public class MultiInstanceManagerApi31UnitTest {
     public void testOnStopWithNative_updatesClosureTime() {
         assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mActivityTask56));
         mMultiInstanceManager.initialize(
-                /* instanceId= */ 0,
-                /* taskId= */ TASK_ID_56,
-                SupportedProfileType.MIXED,
-                /* host= */ mUnownedUserDataHost);
-        long initialTime = MultiInstancePersistentStore.readClosureTime(/* instanceId= */ 0);
+                /* instanceId= */ 0, /* taskId= */ TASK_ID_56, SupportedProfileType.MIXED);
+        long initialTime = ChromeMultiInstancePersistentStore.readClosureTime(/* instanceId= */ 0);
 
         mFakeTimeTestRule.advanceMillis(100);
 
         mMultiInstanceManager.onStopWithNative();
-        long updatedTime = MultiInstancePersistentStore.readClosureTime(/* instanceId= */ 0);
+        long updatedTime = ChromeMultiInstancePersistentStore.readClosureTime(/* instanceId= */ 0);
 
         assertTrue("Closure time should be updated.", updatedTime > initialTime);
     }
@@ -2674,34 +2501,28 @@ public class MultiInstanceManagerApi31UnitTest {
         var manager2 = createTestMultiInstanceManager(mTabbedActivityTask63);
         assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mTabbedActivityTask62));
         manager1.initialize(
-                /* instanceId= */ 0,
-                /* taskId= */ TASK_ID_62,
-                SupportedProfileType.MIXED,
-                /* host= */ mUnownedUserDataHost);
+                /* instanceId= */ 0, /* taskId= */ TASK_ID_62, SupportedProfileType.MIXED);
         assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mTabbedActivityTask63));
         manager2.initialize(
-                /* instanceId= */ 1,
-                /* taskId= */ TASK_ID_63,
-                SupportedProfileType.MIXED,
-                /* host= */ mUnownedUserDataHost);
-        long initialTime0 = MultiInstancePersistentStore.readClosureTime(/* instanceId= */ 0);
+                /* instanceId= */ 1, /* taskId= */ TASK_ID_63, SupportedProfileType.MIXED);
+        long initialTime0 = ChromeMultiInstancePersistentStore.readClosureTime(/* instanceId= */ 0);
 
         mFakeTimeTestRule.advanceMillis(100);
 
         // Destroy an instance with non-zero tab count.
-        when(mTabbedActivityTask62.isFinishing()).thenReturn(true);
-        MultiInstancePersistentStore.writeTabCount(
+        mTabbedActivityTask62.finish();
+        ChromeMultiInstancePersistentStore.writeTabCount(
                 /* instanceId= */ 0, /* normalTabCount= */ 3, /* incognitoTabCount= */ 0);
         manager1.onDestroy();
-        long closureTime0 = MultiInstancePersistentStore.readClosureTime(/* instanceId= */ 0);
+        long closureTime0 = ChromeMultiInstancePersistentStore.readClosureTime(/* instanceId= */ 0);
         assertTrue("Closure time should be updated.", closureTime0 > initialTime0);
 
         // Destroy an instance with zero tabs.
-        when(mTabbedActivityTask63.isFinishing()).thenReturn(true);
-        MultiInstancePersistentStore.writeTabCount(
+        mTabbedActivityTask63.finish();
+        ChromeMultiInstancePersistentStore.writeTabCount(
                 /* instanceId= */ 1, /* normalTabCount= */ 0, /* incognitoTabCount= */ 0);
         manager2.onDestroy();
-        long closureTime1 = MultiInstancePersistentStore.readClosureTime(/* instanceId= */ 1);
+        long closureTime1 = ChromeMultiInstancePersistentStore.readClosureTime(/* instanceId= */ 1);
         assertEquals("Closure time should be updated.", 0, closureTime1);
 
         // Verify #onInstancesClosed is only invoked for the window that contains restorable regular
@@ -2716,30 +2537,18 @@ public class MultiInstanceManagerApi31UnitTest {
         var manager2 = createTestMultiInstanceManager(mTabbedActivityTask63);
         assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mTabbedActivityTask62));
         manager1.initialize(
-                /* instanceId= */ 0,
-                /* taskId= */ TASK_ID_62,
-                SupportedProfileType.MIXED,
-                /* host= */ mUnownedUserDataHost);
+                /* instanceId= */ 0, /* taskId= */ TASK_ID_62, SupportedProfileType.MIXED);
         assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mTabbedActivityTask63));
         manager2.initialize(
-                /* instanceId= */ 1,
-                /* taskId= */ TASK_ID_63,
-                SupportedProfileType.MIXED,
-                /* host= */ mUnownedUserDataHost);
+                /* instanceId= */ 1, /* taskId= */ TASK_ID_63, SupportedProfileType.MIXED);
 
-        // Simulate that the activity is being destroyed but task is still alive.
-        when(mTabbedActivityTask62.isFinishing()).thenReturn(false);
-
-        // Destroy an instance with non-zero tab count.
-        MultiInstancePersistentStore.writeTabCount(
+        // Destroy an instance with non-zero tab count while the task is still alive.
+        ChromeMultiInstancePersistentStore.writeTabCount(
                 /* instanceId= */ 0, /* normalTabCount= */ 3, /* incognitoTabCount= */ 0);
         manager1.onDestroy();
 
-        // Simulate that the activity is being destroyed but task is still alive.
-        when(mTabbedActivityTask63.isFinishing()).thenReturn(false);
-
-        // Destroy an instance with zero tabs.
-        MultiInstancePersistentStore.writeTabCount(
+        // Destroy an instance with zero tabs while the task is still alive.
+        ChromeMultiInstancePersistentStore.writeTabCount(
                 /* instanceId= */ 1, /* normalTabCount= */ 0, /* incognitoTabCount= */ 0);
         manager2.onDestroy();
 
@@ -2752,28 +2561,20 @@ public class MultiInstanceManagerApi31UnitTest {
         var manager2 = createTestMultiInstanceManager(mTabbedActivityTask63);
         assertEquals(0, allocInstanceIndex(PASSED_ID_INVALID, mTabbedActivityTask62));
         manager1.initialize(
-                /* instanceId= */ 0,
-                /* taskId= */ TASK_ID_62,
-                SupportedProfileType.MIXED,
-                /* host= */ mUnownedUserDataHost);
+                /* instanceId= */ 0, /* taskId= */ TASK_ID_62, SupportedProfileType.MIXED);
         assertEquals(1, allocInstanceIndex(PASSED_ID_INVALID, mTabbedActivityTask63));
         manager2.initialize(
-                /* instanceId= */ 1,
-                /* taskId= */ TASK_ID_63,
-                SupportedProfileType.MIXED,
-                /* host= */ mUnownedUserDataHost);
+                /* instanceId= */ 1, /* taskId= */ TASK_ID_63, SupportedProfileType.MIXED);
 
         // Destroy an instance with non-zero normal tab count.
-        when(mTabbedActivityTask62.isFinishing()).thenReturn(true);
-        MultiInstancePersistentStore.writeTabCount(
+        mTabbedActivityTask62.finish();
+        ChromeMultiInstancePersistentStore.writeTabCount(
                 /* instanceId= */ 0, /* normalTabCount= */ 3, /* incognitoTabCount= */ 3);
         manager1.onDestroy();
 
-        when(mTabbedActivityTask63.isFinishing()).thenReturn(true);
-
         // Destroy an instance with zero normal tabs.
-        when(mTabbedActivityTask62.isFinishing()).thenReturn(true);
-        MultiInstancePersistentStore.writeTabCount(
+        mTabbedActivityTask63.finish();
+        ChromeMultiInstancePersistentStore.writeTabCount(
                 /* instanceId= */ 1, /* normalTabCount= */ 0, /* incognitoTabCount= */ 3);
         manager2.onDestroy();
 
@@ -2783,17 +2584,387 @@ public class MultiInstanceManagerApi31UnitTest {
         verify(mRecentlyClosedTracker, never()).onInstancesClosed(any(), eq(true));
     }
 
-    private TabGroupMetadata getTabGroupMetadata(boolean isIncognito) {
-        return new TabGroupMetadata(
-                TAB_ID_1,
-                /* sourceWindowId= */ 1,
-                TAB_GROUP_ID1,
-                TAB_IDS_TO_URLS,
-                /* tabGroupColor= */ 0,
-                TITLE1,
-                /* mhtmlTabTitle= */ null,
-                /* tabGroupCollapsed= */ true,
-                /* isGroupShared= */ false,
-                isIncognito);
+    @Test
+    public void testOnDestroy_whenFinishing_makesInstanceNonRecoverable() {
+        // Setup sData so that isRecoverable is supported.
+        ChromeMultiInstancePersistentStore.sData = MultiInstanceData.getDefaultInstance();
+
+        int instanceId = allocInstanceIndex(PASSED_ID_INVALID, mCurrentActivity);
+        mMultiInstanceManager.initialize(instanceId, TASK_ID_56, SupportedProfileType.MIXED);
+
+        assertTrue(
+                "Instance should be recoverable initially.",
+                ChromeMultiInstancePersistentStore.readCrashRecoveryData().stream()
+                        .anyMatch(info -> info.windowId == instanceId));
+
+        // Mark activity as finishing.
+        mCurrentActivity.finish();
+
+        // Call onDestroy.
+        mMultiInstanceManager.onDestroy();
+
+        // Verify task ID is NOT removed even if activity is finishing.
+        assertEquals(
+                "Task ID should NOT be removed in onDestroy.",
+                TASK_ID_56,
+                ChromeMultiInstancePersistentStore.readTaskId(instanceId));
+
+        // Verify isRecoverable is cleared.
+        assertFalse(
+                "Instance should not be recoverable after onDestroy() when finishing.",
+                ChromeMultiInstancePersistentStore.readCrashRecoveryData().stream()
+                        .anyMatch(info -> info.windowId == instanceId));
+
+        ChromeMultiInstancePersistentStore.sData = null;
+    }
+
+    @Test
+    public void testOnDestroy_whenNotFinishing_keepsInstanceRecoverable() {
+        // Setup sData so that isRecoverable is supported.
+        ChromeMultiInstancePersistentStore.sData = MultiInstanceData.getDefaultInstance();
+
+        int instanceId = allocInstanceIndex(PASSED_ID_INVALID, mCurrentActivity);
+        mMultiInstanceManager.initialize(instanceId, TASK_ID_56, SupportedProfileType.MIXED);
+
+        assertTrue(
+                "Instance should be recoverable initially.",
+                ChromeMultiInstancePersistentStore.readCrashRecoveryData().stream()
+                        .anyMatch(info -> info.windowId == instanceId));
+
+        // Call onDestroy while activity is NOT finishing (e.g. system kill).
+        mMultiInstanceManager.onDestroy();
+
+        // Verify task ID is NOT removed.
+        assertEquals(
+                "Task ID should NOT be removed.",
+                TASK_ID_56,
+                ChromeMultiInstancePersistentStore.readTaskId(instanceId));
+
+        // Verify isRecoverable is NOT cleared.
+        assertTrue(
+                "Instance should still be recoverable after onDestroy() when not finishing.",
+                ChromeMultiInstancePersistentStore.readCrashRecoveryData().stream()
+                        .anyMatch(info -> info.windowId == instanceId));
+
+        ChromeMultiInstancePersistentStore.sData = null;
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ON_STARTUP_WINDOW_POLICY)
+    public void testOnDestroy_whenFinishing_restoreAll_keepsInstanceRecoverable() {
+        // Setup.
+        DeviceInfo.setIsDesktopForTesting(true);
+        ChromeMultiInstancePersistentStore.sData = MultiInstanceData.getDefaultInstance();
+
+        int instanceId = allocInstanceIndex(PASSED_ID_INVALID, mCurrentActivity);
+        mMultiInstanceManager.initialize(instanceId, TASK_ID_56, SupportedProfileType.MIXED);
+        ChromeMultiInstancePersistentStore.writeTabCount(
+                instanceId, /* normalTabCount= */ 1, /* incognitoTabCount= */ 0);
+        ChromeMultiInstancePersistentStore.writeSessionStartupPolicy(
+                SessionStartupPolicy.RESTORE_ALL);
+
+        assertTrue(
+                "Instance should be recoverable initially.",
+                ChromeMultiInstancePersistentStore.readCrashRecoveryData().stream()
+                        .anyMatch(info -> info.windowId == instanceId));
+
+        mCurrentActivity.finish();
+
+        // Act.
+        mMultiInstanceManager.onDestroy();
+
+        // Verify.
+        assertTrue(
+                "Instance should still be recoverable after onDestroy() when RESTORE_ALL policy is"
+                        + " set.",
+                ChromeMultiInstancePersistentStore.readCrashRecoveryData().stream()
+                        .anyMatch(info -> info.windowId == instanceId));
+
+        ChromeMultiInstancePersistentStore.sData = null;
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ON_STARTUP_WINDOW_POLICY)
+    public void testOnDestroy_whenFinishing_restoreAll_noNormalTabs_makesInstanceNonRecoverable() {
+        // Setup.
+        DeviceInfo.setIsDesktopForTesting(true);
+        ChromeMultiInstancePersistentStore.sData = MultiInstanceData.getDefaultInstance();
+
+        int instanceId = allocInstanceIndex(PASSED_ID_INVALID, mCurrentActivity);
+        mMultiInstanceManager.initialize(instanceId, TASK_ID_56, SupportedProfileType.MIXED);
+        ChromeMultiInstancePersistentStore.writeTabCount(
+                instanceId, /* normalTabCount= */ 0, /* incognitoTabCount= */ 0);
+        ChromeMultiInstancePersistentStore.writeSessionStartupPolicy(
+                SessionStartupPolicy.RESTORE_ALL);
+
+        assertTrue(
+                "Instance should be recoverable initially.",
+                ChromeMultiInstancePersistentStore.readCrashRecoveryData().stream()
+                        .anyMatch(info -> info.windowId == instanceId));
+
+        mCurrentActivity.finish();
+
+        // Act.
+        mMultiInstanceManager.onDestroy();
+
+        // Verify.
+        assertFalse(
+                "Instance should not be recoverable after onDestroy() when it has no normal tabs.",
+                ChromeMultiInstancePersistentStore.readCrashRecoveryData().stream()
+                        .anyMatch(info -> info.windowId == instanceId));
+
+        ChromeMultiInstancePersistentStore.sData = null;
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ON_STARTUP_WINDOW_POLICY)
+    public void
+            testOnDestroy_whenFinishing_restoreAll_startupPrefIsNewTab_makesInstanceNonRecoverable() {
+        // Setup.
+        DeviceInfo.setIsDesktopForTesting(true);
+        ChromeMultiInstancePersistentStore.sData = MultiInstanceData.getDefaultInstance();
+
+        int instanceId = allocInstanceIndex(PASSED_ID_INVALID, mCurrentActivity);
+        mMultiInstanceManager.initialize(instanceId, TASK_ID_56, SupportedProfileType.MIXED);
+        ChromeMultiInstancePersistentStore.writeRestoreOnStartupPrefValue(
+                SessionStartupPref.NEW_TAB);
+        TabbedStartupWindowPolicyDelegate.getInstance()
+                .maybeSaveSessionStateOnTermination(SessionStartupPolicy.RESTORE_ALL);
+
+        assertTrue(
+                "Instance should be recoverable initially.",
+                ChromeMultiInstancePersistentStore.readCrashRecoveryData().stream()
+                        .anyMatch(info -> info.windowId == instanceId));
+
+        mCurrentActivity.finish();
+
+        // Act.
+        mMultiInstanceManager.onDestroy();
+
+        // Verify.
+        assertFalse(
+                "Instance should not be recoverable after onDestroy() when startup pref is"
+                        + " NEW_TAB.",
+                ChromeMultiInstancePersistentStore.readCrashRecoveryData().stream()
+                        .anyMatch(info -> info.windowId == instanceId));
+
+        ChromeMultiInstancePersistentStore.sData = null;
+    }
+
+    @Test
+    public void testOnStopWithNative_whenFinishing_makesInstanceNonRecoverable() {
+        // Setup sData so that isRecoverable is supported.
+        ChromeMultiInstancePersistentStore.sData = MultiInstanceData.getDefaultInstance();
+
+        int instanceId = allocInstanceIndex(PASSED_ID_INVALID, mCurrentActivity);
+        mMultiInstanceManager.initialize(instanceId, TASK_ID_56, SupportedProfileType.MIXED);
+
+        assertTrue(
+                "Instance should be recoverable initially.",
+                ChromeMultiInstancePersistentStore.readCrashRecoveryData().stream()
+                        .anyMatch(info -> info.windowId == instanceId));
+
+        // Mark activity as finishing.
+        mCurrentActivity.finish();
+
+        // Call onStopWithNative.
+        mMultiInstanceManager.onStopWithNative();
+
+        // Verify isRecoverable is cleared.
+        assertFalse(
+                "Instance should not be recoverable after onStopWithNative() when finishing.",
+                ChromeMultiInstancePersistentStore.readCrashRecoveryData().stream()
+                        .anyMatch(info -> info.windowId == instanceId));
+
+        ChromeMultiInstancePersistentStore.sData = null;
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ON_STARTUP_WINDOW_POLICY)
+    public void testOnStopWithNative_whenFinishing_restoreAll_keepsInstanceRecoverable() {
+        // Setup.
+        DeviceInfo.setIsDesktopForTesting(true);
+        ChromeMultiInstancePersistentStore.sData = MultiInstanceData.getDefaultInstance();
+
+        int instanceId = allocInstanceIndex(PASSED_ID_INVALID, mCurrentActivity);
+        mMultiInstanceManager.initialize(instanceId, TASK_ID_56, SupportedProfileType.MIXED);
+        ChromeMultiInstancePersistentStore.writeTabCount(
+                instanceId, /* normalTabCount= */ 1, /* incognitoTabCount= */ 0);
+        ChromeMultiInstancePersistentStore.writeSessionStartupPolicy(
+                SessionStartupPolicy.RESTORE_ALL);
+
+        assertTrue(
+                "Instance should be recoverable initially.",
+                ChromeMultiInstancePersistentStore.readCrashRecoveryData().stream()
+                        .anyMatch(info -> info.windowId == instanceId));
+
+        mCurrentActivity.finish();
+
+        // Act.
+        mMultiInstanceManager.onStopWithNative();
+
+        // Verify.
+        assertTrue(
+                "Instance should still be recoverable after onStopWithNative() when RESTORE_ALL"
+                        + " policy is set.",
+                ChromeMultiInstancePersistentStore.readCrashRecoveryData().stream()
+                        .anyMatch(info -> info.windowId == instanceId));
+
+        ChromeMultiInstancePersistentStore.sData = null;
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ON_STARTUP_WINDOW_POLICY)
+    public void
+            testOnStopWithNative_whenFinishing_restoreAll_noNormalTabs_makesInstanceNonRecoverable() {
+        // Setup.
+        DeviceInfo.setIsDesktopForTesting(true);
+        ChromeMultiInstancePersistentStore.sData = MultiInstanceData.getDefaultInstance();
+
+        int instanceId = allocInstanceIndex(PASSED_ID_INVALID, mCurrentActivity);
+        mMultiInstanceManager.initialize(instanceId, TASK_ID_56, SupportedProfileType.MIXED);
+        ChromeMultiInstancePersistentStore.writeTabCount(
+                instanceId, /* normalTabCount= */ 0, /* incognitoTabCount= */ 0);
+        ChromeMultiInstancePersistentStore.writeSessionStartupPolicy(
+                SessionStartupPolicy.RESTORE_ALL);
+
+        assertTrue(
+                "Instance should be recoverable initially.",
+                ChromeMultiInstancePersistentStore.readCrashRecoveryData().stream()
+                        .anyMatch(info -> info.windowId == instanceId));
+
+        mCurrentActivity.finish();
+
+        // Act.
+        mMultiInstanceManager.onStopWithNative();
+
+        // Verify.
+        assertFalse(
+                "Instance should not be recoverable after onStopWithNative() when it has no normal"
+                        + " tabs.",
+                ChromeMultiInstancePersistentStore.readCrashRecoveryData().stream()
+                        .anyMatch(info -> info.windowId == instanceId));
+
+        ChromeMultiInstancePersistentStore.sData = null;
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ON_STARTUP_WINDOW_POLICY)
+    public void
+            testOnStopWithNative_whenFinishing_restoreAll_startupPrefIsNewTab_makesInstanceNonRecoverable() {
+        // Setup.
+        DeviceInfo.setIsDesktopForTesting(true);
+        ChromeMultiInstancePersistentStore.sData = MultiInstanceData.getDefaultInstance();
+
+        int instanceId = allocInstanceIndex(PASSED_ID_INVALID, mCurrentActivity);
+        mMultiInstanceManager.initialize(instanceId, TASK_ID_56, SupportedProfileType.MIXED);
+        ChromeMultiInstancePersistentStore.writeRestoreOnStartupPrefValue(
+                SessionStartupPref.NEW_TAB);
+        TabbedStartupWindowPolicyDelegate.getInstance()
+                .maybeSaveSessionStateOnTermination(SessionStartupPolicy.RESTORE_ALL);
+
+        assertTrue(
+                "Instance should be recoverable initially.",
+                ChromeMultiInstancePersistentStore.readCrashRecoveryData().stream()
+                        .anyMatch(info -> info.windowId == instanceId));
+
+        mCurrentActivity.finish();
+
+        // Act.
+        mMultiInstanceManager.onStopWithNative();
+
+        // Verify.
+        assertFalse(
+                "Instance should not be recoverable after onStopWithNative() when startup pref is"
+                        + " NEW_TAB.",
+                ChromeMultiInstancePersistentStore.readCrashRecoveryData().stream()
+                        .anyMatch(info -> info.windowId == instanceId));
+
+        ChromeMultiInstancePersistentStore.sData = null;
+    }
+
+    @Test
+    public void testCloseWindow_makesInstanceNonRecoverable() {
+        // Setup sData.
+        ChromeMultiInstancePersistentStore.sData = MultiInstanceData.getDefaultInstance();
+
+        int instanceId = allocInstanceIndex(PASSED_ID_INVALID, mCurrentActivity);
+        mMultiInstanceManager.initialize(instanceId, TASK_ID_56, SupportedProfileType.MIXED);
+
+        assertTrue(
+                "Instance should be recoverable initially.",
+                ChromeMultiInstancePersistentStore.readCrashRecoveryData().stream()
+                        .anyMatch(info -> info.windowId == instanceId));
+
+        // Call closeWindows with WINDOW_MANAGER source so it's not permanently deleted.
+        mMultiInstanceManager.closeWindows(
+                Collections.singletonList(instanceId), CloseWindowAppSource.WINDOW_MANAGER);
+
+        // Verify marked for deletion.
+        assertTrue(
+                "Instance should be marked for deletion.",
+                ChromeMultiInstancePersistentStore.readMarkedForDeletion(instanceId));
+
+        // Verify isRecoverable is cleared.
+        assertFalse(
+                "Instance should not be recoverable after being marked for deletion.",
+                ChromeMultiInstancePersistentStore.readCrashRecoveryData().stream()
+                        .anyMatch(info -> info.windowId == instanceId));
+
+        ChromeMultiInstancePersistentStore.sData = null;
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW)
+    public void testInitializeAndAllocInstanceId_DeduplicatesAppTaskIpcs() {
+        IncognitoUtils.setShouldOpenIncognitoAsWindowForTesting(true);
+        MultiWindowUtils.setMaxInstancesForTesting(5);
+        MultiWindowUtils.setAppTaskIdsForTesting(null);
+        List<AppTask> appTasks = setupActivityManagerAppTasks(mCurrentActivity);
+
+        var manager = createTestMultiInstanceManager(mCurrentActivity);
+        MultiWindowUtils.setAppTaskIdsForTesting(null);
+        ApplicationStatus.onStateChangeForTesting(mCurrentActivity, ActivityState.CREATED);
+        clearInvocations(mActivityManager, appTasks.get(0));
+
+        AllocatedIdInfo idInfo =
+                manager.allocInstanceId(
+                        PASSED_ID_INVALID,
+                        TASK_ID_56,
+                        /* preferNew= */ true,
+                        /* isIncognitoIntent= */ false);
+        assertEquals(0, idInfo.instanceId);
+
+        // allocInstanceId(preferNew=true) should call getAppTasks() once in
+        // removeInvalidInstanceData() and reuse the result across
+        // finishExcessRunningActivities(), isWithinInstanceLimit(), and logNewInstanceId().
+        verify(mActivityManager, times(1)).getAppTasks();
+        verify(appTasks.get(0), times(1)).getTaskInfo();
+
+        clearInvocations(mActivityManager, appTasks.get(0));
+        manager.initialize(0, TASK_ID_56, SupportedProfileType.REGULAR);
+
+        // initialize() should fetch getAllAppTaskIds() once and share it across
+        // recordInstanceCountHistogram() and recordActivityCountHistogram().
+        verify(mActivityManager, times(1)).getAppTasks();
+        verify(appTasks.get(0), times(1)).getTaskInfo();
+    }
+
+    private TestActivity createActivity(int taskId) {
+        TestActivity activity = Robolectric.buildActivity(TestActivity.class).get();
+        activity.mTaskId = taskId;
+        activity.mFinishedActivitiesSink = mFinishedActivities;
+        ShadowContextImpl shadowContext = Shadow.extract(activity.getBaseContext());
+        shadowContext.setSystemService(Context.ACTIVITY_SERVICE, mActivityManager);
+        return activity;
+    }
+
+    private TestChromeTabbedActivity createTabbedActivity(int taskId) {
+        TestChromeTabbedActivity activity =
+                Robolectric.buildActivity(TestChromeTabbedActivity.class).get();
+        activity.mTaskId = taskId;
+        ShadowContextImpl shadowContext = Shadow.extract(activity.getBaseContext());
+        shadowContext.setSystemService(Context.ACTIVITY_SERVICE, mActivityManager);
+        return activity;
     }
 }

@@ -35,6 +35,10 @@ namespace content {
 class RenderFrameHostImpl;
 }  // namespace content
 
+namespace network {
+class PendingSharedURLLoaderFactory;
+}  // namespace network
+
 namespace download {
 
 class DownloadItem;
@@ -123,9 +127,13 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadUrlParameters {
 
   // The origin of the context which initiated the request. See
   // net::URLRequest::initiator().
-  void set_initiator(const std::optional<url::Origin>& initiator) {
-    initiator_ = initiator;
+  void set_initiator(std::optional<url::Origin> initiator) {
+    initiator_ = std::move(initiator);
   }
+
+  void set_url_loader_factory(
+      std::unique_ptr<network::PendingSharedURLLoaderFactory>
+          url_loader_factory);
 
   // If this is a request for resuming an HTTP/S download, |last_modified|
   // should be the value of the last seen Last-Modified response header.
@@ -147,6 +155,12 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadUrlParameters {
   void set_credentials_mode(
       ::network::mojom::CredentialsMode credentials_mode) {
     credentials_mode_ = credentials_mode;
+  }
+
+  // The requests' fetch request mode.
+  void set_fetch_request_mode(
+      ::network::mojom::RequestMode fetch_request_mode) {
+    fetch_request_mode_ = fetch_request_mode;
   }
 
   // Body of the HTTP POST request.
@@ -212,7 +226,7 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadUrlParameters {
   // of the first |offset| bytes of the target file. In this case, the prefix
   // hash will be ignored since the |hash_state| is assumed to be correct if
   // provided.
-  void set_hash_state(std::unique_ptr<crypto::SecureHash> hash_state) {
+  void set_hash_state(std::optional<crypto::hash::Hasher> hash_state) {
     save_info_.hash_state = std::move(hash_state);
   }
 
@@ -300,6 +314,15 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadUrlParameters {
     permissions_policy_ = permissions_policy.CopyAsOptional();
   }
 
+  // When true, the Service Worker download interceptor (gated by
+  // features::kServiceWorkerInterceptDownloads) must not run for this request.
+  // Set on resumes of network-fetched downloads so the resume continues
+  // against the network factory rather than being intercepted by a SW that
+  // would return an unrelated full response.
+  void set_skip_service_worker_interception(bool skip) {
+    skip_service_worker_interception_ = skip;
+  }
+
   OnStartedCallback& callback() { return callback_; }
   bool content_initiated() const { return content_initiated_; }
   const std::string& last_modified() const { return last_modified_; }
@@ -309,6 +332,9 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadUrlParameters {
   ::network::mojom::CredentialsMode credentials_mode() const {
     return credentials_mode_;
   }
+  ::network::mojom::RequestMode fetch_request_mode() const {
+    return fetch_request_mode_;
+  }
   scoped_refptr<network::ResourceRequestBody> post_body() { return post_body_; }
   int64_t post_id() const { return post_id_; }
   bool prefer_cache() const { return prefer_cache_; }
@@ -316,6 +342,11 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadUrlParameters {
   net::ReferrerPolicy referrer_policy() const { return referrer_policy_; }
   const std::string& referrer_encoding() const { return referrer_encoding_; }
   const std::optional<url::Origin>& initiator() const { return initiator_; }
+  std::unique_ptr<network::PendingSharedURLLoaderFactory>
+  take_url_loader_factory();
+  network::PendingSharedURLLoaderFactory* url_loader_factory() {
+    return url_loader_factory_.get();
+  }
   const std::string& request_origin() const { return request_origin_; }
 
   // These will be -1 if the request is not associated with a frame. See
@@ -359,6 +390,9 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadUrlParameters {
   std::optional<network::PermissionsPolicy> permissions_policy() const {
     return permissions_policy_;
   }
+  bool skip_service_worker_interception() const {
+    return skip_service_worker_interception_;
+  }
 
   // STATE CHANGING: All save_info_ sub-objects will be in an indeterminate
   // state following this call.
@@ -390,12 +424,14 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadUrlParameters {
   bool use_if_range_;
   std::string method_;
   ::network::mojom::CredentialsMode credentials_mode_;
+  ::network::mojom::RequestMode fetch_request_mode_;
   scoped_refptr<network::ResourceRequestBody> post_body_;
   int64_t post_id_;
   bool prefer_cache_;
   GURL referrer_;
   net::ReferrerPolicy referrer_policy_;
   std::optional<url::Origin> initiator_;
+  std::unique_ptr<network::PendingSharedURLLoaderFactory> url_loader_factory_;
   std::string referrer_encoding_;
   int render_process_host_id_;
   int render_frame_host_routing_id_;
@@ -415,6 +451,7 @@ class COMPONENTS_DOWNLOAD_EXPORT DownloadUrlParameters {
   bool has_user_gesture_;
   bool update_first_party_url_on_redirect_;
   std::optional<network::PermissionsPolicy> permissions_policy_;
+  bool skip_service_worker_interception_;
 };
 
 }  // namespace download

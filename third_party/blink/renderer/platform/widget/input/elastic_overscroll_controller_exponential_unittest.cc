@@ -130,34 +130,34 @@ class ElasticOverscrollControllerExponentialTest : public testing::Test {
                       base::Microseconds(INT64_C(100000000))) {}
   ~ElasticOverscrollControllerExponentialTest() override {}
 
-  void SendGestureScrollBegin(InertialPhaseState inertialPhase,
+  void SendGestureScrollBegin(InertialPhaseState inertial_phase,
                               cc::ElementId element_id = cc::ElementId()) {
     TickCurrentTime();
     WebGestureEvent event(WebInputEvent::Type::kGestureScrollBegin,
                           WebInputEvent::kNoModifiers, current_time_,
                           WebGestureDevice::kTouchpad);
     event.data.scroll_begin.inertial_phase =
-        static_cast<WebGestureEvent::InertialPhaseState>(inertialPhase);
+        static_cast<WebGestureEvent::InertialPhaseState>(inertial_phase);
 
     controller_.ObserveGestureEventAndResult(element_id, event,
                                              cc::InputHandlerScrollResult());
   }
 
   void SendGestureScrollUpdate(
-      InertialPhaseState inertialPhase,
+      InertialPhaseState inertial_phase,
       const Vector2dF& event_delta = Vector2dF(),
       const Vector2dF& overscroll_delta = Vector2dF(),
       const cc::OverscrollBehavior& overscroll_behavior =
           cc::OverscrollBehavior(),
       cc::ElementId element_id = cc::ElementId(),
-      base::TimeDelta timeDelta =
+      base::TimeDelta time_delta =
           MockScrollElasticityHelper::kDefaultTimeDelta) {
-    TickCurrentTime(timeDelta);
+    TickCurrentTime(time_delta);
     WebGestureEvent event(WebInputEvent::Type::kGestureScrollUpdate,
                           WebInputEvent::kNoModifiers, current_time_,
                           WebGestureDevice::kTouchpad);
     event.data.scroll_update.inertial_phase =
-        static_cast<WebGestureEvent::InertialPhaseState>(inertialPhase);
+        static_cast<WebGestureEvent::InertialPhaseState>(inertial_phase);
     event.data.scroll_update.delta_x = -event_delta.x();
     event.data.scroll_update.delta_y = -event_delta.y();
 
@@ -575,6 +575,18 @@ TEST_F(ElasticOverscrollControllerExponentialTest, OverscrollBehavior) {
   EXPECT_EQ(0.f, helper_.StretchAmount(cc::ElementId()).y());
   helper_.SetStretchAmount(cc::ElementId(), Vector2dF());
   EXPECT_EQ(6, helper_.set_stretch_amount_count());
+  SendGestureScrollEnd();
+  EXPECT_EQ(0, helper_.request_begin_frame_count());
+
+  // If we set OverscrollBehaviorTypeChain on both axes, we should not see a
+  // stretch in either direction.
+  SendGestureScrollBegin(NonMomentumPhase);
+  SendGestureScrollUpdate(
+      NonMomentumPhase, Vector2dF(10, 10), Vector2dF(10, 10),
+      cc::OverscrollBehavior(cc::OverscrollBehavior::Type::kChain));
+  EXPECT_EQ(6, helper_.set_stretch_amount_count());
+  EXPECT_EQ(0.f, helper_.StretchAmount(cc::ElementId()).x());
+  EXPECT_EQ(0.f, helper_.StretchAmount(cc::ElementId()).y());
   SendGestureScrollEnd();
   EXPECT_EQ(0, helper_.request_begin_frame_count());
 }

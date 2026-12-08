@@ -7,13 +7,17 @@
 #include <string>
 #include <vector>
 
+#include "base/check.h"
 #include "base/containers/fixed_flat_map.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "build/branding_buildflags.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/enterprise/browser_management/management_identity.h"
+#include "chrome/browser/enterprise/signin/profile_management_disclaimer_service.h"
+#include "chrome/browser/enterprise/signin/profile_management_disclaimer_service_factory.h"
 #include "chrome/browser/enterprise/util/managed_browser_utils.h"
 #include "chrome/browser/policy/chrome_browser_policy_connector.h"
 #include "chrome/browser/policy/profile_policy_connector.h"
@@ -23,22 +27,22 @@
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/signin/signin_util.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/managed_ui.h"
 #include "chrome/browser/ui/signin/signin_view_controller.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/webui/management/management_ui_handler.h"
+#include "chrome/browser/ui/webui/signin/managed_user_profile_notice_ui.h"
 #include "chrome/browser/ui/webui/signin/signin_utils.h"
+#include "chrome/common/chrome_switches.h"
 #include "chrome/common/pref_names.h"
-#include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/policy/core/browser/signin/profile_separation_policies.h"
 #include "components/prefs/pref_service.h"
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/signin/public/identity_manager/account_info.h"
+#include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/signin_constants.h"
-#include "components/strings/grit/components_strings.h"
 #include "content/public/browser/web_contents.h"
 #include "google_apis/gaia/gaia_auth_util.h"
 #include "third_party/skia/include/core/SkBitmap.h"
@@ -46,7 +50,6 @@
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/gfx/image/image.h"
 #include "ui/native_theme/native_theme.h"
-#include "ui/strings/grit/ui_strings.h"
 #include "ui/webui/webui_util.h"
 
 #if !BUILDFLAG(IS_CHROMEOS)
@@ -54,14 +57,18 @@
 #include "chrome/browser/enterprise/profile_management/profile_management_features.h"
 #endif
 
+#if BUILDFLAG(CHROME_FOR_TESTING)
+#include "base/command_line.h"
+#include "base/task/sequenced_task_runner.h"
+#endif
+
 namespace {
 const int kAvatarSize = 100;
 constexpr base::TimeDelta kLongProcessingThreshold = base::Seconds(5);
 
-
 std::string GetManagedAccountTitle(ProfileAttributesEntry* entry,
                                    const std::string& account_domain_name) {
-  DCHECK(entry);
+  CHECK(entry, base::NotFatalUntil::M162);
   std::optional<std::string> hosted_domain = entry->GetHostedDomain();
   if (hosted_domain == std::string()) {
     return std::string();
@@ -85,27 +92,45 @@ std::string GetManagedDeviceTitle() {
       base::UTF8ToUTF16(*device_manager));
 }
 
+bool RequiresAccountInfo(ManagedUserProfileNoticeUI::ScreenType type) {
+  switch (type) {
+    case ManagedUserProfileNoticeUI::ScreenType::kFirstRun:
+    case ManagedUserProfileNoticeUI::ScreenType::kProfilePicker:
+    case ManagedUserProfileNoticeUI::ScreenType::kEnterpriseAccountCreation:
+      return true;
+    case ManagedUserProfileNoticeUI::ScreenType::kEntepriseAccountSyncEnabled:
+    case ManagedUserProfileNoticeUI::ScreenType::kEntepriseAccountSyncDisabled:
+    case ManagedUserProfileNoticeUI::ScreenType::kConsumerAccountSyncDisabled:
+    case ManagedUserProfileNoticeUI::ScreenType::kEnterpriseOIDC:
+    case ManagedUserProfileNoticeUI::ScreenType::kDeviceSignalsDisclaimer:
+      return false;
+  }
+}
+
 }  // namespace
 
 ManagedUserProfileNoticeHandler::ManagedUserProfileNoticeHandler(
-    Browser* browser,
+    BrowserWindowInterface* browser,
     ManagedUserProfileNoticeUI::ScreenType type,
     std::unique_ptr<signin::EnterpriseProfileCreationDialogParams> create_param)
     : browser_(browser),
       type_(type),
       profile_creation_required_by_policy_(
           create_param->profile_creation_required_by_policy),
+      is_modal_dialog_(create_param->is_device_signals_disclaimer_modal),
 #if !BUILDFLAG(IS_CHROMEOS)
       show_link_data_option_(create_param->show_link_data_option),
 #endif
-      email_(create_param->is_oidc_account
+      email_((create_param->is_oidc_account ||
+              create_param->is_device_signals_disclaimer)
                  ? std::u16string()
-                 : base::UTF8ToUTF16(create_param->account_info.email)),
+                 : base::UTF8ToUTF16(create_param->account_info.GetEmail())),
       domain_name_(
-          create_param->is_oidc_account
+          (create_param->is_oidc_account ||
+           create_param->is_device_signals_disclaimer)
               ? std::string()
-              : gaia::ExtractDomainName(create_param->account_info.email)),
-      account_id_(create_param->account_info.account_id),
+              : gaia::ExtractDomainName(create_param->account_info.GetEmail())),
+      account_id_(create_param->account_info.GetAccountId()),
       done_callback_(std::move(create_param->done_callback)),
       retry_callback_(std::move(create_param->retry_callback)) {
   if (std::holds_alternative<signin::SigninChoiceWithConfirmAndRetryCallback>(
@@ -131,12 +156,15 @@ ManagedUserProfileNoticeHandler::ManagedUserProfileNoticeHandler(
         std::move(std::get<signin::SigninChoiceCallback>(
             create_param->process_user_choice_callback)));
   }
-  CHECK(
-      browser_ ||
-      (type_ !=
-           ManagedUserProfileNoticeUI::ScreenType::kEnterpriseAccountCreation ||
-       // TODO(crbug.com/490053225): Clean this "||" up
-       type_ == ManagedUserProfileNoticeUI::ScreenType::kProfilePicker));
+  if (std::holds_alternative<signin::DeviceSignalsDisclaimerCallback>(
+          create_param->process_user_choice_callback)) {
+    device_signals_disclaimer_callback_ =
+        std::move(std::get<signin::DeviceSignalsDisclaimerCallback>(
+            create_param->process_user_choice_callback));
+  }
+  CHECK(browser_ ||
+        type_ !=
+            ManagedUserProfileNoticeUI::ScreenType::kEnterpriseAccountCreation);
   if (browser_) {
     browser_did_close_subscription_ = browser_->RegisterBrowserDidClose(
         base::BindRepeating(&ManagedUserProfileNoticeHandler::OnBrowserDidClose,
@@ -145,7 +173,10 @@ ManagedUserProfileNoticeHandler::ManagedUserProfileNoticeHandler(
 }
 
 ManagedUserProfileNoticeHandler::~ManagedUserProfileNoticeHandler() {
-  if (!canceling_) {
+  if (device_signals_disclaimer_callback_) {
+    std::move(device_signals_disclaimer_callback_)
+        .Run(signin::DeviceSignalsDisclaimerResult::kDismissed);
+  } else if (!canceling_) {
     HandleCancel(base::ListValue());
   }
 }
@@ -169,6 +200,11 @@ void ManagedUserProfileNoticeHandler::RegisterMessages() {
       "cancel",
       base::BindRepeating(&ManagedUserProfileNoticeHandler::HandleCancel,
                           base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      "learnMoreClicked",
+      base::BindRepeating(
+          &ManagedUserProfileNoticeHandler::HandleLearnMoreClicked,
+          base::Unretained(this)));
 }
 
 void ManagedUserProfileNoticeHandler::OnProfileAvatarChanged(
@@ -199,9 +235,23 @@ void ManagedUserProfileNoticeHandler::OnBrowserDidClose(
 
 void ManagedUserProfileNoticeHandler::OnExtendedAccountInfoUpdated(
     const AccountInfo& info) {
-  if (info.account_id == account_id_ && !info.account_image.IsEmpty()) {
+  if (info.GetAccountId() == account_id_ && info.GetAvatarImage().has_value()) {
     UpdateProfileInfo(profile_path_);
-    observed_account_.Reset();
+  }
+}
+void ManagedUserProfileNoticeHandler::OnExtendedAccountInfoRemoved(
+    const AccountInfo& info) {
+  // If the account has been removed, we should cancel the process.
+  if (info.GetAccountId() == account_id_ && !canceling_) {
+    HandleCancel(base::ListValue());
+  }
+}
+
+void ManagedUserProfileNoticeHandler::OnIdentityManagerShutdown(
+    signin::IdentityManager* identity_manager) {
+  // If the identity manager has been shutdown, we should cancel the process.
+  if (!canceling_) {
+    HandleCancel(base::ListValue());
   }
 }
 
@@ -214,6 +264,9 @@ void ManagedUserProfileNoticeHandler::OnJavascriptAllowed() {
     observed_account_.Observe(
         IdentityManagerFactory::GetForProfile(Profile::FromWebUI(web_ui())));
   }
+  if (javascript_allowed_callback_) {
+    std::move(javascript_allowed_callback_).Run();
+  }
 }
 
 void ManagedUserProfileNoticeHandler::OnJavascriptDisallowed() {
@@ -225,8 +278,26 @@ void ManagedUserProfileNoticeHandler::HandleInitialized(
     const base::ListValue& args) {
   CHECK_EQ(1u, args.size());
   AllowJavascript();
+
+  if (RequiresAccountInfo(type_)) {
+    AccountInfo account_info =
+        IdentityManagerFactory::GetForProfile(Profile::FromWebUI(web_ui()))
+            ->FindExtendedAccountInfoByAccountId(account_id_);
+    if (account_info.IsEmpty()) {
+      HandleCancel(base::ListValue());
+      return;
+    }
+  }
+
   const base::Value& callback_id = args[0];
   ResolveJavascriptCallback(callback_id, GetProfileInfoValue());
+
+#if BUILDFLAG(CHROME_FOR_TESTING)
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&ManagedUserProfileNoticeHandler::ProcessAutoApprove,
+                     weak_ptr_factory_.GetWeakPtr()));
+#endif
 }
 
 void ManagedUserProfileNoticeHandler::HandleInitializedWithSize(
@@ -238,10 +309,37 @@ void ManagedUserProfileNoticeHandler::HandleInitializedWithSize(
   }
 }
 
+#if BUILDFLAG(CHROME_FOR_TESTING)
+void ManagedUserProfileNoticeHandler::ProcessAutoApprove() {
+  base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+  if (!command_line->HasSwitch(
+          switches::kEnterpriseSigninDialogBehaviorForTesting)) {
+    return;
+  }
+  std::string behavior = command_line->GetSwitchValueASCII(
+      switches::kEnterpriseSigninDialogBehaviorForTesting);
+
+  if (behavior == "accept-new-profile") {
+    CallProceedCallbackForTesting(signin::SIGNIN_CHOICE_NEW_PROFILE);
+  } else if (behavior == "accept-link-data" ||
+             behavior == "accept-current-profile") {
+    CallProceedCallbackForTesting(signin::SIGNIN_CHOICE_CONTINUE);
+  } else if (behavior == "cancel") {
+    HandleCancel(base::ListValue());
+  }
+}
+#endif
+
 void ManagedUserProfileNoticeHandler::HandleProceed(
     const base::ListValue& args) {
   CHECK_EQ(2u, args.size());
   AllowJavascript();
+  if (device_signals_disclaimer_callback_) {
+    DisallowJavascript();
+    std::move(device_signals_disclaimer_callback_)
+        .Run(signin::DeviceSignalsDisclaimerResult::kAccepted);
+    return;
+  }
   bool use_existing_profile = args[1].GetIfBool().value_or(false);
   auto result = use_existing_profile ? signin::SIGNIN_CHOICE_CONTINUE
                                      : signin::SIGNIN_CHOICE_NEW_PROFILE;
@@ -326,7 +424,10 @@ void ManagedUserProfileNoticeHandler::HandleCancel(
   // by `process_user_choice_with_confirmation_callback_` since it may destroy
   // `this`.
   auto done_callback = std::move(done_callback_);
-  if (process_user_choice_with_confirmation_callback_) {
+  if (device_signals_disclaimer_callback_) {
+    std::move(device_signals_disclaimer_callback_)
+        .Run(signin::DeviceSignalsDisclaimerResult::kCanceled);
+  } else if (process_user_choice_with_confirmation_callback_) {
     std::move(process_user_choice_with_confirmation_callback_)
         .Run(signin::SIGNIN_CHOICE_CANCEL, base::DoNothing(),
              base::DoNothing());
@@ -336,15 +437,39 @@ void ManagedUserProfileNoticeHandler::HandleCancel(
   }
 }
 
+void ManagedUserProfileNoticeHandler::HandleLearnMoreClicked(
+    const base::ListValue& args) {
+  auto* service = ProfileManagementDisclaimerServiceFactory::GetForProfile(
+      Profile::FromWebUI(web_ui()));
+  if (service) {
+    service->OpenPrivacyPolicyArticlePopUp(is_modal_dialog_);
+  }
+}
+
 void ManagedUserProfileNoticeHandler::OnLongProcessingTime() {
   FireWebUIListener("on-long-processing");
 }
 
 void ManagedUserProfileNoticeHandler::UpdateProfileInfo(
     const base::FilePath& profile_path) {
-  DCHECK(IsJavascriptAllowed());
+  CHECK(IsJavascriptAllowed(), base::NotFatalUntil::M162);
   if (profile_path != profile_path_) {
     return;
+  }
+
+  // If the user has canceled the process, we should not update the profile info.
+  if (canceling_) {
+    return;
+  }
+
+  // If the account has been removed, we should not update the profile info.
+  if (RequiresAccountInfo(type_)) {
+    if (auto account_info =
+            IdentityManagerFactory::GetForProfile(Profile::FromWebUI(web_ui()))
+                ->FindExtendedAccountInfoByAccountId(account_id_);
+        account_info.IsEmpty()) {
+      return;
+    }
   }
   FireWebUIListener("on-profile-info-changed", GetProfileInfoValue());
 }
@@ -355,9 +480,9 @@ std::string ManagedUserProfileNoticeHandler::GetManagedAccountTitleWithEmail(
     ProfileAttributesEntry* entry,
     const std::string& account_domain_name,
     const std::u16string& email) {
-  DCHECK(profile);
-  DCHECK(entry);
-  DCHECK(!email.empty());
+  CHECK(profile, base::NotFatalUntil::M162);
+  CHECK(entry, base::NotFatalUntil::M162);
+  CHECK(!email.empty(), base::NotFatalUntil::M162);
 
 #if !BUILDFLAG(IS_CHROMEOS)
   std::optional<std::string> account_manager =
@@ -413,26 +538,20 @@ base::DictValue ManagedUserProfileNoticeHandler::GetProfileInfoValue() {
   std::string title =
       l10n_util::GetStringUTF8(IDS_ENTERPRISE_PROFILE_WELCOME_TITLE);
   std::string subtitle;
-  std::string email;
-  std::string account_name;
   ProfileAttributesEntry* entry = GetProfileEntry();
 
   switch (type_) {
     case ManagedUserProfileNoticeUI::ScreenType::kEntepriseAccountSyncEnabled:
       dict.Set("showEnterpriseBadge", true);
       subtitle = GetManagedAccountTitle(entry, domain_name_);
-      dict.Set("proceedLabel", l10n_util::GetStringUTF8(
-                                   IDS_PROFILE_PICKER_IPH_NEXT_BUTTON_LABEL));
       break;
     case ManagedUserProfileNoticeUI::ScreenType::kEntepriseAccountSyncDisabled:
       dict.Set("showEnterpriseBadge", true);
       subtitle = GetManagedAccountTitle(entry, domain_name_);
-      dict.Set("proceedLabel", l10n_util::GetStringUTF8(IDS_DONE));
       break;
     case ManagedUserProfileNoticeUI::ScreenType::kConsumerAccountSyncDisabled:
       dict.Set("showEnterpriseBadge", false);
       subtitle = GetManagedDeviceTitle();
-      dict.Set("proceedLabel", l10n_util::GetStringUTF8(IDS_DONE));
       break;
     case ManagedUserProfileNoticeUI::ScreenType::kEnterpriseOIDC:
       title =
@@ -440,16 +559,14 @@ base::DictValue ManagedUserProfileNoticeHandler::GetProfileInfoValue() {
       dict.Set("showEnterpriseBadge", true);
       subtitle = l10n_util::GetStringUTF8(
           IDS_ENTERPRISE_PROFILE_WELCOME_PROFILE_SEPARATION_ACCOUNT_MANAGED);
-      dict.Set("proceedLabel",
-               l10n_util::GetStringUTF8(
-                   profile_creation_required_by_policy_
-                       ? IDS_ENTERPRISE_PROFILE_WELCOME_CREATE_PROFILE_BUTTON
-                       : IDS_APP_CONTINUE));
+      break;
+    case ManagedUserProfileNoticeUI::ScreenType::kDeviceSignalsDisclaimer:
+      dict.Set("showEnterpriseBadge", true);
       break;
     case ManagedUserProfileNoticeUI::ScreenType::kFirstRun:
       // TODO(crbug.com/483637730): Specify the exact UI for the First Run case
     case ManagedUserProfileNoticeUI::ScreenType::kProfilePicker:
-    case ManagedUserProfileNoticeUI::ScreenType::kEnterpriseAccountCreation:
+    case ManagedUserProfileNoticeUI::ScreenType::kEnterpriseAccountCreation: {
       title = l10n_util::GetStringUTF8(
           profile_creation_required_by_policy_
               ? IDS_ENTERPRISE_WELCOME_PROFILE_REQUIRED_TITLE
@@ -458,12 +575,8 @@ base::DictValue ManagedUserProfileNoticeHandler::GetProfileInfoValue() {
                !enterprise_util::IsKnownConsumerDomain(domain_name_));
       subtitle = GetManagedAccountTitleWithEmail(Profile::FromWebUI(web_ui()),
                                                  entry, domain_name_, email_);
-      dict.Set("proceedLabel",
-               l10n_util::GetStringUTF8(
-                   profile_creation_required_by_policy_
-                       ? IDS_ENTERPRISE_PROFILE_WELCOME_CREATE_PROFILE_BUTTON
-                       : IDS_APP_CONTINUE));
 
+      CHECK(RequiresAccountInfo(type_));
       AccountInfo account_info =
           IdentityManagerFactory::GetForProfile(Profile::FromWebUI(web_ui()))
               ->FindExtendedAccountInfoByAccountId(account_id_);
@@ -494,6 +607,7 @@ base::DictValue ManagedUserProfileNoticeHandler::GetProfileInfoValue() {
                     check_link_Data_checkbox_by_default_from_legacy_policy));
 #endif
       break;
+    }
   }
 
   dict.Set("title", title);
@@ -508,7 +622,7 @@ ProfileAttributesEntry* ManagedUserProfileNoticeHandler::GetProfileEntry()
       g_browser_process->profile_manager()
           ->GetProfileAttributesStorage()
           .GetProfileAttributesWithPath(profile_path_);
-  DCHECK(entry);
+  CHECK(entry, base::NotFatalUntil::M162);
   return entry;
 }
 
@@ -519,7 +633,7 @@ std::string ManagedUserProfileNoticeHandler::GetPictureUrl() {
     AccountInfo account_info =
         IdentityManagerFactory::GetForProfile(Profile::FromWebUI(web_ui()))
             ->FindExtendedAccountInfoByAccountId(account_id_);
-    DCHECK(!account_info.IsEmpty());
+    CHECK(!account_info.IsEmpty());
     icon = account_info.GetAvatarImage().value_or(
         ui::ResourceBundle::GetSharedInstance().GetImageNamed(
             profiles::GetPlaceholderAvatarIconResourceID()));

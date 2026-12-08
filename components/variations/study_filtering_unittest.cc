@@ -2,7 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-
 #include "components/variations/study_filtering.h"
 
 #include <stddef.h>
@@ -13,6 +12,7 @@
 #include <array>
 #include <vector>
 
+#include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/strings/strcat.h"
@@ -52,11 +52,16 @@ std::vector<std::string> SplitFilterString(const std::string& input) {
                            base::SPLIT_WANT_ALL);
 }
 
-ClientFilterableState ClientFilterableStateForGoogleGroups(
+std::unique_ptr<ClientFilterableState> ClientFilterableStateForGoogleGroups(
     const base::flat_set<uint64_t> google_groups) {
-  return ClientFilterableState(
-      base::BindOnce([] { return false; }),
+  return ClientFilterableState::CreateWithGoogleGroups(
       base::BindLambdaForTesting([=]() { return google_groups; }));
+}
+
+std::unique_ptr<ClientFilterableState> ClientFilterableStateForEnterpriseGroups(
+    const base::flat_set<std::string> enterprise_groups) {
+  return ClientFilterableState::CreateWithEnterpriseGroups(
+      base::BindLambdaForTesting([=]() { return enterprise_groups; }));
 }
 
 }  // namespace
@@ -113,12 +118,12 @@ TEST(VariationsStudyFilteringTest, CheckStudyFormFactor) {
 
   for (size_t i = 0; i <= form_factors.size(); ++i) {
     for (size_t j = 0; j < form_factors.size(); ++j) {
-      const bool expected = form_factor_added[j] ||
-                            filter.form_factor_size() == 0;
-      const bool result = internal::CheckStudyFormFactor(filter,
-                                                         form_factors[j]);
-      EXPECT_EQ(expected, result) << "form_factor: case " << i << "," << j
-                                  << " failed!";
+      const bool expected =
+          form_factor_added[j] || filter.form_factor_size() == 0;
+      const bool result =
+          internal::CheckStudyFormFactor(filter, form_factors[j]);
+      EXPECT_EQ(expected, result)
+          << "form_factor: case " << i << "," << j << " failed!";
     }
 
     if (i < form_factors.size()) {
@@ -132,12 +137,12 @@ TEST(VariationsStudyFilteringTest, CheckStudyFormFactor) {
   std::ranges::fill(form_factor_added, false);
   for (size_t i = 0; i <= form_factors.size(); ++i) {
     for (size_t j = 0; j < form_factors.size(); ++j) {
-      const bool expected = form_factor_added[j] ||
-                            filter.form_factor_size() == 0;
-      const bool result = internal::CheckStudyFormFactor(filter,
-                                                         form_factors[j]);
-      EXPECT_EQ(expected, result) << "form_factor: case " << i << "," << j
-                                  << " failed!";
+      const bool expected =
+          form_factor_added[j] || filter.form_factor_size() == 0;
+      const bool result =
+          internal::CheckStudyFormFactor(filter, form_factors[j]);
+      EXPECT_EQ(expected, result)
+          << "form_factor: case " << i << "," << j << " failed!";
     }
 
     if (i < form_factors.size()) {
@@ -152,12 +157,12 @@ TEST(VariationsStudyFilteringTest, CheckStudyFormFactor) {
   std::array<bool, form_factors.size()> form_factor_excluded = {false};
   for (size_t i = 0; i <= form_factors.size(); ++i) {
     for (size_t j = 0; j < form_factors.size(); ++j) {
-      const bool expected = filter.exclude_form_factor_size() == 0 ||
-                            !form_factor_excluded[j];
-      const bool result = internal::CheckStudyFormFactor(filter,
-                                                         form_factors[j]);
-      EXPECT_EQ(expected, result) << "exclude_form_factor: case " << i << ","
-                                  << j << " failed!";
+      const bool expected =
+          filter.exclude_form_factor_size() == 0 || !form_factor_excluded[j];
+      const bool result =
+          internal::CheckStudyFormFactor(filter, form_factors[j]);
+      EXPECT_EQ(expected, result)
+          << "exclude_form_factor: case " << i << "," << j << " failed!";
     }
 
     if (i < form_factors.size()) {
@@ -171,12 +176,12 @@ TEST(VariationsStudyFilteringTest, CheckStudyFormFactor) {
   std::ranges::fill(form_factor_excluded, false);
   for (size_t i = 0; i <= form_factors.size(); ++i) {
     for (size_t j = 0; j < form_factors.size(); ++j) {
-      const bool expected = filter.exclude_form_factor_size() == 0 ||
-                            !form_factor_excluded[j];
-      const bool result = internal::CheckStudyFormFactor(filter,
-                                                         form_factors[j]);
-      EXPECT_EQ(expected, result) << "exclude_form_factor: case " << i << ","
-                                  << j << " failed!";
+      const bool expected =
+          filter.exclude_form_factor_size() == 0 || !form_factor_excluded[j];
+      const bool result =
+          internal::CheckStudyFormFactor(filter, form_factors[j]);
+      EXPECT_EQ(expected, result)
+          << "exclude_form_factor: case " << i << "," << j << " failed!";
     }
 
     if (i < form_factors.size()) {
@@ -215,10 +220,12 @@ TEST(VariationsStudyFilteringTest, CheckStudyLocale) {
 
   for (const auto& test : test_cases) {
     Study::Filter filter;
-    for (const std::string& locale : SplitFilterString(test.filter_locales))
+    for (const std::string& locale : SplitFilterString(test.filter_locales)) {
       filter.add_locale(locale);
-    for (const std::string& locale : SplitFilterString(test.exclude_locales))
+    }
+    for (const std::string& locale : SplitFilterString(test.exclude_locales)) {
       filter.add_exclude_locale(locale);
+    }
 
     EXPECT_EQ(test.en_us_result, internal::CheckStudyLocale(filter, "en-US"));
     EXPECT_EQ(test.en_ca_result, internal::CheckStudyLocale(filter, "en-CA"));
@@ -229,11 +236,11 @@ TEST(VariationsStudyFilteringTest, CheckStudyLocale) {
 TEST(VariationsStudyFilteringTest, CheckStudyPlatform) {
   constexpr auto platforms = std::to_array<Study::Platform>(
       {Study::PLATFORM_WINDOWS, Study::PLATFORM_MAC, Study::PLATFORM_LINUX,
-       Study::PLATFORM_CHROMEOS, Study::PLATFORM_CHROMEOS_LACROS,
-       Study::PLATFORM_ANDROID, Study::PLATFORM_IOS,
-       Study::PLATFORM_ANDROID_WEBLAYER, Study::PLATFORM_FUCHSIA,
-       Study::PLATFORM_ANDROID_WEBVIEW});
-  static_assert(platforms.size() == Study::Platform_ARRAYSIZE,
+       Study::PLATFORM_CHROMEOS, Study::PLATFORM_ANDROID, Study::PLATFORM_IOS,
+       Study::PLATFORM_FUCHSIA, Study::PLATFORM_ANDROID_WEBVIEW,
+       Study::PLATFORM_ANDROID_DESKTOP});
+  // Study::Platform has 2 reserved enum values (8 and 9).
+  static_assert(platforms.size() == Study::Platform_ARRAYSIZE - 2,
                 "|platforms| must include all platforms.");
   std::array<bool, platforms.size()> platform_added = {false};
 
@@ -290,24 +297,22 @@ TEST(VariationsStudyFilteringTest, CheckStudyLowEndDevice) {
 
 TEST(VariationsStudyFilteringTest, CheckStudyEnterprise) {
   Study::Filter filter;
-  ClientFilterableState client_non_enterprise(
-      base::BindOnce([] { return false; }),
-      base::BindOnce([] { return base::flat_set<uint64_t>(); }));
-  ClientFilterableState client_enterprise(
-      base::BindOnce([] { return true; }),
-      base::BindOnce([] { return base::flat_set<uint64_t>(); }));
+  ClientFilterableState client_non_enterprise;
+  std::unique_ptr<ClientFilterableState> client_enterprise =
+      ClientFilterableState::CreateWithIsEnterprise(
+          base::BindOnce([] { return true; }));
 
   // Check that if the filter is not set, study applies to both enterprise and
   // non-enterprise clients.
-  EXPECT_TRUE(internal::CheckStudyEnterprise(filter, client_enterprise));
+  EXPECT_TRUE(internal::CheckStudyEnterprise(filter, *client_enterprise));
   EXPECT_TRUE(internal::CheckStudyEnterprise(filter, client_non_enterprise));
 
   filter.set_is_enterprise(true);
-  EXPECT_TRUE(internal::CheckStudyEnterprise(filter, client_enterprise));
+  EXPECT_TRUE(internal::CheckStudyEnterprise(filter, *client_enterprise));
   EXPECT_FALSE(internal::CheckStudyEnterprise(filter, client_non_enterprise));
 
   filter.set_is_enterprise(false);
-  EXPECT_FALSE(internal::CheckStudyEnterprise(filter, client_enterprise));
+  EXPECT_FALSE(internal::CheckStudyEnterprise(filter, *client_enterprise));
   EXPECT_TRUE(internal::CheckStudyEnterprise(filter, client_non_enterprise));
 }
 
@@ -402,8 +407,8 @@ TEST(VariationsStudyFilteringTest, CheckStudyEndDate) {
   for (size_t i = 0; i < start_test_cases.size(); ++i) {
     filter.set_end_date(TimeToProtoTime(start_test_cases[i].end_date));
     const bool result = internal::CheckStudyEndDate(filter, now);
-    EXPECT_EQ(start_test_cases[i].expected_result, result) << "Case " << i
-                                                           << " failed!";
+    EXPECT_EQ(start_test_cases[i].expected_result, result)
+        << "Case " << i << " failed!";
   }
 }
 
@@ -421,6 +426,8 @@ TEST(VariationsStudyFilteringTest, CheckStudyOSVersion) {
       {"0.3.4", "1.2.3", true},
       // Wildcards.
       {"1.*", "1.2.3", true},
+      {"1.2.*", "1.1", false},
+      {"1.2.*", "1.2", true},
       {"1.2.*", "1.2.3", true},
       {"1.2.3.*", "1.2.3", true},
       {"1.2.4.*", "1.2.3", false},
@@ -560,8 +567,8 @@ TEST(VariationsStudyFilteringTest, CheckStudyVersion) {
     filter.set_min_version(min_test_cases[i].min_version);
     const bool result = internal::CheckStudyVersion(
         filter, base::Version(min_test_cases[i].version));
-    EXPECT_EQ(min_test_cases[i].expected_result, result) <<
-        "Min. version case " << i << " failed!";
+    EXPECT_EQ(min_test_cases[i].expected_result, result)
+        << "Min. version case " << i << " failed!";
   }
   filter.clear_min_version();
 
@@ -569,8 +576,8 @@ TEST(VariationsStudyFilteringTest, CheckStudyVersion) {
     filter.set_max_version(max_test_cases[i].max_version);
     const bool result = internal::CheckStudyVersion(
         filter, base::Version(max_test_cases[i].version));
-    EXPECT_EQ(max_test_cases[i].expected_result, result) <<
-        "Max version case " << i << " failed!";
+    EXPECT_EQ(max_test_cases[i].expected_result, result)
+        << "Max version case " << i << " failed!";
   }
 
   // Check intersection semantics.
@@ -631,8 +638,9 @@ TEST(VariationsStudyFilteringTest, CheckStudyHardwareClass) {
 
   for (const auto& test : test_cases) {
     Study::Filter filter;
-    for (const auto& hw_class : SplitFilterString(test.hardware_class))
+    for (const auto& hw_class : SplitFilterString(test.hardware_class)) {
       filter.add_hardware_class(hw_class);
+    }
     for (const auto& hw_class :
          SplitFilterString(test.exclude_hardware_class)) {
       filter.add_exclude_hardware_class(hw_class);
@@ -643,6 +651,50 @@ TEST(VariationsStudyFilteringTest, CheckStudyHardwareClass) {
         << "hardware_class=" << test.hardware_class << " "
         << "exclude_hardware_class=" << test.exclude_hardware_class << " "
         << "actual_hardware_class=" << test.actual_hardware_class;
+  }
+}
+
+TEST(VariationsStudyFilteringTest, CheckStudyHardwareManufacturer) {
+  struct {
+    const char* hardware_manufacturer;
+    const char* exclude_hardware_manufacturer;
+    const char* actual_hardware_manufacturer;
+    bool expected_result;
+  } test_cases[] = {
+      // Neither filtered nor excluded set:
+      // True since empty is always a match.
+      {"", "", "Google", true},
+      {"", "", "", true},
+
+      // Filtered set:
+      {"google,lenovo,dell", "", "google", true},
+      {"google,lenovo,dell", "", "GoOgLe", true},
+      {"google,lenovo,dell", "", "apple", false},
+      {"google,lenovo,dell", "", "", false},
+
+      // Excluded set:
+      {"", "google,lenovo,dell", "google", false},
+      {"", "google,lenovo,dell", "apple", true},
+      {"", "google,lenovo,dell", "", true},
+  };
+
+  for (const auto& test : test_cases) {
+    Study::Filter filter;
+    for (const auto& hw_man : SplitFilterString(test.hardware_manufacturer)) {
+      filter.add_hardware_manufacturer(hw_man);
+    }
+    for (const auto& hw_man :
+         SplitFilterString(test.exclude_hardware_manufacturer)) {
+      filter.add_exclude_hardware_manufacturer(hw_man);
+    }
+
+    EXPECT_EQ(test.expected_result,
+              internal::CheckStudyHardwareManufacturer(
+                  filter, test.actual_hardware_manufacturer))
+        << "hardware_manufacturer=" << test.hardware_manufacturer << " "
+        << "exclude_hardware_manufacturer="
+        << test.exclude_hardware_manufacturer << " "
+        << "actual_hardware_manufacturer=" << test.actual_hardware_manufacturer;
   }
 }
 
@@ -680,10 +732,12 @@ TEST(VariationsStudyFilteringTest, CheckStudyCountry) {
 
   for (const auto& test : test_cases) {
     Study::Filter filter;
-    for (const std::string& country : SplitFilterString(test.country))
+    for (const std::string& country : SplitFilterString(test.country)) {
       filter.add_country(country);
-    for (const std::string& country : SplitFilterString(test.exclude_country))
+    }
+    for (const std::string& country : SplitFilterString(test.exclude_country)) {
       filter.add_exclude_country(country);
+    }
 
     EXPECT_EQ(test.expected_result,
               internal::CheckStudyCountry(filter, test.actual_country));
@@ -696,10 +750,10 @@ TEST(VariationsStudyFilteringTest, CheckStudyGoogleGroupFilterNotSet) {
   // Check that if the filter is not set, the study always applies.
   EXPECT_TRUE(internal::CheckStudyGoogleGroup(
       filter,
-      ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>())));
+      *ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>())));
   EXPECT_TRUE(internal::CheckStudyGoogleGroup(
       filter,
-      ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>({1}))));
+      *ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>({1}))));
 }
 
 TEST(VariationsStudyFilteringTest, CheckStudyGoogleGroupFilterSet) {
@@ -711,16 +765,16 @@ TEST(VariationsStudyFilteringTest, CheckStudyGoogleGroupFilterSet) {
   filter.add_google_group(2);
   EXPECT_FALSE(internal::CheckStudyGoogleGroup(
       filter,
-      ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>())));
+      *ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>())));
   EXPECT_TRUE(internal::CheckStudyGoogleGroup(
       filter,
-      ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>({1}))));
+      *ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>({1}))));
   EXPECT_FALSE(internal::CheckStudyGoogleGroup(
       filter,
-      ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>({3}))));
+      *ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>({3}))));
   EXPECT_TRUE(internal::CheckStudyGoogleGroup(
       filter,
-      ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>({1, 3}))));
+      *ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>({1, 3}))));
 }
 
 TEST(VariationsStudyFilteringTest, CheckStudyExcludeGoogleGroupFilterSet) {
@@ -732,16 +786,16 @@ TEST(VariationsStudyFilteringTest, CheckStudyExcludeGoogleGroupFilterSet) {
   filter.add_exclude_google_group(2);
   EXPECT_TRUE(internal::CheckStudyGoogleGroup(
       filter,
-      ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>())));
+      *ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>())));
   EXPECT_FALSE(internal::CheckStudyGoogleGroup(
       filter,
-      ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>({1}))));
+      *ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>({1}))));
   EXPECT_TRUE(internal::CheckStudyGoogleGroup(
       filter,
-      ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>({3}))));
+      *ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>({3}))));
   EXPECT_FALSE(internal::CheckStudyGoogleGroup(
       filter,
-      ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>({1, 3}))));
+      *ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>({1, 3}))));
 }
 
 TEST(VariationsStudyFilteringTest, CheckStudyBothGoogleGroupFiltersSet) {
@@ -753,16 +807,94 @@ TEST(VariationsStudyFilteringTest, CheckStudyBothGoogleGroupFiltersSet) {
   filter.add_exclude_google_group(2);
   EXPECT_FALSE(internal::CheckStudyGoogleGroup(
       filter,
-      ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>())));
+      *ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>())));
   EXPECT_TRUE(internal::CheckStudyGoogleGroup(
       filter,
-      ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>({1}))));
+      *ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>({1}))));
   EXPECT_FALSE(internal::CheckStudyGoogleGroup(
       filter,
-      ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>({2}))));
+      *ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>({2}))));
   EXPECT_FALSE(internal::CheckStudyGoogleGroup(
       filter,
-      ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>({1, 2}))));
+      *ClientFilterableStateForGoogleGroups(base::flat_set<uint64_t>({1, 2}))));
+}
+
+TEST(VariationsStudyFilteringTest, CheckStudyEnterpriseGroupFilterNotSet) {
+  Study::Filter filter;
+
+  // Check that if the filter is not set, the study always applies.
+  EXPECT_TRUE(internal::CheckStudyEnterpriseGroup(
+      filter, *ClientFilterableStateForEnterpriseGroups(
+                  base::flat_set<std::string>())));
+  EXPECT_TRUE(internal::CheckStudyEnterpriseGroup(
+      filter, *ClientFilterableStateForEnterpriseGroups(
+                  base::flat_set<std::string>({"a"}))));
+}
+
+TEST(VariationsStudyFilteringTest, CheckStudyEnterpriseGroupFilterSet) {
+  Study::Filter filter;
+
+  // Check that if a enterprise_group filter is set, then only members of that
+  // group match.
+  filter.add_enterprise_group("a");
+  filter.add_enterprise_group("b");
+  EXPECT_FALSE(internal::CheckStudyEnterpriseGroup(
+      filter, *ClientFilterableStateForEnterpriseGroups(
+                  base::flat_set<std::string>())));
+  EXPECT_TRUE(internal::CheckStudyEnterpriseGroup(
+      filter, *ClientFilterableStateForEnterpriseGroups(
+                  base::flat_set<std::string>({"a"}))));
+  EXPECT_FALSE(internal::CheckStudyEnterpriseGroup(
+      filter, *ClientFilterableStateForEnterpriseGroups(
+                  base::flat_set<std::string>({"c"}))));
+  EXPECT_TRUE(internal::CheckStudyEnterpriseGroup(
+      filter, *ClientFilterableStateForEnterpriseGroups(
+                  base::flat_set<std::string>({"a", "c"}))));
+}
+
+TEST(VariationsStudyFilteringTest, CheckStudyExcludeEnterpriseGroupFilterSet) {
+  Study::Filter filter;
+
+  // Check that if an exclude_enterprise_group filter is set, then only
+  // non-members of that group match.
+  filter.add_exclude_enterprise_group("a");
+  filter.add_exclude_enterprise_group("b");
+  EXPECT_TRUE(internal::CheckStudyEnterpriseGroup(
+      filter, *ClientFilterableStateForEnterpriseGroups(
+                  base::flat_set<std::string>())));
+  EXPECT_FALSE(internal::CheckStudyEnterpriseGroup(
+      filter, *ClientFilterableStateForEnterpriseGroups(
+                  base::flat_set<std::string>({"a"}))));
+  EXPECT_TRUE(internal::CheckStudyEnterpriseGroup(
+      filter, *ClientFilterableStateForEnterpriseGroups(
+                  base::flat_set<std::string>({"c"}))));
+  EXPECT_FALSE(internal::CheckStudyEnterpriseGroup(
+      filter, *ClientFilterableStateForEnterpriseGroups(
+                  base::flat_set<std::string>({"a", "c"}))));
+}
+
+TEST(VariationsStudyFilteringTest, CheckStudyBothEnterpriseGroupFiltersSet) {
+  Study::Filter filter;
+
+  // Check that both enterprise_group and exclude_enterprise_group filter is
+  // set, the study is filtered out.
+  filter.add_enterprise_group("a");
+  filter.add_exclude_enterprise_group("b");
+  EXPECT_FALSE(internal::CheckStudyEnterpriseGroup(
+      filter, *ClientFilterableStateForEnterpriseGroups(
+                  base::flat_set<std::string>())));
+  EXPECT_TRUE(internal::CheckStudyEnterpriseGroup(
+      filter, *ClientFilterableStateForEnterpriseGroups(
+                  base::flat_set<std::string>({"a"}))));
+  EXPECT_FALSE(internal::CheckStudyEnterpriseGroup(
+      filter, *ClientFilterableStateForEnterpriseGroups(
+                  base::flat_set<std::string>({"b"}))));
+  EXPECT_FALSE(internal::CheckStudyEnterpriseGroup(
+      filter, *ClientFilterableStateForEnterpriseGroups(
+                  base::flat_set<std::string>({"c"}))));
+  EXPECT_FALSE(internal::CheckStudyEnterpriseGroup(
+      filter, *ClientFilterableStateForEnterpriseGroups(
+                  base::flat_set<std::string>({"a", "b"}))));
 }
 
 TEST(VariationsStudyFilteringTest, FilterAndValidateStudies) {
@@ -804,6 +936,80 @@ TEST(VariationsStudyFilteringTest, FilterAndValidateStudies) {
   EXPECT_EQ(kTrial1Name, processed_studies[0].study()->name());
   EXPECT_EQ(kGroup1Name, processed_studies[0].study()->experiment(0).name());
   EXPECT_EQ(kTrial3Name, processed_studies[1].study()->name());
+}
+
+TEST(VariationsStudyFilteringTest,
+     FilterAndValidateStudies_RuntimeMonitoringStudyProcessedFirst) {
+  VariationsSeed seed;
+  Study* study1 = seed.add_study();
+  study1->set_name("Study1");
+  study1->set_default_experiment_name("Default");
+  AddExperiment("Default", 100, study1);
+
+  Study* study2 = seed.add_study();
+  study2->set_name("Study2");
+  study2->set_default_experiment_name("Default");
+  AddExperiment("Default", 100, study2);
+
+  Study* rollout_study = seed.add_study();
+  rollout_study->set_name(kRuntimeMonitoringStudyName);
+  rollout_study->set_default_experiment_name("Default");
+  AddExperiment("Default", 100, rollout_study);
+
+  Study* study3 = seed.add_study();
+  study3->set_name("Study3");
+  study3->set_default_experiment_name("Default");
+  AddExperiment("Default", 100, study3);
+
+  auto client_state = CreateDummyClientFilterableState();
+  client_state->locale = "en-CA";
+  client_state->reference_date = base::Time::Now();
+  client_state->version = base::Version("20.0.0.0");
+  client_state->channel = Study::STABLE;
+  client_state->form_factor = Study::DESKTOP;
+  client_state->platform = Study::PLATFORM_ANDROID;
+
+  std::vector<ProcessedStudy> processed_studies =
+      FilterAndValidateStudies(seed, *client_state, VariationsLayers());
+
+  ASSERT_EQ(4U, processed_studies.size());
+  EXPECT_EQ(kRuntimeMonitoringStudyName, processed_studies[0].study()->name());
+  EXPECT_EQ("Study1", processed_studies[1].study()->name());
+  EXPECT_EQ("Study2", processed_studies[2].study()->name());
+  EXPECT_EQ("Study3", processed_studies[3].study()->name());
+}
+
+TEST(VariationsStudyFilteringTest,
+     FilterAndValidateStudiesPolicyRestrictionWithoutFilter) {
+  VariationsSeed seed;
+  Study* study = seed.add_study();
+  study->set_name("StudyWithoutFilter");
+  study->set_default_experiment_name("Default");
+  AddExperiment("Default", 100, study);
+  EXPECT_FALSE(study->has_filter());
+
+  auto client_state = CreateDummyClientFilterableState();
+  client_state->version = base::Version("20.0.0.0");
+
+  // When policy restriction is ALL, a study without a filter must be filtered
+  // out.
+  client_state->policy_restriction = RestrictionPolicy::ALL;
+  EXPECT_TRUE(FilterAndValidateStudies(seed, *client_state, VariationsLayers())
+                  .empty());
+
+  // When policy restriction is CRITICAL_ONLY, a study without a filter
+  // (whose default policy_restriction is NONE) must be filtered out.
+  client_state->policy_restriction = RestrictionPolicy::CRITICAL_ONLY;
+  EXPECT_TRUE(FilterAndValidateStudies(seed, *client_state, VariationsLayers())
+                  .empty());
+
+  // When policy restriction is NO_RESTRICTIONS, the study without a filter is
+  // kept.
+  client_state->policy_restriction = RestrictionPolicy::NO_RESTRICTIONS;
+  std::vector<ProcessedStudy> processed_studies =
+      FilterAndValidateStudies(seed, *client_state, VariationsLayers());
+  ASSERT_EQ(1U, processed_studies.size());
+  EXPECT_EQ("StudyWithoutFilter", processed_studies[0].study()->name());
 }
 
 TEST(VariationsStudyFilteringTest, FilterAndValidateStudiesWithBadFilters) {
@@ -902,6 +1108,39 @@ TEST(VariationsStudyFilteringTest, FilterAndValidateStudiesWithBlankStudyName) {
 
   ASSERT_EQ(0U, processed_studies.size());
   histogram_tester.ExpectUniqueSample("Variations.InvalidStudyReason", 8, 1);
+}
+
+TEST(VariationsStudyFilteringTest,
+     FilterAndValidateStudiesWithEnterpriseGroups) {
+  VariationsSeed seed;
+  Study* study1 = seed.add_study();
+  study1->set_name("enterprise_study");
+  study1->set_default_experiment_name("First");
+  AddExperiment("First", 100, study1);
+  study1->mutable_filter()->add_platform(Study::PLATFORM_ANDROID);
+  study1->mutable_filter()->add_enterprise_group("a");
+
+  Study* study2 = seed.add_study();
+  study2->set_name("non_enterprise_study");
+  study2->set_default_experiment_name("Second");
+  AddExperiment("Second", 100, study2);
+  study2->mutable_filter()->add_platform(Study::PLATFORM_ANDROID);
+  study2->mutable_filter()->add_exclude_enterprise_group("a");
+
+  auto client_state = ClientFilterableStateForEnterpriseGroups(
+      base::flat_set<std::string>({"a"}));
+  client_state->locale = "en-CA";
+  client_state->reference_date = base::Time::Now();
+  client_state->version = base::Version("20.0.0.0");
+  client_state->channel = Study::STABLE;
+  client_state->form_factor = Study::DESKTOP;
+  client_state->platform = Study::PLATFORM_ANDROID;
+
+  std::vector<ProcessedStudy> processed_studies =
+      FilterAndValidateStudies(seed, *client_state, VariationsLayers());
+
+  ASSERT_THAT(processed_studies, testing::SizeIs(1));
+  EXPECT_EQ(processed_studies[0].study()->name(), "enterprise_study");
 }
 
 TEST(VariationsStudyFilteringTest, FilterAndValidateStudiesWithCountry) {

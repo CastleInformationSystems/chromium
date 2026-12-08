@@ -15,13 +15,21 @@ enum class ReauthenticationResult {
   kMaxValue = kSkipped,
 };
 
+// Block taking a ReauthenticationResult as parameter.
+using ReauthenticationResultBlock = void (^)(ReauthenticationResult);
+
+// A help article on how to set up a passcode.
+inline constexpr char kPasscodeArticleURL[] =
+    "https://support.apple.com/HT204060";
+
 // Protocol for implementor of hardware reauthentication check.
 @protocol ReauthenticationProtocol <NSObject>
 
 // Checks whether biometric authentication is enabled for the device.
 - (BOOL)canAttemptReauthWithBiometrics;
 
-// Checks whether Touch ID and/or passcode is enabled for the device.
+// Checks whether Touch ID and/or passcode is enabled for the device. The
+// implementation of this method must be thread-safe.
 - (BOOL)canAttemptReauth;
 
 // Attempts to reauthenticate the user with Touch ID or Face ID, or passcode if
@@ -31,9 +39,10 @@ enum class ReauthenticationResult {
 // result of the reauth attempt.
 - (void)attemptReauthWithLocalizedReason:(NSString*)localizedReason
                     canReusePreviousAuth:(BOOL)canReusePreviousAuth
-                                 handler:
-                                     (void (^)(ReauthenticationResult success))
-                                         handler;
+                                 handler:(ReauthenticationResultBlock)handler;
+
+// Clears the cached authentication validity.
+- (void)clearAuthValidity;
 
 @end
 

@@ -16,6 +16,7 @@
 #include "base/functional/callback_forward.h"
 #include "base/memory/ref_counted.h"
 #include "base/time/time.h"
+#include "build/branding_buildflags.h"
 
 class GURL;
 class PrefService;
@@ -84,6 +85,9 @@ class Configurator : public base::RefCountedThreadSafe<Configurator> {
   // Returns the OS's long name like "Windows", "Mac OS X", etc.
   virtual std::string GetOSLongName() const = 0;
 
+  // Returns the device's form factor name like "desktop", "phone", etc.
+  virtual std::string GetDeviceFormFactor() const = 0;
+
   // Parameters added to each url request. It can be empty if none are needed.
   // Returns a map of name-value pairs that match ^[-_a-zA-Z0-9]$ regex.
   virtual base::flat_map<std::string, std::string> ExtraRequestParams()
@@ -145,6 +149,11 @@ class Configurator : public base::RefCountedThreadSafe<Configurator> {
 
   // Returns the CrxCache.
   virtual scoped_refptr<CrxCache> GetCrxCache() const = 0;
+
+#if BUILDFLAG(CHROME_FOR_TESTING)
+  // Returns required component names.
+  virtual std::vector<std::string> GetRequiredComponents() const = 0;
+#endif
 
   virtual bool IsConnectionMetered() const = 0;
 

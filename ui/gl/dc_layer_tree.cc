@@ -5,6 +5,7 @@
 #include "ui/gl/dc_layer_tree.h"
 
 #include <d3d11_1.h>
+#include <dxgi.h>
 
 #include <utility>
 
@@ -23,6 +24,8 @@
 #include "ui/gfx/overlay_layer_id.h"
 #include "ui/gl/direct_composition_support.h"
 #include "ui/gl/gl_switches.h"
+#include "ui/gl/os_compositor_tree_base.h"
+#include "ui/gl/solid_color_pool_base.h"
 #include "ui/gl/swap_chain_presenter.h"
 
 namespace gl {
@@ -44,9 +47,9 @@ bool NeedSwapChainPresenter(const DCLayerOverlayParams& overlay) {
 //
 // See: https://crbug.com/1455666
 Microsoft::WRL::ComPtr<IDCompositionVisual3> CheckedCastToVisual3(
-    const Microsoft::WRL::ComPtr<IDCompositionVisual2>& visual2) {
+    IDCompositionVisual2* visual2) {
   Microsoft::WRL::ComPtr<IDCompositionVisual3> visual3;
-  HRESULT hr = visual2.As(&visual3);
+  HRESULT hr = visual2->QueryInterface(IID_PPV_ARGS(&visual3));
   CHECK_EQ(hr, S_OK);
   CHECK(visual3);
   return visual3;
@@ -71,12 +74,6 @@ D2D_MATRIX_4X4_F TransformToD2D_MATRIX_4X4_F(const gfx::Transform& transform) {
                           t.rc(0, 2), t.rc(1, 2), t.rc(2, 2), t.rc(3, 2),
                           t.rc(0, 3), t.rc(1, 3), t.rc(2, 3), t.rc(3, 3));
 }
-
-// The size the surfaces in the pool. Used in |VisualSubtree::Update| to
-// determine how to scale the background color visual. This can be any size
-// since we need a non-empty surface to display the background fill, so 1x1
-// is fine.
-constexpr gfx::Size kSolidColorSurfaceSize = gfx::Size(1, 1);
 
 #if DCHECK_IS_ON()
 bool VisualTreeValid(
@@ -109,195 +106,6 @@ void VideoProcessorWrapper::SizeSmoother::SizeSmoother::PutSize(
 
 gfx::Size VideoProcessorWrapper::SizeSmoother::GetSize() const {
   return gfx::Size(width_.Max(), height_.Max());
-}
-
-// Owns a |IDCompositionSurface| filled with a solid color.
-class SolidColorSurface final {
- public:
-  SolidColorSurface() = delete;
-  SolidColorSurface(SolidColorSurface&&) = default;
-  SolidColorSurface& operator=(SolidColorSurface&&) = default;
-  ~SolidColorSurface() = default;
-
-  IDCompositionSurface* surface() const { return surface_.Get(); }
-
- private:
-  friend class SolidColorSurfacePool;
-
-  explicit SolidColorSurface(
-      Microsoft::WRL::ComPtr<IDCompositionSurface> surface)
-      : surface_(std::move(surface)) {
-    CHECK(surface_);
-  }
-
-  // Fill the surface with the opaque part of |color|.
-  base::expected<void, CommitError> FillColor(ID3D11Device* d3d11_device,
-                                              SkColor4f color) {
-    HRESULT hr = S_OK;
-    RECT update_rect = D2D1::Rect(0, 0, kSolidColorSurfaceSize.width(),
-                                  kSolidColorSurfaceSize.height());
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> draw_texture;
-    POINT update_offset;
-    hr = surface_->BeginDraw(&update_rect, IID_PPV_ARGS(&draw_texture),
-                             &update_offset);
-    if (FAILED(hr)) {
-      LOG(ERROR) << "BeginDraw failed: "
-                 << logging::SystemErrorCodeToString(hr);
-      return base::unexpected(
-          CommitError{CommitError::Reason::kSolidColorSurfaceBeginDraw, hr});
-    }
-
-    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv;
-    hr =
-        d3d11_device->CreateRenderTargetView(draw_texture.Get(), nullptr, &rtv);
-    if (FAILED(hr)) {
-      LOG(ERROR) << "CreateRenderTargetView failed: "
-                 << logging::SystemErrorCodeToString(hr);
-      return base::unexpected(CommitError{
-          CommitError::Reason::kSolidColorSurfaceCreateRenderTargetView, hr});
-    }
-
-    Microsoft::WRL::ComPtr<ID3D11DeviceContext> immediate_context;
-    d3d11_device->GetImmediateContext(&immediate_context);
-    immediate_context->ClearRenderTargetView(rtv.Get(),
-                                             color.makeOpaque().vec());
-
-    hr = surface_->EndDraw();
-    if (FAILED(hr)) {
-      LOG(ERROR) << "EndDraw failed: " << logging::SystemErrorCodeToString(hr);
-      return base::unexpected(
-          CommitError{CommitError::Reason::kSolidColorSurfaceEndDraw, hr});
-    }
-
-    color_ = color;
-
-    return base::ok();
-  }
-
-  // A surface with |DXGI_ALPHA_MODE_IGNORE|, filled with the opaque parts of
-  // |color_|.
-  Microsoft::WRL::ComPtr<IDCompositionSurface> surface_;
-
-  // Only set if |surface_| was successfully filled to this color.
-  std::optional<SkColor4f> color_;
-};
-
-SolidColorSurfacePool::SolidColorSurfacePool(
-    Microsoft::WRL::ComPtr<ID3D11Device> d3d11_device,
-    Microsoft::WRL::ComPtr<IDCompositionDevice3> dcomp_device)
-    : d3d11_device_(std::move(d3d11_device)),
-      dcomp_device_(std::move(dcomp_device)) {
-  CHECK(d3d11_device_);
-  CHECK(dcomp_device_);
-}
-SolidColorSurfacePool::~SolidColorSurfacePool() = default;
-
-base::expected<IDCompositionSurface*, CommitError>
-SolidColorSurfacePool::GetSolidColorSurface(const SkColor4f& color) {
-  stats_since_last_trim_.num_surfaces_requested += 1;
-
-  HRESULT hr = S_OK;
-
-  auto first_unused_surface_it =
-      std::next(tracked_surfaces_.begin(), num_used_this_frame_);
-
-  if (auto found_color_it = std::ranges::find(tracked_surfaces_, color,
-                                              &SolidColorSurface::color_);
-      found_color_it != tracked_surfaces_.end()) {
-    // We found an existing surface in the pool that already has the requested
-    // color.
-
-    if (found_color_it >= first_unused_surface_it) {
-      // If the surface is in the "unused" portion of |tracked_surfaces_|, make
-      // it be tracked now.
-      std::swap(*first_unused_surface_it, *found_color_it);
-      found_color_it = first_unused_surface_it;
-      num_used_this_frame_++;
-    } else {
-      // The surface is already used by another overlay in this frame, so we can
-      // just share it with no extra work.
-    }
-
-    return found_color_it->surface();
-  }
-
-  // There is no surface that already contains the requested |color|, so we'll
-  // need to fill one.
-  auto surface_to_fill_it = first_unused_surface_it;
-  if (surface_to_fill_it == tracked_surfaces_.end()) {
-    // If there are no existing allocations, we'll need to create a new one.
-    Microsoft::WRL::ComPtr<IDCompositionSurface> dcomp_surface;
-    hr = dcomp_device_->CreateSurface(
-        kSolidColorSurfaceSize.width(), kSolidColorSurfaceSize.height(),
-        gfx::ColorSpaceWin::GetDXGIFormat(gfx::ColorSpace::CreateSRGB()),
-        DXGI_ALPHA_MODE_IGNORE, &dcomp_surface);
-    if (FAILED(hr)) {
-      LOG(ERROR) << "CreateSurface failed: "
-                 << logging::SystemErrorCodeToString(hr);
-      return base::unexpected(CommitError{
-          CommitError::Reason::kSolidColorSurfacePoolCreateSurface, hr});
-    }
-
-    surface_to_fill_it = tracked_surfaces_.insert(
-        first_unused_surface_it, SolidColorSurface(std::move(dcomp_surface)));
-  }
-
-  // The surface we want to use doesn't have the right color at this point.
-  RETURN_IF_ERROR(surface_to_fill_it->FillColor(d3d11_device_.Get(), color));
-
-  // Update the partitioning index after |FillColor| succeeds. In the case of
-  // failure, |tracked_surfaces_[num_used_this_frame_]| will still have a valid
-  // surface, just not filled to any color yet.
-  num_used_this_frame_++;
-
-  stats_since_last_trim_.num_surfaces_recolored += 1;
-
-  return surface_to_fill_it->surface();
-}
-
-void SolidColorSurfacePool::TrimAfterCommit() {
-  // The is the maximum number of solid color surfaces (both in use and not in
-  // use) that we will retain between frames. If we are actively using more than
-  // this, this value will be ignored.
-  //
-  // The value is copied from gbm_surfaceless_wayland.cc's
-  // |kMaxSolidColorBuffers|, which picks this value based on observationally
-  // seeing max 9 in-flight buffers + some margin. However, this can be any
-  // value. If the value is smaller than the number of overlays commonly seen
-  // in a frame, we may thrash on allocations. If the value is too large, we
-  // will end up wasting space.
-  static constexpr size_t kMaxSolidColorSurfacesToRetain = 12;
-
-  // Preserve up to |kMaxSolidColorSurfacesToRetain| surfaces, even if they
-  // aren't used this frame.
-  size_t trim_target_size =
-      std::max(num_used_this_frame_, kMaxSolidColorSurfacesToRetain);
-  // Protect against the case where there are fewer tracked surfaces than
-  // |kMaxSolidColorSurfacesToRetain|.
-  trim_target_size = std::min(trim_target_size, tracked_surfaces_.size());
-
-  DVLOG(3) << "SolidColorSurfacePool stats before trim: " << "requested="
-           << stats_since_last_trim_.num_surfaces_requested << ", "
-           << "recolored=" << stats_since_last_trim_.num_surfaces_recolored
-           << ", " << "in-use/total=" << num_used_this_frame_ << "/"
-           << tracked_surfaces_.size()
-           << (num_used_this_frame_ > kMaxSolidColorSurfacesToRetain
-                   ? " (in-use exceeds kMaxSolidColorSurfacesToRetain)"
-                   : "")
-           << ", will trim to " << trim_target_size;
-
-  auto first_surface_to_remove =
-      std::next(tracked_surfaces_.begin(), trim_target_size);
-  tracked_surfaces_.erase(first_surface_to_remove, tracked_surfaces_.end());
-
-  // Reset for the next frame.
-  num_used_this_frame_ = 0;
-  stats_since_last_trim_ = {};
-}
-
-size_t SolidColorSurfacePool::GetNumSurfacesInPoolForTesting() const {
-  CHECK_IS_TEST();
-  return tracked_surfaces_.size();
 }
 
 DCLayerTree::DCLayerTree(bool disable_nv12_dynamic_textures,
@@ -334,9 +142,19 @@ void DCLayerTree::Initialize(
   dcomp_device_ = GetDirectCompositionDevice();
   DCHECK(dcomp_device_);
 
-  solid_color_surface_pool_ =
-      std::make_unique<SolidColorSurfacePool>(d3d11_device_, dcomp_device_);
+  d3d12_command_queue_ = GetDirectCompositionD3D12CommandQueue();
 
+  if (d3d12_command_queue_) {
+    Microsoft::WRL::ComPtr<EXPERIMENTAL_IDCompositionDevice6> dcomp_device6;
+    HRESULT hr = dcomp_device_.As(&dcomp_device6);
+    CHECK_EQ(hr, S_OK);
+    dcomp_device_6_ = std::move(dcomp_device6);
+  }
+
+  SolidColorPoolFactory factory = GetDirectCompositionSolidColorPoolFactory();
+  CHECK(factory) << "DCLayerTree requires a solid-color content provider "
+                    "factory; one must be registered via "
+                    "InitializeDirectComposition.";
   Microsoft::WRL::ComPtr<IDCompositionDesktopDevice> desktop_device;
   dcomp_device_.As(&desktop_device);
   DCHECK(desktop_device);
@@ -374,6 +192,22 @@ void DCLayerTree::Initialize(
     CHECK_EQ(hr, S_OK);
   }
 
+  // The factory captures whatever GPU handles it needs (e.g. the Dawn
+  // `wgpu::Device` and `ID3D12CommandQueue`, or an `ID3D11Device`) by value
+  // at GPU service startup, so we just hand it the DComp device.
+  if (base::FeatureList::IsEnabled(features::kDCLayerTree2)) {
+    visual_tree2_ = std::make_unique<VisualTree2>(
+        this, factory.Run(dcomp_device_.Get()),
+        features::kDCLayerTree2ModeParam.Get() ==
+                features::DCLayerTree2Mode::kIncremental
+            ? VisualTree2::UpdateMode::kIncremental
+            : VisualTree2::UpdateMode::kFromScratch);
+  } else {
+    visual_tree_ = std::make_unique<VisualTree>(this);
+    solid_color_content_provider_ = factory.Run(dcomp_device_.Get());
+    CHECK(solid_color_content_provider_);
+  }
+
   dcomp_target_->SetRoot(dcomp_root_visual_.Get());
   // A visual inherits the interpolation mode of the parent visual by default.
   // If no visuals set the interpolation mode, the default for the entire visual
@@ -382,7 +216,7 @@ void DCLayerTree::Initialize(
   dcomp_root_visual_->SetBitmapInterpolationMode(
       DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR);
 
-  hdr_metadata_helper_ = std::make_unique<HDRMetadataHelperWin>(d3d11_device_);
+  hdr_metadata_helper_ = HDRMetadataHelperWin::Create();
 
   if (Microsoft::WRL::ComPtr<IDCompositionDevice5> dcomp_device5;
       SUCCEEDED(dcomp_device_.As(&dcomp_device5))) {
@@ -394,29 +228,31 @@ void DCLayerTree::Initialize(
   }
 }
 
-VideoProcessorWrapper* DCLayerTree::InitializeVideoProcessor(
-    const gfx::Size& input_size,
-    const gfx::Size& output_size,
-    bool is_hdr_output,
-    bool& video_processor_recreated) {
+base::expected<VideoProcessorWrapper*, CommitError>
+DCLayerTree::InitializeVideoProcessor(const gfx::Size& input_size,
+                                      const gfx::Size& output_size,
+                                      bool is_hdr_output,
+                                      bool& video_processor_recreated) {
   video_processor_recreated = false;
   auto& video_processor_wrapper = is_hdr_output ? video_processor_wrapper_hdr_
                                                 : video_processor_wrapper_sdr_;
   if (!video_processor_wrapper.video_device) {
-    // This can fail if the D3D device is "Microsoft Basic Display Adapter".
-    if (FAILED(d3d11_device_.As(&video_processor_wrapper.video_device))) {
-      LOG(ERROR) << "Failed to retrieve video device from D3D11 device";
-      DCHECK(false);
+    // This can fail for software devices such as WARP or Microsoft Basic
+    // Display Adapter.
+    HRESULT hr = d3d11_device_.As(&video_processor_wrapper.video_device);
+    if (FAILED(hr)) {
       DisableDirectCompositionOverlays();
-      return nullptr;
+      return base::unexpected(
+          CommitError{CommitError::Reason::
+                          kInitializeVideoProcessorD3D11DeviceAsVideoDevice,
+                      hr});
     }
     DCHECK(video_processor_wrapper.video_device);
 
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
     d3d11_device_->GetImmediateContext(&context);
     DCHECK(context);
-    context.As(&video_processor_wrapper.video_context);
-    DCHECK(video_processor_wrapper.video_context);
+    CHECK_EQ(context.As(&video_processor_wrapper.video_context), S_OK);
   }
 
   // Calculate input and output size to be maximum in a sliding window.
@@ -461,23 +297,24 @@ VideoProcessorWrapper* DCLayerTree::InitializeVideoProcessor(
       video_processor_wrapper.video_device->CreateVideoProcessorEnumerator(
           &desc, &video_processor_wrapper.video_processor_enumerator);
   if (FAILED(hr)) {
-    LOG(ERROR) << "CreateVideoProcessorEnumerator failed:"
-               << logging::SystemErrorCodeToString(hr);
     // It might fail again next time. Disable overlay support so
     // overlay processor will stop sending down overlay frames.
     DisableDirectCompositionOverlays();
-    return nullptr;
+    return base::unexpected(
+        CommitError{CommitError::Reason::
+                        kInitializeVideoProcessorCreateVideoProcessorEnumerator,
+                    hr});
   }
   hr = video_processor_wrapper.video_device->CreateVideoProcessor(
       video_processor_wrapper.video_processor_enumerator.Get(), 0,
       &video_processor_wrapper.video_processor);
   if (FAILED(hr)) {
-    LOG(ERROR) << "CreateVideoProcessor failed:"
-               << logging::SystemErrorCodeToString(hr);
     // It might fail again next time. Disable overlay support so
     // overlay processor will stop sending down overlay frames.
     DisableDirectCompositionOverlays();
-    return nullptr;
+    return base::unexpected(CommitError{
+        CommitError::Reason::kInitializeVideoProcessorCreateVideoProcessor,
+        hr});
   }
   // Auto stream processing (the default) can hurt power consumption.
   video_processor_wrapper.video_context
@@ -497,11 +334,17 @@ IDXGISwapChain1* DCLayerTree::GetLayerSwapChainForTesting(
   return nullptr;
 }
 
-DCLayerTree::VisualTree::VisualSubtree*
+const DCLayerTree::VisualTree::VisualSubtree*
 DCLayerTree::GetFrontMostVideoVisualSubtreeForTesting() const {
   CHECK_IS_TEST();
-  VisualTree::VisualSubtree* front_sub_tree =
-      visual_tree_->GetFrontMostVisualSubtreeForTesting();  // IN-TEST
+  const VisualTree::VisualSubtree* front_sub_tree = nullptr;
+  if (visual_tree_) {
+    front_sub_tree =
+        visual_tree_->GetFrontMostVisualSubtreeForTesting();  // IN-TEST
+  } else {
+    CHECK(visual_tree2_);
+    front_sub_tree = visual_tree2_->front_most_visual_for_testing();  // IN-TEST
+  }
   // `dcomp_visual_content` on front-most subtree should match
   // SwapChainPresenter::content() in `video_swap_chains`
   for (const auto& video_swap_chain : video_swap_chains_) {
@@ -517,22 +360,40 @@ DCLayerTree::GetFrontMostVideoVisualSubtreeForTesting() const {
 
 DCLayerTree::VisualTree::VisualSubtree::VisualSubtree() = default;
 DCLayerTree::VisualTree::VisualSubtree::~VisualSubtree() {
-  if (content_visual_) {
-    // Explicitly null out the `content_visual_`'s content to ensure there are
-    // no unexpected references to e.g. `IDCompositionTexture`, in case there
-    // are lingering references to `content_visual_`.
-    HRESULT hr = content_visual_->SetContent(nullptr);
+  if (clip_visual_) {
+    CHECK(content_visual_);
+    // Unbind the resource so e.g. DComp textures can provide an availability
+    // fence.
+    CHECK_EQ(S_OK, content_visual_->SetContent(nullptr));
+
+    if (parent_visual_) {
+      // Don't check success since the parent may have already been cleaned up
+      // in the containing tree's destructor, since order of deletion is not
+      // guaranteed to be sorted.
+      std::ignore = parent_visual_->RemoveVisual(container_visual());
+    } else {
+      // We can turn this into `CHECK(parent_visual_)` once we switch entirely
+      // to `OsCompositorTreeBase`.
+    }
+  }
+  if (background_color_visual_) {
+    // Null out the content pointer to remove this reference to the
+    // IDCompositionTexture to make the availability fence available immediately
+    // after Commit, rather than some time later.
+    HRESULT hr = background_color_visual_->SetContent(nullptr);
     CHECK_EQ(S_OK, hr);
   }
 }
 
 bool DCLayerTree::VisualTree::VisualSubtree::Update(
     IDCompositionDevice3* dcomp_device,
+    Microsoft::WRL::ComPtr<IDCompositionVisual> parent_visual,
+    Microsoft::WRL::ComPtr<IDCompositionVisual> below_visual,
     Microsoft::WRL::ComPtr<IUnknown> dcomp_visual_content,
     uint64_t dcomp_surface_serial,
     const gfx::Size& image_size,
     const gfx::RectF& content_rect,
-    Microsoft::WRL::ComPtr<IDCompositionSurface> background_color_surface,
+    Microsoft::WRL::ComPtr<IUnknown> background_color_content,
     const SkColor4f& background_color,
     const gfx::Rect& quad_rect,
     bool nearest_neighbor_filter,
@@ -542,6 +403,14 @@ bool DCLayerTree::VisualTree::VisualSubtree::Update(
     const std::optional<gfx::Rect>& clip_rect_in_root,
     bool allow_antialiasing) {
   bool needs_commit = false;
+
+  if (base::FeatureList::IsEnabled(features::kDCLayerTree2)) {
+    CHECK(parent_visual);
+  }
+  // We must have a strong reference here, in case `parent_visual_` is the last
+  // reference and `parent_visual` will overwrite it.
+  Microsoft::WRL::ComPtr<IDCompositionVisual> previous_parent_visual =
+      parent_visual_;
 
   // Helper function to set |field| to |parameter| and return whether it
   // changed.
@@ -563,14 +432,16 @@ bool DCLayerTree::VisualTree::VisualSubtree::Update(
   // avoid issues with incremental computation, set fields to input parameters
   // here with the helper function and read the member fields below only if
   // guarded by the corresponding |*_changed| variable.
+  const bool parent_visual_changed = SetField(parent_visual_, parent_visual);
+  const bool below_visual_changed = SetField(below_visual_, below_visual);
   const bool dcomp_visual_content_changed =
       SetField(dcomp_visual_content_, dcomp_visual_content);
   const bool dcomp_surface_serial_changed =
       SetField(dcomp_surface_serial_, dcomp_surface_serial);
   const bool image_size_changed = SetField(image_size_, image_size);
   const bool content_rect_changed = SetField(content_rect_, content_rect);
-  const bool background_color_surface_changed =
-      SetField(background_color_surface_, background_color_surface);
+  const bool background_color_content_changed =
+      SetField(background_color_content_, background_color_content);
   const bool background_color_changed =
       SetField(background_color_, background_color);
   const bool quad_rect_changed = SetField(quad_rect_, quad_rect);
@@ -627,6 +498,17 @@ bool DCLayerTree::VisualTree::VisualSubtree::Update(
     CHECK_EQ(hr, S_OK);
   }
 
+  if (parent_visual_changed || below_visual_changed) {
+    if (previous_parent_visual) {
+      hr = previous_parent_visual->RemoveVisual(container_visual());
+      CHECK_EQ(hr, S_OK);
+    }
+
+    hr = parent_visual_->AddVisual(container_visual(), TRUE,
+                                   below_visual_.Get());
+    CHECK_EQ(hr, S_OK);
+  }
+
   if (clip_rect_in_root_changed) {
     if (clip_rect_in_root_.has_value()) {
       // DirectComposition clips happen in the pre-transform visual space, while
@@ -644,7 +526,7 @@ bool DCLayerTree::VisualTree::VisualSubtree::Update(
 
   if (opacity_changed) {
     if (opacity_ != 1) {
-      hr = CheckedCastToVisual3(clip_visual_)->SetOpacity(opacity_);
+      hr = CheckedCastToVisual3(clip_visual_.Get())->SetOpacity(opacity_);
       CHECK_EQ(hr, S_OK);
 
       // Let all of this subtree's visuals blend as one, instead of
@@ -652,7 +534,7 @@ bool DCLayerTree::VisualTree::VisualSubtree::Update(
       hr = clip_visual_->SetOpacityMode(DCOMPOSITION_OPACITY_MODE_LAYER);
       CHECK_EQ(hr, S_OK);
     } else {
-      hr = CheckedCastToVisual3(clip_visual_)->SetOpacity(1.0);
+      hr = CheckedCastToVisual3(clip_visual_.Get())->SetOpacity(1.0);
       CHECK_EQ(hr, S_OK);
       hr = clip_visual_->SetOpacityMode(DCOMPOSITION_OPACITY_MODE_MULTIPLY);
       CHECK_EQ(hr, S_OK);
@@ -730,7 +612,7 @@ bool DCLayerTree::VisualTree::VisualSubtree::Update(
     } else {
       const D2D_MATRIX_4X4_F matrix =
           TransformToD2D_MATRIX_4X4_F(quad_to_root_transform_);
-      hr = CheckedCastToVisual3(transform_visual_)->SetTransform(matrix);
+      hr = CheckedCastToVisual3(transform_visual_.Get())->SetTransform(matrix);
       CHECK_EQ(hr, S_OK);
     }
   }
@@ -804,28 +686,44 @@ bool DCLayerTree::VisualTree::VisualSubtree::Update(
     // update. No visual changes are needed in this case.
   }
 
-  if (quad_rect_changed || background_color_surface_changed ||
-      background_color_changed) {
-    if (!background_color_surface_ || background_color.fA == 0.0) {
+  if (background_color_content_changed || background_color_changed) {
+    if (!background_color_content_ || background_color.fA == 0.0) {
       // A fully transparent color is the same as no background fill.
       hr = background_color_visual_->SetContent(nullptr);
       CHECK_EQ(hr, S_OK);
     } else {
-      const D2D_MATRIX_3X2_F matrix =
-          TransformToD2D_MATRIX_3X2_F(gfx::TransformBetweenRects(
-              gfx::RectF(kSolidColorSurfaceSize), gfx::RectF(quad_rect_)));
-      hr = Microsoft::WRL::ComPtr<IDCompositionVisual>(background_color_visual_)
-               ->SetTransform(matrix);
-      CHECK_EQ(hr, S_OK);
-
       hr =
-          background_color_visual_->SetContent(background_color_surface_.Get());
+          background_color_visual_->SetContent(background_color_content_.Get());
       CHECK_EQ(hr, S_OK);
 
-      hr = CheckedCastToVisual3(background_color_visual_)
+      hr = CheckedCastToVisual3(background_color_visual_.Get())
                ->SetOpacity(background_color.fA);
       CHECK_EQ(hr, S_OK);
     }
+  }
+
+  if (quad_rect_changed) {
+    const bool needs_scale =
+        quad_rect_.width() != kSolidColorSurfaceSize.width() ||
+        quad_rect_.height() != kSolidColorSurfaceSize.height();
+    if (needs_scale) {
+      const float scale_x = static_cast<float>(quad_rect_.width()) /
+                            static_cast<float>(kSolidColorSurfaceSize.width());
+      const float scale_y = static_cast<float>(quad_rect_.height()) /
+                            static_cast<float>(kSolidColorSurfaceSize.height());
+      const D2D_MATRIX_3X2_F matrix = D2D1::Matrix3x2F::Scale(scale_x, scale_y);
+      hr = Microsoft::WRL::ComPtr<IDCompositionVisual>(background_color_visual_)
+               ->SetTransform(matrix);
+      CHECK_EQ(hr, S_OK);
+    } else {
+      hr = background_color_visual_->SetTransform(nullptr);
+      CHECK_EQ(hr, S_OK);
+    }
+
+    hr = background_color_visual_->SetOffsetX(quad_rect_.x());
+    CHECK_EQ(hr, S_OK);
+    hr = background_color_visual_->SetOffsetY(quad_rect_.y());
+    CHECK_EQ(hr, S_OK);
   }
 
   if (quad_to_root_transform_changed || quad_rect_changed ||
@@ -869,7 +767,6 @@ base::expected<void, CommitError> DCLayerTree::VisualTree::BuildTree(
 #if EXPENSIVE_DCHECKS_ARE_ON()
   CHECK(std::ranges::is_sorted(overlays, {}, &DCLayerOverlayParams::z_order));
 #endif
-
   // Index into the subtree from the previous frame that is being reused in the
   // current frame for the given overlay index.
   // |overlay_index_to_reused_subtree| has an entry for every overlay in the
@@ -967,16 +864,16 @@ base::expected<void, CommitError> DCLayerTree::VisualTree::BuildTree(
                                      ? overlays[i].overlay_image->size()
                                      : gfx::Size();
 
-    // Only get a background color surface if we have a non-transparent
+    // Only get a background color content if we have a non-transparent
     // background color.
-    IDCompositionSurface* background_color_surface = nullptr;
+    IUnknown* background_color_content = nullptr;
     if (overlays[i].background_color &&
         overlays[i].background_color->fA != 0.0) {
       // TODO(http://crbug.com/1380822): Refactor to remove early exits. They
       // may leave visual_subtrees_ corrupted.
       ASSIGN_OR_RETURN(
-          background_color_surface,
-          dc_layer_tree_->solid_color_surface_pool_->GetSolidColorSurface(
+          background_color_content,
+          dc_layer_tree_->solid_color_content_provider_->GetSolidColorContent(
               overlays[i].background_color.value()));
     }
 
@@ -998,9 +895,9 @@ base::expected<void, CommitError> DCLayerTree::VisualTree::BuildTree(
         overlays[i].layer_id.shared_quad_state_layer_id());
 
     const bool visual_needs_commit = visual_subtrees[i]->Update(
-        dc_layer_tree_->dcomp_device_.Get(), dcomp_visual_content,
-        dcomp_surface_serial, image_size, overlays[i].content_rect,
-        background_color_surface,
+        dc_layer_tree_->dcomp_device_.Get(), nullptr, nullptr,
+        dcomp_visual_content, dcomp_surface_serial, image_size,
+        overlays[i].content_rect, background_color_content,
         overlays[i].background_color.value_or(SkColors::kTransparent),
         overlays[i].quad_rect, overlays[i].nearest_neighbor_filter,
         overlays[i].transform, overlays[i].rounded_corner_bounds,
@@ -1030,14 +927,17 @@ base::expected<void, CommitError> DCLayerTree::VisualTree::BuildTree(
                        num_layers_modified);
 
   if (needs_commit) {
-    TRACE_EVENT0("gpu", "DCLayerTree::CommitAndClearPendingOverlays::Commit");
+    RETURN_IF_ERROR(dc_layer_tree_->PrepareD3D12CompTexturesForCommit(
+        *dc_layer_tree_->solid_color_content_provider_));
+
+    TRACE_EVENT("gpu", "DCLayerTree::CommitAndClearPendingOverlays::Commit",
+                "num_layers_modified", num_layers_modified);
     base::ScopedUmaHistogramTimer scoped_timer(
         "GPU.DirectComposition.DCompCommitDuration",
         base::ScopedUmaHistogramTimer::ScopedHistogramTiming::
             kMicrosecondTimes);
     HRESULT hr = dc_layer_tree_->dcomp_device_->Commit();
     if (FAILED(hr)) {
-      DLOG(ERROR) << "Commit failed with error 0x" << std::hex << hr;
       return base::unexpected(
           CommitError{CommitError::Reason::kIDCompositionDeviceCommit, hr});
     }
@@ -1211,6 +1111,193 @@ DCLayerTree::VisualTree::GetFrontMostVisualSubtreeForTesting() const {
   return visual_subtrees_.back().get();
 }
 
+void DCLayerTree::UpdateCurrentOutput() {
+  const HMONITOR monitor = MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST);
+
+  // |factory| is populated from the cached output's adapter chain when
+  // current_output_ is valid. It is reused in the enumeration below when the
+  // factory is still current, avoiding an unnecessary CreateDXGIFactory1 call.
+  Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+
+  // Invalidate the cached IDXGIOutput if the DXGI factory has become stale
+  // (e.g. after a display topology change or lock/unlock) or if the window
+  // moved to a different monitor.
+  if (current_output_) {
+    Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+    CHECK_EQ(current_output_->GetParent(IID_PPV_ARGS(&adapter)), S_OK);
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory_local;
+    CHECK_EQ(adapter->GetParent(IID_PPV_ARGS(&factory_local)), S_OK);
+    if (factory_local->IsCurrent()) {
+      // Factory is current; only reset output if window moved to a new monitor.
+      factory = std::move(factory_local);
+      DXGI_OUTPUT_DESC desc = {};
+      CHECK_EQ(current_output_->GetDesc(&desc), S_OK);
+      if (desc.Monitor != monitor) {
+        current_output_.Reset();
+        // If only the monitor changed and the factory is still current,
+        // reuse it below.
+      }
+    } else {
+      // Factory is stale; skip GetDesc() (result would be discarded). Reset
+      // output and leave factory null so CreateDXGIFactory1 is called below.
+      current_output_.Reset();
+    }
+  }
+
+  // Find the IDXGIOutput for |monitor| by enumerating all adapters.
+  // This correctly handles the case where the window is on a monitor driven by
+  // a different adapter than d3d11_device_
+  if (!current_output_ && monitor) {
+    if (!factory && FAILED(::CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+      return;
+    }
+    Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+    for (UINT i = 0; SUCCEEDED(factory->EnumAdapters1(i, &adapter)); i++) {
+      Microsoft::WRL::ComPtr<IDXGIOutput> output;
+      for (UINT j = 0; SUCCEEDED(adapter->EnumOutputs(j, &output)); j++) {
+        DXGI_OUTPUT_DESC desc = {};
+        CHECK_EQ(output->GetDesc(&desc), S_OK);
+        if (desc.Monitor == monitor) {
+          current_output_ = output;
+          return;
+        }
+      }
+    }
+  }
+}
+
+base::expected<void, CommitError>
+DCLayerTree::PrepareD3D12CompTexturesForCommit(
+    SolidColorPoolBase& solid_color_content_provider) {
+  // Submit any GPU work recorded by `GetSolidColorContent` calls earlier in
+  // the frame, so the queue we pass to `PresentCompositionTextures` already
+  // holds the fences signaling fill completion. No-op for the D3D11 path.
+  RETURN_IF_ERROR(solid_color_content_provider.FlushPendingFillsBeforeCommit());
+
+  if (dcomp_device_6_) {
+    // First call `PresentCompositionTextures` to specify the queue that the
+    // next `Commit` call uses to actually present the composition textures.
+    IUnknown* command_queue_unk = d3d12_command_queue_.Get();
+    HRESULT hr =
+        dcomp_device_6_->PresentCompositionTextures(&command_queue_unk, 1);
+    if (FAILED(hr)) {
+      return base::unexpected(CommitError{
+          CommitError::Reason::kIDCompositionDevice6PresentCompositionTextures,
+          hr});
+    }
+  }
+  return base::ok();
+}
+
+DCLayerTree::VisualTree2::VisualTree2(
+    DCLayerTree* dc_layer_tree,
+    std::unique_ptr<SolidColorPoolBase> solid_color_content_provider,
+    UpdateMode update_mode)
+    : OsCompositorTreeBase(update_mode),
+      dc_layer_tree_(dc_layer_tree),
+      solid_color_content_provider_(std::move(solid_color_content_provider)) {}
+
+DCLayerTree::VisualTree2::~VisualTree2() {
+  dc_layer_tree_->dcomp_root_visual_->RemoveAllVisuals();
+  dc_layer_tree_->dcomp_device_->Commit();
+}
+
+bool DCLayerTree::VisualTree2::UpdateLayer(
+    const DCLayerOverlayParams& overlay,
+    const DCLayerTree::VisualTree::VisualSubtree* parent_layer,
+    const DCLayerTree::VisualTree::VisualSubtree* below_layer,
+    DCLayerTree::VisualTree::VisualSubtree& layer) {
+  // `UpdateLayer` is called in topological order where siblings are sorted
+  // back-to-front. The last layer updated will be the front-most sibling of the
+  // front-most layer.
+  front_most_visual_for_testing_ = &layer;
+
+  const uint64_t dcomp_surface_serial =
+      overlay.overlay_image.has_value()
+          ? overlay.overlay_image->dcomp_surface_serial()
+          : 0;
+  const gfx::Size image_size = overlay.overlay_image.has_value()
+                                   ? overlay.overlay_image->size()
+                                   : gfx::Size();
+
+  // Only get background color content if we have a non-transparent
+  // background color.
+  IUnknown* background_color_content = nullptr;
+  if (overlay.background_color && overlay.background_color->fA != 0.0) {
+    auto result = solid_color_content_provider_->GetSolidColorContent(
+        overlay.background_color.value());
+    if (!result.has_value()) {
+      DLOG(ERROR) << "Could not get solid color content.";
+      solid_color_content_provider_last_error_ = result.error();
+      return true;
+    }
+    background_color_content = result.value();
+  }
+
+  IUnknown* dcomp_visual_content =
+      overlay.overlay_image ? overlay.overlay_image->dcomp_visual_content()
+                            : nullptr;
+
+  return layer.Update(dc_layer_tree_->dcomp_device_.Get(),
+                      parent_layer ? parent_layer->layer_visual()
+                                   : dc_layer_tree_->dcomp_root_visual_.Get(),
+                      below_layer ? below_layer->container_visual() : nullptr,
+                      dcomp_visual_content, dcomp_surface_serial, image_size,
+                      overlay.content_rect, background_color_content,
+                      overlay.background_color.value_or(SkColors::kTransparent),
+                      overlay.quad_rect, overlay.nearest_neighbor_filter,
+                      overlay.transform, overlay.rounded_corner_bounds,
+                      overlay.opacity, overlay.clip_rect,
+                      /*allow_antialiasing=*/true);
+}
+
+void DCLayerTree::VisualTree2::DestroyLayer(
+    std::unique_ptr<DCLayerTree::VisualTree::VisualSubtree> layer) {
+  if (front_most_visual_for_testing_ == layer.get()) {
+    // Avoid a dangling pointer. To ensure this is correctly set, we assume that
+    // `UpdateTree` cleans up the tree with `DestroyLayer`, then unconditionally
+    // calls `UpdateLayer` for each layer.
+    front_most_visual_for_testing_ = nullptr;
+  }
+
+  // `layer` is destroyed in destructor.
+  layer.reset();
+}
+
+base::expected<void, CommitError> DCLayerTree::VisualTree2::CommitTree() {
+  std::optional<CommitError> solid_color_content_provider_error =
+      std::exchange(solid_color_content_provider_last_error_, std::nullopt);
+
+  base::expected<void, CommitError> result =
+      dc_layer_tree_->PrepareD3D12CompTexturesForCommit(
+          *solid_color_content_provider_);
+
+  // A commit error takes precedence over a solid color content error.
+  if (result.has_value()) {
+    base::ScopedUmaHistogramTimer scoped_timer(
+        "GPU.DirectComposition.DCompCommitDuration",
+        base::ScopedUmaHistogramTimer::ScopedHistogramTiming::
+            kMicrosecondTimes);
+    if (HRESULT hr = dc_layer_tree_->dcomp_device_->Commit(); FAILED(hr)) {
+      LOG(ERROR) << "IDCompositionDevice2::Commit failed: "
+                 << logging::SystemErrorCodeToString(hr);
+      result = base::unexpected(CommitError{
+          .reason = CommitError::Reason::kIDCompositionDeviceCommit,
+          .hr = hr,
+      });
+    }
+  }
+
+  // Clean up excess entries so the pool will not grow unbounded.
+  solid_color_content_provider_->TrimAfterCommit();
+
+  if (result.has_value() && solid_color_content_provider_error.has_value()) {
+    result = base::unexpected(solid_color_content_provider_error.value());
+  }
+
+  return result;
+}
+
 base::expected<void, CommitError> DCLayerTree::CommitAndClearPendingOverlays(
     std::vector<DCLayerOverlayParams> overlays) {
   TRACE_EVENT1("gpu", "DCLayerTree::CommitAndClearPendingOverlays",
@@ -1219,6 +1306,8 @@ base::expected<void, CommitError> DCLayerTree::CommitAndClearPendingOverlays(
   base::ScopedUmaHistogramTimer scoped_timer(
       "GPU.DirectComposition.CommitAndClearPendingOverlaysDuration",
       base::ScopedUmaHistogramTimer::ScopedHistogramTiming::kMicrosecondTimes);
+
+  UpdateCurrentOutput();
 
   // If delegated ink metadata exists for this frame, attempt to make an overlay
   // so that a visual subtree can be created for a delegated ink visual.
@@ -1278,6 +1367,7 @@ base::expected<void, CommitError> DCLayerTree::CommitAndClearPendingOverlays(
 
   bool did_update_primary_plane_damage = false;
   bool need_background_layer = false;
+  uint32_t debug_layer_id = 1;
 
   // Populate |overlays| with information required to build dcomp visual tree.
   for (auto it = overlays.begin(); it != overlays.end(); it++) {
@@ -1301,32 +1391,27 @@ base::expected<void, CommitError> DCLayerTree::CommitAndClearPendingOverlays(
 
       std::optional<SwapChainPresenter::OverlayPositionAdjustment>
           overlay_position_adjustment;
-      if (std::optional<DCLayerOverlayImage> video_image =
-              video_swap_chain->PresentToSwapChain(
-                  overlay, overlay_position_adjustment)) {
-        overlay.overlay_image = std::move(video_image);
-        overlay.content_rect = gfx::RectF(overlay.overlay_image->size());
+      ASSIGN_OR_RETURN(DCLayerOverlayImage video_image,
+                       video_swap_chain->PresentToSwapChain(
+                           overlay, overlay_position_adjustment));
+      overlay.overlay_image = std::move(video_image);
+      overlay.content_rect = gfx::RectF(overlay.overlay_image->size());
 
-        if (overlay_position_adjustment) {
-          overlay.transform.MakeIdentity();
-          overlay.quad_rect =
+      if (overlay_position_adjustment) {
+        overlay.transform.MakeIdentity();
+        overlay.quad_rect =
+            gfx::Rect(overlay_position_adjustment->monitor_size);
+        if (overlay.clip_rect) {
+          overlay.clip_rect =
               gfx::Rect(overlay_position_adjustment->monitor_size);
-          if (overlay.clip_rect) {
-            overlay.clip_rect =
-                gfx::Rect(overlay_position_adjustment->monitor_size);
-          }
         }
+      }
 
-        if (overlay.video_params.is_full_screen_video &&
-            !overlay_position_adjustment) {
-          // If we failed to disable the desktop plane, we need to manually add
-          // a solid color layer to act as the video background mat.
-          need_background_layer = true;
-        }
-      } else {
-        DLOG(ERROR) << "PresentToSwapChain failed";
-        return base::unexpected(
-            CommitError{CommitError::Reason::kPresentToSwapChain});
+      if (overlay.video_params.is_full_screen_video &&
+          !overlay_position_adjustment) {
+        // If we failed to disable the desktop plane, we need to manually add
+        // a solid color layer to act as the video background mat.
+        need_background_layer = true;
       }
 
       if (tint_video_layer_) {
@@ -1354,9 +1439,34 @@ base::expected<void, CommitError> DCLayerTree::CommitAndClearPendingOverlays(
         tint_overlay.z_order = it->z_order;
         tint_overlay.opacity = 0.25;
         tint_overlay.background_color = tint_color;
+        tint_overlay.parent_layer_id = it->parent_layer_id;
         tint_overlay.layer_id =
-            it->layer_id.MakeForChildOfSharedQuadStateLayer(1);
-        it = overlays.insert(std::next(it), std::move(tint_overlay));
+            gfx::OverlayLayerId::MakeVizInternal(
+                gfx::OverlayLayerId::VizInternalId::kDebugLayer)
+                .MakeForChildOfSharedQuadStateLayer(debug_layer_id++);
+        if (base::FeatureList::IsEnabled(features::kDCLayerTree2)) {
+          // Replace the video with a container layer, then place the video and
+          // tint under this new container.
+          DCLayerOverlayParams video_and_tint_container;
+          video_and_tint_container.z_order = it->z_order;
+          video_and_tint_container.parent_layer_id = it->parent_layer_id;
+          video_and_tint_container.layer_id =
+              gfx::OverlayLayerId::MakeVizInternal(
+                  gfx::OverlayLayerId::VizInternalId::kDebugLayer)
+                  .MakeForChildOfSharedQuadStateLayer(debug_layer_id++);
+
+          // Place the video under the container at the bottom.
+          it->z_order = 1;
+          it->parent_layer_id = video_and_tint_container.layer_id;
+          it = overlays.insert(it, std::move(video_and_tint_container));
+
+          // Place the tint under the container in front of the video.
+          tint_overlay.z_order = 2;
+          tint_overlay.parent_layer_id = video_and_tint_container.layer_id;
+          it = overlays.insert(std::next(it, 2), std::move(tint_overlay));
+        } else {
+          it = overlays.insert(std::next(it), std::move(tint_overlay));
+        }
         // Do not access `overlay` after this point since it is invalidated.
       }
     } else if (primary_plane_surface_) {
@@ -1409,17 +1519,17 @@ base::expected<void, CommitError> DCLayerTree::CommitAndClearPendingOverlays(
     overlays.insert(overlays.begin(), std::move(background_mat));
   }
 
-  if (!visual_tree_) {
-    visual_tree_ = std::make_unique<VisualTree>(this);
+  base::expected<void, CommitError> status = base::ok();
+  if (visual_tree_) {
+    status = visual_tree_->BuildTree(overlays);
+
+    // Clean up excess entries so the pool will not grow unbounded.
+    solid_color_content_provider_->TrimAfterCommit();
+  } else {
+    status = visual_tree2_->UpdateTree(overlays);
   }
 
-  const base::expected<void, CommitError> status =
-      visual_tree_->BuildTree(overlays);
-
   ink_renderer_->ReportPointsDrawn();
-
-  // Clean up excess surfaces so the pool will not grow unbounded.
-  solid_color_surface_pool_->TrimAfterCommit();
 
   return status;
 }
@@ -1449,8 +1559,17 @@ void DCLayerTree::GetSwapChainVisualInfoForTesting(
     gfx::Point* out_offset,
     gfx::Rect* out_clip_rect) const {
   CHECK_IS_TEST();
-  visual_tree_->GetSwapChainVisualInfoForTesting(  // IN-TEST
-      layer_id, out_transform, out_offset, out_clip_rect);
+  if (visual_tree_) {
+    visual_tree_
+        ->GetSubtreeFromLayerIdForTesting(layer_id)  // IN-TEST
+        .GetSwapChainVisualInfoForTesting(           // IN-TEST
+            out_transform, out_offset, out_clip_rect);
+    return;
+  }
+  visual_tree2_
+      ->GetLayerForTesting(layer_id)      // IN-TEST
+      .GetSwapChainVisualInfoForTesting(  // IN-TEST
+          out_transform, out_offset, out_clip_rect);
 }
 
 size_t DCLayerTree::GetSwapChainPresenterCountForTesting() const {
@@ -1460,39 +1579,64 @@ size_t DCLayerTree::GetSwapChainPresenterCountForTesting() const {
 
 size_t DCLayerTree::GetDcompLayerCountForTesting() const {
   CHECK_IS_TEST();
-  return visual_tree_->GetDcompLayerCountForTesting();  // IN-TEST
+  if (visual_tree_) {
+    return visual_tree_->GetDcompLayerCountForTesting();  // IN-TEST
+  }
+  return visual_tree2_->num_layers_for_testing();  // IN-TEST
 }
 
 IDCompositionVisual2* DCLayerTree::GetContentVisualForTesting(
     const gfx::OverlayLayerId& layer_id) const {
   CHECK_IS_TEST();
-  return visual_tree_->GetContentVisualForTesting(layer_id);  // IN-TEST
+  if (visual_tree_) {
+    return visual_tree_
+        ->GetSubtreeFromLayerIdForTesting(layer_id)  // IN-TEST
+        .content_visual_for_testing();               // IN-TEST
+  }
+  return visual_tree2_
+      ->GetLayerForTesting(layer_id)  // IN-TEST
+      .content_visual_for_testing();  // IN-TEST
 }
 
-IDCompositionSurface* DCLayerTree::GetBackgroundColorSurfaceForTesting(
+IUnknown* DCLayerTree::GetBackgroundColorContentForTesting(
     const gfx::OverlayLayerId& layer_id) const {
   CHECK_IS_TEST();
-  return visual_tree_->GetBackgroundColorSurfaceForTesting(  // IN-TEST
-      layer_id);
+  if (visual_tree_) {
+    return visual_tree_
+        ->GetSubtreeFromLayerIdForTesting(layer_id)  // IN-TEST
+        .background_color_content_for_testing();     // IN-TEST
+  }
+  return visual_tree2_
+      ->GetLayerForTesting(layer_id)            // IN-TEST
+      .background_color_content_for_testing();  // IN-TEST
 }
 
-size_t DCLayerTree::GetNumSurfacesInPoolForTesting() const {
+size_t DCLayerTree::GetNumEntriesInSolidColorPoolForTesting() const {
   CHECK_IS_TEST();
-  return solid_color_surface_pool_
-      ->GetNumSurfacesInPoolForTesting();  // IN-TEST
+  if (visual_tree_) {
+    return solid_color_content_provider_->GetNumEntriesForTesting();  // IN-TEST
+  }
+  return visual_tree2_
+      ->solid_color_content_provider_for_testing()  // IN-TEST
+      ->GetNumEntriesForTesting();                  // IN-TEST
 }
 
 #if DCHECK_IS_ON()
 bool DCLayerTree::DcompVisualContentChangedFromPreviousFrameForTesting(
     const gfx::OverlayLayerId& layer_id) const {
   CHECK_IS_TEST();
-  return visual_tree_
-      ->DcompVisualContentChangedFromPreviousFrameForTesting(  // IN-TEST
-          layer_id);
+  if (visual_tree_) {
+    return visual_tree_
+        ->GetSubtreeFromLayerIdForTesting(layer_id)               // IN-TEST
+        .DcompVisualContentChangedFromPreviousFrameForTesting();  // IN-TEST
+  }
+  return visual_tree2_
+      ->GetLayerForTesting(layer_id)                            // IN-TEST
+      .DcompVisualContentChangedFromPreviousFrameForTesting();  // IN-TEST
 }
 #endif  // DCHECK_IS_ON()
 
-const DCLayerTree::VisualTree::VisualSubtree*
+const DCLayerTree::VisualTree::VisualSubtree&
 DCLayerTree::VisualTree::GetSubtreeFromLayerIdForTesting(
     const gfx::OverlayLayerId& layer_id) const {
   CHECK_IS_TEST();
@@ -1500,49 +1644,12 @@ DCLayerTree::VisualTree::GetSubtreeFromLayerIdForTesting(
   CHECK(it != layer_ids_for_testing_.end());
   const size_t index =
       std::ranges::distance(layer_ids_for_testing_.begin(), it);
-  return visual_subtrees_.at(index).get();
-}
-
-// Return properties of non root swap chain at given index.
-void DCLayerTree::VisualTree::GetSwapChainVisualInfoForTesting(
-    const gfx::OverlayLayerId& layer_id,
-    gfx::Transform* out_transform,
-    gfx::Point* out_offset,
-    gfx::Rect* out_clip_rect) const {
-  CHECK_IS_TEST();
-  return GetSubtreeFromLayerIdForTesting(layer_id)                   // IN-TEST
-      ->GetSwapChainVisualInfoForTesting(out_transform, out_offset,  // IN-TEST
-                                         out_clip_rect);
+  return *visual_subtrees_.at(index);
 }
 
 size_t DCLayerTree::VisualTree::GetDcompLayerCountForTesting() const {
   CHECK_IS_TEST();
   return visual_subtrees_.size();
 }
-
-IDCompositionVisual2* DCLayerTree::VisualTree::GetContentVisualForTesting(
-    const gfx::OverlayLayerId& layer_id) const {
-  CHECK_IS_TEST();
-  return GetSubtreeFromLayerIdForTesting(layer_id)  // IN-TEST
-      ->container_visual();
-}
-
-IDCompositionSurface*
-DCLayerTree::VisualTree::GetBackgroundColorSurfaceForTesting(
-    const gfx::OverlayLayerId& layer_id) const {
-  CHECK_IS_TEST();
-  return GetSubtreeFromLayerIdForTesting(layer_id)  // IN-TEST
-      ->background_color_surface_for_testing();     // IN-TEST
-}
-
-#if DCHECK_IS_ON()
-bool DCLayerTree::VisualTree::
-    DcompVisualContentChangedFromPreviousFrameForTesting(
-        const gfx::OverlayLayerId& layer_id) const {
-  CHECK_IS_TEST();
-  return GetSubtreeFromLayerIdForTesting(layer_id)               // IN-TEST
-      ->DcompVisualContentChangedFromPreviousFrameForTesting();  // IN-TEST
-}
-#endif  // DCHECK_IS_ON()
 
 }  // namespace gl

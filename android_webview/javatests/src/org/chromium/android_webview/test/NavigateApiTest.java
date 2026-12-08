@@ -4,8 +4,10 @@
 
 package org.chromium.android_webview.test;
 
+import android.os.Bundle;
 import android.webkit.WebSettings;
 
+import androidx.test.InstrumentationRegistry;
 import androidx.test.filters.SmallTest;
 
 import org.junit.After;
@@ -18,15 +20,20 @@ import org.junit.runners.Parameterized;
 import org.junit.runners.Parameterized.UseParametersRunnerFactory;
 
 import org.chromium.android_webview.AwContents;
+import org.chromium.android_webview.AwCookieManager;
 import org.chromium.android_webview.AwNavigation;
 import org.chromium.android_webview.AwNavigationParams;
 import org.chromium.android_webview.AwWebResourceRequest;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CallbackHelper;
+import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Feature;
+import org.chromium.base.test.util.RequiresRestart;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.content_public.browser.NavigationHistory;
+import org.chromium.content_public.browser.test.util.NavigationControllerUtil;
+import org.chromium.content_public.browser.test.util.NavigationEntrySimple;
 import org.chromium.net.test.util.TestWebServer;
 import org.chromium.net.test.util.WebServer.HTTPHeader;
 import org.chromium.net.test.util.WebServer.HTTPRequest;
@@ -34,6 +41,7 @@ import org.chromium.net.test.util.WebServer.HTTPRequest;
 import java.util.Collections;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -45,8 +53,8 @@ public class NavigateApiTest extends AwParameterizedTest {
     private static final String PAGE1_PATH = "/index.html";
     private static final String PAGE2_PATH = "/example.html";
 
-    private static final String HEADER_NAME = "MyHeader";
-    private static final String HEADER_VALUE = "MyValue";
+    private static final String HEADER_NAME = "myheader";
+    private static final String HEADER_VALUE = "myvalue";
 
     @Rule public AwActivityTestRule mActivityTestRule;
 
@@ -87,6 +95,7 @@ public class NavigateApiTest extends AwParameterizedTest {
     @Test
     @SmallTest
     @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add({"enable-features=WebViewNavigate"})
     public void navigates() throws TimeoutException {
         int currentCallCount = mOnPageLoadFinished.getCallCount();
 
@@ -101,6 +110,96 @@ public class NavigateApiTest extends AwParameterizedTest {
     @Test
     @SmallTest
     @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add({"enable-features=WebViewNavigate"})
+    public void navigate_failure_invalidUrl() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    IllegalArgumentException thrown =
+                            Assert.assertThrows(
+                                    IllegalArgumentException.class,
+                                    () -> mAwContents.navigate("http://\u0000badurl.com"));
+                    Assert.assertTrue(
+                            "Message should mention invalid URL: " + thrown.getMessage(),
+                            thrown.getMessage().contains("Invalid URL"));
+                });
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add({"enable-features=WebViewNavigate"})
+    @RequiresRestart("crbug.com/579453055: chrome://hang hangs the shared WebView renderer process")
+    public void navigate_failure_rendererDebugUrl() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    IllegalArgumentException thrown =
+                            Assert.assertThrows(
+                                    IllegalArgumentException.class,
+                                    () -> mAwContents.navigate("chrome://hang"));
+                    Assert.assertTrue(
+                            "Message should mention debug URL: " + thrown.getMessage(),
+                            thrown.getMessage().contains("URL does not result in a navigation"));
+                });
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add(
+            "enable-features=WebViewNavigate,IgnoreDuplicateNavs,"
+                    + "WebViewIgnoreDuplicateNavs:duplicate_nav_threshold/3s")
+    public void navigate_duplicateReturnsOngoingNavigation() throws Throwable {
+        // Load an empty page to exit the initial empty document state. Without this, the initial
+        // navigation would have 'should_replace_current_entry' set to true, causing a mismatch with
+        // the second navigation's flag and making those navs non-duplicate.
+        final String emptyUrl = mWebServer.setResponse("/empty.html", "empty", null);
+        mActivityTestRule.loadUrlSync(
+                mAwContents, mContentsClient.getOnPageFinishedHelper(), emptyUrl);
+
+        final String htmlPath = "/testDuplicateNav.html";
+        final CountDownLatch latch1 = new CountDownLatch(1);
+        final CountDownLatch latch2 = new CountDownLatch(1);
+        final String url =
+                mWebServer.setResponseWithRunnableAction(
+                        htmlPath,
+                        "response",
+                        null,
+                        () -> {
+                            latch1.countDown();
+                            try {
+                                latch2.await();
+                            } catch (InterruptedException e) {
+                            }
+                        });
+
+        AtomicReference<AwNavigation> nav1Ref = new AtomicReference<>();
+        AtomicReference<AwNavigation> nav2Ref = new AtomicReference<>();
+
+        int currentCallCount = mOnPageLoadFinished.getCallCount();
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    nav1Ref.set(mAwContents.navigate(url));
+                });
+        latch1.await();
+
+        // Second navigation to the same URL within threshold should return the ongoing navigation.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    nav2Ref.set(mAwContents.navigate(url));
+                });
+        latch2.countDown();
+
+        mOnPageLoadFinished.waitForCallback(currentCallCount);
+
+        Assert.assertNotNull(nav1Ref.get());
+        Assert.assertSame(nav1Ref.get(), nav2Ref.get());
+        Assert.assertEquals(1, mWebServer.getRequestCount(htmlPath));
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add({"enable-features=WebViewNavigate"})
     public void navigationCallback() throws TimeoutException {
         int currentCallCount = mOnPageLoadFinished.getCallCount();
         AtomicReference<AwNavigation> navigationRef = new AtomicReference<>();
@@ -121,6 +220,7 @@ public class NavigateApiTest extends AwParameterizedTest {
     @Test
     @SmallTest
     @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add({"enable-features=WebViewNavigate"})
     public void shouldReplaceCurrentEntry_false() throws TimeoutException {
         int currentCallCount = mOnPageLoadFinished.getCallCount();
 
@@ -144,6 +244,7 @@ public class NavigateApiTest extends AwParameterizedTest {
     @Test
     @SmallTest
     @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add({"enable-features=WebViewNavigate"})
     public void shouldReplaceCurrentEntry_true() throws TimeoutException {
         int currentCallCount = mOnPageLoadFinished.getCallCount();
 
@@ -169,6 +270,7 @@ public class NavigateApiTest extends AwParameterizedTest {
     @Test
     @SmallTest
     @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add({"enable-features=WebViewNavigate"})
     public void extraHeaders() throws TimeoutException {
         int currentCallCount = mOnPageLoadFinished.getCallCount();
 
@@ -187,6 +289,7 @@ public class NavigateApiTest extends AwParameterizedTest {
     @Test
     @SmallTest
     @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add({"enable-features=WebViewNavigate"})
     public void extraHeaders_reusedOnBack() throws Exception {
         // Disable caches so going back will trigger a network request.
         mActivityTestRule
@@ -216,6 +319,7 @@ public class NavigateApiTest extends AwParameterizedTest {
     @Test
     @SmallTest
     @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add({"enable-features=WebViewNavigate"})
     public void extraHeaders_notReusedOnSubsequentNavigation() throws Exception {
         int currentCallCount = mOnPageLoadFinished.getCallCount();
 
@@ -236,6 +340,7 @@ public class NavigateApiTest extends AwParameterizedTest {
     @Test
     @SmallTest
     @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add({"enable-features=WebViewNavigate"})
     public void extraHeaders_handlingRedirects() throws Exception {
         int currentCallCount = mOnPageLoadFinished.getCallCount();
 
@@ -280,6 +385,7 @@ public class NavigateApiTest extends AwParameterizedTest {
     @Test
     @SmallTest
     @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add({"enable-features=WebViewNavigate"})
     public void extraHeaders_notSentToSubResources() throws Exception {
         String cssPath = "/style.css";
         mWebServer.setResponse(cssPath, "body { color: red; }", null);
@@ -313,6 +419,7 @@ public class NavigateApiTest extends AwParameterizedTest {
     @Test
     @SmallTest
     @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add({"enable-features=WebViewNavigate"})
     public void extraHeaders_notSentToIframes() throws Exception {
         String iframePath = "/iframe.html";
         mWebServer.setResponse(iframePath, "<html></html>", null);
@@ -343,6 +450,7 @@ public class NavigateApiTest extends AwParameterizedTest {
     @Test
     @SmallTest
     @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add({"enable-features=WebViewNavigate"})
     public void extraHeaders_sentToShouldInterceptRequest() throws Exception {
         int currentCallCount = mOnPageLoadFinished.getCallCount();
 
@@ -357,6 +465,339 @@ public class NavigateApiTest extends AwParameterizedTest {
         AwWebResourceRequest request =
                 mContentsClient.getShouldInterceptRequestHelper().getRequestsForUrl(mPage1Url);
         Assert.assertEquals(HEADER_VALUE, getHeader(request, HEADER_NAME));
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add({"enable-features=WebViewNavigate, WebViewSaveStateIncludeHeaders"})
+    public void extraHeaders_saveRestoreState() throws Throwable {
+        int currentCallCount = mOnPageLoadFinished.getCallCount();
+
+        // Load the page with headers via navigate.
+        AwNavigationParams params = paramsWithExtraHeader(mPage1Url, HEADER_NAME, HEADER_VALUE);
+        ThreadUtils.runOnUiThreadBlocking(() -> mAwContents.navigate(params));
+        mOnPageLoadFinished.waitForCallback(currentCallCount);
+
+        // Create variables to restore state.
+        TestAwContentsClient restoredStateContentsClient = new TestAwContentsClient();
+        AwTestContainerView restoredStateTestView =
+                mActivityTestRule.createAwTestContainerViewOnMainSync(restoredStateContentsClient);
+
+        // Save and restore state
+        InstrumentationRegistry.getInstrumentation()
+                .runOnMainSync(
+                        () -> {
+                            Bundle bundle = new Bundle();
+                            boolean result = mAwContents.saveState(bundle);
+                            Assert.assertTrue(result);
+                            result = restoredStateTestView.getAwContents().restoreState(bundle);
+                            Assert.assertTrue(result);
+
+                            NavigationEntrySimple[] navHistory =
+                                    NavigationControllerUtil.getNavigationHistorySimple(
+                                            restoredStateTestView.getAwContents().getWebContents());
+                            Assert.assertEquals(1, navHistory.length);
+                            NavigationEntrySimple restoredEntry = navHistory[0];
+                            Assert.assertNotNull(restoredEntry);
+                            Assert.assertEquals(mPage1Url, restoredEntry.getUrl());
+                            Assert.assertEquals(
+                                    params.extraHeaders, restoredEntry.getExtraHeaders());
+                        });
+    }
+
+    // crbug:513520883 - Ensure that save/restore state doesn't leak headers
+    @Test
+    @SmallTest
+    @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add({"enable-features=WebViewNavigate, WebViewSaveStateIncludeHeaders"})
+    public void extraHeaders_saveRestoreState_redirects() throws Throwable {
+        int currentCallCount = mOnPageLoadFinished.getCallCount();
+
+        // Load the page with headers via navigate.
+        AwNavigationParams params = paramsWithExtraHeader(mPage1Url, HEADER_NAME, HEADER_VALUE);
+        ThreadUtils.runOnUiThreadBlocking(() -> mAwContents.navigate(params));
+        mOnPageLoadFinished.waitForCallback(currentCallCount);
+
+        // Create variables to restore state.
+        TestAwContentsClient restoredStateContentsClient = new TestAwContentsClient();
+        AwTestContainerView restoredStateTestView =
+                mActivityTestRule.createAwTestContainerViewOnMainSync(restoredStateContentsClient);
+        CallbackHelper restoredStateOnPageFinishedHelper =
+                restoredStateContentsClient.getOnPageFinishedHelper();
+        int restoredStateCurrentCallCount = restoredStateOnPageFinishedHelper.getCallCount();
+
+        // Disable caches so restore will trigger a network request.
+        mActivityTestRule
+                .getAwSettingsOnUiThread(restoredStateTestView.getAwContents())
+                .setCacheMode(WebSettings.LOAD_NO_CACHE);
+
+        try (TestWebServer serverB = TestWebServer.startAdditional()) {
+            // Save and restore state
+            InstrumentationRegistry.getInstrumentation()
+                    .runOnMainSync(
+                            () -> {
+                                Bundle bundle = new Bundle();
+                                boolean result = mAwContents.saveState(bundle);
+                                Assert.assertTrue(result);
+
+                                // Change the saved page to redirect to a cross origin url
+                                String crossOriginUrl =
+                                        serverB.setResponse(
+                                                PAGE2_PATH, "Done!", Collections.emptyList());
+                                mWebServer.setRedirect(PAGE1_PATH, crossOriginUrl);
+
+                                result = restoredStateTestView.getAwContents().restoreState(bundle);
+                                Assert.assertTrue(result);
+                            });
+
+            restoredStateOnPageFinishedHelper.waitForCallback(restoredStateCurrentCallCount);
+
+            // Check for redirect
+            Assert.assertEquals(1, serverB.getRequestCount(PAGE2_PATH));
+            // Check restored network request excluded headers
+            Assert.assertNull(
+                    "Header leaked to cross-origin redirect target after saveState/restoreState",
+                    getHeader(serverB.getLastRequest(PAGE2_PATH), HEADER_NAME));
+        }
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add({"enable-features=WebViewNavigate"})
+    public void secFetchHeaders() throws TimeoutException {
+        int currentCallCount = mOnPageLoadFinished.getCallCount();
+
+        ThreadUtils.runOnUiThreadBlocking(() -> mAwContents.navigate(mPage1Url));
+
+        mOnPageLoadFinished.waitForCallback(currentCallCount);
+        Assert.assertEquals(1, mWebServer.getRequestCount(PAGE1_PATH));
+
+        HTTPRequest request = mWebServer.getLastRequest(PAGE1_PATH);
+
+        // Sec-Fetch-Site should be "none" because the navigation lacks an initiator (API
+        // initiated).
+        String secFetchSite = getHeader(request, "Sec-Fetch-Site");
+        Assert.assertEquals("none", secFetchSite);
+
+        // Sec-Fetch-User should be "?1" because TYPED transition implies user gesture.
+        String secFetchUser = getHeader(request, "Sec-Fetch-User");
+        Assert.assertEquals("?1", secFetchUser);
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add({"enable-features=WebViewNavigate"})
+    public void navigateMultipleTimesNoCacheControl() throws TimeoutException {
+        int currentCallCount = mOnPageLoadFinished.getCallCount();
+
+        // First navigation:
+        ThreadUtils.runOnUiThreadBlocking(() -> mAwContents.navigate(mPage1Url));
+        mOnPageLoadFinished.waitForCallback(currentCallCount);
+        Assert.assertEquals(1, mWebServer.getRequestCount(PAGE1_PATH));
+        HTTPRequest request1 = mWebServer.getLastRequest(PAGE1_PATH);
+        Assert.assertNull(getHeader(request1, "Cache-Control"));
+
+        // Second navigation to same URL:
+        ThreadUtils.runOnUiThreadBlocking(() -> mAwContents.navigate(mPage1Url));
+        mOnPageLoadFinished.waitForCallback(currentCallCount + 1);
+        Assert.assertEquals(2, mWebServer.getRequestCount(PAGE1_PATH));
+        HTTPRequest request2 = mWebServer.getLastRequest(PAGE1_PATH);
+
+        // Should NOT have Cache-Control header, unlike a regular reload.
+        Assert.assertNull(getHeader(request2, "Cache-Control"));
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add({"enable-features=WebViewNavigate"})
+    public void sameSiteStrictCookies_CrossOriginNavigation() throws Exception {
+        try (TestWebServer serverB = TestWebServer.startAdditional()) {
+            String urlA = mPage1Url;
+            String urlB = serverB.setResponse("/pageB.html", "<html><body>B</body></html>", null);
+
+            final AwCookieManager cookieManager = new AwCookieManager();
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        cookieManager.setAcceptCookie(true);
+                        cookieManager.setCookie(urlA, "strict_cookie=val; SameSite=Strict");
+                    });
+
+            // Navigate to B:
+            int currentCallCount = mOnPageLoadFinished.getCallCount();
+            ThreadUtils.runOnUiThreadBlocking(() -> mAwContents.navigate(urlB));
+            mOnPageLoadFinished.waitForCallback(currentCallCount);
+            Assert.assertEquals(1, serverB.getRequestCount("/pageB.html"));
+
+            // Navigate to A using navigate() API.
+            // This is cross-origin, but since it's via API it should send SameSite=Strict.
+            ThreadUtils.runOnUiThreadBlocking(() -> mAwContents.navigate(urlA));
+            mOnPageLoadFinished.waitForCallback(currentCallCount + 1);
+            Assert.assertEquals(1, mWebServer.getRequestCount(PAGE1_PATH));
+
+            HTTPRequest request = mWebServer.getLastRequest(PAGE1_PATH);
+            String cookieHeader = getHeader(request, "Cookie");
+            Assert.assertNotNull(cookieHeader);
+            Assert.assertTrue(cookieHeader.contains("strict_cookie=val"));
+        }
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add({"enable-features=WebViewNavigate"})
+    public void sameSiteCookies_CrossOriginRedirect() throws Exception {
+        try (TestWebServer serverB = TestWebServer.startAdditional()) {
+            String urlB = serverB.setResponse("/target.html", "<html><body>B</body></html>", null);
+            String redirectUrlA = mWebServer.setRedirect("/redirect.html", urlB);
+
+            final AwCookieManager cookieManager = new AwCookieManager();
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        cookieManager.setAcceptCookie(true);
+                        cookieManager.setCookie(urlB, "strict_cookie=val; SameSite=Strict");
+                        cookieManager.setCookie(urlB, "lax_cookie=val; SameSite=Lax");
+                    });
+
+            // Navigate to redirectUrlA (Origin A) which redirects to urlB (Origin B)
+            int currentCallCount = mOnPageLoadFinished.getCallCount();
+            ThreadUtils.runOnUiThreadBlocking(() -> mAwContents.navigate(redirectUrlA));
+            mOnPageLoadFinished.waitForCallback(currentCallCount);
+
+            Assert.assertEquals(1, mWebServer.getRequestCount("/redirect.html"));
+            Assert.assertEquals(1, serverB.getRequestCount("/target.html"));
+
+            HTTPRequest requestB = serverB.getLastRequest("/target.html");
+            String cookieHeader = getHeader(requestB, "Cookie");
+
+            Assert.assertNotNull(cookieHeader);
+
+            // Lax cookie should be sent
+            Assert.assertTrue(cookieHeader.contains("lax_cookie=val"));
+
+            // Strict cookie SHOULD be sent because the navigation has no initiator (behaves like
+            // address bar).
+            Assert.assertTrue(cookieHeader.contains("strict_cookie=val"));
+        }
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add({"enable-features=WebViewNavigate"})
+    public void referrer() throws Exception {
+        AwActivityTestRule.enableJavaScriptOnUiThread(mAwContents);
+        int currentCallCount = mOnPageLoadFinished.getCallCount();
+        final String referrer = "http://www.example.com/";
+
+        // Test that calling navigate with a referrer...
+        AwNavigationParams params = paramsWithReferrer(mPage1Url, referrer);
+        ThreadUtils.runOnUiThreadBlocking(() -> mAwContents.navigate(params));
+
+        mOnPageLoadFinished.waitForCallback(currentCallCount);
+        Assert.assertEquals(1, mWebServer.getRequestCount(PAGE1_PATH));
+
+        // ... sends it to the server...
+        Assert.assertEquals(referrer, getHeader(mWebServer.getLastRequest(PAGE1_PATH), "Referer"));
+
+        // ... and exposes it to the page.
+        Assert.assertEquals(
+                "\"" + referrer + "\"",
+                mActivityTestRule.executeJavaScriptAndWaitForResult(
+                        mAwContents, mContentsClient, "document.referrer"));
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add({"enable-features=WebViewNavigate"})
+    public void referrer_reducedToOriginWhenCrossOrigin() throws Exception {
+        int currentCallCount = mOnPageLoadFinished.getCallCount();
+
+        // Test that a cross-origin referrer with a path and query...
+        AwNavigationParams params =
+                paramsWithReferrer(mPage1Url, "http://www.example.com/path?query");
+        ThreadUtils.runOnUiThreadBlocking(() -> mAwContents.navigate(params));
+
+        mOnPageLoadFinished.waitForCallback(currentCallCount);
+        Assert.assertEquals(1, mWebServer.getRequestCount(PAGE1_PATH));
+
+        // ... is reduced to its origin, per the default strict-origin-when-cross-origin policy.
+        Assert.assertEquals(
+                "http://www.example.com/",
+                getHeader(mWebServer.getLastRequest(PAGE1_PATH), "Referer"));
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add({"enable-features=WebViewNavigate"})
+    public void referrer_sentInFullWhenSameOrigin() throws Exception {
+        int currentCallCount = mOnPageLoadFinished.getCallCount();
+        final String referrer = mPage2Url + "?query";
+
+        // Test that a same-origin referrer...
+        AwNavigationParams params = paramsWithReferrer(mPage1Url, referrer);
+        ThreadUtils.runOnUiThreadBlocking(() -> mAwContents.navigate(params));
+
+        mOnPageLoadFinished.waitForCallback(currentCallCount);
+        Assert.assertEquals(1, mWebServer.getRequestCount(PAGE1_PATH));
+
+        // ... is sent in full.
+        Assert.assertEquals(referrer, getHeader(mWebServer.getLastRequest(PAGE1_PATH), "Referer"));
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add({"enable-features=WebViewNavigate"})
+    public void referrer_takesPrecedenceOverRefererHeader() throws Exception {
+        int currentCallCount = mOnPageLoadFinished.getCallCount();
+        final String referrer = "http://www.example.com/";
+
+        // Test that when navigate is called with both a referrer and a Referer header...
+        AwNavigationParams params =
+                new AwNavigationParams(
+                        mPage1Url,
+                        /* shouldReplaceCurrentEntry= */ false,
+                        Map.of("Referer", "http://www.other.com/"),
+                        referrer);
+        ThreadUtils.runOnUiThreadBlocking(() -> mAwContents.navigate(params));
+
+        mOnPageLoadFinished.waitForCallback(currentCallCount);
+        Assert.assertEquals(1, mWebServer.getRequestCount(PAGE1_PATH));
+
+        // ... the referrer is used.
+        Assert.assertEquals(referrer, getHeader(mWebServer.getLastRequest(PAGE1_PATH), "Referer"));
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"AndroidWebView"})
+    @CommandLineFlags.Add({"enable-features=WebViewNavigate"})
+    public void referrer_failure_invalidReferrer() {
+        AwNavigationParams invalidReferrer = paramsWithReferrer(mPage1Url, "not a url");
+        AwNavigationParams nonHttpReferrer =
+                paramsWithReferrer(mPage1Url, "android-app://com.example.app/");
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    // Test that navigate throws for a referrer that isn't a valid URL...
+                    Assert.assertThrows(
+                            IllegalArgumentException.class,
+                            () -> mAwContents.navigate(invalidReferrer));
+
+                    // ... or that isn't an http(s) URL, as it couldn't be sent...
+                    Assert.assertThrows(
+                            IllegalArgumentException.class,
+                            () -> mAwContents.navigate(nonHttpReferrer));
+                });
+
+        // ... without starting a navigation.
+        Assert.assertEquals(0, mWebServer.getRequestCount(PAGE1_PATH));
     }
 
     @Nullable
@@ -387,13 +828,18 @@ public class NavigateApiTest extends AwParameterizedTest {
 
     private static AwNavigationParams paramsWithReplaceCurrentEntry(String url) {
         boolean shouldReplaceCurrentEntry = true;
-        return new AwNavigationParams(url, shouldReplaceCurrentEntry, null);
+        return new AwNavigationParams(url, shouldReplaceCurrentEntry, null, /* referrer= */ null);
     }
 
     private static AwNavigationParams paramsWithExtraHeader(
             String url, String header, String headerValue) {
         boolean replace = false;
         Map<String, String> headers = Map.of(header, headerValue);
-        return new AwNavigationParams(url, replace, headers);
+        return new AwNavigationParams(url, replace, headers, /* referrer= */ null);
+    }
+
+    private static AwNavigationParams paramsWithReferrer(String url, String referrer) {
+        boolean replace = false;
+        return new AwNavigationParams(url, replace, /* extraHeaders= */ null, referrer);
     }
 }

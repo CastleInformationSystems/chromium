@@ -3,12 +3,13 @@
 // found in the LICENSE file.
 
 #include <memory>
+#include <optional>
 #include <set>
 
 #include "ash/constants/ash_features.h"
 #include "ash/public/cpp/system/toast_data.h"
 #include "ash/webui/boca_ui/url_constants.h"
-#include "ash/webui/system_apps/public/system_web_app_type.h"
+#include "ash/wm/window_state.h"
 #include "base/containers/span.h"
 #include "base/memory/raw_ptr.h"
 #include "base/test/bind.h"
@@ -25,12 +26,15 @@
 #include "chrome/browser/platform_util.h"
 #include "chrome/browser/preloading/scoped_prewarm_feature_list.h"
 #include "chrome/browser/ui/ash/system_web_apps/system_web_app_ui_utils.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_list.h"
-#include "chrome/browser/ui/browser_navigator_params.h"
-#include "chrome/browser/ui/test/test_browser_closed_waiter.h"
+#include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/chromeos/locked_state/locked_state_controller.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/common/chrome_features.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/interactive_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -38,7 +42,11 @@
 #include "chromeos/ash/components/boca/on_task/on_task_notifications_manager.h"
 #include "chromeos/ash/components/boca/on_task/util/mock_clock.h"
 #include "chromeos/ash/components/boca/proto/bundle.pb.h"
+#include "chromeos/ash/components/browser_delegate/browser_delegate.h"
+#include "chromeos/ash/components/system_web_apps/system_web_app_type.h"
+#include "components/sessions/core/session_id.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/webid/identity_credential_source.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/test_navigation_observer.h"
@@ -49,7 +57,9 @@
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "services/network/public/cpp/resource_request_body.h"
 #include "testing/gmock/include/gmock/gmock.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/base_window.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/base/page_transition_types.h"
 #include "url/gurl.h"
 
 using ::testing::NotNull;
@@ -85,8 +95,35 @@ class FakeOnTaskNotificationsManagerDelegate
   std::set<std::string> notifications_shown_;
 };
 
+// Fake implementation of IdentityCredentialSource to simplify testing FedCM
+// oauth flows.
+class FakeIdentityCredentialSource
+    : public content::webid::IdentityCredentialSource {
+ public:
+  FakeIdentityCredentialSource() = default;
+  ~FakeIdentityCredentialSource() override = default;
+
+  void GetIdentityCredentialSuggestions(
+      const std::vector<GURL>& embedder_requested_idps,
+      GetIdentityCredentialSuggestionsCallback callback) override {}
+
+  bool HasPendingRequest() override { return true; }
+
+  bool SelectAccount(const url::Origin& idp_origin,
+                     const std::string& account_id) override {
+    return true;
+  }
+
+  void SetEmbedderLoginRequest(
+      const url::Origin& idp_origin,
+      const std::string& account_id,
+      base::OnceCallback<void(content::webid::FederatedLoginResult)> callback)
+      override {}
+};
+
 class OnTaskLockedSessionNavigationThrottleInteractiveUITestBase
-    : public InProcessBrowserTest {
+    : public InProcessBrowserTest,
+      public testing::WithParamInterface<bool> {
  protected:
   OnTaskLockedSessionNavigationThrottleInteractiveUITestBase() {
     // Initialize the MockClock.
@@ -94,10 +131,19 @@ class OnTaskLockedSessionNavigationThrottleInteractiveUITestBase
 
     // Enable Boca and consumer experience for testing purposes. This is used
     // to set up the Boca SWA for OnTask.
-    scoped_feature_list_.InitWithFeatures(
-        /*enabled_features=*/{features::kBoca, features::kBocaConsumer,
-                              features::kOnDeviceSpeechRecognition},
-        /*disabled_features=*/{});
+    scoped_feature_list_.InitWithFeatureStates(
+        {{features::kBoca, true},
+         {features::kBocaConsumer, true},
+         {features::kOnDeviceSpeechRecognition, true},
+         {::features::kUseUnifiedLockedStateController, GetParam()}});
+  }
+
+  bool IsLockedForOnTask(BrowserWindowInterface* browser) {
+    if (::features::IsUseUnifiedLockedStateControllerEnabled()) {
+      return chromeos::LockedStateController::From(browser)
+          ->IsLockedForOnTask();
+    }
+    return boca::OnTaskLockedController::From(browser)->is_locked_for_on_task();
   }
 
   void SetUpOnMainThread() override {
@@ -138,19 +184,32 @@ class OnTaskLockedSessionNavigationThrottleInteractiveUITestBase
     return tab_id;
   }
 
-  void SpawnChildTabWithURL(const Browser* browser, const GURL& url) {
+  void SpawnChildTabWithURL(
+      const BrowserWindowInterface* browser,
+      const GURL& url,
+      std::optional<std::string> window_features = std::nullopt,
+      bool ignore_uncommitted_navigations = true) {
     content::WebContents* const active_web_contents =
-        browser->tab_strip_model()->GetActiveWebContents();
-    content::TestNavigationObserver navigation_observer(active_web_contents);
+        browser->GetTabStripModel()->GetActiveWebContents();
+    content::TestNavigationObserver navigation_observer(
+        active_web_contents, 1, content::MessageLoopRunner::QuitMode::IMMEDIATE,
+        ignore_uncommitted_navigations);
     navigation_observer.StartWatchingNewWebContents();
-    ASSERT_TRUE(
-        content::ExecJs(active_web_contents,
-                        content::JsReplace("window.open($1, '_blank');", url)));
+    std::string js_code;
+    if (window_features.has_value()) {
+      js_code = content::JsReplace("window.open($1, '_blank', $2);", url,
+                                   window_features.value());
+    } else {
+      js_code = content::JsReplace("window.open($1, '_blank');", url);
+    }
+    ASSERT_TRUE(content::ExecJs(active_web_contents, js_code));
     navigation_observer.WaitForNavigationFinished();
   }
 
-  Browser* FindBocaSystemWebAppBrowser() {
-    return FindSystemWebAppBrowser(profile(), SystemWebAppType::BOCA);
+  BrowserWindowInterface* FindBocaSystemWebAppBrowser() {
+    ash::BrowserDelegate* delegate = FindSystemWebAppBrowser(
+        profile(), SystemWebAppType::BOCA, ash::BrowserType::kApp);
+    return delegate ? &delegate->GetBrowser() : nullptr;
   }
 
   void VerifyUrlBlockedToastShown(bool toast_was_shown) {
@@ -169,7 +228,7 @@ class OnTaskLockedSessionNavigationThrottleInteractiveUITestBase
     content::RunAllTasksUntilIdle();
   }
 
-  Profile* profile() { return browser()->profile(); }
+  Profile* profile() { return browser()->GetProfile(); }
 
   boca::OnTaskSystemWebAppManagerImpl* system_web_app_manager() const {
     return system_web_app_manager_.get();
@@ -199,21 +258,21 @@ class OnTaskLockedSessionNavigationThrottleInteractiveUITest
   }
 };
 
-IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
                        AllowFormSubmission) {
   // Launch OnTask SWA.
   base::test::TestFuture<bool> launch_future;
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
   // Set up window tracker to track the app window. This is needed to activate
   // the navigation throttle.
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
       window_id, /*observers=*/{});
 
@@ -222,7 +281,7 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
   const GURL form_url(embedded_test_server()->GetURL("/form.html"));
   CreateBackgroundTabAndWait(window_id, form_url,
                              ::boca::LockedNavigationOptions::OPEN_NAVIGATION);
-  auto* const tab_strip_model = boca_app_browser->tab_strip_model();
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
   ASSERT_EQ(tab_strip_model->count(), 2);
   tab_strip_model->ActivateTabAt(1);
   ASSERT_TRUE(ui_test_utils::NavigateToURL(
@@ -231,21 +290,21 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
   EXPECT_NE(tab_strip_model->GetActiveWebContents()->GetVisibleURL(), form_url);
 }
 
-IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
                        BlockCWSAccess) {
   // Launch OnTask SWA.
   base::test::TestFuture<bool> launch_future;
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
   // Set up window tracker to track the app window. This is needed to activate
   // the navigation throttle.
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   ASSERT_TRUE(window_id.is_valid());
   system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
       window_id, /*observers=*/{});
@@ -254,7 +313,7 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
   const GURL tab_url = embedded_test_server()->GetURL(kTabUrl1Host, "/");
   CreateBackgroundTabAndWait(window_id, tab_url,
                              ::boca::LockedNavigationOptions::OPEN_NAVIGATION);
-  auto* const tab_strip_model = boca_app_browser->tab_strip_model();
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
   ASSERT_EQ(tab_strip_model->count(), 2);
 
   // Attempt to navigate to CWS and verify it is blocked.
@@ -271,23 +330,23 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
             tab_url);
 }
 
-IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
                        NoNavigationThrottleRegisteredWithoutTracker) {
   // Launch OnTask SWA.
   base::test::TestFuture<bool> launch_future;
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   CreateBackgroundTabAndWait(
       window_id, embedded_test_server()->GetURL(kTabUrl1Host, "/"),
       ::boca::LockedNavigationOptions::DOMAIN_NAVIGATION);
-  auto* const tab_strip_model = boca_app_browser->tab_strip_model();
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
   ASSERT_EQ(tab_strip_model->count(), 2);
 
   // Verify nav throttle is not created even for navigations that are outside
@@ -302,20 +361,20 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
             different_domain_url);
 }
 
-IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
                        BlockUrlsForBlockNavRestriction) {
   // Launch OnTask SWA.
   base::test::TestFuture<bool> launch_future;
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
   // Set up window tracker to track the app window.
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   ASSERT_TRUE(window_id.is_valid());
   system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
       window_id, /*observers=*/{});
@@ -324,7 +383,7 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
   CreateBackgroundTabAndWait(window_id,
                              embedded_test_server()->GetURL(kTabUrl1Host, "/"),
                              ::boca::LockedNavigationOptions::BLOCK_NAVIGATION);
-  auto* const tab_strip_model = boca_app_browser->tab_strip_model();
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
   ASSERT_EQ(tab_strip_model->count(), 2);
   tab_strip_model->ActivateTabAt(1);
   WaitForUrlBlocklistUpdate();
@@ -358,20 +417,20 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
   VerifyUrlBlockedToastShown(/*toast_was_shown=*/true);
 }
 
-IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
                        AllowNavigationsToBocaHomepage) {
   // Launch OnTask SWA.
   base::test::TestFuture<bool> launch_future;
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
   // Set up window tracker to track the app window.
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   ASSERT_TRUE(window_id.is_valid());
   system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
       window_id, /*observers=*/{});
@@ -380,7 +439,7 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
   CreateBackgroundTabAndWait(window_id,
                              embedded_test_server()->GetURL(kTabUrl1Host, "/"),
                              ::boca::LockedNavigationOptions::BLOCK_NAVIGATION);
-  auto* const tab_strip_model = boca_app_browser->tab_strip_model();
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
   ASSERT_EQ(tab_strip_model->count(), 2);
   tab_strip_model->ActivateTabAt(1);
   WaitForUrlBlocklistUpdate();
@@ -393,20 +452,20 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
   VerifyUrlBlockedToastShown(/*toast_was_shown=*/false);
 }
 
-IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
                        AllowUrlsForOpenNavRestriction) {
   // Launch OnTask SWA.
   base::test::TestFuture<bool> launch_future;
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
   // Set up window tracker to track the app window.
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   ASSERT_TRUE(window_id.is_valid());
   system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
       window_id, /*observers=*/{});
@@ -415,7 +474,7 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
   CreateBackgroundTabAndWait(window_id,
                              embedded_test_server()->GetURL(kTabUrl1Host, "/"),
                              ::boca::LockedNavigationOptions::OPEN_NAVIGATION);
-  auto* const tab_strip_model = boca_app_browser->tab_strip_model();
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
   ASSERT_EQ(tab_strip_model->count(), 2);
   tab_strip_model->ActivateTabAt(1);
   WaitForUrlBlocklistUpdate();
@@ -449,20 +508,20 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
   VerifyUrlBlockedToastShown(/*toast_was_shown=*/false);
 }
 
-IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
                        AllowAndBlockUrlsForSameDomainNavRestriction) {
   // Launch OnTask SWA.
   base::test::TestFuture<bool> launch_future;
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
   // Set up window tracker to track the app window.
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   ASSERT_TRUE(window_id.is_valid());
   system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
       window_id, /*observers=*/{});
@@ -471,7 +530,7 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
   CreateBackgroundTabAndWait(
       window_id, embedded_test_server()->GetURL(kTabUrl1Host, "/"),
       ::boca::LockedNavigationOptions::DOMAIN_NAVIGATION);
-  auto* const tab_strip_model = boca_app_browser->tab_strip_model();
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
   ASSERT_EQ(tab_strip_model->count(), 2);
   tab_strip_model->ActivateTabAt(1);
   WaitForUrlBlocklistUpdate();
@@ -510,20 +569,20 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
   VerifyUrlBlockedToastShown(/*toast_was_shown=*/true);
 }
 
-IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
                        AllowAndBlockUrlsForOneLevelDeepNavRestriction) {
   // Launch OnTask SWA.
   base::test::TestFuture<bool> launch_future;
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
   // Set up window tracker to track the app window.
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   ASSERT_TRUE(window_id.is_valid());
   system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
       window_id, /*observers=*/{});
@@ -532,7 +591,7 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
   CreateBackgroundTabAndWait(
       window_id, embedded_test_server()->GetURL(kTabUrl1Host, "/"),
       ::boca::LockedNavigationOptions::LIMITED_NAVIGATION);
-  auto* const tab_strip_model = boca_app_browser->tab_strip_model();
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
   ASSERT_EQ(tab_strip_model->count(), 2);
   tab_strip_model->ActivateTabAt(1);
   WaitForUrlBlocklistUpdate();
@@ -557,20 +616,20 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
   VerifyUrlBlockedToastShown(/*toast_was_shown=*/true);
 }
 
-IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
                        AllowAndBlockUrlsForOneLevelDeepNavRestrictionOnNewTab) {
   // Launch OnTask SWA.
   base::test::TestFuture<bool> launch_future;
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
   // Set up window tracker to track the app window.
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   ASSERT_TRUE(window_id.is_valid());
   system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
       window_id, /*observers=*/{});
@@ -579,7 +638,7 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
   const GURL tab_url = embedded_test_server()->GetURL(kTabUrl1Host, "/");
   CreateBackgroundTabAndWait(
       window_id, tab_url, ::boca::LockedNavigationOptions::LIMITED_NAVIGATION);
-  auto* const tab_strip_model = boca_app_browser->tab_strip_model();
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
   ASSERT_EQ(tab_strip_model->count(), 2);
   tab_strip_model->ActivateTabAt(1);
   WaitForUrlBlocklistUpdate();
@@ -613,7 +672,207 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
             different_domain_url);
 }
 
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+                       BackgroundTabNavigationEnforcesCorrectNavRestriction) {
+  // Launch OnTask SWA.
+  base::test::TestFuture<bool> launch_future;
+  system_web_app_manager()->LaunchSystemWebAppAsync(
+      launch_future.GetCallback());
+  ASSERT_TRUE(launch_future.Get());
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
+  ASSERT_THAT(boca_app_browser, NotNull());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
+
+  // Set up window tracker to track the app window.
+  const SessionID window_id = boca_app_browser->GetSessionID();
+  ASSERT_TRUE(window_id.is_valid());
+  system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
+      window_id, /*observers=*/{});
+
+  // Spawn foreground tab (Tab 1) with OPEN_NAVIGATION.
+  const GURL tab_url_1 = embedded_test_server()->GetURL(kTabUrl1Host, "/");
+  CreateBackgroundTabAndWait(window_id, tab_url_1,
+                             ::boca::LockedNavigationOptions::OPEN_NAVIGATION);
+
+  // Spawn background tab (Tab 2) with BLOCK_NAVIGATION.
+  const GURL tab_url_2 = embedded_test_server()->GetURL(kTabUrl2Host, "/");
+  CreateBackgroundTabAndWait(window_id, tab_url_2,
+                             ::boca::LockedNavigationOptions::BLOCK_NAVIGATION);
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
+  ASSERT_EQ(tab_strip_model->count(), 3);
+
+  // Activate Tab 1 (so Tab 2 is in the background).
+  tab_strip_model->ActivateTabAt(1);
+  WaitForUrlBlocklistUpdate();
+
+  // Attempt to navigate Tab 2 (background) to a different URL.
+  content::WebContents* const background_contents =
+      tab_strip_model->GetWebContentsAt(2);
+  const GURL different_domain_url =
+      embedded_test_server()->GetURL(kTabUrl1Host, "/some-page");
+  EXPECT_FALSE(
+      content::NavigateToURL(background_contents, different_domain_url));
+
+  // Verify the navigation was blocked on the background tab.
+  EXPECT_EQ(background_contents->GetLastCommittedURL(), tab_url_2);
+  VerifyUrlBlockedToastShown(/*toast_was_shown=*/true);
+}
+
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+                       BackgroundTabNavigationEnforcesUnknownNavRestriction) {
+  // Launch OnTask SWA.
+  base::test::TestFuture<bool> launch_future;
+  system_web_app_manager()->LaunchSystemWebAppAsync(
+      launch_future.GetCallback());
+  ASSERT_TRUE(launch_future.Get());
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
+  ASSERT_THAT(boca_app_browser, NotNull());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
+
+  // Set up window tracker to track the app window.
+  const SessionID window_id = boca_app_browser->GetSessionID();
+  ASSERT_TRUE(window_id.is_valid());
+  system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
+      window_id, /*observers=*/{});
+
+  // Spawn foreground tab (Tab 1) with OPEN_NAVIGATION.
+  const GURL tab_url_1 = embedded_test_server()->GetURL(kTabUrl1Host, "/");
+  CreateBackgroundTabAndWait(window_id, tab_url_1,
+                             ::boca::LockedNavigationOptions::OPEN_NAVIGATION);
+
+  // Spawn background tab (Tab 2) with NAVIGATION_TYPE_UNKNOWN.
+  const GURL tab_url_2 = embedded_test_server()->GetURL(kTabUrl2Host, "/");
+  CreateBackgroundTabAndWait(
+      window_id, tab_url_2,
+      ::boca::LockedNavigationOptions::NAVIGATION_TYPE_UNKNOWN);
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
+  ASSERT_EQ(tab_strip_model->count(), 3);
+
+  // Activate Tab 1 (so Tab 2 is in the background).
+  tab_strip_model->ActivateTabAt(1);
+  WaitForUrlBlocklistUpdate();
+
+  // Attempt to navigate Tab 2 (background) to a different URL.
+  content::WebContents* const background_contents =
+      tab_strip_model->GetWebContentsAt(2);
+  const GURL different_domain_url =
+      embedded_test_server()->GetURL(kTabUrl1Host, "/some-page");
+  EXPECT_FALSE(
+      content::NavigateToURL(background_contents, different_domain_url));
+
+  // Verify the navigation was blocked on the background tab.
+  EXPECT_EQ(background_contents->GetLastCommittedURL(), tab_url_2);
+  VerifyUrlBlockedToastShown(/*toast_was_shown=*/true);
+}
+
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+                       BlockNewChildTabWhenParentOneLevelDeepQuotaIsConsumed) {
+  // Launch OnTask SWA.
+  base::test::TestFuture<bool> launch_future;
+  system_web_app_manager()->LaunchSystemWebAppAsync(
+      launch_future.GetCallback());
+  ASSERT_TRUE(launch_future.Get());
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
+  ASSERT_THAT(boca_app_browser, NotNull());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
+
+  // Set up window tracker to track the app window.
+  const SessionID window_id = boca_app_browser->GetSessionID();
+  ASSERT_TRUE(window_id.is_valid());
+  system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
+      window_id, /*observers=*/{});
+
+  // Spawn parent tab with LIMITED_NAVIGATION.
+  const GURL parent_url = embedded_test_server()->GetURL(kTabUrl1Host, "/");
+  CreateBackgroundTabAndWait(
+      window_id, parent_url,
+      ::boca::LockedNavigationOptions::LIMITED_NAVIGATION);
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
+  ASSERT_EQ(tab_strip_model->count(), 2);
+  tab_strip_model->ActivateTabAt(1);
+  WaitForUrlBlocklistUpdate();
+
+  // Navigate the parent tab to a different URL to consume its 1LD quota.
+  const GURL different_domain_url =
+      embedded_test_server()->GetURL(kTabUrl2Host, "/");
+  ASSERT_TRUE(
+      ui_test_utils::NavigateToURL(boca_app_browser, different_domain_url));
+  EXPECT_EQ(tab_strip_model->GetActiveWebContents()->GetLastCommittedURL(),
+            different_domain_url);
+  WaitForUrlBlocklistUpdate();
+
+  // Now try to spawn a child tab from the parent tab. The new tab navigation
+  // should be blocked since the parent's budget is consumed.
+  const GURL different_domain_url_with_path =
+      embedded_test_server()->GetURL(kTabUrl2Host, "/some-page");
+  SpawnChildTabWithURL(boca_app_browser, different_domain_url_with_path,
+                       /*window_features=*/std::nullopt,
+                       /*ignore_uncommitted_navigations=*/false);
+  content::RunAllTasksUntilIdle();
+
+  // Since the navigation was blocked, the new tab should have been
+  // closed/removed by the window tracker.
+  EXPECT_EQ(tab_strip_model->count(), 2);
+  VerifyUrlBlockedToastShown(/*toast_was_shown=*/true);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+    BlockNewNoopenerChildTabWhenParentOneLevelDeepQuotaIsConsumed) {
+  // Launch OnTask SWA.
+  base::test::TestFuture<bool> launch_future;
+  system_web_app_manager()->LaunchSystemWebAppAsync(
+      launch_future.GetCallback());
+  ASSERT_TRUE(launch_future.Get());
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
+  ASSERT_THAT(boca_app_browser, NotNull());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
+
+  // Set up window tracker to track the app window.
+  const SessionID window_id = boca_app_browser->GetSessionID();
+  ASSERT_TRUE(window_id.is_valid());
+  system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
+      window_id, /*observers=*/{});
+
+  // Spawn parent tab with LIMITED_NAVIGATION.
+  const GURL parent_url = embedded_test_server()->GetURL(kTabUrl1Host, "/");
+  CreateBackgroundTabAndWait(
+      window_id, parent_url,
+      ::boca::LockedNavigationOptions::LIMITED_NAVIGATION);
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
+  ASSERT_EQ(tab_strip_model->count(), 2);
+  tab_strip_model->ActivateTabAt(1);
+  WaitForUrlBlocklistUpdate();
+
+  // Navigate the parent tab to a different URL to consume its 1LD quota.
+  const GURL different_domain_url =
+      embedded_test_server()->GetURL(kTabUrl2Host, "/");
+  ASSERT_TRUE(
+      ui_test_utils::NavigateToURL(boca_app_browser, different_domain_url));
+  EXPECT_EQ(tab_strip_model->GetActiveWebContents()->GetLastCommittedURL(),
+            different_domain_url);
+  WaitForUrlBlocklistUpdate();
+
+  // Now try to spawn a child tab from the parent tab using noopener. The new
+  // tab navigation should be blocked since the parent's budget is consumed.
+  const GURL different_domain_url_with_path =
+      embedded_test_server()->GetURL(kTabUrl2Host, "/some-page");
+  SpawnChildTabWithURL(boca_app_browser, different_domain_url_with_path,
+                       /*window_features=*/"noopener",
+                       /*ignore_uncommitted_navigations=*/false);
+  content::RunAllTasksUntilIdle();
+
+  // Since the navigation was blocked, the new tab should have been
+  // closed/removed by the window tracker.
+  EXPECT_EQ(tab_strip_model->count(), 2);
+  VerifyUrlBlockedToastShown(/*toast_was_shown=*/true);
+}
+
+IN_PROC_BROWSER_TEST_P(
     OnTaskLockedSessionNavigationThrottleInteractiveUITest,
     AllowAndBlockUrlsForSameDomainAndOneLevelDeepNavRestriction) {
   // Launch OnTask SWA.
@@ -621,13 +880,13 @@ IN_PROC_BROWSER_TEST_F(
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
   // Set up window tracker to track the app window.
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   ASSERT_TRUE(window_id.is_valid());
   system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
       window_id, /*observers=*/{});
@@ -638,7 +897,7 @@ IN_PROC_BROWSER_TEST_F(
       window_id, url_1,
       ::boca::LockedNavigationOptions::
           SAME_DOMAIN_OPEN_OTHER_DOMAIN_LIMITED_NAVIGATION);
-  auto* const tab_strip_model = boca_app_browser->tab_strip_model();
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
   ASSERT_EQ(tab_strip_model->count(), 2);
   tab_strip_model->ActivateTabAt(1);
   WaitForUrlBlocklistUpdate();
@@ -682,7 +941,7 @@ IN_PROC_BROWSER_TEST_F(
   VerifyUrlBlockedToastShown(/*toast_was_shown=*/true);
 }
 
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
     OnTaskLockedSessionNavigationThrottleInteractiveUITest,
     AllowAndBlockUrlsForSameDomainAndOneLevelDeepNavRestrictionOnNewPage) {
   // Launch OnTask SWA.
@@ -690,13 +949,13 @@ IN_PROC_BROWSER_TEST_F(
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
   // Set up window tracker to track the app window.
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   ASSERT_TRUE(window_id.is_valid());
   system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
       window_id, /*observers=*/{});
@@ -707,7 +966,7 @@ IN_PROC_BROWSER_TEST_F(
       window_id, tab_url,
       ::boca::LockedNavigationOptions::
           SAME_DOMAIN_OPEN_OTHER_DOMAIN_LIMITED_NAVIGATION);
-  auto* const tab_strip_model = boca_app_browser->tab_strip_model();
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
   ASSERT_EQ(tab_strip_model->count(), 2);
   tab_strip_model->ActivateTabAt(1);
   WaitForUrlBlocklistUpdate();
@@ -765,20 +1024,20 @@ IN_PROC_BROWSER_TEST_F(
             different_domain_url_with_path);
 }
 
-IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
                        ClosePopupIfNotOauth) {
   // Launch OnTask SWA.
   base::test::TestFuture<bool> launch_future;
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
   // Set up window tracker to track the app window.
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   ASSERT_TRUE(window_id.is_valid());
   system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
       window_id, /*observers=*/{});
@@ -791,37 +1050,140 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
       LockedSessionWindowTrackerFactory::GetInstance()->GetForBrowserContext(
           profile());
   ASSERT_TRUE(window_tracker->CanOpenNewPopup());
-  const size_t original_browser_count = chrome::GetTotalBrowserCount();
-  Browser* const popup_browser = Browser::Create(Browser::CreateParams(
-      Browser::TYPE_APP_POPUP, profile(), /*user_gesture=*/true));
+  const size_t original_browser_count =
+      GlobalBrowserCollection::GetInstance()->GetSize();
+  BrowserWindowInterface* const popup_browser = CreateBrowserWindow(
+      BrowserWindowCreateParams(BrowserWindowInterface::TYPE_APP_POPUP,
+                                profile(), /*from_user_gesture=*/true));
   content::RunAllTasksUntilIdle();
-  ASSERT_EQ(chrome::GetTotalBrowserCount(), original_browser_count + 1);
+  ASSERT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(),
+            original_browser_count + 1);
   EXPECT_FALSE(window_tracker->CanOpenNewPopup());
 
-  TestBrowserClosedWaiter popup_closed_waiter(popup_browser);
+  ui_test_utils::BrowserDestroyedObserver popup_closed_observer(popup_browser);
   NavigateParams navigate_params(
       popup_browser, embedded_test_server()->GetURL(kTabUrl1Host, "/"),
       ui::PAGE_TRANSITION_LINK);
-  navigate_params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  navigate_params.disposition =
+      ui::mojom::WindowOpenDisposition::kNewForegroundTab;
   ui_test_utils::NavigateToURL(&navigate_params);
-  ASSERT_TRUE(popup_closed_waiter.WaitUntilClosed());
-  EXPECT_EQ(chrome::GetTotalBrowserCount(), original_browser_count);
+  popup_closed_observer.Wait();
+  EXPECT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(),
+            original_browser_count);
 }
 
-IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+                       RejectNonHttpOauthLoginSpoofing) {
+  // Launch OnTask SWA.
+  base::test::TestFuture<bool> launch_future;
+  system_web_app_manager()->LaunchSystemWebAppAsync(
+      launch_future.GetCallback());
+  ASSERT_TRUE(launch_future.Get());
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
+  ASSERT_THAT(boca_app_browser, NotNull());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
+
+  // Set up window tracker to track the app window.
+  const SessionID window_id = boca_app_browser->GetSessionID();
+  ASSERT_TRUE(window_id.is_valid());
+  system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
+      window_id, /*observers=*/{});
+  system_web_app_manager()->SetPinStateForSystemWebAppWindow(/*pinned=*/true,
+                                                             window_id);
+  ASSERT_TRUE(platform_util::IsBrowserLockedFullscreen(boca_app_browser));
+
+  auto* const window_tracker =
+      LockedSessionWindowTrackerFactory::GetInstance()->GetForBrowserContext(
+          profile());
+
+  // Navigate to a URL that has client_id but uses a non-HTTP scheme
+  // (e.g. data:). It should NOT be recognized as OAuth start and should not
+  // trigger oauth_in_progress.
+  content::TestNavigationObserver nav_observer(
+      boca_app_browser->GetTabStripModel()->GetActiveWebContents(), 1);
+
+  ASSERT_TRUE(content::ExecJs(
+      boca_app_browser->GetTabStripModel()->GetActiveWebContents(),
+      "window.location.href = 'data:text/html,hello?client_id=123';"));
+
+  nav_observer.Wait();
+
+  EXPECT_FALSE(window_tracker->oauth_in_progress());
+}
+
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+                       RejectStatelessOauthMarkers) {
+  base::test::TestFuture<bool> launch_future;
+  system_web_app_manager()->LaunchSystemWebAppAsync(
+      launch_future.GetCallback());
+  ASSERT_TRUE(launch_future.Get());
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
+  ASSERT_THAT(boca_app_browser, NotNull());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
+
+  const SessionID window_id = boca_app_browser->GetSessionID();
+  ASSERT_TRUE(window_id.is_valid());
+  system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
+      window_id, /*observers=*/{});
+
+  const GURL assigned_url =
+      embedded_test_server()->GetURL(kTabUrl1Host, "/title1.html");
+  CreateBackgroundTabAndWait(window_id, assigned_url,
+                             ::boca::LockedNavigationOptions::BLOCK_NAVIGATION);
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
+  ASSERT_EQ(tab_strip_model->count(), 2);
+  tab_strip_model->ActivateTabAt(1);
+  WaitForUrlBlocklistUpdate();
+
+  // Ordinary cross-domain URL is blocked.
+  const GURL blocked_control_url =
+      embedded_test_server()->GetURL(kTabUrl2Host, "/title2.html");
+  ASSERT_TRUE(
+      ui_test_utils::NavigateToURL(boca_app_browser, blocked_control_url));
+  EXPECT_EQ(tab_strip_model->GetActiveWebContents()->GetLastCommittedURL(),
+            assigned_url);
+
+  auto* const window_tracker =
+      LockedSessionWindowTrackerFactory::GetInstance()->GetForBrowserContext(
+          profile());
+  ASSERT_FALSE(window_tracker->oauth_in_progress());
+
+  // Supplying completion query keys without an active OAuth flow must be
+  // blocked.
+  const GURL completion_marker_url = embedded_test_server()->GetURL(
+      kTabUrl2Host, "/title2.html?code=x&access_token=x&id_token=x");
+  ASSERT_TRUE(
+      ui_test_utils::NavigateToURL(boca_app_browser, completion_marker_url));
+  EXPECT_EQ(tab_strip_model->GetActiveWebContents()->GetLastCommittedURL(),
+            assigned_url);
+  EXPECT_FALSE(window_tracker->oauth_in_progress());
+
+  // Supplying a bare client_id without required OAuth start parameters
+  // (response_type) must be blocked and must not set oauth_in_progress.
+  const GURL start_marker_url = embedded_test_server()->GetURL(
+      kTabUrl2Host, "/title2.html?client_id=not-an-oauth-flow");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(boca_app_browser, start_marker_url));
+  EXPECT_EQ(tab_strip_model->GetActiveWebContents()->GetLastCommittedURL(),
+            assigned_url);
+  EXPECT_FALSE(window_tracker->oauth_in_progress());
+}
+
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
                        AllowOauthPopups) {
   // Launch OnTask SWA.
   base::test::TestFuture<bool> launch_future;
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
   // Set up window tracker to track the app window.
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   ASSERT_TRUE(window_id.is_valid());
   system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
       window_id, /*observers=*/{});
@@ -833,7 +1195,7 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
   const GURL url_1 = embedded_test_server()->GetURL(kTabUrl1Host, "/");
   CreateBackgroundTabAndWait(
       window_id, url_1, ::boca::LockedNavigationOptions::DOMAIN_NAVIGATION);
-  auto* const tab_strip_model = boca_app_browser->tab_strip_model();
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
   ASSERT_EQ(tab_strip_model->count(), 2);
   tab_strip_model->ActivateTabAt(1);
   WaitForUrlBlocklistUpdate();
@@ -854,56 +1216,60 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
         return false;
       }));
 
-  const size_t original_browser_count = chrome::GetTotalBrowserCount();
+  const size_t original_browser_count =
+      GlobalBrowserCollection::GetInstance()->GetSize();
   auto* const window_tracker =
       LockedSessionWindowTrackerFactory::GetInstance()->GetForBrowserContext(
           profile());
   ASSERT_TRUE(window_tracker->CanOpenNewPopup());
   NavigateParams navigate_params(
       boca_app_browser,
-      embedded_test_server()->GetURL(kTabUrlRedirectHost,
-                                     "/authenticate?client_id=123"),
+      embedded_test_server()->GetURL(
+          kTabUrlRedirectHost,
+          "/authenticate?client_id=123&response_type=code"),
       ui::PAGE_TRANSITION_LINK);
-  navigate_params.disposition = WindowOpenDisposition::NEW_POPUP;
+  navigate_params.disposition = ui::mojom::WindowOpenDisposition::kNewPopup;
   navigate_params.window_action = NavigateParams::WindowAction::kShowWindow;
   ui_test_utils::NavigateToURL(&navigate_params);
-  Browser* const popup_browser =
-      navigate_params.browser->GetBrowserForMigrationOnly();
+  BrowserWindowInterface* const popup_browser = navigate_params.browser;
 
   ui_test_utils::BrowserActivationWaiter popup_activation_waiter(popup_browser);
   popup_activation_waiter.WaitForActivation();
-  ASSERT_EQ(chrome::GetTotalBrowserCount(), original_browser_count + 1);
+  ASSERT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(),
+            original_browser_count + 1);
+  EXPECT_FALSE(popup_browser->IsDeleteScheduled());
   EXPECT_FALSE(window_tracker->CanOpenNewPopup());
   ASSERT_TRUE(window_tracker->oauth_in_progress());
 
   // The oauth popup in reality should close once the login flow is complete.
   // This is normally done through a redirect with an auto close window query,
   // but we simulate this in the test.
-  TestBrowserClosedWaiter popup_closed_waiter(popup_browser);
-  window_tracker->set_oauth_in_progress(false);
+  ui_test_utils::BrowserDestroyedObserver popup_closed_observer(popup_browser);
+  window_tracker->set_oauth_in_progress(false, nullptr);
   ui_test_utils::NavigateToURLWithDisposition(
       popup_browser,
       embedded_test_server()->GetURL(kTabUrlRedirectHost,
                                      "/redirect?code=secret"),
-      WindowOpenDisposition::CURRENT_TAB, ui_test_utils::BROWSER_TEST_NO_WAIT);
-  ASSERT_TRUE(popup_closed_waiter.WaitUntilClosed());
+      ui::mojom::WindowOpenDisposition::kCurrentTab,
+      ui_test_utils::BROWSER_TEST_NO_WAIT);
+  popup_closed_observer.Wait();
   EXPECT_TRUE(window_tracker->CanOpenNewPopup());
 }
 
-IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
-                       OAuthStartedInTheMiddleOfAnotherOauthProcess) {
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+                       AllowFedCmOauthPopups) {
   // Launch OnTask SWA.
   base::test::TestFuture<bool> launch_future;
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
   // Set up window tracker to track the app window.
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   ASSERT_TRUE(window_id.is_valid());
   system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
       window_id, /*observers=*/{});
@@ -915,7 +1281,308 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
   const GURL url_1 = embedded_test_server()->GetURL(kTabUrl1Host, "/");
   CreateBackgroundTabAndWait(
       window_id, url_1, ::boca::LockedNavigationOptions::DOMAIN_NAVIGATION);
-  auto* const tab_strip_model = boca_app_browser->tab_strip_model();
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
+  ASSERT_EQ(tab_strip_model->count(), 2);
+  tab_strip_model->ActivateTabAt(1);
+  WaitForUrlBlocklistUpdate();
+
+  // Set up fake IdentityCredentialSource to stub FedCM requests.
+  FakeIdentityCredentialSource fake_credential_source;
+  auto* const window_tracker =
+      LockedSessionWindowTrackerFactory::GetInstance()->GetForBrowserContext(
+          profile());
+  window_tracker->SetIdentityCredentialSourceForTesting(
+      &fake_credential_source);
+
+  // Spawn oauth popup. FedCM flow should be automatically detected when the
+  // popup window is created and loaded.
+  const size_t original_browser_count =
+      GlobalBrowserCollection::GetInstance()->GetSize();
+  ASSERT_TRUE(window_tracker->CanOpenNewPopup());
+  NavigateParams navigate_params(
+      boca_app_browser,
+      embedded_test_server()->GetURL(kTabUrl1Host, "/title2.html"),
+      ui::PAGE_TRANSITION_LINK);
+  navigate_params.disposition = ui::mojom::WindowOpenDisposition::kNewPopup;
+  navigate_params.window_action = NavigateParams::WindowAction::kShowWindow;
+  ui_test_utils::NavigateToURL(&navigate_params);
+  BrowserWindowInterface* const popup_browser = navigate_params.browser;
+  ui_test_utils::BrowserActivationWaiter popup_activation_waiter(popup_browser);
+  popup_activation_waiter.WaitForActivation();
+  ASSERT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(),
+            original_browser_count + 1);
+  EXPECT_FALSE(window_tracker->CanOpenNewPopup());
+  ASSERT_TRUE(window_tracker->oauth_in_progress());
+  content::RunAllTasksUntilIdle();
+
+  // Simulate FedCM oauth completion and verify that the popup window is closed.
+  ui_test_utils::BrowserDestroyedObserver popup_closed_observer(popup_browser);
+  window_tracker->TriggerFedCmFederatedLoginCompletionForTesting(true);
+  popup_closed_observer.Wait();
+  EXPECT_TRUE(window_tracker->CanOpenNewPopup());
+  EXPECT_FALSE(window_tracker->oauth_in_progress());
+
+  window_tracker->SetIdentityCredentialSourceForTesting(nullptr);
+}
+
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+                       AllowFedCmOAuthInSameWindow) {
+  // Launch OnTask SWA.
+  base::test::TestFuture<bool> launch_future;
+  system_web_app_manager()->LaunchSystemWebAppAsync(
+      launch_future.GetCallback());
+  ASSERT_TRUE(launch_future.Get());
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
+  ASSERT_THAT(boca_app_browser, NotNull());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
+
+  // Set up window tracker to track the app window.
+  const SessionID window_id = boca_app_browser->GetSessionID();
+  ASSERT_TRUE(window_id.is_valid());
+  system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
+      window_id, /*observers=*/{});
+
+  // Set up fake IdentityCredentialSource to stub FedCM requests.
+  FakeIdentityCredentialSource fake_credential_source;
+  auto* const window_tracker =
+      LockedSessionWindowTrackerFactory::GetInstance()->GetForBrowserContext(
+          profile());
+  window_tracker->SetIdentityCredentialSourceForTesting(
+      &fake_credential_source);
+
+  // Simulate FedCM oauth request in the same tab.
+  const size_t original_browser_count =
+      GlobalBrowserCollection::GetInstance()->GetSize();
+  ASSERT_TRUE(window_tracker->CanOpenNewPopup());
+  NavigateParams navigate_params(
+      boca_app_browser,
+      embedded_test_server()->GetURL(kTabUrl1Host, "/title2.html"),
+      ui::PAGE_TRANSITION_LINK);
+  navigate_params.disposition = ui::mojom::WindowOpenDisposition::kCurrentTab;
+  ui_test_utils::NavigateToURL(&navigate_params);
+
+  // While we do not explicitly track this oauth request, we can verify that the
+  // window is not scheduled for deletion.
+  EXPECT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(),
+            original_browser_count);
+  EXPECT_TRUE(window_tracker->CanOpenNewPopup());
+  EXPECT_FALSE(window_tracker->oauth_in_progress());
+
+  // Simulate FedCM oauth completion. The window should still remain intact.
+  window_tracker->TriggerFedCmFederatedLoginCompletionForTesting(true);
+  EXPECT_TRUE(window_tracker->CanOpenNewPopup());
+  EXPECT_FALSE(window_tracker->oauth_in_progress());
+
+  window_tracker->SetIdentityCredentialSourceForTesting(nullptr);
+}
+
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+                       CloseUnauthorizedPopupsDuringOAuth) {
+  // Launch OnTask SWA.
+  base::test::TestFuture<bool> launch_future;
+  system_web_app_manager()->LaunchSystemWebAppAsync(
+      launch_future.GetCallback());
+  ASSERT_TRUE(launch_future.Get());
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
+  ASSERT_THAT(boca_app_browser, NotNull());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
+
+  // Set up window tracker to track the app window.
+  const SessionID window_id = boca_app_browser->GetSessionID();
+  ASSERT_TRUE(window_id.is_valid());
+  system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
+      window_id, /*observers=*/{});
+  system_web_app_manager()->SetPinStateForSystemWebAppWindow(/*pinned=*/true,
+                                                             window_id);
+  ASSERT_TRUE(platform_util::IsBrowserLockedFullscreen(boca_app_browser));
+
+  // Spawn tab for testing purposes.
+  const GURL url_1 = embedded_test_server()->GetURL(kTabUrl1Host, "/");
+  CreateBackgroundTabAndWait(
+      window_id, url_1, ::boca::LockedNavigationOptions::DOMAIN_NAVIGATION);
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
+  ASSERT_EQ(tab_strip_model->count(), 2);
+  tab_strip_model->ActivateTabAt(1);
+  WaitForUrlBlocklistUpdate();
+
+  // Spawn popup and simulate oauth request.
+  content::URLLoaderInterceptor interceptor(base::BindLambdaForTesting(
+      [&](content::URLLoaderInterceptor::RequestParams* params) {
+        if (params->url_request.url.GetHost() == kTabUrlRedirectHost) {
+          content::URLLoaderInterceptor::WriteResponse(
+              "chrome/test/data/title2.html", params->client.get());
+          return true;
+        }
+        return false;
+      }));
+
+  const size_t original_browser_count =
+      GlobalBrowserCollection::GetInstance()->GetSize();
+  auto* const window_tracker =
+      LockedSessionWindowTrackerFactory::GetInstance()->GetForBrowserContext(
+          profile());
+  ASSERT_TRUE(window_tracker->CanOpenNewPopup());
+  NavigateParams navigate_params(
+      boca_app_browser,
+      embedded_test_server()->GetURL(
+          kTabUrlRedirectHost,
+          "/authenticate?client_id=123&response_type=code"),
+      ui::PAGE_TRANSITION_LINK);
+  navigate_params.disposition = ui::mojom::WindowOpenDisposition::kNewPopup;
+  navigate_params.window_action = NavigateParams::WindowAction::kShowWindow;
+  ui_test_utils::NavigateToURL(&navigate_params);
+  BrowserWindowInterface* const popup_browser = navigate_params.browser;
+
+  ui_test_utils::BrowserActivationWaiter popup_activation_waiter(popup_browser);
+  popup_activation_waiter.WaitForActivation();
+  ASSERT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(),
+            original_browser_count + 1);
+  EXPECT_FALSE(window_tracker->CanOpenNewPopup());
+  ASSERT_TRUE(window_tracker->oauth_in_progress());
+
+  // Spawn an unauthorized popup. It should be eventually closed by the window
+  // tracker.
+  NavigateParams unauthorized_nav_params(
+      boca_app_browser, embedded_test_server()->GetURL(kTabUrl2Host, "/"),
+      ui::PAGE_TRANSITION_LINK);
+  unauthorized_nav_params.disposition =
+      ui::mojom::WindowOpenDisposition::kNewPopup;
+  unauthorized_nav_params.window_action =
+      NavigateParams::WindowAction::kShowWindow;
+  ui_test_utils::NavigateToURL(&unauthorized_nav_params);
+  BrowserWindowInterface* const unauthorized_popup =
+      unauthorized_nav_params.browser;
+  ui_test_utils::BrowserDestroyedObserver unauthorized_popup_closed_observer(
+      unauthorized_popup);
+  unauthorized_popup_closed_observer.Wait();
+
+  // The authorized oauth popup and SWA window should still be open.
+  EXPECT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(),
+            original_browser_count + 1);
+
+  window_tracker->set_oauth_in_progress(false, nullptr);
+}
+
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+                       CloseUnauthorizedRegularWindowsDuringOAuth) {
+  // Launch OnTask SWA.
+  base::test::TestFuture<bool> launch_future;
+  system_web_app_manager()->LaunchSystemWebAppAsync(
+      launch_future.GetCallback());
+  ASSERT_TRUE(launch_future.Get());
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
+  ASSERT_THAT(boca_app_browser, NotNull());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
+
+  // Set up window tracker to track the app window.
+  const SessionID window_id = boca_app_browser->GetSessionID();
+  ASSERT_TRUE(window_id.is_valid());
+  system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
+      window_id, /*observers=*/{});
+  system_web_app_manager()->SetPinStateForSystemWebAppWindow(/*pinned=*/true,
+                                                             window_id);
+  ASSERT_TRUE(platform_util::IsBrowserLockedFullscreen(boca_app_browser));
+  auto* const window_tracker =
+      LockedSessionWindowTrackerFactory::GetInstance()->GetForBrowserContext(
+          profile());
+
+  const size_t original_browser_count =
+      GlobalBrowserCollection::GetInstance()->GetSize();
+  ASSERT_TRUE(window_tracker->CanOpenNewPopup());
+  ASSERT_FALSE(window_tracker->oauth_in_progress());
+
+  // Spawn an authorized oauth popup.
+  content::URLLoaderInterceptor interceptor(base::BindLambdaForTesting(
+      [&](content::URLLoaderInterceptor::RequestParams* params) {
+        if (params->url_request.url.GetHost() == kTabUrlRedirectHost) {
+          content::URLLoaderInterceptor::WriteResponse(
+              "chrome/test/data/title2.html", params->client.get());
+          return true;
+        }
+        return false;
+      }));
+
+  NavigateParams navigate_params(
+      boca_app_browser,
+      embedded_test_server()->GetURL(
+          kTabUrlRedirectHost,
+          "/authenticate?client_id=123&response_type=code"),
+      ui::PAGE_TRANSITION_LINK);
+  navigate_params.disposition = ui::mojom::WindowOpenDisposition::kNewPopup;
+  navigate_params.window_action = NavigateParams::WindowAction::kShowWindow;
+  ui_test_utils::NavigateToURL(&navigate_params);
+  BrowserWindowInterface* const popup_browser = navigate_params.browser;
+
+  ui_test_utils::BrowserActivationWaiter popup_activation_waiter(popup_browser);
+  popup_activation_waiter.WaitForActivation();
+  ASSERT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(),
+            original_browser_count + 1);
+  EXPECT_FALSE(window_tracker->CanOpenNewPopup());
+  ASSERT_TRUE(window_tracker->oauth_in_progress());
+
+  // Spawn a regular browser window and verify it gets closed because it's not
+  // authorized.
+  BrowserWindowInterface* const unauthorized_regular_browser =
+      CreateBrowserWindow(
+          BrowserWindowCreateParams(BrowserWindowInterface::TYPE_NORMAL,
+                                    profile(), /*from_user_gesture=*/true));
+  ui_test_utils::BrowserDestroyedObserver destroyed_observer(
+      unauthorized_regular_browser);
+
+  // Wait for it to be minimized by OnBrowserActivated.
+  // We need to ensure activation happens to trigger our logic.
+  unauthorized_regular_browser->GetWindow()->Show();
+  unauthorized_regular_browser->GetWindow()->Activate();
+  destroyed_observer.Wait();
+
+  // Verify it is closed (total browser count should be original + 1 (SWA +
+  // OAuth popup)).
+  ASSERT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(),
+            original_browser_count + 1);
+  EXPECT_FALSE(popup_browser->IsDeleteScheduled());
+
+  // Cleanup authorized popup.
+  ui_test_utils::BrowserDestroyedObserver popup_closed_observer(popup_browser);
+  window_tracker->set_oauth_in_progress(false, nullptr);
+  ui_test_utils::NavigateToURLWithDisposition(
+      popup_browser,
+      embedded_test_server()->GetURL(kTabUrlRedirectHost,
+                                     "/redirect?code=secret"),
+      ui::mojom::WindowOpenDisposition::kCurrentTab,
+      ui_test_utils::BROWSER_TEST_NO_WAIT);
+  popup_closed_observer.Wait();
+  EXPECT_TRUE(window_tracker->CanOpenNewPopup());
+}
+
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+                       OAuthStartedInTheMiddleOfAnotherOauthProcess) {
+  // Launch OnTask SWA.
+  base::test::TestFuture<bool> launch_future;
+  system_web_app_manager()->LaunchSystemWebAppAsync(
+      launch_future.GetCallback());
+  ASSERT_TRUE(launch_future.Get());
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
+  ASSERT_THAT(boca_app_browser, NotNull());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
+
+  // Set up window tracker to track the app window.
+  const SessionID window_id = boca_app_browser->GetSessionID();
+  ASSERT_TRUE(window_id.is_valid());
+  system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
+      window_id, /*observers=*/{});
+  system_web_app_manager()->SetPinStateForSystemWebAppWindow(/*pinned=*/true,
+                                                             window_id);
+  ASSERT_TRUE(platform_util::IsBrowserLockedFullscreen(boca_app_browser));
+
+  // Spawn tab for testing purposes.
+  const GURL url_1 = embedded_test_server()->GetURL(kTabUrl1Host, "/");
+  CreateBackgroundTabAndWait(
+      window_id, url_1, ::boca::LockedNavigationOptions::DOMAIN_NAVIGATION);
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
   ASSERT_EQ(tab_strip_model->count(), 2);
   tab_strip_model->ActivateTabAt(1);
   WaitForUrlBlocklistUpdate();
@@ -925,7 +1592,7 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
   auto* const window_tracker =
       LockedSessionWindowTrackerFactory::GetInstance()->GetForBrowserContext(
           profile());
-  window_tracker->set_oauth_in_progress(true);
+  window_tracker->set_oauth_in_progress(true, nullptr);
 
   // Spawn popup and simulate oauth request.
   //
@@ -943,51 +1610,55 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
         return false;
       }));
 
-  const size_t original_browser_count = chrome::GetTotalBrowserCount();
+  const size_t original_browser_count =
+      GlobalBrowserCollection::GetInstance()->GetSize();
   NavigateParams navigate_params(
       boca_app_browser,
-      embedded_test_server()->GetURL(kTabUrlRedirectHost,
-                                     "/authenticate?client_id=123"),
+      embedded_test_server()->GetURL(
+          kTabUrlRedirectHost,
+          "/authenticate?client_id=123&response_type=code"),
       ui::PAGE_TRANSITION_LINK);
-  navigate_params.disposition = WindowOpenDisposition::NEW_POPUP;
+  navigate_params.disposition = ui::mojom::WindowOpenDisposition::kNewPopup;
   navigate_params.window_action = NavigateParams::WindowAction::kShowWindow;
   ui_test_utils::NavigateToURL(&navigate_params);
-  Browser* const popup_browser =
-      navigate_params.browser->GetBrowserForMigrationOnly();
+  BrowserWindowInterface* const popup_browser = navigate_params.browser;
 
   ui_test_utils::BrowserActivationWaiter popup_activation_waiter(popup_browser);
   popup_activation_waiter.WaitForActivation();
-  ASSERT_EQ(chrome::GetTotalBrowserCount(), original_browser_count + 1);
+  ASSERT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(),
+            original_browser_count + 1);
+  EXPECT_FALSE(popup_browser->IsDeleteScheduled());
   EXPECT_FALSE(window_tracker->CanOpenNewPopup());
 
   // The oauth popup in reality should close once the login flow is complete.
   // This is normally done through a redirect with an auto close window query,
   // but we simulate this in the test.
-  TestBrowserClosedWaiter popup_closed_waiter(popup_browser);
-  window_tracker->set_oauth_in_progress(false);
+  ui_test_utils::BrowserDestroyedObserver popup_closed_observer(popup_browser);
+  window_tracker->set_oauth_in_progress(false, nullptr);
   ui_test_utils::NavigateToURLWithDisposition(
       popup_browser,
       embedded_test_server()->GetURL(kTabUrlRedirectHost,
                                      "/redirect?code=secret"),
-      WindowOpenDisposition::CURRENT_TAB, ui_test_utils::BROWSER_TEST_NO_WAIT);
-  ASSERT_TRUE(popup_closed_waiter.WaitUntilClosed());
+      ui::mojom::WindowOpenDisposition::kCurrentTab,
+      ui_test_utils::BROWSER_TEST_NO_WAIT);
+  popup_closed_observer.Wait();
   EXPECT_TRUE(window_tracker->CanOpenNewPopup());
 }
 
-IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
                        SuccessNavigationProceedsWithRedirects) {
   // Launch OnTask SWA.
   base::test::TestFuture<bool> launch_future;
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
   // Set up window tracker to track the app window.
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   ASSERT_TRUE(window_id.is_valid());
   system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
       window_id, /*observers=*/{});
@@ -996,7 +1667,7 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
   const GURL url_1 = embedded_test_server()->GetURL(kTabUrl1Host, "/");
   CreateBackgroundTabAndWait(
       window_id, url_1, ::boca::LockedNavigationOptions::DOMAIN_NAVIGATION);
-  auto* const tab_strip_model = boca_app_browser->tab_strip_model();
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
   ASSERT_EQ(tab_strip_model->count(), 2);
   tab_strip_model->ActivateTabAt(1);
   WaitForUrlBlocklistUpdate();
@@ -1013,20 +1684,20 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
             url_1_front_subdomain);
 }
 
-IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
                        SuccessNavigationProceedsWithClientRedirects) {
   // Launch OnTask SWA.
   base::test::TestFuture<bool> launch_future;
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
   // Set up window tracker to track the app window.
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   ASSERT_TRUE(window_id.is_valid());
   system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
       window_id, /*observers=*/{});
@@ -1035,7 +1706,7 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
   const GURL url_1 = embedded_test_server()->GetURL(kTabUrl1Host, "/");
   CreateBackgroundTabAndWait(
       window_id, url_1, ::boca::LockedNavigationOptions::DOMAIN_NAVIGATION);
-  auto* const tab_strip_model = boca_app_browser->tab_strip_model();
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
   ASSERT_EQ(tab_strip_model->count(), 2);
   tab_strip_model->ActivateTabAt(1);
   WaitForUrlBlocklistUpdate();
@@ -1051,20 +1722,20 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
             url_1_front_subdomain);
 }
 
-IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
                        CloseNewTabWhenUrlNavigationBlocked) {
   // Launch OnTask SWA.
   base::test::TestFuture<bool> launch_future;
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
   // Set up window tracker to track the app window.
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   ASSERT_TRUE(window_id.is_valid());
   system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
       window_id, /*observers=*/{});
@@ -1073,7 +1744,7 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
   const GURL url_1 = embedded_test_server()->GetURL(kTabUrl1Host, "/");
   CreateBackgroundTabAndWait(window_id, url_1,
                              ::boca::LockedNavigationOptions::BLOCK_NAVIGATION);
-  auto* const tab_strip_model = boca_app_browser->tab_strip_model();
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
   ASSERT_EQ(tab_strip_model->count(), 2);
   tab_strip_model->ActivateTabAt(1);
   WaitForUrlBlocklistUpdate();
@@ -1090,20 +1761,20 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
   VerifyUrlBlockedToastShown(/*was-toast_shown=*/true);
 }
 
-IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
                        BackForwardReloadNavigationSuccess) {
   // Launch OnTask SWA.
   base::test::TestFuture<bool> launch_future;
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
   // Set up window tracker to track the app window.
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   ASSERT_TRUE(window_id.is_valid());
   system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
       window_id, /*observers=*/{});
@@ -1113,7 +1784,7 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
       embedded_test_server()->GetURL(kTabUrl1Host, "/title1.html");
   CreateBackgroundTabAndWait(
       window_id, url_1, ::boca::LockedNavigationOptions::DOMAIN_NAVIGATION);
-  auto* const tab_strip_model = boca_app_browser->tab_strip_model();
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
   ASSERT_EQ(tab_strip_model->count(), 2);
   tab_strip_model->ActivateTabAt(1);
   WaitForUrlBlocklistUpdate();
@@ -1143,12 +1814,13 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
   // Reload navigation.
   ASSERT_TRUE(chrome::CanReload(boca_app_browser));
   content::TestNavigationObserver navigation_observer(active_web_contents);
-  chrome::Reload(boca_app_browser, WindowOpenDisposition::CURRENT_TAB);
+  chrome::Reload(boca_app_browser,
+                 ui::mojom::WindowOpenDisposition::kCurrentTab);
   navigation_observer.WaitForNavigationFinished();
   EXPECT_EQ(active_web_contents->GetLastCommittedURL(), url_1_front_subdomain);
 }
 
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
     OnTaskLockedSessionNavigationThrottleInteractiveUITest,
     BackForwardReloadNavigationWithOneLevelDeepNavRestriction) {
   // Launch OnTask SWA.
@@ -1156,13 +1828,13 @@ IN_PROC_BROWSER_TEST_F(
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
   // Set up window tracker to track the app window.
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   ASSERT_TRUE(window_id.is_valid());
   system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
       window_id, /*observers=*/{});
@@ -1172,7 +1844,7 @@ IN_PROC_BROWSER_TEST_F(
       embedded_test_server()->GetURL(kTabUrl1Host, "/title1.html");
   CreateBackgroundTabAndWait(
       window_id, url_1, ::boca::LockedNavigationOptions::LIMITED_NAVIGATION);
-  auto* const tab_strip_model = boca_app_browser->tab_strip_model();
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
   ASSERT_EQ(tab_strip_model->count(), 2);
   tab_strip_model->ActivateTabAt(1);
   WaitForUrlBlocklistUpdate();
@@ -1202,25 +1874,26 @@ IN_PROC_BROWSER_TEST_F(
   // Reload navigation.
   ASSERT_TRUE(chrome::CanReload(boca_app_browser));
   content::TestNavigationObserver navigation_observer(active_web_contents);
-  chrome::Reload(boca_app_browser, WindowOpenDisposition::CURRENT_TAB);
+  chrome::Reload(boca_app_browser,
+                 ui::mojom::WindowOpenDisposition::kCurrentTab);
   navigation_observer.WaitForNavigationFinished();
   EXPECT_EQ(active_web_contents->GetLastCommittedURL(), url_1_front_subdomain);
 }
 
-IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
                        BlockPostMethodNavigationRequests) {
   // Launch OnTask SWA.
   base::test::TestFuture<bool> launch_future;
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
   // Set up window tracker to track the app window.
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   ASSERT_TRUE(window_id.is_valid());
   system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
       window_id, /*observers=*/{});
@@ -1229,7 +1902,7 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
   const GURL url_1 = embedded_test_server()->GetURL(kTabUrl1Host, "/");
   CreateBackgroundTabAndWait(
       window_id, url_1, ::boca::LockedNavigationOptions::DOMAIN_NAVIGATION);
-  auto* const tab_strip_model = boca_app_browser->tab_strip_model();
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
   ASSERT_EQ(tab_strip_model->count(), 2);
   tab_strip_model->ActivateTabAt(1);
   WaitForUrlBlocklistUpdate();
@@ -1239,13 +1912,73 @@ IN_PROC_BROWSER_TEST_F(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
       boca_app_browser,
       embedded_test_server()->GetURL(kTabUrl1Host, "/echotitle"),
       ui::PAGE_TRANSITION_LINK);
-  navigate_params.disposition = WindowOpenDisposition::CURRENT_TAB;
+  navigate_params.disposition = ui::mojom::WindowOpenDisposition::kCurrentTab;
   navigate_params.post_data =
       network::ResourceRequestBody::CreateFromCopyOfBytes(
           base::as_byte_span("TestContent"));
   ui_test_utils::NavigateToURL(&navigate_params);
   EXPECT_EQ(tab_strip_model->GetActiveWebContents()->GetLastCommittedURL(),
             url_1);
+}
+
+IN_PROC_BROWSER_TEST_P(OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+                       BlockExtensionSpawnedNewTabAndOAuthUrl) {
+  // Launch OnTask SWA.
+  base::test::TestFuture<bool> launch_future;
+  system_web_app_manager()->LaunchSystemWebAppAsync(
+      launch_future.GetCallback());
+  ASSERT_TRUE(launch_future.Get());
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
+  ASSERT_THAT(boca_app_browser, NotNull());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
+
+  // Set up window tracker to track the app window.
+  const SessionID window_id = boca_app_browser->GetSessionID();
+  ASSERT_TRUE(window_id.is_valid());
+  system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
+      window_id, /*observers=*/{});
+
+  // Spawn a restricted tab.
+  const GURL url_1 = embedded_test_server()->GetURL(kTabUrl1Host, "/");
+  CreateBackgroundTabAndWait(
+      window_id, url_1, ::boca::LockedNavigationOptions::DOMAIN_NAVIGATION);
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
+  ASSERT_EQ(tab_strip_model->count(), 2);
+  tab_strip_model->ActivateTabAt(1);
+  WaitForUrlBlocklistUpdate();
+
+  // Simulate an extension or context menu ("Search Google for...") opening a
+  // new foreground tab without an opener to a different domain.
+  const GURL different_domain_url =
+      embedded_test_server()->GetURL(kTabUrl2Host, "/");
+  NavigateParams new_tab_params(boca_app_browser, different_domain_url,
+                                ui::PAGE_TRANSITION_LINK);
+  new_tab_params.disposition =
+      ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+  ui_test_utils::NavigateToURL(&new_tab_params);
+  content::RunAllTasksUntilIdle();
+  EXPECT_EQ(tab_strip_model->count(), 2);
+  EXPECT_EQ(tab_strip_model->GetActiveWebContents()->GetLastCommittedURL(),
+            url_1);
+
+  // Simulate an extension opening a new tab with an OAuth login URL on a
+  // disallowed domain. Verify the navigation is blocked, the new tab is closed,
+  // and `oauth_in_progress` is not poisoned.
+  auto* const window_tracker =
+      LockedSessionWindowTrackerFactory::GetInstance()->GetForBrowserContext(
+          profile());
+  ASSERT_FALSE(window_tracker->oauth_in_progress());
+  const GURL oauth_url = embedded_test_server()->GetURL(
+      kTabUrlRedirectHost, "/authenticate?client_id=123&response_type=code");
+  NavigateParams oauth_nav_params(boca_app_browser, oauth_url,
+                                  ui::PAGE_TRANSITION_LINK);
+  oauth_nav_params.disposition =
+      ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+  ui_test_utils::NavigateToURL(&oauth_nav_params);
+  content::RunAllTasksUntilIdle();
+  EXPECT_EQ(tab_strip_model->count(), 2);
+  EXPECT_FALSE(window_tracker->oauth_in_progress());
 }
 
 class OnTaskLockedSessionNavigationThrottleWorkspaceNavigationInteractiveUITest
@@ -1272,7 +2005,7 @@ class OnTaskLockedSessionNavigationThrottleWorkspaceNavigationInteractiveUITest
       net::test_server::EmbeddedTestServer::TYPE_HTTPS};
 };
 
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
     OnTaskLockedSessionNavigationThrottleWorkspaceNavigationInteractiveUITest,
     AllowAndBlockUrlsForWorkspaceNavRestriction) {
   // Launch OnTask SWA.
@@ -1280,13 +2013,13 @@ IN_PROC_BROWSER_TEST_F(
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
   // Set up window tracker to track the app window.
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   ASSERT_TRUE(window_id.is_valid());
   system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
       window_id, /*observers=*/{});
@@ -1295,7 +2028,7 @@ IN_PROC_BROWSER_TEST_F(
   CreateBackgroundTabAndWait(
       window_id, embedded_test_server()->GetURL(kTabGoogleHost, "/"),
       ::boca::LockedNavigationOptions::WORKSPACE_NAVIGATION);
-  auto* const tab_strip_model = boca_app_browser->tab_strip_model();
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
   ASSERT_EQ(tab_strip_model->count(), 2);
   tab_strip_model->ActivateTabAt(1);
   WaitForUrlBlocklistUpdate();
@@ -1327,7 +2060,7 @@ IN_PROC_BROWSER_TEST_F(
   VerifyUrlBlockedToastShown(/*toast_was_shown=*/true);
 }
 
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
     OnTaskLockedSessionNavigationThrottleWorkspaceNavigationInteractiveUITest,
     AllowAndBlockUrlsForWorkspaceNavRestrictionOnNewTab) {
   // Launch OnTask SWA.
@@ -1335,13 +2068,13 @@ IN_PROC_BROWSER_TEST_F(
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
   // Set up window tracker to track the app window.
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   ASSERT_TRUE(window_id.is_valid());
   system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
       window_id, /*observers=*/{});
@@ -1350,7 +2083,7 @@ IN_PROC_BROWSER_TEST_F(
   CreateBackgroundTabAndWait(
       window_id, embedded_test_server()->GetURL(kTabGoogleHost, "/"),
       ::boca::LockedNavigationOptions::WORKSPACE_NAVIGATION);
-  auto* const tab_strip_model = boca_app_browser->tab_strip_model();
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
   ASSERT_EQ(tab_strip_model->count(), 2);
   tab_strip_model->ActivateTabAt(1);
   WaitForUrlBlocklistUpdate();
@@ -1376,7 +2109,7 @@ IN_PROC_BROWSER_TEST_F(
   VerifyUrlBlockedToastShown(/*toast_was_shown=*/true);
 }
 
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
     OnTaskLockedSessionNavigationThrottleWorkspaceNavigationInteractiveUITest,
     BlockWorkspaceUrlsForOtherNavRestriction) {
   // Launch OnTask SWA.
@@ -1384,13 +2117,13 @@ IN_PROC_BROWSER_TEST_F(
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
   // Set up window tracker to track the app window.
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   ASSERT_TRUE(window_id.is_valid());
   system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
       window_id, /*observers=*/{});
@@ -1399,7 +2132,7 @@ IN_PROC_BROWSER_TEST_F(
   CreateBackgroundTabAndWait(
       window_id, embedded_test_server()->GetURL(kTabUrl1Host, "/"),
       ::boca::LockedNavigationOptions::DOMAIN_NAVIGATION);
-  auto* const tab_strip_model = boca_app_browser->tab_strip_model();
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
   ASSERT_EQ(tab_strip_model->count(), 2);
   tab_strip_model->ActivateTabAt(1);
   WaitForUrlBlocklistUpdate();
@@ -1428,7 +2161,7 @@ IN_PROC_BROWSER_TEST_F(
   VerifyUrlBlockedToastShown(/*toast_was_shown=*/true);
 }
 
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
     OnTaskLockedSessionNavigationThrottleWorkspaceNavigationInteractiveUITest,
     BlockRedirectsCreatedAsSeparateNavigationRequests) {
   // Launch OnTask SWA.
@@ -1436,13 +2169,13 @@ IN_PROC_BROWSER_TEST_F(
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
   // Set up window tracker to track the app window.
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   ASSERT_TRUE(window_id.is_valid());
   system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
       window_id, /*observers=*/{});
@@ -1451,7 +2184,7 @@ IN_PROC_BROWSER_TEST_F(
   CreateBackgroundTabAndWait(
       window_id, embedded_test_server()->GetURL(kTabUrl1Host, "/"),
       ::boca::LockedNavigationOptions::LIMITED_NAVIGATION);
-  auto* const tab_strip_model = boca_app_browser->tab_strip_model();
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
   ASSERT_EQ(tab_strip_model->count(), 2);
   tab_strip_model->ActivateTabAt(1);
   WaitForUrlBlocklistUpdate();
@@ -1471,7 +2204,7 @@ IN_PROC_BROWSER_TEST_F(
   VerifyUrlBlockedToastShown(/*toast_was_shown=*/true);
 }
 
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
     OnTaskLockedSessionNavigationThrottleWorkspaceNavigationInteractiveUITest,
     AllowOneLevelDeepNavigationWithGoogleCaptcha) {
   // Launch OnTask SWA.
@@ -1479,13 +2212,13 @@ IN_PROC_BROWSER_TEST_F(
   system_web_app_manager()->LaunchSystemWebAppAsync(
       launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Get());
-  Browser* const boca_app_browser = FindBocaSystemWebAppBrowser();
+  BrowserWindowInterface* const boca_app_browser =
+      FindBocaSystemWebAppBrowser();
   ASSERT_THAT(boca_app_browser, NotNull());
-  ASSERT_TRUE(boca::OnTaskLockedController::From(boca_app_browser)
-                  ->is_locked_for_on_task());
+  ASSERT_TRUE(IsLockedForOnTask(boca_app_browser));
 
   // Set up window tracker to track the app window.
-  const SessionID window_id = boca_app_browser->session_id();
+  const SessionID window_id = boca_app_browser->GetSessionID();
   ASSERT_TRUE(window_id.is_valid());
   system_web_app_manager()->SetWindowTrackerForSystemWebAppWindow(
       window_id, /*observers=*/{});
@@ -1494,7 +2227,7 @@ IN_PROC_BROWSER_TEST_F(
   CreateBackgroundTabAndWait(
       window_id, embedded_test_server()->GetURL(kTabUrl1Host, "/"),
       ::boca::LockedNavigationOptions::LIMITED_NAVIGATION);
-  auto* const tab_strip_model = boca_app_browser->tab_strip_model();
+  auto* const tab_strip_model = boca_app_browser->GetTabStripModel();
   ASSERT_EQ(tab_strip_model->count(), 2);
   tab_strip_model->ActivateTabAt(1);
   WaitForUrlBlocklistUpdate();
@@ -1515,6 +2248,15 @@ IN_PROC_BROWSER_TEST_F(
             google_captcha_url);
   VerifyUrlBlockedToastShown(/*toast_was_shown=*/false);
 }
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         OnTaskLockedSessionNavigationThrottleInteractiveUITest,
+                         testing::Bool());
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    OnTaskLockedSessionNavigationThrottleWorkspaceNavigationInteractiveUITest,
+    testing::Bool());
 
 }  // namespace
 }  // namespace ash

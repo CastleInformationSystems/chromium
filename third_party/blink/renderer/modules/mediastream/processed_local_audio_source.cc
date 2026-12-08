@@ -32,11 +32,11 @@
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/modules/mediastream/media_stream_audio_processor.h"
 #include "third_party/blink/renderer/modules/mediastream/media_stream_constraints_util.h"
+#include "third_party/blink/renderer/modules/mediastream/media_stream_constraints_util_audio.h"
 #include "third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h"
 #include "third_party/blink/renderer/modules/webrtc/webrtc_audio_device_impl.h"
 #include "third_party/blink/renderer/platform/mediastream/audio_service_audio_processor_proxy.h"
 #include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_base.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
 #include "third_party/webrtc/media/base/media_channel.h"
 
@@ -131,9 +131,39 @@ void ProcessedLocalAudioSource::SendLogMessageWithSessionId(
 }
 
 std::optional<blink::AudioProcessingProperties>
-ProcessedLocalAudioSource::GetAudioProcessingProperties() const {
+ProcessedLocalAudioSource::GetInitialAudioProcessingProperties() const {
   return processing_layout_.properties();
 }
+
+std::optional<blink::AudioProcessingProperties>
+ProcessedLocalAudioSource::GetAudioProcessingProperties() const {
+  std::optional<AudioProcessingProperties> properties =
+      GetInitialAudioProcessingProperties();
+  if (!properties || !audio_processor_proxy_) {
+    return properties;
+  }
+
+  // Voice isolation can be reconfigured dynamically at runtime. Override the
+  // initial track creation setting with the current dynamic setting from the
+  // audio processor proxy if available.
+  if (std::optional<bool> voice_isolation =
+          audio_processor_proxy_->VoiceIsolation()) {
+    properties->voice_isolation =
+        *voice_isolation ? AudioProcessingProperties::VoiceIsolationType::
+                               kVoiceIsolationEnabled
+                         : AudioProcessingProperties::VoiceIsolationType::
+                               kVoiceIsolationDisabled;
+  }
+  return properties;
+}
+
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+void ProcessedLocalAudioSource::SetVoiceIsolation(bool enabled) {
+  if (audio_processor_proxy_) {
+    audio_processor_proxy_->SetVoiceIsolation(enabled);
+  }
+}
+#endif
 
 void* ProcessedLocalAudioSource::GetClassIdentifier() const {
   return kProcessedLocalAudioSourceIdentifier;
@@ -220,6 +250,16 @@ bool ProcessedLocalAudioSource::EnsureSourceIsStarted() {
     source_config.processing = processing_layout_.webrtc_processing_settings();
 
   } else {
+    // MediaStreamAudioProcessor runs in the Renderer process.
+    // Invariant: MediaStreamAudioProcessor must NEVER be created with Voice
+    // Isolation enabled, as the ML model execution only exists in the Audio
+    // Service.
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+    CHECK(!processing_layout_.webrtc_processing_settings().voice_isolation)
+        << "Voice isolation requested in Renderer APM, which lacks ML execution "
+           "support!";
+#endif
+
     // Create the MediaStreamAudioProcessor, bound to the WebRTC audio device
     // module.
 
@@ -270,7 +310,8 @@ bool ProcessedLocalAudioSource::EnsureSourceIsStarted() {
   source_->Start();
 
   // Register this source with the WebRtcAudioDeviceImpl.
-  rtc_audio_device->AddAudioCapturer(this);
+  rtc_audio_device_ = rtc_audio_device;
+  rtc_audio_device_->AddAudioCapturer(this);
 
   return true;
 }
@@ -283,11 +324,15 @@ void ProcessedLocalAudioSource::EnsureSourceIsStopped() {
 
   scoped_refptr<media::AudioCapturerSource> source_to_stop(std::move(source_));
 
-  if (dependency_factory_) {
-    dependency_factory_->GetWebRtcAudioDevice()->RemoveAudioCapturer(this);
+  if (rtc_audio_device_) {
+    rtc_audio_device_->RemoveAudioCapturer(this);
+    rtc_audio_device_ = nullptr;
   }
 
   source_to_stop->Stop();
+  // `Stop()` joins the audio capture thread, so no concurrent
+  // `StopSourceOnError()` call can race with `InvalidatePendingErrorCallbacks`.
+  InvalidatePendingErrorCallbacks();
 
   if (media_stream_audio_processor_) {
     // Stop the audio processor to avoid feeding render data into the processor.

@@ -24,7 +24,6 @@
 #include "ash/capture_mode/capture_mode_constants.h"
 #include "ash/capture_mode/capture_mode_controller.h"
 #include "ash/capture_mode/sunfish_scanner_feature_watcher.h"
-#include "ash/constants/ash_features.h"
 #include "ash/constants/web_app_id_constants.h"
 #include "ash/keyboard/ui/keyboard_ui_controller.h"
 #include "ash/public/cpp/app_list/app_list_config.h"
@@ -40,7 +39,7 @@
 #include "ash/shell.h"
 #include "ash/strings/grit/ash_strings.h"
 #include "ash/style/ash_color_id.h"
-#include "ash/style/ash_color_provider.h"
+#include "ash/style/style_util.h"
 #include "ash/style/typography.h"
 #include "ash/user_education/user_education_class_properties.h"
 #include "ash/user_education/user_education_util.h"
@@ -51,13 +50,11 @@
 #include "base/i18n/case_conversion.h"
 #include "base/i18n/rtl.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/metrics/user_metrics.h"
 #include "base/notreached.h"
 #include "base/rand_util.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
-#include "chromeos/ash/services/assistant/public/cpp/assistant_browser_delegate.h"
 #include "chromeos/constants/chromeos_features.h"
 #include "chromeos/ui/vector_icons/vector_icons.h"
 #include "components/vector_icons/vector_icons.h"
@@ -70,10 +67,11 @@
 #include "ui/base/models/image_model.h"
 #include "ui/base/mojom/menu_source_type.mojom.h"
 #include "ui/base/resource/resource_bundle.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/chromeos/styles/cros_tokens_color_mappings.h"
 #include "ui/color/color_id.h"
 #include "ui/color/color_provider_manager.h"
-#include "ui/compositor/layer.h"
+#include "ui/compositor/layer_textured.h"
 #include "ui/compositor/paint_recorder.h"
 #include "ui/events/event.h"
 #include "ui/gfx/canvas.h"
@@ -134,16 +132,6 @@ constexpr auto kDefaultPlaceholders =
         SearchBoxView::PlaceholderTextType::kTabs,
         SearchBoxView::PlaceholderTextType::kSettings,
         SearchBoxView::PlaceholderTextType::kImages,
-    });
-
-// PlaceholderTextTypes used for productivity launcher for cloud gaming devices.
-// Randomly selected when placeholder text would be shown.
-constexpr auto kGamingPlaceholders =
-    std::to_array<SearchBoxView::PlaceholderTextType>({
-        SearchBoxView::PlaceholderTextType::kShortcuts,
-        SearchBoxView::PlaceholderTextType::kTabs,
-        SearchBoxView::PlaceholderTextType::kSettings,
-        SearchBoxView::PlaceholderTextType::kGames,
     });
 
 // List of all categories with their corresponding string id that would be shown
@@ -210,7 +198,11 @@ std::u16string GetCategoryName(SearchResult* search_result) {
 // Returns the check box icon that is shown on the category filter menu item.
 ui::ImageModel GetCheckboxImage(bool checked) {
   return ui::ImageModel::FromVectorIcon(
-      checked ? views::kCheckboxActiveIcon : views::kCheckboxNormalIcon,
+      checked ? ::features::IsRoundedIconsEnabled()
+                    ? views::kCheckBoxFilledIcon
+                    : views::kCheckboxActiveOldIcon
+      : ::features::IsRoundedIconsEnabled() ? views::kCheckBoxOutlineBlankIcon
+                                            : views::kCheckboxNormalOldIcon,
       checked ? cros_tokens::kCrosSysPrimary : cros_tokens::kCrosSysSecondary,
       kAppContextMenuIconSize);
 }
@@ -452,9 +444,8 @@ class FilterMenuAdapter : public views::MenuModelAdapter {
 
 class SearchBoxView::FocusRingLayer : public ui::LayerOwner, ui::LayerDelegate {
  public:
-  FocusRingLayer()
-      : LayerOwner(std::make_unique<ui::Layer>(ui::LAYER_TEXTURED)) {
-    layer()->SetName("search_box/FocusRing");
+  FocusRingLayer() : LayerOwner(std::make_unique<ui::LayerTextured>()) {
+    layer()->SetName("SearchBoxView:FocusRing");
     layer()->SetFillsBoundsOpaquely(false);
     layer()->set_delegate(this);
   }
@@ -510,11 +501,9 @@ SearchBoxView::SearchBoxView(SearchBoxViewDelegate* delegate,
       model_provider->search_model()->search_box();
   search_box_model_observer_.Observe(search_box_model);
 
-  if (features::IsUserEducationEnabled()) {
-    // NOTE: Set `kHelpBubbleContextKey` before `views::kElementIdentifierKey`
-    // in case registration causes a help bubble to be created synchronously.
-    SetProperty(kHelpBubbleContextKey, HelpBubbleContext::kAsh);
-  }
+  // NOTE: Set `kHelpBubbleContextKey` before `views::kElementIdentifierKey`
+  // in case registration causes a help bubble to be created synchronously.
+  SetProperty(kHelpBubbleContextKey, HelpBubbleContext::kAsh);
   SetProperty(views::kElementIdentifierKey, kSearchBoxViewElementId);
 
   auto font_list = TypographyProvider::Get()->ResolveTypographyToken(
@@ -650,31 +639,13 @@ void SearchBoxView::HandleQueryChange(std::u16string_view query,
     ResetHighlightRange();
 
   if (initiated_by_user) {
-    const base::TimeTicks current_time = base::TimeTicks::Now();
     if (current_query_.empty() && !query.empty()) {
       base::RecordAction(base::UserMetricsAction("AppList_SearchQueryStarted"));
-      // Set 'user_initiated_model_update_time_' when initiating a new query.
-      user_initiated_model_update_time_ = current_time;
-
-      if (features::IsWelcomeTourEnabled()) {
-        welcome_tour_metrics::RecordInteraction(
-            user_education_util::GetLastActiveUserPrefService(),
-            welcome_tour_metrics::Interaction::kSearch);
-      }
+      welcome_tour_metrics::RecordInteraction(
+          user_education_util::GetLastActiveUserPrefService(),
+          welcome_tour_metrics::Interaction::kSearch);
     } else if (!current_query_.empty() && query.empty()) {
       base::RecordAction(base::UserMetricsAction("AppList_LeaveSearch"));
-      // Reset 'user_initiated_model_update_time_' when clearing the search_box.
-      user_initiated_model_update_time_ = base::TimeTicks();
-    } else if (query != current_query_ &&
-               !user_initiated_model_update_time_.is_null()) {
-      if (is_app_list_bubble_) {
-        UMA_HISTOGRAM_TIMES("Ash.SearchModelUpdateTime.ClamshellMode",
-                            current_time - user_initiated_model_update_time_);
-      } else {
-        UMA_HISTOGRAM_TIMES("Ash.SearchModelUpdateTime.TabletMode",
-                            current_time - user_initiated_model_update_time_);
-      }
-      user_initiated_model_update_time_ = current_time;
     }
   }
 
@@ -709,17 +680,15 @@ void SearchBoxView::SetQueryChangedCallback(QueryChangedCallback callback) {
 }
 
 void SearchBoxView::UpdatePlaceholderTextStyle() {
-  SkColor primary_color =
-      GetColorProvider()->GetColor(cros_tokens::kCrosSysOnSurface);
-  SkColor secondary_color =
-      GetColorProvider()->GetColor(cros_tokens::kCrosSysOnSurfaceVariant);
+  ui::ColorId primary_color_id = cros_tokens::kCrosSysOnSurface;
+  ui::ColorId secondary_color_id = cros_tokens::kCrosSysOnSurfaceVariant;
   if (is_app_list_bubble_) {
     // The bubble launcher text is always side-aligned.
     search_box()->set_placeholder_text_draw_flags(
         base::i18n::IsRTL() ? gfx::Canvas::TEXT_ALIGN_RIGHT
                             : gfx::Canvas::TEXT_ALIGN_LEFT);
     // Bubble launcher uses standard text colors (light-on-dark by default).
-    search_box()->set_placeholder_text_color(secondary_color);
+    search_box()->SetPlaceholderTextColorId(secondary_color_id);
     return;
   }
   // Fullscreen launcher centers the text when inactive.
@@ -729,8 +698,8 @@ void SearchBoxView::UpdatePlaceholderTextStyle() {
                                  : gfx::Canvas::TEXT_ALIGN_LEFT)
           : gfx::Canvas::TEXT_ALIGN_CENTER);
   // Fullscreen launcher uses custom colors (dark-on-light by default).
-  search_box()->set_placeholder_text_color(
-      is_search_box_active() ? secondary_color : primary_color);
+  search_box()->SetPlaceholderTextColorId(
+      is_search_box_active() ? secondary_color_id : primary_color_id);
 }
 
 void SearchBoxView::UpdateSearchBoxBorder() {
@@ -746,7 +715,7 @@ void SearchBoxView::UpdateSearchBoxBorder() {
 }
 
 void SearchBoxView::OnPaintBackground(gfx::Canvas* canvas) {
-  // Paint the SearchBoxBackground defined in SearchBoxViewBase first.
+  // Paint the background defined in SearchBoxViewBase first.
   views::View::OnPaintBackground(canvas);
 
   if (is_app_list_bubble_) {
@@ -778,17 +747,20 @@ void SearchBoxView::OnThemeChanged() {
       GetColorProvider()->GetColor(kColorAshButtonIconColor);
   close_button()->SetImageModel(
       views::ImageButton::STATE_NORMAL,
-      ui::ImageModel::FromVectorIcon(views::kIcCloseIcon, button_icon_color,
-                                     GetSearchBoxIconSize()));
+      ui::ImageModel::FromVectorIcon(
+          ::features::IsRoundedIconsEnabled() ? views::kCloseIcon
+                                              : views::kIcCloseOldIcon,
+          button_icon_color, GetSearchBoxIconSize()));
   // Update the icon of the Sunfish-session button.
   SunfishButtonVisibilityChanged();
 
   if (filter_button()) {
     filter_button()->SetImageModel(
         views::ImageButton::STATE_NORMAL,
-        ui::ImageModel::FromVectorIcon(vector_icons::kFilterIcon,
-                                       button_icon_color,
-                                       GetSearchBoxIconSize()));
+        ui::ImageModel::FromVectorIcon(
+            ::features::IsRoundedIconsEnabled() ? vector_icons::kTuneIcon
+                                                : vector_icons::kFilterOldIcon,
+            button_icon_color, GetSearchBoxIconSize()));
   }
 
   if (focus_ring_layer_) {
@@ -800,7 +772,8 @@ void SearchBoxView::OnThemeChanged() {
   UpdatePlaceholderTextStyle();
   UpdateTextColor();
 
-  UpdateBackgroundColor(GetBackgroundColorForState(current_app_list_state_));
+  UpdateSearchBoxBackground(
+      corner_radius_, GetBackgroundColorForState(current_app_list_state_));
   SchedulePaint();
 }
 
@@ -946,7 +919,6 @@ void SearchBoxView::OnKeyEvent(ui::KeyEvent* evt) {
 
 void SearchBoxView::UpdateBackground(AppListState target_state) {
   int corner_radius = GetSearchBoxBorderCornerRadiusForState(target_state);
-  SetSearchBoxBackgroundCornerRadius(corner_radius);
   const bool is_corner_radius_changed = corner_radius_ != corner_radius;
   corner_radius_ = corner_radius;
 
@@ -957,8 +929,8 @@ void SearchBoxView::UpdateBackground(AppListState target_state) {
   if (!is_app_list_bubble_ && (!search_result_page_visible_ ||
                                target_state == AppListState::kStateApps)) {
     layer()->SetClipRect(GetContentsBounds());
-    layer()->SetBackgroundBlur(ColorProvider::kBackgroundBlurSigma);
-    layer()->SetBackdropFilterQuality(ColorProvider::kBackgroundBlurQuality);
+    layer()->SetBackgroundBlur(StyleUtil::kBackgroundBlurSigma);
+    layer()->SetBackdropFilterQuality(StyleUtil::kBackgroundBlurQuality);
     layer()->SetRoundedCornerRadius(gfx::RoundedCornersF(corner_radius));
     highlight_border_changed = !should_paint_highlight_border_;
     should_paint_highlight_border_ = true;
@@ -971,7 +943,8 @@ void SearchBoxView::UpdateBackground(AppListState target_state) {
 
   if (is_corner_radius_changed || highlight_border_changed)
     SchedulePaint();
-  UpdateBackgroundColor(GetBackgroundColorForState(target_state));
+  UpdateSearchBoxBackground(corner_radius,
+                            GetBackgroundColorForState(target_state));
   UpdateTextColor();
   current_app_list_state_ = target_state;
 }
@@ -986,7 +959,7 @@ void SearchBoxView::UpdateLayout(AppListState target_state,
   box_layout_view()->SetInsideBorderInsets(
       gfx::Insets::TLBR(0, horizontal_spacing, 0, horizontal_right_padding));
   box_layout_view()->SetBetweenChildSpacing(horizontal_spacing);
-  InvalidateLayout();
+
   // Avoid setting background when animating to kStateApps, background will be
   // set when the animation ends.
   if (target_state != AppListState::kStateApps)
@@ -1237,8 +1210,7 @@ bool SearchBoxView::IsValidAutocompleteText(
 }
 
 void SearchBoxView::UpdateTextColor() {
-  search_box()->SetTextColor(
-      GetColorProvider()->GetColor(cros_tokens::kCrosSysOnSurface));
+  search_box()->SetTextColorId(cros_tokens::kCrosSysOnSurface);
 }
 
 void SearchBoxView::UpdatePlaceholderTextAndAccessibleName() {
@@ -1274,15 +1246,6 @@ void SearchBoxView::UpdatePlaceholderTextAndAccessibleName() {
           a11y_name_template,
           l10n_util::GetStringUTF16(
               IDS_APP_LIST_SEARCH_BOX_PLACEHOLDER_SETTINGS)));
-      break;
-    case PlaceholderTextType::kGames:
-      search_box()->SetPlaceholderText(l10n_util::GetStringFUTF16(
-          IDS_APP_LIST_SEARCH_BOX_PLACEHOLDER_TEMPLATE,
-          l10n_util::GetStringUTF16(
-              IDS_APP_LIST_SEARCH_BOX_PLACEHOLDER_GAMES)));
-      search_box()->GetViewAccessibility().SetName(l10n_util::GetStringFUTF16(
-          a11y_name_template, l10n_util::GetStringUTF16(
-                                  IDS_APP_LIST_SEARCH_BOX_PLACEHOLDER_GAMES)));
       break;
     case PlaceholderTextType::kImages:
       search_box()->SetPlaceholderText(l10n_util::GetStringFUTF16(
@@ -1375,11 +1338,6 @@ SearchBoxView::PlaceholderTextType SearchBoxView::SelectPlaceholderText()
     const {
   if (use_fixed_placeholder_text_for_test_)
     return kDefaultPlaceholders[0];
-
-  if (chromeos::features::IsCloudGamingDeviceEnabled() ||
-      chromeos::features::IsAlmanacLauncherPayloadEnabled()) {
-    return kGamingPlaceholders[rand() % std::size(kGamingPlaceholders)];
-  }
 
   return kDefaultPlaceholders[rand() % std::size(kDefaultPlaceholders)];
 }

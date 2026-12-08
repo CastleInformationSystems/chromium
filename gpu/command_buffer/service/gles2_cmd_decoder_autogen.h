@@ -8,11 +8,6 @@
 //    clang-format -i -style=chromium filename
 // DO NOT EDIT!
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 // It is included by gles2_cmd_decoder.cc
 #ifndef GPU_COMMAND_BUFFER_SERVICE_GLES2_CMD_DECODER_AUTOGEN_H_
 #define GPU_COMMAND_BUFFER_SERVICE_GLES2_CMD_DECODER_AUTOGEN_H_
@@ -1121,7 +1116,7 @@ error::Error GLES2DecoderImpl::HandleGenBuffersImmediate(
   }
   auto buffers_copy = std::make_unique<GLuint[]>(n);
   GLuint* buffers_safe = buffers_copy.get();
-  std::copy(buffers, buffers + n, buffers_safe);
+  std::copy(buffers, UNSAFE_TODO(buffers + n), buffers_safe);
   if (!CheckUniqueAndNonNullIds(n, buffers_safe) ||
       !GenBuffersHelper(n, buffers_safe)) {
     return error::kInvalidArguments;
@@ -1161,7 +1156,7 @@ error::Error GLES2DecoderImpl::HandleGenFramebuffersImmediate(
   }
   auto framebuffers_copy = std::make_unique<GLuint[]>(n);
   GLuint* framebuffers_safe = framebuffers_copy.get();
-  std::copy(framebuffers, framebuffers + n, framebuffers_safe);
+  std::copy(framebuffers, UNSAFE_TODO(framebuffers + n), framebuffers_safe);
   if (!CheckUniqueAndNonNullIds(n, framebuffers_safe) ||
       !GenFramebuffersHelper(n, framebuffers_safe)) {
     return error::kInvalidArguments;
@@ -1187,7 +1182,7 @@ error::Error GLES2DecoderImpl::HandleGenRenderbuffersImmediate(
   }
   auto renderbuffers_copy = std::make_unique<GLuint[]>(n);
   GLuint* renderbuffers_safe = renderbuffers_copy.get();
-  std::copy(renderbuffers, renderbuffers + n, renderbuffers_safe);
+  std::copy(renderbuffers, UNSAFE_TODO(renderbuffers + n), renderbuffers_safe);
   if (!CheckUniqueAndNonNullIds(n, renderbuffers_safe) ||
       !GenRenderbuffersHelper(n, renderbuffers_safe)) {
     return error::kInvalidArguments;
@@ -1215,7 +1210,7 @@ error::Error GLES2DecoderImpl::HandleGenSamplersImmediate(
   }
   auto samplers_copy = std::make_unique<GLuint[]>(n);
   GLuint* samplers_safe = samplers_copy.get();
-  std::copy(samplers, samplers + n, samplers_safe);
+  std::copy(samplers, UNSAFE_TODO(samplers + n), samplers_safe);
   if (!CheckUniqueAndNonNullIds(n, samplers_safe) ||
       !GenSamplersHelper(n, samplers_safe)) {
     return error::kInvalidArguments;
@@ -1240,7 +1235,7 @@ error::Error GLES2DecoderImpl::HandleGenTexturesImmediate(
   }
   auto textures_copy = std::make_unique<GLuint[]>(n);
   GLuint* textures_safe = textures_copy.get();
-  std::copy(textures, textures + n, textures_safe);
+  std::copy(textures, UNSAFE_TODO(textures + n), textures_safe);
   if (!CheckUniqueAndNonNullIds(n, textures_safe) ||
       !GenTexturesHelper(n, textures_safe)) {
     return error::kInvalidArguments;
@@ -1269,7 +1264,7 @@ error::Error GLES2DecoderImpl::HandleGenTransformFeedbacksImmediate(
   }
   auto ids_copy = std::make_unique<GLuint[]>(n);
   GLuint* ids_safe = ids_copy.get();
-  std::copy(ids, ids + n, ids_safe);
+  std::copy(ids, UNSAFE_TODO(ids + n), ids_safe);
   if (!CheckUniqueAndNonNullIds(n, ids_safe) ||
       !GenTransformFeedbacksHelper(n, ids_safe)) {
     return error::kInvalidArguments;
@@ -2734,16 +2729,22 @@ error::Error GLES2DecoderImpl::HandleShaderSourceBucket(
   if (!bucket) {
     return error::kInvalidArguments;
   }
-  GLsizei count = 0;
-  std::vector<char*> strs;
-  std::vector<GLint> len;
-  if (!bucket->GetAsStrings(&count, &strs, &len)) {
+  std::optional<std::vector<std::string_view>> string_views =
+      bucket->GetAsStrings();
+  if (!string_views.has_value()) {
     return error::kInvalidArguments;
   }
-  const char** str =
-      strs.size() > 0 ? const_cast<const char**>(&strs[0]) : nullptr;
-  const GLint* length =
-      len.size() > 0 ? const_cast<const GLint*>(&len[0]) : nullptr;
+  const GLsizei count = static_cast<GLsizei>(string_views->size());
+  std::vector<const char*> strs;
+  std::vector<GLint> len;
+  strs.reserve(string_views->size());
+  len.reserve(string_views->size());
+  for (std::string_view string : *string_views) {
+    strs.push_back(string.data());
+    len.push_back(static_cast<GLint>(string.size()));
+  }
+  const char** str = strs.empty() ? nullptr : strs.data();
+  const GLint* length = len.empty() ? nullptr : len.data();
   (void)length;
   DoShaderSource(shader, count, str, length);
   return error::kNoError;
@@ -3148,16 +3149,22 @@ error::Error GLES2DecoderImpl::HandleTransformFeedbackVaryingsBucket(
   if (!bucket) {
     return error::kInvalidArguments;
   }
-  GLsizei count = 0;
-  std::vector<char*> strs;
-  std::vector<GLint> len;
-  if (!bucket->GetAsStrings(&count, &strs, &len)) {
+  std::optional<std::vector<std::string_view>> string_views =
+      bucket->GetAsStrings();
+  if (!string_views.has_value()) {
     return error::kInvalidArguments;
   }
-  const char** varyings =
-      strs.size() > 0 ? const_cast<const char**>(&strs[0]) : nullptr;
-  const GLint* length =
-      len.size() > 0 ? const_cast<const GLint*>(&len[0]) : nullptr;
+  const GLsizei count = static_cast<GLsizei>(string_views->size());
+  std::vector<const char*> strs;
+  std::vector<GLint> len;
+  strs.reserve(string_views->size());
+  len.reserve(string_views->size());
+  for (std::string_view string : *string_views) {
+    strs.push_back(string.data());
+    len.push_back(static_cast<GLint>(string.size()));
+  }
+  const char** varyings = strs.empty() ? nullptr : strs.data();
+  const GLint* length = len.empty() ? nullptr : len.data();
   (void)length;
   GLenum buffermode = static_cast<GLenum>(c.buffermode);
   if (!validators_->buffer_mode.IsValid(buffermode)) {
@@ -4540,7 +4547,7 @@ error::Error GLES2DecoderImpl::HandleGenQueriesEXTImmediate(
   }
   auto queries_copy = std::make_unique<GLuint[]>(n);
   GLuint* queries_safe = queries_copy.get();
-  std::copy(queries, queries + n, queries_safe);
+  std::copy(queries, UNSAFE_TODO(queries + n), queries_safe);
   if (!CheckUniqueAndNonNullIds(n, queries_safe) ||
       !GenQueriesEXTHelper(n, queries_safe)) {
     return error::kInvalidArguments;
@@ -4660,7 +4667,7 @@ error::Error GLES2DecoderImpl::HandleGenVertexArraysOESImmediate(
   }
   auto arrays_copy = std::make_unique<GLuint[]>(n);
   GLuint* arrays_safe = arrays_copy.get();
-  std::copy(arrays, arrays + n, arrays_safe);
+  std::copy(arrays, UNSAFE_TODO(arrays + n), arrays_safe);
   if (!CheckUniqueAndNonNullIds(n, arrays_safe) ||
       !GenVertexArraysOESHelper(n, arrays_safe)) {
     return error::kInvalidArguments;
@@ -4767,32 +4774,6 @@ error::Error GLES2DecoderImpl::HandleGetMaxValueInBufferCHROMIUM(
     return error::kNoError;
   }
   *result_dst = DoGetMaxValueInBufferCHROMIUM(buffer_id, count, type, offset);
-  return error::kNoError;
-}
-
-error::Error GLES2DecoderImpl::HandleFlushMappedBufferRange(
-    uint32_t immediate_data_size,
-    const volatile void* cmd_data) {
-  if (!feature_info_->IsWebGL2OrES3OrHigherContext()) {
-    return error::kUnknownCommand;
-  }
-  const volatile gles2::cmds::FlushMappedBufferRange& c =
-      *static_cast<const volatile gles2::cmds::FlushMappedBufferRange*>(
-          cmd_data);
-  GLenum target = static_cast<GLenum>(c.target);
-  GLintptr offset = static_cast<GLintptr>(c.offset);
-  GLsizeiptr size = static_cast<GLsizeiptr>(c.size);
-  if (!validators_->buffer_target.IsValid(target)) {
-    LOCAL_SET_GL_ERROR_INVALID_ENUM("glFlushMappedBufferRange", target,
-                                    "target");
-    return error::kNoError;
-  }
-  if (size < 0) {
-    LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glFlushMappedBufferRange",
-                       "size < 0");
-    return error::kNoError;
-  }
-  DoFlushMappedBufferRange(target, offset, size);
   return error::kNoError;
 }
 
@@ -5683,6 +5664,11 @@ GLES2DecoderImpl::HandleGetFramebufferPixelLocalStorageParameterfvANGLE(
   Result* result = GetSharedMemoryAs<Result*>(
       c.params_shm_id, c.params_shm_offset, checked_size);
   GLfloat* params = result ? result->GetData() : nullptr;
+  if (!validators_->framebuffer_pixel_local_storage_parameter.IsValid(pname)) {
+    LOCAL_SET_GL_ERROR_INVALID_ENUM(
+        "glGetFramebufferPixelLocalStorageParameterfvANGLE", pname, "pname");
+    return error::kNoError;
+  }
   if (params == nullptr) {
     return error::kOutOfBounds;
   }
@@ -5729,6 +5715,11 @@ GLES2DecoderImpl::HandleGetFramebufferPixelLocalStorageParameterivANGLE(
   Result* result = GetSharedMemoryAs<Result*>(
       c.params_shm_id, c.params_shm_offset, checked_size);
   GLint* params = result ? result->GetData() : nullptr;
+  if (!validators_->framebuffer_pixel_local_storage_parameter.IsValid(pname)) {
+    LOCAL_SET_GL_ERROR_INVALID_ENUM(
+        "glGetFramebufferPixelLocalStorageParameterivANGLE", pname, "pname");
+    return error::kNoError;
+  }
   if (params == nullptr) {
     return error::kOutOfBounds;
   }
@@ -5742,6 +5733,57 @@ GLES2DecoderImpl::HandleGetFramebufferPixelLocalStorageParameterivANGLE(
                                                     num_values);
   GLenum error =
       LOCAL_PEEK_GL_ERROR("GetFramebufferPixelLocalStorageParameterivANGLE");
+  if (error == GL_NO_ERROR) {
+    result->SetNumResults(num_values);
+  }
+  return error::kNoError;
+}
+
+error::Error
+GLES2DecoderImpl::HandleGetFramebufferPixelLocalStorageParameteruivANGLE(
+    uint32_t immediate_data_size,
+    const volatile void* cmd_data) {
+  if (!feature_info_->IsWebGL2OrES3OrHigherContext()) {
+    return error::kUnknownCommand;
+  }
+  const volatile gles2::cmds::GetFramebufferPixelLocalStorageParameteruivANGLE&
+      c = *static_cast<const volatile gles2::cmds::
+                           GetFramebufferPixelLocalStorageParameteruivANGLE*>(
+          cmd_data);
+  GLint plane = static_cast<GLint>(c.plane);
+  GLenum pname = static_cast<GLenum>(c.pname);
+  typedef cmds::GetFramebufferPixelLocalStorageParameteruivANGLE::Result Result;
+  GLsizei num_values = 0;
+  if (!GetNumValuesReturnedForGLGet(pname, &num_values)) {
+    LOCAL_SET_GL_ERROR_INVALID_ENUM(
+        ":GetFramebufferPixelLocalStorageParameteruivANGLE", pname, "pname");
+    return error::kNoError;
+  }
+  uint32_t checked_size = 0;
+  if (!Result::ComputeSize(num_values).AssignIfValid(&checked_size)) {
+    return error::kOutOfBounds;
+  }
+  Result* result = GetSharedMemoryAs<Result*>(
+      c.params_shm_id, c.params_shm_offset, checked_size);
+  GLuint* params = result ? result->GetData() : nullptr;
+  if (!validators_->framebuffer_pixel_local_storage_parameter.IsValid(pname)) {
+    LOCAL_SET_GL_ERROR_INVALID_ENUM(
+        "glGetFramebufferPixelLocalStorageParameteruivANGLE", pname, "pname");
+    return error::kNoError;
+  }
+  if (params == nullptr) {
+    return error::kOutOfBounds;
+  }
+  LOCAL_COPY_REAL_GL_ERRORS_TO_WRAPPER(
+      "GetFramebufferPixelLocalStorageParameteruivANGLE");
+  // Check that the client initialized the result.
+  if (result->size != 0) {
+    return error::kInvalidArguments;
+  }
+  DoGetFramebufferPixelLocalStorageParameteruivANGLE(plane, pname, params,
+                                                     num_values);
+  GLenum error =
+      LOCAL_PEEK_GL_ERROR("GetFramebufferPixelLocalStorageParameteruivANGLE");
   if (error == GL_NO_ERROR) {
     result->SetNumResults(num_values);
   }

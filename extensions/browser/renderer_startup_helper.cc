@@ -4,18 +4,19 @@
 
 #include "extensions/browser/renderer_startup_helper.h"
 
+#include <ranges>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "base/check_is_test.h"
-#include "base/containers/adapters.h"
 #include "base/debug/crash_logging.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/feature_list.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/no_destructor.h"
 #include "base/strings/string_util.h"
 #include "base/task/thread_pool.h"
 #include "base/unguessable_token.h"
@@ -26,6 +27,8 @@
 #include "content/public/browser/render_process_host.h"
 #include "extensions/browser/bad_message.h"
 #include "extensions/browser/extension_function_dispatcher.h"
+#include "extensions/browser/extension_mojo_binder_registry.h"
+#include "extensions/browser/extension_mojo_binder_registry_factory.h"
 #include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_system.h"
@@ -196,6 +199,13 @@ mojom::ExtensionLoadedParamsPtr CreateExtensionLoadedParams(
       user_script_manager &&
       user_script_manager->AreUserScriptsAllowed(extension);
 
+  bool is_mojo_js_enabled_for_service_worker = false;
+  if (auto* registry = ExtensionMojoBinderRegistryFactory::GetForBrowserContext(
+          browser_context)) {
+    is_mojo_js_enabled_for_service_worker =
+        registry->IsMojoJsEnabledForServiceWorker(extension);
+  }
+
   return mojom::ExtensionLoadedParams::New(
       extension.manifest()->value()->Clone(), extension.location(),
       extension.path(),
@@ -207,7 +217,8 @@ mojom::ExtensionLoadedParamsPtr CreateExtensionLoadedParams(
       permissions_data->UsesDefaultPolicyHostRestrictions(),
       user_scripts_allowed, extension.id(),
       GetWorkerActivationToken(browser_context, extension),
-      extension.creation_flags(), extension.guid());
+      extension.creation_flags(), extension.guid(),
+      is_mojo_js_enabled_for_service_worker);
 }
 
 base::flat_map<std::string, std::string> ToFlatMap(
@@ -265,8 +276,8 @@ void RendererStartupHelper::OnRenderProcessLaunched(
     // extensions should have already been initialized in
     // OnRenderProcessHostCreated(), if it corresponds to the same context.
     ExtensionsBrowserClient* client = ExtensionsBrowserClient::Get();
-#if BUILDFLAG(IS_ANDROID)
-    // On Android, handle race condition during process restart:
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CHROMEOS)
+    // On Android and ChromeOS, handle race condition during process restart:
     // 1. OnRenderProcessHostCreated() initializes extensions and populates
     // process_mojo_map_.
     // 2. Process startup fails in some cases.
@@ -282,7 +293,7 @@ void RendererStartupHelper::OnRenderProcessLaunched(
 #else
     CHECK(GetRenderer(host) != nullptr ||
           !client->IsSameContext(browser_context_, host->GetBrowserContext()));
-#endif  // BUILDFLAG(IS_ANDROID)
+#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CHROMEOS)
     return;
   }
   // Otherwise, we should *not* have initialized the host yet.
@@ -329,6 +340,12 @@ void RendererStartupHelper::InitializeProcess(
   // the default (not enabled) is correct.
   if (activity_logging_enabled) {
     renderer->SetActivityLoggingEnabled(activity_logging_enabled);
+  }
+
+  bool telemetry_logging_enabled =
+      client->IsTelemetryLoggingEnabled(process->GetBrowserContext());
+  if (telemetry_logging_enabled) {
+    renderer->SetPolicyActivityLoggingEnabled(telemetry_logging_enabled);
   }
 
   // extensions need to know the developer mode value for api restrictions.
@@ -672,7 +689,7 @@ void RendererStartupHelper::AddDOMActionToActivityLog(
 
 // static
 void RendererStartupHelper::BindForRenderer(
-    int process_id,
+    content::ChildProcessId process_id,
     mojo::PendingAssociatedReceiver<mojom::RendererHost> receiver) {
   auto* host = content::RenderProcessHost::FromID(process_id);
   if (!host) {
@@ -727,7 +744,8 @@ void RendererStartupHelper::GetMessageBundle(
   // Iterate through the imports in reverse.  This will allow later imported
   // modules to override earlier imported modules, as the list order is
   // maintained from the definition in manifest.json of the imports.
-  for (const SharedModuleInfo::ImportInfo& import : base::Reversed(imports)) {
+  for (const SharedModuleInfo::ImportInfo& import :
+       std::views::reverse(imports)) {
     const Extension* imported_extension =
         extension_set.GetByID(import.extension_id);
     if (!imported_extension) {
@@ -770,7 +788,8 @@ RendererStartupHelper* RendererStartupHelperFactory::GetForBrowserContext(
 
 // static
 RendererStartupHelperFactory* RendererStartupHelperFactory::GetInstance() {
-  return base::Singleton<RendererStartupHelperFactory>::get();
+  static base::NoDestructor<RendererStartupHelperFactory> instance;
+  return instance.get();
 }
 
 RendererStartupHelperFactory::RendererStartupHelperFactory()

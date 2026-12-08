@@ -19,14 +19,15 @@
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "content/browser/child_process_host_impl.h"
-#include "content/browser/child_process_security_policy_impl.h"
 #include "content/browser/file_system_access/file_system_access_error.h"
 #include "content/browser/process_lock.h"
 #include "content/browser/renderer_host/render_process_host_impl.h"
 #include "content/browser/renderer_host/render_view_host_impl.h"
 #include "content/browser/renderer_host/render_widget_host_impl.h"
 #include "content/browser/renderer_host/spare_render_process_host_manager_impl.h"
+#include "content/browser/security/cpsp/child_process_security_policy_impl.h"
 #include "content/common/renderer.mojom.h"
+#include "content/common/renderer_variations_configuration.mojom.h"
 #include "content/public/browser/android/child_process_importance.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/global_request_id.h"
@@ -34,6 +35,8 @@
 #include "content/public/browser/render_widget_host_iterator.h"
 #include "content/public/browser/site_instance.h"
 #include "content/test/fake_network_url_loader_factory.h"
+#include "gpu/config/gpu_finch_features.h"
+#include "ipc/ipc_channel_proxy.h"
 #include "media/media_buildflags.h"
 #include "services/network/public/mojom/url_loader_factory.mojom.h"
 
@@ -77,27 +80,26 @@ MockRenderProcessHost::MockRenderProcessHost(
       deletion_callback_called_(false),
       is_for_guests_only_(is_for_guests_only),
       priority_(base::Process::Priority::kUserBlocking),
-      is_unused_(true),
       pending_view_count_(0),
       worker_ref_count_(0),
       pending_reuse_ref_count_(0),
       foreground_service_worker_count_(0) {
   // Child process security operations can't be unit tested unless we add
   // ourselves as an existing child process.
-  ChildProcessSecurityPolicyImpl::GetInstance()->Add(GetDeprecatedID(),
-                                                     browser_context);
+  ChildProcessSecurityPolicyImpl::GetInstance()->Add(GetID());
 
-  RenderProcessHostImpl::RegisterHost(GetDeprecatedID(), this);
+  RenderProcessHostImpl::RegisterHost(GetID(), this);
 }
 
 MockRenderProcessHost::~MockRenderProcessHost() {
-  ChildProcessSecurityPolicyImpl::GetInstance()->Remove(GetDeprecatedID());
+  ChildProcessSecurityPolicyImpl::GetInstance()->Remove(GetID());
   // In unit tests, Cleanup() might not have been called.
   if (!deletion_callback_called_) {
     for (auto& observer : observers_)
       observer.RenderProcessHostDestroyed(this);
-    RenderProcessHostImpl::UnregisterHost(GetDeprecatedID());
+    RenderProcessHostImpl::UnregisterHost(GetID());
   }
+  ClearAllUserData();
 }
 
 void MockRenderProcessHost::SimulateCrash() {
@@ -108,6 +110,7 @@ void MockRenderProcessHost::SimulateRenderProcessExit(
     base::TerminationStatus status,
     int exit_code) {
   has_connection_ = false;
+  renderer_variations_configuration_.reset();
   ChildProcessTerminationInfo termination_info;
   termination_info.status = status;
   termination_info.exit_code = exit_code;
@@ -129,6 +132,10 @@ void MockRenderProcessHost::SimulateReady() {
   is_ready_ = true;
   for (auto& observer : observers_)
     observer.RenderProcessReady(this);
+}
+
+bool MockRenderProcessHost::IsMock() const {
+  return true;
 }
 
 bool MockRenderProcessHost::Init() {
@@ -197,8 +204,18 @@ bool MockRenderProcessHost::IsForTopChromeWebUI() const {
   return is_for_top_chrome_web_ui_;
 }
 
+bool MockRenderProcessHost::ShouldSendGpuChannelEarly() const {
+  return base::FeatureList::IsEnabled(features::kSendGPUChannelEarly) &&
+         (!features::kSendGPUChannelEarlyTopChromeOnly.Get() ||
+          IsForTopChromeWebUI());
+}
+
 bool MockRenderProcessHost::IsForGuestsOnly() {
   return is_for_guests_only_;
+}
+
+bool MockRenderProcessHost::IsPrivileged() {
+  return GetProcessLock().is_privileged();
 }
 
 bool MockRenderProcessHost::IsJitDisabled() {
@@ -206,7 +223,11 @@ bool MockRenderProcessHost::IsJitDisabled() {
 }
 
 bool MockRenderProcessHost::AreV8OptimizationsDisabled() {
-  return false;
+  return are_v8_optimizations_disabled_;
+}
+
+void MockRenderProcessHost::SetAreV8OptimizationsDisabled(bool disabled) {
+  are_v8_optimizations_disabled_ = disabled;
 }
 
 bool MockRenderProcessHost::DisallowV8FeatureFlagOverrides() {
@@ -214,7 +235,11 @@ bool MockRenderProcessHost::DisallowV8FeatureFlagOverrides() {
 }
 
 bool MockRenderProcessHost::IsPdf() {
-  return false;
+  return is_pdf_;
+}
+
+void MockRenderProcessHost::SetIsPdf(bool is_pdf) {
+  is_pdf_ = is_pdf;
 }
 
 void MockRenderProcessHost::OnMediaStreamAdded() {}
@@ -234,9 +259,17 @@ void MockRenderProcessHost::OnBoostForLoadingAdded() {}
 
 void MockRenderProcessHost::OnBoostForLoadingRemoved() {}
 
-void MockRenderProcessHost::OnImmersiveXrSessionStarted() {}
+void MockRenderProcessHost::OnImmersiveXrSessionStarted() {
+  has_immersive_xr_session_ = true;
+}
 
-void MockRenderProcessHost::OnImmersiveXrSessionStopped() {}
+void MockRenderProcessHost::OnImmersiveXrSessionStopped() {
+  has_immersive_xr_session_ = false;
+}
+
+bool MockRenderProcessHost::HasImmersiveXrSessionForTesting() const {
+  return has_immersive_xr_session_;
+}
 
 StoragePartition* MockRenderProcessHost::GetStoragePartition() {
   return browser_context_->GetStoragePartition(storage_partition_config_);
@@ -260,8 +293,13 @@ bool MockRenderProcessHost::FastShutdownIfPossible(
     bool ignore_keep_alive,
     bool ignore_pending_reuse,
     bool use_outermost_main_frame_check) {
-  if (GetActiveViewCount() != page_count)
+  if ((page_count || use_outermost_main_frame_check) &&
+      GetActiveViewCount() != page_count) {
     return false;
+  }
+  if (worker_ref_count_ > 0 && !ignore_workers) {
+    return false;
+  }
   // We aren't actually going to do anything, but set |fast_shutdown_started_|
   // to true so that tests know we've been called.
   fast_shutdown_started_ = true;
@@ -273,11 +311,9 @@ bool MockRenderProcessHost::FastShutdownStarted() {
 }
 
 const base::Process& MockRenderProcessHost::GetProcess() {
-  if (process.IsValid())
-    return process;
-
-  static const base::Process current_process(base::Process::Current());
-  return current_process;
+  // While launching, match RenderProcessHostImpl::GetProcess(): a sentinel
+  // for "no process".
+  return process_still_launching_ ? null_process_ : current_process_;
 }
 
 bool MockRenderProcessHost::IsReady() {
@@ -342,7 +378,7 @@ void MockRenderProcessHost::Cleanup() {
 
     for (auto& observer : observers_)
       observer.RenderProcessHostDestroyed(this);
-    RenderProcessHostImpl::UnregisterHost(GetDeprecatedID());
+    RenderProcessHostImpl::UnregisterHost(GetID());
     has_connection_ = false;
     deletion_callback_called_ = true;
   }
@@ -368,7 +404,6 @@ void MockRenderProcessHost::RemovePriorityClient(
   priority_clients_.erase(priority_client);
 }
 
-#if !BUILDFLAG(IS_ANDROID)
 void MockRenderProcessHost::SetPriorityOverride(
     base::Process::Priority priority) {}
 
@@ -377,7 +412,6 @@ bool MockRenderProcessHost::HasPriorityOverride() {
 }
 
 void MockRenderProcessHost::ClearPriorityOverride() {}
-#endif  // !BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(IS_ANDROID)
 void MockRenderProcessHost::GraduateSpareToNormalRendererPriority() {}
@@ -485,7 +519,7 @@ void MockRenderProcessHost::ForEachRenderFrameHost(
     // Speculative RFHs are not exposed to //content embedders, so we have to
     // explicitly check them here to avoid leaks.
     if (rfh->lifecycle_state() ==
-        RenderFrameHostImpl::LifecycleStateImpl::kSpeculative) {
+        RenderFrameHostLifecycleStateImpl::kSpeculative) {
       continue;
     }
     on_render_frame_host(rfh);
@@ -548,16 +582,31 @@ mojom::Renderer* MockRenderProcessHost::GetRendererInterface() {
   return renderer_interface_->get();
 }
 
+mojom::RendererVariationsConfiguration*
+MockRenderProcessHost::GetRendererVariationsConfiguration() {
+  if (!renderer_variations_configuration_) {
+    IPC::ChannelProxy* channel = GetChannel();
+    if (!channel) {
+      return nullptr;
+    }
+    renderer_variations_configuration_ = std::make_unique<
+        mojo::AssociatedRemote<mojom::RendererVariationsConfiguration>>();
+    channel->GetRemoteAssociatedInterface(
+        renderer_variations_configuration_.get());
+  }
+  return renderer_variations_configuration_->get();
+}
+
 bool MockRenderProcessHost::MayReuseHost() {
   return true;
 }
 
 bool MockRenderProcessHost::IsUnused() {
-  return is_unused_;
+  return GetProcessLock().is_unused();
 }
 
 void MockRenderProcessHost::SetIsUsed() {
-  is_unused_ = false;
+  ChildProcessSecurityPolicyImpl::GetInstance()->SetProcessIsUsed(GetID());
 }
 
 bool MockRenderProcessHost::HostHasNotBeenUsed() {
@@ -569,18 +618,15 @@ bool MockRenderProcessHost::IsSpare() const {
       SpareRenderProcessHostManagerImpl::Get().GetSpares(), this);
 }
 
-void MockRenderProcessHost::SetProcessLock(
-    const IsolationContext& isolation_context,
-    const ProcessLock& process_lock) {
-  ChildProcessSecurityPolicyImpl::GetInstance()->LockProcess(
-      isolation_context, GetID(), !IsUnused(), process_lock);
+void MockRenderProcessHost::SetProcessLock(const ProcessLock& process_lock) {
+  ChildProcessSecurityPolicyImpl::GetInstance()->LockProcess(GetID(),
+                                                             process_lock);
   if (process_lock.IsASiteOrOrigin())
     is_renderer_locked_to_site_ = true;
 }
 
 ProcessLock MockRenderProcessHost::GetProcessLock() const {
-  return ChildProcessSecurityPolicyImpl::GetInstance()->GetProcessLock(
-      GetDeprecatedID());
+  return ChildProcessSecurityPolicyImpl::GetInstance()->GetProcessLock(GetID());
 }
 
 bool MockRenderProcessHost::IsProcessLockedToSiteForTesting() {
@@ -617,9 +663,32 @@ MockRenderProcessHost::GetInfoForBrowserContextDestructionCrashReporting() {
   return std::string();
 }
 
+const std::string&
+MockRenderProcessHost::GetUnresponsiveDocumentJavascriptCallStack() const {
+  return unresponsive_document_javascript_call_stack_;
+}
+
+const blink::LocalFrameToken&
+MockRenderProcessHost::GetUnresponsiveDocumentToken() const {
+  return unresponsive_document_token_;
+}
+
+std::optional<blink::OomInterventionMetrics>
+MockRenderProcessHost::GetCrashMemoryMetrics() const {
+  return std::nullopt;
+}
+
+void MockRenderProcessHost::SetUnresponsiveDocumentJSCallStackAndToken(
+    std::string javascript_call_stack,
+    blink::LocalFrameToken token) {
+  unresponsive_document_javascript_call_stack_ =
+      std::move(javascript_call_stack);
+  unresponsive_document_token_ = token;
+}
+
 void MockRenderProcessHost::WriteIntoTrace(
     perfetto::TracedProto<TraceProto> proto) const {
-  proto->set_id(GetDeprecatedID());
+  proto->set_id(GetID().value());
 }
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -708,6 +777,10 @@ base::ScopedClosureRunner MockRenderProcessHost::DelayProcessShutdown(
 void MockRenderProcessHost::StopTrackingProcessForShutdownDelay() {}
 
 bool MockRenderProcessHost::IsOnlyHostingPrerenderedFramesOrEmpty() {
+  return false;
+}
+
+bool MockRenderProcessHost::HasLoadingFrames() const {
   return false;
 }
 

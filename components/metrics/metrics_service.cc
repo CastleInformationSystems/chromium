@@ -152,6 +152,7 @@
 #include "base/trace_event/named_trigger.h"
 #include "build/build_config.h"
 #include "components/metrics/clean_exit_beacon.h"
+#include "components/metrics/drive_metrics_provider.h"
 #include "components/metrics/environment_recorder.h"
 #include "components/metrics/field_trials_provider.h"
 #include "components/metrics/metrics_features.h"
@@ -321,6 +322,7 @@ void RecordUserLogStoreState(UserLogStoreState state) {
 void MetricsService::RegisterPrefs(PrefRegistrySimple* registry) {
   MetricsStateManager::RegisterPrefs(registry);
   MetricsLog::RegisterPrefs(registry);
+  DriveMetricsProvider::RegisterPrefs(registry);
   StabilityMetricsProvider::RegisterPrefs(registry);
   MetricsReportingService::RegisterPrefs(registry);
 
@@ -374,8 +376,10 @@ MetricsService::MetricsService(MetricsStateManager* state_manager,
           base::BindOnce(&MetricsService::OnClonedInstallDetected,
                          self_ptr_factory_.GetWeakPtr()));
 
-  RegisterMetricsProvider(
-      std::make_unique<StabilityMetricsProvider>(local_state_));
+  auto stability_metrics_provider =
+      std::make_unique<StabilityMetricsProvider>(local_state_);
+  stability_metrics_provider_ = stability_metrics_provider.get();
+  RegisterMetricsProvider(std::move(stability_metrics_provider));
 
   RegisterMetricsProvider(state_manager_->GetProvider());
 }
@@ -477,6 +481,11 @@ std::string MetricsService::GetClientId() const {
 
 int MetricsService::GetLowEntropySource() {
   return state_manager_->GetLowEntropySource();
+}
+
+void MetricsService::Purge() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  reporting_service_.metrics_log_store()->Purge();
 }
 
 int MetricsService::GetOldLowEntropySource() {
@@ -617,8 +626,11 @@ void MetricsService::ClearFgBgIdIfNeeded(
   current_log_->ClearFgBgId();
 }
 
-void MetricsService::OnAppEnterBackground(bool keep_recording_in_background) {
-  base::RecordAction(base::UserMetricsAction("UMA_OnBackgrounded"));
+void MetricsService::OnAppEnterBackground(bool keep_recording_in_background,
+                                          bool emit_uma_action) {
+  if (emit_uma_action) {
+    base::RecordAction(base::UserMetricsAction("UMA_OnBackgrounded"));
+  }
   std::optional<bool> previous_is_in_foreground = is_in_foreground_;
   is_in_foreground_ = false;
   reporting_service_.OnAppEnterBackground();
@@ -671,8 +683,11 @@ void MetricsService::OnAppEnterBackground(bool keep_recording_in_background) {
   }
 }
 
-void MetricsService::OnAppEnterForeground(bool force_open_new_log) {
-  base::RecordAction(base::UserMetricsAction("UMA_OnForegrounded"));
+void MetricsService::OnAppEnterForeground(bool force_open_new_log,
+                                          bool emit_uma_action) {
+  if (emit_uma_action) {
+    base::RecordAction(base::UserMetricsAction("UMA_OnForegrounded"));
+  }
   std::optional<bool> previous_is_in_foreground = is_in_foreground_;
   is_in_foreground_ = true;
   reporting_service_.OnAppEnterForeground();
@@ -710,26 +725,6 @@ void MetricsService::OnAppEnterForeground(bool force_open_new_log) {
   }
 }
 #endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
-
-void MetricsService::Flush() {
-  if (recording_active() && !IsTooEarlyToCloseLog()) {
-#if BUILDFLAG(IS_ANDROID)
-    client_->MergeSubprocessHistograms();
-#endif  // BUILDFLAG(IS_ANDROID)
-    {
-      ScopedTerminationChecker scoped_termination_checker(
-          "UMA.MetricsService.OnFlushScopedTerminationChecker");
-      // Trim and store unsent logs so that they're not lost in case of a crash
-      // before upload time. However, the in-memory log store is unchanged.
-      // I.e., logs that are trimmed will still be available in memory. After
-      // uploading (whether successful or not), the log store is trimmed and
-      // stored again, and at that time, the in-memory log store will be
-      // updated.
-      log_store()->TrimAndPersistUnsentLogs(
-          /*overwrite_in_memory_store=*/false);
-    }
-  }
-}
 
 void MetricsService::OnPageLoadStarted() {
   delegating_provider_.OnPageLoadStarted();
@@ -828,17 +823,16 @@ void MetricsService::InitPerUserMetrics() {
   client_->InitPerUserMetrics();
 }
 
-std::optional<bool> MetricsService::GetCurrentUserMetricsConsent() const {
-  return client_->GetCurrentUserMetricsConsent();
+std::optional<bool> MetricsService::GetCurrentUserMetricsChoice() const {
+  return client_->GetCurrentUserMetricsChoice();
 }
 
 std::optional<std::string> MetricsService::GetCurrentUserId() const {
   return client_->GetCurrentUserId();
 }
 
-void MetricsService::UpdateCurrentUserMetricsConsent(
-    bool user_metrics_consent) {
-  client_->UpdateCurrentUserMetricsConsent(user_metrics_consent);
+void MetricsService::UpdateCurrentUserMetricsChoice(bool user_choice) {
+  client_->UpdateCurrentUserMetricsChoice(user_choice);
 }
 
 void MetricsService::ResetClientId() {
@@ -904,7 +898,7 @@ void MetricsService::InitializeMetricsState() {
 
   session_id_ = local_state_->GetInteger(prefs::kMetricsSessionID);
 
-  StabilityMetricsProvider provider(local_state_);
+  StabilityMetricsProvider& provider = *stability_metrics_provider_;
   const bool was_last_shutdown_clean = WasLastShutdownClean();
   if (!was_last_shutdown_clean) {
     provider.LogCrash(
@@ -1259,27 +1253,54 @@ void MetricsService::StartSchedulerIfNecessary() {
   }
 }
 
-bool MetricsService::StartOutOfBandUploadIfPossible(
-    OutOfBandUploadPasskey passkey) {
-  DVLOG(1) << "StartOutOfBandUploadIfPossible";
+MetricsService::RotateUmaLogResult
+MetricsService::StartOutOfBandUploadIfPossible(OutOfBandUploadPasskey passkey) {
+  return RotateUmaLog(MetricsLogsEventManager::CreateReason::kOutOfBand);
+}
+
+MetricsService::RotateUmaLogResult
+MetricsService::RotateUmaLogForRuntimeMutability(
+    RuntimeMutabilityPassKey passkey) {
+  return RotateUmaLog(
+      MetricsLogsEventManager::CreateReason::kRuntimeMutability);
+}
+
+bool MetricsService::ShouldDelayRuntimeMutability(
+    RuntimeMutabilityPassKey passkey) const {
+  // If recording is disabled, there is no point in delaying seed processing,
+  // as logs will not be sent. Return false to proceed immediately. Note that
+  // `reporting_active()` is intentionally not checked: reporting may be
+  // temporarily disabled (e.g. no network at startup) while logs are still
+  // persisted for later upload. Delaying allows the first ongoing log to be
+  // closed and gives reporting a chance to come back before the rotation is
+  // attempted.
+  return recording_active() && IsTooEarlyToCloseLog();
+}
+
+MetricsService::RotateUmaLogResult MetricsService::RotateUmaLog(
+    MetricsLogsEventManager::CreateReason reason) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  DVLOG(1) << "RotateUmaLog reason=" << static_cast<int>(reason);
 
   // If the service has not uploaded the initial logs, don't upload.
   if (IsTooEarlyToCloseLog()) {
-    return false;
+    return RotateUmaLogResult::kTooEarly;
   }
 
   // If recording or reporting are off, don't upload.
-  if (!recording_active() || !reporting_active()) {
-    return false;
+  if (!recording_active()) {
+    return RotateUmaLogResult::kRecordingDisabled;
+  }
+  if (!reporting_active()) {
+    return RotateUmaLogResult::kReportingDisabled;
   }
 
   // Upload current log and open a new log.
-  PushPendingLogsToPersistentStorage(
-      MetricsLogsEventManager::CreateReason::kOutOfBand);
+  PushPendingLogsToPersistentStorage(reason);
   OpenNewLog();
   StartSchedulerIfNecessary();
 
-  return true;
+  return RotateUmaLogResult::kSuccess;
 }
 
 void MetricsService::StartScheduledUpload() {
@@ -1619,7 +1640,7 @@ void MetricsService::UpdateLastLiveTimestampTask() {
   StartUpdatingLastLiveTimestamp();
 }
 
-bool MetricsService::IsTooEarlyToCloseLog() {
+bool MetricsService::IsTooEarlyToCloseLog() const {
   // Only start closing logs when logs have started being sent.
   return state_ < SENDING_LOGS;
 }
@@ -1629,7 +1650,7 @@ void MetricsService::OnClonedInstallDetected() {
   // since the cloned install detector works asynchronously, it is possible that
   // this is called after logs were already sent. However, practically speaking,
   // this should not happen, since logs are only sent late into the session.
-  reporting_service_.metrics_log_store()->Purge();
+  Purge();
 }
 
 // static

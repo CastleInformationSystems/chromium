@@ -6,16 +6,14 @@ package org.chromium.chrome.browser.touch_to_fill.payments;
 
 import android.content.Context;
 
-import androidx.annotation.Nullable;
-
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
 import org.jni_zero.JniType;
 
 import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.autofill.AutofillImageFetcher;
 import org.chromium.chrome.browser.autofill.AutofillImageFetcherFactory;
-import org.chromium.chrome.browser.autofill.PersonalDataManager;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.touch_to_fill.common.BottomSheetFocusHelper;
 import org.chromium.components.autofill.AutofillSuggestion;
@@ -24,13 +22,13 @@ import org.chromium.components.autofill.LoyaltyCard;
 import org.chromium.components.autofill.SuggestionType;
 import org.chromium.components.autofill.payments.BnplIssuerContext;
 import org.chromium.components.autofill.payments.BnplIssuerTosDetail;
+import org.chromium.components.autofill.payments.Iban;
 import org.chromium.components.autofill.payments.TouchToFillDisplayOptions;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetControllerProvider;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.url.GURL;
 
-import java.util.Arrays;
 import java.util.List;
 
 /** JNI wrapper for C++ TouchToFillPaymentMethodViewImpl. Delegates calls from native to Java. */
@@ -46,14 +44,14 @@ class TouchToFillPaymentMethodViewBridge {
             AutofillImageFetcher imageFetcher,
             BottomSheetController bottomSheetController,
             WindowAndroid windowAndroid) {
-        mComponent = new TouchToFillPaymentMethodCoordinator();
-        mComponent.initialize(
-                context,
-                profile,
-                imageFetcher,
-                bottomSheetController,
-                delegate,
-                new BottomSheetFocusHelper(bottomSheetController, windowAndroid));
+        mComponent =
+                new TouchToFillPaymentMethodCoordinator(
+                        context,
+                        profile,
+                        imageFetcher,
+                        bottomSheetController,
+                        delegate,
+                        new BottomSheetFocusHelper(bottomSheetController, windowAndroid));
     }
 
     @CalledByNative
@@ -78,15 +76,13 @@ class TouchToFillPaymentMethodViewBridge {
 
     @CalledByNative
     private void showPaymentMethods(
-            @JniType("std::vector") Object[] suggestions,
+            @JniType("std::vector") List<AutofillSuggestion> suggestions,
             TouchToFillDisplayOptions touchToFillDisplayOptions) {
-        mComponent.showPaymentMethods(
-                (List<AutofillSuggestion>) (List<?>) Arrays.asList(suggestions),
-                touchToFillDisplayOptions);
+        mComponent.showPaymentMethods(suggestions, touchToFillDisplayOptions);
     }
 
     @CalledByNative
-    private void showIbans(@JniType("std::vector") List<PersonalDataManager.Iban> ibans) {
+    private void showIbans(@JniType("std::vector") List<Iban> ibans) {
         mComponent.showIbans(ibans);
     }
 

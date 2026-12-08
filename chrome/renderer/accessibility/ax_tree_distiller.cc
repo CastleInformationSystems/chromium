@@ -18,7 +18,6 @@
 #include "services/metrics/public/cpp/mojo_ukm_recorder.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
-#include "ui/accessibility/accessibility_features.h"
 #include "ui/accessibility/ax_computed_node_data.h"
 #include "ui/accessibility/ax_enums.mojom-shared.h"
 #include "ui/accessibility/ax_node.h"
@@ -29,9 +28,10 @@ namespace {
 
 // TODO: Consider moving this to AXNodeProperties.
 static const ax::mojom::Role kContentRoles[]{
-    ax::mojom::Role::kHeading, ax::mojom::Role::kParagraph,
-    ax::mojom::Role::kNote, ax::mojom::Role::kImage,
-    ax::mojom::Role::kFigcaption};
+    ax::mojom::Role::kHeading,    ax::mojom::Role::kParagraph,
+    ax::mojom::Role::kNote,       ax::mojom::Role::kImage,
+    ax::mojom::Role::kFigcaption, ax::mojom::Role::kListItem,
+    ax::mojom::Role::kTable};
 
 // TODO: Consider moving this to AXNodeProperties.
 static const ax::mojom::Role kRolesToSkip[]{
@@ -42,8 +42,8 @@ static const ax::mojom::Role kRolesToSkip[]{
     ax::mojom::Role::kSectionFooter,
 };
 
-// Find all of the main and article nodes. Also, include unignored heading nodes
-// which lie outside of the main and article node.
+// Find all of the main, article, and PDF root nodes. Also, include unignored
+// heading nodes which lie outside of these nodes.
 // TODO(crbug.com/40802192): Replace this with a call to
 // OneShotAccessibilityTreeSearch.
 void GetContentRootNodes(const ui::AXTree& tree,
@@ -59,10 +59,11 @@ void GetContentRootNodes(const ui::AXTree& tree,
   while (!queue.empty()) {
     const ui::AXNode* node = queue.front();
     queue.pop();
-    // If a main or article node is found, add it to the list of content root
-    // nodes and continue. Do not explore children for nested article nodes.
+    // If a main, article, or PDF root node is found, add it to the list of
+    // content root nodes and continue. Do not explore children for these nodes.
     if (node->GetRole() == ax::mojom::Role::kMain ||
-        node->GetRole() == ax::mojom::Role::kArticle) {
+        node->GetRole() == ax::mojom::Role::kArticle ||
+        node->GetRole() == ax::mojom::Role::kPdfRoot) {
       content_root_nodes->push_back(node);
       has_main_or_heading = true;
       continue;
@@ -110,14 +111,11 @@ void GetContentRootNodes(const ui::AXTree& tree,
 void AddContentNodesToVector(const ui::AXNode* node,
                              std::vector<ui::AXNodeID>* content_node_ids) {
   const auto& role = node->GetRole();
-  if (std::ranges::contains(kContentRoles, role)) {
-    // TODO(crbug.com/40922922): Remove when flag is no longer necessary. Skip
-    // these roles if the flag is not enabled.
-    if (!features::IsReadAnythingImagesViaAlgorithmEnabled() &&
-        (role == ax::mojom::Role::kFigcaption ||
-         role == ax::mojom::Role::kImage)) {
-      return;
-    }
+  // Collapsed nodes (e.g. collapsed aria-expanded list items) are not content
+  // themselves, but their descendants are still searched below.
+  bool is_collapsed = node->data().SupportsExpandCollapse() &&
+                      !node->HasState(ax::mojom::State::kExpanded);
+  if (std::ranges::contains(kContentRoles, role) && !is_collapsed) {
     content_node_ids->emplace_back(node->id());
     return;
   }
@@ -259,23 +257,6 @@ void AXTreeDistiller::ProcessScreen2xResult(
     if (!std::ranges::contains(content_node_ids_algorithm, node_id)) {
       content_node_ids_algorithm.push_back(node_id);
     }
-  }
-
-  // Record metrics on how often screen2x merge was helpful.
-  if (content_node_ids_screen2x.empty()) {
-    base::UmaHistogramBoolean(
-        "Accessibility.ReadAnything.Algorithm.HadWhenScreen2xEmpty",
-        !content_node_ids_algorithm.empty());
-  } else {
-    bool added = false;
-    for (ui::AXNodeID node_id : content_node_ids_algorithm) {
-      if (!std::ranges::contains(content_node_ids_screen2x, node_id)) {
-        added = true;
-        break;
-      }
-    }
-    base::UmaHistogramBoolean(
-        "Accessibility.ReadAnything.Algorithm.AddedToScreen2x", added);
   }
 
   RecordMergedMetrics(ukm_source_id, base::TimeTicks::Now() - merged_start_time,

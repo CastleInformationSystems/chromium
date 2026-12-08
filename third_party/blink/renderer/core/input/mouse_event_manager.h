@@ -93,6 +93,7 @@ class CORE_EXPORT MouseEventManager final
 
   void NodeChildrenWillBeRemoved(ContainerNode&);
   void NodeWillBeRemoved(Node&);
+  void HandlePseudoElementRemoval(PseudoElement&);
 
   void SendBoundaryEvents(EventTarget* exited_target,
                           bool original_exited_target_removed,
@@ -168,7 +169,6 @@ class CORE_EXPORT MouseEventManager final
   bool MouseDownMayStartDrag();
 
   void RecomputeMouseHoverStateIfNeeded();
-  void RecomputeMouseHoverState();
 
   void MarkHoverStateDirty();
   void ReportDragEnd();
@@ -206,7 +206,12 @@ class CORE_EXPORT MouseEventManager final
   };
   // LINT.ThenChange(//tools/metrics/histograms/metadata/event/enums.xml:DragAndDropToolType)
 
-  bool DragThresholdExceeded(const gfx::Point&) const;
+  // Root-frame coordinates preserve the legacy content-space threshold when
+  // DragThresholdRequiresMouseMovement is disabled; screen coordinates measure
+  // movement in DIPs when enabled, without counting content or window movement
+  // as pointer movement.
+  bool DragThresholdExceeded(const gfx::Point& drag_location_in_root_frame,
+                             const gfx::PointF& drag_location_in_screen) const;
   DragHandlingResult HandleDrag(const MouseEventWithHitTestResults&,
                                 DragAndDropToolType);
   bool TryStartDrag(const MouseEventWithHitTestResults&);
@@ -218,7 +223,8 @@ class CORE_EXPORT MouseEventManager final
   bool HoverStateDirty();
 
   // NOTE: If adding a new field to this class please ensure that it is
-  // cleared in |MouseEventManager::clear()|.
+  // cleared in |MouseEventManager::clear()| and updated in
+  // |MouseEventManager::HandlePseudoElementRemoval()| if it's a target.
 
   const Member<LocalFrame> frame_;
   Member<ScrollManager> scroll_manager_;

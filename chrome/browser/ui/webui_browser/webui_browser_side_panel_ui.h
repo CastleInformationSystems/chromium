@@ -10,7 +10,7 @@
 #include "chrome/browser/ui/side_panel/side_panel_entry.h"
 #include "chrome/browser/ui/side_panel/side_panel_ui_base.h"
 
-class Browser;
+class BrowserWindowInterface;
 class WebUIBrowserWindow;
 
 namespace views {
@@ -19,24 +19,25 @@ class View;
 
 class WebUIBrowserSidePanelUI : public SidePanelUIBase {
  public:
-  explicit WebUIBrowserSidePanelUI(Browser* browser);
+  explicit WebUIBrowserSidePanelUI(BrowserWindowInterface* browser);
   ~WebUIBrowserSidePanelUI() override;
 
   // SidePanelUI:
-  void Close(SidePanelEntry::PanelType panel_type,
-             SidePanelEntryHideReason reason,
+  void Close(SidePanelEntryHideReason reason,
              bool suppress_animations) override;
   void Toggle(SidePanelEntryKey key,
               SidePanelOpenTrigger open_trigger) override;
   void ShowFrom(SidePanelEntryKey entry_key,
                 gfx::Rect starting_bounds_in_browser_coordinates) override;
+  void OverrideContentsWidth(int width) override;
+  void ResetContentsWidthOverride() override;
   content::WebContents* GetWebContentsForTest(SidePanelEntryId id) override;
   void DisableAnimationsForTesting() override;
   void SetNoDelaysForTesting(bool no_delays_for_testing) override;
 
   content::WebContents* GetWebContentsForId(SidePanelEntryId entry_id) const;
 
-  void OnSidePanelClosed(SidePanelEntry::PanelType type);
+  void OnSidePanelClosed();
 
  private:
   // SidePanelUIBase:

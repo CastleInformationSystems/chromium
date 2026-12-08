@@ -4,7 +4,6 @@
 
 #import "ios/chrome/common/ui/button_stack/button_stack_view_controller.h"
 
-#import "ios/chrome/common/app_group/app_group_utils.h"
 #import "ios/chrome/common/ui/button_stack/button_stack_action_delegate.h"
 #import "ios/chrome/common/ui/button_stack/button_stack_configuration.h"
 #import "ios/chrome/common/ui/button_stack/button_stack_constants.h"
@@ -105,7 +104,7 @@ typedef NS_ENUM(NSInteger, ButtonStackButtonPosition) {
 - (void)viewDidLoad {
   [super viewDidLoad];
 
-  self.view.backgroundColor = [UIColor colorNamed:kBackgroundColor];
+  self.view.backgroundColor = [UIColor colorNamed:kPrimaryBackgroundColor];
 
   _scrollContainerView = [self createScrollContainerView];
   [self.view addSubview:_scrollContainerView];
@@ -137,6 +136,13 @@ typedef NS_ENUM(NSInteger, ButtonStackButtonPosition) {
   [super viewDidAppear:animated];
   [_scrollView flashScrollIndicators];
   [self updateGradientVisibility];
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+  [super viewDidDisappear:animated];
+  if (self.isBeingDismissed) {
+    [self.actionDelegate didDismissButtonStackViewController];
+  }
 }
 
 - (void)viewDidLayoutSubviews {
@@ -334,6 +340,8 @@ typedef NS_ENUM(NSInteger, ButtonStackButtonPosition) {
   scrollView.delegate = self;
   scrollView.contentInset =
       UIEdgeInsetsMake(0, 0, [self contentViewBottomInset], 0);
+  scrollView.accessibilityIdentifier =
+      kButtonStackScrollViewAccessibilityIdentifier;
   return scrollView;
 }
 
@@ -379,17 +387,9 @@ typedef NS_ENUM(NSInteger, ButtonStackButtonPosition) {
                                  action:@selector(handleSecondaryAction)
                        forControlEvents:UIControlEventTouchUpInside];
 
-  // The order of the primary and secondary buttons can be swapped based on this
-  // feature flag.
-  if (app_group::IsConfirmationButtonSwapOrderEnabled()) {
-    [_actionStackView addArrangedSubview:self.tertiaryActionButton];
-    [_actionStackView addArrangedSubview:self.secondaryActionButton];
-    [_actionStackView addArrangedSubview:self.primaryActionButton];
-  } else {
-    [_actionStackView addArrangedSubview:self.tertiaryActionButton];
-    [_actionStackView addArrangedSubview:self.primaryActionButton];
-    [_actionStackView addArrangedSubview:self.secondaryActionButton];
-  }
+  [_actionStackView addArrangedSubview:self.tertiaryActionButton];
+  [_actionStackView addArrangedSubview:self.primaryActionButton];
+  [_actionStackView addArrangedSubview:self.secondaryActionButton];
 
   [self.view addSubview:_actionStackView];
 }
@@ -410,12 +410,8 @@ typedef NS_ENUM(NSInteger, ButtonStackButtonPosition) {
 
   BOOL useLegacyBottomMargin = NO;
   if (@available(iOS 26, *)) {
-  } else {
-    if (!app_group::IsConfirmationButtonSwapOrderEnabled()) {
-      if (!_secondaryActionButton.hidden) {
-        useLegacyBottomMargin = YES;
-      }
-    }
+  } else if (!_secondaryActionButton.hidden) {
+    useLegacyBottomMargin = YES;
   }
   self.actionStackBottomMargin = useLegacyBottomMargin
                                      ? kLegacyButtonStackBottomMargin
@@ -456,6 +452,7 @@ typedef NS_ENUM(NSInteger, ButtonStackButtonPosition) {
   switch (position) {
     case ButtonStackButtonPositionPrimary:
       button = _primaryActionButton;
+      image = _configuration.primaryActionImage;
       break;
     case ButtonStackButtonPositionSecondary: {
       button = _secondaryActionButton;
@@ -573,6 +570,11 @@ typedef NS_ENUM(NSInteger, ButtonStackButtonPosition) {
     _primaryActionButton.primaryButtonImage = PrimaryButtonImageCheckmark;
     _primaryActionButton.imageView.accessibilityIdentifier =
         kButtonStackCheckmarkSymbolAccessibilityIdentifier;
+  } else if (self.configuration.primaryActionImage) {
+    UIButtonConfiguration* config = _primaryActionButton.configuration;
+    config.image = self.configuration.primaryActionImage;
+    _primaryActionButton.configuration = config;
+    _primaryActionButton.primaryButtonImage = PrimaryButtonImageCustom;
   } else {
     _primaryActionButton.primaryButtonImage = PrimaryButtonImageNone;
   }

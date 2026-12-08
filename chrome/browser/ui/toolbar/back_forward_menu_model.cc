@@ -18,10 +18,9 @@
 #include "chrome/browser/favicon/favicon_service_factory.h"
 #include "chrome/browser/favicon/favicon_utils.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
-#include "chrome/browser/ui/browser_navigator_params.h"
-#include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/singleton_tabs.h"
 #include "chrome/browser/ui/tabs/back_to_opener/back_to_opener_controller.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -39,9 +38,9 @@
 #include "ui/base/accelerators/menu_label_accelerator_util.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/models/image_model.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/base/ui_base_features.h"
-#include "ui/base/window_open_disposition.h"
 #include "ui/base/window_open_disposition_utils.h"
 #include "ui/color/color_id.h"
 #include "ui/color/color_provider.h"
@@ -58,9 +57,11 @@ const size_t BackForwardMenuModel::kMaxHistoryItems = 12;
 const size_t BackForwardMenuModel::kMaxChapterStops = 5;
 static const int kMaxBackForwardMenuWidth = 700;
 
-BackForwardMenuModel::BackForwardMenuModel(Browser* browser,
-                                           ModelType model_type)
-    : browser_(browser), model_type_(model_type) {}
+BackForwardMenuModel::BackForwardMenuModel(
+    BrowserWindowInterface* browser_window_interface,
+    ModelType model_type)
+    : browser_window_interface_(browser_window_interface),
+      model_type_(model_type) {}
 
 BackForwardMenuModel::~BackForwardMenuModel() = default;
 
@@ -184,8 +185,8 @@ ui::ImageModel BackForwardMenuModel::GetIconAt(size_t index) const {
       return ui::ImageModel();
     case MenuSection::kShowFullHistory:
       return ui::ImageModel::FromVectorIcon(
-          kHistoryIcon, ui::kColorMenuIcon,
-          ui::SimpleMenuModel::kDefaultIconSize);
+          features::IsRoundedIconsEnabled() ? kHistoryIcon : kHistoryOldIcon,
+          ui::kColorMenuIcon, ui::SimpleMenuModel::kDefaultIconSize);
   }
 }
 
@@ -208,6 +209,8 @@ void BackForwardMenuModel::ActivatedAt(size_t index) {
 }
 
 void BackForwardMenuModel::ActivatedAt(size_t index, int event_flags) {
+  // TODO(crbug.com/586448594): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(!IsSeparator(index));
 
   std::optional<MenuSection> section = GetSectionForIndex(index);
@@ -241,8 +244,10 @@ void BackForwardMenuModel::ActivatedAt(size_t index, int event_flags) {
     case MenuSection::kShowFullHistory:
       base::RecordComputedAction(
           BuildActionName("ShowFullHistory", std::nullopt));
-      ShowSingletonTabOverwritingNTP(browser_,
-                                     GURL(chrome::kChromeUIHistoryURL));
+      if (browser_window_interface_) {
+        ShowSingletonTabOverwritingNTP(browser_window_interface_,
+                                       GURL(chrome::kChromeUIHistoryURL));
+      }
       return;
   }
 
@@ -254,12 +259,14 @@ void BackForwardMenuModel::ActivatedAt(size_t index, int event_flags) {
       time);
 
   std::optional<size_t> controller_index = MenuIndexToNavEntryIndex(index);
-  DCHECK(controller_index.has_value());
+  CHECK(controller_index.has_value(), base::NotFatalUntil::M162);
 
-  WindowOpenDisposition disposition =
+  ui::mojom::WindowOpenDisposition disposition =
       ui::DispositionFromEventFlags(event_flags);
-  chrome::NavigateToIndexWithDisposition(browser_, controller_index.value(),
-                                         disposition);
+  if (browser_window_interface_) {
+    chrome::NavigateToIndexWithDisposition(
+        browser_window_interface_, controller_index.value(), disposition);
+  }
 }
 
 void BackForwardMenuModel::MenuWillShow() {
@@ -272,9 +279,14 @@ void BackForwardMenuModel::MenuWillShow() {
   content::WebContentsObserver::Observe(GetWebContents());
 
   // Close the IPH popup if the user opens the menu.
-  BrowserUserEducationInterface::From(browser_)->NotifyFeaturePromoFeatureUsed(
-      feature_engagement::kIPHBackNavigationMenuFeature,
-      FeaturePromoFeatureUsedAction::kClosePromoIfPresent);
+  if (browser_window_interface_) {
+    if (auto* user_education =
+            BrowserUserEducationInterface::From(browser_window_interface_)) {
+      user_education->NotifyFeaturePromoFeatureUsed(
+          feature_engagement::kIPHBackNavigationMenuFeature,
+          FeaturePromoFeatureUsedAction::kClosePromoIfPresent);
+    }
+  }
 }
 
 void BackForwardMenuModel::MenuWillClose() {
@@ -446,8 +458,12 @@ void BackForwardMenuModel::FetchFavicon(NavigationEntry* entry) {
   }
 
   requested_favicons_.insert(entry->GetUniqueID());
+  Profile* profile = GetProfile();
+  if (!profile) {
+    return;
+  }
   favicon::FaviconService* favicon_service =
-      FaviconServiceFactory::GetForProfile(browser_->profile(),
+      FaviconServiceFactory::GetForProfile(profile,
                                            ServiceAccessType::EXPLICIT_ACCESS);
   if (!favicon_service) {
     return;
@@ -636,9 +652,21 @@ std::u16string BackForwardMenuModel::GetShowFullHistoryLabel() const {
 
 WebContents* BackForwardMenuModel::GetWebContents() const {
   // We use the test web contents if the unit test has specified it.
-  return test_web_contents_
-             ? test_web_contents_.get()
-             : browser_->tab_strip_model()->GetActiveWebContents();
+  if (test_web_contents_) {
+    return test_web_contents_.get();
+  }
+  return browser_window_interface_
+             ? browser_window_interface_->GetTabStripModel()
+                   ->GetActiveWebContents()
+             : nullptr;
+}
+
+Profile* BackForwardMenuModel::GetProfile() const {
+  if (WebContents* contents = GetWebContents()) {
+    return Profile::FromBrowserContext(contents->GetBrowserContext());
+  }
+  return browser_window_interface_ ? browser_window_interface_->GetProfile()
+                                   : nullptr;
 }
 
 std::optional<size_t> BackForwardMenuModel::MenuIndexToNavEntryIndex(
@@ -682,9 +710,10 @@ NavigationEntry* BackForwardMenuModel::GetNavigationEntry(size_t index) const {
   std::optional<size_t> controller_index = MenuIndexToNavEntryIndex(index);
   NavigationController& controller = GetWebContents()->GetController();
 
-  DCHECK(controller_index.has_value());
-  DCHECK_LT(controller_index.value(),
-            static_cast<size_t>(controller.GetEntryCount()));
+  CHECK(controller_index.has_value(), base::NotFatalUntil::M162);
+  CHECK_LT(controller_index.value(),
+           static_cast<size_t>(controller.GetEntryCount()),
+           base::NotFatalUntil::M162);
 
   return controller.GetEntryAtIndex(controller_index.value());
 }
@@ -692,7 +721,7 @@ NavigationEntry* BackForwardMenuModel::GetNavigationEntry(size_t index) const {
 std::string BackForwardMenuModel::BuildActionName(
     const std::string& action,
     std::optional<size_t> index) const {
-  DCHECK(!action.empty());
+  CHECK(!action.empty(), base::NotFatalUntil::M162);
   std::string metric_string;
   if (model_type_ == ModelType::kForward) {
     metric_string += "ForwardMenu_";
@@ -708,5 +737,6 @@ std::string BackForwardMenuModel::BuildActionName(
 }
 
 bool BackForwardMenuModel::ShouldShowFullHistoryBeVisible() const {
-  return !browser_->profile()->IsOffTheRecord();
+  Profile* profile = GetProfile();
+  return profile && !profile->IsOffTheRecord();
 }

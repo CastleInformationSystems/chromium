@@ -14,7 +14,6 @@ import android.graphics.Rect;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewStub;
-import android.view.Window;
 import android.widget.FrameLayout;
 
 import androidx.annotation.IntDef;
@@ -22,7 +21,7 @@ import androidx.annotation.VisibleForTesting;
 import androidx.appcompat.app.AlertDialog;
 
 import org.chromium.base.Callback;
-import org.chromium.base.CallbackUtils;
+import org.chromium.base.supplier.NonNullObservableSupplier;
 import org.chromium.build.annotations.Initializer;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
@@ -30,8 +29,8 @@ import org.chromium.chrome.R;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeUtils;
 import org.chromium.components.browser_ui.widget.ContextMenuDialog;
+import org.chromium.components.browser_ui.widget.gesture.BackPressHandler;
 import org.chromium.components.embedder_support.contextmenu.ChipDelegate;
-import org.chromium.components.embedder_support.contextmenu.ChipRenderParams;
 import org.chromium.components.embedder_support.contextmenu.ContextMenuNativeDelegate;
 import org.chromium.components.embedder_support.contextmenu.ContextMenuParams;
 import org.chromium.components.embedder_support.contextmenu.ContextMenuUi;
@@ -44,7 +43,6 @@ import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.hierarchicalmenu.FlyoutController;
 import org.chromium.ui.hierarchicalmenu.FlyoutController.FlyoutHandler;
 import org.chromium.ui.hierarchicalmenu.HierarchicalMenuController;
-import org.chromium.ui.hierarchicalmenu.HierarchicalMenuController.AccessibilityListObserver;
 import org.chromium.ui.listmenu.ListMenuUtils;
 import org.chromium.ui.modelutil.LayoutViewBuilder;
 import org.chromium.ui.modelutil.MVCListAdapter.ListItem;
@@ -75,34 +73,19 @@ public class ContextMenuCoordinator implements ContextMenuUi, FlyoutHandler<Cont
     }
 
     private final Activity mActivity;
+    private final List<ContextMenuListView> mListViews;
+    private final float mTopContentOffsetPx;
+    private final HierarchicalMenuController<ContextMenuDialog> mHierarchicalMenuController;
+    private final ContextMenuNativeDelegate mNativeDelegate;
+    private final boolean mIsCustomItemPresent;
+
     private WebContents mWebContents;
     private WebContentsObserver mWebContentsObserver;
     private @Nullable ContextMenuChipController mChipController;
     private ContextMenuHeaderCoordinator mHeaderCoordinator;
     private ContextMenuParams mParams;
-
-    private final List<ContextMenuListView> mListViews;
-    private final float mTopContentOffsetPx;
-
-    private final HierarchicalMenuController mHierarchicalMenuController;
-
     private Runnable mOnMenuClosed;
-    private final ContextMenuNativeDelegate mNativeDelegate;
-    private final boolean mIsCustomItemPresent;
     private boolean mUsePopupWindow;
-
-    /**
-     * Constructor that also sets the content offset.
-     *
-     * @param activity The {@link Activity} for the application.
-     * @param topContentOffsetPx content offset from the top.
-     * @param nativeDelegate The {@link ContextMenuNativeDelegate} to retrieve the thumbnail from
-     *     native.
-     */
-    ContextMenuCoordinator(
-            Activity activity, float topContentOffsetPx, ContextMenuNativeDelegate nativeDelegate) {
-        this(activity, topContentOffsetPx, nativeDelegate, /* isCustomItemPresent= */ false);
-    }
 
     /**
      * @param activity The {@link Activity} for the application.
@@ -149,37 +132,6 @@ public class ContextMenuCoordinator implements ContextMenuUi, FlyoutHandler<Cont
         dismissDialogs();
     }
 
-    // Calculate true top content offset to be used to compute the AnchorRect used by
-    // AnchoredPopupWindow, with origin below the system decoration which may or may not be merged
-    // with the tabstrip.
-    private static float topContentOffset(float offset, Activity activity) {
-        // If edge-to-edge mode is disabled, the input offset i.e. height of tabstrip plus toolbar
-        // is correct.
-        if (!EdgeToEdgeUtils.isEdgeToEdgeEverywhereEnabled()) {
-            return offset;
-        }
-
-        // Otherwise, the system decoration is tabstrip, so the input offset should only be height
-        // of toolbar.
-        // Compute the height of system decoration to get height of tabstrip, and subtract it from
-        // the input offset.
-        Window window = activity.getWindow();
-        if (window == null) return offset;
-        View view = window.getDecorView();
-        // The rect of the window without system decoration, see
-        // https://developer.android.com/reference/android/view/View#getWindowVisibleDisplayFrame(android.graphics.Rect)
-        Rect windowVisibleRect = new Rect();
-        view.getWindowVisibleDisplayFrame(windowVisibleRect);
-        // The coordinates of the window root (with system decoration), see
-        // https://developer.android.com/reference/android/view/View#getLocationOnScreen(int[])
-        int[] windowRootCoordinates = new int[2];
-        view.getLocationOnScreen(windowRootCoordinates);
-        // Difference of the two top-left y-coordinates is the height of the system decoration.
-        float systemDecorHeight = windowVisibleRect.top - windowRootCoordinates[1];
-
-        return offset - systemDecorHeight;
-    }
-
     /**
      * Displays the context menu, potentially with a chip at the bottom.
      *
@@ -196,7 +148,7 @@ public class ContextMenuCoordinator implements ContextMenuUi, FlyoutHandler<Cont
      * @param params The {@link ContextMenuParams} containing details about the context menu
      *     trigger.
      * @param items A list of {@link ModelList} representing the menu items, grouped into sections.
-     *     Each {@link ModelList} in {@param items} will be separated from the other {@link
+     *     Each {@link ModelList} in {@code items} will be separated from the other {@link
      *     ModelList}s by a horizontal divider.
      * @param onItemClicked A {@link Callback} invoked when a menu item is clicked, passing the
      *     item's ID.
@@ -225,6 +177,8 @@ public class ContextMenuCoordinator implements ContextMenuUi, FlyoutHandler<Cont
                 LayoutInflater.from(mActivity)
                         .inflate(R.layout.context_menu_fullscreen_container, null);
 
+        View containerView = assumeNonNull(webContents.getViewAndroidDelegate()).getContainerView();
+
         // Calculate the Rect used to display the context menu dialog.
         Rect contextMenuRect =
                 ContextMenuUtils.getContextMenuAnchorRect(
@@ -232,9 +186,9 @@ public class ContextMenuCoordinator implements ContextMenuUi, FlyoutHandler<Cont
                         assertNonNull(window.getWindow()),
                         webContents,
                         params,
-                        topContentOffset(mTopContentOffsetPx, mActivity),
+                        (int) mTopContentOffsetPx,
                         mUsePopupWindow,
-                        layout);
+                        assertNonNull(containerView));
         boolean shouldRemoveScrim = ContextMenuUtils.isPopupSupported(mActivity);
 
         int dialogTopMarginPx = ContextMenuDialog.NO_CUSTOM_MARGIN;
@@ -247,7 +201,7 @@ public class ContextMenuCoordinator implements ContextMenuUi, FlyoutHandler<Cont
                 && !mUsePopupWindow) {
             View chipAnchorView = layout.findViewById(R.id.context_menu_chip_anchor_point);
             mChipController =
-                    new ContextMenuChipController(mActivity, chipAnchorView, () -> dismiss());
+                    new ContextMenuChipController(mActivity, chipAnchorView, this::dismiss);
             chipDelegate.getChipRenderParams(
                     (chipRenderParams) -> {
                         FlyoutController<ContextMenuDialog> controller =
@@ -260,9 +214,12 @@ public class ContextMenuCoordinator implements ContextMenuUi, FlyoutHandler<Cont
                             assumeNonNull(mChipController).showChip(chipRenderParams);
                         }
                     });
-            dialogBottomMarginPx = mChipController.getVerticalPxNeededForChip();
+            int minVerticalMarginPx =
+                    mActivity.getResources().getDimensionPixelSize(R.dimen.menu_vertical_margin);
+            dialogBottomMarginPx =
+                    Math.max(mChipController.getVerticalPxNeededForChip(), minVerticalMarginPx);
             // Allow dialog to get close to the top of the screen.
-            dialogTopMarginPx = dialogBottomMarginPx / 2;
+            dialogTopMarginPx = Math.max(dialogBottomMarginPx / 2, minVerticalMarginPx);
         }
 
         final View menu =
@@ -273,17 +230,8 @@ public class ContextMenuCoordinator implements ContextMenuUi, FlyoutHandler<Cont
                 params.getOpenedFromHighlight()
                         ? mActivity
                                 .getResources()
-                                .getDimensionPixelSize(R.dimen.context_menu_small_lateral_margin)
+                                .getDimensionPixelSize(R.dimen.menu_horizontal_margin)
                         : null;
-        Integer desiredPopupContentWidth = null;
-        if (!isDragDropEnabled) {
-            desiredPopupContentWidth =
-                    mActivity
-                            .getResources()
-                            .getDimensionPixelSize(R.dimen.context_menu_small_width);
-        }
-
-        View containerView = assumeNonNull(webContents.getViewAndroidDelegate()).getContainerView();
 
         // When drag and drop is enabled, context menu will be dismissed by web content when drag
         // moves beyond certain threshold. ContentView will need to receive drag events dispatched
@@ -293,6 +241,7 @@ public class ContextMenuCoordinator implements ContextMenuUi, FlyoutHandler<Cont
         ContextMenuDialog dialog =
                 createContextMenuDialog(
                         mActivity,
+                        window,
                         layout,
                         menu,
                         mUsePopupWindow,
@@ -301,11 +250,10 @@ public class ContextMenuCoordinator implements ContextMenuUi, FlyoutHandler<Cont
                         dialogTopMarginPx,
                         dialogBottomMarginPx,
                         popupMargin,
-                        desiredPopupContentWidth,
                         dragDispatchingTargetView,
-                        containerView != null ? containerView.getRootView() : null,
                         contextMenuRect,
-                        /* onDismissCallback= */ null);
+                        /* onDismissCallback= */ null,
+                        /* flyoutExtraPaddingY= */ 0);
         dialog.setOnShowListener(dialogInterface -> onMenuShown.run());
         dialog.setOnDismissListener(
                 (dialogInterface) -> {
@@ -319,6 +267,7 @@ public class ContextMenuCoordinator implements ContextMenuUi, FlyoutHandler<Cont
                         mActivity,
                         params,
                         Profile.fromWebContents(mWebContents),
+                        mWebContents,
                         mNativeDelegate,
                         mIsCustomItemPresent);
         ContextMenuMediator mediator =
@@ -379,7 +328,26 @@ public class ContextMenuCoordinator implements ContextMenuUi, FlyoutHandler<Cont
         mHierarchicalMenuController.setupFlyoutController(
                 /* flyoutHandler= */ this,
                 dialog,
+                listView::setOnScrollChangeListener,
                 /* drillDownOverrideValue= */ mUsePopupWindow ? null : true);
+        dialog.setBackPressHandler(
+                new BackPressHandler() {
+                    @Override
+                    public @BackPressResult int handleBackPress() {
+                        return mHierarchicalMenuController.handleBackPress()
+                                ? BackPressResult.SUCCESS
+                                : BackPressResult.FAILURE;
+                    }
+
+                    @Override
+                    public NonNullObservableSupplier<Boolean> getHandleBackPressChangedSupplier() {
+                        return mHierarchicalMenuController.getHandleBackPressChangedSupplier();
+                    }
+                });
+        if (mUsePopupWindow) {
+            mHierarchicalMenuController.setupBackPressBehaviorForPopupWindow(
+                    dialog.getContentView(), this::dismissDialogs);
+        }
     }
 
     @Override
@@ -394,15 +362,20 @@ public class ContextMenuCoordinator implements ContextMenuUi, FlyoutHandler<Cont
 
     @Override
     public ContextMenuDialog createAndShowFlyoutPopup(
-            ListItem item, View view, Runnable dismissRunnable) {
+            List<ListItem> items,
+            View view,
+            Runnable dismissRunnable,
+            View.OnScrollChangeListener scrollListener) {
         assert view != null;
         assert mUsePopupWindow;
 
         final View menu = LayoutInflater.from(mActivity).inflate(R.layout.context_menu, null);
-        ModelList listItems = ListMenuUtils.getModelListSubtree(item);
+        ModelList listItems = new ModelList();
+        listItems.addAll(items);
         ModelListAdapter adapter = createAdapter(listItems);
 
         ContextMenuListView listView = menu.findViewById(R.id.context_menu_list_view);
+        listView.setIsFlyout(true);
         listView.setAdapter(adapter);
         listView.setItemsCanFocus(true);
         mListViews.add(listView);
@@ -410,6 +383,7 @@ public class ContextMenuCoordinator implements ContextMenuUi, FlyoutHandler<Cont
         ContextMenuDialog dialog =
                 createContextMenuDialog(
                         mActivity,
+                        mWebContents.getTopLevelNativeWindow(),
                         new FrameLayout(mActivity),
                         menu,
                         mUsePopupWindow,
@@ -418,14 +392,12 @@ public class ContextMenuCoordinator implements ContextMenuUi, FlyoutHandler<Cont
                         ContextMenuDialog.NO_CUSTOM_MARGIN,
                         ContextMenuDialog.NO_CUSTOM_MARGIN,
                         /* popupMargin= */ null,
-                        /* desiredPopupContentWidth= */ null,
                         /* dragDispatchingTargetView= */ null,
-                        /* rootView= */ null,
                         calculateFlyoutAnchorRect(mActivity, view),
-                        () -> {
-                            dismissRunnable.run();
-                        });
+                        dismissRunnable,
+                        listView.getPaddingTop());
 
+        listView.setOnScrollChangeListener(scrollListener);
         dialog.show();
         return dialog;
     }
@@ -441,10 +413,11 @@ public class ContextMenuCoordinator implements ContextMenuUi, FlyoutHandler<Cont
     }
 
     private static Rect calculateFlyoutAnchorRect(Activity activity, View itemView) {
-        Rect anchorRect =
-                FlyoutController.calculateFlyoutAnchorRect(
-                        itemView, activity.getWindow().getDecorView());
-        anchorRect.offset(0, (int) topContentOffset(0, activity));
+        View decorView = activity.getWindow().getDecorView();
+        Rect anchorRect = FlyoutController.calculateFlyoutAnchorRect(itemView, decorView);
+        int[] rootCoordinates = new int[2];
+        decorView.getLocationOnScreen(rootCoordinates);
+        anchorRect.offset(rootCoordinates[0], rootCoordinates[1]);
 
         return anchorRect;
     }
@@ -457,24 +430,26 @@ public class ContextMenuCoordinator implements ContextMenuUi, FlyoutHandler<Cont
      * @param layout The inflated context menu layout that will house the context menu.
      * @param menuView The inflated view that contains the list view.
      * @param isPopup Whether the context menu is being shown in a {@link AnchoredPopupWindow}.
-     * @param isPopup Whether the window is a flyout popup.
+     * @param isFlyout Whether the window is a flyout popup.
+     * @param shouldRemoveScrim Whether to remove the scrim behind the dialog.
      * @param topMarginPx An explicit top margin for the dialog, or -1 to use default defined in
      *     XML.
      * @param bottomMarginPx An explicit bottom margin for the dialog, or -1 to use default defined
      *     in XML.
      * @param popupMargin The margin for the popup window.
-     * @param desiredPopupContentWidth The desired width for the content of the context menu.
      * @param dragDispatchingTargetView The view presented behind the context menu. If provided,
      *     drag event happened outside of ContextMenu will be dispatched into this View.
-     * @param rootView The root View of the window on which we display the context menu.
      * @param rect Rect location where context menu is triggered. If this menu is a popup, the
      *     coordinates are expected to be screen coordinates.
+     * @param onDismissCallback Callback to run when the dialog is dismissed.
+     * @param flyoutExtraPaddingY Extra vertical padding for flyout positioning.
      * @return Returns a final dialog that does not have a background can be displayed using {@link
      *     AlertDialog#show()}.
      */
     @VisibleForTesting
     static ContextMenuDialog createContextMenuDialog(
             Activity activity,
+            @Nullable WindowAndroid windowAndroid,
             View layout,
             View menuView,
             boolean isPopup,
@@ -483,15 +458,15 @@ public class ContextMenuCoordinator implements ContextMenuUi, FlyoutHandler<Cont
             int topMarginPx,
             int bottomMarginPx,
             @Nullable Integer popupMargin,
-            @Nullable Integer desiredPopupContentWidth,
             @Nullable View dragDispatchingTargetView,
-            @Nullable View rootView,
             Rect rect,
-            @Nullable Runnable onDismissCallback) {
+            @Nullable Runnable onDismissCallback,
+            int flyoutExtraPaddingY) {
         // TODO(sinansahin): Refactor ContextMenuDialog as well.
         final ContextMenuDialog dialog =
                 new ContextMenuDialog(
                         activity,
+                        windowAndroid,
                         R.style.ThemeOverlay_BrowserUI_AlertDialog,
                         topMarginPx,
                         bottomMarginPx,
@@ -501,12 +476,12 @@ public class ContextMenuCoordinator implements ContextMenuUi, FlyoutHandler<Cont
                         isFlyout,
                         shouldRemoveScrim,
                         popupMargin,
-                        desiredPopupContentWidth,
                         dragDispatchingTargetView,
-                        rootView,
                         rect,
-                        EdgeToEdgeUtils.isEdgeToEdgeEverywhereEnabled(),
-                        onDismissCallback);
+                        /* shouldPadForWindowInsets= */ EdgeToEdgeUtils
+                                .isEdgeToEdgeEverywhereEnabled(),
+                        onDismissCallback,
+                        flyoutExtraPaddingY);
         dialog.setContentView(layout);
 
         return dialog;
@@ -525,65 +500,15 @@ public class ContextMenuCoordinator implements ContextMenuUi, FlyoutHandler<Cont
         }
     }
 
-    Callback<ChipRenderParams> getChipRenderParamsCallbackForTesting(ChipDelegate chipDelegate) {
-        return (chipRenderParams) -> {
-            FlyoutController<ContextMenuDialog> controller =
-                    mHierarchicalMenuController.getFlyoutController();
-            assert controller != null;
-
-            if (chipDelegate.isValidChipRenderParams(chipRenderParams)
-                    && controller.getMainPopup().isShowing()) {
-                assumeNonNull(mChipController).showChip(chipRenderParams);
-            }
-        };
-    }
-
     void initializeHeaderCoordinatorForTesting(
             Activity activity,
             ContextMenuParams params,
             Profile profile,
+            WebContents webContents,
             ContextMenuNativeDelegate nativeDelegate) {
         mHeaderCoordinator =
-                new ContextMenuHeaderCoordinator(activity, params, profile, nativeDelegate);
-    }
-
-    void simulateShoppyImageClassificationForTesting() {
-        // Don't need to initialize controller because that should be triggered by
-        // forcing feature flags.
-        ChipRenderParams chipRenderParamsForTesting = new ChipRenderParams();
-        chipRenderParamsForTesting.titleResourceId =
-                R.string.contextmenu_shop_image_with_google_lens;
-        chipRenderParamsForTesting.onClickCallback = CallbackUtils.emptyRunnable();
-        assumeNonNull(mChipController).showChip(chipRenderParamsForTesting);
-    }
-
-    void simulateTranslateImageClassificationForTesting() {
-        // Don't need to initialize controller because that should be triggered by
-        // forcing feature flags.
-        ChipRenderParams chipRenderParamsForTesting = new ChipRenderParams();
-        chipRenderParamsForTesting.titleResourceId =
-                R.string.contextmenu_translate_image_with_google_lens;
-        chipRenderParamsForTesting.onClickCallback = CallbackUtils.emptyRunnable();
-        assumeNonNull(mChipController).showChip(chipRenderParamsForTesting);
-    }
-
-    ChipRenderParams simulateImageClassificationForTesting() {
-        // Don't need to initialize controller because that should be triggered by
-        // forcing feature flags.
-        ChipRenderParams chipRenderParamsForTesting = new ChipRenderParams();
-        return chipRenderParamsForTesting;
-    }
-
-    // Public only to allow references from ContextMenuUtils.java
-    public void clickChipForTesting() {
-        assumeNonNull(mChipController).clickChipForTesting(); // IN-TEST
-    }
-
-    // Public only to allow references from ContextMenuUtils.java
-    public @Nullable AnchoredPopupWindow getCurrentPopupWindowForTesting() {
-        // Don't need to initialize controller because that should be triggered by
-        // forcing feature flags.
-        return assumeNonNull(mChipController).getCurrentPopupWindowForTesting(); // IN-TEST
+                new ContextMenuHeaderCoordinator(
+                        activity, params, profile, webContents, nativeDelegate);
     }
 
     public void clickListItemForTesting(int id) {
@@ -637,16 +562,16 @@ public class ContextMenuCoordinator implements ContextMenuUi, FlyoutHandler<Cont
         // Register types / view binders not covered by the default adapter
         adapter.registerType(
                 ContextMenuItemType.HEADER,
-                new LayoutViewBuilder(R.layout.context_menu_header),
+                new LayoutViewBuilder<>(R.layout.context_menu_header),
                 ContextMenuHeaderViewBinder::bind);
         adapter.registerType(
                 ContextMenuItemType.CONTEXT_MENU_ITEM_WITH_ICON_BUTTON,
-                new LayoutViewBuilder(R.layout.context_menu_row),
+                new LayoutViewBuilder<>(R.layout.context_menu_row),
                 ContextMenuItemViewBinder::bind);
         return adapter;
     }
 
-    public HierarchicalMenuController getHierarchicalMenuControllerForTest() {
+    public HierarchicalMenuController<ContextMenuDialog> getHierarchicalMenuControllerForTest() {
         return mHierarchicalMenuController;
     }
 

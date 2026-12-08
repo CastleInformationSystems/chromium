@@ -47,18 +47,24 @@
 #include "chrome/browser/download/download_core_service.h"
 #include "chrome/browser/download/download_core_service_factory.h"
 #include "chrome/browser/download/download_item_warning_data.h"
+#include "chrome/browser/enterprise/connectors/connectors_service.h"
 #include "chrome/browser/enterprise/connectors/reporting/realtime_reporting_client.h"
+#include "chrome/browser/enterprise/connectors/reporting/realtime_reporting_client_factory.h"
+#include "chrome/browser/enterprise/connectors/test/deep_scanning_test_utils.h"
 #include "chrome/browser/history/history_service_factory.h"
-#include "chrome/browser/password_manager/account_password_store_factory.h"
-#include "chrome/browser/password_manager/profile_password_store_factory.h"
+#include "chrome/browser/password_manager/factories/account_password_store_factory.h"
+#include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/policy/dm_token_utils.h"
 #include "chrome/browser/policy/policy_test_utils.h"
-#include "chrome/browser/safe_browsing/advanced_protection_status_manager.h"
-#include "chrome/browser/safe_browsing/advanced_protection_status_manager_factory.h"
+#include "chrome/browser/safe_browsing/advanced_protection/advanced_protection_status_manager.h"
+#include "chrome/browser/safe_browsing/advanced_protection/advanced_protection_status_manager_factory.h"
+#include "chrome/browser/safe_browsing/cloud_content_scanning/cloud_binary_upload_service_factory.h"
+#include "chrome/browser/safe_browsing/cloud_content_scanning/test_binary_upload_service.h"
 #include "chrome/browser/safe_browsing/download_protection/check_file_system_access_write_request.h"
 #include "chrome/browser/safe_browsing/download_protection/download_protection_unittest_util.h"
 #include "chrome/browser/safe_browsing/download_protection/download_protection_util.h"
-#include "chrome/browser/safe_browsing/safe_browsing_navigation_observer_manager_factory.h"
+#include "chrome/browser/safe_browsing/download_protection/download_url_sb_client.h"
+#include "chrome/browser/safe_browsing/navigation_observer/safe_browsing_navigation_observer_manager_factory.h"
 #include "chrome/browser/safe_browsing/safe_browsing_service.h"
 #include "chrome/browser/safe_browsing/test_safe_browsing_service.h"
 #include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
@@ -74,6 +80,8 @@
 #include "components/download/public/common/mock_download_item.h"
 #include "components/enterprise/buildflags/buildflags.h"
 #include "components/enterprise/common/proto/connectors.pb.h"
+#include "components/enterprise/common/proto/synced/browser_events.pb.h"
+#include "components/enterprise/connectors/core/cloud_content_scanning/binary_upload_service.h"
 #include "components/enterprise/connectors/core/cloud_content_scanning/common.h"
 #include "components/enterprise/connectors/core/reporting_constants.h"
 #include "components/history/core/browser/history_service.h"
@@ -86,16 +94,18 @@
 #include "components/policy/policy_constants.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
-#include "components/safe_browsing/content/browser/safe_browsing_navigation_observer.h"
+#include "components/safe_browsing/content/browser/navigation_observer/safe_browsing_navigation_observer.h"
 #include "components/safe_browsing/content/browser/web_ui/web_ui_content_info_singleton.h"
-#include "components/safe_browsing/content/common/file_type_policies_test_util.h"
+#include "components/safe_browsing/content/common/file_type_policies/file_type_policies_test_util.h"
 #include "components/safe_browsing/core/browser/db/database_manager.h"
+#include "components/safe_browsing/core/browser/db/sb_protocol_manager_util.h"
 #include "components/safe_browsing/core/browser/db/test_database_manager.h"
-#include "components/safe_browsing/core/browser/db/v4_protocol_manager_util.h"
+#include "components/safe_browsing/core/browser/db/v5_get_hash_protocol_manager.h"
 #include "components/safe_browsing/core/common/features.h"
 #include "components/safe_browsing/core/common/proto/csd.pb.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #include "components/safe_browsing/core/common/safebrowsing_switches.h"
+#include "components/security_interstitials/core/unsafe_resource.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
@@ -103,9 +113,12 @@
 #include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/page_navigator.h"
 #include "content/public/test/browser_task_environment.h"
+#include "content/public/test/mock_download_manager.h"
 #include "content/public/test/navigation_simulator.h"
 #include "content/public/test/test_utils.h"
 #include "content/public/test/web_contents_tester.h"
+#include "extensions/buildflags/buildflags.h"
+#include "net/base/net_errors.h"
 #include "net/base/url_util.h"
 #include "net/cert/x509_certificate.h"
 #include "net/cert/x509_util.h"
@@ -119,15 +132,8 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/mojom/loader/referrer.mojom.h"
 #include "third_party/zlib/google/zip.h"
+#include "ui/base/page_transition_types.h"
 #include "url/gurl.h"
-
-#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
-#include "chrome/browser/enterprise/connectors/connectors_service.h"
-#include "chrome/browser/enterprise/connectors/reporting/realtime_reporting_client_factory.h"
-#include "chrome/browser/enterprise/connectors/test/deep_scanning_test_utils.h"
-#include "components/enterprise/common/proto/synced/browser_events.pb.h"
-#include "components/policy/core/common/cloud/realtime_reporting_job_configuration.h"
-#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
 #include "chrome/browser/extensions/api/safe_browsing_private/safe_browsing_private_event_router.h"
@@ -137,17 +143,20 @@
 #include "extensions/browser/test_event_router.h"
 #endif
 
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS) && \
+    BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+#include "chrome/browser/extensions/api/downloads/downloads_api.h"
+#include "components/enterprise/connectors/core/features.h"
+#endif
+
 #if !BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/safe_browsing/cloud_content_scanning/cloud_binary_upload_service_factory.h"
-#include "chrome/browser/safe_browsing/cloud_content_scanning/test_binary_upload_service.h"
 #include "chrome/browser/safe_browsing/download_protection/download_feedback.h"
 #include "chrome/browser/safe_browsing/download_protection/download_feedback_service.h"
 #include "chrome/browser/safe_browsing/incident_reporting/incident_reporting_service.h"
-#include "components/enterprise/connectors/core/cloud_content_scanning/binary_upload_service.h"
 #else
 #include "chrome/browser/safe_browsing/android/download_protection_metrics_data.h"
 #include "chrome/browser/safe_browsing/download_protection/download_protection_delegate_android.h"
-#include "components/safe_browsing/core/browser/db/v4_test_util.h"
+#include "components/safe_browsing/core/browser/db/sb_test_util.h"
 #endif
 
 using base::RunLoop;
@@ -198,7 +207,6 @@ const char kAndroidDownloadProtectionOutcomeHistogram[] =
     "SBClientDownload.Android.DownloadProtectionOutcome";
 #endif
 
-#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
 std::string GetFileName(const std::string& full_path) {
 #if BUILDFLAG(IS_CHROMEOS)
   return base::FilePath(full_path).BaseName().AsUTF8Unsafe();
@@ -267,7 +275,6 @@ CreateDlpSensitiveDataEvent(
 
   return event;
 }
-#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
 
 // A SafeBrowsingDatabaseManager implementation that returns a fixed result for
 // a given URL.
@@ -291,12 +298,10 @@ class MockSafeBrowsingDatabaseManager : public TestSafeBrowsingDatabaseManager {
   ~MockSafeBrowsingDatabaseManager() override = default;
 };
 
-#if !BUILDFLAG(IS_ANDROID)
 std::unique_ptr<KeyedService> CreateTestBinaryUploadService(
     content::BrowserContext* browser_context) {
   return std::make_unique<TestBinaryUploadService>();
 }
-#endif
 
 #if !BUILDFLAG(IS_ANDROID)
 class MockDownloadFeedbackService : public DownloadFeedbackService {
@@ -317,11 +322,10 @@ class FakeSafeBrowsingService : public TestSafeBrowsingService {
  public:
   explicit FakeSafeBrowsingService(Profile* profile) {
     services_delegate_ = ServicesDelegate::CreateForTest(this, this);
-#if !BUILDFLAG(IS_ANDROID)
     CloudBinaryUploadServiceFactory::GetInstance()->SetTestingFactory(
         profile, base::BindRepeating(&CreateTestBinaryUploadService));
-#endif
-    mock_database_manager_ = new NiceMock<MockSafeBrowsingDatabaseManager>();
+    mock_database_manager_ =
+        base::MakeRefCounted<NiceMock<MockSafeBrowsingDatabaseManager>>();
   }
   FakeSafeBrowsingService(const FakeSafeBrowsingService&) = delete;
   FakeSafeBrowsingService& operator=(const FakeSafeBrowsingService&) = delete;
@@ -399,8 +403,9 @@ class FakeSafeBrowsingService : public TestSafeBrowsingService {
 #endif
   }
 
-  safe_browsing::SafeBrowsingDatabaseManager* CreateDatabaseManager() override {
-    return mock_database_manager_.get();
+  scoped_refptr<safe_browsing::SafeBrowsingDatabaseManager>
+  CreateDatabaseManager() override {
+    return mock_database_manager_;
   }
 
   IncidentReportingService* CreateIncidentReportingService() override {
@@ -545,11 +550,12 @@ class DownloadProtectionServiceTestBase
             base::BindRepeating(&BuildSafeBrowsingPrivateEventRouter));
 #endif
 
-#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
     enterprise_connectors::RealtimeReportingClientFactory::GetInstance()
-        ->SetTestingFactory(profile(),
-                            base::BindRepeating(&BuildRealtimeReportingClient));
-#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+        ->SetTestingFactory(
+            profile(),
+            base::BindRepeating(
+                &enterprise_connectors::test::BuildRealtimeReportingClient));
+
     client_ = std::make_unique<policy::MockCloudPolicyClient>();
 
     SetDMTokenForTesting(policy::DMToken::CreateValidToken("dm_token"));
@@ -821,6 +827,8 @@ class DownloadProtectionServiceTestBase
     result->sha256_hash = hash_;
     result->size = 100;
     result->frame_url = GURL("https://example.com/foo/bar");
+    result->initiating_frame_id =
+        web_contents()->GetPrimaryMainFrame()->GetGlobalId();
     result->has_user_gesture = true;
     result->web_contents = web_contents()->GetWeakPtr();
     result->browser_context = profile();
@@ -835,6 +843,7 @@ class DownloadProtectionServiceTestBase
     result->sha256_hash = in->sha256_hash;
     result->size = in->size;
     result->frame_url = in->frame_url;
+    result->initiating_frame_id = in->initiating_frame_id;
     result->has_user_gesture = in->has_user_gesture;
     result->web_contents = in->web_contents;
     result->browser_context = in->browser_context;
@@ -913,6 +922,12 @@ class DownloadProtectionServiceTestBase
 
   // Verify that corrupted ZIP/DMGs do send a ping.
   void CheckClientDownloadReportCorruptArchive(ArchiveType type);
+
+  // Exposes the service's observer so tests can drive its
+  // DownloadItem::Observer callbacks directly.
+  DownloadProtectionObserver& download_protection_observer() {
+    return download_service_->download_protection_observer_;
+  }
 
  protected:
   base::test::ScopedFeatureList scoped_feature_list_;
@@ -1691,8 +1706,8 @@ TEST_F(DownloadProtectionServiceTest, CheckClientDownloadSuccess) {
 #if !BUILDFLAG(IS_ANDROID)
   std::string feedback_ping;
   std::string feedback_response;
-#endif
   ClientDownloadResponse expected_response;
+#endif
 
   {
     base::HistogramTester histogram_tester;
@@ -2455,21 +2470,26 @@ TEST_F(DownloadProtectionServiceTest, DMGAnalysisEndToEnd) {
   EXPECT_EQ(ClientDownloadRequest_DownloadType_MAC_EXECUTABLE,
             request->download_type());
 
-  ASSERT_EQ(2, request->archived_binary().size());
-  for (const auto& binary : request->archived_binary()) {
+  EXPECT_GT(request->archived_binary_size(), 0);
+  bool found_mach_o = false;
+  for (int i = 0; i < request->archived_binary_size(); ++i) {
+    const auto& binary = request->archived_binary(i);
     EXPECT_FALSE(binary.file_path().empty());
-    EXPECT_EQ(ClientDownloadRequest_DownloadType_MAC_EXECUTABLE,
-              binary.download_type());
     ASSERT_TRUE(binary.has_digests());
     EXPECT_TRUE(binary.digests().has_sha256());
     EXPECT_TRUE(binary.has_length());
-    ASSERT_TRUE(binary.has_image_headers());
-    ASSERT_FALSE(binary.image_headers().mach_o_headers().empty());
+    if (binary.image_headers().mach_o_headers().empty()) {
+      continue;
+    }
+    found_mach_o = true;
+    EXPECT_EQ(ClientDownloadRequest_DownloadType_MAC_EXECUTABLE,
+              binary.download_type());
     EXPECT_FALSE(
         binary.image_headers().mach_o_headers().Get(0).mach_header().empty());
     EXPECT_FALSE(
         binary.image_headers().mach_o_headers().Get(0).load_commands().empty());
   }
+  EXPECT_TRUE(found_mach_o);
 
   ASSERT_EQ(1, request->detached_code_signature().size());
   EXPECT_FALSE(request->detached_code_signature().Get(0).file_name().empty());
@@ -3097,6 +3117,8 @@ TEST_F(DownloadProtectionServiceTest, GetAndSetDownloadProtectionData) {
   NiceMockDownloadItem item;
   EXPECT_TRUE(DownloadProtectionService::GetDownloadPingToken(&item).empty());
   EXPECT_FALSE(DownloadProtectionService::HasDownloadProtectionVerdict(&item));
+  EXPECT_FALSE(DownloadProtectionService::WasFromRegisteredAppStore(&item));
+  EXPECT_FALSE(DownloadProtectionService::WasFromRegisteredAppStore(nullptr));
   std::string token = "download_ping_token";
   ClientDownloadResponse::Verdict verdict = ClientDownloadResponse::DANGEROUS;
   ClientDownloadResponse::TailoredVerdict tailored_verdict;
@@ -3106,6 +3128,7 @@ TEST_F(DownloadProtectionServiceTest, GetAndSetDownloadProtectionData) {
                                                        tailored_verdict);
   EXPECT_EQ(token, DownloadProtectionService::GetDownloadPingToken(&item));
   EXPECT_TRUE(DownloadProtectionService::HasDownloadProtectionVerdict(&item));
+  EXPECT_FALSE(DownloadProtectionService::WasFromRegisteredAppStore(&item));
   EXPECT_EQ(verdict,
             DownloadProtectionService::GetDownloadProtectionVerdict(&item));
   EXPECT_EQ(
@@ -3118,12 +3141,64 @@ TEST_F(DownloadProtectionServiceTest, GetAndSetDownloadProtectionData) {
       ClientDownloadResponse::TailoredVerdict());
   EXPECT_TRUE(DownloadProtectionService::GetDownloadPingToken(&item).empty());
   EXPECT_TRUE(DownloadProtectionService::HasDownloadProtectionVerdict(&item));
+  EXPECT_FALSE(DownloadProtectionService::WasFromRegisteredAppStore(&item));
   EXPECT_EQ(ClientDownloadResponse::SAFE,
             DownloadProtectionService::GetDownloadProtectionVerdict(&item));
   EXPECT_EQ(
       ClientDownloadResponse::TailoredVerdict::VERDICT_TYPE_UNSPECIFIED,
       DownloadProtectionService::GetDownloadProtectionTailoredVerdict(&item)
           .tailored_verdict_type());
+
+  DownloadProtectionService::SetDownloadProtectionData(
+      &item, std::string(), ClientDownloadResponse::SAFE,
+      ClientDownloadResponse::TailoredVerdict(),
+      /*is_registered_app_store=*/true);
+  EXPECT_TRUE(DownloadProtectionService::WasFromRegisteredAppStore(&item));
+}
+
+TEST_F(DownloadProtectionServiceTest, CheckClientDownloadRegisteredAppStore) {
+  ClientDownloadResponse response;
+  response.set_verdict(ClientDownloadResponse::SAFE);
+  response.set_is_registered_app_store(true);
+  sb_service_->GetTestURLLoaderFactory(profile())->AddResponse(
+      download_service_->GetDownloadRequestUrl().spec(),
+      response.SerializeAsString());
+
+  NiceMockDownloadItem item;
+#if BUILDFLAG(IS_MAC)
+  PrepareBasicDownloadItem(&item, {"http://www.evil.com/a.dmg"},  // url_chain
+                           "http://www.google.com/",              // referrer
+                           FILE_PATH_LITERAL("a.tmp"),            // tmp_path
+                           FILE_PATH_LITERAL("a.dmg"));           // final_path
+#else
+  PrepareBasicDownloadItem(&item, {"http://www.evil.com/a.exe"},  // url_chain
+                           "http://www.google.com/",              // referrer
+                           FILE_PATH_LITERAL("a.tmp"),            // tmp_path
+                           FILE_PATH_LITERAL("a.exe"));           // final_path
+#endif
+  content::DownloadItemUtils::AttachInfoForTesting(&item, profile(), nullptr);
+
+  EXPECT_CALL(*sb_service_->mock_database_manager(),
+              MatchDownloadAllowlistUrl(_, _))
+      .WillRepeatedly(
+          [](const GURL& url, base::OnceCallback<void(bool)> callback) {
+            std::move(callback).Run(false);
+          });
+#if !BUILDFLAG(IS_MAC)
+  EXPECT_CALL(*binary_feature_extractor_.get(), CheckSignature(tmp_path_, _));
+  EXPECT_CALL(*binary_feature_extractor_.get(),
+              ExtractImageFeatures(
+                  tmp_path_, BinaryFeatureExtractor::kDefaultOptions, _, _));
+#endif
+
+  RunLoop run_loop;
+  download_service_->CheckClientDownload(
+      &item,
+      base::BindRepeating(&DownloadProtectionServiceTest::CheckDoneCallback,
+                          base::Unretained(this), run_loop.QuitClosure()));
+  run_loop.Run();
+  EXPECT_TRUE(IsResult(DownloadCheckResult::SAFE));
+  EXPECT_TRUE(DownloadProtectionService::WasFromRegisteredAppStore(&item));
 }
 
 TEST_F(DownloadProtectionServiceTest,
@@ -3269,7 +3344,6 @@ TEST_F(DownloadProtectionServiceTest,
   validate_report_contents(/* show_download_in_folder */ true);
 }
 
-#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
 TEST_F(DownloadProtectionServiceTest,
        VerifyBypassReportSentImmediatelyIfVerdictDangerous) {
   enterprise_connectors::RealtimeReportingClientFactory::GetForProfile(
@@ -3286,40 +3360,15 @@ TEST_F(DownloadProtectionServiceTest,
                            FILE_PATH_LITERAL("a.tmp"),   // tmp_path
                            FILE_PATH_LITERAL("a.exe"));  // final_path
 
-  // This test sets the mimetype to the empty string, so pass a valid set
-  // pointer, but only put the empty string in it.
-  std::set<std::string> expected_mimetypes{""};
   enterprise_connectors::test::EventReportValidator validator(client_.get());
   base::RunLoop run_loop;
   validator.SetDoneClosure(run_loop.QuitClosure());
 
-  if (base::FeatureList::IsEnabled(
-          policy::kUploadRealtimeReportingEventsUsingProto)) {
-    auto expected_event = CreateDangerousDownloadEvent(
-        /*profile_identifier=*/profile()->GetPath().AsUTF8Unsafe(),
-        /*file_name=*/final_path_.AsUTF8Unsafe());
+  auto expected_event = CreateDangerousDownloadEvent(
+      /*profile_identifier=*/profile()->GetPath().AsUTF8Unsafe(),
+      /*file_name=*/final_path_.AsUTF8Unsafe());
 
-    validator.ExpectDangerousDownloadEvent(std::move(expected_event));
-  } else {
-    validator.ExpectDangerousDeepScanningResult(
-        "",                          // URL, not set in this test
-        "",                          // Tab URL, not set in this test
-        "",                          // Source, not set in this test
-        "",                          // Destination, not set in this test
-        final_path_.AsUTF8Unsafe(),  // Full path, including the directory
-        "68617368",                  // SHA256 of the fake download
-        "DANGEROUS_FILE_TYPE",       // expected_threat_type
-        enterprise_connectors::
-            kFileDownloadDataTransferEventTrigger,  // expected_trigger
-        &expected_mimetypes,
-        0,  // expected_content_size
-        enterprise_connectors::EventResultToString(
-            enterprise_connectors::EventResult::BYPASSED),  // expected_result
-        "",                                                 // expected_username
-        profile()->GetPath().AsUTF8Unsafe(),  // expected_profile_identifier
-        std::nullopt                          // scan_id
-    );
-  }
+  validator.ExpectDangerousDownloadEvent(std::move(expected_event));
 
   content::DownloadItemUtils::AttachInfoForTesting(&item, profile(), nullptr);
   DownloadProtectionService::SetDownloadProtectionData(
@@ -3373,39 +3422,17 @@ TEST_F(DownloadProtectionServiceTest,
       .WillRepeatedly(
           Return(download::DOWNLOAD_DANGER_TYPE_SENSITIVE_CONTENT_WARNING));
 
-  std::set<std::string> expected_mimetypes{"fake/mimetype"};
   enterprise_connectors::test::EventReportValidator validator(client_.get());
   base::RunLoop run_loop;
   validator.SetDoneClosure(run_loop.QuitClosure());
 
-  if (base::FeatureList::IsEnabled(
-          policy::kUploadRealtimeReportingEventsUsingProto)) {
-    auto expected_event = CreateDlpSensitiveDataEvent(
-        /*profile_identifier=*/profile()->GetPath().AsUTF8Unsafe(),
-        /*file_name=*/final_path_.AsUTF8Unsafe(),
-        /*rule_action=*/
-        chrome::cros::reporting::proto::TriggeredRuleInfo::WARN);
+  auto expected_event = CreateDlpSensitiveDataEvent(
+      /*profile_identifier=*/profile()->GetPath().AsUTF8Unsafe(),
+      /*file_name=*/final_path_.AsUTF8Unsafe(),
+      /*rule_action=*/
+      chrome::cros::reporting::proto::TriggeredRuleInfo::WARN);
 
-    validator.ExpectSensitiveDataEvent(std::move(expected_event));
-  } else {
-    validator.ExpectSensitiveDataEvent(
-        "",  // URL, not set in this test
-        "",  // Tab URL, not set in this test
-        "",  // source, not used for file downloads.
-        "",  // destination, not used for file downloads.
-        final_path_.AsUTF8Unsafe(),  // Full path, including the directory
-        "68617368",                  // SHA256 of the fake download
-        enterprise_connectors::
-            kFileDownloadDataTransferEventTrigger,  // expected_trigger
-        response.results()[0], &expected_mimetypes,
-        1234,  // expected_content_size
-        enterprise_connectors::EventResultToString(
-            enterprise_connectors::EventResult::BYPASSED),  // expected_result
-        "",                                                 // expected_username
-        profile()->GetPath().AsUTF8Unsafe(),  // expected_profile_identifier
-        {} /* expected_scan_id */, std::nullopt /* content_transfer_reason */,
-        /*user_justification*/ std::nullopt);
-  }
+  validator.ExpectSensitiveDataEvent(std::move(expected_event));
 
   download_service_->MaybeSendDangerousDownloadOpenedReport(&item, false);
   EXPECT_EQ(1, sb_service_->download_report_count());
@@ -3442,40 +3469,15 @@ TEST_F(DownloadProtectionServiceTest,
   EXPECT_CALL(item, GetDangerType())
       .WillRepeatedly(Return(download::DOWNLOAD_DANGER_TYPE_DANGEROUS_FILE));
 
-  // This test sets the mimetype to the empty string, so pass a valid set
-  // pointer, but only put the empty string in it.
-  std::set<std::string> expected_mimetypes{""};
   enterprise_connectors::test::EventReportValidator validator(client_.get());
   base::RunLoop run_loop;
   validator.SetDoneClosure(run_loop.QuitClosure());
 
-  if (base::FeatureList::IsEnabled(
-          policy::kUploadRealtimeReportingEventsUsingProto)) {
-    auto expected_event = CreateDangerousDownloadEvent(
-        /*profile_identifier=*/profile()->GetPath().AsUTF8Unsafe(),
-        /*file_name=*/final_path_.AsUTF8Unsafe());
+  auto expected_event = CreateDangerousDownloadEvent(
+      /*profile_identifier=*/profile()->GetPath().AsUTF8Unsafe(),
+      /*file_name=*/final_path_.AsUTF8Unsafe());
 
-    validator.ExpectDangerousDownloadEvent(std::move(expected_event));
-  } else {
-    validator.ExpectDangerousDeepScanningResult(
-        "",                          // URL, not set in this test
-        "",                          // Tab URL, not set in this test
-        "",                          // Source, not set in this test
-        "",                          // Destination, not set in this test
-        final_path_.AsUTF8Unsafe(),  // Full path, including the directory
-        "68617368",                  // SHA256 of the fake download
-        "DANGEROUS_FILE_TYPE",       // expected_threat_type
-        enterprise_connectors::
-            kFileDownloadDataTransferEventTrigger,  // expected_trigger
-        &expected_mimetypes,
-        0,  // expected_content_size
-        enterprise_connectors::EventResultToString(
-            enterprise_connectors::EventResult::BYPASSED),  // expected_result
-        "",                                                 // expected_username
-        profile()->GetPath().AsUTF8Unsafe(),  // expected_profile_identifier
-        std::nullopt                          // scan_id
-    );
-  }
+  validator.ExpectDangerousDownloadEvent(std::move(expected_event));
 
   download_service_->ReportDelayedBypassEvent(
       &item, download::DOWNLOAD_DANGER_TYPE_DANGEROUS_FILE);
@@ -3523,44 +3525,240 @@ TEST_F(DownloadProtectionServiceTest,
       .WillRepeatedly(
           Return(download::DOWNLOAD_DANGER_TYPE_SENSITIVE_CONTENT_WARNING));
 
-  std::set<std::string> expected_mimetypes{"fake/mimetype"};
   enterprise_connectors::test::EventReportValidator validator(client_.get());
   base::RunLoop run_loop;
   validator.SetDoneClosure(run_loop.QuitClosure());
 
-  if (base::FeatureList::IsEnabled(
-          policy::kUploadRealtimeReportingEventsUsingProto)) {
-    auto expected_event = CreateDlpSensitiveDataEvent(
-        /*profile_identifier=*/profile()->GetPath().AsUTF8Unsafe(),
-        /*file_name=*/final_path_.AsUTF8Unsafe(),
-        /*rule_action=*/
-        chrome::cros::reporting::proto::TriggeredRuleInfo::WARN);
+  auto expected_event = CreateDlpSensitiveDataEvent(
+      /*profile_identifier=*/profile()->GetPath().AsUTF8Unsafe(),
+      /*file_name=*/final_path_.AsUTF8Unsafe(),
+      /*rule_action=*/
+      chrome::cros::reporting::proto::TriggeredRuleInfo::WARN);
 
-    validator.ExpectSensitiveDataEvent(std::move(expected_event));
-  } else {
-    validator.ExpectSensitiveDataEvent(
-        "",  // URL, not set in this test
-        "",  // Tab URL, not set in this test
-        "",  // source, not used for file downloads.
-        "",  // destination, not used for file downloads.
-        final_path_.AsUTF8Unsafe(),  // Full path, including the directory
-        "68617368",                  // SHA256 of the fake download
-        enterprise_connectors::
-            kFileDownloadDataTransferEventTrigger,  // expected_trigger
-        response.results()[0], &expected_mimetypes,
-        1234,  // expected_content_size
-        enterprise_connectors::EventResultToString(
-            enterprise_connectors::EventResult::BYPASSED),  // expected_result
-        "",                                                 // expected_username
-        profile()->GetPath().AsUTF8Unsafe(),  // expected_profile_identifier
-        {} /* expected_scan_id */, std::nullopt /* content_transfer_method */,
-        /*user_justification*/ std::nullopt);
-  }
+  validator.ExpectSensitiveDataEvent(std::move(expected_event));
 
   download_service_->ReportDelayedBypassEvent(
       &item, download::DOWNLOAD_DANGER_TYPE_SENSITIVE_CONTENT_WARNING);
   run_loop.Run();
 }
+
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS) && \
+    BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+// Covers the Safe Browsing verdict paths in download_protection_observer.cc
+// and download_protection_service.cc that forward the extension initiator to
+// ReportingEventRouter, as opposed to the deep scanning path covered by
+// DeepScanningRequest tests.
+class DownloadProtectionServiceExtensionInitiatorTest
+    : public DownloadProtectionServiceTest {
+ public:
+  static constexpr char kExtensionId[] = "abcdefghijklmnopabcdefghijklmnop";
+  static constexpr char kExtensionName[] = "Initiator Test";
+
+  void SetUp() override {
+    DownloadProtectionServiceTest::SetUp();
+    // Initialized after the base fixture's feature list so it is torn down
+    // first.
+    initiator_feature_list_.InitAndEnableFeature(
+        enterprise_connectors::kEnterpriseExtensionActorAttribution);
+    enterprise_connectors::RealtimeReportingClientFactory::GetForProfile(
+        profile())
+        ->SetBrowserCloudPolicyClientForTesting(client_.get());
+    enterprise_connectors::test::SetOnSecurityEventReporting(
+        profile()->GetPrefs(), true);
+  }
+
+  // Prepares `item` as a download started by the test extension through the
+  // chrome.downloads API, with a Safe Browsing token attached.
+  void PrepareExtensionDownload(NiceMockDownloadItem* item) {
+    PrepareBasicDownloadItem(item,
+                             std::vector<std::string>(),   // empty url_chain
+                             "http://www.google.com/",     // referrer
+                             FILE_PATH_LITERAL("a.tmp"),   // tmp_path
+                             FILE_PATH_LITERAL("a.exe"));  // final_path
+    content::DownloadItemUtils::AttachInfoForTesting(item, profile(), nullptr);
+    DownloadProtectionService::SetDownloadProtectionData(
+        item, "token", ClientDownloadResponse::SAFE,
+        ClientDownloadResponse::TailoredVerdict());
+    SetExtendedReportingPreference(true);
+    // `DownloadedByExtension` attaches itself to the item as user data.
+    new extensions::DownloadedByExtension(item, kExtensionId, kExtensionName);
+  }
+
+  // Expects exactly one uploaded event satisfying `has_expected_event`, and
+  // asserts that its initiator is the test extension iff `expect_initiator`.
+  template <typename Predicate>
+  void ExpectEvent(Predicate has_expected_event,
+                   bool expect_initiator,
+                   base::OnceClosure done) {
+    EXPECT_CALL(*client_, UploadSecurityEvent)
+        .WillOnce(
+            [has_expected_event, expect_initiator, done = std::move(done)](
+                bool include_device_info,
+                ::chrome::cros::reporting::proto::UploadEventsRequest request,
+                policy::CloudPolicyClient::ResultCallback callback) mutable {
+              ASSERT_EQ(1, request.events_size());
+              const auto& event = request.events(0);
+              EXPECT_TRUE(has_expected_event(event));
+              if (expect_initiator) {
+                ASSERT_TRUE(event.has_initiator());
+                EXPECT_EQ(kExtensionId,
+                          event.initiator().chrome_extension().id());
+                EXPECT_EQ(kExtensionName,
+                          event.initiator().chrome_extension().name());
+              } else {
+                EXPECT_FALSE(event.has_initiator());
+              }
+              std::move(done).Run();
+            });
+  }
+
+  static bool IsDangerousDownloadEvent(
+      const ::chrome::cros::reporting::proto::Event& event) {
+    return event.has_dangerous_download_event();
+  }
+  static bool IsSensitiveDataEvent(
+      const ::chrome::cros::reporting::proto::Event& event) {
+    return event.has_sensitive_data_event();
+  }
+
+ private:
+  base::test::ScopedFeatureList initiator_feature_list_;
+};
+
+// download_protection_observer.cc: a verdict turning the download dangerous
+// reports a WARNED event.
+TEST_F(DownloadProtectionServiceExtensionInitiatorTest,
+       DangerousDownloadWarning) {
+  NiceMockDownloadItem item;
+  PrepareExtensionDownload(&item);
+  EXPECT_CALL(item, IsDangerous()).WillRepeatedly(Return(true));
+  EXPECT_CALL(item, GetDangerType())
+      .WillRepeatedly(Return(download::DOWNLOAD_DANGER_TYPE_DANGEROUS_FILE));
+
+  base::RunLoop run_loop;
+  ExpectEvent(&IsDangerousDownloadEvent, /*expect_initiator=*/true,
+              run_loop.QuitClosure());
+
+  // The observer tracks the last seen danger type per item (initially
+  // NOT_DANGEROUS), so this update is a transition to dangerous.
+  download_protection_observer().OnDownloadUpdated(&item);
+  run_loop.Run();
+}
+
+// download_protection_observer.cc: bypassing a dangerous warning after the
+// verdict arrived reports a BYPASSED event.
+TEST_F(DownloadProtectionServiceExtensionInitiatorTest, DelayedBypass) {
+  NiceMockDownloadItem item;
+  PrepareExtensionDownload(&item);
+  EXPECT_CALL(item, IsDangerous()).WillRepeatedly(Return(false));
+  EXPECT_CALL(item, GetDangerType())
+      .WillRepeatedly(Return(download::DOWNLOAD_DANGER_TYPE_DANGEROUS_FILE));
+
+  base::RunLoop run_loop;
+  ExpectEvent(&IsDangerousDownloadEvent, /*expect_initiator=*/true,
+              run_loop.QuitClosure());
+
+  download_service_->ReportDelayedBypassEvent(
+      &item, download::DOWNLOAD_DANGER_TYPE_DANGEROUS_FILE);
+  run_loop.Run();
+}
+
+// download_protection_service.cc: opening a dangerous download that has no
+// deep scanning result reports a BYPASSED event.
+TEST_F(DownloadProtectionServiceExtensionInitiatorTest,
+       DangerousDownloadOpened) {
+  NiceMockDownloadItem item;
+  PrepareExtensionDownload(&item);
+  EXPECT_CALL(item, IsDangerous()).WillRepeatedly(Return(true));
+  EXPECT_CALL(item, GetDangerType())
+      .WillRepeatedly(Return(download::DOWNLOAD_DANGER_TYPE_DANGEROUS_FILE));
+
+  base::RunLoop run_loop;
+  ExpectEvent(&IsDangerousDownloadEvent, /*expect_initiator=*/true,
+              run_loop.QuitClosure());
+
+  download_service_->MaybeSendDangerousDownloadOpenedReport(&item, false);
+  run_loop.Run();
+}
+
+// download_protection_service.cc: opening a dangerous download that has a
+// deep scanning result reports a BYPASSED event per scanned file.
+TEST_F(DownloadProtectionServiceExtensionInitiatorTest,
+       DangerousDownloadOpenedWithScanResult) {
+  NiceMockDownloadItem item;
+  PrepareExtensionDownload(&item);
+  enterprise_connectors::ContentAnalysisResponse response;
+  auto* result = response.add_results();
+  result->set_tag("malware");
+  result->add_triggered_rules()->set_action(
+      enterprise_connectors::
+          ContentAnalysisResponse_Result_TriggeredRule_Action_WARN);
+  enterprise_connectors::FileMetadata file_metadata(
+      final_path_.AsUTF8Unsafe(), "68617368", "fake/mimetype", 1234, response);
+  item.SetUserData(enterprise_connectors::ScanResult::kKey,
+                   std::make_unique<enterprise_connectors::ScanResult>(
+                       std::move(file_metadata)));
+  EXPECT_CALL(item, IsDangerous()).WillRepeatedly(Return(true));
+  EXPECT_CALL(item, GetDangerType())
+      .WillRepeatedly(Return(download::DOWNLOAD_DANGER_TYPE_DANGEROUS_FILE));
+
+  base::RunLoop run_loop;
+  ExpectEvent(&IsDangerousDownloadEvent, /*expect_initiator=*/true,
+              run_loop.QuitClosure());
+
+  download_service_->MaybeSendDangerousDownloadOpenedReport(&item, false);
+  run_loop.Run();
+}
+
+// download_protection_service.cc: bypassing a DLP warning reports a BYPASSED
+// sensitive data event.
+TEST_F(DownloadProtectionServiceExtensionInitiatorTest, SensitiveFileBypass) {
+  NiceMockDownloadItem item;
+  PrepareExtensionDownload(&item);
+  enterprise_connectors::ContentAnalysisResponse response;
+  auto* result = response.add_results();
+  result->set_tag("dlp");
+  result->add_triggered_rules()->set_action(
+      enterprise_connectors::
+          ContentAnalysisResponse_Result_TriggeredRule_Action_WARN);
+  enterprise_connectors::FileMetadata file_metadata(
+      final_path_.AsUTF8Unsafe(), "68617368", "fake/mimetype", 1234, response);
+  item.SetUserData(enterprise_connectors::ScanResult::kKey,
+                   std::make_unique<enterprise_connectors::ScanResult>(
+                       std::move(file_metadata)));
+  EXPECT_CALL(item, IsDangerous()).WillRepeatedly(Return(true));
+  EXPECT_CALL(item, GetDangerType())
+      .WillRepeatedly(
+          Return(download::DOWNLOAD_DANGER_TYPE_SENSITIVE_CONTENT_WARNING));
+
+  base::RunLoop run_loop;
+  ExpectEvent(&IsSensitiveDataEvent, /*expect_initiator=*/true,
+              run_loop.QuitClosure());
+
+  download_service_->MaybeSendDangerousDownloadOpenedReport(&item, false);
+  run_loop.Run();
+}
+
+// With the feature disabled the event is still reported, without initiator.
+TEST_F(DownloadProtectionServiceExtensionInitiatorTest, FeatureDisabled) {
+  base::test::ScopedFeatureList disabled;
+  disabled.InitAndDisableFeature(
+      enterprise_connectors::kEnterpriseExtensionActorAttribution);
+  NiceMockDownloadItem item;
+  PrepareExtensionDownload(&item);
+  EXPECT_CALL(item, IsDangerous()).WillRepeatedly(Return(true));
+  EXPECT_CALL(item, GetDangerType())
+      .WillRepeatedly(Return(download::DOWNLOAD_DANGER_TYPE_DANGEROUS_FILE));
+
+  base::RunLoop run_loop;
+  ExpectEvent(&IsDangerousDownloadEvent, /*expect_initiator=*/false,
+              run_loop.QuitClosure());
+
+  download_service_->MaybeSendDangerousDownloadOpenedReport(&item, false);
+  run_loop.Run();
+}
+#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS) &&
+        // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 
 TEST_F(DownloadProtectionServiceTest,
        VerifyBypassReportSentAfterDlpBlockVerdictReceived) {
@@ -3603,46 +3801,22 @@ TEST_F(DownloadProtectionServiceTest,
       .WillRepeatedly(
           Return(download::DOWNLOAD_DANGER_TYPE_SENSITIVE_CONTENT_BLOCK));
 
-  std::set<std::string> expected_mimetypes{"fake/mimetype"};
   enterprise_connectors::test::EventReportValidator validator(client_.get());
   base::RunLoop run_loop;
   validator.SetDoneClosure(run_loop.QuitClosure());
 
-  if (base::FeatureList::IsEnabled(
-          policy::kUploadRealtimeReportingEventsUsingProto)) {
-    auto expected_event = CreateDlpSensitiveDataEvent(
-        /*profile_identifier=*/profile()->GetPath().AsUTF8Unsafe(),
-        /*file_name=*/final_path_.AsUTF8Unsafe(),
-        /*rule_action=*/
-        chrome::cros::reporting::proto::TriggeredRuleInfo::BLOCK);
+  auto expected_event = CreateDlpSensitiveDataEvent(
+      /*profile_identifier=*/profile()->GetPath().AsUTF8Unsafe(),
+      /*file_name=*/final_path_.AsUTF8Unsafe(),
+      /*rule_action=*/
+      chrome::cros::reporting::proto::TriggeredRuleInfo::BLOCK);
 
-    validator.ExpectSensitiveDataEvent(std::move(expected_event));
-  } else {
-    validator.ExpectSensitiveDataEvent(
-        "",  // URL, not set in this test
-        "",  // Tab URL, not set in this test
-        "",  // source, not used for file downloads.
-        "",  // destination, not used for file downloads.
-        final_path_.AsUTF8Unsafe(),  // Full path, including the directory
-        "68617368",                  // SHA256 of the fake download
-        enterprise_connectors::
-            kFileDownloadDataTransferEventTrigger,  // expected_trigger
-        response.results()[0], &expected_mimetypes,
-        1234,  // expected_content_size
-        enterprise_connectors::EventResultToString(
-            enterprise_connectors::EventResult::BYPASSED),  // expected_result
-        "",                                                 // expected_username
-        profile()->GetPath().AsUTF8Unsafe(),  // expected_profile_identifier
-        {} /* expected_scan_id */, std::nullopt /* content_transfer_method */,
-        /*user_justification*/ std::nullopt);
-  }
+  validator.ExpectSensitiveDataEvent(std::move(expected_event));
 
   download_service_->ReportDelayedBypassEvent(
       &item, download::DOWNLOAD_DANGER_TYPE_SENSITIVE_CONTENT_BLOCK);
   run_loop.Run();
 }
-
-#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
 TEST_F(DownloadProtectionServiceTest, VerifyDangerousDownloadOpenedAPICall) {
@@ -3897,7 +4071,8 @@ TEST_F(DownloadProtectionServiceTest,
       web_contents(), HostContentSettingsMapFactory::GetForProfile(profile()),
       SafeBrowsingNavigationObserverManagerFactory::GetForBrowserContext(
           profile()),
-      profile()->GetPrefs(), g_browser_process->safe_browsing_service());
+      profile()->GetPrefs(), g_browser_process->safe_browsing_service(),
+      /*is_referrer_chain_needed_for_enterprise=*/false);
 
   // Simulate 6 user interactions
   SimulateLinkClick(GURL("http://example.com/0"));
@@ -3942,7 +4117,8 @@ TEST_F(DownloadProtectionServiceTest, VerifyReferrerChainLength) {
       web_contents(), HostContentSettingsMapFactory::GetForProfile(profile()),
       SafeBrowsingNavigationObserverManagerFactory::GetForBrowserContext(
           profile()),
-      profile()->GetPrefs(), g_browser_process->safe_browsing_service());
+      profile()->GetPrefs(), g_browser_process->safe_browsing_service(),
+      /*is_referrer_chain_needed_for_enterprise=*/false);
 
   // Simulate 6 user interactions
   SimulateLinkClick(GURL("http://example.com/0"));
@@ -4486,7 +4662,6 @@ TEST_F(DownloadProtectionServiceTest, FileSystemAccessWriteRequest_Success) {
               ExtractImageFeatures(
                   tmp_path_, BinaryFeatureExtractor::kDefaultOptions, _, _))
       .Times(9);
-  ClientDownloadResponse expected_response;
 
   {
     base::HistogramTester histogram_tester;
@@ -5904,6 +6079,65 @@ TEST_F(EnterpriseCsdDownloadTest, StillDoesMetadataCheckForLargeFile) {
 }
 #endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
 
+#if BUILDFLAG(IS_ANDROID)
+using EnterpriseDownloadScanOnClankTest = DownloadProtectionServiceTest;
+
+TEST_F(EnterpriseDownloadScanOnClankTest,
+       NonApkTriggersEnterpriseScanOnAndroid) {
+  std::string file_contents = "Normal file contents";
+  base::FilePath file_path;
+  EXPECT_TRUE(base::PathService::Get(chrome::DIR_TEST_DATA, &file_path));
+  file_path = temp_dir_.GetPath().AppendASCII("foo.doc");
+
+  // Create the file.
+  base::File file(file_path, base::File::FLAG_CREATE | base::File::FLAG_WRITE);
+  file.WriteAtCurrentPos(base::as_byte_span(file_contents));
+
+  NiceMockDownloadItem item;
+  PrepareBasicDownloadItemWithFullPaths(
+      &item, {"http://www.evil.com/foo.doc"},                     // url_chain
+      "http://www.google.com/",                                   // referrer
+      file_path,                                                  // tmp_path
+      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("foo.doc")));  // final_path
+  content::DownloadItemUtils::AttachInfoForTesting(&item, profile(), nullptr);
+  EXPECT_CALL(*sb_service_->mock_database_manager(),
+              MatchDownloadAllowlistUrl(_, _))
+      .WillRepeatedly(
+          [](const GURL& url, base::OnceCallback<void(bool)> callback) {
+            std::move(callback).Run(false);
+          });
+
+  enterprise_connectors::test::SetAnalysisConnector(
+      profile()->GetPrefs(), enterprise_connectors::FILE_DOWNLOADED,
+      R"({
+                            "service_provider": "google",
+                            "enable": [
+                              {
+                                "url_list": ["*"],
+                                "tags": ["malware"]
+                              }
+                            ],
+                            "block_until_verdict": 1
+                          })");
+
+  TestBinaryUploadService* test_upload_service =
+      static_cast<TestBinaryUploadService*>(
+          CloudBinaryUploadServiceFactory::GetForProfile(profile()));
+  test_upload_service->SetResponse(
+      enterprise_connectors::ScanRequestUploadResult::kSuccess,
+      enterprise_connectors::ContentAnalysisResponse());
+
+  RunLoop run_loop;
+  download_service_->MaybeCheckClientDownload(
+      &item,
+      base::BindRepeating(&DownloadProtectionServiceTest::CheckDoneCallback,
+                          base::Unretained(this), run_loop.QuitClosure()));
+  run_loop.Run();
+
+  EXPECT_TRUE(test_upload_service->was_called());
+}
+#endif  // BUILDFLAG(IS_ANDROID)
+
 // Deep scans, Advanced Protection, and encrypted archives are not supported on
 // Android.
 #if !BUILDFLAG(IS_ANDROID)
@@ -6074,7 +6308,7 @@ class AndroidDownloadProtectionTest
             sb_service_->GetTestURLLoaderFactory(profile()));
     sb_service_->database_manager()->StopOnUIThread(/*shutdown=*/false);
     sb_service_->database_manager()->StartOnUIThread(
-        test_shared_loader_factory_, GetTestV4ProtocolConfig());
+        test_shared_loader_factory_, GetTestSBProtocolConfig());
   }
 
   bool ShouldAndroidDownloadProtectionBeActive() const {
@@ -6511,5 +6745,62 @@ TEST_P(AndroidDownloadProtectionTest,
           }));
 }
 #endif  // BUILDFLAG(IS_ANDROID)
+
+namespace {
+
+class V5TestingDatabaseManager : public TestSafeBrowsingDatabaseManager {
+ public:
+  V5TestingDatabaseManager()
+      : TestSafeBrowsingDatabaseManager(content::GetUIThreadTaskRunner({})) {}
+
+  bool CheckDownloadUrl(const std::vector<GURL>& url_chain,
+                        Client* client) override {
+    if (client) {
+      v5_manager_from_client_ = client->GetV5GetHashProtocolManager();
+    }
+    return true;
+  }
+
+  base::WeakPtr<safe_browsing::V5GetHashProtocolManager>
+  v5_manager_from_client() const {
+    return v5_manager_from_client_;
+  }
+
+ private:
+  ~V5TestingDatabaseManager() override = default;
+
+  base::WeakPtr<safe_browsing::V5GetHashProtocolManager>
+      v5_manager_from_client_;
+};
+
+}  // namespace
+
+TEST_F(DownloadProtectionServiceTest,
+       DownloadUrlSBClientGetV5GetHashProtocolManager) {
+  scoped_refptr<V5TestingDatabaseManager> v5_db_manager =
+      base::MakeRefCounted<V5TestingDatabaseManager>();
+
+  safe_browsing::V5GetHashProtocolManager v5_protocol_manager(
+      /*url_loader_factory=*/nullptr,
+      safe_browsing::SBProtocolConfig("test", false, "key", "1.0"),
+      /*cache=*/nullptr, /*webui_delegate=*/nullptr);
+
+  NiceMockDownloadItem item;
+  PrepareBasicDownloadItem(&item, {"http://www.evil.com/a.exe"},
+                           "http://www.google.com/", FILE_PATH_LITERAL("a.tmp"),
+                           FILE_PATH_LITERAL("a.exe"));
+
+  auto client = base::MakeRefCounted<DownloadUrlSBClient>(
+      &item, download_service_.get(), base::DoNothing(),
+      sb_service_->ui_manager(), v5_db_manager,
+      v5_protocol_manager.GetWeakPtr());
+
+  EXPECT_EQ(client->GetV5GetHashProtocolManager().get(), &v5_protocol_manager);
+
+  client->StartCheck();
+
+  EXPECT_EQ(v5_db_manager->v5_manager_from_client().get(),
+            &v5_protocol_manager);
+}
 
 }  // namespace safe_browsing

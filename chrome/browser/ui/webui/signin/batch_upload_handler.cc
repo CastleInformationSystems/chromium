@@ -9,28 +9,31 @@
 #include <variant>
 
 #include "base/strings/to_string.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/webui/signin/batch_upload/batch_upload.mojom.h"
 #include "chrome/browser/ui/webui/signin/signin_utils.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/signin/public/identity_manager/account_info.h"
 #include "components/sync/base/data_type.h"
-#include "components/sync/base/features.h"
 #include "components/sync/service/local_data_description.h"
 #include "net/base/url_util.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/ui_base_features.h"
 #include "url/gurl.h"
 #include "url/url_constants.h"
 
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
 #include "chrome/browser/device_reauth/chrome_device_authenticator_factory.h"
 #include "components/device_reauth/device_authenticator.h"
+#include "components/tabs/public/tab_interface.h"
 #endif
 
 namespace {
 
 constexpr char kFolderIconUrl[] =
     "chrome://resources/images/icon_folder_open.svg";
+constexpr char kFolderOldIconUrl[] =
+    "chrome://resources/images/icon_folder_open_old.svg";
 
 // The subtitle of the dialog depends on which type of data is shown and the
 // number of different types.
@@ -47,44 +50,6 @@ std::string ComputeBatchUploadSubtitle(syncer::DataType first_type,
                                        size_t first_type_item_count,
                                        size_t number_of_types,
                                        size_t total_item_count) {
-  // Duplication of the code below (with different strings) to simplify cleanup
-  // later.
-  // This section should be remoevd when cleaning up
-  // `syncer::kReplaceSyncPromosWithSignInPromos`.
-  if (!base::FeatureList::IsEnabled(
-          syncer::kReplaceSyncPromosWithSignInPromos)) {
-    // Check for the "hero" type availability.
-    if (first_type == syncer::DataType::PASSWORDS) {
-      if (number_of_types > 1) {
-        // Returns "passwords + other items" combo string.
-        return l10n_util::GetPluralStringFUTF8(
-            IDS_BATCH_UPLOAD_SUBTITLE_DESCRIPTION_PASSWORDS_COMBO,
-            first_type_item_count);
-      }
-      // Returns the passwords only string.
-      return l10n_util::GetPluralStringFUTF8(
-          IDS_BATCH_UPLOAD_SUBTITLE_DESCRIPTION_PASSWORDS,
-          first_type_item_count);
-    }
-
-    if (first_type == syncer::DataType::BOOKMARKS) {
-      if (number_of_types > 1) {
-        // Returns "bookmarks + other items" combo string.
-        return l10n_util::GetPluralStringFUTF8(
-            IDS_BATCH_UPLOAD_SUBTITLE_DESCRIPTION_BOOKMARKS_COMBO,
-            first_type_item_count);
-      }
-      // Returns the bookmarks only string.
-      return l10n_util::GetPluralStringFUTF8(
-          IDS_BATCH_UPLOAD_SUBTITLE_DESCRIPTION_BOOKMARKS,
-          first_type_item_count);
-    }
-
-    // Returns the generic items string.
-    return l10n_util::GetPluralStringFUTF8(
-        IDS_BATCH_UPLOAD_SUBTITLE_DESCRIPTION_ITEMS, total_item_count);
-  }
-
   // Check for the "hero" type availability.
   if (first_type == syncer::DataType::PASSWORDS) {
     if (number_of_types > 1) {
@@ -148,7 +113,8 @@ GURL ComputeIconUrl(const syncer::LocalDataItemModel::Icon& icon) {
   }
 
   if (std::holds_alternative<syncer::LocalDataItemModel::FolderIcon>(icon)) {
-    return GURL(kFolderIconUrl);
+    return GURL(features::IsWebUIRoundedIconsEnabled() ? kFolderIconUrl
+                                                       : kFolderOldIconUrl);
   }
 
   NOTREACHED() << "Unsupported icon type, index: " << icon.index();
@@ -160,7 +126,7 @@ BatchUploadHandler::BatchUploadHandler(
     mojo::PendingReceiver<batch_upload::mojom::PageHandler> receiver,
     mojo::PendingRemote<batch_upload::mojom::Page> page,
     const AccountInfo& account_info,
-    Browser* browser,
+    BrowserWindowInterface* browser,
     std::vector<syncer::LocalDataDescription> local_data_description_list,
     base::RepeatingCallback<void(int)> update_view_height_callback,
     base::RepeatingCallback<void(bool)> allow_web_view_input_callback,
@@ -236,9 +202,9 @@ void BatchUploadHandler::SaveToAccount(
         device_reauth::DeviceAuthSource::kSettingsBatchUpload);
 
     device_authenticator_ = ChromeDeviceAuthenticatorFactory::GetForProfile(
-        browser_->profile(),
-        browser_->tab_strip_model()
-            ->GetActiveWebContents()
+        browser_->GetProfile(),
+        browser_->GetActiveTabInterface()
+            ->GetContents()
             ->GetTopLevelNativeWindow(),
         params);
 
@@ -280,7 +246,7 @@ BatchUploadHandler::ConstructMojoBatchUploadData(
 
   batch_upload::mojom::BatchUploadAccountInfoPtr account_info_mojo =
       batch_upload::mojom::BatchUploadAccountInfo::New();
-  account_info_mojo->email = account_info.email;
+  account_info_mojo->email = account_info.GetEmail();
   account_info_mojo->data_picture_url =
       signin::GetAccountPictureUrl(account_info);
 

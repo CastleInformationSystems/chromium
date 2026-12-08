@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 
+#include "base/memory/sanitized_object.h"
 #include "base/time/time.h"
 #include "base/unguessable_token.h"
 #include "components/lens/contextual_input.h"
@@ -21,6 +22,7 @@ enum class MimeType;
 
 namespace contextual_search {
 
+// LINT.IfChange(ContextUploadStatus)
 // Upload status of a file.
 // GENERATED_JAVA_ENUM_PACKAGE: org.chromium.components.contextual_search
 enum class ContextUploadStatus {
@@ -42,9 +44,27 @@ enum class ContextUploadStatus {
   kProcessingSuggestSignalsReady = 7,
   // File is being replaced.
   kUploadReplaced = 8,
-};
 
+  // Add new enumerators above this line.
+  // This must always be the last valid enum.
+  kMaxValue = kUploadReplaced,
+};
+// LINT.ThenChange(
+//   //components/omnibox/composebox/composebox_query.mojom:ContextUploadStatus,
+//   //tools/metrics/histograms/metadata/omnibox/enums.xml:ContextUploadStatus
+// )
+
+// Returns true if the upload status is considered terminal.
+bool IsTerminalContextStatus(ContextUploadStatus status);
+
+// Returns true if the context upload status is valid to include in the
+// multimodal request.
+bool IsValidContextUploadStatusForMultimodalRequest(
+    ContextUploadStatus upload_status);
+
+// LINT.IfChange(ContextUploadErrorType)
 // For upload error notifications and metrics.
+// GENERATED_JAVA_ENUM_PACKAGE: org.chromium.components.contextual_search
 enum class ContextUploadErrorType {
   // Unknown.
   kUnknown = 0,
@@ -60,10 +80,53 @@ enum class ContextUploadErrorType {
   kAborted = 5,
   // Image processing error.
   kImageProcessingError = 6,
+  // Browser processing error: File is too large.
+  kBrowserProcessingFileTooLargeError = 7,
+  // Browser processing error: File is empty.
+  kBrowserProcessingFileEmptyError = 8,
+  // Browser processing error: Maximum number of files exceeded.
+  kBrowserProcessingMaxFilesExceededError = 9,
+  // Browser processing error: Unsupported file type.
+  kBrowserProcessingUnsupportedFileTypeError = 10,
+  // Browser processing error: File upload not allowed.
+  kBrowserProcessingFileUploadNotAllowedError = 11,
+  // Browser processing error: Maximum number of images exceeded.
+  kBrowserProcessingMaxImagesExceededError = 12,
+  // Browser processing error: Maximum number of PDFs exceeded.
+  kBrowserProcessingMaxPdfsExceededError = 13,
+
+  // Add new enumerators above this line.
+  // This must always be the last valid enum.
+  kMaxValue = kBrowserProcessingMaxPdfsExceededError,
 };
+// LINT.ThenChange(
+//   //components/omnibox/composebox/composebox_query.mojom:ContextUploadErrorType,
+//   //tools/metrics/histograms/metadata/omnibox/enums.xml:ContextUploadErrorType
+// )
+
+// LINT.IfChange(ContextualTasksRemovedContextReason)
+// Reasons why an active tab or context was removed from a session or
+// composebox. Recorded in the `ContextualTasks.RemovedContext.Reason`
+// histogram.
+//
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+enum class ContextualTasksRemovedContextReason {
+  kUserDeselected = 0,
+  kBrowserTabClosed = 1,
+  kBrowserTabNavigated = 2,
+  kSmartTabSharingDisabled = 3,
+  kMaxValue = kSmartTabSharingDisabled,
+};
+// LINT.ThenChange(
+//   //tools/metrics/histograms/metadata/contextual_tasks/enums.xml:ContextualTasksRemovedContextReason
+// )
 
 // Struct containing file information for a file upload.
 struct FileInfo {
+  // TODO(crbug.com/497396516): after fixing the issue, remove this macro.
+  SANITIZED_OBJECT();
+
  public:
   FileInfo();
   FileInfo(const FileInfo& other);
@@ -113,6 +176,10 @@ struct FileInfo {
   // The request ID for this request. Updated by the context
   // controller when the file upload is started.
   std::optional<lens::LensOverlayRequestId> request_id;
+
+  // The request ID for the viewport image associated with this request, if
+  // separate viewport request IDs are enabled.
+  std::optional<lens::LensOverlayRequestId> viewport_request_id;
 
   // The raw response bodies from the upload requests.
   std::vector<std::string> response_bodies;

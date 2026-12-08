@@ -21,21 +21,6 @@ bool IsWithinEpsilon(float a, float b) {
   return std::abs(a - b) < std::numeric_limits<float>::epsilon();
 }
 
-class ColorFilterWrapper : public DarkModeColorFilter {
- public:
-  explicit ColorFilterWrapper(sk_sp<cc::ColorFilter> filter)
-      : filter_(std::move(filter)) {}
-
-  SkColor4f InvertColor(const SkColor4f& color) const override {
-    return filter_->FilterColor(color);
-  }
-
-  sk_sp<cc::ColorFilter> ToColorFilter() const override { return filter_; }
-
- private:
-  sk_sp<cc::ColorFilter> filter_;
-};
-
 class LABColorFilter : public DarkModeColorFilter {
  public:
   LABColorFilter() : transformer_(lab::DarkModeSRGBLABTransformer()) {
@@ -65,9 +50,9 @@ class LABColorFilter : public DarkModeColorFilter {
       return adjusted_color;
 
     SkColor4f best_color = adjusted_color;
-    constexpr int MaxLightness = 100;
+    constexpr int kMaxLightness = 100;
     int min_lightness = GetLabSkV3Data(adjusted_color).x;
-    for (int low = min_lightness, high = MaxLightness + 1; low < high;) {
+    for (int low = min_lightness, high = kMaxLightness + 1; low < high;) {
       const int lightness = (low + high) / 2;
       const SkColor4f color = AdjustColorByLightness(adjusted_color, lightness);
       const float contrast = color_utils::GetContrastRatio(color, background);
@@ -141,8 +126,7 @@ class LABColorFilter : public DarkModeColorFilter {
 
 }  // namespace
 
-std::unique_ptr<DarkModeColorFilter> DarkModeColorFilter::FromSettings(
-    const DarkModeSettings& settings) {
+std::unique_ptr<DarkModeColorFilter> DarkModeColorFilter::Create() {
   return std::make_unique<LABColorFilter>();
 }
 

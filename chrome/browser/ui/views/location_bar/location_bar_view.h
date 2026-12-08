@@ -23,8 +23,7 @@
 #include "chrome/browser/ui/page_action/page_action_icon_type.h"
 #include "chrome/browser/ui/views/location_bar/content_setting_image_view.h"
 #include "chrome/browser/ui/views/location_bar/location_icon_view.h"
-#include "chrome/browser/ui/views/location_bar/merchant_trust_chip_button_controller.h"
-#include "chrome/browser/ui/views/page_action/page_action_icon_view.h"
+#include "chrome/browser/ui/views/omnibox/omnibox_popup_presenter_delegate.h"
 #include "chrome/browser/ui/views/permissions/chip/chip_controller.h"
 #include "chrome/browser/ui/views/permissions/chip/permission_dashboard_controller.h"
 #include "components/permissions/permission_prompt.h"
@@ -53,20 +52,18 @@
 #include "services/device/public/cpp/geolocation/geolocation_system_permission_manager.h"
 #endif  // BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
 
+class BrowserWindowInterface;
 class CommandUpdater;
 class ContentSettingBubbleModelDelegate;
-class IntentChipButton;
 class OmniboxController;
 class OmniboxContextMenu;
 enum class OmniboxPart;
 class OmniboxPopupAimPresenter;
 class OmniboxPopupFileSelector;
+class OmniboxPopupPresenterBase;
 class OmniboxPopupUI;
 class OmniboxPopupView;
 class OmniboxViewViews;
-class OmniboxChipButton;
-class PageActionIconController;
-class PageActionIconContainerView;
 class PermissionDashboardView;
 class Profile;
 class SelectedKeywordView;
@@ -106,7 +103,7 @@ class LocationBarView
 #if BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
       public device::GeolocationSystemPermissionManager::PermissionObserver,
 #endif  // BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
-      public PageActionIconView::Delegate {
+      public OmniboxPopupPresenterDelegate {
   METADATA_HEADER(LocationBarView, views::View)
 
  public:
@@ -126,7 +123,7 @@ class LocationBarView
     virtual ~Delegate() = default;
   };
 
-  LocationBarView(Browser* browser,
+  LocationBarView(BrowserWindowInterface* browser,
                   Profile* profile,
                   CommandUpdater* command_updater,
                   Delegate* delegate,
@@ -137,27 +134,25 @@ class LocationBarView
 
   // Returns the location bar border radius in DIPs.
   int GetBorderRadius() const;
+  static int ComputeBorderRadius(gfx::Size size);
 
   // Initializes the LocationBarView.
   void Init();
 
-  bool in_popup_state_transition() const { return in_popup_state_transition_; }
+  bool in_popup_state_transition() const override;
 
   // Returns a background that paints an (optionally stroked) rounded rect with
   // the given color.
-  std::unique_ptr<views::Background> CreateRoundRectBackground(
+  static std::unique_ptr<views::Background> CreateRoundRectBackground(
       SkColor background_color,
       SkColor stroke_color,
+      gfx::Size size,
       SkBlendMode blend_mode = SkBlendMode::kSrcOver,
       bool antialias = true,
-      bool should_border_scale = false) const;
+      bool should_border_scale = false);
 
   // Returns the delegate.
   Delegate* delegate() const { return delegate_; }
-
-  PageActionIconController* page_action_icon_controller() {
-    return page_action_icon_controller_;
-  }
 
   page_actions::PageActionContainerView* page_action_container() {
     return page_action_container_;
@@ -192,29 +187,29 @@ class LocationBarView
 
   const OmniboxController* GetOmniboxController() const;
 
-
-  // Controls the permission dashboard in the LocationBarView.
-  PermissionDashboardController* permission_dashboard_controller() {
-    return permission_dashboard_controller_.get();
+  PermissionDashboardView* permission_dashboard_view() {
+    return permission_dashboard_view_;
   }
-
-  IntentChipButton* intent_chip() { return intent_chip_; }
 
   // LocationBar:
   void FocusLocation(bool is_user_initiated,
                      bool clear_focus_if_failed) override;
   void Revert() override;
   OmniboxView* GetOmniboxView() override;
+  OmniboxPopupView* GetOmniboxPopupView() override;
+  OmniboxPopupPresenterDelegate* GetPresenterDelegate() override;
   OmniboxController* GetOmniboxController() override;
   bool ShouldCloseOmniboxPopup(ui::MouseEvent* event) override;
   ChipController* GetChipController() override;
+  PermissionDashboardController* GetPermissionDashboardController() override;
   void UpdateWithoutTabRestore() override;
   LocationBarModel* GetLocationBarModel() override;
   content::WebContents* GetWebContents() override;
   std::optional<bubble_anchor_util::AnchorConfiguration> GetChipAnchor()
       override;
   ui::TrackedElement* GetAnchorOrNull() override;
-  Browser* GetBrowser() override;
+  BrowserWindowInterface* GetBrowser() override;
+  Profile* GetProfile() override;
 
   // True if this instance has been initialized by calling Init, which can only
   // be called when the receiving instance is attached to a view container.
@@ -222,8 +217,11 @@ class LocationBarView
   bool IsVisible() const override;
   bool IsDrawn() const override;
   bool IsFullscreen() const override;
+  bool IsMouseHovered() const override;
+  bool IsFocusWithin() const override;
   void InvalidateLayout() override;
   gfx::Rect Bounds() const override;
+  gfx::Rect BoundsInScreen() const override;
   gfx::Size MinimumSize() const override;
   gfx::Size PreferredSize() const override;
   void Update(content::WebContents* contents) override;
@@ -262,6 +260,15 @@ class LocationBarView
   void OnPermissionManagerShuttingDown() override;
 #endif  // BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
 
+  // OmniboxPopupPresenterDelegate:
+  views::Widget* GetLocationBarWidget() override;
+  OmniboxPopupFileSelector* GetOmniboxPopupFileSelector() const override;
+  OmniboxPopupAimPresenter* GetOmniboxPopupAimPresenter() const override;
+  void OnPopupFirstVisuallyNonEmptyPaint() override;
+  void OnPopupWebUIContentsReleased() override;
+  views::View* GetLocationBarFocusRestoreView() override;
+  bool is_full_webui_omnibox() const override;
+
   static bool IsVirtualKeyboardVisible(views::Widget* widget);
 
   // Returns the height available for user-entered text in the location bar.
@@ -271,11 +278,20 @@ class LocationBarView
   static int GetAvailableDecorationTextHeight();
 
   void OnOmniboxFocused();
+  void OpenOmniboxPopup(bool query_zps = true);
   void OnOmniboxBlurred();
+  // Returns true if Full WebUI Omnibox is enabled and ready to handle focus.
+  bool IsFullWebUiOmniboxReady() const;
+  // Returns whether the toolbar containing this location bar is visible.
+  bool is_toolbar_visible() const { return is_toolbar_visible_; }
 
   // Called when omnibox view receives mouse notifications relevant to hover.
   // |is_hovering| should be true when mouse is in omnibox; false when exited.
   void OnOmniboxHovered(bool is_hovering);
+
+  // LocationBar:
+  void SetPermissionPromptShowing(bool showing) override;
+  void UpdateFocusBehavior(bool toolbar_visible) override;
 
   // `browser_` returned here may be nullptr. There are two known cases.
   //
@@ -285,8 +301,7 @@ class LocationBarView
   //
   // 2. presentation_receiver_window_view is the other known case. However,
   // presentation_receiver_window_view is about to be sunsetted in a year or so.
-  Browser* browser() { return browser_; }
-  Profile* profile() { return profile_; }
+  BrowserWindowInterface* browser() { return browser_; }
 
   // LocationIconView::Delegate:
   const LocationBarModel* GetLocationBarModel() const override;
@@ -306,17 +321,13 @@ class LocationBarView
 
   SkColor GetBackgroundColorForTesting() const { return background_color_; }
 
-  OmniboxPopupView* GetOmniboxPopupViewForTesting() {
-    return omnibox_popup_view_.get();
-  }
+  // Returns the presenter that shows the omnibox popup's WebUI in a widget, or
+  // null if the popup isn't shown by one (e.g. a native popup, or the WebUI
+  // omnibox hosted in the location bar).
+  // TODO(crbug.com/585197660): Remove; tests should use the popup host.
+  OmniboxPopupPresenterBase* GetOmniboxPopupPresenterForTesting();
 
-  OmniboxPopupFileSelector* GetOmniboxPopupFileSelector() const {
-    return omnibox_popup_file_selector_.get();
-  }
-
-  OmniboxPopupAimPresenter* GetOmniboxPopupAimPresenter() const {
-    return omnibox_popup_aim_presenter_.get();
-  }
+  OmniboxPopupUI* GetOmniboxPopupUI();
 
  private:
   FRIEND_TEST_ALL_PREFIXES(SecurityIndicatorTest, CheckIndicatorText);
@@ -328,6 +339,8 @@ class LocationBarView
                            AddContextButtonVisibilityAndClick);
   FRIEND_TEST_ALL_PREFIXES(LocationBarViewAddContextButtonBrowserTest,
                            PrefChangesAddContextButtonVisibility);
+  FRIEND_TEST_ALL_PREFIXES(FullWebUIOmniboxInteractiveTest,
+                           NativeFocusHandoffKeepsDraftAndSelection);
   using ContentSettingViews =
       std::vector<raw_ptr<ContentSettingImageView, VectorExperimental>>;
 
@@ -350,17 +363,18 @@ class LocationBarView
   // Updates the background on a theme change, or dropdown state change.
   void RefreshBackground();
 
-  // Updates the visibility state of the Content Blocked icons to reflect what
-  // is actually blocked on the current page. Returns true if the visibility
-  // of at least one of the views in |content_setting_views_| changed.
+  // Updates the visibility state of the content setting icons to reflect what
+  // is blocked or actively in use on the current page. Returns true if the
+  // visibility of at least one of the views in `content_setting_views_`
+  // changed.
   bool RefreshContentSettingViews();
 
   // Updates the visibility state of the PageActionIconViews to reflect what
   // actions are available on the current page.
   void RefreshPageActionIconViews();
 
-  // Updates the visibility state of the AIM page action icon view.
-  void RefreshAiModePageActionIconView();
+  // Updates the visibility state of the AIM page action.
+  void RefreshAiModePageAction();
 
   // Updates PageActionContainerView's action controller to the active tab's
   // controller. At the same time, the page actions visibility will be set based
@@ -382,6 +396,32 @@ class LocationBarView
   // `ime_inline_autocomplete_view_`, and `omnibox_additional_text_view_`.
   void SetOmniboxAdjacentText(views::Label* label, std::u16string_view text);
 
+  // Called when the Full WebUI popup handler has connected and is ready
+  // to process input and display suggestions.
+  void OnFullWebUiOmniboxReady();
+
+  // Blurs the Full WebUI omnibox when a tab drag starts in this window and
+  // refocuses it when the drag ends, as `TabDragController` does for the Views
+  // omnibox.
+  void OnTabDraggingStatusChanged(bool is_dragging);
+
+  // Refocuses the Full WebUI omnibox after a tab drag if `web_contents`, whose
+  // omnibox was focused when the drag started, is active in this window again.
+  void RestoreFocusAfterTabDrag(
+      base::WeakPtr<content::WebContents> web_contents);
+
+  // Forwards focus to the WebUI omnibox. Like `OmniboxViewViews::SetFocus()`,
+  // this selects all when `select_all` is true or the omnibox didn't already
+  // have focus.
+  void ForwardFocusToWebUI(bool query_zps, bool select_all, bool show_full_url);
+
+  // Creates `omnibox_popup_aim_presenter_` if it doesn't exist yet and the
+  // profile is eligible for the AI Mode popup. Returns whether it exists.
+  bool CreateOmniboxPopupAimPresenterIfEligible();
+
+  // Retries creating the AI Mode popup presenter until it succeeds.
+  void OnAimEligibilityChanged();
+
   // Called when the popup state changes (classic, AIM, or none).
   void OnPopupStateChanged(OmniboxPopupState old_state,
                            OmniboxPopupState new_state);
@@ -397,22 +437,30 @@ class LocationBarView
   //  reliable.
   void ClearInPopupStateTransition();
 
+  // Once the location bar is drawn again, reopens the Full WebUI popup closed
+  // in `VisibilityChanged()` if the edit model still has a draft.
+  void RestoreOmniboxStateIfDrawn();
+
   // LocationBar:
   void FocusSearch() override;
-  void UpdateFocusBehavior(bool toolbar_visible) override;
   void UpdateContentSettingsIcons() override;
   void SaveStateToContents(content::WebContents* contents) override;
   LocationBarTesting* GetLocationBarForTesting() override;
   void OnChanged() override;
+  void AnnounceAlert(const std::u16string& announcement) override;
+  bool CanAnnounceAlert() const override;
 
   // LocationBarTesting:
   bool TestContentSettingImagePressed(size_t index) override;
   bool IsContentSettingBubbleShowing(size_t index) override;
+  views::Widget* GetContentSettingBubbleWidget(size_t index) override;
+  bool IsContentSettingImageVisible(size_t index) override;
 
   // views::View:
   void OnBoundsChanged(const gfx::Rect& previous_bounds) override;
   bool GetNeedsNotificationWhenVisibleBoundsChange() const override;
   void OnVisibleBoundsChanged() override;
+  void VisibilityChanged(views::View* starting_from, bool is_visible) override;
   void OnFocus() override;
   void OnPaintBorder(gfx::Canvas* canvas) override;
   // LocationBarView directs mouse button events from
@@ -435,22 +483,15 @@ class LocationBarView
                            const gfx::Point& press_pt,
                            const gfx::Point& p) override;
 
-  // PageActionIconView::Delegate:
-  content::WebContents* GetWebContentsForPageActionIconView() override;
-  bool ShouldHidePageActionIcons() const override;
-  bool ShouldHidePageActionIcon(
-      const PageActionIconView* icon_view) const override;
-  bool ShouldHidePageActionIconForContext(
-      const PageActionIconView* icon_view,
-      metrics::OmniboxEventProto::PageClassification page_context) const;
+  bool ShouldUsePopupOpenAppearance() const;
+
+  bool ShouldHidePageActionIcons() const;
 
   struct PageActionInfo {
     // Is the AIM page action the right-most visible page action?
     bool is_aim_last_visible_page_action = false;
-    // How many migrated page actions are shown?
-    size_t num_migrated_page_actions_shown = 0;
-    // How many legacy (non-migrated) page actions are shown?
-    size_t num_legacy_page_actions_shown = 0;
+    // How many page actions are shown?
+    size_t num_page_actions_shown = 0;
   };
   PageActionInfo GetPageActionInfo() const;
 
@@ -459,6 +500,8 @@ class LocationBarView
   void AnimationEnded(const gfx::Animation* animation) override;
   void AnimationCanceled(const gfx::Animation* animation) override;
   void OnChildViewRemoved(View* observed_view, View* child) override;
+
+  void OnChangedImpl(bool suppress_animations);
 
   void OnTouchUiChanged();
 
@@ -485,7 +528,7 @@ class LocationBarView
   bool GetPopupMode() const;
 
   // Returns the `PageActionController` for the currently active tab, or nullptr
-  // if there is no valid active tab or the tab is in the process of being
+  // if there is no valid active tab or its `PageActionController` has been
   // destroyed.
   page_actions::PageActionController* GetPageActionController();
 
@@ -498,8 +541,6 @@ class LocationBarView
   // Whether the Omnibox context menu contains at least one menu item that can
   // be shown to the user.
   bool HasAllowedInputs();
-
-  OmniboxPopupUI* GetOmniboxPopupUI();
 
   content::WebContents* GetWrappedWebContents();
 
@@ -524,7 +565,7 @@ class LocationBarView
   // The Browser this LocationBarView is in.  Note that at least
   // SimpleWebViewDialog uses a LocationBarView outside any browser
   // window, so this may be NULL.
-  const raw_ptr<Browser> browser_;
+  const raw_ptr<BrowserWindowInterface> browser_;
 
   // May be nullptr in tests.
   const raw_ptr<Profile> profile_;
@@ -538,28 +579,26 @@ class LocationBarView
 
   // The view holding the regular results popup.
   std::unique_ptr<OmniboxPopupView> omnibox_popup_view_;
-  // The presenter controlling the showing of the AI mode popup.
+  // Non-owning pointer to the presenter owned by `omnibox_popup_view_`, if any.
+  // Declared after `omnibox_popup_view_` so it is destroyed first in reverse
+  // member order.
+  // TODO(crbug.com/585197660): Remove with
+  // GetOmniboxPopupPresenterForTesting().
+  raw_ptr<OmniboxPopupPresenterBase> omnibox_popup_presenter_ = nullptr;
+  // The presenter controlling the showing of the AI mode popup. Null until the
+  // profile is eligible for it.
   std::unique_ptr<OmniboxPopupAimPresenter> omnibox_popup_aim_presenter_;
+  // Set while waiting for the profile to become eligible for the AI mode popup.
+  base::CallbackListSubscription aim_eligibility_subscription_;
 
   base::CallbackListSubscription popup_state_changed_subscription_;
 
   // Our delegate.
   raw_ptr<Delegate> delegate_;
 
-  // A controller for a view that contains a chip button which is used for
-  // permission information and requests.
-  std::unique_ptr<ChipController> chip_controller_ = nullptr;
-
   std::unique_ptr<PermissionDashboardController>
       permission_dashboard_controller_;
   raw_ptr<PermissionDashboardView> permission_dashboard_view_;
-
-  // A merchant trust omnibox chip button.
-  raw_ptr<OmniboxChipButton> merchant_trust_chip_;
-
-  // A controller for a merchant chip button view.
-  std::unique_ptr<MerchantTrustChipButtonController>
-      merchant_trust_chip_controller_;
 
   // An icon to the left of the edit field: the HTTPS lock, blank page icon,
   // search icon, EV HTTPS bubble, etc.
@@ -585,22 +624,20 @@ class LocationBarView
   // Shown if the user has selected a keyword.
   raw_ptr<SelectedKeywordView> selected_keyword_view_ = nullptr;
 
-  raw_ptr<IntentChipButton> intent_chip_ = nullptr;
 
   // The content setting views.
   ContentSettingViews content_setting_views_;
 
-  // The controller for page action icons.
-  raw_ptr<PageActionIconController> page_action_icon_controller_ = nullptr;
-
   // The container for page action icons.
-  raw_ptr<PageActionIconContainerView> page_action_icon_container_ = nullptr;
   raw_ptr<page_actions::PageActionContainerView> page_action_container_ =
       nullptr;
 
   // An [x] that appears in touch mode (when the OSK is visible) and allows the
   // user to clear all text.
   raw_ptr<views::ImageButton> clear_all_button_ = nullptr;
+
+  // A label to show the AI Mode hint text.
+  raw_ptr<views::Label> ai_mode_hint_label_ = nullptr;
 
   // Animation to change whole location bar background color on hover.
   gfx::SlideAnimation hover_animation_{this};
@@ -609,7 +646,19 @@ class LocationBarView
   // window). This value also controls whether the location bar is read-only.
   const bool is_popup_mode_;
 
+  // Whether this location bar hosts a Full WebUI Omnibox. Determined at
+  // construction from the window type and the feature state, and fixed for the
+  // lifetime of the location bar.
+  // NOTE: This says nothing about whether the WebUI omnibox is ready to handle
+  // input; the WebUI popup handler connects asynchronously. Use
+  // `IsFullWebUiOmniboxReady()` for that.
+  const bool is_full_webui_omnibox_;
+
   bool is_initialized_ = false;
+
+  // True while `Update()` is updating the omnibox view, used to suppress
+  // intermediate `OnChanged()` calls before the final `OnChangedImpl()` call.
+  bool in_update_ = false;
 
   SkColor background_color_ = gfx::kPlaceholderColor;
 
@@ -634,8 +683,22 @@ class LocationBarView
   // TODO(crbug.com/40251974): Remove this once state manager is proven
   //  reliable.
   bool in_popup_state_transition_ = false;
+  // True while routing Views focus to `LocationBarView` so
+  // `LocationBarView::OnFocus()` skips its default WebUI focus forwarding and
+  // leaves it to the caller's `ForwardFocusToWebUI()` call.
+  bool moving_focus_to_webui_ = false;
+  // Caches the latest toolbar visibility state for re-evaluating focus
+  // behavior.
+  bool is_toolbar_visible_ = true;
 
   void OnMiddleClickPaste(base::TimeTicks event_timestamp, std::u16string text);
+
+  // The active tab when a tab drag started in this window, if the Full WebUI
+  // omnibox was focused then.  Only populated when `FullWebUIOmnibox` is
+  // enabled.
+  base::WeakPtr<content::WebContents> tab_drag_focused_web_contents_;
+
+  base::CallbackListSubscription tab_dragging_status_subscription_;
 
   base::WeakPtrFactory<LocationBarView> weak_factory_{this};
 };

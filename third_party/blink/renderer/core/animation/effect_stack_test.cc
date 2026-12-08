@@ -10,6 +10,7 @@
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_cssnumericvalue_double.h"
 #include "third_party/blink/renderer/core/animation/animation_clock.h"
 #include "third_party/blink/renderer/core/animation/animation_test_helpers.h"
+#include "third_party/blink/renderer/core/animation/document_animations.h"
 #include "third_party/blink/renderer/core/animation/document_timeline.h"
 #include "third_party/blink/renderer/core/animation/element_animations.h"
 #include "third_party/blink/renderer/core/animation/interpolable_length.h"
@@ -20,6 +21,7 @@
 #include "third_party/blink/renderer/core/css/css_numeric_literal_value.h"
 #include "third_party/blink/renderer/core/css/css_to_length_conversion_data.h"
 #include "third_party/blink/renderer/core/css/properties/longhands.h"
+#include "third_party/blink/renderer/core/execution_context/agent.h"
 #include "third_party/blink/renderer/core/execution_context/security_context.h"
 #include "third_party/blink/renderer/core/html/html_element.h"
 #include "third_party/blink/renderer/core/testing/page_test_base.h"
@@ -51,7 +53,12 @@ class AnimationEffectStackTest : public PageTestBase {
   void UpdateTimeline(base::TimeDelta time) {
     GetDocument().GetAnimationClock().UpdateTime(
         GetDocument().Timeline().CalculateZeroTime() + time);
-    timeline->ServiceAnimations(kTimingUpdateForAnimationFrame);
+    // Run full animation timing update, which includes removing replaced
+    // animations.
+    GetDocument()
+        .GetDocumentAnimations()
+        .UpdateAnimationTimingForAnimationFrame();
+    SimulateMicrotask();
   }
 
   size_t SampledEffectCount() {
@@ -121,6 +128,10 @@ class AnimationEffectStackTest : public PageTestBase {
         ->Value(CSSToLengthConversionData(/*element=*/nullptr));
   }
 
+  void SimulateMicrotask() {
+    GetDocument().GetAgent().event_loop()->PerformMicrotaskCheckpoint();
+  }
+
   Persistent<DocumentTimeline> timeline;
   Persistent<Element> element;
 };
@@ -184,6 +195,38 @@ TEST_F(AnimationEffectStackTest, ClearedEffectsRemoved) {
       &element->GetElementAnimations()->GetEffectStack(), nullptr, nullptr,
       KeyframeEffect::kDefaultPriority);
   EXPECT_EQ(0u, result.size());
+}
+
+TEST_F(AnimationEffectStackTest, PartialEffectStackCutoff) {
+  Play(MakeKeyframeEffect(MakeEffectModel(CSSPropertyID::kFontSize, "1px")), 0);
+  KeyframeEffect* cutoff =
+      MakeKeyframeEffect(MakeEffectModel(CSSPropertyID::kFontSize, "2px"));
+  Play(cutoff, 0);
+  Play(MakeKeyframeEffect(MakeEffectModel(CSSPropertyID::kFontSize, "3px")), 0);
+
+  ActiveInterpolationsMap result = EffectStack::ActiveInterpolations(
+      &element->GetElementAnimations()->GetEffectStack(), nullptr, nullptr,
+      KeyframeEffect::kDefaultPriority, cutoff);
+  EXPECT_EQ(1u, result.size());
+  EXPECT_EQ(GetFontSizeValue(result), 2);
+}
+
+TEST_F(AnimationEffectStackTest, PartialEffectStackCutoffNotInEffect) {
+  Play(MakeKeyframeEffect(MakeEffectModel(CSSPropertyID::kFontSize, "1px")), 0);
+  KeyframeEffect* cutoff =
+      MakeKeyframeEffect(MakeEffectModel(CSSPropertyID::kFontSize, "2px"));
+  Animation* cutoff_animation = Play(cutoff, 0);
+  Play(MakeKeyframeEffect(MakeEffectModel(CSSPropertyID::kFontSize, "3px")), 0);
+
+  // Canceling the animation removes its effect from the effect stack. Effects
+  // with a higher composite order than the cutoff must still be excluded.
+  cutoff_animation->cancel();
+  ActiveInterpolationsMap result = EffectStack::ActiveInterpolations(
+      &element->GetElementAnimations()->GetEffectStack(), nullptr, nullptr,
+      KeyframeEffect::kDefaultPriority, cutoff);
+  EXPECT_EQ(2u, SampledEffectCount());
+  EXPECT_EQ(1u, result.size());
+  EXPECT_EQ(GetFontSizeValue(result), 1);
 }
 
 TEST_F(AnimationEffectStackTest, ForwardsFillDiscarding) {
@@ -333,6 +376,39 @@ TEST_F(AnimationEffectStackTest, AffectedPropertiesTransitionPriority) {
       effect_stack.AffectedProperties(KeyframeEffect::kTransitionPriority);
   ASSERT_EQ(1u, set.size());
   EXPECT_TRUE(set.Contains(PropertyHandle(GetCSSPropertyColor())));
+}
+
+TEST_F(AnimationEffectStackTest,
+       ForwardsFillDiscardingOutOfOrderSampledEffects) {
+  Animation* anim1 = Animation::Create(
+      MakeKeyframeEffect(MakeEffectModel(CSSPropertyID::kFontSize, "1px")),
+      timeline, ASSERT_NO_EXCEPTION);
+  Animation* anim2 = Animation::Create(
+      MakeKeyframeEffect(MakeEffectModel(CSSPropertyID::kFontSize, "2px")),
+      timeline, ASSERT_NO_EXCEPTION);
+  // Sample anim2 before anim1 so that sampled_effects_ initially has anim2
+  // (higher composite order) before anim1 (lower composite order).
+  anim2->setStartTime(MakeGarbageCollected<V8CSSNumberish>(0),
+                      ASSERT_NO_EXCEPTION);
+  anim2->Update(kTimingUpdateOnDemand);
+  anim1->setStartTime(MakeGarbageCollected<V8CSSNumberish>(0),
+                      ASSERT_NO_EXCEPTION);
+  anim1->Update(kTimingUpdateOnDemand);
+  GetDocument().GetPendingAnimations().Update(nullptr);
+
+  using ActiveInterpolationsMapHolder =
+      DisallowNewWrapper<ActiveInterpolationsMap>;
+  Persistent<ActiveInterpolationsMapHolder> interpolations =
+      MakeGarbageCollected<ActiveInterpolationsMapHolder>();
+
+  UpdateTimeline(base::Seconds(15));
+  ThreadState::Current()->CollectAllGarbageForTesting();
+  interpolations->Value() = EffectStack::ActiveInterpolations(
+      &element->GetElementAnimations()->GetEffectStack(), nullptr, nullptr,
+      KeyframeEffect::kDefaultPriority);
+  EXPECT_EQ(1u, interpolations->Value().size());
+  EXPECT_EQ(GetFontSizeValue(interpolations->Value()), 2);
+  EXPECT_EQ(1u, SampledEffectCount());
 }
 
 }  // namespace blink

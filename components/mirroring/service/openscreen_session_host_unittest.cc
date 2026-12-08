@@ -4,6 +4,7 @@
 
 #include "components/mirroring/service/openscreen_session_host.h"
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -13,12 +14,14 @@
 
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/run_loop.h"
+#include "base/test/scoped_command_line.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
 #include "base/values.h"
-#include "components/mirroring/service/fake_network_service.h"
+#include "components/mirroring/service/fake_socket_factory.h"
 #include "components/mirroring/service/fake_video_capture_host.h"
 #include "components/mirroring/service/mirror_settings.h"
 #include "components/mirroring/service/mirroring_features.h"
@@ -28,7 +31,11 @@
 #include "media/cast/cast_config.h"
 #include "media/cast/common/openscreen_conversion_helpers.h"
 #include "media/cast/encoding/encoding_support.h"
+#include "media/cast/sender/audio_sender.h"
+#include "media/cast/sender/video_sender.h"
+#include "media/cast/test/openscreen_test_helpers.h"
 #include "media/cast/test/utility/default_config.h"
+#include "media/media_buildflags.h"
 #include "media/video/video_decode_accelerator.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
@@ -48,6 +55,7 @@
 #include "third_party/openscreen/src/cast/streaming/ssrc.h"
 
 using media::cast::FrameSenderConfig;
+using media::cast::MockSender;
 using media::mojom::RemotingSinkMetadata;
 using media::mojom::RemotingSinkMetadataPtr;
 using media::mojom::RemotingStartFailReason;
@@ -153,6 +161,26 @@ openscreen::cast::SenderStats ConstructDefaultSenderStats() {
       .video_histograms = openscreen::cast::SenderStats::HistogramsList()};
 }
 
+class FakeVideoSender : public media::cast::VideoSender {
+ public:
+  FakeVideoSender() = default;
+  ~FakeVideoSender() override = default;
+
+  int GetFramesDropped() const override { return frames_dropped_; }
+  void set_frames_dropped(int count) { frames_dropped_ = count; }
+
+ private:
+  int frames_dropped_ = 0;
+};
+
+// Returns the expected usable bandwidth before any estimate is available. This
+// depends on the configured maximum video bitrate, so tests use it instead of a
+// hard-coded value.
+uint32_t GetInitialBandwidth() {
+  return std::min<uint32_t>(kDefaultBitrate,
+                            MirrorSettings::GetMaxVideoBitrate());
+}
+
 }  // namespace
 
 class OpenscreenSessionHostTest : public mojom::ResourceProvider,
@@ -165,6 +193,10 @@ class OpenscreenSessionHostTest : public mojom::ResourceProvider,
   OpenscreenSessionHostTest(const OpenscreenSessionHostTest&) = delete;
   OpenscreenSessionHostTest& operator=(const OpenscreenSessionHostTest&) =
       delete;
+
+  void SetUp() override {
+    media::cast::encoding_support::ClearHardwareCodecDenyListForTesting();
+  }
 
   void TearDown() override {
     media::cast::encoding_support::ClearHardwareCodecDenyListForTesting();
@@ -182,6 +214,7 @@ class OpenscreenSessionHostTest : public mojom::ResourceProvider,
     if (session_host_) {
       DeleteSessionHost();
     }
+    media::cast::encoding_support::ClearHardwareCodecDenyListForTesting();
   }
 
  protected:
@@ -203,7 +236,7 @@ class OpenscreenSessionHostTest : public mojom::ResourceProvider,
   MOCK_METHOD(void, OnRemotingStateChanged, (bool is_remoting));
 
   MOCK_METHOD(void, OnGetVideoCaptureHost, ());
-  MOCK_METHOD(void, OnGetNetworkContext, ());
+  MOCK_METHOD(void, OnGetSocketFactory, ());
   MOCK_METHOD(void, OnCreateAudioStream, ());
   MOCK_METHOD(void, OnConnectToRemotingSource, ());
 
@@ -245,6 +278,9 @@ class OpenscreenSessionHostTest : public mojom::ResourceProvider,
     }
 
     OnOutboundMessage(parsed_message.value().type);
+    if (run_loop_quit_closure_) {
+      std::move(run_loop_quit_closure_).Run();
+    }
   }
 
   // mojom::ResourceProvider overrides.
@@ -260,11 +296,11 @@ class OpenscreenSessionHostTest : public mojom::ResourceProvider,
       mojo::PendingReceiver<media::mojom::VideoEncoderMetricsProvider> receiver)
       override {}
 
-  void GetNetworkContext(
-      mojo::PendingReceiver<network::mojom::NetworkContext> receiver) override {
-    network_context_ =
-        std::make_unique<NiceMock<MockNetworkContext>>(std::move(receiver));
-    OnGetNetworkContext();
+  void GetSocketFactory(
+      mojo::PendingReceiver<network::mojom::SocketFactory> receiver) override {
+    socket_factory_ =
+        std::make_unique<NiceMock<MockSocketFactory>>(std::move(receiver));
+    OnGetSocketFactory();
   }
 
   void CreateAudioStream(
@@ -354,7 +390,7 @@ class OpenscreenSessionHostTest : public mojom::ResourceProvider,
     outbound_channel_receiver_.Bind(
         outbound_channel_remote.InitWithNewPipeAndPassReceiver());
     // Expect to send OFFER message when session is created.
-    EXPECT_CALL(*this, OnGetNetworkContext());
+    EXPECT_CALL(*this, OnGetSocketFactory());
     EXPECT_CALL(*this, OnError(_)).Times(0);
     EXPECT_CALL(*this, OnOutboundMessage(SenderMessage::Type::kOffer));
     EXPECT_CALL(*this, OnInitialized());
@@ -412,6 +448,10 @@ class OpenscreenSessionHostTest : public mojom::ResourceProvider,
 
   void StopSession() {
     if (video_host_) {
+      // All sessions with a host should be marked as secure.
+      EXPECT_TRUE(video_host_->GetVideoCaptureParams().is_secure);
+
+      // All sessions with a host should notify it that we are stopped.
       EXPECT_CALL(*video_host_, OnStopped());
     }
     EXPECT_CALL(*this, DidStop());
@@ -433,12 +473,12 @@ class OpenscreenSessionHostTest : public mojom::ResourceProvider,
     ASSERT_EQ(cast_mode_, "mirroring");
     ASSERT_TRUE(video_host_);
     // Expect to send out some UDP packets.
-    EXPECT_CALL(*network_context_->udp_socket(), OnSendTo()).Times(AtLeast(1));
+    EXPECT_CALL(*socket_factory_->udp_socket(), OnSendTo()).Times(AtLeast(1));
     EXPECT_CALL(*video_host_, ReleaseBuffer(_, _, _));
     // Send one video frame to the consumer.
     video_host_->SendOneFrame(gfx::Size(64, 32), base::TimeTicks::Now());
     task_environment_.RunUntilIdle();
-    Mock::VerifyAndClear(network_context_.get());
+    Mock::VerifyAndClear(socket_factory_.get());
     Mock::VerifyAndClear(video_host_.get());
   }
 
@@ -468,6 +508,12 @@ class OpenscreenSessionHostTest : public mojom::ResourceProvider,
     Mock::VerifyAndClear(&remoting_source_);
   }
 
+  void SignalNoStreamSelected() {
+    session_host_->OnError(
+        session_host_->session_.get(),
+        openscreen::Error(openscreen::Error::Code::kNoStreamSelected));
+  }
+
   void SendRemotingCapabilities() {
     static const openscreen::cast::RemotingCapabilities capabilities{
         {openscreen::cast::AudioCapability::kBaselineSet,
@@ -490,8 +536,23 @@ class OpenscreenSessionHostTest : public mojom::ResourceProvider,
   }
 
   void SendRemotingNotSupported() {
-    // Remoting not being supported should NOT surface an error.
-    EXPECT_CALL(*this, OnError(_)).Times(0);
+    if (cast_mode_ == "mirroring") {
+      // Remoting not being supported during mirroring should NOT surface an
+      // error.
+      EXPECT_CALL(*this, OnError(_)).Times(0);
+    } else {
+      EXPECT_CALL(*this, DidStop()).Times(0);
+      EXPECT_CALL(*this, OnError(_)).Times(0);
+      EXPECT_CALL(*this, LogErrorMessage(_));
+      // Expect to send OFFER message to fallback on mirroring.
+      EXPECT_CALL(*this, OnOutboundMessage(SenderMessage::Type::kOffer));
+      EXPECT_CALL(*this, OnRemotingStateChanged(false));
+      // The start of remoting is expected to fail.
+      EXPECT_CALL(
+          remoting_source_,
+          OnStartFailed(RemotingStartFailReason::INVALID_ANSWER_MESSAGE));
+      EXPECT_CALL(remoting_source_, OnSinkGone()).Times(AtLeast(1));
+    }
 
     session_host_->OnError(
         session_host_->session_.get(),
@@ -499,6 +560,10 @@ class OpenscreenSessionHostTest : public mojom::ResourceProvider,
                           "this receiver does not support remoting"));
 
     task_environment_.RunUntilIdle();
+    if (cast_mode_ != "mirroring") {
+      cast_mode_ = "mirroring";
+      Mock::VerifyAndClear(&remoting_source_);
+    }
     Mock::VerifyAndClear(this);
   }
 
@@ -661,9 +726,49 @@ class OpenscreenSessionHostTest : public mojom::ResourceProvider,
 
   OpenscreenSessionHost& session_host() { return *session_host_; }
 
+  bool IsRefreshTimerRunning() const {
+    return session_host_->refresh_timer_.IsRunning();
+  }
+
+  bool IsExpectingRefreshFrame() const {
+    return session_host_->expecting_a_refresh_frame_;
+  }
+
+  void FireRefreshTimer() { session_host_->OnRefreshTimerFired(); }
+
+  void SetVideoSender(std::unique_ptr<media::cast::VideoSender> video_sender) {
+    session_host_->video_sender_ = std::move(video_sender);
+  }
+
+  void PushGpuFactoryContextLost(const media::cast::FrameSenderConfig& config) {
+    session_host_->OnGpuFactoryContextLost(config);
+  }
+
+  uint32_t GetVideoNetworkBandwidth() const {
+    return session_host_->GetVideoNetworkBandwidth();
+  }
+
+  base::TimeDelta GetAudioTargetPlayoutDelay() const {
+    return session_host_->audio_sender_
+               ? session_host_->audio_sender_->GetTargetPlayoutDelay()
+               : base::TimeDelta();
+  }
+
+  void UpdateBandwidthEstimate(int bandwidth_estimate) {
+    session_host_->UpdateBandwidthEstimate(bandwidth_estimate);
+  }
+
+  void InsertVideoFrame(scoped_refptr<media::VideoFrame> video_frame) {
+    session_host_->InsertVideoFrame(std::move(video_frame));
+  }
+
   const openscreen::cast::SenderMessage& last_sent_offer() const {
     EXPECT_TRUE(last_sent_offer_);
     return *last_sent_offer_;
+  }
+
+  void set_run_loop_quit_closure(base::OnceClosure closure) {
+    run_loop_quit_closure_ = std::move(closure);
   }
 
   base::test::TaskEnvironment& task_environment() { return task_environment_; }
@@ -708,12 +813,30 @@ class OpenscreenSessionHostTest : public mojom::ResourceProvider,
         }));
   }
 
+  void AssertCodecWasNotOffered(media::VideoCodec codec) {
+    const auto& offer = std::get<Offer>(last_sent_offer().body);
+    ASSERT_FALSE(std::any_of(
+        offer.video_streams.begin(), offer.video_streams.end(),
+        [codec](const VideoStream& stream) {
+          return stream.codec == media::cast::ToOpenscreenVideoCodec(codec);
+        }));
+
+    ASSERT_FALSE(std::any_of(
+        LastOfferedVideoConfigs().begin(), LastOfferedVideoConfigs().end(),
+        [codec](const media::cast::FrameSenderConfig& config) {
+          return config.video_codec() == codec;
+        }));
+  }
+
  protected:
   std::unique_ptr<FakeVideoCaptureHost> video_host_;
 
- private:
   base::test::TaskEnvironment task_environment_{
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
+  NiceMock<MockRemotingSource> remoting_source_;
+  std::unique_ptr<OpenscreenSessionHost> session_host_;
+
+ private:
   const net::IPEndPoint receiver_endpoint_ = GetFreeLocalPort();
   mojo::Receiver<mojom::ResourceProvider> resource_provider_receiver_{this};
   mojo::Receiver<mojom::SessionObserver> session_observer_receiver_{this};
@@ -722,18 +845,17 @@ class OpenscreenSessionHostTest : public mojom::ResourceProvider,
   SessionType session_type_ = SessionType::AUDIO_AND_VIDEO;
   bool is_remote_playback_ = false;
   mojo::Remote<media::mojom::Remoter> remoter_;
-  NiceMock<MockRemotingSource> remoting_source_;
   std::string cast_mode_;
   base::TimeDelta target_playout_delay_{kDefaultPlayoutDelay};
   bool force_letterboxing_{false};
 
-  std::unique_ptr<OpenscreenSessionHost> session_host_;
   base::OnceClosure session_host_deletion_cb_;
-  std::unique_ptr<MockNetworkContext> network_context_;
+  std::unique_ptr<MockSocketFactory> socket_factory_;
   std::unique_ptr<openscreen::cast::Answer> answer_;
 
   int next_receiver_ssrc_{35336};
   std::optional<openscreen::cast::SenderMessage> last_sent_offer_;
+  base::OnceClosure run_loop_quit_closure_;
 };
 
 TEST_F(OpenscreenSessionHostTest, AudioOnlyMirroring) {
@@ -829,7 +951,7 @@ TEST_F(OpenscreenSessionHostTest, ResumeVideoCapture) {
   PauseCapturingVideo();
 
   // Change the video capture parameters.
-  mirror_settings()->SetResolutionConstraints(1280, 720);
+  mirror_settings()->SetMaxResolutionConstraints(gfx::Size(1280, 720));
 
   // Resume with different parameters.
   EXPECT_FALSE(TryResumeCapturingVideo());
@@ -882,6 +1004,31 @@ TEST_F(OpenscreenSessionHostTest, StartRemotingFailed) {
   StopSession();
 }
 
+TEST_F(OpenscreenSessionHostTest,
+       StartRemotingRejectedWithRemotingNotSupported) {
+  CreateSession(SessionType::AUDIO_AND_VIDEO);
+  StartSession();
+  SendRemotingCapabilities();
+  StartRemoting();
+  SendRemotingNotSupported();
+  GenerateAndReplyWithAnswer();
+  CaptureOneVideoFrame();
+  StopSession();
+}
+
+TEST_F(OpenscreenSessionHostTest, StopsSessionOnNonAnswerErrorDuringRemoting) {
+  CreateSession(SessionType::AUDIO_AND_VIDEO);
+  StartSession();
+  SendRemotingCapabilities();
+  StartRemoting();
+
+  EXPECT_CALL(*this, DidStop());
+  EXPECT_CALL(*this, OnError(SessionError::ENCODING_ERROR));
+  EXPECT_CALL(*this, LogErrorMessage(_));
+  PushFatalAudioCaptureError();
+  task_environment_.RunUntilIdle();
+}
+
 TEST_F(OpenscreenSessionHostTest, SwitchSourceTabFromMirroring) {
   CreateSession(SessionType::AUDIO_AND_VIDEO);
   StartSession();
@@ -916,10 +1063,8 @@ TEST_F(OpenscreenSessionHostTest, ChangeTargetPlayoutDelay) {
   // Currently new delays are ignored due to the playout delay being bounded by
   // the minimum and maximum both being set to the default value.
   session_host().SetTargetPlayoutDelay(base::Milliseconds(300));
-  EXPECT_EQ(session_host().audio_stream_->GetTargetPlayoutDelay(),
-            kDefaultPlayoutDelay);
-  EXPECT_EQ(session_host().audio_stream_->GetTargetPlayoutDelay(),
-            kDefaultPlayoutDelay);
+  EXPECT_EQ(GetAudioTargetPlayoutDelay(), kDefaultPlayoutDelay);
+  EXPECT_EQ(GetAudioTargetPlayoutDelay(), kDefaultPlayoutDelay);
 
   StopSession();
 }
@@ -928,36 +1073,188 @@ TEST_F(OpenscreenSessionHostTest, UpdateBandwidthEstimate) {
   CreateSession(SessionType::VIDEO_ONLY);
   StartSession();
 
-  constexpr int kMinVideoBitrate = 393216;
-  constexpr int kMaxVideoBitrate = 1250000;
-  // Default bitrate should be twice the minimum.
-  EXPECT_EQ(786432, session_host().GetVideoNetworkBandwidth());
+  auto fake_video_sender = std::make_unique<FakeVideoSender>();
+  FakeVideoSender* fake_sender_ptr = fake_video_sender.get();
+  SetVideoSender(std::move(fake_video_sender));
 
-  // If the estimate is below the minimum, it should stay at the minimum.
-  session_host().forced_bandwidth_estimate_for_testing_ = 1000;
-  session_host().UpdateBandwidthEstimate();
-  EXPECT_EQ(kMinVideoBitrate, session_host().GetVideoNetworkBandwidth());
+  constexpr uint32_t kMinVideoBitrate = 393216;
+  constexpr int kTinyEstimate = 1000;
+  constexpr int kHugeEstimate = 100000000;
 
-  // It should gradually reach the max bandwidth estimate when raised.
-  session_host().forced_bandwidth_estimate_for_testing_ = 1000000;
-  session_host().UpdateBandwidthEstimate();
-  EXPECT_EQ(432537, session_host().GetVideoNetworkBandwidth());
+  const uint32_t initial_bandwidth = GetInitialBandwidth();
+  EXPECT_EQ(initial_bandwidth, GetVideoNetworkBandwidth());
 
-  session_host().UpdateBandwidthEstimate();
-  EXPECT_EQ(475790, session_host().GetVideoNetworkBandwidth());
-  for (int i = 0; i < 20; ++i) {
-    session_host().UpdateBandwidthEstimate();
+  // When frames are dropped, the bandwidth should back off multiplicatively
+  // toward the estimate, by at most 50% per update, instead of snapping to it.
+  fake_sender_ptr->set_frames_dropped(1);
+  UpdateBandwidthEstimate(kTinyEstimate);
+  EXPECT_EQ(initial_bandwidth / 2, GetVideoNetworkBandwidth());
+
+  fake_sender_ptr->set_frames_dropped(2);
+  UpdateBandwidthEstimate(kTinyEstimate);
+  EXPECT_EQ(initial_bandwidth / 4, GetVideoNetworkBandwidth());
+
+  // Without new frame drops, a low estimate should not reduce the bandwidth.
+  UpdateBandwidthEstimate(kTinyEstimate);
+  EXPECT_EQ(initial_bandwidth / 4, GetVideoNetworkBandwidth());
+
+  // Once congestion clears, the bandwidth should quickly recover to the level
+  // in use before the last backoff...
+  UpdateBandwidthEstimate(kHugeEstimate);
+  EXPECT_EQ(initial_bandwidth * 3 / 8, GetVideoNetworkBandwidth());
+  UpdateBandwidthEstimate(kHugeEstimate);
+  EXPECT_EQ(initial_bandwidth / 2, GetVideoNetworkBandwidth());
+
+  // ...and then increase conservatively.
+  const uint32_t after_conservative_increase = initial_bandwidth / 2 * 11 / 10;
+  UpdateBandwidthEstimate(kHugeEstimate);
+  EXPECT_EQ(after_conservative_increase, GetVideoNetworkBandwidth());
+
+  // A frame drop with a high estimate should still back off, by 15%.
+  fake_sender_ptr->set_frames_dropped(3);
+  UpdateBandwidthEstimate(kHugeEstimate);
+  const uint32_t after_15_percent_backoff =
+      after_conservative_increase * 85 / 100;
+  EXPECT_EQ(after_15_percent_backoff, GetVideoNetworkBandwidth());
+
+  // Increases are limited to 80% of the bandwidth estimate.
+  const uint32_t capped_usable = after_15_percent_backoff + 100000;
+  UpdateBandwidthEstimate(capped_usable * 5 / 4);
+  EXPECT_EQ(capped_usable, GetVideoNetworkBandwidth());
+
+  // Sustained frame drops should reduce the bandwidth down to the minimum.
+  for (int i = 0; i < 10; ++i) {
+    fake_sender_ptr->set_frames_dropped(4 + i);
+    UpdateBandwidthEstimate(kTinyEstimate);
   }
-  // The max should be 80% of `forced_bandwidth_estimate_for_testing_`.
-  EXPECT_EQ(800000, session_host().GetVideoNetworkBandwidth());
+  EXPECT_EQ(kMinVideoBitrate, GetVideoNetworkBandwidth());
 
-  // The video bitrate should stay saturated at the cap when reached.
-  session_host().forced_bandwidth_estimate_for_testing_ = kMaxVideoBitrate + 1;
-  for (int i = 0; i < 20; ++i) {
-    session_host().UpdateBandwidthEstimate();
-  }
-  // The max should be 80% of `kMaxVideoBitrate`.
-  EXPECT_EQ(1000000, session_host().GetVideoNetworkBandwidth());
+  StopSession();
+}
+
+TEST_F(OpenscreenSessionHostTest,
+       UpdateBandwidthEstimateUsesLegacyBehaviorWhenBackoffDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      features::kCastStreamingGradualBandwidthBackoff);
+  CreateSession(SessionType::VIDEO_ONLY);
+  StartSession();
+
+  auto fake_video_sender = std::make_unique<FakeVideoSender>();
+  FakeVideoSender* fake_sender_ptr = fake_video_sender.get();
+  SetVideoSender(std::move(fake_video_sender));
+
+  const uint32_t initial_bandwidth = GetInitialBandwidth();
+  EXPECT_EQ(initial_bandwidth, GetVideoNetworkBandwidth());
+
+  // Without frame drops, a low estimate should not reduce the bandwidth.
+  const int low_estimate = initial_bandwidth / 2;
+  UpdateBandwidthEstimate(low_estimate);
+  EXPECT_EQ(initial_bandwidth, GetVideoNetworkBandwidth());
+
+  // With frame drops, the bandwidth snaps straight down to 80% of the
+  // estimate, instead of backing off gradually.
+  fake_sender_ptr->set_frames_dropped(1);
+  UpdateBandwidthEstimate(low_estimate);
+  const uint32_t snapped_bandwidth = static_cast<uint32_t>(0.8 * low_estimate);
+  EXPECT_EQ(snapped_bandwidth, GetVideoNetworkBandwidth());
+
+  // Recovery is always conservative, with no fast recovery.
+  UpdateBandwidthEstimate(100000000);
+  EXPECT_EQ(static_cast<uint32_t>(snapped_bandwidth * 1.1),
+            GetVideoNetworkBandwidth());
+
+  StopSession();
+}
+
+TEST_F(OpenscreenSessionHostTest, PreservesBandwidthWhenNoFramesDropped) {
+  CreateSession(SessionType::VIDEO_ONLY);
+  StartSession();
+
+  auto fake_video_sender = std::make_unique<FakeVideoSender>();
+  SetVideoSender(std::move(fake_video_sender));
+
+  EXPECT_EQ(GetInitialBandwidth(), GetVideoNetworkBandwidth());
+
+  // Updating bandwidth estimate with a lower estimate but without frame drops
+  // should not reduce the available video bandwidth.
+  UpdateBandwidthEstimate(1000);
+  EXPECT_EQ(GetInitialBandwidth(), GetVideoNetworkBandwidth());
+
+  StopSession();
+}
+
+TEST_F(OpenscreenSessionHostTest,
+       UpdateBandwidthEstimateIgnoredWithoutVideoSender) {
+  CreateSession(SessionType::AUDIO_ONLY);
+  StartSession();
+
+  const uint32_t expected_bandwidth = GetVideoNetworkBandwidth();
+  UpdateBandwidthEstimate(1000);
+  EXPECT_EQ(expected_bandwidth, GetVideoNetworkBandwidth());
+
+  StopSession();
+}
+
+TEST_F(OpenscreenSessionHostTest,
+       InitialBandwidthUsesLegacyLimitWhenMaxBitrateDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(media::kCastStreamingMaxVideoBitrate);
+  CreateSession(SessionType::VIDEO_ONLY);
+  StartSession();
+
+  // The initial bandwidth must not exceed the legacy 5 Mbps maximum.
+  EXPECT_EQ(5000000u, GetVideoNetworkBandwidth());
+
+  StopSession();
+}
+
+TEST_F(OpenscreenSessionHostTest,
+       DoesNotCollapseBandwidthFromStaleFrameDropsBeforeStaticScreen) {
+  CreateSession(SessionType::VIDEO_ONLY);
+  StartSession();
+
+  auto fake_video_sender = std::make_unique<FakeVideoSender>();
+  FakeVideoSender* fake_sender_ptr = fake_video_sender.get();
+  SetVideoSender(std::move(fake_video_sender));
+
+  const uint32_t initial_bandwidth = GetInitialBandwidth();
+  EXPECT_EQ(initial_bandwidth, GetVideoNetworkBandwidth());
+
+  // A frame is dropped at session startup (when bandwidth_estimate <= 0) or
+  // while bandwidth is saturated at the initial bandwidth.
+  fake_sender_ptr->set_frames_dropped(1);
+  UpdateBandwidthEstimate(0);
+  EXPECT_EQ(initial_bandwidth, GetVideoNetworkBandwidth());
+
+  // A frame drop during active streaming backs off by 15% toward a high
+  // estimate.
+  fake_sender_ptr->set_frames_dropped(2);
+  UpdateBandwidthEstimate(initial_bandwidth / 4 * 5);
+  EXPECT_EQ(initial_bandwidth * 85 / 100, GetVideoNetworkBandwidth());
+
+  // Once congestion clears, it recovers.
+  UpdateBandwidthEstimate(initial_bandwidth / 4 * 5);
+  EXPECT_EQ(initial_bandwidth, GetVideoNetworkBandwidth());
+
+  // Later, the screen becomes static and the bandwidth estimate drops, but no
+  // new frames are dropped during the static period. Bandwidth must be
+  // preserved.
+  UpdateBandwidthEstimate(1000);
+  EXPECT_EQ(initial_bandwidth, GetVideoNetworkBandwidth());
+
+  StopSession();
+}
+
+TEST_F(OpenscreenSessionHostTest, InitialBandwidthIsCappedForHighMaxBitrate) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      media::kCastStreamingMaxVideoBitrate, {{"max_bitrate_mbps", "50"}});
+  CreateSession(SessionType::VIDEO_ONLY);
+  StartSession();
+
+  // Sessions start at no more than 10 Mbps even if the maximum is higher.
+  EXPECT_EQ(10000000u, GetVideoNetworkBandwidth());
 
   StopSession();
 }
@@ -969,6 +1266,29 @@ TEST_F(OpenscreenSessionHostTest, CanRequestRefresh) {
   session_host().RequestRefreshFrame();
 }
 
+TEST_F(OpenscreenSessionHostTest, RestartRefreshTimerOnInsertVideoFrame) {
+  CreateSession(SessionType::VIDEO_ONLY);
+  StartSession();
+  ASSERT_TRUE(IsRefreshTimerRunning());
+
+  // Simulate static screen timeout where two refresh timer intervals fire
+  // without receiving a frame, stopping the timer.
+  FireRefreshTimer();
+  EXPECT_TRUE(IsExpectingRefreshFrame());
+  FireRefreshTimer();
+  EXPECT_FALSE(IsRefreshTimerRunning());
+
+  // When motion resumes and a frame is inserted, the refresh timer must
+  // restart.
+  auto frame = media::VideoFrame::CreateBlackFrame(gfx::Size(640, 480));
+  frame->metadata().reference_time = base::TimeTicks::Now();
+  InsertVideoFrame(std::move(frame));
+  EXPECT_TRUE(IsRefreshTimerRunning());
+  EXPECT_FALSE(IsExpectingRefreshFrame());
+
+  StopSession();
+}
+
 TEST_F(OpenscreenSessionHostTest, Vp9CodecEnabledInOffer) {
   base::test::ScopedFeatureList feature_list(media::kCastStreamingVp9);
   CreateSession(SessionType::VIDEO_ONLY);
@@ -977,7 +1297,7 @@ TEST_F(OpenscreenSessionHostTest, Vp9CodecEnabledInOffer) {
 
 TEST_F(OpenscreenSessionHostTest, Av1CodecEnabledInOffer) {
 // Cast streaming of AV1 is desktop only.
-#if !BUILDFLAG(IS_ANDROID) && defined(ENABLE_LIBAOM)
+#if !BUILDFLAG(IS_ANDROID) && BUILDFLAG(ENABLE_LIBAOM)
   base::test::ScopedFeatureList feature_list(media::kCastStreamingAv1);
   CreateSession(SessionType::VIDEO_ONLY);
   AssertCodecWasOffered(media::VideoCodec::kAV1);
@@ -993,10 +1313,57 @@ TEST_F(OpenscreenSessionHostTest, ShouldEnableHardwareVp8EncodingIfSupported) {
           media::VideoEncodeAccelerator::SupportedProfile(
               media::VideoCodecProfile::VP8PROFILE_ANY,
               gfx::Size{1920, 1080})});
+  base::RunLoop run_loop;
+  set_run_loop_quit_closure(run_loop.QuitClosure());
   NegotiateMirroring();
-  task_environment().RunUntilIdle();
+  run_loop.Run();
 
   AssertCodecWasOffered(media::VideoCodec::kVP8, true);
+}
+
+TEST_F(OpenscreenSessionHostTest, ShouldEnableHardwareAv1EncodingIfSupported) {
+  base::test::ScopedFeatureList feature_list(media::kCastStreamingAv1);
+  CreateSession(SessionType::VIDEO_ONLY);
+
+  // Mock the profiles to enable AV1 hardware encode.
+  SetSupportedProfiles(
+      std::vector<media::VideoEncodeAccelerator::SupportedProfile>{
+          media::VideoEncodeAccelerator::SupportedProfile(
+              media::VideoCodecProfile::AV1PROFILE_PROFILE_MAIN,
+              gfx::Size{1920, 1080})});
+  base::RunLoop run_loop;
+  set_run_loop_quit_closure(run_loop.QuitClosure());
+  NegotiateMirroring();
+  run_loop.Run();
+
+  AssertCodecWasOffered(media::VideoCodec::kAV1, true);
+}
+
+TEST_F(OpenscreenSessionHostTest,
+       ShouldDisableHardwareAv1EncodingIfSwitchPresent) {
+  base::test::ScopedFeatureList feature_list(media::kCastStreamingAv1);
+  base::test::ScopedCommandLine scoped_command_line;
+  scoped_command_line.GetProcessCommandLine()->AppendSwitch(
+      switches::kCastStreamingForceDisableHardwareAv1);
+  CreateSession(SessionType::VIDEO_ONLY);
+
+  // Mock the profiles to enable AV1 hardware encode.
+  SetSupportedProfiles(
+      std::vector<media::VideoEncodeAccelerator::SupportedProfile>{
+          media::VideoEncodeAccelerator::SupportedProfile(
+              media::VideoCodecProfile::AV1PROFILE_PROFILE_MAIN,
+              gfx::Size{1920, 1080})});
+  base::RunLoop run_loop;
+  set_run_loop_quit_closure(run_loop.QuitClosure());
+  NegotiateMirroring();
+  run_loop.Run();
+
+#if BUILDFLAG(ENABLE_LIBAOM)
+  // We should have offered AV1 with hardware DISABLED because of the switch.
+  AssertCodecWasOffered(media::VideoCodec::kAV1, false);
+#else
+  AssertCodecWasNotOffered(media::VideoCodec::kAV1);
+#endif
 }
 
 TEST_F(OpenscreenSessionHostTest,
@@ -1027,8 +1394,45 @@ TEST_F(OpenscreenSessionHostTest,
   AssertCodecWasOffered(media::VideoCodec::kVP8, false);
 }
 
+TEST_F(OpenscreenSessionHostTest,
+       ShouldDisableHardwareEncodingIfGpuContextLost) {
+  CreateSession(SessionType::VIDEO_ONLY);
+
+  // Mock the profiles to enable VP9 hardware encode.
+  SetSupportedProfiles(
+      std::vector<media::VideoEncodeAccelerator::SupportedProfile>{
+          media::VideoEncodeAccelerator::SupportedProfile(
+              media::VideoCodecProfile::VP9PROFILE_PROFILE0,
+              gfx::Size{1920, 1080})});
+  base::RunLoop run_loop;
+  set_run_loop_quit_closure(run_loop.QuitClosure());
+  NegotiateMirroring();
+  run_loop.Run();
+
+  // We should have offered VP9 with hardware ENABLED.
+  AssertCodecWasOffered(media::VideoCodec::kVP9, true);
+
+  // GPU context lost occurs.
+  FrameSenderConfig config;
+  config.use_hardware_encoder = true;
+  config.video_codec_params =
+      media::cast::VideoCodecParams{media::VideoCodec::kVP9};
+
+  base::RunLoop renegotiate_loop;
+  set_run_loop_quit_closure(renegotiate_loop.QuitClosure());
+  PushGpuFactoryContextLost(config);
+  renegotiate_loop.Run();
+
+  // This should have forced a renegotiation with hardware DISABLED.
+  AssertCodecWasOffered(media::VideoCodec::kVP9, false);
+}
+
 TEST_F(OpenscreenSessionHostTest, ShouldEnableHardwareH264EncodingIfSupported) {
-#if !BUILDFLAG(IS_WIN)
+#if BUILDFLAG(IS_WIN)
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kCastStreamingWinHardwareH264);
+#endif
+
   CreateSession(SessionType::VIDEO_ONLY);
 
   SetSupportedProfiles(
@@ -1036,11 +1440,50 @@ TEST_F(OpenscreenSessionHostTest, ShouldEnableHardwareH264EncodingIfSupported) {
           media::VideoEncodeAccelerator::SupportedProfile(
               media::VideoCodecProfile::H264PROFILE_MIN,
               gfx::Size{1920, 1080})});
+  base::RunLoop run_loop;
+  set_run_loop_quit_closure(run_loop.QuitClosure());
   NegotiateMirroring();
-  task_environment().RunUntilIdle();
+  run_loop.Run();
 
   AssertCodecWasOffered(media::VideoCodec::kH264, true);
-#endif
+}
+
+TEST_F(OpenscreenSessionHostTest, ShouldEnableHardwareHevcEncodingIfSupported) {
+  base::test::ScopedFeatureList feature_list(media::kCastStreamingHardwareHevc);
+  CreateSession(SessionType::VIDEO_ONLY);
+
+  SetSupportedProfiles(
+      std::vector<media::VideoEncodeAccelerator::SupportedProfile>{
+          media::VideoEncodeAccelerator::SupportedProfile(
+              media::VideoCodecProfile::HEVCPROFILE_MAIN,
+              gfx::Size{1920, 1080})});
+  base::RunLoop run_loop;
+  set_run_loop_quit_closure(run_loop.QuitClosure());
+  NegotiateMirroring();
+  run_loop.Run();
+
+  AssertCodecWasOffered(media::VideoCodec::kHEVC, true);
+}
+
+TEST_F(OpenscreenSessionHostTest,
+       ShouldDisableHardwareHevcEncodingIfSwitchPresent) {
+  base::test::ScopedFeatureList feature_list(media::kCastStreamingHardwareHevc);
+  base::test::ScopedCommandLine scoped_command_line;
+  scoped_command_line.GetProcessCommandLine()->AppendSwitch(
+      switches::kCastStreamingForceDisableHardwareHevc);
+  CreateSession(SessionType::VIDEO_ONLY);
+
+  SetSupportedProfiles(
+      std::vector<media::VideoEncodeAccelerator::SupportedProfile>{
+          media::VideoEncodeAccelerator::SupportedProfile(
+              media::VideoCodecProfile::HEVCPROFILE_MAIN,
+              gfx::Size{1920, 1080})});
+  base::RunLoop run_loop;
+  set_run_loop_quit_closure(run_loop.QuitClosure());
+  NegotiateMirroring();
+  run_loop.Run();
+
+  AssertCodecWasNotOffered(media::VideoCodec::kHEVC);
 }
 
 TEST_F(OpenscreenSessionHostTest, GetStatsDefault) {
@@ -1053,6 +1496,256 @@ TEST_F(OpenscreenSessionHostTest, GetStatsEnabled) {
                 /* rtcp_reporting */ true);
   session_host().SetSenderStatsForTest(ConstructDefaultSenderStats());
   EXPECT_FALSE(session_host().GetMirroringStats().empty());
+}
+
+TEST_F(OpenscreenSessionHostTest, TwoStageNegotiationFallback) {
+  // 1. Force enable VP9, H264 for this test.
+  std::vector<base::test::FeatureRef> features = {
+      media::kCastStreamingVp9,
+      mirroring::features::kCastStreamingOfferHardwareFirst};
+#if BUILDFLAG(IS_WIN)
+  features.push_back(media::kCastStreamingWinHardwareH264);
+#endif
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures(features, {});
+
+  // 2. Create the session. (Triggers initial asynchronous offer with no HW
+  // profiles).
+  CreateSession(SessionType::VIDEO_ONLY);
+
+  // 3. Now set HW profiles to enable HW H264.
+  SetSupportedProfiles(
+      std::vector<media::VideoEncodeAccelerator::SupportedProfile>{
+          media::VideoEncodeAccelerator::SupportedProfile(
+              media::VideoCodecProfile::H264PROFILE_MIN,
+              gfx::Size{1920, 1080})});
+
+  // 4. Manually trigger "Stage 1" negotiation with HW H264 active.
+  EXPECT_CALL(*this, OnOutboundMessage(SenderMessage::Type::kOffer));
+  NegotiateMirroring();
+  task_environment().RunUntilIdle();
+
+  // Verify Stage 1 only offered HW H264 (no SW VP9).
+  AssertCodecWasOffered(media::VideoCodec::kH264, true);
+  const auto& offer1 = std::get<Offer>(last_sent_offer().body);
+  ASSERT_FALSE(std::any_of(
+      offer1.video_streams.begin(), offer1.video_streams.end(),
+      [](const VideoStream& stream) {
+        return stream.codec ==
+               media::cast::ToOpenscreenVideoCodec(media::VideoCodec::kVP9);
+      }));
+
+  // 5. Expect a second OFFER when we trigger the fallback (Stage 2).
+  EXPECT_CALL(*this, OnOutboundMessage(SenderMessage::Type::kOffer));
+
+  // 6. Trigger the kNoStreamSelected error (receiver rejected H264).
+  SignalNoStreamSelected();
+  task_environment().RunUntilIdle();
+
+  // 7. Verify that Stage 2 OFFER now contains VP9 SW.
+  AssertCodecWasOffered(media::VideoCodec::kVP9, false);
+}
+
+TEST_F(OpenscreenSessionHostTest, SingleStageOfferOffersAllSupportedCodecs) {
+  // 1. Force enable VP9, H264 for this test.
+  std::vector<base::test::FeatureRef> features = {
+      media::kCastStreamingVp9,
+  };
+#if BUILDFLAG(IS_WIN)
+  features.push_back(media::kCastStreamingWinHardwareH264);
+#endif
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures(
+      features, {mirroring::features::kCastStreamingOfferHardwareFirst});
+
+  // 2. Create the session. (Triggers initial asynchronous offer with no HW
+  // profiles).
+  CreateSession(SessionType::VIDEO_ONLY);
+
+  // 3. Now set HW profiles to enable HW H264.
+  SetSupportedProfiles(
+      std::vector<media::VideoEncodeAccelerator::SupportedProfile>{
+          media::VideoEncodeAccelerator::SupportedProfile(
+              media::VideoCodecProfile::H264PROFILE_MIN,
+              gfx::Size{1920, 1080})});
+
+  // 4. Manually trigger "Stage 1" negotiation with HW H264 active.
+  EXPECT_CALL(*this, OnOutboundMessage(SenderMessage::Type::kOffer));
+  NegotiateMirroring();
+  task_environment().RunUntilIdle();
+
+  // Verify Stage 1 only offered HW H264 and software VP9;
+  AssertCodecWasOffered(media::VideoCodec::kH264, true);
+  AssertCodecWasOffered(media::VideoCodec::kVP9, false);
+}
+
+TEST_F(OpenscreenSessionHostTest,
+       CreateRemotingDataStreamSenderReturnsNullBeforeRemoting) {
+  CreateSession(SessionType::AUDIO_AND_VIDEO);
+  StartSession();
+
+  // Before remoting starts, remoting_stream_data_ is null so
+  // CreateRemotingDataStreamSender should return nullptr.
+  mojo::ScopedDataPipeProducerHandle producer;
+  mojo::ScopedDataPipeConsumerHandle consumer;
+  ASSERT_EQ(MOJO_RESULT_OK, mojo::CreateDataPipe(1000, producer, consumer));
+  mojo::PendingRemote<media::mojom::RemotingDataStreamSender> pending_sender;
+  auto result = session_host().CreateRemotingDataStreamSender(
+      /*is_audio=*/true, std::move(consumer),
+      pending_sender.InitWithNewPipeAndPassReceiver(), base::DoNothing());
+  EXPECT_FALSE(result);
+
+  StopSession();
+}
+
+TEST_F(OpenscreenSessionHostTest,
+       CreateRemotingDataStreamSenderSucceedsDuringRemoting) {
+  CreateSession(SessionType::AUDIO_AND_VIDEO);
+  StartSession();
+  SendRemotingCapabilities();
+  StartRemoting();
+  RemotingStarted();
+
+  // After remoting has started and negotiation completed,
+  // CreateRemotingDataStreamSender should return a valid sender.
+  mojo::ScopedDataPipeProducerHandle audio_producer;
+  mojo::ScopedDataPipeConsumerHandle audio_consumer;
+  ASSERT_EQ(MOJO_RESULT_OK,
+            mojo::CreateDataPipe(1000, audio_producer, audio_consumer));
+  mojo::PendingRemote<media::mojom::RemotingDataStreamSender>
+      audio_pending_sender;
+  auto audio_result = session_host().CreateRemotingDataStreamSender(
+      /*is_audio=*/true, std::move(audio_consumer),
+      audio_pending_sender.InitWithNewPipeAndPassReceiver(), base::DoNothing());
+  EXPECT_TRUE(audio_result);
+
+  mojo::ScopedDataPipeProducerHandle video_producer;
+  mojo::ScopedDataPipeConsumerHandle video_consumer;
+  ASSERT_EQ(MOJO_RESULT_OK,
+            mojo::CreateDataPipe(1000, video_producer, video_consumer));
+  mojo::PendingRemote<media::mojom::RemotingDataStreamSender>
+      video_pending_sender;
+  auto video_result = session_host().CreateRemotingDataStreamSender(
+      /*is_audio=*/false, std::move(video_consumer),
+      video_pending_sender.InitWithNewPipeAndPassReceiver(), base::DoNothing());
+  EXPECT_TRUE(video_result);
+
+  // RemotingSender objects must be destroyed before StopSession(), since Open
+  // Screen requires all Senders to be destroyed before the SenderSession.
+  audio_result.reset();
+  video_result.reset();
+
+  StopSession();
+}
+
+TEST_F(OpenscreenSessionHostTest,
+       CreateRemotingDataStreamSenderReturnsNullAfterSenderConsumed) {
+  CreateSession(SessionType::AUDIO_AND_VIDEO);
+  StartSession();
+  SendRemotingCapabilities();
+  StartRemoting();
+  RemotingStarted();
+
+  // First call should succeed and move the sender out.
+  mojo::ScopedDataPipeProducerHandle producer1;
+  mojo::ScopedDataPipeConsumerHandle consumer1;
+  ASSERT_EQ(MOJO_RESULT_OK, mojo::CreateDataPipe(1000, producer1, consumer1));
+  mojo::PendingRemote<media::mojom::RemotingDataStreamSender> pending1;
+  auto result1 = session_host().CreateRemotingDataStreamSender(
+      /*is_audio=*/true, std::move(consumer1),
+      pending1.InitWithNewPipeAndPassReceiver(), base::DoNothing());
+  EXPECT_TRUE(result1);
+
+  // Second call for the same stream should return nullptr since the sender
+  // was already moved.
+  mojo::ScopedDataPipeProducerHandle producer2;
+  mojo::ScopedDataPipeConsumerHandle consumer2;
+  ASSERT_EQ(MOJO_RESULT_OK, mojo::CreateDataPipe(1000, producer2, consumer2));
+  mojo::PendingRemote<media::mojom::RemotingDataStreamSender> pending2;
+  auto result2 = session_host().CreateRemotingDataStreamSender(
+      /*is_audio=*/true, std::move(consumer2),
+      pending2.InitWithNewPipeAndPassReceiver(), base::DoNothing());
+  EXPECT_FALSE(result2);
+
+  // RemotingSender must be destroyed before StopSession().
+  result1.reset();
+
+  StopSession();
+}
+
+TEST_F(OpenscreenSessionHostTest, CodecParameterInOffer) {
+  CreateSession(SessionType::VIDEO_ONLY);
+
+#if BUILDFLAG(IS_WIN)
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kCastStreamingWinHardwareH264);
+#endif
+
+  SetSupportedProfiles(
+      std::vector<media::VideoEncodeAccelerator::SupportedProfile>{
+          media::VideoEncodeAccelerator::SupportedProfile(
+              media::VideoCodecProfile::H264PROFILE_HIGH,
+              gfx::Size{1920, 1080})});
+
+  base::RunLoop run_loop;
+  EXPECT_CALL(*this, OnOutboundMessage(SenderMessage::Type::kOffer))
+      .WillOnce(InvokeWithoutArgs(&run_loop, &base::RunLoop::Quit));
+
+  NegotiateMirroring();
+  run_loop.Run();
+
+  const auto& offer = std::get<Offer>(last_sent_offer().body);
+  ASSERT_FALSE(offer.video_streams.empty());
+
+  bool found_h264 = false;
+  for (const auto& stream : offer.video_streams) {
+    if (stream.codec == openscreen::cast::VideoCodec::kH264) {
+#if BUILDFLAG(IS_MAC)
+      if (base::FeatureList::IsEnabled(media::kCastMacForceBaselineProfile)) {
+        EXPECT_EQ(stream.stream.codec_parameter, "avc1.420028");
+      } else {
+        EXPECT_EQ(stream.stream.codec_parameter, "avc1.4d0028");
+      }
+#else
+      EXPECT_EQ(stream.stream.codec_parameter, "avc1.4d0028");
+#endif
+      found_h264 = true;
+    } else if (stream.codec == openscreen::cast::VideoCodec::kVp9) {
+      EXPECT_EQ(stream.stream.codec_parameter, "vp09.00.40.08");
+    }
+  }
+  EXPECT_TRUE(found_h264);
+  StopSession();
+}
+
+TEST_F(OpenscreenSessionHostTest, RemotingNegotiationMismatchedCodec) {
+  CreateSession(SessionType::AUDIO_AND_VIDEO);
+  StartSession();
+  SendRemotingCapabilities();
+  StartRemoting();
+
+  // At this point, last_offered_audio_config_ and last_offered_video_configs_
+  // contain configs with kUnknown codecs.
+
+  // Simulate negotiation completion with specific codecs (e.g., Opus and VP8).
+  openscreen::cast::SessionConfig config(
+      1, 2, 48000, 2, std::chrono::milliseconds(400), {}, {});
+
+  openscreen::cast::SenderSession::ConfiguredSenders senders;
+  senders.audio_sender = std::make_unique<MockSender>(config);
+  senders.audio_config.codec = openscreen::cast::AudioCodec::kOpus;
+  senders.video_sender = std::make_unique<MockSender>(config);
+  senders.video_config.codec = openscreen::cast::VideoCodec::kVp8;
+
+  // During Media Remoting, it is expected and normal for the negotiated codec
+  // to differ from the offered `kUnknown` codec. This should not crash!
+  EXPECT_CALL(remoting_source_, OnStarted());
+  session_host_->OnNegotiated(
+      nullptr, std::move(senders),
+      openscreen::cast::capture_recommendations::Recommendations{});
+  task_environment_.RunUntilIdle();
+
+  StopSession();
 }
 
 }  // namespace mirroring

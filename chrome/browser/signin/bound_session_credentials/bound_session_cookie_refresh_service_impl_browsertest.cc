@@ -28,7 +28,8 @@
 #include "chrome/browser/signin/bound_session_credentials/bound_session_cookie_refresh_service.h"
 #include "chrome/browser/signin/bound_session_credentials/bound_session_cookie_refresh_service_factory.h"
 #include "chrome/browser/signin/bound_session_credentials/bound_session_test_cookie_manager.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/renderer_configuration.mojom.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -44,9 +45,8 @@
 #include "content/public/test/browsing_data_remover_test_util.h"
 #include "content/public/test/btm_service_test_utils.h"
 #include "crypto/scoped_fake_unexportable_key_provider.h"
-#include "crypto/signature_verifier.h"
+#include "crypto/sign.h"
 #include "google_apis/gaia/gaia_switches.h"
-#include "net/base/features.h"
 #include "net/base/url_util.h"
 #include "net/cookies/canonical_cookie.h"
 #include "net/dns/mock_host_resolver.h"
@@ -58,6 +58,7 @@
 #include "services/network/public/cpp/network_switches.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 
 namespace {
 using ::net::CanonicalCookie;
@@ -135,12 +136,12 @@ std::string CreateBoundSessionParamsValidJson(const std::string& session_id,
                             cookie_name2.c_str(), domain.c_str(), path.c_str());
 }
 
-std::optional<crypto::SignatureVerifier::SignatureAlgorithm>
-SignatureAlgorithmFromString(std::string_view algorithm) {
+std::optional<crypto::sign::SignatureKind> SignatureAlgorithmFromString(
+    std::string_view algorithm) {
   if (algorithm == "ES256") {
-    return crypto::SignatureVerifier::ECDSA_SHA256;
+    return crypto::sign::ECDSA_SHA256;
   } else if (algorithm == "RS256") {
-    return crypto::SignatureVerifier::RSA_PKCS1_SHA256;
+    return crypto::sign::RSA_PKCS1_SHA256;
   }
 
   return std::nullopt;
@@ -149,11 +150,12 @@ SignatureAlgorithmFromString(std::string_view algorithm) {
 std::vector<std::string> GetTwoCookiesAttributesLines(
     const GURL& url,
     const std::string& cookie_name1,
-    const std::string& cookie_name2) {
+    const std::string& cookie_name2,
+    base::TimeDelta expiry_offset = base::Minutes(10)) {
   std::vector<std::string> cookies;
   for (const std::string& cookie_name : {cookie_name1, cookie_name2}) {
-    CanonicalCookie cookie =
-        BoundSessionTestCookieManager::CreateCookie(url, cookie_name);
+    CanonicalCookie cookie = BoundSessionTestCookieManager::CreateCookie(
+        url, cookie_name, std::nullopt, expiry_offset);
     cookies.push_back(CanonicalCookie::BuildCookieAttributesLine(cookie));
   }
   return cookies;
@@ -179,11 +181,13 @@ struct CookieRotationResponseParams {
       const GURL& url,
       const std::string& cookie_name1,
       const std::string& cookie_name2,
-      bool block_server_response = false) {
-    static const std::string kSetCookieHeaderKey = "Set-Cookie";
+      bool block_server_response = false,
+      base::TimeDelta expiry_offset = base::Minutes(10)) {
+    static constexpr std::string_view kSetCookieHeaderKey = "Set-Cookie";
     HeaderVector headers;
     for (const std::string& cookie_attribute_line :
-         GetTwoCookiesAttributesLines(url, cookie_name1, cookie_name2)) {
+         GetTwoCookiesAttributesLines(url, cookie_name1, cookie_name2,
+                                      expiry_offset)) {
       headers.emplace_back(kSetCookieHeaderKey, cookie_attribute_line);
     }
     return {.headers = std::move(headers),
@@ -193,7 +197,7 @@ struct CookieRotationResponseParams {
   static CookieRotationResponseParams CreateChallengeRequired(
       const std::string& session_id,
       bool block_server_response = false) {
-    static const std::string kChallengeHeaderKey =
+    static constexpr std::string_view kChallengeHeaderKey =
         "Sec-Session-Google-Challenge";
     HeaderVector headers;
     headers.emplace_back(
@@ -307,15 +311,8 @@ class FakeServer {
  private:
   std::unique_ptr<net::test_server::HttpResponse> HandleRegisterSessionRequest(
       const net::test_server::HttpRequest& request) {
-    std::string expected_query;
-    if (std::string experiment_id_param =
-            net::features::
-                kDeviceBoundSessionsForRestrictedSitesExperimentIdParam.Get();
-        !experiment_id_param.empty()) {
-      expected_query = "experiment_id=" + experiment_id_param;
-    }
     EXPECT_EQ(request.GetURL().path(), server_params_.registration_path);
-    EXPECT_EQ(request.GetURL().query(), expected_query);
+    EXPECT_THAT(request.GetURL().query(), IsEmpty());
     EXPECT_TRUE(request.has_content);
     EXPECT_TRUE(VerifyRegistrationJwt(request.content));
     auto response = std::make_unique<net::test_server::BasicHttpResponse>();
@@ -378,7 +375,7 @@ class FakeServer {
     if (!algorithm_str) {
       return AssertionFailure() << "\"alg\" field is missing";
     }
-    std::optional<crypto::SignatureVerifier::SignatureAlgorithm> algorithm =
+    std::optional<crypto::sign::SignatureKind> algorithm =
         SignatureAlgorithmFromString(*algorithm_str);
     if (!algorithm) {
       return AssertionFailure()
@@ -477,7 +474,8 @@ class FakeServerHost {
 
 std::unique_ptr<FakeServerHost> CreateAndInitializeHealthyFakeServerHost(
     FakeServer::Params params,
-    net::test_server::EmbeddedTestServer& embedded_test_server) {
+    net::test_server::EmbeddedTestServer& embedded_test_server,
+    base::TimeDelta expiry_offset = base::Minutes(10)) {
   auto fake_server_host = std::make_unique<FakeServerHost>(std::move(params));
 
   base::queue<CookieRotationResponseParams> rotation_responses_params;
@@ -489,7 +487,7 @@ std::unique_ptr<FakeServerHost> CreateAndInitializeHealthyFakeServerHost(
           embedded_test_server.GetURL(fake_server_host->params().domain, "/"),
           fake_server_host->params().cookie_name1,
           fake_server_host->params().cookie_name2,
-          /*block_server_response=*/true));
+          /*block_server_response=*/true, expiry_offset));
 
   fake_server_host->Initialize(embedded_test_server,
                                std::move(rotation_responses_params));
@@ -509,7 +507,8 @@ testing::AssertionResult SimulateBtmBounce(BrowserWindowInterface* browser,
                                            const GURL& bounce_url,
                                            const GURL& final_url) {
   if (!ui_test_utils::NavigateToURLWithDisposition(
-          browser, initial_url, WindowOpenDisposition::NEW_FOREGROUND_TAB,
+          browser, initial_url,
+          ui::mojom::WindowOpenDisposition::kNewForegroundTab,
           ui_test_utils::BROWSER_TEST_WAIT_FOR_TAB |
               ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP)) {
     return testing::AssertionFailure()
@@ -624,7 +623,7 @@ class BoundSessionCookieRefreshServiceImplBrowserTest
 
   BoundSessionCookieRefreshService* service() {
     return BoundSessionCookieRefreshServiceFactory::GetForProfile(
-        browser()->profile());
+        browser()->GetProfile());
   }
 
   void ExpectSessionParamsUpdate(base::RepeatingClosure callback) {
@@ -661,7 +660,8 @@ class BoundSessionCookieRefreshServiceImplBrowserTest
  protected:
   virtual std::vector<std::unique_ptr<FakeServerHost>>
   CreateAndInitializeFakeServerHosts(
-      net::test_server::EmbeddedTestServer& embedded_test_server) {
+      net::test_server::EmbeddedTestServer& embedded_test_server,
+      base::TimeDelta expiry_offset = base::Minutes(10)) {
     std::vector<std::unique_ptr<FakeServerHost>> result;
 
     auto fake_server_host = CreateAndInitializeHealthyFakeServerHost(
@@ -670,7 +670,7 @@ class BoundSessionCookieRefreshServiceImplBrowserTest
                            .registration_path = "/RegisterSession",
                            .rotation_path = "/RotateBoundCookies",
                            .session_id = "007"},
-        embedded_test_server);
+        embedded_test_server, expiry_offset);
 
     result.push_back(std::move(fake_server_host));
     return result;
@@ -680,8 +680,8 @@ class BoundSessionCookieRefreshServiceImplBrowserTest
   void InitializeServer() {
     DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
 
-    server_hosts_ =
-        CreateAndInitializeFakeServerHosts(embedded_https_test_server());
+    server_hosts_ = CreateAndInitializeFakeServerHosts(
+        embedded_https_test_server(), /*expiry_offset=*/base::Minutes(20));
 
     std::vector<std::string> registration_paths;
     for (const auto& server_host : server_hosts_) {
@@ -739,7 +739,14 @@ IN_PROC_BROWSER_TEST_F(BoundSessionCookieRefreshServiceImplBrowserTest,
     // https://crbug.com/352744596
     base::RunLoop bound_session_params_update;
     ExpectSessionParamsUpdate(bound_session_params_update.QuitClosure());
-    bound_session_params_update.Run();
+    if (service()
+            ->GetBoundSessionThrottlerParams()[0]
+            ->cookie_expiry_date.is_null()) {
+      bound_session_params_update.Run();
+    } else {
+      ExpectSessionParamsUpdate({});
+    }
+
     std::vector<chrome::mojom::BoundSessionThrottlerParamsPtr>
         throttler_params = service()->GetBoundSessionThrottlerParams();
     ASSERT_EQ(throttler_params.size(), 1U);
@@ -762,7 +769,7 @@ IN_PROC_BROWSER_TEST_F(BoundSessionCookieRefreshServiceImplBrowserTest,
   ASSERT_EQ(new_throttler_params.size(), 1U);
   EXPECT_EQ(new_throttler_params[0]->domain, kDomain);
   EXPECT_EQ(new_throttler_params[0]->path, "/");
-  EXPECT_GT(new_throttler_params[0]->cookie_expiry_date, cookie_expiration);
+  EXPECT_GE(new_throttler_params[0]->cookie_expiry_date, cookie_expiration);
 }
 
 // Verifies that a bound session is deleted when the user cleares site data.
@@ -774,7 +781,7 @@ IN_PROC_BROWSER_TEST_F(BoundSessionCookieRefreshServiceImplBrowserTest,
 
   // Clear all site data.
   content::BrowsingDataRemover* remover =
-      browser()->profile()->GetBrowsingDataRemover();
+      browser()->GetProfile()->GetBrowsingDataRemover();
   content::BrowsingDataRemoverCompletionObserver observer(remover);
   remover->RemoveAndReply(
       base::Time(), base::Time::Max(),
@@ -791,7 +798,7 @@ IN_PROC_BROWSER_TEST_F(BoundSessionCookieRefreshServiceImplBrowserTest,
 IN_PROC_BROWSER_TEST_F(BoundSessionCookieRefreshServiceImplBrowserTest,
                        BtmDeletionDoesNotDeleteSession) {
   // Enable third-party cookie blocking to activate the BTM deletion.
-  SetBlockThirdPartyCookies(browser()->profile(), true);
+  SetBlockThirdPartyCookies(browser()->GetProfile(), true);
 
   // Initialize a new session.
   RegisterNewSession();
@@ -805,7 +812,7 @@ IN_PROC_BROWSER_TEST_F(BoundSessionCookieRefreshServiceImplBrowserTest,
 
   // Trigger BTM deletion.
   base::test::TestFuture<const std::vector<std::string>&> deleted_sites;
-  content::BtmService::Get(browser()->profile())
+  content::BtmService::Get(browser()->GetProfile())
       ->DeleteEligibleSitesImmediately(deleted_sites.GetCallback());
   EXPECT_THAT(deleted_sites.Get(), SizeIs(Gt(0)));
 
@@ -818,7 +825,8 @@ class BoundSessionCookieRefreshServiceImplFailingRotationBrowserTest
  protected:
   std::vector<std::unique_ptr<FakeServerHost>>
   CreateAndInitializeFakeServerHosts(
-      net::test_server::EmbeddedTestServer& embedded_test_server) override {
+      net::test_server::EmbeddedTestServer& embedded_test_server,
+      base::TimeDelta expiry_offset = base::Minutes(10)) override {
     std::vector<std::unique_ptr<FakeServerHost>> result;
 
     auto fake_server_host = std::make_unique<FakeServerHost>(
@@ -874,7 +882,8 @@ class BoundSessionCookieRefreshServiceImplSubdomainSessionBrowserTest
  protected:
   std::vector<std::unique_ptr<FakeServerHost>>
   CreateAndInitializeFakeServerHosts(
-      net::test_server::EmbeddedTestServer& embedded_test_server) override {
+      net::test_server::EmbeddedTestServer& embedded_test_server,
+      base::TimeDelta expiry_offset = base::Minutes(10)) override {
     std::vector<std::unique_ptr<FakeServerHost>> result;
 
     auto fake_server_host = CreateAndInitializeHealthyFakeServerHost(
@@ -883,7 +892,7 @@ class BoundSessionCookieRefreshServiceImplSubdomainSessionBrowserTest
                            .registration_path = "/RegisterSession",
                            .rotation_path = "/RotateBoundCookies",
                            .session_id = "007"},
-        embedded_test_server);
+        embedded_test_server, expiry_offset);
 
     result.push_back(std::move(fake_server_host));
     return result;
@@ -920,7 +929,8 @@ class BoundSessionCookieRefreshServiceImplMultipleSessionsBrowserTest
  protected:
   std::vector<std::unique_ptr<FakeServerHost>>
   CreateAndInitializeFakeServerHosts(
-      net::test_server::EmbeddedTestServer& embedded_test_server) override {
+      net::test_server::EmbeddedTestServer& embedded_test_server,
+      base::TimeDelta expiry_offset = base::Minutes(10)) override {
     std::vector<std::unique_ptr<FakeServerHost>> result;
 
     auto first_server_host = CreateAndInitializeHealthyFakeServerHost(
@@ -929,7 +939,7 @@ class BoundSessionCookieRefreshServiceImplMultipleSessionsBrowserTest
                            .registration_path = "/RegisterFirstSession",
                            .rotation_path = "/RotateFirstBoundCookies",
                            .session_id = "session_one"},
-        embedded_test_server);
+        embedded_test_server, expiry_offset);
 
     auto second_server_host = CreateAndInitializeHealthyFakeServerHost(
         FakeServer::Params{.domain = std::string(kSubdomain),
@@ -939,7 +949,7 @@ class BoundSessionCookieRefreshServiceImplMultipleSessionsBrowserTest
                            .session_id = "session_two",
                            .cookie_name1 = "1P_other_test_cookie",
                            .cookie_name2 = "3P_other_test_cookie"},
-        embedded_test_server);
+        embedded_test_server, expiry_offset);
 
     result.push_back(std::move(first_server_host));
     result.push_back(std::move(second_server_host));

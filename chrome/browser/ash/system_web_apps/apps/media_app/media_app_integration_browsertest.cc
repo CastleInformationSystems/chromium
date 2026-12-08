@@ -7,33 +7,26 @@
 #include <utility>
 #include <vector>
 
-#include "ash/constants/ash_switches.h"
 #include "ash/webui/media_app_ui/buildflags.h"
 #include "ash/webui/media_app_ui/test/media_app_ui_browsertest.h"
 #include "ash/webui/media_app_ui/url_constants.h"
-#include "ash/webui/system_apps/public/system_web_app_type.h"
 #include "base/check_deref.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/memory/raw_ptr.h"
-#include "base/metrics/user_metrics.h"
 #include "base/path_service.h"
 #include "base/strings/string_util.h"
 #include "base/test/bind.h"
-#include "base/test/scoped_feature_list.h"
 #include "base/test/test_file_util.h"
+#include "base/threading/thread_restrictions.h"
 #include "chrome/browser/apps/app_service/app_service_proxy.h"
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
 #include "chrome/browser/ash/app_list/arc/arc_app_utils.h"
 #include "chrome/browser/ash/file_manager/app_service_file_tasks.h"
 #include "chrome/browser/ash/file_manager/file_manager_test_util.h"
 #include "chrome/browser/ash/file_manager/volume_manager.h"
-#include "chrome/browser/ash/hats/hats_config.h"
-#include "chrome/browser/ash/hats/hats_notification_controller.h"
-#include "chrome/browser/ash/login/test/network_portal_detector_mixin.h"
-#include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/ash/settings/scoped_testing_cros_settings.h"
 #include "chrome/browser/ash/settings/stub_cros_settings_provider.h"
 #include "chrome/browser/ash/system_web_apps/apps/media_app/media_web_app_info.h"
@@ -43,23 +36,24 @@
 #include "chrome/browser/extensions/component_loader.h"
 #include "chrome/browser/platform_util.h"
 #include "chrome/browser/ui/ash/system_web_apps/system_web_app_ui_utils.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_list.h"
-#include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_init_state.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/web_applications/web_app_helpers.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_registrar.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "chromeos/ash/components/browser_delegate/browser_controller.h"
 #include "chromeos/ash/components/dbus/cros_disks/cros_disks_client.h"
 #include "chromeos/ash/components/settings/cros_settings_names.h"
+#include "chromeos/ash/components/system_web_apps/system_web_app_type.h"
+#include "chromeos/ash/experiences/arc/app/arc_app_constants.h"
 #include "chromeos/constants/chromeos_features.h"
 #include "components/crash/content/browser/error_reporting/mock_crash_endpoint.h"
 #include "components/services/app_service/public/cpp/app_launch_params.h"
 #include "components/services/app_service/public/cpp/intent.h"
-#include "components/user_manager/user.h"
-#include "components/user_manager/user_manager.h"
 #include "content/public/browser/media_session_service.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
@@ -74,9 +68,6 @@
 #include "ui/aura/window.h"
 #include "ui/aura/window_observer.h"
 #include "ui/gfx/color_palette.h"
-#include "ui/message_center/message_center.h"
-#include "ui/message_center/public/cpp/notification.h"
-#include "ui/message_center/test/message_center_waiter.h"
 
 using ash::SystemWebAppType;
 using platform_util::OpenOperationResult;
@@ -139,23 +130,6 @@ bool ExtractBoolInGlobalScope(content::WebContents* web_ui,
 
 class MediaAppIntegrationTest : public ash::SystemWebAppIntegrationTest {
  public:
-  MediaAppIntegrationTest() {
-    // Init with survey triggers enabled to ensure no bad interactions.
-    // Always enable because not all bots run with
-    // fieldtrial_testing_config.json. Simplify (slightly) by using the same
-    // survey trigger ID in the params.
-    const base::FieldTrialParams survey_params{
-        {"prob", "1"},  // 100% probability for testing.
-        {"survey_cycle_length", "90"},
-        {"survey_start_date_ms", "1662336000000"},
-        {"trigger_id", "s5EmUqzvY0jBnuKU19R0Tdf9ticy"}};
-
-    feature_list_.InitWithFeaturesAndParameters(
-        {{ash::kHatsMediaAppPdfSurvey.feature, survey_params},
-         {ash::kHatsPhotosExperienceSurvey.feature, survey_params}},
-        {});
-  }
-
   void SetUpCommandLine(base::CommandLine* command_line) override {
     SystemWebAppIntegrationTest::SetUpCommandLine(command_line);
 
@@ -183,20 +157,6 @@ class MediaAppIntegrationTest : public ash::SystemWebAppIntegrationTest {
   // for the application to finish loading.
   content::WebContents* DirectlyLaunchWithFile(const base::FilePath& file_path);
 
-  struct DataArgsHelper {
-    const char* const open_image = "0";
-    const char* const open_video = "0";
-    const char* const edit_image = "0";
-    const char* const edit_video = "0";
-  };
-  void ExpectProductSurveyData(DataArgsHelper expected_data) {
-    auto data = HatsProductSpecificDataForMediaApp();
-    EXPECT_EQ(data["did_open_image_in_gallery"], expected_data.open_image);
-    EXPECT_EQ(data["did_open_video_in_gallery"], expected_data.open_video);
-    EXPECT_EQ(data["clicked_edit_image_in_photos"], expected_data.edit_image);
-    EXPECT_EQ(data["clicked_edit_video_in_photos"], expected_data.edit_video);
-  }
-
   void LaunchAndWait(const ash::SystemAppLaunchParams& params) {
     content::TestNavigationObserver observer =
         content::TestNavigationObserver(GURL(ash::kChromeUIMediaAppURL));
@@ -206,11 +166,7 @@ class MediaAppIntegrationTest : public ash::SystemWebAppIntegrationTest {
     observer.Wait();
   }
 
- protected:
-  ash::NetworkPortalDetectorMixin network_portal_detector_{&mixin_host_};
-
  private:
-  base::test::ScopedFeatureList feature_list_;
   std::unique_ptr<file_manager::test::FolderInMyFiles> launch_folder_;
 };
 
@@ -282,8 +238,9 @@ using MediaAppIntegrationWithFilesAppAllProfilesTest =
 
 // Waits for the number of active Browsers in the test process to reach `count`.
 void WaitForBrowserCount(size_t count) {
-  EXPECT_LE(chrome::GetTotalBrowserCount(), count) << "Too many browsers";
-  while (chrome::GetTotalBrowserCount() < count) {
+  EXPECT_LE(GlobalBrowserCollection::GetInstance()->GetSize(), count)
+      << "Too many browsers";
+  while (GlobalBrowserCollection::GetInstance()->GetSize() < count) {
     ui_test_utils::BrowserCreatedObserver().Wait();
   }
 }
@@ -319,9 +276,10 @@ std::string FindAnyTTF() {
 content::WebContents* PrepareActiveBrowserForTest(
     int expected_browser_count = 2) {
   WaitForBrowserCount(expected_browser_count);
-  Browser* app_browser = chrome::FindBrowserWithActiveWindow();
+  BrowserWindowInterface* app_browser =
+      GlobalBrowserCollection::GetInstance()->GetActiveBrowser();
   content::WebContents* web_ui =
-      app_browser->tab_strip_model()->GetActiveWebContents();
+      app_browser->GetTabStripModel()->GetActiveWebContents();
   MediaAppUiBrowserTest::PrepareAppForTest(web_ui);
   return web_ui;
 }
@@ -439,20 +397,20 @@ IN_PROC_BROWSER_TEST_P(MediaAppIntegrationTest, MediaApp) {
 IN_PROC_BROWSER_TEST_P(MediaAppIntegrationTest, MediaAppLaunchWithFile) {
   // Launch the App for the first time.
   content::WebContents* app = DirectlyLaunchWithFile(TestFile(kFilePng800x600));
-  Browser* first_browser = chrome::FindBrowserWithActiveWindow();
+  BrowserWindowInterface* first_browser =
+      GlobalBrowserCollection::GetInstance()->GetActiveBrowser();
   MediaAppUiBrowserTest::PrepareAppForTest(app);
 
   EXPECT_EQ("800x600", WaitForImageAlt(app, kFilePng800x600));
-  ExpectProductSurveyData({.open_image = "1"});
 
   // Launch with a different file in a new window.
   app = DirectlyLaunchWithFile(TestFile(kFileJpeg640x480));
-  Browser* second_browser = chrome::FindBrowserWithActiveWindow();
+  BrowserWindowInterface* second_browser =
+      GlobalBrowserCollection::GetInstance()->GetActiveBrowser();
   MediaAppUiBrowserTest::PrepareAppForTest(app);
 
   EXPECT_EQ("640x480", WaitForImageAlt(app, kFileJpeg640x480));
   EXPECT_NE(first_browser, second_browser);
-  ExpectProductSurveyData({.open_image = "1"});  // The "1" is a bool.
 }
 
 // Test that the MediaApp successfully loads a file using
@@ -464,22 +422,22 @@ IN_PROC_BROWSER_TEST_P(MediaAppIntegrationTest,
   ash::SystemAppLaunchParams audio_params;
   audio_params.launch_paths.push_back(TestFile(kFilePng800x600));
   LaunchAndWait(audio_params);
-  Browser* first_browser = chrome::FindBrowserWithActiveWindow();
+  BrowserWindowInterface* first_browser =
+      GlobalBrowserCollection::GetInstance()->GetActiveBrowser();
   content::WebContents* app = PrepareActiveBrowserForTest();
 
   EXPECT_EQ("800x600", WaitForImageAlt(app, kFilePng800x600));
-  ExpectProductSurveyData({.open_image = "1"});
 
   // Launch the App for the second time.
   ash::SystemAppLaunchParams image_params;
   image_params.launch_paths.push_back(TestFile(kFileJpeg640x480));
   LaunchAndWait(image_params);
   app = PrepareActiveBrowserForTest(3);
-  Browser* second_browser = chrome::FindBrowserWithActiveWindow();
+  BrowserWindowInterface* second_browser =
+      GlobalBrowserCollection::GetInstance()->GetActiveBrowser();
 
   EXPECT_EQ("640x480", WaitForImageAlt(app, kFileJpeg640x480));
   EXPECT_NE(first_browser, second_browser);
-  ExpectProductSurveyData({.open_image = "1"});
 }
 
 // Test that the Media App launches a single window for images.
@@ -493,15 +451,14 @@ IN_PROC_BROWSER_TEST_P(MediaAppIntegrationTest, MediaAppLaunchImageMulti) {
   BrowserWindowInterface* const system_app_browser =
       browser_created_observer.Wait();
 
-  EXPECT_EQ(
-      2u,
-      chrome::GetTotalBrowserCount());  // 1 extra for the browser test browser.
+  EXPECT_EQ(2u,
+            GlobalBrowserCollection::GetInstance()
+                ->GetSize());  // 1 extra for the browser test browser.
 
   content::TitleWatcher watcher(
       system_app_browser->GetTabStripModel()->GetActiveWebContents(),
       u"image.png");
   EXPECT_EQ(u"image.png", watcher.WaitAndGetTitle());
-  ExpectProductSurveyData({.open_image = "1"});
 }
 
 // Test that the Media App launches multiple windows for PDFs.
@@ -514,10 +471,11 @@ IN_PROC_BROWSER_TEST_P(MediaAppIntegrationTest, MediaAppLaunchPdfMulti) {
   ui_test_utils::BrowserCreatedObserver browser_created_observer;
   LaunchAndWait(pdf_params);
   WaitForBrowserCount(3);  // 1 extra for the browser test browser.
-  EXPECT_EQ(3u, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(3u, GlobalBrowserCollection::GetInstance()->GetSize());
 
-  Browser* const pdf_img_browser = browser_created_observer.Wait();
-  Browser* const pdf_tall_browser =
+  BrowserWindowInterface* const pdf_img_browser =
+      browser_created_observer.Wait();
+  BrowserWindowInterface* const pdf_tall_browser =
       ui_test_utils::GetBrowserNotInSet({browser(), pdf_img_browser});
 
   content::TitleWatcher watcher1(
@@ -527,7 +485,6 @@ IN_PROC_BROWSER_TEST_P(MediaAppIntegrationTest, MediaAppLaunchPdfMulti) {
       pdf_img_browser->GetTabStripModel()->GetActiveWebContents(), u"img.pdf");
   EXPECT_EQ(u"tall.pdf", watcher1.WaitAndGetTitle());
   EXPECT_EQ(u"img.pdf", watcher2.WaitAndGetTitle());
-  ExpectProductSurveyData({});  // Only images and video are tracked.
 }
 
 // Test that the Media App appears as a handler for files in the App Service.
@@ -705,7 +662,7 @@ IN_PROC_BROWSER_TEST_P(MediaAppIntegrationWithFilesAppTest,
 
   const auto kTestFile = folder.files()[0];
   // Stamp the file with a time far in the past, so it can be "updated".
-  // Note: Add a bit to the epoch to workaround https://crbug.com/1080434.
+  // Note: Add a bit to the epoch to workaround https://crbug.com/40690801.
   TouchFileSync(kTestFile, base::Time::UnixEpoch() + base::Days(1));
 
   folder.Open(kTestFile);
@@ -815,9 +772,10 @@ startxref
   EXPECT_EQ(true, ExecJs(app, kOpenPdfInViewer));
 
   WaitForBrowserCount(3);
-  Browser* popup_browser = chrome::FindBrowserWithActiveWindow();
+  BrowserWindowInterface* popup_browser =
+      GlobalBrowserCollection::GetInstance()->GetActiveBrowser();
   content::WebContents* popup_ui =
-      popup_browser->tab_strip_model()->GetActiveWebContents();
+      popup_browser->GetTabStripModel()->GetActiveWebContents();
 
   content::TitleWatcher watcher(popup_ui,
                                 u"PDF Accessibility Mode - TestPdfTitle.pdf");
@@ -902,8 +860,6 @@ IN_PROC_BROWSER_TEST_P(MediaAppIntegrationWithFilesAppTest, HandleRawFiles) {
 
   // Width and height should be swapped now.
   EXPECT_EQ("272x378", WaitForImageAlt(web_ui, kRaw378x272));
-  // Raw files aren't tracked (they are not directly editable by Photos).
-  ExpectProductSurveyData({});
 }
 
 // Ensures that chrome://media-app is available as a file task for the ChromeOS
@@ -1061,7 +1017,8 @@ IN_PROC_BROWSER_TEST_P(MediaAppIntegrationWithFilesAppAllProfilesTest,
                        FileOpenUsesMediaApp) {
   base::HistogramTester histograms;
 
-  Browser* test_browser = chrome::FindBrowserWithActiveWindow();
+  BrowserWindowInterface* test_browser =
+      GlobalBrowserCollection::GetInstance()->GetActiveBrowser();
 
   file_manager::test::FolderInMyFiles folder(profile());
   folder.Add({TestFile(kFilePng800x600)});
@@ -1070,16 +1027,18 @@ IN_PROC_BROWSER_TEST_P(MediaAppIntegrationWithFilesAppAllProfilesTest,
   // Although window focus changes on ChromeOS are synchronous, the app launch
   // codepaths may not be, so ensure a Browser is created.
   WaitForBrowserCount(2);
-  Browser* app_browser = chrome::FindBrowserWithActiveWindow();
+  BrowserWindowInterface* app_browser =
+      GlobalBrowserCollection::GetInstance()->GetActiveBrowser();
   content::WebContents* web_ui =
-      app_browser->tab_strip_model()->GetActiveWebContents();
+      app_browser->GetTabStripModel()->GetActiveWebContents();
   MediaAppUiBrowserTest::PrepareAppForTest(web_ui);
 
   EXPECT_EQ(open_result, platform_util::OPEN_SUCCEEDED);
 
   // Check that chrome://media-app launched and the test file loads.
   EXPECT_NE(test_browser, app_browser);
-  EXPECT_EQ(web_app::GetAppIdFromApplicationName(app_browser->app_name()),
+  EXPECT_EQ(web_app::GetAppIdFromApplicationName(
+                BrowserInitState::From(app_browser)->create_params().app_name),
             MediaAppAppId());
   EXPECT_EQ("800x600", WaitForImageAlt(web_ui, kFilePng800x600));
 
@@ -1141,25 +1100,31 @@ IN_PROC_BROWSER_TEST_P(MediaAppIntegrationTest,
   EXPECT_EQ(folder.Open(TestFile(kFileAudioOgg)),
             platform_util::OPEN_SUCCEEDED);
   WaitForBrowserCount(2);
-  Browser* audio_app_browser = chrome::FindBrowserWithActiveWindow();
+  BrowserWindowInterface* audio_app_browser =
+      GlobalBrowserCollection::GetInstance()->GetActiveBrowser();
   content::WebContents* audio_web_ui =
-      audio_app_browser->tab_strip_model()->GetActiveWebContents();
+      audio_app_browser->GetTabStripModel()->GetActiveWebContents();
   MediaAppUiBrowserTest::PrepareAppForTest(audio_web_ui);
 
   // Launch with the image file.
   EXPECT_EQ(folder.Open(TestFile(kFileJpeg640x480)),
             platform_util::OPEN_SUCCEEDED);
   WaitForBrowserCount(3);
-  Browser* image_app_browser = chrome::FindBrowserWithActiveWindow();
+  BrowserWindowInterface* image_app_browser =
+      GlobalBrowserCollection::GetInstance()->GetActiveBrowser();
   content::WebContents* image_web_ui =
-      image_app_browser->tab_strip_model()->GetActiveWebContents();
+      image_app_browser->GetTabStripModel()->GetActiveWebContents();
   MediaAppUiBrowserTest::PrepareAppForTest(image_web_ui);
 
   EXPECT_NE(image_app_browser, audio_app_browser);
-  EXPECT_TRUE(ash::IsBrowserForSystemWebApp(image_app_browser,
-                                            ash::SystemWebAppType::MEDIA));
-  EXPECT_TRUE(ash::IsBrowserForSystemWebApp(audio_app_browser,
-                                            ash::SystemWebAppType::MEDIA));
+  EXPECT_TRUE(ash::IsBrowserForSystemWebApp(
+      CHECK_DEREF(ash::BrowserController::GetInstance()->GetDelegate(
+          image_app_browser)),
+      ash::SystemWebAppType::MEDIA));
+  EXPECT_TRUE(ash::IsBrowserForSystemWebApp(
+      CHECK_DEREF(ash::BrowserController::GetInstance()->GetDelegate(
+          audio_app_browser)),
+      ash::SystemWebAppType::MEDIA));
 
   // Verify that launch params were correctly proceed by the "second" app to
   // launch.
@@ -1276,7 +1241,7 @@ IN_PROC_BROWSER_TEST_P(MediaAppIntegrationWithFilesAppAllProfilesTest,
   const base::FilePath copied_jpeg_640x480 = folder.files()[0];
 
   // Stamp the file with a time far in the past, so it can be "updated".
-  // Note: Add a bit to the epoch to workaround https://crbug.com/1080434.
+  // Note: Add a bit to the epoch to workaround https://crbug.com/40690801.
   TouchFileSync(copied_jpeg_640x480, base::Time::UnixEpoch() + base::Days(1));
 
   // Sent an open request using only the 640x480 JPEG file.
@@ -1489,12 +1454,12 @@ IN_PROC_BROWSER_TEST_P(MediaAppIntegrationTest, OpenVideoFile) {
   content::WebContents* web_ui = LaunchWithOneTestFile(kFileVideoVP9);
 
   EXPECT_NE(web_ui, nullptr);
-  ExpectProductSurveyData({.open_video = "1"});
 }
 
 IN_PROC_BROWSER_TEST_P(MediaAppIntegrationTest, ToggleBrowserFullscreen) {
   content::WebContents* web_ui = LaunchWithOneTestFile(kFileVideoVP9);
-  Browser* app_browser = chrome::FindBrowserWithActiveWindow();
+  BrowserWindowInterface* app_browser =
+      GlobalBrowserCollection::GetInstance()->GetActiveBrowser();
 
   constexpr char kToggleFullscreen[] = R"(
       (async function toggleFullscreen() {
@@ -1503,122 +1468,11 @@ IN_PROC_BROWSER_TEST_P(MediaAppIntegrationTest, ToggleBrowserFullscreen) {
       })();
   )";
 
-  EXPECT_FALSE(app_browser->window()->IsFullscreen());
-
+  EXPECT_FALSE(app_browser->GetWindow()->IsFullscreen());
   EXPECT_EQ("success", ExtractStringInGlobalScope(web_ui, kToggleFullscreen));
-  EXPECT_TRUE(app_browser->window()->IsFullscreen());
-
+  EXPECT_TRUE(app_browser->GetWindow()->IsFullscreen());
   EXPECT_EQ("success", ExtractStringInGlobalScope(web_ui, kToggleFullscreen));
-  EXPECT_FALSE(app_browser->window()->IsFullscreen());
-}
-
-// Tests that invoking the maybeTriggerPdfHats() MediaApp delegate method fires
-// the notification that asks the user whether to complete a HaTS survey.
-// Note kForceHappinessTrackingSystem is set in the test fixture to ignore the
-// "dice roll" that would normally only show the prompt by chance.
-IN_PROC_BROWSER_TEST_P(MediaAppIntegrationTest, MaybeTriggerPdfHats) {
-  // Enable HaTS testing for PDF editing.
-  base::CommandLine::ForCurrentProcess()->AppendSwitchASCII(
-      ash::switches::kForceHappinessTrackingSystem,
-      features::kHappinessTrackingMediaAppPdf.name);
-
-  content::WebContents* web_ui = LaunchWithOneTestFile(kFilePdfTall);
-
-  constexpr char kMaybeTriggerPdfHats[] = R"(
-      (async function triggerPdfHats() {
-        await customLaunchData.delegate.maybeTriggerPdfHats();
-        return "success";
-      })();
-  )";
-
-  // Notifications only fire if the device is "online". Simulate that.
-  network_portal_detector_.SimulateDefaultNetworkState(
-      ash::NetworkPortalDetectorMixin::NetworkStatus::kOnline);
-  message_center::MessageCenterWaiter waiter("hats_notification");
-
-  EXPECT_EQ("success",
-            ExtractStringInGlobalScope(web_ui, kMaybeTriggerPdfHats));
-  waiter.WaitUntilAdded();
-  EXPECT_TRUE(message_center::MessageCenter::Get()->FindVisibleNotificationById(
-      "hats_notification"));
-}
-
-// Tests that the Photos happiness tracking survey triggers when the monitored
-// app is closed, after force-enabling display of the survey.
-IN_PROC_BROWSER_TEST_P(MediaAppIntegrationTest, MaybeTriggerPhotosHats) {
-  // Enable HaTS testing for the Photos Experience.
-  base::CommandLine::ForCurrentProcess()->AppendSwitchASCII(
-      ash::switches::kForceHappinessTrackingSystem,
-      features::kHappinessTrackingPhotosExperience.name);
-
-  // Pretend the Gallery is the Android Photos app, so it can be tracked for
-  // survey triggers that fire when the app is closed.
-  std::string media_app_app_id = MediaAppAppId();
-  SetPhotosExperienceSurveyTriggerAppIdForTesting(media_app_app_id.c_str());
-
-  // Notifications only fire if the device is "online". Simulate that.
-  network_portal_detector_.SimulateDefaultNetworkState(
-      ash::NetworkPortalDetectorMixin::NetworkStatus::kOnline);
-  message_center::MessageCenterWaiter waiter("hats_notification");
-
-  LaunchWithNoFiles();
-  chrome::FindBrowserWithActiveWindow()->window()->Close();
-
-  waiter.WaitUntilAdded();
-  EXPECT_TRUE(message_center::MessageCenter::Get()->FindVisibleNotificationById(
-      "hats_notification"));
-
-  // Avoid leaving a ref to the std::string about to be destroyed.
-  SetPhotosExperienceSurveyTriggerAppIdForTesting("");
-}
-
-// Tests the survey trigger codepaths without kForceHappinessTrackingSystem,
-// which skips over some important coverage.
-IN_PROC_BROWSER_TEST_P(MediaAppIntegrationTest, SurveyTriggers) {
-  // Surveys only trigger for the device owner. Fake it.
-  auto owner_id =
-      ash::ProfileHelper::Get()->GetUserByProfile(profile())->GetAccountId();
-  user_manager::UserManager::Get()->SetOwnerId(owner_id);
-
-  // Do some consistency checks. If these fail then the method we want to test
-  // will bail out early.
-  EXPECT_TRUE(ash::ProfileHelper::IsOwnerProfile(profile()));
-  EXPECT_TRUE(
-      base::FeatureList::IsEnabled(ash::kHatsMediaAppPdfSurvey.feature));
-  EXPECT_TRUE(
-      base::FeatureList::IsEnabled(ash::kHatsPhotosExperienceSurvey.feature));
-
-  // The constructor configures the survey features with a 100% probability, so
-  // it should always trigger.
-  EXPECT_TRUE(ash::HatsNotificationController::ShouldShowSurveyToProfile(
-      profile(), ash::kHatsMediaAppPdfSurvey));
-  EXPECT_TRUE(ash::HatsNotificationController::ShouldShowSurveyToProfile(
-      profile(), ash::kHatsPhotosExperienceSurvey));
-}
-
-IN_PROC_BROWSER_TEST_P(MediaAppIntegrationTest, CapturesUserActionsForHats) {
-  ExpectProductSurveyData({});  // Initially nothing.
-
-  using base::RecordAction;
-  using base::UserMetricsAction;
-
-  // Actions aren't tracked when the app isn't running (the corresponding
-  // buttons are impossible to click).
-  RecordAction(UserMetricsAction("MediaApp.Image.Tool.EditInPhotos"));
-  RecordAction(UserMetricsAction("MediaApp.Video.Tool.EditInPhotos"));
-
-  LaunchWithNoFiles();
-  ExpectProductSurveyData({});
-
-  RecordAction(UserMetricsAction("MediaApp.Image.Tool.EditInPhotos"));
-  ExpectProductSurveyData({.edit_image = "1"});
-
-  RecordAction(UserMetricsAction("MediaApp.Video.Tool.EditInPhotos"));
-  ExpectProductSurveyData({.edit_image = "1", .edit_video = "1"});
-
-  // Actions are boolean, and never go back to false.
-  RecordAction(UserMetricsAction("MediaApp.Image.Tool.EditInPhotos"));
-  ExpectProductSurveyData({.edit_image = "1", .edit_video = "1"});
+  EXPECT_FALSE(app_browser->GetWindow()->IsFullscreen());
 }
 
 IN_PROC_BROWSER_TEST_P(MediaAppIntegrationTest, GuestCanReadLocalFonts) {

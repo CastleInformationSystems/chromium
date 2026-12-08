@@ -13,13 +13,16 @@
 #include "base/memory/weak_ptr.h"
 #include "base/run_loop.h"
 #include "build/build_config.h"
+#include "chrome/browser/media/remoting_bridge.h"
 #include "components/media_router/common/media_route.h"
 #include "components/media_router/common/media_source.h"
 #include "components/media_router/common/pref_names.h"
+#include "components/sessions/core/session_id.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/test/browser_task_environment.h"
 #include "media/mojo/mojom/remoting.mojom.h"
+#include "mojo/public/cpp/bindings/self_owned_receiver.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -102,12 +105,8 @@ class MockMediaRemoter final : public media::mojom::Remoter {
 
   // media::mojom::Remoter implementation.
   MOCK_METHOD0(RequestStart, void());
-  MOCK_METHOD0(StartWithPermissionAlreadyGranted, void());
   MOCK_METHOD1(Stop, void(RemotingStopReason));
   MOCK_METHOD1(SendMessageToSink, void(const std::vector<uint8_t>&));
-  MOCK_METHOD1(
-      EstimateTransmissionCapacity,
-      void(media::mojom::Remoter::EstimateTransmissionCapacityCallback));
   void Start() override {
     RequestStart();
     if (source_)
@@ -148,8 +147,10 @@ class CastRemotingConnectorTest : public ::testing::Test {
     mojo::PendingRemote<media::mojom::RemotingSource> source_pending_remote;
     source->Bind(source_pending_remote.InitWithNewPipeAndPassReceiver());
     mojo::PendingRemote<media::mojom::Remoter> remoter_pending_remote;
-    connector_->CreateBridge(
-        std::move(source_pending_remote),
+    RemotingBridge::Client* clients[] = {connector_.get()};
+    mojo::MakeSelfOwnedReceiver(
+        std::make_unique<RemotingBridge>(clients,
+                                         std::move(source_pending_remote)),
         remoter_pending_remote.InitWithNewPipeAndPassReceiver());
     return remoter_pending_remote;
   }
@@ -162,9 +163,7 @@ class CastRemotingConnectorTest : public ::testing::Test {
 
   void CreateConnector(bool remoting_allowed) {
     connector_.reset();  // Call dtor first if there is one created.
-    connector_.reset(new CastRemotingConnector(
-        &pref_service_, kRemotingTabId,
-        std::make_unique<MediaRemotingDialogCoordinator>()));
+    connector_.reset(new CastRemotingConnector(&pref_service_, kRemotingTabId));
     connector_->set_remoting_allowed_for_testing(remoting_allowed);
   }
 
@@ -292,6 +291,9 @@ TEST_F(CastRemotingConnectorTest, NoPermissionToStart) {
   mojo::Remote<media::mojom::Remoter> remoter(CreateRemoter(&source));
   std::unique_ptr<MockMediaRemoter> media_remoter =
       std::make_unique<MockMediaRemoter>(GetConnector());
+  EXPECT_CALL(source, OnSinkAvailable(_)).Times(0);
+  media_remoter->OnSinkAvailable();
+  RunUntilIdle();
 
   EXPECT_CALL(source,
               OnStartFailed(RemotingStartFailReason::REMOTING_NOT_PERMITTED))
@@ -299,8 +301,42 @@ TEST_F(CastRemotingConnectorTest, NoPermissionToStart) {
   remoter->Start();
   RunUntilIdle();
 
+  // Granting permission for Remote Playback in the browser allows starting and
+  // re-notifies existing registered bridges that the sink is available.
+  EXPECT_CALL(source, OnSinkAvailable(_)).Times(1);
+  GetConnector()->GrantPermissionForRemotePlayback();
+
+  // A new client created while sink metadata is present and permission is
+  // already granted immediately receives OnSinkAvailable in OnClientActivated.
+  MockRemotingSource source2;
+  EXPECT_CALL(source2, OnSinkAvailable(_)).Times(1);
+  mojo::Remote<media::mojom::Remoter> remoter2(CreateRemoter(&source2));
+  RunUntilIdle();
+
   EXPECT_CALL(source, OnStarted()).Times(1);
-  remoter->StartWithPermissionAlreadyGranted();
+  EXPECT_CALL(source2, OnSinkGone()).Times(1);
+  remoter->Start();
+  RunUntilIdle();
+}
+
+TEST_F(CastRemotingConnectorTest, RemotePlaybackPermissionClearedOnReset) {
+  CreateConnector(false);
+  pref_service_.registry()->RegisterBooleanPref(
+      media_router::prefs::kMediaRouterMediaRemotingEnabled, false);
+  pref_service_.SetBoolean(
+      media_router::prefs::kMediaRouterMediaRemotingEnabled, false);
+  MockRemotingSource source;
+  mojo::Remote<media::mojom::Remoter> remoter(CreateRemoter(&source));
+  std::unique_ptr<MockMediaRemoter> media_remoter =
+      std::make_unique<MockMediaRemoter>(GetConnector());
+
+  GetConnector()->GrantPermissionForRemotePlayback();
+  GetConnector()->ResetRemotingPermission();
+
+  EXPECT_CALL(source,
+              OnStartFailed(RemotingStartFailReason::REMOTING_NOT_PERMITTED))
+      .Times(1);
+  remoter->Start();
   RunUntilIdle();
 }
 
@@ -308,11 +344,9 @@ TEST_F(CastRemotingConnectorTest, PrefPersistsAcrossReset) {
   CreateConnector(false);
   pref_service_.registry()->RegisterBooleanPref(
       media_router::prefs::kMediaRouterMediaRemotingEnabled, true);
-  pref_service_.SetBoolean(
-      media_router::prefs::kMediaRouterMediaRemotingEnabled, true);
 
-  // This resets the per-session remoting allowed/disallowed state, but the
-  // pref set above should not be affected.
+  // Even when the preference is at its default value (true), resetting
+  // permission should allow remoting without prompting.
   GetConnector()->ResetRemotingPermission();
 
   MockRemotingSource source;
@@ -324,6 +358,72 @@ TEST_F(CastRemotingConnectorTest, PrefPersistsAcrossReset) {
   remoter->Start();
   RunUntilIdle();
 }
+
+#if !BUILDFLAG(IS_ANDROID)
+TEST_F(CastRemotingConnectorTest, EnableRemotingMidSession) {
+  pref_service_.registry()->RegisterBooleanPref(
+      media_router::prefs::kMediaRouterMediaRemotingEnabled, false);
+  CreateConnector(false);
+
+  MockRemotingSource source;
+  mojo::Remote<media::mojom::Remoter> remoter(CreateRemoter(&source));
+  std::unique_ptr<MockMediaRemoter> media_remoter =
+      std::make_unique<MockMediaRemoter>(GetConnector());
+
+  // While remoting is disabled by the user preference, OnSinkAvailable() should
+  // not notify the source.
+  EXPECT_CALL(source, OnSinkAvailable(_)).Times(0);
+  media_remoter->OnSinkAvailable();
+  RunUntilIdle();
+
+  // Re-enabling remoting mid-session should notify the source that the sink is
+  // available.
+  EXPECT_CALL(source, OnSinkAvailable(_)).Times(1);
+  pref_service_.SetBoolean(
+      media_router::prefs::kMediaRouterMediaRemotingEnabled, true);
+  RunUntilIdle();
+
+  // The source should now be permitted to start remoting.
+  EXPECT_CALL(source, OnStarted()).Times(1);
+  remoter->Start();
+  RunUntilIdle();
+}
+
+TEST_F(CastRemotingConnectorTest, DisableAndReEnableRemotingMidSession) {
+  pref_service_.registry()->RegisterBooleanPref(
+      media_router::prefs::kMediaRouterMediaRemotingEnabled, true);
+  CreateConnector(true);
+
+  MockRemotingSource source;
+  mojo::Remote<media::mojom::Remoter> remoter(CreateRemoter(&source));
+  std::unique_ptr<MockMediaRemoter> media_remoter =
+      std::make_unique<MockMediaRemoter>(GetConnector());
+
+  // Initially available.
+  EXPECT_CALL(source, OnSinkAvailable(_)).Times(1);
+  media_remoter->OnSinkAvailable();
+  RunUntilIdle();
+
+  // Disabling the preference mid-session notifies the source that the sink is
+  // gone.
+  EXPECT_CALL(source, OnSinkGone()).Times(AtLeast(1));
+  pref_service_.SetBoolean(
+      media_router::prefs::kMediaRouterMediaRemotingEnabled, false);
+  RunUntilIdle();
+
+  // Re-enabling the preference mid-session restores sink availability without
+  // requiring the mirroring service to re-announce the sink.
+  EXPECT_CALL(source, OnSinkAvailable(_)).Times(1);
+  pref_service_.SetBoolean(
+      media_router::prefs::kMediaRouterMediaRemotingEnabled, true);
+  RunUntilIdle();
+
+  // The source can now start remoting.
+  EXPECT_CALL(source, OnStarted()).Times(1);
+  remoter->Start();
+  RunUntilIdle();
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 namespace {
 

@@ -9,6 +9,7 @@
 
 #include "base/run_loop.h"
 #include "base/test/bind.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/test_future.h"
 #include "chrome/browser/web_applications/model/pending_migration_info.h"
 #include "chrome/browser/web_applications/proto/web_app.pb.h"
@@ -50,8 +51,11 @@ class ResolveWebAppPendingMigrationInfoCommandTest : public WebAppTest {
 };
 
 TEST_F(ResolveWebAppPendingMigrationInfoCommandTest, NoApps) {
+  base::HistogramTester histogram_tester;
   RunCommand();
   EXPECT_EQ(0u, provider()->registrar_unsafe().GetAppIds().size());
+  histogram_tester.ExpectTotalCount(
+      "WebApp.ResolvePendingMigrationInfoCommand.UpdatesApplied", 1);
 }
 
 TEST_F(ResolveWebAppPendingMigrationInfoCommandTest, SingleMigration) {
@@ -72,15 +76,18 @@ TEST_F(ResolveWebAppPendingMigrationInfoCommandTest, SingleMigration) {
     app_target->SetValidatedMigrationSources(std::move(sources));
   }
 
+  base::HistogramTester histogram_tester;
   RunCommand();
 
   const WebApp* app_source =
       provider()->registrar_unsafe().GetAppById(app_id_source);
   ASSERT_TRUE(app_source->pending_migration_info().has_value());
   EXPECT_EQ(GenerateManifestIdFromStartUrlOnly(GURL(kTargetAppUrl)).spec(),
-            app_source->pending_migration_info()->manifest_id());
+            app_source->pending_migration_info()->manifest_id().spec());
   EXPECT_EQ(MigrationBehavior::kForce,
             app_source->pending_migration_info()->behavior());
+  histogram_tester.ExpectTotalCount(
+      "WebApp.ResolvePendingMigrationInfoCommand.UpdatesApplied", 1);
 }
 
 TEST_F(ResolveWebAppPendingMigrationInfoCommandTest, CleanupOldMigration) {
@@ -97,11 +104,62 @@ TEST_F(ResolveWebAppPendingMigrationInfoCommandTest, CleanupOldMigration) {
     app_source->SetPendingMigrationInfo(info);
   }
 
+  base::HistogramTester histogram_tester;
   RunCommand();
 
   const WebApp* app_source =
       provider()->registrar_unsafe().GetAppById(app_id_source);
   EXPECT_FALSE(app_source->pending_migration_info().has_value());
+  histogram_tester.ExpectTotalCount(
+      "WebApp.ResolvePendingMigrationInfoCommand.UpdatesApplied", 1);
+}
+
+TEST_F(ResolveWebAppPendingMigrationInfoCommandTest, PreservesLastIgnoredTime) {
+  auto app_id_source =
+      test::InstallDummyWebApp(profile(), "Source App", GURL(kSourceAppUrl));
+  auto app_id_target =
+      test::InstallDummyWebApp(profile(), "Target App", GURL(kTargetAppUrl));
+
+  base::Time expected_ignored_time = provider()->clock().Now();
+
+  // Set existing pending migration info.
+  {
+    ScopedRegistryUpdate update =
+        provider()->sync_bridge_unsafe().BeginUpdate();
+    WebApp* app_source = update->UpdateApp(app_id_source);
+    PendingMigrationInfo info(webapps::ManifestId(GURL(kTargetAppUrl)),
+                              MigrationBehavior::kSuggest,
+                              expected_ignored_time);
+    app_source->SetPendingMigrationInfo(info);
+  }
+
+  // Set up migration source on target app (could be identical or updated
+  // behavior).
+  {
+    ScopedRegistryUpdate update =
+        provider()->sync_bridge_unsafe().BeginUpdate();
+    WebApp* app_target = update->UpdateApp(app_id_target);
+    std::vector<MigrationSource> sources;
+    sources.emplace_back(
+        GenerateManifestIdFromStartUrlOnly(GURL(kSourceAppUrl)),
+        MigrationBehavior::kForce, std::nullopt);
+    app_target->SetValidatedMigrationSources(std::move(sources));
+  }
+
+  base::HistogramTester histogram_tester;
+  RunCommand();
+
+  const WebApp* app_source =
+      provider()->registrar_unsafe().GetAppById(app_id_source);
+  ASSERT_TRUE(app_source->pending_migration_info().has_value());
+  EXPECT_EQ(GenerateManifestIdFromStartUrlOnly(GURL(kTargetAppUrl)).spec(),
+            app_source->pending_migration_info()->manifest_id().spec());
+  EXPECT_EQ(MigrationBehavior::kForce,
+            app_source->pending_migration_info()->behavior());
+  EXPECT_EQ(expected_ignored_time,
+            app_source->pending_migration_info()->last_ignored_time());
+  histogram_tester.ExpectTotalCount(
+      "WebApp.ResolvePendingMigrationInfoCommand.UpdatesApplied", 1);
 }
 
 }  // namespace web_app

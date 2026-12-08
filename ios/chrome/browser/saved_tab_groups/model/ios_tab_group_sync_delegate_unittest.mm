@@ -33,7 +33,6 @@
 #import "ios/chrome/browser/shared/coordinator/scene/test/fake_scene_state.h"
 #import "ios/chrome/browser/shared/model/browser/browser_list.h"
 #import "ios/chrome/browser/shared/model/browser/browser_list_factory.h"
-#import "ios/chrome/browser/shared/model/browser/browser_provider.h"
 #import "ios/chrome/browser/shared/model/browser/browser_provider_interface.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
@@ -82,8 +81,6 @@ void FakeUpdateLocalTabId(web::WebState* web_state,
 class IOSTabGroupSyncDelegateTest : public PlatformTest {
  public:
   IOSTabGroupSyncDelegateTest() {
-    app_state_ = OCMClassMock([AppState class]);
-
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(TabGroupSyncServiceFactory::GetInstance(),
                               base::BindRepeating(&CreateMockSyncService));
@@ -95,25 +92,20 @@ class IOSTabGroupSyncDelegateTest : public PlatformTest {
     mock_service_ = static_cast<MockTabGroupSyncService*>(
         TabGroupSyncServiceFactory::GetForProfile(profile_.get()));
 
-    scene_state_ = [[FakeSceneState alloc] initWithAppState:app_state_
-                                                    profile:profile_.get()];
-    browser_ =
-        scene_state_.browserProviderInterface.mainBrowserProvider.browser;
+    scene_state_ = [[FakeSceneState alloc] initWithProfile:profile_.get()];
+    browser_ = scene_state_.browserProviderInterface.mainBrowser;
     TabInsertionBrowserAgent::CreateForBrowser(browser_);
 
     scene_state_same_profile_ =
-        [[FakeSceneState alloc] initWithAppState:app_state_
-                                         profile:profile_.get()];
-    browser_same_profile_ = scene_state_same_profile_.browserProviderInterface
-                                .mainBrowserProvider.browser;
+        [[FakeSceneState alloc] initWithProfile:profile_.get()];
+    browser_same_profile_ =
+        scene_state_same_profile_.browserProviderInterface.mainBrowser;
     TabInsertionBrowserAgent::CreateForBrowser(browser_same_profile_);
 
     other_profile_ = TestProfileIOS::Builder().Build();
     other_scene_state_ =
-        [[FakeSceneState alloc] initWithAppState:app_state_
-                                         profile:other_profile_.get()];
-    other_browser_ =
-        other_scene_state_.browserProviderInterface.mainBrowserProvider.browser;
+        [[FakeSceneState alloc] initWithProfile:other_profile_.get()];
+    other_browser_ = other_scene_state_.browserProviderInterface.mainBrowser;
     TabInsertionBrowserAgent::CreateForBrowser(other_browser_);
     other_inactive_browser_ = other_browser_->CreateInactiveBrowser();
 
@@ -142,6 +134,10 @@ class IOSTabGroupSyncDelegateTest : public PlatformTest {
   }
 
   ~IOSTabGroupSyncDelegateTest() override {
+    other_inactive_browser_ = nullptr;
+    other_browser_ = nullptr;
+    browser_same_profile_ = nullptr;
+    browser_ = nullptr;
     [other_scene_state_ shutdown];
     other_scene_state_ = nil;
     [scene_state_same_profile_ shutdown];
@@ -224,16 +220,15 @@ class IOSTabGroupSyncDelegateTest : public PlatformTest {
 
  protected:
   web::WebTaskEnvironment task_environment_;
-  id app_state_;
   FakeSceneState* scene_state_;
   FakeSceneState* scene_state_same_profile_;
   FakeSceneState* other_scene_state_;
   std::unique_ptr<TestProfileIOS> profile_;
-  raw_ptr<Browser, DanglingUntriaged> browser_;
-  raw_ptr<Browser, DanglingUntriaged> browser_same_profile_;
+  raw_ptr<Browser> browser_;
+  raw_ptr<Browser> browser_same_profile_;
   std::unique_ptr<TestProfileIOS> other_profile_;
-  raw_ptr<Browser, DanglingUntriaged> other_browser_;
-  raw_ptr<Browser, DanglingUntriaged> other_inactive_browser_;
+  raw_ptr<Browser> other_browser_;
+  raw_ptr<Browser> other_inactive_browser_;
   raw_ptr<BrowserList> browser_list_;
   std::unique_ptr<IOSTabGroupSyncDelegate> delegate_;
   raw_ptr<MockTabGroupSyncService> mock_service_;

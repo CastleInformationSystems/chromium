@@ -75,13 +75,28 @@ ProcessingInstruction::ProcessingInstruction(Document& document,
 ProcessingInstruction::~ProcessingInstruction() = default;
 
 bool ProcessingInstruction::IsXSL() const {
-  CHECK(!is_xsl_ || RuntimeEnabledFeatures::XSLTEnabled());
+  CHECK(!is_xsl_ ||
+        XSLTProcessor::IsXSLTEnabled(GetDocument().GetExecutionContext()));
   return is_xsl_;
 }
 
+void ProcessingInstruction::DisallowXSL() {
+  if (!is_xsl_) {
+    return;
+  }
+  DocumentXSLT::ProcessingInstructionRemovedFromDocument(GetDocument(), this);
+  is_xsl_ = false;
+  if (sheet_) {
+    ClearSheet();
+  }
+  ClearResource();
+  loading_ = false;
+}
+
 EventListener* ProcessingInstruction::EventListenerForXSLT() {
-  if (!listener_for_xslt_)
+  if (!listener_for_xslt_) {
     return nullptr;
+  }
 
   return listener_for_xslt_->ToEventListener();
 }
@@ -106,6 +121,24 @@ CharacterData* ProcessingInstruction::CloneWithData(Document& factory,
 
 void ProcessingInstruction::DidChangeData() {
   attributes_dirty_ = true;
+  bool was_xsl = is_xsl_;
+  String href;
+  String charset;
+  CheckStyleSheet(href, charset);
+  if (isConnected()) {
+    if (was_xsl && !is_xsl_) {
+      DocumentXSLT::ProcessingInstructionRemovedFromDocument(GetDocument(),
+                                                             this);
+      GetDocument().GetStyleEngine().AddStyleSheetCandidateNode(*this);
+    } else if (!was_xsl && is_xsl_) {
+      is_xsl_ = false;
+      GetDocument().GetStyleEngine().RemoveStyleSheetCandidateNode(
+          *this, *parentNode());
+      is_xsl_ = true;
+      DocumentXSLT::ProcessingInstructionInsertedIntoDocument(GetDocument(),
+                                                              this);
+    }
+  }
   UpdateStylesheetIfNeeded();
 }
 
@@ -135,67 +168,34 @@ void ProcessingInstruction::ProcessAttributesIfNeeded() {
 
   attributes_dirty_ = false;
   attributes_.clear();
-
-  if (GetDocument().IsXMLDocument() ||
-      (IsXMLStylesheet() &&
-       !RuntimeEnabledFeatures::HTMLProcessingInstructionEnabled())) {
-    // see http://www.w3.org/TR/xml-stylesheet/
-    // ### support stylesheet included in a fragment of this (or another)
-    // document
-    // ### make sure this gets called when adding from javascript
-    bool attrs_ok;
-    HashMap<String, String> attrs;
-    if (RuntimeEnabledFeatures::XMLParsingRustEnabled()) {
-      attrs = ParseAttributesRust(data_, attrs_ok);
-    } else {
-      attrs = ParseAttributes(data_, attrs_ok);
-    }
-    if (!attrs_ok) {
-      return;
-    }
-
-    for (const auto& pair : attrs) {
-      attributes_.push_back(
-          KeyValuePair<AtomicString, AtomicString>(pair.key, pair.value));
-    }
+  // see http://www.w3.org/TR/xml-stylesheet/
+  // ### support stylesheet included in a fragment of this (or another)
+  // document
+  // ### make sure this gets called when adding from javascript
+  bool attrs_ok;
+  HashMap<String, String> attrs;
+  if (RuntimeEnabledFeatures::XMLParsingRustEnabled()) {
+    attrs = blink::ParseAttributesRust(data_, attrs_ok);
+  } else {
+    attrs = blink::ParseAttributes(data_, attrs_ok);
+  }
+  if (!attrs_ok) {
     return;
   }
 
-  CHECK(GetDocument().IsHTMLDocument());
-
-  StringBuilder fake_html;
-  fake_html.Append("<attrs ");
-  fake_html.Append(data_);
-  fake_html.Append("></attrs>");
-  const DocumentFragment* fragment = CreateFragmentFromMarkup(
-      GetDocument(), fake_html.ToString(), GetDocument().BaseURL(),
-      ParserContentPolicy::kDisallowScriptingAndPluginContent);
-  const Node* first = fragment->firstChild();
-  if (!first || !first->IsElementNode()) {
-    return;
+  for (const auto& pair : attrs) {
+    attributes_.push_back(
+        KeyValuePair<AtomicString, AtomicString>(pair.key, pair.value));
   }
-
-  const Element& fake_element = To<Element>(*first);
-
-  CHECK_EQ(fake_element.localName(), "attrs");
-
-  for (const auto& attribute : fake_element.Attributes()) {
-    attributes_.push_back(KeyValuePair<AtomicString, AtomicString>(
-        attribute.LocalName(), attribute.Value()));
-  }
-}
-
-AtomicString ProcessingInstruction::LowercaseIfNeeded(
-    const AtomicString& name) const {
-  return GetDocument().IsHTMLDocument() ? name.LowerASCII() : name;
 }
 
 bool ProcessingInstruction::ValidateAttributeName(
     const AtomicString& name,
     ExceptionState& exception_state) const {
   if (!Document::IsValidAttributeLocalName(name)) {
-    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidCharacterError,
-                                      "Invalid attribute name: " + name);
+    exception_state.ThrowDOMException(
+        DOMExceptionCode::kInvalidCharacterError,
+        StrCat({"Invalid attribute name: ", name}));
     return false;
   }
   return true;
@@ -204,7 +204,6 @@ bool ProcessingInstruction::ValidateAttributeName(
 const AtomicString& ProcessingInstruction::GetAttributeValue(
     const AtomicString& name,
     const AtomicString& default_value) {
-  DCHECK_EQ(name, LowercaseIfNeeded(name));
   ProcessAttributesIfNeeded();
   for (const auto& pair : attributes_) {
     if (pair.key == name) {
@@ -214,8 +213,7 @@ const AtomicString& ProcessingInstruction::GetAttributeValue(
   return default_value;
 }
 
-bool ProcessingInstruction::HasAttribute(const AtomicString& name) {
-  DCHECK_EQ(name, LowercaseIfNeeded(name));
+bool ProcessingInstruction::hasAttribute(const AtomicString& name) {
   ProcessAttributesIfNeeded();
   for (const auto& pair : attributes_) {
     if (pair.key == name) {
@@ -227,7 +225,6 @@ bool ProcessingInstruction::HasAttribute(const AtomicString& name) {
 
 void ProcessingInstruction::SetAttribute(const AtomicString& name,
                                          const AtomicString& value) {
-  DCHECK_EQ(name, LowercaseIfNeeded(name));
   DCHECK(ValidateAttributeName(name, ASSERT_NO_EXCEPTION));
 
   ProcessAttributesIfNeeded();
@@ -242,8 +239,7 @@ void ProcessingInstruction::SetAttribute(const AtomicString& name,
   UpdateDataFromAttributes();
 }
 
-void ProcessingInstruction::RemoveAttribute(const AtomicString& name) {
-  DCHECK_EQ(name, LowercaseIfNeeded(name));
+void ProcessingInstruction::removeAttribute(const AtomicString& name) {
   ProcessAttributesIfNeeded();
   const wtf_size_t size = attributes_.size();
   for (wtf_size_t i = 0; i < size; ++i) {
@@ -262,8 +258,7 @@ void ProcessingInstruction::ToggleAttribute(const AtomicString& name,
     return;
   }
 
-  DCHECK_EQ(name, LowercaseIfNeeded(name));
-  const bool already_there = HasAttribute(name);
+  const bool already_there = hasAttribute(name);
   force = force.value_or(!already_there);
 
   if (*force) {
@@ -271,7 +266,7 @@ void ProcessingInstruction::ToggleAttribute(const AtomicString& name,
       SetAttribute(name, g_empty_atom);
     }
   } else {
-    RemoveAttribute(name);
+    removeAttribute(name);
   }
 }
 
@@ -293,14 +288,14 @@ Vector<AtomicString> ProcessingInstruction::getAttributeNames() {
 void ProcessingInstruction::UpdateDataFromAttributes() {
   StringBuilder builder;
   const wtf_size_t size = attributes_.size();
+  const auto type = GetSerializationType(GetDocument());
   for (wtf_size_t i = 0; i < size; ++i) {
     if (i) {
       builder.Append(" ");
     }
     builder.Append(attributes_[i].key);
     builder.Append("=\"");
-    MarkupFormatter::AppendAttributeValue(builder, attributes_[i].value,
-                                          GetDocument().IsHTMLDocument());
+    MarkupFormatter::AppendAttributeValue(attributes_[i].value, type, builder);
     builder.Append("\"");
   }
   SetDataFromAttributeChange(builder.ReleaseString());
@@ -319,22 +314,31 @@ bool ProcessingInstruction::CheckStyleSheet(String& href, String& charset) {
 
   ProcessAttributesIfNeeded();
 
-  DEFINE_STATIC_LOCAL(AtomicString, kType, ("type"));
-  DEFINE_STATIC_LOCAL(AtomicString, kHref, ("href"));
-  DEFINE_STATIC_LOCAL(AtomicString, kCharset, ("charset"));
-  DEFINE_STATIC_LOCAL(AtomicString, kAlternate, ("alternate"));
-  DEFINE_STATIC_LOCAL(AtomicString, kTitle, ("title"));
-  DEFINE_STATIC_LOCAL(AtomicString, kMedia, ("media"));
+  DEFINE_STATIC_LOCAL(AtomicString, kType,
+                      (AtomicString::FromLiteral<"type">()));
+  DEFINE_STATIC_LOCAL(AtomicString, kHref,
+                      (AtomicString::FromLiteral<"href">()));
+  DEFINE_STATIC_LOCAL(AtomicString, kCharset,
+                      (AtomicString::FromLiteral<"charset">()));
+  DEFINE_STATIC_LOCAL(AtomicString, kAlternate,
+                      (AtomicString::FromLiteral<"alternate">()));
+  DEFINE_STATIC_LOCAL(AtomicString, kTitle,
+                      (AtomicString::FromLiteral<"title">()));
+  DEFINE_STATIC_LOCAL(AtomicString, kMedia,
+                      (AtomicString::FromLiteral<"media">()));
 
   AtomicString type = GetAttributeValue(kType, g_empty_atom);
+
   is_css_ = type.empty() || type == "text/css";
   is_xsl_ = (type == "text/xml" || type == "text/xsl" ||
              type == "application/xml" || type == "application/xhtml+xml" ||
              type == "application/rss+xml" || type == "application/atom+xml");
-  if (!is_css_ && !is_xsl_)
+  if (!is_css_ && !is_xsl_) {
     return false;
+  }
 
-  if (is_xsl_ && !RuntimeEnabledFeatures::XSLTEnabled()) {
+  if (is_xsl_ &&
+      !XSLTProcessor::IsXSLTEnabled(GetDocument().GetExecutionContext())) {
     XSLTProcessor::ReportXSLTDisabled(GetDocument(),
                                       /*exception_state*/ nullptr);
     is_xsl_ = false;
@@ -380,7 +384,7 @@ void ProcessingInstruction::ProcessStylesheet(const String& href,
                                               const String& charset) {
   CHECK(IsXMLStylesheet());
   if (IsLocalSheet(href)) {
-    local_href_ = href.Substring(1);
+    local_href_ = href.substr(1);
     // We need to make a synthetic XSLStyleSheet that is embedded.
     // It needs to be able to kick off import/include loads that
     // can hang off some parent sheet.
@@ -390,6 +394,11 @@ void ProcessingInstruction::ProcessStylesheet(const String& href,
                                                    final_url, true);
       loading_ = false;
     }
+
+    // crbug.com/496271580: Clear the resource to prevent late-arriving
+    // network responses from being processed if the stylesheet has
+    // switched to a local source.
+    ClearResource();
     return;
   }
 
@@ -415,17 +424,20 @@ void ProcessingInstruction::ProcessStylesheet(const String& href,
 }
 
 bool ProcessingInstruction::IsLoading() const {
-  if (loading_)
+  if (loading_) {
     return true;
-  if (!sheet_)
+  }
+  if (!sheet_) {
     return false;
+  }
   return sheet_->IsLoading();
 }
 
 bool ProcessingInstruction::SheetLoaded() {
   if (!IsLoading()) {
-    if (!DocumentXSLT::SheetLoaded(GetDocument(), this))
+    if (!DocumentXSLT::SheetLoaded(GetDocument(), this)) {
       RemovePendingSheet();
+    }
     return true;
   }
   return false;
@@ -454,8 +466,9 @@ void ProcessingInstruction::NotifyFinished(Resource* resource) {
         Referrer(style_resource->GetResponse().ResponseUrl(),
                  style_resource->GetReferrerPolicy()),
         style_resource->Encoding());
-    if (style_resource->GetResourceRequest().IsAdResource())
+    if (style_resource->GetResourceRequest().IsAdResource()) {
       parser_context->SetIsAdRelated();
+    }
 
     auto* new_sheet = MakeGarbageCollected<StyleSheetContents>(
         parser_context, style_resource->Url());
@@ -480,10 +493,11 @@ void ProcessingInstruction::NotifyFinished(Resource* resource) {
   ClearResource();
   loading_ = false;
 
-  if (is_css_)
+  if (is_css_) {
     To<CSSStyleSheet>(sheet_.Get())->Contents()->CheckLoaded();
-  else if (is_xsl_)
+  } else if (is_xsl_) {
     To<XSLStyleSheet>(sheet_.Get())->CheckLoaded();
+  }
 }
 
 Node::InsertionNotificationRequest ProcessingInstruction::InsertedInto(
@@ -502,16 +516,19 @@ void ProcessingInstruction::DidNotifySubtreeInsertionsToDocument() {
   String charset;
   bool is_valid = CheckStyleSheet(href, charset);
   if (!DocumentXSLT::ProcessingInstructionInsertedIntoDocument(GetDocument(),
-                                                               this))
+                                                               this)) {
     GetDocument().GetStyleEngine().AddStyleSheetCandidateNode(*this);
-  if (is_valid)
+  }
+  if (is_valid) {
     ProcessStylesheet(href, charset);
+  }
 }
 
 void ProcessingInstruction::RemovedFrom(ContainerNode& insertion_point) {
   CharacterData::RemovedFrom(insertion_point);
-  if (!insertion_point.isConnected())
+  if (!insertion_point.isConnected()) {
     return;
+  }
 
   // No need to remove XSLStyleSheet from StyleEngine.
   if (!DocumentXSLT::ProcessingInstructionRemovedFromDocument(GetDocument(),
@@ -520,8 +537,9 @@ void ProcessingInstruction::RemovedFrom(ContainerNode& insertion_point) {
         *this, insertion_point);
   }
 
-  if (IsLoading())
+  if (IsLoading()) {
     RemovePendingSheet();
+  }
 
   if (sheet_) {
     DCHECK_EQ(sheet_->ownerNode(), this);
@@ -538,8 +556,9 @@ void ProcessingInstruction::ClearSheet() {
 }
 
 void ProcessingInstruction::RemovePendingSheet() {
-  if (is_xsl_)
+  if (is_xsl_) {
     return;
+  }
   GetDocument().GetStyleEngine().RemovePendingBlockingSheet(
       *this, PendingSheetType::kBlocking);
 }

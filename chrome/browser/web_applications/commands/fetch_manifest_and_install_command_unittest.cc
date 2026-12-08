@@ -70,6 +70,10 @@
 #include "ui/gfx/image/image_unittest_util.h"
 #include "ui/gfx/test/sk_gmock_support.h"
 
+#if BUILDFLAG(IS_MAC)
+#include "chrome/browser/web_applications/os_integration/mac/web_app_shortcut_creator.h"
+#endif
+
 #if BUILDFLAG(IS_CHROMEOS)
 #include "base/test/task_environment.h"
 #include "chrome/browser/ash/app_list/arc/arc_app_test.h"
@@ -189,24 +193,29 @@ class FetchManifestAndInstallCommandTest
            std::unique_ptr<WebAppInstallInfo> web_app_info,
            WebAppInstallationAcceptanceCallback acceptance_callback) {
           web_app_info->user_display_mode = user_display_mode;
-          std::move(acceptance_callback).Run(accept, std::move(web_app_info));
+          std::move(acceptance_callback)
+              .Run(accept, std::move(web_app_info),
+                   base::BindOnce([](bool success,
+                                     base::OnceClosure reparent_or_launch_app) {
+                     if (success && reparent_or_launch_app) {
+                       std::move(reparent_or_launch_app).Run();
+                     }
+                   }));
         },
         accept, user_display_mode);
   }
 
-  blink::mojom::ManifestPtr CreateValidManifest() {
-    blink::mojom::ManifestPtr manifest = blink::mojom::Manifest::New();
-    manifest->name = u"foo";
-    manifest->short_name = u"bar";
-    manifest->start_url = kWebAppUrl;
-    manifest->id = GenerateManifestIdFromStartUrlOnly(kWebAppUrl);
-    manifest->display = blink::mojom::DisplayMode::kStandalone;
+  blink::Manifest CreateValidManifest() {
     blink::Manifest::ImageResource icon;
     icon.src = kDefaultIconUrl;
     icon.sizes = {{144, 144}};
     icon.purpose = {blink::mojom::ManifestImageResource_Purpose::ANY};
-    manifest->icons = {icon};
-    return manifest;
+    return blink::Manifest::Builder(kWebAppUrl)
+        .SetName(u"foo")
+        .SetShortName(u"bar")
+        .SetDisplay(blink::mojom::DisplayMode::kStandalone)
+        .SetIcons({icon})
+        .BuildChecked();
   }
 
   FakeWebContentsManager& web_contents_manager() {
@@ -215,17 +224,18 @@ class FetchManifestAndInstallCommandTest
   }
 
   void SetupPageState(
-      blink::mojom::ManifestPtr opt_manifest = blink::mojom::ManifestPtr()) {
+      std::optional<blink::Manifest> opt_manifest = std::nullopt) {
     auto& page_state = web_contents_manager().GetOrCreatePageState(kWebAppUrl);
 
     page_state.has_service_worker = true;
-    page_state.manifest_before_default_processing =
+    bool has_custom_manifest = opt_manifest.has_value();
+    page_state.opt_manifest =
         opt_manifest ? std::move(opt_manifest) : CreateValidManifest();
     page_state.valid_manifest_for_web_app = true;
     page_state.error_code = webapps::InstallableStatusCode::NO_ERROR_DETECTED;
 
     // When using the default manifest, populate the default icon.
-    if (!opt_manifest) {
+    if (!has_custom_manifest) {
       auto& icon_state =
           web_contents_manager().GetOrCreateIconState(kDefaultIconUrl);
       icon_state.bitmaps = {CreateSquareIcon(144, kDefaultIconColor)};
@@ -278,6 +288,53 @@ TEST_F(FetchManifestAndInstallCommandTest, SuccessWithManifest) {
             webapps::InstallResultCode::kSuccessNewInstall);
   EXPECT_TRUE(provider()->registrar_unsafe().AppMatches(
       kWebAppId, WebAppFilter::InstalledInOperatingSystemForTesting()));
+  provider()->command_manager().AwaitAllCommandsCompleteForTesting();
+  EXPECT_EQ(1, fake_ui_manager().num_reparent_tab_calls());
+}
+
+TEST_F(FetchManifestAndInstallCommandTest, SuccessWithDelayedReparent) {
+  SetupPageState();
+
+  base::OnceClosure saved_reparent_closure;
+  auto dialog_callback = base::BindLambdaForTesting(
+      [&](base::WeakPtr<WebAppScreenshotFetcher>,
+          content::WebContents* initiator_web_contents,
+          std::unique_ptr<WebAppInstallInfo> web_app_info,
+          WebAppInstallationAcceptanceCallback acceptance_callback) {
+        web_app_info->user_display_mode = mojom::UserDisplayMode::kStandalone;
+        std::move(acceptance_callback)
+            .Run(true, std::move(web_app_info),
+                 base::BindOnce(
+                     [](base::OnceClosure* saved_closure, bool success,
+                        base::OnceClosure reparent_or_launch_app) {
+                       if (success) {
+                         *saved_closure = std::move(reparent_or_launch_app);
+                       }
+                     },
+                     &saved_reparent_closure));
+      });
+
+  base::test::TestFuture<const webapps::AppId&, webapps::InstallResultCode>
+      install_future;
+  provider()->scheduler().FetchManifestAndInstall(
+      webapps::WebappInstallSource::OMNIBOX_INSTALL_ICON,
+      web_contents()->GetWeakPtr(), std::move(dialog_callback),
+      install_future.GetCallback(), FallbackBehavior::kCraftedManifestOnly);
+
+  EXPECT_TRUE(install_future.Wait());
+  EXPECT_EQ(install_future.Get<webapps::InstallResultCode>(),
+            webapps::InstallResultCode::kSuccessNewInstall);
+
+  // Install completed, but reparenting should not have happened yet.
+  EXPECT_EQ(0, fake_ui_manager().num_reparent_tab_calls());
+  EXPECT_TRUE(saved_reparent_closure);
+
+  // Now run the closure.
+  std::move(saved_reparent_closure).Run();
+
+  // Wait for the reparent command to complete.
+  provider()->command_manager().AwaitAllCommandsCompleteForTesting();
+
   EXPECT_EQ(1, fake_ui_manager().num_reparent_tab_calls());
 }
 
@@ -296,10 +353,13 @@ TEST_F(FetchManifestAndInstallCommandTest, SuccessWithManifestTrustedIcons) {
   icons_map[icon_url1] = {CreateSquareIcon(icon_size::k64, SK_ColorBLUE)};
   GURL icon_url2 = url.Resolve("color2.png");
   icons_map[icon_url2] = {CreateSquareIcon(icon_size::k512, SK_ColorGREEN)};
-  manifest->icons = {
-      CreateSquareImageResource(icon_url1, icon_size::k64, {IconPurpose::ANY}),
-      CreateSquareImageResource(icon_url2, icon_size::k512,
-                                {IconPurpose::ANY, IconPurpose::MASKABLE})};
+  manifest = manifest.ToBuilder()
+                 .SetIcons({CreateSquareImageResource(icon_url1, icon_size::k64,
+                                                      {IconPurpose::ANY}),
+                            CreateSquareImageResource(
+                                icon_url2, icon_size::k512,
+                                {IconPurpose::ANY, IconPurpose::MASKABLE})})
+                 .BuildChecked();
 
   SetupPageState(std::move(manifest));
   SetupIconState(icons_map);
@@ -345,7 +405,7 @@ TEST_F(FetchManifestAndInstallCommandTest, SuccessWithManifestTrustedIcons) {
       kWebAppId, {icon_size::k512}, IconPurpose::ANY,
       icons_future.GetCallback());
   ASSERT_TRUE(icons_future.Wait());
-  std::map<SquareSizePx, SkBitmap> trusted_bitmaps =
+  OrderedSizeToBitmap trusted_bitmaps =
       std::move(icons_future.Take().icons_map);
   EXPECT_THAT(trusted_bitmaps[icon_size::k512],
               gfx::test::EqualsBitmap(icons_map[icon_url2][0]));
@@ -366,6 +426,7 @@ TEST_F(FetchManifestAndInstallCommandTest,
   EXPECT_TRUE(provider()->registrar_unsafe().AppMatches(
       kWebAppId, WebAppFilter::InstalledInOperatingSystemForTesting()));
   EXPECT_EQ(provider()->registrar_unsafe().GetAppShortName(kWebAppId), "foo");
+  provider()->command_manager().AwaitAllCommandsCompleteForTesting();
   EXPECT_EQ(1, fake_ui_manager().num_reparent_tab_calls());
 }
 
@@ -373,7 +434,7 @@ TEST_F(FetchManifestAndInstallCommandTest,
        SuccessWithFallbackInstallNoManifest) {
   SetupPageState();
   auto& page_state = web_contents_manager().GetOrCreatePageState(kWebAppUrl);
-  page_state.manifest_before_default_processing = nullptr;
+  page_state.opt_manifest = std::nullopt;
   page_state.opt_metadata =
       FakeWebContentsManager::CreateMetadataWithTitle(u"test app");
 
@@ -386,6 +447,7 @@ TEST_F(FetchManifestAndInstallCommandTest,
       kWebAppId, WebAppFilter::InstalledInOperatingSystemForTesting()));
   EXPECT_EQ(provider()->registrar_unsafe().GetAppShortName(kWebAppId),
             "test app");
+  provider()->command_manager().AwaitAllCommandsCompleteForTesting();
   EXPECT_EQ(1, fake_ui_manager().num_reparent_tab_calls());
 }
 
@@ -434,7 +496,14 @@ TEST_F(FetchManifestAndInstallCommandTest, Shutdown) {
           content::WebContents* initiator_web_contents,
           std::unique_ptr<WebAppInstallInfo> web_app_info,
           WebAppInstallationAcceptanceCallback acceptance_callback) {
-        std::move(acceptance_callback).Run(true, std::move(web_app_info));
+        std::move(acceptance_callback)
+            .Run(true, std::move(web_app_info),
+                 base::BindOnce([](bool success,
+                                   base::OnceClosure reparent_or_launch_app) {
+                   if (success && reparent_or_launch_app) {
+                     std::move(reparent_or_launch_app).Run();
+                   }
+                 }));
         dialog_runloop.Quit();
       });
 
@@ -569,7 +638,7 @@ TEST_F(FetchManifestAndInstallCommandTest, WriteDataToDisk) {
   const GURL url = GURL("https://example.com/path");
 
   // Remove the default icon.
-  manifest->icons = {};
+  std::vector<blink::Manifest::ImageResource> icons;
 
   for (const TestIconInfo& purpose_info : purpose_infos) {
     for (SquareSizePx s : purpose_info.sizes_px) {
@@ -577,12 +646,14 @@ TEST_F(FetchManifestAndInstallCommandTest, WriteDataToDisk) {
       GURL icon_url =
           url.Resolve(purpose_info.icon_url_name + size_str + ".png");
 
-      manifest->icons.push_back(
+      icons.push_back(
           CreateSquareImageResource(icon_url, s, {purpose_info.purpose}));
 
       icons_map[icon_url] = {CreateSquareIcon(s, purpose_info.color)};
     }
   }
+
+  manifest = manifest.ToBuilder().SetIcons(std::move(icons)).BuildChecked();
 
   int num_icons = icons_map.size();
 
@@ -617,8 +688,7 @@ TEST_F(FetchManifestAndInstallCommandTest, WriteDataToDisk) {
     const base::FilePath icons_dir = app_dir.AppendASCII(purpose_info.dir);
     EXPECT_TRUE(file_utils().DirectoryExists(icons_dir));
 
-    std::map<SquareSizePx, SkBitmap> pngs =
-        ReadPngsFromDirectory(&file_utils(), icons_dir);
+    OrderedSizeToBitmap pngs = ReadPngsFromDirectory(&file_utils(), icons_dir);
 
     // The install does ResizeIconsAndGenerateMissing() only for ANY icons.
     if (purpose_info.purpose == IconPurpose::ANY) {
@@ -673,8 +743,10 @@ TEST_F(FetchManifestAndInstallCommandTest, GetIcons_PrimaryPageChanged) {
   const GURL url = GURL("https://example.com/path");
 
   GURL icon_url = url.Resolve("color.png");
-  manifest->icons = {
-      CreateSquareImageResource(icon_url, icon_size::k64, {IconPurpose::ANY})};
+  manifest = manifest.ToBuilder()
+                 .SetIcons({CreateSquareImageResource(icon_url, icon_size::k64,
+                                                      {IconPurpose::ANY})})
+                 .BuildChecked();
   icons_map[icon_url] = {CreateSquareIcon(icon_size::k64, SK_ColorBLUE)};
 
   SetupPageState(std::move(manifest));
@@ -699,8 +771,7 @@ TEST_F(FetchManifestAndInstallCommandTest, GetIcons_PrimaryPageChanged) {
     const base::FilePath icons_dir = app_dir.AppendASCII(icon_dir);
     EXPECT_TRUE(file_utils().DirectoryExists(icons_dir));
 
-    std::map<SquareSizePx, SkBitmap> pngs =
-        ReadPngsFromDirectory(&file_utils(), icons_dir);
+    OrderedSizeToBitmap pngs = ReadPngsFromDirectory(&file_utils(), icons_dir);
     if (icon_dir == "Icons") {
       // Auto generated ANY icons.
       EXPECT_EQ(GetIconSizes().size(), pngs.size());
@@ -737,8 +808,10 @@ TEST_F(FetchManifestAndInstallCommandTest, GetIcons_IconNotFound) {
   const GURL url = GURL("https://example.com/path");
 
   GURL icon_url = url.Resolve("color.png");
-  manifest->icons = {
-      CreateSquareImageResource(icon_url, icon_size::k64, {IconPurpose::ANY})};
+  manifest = manifest.ToBuilder()
+                 .SetIcons({CreateSquareImageResource(icon_url, icon_size::k64,
+                                                      {IconPurpose::ANY})})
+                 .BuildChecked();
   SetupPageState(std::move(manifest));
   // Setting up an empty icons map should trigger a 404 response.
   SetupIconState(icons_map);
@@ -762,8 +835,7 @@ TEST_F(FetchManifestAndInstallCommandTest, GetIcons_IconNotFound) {
     const base::FilePath icons_dir = app_dir.AppendASCII(icon_dir);
     EXPECT_TRUE(file_utils().DirectoryExists(icons_dir));
 
-    std::map<SquareSizePx, SkBitmap> pngs =
-        ReadPngsFromDirectory(&file_utils(), icons_dir);
+    OrderedSizeToBitmap pngs = ReadPngsFromDirectory(&file_utils(), icons_dir);
     if (icon_dir == "Icons") {
       // Auto generated ANY icons.
       EXPECT_EQ(GetIconSizes().size(), pngs.size());
@@ -789,8 +861,10 @@ TEST_F(FetchManifestAndInstallCommandTest, WriteDataToDiskFailed) {
   IconsMap icons_map;
 
   GURL icon_url("https://example.com/app.ico");
-  manifest->icons.push_back(
+  std::vector<blink::Manifest::ImageResource> icons = manifest.icons();
+  icons.push_back(
       CreateSquareImageResource(icon_url, icon_size::k64, {IconPurpose::ANY}));
+  manifest = manifest.ToBuilder().SetIcons(std::move(icons)).BuildChecked();
   icons_map[icon_url] = {CreateSquareIcon(icon_size::k32, SK_ColorRED)};
   SetupPageState(std::move(manifest));
   SetupIconState(icons_map);
@@ -849,7 +923,9 @@ TEST_F(FetchManifestAndInstallCommandTest, IntentToPlayStore) {
   blink::Manifest::RelatedApplication related_app;
   related_app.platform = u"chromeos_play";
   related_app.id = u"com.app.id";
-  manifest->related_applications.push_back(std::move(related_app));
+  manifest = manifest.ToBuilder()
+                 .SetRelatedApplications({std::move(related_app)})
+                 .BuildChecked();
   SetupPageState(std::move(manifest));
 
   EXPECT_EQ(InstallAndWait(webapps::WebappInstallSource::OMNIBOX_INSTALL_ICON,
@@ -883,7 +959,7 @@ class FetchManifestAndInstallCommandUniversalInstallTest
     auto& page_state = web_contents_manager().GetOrCreatePageState(kWebAppUrl);
     page_state.has_service_worker = false;
     page_state.manifest_url = kWebAppManifestUrl;
-    page_state.manifest_before_default_processing = CreateValidManifest();
+    page_state.opt_manifest = CreateValidManifest();
     page_state.valid_manifest_for_web_app = true;
     page_state.error_code = webapps::InstallableStatusCode::NO_ERROR_DETECTED;
   }
@@ -1040,41 +1116,41 @@ class UniversalInstallComboTest
           web_app::test::LoadTestImageFromDisk(kUnmaskableFavicon);
       page_state.favicon = {test_icon.AsBitmap()};
     }
-    page_state.manifest_before_default_processing =
-        blink::mojom::Manifest::New();
-    auto& manifest = page_state.manifest_before_default_processing;
+    GURL start_url = GetStartUrl().value_or(kWebAppUrl);
+    GURL id = GetManifestIdentity().has_value() ? GetManifestIdentity()->value()
+                                                : start_url.GetWithoutRef();
+    GURL scope = blink::Manifest::GetDefaultScope(start_url);
+    blink::Manifest::Builder builder(start_url, id, scope);
+    builder.SetHasValidSpecifiedStartUrl(GetStartUrl().has_value());
+    if (GetManifestIdentity().has_value()) {
+      builder.SetHasCustomId(true);
+    }
     page_state.error_code = webapps::InstallableStatusCode::NO_ERROR_DETECTED;
 
     if (GetAppName()) {
-      manifest->name = GetAppName().value();
-      manifest->short_name = GetAppName().value();
+      builder.SetName(GetAppName().value());
+      builder.SetShortName(GetAppName().value());
     } else {
       page_state.error_code =
           webapps::InstallableStatusCode::MANIFEST_MISSING_NAME_OR_SHORT_NAME;
     }
 
-    if (GetStartUrl()) {
-      manifest->start_url = GetStartUrl().value();
-    } else {
+    if (!GetStartUrl()) {
       page_state.error_code =
           webapps::InstallableStatusCode::START_URL_NOT_VALID;
     }
 
-    if (GetManifestIdentity()) {
-      manifest->id = GetManifestIdentity().value();
-    }
-
     if (GetDisplayMode()) {
-      manifest->display = blink::mojom::DisplayMode::kBrowser;
-      manifest->display_override = {
-          blink::Manifest::DisplayOverride::Create(GetDisplayMode().value())};
+      builder.SetDisplay(blink::mojom::DisplayMode::kBrowser);
+      builder.SetDisplayOverride(
+          {blink::Manifest::DisplayOverride::Create(GetDisplayMode().value())});
     } else {
       page_state.error_code =
           webapps::InstallableStatusCode::MANIFEST_DISPLAY_NOT_SUPPORTED;
     }
 
     if (GetIcon()) {
-      manifest->icons = {GetIcon().value()};
+      builder.SetIcons({GetIcon().value()});
       GURL url = GetIcon()->src;
       auto& icon_state = web_contents_manager().GetOrCreateIconState(url);
       if (url.spec().contains("not_found")) {
@@ -1088,16 +1164,29 @@ class UniversalInstallComboTest
       page_state.error_code = webapps::InstallableStatusCode::NO_ICON_AVAILABLE;
     }
 
-    if (!blink::IsEmptyManifest(manifest)) {
+    blink::Manifest manifest = std::move(builder).BuildChecked();
+    if (!blink::IsDefaultManifest(manifest, kWebAppUrl)) {
       page_state.manifest_url = kWebAppManifestUrl;
     }
+    page_state.opt_manifest = std::move(manifest);
 
     page_state.valid_manifest_for_web_app = IsInstallableOtherThanDisplay();
   }
 
   SkBitmap GetExpectedPlatformIconAtSize(int width) {
 #if BUILDFLAG(IS_MAC)
-    if (IsDiyApp()) {
+    if (IsDiyApp() && ShouldUseSystemAppIconMasking()) {
+      auto favicon_path = GetFaviconFilePath();
+      if ((!GetIcon().has_value() ||
+           GetIcon()->src.spec().contains("not_found")) &&
+          favicon_path && favicon_path->contains("pattern3")) {
+        return web_app::test::LoadTestImageFromDisk(
+                   base::FilePath(FILE_PATH_LITERAL(
+                       "chrome/test/data/web_apps/pattern3-256.png")))
+            .AsBitmap();
+      }
+    }
+    if (IsDiyApp() && !ShouldUseSystemAppIconMasking()) {
       if (GetIcon().has_value() &&
           !GetIcon()->src.spec().contains("not_found") &&
           !GetIcon()->src.spec().contains("Absent")) {
@@ -1182,9 +1271,10 @@ TEST_P(UniversalInstallComboTest, InstallStateValid) {
   GURL start_url = GetStartUrl().value_or(kWebAppUrl);
   EXPECT_EQ(registrar.GetAppStartUrl(app_id), start_url);
 
-  webapps::ManifestId manifest_id =
-      GetManifestIdentity().value_or(GetStartUrl().value_or(kWebAppUrl));
-  EXPECT_EQ(registrar.GetAppManifestId(app_id), manifest_id);
+  webapps::ManifestId manifest_id = GetManifestIdentity().value_or(
+      webapps::ManifestId(GetStartUrl().value_or(kWebAppUrl)));
+  EXPECT_TRUE(registrar.GetAppManifestId(app_id).has_value());
+  EXPECT_EQ(registrar.GetAppManifestId(app_id).value(), manifest_id);
 
   auto display_mode =
       GetDisplayMode().value_or(blink::mojom::DisplayMode::kMinimalUi);
@@ -1194,8 +1284,7 @@ TEST_P(UniversalInstallComboTest, InstallStateValid) {
   provider()->icon_manager().ReadTrustedIconsWithFallbackToManifestIcons(
       app_id, {icon_size::k256}, IconPurpose::ANY, icons_future.GetCallback());
   ASSERT_TRUE(icons_future.Wait());
-  std::map<SquareSizePx, SkBitmap> bitmaps =
-      std::move(icons_future.Take().icons_map);
+  OrderedSizeToBitmap bitmaps = std::move(icons_future.Take().icons_map);
   EXPECT_THAT(bitmaps[icon_size::k256],
               gfx::test::EqualsBitmap(GenerateExpected256Icon()));
 

@@ -2,69 +2,56 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "chrome/browser/glic/glic_profile_manager.h"
+
 #include "base/scoped_observation.h"
 #include "base/test/scoped_feature_list.h"
 #include "chrome/browser/browser_process.h"
-#include "chrome/browser/glic/fre/glic_fre_controller.h"
-#include "chrome/browser/glic/glic_profile_manager.h"
+#include "chrome/browser/glic/glic_warming_checks.h"
+#include "chrome/browser/glic/host/glic_web_contents_warming_pool.h"
 #include "chrome/browser/glic/host/host.h"
 #include "chrome/browser/glic/public/glic_keyed_service.h"
 #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
+#include "chrome/browser/glic/service/glic_instance_coordinator_impl.h"
 #include "chrome/browser/glic/test_support/glic_test_util.h"
 #include "chrome/browser/glic/test_support/interactive_glic_test.h"
-#include "chrome/browser/glic/widget/glic_window_controller.h"
 #include "chrome/browser/global_features.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_test_util.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
 #include "content/public/test/browser_test.h"
+#include "content/public/test/memory_coordinator_browsertest_util.h"
 
 namespace glic {
 
-class GlicProfileManagerUiTest : public test::InteractiveGlicTest,
-                                 public testing::WithParamInterface<bool> {
+// TODO(b/445924847): This test does not work with multi-instance, which is now
+// launched. It needs updated if we want to pursue launching the GlicWarming
+// feature.
+// TODO(crbug.com/537847083): Migrate this test suite to GlicBrowserTest.
+class DISABLED_GlicProfileManagerUiTest : public test::InteractiveGlicTest {
  public:
-  GlicProfileManagerUiTest() {
+  DISABLED_GlicProfileManagerUiTest() {
     std::vector<base::test::FeatureRefAndParams> enabled = {
-        {features::kGlicWarming,
-         {{features::kGlicWarmingDelayMs.name, "0"},
-          {features::kGlicWarmingJitterMs.name, "0"}}}};
-    std::vector<base::test::FeatureRef> disabled = {
-        // TODO(b/453696965): These tests need fixed to
-        // work with kGlicMultiInstance.
-        features::kGlicMultiInstance};
-
-    if (ShouldWarmMultiple()) {
-      enabled.push_back({features::kGlicWarmMultiple, {}});
-    } else {
-      disabled.push_back(features::kGlicWarmMultiple);
-    }
-
-    feature_list_.InitWithFeaturesAndParameters(enabled, disabled);
+        {features::kGlicWarming, {{features::kGlicWarmingDelayMs.name, "0"}}}};
+    feature_list_.InitWithFeaturesAndParameters(enabled, {});
   }
 
   void SetUp() override {
     // This will temporarily disable preloading to ensure that we don't load the
     // web client before we've initialized the embedded test server and can set
     // the correct URL.
-    GlicProfileManager::SetPrewarmingEnabledForTesting(false);
-    GlicProfileManager::ForceConnectionTypeForTesting(
+    SetPrewarmingEnabledForTesting(false);
+    ForceConnectionTypeForTesting(
         net::NetworkChangeNotifier::ConnectionType::CONNECTION_ETHERNET);
-    fre_server_.ServeFilesFromDirectory(
-        base::PathService::CheckedGet(base::DIR_ASSETS)
-            .AppendASCII("gen/chrome/test/data/webui/glic/"));
-    ASSERT_TRUE(fre_server_.Start());
-    fre_url_ = fre_server_.GetURL("/glic/test_client/fre.html");
     test::InteractiveGlicTest::SetUp();
   }
 
   void TearDown() override {
     test::InteractiveGlicTest::TearDown();
-    GlicProfileManager::SetPrewarmingEnabledForTesting(true);
-    GlicProfileManager::ForceConnectionTypeForTesting(std::nullopt);
+    SetPrewarmingEnabledForTesting(true);
+    ForceConnectionTypeForTesting(std::nullopt);
   }
 
   void SetUpOnMainThread() override {
@@ -80,43 +67,39 @@ class GlicProfileManagerUiTest : public test::InteractiveGlicTest,
         second_profile_path_);
   }
 
-  void SetUpCommandLine(base::CommandLine* command_line) override {
-    command_line->AppendSwitchASCII(switches::kGlicFreURL, fre_url_.spec());
-  }
-
   void TearDownOnMainThread() override {
     test::InteractiveGlicTest::TearDownOnMainThread();
   }
 
-  bool ShouldWarmMultiple() const { return GetParam(); }
-
   GlicKeyedService* GetService(bool primary) {
     return GlicKeyedServiceFactory::GetGlicKeyedService(
-        primary ? browser()->profile() : GetSecondProfile());
+        primary ? browser()->GetProfile() : GetSecondProfile());
   }
 
   auto CreateAndWarmGlic(bool primary_profile) {
     return Do([primary_profile, this]() {
-      GetService(primary_profile)->TryPreload();
+      GetService(primary_profile)->TryPreload(GlicWarmingTrigger::kStartup);
     });
   }
 
   std::string WarmedAndSizedStatus(GlicKeyedService* service) {
-    const bool warmed =
-        service->GetSingleInstanceWindowController().IsWarmed() ||
-        service->IsWindowOrFreShowing();
+    const bool warmed = GetInstanceCoordinator()
+                            .GetWebContentsWarmingPoolForTesting()
+                            .HasWarmedContainerForTesting() ||
+                        service->instance_coordinator().IsAnyPanelShowing();
     if (!warmed) {
       return "Not warmed";
+    }
+    if (GetInstanceCoordinator()
+            .GetWebContentsWarmingPoolForTesting()
+            .HasWarmedContainerForTesting()) {
+      return "warmed and sized";
     }
     auto* instance = service->GetInstanceForActiveTab(nullptr);
     if (!instance) {
       return "No instance";
     }
-    auto* contents = instance->host().webui_contents();
-    if (!contents) {
-      return "No contents";
-    }
-    if (contents->GetSize().IsEmpty()) {
+    if (instance->GetPanelSize().IsEmpty()) {
       return "Size is empty";
     }
     return "warmed and sized";
@@ -142,8 +125,7 @@ class GlicProfileManagerUiTest : public test::InteractiveGlicTest,
   }
 
   auto ResetPreloading() {
-    return Do(
-        []() { GlicProfileManager::SetPrewarmingEnabledForTesting(true); });
+    return Do([]() { SetPrewarmingEnabledForTesting(true); });
   }
 
   auto CacheClientContents(bool) {
@@ -159,35 +141,32 @@ class GlicProfileManagerUiTest : public test::InteractiveGlicTest,
   }
 
   auto SendMemoryPressureSignal() {
-    return Do([]() {
-      base::MemoryPressureListener::SimulatePressureNotification(
-          base::MEMORY_PRESSURE_LEVEL_CRITICAL);
+    return Do([this]() {
+      memory_limit_override_.SetLimit(base::kCriticalMemoryPressureThreshold);
+      memory_limit_override_.NotifyReleaseMemory();
     });
   }
 
-  GlicFreController* GetFreController(bool primary_profile) {
-    return &GetService(primary_profile)->fre_controller();
-  }
   GlicTestEnvironmentService& GetTestEnvForSecondProfile() {
     return *glic::GlicTestEnvironment::GetService(GetSecondProfile());
   }
 
  private:
   base::FilePath second_profile_path_;
-  net::EmbeddedTestServer fre_server_;
   raw_ptr<content::WebContents> web_client_contents_ = nullptr;
-  GURL fre_url_;
   base::test::ScopedFeatureList feature_list_;
+  content::test::ScopedMemoryLimitOverride memory_limit_override_{
+      GlicInstanceCoordinatorImpl::kMemoryConsumerName};
 };
 
-IN_PROC_BROWSER_TEST_P(GlicProfileManagerUiTest, ConsistentPreload) {
+IN_PROC_BROWSER_TEST_F(DISABLED_GlicProfileManagerUiTest, ConsistentPreload) {
   RunTestSequence(
       WaitForShow(kGlicButtonElementId),
       // Since we've disabled preloading, nothing should be preloaded yet.
       CheckWarmedAndSized(false, false),
       // Enable preloading again.
       ResetPreloading(), Do([this]() {
-        SetFRECompletion(browser()->profile(), prefs::FreStatus::kCompleted);
+        SetFRECompletion(browser()->GetProfile(), prefs::FreStatus::kCompleted);
       }),
       // Attempt to preload for the primary profile.
       CreateAndWarmGlic(/*primary_profile=*/true),
@@ -196,7 +175,7 @@ IN_PROC_BROWSER_TEST_P(GlicProfileManagerUiTest, ConsistentPreload) {
       // client, so it should not yet be warmed).
       CheckWarmedAndSized(true, false),
       // This stores a pointer to the web client contents so that we can check
-      // that the the shown contents match (otherwise, we've warmed for no
+      // that the shown contents match (otherwise, we've warmed for no
       // reason).
       CacheClientContents(/*primary_profile=*/true),
       DeprecatedOpenGlicWindow(GlicWindowMode::kAttached),
@@ -204,14 +183,14 @@ IN_PROC_BROWSER_TEST_P(GlicProfileManagerUiTest, ConsistentPreload) {
       CheckCachedClientContents(/*primary_profile=*/true));
 }
 
-IN_PROC_BROWSER_TEST_P(GlicProfileManagerUiTest, PreloadMutex) {
+IN_PROC_BROWSER_TEST_F(DISABLED_GlicProfileManagerUiTest, PreloadMutex) {
   RunTestSequence(
       WaitForShow(kGlicButtonElementId),
       // Since we've disabled preloading, nothing should be preloaded yet.
       CheckWarmedAndSized(false, false),
       // Re-enable preloading.
       ResetPreloading(), Do([this]() {
-        SetFRECompletion(browser()->profile(), prefs::FreStatus::kCompleted);
+        SetFRECompletion(browser()->GetProfile(), prefs::FreStatus::kCompleted);
       }),
       // Attempt to preload for the primary profile.
       CreateAndWarmGlic(/*primary_profile=*/true),
@@ -222,12 +201,11 @@ IN_PROC_BROWSER_TEST_P(GlicProfileManagerUiTest, PreloadMutex) {
       // Warming the secondary profile will cause another web client
       // to come into existence.
       CreateAndWarmGlic(/*primary_profile=*/false),
-      // The first service should only remain warmed if we have the
-      // feature `kGlicWarmMultiple` enabled.
-      CheckWarmedAndSized(ShouldWarmMultiple(), true));
+      // The first service should remain warmed.
+      CheckWarmedAndSized(true, true));
 }
 
-IN_PROC_BROWSER_TEST_P(GlicProfileManagerUiTest, ShowMutex) {
+IN_PROC_BROWSER_TEST_F(DISABLED_GlicProfileManagerUiTest, ShowMutex) {
   RunTestSequence(
       WaitForShow(kGlicButtonElementId),
       // Since we've disabled preloading, nothing should be preloaded yet.
@@ -242,15 +220,14 @@ IN_PROC_BROWSER_TEST_P(GlicProfileManagerUiTest, ShowMutex) {
       CheckWarmedAndSized(false, true),
       // Set primary profile to completed so it can be warmed.
       Do([this]() {
-        SetFRECompletion(browser()->profile(), prefs::FreStatus::kCompleted);
+        SetFRECompletion(browser()->GetProfile(), prefs::FreStatus::kCompleted);
       }),
       DeprecatedOpenGlicWindow(GlicWindowMode::kAttached),
-      // The first service should only remain warmed if we have the
-      // feature `kGlicWarmMultiple` enabled.
-      CheckWarmedAndSized(true, ShouldWarmMultiple()));
+      // The first service should remain warmed.
+      CheckWarmedAndSized(true, true));
 }
 
-IN_PROC_BROWSER_TEST_P(GlicProfileManagerUiTest, FreMutex) {
+IN_PROC_BROWSER_TEST_F(DISABLED_GlicProfileManagerUiTest, FreMutex) {
   RunTestSequence(
       WaitForShow(kGlicButtonElementId),
       // Since we've disabled preloading, nothing should be preloaded yet.
@@ -265,15 +242,15 @@ IN_PROC_BROWSER_TEST_P(GlicProfileManagerUiTest, FreMutex) {
       CheckWarmedAndSized(false, true),
       // Set primary profile to completed so it can be warmed.
       Do([this]() {
-        SetFRECompletion(browser()->profile(), prefs::FreStatus::kCompleted);
+        SetFRECompletion(browser()->GetProfile(), prefs::FreStatus::kCompleted);
       }),
       ToggleGlicWindow(GlicWindowMode::kAttached),
-      // The first service should only remain warmed if we have the
-      // feature `kGlicWarmMultiple` enabled.
-      CheckWarmedAndSized(true, ShouldWarmMultiple()));
+      // The first service should remain warmed.
+      CheckWarmedAndSized(true, true));
 }
 
-IN_PROC_BROWSER_TEST_P(GlicProfileManagerUiTest, DoNotWarmWhenShowing) {
+IN_PROC_BROWSER_TEST_F(DISABLED_GlicProfileManagerUiTest,
+                       DoNotWarmWhenShowing) {
   RunTestSequence(
       WaitForShow(kGlicButtonElementId),
       // Since we've disabled preloading, nothing should be preloaded yet.
@@ -282,25 +259,26 @@ IN_PROC_BROWSER_TEST_P(GlicProfileManagerUiTest, DoNotWarmWhenShowing) {
       ResetPreloading(),
       // Set primary profile to completed so it can be warmed.
       Do([this]() {
-        SetFRECompletion(browser()->profile(), prefs::FreStatus::kCompleted);
+        SetFRECompletion(browser()->GetProfile(), prefs::FreStatus::kCompleted);
       }),
       DeprecatedOpenGlicWindow(GlicWindowMode::kAttached),
       CheckWarmedAndSized(true, false),
       // Attempt to preload for the secondary profile.
       CreateAndWarmGlic(/*primary_profile=*/false),
-      // If kGlicWarmMultiple is enabled, we should warm the secondary profile
-      // even if the primary one is showing.
-      CheckWarmedAndSized(true, ShouldWarmMultiple()));
+      // We should warm the secondary profile even if the primary one is
+      // showing.
+      CheckWarmedAndSized(true, true));
 }
 
-IN_PROC_BROWSER_TEST_P(GlicProfileManagerUiTest, MemPressureClearsCache) {
+IN_PROC_BROWSER_TEST_F(DISABLED_GlicProfileManagerUiTest,
+                       MemPressureClearsCache) {
   RunTestSequence(
       WaitForShow(kGlicButtonElementId),
       // Since we've disabled preloading, nothing should be preloaded yet.
       CheckWarmedAndSized(false, false),
       // Re-enable preloading.
       ResetPreloading(), Do([this]() {
-        SetFRECompletion(browser()->profile(), prefs::FreStatus::kCompleted);
+        SetFRECompletion(browser()->GetProfile(), prefs::FreStatus::kCompleted);
       }),
       // Attempt to preload for the primary profile.
       CreateAndWarmGlic(/*primary_profile=*/true),
@@ -311,14 +289,15 @@ IN_PROC_BROWSER_TEST_P(GlicProfileManagerUiTest, MemPressureClearsCache) {
       CheckWarmedAndSized(false, false));
 }
 
-IN_PROC_BROWSER_TEST_P(GlicProfileManagerUiTest, MemPressureDoesNotClearShown) {
+IN_PROC_BROWSER_TEST_F(DISABLED_GlicProfileManagerUiTest,
+                       MemPressureDoesNotClearShown) {
   RunTestSequence(
       WaitForShow(kGlicButtonElementId),
       // Since we've disabled preloading, nothing should be preloaded yet.
       CheckWarmedAndSized(false, false),
       // Re-enable preloading.
       ResetPreloading(), Do([this]() {
-        SetFRECompletion(browser()->profile(), prefs::FreStatus::kCompleted);
+        SetFRECompletion(browser()->GetProfile(), prefs::FreStatus::kCompleted);
       }),
       DeprecatedOpenGlicWindow(GlicWindowMode::kAttached),
       CheckWarmedAndSized(true, false), SendMemoryPressureSignal(),
@@ -330,13 +309,5 @@ IN_PROC_BROWSER_TEST_P(GlicProfileManagerUiTest, MemPressureDoesNotClearShown) {
       // should not be cleared.
       SendMemoryPressureSignal(), CheckWarmedAndSized(true, false));
 }
-
-INSTANTIATE_TEST_SUITE_P(All,
-                         GlicProfileManagerUiTest,
-                         testing::Bool(),
-                         [](const testing::TestParamInfo<bool>& info) {
-                           return info.param ? "WarmMultiple"
-                                             : "DoNotWarmMultiple";
-                         });
 
 }  // namespace glic

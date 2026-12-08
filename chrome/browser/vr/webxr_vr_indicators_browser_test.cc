@@ -8,12 +8,15 @@
 #include "base/containers/to_vector.h"
 #include "base/feature_list.h"
 #include "base/functional/callback_helpers.h"
+#include "build/build_config.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/vr/test/mock_xr_device_hook_base.h"
 #include "chrome/browser/vr/test/multi_class_browser_test.h"
 #include "chrome/browser/vr/test/ui_utils.h"
 #include "chrome/browser/vr/test/webxr_vr_browser_test.h"
+#include "chrome/browser/vr/vr_browser_renderer_thread.h"
+#include "components/content_settings/browser/page_specific_content_settings.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/content_settings/core/common/content_settings.h"
 #include "components/content_settings/core/common/content_settings_types.h"
@@ -95,7 +98,6 @@ PermissionSetting CreateGeolocationSetting(ContentSetting setting) {
 void TestIndicatorOnAccessForContentType(
     WebXrVrBrowserTestBase* t,
     ContentSettingsType content_setting_type,
-    const std::string& script,
     UserFriendlyElementName element_name) {
   MockXRDeviceHookBase mock_device;
   // Enter VR while the content setting is CONTENT_SETTING_ASK to suppress
@@ -109,11 +111,18 @@ void TestIndicatorOnAccessForContentType(
   SetMultipleContentSetting(
       t, {{content_setting_type,
            CreateGeolocationSetting(CONTENT_SETTING_ALLOW)}});
-  t->RunJavaScriptOrFail(script);
 
   auto utils = UiUtils::Create();
-  // Check if the location indicator shows.
-  utils->WaitForVisibilityStatus(element_name, true);
+
+  content_settings::PageSpecificContentSettings::GetForFrame(
+      t->GetCurrentWebContents()->GetPrimaryMainFrame())
+      ->OnContentAllowed(content_setting_type);
+
+  // Check if the location indicator shows. Use a longer timeout on slower
+  // environments (e.g. emulators) because VRUiHostImpl polls capturing state
+  // on a timer before posting state updates to the VR rendering thread.
+  utils->WaitForVisibilityStatus(element_name, true,
+                                 XrBrowserTestBase::kPollTimeoutLong);
 
   t->EndSessionOrFail();
 }
@@ -154,22 +163,66 @@ WEBXR_VR_ALL_RUNTIMES_BROWSER_TEST_F(TestLocationInUseIndicator) {
   // enabling/capability (unlike microphone, camera). Hence, this test.
   TestIndicatorOnAccessForContentType(
       t, permissions::PermissionUtil::GetGeolocationType(),
-      "navigator.geolocation.getCurrentPosition( ()=>{}, ()=>{} )",
       UserFriendlyElementName::kWebXrLocationPermissionIndicator);
 }
 
 WEBXR_VR_ALL_RUNTIMES_BROWSER_TEST_F(DISABLED_TestMicrophoneInUseIndicator) {
   TestIndicatorOnAccessForContentType(
       t, ContentSettingsType::MEDIASTREAM_MIC,
-      "navigator.getUserMedia( {audio : true},  ()=>{}, ()=>{} )",
       UserFriendlyElementName::kWebXrAudioIndicator);
 }
 
 WEBXR_VR_ALL_RUNTIMES_BROWSER_TEST_F(DISABLED_TestCameraInUseIndicator) {
   TestIndicatorOnAccessForContentType(
       t, ContentSettingsType::MEDIASTREAM_CAMERA,
-      "navigator.getUserMedia( {video : true},  ()=>{}, ()=>{} )",
       UserFriendlyElementName::kWebXrVideoPermissionIndicator);
+}
+
+// Showing a permission prompt while the indicators are visible stops the
+// overlay and starts it again right away (see
+// VRUiHostImpl::ShowExternalNotificationPrompt()). The restarted overlay
+// creates its graphics asynchronously, and an overlay pose or frame submission
+// from before the restart may still be in flight; it must not draw until the
+// graphics are ready.
+#if BUILDFLAG(IS_ANDROID)
+// TODO(crbug.com/579206153): Flaky on Android with "RenderFrame deleted" on
+// EndSessionOrFail.
+#define MAYBE_TestPromptWhileIndicatorsVisible \
+  DISABLED_TestPromptWhileIndicatorsVisible
+#else
+#define MAYBE_TestPromptWhileIndicatorsVisible TestPromptWhileIndicatorsVisible
+#endif
+WEBXR_VR_ALL_RUNTIMES_BROWSER_TEST_F(MAYBE_TestPromptWhileIndicatorsVisible) {
+  MockXRDeviceHookBase mock_device;
+  LoadGenericPageChangeDefaultPermissionAndEnterVr(
+      t, {{permissions::PermissionUtil::GetGeolocationType(),
+           CreateGeolocationSetting(CONTENT_SETTING_ALLOW)}});
+
+  auto utils = UiUtils::Create();
+  utils->WaitForVisibilityStatus(
+      UserFriendlyElementName::kWebXrLocationPermissionIndicator, true,
+      XrBrowserTestBase::kPollTimeoutLong);
+  // The overlay is drawing, so it has a pose request or a submission
+  // outstanding.
+  mock_device.WaitNumFrames(2);
+
+  VRBrowserRendererThread* renderer_thread =
+      VRBrowserRendererThread::GetInstanceForTesting();
+  ASSERT_TRUE(renderer_thread);
+  renderer_thread->SetIndicatorsVisible(false);
+  renderer_thread->SetVisibleExternalPromptNotification(
+      ExternalPromptNotificationType::kPromptGenericPermission);
+
+  // Wait for the restarted overlay's graphics, then let it draw.
+  utils = UiUtils::Create();
+  mock_device.WaitNumFrames(5);
+#if !BUILDFLAG(IS_ANDROID)
+  // UiSceneCreator only creates the prompt notification on desktop.
+  utils->WaitForVisibilityStatus(
+      UserFriendlyElementName::kWebXrExternalPromptNotification, true);
+#endif
+
+  t->EndSessionOrFail();
 }
 
 // Single indicator tests on entering immersive session

@@ -12,16 +12,21 @@
 
 #include "ash/accelerators/accelerator_controller_impl.h"
 #include "ash/accessibility/a11y_feature_type.h"
+#include "ash/accessibility/accessibility_delegate.h"
 #include "ash/accessibility/accessibility_notification_controller.h"
 #include "ash/accessibility/accessibility_observer.h"
 #include "ash/accessibility/accessibility_prefs_custom_associator.h"
+#include "ash/accessibility/accessibility_prefs_merge_conflict_controller.h"
+#include "ash/accessibility/accessibility_prefs_merge_conflict_dialog.h"
 #include "ash/accessibility/accessibility_sync_prefs_utils.h"
 #include "ash/accessibility/autoclick/autoclick_controller.h"
 #include "ash/accessibility/disable_touchpad_event_rewriter.h"
 #include "ash/accessibility/drag_event_rewriter.h"
 #include "ash/accessibility/filter_keys_event_rewriter.h"
 #include "ash/accessibility/flash_screen_controller.h"
+#include "ash/accessibility/hover_text_event_handler.h"
 #include "ash/accessibility/mouse_keys/mouse_keys_controller.h"
+#include "ash/accessibility/mouse_locator/mouse_shake_to_locate_controller.h"
 #include "ash/accessibility/sticky_keys/sticky_keys_controller.h"
 #include "ash/accessibility/switch_access/point_scan_controller.h"
 #include "ash/accessibility/ui/accessibility_confirmation_dialog.h"
@@ -58,6 +63,7 @@
 #include "ash/system/accessibility/dictation_button_tray.h"
 #include "ash/system/accessibility/facegaze_bubble_controller.h"
 #include "ash/system/accessibility/floating_accessibility_controller.h"
+#include "ash/system/accessibility/hover_text_bubble_controller.h"
 #include "ash/system/accessibility/select_to_speak/select_to_speak_menu_bubble_controller.h"
 #include "ash/system/accessibility/switch_access/switch_access_menu_bubble_controller.h"
 #include "ash/system/input_device_settings/input_device_settings_controller_impl.h"
@@ -70,9 +76,12 @@
 #include "ash/system/unified/unified_system_tray_bubble.h"
 #include "ash/wm/window_util.h"
 #include "base/check_op.h"
+#include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/i18n/language_tag.h"
+#include "base/i18n/tag_converters.h"
 #include "base/memory/raw_ptr_exclusion.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
@@ -97,6 +106,7 @@
 #include "ui/base/cursor/cursor_size.h"
 #include "ui/base/ime/ash/ime_keyboard.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/display/screen.h"
 #include "ui/display/tablet_state.h"
 #include "ui/events/ash/keyboard_capability.h"
@@ -188,8 +198,8 @@ const FeatureData kFeatures[] = {
      IDS_ASH_STATUS_TRAY_ACCESSIBILITY_HIGH_CONTRAST_MODE},
     {FeatureType::kLargeCursor, prefs::kAccessibilityLargeCursorEnabled,
      nullptr, IDS_ASH_STATUS_TRAY_ACCESSIBILITY_LARGE_CURSOR},
-    {FeatureType::kLiveCaption, ::prefs::kLiveCaptionEnabled,
-     &vector_icons::kLiveCaptionOnIcon, IDS_ASH_STATUS_TRAY_LIVE_CAPTION},
+    {FeatureType::kLiveCaption, ::prefs::kLiveCaptionEnabled, nullptr,
+     IDS_ASH_STATUS_TRAY_LIVE_CAPTION},
     {FeatureType::kMonoAudio, prefs::kAccessibilityMonoAudioEnabled, nullptr,
      IDS_ASH_STATUS_TRAY_ACCESSIBILITY_MONO_AUDIO},
     {FeatureType::kMouseKeys, prefs::kAccessibilityMouseKeysEnabled, nullptr, 0,
@@ -219,6 +229,10 @@ const FeatureData kFeatures[] = {
      /*toggleable_in_quicksettings=*/true},
     {FeatureType::kDisableTouchpad, prefs::kAccessibilityDisableTrackpadEnabled,
      nullptr, 0, /*toggleable_in_quicksettings=*/false},
+    {FeatureType::kHoverText, prefs::kAccessibilityHoverTextEnabled,
+     &kHoverTextIcon, IDS_ASH_STATUS_TRAY_ACCESSIBILITY_HOVER_TEXT,
+     /*toggleable_in_quicksettings=*/true,
+     /*conflicting_feature=*/FeatureType::kSpokenFeedback},
 };
 
 // An array describing the confirmation dialogs for the features which have
@@ -267,6 +281,7 @@ constexpr const char* const kCopiedOnSigninAccessibilityPrefs[]{
     prefs::kAccessibilityDictationLocaleOfflineNudge,
     prefs::kAccessibilityFocusHighlightEnabled,
     prefs::kAccessibilityHighContrastEnabled,
+    prefs::kAccessibilityHoverTextEnabled,
     prefs::kAccessibilityLargeCursorEnabled,
     prefs::kAccessibilityFaceGazeEnabled,
     prefs::kAccessibilityMonoAudioEnabled,
@@ -534,7 +549,7 @@ void ShowAccessibilityNotification(
   std::unique_ptr<message_center::Notification> notification =
       ash::CreateSystemNotificationPtr(
           message_center::NOTIFICATION_TYPE_SIMPLE, notification_id, title,
-          text, display_source, GURL(),
+          text, display_source,
           message_center::NotifierId(
               message_center::NotifierType::SYSTEM_COMPONENT,
               kNotifierAccessibility, catalog_name),
@@ -934,6 +949,11 @@ bool AccessibilityController::Feature::IsEnterpriseIconVisible() const {
 }
 
 const gfx::VectorIcon& AccessibilityController::Feature::icon() const {
+  if (type_ == FeatureType::kLiveCaption) {
+    return ::features::IsRoundedIconsEnabled()
+               ? vector_icons::kSubtitlesIcon
+               : vector_icons::kLiveCaptionOnOldIcon;
+  }
   DCHECK(icon_);
   if (icon_) {
     return *icon_;
@@ -949,6 +969,11 @@ void AccessibilityController::Feature::UpdateFromPref() {
 
   if (conflicting_feature_ != FeatureType::kNoConflictingFeature &&
       owner_->GetFeature(conflicting_feature_).enabled()) {
+    enabled = false;
+  }
+
+  if (type_ == FeatureType::kHoverText &&
+      !::features::IsAccessibilityHoverTextEnabled()) {
     enabled = false;
   }
 
@@ -1029,6 +1054,9 @@ void AccessibilityController::Feature::LogDurationMetric() {
       break;
     case FeatureType::kHighContrast:
       feature_duration_metric += "CrosHighContrast";
+      break;
+    case FeatureType::kHoverText:
+      feature_duration_metric += "CrosHoverText";
       break;
     case FeatureType::kLargeCursor:
       feature_duration_metric += "CrosLargeCursor";
@@ -1205,8 +1233,11 @@ void AccessibilityController::RegisterProfilePrefs(
   registry->RegisterBooleanPref(prefs::kAccessibilityDictationEnabled, false);
   registry->RegisterBooleanPref(prefs::kAccessibilityFloatingMenuEnabled,
                                 false);
+  registry->RegisterBooleanPref(prefs::kAccessibilityHoverTextEnabled, false);
   registry->RegisterBooleanPref(prefs::kAccessibilityMonoAudioEnabled, false);
   registry->RegisterBooleanPref(prefs::kAccessibilityMouseKeysEnabled, false);
+  registry->RegisterBooleanPref(prefs::kAccessibilityShakeToLocateEnabled,
+                                false);
   registry->RegisterBooleanPref(prefs::kAccessibilityShortcutsEnabled, true);
   registry->RegisterBooleanPref(prefs::kAccessibilitySlowKeysEnabled, false);
   registry->RegisterBooleanPref(prefs::kAccessibilitySpokenFeedbackEnabled,
@@ -1507,11 +1538,21 @@ void AccessibilityController::RegisterProfilePrefs(
       kDefaultFaceGazePrecisionClickSpeedFactor,
       user_prefs::PrefRegistrySyncable::SYNCABLE_OS_PREF);
 
-  if (::features::IsAccessibilityMagnifierFollowsChromeVoxEnabled()) {
-    registry->RegisterBooleanPref(
-        prefs::kAccessibilityMagnifierFollowsChromeVox, true,
-        user_prefs::PrefRegistrySyncable::SYNCABLE_OS_PREF);
-  }
+  // TODO(b/568813139): Make Hover Text prefs syncable before launch.
+  registry->RegisterBooleanPref(
+      prefs::kAccessibilityHoverTextFollowKeyboardFocus, false);
+  registry->RegisterDoublePref(prefs::kAccessibilityHoverTextFontScale, 2.0);
+  registry->RegisterIntegerPref(
+      prefs::kAccessibilityHoverTextFontStyle,
+      static_cast<int>(HoverTextFontStyle::kSystemSans));
+  registry->RegisterBooleanPref(prefs::kAccessibilityHoverTextFocusRingEnabled,
+                                true);
+  registry->RegisterBooleanPref(prefs::kAccessibilityHoverTextTtsEnabled,
+                                false);
+
+  registry->RegisterBooleanPref(
+      prefs::kAccessibilityMagnifierFollowsChromeVox, true,
+      user_prefs::PrefRegistrySyncable::SYNCABLE_OS_PREF);
 
   registry->RegisterBooleanPref(
       prefs::kAccessibilityMagnifierFollowsSts, true,
@@ -1526,10 +1567,8 @@ void AccessibilityController::RegisterProfilePrefs(
   RegisterAccessibilityPrefsWithConditionalSync(
       registry, GetSyncableAccessibilityPrefsBatch3());
 
-  if (::features::IsAccessibilityFlashScreenFeatureEnabled()) {
-    registry->RegisterIntegerPref(prefs::kAccessibilityFlashNotificationsColor,
-                                  kDefaultFlashNotificationsColor);
-  }
+  registry->RegisterIntegerPref(prefs::kAccessibilityFlashNotificationsColor,
+                                kDefaultFlashNotificationsColor);
 
   registry->RegisterBooleanPref(
       prefs::kAccessibilityAlwaysShowScrollbarsEnabled, false);
@@ -1547,6 +1586,8 @@ void AccessibilityController::Shutdown() {
   // Clean up any child windows and widgets that might be animating out.
   dictation_bubble_controller_.reset();
   facegaze_bubble_controller_.reset();
+  hover_text_event_handler_.reset();
+  hover_text_bubble_controller_.reset();
 
   for (auto& observer : observers_) {
     observer.OnAccessibilityControllerShutdown();
@@ -1660,6 +1701,10 @@ AccessibilityController::Feature& AccessibilityController::focus_highlight()
 AccessibilityController::Feature& AccessibilityController::floating_menu()
     const {
   return GetFeature(FeatureType::kFloatingMenu);
+}
+
+AccessibilityController::Feature& AccessibilityController::hover_text() const {
+  return GetFeature(FeatureType::kHoverText);
 }
 
 AccessibilityController::FeatureWithDialog&
@@ -1793,6 +1838,11 @@ bool AccessibilityController::IsFocusHighlightSettingVisibleInTray() {
 
 bool AccessibilityController::IsEnterpriseIconVisibleForFocusHighlight() {
   return focus_highlight().IsEnterpriseIconVisible();
+}
+
+bool AccessibilityController::IsHoverTextSettingVisibleInTray() {
+  return ::features::IsAccessibilityHoverTextEnabled() &&
+         hover_text().IsVisibleInTray();
 }
 
 bool AccessibilityController::IsFullScreenMagnifierSettingVisibleInTray() {
@@ -2091,10 +2141,6 @@ bool AccessibilityController::IsEnterpriseIconVisibleForStickyKeys() {
 }
 
 bool AccessibilityController::IsReducedAnimationsSettingVisibleInTray() {
-  if (!::features::IsAccessibilityReducedAnimationsInKioskEnabled()) {
-    return false;
-  }
-
   // Only visible in kiosk mode.
   if (!Shell::Get()->session_controller()->IsRunningInAppMode()) {
     return false;
@@ -2255,18 +2301,19 @@ void AccessibilityController::ShowDictationKeyboardDialog() {
 
   dictation_keyboard_dialog_showing_for_testing_ = true;
 
-  std::string dictation_locale;
-  if (active_user_prefs_->GetString(prefs::kAccessibilityDictationLocale)
-          .empty()) {
-    dictation_locale = client_->GetDictationDefaultLocale(/*new_user=*/true);
-  } else {
-    dictation_locale =
-        active_user_prefs_->GetString(prefs::kAccessibilityDictationLocale);
-  }
+  const std::string& dictation_locale_pref =
+      active_user_prefs_->GetString(prefs::kAccessibilityDictationLocale);
+  const std::optional<base::i18n::LanguageTag> dictation_locale =
+      dictation_locale_pref.empty()
+          ? client_->GetDictationDefaultLocale(/*new_user=*/true)
+          : base::i18n::GetLanguageTagFromString(dictation_locale_pref);
 
-  std::u16string display_locale = l10n_util::GetDisplayNameForLocale(
-      /*locale=*/dictation_locale, /*display_locale=*/dictation_locale,
-      /*is_for_ui=*/true);
+  std::u16string display_locale =
+      dictation_locale
+          ? l10n_util::GetDisplayNameForLocale(
+                /*locale=*/*dictation_locale,
+                /*display_locale=*/*dictation_locale, /*is_for_ui=*/true)
+          : std::u16string();
   std::vector<std::u16string> replacements{display_locale};
   std::u16string title =
       l10n_util::GetStringUTF16(IDS_ASH_DICTATION_KEYBOARD_DIALOG_TITLE);
@@ -2347,8 +2394,8 @@ void AccessibilityController::OnSelectToSpeakKeyboardDialogDismissed() {
 }
 
 void AccessibilityController::ShowDictationLanguageUpgradedNudge(
-    const std::string& dictation_locale,
-    const std::string& application_locale) {
+    const base::i18n::LanguageTag& dictation_locale,
+    const base::i18n::LanguageTag& application_locale) {
   const std::u16string language_name = l10n_util::GetDisplayNameForLocale(
       dictation_locale, application_locale, /*is_for_ui=*/true);
   const std::u16string body_text = l10n_util::GetStringFUTF16(
@@ -2362,6 +2409,18 @@ void AccessibilityController::ShowDictationLanguageUpgradedNudge(
 void AccessibilityController::SilenceSpokenFeedback() {
   if (client_) {
     client_->SilenceSpokenFeedback();
+  }
+}
+
+void AccessibilityController::OnTwoFingerTouchStart() {
+  if (client_) {
+    client_->OnTwoFingerTouchStart();
+  }
+}
+
+void AccessibilityController::OnTwoFingerTouchStop() {
+  if (client_) {
+    client_->OnTwoFingerTouchStop();
   }
 }
 
@@ -2485,12 +2544,24 @@ void AccessibilityController::OnSessionStateChanged(
 }
 
 void AccessibilityController::OnFirstSessionReady() {
-  // By the time the user desktop fully loads, any eventual syncable/conflicting
-  // preferences are set in the associator already.
-  //
-  // TODO(crbug.com/479890756): Launch the conflict resolution feature.
+  // By the time the user desktop is fully loaded, any syncable or conflicting
+  // preferences have already been processed by the associator.
+  // If needed, launch the merge resolution dialog.
+  auto controller = AccessibilityPrefsMergeConflictController::MaybeCreate();
+  if (controller && controller->needs_conflict_resolution_dialog()) {
+    prefs_conflict_resolution_dialog_ =
+        AccessibilityPrefsMergeConflictDialog::CreateAndShow(
+            std::move(controller),
+            base::BindOnce(
+                &AccessibilityController::OnPrefsConflictResolutionDialogClosed,
+                GetWeakPtr()));
+  }
 
-  // Reset the associator since it is not needed anymore.
+  // After attempting to construct the dialog, the associator is no longer
+  // required and can be safely destroyed.
+  // The dialog observes changes to the preferences it displays and reacts
+  // accordingly. Any other preference changes that occur while the dialog
+  // is open will proceed through the normal flow.
   prefs_custom_associator_.reset();
 }
 
@@ -2550,7 +2621,10 @@ void AccessibilityController::CopySigninPrefsIfNeeded(
   // Ensure a fresh state on the associator.
   CHECK(!prefs_custom_associator_);
   prefs_custom_associator_ =
-      std::make_unique<AccessibilityPrefsCustomAssociator>();
+      !IsCurrentSessionGuest()
+          ? Shell::Get()->accessibility_delegate()->CreatePrefsCustomAssociator(
+                current_pref_service)
+          : nullptr;
 
   PrefService* signin_prefs =
       Shell::Get()->session_controller()->GetSigninScreenPrefService();
@@ -2559,18 +2633,25 @@ void AccessibilityController::CopySigninPrefsIfNeeded(
     const PrefService::Preference* pref =
         signin_prefs->FindPreference(pref_path);
 
-    // Ignore if the pref has not been set by the user.
-    if (!pref || !pref->IsUserControlled()) {
+    if (!pref) {
       continue;
     }
 
-    // Copy the pref value from the signin profile.
     const base::Value* value_on_login = pref->GetValue();
-    current_pref_service->Set(pref_path, *value_on_login);
 
-    // Try to "lock" this preference in case it is syncable and we must wait to
-    // sync until after showing the resolution dialog.
-    prefs_custom_associator_->TryLockPref(pref_path, *value_on_login);
+    if (pref->IsUserControlled()) {
+      // Copy the pref value from the signin profile.
+      current_pref_service->Set(pref_path, *value_on_login);
+    }
+
+    // A preference is lockable when its OOBE-configured value may differ
+    // from a previously synced value.
+    if (prefs_custom_associator_ &&
+        prefs_custom_associator_->CanLockPref(pref_path)) {
+      // Lock syncable OOBE accessibility prefs so sync application is
+      // deferred until conflicts are resolved.
+      prefs_custom_associator_->TryLockPref(pref_path, *value_on_login);
+    }
   }
 }
 
@@ -2640,28 +2721,26 @@ void AccessibilityController::ObservePrefs(PrefService* prefs) {
       prefs::kAccessibilitySlowKeysDelayMs,
       base::BindRepeating(&AccessibilityController::UpdateSlowKeysDelayFromPref,
                           base::Unretained(this)));
-  if (::features::IsAccessibilityMouseKeysEnabled()) {
-    pref_change_registrar_->Add(
-        prefs::kAccessibilityMouseKeysAcceleration,
-        base::BindRepeating(
-            &AccessibilityController::UpdateMouseKeysAccelerationFromPref,
-            base::Unretained(this)));
-    pref_change_registrar_->Add(
-        prefs::kAccessibilityMouseKeysMaxSpeed,
-        base::BindRepeating(
-            &AccessibilityController::UpdateMouseKeysMaxSpeedFromPref,
-            base::Unretained(this)));
-    pref_change_registrar_->Add(
-        prefs::kAccessibilityMouseKeysUsePrimaryKeys,
-        base::BindRepeating(
-            &AccessibilityController::UpdateMouseKeysUsePrimaryKeysFromPref,
-            base::Unretained(this)));
-    pref_change_registrar_->Add(
-        prefs::kAccessibilityMouseKeysDominantHand,
-        base::BindRepeating(
-            &AccessibilityController::UpdateMouseKeysDominantHandFromPref,
-            base::Unretained(this)));
-  }
+  pref_change_registrar_->Add(
+      prefs::kAccessibilityMouseKeysAcceleration,
+      base::BindRepeating(
+          &AccessibilityController::UpdateMouseKeysAccelerationFromPref,
+          base::Unretained(this)));
+  pref_change_registrar_->Add(
+      prefs::kAccessibilityMouseKeysMaxSpeed,
+      base::BindRepeating(
+          &AccessibilityController::UpdateMouseKeysMaxSpeedFromPref,
+          base::Unretained(this)));
+  pref_change_registrar_->Add(
+      prefs::kAccessibilityMouseKeysUsePrimaryKeys,
+      base::BindRepeating(
+          &AccessibilityController::UpdateMouseKeysUsePrimaryKeysFromPref,
+          base::Unretained(this)));
+  pref_change_registrar_->Add(
+      prefs::kAccessibilityMouseKeysDominantHand,
+      base::BindRepeating(
+          &AccessibilityController::UpdateMouseKeysDominantHandFromPref,
+          base::Unretained(this)));
   pref_change_registrar_->Add(
       prefs::kAccessibilityFloatingMenuPosition,
       base::BindRepeating(
@@ -2671,6 +2750,11 @@ void AccessibilityController::ObservePrefs(PrefService* prefs) {
       prefs::kAccessibilityLargeCursorDipSize,
       base::BindRepeating(&AccessibilityController::UpdateLargeCursorFromPref,
                           base::Unretained(this)));
+  pref_change_registrar_->Add(
+      prefs::kAccessibilityShakeToLocateEnabled,
+      base::BindRepeating(
+          &AccessibilityController::UpdateMouseShakeToLocateFromPref,
+          base::Unretained(this)));
   pref_change_registrar_->Add(
       prefs::kAccessibilityShortcutsEnabled,
       base::BindRepeating(
@@ -2735,20 +2819,16 @@ void AccessibilityController::ObservePrefs(PrefService* prefs) {
       base::BindRepeating(
           &AccessibilityController::UpdateCaretBlinkIntervalFromPrefs,
           base::Unretained(this)));
-  if (::features::IsAccessibilityFlashScreenFeatureEnabled()) {
-    pref_change_registrar_->Add(
-        prefs::kAccessibilityFlashNotificationsColor,
-        base::BindRepeating(
-            &AccessibilityController::UpdateFlashNotificationsFromPrefs,
-            base::Unretained(this)));
-  }
-  if (::features::IsAccessibilityDisableTouchpadEnabled()) {
-    pref_change_registrar_->Add(
-        prefs::kAccessibilityDisableTrackpadMode,
-        base::BindRepeating(
-            &AccessibilityController::UpdateDisableTouchpadFromPrefs,
-            base::Unretained(this), /*notify*/ true));
-  }
+  pref_change_registrar_->Add(
+      prefs::kAccessibilityFlashNotificationsColor,
+      base::BindRepeating(
+          &AccessibilityController::UpdateFlashNotificationsFromPrefs,
+          base::Unretained(this)));
+  pref_change_registrar_->Add(
+      prefs::kAccessibilityDisableTrackpadMode,
+      base::BindRepeating(
+          &AccessibilityController::UpdateDisableTouchpadFromPrefs,
+          base::Unretained(this), /*notify*/ true));
 
   for (const std::unique_ptr<Feature>& feature : features_) {
     // Log previous duration and clear duration metric if necessary
@@ -2768,19 +2848,19 @@ void AccessibilityController::ObservePrefs(PrefService* prefs) {
   UpdateAutoclickMenuPositionFromPref();
   UpdateBounceKeysDelayFromPref();
   UpdateSlowKeysDelayFromPref();
-  if (::features::IsAccessibilityMouseKeysEnabled()) {
-    UpdateMouseKeysAccelerationFromPref();
-    UpdateMouseKeysMaxSpeedFromPref();
-    UpdateMouseKeysUsePrimaryKeysFromPref();
-    UpdateMouseKeysDominantHandFromPref();
-  }
+  UpdateMouseKeysAccelerationFromPref();
+  UpdateMouseKeysMaxSpeedFromPref();
+  UpdateMouseKeysUsePrimaryKeysFromPref();
+  UpdateMouseKeysDominantHandFromPref();
   UpdateFloatingMenuPositionFromPref();
   UpdateLargeCursorFromPref();
+  UpdateMouseShakeToLocateFromPref();
   UpdateCursorColorFromPrefs(/*notify=*/true);
   UpdateShortcutsEnabledFromPref();
   UpdateTabletModeShelfNavigationButtonsFromPref();
   UpdateColorCorrectionFromPrefs();
   UpdateCaretBlinkIntervalFromPrefs();
+  UpdateUseOverlayScrollbarFromPref();
 
   UpdateFaceGazeFromPrefs();
   pref_change_registrar_->Add(
@@ -2797,12 +2877,8 @@ void AccessibilityController::ObservePrefs(PrefService* prefs) {
                           prefs::kAccessibilityFaceGazeActionsEnabledSentinel,
                           prefs::kAccessibilityFaceGazeActionsEnabled));
 
-  if (::features::IsAccessibilityFlashScreenFeatureEnabled()) {
-    UpdateFlashNotificationsFromPrefs();
-  }
-  if (::features::IsAccessibilityDisableTouchpadEnabled()) {
-    UpdateDisableTouchpadFromPrefs(/*notify=*/false);
-  }
+  UpdateFlashNotificationsFromPrefs();
+  UpdateDisableTouchpadFromPrefs(/*notify=*/false);
 }
 
 void AccessibilityController::UpdateAutoclickDelayFromPref() {
@@ -2993,8 +3069,26 @@ FloatingMenuPosition AccessibilityController::GetFloatingMenuPosition() {
       prefs::kAccessibilityFloatingMenuPosition));
 }
 
+void AccessibilityController::UpdateMouseShakeToLocateFromPref() {
+  DCHECK(active_user_prefs_);
+  if (auto* mouse_shake_to_locate =
+          Shell::Get()->mouse_shake_to_locate_controller()) {
+    mouse_shake_to_locate->SetEnabled(active_user_prefs_->GetBoolean(
+        prefs::kAccessibilityShakeToLocateEnabled));
+  }
+}
+
+void AccessibilityController::MaybeCancelMouseShakeToLocateEffect() {
+  if (auto* mouse_shake_to_locate =
+          Shell::Get()->mouse_shake_to_locate_controller()) {
+    mouse_shake_to_locate->CancelEffect();
+  }
+}
+
 void AccessibilityController::UpdateLargeCursorFromPref() {
   DCHECK(active_user_prefs_);
+  MaybeCancelMouseShakeToLocateEffect();
+
   const bool enabled = large_cursor().enabled();
   const int size = enabled ? active_user_prefs_->GetInteger(
                                  prefs::kAccessibilityLargeCursorDipSize)
@@ -3021,13 +3115,20 @@ void AccessibilityController::UpdateCursorColorFromPrefs(bool notify) {
   const bool enabled =
       active_user_prefs_->GetBoolean(prefs::kAccessibilityCursorColorEnabled);
   Shell* shell = Shell::Get();
-  shell->SetCursorColor(
-      enabled
-          // Settings page only sends RGB now. Set alpha as full opaque.
-          ? SkColorSetA(active_user_prefs_->GetInteger(
-                            prefs::kAccessibilityCursorColor),
-                        0xFF)
-          : ui::kDefaultCursorColor);
+
+  const SkColor cursor_color =
+      active_user_prefs_->GetInteger(prefs::kAccessibilityCursorColor);
+  if (enabled && cursor_color == kAccessibilityCursorColorInverted) {
+    shell->SetCursorInverted(true);
+  } else {
+    shell->SetCursorInverted(false);
+    shell->SetCursorColor(
+        enabled
+            // Settings page only sends RGB now. Set alpha as full opaque.
+            ? SkColorSetA(cursor_color, 0xFF)
+            : ui::kDefaultCursorColor);
+  }
+
   if (notify) {
     NotifyAccessibilityStatusChanged();
   }
@@ -3071,9 +3172,6 @@ void AccessibilityController::UpdateFaceGazeFromPrefs() {
 }
 
 void AccessibilityController::UpdateFlashNotificationsFromPrefs() {
-  if (!::features::IsAccessibilityFlashScreenFeatureEnabled()) {
-    return;
-  }
   flash_screen_controller_->set_enabled(active_user_prefs_->GetBoolean(
       prefs::kAccessibilityFlashNotificationsEnabled));
   flash_screen_controller_->set_color(active_user_prefs_->GetInteger(
@@ -3081,8 +3179,7 @@ void AccessibilityController::UpdateFlashNotificationsFromPrefs() {
 }
 
 void AccessibilityController::UpdateDisableTouchpadFromPrefs(bool notify) {
-  if (!disable_touchpad_event_rewriter_ ||
-      !::features::IsAccessibilityDisableTouchpadEnabled()) {
+  if (!disable_touchpad_event_rewriter_) {
     return;
   }
 
@@ -3261,13 +3358,8 @@ void AccessibilityController::UpdateCaretBlinkIntervalFromPrefs() const {
 }
 
 void AccessibilityController::UpdateUseOverlayScrollbarFromPref() const {
-  const bool overlay_scrollbar_enabled_by_feature_flag =
-      ::ui::IsOverlayScrollbarEnabledByFeatureFlag();
-  const bool overlay_scrollbar_enabled_by_os_setting =
-      !always_show_scrollbar().enabled();
   const bool use_overlay_scrollbar =
-      overlay_scrollbar_enabled_by_feature_flag ||
-      overlay_scrollbar_enabled_by_os_setting;
+      ::ui::ShouldUseOverlayScrollbar(!always_show_scrollbar().enabled());
   if (auto* const native_theme = ui::NativeTheme::GetInstanceForNativeUi();
       native_theme->use_overlay_scrollbar() != use_overlay_scrollbar) {
     native_theme->set_use_overlay_scrollbar(use_overlay_scrollbar);
@@ -3546,7 +3638,7 @@ void AccessibilityController::SetVirtualKeyboardVisible(bool is_visible) {
 }
 
 void AccessibilityController::ToggleMouseKeys() {
-  if (::features::IsAccessibilityMouseKeysEnabled() && mouse_keys().enabled()) {
+  if (mouse_keys().enabled()) {
     Shell::Get()->mouse_keys_controller()->Toggle();
     NotifyAccessibilityStatusChanged();
   }
@@ -3794,8 +3886,7 @@ void AccessibilityController::UpdateFeatureFromPref(FeatureType feature) {
       }
       break;
     case FeatureType::kDisableTouchpad:
-      if (!::features::IsAccessibilityDisableTouchpadEnabled() ||
-          !disable_touchpad_event_rewriter_) {
+      if (!disable_touchpad_event_rewriter_) {
         return;
       }
 
@@ -3820,6 +3911,7 @@ void AccessibilityController::UpdateFeatureFromPref(FeatureType feature) {
           enabled);
       break;
     case FeatureType::kLargeCursor:
+      MaybeCancelMouseShakeToLocateEffect();
       Shell::Get()->cursor_manager()->SetCursorSize(
           large_cursor().enabled() ? ui::CursorSize::kLarge
                                    : ui::CursorSize::kNormal);
@@ -3832,11 +3924,8 @@ void AccessibilityController::UpdateFeatureFromPref(FeatureType feature) {
       CrasAudioHandler::Get()->SetOutputMonoEnabled(enabled);
       break;
     case FeatureType::kMouseKeys:
-      if (::features::IsAccessibilityMouseKeysEnabled()) {
-        // TODO(b/259372916): Consider creating/deleting MouseKeysController
-        // here.
-        Shell::Get()->mouse_keys_controller()->set_enabled(enabled);
-      }
+      // TODO(b/259372916): Consider creating/deleting MouseKeysController here.
+      Shell::Get()->mouse_keys_controller()->set_enabled(enabled);
       break;
     case FeatureType::kSpokenFeedback:
       message_center::MessageCenter::Get()->SetSpokenFeedbackEnabled(enabled);
@@ -3851,11 +3940,14 @@ void AccessibilityController::UpdateFeatureFromPref(FeatureType feature) {
         // here (as opposed to the extension) to ensure that mv3 key handling
         // is only enabled if we're guaranteed a response from the extension.
         accessibility_event_rewriter_->SetSpokenFeedbackMv3KeyHandlingEnabled(
-            false);
+            false, /*session_id=*/0);
       }
 
-      // ChromeVox focus highlighting overrides the other focus highlighting.
+      // ChromeVox focus highlighting overrides the other focus highlighting,
+      // and ChromeVox conflicts with Hover Text and sticky keys.
       focus_highlight().UpdateFromPref();
+      hover_text().UpdateFromPref();
+      sticky_keys().UpdateFromPref();
       break;
     case FeatureType::kReducedAnimations:
       // Handled in AccessibilityManager.
@@ -3955,11 +4047,67 @@ void AccessibilityController::UpdateFeatureFromPref(FeatureType feature) {
     case FeatureType::kFlashNotifications:
       UpdateFlashNotificationsFromPrefs();
       break;
+    case FeatureType::kHoverText:
+      if (enabled && ::features::IsAccessibilityHoverTextEnabled()) {
+        if (!hover_text_bubble_controller_) {
+          hover_text_bubble_controller_ =
+              std::make_unique<HoverTextBubbleController>();
+        }
+        if (!hover_text_event_handler_) {
+          hover_text_event_handler_ =
+              std::make_unique<HoverTextEventHandler>(this);
+        }
+      } else {
+        hover_text_event_handler_.reset();
+        hover_text_bubble_controller_.reset();
+      }
+      break;
     case FeatureType::kFeatureCount:
     case FeatureType::kNoConflictingFeature:
       NOTREACHED();
   }
   NotifyAccessibilityStatusChanged();
+}
+
+void AccessibilityController::UpdateHoverTextBubble(
+    const HoverTextBubbleProps& props) {
+  if (!hover_text_bubble_controller_) {
+    return;
+  }
+  if (props.visible && hover_text_event_handler_) {
+    hover_text_event_handler_->OnHoverTextBubbleShown();
+  }
+  hover_text_bubble_controller_->UpdateBubble(props);
+}
+
+void AccessibilityController::OnHoverTextPointUpdated(
+    const gfx::Point& point_in_screen,
+    HoverTextPointerType pointer_type) {
+  if (client_) {
+    client_->OnHoverTextPointUpdated(point_in_screen, pointer_type);
+  }
+}
+
+void AccessibilityController::OnHoverTextKeyEvent(bool is_active,
+                                                  bool stop_speech) {
+  if (client_) {
+    client_->OnHoverTextKeyEvent(is_active, stop_speech);
+  }
+}
+
+bool AccessibilityController::IsHoverTextActive() const {
+  return hover_text_event_handler_ && hover_text_event_handler_->IsActive();
+}
+
+void AccessibilityController::ToggleHoverTextActive() {
+  if (hover_text_event_handler_) {
+    hover_text_event_handler_->OnTrayToggled();
+  }
+}
+
+HoverTextBubbleController*
+AccessibilityController::GetHoverTextBubbleControllerForTest() {
+  return hover_text_bubble_controller_.get();
 }
 
 void AccessibilityController::UpdateDictationBubble(
@@ -4145,6 +4293,10 @@ void AccessibilityController::OnRequestDisableFaceGazeAction(
 
   disable_dialog_.reset();
   client_->SendFaceGazeDisableDialogResultToSettings(dialog_accepted);
+}
+
+void AccessibilityController::OnPrefsConflictResolutionDialogClosed() {
+  prefs_conflict_resolution_dialog_.reset();
 }
 
 }  // namespace ash

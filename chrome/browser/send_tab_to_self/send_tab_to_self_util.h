@@ -7,9 +7,11 @@
 
 #include <iosfwd>
 #include <optional>
+#include <string>
 
 #include "components/send_tab_to_self/entry_point_display_reason.h"
 #include "components/send_tab_to_self/page_context.h"
+#include "url/gurl.h"
 
 namespace content {
 class WebContents;
@@ -21,21 +23,27 @@ class Origin;
 
 namespace send_tab_to_self {
 
-// `web_contents` can be null.
+class SendTabToSelfEntry;
+
+// `web_contents` can be null. If `url` is not provided, defaults to
+// `web_contents->GetLastCommittedURL()`.
 std::optional<EntryPointDisplayReason> GetEntryPointDisplayReason(
-    content::WebContents* web_contents);
+    content::WebContents* web_contents,
+    const std::optional<GURL>& url = std::nullopt);
 
-// Returns true if the entry point should be shown.
-bool ShouldDisplayEntryPoint(content::WebContents* web_contents);
+// Returns true if the entry point should be shown. If `url` is not provided,
+// defaults to `web_contents->GetLastCommittedURL()`.
+bool ShouldDisplayEntryPoint(content::WebContents* web_contents,
+                             const std::optional<GURL>& url = std::nullopt);
 
-// Creates a PageContext for the given `web_contents` by extracting form data
-// from all frames.
-PageContext ExtractFormFieldsFromWebContents(
+// Creates a PageContext::FormFieldInfo for the given `web_contents` by
+// extracting form data from all frames.
+PageContext::FormFieldInfo ExtractFormFieldsFromWebContents(
     content::WebContents* web_contents);
 
 // Similar to ExtractFormFieldsFromWebContents, but allows injecting an ostream
 // for detailed insights of the extraction process.
-PageContext ExtractFormFieldsFromWebContentsForTesting(
+PageContext::FormFieldInfo ExtractFormFieldsFromWebContentsForTesting(
     content::WebContents* web_contents,
     std::ostream& os);
 
@@ -44,6 +52,12 @@ PageContext ExtractFormFieldsFromWebContentsForTesting(
 void FillWebContents(content::WebContents* web_contents,
                      const url::Origin& origin,
                      const PageContext& page_context);
+
+// Returns the scroll position from `entry` as a text fragment string if `entry`
+// has a scroll position.
+// See https://wicg.github.io/scroll-to-text-fragment/
+std::optional<std::string> GetScrollPositionAsTextFragment(
+    const SendTabToSelfEntry* entry);
 
 }  // namespace send_tab_to_self
 

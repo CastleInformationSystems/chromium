@@ -9,25 +9,25 @@
 #import "base/files/scoped_temp_dir.h"
 #import "base/functional/bind.h"
 #import "base/functional/callback_helpers.h"
-#import "base/memory/ptr_util.h"
-#import "base/strings/sys_string_conversions.h"
-#import "base/test/ios/wait_util.h"
 #import "base/test/metrics/histogram_tester.h"
 #import "base/test/scoped_feature_list.h"
 #import "base/values.h"
+#import "components/policy/core/browser/signin/profile_separation_policies.h"
 #import "components/policy/core/common/mock_configuration_policy_provider.h"
-#import "components/policy/core/common/policy_loader_ios_constants.h"
 #import "components/policy/core/common/policy_map.h"
 #import "components/policy/core/common/policy_types.h"
 #import "components/pref_registry/pref_registry_syncable.h"
 #import "components/signin/public/base/signin_metrics.h"
+#import "components/signin/public/base/signin_pref_names.h"
+#import "components/signin/public/base/signin_switches.h"
 #import "components/signin/public/identity_manager/tribool.h"
-#import "components/sync/test/test_sync_service.h"
 #import "components/sync_preferences/pref_service_mock_factory.h"
 #import "components/sync_preferences/pref_service_syncable.h"
 #import "components/test/ios/test_utils.h"
 #import "ios/chrome/app/change_profile_commands.h"
 #import "ios/chrome/app/change_profile_continuation.h"
+#import "ios/chrome/browser/authentication/account_switching_promo/model/account_switching_promo_prefs.h"
+#import "ios/chrome/browser/authentication/enterprise/public/managed_profile_creation_constants.h"
 #import "ios/chrome/browser/authentication/ui_bundled/authentication_flow/authentication_flow_delegate.h"
 #import "ios/chrome/browser/authentication/ui_bundled/authentication_flow/authentication_flow_in_profile.h"
 #import "ios/chrome/browser/authentication/ui_bundled/authentication_flow/authentication_flow_in_profile_performer.h"
@@ -35,34 +35,24 @@
 #import "ios/chrome/browser/authentication/ui_bundled/authentication_flow/authentication_flow_performer.h"
 #import "ios/chrome/browser/authentication/ui_bundled/authentication_flow/authentication_flow_performer_delegate.h"
 #import "ios/chrome/browser/authentication/ui_bundled/authentication_flow/test_authentication_flow_delegate.h"
-#import "ios/chrome/browser/authentication/ui_bundled/authentication_test_util.h"
 #import "ios/chrome/browser/authentication/ui_bundled/authentication_ui_util.h"
-#import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_feature.h"
-#import "ios/chrome/browser/policy/model/cloud/user_policy_constants.h"
 #import "ios/chrome/browser/policy/model/enterprise_policy_test_helper.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 #import "ios/chrome/browser/shared/model/prefs/browser_prefs.h"
-#import "ios/chrome/browser/shared/model/profile/features.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_manager_ios.h"
-#import "ios/chrome/browser/shared/public/features/features.h"
-#import "ios/chrome/browser/signin/model/account_profile_mapper.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
-#import "ios/chrome/browser/signin/model/chrome_account_manager_service.h"
-#import "ios/chrome/browser/signin/model/chrome_account_manager_service_factory.h"
-#import "ios/chrome/browser/signin/model/fake_authentication_service_delegate.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity_manager.h"
+#import "ios/chrome/browser/signin/model/signin_test_util.h"
 #import "ios/chrome/browser/sync/model/sync_service_factory.h"
+#import "ios/chrome/browser/sync/model/test_sync_service_utils.h"
 #import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
 #import "ios/web/public/test/web_task_environment.h"
-#import "testing/gtest_mac.h"
 #import "testing/platform_test.h"
 #import "third_party/ocmock/gtest_support.h"
-#import "third_party/ocmock/ocmock_extensions.h"
-#import "ui/base/l10n/l10n_util.h"
 
 namespace {
 
@@ -77,37 +67,28 @@ class AuthenticationFlowTest : public PlatformTest {
   void SetUp() override {
     PlatformTest::SetUp();
 
-    personal_profile_ = CreateProfile();
+    personal_profile_ =
+        profile_manager_.AddProfileWithBuilder(CreateProfileBuilder());
     personal_browser_ = std::make_unique<TestBrowser>(personal_profile_.get());
 
     identity1_ = [FakeSystemIdentity fakeIdentity1];
     fake_system_identity_manager()->AddIdentity(identity1_);
     identity2_ = [FakeSystemIdentity fakeIdentity2];
     fake_system_identity_manager()->AddIdentity(identity2_);
-    managed_identity1_ = [FakeSystemIdentity fakeManagedIdentity];
-    fake_system_identity_manager()->AddIdentity(managed_identity1_);
-    managed_identity2_ = [FakeSystemIdentity identityWithEmail:@"bar@foo.com"];
-    fake_system_identity_manager()->AddIdentity(managed_identity2_);
 
     // Force explicit instantiation of the AuthenticationService, to ensure
     // accounts get synced over to IdentityManager.
     std::ignore =
         AuthenticationServiceFactory::GetForProfile(personal_profile_.get());
 
-    if (AreSeparateProfilesForManagedAccountsEnabled()) {
-      managed_profile1_ = CreateProfile(
-          *GetApplicationContext()
-               ->GetAccountProfileMapper()
-               ->FindProfileNameForGaiaID(managed_identity1_.gaiaId));
-      managed_browser1_ =
-          std::make_unique<TestBrowser>(managed_profile1_.get());
-      managed_profile2_ = CreateProfile(
-          *GetApplicationContext()
-               ->GetAccountProfileMapper()
-               ->FindProfileNameForGaiaID(managed_identity2_.gaiaId));
-      managed_browser2_ =
-          std::make_unique<TestBrowser>(managed_profile2_.get());
-    }
+    managed_identity1_ = [FakeSystemIdentity fakeManagedIdentity];
+    managed_profile1_ = AddManagedProfileWithBuilder(
+        profile_manager_, managed_identity1_, CreateProfileBuilder());
+    managed_browser1_ = std::make_unique<TestBrowser>(managed_profile1_.get());
+    managed_identity2_ = [FakeSystemIdentity identityWithEmail:@"bar@foo.com"];
+    managed_profile2_ = AddManagedProfileWithBuilder(
+        profile_manager_, managed_identity2_, CreateProfileBuilder());
+    managed_browser2_ = std::make_unique<TestBrowser>(managed_profile2_.get());
 
     run_loop_ = std::make_unique<base::RunLoop>();
   }
@@ -119,24 +100,15 @@ class AuthenticationFlowTest : public PlatformTest {
     EXPECT_OCMOCK_VERIFY((id)performer_mock_);
   }
 
-  TestProfileIOS* CreateProfile(
-      std::optional<std::string> name = std::nullopt) {
+  TestProfileIOS::Builder CreateProfileBuilder() {
     TestProfileIOS::Builder builder;
-    if (name.has_value()) {
-      builder.SetName(*name);
-    }
     builder.AddTestingFactory(
         AuthenticationServiceFactory::GetInstance(),
-        AuthenticationServiceFactory::GetFactoryWithDelegate(
-            std::make_unique<FakeAuthenticationServiceDelegate>()));
-    builder.AddTestingFactory(
-        SyncServiceFactory::GetInstance(),
-        base::BindRepeating(
-            [](ProfileIOS* profile) -> std::unique_ptr<KeyedService> {
-              return std::make_unique<syncer::TestSyncService>();
-            }));
+        AuthenticationServiceFactory::GetDefaultFactory());
+    builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
+                              base::BindRepeating(&CreateTestSyncService));
     builder.SetPrefService(CreatePrefService());
-    return profile_manager_.AddProfileWithBuilder(std::move(builder));
+    return builder;
   }
 
   std::unique_ptr<sync_preferences::PrefServiceSyncable> CreatePrefService() {
@@ -147,6 +119,42 @@ class AuthenticationFlowTest : public PlatformTest {
         factory.CreateSyncable(registry.get());
     RegisterProfilePrefs(registry.get());
     return prefs;
+  }
+
+  // Switches the primary account of the personal profile from `identity1_` to
+  // `identity2_` through the authentication flow, and checks that the switch
+  // succeeded.
+  void SwitchFromIdentity1ToIdentity2() {
+    CreateAuthenticationFlow(PostSignInActionSet(), identity2_,
+                             signin_metrics::AccessPoint::kStartPage,
+                             /*shouldHandOverToFlowInProfile=*/YES);
+
+    syncer::SyncService* sync_service =
+        SyncServiceFactory::GetForProfile(personal_profile_.get());
+    OCMExpect([performer_mock_ fetchUnsyncedDataWithSyncService:sync_service])
+        .andDo(^(NSInvocation*) {
+          [authentication_flow_
+                            authenticationFlowPerformer:performer_mock_
+              didFetchUnsyncedDataWithUnsyncedDataTypes:syncer::DataTypeSet()];
+        });
+    OCMExpect([performer_mock_ fetchManagedStatus:personal_profile_.get()
+                                      forIdentity:identity2_])
+        .andDo(^(NSInvocation*) {
+          [authentication_flow_ authenticationFlowPerformer:performer_mock_
+                                      didFetchManagedStatus:nil];
+        });
+    OCMExpect([in_profile_performer_mock_
+                  signOutForAccountSwitchWithProfile:personal_profile_.get()])
+        .andDo(^(NSInvocation*) {
+          SignOutPersonalProfile();
+        });
+    OCMExpect([in_profile_performer_mock_
+        signInIdentity:identity2_
+         atAccessPoint:signin_metrics::AccessPoint::kStartPage
+        currentProfile:personal_profile_.get()]);
+
+    [authentication_flow_ startSignIn];
+    CheckSignInCompletion(/*expected_signed_in=*/true);
   }
 
   // Creates a new AuthenticationFlow with default values for fields that are
@@ -180,6 +188,19 @@ class AuthenticationFlowTest : public PlatformTest {
     OCMExpect([performer_mock_ initWithDelegate:[OCMArg any]
                            changeProfileHandler:[OCMArg any]])
         .andReturn(performer_mock_);
+    AuthenticationFlow* authentication_flow = authentication_flow_;
+    AuthenticationFlowPerformer* performer_mock = performer_mock_;
+    signin::Tribool can_sign_in_to_chrome_capability =
+        can_sign_in_to_chrome_capability_;
+    OCMExpect(
+        [performer_mock_
+            fetchCanSignInToChromeCapability:[OCMArg any]
+                                     profile:(ProfileIOS*)[OCMArg anyPointer]])
+        .andDo(^(NSInvocation*) {
+          [authentication_flow authenticationFlowPerformer:performer_mock
+                       didFetchCanSignInToChromeCapability:
+                           can_sign_in_to_chrome_capability];
+        });
     if (shouldHandOverToFlowInProfile) {
       // Once the flow progresses into AuthenticationFlowInProfile, that class
       // creates its own performer. For simplicity, reuse the same mock object
@@ -195,20 +216,24 @@ class AuthenticationFlowTest : public PlatformTest {
           .andReturn(in_profile_performer_mock_);
     }
 
-    signin_ui::SigninCompletionCallback sign_in_completion =
-        ^(signin_ui::CancelationReason cancelationReason) {
-          run_loop_->Quit();
-          switch (cancelationReason) {
-            case signin_ui::CancelationReason::kNotCanceled:
-              signin_result_ = signin::Tribool::kTrue;
-              break;
-            case signin_ui::CancelationReason::kUserCanceled:
-            case signin_ui::CancelationReason::kFailed:
-              signin_result_ = signin::Tribool::kFalse;
-              break;
-          }
-          authentication_flow_ = nil;
-        };
+    signin_ui::SigninCompletionCallback sign_in_completion = ^(
+        signin_ui::CancelationReason cancelationReason) {
+      cancelation_reason_ = cancelationReason;
+      run_loop_->Quit();
+      switch (cancelationReason) {
+        case signin_ui::CancelationReason::kNotCanceled:
+          signin_result_ = signin::Tribool::kTrue;
+          break;
+        case signin_ui::CancelationReason::kUserCanceled:
+        case signin_ui::CancelationReason::kAgeMismatchCanceled:
+        case signin_ui::CancelationReason::kAgeMismatchCanceledStaySignedOut:
+        case signin_ui::CancelationReason::kFailed:
+        case signin_ui::CancelationReason::kSignInNotAllowed:
+          signin_result_ = signin::Tribool::kFalse;
+          break;
+      }
+      authentication_flow_ = nil;
+    };
     // Runs the sign_in_completion with Success and the closure.
     ChangeProfileContinuationProvider continuation_provider =
         base::BindRepeating(
@@ -275,8 +300,7 @@ class AuthenticationFlowTest : public PlatformTest {
                              /*shouldHandOverToFlowInProfile=*/YES);
 
     NSString* hosted_domain = GetHostedDomainFromEmail(identity.userEmail);
-    const bool should_switch_profile =
-        hosted_domain.length && AreSeparateProfilesForManagedAccountsEnabled();
+    const bool should_switch_profile = hosted_domain.length;
 
     PostSignInActionSet postSignInActions;
     if (should_switch_profile && adds_history_screen_post_profile_switch) {
@@ -284,7 +308,8 @@ class AuthenticationFlowTest : public PlatformTest {
           PostSignInAction::kShowHistorySyncScreenAfterProfileSwitch);
     }
     auto fetchManagedStatusCallback = ^(NSInvocation*) {
-      [authentication_flow_ didFetchManagedStatus:hosted_domain];
+      [authentication_flow_ authenticationFlowPerformer:performer_mock_
+                                  didFetchManagedStatus:hosted_domain];
     };
     OCMExpect([performer_mock_ fetchManagedStatus:personal_profile_.get()
                                       forIdentity:identity])
@@ -292,31 +317,27 @@ class AuthenticationFlowTest : public PlatformTest {
 
     ProfileIOS* final_profile = personal_profile_;
     Browser* final_browser = personal_browser_.get();
-    if (AreSeparateProfilesForManagedAccountsEnabled()) {
-      if (identity == managed_identity1_) {
-        final_profile = managed_profile1_;
-        final_browser = managed_browser1_.get();
-      } else if (identity == managed_identity2_) {
-        final_profile = managed_profile2_;
-        final_browser = managed_browser2_.get();
-      }
+    if (identity == managed_identity1_) {
+      final_profile = managed_profile1_;
+      final_browser = managed_browser1_.get();
+    } else if (identity == managed_identity2_) {
+      final_profile = managed_profile2_;
+      final_browser = managed_browser2_.get();
     }
 
     if (hosted_domain.length) {
-      if (AreSeparateProfilesForManagedAccountsEnabled()) {
-        OCMStub([performer_mock_
-                    fetchProfileSeparationPolicies:personal_profile_.get()
-                                       forIdentity:identity])
-            .andDo(^(NSInvocation*) {
-              [authentication_flow_
-                  didFetchProfileSeparationPolicies:policy::ALWAYS_SEPARATE];
-            });
-      }
+      OCMStub([performer_mock_
+                  fetchProfileSeparationPolicies:personal_profile_.get()
+                                     forIdentity:identity])
+          .andDo(^(NSInvocation*) {
+            [authentication_flow_
+                      authenticationFlowPerformer:performer_mock_
+                didFetchProfileSeparationPolicies:policy::ALWAYS_SEPARATE];
+          });
 
-      BOOL migrationDisabled = AreSeparateProfilesForManagedAccountsEnabled();
       auto showManagedConfirmationForHostedDomainCallback = ^(NSInvocation*) {
         managed_confirmation_dialog_shown_count_++;
-        [authentication_flow_
+        [authentication_flow_ authenticationFlowPerformer:performer_mock_
             didAcceptManagedConfirmationWithBrowsingDataSeparate:YES];
       };
       OCMStub([performer_mock_
@@ -324,53 +345,68 @@ class AuthenticationFlowTest : public PlatformTest {
                                                 identity:identity
                                           viewController:view_controller_mock_
                                                  browser:personal_browser_.get()
-                               skipBrowsingDataMigration:migrationDisabled
-                              mergeBrowsingDataByDefault:NO
-                   browsingDataMigrationDisabledByPolicy:migrationDisabled])
+                              managedProfileCreationMode:
+                                  signin::ManagedAccountSigninMode::
+                                      kForceSeparateProfileDataByPolicy])
           .andDo(showManagedConfirmationForHostedDomainCallback);
 
-      if (AreSeparateProfilesForManagedAccountsEnabled()) {
-        __block ChangeProfileContinuation continuation;
-        auto switchToProfileWithIdentityCallback = ^(NSInvocation*) {
-          base::OnceClosure completion = base::BindOnce(
-              [](Browser* final_browser,
-                 ChangeProfileContinuation continuation) {
-                CHECK(continuation);
-                // TODO
-                std::move(continuation)
-                    .Run(final_browser->GetSceneState(), base::DoNothing());
+      OCMStub([performer_mock_ confirmChangeProfile:[OCMArg any]
+                                        forIdentity:identity])
+          .andDo(^(NSInvocation* invocation) {
+            __unsafe_unretained void (^confirmChangeProfile)(void (^)(BOOL));
+            [invocation getArgument:&confirmChangeProfile atIndex:2];
+            if (confirmChangeProfile) {
+              confirmChangeProfile(^(BOOL proceed) {
+                [authentication_flow_
+                          authenticationFlowPerformer:performer_mock_
+                    didConfirmChangeProfileCanProceed:proceed];
+              });
+            } else {
+              [authentication_flow_ authenticationFlowPerformer:performer_mock_
+                              didConfirmChangeProfileCanProceed:YES];
+            }
+          });
+
+      __block ChangeProfileContinuation continuation;
+      auto switchToProfileWithIdentityCallback = ^(NSInvocation*) {
+        base::OnceClosure completion = base::BindOnce(
+            [](Browser* final_browser, ChangeProfileContinuation continuation) {
+              CHECK(continuation);
+              // TODO
+              std::move(continuation)
+                  .Run(final_browser->GetSceneState(), base::DoNothing());
+            },
+            final_browser, std::move(continuation));
+        [authentication_flow_
+                    authenticationFlowPerformerBase:performer_mock_
+            didSwitchToProfileWithNewProfileBrowser:final_browser
+                                         completion:std::move(completion)];
+      };
+      __block ReadyForProfileSwitchingCompletion switchingReadyCompletion =
+          base::BindOnce(
+              [](ChangeProfileContinuation* continuation,
+                 ChangeProfileContinuation continuation_from_delegate) {
+                *continuation = std::move(continuation_from_delegate);
               },
-              final_browser, std::move(continuation));
-          [authentication_flow_
-              didSwitchToProfileWithNewProfileBrowser:final_browser
-                                           completion:std::move(completion)];
-        };
-        __block ReadyForProfileSwitchingCompletion switchingReadyCompletion =
-            base::BindOnce(
-                [](ChangeProfileContinuation* continuation,
-                   ChangeProfileContinuation continuation_from_delegate) {
-                  *continuation = std::move(continuation_from_delegate);
-                },
-                &continuation);
-        id delegateChecker = [OCMArg
-            checkWithBlock:^(id<AuthenticationFlowDelegate> request_helper) {
-              CHECK(request_helper);
-              [request_helper
-                  authenticationFlowWillSwitchProfileWithReadyCompletion:
-                      std::move(switchingReadyCompletion)];
-              return true;
-            }];
-        OCMExpect(
-            [performer_mock_
-                switchToProfileWithIdentity:identity
-                                 sceneState:personal_browser_->GetSceneState()
-                                     reason:ChangeProfileReason::
-                                                kManagedAccountSignIn
-                                   delegate:delegateChecker
-                          postSignInActions:postSignInActions
-                                accessPoint:access_point])
-            .andDo(switchToProfileWithIdentityCallback);
-      }
+              &continuation);
+      id delegateChecker = [OCMArg
+          checkWithBlock:^(id<AuthenticationFlowDelegate> request_helper) {
+            CHECK(request_helper);
+            [request_helper
+                authenticationFlowWillSwitchProfileWithReadyCompletion:
+                    std::move(switchingReadyCompletion)];
+            return true;
+          }];
+      OCMExpect(
+          [performer_mock_
+              switchToProfileWithIdentity:identity
+                               sceneState:personal_browser_->GetSceneState()
+                                   reason:ChangeProfileReason::
+                                              kManagedAccountSignIn
+                                 delegate:delegateChecker
+                        postSignInActions:postSignInActions
+                              accessPoint:access_point])
+          .andDo(switchToProfileWithIdentityCallback);
       auto registerUserPolicyCallback = ^(NSInvocation*) {
         [authentication_flow_in_profile_
             didRegisterForUserPolicyWithDMToken:kFakeDMToken
@@ -406,11 +442,8 @@ class AuthenticationFlowTest : public PlatformTest {
   void SignOutPersonalProfile() {
     AuthenticationService* authentication_service =
         AuthenticationServiceFactory::GetForProfile(personal_profile_.get());
-    std::unique_ptr<base::RunLoop> run_loop = std::make_unique<base::RunLoop>();
     authentication_service->SignOut(
-        signin_metrics::ProfileSignout::kSignoutForAccountSwitching,
-        base::CallbackToBlock(run_loop->QuitClosure()));
-    run_loop->Run();
+        signin_metrics::ProfileSignout::kSignoutForAccountSwitching);
   }
 
   FakeSystemIdentityManager* fake_system_identity_manager() {
@@ -441,12 +474,17 @@ class AuthenticationFlowTest : public PlatformTest {
   // Used to verify histogram logging.
   base::HistogramTester histogram_tester_;
 
+  // Capability result returned by default during tests.
+  signin::Tribool can_sign_in_to_chrome_capability_ = signin::Tribool::kTrue;
+
   // Number of times the management confirmation dialog has been displayed.
   int managed_confirmation_dialog_shown_count_ = 0;
 
   // Used to wait for sign-in workflow to complete.
   std::unique_ptr<base::RunLoop> run_loop_;
   signin::Tribool signin_result_ = signin::Tribool::kUnknown;
+  signin_ui::CancelationReason cancelation_reason_ =
+      signin_ui::CancelationReason::kNotCanceled;
 };
 
 // Tests a Sign In of a normal account on the same profile.
@@ -468,7 +506,8 @@ TEST_F(AuthenticationFlowTest, TestFailFetchManagedStatus) {
   OCMExpect([performer_mock_ fetchManagedStatus:personal_profile_.get()
                                     forIdentity:identity1_])
       .andDo(^(NSInvocation*) {
-        [authentication_flow_ didFailFetchManagedStatus:error];
+        [authentication_flow_ authenticationFlowPerformer:performer_mock_
+                                didFailFetchManagedStatus:error];
       });
 
   OCMExpect([performer_mock_ showAuthenticationError:[OCMArg any]
@@ -498,8 +537,8 @@ TEST_F(AuthenticationFlowTest,
 }
 
 // Tests that when the browser is already managed at the machine level, the
-// management confirmation dialog is only shown without multiprofile. In all
-// cases, the user policies should still be fetched.
+// management confirmation dialog is still shown and the user policies are
+// fetched.
 TEST_F(AuthenticationFlowTest,
        TestSkipManagedConfirmationWhenAlreadyManagedAtMachineLevel) {
   // Set a machine level policy.
@@ -517,11 +556,9 @@ TEST_F(AuthenticationFlowTest,
   histogram_tester_.ExpectUniqueSample(
       "Signin.AccountType.SigninConsent",
       signin_metrics::SigninAccountType::kManaged, 1);
-  // Iff the signin involved a profile switch, the management confirmation
+  // Since the signin involves a profile switch, the management confirmation
   // dialog should still be shown.
-  const int expected_count =
-      AreSeparateProfilesForManagedAccountsEnabled() ? 1 : 0;
-  EXPECT_EQ(expected_count, managed_confirmation_dialog_shown_count_);
+  EXPECT_EQ(1, managed_confirmation_dialog_shown_count_);
 }
 
 // Tests that the managed confirmation dialog is only show once per account,
@@ -568,6 +605,7 @@ TEST_F(AuthenticationFlowTest, TestDontShowUnsyncedDataConfirmation) {
   OCMExpect([performer_mock_ fetchUnsyncedDataWithSyncService:sync_service])
       .andDo(^(NSInvocation*) {
         [authentication_flow_
+                          authenticationFlowPerformer:performer_mock_
             didFetchUnsyncedDataWithUnsyncedDataTypes:syncer::DataTypeSet()];
       });
   // There is no unsynced data in this case, so no confirmation should be
@@ -599,8 +637,9 @@ TEST_F(AuthenticationFlowTest, TestShowUnsyncedDataConfirmation) {
       SyncServiceFactory::GetForProfile(personal_profile_.get());
   OCMExpect([performer_mock_ fetchUnsyncedDataWithSyncService:sync_service])
       .andDo(^(NSInvocation*) {
-        [authentication_flow_ didFetchUnsyncedDataWithUnsyncedDataTypes:
-                                  {syncer::DataType::BOOKMARKS}];
+        [authentication_flow_ authenticationFlowPerformer:performer_mock_
+                didFetchUnsyncedDataWithUnsyncedDataTypes:
+                    {syncer::DataType::BOOKMARKS}];
       });
   // There is unsynced data, so a confirmation should be shown.
   // Don't bother continuing the flow beyond that step for this test.
@@ -625,6 +664,233 @@ TEST_F(AuthenticationFlowTest, TestShowUnsyncedDataConfirmation) {
 
   [authentication_flow_ startSignIn];
   run_loop_->Run();
+}
+
+// Tests that when sign-in is disabled, the flow is canceled with
+// `kSignInNotAllowed`.
+TEST_F(AuthenticationFlowTest, TestSignInNotAllowed) {
+  // Disable sign-in on device.
+  GetApplicationContext()->GetLocalState()->SetBoolean(
+      prefs::kSigninAllowedOnDevice, false);
+
+  CreateAuthenticationFlow(PostSignInActionSet(), identity1_,
+                           signin_metrics::AccessPoint::kStartPage,
+                           /*shouldHandOverToFlowInProfile=*/NO);
+
+  OCMExpect([performer_mock_ fetchManagedStatus:personal_profile_.get()
+                                    forIdentity:identity1_])
+      .andDo(^(NSInvocation*) {
+        [authentication_flow_ authenticationFlowPerformer:performer_mock_
+                                    didFetchManagedStatus:nil];
+      });
+
+  [authentication_flow_ startSignIn];
+
+  CheckSignInCompletion(/*expected_signed_in=*/false);
+  EXPECT_EQ(signin_ui::CancelationReason::kSignInNotAllowed,
+            cancelation_reason_);
+}
+
+// Tests that `confirmChangeProfile` is called and that if `proceed` is YES
+// then the flow does proceed.
+TEST_F(AuthenticationFlowTest, TestConfirmChangeProfileProceed) {
+  signin_result_ = signin::Tribool::kUnknown;
+  run_loop_ = std::make_unique<base::RunLoop>();
+
+  id<SystemIdentity> identity = managed_identity1_;
+  CreateAuthenticationFlow(PostSignInActionSet(), identity,
+                           signin_metrics::AccessPoint::kSettings,
+                           /*shouldHandOverToFlowInProfile=*/NO);
+
+  __block BOOL confirmChangeProfileCalled = NO;
+  authentication_flow_.confirmChangeProfile = ^(void (^callback)(BOOL)) {
+    confirmChangeProfileCalled = YES;
+    callback(YES);
+  };
+
+  NSString* hosted_domain = GetHostedDomainFromEmail(identity.userEmail);
+
+  OCMExpect([performer_mock_ fetchManagedStatus:personal_profile_.get()
+                                    forIdentity:identity])
+      .andDo(^(NSInvocation*) {
+        [authentication_flow_ authenticationFlowPerformer:performer_mock_
+                                    didFetchManagedStatus:hosted_domain];
+      });
+
+  OCMStub([performer_mock_
+              fetchProfileSeparationPolicies:personal_profile_.get()
+                                 forIdentity:identity])
+      .andDo(^(NSInvocation*) {
+        [authentication_flow_
+                  authenticationFlowPerformer:performer_mock_
+            didFetchProfileSeparationPolicies:policy::ALWAYS_SEPARATE];
+      });
+
+  OCMStub([performer_mock_
+              showManagedConfirmationForHostedDomain:hosted_domain
+                                            identity:identity
+                                      viewController:view_controller_mock_
+                                             browser:personal_browser_.get()
+                          managedProfileCreationMode:
+                              signin::ManagedAccountSigninMode::
+                                  kForceSeparateProfileDataByPolicy])
+      .andDo(^(NSInvocation*) {
+        [authentication_flow_ authenticationFlowPerformer:performer_mock_
+            didAcceptManagedConfirmationWithBrowsingDataSeparate:YES];
+      });
+
+  OCMExpect([performer_mock_ confirmChangeProfile:[OCMArg any]
+                                      forIdentity:identity])
+      .andDo(^(NSInvocation* invocation) {
+        __unsafe_unretained void (^confirmChangeProfile)(void (^)(BOOL));
+        [invocation getArgument:&confirmChangeProfile atIndex:2];
+        confirmChangeProfile(^(BOOL proceed) {
+          [authentication_flow_ authenticationFlowPerformer:performer_mock_
+                          didConfirmChangeProfileCanProceed:proceed];
+        });
+      });
+
+  OCMExpect(
+      [performer_mock_
+          switchToProfileWithIdentity:identity
+                           sceneState:personal_browser_->GetSceneState()
+                               reason:ChangeProfileReason::kManagedAccountSignIn
+                             delegate:[OCMArg any]
+                    postSignInActions:PostSignInActionSet()
+                          accessPoint:signin_metrics::AccessPoint::kSettings])
+      .ignoringNonObjectArgs()
+      .andDo(^(NSInvocation*) {
+        run_loop_->Quit();
+      });
+
+  [authentication_flow_ startSignIn];
+  run_loop_->Run();
+
+  EXPECT_TRUE(confirmChangeProfileCalled);
+}
+
+// Tests that `confirmChangeProfile` is called and that if `proceed` is NO
+// then the flow is indeed cancelled.
+TEST_F(AuthenticationFlowTest, TestConfirmChangeProfileCancel) {
+  signin_result_ = signin::Tribool::kUnknown;
+  run_loop_ = std::make_unique<base::RunLoop>();
+
+  id<SystemIdentity> identity = managed_identity1_;
+  CreateAuthenticationFlow(PostSignInActionSet(), identity,
+                           signin_metrics::AccessPoint::kSettings,
+                           /*shouldHandOverToFlowInProfile=*/NO);
+
+  __block BOOL confirmChangeProfileCalled = NO;
+  authentication_flow_.confirmChangeProfile = ^(void (^callback)(BOOL)) {
+    confirmChangeProfileCalled = YES;
+    callback(NO);
+  };
+
+  NSString* hosted_domain = GetHostedDomainFromEmail(identity.userEmail);
+
+  OCMExpect([performer_mock_ fetchManagedStatus:personal_profile_.get()
+                                    forIdentity:identity])
+      .andDo(^(NSInvocation*) {
+        [authentication_flow_ authenticationFlowPerformer:performer_mock_
+                                    didFetchManagedStatus:hosted_domain];
+      });
+
+  OCMStub([performer_mock_
+              fetchProfileSeparationPolicies:personal_profile_.get()
+                                 forIdentity:identity])
+      .andDo(^(NSInvocation*) {
+        [authentication_flow_
+                  authenticationFlowPerformer:performer_mock_
+            didFetchProfileSeparationPolicies:policy::ALWAYS_SEPARATE];
+      });
+
+  OCMStub([performer_mock_
+              showManagedConfirmationForHostedDomain:hosted_domain
+                                            identity:identity
+                                      viewController:view_controller_mock_
+                                             browser:personal_browser_.get()
+                          managedProfileCreationMode:
+                              signin::ManagedAccountSigninMode::
+                                  kForceSeparateProfileDataByPolicy])
+      .andDo(^(NSInvocation*) {
+        [authentication_flow_ authenticationFlowPerformer:performer_mock_
+            didAcceptManagedConfirmationWithBrowsingDataSeparate:YES];
+      });
+
+  OCMExpect([performer_mock_ confirmChangeProfile:[OCMArg any]
+                                      forIdentity:identity])
+      .andDo(^(NSInvocation* invocation) {
+        __unsafe_unretained void (^confirmChangeProfile)(void (^)(BOOL));
+        [invocation getArgument:&confirmChangeProfile atIndex:2];
+        confirmChangeProfile(^(BOOL proceed) {
+          [authentication_flow_ authenticationFlowPerformer:performer_mock_
+                          didConfirmChangeProfileCanProceed:proceed];
+        });
+      });
+
+  [authentication_flow_ startSignIn];
+  CheckSignInCompletion(/*expected_signed_in=*/false);
+
+  EXPECT_TRUE(confirmChangeProfileCalled);
+}
+
+// Tests age mismatch cancellation.
+TEST_F(AuthenticationFlowTest, TestAgeMismatchCancel) {
+  can_sign_in_to_chrome_capability_ = signin::Tribool::kFalse;
+  CreateAuthenticationFlow(PostSignInActionSet(), identity1_,
+                           signin_metrics::AccessPoint::kStartPage,
+                           /*shouldHandOverToFlowInProfile=*/NO);
+
+  AuthenticationFlow* authentication_flow = authentication_flow_;
+  AuthenticationFlowPerformer* performer_mock = performer_mock_;
+  OCMExpect([performer_mock_
+                showAgeMismatchDialogForIdentity:identity1_
+                                  viewController:view_controller_mock_
+                                         browser:personal_browser_.get()])
+      .andDo(^(NSInvocation*) {
+        [authentication_flow authenticationFlowPerformer:performer_mock
+            didDismissAgeMismatchDialogWithCancelationReason:
+                signin_ui::CancelationReason::kAgeMismatchCanceled];
+      });
+
+  [authentication_flow_ startSignIn];
+
+  CheckSignInCompletion(/*expected_signed_in=*/false);
+  EXPECT_EQ(signin_ui::CancelationReason::kAgeMismatchCanceled,
+            cancelation_reason_);
+}
+
+// Tests that switching from one account to another in the personal profile
+// permanently suppresses the reverse pair in account switching promo prefs.
+TEST_F(AuthenticationFlowTest, TestAccountSwitchRecordsReversePairSuppression) {
+  base::test::ScopedFeatureList feature_list(
+      switches::kEnableAccountPreviewSwitchingAccount);
+  AuthenticationServiceFactory::GetForProfile(personal_profile_.get())
+      ->SignIn(identity1_, signin_metrics::AccessPoint::kStartPage);
+  ASSERT_TRUE(signin::CanShowAccountSwitchingPromo(
+      *personal_profile_->GetPrefs(), identity2_.gaiaId, identity1_.gaiaId));
+
+  SwitchFromIdentity1ToIdentity2();
+
+  EXPECT_FALSE(signin::CanShowAccountSwitchingPromo(
+      *personal_profile_->GetPrefs(), identity2_.gaiaId, identity1_.gaiaId));
+}
+
+// Tests that switching accounts does not write account switching promo prefs
+// when the account switching feature is disabled.
+TEST_F(AuthenticationFlowTest,
+       TestAccountSwitchDoesNotRecordReversePairWhenFeatureDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      switches::kEnableAccountPreviewSwitchingAccount);
+  AuthenticationServiceFactory::GetForProfile(personal_profile_.get())
+      ->SignIn(identity1_, signin_metrics::AccessPoint::kStartPage);
+
+  SwitchFromIdentity1ToIdentity2();
+
+  EXPECT_TRUE(personal_profile_->GetPrefs()
+                  ->GetDict(signin::kAccountSwitchingPromoStatePref)
+                  .empty());
 }
 
 }  // namespace

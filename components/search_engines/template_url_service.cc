@@ -39,21 +39,24 @@
 #include "build/build_config.h"
 #include "components/country_codes/country_codes.h"
 #include "components/google/core/common/google_util.h"
+#include "components/metrics/profile_metrics_service.h"
 #include "components/omnibox/common/omnibox_feature_configs.h"
 #include "components/omnibox/common/omnibox_features.h"
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/pref_service.h"
 #include "components/regional_capabilities/access/country_access_reason.h"
 #include "components/regional_capabilities/regional_capabilities_country_id.h"
+#include "components/regional_capabilities/regional_capabilities_service.h"
 #include "components/search_engines/choice_made_location.h"
 #include "components/search_engines/enterprise/enterprise_search_manager.h"
 #include "components/search_engines/keyword_web_data_service.h"
 #include "components/search_engines/regulatory_extension_type.h"
 #include "components/search_engines/search_engine_choice/search_engine_choice_service.h"
 #include "components/search_engines/search_engine_choice/search_engine_choice_utils.h"
+#include "components/search_engines/search_engine_settings_data_provider.h"
+#include "components/search_engines/search_engine_split_metrics.h"
 #include "components/search_engines/search_engine_type.h"
 #include "components/search_engines/search_engines_pref_names.h"
-#include "components/search_engines/search_engines_switches.h"
 #include "components/search_engines/search_terms_data.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_data.h"
@@ -62,8 +65,8 @@
 #include "components/search_engines/template_url_service_client.h"
 #include "components/search_engines/template_url_service_observer.h"
 #include "components/search_engines/template_url_starter_pack_data.h"
+#include "components/search_engines/ui_utils.h"
 #include "components/search_engines/util.h"
-#include "components/sync/base/features.h"
 #include "components/sync/model/sync_change.h"
 #include "components/sync/model/sync_change_processor.h"
 #include "components/sync/protocol/entity_data.h"
@@ -226,7 +229,10 @@ TemplateURLData MergeEnterpriseSearchEngines(TemplateURLData existing_data,
   merged_data.suggestions_url = new_values.suggestions_url();
   merged_data.featured_by_policy = new_values.featured_by_policy();
   if (existing_data.policy_origin ==
-      TemplateURLData::PolicyOrigin::kSearchAggregator) {
+          TemplateURLData::PolicyOrigin::kSearchAggregator ||
+      (existing_data.policy_origin ==
+           TemplateURLData::PolicyOrigin::kSiteSearch &&
+       existing_data.url() != new_values.url())) {
     merged_data.favicon_url = new_values.favicon_url();
   }
   merged_data.enforced_by_policy = new_values.enforced_by_policy();
@@ -334,9 +340,7 @@ void LogSyncChangesToHistogram(const syncer::SyncChangeList& change_list,
        {syncer::SyncChange::ACTION_DELETE, 0}});
   for (const syncer::SyncChange& change : change_list) {
     // No ADDs should be committed upon initial or incremental update.
-    CHECK(!base::FeatureList::IsEnabled(
-              syncer::kSeparateLocalAndAccountSearchEngines) ||
-          change.change_type() != syncer::SyncChange::ACTION_ADD);
+    CHECK_NE(change.change_type(), syncer::SyncChange::ACTION_ADD);
     ++counts.at(change.change_type());
   }
   for (const auto& [type, count] : counts) {
@@ -350,8 +354,6 @@ void LogSyncChangesToHistogram(const syncer::SyncChangeList& change_list,
 bool ShouldCommitUpdateToAccount(
     const std::optional<TemplateURLData>& old_account_data,
     const std::optional<TemplateURLData>& new_account_data) {
-  CHECK(base::FeatureList::IsEnabled(
-      syncer::kSeparateLocalAndAccountSearchEngines));
   if (old_account_data == new_account_data || !new_account_data.has_value()) {
     // Account data is unchanged or does not exist.
     return false;
@@ -540,6 +542,16 @@ class TemplateURLService::PreLoadingProviders {
         host, &search_terms_data));
   }
 
+  // Returns the best `TemplateURL` found with a URL with the specified `id`,
+  // or nullptr if no such URL can be found.
+  const TemplateURL* GetTemplateURLForId(TemplateURLID id) const {
+    return GetTemplateURLForSelector(base::BindRepeating(
+        [](TemplateURLID id, const TemplateURL& turl) {
+          return turl.id() == id;
+        },
+        id));
+  }
+
  private:
   // Returns a pointer to a `TemplateURL` `t` such that `selector(t) == true`.
   // Prioritizes DSP.
@@ -568,10 +580,14 @@ class TemplateURLService::PreLoadingProviders {
 };
 
 // TemplateURLService ---------------------------------------------------------
+
 TemplateURLService::TemplateURLService(
     PrefService& prefs,
     search_engines::SearchEngineChoiceService& search_engine_choice_service,
     TemplateURLPrepopulateData::Resolver& prepopulate_data_resolver,
+    regional_capabilities::RegionalCapabilitiesService&
+        regional_capabilities_service,
+    metrics::ProfileMetricsService& profile_metrics_service,
     std::unique_ptr<SearchTermsData> search_terms_data,
     const scoped_refptr<KeywordWebDataService>& web_data_service,
     std::unique_ptr<TemplateURLServiceClient> client,
@@ -579,6 +595,8 @@ TemplateURLService::TemplateURLService(
     : prefs_(prefs),
       search_engine_choice_service_(search_engine_choice_service),
       prepopulate_data_resolver_(prepopulate_data_resolver),
+      regional_capabilities_service_(regional_capabilities_service),
+      profile_metrics_service_(profile_metrics_service),
       search_terms_data_(std::move(search_terms_data)),
       web_data_service_(web_data_service),
       client_(std::move(client)),
@@ -599,11 +617,16 @@ TemplateURLService::TemplateURLService(
     PrefService& prefs,
     search_engines::SearchEngineChoiceService& search_engine_choice_service,
     TemplateURLPrepopulateData::Resolver& prepopulate_data_resolver,
+    regional_capabilities::RegionalCapabilitiesService&
+        regional_capabilities_service,
+    metrics::ProfileMetricsService& profile_metrics_service,
     base::span<const TemplateURLService::Initializer> initializers)
     : TemplateURLService(
           prefs,
           search_engine_choice_service,
           prepopulate_data_resolver,
+          regional_capabilities_service,
+          profile_metrics_service,
           /*search_terms_data=*/std::make_unique<SearchTermsData>(),
           /*web_data_service=*/nullptr,
           /*client=*/nullptr,
@@ -675,6 +698,26 @@ bool TemplateURLService::IsPrepopulatedOrDefaultProviderByPolicy(
 bool TemplateURLService::ShowInDefaultList(const TemplateURL* t_url) const {
   return t_url == default_search_provider_ ||
          IsPrepopulatedOrDefaultProviderByPolicy(t_url);
+}
+
+bool TemplateURLService::ShowInDsePickerList(const TemplateURL* t_url) const {
+  if (t_url == default_search_provider_) {
+    return true;
+  }
+
+  if (!t_url->SupportsReplacement(search_terms_data())) {
+    return false;
+  }
+
+  if (t_url->CreatedByDefaultSearchProviderPolicy()) {
+    return true;
+  }
+  if (t_url->CreatedByRegulatoryProgram()) {
+    return true;
+  }
+  return t_url->prepopulate_id() > 0 &&
+         prepopulate_data_resolver_->GetPrepopulatedEngine(
+             t_url->prepopulate_id()) != nullptr;
 }
 
 bool TemplateURLService::ShowInActivesList(const TemplateURL* t_url) const {
@@ -783,6 +826,21 @@ const TemplateURL* TemplateURLService::GetTemplateURLForHost(
                        host, search_terms_data());
 }
 
+TemplateURL* TemplateURLService::GetTemplateURLForId(TemplateURLID id) {
+  return const_cast<TemplateURL*>(
+      static_cast<const TemplateURLService*>(this)->GetTemplateURLForId(id));
+}
+
+const TemplateURL* TemplateURLService::GetTemplateURLForId(
+    TemplateURLID id) const {
+  auto elem(id_to_turl_.find(id));
+  if (elem != id_to_turl_.end()) {
+    return elem->second;
+  }
+
+  return loaded_ ? nullptr : pre_loading_providers_->GetTemplateURLForId(id);
+}
+
 TemplateURL* TemplateURLService::Add(
     std::unique_ptr<TemplateURL> template_url) {
   DCHECK(template_url);
@@ -810,6 +868,8 @@ TemplateURL* TemplateURLService::AddWithOverrides(
 }
 
 void TemplateURLService::Remove(const TemplateURL* template_url) {
+  const std::u16string keyword = template_url->keyword();
+
   // CHECK that we aren't trying to Remove() the default search provider.
   // This has happened before, and causes permanent damage to the user Profile,
   // which can then be Synced to other installations. It's better to crash
@@ -822,8 +882,8 @@ void TemplateURLService::Remove(const TemplateURL* template_url) {
     static base::debug::CrashKeyString* crash_key =
         base::debug::AllocateCrashKeyString("removed_turl_keyword",
                                             base::debug::CrashKeySize::Size256);
-    base::debug::ScopedCrashKeyString auto_clear(
-        crash_key, base::UTF16ToUTF8(template_url->keyword()));
+    base::debug::ScopedCrashKeyString auto_clear(crash_key,
+                                                 base::UTF16ToUTF8(keyword));
 
     CHECK_NE(template_url, default_provider);
 
@@ -843,16 +903,15 @@ void TemplateURLService::Remove(const TemplateURL* template_url) {
     }
   }
 
-  // To ensure that policy engines are not added again on next
-  // policy fetch, mark the keyword as overridden in the pref.
-  if (template_url->CanPolicyBeOverridden()) {
-    AddOverriddenKeywordForTemplateURL(template_url);
-  }
-
   auto i = FindTemplateURL(&template_urls_, template_url);
   if (i == template_urls_.end()) {
     return;
   }
+
+  // Capture `CanPolicyBeOverridden()` before `template_url` is removed and
+  // erased. Recording the overridden keyword is deferred to the end of
+  // `Remove()` to avoid synchronous re-entry while mutating `template_urls_`.
+  const bool can_policy_be_overridden = template_url->CanPolicyBeOverridden();
 
   Scoper scoper(this);
   model_mutated_notification_pending_ = true;
@@ -872,8 +931,13 @@ void TemplateURLService::Remove(const TemplateURL* template_url) {
                              syncer::SyncChange::ACTION_DELETE);
 
     // The default search engine can't be deleted. But the user defined DSE can
-    // be hidden by an extension or policy and then deleted. Clean up the user
-    // prefs then.
+    // be hidden by an extension. When this happens, deleting the user defined
+    // DSE should clear the pref so the extension DSE becomes the default.
+    if (default_search_provider_source_ == DefaultSearchManager::FROM_USER &&
+        default_search_provider_ == template_url) {
+      default_search_manager_.ClearUserSelectedDefaultSearchEngine();
+    }
+
     if (template_url->sync_guid() ==
         prefs_->GetString(prefs::kDefaultSearchProviderGUID)) {
       prefs_->SetString(prefs::kDefaultSearchProviderGUID, std::string());
@@ -885,6 +949,13 @@ void TemplateURLService::Remove(const TemplateURL* template_url) {
 
   if (loaded_ && client_) {
     client_->DeleteAllSearchTermsForKeyword(template_url->id());
+  }
+
+  // To ensure that policy engines are not added again on next
+  // policy fetch, mark the keyword as overridden in the pref.
+  if (can_policy_be_overridden && enterprise_search_manager_) {
+    enterprise_search_manager_->AddOverriddenKeyword(
+        base::UTF16ToUTF8(keyword));
   }
 }
 
@@ -1032,13 +1103,6 @@ void TemplateURLService::ResetTemplateURL(TemplateURL* url,
   DCHECK(!keyword.empty());
   DCHECK(!search_url.empty());
 
-  // Similar to `TemplateURLService::Remove`, mark the keyword as overridden
-  // in the pref to prevent a policy created search engine from overriding this
-  // one.
-  if (url->CanPolicyBeOverridden()) {
-    AddOverriddenKeywordForTemplateURL(url);
-  }
-
   TemplateURLData data(url->data());
   data.SetShortName(title);
   data.SetKeyword(keyword);
@@ -1052,10 +1116,23 @@ void TemplateURLService::ResetTemplateURL(TemplateURL* url,
   data.is_active = TemplateURLData::ActiveStatus::kTrue;
   data.policy_origin = TemplateURLData::PolicyOrigin::kNoPolicy;
 
-  Update(url, base::FeatureList::IsEnabled(
-                  syncer::kSeparateLocalAndAccountSearchEngines)
-                  ? TemplateURL(data, data)
-                  : TemplateURL(data));
+  // Capture `CanPolicyBeOverridden()` and the keyword before calling
+  // `Update()`, as updating `policy_origin` to `kNoPolicy` makes
+  // `CanPolicyBeOverridden()` return false. Recording the overridden keyword is
+  // deferred to the end of `ResetTemplateURL()` to avoid synchronous re-entry
+  // during `Update()`.
+  const bool can_policy_be_overridden = url->CanPolicyBeOverridden();
+  const std::u16string old_keyword = url->keyword();
+
+  Update(url, TemplateURL(data, data));
+
+  // Similar to `TemplateURLService::Remove()`, mark the keyword as overridden
+  // in the pref to prevent a policy created search engine from overriding this
+  // one.
+  if (can_policy_be_overridden && enterprise_search_manager_) {
+    enterprise_search_manager_->AddOverriddenKeyword(
+        base::UTF16ToUTF8(old_keyword));
+  }
 }
 
 void TemplateURLService::SetIsActiveTemplateURL(TemplateURL* url,
@@ -1073,10 +1150,7 @@ void TemplateURLService::SetIsActiveTemplateURL(TemplateURL* url,
     histogram_name.append(".Deactivated");
   }
 
-  Update(url, base::FeatureList::IsEnabled(
-                  syncer::kSeparateLocalAndAccountSearchEngines)
-                  ? TemplateURL(data, data)
-                  : TemplateURL(data));
+  Update(url, TemplateURL(data, data));
 
   base::UmaHistogramEnumeration(
       histogram_name, url->GetBuiltinEngineType(),
@@ -1165,18 +1239,21 @@ bool TemplateURLService::ResetPlayAPISearchEngine(
     }
   }
 
-  // 1.B) We can only have 1 Play API engine at a time. we have to remove the
-  // old one, if it exits. If it's the current default, we'll have to remove it
-  // first.
-  auto found = std::ranges::find_if(template_urls_, [](const auto& turl) {
-    return turl->GetRegulatoryExtensionType() ==
-           RegulatoryExtensionType::kAndroidEEA;
-  });
+  // 1.B) We can only have 1 Play API engine at a time. Collect and remove all
+  // old ones.
+  std::vector<TemplateURL*> old_play_api_engines;
+  for (const auto& turl : template_urls_) {
+    if (turl->GetRegulatoryExtensionType() ==
+        RegulatoryExtensionType::kAndroidEEA) {
+      old_play_api_engines.push_back(turl.get());
+    }
+  }
 
-  if (found != template_urls_.cend()) {
-    // There is already an old Play API engine. To proceed we'll need to remove
-    // it.
-    TemplateURL* old_play_api_engine = found->get();
+  base::UmaHistogramCounts100(
+      "Search.ChoiceDebug.PreexistingProgramTaggedEntries",
+      old_play_api_engines.size());
+
+  for (TemplateURL* old_play_api_engine : old_play_api_engines) {
     old_play_keyword = old_play_api_engine->keyword();
     if (old_play_api_engine == default_search_provider_) {
       // The DSE can't be removed from the loaded engines. We need to clear the
@@ -1209,7 +1286,7 @@ bool TemplateURLService::ResetPlayAPISearchEngine(
   if (CanMakeDefault(new_play_api_turl_ptr)) {
     SetUserSelectedDefaultSearchProvider(
         new_play_api_turl_ptr,
-        search_engines::ChoiceMadeLocation::kChoiceScreen);
+        search_engines::ChoiceMadeLocation::kDeviceChoiceImport);
   }
 
   CHECK(default_search_provider_);
@@ -1248,11 +1325,7 @@ void TemplateURLService::UpdateProviderFavicons(
 }
 
 bool TemplateURLService::CanMakeDefault(const TemplateURL* url) const {
-  return (default_search_provider_source_ == DefaultSearchManager::FROM_USER ||
-          default_search_provider_source_ ==
-              DefaultSearchManager::FROM_POLICY_RECOMMENDED ||
-          default_search_provider_source_ ==
-              DefaultSearchManager::FROM_FALLBACK) &&
+  return CanDefaultSearchProviderBeModifiedByUser() &&
          (url != GetDefaultSearchProvider()) &&
          url->url_ref().SupportsReplacement(search_terms_data()) &&
          (url->type() == TemplateURL::NORMAL) &&
@@ -1276,9 +1349,7 @@ void TemplateURLService::SetUserSelectedDefaultSearchProvider(
 
   if (load_failed_) {
     // Skip the DefaultSearchManager, which will persist to user preferences.
-    if ((default_search_provider_source_ == DefaultSearchManager::FROM_USER) ||
-        (default_search_provider_source_ ==
-         DefaultSearchManager::FROM_FALLBACK)) {
+    if (CanDefaultSearchProviderBeModifiedByUser()) {
       ApplyDefaultSearchChange(url ? &url->data() : nullptr,
                                DefaultSearchManager::FROM_USER);
       selection_added = true;
@@ -1317,6 +1388,34 @@ void TemplateURLService::SetUserSelectedDefaultSearchProvider(
 #endif
 }
 
+void TemplateURLService::SetUserSelectedDefaultSearchProviderByPrepopulateId(
+    int prepopulate_id,
+    search_engines::ChoiceMadeLocation choice_made_location) {
+  CHECK_NE(prepopulate_id, 0);
+
+  // Reuse the existing entry if there is one. Passing freshly resolved data
+  // instead would overwrite existing properties and user edits.
+  if (TemplateURL* existing = FindPrepopulatedTemplateURL(prepopulate_id)) {
+    SetUserSelectedDefaultSearchProvider(existing, choice_made_location);
+    return;
+  }
+
+  // No engine with this ID yet: it gets added when selected as default.
+  std::unique_ptr<TemplateURLData> data =
+      prepopulate_data_resolver_->GetEngineFromFullList(prepopulate_id);
+  if (!data) {
+    // Failing here would indicate a coding error or that something attempted to
+    // call WebUI APIs with an invalid prepopulated ID.
+    // Note: If making this fatal or removing base::NotFatalUntil::M165, update
+    // TemplateURLServiceSetDseByPrepopulateIdTest.CrashesOnInvalidIds to use
+    // EXPECT_CHECK_DEATH.
+    NOTREACHED(base::NotFatalUntil::M165);
+    return;
+  }
+  TemplateURL engine(*data);
+  SetUserSelectedDefaultSearchProvider(&engine, choice_made_location);
+}
+
 DefaultSearchManager* TemplateURLService::GetDefaultSearchManager() {
   return &default_search_manager_;
 }
@@ -1324,6 +1423,13 @@ DefaultSearchManager* TemplateURLService::GetDefaultSearchManager() {
 const TemplateURL* TemplateURLService::GetDefaultSearchProvider() const {
   return loaded_ ? default_search_provider_.get()
                  : pre_loading_providers_->default_search_provider();
+}
+
+std::unique_ptr<search_engines::SearchEngineSettingsDataProvider>
+TemplateURLService::CreateSearchEngineSettingsDataProvider() {
+  return std::make_unique<search_engines::SearchEngineSettingsDataProvider>(
+      *this, *prepopulate_data_resolver_, *regional_capabilities_service_,
+      *profile_metrics_service_);
 }
 
 url::Origin TemplateURLService::GetDefaultSearchProviderOrigin() const {
@@ -1349,7 +1455,19 @@ TemplateURLService::GetDefaultSearchProviderIgnoringExtensions() const {
         return TemplateURL::MatchesData(turl_to_check.get(), next_search.get(),
                                         search_terms_data());
       });
-  return iter == template_urls_.end() ? nullptr : iter->get();
+
+  if (iter != template_urls_.end()) {
+    return iter->get();
+  }
+
+  // If a strict match failed, try to match by GUID.
+  // TODO(http://crbug.com/498242147): Properly address this mismatch.
+  const TemplateURL* guid_match = GetTemplateURLForGUID(next_search->sync_guid);
+  if (guid_match) {
+    return guid_match;
+  }
+
+  return nullptr;
 }
 
 bool TemplateURLService::IsSearchResultsPageFromDefaultSearchProvider(
@@ -1365,6 +1483,15 @@ GURL TemplateURLService::GenerateSearchURLForDefaultSearchProvider(
   return default_provider ? default_provider->GenerateSearchURL(
                                 search_terms_data(), search_terms)
                           : GURL();
+}
+
+GURL TemplateURLService::ExpandUrlTemplate(
+    const std::string& url_template,
+    const std::u16string& search_terms) const {
+  TemplateURLData turl_data;
+  turl_data.SetURL(url_template);
+  TemplateURL turl(turl_data);
+  return turl.GenerateSearchURL(search_terms_data(), search_terms);
 }
 
 std::optional<TemplateURLService::SearchMetadata>
@@ -1499,6 +1626,33 @@ void TemplateURLService::RepairStarterPackEngines() {
            actions.added_engines.begin();
        i < actions.added_engines.end(); ++i) {
     Add(std::make_unique<TemplateURL>(*i));
+  }
+}
+
+void TemplateURLService::RemoveUserAddedTemplateURLs() {
+  DCHECK(loaded());
+
+  Scoper scoper(this);
+
+  const TemplateURL* default_provider = GetDefaultSearchProvider();
+
+  std::vector<const TemplateURL*> to_remove;
+  for (const auto& turl : template_urls_) {
+    if (turl.get() == default_provider) {
+      continue;
+    }
+    if (turl->prepopulate_id() == 0 &&
+        turl->starter_pack_id() ==
+            template_url_starter_pack_data::StarterPackId::kNone &&
+        turl->policy_origin() == TemplateURLData::PolicyOrigin::kNoPolicy &&
+        turl->type() != TemplateURL::Type::OMNIBOX_API_EXTENSION &&
+        turl->type() != TemplateURL::Type::NORMAL_CONTROLLED_BY_EXTENSION) {
+      to_remove.push_back(turl.get());
+    }
+  }
+
+  for (const auto* turl : to_remove) {
+    Remove(turl);
   }
 }
 
@@ -1747,8 +1901,8 @@ void TemplateURLService::OnWebDataServiceRequestDone(
               regional_capabilities::CountryAccessKey(
                   regional_capabilities::CountryAccessReason::
                       kTemplateURLServiceDatabaseMetadataCaching)));
-      web_data_service_->SetPrepopulatedEnginesMigrationEnabled(
-          updated_keywords_metadata.prepopulated_engines_migration_enabled);
+      web_data_service_->SetPrepopulatedEnginesMigrationState(
+          updated_keywords_metadata.prepopulated_engines_migration_state);
     }
 
     if (updated_keywords_metadata.HasStarterPackData()) {
@@ -1792,6 +1946,12 @@ void TemplateURLService::OnWebDataServiceRequestDone(
           "Search.DefaultSearchProviderType2.Fallback", engine_type,
           SEARCH_ENGINE_MAX);
     }
+  }
+
+  if (regional_capabilities_service_->IsSearchEngineSplitRegion()) {
+    search_engines::RecordSearchEngineSplitProfileLoadMetrics(
+        template_urls_, default_search_provider_, search_terms_data(),
+        *profile_metrics_service_);
   }
 }
 
@@ -1850,16 +2010,11 @@ syncer::SyncDataList TemplateURLService::GetAllSyncData(
       continue;
     }
 
-    TemplateURLData data = turl->data();
-    if (base::FeatureList::IsEnabled(
-            syncer::kSeparateLocalAndAccountSearchEngines)) {
-      // Don't sync search-engines with no account data, if
-      // kSeparateLocalAndAccountSearchEngines flag is enabled.
-      if (!turl->GetAccountData().has_value()) {
-        continue;
-      }
-      data = turl->GetAccountData().value();
+    // Don't sync search-engines with no account data.
+    if (!turl->GetAccountData().has_value()) {
+      continue;
     }
+    const TemplateURLData& data = turl->GetAccountData().value();
     // Don't sync autogenerated search engines that the user has never
     // interacted with (if feature is enabled).
     if (IsUntouchedAutogeneratedTemplateURLDataAndShouldNotSync(data)) {
@@ -1919,14 +2074,8 @@ std::optional<syncer::ModelError> TemplateURLService::ProcessSyncChanges(
       continue;
     }
 
-    const std::string error_msg =
-        "ProcessSyncChanges failed on ChangeType " +
-        syncer::SyncChange::ChangeTypeToString(iter->change_type());
     if (iter->change_type() == syncer::SyncChange::ACTION_DELETE) {
-      if (!existing_turl ||
-          (base::FeatureList::IsEnabled(
-               syncer::kSeparateLocalAndAccountSearchEngines) &&
-           !existing_turl->GetAccountData())) {
+      if (!existing_turl || !existing_turl->GetAccountData()) {
         // Can't DELETE a non-existent engine at the account level.
         error = syncer::ModelError(
             FROM_HERE, syncer::ModelError::Type::
@@ -1946,9 +2095,7 @@ std::optional<syncer::ModelError> TemplateURLService::ProcessSyncChanges(
       //
       // In the past, we tried re-creating the deleted TemplateURL, but it was
       // likely a source of duplicate search engine entries. crbug.com/1022775
-      if (base::FeatureList::IsEnabled(
-              syncer::kSeparateLocalAndAccountSearchEngines) &&
-          existing_turl->GetLocalData()) {
+      if (existing_turl->GetLocalData()) {
         Update(existing_turl, TemplateURL(*existing_turl->GetLocalData()));
       } else if (existing_turl != GetDefaultSearchProvider()) {
         Remove(existing_turl);
@@ -1972,11 +2119,8 @@ std::optional<syncer::ModelError> TemplateURLService::ProcessSyncChanges(
       TemplateURLData data(turl->data());
       data.id = kInvalidTemplateURLID;
 
-      // If flag is enabled, add `data` as account data member instead.
-      base::FeatureList::IsEnabled(
-          syncer::kSeparateLocalAndAccountSearchEngines)
-          ? Add(std::make_unique<TemplateURL>(std::nullopt, data))
-          : Add(std::make_unique<TemplateURL>(data));
+      // Add `data` as account data member.
+      Add(std::make_unique<TemplateURL>(std::nullopt, data));
     } else {
       // Since we've already found |existing_turl| by GUID, this Update() should
       // always return true, but we still don't want to crash if it fails.
@@ -2038,14 +2182,8 @@ std::optional<syncer::ModelError> TemplateURLService::MergeDataAndStartSyncing(
 
   syncer::SyncChangeList new_changes;
 
-  const bool separate_local_and_account_search_engines =
-      base::FeatureList::IsEnabled(
-          syncer::kSeparateLocalAndAccountSearchEngines);
-
-  // Build maps of our sync GUIDs to syncer::SyncData.
-  SyncDataMap local_data_map =
-      CreateGUIDToSyncDataMap(GetAllSyncData(syncer::SEARCH_ENGINES));
-  CHECK(!separate_local_and_account_search_engines || local_data_map.empty())
+  // Build map of our sync GUIDs to syncer::SyncData.
+  CHECK(GetAllSyncData(syncer::SEARCH_ENGINES).empty())
       << "No account data should be pre-existing locally.";
   SyncDataMap sync_data_map = CreateGUIDToSyncDataMap(initial_sync_data);
 
@@ -2073,50 +2211,16 @@ std::optional<syncer::ModelError> TemplateURLService::MergeDataAndStartSyncing(
 
     if (local_turl) {
       DCHECK(IsFromSync(local_turl, sync_data_map));
-      if (separate_local_and_account_search_engines) {
-        // `sync_turl` holds both the local data and the account data. Update
-        // the saved entry.
-        Update(local_turl, *sync_turl);
-        continue;
-      }
-      // This local search engine is already synced. If the timestamp differs
-      // from Sync, we need to update locally or to the cloud. Note that if the
-      // timestamps are equal, we touch neither.
-      if (sync_turl->last_modified() > local_turl->last_modified() ||
-          // It is possible that `local_turl` was filtered out in
-          // GetAllSyncData() above. In such case, `sync_turl` should win.
-          !local_data_map.contains(local_turl->sync_guid())) {
-        // We've received an update from Sync. We should replace all synced
-        // fields in the local TemplateURL. Note that this includes the
-        // TemplateURLID and the TemplateURL may have to be reparsed. This
-        // also makes the local data's last_modified timestamp equal to Sync's,
-        // avoiding an Update on the next MergeData call.
-        Update(local_turl, *sync_turl);
-      } else if (sync_turl->last_modified() < local_turl->last_modified()) {
-        // Otherwise, we know we have newer data, so update Sync with our
-        // data fields.
-        new_changes.emplace_back(FROM_HERE, syncer::SyncChange::ACTION_UPDATE,
-                                 local_data_map[local_turl->sync_guid()]);
-      }
-      local_data_map.erase(iter->first);
+      // `sync_turl` holds both the local data and the account data. Update
+      // the saved entry.
+      Update(local_turl, *sync_turl);
+      continue;
     } else {
       // The search engine from the cloud has not been synced locally. Merge it
       // into our local model. This will handle any conflicts with local (and
       // already-synced) TemplateURLs. It will prefer to keep entries from Sync
       // over not-yet-synced TemplateURLs.
-      MergeInSyncTemplateURL(sync_turl.get(), sync_data_map, &new_changes,
-                             &local_data_map);
-    }
-  }
-
-  // Avoid committing local data if the flag is enabled.
-  if (!separate_local_and_account_search_engines) {
-    // The remaining SyncData in local_data_map should be everything that needs
-    // to be pushed as ADDs to sync.
-    for (SyncDataMap::const_iterator iter = local_data_map.begin();
-         iter != local_data_map.end(); ++iter) {
-      new_changes.emplace_back(FROM_HERE, syncer::SyncChange::ACTION_ADD,
-                               iter->second);
+      MergeInSyncTemplateURL(sync_turl.get(), sync_data_map, &new_changes);
     }
   }
 
@@ -2212,10 +2316,8 @@ void TemplateURLService::ProcessTemplateURLChange(
   }
 
   TemplateURLData data = turl->data();
-  if (base::FeatureList::IsEnabled(
-          syncer::kSeparateLocalAndAccountSearchEngines) &&
-      (type == syncer::SyncChange::ACTION_DELETE ||
-       type == syncer::SyncChange::ACTION_UPDATE)) {
+  if (type == syncer::SyncChange::ACTION_DELETE ||
+      type == syncer::SyncChange::ACTION_UPDATE) {
     if (!turl->GetAccountData().has_value()) {
       // Nothing to commit if there was no account data to begin with.
       return;
@@ -2252,9 +2354,7 @@ void TemplateURLService::ProcessTemplateURLChange(
     }
   }
 
-  if (base::FeatureList::IsEnabled(
-          syncer::kSeparateLocalAndAccountSearchEngines) &&
-      type == syncer::SyncChange::ACTION_ADD) {
+  if (type == syncer::SyncChange::ACTION_ADD) {
     // Dual-write active value to local and account.
     turl->CopyActiveValueToLocalAndAccount();
   }
@@ -2285,9 +2385,9 @@ void TemplateURLService::ClearSessionToken() {
   token_expiration_time_ = base::TimeTicks();
 }
 
-// static
-sync_pb::SearchEngineSpecifics_ActiveStatus
-TemplateURLService::ActiveStatusToSync(
+namespace {
+
+sync_pb::SearchEngineSpecifics_ActiveStatus ActiveStatusToSync(
     TemplateURLData::ActiveStatus is_active) {
   switch (is_active) {
     case TemplateURLData::ActiveStatus::kUnspecified:
@@ -2301,6 +2401,8 @@ TemplateURLService::ActiveStatusToSync(
           SearchEngineSpecifics_ActiveStatus_ACTIVE_STATUS_FALSE;
   }
 }
+
+}  // namespace
 
 // static
 syncer::SyncData TemplateURLService::CreateSyncDataFromTemplateURLData(
@@ -2408,13 +2510,6 @@ TemplateURLService::CreateTemplateURLFromTemplateURLAndSyncData(
   }
 
   TemplateURLData data;
-  // If flag is enabled, `data` will be added to a separate account data member.
-  // Thus avoid copying from `existing_turl` in this case.
-  if (!base::FeatureList::IsEnabled(
-          syncer::kSeparateLocalAndAccountSearchEngines) &&
-      existing_turl) {
-    data = existing_turl->data();
-  }
   data.SetShortName(base::UTF8ToUTF16(specifics.short_name()));
   data.originating_url = GURL(specifics.originating_url());
   std::u16string keyword(base::UTF8ToUTF16(specifics.keyword()));
@@ -2453,13 +2548,9 @@ TemplateURLService::CreateTemplateURLFromTemplateURLAndSyncData(
   // Revert these fields to the built-in values.
   data = UpdateTemplateURLDataIfPrepopulated(data, prepopulate_data_resolver);
 
-  // If the flag is set, `data` is written to a separate account data. Else it
-  // is written to the local data.
+  // `data` is written to a separate account data.
   std::unique_ptr<TemplateURL> turl =
-      base::FeatureList::IsEnabled(
-          syncer::kSeparateLocalAndAccountSearchEngines)
-          ? UpdateExistingURLWithAccountData(existing_turl, data)
-          : std::make_unique<TemplateURL>(data);
+      UpdateExistingURLWithAccountData(existing_turl, data);
 
   DCHECK_EQ(TemplateURL::NORMAL, turl->type());
   if (deduped) {
@@ -2565,6 +2656,12 @@ void TemplateURLService::RemoveFromMaps(const TemplateURL* template_url) {
     }
   }
 
+  // Remove from `id_to_turl_`.
+  auto it = id_to_turl_.find(template_url->id());
+  if (it != id_to_turl_.end() && it->second == template_url) {
+    id_to_turl_.erase(it);
+  }
+
   if (template_url->type() == TemplateURL::OMNIBOX_API_EXTENSION) {
     return;
   }
@@ -2591,6 +2688,7 @@ void TemplateURLService::RemoveFromMaps(const TemplateURL* template_url) {
 void TemplateURLService::AddToMaps(TemplateURL* template_url) {
   const std::u16string& keyword = template_url->keyword();
   keyword_to_turl_.insert(std::make_pair(keyword, template_url));
+  id_to_turl_.insert(std::make_pair(template_url->id(), template_url));
 
   if (template_url->type() == TemplateURL::OMNIBOX_API_EXTENSION) {
     return;
@@ -2682,17 +2780,12 @@ bool TemplateURLService::Update(TemplateURL* existing_turl,
   // when processing changes from sync.
   const bool should_remove_account_data =
       new_values.GetAccountData() &&
-      (!base::FeatureList::IsEnabled(
-           syncer::kSeparateLocalAndAccountSearchEngines) ||
-       (!models_associated_ && !processing_syncer_changes_));
+      (!models_associated_ && !processing_syncer_changes_);
   // Mark if account data has changed, since it is possible that only the
   // current local data was updated. In such case, avoid sending any update to
   // sync.
-  const bool should_send_update_to_sync =
-      !base::FeatureList::IsEnabled(
-          syncer::kSeparateLocalAndAccountSearchEngines) ||
-      ShouldCommitUpdateToAccount(existing_turl->GetAccountData(),
-                                  new_values.GetAccountData());
+  const bool should_send_update_to_sync = ShouldCommitUpdateToAccount(
+      existing_turl->GetAccountData(), new_values.GetAccountData());
   // It is possible that corresponding local data didn't exist before and now
   // `new_values` writes local data. In such case, an add operation needs to be
   // performed on the database instead of update.
@@ -2732,6 +2825,13 @@ bool TemplateURLService::Update(TemplateURL* existing_turl,
       // Inform sync of the update.
       ProcessTemplateURLChange(FROM_HERE, existing_turl,
                                syncer::SyncChange::ACTION_UPDATE);
+    }
+
+    if (!applying_default_search_engine_change_ &&
+        GetDefaultSearchProvider() == existing_turl &&
+        CanDefaultSearchProviderBeModifiedByUser()) {
+      default_search_manager_.SetUserSelectedDefaultSearchEngine(
+          existing_turl->data());
     }
   }
 
@@ -2909,6 +3009,10 @@ bool TemplateURLService::ApplyDefaultSearchChangeNoMetrics(
   // This may be deleted later. Use exclusively for pointer comparison to detect
   // a change.
   TemplateURL* previous_default_search_engine = default_search_provider_;
+  std::string previous_default_search_engine_guid =
+      previous_default_search_engine
+          ? previous_default_search_engine->sync_guid()
+          : "";
 
   Scoper scoper(this);
 
@@ -2931,6 +3035,10 @@ bool TemplateURLService::ApplyDefaultSearchChangeNoMetrics(
   // |default_search_provider_source_| must be set before calling Update(),
   // since that function needs to know the source of the update in question.
   default_search_provider_source_ = source;
+
+  if (source != DefaultSearchManager::FROM_POLICY) {
+    UpdateRecommendedDefaultSearchProvider();
+  }
 
   if (!data) {
     default_search_provider_ = nullptr;
@@ -2990,6 +3098,20 @@ bool TemplateURLService::ApplyDefaultSearchChangeNoMetrics(
     return false;
   }
 
+  // We must fetch the previous DSE via its GUID rather than using the
+  // `previous_default_search_engine` pointer directly. This is because
+  // operations earlier in this function (like
+  // `UpdateDefaultProvidersCreatedByPolicy()`) may have deleted the engine
+  // from memory, leaving the original pointer dangling.
+  TemplateURL* previous_turl =
+      previous_default_search_engine_guid.empty()
+          ? nullptr
+          : GetTemplateURLForGUID(previous_default_search_engine_guid);
+  if (previous_turl && !ShowInDefaultList(previous_turl) &&
+      CanMakeDefault(previous_turl)) {
+    UpdateTemplateURLVisitTime(previous_turl);
+  }
+
   model_mutated_notification_pending_ = true;
   if (!postponed_deleted_default_engine_guid_.empty()) {
     // There was a postponed deletion for the previous default search engine,
@@ -3012,8 +3134,6 @@ void TemplateURLService::ApplyEnterpriseSearchChanges(
   CHECK(loaded_);
 
   Scoper scoper(this);
-
-  LogSearchPolicyConflict(policy_search_engines);
 
   base::flat_set<std::u16string> new_keywords;
   std::ranges::transform(
@@ -3040,10 +3160,17 @@ void TemplateURLService::ApplyEnterpriseSearchChanges(
       keywords_to_remove.insert(keyword);
     }
   }
-  std::ranges::for_each(keywords_to_remove,
-                        [this](const std::u16string& keyword) {
-                          Remove(enterprise_search_keyword_to_turl_[keyword]);
-                        });
+  for (const std::u16string& keyword : keywords_to_remove) {
+    // `Remove()` can synchronously re-enter this method (it records
+    // overridable keywords in a pref observed by `EnterpriseSearchManager`),
+    // and the nested call may already have removed `keyword`. Look it up with
+    // `find()`: `operator[]` would insert a null TemplateURL and pass it to
+    // `Remove()`.
+    auto it = enterprise_search_keyword_to_turl_.find(keyword);
+    if (it != enterprise_search_keyword_to_turl_.end()) {
+      Remove(it->second);
+    }
+  }
 
   // Either add new site search entries or update existing ones if necessary.
   for (auto& search_engine : policy_search_engines) {
@@ -3085,9 +3212,7 @@ TemplateURL* TemplateURLService::Add(std::unique_ptr<TemplateURL> template_url,
 
   // Remove account data from `template_url` if sync is not running yet, but not
   // when processing sync changes.
-  if ((!base::FeatureList::IsEnabled(
-           syncer::kSeparateLocalAndAccountSearchEngines) ||
-       (!models_associated_ && !processing_syncer_changes_)) &&
+  if (!models_associated_ && !processing_syncer_changes_ &&
       template_url->GetAccountData()) {
     if (!template_url->GetLocalData()) {
       return nullptr;
@@ -3099,7 +3224,8 @@ TemplateURL* TemplateURLService::Add(std::unique_ptr<TemplateURL> template_url,
   if (newly_adding) {
     DCHECK_EQ(kInvalidTemplateURLID, template_url->id());
     DCHECK(!Contains(&template_urls_, template_url.get()));
-    template_url->set_id(++next_id_);
+    next_id_ = TemplateURLID(next_id_.value() + 1);
+    template_url->set_id(next_id_);
   }
 
   template_url->ResetKeywordIfNecessary(search_terms_data(), false);
@@ -3208,6 +3334,53 @@ void TemplateURLService::UpdateDefaultProvidersCreatedByPolicy(
   }
 }
 
+// Synchronizes recommended policy search engines with template_urls_.
+// Removes non-enforced policy engines that no longer match the current
+// recommended policy preference, and adds the current recommended policy engine
+// if missing (so it remains available in search engine lists when not active).
+void TemplateURLService::UpdateRecommendedDefaultSearchProvider() {
+  std::unique_ptr<TemplateURLData> rec_data_ptr =
+      default_search_manager_.GetRecommendedDefaultSearchEngine();
+  bool has_rec_engine = false;
+
+  for (auto it = template_urls_.begin(); it != template_urls_.end();) {
+    TemplateURL* turl = it->get();
+    if (turl->CreatedByDefaultSearchProviderPolicy() &&
+        !turl->enforced_by_policy()) {
+      if (rec_data_ptr && TemplateURL::MatchesData(turl, rec_data_ptr.get(),
+                                                   search_terms_data())) {
+        has_rec_engine = true;
+        ++it;
+      } else {
+        if (default_search_provider_ == turl) {
+          default_search_provider_ = nullptr;
+        }
+        TemplateURLID id = turl->id();
+        RemoveFromMaps(turl);
+        it = template_urls_.erase(it);
+        if (web_data_service_) {
+          web_data_service_->RemoveKeyword(id);
+        }
+      }
+    } else {
+      ++it;
+    }
+  }
+
+  if (rec_data_ptr && !has_rec_engine) {
+    TemplateURLData rec_data(*rec_data_ptr);
+    if (rec_data.sync_guid.empty()) {
+      rec_data.GenerateSyncGUID();
+    }
+    rec_data.policy_origin =
+        TemplateURLData::PolicyOrigin::kDefaultSearchProvider;
+    rec_data.enforced_by_policy = false;
+    rec_data.safe_for_autoreplace = false;
+    rec_data.is_active = TemplateURLData::ActiveStatus::kTrue;
+    Add(std::make_unique<TemplateURL>(rec_data));
+  }
+}
+
 void TemplateURLService::ResetTemplateURLGUID(TemplateURL* url,
                                               const std::string& guid) {
   DCHECK(loaded_);
@@ -3221,8 +3394,7 @@ void TemplateURLService::ResetTemplateURLGUID(TemplateURL* url,
 void TemplateURLService::MergeInSyncTemplateURL(
     TemplateURL* sync_turl,
     const SyncDataMap& sync_data,
-    syncer::SyncChangeList* change_list,
-    SyncDataMap* local_data) {
+    syncer::SyncChangeList* change_list) {
   DCHECK(sync_turl);
   DCHECK(!GetTemplateURLForGUID(sync_turl->sync_guid()));
   DCHECK(IsFromSync(sync_turl, sync_data));
@@ -3266,51 +3438,20 @@ void TemplateURLService::MergeInSyncTemplateURL(
     // match.
     // TODO(crbug.com/374903497): Take into account the below conflict
     // resolution.
-    if (base::FeatureList::IsEnabled(
-            syncer::kSeparateLocalAndAccountSearchEngines)) {
-      const bool is_default_search_provider =
-          conflicting_turl == GetDefaultSearchProvider();
-      base::UmaHistogramBoolean(
-          "Sync.SearchEngine.DuplicateIsDefaultSearchProvider",
-          is_default_search_provider);
-      // Skip overriding the default search provider.
-      if (is_default_search_provider) {
-        ResetTemplateURLGUID(conflicting_turl, sync_turl->sync_guid());
-      } else {
-        Update(conflicting_turl, *UpdateExistingURLWithAccountData(
-                                     conflicting_turl, sync_turl->data()));
-      }
-      should_add_sync_turl = false;
-      break;
-    }
-
-    // |conflicting_turl| is not yet known to Sync. If it is better, then we
-    // want to transfer its values up to sync. Otherwise, we remove it and
-    // allow the entry from Sync to overtake it in the model.
-    const std::string guid = conflicting_turl->sync_guid();
-    if (conflicting_turl == GetDefaultSearchProvider() ||
-        conflicting_turl->IsBetterThanConflictingEngine(sync_turl)) {
+    const bool is_default_search_provider =
+        conflicting_turl == GetDefaultSearchProvider();
+    base::UmaHistogramBoolean(
+        "Sync.SearchEngine.DuplicateIsDefaultSearchProvider",
+        is_default_search_provider);
+    // Skip overriding the default search provider.
+    if (is_default_search_provider) {
       ResetTemplateURLGUID(conflicting_turl, sync_turl->sync_guid());
-
-      syncer::SyncData updated_sync_data =
-          CreateSyncDataFromTemplateURLData(conflicting_turl->data());
-      change_list->push_back(
-          syncer::SyncChange(FROM_HERE, syncer::SyncChange::ACTION_UPDATE,
-                             std::move(updated_sync_data)));
-
-      // Note that in this case we do not add the Sync TemplateURL to the
-      // local model, since we've effectively "merged" it in by updating the
-      // local conflicting entry with its sync_guid.
-      should_add_sync_turl = false;
     } else {
-      // We guarantee that this isn't the local search provider. Otherwise,
-      // local would have won.
-      DCHECK(conflicting_turl != GetDefaultSearchProvider());
-      Remove(conflicting_turl);
+      Update(conflicting_turl, *UpdateExistingURLWithAccountData(
+                                   conflicting_turl, sync_turl->data()));
     }
-    // This TemplateURL was either removed or overwritten in the local model.
-    // Remove the entry from the local data so it isn't pushed up to Sync.
-    local_data->erase(guid);
+    should_add_sync_turl = false;
+    break;
   }
 
   // Try to take over a local built-in (prepopulated or starter pack) entry,
@@ -3342,47 +3483,19 @@ void TemplateURLService::MergeInSyncTemplateURL(
     if (conflicting_built_in_turl &&
         !IsFromSync(conflicting_built_in_turl, sync_data) &&
         sync_turl->IsBetterThanConflictingEngine(conflicting_built_in_turl)) {
-      // If flag is enabled, keep account data alongside the conflicting local
-      // data.
-      if (base::FeatureList::IsEnabled(
-              syncer::kSeparateLocalAndAccountSearchEngines)) {
-        // Update default search provider guid if the conflicting turl is the
-        // default search provider.
-        if (conflicting_built_in_turl == default_search_provider_ &&
-            prefs_->GetString(prefs::kDefaultSearchProviderGUID) ==
-                default_search_provider_->sync_guid()) {
-          prefs_->SetString(prefs::kDefaultSearchProviderGUID,
-                            sync_turl->sync_guid());
-        }
-        Update(conflicting_built_in_turl,
-               *UpdateExistingURLWithAccountData(conflicting_built_in_turl,
-                                                 sync_turl->data()));
-        should_add_sync_turl = false;
-      } else {
-        std::string guid = conflicting_built_in_turl->sync_guid();
-        if (conflicting_built_in_turl == default_search_provider_) {
-          bool pref_matched =
-              prefs_->GetString(prefs::kDefaultSearchProviderGUID) ==
-              default_search_provider_->sync_guid();
-          // Update the existing engine in-place.
-          Update(default_search_provider_, TemplateURL(sync_turl->data()));
-          // If prefs::kSyncedDefaultSearchProviderGUID matched
-          // |default_search_provider_|'s GUID before, then update it to match
-          // its new GUID. If the pref didn't match before, then it probably
-          // refers to a new search engine from Sync which just hasn't been
-          // added locally yet, so leave it alone in that case.
-          if (pref_matched) {
-            prefs_->SetString(prefs::kDefaultSearchProviderGUID,
-                              default_search_provider_->sync_guid());
-          }
-
-          should_add_sync_turl = false;
-        } else {
-          Remove(conflicting_built_in_turl);
-        }
-        // Remove the local data so it isn't written to sync.
-        local_data->erase(guid);
+      // Keep account data alongside the conflicting local data.
+      // Update default search provider guid if the conflicting turl is the
+      // default search provider.
+      if (conflicting_built_in_turl == default_search_provider_ &&
+          prefs_->GetString(prefs::kDefaultSearchProviderGUID) ==
+              default_search_provider_->sync_guid()) {
+        prefs_->SetString(prefs::kDefaultSearchProviderGUID,
+                          sync_turl->sync_guid());
       }
+      Update(conflicting_built_in_turl,
+             *UpdateExistingURLWithAccountData(conflicting_built_in_turl,
+                                               sync_turl->data()));
+      should_add_sync_turl = false;
     }
   }
 
@@ -3390,13 +3503,9 @@ void TemplateURLService::MergeInSyncTemplateURL(
     // Force the local ID to kInvalidTemplateURLID so we can add it.
     TemplateURLData data(sync_turl->data());
     data.id = kInvalidTemplateURLID;
-    // If flag is enabled, `data` is added as account data. Else it is set as
-    // local data in the new TemplateURL.
+    // `data` is added as account data.
     std::unique_ptr<TemplateURL> added_ptr =
-        base::FeatureList::IsEnabled(
-            syncer::kSeparateLocalAndAccountSearchEngines)
-            ? std::make_unique<TemplateURL>(std::nullopt, data)
-            : std::make_unique<TemplateURL>(data);
+        std::make_unique<TemplateURL>(std::nullopt, data);
     base::AutoReset<DefaultSearchChangeOrigin> change_origin(
         &dsp_change_origin_, DSP_CHANGE_SYNC_ADD);
     Add(std::move(added_ptr));
@@ -3606,56 +3715,4 @@ TemplateURLService::GetEnterpriseSearchManager(PrefService* prefs) {
 #else
   return nullptr;
 #endif
-}
-
-void TemplateURLService::AddOverriddenKeywordForTemplateURL(
-    const TemplateURL* template_url) {
-  CHECK(template_url && template_url->CanPolicyBeOverridden());
-  if (enterprise_search_manager_) {
-    enterprise_search_manager_->AddOverriddenKeyword(
-        base::UTF16ToUTF8(template_url->keyword()));
-  }
-}
-
-void TemplateURLService::LogSearchPolicyConflict(
-    const TemplateURLService::OwnedTemplateURLVector& policy_search_engines) {
-  if (policy_search_engines.empty()) {
-    // No need to record conflict histograms if the SearchSettings policy
-    // doesn't create any search engine.
-    return;
-  }
-
-  bool has_conflict_with_featured = false;
-  bool has_conflict_with_non_featured = false;
-  for (const auto& policy_turl : policy_search_engines) {
-    const std::u16string& keyword = policy_turl->keyword();
-    CHECK(!keyword.empty());
-
-    const auto match_range = keyword_to_turl_.equal_range(keyword);
-    bool conflicts_with_active =
-        std::any_of(match_range.first, match_range.second,
-                    [](const KeywordToTURL::value_type& entry) {
-                      return !entry.second->CreatedByPolicy() &&
-                             !entry.second->safe_for_autoreplace();
-                    });
-    SearchPolicyConflictType type =
-        conflicts_with_active
-            ? (policy_turl->featured_by_policy()
-                   ? SearchPolicyConflictType::kWithFeatured
-                   : SearchPolicyConflictType::kWithNonFeatured)
-            : SearchPolicyConflictType::kNone;
-    base::UmaHistogramEnumeration(kSearchPolicyConflictCountHistogramName,
-                                  type);
-
-    has_conflict_with_featured |=
-        type == SearchPolicyConflictType::kWithFeatured;
-    has_conflict_with_non_featured |=
-        type == SearchPolicyConflictType::kWithNonFeatured;
-  }
-
-  base::UmaHistogramBoolean(kSearchPolicyHasConflictWithFeaturedHistogramName,
-                            has_conflict_with_featured);
-  base::UmaHistogramBoolean(
-      kSearchPolicyHasConflictWithNonFeaturedHistogramName,
-      has_conflict_with_non_featured);
 }

@@ -23,7 +23,7 @@ import org.chromium.chrome.browser.app.ChromeActivity;
 import org.chromium.chrome.browser.app.tab_activity_glue.ReparentingTask;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.NewWindowAppSource;
-import org.chromium.chrome.browser.multiwindow.MultiInstanceManagerFactory;
+import org.chromium.chrome.browser.multiwindow.MultiInstanceOrchestratorFactory;
 import org.chromium.chrome.browser.tabmodel.TabClosureParams;
 import org.chromium.components.external_intents.ExternalNavigationHandler;
 import org.chromium.components.external_intents.InterceptNavigationDelegateClient;
@@ -54,7 +54,7 @@ public class InterceptNavigationDelegateClientImpl implements InterceptNavigatio
     InterceptNavigationDelegateClientImpl(Tab tab) {
         mTab = (TabImpl) tab;
         mTabObserver =
-                new EmptyTabObserver() {
+                new TabObserver() {
                     @Override
                     public void onContentChanged(Tab tab) {
                         mInterceptNavigationDelegate.associateWithWebContents(tab.getWebContents());
@@ -92,7 +92,7 @@ public class InterceptNavigationDelegateClientImpl implements InterceptNavigatio
     @Override
     public @Nullable ExternalNavigationHandler createExternalNavigationHandler() {
         TabDelegateFactory delegateFactory = mTab.getDelegateFactory();
-        if (delegateFactory == null) return null;
+        if (delegateFactory == null || mTab.getWindowAndroid() == null) return null;
         return delegateFactory.createExternalNavigationHandler(mTab);
     }
 
@@ -108,7 +108,8 @@ public class InterceptNavigationDelegateClientImpl implements InterceptNavigatio
 
     @Override
     public @Nullable Activity getActivity() {
-        return mTab.getActivity();
+        WindowAndroid window = mTab.getWindowAndroid();
+        return window != null && window.getActivity() != null ? window.getActivity().get() : null;
     }
 
     @Override
@@ -124,18 +125,22 @@ public class InterceptNavigationDelegateClientImpl implements InterceptNavigatio
     @Override
     public void closeTab() {
         if (mTab.isClosing()) return;
-        ChromeActivity activity = assumeNonNull(mTab.getActivity());
-        if (mTab.isCustomTab() && !activity.didFinishNativeInitialization()) {
-            // Test the assumption that the tab hasn't been added to a tab model yet.
-            assert activity.getTabModelSelector().getModelForTabId(mTab.getId()) == null;
-            // Tab is closing before being attached to a tab model. Delay the closing until native
-            // initialization finishes.
-            mTab.setDidCloseWhileDetached();
-        } else {
-            activity.getTabModelSelector()
-                    .tryCloseTab(
-                            TabClosureParams.closeTab(mTab).allowUndo(false).build(),
-                            /* allowDialog= */ false);
+        Activity activity = getActivity();
+        if (activity instanceof ChromeActivity chromeActivity) {
+            if (mTab.isCustomTab() && !chromeActivity.didFinishNativeInitialization()) {
+                // Test the assumption that the tab hasn't been added to a tab model yet.
+                assert chromeActivity.getTabModelSelector().getModelForTabId(mTab.getId()) == null;
+                // Tab is closing before being attached to a tab model. Delay the closing until
+                // native initialization finishes.
+                mTab.setDidCloseWhileDetached();
+            } else {
+                chromeActivity
+                        .getTabModelSelector()
+                        .closeTab(
+                                TabClosureParams.closeTab(mTab)
+                                        .allowUndo(/* allowUndo= */ false)
+                                        .build());
+            }
         }
     }
 
@@ -146,7 +151,7 @@ public class InterceptNavigationDelegateClientImpl implements InterceptNavigatio
 
         // If the launch was from an External app, Chrome came from the
         // background and acted as an intermediate link redirector between two
-        // apps (crbug.com/487938).
+        // apps (crbug.com/41174521).
         if (wasTabLaunchedFromExternalApp()) {
             Activity activity = assumeNonNull(getActivity());
             if (ChromeFeatureList.sCctDestroyTabWhenModelIsEmpty.isEnabled()
@@ -196,6 +201,11 @@ public class InterceptNavigationDelegateClientImpl implements InterceptNavigatio
     }
 
     @Override
+    public boolean isTabInPopup() {
+        return mTab.isTabInPopup();
+    }
+
+    @Override
     public boolean isTabDetached() {
         return mTab.isDetachedFromActivity();
     }
@@ -229,16 +239,13 @@ public class InterceptNavigationDelegateClientImpl implements InterceptNavigatio
     public void startReparentingTaskToNewWindow() {
         PostTask.postTask(
                 TaskTraits.UI_DEFAULT,
-                () -> {
-                    var multiInstanceManager =
-                            MultiInstanceManagerFactory.from(mTab.getWindowAndroid());
-                    if (multiInstanceManager != null) {
-                        multiInstanceManager.moveTabsToNewWindow(
-                                Collections.singletonList(mTab),
-                                cleanupPendingTabClosure(),
-                                NewWindowAppSource.EXTERNAL_NAVIGATION);
-                    }
-                });
+                () ->
+                        MultiInstanceOrchestratorFactory.getInstance()
+                                .moveTabsToNewWindow(
+                                        getActivity(),
+                                        Collections.singletonList(mTab),
+                                        cleanupPendingTabClosure(),
+                                        NewWindowAppSource.EXTERNAL_NAVIGATION));
     }
 
     private Runnable cleanupPendingTabClosure() {

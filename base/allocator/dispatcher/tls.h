@@ -24,10 +24,12 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <string>
 
 #include "base/base_export.h"
 #include "base/check.h"
 #include "base/compiler_specific.h"
+#include "partition_alloc/buildflags.h"
 
 #if PA_BUILDFLAG(USE_PARTITION_ALLOC)
 #include "partition_alloc/partition_alloc_constants.h"  // nogncheck
@@ -73,7 +75,12 @@ struct BASE_EXPORT MMapAllocator {
 // is usually the page size of the system.
 // For various OS-CPU combinations, partition_alloc::PartitionPageSize() is not
 // constexpr. Hence, we can not use this value but define it locally.
-#if defined(PAGE_ALLOCATOR_CONSTANTS_ARE_CONSTEXPR) && \
+// partition_alloc::PartitionPageSize() is only available when PartitionAlloc is
+// in use (e.g. it is not in Cronet builds). Check that explicitly, since
+// PAGE_ALLOCATOR_CONSTANTS_ARE_CONSTEXPR may be defined by headers included
+// before this one (e.g. via the allocator shim) even without PartitionAlloc.
+#if PA_BUILDFLAG(USE_PARTITION_ALLOC) &&               \
+    defined(PAGE_ALLOCATOR_CONSTANTS_ARE_CONSTEXPR) && \
     PAGE_ALLOCATOR_CONSTANTS_ARE_CONSTEXPR
   constexpr static size_t AllocationChunkSize =
       partition_alloc::PartitionPageSize();
@@ -105,6 +112,7 @@ using OnThreadTerminationFunction = void (*)(void*);
 class BASE_EXPORT PThreadTLSSystem {
  public:
   PThreadTLSSystem();
+  ~PThreadTLSSystem();
 
   PThreadTLSSystem(const PThreadTLSSystem&) = delete;
   PThreadTLSSystem(PThreadTLSSystem&&);
@@ -128,6 +136,7 @@ class BASE_EXPORT PThreadTLSSystem {
   bool SetThreadSpecificData(void* data);
 
  private:
+  std::unique_ptr<std::string> crash_key_name_;
   base::debug::CrashKeyString* crash_key_ = nullptr;
   pthread_key_t data_access_key_ = 0;
 #if DCHECK_IS_ON()

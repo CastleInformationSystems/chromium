@@ -9,6 +9,7 @@
 
 #include "base/functional/function_ref.h"
 #include "base/gtest_prod_util.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/stack_allocated.h"
 #include "base/unguessable_token.h"
 #include "third_party/blink/public/common/features.h"
@@ -16,9 +17,11 @@
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/paint/timing/lcp_objects.h"
-#include "third_party/blink/renderer/core/paint/timing/paint_timing.h"
+#include "third_party/blink/renderer/core/paint/timing/paint_timing_client.h"
+#include "third_party/blink/renderer/core/paint/timing/paint_timing_record.h"
 #include "third_party/blink/renderer/core/timing/performance_timeline_entry_id_generator.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/scheduler/public/task_attribution_tracker.h"
 
@@ -34,7 +37,8 @@ class SoftNavigationPaintAttributionTracker;
 // This class contains the logic for calculating Single-Page-App soft navigation
 // heuristics. See https://github.com/WICG/soft-navigations
 class CORE_EXPORT SoftNavigationHeuristics
-    : public GarbageCollected<SoftNavigationHeuristics> {
+    : public GarbageCollected<SoftNavigationHeuristics>,
+      public PaintTimingClient {
  public:
   FRIEND_TEST_ALL_PREFIXES(SoftNavigationHeuristicsTest,
                            EarlyReturnOnInvalidPendingInteractionTimestamp);
@@ -45,7 +49,6 @@ class CORE_EXPORT SoftNavigationHeuristics
   MaybeCreateTaskScopeForEvent(PerformanceEventTiming* entry);
 
   explicit SoftNavigationHeuristics(LocalDOMWindow* window);
-  virtual ~SoftNavigationHeuristics() = default;
 
   static SoftNavigationHeuristics* CreateIfNeeded(LocalDOMWindow*);
 
@@ -71,8 +74,21 @@ class CORE_EXPORT SoftNavigationHeuristics
   // to a `SoftNavigationContext` and connected to the DOM.
   static void OnVideoSrcChanged(HTMLVideoElement*);
 
-  // GarbageCollected boilerplate.
-  void Trace(Visitor*) const;
+  // PaintTimingClient implementation:
+  //
+  // TODO(crbug.com/454082771): This should also override `OnFirstPaint()` and
+  // update the underlying LCP calculator's "largest pending image" like we do
+  // for hard navs.
+  Type GetType() const override;
+  OptionalPaintTimingCallback OnPaintFinished(
+      const HeapVector<Member<ImageRecord>>&,
+      const HeapVector<Member<TextRecord>>&) override;
+  void OnFramePresented(const HeapVector<Member<ImageRecord>>&,
+                        const HeapVector<Member<TextRecord>>&,
+                        const DOMPaintTimingInfo&) override;
+  void OnInputOrScroll() override;
+
+  void Trace(Visitor*) const override;
 
   void Shutdown();
 
@@ -91,14 +107,13 @@ class CORE_EXPORT SoftNavigationHeuristics
   bool ModifiedDOM(Node* node);
   uint64_t SoftNavigationCount() { return soft_navigation_count_; }
 
-  SoftNavigationContext* MaybeGetSoftNavigationContextForTiming(Node* node);
-  void OnPaintFinished();
-  void OnInputOrScroll();
   void UpdateSoftLcpCandidate();
 
   SoftNavigationPaintAttributionTracker* GetPaintAttributionTracker() {
     return paint_attribution_tracker_.Get();
   }
+
+  void SetContextForTest(SoftNavigationContext* context, Node* node);
 
   bool IsTrackingSoftNavigationsForTest() const {
     return !interaction_id_to_context_.empty();
@@ -109,7 +124,14 @@ class CORE_EXPORT SoftNavigationHeuristics
   void ForEachInteractionEffectsMonitor(
       base::FunctionRef<void(InteractionEffectsMonitor&)>);
 
+  // Called by the `SoftNavigationContext` when its total painted area has
+  // changed (increased).
+  void OnPaintedAreaChanged(SoftNavigationContext* context) {
+    MaybeCommitNavigationOrEmitSoftNavigation(context);
+  }
+
   void OnContextDisposed(SoftNavigationContext*);
+  void UpdateSoftFcpMetricsForContext(SoftNavigationContext*) const;
   void UpdateSoftLcpMetricsForContext(SoftNavigationContext*);
 
  private:
@@ -136,15 +158,15 @@ class CORE_EXPORT SoftNavigationHeuristics
 
   // Commits the navigation, assigning the context a new navigation ID, if the
   // context has met all of the criteria for a soft navigation and it has not
-  // already committed. Emits a SoftNavigationEntry if the navigation was
+  // already committed. Emits a PerformanceSoftNavigation if the navigation was
   // committed and the context's first contentful paint has its presentation
   // time.
-  void MaybeCommitNavigationOrEmitSoftNavigationEntry(SoftNavigationContext*);
+  void MaybeCommitNavigationOrEmitSoftNavigation(SoftNavigationContext*);
 
-  // Emits the SoftNavigationEntry for the context. The context must have an
-  // associated committed navigation and first contentful paint timestamp when
-  // this is called, and it must not have already been emitted.
-  void EmitSoftNavigationEntry(SoftNavigationContext*);
+  // Emits the PerformanceSoftNavigation for the context. The context must have
+  // an associated committed navigation and first contentful paint timestamp
+  // when this is called, and it must not have already been emitted.
+  void EmitSoftNavigation(SoftNavigationContext*);
 
   uint64_t CalculateRequiredPaintArea() const;
   uint64_t CalculateViewportArea() const;
@@ -183,7 +205,9 @@ class CORE_EXPORT SoftNavigationHeuristics
   // `task_attribution_tracker_` is cleared during `Shutdown()` (frame detach),
   // which should happen before the tracker is destroyed, since its lifetime is
   // tied to the lifetime of the isolate/main thread.
-  scheduler::TaskAttributionTracker* task_attribution_tracker_;
+  raw_ptr<scheduler::TaskAttributionTracker,
+          UnprotectedInRelease | DanglingUntriaged>
+      task_attribution_tracker_;
 };
 
 }  // namespace blink

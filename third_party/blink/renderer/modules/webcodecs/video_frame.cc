@@ -8,6 +8,8 @@
 #include <utility>
 
 #include "base/containers/span.h"
+#include "base/debug/crash_logging.h"
+#include "base/debug/dump_without_crashing.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/notimplemented.h"
@@ -16,6 +18,8 @@
 #include "base/time/time.h"
 #include "cc/paint/skia_paint_canvas.h"
 #include "components/viz/common/gpu/raster_context_provider.h"
+#include "gpu/command_buffer/client/raster_interface.h"
+#include "media/base/format_utils.h"
 #include "media/base/limits.h"
 #include "media/base/timestamp_constants.h"
 #include "media/base/video_frame.h"
@@ -23,10 +27,11 @@
 #include "media/base/video_frame_pool.h"
 #include "media/base/video_types.h"
 #include "media/base/video_util.h"
-#include "media/renderers/paint_canvas_video_renderer.h"
+#include "media/gfx/paint_canvas_video_renderer.h"
 #include "third_party/blink/public/mojom/frame/lifecycle.mojom-blink.h"
 #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-blink.h"
 #include "third_party/blink/public/platform/platform.h"
+#include "third_party/blink/public/platform/task_type.h"
 #include "third_party/blink/public/platform/web_graphics_context_3d_provider.h"
 #include "third_party/blink/renderer/bindings/core/v8/to_v8_traits.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_background_blur.h"
@@ -52,11 +57,10 @@
 #include "third_party/blink/renderer/modules/webcodecs/background_readback.h"
 #include "third_party/blink/renderer/modules/webcodecs/video_color_space.h"
 #include "third_party/blink/renderer/modules/webcodecs/video_frame_init_util.h"
+#include "third_party/blink/renderer/modules/webcodecs/video_frame_layout.h"
 #include "third_party/blink/renderer/modules/webcodecs/video_frame_rect_util.h"
 #include "third_party/blink/renderer/platform/geometry/geometry_hash_traits.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_non2d_snapshot_provider_bitmap.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_resource_provider.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_snapshot_provider.h"
+#include "third_party/blink/renderer/platform/graphics/canvas_snapshot_info.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
 #include "third_party/blink/renderer/platform/graphics/image.h"
 #include "third_party/blink/renderer/platform/graphics/skia/sk_image_info_hash.h"
@@ -64,9 +68,9 @@
 #include "third_party/blink/renderer/platform/graphics/unaccelerated_static_bitmap_image.h"
 #include "third_party/blink/renderer/platform/graphics/video_frame_image_util.h"
 #include "third_party/blink/renderer/platform/heap/cross_thread_handle.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_base.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
 #include "third_party/blink/renderer/platform/wtf/hash_map.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/libyuv/include/libyuv/planar_functions.h"
 #include "ui/gfx/geometry/skia_conversions.h"
 #include "v8/include/v8.h"
@@ -219,12 +223,14 @@ bool IsFormatEnabled(media::VideoPixelFormat fmt) {
     case media::PIXEL_FORMAT_YUV444P12:
     case media::PIXEL_FORMAT_I444A:
     case media::PIXEL_FORMAT_YUV444AP10:
-    case media::PIXEL_FORMAT_RGBAF16:
       return true;
     default:
       return false;
   }
 }
+
+BASE_FEATURE(kUseSharedImageFormatForWebcodecsVideoFrame,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 class CachedVideoFramePool : public GarbageCollected<CachedVideoFramePool>,
                              public Supplement<ExecutionContext>,
@@ -320,38 +326,42 @@ class CachedVideoFramePool : public GarbageCollected<CachedVideoFramePool>,
 const char CachedVideoFramePool::kSupplementName[] = "CachedVideoFramePool";
 const base::TimeDelta CachedVideoFramePool::kIdleTimeout = base::Seconds(10);
 
-class CanvasSnapshotProviderCache
-    : public GarbageCollected<CanvasSnapshotProviderCache>,
+class VideoFrameAcceleratedSnapshotPoolCache
+    : public GarbageCollected<VideoFrameAcceleratedSnapshotPoolCache>,
       public Supplement<ExecutionContext>,
       public ExecutionContextLifecycleStateObserver {
  public:
   static const char kSupplementName[];
 
-  static CanvasSnapshotProviderCache& From(ExecutionContext& context) {
-    CanvasSnapshotProviderCache* supplement =
-        Supplement<ExecutionContext>::From<CanvasSnapshotProviderCache>(
-            context);
+  static VideoFrameAcceleratedSnapshotPoolCache& From(
+      ExecutionContext& context) {
+    VideoFrameAcceleratedSnapshotPoolCache* supplement =
+        Supplement<ExecutionContext>::From<
+            VideoFrameAcceleratedSnapshotPoolCache>(context);
     if (!supplement) {
-      supplement = MakeGarbageCollected<CanvasSnapshotProviderCache>(context);
+      supplement =
+          MakeGarbageCollected<VideoFrameAcceleratedSnapshotPoolCache>(context);
       Supplement<ExecutionContext>::ProvideTo(context, supplement);
     }
     return *supplement;
   }
-  CanvasSnapshotProviderCache& operator=(const CanvasSnapshotProviderCache&) =
-      delete;
+  VideoFrameAcceleratedSnapshotPoolCache& operator=(
+      const VideoFrameAcceleratedSnapshotPoolCache&) = delete;
 
-  explicit CanvasSnapshotProviderCache(ExecutionContext& context)
+  explicit VideoFrameAcceleratedSnapshotPoolCache(ExecutionContext& context)
       : Supplement<ExecutionContext>(context),
         ExecutionContextLifecycleStateObserver(&context) {
     UpdateStateIfNeeded();
   }
-  ~CanvasSnapshotProviderCache() override = default;
+  ~VideoFrameAcceleratedSnapshotPoolCache() override = default;
 
   // Disallow copy and assign.
-  CanvasSnapshotProviderCache(const CanvasSnapshotProviderCache&) = delete;
+  VideoFrameAcceleratedSnapshotPoolCache(
+      const VideoFrameAcceleratedSnapshotPoolCache&) = delete;
 
-  CanvasSnapshotProvider* CreateProvider(const media::VideoFrame& frame) {
-    if (providers_.empty()) {
+  VideoFrameAcceleratedSnapshotPool* GetOrCreatePool(
+      const media::VideoFrame& frame) {
+    if (pools_.empty()) {
       PostMonitoringTask();
     }
 
@@ -359,34 +369,25 @@ class CanvasSnapshotProviderCache
 
     auto required_provider_info =
         CreateSnapshotProviderInfoForVideoFrame(frame);
-    for (const auto& provider : providers_) {
-      if (required_provider_info.Matches(*provider)) {
-        return provider.get();
+    for (const auto& pool : pools_) {
+      if (pool->IsValid() && required_provider_info.Matches(pool->GetInfo())) {
+        return pool.get();
       }
     }
 
-    if (providers_.size() >= kMaxSize) {
-      providers_.clear();
+    if (pools_.size() >= kMaxSize) {
+      pools_.clear();
     }
 
-    std::unique_ptr<CanvasSnapshotProvider> provider;
-    if (ShouldCreateAcceleratedImages(GetRasterContextProvider().get())) {
-      provider = CanvasNon2DResourceProviderSharedImage::Create(
-          required_provider_info.size, required_provider_info.format,
-          required_provider_info.alpha_type, required_provider_info.color_space,
-          SharedGpuContext::ContextProviderWrapper(),
-          gpu::SHARED_IMAGE_USAGE_DISPLAY_READ);
-    } else {
-      provider =
-          CanvasNon2DSnapshotProviderBitmap::Create(required_provider_info);
-    }
+    std::unique_ptr<VideoFrameAcceleratedSnapshotPool> pool =
+        VideoFrameAcceleratedSnapshotPool::Create(required_provider_info);
 
-    if (!provider) {
+    if (!pool) {
       return nullptr;
     }
 
-    auto* result = provider.get();
-    providers_.emplace_back(std::move(provider));
+    auto* result = pool.get();
+    pools_.emplace_back(std::move(pool));
     return result;
   }
 
@@ -400,12 +401,12 @@ class CanvasSnapshotProviderCache
     if (state == mojom::blink::FrameLifecycleState::kRunning) {
       return;
     }
-    // Reset `providers_` because the task runner for purging will get paused.
-    providers_.clear();
+    // Reset `pools_` because the task runner for purging will get paused.
+    pools_.clear();
     task_handle_.Cancel();
   }
 
-  void ContextDestroyed() override { providers_.clear(); }
+  void ContextDestroyed() override { pools_.clear(); }
 
  private:
   static constexpr int kMaxSize = 50;
@@ -416,28 +417,28 @@ class CanvasSnapshotProviderCache
     task_handle_ = PostDelayedCancellableTask(
         *GetSupplementable()->GetTaskRunner(TaskType::kInternalMedia),
         FROM_HERE,
-        BindOnce(&CanvasSnapshotProviderCache::PurgeIdleFramePool,
+        BindOnce(&VideoFrameAcceleratedSnapshotPoolCache::PurgeIdleFramePool,
                  WrapWeakPersistent(this)),
         kIdleTimeout);
   }
 
   void PurgeIdleFramePool() {
     if (base::TimeTicks::Now() - last_access_time_ > kIdleTimeout) {
-      providers_.clear();
+      pools_.clear();
       return;
     }
     PostMonitoringTask();
   }
 
-  Vector<std::unique_ptr<CanvasSnapshotProvider>> providers_;
+  Vector<std::unique_ptr<VideoFrameAcceleratedSnapshotPool>> pools_;
   base::TimeTicks last_access_time_;
   TaskHandle task_handle_;
 };
 
 // static -- defined out of line to satisfy link time requirements.
-const char CanvasSnapshotProviderCache::kSupplementName[] =
-    "CanvasSnapshotProviderCache";
-const base::TimeDelta CanvasSnapshotProviderCache::kIdleTimeout =
+const char VideoFrameAcceleratedSnapshotPoolCache::kSupplementName[] =
+    "VideoFrameAcceleratedSnapshotPoolCache";
+const base::TimeDelta VideoFrameAcceleratedSnapshotPoolCache::kIdleTimeout =
     base::Seconds(10);
 
 std::optional<media::VideoPixelFormat> CopyToFormat(
@@ -457,10 +458,14 @@ std::optional<media::VideoPixelFormat> CopyToFormat(
   bool si_prefers_external_sampler =
       frame.HasSharedImage() &&
       frame.shared_image()->format().PrefersExternalSampler();
-  // Externally-sampled frames read back as RGB, regardless of the format.
+  // Externally-sampled frames can be read back as YUV (NV12/I420) or RGB.
   // TODO(crbug.com/40215121): Enable alpha readback for supported formats.
   if (!mappable && si_prefers_external_sampler) {
     DCHECK(frame.HasSharedImage());
+    if (frame.format() == media::PIXEL_FORMAT_NV12 ||
+        frame.format() == media::PIXEL_FORMAT_I420) {
+      return frame.format();
+    }
     return media::PIXEL_FORMAT_XRGB;
   }
 
@@ -468,66 +473,9 @@ std::optional<media::VideoPixelFormat> CopyToFormat(
     return std::nullopt;
   }
 
-  if (mappable) {
-    DCHECK_EQ(frame.layout().num_planes(),
-              media::VideoFrame::NumPlanes(frame.format()));
-    return frame.format();
-  }
-
+  DCHECK(!mappable || frame.layout().num_planes() ==
+                          media::VideoFrame::NumPlanes(frame.format()));
   return frame.format();
-}
-
-void CopyMappablePlanes(const media::VideoFrame& src_frame,
-                        const gfx::Rect& src_rect,
-                        const VideoFrameLayout& dest_layout,
-                        base::span<uint8_t> dest_buffer) {
-  for (wtf_size_t i = 0; i < dest_layout.NumPlanes(); i++) {
-    const gfx::Size sample_size =
-        media::VideoFrame::SampleSize(dest_layout.Format(), i);
-    const int sample_bytes =
-        media::VideoFrame::BytesPerElement(dest_layout.Format(), i);
-    UNSAFE_TODO({
-      const uint8_t* src =
-          src_frame.data(i) +
-          src_rect.y() / sample_size.height() * src_frame.stride(i) +
-          src_rect.x() / sample_size.width() * sample_bytes;
-      libyuv::CopyPlane(
-          src, static_cast<int>(src_frame.stride(i)),
-          dest_buffer.data() + dest_layout.Offset(i),
-          static_cast<int>(dest_layout.Stride(i)),
-          PlaneSize(src_rect.width(), sample_size.width()) * sample_bytes,
-          PlaneSize(src_rect.height(), sample_size.height()));
-    });
-  }
-}
-
-bool CopyTexturablePlanes(media::VideoFrame& src_frame,
-                          const gfx::Rect& src_rect,
-                          const VideoFrameLayout& dest_layout,
-                          base::span<uint8_t> dest_buffer) {
-  auto wrapper = SharedGpuContext::ContextProviderWrapper();
-  if (!wrapper)
-    return false;
-
-  auto* ri = wrapper->ContextProvider().RasterInterface();
-  if (!ri)
-    return false;
-
-  for (wtf_size_t i = 0; i < dest_layout.NumPlanes(); i++) {
-    const gfx::Size sample_size =
-        media::VideoFrame::SampleSize(dest_layout.Format(), i);
-    gfx::Rect plane_src_rect = PlaneRect(src_rect, sample_size);
-    uint8_t* dest_pixels = dest_buffer.subspan(dest_layout.Offset(i)).data();
-    if (!media::ReadbackTexturePlaneToMemorySync(src_frame, i, plane_src_rect,
-                                                 dest_pixels,
-                                                 dest_layout.Stride(i), ri)) {
-      // It's possible to fail after copying some but not all planes, leaving
-      // the output buffer in a corrupt state D:
-      return false;
-    }
-  }
-
-  return true;
 }
 
 bool ParseCopyToOptions(const media::VideoFrame& frame,
@@ -537,21 +485,39 @@ bool ParseCopyToOptions(const media::VideoFrame& frame,
                         gfx::Rect* src_rect_out = nullptr) {
   DCHECK(dest_layout_out);
 
-  auto frame_format = CopyToFormat(frame);
-  if (!frame_format.has_value()) {
+  const bool mappable =
+      frame.HasDirectCpuAccess() || frame.HasMappableSharedImage();
+  const bool texturable = frame.HasSharedImage();
+  if (!mappable && !texturable) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kNotSupportedError,
         "Operation is not supported when format is null.");
     return false;
   }
 
-  media::VideoPixelFormat copy_to_format = frame_format.value();
+  auto frame_format = CopyToFormat(frame);
+  media::VideoPixelFormat copy_to_format;
+
   if (options->hasFormat()) {
     copy_to_format = ToMediaPixelFormat(options->format().AsEnum());
     if (!IsFormatEnabled(copy_to_format)) {
       exception_state.ThrowTypeError("Unsupported format.");
       return false;
     }
+    if (!media::IsRGB(copy_to_format)) {
+      exception_state.ThrowDOMException(
+          DOMExceptionCode::kNotSupportedError,
+          "copyTo() doesn't support explicit copy to non-RGB formats. Remove "
+          "format parameter to use VideoFrame's pixel format.");
+      return false;
+    }
+  } else if (frame_format.has_value()) {
+    copy_to_format = frame_format.value();
+  } else {
+    exception_state.ThrowDOMException(
+        DOMExceptionCode::kNotSupportedError,
+        "Operation is not supported when format is null.");
+    return false;
   }
 
   if (options->hasColorSpace() &&
@@ -560,12 +526,6 @@ bool ParseCopyToOptions(const media::VideoFrame& frame,
     exception_state.ThrowDOMException(
         DOMExceptionCode::kNotSupportedError,
         "This pixel conversion to this color space is not supported.");
-  }
-
-  if (copy_to_format != frame.format() && !media::IsRGB(copy_to_format)) {
-    exception_state.ThrowDOMException(
-        DOMExceptionCode::kNotSupportedError,
-        "This pixel format conversion is not supported.");
     return false;
   }
 
@@ -619,11 +579,12 @@ VideoFrame::VideoFrame(scoped_refptr<media::VideoFrame> frame,
                        ExecutionContext* context,
                        std::string monitoring_source_id,
                        sk_sp<SkImage> sk_image,
-                       bool use_capture_timestamp) {
+                       std::optional<base::TimeDelta> timestamp) {
   DCHECK(frame);
+  auto ts = timestamp.value_or(frame->timestamp());
   handle_ = base::MakeRefCounted<VideoFrameHandle>(
-      frame, std::move(sk_image), context, std::move(monitoring_source_id),
-      use_capture_timestamp);
+      std::move(frame), std::move(sk_image), ts, context,
+      std::move(monitoring_source_id));
 }
 
 VideoFrame::VideoFrame(scoped_refptr<VideoFrameHandle> handle)
@@ -663,9 +624,11 @@ VideoFrame* VideoFrame::Create(ScriptState* script_state,
   // Special case <video> and VideoFrame to directly use the underlying frame.
   if (source->IsVideoFrame() || source->IsHTMLVideoElement()) {
     scoped_refptr<media::VideoFrame> source_frame;
+    std::optional<base::TimeDelta> source_timestamp;
     switch (source->GetContentType()) {
       case V8CanvasImageSource::ContentType::kVideoFrame:
         source_frame = source->GetAsVideoFrame()->frame();
+        source_timestamp = source->GetAsVideoFrame()->handle()->timestamp();
         break;
       case V8CanvasImageSource::ContentType::kHTMLVideoElement:
         if (auto* wmp = source->GetAsHTMLVideoElement()->GetWebMediaPlayer())
@@ -679,6 +642,15 @@ VideoFrame* VideoFrame::Create(ScriptState* script_state,
       exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
                                         "Invalid source state");
       return nullptr;
+    }
+
+    std::optional<base::TimeDelta> final_timestamp;
+    if (init->hasTimestamp()) {
+      final_timestamp = base::Microseconds(init->timestamp());
+    } else if (source_timestamp != source_frame->timestamp()) {
+      final_timestamp = source_timestamp;
+    } else {
+      // `source_frame->timestamp()` will be used.
     }
 
     const bool force_opaque = init->alpha() == V8AlphaOption::Enum::kDiscard &&
@@ -698,28 +670,27 @@ VideoFrame* VideoFrame::Create(ScriptState* script_state,
 
     // We can't modify frame metadata directly since there may be other owners
     // accessing these fields concurrently.
-    if (init->hasTimestamp() || init->hasDuration() || force_opaque ||
-        init->hasVisibleRect() || transformed || init->hasDisplayWidth()) {
+    if (init->hasDuration() || force_opaque || init->hasVisibleRect() ||
+        transformed || init->hasDisplayWidth()) {
       auto wrapped_frame = media::VideoFrame::WrapVideoFrame(
           source_frame, wrapped_format, parsed_init.visible_rect,
           parsed_init.display_size);
       if (!wrapped_frame) {
         exception_state.ThrowDOMException(
             DOMExceptionCode::kOperationError,
-            String::Format("Failed to create a VideoFrame from "
-                           "CanvasImageSource with format: %s, "
-                           "coded size: %s, visibleRect: %s, display size: %s.",
-                           VideoPixelFormatToString(wrapped_format).c_str(),
-                           source_frame->coded_size().ToString().c_str(),
-                           parsed_init.visible_rect.ToString().c_str(),
-                           parsed_init.display_size.ToString().c_str()));
+            StrCat(
+                {"Failed to create a VideoFrame from "
+                 "CanvasImageSource with format: ",
+                 VideoPixelFormatToString(wrapped_format).c_str(),
+                 ", coded size: ",
+                 source_frame->coded_size().ToString().c_str(),
+                 ", visibleRect: ", parsed_init.visible_rect.ToString().c_str(),
+                 ", display size: ",
+                 parsed_init.display_size.ToString().c_str(), "."}));
         return nullptr;
       }
 
       wrapped_frame->set_color_space(source_frame->ColorSpace());
-      if (init->hasTimestamp()) {
-        wrapped_frame->set_timestamp(base::Microseconds(init->timestamp()));
-      }
       if (init->hasDuration()) {
         wrapped_frame->metadata().frame_duration =
             base::Microseconds(init->duration());
@@ -749,7 +720,8 @@ VideoFrame* VideoFrame::Create(ScriptState* script_state,
 
     return MakeGarbageCollected<VideoFrame>(
         std::move(source_frame), ExecutionContext::From(script_state),
-        /* monitoring_source_id */ std::string(), std::move(sk_image));
+        /*monitoring_source_id=*/std::string(), std::move(sk_image),
+        final_timestamp);
   }
 
   // Some elements like OffscreenCanvas won't choose a default size, so we must
@@ -788,7 +760,7 @@ VideoFrame* VideoFrame::Create(ScriptState* script_state,
     // content will convert to LINEAR in the lower branch.
     gfx_color_space = gfx::ColorSpace::CreateSRGBLinear();
   } else {
-    gfx_color_space = gfx::ColorSpace(*sk_color_space);
+    gfx_color_space = gfx::ColorSpace(sk_color_space.get());
     if (!gfx_color_space.IsValid()) {
       exception_state.ThrowTypeError("Invalid color space");
       return nullptr;
@@ -809,38 +781,58 @@ VideoFrame* VideoFrame::Create(ScriptState* script_state,
   if (image->IsTextureBacked() && SharedGpuContext::IsGpuCompositingEnabled() &&
       !has_undiscarded_unpremultiplied_alpha) {
     DCHECK(image->IsStaticBitmapImage());
-    const auto format = media::VideoPixelFormatFromSkColorType(
-        paint_image.GetColorType(),
-        image->IsOpaque() || init->alpha() == V8AlphaOption::Enum::kDiscard);
-
-    ParsedVideoFrameInit parsed_init(init, format, coded_size,
-                                     default_visible_rect, default_display_size,
-                                     exception_state);
-    if (exception_state.HadException())
-      return nullptr;
-
-    auto* sbi = static_cast<StaticBitmapImage*>(image.get());
+    auto* sbi = To<StaticBitmapImage>(image.get());
 
     // We don't know which thread the video frame might end up on, so Transfer()
     // the image so that it doesn't hold on to any thread-affine state.
     sbi->Transfer();
+
+    const bool is_image_opaque = image->IsOpaque();
 
     // The sync token needs to be updated when |frame| is released, but
     // AcceleratedStaticBitmapImage::UpdateSyncToken() is not thread-safe.
     auto release_cb = base::BindPostTaskToCurrentDefault(
         ConvertToBaseOnceCallback(CrossThreadBindOnce(
             [](scoped_refptr<Image> image, const gpu::SyncToken& sync_token) {
-              static_cast<StaticBitmapImage*>(image.get())
-                  ->UpdateSyncToken(sync_token);
+              To<StaticBitmapImage>(image.get())->UpdateSyncToken(sync_token);
             },
             std::move(image))));
 
     auto client_shared_image = sbi->GetSharedImage();
     CHECK(client_shared_image);
     gfx_color_space = client_shared_image->color_space();
+    if (!gfx_color_space.IsValid()) {
+      SCOPED_CRASH_KEY_STRING64("AcceleratedSBISharedImage", "DebugLabel",
+                                client_shared_image->debug_label());
+      base::debug::DumpWithoutCrashing();
+    }
+    std::optional<media::VideoPixelFormat> format;
+    // TODO(crbug.com/492116792): Add 1-copy path for copying RGBA to RGBX
+    // SharedImage with alpha discard.
+    if (base::FeatureList::IsEnabled(
+            kUseSharedImageFormatForWebcodecsVideoFrame)) {
+      format = media::SharedImageFormatToVideoPixelFormat(
+          client_shared_image->format());
+      if (!format.has_value()) {
+        exception_state.ThrowTypeError("Invalid shared image format");
+        return nullptr;
+      }
+    } else {
+      format = media::VideoPixelFormatFromSkColorType(
+          paint_image.GetColorType(),
+          is_image_opaque || init->alpha() == V8AlphaOption::Enum::kDiscard);
+    }
+
+    ParsedVideoFrameInit parsed_init(init, format.value(), coded_size,
+                                     default_visible_rect, default_display_size,
+                                     exception_state);
+    if (exception_state.HadException()) {
+      return nullptr;
+    }
+
     frame = media::VideoFrame::WrapSharedImage(
-        format, std::move(client_shared_image), sbi->GetSyncToken(),
-        std::move(release_cb), coded_size, parsed_init.visible_rect,
+        format.value(), std::move(client_shared_image), sbi->GetSyncToken(),
+        std::move(release_cb), parsed_init.visible_rect,
         parsed_init.display_size, timestamp);
 
     // Note: We could add the StaticBitmapImage to the VideoFrameHandle so we
@@ -927,7 +919,7 @@ VideoFrame* VideoFrame::Create(ScriptState* script_state,
 
   return MakeGarbageCollected<VideoFrame>(
       base::MakeRefCounted<VideoFrameHandle>(
-          std::move(frame), std::move(sk_image),
+          std::move(frame), std::move(sk_image), /*timestamp=*/std::nullopt,
           ExecutionContext::From(script_state)));
 }
 
@@ -959,8 +951,8 @@ VideoFrame* VideoFrame::Create(ScriptState* script_state,
       coded_height > media::limits::kMaxDimension ||
       coded_width * coded_height > media::limits::kMaxCanvas) {
     exception_state.ThrowTypeError(
-        String::Format("Coded size %u x %u exceeds implementation limit.",
-                       coded_width, coded_height));
+        Format("Coded size {} x {} exceeds implementation limit.", coded_width,
+               coded_height));
     return nullptr;
   }
   const gfx::Size src_coded_size(static_cast<int>(coded_width),
@@ -990,19 +982,13 @@ VideoFrame* VideoFrame::Create(ScriptState* script_state,
   }
 
   // Validate data.
-  auto buffer = AsSpan<const uint8_t>(data);
-  if (!buffer.data()) {
+  DOMArrayBufferView* data_view = CoerceToArrayBufferView(*data);
+  if (data_view->IsDetached()) {
     exception_state.ThrowTypeError("data is detached.");
     return nullptr;
   }
-  if (buffer.size() < src_layout.Size()) {
+  if (data_view->byteLength() < src_layout.Size()) {
     exception_state.ThrowTypeError("data is not large enough.");
-    return nullptr;
-  }
-
-  auto frame_contents = TransferArrayBufferForSpan(init->transfer(), buffer,
-                                                   exception_state, isolate);
-  if (exception_state.HadException()) {
     return nullptr;
   }
 
@@ -1012,6 +998,12 @@ VideoFrame* VideoFrame::Create(ScriptState* script_state,
     display_size = ParseAndValidateDisplaySize(init, exception_state);
     if (exception_state.HadException())
       return nullptr;
+  }
+
+  auto [frame_contents, buffer] = TransferArrayBuffers(
+      isolate, init->transfer(), data_view, exception_state);
+  if (exception_state.HadException()) {
+    return nullptr;
   }
 
   // Destination frame.
@@ -1052,20 +1044,20 @@ VideoFrame* VideoFrame::Create(ScriptState* script_state,
     if (!frame) {
       exception_state.ThrowDOMException(
           DOMExceptionCode::kOperationError,
-          String::Format("Failed to create a VideoFrame with format: %s, "
-                         "coded size: %s, visibleRect: %s, display size: %s.",
-                         VideoPixelFormatToString(media_fmt).c_str(),
-                         crop.size().ToString().c_str(),
-                         dest_visible_rect.ToString().c_str(),
-                         display_size.ToString().c_str()));
+          StrCat({"Failed to create a VideoFrame with format: ",
+                  VideoPixelFormatToString(media_fmt).c_str(),
+                  ", coded size: ", crop.size().ToString().c_str(),
+                  ", visibleRect: ", dest_visible_rect.ToString().c_str(),
+                  ", display size: ", display_size.ToString().c_str(), "."}));
       return nullptr;
     }
 
     for (wtf_size_t i = 0; i < media::VideoFrame::NumPlanes(media_fmt); i++) {
-      libyuv::CopyPlane(src_frame->visible_data(i), src_frame->stride(i),
-                        frame->GetWritableVisibleData(i), frame->stride(i),
-                        /*width=*/src_frame->GetVisibleRowBytes(i),
-                        /*height=*/src_frame->GetVisibleRows(i));
+      libyuv::CopyPlane(
+          src_frame->visible_data(i), static_cast<int>(src_frame->stride(i)),
+          frame->GetWritableVisibleData(i), static_cast<int>(frame->stride(i)),
+          /*width=*/src_frame->GetVisibleRowBytes(i),
+          /*height=*/src_frame->GetVisibleRows(i));
     }
   }
 
@@ -1124,9 +1116,8 @@ DOMRectReadOnly* VideoFrame::codedRect() {
     return nullptr;
 
   if (!coded_rect_) {
-    coded_rect_ = MakeGarbageCollected<DOMRectReadOnly>(
-        0, 0, local_frame->coded_size().width(),
-        local_frame->coded_size().height());
+    coded_rect_ =
+        DOMRectReadOnly::FromRect(gfx::Rect(local_frame->coded_size()));
   }
   return coded_rect_.Get();
 }
@@ -1137,10 +1128,7 @@ DOMRectReadOnly* VideoFrame::visibleRect() {
     return nullptr;
 
   if (!visible_rect_) {
-    visible_rect_ = MakeGarbageCollected<DOMRectReadOnly>(
-        local_frame->visible_rect().x(), local_frame->visible_rect().y(),
-        local_frame->visible_rect().width(),
-        local_frame->visible_rect().height());
+    visible_rect_ = DOMRectReadOnly::FromRect(local_frame->visible_rect());
   }
   return visible_rect_.Get();
 }
@@ -1277,30 +1265,62 @@ uint32_t VideoFrame::allocationSize(VideoFrameCopyToOptions* options,
   return dest_layout.Size();
 }
 
-void VideoFrame::ConvertAndCopyToRGB(scoped_refptr<media::VideoFrame> frame,
+bool VideoFrame::ConvertAndCopyToRGB(scoped_refptr<media::VideoFrame> frame,
                                      const gfx::Rect& src_rect,
                                      const VideoFrameLayout& dest_layout,
                                      base::span<uint8_t> buffer,
                                      PredefinedColorSpace target_color_space) {
   DCHECK(media::IsRGB(dest_layout.Format()));
-  SkColorType skia_pixel_format = media::SkColorTypeForPlane(
-      dest_layout.Format(), media::VideoFrame::Plane::kARGB);
 
   if (frame->visible_rect() != src_rect) {
     frame = media::VideoFrame::WrapVideoFrame(frame, frame->format(), src_rect,
                                               src_rect.size());
+    if (!frame) {
+      DLOG(ERROR) << "Failed to wrap cropped VideoFrame.";
+      return false;
+    }
   }
 
   auto sk_color_space = PredefinedColorSpaceToSkColorSpace(target_color_space);
-  SkImageInfo dst_image_info =
-      SkImageInfo::Make(src_rect.width(), src_rect.height(), skia_pixel_format,
-                        kUnpremul_SkAlphaType, sk_color_space);
+  bool same_color_space =
+      SkColorSpace::Equals(sk_color_space.get(),
+                           frame->CompatRGBColorSpace().ToSkColorSpace().get());
+  bool same_format = frame->format() == dest_layout.Format();
+
+  if (same_color_space && same_format && frame->HasDirectCpuAccess()) {
+    auto dest_frame = media::VideoFrame::WrapExternalDataWithLayout(
+        dest_layout.ToMediaLayout(), gfx::Rect(src_rect.size()),
+        src_rect.size(), buffer, frame->timestamp());
+    if (!dest_frame) {
+      DLOG(ERROR) << "Failed to wrap destination buffer.";
+      return false;
+    }
+    if (!BackgroundReadback::CopyMappablePlanes(*frame, *dest_frame)) {
+      DLOG(ERROR) << "Failed to copy mappable planes.";
+      return false;
+    }
+    return true;
+  }
+
+  SkImageInfo dst_image_info = SkImageInfo::Make(
+      src_rect.width(), src_rect.height(),
+      media::SkColorTypeForPlane(dest_layout.Format(),
+                                 media::VideoFrame::Plane::kARGB),
+      kUnpremul_SkAlphaType, sk_color_space);
 
   const wtf_size_t plane = 0;
   DCHECK_EQ(dest_layout.NumPlanes(), 1u);
+  if (dest_layout.Offset(plane) > buffer.size()) {
+    DLOG(ERROR) << "Destination buffer is too small for plane offset.";
+    return false;
+  }
   uint8_t* dst = buffer.subspan(dest_layout.Offset(plane)).data();
   auto sk_canvas = SkCanvas::MakeRasterDirect(dst_image_info, dst,
                                               dest_layout.Stride(plane));
+  if (!sk_canvas) {
+    DLOG(ERROR) << "Failed to create raster direct SkCanvas.";
+    return false;
+  }
 
   cc::PaintFlags flags;
   flags.setBlendMode(SkBlendMode::kSrc);
@@ -1312,31 +1332,45 @@ void VideoFrame::ConvertAndCopyToRGB(scoped_refptr<media::VideoFrame> frame,
   media::PaintCanvasVideoRenderer::PaintParams paint_params;
   paint_params.dest_rect = gfx::RectF(src_rect.size());
   auto context_provider = GetRasterContextProvider();
+  if (frame->HasSharedImage() && !context_provider) {
+    DLOG(ERROR)
+        << "Missing or lost raster context provider for texture-backed frame.";
+    return false;
+  }
 
   // GetRasterContextProvider() returns the SharedGPUContext's provider, which
   // always supports `gpu_rasterization`.
   renderer.Paint(std::move(frame), &canvas, flags, paint_params,
                  context_provider.get());
+  return true;
 }
 
-bool VideoFrame::CopyToAsync(
-    ScriptPromiseResolver<IDLSequence<PlaneLayout>>* resolver,
+VideoFrame::CopyToPromise VideoFrame::CopyToAsync(
+    ScriptState* script_state,
     scoped_refptr<media::VideoFrame> frame,
-    gfx::Rect src_rect,
+    scoped_refptr<media::VideoFrame> dest_frame,
     const AllowSharedBufferSource* destination,
     const VideoFrameLayout& dest_layout) {
-  auto* background_readback = BackgroundReadback::From(
-      *ExecutionContext::From(resolver->GetScriptState()));
+  auto* context = ExecutionContext::From(script_state);
+  if (!context) {
+    return CopyToPromise();
+  }
+  auto* background_readback = BackgroundReadback::From(*context);
   if (!background_readback) {
-    return false;
+    return CopyToPromise();
   }
 
   ArrayBufferContents contents = PinSharedArrayBufferContent(destination);
   if (!contents.IsValid() || !contents.DataLength()) {
     // `contents` is empty, most likely destination isn't a shared buffer.
     // Async copyTo() can't be used.
-    return false;
+    return CopyToPromise();
   }
+
+  auto* resolver =
+      MakeGarbageCollected<ScriptPromiseResolver<IDLSequence<PlaneLayout>>>(
+          script_state);
+  auto promise = resolver->Promise();
 
   auto readback_done_handler =
       [](ArrayBufferContents contents,
@@ -1345,50 +1379,53 @@ bool VideoFrame::CopyToAsync(
         if (success) {
           resolver->Resolve(ConvertLayout(dest_layout));
         } else {
-          resolver->Reject();
+          resolver->RejectWithDOMException(DOMExceptionCode::kInvalidStateError,
+                                           "Failed to read VideoFrame data.");
         }
       };
-  auto done_cb = BindOnce(readback_done_handler, std::move(contents),
-                          WrapPersistent(resolver), dest_layout);
+  // `BackgroundReadback` may invoke `done_cb` on a background worker thread or
+  // via `SequencedTaskRunner::GetCurrentDefault()`, neither of which is paused
+  // or frozen with the ExecutionContext. Bind explicitly to an ExecutionContext
+  // task runner.
+  auto done_cb = base::BindPostTask(
+      context->GetTaskRunner(TaskType::kInternalMedia),
+      ConvertToBaseOnceCallback(CrossThreadBindOnce(
+          readback_done_handler, std::move(contents),
+          MakeUnwrappingCrossThreadHandle(resolver), dest_layout)));
 
-  auto buffer = AsSpan<uint8_t>(destination);
-  background_readback->ReadbackTextureBackedFrameToBuffer(
-      std::move(frame), src_rect, dest_layout, buffer, std::move(done_cb));
-  return true;
+  background_readback->ReadbackTextureBackedFrame(
+      std::move(frame), std::move(dest_frame), std::move(done_cb));
+  return promise;
 }
 
-ScriptPromise<IDLSequence<PlaneLayout>> VideoFrame::copyTo(
+VideoFrame::CopyToPromise VideoFrame::copyTo(
     ScriptState* script_state,
-    const AllowSharedBufferSource* destination,
+    AllowSharedBufferSource* destination,
     VideoFrameCopyToOptions* options,
     ExceptionState& exception_state) {
   auto local_frame = handle_->frame();
-  auto* resolver =
-      MakeGarbageCollected<ScriptPromiseResolver<IDLSequence<PlaneLayout>>>(
-          script_state);
-  auto promise = resolver->Promise();
   if (!local_frame) {
     exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
                                       "Cannot copy closed VideoFrame.");
-    return promise;
+    return CopyToPromise();
   }
 
   VideoFrameLayout dest_layout;
   gfx::Rect src_rect;
   if (!ParseCopyToOptions(*local_frame, options, exception_state, &dest_layout,
                           &src_rect)) {
-    return promise;
+    return CopyToPromise();
   }
 
   // Validate destination buffer.
-  auto buffer = AsSpan<uint8_t>(destination);
+  base::span<uint8_t> buffer = AsSpan<SharedBufferPolicy::kAllow>(*destination);
   if (!buffer.data()) {
     exception_state.ThrowTypeError("destination is detached.");
-    return promise;
+    return CopyToPromise();
   }
   if (buffer.size() < dest_layout.Size()) {
     exception_state.ThrowTypeError("destination is not large enough.");
-    return promise;
+    return CopyToPromise();
   }
 
   if (options->hasFormat()) {
@@ -1397,45 +1434,91 @@ ScriptPromise<IDLSequence<PlaneLayout>> VideoFrame::copyTo(
           DOMExceptionCode::kNotSupportedError,
           "copyTo() doesn't support explicit copy to non-RGB formats. Remove "
           "format parameter to use VideoFrame's pixel format.");
+      return CopyToPromise();
     }
     PredefinedColorSpace target_color_space = PredefinedColorSpace::kSRGB;
     if (options->hasColorSpace()) {
       if (!ValidateAndConvertColorSpace(options->colorSpace(),
                                         target_color_space, exception_state)) {
-        return ScriptPromise<IDLSequence<PlaneLayout>>();
+        return CopyToPromise();
       }
     }
-    ConvertAndCopyToRGB(local_frame, src_rect, dest_layout, buffer,
-                        target_color_space);
-  } else if (local_frame->HasDirectCpuAccess()) {
-    CopyMappablePlanes(*local_frame, src_rect, dest_layout, buffer);
-  } else if (local_frame->HasMappableSharedImage()) {
-    auto mapped_frame = media::ConvertToMemoryMappedFrame(local_frame);
-    if (!mapped_frame) {
+    if (!ConvertAndCopyToRGB(local_frame, src_rect, dest_layout, buffer,
+                             target_color_space)) {
       exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
                                         "Failed to read VideoFrame data.");
-      return promise;
+      return CopyToPromise();
     }
-    CopyMappablePlanes(*mapped_frame, src_rect, dest_layout, buffer);
   } else {
-    DCHECK(local_frame->HasSharedImage());
-
-    // Check if we can run copyTo() asynchronously.
-    if (CopyToAsync(resolver, local_frame, src_rect, destination,
-                    dest_layout)) {
-      return promise;
-    }
-
-    // Async version didn't work, let's copy planes synchronously.
-    if (!CopyTexturablePlanes(*local_frame, src_rect, dest_layout, buffer)) {
+    auto cropped_frame = media::VideoFrame::WrapVideoFrame(
+        local_frame, local_frame->format(), src_rect, src_rect.size());
+    auto dest_frame = media::VideoFrame::WrapExternalDataWithLayout(
+        dest_layout.ToMediaLayout(), gfx::Rect(src_rect.size()),
+        src_rect.size(), buffer, local_frame->timestamp());
+    if (!cropped_frame || !dest_frame) {
       exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
-                                        "Failed to read VideoFrame data.");
-      return promise;
+                                        "Failed to prepare VideoFrame data.");
+      return CopyToPromise();
+    }
+    dest_frame->set_color_space(local_frame->ColorSpace());
+
+    if (local_frame->HasDirectCpuAccess()) {
+      if (!BackgroundReadback::CopyMappablePlanes(*cropped_frame,
+                                                  *dest_frame)) {
+        exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                          "Failed to read VideoFrame data.");
+        return CopyToPromise();
+      }
+    } else if (local_frame->HasMappableSharedImage()) {
+      auto mapped_frame = media::ConvertToMemoryMappedFrame(local_frame);
+      if (!mapped_frame) {
+        exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                          "Failed to read VideoFrame data.");
+        return CopyToPromise();
+      }
+      auto cropped_mapped_frame = media::VideoFrame::WrapVideoFrame(
+          mapped_frame, mapped_frame->format(), src_rect, src_rect.size());
+      if (!cropped_mapped_frame || !BackgroundReadback::CopyMappablePlanes(
+                                       *cropped_mapped_frame, *dest_frame)) {
+        exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                          "Failed to read VideoFrame data.");
+        return CopyToPromise();
+      }
+    } else {
+      DCHECK(local_frame->HasSharedImage());
+
+      auto* context = ExecutionContext::From(script_state);
+      if (!context) {
+        exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                          "Execution context is detached.");
+        return CopyToPromise();
+      }
+      auto* background_readback = BackgroundReadback::From(*context);
+      if (!background_readback) {
+        exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                          "Failed to read VideoFrame data.");
+        return CopyToPromise();
+      }
+
+      // Check if we can run copyTo() asynchronously.
+      auto async_promise = CopyToAsync(script_state, cropped_frame, dest_frame,
+                                       destination, dest_layout);
+      if (!async_promise.IsEmpty()) {
+        return async_promise;
+      }
+
+      // Async version didn't work, let's copy planes synchronously.
+      if (!background_readback->ReadbackTextureBackedFrameSync(*cropped_frame,
+                                                               *dest_frame)) {
+        exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                          "Failed to read VideoFrame data.");
+        return CopyToPromise();
+      }
     }
   }
 
-  resolver->Resolve(ConvertLayout(dest_layout));
-  return promise;
+  return ToResolvedPromise<IDLSequence<PlaneLayout>>(
+      script_state, ConvertLayout(dest_layout));
 }
 
 void VideoFrame::close() {
@@ -1534,35 +1617,24 @@ ImageBitmapSourceStatus VideoFrame::CheckUsability() const {
   return base::ok();
 }
 
-// Killswitch guarding WebCodecs not caching the SkSurface used for
-// VideoFrame->StaticBitmapImage software draws.
-BASE_FEATURE(kWebCodecsDrawCacheSkSurface, base::FEATURE_DISABLED_BY_DEFAULT);
-
 scoped_refptr<StaticBitmapImage> VideoFrame::CreateImageFromVideoFrame(
     scoped_refptr<media::VideoFrame> frame) {
   auto* execution_context =
       ExecutionContext::From(v8::Isolate::GetCurrent()->GetCurrentContext());
-  auto& provider_cache = CanvasSnapshotProviderCache::From(*execution_context);
+  auto& pool_cache =
+      VideoFrameAcceleratedSnapshotPoolCache::From(*execution_context);
 
-  auto* snapshot_provider = provider_cache.CreateProvider(*frame);
-  if (!snapshot_provider) {
+  if (!ShouldCreateAcceleratedImages(GetRasterContextProvider().get())) {
+    return CreateUnacceleratedImageFromVideoFrame(
+        frame, CreateSnapshotProviderInfoForVideoFrame(*frame));
+  }
+
+  auto* snapshot_pool = pool_cache.GetOrCreatePool(*frame);
+  if (!snapshot_pool) {
     return nullptr;
   }
 
-  if (snapshot_provider->IsExternalBitmapProvider()) {
-    auto* snapshot_provider_bitmap =
-        static_cast<CanvasNon2DSnapshotProviderBitmap*>(snapshot_provider);
-    sk_sp<SkSurface> draw_surface =
-        base::FeatureList::IsEnabled(kWebCodecsDrawCacheSkSurface)
-            ? snapshot_provider_bitmap->GetCachedSurface()
-            : nullptr;
-    return CreateUnacceleratedImageFromVideoFrame(
-        frame, snapshot_provider_bitmap->Info(), draw_surface);
-  }
-
-  return CreateAcceleratedImageFromVideoFrame(
-      frame,
-      static_cast<CanvasNon2DResourceProviderSharedImage*>(snapshot_provider));
+  return CreateAcceleratedImageFromVideoFrame(frame, snapshot_pool);
 }
 
 ScriptPromise<ImageBitmap> VideoFrame::CreateImageBitmap(

@@ -11,16 +11,16 @@ source_set("web_app_shortcut_copier_lib") {
 
   deps = [
     "//base",
+    "//build:branding_buildflags",
     "//chrome/browser/apps/app_shim",
     "//chrome/browser/web_applications/mojom:web_app_shortcut_copier_mojom",
+    "//chrome/common:constants",
     "//chrome/common:version_header",
     "//content/public/common:main_function_params",
   ]
 }
 
 executable("web_app_shortcut_copier") {
-  configs += [ "//build/config/compiler:wexit_time_destructors" ]
-
   sources = [ "web_app_shortcut_copier_main_mac.cc" ]
 
   deps = [ "//chrome:chrome_framework+link_nested" ]
@@ -28,8 +28,9 @@ executable("web_app_shortcut_copier") {
   ldflags = []
   if (is_component_build) {
     ldflags += [
-      # When run within Chromium, the helper is in Chromium.app/Contents/Frameworks/Chromium Framework.framework/Versions/X/Helpers
-      # so set rpath up to the base.
+      # When run within Chromium, the helper is in
+      # Chromium.app/Contents/Frameworks/Chromium
+      # Framework.framework/Versions/X/Helpers so set rpath up to the base.
       "-Wl,-rpath,@executable_path/../../../../../../..",
 
       # When run from test executables, Chromium.framework is in root of the

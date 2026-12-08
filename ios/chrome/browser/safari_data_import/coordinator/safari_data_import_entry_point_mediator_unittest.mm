@@ -26,12 +26,11 @@
 class SafariDataImportEntryPointMediatorTest : public PlatformTest {
  public:
   SafariDataImportEntryPointMediatorTest() : PlatformTest() {
-    feature_engagement::test::ScopedIphFeatureList list;
-    list.InitAndEnableFeatures(
+    list_.InitAndEnableFeatures(
         {feature_engagement::kIPHiOSSafariImportFeature});
 
     ProfileState* profile_state = [[ProfileState alloc] initWithAppState:nil];
-    scene_state_ = [[SceneState alloc] initWithAppState:nil];
+    scene_state_ = [[SceneState alloc] init];
     scene_state_.profileState = profile_state;
     promos_manager_ = std::make_unique<MockPromosManager>();
     tracker_ = feature_engagement::CreateTestTracker();
@@ -39,7 +38,7 @@ class SafariDataImportEntryPointMediatorTest : public PlatformTest {
     run_loop_.Run();
 
     mediator_ = [[SafariDataImportEntryPointMediator alloc]
-         initWithUIBlockerTarget:scene_state_
+              initWithSceneState:scene_state_
                    promosManager:promos_manager_.get()
         featureEngagementTracker:tracker_.get()
                      prefService:nil];
@@ -47,10 +46,10 @@ class SafariDataImportEntryPointMediatorTest : public PlatformTest {
     // Set a consistent start time for the mock clock to avoid midnight issues.
     base::Time next_day = base::Time::Now() + base::Days(1);
     base::Time::Exploded exploded;
-    next_day.LocalExplode(&exploded);
+    next_day.UTCExplode(&exploded);
     exploded.hour = 0;
     base::Time mock_start_time;
-    EXPECT_TRUE(base::Time::FromLocalExploded(exploded, &mock_start_time));
+    EXPECT_TRUE(base::Time::FromUTCExploded(exploded, &mock_start_time));
     task_environment_.FastForwardBy(mock_start_time - base::Time::Now());
   }
 
@@ -63,6 +62,7 @@ class SafariDataImportEntryPointMediatorTest : public PlatformTest {
   }
 
  protected:
+  feature_engagement::test::ScopedIphFeatureList list_;
   web::WebTaskEnvironment task_environment_{
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
   SceneState* scene_state_;

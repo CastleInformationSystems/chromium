@@ -5,17 +5,15 @@
 #include "components/signin/public/identity_manager/account_capabilities.h"
 
 #include <array>
-#include <map>
 #include <string>
 #include <vector>
 
 #include "base/containers/heap_array.h"
 #include "base/containers/span.h"
-#include "base/no_destructor.h"
+#include "base/logging.h"
 #include "base/notreached.h"
 #include "build/build_config.h"
 #include "components/signin/internal/identity_manager/account_capabilities_constants.h"
-#include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/tribool.h"
 
 #if BUILDFLAG(IS_ANDROID)
@@ -38,26 +36,25 @@ AccountCapabilities& AccountCapabilities::operator=(
 // static
 base::span<const std::string_view>
 AccountCapabilities::GetSupportedAccountCapabilityNames() {
-  static const base::NoDestructor<std::vector<std::string_view>>
-      supported_capabilities(GetSupportedAccountCapabilityNamesInternal());
-
-  return *supported_capabilities;
+  static constexpr auto kSupportedAccountCapabilityNames =
+      std::to_array<std::string_view>({
+#define ACCOUNT_CAPABILITY(cpp_label, java_label, value) cpp_label,
+#include "components/signin/internal/identity_manager/account_capabilities_list.h"
+#undef ACCOUNT_CAPABILITY
+      });
+  return kSupportedAccountCapabilityNames;
 }
 
 // static
-std::vector<std::string_view>
-AccountCapabilities::GetSupportedAccountCapabilityNamesInternal() {
-  std::vector<std::string_view> capabilities;
+std::string AccountCapabilities::GetCapabilityDisplayName(
+    std::string_view name) {
 #define ACCOUNT_CAPABILITY(cpp_label, java_label, value) \
-  capabilities.push_back(cpp_label);
-#define ACCOUNT_CAPABILITY_F(cpp_label, java_label, value, feature) \
-  if (base::FeatureList::IsEnabled(feature)) {                      \
-    capabilities.push_back(cpp_label);                              \
+  if (name == value) {                                   \
+    return #cpp_label;                                   \
   }
 #include "components/signin/internal/identity_manager/account_capabilities_list.h"
 #undef ACCOUNT_CAPABILITY
-#undef ACCOUNT_CAPABILITY_F
-  return capabilities;
+  NOTREACHED() << "Unknown capability: " << name;
 }
 
 bool AccountCapabilities::AreAnyCapabilitiesKnown() const {
@@ -82,6 +79,15 @@ bool AccountCapabilities::AreAllCapabilitiesKnown() const {
 
 signin::Tribool AccountCapabilities::GetCapabilityByName(
     std::string_view name) const {
+  if (auto it = capabilities_overrides_.find(name);
+      it != capabilities_overrides_.end()) {
+    return it->second;
+  }
+  return GetFetchedCapabilityByName(name);
+}
+
+signin::Tribool AccountCapabilities::GetFetchedCapabilityByName(
+    std::string_view name) const {
   const auto iterator = capabilities_map_.find(name);
   if (iterator == capabilities_map_.end()) {
     return signin::Tribool::kUnknown;
@@ -89,8 +95,13 @@ signin::Tribool AccountCapabilities::GetCapabilityByName(
   return iterator->second ? signin::Tribool::kTrue : signin::Tribool::kFalse;
 }
 
+const base::flat_map<std::string, signin::Tribool>&
+AccountCapabilities::GetCapabilityOverrides() const {
+  return capabilities_overrides_;
+}
+
 // clang-format off
-// keep-sorted start newline_separated=yes sticky_prefixes=#if group_prefixes=AccountCapabilities,#endif block=yes
+// keep-sorted start newline_separated=yes sticky_prefixes=#if,BUILDFLAG group_prefixes=AccountCapabilities,#endif block=yes
 // clang-format on
 signin::Tribool AccountCapabilities::can_fetch_family_member_info() const {
   return GetCapabilityByName(kCanFetchFamilyMemberInfoCapabilityName);
@@ -110,15 +121,26 @@ AccountCapabilities::can_make_chrome_search_engine_choice_screen_choice()
 }
 #endif
 
-#if !BUILDFLAG(IS_IOS)
-signin::Tribool AccountCapabilities::can_run_chrome_privacy_sandbox_trials()
-    const {
-  return GetCapabilityByName(kCanRunChromePrivacySandboxTrialsCapabilityName);
+signin::Tribool
+AccountCapabilities::can_override_account_info() const {
+  return GetCapabilityByName(kCanOverrideAccountInfoCapabilityName);
 }
-#endif
 
 signin::Tribool AccountCapabilities::
     can_show_history_sync_opt_ins_without_minor_mode_restrictions() const {
+#if BUILDFLAG(IS_IOS)
+  // If the contextual capability is unknown, fall back to the non-contextual
+  // capability - this is because the new capability may not yet have been
+  // fetched.
+  // TODO(crbug.com/481654422): Remove the unknown fallback once contextual
+  // capabilities are fully rolled out.
+  if (GetCapabilityByName(
+          kCanContextuallyShowHistorySyncOptInsWithoutMinorModeRestrictionsCapabilityName) !=
+      signin::Tribool::kUnknown) {
+    return GetCapabilityByName(
+        kCanContextuallyShowHistorySyncOptInsWithoutMinorModeRestrictionsCapabilityName);
+  }
+#endif
   return GetCapabilityByName(
       kCanShowHistorySyncOptInsWithoutMinorModeRestrictionsCapabilityName);
 }
@@ -126,6 +148,13 @@ signin::Tribool AccountCapabilities::
 #if BUILDFLAG(IS_IOS)
 signin::Tribool AccountCapabilities::can_sign_in_to_chrome() const {
   return GetCapabilityByName(kCanSignInToChromeCapabilityName);
+}
+#endif
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+    BUILDFLAG(IS_IOS)
+signin::Tribool AccountCapabilities::can_submit_feedback() const {
+  return GetCapabilityByName(kCanSubmitFeedbackInChromeCapabilityName);
 }
 #endif
 
@@ -155,6 +184,17 @@ signin::Tribool AccountCapabilities::can_use_edu_features() const {
 #endif
 
 signin::Tribool AccountCapabilities::can_use_gemini_in_chrome() const {
+#if BUILDFLAG(IS_IOS)
+  // If the contextual capability is unknown, fall back to the non-contextual
+  // capability - this is because the new capability may not yet have been
+  // fetched.
+  // TODO(crbug.com/489360851): Remove the unknown fallback once contextual
+  // capabilities are fully rolled out.
+  if (GetCapabilityByName(kCanContextuallyUseGeminiInChromeCapabilityName) !=
+      signin::Tribool::kUnknown) {
+    return GetCapabilityByName(kCanContextuallyUseGeminiInChromeCapabilityName);
+  }
+#endif
   return GetCapabilityByName(kCanUseGeminiInChromeCapabilityName);
 }
 
@@ -178,16 +218,13 @@ signin::Tribool AccountCapabilities::can_use_manta_service() const {
 
 signin::Tribool AccountCapabilities::can_use_model_execution_features() const {
 #if BUILDFLAG(IS_IOS)
-  // If the flag is enabled, read the contextual capability. If the contextual
-  // capability is unknown, fall back to the non-contextual capability - this
-  // is because when the flag is first enabled the new capability may not yet
-  // have been fetched.
+  // If the contextual capability is unknown, fall back to the non-contextual
+  // capability - this is because the new capability may not yet have been
+  // fetched.
   // TODO(crbug.com/481654422): Remove the unknown fallback once contextual
   // capabilities are fully rolled out.
-  if (base::FeatureList::IsEnabled(
-          switches::kReadContextualAccountCapabilities) &&
-      GetCapabilityByName(kCanContextuallyUseModelExecutionFeaturesName) !=
-          signin::Tribool::kUnknown) {
+  if (GetCapabilityByName(kCanContextuallyUseModelExecutionFeaturesName) !=
+      signin::Tribool::kUnknown) {
     return GetCapabilityByName(kCanContextuallyUseModelExecutionFeaturesName);
   }
 #endif
@@ -214,12 +251,6 @@ AccountCapabilities::is_subject_to_account_level_enterprise_policies() const {
       kIsSubjectToAccountLevelEnterprisePoliciesCapabilityName);
 }
 
-signin::Tribool AccountCapabilities::
-    is_subject_to_chrome_privacy_sandbox_restricted_measurement_notice() const {
-  return GetCapabilityByName(
-      kIsSubjectToChromePrivacySandboxRestrictedMeasurementNotice);
-}
-
 signin::Tribool AccountCapabilities::is_subject_to_enterprise_features() const {
   return GetCapabilityByName(kIsSubjectToEnterprisePoliciesCapabilityName);
 }
@@ -228,14 +259,68 @@ signin::Tribool AccountCapabilities::is_subject_to_parental_controls() const {
   return GetCapabilityByName(kIsSubjectToParentalControlsCapabilityName);
 }
 
+signin::Tribool
+AccountCapabilities::is_subject_to_parental_controls_via_bundle() const {
+  return GetCapabilityByName(
+      kIsSubjectToParentalControlsViaBundleCapabilityName);
+}
+
+signin::Tribool AccountCapabilities::is_subject_to_universal_opt_out() const {
+  return GetCapabilityByName(kIsSubjectToUniversalOptOutCapabilityName);
+}
+
+#if BUILDFLAG(IS_IOS)
+signin::Tribool AccountCapabilities::must_fetch_apple_age_range_in_chrome()
+    const {
+  return GetCapabilityByName(kMustFetchAppleAgeRangeInChromeCapabilityName);
+}
+#endif
+
+signin::Tribool AccountCapabilities::
+    must_show_equally_weighted_buttons_for_private_passes_in_chrome_autofill()
+        const {
+  return GetCapabilityByName(
+      kMustShowEquallyWeightedButtonsForPrivatePassesInChromeAutofillCapabilityName);
+}
+
+#if BUILDFLAG(IS_IOS)
+signin::Tribool AccountCapabilities::must_skip_apple_age_range_in_chrome()
+    const {
+  return GetCapabilityByName(kMustSkipAppleAgeRangeInChromeCapabilityName);
+}
+#endif
+
+signin::Tribool
+AccountCapabilities::should_be_addressed_in_feminine_grammatical_gender()
+    const {
+  return GetCapabilityByName(kShouldBeAddressedInFeminineGrammaticalGender);
+}
+
+signin::Tribool
+AccountCapabilities::should_be_addressed_in_masculine_grammatical_gender()
+    const {
+  return GetCapabilityByName(kShouldBeAddressedInMasculineGrammaticalGender);
+}
+
+signin::Tribool
+AccountCapabilities::should_be_addressed_in_neuter_grammatical_gender() const {
+  return GetCapabilityByName(kShouldBeAddressedInNeuterGrammaticalGender);
+}
+
+signin::Tribool
+AccountCapabilities::supports_wallet_private_passes_in_autofill() const {
+  return GetCapabilityByName(
+      kSupportsWalletPrivatePassesInAutofillCapabilityName);
+}
+
 // keep-sorted end
 
 bool AccountCapabilities::UpdateWith(const AccountCapabilities& other) {
   bool modified = false;
 
   for (std::string_view name : GetSupportedAccountCapabilityNames()) {
-    signin::Tribool other_capability = other.GetCapabilityByName(name);
-    signin::Tribool current_capability = GetCapabilityByName(name);
+    signin::Tribool other_capability = other.GetFetchedCapabilityByName(name);
+    signin::Tribool current_capability = GetFetchedCapabilityByName(name);
     if (other_capability != signin::Tribool::kUnknown &&
         other_capability != current_capability) {
       capabilities_map_[std::string(name)] =
@@ -244,16 +329,35 @@ bool AccountCapabilities::UpdateWith(const AccountCapabilities& other) {
     }
   }
 
+  for (const auto& [name, value] : other.capabilities_overrides_) {
+    auto iterator = capabilities_overrides_.find(name);
+    if (iterator == capabilities_overrides_.end() ||
+        iterator->second != value) {
+      capabilities_overrides_[name] = value;
+      modified = true;
+    }
+  }
+
   return modified;
+}
+
+void AccountCapabilities::SetCapabilityOverride(
+    std::string_view name,
+    std::optional<signin::Tribool> value) {
+  if (value.has_value()) {
+    capabilities_overrides_[std::string(name)] = *value;
+  } else {
+    capabilities_overrides_.erase(std::string(name));
+  }
 }
 
 bool AccountCapabilities::operator==(const AccountCapabilities& other) const {
   for (std::string_view name : GetSupportedAccountCapabilityNames()) {
-    if (GetCapabilityByName(name) != other.GetCapabilityByName(name)) {
+    if (GetFetchedCapabilityByName(name) != other.GetFetchedCapabilityByName(name)) {
       return false;
     }
   }
-  return true;
+  return capabilities_overrides_ == other.capabilities_overrides_;
 }
 
 #if BUILDFLAG(IS_ANDROID)

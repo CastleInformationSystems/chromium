@@ -18,8 +18,11 @@
 #include "build/buildflag.h"
 #include "components/signin/internal/identity_manager/oauth_multilogin_token_request.h"
 #include "components/signin/internal/identity_manager/profile_oauth2_token_service_observer.h"
+#include "components/signin/public/base/binding_key_registration_token_result.h"
 #include "components/signin/public/base/signin_buildflags.h"
 #include "components/signin/public/base/signin_metrics.h"
+#include "components/signin/public/identity_manager/token_binding_info.h"
+#include "crypto/sign.h"
 #include "google_apis/gaia/core_account_id.h"
 #include "google_apis/gaia/google_service_auth_error.h"
 #include "google_apis/gaia/oauth2_access_token_manager.h"
@@ -33,10 +36,10 @@ namespace signin {
 class IdentityManager;
 }
 
-struct AccountInfo;
-class PrefService;
-class PrefRegistrySimple;
+class AccountInfo;
 class OAuth2AccessTokenConsumer;
+class PrefRegistrySimple;
+class PrefService;
 class ProfileOAuth2TokenServiceDelegate;
 
 // ProfileOAuth2TokenService retrieves OAuth2 access tokens for a given set of
@@ -179,11 +182,13 @@ class ProfileOAuth2TokenService : public OAuth2AccessTokenManager::Delegate,
                              const std::string& access_token);
 
   // Removes token from cache (if it is cached) and calls
-  // InvalidateTokenForMultilogin method of the delegate. This should be done if
-  // the token was received from this class, but was not accepted by the server
-  // (e.g., the server returned 401 Unauthorized).
-  virtual void InvalidateTokenForMultilogin(const CoreAccountId& failed_account,
-                                            const std::string& token);
+  // `InvalidateTokenForMultilogin()` method of the delegate with `error`. This
+  // should be done if the token was received from this class, but was not
+  // accepted by the server (e.g., the server returned 401 Unauthorized).
+  virtual void InvalidateTokenForMultilogin(
+      const CoreAccountId& failed_account,
+      const std::string& token,
+      const GoogleServiceAuthError& error);
 
   // If set, this callback will be invoked when a new refresh token is
   // available. Contains diagnostic information about the source of the update
@@ -216,7 +221,7 @@ class ProfileOAuth2TokenService : public OAuth2AccessTokenManager::Delegate,
       const std::string& refresh_token,
       signin_metrics::SourceForRefreshTokenOperation source =
           signin_metrics::SourceForRefreshTokenOperation::kUnknown,
-      const std::vector<uint8_t>& wrapped_binding_key = std::vector<uint8_t>());
+      const signin::TokenBindingInfo& token_binding_info = {});
 
   void RevokeCredentials(
       const CoreAccountId& account_id,
@@ -286,12 +291,29 @@ class ProfileOAuth2TokenService : public OAuth2AccessTokenManager::Delegate,
                                  const GoogleServiceAuthError& error);
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
+  // Asynchronously generates a registration token for binding a refresh token
+  // to a shared binding key.
+  // `supported_algorithms` is a list of acceptable signature algorithms. This
+  // parameter may be ignored if an existing binding key is reused instead of
+  // generating a new one.
+  // Returns false if the generation cannot be started. In that case, `callback`
+  // will not be invoked.
+  bool GenerateBindingKeyRegistrationToken(
+      base::span<const crypto::sign::SignatureKind> supported_algorithms,
+      std::string_view auth_code,
+      base::OnceCallback<void(
+          std::optional<signin::BindingKeyRegistrationTokenResult>)> callback);
+
   // Returns the wrapped binding key of a refresh token associated with
   // `account_id`, if any.
   // Returns a non-empty vector iff (a) a refresh token exists for `account_id`,
   // and (b) the refresh token is bound to a device.
   std::vector<uint8_t> GetWrappedBindingKey(
       const CoreAccountId& account_id) const;
+
+  // Returns true if a refresh token exists for `account_id` and it is bound to
+  // an mTLS certificate.
+  bool IsRefreshTokenBoundToMtls(const CoreAccountId& account_id) const;
 
   // Returns whether all bound refresh tokens share the same binding key.
   //

@@ -53,8 +53,10 @@ class ASH_EXPORT EventRewriterControllerImpl : public EventRewriterController,
   void CaptureAllKeysForSpokenFeedback(bool capture) override;
   void SetSendMouseEvents(bool value) override;
   void ProcessPendingSpokenFeedbackEvent(unsigned int id,
-                                         bool propagate) override;
-  void SetSpokenFeedbackMv3KeyHandlingEnabled(bool enabled) override;
+                                         bool propagate,
+                                         int64_t session_id) override;
+  void SetSpokenFeedbackMv3KeyHandlingEnabled(bool enabled,
+                                              int64_t session_id) override;
 
   // aura::EnvObserver:
   void OnHostInitialized(aura::WindowTreeHost* host) override;
@@ -77,9 +79,6 @@ class ASH_EXPORT EventRewriterControllerImpl : public EventRewriterController,
   }
 
  private:
-  // The |EventRewriter|s managed by this controller.
-  std::vector<std::unique_ptr<ui::EventRewriter>> rewriters_;
-
   // Owned by |rewriters_|.
   raw_ptr<AccessibilityEventRewriter> accessibility_event_rewriter_ = nullptr;
   raw_ptr<DisableTouchpadEventRewriter> disable_touchpad_event_rewriter_ =
@@ -93,6 +92,9 @@ class ASH_EXPORT EventRewriterControllerImpl : public EventRewriterController,
   raw_ptr<ui::EventRewriterAsh> event_rewriter_ash_ = nullptr;
   raw_ptr<ui::EventRewriterAsh::Delegate> event_rewriter_ash_delegate_ =
       nullptr;
+
+  // The |EventRewriter|s managed by this controller.
+  std::vector<std::unique_ptr<ui::EventRewriter>> rewriters_;
 };
 
 }  // namespace ash

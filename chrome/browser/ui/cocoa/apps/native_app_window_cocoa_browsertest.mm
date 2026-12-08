@@ -21,6 +21,7 @@
 #include "chrome/browser/web_applications/extensions/launch.h"
 #include "chrome/common/chrome_switches.h"
 #include "components/services/app_service/public/cpp/app_launch_params.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/test_utils.h"
@@ -31,10 +32,11 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #import "testing/gtest_mac.h"
 #include "ui/base/cocoa/nswindow_test_util.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #import "ui/base/test/scoped_fake_nswindow_focus.h"
 #include "ui/base/test/scoped_fake_nswindow_fullscreen.h"
 #import "ui/base/test/windowed_nsnotification_observer.h"
-#include "ui/views/widget/widget_interactive_uitest_utils.h"
+#include "ui/views/test/views_test_utils.h"
 
 using extensions::AppWindow;
 using extensions::PlatformAppBrowserTest;
@@ -67,9 +69,10 @@ class NativeAppWindowCocoaBrowserTest : public PlatformAppBrowserTest {
       content::CreateAndLoadWebContentsObserver app_loaded_observer;
       web_app::LaunchExtensionOrWebApp(
           profile(),
-          apps::AppLaunchParams(
-              app->id(), apps::LaunchContainer::kLaunchContainerNone,
-              WindowOpenDisposition::NEW_WINDOW, apps::LaunchSource::kFromTest),
+          apps::AppLaunchParams(app->id(),
+                                apps::LaunchContainer::kLaunchContainerNone,
+                                ui::mojom::WindowOpenDisposition::kNewWindow,
+                                apps::LaunchSource::kFromTest),
           base::DoNothing());
       app_loaded_observer.Wait();
     }
@@ -373,7 +376,10 @@ IN_PROC_BROWSER_TEST_F(NativeAppWindowCocoaBrowserTest, MaximizeConstrained) {
 }
 
 // Test Minimize, Maximize, Restore combinations with their native equivalents.
-IN_PROC_BROWSER_TEST_F(NativeAppWindowCocoaBrowserTest, MinimizeMaximize) {
+// TODO(crbug.com/544159510): Flaky on macOS; the minimize can take longer than
+// the PropertyWaiter's default 1s timeout. Re-enable once fixed.
+IN_PROC_BROWSER_TEST_F(NativeAppWindowCocoaBrowserTest,
+                       DISABLED_MinimizeMaximize) {
   SetUpAppWithWindows(1);
   AppWindow* app_window = GetFirstAppWindow();
   extensions::NativeAppWindow* window = app_window->GetBaseWindow();
@@ -522,7 +528,7 @@ IN_PROC_BROWSER_TEST_F(NativeAppWindowCocoaBrowserTest, Frameless) {
   // Windows created with NSWindowStyleMaskBorderless by default don't have
   // shadow, but packaged apps should always have one. This specific check is
   // disabled because shadows are disabled on the bots - see
-  // https://crbug.com/899286. EXPECT_TRUE([ns_window hasShadow]);
+  // https://crbug.com/41422882. EXPECT_TRUE([ns_window hasShadow]);
 
   // Since the window has no constraints, it should have all of the following
   // style mask bits.
@@ -543,7 +549,7 @@ void TestControls(AppWindow* app_window) {
   // The window is resizable.
   EXPECT_TRUE([ns_window styleMask] & NSWindowStyleMaskResizable);
 
-  // Due to this bug: http://crbug.com/362039, which manifests on the Cocoa
+  // Due to this bug: http://crbug.com/41100603, which manifests on the Cocoa
   // implementation but not the views one, frameless windows should have
   // fullscreen controls disabled.
   BOOL can_fullscreen =
@@ -626,7 +632,7 @@ NSBitmapImageRep* ScreenshotNSWindow(NSWindow* window) {
 }  // namespace
 
 // Test that the colored frames have the correct color when active and inactive.
-// Disabled; https://crbug.com/1322741.
+// Disabled; https://crbug.com/40838186.
 IN_PROC_BROWSER_TEST_F(NativeAppWindowCocoaBrowserTest, DISABLED_FrameColor) {
   EXPECT_EQ(NSApp.activationPolicy, NSApplicationActivationPolicyAccessory);
 

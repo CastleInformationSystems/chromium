@@ -7,11 +7,16 @@
 #import <Foundation/Foundation.h>
 #import <stdint.h>
 
+#import <memory>
+#import <utility>
+
 #import "base/functional/bind.h"
 #import "base/functional/callback.h"
 #import "base/strings/sys_string_conversions.h"
+#import "base/supports_user_data.h"
 #import "components/sessions/core/session_id.h"
 #import "ios/web/js_messaging/web_frames_manager_impl.h"
+#import "ios/web/public/browser_state.h"
 #import "ios/web/public/download/crw_web_view_download.h"
 #import "ios/web/public/js_messaging/web_frame.h"
 #import "ios/web/public/navigation/web_state_policy_decider.h"
@@ -19,8 +24,36 @@
 #import "ios/web/session/session_certificate_policy_cache_impl.h"
 #import "ios/web/web_state/policy_decision_state_tracker.h"
 #import "ios/web/web_state/ui/crw_content_view.h"
+#import "net/http/http_util.h"
 
 namespace web {
+
+namespace {
+
+// Attached as user data to the BrowserState passed to
+// FakeWebState::SetBrowserState(). Runs `on_destroyed` when destroyed, which
+// happens either when the BrowserState is destroyed or when the FakeWebState
+// stops tracking it. This allows the FakeWebState to reset its pointer to the
+// BrowserState before the latter is freed, preventing it from dangling.
+class BrowserStateDestructionObserver : public base::SupportsUserData::Data {
+ public:
+  explicit BrowserStateDestructionObserver(base::OnceClosure on_destroyed)
+      : on_destroyed_(std::move(on_destroyed)) {}
+
+  BrowserStateDestructionObserver(const BrowserStateDestructionObserver&) =
+      delete;
+  BrowserStateDestructionObserver& operator=(
+      const BrowserStateDestructionObserver&) = delete;
+
+  ~BrowserStateDestructionObserver() override {
+    std::move(on_destroyed_).Run();
+  }
+
+ private:
+  base::OnceClosure on_destroyed_;
+};
+
+}  // namespace
 
 void FakeWebState::AddObserver(WebStateObserver* observer) {
   observers_.AddObserver(observer);
@@ -54,6 +87,7 @@ FakeWebState::~FakeWebState() {
     observer.ResetWebState();
   }
   ClearAllUserData();
+  DetachFromBrowserState();
 }
 
 void FakeWebState::SerializeToProto(proto::WebStateStorage& storage) const {}
@@ -269,7 +303,31 @@ void FakeWebState::SetLastActiveTime(base::Time time) {
 }
 
 void FakeWebState::SetBrowserState(BrowserState* browser_state) {
+  if (browser_state_ == browser_state) {
+    return;
+  }
+
+  DetachFromBrowserState();
   browser_state_ = browser_state;
+  if (browser_state_) {
+    // Use `this` as the key, so that several FakeWebStates can track the
+    // destruction of the same BrowserState.
+    browser_state_->SetUserData(
+        this, std::make_unique<BrowserStateDestructionObserver>(
+                  base::BindOnce(&FakeWebState::OnBrowserStateDestroyed,
+                                 weak_factory_.GetWeakPtr())));
+  }
+}
+
+void FakeWebState::DetachFromBrowserState() {
+  if (BrowserState* browser_state = browser_state_.get()) {
+    browser_state_ = nullptr;
+    browser_state->RemoveUserData(this);
+  }
+}
+
+void FakeWebState::OnBrowserStateDestroyed() {
+  browser_state_ = nullptr;
 }
 
 void FakeWebState::SetIsRealized(bool value) {
@@ -489,6 +547,21 @@ CRWWebViewProxyType FakeWebState::GetWebViewProxy() const {
   return web_view_proxy_;
 }
 
+std::optional<std::string> FakeWebState::GetUserAgentOverride() const {
+  return user_agent_override_;
+}
+
+void FakeWebState::SetUserAgentOverride(
+    std::optional<std::string> ua_override) {
+  if (ua_override && !net::HttpUtil::IsValidHeaderValue(*ua_override)) {
+    return;
+  }
+  if (ua_override && ua_override->empty()) {
+    ua_override = std::nullopt;
+  }
+  user_agent_override_ = std::move(ua_override);
+}
+
 void FakeWebState::AddPolicyDecider(WebStatePolicyDecider* decider) {
   policy_deciders_.AddObserver(decider);
 }
@@ -517,8 +590,8 @@ void FakeWebState::TakeSnapshot(const CGRect rect, SnapshotCallback callback) {
   std::move(callback).Run([[UIImage alloc] init]);
 }
 
-void FakeWebState::CreateFullPagePdf(
-    base::OnceCallback<void(NSData*)> callback) {
+void FakeWebState::CreatePdf(const CreatePdfParams& params,
+                             base::OnceCallback<void(NSData*)> callback) {
   std::move(callback).Run([[NSData alloc] init]);
 }
 
@@ -602,6 +675,14 @@ id<CRWFindInteraction> FakeWebState::GetFindInteraction()
 
 id FakeWebState::GetActivityItem() API_AVAILABLE(ios(16.4)) {
   return nil;
+}
+
+bool FakeWebState::IsCustomOpenPanelSupported() const {
+  return supports_custom_open_panel_;
+}
+
+void FakeWebState::SetCustomOpenPanelSupported(bool supports) {
+  supports_custom_open_panel_ = supports;
 }
 
 UIColor* FakeWebState::GetThemeColor() {

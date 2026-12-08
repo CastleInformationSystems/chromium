@@ -302,35 +302,38 @@ TEST_F(PageTimingMetricsSenderTest, SendPageRenderData) {
                           PageTimingMetadataRecorder::MonotonicTiming());
   validator_.ExpectPageLoadTiming(timing);
 
-  metrics_sender_->DidObserveLayoutShift(0.5, false);
-  metrics_sender_->DidObserveLayoutShift(0.5, false);
-  metrics_sender_->DidObserveLayoutShift(0.5, true);
+  metrics_sender_->DidObserveLayoutShift(
+      0.5, false, /*performance_timeline_navigation_id=*/1);
+  metrics_sender_->DidObserveLayoutShift(
+      0.5, false, /*performance_timeline_navigation_id=*/1);
+  metrics_sender_->DidObserveLayoutShift(
+      0.5, true, /*performance_timeline_navigation_id=*/1);
 
   mojom::FrameRenderDataUpdate render_data;
   render_data.new_layout_shifts.emplace_back(
-      mojom::LayoutShift::New(base::TimeTicks::Now(), 0.5, false));
+      mojom::LayoutShift::New(base::TimeTicks::Now(), 0.5, false, 1u));
   render_data.new_layout_shifts.emplace_back(
-      mojom::LayoutShift::New(base::TimeTicks::Now(), 0.5, false));
+      mojom::LayoutShift::New(base::TimeTicks::Now(), 0.5, false, 1u));
   render_data.new_layout_shifts.emplace_back(
-      mojom::LayoutShift::New(base::TimeTicks::Now(), 0.5, true));
+      mojom::LayoutShift::New(base::TimeTicks::Now(), 0.5, true, 1u));
   validator_.UpdateExpectFrameRenderDataUpdate(render_data);
 
   metrics_sender_->mock_timer()->Fire();
   validator_.VerifyExpectedRenderData();
 }
 
-TEST_F(PageTimingMetricsSenderTest, SendMainFrameIntersectionRect) {
+TEST_F(PageTimingMetricsSenderTest, SendMainFrameRect) {
   mojom::PageLoadTiming timing;
   InitPageLoadTimingForTest(&timing);
   metrics_sender_->Update(timing.Clone(),
                           PageTimingMetadataRecorder::MonotonicTiming());
   validator_.ExpectPageLoadTiming(timing);
 
-  metrics_sender_->OnMainFrameIntersectionChanged(gfx::Rect(0, 0, 1, 1));
-  validator_.UpdateExpectedMainFrameIntersectionRect(gfx::Rect(0, 0, 1, 1));
+  metrics_sender_->OnMainFrameRectangleChanged(gfx::Rect(0, 0, 1, 1));
+  validator_.UpdateExpectedMainFrameRect(gfx::Rect(0, 0, 1, 1));
 
   metrics_sender_->mock_timer()->Fire();
-  validator_.VerifyExpectedMainFrameIntersectionRect();
+  validator_.VerifyExpectedMainFrameRect();
 }
 
 TEST_F(PageTimingMetricsSenderTest, SendMainFrameViewportRect) {
@@ -368,16 +371,20 @@ TEST_F(PageTimingMetricsSenderTest, SendInteractions) {
   // max_event_queued and max_event_commit_finish is irrelevant to this test.
   metrics_sender_->DidObserveUserInteraction(
       interaction_start_1, base::TimeTicks(), base::TimeTicks(),
-      interaction_end_1, 0);
-  validator_.UpdateExpectedInteractionTiming(interaction_duration_1, 0,
-                                             interaction_start_1);
+      base::TimeTicks(), interaction_end_1, /*interaction_offset=*/0,
+      /*performance_timeline_navigation_id=*/1);
+  validator_.UpdateExpectedInteractionTiming(
+      interaction_duration_1, /*interaction_offset=*/0, interaction_start_1,
+      base::TimeTicks(), /*performance_timeline_navigation_id=*/1);
 
   // max_event_queued and max_event_commit_finish is irrelevant to this test.
   metrics_sender_->DidObserveUserInteraction(
       interaction_start_2, base::TimeTicks(), base::TimeTicks(),
-      interaction_end_2, 1);
-  validator_.UpdateExpectedInteractionTiming(interaction_duration_2, 1,
-                                             interaction_start_2);
+      base::TimeTicks(), interaction_end_2, /*interaction_offset=*/1,
+      /*performance_timeline_navigation_id=*/1);
+  validator_.UpdateExpectedInteractionTiming(
+      interaction_duration_2, /*interaction_offset=*/1, interaction_start_2,
+      base::TimeTicks(), /*performance_timeline_navigation_id=*/1);
 
   // Fire the timer to trigger sending of features via an SendTiming call.
   metrics_sender_->mock_timer()->Fire();
@@ -396,6 +403,47 @@ TEST_F(PageTimingMetricsSenderTest, FirstContentfulPaintForcesSend) {
   EXPECT_EQ(metrics_sender_->mock_timer()->GetCurrentDelay(),
             base::Milliseconds(0));
   metrics_sender_->mock_timer()->Fire();
+}
+
+TEST_F(PageTimingMetricsSenderTest, LocalFontCacheSubresourceForcesUrgentSend) {
+  // First send regular timing so have_sent_ipc_ is true (normal buffer delay).
+  mojom::PageLoadTiming timing;
+  InitPageLoadTimingForTest(&timing);
+  timing.navigation_start = base::Time::FromSecondsSinceUnixEpoch(10);
+  validator_.ExpectPageLoadTiming(timing);
+  metrics_sender_->Update(timing.Clone(),
+                          PageTimingMetadataRecorder::MonotonicTiming());
+  metrics_sender_->mock_timer()->Fire();
+
+  // Normal subresource load uses standard buffering delay (> 0ms).
+  blink::SubresourceLoadMetrics subresource_metrics;
+  subresource_metrics.number_of_subresources_loaded = 1;
+  validator_.UpdateExpectedSubresourceLoadMetrics(subresource_metrics);
+  metrics_sender_->DidObserveSubresourceLoad(subresource_metrics);
+  EXPECT_GT(metrics_sender_->mock_timer()->GetCurrentDelay(),
+            base::Milliseconds(0));
+
+  // Local font cache load forces urgent send (0ms delay).
+  subresource_metrics.number_of_subresource_loads_from_local_font_cache = 1;
+  validator_.ExpectPageLoadTiming(timing);
+  validator_.UpdateExpectedSubresourceLoadMetrics(subresource_metrics);
+  metrics_sender_->DidObserveSubresourceLoad(subresource_metrics);
+  EXPECT_EQ(metrics_sender_->mock_timer()->GetCurrentDelay(),
+            base::Milliseconds(0));
+  metrics_sender_->mock_timer()->Fire();
+  validator_.VerifyExpectedSubresourceLoadMetrics();
+
+  // Subsequent normal subresource load returns to standard buffering delay
+  // (> 0ms) because number_of_subresource_loads_from_local_font_cache did not
+  // increase.
+  subresource_metrics.number_of_subresources_loaded = 2;
+  validator_.ExpectPageLoadTiming(timing);
+  validator_.UpdateExpectedSubresourceLoadMetrics(subresource_metrics);
+  metrics_sender_->DidObserveSubresourceLoad(subresource_metrics);
+  EXPECT_GT(metrics_sender_->mock_timer()->GetCurrentDelay(),
+            base::Milliseconds(0));
+  metrics_sender_->mock_timer()->Fire();
+  validator_.VerifyExpectedSubresourceLoadMetrics();
 }
 
 }  // namespace page_load_metrics

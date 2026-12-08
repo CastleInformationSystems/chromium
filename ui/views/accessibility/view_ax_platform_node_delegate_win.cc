@@ -4,34 +4,34 @@
 
 #include "ui/views/accessibility/view_ax_platform_node_delegate_win.h"
 
-#include <oleacc.h>
-
 #include <memory>
-#include <set>
-#include <vector>
 
-#include "base/memory/singleton.h"
 #include "base/notimplemented.h"
-#include "base/strings/utf_string_conversions.h"
-#include "base/win/windows_version.h"
-#include "third_party/iaccessible2/ia2_api_all.h"
 #include "ui/accessibility/accessibility_features.h"
 #include "ui/accessibility/ax_node_data.h"
-#include "ui/accessibility/ax_text_utils.h"
-#include "ui/accessibility/platform/ax_fragment_root_win.h"
-#include "ui/accessibility/platform/ax_platform_node_win.h"
 #include "ui/aura/window.h"
 #include "ui/aura/window_tree_host.h"
-#include "ui/base/win/atl_module.h"
 #include "ui/display/win/screen_win.h"
 #include "ui/views/accessibility/atomic_view_ax_tree_manager.h"
 #include "ui/views/accessibility/views_utilities_aura.h"
-#include "ui/views/controls/button/button.h"
 #include "ui/views/view.h"
+#include "ui/views/widget/desktop_aura/desktop_window_tree_host_win.h"
 #include "ui/views/widget/widget.h"
+#include "ui/views/win/hwnd_message_handler_delegate.h"
 #include "ui/views/win/hwnd_util.h"
 
 namespace views {
+
+namespace {
+
+bool IsDesktopHWNDContentWidget(const Widget& widget) {
+  aura::Window* window = widget.GetNativeView();
+  HWND hwnd = HWNDForNativeView(window);
+  return hwnd &&
+         DesktopWindowTreeHostWin::GetContentWindowForHWND(hwnd) == window;
+}
+
+}  // namespace
 
 // static
 std::unique_ptr<ViewAccessibility>
@@ -70,26 +70,16 @@ gfx::NativeViewAccessible ViewAXPlatformNodeDelegateWin::GetParent() const {
   while (ancestor_window) {
     Widget* ancestor_widget = Widget::GetWidgetForNativeView(ancestor_window);
     if (ancestor_widget && ancestor_widget->GetRootView()) {
+      if (IsInHiddenWidget()) {
+        return nullptr;
+      }
       return ancestor_widget->GetRootView()->GetNativeViewAccessible();
     }
     ancestor_window = GetWindowParentIncludingTransient(ancestor_window);
   }
 
   // Return the IAccessible for this RootView's HWND.
-  HWND hwnd = HWNDForView(view());
-  if (!hwnd) {
-    return nullptr;
-  }
-
-  // Hold a reference to the parent in this instance to ensure that it lives
-  // long enough for the caller to take its own reference, if needed. Always
-  // fetch fresh to avoid needing to handle reparenting.
-  if (FAILED(::AccessibleObjectFromWindow(hwnd, OBJID_WINDOW,
-                                          IID_PPV_ARGS(&parent_)))) {
-    parent_.Reset();
-  }
-
-  return parent_.Get();
+  return HWNDNativeViewAccessibleForView(view());
 }
 
 gfx::AcceleratedWidget
@@ -151,6 +141,30 @@ gfx::Point ViewAXPlatformNodeDelegateWin::ScreenToDIPPoint(
   // coordinates adjusted for multiple displays of different resolutions.
   return ToRoundedPoint(display::win::GetScreenWin()->ScreenToDIPPoint(
       gfx::PointF(screen_point)));
+}
+
+bool ViewAXPlatformNodeDelegateWin::ShouldIncludeChildWidget(
+    const Widget& child_widget) const {
+  // Preserve native children sharing another widget's HWND.
+  if (!IsDesktopHWNDContentWidget(child_widget)) {
+    return true;
+  }
+
+  // Preserve the existing hierarchy for desktop popups parented to native
+  // child widgets. Desktop parents fall through to the accessible-parent
+  // comparison below.
+  if (const Widget* parent = child_widget.parent();
+      parent && !IsDesktopHWNDContentWidget(*parent)) {
+    return true;
+  }
+
+  // Ownership enumeration is transitive. Include this desktop widget only
+  // under its host-provided accessible parent.
+  HWNDMessageHandlerDelegate* const host =
+      static_cast<DesktopWindowTreeHostWin*>(
+          child_widget.GetNativeView()->GetHost());
+  return host->GetParentNativeViewAccessible() ==
+         view()->GetNativeViewAccessible();
 }
 
 }  // namespace views

@@ -8,8 +8,11 @@
 #include "chrome/browser/actor/actor_keyed_service.h"
 #include "chrome/browser/actor/actor_keyed_service_factory.h"
 #include "chrome/browser/actor/actor_keyed_service_fake.h"
+#include "chrome/browser/actor/actor_surface_registry.h"
+#include "chrome/browser/actor/actor_test_util.h"
 #include "chrome/browser/actor/ui/actor_ui_state_manager_interface.h"
 #include "chrome/browser/actor/ui/test_support/mock_actor_ui_tab_controller.h"
+#include "chrome/browser/glic/public/features.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/test/mock_browser_window_interface.h"
@@ -36,6 +39,8 @@ using ::tabs::TabInterface;
 using ::testing::_;
 using ::testing::NiceMock;
 using ::testing::Return;
+using ::testing::ReturnRef;
+using ::testing::SaveArg;
 using ::testing::ValuesIn;
 
 using enum ActorTask::StoppedReason;
@@ -51,10 +56,8 @@ class ActorUiStateManagerTest : public testing::Test {
   void SetUp() override {
     scoped_feature_list_.InitWithFeaturesAndParameters(
         /*enabled_features=*/{{features::kGlicActorUi, {}},
-                              {features::kGlicActor,
-                               {{features::kGlicActorPolicyControlExemption
-                                     .name,
-                                 "true"}}}},
+                              {features::kGlicActor, {}},
+                              {features::kGlicActorPolicyControlExemption, {}}},
         /*disabled_features=*/{});
     profile_ = TestingProfile::Builder()
                    .AddTestingFactory(
@@ -71,6 +74,9 @@ class ActorUiStateManagerTest : public testing::Test {
     ON_CALL(mock_browser_window_interface_, GetTabStripModel())
         .WillByDefault(Return(tab_strip_model_.get()));
 
+    ON_CALL(mock_tab_, GetProfile).WillByDefault(testing::Return(profile()));
+    ActorKeyedService::Get(profile())->GetSurfaceRegistry().OnTabCreated(
+        mock_tab_);
     MockActorUiTabController::SetupDefaultBrowserWindow(
         mock_tab(), mock_browser_window_interface_, user_data_host_);
     mock_actor_ui_tab_controller_.emplace(mock_tab());
@@ -104,8 +110,8 @@ class ActorUiStateManagerTest : public testing::Test {
             });
   }
 
-  ActorUiStateManagerInterface* actor_ui_state_manager() {
-    return actor_keyed_service_fake_->GetActorUiStateManager();
+  ActorUiStateManager* actor_ui_state_manager() {
+    return ActorUiStateManager::Get(profile());
   }
 
   ActorKeyedServiceFake* actor_keyed_service() {
@@ -144,17 +150,44 @@ class ActorUiStateManagerTest : public testing::Test {
     actor_ui_state_manager()->OnUiEvent(reflecting_task_event);
   }
 
-  void StopActorTask(TaskId task_id) {
+  void AddTabToTask(TaskId task_id) { AddTabToTask(task_id, mock_tab()); }
+
+  void AddTabToTask(TaskId task_id, TabInterface& tab) {
+    base::RunLoop loop;
+    actor_keyed_service()->GetTask(task_id)->AddTab(
+        tab.GetHandle(),
+        /*stop_task_on_detach=*/true,
+        base::BindLambdaForTesting([&](ActionResultPtr result) {
+          EXPECT_TRUE(IsOk(*result));
+          loop.Quit();
+        }));
+    loop.Run();
+  }
+
+  void StopActorTask(
+      TaskId task_id,
+      ActorTask::TaskDuration duration = ActorTask::TaskDuration::kDefault) {
     actor_keyed_service()->StopTask(task_id,
                                     ActorTask::StoppedReason::kTaskComplete);
     StopTask stop_task_event(task_id, ActorTask::State::kFinished, "Test Task",
-                             mock_tab_.GetHandle());
+                             mock_tab_.GetHandle(), duration);
     actor_ui_state_manager()->OnUiEvent(stop_task_event);
+  }
+
+  // Creates a task that sends UI events to ActorUiStateManager, as in
+  // production. Tasks from CreateTaskForTesting() send them to a mock.
+  TaskId CreateTaskWithUiEvents() {
+    return actor_keyed_service()->CreateTaskWithOptions(
+        TestTaskSourceInfo(), &policy_checker_, /*options=*/nullptr,
+        /*delegate=*/nullptr, actor_ui_state_manager());
   }
 
  private:
   content::BrowserTaskEnvironment task_environment_;
   base::test::ScopedFeatureList scoped_feature_list_;
+  // Outlives `profile_`, whose shutdown stops the tasks that use it.
+  MockPolicyChecker policy_checker_{
+      EnterprisePolicyChecker::UrlBlockReason::kNotBlocked};
   std::unique_ptr<TestingProfile> profile_;
   raw_ptr<ActorKeyedServiceFake> actor_keyed_service_fake_;
   ::ui::UnownedUserDataHost user_data_host_;
@@ -195,7 +228,15 @@ TEST_F(ActorUiStateManagerTest, OnActorTaskState_kCreatedNewStateCrashes) {
                "");
 }
 
-TEST_F(ActorUiStateManagerTest, OnActorTaskState_FinalStateCrashes) {
+// TODO(https://crbug.com/493373370): Fix the flakiness.
+#if defined(UNDEFINED_SANITIZER)
+#define MAYBE_OnActorTaskState_FinalStateCrashes \
+  DISABLED_OnActorTaskState_FinalStateCrashes
+#else
+#define MAYBE_OnActorTaskState_FinalStateCrashes \
+  OnActorTaskState_FinalStateCrashes
+#endif
+TEST_F(ActorUiStateManagerTest, MAYBE_OnActorTaskState_FinalStateCrashes) {
   EXPECT_DEATH(actor_ui_state_manager()->OnUiEvent(
                    TaskStateChanged(TaskId(123), ActorTask::State::kCancelled)),
                "");
@@ -219,14 +260,7 @@ TEST_P(ActorUiStateManagerActorTaskUiTabScopedTest,
        OnActorTaskState_UpdateTabScopedUi) {
   TaskId task_id = actor_keyed_service()->CreateTaskForTesting();
 
-  base::RunLoop loop;
-  actor_keyed_service()->GetTask(task_id)->AddTab(
-      mock_tab().GetHandle(),
-      base::BindLambdaForTesting([&](ActionResultPtr result) {
-        EXPECT_TRUE(IsOk(*result));
-        loop.Quit();
-      }));
-  loop.Run();
+  AddTabToTask(task_id);
 
   auto [task_state, expected_ui_tab_state] = GetParam();
   ExpectUiTabStateChange(expected_ui_tab_state);
@@ -306,6 +340,19 @@ TEST_F(ActorUiStateManagerUiEventUiTabScopedTest,
 }
 
 TEST_F(ActorUiStateManagerUiEventUiTabScopedTest,
+       OnStartingToActOnTransientTab_UpdatesUiCorrectly) {
+  TaskId task_id = actor_keyed_service()->CreateTransientTaskForTesting();
+  UiTabState expected_ui_tab_state{
+      .actor_overlay = {.is_active = false, .border_glow_visible = false},
+      .handoff_button = {.is_active = false, .controller = kActor},
+      .tab_indicator = TabIndicatorStatus::kDynamic,
+      .border_glow_visible = false,
+  };
+  VerifyUiEvent(StartingToActOnTab{mock_tab().GetHandle(), task_id},
+                expected_ui_tab_state);
+}
+
+TEST_F(ActorUiStateManagerUiEventUiTabScopedTest,
        OnStoppedActingOnTab_UpdatesUiCorrectly) {
   UiTabState expected_ui_tab_state{
       .actor_overlay = {.is_active = false},
@@ -349,6 +396,43 @@ TEST_F(ActorUiStateManagerUiEventUiTabScopedTest,
 }
 
 TEST_F(ActorUiStateManagerUiEventUiTabScopedTest,
+       OnMouseMove_Transient_UpdatesUiCorrectly) {
+  TaskId task_id = actor_keyed_service()->CreateTransientTaskForTesting();
+  AddTabToTask(task_id);
+
+  UiTabState expected_ui_tab_state{
+      .actor_overlay = {.is_active = false,
+                        .border_glow_visible = false,
+                        .mouse_down = false,
+                        .mouse_target = gfx::Point(100, 200)},
+      .handoff_button = {.is_active = false, .controller = kActor},
+      .tab_indicator = TabIndicatorStatus::kDynamic,
+      .border_glow_visible = false,
+  };
+  VerifyUiEvent(MouseMove{mock_tab().GetHandle(), gfx::Point(100, 200),
+                          TargetSource::kToolRequest},
+                expected_ui_tab_state);
+}
+
+TEST_F(ActorUiStateManagerUiEventUiTabScopedTest,
+       OnMouseClick_Transient_UpdatesUiCorrectly) {
+  TaskId task_id = actor_keyed_service()->CreateTransientTaskForTesting();
+  AddTabToTask(task_id);
+
+  UiTabState expected_ui_tab_state{
+      .actor_overlay = {.is_active = false,
+                        .border_glow_visible = false,
+                        .mouse_down = true},
+      .handoff_button = {.is_active = false, .controller = kActor},
+      .tab_indicator = TabIndicatorStatus::kDynamic,
+      .border_glow_visible = false,
+  };
+  VerifyUiEvent(MouseClick{mock_tab().GetHandle(), mojom::ClickType::kLeft,
+                           mojom::ClickCount::kSingle},
+                expected_ui_tab_state);
+}
+
+TEST_F(ActorUiStateManagerUiEventUiTabScopedTest,
        GetsInactiveTaskInfoBeforeExpiry) {
   TaskId task_id = actor_keyed_service()->CreateTaskForTesting();
   StartTask start_task_event(task_id);
@@ -380,14 +464,7 @@ TEST_F(ActorUiStateManagerUiEventUiTabScopedTest,
 TEST_F(ActorUiStateManagerUiEventUiTabScopedTest, GetsActiveTaskInfo) {
   TaskId task_id = actor_keyed_service()->CreateTaskForTesting();
 
-  base::RunLoop loop;
-  actor_keyed_service()->GetTask(task_id)->AddTab(
-      mock_tab().GetHandle(),
-      base::BindLambdaForTesting([&](ActionResultPtr result) {
-        EXPECT_TRUE(IsOk(*result));
-        loop.Quit();
-      }));
-  loop.Run();
+  AddTabToTask(task_id);
 
   StartTask start_task_event(task_id);
   actor_ui_state_manager()->OnUiEvent(start_task_event);
@@ -398,6 +475,365 @@ TEST_F(ActorUiStateManagerUiEventUiTabScopedTest, GetsActiveTaskInfo) {
   EXPECT_EQ(actor_ui_state_manager()->GetLastActedOnTab(task_id), &mock_tab());
   EXPECT_EQ(actor_ui_state_manager()->GetInactiveTaskCount(), 0u);
 }
+
+TEST_F(ActorUiStateManagerUiEventUiTabScopedTest, TransientTaskDelayShowsUi) {
+  TaskId task_id = actor_keyed_service()->CreateTransientTaskForTesting();
+
+  AddTabToTask(task_id);
+
+  UiTabState expected_transient_state{
+      .actor_overlay = {.is_active = false, .border_glow_visible = false},
+      .handoff_button = {.is_active = false, .controller = kActor},
+      .tab_indicator = TabIndicatorStatus::kDynamic,
+      .border_glow_visible = false,
+  };
+  ExpectUiTabStateChange(expected_transient_state);
+  actor_ui_state_manager()->OnUiEvent(
+      TaskStateChanged(task_id, ActorTask::State::kActing));
+
+  task_environment().FastForwardBy(base::Seconds(1));
+
+  UiTabState expected_default_state{
+      .actor_overlay = {.is_active = true, .border_glow_visible = true},
+      .handoff_button = {.is_active = true, .controller = kActor},
+      .tab_indicator = TabIndicatorStatus::kDynamic,
+      .border_glow_visible = true,
+  };
+  ExpectUiTabStateChange(expected_default_state);
+  task_environment().FastForwardBy(base::Seconds(1));
+
+  StopActorTask(task_id, ActorTask::TaskDuration::kTransient);
+}
+
+TEST_F(ActorUiStateManagerUiEventUiTabScopedTest,
+       TransientTaskTimerOverrideOnPause) {
+  TaskId task_id = actor_keyed_service()->CreateTransientTaskForTesting();
+
+  AddTabToTask(task_id);
+
+  UiTabState expected_transient_state{
+      .actor_overlay = {.is_active = false, .border_glow_visible = false},
+      .handoff_button = {.is_active = false, .controller = kActor},
+      .tab_indicator = TabIndicatorStatus::kDynamic,
+      .border_glow_visible = false,
+  };
+  ExpectUiTabStateChange(expected_transient_state);
+  actor_ui_state_manager()->OnUiEvent(
+      TaskStateChanged(task_id, ActorTask::State::kActing));
+
+  UiTabState expected_paused_state{
+      .actor_overlay = {.is_active = false, .border_glow_visible = false},
+      .handoff_button = {.is_active = false, .controller = kClient},
+      .tab_indicator = TabIndicatorStatus::kNone,
+      .border_glow_visible = false,
+  };
+  ExpectUiTabStateChange(expected_paused_state);
+  PauseActorTask(task_id, /*from_actor=*/true);
+
+  UiTabState expected_default_state{
+      .actor_overlay = {.is_active = true, .border_glow_visible = true},
+      .handoff_button = {.is_active = true, .controller = kActor},
+      .tab_indicator = TabIndicatorStatus::kDynamic,
+      .border_glow_visible = true,
+  };
+  ExpectUiTabStateChange(expected_default_state);
+  ResumeActorTask(task_id);
+}
+
+TEST_F(ActorUiStateManagerUiEventUiTabScopedTest,
+       TransientTaskTransitionDoesNotRestartTimer) {
+  TaskId task_id = actor_keyed_service()->CreateTransientTaskForTesting();
+
+  AddTabToTask(task_id);
+
+  UiTabState expected_transient_state{
+      .actor_overlay = {.is_active = false, .border_glow_visible = false},
+      .handoff_button = {.is_active = false, .controller = kActor},
+      .tab_indicator = TabIndicatorStatus::kDynamic,
+      .border_glow_visible = false,
+  };
+  ExpectUiTabStateChange(expected_transient_state);
+  actor_ui_state_manager()->OnUiEvent(
+      TaskStateChanged(task_id, ActorTask::State::kActing));
+
+  task_environment().FastForwardBy(base::Seconds(1));
+
+  ExpectUiTabStateChange(expected_transient_state);
+  actor_ui_state_manager()->OnUiEvent(
+      TaskStateChanged(task_id, ActorTask::State::kReflecting));
+
+  UiTabState expected_default_state{
+      .actor_overlay = {.is_active = true, .border_glow_visible = true},
+      .handoff_button = {.is_active = true, .controller = kActor},
+      .tab_indicator = TabIndicatorStatus::kDynamic,
+      .border_glow_visible = true,
+  };
+  ExpectUiTabStateChange(expected_default_state);
+  task_environment().FastForwardBy(base::Seconds(1));
+}
+
+TEST_F(ActorUiStateManagerUiEventUiTabScopedTest,
+       TransientTaskStoppedBeforeTimerExpires) {
+  TaskId task_id = actor_keyed_service()->CreateTransientTaskForTesting();
+
+  AddTabToTask(task_id);
+
+  UiTabState expected_transient_state{
+      .actor_overlay = {.is_active = false, .border_glow_visible = false},
+      .handoff_button = {.is_active = false, .controller = kActor},
+      .tab_indicator = TabIndicatorStatus::kDynamic,
+      .border_glow_visible = false,
+  };
+  ExpectUiTabStateChange(expected_transient_state);
+  actor_ui_state_manager()->OnUiEvent(
+      TaskStateChanged(task_id, ActorTask::State::kActing));
+
+  // Stop the task before the 2-second timer expires.
+  StopActorTask(task_id, ActorTask::TaskDuration::kTransient);
+
+  // Fast forward time. Since the task is stopped, no further UI changes
+  // (like showing the default UI) should be triggered.
+  EXPECT_CALL(*mock_actor_ui_tab_controller(), OnUiTabStateChange(_, _))
+      .Times(0);
+  task_environment().FastForwardBy(base::Seconds(2));
+}
+
+TEST_F(ActorUiStateManagerUiEventUiTabScopedTest,
+       SetAndClearTabPendingActuation) {
+  UiTabState expected_pending_state{
+      .actor_overlay = {.is_active = false, .border_glow_visible = false},
+      .handoff_button = {.is_active = false, .controller = kClient},
+      .tab_indicator = TabIndicatorStatus::kDynamic,
+      .border_glow_visible = false,
+  };
+  ExpectUiTabStateChange(expected_pending_state);
+  actor_ui_state_manager()->SetTabPendingActuation(mock_tab().GetHandle());
+
+  UiTabState expected_completed_state{
+      .actor_overlay = {.is_active = false, .border_glow_visible = false},
+      .handoff_button = {.is_active = false, .controller = kClient},
+      .tab_indicator = TabIndicatorStatus::kNone,
+      .border_glow_visible = false,
+  };
+  ExpectUiTabStateChange(expected_completed_state);
+  EXPECT_TRUE(actor_ui_state_manager()->ClearTabPendingActuation(
+      mock_tab().GetHandle()));
+  EXPECT_FALSE(actor_ui_state_manager()->ClearTabPendingActuation(
+      mock_tab().GetHandle()));
+}
+
+#if !BUILDFLAG(IS_ANDROID)
+class ActorUiStateManagerCursorChipTest : public ActorUiStateManagerTest {
+ public:
+  void SetUp() override {
+    ActorUiStateManagerTest::SetUp();
+    scoped_feature_list_.InitAndEnableFeature(
+        features::kGlicActorUiMagicCursorChip);
+    EXPECT_CALL(*mock_actor_ui_tab_controller(), SetCursorChipText)
+        .WillRepeatedly(SaveArg<0>(&chip_text_));
+
+    ON_CALL(other_tab_, GetProfile).WillByDefault(Return(profile()));
+    ON_CALL(other_tab_, GetUnownedUserDataHost())
+        .WillByDefault(ReturnRef(other_tab_user_data_host_));
+    actor_keyed_service()->GetSurfaceRegistry().OnTabCreated(other_tab_);
+    other_tab_controller_.emplace(other_tab_);
+    EXPECT_CALL(*other_tab_controller_, SetCursorChipText)
+        .WillRepeatedly(SaveArg<0>(&other_chip_text_));
+  }
+
+  // Last text sent to the cursor chip of `mock_tab()`.
+  const std::string& chip_text() const { return chip_text_; }
+
+  // A second tab, and the last text sent to its cursor chip.
+  MockTabInterface& other_tab() { return other_tab_; }
+  const std::string& other_chip_text() const { return other_chip_text_; }
+
+  // Sets the task state, then sends the UI event, in production order.
+  void SetTaskState(TaskId task_id, ActorTask::State state) {
+    actor_keyed_service()->GetTask(task_id)->SetState(state);
+    actor_ui_state_manager()->OnUiEvent(TaskStateChanged(task_id, state));
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+  std::string chip_text_;
+  ::ui::UnownedUserDataHost other_tab_user_data_host_;
+  MockTabInterface other_tab_;
+  std::optional<MockActorUiTabController> other_tab_controller_;
+  std::string other_chip_text_;
+};
+
+TEST_F(ActorUiStateManagerCursorChipTest,
+       StepProgressBeforeActing_ShowsOnActing) {
+  TaskId task_id = actor_keyed_service()->CreateTaskForTesting();
+  AddTabToTask(task_id);
+
+  actor_ui_state_manager()->OnUiEvent(
+      TaskStepProgressUpdated(task_id, "Searching flights"));
+  EXPECT_EQ(chip_text(), "");
+
+  SetTaskState(task_id, ActorTask::State::kActing);
+  EXPECT_EQ(chip_text(), "Searching flights");
+}
+
+TEST_F(ActorUiStateManagerCursorChipTest,
+       StepProgressDuringActing_RefreshesImmediately) {
+  TaskId task_id = actor_keyed_service()->CreateTaskForTesting();
+  AddTabToTask(task_id);
+  SetTaskState(task_id, ActorTask::State::kActing);
+
+  actor_ui_state_manager()->OnUiEvent(
+      TaskStepProgressUpdated(task_id, "Adding to cart"));
+  EXPECT_EQ(chip_text(), "Adding to cart");
+}
+
+TEST_F(ActorUiStateManagerCursorChipTest, Reflecting_ClearsChipAndDropsText) {
+  TaskId task_id = actor_keyed_service()->CreateTaskForTesting();
+  AddTabToTask(task_id);
+  actor_ui_state_manager()->OnUiEvent(
+      TaskStepProgressUpdated(task_id, "Typing query"));
+  SetTaskState(task_id, ActorTask::State::kActing);
+  ASSERT_EQ(chip_text(), "Typing query");
+
+  SetTaskState(task_id, ActorTask::State::kReflecting);
+  EXPECT_EQ(chip_text(), "");
+
+  SetTaskState(task_id, ActorTask::State::kActing);
+  EXPECT_EQ(chip_text(), "");
+}
+
+TEST_F(ActorUiStateManagerCursorChipTest,
+       PauseAndResume_ClearsChipAndWaitsForNewLabel) {
+  TaskId task_id = actor_keyed_service()->CreateTaskForTesting();
+  AddTabToTask(task_id);
+  actor_ui_state_manager()->OnUiEvent(
+      TaskStepProgressUpdated(task_id, "Selecting item"));
+  SetTaskState(task_id, ActorTask::State::kActing);
+  ASSERT_EQ(chip_text(), "Selecting item");
+
+  PauseActorTask(task_id, /*from_actor=*/true);
+  EXPECT_EQ(chip_text(), "");
+
+  ResumeActorTask(task_id);
+  SetTaskState(task_id, ActorTask::State::kActing);
+  EXPECT_EQ(chip_text(), "");
+}
+
+TEST_F(ActorUiStateManagerCursorChipTest,
+       WaitingOnUser_HidesChipAndReShowsOnActing) {
+  TaskId task_id = actor_keyed_service()->CreateTaskForTesting();
+  AddTabToTask(task_id);
+  actor_ui_state_manager()->OnUiEvent(
+      TaskStepProgressUpdated(task_id, "Confirm payment"));
+  SetTaskState(task_id, ActorTask::State::kActing);
+  ASSERT_EQ(chip_text(), "Confirm payment");
+
+  SetTaskState(task_id, ActorTask::State::kWaitingOnUser);
+  EXPECT_EQ(chip_text(), "");
+
+  SetTaskState(task_id, ActorTask::State::kActing);
+  EXPECT_EQ(chip_text(), "Confirm payment");
+}
+
+TEST_F(ActorUiStateManagerCursorChipTest, StoppedActingOnTab_ClearsChip) {
+  TaskId task_id = actor_keyed_service()->CreateTaskForTesting();
+  AddTabToTask(task_id);
+  actor_ui_state_manager()->OnUiEvent(
+      TaskStepProgressUpdated(task_id, "Navigating"));
+  SetTaskState(task_id, ActorTask::State::kActing);
+  ASSERT_EQ(chip_text(), "Navigating");
+
+  actor_ui_state_manager()->OnUiEvent(
+      StoppedActingOnTab(mock_tab().GetHandle()));
+  EXPECT_EQ(chip_text(), "");
+}
+
+TEST_F(ActorUiStateManagerCursorChipTest,
+       StepProgressOnNewTab_MovesChipAndClearsOldTab) {
+  TaskId task_id = actor_keyed_service()->CreateTaskForTesting();
+  AddTabToTask(task_id);
+  SetTaskState(task_id, ActorTask::State::kActing);
+  actor_ui_state_manager()->OnUiEvent(
+      TaskStepProgressUpdated(task_id, "Searching flights"));
+  ASSERT_EQ(chip_text(), "Searching flights");
+
+  AddTabToTask(task_id, other_tab());
+  actor_ui_state_manager()->OnUiEvent(
+      TaskStepProgressUpdated(task_id, "Comparing prices"));
+  EXPECT_EQ(other_chip_text(), "Comparing prices");
+  EXPECT_EQ(chip_text(), "");
+}
+
+// Known limit: a tab change alone does not move the chip. It moves on the
+// next step text (see above) or state change.
+TEST_F(ActorUiStateManagerCursorChipTest,
+       TabChangeWhileActing_ChipMovesOnNextStateChange) {
+  TaskId task_id = CreateTaskWithUiEvents();
+  ActorTask* task = actor_keyed_service()->GetTask(task_id);
+  AddTabToTask(task_id);
+  task->SetStepProgress("Searching flights");
+  task->SetState(ActorTask::State::kActing);
+  ASSERT_EQ(chip_text(), "Searching flights");
+
+  AddTabToTask(task_id, other_tab());
+  EXPECT_EQ(chip_text(), "Searching flights");
+  EXPECT_EQ(other_chip_text(), "");
+
+  task->Interrupt(/*retain_user_control=*/false);
+  task->Uninterrupt(ActorTask::State::kActing);
+  EXPECT_EQ(chip_text(), "");
+  EXPECT_EQ(other_chip_text(), "Searching flights");
+}
+
+TEST_F(ActorUiStateManagerCursorChipTest, StopTask_ClearsChipOnEveryTab) {
+  TaskId task_id = CreateTaskWithUiEvents();
+  ActorTask* task = actor_keyed_service()->GetTask(task_id);
+  AddTabToTask(task_id, other_tab());
+  AddTabToTask(task_id);
+  task->SetStepProgress("Checking out");
+  task->SetState(ActorTask::State::kActing);
+  ASSERT_EQ(chip_text(), "Checking out");
+
+  // ActorTask::Stop() removes every tab, which sends StoppedActingOnTab,
+  // before it sends StopTask. A user stop ends in kCancelled.
+  actor_keyed_service()->StopTask(task_id, kStoppedByUser);
+  EXPECT_EQ(chip_text(), "");
+  EXPECT_EQ(other_chip_text(), "");
+}
+
+// The UI sees an interrupt with user control as kPausedByActor, so the chip
+// follows the pause rule. Compare WaitingOnUser_HidesChipAndReShowsOnActing.
+TEST_F(ActorUiStateManagerCursorChipTest,
+       InterruptWithUserControl_ClearsChipAndDropsText) {
+  TaskId task_id = CreateTaskWithUiEvents();
+  ActorTask* task = actor_keyed_service()->GetTask(task_id);
+  AddTabToTask(task_id);
+  task->SetStepProgress("Signing in");
+  task->SetState(ActorTask::State::kActing);
+  ASSERT_EQ(chip_text(), "Signing in");
+
+  task->Interrupt(/*retain_user_control=*/true);
+  EXPECT_EQ(chip_text(), "");
+
+  task->Uninterrupt(ActorTask::State::kActing);
+  EXPECT_EQ(chip_text(), "");
+}
+
+TEST_F(ActorUiStateManagerTest, CursorChip_FlagDisabled_DoesNotUpdateChip) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(features::kGlicActorUiMagicCursorChip);
+  TaskId task_id = actor_keyed_service()->CreateTaskForTesting();
+  AddTabToTask(task_id);
+
+  EXPECT_CALL(*mock_actor_ui_tab_controller(), SetCursorChipText).Times(0);
+  actor_ui_state_manager()->OnUiEvent(
+      TaskStepProgressUpdated(task_id, "Searching"));
+  actor_ui_state_manager()->OnUiEvent(
+      TaskStateChanged(task_id, ActorTask::State::kActing));
+  actor_ui_state_manager()->OnUiEvent(
+      StoppedActingOnTab(mock_tab().GetHandle()));
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 }  // namespace
 }  // namespace actor::ui

@@ -251,7 +251,7 @@ sync_pb::WebAppIconInfo AppIconInfoToSyncProto(
   if (icon_info.square_size_px.has_value()) {
     icon_info_proto.set_size_in_px(icon_info.square_size_px.value());
   }
-  DCHECK(!icon_info.url.is_empty());
+  CHECK(!icon_info.url.is_empty(), base::NotFatalUntil::M162);
   icon_info_proto.set_url(icon_info.url.spec());
   icon_info_proto.set_purpose(IconInfoPurposeToSyncPurpose(icon_info.purpose));
   return icon_info_proto;
@@ -260,7 +260,7 @@ sync_pb::WebAppIconInfo AppIconInfoToSyncProto(
 content::proto::ImageResource AppImageResourceToProto(
     const blink::Manifest::ImageResource& image_resource) {
   content::proto::ImageResource image_resource_proto;
-  DCHECK(!image_resource.src.is_empty());
+  CHECK(!image_resource.src.is_empty(), base::NotFatalUntil::M162);
 
   image_resource_proto.set_src(image_resource.src.spec());
 
@@ -323,7 +323,7 @@ blink::mojom::DisplayMode ToMojomDisplayMode(
       return blink::mojom::DisplayMode::kWindowControlsOverlay;
     case proto::WebApp::DISPLAY_MODE_TABBED:
       return blink::mojom::DisplayMode::kTabbed;
-    case proto::WebApp::DISPLAY_MODE_BORDERLESS:
+    case proto::WebApp::DISPLAY_MODE_UNFRAMED:
       return blink::mojom::DisplayMode::kUnframed;
     case proto::WebApp::DISPLAY_MODE_PICTURE_IN_PICTURE:
       return blink::mojom::DisplayMode::kPictureInPicture;
@@ -348,7 +348,7 @@ proto::WebApp::DisplayMode ToWebAppProtoDisplayMode(
     case blink::mojom::DisplayMode::kTabbed:
       return proto::WebApp::DISPLAY_MODE_TABBED;
     case blink::mojom::DisplayMode::kUnframed:
-      return proto::WebApp::DISPLAY_MODE_BORDERLESS;
+      return proto::WebApp::DISPLAY_MODE_UNFRAMED;
     case blink::mojom::DisplayMode::kPictureInPicture:
       return proto::WebApp::DISPLAY_MODE_PICTURE_IN_PICTURE;
   }
@@ -475,7 +475,7 @@ std::optional<TabStrip> ProtoToTabStrip(proto::TabStrip tab_strip_proto) {
 std::string RelativeManifestIdPath(webapps::ManifestId manifest_id) {
   CHECK(manifest_id.is_valid());
   // The relative id does not include the initial '/' character.
-  std::string relative_manifest_id_path = manifest_id.PathForRequest();
+  std::string relative_manifest_id_path = manifest_id.value().PathForRequest();
   if (relative_manifest_id_path.starts_with("/")) {
     relative_manifest_id_path = relative_manifest_id_path.substr(1);
   }

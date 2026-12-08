@@ -31,6 +31,8 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_TIMING_WINDOW_PERFORMANCE_H_
 #define THIRD_PARTY_BLINK_RENDERER_CORE_TIMING_WINDOW_PERFORMANCE_H_
 
+#include <optional>
+
 #include "base/feature_list.h"
 #include "base/time/time.h"
 #include "components/viz/common/frame_sinks/begin_frame_args.h"
@@ -51,7 +53,9 @@
 #include "third_party/blink/renderer/core/timing/performance_timing.h"
 #include "third_party/blink/renderer/core/timing/responsiveness_metrics.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
+#include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
+#include "ui/events/types/scroll_input_type.h"
 
 namespace viz {
 class FrameTimingDetails;
@@ -62,10 +66,12 @@ namespace blink {
 class AnimationFrameTimingInfo;
 class InteractionContentfulPaint;
 class InteractiveDetector;
-class PerformanceTimingForReporting;
 class LocalDOMWindow;
-
-CORE_EXPORT BASE_DECLARE_FEATURE(kEventTimingReportingInStrictOrderOnly);
+class Node;
+class PerformanceElementTiming;
+class PerformanceSoftNavigation;
+class PerformanceTimingForReporting;
+class SoftNavigationContext;
 
 class CORE_EXPORT WindowPerformance final : public Performance,
                                             public PerformanceMonitor::Client,
@@ -80,6 +86,13 @@ class CORE_EXPORT WindowPerformance final : public Performance,
 
   static base::TimeTicks GetTimeOrigin(LocalDOMWindow* window);
 
+  // Clears any metrics state that should not persist when the initially empty
+  // document is cleared.
+  // TODO(crbug.com/580495627): Evaluate encapsulating per-Document state on
+  // Performance / WindowPerformance so it cannot leak across LocalDOMWindow
+  // reuse.
+  void ClearForWindowReuse() override;
+
   ExecutionContext* GetExecutionContext() const override;
 
   PerformanceTiming* timing() const override;
@@ -89,10 +102,20 @@ class CORE_EXPORT WindowPerformance final : public Performance,
   MemoryInfo* memory(ScriptState*) const override;
 
   EventCounts* eventCounts() override;
+  SpeculationData* getSpeculations() override;
+  // Stash a pending destination URL for an outgoing non-same-document,
+  // same-origin navigation. Held as "pending" so that a later cancellation
+  // (e.g. beforeunload, network error) does not leave a stale URL exposed.
+  void SetPendingNavigationDestinationURL(const KURL& url) {
+    pending_navigation_destination_url_ = url;
+  }
+  // Promote the pending URL to the publicly observable
+  // navigationDestinationURL. Should be invoked once the navigation is past
+  // any cancellation point (i.e. just before pagehide is dispatched).
+  void PromoteNavigationDestinationURL() {
+    navigation_destination_url_ = pending_navigation_destination_url_;
+  }
   uint64_t interactionCount() const override;
-
-  void PopulateContainerTimingEntries() override;
-  void SetHasContainerTimingChanges();
 
   // Caches the runtime feature flag (and origin trial) to see if
   // ContainerTiming support is enabled
@@ -115,13 +138,9 @@ class CORE_EXPORT WindowPerformance final : public Performance,
   // This method requires a DomWindow, a Frame, and an execution context; the
   // caller must check for that.
   // It will always return an instance of PerformanceEventTiming.
-  PerformanceEventTiming* EventTimingProcessingStart(
-      const Event& event,
-      base::TimeTicks processing_start,
-      EventTarget* hit_test_target);
+  PerformanceEventTiming* EventTimingProcessingStart(const Event& event);
   void EventTimingProcessingEnd(PerformanceEventTiming* entry,
-                                const Event& event,
-                                base::TimeTicks processing_end);
+                                const Event& event);
 
   // Set commit finish time for all pending events that have finished processing
   // and are watiting for presentation promise to resolve.
@@ -136,15 +155,7 @@ class CORE_EXPORT WindowPerformance final : public Performance,
   void OnPaintFinished();
   void OnBeginMainFrame(viz::BeginFrameId frame_id);
 
-  void AddElementTiming(const AtomicString& name,
-                        const String& url,
-                        const gfx::RectF& rect,
-                        const DOMPaintTimingInfo&,
-                        base::TimeTicks load_time,
-                        const AtomicString& identifier,
-                        const gfx::Size& intrinsic_size,
-                        const AtomicString& id,
-                        Element*);
+  void AddElementTiming(PerformanceElementTiming*);
 
   void AddContainerTiming(const DOMPaintTimingInfo& paint_timing_info,
                           const gfx::Rect& rect,
@@ -153,6 +164,11 @@ class CORE_EXPORT WindowPerformance final : public Performance,
                           const AtomicString& identifier,
                           Element* last_painted_element,
                           const DOMPaintTimingInfo& first_paint_timing_info);
+
+  void AddScrollTiming(base::TimeTicks start_time,
+                       base::TimeTicks end_time,
+                       ui::ScrollInputType input_type,
+                       Node* target);
 
   void OnBodyLoadFinished(int64_t encoded_body_size, int64_t decoded_body_size);
   void QueueLongAnimationFrameTiming(
@@ -169,28 +185,29 @@ class CORE_EXPORT WindowPerformance final : public Performance,
                       ExecutionContext* task_context,
                       bool has_multiple_contexts) override;
 
+  void markConditional(ScriptState*, const AtomicString& mark_name) override;
+  void measureConditional(ScriptState*,
+                          const AtomicString& measure_name,
+                          const AtomicString& start_mark,
+                          const AtomicString& end_mark) override;
+
   void AddLayoutShiftEntry(LayoutShift*);
   void AddVisibilityStateEntry(bool is_visible, base::TimeTicks start_time);
-  void AddSoftNavigationEntry(
-      const AtomicString& name,
+  PerformanceSoftNavigation* AddSoftNavigation(
       base::TimeTicks start_time,
       const DOMPaintTimingInfo& paint_timing_info,
-      uint32_t navigation_id,
-      V8NavigationType::Enum navigation_type,
-      uint64_t interaction_id,
-      InteractionContentfulPaint* largest_interaction_contentful_paint);
+      SoftNavigationContext* context);
 
   // For soft navigations and back-forward cache restoration. This increments
   // the navigation ID, as specified in
   // https://w3c.github.io/performance-timeline/.
   void IncrementNavigationId() { navigation_id_generator_.IncrementId(); }
 
-  // Returns the navigation ID, as specified in
-  // https://w3c.github.io/performance-timeline/; this appears as navigationId
-  // in https://developer.mozilla.org/en-US/docs/Web/API/PerformanceEntry
-  // instances.
-  uint64_t NavigationId() const override {
-    return navigation_id_generator_.GetValue().id;
+  // Returns the navigation ID info, containing the web-exposed navigationId
+  // (https://w3c.github.io/performance-timeline/) and the monotonic ordinal
+  // offset.
+  PerformanceTimelineEntryIdInfo NavigationId() const override {
+    return navigation_id_generator_.GetValue();
   }
 
   // PageVisibilityObserver
@@ -198,13 +215,7 @@ class CORE_EXPORT WindowPerformance final : public Performance,
   void PageVisibilityChangedWithTimestamp(
       base::TimeTicks visibility_change_timestamp);
 
-  void OnLargestContentfulPaintUpdated(
-      const DOMPaintTimingInfo& paint_timing_info,
-      uint64_t paint_size,
-      base::TimeTicks load_time,
-      const AtomicString& id,
-      const String& url,
-      Element*);
+  void OnLargestContentfulPaintUpdated(LargestContentfulPaint*);
 
   void OnInteractionContentfulPaintUpdated(InteractionContentfulPaint*);
 
@@ -251,15 +262,16 @@ class CORE_EXPORT WindowPerformance final : public Performance,
   // order; stop as soon as seeing an event with pending presentation promise.
   void TryFlushEventTimingQueue();
   void FlushEventTiming(InteractiveDetector* interactive_detector,
-                        Member<PerformanceEventTiming> event_timing_entry);
-
-  void ReportEntriesWaitingForInteractionIdForIssue328902994();
+                        Member<PerformanceEventTiming> event_timing_entry,
+                        PerformanceEventTiming* primary_entry);
 
   void TryReportAsFirstInputTiming(PerformanceEventTiming* event_timing_entry);
 
   // Notify observer that an event timing entry is ready and add it to the event
   // timing buffer if needed.
-  void ReportEventTimingToPerformanceTimeline(PerformanceEventTiming* entry);
+  void ReportEventTimingToPerformanceTimeline(
+      PerformanceEventTiming* entry,
+      PerformanceEventTiming* primary_entry);
 
   template <typename Callback>
   void IterateEventTimingsByAnimationFrame(uint64_t frame_index,
@@ -294,13 +306,6 @@ class CORE_EXPORT WindowPerformance final : public Performance,
   // We use the data to calculate events latencies.
   HeapVector<Member<PerformanceEventTiming>> event_timing_entries_;
 
-  // TODO(crbug.com/328902994): Temporary queue for kill-switch purposes.
-  // Store entries that have been reported to the performance timeline but are
-  // still waiting for an interactionId to be assigned before reporting to
-  // responsiveness metrics.
-  HeapVector<Member<PerformanceEventTiming>>
-      entries_waiting_for_interaction_id_for_issue328902994_;
-
   HeapVector<Member<PerformanceEventTiming>> active_event_timing_entries_;
 
   Member<PerformanceEventTiming> first_pointer_down_event_timing_;
@@ -329,7 +334,6 @@ class CORE_EXPORT WindowPerformance final : public Performance,
   bool autoscroll_active_ = false;
 
   std::optional<bool> container_timing_enabled_;
-  bool has_container_timing_changes_ = false;
 
   // Calculate responsiveness metrics and record UKM for them.
   Member<ResponsivenessMetrics> responsiveness_metrics_;
@@ -340,6 +344,15 @@ class CORE_EXPORT WindowPerformance final : public Performance,
   // Implements the "assign a new navigation id" algorithm described in
   // https://w3c.github.io/performance-timeline/
   PerformanceTimelineEntryIdGenerator navigation_id_generator_;
+
+  // Stashed destination URL of an in-flight outgoing non-same-document,
+  // same-origin navigation. Promoted to `navigation_destination_url_` once
+  // the navigation is past the point of being canceled.
+  KURL pending_navigation_destination_url_;
+  // The publicly observable navigationDestinationURL exposed via
+  // SpeculationData. Only set once the navigation is past the point of being
+  // canceled (e.g. by beforeunload).
+  KURL navigation_destination_url_;
 };
 
 }  // namespace blink

@@ -28,6 +28,7 @@
 #include "base/logging.h"
 #include "base/memory/values_equivalent.h"
 #include "third_party/blink/renderer/core/animation/css/css_animation_data.h"
+#include "third_party/blink/renderer/core/css/css_function_rule.h"
 #include "third_party/blink/renderer/core/css/css_gap_decoration_property_utils.h"
 #include "third_party/blink/renderer/core/css/css_grid_template_areas_value.h"
 #include "third_party/blink/renderer/core/css/css_identifier_value.h"
@@ -36,7 +37,6 @@
 #include "third_party/blink/renderer/core/css/css_pending_system_font_value.h"
 #include "third_party/blink/renderer/core/css/css_repeat_style_value.h"
 #include "third_party/blink/renderer/core/css/css_repeat_value.h"
-#include "third_party/blink/renderer/core/css/css_superellipse_value.h"
 #include "third_party/blink/renderer/core/css/css_unparsed_declaration_value.h"
 #include "third_party/blink/renderer/core/css/css_value_pair.h"
 #include "third_party/blink/renderer/core/css/css_value_pool.h"
@@ -45,6 +45,7 @@
 #include "third_party/blink/renderer/core/css/properties/css_property_instances.h"
 #include "third_party/blink/renderer/core/css/properties/longhand.h"
 #include "third_party/blink/renderer/core/css/properties/longhands.h"
+#include "third_party/blink/renderer/core/css/property_registry.h"
 #include "third_party/blink/renderer/core/css/resolver/css_to_style_map.h"
 #include "third_party/blink/renderer/core/css_value_keywords.h"
 #include "third_party/blink/renderer/core/style_property_shorthand.h"
@@ -112,6 +113,18 @@ String SerializeBorderValues(const std::array<String, 3>& values) {
     result.Append(value);
   }
   return result.ReleaseString();
+}
+
+// `<shape> || <radius>` with initial components omitted; when both are
+// initial, the radius ("0px") is kept.
+String CombineCornerShapeAndRadius(const String& shape, const String& radius) {
+  if (shape == "round") {
+    return radius;
+  }
+  if (radius == "0px") {
+    return shape;
+  }
+  return StrCat({shape, " ", radius});
 }
 
 }  // namespace
@@ -268,7 +281,10 @@ bool StylePropertySerializer::CSSPropertyValueSetForSerializer::
 int StylePropertySerializer::CSSPropertyValueSetForSerializer::
     FindPropertyIndex(const CSSProperty& property) const {
   CSSPropertyID property_id = property.PropertyID();
-  if (!HasExpandedAllProperty()) {
+  if (!need_to_expand_all_) {
+    if (HasAllProperty() && IsCSSPropertyIDWithName(property_id)) {
+      return all_index_;
+    }
     return property_set_->FindPropertyIndex(property_id);
   }
 
@@ -300,34 +316,47 @@ bool StylePropertySerializer::CSSPropertyValueSetForSerializer::
 }
 
 StylePropertySerializer::StylePropertySerializer(
-    const CSSPropertyValueSet& properties)
-    : property_set_(properties) {}
+    const CSSPropertyValueSet& properties,
+    const PropertyRegistry* private_property_registry)
+    : property_set_(properties),
+      private_property_registry_(private_property_registry) {}
 
-String StylePropertySerializer::GetCustomPropertyText(
+void StylePropertySerializer::AppendCustomPropertyText(
+    StringBuilder& result,
     const PropertyValueForSerializer& property,
     bool is_not_first_decl) const {
   DCHECK_EQ(property.Name().Id(), CSSPropertyID::kVariable);
-  StringBuilder result;
   if (is_not_first_decl) {
     result.Append(' ');
   }
   const CSSValue& value = property.Value();
-  SerializeIdentifier(property.Name().ToAtomicString(), result,
-                      is_not_first_decl);
+  const AtomicString& hygienic_name = property.Name().ToAtomicString();
+  if (private_property_registry_) {
+    const AtomicString& authored_name =
+        private_property_registry_->AuthoredPrivatePropertyName(hygienic_name);
+    SerializeIdentifier(authored_name, result, is_not_first_decl);
+    const PropertyRegistration* registration =
+        private_property_registry_->PrivateRegistration(hygienic_name);
+    if (!registration->Syntax().IsUniversal()) {
+      result.Append(' ');
+      AppendCSSType(registration->Syntax(), result);
+    }
+  } else {
+    SerializeIdentifier(hygienic_name, result, is_not_first_decl);
+  }
   result.Append(": ");
   result.Append(value.CssText());
   if (property.IsImportant()) {
     result.Append(" !important");
   }
   result.Append(';');
-  return result.ReleaseString();
 }
 
-String StylePropertySerializer::GetPropertyText(const CSSPropertyName& name,
-                                                const String& value,
-                                                bool is_important,
-                                                bool is_not_first_decl) const {
-  StringBuilder result;
+void StylePropertySerializer::AppendPropertyText(StringBuilder& result,
+                                                 const CSSPropertyName& name,
+                                                 const String& value,
+                                                 bool is_important,
+                                                 bool is_not_first_decl) const {
   if (is_not_first_decl) {
     result.Append(' ');
   }
@@ -338,7 +367,6 @@ String StylePropertySerializer::GetPropertyText(const CSSPropertyName& name,
     result.Append(" !important");
   }
   result.Append(';');
-  return result.ReleaseString();
 }
 
 String StylePropertySerializer::AsText() const {
@@ -375,11 +403,11 @@ String StylePropertySerializer::AsText() const {
 
     switch (property_id) {
       case CSSPropertyID::kVariable:
-        result.Append(GetCustomPropertyText(property, num_decls++));
+        AppendCustomPropertyText(result, property, num_decls++);
         continue;
       case CSSPropertyID::kAll:
-        result.Append(GetPropertyText(name, property.Value().CssText(),
-                                      property.IsImportant(), num_decls++));
+        AppendPropertyText(result, name, property.Value().CssText(),
+                           property.IsImportant(), num_decls++);
         continue;
       default:
         break;
@@ -423,9 +451,9 @@ String StylePropertySerializer::AsText() const {
         continue;
       }
 
-      result.Append(GetPropertyText(
-          CSSProperty::Get(shorthand_property).GetCSSPropertyName(),
-          shorthand_result, property.IsImportant(), num_decls++));
+      AppendPropertyText(
+          result, CSSProperty::Get(shorthand_property).GetCSSPropertyName(),
+          shorthand_result, property.IsImportant(), num_decls++);
       serialized_as_shorthand = true;
       for (const CSSProperty* const longhand : shorthand.properties()) {
         longhand_serialized.set(GetCSSPropertyIDIndex(longhand->PropertyID()));
@@ -437,8 +465,8 @@ String StylePropertySerializer::AsText() const {
       continue;
     }
 
-    result.Append(GetPropertyText(name, property.Value().CssText(),
-                                  property.IsImportant(), num_decls++));
+    AppendPropertyText(result, name, property.Value().CssText(),
+                       property.IsImportant(), num_decls++);
   }
 
   DCHECK(!num_decls ^ !result.empty());
@@ -457,7 +485,6 @@ String StylePropertySerializer::AsText() const {
 // special-casing
 static bool AllowInitialInShorthand(CSSPropertyID property_id) {
   switch (property_id) {
-    case CSSPropertyID::kBackground:
     case CSSPropertyID::kBorder:
     case CSSPropertyID::kBorderTop:
     case CSSPropertyID::kBorderRight:
@@ -475,7 +502,6 @@ static bool AllowInitialInShorthand(CSSPropertyID property_id) {
     case CSSPropertyID::kGridColumn:
     case CSSPropertyID::kGridRow:
     case CSSPropertyID::kGridArea:
-    case CSSPropertyID::kGap:
     case CSSPropertyID::kListStyle:
     case CSSPropertyID::kTextDecoration:
     case CSSPropertyID::kTextEmphasis:
@@ -636,14 +662,14 @@ String StylePropertySerializer::SerializeShorthand(
     case CSSPropertyID::kRowRule:
       return GetShorthandValueForGapDecorationsRule(
           rowRuleShorthand(), CSSGapDecorationPropertyDirection::kRow);
-    case CSSPropertyID::kColumnRuleEdgeInset:
-      return GetShorthandValueForGapDecorationsRuleEdgeInteriorInset(
-          columnRuleEdgeInsetShorthand(),
-          CSSGapDecorationPropertyDirection::kColumn, /*is_edge=*/true);
-    case CSSPropertyID::kRowRuleEdgeInset:
-      return GetShorthandValueForGapDecorationsRuleEdgeInteriorInset(
-          rowRuleEdgeInsetShorthand(), CSSGapDecorationPropertyDirection::kRow,
-          /*is_edge=*/true);
+    case CSSPropertyID::kColumnRuleInsetCap:
+      return GetShorthandValueForGapDecorationsRuleInsetCapJunction(
+          columnRuleInsetCapShorthand(),
+          CSSGapDecorationPropertyDirection::kColumn, /*is_cap=*/true);
+    case CSSPropertyID::kRowRuleInsetCap:
+      return GetShorthandValueForGapDecorationsRuleInsetCapJunction(
+          rowRuleInsetCapShorthand(), CSSGapDecorationPropertyDirection::kRow,
+          /*is_cap=*/true);
     case CSSPropertyID::kColumnRuleInset:
       return GetShorthandValueForGapDecorationsRuleInset(
           columnRuleInsetShorthand(),
@@ -663,14 +689,14 @@ String StylePropertySerializer::SerializeShorthand(
     case CSSPropertyID::kRowRuleInsetStart:
       return GetShorthandValueForGapDecorationsRuleInsetStartEnd(
           rowRuleInsetStartShorthand());
-    case CSSPropertyID::kColumnRuleInteriorInset:
-      return GetShorthandValueForGapDecorationsRuleEdgeInteriorInset(
-          columnRuleInteriorInsetShorthand(),
-          CSSGapDecorationPropertyDirection::kColumn, /*is_edge=*/false);
-    case CSSPropertyID::kRowRuleInteriorInset:
-      return GetShorthandValueForGapDecorationsRuleEdgeInteriorInset(
-          rowRuleInteriorInsetShorthand(),
-          CSSGapDecorationPropertyDirection::kRow, /*is_edge=*/false);
+    case CSSPropertyID::kColumnRuleInsetJunction:
+      return GetShorthandValueForGapDecorationsRuleInsetCapJunction(
+          columnRuleInsetJunctionShorthand(),
+          CSSGapDecorationPropertyDirection::kColumn, /*is_cap=*/false);
+    case CSSPropertyID::kRowRuleInsetJunction:
+      return GetShorthandValueForGapDecorationsRuleInsetCapJunction(
+          rowRuleInsetJunctionShorthand(),
+          CSSGapDecorationPropertyDirection::kRow, /*is_cap=*/false);
     case CSSPropertyID::kColumns:
       return GetShorthandValueForColumns(columnsShorthand());
     case CSSPropertyID::kContainIntrinsicSize:
@@ -701,9 +727,9 @@ String StylePropertySerializer::SerializeShorthand(
       return Get2Values(insetBlockShorthand());
     case CSSPropertyID::kInsetInline:
       return Get2Values(insetInlineShorthand());
-    case CSSPropertyID::kLineClamp:
+    case CSSPropertyID::kAlternativeLineClampShorthand:
       return LineClampValue(/* is_webkit_line_clamp */ false);
-    case CSSPropertyID::kAlternativeWebkitLineClamp:
+    case CSSPropertyID::kAlternativeWebkitLineClampShorthand:
       return LineClampValue(/* is_webkit_line_clamp */ true);
     case CSSPropertyID::kPlaceContent:
       return Get2Values(placeContentShorthand());
@@ -752,12 +778,12 @@ String StylePropertySerializer::SerializeShorthand(
       return GetShorthandValueForBidirectionalGapRules(ruleBreakShorthand());
     case CSSPropertyID::kRuleColor:
       return GetShorthandValueForBidirectionalGapRules(ruleColorShorthand());
-    case CSSPropertyID::kRuleEdgeInset:
-      return GetShorthandValueForBidirectionalGapRuleEdgeInteriorInset(
-          ruleEdgeInsetShorthand());
-    case CSSPropertyID::kRuleInteriorInset:
-      return GetShorthandValueForBidirectionalGapRuleEdgeInteriorInset(
-          ruleInteriorInsetShorthand());
+    case CSSPropertyID::kRuleInsetCap:
+      return GetShorthandValueForBidirectionalGapRuleInsetCapJunction(
+          ruleInsetCapShorthand());
+    case CSSPropertyID::kRuleInsetJunction:
+      return GetShorthandValueForBidirectionalGapRuleInsetCapJunction(
+          ruleInsetJunctionShorthand());
     case CSSPropertyID::kRuleInset:
       return GetShorthandValueForBidirectionalGapRuleInset(
           ruleInsetShorthand());
@@ -805,8 +831,72 @@ String StylePropertySerializer::SerializeShorthand(
     }
     case CSSPropertyID::kBorderRadius:
       return BorderRadiusValue();
-    case CSSPropertyID::kCorners:
-      return CornersValue();
+    case CSSPropertyID::kBorderBottomRadius:
+      return BorderRadiusCornerShorthandValue(
+          GetCSSPropertyBorderBottomLeftRadius(),
+          GetCSSPropertyBorderBottomRightRadius());
+    case CSSPropertyID::kBorderLeftRadius:
+      return BorderRadiusCornerShorthandValue(
+          GetCSSPropertyBorderTopLeftRadius(),
+          GetCSSPropertyBorderBottomLeftRadius());
+    case CSSPropertyID::kBorderRightRadius:
+      return BorderRadiusCornerShorthandValue(
+          GetCSSPropertyBorderTopRightRadius(),
+          GetCSSPropertyBorderBottomRightRadius());
+    case CSSPropertyID::kBorderTopRadius:
+      return BorderRadiusCornerShorthandValue(
+          GetCSSPropertyBorderTopLeftRadius(),
+          GetCSSPropertyBorderTopRightRadius());
+    case CSSPropertyID::kBorderBlockStartRadius:
+      return BorderRadiusCornerShorthandValue(
+          GetCSSPropertyBorderStartStartRadius(),
+          GetCSSPropertyBorderStartEndRadius());
+    case CSSPropertyID::kBorderBlockEndRadius:
+      return BorderRadiusCornerShorthandValue(
+          GetCSSPropertyBorderEndStartRadius(),
+          GetCSSPropertyBorderEndEndRadius());
+    case CSSPropertyID::kBorderInlineStartRadius:
+      return BorderRadiusCornerShorthandValue(
+          GetCSSPropertyBorderStartStartRadius(),
+          GetCSSPropertyBorderEndStartRadius());
+    case CSSPropertyID::kBorderInlineEndRadius:
+      return BorderRadiusCornerShorthandValue(
+          GetCSSPropertyBorderStartEndRadius(),
+          GetCSSPropertyBorderEndEndRadius());
+    case CSSPropertyID::kCorner:
+      return CornerValue();
+    case CSSPropertyID::kCornerTopLeft:
+      return SingleCornerShorthandValue(cornerTopLeftShorthand());
+    case CSSPropertyID::kCornerTopRight:
+      return SingleCornerShorthandValue(cornerTopRightShorthand());
+    case CSSPropertyID::kCornerBottomLeft:
+      return SingleCornerShorthandValue(cornerBottomLeftShorthand());
+    case CSSPropertyID::kCornerBottomRight:
+      return SingleCornerShorthandValue(cornerBottomRightShorthand());
+    case CSSPropertyID::kCornerStartStart:
+      return SingleCornerShorthandValue(cornerStartStartShorthand());
+    case CSSPropertyID::kCornerStartEnd:
+      return SingleCornerShorthandValue(cornerStartEndShorthand());
+    case CSSPropertyID::kCornerEndStart:
+      return SingleCornerShorthandValue(cornerEndStartShorthand());
+    case CSSPropertyID::kCornerEndEnd:
+      return SingleCornerShorthandValue(cornerEndEndShorthand());
+    case CSSPropertyID::kCornerTop:
+      return CornerPairShorthandValue(cornerTopShorthand());
+    case CSSPropertyID::kCornerRight:
+      return CornerPairShorthandValue(cornerRightShorthand());
+    case CSSPropertyID::kCornerBottom:
+      return CornerPairShorthandValue(cornerBottomShorthand());
+    case CSSPropertyID::kCornerLeft:
+      return CornerPairShorthandValue(cornerLeftShorthand());
+    case CSSPropertyID::kCornerBlockStart:
+      return CornerPairShorthandValue(cornerBlockStartShorthand());
+    case CSSPropertyID::kCornerBlockEnd:
+      return CornerPairShorthandValue(cornerBlockEndShorthand());
+    case CSSPropertyID::kCornerInlineStart:
+      return CornerPairShorthandValue(cornerInlineStartShorthand());
+    case CSSPropertyID::kCornerInlineEnd:
+      return CornerPairShorthandValue(cornerInlineEndShorthand());
     case CSSPropertyID::kCornerShape:
       return CornerShapeValue();
     case CSSPropertyID::kCornerTopShape:
@@ -1014,18 +1104,9 @@ bool IsIdentifierPair(const CSSValue& value, CSSValueID ident) {
          IsIdentifier(pair_value->Second(), ident);
 }
 
-CSSValue* TimelineValueItem(wtf_size_t index,
-                            const CSSValueList& name_list,
-                            const CSSValueList& axis_list,
-                            const CSSValueList* inset_list) {
-  DCHECK_LT(index, name_list.length());
-  DCHECK_LT(index, axis_list.length());
-  DCHECK(!inset_list || index < inset_list->length());
-
-  const CSSValue& name = name_list.Item(index);
-  const CSSValue& axis = axis_list.Item(index);
-  const CSSValue* inset = inset_list ? &inset_list->Item(index) : nullptr;
-
+CSSValue* TimelineValueItem(const CSSValue& name,
+                            const CSSValue& axis,
+                            const CSSValue* inset) {
   CSSValueList* list = CSSValueList::CreateSpaceSeparated();
 
   // Note that the name part can never be omitted, since e.g. serializing
@@ -1059,21 +1140,33 @@ String StylePropertySerializer::TimelineValue(
           ? To<CSSValueList>(
                 property_set_.GetPropertyCSSValue(*shorthand.properties()[2]))
           : nullptr;
-
-  // The scroll/view-timeline shorthand can not expand to longhands of two
-  // different lengths, so we can also not contract two different-longhands
-  // into a single shorthand.
-  if (name_list.length() != axis_list.length()) {
-    return "";
+  CHECK_NE(axis_list.length(), 0u);
+  if (inset_list) {
+    CHECK_NE(inset_list->length(), 0u);
   }
-  if (inset_list && name_list.length() != inset_list->length()) {
-    return "";
+
+  const bool axis_is_initial =
+      axis_list.length() == 1u &&
+      IsIdentifier(axis_list.Item(0), CSSValueID::kBlock);
+  const bool inset_is_initial =
+      inset_list && inset_list->length() == 1u &&
+      IsIdentifierPair(inset_list->Item(0), CSSValueID::kAuto);
+
+  // Non-initial longhands must have the same length so serialization exactly
+  // represents their values.
+  if ((!axis_is_initial && axis_list.length() != name_list.length()) ||
+      (inset_list && !inset_is_initial &&
+       inset_list->length() != name_list.length())) {
+    return String();
   }
 
   CSSValueList* list = CSSValueList::CreateCommaSeparated();
 
   for (wtf_size_t i = 0; i < name_list.length(); ++i) {
-    list->Append(*TimelineValueItem(i, name_list, axis_list, inset_list));
+    const CSSValue& axis = axis_list.Item(axis_is_initial ? 0u : i);
+    const CSSValue* inset =
+        inset_list ? &inset_list->Item(inset_is_initial ? 0u : i) : nullptr;
+    list->Append(*TimelineValueItem(name_list.Item(i), axis, inset));
   }
 
   return list->CssText();
@@ -1496,7 +1589,7 @@ String StylePropertySerializer::FontVariantValue() const {
 
   AppendFontLonghandValueIfNotNormal(GetCSSPropertyFontVariantLigatures(),
                                      result);
-  if (result.ToString() == "none") {
+  if (result == "none") {
     is_variant_ligatures_none = true;
   }
   const unsigned variant_ligatures_result_length = result.length();
@@ -1605,10 +1698,10 @@ String StylePropertySerializer::OffsetValue() const {
   const CSSValue* anchor =
       property_set_.GetPropertyCSSValue(GetCSSPropertyOffsetAnchor());
 
-  auto is_initial_identifier_value = [](const CSSValue* value,
+  auto is_initial_identifier_value = [](const CSSValue& value,
                                         CSSValueID id) -> bool {
-    return value->IsIdentifierValue() &&
-           DynamicTo<CSSIdentifierValue>(value)->GetValueID() == id;
+    auto* identifier_value = DynamicTo<CSSIdentifierValue>(value);
+    return identifier_value && identifier_value->GetValueID() == id;
   };
 
   bool use_distance =
@@ -1616,7 +1709,7 @@ String StylePropertySerializer::OffsetValue() const {
                     To<CSSNumericLiteralValue>(*distance).DoubleValue() == 0.0);
   const auto* rotate_list_value = DynamicTo<CSSValueList>(rotate);
   bool is_rotate_auto = rotate_list_value && rotate_list_value->length() == 1 &&
-                        is_initial_identifier_value(&rotate_list_value->First(),
+                        is_initial_identifier_value(rotate_list_value->First(),
                                                     CSSValueID::kAuto);
   bool is_rotate_zero =
       rotate_list_value && rotate_list_value->length() == 1 &&
@@ -1628,20 +1721,20 @@ String StylePropertySerializer::OffsetValue() const {
       rotate_list_value->Item(1).IsNumericLiteralValue() &&
       (To<CSSNumericLiteralValue>(rotate_list_value->Item(1)).DoubleValue() ==
        0.0) &&
-      is_initial_identifier_value(&rotate_list_value->Item(0),
+      is_initial_identifier_value(rotate_list_value->Item(0),
                                   CSSValueID::kAuto);
   bool use_rotate =
       rotate && ((use_distance && is_rotate_zero) ||
-                 (!is_initial_identifier_value(rotate, CSSValueID::kAuto) &&
+                 (!is_initial_identifier_value(*rotate, CSSValueID::kAuto) &&
                   !is_rotate_auto && !is_rotate_auto_zero));
   bool use_path =
       path && (use_rotate || use_distance ||
-               !is_initial_identifier_value(path, CSSValueID::kNone));
+               !is_initial_identifier_value(*path, CSSValueID::kNone));
   bool use_position =
-      position && (!use_path ||
-                   !is_initial_identifier_value(position, CSSValueID::kNormal));
+      position && (!use_path || !is_initial_identifier_value(
+                                    *position, CSSValueID::kNormal));
   bool use_anchor =
-      anchor && (!is_initial_identifier_value(anchor, CSSValueID::kAuto));
+      anchor && (!is_initial_identifier_value(*anchor, CSSValueID::kAuto));
 
   StringBuilder result;
   if (use_position) {
@@ -1811,6 +1904,106 @@ void SerializeMaskOriginAndClip(StringBuilder& result,
   }
 }
 
+// Serializes the background-origin and background-clip components of the
+// 'background' shorthand, which are expressed as <box> || <bg-clip>:
+// * If a single <box> value is present, it sets both background-origin and
+//   background-clip.
+// * If two values are present, the first sets background-origin and the second
+//   background-clip.
+// Additionally, omits components when possible (see:
+// https://drafts.csswg.org/cssom/#serialize-a-css-value).
+void SerializeBackgroundOriginAndClip(StringBuilder& result,
+                                      CSSValueID origin_id,
+                                      const CSSValue* clip_value) {
+  const auto* clip_ident = DynamicTo<CSSIdentifierValue>(clip_value);
+  const CSSValueID clip_id =
+      clip_ident ? clip_ident->GetValueID() : CSSValueID::kInvalid;
+
+  // If both are their initial values, omit everything.
+  if (origin_id == CSSValueID::kPaddingBox &&
+      clip_id == CSSValueID::kBorderBox) {
+    return;
+  }
+
+  if (!result.empty()) {
+    result.Append(' ');
+  }
+
+  // ParseBackgroundOrMask sets background-origin to border-box for a
+  // 'border-area' clip, alone or combined with 'text' as a CSSValuePair, and
+  // for nothing else: a bare 'text' clip leaves the origin at its initial
+  // padding-box. That is narrower than
+  // https://drafts.csswg.org/css-backgrounds-4/#propdef-background, where every
+  // value only valid in background-clip implies a border-box origin. Mirror the
+  // parser rather than the spec, so the origin is only omitted where it really
+  // was implied.
+  if (origin_id == CSSValueID::kBorderBox &&
+      (clip_id == CSSValueID::kBorderArea || IsA<CSSValuePair>(clip_value))) {
+    result.Append(clip_value->CssText());
+    return;
+  }
+
+  result.Append(GetCSSValueNameAs<StringView>(origin_id));
+  if (clip_id != origin_id) {
+    result.Append(' ');
+    if (clip_ident) {
+      result.Append(GetCSSValueNameAs<StringView>(clip_id));
+    } else {
+      result.Append(clip_value->CssText());
+    }
+  }
+}
+
+void SerializePositionComponent(StringBuilder& result,
+                                const CSSValue& value,
+                                CSSValueID edge_id,
+                                bool anchor_offset_to_edge) {
+  if (anchor_offset_to_edge && !IsA<CSSIdentifierValue>(value) &&
+      !IsA<CSSValuePair>(value)) {
+    result.Append(GetCSSValueNameAs<StringView>(edge_id));
+    result.Append(' ');
+  }
+  result.Append(value.CssText());
+}
+
+void SerializePositionPair(StringBuilder& result,
+                           const CSSValue& position_x,
+                           const CSSValue& position_y);
+
+// Serializes the two axis longhands as a <bg-position>, unless both hold their
+// initial 0% and the position can be left out altogether. Returns whether
+// anything was written.
+bool MaybeSerializePositionPair(StringBuilder& result,
+                                const CSSValue* position_x,
+                                const CSSValue& position_y) {
+  if (!position_x ||
+      (IsZeroPercent(position_x) && IsZeroPercent(&position_y))) {
+    return false;
+  }
+  if (!result.empty()) {
+    result.Append(' ');
+  }
+  SerializePositionPair(result, *position_x, position_y);
+  return true;
+}
+
+void SerializePositionPair(StringBuilder& result,
+                           const CSSValue& position_x,
+                           const CSSValue& position_y) {
+  // An offset from an edge, stored as a CSSValuePair, only combines with an
+  // edge-relative offset or a bare keyword on the other axis
+  // (https://drafts.csswg.org/css-backgrounds/#typedef-bg-position). A bare
+  // <length-percentage> on the other axis has to be anchored to its own
+  // default edge, or the pair would not reparse.
+  const bool anchor_offset_to_edge =
+      IsA<CSSValuePair>(position_x) != IsA<CSSValuePair>(position_y);
+  SerializePositionComponent(result, position_x, CSSValueID::kLeft,
+                             anchor_offset_to_edge);
+  result.Append(' ');
+  SerializePositionComponent(result, position_y, CSSValueID::kTop,
+                             anchor_offset_to_edge);
+}
+
 }  // namespace
 
 String StylePropertySerializer::GetLayeredShorthandValue(
@@ -1822,13 +2015,24 @@ String StylePropertySerializer::GetLayeredShorthandValue(
   // If the below loop succeeds, there should always be at minimum 1 layer.
   wtf_size_t num_layers = 1U;
 
-  // TODO(timloh): Shouldn't we fail if the lists are differently sized, with
-  // the exception of background-color?
+  // TODO(crbug.com/559456620): Other shorthands such as 'transition' need to
+  // require same-length longhands to round-trip.
+  bool require_same_length = shorthand.id() == CSSPropertyID::kTimelineTrigger;
+  wtf_size_t required_length = 0;
+
   for (unsigned i = 0; i < size; i++) {
     values[i] = property_set_.GetPropertyCSSValue(*shorthand.properties()[i]);
     if (values[i]->IsBaseValueList()) {
       const CSSValueList* value_list = To<CSSValueList>(values[i].Get());
-      num_layers = std::max(num_layers, value_list->length());
+      wtf_size_t length = value_list->length();
+      if (require_same_length) {
+        if (required_length == 0) {
+          required_length = length;
+        } else if (length != required_length) {
+          return g_empty_string;
+        }
+      }
+      num_layers = std::max(num_layers, length);
     }
   }
 
@@ -1837,10 +2041,10 @@ String StylePropertySerializer::GetLayeredShorthandValue(
   // Now stitch the properties together.
   for (wtf_size_t layer = 0; layer < num_layers; layer++) {
     StringBuilder layer_result;
-    bool is_position_x_serialized = false;
-    bool is_position_y_serialized = false;
-    const CSSValue* mask_position_x = nullptr;
+    bool is_position_serialized = false;
+    const CSSValue* position_x = nullptr;
     CSSValueID mask_origin_value = CSSValueID::kBorderBox;
+    CSSValueID background_origin_value = CSSValueID::kPaddingBox;
 
     for (unsigned property_index = 0; property_index < size; property_index++) {
       const CSSValue* value = nullptr;
@@ -1943,6 +2147,42 @@ String StylePropertySerializer::GetLayeredShorthandValue(
         }
       }
 
+      if (shorthand.id() == CSSPropertyID::kBackground) {
+        if (property->IDEquals(CSSPropertyID::kBackgroundPositionX)) {
+          // Omit this value as it is serialized alongside
+          // background-position-y: a single offset would be reparsed as the
+          // horizontal one with 'center' for the vertical one.
+          omit_value = true;
+          position_x = value;
+        } else if (property->IDEquals(CSSPropertyID::kBackgroundPositionY)) {
+          omit_value = true;
+          is_position_serialized =
+              MaybeSerializePositionPair(layer_result, position_x, *value);
+        } else if (property->IDEquals(CSSPropertyID::kBackgroundOrigin)) {
+          if (auto* ident = DynamicTo<CSSIdentifierValue>(value)) {
+            background_origin_value = ident->GetValueID();
+          }
+          // Omit this value as it is serialized alongside background-clip.
+          omit_value = true;
+        } else if (property->IDEquals(CSSPropertyID::kBackgroundClip)) {
+          SerializeBackgroundOriginAndClip(layer_result,
+                                           background_origin_value, value);
+          omit_value = true;
+        } else {
+          // The longhands hold their actual initial values (see
+          // ParseBackgroundOrMask), so a component that can be omitted without
+          // changing the meaning of the value must be omitted
+          // (https://drafts.csswg.org/cssom/#serialize-a-css-value). The
+          // properties handled above decide that for themselves, since it
+          // depends on the other value of the pair.
+          const Longhand& longhand = To<Longhand>(*property);
+          DCHECK(!longhand.InitialValue()->IsInitialValue())
+              << "Without InitialValue() implemented, the component is never "
+                 "omitted.";
+          omit_value |= (*value == *longhand.InitialValue());
+        }
+      }
+
       if (shorthand.id() == CSSPropertyID::kMask) {
         if (property->IDEquals(CSSPropertyID::kMaskImage)) {
           if (auto* image_value = DynamicTo<CSSIdentifierValue>(value)) {
@@ -1990,22 +2230,11 @@ String StylePropertySerializer::GetLayeredShorthandValue(
           }
         } else if (property->IDEquals(CSSPropertyID::kWebkitMaskPositionX)) {
           omit_value = true;
-          mask_position_x = value;
+          position_x = value;
         } else if (property->IDEquals(CSSPropertyID::kWebkitMaskPositionY)) {
           omit_value = true;
-
-          if (mask_position_x &&
-              (!IsZeroPercent(mask_position_x) || !IsZeroPercent(value))) {
-            is_position_x_serialized = true;
-            is_position_y_serialized = true;
-
-            if (!layer_result.empty()) {
-              layer_result.Append(' ');
-            }
-            layer_result.Append(mask_position_x->CssText());
-            layer_result.Append(' ');
-            layer_result.Append(value->CssText());
-          }
+          is_position_serialized =
+              MaybeSerializePositionPair(layer_result, position_x, *value);
         }
       }
 
@@ -2020,8 +2249,9 @@ String StylePropertySerializer::GetLayeredShorthandValue(
           const auto* timeline_identifier =
               DynamicTo<CSSIdentifierValue>(value);
           if (timeline_identifier) {
-            DCHECK(timeline_identifier->GetValueID() == CSSValueID::kAuto);
-            omit_value = true;
+            DCHECK(timeline_identifier->GetValueID() == CSSValueID::kAuto ||
+                   timeline_identifier->GetValueID() == CSSValueID::kNone);
+            omit_value = timeline_identifier->GetValueID() == CSSValueID::kAuto;
           }
         } else if (property->IDEquals(
                        CSSPropertyID::kTimelineTriggerActivationRangeStart)) {
@@ -2085,10 +2315,17 @@ String StylePropertySerializer::GetLayeredShorthandValue(
       if (!omit_value) {
         if (property->IDEquals(CSSPropertyID::kBackgroundSize) ||
             property->IDEquals(CSSPropertyID::kMaskSize)) {
-          if (is_position_y_serialized || is_position_x_serialized) {
+          if (is_position_serialized) {
             layer_result.Append(" / ");
           } else {
-            layer_result.Append(" 0% 0% / ");
+            // A <bg-size> can only follow a <bg-position>, so one is
+            // synthesized when the position was omitted for holding its
+            // initial value. Every component before it can be omitted too,
+            // leaving nothing to separate from.
+            if (!layer_result.empty()) {
+              layer_result.Append(' ');
+            }
+            layer_result.Append("0% 0% / ");
           }
         } else if (property->IDEquals(
                        CSSPropertyID::kTimelineTriggerActiveRangeStart)) {
@@ -2100,18 +2337,14 @@ String StylePropertySerializer::GetLayeredShorthandValue(
         }
 
         layer_result.Append(value->CssText());
-
-        if (property->IDEquals(CSSPropertyID::kBackgroundPositionX)) {
-          is_position_x_serialized = true;
-        }
-        if (property->IDEquals(CSSPropertyID::kBackgroundPositionY)) {
-          is_position_y_serialized = true;
-          // background-position is a special case. If only the first offset is
-          // specified, the second one defaults to "center", not the same value.
-        }
       }
     }
-    if (shorthand.id() == CSSPropertyID::kMask && layer_result.empty()) {
+    if ((shorthand.id() == CSSPropertyID::kMask ||
+         shorthand.id() == CSSPropertyID::kBackground) &&
+        layer_result.empty()) {
+      // Every component was omitted for holding its initial value. Emit the
+      // initial background-image/mask-image instead of an empty layer, which
+      // would drop the layer entirely.
       layer_result.Append(GetCSSValueNameAs<StringView>(CSSValueID::kNone));
     }
     if (shorthand.id() == CSSPropertyID::kTransition && layer_result.empty()) {
@@ -2195,89 +2428,96 @@ String StylePropertySerializer::GetShorthandValueForBidirectionalGapRuleInset(
   CHECK_EQ(shorthand.length(), 8u);
 
   StringBuilder result;
-  const CSSValue* column_rule_edge_start_inset_value =
+  const CSSValue* column_rule_inset_cap_start_value =
       property_set_.GetPropertyCSSValue(*shorthand.properties()[0]);
-  const CSSValue* column_rule_edge_end_inset_value =
+  const CSSValue* column_rule_inset_cap_end_value =
       property_set_.GetPropertyCSSValue(*shorthand.properties()[1]);
-  const CSSValue* column_rule_interior_start_inset_value =
+  const CSSValue* column_rule_inset_junction_start_value =
       property_set_.GetPropertyCSSValue(*shorthand.properties()[2]);
-  const CSSValue* column_rule_interior_end_inset_value =
+  const CSSValue* column_rule_inset_junction_end_value =
       property_set_.GetPropertyCSSValue(*shorthand.properties()[3]);
-  const CSSValue* row_rule_edge_start_inset_value =
+  const CSSValue* row_rule_inset_cap_start_value =
       property_set_.GetPropertyCSSValue(*shorthand.properties()[4]);
-  const CSSValue* row_rule_edge_end_inset_value =
+  const CSSValue* row_rule_inset_cap_end_value =
       property_set_.GetPropertyCSSValue(*shorthand.properties()[5]);
-  const CSSValue* row_rule_interior_start_inset_value =
+  const CSSValue* row_rule_inset_junction_start_value =
       property_set_.GetPropertyCSSValue(*shorthand.properties()[6]);
-  const CSSValue* row_rule_interior_end_inset_value =
+  const CSSValue* row_rule_inset_junction_end_value =
       property_set_.GetPropertyCSSValue(*shorthand.properties()[7]);
 
   // The `rule-inset` shorthand is bi-directional, so the values should be
   // equivalent.
   //
   // https://drafts.csswg.org/css-gaps-1/#outset
-  if (!base::ValuesEquivalent(column_rule_edge_start_inset_value,
-                              row_rule_edge_start_inset_value) ||
-      !base::ValuesEquivalent(column_rule_edge_end_inset_value,
-                              row_rule_edge_end_inset_value) ||
-      !base::ValuesEquivalent(column_rule_interior_start_inset_value,
-                              row_rule_interior_start_inset_value) ||
-      !base::ValuesEquivalent(column_rule_interior_end_inset_value,
-                              row_rule_interior_end_inset_value)) {
+  if (!base::ValuesEquivalent(column_rule_inset_cap_start_value,
+                              row_rule_inset_cap_start_value) ||
+      !base::ValuesEquivalent(column_rule_inset_cap_end_value,
+                              row_rule_inset_cap_end_value) ||
+      !base::ValuesEquivalent(column_rule_inset_junction_start_value,
+                              row_rule_inset_junction_start_value) ||
+      !base::ValuesEquivalent(column_rule_inset_junction_end_value,
+                              row_rule_inset_junction_end_value)) {
     return String();
   }
-  if (!column_rule_edge_start_inset_value->IsInitialValue()) {
-    result.Append(column_rule_edge_start_inset_value->CssText());
+  if (AllCSSValuesEqual({column_rule_inset_cap_start_value,
+                         column_rule_inset_cap_end_value,
+                         column_rule_inset_junction_start_value,
+                         column_rule_inset_junction_end_value})) {
+    return column_rule_inset_cap_start_value->CssText();
+  }
+
+  if (!column_rule_inset_cap_start_value->IsInitialValue()) {
+    result.Append(column_rule_inset_cap_start_value->CssText());
     result.Append(' ');
-    result.Append(column_rule_edge_end_inset_value->CssText());
+    result.Append(column_rule_inset_cap_end_value->CssText());
     result.Append(' ');
     result.Append('/');
     result.Append(' ');
-    result.Append(column_rule_interior_start_inset_value->CssText());
+    result.Append(column_rule_inset_junction_start_value->CssText());
     result.Append(' ');
-    result.Append(column_rule_interior_end_inset_value->CssText());
+    result.Append(column_rule_inset_junction_end_value->CssText());
   }
 
   return result.ReleaseString();
 }
 
 String StylePropertySerializer::
-    GetShorthandValueForBidirectionalGapRuleEdgeInteriorInset(
+    GetShorthandValueForBidirectionalGapRuleInsetCapJunction(
         const StylePropertyShorthand& shorthand) const {
   CHECK_EQ(shorthand.length(), 4u);
 
   StringBuilder result;
-  const CSSValue* column_rule_edge_interior_start_inset_value =
+  const CSSValue* column_rule_inset_cap_junction_start_value =
       property_set_.GetPropertyCSSValue(*shorthand.properties()[0]);
-  const CSSValue* column_rule_edge_interior_end_inset_value =
+  const CSSValue* column_rule_inset_cap_junction_end_value =
       property_set_.GetPropertyCSSValue(*shorthand.properties()[1]);
-  const CSSValue* row_rule_edge_interior_start_inset_value =
+  const CSSValue* row_rule_inset_cap_junction_start_value =
       property_set_.GetPropertyCSSValue(*shorthand.properties()[2]);
-  const CSSValue* row_rule_edge_interior_end_inset_value =
+  const CSSValue* row_rule_inset_cap_junction_end_value =
       property_set_.GetPropertyCSSValue(*shorthand.properties()[3]);
 
   // The `rule-inset` shorthand is bi-directional, so the values should be
   // equivalent.
   //
   // https://drafts.csswg.org/css-gaps-1/#inset
-  if (!base::ValuesEquivalent(column_rule_edge_interior_start_inset_value,
-                              row_rule_edge_interior_start_inset_value) ||
-      !base::ValuesEquivalent(column_rule_edge_interior_end_inset_value,
-                              row_rule_edge_interior_end_inset_value) ||
-      !base::ValuesEquivalent(column_rule_edge_interior_start_inset_value,
-                              row_rule_edge_interior_start_inset_value) ||
-      !base::ValuesEquivalent(column_rule_edge_interior_end_inset_value,
-                              row_rule_edge_interior_end_inset_value)) {
+  if (!base::ValuesEquivalent(column_rule_inset_cap_junction_start_value,
+                              row_rule_inset_cap_junction_start_value) ||
+      !base::ValuesEquivalent(column_rule_inset_cap_junction_end_value,
+                              row_rule_inset_cap_junction_end_value) ||
+      !base::ValuesEquivalent(column_rule_inset_cap_junction_start_value,
+                              row_rule_inset_cap_junction_start_value) ||
+      !base::ValuesEquivalent(column_rule_inset_cap_junction_end_value,
+                              row_rule_inset_cap_junction_end_value)) {
     return String();
   }
 
-  if (!column_rule_edge_interior_start_inset_value->IsInitialValue()) {
-    result.Append(column_rule_edge_interior_start_inset_value->CssText());
+  if (!column_rule_inset_cap_junction_start_value->IsInitialValue()) {
+    result.Append(column_rule_inset_cap_junction_start_value->CssText());
     // Only serialize the end inset if it differs from the start inset.
-    if (column_rule_edge_interior_start_inset_value !=
-        column_rule_edge_interior_end_inset_value) {
+    if (column_rule_inset_cap_junction_start_value !=
+        column_rule_inset_cap_junction_end_value) {
       result.Append(' ');
-      result.Append(column_rule_edge_interior_end_inset_value->CssText());
+      result.Append(column_rule_inset_cap_junction_end_value->CssText());
     }
   }
   return result.ReleaseString();
@@ -2288,28 +2528,28 @@ StylePropertySerializer::GetShorthandValueForBidirectionalGapRuleInsetStartEnd(
     const StylePropertyShorthand& shorthand) const {
   CHECK_EQ(shorthand.length(), 4u);
 
-  const CSSValue* column_edge_inset_value =
+  const CSSValue* column_cap_inset_value =
       property_set_.GetPropertyCSSValue(*shorthand.properties()[0]);
-  const CSSValue* column_interior_inset_value =
+  const CSSValue* column_junction_inset_value =
       property_set_.GetPropertyCSSValue(*shorthand.properties()[1]);
-  const CSSValue* row_edge_inset_value =
+  const CSSValue* row_cap_inset_value =
       property_set_.GetPropertyCSSValue(*shorthand.properties()[2]);
-  const CSSValue* row_interior_inset_value =
+  const CSSValue* row_junction_inset_value =
       property_set_.GetPropertyCSSValue(*shorthand.properties()[3]);
 
   // The shorthand is bi-directional and all four longhands must be equal.
   //
   // https://drafts.csswg.org/css-gaps-1/#inset
-  if (!base::ValuesEquivalent(column_edge_inset_value,
-                              column_interior_inset_value) ||
-      !base::ValuesEquivalent(column_edge_inset_value, row_edge_inset_value) ||
-      !base::ValuesEquivalent(column_edge_inset_value,
-                              row_interior_inset_value)) {
+  if (!base::ValuesEquivalent(column_cap_inset_value,
+                              column_junction_inset_value) ||
+      !base::ValuesEquivalent(column_cap_inset_value, row_cap_inset_value) ||
+      !base::ValuesEquivalent(column_cap_inset_value,
+                              row_junction_inset_value)) {
     return String();
   }
 
-  if (!column_edge_inset_value->IsInitialValue()) {
-    return column_edge_inset_value->CssText();
+  if (!column_cap_inset_value->IsInitialValue()) {
+    return column_cap_inset_value->CssText();
   }
   return String();
 }
@@ -2344,13 +2584,6 @@ String StylePropertySerializer::GetShorthandValueForBidirectionalGapRules(
 String StylePropertySerializer::GetShorthandValueForGapDecorationsRule(
     const StylePropertyShorthand& shorthand,
     CSSGapDecorationPropertyDirection direction) const {
-  // If the CSSGapDecorations feature is not enabled, fallback to legacy
-  // behavior of serializing the shorthand since values are stored as single
-  // values and not lists.
-  if (!RuntimeEnabledFeatures::CSSGapDecorationEnabled()) {
-    return GetShorthandValueForColumnRule(shorthand);
-  }
-
   CHECK_EQ(shorthand.length(), 3u);
   CHECK(shorthand.properties()[0]->IDEquals(
       CSSGapDecorationUtils::GetLonghandProperty(
@@ -2362,11 +2595,9 @@ String StylePropertySerializer::GetShorthandValueForGapDecorationsRule(
       CSSGapDecorationUtils::GetLonghandProperty(
           direction, CSSGapDecorationPropertyType::kColor)));
 
-  // When CSSGapDecorations feature is enabled, the `width`, `style` and `color`
-  // properties might still be represented as a single CSSValue instead of a
-  // CSSValueList. This can happen when the properties are parsed via the fast
-  // parsing path rather than the standard `ParseSingleValue()` method. In such
-  // cases, wrap the single value in a list to ensure consistent handling.
+  // The `width`, `style` and `color` properties might still be represented as a
+  // single CSSValue when parsed via the fast path rather than the standard
+  // `ParseSingleValue()` method. Wrap single values for consistent handling.
   auto getValueAsList = [&](const CSSValue* value) -> const CSSValueList* {
     if (const CSSValueList* value_list = DynamicTo<CSSValueList>(value)) {
       return value_list;
@@ -2523,20 +2754,19 @@ String StylePropertySerializer::GetShorthandValueForGapDecorationsRule(
   return result.ReleaseString();
 }
 
-String StylePropertySerializer::
-    GetShorthandValueForGapDecorationsRuleEdgeInteriorInset(
-        const StylePropertyShorthand& shorthand,
-        CSSGapDecorationPropertyDirection direction,
-        bool is_edge) const {
-  CHECK(RuntimeEnabledFeatures::CSSGapDecorationEnabled());
+String
+StylePropertySerializer::GetShorthandValueForGapDecorationsRuleInsetCapJunction(
+    const StylePropertyShorthand& shorthand,
+    CSSGapDecorationPropertyDirection direction,
+    bool is_cap) const {
   CHECK_EQ(shorthand.length(), 2u);
 
   CSSGapDecorationPropertyType property_type_start =
-      is_edge ? CSSGapDecorationPropertyType::kEdgeInsetStart
-              : CSSGapDecorationPropertyType::kInteriorInsetStart;
+      is_cap ? CSSGapDecorationPropertyType::kInsetCapStart
+             : CSSGapDecorationPropertyType::kInsetJunctionStart;
   CSSGapDecorationPropertyType property_type_end =
-      is_edge ? CSSGapDecorationPropertyType::kEdgeInsetEnd
-              : CSSGapDecorationPropertyType::kInteriorInsetEnd;
+      is_cap ? CSSGapDecorationPropertyType::kInsetCapEnd
+             : CSSGapDecorationPropertyType::kInsetJunctionEnd;
 
   CHECK(shorthand.properties()[0]->IDEquals(
       CSSGapDecorationUtils::GetLonghandProperty(direction,
@@ -2567,117 +2797,70 @@ String StylePropertySerializer::
 String
 StylePropertySerializer::GetShorthandValueForGapDecorationsRuleInsetStartEnd(
     const StylePropertyShorthand& shorthand) const {
-  CHECK(RuntimeEnabledFeatures::CSSGapDecorationEnabled());
   CHECK_EQ(shorthand.length(), 2u);
 
-  const CSSValue* edge_inset_value =
+  const CSSValue* cap_inset_value =
       property_set_.GetPropertyCSSValue(*shorthand.properties()[0]);
-  const CSSValue* interior_inset_value =
+  const CSSValue* junction_inset_value =
       property_set_.GetPropertyCSSValue(*shorthand.properties()[1]);
 
   // All values must be specified.
-  CHECK(edge_inset_value && interior_inset_value);
+  CHECK(cap_inset_value && junction_inset_value);
 
   // The shorthand can only be serialized if both values are equal.
-  if (edge_inset_value != interior_inset_value) {
+  if (cap_inset_value != junction_inset_value) {
     return String();
   }
 
-  return edge_inset_value->CssText();
+  return cap_inset_value->CssText();
 }
 
 String StylePropertySerializer::GetShorthandValueForGapDecorationsRuleInset(
     const StylePropertyShorthand& shorthand,
     CSSGapDecorationPropertyDirection direction) const {
-  CHECK(RuntimeEnabledFeatures::CSSGapDecorationEnabled());
   CHECK_EQ(shorthand.length(), 4u);
   CHECK(shorthand.properties()[0]->IDEquals(
       CSSGapDecorationUtils::GetLonghandProperty(
-          direction, CSSGapDecorationPropertyType::kEdgeInsetStart)));
+          direction, CSSGapDecorationPropertyType::kInsetCapStart)));
   CHECK(shorthand.properties()[1]->IDEquals(
       CSSGapDecorationUtils::GetLonghandProperty(
-          direction, CSSGapDecorationPropertyType::kEdgeInsetEnd)));
+          direction, CSSGapDecorationPropertyType::kInsetCapEnd)));
   CHECK(shorthand.properties()[2]->IDEquals(
       CSSGapDecorationUtils::GetLonghandProperty(
-          direction, CSSGapDecorationPropertyType::kInteriorInsetStart)));
+          direction, CSSGapDecorationPropertyType::kInsetJunctionStart)));
   CHECK(shorthand.properties()[3]->IDEquals(
       CSSGapDecorationUtils::GetLonghandProperty(
-          direction, CSSGapDecorationPropertyType::kInteriorInsetEnd)));
+          direction, CSSGapDecorationPropertyType::kInsetJunctionEnd)));
 
-  const CSSValue* rule_edge_start_inset_value =
+  const CSSValue* rule_inset_cap_start_value =
       property_set_.GetPropertyCSSValue(*shorthand.properties()[0]);
-  const CSSValue* rule_edge_end_inset_value =
+  const CSSValue* rule_inset_cap_end_value =
       property_set_.GetPropertyCSSValue(*shorthand.properties()[1]);
-  const CSSValue* rule_interior_start_inset_value =
+  const CSSValue* rule_inset_junction_start_value =
       property_set_.GetPropertyCSSValue(*shorthand.properties()[2]);
-  const CSSValue* rule_interior_end_inset_value =
+  const CSSValue* rule_inset_junction_end_value =
       property_set_.GetPropertyCSSValue(*shorthand.properties()[3]);
 
   // All values must be specified.
-  CHECK(rule_edge_start_inset_value && rule_edge_end_inset_value &&
-        rule_interior_start_inset_value && rule_interior_end_inset_value);
+  CHECK(rule_inset_cap_start_value && rule_inset_cap_end_value &&
+        rule_inset_junction_start_value && rule_inset_junction_end_value);
+
+  if (AllCSSValuesEqual({rule_inset_cap_start_value, rule_inset_cap_end_value,
+                         rule_inset_junction_start_value,
+                         rule_inset_junction_end_value})) {
+    return rule_inset_cap_start_value->CssText();
+  }
 
   StringBuilder result;
-  result.Append(rule_edge_start_inset_value->CssText());
+  result.Append(rule_inset_cap_start_value->CssText());
   result.Append(' ');
-  result.Append(rule_edge_end_inset_value->CssText());
+  result.Append(rule_inset_cap_end_value->CssText());
   result.Append(' ');
   result.Append('/');
   result.Append(' ');
-  result.Append(rule_interior_start_inset_value->CssText());
+  result.Append(rule_inset_junction_start_value->CssText());
   result.Append(' ');
-  result.Append(rule_interior_end_inset_value->CssText());
-
-  return result.ReleaseString();
-}
-
-String StylePropertySerializer::GetShorthandValueForColumnRule(
-    const StylePropertyShorthand& shorthand) const {
-  DCHECK_EQ(shorthand.length(), 3u);
-
-  const CSSValue* column_rule_width =
-      property_set_.GetPropertyCSSValue(*shorthand.properties()[0]);
-  const CSSValue* column_rule_style =
-      property_set_.GetPropertyCSSValue(*shorthand.properties()[1]);
-  const CSSValue* column_rule_color =
-      property_set_.GetPropertyCSSValue(*shorthand.properties()[2]);
-
-  StringBuilder result;
-  if (const auto* ident_value =
-          DynamicTo<CSSIdentifierValue>(column_rule_width);
-      !(ident_value && ident_value->GetValueID() == CSSValueID::kMedium) &&
-      !column_rule_width->IsInitialValue()) {
-    String column_rule_width_text = column_rule_width->CssText();
-    result.Append(column_rule_width_text);
-  }
-
-  if (const auto* ident_value =
-          DynamicTo<CSSIdentifierValue>(column_rule_style);
-      !(ident_value && ident_value->GetValueID() == CSSValueID::kNone) &&
-      !column_rule_style->IsInitialValue()) {
-    String column_rule_style_text = column_rule_style->CssText();
-    if (!result.empty()) {
-      result.Append(" ");
-    }
-
-    result.Append(column_rule_style_text);
-  }
-  if (const auto* ident_value =
-          DynamicTo<CSSIdentifierValue>(column_rule_color);
-      !(ident_value &&
-        ident_value->GetValueID() == CSSValueID::kCurrentcolor) &&
-      !column_rule_color->IsInitialValue()) {
-    String column_rule_color_text = column_rule_color->CssText();
-    if (!result.empty()) {
-      result.Append(" ");
-    }
-
-    result.Append(column_rule_color_text);
-  }
-
-  if (result.empty()) {
-    return "medium";
-  }
+  result.Append(rule_inset_junction_end_value->CssText());
 
   return result.ReleaseString();
 }
@@ -2688,7 +2871,6 @@ String StylePropertySerializer::GetShorthandValueForColumns(
       property_set_.GetPropertyCSSValue(GetCSSPropertyColumnWidth());
   const CSSValue* count =
       property_set_.GetPropertyCSSValue(GetCSSPropertyColumnCount());
-  const CSSValue* height = nullptr;
 
   auto* width_keyword = DynamicTo<CSSIdentifierValue>(width);
   auto* count_keyword = DynamicTo<CSSIdentifierValue>(count);
@@ -2697,14 +2879,12 @@ String StylePropertySerializer::GetShorthandValueForColumns(
       width_keyword && width_keyword->GetValueID() == CSSValueID::kAuto;
   bool count_is_auto =
       count_keyword && count_keyword->GetValueID() == CSSValueID::kAuto;
-  bool height_is_auto = true;
 
-  if (RuntimeEnabledFeatures::MulticolColumnWrappingEnabled()) {
-    height = property_set_.GetPropertyCSSValue(GetCSSPropertyColumnHeight());
-    auto* height_keyword = DynamicTo<CSSIdentifierValue>(height);
-    height_is_auto =
-        height_keyword && height_keyword->GetValueID() == CSSValueID::kAuto;
-  }
+  const CSSValue* height =
+      property_set_.GetPropertyCSSValue(GetCSSPropertyColumnHeight());
+  auto* height_keyword = DynamicTo<CSSIdentifierValue>(height);
+  bool height_is_auto =
+      height_keyword && height_keyword->GetValueID() == CSSValueID::kAuto;
 
   StringBuilder result;
   if (width_is_auto && count_is_auto) {
@@ -3065,13 +3245,25 @@ String StylePropertySerializer::BorderPropertyValue(
 }
 
 String StylePropertySerializer::BorderImagePropertyValue() const {
+  const StylePropertyShorthand& shorthand = borderImageShorthand();
+
+  bool is_initial = true;
+  for (wtf_size_t i = 1; i < shorthand.length(); ++i) {
+    const CSSValue* value =
+        property_set_.GetPropertyCSSValue(*shorthand.properties()[i]);
+    if (*value != *To<Longhand>(*shorthand.properties()[i]).InitialValue()) {
+      is_initial = false;
+      break;
+    }
+  }
+  if (is_initial) {
+    return property_set_.GetPropertyCSSValue(*shorthand.properties()[0])
+        ->CssText();
+  }
+
   StringBuilder result;
-  const CSSProperty* properties[] = {
-      &GetCSSPropertyBorderImageSource(), &GetCSSPropertyBorderImageSlice(),
-      &GetCSSPropertyBorderImageWidth(), &GetCSSPropertyBorderImageOutset(),
-      &GetCSSPropertyBorderImageRepeat()};
   size_t index = 0;
-  for (const CSSProperty* property : properties) {
+  for (const CSSProperty* property : shorthand.properties()) {
     const CSSValue& value = *property_set_.GetPropertyCSSValue(*property);
     if (!result.empty()) {
       result.Append(" ");
@@ -3137,6 +3329,50 @@ String StylePropertySerializer::BorderRadiusValue() const {
   return builder.ReleaseString();
 }
 
+String StylePropertySerializer::BorderRadiusCornerShorthandValue(
+    const CSSProperty& first_corner,
+    const CSSProperty& second_corner) const {
+  auto serialize = [](StringBuilder& builder, const CSSValue& first,
+                      const CSSValue& second) {
+    builder.Append(first.CssText());
+    if (first != second) {
+      builder.Append(' ');
+      builder.Append(second.CssText());
+    }
+  };
+
+  const CSSValue* first_corner_value =
+      property_set_.GetPropertyCSSValue(first_corner);
+  const CSSValue* second_corner_value =
+      property_set_.GetPropertyCSSValue(second_corner);
+
+  if (!first_corner_value || !second_corner_value) {
+    return String();
+  }
+
+  const auto* first_corner_pair = DynamicTo<CSSValuePair>(first_corner_value);
+  const auto* second_corner_pair = DynamicTo<CSSValuePair>(second_corner_value);
+
+  if (!first_corner_pair || !second_corner_pair) {
+    if (first_corner_value->CssText() == second_corner_value->CssText()) {
+      return first_corner_value->CssText();
+    }
+    return String();
+  }
+
+  StringBuilder builder;
+  serialize(builder, first_corner_pair->First(), second_corner_pair->First());
+
+  if (first_corner_pair->First() != first_corner_pair->Second() ||
+      second_corner_pair->First() != second_corner_pair->Second()) {
+    builder.Append(" / ");
+    serialize(builder, first_corner_pair->Second(),
+              second_corner_pair->Second());
+  }
+
+  return builder.ReleaseString();
+}
+
 String StylePropertySerializer::CornerShapeValue() const {
   const CSSValue& top_left =
       *property_set_.GetPropertyCSSValue(GetCSSPropertyCornerTopLeftShape());
@@ -3168,72 +3404,65 @@ String StylePropertySerializer::CornerShapeValue() const {
   return builder.ReleaseString();
 }
 
-String StylePropertySerializer::CornersValue() const {
-  const CSSValuePair& top_left = *MakeGarbageCollected<CSSValuePair>(
-      property_set_.GetPropertyCSSValue(GetCSSPropertyBorderTopLeftRadius()),
-      property_set_.GetPropertyCSSValue(GetCSSPropertyCornerTopLeftShape()),
-      CSSValuePair::kKeepIdenticalValues);
-  const CSSValuePair& top_right = *MakeGarbageCollected<CSSValuePair>(
-      property_set_.GetPropertyCSSValue(GetCSSPropertyBorderTopRightRadius()),
-      property_set_.GetPropertyCSSValue(GetCSSPropertyCornerTopRightShape()),
-      CSSValuePair::kKeepIdenticalValues);
-  const CSSValuePair& bottom_right = *MakeGarbageCollected<CSSValuePair>(
-      property_set_.GetPropertyCSSValue(
-          GetCSSPropertyBorderBottomRightRadius()),
-      property_set_.GetPropertyCSSValue(GetCSSPropertyCornerBottomRightShape()),
-      CSSValuePair::kKeepIdenticalValues);
-  const CSSValuePair& bottom_left = *MakeGarbageCollected<CSSValuePair>(
-      property_set_.GetPropertyCSSValue(GetCSSPropertyBorderBottomLeftRadius()),
-      property_set_.GetPropertyCSSValue(GetCSSPropertyCornerBottomLeftShape()),
-      CSSValuePair::kKeepIdenticalValues);
-  StringBuilder builder;
-  const bool show_bottom_left = top_right != bottom_left;
-  const bool show_bottom_right = show_bottom_left || (top_left != bottom_right);
-  const bool show_top_right = show_bottom_right || (top_left != top_right);
+String StylePropertySerializer::CornerValue() const {
+  return CombineCornerShapeAndRadius(CornerShapeValue(), BorderRadiusValue());
+}
 
-  auto ShouldSerializeAsNormal = [](const CSSValuePair& value) {
-    const CSSValuePair& radius = To<CSSValuePair>(value.First());
-    const CSSValue& shape = value.Second();
-    if (!radius.First().IsNumericLiteralValue() ||
-        !radius.Second().IsNumericLiteralValue() ||
-        To<CSSNumericLiteralValue>(radius.First()).DoubleValue() != 0 ||
-        To<CSSNumericLiteralValue>(radius.Second()).DoubleValue() != 0) {
-      return false;
+String StylePropertySerializer::SingleCornerShorthandValue(
+    const StylePropertyShorthand& shorthand) const {
+  const StylePropertyShorthand::Properties& properties = shorthand.properties();
+  DCHECK_EQ(properties.size(), 2u);
+  const CSSValue* radius = property_set_.GetPropertyCSSValue(*properties[0]);
+  const CSSValue* shape = property_set_.GetPropertyCSSValue(*properties[1]);
+  if (!radius || !shape) {
+    return String();
+  }
+  return CombineCornerShapeAndRadius(shape->CssText(), radius->CssText());
+}
+
+String StylePropertySerializer::CornerPairShorthandValue(
+    const StylePropertyShorthand& shorthand) const {
+  const StylePropertyShorthand::Properties& properties = shorthand.properties();
+  DCHECK_EQ(properties.size(), 4u);
+
+  const CSSValue* first_radius =
+      property_set_.GetPropertyCSSValue(*properties[0]);
+  const CSSValue* first_shape =
+      property_set_.GetPropertyCSSValue(*properties[1]);
+  const CSSValue* second_radius =
+      property_set_.GetPropertyCSSValue(*properties[2]);
+  const CSSValue* second_shape =
+      property_set_.GetPropertyCSSValue(*properties[3]);
+  if (!first_radius || !first_shape || !second_radius || !second_shape) {
+    return String();
+  }
+
+  const CSSValuePair& first = To<CSSValuePair>(*first_radius);
+  const CSSValuePair& second = To<CSSValuePair>(*second_radius);
+  StringBuilder radius;
+  radius.Append(first.First().CssText());
+  if (!(first.First() == second.First())) {
+    radius.Append(' ');
+    radius.Append(second.First().CssText());
+  }
+  if (!(first.Second() == first.First()) ||
+      !(second.Second() == second.First())) {
+    radius.Append(" / ");
+    radius.Append(first.Second().CssText());
+    if (!(first.Second() == second.Second())) {
+      radius.Append(' ');
+      radius.Append(second.Second().CssText());
     }
-    if (const CSSIdentifierValue* id_value =
-            DynamicTo<CSSIdentifierValue>(shape)) {
-      if (id_value->GetValueID() == CSSValueID::kRound) {
-        return true;
-      }
-    }
-    const CSSPrimitiveValue& param =
-        To<cssvalue::CSSSuperellipseValue>(shape).Param();
-    return param.IsNumericLiteralValue() &&
-           To<CSSNumericLiteralValue>(param).DoubleValue() ==
-               Superellipse::Round().Parameter();
-  };
-  auto SerializeCornerValue = [&](const CSSValuePair& value) {
-    return ShouldSerializeAsNormal(value) ? "normal" : value.CssText();
-  };
+  }
 
-  builder.Append(SerializeCornerValue(top_left));
-  if (!show_top_right) {
-    return builder.ReleaseString();
+  StringBuilder shape;
+  shape.Append(first_shape->CssText());
+  if (!(*first_shape == *second_shape)) {
+    shape.Append(' ');
+    shape.Append(second_shape->CssText());
   }
-  builder.Append(" / ");
-  builder.Append(SerializeCornerValue(top_right));
-  if (!show_bottom_right) {
-    return builder.ReleaseString();
-  }
-  builder.Append(" / ");
-  builder.Append(SerializeCornerValue(bottom_right));
-  if (!show_bottom_left) {
-    return builder.ReleaseString();
-  }
-  builder.Append(" / ");
-  builder.Append(SerializeCornerValue(bottom_left));
-
-  return builder.ReleaseString();
+  return CombineCornerShapeAndRadius(shape.ReleaseString(),
+                                     radius.ReleaseString());
 }
 
 String StylePropertySerializer::PageBreakPropertyValue(
@@ -3407,22 +3636,28 @@ String StylePropertySerializer::LineClampValue(
   const CSSIdentifierValue* continue_value = To<CSSIdentifierValue>(
       property_set_.GetPropertyCSSValue(GetCSSPropertyContinue()));
 
-  if (continue_value->GetValueID() == CSSValueID::kAuto) {
+  if (continue_value->GetValueID() == CSSValueID::kNormal) {
     if (max_lines->IsIdentifierValue() &&
         block_ellipsis->GetValueID() == CSSValueID::kNoEllipsis) {
       DCHECK_EQ(To<CSSIdentifierValue>(max_lines)->GetValueID(),
-                CSSValueID::kNone);
+                CSSValueID::kAuto);
       return "none";
     }
     return g_empty_string;
   }
 
   CSSValueList* list = CSSValueList::CreateSpaceSeparated();
-  if (max_lines->IsNumericLiteralValue()) {
+  if (!max_lines->IsIdentifierValue() ||
+      block_ellipsis->GetValueID() == CSSValueID::kEllipsis) {
+    if (!max_lines->IsNumericLiteralValue() && is_webkit_line_clamp) {
+      return g_empty_string;
+    }
     list->Append(*max_lines);
+  } else if (is_webkit_line_clamp) {
+    return g_empty_string;
   }
 
-  if (!list->length() || block_ellipsis->GetValueID() != CSSValueID::kAuto) {
+  if (block_ellipsis->GetValueID() != CSSValueID::kEllipsis) {
     if (is_webkit_line_clamp) {
       return g_empty_string;
     }

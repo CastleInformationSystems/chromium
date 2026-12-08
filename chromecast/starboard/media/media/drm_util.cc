@@ -9,6 +9,8 @@
 #include "base/check.h"
 #include "base/containers/span.h"
 #include "base/logging.h"
+#include "base/numerics/safe_conversions.h"
+#include "base/numerics/safe_math.h"
 
 namespace chromecast {
 namespace media {
@@ -35,6 +37,95 @@ DrmInfoWrapper::~DrmInfoWrapper() = default;
 
 StarboardDrmSampleInfo* DrmInfoWrapper::GetDrmSampleInfo() {
   return drm_sample_info_.get();
+}
+
+bool DrmInfoWrapper::VerifySubsamplesMatchSize(size_t buffer_size) const {
+  if (!drm_sample_info_) {
+    return true;
+  }
+
+  if (drm_sample_info_->subsample_mapping.empty()) {
+    return false;
+  }
+
+  base::CheckedNumeric<size_t> total_size = 0;
+  for (const StarboardDrmSubSampleMapping& subsample :
+       drm_sample_info_->subsample_mapping) {
+    if (subsample.clear_byte_count < 0 || subsample.encrypted_byte_count < 0) {
+      return false;
+    }
+    total_size += static_cast<size_t>(subsample.clear_byte_count);
+    total_size += static_cast<size_t>(subsample.encrypted_byte_count);
+  }
+
+  return total_size.IsValid() && total_size.ValueOrDie() == buffer_size;
+}
+
+// static
+bool DrmInfoWrapper::VerifySubsamplesMatchSize(
+    const CastDecoderBuffer& buffer) {
+  if (buffer.end_of_stream()) {
+    return true;
+  }
+
+  const CastDecryptConfig* decrypt_config = buffer.decrypt_config();
+  if (!decrypt_config) {
+    return true;
+  }
+
+  base::CheckedNumeric<size_t> total_size = 0;
+  for (const SubsampleEntry& subsample : decrypt_config->subsamples()) {
+    if (!base::IsValueInRangeForNumericType<int32_t>(subsample.clear_bytes) ||
+        !base::IsValueInRangeForNumericType<int32_t>(subsample.cypher_bytes)) {
+      LOG(ERROR) << "Subsample byte count exceeds supported range.";
+      return false;
+    }
+    total_size += subsample.clear_bytes;
+    total_size += subsample.cypher_bytes;
+  }
+
+  if (!total_size.IsValid() || total_size.ValueOrDie() != buffer.data_size()) {
+    LOG(ERROR) << "Subsample sizes do not equal input size. Total size: "
+               << size_t{total_size.ValueOrDefault(0)}
+               << ", expected size: " << buffer.data_size();
+    return false;
+  }
+
+  return true;
+}
+
+// static
+bool DrmInfoWrapper::VerifySubsamplesMatchSize(
+    const ::media::DecoderBuffer& buffer) {
+  if (buffer.end_of_stream()) {
+    return true;
+  }
+
+  const ::media::DecryptConfig* decrypt_config = buffer.decrypt_config();
+  if (!decrypt_config || decrypt_config->subsamples().empty()) {
+    return true;
+  }
+
+  base::CheckedNumeric<size_t> total_size = 0;
+  for (const ::media::SubsampleEntry& subsample :
+       decrypt_config->subsamples()) {
+    if (!base::IsValueInRangeForNumericType<int32_t>(subsample.clear_bytes) ||
+        !base::IsValueInRangeForNumericType<int32_t>(subsample.cypher_bytes)) {
+      LOG(ERROR) << "Subsample byte count exceeds supported range.";
+      return false;
+    }
+    total_size += subsample.clear_bytes;
+    total_size += subsample.cypher_bytes;
+  }
+
+  if (!total_size.IsValid() || total_size.ValueOrDie() != buffer.size()) {
+    LOG(ERROR) << "Subsample sizes do not equal input size. Total size: "
+               << size_t{total_size.ValueOrDefault(0)}
+               << ", expected size: " << buffer.size();
+    return false;
+  }
+
+  return true;
 }
 
 DrmInfoWrapper DrmInfoWrapper::Create(const CastDecoderBuffer& buffer) {
@@ -97,8 +188,10 @@ DrmInfoWrapper DrmInfoWrapper::Create(const CastDecoderBuffer& buffer) {
   subsample_mappings->reserve(decrypt_config->subsamples().size());
   for (const SubsampleEntry& subsample : decrypt_config->subsamples()) {
     StarboardDrmSubSampleMapping mapping;
-    mapping.clear_byte_count = subsample.clear_bytes;
-    mapping.encrypted_byte_count = subsample.cypher_bytes;
+    mapping.clear_byte_count =
+        base::checked_cast<int32_t>(subsample.clear_bytes);
+    mapping.encrypted_byte_count =
+        base::checked_cast<int32_t>(subsample.cypher_bytes);
     subsample_mappings->push_back(std::move(mapping));
   }
 
@@ -185,8 +278,10 @@ DrmInfoWrapper DrmInfoWrapper::Create(const ::media::DecoderBuffer& buffer) {
   subsample_mappings->reserve(decrypt_config.subsamples().size());
   for (const ::media::SubsampleEntry& subsample : decrypt_config.subsamples()) {
     StarboardDrmSubSampleMapping mapping;
-    mapping.clear_byte_count = subsample.clear_bytes;
-    mapping.encrypted_byte_count = subsample.cypher_bytes;
+    mapping.clear_byte_count =
+        base::checked_cast<int32_t>(subsample.clear_bytes);
+    mapping.encrypted_byte_count =
+        base::checked_cast<int32_t>(subsample.cypher_bytes);
     subsample_mappings->push_back(std::move(mapping));
   }
 
@@ -196,7 +291,7 @@ DrmInfoWrapper DrmInfoWrapper::Create(const ::media::DecoderBuffer& buffer) {
     // requires at least one subsample.
     subsample_mappings->push_back(
         {.clear_byte_count = 0,
-         .encrypted_byte_count = static_cast<int32_t>(buffer.size())});
+         .encrypted_byte_count = base::checked_cast<int32_t>(buffer.size())});
   }
   drm_info->subsample_mapping =
       base::span<const StarboardDrmSubSampleMapping>(*subsample_mappings);

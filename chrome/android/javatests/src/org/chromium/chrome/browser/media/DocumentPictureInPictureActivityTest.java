@@ -4,10 +4,6 @@
 
 package org.chromium.chrome.browser.media;
 
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
-
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.os.Build;
@@ -22,16 +18,14 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
-import org.chromium.base.AconfigFlaggedApiDelegate;
-import org.chromium.base.Promise;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.ApplicationTestUtils;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CriteriaHelper;
+import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.MinAndroidSdkLevel;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.content.WebContentsFactory;
@@ -43,11 +37,13 @@ import org.chromium.chrome.test.util.ActivityTestUtils;
 import org.chromium.chrome.test.util.ChromeTabUtils;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.test.util.JavaScriptUtils;
+import org.chromium.url.Origin;
 
 /** Tests for DocumentPictureInPictureActivity. */
 @RunWith(ChromeJUnit4ClassRunner.class)
 @Batch(Batch.PER_CLASS)
 @MinAndroidSdkLevel(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+@DisabledTest(message = "crbug.com/537505547")
 public class DocumentPictureInPictureActivityTest {
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -55,15 +51,13 @@ public class DocumentPictureInPictureActivityTest {
     public FreshCtaTransitTestRule mActivityTestRule =
             ChromeTransitTestRules.freshChromeTabbedActivityRule();
 
-    @Mock private AconfigFlaggedApiDelegate mAconfigMock;
-
     private Tab mTab;
     private WebContents mParentWebContents;
     private WebContents mWebContents;
 
     @Before
     public void setUp() {
-        mActivityTestRule.startOnBlankPage();
+        mActivityTestRule.startOnTestServerUrl("/chrome/test/data/android/simple.html");
         mTab = mActivityTestRule.getActivityTab();
         mParentWebContents = mTab.getWebContents();
 
@@ -79,10 +73,11 @@ public class DocumentPictureInPictureActivityTest {
         DocumentPictureInPictureActivity.setWebContentsForTesting(mWebContents);
         DocumentPictureInPictureActivity.setParentWebContentsForTesting(mParentWebContents);
         DocumentPictureInPictureActivity.setIgnoreSdkVersionForTesting(true);
-
-        Promise<Void> promise = ThreadUtils.runOnUiThreadBlocking(() -> Promise.fulfilled(null));
-        when(mAconfigMock.requestPinnedWindowingLayer(any(), any())).thenReturn(promise);
-        AconfigFlaggedApiDelegate.setInstanceForTesting(mAconfigMock);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    DocumentPictureInPictureActivity.onActivityStartForTesting(
+                            mParentWebContents, mWebContents);
+                });
     }
 
     @Test
@@ -91,7 +86,7 @@ public class DocumentPictureInPictureActivityTest {
         DocumentPictureInPictureActivity activity = launchActivity();
 
         CriteriaHelper.pollUiThread(() -> !activity.isFinishing());
-        verify(mAconfigMock).requestPinnedWindowingLayer(any(), any());
+        CriteriaHelper.pollUiThread(activity::isWindowPinned);
     }
 
     @Test
@@ -199,6 +194,11 @@ public class DocumentPictureInPictureActivityTest {
     }
 
     private DocumentPictureInPictureActivity launchActivity() throws Exception {
+        return launchActivity(Origin.create(mParentWebContents.getLastCommittedUrl()).toString());
+    }
+
+    private DocumentPictureInPictureActivity launchActivity(String initialOpenerOrigin)
+            throws Exception {
         Intent intent =
                 new Intent(
                         InstrumentationRegistry.getInstrumentation().getTargetContext(),
@@ -207,6 +207,11 @@ public class DocumentPictureInPictureActivityTest {
         // But we do need window options.
         Bundle optionsBundle = new Bundle();
         intent.putExtra(DocumentPictureInPictureActivity.WINDOW_OPTIONS_KEY, optionsBundle);
+        if (initialOpenerOrigin != null) {
+            intent.putExtra(
+                    DocumentPictureInPictureActivity.INITIAL_OPENER_ORIGIN_KEY,
+                    initialOpenerOrigin);
+        }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
 
         return ActivityTestUtils.launchActivityWithTimeout(
@@ -217,5 +222,41 @@ public class DocumentPictureInPictureActivityTest {
                     return null;
                 },
                 10000);
+    }
+
+    @Test
+    @MediumTest
+    public void testExitOnOriginMismatch() throws Exception {
+        // Launch the activity with a mismatched initial opener URL.
+        // The activity should detect the origin mismatch on startup and immediately finish itself.
+        DocumentPictureInPictureActivity activity = launchActivity("https://www.example.com/");
+
+        CriteriaHelper.pollUiThread(() -> activity.isFinishing() || activity.isDestroyed());
+    }
+
+    @Test
+    @MediumTest
+    public void testOpaqueOriginFinishesActivity() throws Exception {
+        // Navigate the parent tab to a data URL (which results in an opaque origin).
+        final String dataUrl = "data:text/html,<html><body>Hello</body></html>";
+        ChromeTabUtils.waitForTabPageLoaded(
+                mTab,
+                dataUrl,
+                () -> {
+                    ChromeTabUtils.loadUrlOnUiThread(mTab, dataUrl);
+                });
+
+        // Re-establish the native PiP session with the parent WebContents at its new URL.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    DocumentPictureInPictureActivity.onActivityStartForTesting(
+                            mParentWebContents, mWebContents);
+                });
+
+        // Launch the PiP activity with an opaque initial opener origin.
+        // verifyOpenerOrigin() must reject opaque origins and immediately finish itself.
+        DocumentPictureInPictureActivity activity = launchActivity("null");
+
+        CriteriaHelper.pollUiThread(() -> activity.isFinishing() || activity.isDestroyed());
     }
 }

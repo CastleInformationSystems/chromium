@@ -22,6 +22,7 @@ class EchoAILanguageModel : public blink::mojom::AILanguageModel {
   explicit EchoAILanguageModel(
       blink::mojom::AILanguageModelSamplingParamsPtr sampling_params,
       base::flat_set<blink::mojom::AILanguageModelPromptType> input_types,
+      base::flat_set<blink::mojom::AILanguageModelPromptType> output_types,
       std::vector<blink::mojom::AILanguageModelPromptPtr> initial_prompts,
       uint32_t initial_tokens_size,
       std::vector<blink::mojom::AILanguageModelToolDeclarationPtr> tools = {});
@@ -49,10 +50,12 @@ class EchoAILanguageModel : public blink::mojom::AILanguageModel {
  private:
   void DoMockExecution(
       std::vector<blink::mojom::AILanguageModelPromptPtr> prompts,
+      on_device_model::mojom::ResponseConstraintPtr constraint,
       bool generate_response,
       mojo::RemoteSetElementId responder_id);
   void AppendOrPrompt(
       std::vector<blink::mojom::AILanguageModelPromptPtr> prompts,
+      on_device_model::mojom::ResponseConstraintPtr constraint,
       mojo::PendingRemote<blink::mojom::ModelStreamingResponder>
           pending_responder,
       bool generate_response);
@@ -61,9 +64,12 @@ class EchoAILanguageModel : public blink::mojom::AILanguageModel {
   std::optional<std::string> PromptsToText(
       const std::vector<blink::mojom::AILanguageModelPromptPtr>& prompts);
 
+  // Extract caller-supplied tool call text for echo behavior.
+  std::optional<std::string> ExtractToolCallText(
+      const base::DictValue& tool_call_dict);
+
   // Extract tool response text for echo behavior.
-  // Returns formatted string representation of tool success or error.
-  std::string ExtractToolResponseText(
+  std::optional<std::string> ExtractToolResponseText(
       const base::DictValue& tool_response_dict);
 
   // Generate simple tool calls using argument hints from descriptions.
@@ -87,6 +93,7 @@ class EchoAILanguageModel : public blink::mojom::AILanguageModel {
   blink::mojom::AILanguageModelSamplingParamsPtr sampling_params_;
   // Prompt types supported by the language model in this session.
   base::flat_set<blink::mojom::AILanguageModelPromptType> input_types_;
+  base::flat_set<blink::mojom::AILanguageModelPromptType> output_types_;
 
   mojo::RemoteSet<blink::mojom::ModelStreamingResponder> responder_set_;
 

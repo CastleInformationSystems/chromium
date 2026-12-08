@@ -5,9 +5,14 @@
 #ifndef CHROME_BROWSER_SKILLS_SKILLS_UI_TAB_CONTROLLER_H_
 #define CHROME_BROWSER_SKILLS_SKILLS_UI_TAB_CONTROLLER_H_
 
+#include <memory>
+#include <optional>
+#include <string>
+
 #include "base/memory/weak_ptr.h"
 #include "base/timer/timer.h"
-#include "chrome/browser/glic/host/glic.mojom.h"
+#include "chrome/browser/glic/host/glic.mojom-forward.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/skills/skills_service_factory.h"
 #include "chrome/browser/skills/skills_ui_tab_controller_interface.h"
 #include "chrome/browser/ui/webui/skills/skills_dialog_delegate.h"
@@ -30,6 +35,7 @@ class Widget;
 
 namespace glic {
 class GlicKeyedService;
+struct Target;
 }
 
 namespace skills {
@@ -44,20 +50,26 @@ class SkillsUiTabController : public SkillsUiTabControllerInterface,
  public:
   explicit SkillsUiTabController(tabs::TabInterface& tab);
   ~SkillsUiTabController() override;
-  DECLARE_USER_DATA(SkillsUiTabController);
 
   // Opens the skills dialog.
   void ShowDialog(Skill skill,
                   SkillsDialogEntryPoint entrypoint,
-                  mojom::SkillsDialogType dialog_type) override;
+                  mojom::SkillsDialogType dialog_type,
+                  std::unique_ptr<glic::Target> target) override;
 
-  // Invokes the skill with skill_id in sidepanel.
-  void InvokeSkill(std::string_view skill_id) override;
+  // Invokes the skill with skill_id, skill_name, skill_icon in sidepanel.
+  // skill_name and skill_icon are unused for skills v1.
+  void InvokeSkill(std::string_view skill_id,
+                   std::string_view skill_name,
+                   std::string_view skill_icon,
+                   bool auto_submit) override;
+  void SendPrompt(std::string_view prompt) override;
 
   // SkillsDialogDelegate override:
   void CloseDialog() override;
   void OnSkillSaved(const std::string& skill_id) override;
   void OnSkillDeleted(const std::string& skill_id) override;
+  BrowserWindowInterface* GetBrowserWindowInterface() override;
 
   // views::WidgetObserver override:
   void OnWidgetDestroyed(views::Widget* widget) override;
@@ -72,38 +84,26 @@ class SkillsUiTabController : public SkillsUiTabControllerInterface,
     on_dialog_closed_callback_for_testing_ = std::move(callback);
   }
 
-  const std::string& GetPendingSkillIdForTesting() const {
-    return pending_skill_id_;
-  }
-
   const std::optional<skills::Skill>& GetCurrentSkillForTesting() const {
     return current_skill_;
   }
 
+  const std::string& GetLastInvokedSkillIdForTesting() const {
+    return last_invoked_skill_id_for_testing_;
+  }
+
   // Returns true if the skills dialog is currently being shown.
-  bool IsShowing() const;
+  bool IsShowing() const override;
 
  protected:
-  // Displays the glic panel.
-  virtual void ShowGlicPanel();
-  // Returns true if the glic client for the given tab is ready for context to
-  // be sent.
-  virtual bool IsClientReady();
-  // Notify skill to invoke changed to the glic client
-  virtual void NotifySkillToInvokeChanged();
   // Helper to retrieve a skill by ID.
   virtual const skills::Skill* GetSkill(std::string_view skill_id);
   // Helper to retrieve the service on demand.
-  glic::GlicKeyedService* GetGlicService();
+  virtual glic::GlicKeyedService* GetGlicService();
+  // Helper to retrieve the profile on demand.
+  virtual Profile* GetProfile();
 
  private:
-  // Starts a process that will notify skill to invoke changed once the glic
-  // panel is ready.
-  void NotifySkillToInvokeChangedWhenReady();
-  // Called whenever notify skill to invoke is completed, successful or
-  // otherwise. Stops the timer if it is running and clears state.
-  void Reset();
-
   // Testing callback to be invoked when the dialog is closed.
   base::OnceClosure on_dialog_closed_callback_for_testing_;
 
@@ -120,11 +120,8 @@ class SkillsUiTabController : public SkillsUiTabControllerInterface,
   // CLIENT_OWNS_WIDGET ensures stability during tab reparenting/dragging.
   std::unique_ptr<views::Widget> dialog_widget_;
 
-  ::ui::ScopedUnownedUserData<SkillsUiTabController> scoped_unowned_user_data_;
-
-  base::RepeatingTimer glic_panel_ready_timer_;
-  base::TimeTicks glic_panel_open_time_;
-  std::string pending_skill_id_;
+  std::unique_ptr<glic::Target> target_;
+  std::string last_invoked_skill_id_for_testing_;
 
   // Caches the skill for which the dialog is currently shown.
   std::optional<skills::Skill> current_skill_;

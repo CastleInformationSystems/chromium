@@ -11,9 +11,6 @@
 #include "base/functional/bind.h"
 #include "chrome/browser/apps/app_service/app_icon_source.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/grit/branded_strings.h"
-#include "chrome/grit/browser_resources.h"
-#include "chrome/grit/generated_resources.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/url_data_source.h"
 #include "content/public/browser/web_ui.h"
@@ -47,7 +44,7 @@ void AppManagementPageHandlerFactory::Bind(
 void AppManagementPageHandlerFactory::CreatePageHandler(
     mojo::PendingRemote<app_management::mojom::Page> page,
     mojo::PendingReceiver<app_management::mojom::PageHandler> receiver) {
-  DCHECK(page);
+  CHECK(page, base::NotFatalUntil::M162);
 
 #if BUILDFLAG(IS_CHROMEOS)
   page_handler_ = std::make_unique<AppManagementPageHandlerChromeOs>(

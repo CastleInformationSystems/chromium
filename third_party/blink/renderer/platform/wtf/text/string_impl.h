@@ -24,7 +24,6 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_WTF_TEXT_STRING_IMPL_H_
 #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_WTF_TEXT_STRING_IMPL_H_
 
-#include <hwy/highway.h>
 #include <limits.h>
 #include <string.h>
 
@@ -42,6 +41,7 @@
 #include "base/numerics/checked_math.h"
 #include "base/numerics/safe_conversions.h"
 #include "build/build_config.h"
+#include "partition_alloc/partition_alloc_public_constants.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
 #include "third_party/blink/renderer/platform/wtf/forward.h"
 #include "third_party/blink/renderer/platform/wtf/hash_map.h"
@@ -56,7 +56,7 @@
 #if BUILDFLAG(IS_APPLE)
 #include "base/apple/scoped_cftyperef.h"
 
-typedef const struct __CFString* CFStringRef;
+using CFStringRef = const struct __CFString*;
 #endif
 
 #ifdef __OBJC__
@@ -69,90 +69,155 @@ class AtomicStringTable;
 
 enum TextCaseSensitivity {
   kTextCaseSensitive,
-  kTextCaseASCIIInsensitive,
+  kTextCaseAsciiInsensitive,
 };
-
-// Computes a standard StringHasher string for the given buffer,
-// with the caveat that the buffer may contain 8-bit data only.
-// In that case, it is converted from UChar to LChar on the fly,
-// so that we return the same hash as if we hashed the string as
-// LChar to begin with. This ensures that the same code points
-// are hashed to the same value, even if someone called e.g.
-// Ensure16Bit() on the string at some point.
-WTF_EXPORT unsigned ComputeHashForWideString(base::span<const UChar> str);
 
 enum StripBehavior { kStripExtraWhiteSpace, kDoNotStripWhiteSpace };
 
-typedef bool (*CharacterMatchFunctionPtr)(UChar);
-typedef bool (*IsWhiteSpaceFunctionPtr)(UChar);
-typedef HashMap<wtf_size_t, StringImpl*, AlreadyHashedTraits>
-    StaticStringsTable;
+using CharacterMatchFunctionPtr = bool (*)(UChar);
+using IsWhiteSpaceFunctionPtr = bool (*)(UChar);
+using StaticStringsTable = HashMap<uint32_t, StringImpl*, AlreadyHashedTraits>;
 
 // You can find documentation about this class in this doc:
 // https://chromium.googlesource.com/chromium/src/+/HEAD/third_party/blink/renderer/platform/wtf/text/README.md
 class WTF_EXPORT StringImpl {
+ public:
+  using size_type = wtf_size_t;
+  static constexpr size_type npos = kNotFound;
+
  private:
   // StringImpls are allocated out of the WTF buffer partition.
   void* operator new(size_t);
   void* operator new(size_t, void* ptr) { return ptr; }
   void operator delete(StringImpl* impl, std::destroying_delete_t);
 
+  // Lightweight ALWAYS_INLINE atomic reference wrapper around StringImpl's
+  // aligned integer fields. Avoids libc++ std::atomic_ref's runtime alignment
+  // hardening check at every call site and avoids outlined atomic_ref helpers
+  // under -Oz.
+  template <typename T>
+  class AtomicRef {
+   public:
+    static_assert(static_cast<int>(std::memory_order_relaxed) ==
+                  __ATOMIC_RELAXED);
+    static_assert(static_cast<int>(std::memory_order_acquire) ==
+                  __ATOMIC_ACQUIRE);
+    static_assert(static_cast<int>(std::memory_order_release) ==
+                  __ATOMIC_RELEASE);
+    static_assert(static_cast<int>(std::memory_order_acq_rel) ==
+                  __ATOMIC_ACQ_REL);
+    static_assert(static_cast<int>(std::memory_order_seq_cst) ==
+                  __ATOMIC_SEQ_CST);
+
+    ALWAYS_INLINE explicit AtomicRef(T& ref) : ptr_(&ref) {}
+
+    ALWAYS_INLINE T load(std::memory_order order) const {
+      return __atomic_load_n(ptr_, static_cast<int>(order));
+    }
+    ALWAYS_INLINE void store(T desired, std::memory_order order) const {
+      __atomic_store_n(ptr_, desired, static_cast<int>(order));
+    }
+    ALWAYS_INLINE T fetch_add(T arg, std::memory_order order) const {
+      return __atomic_fetch_add(ptr_, arg, static_cast<int>(order));
+    }
+    ALWAYS_INLINE T fetch_sub(T arg, std::memory_order order) const {
+      return __atomic_fetch_sub(ptr_, arg, static_cast<int>(order));
+    }
+    ALWAYS_INLINE T fetch_or(T arg, std::memory_order order) const {
+      return __atomic_fetch_or(ptr_, arg, static_cast<int>(order));
+    }
+    ALWAYS_INLINE T fetch_and(T arg, std::memory_order order) const {
+      return __atomic_fetch_and(ptr_, arg, static_cast<int>(order));
+    }
+    ALWAYS_INLINE bool compare_exchange_weak(T& expected,
+                                             T desired,
+                                             std::memory_order success,
+                                             std::memory_order failure) const {
+      return __atomic_compare_exchange_n(
+          ptr_, &expected, desired,
+          /*weak=*/true, static_cast<int>(success), static_cast<int>(failure));
+    }
+
+   private:
+    T* const ptr_;
+  };
+
   // Used to construct static strings, which have a special ref_count_ that can
   // never hit zero. This means that the static string will never be destroyed.
   enum ConstructEmptyStringTag { kConstructEmptyString };
-  explicit StringImpl(ConstructEmptyStringTag)
+  consteval explicit StringImpl(ConstructEmptyStringTag)
       : length_(0),
-        hash_and_flags_(kAsciiPropertyCheckDone | kContainsOnlyAscii |
-                        kIsLowerAscii | kIs8Bit | kIsStatic) {
-    // Ensure that the hash is computed so that AtomicStringHash can call
-    // existingHash() with impunity. The empty string is special because it
-    // is never entered into AtomicString's HashKey, but still needs to
-    // compare correctly.
-    GetHash();
-  }
+        hash_and_flags_(
+            (HashString24(base::span<const uint8_t>()) << kHashShift) |
+            kAsciiPropertyCheckDone | kContainsOnlyAscii | kIsLowerAscii |
+            kIs8Bit | kIsStatic) {}
 
   enum ConstructEmptyString16BitTag { kConstructEmptyString16Bit };
-  explicit StringImpl(ConstructEmptyString16BitTag)
+  consteval explicit StringImpl(ConstructEmptyString16BitTag)
       : length_(0),
-        hash_and_flags_(kAsciiPropertyCheckDone | kContainsOnlyAscii |
-                        kIsLowerAscii | kIsStatic) {
-    GetHash();
-  }
+        hash_and_flags_(
+            (HashString24(base::span<const uint8_t>()) << kHashShift) |
+            kAsciiPropertyCheckDone | kContainsOnlyAscii | kIsLowerAscii |
+            kIsStatic) {}
 
   // FIXME: there has to be a less hacky way to do this.
   enum Force8Bit { kForce8BitConstructor };
-  StringImpl(wtf_size_t length, Force8Bit)
+  StringImpl(size_type length, Force8Bit)
       : length_(length), hash_and_flags_(LengthToAsciiFlags(length) | kIs8Bit) {
     DCHECK(length_);
   }
 
-  StringImpl(wtf_size_t length)
+  StringImpl(size_type length)
       : length_(length), hash_and_flags_(LengthToAsciiFlags(length)) {
     DCHECK(length_);
   }
 
   enum StaticStringTag { kStaticString };
-  StringImpl(wtf_size_t length, wtf_size_t hash, StaticStringTag)
+  StringImpl(size_type length, uint32_t hash, StaticStringTag)
       : length_(length),
         hash_and_flags_(hash << kHashShift | LengthToAsciiFlags(length) |
-                        kIs8Bit | kIsStatic) {}
+                        kIs8Bit | kIsStatic | kIsAtomic) {}
+
+  struct StaticStringInRodataTag {};
+  consteval StringImpl(size_type length,
+                       uint32_t hash_and_flags,
+                       StaticStringInRodataTag)
+      : length_(length), hash_and_flags_(hash_and_flags) {}
+
+  template <size_t N>
+  friend struct StaticAsciiStringImpl;
 
  public:
   REQUIRE_ADOPTION_FOR_REFCOUNTED_TYPE();
-  static StringImpl* empty_;
-  static StringImpl* empty16_bit_;
+  static const StringImpl g_global_empty;
+  static const StringImpl g_global_empty16_bit;
+  static StringImpl* const empty_;
+  static StringImpl* const empty16_bit_;
 
   StringImpl(const StringImpl&) = delete;
   StringImpl& operator=(const StringImpl&) = delete;
-  ~StringImpl();
+  constexpr ~StringImpl() = default;
 
   static void InitStatics();
 
   static StringImpl* CreateStatic(base::span<const char> string);
+  static StringImpl* CreateStatic(const StringImpl* static_impl);
+  static const StringImpl* NextStaticStringImpl(const StringImpl* current) {
+    DCHECK_GT(current->length(), 0u);
+    const size_t raw_size =
+        sizeof(StringImpl) + (current->length() ? current->length() : 1);
+    const size_t align = alignof(StringImpl);
+    const size_t step = (raw_size + align - 1) & ~(align - 1);
+    // SAFETY: Callers only invoke `NextStaticStringImpl` to advance across
+    // contiguous `StaticAsciiStringImpl` fields in a static table up to one
+    // past the end of the table.
+    return UNSAFE_BUFFERS(reinterpret_cast<const StringImpl*>(
+        reinterpret_cast<const uint8_t*>(current) + step));
+  }
   static void ReserveStaticStringsCapacityForSize(wtf_size_t size);
   static void FreezeStaticStrings();
   static const StaticStringsTable& AllStaticStrings();
-  static wtf_size_t HighestStaticStringLength() {
+  static size_type HighestStaticStringLength() {
     return highest_static_string_length_;
   }
 
@@ -180,21 +245,11 @@ class WTF_EXPORT StringImpl {
   static scoped_refptr<StringImpl> CreateUninitialized(size_t length,
                                                        base::span<UChar>& data);
 
-  wtf_size_t length() const { return length_; }
+  size_type length() const { return length_; }
   bool Is8Bit() const {
-    return hash_and_flags_.load(std::memory_order_relaxed) & kIs8Bit;
+    return HashAndFlagsAtomic().load(std::memory_order_relaxed) & kIs8Bit;
   }
 
-  // Use Span8() instead.
-  UNSAFE_BUFFER_USAGE ALWAYS_INLINE const LChar* Characters8() const {
-    DCHECK(Is8Bit());
-    return reinterpret_cast<const LChar*>(this + 1);
-  }
-  // Use Span16() instead.
-  UNSAFE_BUFFER_USAGE ALWAYS_INLINE const UChar* Characters16() const {
-    DCHECK(!Is8Bit());
-    return reinterpret_cast<const UChar*>(this + 1);
-  }
   ALWAYS_INLINE base::span<const LChar> Span8() const {
     DCHECK(Is8Bit());
     return CharacterBuffer<LChar>();
@@ -211,8 +266,9 @@ class WTF_EXPORT StringImpl {
     // SAFETY: The AllocationSize<CharType>() helper function computes a size
     // that includes `length_` UChar/LChar characters in addition to the size
     // required for the StringImpl.
-    return UNSAFE_BUFFERS(
-        {reinterpret_cast<const uint8_t*>(this + 1), CharactersSizeInBytes()});
+    return UNSAFE_BUFFERS(base::span(base::unchecked,
+                                     reinterpret_cast<const uint8_t*>(this + 1),
+                                     CharactersSizeInBytes()));
   }
   // Create a new std::u16string based on this.
   // The character content is always copied.
@@ -228,19 +284,22 @@ class WTF_EXPORT StringImpl {
   ALWAYS_INLINE size_t GetAllocatedSize() const;
 
   bool IsAtomic() const {
-    return hash_and_flags_.load(std::memory_order_acquire) & kIsAtomic;
+    return HashAndFlagsAtomic().load(std::memory_order_acquire) & kIsAtomic;
   }
 
   void SetIsAtomic() {
-    hash_and_flags_.fetch_or(kIsAtomic, std::memory_order_release);
+    if (IsAtomic()) {
+      return;
+    }
+    HashAndFlagsAtomic().fetch_or(kIsAtomic, std::memory_order_release);
   }
 
   void UnsetIsAtomic() {
-    hash_and_flags_.fetch_and(~kIsAtomic, std::memory_order_release);
+    HashAndFlagsAtomic().fetch_and(~kIsAtomic, std::memory_order_release);
   }
 
   bool IsStatic() const {
-    return hash_and_flags_.load(std::memory_order_relaxed) & kIsStatic;
+    return HashAndFlagsAtomic().load(std::memory_order_relaxed) & kIsStatic;
   }
 
   bool ContainsOnlyAsciiOrEmpty() const;
@@ -250,42 +309,46 @@ class WTF_EXPORT StringImpl {
   // flags in the low bits because it makes them slightly more efficient to
   // access.  So, we shift left and right when setting and getting our hash
   // code.
-  void SetHash(wtf_size_t hash) const {
-    // Multiple clients assume that StringHasher is the canonical string
-    // hash function.
-    DCHECK_EQ(
-        hash,
-        (Is8Bit() ? StringHasher::ComputeHashAndMaskTop8Bits(
-                        reinterpret_cast<const char*>(Span8().data()), length_)
-                  : ComputeHashForWideString(Span16())));
+  void SetHash(uint32_t hash) const {
+    // Multiple clients assume that blink::HashString24() and
+    // blink::HashWideString24() are the canonical string hash functions.
+    DCHECK_EQ(hash,
+              (Is8Bit() ? HashString24(Span8()) : HashWideString24(Span16())));
     DCHECK(hash);  // Verify that 0 is a valid sentinel hash value.
     SetHashRaw(hash);
   }
 
   bool HasHash() const { return GetHashRaw() != 0; }
 
-  wtf_size_t ExistingHash() const {
+  uint32_t ExistingHash() const {
     DCHECK(HasHash());
     return GetHashRaw();
   }
 
-  wtf_size_t GetHash() const {
-    if (wtf_size_t hash = GetHashRaw())
+  uint32_t GetHash() const {
+    if (uint32_t hash = GetHashRaw()) {
       return hash;
+    }
     return HashSlowCase();
   }
 
   ALWAYS_INLINE bool HasOneRef() const {
-    return ref_count_.load(std::memory_order_acquire) == 1;
+    return RefCountAtomic().load(std::memory_order_acquire) == 1;
   }
 
-  ALWAYS_INLINE void AddRef() const {
+  ALWAYS_INLINE constexpr void AddRef() const {
+    if consteval {
+      // Compile-time StringImpl instances are always static (kIsStatic) and
+      // never reference-counted. (`IsStatic()` cannot be called here because
+      // it uses atomic loads.)
+      return;
+    }
     if (!IsStatic()) {
       uint32_t previous_ref_count =
-          ref_count_.fetch_add(1, std::memory_order_relaxed);
+          RefCountAtomic().fetch_add(1, std::memory_order_relaxed);
       CHECK_NE(previous_ref_count, std::numeric_limits<uint32_t>::max());
 #if DCHECK_IS_ON()
-      ref_count_change_count_++;
+      RefCountChangeCountAtomic().fetch_add(1, std::memory_order_relaxed);
 #endif
     }
   }
@@ -311,20 +374,27 @@ class WTF_EXPORT StringImpl {
   //    Table Add and Removal operations (including the fetch_sub to 0) are
   //    done under a lock.
 
-  ALWAYS_INLINE void Release() {
+  ALWAYS_INLINE constexpr void Release() {
+    if consteval {
+      // Compile-time StringImpl instances are always static (kIsStatic) and
+      // never reference-counted or destroyed. (`IsStatic()` cannot be called
+      // here because it uses atomic loads.)
+      return;
+    }
     if (!IsStatic()) {
-      // This can be a relaxed load as long as the subtraction is performed
-      // with acq_rel order. Any modification to `ref_count_` reordered after
-      // this load will be caught by the while loop or the fetch_sub inside
-      // DestroyIfNeeded().
-      uint32_t current_ref = ref_count_.load(std::memory_order_relaxed);
+      // This can be relaxed: if it observes the last reference,
+      // DestroyIfNeeded() performs the acquire load before checking flags.
+      // Successful non-final decrements only need release ordering to publish
+      // prior writes through the ref_count_ release sequence.
+      AtomicRef<uint32_t> ref_count = RefCountAtomic();
+      uint32_t current_ref = ref_count.load(std::memory_order_relaxed);
 #if DCHECK_IS_ON()
       // In non-DCHECK builds, we can save a bit of time in micro-benchmarks by
       // not checking the arithmetic. We hope that checking in DCHECK builds is
       // enough to catch implementation bugs, and that implementation bugs are
       // the only way we'd experience underflow.
       DCHECK_NE(current_ref, 0u);
-      ref_count_change_count_++;
+      RefCountChangeCountAtomic().fetch_add(1, std::memory_order_relaxed);
 #endif
       // This is a fancy fetch_sub() that allows the actual decrement to 0 to
       // be delegated to the DestroyIfNeeded() function. The result of this
@@ -337,16 +407,19 @@ class WTF_EXPORT StringImpl {
           DestroyIfNeeded();
           return;
         }
-      } while (!ref_count_.compare_exchange_weak(current_ref, current_ref - 1,
-                                                 std::memory_order_acq_rel));
+      } while (!ref_count.compare_exchange_weak(current_ref, current_ref - 1,
+                                                std::memory_order_release,
+                                                std::memory_order_relaxed));
     }
   }
 
 #if DCHECK_IS_ON()
-  unsigned int RefCountChangeCountForTesting() const {
-    return ref_count_change_count_;
+  wtf_size_t RefCountChangeCountForTesting() const {
+    return RefCountChangeCountAtomic().load(std::memory_order_relaxed);
   }
-  void ResetRefCountChangeCountForTesting() { ref_count_change_count_ = 0; }
+  void ResetRefCountChangeCountForTesting() {
+    RefCountChangeCountAtomic().store(0, std::memory_order_relaxed);
+  }
 #endif
 
   ALWAYS_INLINE void Adopted() const {}
@@ -357,85 +430,65 @@ class WTF_EXPORT StringImpl {
     destination.copy_from(source);
   }
 
-#if HWY_TARGET != HWY_SCALAR
-  ALWAYS_INLINE static void SimdCopyChars(base::span<UChar> destination,
-                                          base::span<const LChar> source) {
-    namespace hw = hwy::HWY_NAMESPACE;
+  // CopyChars() and EqualIgnoringAsciiCase() are vectorized. The vectorized
+  // code is outlined because <hwy/highway.h> is expensive to include.
+  static constexpr size_t kMinLengthForSimd8 = 16;  // Lanes of 16x uint8_t.
+  static constexpr size_t kMinLengthForSimd16 = 8;  // Lanes of 8x uint16_t.
 
-    constexpr hw::FixedTag<uint16_t, 8> d16;
-    constexpr hw::FixedTag<uint8_t, 16> d8;
-    HWY_LANES_CONSTEXPR size_t kLanes = hw::Lanes(d8);
-
-    const size_t length = source.size();
-    const LChar* src = source.data();
-    UChar* dst = destination.data();
-
-    // SAFETY: The SIMD code requires raw buffer access.
-    UNSAFE_BUFFERS({
-      size_t i = 0;
-      if (length >= kLanes) {
-        for (; i + kLanes <= length; i += kLanes) {
-          const auto v8 = hw::LoadU(d8, src + i);
-          const auto v16_low = hw::PromoteLowerTo(d16, v8);
-          const auto v16_high = hw::PromoteUpperTo(d16, v8);
-          hw::StoreU(v16_low, d16, reinterpret_cast<uint16_t*>(dst + i));
-          hw::StoreU(v16_high, d16,
-                     reinterpret_cast<uint16_t*>(dst + i + hw::Lanes(d16)));
-        }
-      }
-
-      for (; i < length; ++i) {
-        dst[i] = src[i];
-      }
-    });
-  }
-#endif  // HWY_TARGET != HWY_SCALAR
+  // Same as CopyChars(), for `source.size() >= kMinLengthForSimd8`.
+  static void CopyCharsSimd(base::span<UChar> destination,
+                            base::span<const LChar> source);
 
   ALWAYS_INLINE static void CopyChars(base::span<UChar> destination,
                                       base::span<const LChar> source) {
     CHECK_EQ(destination.size(), source.size());
 
-#if HWY_TARGET != HWY_SCALAR
-    return SimdCopyChars(destination, source);
-#else
-    for (size_t i = 0; i < source.size(); ++i) {
-      destination[i] = source[i];
+    if (source.size() >= kMinLengthForSimd8) {
+      CopyCharsSimd(destination, source);
+      return;
     }
-#endif  // HWY_TARGET != HWY_SCALAR
+    const LChar* src = source.data();
+    UChar* dst = destination.data();
+    // SAFETY: `destination` and `source` have the same size, see above.
+    UNSAFE_BUFFERS({
+      for (size_t i = 0; i < source.size(); ++i) {
+        dst[i] = src[i];
+      }
+    });
   }
 
   // It is no longer required to create isolated copies for thread-safety
   // purposes.
   scoped_refptr<StringImpl> IsolatedCopy() const;
 
-  scoped_refptr<StringImpl> Substring(wtf_size_t pos,
-                                      wtf_size_t len = UINT_MAX) const;
+  scoped_refptr<StringImpl> Substring(size_type pos,
+                                      size_type len = npos) const;
 
-  UChar operator[](wtf_size_t i) const {
+  // PRECONDITIONS: `i` must be less than `length`.
+  UNSAFE_BUFFER_USAGE UChar operator[](size_type i) const {
     SECURITY_DCHECK(i < length_);
-    // SAFETY: It's safe when i < length.
+    // SAFETY: Performance sensitive. Safety required from caller, enforced
+    // by UNSAFE_BUFFER_USAGE.
     UNSAFE_BUFFERS({
       if (Is8Bit()) {
-        return Characters8()[i];
+        return reinterpret_cast<const LChar*>(this + 1)[i];
       }
-      return Characters16()[i];
+      return reinterpret_cast<const UChar*>(this + 1)[i];
     });
   }
-  UChar32 CharacterStartingAt(wtf_size_t);
+  UChar32 CodePointAtOrZero(size_type);
 
   bool ContainsOnlyWhitespaceOrEmpty();
 
-  scoped_refptr<StringImpl> LowerASCII();
-  scoped_refptr<StringImpl> UpperASCII();
+  scoped_refptr<StringImpl> ToAsciiLower();
+  scoped_refptr<StringImpl> ToAsciiUpper();
 
   scoped_refptr<StringImpl> Fill(UChar);
   // FIXME: Do we need fill(char) or can we just do the right thing if UChar is
   // ASCII?
   scoped_refptr<StringImpl> FoldCase();
 
-  scoped_refptr<StringImpl> Truncate(wtf_size_t length);
-
-  wtf_size_t LengthWithStrippedWhiteSpace() const;
+  size_type LengthWithStrippedWhiteSpace() const;
 
   scoped_refptr<StringImpl> StripWhiteSpace();
   scoped_refptr<StringImpl> StripWhiteSpace(IsWhiteSpaceFunctionPtr);
@@ -453,29 +506,28 @@ class WTF_EXPORT StringImpl {
 
   // Remove characters between [start, start+lengthToRemove). The range is
   // clamped to the size of the string. Does nothing if start >= length().
-  scoped_refptr<StringImpl> Remove(wtf_size_t start,
-                                   wtf_size_t length_to_remove = 1);
+  scoped_refptr<StringImpl> Remove(size_type start,
+                                   size_type length_to_remove = 1);
 
   // Find characters.
-  wtf_size_t Find(LChar character, wtf_size_t start = 0) const;
-  wtf_size_t Find(char character, wtf_size_t start = 0) const;
-  wtf_size_t Find(UChar character, wtf_size_t start = 0) const;
-  wtf_size_t Find(CharacterMatchFunctionPtr, wtf_size_t index = 0) const;
-  wtf_size_t Find(base::RepeatingCallback<bool(UChar)> match_callback,
-                  wtf_size_t index = 0) const;
+  size_type Find(LChar character, size_type start = 0) const;
+  size_type Find(char character, size_type start = 0) const;
+  size_type Find(UChar character, size_type start = 0) const;
+  size_type Find(CharacterMatchFunctionPtr, size_type index = 0) const;
+  size_type Find(base::RepeatingCallback<bool(UChar)> match_callback,
+                 size_type index = 0) const;
 
   // Find substrings.
-  wtf_size_t Find(const StringView&, wtf_size_t index = 0) const;
+  size_type Find(const StringView&, size_type index = 0) const;
   // Unicode aware case insensitive string matching. Non-ASCII characters might
   // match to ASCII characters. This function is rarely used to implement web
   // platform features.  See crbug.com/40476285.
-  wtf_size_t DeprecatedFindIgnoringCase(const StringView&,
-                                        wtf_size_t index = 0) const;
-  wtf_size_t FindIgnoringAsciiCase(const StringView&,
-                                   wtf_size_t index = 0) const;
+  size_type DeprecatedFindIgnoringCase(const StringView&,
+                                       size_type index = 0) const;
+  size_type FindIgnoringAsciiCase(const StringView&, size_type index = 0) const;
 
-  wtf_size_t ReverseFind(UChar, wtf_size_t index = UINT_MAX) const;
-  wtf_size_t ReverseFind(const StringView&, wtf_size_t index = UINT_MAX) const;
+  size_type ReverseFind(UChar, size_type index = npos) const;
+  size_type ReverseFind(const StringView&, size_type index = npos) const;
 
   bool StartsWith(UChar) const;
   bool StartsWith(const StringView&) const;
@@ -500,8 +552,8 @@ class WTF_EXPORT StringImpl {
                                     const StringView& replacement);
   scoped_refptr<StringImpl> Replace(const StringView& pattern,
                                     const StringView& replacement);
-  scoped_refptr<StringImpl> Replace(wtf_size_t index,
-                                    wtf_size_t length_to_replace,
+  scoped_refptr<StringImpl> Replace(size_type index,
+                                    size_type length_to_replace,
                                     const StringView& replacement);
 
   scoped_refptr<StringImpl> UpconvertedString();
@@ -509,7 +561,7 @@ class WTF_EXPORT StringImpl {
   // Copy characters from string starting at `start` up until the size of
   // `buffer` or the end of the string is reached. Returns the actual number of
   // characters copied.
-  size_t CopyTo(base::span<UChar> buffer, wtf_size_t start) const;
+  size_t CopyTo(base::span<UChar> buffer, size_type start) const;
 
   // Append characters from this string into a buffer. Expects the buffer to
   // have the methods:
@@ -518,8 +570,8 @@ class WTF_EXPORT StringImpl {
   // StringBuilder and Vector conform to this protocol.
   template <typename BufferType>
   void AppendTo(BufferType&,
-                wtf_size_t start = 0,
-                wtf_size_t length = UINT_MAX) const;
+                size_type start = 0,
+                size_type length = npos) const;
 
 #if BUILDFLAG(IS_APPLE)
   base::apple::ScopedCFTypeRef<CFStringRef> CreateCFString();
@@ -532,6 +584,8 @@ class WTF_EXPORT StringImpl {
 
  private:
   friend class AtomicStringTable;
+  template <size_t N>
+  friend struct StaticAsciiStringImpl;
   enum Flags {
     // These two fields are never modified for the lifetime of the StringImpl.
     // It is therefore safe to read them with a relaxed operation.
@@ -567,7 +621,7 @@ class WTF_EXPORT StringImpl {
   };
 
   // Hash value is 24 bits.
-  constexpr static int kHashShift = (sizeof(unsigned) * 8) - 24;
+  constexpr static int kHashShift = (sizeof(uint32_t) * 8) - 24;
 
   static inline constexpr uint32_t LengthToAsciiFlags(int length) {
     return length
@@ -585,21 +639,21 @@ class WTF_EXPORT StringImpl {
     return flags;
   }
 
-  void SetHashRaw(unsigned hash_val) const {
+  void SetHashRaw(uint32_t hash_val) const {
     // Setting the hash is idempotent so fetch_or() is sufficient. DCHECK()
     // as a sanity check.
-    unsigned previous_value = hash_and_flags_.fetch_or(
+    uint32_t previous_value = HashAndFlagsAtomic().fetch_or(
         hash_val << kHashShift, std::memory_order_relaxed);
     DCHECK(((previous_value >> kHashShift) == 0) ||
            ((previous_value >> kHashShift) == hash_val));
   }
 
-  unsigned GetHashRaw() const {
-    return hash_and_flags_.load(std::memory_order_relaxed) >> kHashShift;
+  uint32_t GetHashRaw() const {
+    return HashAndFlagsAtomic().load(std::memory_order_relaxed) >> kHashShift;
   }
 
   template <typename CharType>
-  static size_t AllocationSize(wtf_size_t length) {
+  static size_t AllocationSize(size_type length) {
     static_assert(
         sizeof(CharType) > 1,
         "Don't use this template with 1-byte chars; use a template "
@@ -614,8 +668,8 @@ class WTF_EXPORT StringImpl {
     // SAFETY: The AllocationSize<CharType>() helper function computes a size
     // that includes `length_` UChar/LChar characters in addition to the size
     // required for the StringImpl.
-    return UNSAFE_BUFFERS(
-        base::span(reinterpret_cast<CharType*>(this + 1), length_));
+    return UNSAFE_BUFFERS(base::span(
+        base::unchecked, reinterpret_cast<CharType*>(this + 1), length_));
   }
   template <typename CharType>
   ALWAYS_INLINE base::span<const CharType> CharacterBuffer() const {
@@ -641,37 +695,216 @@ class WTF_EXPORT StringImpl {
       base::span<const CharType>,
       UCharPredicate,
       StripBehavior);
-  NOINLINE wtf_size_t HashSlowCase() const;
+  NOINLINE uint32_t HashSlowCase() const;
 
   void DestroyIfNeeded();
 
   // Calculates the kContainsOnlyAscii and kIsLowerAscii flags. Returns
   // a bitfield with those 2 values.
-  unsigned ComputeASCIIFlags() const;
+  uint32_t ComputeAsciiFlags() const;
 
 #if DCHECK_IS_ON()
   std::string AsciiForDebugging() const;
 #endif
 
-  static wtf_size_t highest_static_string_length_;
+  static size_type highest_static_string_length_;
 
 #if DCHECK_IS_ON()
   void AssertHashIsCorrect() {
     DCHECK(HasHash());
-    DCHECK_EQ(ExistingHash(),
-              StringHasher::ComputeHashAndMaskTop8Bits(
-                  reinterpret_cast<const char*>(Span8().data()), length()));
+    DCHECK_EQ(ExistingHash(), HashString24(Span8()));
   }
 #endif
 
+  ALWAYS_INLINE AtomicRef<uint32_t> RefCountAtomic() const {
+    return AtomicRef<uint32_t>(const_cast<StringImpl*>(this)->ref_count_);
+  }
+  ALWAYS_INLINE AtomicRef<uint32_t> HashAndFlagsAtomic() const {
+    return AtomicRef<uint32_t>(const_cast<StringImpl*>(this)->hash_and_flags_);
+  }
 #if DCHECK_IS_ON()
-  mutable std::atomic<unsigned> ref_count_change_count_{0};
+  ALWAYS_INLINE AtomicRef<wtf_size_t> RefCountChangeCountAtomic() const {
+    return AtomicRef<wtf_size_t>(
+        const_cast<StringImpl*>(this)->ref_count_change_count_);
+  }
+#endif
+
+  // Plain integer fields are used instead of std::atomic<T> so that
+  // constexpr StringImpl and StaticAsciiStringImpl instances contain no
+  // `mutable` subobjects (libc++'s std::atomic<T> has a `mutable` internal
+  // member) and are placed in read-only .rodata by the compiler. All runtime
+  // accesses go through AtomicRef.
+#if DCHECK_IS_ON()
+  wtf_size_t ref_count_change_count_{0};
 #endif
   // TODO (crbug.com/1083392): Use base::AtomicRefCount.
-  mutable std::atomic_uint32_t ref_count_{1};
-  const unsigned length_;
-  mutable std::atomic<uint32_t> hash_and_flags_;
+  uint32_t ref_count_{1};
+  const size_type length_;
+  uint32_t hash_and_flags_;
 };
+
+// Compile-time layout-compatible StringImpl for 8-bit static strings in
+// read-only .rodata memory. Because StringImpl stores characters inline at
+// `this + 1` with no internal pointers, StaticAsciiStringImpl contains zero
+// pointers, requires zero dynamic relocations, and avoids heap allocation.
+template <size_t N>
+struct alignas(StringImpl) StaticAsciiStringImpl {
+  enum class Mode {
+    // Registered in StaticStrings() and AtomicStringTable via
+    // StringImpl::CreateStatic(); has kIsAtomic pre-set.
+    kStaticAtomic,
+    // Standalone compile-time StringImpl (e.g. for String::FromLiteral); not
+    // pre-registered in AtomicStringTable.
+    kStaticString,
+  };
+
+  StringImpl impl_;
+  std::array<LChar, N ? N : 1> data_{};
+
+  static consteval uint32_t ComputeHashAndFlags(
+      base::span<const char, N + 1> str,
+      Mode mode) {
+    CHECK_EQ(str[N], '\0');
+    if constexpr (N == 0) {
+      return (HashString24(base::span<const uint8_t>())
+              << StringImpl::kHashShift) |
+             StringImpl::kAsciiPropertyCheckDone |
+             StringImpl::kContainsOnlyAscii | StringImpl::kIsLowerAscii |
+             StringImpl::kIs8Bit | StringImpl::kIsStatic;
+    } else {
+      std::array<LChar, N> chars{};
+      bool contains_upper_case = false;
+      for (size_t i = 0; i < N; ++i) {
+        const LChar ch = static_cast<LChar>(str[i]);
+        CHECK_NE(ch, '\0');
+        CHECK_EQ(ch & 0x80, 0);
+        chars[i] = ch;
+        contains_upper_case |= (ch >= 'A' && ch <= 'Z');
+      }
+      const uint32_t hash = HashString24(base::span<const LChar>(chars));
+      return (hash << StringImpl::kHashShift) |
+             StringImpl::kAsciiPropertyCheckDone |
+             StringImpl::kContainsOnlyAscii |
+             (contains_upper_case ? 0 : StringImpl::kIsLowerAscii) |
+             StringImpl::kIs8Bit | StringImpl::kIsStatic |
+             (mode == Mode::kStaticAtomic ? StringImpl::kIsAtomic : 0);
+    }
+  }
+
+  static consteval uint32_t ComputeNewlineThenWhitespaceHashAndFlags() {
+    static_assert(N > 0);
+    std::array<LChar, N> chars{};
+    chars[0] = '\n';
+    for (size_t i = 1; i < N; ++i) {
+      chars[i] = ' ';
+    }
+    const uint32_t hash = HashString24(base::span<const LChar>(chars));
+    return (hash << StringImpl::kHashShift) |
+           StringImpl::kAsciiPropertyCheckDone |
+           StringImpl::kContainsOnlyAscii | StringImpl::kIsLowerAscii |
+           StringImpl::kIs8Bit | StringImpl::kIsStatic | StringImpl::kIsAtomic;
+  }
+
+  consteval explicit StaticAsciiStringImpl(base::span<const char, N + 1> str,
+                                           Mode mode = Mode::kStaticString)
+      : impl_(static_cast<wtf_size_t>(N),
+              ComputeHashAndFlags(str, mode),
+              StringImpl::StaticStringInRodataTag{}) {
+    static_assert(offsetof(StaticAsciiStringImpl, impl_) == 0);
+    static_assert(offsetof(StaticAsciiStringImpl, data_) == sizeof(StringImpl));
+    static_assert(
+        sizeof(StaticAsciiStringImpl) ==
+        ((sizeof(StringImpl) + (N ? N : 1) + alignof(StringImpl) - 1) &
+         ~(alignof(StringImpl) - 1)));
+    for (size_t i = 0; i < N; ++i) {
+      data_[i] = static_cast<LChar>(str[i]);
+    }
+  }
+
+  consteval explicit StaticAsciiStringImpl(const char (&str)[N + 1],
+                                           Mode mode = Mode::kStaticString)
+      : StaticAsciiStringImpl(base::span(str), mode) {}
+
+  struct NewlineThenWhitespaceTag {};
+  consteval explicit StaticAsciiStringImpl(NewlineThenWhitespaceTag)
+      : impl_(static_cast<wtf_size_t>(N),
+              ComputeNewlineThenWhitespaceHashAndFlags(),
+              StringImpl::StaticStringInRodataTag{}) {
+    static_assert(N > 0);
+    data_[0] = '\n';
+    for (size_t i = 1; i < N; ++i) {
+      data_[i] = ' ';
+    }
+  }
+
+  constexpr const StringImpl* AsStringImpl() const { return &impl_; }
+};
+
+template <size_t M>
+consteval auto MakeStaticAtomicStringImpl(const char (&str)[M]) {
+  static_assert(M > 1, "Use g_empty_atom for empty strings.");
+  return StaticAsciiStringImpl<M - 1>(
+      str, StaticAsciiStringImpl<M - 1>::Mode::kStaticAtomic);
+}
+
+template <size_t M>
+consteval auto MakeStaticStringImpl(const char (&str)[M]) {
+  static_assert(M > 1, "Use g_empty_string for empty strings.");
+  return StaticAsciiStringImpl<M - 1>(
+      str, StaticAsciiStringImpl<M - 1>::Mode::kStaticString);
+}
+
+template <size_t N>
+struct StaticStringLiteral {
+  std::array<char, N + 1> chars{};
+  consteval StaticStringLiteral(const char (&str)[N + 1]) {  // NOLINT
+    base::span<const char, N + 1> span(str);
+    for (size_t i = 0; i < N; ++i) {
+      const auto ch = static_cast<LChar>(span[i]);
+      CHECK_NE(ch, '\0');
+      CHECK_EQ(ch & 0x80, 0);
+      chars[i] = span[i];
+    }
+    CHECK_EQ(span[N], '\0');
+  }
+};
+
+template <size_t M>
+StaticStringLiteral(const char (&)[M]) -> StaticStringLiteral<M - 1>;
+
+template <StaticStringLiteral Str>
+struct StaticAsciiLiteral {
+  static constexpr size_t kLength = Str.chars.size() - 1;
+
+  static constexpr const StringImpl* Impl() {
+    if constexpr (kLength == 0) {
+      return &StringImpl::g_global_empty;
+    } else {
+      return kImpl.AsStringImpl();
+    }
+  }
+
+ private:
+  friend class AtomicString;
+  static constexpr const StringImpl* AtomicImpl() {
+    static_assert(kLength > 0);
+    return kAtomicImpl.AsStringImpl();
+  }
+
+  static constexpr StaticAsciiStringImpl<kLength> kImpl{
+      base::span(Str.chars),
+      StaticAsciiStringImpl<kLength>::Mode::kStaticString};
+  static constexpr StaticAsciiStringImpl<kLength> kAtomicImpl{
+      base::span(Str.chars),
+      StaticAsciiStringImpl<kLength>::Mode::kStaticAtomic};
+};
+
+// The maximum length of a 16-bit string such that its StringImpl allocation
+// (header plus character data) fits within
+// partition_alloc::MaxAllocationSize().
+inline constexpr wtf_size_t kStringMaxUCharLength = static_cast<wtf_size_t>(
+    (partition_alloc::MaxAllocationSize() - sizeof(StringImpl)) /
+    sizeof(UChar));
 
 template <>
 ALWAYS_INLINE base::span<LChar> StringImpl::Span<LChar>() const {
@@ -686,7 +919,7 @@ ALWAYS_INLINE base::span<UChar> StringImpl::Span<UChar>() const {
 // The following template specialization can be moved to the class declaration
 // once we officially switch to C++17 (we need C++ DR727 to be implemented).
 template <>
-ALWAYS_INLINE size_t StringImpl::AllocationSize<LChar>(wtf_size_t length) {
+ALWAYS_INLINE size_t StringImpl::AllocationSize<LChar>(size_type length) {
   static_assert(sizeof(LChar) == 1, "sizeof(LChar) should be 1.");
   return base::CheckAdd(sizeof(StringImpl), length).ValueOrDie();
 }
@@ -707,10 +940,10 @@ inline bool Equal(const StringImpl* a, base::span<const char> b) {
 WTF_EXPORT bool EqualNonNull(const StringImpl* a, const StringImpl* b);
 
 ALWAYS_INLINE bool StringImpl::ContainsOnlyAsciiOrEmpty() const {
-  uint32_t flags = hash_and_flags_.load(std::memory_order_relaxed);
+  uint32_t flags = HashAndFlagsAtomic().load(std::memory_order_relaxed);
   if (flags & kAsciiPropertyCheckDone)
     return flags & kContainsOnlyAscii;
-  return ComputeASCIIFlags() & kContainsOnlyAscii;
+  return ComputeAsciiFlags() & kContainsOnlyAscii;
 }
 
 ALWAYS_INLINE size_t StringImpl::GetAllocatedSize() const {
@@ -721,10 +954,10 @@ ALWAYS_INLINE size_t StringImpl::GetAllocatedSize() const {
 }
 
 ALWAYS_INLINE bool StringImpl::ContainsNoAsciiUpper() const {
-  uint32_t flags = hash_and_flags_.load(std::memory_order_relaxed);
+  uint32_t flags = HashAndFlagsAtomic().load(std::memory_order_relaxed);
   if (flags & kAsciiPropertyCheckDone)
     return flags & kIsLowerAscii;
-  return ComputeASCIIFlags() & kIsLowerAscii;
+  return ComputeAsciiFlags() & kIsLowerAscii;
 }
 
 // Unicode aware case insensitive string matching. Non-ASCII characters might
@@ -754,140 +987,40 @@ inline bool EqualIgnoringAsciiCase(base::span<const CharacterTypeA> a,
   const CharacterTypeB* b_data = b.data();
   while (length--) {
     // Avoid base::span::operator[] for better performance.
-    // SAFETY: This function ensures a_data and b_data move inside their spans.
-    if (UNSAFE_BUFFERS(ToASCIILower(*a_data++) != ToASCIILower(*b_data++))) {
+    // SAFETY: This function ensures a_data and b_data move inside their spans,
+    // since CHECK() above ensures a and b have same size.
+    if (UNSAFE_BUFFERS(ToAsciiLower(*a_data++) != ToAsciiLower(*b_data++))) {
       return false;
     }
   }
   return true;
 }
 
-#if HWY_TARGET != HWY_SCALAR
-ALWAYS_INLINE bool SimdEqualIgnoringAsciiCase(base::span<const LChar> a,
-                                              base::span<const LChar> b) {
-  namespace hw = hwy::HWY_NAMESPACE;
-  constexpr hw::FixedTag<uint8_t, 16> d;
-  HWY_LANES_CONSTEXPR size_t kLanes = hw::Lanes(d);
-
-  // SAFETY: The SIMD code requires raw buffer access.
-  UNSAFE_BUFFERS({
-    size_t i = 0;
-    if (a.size() >= kLanes) {
-      const auto upper_A = hw::Set(d, 'A');
-      const auto upper_Z = hw::Set(d, 'Z');
-      const auto case_bit = hw::Set(d, 0x20);
-      for (; i + kLanes <= a.size(); i += kLanes) {
-        auto va = hw::LoadU(d, reinterpret_cast<const uint8_t*>(a.data() + i));
-        auto vb = hw::LoadU(d, reinterpret_cast<const uint8_t*>(b.data() + i));
-        auto is_upper_a = hw::And(hw::Ge(va, upper_A), hw::Le(va, upper_Z));
-        va = hw::IfThenElse(is_upper_a, hw::Or(va, case_bit), va);
-        auto is_upper_b = hw::And(hw::Ge(vb, upper_A), hw::Le(vb, upper_Z));
-        vb = hw::IfThenElse(is_upper_b, hw::Or(vb, case_bit), vb);
-        if (!hw::AllTrue(d, hw::Eq(va, vb))) {
-          return false;
-        }
-      }
-    }
-    for (; i < a.size(); ++i) {
-      if (ToASCIILower(a.data()[i]) != ToASCIILower(b.data()[i])) {
-        return false;
-      }
-    }
-  });
-  return true;
-}
-
-ALWAYS_INLINE bool SimdEqualIgnoringAsciiCase(base::span<const UChar> a,
-                                              base::span<const LChar> b) {
-  namespace hw = hwy::HWY_NAMESPACE;
-  constexpr hw::FixedTag<uint16_t, 8> d16;
-  constexpr hw::FixedTag<uint8_t, 8> d8;
-  HWY_LANES_CONSTEXPR size_t kLanes = hw::Lanes(d16);
-
-  // SAFETY: The SIMD code requires raw buffer access.
-  UNSAFE_BUFFERS({
-    size_t i = 0;
-    if (a.size() >= kLanes) {
-      const auto upper_A = hw::Set(d16, 'A');
-      const auto upper_Z = hw::Set(d16, 'Z');
-      const auto case_bit = hw::Set(d16, 0x20);
-      for (; i + kLanes <= a.size(); i += kLanes) {
-        auto va =
-            hw::LoadU(d16, reinterpret_cast<const uint16_t*>(a.data() + i));
-        auto vb_8 =
-            hw::LoadU(d8, reinterpret_cast<const uint8_t*>(b.data() + i));
-        auto vb = hw::PromoteTo(d16, vb_8);
-        auto is_upper_a = hw::And(hw::Ge(va, upper_A), hw::Le(va, upper_Z));
-        va = hw::IfThenElse(is_upper_a, hw::Or(va, case_bit), va);
-        auto is_upper_b = hw::And(hw::Ge(vb, upper_A), hw::Le(vb, upper_Z));
-        vb = hw::IfThenElse(is_upper_b, hw::Or(vb, case_bit), vb);
-        if (!hw::AllTrue(d16, hw::Eq(va, vb))) {
-          return false;
-        }
-      }
-    }
-    for (; i < a.size(); ++i) {
-      if (ToASCIILower(a.data()[i]) != ToASCIILower(b.data()[i])) {
-        return false;
-      }
-    }
-  });
-  return true;
-}
-
-ALWAYS_INLINE bool SimdEqualIgnoringAsciiCase(base::span<const UChar> a,
-                                              base::span<const UChar> b) {
-  namespace hw = hwy::HWY_NAMESPACE;
-  constexpr hw::FixedTag<uint16_t, 8> d;
-  HWY_LANES_CONSTEXPR size_t kLanes = hw::Lanes(d);
-
-  // SAFETY: The SIMD code requires raw buffer access.
-  UNSAFE_BUFFERS({
-    size_t i = 0;
-    if (a.size() >= kLanes) {
-      const auto upper_A = hw::Set(d, 'A');
-      const auto upper_Z = hw::Set(d, 'Z');
-      const auto case_bit = hw::Set(d, 0x20);
-      for (; i + kLanes <= a.size(); i += kLanes) {
-        auto va = hw::LoadU(d, reinterpret_cast<const uint16_t*>(a.data() + i));
-        auto vb = hw::LoadU(d, reinterpret_cast<const uint16_t*>(b.data() + i));
-        auto is_upper_a = hw::And(hw::Ge(va, upper_A), hw::Le(va, upper_Z));
-        va = hw::IfThenElse(is_upper_a, hw::Or(va, case_bit), va);
-        auto is_upper_b = hw::And(hw::Ge(vb, upper_A), hw::Le(vb, upper_Z));
-        vb = hw::IfThenElse(is_upper_b, hw::Or(vb, case_bit), vb);
-        if (!hw::AllTrue(d, hw::Eq(va, vb))) {
-          return false;
-        }
-      }
-    }
-    for (; i < a.size(); ++i) {
-      if (ToASCIILower(a.data()[i]) != ToASCIILower(b.data()[i])) {
-        return false;
-      }
-    }
-  });
-  return true;
-}
-#endif  // HWY_TARGET != HWY_SCALAR
+// Same as EqualIgnoringAsciiCase(), for inputs that are at least one SIMD
+// vector long. See the comment at StringImpl::kMinLengthForSimd8.
+WTF_EXPORT bool EqualIgnoringAsciiCaseSimd(base::span<const LChar> a,
+                                           base::span<const LChar> b);
+WTF_EXPORT bool EqualIgnoringAsciiCaseSimd(base::span<const UChar> a,
+                                           base::span<const LChar> b);
+WTF_EXPORT bool EqualIgnoringAsciiCaseSimd(base::span<const UChar> a,
+                                           base::span<const UChar> b);
 
 ALWAYS_INLINE bool EqualIgnoringAsciiCase(base::span<const LChar> a,
                                           base::span<const LChar> b) {
   CHECK_EQ(a.size(), b.size());
-#if HWY_TARGET != HWY_SCALAR
-  return SimdEqualIgnoringAsciiCase(a, b);
-#else
+  if (a.size() >= StringImpl::kMinLengthForSimd8) {
+    return EqualIgnoringAsciiCaseSimd(a, b);
+  }
   return EqualIgnoringAsciiCase<LChar, LChar>(a, b);
-#endif  // HWY_TARGET != HWY_SCALAR
 }
 
 ALWAYS_INLINE bool EqualIgnoringAsciiCase(base::span<const UChar> a,
                                           base::span<const LChar> b) {
   CHECK_EQ(a.size(), b.size());
-#if HWY_TARGET != HWY_SCALAR
-  return SimdEqualIgnoringAsciiCase(a, b);
-#else
+  if (a.size() >= StringImpl::kMinLengthForSimd16) {
+    return EqualIgnoringAsciiCaseSimd(a, b);
+  }
   return EqualIgnoringAsciiCase<UChar, LChar>(a, b);
-#endif  // HWY_TARGET != HWY_SCALAR
 }
 
 ALWAYS_INLINE bool EqualIgnoringAsciiCase(base::span<const LChar> a,
@@ -898,22 +1031,10 @@ ALWAYS_INLINE bool EqualIgnoringAsciiCase(base::span<const LChar> a,
 ALWAYS_INLINE bool EqualIgnoringAsciiCase(base::span<const UChar> a,
                                           base::span<const UChar> b) {
   CHECK_EQ(a.size(), b.size());
-#if HWY_TARGET != HWY_SCALAR
-  return SimdEqualIgnoringAsciiCase(a, b);
-#else
+  if (a.size() >= StringImpl::kMinLengthForSimd16) {
+    return EqualIgnoringAsciiCaseSimd(a, b);
+  }
   return EqualIgnoringAsciiCase<UChar, UChar>(a, b);
-#endif  // HWY_TARGET != HWY_SCALAR
-}
-
-WTF_EXPORT int CodeUnitCompareIgnoringASCIICase(const StringImpl*,
-                                                const StringImpl*);
-WTF_EXPORT int CodeUnitCompareIgnoringASCIICase(const StringImpl*,
-                                                const LChar*);
-
-template <typename CharacterType1, typename CharacterType2>
-int CodeUnitCompareIgnoringAsciiCase(base::span<const CharacterType1> c1,
-                                     base::span<const CharacterType2> c2) {
-  return CodeUnitCompare(c1, c2, [](auto c) { return ToASCIILower(c); });
 }
 
 template <typename CharType>
@@ -928,7 +1049,7 @@ inline wtf_size_t Find(base::span<const CharType> characters,
   const CharType* end = base::to_address(characters.end());
   const CharType* it = std::find(base::to_address(characters.begin() + index),
                                  end, match_character);
-  return it == end ? kNotFound : std::distance(begin, it);
+  return it == end ? kNotFound : CheckedDistance(begin, it);
 }
 
 ALWAYS_INLINE wtf_size_t Find(base::span<const UChar> characters,
@@ -964,73 +1085,45 @@ inline wtf_size_t Find(base::span<const CharType> characters,
   const CharType* end = base::to_address(characters.end());
   const CharType* it = std::find_if(
       base::to_address(characters.begin() + index), end, match_function);
-  return it == end ? kNotFound : std::distance(begin, it);
+  return it == end ? kNotFound : CheckedDistance(begin, it);
 }
 
-// Search the `characters` span for `match_character` from the end of the span,
-// and returns the found index or kNotFound.
-//
-// If the optional `index` parameter is specified, this function searches from
-// characters[min(index, characters.size()-1)] to characters[0].
-template <typename CharacterType>
-inline wtf_size_t ReverseFind(base::span<const CharacterType> characters,
-                              CharacterType match_character,
-                              wtf_size_t index = UINT_MAX) {
-  const size_t length = characters.size();
-  if (!length)
+template <typename CharType>
+inline wtf_size_t ReverseFind(base::span<const CharType> characters,
+                              CharacterMatchFunctionPtr match_function,
+                              wtf_size_t index) {
+  const wtf_size_t length = base::checked_cast<wtf_size_t>(characters.size());
+  if (!length) {
     return kNotFound;
-  if (index >= length)
+  }
+  if (index >= length) {
     index = length - 1;
-  const CharacterType* data = characters.data();
-  // We don't use characters[index] for better performance.
-  // SAFETY: The above code ensures `index` is less than characters.size().
-  while (UNSAFE_BUFFERS(data[index]) != match_character) {
-    if (!index--)
+  }
+  while (!match_function(characters[index])) {
+    if (!index--) {
       return kNotFound;
+    }
   }
   return index;
 }
 
-ALWAYS_INLINE wtf_size_t ReverseFind(base::span<const UChar> characters,
-                                     LChar match_character,
-                                     wtf_size_t index = UINT_MAX) {
-  return ReverseFind(characters, static_cast<UChar>(match_character), index);
-}
-
-inline wtf_size_t ReverseFind(base::span<const LChar> characters,
-                              UChar match_character,
-                              wtf_size_t index = UINT_MAX) {
-  if (match_character & ~0xFF)
-    return kNotFound;
-  return ReverseFind(characters, static_cast<LChar>(match_character), index);
-}
-
-inline wtf_size_t StringImpl::Find(LChar character, wtf_size_t start) const {
+inline StringImpl::size_type StringImpl::Find(LChar character,
+                                              size_type start) const {
   if (Is8Bit())
     return blink::Find(Span8(), character, start);
   return blink::Find(Span16(), character, start);
 }
 
-ALWAYS_INLINE wtf_size_t StringImpl::Find(char character,
-                                          wtf_size_t start) const {
+ALWAYS_INLINE StringImpl::size_type StringImpl::Find(char character,
+                                                     size_type start) const {
   return Find(static_cast<LChar>(character), start);
 }
 
-inline wtf_size_t StringImpl::Find(UChar character, wtf_size_t start) const {
+inline StringImpl::size_type StringImpl::Find(UChar character,
+                                              size_type start) const {
   if (Is8Bit())
     return blink::Find(Span8(), character, start);
   return blink::Find(Span16(), character, start);
-}
-
-// Null-terminated strings is generally discouraged as it has high chance to
-// cause Buffer overflow.
-UNSAFE_BUFFER_USAGE inline wtf_size_t LengthOfNullTerminatedString(
-    const UChar* string) {
-  size_t length = 0;
-  while (string[length] != 0) {
-    ++length;
-  }
-  return base::checked_cast<wtf_size_t>(length);
 }
 
 template <typename CharacterType1,
@@ -1083,9 +1176,9 @@ inline scoped_refptr<StringImpl> StringImpl::IsolatedCopy() const {
 
 template <typename BufferType>
 inline void StringImpl::AppendTo(BufferType& result,
-                                 wtf_size_t start,
-                                 wtf_size_t length) const {
-  wtf_size_t number_of_characters_to_copy = std::min(length, length_ - start);
+                                 size_type start,
+                                 size_type length) const {
+  size_type number_of_characters_to_copy = std::min(length, length_ - start);
   if (!number_of_characters_to_copy)
     return;
   if (Is8Bit())
@@ -1101,6 +1194,55 @@ template <>
 struct HashTraits<StringImpl*>;
 template <>
 struct HashTraits<scoped_refptr<StringImpl>>;
+
+namespace internal {
+
+// This is not in string_internal.h because this should be visible from
+// wtf_string.h and we don't want to include string_internal.h from
+// wtf_string.h.
+template <typename StringType, typename FinderType, bool allow_empty_entries>
+Vector<StringType> SplitByFinder(const StringType& input, FinderType finder) {
+  Vector<StringType> result;
+  if (input.empty()) {
+    if (allow_empty_entries) {
+      result.push_back(input);
+    }
+    return result;
+  }
+
+  auto input_view = input.subview(0);
+  using size_type = typename StringType::size_type;
+  size_type start_pos = 0;
+  size_type current_pos = 0;
+
+  while (current_pos < input.length()) {
+    auto separator_length = finder(input_view, current_pos);
+    if (separator_length) {
+      auto sub = input.substr(start_pos, current_pos - start_pos);
+      if (allow_empty_entries || !sub.empty()) {
+        result.push_back(sub);
+      }
+      if (*separator_length == 0) {
+        start_pos = current_pos;
+        current_pos++;
+      } else {
+        current_pos += *separator_length;
+        start_pos = current_pos;
+      }
+    } else {
+      current_pos++;
+    }
+  }
+
+  auto sub = input.substr(start_pos);
+  if (allow_empty_entries || !sub.empty()) {
+    result.push_back(sub);
+  }
+
+  return result;
+}
+
+}  // namespace internal
 
 }  // namespace blink
 

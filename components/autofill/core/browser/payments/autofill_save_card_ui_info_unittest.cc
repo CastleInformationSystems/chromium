@@ -8,16 +8,18 @@
 
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/scoped_feature_list.h"
 #include "build/branding_buildflags.h"
 #include "components/autofill/core/browser/foundations/autofill_client.h"
 #include "components/autofill/core/browser/payments/payments_autofill_client.h"
 #include "components/autofill/core/browser/payments/test_legal_message_line.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/autofill/core/common/autofill_payments_features.h"
 #include "components/autofill/core/common/credit_card_network_identifiers.h"
 #include "components/grit/components_scaled_resources.h"
 #include "components/signin/public/identity_manager/account_info.h"
 #include "components/strings/grit/components_strings.h"
+#include "google_apis/gaia/gaia_id.h"
 #include "testing/gmock/include/gmock/gmock-matchers.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/skia/include/core/SkBitmap.h"
@@ -109,13 +111,79 @@ TEST(AutofillSaveCardUiInfoTestForLocalSave,
   EXPECT_TRUE(ui_info.is_for_bottom_sheet);
 }
 
+// Tests that the bottom sheet is only shown when there are 0 strikes when the
+// strike limit experiment is disabled.
+TEST(AutofillSaveCardUiInfoTestForLocalSave,
+     ShouldShowBottomSheetWhenStrikeLimitExperimentDisabled) {
+  base::test::ScopedFeatureList features;
+  features.InitAndDisableFeature(
+      features::kAutofillSaveCardBottomSheetStrikeLimitIos);
+
+  // 0 strikes -> Bottom sheet should be shown.
+  AutofillSaveCardUiInfo ui_info_0_strikes =
+      AutofillSaveCardUiInfo::CreateForLocalSave(
+          payments::PaymentsAutofillClient::SaveCreditCardOptions()
+              .with_num_strikes(0),
+          test::GetCreditCard());
+  EXPECT_TRUE(ui_info_0_strikes.is_for_bottom_sheet);
+
+  // 1 strike -> Bottom sheet should NOT be shown (falls back to banner).
+  AutofillSaveCardUiInfo ui_info_1_strike =
+      AutofillSaveCardUiInfo::CreateForLocalSave(
+          payments::PaymentsAutofillClient::SaveCreditCardOptions()
+              .with_num_strikes(1),
+          test::GetCreditCard());
+  EXPECT_FALSE(ui_info_1_strike.is_for_bottom_sheet);
+}
+
+// Tests that the bottom sheet is shown up to the 3rd attempt when the strike
+// limit experiment is enabled with default parameter (max strikes = 3).
+TEST(AutofillSaveCardUiInfoTestForLocalSave,
+     ShouldShowBottomSheetWhenStrikeLimitExperimentEnabled) {
+  base::test::ScopedFeatureList features;
+  features.InitAndEnableFeature(
+      features::kAutofillSaveCardBottomSheetStrikeLimitIos);
+
+  // 0 strikes -> Bottom sheet should be shown.
+  AutofillSaveCardUiInfo ui_info_0_strikes =
+      AutofillSaveCardUiInfo::CreateForLocalSave(
+          payments::PaymentsAutofillClient::SaveCreditCardOptions()
+              .with_num_strikes(0),
+          test::GetCreditCard());
+  EXPECT_TRUE(ui_info_0_strikes.is_for_bottom_sheet);
+
+  // 1 strike -> Bottom sheet should be shown.
+  AutofillSaveCardUiInfo ui_info_1_strike =
+      AutofillSaveCardUiInfo::CreateForLocalSave(
+          payments::PaymentsAutofillClient::SaveCreditCardOptions()
+              .with_num_strikes(1),
+          test::GetCreditCard());
+  EXPECT_TRUE(ui_info_1_strike.is_for_bottom_sheet);
+
+  // 2 strikes -> Bottom sheet should be shown.
+  AutofillSaveCardUiInfo ui_info_2_strikes =
+      AutofillSaveCardUiInfo::CreateForLocalSave(
+          payments::PaymentsAutofillClient::SaveCreditCardOptions()
+              .with_num_strikes(2),
+          test::GetCreditCard());
+  EXPECT_TRUE(ui_info_2_strikes.is_for_bottom_sheet);
+
+  // 3 strikes -> Bottom sheet should NOT be shown.
+  AutofillSaveCardUiInfo ui_info_3_strikes =
+      AutofillSaveCardUiInfo::CreateForLocalSave(
+          payments::PaymentsAutofillClient::SaveCreditCardOptions()
+              .with_num_strikes(3),
+          test::GetCreditCard());
+  EXPECT_FALSE(ui_info_3_strikes.is_for_bottom_sheet);
+}
+
 // Only applicable for local save bottomsheet since AutofillSaveCardUiInfo's
 // `confirm_text` is not used by local save card infobar.
 
 // Tests confirm text for local save card bottomsheet.
 TEST(AutofillSaveCardUiInfoTestForLocalSave, VerifyConfirmTextForBottomSheet) {
   auto ui_info = AutofillSaveCardUiInfo::CreateForLocalSave(
-      autofill::payments::PaymentsAutofillClient::SaveCreditCardOptions()
+      payments::PaymentsAutofillClient::SaveCreditCardOptions()
           .with_card_save_type(CardSaveType::kCardSaveOnly),
       test::GetCreditCard());
   EXPECT_EQ(ui_info.confirm_text,
@@ -127,7 +195,7 @@ TEST(AutofillSaveCardUiInfoTestForLocalSave, VerifyConfirmTextForBottomSheet) {
 TEST(AutofillSaveCardUiInfoTestForLocalSave,
      VerifyConfirmTextForBottomSheetWhenRequestingNameFromUser) {
   auto ui_info = AutofillSaveCardUiInfo::CreateForLocalSave(
-      autofill::payments::PaymentsAutofillClient::SaveCreditCardOptions()
+      payments::PaymentsAutofillClient::SaveCreditCardOptions()
           .with_card_save_type(CardSaveType::kCardSaveOnly)
           .with_should_request_name_from_user(true),
       test::GetCreditCard());
@@ -140,7 +208,7 @@ TEST(AutofillSaveCardUiInfoTestForLocalSave,
 TEST(AutofillSaveCardUiInfoTestForLocalSave,
      VerifyConfirmTextForBottomSheetWhenRequestingExpiryDateFromUser) {
   auto ui_info = AutofillSaveCardUiInfo::CreateForLocalSave(
-      autofill::payments::PaymentsAutofillClient::SaveCreditCardOptions()
+      payments::PaymentsAutofillClient::SaveCreditCardOptions()
           .with_card_save_type(CardSaveType::kCardSaveOnly)
           .with_should_request_expiration_date_from_user(true),
       test::GetCreditCard());
@@ -153,7 +221,7 @@ TEST(AutofillSaveCardUiInfoTestForLocalSave,
 TEST(AutofillSaveCardUiInfoTestForLocalSave,
      VerifyConfirmTextForBottomSheetWhenRequestingExpiryDateAndNameFromUser) {
   auto ui_info = AutofillSaveCardUiInfo::CreateForLocalSave(
-      autofill::payments::PaymentsAutofillClient::SaveCreditCardOptions()
+      payments::PaymentsAutofillClient::SaveCreditCardOptions()
           .with_card_save_type(CardSaveType::kCardSaveOnly)
           .with_should_request_expiration_date_from_user(true)
           .with_should_request_name_from_user(true),
@@ -166,9 +234,6 @@ TEST(AutofillSaveCardUiInfoTestForLocalSave,
 // feature is enabled and the infobar is shown.
 TEST(AutofillSaveCardUiInfoTestForLocalSave,
      VerifyUiForCardSaveOnlyWithNewTitleOnInfobar) {
-  base::test::ScopedFeatureList features(
-      features::kAutofillEnableCvcStorageAndFilling);
-
   payments::PaymentsAutofillClient::SaveCreditCardOptions options;
   options.card_save_type = CardSaveType::kCardSaveOnly;
   options.num_strikes = 1;
@@ -188,9 +253,6 @@ TEST(AutofillSaveCardUiInfoTestForLocalSave,
 // sheet is shown, even when the UI update feature is enabled.
 TEST(AutofillSaveCardUiInfoTestForLocalSave,
      VerifyUiForCardSaveOnlyWithOldTitleOnBottomSheet) {
-  base::test::ScopedFeatureList features;
-  features.InitAndDisableFeature(features::kAutofillEnableCvcStorageAndFilling);
-
   payments::PaymentsAutofillClient::SaveCreditCardOptions options;
   options.card_save_type = CardSaveType::kCardSaveOnly;
   options.num_strikes = 0;
@@ -209,9 +271,6 @@ TEST(AutofillSaveCardUiInfoTestForLocalSave,
 // corresponding feature flag is enabled.
 TEST(AutofillSaveCardUiInfoTestForLocalSave,
      VerifyUiForCardSaveWithCvcAndDescription) {
-  base::test::ScopedFeatureList features(
-      features::kAutofillEnableCvcStorageAndFilling);
-
   payments::PaymentsAutofillClient::SaveCreditCardOptions options;
   options.card_save_type = CardSaveType::kCardSaveWithCvc;
   // Set num_strikes to ensure an infobar is shown.
@@ -231,8 +290,6 @@ TEST(AutofillSaveCardUiInfoTestForLocalSave,
 
 // Tests that the correct title and description are shown for CVC-only saves.
 TEST(AutofillSaveCardUiInfoTestForLocalSave, VerifyUiForCvcSaveOnly) {
-  base::test::ScopedFeatureList features(
-      features::kAutofillEnableCvcStorageAndFilling);
   payments::PaymentsAutofillClient::SaveCreditCardOptions options;
   options.card_save_type = CardSaveType::kCvcSaveOnly;
 
@@ -252,9 +309,6 @@ TEST(AutofillSaveCardUiInfoTestForLocalSave, VerifyUiForCvcSaveOnly) {
 // local-card-only-save bottom sheet.
 TEST(AutofillSaveCardUiInfoTestForLocalSave,
      VerifyAttributesForCardSaveOnlyBottomSheet) {
-  base::test::ScopedFeatureList features(
-      features::kAutofillEnableCvcStorageAndFilling);
-
   auto ui_info = AutofillSaveCardUiInfo::CreateForLocalSave(
       /*options=*/{.card_save_type = CardSaveType::kCardSaveOnly},
       test::GetCreditCard());
@@ -274,9 +328,6 @@ TEST(AutofillSaveCardUiInfoTestForLocalSave,
 // local-card-save-with-CVC bottom sheet.
 TEST(AutofillSaveCardUiInfoTestForLocalSave,
      VerifyAttributesForCardSaveWithCvcBottomSheet) {
-  base::test::ScopedFeatureList features(
-      features::kAutofillEnableCvcStorageAndFilling);
-
   auto ui_info = AutofillSaveCardUiInfo::CreateForLocalSave(
       /*options=*/{.card_save_type = CardSaveType::kCardSaveWithCvc},
       test::GetCreditCard());
@@ -295,9 +346,6 @@ TEST(AutofillSaveCardUiInfoTestForLocalSave,
 // local-CVC-only-save Message.
 TEST(AutofillSaveCardUiInfoTestForLocalSave,
      VerifyAttributesForCvcSaveOnlyMessage) {
-  base::test::ScopedFeatureList features(
-      features::kAutofillEnableCvcStorageAndFilling);
-
   auto ui_info = AutofillSaveCardUiInfo::CreateForLocalSave(
       /*options=*/{.card_save_type = CardSaveType::kCvcSaveOnly},
       test::GetCreditCard());
@@ -343,9 +391,10 @@ TEST_P(AutofillSaveCardUiInfoTestForUploadSave, VerifyCommonAttributes) {
   card.SetNickname(u"My Card");
   LegalMessageLines legal_message_lines(
       {TestLegalMessageLine("example message")});
-  AccountInfo account_info;
-  account_info.account_image = gfx::test::CreateImage(11, 17);
-  account_info.email = "example email";
+  AccountInfo account_info =
+      AccountInfo::Builder(GaiaId("test_id"), "example email")
+          .SetAvatarImage(gfx::test::CreateImage(11, 17))
+          .Build();
 
   auto ui_info = AutofillSaveCardUiInfo::CreateForUploadSave(
       /*options=*/{}, card, legal_message_lines, account_info,
@@ -392,11 +441,11 @@ TEST_P(AutofillSaveCardUiInfoTestForUploadSave,
 // Verify that AutofillSaveCardUiInfo attributes are correctly set for the
 // upload-card-only-save bottomsheet.
 TEST_P(AutofillSaveCardUiInfoTestForUploadSave,
-       VerifyAttributesForCardSaveOnlyBottomsheet) {
+       VerifyAttributesForCardSaveOnlyBottomsheet_WalletBrandingV2Off) {
   base::test::ScopedFeatureList features;
   features.InitWithFeatures(
       /*enabled_features=*/{features::kAutofillEnableWalletBranding},
-      /*disabled_features=*/{features::kAutofillEnableCvcStorageAndFilling});
+      /*disabled_features=*/{features::kAutofillEnableWalletBrandingV2});
   auto ui_info = AutofillSaveCardUiInfoForUploadSaveForTest(
       /*options=*/{.card_save_type = CardSaveType::kCardSaveOnly},
       is_chrome_branded());
@@ -427,12 +476,48 @@ TEST_P(AutofillSaveCardUiInfoTestForUploadSave,
 // Verify that AutofillSaveCardUiInfo attributes are correctly set for the
 // upload-card-only-save bottomsheet.
 TEST_P(AutofillSaveCardUiInfoTestForUploadSave,
+       VerifyAttributesForCardSaveOnlyBottomsheet) {
+  base::test::ScopedFeatureList features;
+  features.InitWithFeatures(
+      /*enabled_features=*/{features::kAutofillEnableWalletBranding,
+                            features::kAutofillEnableWalletBrandingV2},
+      /*disabled_features=*/{});
+  auto ui_info = AutofillSaveCardUiInfoForUploadSaveForTest(
+      /*options=*/{.card_save_type = CardSaveType::kCardSaveOnly},
+      is_chrome_branded());
+
+  EXPECT_EQ(ui_info.logo_icon_id, is_chrome_branded()
+                                      ? IDR_AUTOFILL_GOOGLE_PAY
+                                      : IDR_INFOBAR_AUTOFILL_CC);
+  EXPECT_EQ(ui_info.logo_icon_description,
+            is_chrome_branded()
+                ? l10n_util::GetStringUTF16(
+                      IDS_AUTOFILL_GOOGLE_WALLET_LOGO_ACCESSIBLE_NAME)
+                : u"");
+  EXPECT_EQ(ui_info.title_text,
+            l10n_util::GetStringUTF16(
+                is_chrome_branded()
+                    ? IDS_AUTOFILL_SAVE_CARD_IN_GOOGLE_WALLET_PROMPT_TITLE
+                    : IDS_AUTOFILL_SAVE_CARD_PROMPT_TITLE_TO_CLOUD));
+  EXPECT_EQ(
+      ui_info.description_text,
+      is_chrome_branded()
+          ? l10n_util::GetStringUTF16(
+                IDS_AUTOFILL_SAVE_CARD_PROMPT_UPLOAD_TO_WALLET_V2_EXPLANATION)
+          : u"");
+  EXPECT_EQ(ui_info.confirm_text,
+            l10n_util::GetStringUTF16(IDS_AUTOFILL_SAVE_CARD_INFOBAR_ACCEPT));
+}
+
+// Verify that AutofillSaveCardUiInfo attributes are correctly set for the
+// upload-card-only-save bottomsheet.
+TEST_P(AutofillSaveCardUiInfoTestForUploadSave,
        VerifyAttributesForCardSaveOnlyBottomsheet_WalletBrandingOff) {
   base::test::ScopedFeatureList features;
   features.InitWithFeatures(
       /*enabled_features=*/{},
-      /*disabled_features=*/{features::kAutofillEnableCvcStorageAndFilling,
-                             features::kAutofillEnableWalletBranding});
+      /*disabled_features=*/{features::kAutofillEnableWalletBranding,
+                             features::kAutofillEnableWalletBrandingV2});
   auto ui_info = AutofillSaveCardUiInfoForUploadSaveForTest(
       /*options=*/{.card_save_type = CardSaveType::kCardSaveOnly},
       is_chrome_branded());
@@ -465,9 +550,8 @@ TEST_P(AutofillSaveCardUiInfoTestForUploadSave,
        VerifyAttributesForCardSaveWithCvcBottomSheet) {
   base::test::ScopedFeatureList features;
   features.InitWithFeatures(
-      /*enabled_features=*/{features::kAutofillEnableCvcStorageAndFilling,
-                            features::kAutofillEnableWalletBranding},
-      /*disabled_features=*/{});
+      /*enabled_features=*/{features::kAutofillEnableWalletBranding},
+      /*disabled_features=*/{features::kAutofillEnableWalletBrandingV2});
 
   auto ui_info = AutofillSaveCardUiInfoForUploadSaveForTest(
       /*options=*/{.card_save_type = CardSaveType::kCardSaveWithCvc},
@@ -496,8 +580,10 @@ TEST_P(AutofillSaveCardUiInfoTestForUploadSave,
 TEST_P(AutofillSaveCardUiInfoTestForUploadSave,
        VerifyAttributesForCardSaveWithCvcBottomSheet_WalletBrandingOff) {
   base::test::ScopedFeatureList features;
-  features.InitWithFeatures({features::kAutofillEnableCvcStorageAndFilling},
-                            {features::kAutofillEnableWalletBranding});
+  features.InitWithFeatures(
+      /*enabled_features=*/{},
+      /*disabled_features=*/{features::kAutofillEnableWalletBranding,
+                             features::kAutofillEnableWalletBrandingV2});
 
   auto ui_info = AutofillSaveCardUiInfoForUploadSaveForTest(
       /*options=*/{.card_save_type = CardSaveType::kCardSaveWithCvc},
@@ -526,8 +612,7 @@ TEST_P(AutofillSaveCardUiInfoTestForUploadSave,
        VerifyAttributesForCvcSaveOnlyMessage) {
   base::test::ScopedFeatureList features;
   features.InitWithFeatures(
-      /*enabled_features=*/{features::kAutofillEnableCvcStorageAndFilling,
-                            features::kAutofillEnableWalletBranding},
+      /*enabled_features=*/{features::kAutofillEnableWalletBranding},
       /*disabled_features=*/{});
   auto ui_info = AutofillSaveCardUiInfoForUploadSaveForTest(
       /*options=*/{.card_save_type = CardSaveType::kCvcSaveOnly},
@@ -540,7 +625,7 @@ TEST_P(AutofillSaveCardUiInfoTestForUploadSave,
   EXPECT_EQ(ui_info.description_text,
             l10n_util::GetStringFUTF16(
                 IDS_AUTOFILL_SAVE_CVC_TO_WALLET_PROMPT_EXPLANATION_UPLOAD_IOS,
-                base::UTF8ToUTF16(AccountInfo().email)));
+                base::UTF8ToUTF16(AccountInfo().GetEmail())));
   EXPECT_EQ(ui_info.confirm_text,
             l10n_util::GetStringUTF16(IDS_AUTOFILL_SAVE_CARD_INFOBAR_ACCEPT));
 }
@@ -550,9 +635,7 @@ TEST_P(AutofillSaveCardUiInfoTestForUploadSave,
 TEST_P(AutofillSaveCardUiInfoTestForUploadSave,
        VerifyAttributesForCvcSaveOnlyMessage_WalletBrandingDisabled) {
   base::test::ScopedFeatureList features;
-  features.InitWithFeatures(
-      /*enabled_features=*/{features::kAutofillEnableCvcStorageAndFilling},
-      /*disabled_features=*/{features::kAutofillEnableWalletBranding});
+  features.InitAndDisableFeature(features::kAutofillEnableWalletBranding);
   auto ui_info = AutofillSaveCardUiInfoForUploadSaveForTest(
       /*options=*/{.card_save_type = CardSaveType::kCvcSaveOnly},
       is_chrome_branded());
@@ -564,7 +647,7 @@ TEST_P(AutofillSaveCardUiInfoTestForUploadSave,
   EXPECT_EQ(ui_info.description_text,
             l10n_util::GetStringFUTF16(
                 IDS_AUTOFILL_SAVE_CVC_PROMPT_EXPLANATION_UPLOAD_IOS,
-                base::UTF8ToUTF16(AccountInfo().email)));
+                base::UTF8ToUTF16(AccountInfo().GetEmail())));
   EXPECT_EQ(ui_info.confirm_text,
             l10n_util::GetStringUTF16(IDS_AUTOFILL_SAVE_CARD_INFOBAR_ACCEPT));
 }
@@ -578,9 +661,9 @@ TEST_P(AutofillSaveCardUiInfoTestForUploadSave,
        VerifyAttributesForCardSaveOnlyBottomSheet_WalletBrandingDisabled) {
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitWithFeatures(
-      /*enabled_features=*/
-      {features::kAutofillEnableCvcStorageAndFilling},
-      /*disabled_features=*/{features::kAutofillEnableWalletBranding});
+      /*enabled_features=*/{},
+      /*disabled_features=*/{features::kAutofillEnableWalletBranding,
+                             features::kAutofillEnableWalletBrandingV2});
 
   auto ui_info = AutofillSaveCardUiInfoForUploadSaveForTest(
       /*options=*/{.card_save_type = CardSaveType::kCardSaveOnly},
@@ -609,10 +692,40 @@ TEST_P(AutofillSaveCardUiInfoTestForUploadSave,
        VerifyAttributesForCardSaveOnlyBottomSheet) {
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitWithFeatures(
-      /*enabled_features=*/
-      {features::kAutofillEnableCvcStorageAndFilling,
-       features::kAutofillEnableWalletBranding},
+      /*enabled_features=*/{features::kAutofillEnableWalletBranding,
+                            features::kAutofillEnableWalletBrandingV2},
       /*disabled_features=*/{});
+
+  auto ui_info = AutofillSaveCardUiInfoForUploadSaveForTest(
+      /*options=*/{.card_save_type = CardSaveType::kCardSaveOnly},
+      is_chrome_branded());
+
+  EXPECT_EQ(ui_info.logo_icon_id, is_chrome_branded()
+                                      ? IDR_AUTOFILL_GOOGLE_WALLET_ICON
+                                      : IDR_INFOBAR_AUTOFILL_CC);
+  EXPECT_EQ(ui_info.title_text,
+            l10n_util::GetStringUTF16(
+                is_chrome_branded()
+                    ? IDS_AUTOFILL_SAVE_CARD_IN_GOOGLE_WALLET_PROMPT_TITLE
+                    : IDS_AUTOFILL_SAVE_CARD_PROMPT_TITLE_TO_CLOUD));
+  EXPECT_EQ(
+      ui_info.description_text,
+      is_chrome_branded()
+          ? l10n_util::GetStringUTF16(
+                IDS_AUTOFILL_SAVE_CARD_PROMPT_UPLOAD_TO_WALLET_V2_EXPLANATION)
+          : u"");
+  EXPECT_EQ(ui_info.confirm_text,
+            l10n_util::GetStringUTF16(IDS_AUTOFILL_SAVE_CARD_INFOBAR_ACCEPT));
+}
+
+// Verify that AutofillSaveCardUiInfo attributes are correctly set for the
+// upload-card-only-save bottom sheet when Wallet branding V2 is disabled.
+TEST_P(AutofillSaveCardUiInfoTestForUploadSave,
+       VerifyAttributesForCardSaveOnlyBottomSheet_WalletBrandingV2Disabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      /*enabled_features=*/{features::kAutofillEnableWalletBranding},
+      /*disabled_features=*/{features::kAutofillEnableWalletBrandingV2});
 
   auto ui_info = AutofillSaveCardUiInfoForUploadSaveForTest(
       /*options=*/{.card_save_type = CardSaveType::kCardSaveOnly},
@@ -643,9 +756,9 @@ TEST_P(AutofillSaveCardUiInfoTestForUploadSave,
        VerifyAttributesForCardSaveWithCvcBottomSheet_WalletBrandingDisabled) {
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitWithFeatures(
-      /*enabled_features=*/
-      {features::kAutofillEnableCvcStorageAndFilling},
-      /*disabled_features=*/{features::kAutofillEnableWalletBranding});
+      /*enabled_features=*/{},
+      /*disabled_features=*/{features::kAutofillEnableWalletBranding,
+                             features::kAutofillEnableWalletBrandingV2});
 
   auto ui_info = AutofillSaveCardUiInfoForUploadSaveForTest(
       /*options=*/{.card_save_type = CardSaveType::kCardSaveWithCvc},
@@ -674,10 +787,40 @@ TEST_P(AutofillSaveCardUiInfoTestForUploadSave,
        VerifyAttributesForCardSaveWithCvcBottomSheet) {
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitWithFeatures(
-      /*enabled_features=*/
-      {features::kAutofillEnableCvcStorageAndFilling,
-       features::kAutofillEnableWalletBranding},
+      /*enabled_features=*/{features::kAutofillEnableWalletBranding,
+                            features::kAutofillEnableWalletBrandingV2},
       /*disabled_features=*/{});
+
+  auto ui_info = AutofillSaveCardUiInfoForUploadSaveForTest(
+      /*options=*/{.card_save_type = CardSaveType::kCardSaveWithCvc},
+      is_chrome_branded());
+
+  EXPECT_EQ(ui_info.logo_icon_id, is_chrome_branded()
+                                      ? IDR_AUTOFILL_GOOGLE_WALLET_ICON
+                                      : IDR_INFOBAR_AUTOFILL_CC);
+  EXPECT_EQ(ui_info.title_text,
+            l10n_util::GetStringUTF16(
+                is_chrome_branded()
+                    ? IDS_AUTOFILL_SAVE_CARD_IN_GOOGLE_WALLET_PROMPT_TITLE
+                    : IDS_AUTOFILL_SAVE_CARD_PROMPT_TITLE_TO_CLOUD));
+  EXPECT_EQ(
+      ui_info.description_text,
+      is_chrome_branded()
+          ? l10n_util::GetStringUTF16(
+                IDS_AUTOFILL_SAVE_CARD_PROMPT_UPLOAD_TO_WALLET_V2_EXPLANATION)
+          : u"");
+  EXPECT_EQ(ui_info.confirm_text,
+            l10n_util::GetStringUTF16(IDS_AUTOFILL_SAVE_CARD_INFOBAR_ACCEPT));
+}
+
+// Verify that AutofillSaveCardUiInfo attributes are correctly set for the
+// upload-card-save-with-CVC bottom sheet when Wallet branding V2 is disabled.
+TEST_P(AutofillSaveCardUiInfoTestForUploadSave,
+       VerifyAttributesForCardSaveWithCvcBottomSheet_WalletBrandingV2Disabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      /*enabled_features=*/{features::kAutofillEnableWalletBranding},
+      /*disabled_features=*/{features::kAutofillEnableWalletBrandingV2});
 
   auto ui_info = AutofillSaveCardUiInfoForUploadSaveForTest(
       /*options=*/{.card_save_type = CardSaveType::kCardSaveWithCvc},
@@ -706,10 +849,8 @@ TEST_P(AutofillSaveCardUiInfoTestForUploadSave,
 TEST_P(AutofillSaveCardUiInfoTestForUploadSave,
        VerifyAttributesForCvcSaveOnlyMessage_WalletBrandingDisabled) {
   base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitWithFeatures(
-      /*enabled_features=*/
-      {features::kAutofillEnableCvcStorageAndFilling},
-      /*disabled_features=*/{features::kAutofillEnableWalletBranding});
+  scoped_feature_list.InitAndDisableFeature(
+      features::kAutofillEnableWalletBranding);
 
   auto ui_info = AutofillSaveCardUiInfoForUploadSaveForTest(
       /*options=*/{.card_save_type = CardSaveType::kCvcSaveOnly},
@@ -734,8 +875,7 @@ TEST_P(AutofillSaveCardUiInfoTestForUploadSave,
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitWithFeatures(
       /*enabled_features=*/
-      {features::kAutofillEnableCvcStorageAndFilling,
-       features::kAutofillEnableWalletBranding},
+      {features::kAutofillEnableWalletBranding},
       /*disabled_features=*/{});
 
   auto ui_info = AutofillSaveCardUiInfoForUploadSaveForTest(

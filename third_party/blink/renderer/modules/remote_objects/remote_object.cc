@@ -13,6 +13,7 @@
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/platform/bindings/v8_binding.h"
 #include "third_party/blink/renderer/platform/bindings/v8_private_property.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 
 namespace blink {
@@ -40,8 +41,8 @@ String RemoteInvocationErrorToString(
     case mojom::blink::RemoteInvocationError::NON_ASSIGNABLE_TYPES:
       return "an incompatible object type passed to method parameter";
     default:
-      return String::Format("unknown RemoteInvocationError value: %d",
-                            static_cast<int>(value));
+      return Format("unknown RemoteInvocationError value: {}",
+                    static_cast<int>(value));
   }
 }
 
@@ -318,7 +319,7 @@ gin::ObjectTemplateBuilder RemoteObject::GetObjectTemplateBuilder(
 void RemoteObject::RemoteObjectInvokeCallback(
     const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Isolate* isolate = info.GetIsolate();
-  String method_name = ToCoreString(isolate, info.Data().As<v8::String>());
+  String method_name = ToCoreString(isolate, info.DataV2().As<v8::String>());
   if (info.IsConstructCall()) {
     // This is not a constructor. Throw and return.
     isolate->ThrowException(v8::Exception::Error(
@@ -344,7 +345,7 @@ void RemoteObject::RemoteObjectInvokeCallback(
 
   v8::Local<v8::Value> cached_method =
       method_cache
-          ->Get(isolate->GetCurrentContext(), info.Data().As<v8::String>())
+          ->Get(isolate->GetCurrentContext(), info.DataV2().As<v8::String>())
           .ToLocalChecked();
 
   if (cached_method->IsUndefined()) {
@@ -419,7 +420,7 @@ void RemoteObject::EnsureRemoteIsBound() {
 v8::Local<v8::Value> RemoteObject::GetNamedProperty(
     v8::Isolate* isolate,
     const std::string& property) {
-  auto wtf_property = String::FromUTF8(property);
+  auto wtf_property = String::FromUtf8(property);
 
   v8::Local<v8::String> v8_property = V8AtomicString(isolate, wtf_property);
   v8::Local<v8::Object> wrapper = GetWrapper(isolate).ToLocalChecked();

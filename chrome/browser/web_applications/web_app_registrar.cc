@@ -35,6 +35,7 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/web_applications/commands/manifest_silent_update_command.h"
 #include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_url_info.h"
+#include "chrome/browser/web_applications/link_capturing_features.h"
 #include "chrome/browser/web_applications/mojom/user_display_mode.mojom.h"
 #include "chrome/browser/web_applications/policy/web_app_policy_manager.h"
 #include "chrome/browser/web_applications/proto/web_app.pb.h"
@@ -111,11 +112,9 @@ bool IsNavigationCapturingSettingOffByDefault(
     return false;
   }
 
-  switch (features::kNavigationCapturingDefaultState.Get()) {
-    case features::CapturingState::kDefaultOff:
+  switch (apps::features::GetNavigationCapturingDefaultState()) {
     case features::CapturingState::kReimplDefaultOff:
       return true;
-    case features::CapturingState::kDefaultOn:
     case features::CapturingState::kReimplDefaultOn:
       return false;
     case features::CapturingState::kReimplOnViaClientMode:
@@ -263,11 +262,6 @@ bool WebAppRegistrar::IsSupportedDisplayModeForNavigationCapture(
   }
 }
 
-FindBestAppInScopeOptions::FindBestAppInScopeOptions(WebAppFilter filter)
-    : filter(std::move(filter)) {}
-
-FindBestAppInScopeOptions::~FindBestAppInScopeOptions() = default;
-
 WebAppRegistrar::WebAppRegistrar(Profile* profile) : profile_(profile) {}
 
 WebAppRegistrar::~WebAppRegistrar() {
@@ -346,7 +340,7 @@ void WebAppRegistrar::NotifyWebAppFileHandlerApprovalStateChanged(
 }
 
 void WebAppRegistrar::NotifyWebAppsWillBeUpdatedFromSync(
-    const std::vector<const WebApp*>& new_apps_state) {
+    base::span<const WebApp* const> new_apps_state) {
   DVLOG(1) << "NotifyWebAppsWillBeUpdatedFromSync";
   for (WebAppRegistrarObserver& observer : observers_) {
     observer.OnWebAppsWillBeUpdatedFromSync(new_apps_state);
@@ -381,8 +375,9 @@ void WebAppRegistrar::NotifyWebAppLastBadgingTimeChanged(
 
 void WebAppRegistrar::NotifyWebAppLastLaunchTimeChanged(
     const webapps::AppId& app_id,
-    const base::Time& time) {
-  DVLOG(1) << "NotifyWebAppLastLaunchTimeChanged " << app_id << ", " << time;
+    const std::optional<base::Time>& time) {
+  DVLOG(1) << "NotifyWebAppLastLaunchTimeChanged " << app_id << ", "
+           << time.value_or(base::Time());
   for (WebAppRegistrarObserver& observer : observers_) {
     observer.OnWebAppLastLaunchTimeChanged(app_id, time);
   }
@@ -631,7 +626,7 @@ DisplayMode WebAppRegistrar::GetEffectiveDisplayModeFromManifest(
 GURL WebAppRegistrar::GetComputedManifestId(
     const webapps::AppId& app_id) const {
   auto* web_app = GetAppById(app_id);
-  return web_app ? web_app->manifest_id() : GURL();
+  return web_app ? web_app->manifest_id().value() : GURL();
 }
 
 bool WebAppRegistrar::IsTabbedWindowModeEnabled(
@@ -1019,11 +1014,19 @@ bool WebAppRegistrar::AppMatches(const webapps::AppId& app_id,
               case WebAppFilter::SimpleCondition::kIsolatedSubApp:
                 return app.parent_app_id() &&
                        IsIsolatedApp(*app.parent_app_id());
+              case WebAppFilter::SimpleCondition::kIsolatedSubAppDevMode:
+                return app.parent_app_id() &&
+                       IsIsolatedAppInDevMode(*app.parent_app_id());
               case WebAppFilter::SimpleCondition::kOpensInDedicatedWindow: {
                 DisplayMode display_mode = GetAppEffectiveDisplayMode(app_id);
                 return display_mode != DisplayMode::kBrowser &&
                        display_mode != DisplayMode::kUndefined;
               }
+              case WebAppFilter::SimpleCondition::kIsPlaceholder:
+                return IsPlaceholderApp(
+                           app_id, web_app::WebAppManagement::Type::kKiosk) ||
+                       IsPlaceholderApp(
+                           app_id, web_app::WebAppManagement::Type::kPolicy);
             }
           },
           [&](const WebAppFilter::ManagementRequirement& requirement) {
@@ -1043,14 +1046,6 @@ bool WebAppRegistrar::AppMatches(const webapps::AppId& app_id,
 std::optional<webapps::AppId> WebAppRegistrar::FindBestAppWithUrlInScope(
     const GURL& url,
     const WebAppFilter& filter,
-    WebAppScopeScoreOptions scope_score_options) const {
-  FindBestAppInScopeOptions options(filter);
-  options.scope_score_options = std::move(scope_score_options);
-  return FindBestAppWithUrlInScope(url, options);
-}
-
-std::optional<webapps::AppId> WebAppRegistrar::FindBestAppWithUrlInScope(
-    const GURL& url,
     const FindBestAppInScopeOptions& options) const {
   if (!url.is_valid()) {
     return std::nullopt;
@@ -1058,6 +1053,8 @@ std::optional<webapps::AppId> WebAppRegistrar::FindBestAppWithUrlInScope(
 
   std::optional<webapps::AppId> best_app_id;
   int best_score = 0;
+  const WebAppFilter is_isolated =
+      WebAppFilter::IsIsolatedApp() | WebAppFilter::IsIsolatedSubApp();
 
   for (const webapps::AppId& app_id : GetAppIds(options.eligibility_filter)) {
     std::optional<WebAppScope> scope = GetEffectiveScope(app_id);
@@ -1065,15 +1062,25 @@ std::optional<webapps::AppId> WebAppRegistrar::FindBestAppWithUrlInScope(
       continue;
     }
 
-    int score = scope->GetScopeScore(url, options.scope_score_options);
+    WebAppScopeScoreOptions scope_score_options = options.scope_score_options;
+    if (!options.include_isolated_web_app_scope_extensions &&
+        !scope_score_options.exclude_scope_extensions &&
+        !scope->validated_scope_extensions().empty() &&
+        AppMatches(app_id, is_isolated)) {
+      if (scope_score_options.only_consider_scope_extensions) {
+        continue;
+      }
+      scope_score_options.exclude_scope_extensions = true;
+    }
+
+    int score = scope->GetScopeScore(url, scope_score_options);
     if (score > 0 && score > best_score) {
       best_app_id = app_id;
       best_score = score;
     }
   }
 
-  if (best_app_id.has_value() &&
-      AppMatches(best_app_id.value(), options.filter)) {
+  if (best_app_id.has_value() && AppMatches(best_app_id.value(), filter)) {
     return best_app_id;
   }
 
@@ -1092,7 +1099,7 @@ std::vector<webapps::AppId> WebAppRegistrar::FindAllAppsNestedInUrl(
   std::vector<webapps::AppId> apps_in_outer_scope;
   for (const auto& app_id : GetAppIds(filter)) {
     std::string app_scope = GetAppScope(app_id).spec();
-    DCHECK(!app_scope.empty());
+    CHECK(!app_scope.empty(), base::NotFatalUntil::M162);
 
     if (!base::StartsWith(app_scope, outer_scope_spec,
                           base::CompareCase::SENSITIVE)) {
@@ -1143,6 +1150,11 @@ bool WebAppRegistrar::CanUserUninstallWebApp(
     const webapps::AppId& app_id) const {
   const WebApp* web_app = GetAppById(app_id);
   return web_app && web_app->CanUserUninstallWebApp();
+}
+
+bool WebAppRegistrar::IsPreinstalledOnly(const webapps::AppId& app_id) const {
+  const WebApp* web_app = GetAppById(app_id);
+  return web_app && web_app->HasOnlySource(WebAppManagement::kDefault);
 }
 
 bool WebAppRegistrar::IsPreventCloseEnabled(
@@ -1284,6 +1296,24 @@ bool WebAppRegistrar::CanCaptureLinksInScope(
     return false;
   }
   return true;
+}
+
+bool WebAppRegistrar::AppScopesMatchForUserLinkCapturing(
+    const webapps::AppId& app_id1,
+    const webapps::AppId& app_id2) const {
+  if (!AppMatches(app_id1, WebAppFilter::InstalledInChrome()) ||
+      !AppMatches(app_id2, WebAppFilter::InstalledInChrome())) {
+    return false;
+  }
+
+  const GURL& app_scope1 = GetAppScope(app_id1);
+  const GURL& app_scope2 = GetAppScope(app_id2);
+  if (!IsValidScopeForLinkCapturing(app_scope1) ||
+      !IsValidScopeForLinkCapturing(app_scope2)) {
+    return false;
+  }
+
+  return app_scope1 == app_scope2;
 }
 
 #if !BUILDFLAG(IS_CHROMEOS)
@@ -1439,24 +1469,6 @@ std::vector<webapps::AppId> WebAppRegistrar::GetOverlappingAppsMatchingScope(
   }
   return all_apps_with_supported_links;
 }
-
-bool WebAppRegistrar::AppScopesMatchForUserLinkCapturing(
-    const webapps::AppId& app_id1,
-    const webapps::AppId& app_id2) const {
-  if (!AppMatches(app_id1, WebAppFilter::InstalledInChrome()) ||
-      !AppMatches(app_id2, WebAppFilter::InstalledInChrome())) {
-    return false;
-  }
-
-  const GURL& app_scope1 = GetAppScope(app_id1);
-  const GURL& app_scope2 = GetAppScope(app_id2);
-  if (!IsValidScopeForLinkCapturing(app_scope1) ||
-      !IsValidScopeForLinkCapturing(app_scope2)) {
-    return false;
-  }
-
-  return app_scope1 == app_scope2;
-}
 #endif
 
 base::flat_map<webapps::AppId, std::string>
@@ -1544,10 +1556,13 @@ const GURL& WebAppRegistrar::GetAppStartUrl(
   return web_app ? web_app->start_url() : GURL::EmptyGURL();
 }
 
-webapps::ManifestId WebAppRegistrar::GetAppManifestId(
+std::optional<webapps::ManifestId> WebAppRegistrar::GetAppManifestId(
     const webapps::AppId& app_id) const {
   auto* web_app = GetAppById(app_id);
-  return web_app ? web_app->manifest_id() : webapps::ManifestId();
+  if (web_app) {
+    return web_app->manifest_id();
+  }
+  return std::nullopt;
 }
 
 const std::string* WebAppRegistrar::GetAppLaunchQueryParams(
@@ -1746,10 +1761,10 @@ base::Time WebAppRegistrar::GetAppLastBadgingTime(
   return web_app ? web_app->last_badging_time() : base::Time();
 }
 
-base::Time WebAppRegistrar::GetAppLastLaunchTime(
+std::optional<base::Time> WebAppRegistrar::GetAppLastLaunchTime(
     const webapps::AppId& app_id) const {
   auto* web_app = GetAppById(app_id);
-  return web_app ? web_app->last_launch_time() : base::Time();
+  return web_app ? web_app->last_launch_time() : std::nullopt;
 }
 
 base::Time WebAppRegistrar::GetAppFirstInstallTime(
@@ -1886,7 +1901,8 @@ WebAppRegistrar::AppSet::AppSet(const WebAppRegistrar* registrar, Filter filter)
 
 WebAppRegistrar::AppSet::~AppSet() {
 #if DCHECK_IS_ON()
-  DCHECK_EQ(mutations_count_, registrar_->mutations_count_);
+  CHECK_EQ(mutations_count_, registrar_->mutations_count_,
+           base::NotFatalUntil::M162);
 #endif
 }
 
@@ -2014,7 +2030,7 @@ WebAppRegistrarMutable::WebAppRegistrarMutable(Profile* profile)
 WebAppRegistrarMutable::~WebAppRegistrarMutable() = default;
 
 void WebAppRegistrarMutable::InitRegistry(Registry&& registry) {
-  DCHECK(is_empty());
+  CHECK(is_empty(), base::NotFatalUntil::M162);
   SetRegistry(std::move(registry));
 }
 
@@ -2028,6 +2044,25 @@ WebAppRegistrar::AppSet WebAppRegistrarMutable::GetAppsMutable() {
     return !web_app.is_from_sync_and_pending_installation() &&
            !web_app.is_uninstalling();
   });
+}
+
+std::optional<std::string> WebAppRegistrar::GetParentAppShortName(
+    const webapps::AppId& app_id) const {
+  auto* sub_app = GetAppById(app_id, WebAppFilter::IsIsolatedSubApp());
+  if (!sub_app) {
+    return std::nullopt;
+  }
+
+  return GetAppShortName(sub_app->parent_app_id().value());
+}
+
+std::optional<webapps::AppId> WebAppRegistrar::GetParentAppId(
+    const webapps::AppId& app_id) const {
+  const WebApp* web_app = GetAppById(app_id, WebAppFilter::IsIsolatedSubApp());
+  if (!web_app) {
+    return std::nullopt;
+  }
+  return *web_app->parent_app_id();
 }
 
 bool IsRegistryEqual(const Registry& registry,

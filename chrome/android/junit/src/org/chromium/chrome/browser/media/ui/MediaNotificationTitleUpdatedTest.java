@@ -27,7 +27,7 @@ import org.robolectric.shadows.ShadowKeyguardManager;
 import org.robolectric.shadows.ShadowNotification;
 
 import org.chromium.base.ContextUtils;
-import org.chromium.base.ScreenOffBroadcastReceiver;
+import org.chromium.base.ScreenStateReceiver;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.RobolectricUtil;
 import org.chromium.chrome.R;
@@ -42,7 +42,6 @@ import org.chromium.services.media_session.MediaMetadata;
  */
 @RunWith(BaseRobolectricTestRunner.class)
 @Config(
-        manifest = Config.NONE,
         shadows = {MediaNotificationTestShadowResources.class})
 public class MediaNotificationTitleUpdatedTest extends MediaNotificationTestBase {
     private static final int TAB_ID_1 = 1;
@@ -73,7 +72,7 @@ public class MediaNotificationTitleUpdatedTest extends MediaNotificationTestBase
                                 .getSystemService(Context.KEYGUARD_SERVICE);
         mShadowKeyguardManager = Shadows.shadowOf(keyguardManager);
 
-        ScreenOffBroadcastReceiver.getInstance();
+        ScreenStateReceiver.getInstance();
         RobolectricUtil.runAllBackgroundAndUi();
     }
 
@@ -81,7 +80,7 @@ public class MediaNotificationTitleUpdatedTest extends MediaNotificationTestBase
     @Override
     public void tearDown() {
         super.tearDown();
-        ScreenOffBroadcastReceiver.resetForTesting();
+        ScreenStateReceiver.resetForTesting();
         RobolectricUtil.runAllBackgroundAndUi();
     }
 
@@ -120,7 +119,7 @@ public class MediaNotificationTitleUpdatedTest extends MediaNotificationTestBase
         assertNotNull(getController().mMediaNotificationInfo);
 
         advanceTimeByMillis(HIDE_NOTIFICATION_DELAY_MILLIS);
-        assertNull(getController().mMediaNotificationInfo);
+        assertNull(getController());
     }
 
     @Test
@@ -136,7 +135,7 @@ public class MediaNotificationTitleUpdatedTest extends MediaNotificationTestBase
                 /* isControllable= */ false, /* isSuspended= */ false);
 
         // Should be hidden immediately
-        assertNull(getController().mMediaNotificationInfo);
+        assertNull(getController());
     }
 
     @Test
@@ -157,7 +156,7 @@ public class MediaNotificationTitleUpdatedTest extends MediaNotificationTestBase
         simulateScreenLock();
 
         // Should be hidden immediately
-        assertNull(getController().mMediaNotificationInfo);
+        assertNull(getController());
     }
 
     @Test
@@ -197,7 +196,7 @@ public class MediaNotificationTitleUpdatedTest extends MediaNotificationTestBase
         assertNotNull(getController().mMediaNotificationInfo);
 
         advanceTimeByMillis(HIDE_NOTIFICATION_DELAY_MILLIS);
-        assertNull(getController().mMediaNotificationInfo);
+        assertNull(getController());
     }
 
     @Test
@@ -315,6 +314,91 @@ public class MediaNotificationTitleUpdatedTest extends MediaNotificationTestBase
         mTabHolder.simulateMediaSessionActionsChanged(DEFAULT_ACTIONS);
         advanceTimeByMillis(THROTTLE_MILLIS);
         assertEquals("title2", getDisplayedTitle());
+    }
+
+    @Test
+    public void testOriginUpdatedFromSourceTitle() {
+        mTabHolder.simulateNavigation("about:blank", false);
+        mTabHolder.simulateMediaSessionStateChanged(true, false);
+        mTabHolder.simulateMediaSessionMetadataChanged(
+                new MediaMetadata("title2", "artist", "album", "example.com"));
+        mTabHolder.simulateMediaSessionActionsChanged(DEFAULT_ACTIONS);
+        advanceTimeByMillis(THROTTLE_MILLIS);
+
+        assertEquals("example.com", getController().mMediaNotificationInfo.origin);
+    }
+
+    @Test
+    public void testOriginUpdatedFromSourceTitle_NullMetadata() {
+        mTabHolder.simulateNavigation("about:blank", false);
+        mTabHolder.simulateMediaSessionStateChanged(true, false);
+        mTabHolder.simulateMediaSessionMetadataChanged(null);
+        mTabHolder.simulateMediaSessionActionsChanged(DEFAULT_ACTIONS);
+        advanceTimeByMillis(THROTTLE_MILLIS);
+
+        assertEquals("", getController().mMediaNotificationInfo.origin);
+    }
+
+    @Test
+    public void testFallbackTitleFromSourceTitle_WhenPageTitleEmpty() {
+        mTabHolder.simulateNavigation("about:blank", false);
+        mTabHolder.simulateTitleUpdated("");
+        mTabHolder.simulateMediaSessionStateChanged(true, false);
+        mTabHolder.simulateMediaSessionMetadataChanged(
+                new MediaMetadata("", "artist", "album", "example.com"));
+        mTabHolder.simulateMediaSessionActionsChanged(DEFAULT_ACTIONS);
+        advanceTimeByMillis(THROTTLE_MILLIS);
+
+        assertEquals("example.com", getController().mMediaNotificationInfo.origin);
+        assertEquals("example.com", getDisplayedTitle());
+    }
+
+    @Test
+    public void testFallbackTitleUpdatesWhenSourceTitleChanges_WhenPageTitleEmpty() {
+        mTabHolder.simulateNavigation("about:blank", false);
+        mTabHolder.simulateTitleUpdated("");
+        mTabHolder.simulateMediaSessionStateChanged(true, false);
+        mTabHolder.simulateMediaSessionMetadataChanged(
+                new MediaMetadata("", "artist", "album", "first.example.com"));
+        mTabHolder.simulateMediaSessionActionsChanged(DEFAULT_ACTIONS);
+        advanceTimeByMillis(THROTTLE_MILLIS);
+
+        assertEquals("first.example.com", getController().mMediaNotificationInfo.origin);
+        assertEquals("first.example.com", getDisplayedTitle());
+
+        // Metadata updates with new sourceTitle on untitled session.
+        mTabHolder.simulateMediaSessionMetadataChanged(
+                new MediaMetadata("", "artist", "album", "second.example.com"));
+        mTabHolder.simulateMediaSessionActionsChanged(DEFAULT_ACTIONS);
+        advanceTimeByMillis(THROTTLE_MILLIS);
+
+        assertEquals("second.example.com", getController().mMediaNotificationInfo.origin);
+        assertEquals("second.example.com", getDisplayedTitle());
+    }
+
+    @Test
+    public void testFallbackTitleFromSourceTitleResetsAfterNavigation_WhenPageTitleEmpty() {
+        mTabHolder.simulateNavigation("https://first.example.com/", false);
+        mTabHolder.simulateTitleUpdated("");
+        mTabHolder.simulateMediaSessionStateChanged(true, false);
+        mTabHolder.simulateMediaSessionMetadataChanged(
+                new MediaMetadata("", "artist", "album", "first.example.com"));
+        mTabHolder.simulateMediaSessionActionsChanged(DEFAULT_ACTIONS);
+        advanceTimeByMillis(THROTTLE_MILLIS);
+
+        assertEquals("first.example.com", getController().mMediaNotificationInfo.origin);
+        assertEquals("first.example.com", getDisplayedTitle());
+
+        // Navigate to a new page before a new page title is set; the old origin should not remain
+        // stuck in mFallbackTitle.
+        mTabHolder.simulateNavigation("https://second.example.com/", false);
+        mTabHolder.simulateMediaSessionMetadataChanged(
+                new MediaMetadata("", "artist", "album", "second.example.com"));
+        mTabHolder.simulateMediaSessionActionsChanged(DEFAULT_ACTIONS);
+        advanceTimeByMillis(THROTTLE_MILLIS);
+
+        assertEquals("second.example.com", getController().mMediaNotificationInfo.origin);
+        assertEquals("second.example.com", getDisplayedTitle());
     }
 
     private CharSequence getDisplayedTitle() {

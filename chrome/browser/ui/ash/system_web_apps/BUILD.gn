@@ -10,20 +10,17 @@ source_set("system_web_apps") {
     "system_web_app_utils.h",
   ]
 
-  configs += [ "//build/config/compiler:wexit_time_destructors" ]
-
-  public_deps = [ "//chrome/browser:browser_public_dependencies" ]
-
   deps = [
-    "//ash/webui/system_apps/public:system_web_app_type",
     "//base",
-    "//chrome/browser/ash/browser_delegate",
-    "//chrome/browser/ui:browser_list",
+    "//chrome/browser/ui/browser_window",
+    "//chromeos/ash/components/browser_delegate",
+    "//chromeos/ash/components/system_web_apps:system_web_app_type",
     "//components/services/app_service",
     "//components/webapps/common",
   ]
 
-  # TODO(crbug.com/40251081): Remove these deps. Needed only to allow circular includes.
+  # TODO(crbug.com/40251081): Remove these deps. Needed only to allow circular
+  # includes.
   deps += [
     "//chrome/browser/ash/app_list/search",
     "//chrome/browser/ash/boca",
@@ -38,8 +35,6 @@ source_set("system_web_apps") {
     "//chrome/browser/ash/system_web_apps/apps",
     "//chrome/browser/ash/system_web_apps/apps/camera_app",
     "//chrome/browser/ash/system_web_apps/apps/media_app",
-    "//chrome/browser/chromeos/app_mode",
-    "//chrome/browser/ui/views/borealis",
     "//chrome/browser/ui/webui/ash/diagnostics_dialog",
     "//chrome/browser/ui/webui/ash/settings/pages/files",
   ]
@@ -59,8 +54,6 @@ source_set("system_web_apps") {
     "//chrome/browser/ash/system_web_apps/apps",
     "//chrome/browser/ash/system_web_apps/apps/camera_app",
     "//chrome/browser/ash/system_web_apps/apps/media_app",
-    "//chrome/browser/chromeos/app_mode",
-    "//chrome/browser/ui/views/borealis",
     "//chrome/browser/ui/webui/ash/diagnostics_dialog",
     "//chrome/browser/ui/webui/ash/settings/pages/files",
   ]
@@ -76,30 +69,27 @@ source_set("impl") {
     "system_web_app_utils.cc",
   ]
 
-  configs += [ "//build/config/compiler:wexit_time_destructors" ]
-
-  public_deps = [ "//chrome/browser:browser_public_dependencies" ]
-
   deps = [
     ":system_web_apps",
     "//ash/webui/connectivity_diagnostics",
     "//ash/webui/shortcut_customization_ui:url_constants",
-    "//ash/webui/system_apps/public:system_web_app_type",
     "//base",
     "//chrome/browser/apps/app_service",
     "//chrome/browser/ash/browser_delegate:impl",
     "//chrome/browser/ash/profiles",
     "//chrome/browser/ash/system_web_apps",
     "//chrome/browser/profiles:profile",
-    "//chrome/browser/ui",
     "//chrome/browser/ui/ash/multi_user",
+    "//chrome/browser/ui/browser_window:create_browser_window",
     "//chrome/browser/ui/web_applications",
     "//chrome/browser/ui/web_applications:launch_utils",
+    "//chrome/browser/ui/webui:theme_source",
     "//chrome/browser/web_applications",
-    "//chrome/common",
     "//chromeos/ash/components/browser_context_helper",
+    "//chromeos/ash/components/system_web_apps:system_web_app_type",
     "//chromeos/ash/experiences/system_web_apps/types",
     "//components/services/app_service",
+    "//components/user_manager",
     "//components/webapps/common",
     "//content/public/browser",
     "//ui/base",

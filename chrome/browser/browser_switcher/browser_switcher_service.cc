@@ -18,6 +18,7 @@
 #include "chrome/browser/browser_switcher/browser_switcher_prefs.h"
 #include "chrome/browser/browser_switcher/browser_switcher_sitelist.h"
 #include "chrome/browser/browser_switcher/ieem_sitelist_parser.h"
+#include "chrome/browser/policy/profile_policy_connector.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/browser_context.h"
@@ -28,6 +29,7 @@
 #include "net/base/load_flags.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "services/network/public/cpp/resource_request.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
 
 namespace browser_switcher {
 
@@ -98,15 +100,15 @@ RulesetSource::RulesetSource(RulesetSource&&) = default;
 
 RulesetSource::~RulesetSource() = default;
 
-XmlDownloader::XmlDownloader(Profile* profile,
-                             BrowserSwitcherService* service,
-                             base::TimeDelta first_fetch_delay,
-                             base::RepeatingCallback<void()> all_done_callback)
+XmlDownloader::XmlDownloader(
+    scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory,
+    BrowserSwitcherService* service,
+    base::TimeDelta first_fetch_delay,
+    base::RepeatingCallback<void()> all_done_callback)
     : service_(service), all_done_callback_(std::move(all_done_callback)) {
   file_url_factory_.Bind(
       content::CreateFileURLLoaderFactory(base::FilePath(), nullptr));
-  other_url_factory_ = profile->GetDefaultStoragePartition()
-                           ->GetURLLoaderFactoryForBrowserProcess();
+  other_url_factory_ = std::move(shared_url_loader_factory);
 
   sources_ = service_->GetRulesetSources();
 
@@ -180,7 +182,7 @@ void XmlDownloader::ParseXml(RulesetSource* source,
 }
 
 void XmlDownloader::DoneParsing(RulesetSource* source, ParsedXml xml) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 
   // Special processing for "greylist" XML.
   if (source->contains_inverted_rules) {
@@ -207,7 +209,7 @@ void XmlDownloader::DoneParsing(RulesetSource* source, ParsedXml xml) {
 
   // Run the "all done" callback if this was the last ruleset.
   counter_++;
-  DCHECK(counter_ <= sources_.size());
+  CHECK(counter_ <= sources_.size(), base::NotFatalUntil::M161);
   if (counter_ == sources_.size()) {
     all_done_callback_.Run();
     if (HasValidSources())
@@ -237,7 +239,8 @@ void XmlDownloader::Refresh() {
 
 BrowserSwitcherService::BrowserSwitcherService(Profile* profile)
     : profile_(profile),
-      prefs_(profile),
+      prefs_(profile->GetPrefs(),
+             profile->GetProfilePolicyConnector()->policy_service()),
       driver_(new AlternativeBrowserDriverImpl(&prefs_)),
       sitelist_(new BrowserSwitcherSitelistImpl(&prefs_)) {
   prefs_subscription_ =
@@ -267,7 +270,9 @@ void BrowserSwitcherService::StartDownload(base::TimeDelta delay) {
   // This destroys the previous XmlDownloader, which cancels any scheduled
   // refresh operations.
   sitelist_downloader_ = std::make_unique<XmlDownloader>(
-      profile_, this, delay,
+      profile_->GetDefaultStoragePartition()
+          ->GetURLLoaderFactoryForBrowserProcess(),
+      this, delay,
       base::BindRepeating(&BrowserSwitcherService::OnAllRulesetsParsed,
                           base::Unretained(this)));
 }
@@ -406,7 +411,7 @@ void BrowserSwitcherService::OnExternalGreylistParsed(ParsedXml xml) {
   } else {
     VLOG(2) << "Done parsing external SiteList for greylist rules. "
             << "Applying rules to future navigations.";
-    DCHECK(xml.rules.sitelist.empty());
+    CHECK(xml.rules.sitelist.empty(), base::NotFatalUntil::M161);
 
     if (prefs().GetExternalGreylistUrl().is_valid()) {
       prefs().SetCachedExternalGreylist(xml.rules);

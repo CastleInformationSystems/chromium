@@ -6,10 +6,7 @@ if (is_android) {
 
 proto_library("proto") {
   proto_in_dir = "//"
-  sources = [
-    "proto/about_this_site_metadata.proto",
-    "proto/privacy_policy_annotation_metadata.proto",
-  ]
+  sources = [ "proto/about_this_site_metadata.proto" ]
 
   deps = [ "//components/optimization_guide/proto:optimization_guide_proto" ]
 }
@@ -19,9 +16,7 @@ if (is_android) {
     proto_path = "//"
     sources = [ "proto/about_this_site_metadata.proto" ]
 
-    deps = [
-      "//components/optimization_guide/proto:optimization_guide_proto_java",
-    ]
+    deps = []
   }
 }
 
@@ -43,13 +38,12 @@ static_library("core") {
     "page_info_history_data_source.h",
     "page_info_types.cc",
     "page_info_types.h",
-    "privacy_policy_insights_service.cc",
-    "privacy_policy_insights_service.h",
   ]
 
   deps = [
     ":proto",
     "//base",
+    "//base/i18n:language_tag",
     "//components/commerce/core:proto",
     "//components/history/core/browser",
     "//components/keyed_service/core",
@@ -79,7 +73,6 @@ source_set("unit_tests") {
     "merchant_trust_service_unittest.cc",
     "merchant_trust_validation_unittest.cc",
     "page_info_history_data_source_unittest.cc",
-    "privacy_policy_insights_service_unittest.cc",
   ]
 
   deps = [

@@ -7,7 +7,6 @@
 
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/ios/wait_util.h"
-#import "components/autofill/core/common/autofill_payments_features.h"
 #import "components/strings/grit/components_strings.h"
 #import "ios/chrome/browser/autofill/authentication/public/card_unmask_authentication_selection_constants.h"
 #import "ios/chrome/browser/autofill/authentication/test/authentication_egtest_util.h"
@@ -18,7 +17,6 @@
 #import "ios/chrome/test/earl_grey/chrome_matchers.h"
 #import "ios/chrome/test/earl_grey/chrome_test_case.h"
 #import "ios/testing/earl_grey/earl_grey_test.h"
-#import "ios/testing/earl_grey/matchers.h"
 #import "net/test/embedded_test_server/default_handlers.h"
 #import "ui/base/l10n/l10n_util.h"
 #import "ui/base/l10n/l10n_util_mac.h"
@@ -150,8 +148,7 @@ id<GREYMatcher> ActivityIndicatorMatcher() {
       waitForUIElementToAppearWithMatcher:CardUnmaskPromptNavigationBarTitle()];
 }
 
-// TODO(crbug.com/444083194): Test is flaky.
-- (void)FLAKY_testCardUnmaskAuthenticationSelectionIsShownForVirtualCard {
+- (void)testCardUnmaskAuthenticationSelectionIsShownForVirtualCard {
   [self showAuthenticationSelection];
 
   // Verify that the card unmask prompt was shown.
@@ -199,8 +196,7 @@ id<GREYMatcher> ActivityIndicatorMatcher() {
       assertWithMatcher:grey_sufficientlyVisible()];
 }
 
-// TODO(crbug.com/444060942): Test is flaky.
-- (void)DISABLED_testCardUnmaskAuthenticationSelectionCancel {
+- (void)testCardUnmaskAuthenticationSelectionCancel {
   [self showAuthenticationSelection];
 
   // Tap the cancel button.
@@ -213,9 +209,7 @@ id<GREYMatcher> ActivityIndicatorMatcher() {
                       CardUnmaskPromptNavigationBarTitle()];
 }
 
-// TODO(crbug.com/415865471): Fix test and re-enable.
-- (void)
-    DISABLED_testCardUnmaskAuthenticationSelectionAcceptanceButtonIsSetInitially {
+- (void)testCardUnmaskAuthenticationSelectionAcceptanceButtonIsSetInitially {
   [self showAuthenticationSelection];
 
   // Ensure the "Send" button is present (since the first option, OTP, is pre
@@ -226,8 +220,7 @@ id<GREYMatcher> ActivityIndicatorMatcher() {
                                    nil)];
 }
 
-// TODO(crbug.com/415865471): Fix test and re-enable.
-- (void)DISABLED_testCardUnmaskAuthenticationSelectionAcceptanceButtonLabel {
+- (void)testCardUnmaskAuthenticationSelectionAcceptanceButtonLabel {
   [self showAuthenticationSelection];
 
   // Verify selecting text message sets the acceptance button label to "Send".
@@ -251,8 +244,7 @@ id<GREYMatcher> ActivityIndicatorMatcher() {
               nil)] assertWithMatcher:grey_sufficientlyVisible()];
 }
 
-// TODO(crbug.com/444090218): Test is flaky.
-- (void)FLAKY_testCardUnmaskAuthenticationSelectionShowsActivityIndicatorView {
+- (void)testCardUnmaskAuthenticationSelectionShowsActivityIndicatorView {
   [self showAuthenticationSelection];
 
   // Select the text message otp challenge option.
@@ -268,8 +260,7 @@ id<GREYMatcher> ActivityIndicatorMatcher() {
       assertWithMatcher:grey_sufficientlyVisible()];
 }
 
-// TODO(crbug.com/444091898): Test is flaky.
-- (void)DISABLED_testDismissInputViaSwipe {
+- (void)testDismissInputViaSwipe {
   [self showAuthenticationSelection];
 
   // The initial access token has been used up, set another fake access token.

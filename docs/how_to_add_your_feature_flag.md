@@ -18,6 +18,20 @@ See also the following for definitions:
 **NOTE:** All files mentioned in Step 1 require the features to be listed in alphabetical order.
 ***
 
+Declare your feature in the `.h` file using `BASE_DECLARE_FEATURE` and define it
+in the `.cc` file using the 2-argument `BASE_FEATURE` macro (which derives the
+string name `"MyFeature"` from `kMyFeature`), placing the descriptive comment in
+the `.cc` file:
+
+```cpp
+// In the .h file:
+BASE_DECLARE_FEATURE(kMyFeature);
+
+// In the .cc file:
+// Enables ...
+BASE_FEATURE(kMyFeature, base::FEATURE_DISABLED_BY_DEFAULT);
+```
+
 This step would be different depending on where you want to use the flag:
 
 ### To use the Flag in `content/` and its embedders
@@ -69,6 +83,17 @@ be used.
 
 [devtools-experiments]: https://developer.chrome.com/docs/devtools/settings/experiments
 [devtools-cli-docs]: https://chromium.googlesource.com/devtools/devtools-frontend/+/HEAD/docs/contributing/settings-experiments-features.md#how-to-add-command-line-flags
+
+### To Use the Flag in Features Spanning Multiple Directories
+
+Add a `base::Feature` to the feature files in the lowest-level directory that
+encompasses the code.
+
+For example, for features used by `/pdf` and additional higher level code, the
+base::Features should be added to the following files:
+
+* [pdf/pdf_features.cc](https://cs.chromium.org/chromium/src/pdf/pdf_features.cc)
+* [pdf/pdf_features.h](https://cs.chromium.org/chromium/src/pdf/pdf_features.h)
 
 ### Examples
 

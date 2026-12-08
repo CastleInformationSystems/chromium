@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include <memory>
+#include <optional>
 
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
@@ -18,7 +19,6 @@
 #include "base/threading/thread_restrictions.h"
 #include "components/ukm/test_ukm_recorder.h"
 #include "content/browser/back_forward_cache_test_util.h"
-#include "content/browser/browsing_data/shared_storage_clear_site_data_tester.h"
 #include "content/browser/gpu/gpu_disk_cache_factory.h"
 #include "content/browser/preloading/prefetch/prefetch_document_manager.h"
 #include "content/browser/preloading/prefetch/prefetch_features.h"
@@ -428,7 +428,7 @@ class BrowsingDataRemoverImplForCacheControlNoStorePageBrowserTest
   void SetUpCommandLine(base::CommandLine* command_line) override {
     feature_list_.InitAndEnableFeatureWithParameters(
         features::kCacheControlNoStoreEnterBackForwardCache,
-        {{"level", "store-and-evict"}});
+        {{"level", "restore-unless-cookie-change"}});
     BrowsingDataRemoverImplBrowserTest::SetUpCommandLine(command_line);
   }
 
@@ -501,6 +501,66 @@ IN_PROC_BROWSER_TEST_F(
       {}, {}, {}, {}, FROM_HERE);
 }
 
+IN_PROC_BROWSER_TEST_F(
+    BrowsingDataRemoverImplForCacheControlNoStorePageBrowserTest,
+    DoesNotClearCacheControlNoStoreBackForwardCacheEntries_PartitionedCookiesOnly) {
+  if (!content::BackForwardCache::IsBackForwardCacheFeatureEnabled()) {
+    return;
+  }
+
+  GURL url_1 = ssl_server().GetURL("/echoall/nocache");
+  GURL url_2 = ssl_server().GetURL("/title1.html");
+
+  // 1) Navigate to url_1 with CCNS response, then to url_2.
+  ASSERT_TRUE(NavigateToURL(shell(), url_1));
+  ASSERT_TRUE(NavigateToURL(shell(), url_2));
+
+  // 2) Remove partitioned cookies only for the domain matching the BFCached
+  // document's origin.
+  auto filter = BrowsingDataFilterBuilder::Create(
+      BrowsingDataFilterBuilder::Mode::kDelete);
+  filter->AddRegisterableDomain(ssl_server().base_url().GetHost());
+  filter->SetPartitionedCookiesOnly(true);
+  RemoveWithFilterAndWait(BrowsingDataRemover::DATA_TYPE_COOKIES,
+                          std::move(filter));
+
+  // 3) Go back, and the page should be restored from BFCache since
+  // unpartitioned cookies were not removed.
+  ASSERT_TRUE(HistoryGoBack(shell()->web_contents()));
+  ExpectRestored(FROM_HERE);
+
+  // 4) Navigate to url_2 again, and remove partitioned cookies across all
+  // domains using a kPreserve filter.
+  ASSERT_TRUE(NavigateToURL(shell(), url_2));
+  filter = BrowsingDataFilterBuilder::Create(
+      BrowsingDataFilterBuilder::Mode::kPreserve);
+  filter->SetPartitionedCookiesOnly(true);
+  RemoveWithFilterAndWait(BrowsingDataRemover::DATA_TYPE_COOKIES,
+                          std::move(filter));
+
+  // 5) Go back, and the page should still be restored from BFCache.
+  ASSERT_TRUE(HistoryGoBack(shell()->web_contents()));
+  ExpectRestored(FROM_HERE);
+
+  // 6) Navigate to url_2 again, and remove unpartitioned cookies for the
+  // domain matching the BFCached document's origin.
+  ASSERT_TRUE(NavigateToURL(shell(), url_2));
+  filter = BrowsingDataFilterBuilder::Create(
+      BrowsingDataFilterBuilder::Mode::kDelete);
+  filter->AddRegisterableDomain(ssl_server().base_url().GetHost());
+  filter->SetPartitionedCookiesOnly(false);
+  RemoveWithFilterAndWait(BrowsingDataRemover::DATA_TYPE_COOKIES,
+                          std::move(filter));
+
+  // 7) Go back, and the page should not be restored from BFCache since
+  // unpartitioned cookies were flushed.
+  ASSERT_TRUE(HistoryGoBack(shell()->web_contents()));
+  ExpectNotRestored(
+      {BackForwardCacheMetrics::NotRestoredReason::kCookieFlushed,
+       BackForwardCacheMetrics::NotRestoredReason::kCacheControlNoStore},
+      {}, {}, {}, {}, FROM_HERE);
+}
+
 class CookiesBrowsingDataRemoverImplBrowserTest
     : public BrowsingDataRemoverImplBrowserTest {
  public:
@@ -514,8 +574,8 @@ class CookiesBrowsingDataRemoverImplBrowserTest
       const std::string& cookie_line,
       const std::optional<net::CookiePartitionKey>& cookie_partition_key) {
     auto cookie_obj = net::CanonicalCookie::CreateForTesting(
-        url, cookie_line, base::Time::Now(), /*server_time=*/std::nullopt,
-        cookie_partition_key);
+        url, cookie_line, base::Time::Now(), net::CookieSourceType::kOther,
+        /*server_time=*/std::nullopt, cookie_partition_key);
 
     base::test::TestFuture<net::CookieAccessResult> future;
     cookie_manager_->SetCanonicalCookie(*cookie_obj, url,
@@ -893,120 +953,6 @@ IN_PROC_BROWSER_TEST_F(BrowsingDataRemoverImplTrustTokenTest,
   EXPECT_FALSE(tester.HasOrigin(another_origin));
 }
 
-class BrowsingDataRemoverImplSharedStorageBrowserTest
-    : public BrowsingDataRemoverImplBrowserTest {
- public:
-  BrowsingDataRemoverImplSharedStorageBrowserTest() {
-    feature_list_.InitAndEnableFeature(network::features::kSharedStorageAPI);
-  }
-
-  StoragePartition* storage_partition() {
-    return shell()
-        ->web_contents()
-        ->GetBrowserContext()
-        ->GetDefaultStoragePartition();
-  }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_F(BrowsingDataRemoverImplSharedStorageBrowserTest,
-                       Remove) {
-  SharedStorageClearSiteDataTester tester(storage_partition());
-
-  auto origin = url::Origin::Create(GURL("https://topframe.example"));
-
-  tester.AddConsecutiveSharedStorageEntries(origin, u"key", u"value", 10);
-  EXPECT_THAT(tester.GetSharedStorageOrigins(),
-              testing::UnorderedElementsAre(origin));
-
-  // Note that u"key" concatenated with a single digit has 4 char16_t's and
-  // hence 8 bytes. Similarly, u"value" concatenated with one digit has
-  // 6 char16_t's and hence 12 bytes. A pair of these together thus has
-  // 20 bytes.
-  const int kNumBytesPerEntry = 20;
-  EXPECT_EQ(10 * kNumBytesPerEntry, tester.GetSharedStorageTotalBytes());
-
-  RemoveAndWait(BrowsingDataRemover::DATA_TYPE_SHARED_STORAGE);
-
-  EXPECT_TRUE(tester.GetSharedStorageOrigins().empty());
-  EXPECT_EQ(0, tester.GetSharedStorageTotalBytes());
-}
-
-IN_PROC_BROWSER_TEST_F(BrowsingDataRemoverImplSharedStorageBrowserTest,
-                       RemoveByDomain) {
-  SharedStorageClearSiteDataTester tester(storage_partition());
-
-  auto origin = url::Origin::Create(GURL("https://topframe.example"));
-  auto sub_origin = url::Origin::Create(GURL("https://sub.topframe.example"));
-  auto another_origin =
-      url::Origin::Create(GURL("https://another-topframe.example"));
-
-  tester.AddConsecutiveSharedStorageEntries(origin, u"key", u"value", 5);
-  tester.AddConsecutiveSharedStorageEntries(sub_origin, u"key", u"value", 10);
-  tester.AddConsecutiveSharedStorageEntries(another_origin, u"key", u"value",
-                                            1);
-  EXPECT_THAT(
-      tester.GetSharedStorageOrigins(),
-      testing::UnorderedElementsAre(origin, sub_origin, another_origin));
-
-  // Note that u"key" concatenated with a single digit has 4 char16_t's and
-  // hence 8 bytes. Similarly, u"value" concatenated with one digit has
-  // 6 char16_t's and hence 12 bytes. A pair of these together thus has
-  // 20 bytes.
-  const int kNumBytesPerEntry = 20;
-  EXPECT_EQ(16 * kNumBytesPerEntry, tester.GetSharedStorageTotalBytes());
-
-  std::unique_ptr<BrowsingDataFilterBuilder> builder(
-      BrowsingDataFilterBuilder::Create(
-          BrowsingDataFilterBuilder::Mode::kDelete));
-  builder->AddRegisterableDomain("topframe.example");
-  RemoveWithFilterAndWait(BrowsingDataRemover::DATA_TYPE_SHARED_STORAGE,
-                          std::move(builder));
-
-  EXPECT_THAT(tester.GetSharedStorageOrigins(),
-              testing::UnorderedElementsAre(another_origin));
-
-  EXPECT_EQ(1 * kNumBytesPerEntry, tester.GetSharedStorageTotalBytes());
-}
-
-IN_PROC_BROWSER_TEST_F(BrowsingDataRemoverImplSharedStorageBrowserTest,
-                       PreserveByDomain) {
-  SharedStorageClearSiteDataTester tester(storage_partition());
-
-  auto origin = url::Origin::Create(GURL("https://topframe.example"));
-  auto sub_origin = url::Origin::Create(GURL("https://sub.topframe.example"));
-  auto another_origin =
-      url::Origin::Create(GURL("https://another-topframe.example"));
-
-  tester.AddConsecutiveSharedStorageEntries(origin, u"key", u"value", 5);
-  tester.AddConsecutiveSharedStorageEntries(sub_origin, u"key", u"value", 10);
-  tester.AddConsecutiveSharedStorageEntries(another_origin, u"key", u"value",
-                                            1);
-  EXPECT_THAT(
-      tester.GetSharedStorageOrigins(),
-      testing::UnorderedElementsAre(origin, sub_origin, another_origin));
-
-  // Note that u"key" concatenated with a single digit has 4 char16_t's and
-  // hence 8 bytes. Similarly, u"value" concatenated with one digit has
-  // 6 char16_t's and hence 12 bytes. A pair of these together thus has
-  // 20 bytes.
-  const int kNumBytesPerEntry = 20;
-  EXPECT_EQ(16 * kNumBytesPerEntry, tester.GetSharedStorageTotalBytes());
-
-  // Delete all data *except* that specified by the filter.
-  std::unique_ptr<BrowsingDataFilterBuilder> builder(
-      BrowsingDataFilterBuilder::Create(
-          BrowsingDataFilterBuilder::Mode::kPreserve));
-  builder->AddRegisterableDomain("topframe.example");
-  RemoveWithFilterAndWait(BrowsingDataRemover::DATA_TYPE_SHARED_STORAGE,
-                          std::move(builder));
-
-  EXPECT_THAT(tester.GetSharedStorageOrigins(),
-              testing::UnorderedElementsAre(origin, sub_origin));
-  EXPECT_EQ(15 * kNumBytesPerEntry, tester.GetSharedStorageTotalBytes());
-}
 
 class BrowsingDataRemoverImplPrerenderingBrowserTest
     : public BrowsingDataRemoverImplBrowserTest {
@@ -1061,6 +1007,7 @@ class BrowsingDataRemoverImplPrefetchBrowserTest
         PrefetchDocumentManager::GetOrCreateForCurrentDocument(
             shell->web_contents()->GetPrimaryMainFrame());
     auto candidate = blink::mojom::SpeculationCandidate::New();
+    candidate->tags = {std::nullopt};
     candidate->url = url;
     candidate->action = blink::mojom::SpeculationAction::kPrefetch;
     candidate->eagerness = blink::mojom::SpeculationEagerness::kImmediate;

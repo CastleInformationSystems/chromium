@@ -4,29 +4,30 @@
 
 package org.chromium.chrome.browser.tab_bottom_sheet;
 
+
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.ui.modelutil.PropertyKey;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyModel.ReadableObjectPropertyKey;
-import org.chromium.ui.modelutil.PropertyModel.WritableObjectPropertyKey;
+import org.chromium.ui.modelutil.PropertyModel.WritableFloatPropertyKey;
 
-/** Properties for the "Tab Bottom Sheet" bottom sheet. */
+/** Properties for the Tab Bottom Sheet. */
 @NullMarked
 public class TabBottomSheetProperties {
+
+
     public static final ReadableObjectPropertyKey<CoBrowseViews> BOTTOM_SHEET_VIEWS =
             new ReadableObjectPropertyKey<>("bottom_sheet_views");
-    public static final WritableObjectPropertyKey<Integer> THIN_WEB_VIEW_HEIGHT =
-            new WritableObjectPropertyKey<>("thin_web_view_height");
-    public static final WritableObjectPropertyKey<Integer> WEB_UI_CONTAINER_HEIGHT =
-            new WritableObjectPropertyKey<>("web_ui_container_height");
-    public static final WritableObjectPropertyKey<Integer> THIN_WEB_VIEW_INSET_BOTTOM =
-            new WritableObjectPropertyKey<>("thin_web_view_inset_bottom");
+    public static final ReadableObjectPropertyKey<WebViewResizingHelper> WEB_VIEW_RESIZING_HELPER =
+            new ReadableObjectPropertyKey<>("web_view_resizing_helper");
+
+    public static final WritableFloatPropertyKey PEEK_STATE_ALPHA =
+            new WritableFloatPropertyKey("peek_state_alpha");
+    public static final WritableFloatPropertyKey EXPANDED_STATE_ALPHA =
+            new WritableFloatPropertyKey("expanded_state_alpha");
 
     public static final PropertyKey[] ALL_KEYS = {
-        BOTTOM_SHEET_VIEWS,
-        THIN_WEB_VIEW_HEIGHT,
-        WEB_UI_CONTAINER_HEIGHT,
-        THIN_WEB_VIEW_INSET_BOTTOM
+        BOTTOM_SHEET_VIEWS, WEB_VIEW_RESIZING_HELPER, PEEK_STATE_ALPHA, EXPANDED_STATE_ALPHA
     };
 
     /**
@@ -36,6 +37,9 @@ public class TabBottomSheetProperties {
      * @return A new {@link PropertyModel} instance.
      */
     public static PropertyModel createDefaultModel(CoBrowseViews coBrowseViews) {
-        return new PropertyModel.Builder(ALL_KEYS).with(BOTTOM_SHEET_VIEWS, coBrowseViews).build();
+        return new PropertyModel.Builder(ALL_KEYS)
+                .with(BOTTOM_SHEET_VIEWS, coBrowseViews)
+                .with(WEB_VIEW_RESIZING_HELPER, coBrowseViews.getWebViewResizingHelper())
+                .build();
     }
 }

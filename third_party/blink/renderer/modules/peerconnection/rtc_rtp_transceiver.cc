@@ -4,16 +4,38 @@
 
 #include "third_party/blink/renderer/modules/peerconnection/rtc_rtp_transceiver.h"
 
+#include <memory>
+#include <optional>
+#include <utility>
+
+#include "base/check.h"
+#include "base/notreached.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_rtp_codec_capability.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_rtp_header_extension_capability.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_rtp_transceiver_direction.h"
+#include "third_party/blink/renderer/core/execution_context/execution_context.h"
+#include "third_party/blink/renderer/modules/mediastream/media_stream.h"
 #include "third_party/blink/renderer/modules/peerconnection/rtc_error_util.h"
 #include "third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.h"
 #include "third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.h"
 #include "third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.h"
 #include "third_party/blink/renderer/platform/bindings/exception_code.h"
 #include "third_party/blink/renderer/platform/bindings/script_wrappable.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/heap/member.h"
 #include "third_party/blink/renderer/platform/heap/visitor.h"
+#include "third_party/blink/renderer/platform/peerconnection/rtc_rtp_transceiver_platform.h"
+#include "third_party/blink/renderer/platform/wtf/text/string_view.h"
+#include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
+#include "third_party/blink/renderer/platform/wtf/vector.h"
+#include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
+#include "third_party/webrtc/api/media_types.h"
+#include "third_party/webrtc/api/rtc_error.h"
+#include "third_party/webrtc/api/rtp_header_extension_id.h"
+#include "third_party/webrtc/api/rtp_parameters.h"
+#include "third_party/webrtc/api/rtp_transceiver_direction.h"
+#include "third_party/webrtc/api/rtp_transceiver_interface.h"
 
 namespace blink {
 
@@ -265,17 +287,17 @@ void RTCRtpTransceiver::setCodecPreferences(
           DOMExceptionCode::kInvalidModificationError, "Invalid codec");
       return;
     }
-    auto type = codec->mimeType().Left(slash_position);
-    if (type == "video") {
+    auto type = codec->mimeType().subview(0, slash_position);
+    if (EqualIgnoringAsciiCase(type, "video")) {
       webrtc_codec.kind = webrtc::MediaType::VIDEO;
-    } else if (type == "audio") {
+    } else if (EqualIgnoringAsciiCase(type, "audio")) {
       webrtc_codec.kind = webrtc::MediaType::AUDIO;
     } else {
       exception_state.ThrowDOMException(
           DOMExceptionCode::kInvalidModificationError, "Invalid codec");
       return;
     }
-    webrtc_codec.name = codec->mimeType().Substring(slash_position + 1).Ascii();
+    webrtc_codec.name = codec->mimeType().substr(slash_position + 1).Ascii();
     webrtc_codec.clock_rate = codec->clockRate();
     if (codec->hasChannels()) {
       webrtc_codec.num_channels = codec->channels();
@@ -294,8 +316,8 @@ void RTCRtpTransceiver::setCodecPreferences(
                 DOMExceptionCode::kInvalidModificationError, "Invalid codec");
             return;
           }
-          auto parameter_name = parameter.Left(equal_position);
-          auto parameter_value = parameter.Substring(equal_position + 1);
+          auto parameter_name = parameter.substr(0, equal_position);
+          auto parameter_value = parameter.substr(equal_position + 1);
           webrtc_codec.parameters.emplace(parameter_name.Ascii(),
                                           parameter_value.Ascii());
         }
@@ -315,7 +337,6 @@ void RTCRtpTransceiver::setHeaderExtensionsToNegotiate(
   Vector<webrtc::RtpHeaderExtensionCapability> webrtc_hdr_exts;
   auto webrtc_offered_exts =
       platform_transceiver_->GetHeaderExtensionsToNegotiate();
-  int id = 1;
   for (const auto& hdr_ext : extensions) {
     // Handle invalid requests for mandatory extensions as per
     // https://w3c.github.io/webrtc-extensions/#rtcrtptransceiver-interface
@@ -332,9 +353,9 @@ void RTCRtpTransceiver::setHeaderExtensionsToNegotiate(
       exception_state.ThrowTypeError("Invalid RTCRtpTransceiverDirection.");
       return;
     }
-    const int id_to_store = direction ? id++ : 0;
-    webrtc_hdr_exts.emplace_back(hdr_ext->uri().Ascii(), id_to_store,
-                                 *direction);
+    // The preferred ID doesn't matter, so just pass in 1 all the time.
+    webrtc_hdr_exts.emplace_back(hdr_ext->uri().Ascii(),
+                                 webrtc::RtpHeaderExtensionId(1), *direction);
   }
   webrtc::RTCError status =
       platform_transceiver_->SetHeaderExtensionsToNegotiate(
@@ -358,7 +379,7 @@ RTCRtpTransceiver::getHeaderExtensionsToNegotiate() const {
   for (const auto& webrtc_ext : webrtc_exts) {
     auto* ext = MakeGarbageCollected<RTCRtpHeaderExtensionCapability>();
     ext->setDirection(TransceiverDirectionToEnum(webrtc_ext.direction));
-    ext->setUri(webrtc_ext.uri.c_str());
+    ext->setUri(String(webrtc_ext.uri));
     exts.push_back(ext);
   }
   return exts;
@@ -371,7 +392,7 @@ RTCRtpTransceiver::getNegotiatedHeaderExtensions() const {
   for (const auto& webrtc_ext : webrtc_exts) {
     auto* ext = MakeGarbageCollected<RTCRtpHeaderExtensionCapability>();
     ext->setDirection(TransceiverDirectionToEnum(webrtc_ext.direction));
-    ext->setUri(webrtc_ext.uri.c_str());
+    ext->setUri(String(webrtc_ext.uri));
     exts.push_back(ext);
   }
   return exts;

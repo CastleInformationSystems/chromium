@@ -11,6 +11,7 @@
 #include "base/containers/flat_set.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "build/build_config.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "content/browser/renderer_host/input/mouse_wheel_phase_handler.h"
@@ -20,6 +21,7 @@
 #include "ui/aura/scoped_keyboard_hook.h"
 #include "ui/events/event_handler.h"
 #include "ui/events/gestures/motion_event_aura.h"
+#include "ui/gfx/geometry/point.h"
 #include "ui/latency/latency_info.h"
 
 namespace aura {
@@ -122,6 +124,8 @@ class CONTENT_EXPORT RenderWidgetHostViewEventHandler
   // Begin tracking a host window, such as when RenderWidgetHostViewBase is
   // fullscreen.
   void TrackHost(aura::Window* reference_window);
+
+  void ResetHost();
 
   MouseWheelPhaseHandler& mouse_wheel_phase_handler() {
     return mouse_wheel_phase_handler_;
@@ -272,16 +276,16 @@ class CONTENT_EXPORT RenderWidgetHostViewEventHandler
   // locked.
   bool mouse_locked_ = false;
 
+  // Screen-DIP position captured before emulated pointer lock moves the cursor.
+  // Unset when native pointer lock or the legacy restoration path is used.
+  std::optional<gfx::Point> pointer_lock_restore_position_;
+
   // Use to track whether pointer lock is in the unadjusted movement mode and
   // mousemoves are using unadjusted movement value (without mouse
   // accelerations) from OS, i.e. WM_INPUT on Windows. Deactivates raw input
   // mode when destroyed.
   std::unique_ptr<aura::ScopedEnableUnadjustedMouseEvents>
       mouse_locked_unadjusted_movement_;
-
-  // Whether pinch-to-zoom should be enabled and pinch events forwarded to the
-  // renderer.
-  const bool pinch_zoom_enabled_;
 
   // This flag when set ensures that we send over a notification to blink that
   // the current view has focus.
@@ -310,7 +314,7 @@ class CONTENT_EXPORT RenderWidgetHostViewEventHandler
   ui::MotionEventAura pointer_state_;
 
   // The following are not owned. They should outlive |this|
-  const raw_ptr<RenderWidgetHostImpl> host_;
+  raw_ptr<RenderWidgetHostImpl> host_;
   // Should create |this| and own it.
   const raw_ptr<RenderWidgetHostViewBase> host_view_;
   // Optional, used to redirect events to a popup and associated handler.
@@ -322,6 +326,9 @@ class CONTENT_EXPORT RenderWidgetHostViewEventHandler
 
   // Used to identify pointing device that can fire fling events.
   base::flat_set<int> fling_capable_device_ids_;
+
+  base::WeakPtrFactory<RenderWidgetHostViewEventHandler> weak_ptr_factory_{
+      this};
 };
 
 }  // namespace content

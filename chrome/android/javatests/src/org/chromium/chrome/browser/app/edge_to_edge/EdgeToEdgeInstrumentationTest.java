@@ -33,6 +33,7 @@ import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.DoNotBatch;
 import org.chromium.base.test.util.Feature;
+import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.MinAndroidSdkLevel;
@@ -41,7 +42,8 @@ import org.chromium.base.test.util.UserActionTester;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.compositor.layouts.Layout.Orientation;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
+import org.chromium.chrome.browser.ntp_customization.NtpCustomizationConfigManager;
+import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils.NtpBackgroundType;
 import org.chromium.chrome.browser.tasks.tab_management.TabUiTestHelper;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeControllerImpl;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeUtils;
@@ -64,9 +66,6 @@ import java.io.IOException;
 
 @RunWith(ChromeJUnit4ClassRunner.class)
 @DoNotBatch(reason = "Testing startup behavior")
-@CommandLineFlags.Add({
-    ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE,
-})
 @Restriction({DeviceFormFactor.PHONE, DeviceRestriction.RESTRICTION_TYPE_NON_AUTO})
 @MinAndroidSdkLevel(Build.VERSION_CODES.R)
 @EnableFeatures(ChromeFeatureList.DRAW_CUTOUT_EDGE_TO_EDGE)
@@ -80,7 +79,7 @@ public class EdgeToEdgeInstrumentationTest {
             new RenderTestRule.Builder()
                     .setBugComponent(Component.UI_BROWSER_MOBILE_EDGE_TO_EDGE)
                     .setCorpus(Corpus.ANDROID_RENDER_TESTS_PUBLIC)
-                    .setRevision(0)
+                    .setRevision(1)
                     .build();
 
     private static final String TEST_AUTO_PAGE =
@@ -125,10 +124,11 @@ public class EdgeToEdgeInstrumentationTest {
 
     @After
     public void tearDown() {
-        if (mActivity.getResources().getConfiguration().orientation
-                != Configuration.ORIENTATION_PORTRAIT) {
-            rotate(Configuration.ORIENTATION_PORTRAIT);
-        }
+        ActivityTestUtils.clearActivityOrientation(mActivity);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    NtpCustomizationConfigManager.getInstance().resetForTesting();
+                });
     }
 
     /** Puts the screen ToEdge by loading a page that has the appropriate HTML. */
@@ -306,6 +306,7 @@ public class EdgeToEdgeInstrumentationTest {
 
     @Test
     @MediumTest
+    @DisableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
     public void testNavigationBarColor() {
         optOutOfToEdge();
 
@@ -357,8 +358,33 @@ public class EdgeToEdgeInstrumentationTest {
     @Test
     @MediumTest
     @Feature({"RenderTest"})
+    @DisableFeatures(ChromeFeatureList.HOME_BUTTON_REMOVAL)
     @CommandLineFlags.Add(UiSwitches.ENABLE_EDGE_TO_EDGE_DEBUG_LAYERS)
     public void testPadWithEdgeToEdgeLayout() throws IOException {
+        testPadWithEdgeToEdgeLayoutImpl("e2e-everywhere-no-bottom-padding_v1");
+    }
+
+    @Test
+    @MediumTest
+    @Feature({"RenderTest"})
+    @DisableFeatures({ChromeFeatureList.ANDROID_BOTTOM_BAR})
+    @CommandLineFlags.Add(UiSwitches.ENABLE_EDGE_TO_EDGE_DEBUG_LAYERS)
+    public void testPadWithEdgeToEdgeLayout_NoBottomBar() throws IOException {
+        testPadWithEdgeToEdgeLayoutImpl("e2e-everywhere-no-bottom-padding-no-bottom-bar");
+    }
+
+    @Test
+    @MediumTest
+    @Feature({"RenderTest"})
+    @EnableFeatures({ChromeFeatureList.HOME_BUTTON_REMOVAL + ":keep_home_button_on_ntp/true"})
+    @DisableFeatures({ChromeFeatureList.ANDROID_BOTTOM_BAR})
+    @CommandLineFlags.Add(UiSwitches.ENABLE_EDGE_TO_EDGE_DEBUG_LAYERS)
+    public void testPadWithEdgeToEdgeLayout_withHomeButtonRemovalKeepOnNtp() throws IOException {
+        testPadWithEdgeToEdgeLayoutImpl(
+                "e2e-everywhere-no-bottom-padding-with-home-button-removal_v1");
+    }
+
+    private void testPadWithEdgeToEdgeLayoutImpl(String goldenId) throws IOException {
         goToEdge();
         assertDrawingToEdge();
 
@@ -371,8 +397,7 @@ public class EdgeToEdgeInstrumentationTest {
 
         // Padding is verified by the debug layer for e2e layout in render golden's result.
         // Expect to see a magenta color block on top of the toolbar.
-        renderTestRule.render(
-                mActivity.findViewById(android.R.id.content), "e2e-everywhere-no-bottom-padding");
+        renderTestRule.render(mActivity.findViewById(android.R.id.content), goldenId);
     }
 
     private void assertOptedIntoEdgeToEdge() {
@@ -402,5 +427,40 @@ public class EdgeToEdgeInstrumentationTest {
                                         .getEdgeToEdgeManager()
                                         .getEdgeToEdgeSystemBarColorHelper()
                                         .getNavigationBarColor());
+    }
+
+    /**
+     * Verifies that when NEW_TAB_PAGE_CUSTOMIZATION_V2 and EDGE_TO_EDGE_TOP_INSET are enabled,
+     * navigating from an NTP with a customized background theme (where top edge-to-edge is active)
+     * to a standard web page properly transitions isDrawingToTopEdge to false without displacing
+     * browser controls.
+     */
+    @Test
+    @MediumTest
+    @EnableFeatures(ChromeFeatureList.EDGE_TO_EDGE_TOP_INSET)
+    public void testTopEdgeToEdge_restoresAfterNtpNavigation() {
+        try {
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        NtpCustomizationConfigManager.getInstance()
+                                .setBackgroundTypeForTesting(NtpBackgroundType.CHROME_COLOR);
+                    });
+            mActivityTestRule.loadUrl("chrome-native://newtab/");
+            CriteriaHelper.pollUiThread(
+                    () -> {
+                        Criteria.checkThat(mEdgeToEdgeController.isDrawingToTopEdge(), is(true));
+                    });
+
+            mActivityTestRule.loadUrl(mTestServer.getURL(TEST_AUTO_PAGE));
+            CriteriaHelper.pollUiThread(
+                    () -> {
+                        Criteria.checkThat(mEdgeToEdgeController.isDrawingToTopEdge(), is(false));
+                    });
+        } finally {
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        NtpCustomizationConfigManager.getInstance().resetForTesting();
+                    });
+        }
     }
 }

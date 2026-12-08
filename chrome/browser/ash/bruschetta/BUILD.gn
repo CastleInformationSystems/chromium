@@ -2,8 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/config/chromeos/ui_mode.gni")
-
 assert(is_chromeos)
 
 static_library("bruschetta") {
@@ -38,7 +36,6 @@ static_library("bruschetta") {
 
   public_deps = [
     "//base",
-    "//chrome/browser:browser_public_dependencies",
     "//chrome/browser/profiles:profile",
     "//chromeos/ash/components/dbus/attestation:attestation_proto",
     "//chromeos/ash/components/dbus/concierge",
@@ -47,6 +44,7 @@ static_library("bruschetta") {
     "//components/keyed_service/core",
     "//components/policy/core/browser",
     "//components/prefs",
+    "//dbus",
     "//mojo/public/cpp/bindings",
     "//net",
     "//services/network/public/cpp",
@@ -57,12 +55,13 @@ static_library("bruschetta") {
 
   deps = [
     "//ash/constants",
-    "//chrome/app:generated_resources",
+    "//ash/strings",
     "//chrome/browser/ash/app_list",
     "//chrome/browser/ash/crostini",
     "//chrome/browser/ash/guest_os/public",
     "//chrome/browser/ash/profiles",
     "//chrome/browser/extensions/api/terminal:startup_status",
+    "//chrome/browser/net",
     "//chrome/browser/profiles",
     "//chromeos/ash/components/dbus/attestation",
     "//chromeos/ash/components/dbus/dlcservice",
@@ -113,8 +112,8 @@ source_set("browser_tests") {
     "//chrome/browser",
     "//chrome/browser:browser_process",
     "//chrome/browser/content_settings:content_settings_factory",
+    "//chrome/browser/net",
     "//chrome/browser/profiles:profile",
-    "//chrome/browser/ui",
     "//chrome/test:test_support_ui",
     "//content/test:test_support",
     "//net",
@@ -142,13 +141,13 @@ source_set("unit_tests") {
     "//ash/constants",
     "//base",
     "//base/test:test_support",
-    "//chrome/app:generated_resources",
     "//chrome/browser/ash/guest_os",
     "//chrome/browser/ash/guest_os:test_support",
     "//chrome/browser/ash/guest_os/public",
     "//chrome/browser/extensions/api/terminal:startup_status",
     "//chrome/browser/profiles",
     "//chrome/test:test_support",
+    "//chrome/test/base:testing_browser_process",
     "//chromeos/ash/components/dbus/attestation",
     "//chromeos/ash/components/dbus/concierge",
     "//chromeos/ash/components/dbus/concierge:concierge_proto_lib",

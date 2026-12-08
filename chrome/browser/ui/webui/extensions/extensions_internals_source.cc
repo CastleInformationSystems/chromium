@@ -4,7 +4,7 @@
 
 #include "chrome/browser/ui/webui/extensions/extensions_internals_source.h"
 
-#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -13,7 +13,10 @@
 #include "base/json/json_writer.h"
 #include "base/logging.h"
 #include "base/memory/ref_counted_memory.h"
+#include "base/notreached.h"
 #include "base/numerics/safe_conversions.h"
+#include "base/strings/escape.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/values.h"
 #include "chrome/browser/profiles/profile.h"
@@ -37,27 +40,27 @@ namespace {
 
 const char* TypeToString(extensions::Manifest::Type type) {
   switch (type) {
-    case extensions::Manifest::TYPE_UNKNOWN:
+    case extensions::Manifest::Type::kUnknown:
       return "TYPE_UNKNOWN";
-    case extensions::Manifest::TYPE_EXTENSION:
+    case extensions::Manifest::Type::kExtension:
       return "TYPE_EXTENSION";
-    case extensions::Manifest::TYPE_THEME:
+    case extensions::Manifest::Type::kTheme:
       return "TYPE_THEME";
-    case extensions::Manifest::TYPE_USER_SCRIPT:
+    case extensions::Manifest::Type::kUserScript:
       return "TYPE_USER_SCRIPT";
-    case extensions::Manifest::TYPE_HOSTED_APP:
+    case extensions::Manifest::Type::kHostedApp:
       return "TYPE_HOSTED_APP";
-    case extensions::Manifest::TYPE_LEGACY_PACKAGED_APP:
+    case extensions::Manifest::Type::kLegacyPackagedApp:
       return "TYPE_LEGACY_PACKAGED_APP";
-    case extensions::Manifest::TYPE_PLATFORM_APP:
+    case extensions::Manifest::Type::kPlatformApp:
       return "TYPE_PLATFORM_APP";
-    case extensions::Manifest::TYPE_SHARED_MODULE:
+    case extensions::Manifest::Type::kSharedModule:
       return "TYPE_SHARED_MODULE";
-    case extensions::Manifest::TYPE_LOGIN_SCREEN_EXTENSION:
+    case extensions::Manifest::Type::kLoginScreenExtension:
       return "TYPE_LOGIN_SCREEN_EXTENSION";
-    case extensions::Manifest::TYPE_CHROMEOS_SYSTEM_EXTENSION:
+    case extensions::Manifest::Type::kChromeOSSystemExtension:
       return "TYPE_CHROMEOS_SYSTEM_EXTENSION";
-    case extensions::Manifest::NUM_LOAD_TYPES:
+    case extensions::Manifest::Type::kNumLoadTypes:
       break;
   }
   NOTREACHED();
@@ -138,12 +141,6 @@ base::ListValue CreationFlagsToList(int creation_flags) {
   if (creation_flags & extensions::Extension::WAS_INSTALLED_BY_DEFAULT) {
     flags_value.Append("WAS_INSTALLED_BY_DEFAULT");
   }
-  if (creation_flags & extensions::Extension::REQUIRE_PERMISSIONS_CONSENT) {
-    flags_value.Append("REQUIRE_PERMISSIONS_CONSENT");
-  }
-  if (creation_flags & extensions::Extension::IS_EPHEMERAL) {
-    flags_value.Append("IS_EPHEMERAL");
-  }
   if (creation_flags & extensions::Extension::WAS_INSTALLED_BY_OEM) {
     flags_value.Append("WAS_INSTALLED_BY_OEM");
   }
@@ -158,7 +155,7 @@ base::ListValue CreationFlagsToList(int creation_flags) {
 
 base::ListValue DisableReasonsToList(
     const extensions::DisableReasonSet& disable_reasons) {
-  static_assert(extensions::disable_reason::DISABLE_REASON_LAST == 1 << 27,
+  static_assert(extensions::disable_reason::DISABLE_REASON_LAST == (1LL << 28),
                 "Please add your new disable reason here.");
 
   base::ListValue disable_reasons_value;
@@ -243,6 +240,10 @@ base::ListValue DisableReasonsToList(
   if (disable_reasons.contains(
           extensions::disable_reason::DISABLE_BLOCKED_BY_CLOUD_POLICY_CHECK)) {
     disable_reasons_value.Append("DISABLE_BLOCKED_BY_CLOUD_POLICY_CHECK");
+  }
+  if (disable_reasons.contains(
+          extensions::disable_reason::DISABLE_BY_ANOTHER_EXTENSION)) {
+    disable_reasons_value.Append("DISABLE_BY_ANOTHER_EXTENSION");
   }
   if (disable_reasons.contains(extensions::disable_reason::DISABLE_UNKNOWN)) {
     disable_reasons_value.Append("DISABLE_UNKNOWN");
@@ -483,20 +484,32 @@ base::DictValue FormatServiceWorkerKeepaliveData(
   return keepalive_data;
 }
 
-// Formats API and Manifest permissions, which can have details that we add as a
-// dictionary rather than just the string name
-template <typename T>
-base::ListValue FormatDetailedPermissionSet(const T& permissions) {
+// Formats API permissions. Permissions with details are added as a
+// {name: details} dictionary rather than just the string name.
+base::ListValue FormatDetailedAPIPermissionSet(
+    const extensions::APIPermissionSet& permissions) {
   base::ListValue value_list;
-  for (const auto& permission : permissions) {
-    if (auto detail = permission->ToValue()) {
+  for (const auto* permission : permissions) {
+    if (std::optional<base::Value> detail = permission->ToValue()) {
       base::DictValue tmp;
-      tmp.Set(permission->name(),
-              base::Value::FromUniquePtrValue(std::move(detail)));
+      tmp.Set(permission->name(), *std::move(detail));
       value_list.Append(std::move(tmp));
     } else {
       value_list.Append(permission->name());
     }
+  }
+  return value_list;
+}
+
+// Formats manifest permissions, which always have details, as
+// {name: details} dictionaries.
+base::ListValue FormatDetailedManifestPermissionSet(
+    const extensions::ManifestPermissionSet& permissions) {
+  base::ListValue value_list;
+  for (const auto* permission : permissions) {
+    base::DictValue tmp;
+    tmp.Set(permission->name(), permission->ToValue());
+    value_list.Append(std::move(tmp));
   }
   return value_list;
 }
@@ -510,9 +523,10 @@ base::DictValue FormatPermissionSet(
   value.Set(kPermissionsScriptableHostsKey,
             permission_set.scriptable_hosts().ToValue());
   value.Set(kPermissionsManifestKey,
-            FormatDetailedPermissionSet(permission_set.manifest_permissions()));
+            FormatDetailedManifestPermissionSet(
+                permission_set.manifest_permissions()));
   value.Set(kPermissionsApiKey,
-            FormatDetailedPermissionSet(permission_set.apis()));
+            FormatDetailedAPIPermissionSet(permission_set.apis()));
 
   return value;
 }
@@ -594,6 +608,22 @@ void AddEventListenerData(extensions::EventRouter* event_router,
   }
 }
 
+constexpr std::string_view kHtmlPath = "/";
+constexpr std::string_view kJsonPath = "/extensions.json";
+
+constexpr std::string_view kHtmlPrefix = R"html(<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Extensions Internals</title>
+</head>
+<body>
+  <pre id="json">)html";
+
+constexpr std::string_view kHtmlSuffix = R"html(</pre>
+</body>
+</html>)html";
+
 }  // namespace
 
 ExtensionsInternalsSource::ExtensionsInternalsSource(Profile* profile)
@@ -606,20 +636,37 @@ std::string ExtensionsInternalsSource::GetSource() {
 }
 
 std::string ExtensionsInternalsSource::GetMimeType(const GURL& url) {
-  return "text/plain";
+  if (url.path() == kJsonPath) {
+    return "application/json";
+  }
+  return "text/html";
 }
 
 void ExtensionsInternalsSource::StartDataRequest(
     const GURL& url,
     const content::WebContents::Getter& wc_getter,
     content::URLDataSource::GotDataCallback callback) {
-  std::string json = WriteToString();
+  std::string_view path = url.path();
+  std::string data;
+  if (path == kJsonPath) {
+    data = WriteToString();
+  } else if (path == kHtmlPath) {
+    data = GetHtml();
+  } else {
+    std::move(callback).Run(nullptr);
+    return;
+  }
   std::move(callback).Run(
-      base::MakeRefCounted<base::RefCountedString>(std::move(json)));
+      base::MakeRefCounted<base::RefCountedString>(std::move(data)));
+}
+
+std::string ExtensionsInternalsSource::GetHtml() const {
+  std::string json_escaped = base::EscapeForHTML(WriteToString());
+  return base::StrCat({kHtmlPrefix, json_escaped, kHtmlSuffix});
 }
 
 std::string ExtensionsInternalsSource::WriteToString() const {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   using ExtensionStatusMap =
       std::map<extensions::ExtensionRegistry::IncludeFlag,
                extensions::ExtensionSet>;

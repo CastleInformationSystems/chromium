@@ -13,13 +13,17 @@ import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
+import org.chromium.chrome.browser.download.DownloadUtils;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
+import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 import org.chromium.chrome.browser.offlinepages.OfflinePageBridge;
+import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.suggestions.tile.TileUtils;
 import org.chromium.chrome.browser.ui.native_page.TouchEnabledDelegate;
 import org.chromium.components.browser_ui.widget.BrowserUiListMenuUtils;
 import org.chromium.components.browser_ui.widget.ListItemBuilder;
 import org.chromium.ui.accessibility.AccessibilityState;
+import org.chromium.ui.base.Clipboard;
 import org.chromium.ui.listmenu.ListMenu;
 import org.chromium.ui.listmenu.ListMenuDelegate;
 import org.chromium.ui.listmenu.ListMenuHost;
@@ -27,6 +31,7 @@ import org.chromium.ui.listmenu.ListMenuItemProperties;
 import org.chromium.ui.modelutil.MVCListAdapter;
 import org.chromium.ui.mojom.WindowOpenDisposition;
 import org.chromium.ui.widget.RectProvider;
+import org.chromium.ui.widget.Toast;
 import org.chromium.ui.widget.ViewRectProvider;
 import org.chromium.url.GURL;
 
@@ -48,6 +53,7 @@ public class ContextMenuManager {
         ContextMenuItemId.OPEN_IN_NEW_TAB_IN_GROUP,
         ContextMenuItemId.OPEN_IN_INCOGNITO_TAB,
         ContextMenuItemId.OPEN_IN_INCOGNITO_WINDOW,
+        ContextMenuItemId.OPEN_IN_NEW_WINDOW,
         ContextMenuItemId.OPEN_IN_OTHER_WINDOW,
         ContextMenuItemId.OPEN_ALL,
         ContextMenuItemId.SAVE_FOR_OFFLINE,
@@ -60,6 +66,7 @@ public class ContextMenuManager {
         ContextMenuItemId.MOVE_UP,
         ContextMenuItemId.MOVE_DOWN,
         ContextMenuItemId.HIDE_ALL,
+        ContextMenuItemId.COPY_LINK_ADDRESS,
     })
     @Retention(RetentionPolicy.SOURCE)
     public @interface ContextMenuItemId {
@@ -71,20 +78,22 @@ public class ContextMenuManager {
         int OPEN_IN_NEW_TAB_IN_GROUP = 2;
         int OPEN_IN_INCOGNITO_TAB = 3;
         int OPEN_IN_INCOGNITO_WINDOW = 4;
-        int OPEN_IN_OTHER_WINDOW = 5;
-        int OPEN_ALL = 6;
-        int SAVE_FOR_OFFLINE = 7;
-        int ADD_TO_MY_APPS = 8;
-        int REMOVE = 9;
-        int REMOVE_ALL = 10;
-        int PIN_THIS_SHORTCUT = 11;
-        int EDIT_SHORTCUT = 12;
-        int UNPIN = 13;
-        int MOVE_UP = 14;
-        int MOVE_DOWN = 15;
-        int HIDE_ALL = 16;
+        int OPEN_IN_NEW_WINDOW = 5;
+        int OPEN_IN_OTHER_WINDOW = 6;
+        int OPEN_ALL = 7;
+        int SAVE_FOR_OFFLINE = 8;
+        int ADD_TO_MY_APPS = 9;
+        int REMOVE = 10;
+        int REMOVE_ALL = 11;
+        int PIN_THIS_SHORTCUT = 12;
+        int EDIT_SHORTCUT = 13;
+        int UNPIN = 14;
+        int MOVE_UP = 15;
+        int MOVE_DOWN = 16;
+        int HIDE_ALL = 17;
+        int COPY_LINK_ADDRESS = 18;
 
-        int NUM_ENTRIES = 17;
+        int NUM_ENTRIES = 19;
     }
 
     private final NativePageNavigationDelegate mNavigationDelegate;
@@ -129,8 +138,8 @@ public class ContextMenuManager {
         void moveItemDown();
 
         /**
-         * @return the URL of the current item for saving offline, or null if the item can't be
-         *     saved offline.
+         * @return the URL of the current item for saving offline or copying the link address, or
+         *     null if the item has no URL or can't be saved offline.
          */
         @Nullable GURL getUrl();
 
@@ -141,12 +150,12 @@ public class ContextMenuManager {
         @Nullable String getContextMenuTitle();
 
         /**
-         * @returns Whether the given menu item is supported.
+         * @return Whether the given menu item is supported.
          */
         boolean isItemSupported(@ContextMenuItemId int menuItemId);
 
         /**
-         * @returns Whether there exists enough space for pinned shortcut addition.
+         * @return Whether there exists enough space for pinned shortcut addition.
          */
         boolean hasSpaceForPinnedShortcut();
 
@@ -252,7 +261,15 @@ public class ContextMenuManager {
             if (!shouldShowItem(itemId, delegate)) continue;
 
             int titleId = getResourceIdForMenuItem(itemId);
-            menuModel.add(new ListItemBuilder().withTitleRes(titleId).withMenuId(itemId).build());
+            ListItemBuilder builder =
+                    new ListItemBuilder().withTitleRes(titleId).withMenuId(itemId);
+            if (itemId == ContextMenuItemId.SAVE_FOR_OFFLINE
+                    && ProfileManager.isInitialized()
+                    && DownloadUtils.isDownloadRestrictedByPolicy(
+                            ProfileManager.getLastUsedRegularProfile())) {
+                builder.withEnabled(false);
+            }
+            menuModel.add(builder.build());
         }
 
         if (menuModel.isEmpty()) {
@@ -267,12 +284,19 @@ public class ContextMenuManager {
                 BrowserUiListMenuUtils.getBasicListMenu(
                         mAnchorView.getContext(),
                         menuModel,
-                        (model, view) ->
+                        (model, _) ->
                                 handleMenuItemClick(
                                         model.get(ListMenuItemProperties.MENU_ITEM_ID), delegate));
         mListContextMenu = new ListMenuHost(mAnchorView, null);
         mListContextMenu.setMenuMaxWidth(
                 mAnchorView.getResources().getDimensionPixelSize(R.dimen.menu_width));
+        // Ensure that the context menu does not occupy the entire screen and leaves space to click
+        // outside to dismiss the menu.
+        mListContextMenu.setMenuMaxHeight(
+                mAnchorView.getRootView().getHeight()
+                        - mAnchorView
+                                .getResources()
+                                .getDimensionPixelSize(R.dimen.min_touch_target_size));
         mListContextMenu.tryToFitLargestItem(true);
         mListContextMenu.setDelegate(
                 new ListMenuDelegate() {
@@ -349,11 +373,13 @@ public class ContextMenuManager {
             case ContextMenuItemId.OPEN_IN_INCOGNITO_TAB:
                 return mNavigationDelegate.isOpenInIncognitoEnabled()
                         && !IncognitoUtils.shouldOpenIncognitoAsWindow();
+            case ContextMenuItemId.OPEN_IN_NEW_WINDOW:
+                return MultiWindowUtils.isLinkNavigationToNewWindowSupported();
             case ContextMenuItemId.OPEN_IN_INCOGNITO_WINDOW:
                 return mNavigationDelegate.isOpenInIncognitoEnabled()
-                        && IncognitoUtils.shouldOpenIncognitoAsWindow();
+                        && MultiWindowUtils.isLinkNavigationToIncognitoWindowSupported();
             case ContextMenuItemId.OPEN_IN_OTHER_WINDOW:
-                return mNavigationDelegate.isOpenInAnotherWindowEnabled();
+                return mNavigationDelegate.isOpenInOtherWindowEnabled();
             case ContextMenuItemId.OPEN_ALL:
                 return true;
             case ContextMenuItemId.SAVE_FOR_OFFLINE:
@@ -380,6 +406,8 @@ public class ContextMenuManager {
                 return false;
             case ContextMenuItemId.HIDE_ALL:
                 return true;
+            case ContextMenuItemId.COPY_LINK_ADDRESS:
+                return !GURL.isEmptyOrInvalid(delegate.getUrl());
             default:
                 assert false;
                 return false;
@@ -399,6 +427,8 @@ public class ContextMenuManager {
                 return R.string.contextmenu_open_in_incognito_tab;
             case ContextMenuItemId.OPEN_IN_INCOGNITO_WINDOW:
                 return R.string.contextmenu_open_in_incognito_window;
+            case ContextMenuItemId.OPEN_IN_NEW_WINDOW:
+                return R.string.contextmenu_open_in_new_window;
             case ContextMenuItemId.OPEN_IN_OTHER_WINDOW:
                 return R.string.contextmenu_open_in_other_window;
             case ContextMenuItemId.OPEN_ALL:
@@ -421,6 +451,8 @@ public class ContextMenuManager {
                 return R.string.menu_item_move_down;
             case ContextMenuItemId.HIDE_ALL:
                 return R.string.recent_tabs_hide_menu_option;
+            case ContextMenuItemId.COPY_LINK_ADDRESS:
+                return R.string.contextmenu_copy_link_address;
         }
         assert false;
         return 0;
@@ -452,9 +484,11 @@ public class ContextMenuManager {
                 RecordUserAction.record(
                         mUserActionPrefix + ".ContextMenu.OpenItemInIncognitoWindow");
                 return true;
+            case ContextMenuItemId.OPEN_IN_NEW_WINDOW:
+                delegate.openItem(WindowOpenDisposition.NEW_WINDOW);
+                RecordUserAction.record(mUserActionPrefix + ".ContextMenu.OpenItemInNewWindow");
+                return true;
             case ContextMenuItemId.OPEN_IN_OTHER_WINDOW:
-                // TODO(crbug.com/450631766): Update WindowOpenDisposition to handle
-                // OPEN_IN_OTHER_WINDOW
                 delegate.openItem(WindowOpenDisposition.NEW_WINDOW);
                 RecordUserAction.record(mUserActionPrefix + ".ContextMenu.OpenItemInOtherWindow");
                 return true;
@@ -463,7 +497,19 @@ public class ContextMenuManager {
                 RecordUserAction.record(mUserActionPrefix + ".ContextMenu.OpenAllItems");
                 return true;
             case ContextMenuItemId.SAVE_FOR_OFFLINE:
-                delegate.openItem(WindowOpenDisposition.SAVE_TO_DISK);
+                if (ProfileManager.isInitialized()
+                        && DownloadUtils.isDownloadRestrictedByPolicy(
+                                ProfileManager.getLastUsedRegularProfile())) {
+                    if (mAnchorView != null) {
+                        Toast.makeText(
+                                        mAnchorView.getContext(),
+                                        R.string.download_message_single_download_blocked,
+                                        Toast.LENGTH_SHORT)
+                                .show();
+                    }
+                } else {
+                    delegate.openItem(WindowOpenDisposition.SAVE_TO_DISK);
+                }
                 RecordUserAction.record(mUserActionPrefix + ".ContextMenu.DownloadItem");
                 return true;
             case ContextMenuItemId.REMOVE:
@@ -497,6 +543,13 @@ public class ContextMenuManager {
             case ContextMenuItemId.HIDE_ALL:
                 delegate.hideAllItems();
                 RecordUserAction.record(mUserActionPrefix + ".ContextMenu.HideAllItems");
+                return true;
+            case ContextMenuItemId.COPY_LINK_ADDRESS:
+                GURL url = delegate.getUrl();
+                if (!GURL.isEmptyOrInvalid(url)) {
+                    Clipboard.getInstance().copyUrlToClipboard(url);
+                }
+                RecordUserAction.record(mUserActionPrefix + ".ContextMenu.CopyLinkAddress");
                 return true;
             default:
                 return false;

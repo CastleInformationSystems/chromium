@@ -8,12 +8,14 @@
 
 #import "base/ios/block_types.h"
 #import "base/memory/raw_ptr.h"
+#import "base/memory/scoped_refptr.h"
 #import "base/test/ios/wait_util.h"
 #import "base/test/metrics/histogram_tester.h"
 #import "base/test/scoped_command_line.h"
 #import "base/test/scoped_feature_list.h"
 #import "base/test/test_timeouts.h"
 #import "base/threading/thread_restrictions.h"
+#import "base/values.h"
 #import "components/bookmarks/browser/bookmark_model.h"
 #import "components/bookmarks/test/test_bookmark_client.h"
 #import "components/commerce/core/commerce_feature_list.h"
@@ -22,15 +24,18 @@
 #import "components/feature_engagement/test/mock_tracker.h"
 #import "components/history/core/browser/history_service.h"
 #import "components/image_fetcher/core/image_data_fetcher.h"
-#import "components/keyed_service/core/service_access_type.h"
 #import "components/ntp_tiles/icon_cacher.h"
 #import "components/ntp_tiles/most_visited_sites.h"
 #import "components/ntp_tiles/pref_names.h"
+#import "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #import "components/segmentation_platform/embedder/home_modules/constants.h"
 #import "components/segmentation_platform/embedder/home_modules/tips_manager/constants.h"
 #import "components/segmentation_platform/public/constants.h"
 #import "components/segmentation_platform/public/features.h"
+#import "components/segmentation_platform/public/input_context.h"
 #import "components/segmentation_platform/public/segmentation_platform_service.h"
+#import "components/segmentation_platform/public/testing/mock_segmentation_platform_service.h"
+#import "components/segmentation_platform/public/types/processed_value.h"
 #import "components/signin/public/base/signin_pref_names.h"
 #import "components/sync_preferences/testing_pref_service_syncable.h"
 #import "components/ukm/test_ukm_recorder.h"
@@ -66,6 +71,8 @@
 #import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
 #import "ios/chrome/browser/first_run/model/first_run.h"
 #import "ios/chrome/browser/history/model/history_service_factory.h"
+#import "ios/chrome/browser/level_up/model/level_up_service.h"
+#import "ios/chrome/browser/level_up/model/level_up_service_factory.h"
 #import "ios/chrome/browser/ntp/model/set_up_list_prefs.h"
 #import "ios/chrome/browser/ntp/shared/metrics/feed_metrics_constants.h"
 #import "ios/chrome/browser/reading_list/model/reading_list_model_factory.h"
@@ -86,7 +93,6 @@
 #import "ios/chrome/browser/shared/ui/util/util_swift.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
-#import "ios/chrome/browser/signin/model/fake_authentication_service_delegate.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
 #import "ios/chrome/browser/start_surface/ui_bundled/start_surface_recent_tab_browser_agent.h"
 #import "ios/chrome/browser/sync/model/mock_sync_service_utils.h"
@@ -98,6 +104,8 @@
 #import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
 #import "ios/chrome/test/providers/app_store_bundle/test_app_store_bundle_service.h"
 #import "ios/web/public/test/web_task_environment.h"
+#import "testing/gmock/include/gmock/gmock.h"
+#import "testing/gtest_mac.h"
 #import "testing/platform_test.h"
 #import "third_party/ocmock/OCMock/OCMock.h"
 #import "third_party/ocmock/gtest_support.h"
@@ -105,6 +113,7 @@
 using set_up_list_prefs::SetUpListItemState;
 
 namespace {
+
 std::unique_ptr<KeyedService> BuildFeatureEngagementMockTracker(
     ProfileIOS* profile) {
   // Allow ShortcutsMediator to call WouldTriggerHelpUI() without causing log
@@ -115,6 +124,30 @@ std::unique_ptr<KeyedService> BuildFeatureEngagementMockTracker(
       .Times(testing::AnyNumber());
   return std::move(tracker);
 }
+
+// Triggers a Magic Stack ranking fetch and returns the `InputContext` passed
+// to the segmentation service for ephemeral card classification.
+scoped_refptr<segmentation_platform::InputContext>
+FetchEphemeralCardInputContext(
+    MagicStackRankingModel* ranking_model,
+    segmentation_platform::MockSegmentationPlatformService&
+        mock_segmentation_service) {
+  scoped_refptr<segmentation_platform::InputContext> captured_context;
+  EXPECT_CALL(
+      mock_segmentation_service,
+      GetClassificationResult(segmentation_platform::kIosModuleRankerKey,
+                              testing::_, testing::_, testing::_))
+      .Times(testing::AnyNumber());
+  EXPECT_CALL(mock_segmentation_service,
+              GetClassificationResult(
+                  segmentation_platform::kEphemeralHomeModuleBackendKey,
+                  testing::_, testing::_, testing::_))
+      .WillOnce(testing::SaveArg<2>(&captured_context));
+  [ranking_model fetchLatestMagicStackRanking];
+  testing::Mock::VerifyAndClearExpectations(&mock_segmentation_service);
+  return captured_context;
+}
+
 }  // namespace
 
 // Expose -addConsumer: to validate consumer calls.
@@ -220,8 +253,8 @@ std::unique_ptr<KeyedService> BuildFeatureEngagementMockTracker(
 // Expose -hasReceivedMagicStackResponse for waiting for ranking to return.
 @interface MagicStackRankingModel (Testing) <
     SafetyCheckMagicStackMediatorDelegate,
-    TipsMagicStackMediatorDelegate,
-    TabResumptionMediatorDelegate>
+    TabResumptionMediatorDelegate,
+    TipsMagicStackMediatorDelegate>
 @property(nonatomic, assign, readonly) BOOL hasReceivedMagicStackResponse;
 @property(nonatomic, assign, readonly) BOOL hasReceivedEphemericalCardResponse;
 @end
@@ -242,8 +275,7 @@ class MagicStackRankingModelTest : public PlatformTest {
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(
         AuthenticationServiceFactory::GetInstance(),
-        AuthenticationServiceFactory::GetFactoryWithDelegate(
-            std::make_unique<FakeAuthenticationServiceDelegate>()));
+        AuthenticationServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(ios::HistoryServiceFactory::GetInstance(),
                               ios::HistoryServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
@@ -315,14 +347,9 @@ class MagicStackRankingModelTest : public PlatformTest {
                  identityManager:identityManager
                          browser:browser_.get()
         optimizationGuideService:nil
-          impressionLimitService:nil
-                 shoppingService:nil
-                   bookmarkModel:nil
-         pushNotificationService:nil
-           authenticationService:nil];
+                 shoppingService:nil];
     history::HistoryService* history_service =
-        ios::HistoryServiceFactory::GetForProfile(
-            GetProfile(), ServiceAccessType::EXPLICIT_ACCESS);
+        ios::HistoryServiceFactory::GetForProfile(GetProfile());
     favicon::LargeIconService* large_icon_service =
         IOSChromeLargeIconServiceFactory::GetForProfile(GetProfile());
     LargeIconCache* cache =
@@ -346,7 +373,8 @@ class MagicStackRankingModelTest : public PlatformTest {
          URLLoadingBrowserAgent:url_loader_
           accountManagerService:nullptr
               engagementTracker:tracker
-              layoutGuideCenter:nil];
+              layoutGuideCenter:nil
+            aiModeButtonService:nil];
 
     _safetyCheckMediator = [[SafetyCheckMagicStackMediator alloc]
         initWithSafetyCheckManager:IOSChromeSafetyCheckManagerFactory::
@@ -359,13 +387,16 @@ class MagicStackRankingModelTest : public PlatformTest {
     bookmark_model_ = bookmarks::TestBookmarkClient::CreateModel();
     app_store_bundle_service_ = std::make_unique<TestAppStoreBundleService>();
 
-    _tipsMediator = [[TipsMagicStackMediator alloc]
-        initWithIdentifier:segmentation_platform::TipIdentifier::kUnknown
-        profilePrefService:GetProfile()->GetPrefs()
-           shoppingService:shopping_service_.get()
-             bookmarkModel:bookmark_model_.get()
-              imageFetcher:std::make_unique<image_fetcher::ImageDataFetcher>(
-                               GetProfile()->GetSharedURLLoaderFactory())];
+    _tipsMediator = [[TipsMagicStackMediator
+        alloc] initWithIdentifier:segmentation_platform::TipIdentifier::kUnknown
+                    profilePrefService:GetProfile()->GetPrefs()
+                       shoppingService:shopping_service_.get()
+                         bookmarkModel:bookmark_model_.get()
+                          imageFetcher:
+                              std::make_unique<image_fetcher::ImageDataFetcher>(
+                                  GetProfile()->GetSharedURLLoaderFactory())
+        backgroundCustomizationService:nullptr
+                 localStatePrefService:GetLocalState()];
 
     _priceTrackingPromoMediator = [[PriceTrackingPromoMediator alloc]
         initWithShoppingService:commerce::ShoppingServiceFactory::GetForProfile(
@@ -382,35 +413,32 @@ class MagicStackRankingModelTest : public PlatformTest {
     [_priceTrackingPromoMediator setPriceTrackingPromoConfigForTesting:config];
 
     _magicStackRankingModel = [[MagicStackRankingModel alloc]
-        initWithSegmentationService:segmentation_platform::
-                                        SegmentationPlatformServiceFactory::
-                                            GetForProfile(GetProfile())
-                    shoppingService:commerce::ShoppingServiceFactory::
-                                        GetForProfile(GetProfile())
-                        authService:authenticationService
-                        prefService:GetProfile()->GetPrefs()
-                         localState:GetLocalState()
-                    moduleMediators:@[
-                      _shortcutsMediator,
-                      _setUpListMediator,
-                      _tabResumptionMediator,
-                      _mostVisitedTilesMediator,
-                      _safetyCheckMediator,
-                      _tipsMediator,
-                      _priceTrackingPromoMediator,
-                    ]
-                        tipsManager:TipsManagerIOSFactory::GetForProfile(
-                                        browser_->GetProfile())
-                 templateURLService:ios::TemplateURLServiceFactory::
-                                        GetForProfile(browser_->GetProfile())
-              appStoreBundleService:app_store_bundle_service_.get()
-                      bookmarkModel:bookmark_model_.get()];
-
-    metrics_recorder_ = [[ContentSuggestionsMetricsRecorder alloc]
-        initWithLocalState:GetLocalState()];
-    _magicStackRankingModel.contentSuggestionsMetricsRecorder =
-        metrics_recorder_;
-    _setUpListMediator.contentSuggestionsMetricsRecorder = metrics_recorder_;
+           initWithSegmentationService:segmentation_platform::
+                                           SegmentationPlatformServiceFactory::
+                                               GetForProfile(GetProfile())
+                       shoppingService:commerce::ShoppingServiceFactory::
+                                           GetForProfile(GetProfile())
+                           authService:authenticationService
+                           prefService:GetProfile()->GetPrefs()
+                            localState:GetLocalState()
+                       moduleMediators:@[
+                         _shortcutsMediator,
+                         _setUpListMediator,
+                         _tabResumptionMediator,
+                         _mostVisitedTilesMediator,
+                         _safetyCheckMediator,
+                         _tipsMediator,
+                         _priceTrackingPromoMediator,
+                       ]
+                           tipsManager:TipsManagerIOSFactory::GetForProfile(
+                                           browser_->GetProfile())
+                    templateURLService:ios::TemplateURLServiceFactory::
+                                           GetForProfile(browser_->GetProfile())
+                 appStoreBundleService:app_store_bundle_service_.get()
+                         bookmarkModel:bookmark_model_.get()
+                        levelUpService:LevelUpServiceFactory::GetForProfile(
+                                           GetProfile())
+        backgroundCustomizationService:nullptr];
 
     histogram_tester_ = std::make_unique<base::HistogramTester>();
   }
@@ -420,12 +448,12 @@ class MagicStackRankingModelTest : public PlatformTest {
     PlatformTest::TearDown();
   }
 
-  ProfileIOS* SetUpEnvironment(ProfileIOS* profile) {
-    segmentation_test_utils_->SetupForProfile(profile);
+  ProfileIOS& SetUpEnvironment(ProfileIOS& profile) {
+    segmentation_test_utils_->SetupForProfile(&profile);
     return profile;
   }
 
-  ProfileIOS* GetProfile() { return profile_.get(); }
+  TestProfileIOS* GetProfile() { return profile_.get(); }
 
   PrefService* GetLocalState() {
     return GetApplicationContext()->GetLocalState();
@@ -468,7 +496,7 @@ class MagicStackRankingModelTest : public PlatformTest {
   std::unique_ptr<segmentation_platform::UkmDataManagerTestUtils>
       segmentation_test_utils_;
   TestProfileManagerIOS profile_manager_;
-  raw_ptr<ProfileIOS> profile_;
+  raw_ptr<TestProfileIOS> profile_;
   sync_preferences::TestingPrefServiceSyncable pref_service_;
   FakeSceneState* scene_state_;
   std::unique_ptr<Browser> browser_;
@@ -485,7 +513,6 @@ class MagicStackRankingModelTest : public PlatformTest {
   PriceTrackingPromoMediator* _priceTrackingPromoMediator;
   MagicStackRankingModel* _magicStackRankingModel;
   id setUpListConsumer_;
-  ContentSuggestionsMetricsRecorder* metrics_recorder_;
   std::unique_ptr<base::HistogramTester> histogram_tester_;
 };
 
@@ -577,7 +604,7 @@ TEST_F(MagicStackRankingModelTest, TestModelDidGetLatestRankingOrder) {
   EXPECT_EQ([delegate_.rank count], [expectedModuleRank count]);
   for (NSUInteger i = 0; i < [expectedModuleRank count]; i++) {
     MagicStackModule* config = delegate_.rank[i];
-    EXPECT_EQ(@(int(config.type)), expectedModuleRank[i])
+    EXPECT_NSEQ(expectedModuleRank[i], @(int(config.type)))
         << "For Magic Stack order index " << i;
   }
 }
@@ -659,23 +686,6 @@ TEST_F(MagicStackRankingModelTest, TestTipsMediatorDelegateCallsRemoval) {
   EXPECT_OCMOCK_VERIFY(mockDelegate);
 }
 
-// Test that disabling the Magic Stack ranking model doesn't crash and doesn't
-// perform a valid fetch.
-TEST_F(MagicStackRankingModelTest, TestDisabledSegmentationRanking) {
-  scoped_feature_list_.Reset();
-  scoped_feature_list_.InitWithFeaturesAndParameters(
-      {}, {{segmentation_platform::features::
-                kSegmentationPlatformIosModuleRanker}});
-  id mockDelegate =
-      OCMStrictProtocolMock(@protocol(MagicStackRankingModelDelegate));
-  _magicStackRankingModel.delegate = mockDelegate;
-  OCMReject([mockDelegate magicStackRankingModel:[OCMArg any]
-                        didGetLatestRankingOrder:[OCMArg any]]);
-  [_magicStackRankingModel fetchLatestMagicStackRanking];
-  base::RunLoop().RunUntilIdle();
-  EXPECT_OCMOCK_VERIFY(mockDelegate);
-}
-
 // Test that fetching the ephemeral card to show in the Magic Stack returns the
 // correct card.
 TEST_F(MagicStackRankingModelTest, TestEphemeralModelDidGetCardToShow) {
@@ -709,7 +719,7 @@ TEST_F(MagicStackRankingModelTest, TestEphemeralModelDidGetCardToShow) {
   EXPECT_EQ([delegate_.rank count], [expectedModuleRank count]);
   for (NSUInteger i = 0; i < [expectedModuleRank count]; i++) {
     MagicStackModule* config = delegate_.rank[i];
-    EXPECT_EQ(@(int(config.type)), expectedModuleRank[i])
+    EXPECT_NSEQ(expectedModuleRank[i], @(int(config.type)))
         << "For Magic Stack order index " << i;
   }
 }
@@ -729,4 +739,325 @@ TEST_F(MagicStackRankingModelTest, TestNumSubscriptions) {
       bookmark_model(), u"product 3", GURL("http://example.com/product3"), 789L,
       true, 2230000, "usd", std::nullopt, 3000000));
   EXPECT_EQ(2, getNumPriceDrops(products));
+}
+
+// Tests that Level Up module is included in the ranking order when opted in.
+TEST_F(MagicStackRankingModelTest, TestLevelUpModuleRanking) {
+  scoped_feature_list_.Reset();
+  scoped_feature_list_.InitWithFeatures({kIOSLevelUp}, {});
+  GetProfile()->GetPrefs()->SetBoolean(prefs::kLevelUpOptIn, true);
+
+  std::unique_ptr<LevelUpService> level_up_service =
+      std::make_unique<LevelUpService>(GetProfile()->GetPrefs());
+  MagicStackRankingModel* ranking_model = [[MagicStackRankingModel alloc]
+         initWithSegmentationService:segmentation_platform::
+                                         SegmentationPlatformServiceFactory::
+                                             GetForProfile(GetProfile())
+                     shoppingService:commerce::ShoppingServiceFactory::
+                                         GetForProfile(GetProfile())
+                         authService:AuthenticationServiceFactory::
+                                         GetForProfile(GetProfile())
+                         prefService:GetProfile()->GetPrefs()
+                          localState:GetLocalState()
+                     moduleMediators:@[
+                       _shortcutsMediator,
+                       _setUpListMediator,
+                       _tabResumptionMediator,
+                       _mostVisitedTilesMediator,
+                       _safetyCheckMediator,
+                       _tipsMediator,
+                       _priceTrackingPromoMediator,
+                     ]
+                         tipsManager:TipsManagerIOSFactory::GetForProfile(
+                                         browser_->GetProfile())
+                  templateURLService:ios::TemplateURLServiceFactory::
+                                         GetForProfile(browser_->GetProfile())
+               appStoreBundleService:app_store_bundle_service_.get()
+                       bookmarkModel:bookmark_model_.get()
+                      levelUpService:level_up_service.get()
+      backgroundCustomizationService:nullptr];
+
+  FakeMagicStackRankingModelDelegate* delegate_ =
+      [[FakeMagicStackRankingModelDelegate alloc] init];
+  ranking_model.delegate = delegate_;
+  [ranking_model fetchLatestMagicStackRanking];
+
+  EXPECT_TRUE(base::test::ios::WaitUntilConditionOrTimeout(
+      TestTimeouts::action_timeout(), true, ^bool() {
+        return [delegate_.rank count] > 0;
+      }));
+
+  BOOL found_level_up = NO;
+  for (MagicStackModule* config in delegate_.rank) {
+    if (config.type == ContentSuggestionsModuleType::kLevelUp) {
+      found_level_up = YES;
+      break;
+    }
+  }
+  EXPECT_TRUE(found_level_up);
+}
+
+// Tests that Level Up module is not included in the ranking order when the user
+// is opted out.
+TEST_F(MagicStackRankingModelTest, TestLevelUpModuleRankingOptedOut) {
+  scoped_feature_list_.Reset();
+  scoped_feature_list_.InitWithFeatures({kIOSLevelUp}, {});
+  GetProfile()->GetPrefs()->SetBoolean(prefs::kLevelUpOptIn, false);
+
+  std::unique_ptr<LevelUpService> level_up_service =
+      std::make_unique<LevelUpService>(GetProfile()->GetPrefs());
+  MagicStackRankingModel* ranking_model = [[MagicStackRankingModel alloc]
+         initWithSegmentationService:segmentation_platform::
+                                         SegmentationPlatformServiceFactory::
+                                             GetForProfile(GetProfile())
+                     shoppingService:commerce::ShoppingServiceFactory::
+                                         GetForProfile(GetProfile())
+                         authService:AuthenticationServiceFactory::
+                                         GetForProfile(GetProfile())
+                         prefService:GetProfile()->GetPrefs()
+                          localState:GetLocalState()
+                     moduleMediators:@[
+                       _shortcutsMediator,
+                       _setUpListMediator,
+                       _tabResumptionMediator,
+                       _mostVisitedTilesMediator,
+                       _safetyCheckMediator,
+                       _tipsMediator,
+                       _priceTrackingPromoMediator,
+                     ]
+                         tipsManager:TipsManagerIOSFactory::GetForProfile(
+                                         browser_->GetProfile())
+                  templateURLService:ios::TemplateURLServiceFactory::
+                                         GetForProfile(browser_->GetProfile())
+               appStoreBundleService:app_store_bundle_service_.get()
+                       bookmarkModel:bookmark_model_.get()
+                      levelUpService:level_up_service.get()
+      backgroundCustomizationService:nullptr];
+
+  FakeMagicStackRankingModelDelegate* delegate_ =
+      [[FakeMagicStackRankingModelDelegate alloc] init];
+  ranking_model.delegate = delegate_;
+  [ranking_model fetchLatestMagicStackRanking];
+
+  EXPECT_TRUE(base::test::ios::WaitUntilConditionOrTimeout(
+      TestTimeouts::action_timeout(), true, ^bool() {
+        return [delegate_.rank count] > 0;
+      }));
+
+  BOOL found_level_up = NO;
+  for (MagicStackModule* config in delegate_.rank) {
+    if (config.type == ContentSuggestionsModuleType::kLevelUp) {
+      found_level_up = YES;
+      break;
+    }
+  }
+  EXPECT_FALSE(found_level_up);
+}
+
+// Tests that Level Up module is removed from the Magic Stack when the opt-in
+// pref is toggled to false.
+TEST_F(MagicStackRankingModelTest, TestLevelUpModuleRemovalOnOptOut) {
+  scoped_feature_list_.Reset();
+  scoped_feature_list_.InitWithFeatures({kIOSLevelUp}, {});
+  GetProfile()->GetPrefs()->SetBoolean(prefs::kLevelUpOptIn, true);
+
+  std::unique_ptr<LevelUpService> level_up_service =
+      std::make_unique<LevelUpService>(GetProfile()->GetPrefs());
+  MagicStackRankingModel* ranking_model = [[MagicStackRankingModel alloc]
+         initWithSegmentationService:segmentation_platform::
+                                         SegmentationPlatformServiceFactory::
+                                             GetForProfile(GetProfile())
+                     shoppingService:commerce::ShoppingServiceFactory::
+                                         GetForProfile(GetProfile())
+                         authService:AuthenticationServiceFactory::
+                                         GetForProfile(GetProfile())
+                         prefService:GetProfile()->GetPrefs()
+                          localState:GetLocalState()
+                     moduleMediators:@[
+                       _shortcutsMediator,
+                       _setUpListMediator,
+                       _tabResumptionMediator,
+                       _mostVisitedTilesMediator,
+                       _safetyCheckMediator,
+                       _tipsMediator,
+                       _priceTrackingPromoMediator,
+                     ]
+                         tipsManager:TipsManagerIOSFactory::GetForProfile(
+                                         browser_->GetProfile())
+                  templateURLService:ios::TemplateURLServiceFactory::
+                                         GetForProfile(browser_->GetProfile())
+               appStoreBundleService:app_store_bundle_service_.get()
+                       bookmarkModel:bookmark_model_.get()
+                      levelUpService:level_up_service.get()
+      backgroundCustomizationService:nullptr];
+
+  FakeMagicStackRankingModelDelegate* fake_delegate =
+      [[FakeMagicStackRankingModelDelegate alloc] init];
+  ranking_model.delegate = fake_delegate;
+  [ranking_model fetchLatestMagicStackRanking];
+
+  EXPECT_TRUE(base::test::ios::WaitUntilConditionOrTimeout(
+      TestTimeouts::action_timeout(), true, ^bool() {
+        return [fake_delegate.rank count] > 0;
+      }));
+
+  BOOL found_level_up = NO;
+  for (MagicStackModule* config in fake_delegate.rank) {
+    if (config.type == ContentSuggestionsModuleType::kLevelUp) {
+      found_level_up = YES;
+      break;
+    }
+  }
+  EXPECT_TRUE(found_level_up);
+
+  GetProfile()->GetPrefs()->SetBoolean(prefs::kLevelUpOptIn, false);
+
+  found_level_up = NO;
+  for (MagicStackModule* config in fake_delegate.rank) {
+    if (config.type == ContentSuggestionsModuleType::kLevelUp) {
+      found_level_up = YES;
+      break;
+    }
+  }
+  EXPECT_FALSE(found_level_up);
+}
+
+// Tests that opting into Level Up inserts the Level Up module into the Magic
+// Stack.
+TEST_F(MagicStackRankingModelTest, TestLevelUpModuleInsertionOnOptIn) {
+  scoped_feature_list_.Reset();
+  scoped_feature_list_.InitWithFeatures({kIOSLevelUp}, {});
+
+  GetProfile()->GetPrefs()->SetBoolean(prefs::kLevelUpOptIn, false);
+
+  std::unique_ptr<LevelUpService> level_up_service =
+      std::make_unique<LevelUpService>(GetProfile()->GetPrefs());
+
+  MagicStackRankingModel* ranking_model = [[MagicStackRankingModel alloc]
+         initWithSegmentationService:segmentation_platform::
+                                         SegmentationPlatformServiceFactory::
+                                             GetForProfile(GetProfile())
+                     shoppingService:commerce::ShoppingServiceFactory::
+                                         GetForProfile(GetProfile())
+                         authService:AuthenticationServiceFactory::
+                                         GetForProfile(GetProfile())
+                         prefService:GetProfile()->GetPrefs()
+                          localState:GetLocalState()
+                     moduleMediators:@[
+                       _shortcutsMediator,
+                       _setUpListMediator,
+                       _tabResumptionMediator,
+                       _mostVisitedTilesMediator,
+                       _safetyCheckMediator,
+                       _tipsMediator,
+                       _priceTrackingPromoMediator,
+                     ]
+                         tipsManager:TipsManagerIOSFactory::GetForProfile(
+                                         browser_->GetProfile())
+                  templateURLService:ios::TemplateURLServiceFactory::
+                                         GetForProfile(browser_->GetProfile())
+               appStoreBundleService:app_store_bundle_service_.get()
+                       bookmarkModel:bookmark_model_.get()
+                      levelUpService:level_up_service.get()
+      backgroundCustomizationService:nullptr];
+
+  FakeMagicStackRankingModelDelegate* fake_delegate =
+      [[FakeMagicStackRankingModelDelegate alloc] init];
+  ranking_model.delegate = fake_delegate;
+  [ranking_model fetchLatestMagicStackRanking];
+
+  EXPECT_TRUE(base::test::ios::WaitUntilConditionOrTimeout(
+      TestTimeouts::action_timeout(), true, ^bool() {
+        return [fake_delegate.rank count] > 0;
+      }));
+
+  BOOL found_level_up = NO;
+  for (MagicStackModule* config in fake_delegate.rank) {
+    if (config.type == ContentSuggestionsModuleType::kLevelUp) {
+      found_level_up = YES;
+      break;
+    }
+  }
+  EXPECT_FALSE(found_level_up);
+
+  GetProfile()->GetPrefs()->SetBoolean(prefs::kLevelUpOptIn, true);
+
+  found_level_up = NO;
+  for (MagicStackModule* config in fake_delegate.rank) {
+    if (config.type == ContentSuggestionsModuleType::kLevelUp) {
+      found_level_up = YES;
+      break;
+    }
+  }
+  EXPECT_TRUE(found_level_up);
+}
+
+// Tests that `kEnhancedSafeBrowsingAllowedByEnterprisePolicy` is populated in
+// the segmentation `InputContext` based on whether Safe Browsing preferences
+// are managed by policy.
+TEST_F(MagicStackRankingModelTest,
+       TestEnhancedSafeBrowsingAllowedByEnterprisePolicySignal) {
+  testing::NiceMock<segmentation_platform::MockSegmentationPlatformService>
+      mock_segmentation_service;
+  MagicStackRankingModel* ranking_model = [[MagicStackRankingModel alloc]
+         initWithSegmentationService:&mock_segmentation_service
+                     shoppingService:commerce::ShoppingServiceFactory::
+                                         GetForProfile(GetProfile())
+                         authService:AuthenticationServiceFactory::
+                                         GetForProfile(GetProfile())
+                         prefService:GetProfile()->GetPrefs()
+                          localState:GetLocalState()
+                     moduleMediators:@[
+                       _shortcutsMediator,
+                       _setUpListMediator,
+                       _tabResumptionMediator,
+                       _mostVisitedTilesMediator,
+                       _safetyCheckMediator,
+                       _tipsMediator,
+                       _priceTrackingPromoMediator,
+                     ]
+                         tipsManager:TipsManagerIOSFactory::GetForProfile(
+                                         browser_->GetProfile())
+                  templateURLService:ios::TemplateURLServiceFactory::
+                                         GetForProfile(browser_->GetProfile())
+               appStoreBundleService:app_store_bundle_service_.get()
+                       bookmarkModel:bookmark_model_.get()
+                      levelUpService:LevelUpServiceFactory::GetForProfile(
+                                         GetProfile())
+      backgroundCustomizationService:nullptr];
+
+  // Unmanaged preferences should produce `1.0f`.
+  scoped_refptr<segmentation_platform::InputContext> unmanaged_context =
+      FetchEphemeralCardInputContext(ranking_model, mock_segmentation_service);
+  ASSERT_TRUE(unmanaged_context);
+  EXPECT_EQ(unmanaged_context->GetMetadataArgument(
+                segmentation_platform::
+                    kEnhancedSafeBrowsingAllowedByEnterprisePolicy),
+            segmentation_platform::processing::ProcessedValue::FromFloat(1.0f));
+
+  // Recommended preferences should still produce `1.0f`.
+  GetProfile()->GetTestingPrefService()->SetRecommendedPref(
+      prefs::kSafeBrowsingEnabled, base::Value(true));
+  GetProfile()->GetTestingPrefService()->SetRecommendedPref(
+      prefs::kSafeBrowsingEnhanced, base::Value(false));
+  scoped_refptr<segmentation_platform::InputContext> recommended_context =
+      FetchEphemeralCardInputContext(ranking_model, mock_segmentation_service);
+  ASSERT_TRUE(recommended_context);
+  EXPECT_EQ(recommended_context->GetMetadataArgument(
+                segmentation_platform::
+                    kEnhancedSafeBrowsingAllowedByEnterprisePolicy),
+            segmentation_platform::processing::ProcessedValue::FromFloat(1.0f));
+
+  // Managed preferences should produce `0.0f`.
+  GetProfile()->GetTestingPrefService()->SetManagedPref(
+      prefs::kSafeBrowsingEnabled, base::Value(false));
+  scoped_refptr<segmentation_platform::InputContext> managed_context =
+      FetchEphemeralCardInputContext(ranking_model, mock_segmentation_service);
+  ASSERT_TRUE(managed_context);
+  EXPECT_EQ(managed_context->GetMetadataArgument(
+                segmentation_platform::
+                    kEnhancedSafeBrowsingAllowedByEnterprisePolicy),
+            segmentation_platform::processing::ProcessedValue::FromFloat(0.0f));
+
+  [ranking_model disconnect];
 }

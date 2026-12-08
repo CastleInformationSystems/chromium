@@ -10,11 +10,10 @@
 #include "third_party/blink/renderer/core/dom/container_node.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/element.h"
-#include "third_party/blink/renderer/core/html/parser/fragment_parser_options.h"
+#include "third_party/blink/renderer/core/html/parser/fragment_parser.h"
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/sanitizer/sanitizer.h"
 #include "third_party/blink/renderer/core/sanitizer/sanitizer_builtins.h"
-#include "third_party/blink/renderer/core/sanitizer/streaming_sanitizer.h"
 #include "third_party/blink/renderer/core/svg_names.h"
 
 namespace blink {
@@ -45,57 +44,41 @@ const Sanitizer* SanitizerFromOptions(const FragmentParserOptions& options,
 }
 }  // namespace
 
-void SanitizerAPI::SanitizeInternal(Sanitizer::Mode mode,
-                                    const ContainerNode* context_element,
-                                    ContainerNode* root_element,
-                                    FragmentParserOptions options,
-                                    ExceptionState& exception_state) {
-  // Per spec, we need to parse & sanitize into an inert (non-active) document.
-  CHECK(!root_element->GetDocument().IsActive());
-
-  if (exception_state.HadException()) {
-    root_element->setTextContent("");
-    return;
+// static
+bool SanitizerAPI::AllowMutatingRootElement(
+    Sanitizer::Mode mode,
+    const ContainerNode* context_element) {
+  if (mode == Sanitizer::Mode::kUnsafe) {
+    return true;
+  }
+  if (!context_element->IsElementNode()) {
+    return true;
   }
 
-  if (mode == Sanitizer::Mode::kSafe && context_element->IsElementNode()) {
-    const Element* real_element = To<Element>(context_element);
-    if (real_element->TagQName() == html_names::kScriptTag ||
-        real_element->TagQName() == svg_names::kScriptTag) {
-      root_element->setTextContent("");
-      return;
-    }
-  }
-
-  const Sanitizer* sanitizer =
-      SanitizerFromOptions(options, mode, exception_state);
-
-  if (exception_state.HadException()) {
-    return;
-  }
-
-  CHECK(sanitizer);
-  switch (mode) {
-    case Sanitizer::Mode::kSafe:
-      sanitizer->SanitizeSafe(root_element);
-      break;
-    case Sanitizer::Mode::kUnsafe:
-      sanitizer->SanitizeUnsafe(root_element);
-      break;
-  }
+  const Element* real_element = To<Element>(context_element);
+  return !html_names::kScriptTag.Matches(real_element->TagQName()) &&
+         !svg_names::kScriptTag.Matches(real_element->TagQName());
 }
 
-StreamingSanitizer* SanitizerAPI::CreateStreamingSanitizerInternal(
+StreamingSanitizer* SanitizerAPI::CreateStreamingSanitizer(
+    Sanitizer::Mode mode,
     FragmentParserOptions options,
-    const ContainerNode* context,
     ExceptionState& exception_state) {
+  if (mode == Sanitizer::Mode::kUnsafe && !options.WillSanitize()) {
+    return nullptr;
+  }
   const Sanitizer* sanitizer =
-      SanitizerFromOptions(options, Sanitizer::Mode::kUnsafe, exception_state);
+      SanitizerFromOptions(options, mode, exception_state);
   if (exception_state.HadException()) {
     return nullptr;
   }
   CHECK(sanitizer);
-  return StreamingSanitizer::CreateUnsafe(sanitizer, context);
+  Sanitizer* clone = MakeGarbageCollected<Sanitizer>();
+  clone->setFrom(*sanitizer);
+  if (mode == Sanitizer::Mode::kSafe) {
+    clone->removeUnsafe();
+  }
+  return MakeGarbageCollected<StreamingSanitizer>(clone, mode);
 }
 
 }  // namespace blink

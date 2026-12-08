@@ -6,16 +6,18 @@
 
 #include <memory>
 
+#include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "chrome/browser/ui/webid/identity_ui_utils.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/views/chrome_views_test_base.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/webid/identity_request_dialog_controller.h"
 #include "content/public/test/test_web_contents_factory.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 
 namespace webid {
-class FedCmModalDialogView;
 
 namespace {
 
@@ -51,11 +53,16 @@ class TestDelegate : public content::WebContentsDelegate {
       const content::OpenURLParams& params,
       base::OnceCallback<void(content::NavigationHandle&)>
           navigation_handle_callback) override {
+    if (on_open_url_from_tab_) {
+      std::move(on_open_url_from_tab_).Run();
+    }
+
     if (should_return_null_popup_window_) {
       return nullptr;
     }
 
     opened_++;
+    disposition_ = params.disposition;
     return source;
   }
 
@@ -64,17 +71,56 @@ class TestDelegate : public content::WebContentsDelegate {
     bounds_ = bounds;
   }
 
+  void ActivateContents(content::WebContents* contents) override {
+    if (on_activate_contents_) {
+      std::move(on_activate_contents_).Run();
+    }
+  }
+
+  void CloseContents(content::WebContents* source) override {
+    if (on_close_contents_) {
+      std::move(on_close_contents_).Run();
+    }
+  }
+
+  blink::mojom::DisplayMode GetDisplayMode(
+      const content::WebContents* web_contents) override {
+    return is_fullscreen_ ? blink::mojom::DisplayMode::kFullscreen
+                          : blink::mojom::DisplayMode::kBrowser;
+  }
+
   void SetShouldReturnNullPopupWindow(bool should_return_null_popup_window) {
     should_return_null_popup_window_ = should_return_null_popup_window;
   }
 
+  void SetIsFullscreen(bool is_fullscreen) { is_fullscreen_ = is_fullscreen; }
+
+  void SetOnOpenURLFromTab(base::OnceClosure on_open_url_from_tab) {
+    on_open_url_from_tab_ = std::move(on_open_url_from_tab);
+  }
+
+  void SetOnActivateContents(base::OnceClosure on_activate_contents) {
+    on_activate_contents_ = std::move(on_activate_contents);
+  }
+
+  void SetOnCloseContents(base::OnceClosure on_close_contents) {
+    on_close_contents_ = std::move(on_close_contents);
+  }
+
   int opened() const { return opened_; }
   gfx::Rect bounds() const { return bounds_; }
+  ui::mojom::WindowOpenDisposition disposition() const { return disposition_; }
 
  private:
   int opened_ = 0;
   bool should_return_null_popup_window_{false};
+  bool is_fullscreen_{false};
+  base::OnceClosure on_open_url_from_tab_;
+  base::OnceClosure on_activate_contents_;
+  base::OnceClosure on_close_contents_;
   gfx::Rect bounds_;
+  ui::mojom::WindowOpenDisposition disposition_{
+      ui::mojom::WindowOpenDisposition::kUnknown};
 };
 
 }  // namespace
@@ -86,17 +132,58 @@ TEST_F(FedCmModalDialogViewTest, ShowPopupWindow) {
   std::unique_ptr<FedCmModalDialogView> popup_window_view =
       std::make_unique<FedCmModalDialogView>(web_contents(),
                                              /*observer=*/nullptr);
-  histogram_tester_->ExpectTotalCount(
-      "Blink.FedCm.IdpSigninStatus.ShowPopupWindowResult", 0);
   content::WebContents* web_contents = popup_window_view->ShowPopupWindow(
       GURL(u"https://example.com"), /*user_close_cancels_flow=*/true);
 
   EXPECT_EQ(1, delegate.opened());
   ASSERT_TRUE(web_contents);
-  histogram_tester_->ExpectUniqueSample(
-      "Blink.FedCm.IdpSigninStatus.ShowPopupWindowResult",
-      static_cast<int>(FedCmModalDialogView::ShowPopupWindowResult::kSuccess),
-      1);
+}
+
+TEST_F(FedCmModalDialogViewTest, ShowPopupWindowDeletesView) {
+  TestDelegate delegate(web_contents());
+
+  std::unique_ptr<FedCmModalDialogView> popup_window_view =
+      std::make_unique<FedCmModalDialogView>(web_contents(),
+                                             /*observer=*/nullptr);
+  delegate.SetOnOpenURLFromTab(
+      base::BindLambdaForTesting([&]() { popup_window_view.reset(); }));
+  content::WebContents* web_contents = popup_window_view->ShowPopupWindow(
+      GURL(u"https://example.com"), /*user_close_cancels_flow=*/true);
+
+  EXPECT_EQ(1, delegate.opened());
+  EXPECT_FALSE(web_contents);
+}
+
+TEST_F(FedCmModalDialogViewTest, ShowPopupWindowDeletesViewDuringResize) {
+  TestDelegate delegate(web_contents());
+
+  std::unique_ptr<FedCmModalDialogView> popup_window_view =
+      std::make_unique<FedCmModalDialogView>(web_contents(),
+                                             /*observer=*/nullptr);
+  delegate.SetOnActivateContents(
+      base::BindLambdaForTesting([&]() { popup_window_view.reset(); }));
+  content::WebContents* web_contents = popup_window_view->ShowPopupWindow(
+      GURL(u"https://example.com"), /*user_close_cancels_flow=*/true);
+
+  EXPECT_EQ(1, delegate.opened());
+  EXPECT_FALSE(web_contents);
+}
+
+TEST_F(FedCmModalDialogViewTest, ShowPopupWindowInFullscreen) {
+  // Override the delegate to test that OpenURLFromTab gets called.
+  TestDelegate delegate(web_contents());
+  delegate.SetIsFullscreen(true);
+
+  std::unique_ptr<FedCmModalDialogView> popup_window_view =
+      std::make_unique<FedCmModalDialogView>(web_contents(),
+                                             /*observer=*/nullptr);
+  content::WebContents* web_contents = popup_window_view->ShowPopupWindow(
+      GURL(u"https://example.com"), /*user_close_cancels_flow=*/true);
+
+  EXPECT_EQ(1, delegate.opened());
+  ASSERT_TRUE(web_contents);
+  EXPECT_EQ(ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+            delegate.disposition());
 }
 
 TEST_F(FedCmModalDialogViewTest, ShowPopupWindowFailedByInvalidUrl) {
@@ -106,18 +193,11 @@ TEST_F(FedCmModalDialogViewTest, ShowPopupWindowFailedByInvalidUrl) {
   std::unique_ptr<FedCmModalDialogView> popup_window_view =
       std::make_unique<FedCmModalDialogView>(web_contents(),
                                              /*observer=*/nullptr);
-  histogram_tester_->ExpectTotalCount(
-      "Blink.FedCm.IdpSigninStatus.ShowPopupWindowResult", 0);
   content::WebContents* web_contents = popup_window_view->ShowPopupWindow(
       GURL(u"invalid"), /*user_close_cancels_flow=*/true);
 
   EXPECT_EQ(0, delegate.opened());
   ASSERT_FALSE(web_contents);
-  histogram_tester_->ExpectUniqueSample(
-      "Blink.FedCm.IdpSigninStatus.ShowPopupWindowResult",
-      static_cast<int>(
-          FedCmModalDialogView::ShowPopupWindowResult::kFailedByInvalidUrl),
-      1);
 }
 
 TEST_F(FedCmModalDialogViewTest, ShowPopupWindowFailedForOtherReasons) {
@@ -132,18 +212,11 @@ TEST_F(FedCmModalDialogViewTest, ShowPopupWindowFailedForOtherReasons) {
   std::unique_ptr<FedCmModalDialogView> popup_window_view =
       std::make_unique<FedCmModalDialogView>(web_contents(),
                                              /*observer=*/nullptr);
-  histogram_tester_->ExpectTotalCount(
-      "Blink.FedCm.IdpSigninStatus.ShowPopupWindowResult", 0);
   content::WebContents* web_contents = popup_window_view->ShowPopupWindow(
       GURL(u"https://example.com"), /*user_close_cancels_flow=*/true);
 
   EXPECT_EQ(0, delegate.opened());
   ASSERT_FALSE(web_contents);
-  histogram_tester_->ExpectUniqueSample(
-      "Blink.FedCm.IdpSigninStatus.ShowPopupWindowResult",
-      static_cast<int>(
-          FedCmModalDialogView::ShowPopupWindowResult::kFailedForOtherReasons),
-      1);
 }
 
 TEST_F(FedCmModalDialogViewTest, IdpInitiatedCloseMetric) {
@@ -165,6 +238,29 @@ TEST_F(FedCmModalDialogViewTest, IdpInitiatedCloseMetric) {
   // Emulate IDP closing the pop-up window.
   popup_window->ClosePopupWindow();
 
+  histogram_tester_->ExpectUniqueSample(
+      "Blink.FedCm.IdpSigninStatus.ClosePopupWindowReason",
+      static_cast<int>(
+          FedCmModalDialogView::ClosePopupWindowReason::kIdpInitiatedClose),
+      1);
+}
+
+// Tests that `ClosePopupWindow()` doesn't use `this` if closing the pop-up
+// deletes it, e.g. by destroying the `FedCmAccountSelectionView` that owns it.
+TEST_F(FedCmModalDialogViewTest, ClosePopupWindowDeletesView) {
+  TestDelegate delegate(web_contents());
+
+  auto popup_window_view = std::make_unique<FedCmModalDialogView>(
+      web_contents(), /*observer=*/nullptr);
+  ASSERT_TRUE(popup_window_view->ShowPopupWindow(
+      GURL(u"https://example.com"), /*user_close_cancels_flow=*/true));
+
+  delegate.SetOnCloseContents(base::BindLambdaForTesting(
+      [&popup_window_view]() { popup_window_view.reset(); }));
+  // This should not crash.
+  popup_window_view->ClosePopupWindow();
+
+  EXPECT_FALSE(popup_window_view);
   histogram_tester_->ExpectUniqueSample(
       "Blink.FedCm.IdpSigninStatus.ClosePopupWindowReason",
       static_cast<int>(

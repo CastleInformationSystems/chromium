@@ -11,15 +11,13 @@
 #include "base/check_is_test.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/memory/self_deleting.h"
 #include "base/types/expected_macros.h"
 #include "build/build_config.h"
 #include "chrome/browser/app_mode/app_mode_utils.h"
-#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/device_api/device_attribute_api.h"
-#include "chrome/browser/permissions/permission_manager_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_features.h"
-#include "chrome/browser/web_applications/isolated_web_apps/policy/isolated_web_app_policy_constants.h"
 #include "chrome/browser/web_applications/policy/web_app_policy_constants.h"
 #include "chrome/browser/web_applications/web_app_filter.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
@@ -28,7 +26,6 @@
 #include "chrome/common/pref_names.h"
 #include "components/permissions/features.h"
 #include "content/public/browser/browser_thread.h"
-#include "content/public/browser/permission_controller_delegate.h"
 #include "content/public/browser/render_frame_host.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "url/origin.h"
@@ -39,6 +36,8 @@
 #include "chrome/browser/ash/app_mode/isolated_web_app/kiosk_iwa_manager.h"
 #include "chrome/browser/ash/app_mode/web_app/kiosk_web_app_data.h"
 #include "chrome/browser/ash/app_mode/web_app/kiosk_web_app_manager.h"
+#include "chrome/browser/ash/profiles/profile_helper.h"
+#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/common/url_constants.h"
 #include "chromeos/components/kiosk/kiosk_utils.h"
 #include "components/user_manager/user_manager.h"
@@ -93,62 +92,54 @@ Profile* GetProfile(content::RenderFrameHost& host) {
 }
 
 std::optional<std::reference_wrapper<const web_app::WebAppRegistrar>>
-GetRegistrar(content::RenderFrameHost& host, const url::Origin& origin) {
+GetRegistrar(content::RenderFrameHost& host) {
   const web_app::WebAppProvider* web_app_provider =
       web_app::WebAppProvider::GetForWebApps(GetProfile(host));
   if (!web_app_provider) {
     return std::nullopt;
   }
-  // In this case we will not modify any data so it is safe to access registrar
-  // without lock
   return web_app_provider->registrar_unsafe();
 }
 
-std::optional<webapps::AppId> GetAppId(
-    const web_app::WebAppRegistrar& registrar,
-    const url::Origin& origin) {
-  return registrar.FindBestAppWithUrlInScope(
-      origin.GetURL(), web_app::WebAppFilter::InstalledInChrome());
-}
-
+#if BUILDFLAG(IS_CHROMEOS)
 // Check whether an app with the target origin is in the WebAppRegistrar and is
 // a dev mode installed IWA.
 bool IsDevModeInstalledIwaOrigin(content::RenderFrameHost& host,
                                  const url::Origin& origin) {
   ASSIGN_OR_RETURN(const web_app::WebAppRegistrar& registrar,
-                   GetRegistrar(host, origin), [] { return false; });
-  ASSIGN_OR_RETURN(webapps::AppId app_id, GetAppId(registrar, origin),
-                   [] { return false; });
-  return registrar.AppMatches(app_id,
-                              web_app::WebAppFilter::IsDevModeIsolatedApp());
+                   GetRegistrar(host), [] { return false; });
+  return registrar
+      .FindBestAppWithUrlInScope(
+          origin.GetURL(), web_app::WebAppFilter::IsDevModeIsolatedApp(),
+          {.scope_score_options = {.exclude_scope_extensions = true}})
+      .has_value();
 }
 
-// Check whether an app with the target origin is in the WebAppRegistrar and is
-// a force installed IWA.
-bool IsForceInstalledIwaOrigin(content::RenderFrameHost& host,
-                               const url::Origin& origin) {
-  ASSIGN_OR_RETURN(const web_app::WebAppRegistrar& registrar,
-                   GetRegistrar(host, origin), [] { return false; });
-  ASSIGN_OR_RETURN(webapps::AppId app_id, GetAppId(registrar, origin),
-                   [] { return false; });
-  return registrar.AppMatches(
-      app_id, web_app::WebAppFilter::PolicyInstalledIsolatedWebApp());
-}
-
-bool IsAffiliatedUser() {
-#if BUILDFLAG(IS_CHROMEOS)
+bool IsAffiliatedUser(Profile* profile) {
   const user_manager::User* user =
-      user_manager::UserManager::Get()->GetPrimaryUser();
+      ash::ProfileHelper::Get()->GetUserByProfile(profile);
   return (user != nullptr) && user->IsAffiliated();
-#else
-  return false;
-#endif  // BUILDFLAG(IS_CHROMEOS)
 }
+
+bool IsAllowedByContentSettings(content::RenderFrameHost& host,
+                                const url::Origin& origin) {
+  switch (HostContentSettingsMapFactory::GetForProfile(GetProfile(host))
+              ->GetContentSetting(origin.GetURL(), origin.GetURL(),
+                                  ContentSettingsType::DEVICE_ATTRIBUTES)) {
+    case CONTENT_SETTING_ALLOW:
+      return true;
+    case CONTENT_SETTING_BLOCK:
+      return false;
+    default:
+      NOTREACHED();
+  }
+}
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 bool IsTrustedContext(content::RenderFrameHost& host,
                       const url::Origin& origin) {
-  // Do not create the service for the incognito mode.
-  if (GetProfile(host)->IsIncognitoProfile()) {
+  // Do not create the service for incognito or enterprise isolated mode.
+  if (GetProfile(host)->IsPrimaryOTRProfileWithRegularParent()) {
     return false;
   }
 
@@ -165,35 +156,30 @@ bool IsTrustedContext(content::RenderFrameHost& host,
     return IsEqualToKioskOrigin(origin);
   }
 #endif  // BUILDFLAG(IS_CHROMEOS)
-  return IsForceInstalledIwaOrigin(host, origin) ||
-         IsDevModeInstalledIwaOrigin(host, origin);
+
+  ASSIGN_OR_RETURN(const web_app::WebAppRegistrar& registrar,
+                   GetRegistrar(host), [] { return false; });
+  return registrar
+      .FindBestAppWithUrlInScope(
+          origin.GetURL(),
+          web_app::WebAppFilter::PolicyInstalledIsolatedWebApp() |
+              web_app::WebAppFilter::IsDevModeIsolatedApp(),
+          {.scope_score_options = {.exclude_scope_extensions = true}})
+      .has_value();
 }
 
 bool IsAllowedByPermissionsPolicy(content::RenderFrameHost& host) {
   return host.IsFeatureEnabled(
       network::mojom::PermissionsPolicyFeature::kDeviceAttributes);
 }
-
-bool IsAllowedByContentSettings(content::RenderFrameHost& host,
-                                const url::Origin& origin) {
-  switch (HostContentSettingsMapFactory::GetForProfile(GetProfile(host))
-              ->GetContentSetting(origin.GetURL(), origin.GetURL(),
-                                  ContentSettingsType::DEVICE_ATTRIBUTES)) {
-    case CONTENT_SETTING_ALLOW:
-      return true;
-    case CONTENT_SETTING_BLOCK:
-      return false;
-    default:
-      NOTREACHED();
-  }
-}
 }  // namespace
 
 DeviceServiceImpl::DeviceServiceImpl(
     content::RenderFrameHost& host,
     mojo::PendingReceiver<blink::mojom::DeviceAPIService> receiver,
-    std::unique_ptr<DeviceAttributeApi> device_attribute_api)
-    : DocumentService(host, std::move(receiver)),
+    std::unique_ptr<DeviceAttributeApi> device_attribute_api,
+    base::SelfDeletingPassKey key)
+    : DocumentService(host, std::move(receiver), key),
       device_attribute_api_(std::move(device_attribute_api)) {
   Profile* const profile = GetProfile(host);
   pref_change_registrar_.Init(profile->GetPrefs());
@@ -210,9 +196,9 @@ DeviceServiceImpl::DeviceServiceImpl(
       ash::prefs::kKioskBrowserPermissionsAllowedForOrigins,
       base::BindRepeating(&DeviceServiceImpl::OnDisposingIfNeeded,
                           base::Unretained(this)));
-#endif  // BUILDFLAG(IS_CHROMEOS)
   content_settings_observation_.Observe(
       HostContentSettingsMapFactory::GetForProfile(profile));
+#endif  // BUILDFLAG(IS_CHROMEOS)
   auto& provider = CHECK_DEREF(web_app::WebAppProvider::GetForWebApps(profile));
   install_manager_observation_.Observe(&provider.install_manager());
 }
@@ -225,7 +211,7 @@ void DeviceServiceImpl::Create(
     mojo::PendingReceiver<blink::mojom::DeviceAPIService> receiver,
     std::unique_ptr<DeviceAttributeApi> device_attribute_api) {
   CHECK(host);
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 
   if (host->GetParentOrOuterDocumentOrEmbedder()) {
     mojo::ReportBadMessage(
@@ -244,8 +230,8 @@ void DeviceServiceImpl::Create(
   }
   // The object is bound to the lifetime of |host| and the mojo
   // connection. See DocumentService for details.
-  new DeviceServiceImpl(*host, std::move(receiver),
-                        std::move(device_attribute_api));
+  base::MakeSelfDeleting<DeviceServiceImpl>(*host, std::move(receiver),
+                                            std::move(device_attribute_api));
 }
 
 // static
@@ -278,6 +264,7 @@ void DeviceServiceImpl::OnWebAppInstallManagerDestroyed() {
   install_manager_observation_.Reset();
 }
 
+#if BUILDFLAG(IS_CHROMEOS)
 void DeviceServiceImpl::OnContentSettingChanged(
     const ContentSettingsPattern& primary_pattern,
     const ContentSettingsPattern& secondary_pattern,
@@ -287,6 +274,7 @@ void DeviceServiceImpl::OnContentSettingChanged(
   }
   OnDisposingIfNeeded();
 }
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 void DeviceServiceImpl::OnDisposingIfNeeded() {
   // DeviceServiceImpl is allocated on the heap, thus it is safe to remove it
@@ -321,9 +309,13 @@ void DeviceServiceImpl::GetAnnotatedLocation(
 }
 
 void DeviceServiceImpl::GetDeviceAttribute(
-    void (DeviceAttributeApi::*method)(DeviceAttributeCallback callback),
+    [[maybe_unused]] void (DeviceAttributeApi::*method)(
+        DeviceAttributeCallback callback),
     DeviceAttributeCallback callback) {
-  if (!IsAffiliatedUser() &&
+#if !BUILDFLAG(IS_CHROMEOS)
+  device_attribute_api_->ReportNotSupportedPlatformError(std::move(callback));
+#else
+  if (!IsAffiliatedUser(GetProfile(render_frame_host())) &&
       !IsDevModeInstalledIwaOrigin(render_frame_host(), origin())) {
     device_attribute_api_->ReportNotAffiliatedError(std::move(callback));
     return;
@@ -335,4 +327,5 @@ void DeviceServiceImpl::GetDeviceAttribute(
   }
 
   (device_attribute_api_.get()->*method)(std::move(callback));
+#endif  // !BUILDFLAG(IS_CHROMEOS)
 }

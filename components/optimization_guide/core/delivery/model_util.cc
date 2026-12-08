@@ -4,26 +4,21 @@
 
 #include "components/optimization_guide/core/delivery/model_util.h"
 
-#include "base/base64.h"
-#include "base/containers/flat_set.h"
 #include "base/files/file_util.h"
 #include "base/hash/legacy_hash.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/notreached.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
-#include "base/strings/string_split.h"
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
-#include "components/optimization_guide/core/optimization_guide_switches.h"
 #include "components/optimization_guide/proto/models.pb.h"
-#include "net/base/url_util.h"
-#include "url/url_canon.h"
 
 namespace optimization_guide {
 
 // These names are persisted to histograms, so don't change them.
-std::string GetStringNameForOptimizationTarget(
+std::string_view GetStringNameForOptimizationTarget(
     optimization_guide::proto::OptimizationTarget optimization_target) {
   switch (optimization_target) {
     case proto::OPTIMIZATION_TARGET_UNKNOWN:
@@ -103,14 +98,12 @@ std::string GetStringNameForOptimizationTarget(
       return "SegmentationIosModuleRanker";
     case proto::OPTIMIZATION_TARGET_SEGMENTATION_DESKTOP_NTP_MODULE:
       return "SegmentationDesktopNtpModule";
-    case proto::OPTIMIZATION_TARGET_PRELOADING_HEURISTICS:
+    case proto::DEPRECATED_OPTIMIZATION_TARGET_PRELOADING_HEURISTICS:
       return "PreloadingHeuristics";
     case proto::OPTIMIZATION_TARGET_TEXT_SAFETY:
       return "TextSafety";
     case proto::OPTIMIZATION_TARGET_SEGMENTATION_ANDROID_HOME_MODULE_RANKER:
       return "SegmentationAndroidHomeModuleRanker";
-    case proto::OPTIMIZATION_TARGET_COMPOSE:
-      return "Compose";
     case proto::OPTIMIZATION_TARGET_PASSAGE_EMBEDDER:
       return "PassageEmbedder";
     case proto::OPTIMIZATION_TARGET_PHRASE_SEGMENTATION:
@@ -121,28 +114,12 @@ std::string GetStringNameForOptimizationTarget(
       return "URLVisitResumptionRanker";
     case proto::OPTIMIZATION_TARGET_CAMERA_BACKGROUND_SEGMENTATION:
       return "CameraBackgroundSegmentation";
-    case proto::OPTIMIZATION_TARGET_MODEL_EXECUTION_FEATURE_HISTORY_SEARCH:
-      return "ModelExecutionFeatureHistorySearch";
-    case proto::OPTIMIZATION_TARGET_MODEL_EXECUTION_FEATURE_PROMPT_API:
-      return "ModelExecutionFeaturePromptAPI";
     case proto::OPTIMIZATION_TARGET_SEGMENTATION_METRICS_CLUSTERING:
       return "SegmentationMetricsClustering";
-    case proto::OPTIMIZATION_TARGET_MODEL_EXECUTION_FEATURE_SUMMARIZE:
-      return "ModelExecutionFeatureSummarize";
     case proto::OPTIMIZATION_TARGET_PASSWORD_MANAGER_FORM_CLASSIFICATION:
       return "PasswordManagerFormClassification";
     case proto::OPTIMIZATION_TARGET_NOTIFICATION_CONTENT_DETECTION:
       return "NotificationContentDetection";
-    case proto::
-        OPTIMIZATION_TARGET_MODEL_EXECUTION_FEATURE_HISTORY_QUERY_INTENT:
-      return "ModelExecutionFeatureHistoryQueryIntent";
-    case proto::OPTIMIZATION_TARGET_MODEL_EXECUTION_FEATURE_SCAM_DETECTION:
-      return "ModelExecutionFeatureScamDetection";
-    case proto::OPTIMIZATION_TARGET_MODEL_EXECUTION_FEATURE_PERMISSIONS_AI:
-      return "ModelExecutionFeaturePermissionsAi";
-    case proto::
-        OPTIMIZATION_TARGET_MODEL_EXECUTION_FEATURE_WRITING_ASSISTANCE_API:
-      return "ModelExecutionFeatureWritingAssistanceApi";
     case proto::OPTIMIZATION_TARGET_EXPERIMENTAL_EMBEDDER:
       return "ExperimentalEmbedder";
     case proto::OPTIMIZATION_TARGET_SEGMENTATION_FEDCM_USER:
@@ -151,8 +128,6 @@ std::string GetStringNameForOptimizationTarget(
       return "GeolocationPermissionsV3";
     case proto::OPTIMIZATION_TARGET_NOTIFICATION_IMAGE_PERMISSION_RELEVANCE:
       return "NotificationPermissionsV3";
-    case proto::OPTIMIZATION_TARGET_MODEL_EXECUTION_FEATURE_PROOFREADER_API:
-      return "ModelExecutionFeatureProofreaderApi";
     case proto::OPTIMIZATION_TARGET_SEGMENTATION_IOS_DEFAULT_BROWSER_PROMO:
       return "SegmentationIosDefaultBrowserPromo";
     case proto::OPTIMIZATION_TARGET_EDU_CLASSIFIER:
@@ -167,13 +142,16 @@ std::string GetStringNameForOptimizationTarget(
       return "PermissionsAiv4NotificationsAndroid";
     case proto::OPTIMIZATION_TARGET_GENERALIZED_SAFETY:
       return "GeneralizedSafety";
-    case proto::
-        OPTIMIZATION_TARGET_MODEL_EXECUTION_FEATURE_ON_DEVICE_SPEECH_RECOGNITION:
-      return "OnDeviceSpeechRecognition";
     case proto::OPTIMIZATION_TARGET_WEBRTC_NEURAL_RESIDUAL_ECHO_ESTIMATOR:
       return "WebRTCNeuralResidualEchoEstimator";
-    case proto::OPTIMIZATION_TARGET_MODEL_EXECUTION_FEATURE_CLASSIFIER:
-      return "ModelExecutionFeatureClassifier";
+    case proto::OPTIMIZATION_TARGET_WEBRTC_VOICE_ISOLATION_DENOISER:
+      return "WebRTCVoiceIsolationDenoiser";
+    case proto::OPTIMIZATION_TARGET_CONTEXTUAL_TASKS_TAB_RELEVANCE:
+      return "ContextualTasksTabRelevance";
+    case proto::OPTIMIZATION_TARGET_CONTEXTUAL_TASKS_MULTI_TURN_TAB_RELEVANCE:
+      return "ContextualTasksMultiTurnTabRelevance";
+    case proto::OPTIMIZATION_TARGET_SHOPPING_CLASSIFIER:
+      return "ShoppingClassifier";
       // Whenever a new value is added, make sure to add it to the OptTarget
       // variant list in
       // //tools/metrics/histograms/metadata/optimization/histograms.xml.
@@ -207,6 +185,34 @@ base::FilePath GetBaseFileNameForModels() {
 
 base::FilePath GetBaseFileNameForModelInfo() {
   return base::FilePath(FILE_PATH_LITERAL("model-info.pb"));
+}
+
+std::vector<base::FilePath> GetModelFilePaths(
+    const proto::ModelInfo& model_info,
+    const base::FilePath& base_model_dir) {
+  std::vector<base::FilePath> model_file_paths;
+  model_file_paths.emplace_back(
+      base_model_dir.Append(GetBaseFileNameForModels()));
+  model_file_paths.emplace_back(
+      base_model_dir.Append(GetBaseFileNameForModelInfo()));
+  for (const auto& additional_file : model_info.additional_files()) {
+    auto additional_filepath = StringToFilePath(additional_file.file_path());
+    if (!additional_filepath) {
+      continue;
+    }
+    if (!additional_filepath->IsAbsolute()) {
+      model_file_paths.emplace_back(
+          base_model_dir.Append(*additional_filepath));
+    } else {
+      // In older versions (<=127), additional files had absolute path in model
+      // info in the store. For backward compatibility, allow the absolute path
+      // to be used. This can be changed to
+      // `CHECK(!additional_filepath->IsAbsolute())` after a few of
+      // milestones.
+      model_file_paths.emplace_back(*additional_filepath);
+    }
+  }
+  return model_file_paths;
 }
 
 bool CheckAllPathsExist(
@@ -249,8 +255,9 @@ void RecordPredictionModelStoreModelRemovalVersionHistogram(
       "OptimizationGuide.PredictionModelStore.ModelRemovalReason",
       model_removal_reason);
   base::UmaHistogramEnumeration(
-      "OptimizationGuide.PredictionModelStore.ModelRemovalReason." +
-          GetStringNameForOptimizationTarget(optimization_target),
+      base::StrCat(
+          {"OptimizationGuide.PredictionModelStore.ModelRemovalReason.",
+           GetStringNameForOptimizationTarget(optimization_target)}),
       model_removal_reason);
 }
 

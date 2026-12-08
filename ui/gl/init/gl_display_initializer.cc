@@ -26,7 +26,8 @@ void AddInitDisplay(std::vector<DisplayType>* init_displays,
   }
 }
 
-void GetEGLInitDisplays(bool supports_angle_d3d,
+void GetEGLInitDisplays(bool supports_angle,
+                        bool supports_angle_d3d,
                         bool supports_angle_opengl,
                         bool supports_angle_null,
                         bool supports_angle_vulkan,
@@ -41,8 +42,6 @@ void GetEGLInitDisplays(bool supports_angle_d3d,
   // made. If we check too late, it will appear that some users are missing from
   // the group if they are falling back to another path due to crashes or
   // missing support.
-  bool default_angle_metal =
-      base::FeatureList::IsEnabled(features::kDefaultANGLEMetal);
   bool default_angle_vulkan = features::IsDefaultANGLEVulkan();
 
   // If we're already requesting software GL, make sure we don't fallback to the
@@ -61,6 +60,12 @@ void GetEGLInitDisplays(bool supports_angle_d3d,
       (!command_line->HasSwitch(switches::kUseANGLE) ||
        requested_renderer == kANGLEImplementationDefaultName);
 
+  // Only allow falling back to requesting the default display if we're not
+  // running on ANGLE. If we run on ANGLE we want to always explicitly request a
+  // backend. If no backend is selected, we should fail display creation and
+  // fall back to software.
+  bool allow_default_display = !supports_angle;
+
   if (supports_angle_null &&
       (requested_renderer == kANGLEImplementationNullName ||
        gl::GetANGLEImplementation() == ANGLEImplementation::kNull)) {
@@ -68,9 +73,14 @@ void GetEGLInitDisplays(bool supports_angle_d3d,
     return;
   }
 
-  if (supports_angle_metal && use_angle_default && default_angle_metal &&
-      !GetGlWorkarounds().disable_metal) {
-    AddInitDisplay(init_displays, ANGLE_METAL);
+  if (supports_angle_metal) {
+    if (use_angle_default) {
+      AddInitDisplay(init_displays, ANGLE_METAL);
+    } else if (requested_renderer == kANGLEImplementationMetalName) {
+      AddInitDisplay(init_displays, ANGLE_METAL);
+    } else if (requested_renderer == kANGLEImplementationMetalNULLName) {
+      AddInitDisplay(init_displays, ANGLE_METAL_NULL);
+    }
   }
 
   if (supports_angle_vulkan && use_angle_default && default_angle_vulkan) {
@@ -79,16 +89,13 @@ void GetEGLInitDisplays(bool supports_angle_d3d,
 
   if (supports_angle_d3d) {
     if (use_angle_default) {
-      // Default mode for ANGLE - try D3D11, else try D3D9
+      // Default mode for ANGLE - use D3D11.
       if (!GetGlWorkarounds().disable_d3d11) {
         AddInitDisplay(init_displays, ANGLE_D3D11);
       }
-      AddInitDisplay(init_displays, ANGLE_D3D9);
     } else {
       if (requested_renderer == kANGLEImplementationD3D11Name) {
         AddInitDisplay(init_displays, ANGLE_D3D11);
-      } else if (requested_renderer == kANGLEImplementationD3D9Name) {
-        AddInitDisplay(init_displays, ANGLE_D3D9);
       } else if (requested_renderer == kANGLEImplementationD3D11NULLName) {
         AddInitDisplay(init_displays, ANGLE_D3D11_NULL);
       } else if (requested_renderer == kANGLEImplementationD3D11on12Name) {
@@ -146,21 +153,9 @@ void GetEGLInitDisplays(bool supports_angle_d3d,
     }
   }
 
-  if (supports_angle_metal) {
-    if (use_angle_default) {
-      if (!supports_angle_opengl) {
-        AddInitDisplay(init_displays, ANGLE_METAL);
-      }
-    } else if (requested_renderer == kANGLEImplementationMetalName) {
-      AddInitDisplay(init_displays, ANGLE_METAL);
-    } else if (requested_renderer == kANGLEImplementationMetalNULLName) {
-      AddInitDisplay(init_displays, ANGLE_METAL_NULL);
-    }
-  }
-
-  // If no displays are available due to missing angle extensions or invalid
-  // flags, request the default display.
-  if (init_displays->empty()) {
+  // If no displays are available and we're allowed to use the default display
+  // (eg Android native GL driver), insert it.
+  if (init_displays->empty() && allow_default_display) {
     init_displays->push_back(DEFAULT);
   }
 }
@@ -176,7 +171,10 @@ void GetEGLInitDisplaysForTesting(bool supports_angle_d3d,  // IN-TEST
                                   bool supports_angle_metal,
                                   const base::CommandLine* command_line,
                                   std::vector<DisplayType>* init_displays) {
-  GetEGLInitDisplays(supports_angle_d3d, supports_angle_opengl,
+  bool supports_angle = supports_angle_d3d || supports_angle_opengl ||
+                        supports_angle_null || supports_angle_vulkan ||
+                        supports_angle_swiftshader || supports_angle_metal;
+  GetEGLInitDisplays(supports_angle, supports_angle_d3d, supports_angle_opengl,
                      supports_angle_null, supports_angle_vulkan,
                      supports_angle_swiftshader, supports_angle_opengl_egl,
                      supports_angle_metal, command_line, init_displays);
@@ -198,10 +196,8 @@ void GetDisplayInitializationParams(bool* supports_angle,
   if (g_driver_egl.client_ext.b_EGL_ANGLE_platform_angle) {
     supports_angle_d3d =
         g_driver_egl.client_ext.b_EGL_ANGLE_platform_angle_d3d &&
-        (gl::GLImplementationParts(gl::ANGLEImplementation::kD3D9)
-             .IsAllowed(allowed_impls) ||
-         gl::GLImplementationParts(gl::ANGLEImplementation::kD3D11)
-             .IsAllowed(allowed_impls));
+        gl::GLImplementationParts(gl::ANGLEImplementation::kD3D11)
+            .IsAllowed(allowed_impls);
     supports_angle_opengl =
         g_driver_egl.client_ext.b_EGL_ANGLE_platform_angle_opengl &&
         (gl::GLImplementationParts(gl::ANGLEImplementation::kOpenGL)
@@ -233,7 +229,7 @@ void GetDisplayInitializationParams(bool* supports_angle,
                     supports_angle_swiftshader || supports_angle_metal;
 
   base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
-  GetEGLInitDisplays(supports_angle_d3d, supports_angle_opengl,
+  GetEGLInitDisplays(*supports_angle, supports_angle_d3d, supports_angle_opengl,
                      supports_angle_null, supports_angle_vulkan,
                      supports_angle_swiftshader, supports_angle_opengl_egl,
                      supports_angle_metal, command_line, init_displays);

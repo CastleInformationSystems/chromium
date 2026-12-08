@@ -4,6 +4,8 @@
 
 #include "chrome/updater/policy/policy_manager.h"
 
+#include <stddef.h>
+
 #include <algorithm>
 #include <optional>
 #include <string>
@@ -15,9 +17,10 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
+#include "base/time/time.h"
 #include "base/values.h"
+#include "chrome/updater/get_updater_scope.h"
 #include "chrome/updater/policy/manager.h"
-#include "chrome/updater/updater_scope.h"
 
 namespace updater {
 

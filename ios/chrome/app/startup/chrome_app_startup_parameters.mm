@@ -4,8 +4,7 @@
 
 #import "ios/chrome/app/startup/chrome_app_startup_parameters.h"
 
-#import "base/apple/bundle_locations.h"
-#import "base/apple/foundation_util.h"
+#import "base/check.h"
 #import "base/metrics/histogram_functions.h"
 #import "base/metrics/histogram_macros.h"
 #import "base/metrics/user_metrics.h"
@@ -13,10 +12,19 @@
 #import "base/strings/stringprintf.h"
 #import "base/strings/sys_string_conversions.h"
 #import "components/password_manager/core/browser/manage_passwords_referrer.h"
+#import "components/password_manager/core/common/remote_actor/remote_actor_features.h"
+#import "ios/chrome/app/startup/app_group_command_payload.h"
+#import "ios/chrome/app/startup/app_startup_utils.h"
+#import "ios/chrome/app/startup/remote_actor_url_parser.h"
 #import "ios/chrome/browser/default_browser/model/utils.h"
+#import "ios/chrome/browser/google_one/shared/google_one_deep_link_util.h"
+#import "ios/chrome/browser/intelligence/features/features.h"
+#import "ios/chrome/browser/passwords/model/remote_actor/remote_actor_constants.h"
+#import "ios/chrome/browser/passwords/model/remote_actor/remote_actor_metrics.h"
 #import "ios/chrome/browser/shared/model/url/chrome_url_constants.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/common/app_group/app_group_constants.h"
+#import "ios/chrome/common/app_group/widget_constants.h"
 #import "ios/chrome/common/x_callback_url.h"
 #import "ios/components/webui/web_ui_url_constants.h"
 #import "net/base/apple/url_conversions.h"
@@ -26,9 +34,6 @@
 using base::UmaHistogramEnumeration;
 
 namespace {
-
-const char kApplicationGroupCommandDelay[] =
-    "Startup.ApplicationGroupCommandDelay";
 
 // Host string used to detect an "external action" scheme URL.
 NSString* const kExternalActionURLHost = @"ChromeExternalAction";
@@ -41,87 +46,34 @@ NSString* const kExternalActionDefaultBrowserSettings =
 // Action path string for Opening an NTP using external actions.
 NSString* const kExternalActionOpenNTP = @"OpenNTP";
 
+// Action path string for Gemini Promo using external actions.
+NSString* const kExternalActionAppStoreGeminiPromo = @"appstoregeminipromo";
+
+// Action path string for App Switcher testing using external actions.
+NSString* const kExternalActionAppSwitcherTesting = @"appswitchertesting";
+
 // URL Query String parameter to indicate that this openURL: request arrived
 // here due to a Smart App Banner presentation on a Google.com page.
 NSString* const kSmartAppBannerKey = @"safarisab";
 
-// TODO(crbug.com/40725595): When swift is supported move WidgetKit constants to
-// a file where they can be shared with the extension. Currently these are also
-// declared as URLs in ios/c/widget_kit_extension/widget_urls.swift.
-//
-// Scheme used by the widget extension actions. It's important that this scheme
-// is never defined as Custom URL Scheme for Chrome so only the widgets can use
-// the actions on it.
-NSString* const kWidgetKitSchemeChrome = @"chromewidgetkit";
-// Host used to identify Search (small) widget.
-NSString* const kWidgetKitHostSearchWidget = @"search-widget";
-// Host used to identify Quick Actions (medium) widget.
-NSString* const kWidgetKitHostQuickActionsWidget = @"quick-actions-widget";
-// Host used to identify Dino Game (small) widget.
-NSString* const kWidgetKitHostDinoGameWidget = @"dino-game-widget";
-// Host used to identify the Lockscreen Launcher widget.
-NSString* const kWidgetKitHostLockscreenLauncherWidget =
-    @"lockscreen-launcher-widget";
-// Host used to identify the Chrome Shortcuts widget.
-NSString* const kWidgetKitHostShortcutsWidget = @"shortcuts-widget";
-// Host used to identify the Search Passwords widget.
-NSString* const kWidgetKitHostSearchPasswordsWidget =
-    @"search-passwords-widget";
-// Path for search action.
-NSString* const kWidgetKitActionSearch = @"/search";
-// Path for incognito action.
-NSString* const kWidgetKitActionIncognito = @"/incognito";
-// Path for Voice Search action.
-NSString* const kWidgetKitActionVoiceSearch = @"/voicesearch";
-// Path for QR Reader action.
-NSString* const kWidgetKitActionQRReader = @"/qrreader";
-// Path for Lens action.
-NSString* const kWidgetKitActionLens = @"/lens";
-// Path for Game action.
-NSString* const kWidgetKitActionGame = @"/game";
-// Path for open URL action.
-NSString* const kWidgetKitActionOpenURL = @"/open";
-// Path for search passwords action.
-NSString* const kWidgetKitActionSearchPasswords = @"/search-passwords";
-
-const CGFloat kAppGroupTriggersVoiceSearchTimeout = 15.0;
 
 // Histogram helper to log the UMA IOS.WidgetKit.Action histogram.
 void LogWidgetKitAction(WidgetKitExtensionAction action) {
   UmaHistogramEnumeration(kWidgetKitActionHistogram, action);
 }
 
-bool CallerAppIsFirstParty(MobileSessionCallerApp callerApp) {
-  switch (callerApp) {
-    case CALLER_APP_GOOGLE_SEARCH:
-    case CALLER_APP_GOOGLE_GMAIL:
-    case CALLER_APP_GOOGLE_PLUS:
-    case CALLER_APP_GOOGLE_DRIVE:
-    case CALLER_APP_GOOGLE_EARTH:
-    case CALLER_APP_GOOGLE_OTHER:
-    case CALLER_APP_GOOGLE_YOUTUBE:
-    case CALLER_APP_GOOGLE_MAPS:
-    case CALLER_APP_GOOGLE_CHROME_SHARE_EXTENSION:
-    case CALLER_APP_GOOGLE_CHROME_OPEN_EXTENSION:
-    case CALLER_APP_GOOGLE_CHROME:
-      return true;
-    case CALLER_APP_OTHER:
-    case CALLER_APP_APPLE_MOBILESAFARI:
-    case CALLER_APP_APPLE_OTHER:
-    case CALLER_APP_THIRD_PARTY:
-    case CALLER_APP_NOT_AVAILABLE:
-    case MOBILE_SESSION_CALLER_APP_COUNT:
-      return false;
-  }
-}
-
+// LINT.IfChange
+// TODO(crbug.com/462018636): This code will be soon migrated to
+// task_request_for_xcallback_url_context.mm, so any change should be reflected
+// also there. Contact fedegermi for additional information or support.
 TabOpeningPostOpeningAction XCallbackPoaToPostOpeningAction(
     const std::string& poa_param) {
-  if (poa_param == "default-browser-settings") {
+  if (poa_param == kPostOpeningActionDefaultBrowserSettings) {
     return SHOW_DEFAULT_BROWSER_SETTINGS;
   }
   return NO_ACTION;
 }
+// LINT.ThenChange(//ios/chrome/app/task_request_for_xcallback_url_context.mm)
 
 }  // namespace
 
@@ -136,6 +88,7 @@ TabOpeningPostOpeningAction XCallbackPoaToPostOpeningAction(
                         completeURL:(NSURL*)completeURL
                     applicationMode:(ApplicationModeForTabOpening)mode
                forceApplicationMode:(BOOL)forceApplicationMode {
+  CHECK(!IsEnableNewStartupFlowEnabled());
   self = [super initWithExternalURL:externalURL
                         completeURL:net::GURLWithNSURL(completeURL)
                         sourceAppID:declaredSourceApp
@@ -158,6 +111,10 @@ TabOpeningPostOpeningAction XCallbackPoaToPostOpeningAction(
     return nil;
   }
 
+  // LINT.IfChange
+  // TODO(crbug.com/462018636): This code will be soon migrated to
+  // task_request_for_widget_url_context.mm, so any change should be reflected
+  // also there. Contact fedegermi for additional information or support.
   if ([completeURL.scheme isEqualToString:kWidgetKitSchemeChrome]) {
     UMA_HISTOGRAM_ENUMERATION(kUMAMobileSessionStartActionHistogram,
                               START_ACTION_WIDGET_KIT_COMMAND,
@@ -223,18 +180,23 @@ TabOpeningPostOpeningAction XCallbackPoaToPostOpeningAction(
                      forceApplicationMode:forceApplicationMode];
     appStartupParameters.openedViaWidgetScheme = YES;
     return appStartupParameters;
-
+    // LINT.ThenChange(//ios/chrome/app/task_request_for_widget_url_context.mm)
+  } else if ([self isRemoteActorURL:completeURL]) {
+    return [self startupParametersForRemoteActorWithAppID:appID
+                                              completeURL:completeURL
+                                     forceApplicationMode:forceApplicationMode];
+    // LINT.IfChange
+    // TODO(crbug.com/462018636): This code will be soon migrated to
+    // task_request_for_xcallback_url_context.mm, so any change should be
+    // reflected also there. Contact fedegermi for additional information or
+    // support.
   } else if (IsXCallbackURL(parsedURL)) {
     base::UmaHistogramEnumeration(kAppLaunchSource,
                                   AppLaunchSource::X_CALLBACK);
     // TODO(crbug.com/41004788): Temporary fix.
     NSString* action = [completeURL path];
     // Currently only "open" and "app-group-command" are supported.
-    if ([action
-            isEqualToString:
-                [NSString
-                    stringWithFormat:
-                        @"/%s", app_group::kChromeAppGroupXCallbackCommand]]) {
+    if (IsXCallbackAppGroupCommandPath(action)) {
       UMA_HISTOGRAM_ENUMERATION(kUMAMobileSessionStartActionHistogram,
                                 START_ACTION_XCALLBACK_APPGROUP_COMMAND,
                                 MOBILE_SESSION_START_ACTION_COUNT);
@@ -244,7 +206,7 @@ TabOpeningPostOpeningAction XCallbackPoaToPostOpeningAction(
                                  forceApplicationMode:forceApplicationMode];
     }
 
-    if (![action isEqualToString:@"/open"]) {
+    if (!IsXCallbackOpenCommandPath(action)) {
       UMA_HISTOGRAM_ENUMERATION(kUMAMobileSessionStartActionHistogram,
                                 START_ACTION_XCALLBACK_OTHER,
                                 MOBILE_SESSION_START_ACTION_COUNT);
@@ -254,17 +216,19 @@ TabOpeningPostOpeningAction XCallbackPoaToPostOpeningAction(
     UMA_HISTOGRAM_ENUMERATION(kUMAMobileSessionStartActionHistogram,
                               START_ACTION_XCALLBACK_OPEN,
                               MOBILE_SESSION_START_ACTION_COUNT);
+    // LINT.ThenChange(//ios/chrome/app/task_request_for_xcallback_url_context.mm)
 
     std::map<std::string, std::string> parameters =
         ExtractQueryParametersFromXCallbackURL(parsedURL);
-    GURL URLQueryParam = GURL(parameters["url"]);
+    GURL URLQueryParam = GURL(parameters[kXCallbackOpenCommandURLParameter]);
     if (!URLQueryParam.is_valid() ||
         (!URLQueryParam.SchemeIs(url::kHttpScheme) &&
          !URLQueryParam.SchemeIs(url::kHttpsScheme))) {
       return nil;
     }
     TabOpeningPostOpeningAction postOpeningAction =
-        XCallbackPoaToPostOpeningAction(parameters["poa"]);
+        XCallbackPoaToPostOpeningAction(
+            parameters[kPostOpeningActionParameter]);
 
     ChromeAppStartupParameters* startupParameters =
         [[ChromeAppStartupParameters alloc]
@@ -292,6 +256,11 @@ TabOpeningPostOpeningAction XCallbackPoaToPostOpeningAction(
         [self startupParametersForExternalActionWithAppID:appID
                                               completeURL:completeURL
                                      forceApplicationMode:forceApplicationMode];
+    // LINT.IfChange
+    // TODO(crbug.com/462018636): This code will be soon migrated to
+    // task_request_for_standard_url_context.mm, so any change should be
+    // reflected also there. Contact fedegermi for additional information or
+    // support.
   } else if (parsedURL.SchemeIsFile()) {
     UMA_HISTOGRAM_ENUMERATION(kUMAMobileSessionStartActionHistogram,
                               START_ACTION_OPEN_FILE,
@@ -354,12 +323,21 @@ TabOpeningPostOpeningAction XCallbackPoaToPostOpeningAction(
                                     AppLaunchSource::LINK_OPENED_FROM_OS);
       LogOpenHTTPURLFromExternalURL();
     }
+    // LINT.ThenChange(//ios/chrome/app/task_request_for_standard_url_context.mm)
 
     if (!externalURL.is_valid()) {
       return nil;
     }
+    GURL urlToOpen = externalURL;
+    GURL googleOneURL;
+    BOOL isGoogleOneDeepLink = IsGoogleOneDeepLinkEnabled() &&
+                               IsGoogleOneDeepLinkURL(parsedURL, &googleOneURL);
+    if (isGoogleOneDeepLink) {
+      urlToOpen = GURL();
+      completeURL = net::NSURLWithGURL(googleOneURL);
+    }
     ChromeAppStartupParameters* params = [[ChromeAppStartupParameters alloc]
-         initWithExternalURL:externalURL
+         initWithExternalURL:urlToOpen
            declaredSourceApp:appID
              secureSourceApp:nil
                  completeURL:completeURL
@@ -367,9 +345,50 @@ TabOpeningPostOpeningAction XCallbackPoaToPostOpeningAction(
         forceApplicationMode:forceApplicationMode];
     params.openedWithURL = YES;
     params.openedViaFirstPartyScheme =
-        openedViaSpecificScheme && CallerAppIsFirstParty(params.callerApp);
+        openedViaSpecificScheme && IsCallerAppFirstParty(params.callerApp);
+    if (isGoogleOneDeepLink) {
+      params.postOpeningAction = SHOW_GOOGLE_ONE_SCREEN;
+    }
     return params;
   }
+}
+
+// Returns `YES` if the URL matches the Remote Actor host.
++ (BOOL)isRemoteActorURL:(NSURL*)URL {
+  return [URL.host isEqualToString:kRemoteActorURLHost];
+}
+
+// Returns the startup parameters for a Remote Actor request. Returns `nil` if
+// the feature flag is disabled or if the payload or nonce query parameters are
+// missing.
++ (instancetype)startupParametersForRemoteActorWithAppID:(NSString*)appID
+                                             completeURL:(NSURL*)completeURL
+                                    forceApplicationMode:
+                                        (BOOL)forceApplicationMode {
+  if (!password_manager::features::
+          RemoteActorCredentialSharingGeminiEnabled()) {
+    return nil;
+  }
+
+  std::optional<RemoteActorRequest> request =
+      ExtractRemoteActorRequestFromURL(net::GURLWithNSURL(completeURL));
+  if (!request.has_value()) {
+    RecordRemoteActorMissingQueryParameters();
+    return nil;
+  }
+
+  ChromeAppStartupParameters* params = [[ChromeAppStartupParameters alloc]
+       initWithExternalURL:GURL()
+         declaredSourceApp:appID
+           secureSourceApp:nil
+               completeURL:completeURL
+           applicationMode:ApplicationModeForTabOpening::UNDETERMINED
+      forceApplicationMode:forceApplicationMode];
+  params.postOpeningAction =
+      TabOpeningPostOpeningAction::REMOTE_ACTOR_CREDENTIAL_SHARING;
+  params.remoteActorRequest = std::move(request);
+
+  return params;
 }
 
 // Returns true if the URL passed is an external action URL, defined by having
@@ -397,6 +416,10 @@ TabOpeningPostOpeningAction XCallbackPoaToPostOpeningAction(
 // Returns the correct startup parameters for a given external action passed as
 // path to the external action "scheme". Returns nil (no-op) if the action is
 // not recognized.
+// LINT.IfChange
+// TODO(crbug.com/462018636): This code will be soon migrated to
+// task_request_for_standard_url_context.mm, so any change should be reflected
+// also there. Contact fedegermi for additional information or support.
 + (instancetype)startupParametersForExternalActionWithAppID:(NSString*)appID
                                                 completeURL:(NSURL*)completeURL
                                        forceApplicationMode:
@@ -443,86 +466,75 @@ TabOpeningPostOpeningAction XCallbackPoaToPostOpeningAction(
                                  forceApplicationMode:forceApplicationMode];
       params.postOpeningAction = EXTERNAL_ACTION_SHOW_BROWSER_SETTINGS;
     }
+  } else if ([path isEqualToString:kExternalActionAppStoreGeminiPromo]) {
+    base::RecordAction(base::UserMetricsAction(
+        "MobileExternalActionURLOpenedWithAppStoreGeminiPromo"));
+    action = IOSExternalAction::ACTION_APP_STORE_GEMINI_PROMO;
+    params = [self
+        startupParametersForExternalActionWithAppID:appID
+                                        completeURL:completeURL
+                                        externalURL:GURL(
+                                                        kGeminiAppStorePromoURL)
+                               forceApplicationMode:forceApplicationMode];
+    params.postOpeningAction = TRIGGER_GEMINI_PROMO;
+  } else if (IsAppSwitcherAISummarizationTestingExternalURLEnabled() &&
+             [path isEqualToString:kExternalActionAppSwitcherTesting]) {
+    // TODO(crbug.com/527016607): Remove this entire testing path when the
+    // feature is enabled by default.
+    action = IOSExternalAction::ACTION_START_GEMINI_AI_SUMMARIZATION;
+
+    GURL externalURL = GURL(kGeminiAppStorePromoURL);
+    std::string queryURLString;
+    if (net::GetValueForKeyInQuery(net::GURLWithNSURL(completeURL), "url",
+                                   &queryURLString)) {
+      GURL parsedQueryURL(queryURLString);
+      if (parsedQueryURL.is_valid() && parsedQueryURL.SchemeIsHTTPOrHTTPS()) {
+        externalURL = parsedQueryURL;
+      }
+    }
+
+    params =
+        [self startupParametersForExternalActionWithAppID:appID
+                                              completeURL:completeURL
+                                              externalURL:externalURL
+                                     forceApplicationMode:forceApplicationMode];
+    params.postOpeningAction = START_GEMINI_AI_SUMMARIZATION;
+
+    std::string hashedUserIDString;
+    if (net::GetValueForKeyInQuery(net::GURLWithNSURL(completeURL),
+                                   "hashed_user_id", &hashedUserIDString)) {
+      params.appSwitcherHashedUserID =
+          base::SysUTF8ToNSString(hashedUserIDString);
+    }
   } else {
     action = IOSExternalAction::ACTION_INVALID;
     params = nil;
   }
 
   base::UmaHistogramEnumeration(kExternalActionHistogram, action);
-  params.openedViaFirstPartyScheme = CallerAppIsFirstParty(params.callerApp);
+  params.openedViaFirstPartyScheme = IsCallerAppFirstParty(params.callerApp);
   return params;
 }
+// LINT.ThenChange(//ios/chrome/app/task_request_for_standard_url_context.mm)
 
 + (instancetype)startupParametersForExtensionCommandWithURL:(NSURL*)URL
                                           sourceApplication:(NSString*)appID
                                        forceApplicationMode:
                                            (BOOL)forceApplicationMode {
-  NSUserDefaults* sharedDefaults = app_group::GetGroupUserDefaults();
-
-  NSString* commandDictionaryPreference =
-      base::SysUTF8ToNSString(app_group::kChromeAppGroupCommandPreference);
-  NSDictionary* commandDictionary = base::apple::ObjCCast<NSDictionary>(
-      [sharedDefaults objectForKey:commandDictionaryPreference]);
-
-  [sharedDefaults removeObjectForKey:commandDictionaryPreference];
-
-  // `sharedDefaults` is used for communication between apps. Synchronize to
-  // avoid synchronization issues (like removing the next order).
-  [sharedDefaults synchronize];
-
-  if (!commandDictionary) {
-    return nil;
-  }
-
-  NSString* commandCallerPreference =
-      base::SysUTF8ToNSString(app_group::kChromeAppGroupCommandAppPreference);
-  NSString* commandCaller = base::apple::ObjCCast<NSString>(
-      [commandDictionary objectForKey:commandCallerPreference]);
-
-  NSString* commandPreference = base::SysUTF8ToNSString(
-      app_group::kChromeAppGroupCommandCommandPreference);
-  NSString* command = base::apple::ObjCCast<NSString>(
-      [commandDictionary objectForKey:commandPreference]);
-
-  NSString* commandTimePreference =
-      base::SysUTF8ToNSString(app_group::kChromeAppGroupCommandTimePreference);
-  id commandTime = base::apple::ObjCCast<NSDate>(
-      [commandDictionary objectForKey:commandTimePreference]);
-
-  NSString* commandTextPreference =
-      base::SysUTF8ToNSString(app_group::kChromeAppGroupCommandTextPreference);
-  NSString* externalText = base::apple::ObjCCast<NSString>(
-      [commandDictionary objectForKey:commandTextPreference]);
-
-  NSString* commandDataPreference =
-      base::SysUTF8ToNSString(app_group::kChromeAppGroupCommandDataPreference);
-  NSData* externalData = base::apple::ObjCCast<NSData>(
-      [commandDictionary objectForKey:commandDataPreference]);
-
-  NSString* commandIndexPreference =
-      base::SysUTF8ToNSString(app_group::kChromeAppGroupCommandIndexPreference);
-  NSNumber* index = base::apple::ObjCCast<NSNumber>(
-      [commandDictionary objectForKey:commandIndexPreference]);
-
-  if (!commandCaller || !command || !commandTimePreference) {
-    return nil;
-  }
-
-  // Check the time of the last request to avoid app from intercepting old
-  // open url request and replay it later.
-  NSTimeInterval delay = [[NSDate date] timeIntervalSinceDate:commandTime];
-  UMA_HISTOGRAM_COUNTS_100(kApplicationGroupCommandDelay, delay);
-  if (delay > kAppGroupTriggersVoiceSearchTimeout) {
+  AppGroupCommandPayload payload = ConsumeAppGroupCommandPayload();
+  // Expired commands are discarded to avoid an app intercepting an old open
+  // URL request and replaying it later.
+  if (!payload.is_valid) {
     return nil;
   }
   return [ChromeAppStartupParameters
-      startupParametersForCommand:command
-                 withExternalText:externalText
-                     externalData:externalData
-                            index:index
+      startupParametersForCommand:payload.command
+                 withExternalText:payload.external_text
+                     externalData:payload.external_data
+                            index:payload.index
                               URL:URL
                 sourceApplication:appID
-          secureSourceApplication:commandCaller
+          secureSourceApplication:payload.caller_app
              forceApplicationMode:forceApplicationMode];
 }
 
@@ -537,6 +549,7 @@ TabOpeningPostOpeningAction XCallbackPoaToPostOpeningAction(
   ExtensionAction action = ACTION_NO_ACTION;
   ChromeAppStartupParameters* params = nil;
 
+  // LINT.IfChange
   if ([command
           isEqualToString:base::SysUTF8ToNSString(
                               app_group::kChromeAppGroupVoiceSearchCommand)]) {
@@ -749,7 +762,12 @@ TabOpeningPostOpeningAction XCallbackPoaToPostOpeningAction(
     [params setPostOpeningAction:SEARCH_PASSWORDS];
     action = ACTION_NO_ACTION;
   }
+  // LINT.ThenChange(//ios/chrome/app/task_request_for_xcallback_url_context.mm)
 
+  // LINT.IfChange
+  // TODO(crbug.com/462018636): This code will be soon migrated to
+  // task_request_for_widget_url_context.mm, so any change should be reflected
+  // also there. Contact fedegermi for additional information or support.
   if ([secureAppID isEqualToString:kWidgetKitHostSearchWidget]) {
     LogWidgetKitAction(WidgetKitExtensionAction::ACTION_SEARCH_WIDGET_SEARCH);
   }
@@ -825,68 +843,18 @@ TabOpeningPostOpeningAction XCallbackPoaToPostOpeningAction(
     base::RecordAction(base::UserMetricsAction(
         "MobileSearchPasswordsWidgetOpenPasswordManager"));
   }
+  // LINT.ThenChange(//ios/chrome/app/task_request_for_widget_url_context.mm)
   return params;
 }
 
 - (MobileSessionCallerApp)callerApp {
-  if ([_secureSourceApp
-          isEqualToString:app_group::kOpenCommandSourceShareExtension]) {
-    return CALLER_APP_GOOGLE_CHROME_SHARE_EXTENSION;
-  }
-  if ([_secureSourceApp
-          isEqualToString:app_group::kOpenCommandSourceOpenExtension]) {
-    return CALLER_APP_GOOGLE_CHROME_OPEN_EXTENSION;
-  }
-
-  if (![_declaredSourceApp length]) {
-    if (self.completeURL.SchemeIs(url::kHttpScheme) ||
-        self.completeURL.SchemeIs(url::kHttpsScheme)) {
-      // If Chrome is opened via the system default browser mechanism, the
-      // action should be differentiated from the case where the source is
-      // unknown.
-      return CALLER_APP_THIRD_PARTY;
-    }
-    return CALLER_APP_NOT_AVAILABLE;
-  }
-
-  if ([_declaredSourceApp
-          isEqualToString:[base::apple::FrameworkBundle() bundleIdentifier]]) {
-    return CALLER_APP_GOOGLE_CHROME;
-  }
-  if ([_declaredSourceApp isEqualToString:@"com.google.GoogleMobile"]) {
-    return CALLER_APP_GOOGLE_SEARCH;
-  }
-  if ([_declaredSourceApp isEqualToString:@"com.google.Gmail"]) {
-    return CALLER_APP_GOOGLE_GMAIL;
-  }
-  if ([_declaredSourceApp isEqualToString:@"com.google.GooglePlus"]) {
-    return CALLER_APP_GOOGLE_PLUS;
-  }
-  if ([_declaredSourceApp isEqualToString:@"com.google.Drive"]) {
-    return CALLER_APP_GOOGLE_DRIVE;
-  }
-  if ([_declaredSourceApp isEqualToString:@"com.google.b612"]) {
-    return CALLER_APP_GOOGLE_EARTH;
-  }
-  if ([_declaredSourceApp isEqualToString:@"com.google.ios.youtube"]) {
-    return CALLER_APP_GOOGLE_YOUTUBE;
-  }
-  if ([_declaredSourceApp isEqualToString:@"com.google.Maps"]) {
-    return CALLER_APP_GOOGLE_MAPS;
-  }
-  if ([_declaredSourceApp hasPrefix:@"com.google."]) {
-    return CALLER_APP_GOOGLE_OTHER;
-  }
-  if ([_declaredSourceApp isEqualToString:@"com.apple.mobilesafari"]) {
-    return CALLER_APP_APPLE_MOBILESAFARI;
-  }
-  if ([_declaredSourceApp hasPrefix:@"com.apple."]) {
-    return CALLER_APP_APPLE_OTHER;
-  }
-
-  return CALLER_APP_OTHER;
+  return GetCallerApp(_declaredSourceApp, _secureSourceApp, self.completeURL);
 }
 
+// LINT.IfChange
+// TODO(crbug.com/462018636): This code will be soon migrated to
+// task_request_url_context.mm, so any change should be reflected also there.
+// Contact fedegermi for additional information or support.
 - (first_run::ExternalLaunch)launchSource {
   if ([self callerApp] != CALLER_APP_APPLE_MOBILESAFARI) {
     return first_run::LAUNCH_BY_OTHERS;
@@ -921,5 +889,6 @@ TabOpeningPostOpeningAction XCallbackPoaToPostOpeningAction(
   }
   return first_run::LAUNCH_BY_SMARTAPPBANNER;
 }
+// LINT.ThenChange(//ios/chrome/app/task_request_url_context.mm)
 
 @end

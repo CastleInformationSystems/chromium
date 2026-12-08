@@ -6,6 +6,7 @@ module autofill.mojom;
 
 import "components/autofill/core/common/mojom/autofill_types.mojom";
 import "mojo/public/mojom/base/string16.mojom";
+import "third_party/blink/public/mojom/tokens/tokens.mojom";
 
 // There is one instance of this interface per render frame in the render
 // process. All methods are called by browser on renderer.
@@ -18,13 +19,18 @@ interface AutofillAgent {
   // Triggers extraction of new or updated forms. This is called when a form is
   // seen in a subframe and it is not known yet which form in the parent frame
   // contains the form in the subframe.
-  TriggerFormExtraction();
+  // If `force` is true, the form cache is cleared before extracting forms so
+  // that all forms are re-extracted.
+  TriggerFormExtraction(bool force);
 
   // Triggers extraction of new or updated forms and notifies the caller when
   // it's done.
+  // If `force` is true, the form cache is cleared before extracting forms so
+  // that all forms are re-extracted.
   // If `success == false`, TriggerFormExtractionWithResponse() was triggered
-  // while another TriggerFormExtractionWithResponse() was ongoing.
-  TriggerFormExtractionWithResponse() => (bool success);
+  // while another TriggerFormExtractionWithResponse() was ongoing, or form
+  // extraction was aborted (e.g., due to a navigation before the timer fired).
+  TriggerFormExtractionWithResponse(bool force) => (bool success);
 
   // Fills or previews the form identified by `form` with the data of its
   // fields. `action_type` denotes if the action is a Fill or Undo.
@@ -67,9 +73,9 @@ interface AutofillAgent {
   // was found.
   // See `form_util::ExtractFinalCheckoutAmountFromDom()` for details.
   ExtractLabeledTextNodeValue(mojo_base.mojom.String16 value_regex,
-                        mojo_base.mojom.String16 label_regex,
-                        uint32 number_of_ancestor_levels_to_search) =>
-      (string value);
+                              mojo_base.mojom.String16 label_regex,
+                              uint32 number_of_ancestor_levels_to_search)
+      => (string value);
 
   // Sends the heuristic and server field type predictions to the renderer.
   FieldTypePredictionsAvailable(array<FormDataPredictions> forms);
@@ -80,11 +86,6 @@ interface AutofillAgent {
 
   // Tells the renderer that the Autofill previewed form should be cleared.
   ClearPreviewedForm();
-
-  // Finds potential "Sign in with Google" buttons in the DOM and returns their
-  // relevant data. The renderer should perform minimal filtering and leave the
-  // decision to the browser.
-  FindPotentialSiwgButtons() => (array<SiwgButtonData> siwg_button_data);
 
   // Tells the renderer to trigger Autofill suggestions on the `field`, as if
   // triggered through the provided `trigger_source`.
@@ -100,14 +101,14 @@ interface AutofillAgent {
   TriggerSuggestions(
       FieldRendererId field, AutofillSuggestionTriggerSource trigger_source);
 
-  // Sets the autofill/autocomplete suggestion availability of `field` (if it is
-  // still the currently selected node).
+  // Sets the autofill/autocomplete suggestion availability of `field` (if it
+  // still exists).
   SetSuggestionAvailability(
       FieldRendererId field,
       AutofillSuggestionAvailability suggestion_availability);
 
-  // Sets the value of `field` (if it is still the currently selected node).
-  // to the given data list value.
+  // Sets the value of `field` (if it still exists) to the given data list
+  // value.
   AcceptDataListSuggestion(
       FieldRendererId field, mojo_base.mojom.String16 value);
 
@@ -126,10 +127,43 @@ interface AutofillAgent {
   GetPotentialLastFourCombinationsForStandaloneCvc()
       => (array<string> potential_matches);
 
-  // Asks the renderer to dispatch a custom DOM event on a specific field.
-  // The event will be of type VerifiedEvent.
-  DispatchEmailVerifiedEvent(
-      FieldRendererId field_id, string presentation_token);
+  // Part of the Email Verification Protocol (EVP).
+  // The website can include an email field and a hidden token field with a
+  // `nonce` attribute in the same form.
+  // When the user autofills the email, the browser detects this and tries to
+  // verify the email.
+  // This method queries the renderer if it has an email-verification-token
+  // field in the form owning the `email_field_id`. If so, returns its nonce.
+  // Otherwise, returns a nullopt.
+  // The browser will then send this nonce (challenge) to the verifier (issuer)
+  // to get a token.
+  GetNonceForEmailVerification(FieldRendererId email_field_id)
+      => (string? nonce);
+
+  // Sends an email verification token along with the corresponding email
+  // address and the email field's ID to the renderer. At form submission
+  // time, the renderer will verify that the email field's value still
+  // matches the verified email address, find the associated token field,
+  // and inject the token.
+  SendEmailVerificationToken(
+      FieldRendererId email_field_id, string email, string token);
+
+  // Starts observing the visibility of the field identified by `field_id`.
+  // The `observer` will be notified when the field becomes visible (e.g.,
+  // meets the 800ms visibility condition). Only one field can be actively
+  // observed at a time. A subsequent call to `ObserveFieldVisibility()` will
+  // cancel the previous observer's subscription. The caller can detect this
+  // cancellation by registering a disconnect handler via
+  // `set_disconnect_handler()`.
+  //
+  // Note: We use a `pending_remote<AutofillVisibilityObserver>` instead of a
+  // standard Mojo response callback (e.g., `=> (bool is_visible)`) because the
+  // visibility condition depends on user interaction (scrolling) and may be
+  // delayed indefinitely. Since standard Mojo response callbacks are expected
+  // to return promptly, we avoid using a response callback here in favor of a
+  // dedicated Mojo observer interface.
+  ObserveFieldVisibility(FieldRendererId field_id,
+                         pending_remote<AutofillVisibilityObserver> observer);
 };
 
 // There is one instance of this interface per render frame in the render
@@ -144,18 +178,19 @@ interface PasswordAutofillAgent {
   // Fills the username and password with with given values.
   FillPasswordSuggestion(
       mojo_base.mojom.String16 username, mojo_base.mojom.String16 password)
-         => (bool success);
+      => (bool success);
 
   // Similar to FillPasswordSuggestion, but is also provided the
   // FieldRendererIds of the elements to be filled.
   // `suggestion_source` specified how the user has interacted with
   // PWM suggestions, such as manual fallback. Used to update the
   // `FieldPropertiesMask` of the filled fields.
-  FillPasswordSuggestionById(FieldRendererId username_element_id,
-                             FieldRendererId password_element_id,
-                             mojo_base.mojom.String16 username,
-                             mojo_base.mojom.String16 password,
-                             AutofillSuggestionTriggerSource suggestion_source);
+  FillPasswordSuggestionById(
+      FieldRendererId username_element_id,
+      FieldRendererId password_element_id,
+      mojo_base.mojom.String16 username,
+      mojo_base.mojom.String16 password,
+      AutofillSuggestionTriggerSource suggestion_source);
 
   // Previews the username and password, determined from the given
   // FieldRendererIds, with the given values.
@@ -168,7 +203,7 @@ interface PasswordAutofillAgent {
   // This is the "no results" equivalent of ApplyFillDataOnParsingCompletion. In
   // certain cases the password manager shows popups (e.g. promo UIs) even if
   // there are no saved credentials.
- InformNoSavedCredentials(bool should_show_popup_without_passwords);
+  InformNoSavedCredentials(bool should_show_popup_without_passwords);
 
   // Fills the given `credential` into the last focused text input.
   FillIntoFocusedField(
@@ -181,8 +216,9 @@ interface PasswordAutofillAgent {
   // `field_properties` will be used to update the field data map with
   // metadata about filling. See `FieldPropertiesFlags` for potential
   // values.
-  FillField(FieldRendererId field_id, mojo_base.mojom.String16 value,
-    uint32 field_properties) => (bool success);
+  FillField(FieldRendererId field_id,
+            mojo_base.mojom.String16 value,
+            uint32 field_properties) => (bool success);
 
   // Fills a given change password form, specifically `password_element_id` with
   // `old_password` and `new_password_element_id`, `confirm_password_element_id`
@@ -235,4 +271,33 @@ interface PasswordGenerationAgent {
   // Tells the renderer to advance focus to the next field after password fields
   // (assuming that password fields are adjacent in account creation).
   FocusNextFieldAfterPasswords();
+};
+
+// Runs the custom form control script of a frame's current document in the
+// renderer. A custom form control script can detect, read and fill the page's
+// custom form controls (e.g. select-like widgets that aren't <select>
+// elements) from an isolated world. Only available if the embedder enables
+// custom form control scripts through
+// `AutofillAgent::EnableCustomFormControlScripts()` (in Chrome, if
+// `features::kAutofillCustomFormControlScripts` is enabled); then there is one
+// instance per render frame. All methods are called by the browser on the
+// renderer; replies come from the renderer, are informational and untrusted.
+//
+// For prototyping only: this isn't safe to ship yet (see `LoadUnsafeScript()`).
+interface CustomFormControlAgent {
+  // Loads `script` (whose size the browser limits) for `document`, which must
+  // be the frame's current document. The browser may send a call after it sent
+  // a navigation to the renderer, but before it learned that the navigation
+  // committed. Then the call names the previous document, which isn't the
+  // current document anymore when the call arrives. In that case, this does
+  // nothing and `success` is false. Otherwise, any previous script is dropped,
+  // even if loading fails, and `success` is false if the script couldn't be
+  // loaded, e.g. because it threw or didn't declare the expected entry point.
+  // Scripts are dropped when a new document is committed.
+  //
+  // Unsafe: the script can read and change the frame's DOM, and how to make
+  // that safe is still open. Only for prototyping behind
+  // `features::kAutofillCustomFormControlScripts`.
+  LoadUnsafeScript(blink.mojom.DocumentToken document, string script)
+      => (bool success);
 };

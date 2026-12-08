@@ -9,7 +9,6 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.Application;
-import android.content.SharedPreferences;
 import android.view.Window;
 
 import androidx.annotation.AnyThread;
@@ -18,6 +17,7 @@ import androidx.annotation.VisibleForTesting;
 
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.build.annotations.NullMarked;
@@ -34,7 +34,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Map.Entry;
 
 import javax.annotation.concurrent.GuardedBy;
 
@@ -55,9 +54,7 @@ public class ApplicationStatus {
         private boolean mHasWindowFocus;
         private final ObserverList<ActivityStateListener> mListeners = new ObserverList<>();
 
-        /**
-         * @return The current {@link ActivityState} of the activity.
-         */
+        /** Returns the current {@link ActivityState} of the activity. */
         @ActivityState
         public int getStatus() {
             return mStatus;
@@ -70,9 +67,7 @@ public class ApplicationStatus {
             mStatus = status;
         }
 
-        /**
-         * @return Whether the activity has window focus.
-         */
+        /** Returns whether the activity has window focus. */
         public boolean hasWindowFocus() {
             return mHasWindowFocus;
         }
@@ -84,9 +79,7 @@ public class ApplicationStatus {
             mHasWindowFocus = hasWindowFocus;
         }
 
-        /**
-         * @return A list of {@link ActivityStateListener}s listening to this activity.
-         */
+        /** Returns a list of {@link ActivityStateListener}s listening to this activity. */
         public ObserverList<ActivityStateListener> getListeners() {
             return mListeners;
         }
@@ -96,7 +89,7 @@ public class ApplicationStatus {
      * A map of which observers listen to state changes from which {@link Activity}.
      *
      * <p>Access to the cached state should be synchronized by this map.
-     **/
+     */
     @GuardedBy("sActivityInfo")
     private static final Map<Activity, ActivityInfo> sActivityInfo =
             new HashMap<Activity, ActivityInfo>();
@@ -104,9 +97,6 @@ public class ApplicationStatus {
     /** A map to cache TaskId for each {@link Activity}. */
     public static final Map<Activity, Integer> sActivityTaskId =
             Collections.synchronizedMap(new HashMap<Activity, Integer>());
-
-    // Shared preferences key for TaskId caching of an activity.
-    private static final String CACHE_ACTIVITY_TASKID_KEY = "cache_activity_taskid_enabled";
 
     @SuppressLint("SupportAnnotationUsage")
     @ApplicationState
@@ -231,21 +221,7 @@ public class ApplicationStatus {
         sTaskVisibilityListeners.removeObserver(listener);
     }
 
-    public static void setCachingEnabled(boolean enabled) {
-        SharedPreferences.Editor editor = ContextUtils.getAppSharedPreferences().edit();
-        editor.putBoolean(CACHE_ACTIVITY_TASKID_KEY, enabled).apply();
-    }
-
-    public static boolean isCachingEnabled() {
-        try (StrictModeContext ignored = StrictModeContext.allowDiskReads()) {
-            return ContextUtils.getAppSharedPreferences()
-                    .getBoolean(CACHE_ACTIVITY_TASKID_KEY, false);
-        }
-    }
-
     public static int getTaskId(Activity activity) {
-        if (!isCachingEnabled()) return activity.getTaskId();
-
         if (!sActivityTaskId.containsKey(activity)) {
             synchronized (sActivityTaskId) {
                 sActivityTaskId.put(activity, activity.getTaskId());
@@ -486,14 +462,13 @@ public class ApplicationStatus {
     }
 
     /** Testing method to update the state of the specified activity. */
-    @VisibleForTesting
     @MainThread
     public static void onStateChangeForTesting(Activity activity, int newState) {
         onStateChange(activity, newState);
     }
 
     /**
-     * @return The most recent focused {@link Activity} tracked by this class.  Being focused means
+     * Returns the most recent focused {@link Activity} tracked by this class. Being focused means
      * out of all the activities tracked here, it has most recently gained window focus.
      */
     @MainThread
@@ -501,9 +476,7 @@ public class ApplicationStatus {
         return sActivity;
     }
 
-    /**
-     * @return A {@link List} of all non-destroyed {@link Activity}s.
-     */
+    /** Returns a {@link List} of all non-destroyed {@link Activity}s. */
     @AnyThread
     public static List<Activity> getRunningActivities() {
         assert isInitialized();
@@ -566,9 +539,7 @@ public class ApplicationStatus {
         }
     }
 
-    /**
-     * @return The state of the application (see {@link ApplicationState}).
-     */
+    /** Returns the state of the application (see {@link ApplicationState}). */
     @AnyThread
     @ApplicationState
     @CalledByNative
@@ -796,14 +767,14 @@ public class ApplicationStatus {
     }
 
     /**
-     * Determines the current application state as defined by {@link ApplicationState}.  This will
+     * Determines the current application state as defined by {@link ApplicationState}. This will
      * loop over all the activities and check their state to determine what the general application
      * state should be.
      *
      * @return HAS_RUNNING_ACTIVITIES if any activity is not paused, stopped, or destroyed.
-     * HAS_PAUSED_ACTIVITIES if none are running and one is paused.
-     * HAS_STOPPED_ACTIVITIES if none are running/paused and one is stopped.
-     * HAS_DESTROYED_ACTIVITIES if none are running/paused/stopped.
+     *     HAS_PAUSED_ACTIVITIES if none are running and one is paused. HAS_STOPPED_ACTIVITIES if
+     *     none are running/paused and one is stopped. HAS_DESTROYED_ACTIVITIES if none are
+     *     running/paused/stopped.
      */
     @ApplicationState
     @GuardedBy("sActivityInfo")
@@ -842,6 +813,6 @@ public class ApplicationStatus {
     interface Natives {
         // Called to notify the native side of state changes.
         // IMPORTANT: This is always called on the main thread!
-        void onApplicationStateChange(@ApplicationState int newState);
+        void onApplicationStateChange(@JniType("ApplicationState") @ApplicationState int newState);
     }
 }

@@ -14,9 +14,6 @@
 #include "base/dcheck_is_on.h"
 #include "base/memory/ptr_util.h"
 #include "cc/input/hit_test_opaqueness.h"
-#include "cc/input/layer_selection_bound.h"
-#include "cc/paint/element_id.h"
-#include "third_party/blink/renderer/platform/geometry/infinite_int_rect.h"
 #include "third_party/blink/renderer/platform/graphics/paint/display_item.h"
 #include "third_party/blink/renderer/platform/graphics/paint/display_item_list.h"
 #include "third_party/blink/renderer/platform/graphics/paint/paint_artifact.h"
@@ -84,7 +81,6 @@ struct SubsequencesData {
 };
 
 class PaintController;
-struct TrackedElementRect;
 
 class PLATFORM_EXPORT PaintControllerPersistentData
     : public GarbageCollected<PaintControllerPersistentData> {
@@ -180,17 +176,17 @@ class PLATFORM_EXPORT PaintController {
                                const RegionCaptureCropId& crop_id,
                                const gfx::Rect& rect);
 
-  void RecordTrackedElementData(const DisplayItemClient& client,
-                                const TrackedElementRect& tracked_element_rect,
-                                const gfx::Rect& rect);
+  void RecordTrackedElementData(
+      const DisplayItemClient& client,
+      const gfx::Rect& element_paint_rect,
+      const TrackedElementSubRects& tracked_element_sub_rects);
 
   void RecordScrollHitTestData(
       const DisplayItemClient&,
       DisplayItem::Type,
       const TransformPaintPropertyNode* scroll_translation,
       const gfx::Rect& scroll_hit_test_rect,
-      cc::HitTestOpaqueness,
-      const gfx::Rect& scrolling_contents_cull_rect = InfiniteIntRect());
+      cc::HitTestOpaqueness);
 
   void RecordSelection(std::optional<PaintedSelectionBound> start,
                        std::optional<PaintedSelectionBound> end,

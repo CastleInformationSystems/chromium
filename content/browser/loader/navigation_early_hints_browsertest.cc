@@ -14,6 +14,7 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/threading/thread_restrictions.h"
+#include "base/values.h"
 #include "components/network_session_configurator/common/network_switches.h"
 #include "content/browser/devtools/protocol/devtools_protocol_test_support.h"
 #include "content/browser/loader/navigation_early_hints_manager.h"
@@ -23,13 +24,13 @@
 #include "content/public/test/content_browser_test.h"
 #include "content/public/test/content_browser_test_utils.h"
 #include "content/public/test/content_mock_cert_verifier.h"
-#include "content/public/test/fenced_frame_test_util.h"
 #include "content/public/test/prerender_test_util.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "content/public/test/url_loader_interceptor.h"
 #include "content/shell/browser/shell.h"
 #include "content/test/content_browser_test_utils_internal.h"
 #include "net/base/features.h"
+#include "net/base/net_errors.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/http/http_status_code.h"
 #include "net/test/cert_test_util.h"
@@ -40,6 +41,7 @@
 #include "net/test/quic_simple_test_server.h"
 #include "net/test/test_data_directory.h"
 #include "net/third_party/quiche/src/quiche/common/http/http_header_block.h"
+#include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/network_switches.h"
 #include "services/network/public/mojom/early_hints.mojom.h"
 #include "services/network/public/mojom/link_header.mojom.h"
@@ -861,6 +863,40 @@ IN_PROC_BROWSER_TEST_F(NavigationEarlyHintsTest, DevtoolsEventsForEarlyHint) {
   }
 }
 
+// Tests that DevTools network emulation applies to Early Hints preloads, as it
+// does to the navigation itself.
+IN_PROC_BROWSER_TEST_F(NavigationEarlyHintsTest,
+                       DevToolsNetworkEmulationAppliesToPreload) {
+  ResponseEntry entry = CreateEmptyPageEntryWithHintedScript();
+  RegisterResponse(entry);
+  shell()->LoadURL(GURL("about:blank"));
+  EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
+
+  Attach();
+  // Emulate being offline for the hinted script only, so that the navigation
+  // still succeeds while the preload fails.
+  GURL preloaded_url = net::QuicSimpleTestServer::GetFileURL(kHintedScriptPath);
+  base::DictValue conditions;
+  conditions.Set("urlPattern", preloaded_url.spec());
+  conditions.Set("latency", 0);
+  conditions.Set("downloadThroughput", -1);
+  conditions.Set("uploadThroughput", -1);
+  conditions.Set("offline", true);
+  base::ListValue matched_conditions;
+  matched_conditions.Append(std::move(conditions));
+  base::DictValue params;
+  params.Set("matchedNetworkConditions", std::move(matched_conditions));
+  SendCommandSync("Network.emulateNetworkConditionsByRule", std::move(params));
+
+  EXPECT_TRUE(NavigateToURL(
+      shell(), net::QuicSimpleTestServer::GetFileURL(kEmptyPagePath)));
+  PreloadedResources preloads = WaitForPreloadedResources();
+  auto it = preloads.find(preloaded_url);
+  ASSERT_TRUE(it != preloads.end());
+  ASSERT_TRUE(it->second.error_code.has_value());
+  EXPECT_EQ(it->second.error_code.value(), net::ERR_INTERNET_DISCONNECTED);
+}
+
 class NavigationEarlyHintsAddressSpaceTest : public NavigationEarlyHintsTest {
  public:
   NavigationEarlyHintsAddressSpaceTest() = default;
@@ -953,51 +989,6 @@ IN_PROC_BROWSER_TEST_F(NavigationEarlyHintsPrerenderTest,
   EXPECT_TRUE(preloads.contains(script_url));
 }
 
-class NavigationEarlyHintsFencedFrameTest : public NavigationEarlyHintsTest {
- public:
-  NavigationEarlyHintsFencedFrameTest() = default;
-
-  test::FencedFrameTestHelper& fenced_frame_test_helper() {
-    return fenced_frame_test_helper_;
-  }
-
-  ResponseEntry CreatePageEntryWithHintedScriptInFencedFrame(
-      net::HttpStatusCode status_code) {
-    RegisterHintedScriptResource();
-
-    ResponseEntry entry(kPageWithHintedScriptPath, status_code);
-    entry.headers["supports-loading-mode"] = "fenced-frame";
-    entry.body = kPageWithHintedScriptBody;
-    HeaderField link_header = CreatePreloadLinkForScript();
-    HeaderField fenced_frame_header =
-        HeaderField("supports-loading-mode", "fenced-frame");
-    entry.AddEarlyHints(
-        {std::move(link_header), std::move(fenced_frame_header)});
-    return entry;
-  }
-
- private:
-  test::FencedFrameTestHelper fenced_frame_test_helper_;
-};
-
-IN_PROC_BROWSER_TEST_F(NavigationEarlyHintsFencedFrameTest,
-                       DisallowPreloadInFencedFrame) {
-  EXPECT_TRUE(NavigateToURL(
-      shell(), net::QuicSimpleTestServer::GetFileURL("/title1.html")));
-
-  ResponseEntry entry =
-      CreatePageEntryWithHintedScriptInFencedFrame(net::HTTP_OK);
-  RegisterResponse(entry);
-
-  // Create a fenced frame.
-  RenderFrameHostImpl* fenced_frame_host = static_cast<RenderFrameHostImpl*>(
-      fenced_frame_test_helper().CreateFencedFrame(
-          shell()->web_contents()->GetPrimaryMainFrame(),
-          net::QuicSimpleTestServer::GetFileURL(kPageWithHintedScriptPath)));
-  EXPECT_NE(fenced_frame_host, nullptr);
-  EXPECT_EQ(fenced_frame_host->early_hints_manager(), nullptr);
-}
-
 namespace {
 
 const char kHttp1EarlyHintsPath[] = "/early-hints";
@@ -1079,6 +1070,235 @@ IN_PROC_BROWSER_TEST_P(NavigationEarlyHintsHttp1Test, AllowEarlyHints) {
   } else {
     ASSERT_TRUE(early_hints_manager == nullptr);
   }
+}
+
+class NavigationEarlyHintsConnectionAllowlistTest
+    : public NavigationEarlyHintsTest {
+ public:
+  NavigationEarlyHintsConnectionAllowlistTest() {
+    scoped_feature_list_.InitAndEnableFeatureWithParameters(
+        network::features::kConnectionAllowlists, {});
+  }
+
+  ~NavigationEarlyHintsConnectionAllowlistTest() override = default;
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(NavigationEarlyHintsConnectionAllowlistTest,
+                       PreloadAllowed) {
+  const GURL kCrossOriginScriptUrl =
+      cross_origin_server().GetURL("/hinted.js?corp-cross-origin");
+
+  ResponseEntry page_entry(kPageWithCrossOriginScriptPage, net::HTTP_OK);
+  HeaderField link_header = HeaderField(
+      "link", base::StringPrintf("<%s>; rel=preload; as=script",
+                                 kCrossOriginScriptUrl.spec().c_str()));
+
+  // The connection allowlist allows the preload URL.
+  HeaderField allowlist_header("connection-allowlist",
+                               R"((response-origin "*://*:*/hinted.js?*"))");
+
+  page_entry.AddEarlyHints(
+      {std::move(link_header), std::move(allowlist_header)});
+  RegisterResponse(page_entry);
+
+  EXPECT_TRUE(NavigateToURL(shell(), net::QuicSimpleTestServer::GetFileURL(
+                                         kPageWithCrossOriginScriptPage)));
+  EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
+
+  // The resource hints should be received.
+  RenderFrameHostImpl* rfh = static_cast<RenderFrameHostImpl*>(
+      shell()->web_contents()->GetPrimaryMainFrame());
+  EXPECT_NE(GetEarlyHintsManager(rfh), nullptr);
+  EXPECT_TRUE(GetEarlyHintsManager(rfh)->WasResourceHintsReceived());
+
+  // The preload request is allowed.
+  PreloadedResources preloads = WaitForPreloadedResources();
+  EXPECT_EQ(preloads.size(), 1UL);
+
+  auto it = preloads.find(kCrossOriginScriptUrl);
+  ASSERT_TRUE(it != preloads.end());
+  ASSERT_FALSE(it->second.was_canceled);
+  ASSERT_TRUE(it->second.error_code.has_value());
+  EXPECT_EQ(it->second.error_code.value(), net::OK);
+}
+
+IN_PROC_BROWSER_TEST_F(NavigationEarlyHintsConnectionAllowlistTest,
+                       PreloadBlocked) {
+  const GURL kCrossOriginScriptUrl =
+      cross_origin_server().GetURL("/hinted.js?corp-cross-origin");
+
+  ResponseEntry page_entry(kPageWithCrossOriginScriptPage, net::HTTP_OK);
+  HeaderField link_header = HeaderField(
+      "link", base::StringPrintf("<%s>; rel=preload; as=script",
+                                 kCrossOriginScriptUrl.spec().c_str()));
+
+  // The connection allowlist does not allow the preload URL.
+  HeaderField allowlist_header("connection-allowlist", "(response-origin)");
+
+  page_entry.AddEarlyHints(
+      {std::move(link_header), std::move(allowlist_header)});
+  RegisterResponse(page_entry);
+
+  EXPECT_TRUE(NavigateToURL(shell(), net::QuicSimpleTestServer::GetFileURL(
+                                         kPageWithCrossOriginScriptPage)));
+  EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
+
+  // The resource hints should be received regardless of whether the request is
+  // blocked.
+  RenderFrameHostImpl* rfh = static_cast<RenderFrameHostImpl*>(
+      shell()->web_contents()->GetPrimaryMainFrame());
+  EXPECT_NE(GetEarlyHintsManager(rfh), nullptr);
+  EXPECT_TRUE(GetEarlyHintsManager(rfh)->WasResourceHintsReceived());
+
+  // The preload request is blocked.
+  PreloadedResources preloads = WaitForPreloadedResources();
+  EXPECT_TRUE(preloads.empty());
+}
+
+IN_PROC_BROWSER_TEST_F(NavigationEarlyHintsConnectionAllowlistTest,
+                       PreconnectAllowed) {
+  const char kPageWithPreconnect[] = "/page_with_preconnect.html";
+  const GURL kPreconnectUrl =
+      cross_origin_server().GetURL("/hinted.js?corp-cross-origin");
+
+  ResponseEntry page_entry(kPageWithPreconnect, net::HTTP_OK);
+  HeaderField link_header =
+      HeaderField("link", base::StringPrintf("<%s>; rel=preconnect",
+                                             kPreconnectUrl.spec().c_str()));
+
+  // The connection allowlist allows the preconnect URL.
+  HeaderField allowlist_header("connection-allowlist",
+                               R"((response-origin "*://*:*/hinted.js?*"))");
+
+  page_entry.AddEarlyHints(
+      {std::move(link_header), std::move(allowlist_header)});
+  RegisterResponse(page_entry);
+
+  ASSERT_TRUE(NavigateToURL(
+      shell(), net::QuicSimpleTestServer::GetFileURL(kPageWithPreconnect)));
+  ASSERT_TRUE(WaitForLoadStop(shell()->web_contents()));
+
+  // The resource hints should be received.
+  RenderFrameHostImpl* rfh = static_cast<RenderFrameHostImpl*>(
+      shell()->web_contents()->GetPrimaryMainFrame());
+  EXPECT_NE(GetEarlyHintsManager(rfh), nullptr);
+  EXPECT_TRUE(GetEarlyHintsManager(rfh)->WasResourceHintsReceived());
+
+  // The preconnect is allowed.
+  EXPECT_EQ(preconnect_listener().num_accepted_sockets(), 1UL);
+}
+
+IN_PROC_BROWSER_TEST_F(NavigationEarlyHintsConnectionAllowlistTest,
+                       PreconnectBlocked) {
+  const char kPageWithPreconnect[] = "/page_with_preconnect.html";
+  const GURL kPreconnectUrl =
+      cross_origin_server().GetURL("/hinted.js?corp-cross-origin");
+
+  ResponseEntry page_entry(kPageWithPreconnect, net::HTTP_OK);
+  HeaderField link_header =
+      HeaderField("link", base::StringPrintf("<%s>; rel=preconnect",
+                                             kPreconnectUrl.spec().c_str()));
+
+  // The connection allowlist does not allow the preconnect URL.
+  HeaderField allowlist_header("connection-allowlist", "(response-origin)");
+
+  page_entry.AddEarlyHints(
+      {std::move(link_header), std::move(allowlist_header)});
+  RegisterResponse(page_entry);
+
+  ASSERT_TRUE(NavigateToURL(
+      shell(), net::QuicSimpleTestServer::GetFileURL(kPageWithPreconnect)));
+  ASSERT_TRUE(WaitForLoadStop(shell()->web_contents()));
+
+  // The resource hints should be received regardless of whether the request is
+  // blocked.
+  RenderFrameHostImpl* rfh = static_cast<RenderFrameHostImpl*>(
+      shell()->web_contents()->GetPrimaryMainFrame());
+  EXPECT_NE(GetEarlyHintsManager(rfh), nullptr);
+  EXPECT_TRUE(GetEarlyHintsManager(rfh)->WasResourceHintsReceived());
+
+  // The preconnect is blocked.
+  EXPECT_EQ(preconnect_listener().num_accepted_sockets(), 0UL);
+}
+
+IN_PROC_BROWSER_TEST_F(NavigationEarlyHintsConnectionAllowlistTest,
+                       ModulePreloadAllowed) {
+  // Module preload requests are always fetched using CORS mode. Use the Quic
+  // server to make the request same origin with the document. Otherwise the
+  // request will fail because the test server does not respond with
+  // `Access-Control-Allow-Origin` header.
+  const GURL kSameOriginScriptUrl =
+      net::QuicSimpleTestServer::GetFileURL(kHintedScriptPath);
+
+  ResponseEntry page_entry(kPageWithCrossOriginScriptPage, net::HTTP_OK);
+  HeaderField link_header = HeaderField(
+      "link", base::StringPrintf("<%s>; rel=modulepreload",
+                                 kSameOriginScriptUrl.spec().c_str()));
+
+  // The connection allowlist allows the module preload URL.
+  HeaderField allowlist_header("connection-allowlist", "(response-origin)");
+
+  RegisterHintedScriptResource();
+  page_entry.AddEarlyHints(
+      {std::move(link_header), std::move(allowlist_header)});
+  RegisterResponse(page_entry);
+
+  EXPECT_TRUE(NavigateToURL(shell(), net::QuicSimpleTestServer::GetFileURL(
+                                         kPageWithCrossOriginScriptPage)));
+  EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
+
+  PreloadedResources preloads = WaitForPreloadedResources();
+  EXPECT_EQ(preloads.size(), 1UL);
+
+  // The resource hints should be received.
+  RenderFrameHostImpl* rfh = static_cast<RenderFrameHostImpl*>(
+      shell()->web_contents()->GetPrimaryMainFrame());
+  EXPECT_NE(GetEarlyHintsManager(rfh), nullptr);
+  EXPECT_TRUE(GetEarlyHintsManager(rfh)->WasResourceHintsReceived());
+
+  // The module preload request is allowed.
+  auto it = preloads.find(kSameOriginScriptUrl);
+  ASSERT_TRUE(it != preloads.end());
+  ASSERT_FALSE(it->second.was_canceled);
+  ASSERT_TRUE(it->second.error_code.has_value());
+  EXPECT_EQ(it->second.error_code.value(), net::OK);
+}
+
+IN_PROC_BROWSER_TEST_F(NavigationEarlyHintsConnectionAllowlistTest,
+                       ModulePreloadBlocked) {
+  const GURL kSameOriginScriptUrl =
+      net::QuicSimpleTestServer::GetFileURL(kHintedScriptPath);
+
+  ResponseEntry page_entry(kPageWithCrossOriginScriptPage, net::HTTP_OK);
+  HeaderField link_header = HeaderField(
+      "link", base::StringPrintf("<%s>; rel=modulepreload",
+                                 kSameOriginScriptUrl.spec().c_str()));
+
+  // The connection allowlist does not allow the module preload URL.
+  HeaderField allowlist_header("connection-allowlist", "()");
+
+  RegisterHintedScriptResource();
+  page_entry.AddEarlyHints(
+      {std::move(link_header), std::move(allowlist_header)});
+  RegisterResponse(page_entry);
+
+  EXPECT_TRUE(NavigateToURL(shell(), net::QuicSimpleTestServer::GetFileURL(
+                                         kPageWithCrossOriginScriptPage)));
+  EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
+
+  // The resource hints should be received regardless of whether the request is
+  // blocked.
+  RenderFrameHostImpl* rfh = static_cast<RenderFrameHostImpl*>(
+      shell()->web_contents()->GetPrimaryMainFrame());
+  EXPECT_NE(GetEarlyHintsManager(rfh), nullptr);
+  EXPECT_TRUE(GetEarlyHintsManager(rfh)->WasResourceHintsReceived());
+
+  // The module preload request is blocked.
+  PreloadedResources preloads = WaitForPreloadedResources();
+  EXPECT_TRUE(preloads.empty());
 }
 
 }  // namespace content

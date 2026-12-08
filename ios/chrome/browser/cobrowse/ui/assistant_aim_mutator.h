@@ -7,11 +7,20 @@
 
 #import <Foundation/Foundation.h>
 
-// Mutator interface for the AIM feature.
+// Mutator for the Assistant AIM UI, handled by the mediator.
 @protocol AssistantAIMMutator <NSObject>
 
-// Notifies the mutator that a search was requested with the given `text`.
-- (void)assistantAIMViewControllerDidRequestSearchWithText:(NSString*)text;
+// Called when the user taps the history button.
+- (void)didTapHistory;
+
+// Called when the user selects a specific history task.
+- (void)didSelectHistoryTaskWithId:(NSString*)taskId;
+
+// Called when the user taps the start new thread button.
+- (void)didTapStartNewThread;
+
+// Called when the user taps on the minimized header view.
+- (void)didTapOnMinimizedHeader;
 
 @end
 

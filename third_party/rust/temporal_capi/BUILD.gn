@@ -24,7 +24,8 @@ config("temporal_capi_versioning_defines") {
 #   right target
 # * We set `include_dirs` by depending on the right config via `public_configs`
 #
-# We also opportunistically have a public dependency on the `defines` `config` above.
+# We also opportunistically have a public dependency on the `defines` `config`
+# above.
 group("temporal_capi") {
   public_configs = [
     ":temporal_capi_include_dirs",
@@ -32,6 +33,7 @@ group("temporal_capi") {
   ]
   public_deps = [ "//third_party/rust/temporal_capi/v0_2:lib" ]
 }
+
 config("temporal_capi_include_dirs") {
   include_dirs = [ "//third_party/rust/chromium_crates_io/vendor/temporal_capi-v0_2/bindings/cpp" ]
 }

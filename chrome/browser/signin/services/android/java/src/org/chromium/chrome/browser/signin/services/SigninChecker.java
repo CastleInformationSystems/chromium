@@ -16,7 +16,6 @@ import org.chromium.components.signin.AccountUtils;
 import org.chromium.components.signin.AccountsChangeObserver;
 import org.chromium.components.signin.base.AccountInfo;
 import org.chromium.components.signin.base.CoreAccountInfo;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
 import org.chromium.components.signin.metrics.SignoutReason;
 
@@ -31,16 +30,13 @@ public class SigninChecker implements AccountsChangeObserver, Destroyable {
     // Counter to record the number of child account checks done for tests.
     private int mNumOfChildAccountChecksDone;
 
-    /**
-     * Please use {@link SigninCheckerProvider} to get {@link SigninChecker} instance instead of
-     * creating it manually.
-     */
-    public SigninChecker(SigninManager signinManager) {
+    /** This class is managed by {@link SigninManagerImpl}. */
+    SigninChecker(SigninManager signinManager) {
         mSigninManager = signinManager;
         mAccountManagerFacade = AccountManagerFacadeProvider.getInstance();
         mAccountManagerFacade.addObserver(this);
         if (mAccountManagerFacade.getAccounts().isFulfilled()) {
-            onCoreAccountInfosChanged();
+            onAccountsChanged();
         }
         mNumOfChildAccountChecksDone = 0;
     }
@@ -51,7 +47,7 @@ public class SigninChecker implements AccountsChangeObserver, Destroyable {
     }
 
     @Override
-    public void onCoreAccountInfosChanged() {
+    public void onAccountsChanged() {
         var accountsPromise = mAccountManagerFacade.getAccounts();
         assert accountsPromise.isFulfilled();
         var accounts = accountsPromise.getResult();
@@ -63,6 +59,10 @@ public class SigninChecker implements AccountsChangeObserver, Destroyable {
 
     public int getNumOfChildAccountChecksDoneForTests() {
         return mNumOfChildAccountChecksDone;
+    }
+
+    public void resetForTesting() {
+        mNumOfChildAccountChecksDone = 0;
     }
 
     private void checkChildAccount(List<AccountInfo> accounts) {
@@ -79,18 +79,15 @@ public class SigninChecker implements AccountsChangeObserver, Destroyable {
         assert childInfo != null;
         mSigninManager.runAfterOperationInProgress(
                 () -> {
-                    CoreAccountInfo accountInfo =
-                            mSigninManager
-                                    .getIdentityManager()
-                                    .getPrimaryAccountInfo(ConsentLevel.SIGNIN);
+                    AccountInfo accountInfo =
+                            mSigninManager.getIdentityManager().getPrimaryAccountInfo();
 
                     if (accountInfo == null || childInfo.getId().equals(accountInfo.getId())) {
                         signInSupervisedUser(childInfo);
                     } else {
                         mSigninManager.signOut(
                                 SignoutReason.SIGNOUT_BEFORE_SUPERVISED_SIGNIN,
-                                () -> onChildAccountStatusReady(isChild, childInfo),
-                                /* forceWipeUserData= */ false);
+                                () -> onChildAccountStatusReady(isChild, childInfo));
                     }
                 });
     }

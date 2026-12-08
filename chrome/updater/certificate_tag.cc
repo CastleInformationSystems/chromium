@@ -4,11 +4,13 @@
 
 #include "chrome/updater/certificate_tag.h"
 
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
 #include <sys/types.h>
 
-#include <cstddef>
-#include <cstdint>
-#include <cstring>
+#include <algorithm>
+#include <array>
 #include <memory>
 #include <optional>
 #include <string>
@@ -18,29 +20,32 @@
 
 #include "base/check_op.h"
 #include "base/compiler_specific.h"
+#include "base/containers/extend.h"
 #include "base/containers/span.h"
 #include "base/containers/span_writer.h"
+#include "base/containers/to_vector.h"
 #include "base/numerics/checked_math.h"
 #include "chrome/updater/certificate_tag_internal.h"
+#include "crypto/openssl_util.h"
 #include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "third_party/boringssl/src/include/openssl/bytestring.h"
 #include "third_party/boringssl/src/include/openssl/crypto.h"
 
-namespace updater::tagging {
-
-namespace internal {
-
+namespace updater::tagging::internal {
 namespace {
 
 // Variants returned by `ParseTagImpl()`.
 struct FailedParse {};
 struct SuccessfulEmptyParse {};
-using SuccessfulParse = base::span<const uint8_t>;
+using SuccessfulParse = ::base::span<const uint8_t>;
 
 // Parses the `signed_data` PKCS7 object to find the final certificate in the
-// list and see whether it has an extension with `kTagOID`, and if so, returns a
-// `base::span` of the tag within this `signed_data`. `success` is set to `true`
-// if there were no parse errors, even if a tag could not be found.
+// list and see whether it has an extension with `kTagOID`. Returns:
+// - `SuccessfulParse` (containing `base::span` of the tag) if the tag extension
+// is found.
+// - `SuccessfulEmptyParse` if no parse errors occurred but no tag extension was
+// found.
+// - `FailedParse` if a parse error occurred.
 std::variant<FailedParse, SuccessfulEmptyParse, SuccessfulParse> ParseTagImpl(
     base::span<const uint8_t> signed_data) {
   CBS content_info = CBSFromSpan(signed_data);
@@ -415,8 +420,6 @@ std::optional<std::vector<uint8_t>> SetTagImpl(
   CBB cert, tbs_cert, version, spki, sigalg, sigalg_oid, validity, not_before,
       not_after, key_params, public_key, extensions_tag, extensions, extension,
       critical_flag, tag_cbb, oid, null, signature;
-  uint8_t* cbb_data = nullptr;
-  size_t cbb_len = 0;
   if (!CBB_add_asn1(&certs_cbb, &cert, CBS_ASN1_SEQUENCE) ||
       !CBB_add_asn1(&cert, &tbs_cert, CBS_ASN1_SEQUENCE) ||
       // version
@@ -474,34 +477,37 @@ std::optional<std::vector<uint8_t>> SetTagImpl(
       !CBB_add_bytes(&signature, reinterpret_cast<const uint8_t*>("\x00"), 2) ||
       // Copy signerInfos from the input PKCS#7 structure.
       !CopyASN1(&pkcs7_cbb, &pkcs7) || CBS_len(&pkcs7) != 0 ||
-      !CBB_finish(cbb.get(), &cbb_data, &cbb_len)) {
+      !CBB_flush(cbb.get())) {
     return std::nullopt;
   }
 
+  base::span<const uint8_t> cbb_span = crypto::CbbAsSpan(cbb.get());
   std::vector<uint8_t> ret;
-  const size_t padding = (8 - cbb_len % 8) % 8;
-  ret.reserve(cbb_len + padding);
-  // Copy the CBB result into a std::vector, padding to 8-byte alignment.
-  // SAFETY: the CBB data comes in from boringssl as a memory buffer; see
-  // https://commondatastorage.googleapis.com/chromium-boringssl-docs/bytestring.h.html#CBB_finish
-  UNSAFE_BUFFERS(ret.insert(ret.begin(), cbb_data, cbb_data + cbb_len));
+  const size_t padding = (8 - cbb_span.size() % 8) % 8;
+  ret.reserve(cbb_span.size() + padding);
+  ret.assign_range(cbb_span);
   ret.insert(ret.end(), padding, 0);
-  OPENSSL_free(cbb_data);
-
   return ret;
 }
 
 std::optional<std::vector<uint8_t>> PEBinary::SetTag(
     base::span<const uint8_t> tag) {
-  std::optional<std::vector<uint8_t>> ret = SetTagImpl(content_info_, tag);
-  if (!ret) {
+  std::optional<std::vector<uint8_t>> signed_data =
+      SetTagImpl(content_info_, tag);
+  if (!signed_data) {
     return std::nullopt;
   }
 
   // Recreate the header for the `WIN_CERTIFICATE` structure.
   static constexpr size_t kSizeofWinCertificateHeader = 8;
-  std::vector<uint8_t> win_certificate_header(kSizeofWinCertificateHeader);
-  const uint32_t certs_size = kSizeofWinCertificateHeader + ret->size();
+  std::array<uint8_t, kSizeofWinCertificateHeader> win_certificate_header = {};
+  const base::CheckedNumeric<uint32_t> certs_size_checked =
+      base::CheckedNumeric<uint32_t>(signed_data->size()) +
+      kSizeofWinCertificateHeader;
+  if (!certs_size_checked.IsValid()) {
+    return std::nullopt;
+  }
+  const uint32_t certs_size = certs_size_checked.ValueOrDie();
   {
     auto span_writer = base::SpanWriter<uint8_t>(win_certificate_header);
     span_writer.Write(base::byte_span_from_ref(certs_size));
@@ -510,18 +516,23 @@ std::optional<std::vector<uint8_t>> PEBinary::SetTag(
         base::byte_span_from_ref(kAttributeCertificateTypePKCS7SignedData));
   }
 
-  ret->insert(ret->begin(), win_certificate_header.begin(),
-              win_certificate_header.end());
-
   // SAFETY: test that `attr_cert_offset_` does not exceed the size of the
   // `binary_` span.
   CHECK_LE(attr_cert_offset_, binary_.size_bytes());
-  ret->insert(ret->begin(), binary_.data(),
-              binary_.subspan(attr_cert_offset_).data());
+  const base::CheckedNumeric<size_t> total_size =
+      base::CheckAdd(attr_cert_offset_, certs_size);
+  if (!total_size.IsValid()) {
+    return std::nullopt;
+  }
+  std::vector<uint8_t> ret;
+  ret.reserve(total_size.ValueOrDie());
+  base::Extend(ret, binary_.first(attr_cert_offset_));
+  base::Extend(ret, win_certificate_header);
+  base::Extend(ret, std::move(*signed_data));
 
   // Inject the updated length in the `IMAGE_DATA_DIRECTORY` structure that
   // delineates the `WIN_CERTIFICATE` structure.
-  base::span(*ret)
+  base::span(ret)
       .subspan(certs_size_offset_)
       .copy_prefix_from(base::byte_span_from_ref(certs_size));
   return ret;
@@ -534,7 +545,7 @@ bool PEBinary::ParseTag() {
                         [](FailedParse unused) { return false; },
                         [](SuccessfulEmptyParse unused) { return true; },
                         [this](SuccessfulParse tag) {
-                          tag_ = std::vector<uint8_t>(tag.begin(), tag.end());
+                          tag_ = base::ToVector(tag);
                           return true;
                         },
                     },
@@ -542,12 +553,12 @@ bool PEBinary::ParseTag() {
 }
 
 std::optional<SectorFormat> NewSectorFormat(uint16_t sector_shift) {
-  const uint64_t sector_size = 1 << sector_shift;
+  const size_t sector_size = 1 << sector_shift;
   if (sector_size != 4096 && sector_size != 512) {
     // Unexpected msi sector shift.
     return {};
   }
-  return SectorFormat{sector_size, static_cast<int>(sector_size / 4)};
+  return SectorFormat{sector_size, sector_size / 4};
 }
 
 bool IsLastInSector(const SectorFormat& format, int index) {
@@ -579,6 +590,7 @@ std::vector<uint8_t> MSIBinary::ReadStream(const std::string& name,
         "mini fat", header_.first_mini_fat_sector,
         header_.num_mini_fat_sectors * sector_format_.size, true, false);
     mini_fat_entries = std::vector<uint32_t>();
+    mini_fat_entries->reserve(stream.size() / 4);
     for (size_t offset = 0; offset < stream.size(); offset += 4) {
       mini_fat_entries->push_back(
           *reinterpret_cast<uint32_t*>(&stream[offset]));
@@ -587,15 +599,12 @@ std::vector<uint8_t> MSIBinary::ReadStream(const std::string& name,
     // Load the mini stream, the root directory's stream. root must be dir entry
     // zero.
     MSIDirEntry root;
-    // It is okay to static-cast here since sector_format_.size is a 64bit
-    // integer, but its value is at most 4096.
     const size_t offset =
         base::CheckMul(header_.first_dir_sector, sector_format_.size)
             .ValueOrDie<size_t>();
     base::byte_span_from_ref(root).copy_from_nonoverlapping(
-        base::as_byte_span(contents_)
-            .subspan(static_cast<size_t>(offset))
-            .first(sizeof(MSIDirEntry)));
+        base::as_byte_span(contents_).subspan(offset).first(
+            sizeof(MSIDirEntry)));
 
     mini_contents = ReadStream("mini stream", root.stream_first_sector,
                                root.stream_size, true, false);
@@ -609,15 +618,13 @@ std::vector<uint8_t> MSIBinary::ReadStream(const std::string& name,
   uint32_t sector = start;
   uint64_t size = stream_size;
   std::vector<uint8_t> stream;
+  stream.reserve(stream_size);
   while (size > 0) {
     if (sector == kFatEndOfChain || sector == kFatFreeSector) {
       // Ran out of sectors in copying stream.
       return {};
     }
-    uint64_t n = size;
-    if (n > sector_size) {
-      n = sector_size;
-    }
+    const uint64_t n = std::min(size, sector_size);
     const uint64_t offset = sector_size * sector;
     stream.insert(stream.end(), contents->begin() + offset,
                   contents->begin() + offset + n);
@@ -646,6 +653,11 @@ std::vector<uint8_t> MSIBinary::ReadStream(const std::string& name,
 
 void MSIBinary::PopulateFatEntries() {
   std::vector<uint32_t> fat_entries;
+  const base::CheckedNumeric<size_t> reserved_size =
+      base::CheckMul(header_.num_fat_sectors, sector_format_.ints);
+  if (reserved_size.IsValid()) {
+    fat_entries.reserve(reserved_size.ValueOrDie());
+  }
   for (size_t i = 0; i < difat_entries_.size(); ++i) {
     const uint32_t sector = difat_entries_[i];
 
@@ -655,12 +667,12 @@ void MSIBinary::PopulateFatEntries() {
       continue;
     }
     const uint64_t offset = sector * sector_format_.size;
-    for (int j = 0; j < sector_format_.ints; ++j) {
+    for (size_t j = 0; j < sector_format_.ints; ++j) {
       fat_entries.push_back(
           *reinterpret_cast<uint32_t*>(&contents_[offset + j * 4]));
     }
   }
-  fat_entries_ = fat_entries;
+  fat_entries_ = std::move(fat_entries);
 }
 
 void MSIBinary::PopulateDifatEntries() {
@@ -678,19 +690,19 @@ void MSIBinary::PopulateDifatEntries() {
   // bytes/ fat sector)
   // => files greater than ~457 MB in size require additional difat sectors.
   std::vector<uint32_t> difat_sectors;
+  difat_sectors.reserve(header_.num_difat_sectors);
   for (uint32_t i = 0; i < header_.num_difat_sectors; ++i) {
     uint32_t sector = 0;
-    sector = i == 0 ? header_.first_difat_sector
-                    : difat_entries[difat_entries.size() - 1];
+    sector = i == 0 ? header_.first_difat_sector : difat_entries.back();
     difat_sectors.push_back(sector);
     uint64_t start = sector * sector_format_.size;
-    for (int j = 0; j < sector_format_.ints; ++j) {
+    for (size_t j = 0; j < sector_format_.ints; ++j) {
       difat_entries.push_back(
           *reinterpret_cast<uint32_t*>(&contents_[start + j * 4]));
     }
   }
-  difat_entries_ = difat_entries;
-  difat_sectors_ = difat_sectors;
+  difat_entries_ = std::move(difat_entries);
+  difat_sectors_ = std::move(difat_sectors);
 }
 
 // SAFETY: byte manipulation of a C data structure.
@@ -763,7 +775,8 @@ void MSIBinary::AssignDifatEntry(uint64_t fat_sector) {
 void MSIBinary::EnsureFreeDifatEntry() {
   // By construction, `difat_entries_` is at least `kNumDifatHeaderEntries`
   // long.
-  int i = difat_entries_.size() - 1;
+  CHECK(!difat_entries_.empty());
+  size_t i = difat_entries_.size() - 1;
   if (difat_entries_[i] == kFatEndOfChain) {
     --i;
   }
@@ -773,10 +786,9 @@ void MSIBinary::EnsureFreeDifatEntry() {
   const int old_difat_tail = difat_entries_.size() - 1;
 
   // Allocate another sector of difat entries.
-  for (i = 0; i < sector_format_.ints; ++i) {
-    difat_entries_.push_back(kFatFreeSector);
-  }
-  difat_entries_[difat_entries_.size() - 1] = kFatEndOfChain;
+  difat_entries_.resize(difat_entries_.size() + sector_format_.ints,
+                        kFatFreeSector);
+  difat_entries_.back() = kFatEndOfChain;
 
   // Assign the new difat sector in the fat.
   uint64_t sector = EnsureFreeFatEntries(1);
@@ -815,9 +827,8 @@ uint64_t MSIBinary::EnsureFreeFatEntries(uint64_t n) {
   }
 
   // Append another fat sector.
-  for (int i = 0; i < sector_format_.ints; ++i) {
-    fat_entries_.push_back(kFatFreeSector);
-  }
+  fat_entries_.resize(fat_entries_.size() + sector_format_.ints,
+                      kFatFreeSector);
 
   // `first_free_index` is free; assign it to the created fat sector.
   // Do not change the order of these calls, since `AssignDifatEntry()` could
@@ -850,8 +861,8 @@ std::unique_ptr<MSIBinary> MSIBinary::Parse(
   auto msi_binary = std::make_unique<MSIBinary>();
 
   // Parse the header.
-  msi_binary->header_bytes_ = std::vector<uint8_t>(
-      file_contents.begin(), file_contents.begin() + kNumHeaderTotalBytes);
+  msi_binary->header_bytes_ =
+      base::ToVector(file_contents.first(kNumHeaderTotalBytes));
   base::byte_span_from_ref(msi_binary->header_)
       .copy_from_nonoverlapping(
           base::span(msi_binary->header_bytes_).first(sizeof(MSIHeader)));
@@ -869,9 +880,8 @@ std::unique_ptr<MSIBinary> MSIBinary::Parse(
     // MSI file is too short to contain a full header sector.
     return {};
   }
-  msi_binary->contents_ = std::vector<uint8_t>(
-      file_contents.begin() + msi_binary->sector_format_.size,
-      file_contents.end());
+  msi_binary->contents_ =
+      base::ToVector(file_contents.subspan(msi_binary->sector_format_.size));
 
   // The difat entries must be populated before the fat entries.
   msi_binary->PopulateDifatEntries();
@@ -925,8 +935,7 @@ std::vector<uint8_t> MSIBinary::BuildBinary(
   std::vector<uint8_t> binary(sector_format_.size + new_contents_size);
   // Write out the header content.
   {
-    auto header_sector_span = base::span(binary).first(
-        base::checked_cast<size_t>(sector_format_.size));
+    auto header_sector_span = base::span(binary).first(sector_format_.size);
     auto header_writer = base::SpanWriter<uint8_t>(header_sector_span);
     header_writer.Write(
         base::byte_span_from_ref(header_).first(sizeof(MSIHeader)));
@@ -939,8 +948,7 @@ std::vector<uint8_t> MSIBinary::BuildBinary(
 
   // Make a copy of the content bytes, since new data will be overlaid on it.
   CHECK_GT(new_contents_size, signed_data_offset + signed_data.size());
-  auto new_contents = base::span(binary).subspan(
-      base::checked_cast<size_t>(sector_format_.size));
+  auto new_contents = base::span(binary).subspan(sector_format_.size);
   new_contents.first(signed_data_offset)
       .copy_from_nonoverlapping(
           base::as_byte_span(contents_).first(signed_data_offset));
@@ -952,9 +960,9 @@ std::vector<uint8_t> MSIBinary::BuildBinary(
   // ...difat entries,
   // In case difat sectors were added for huge files.
   for (size_t i = 0; i < difat_sectors_.size(); ++i) {
-    const int index = kNumDifatHeaderEntries + i * sector_format_.ints;
+    const size_t index = kNumDifatHeaderEntries + i * sector_format_.ints;
     uint64_t offset = difat_sectors_[i] * sector_format_.size;
-    for (int j = 0; j < sector_format_.ints; ++j) {
+    for (size_t j = 0; j < sector_format_.ints; ++j) {
       new_contents
           .subspan(base::checked_cast<size_t>(offset + j * sizeof(uint32_t)),
                    sizeof(uint32_t))
@@ -971,7 +979,7 @@ std::vector<uint8_t> MSIBinary::BuildBinary(
         difat_entries_[i] != kFatEndOfChain &&
         !IsLastInSector(sector_format_, i)) {
       const uint64_t offset = difat_entries_[i] * sector_format_.size;
-      for (int j = 0; j < sector_format_.ints; ++j) {
+      for (size_t j = 0; j < sector_format_.ints; ++j) {
         new_contents
             .subspan(base::checked_cast<size_t>(offset + j * sizeof(uint32_t)),
                      sizeof(uint32_t))
@@ -1009,7 +1017,7 @@ bool MSIBinary::ParseTag() {
                         [](FailedParse unused) { return false; },
                         [](SuccessfulEmptyParse unused) { return true; },
                         [this](SuccessfulParse tag) {
-                          tag_ = std::vector<uint8_t>(tag.begin(), tag.end());
+                          tag_ = base::ToVector(tag);
                           return true;
                         },
                     },
@@ -1020,7 +1028,9 @@ std::optional<std::vector<uint8_t>> MSIBinary::tag() const {
   return tag_;
 }
 
-}  // namespace internal
+}  // namespace updater::tagging::internal
+
+namespace updater::tagging {
 
 std::unique_ptr<BinaryInterface> CreatePEBinary(
     base::span<const uint8_t> contents) {

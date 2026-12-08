@@ -12,7 +12,6 @@
 // This observer is Android-specific and intercepts each navigation on the main
 // frame. For sites configured so, it overrides the user agent to request the
 // desktop version of the site.
-// TODO(crbug.com/40856033): Add tests for this class.
 class RequestDesktopSiteWebContentsObserverAndroid
     : public content::WebContentsObserver,
       public content::WebContentsUserData<
@@ -44,6 +43,10 @@ class RequestDesktopSiteWebContentsObserverAndroid
   // The display size threshold in inches for enabling desktop user agent on
   // connected displays.
   static constexpr double kDesktopSiteDisplaySizeThresholdInches = 10.0;
+  // Default display Id for primary display.
+  // https://developer.android.com/reference/android/view/Display#DEFAULT_DISPLAY
+  static constexpr int64_t kPrimaryDisplayId = 0;
+
   WEB_CONTENTS_USER_DATA_KEY_DECL();
 };
 

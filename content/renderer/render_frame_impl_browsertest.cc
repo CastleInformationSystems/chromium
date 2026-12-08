@@ -42,6 +42,7 @@
 #include "content/renderer/navigation_state.h"
 #include "content/test/frame_host_test_interface.mojom.h"
 #include "content/test/test_render_frame.h"
+#include "media/media_buildflags.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver.h"
@@ -58,7 +59,6 @@
 #include "third_party/blink/public/mojom/frame/tree_scope_type.mojom.h"
 #include "third_party/blink/public/mojom/frame/viewport_intersection_state.mojom.h"
 #include "third_party/blink/public/mojom/widget/platform_widget.mojom.h"
-#include "third_party/blink/public/mojom/widget/record_content_to_visible_time_request.mojom.h"
 #include "third_party/blink/public/platform/web_runtime_features.h"
 #include "third_party/blink/public/platform/web_string.h"
 #include "third_party/blink/public/platform/web_url.h"
@@ -74,6 +74,14 @@
 #include "ui/display/screen_infos.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/native_theme/native_theme.h"
+
+#if BUILDFLAG(ENABLE_LIBRARY_CDMS) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID)
+#include "base/test/test_future.h"
+#include "content/public/renderer/key_system_support.h"
+#include "media/base/cdm_capability.h"
+#include "media/base/key_system_capability.h"
+#include "media/mojo/mojom/key_system_support.mojom.h"
+#endif
 
 using blink::WebURLRequest;
 
@@ -185,6 +193,7 @@ class RenderFrameImplTest : public RenderViewTest {
         std::move(frame_replication_state), std::move(widget_params),
         blink::mojom::FrameOwnerProperties::New(),
         /*has_committed_real_load=*/true, blink::DocumentToken(),
+        blink::InitiatorStateToken(),
         blink::mojom::PolicyContainer::New(
             blink::mojom::PolicyContainerPolicies::New(),
             mock_policy_container_host.BindNewEndpointAndPassDedicatedRemote()),
@@ -238,7 +247,7 @@ class RenderFrameTestObserver : public RenderFrameObserver {
   explicit RenderFrameTestObserver(RenderFrame* render_frame)
       : RenderFrameObserver(render_frame),
         visible_(false),
-        last_intersection_rect_(-1, -1, -1, -1) {}
+        last_main_frame_rect_(-1, -1, -1, -1) {}
 
   ~RenderFrameTestObserver() override {}
 
@@ -246,23 +255,24 @@ class RenderFrameTestObserver : public RenderFrameObserver {
   void WasShown() override { visible_ = true; }
   void WasHidden() override { visible_ = false; }
   void OnDestruct() override { delete this; }
-  void OnMainFrameIntersectionChanged(
-      const gfx::Rect& intersection_rect) override {
-    last_intersection_rect_ = intersection_rect;
+  void OnMainFrameRectangleChanged(const gfx::Rect& main_frame_rect) override {
+    last_main_frame_rect_ = main_frame_rect;
   }
   void OnMainFrameViewportRectangleChanged(
-      const gfx::Rect& viewport_rect) override {
-    last_viewport_rect_ = viewport_rect;
+      const gfx::Rect& main_frame_viewport_rect) override {
+    last_main_frame_viewport_rect_ = main_frame_viewport_rect;
   }
 
   bool visible() const { return visible_; }
-  gfx::Rect last_intersection_rect() const { return last_intersection_rect_; }
-  gfx::Rect last_viewport_rect() const { return last_viewport_rect_; }
+  gfx::Rect last_main_frame_rect() const { return last_main_frame_rect_; }
+  gfx::Rect last_main_frame_viewport_rect() const {
+    return last_main_frame_viewport_rect_;
+  }
 
  private:
   bool visible_;
-  gfx::Rect last_intersection_rect_;
-  gfx::Rect last_viewport_rect_;
+  gfx::Rect last_main_frame_rect_;
+  gfx::Rect last_main_frame_viewport_rect_;
 };
 
 // Verify that a frame with a WebRemoteFrame as a parent has its own
@@ -316,8 +326,7 @@ TEST_F(RenderFrameImplTest, FrameWasShown) {
   RenderFrameTestObserver observer(&child_frame());
 
   widget_remote()->WasShown(
-      /* was_evicted=*/false,
-      blink::mojom::RecordContentToVisibleTimeRequestPtr());
+      /* was_evicted=*/false, std::nullopt);
   base::RunLoop().RunUntilIdle();
 
   EXPECT_FALSE(frame_widget()->IsHidden());
@@ -511,27 +520,35 @@ TEST_F(RenderFrameImplTest, FileUrlPathAlias) {
   }
 }
 
-TEST_F(RenderFrameImplTest, MainFrameIntersectionRecorded) {
-  RenderFrameTestObserver observer(&child_frame());
-  gfx::Rect mainframe_intersection(0, 0, 200, 140);
-  child_frame().OnMainFrameIntersectionChanged(mainframe_intersection);
-  // Setting a new frame intersection in a local frame triggers the render frame
-  // observer call.
-  EXPECT_EQ(observer.last_intersection_rect(), mainframe_intersection);
+TEST_F(RenderFrameImplTest, MainFrameRectRecorded) {
+  RenderFrameTestObserver observer(GetMainRenderFrame());
+  gfx::Rect main_frame_rect(0, 0, 200, 140);
+  GetMainRenderFrame()->OnMainFrameRectangleChanged(main_frame_rect);
+  EXPECT_EQ(observer.last_main_frame_rect(), main_frame_rect);
+
+  // After a navigation, the notification of `main_frame_rect` should be
+  // propagated to `RenderFrameTestObserver` again for the new document.
+  LoadHTML(kParentFrameHTML);
+  RenderFrameTestObserver observer2(GetMainRenderFrame());
+  GetMainRenderFrame()->OnMainFrameRectangleChanged(main_frame_rect);
+  EXPECT_EQ(observer2.last_main_frame_rect(), main_frame_rect);
 }
 
 TEST_F(RenderFrameImplTest, MainFrameViewportRectRecorded) {
   RenderFrameTestObserver observer(GetMainRenderFrame());
-  gfx::Rect mainframe_viewport(0, 0, 200, 140);
-  GetMainRenderFrame()->OnMainFrameViewportRectangleChanged(mainframe_viewport);
-  EXPECT_EQ(observer.last_viewport_rect(), mainframe_viewport);
+  gfx::Rect main_frame_viewport_rect(0, 0, 200, 140);
+  GetMainRenderFrame()->OnMainFrameViewportRectangleChanged(
+      main_frame_viewport_rect);
+  EXPECT_EQ(observer.last_main_frame_viewport_rect(), main_frame_viewport_rect);
 
-  // After a navigation, the notification of `mainframe_viewport` should be
-  // propagated to `RenderFrameTestObserver` again for the new document.
+  // After a navigation, the notification of `main_frame_viewport_rect` should
+  // be propagated to `RenderFrameTestObserver` again for the new document.
   LoadHTML(kParentFrameHTML);
   RenderFrameTestObserver observer2(GetMainRenderFrame());
-  GetMainRenderFrame()->OnMainFrameViewportRectangleChanged(mainframe_viewport);
-  EXPECT_EQ(observer2.last_viewport_rect(), mainframe_viewport);
+  GetMainRenderFrame()->OnMainFrameViewportRectangleChanged(
+      main_frame_viewport_rect);
+  EXPECT_EQ(observer2.last_main_frame_viewport_rect(),
+            main_frame_viewport_rect);
 }
 
 // Used to annotate the source of an interface request.
@@ -853,7 +870,6 @@ void ExpectPendingInterfaceReceiversFromSources(
     mojo::PendingReceiver<blink::mojom::BrowserInterfaceBroker>
         browser_interface_broker_receiver,
     std::vector<SourceAnnotation> expected_sources) {
-  std::vector<SourceAnnotation> sources;
   ASSERT_TRUE(browser_interface_broker_receiver.is_valid());
 
   std::vector<SourceAnnotation> browser_interface_broker_sources;
@@ -1356,12 +1372,106 @@ TEST_F(RenderFrameImplTest, ContentSettingsSameDocumentNavigation) {
       blink::mojom::SameDocumentNavigationType::kFragment,
       /*is_client_redirect=*/false,
       /*screenshot_destination=*/std::nullopt,
-      /*same_document_metrics_token=*/base::UnguessableToken::Create());
+      /*same_document_metrics_token=*/base::UnguessableToken::Create(),
+      /*caused_by_ad=*/false);
 
   // Verify that the script was not blocked.
   EXPECT_FALSE(HasText(GetMainFrame(), "JS_DISABLED"));
   EXPECT_TRUE(HasText(GetMainFrame(), "JS_ENABLED"));
 }
+
+TEST_F(RenderFrameImplTest, SubframeMojoJSDisabledByDefault) {
+  v8::Isolate* isolate = Isolate();
+  v8::HandleScope handle_scope(isolate);
+
+  v8::Local<v8::Context> child_context =
+      child_frame().GetWebFrame()->MainWorldScriptContext();
+  EXPECT_FALSE(
+      blink::WebV8Features::IsMojoJSEnabledForTesting(child_context));
+}
+
+TEST_F(RenderFrameImplTest, SubframeMojoJSEnabled) {
+  // Enable MojoJS for the child frame BEFORE accessing its context.
+  child_frame().EnableMojoJsBindings(
+      content::mojom::ExtraMojoJsFeatures::New());
+
+  v8::Isolate* isolate = Isolate();
+  v8::HandleScope handle_scope(isolate);
+  v8::Local<v8::Context> child_context =
+      child_frame().GetWebFrame()->MainWorldScriptContext();
+  EXPECT_TRUE(
+      blink::WebV8Features::IsMojoJSEnabledForTesting(child_context));
+}
+
+#if BUILDFLAG(ENABLE_LIBRARY_CDMS) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID)
+namespace {
+
+// Sends `capabilities` when the observer is set, as the browser does.
+class FakeKeySystemSupport : public media::mojom::KeySystemSupport {
+ public:
+  explicit FakeKeySystemSupport(KeySystemCapabilities capabilities)
+      : capabilities_(std::move(capabilities)) {}
+
+  void Bind(mojo::ScopedMessagePipeHandle handle) {
+    receiver_.Bind(mojo::PendingReceiver<media::mojom::KeySystemSupport>(
+        std::move(handle)));
+  }
+
+  // Closes both connections, as the browser does when the document changes.
+  void Disconnect() {
+    receiver_.reset();
+    observer_.reset();
+  }
+
+  // media::mojom::KeySystemSupport
+  void SetObserver(mojo::PendingRemote<media::mojom::KeySystemSupportObserver>
+                       observer) override {
+    observer_.Bind(std::move(observer));
+    observer_->OnKeySystemSupportUpdated(capabilities_);
+  }
+
+ private:
+  const KeySystemCapabilities capabilities_;
+  mojo::Receiver<media::mojom::KeySystemSupport> receiver_{this};
+  mojo::Remote<media::mojom::KeySystemSupportObserver> observer_;
+};
+
+}  // namespace
+
+// Pending capabilities are reported as unsupported once the connection to the
+// browser closes, so that queries waiting for them don't hang.
+TEST_F(RenderFrameImplTest, KeySystemSupportDisconnectResolvesPending) {
+  constexpr char kKeySystem[] = "com.example.foo";
+  KeySystemCapabilities capabilities;
+  capabilities.emplace(
+      kKeySystem,
+      media::KeySystemCapability(
+          media::CdmCapability(),
+          base::unexpected(media::CdmCapabilityQueryStatus::kPending)));
+  FakeKeySystemSupport key_system_support(std::move(capabilities));
+  GetMainRenderFrame()->GetBrowserInterfaceBroker().SetBinderForTesting(
+      media::mojom::KeySystemSupport::Name_,
+      base::BindRepeating(&FakeKeySystemSupport::Bind,
+                          base::Unretained(&key_system_support)));
+
+  base::test::TestFuture<KeySystemCapabilities> update;
+  std::unique_ptr<media::KeySystemSupportRegistration> registration =
+      ObserveKeySystemSupportUpdate(GetMainRenderFrame(),
+                                    update.GetRepeatingCallback());
+  EXPECT_TRUE(update.Take().at(kKeySystem).IsPending());
+
+  key_system_support.Disconnect();
+  const media::KeySystemCapability capability = update.Take().at(kKeySystem);
+  EXPECT_TRUE(capability.sw_cdm_capability_or_status.has_value());
+  ASSERT_FALSE(capability.hw_cdm_capability_or_status.has_value());
+  EXPECT_EQ(capability.hw_cdm_capability_or_status.error(),
+            media::CdmCapabilityQueryStatus::kDisconnectionError);
+
+  GetMainRenderFrame()->GetBrowserInterfaceBroker().SetBinderForTesting(
+      media::mojom::KeySystemSupport::Name_, {});
+}
+#endif  // BUILDFLAG(ENABLE_LIBRARY_CDMS) || BUILDFLAG(IS_WIN) ||
+        // BUILDFLAG(IS_ANDROID)
 
 class RenderFrameImplMojoJsTest : public RenderViewTest {
  public:
@@ -1375,10 +1485,15 @@ class RenderFrameImplMojoJsTest : public RenderViewTest {
 
   void SetUp() override {
     RenderViewTest::SetUp();
+    // RenderViewTest::SetUp() enables every test-only feature, which includes
+    // MojoJS and MojoJSTest. Undo that grant here so test cases can exercise
+    // attempts to bypass the protection.
+    disallow_mojo_js_.emplace();
     EXPECT_TRUE(GetMainRenderFrame()->IsMainFrame());
   }
 
   void TearDown() override {
+    disallow_mojo_js_.reset();
 #if defined(LEAK_SANITIZER)
     // Do this before shutting down V8 in RenderViewTest::TearDown().
     // http://crbug.com/328552
@@ -1430,6 +1545,7 @@ class RenderFrameImplMojoJsTest : public RenderViewTest {
 
  private:
   base::test::ScopedFeatureList scoped_feature_list_;
+  std::optional<blink::ScopedDisallowMojoJsForTesting> disallow_mojo_js_;
 };
 
 // Verifies enabling MojoJS bindings.
@@ -1478,7 +1594,7 @@ TEST_F(RenderFrameImplMojoJsDeathTest, EnabledBindingsTampered) {
 
         LoadHTML(kSimpleScriptHtml);
       },
-      "Check failed: \\*mojo_js_allowed_");
+      "Check failed: IsMojoJSAllowedPerContextForProcess");
 }
 
 // Verifies that tampering with enable_mojo_js_bindings_ to enable MojoJS
@@ -1494,7 +1610,7 @@ TEST_F(RenderFrameImplMojoJsDeathTest, EnableMojoJsBindingsTampered) {
 
         LoadHTML(kSimpleScriptHtml);
       },
-      "Check failed: \\*mojo_js_allowed_");
+      "Check failed: IsMojoJSAllowedPerContextForProcess");
 }
 
 // Verifies that tampering with mojo_js_interface_broker_ to enable MojoJS
@@ -1511,7 +1627,7 @@ TEST_F(RenderFrameImplMojoJsDeathTest, MojoJsInterfaceBrokerTampered) {
 
         LoadHTML(kSimpleScriptHtml);
       },
-      "Check failed: \\*mojo_js_allowed_");
+      "Check failed: IsMojoJSAllowedPerContextForProcess");
 }
 
 // Verifies that tampering with mojo_js_interface_broker_ to enable MojoJS
@@ -1523,7 +1639,7 @@ TEST_F(RenderFrameImplMojoJsDeathTest,
   // Should CHECK fail due to the bindings value differing from the protected
   // memory value.
   EXPECT_CHECK_DEATH_WITH(ContextFeatureSettingsEnableMojoJsTampered(),
-                          "Check failed: \\*mojo_js_allowed_");
+                          "Check failed: IsMojoJSAllowedPerContextForProcess");
 }
 #endif  //  BUILDFLAG(PROTECTED_MEMORY_ENABLED)
 

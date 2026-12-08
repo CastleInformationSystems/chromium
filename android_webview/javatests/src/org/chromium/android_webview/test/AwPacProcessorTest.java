@@ -8,6 +8,7 @@ import static org.chromium.android_webview.test.OnlyRunIn.ProcessMode.EITHER_PRO
 
 import androidx.test.filters.SmallTest;
 
+import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
@@ -47,7 +48,12 @@ public class AwPacProcessorTest extends AwParameterizedTest {
     public void setUp() {
         LibraryLoader.getInstance().ensureInitialized();
 
-        mProcessor = AwPacProcessor.getInstance();
+        mProcessor = new AwPacProcessor();
+    }
+
+    @After
+    public void tearDown() {
+        mProcessor.destroy();
     }
 
     @Test
@@ -67,5 +73,21 @@ public class AwPacProcessorTest extends AwParameterizedTest {
         // Unset network, the returned proxy string must be equal previously saved value
         mProcessor.setNetwork(null);
         Assert.assertEquals(proxyResultNetworkIsNotSet, mProcessor.makeProxyRequest(M_TEST_URL));
+    }
+
+    @Test
+    @SmallTest
+    public void testDestroyIsIdempotentAndSafe() throws Throwable {
+        Assert.assertTrue(mProcessor.setProxyScript(PAC_SCRIPT));
+
+        mProcessor.destroy();
+
+        // Subsequent calls should fail gracefully and not crash.
+        Assert.assertFalse(mProcessor.setProxyScript(PAC_SCRIPT));
+        Assert.assertNull(mProcessor.makeProxyRequest(M_TEST_URL));
+        mProcessor.setNetworkAndLinkAddresses(42, List.of("1.2.3.4"));
+
+        // Calling destroy again should be safe.
+        mProcessor.destroy();
     }
 }

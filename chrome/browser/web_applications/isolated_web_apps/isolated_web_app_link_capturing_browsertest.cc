@@ -5,26 +5,34 @@
 #include <tuple>
 #include <vector>
 
+#include "base/memory/raw_ptr.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/simple_test_clock.h"
+#include "base/time/time.h"
 #include "chrome/browser/apps/link_capturing/link_capturing_feature_test_support.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_list.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/web_apps/web_app_link_capturing_test_utils.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
 #include "chrome/browser/ui/web_applications/test/isolated_web_app_test_utils.h"
 #include "chrome/browser/web_applications/isolated_web_apps/test/isolated_web_app_builder.h"
 #include "chrome/browser/web_applications/isolated_web_apps/test/isolated_web_app_test_update_server.h"
+#include "chrome/browser/web_applications/scope_extension_info.h"
 #include "chrome/browser/web_applications/test/web_app_test_observers.h"
+#include "chrome/browser/web_applications/web_app_command_manager.h"
+#include "chrome/browser/web_applications/web_app_filter.h"
 #include "chrome/browser/web_applications/web_app_install_info.h"
 #include "chrome/browser/web_applications/web_app_navigation_capturing_browsertest_base.h"
+#include "chrome/browser/web_applications/web_app_origin_association_manager.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_tab_helper.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/prefs/pref_service.h"
+#include "components/web_package/signed_web_bundles/signed_web_bundle_id.h"
 #include "components/web_package/test_support/signed_web_bundles/signing_keys.h"
 #include "components/webapps/common/web_app_id.h"
 #include "components/webapps/services/web_app_origin_association/test/test_web_app_origin_association_fetcher.h"
@@ -32,6 +40,7 @@
 #include "content/public/common/content_features.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "content/public/test/hit_test_region_observer.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/mojom/manifest/manifest_launch_handler.mojom-shared.h"
@@ -141,55 +150,64 @@ class IsolatedWebAppLinkCapturingBrowserTestBase
 
   void SetUpOnMainThread() override {
     WebAppNavigationCapturingBrowserTestBase::SetUpOnMainThread();
+    auto origin_association_fetcher =
+        std::make_unique<webapps::TestWebAppOriginAssociationFetcher>();
+
+    fake_origin_association_fetcher_ = origin_association_fetcher.get();
+
+    provider().origin_association_manager().SetFetcherForTest(
+        std::move(origin_association_fetcher));
+
+    clock_.SetNow(base::Time::Now());
+    provider().SetClockForTesting(&clock_);
+  }
+
+  void TearDownOnMainThread() override {
+    fake_origin_association_fetcher_ = nullptr;
+    WebAppNavigationCapturingBrowserTestBase::TearDownOnMainThread();
   }
 
  protected:
   GURL GetCapturableUrlWithQuery() {
-    return https_server()->GetURL(
+    return embedded_https_test_server().GetURL(
         "/web_apps/intent_picker_nav_capture/"
         "index.html?q=fake_query_to_check_navigation");
   }
 
-  void SetFakeOriginAssociationFetcher(
-      url::Origin request_origin,
+  GURL GetCapturableUrl() {
+    return embedded_https_test_server().GetURL(
+        "/web_apps/intent_picker_nav_capture/"
+        "index.html");
+  }
+
+  void SetFakeOriginAssociationFetcherData(
+      const url::Origin& origin,
       const web_package::SignedWebBundleId& bundle_id) {
-    auto origin_association_fetcher =
-        std::make_unique<webapps::TestWebAppOriginAssociationFetcher>();
-
-    origin_association_fetcher->SetData(
-        {{std::move(request_origin),
-          OriginAssociationFileFromAppIdentity(bundle_id.id())}});
-
-    provider().origin_association_manager().SetFetcherForTest(
-        std::move(origin_association_fetcher));
+    fake_origin_association_fetcher_->SetData(
+        {{origin, OriginAssociationFileFromAppIdentity(bundle_id.id())}});
   }
 
   IsolatedWebAppUrlInfo InstallIsolatedWebApp(
       ManifestLaunchHandler_ClientMode client_mode,
       bool with_scope_extensions = true,
       std::string version = "1.0.0") {
-    const auto bundle_id = web_package::SignedWebBundleId::CreateForPublicKey(
-        web_package::test::GetDefaultEd25519KeyPair().public_key);
-
     auto manifest_builder = ManifestBuilder()
                                 .SetName("app_" + version)
                                 .SetVersion(version)
                                 .SetLaunchHandlerClientMode(client_mode);
 
     if (with_scope_extensions) {
-      const url::Origin scope_extended_origin =
-          url::Origin::Create(GetCapturableUrlWithQuery());
-      SetFakeOriginAssociationFetcher(scope_extended_origin, bundle_id);
-      manifest_builder.AddScopeExtension(scope_extended_origin,
-                                         /*has_origin_wildcard=*/false);
+      manifest_builder.AddScopeExtension(
+          url::Origin::Create(GetCapturableUrlWithQuery()),
+          /*has_origin_wildcard=*/false);
     }
     IsolatedWebAppUrlInfo url_info =
         IsolatedWebAppBuilder(std::move(manifest_builder))
             .AddHtml("/", kIwaHtmlContent)
             .AddJs("script.js", kIwaJsContent)
-            .BuildBundle(bundle_id,
+            .BuildBundle(GetBundleId(),
                          {web_package::test::GetDefaultEd25519KeyPair()})
-            ->InstallChecked(browser()->profile());
+            ->InstallChecked(browser()->GetProfile());
 
     app_id_ = url_info.app_id();
     app_start_url_ = url_info.origin().GetURL();
@@ -215,6 +233,11 @@ class IsolatedWebAppLinkCapturingBrowserTestBase
     const base::ListValue& result = eval_js_result.ExtractList();
     double x = result[0].GetDouble();
     double y = result[1].GetDouble();
+
+    // SimulateMouseClickAt on a freshly opened app window is dropped until the
+    // window is registered in the browser's viz hit-test data. A renderer
+    // main-frame wait is insufficient: the data lands asynchronously.
+    content::WaitForHitTestData(contents->GetPrimaryMainFrame());
 
     // Simulate the click at those coordinates.
     content::SimulateMouseClickAt(contents, modifiers, button,
@@ -242,6 +265,17 @@ class IsolatedWebAppLinkCapturingBrowserTestBase
 
   const webapps::AppId& app_id() const { return app_id_; }
   const GURL& app_start_url() const { return app_start_url_; }
+  base::SimpleTestClock& clock() { return clock_; }
+
+  const web_package::SignedWebBundleId GetBundleId() const {
+    return web_package::SignedWebBundleId::CreateForPublicKey(
+        web_package::test::GetDefaultEd25519KeyPair().public_key);
+  }
+
+  const webapps::TestWebAppOriginAssociationFetcher&
+  fake_origin_association_fetcher() {
+    return *fake_origin_association_fetcher_;
+  }
 
   content::WebContents* GetBrowserTab() {
     return browser()->tab_strip_model()->GetWebContentsAt(0);
@@ -251,6 +285,9 @@ class IsolatedWebAppLinkCapturingBrowserTestBase
   base::test::ScopedFeatureList scoped_feature_list_;
   webapps::AppId app_id_;
   GURL app_start_url_;
+  raw_ptr<webapps::TestWebAppOriginAssociationFetcher>
+      fake_origin_association_fetcher_;
+  base::SimpleTestClock clock_;
 };
 
 // Capturing from a standard browser window.
@@ -263,6 +300,8 @@ class IsolatedWebAppLinkCapturingFromBrowserWindowBrowserTest
  public:
   void SetUpOnMainThread() override {
     IsolatedWebAppLinkCapturingBrowserTestBase::SetUpOnMainThread();
+    SetFakeOriginAssociationFetcherData(
+        url::Origin::Create(GetCapturableUrlWithQuery()), GetBundleId());
     InstallIsolatedWebApp(GetClientMode());
   }
 
@@ -281,13 +320,15 @@ class IsolatedWebAppLinkCapturingFromBrowserWindowBrowserTest
 IN_PROC_BROWSER_TEST_P(IsolatedWebAppLinkCapturingFromBrowserWindowBrowserTest,
                        NavigationCapture) {
   // Open IWA if required.
-  Browser* existing_app_browser = nullptr;
+  BrowserWindowInterface* existing_app_browser = nullptr;
   content::WebContents* existing_app_contents = nullptr;
 
   if (IsIwaInitiallyOpened()) {
     content::RenderFrameHost* frame = OpenIsolatedWebApp(profile(), app_id());
     existing_app_contents = content::WebContents::FromRenderFrameHost(frame);
-    existing_app_browser = chrome::FindBrowserWithTab(existing_app_contents);
+    existing_app_browser =
+        GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+            existing_app_contents);
 
     // Verify initial state launch params.
     WaitForLaunchParams(existing_app_contents,
@@ -298,7 +339,7 @@ IN_PROC_BROWSER_TEST_P(IsolatedWebAppLinkCapturingFromBrowserWindowBrowserTest,
   }
 
   ASSERT_TRUE(ui_test_utils::NavigateToURL(
-      browser(), https_server()->GetURL("/simple.html")));
+      browser(), embedded_https_test_server().GetURL("/simple.html")));
 
   GURL destination_url = GetCapturableUrlWithQuery();
   std::string script;
@@ -318,8 +359,8 @@ IN_PROC_BROWSER_TEST_P(IsolatedWebAppLinkCapturingFromBrowserWindowBrowserTest,
       break;
 
     case OpenScriptWay::kServerRedirect:
-      GURL redirect_url =
-          https_server()->GetURL("/server-redirect?" + destination_url.spec());
+      GURL redirect_url = embedded_https_test_server().GetURL(
+          "/server-redirect?" + destination_url.spec());
       script = base::StringPrintf(
           R"(
             const link = document.createElement('a');
@@ -346,7 +387,7 @@ IN_PROC_BROWSER_TEST_P(IsolatedWebAppLinkCapturingFromBrowserWindowBrowserTest,
   ASSERT_TRUE(content::ExecJs(GetBrowserTab(), script));
 
   if (expect_new_window) {
-    Browser* new_browser = browser_observer.Wait();
+    BrowserWindowInterface* new_browser = browser_observer.Wait();
     ASSERT_TRUE(new_browser);
     EXPECT_NE(new_browser, browser());
     EXPECT_NE(new_browser, existing_app_browser);
@@ -400,6 +441,8 @@ class IsolatedWebAppLinkCapturingFromAppWindowBrowserTest
  public:
   void SetUpOnMainThread() override {
     IsolatedWebAppLinkCapturingBrowserTestBase::SetUpOnMainThread();
+    SetFakeOriginAssociationFetcherData(
+        url::Origin::Create(GetCapturableUrlWithQuery()), GetBundleId());
     InstallIsolatedWebApp(GetClientMode());
   }
 
@@ -423,14 +466,17 @@ IN_PROC_BROWSER_TEST_P(IsolatedWebAppLinkCapturingFromAppWindowBrowserTest,
   GURL destination_url = GetCapturableUrlWithQuery();
   CreateLinkInTab(existing_app_contents, destination_url, "capture-link");
 
-  apps::test::NavigationCommittedForUrlObserver load_observer(destination_url);
+  ui_test_utils::AllBrowserTabAddedWaiter tab_waiter;
   SimulateClickOnElement(existing_app_contents, "capture-link",
                          blink::WebInputEvent::kNoModifiers,
                          blink::WebMouseEvent::Button::kMiddle);
 
   // Verify browser tab is opened.
-  load_observer.Wait();
-  content::WebContents* new_tab = load_observer.web_contents();
+  content::WebContents* new_tab = tab_waiter.Wait();
+  content::WaitForLoadStop(new_tab);
+
+  // Check that the new tab navigated to the correct destination.
+  EXPECT_EQ(destination_url, new_tab->GetLastCommittedURL());
 
   ASSERT_EQ(initial_browser_tabs_count + 1,
             browser()->tab_strip_model()->count());
@@ -444,8 +490,9 @@ IN_PROC_BROWSER_TEST_P(IsolatedWebAppLinkCapturingFromAppWindowBrowserTest,
   content::RenderFrameHost* frame = OpenIsolatedWebApp(profile(), app_id());
   content::WebContents* existing_app_contents =
       content::WebContents::FromRenderFrameHost(frame);
-  Browser* existing_app_browser =
-      chrome::FindBrowserWithTab(existing_app_contents);
+  BrowserWindowInterface* existing_app_browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+          existing_app_contents);
 
   WaitForLaunchParams(existing_app_contents,
                       /*min_launch_params_to_wait_for=*/1);
@@ -460,7 +507,7 @@ IN_PROC_BROWSER_TEST_P(IsolatedWebAppLinkCapturingFromAppWindowBrowserTest,
                          blink::WebMouseEvent::Button::kLeft);
 
   // Verify NEW window opened regardless of ClientMode.
-  Browser* new_browser = browser_observer.Wait();
+  BrowserWindowInterface* new_browser = browser_observer.Wait();
   ASSERT_TRUE(new_browser);
   EXPECT_NE(new_browser, browser());
   EXPECT_NE(new_browser, existing_app_browser);
@@ -482,8 +529,9 @@ IN_PROC_BROWSER_TEST_P(IsolatedWebAppLinkCapturingFromAppWindowBrowserTest,
   content::RenderFrameHost* frame = OpenIsolatedWebApp(profile(), app_id());
   content::WebContents* existing_app_contents =
       content::WebContents::FromRenderFrameHost(frame);
-  Browser* existing_app_browser =
-      chrome::FindBrowserWithTab(existing_app_contents);
+  BrowserWindowInterface* existing_app_browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+          existing_app_contents);
 
   WaitForLaunchParams(existing_app_contents,
                       /*min_launch_params_to_wait_for=*/1);
@@ -501,7 +549,7 @@ IN_PROC_BROWSER_TEST_P(IsolatedWebAppLinkCapturingFromAppWindowBrowserTest,
                          blink::WebMouseEvent::Button::kLeft);
 
   if (expect_new_window) {
-    Browser* new_browser = browser_observer.Wait();
+    BrowserWindowInterface* new_browser = browser_observer.Wait();
     ASSERT_TRUE(new_browser);
     EXPECT_NE(new_browser, existing_app_browser);
     EXPECT_TRUE(AppBrowserController::IsForWebApp(new_browser, app_id()));
@@ -529,8 +577,9 @@ IN_PROC_BROWSER_TEST_P(IsolatedWebAppLinkCapturingFromAppWindowBrowserTest,
   content::RenderFrameHost* frame = OpenIsolatedWebApp(profile(), app_id());
   content::WebContents* existing_app_contents =
       content::WebContents::FromRenderFrameHost(frame);
-  Browser* existing_app_browser =
-      chrome::FindBrowserWithTab(existing_app_contents);
+  BrowserWindowInterface* existing_app_browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+          existing_app_contents);
 
   WaitForLaunchParams(existing_app_contents,
                       /*min_launch_params_to_wait_for=*/1);
@@ -545,7 +594,7 @@ IN_PROC_BROWSER_TEST_P(IsolatedWebAppLinkCapturingFromAppWindowBrowserTest,
                          blink::WebInputEvent::kNoModifiers,
                          blink::WebMouseEvent::Button::kLeft);
 
-  Browser* new_browser = browser_observer.Wait();
+  BrowserWindowInterface* new_browser = browser_observer.Wait();
   ASSERT_TRUE(new_browser);
   EXPECT_NE(new_browser, existing_app_browser);
   EXPECT_TRUE(AppBrowserController::IsForWebApp(new_browser, app_id()));
@@ -575,6 +624,8 @@ using IsolatedWebAppLinkCapturingDefaultBehaviorBrowserTest =
 // Note, link capturing is disabled in ChromeOS by default for PWA.
 IN_PROC_BROWSER_TEST_F(IsolatedWebAppLinkCapturingDefaultBehaviorBrowserTest,
                        TargetBlankClick) {
+  SetFakeOriginAssociationFetcherData(
+      url::Origin::Create(GetCapturableUrlWithQuery()), GetBundleId());
   InstallIsolatedWebApp(ManifestLaunchHandler_ClientMode::kNavigateNew);
   // Create link with target="_blank".
   GURL destination_url = GetCapturableUrlWithQuery();
@@ -586,7 +637,7 @@ IN_PROC_BROWSER_TEST_F(IsolatedWebAppLinkCapturingDefaultBehaviorBrowserTest,
                          blink::WebInputEvent::kNoModifiers,
                          blink::WebMouseEvent::Button::kLeft);
 
-  Browser* new_browser = browser_observer.Wait();
+  BrowserWindowInterface* new_browser = browser_observer.Wait();
   ASSERT_TRUE(new_browser);
   EXPECT_TRUE(AppBrowserController::IsForWebApp(new_browser, app_id()));
 
@@ -604,6 +655,8 @@ IN_PROC_BROWSER_TEST_F(IsolatedWebAppLinkCapturingDefaultBehaviorBrowserTest,
 // scope extensions.
 IN_PROC_BROWSER_TEST_F(IsolatedWebAppLinkCapturingDefaultBehaviorBrowserTest,
                        LinkCaptureAfterUpdateWithScopeExtensions) {
+  SetFakeOriginAssociationFetcherData(
+      url::Origin::Create(GetCapturableUrlWithQuery()), GetBundleId());
   IsolatedWebAppUrlInfo url_info = InstallIsolatedWebApp(
       ManifestLaunchHandler_ClientMode::kNavigateNew,
       /*with_scope_extensions=*/false, /*version=*/"1.0.0");
@@ -613,7 +666,6 @@ IN_PROC_BROWSER_TEST_F(IsolatedWebAppLinkCapturingDefaultBehaviorBrowserTest,
   IsolatedWebAppTestUpdateServer update_server;
   url::Origin scope_extension_origin =
       url::Origin::Create(GetCapturableUrlWithQuery());
-  SetFakeOriginAssociationFetcher(scope_extension_origin, bundle_id);
 
   auto updated_app =
       IsolatedWebAppBuilder(
@@ -643,7 +695,9 @@ IN_PROC_BROWSER_TEST_F(IsolatedWebAppLinkCapturingDefaultBehaviorBrowserTest,
       &provider().install_manager());
   manifest_updated_observer.BeginListening({url_info.app_id()});
 
-  EXPECT_THAT(provider().isolated_web_app_update_manager().DiscoverUpdatesNow(),
+  EXPECT_THAT(provider()
+                  .isolated_web_app_update_manager()
+                  .DiscoverAndPrepareUpdatesNow(),
               testing::Eq(1ul));
 
   manifest_updated_observer.Wait();
@@ -665,7 +719,7 @@ IN_PROC_BROWSER_TEST_F(IsolatedWebAppLinkCapturingDefaultBehaviorBrowserTest,
                          blink::WebInputEvent::kNoModifiers,
                          blink::WebMouseEvent::Button::kLeft);
 
-  Browser* new_browser = browser_observer.Wait();
+  BrowserWindowInterface* new_browser = browser_observer.Wait();
   ASSERT_TRUE(new_browser);
 
   EXPECT_TRUE(
@@ -674,6 +728,72 @@ IN_PROC_BROWSER_TEST_F(IsolatedWebAppLinkCapturingDefaultBehaviorBrowserTest,
       new_browser->tab_strip_model()->GetActiveWebContents();
 
   // Validate the launch params to ensure full end-to-end payload delivery.
+  WaitForLaunchParams(new_contents, /*min_launch_params_to_wait_for=*/1);
+  EXPECT_THAT(apps::test::GetLaunchParamUrlsInContents(
+                  new_contents, "launchParamsTargetUrls"),
+              testing::ElementsAre(destination_url));
+}
+
+using IsolatedWebAppLinkCapturingAddValidatedOriginBrowserTest =
+    IsolatedWebAppLinkCapturingBrowserTestBase;
+
+IN_PROC_BROWSER_TEST_F(IsolatedWebAppLinkCapturingAddValidatedOriginBrowserTest,
+                       TargetBlankClickOpensAppWindow) {
+  // Install will not have validated origins.
+  InstallIsolatedWebApp(ManifestLaunchHandler_ClientMode::kNavigateNew);
+
+  ASSERT_TRUE(provider().registrar_unsafe().AppMatches(
+      app_id(), WebAppFilter::IsIsolatedApp()));
+  EXPECT_THAT(
+      provider().registrar_unsafe().GetValidatedScopeExtensions(app_id()),
+      testing::IsEmpty());
+
+  // Opening IWA should trigger add validated origin associations command.
+  // Advance test clock to prevent throttling, because first validation happened
+  // during installation of an app.
+  clock().Advance(base::Days(2));
+  SetFakeOriginAssociationFetcherData(
+      url::Origin::Create(GetCapturableUrlWithQuery()), GetBundleId());
+  content::RenderFrameHost* frame = OpenIsolatedWebApp(profile(), app_id());
+  content::WebContents* existing_app_contents =
+      content::WebContents::FromRenderFrameHost(frame);
+  BrowserWindowInterface* existing_app_browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+          existing_app_contents);
+  WaitForLaunchParams(existing_app_contents,
+                      /*min_launch_params_to_wait_for=*/1);
+
+  provider().command_manager().AwaitAllCommandsCompleteForTesting();
+  ASSERT_TRUE(provider().registrar_unsafe().AppMatches(
+      app_id(), WebAppFilter::IsIsolatedApp()));
+  EXPECT_THAT(
+      provider().registrar_unsafe().GetValidatedScopeExtensions(app_id()),
+      testing::ElementsAre(ScopeExtensionInfo::CreateForScope(
+          GetCapturableUrl(), /*has_origin_wildcard=*/false)));
+
+  // We are already sure that validated scope extensions here, however,
+  // ensuring that links are captured is critical to know that
+  // this app is default user preference to handle links.
+
+  // Create link with target="_blank".
+  GURL destination_url = GetCapturableUrlWithQuery();
+  CreateLinkInTab(existing_app_contents, destination_url, "capture-link",
+                  /*target=*/"_blank");
+
+  ui_test_utils::BrowserCreatedObserver browser_observer;
+  SimulateClickOnElement(existing_app_contents, "capture-link",
+                         blink::WebInputEvent::kNoModifiers,
+                         blink::WebMouseEvent::Button::kLeft);
+
+  BrowserWindowInterface* new_browser = browser_observer.Wait();
+  ASSERT_TRUE(new_browser);
+  EXPECT_NE(new_browser, existing_app_browser);
+  EXPECT_TRUE(AppBrowserController::IsForWebApp(new_browser, app_id()));
+
+  content::WebContents* new_contents =
+      new_browser->tab_strip_model()->GetActiveWebContents();
+  EXPECT_TRUE(content::WaitForLoadStop(new_contents));
+
   WaitForLaunchParams(new_contents, /*min_launch_params_to_wait_for=*/1);
   EXPECT_THAT(apps::test::GetLaunchParamUrlsInContents(
                   new_contents, "launchParamsTargetUrls"),

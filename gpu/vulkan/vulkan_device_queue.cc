@@ -410,7 +410,8 @@ bool VulkanDeviceQueue::InitCommon(VkPhysicalDevice vk_physical_device,
                                    VkDevice vk_device,
                                    VkQueue vk_queue,
                                    uint32_t vk_queue_index,
-                                   gfx::ExtensionSet enabled_extensions) {
+                                   gfx::ExtensionSet enabled_extensions,
+                                   const bool is_thread_safe) {
   DCHECK_EQ(static_cast<VkPhysicalDevice>(VK_NULL_HANDLE), vk_physical_device_);
   DCHECK_EQ(static_cast<VkDevice>(VK_NULL_HANDLE), owned_vk_device_);
   DCHECK_EQ(static_cast<VkDevice>(VK_NULL_HANDLE), vk_device_);
@@ -424,11 +425,11 @@ bool VulkanDeviceQueue::InitCommon(VkPhysicalDevice vk_physical_device,
   enabled_extensions_ = std::move(enabled_extensions);
 
   if (vma_allocator_ == VK_NULL_HANDLE) {
-    vma::CreateAllocator(vk_physical_device_, vk_device_, vk_instance_,
-                         enabled_extensions_,
-                         GetPreferredVMALargeHeapBlockSize(),
-                         /*heap_size_limit=*/nullptr,
-                         /*is_thread_safe =*/false, &owned_vma_allocator_);
+    vma::CreateAllocator(
+        vk_physical_device_, vk_device_, vk_instance_, enabled_extensions_,
+        GetPreferredVMALargeHeapBlockSize(),
+        /*heap_size_limit=*/nullptr,
+        /*is_thread_safe =*/is_thread_safe, &owned_vma_allocator_);
     vma_allocator_ = owned_vma_allocator_;
 #if BUILDFLAG(IS_ANDROID)
     if (!metric_) {
@@ -449,7 +450,7 @@ bool VulkanDeviceQueue::InitCommon(VkPhysicalDevice vk_physical_device,
   return true;
 }
 
-bool VulkanDeviceQueue::InitializeFromANGLE() {
+bool VulkanDeviceQueue::InitializeFromANGLE(bool is_thread_safe) {
   const VulkanInfo& info = instance_->vulkan_info();
   VkPhysicalDevice vk_physical_device = gl::QueryVkPhysicalDeviceFromANGLE();
   if (vk_physical_device == VK_NULL_HANDLE)
@@ -489,8 +490,19 @@ bool VulkanDeviceQueue::InitializeFromANGLE() {
     return false;
 
   angle_display_ = gl::QueryDisplayFromANGLE();
+
+  // ChromeOS potentially uses Angle/Vulkan from other than main thread and
+  // because angle uses single vkQueue regardless of virtualization group, we
+  // have to make vma/queue access thread-safe to synchronize skia's access on
+  // the main thread with off-thread access in angle.
+#if BUILDFLAG(IS_CHROMEOS)
+  GetVulkanFunctionPointers()->per_queue_lock_map[vk_queue] =
+      std::make_unique<gpu::VulkanQueueLock>(angle_display_);
+  is_thread_safe = true;
+#endif
+
   return InitCommon(vk_physical_device, vk_device, vk_queue, vk_queue_index,
-                    enabled_extensions);
+                    enabled_extensions, is_thread_safe);
 }
 
 bool VulkanDeviceQueue::InitializeForWebView(
@@ -499,8 +511,29 @@ bool VulkanDeviceQueue::InitializeForWebView(
     VkQueue vk_queue,
     uint32_t vk_queue_index,
     gfx::ExtensionSet enabled_extensions) {
+  if (vk_physical_device == VK_NULL_HANDLE) {
+    return false;
+  }
+
+  vkGetPhysicalDeviceProperties(vk_physical_device,
+                                &vk_physical_device_properties_);
+  if (vk_physical_device_properties_.apiVersion < kVulkanRequiredApiVersion) {
+    return false;
+  }
+
+  vk_physical_device_driver_properties_ = VkPhysicalDeviceDriverProperties{
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
+  };
+  VkPhysicalDeviceProperties2 properties2 = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+      .pNext = &vk_physical_device_driver_properties_,
+  };
+  vkGetPhysicalDeviceProperties2(vk_physical_device, &properties2);
+
+  // VulkanDeviceQueue for compositing on WebView is used on a single
+  // thread (Android RenderThread), so it doesn't need to be thread-safe.
   return InitCommon(vk_physical_device, vk_device, vk_queue, vk_queue_index,
-                    enabled_extensions);
+                    enabled_extensions, /*is_thread_safe =*/false);
 }
 
 bool VulkanDeviceQueue::InitializeForCompositorGpuThread(
@@ -512,6 +545,29 @@ bool VulkanDeviceQueue::InitializeForCompositorGpuThread(
     gfx::ExtensionSet enabled_extensions,
     const VkPhysicalDeviceFeatures2& vk_physical_device_features2,
     VmaAllocator vma_allocator) {
+  const VulkanInfo& info = instance_->vulkan_info();
+  if (vk_physical_device == VK_NULL_HANDLE) {
+    return false;
+  }
+
+  int device_index = -1;
+  for (size_t i = 0; i < info.physical_devices.size(); ++i) {
+    if (info.physical_devices[i].device == vk_physical_device) {
+      device_index = i;
+      break;
+    }
+  }
+
+  if (device_index == -1) {
+    DLOG(ERROR) << "Cannot find physical device match compositor gpu thread.";
+    return false;
+  }
+
+  const auto& physical_device_info = info.physical_devices[device_index];
+  vk_physical_device_properties_ = physical_device_info.properties;
+  vk_physical_device_driver_properties_ =
+      physical_device_info.driver_properties;
+
   // Currently VulkanDeviceQueue for drdc thread(aka CompositorGpuThread) uses
   // the same vulkan queue as the gpu main thread. Now since both gpu main and
   // drdc threads would be accessing/submitting work to the same queue, all the
@@ -532,8 +588,10 @@ bool VulkanDeviceQueue::InitializeForCompositorGpuThread(
 
   // Note that CompositorGpuThread uses same vma allocator as gpu main thread.
   vma_allocator_ = vma_allocator;
+  // is_thread_safe here likely does nothing since the VMA is already
+  // allocated.
   return InitCommon(vk_physical_device, vk_device, vk_queue, vk_queue_index,
-                    enabled_extensions);
+                    enabled_extensions, /*is_thread_safe =*/true);
 }
 
 void VulkanDeviceQueue::Destroy() {

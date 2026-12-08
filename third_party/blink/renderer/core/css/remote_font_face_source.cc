@@ -14,6 +14,7 @@
 #include "third_party/blink/renderer/core/css/css_custom_font_data.h"
 #include "third_party/blink/renderer/core/css/css_font_face.h"
 #include "third_party/blink/renderer/core/css/font_face_set_document.h"
+#include "third_party/blink/renderer/core/css/ift_custom_font_data.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
@@ -31,9 +32,9 @@
 #include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_load_priority.h"
 #include "third_party/blink/renderer/platform/network/network_state_notifier.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
 #include "third_party/blink/renderer/platform/scheduler/public/thread.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
 #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 
@@ -160,9 +161,12 @@ RemoteFontFaceSource::RemoteFontFaceSource(
 RemoteFontFaceSource::~RemoteFontFaceSource() = default;
 
 Document* RemoteFontFaceSource::GetDocument() const {
-  auto* window =
-      DynamicTo<LocalDOMWindow>(font_selector_->GetExecutionContext());
+  auto* window = DynamicTo<LocalDOMWindow>(GetExecutionContext());
   return window ? window->document() : nullptr;
+}
+
+ExecutionContext* RemoteFontFaceSource::GetExecutionContext() const {
+  return font_selector_->GetExecutionContext();
 }
 
 bool RemoteFontFaceSource::IsLoading() const {
@@ -178,7 +182,7 @@ bool RemoteFontFaceSource::IsValid() const {
 }
 
 void RemoteFontFaceSource::NotifyFinished(Resource* resource) {
-  ExecutionContext* execution_context = font_selector_->GetExecutionContext();
+  ExecutionContext* execution_context = GetExecutionContext();
   if (!execution_context) {
     return;
   }
@@ -197,11 +201,12 @@ void RemoteFontFaceSource::NotifyFinished(Resource* resource) {
   // SRI checks should be done here in ResourceClient instead of
   // ResourceFetcher. SRI failure should behave as network error
   // (ErrorOccurred()). PreloadCache even caches network errors.
-  // Font fetch itself doesn't support SRI but font preload does.
-  // So, if the resource was preloaded we need to check
-  // SRI failure and simulate network error if it happens.
-  bool force_integrity_checks = resource->ForceIntegrityChecks();
-  if (force_integrity_checks) {
+  // SRI applies to fonts loaded via preload (ForceIntegrityChecks) and via
+  // CSS URL modifiers (e.g. integrity() in @font-face src). In either case
+  // we check here and simulate a network error on failure.
+  const bool check_integrity = resource->ForceIntegrityChecks() ||
+                               !resource->GetIntegrityMetadata().empty();
+  if (check_integrity) {
     resource->IntegrityReport().SendReports(execution_context);
   }
 
@@ -209,8 +214,11 @@ void RemoteFontFaceSource::NotifyFinished(Resource* resource) {
   // (ErrorOccurred() is true). To simulate network error we don't update
   // custom_font_data_ to keep the nullptr value in case of SRI failures.
   DCHECK(!custom_font_data_);
-  if (resource->PassedIntegrityChecks() || !force_integrity_checks) {
+  if (resource->PassedIntegrityChecks() || !check_integrity) {
     custom_font_data_ = font->GetCustomFontData();
+    if (RuntimeEnabledFeatures::IncrementalFontTransferEnabled()) {
+      ift_font_ = IftFont::MaybeCreate(this, *font);
+    }
   }
   url_ = resource->Url().GetString();
 
@@ -306,6 +314,23 @@ bool RemoteFontFaceSource::UpdatePeriod() {
   return changed;
 }
 
+void RemoteFontFaceSource::UpdateCustomFontData(
+    const FontCustomPlatformData* custom_font_data) {
+  CHECK(custom_font_data);
+  custom_font_data_ = custom_font_data;
+  ClearTable();
+  InvalidateFontFace();
+}
+
+void RemoteFontFaceSource::InvalidateFontFace() {
+  if (face_->FallbackVisibilityChanged(this)) {
+    // TODO(wmedrano): Only invalidate `FontFallbackList`s that use this font
+    // instead of all `FontFallbackList`s.
+    font_selector_->FontFaceInvalidated(
+        FontInvalidationReason::kGeneralInvalidation);
+  }
+}
+
 bool RemoteFontFaceSource::ShouldTriggerWebFontsIntervention() {
   if (!IsA<LocalDOMWindow>(font_selector_->GetExecutionContext())) {
     return false;
@@ -338,6 +363,9 @@ const SimpleFontData* RemoteFontFaceSource::CreateFontData(
 
   histograms_.RecordFallbackTime();
 
+  CustomFontData* custom_font_data =
+      ift_font_ ? ift_font_->CreateCustomFontData()
+                : MakeGarbageCollected<CustomFontData>();
   return MakeGarbageCollected<SimpleFontData>(
       custom_font_data_->GetFontPlatformData(
           font_description.EffectiveFontSize(),
@@ -346,13 +374,15 @@ const SimpleFontData* RemoteFontFaceSource::CreateFontData(
               font_description.SyntheticBoldAllowed(),
           font_description.IsSyntheticItalic() &&
               font_description.SyntheticItalicAllowed(),
+          font_description.GetStyleSyntax() ==
+              FontDescription::StyleSyntax::kItalicKeyword,
           font_description.GetFontSelectionRequest(),
           font_selection_capabilities, font_description.FontOpticalSizing(),
           font_description.TextRendering(),
           font_description.ResolveFontFeatures(),
           font_description.Orientation(), font_description.VariationSettings(),
           font_description.GetFontPalette()),
-      MakeGarbageCollected<CustomFontData>());
+      custom_font_data);
 }
 
 const SimpleFontData* RemoteFontFaceSource::CreateLoadingFallbackFontData(
@@ -360,9 +390,7 @@ const SimpleFontData* RemoteFontFaceSource::CreateLoadingFallbackFontData(
   const SimpleFontData* temporary_font =
       FontCache::Get().GetLastResortFallbackFont(font_description);
   if (!temporary_font) {
-    SCOPED_CRASH_KEY_STRING256("FontFallback", "requested_description",
-                               font_description.ToString().Utf8());
-    DUMP_WILL_BE_NOTREACHED();
+    DCHECK(temporary_font);
     return nullptr;
   }
   CSSCustomFontData* css_font_data = MakeGarbageCollected<CSSCustomFontData>(
@@ -437,6 +465,7 @@ void RemoteFontFaceSource::Trace(Visitor* visitor) const {
   visitor->Trace(face_);
   visitor->Trace(font_selector_);
   visitor->Trace(custom_font_data_);
+  visitor->Trace(ift_font_);
   CSSFontFaceSource::Trace(visitor);
   FontResourceClient::Trace(visitor);
 }

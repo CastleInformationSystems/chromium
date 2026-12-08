@@ -41,11 +41,20 @@ constexpr base::TimeDelta kFadeDuration = base::Milliseconds(500);
     // Create logo view.
     _shrunkLogoView = [[UIImageView alloc] init];
     _shrunkLogoView.translatesAutoresizingMaskIntoConstraints = NO;
+    [_shrunkLogoView
+        setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
+                                        forAxis:UILayoutConstraintAxisVertical];
+    [_shrunkLogoView
+        setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
+                                        forAxis:
+                                            UILayoutConstraintAxisHorizontal];
     [self addSubview:_shrunkLogoView];
     // TODO(crbug.com/1170491): Ideally the width anchor added so the
     // imageview frame matches the intrinsic size.
     [NSLayoutConstraint activateConstraints:@[
       [_shrunkLogoView.heightAnchor constraintEqualToAnchor:self.heightAnchor],
+      [_shrunkLogoView.widthAnchor
+          constraintLessThanOrEqualToAnchor:self.widthAnchor],
       [_shrunkLogoView.centerXAnchor
           constraintEqualToAnchor:self.centerXAnchor],
       [_shrunkLogoView.centerYAnchor constraintEqualToAnchor:self.centerYAnchor]
@@ -53,6 +62,13 @@ constexpr base::TimeDelta kFadeDuration = base::Milliseconds(500);
 
     // Create doodle view and add it to hierarchy.
     _doodleLogo = ios::provider::CreateAnimatedImageView();
+    [_doodleLogo
+        setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
+                                        forAxis:UILayoutConstraintAxisVertical];
+    [_doodleLogo
+        setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
+                                        forAxis:
+                                            UILayoutConstraintAxisHorizontal];
     [self addSubview:_doodleLogo];
     [_doodleLogo setTranslatesAutoresizingMaskIntoConstraints:NO];
     AddSameConstraints(_doodleLogo, self);

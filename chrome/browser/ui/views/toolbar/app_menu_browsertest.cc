@@ -29,44 +29,64 @@
 #include "build/buildflag.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_attributes_entry.h"
+#include "chrome/browser/profiles/profile_attributes_init_params.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_test_util.h"
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
 #include "chrome/browser/sessions/tab_restore_service_load_waiter.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/hats/mock_trust_safety_sentiment_service.h"
 #include "chrome/browser/ui/hats/trust_safety_sentiment_service_factory.h"
+#include "chrome/browser/ui/profiles/profile_view_utils.h"
 #include "chrome/browser/ui/safety_hub/safety_hub_hats_service.h"
 #include "chrome/browser/ui/safety_hub/safety_hub_hats_service_factory.h"
 #include "chrome/browser/ui/safety_hub/safety_hub_test_util.h"
 #include "chrome/browser/ui/test/test_browser_ui.h"
+#include "chrome/browser/ui/toolbar/app_menu_model.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/frame/app_menu_button_observer.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/toolbar/app_menu_control.h"
 #include "chrome/browser/ui/views/toolbar/browser_app_menu_button.h"
+#include "chrome/browser/ui/views/toolbar/test_support/app_menu_test_accessor.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/browser/upgrade_detector/upgrade_detector.h"
 #include "chrome/common/chrome_features.h"
+#include "chrome/test/base/chrome_test_path_utils.h"
 #include "chrome/test/base/chrome_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/enterprise/isolated_mode/isolated_mode_features.h"
 #include "components/password_manager/core/common/password_manager_features.h"
 #include "components/prefs/pref_service.h"
 #include "components/signin/public/base/signin_pref_names.h"
+#include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
+#include "components/subscription_eligibility/subscription_eligibility_prefs.h"
+#include "components/zoom/zoom_controller.h"
+#include "content/public/browser/host_zoom_map.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "content/public/test/scoped_accessibility_mode_override.h"
+#include "google_apis/gaia/google_service_auth_error.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "ui/accessibility/ax_action_data.h"
+#include "ui/base/page_transition_types.h"
+#include "ui/gfx/image/image_unittest_util.h"
+#include "ui/views/accessibility/ax_update_notifier.h"
+#include "ui/views/accessibility/ax_update_observer.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/menu/menu_item_view.h"
 #include "ui/views/controls/menu/menu_runner.h"
 #include "ui/views/controls/menu/menu_scroll_view_container.h"
 #include "ui/views/controls/menu/submenu_view.h"
-#include "ui/views/view.h"
+#include "ui/views/interaction/element_tracker_views.h"
+#include "ui/views/test/widget_test.h"
 
 namespace {
 using testing::AllOf;
@@ -75,15 +95,28 @@ using testing::Eq;
 using testing::Pointee;
 using testing::Property;
 
+class AXAlertObserver : public views::AXUpdateObserver {
+ public:
+  AXAlertObserver() { observation_.Observe(views::AXUpdateNotifier::Get()); }
+  void OnViewEvent(views::View* view, ax::mojom::Event event_type) override {
+    if (event_type == ax::mojom::Event::kAlert) {
+      ++alert_count_;
+    }
+  }
+  int alert_count() const { return alert_count_; }
+
+ private:
+  int alert_count_ = 0;
+  base::ScopedObservation<views::AXUpdateNotifier, views::AXUpdateObserver>
+      observation_{this};
+};
+
 class AppMenuBrowserTest : public UiBrowserTest {
  public:
   AppMenuBrowserTest() {
     // Disable the comparison tables submenu.
-    // TODO(crbug.com/429347589): Clean up and update test to work by triggering
-    // disruptive notification revocation (or other SH feature).
     scoped_feature_list_.InitWithFeatures(
-        {}, /*disabled_features=*/{
-            features::kSafetyHubDisruptiveNotificationRevocation});
+        {}, /*disabled_features=*/{features::kAppMenuGlowUp});
   }
 
   // UiBrowserTest:
@@ -95,29 +128,28 @@ class AppMenuBrowserTest : public UiBrowserTest {
   // Changes the return value of `browser()` as long as the returned object is
   // alive. This resetting behavior is necessary to null `browser_` before its
   // destruction, lest the allocator complain about dangling refs.
-  [[nodiscard]] base::AutoReset<raw_ptr<Browser>> SetBrowser(Browser* browser) {
-    return base::AutoReset<raw_ptr<Browser>>(&browser_, browser);
+  [[nodiscard]] base::AutoReset<raw_ptr<BrowserWindowInterface>> SetBrowser(
+      BrowserWindowInterface* browser) {
+    return base::AutoReset<raw_ptr<BrowserWindowInterface>>(&browser_, browser);
   }
 
-  Browser* browser() {
+  BrowserWindowInterface* browser() {
     return browser_ ? browser_.get() : UiBrowserTest::browser();
   }
 
-  BrowserAppMenuButton* menu_button() {
-    return BrowserView::GetBrowserViewForBrowser(browser())
-        ->toolbar()
-        ->app_menu_button();
+  AppMenuTestAccessor app_menu_test_accessor() {
+    return AppMenuTestAccessor(browser());
   }
 
  private:
-  raw_ptr<Browser> browser_ = nullptr;
+  raw_ptr<BrowserWindowInterface> browser_ = nullptr;
   std::optional<int> command_id_;
   base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 void AppMenuBrowserTest::ShowUi(const std::string& name) {
   // Include mnemonics in screenshots so that we detect changes to them.
-  menu_button()->ShowMenu(views::MenuRunner::SHOULD_SHOW_MNEMONICS);
+  app_menu_test_accessor().ShowMenu(views::MenuRunner::SHOULD_SHOW_MNEMONICS);
 
   if (base::StartsWith(name, "main")) {
     return;
@@ -125,24 +157,35 @@ void AppMenuBrowserTest::ShowUi(const std::string& name) {
 
   constexpr auto kSubmenus = base::MakeFixedFlatMap<std::string_view, int>({
       // Submenus present in all versions.
-      {"history", IDC_RECENT_TABS_MENU},
-      {"bookmarks", IDC_BOOKMARKS_MENU},
-      {"bookmarks_comparison_tables", IDC_BOOKMARKS_MENU},
-      {"more_tools", IDC_MORE_TOOLS_MENU},
+      {"history", AppMenuModel::kRecentTabsMenuPlaceholder},
+      {"bookmarks", AppMenuModel::kBookmarksMenuPlaceholder},
+      {"bookmarks_comparison_tables", AppMenuModel::kBookmarksMenuPlaceholder},
+      {"more_tools", AppMenuModel::kMoreToolsMenuPlaceholder},
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
-      {"help", IDC_HELP_MENU},
+      {"help", AppMenuModel::kHelpMenuPlaceholder},
 #endif
 
       // Submenus only present after Chrome Refresh.
-      {"passwords_and_autofill", IDC_PASSWORDS_AND_AUTOFILL_MENU},
-      {"reading_list", IDC_READING_LIST_MENU},  // Inside the bookmarks menu.
-      {"extensions", IDC_EXTENSIONS_SUBMENU},
-      {"find_and_edit", IDC_FIND_AND_EDIT_MENU},
-      {"save_and_share", IDC_SAVE_AND_SHARE_MENU},
-      {"profile_menu_in_app_menu_signed_out", IDC_PROFILE_MENU_IN_APP_MENU},
-      {"profile_menu_in_app_menu_signed_in", IDC_PROFILE_MENU_IN_APP_MENU},
+      {"passwords_and_autofill",
+       AppMenuModel::kPasswordsAndAutofillMenuPlaceholder},
+      {"reading_list",
+       AppMenuModel::kReadingListMenuPlaceholder},  // Inside the bookmarks
+                                                    // menu.
+      {"extensions", AppMenuModel::kExtensionsSubmenuPlaceholder},
+      {"find_and_edit", AppMenuModel::kFindAndEditMenuPlaceholder},
+      {"save_and_share", AppMenuModel::kSaveAndShareMenuPlaceholder},
+      {"profile_menu_in_app_menu_signed_out",
+       AppMenuModel::kProfileMenuPlaceholder},
+      {"profile_menu_in_app_menu_signed_in",
+       AppMenuModel::kProfileMenuPlaceholder},
       {"profile_menu_in_app_menu_signin_not_allowed",
-       IDC_PROFILE_MENU_IN_APP_MENU},
+       AppMenuModel::kProfileMenuPlaceholder},
+      {"profile_menu_in_app_menu_no_ring",
+       AppMenuModel::kProfileMenuPlaceholder},
+      {"profile_menu_in_app_menu_single_ring",
+       AppMenuModel::kProfileMenuPlaceholder},
+      {"profile_menu_in_app_menu_two_consecutive_rings",
+       AppMenuModel::kProfileMenuPlaceholder},
   });
   const auto id_entry = kSubmenus.find(name);
   if (id_entry == kSubmenus.end()) {
@@ -151,16 +194,17 @@ void AppMenuBrowserTest::ShowUi(const std::string& name) {
   }
   command_id_ = id_entry->second;
   views::MenuItemView* const menu_root =
-      menu_button()->app_menu()->root_menu_item();
+      app_menu_test_accessor().GetRootMenuItemView();
   menu_root->GetMenuController()->SelectItemAndOpenSubmenu(
       menu_root->GetMenuItemByID(command_id_.value()));
 }
 
 bool AppMenuBrowserTest::VerifyUi() {
-  if (!menu_button()->IsMenuShowing()) {
+  if (!app_menu_test_accessor().IsMenuShowing()) {
     return false;
   }
-  views::MenuItemView* menu_item = menu_button()->app_menu()->root_menu_item();
+  views::MenuItemView* menu_item =
+      app_menu_test_accessor().GetRootMenuItemView();
   if (command_id_.has_value()) {
     menu_item = menu_item->GetMenuItemByID(command_id_.value());
   }
@@ -190,9 +234,8 @@ void AppMenuBrowserTest::WaitForUserDismissal() {
     const base::RepeatingClosure quit_closure_;
   } waiter(run_loop.QuitClosure());
 
-  base::ScopedObservation<BrowserAppMenuButton, CloseWaiter> observation(
-      &waiter);
-  observation.Observe(menu_button());
+  base::ScopedObservation<AppMenuControl, CloseWaiter> observation(&waiter);
+  observation.Observe(app_menu_test_accessor().GetControl());
 
   run_loop.Run();
 }
@@ -201,16 +244,17 @@ void AppMenuBrowserTest::WaitForUserDismissal() {
 // TabRestoreService. This is a regression test to ensure menu code handles this
 // properly (this was triggering a crash in AppMenu where it was trying to make
 // use of RecentTabsMenuModelDelegate before created). See
-// https://crbug.com/1249741 for more.
+// https://crbug.com/40197719 for more.
 IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, ShowWithRecentlyClosedWindow) {
   // Create an additional browser, close it, and ensure it is added to the
   // TabRestoreService.
   sessions::TabRestoreService* tab_restore_service =
-      TabRestoreServiceFactory::GetForProfile(browser()->profile());
+      TabRestoreServiceFactory::GetForProfile(browser()->GetProfile());
   TabRestoreServiceLoadWaiter tab_restore_service_load_waiter(
       tab_restore_service);
   tab_restore_service_load_waiter.Wait();
-  Browser* second_browser = CreateBrowser(browser()->profile());
+  BrowserWindowInterface* second_browser =
+      CreateBrowser(browser()->GetProfile());
   content::WebContents* new_contents = chrome::AddSelectedTabWithURL(
       second_browser,
       chrome_test_utils::GetTestUrl(
@@ -225,19 +269,21 @@ IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, ShowWithRecentlyClosedWindow) {
                                     &sessions::tab_restore::Entry::type));
 
   // Show the AppMenu.
-  menu_button()->ShowMenu(views::MenuRunner::NO_FLAGS);
+  app_menu_test_accessor().ShowMenu(views::MenuRunner::NO_FLAGS);
 }
 
 IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, ExpandCollapse) {
-  EXPECT_FALSE(menu_button()->IsMenuShowing());
+  content::ScopedAccessibilityModeOverride mode_override(ui::kAXModeComplete);
+
+  EXPECT_FALSE(app_menu_test_accessor().IsMenuShowing());
 
   ui::AXActionData action_data;
   action_data.action = ax::mojom::Action::kExpand;
-  menu_button()->HandleAccessibleAction(action_data);
-  EXPECT_TRUE(menu_button()->IsMenuShowing());
+  app_menu_test_accessor().HandleAccessibleAction(action_data);
+  EXPECT_TRUE(app_menu_test_accessor().IsMenuShowing());
   action_data.action = ax::mojom::Action::kCollapse;
-  menu_button()->HandleAccessibleAction(action_data);
-  EXPECT_FALSE(menu_button()->IsMenuShowing());
+  app_menu_test_accessor().HandleAccessibleAction(action_data);
+  EXPECT_FALSE(app_menu_test_accessor().IsMenuShowing());
 }
 
 // There should be at least one subtest below for every distinct submenu of the
@@ -249,15 +295,7 @@ IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, InvokeUi_main) {
   ShowAndVerifyUi();
 }
 
-// TODO(crbug.com/343368219): Flaky on Windows 10 x64 builds.
-#if BUILDFLAG(IS_WIN) && defined(ARCH_CPU_X86_64)
-#define MAYBE_InvokeUi_main_upgrade_available \
-  DISABLED_InvokeUi_main_upgrade_available
-#else
-#define MAYBE_InvokeUi_main_upgrade_available InvokeUi_main_upgrade_available
-#endif
-IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest,
-                       MAYBE_InvokeUi_main_upgrade_available) {
+IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, InvokeUi_main_upgrade_available) {
   UpgradeDetector::GetInstance()->set_upgrade_notification_stage_for_testing(
       UpgradeDetector::UPGRADE_ANNOYANCE_CRITICAL);
   UpgradeDetector::GetInstance()->NotifyUpgradeForTesting();
@@ -285,11 +323,31 @@ IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, DISABLED_InvokeUi_main_incognito) {
   ShowAndVerifyUi();
 }
 
+class AppMenuBrowserIsolatedModeTest : public AppMenuBrowserTest {
+ public:
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    AppMenuBrowserTest::SetUpCommandLine(command_line);
+    command_line->AppendSwitch(
+        enterprise_isolated_mode::switches::
+            kForceEnterpriseIsolatedModeReplacesIncognito);
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(AppMenuBrowserIsolatedModeTest,
+                       DISABLED_InvokeUi_main_isolated) {
+  // Incognito browser with isolated mode enabled by switch.
+  auto browser_resetter = SetBrowser(CreateIncognitoBrowser());
+  ShowAndVerifyUi();
+}
+
 // TODO(crbug.com/375132024): Re-enable test.
 IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, DISABLED_InvokeUi_history) {
   ShowAndVerifyUi();
 }
-IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, InvokeUi_bookmarks) {
+
+// TODO(crbug.com/520132855): Re-enable test after features::kMenuSimplification
+// is fully enabled
+IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, DISABLED_InvokeUi_bookmarks) {
   ShowAndVerifyUi();
 }
 // Flaky b/40261456
@@ -298,8 +356,9 @@ IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, DISABLED_InvokeUi_more_tools) {
 }
 
 IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, AppMenuViewAccessibleProperties) {
-  menu_button()->ShowMenu(views::MenuRunner::SHOULD_SHOW_MNEMONICS);
-  auto* app_menu_view = menu_button()->app_menu()->GetZoomAppMenuViewForTest();
+  app_menu_test_accessor().ShowMenu(views::MenuRunner::SHOULD_SHOW_MNEMONICS);
+  auto* app_menu_view = AppMenu::GetZoomAppMenuViewForTest(
+      app_menu_test_accessor().GetRootMenuItemView());
   ui::AXNodeData data;
 
   ASSERT_TRUE(app_menu_view);
@@ -308,9 +367,9 @@ IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, AppMenuViewAccessibleProperties) {
 }
 
 IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, FullscreenButtonState) {
-  menu_button()->ShowMenu(views::MenuRunner::NO_FLAGS);
-  views::View& zoom_view =
-      CHECK_DEREF(menu_button()->app_menu()->GetZoomAppMenuViewForTest());
+  app_menu_test_accessor().ShowMenu(views::MenuRunner::NO_FLAGS);
+  views::View& zoom_view = CHECK_DEREF(AppMenu::GetZoomAppMenuViewForTest(
+      app_menu_test_accessor().GetRootMenuItemView()));
 
   EXPECT_THAT(
       zoom_view.GetChildrenInZOrder(),
@@ -323,7 +382,7 @@ IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, FullscreenButtonState) {
                             }))),
           Property(&views::View::GetEnabled, Eq(true))))));
 
-  browser()->GetBrowserView().SetCanFullscreen(false);
+  BrowserView::GetBrowserViewForBrowser(browser())->SetCanFullscreen(false);
 
   EXPECT_THAT(
       zoom_view.GetChildrenInZOrder(),
@@ -339,11 +398,11 @@ IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, FullscreenButtonState) {
 
 IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, FullscreenButtonStateInFullscreen) {
   chrome::ToggleFullscreenMode(browser());
-  ASSERT_TRUE(browser()->GetBrowserView().IsFullscreen());
+  ASSERT_TRUE(BrowserView::GetBrowserViewForBrowser(browser())->IsFullscreen());
 
-  menu_button()->ShowMenu(views::MenuRunner::NO_FLAGS);
-  views::View& zoom_view =
-      CHECK_DEREF(menu_button()->app_menu()->GetZoomAppMenuViewForTest());
+  app_menu_test_accessor().ShowMenu(views::MenuRunner::NO_FLAGS);
+  views::View& zoom_view = CHECK_DEREF(AppMenu::GetZoomAppMenuViewForTest(
+      app_menu_test_accessor().GetRootMenuItemView()));
 
   EXPECT_THAT(
       zoom_view.GetChildrenInZOrder(),
@@ -357,7 +416,7 @@ IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, FullscreenButtonStateInFullscreen) {
           Property(&views::View::GetEnabled, Eq(true))))));
 
   // User should not be trapped in fullscreen mode so button is still enabled
-  browser()->GetBrowserView().SetCanFullscreen(false);
+  BrowserView::GetBrowserViewForBrowser(browser())->SetCanFullscreen(false);
 
   EXPECT_THAT(
       zoom_view.GetChildrenInZOrder(),
@@ -369,6 +428,38 @@ IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, FullscreenButtonStateInFullscreen) {
                               return value.starts_with(u"Exit full screen");
                             }))),
           Property(&views::View::GetEnabled, Eq(true))))));
+}
+
+IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, ZoomAlertOnlyOnActiveZoomChange) {
+  AXAlertObserver alert_observer;
+
+  app_menu_test_accessor().ShowMenu(views::MenuRunner::NO_FLAGS);
+  views::View* zoom_view = AppMenu::GetZoomAppMenuViewForTest(
+      app_menu_test_accessor().GetRootMenuItemView());
+  ASSERT_NE(zoom_view, nullptr);
+
+  // Opening the menu should not fire an alert on construction.
+  EXPECT_EQ(alert_observer.alert_count(), 0);
+
+  // A zoom change on another host/scheme in the profile should not fire an
+  // alert because the active tab's zoom percentage is unchanged.
+  content::HostZoomMap* host_zoom_map =
+      content::HostZoomMap::GetDefaultForBrowserContext(
+          browser()->GetProfile());
+  host_zoom_map->SetZoomLevelForHostAndScheme("https", "other.example.com",
+                                              2.0);
+  EXPECT_EQ(alert_observer.alert_count(), 0);
+
+  // A zoom change on the active tab should fire an alert.
+  content::WebContents* active_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  ASSERT_NE(active_contents, nullptr);
+  zoom::ZoomController* zoom_controller =
+      zoom::ZoomController::FromWebContents(active_contents);
+  ASSERT_NE(zoom_controller, nullptr);
+  zoom_controller->SetZoomLevel(host_zoom_map->GetDefaultZoomLevel() + 1.0);
+
+  EXPECT_EQ(alert_observer.alert_count(), 1);
 }
 
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
@@ -404,9 +495,12 @@ IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, InvokeUi_save_and_share) {
 
 #if !BUILDFLAG(IS_CHROMEOS)
 
-IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, InvokeUi_main_profile_signed_in) {
+// TODO(crbug.com/520132855): Re-enable test after features::kMenuSimplification
+// is fully enabled
+IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest,
+                       DISABLED_InvokeUi_main_profile_signed_in) {
   signin::IdentityManager* identity_manager =
-      IdentityManagerFactory::GetForProfile(browser()->profile());
+      IdentityManagerFactory::GetForProfile(browser()->GetProfile());
   signin::MakePrimaryAccountAvailable(identity_manager, "user@example.com",
                                       signin::ConsentLevel::kSignin);
   ShowAndVerifyUi();
@@ -424,7 +518,7 @@ IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest,
 IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest,
                        InvokeUi_profile_menu_in_app_menu_signed_in) {
   signin::IdentityManager* identity_manager =
-      IdentityManagerFactory::GetForProfile(browser()->profile());
+      IdentityManagerFactory::GetForProfile(browser()->GetProfile());
   signin::MakePrimaryAccountAvailable(identity_manager, "user@example.com",
                                       signin::ConsentLevel::kSignin);
   ShowAndVerifyUi();
@@ -432,10 +526,158 @@ IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest,
 
 IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest,
                        InvokeUi_profile_menu_in_app_menu_signin_not_allowed) {
-  browser()->profile()->GetPrefs()->SetBoolean(prefs::kSigninAllowed, false);
+  browser()->GetProfile()->GetPrefs()->SetBoolean(prefs::kSigninAllowed, false);
   ShowAndVerifyUi();
 }
 
+class AppMenuAiRingBrowserTest : public AppMenuBrowserTest {
+ public:
+  AppMenuAiRingBrowserTest() {
+    scoped_feature_list_.InitAndEnableFeature(
+        switches::kEnableAiSubscriptionAvatarRing);
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(AppMenuAiRingBrowserTest,
+                       InvokeUi_profile_menu_in_app_menu_no_ring) {
+  ProfileManager* profile_manager = g_browser_process->profile_manager();
+  ProfileAttributesStorage& storage =
+      profile_manager->GetProfileAttributesStorage();
+
+  // Profiles without rings.
+  base::FilePath path1 = profile_manager->GenerateNextProfileDirectoryPath();
+  ProfileAttributesInitParams params1;
+  params1.profile_path = path1;
+  params1.profile_name = u"Profile 1";
+  storage.AddProfile(std::move(params1));
+
+  base::FilePath path2 = profile_manager->GenerateNextProfileDirectoryPath();
+  ProfileAttributesInitParams params2;
+  params2.profile_path = path2;
+  params2.profile_name = u"Profile 2";
+  storage.AddProfile(std::move(params2));
+
+  ShowAndVerifyUi();
+}
+
+IN_PROC_BROWSER_TEST_F(AppMenuAiRingBrowserTest,
+                       InvokeUi_profile_menu_in_app_menu_single_ring) {
+  ProfileManager* profile_manager = g_browser_process->profile_manager();
+  ProfileAttributesStorage& storage =
+      profile_manager->GetProfileAttributesStorage();
+
+  // Profile with ring
+  base::FilePath path1 = profile_manager->GenerateNextProfileDirectoryPath();
+  ProfileAttributesInitParams params1;
+  params1.profile_path = path1;
+  params1.profile_name = u"Profile 1";
+  storage.AddProfile(std::move(params1));
+  storage.GetProfileAttributesWithPath(path1)->SetAiSubscriptionTier(1);
+
+  // Profile without ring
+  base::FilePath path2 = profile_manager->GenerateNextProfileDirectoryPath();
+  ProfileAttributesInitParams params2;
+  params2.profile_path = path2;
+  params2.profile_name = u"Profile 2";
+  storage.AddProfile(std::move(params2));
+
+  ShowAndVerifyUi();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    AppMenuAiRingBrowserTest,
+    InvokeUi_profile_menu_in_app_menu_two_consecutive_rings) {
+  ProfileManager* profile_manager = g_browser_process->profile_manager();
+  ProfileAttributesStorage& storage =
+      profile_manager->GetProfileAttributesStorage();
+
+  // Profile with ring
+  base::FilePath path1 = profile_manager->GenerateNextProfileDirectoryPath();
+  ProfileAttributesInitParams params1;
+  params1.profile_path = path1;
+  params1.profile_name = u"Profile 1";
+  storage.AddProfile(std::move(params1));
+  storage.GetProfileAttributesWithPath(path1)->SetAiSubscriptionTier(1);
+
+  // Profile with ring
+  base::FilePath path2 = profile_manager->GenerateNextProfileDirectoryPath();
+  ProfileAttributesInitParams params2;
+  params2.profile_path = path2;
+  params2.profile_name = u"Profile 2";
+  storage.AddProfile(std::move(params2));
+  storage.GetProfileAttributesWithPath(path2)->SetAiSubscriptionTier(1);
+
+  // Profile without ring
+  base::FilePath path3 = profile_manager->GenerateNextProfileDirectoryPath();
+  ProfileAttributesInitParams params3;
+  params3.profile_path = path3;
+  params3.profile_name = u"Profile 3";
+  storage.AddProfile(std::move(params3));
+
+  ShowAndVerifyUi();
+}
+
+IN_PROC_BROWSER_TEST_F(AppMenuAiRingBrowserTest,
+                       InvokeUi_main_signedin_profile_signin_pending_state) {
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(browser()->GetProfile());
+  AccountInfo account_info = signin::MakePrimaryAccountAvailable(
+      identity_manager, "user@example.com", signin::ConsentLevel::kSignin);
+  gfx::Image fake_image = gfx::test::CreateImage(20, 20, SK_ColorBLUE);
+  signin::SimulateAccountImageFetch(
+      identity_manager, account_info.GetAccountId(),
+      "http://example.com/avatar.jpg", fake_image);
+
+  signin::UpdatePersistentErrorOfRefreshTokenForAccount(
+      identity_manager, account_info.GetAccountId(),
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+              CREDENTIALS_REJECTED_BY_SERVER));
+
+  ShowAndVerifyUi();
+}
+
+IN_PROC_BROWSER_TEST_F(AppMenuAiRingBrowserTest,
+                       InvokeUi_main_signedin_profile_with_ai_subscription) {
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(browser()->GetProfile());
+  AccountInfo account_info = signin::MakePrimaryAccountAvailable(
+      identity_manager, "user@example.com", signin::ConsentLevel::kSignin);
+  gfx::Image fake_image = gfx::test::CreateImage(20, 20, SK_ColorBLUE);
+  signin::SimulateAccountImageFetch(
+      identity_manager, account_info.GetAccountId(),
+      "http://example.com/avatar.jpg", fake_image);
+
+  browser()->GetProfile()->GetPrefs()->SetInteger(
+      subscription_eligibility::prefs::kAiSubscriptionTier, 1);
+
+  ShowAndVerifyUi();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    AppMenuAiRingBrowserTest,
+    InvokeUi_main_signed_in_profile_with_ai_subscription_signin_pending) {
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(browser()->GetProfile());
+  AccountInfo account_info = signin::MakePrimaryAccountAvailable(
+      identity_manager, "user@example.com", signin::ConsentLevel::kSignin);
+  gfx::Image fake_image = gfx::test::CreateImage(20, 20, SK_ColorBLUE);
+  signin::SimulateAccountImageFetch(
+      identity_manager, account_info.GetAccountId(),
+      "http://example.com/avatar.jpg", fake_image);
+  browser()->GetProfile()->GetPrefs()->SetInteger(
+      subscription_eligibility::prefs::kAiSubscriptionTier, 1);
+  signin::UpdatePersistentErrorOfRefreshTokenForAccount(
+      identity_manager, account_info.GetAccountId(),
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+              CREDENTIALS_REJECTED_BY_SERVER));
+
+  ShowAndVerifyUi();
+}
 #endif
 
 // Test case for Safety Hub notification.
@@ -443,11 +685,12 @@ IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, Safety_Hub_shown_notification) {
   auto* mock_sentiment_service = static_cast<MockTrustSafetySentimentService*>(
       TrustSafetySentimentServiceFactory::GetInstance()
           ->SetTestingFactoryAndUse(
-              browser()->profile(),
+              browser()->GetProfile(),
               base::BindRepeating(&BuildMockTrustSafetySentimentService)));
-  safety_hub_test_util::RunUntilPasswordCheckCompleted(browser()->profile());
-  safety_hub_test_util::GenerateSafetyHubMenuNotification(browser()->profile());
-  menu_button()->ShowMenu(views::MenuRunner::SHOULD_SHOW_MNEMONICS);
+  safety_hub_test_util::RunUntilPasswordCheckCompleted(browser()->GetProfile());
+  safety_hub_test_util::GenerateSafetyHubMenuNotification(
+      browser()->GetProfile());
+  app_menu_test_accessor().ShowMenu(views::MenuRunner::SHOULD_SHOW_MNEMONICS);
   // Set the elapsed timer of the menu to start 10 seconds ago.
   {
     base::subtle::ScopedTimeClockOverrides override(
@@ -459,13 +702,140 @@ IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, Safety_Hub_shown_notification) {
                  base::Seconds(10);
         },
         /*thread_ticks_override=*/nullptr);
-    menu_button()->SetMenuTimerForTesting(base::ElapsedTimer());
+    app_menu_test_accessor().SetMenuTimerForTesting(base::ElapsedTimer());
   }
   EXPECT_CALL(
       *mock_sentiment_service,
       TriggerSafetyHubSurvey(
           TrustSafetySentimentService::FeatureArea::kSafetyHubNotification,
           testing::_));
-  menu_button()->CloseMenu();
+  app_menu_test_accessor().CloseMenu();
 }
+
+#if !BUILDFLAG(IS_CHROMEOS)
+class AppMenuProfileGradientRingBrowserTest : public AppMenuBrowserTest {
+ public:
+  AppMenuProfileGradientRingBrowserTest() {
+    scoped_feature_list_.InitAndEnableFeature(
+        switches::kEnableAiSubscriptionAvatarRing);
+  }
+
+  void SetAiSubscriptionTierForProfile(int32_t subscription_tier) {
+    browser()->GetProfile()->GetPrefs()->SetInteger(
+        subscription_eligibility::prefs::kAiSubscriptionTier,
+        subscription_tier);
+  }
+
+  int GetProfileIconWidth() {
+    views::MenuItemView* menu_root =
+        app_menu_test_accessor().GetRootMenuItemView();
+    CHECK(menu_root);
+    views::MenuItemView* profile_item =
+        menu_root->GetMenuItemByID(AppMenuModel::kProfileMenuPlaceholder);
+    CHECK(profile_item);
+    ui::ImageModel icon = profile_item->GetIcon();
+    CHECK(!icon.IsEmpty());
+    return icon.Size().width();
+  }
+
+  void CloseMenuAndWait() {
+    views::MenuItemView* menu_root =
+        app_menu_test_accessor().GetRootMenuItemView();
+    ASSERT_TRUE(menu_root);
+    views::SubmenuView* submenu = menu_root->GetSubmenu();
+    ASSERT_TRUE(submenu);
+    views::Widget* menu_widget = submenu->GetWidget();
+    ASSERT_TRUE(menu_widget);
+
+    views::test::WidgetDestroyedWaiter waiter(menu_widget);
+    app_menu_test_accessor().CloseMenu();
+    waiter.Wait();
+    ASSERT_FALSE(app_menu_test_accessor().IsMenuShowing());
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(AppMenuProfileGradientRingBrowserTest,
+                       ProfileMenuIconHasGradientRing) {
+  // Sign in with an image to get a non-placeholder avatar.
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(browser()->GetProfile());
+  AccountInfo account_info = signin::MakePrimaryAccountAvailable(
+      identity_manager, "user@example.com", signin::ConsentLevel::kSignin);
+
+  // Simulate account image fetch.
+  gfx::Image fake_image = gfx::test::CreateImage(20, 20, SK_ColorBLUE);
+  signin::SimulateAccountImageFetch(
+      identity_manager, account_info.GetAccountId(),
+      "http://example.com/avatar.jpg", fake_image);
+
+  // 1. Get initial size (no subscription).
+  app_menu_test_accessor().ShowMenu(views::MenuRunner::SHOULD_SHOW_MNEMONICS);
+  ASSERT_TRUE(app_menu_test_accessor().IsMenuShowing());
+  int initial_size = GetProfileIconWidth();
+  ASSERT_GT(initial_size, 0);
+  CloseMenuAndWait();
+
+  // 2. Set AI subscription and check size increases.
+  SetAiSubscriptionTierForProfile(1);
+  app_menu_test_accessor().ShowMenu(views::MenuRunner::SHOULD_SHOW_MNEMONICS);
+  ASSERT_TRUE(app_menu_test_accessor().IsMenuShowing());
+  int size_with_ring = GetProfileIconWidth();
+  EXPECT_GT(size_with_ring, initial_size);
+  CloseMenuAndWait();
+
+  // 3. Clear subscription and check size goes back to initial.
+  SetAiSubscriptionTierForProfile(0);
+  app_menu_test_accessor().ShowMenu(views::MenuRunner::SHOULD_SHOW_MNEMONICS);
+  ASSERT_TRUE(app_menu_test_accessor().IsMenuShowing());
+  int final_size = GetProfileIconWidth();
+  EXPECT_EQ(final_size, initial_size);
+  CloseMenuAndWait();
+}
+
+IN_PROC_BROWSER_TEST_F(AppMenuProfileGradientRingBrowserTest,
+                       ProfileMenuIconDottedRingPrecedenceOverGradientRing) {
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(browser()->GetProfile());
+  AccountInfo account_info = signin::MakePrimaryAccountAvailable(
+      identity_manager, "user@example.com", signin::ConsentLevel::kSignin);
+
+  gfx::Image fake_image = gfx::test::CreateImage(20, 20, SK_ColorBLUE);
+  signin::SimulateAccountImageFetch(
+      identity_manager, account_info.GetAccountId(),
+      "http://example.com/avatar.jpg", fake_image);
+
+  // Initial avatar size without subscription.
+  app_menu_test_accessor().ShowMenu(views::MenuRunner::SHOULD_SHOW_MNEMONICS);
+  ASSERT_TRUE(app_menu_test_accessor().IsMenuShowing());
+  int initial_size = GetProfileIconWidth();
+  ASSERT_GT(initial_size, 0);
+  CloseMenuAndWait();
+
+  // Setting AI subscription increases avatar width because of gradient ring.
+  SetAiSubscriptionTierForProfile(1);
+  app_menu_test_accessor().ShowMenu(views::MenuRunner::SHOULD_SHOW_MNEMONICS);
+  ASSERT_TRUE(app_menu_test_accessor().IsMenuShowing());
+  int size_with_gradient_ring = GetProfileIconWidth();
+  EXPECT_GT(size_with_gradient_ring, initial_size);
+  CloseMenuAndWait();
+
+  // Persistent auth error causes dotted ring to take precedence, which renders
+  // at the standard avatar icon size rather than the expanded gradient ring
+  // size.
+  signin::UpdatePersistentErrorOfRefreshTokenForAccount(
+      identity_manager, account_info.GetAccountId(),
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+              CREDENTIALS_REJECTED_BY_SERVER));
+  app_menu_test_accessor().ShowMenu(views::MenuRunner::SHOULD_SHOW_MNEMONICS);
+  ASSERT_TRUE(app_menu_test_accessor().IsMenuShowing());
+  int size_with_dotted_ring = GetProfileIconWidth();
+  EXPECT_EQ(size_with_dotted_ring, initial_size);
+  CloseMenuAndWait();
+}
+#endif  // !BUILDFLAG(IS_CHROMEOS)
+
 }  // namespace

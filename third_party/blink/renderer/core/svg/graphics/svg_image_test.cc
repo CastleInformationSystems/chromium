@@ -21,6 +21,7 @@
 #include "third_party/blink/renderer/core/html/html_image_element.h"
 #include "third_party/blink/renderer/core/layout/layout_shift_tracker.h"
 #include "third_party/blink/renderer/core/layout/layout_view.h"
+#include "third_party/blink/renderer/core/layout/svg/layout_svg_root.h"
 #include "third_party/blink/renderer/core/paint/paint_layer.h"
 #include "third_party/blink/renderer/core/svg/animation/smil_time_container.h"
 #include "third_party/blink/renderer/core/svg/graphics/svg_image_chrome_client.h"
@@ -40,13 +41,44 @@
 
 namespace blink {
 
+namespace {
+
+Animation* GetAnimationForElement(LocalFrame& local_frame,
+                                  const AtomicString& id) {
+  Element* element = local_frame.GetDocument()->getElementById(id);
+  CHECK(element);
+  HeapVector<Member<Animation>> animations = element->getAnimations();
+  CHECK_EQ(animations.size(), 1u);
+  return animations[0].Get();
+}
+
+// Safety bound for tests that advance the SVG image timeline until a target
+// animation time is reached. This is not a product behavior threshold.
+constexpr int kMaxAnimationFramesToAdvance = 120;
+
+void AdvanceSVGImageAnimationUntil(SVGImage& image,
+                                   Animation& animation,
+                                   AnimationTimeDelta target_time) {
+  for (int i = 0; i < kMaxAnimationFramesToAdvance; ++i) {
+    image.AdvanceAnimationForTesting();
+    if (animation.CurrentTimeInternal().has_value() &&
+        animation.CurrentTimeInternal().value() >= target_time) {
+      return;
+    }
+  }
+  FAIL() << "Timed out while advancing SVGImage animation";
+}
+
+}  // namespace
+
 class SVGImageTest : public testing::Test, private ScopedMockOverlayScrollbars {
  public:
   SVGImage& GetImage() { return *image_; }
+  void ResetImage() { image_.reset(); }
 
   void Load(base::span<const char> data, bool should_pause) {
     observer_ = MakeGarbageCollected<PauseControlImageObserver>(should_pause);
-    image_ = SVGImage::Create(observer_);
+    image_ = SVGImage::CreateForTesting(observer_);
     image_->SetData(SharedBuffer::Create(data), true);
     test::RunPendingTasks();
   }
@@ -59,7 +91,7 @@ class SVGImageTest : public testing::Test, private ScopedMockOverlayScrollbars {
         SharedBuffer::Create(std::move(*data));
 
     observer_ = MakeGarbageCollected<PauseControlImageObserver>(true);
-    image_ = SVGImage::Create(observer_);
+    image_ = SVGImage::CreateForTesting(observer_);
     image_->SetData(image_data, true);
     test::RunPendingTasks();
   }
@@ -118,6 +150,38 @@ const char kAnimatedDocument[] =
     "<path class='spinner' fill='none' d='M 8,1.125 A 6.875,6.875 0 1 1 "
     "1.125,8' stroke-width='2' stroke='blue'/>"
     "</svg>";
+
+const char kFiniteCssAnimatedDocument[] = R"SVG(
+<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 10'>
+  <style>
+    @keyframes slide {
+      from { transform: translateX(0px); }
+      to { transform: translateX(90px); }
+    }
+    #box {
+      transform-box: fill-box;
+      animation: slide 1s linear 1 normal forwards;
+    }
+  </style>
+  <rect id='box' width='10' height='10' fill='blue'/>
+</svg>
+)SVG";
+
+const char kPausedFiniteCssAnimatedDocument[] = R"SVG(
+<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 10'>
+  <style>
+    @keyframes slide {
+      from { transform: translateX(0px); }
+      to { transform: translateX(90px); }
+    }
+    #box {
+      transform-box: fill-box;
+      animation: slide 1s linear -0.5s 1 normal forwards paused;
+    }
+  </style>
+  <rect id='box' width='10' height='10' fill='blue'/>
+</svg>
+)SVG";
 
 TEST_F(SVGImageTest, TimelineSuspendAndResume) {
   const bool kShouldPause = true;
@@ -182,6 +246,155 @@ TEST_F(SVGImageTest, ResetAnimation) {
   PumpFrame();
   EXPECT_FALSE(chrome_client.IsSuspended());
   EXPECT_TRUE(timer->Value().IsActive());
+}
+
+// Verifies that a finished finite CSS animation is still treated as animated
+// so reload/reset paths can restart it from the beginning.
+TEST_F(SVGImageTest, FinishedFiniteCssAnimationStillMaybeAnimated) {
+  const bool kShouldPause = false;
+  Load(base::span_from_cstring(kFiniteCssAnimatedDocument), kShouldPause);
+  PumpFrame();
+
+  LocalFrame* local_frame =
+      To<LocalFrame>(GetImage().GetPageForTesting()->MainFrame());
+  Animation* animation =
+      GetAnimationForElement(*local_frame, AtomicString("box"));
+  ASSERT_TRUE(animation);
+  AdvanceSVGImageAnimationUntil(GetImage(), *animation,
+                                ANIMATION_TIME_DELTA_FROM_SECONDS(1));
+  ASSERT_TRUE(animation->CurrentTimeInternal().has_value());
+  EXPECT_GE(animation->CurrentTimeInternal().value(),
+            ANIMATION_TIME_DELTA_FROM_SECONDS(1));
+
+  EXPECT_TRUE(GetImage().MaybeAnimated());
+}
+
+// Verifies that ResetAnimation() rewinds a finished finite CSS animation back
+// to the first frame even after it has remained idle, and leaves playback in a
+// runnable state.
+TEST_F(SVGImageTest,
+       ResetAnimationRestoresPlaybackForFinishedFiniteCssAnimation) {
+  const bool kShouldPause = false;
+  Load(base::span_from_cstring(kFiniteCssAnimatedDocument), kShouldPause);
+
+  SVGImageChromeClient& chrome_client = GetImage().ChromeClientForTesting();
+  DisallowNewWrapper<HeapTaskRunnerTimer<SVGImageChromeClient>>* timer =
+      MakeGarbageCollected<
+          DisallowNewWrapper<HeapTaskRunnerTimer<SVGImageChromeClient>>>(
+          scheduler::GetSingleThreadTaskRunnerForTesting(), &chrome_client,
+          &SVGImageChromeClient::AnimationTimerFired);
+  chrome_client.SetTimerForTesting(timer);
+
+  PumpFrame();
+
+  LocalFrame* local_frame =
+      To<LocalFrame>(GetImage().GetPageForTesting()->MainFrame());
+  Animation* animation =
+      GetAnimationForElement(*local_frame, AtomicString("box"));
+  ASSERT_TRUE(animation);
+  AdvanceSVGImageAnimationUntil(GetImage(), *animation,
+                                ANIMATION_TIME_DELTA_FROM_SECONDS(1));
+  ASSERT_TRUE(animation->CurrentTimeInternal().has_value());
+  EXPECT_GE(animation->CurrentTimeInternal().value(),
+            ANIMATION_TIME_DELTA_FROM_SECONDS(1));
+
+  test::RunDelayedTasks(base::Milliseconds(1) +
+                        timer->Value().NextFireInterval());
+  PumpFrame();
+
+  GetImage().ResetAnimation();
+  PumpFrame();
+
+  ASSERT_TRUE(animation->CurrentTimeInternal().has_value());
+  EXPECT_LT(animation->CurrentTimeInternal().value(),
+            ANIMATION_TIME_DELTA_FROM_SECONDS(1));
+
+  EXPECT_FALSE(chrome_client.IsSuspended());
+  EXPECT_TRUE(timer->Value().IsActive());
+  EXPECT_NE(animation->playState(), V8AnimationPlayState::Enum::kPaused);
+  EXPECT_NE(animation->playState(), V8AnimationPlayState::Enum::kFinished);
+}
+
+// Verifies that ResetAnimation() rewinds a running finite CSS animation in an
+// isolated SVG image and keeps it runnable after the reset frame.
+TEST_F(SVGImageTest, ResetAnimationRewindsRunningFiniteCssAnimation) {
+  const bool kShouldPause = false;
+  Load(base::span_from_cstring(kFiniteCssAnimatedDocument), kShouldPause);
+
+  SVGImageChromeClient& chrome_client = GetImage().ChromeClientForTesting();
+  DisallowNewWrapper<HeapTaskRunnerTimer<SVGImageChromeClient>>* timer =
+      MakeGarbageCollected<
+          DisallowNewWrapper<HeapTaskRunnerTimer<SVGImageChromeClient>>>(
+          scheduler::GetSingleThreadTaskRunnerForTesting(), &chrome_client,
+          &SVGImageChromeClient::AnimationTimerFired);
+  chrome_client.SetTimerForTesting(timer);
+
+  PumpFrame();
+
+  LocalFrame* local_frame =
+      To<LocalFrame>(GetImage().GetPageForTesting()->MainFrame());
+  Animation* animation =
+      GetAnimationForElement(*local_frame, AtomicString("box"));
+  ASSERT_TRUE(animation);
+  AdvanceSVGImageAnimationUntil(GetImage(), *animation,
+                                ANIMATION_TIME_DELTA_FROM_SECONDS(0.5));
+  ASSERT_TRUE(animation->CurrentTimeInternal().has_value());
+  EXPECT_GE(animation->CurrentTimeInternal().value(),
+            ANIMATION_TIME_DELTA_FROM_SECONDS(0.5));
+
+  GetImage().ResetAnimation();
+  PumpFrame();
+
+  ASSERT_TRUE(animation->CurrentTimeInternal().has_value());
+  EXPECT_LT(animation->CurrentTimeInternal().value(),
+            ANIMATION_TIME_DELTA_FROM_SECONDS(0.5));
+  EXPECT_FALSE(chrome_client.IsSuspended());
+  EXPECT_TRUE(timer->Value().IsActive());
+  EXPECT_NE(animation->playState(), V8AnimationPlayState::Enum::kPaused);
+  EXPECT_NE(animation->playState(), V8AnimationPlayState::Enum::kFinished);
+}
+
+// Verifies that ResetAnimation() does not resume a CSS-paused finite animation.
+TEST_F(SVGImageTest, ResetAnimationPreservesPausedFiniteCssAnimation) {
+  const bool kShouldPause = false;
+  Load(base::span_from_cstring(kPausedFiniteCssAnimatedDocument), kShouldPause);
+
+  SVGImageChromeClient& chrome_client = GetImage().ChromeClientForTesting();
+  DisallowNewWrapper<HeapTaskRunnerTimer<SVGImageChromeClient>>* timer =
+      MakeGarbageCollected<
+          DisallowNewWrapper<HeapTaskRunnerTimer<SVGImageChromeClient>>>(
+          scheduler::GetSingleThreadTaskRunnerForTesting(), &chrome_client,
+          &SVGImageChromeClient::AnimationTimerFired);
+  chrome_client.SetTimerForTesting(timer);
+
+  PumpFrame();
+
+  LocalFrame* local_frame =
+      To<LocalFrame>(GetImage().GetPageForTesting()->MainFrame());
+  Animation* animation =
+      GetAnimationForElement(*local_frame, AtomicString("box"));
+  ASSERT_TRUE(animation);
+  EXPECT_EQ(animation->playState(), V8AnimationPlayState::Enum::kPaused);
+  ASSERT_TRUE(animation->CurrentTimeInternal().has_value());
+  EXPECT_EQ(animation->CurrentTimeInternal().value(), AnimationTimeDelta());
+
+  GetImage().ResetAnimation();
+  PumpFrame();
+
+  ASSERT_TRUE(animation->CurrentTimeInternal().has_value());
+  EXPECT_EQ(animation->CurrentTimeInternal().value(), AnimationTimeDelta());
+  EXPECT_EQ(animation->playState(), V8AnimationPlayState::Enum::kPaused);
+
+  AnimationTimeDelta rewind_time = animation->CurrentTimeInternal().value();
+
+  EXPECT_TRUE(timer->Value().IsActive());
+  test::RunDelayedTasks(base::Milliseconds(1) +
+                        timer->Value().NextFireInterval());
+  PumpFrame();
+
+  ASSERT_TRUE(animation->CurrentTimeInternal().has_value());
+  EXPECT_EQ(animation->CurrentTimeInternal().value(), rewind_time);
+  EXPECT_EQ(animation->playState(), V8AnimationPlayState::Enum::kPaused);
 }
 
 TEST_F(SVGImageTest, SupportsSubsequenceCaching) {
@@ -305,6 +518,49 @@ TEST_F(SVGImageTest, NestedSVGWithSmilAnimationIsAnimated) {
   EXPECT_TRUE(GetImage().MaybeAnimated());
 }
 
+TEST_F(SVGImageTest, ContainerScaleChangeNoLayoutWithoutNSS) {
+  const bool kShouldPause = true;
+  Load(base::span_from_cstring(R"SVG(
+         <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+           <g>
+             <rect width="10" height="10"/>
+           </g>
+         </svg>)SVG"),
+       kShouldPause);
+  auto* local_frame =
+      To<LocalFrame>(GetImage().GetPageForTesting()->MainFrame());
+  auto* svg_root = DynamicTo<LayoutSVGRoot>(
+      local_frame->View()->GetLayoutView()->FirstChild());
+  ASSERT_TRUE(svg_root);
+  ASSERT_EQ(svg_root->GetContainerScale(), gfx::Vector2dF(1, 1));
+  svg_root->SetContainerScale(gfx::Vector2dF(2, 2));
+  // Since the document does not have an non-scaling-stroke content, layout
+  // should not be triggered.
+  ASSERT_FALSE(svg_root->NeedsLayout());
+}
+
+TEST_F(SVGImageTest, ContainerScaleChangeLayoutWithNSS) {
+  const bool kShouldPause = true;
+  Load(base::span_from_cstring(R"SVG(
+         <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+           <g>
+             <rect width="10" height="10" stroke="blue"
+                   vector-effect="non-scaling-stroke"/>
+           </g>
+         </svg>)SVG"),
+       kShouldPause);
+  auto* local_frame =
+      To<LocalFrame>(GetImage().GetPageForTesting()->MainFrame());
+  auto* svg_root = DynamicTo<LayoutSVGRoot>(
+      local_frame->View()->GetLayoutView()->FirstChild());
+  ASSERT_TRUE(svg_root);
+  ASSERT_EQ(svg_root->GetContainerScale(), gfx::Vector2dF(1, 1));
+  svg_root->SetContainerScale(gfx::Vector2dF(2, 2));
+  // Since the document has non-scaling-stroke content, layout should be
+  // triggered.
+  ASSERT_TRUE(svg_root->NeedsLayout());
+}
+
 class SVGImageSimTest : public SimTest, private ScopedMockOverlayScrollbars {
  public:
   static void WaitForTimer(TimerBase& timer) {
@@ -326,7 +582,7 @@ TEST_F(SVGImageSimTest, PageVisibilityHiddenToVisible) {
   Compositor().BeginFrame();
   test::RunPendingTasks();
 
-  Element* element = GetDocument().getElementById(AtomicString("image"));
+  Element* element = GetElementById("image");
   ASSERT_TRUE(IsA<HTMLImageElement>(element));
 
   ImageResourceContent* image_content =
@@ -390,7 +646,7 @@ TEST_F(SVGImageSimTest, AnimationsPausedWhenImageScrolledOutOfView) {
   Compositor().BeginFrame();
   test::RunPendingTasks();
 
-  Element* element = GetDocument().getElementById(AtomicString("image"));
+  Element* element = GetElementById("image");
   ASSERT_TRUE(IsA<HTMLImageElement>(element));
 
   ImageResourceContent* image_content =
@@ -462,7 +718,7 @@ TEST_F(SVGImageSimTest, AnimationsResumedWhenImageScrolledIntoView) {
 
   Compositor().BeginFrame();
 
-  Element* element = GetDocument().getElementById(AtomicString("image"));
+  Element* element = GetElementById("image");
   ASSERT_TRUE(IsA<HTMLImageElement>(element));
 
   ImageResourceContent* image_content =
@@ -527,6 +783,87 @@ TEST_F(SVGImageSimTest, TwoImagesSameSVGImageDifferentSize) {
   // The previous frame should result in a stable state and should not schedule
   // new visual updates.
   EXPECT_FALSE(Compositor().NeedsBeginFrame());
+}
+
+// Verifies that a cached SVGImage reused by a detached <img> paints from the
+// initial frame once the new element attaches layout, even after a finite CSS
+// animation has finished and remained idle.
+TEST_F(SVGImageSimTest, CachedFiniteCssAnimationResetWhileDetached) {
+  SimRequest main_resource("https://example.com/page.html", "text/html");
+  SimSubresourceRequest image_resource("https://example.com/image.svg",
+                                       "image/svg+xml");
+  LoadURL("https://example.com/page.html");
+  main_resource.Complete(
+      "<img src='image.svg' width='100' id='visible'>"
+      "<img width='100' id='hidden' style='display: none'>");
+  image_resource.Complete(kFiniteCssAnimatedDocument);
+
+  Compositor().BeginFrame();
+  test::RunPendingTasks();
+
+  Element* visible_element = GetElementById("visible");
+  ASSERT_TRUE(IsA<HTMLImageElement>(visible_element));
+  ImageResourceContent* visible_image_content =
+      To<HTMLImageElement>(*visible_element).CachedImage();
+  ASSERT_TRUE(visible_image_content);
+  ASSERT_TRUE(visible_image_content->IsLoaded());
+  ASSERT_TRUE(visible_image_content->HasImage());
+  Image* first_image = visible_image_content->GetImage();
+  ASSERT_TRUE(IsA<SVGImage>(first_image));
+
+  LocalFrame* first_local_frame = To<LocalFrame>(
+      To<SVGImage>(*first_image).GetPageForTesting()->MainFrame());
+  Animation* first_animation =
+      GetAnimationForElement(*first_local_frame, AtomicString("box"));
+  ASSERT_TRUE(first_animation);
+  SVGImage& svg_image = To<SVGImage>(*first_image);
+  AdvanceSVGImageAnimationUntil(svg_image, *first_animation,
+                                ANIMATION_TIME_DELTA_FROM_SECONDS(1));
+  ASSERT_TRUE(first_animation->CurrentTimeInternal().has_value());
+  EXPECT_GE(first_animation->CurrentTimeInternal().value(),
+            ANIMATION_TIME_DELTA_FROM_SECONDS(1));
+
+  Compositor().BeginFrame();
+  test::RunPendingTasks();
+
+  Element* hidden_element = GetElementById("hidden");
+  ASSERT_TRUE(IsA<HTMLImageElement>(hidden_element));
+  EXPECT_FALSE(hidden_element->GetLayoutObject());
+  hidden_element->setAttribute(html_names::kSrcAttr, AtomicString("image.svg"));
+  test::RunPendingTasks();
+
+  ImageResourceContent* hidden_image_content =
+      To<HTMLImageElement>(*hidden_element).CachedImage();
+  ASSERT_TRUE(hidden_image_content);
+  ASSERT_TRUE(hidden_image_content->IsLoaded());
+  ASSERT_TRUE(hidden_image_content->HasImage());
+  Image* second_image = hidden_image_content->GetImage();
+  ASSERT_TRUE(IsA<SVGImage>(second_image));
+  EXPECT_EQ(second_image, first_image);
+
+  LocalFrame* second_local_frame = To<LocalFrame>(
+      To<SVGImage>(*second_image).GetPageForTesting()->MainFrame());
+  Animation* hidden_animation =
+      GetAnimationForElement(*second_local_frame, AtomicString("box"));
+  ASSERT_TRUE(hidden_animation);
+  ASSERT_TRUE(hidden_animation->CurrentTimeInternal().has_value());
+  EXPECT_GE(hidden_animation->CurrentTimeInternal().value(),
+            ANIMATION_TIME_DELTA_FROM_SECONDS(1));
+
+  visible_element->setAttribute(html_names::kStyleAttr,
+                                AtomicString("display: none"));
+  hidden_element->removeAttribute(html_names::kStyleAttr);
+  Compositor().BeginFrame();
+  test::RunPendingTasks();
+
+  EXPECT_TRUE(hidden_element->GetLayoutObject());
+
+  Animation* visible_animation =
+      GetAnimationForElement(*second_local_frame, AtomicString("box"));
+  ASSERT_TRUE(visible_animation);
+  ASSERT_TRUE(visible_animation->CurrentTimeInternal().has_value());
+  EXPECT_LT(visible_animation->CurrentTimeInternal().value(),
+            ANIMATION_TIME_DELTA_FROM_SECONDS(0.1));
 }
 
 TEST_F(SVGImageSimTest, SVGWithXSLT) {
@@ -625,7 +962,7 @@ TEST_F(SVGImageSimTest, SpriteSheetCulling) {
 
   // Adjust the height so one green circle and three blue circles are visible,
   // and ensure four circles are recorded.
-  Element* div = GetDocument().getElementById(AtomicString("div"));
+  Element* div = GetElementById("div");
   div->setAttribute(html_names::kStyleAttr, AtomicString("height: 200px;"));
   Compositor().BeginFrame();
   record = GetDocument().View()->GetPaintRecord();
@@ -678,7 +1015,7 @@ TEST_F(SVGImageSimTest, SpriteSheetCullingBorderRadius) {
 
   // Adjust the height so one green circle and three blue circles are visible,
   // and ensure four circles are recorded.
-  Element* div = GetDocument().getElementById(AtomicString("div"));
+  Element* div = GetElementById("div");
   div->setAttribute(html_names::kStyleAttr, AtomicString("height: 200px;"));
   Compositor().BeginFrame();
   record = GetDocument().View()->GetPaintRecord();
@@ -729,7 +1066,7 @@ TEST_F(SVGImageSimTest, ClippedAbsoluteImageSpriteSheetCulling) {
 
   // Adjust the div's height so one green circle and three blue circles are
   // visible, and ensure four circles are recorded.
-  Element* div_element = GetDocument().getElementById(AtomicString("div"));
+  Element* div_element = GetElementById("div");
   div_element->setAttribute(html_names::kStyleAttr,
                             AtomicString("height: 200px;"));
   Compositor().BeginFrame();
@@ -738,7 +1075,7 @@ TEST_F(SVGImageSimTest, ClippedAbsoluteImageSpriteSheetCulling) {
 
   // Adjust the image's position so only the three blue circles are visible,
   // and ensure three circles are recorded.
-  Element* image_element = GetDocument().getElementById(AtomicString("image"));
+  Element* image_element = GetElementById("image");
   image_element->setAttribute(html_names::kStyleAttr,
                               AtomicString("top: -200px;"));
   Compositor().BeginFrame();
@@ -788,7 +1125,7 @@ TEST_F(SVGImageSimTest, ClippedStaticImageSpriteSheetCulling) {
 
   // Adjust the div's height so one green circle and three blue circles are
   // visible, and ensure four circles are recorded.
-  Element* div_element = GetDocument().getElementById(AtomicString("div"));
+  Element* div_element = GetElementById("div");
   div_element->setAttribute(html_names::kStyleAttr,
                             AtomicString("height: 200px;"));
   Compositor().BeginFrame();
@@ -797,7 +1134,7 @@ TEST_F(SVGImageSimTest, ClippedStaticImageSpriteSheetCulling) {
 
   // Adjust the image's position so only the three blue circles are visible,
   // and ensure three circles are recorded.
-  Element* image_element = GetDocument().getElementById(AtomicString("image"));
+  Element* image_element = GetElementById("image");
   image_element->setAttribute(html_names::kStyleAttr,
                               AtomicString("margin-top: -200px;"));
   Compositor().BeginFrame();
@@ -858,7 +1195,7 @@ TEST_F(SVGImageSimTest, InterestRectDoesNotCullImageSpriteSheet) {
 
   // Adjust the div's width and height so that it creates a cull rect that clips
   // to just a single circle, and ensure just one circle is recorded.
-  Element* div_element = GetDocument().getElementById(AtomicString("div"));
+  Element* div_element = GetElementById("div");
   div_element->setAttribute(html_names::kStyleAttr,
                             AtomicString("width: 100px; height: 200px;"));
   Compositor().BeginFrame();
@@ -922,6 +1259,69 @@ TEST_F(SVGImageSimTest, SpriteSheetNonDrawingCulling) {
   PaintRecord record = GetDocument().View()->GetPaintRecord();
   EXPECT_EQ(1U, CountPaintOpType(record, cc::PaintOpType::kDrawOval));
   EXPECT_EQ(0U, CountPaintOpType(record, cc::PaintOpType::kTranslate));
+}
+
+TEST_F(SVGImageTest, SVGImageForContainerRetainsSVGImage) {
+  const bool kShouldPause = false;
+  Load(base::span_from_cstring(R"SVG(
+         <svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'>
+           <rect width='10' height='10' fill='blue'/>
+         </svg>)SVG"),
+       kShouldPause);
+
+  auto container =
+      SVGImageForContainer::Create(GetImage(), gfx::SizeF(100, 100), 1, nullptr,
+                                   mojom::blink::PreferredColorScheme::kLight);
+  ResetImage();
+  SkBitmap bitmap =
+      container->AsSkBitmapForCurrentFrame(kDoNotRespectImageOrientation);
+  ASSERT_EQ(bitmap.width(), 100);
+  ASSERT_EQ(bitmap.height(), 100);
+  EXPECT_EQ(bitmap.getColor(50, 50), SK_ColorBLUE);
+}
+
+TEST_F(SVGImageSimTest, ElementSizeAndDefaultDestinationSizeWithViewSpec) {
+  SimRequest main_resource("https://example.com/", "text/html");
+  LoadURL("https://example.com/");
+  main_resource.Complete(R"HTML(
+    <img id="image" src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect fill='blue' width='100' height='100'/></svg>#svgView(viewBox(0,0,50,25);transform(scale(1)))">
+  )HTML");
+
+  Compositor().BeginFrame();
+  test::RunPendingTasks();
+
+  auto* image =
+      To<HTMLImageElement>(GetDocument().getElementById(AtomicString("image")));
+  ASSERT_TRUE(image);
+  EXPECT_EQ(gfx::SizeF(300, 150),
+            image->ElementSize(gfx::SizeF(300, 300), kRespectImageOrientation));
+  EXPECT_EQ(gfx::SizeF(300, 150),
+            image->DefaultDestinationSize(gfx::SizeF(300, 300),
+                                          kRespectImageOrientation));
+}
+
+TEST_F(SVGImageTest, DeferredShutdownDetachesChromeClientImmediately) {
+  const bool kShouldPause = true;
+  Load(base::span_from_cstring(kAnimatedDocument), kShouldPause);
+  Persistent<SVGImageChromeClient> chrome_client =
+      &GetImage().ChromeClientForTesting();
+
+  PumpFrame();
+  EXPECT_EQ(&GetImage(), chrome_client->GetImage());
+
+  // Destroying SVGImage should synchronously detach SVGImageChromeClient
+  // before the deferred IsolatedSVGDocumentHost::Shutdown() task runs.
+  ResetImage();
+  EXPECT_EQ(nullptr, chrome_client->GetImage());
+
+  // Invoking SVGImageChromeClient entry points while Shutdown() is still
+  // pending on CleanupTaskRunner must safely no-op.
+  chrome_client->SuspendAnimation();
+  chrome_client->ResumeAnimation();
+  chrome_client->RestoreAnimationIfNeeded();
+  chrome_client->SetDidEncounterXSL();
+
+  test::RunPendingTasks();
 }
 
 }  // namespace blink

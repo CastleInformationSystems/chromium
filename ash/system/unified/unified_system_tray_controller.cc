@@ -59,7 +59,6 @@
 #include "ash/system/unified/feature_pod_controller_base.h"
 #include "ash/system/unified/feature_tile.h"
 #include "ash/system/unified/feature_tiles_container_view.h"
-#include "ash/system/unified/quick_settings_metrics_util.h"
 #include "ash/system/unified/quick_settings_view.h"
 #include "ash/system/unified/quiet_mode_feature_pod_controller.h"
 #include "ash/system/unified/unified_system_tray_bubble.h"
@@ -67,7 +66,6 @@
 #include "ash/system/unified/user_chooser_detailed_view_controller.h"
 #include "ash/wm/lock_state_controller.h"
 #include "base/memory/scoped_refptr.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/metrics/user_metrics.h"
 #include "components/global_media_controls/public/constants.h"
 #include "media/base/media_switches.h"
@@ -336,6 +334,7 @@ void UnifiedSystemTrayController::TransitionToMainView(bool restore_focus) {
   auto scoped_detailed_view_controller = std::move(detailed_view_controller_);
 
   bubble_->UpdateBubbleHeight(/*is_showing_detiled_view=*/false);
+  detailed_view_ = nullptr;
   quick_settings_view_->ResetDetailedView();
   if (restore_focus) {
     quick_settings_view_->RestoreFocus();
@@ -434,11 +433,6 @@ void UnifiedSystemTrayController::InitFeatureTiles() {
               feature_pod_controllers_, tiles);
 
   quick_settings_view_->AddTiles(std::move(tiles));
-
-  quick_settings_metrics_util::RecordQsFeaturePodCount(
-      quick_settings_view_->feature_tiles_container()
-          ->GetVisibleFeatureTileCount(),
-      display::Screen::Get()->InTabletMode());
 }
 
 void UnifiedSystemTrayController::ShowDetailedView(
@@ -457,7 +451,9 @@ void UnifiedSystemTrayController::ShowDetailedView(
   bubble_->UpdateBubbleHeight(/*is_showing_detiled_view=*/true);
 
   ShutDownDetailedViewController();
-  quick_settings_view_->SetDetailedView(controller->CreateView());
+  auto detailed_view = controller->CreateView();
+  detailed_view_ = detailed_view.get();
+  quick_settings_view_->SetDetailedView(std::move(detailed_view));
 
   detailed_view_controller_ = std::move(controller);
 
@@ -495,6 +491,7 @@ void UnifiedSystemTrayController::ShutDownDetailedViewController() {
 }
 
 void UnifiedSystemTrayController::PrepareBubbleDestroy() {
+  detailed_view_ = nullptr;
   ShutDownDetailedViewController();
   quick_settings_view_ = nullptr;
   unified_volume_view_ = nullptr;

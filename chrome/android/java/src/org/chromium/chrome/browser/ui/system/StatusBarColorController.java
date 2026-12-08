@@ -25,6 +25,8 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ActivityTabProvider;
+import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
+import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider.ControlsPosition;
 import org.chromium.chrome.browser.layouts.LayoutManager;
 import org.chromium.chrome.browser.layouts.LayoutStateProvider;
 import org.chromium.chrome.browser.layouts.LayoutStateProvider.LayoutStateObserver;
@@ -34,6 +36,7 @@ import org.chromium.chrome.browser.lifecycle.DestroyObserver;
 import org.chromium.chrome.browser.lifecycle.TopResumedActivityChangedObserver;
 import org.chromium.chrome.browser.ntp.NewTabPage;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationConfigManager;
+import org.chromium.chrome.browser.ntp_customization.NtpCustomizationConfigManager.HomepageStateListener;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils.NtpBackgroundType;
 import org.chromium.chrome.browser.ntp_customization.theme.chrome_colors.NtpThemeColorInfo;
 import org.chromium.chrome.browser.ntp_customization.theme.upload_image.BackgroundImageInfo;
@@ -47,8 +50,9 @@ import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tasks.tab_management.TabUiThemeUtil;
 import org.chromium.chrome.browser.theme.TopUiThemeColorProvider;
 import org.chromium.chrome.browser.toolbar.top.TopToolbarCoordinator;
+import org.chromium.chrome.browser.ui.bottombar.BottomBarConfigUtils;
 import org.chromium.chrome.browser.ui.desktop_windowing.AppHeaderUtils;
-import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeUtils;
+import org.chromium.chrome.browser.ui.theme.ChromeSemanticColorUtils;
 import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateManager;
 import org.chromium.components.browser_ui.styles.ChromeColors;
 import org.chromium.components.browser_ui.widget.scrim.ScrimProperties;
@@ -56,6 +60,9 @@ import org.chromium.ui.UiUtils;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.edge_to_edge.EdgeToEdgeSystemBarColorHelper;
 import org.chromium.ui.util.ColorUtils;
+
+import java.util.Map;
+import java.util.WeakHashMap;
 
 /**
  * Maintains the status bar color for a {@link Window}.
@@ -72,6 +79,31 @@ public class StatusBarColorController
                 TopResumedActivityChangedObserver {
     public static final @ColorInt int UNDEFINED_STATUS_BAR_COLOR = Color.TRANSPARENT;
     public static final @ColorInt int DEFAULT_STATUS_BAR_COLOR = Color.argb(0x01, 0, 0, 0);
+
+    private static final class TaskDescriptionColors {
+        final @ColorInt int mPrimaryColor;
+        final @ColorInt int mBackgroundColor;
+
+        TaskDescriptionColors(@ColorInt int primaryColor, @ColorInt int backgroundColor) {
+            mPrimaryColor = primaryColor;
+            mBackgroundColor = backgroundColor;
+        }
+
+        @Override
+        public boolean equals(@Nullable Object obj) {
+            return obj instanceof TaskDescriptionColors other
+                    && mPrimaryColor == other.mPrimaryColor
+                    && mBackgroundColor == other.mBackgroundColor;
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * mPrimaryColor + mBackgroundColor;
+        }
+    }
+
+    private static final Map<Activity, TaskDescriptionColors> sTaskDescriptionColors =
+            new WeakHashMap<>();
 
     /** Provides the base status bar color. */
     public interface StatusBarColorProvider {
@@ -97,6 +129,7 @@ public class StatusBarColorController
     private final Callback<TabModel> mCurrentTabModelObserver;
     private final TopUiThemeColorProvider mTopUiThemeColor;
     private final EdgeToEdgeSystemBarColorHelper mEdgeToEdgeSystemBarColorHelper;
+    private final BrowserControlsStateProvider mBrowserControlsStateProvider;
     private final @ColorInt int mStandardDefaultThemeColor;
     private final @ColorInt int mIncognitoDefaultThemeColor;
     private final @ColorInt int mActiveOmniboxDefaultColor;
@@ -139,13 +172,13 @@ public class StatusBarColorController
     // Desktop window states.
     private boolean mIsTopResumedActivity;
 
-    private NtpCustomizationConfigManager.@Nullable HomepageStateListener mHomepageStateListener;
+    private @Nullable HomepageStateListener mHomepageStateListener;
 
     private final LayoutStateObserver mLayoutStateObserver =
             new LayoutStateObserver() {
                 @Override
                 public void onFinishedHiding(@LayoutType int layoutType) {
-                    if (layoutType != LayoutType.TAB_SWITCHER) {
+                    if (layoutType != LayoutType.HUB) {
                         return;
                     }
                     updateStatusBarColor();
@@ -165,6 +198,7 @@ public class StatusBarColorController
      * @param edgeToEdgeSystemBarColorHelper Draws status bar color for Edge to Edge.
      * @param desktopWindowStateManager Instance to retrieve desktop window information.
      * @param overviewColorSupplier Notifies when the overview color changes.
+     * @param browserControlsStateProvider Provides the state of the browser controls.
      */
     public StatusBarColorController(
             Activity activity,
@@ -176,13 +210,15 @@ public class StatusBarColorController
             TopUiThemeColorProvider topUiThemeColorProvider,
             EdgeToEdgeSystemBarColorHelper edgeToEdgeSystemBarColorHelper,
             @Nullable DesktopWindowStateManager desktopWindowStateManager,
-            NonNullObservableSupplier<Integer> overviewColorSupplier) {
+            NonNullObservableSupplier<Integer> overviewColorSupplier,
+            BrowserControlsStateProvider browserControlsStateProvider) {
         mActivity = activity;
         mWindow = activity.getWindow();
         mIsTablet = isTablet;
         mStatusBarColorProvider = statusBarColorProvider;
         mAllowToolbarColorOnTablets = false;
         mOverviewColorSupplier = overviewColorSupplier;
+        mBrowserControlsStateProvider = browserControlsStateProvider;
 
         mStandardDefaultThemeColor =
                 ChromeColors.getDefaultThemeColor(activity, /* isIncognito= */ false);
@@ -190,7 +226,7 @@ public class StatusBarColorController
                 ChromeColors.getDefaultThemeColor(activity, /* isIncognito= */ true);
 
         mDefaultBackgroundColorForNtp =
-                ContextCompat.getColor(activity, R.color.home_surface_background_color);
+                ChromeSemanticColorUtils.getHomeSurfaceBackgroundColor(activity);
         mBackgroundColorForNtp = mDefaultBackgroundColorForNtp;
         mStatusIndicatorColor = UNDEFINED_STATUS_BAR_COLOR;
 
@@ -268,7 +304,7 @@ public class StatusBarColorController
                     // When opening a new Incognito Tab from a normal Tab (or vice versa), the
                     // status bar color is updated. However, this update is triggered after the
                     // animation, so we update here for the duration of the new Tab animation.
-                    // See https://crbug.com/917689.
+                    // See https://crbug.com/41433194.
                     updateStatusBarColor();
                 };
 
@@ -277,6 +313,9 @@ public class StatusBarColorController
                     mCallbackController.makeCancelable(
                             layoutManager -> {
                                 assert layoutManager != null;
+                                if (mLayoutStateProvider != null) {
+                                    mLayoutStateProvider.removeObserver(mLayoutStateObserver);
+                                }
                                 mLayoutStateProvider = layoutManager;
                                 mLayoutStateProvider.addObserver(mLayoutStateObserver);
                             }));
@@ -297,16 +336,16 @@ public class StatusBarColorController
      * Initializes to support customized NTP's background color if supportEdgeToEdge is true.
      *
      * @param context The application context.
-     * @param supportEdgeToEdge Whether to support making NTPs edge-to-edge.
+     * @param supportEdgeToEdgeOnTop Whether to support making NTPs edge-to-edge.
      */
-    public void maybeInitializeForCustomizedNtp(Context context, boolean supportEdgeToEdge) {
-        if (!supportEdgeToEdge) return;
+    public void maybeInitializeForCustomizedNtp(Context context, boolean supportEdgeToEdgeOnTop) {
+        if (!supportEdgeToEdgeOnTop) return;
 
         var ntpCustomizationConfigManager = NtpCustomizationConfigManager.getInstance();
         mBackgroundColorForNtp = ntpCustomizationConfigManager.getBackgroundColor(context);
 
         mHomepageStateListener =
-                new NtpCustomizationConfigManager.HomepageStateListener() {
+                new HomepageStateListener() {
                     @Override
                     public void onBackgroundColorChanged(
                             @Nullable NtpThemeColorInfo ntpThemeColorInfo,
@@ -485,11 +524,26 @@ public class StatusBarColorController
     /** Calculate and update the status bar's color. */
     public void updateStatusBarColor() {
         @ColorInt int statusBarColor = calculateFinalStatusBarColor();
+        // TaskDescription.Builder#setBackgroundColor is only supported on Android T+ (where 0 /
+        // Color.TRANSPARENT means no custom Recents background color is set).
+        @ColorInt int backgroundColor = Color.TRANSPARENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            @ColorInt
+            int tabStripColor =
+                    TabUiThemeUtil.getTabStripBackgroundColor(
+                            mWindow.getContext(),
+                            mIsIncognitoBranded,
+                            AppHeaderUtils.isAppInDesktopWindow(mDesktopWindowStateManager),
+                            mIsTopResumedActivity);
+
+            backgroundColor = ColorUtils.getOpaqueColor(tabStripColor);
+        }
         setStatusBarColor(
                 mEdgeToEdgeSystemBarColorHelper,
                 mActivity,
                 statusBarColor,
-                mForceLightIconColorForNtp && isStandardNtp() && !mIsOmniboxFocused);
+                mForceLightIconColorForNtp && isStandardNtp() && !mIsOmniboxFocused,
+                backgroundColor);
     }
 
     /**
@@ -506,7 +560,7 @@ public class StatusBarColorController
 
     /**
      * @return The status bar color without the status indicator's color taken into consideration.
-     *         However, scrimming isn't included since it's managed completely by this class.
+     *     However, scrimming isn't included since it's managed completely by this class.
      */
     public @ColorInt int getStatusBarColorWithoutStatusIndicator() {
         return mStatusBarColorWithoutStatusIndicator;
@@ -549,7 +603,9 @@ public class StatusBarColorController
         // The theme should be restored when Omnibox focus clears.
         if (mIsOmniboxFocused) {
             // If the flag is enabled, we will use the toolbar color.
-            if (mToolbarColorChanged) return mToolbarColor;
+            if (mToolbarColorChanged && !isBottomBarEnabledAndBottomControls()) {
+                return mToolbarColor;
+            }
             return calculateDefaultStatusBarColor();
         }
 
@@ -560,7 +616,7 @@ public class StatusBarColorController
 
         // Return status bar color to match the toolbar.
         // If the flag is enabled, we will use the toolbar color.
-        if (mToolbarColorChanged) return mToolbarColor;
+        if (mToolbarColorChanged && !isBottomBarEnabledAndBottomControls()) return mToolbarColor;
         return mTopUiThemeColor.getThemeColorOrFallback(
                 mCurrentTab, calculateDefaultStatusBarColor());
     }
@@ -593,8 +649,16 @@ public class StatusBarColorController
             @Nullable EdgeToEdgeSystemBarColorHelper edgeToEdgeSystemBarColorHelper,
             Activity activity,
             @ColorInt int color) {
+        TaskDescriptionColors currentColors = sTaskDescriptionColors.get(activity);
+        @ColorInt
+        int backgroundColor =
+                currentColors != null ? currentColors.mBackgroundColor : Color.TRANSPARENT;
         setStatusBarColor(
-                edgeToEdgeSystemBarColorHelper, activity, color, /* forceLightIconColor= */ false);
+                edgeToEdgeSystemBarColorHelper,
+                activity,
+                color,
+                /* forceLightIconColor= */ false,
+                backgroundColor);
     }
 
     /**
@@ -606,27 +670,47 @@ public class StatusBarColorController
      * @param activity The current Activity.
      * @param color The color that the status bar should be set to.
      * @param forceLightIconColor Force to use light icon color.
+     * @param taskDescriptionBackgroundColor The background color for {@link
+     *     ActivityManager.TaskDescription} on Android T+ (or {@link Color#TRANSPARENT} if unset).
      */
-    public static void setStatusBarColor(
+    static void setStatusBarColor(
             @Nullable EdgeToEdgeSystemBarColorHelper edgeToEdgeSystemBarColorHelper,
             Activity activity,
             @ColorInt int color,
-            boolean forceLightIconColor) {
+            boolean forceLightIconColor,
+            @ColorInt int taskDescriptionBackgroundColor) {
         Window window = activity.getWindow();
         final View root = window.getDecorView().getRootView();
         boolean needsDarkStatusBarIcons = !ColorUtils.shouldUseLightForegroundOnBackground(color);
-        if (EdgeToEdgeUtils.isEdgeToEdgeEverywhereEnabled()
-                && edgeToEdgeSystemBarColorHelper != null) {
+        // The helper is the single source of truth whenever it is allowed to color the status
+        // bar. Otherwise fall back to writing the window directly, matching legacy Tabbed Chrome.
+        if (edgeToEdgeSystemBarColorHelper != null
+                && edgeToEdgeSystemBarColorHelper.canSetStatusBarColor()) {
             edgeToEdgeSystemBarColorHelper.setStatusBarColor(color, forceLightIconColor);
         } else {
             UiUtils.setStatusBarIconColor(root, needsDarkStatusBarIcons);
             UiUtils.setStatusBarColor(window, color);
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            var taskDescription =
-                    new ActivityManager.TaskDescription.Builder().setStatusBarColor(color).build();
-            activity.setTaskDescription(taskDescription);
+        @ColorInt int opaqueColor = ColorUtils.getOpaqueColor(color);
+        TaskDescriptionColors newColors =
+                new TaskDescriptionColors(opaqueColor, taskDescriptionBackgroundColor);
+
+        if (!newColors.equals(sTaskDescriptionColors.get(activity))) {
+            sTaskDescriptionColors.put(activity, newColors);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ActivityManager.TaskDescription.Builder builder =
+                        new ActivityManager.TaskDescription.Builder()
+                                .setPrimaryColor(opaqueColor)
+                                .setStatusBarColor(opaqueColor);
+                if (taskDescriptionBackgroundColor != Color.TRANSPARENT) {
+                    builder.setBackgroundColor(taskDescriptionBackgroundColor);
+                }
+                activity.setTaskDescription(builder.build());
+            } else {
+                activity.setTaskDescription(
+                        new ActivityManager.TaskDescription(null, null, opaqueColor));
+            }
         }
     }
 
@@ -683,6 +767,11 @@ public class StatusBarColorController
      */
     private boolean isStandardNtp() {
         return mCurrentTab != null && mCurrentTab.getNativePage() instanceof NewTabPage;
+    }
+
+    private boolean isBottomBarEnabledAndBottomControls() {
+        return mBrowserControlsStateProvider.getControlsPosition() == ControlsPosition.BOTTOM
+                && BottomBarConfigUtils.isBottomBarEnabled(mActivity);
     }
 
     @ColorInt

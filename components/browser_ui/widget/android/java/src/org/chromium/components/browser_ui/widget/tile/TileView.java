@@ -9,6 +9,7 @@ import android.content.res.ColorStateList;
 import android.graphics.Matrix;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
+import android.text.Layout;
 import android.util.AttributeSet;
 import android.view.Gravity;
 import android.view.View;
@@ -143,6 +144,16 @@ public class TileView extends FrameLayout {
         mTitleView.setMaxLines(maxLines);
     }
 
+    /**
+     * Sets the line break strategy used to wrap the title.
+     *
+     * @param breakStrategy One of {@link Layout#BREAK_STRATEGY_SIMPLE}, {@link
+     *     Layout#BREAK_STRATEGY_HIGH_QUALITY} or {@link Layout#BREAK_STRATEGY_BALANCED}.
+     */
+    public void setTitleBreakStrategy(int breakStrategy) {
+        mTitleView.setBreakStrategy(breakStrategy);
+    }
+
     /** Specify the handler that will be invoked when this tile is highlighted by the user. */
     void setOnFocusViaSelectionListener(Runnable listener) {
         mOnFocusViaSelectionListener = listener;
@@ -154,7 +165,6 @@ public class TileView extends FrameLayout {
     }
 
     /** Retrieves the radius used to round the image content. */
-    @VisibleForTesting(otherwise = VisibleForTesting.NONE)
     int getRoundingRadiusForTesting() {
         return mRoundingOutline.getRadiusForTesting();
     }

@@ -7,8 +7,6 @@
 
 #import "base/feature_list.h"
 
-class ProfileIOS;
-
 namespace first_run {
 
 // Defines the different experiment arms for the Animated Default Browser Promo
@@ -47,6 +45,8 @@ enum class BestFeaturesScreenVariationType {
   kSignedInUsersOnlyAfterDBPromo,
   // Show the address bar promo instead of the Best Features screen.
   kAddressBarPromoInsteadOfBestFeaturesScreen,
+  // Show the general screen to all users as a part of the Best of App FRE.
+  kBestOfApp,
 };
 
 // Enum to represent arms of feature kUpdatedFirstRunSequence.
@@ -57,6 +57,18 @@ enum class UpdatedFRESequenceVariationType {
   kDBPromoFirstAndRemoveSignInSync,
 };
 
+// Enum to represent variations of feature
+// `kAndroidSwitcherDefaultBrowserPromoInFRE`.
+enum class AndroidSwitcherDefaultBrowserPromoInFREVariationType {
+  kDisabled = 0,
+  // Trigger the Android Switcher promo and record metrics using the
+  // Segmentation Platform `DeviceSwitcherModel` signal.
+  kSegmentationSignal = 1,
+  // Trigger the Android Switcher promo and record metrics using the
+  // `SwitcherInfo` provider API signal.
+  kSwitcherInfoSignal = 2,
+};
+
 // Flag to enable the FRE Default Browser Experiment.
 BASE_DECLARE_FEATURE(kAnimatedDefaultBrowserPromoInFRE);
 
@@ -64,14 +76,19 @@ BASE_DECLARE_FEATURE(kAnimatedDefaultBrowserPromoInFRE);
 // FRE sequence.
 BASE_DECLARE_FEATURE(kBestFeaturesScreenInFirstRun);
 
-// Flag to enable manual metrics log uploads in the FRE screens.
-BASE_DECLARE_FEATURE(kManualLogUploadsInTheFRE);
-
-// Flag to skip the Default Browser Promo from the FRE in the EU/EEA.
-BASE_DECLARE_FEATURE(kSkipDefaultBrowserPromoInFirstRun);
-
 // Feature to enable updates to the sequence of the first run screens.
 BASE_DECLARE_FEATURE(kUpdatedFirstRunSequence);
+
+// Feature flag (killswitch) to enable presenting post FRE IPH promos in
+// FirstRunProfileAgent instead of FirstRunCoordinator.
+BASE_DECLARE_FEATURE(kPostFREIphInProfileAgent);
+
+// Feature flag to enable the Android Switcher Default Browser Promo in the FRE.
+BASE_DECLARE_FEATURE(kAndroidSwitcherDefaultBrowserPromoInFRE);
+
+// Feature flag (killswitch) to record `.SwitcherInfo.*` Default Browser
+// metrics.
+BASE_DECLARE_FEATURE(kRecordSwitcherInfoDefaultBrowserMetrics);
 
 // Name of the parameter that controls the experiment type for the Animated
 // Default Browser Promo in the FRE experiment, which determines the layout of
@@ -86,15 +103,24 @@ extern const char kBestFeaturesScreenInFirstRunParam[];
 // kUpdatedFirstRunSequence is enabled.
 extern const char kUpdatedFirstRunSequenceParam[];
 
+// Name of the parameter that indicates which variation of the
+// `kAndroidSwitcherDefaultBrowserPromoInFRE` feature is enabled.
+extern const char kAndroidSwitcherDefaultBrowserPromoInFREParam[];
+
+// Parameter values for `kAndroidSwitcherDefaultBrowserPromoInFREParam`.
+extern const char kAndroidSwitcherDefaultBrowserPromoInFREParamDisabled[];
+extern const char
+    kAndroidSwitcherDefaultBrowserPromoInFREParamSegmentationSignal[];
+extern const char
+    kAndroidSwitcherDefaultBrowserPromoInFREParamSwitcherInfoSignal[];
+
 // Returns which variation of the kBestFeaturesScreenInFirstRun feature is
 // enabled or `kDisabled` if the feature is disabled.
 BestFeaturesScreenVariationType GetBestFeaturesScreenVariationType();
 
 // Returns which variation of the kUpdatedFirstRunSequence feature is enabled or
-// `kDisabled` if the feature is disabled. This feature is disabled for profiles
-// that can be eligible to search engine choice screens.
-UpdatedFRESequenceVariationType GetUpdatedFRESequenceVariation(
-    ProfileIOS* profile);
+// `kDisabled` if the feature is disabled.
+UpdatedFRESequenceVariationType GetUpdatedFRESequenceVariation();
 
 // Whether the Default Browser Experiment in the FRE is enabled. This feature is
 // disabled when kUpdatedFirstRunSequence is enabled.
@@ -104,6 +130,15 @@ bool IsAnimatedDefaultBrowserPromoInFREEnabled();
 // determines the layout of the Animated DBP.
 AnimatedDefaultBrowserPromoInFREExperimentType
 AnimatedDefaultBrowserPromoInFREExperimentTypeEnabled();
+
+// Returns whether post FRE IPH promos should be presented in
+// FirstRunProfileAgent instead of FirstRunCoordinator (killswitch).
+bool IsPostFREIphInProfileAgentEnabled();
+
+// Returns which variation of the `kAndroidSwitcherDefaultBrowserPromoInFRE`
+// feature is enabled or `kDisabled` if the feature is disabled.
+AndroidSwitcherDefaultBrowserPromoInFREVariationType
+GetAndroidSwitcherDefaultBrowserPromoInFREVariationType();
 
 }  // namespace first_run
 

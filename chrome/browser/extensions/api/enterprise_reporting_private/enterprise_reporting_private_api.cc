@@ -19,26 +19,15 @@
 #include "base/task/thread_pool.h"
 #include "base/values.h"
 #include "build/build_config.h"
-#include "chrome/browser/enterprise/connectors/common.h"
 #include "chrome/browser/enterprise/connectors/connectors_service.h"
-#include "chrome/browser/enterprise/connectors/reporting/realtime_reporting_client.h"
-#include "chrome/browser/enterprise/connectors/reporting/realtime_reporting_client_factory.h"
 #include "chrome/browser/enterprise/signals/device_info_fetcher.h"
 #include "chrome/browser/enterprise/util/affiliation.h"
 #include "chrome/browser/enterprise/util/managed_browser_utils.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/device_signals/core/common/common_types.h"
+#include "components/enterprise/buildflags/buildflags.h"
+#include "components/enterprise/connectors/core/reporting_constants.h"
 #include "google_apis/gaia/gaia_id.h"
-
-#if BUILDFLAG(IS_CHROMEOS)
-#include "chrome/browser/policy/dm_token_utils.h"
-#include "chromeos/dbus/missive/missive_client.h"
-#include "components/policy/core/common/cloud/dm_token.h"
-#include "components/reporting/client/report_queue_configuration.h"
-#include "components/reporting/proto/synced/record.pb.h"
-#include "components/reporting/proto/synced/record_constants.pb.h"
-#include "components/reporting/util/statusor.h"
-#endif
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 #include <optional>
@@ -50,8 +39,26 @@
 #include "components/device_signals/core/browser/signals_aggregator.h"
 #include "components/device_signals/core/browser/signals_types.h"
 #include "components/device_signals/core/browser/user_context.h"
+#include "components/device_signals/core/common/platform_utils.h"
 #include "components/device_signals/core/common/signals_features.h"  // nogncheck
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+#include "base/strings/string_number_conversions.h"
+#include "chrome/browser/enterprise/connectors/analysis/content_analysis_info.h"
+#include "chrome/browser/enterprise/connectors/reporting/realtime_reporting_client.h"
+#include "chrome/browser/enterprise/connectors/reporting/realtime_reporting_client_factory.h"
+#include "chrome/browser/enterprise/connectors/reporting/reporting_event_router_factory.h"
+#include "chrome/browser/enterprise/data_protection/data_protection_features.h"
+#include "components/download/public/common/download_item.h"
+#include "components/enterprise/common/proto/synced/browser_events.pb.h"
+#include "components/enterprise/connectors/core/cloud_content_scanning/deep_scanning_utils.h"
+#include "components/enterprise/connectors/core/common.h"
+#include "components/enterprise/connectors/core/reporting_event_router.h"
+#include "components/enterprise/connectors/core/reporting_utils.h"
+#include "components/policy/core/common/cloud/realtime_reporting_job_configuration.h"
+#include "content/public/browser/download_manager.h"
+#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
 
 #include "components/content_settings/core/common/pref_names.h"
 #include "components/enterprise/browser/controller/browser_dm_token_storage.h"
@@ -60,12 +67,166 @@
 namespace extensions {
 
 namespace {
+
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+using TriggeredRuleInfo = ::chrome::cros::reporting::proto::TriggeredRuleInfo;
+using MatchedDetector = ::chrome::cros::reporting::proto::MatchedDetector;
+
+#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+
 #if !BUILDFLAG(IS_CHROMEOS)
 const char kEndpointVerificationRetrievalFailed[] =
     "Failed to retrieve the endpoint verification data.";
 const char kEndpointVerificationStoreFailed[] =
     "Failed to store the endpoint verification data.";
 #endif  // !BUILDFLAG(IS_CHROMEOS)
+
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+
+MatchedDetector::DetectorType ConvertToDetectorTypeProto(
+    api::enterprise_reporting_private::DetectorType detector_type) {
+  if (detector_type == api::enterprise_reporting_private::DetectorType::kNone) {
+    return MatchedDetector::DETECTOR_TYPE_UNSPECIFIED;
+  }
+  if (detector_type ==
+      api::enterprise_reporting_private::DetectorType::kPredefinedDlp) {
+    return MatchedDetector::PREDEFINED_DLP;
+  }
+  if (detector_type ==
+      api::enterprise_reporting_private::DetectorType::kUserDefined) {
+    return MatchedDetector::USER_DEFINED;
+  }
+  NOTREACHED();
+}
+
+chrome::cros::reporting::proto::EventResult ConvertToEventResultProto(
+    api::enterprise_reporting_private::EventResult event_result) {
+  if (event_result == api::enterprise_reporting_private::EventResult::kNone) {
+    return chrome::cros::reporting::proto::EVENT_RESULT_UNSPECIFIED;
+  }
+  if (event_result ==
+      api::enterprise_reporting_private::EventResult::kEventResultDataMasked) {
+    return chrome::cros::reporting::proto::EVENT_RESULT_DATA_MASKED;
+  }
+  if (event_result == api::enterprise_reporting_private::EventResult::
+                          kEventResultDataUnmasked) {
+    return chrome::cros::reporting::proto::EVENT_RESULT_DATA_UNMASKED;
+  }
+  NOTREACHED();
+}
+
+google::protobuf::RepeatedPtrField<TriggeredRuleInfo> GetTriggeredRuleInfo(
+    const std::vector<api::enterprise_reporting_private::TriggeredRuleInfo>&
+        rules) {
+  google::protobuf::RepeatedPtrField<TriggeredRuleInfo> triggered_rules;
+  for (auto& rule : rules) {
+    TriggeredRuleInfo triggered_rule;
+    triggered_rule.set_rule_name(rule.rule_name);
+
+    int rule_id_int = 0;
+    if (base::StringToInt(rule.rule_id, &rule_id_int)) {
+      triggered_rule.set_rule_id(rule_id_int);
+    }
+
+    google::protobuf::RepeatedPtrField<MatchedDetector> matched_detectors;
+    for (auto& detector : rule.matched_detectors) {
+      MatchedDetector matched_detector;
+      matched_detector.set_display_name(detector.display_name);
+      matched_detector.set_detector_type(
+          ConvertToDetectorTypeProto(detector.detector_type));
+      matched_detector.set_detector_id(detector.detector_id);
+
+      *matched_detectors.Add() = matched_detector;
+    }
+    *triggered_rule.mutable_matched_detectors() = matched_detectors;
+    *triggered_rules.Add() = triggered_rule;
+  }
+
+  return triggered_rules;
+}
+
+void ReportDataMaskingEvent(
+    content::BrowserContext* browser_context,
+    api::enterprise_reporting_private::DataMaskingEvent data_masking_event) {
+  CHECK(browser_context);
+
+  auto* reporting_client =
+      enterprise_connectors::RealtimeReportingClientFactory::GetForProfile(
+          browser_context);
+  std::optional<enterprise_connectors::ReportingSettings> settings =
+      reporting_client->GetReportingSettings();
+  if (!settings.has_value() ||
+      !settings->enabled_event_names.contains(
+          enterprise_connectors::kKeySensitiveDataEvent)) {
+    return;
+  }
+
+  chrome::cros::reporting::proto::DlpSensitiveDataEvent sensitive_data_event;
+  sensitive_data_event.set_url(data_masking_event.url);
+  sensitive_data_event.set_tab_url(data_masking_event.url);
+  sensitive_data_event.set_event_result(
+      ConvertToEventResultProto(data_masking_event.event_result));
+  *sensitive_data_event.mutable_triggered_rule_info() =
+      GetTriggeredRuleInfo(data_masking_event.triggered_rule_info);
+  sensitive_data_event.set_profile_identifier(
+      reporting_client->GetProfileIdentifier());
+  sensitive_data_event.set_profile_user_name(
+      reporting_client->GetProfileUserName());
+
+  chrome::cros::reporting::proto::Event event;
+  *event.mutable_sensitive_data_event() = sensitive_data_event;
+  *event.mutable_time() =
+      enterprise_connectors::ToProtoTimestamp(base::Time::Now());
+
+  reporting_client->ReportEvent(std::move(event), settings.value());
+}
+
+std::string GetForceSaveToCloudDestinationString(
+    download::DownloadDangerType danger_type) {
+  switch (danger_type) {
+    case download::DOWNLOAD_DANGER_TYPE_FORCE_SAVE_TO_GDRIVE:
+      return "Google Drive";
+    case download::DOWNLOAD_DANGER_TYPE_FORCE_SAVE_TO_ONEDRIVE:
+      return "OneDrive";
+    default:
+      return "";
+  }
+}
+
+void ReportForceSaveToCloudEvent(
+    content::BrowserContext* browser_context,
+    download::DownloadItem* download_item,
+    const enterprise_connectors::ScanResult& scan_result) {
+  CHECK(browser_context);
+  CHECK(download_item);
+
+  auto* reporting_event_router = enterprise_connectors::
+      ReportingEventRouterFactory::GetForBrowserContext(browser_context);
+  if (!reporting_event_router) {
+    return;
+  }
+
+  std::string destination =
+      GetForceSaveToCloudDestinationString(download_item->GetDangerType());
+  if (destination.empty()) {
+    return;
+  }
+
+  enterprise_connectors::DownloadContentAreaUserProvider info(*download_item);
+
+  for (const auto& file_metadata : scan_result.file_metadata) {
+    enterprise_connectors::MaybeReportDeepScanningVerdict(
+        reporting_event_router, &info, /*source=*/"", destination,
+        file_metadata.filename, file_metadata.sha256, file_metadata.mime_type,
+        enterprise_connectors::DataTransferEventTrigger::FILE_DOWNLOAD,
+        /*content_transfer_method=*/"", info.GetContentAreaAccountEmail(),
+        file_metadata.size,
+        enterprise_connectors::ScanRequestUploadResult::kSuccess,
+        file_metadata.scan_response,
+        enterprise_connectors::EventResult::FORCED_SAVE_TO_CLOUD);
+  }
+}
+#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
 
 api::enterprise_reporting_private::SettingValue ToInfoSettingValue(
     device_signals::SettingValue value) {
@@ -184,12 +345,12 @@ void StartSignalCollection(
     content::BrowserContext* browser_context,
     base::OnceCallback<void(device_signals::SignalsAggregationResponse)>
         callback) {
-  DCHECK(browser_context);
+  CHECK(browser_context, base::NotFatalUntil::M161);
   auto* profile = Profile::FromBrowserContext(browser_context);
-  DCHECK(profile);
+  CHECK(profile, base::NotFatalUntil::M161);
   auto* signals_aggregator =
       enterprise_signals::SignalsAggregatorFactory::GetForProfile(profile);
-  DCHECK(signals_aggregator);
+  CHECK(signals_aggregator, base::NotFatalUntil::M161);
 
   device_signals::UserContext user_context;
   user_context.user_id = user_id;
@@ -462,7 +623,7 @@ EnterpriseReportingPrivateGetContextInfoFunction::Run() {
   auto* connectors_service =
       enterprise_connectors::ConnectorsServiceFactory::GetInstance()
           ->GetForBrowserContext(browser_context());
-  DCHECK(connectors_service);
+  CHECK(connectors_service, base::NotFatalUntil::M161);
 
   context_info_fetcher_ =
       enterprise_signals::ContextInfoFetcher::CreateInstance(
@@ -548,129 +709,6 @@ void EnterpriseReportingPrivateGetCertificateFunction::OnClientCertFetched(
   Respond(WithArguments(ret.ToValue()));
 }
 
-#if BUILDFLAG(IS_CHROMEOS)
-
-// enqueueRecord
-
-EnterpriseReportingPrivateEnqueueRecordFunction::
-    EnterpriseReportingPrivateEnqueueRecordFunction() = default;
-
-EnterpriseReportingPrivateEnqueueRecordFunction::
-    ~EnterpriseReportingPrivateEnqueueRecordFunction() = default;
-
-ExtensionFunction::ResponseAction
-EnterpriseReportingPrivateEnqueueRecordFunction::Run() {
-  auto* profile = Profile::FromBrowserContext(browser_context());
-  DCHECK(profile);
-
-  if (!IsProfileAffiliated(profile)) {
-    return RespondNow(Error(kErrorProfileNotAffiliated));
-  }
-
-  std::optional<api::enterprise_reporting_private::EnqueueRecord::Params>
-      params = api::enterprise_reporting_private::EnqueueRecord::Params::Create(
-          args());
-  EXTENSION_FUNCTION_VALIDATE(params);
-
-  // Parse params
-  const auto event_type = params->request.event_type;
-  ::reporting::Record record;
-  ::reporting::Priority priority;
-  if (!TryParseParams(std::move(params), record, priority)) {
-    return RespondNow(Error(kErrorInvalidEnqueueRecordRequest));
-  }
-
-  // Attach appropriate DM token to record
-  if (!TryAttachDMTokenToRecord(record, event_type)) {
-    return RespondNow(Error(kErrorCannotAssociateRecordWithUser));
-  }
-
-  // Initiate enqueue and subsequent upload
-  auto enqueue_completion_cb = base::BindOnce(
-      &EnterpriseReportingPrivateEnqueueRecordFunction::OnRecordEnqueued, this);
-  auto* reporting_client = ::chromeos::MissiveClient::Get();
-  DCHECK(reporting_client);
-  reporting_client->EnqueueRecord(priority, record,
-                                  std::move(enqueue_completion_cb));
-  return RespondLater();
-}
-
-bool EnterpriseReportingPrivateEnqueueRecordFunction::TryParseParams(
-    std::optional<api::enterprise_reporting_private::EnqueueRecord::Params>
-        params,
-    ::reporting::Record& record,
-    ::reporting::Priority& priority) {
-  if (params->request.record_data.empty()) {
-    return false;
-  }
-
-  const auto* record_data =
-      reinterpret_cast<const char*>(params->request.record_data.data());
-  if (!record.ParseFromArray(record_data, params->request.record_data.size())) {
-    // Invalid record payload
-    return false;
-  }
-
-  if (!record.has_timestamp_us()) {
-    // Missing record timestamp
-    return false;
-  }
-
-  if (!::reporting::Priority_IsValid(params->request.priority) ||
-      !::reporting::Priority_Parse(
-          ::reporting::Priority_Name(params->request.priority), &priority)) {
-    // Invalid priority
-    return false;
-  }
-
-  // Valid
-  return true;
-}
-
-bool EnterpriseReportingPrivateEnqueueRecordFunction::TryAttachDMTokenToRecord(
-    ::reporting::Record& record,
-    api::enterprise_reporting_private::EventType event_type) {
-  if (event_type == api::enterprise_reporting_private::EventType::kDevice) {
-    // Device DM tokens are automatically appended during uploads, so we need
-    // not specify them with the record.
-    return true;
-  }
-
-  auto* profile = Profile::FromBrowserContext(browser_context());
-
-  const policy::DMToken& dm_token = policy::GetDMToken(profile);
-  if (!dm_token.is_valid()) {
-    return false;
-  }
-
-  record.set_dm_token(dm_token.value());
-  return true;
-}
-
-void EnterpriseReportingPrivateEnqueueRecordFunction::OnRecordEnqueued(
-    ::reporting::Status result) {
-  if (!result.ok()) {
-    Respond(Error(kUnexpectedErrorEnqueueRecordRequest));
-    return;
-  }
-
-  Respond(NoArguments());
-}
-
-bool EnterpriseReportingPrivateEnqueueRecordFunction::IsProfileAffiliated(
-    Profile* profile) {
-  if (profile_is_affiliated_for_testing_) {
-    return true;
-  }
-  return enterprise_util::IsProfileAffiliated(profile);
-}
-
-void EnterpriseReportingPrivateEnqueueRecordFunction::
-    SetProfileIsAffiliatedForTesting(bool is_affiliated) {
-  profile_is_affiliated_for_testing_ = is_affiliated;
-}
-#endif
-
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
 // getFileSystemInfo
@@ -688,15 +726,15 @@ EnterpriseReportingPrivateGetFileSystemInfoFunction::Run() {
               args());
   EXTENSION_FUNCTION_VALIDATE(params);
 
-  // Verify that all file paths are UTF8.
-  bool paths_are_all_utf8 = true;
+  // Verify that all file paths are UTF8 and strictly local.
   for (const auto& api_options_param : params->request.options) {
-    if (!base::IsStringUTF8(api_options_param.path)) {
-      paths_are_all_utf8 = false;
-      break;
+    EXTENSION_FUNCTION_VALIDATE(base::IsStringUTF8(api_options_param.path));
+    base::FilePath file_path =
+        base::FilePath::FromUTF8Unsafe(api_options_param.path);
+    if (!device_signals::IsSupportedLocalPath(file_path)) {
+      return RespondNow(Error("Network paths are not supported."));
     }
   }
-  EXTENSION_FUNCTION_VALIDATE(paths_are_all_utf8);
 
   auto aggregation_request = CreateAggregationRequest(signal_name());
   aggregation_request.file_system_signal_parameters =
@@ -928,8 +966,63 @@ EnterpriseReportingPrivateReportDataMaskingEventFunction::Run() {
           args());
   EXTENSION_FUNCTION_VALIDATE(params);
 
-  enterprise_connectors::ReportDataMaskingEvent(browser_context(),
-                                                std::move(params->event));
+  ReportDataMaskingEvent(browser_context(), std::move(params->event));
+#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+
+  return RespondNow(NoArguments());
+}
+
+// reportForceSaveToCloudEventHandled
+
+EnterpriseReportingPrivateReportForceSaveToCloudEventHandledFunction::
+    EnterpriseReportingPrivateReportForceSaveToCloudEventHandledFunction() =
+        default;
+EnterpriseReportingPrivateReportForceSaveToCloudEventHandledFunction::
+    ~EnterpriseReportingPrivateReportForceSaveToCloudEventHandledFunction() =
+        default;
+
+ExtensionFunction::ResponseAction
+EnterpriseReportingPrivateReportForceSaveToCloudEventHandledFunction::Run() {
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+  auto params = api::enterprise_reporting_private::
+      ReportForceSaveToCloudEventHandled::Params::Create(args());
+  EXTENSION_FUNCTION_VALIDATE(params);
+
+  if (params->event.download_id.empty()) {
+    return RespondNow(Error("Download ID cannot be empty."));
+  }
+
+  if (params->event.event !=
+      api::enterprise_reporting_private::ForceSaveToCloudEventType::
+          kSavedToCloud) {
+    return RespondNow(Error("Unsupported event type."));
+  }
+
+  Profile* profile = Profile::FromBrowserContext(browser_context());
+
+  content::DownloadManager* manager =
+      profile->GetOriginalProfile()->GetDownloadManager();
+  if (!manager) {
+    return RespondNow(Error("Download not found."));
+  }
+
+  download::DownloadItem* download_item = nullptr;
+  uint32_t numeric_id = 0;
+  if (base::StringToUint(params->event.download_id, &numeric_id)) {
+    download_item = manager->GetDownload(numeric_id);
+  }
+
+  if (!download_item) {
+    return RespondNow(Error("Download not found."));
+  }
+
+  auto* scan_result = static_cast<enterprise_connectors::ScanResult*>(
+      download_item->GetUserData(enterprise_connectors::ScanResult::kKey));
+  if (!scan_result || scan_result->file_metadata.empty()) {
+    return RespondNow(Error("No scan result found for download."));
+  }
+
+  ReportForceSaveToCloudEvent(browser_context(), download_item, *scan_result);
 #endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
 
   return RespondNow(NoArguments());

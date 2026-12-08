@@ -150,7 +150,7 @@ class SavedFormState {
 };
 
 static bool IsNotFormControlTypeCharacter(UChar ch) {
-  return ch != '-' && (ch > 'z' || ch < 'a');
+  return ch != '-' && !IsAsciiLower(ch);
 }
 
 std::unique_ptr<SavedFormState> SavedFormState::Deserialize(
@@ -313,7 +313,7 @@ const AtomicString& FormKeyGenerator::FormKey(const ListedElement& control) {
   HTMLFormElement* form = OwnerFormForState(control);
   if (!form) {
     DEFINE_STATIC_LOCAL(const AtomicString, form_key_for_no_owner,
-                        ("No owner"));
+                        (AtomicString::FromLiteral<"No owner">()));
     return form_key_for_no_owner;
   }
   FormToKeyMap::const_iterator it = form_to_key_map_.find(form);
@@ -373,9 +373,8 @@ static String FormStateSignature() {
   // In the legacy version of serialized state, the first item was a name
   // attribute value of a form control. The following string literal should
   // contain some characters which are rarely used for name attribute values.
-  DEFINE_STATIC_LOCAL(String, signature,
-                      ("\n\r?% Blink serialized form state version 10 \n\r=&"));
-  return signature;
+  return String::FromLiteral<
+      "\n\r?% Blink serialized form state version 10 \n\r=&">();
 }
 
 Vector<String> DocumentState::ToStateVector() {
@@ -420,6 +419,21 @@ void FormController::Trace(Visitor* visitor) const {
   visitor->Trace(document_);
   visitor->Trace(document_state_);
   visitor->Trace(form_key_generator_);
+  visitor->Trace(last_autofill_invalidation_insertion_point_);
+}
+
+bool FormController::ShouldInvalidateAncestorFormsForAutofill(
+    const ContainerNode& insertion_point) {
+  DCHECK_EQ(document_.Get(), &insertion_point.GetDocument());
+  // The DOM tree version stays fixed throughout a subtree notification.
+  const uint64_t dom_tree_version = document_->DomTreeVersion();
+  if (last_autofill_invalidation_insertion_point_ == &insertion_point &&
+      last_autofill_invalidation_dom_tree_version_ == dom_tree_version) {
+    return false;
+  }
+  last_autofill_invalidation_insertion_point_ = &insertion_point;
+  last_autofill_invalidation_dom_tree_version_ = dom_tree_version;
+  return true;
 }
 
 DocumentState* FormController::ControlStates() const {
@@ -492,8 +506,10 @@ void FormController::RestoreControlStateIn(HTMLFormElement& form) {
   if (!document_->HasFinishedParsing())
     return;
   EventQueueScope scope;
-  const ListedElement::List& elements = form.ListedElements();
-  for (const auto& control : elements) {
+  // Make a copy of the list because the DOM could be modified during
+  // restoration of a <select> with a <selectedcontent> element.
+  ListedElement::List elements_copy(form.ListedElements());
+  for (const auto& control : elements_copy) {
     if (!control->ClassSupportsStateRestore())
       continue;
     if (OwnerFormForState(*control) != &form)
@@ -550,7 +566,11 @@ void FormController::RestoreAllControlsInDocumentOrder() {
     return;
   HeapHashSet<Member<HTMLFormElement>> finished_forms;
   EventQueueScope scope;
-  for (auto& control : document_state_->GetControlList()) {
+  // Make a copy of the list because the DOM could be modified during
+  // restoration of a <select> with a <selectedcontent> element.
+  DocumentState::ControlList control_list_copy(
+      document_state_->GetControlList());
+  for (auto& control : control_list_copy) {
     auto* owner = OwnerFormForState(*control);
     if (!owner)
       RestoreControlStateFor(*control);

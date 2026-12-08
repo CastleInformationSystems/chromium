@@ -33,14 +33,9 @@
 #include "services/network/public/mojom/content_security_policy.mojom.h"
 #include "ui/webui/webui_util.h"
 
-#if BUILDFLAG(IS_ANDROID)
-#include "base/feature_list.h"
-#include "chrome/browser/flags/android/chrome_feature_list.h"
-#endif
-
 #if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/new_tab_page/new_tab_page_util.h"
-#include "chrome/browser/ui/webui/new_tab_page/ntp_pref_names.h"
+#include "chrome/browser/new_tab_page/prefs/ntp_pref_names.h"
 #include "components/prefs/pref_service.h"
 #endif
 
@@ -95,12 +90,11 @@ ChromeNTPTilesInternalsMessageHandlerClient::MakeMostVisitedSites() {
       ChromeMostVisitedSitesFactory::NewForProfile(profile);
 #if BUILDFLAG(IS_ANDROID)
   // Custom links on Android: ntp_prefs::kNtpCustomLinksVisible is
-  // unavailable. Use feature list instead.
+  // unavailable.
   most_visited_sites->EnableTileTypes(
       ntp_tiles::MostVisitedSites::EnableTileTypesOptions()
           .with_top_sites(true)
-          .with_custom_links(base::FeatureList::IsEnabled(
-              chrome::android::kMostVisitedTilesCustomization)));
+          .with_custom_links(true));
 #else
   // Custom links on Desktop.
   auto enabled_types = GetEnabledTileTypes(profile);
@@ -135,10 +129,8 @@ void ChromeNTPTilesInternalsMessageHandlerClient::CallJavascriptFunctionSpan(
 void CreateAndAddNTPTilesInternalsHTMLSource(Profile* profile) {
   content::WebUIDataSource* source = content::WebUIDataSource::CreateAndAdd(
       profile, chrome::kChromeUINTPTilesInternalsHost);
-  webui::SetupWebUIDataSource(
-      source,
-      base::span<const webui::ResourcePath>(kNtpTilesInternalsResources),
-      IDR_NTP_TILES_INTERNALS_NTP_TILES_INTERNALS_HTML);
+  webui::SetupWebUIDataSource(source, kNtpTilesInternalsResources,
+                              IDR_NTP_TILES_INTERNALS_NTP_TILES_INTERNALS_HTML);
 
   source->OverrideContentSecurityPolicy(
       network::mojom::CSPDirectiveName::ScriptSrc,

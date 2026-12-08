@@ -10,7 +10,6 @@
 
 import './privacy_hub_app_permission_row.js';
 
-import {PrefsMixin} from '/shared/settings/prefs/prefs_mixin.js';
 import type {CrToggleElement} from 'chrome://resources/ash/common/cr_elements/cr_toggle/cr_toggle.js';
 import {I18nMixin} from 'chrome://resources/ash/common/cr_elements/i18n_mixin.js';
 import {WebUiListenerMixin} from 'chrome://resources/ash/common/cr_elements/web_ui_listener_mixin.js';
@@ -22,6 +21,7 @@ import {castExists} from '../assert_extras.js';
 import {MediaDevicesProxy} from '../common/media_devices_proxy.js';
 import type {App, AppPermissionsHandlerInterface} from '../mojom-webui/app_permission_handler.mojom-webui.js';
 import {AppPermissionsObserverReceiver} from '../mojom-webui/app_permission_handler.mojom-webui.js';
+import {PrefsMixin} from '../prefs/prefs_mixin.js';
 
 import {getAppPermissionProvider} from './mojo_interface_provider.js';
 import type {PrivacyHubBrowserProxy} from './privacy_hub_browser_proxy.js';
@@ -102,17 +102,17 @@ export class SettingsPrivacyHubCameraSubpage extends
     };
   }
 
-  private appList_: App[];
+  declare private appList_: App[];
   private appPermissionsObserverReceiver_: AppPermissionsObserverReceiver|null;
   private browserProxy_: PrivacyHubBrowserProxy;
-  private cameraAccessStateText_: string;
-  private cameraFallbackMechanismEnabled_: boolean;
-  private cameraSwitchForceDisabled_: boolean;
-  private connectedCameraNames_: string[];
-  private isCameraListEmpty_: boolean;
+  declare private cameraAccessStateText_: string;
+  declare private cameraFallbackMechanismEnabled_: boolean;
+  declare private cameraSwitchForceDisabled_: boolean;
+  declare private connectedCameraNames_: string[];
+  declare private isCameraListEmpty_: boolean;
   private mojoInterfaceProvider_: AppPermissionsHandlerInterface;
-  private shouldDisableCameraToggle_: boolean;
-  private systemApps_: App[];
+  declare private shouldDisableCameraToggle_: boolean;
+  declare private systemApps_: App[];
 
   constructor() {
     super();
@@ -169,7 +169,7 @@ export class SettingsPrivacyHubCameraSubpage extends
   }
 
   private isCameraAllowed_(): boolean {
-    return this.getPref('ash.user.camera_allowed').value;
+    return this.getPref<boolean>('ash.user.camera_allowed').value;
   }
 
   private getSystemServicesPermissionText_(): string {

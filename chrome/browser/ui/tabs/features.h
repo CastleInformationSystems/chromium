@@ -5,12 +5,12 @@
 #ifndef CHROME_BROWSER_UI_TABS_FEATURES_H_
 #define CHROME_BROWSER_UI_TABS_FEATURES_H_
 
+#include "base/feature.h"
 #include "base/feature_list.h"
 #include "base/metrics/field_trial_params.h"
+#include "base/time/time.h"
 
 namespace tabs {
-
-// TODO(crbug.com/346837232): move all flags to this file.
 
 BASE_DECLARE_FEATURE(kTabGroupHome);
 
@@ -19,25 +19,19 @@ BASE_DECLARE_FEATURE(kTabGroupHome);
 // to be broken crbug.com/413080225#comment8).
 BASE_DECLARE_FEATURE(kSessionRestoreShowThrobberOnVisible);
 
-// This feature will be used for the LE rollout of Vertical Tabs. It will have
-// an earlier min version than kVerticalTabsLaunch.
-BASE_DECLARE_FEATURE(kVerticalTabs);
-
-// This will be used for the full launch of Vertical Tabs with an updated min
-// version.
-BASE_DECLARE_FEATURE(kVerticalTabsLaunch);
-
-BASE_DECLARE_FEATURE(kVerticalTabsPreviewBadge);
-
+// Enables performance optimizations for Tab Search when large numbers of tabs
+// are open, including asynchronous favicon loading and de-duplicated profile
+// data push on bubble show.
+BASE_DECLARE_FEATURE(kTabSearchPerformanceImprovements);
 BASE_DECLARE_FEATURE(kVerticalTabsNewBadge);
-
-BASE_DECLARE_FEATURE(kTabSelectionByPointer);
 
 BASE_DECLARE_FEATURE(kBackToOpener);
 
-BASE_DECLARE_FEATURE(kHorizontalTabStripComboButton);
+BASE_DECLARE_FEATURE(kTabStripUnification);
 
-bool IsVerticalTabsFeatureEnabled();
+BASE_DECLARE_FEATURE(kNewHorizontalPinnedTabStyling);
+
+bool IsNewHorizontalPinnedTabStylingEnabled();
 
 }  // namespace tabs
 

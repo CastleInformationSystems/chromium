@@ -4,6 +4,7 @@
 
 package org.chromium.chrome.browser.ntp_customization;
 
+import static org.chromium.build.NullUtil.assertNonNull;
 import static org.chromium.build.NullUtil.assumeNonNull;
 import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinator.BottomSheetType.FEED;
 import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinator.BottomSheetType.MAIN;
@@ -11,12 +12,12 @@ import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoor
 import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinator.BottomSheetType.NTP_CARDS;
 import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinator.BottomSheetType.THEME;
 import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinator.BottomSheetType.THEME_COLLECTIONS;
+import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinator.BottomSheetType.THEME_TIP;
 import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationViewProperties.LAYOUT_TO_DISPLAY;
 import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationViewProperties.LIST_CONTAINER_KEYS;
 import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationViewProperties.VIEW_FLIPPER_KEYS;
 
 import android.content.Context;
-import android.graphics.Bitmap;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.widget.ViewFlipper;
@@ -27,14 +28,19 @@ import androidx.annotation.VisibleForTesting;
 import org.chromium.build.annotations.MonotonicNonNull;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.magic_stack.ModuleRegistry;
 import org.chromium.chrome.browser.ntp_customization.feed.FeedSettingsCoordinator;
 import org.chromium.chrome.browser.ntp_customization.most_visited_tiles.MvtSettingsCoordinator;
 import org.chromium.chrome.browser.ntp_customization.ntp_cards.NtpCardsCoordinator;
+import org.chromium.chrome.browser.ntp_customization.theme.NtpCustomizationPromoManager;
+import org.chromium.chrome.browser.ntp_customization.theme.NtpCustomizationPromoManager.SnackBarState;
 import org.chromium.chrome.browser.ntp_customization.theme.NtpThemeCoordinator;
+import org.chromium.chrome.browser.ntp_customization.theme.tip.NtpThemeTipCoordinator;
+import org.chromium.chrome.browser.ntp_customization.theme_sync.NtpThemeSyncHistoryCoordinator;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
+import org.chromium.ui.base.ViewUtils;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.modelutil.PropertyKey;
 import org.chromium.ui.modelutil.PropertyModel;
@@ -58,13 +64,16 @@ public class NtpCustomizationCoordinator {
     private final Supplier<@Nullable Profile> mProfileSupplier;
     private final @Nullable ModuleRegistry mModuleRegistry;
     private final int mBottomSheetType;
+    private final boolean mIsNtpCustomizationSyncEnabled;
     private NtpCustomizationMediator mMediator;
     private @Nullable MvtSettingsCoordinator mMvtSettingCoordinator;
     private @MonotonicNonNull NtpCardsCoordinator mNtpCardsCoordinator;
     private @Nullable FeedSettingsCoordinator mFeedSettingsCoordinator;
     private @Nullable NtpThemeCoordinator mNtpThemeCoordinator;
+    private @Nullable NtpThemeTipCoordinator mNtpThemeTipCoordinator;
+    private @Nullable NtpThemeSyncHistoryCoordinator mNtpThemeSyncHistoryCoordinator;
     private ViewFlipper mViewFlipperView;
-    private boolean mHasMainBottomSheetShown;
+    private boolean mIsDestroyed;
 
     /**
      * New Tab Page Customization bottom sheet type.
@@ -82,7 +91,9 @@ public class NtpCustomizationCoordinator {
         BottomSheetType.THEME_COLLECTIONS,
         BottomSheetType.SINGLE_THEME_COLLECTION,
         BottomSheetType.UPLOAD_IMAGE,
-        BottomSheetType.CHROME_DEFAULT
+        BottomSheetType.CHROME_DEFAULT,
+        BottomSheetType.THEME_TIP,
+        BottomSheetType.THEME_HISTORY_SCROLLABLE_LIST
     })
     @Retention(RetentionPolicy.SOURCE)
     public @interface BottomSheetType {
@@ -96,7 +107,9 @@ public class NtpCustomizationCoordinator {
         int CHROME_COLORS = 7;
         int UPLOAD_IMAGE = 8; // No dedicated bottom sheet for upload image.
         int CHROME_DEFAULT = 9; // No bottom sheet is shown.
-        int NUM_ENTRIES = 10;
+        int THEME_TIP = 10;
+        int THEME_HISTORY_SCROLLABLE_LIST = 11; // Shown within the main bottom sheet.
+        int NUM_ENTRIES = 12;
     }
 
     /**
@@ -124,6 +137,7 @@ public class NtpCustomizationCoordinator {
      *     main bottom sheet will be shown instead, enabling its full navigation flow, otherwise the
      *     bottom sheet of the bottomSheetType will show by itself.
      * @param moduleRegistry The instance of {@link ModuleRegistry}.
+     * @param snackbarManager The instance of {@link SnackbarManager}.
      */
     NtpCustomizationCoordinator(
             Context context,
@@ -131,7 +145,8 @@ public class NtpCustomizationCoordinator {
             Supplier<@Nullable Profile> profileSupplier,
             @BottomSheetType int bottomSheetType,
             WindowAndroid windowAndroid,
-            @Nullable ModuleRegistry moduleRegistry) {
+            @Nullable ModuleRegistry moduleRegistry,
+            SnackbarManager snackbarManager) {
         mContext = context;
         mBottomSheetController = bottomSheetController;
         mProfileSupplier = profileSupplier;
@@ -142,12 +157,11 @@ public class NtpCustomizationCoordinator {
                 LayoutInflater.from(mContext)
                         .inflate(R.layout.ntp_customization_bottom_sheet, /* root= */ null);
         mViewFlipperView = contentView.findViewById(R.id.ntp_customization_view_flipper);
-        mHasMainBottomSheetShown =
-                NtpCustomizationUtils.getNtpCustomizationBottomSheetShownFromSharedPreference();
 
         // This empty OnClickListener is added to the ViewFlipper to prevent TalkBack from
         // unexpectedly triggering the click listeners of its child list items.
-        mViewFlipperView.setOnClickListener(v -> {});
+        mViewFlipperView.setOnClickListener(ViewUtils.emptyClickListener());
+        mIsNtpCustomizationSyncEnabled = NtpCustomizationUtils.isNTPCustomizationSyncEnabled();
 
         NtpCustomizationBottomSheetContent bottomSheetContent = initBottomSheetContent(contentView);
 
@@ -181,7 +195,9 @@ public class NtpCustomizationCoordinator {
                         viewFlipperPropertyModel,
                         containerPropertyModel,
                         mProfileSupplier,
-                        windowAndroid);
+                        windowAndroid,
+                        snackbarManager,
+                        this::showMainBottomSheet);
         mMediator.registerBottomSheetLayout(MAIN);
 
         mDelegate = createBottomSheetDelegate();
@@ -190,9 +206,7 @@ public class NtpCustomizationCoordinator {
         if (mBottomSheetType == MAIN) {
             // The click listener for each list item in the main bottom sheet should be registered
             // before calling renderListContent().
-            if (ChromeFeatureList.sNewTabPageCustomizationForMvt.isEnabled()) {
-                mMediator.registerClickListener(MVT, getOptionClickListener(MVT));
-            }
+            mMediator.registerClickListener(MVT, getOptionClickListener(MVT));
             mMediator.registerClickListener(NTP_CARDS, getOptionClickListener(NTP_CARDS));
             mMediator.registerClickListener(FEED, getOptionClickListener(FEED));
             if (NtpCustomizationUtils.isNtpThemeCustomizationEnabled()) {
@@ -206,9 +220,8 @@ public class NtpCustomizationCoordinator {
     NtpCustomizationBottomSheetContent initBottomSheetContent(View contentView) {
         return new NtpCustomizationBottomSheetContent(
                 contentView,
-                () -> mBottomSheetController.getContainerHeight(),
-                () -> mBottomSheetController.getMaxSheetWidth(),
-                mBottomSheetType == MAIN
+                mBottomSheetController,
+                mBottomSheetType == MAIN || mBottomSheetType == THEME_TIP
                         ? () -> mMediator.backPressOnCurrentBottomSheet()
                         : () -> mMediator.dismissBottomSheet(/* animate= */ true),
                 this::destroy,
@@ -222,21 +235,31 @@ public class NtpCustomizationCoordinator {
      */
     public void showBottomSheet() {
         switch (mBottomSheetType) {
-            case MAIN -> {
-                mMediator.showBottomSheet(MAIN);
-                if (!mHasMainBottomSheetShown) {
-                    NtpCustomizationUtils.setNtpCustomizationBottomSheetShownToSharedPreferences(
-                            /* hasShown= */ true);
-                    mHasMainBottomSheetShown = true;
-                }
-            }
+            case MAIN -> showMainBottomSheet();
             case NTP_CARDS -> showNtpCardsBottomSheet();
             case FEED -> showFeedBottomSheet();
             case THEME -> showThemeBottomSheet();
+            case THEME_TIP -> showThemeTipBottomSheet();
             default -> {
                 assert false : "Bottom sheet type not supported!";
             }
         }
+    }
+
+    private void showMainBottomSheet() {
+        if (mIsNtpCustomizationSyncEnabled) {
+            if (mNtpThemeSyncHistoryCoordinator == null) {
+                mNtpThemeSyncHistoryCoordinator =
+                        new NtpThemeSyncHistoryCoordinator(
+                                mContext,
+                                mViewFlipperView,
+                                mDelegate,
+                                (view) -> showThemeBottomSheet(),
+                                assumeNonNull(mProfileSupplier.get()));
+            }
+            mNtpThemeSyncHistoryCoordinator.prepareToShow();
+        }
+        mMediator.showBottomSheet(MAIN);
     }
 
     private void showNtpCardsBottomSheet() {
@@ -258,7 +281,8 @@ public class NtpCustomizationCoordinator {
 
     private void showMvtSettingCoordinator() {
         if (mMvtSettingCoordinator == null) {
-            mMvtSettingCoordinator = new MvtSettingsCoordinator(mContext, mDelegate);
+            mMvtSettingCoordinator =
+                    new MvtSettingsCoordinator(mContext, mDelegate, mProfileSupplier);
         }
         mMediator.showBottomSheet(MVT);
     }
@@ -276,6 +300,25 @@ public class NtpCustomizationCoordinator {
         mMediator.showBottomSheet(THEME);
     }
 
+    private void showThemeTipBottomSheet() {
+        if (mNtpThemeTipCoordinator == null) {
+            mNtpThemeTipCoordinator =
+                    new NtpThemeTipCoordinator(
+                            mContext,
+                            mDelegate,
+                            this::onCustomizeButtonClicked,
+                            () -> mMediator.dismissBottomSheet(/* animate= */ false));
+        }
+        mMediator.setParentForBackOperations(THEME, THEME_TIP);
+        mMediator.showBottomSheet(THEME_TIP);
+    }
+
+    private void onCustomizeButtonClicked(View view) {
+        NtpCustomizationPromoManager.maybeUpdateShowThemeTipSnackbarState(
+                SnackBarState.PROMO_OPEN, /* taskId= */ 0);
+        showThemeBottomSheet();
+    }
+
     void dismissBottomSheet() {
         mMediator.dismissBottomSheet(/* animate= */ true);
     }
@@ -286,24 +329,13 @@ public class NtpCustomizationCoordinator {
      */
     @VisibleForTesting
     View.OnClickListener getOptionClickListener(@BottomSheetType int type) {
-        switch (type) {
-            case NTP_CARDS -> {
-                return v -> showNtpCardsBottomSheet();
-            }
-            case FEED -> {
-                return v -> showFeedBottomSheet();
-            }
-            case THEME -> {
-                return v -> showThemeBottomSheet();
-            }
-            case MVT -> {
-                return v -> showMvtSettingCoordinator();
-            }
-            default -> {
-                assert false : "Bottom sheet type not supported!";
-                return assumeNonNull(null);
-            }
-        }
+        return switch (type) {
+            case NTP_CARDS -> v -> showNtpCardsBottomSheet();
+            case FEED -> v -> showFeedBottomSheet();
+            case THEME -> v -> showThemeBottomSheet();
+            case MVT -> v -> showMvtSettingCoordinator();
+            default -> assertNonNull(null);
+        };
     }
 
     /**
@@ -350,11 +382,6 @@ public class NtpCustomizationCoordinator {
             public void onNewColorSelected(boolean isDifferentColor) {
                 mMediator.onNewColorSelected(isDifferentColor);
             }
-
-            @Override
-            public void onNewThemeCollectionImageSelected(@Nullable Bitmap bitmap) {
-                mMediator.onNewThemeCollectionImageSelected(bitmap);
-            }
         };
     }
 
@@ -374,6 +401,9 @@ public class NtpCustomizationCoordinator {
      * Clears all views inside the view flipper as well as destroys the mediator and coordinators.
      */
     public void destroy() {
+        if (mIsDestroyed) return;
+
+        mIsDestroyed = true;
         mViewFlipperView.removeAllViews();
         mMediator.destroy();
         NtpCustomizationCoordinatorFactory.getInstance()
@@ -390,6 +420,13 @@ public class NtpCustomizationCoordinator {
         }
         if (mNtpThemeCoordinator != null) {
             mNtpThemeCoordinator.destroy();
+        }
+        if (mNtpThemeTipCoordinator != null) {
+            mNtpThemeTipCoordinator.destroy();
+        }
+
+        if (mNtpThemeSyncHistoryCoordinator != null) {
+            mNtpThemeSyncHistoryCoordinator.destroy();
         }
     }
 
@@ -415,5 +452,17 @@ public class NtpCustomizationCoordinator {
 
     void setNtpThemeCoordinatorForTesting(NtpThemeCoordinator coordinator) {
         mNtpThemeCoordinator = coordinator;
+    }
+
+    void setNtpThemeTipCoordinatorForTesting(NtpThemeTipCoordinator coordinator) {
+        mNtpThemeTipCoordinator = coordinator;
+    }
+
+    @Nullable NtpThemeSyncHistoryCoordinator getNtpThemeSyncHistoryCoordinatorForTesting() {
+        return mNtpThemeSyncHistoryCoordinator;
+    }
+
+    void setNtpThemeSyncHistoryCoordinatorForTesting(NtpThemeSyncHistoryCoordinator coordinator) {
+        mNtpThemeSyncHistoryCoordinator = coordinator;
     }
 }

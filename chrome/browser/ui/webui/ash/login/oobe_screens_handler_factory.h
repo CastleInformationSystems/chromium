@@ -52,7 +52,12 @@ class OobeScreensHandlerFactory
 
   void EstablishFjordTouchControllerScreenPipe(
       mojo::PendingReceiver<
-          screens_common::mojom::FjordTouchControllerPageHandler> receiver)
+          screens_common::mojom::FjordTouchControllerPageHandler> receiver,
+      EstablishFjordTouchControllerScreenPipeCallback callback) override;
+
+  void EstablishFjordImageSelectionScreenPipe(
+      mojo::PendingReceiver<
+          screens_common::mojom::FjordImageSelectionPageHandler> receiver)
       override;
 
   void EstablishGaiaInfoScreenPipe(
@@ -77,10 +82,6 @@ class OobeScreensHandlerFactory
       mojo::PendingReceiver<screens_oobe::mojom::PackagedLicensePageHandler>
           receiver) override;
 
-  void EstablishArcVmDataMigrationScreenPipe(
-      mojo::PendingReceiver<screens_login::mojom::ArcVmDataMigrationPageHandler>
-          receiver,
-      EstablishArcVmDataMigrationScreenPipeCallback callback) override;
 
   void EstablishEncryptionMigrationScreenPipe(
       mojo::PendingReceiver<

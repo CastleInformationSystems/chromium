@@ -5,13 +5,13 @@
 #include "chrome/browser/ash/settings/owner_pending_setting_controller.h"
 
 #include <string>
+#include <utility>
 
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "chrome/browser/ash/ownership/owner_settings_service_ash.h"
 #include "chrome/browser/ash/ownership/owner_settings_service_ash_factory.h"
 #include "chrome/browser/ash/settings/device_settings_service.h"
-#include "chrome/browser/profiles/profile.h"
 #include "chromeos/ash/components/settings/cros_settings.h"
 #include "components/ownership/owner_settings_service.h"
 #include "components/prefs/pref_registry_simple.h"
@@ -30,7 +30,7 @@ OwnerPendingSettingController::OwnerPendingSettingController(
 }
 
 void OwnerPendingSettingController::Set(Profile* profile, base::Value value) {
-  DCHECK(profile);
+  CHECK(profile, base::NotFatalUntil::M160);
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   if (GetOwnershipStatus() ==
@@ -48,7 +48,7 @@ void OwnerPendingSettingController::Set(Profile* profile, base::Value value) {
     // See OnOwnershipTaken.
     VLOG(1) << "Pending owner; setting pending pref name: "
             << pending_pref_name_;
-    local_state_->Set(pending_pref_name_, value);
+    local_state_->Set(pending_pref_name_, std::move(value));
     NotifyObservers();
   }
 }
@@ -66,15 +66,16 @@ std::optional<base::Value> OwnerPendingSettingController::GetValue() const {
 
 base::CallbackListSubscription OwnerPendingSettingController::AddObserver(
     const base::RepeatingClosure& callback) {
-  DCHECK(!callback.is_null());
+  CHECK(!callback.is_null(), base::NotFatalUntil::M160);
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   return callback_list_.Add(callback);
 }
 
 void OwnerPendingSettingController::OnOwnershipTaken(
     ownership::OwnerSettingsService* service) {
-  DCHECK_EQ(GetOwnershipStatus(),
-            DeviceSettingsService::OwnershipStatus::kOwnershipTaken);
+  CHECK_EQ(GetOwnershipStatus(),
+           DeviceSettingsService::OwnershipStatus::kOwnershipTaken,
+           base::NotFatalUntil::M160);
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   VLOG(1) << "OnOwnershipTaken";
 

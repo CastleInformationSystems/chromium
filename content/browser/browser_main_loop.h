@@ -35,6 +35,9 @@ class CommandLine;
 class HighResolutionTimerManager;
 class SingleThreadTaskRunner;
 class SystemMonitor;
+namespace responsiveness {
+class Watcher;
+}  // namespace responsiveness
 }  // namespace base
 
 namespace data_decoder {
@@ -81,7 +84,6 @@ class HostFrameSinkManager;
 namespace content {
 class BrowserAccessibilityStateImpl;
 class BrowserMainParts;
-class BackgroundTracingManager;
 class BrowserOnlineStateObserver;
 class BrowserThreadImpl;
 class MediaKeysListenerManagerImpl;
@@ -91,12 +93,14 @@ class ScreenlockMonitor;
 class SmsProvider;
 class SpeechRecognitionManagerImpl;
 class StartupTaskRunner;
+class BackgroundTracingManagerImpl;
 class TracingControllerImpl;
+}  // namespace content
+namespace tracing {
+class StartupTracingController;
+}
+namespace content {
 struct MainFunctionParams;
-
-namespace responsiveness {
-class Watcher;
-}  // namespace responsiveness
 
 #if BUILDFLAG(IS_ANDROID)
 class ScreenOrientationDelegate;
@@ -156,14 +160,15 @@ class CONTENT_EXPORT BrowserMainLoop {
   // Performs the pre-shutdown steps.
   void PreShutdown();
 
+  tracing::StartupTracingController* startup_tracing_controller() {
+    return startup_tracing_controller_.get();
+  }
+
   // Performs the shutdown sequence, starting with PostMainMessageLoopRun
   // through stopping threads to PostDestroyThreads.
   void ShutdownThreadsAndCleanUp();
 
   int GetResultCode() const { return result_code_; }
-
-  // Needed by some embedders.
-  void SetResultCode(int code) { result_code_ = code; }
 
   media::AudioManager* audio_manager() const;
   bool AudioServiceOutOfProcess() const;
@@ -368,7 +373,9 @@ class CONTENT_EXPORT BrowserMainLoop {
   std::unique_ptr<MediaStreamManager> media_stream_manager_;
   scoped_refptr<SaveFileManager> save_file_manager_;
   std::unique_ptr<content::TracingControllerImpl> tracing_controller_;
-  std::unique_ptr<BackgroundTracingManager> background_tracing_manager_;
+  std::unique_ptr<tracing::StartupTracingController>
+      startup_tracing_controller_;
+  std::unique_ptr<BackgroundTracingManagerImpl> background_tracing_manager_;
 #if !BUILDFLAG(IS_ANDROID)
   std::unique_ptr<viz::HostFrameSinkManager> host_frame_sink_manager_;
 
@@ -382,7 +389,7 @@ class CONTENT_EXPORT BrowserMainLoop {
   // END Members initialized in |PostCreateThreads()| --------------------------
 
   // Members initialized in |PreMainMessageLoopRun()| --------------------------
-  scoped_refptr<responsiveness::Watcher> responsiveness_watcher_;
+  scoped_refptr<base::responsiveness::Watcher> responsiveness_watcher_;
   base::CallbackListSubscription idle_callback_subscription_;
 
   // Members not associated with a specific phase.

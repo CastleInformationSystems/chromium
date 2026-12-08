@@ -10,9 +10,10 @@
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/sync/test/integration/apps_helper.h"
 #include "chrome/browser/sync/test/integration/web_apps/web_apps_sync_test_base.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/web_applications/test/web_app_browsertest_util.h"
 #include "chrome/browser/web_applications/mojom/user_display_mode.mojom.h"
 #include "chrome/browser/web_applications/os_integration/os_integration_manager.h"
@@ -31,7 +32,6 @@
 #include "chrome/browser/web_applications/web_app_sync_bridge.h"
 #include "chrome/browser/web_applications/web_app_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
-#include "components/sync/base/features.h"
 #include "components/sync/service/sync_service_impl.h"
 #include "components/webapps/browser/install_result_code.h"
 #include "components/webapps/browser/installable/installable_metrics.h"
@@ -64,12 +64,7 @@ class TwoClientWebAppsBMOSyncTest
   TwoClientWebAppsBMOSyncTest()
       : WebAppsSyncTestBase(TWO_CLIENT),
         fake_web_app_provider_creator_(
-            base::BindRepeating(&CreateFakeWebAppProvider)) {
-    if (GetSetupSyncMode() == SetupSyncMode::kSyncTransportOnly) {
-      scoped_feature_list_.InitAndEnableFeature(
-          syncer::kReplaceSyncPromosWithSignInPromos);
-    }
-  }
+            base::BindRepeating(&CreateFakeWebAppProvider)) {}
 
   TwoClientWebAppsBMOSyncTest(const TwoClientWebAppsBMOSyncTest&) = delete;
   TwoClientWebAppsBMOSyncTest& operator=(const TwoClientWebAppsBMOSyncTest&) =
@@ -110,7 +105,7 @@ class TwoClientWebAppsBMOSyncTest
       webapps::WebappInstallSource source =
           webapps::WebappInstallSource::OMNIBOX_INSTALL_ICON,
       GURL start_url = GURL()) {
-    Browser* browser = CreateBrowser(profile);
+    BrowserWindowInterface* browser = CreateBrowser(profile);
     if (!start_url.is_valid()) {
       start_url = GetUserInitiatedAppURL();
     }
@@ -121,7 +116,7 @@ class TwoClientWebAppsBMOSyncTest
     auto* provider = WebAppProvider::GetForTest(profile);
     provider->scheduler().FetchManifestAndInstall(
         source,
-        browser->tab_strip_model()->GetActiveWebContents()->GetWeakPtr(),
+        browser->GetTabStripModel()->GetActiveWebContents()->GetWeakPtr(),
         base::BindOnce(test::TestAcceptDialogCallback),
         base::BindLambdaForTesting([&](const webapps::AppId& new_app_id,
                                        webapps::InstallResultCode code) {
@@ -181,7 +176,6 @@ class TwoClientWebAppsBMOSyncTest
   }
 
  private:
-  base::test::ScopedFeatureList scoped_feature_list_;
   FakeWebAppProviderCreator fake_web_app_provider_creator_;
 };
 
@@ -190,7 +184,7 @@ INSTANTIATE_TEST_SUITE_P(,
                          GetSyncTestModes(),
                          testing::PrintToStringParamName());
 
-// Test is flaky (crbug.com/1097050)
+// Test is flaky (crbug.com/40701077)
 IN_PROC_BROWSER_TEST_P(TwoClientWebAppsBMOSyncTest,
                        DISABLED_SyncDoubleInstallation) {
   ASSERT_TRUE(SetupClients());
@@ -236,7 +230,7 @@ IN_PROC_BROWSER_TEST_P(TwoClientWebAppsBMOSyncTest,
   EXPECT_EQ(GetRegistrar(GetProfile(1)).GetAppShortName(app_id), "Test name 2");
 }
 
-// Flaky, see crbug.com/1126404.
+// Flaky, see crbug.com/40148122.
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 #define MAYBE_SyncDoubleInstallationDifferentUserDisplayMode \
   DISABLED_SyncDoubleInstallationDifferentUserDisplayMode
@@ -314,7 +308,7 @@ IN_PROC_BROWSER_TEST_P(TwoClientWebAppsBMOSyncTest, DisplayMode) {
 // Although the logic is allowed to be racy, the profiles should still end up
 // with the same web app ids.
 #if BUILDFLAG(IS_WIN)
-// Flaky on windows, https://crbug.com/1111533
+// Flaky on windows, https://crbug.com/40142626
 #define MAYBE_DoubleInstallWithUninstall DISABLED_DoubleInstallWithUninstall
 #else
 #define MAYBE_DoubleInstallWithUninstall DoubleInstallWithUninstall
@@ -459,7 +453,7 @@ IN_PROC_BROWSER_TEST_P(TwoClientWebAppsBMOSyncTest, AppSortingSynced) {
             GetAppSorting(GetProfile(1))->GetAppLaunchOrdinal(app_id));
 }
 
-// Test is flaky (crbug.com/1313368).
+// Test is flaky (crbug.com/40832261).
 IN_PROC_BROWSER_TEST_P(TwoClientWebAppsBMOSyncTest,
                        DISABLED_AppSortingFixCollisions) {
   ASSERT_TRUE(SetupSync());
@@ -509,7 +503,7 @@ IN_PROC_BROWSER_TEST_P(TwoClientWebAppsBMOSyncTest,
             GetAppSorting(GetProfile(0))->GetAppLaunchOrdinal(app_id2));
 }
 
-// Flaky on Linux TSan (crbug.com/1108172).
+// Flaky on Linux TSan (crbug.com/40707317).
 #if BUILDFLAG(IS_LINUX) && defined(THREAD_SANITIZER)
 #define MAYBE_UninstallSynced DISABLED_UninstallSynced
 #else
@@ -605,7 +599,7 @@ IN_PROC_BROWSER_TEST_P(TwoClientWebAppsBMOSyncTest, UninstallDoesNotReinstall) {
                   .GetAppsFromSyncAndPendingInstallation()
                   .empty());
   // No apps.
-  // https://crbug.com/1323003: Update this once AppSet & size is resolved.
+  // https://crbug.com/40838364: Update this once AppSet & size is resolved.
   auto calculate_size = [](WebAppRegistrar::AppSet set) {
     int size = 0;
     for (auto it = set.begin(); it != set.end(); ++it) {

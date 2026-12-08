@@ -4,9 +4,13 @@
 
 #include "chrome/browser/ui/browser_manager_service.h"
 
+#include "base/memory/raw_ptr.h"
 #include "base/scoped_observation.h"
+#include "build/build_config.h"
+#include "chrome/browser/ui/browser_active_state_manager/browser_active_state_manager.h"
 #include "chrome/browser/ui/browser_manager_service_factory.h"
 #include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "content/public/test/browser_test.h"
@@ -30,6 +34,51 @@ class MockBrowserCollectionObserver : public BrowserCollectionObserver {
   MOCK_METHOD(void, OnBrowserDeactivated, (BrowserWindowInterface * browser));
 };
 
+// Helper class to observe browser close events and verify that the closing
+// browser is correctly filtered out by BrowserManagerService queries while
+// browser objects are in a pending-delete state.
+class FilterVerifier : public BrowserCollectionObserver {
+ public:
+  FilterVerifier(BrowserManagerService* service,
+                 BrowserWindowInterface* closing_browser,
+                 size_t expected_remaining_size)
+      : service_(service),
+        closing_browser_(closing_browser),
+        expected_remaining_size_(expected_remaining_size) {}
+
+  void OnBrowserClosed(BrowserWindowInterface* browser) override {
+    if (browser == closing_browser_) {
+      EXPECT_TRUE(browser->IsDeleteScheduled());
+      EXPECT_EQ(expected_remaining_size_ == 0, service_->IsEmpty());
+      EXPECT_EQ(expected_remaining_size_, service_->GetSize());
+
+      std::vector<BrowserWindowInterface*> visited;
+      service_->ForEach(
+          [&visited](BrowserWindowInterface* b) {
+            visited.push_back(b);
+            return true;
+          },
+          BrowserCollection::Order::kCreation);
+
+      EXPECT_EQ(expected_remaining_size_, visited.size());
+      for (auto* b : visited) {
+        EXPECT_NE(b, closing_browser_);
+      }
+
+      called_ = true;
+      closing_browser_ = nullptr;
+    }
+  }
+
+  bool called() const { return called_; }
+
+ private:
+  raw_ptr<BrowserManagerService> service_;
+  raw_ptr<BrowserWindowInterface> closing_browser_;
+  size_t expected_remaining_size_;
+  bool called_ = false;
+};
+
 class BrowserManagerServiceTest : public InProcessBrowserTest {
  protected:
 #if !BUILDFLAG(IS_CHROMEOS)
@@ -42,14 +91,15 @@ class BrowserManagerServiceTest : public InProcessBrowserTest {
 
   // TODO(crbug.com/356183782): Consider rewriting this test as an interactive
   // ui test and using ui_test_utils::BringBrowserWindowToFront() instead.
-  void ActivatePrimaryBrowser(Browser* const secondary_browser) {
-    browser()->DidBecomeActive();
-    secondary_browser->DidBecomeInactive();
+  void ActivatePrimaryBrowser(BrowserWindowInterface* const secondary_browser) {
+    BrowserActiveStateManager::From(browser())->DidBecomeActive();
+    BrowserActiveStateManager::From(secondary_browser)->DidBecomeInactive();
   }
 
-  void ActivateSecondaryBrowser(Browser* const secondary_browser) {
-    secondary_browser->DidBecomeActive();
-    browser()->DidBecomeInactive();
+  void ActivateSecondaryBrowser(
+      BrowserWindowInterface* const secondary_browser) {
+    BrowserActiveStateManager::From(secondary_browser)->DidBecomeActive();
+    BrowserActiveStateManager::From(browser())->DidBecomeInactive();
   }
 };
 
@@ -64,7 +114,7 @@ IN_PROC_BROWSER_TEST_F(BrowserManagerServiceTest,
 
   // Create secondary browser and expect events.
   EXPECT_CALL(observer, OnBrowserCreated(_)).Times(1);
-  Browser* secondary_browser = CreateBrowser(GetProfile());
+  BrowserWindowInterface* secondary_browser = CreateBrowser(GetProfile());
   testing::Mock::VerifyAndClearExpectations(&observer);
 
   // Start with secondary browser active.
@@ -87,6 +137,47 @@ IN_PROC_BROWSER_TEST_F(BrowserManagerServiceTest,
   CloseBrowserSynchronously(secondary_browser);
 }
 
+IN_PROC_BROWSER_TEST_F(BrowserManagerServiceTest,
+                       FilterDeletedScheduledBrowsers) {
+  BrowserManagerService* service =
+      BrowserManagerServiceFactory::GetForProfile(GetProfile());
+  ASSERT_NE(service, nullptr);
+
+  BrowserWindowInterface* second_browser = CreateBrowser(GetProfile());
+
+  FilterVerifier verifier(service, second_browser, 1u);
+  base::ScopedObservation<ProfileBrowserCollection, BrowserCollectionObserver>
+      observation{&verifier};
+  observation.Observe(service);
+
+  CloseBrowserSynchronously(second_browser);
+  EXPECT_TRUE(verifier.called());
+}
+
+#if BUILDFLAG(IS_MAC)
+#define MAYBE_FilterDeletedScheduledLastBrowser \
+  DISABLED_FilterDeletedScheduledLastBrowser
+#else
+#define MAYBE_FilterDeletedScheduledLastBrowser \
+  FilterDeletedScheduledLastBrowser
+#endif
+IN_PROC_BROWSER_TEST_F(BrowserManagerServiceTest,
+                       MAYBE_FilterDeletedScheduledLastBrowser) {
+  BrowserManagerService* service =
+      BrowserManagerServiceFactory::GetForProfile(GetProfile());
+  ASSERT_NE(service, nullptr);
+
+  BrowserWindowInterface* main_browser = browser();
+
+  FilterVerifier verifier(service, main_browser, 0u);
+  base::ScopedObservation<ProfileBrowserCollection, BrowserCollectionObserver>
+      observation{&verifier};
+  observation.Observe(service);
+
+  CloseBrowserSynchronously(main_browser);
+  EXPECT_TRUE(verifier.called());
+}
+
 #if !BUILDFLAG(IS_CHROMEOS)
 IN_PROC_BROWSER_TEST_F(BrowserManagerServiceTest,
                        TestObservationWithMultipleProfiles) {
@@ -107,7 +198,7 @@ IN_PROC_BROWSER_TEST_F(BrowserManagerServiceTest,
 
   // Create secondary browser and expect events.
   EXPECT_CALL(secondary_observer, OnBrowserCreated(_)).Times(1);
-  Browser* secondary_browser = CreateBrowser(&secondary_profile);
+  BrowserWindowInterface* secondary_browser = CreateBrowser(&secondary_profile);
   testing::Mock::VerifyAndClearExpectations(&secondary_observer);
 
   // Start with secondary browser active.
@@ -154,8 +245,8 @@ IN_PROC_BROWSER_TEST_F(BrowserManagerServiceTest,
       /*create_if_needed=*/true);
   ASSERT_NE(otr_profile, nullptr);
 
-  Browser* otr_browser =
-      Browser::Create(Browser::CreateParams(otr_profile, true));
+  BrowserWindowInterface* otr_browser = CreateBrowserWindow(
+      BrowserWindowCreateParams(otr_profile, /*from_user_gesture=*/true));
   EXPECT_EQ(global_collection->GetSize(), initial_size + 1);
 
   // Observe the GlobalBrowserCollection to verify close events are emitted.

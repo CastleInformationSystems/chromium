@@ -6,25 +6,51 @@
 
 #include <utility>
 
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
+#include "base/memory_coordinator/memory_coordinator_features.h"
+#include "base/memory_coordinator/traits.h"
+#include "base/memory_coordinator/utils.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chromecast/browser/renderer_prelauncher.h"
 #include "content/public/browser/site_instance.h"
 
 namespace chromecast {
 
+namespace {
+
+constexpr base::MemoryConsumerTraits kLRURendererCacheTraits(
+    // Pools pre-launched renderer processes (tens of MBs each).
+    base::MemoryConsumerTraits::EstimatedMemoryUsage::kMedium,
+    // Process termination lets the OS to reclaim memory pages directly.
+    base::MemoryConsumerTraits::ReleaseMemoryDataAccess::kNone,
+    // Eviction results in a cold start, but no user state is lost.
+    base::MemoryConsumerTraits::InformationRetention::kLossless,
+    // Cleans up host objects synchronously on the browser main thread.
+    base::MemoryConsumerTraits::ExecutionType::kSynchronous,
+    // Cached memory resides out-of-process.
+    base::MemoryConsumerTraits::InProcess::kNo,
+    // Launching a replacement renderer processes is expensive.
+    base::MemoryConsumerTraits::RecreateMemoryCost::kExpensive);
+
+}  // namespace
+
 LRURendererCache::LRURendererCache(content::BrowserContext* browser_context,
                                    size_t max_renderers)
     : browser_context_(browser_context),
-      max_renderers_(max_renderers),
+      max_renderers_basis_(max_renderers),
       in_use_count_(0),
-      memory_pressure_listener_registration_(
-          FROM_HERE,
-          base::MemoryPressureListenerTag::kLruRendererCache,
-          this),
+      current_max_renderers_(max_renderers),
+      memory_consumer_registration_(
+          "LRURendererCache",
+          kLRURendererCacheTraits,
+          this,
+          base::MemoryConsumerRegistration::CheckUnregister::kDisabled),
       weak_factory_(this) {
   DCHECK(browser_context_);
+  // Ensure any already assigned memory limit is honored.
+  OnUpdateMemoryLimit();
 }
 
 LRURendererCache::~LRURendererCache() = default;
@@ -107,15 +133,35 @@ void LRURendererCache::StartNextPrelauncher(const GURL& page_url) {
   cache_.front()->Prelaunch();
 }
 
-void LRURendererCache::OnMemoryPressure(
-    base::MemoryPressureLevel memory_pressure_level) {
-  // Memory pressure has changed, so the renderer limit may have been updated.
-  // Evict renderers to match the new limit.
-  EvictCache();
+void LRURendererCache::OnUpdateMemoryLimit() {
+  if (base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
+    // IMPORTANT: Ensure no memory is released during this call.
+    // By using std::max, we ensure the new limit is at least the current size,
+    // preventing growth without triggering immediate eviction.
+    // The target size is calculated by scaling the baseline maximum
+    // |max_renderers_basis_| by the memory allocation ratio.
+    size_t target_size = memory_limit().Scale(max_renderers_basis_);
+    current_max_renderers_ =
+        std::max(in_use_count_ + cache_.size(), target_size);
+  }
+}
+
+void LRURendererCache::OnReleaseMemory() {
+  if (base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
+    current_max_renderers_ = memory_limit().Scale(max_renderers_basis_);
+    EvictCache();
+  } else if (memory_limit() <= base::kCriticalMemoryPressureThreshold) {
+    DLOG(INFO) << "Dropping prelauncher cache due to memory coordinator "
+                  "notification.";
+    cache_.clear();
+  }
 }
 
 size_t LRURendererCache::GetCurrentMaxRenderers() const {
-  return max_renderers_ * GetMemoryLimitRatio();
+  if (base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
+    return current_max_renderers_;
+  }
+  return max_renderers_basis_;
 }
 
 void LRURendererCache::SetFactoryForTesting(

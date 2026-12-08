@@ -32,7 +32,6 @@ import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
-import org.chromium.base.test.util.CriteriaNotSatisfiedException;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Feature;
 import org.chromium.content_public.browser.MessagePayload;
@@ -112,6 +111,50 @@ public class PopupWindowTest extends AwParameterizedTest {
         AwContents popupContents =
                 mActivityTestRule.connectPendingPopup(mParentContents).popupContents;
         Assert.assertEquals(POPUP_TITLE, mActivityTestRule.getTitleOnUiThread(popupContents));
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"AndroidWebView"})
+    public void testSupplyDestroyedContentsForPopupDeletesPendingNative() throws Throwable {
+        final String popupPath = "/popup.html";
+        final String parentPageHtml =
+                CommonResources.makeHtmlPageFrom(
+                        "",
+                        "<script>"
+                                + "function tryOpenWindow() {"
+                                + "  var newWindow = window.open('"
+                                + popupPath
+                                + "');"
+                                + "}</script>");
+        final String popupPageHtml =
+                CommonResources.makeHtmlPageFrom(
+                        "<title>" + POPUP_TITLE + "</title>", "This is a popup window");
+
+        mActivityTestRule.triggerPopup(
+                mParentContents,
+                mParentContentsClient,
+                mWebServer,
+                parentPageHtml,
+                popupPageHtml,
+                popupPath,
+                "tryOpenWindow()");
+        AwContents popupContents =
+                mActivityTestRule.createPopupContents(mParentContents).popupContents;
+        int instanceCount = ThreadUtils.runOnUiThreadBlocking(AwContents::getNativeInstanceCount);
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    popupContents.destroy();
+                    mParentContents.supplyContentsForPopup(popupContents);
+                });
+
+        // Both popupContents' own native and the pending popup native must be deleted.
+        CriteriaHelper.pollUiThread(
+                () ->
+                        Criteria.checkThat(
+                                AwContents.getNativeInstanceCount(),
+                                Matchers.is(instanceCount - 2)));
     }
 
     @Test
@@ -264,13 +307,9 @@ public class PopupWindowTest extends AwParameterizedTest {
 
         CriteriaHelper.pollUiThread(
                 () -> {
-                    try {
-                        Criteria.checkThat(
-                                mActivityTestRule.getTitleOnUiThread(popupContents),
-                                Matchers.is(myUserAgentString));
-                    } catch (Exception e) {
-                        throw new CriteriaNotSatisfiedException(e);
-                    }
+                    Criteria.checkThat(
+                            mActivityTestRule.getTitleOnUiThread(popupContents),
+                            Matchers.is(myUserAgentString));
                 });
     }
 
@@ -665,7 +704,9 @@ public class PopupWindowTest extends AwParameterizedTest {
         CriteriaHelper.pollUiThread(
                 () -> {
                     Criteria.checkThat(controller.isSelectActionBarShowing(), Matchers.is(show));
-                });
+                },
+                AwActivityTestRule.WAIT_TIMEOUT_MS,
+                AwActivityTestRule.CHECK_INTERVAL);
     }
 
     private void hideSelectActionMode(final SelectionPopupController controller) {

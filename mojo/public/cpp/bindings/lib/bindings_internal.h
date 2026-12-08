@@ -7,6 +7,7 @@
 
 #include <stdint.h>
 
+#include <concepts>
 #include <functional>
 #include <optional>
 #include <type_traits>
@@ -17,6 +18,12 @@
 #include "mojo/public/cpp/bindings/enum_traits.h"
 #include "mojo/public/cpp/platform/platform_handle.h"
 #include "mojo/public/cpp/system/handle.h"
+
+#if defined(__OPTIMIZE_SIZE__)
+#define MOJO_NOINLINE_UNLESS_OPTIMIZE_SIZE
+#else
+#define MOJO_NOINLINE_UNLESS_OPTIMIZE_SIZE NOINLINE
+#endif
 
 namespace mojo {
 
@@ -92,7 +99,10 @@ inline const void* DecodePointer(const uint64_t* offset) {
   if (!*offset) {
     return nullptr;
   }
-  return UNSAFE_TODO(reinterpret_cast<const char*>(offset) + *offset);
+  const void* ret =
+      UNSAFE_TODO(reinterpret_cast<const char*>(offset) + *offset);
+  UNSAFE_ASSUME(ret != nullptr);
+  return ret;
 }
 
 #pragma pack(push, 1)
@@ -344,22 +354,35 @@ struct EnumHashImpl {
 };
 
 template <typename MojomType, typename T>
-T ConvertEnumValue(MojomType input) {
-  T output;
-  bool result = EnumTraits<MojomType, T>::FromMojom(input, &output);
-  DCHECK(result);
-  return output;
+  requires(requires(MojomType in) {
+    { EnumTraits<MojomType, T>::FromMojom(in) } -> std::same_as<T>;
+  })
+T ConvertEnumValue(MojomType in) {
+  return EnumTraits<MojomType, T>::FromMojom(in);
+}
+
+template <typename MojomType, typename T>
+  requires(requires(MojomType in) {
+    {
+      EnumTraits<MojomType, T>::FromMojom(in)
+    } -> std::same_as<std::optional<T>>;
+  })
+T ConvertEnumValue(MojomType in) {
+  std::optional<T> out = EnumTraits<MojomType, T>::FromMojom(in);
+  DCHECK(out.has_value());
+  return *out;
+}
+
+template <typename MojomType>
+  requires(requires(MojomType in) {
+    { ToKnownEnumValue(in) } -> std::same_as<MojomType>;
+  })
+MojomType ToKnownEnumValueHelper(MojomType in) {
+  return ToKnownEnumValue(in);
 }
 
 template <typename MojomType>
 MojomType ToKnownEnumValueHelper(MojomType in) {
-  if constexpr (requires {
-                  {
-                    ToKnownEnumValue(std::declval<MojomType>())
-                  } -> std::same_as<MojomType>;
-                }) {
-    return ToKnownEnumValue(in);
-  }
   return in;
 }
 

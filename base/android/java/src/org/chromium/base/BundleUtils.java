@@ -183,9 +183,7 @@ public class BundleUtils {
 
     /** Replaces the ClassLoader of the passed in Context. */
     public static void replaceClassLoader(Context baseContext, ClassLoader classLoader) {
-        while (baseContext instanceof ContextWrapper) {
-            baseContext = ((ContextWrapper) baseContext).getBaseContext();
-        }
+        baseContext = ContextUtils.getBaseContext(baseContext);
 
         try {
             // baseContext should now be an instance of ContextImpl.
@@ -341,19 +339,12 @@ public class BundleUtils {
 
     public static void saveLoadedSplits(Bundle outState) {
         outState.putStringArrayList(
-                LOADED_SPLITS_KEY, new ArrayList(sInflationClassLoaders.keySet()));
+                LOADED_SPLITS_KEY, new ArrayList<>(sInflationClassLoaders.keySet()));
     }
 
-    public static void restoreLoadedSplits(@Nullable Bundle savedInstanceState) {
-        if (savedInstanceState == null) {
-            return;
-        }
+    public static void restoreLoadedSplits(Bundle savedInstanceState) {
         sSplitsToRestore = savedInstanceState.getStringArrayList(LOADED_SPLITS_KEY);
-        // TODO(crbug.com/430099860): Delete after M141.
-        if (sSplitsToRestore != null && sSplitsToRestore.contains("google3")) {
-            sSplitsToRestore.add("on_demand");
-            sSplitsToRestore.remove("google3");
-        }
+        Log.i(TAG, "Splits: %s", sSplitsToRestore);
     }
 
     private static class SplitCompatClassLoader extends ClassLoader {
@@ -363,7 +354,6 @@ public class BundleUtils {
             // The chrome split classloader if the chrome split exists, otherwise
             // the base module class loader.
             super(ContextUtils.getApplicationContext().getClassLoader());
-            Log.i(TAG, "Splits: %s", sSplitsToRestore);
         }
 
         private @Nullable Class<?> checkSplitsClassLoaders(String className)
@@ -438,4 +428,6 @@ public class BundleUtils {
             throw JavaUtils.throwUnchecked(e);
         }
     }
+
 }
+

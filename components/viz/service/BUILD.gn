@@ -5,6 +5,7 @@
 import("//build/config/ozone.gni")
 import("//build/config/ui.gni")
 import("//components/viz/viz.gni")
+import("//components/vrp_flags/features.gni")
 import("//gpu/vulkan/features.gni")
 import("//media/gpu/args.gni")
 import("//skia/features.gni")
@@ -17,10 +18,7 @@ config("viz_service_implementation") {
 source_set("viz_service_export") {
   sources = [ "viz_service_export.h" ]
 
-  configs += [
-    "//build/config/compiler:wexit_time_destructors",
-    "//build/config/compiler:wglobal_constructors",
-  ]
+  configs += [ "//build/config/compiler:wglobal_constructors" ]
 }
 
 static_library("viz_debugger") {
@@ -31,10 +29,7 @@ static_library("viz_debugger") {
     "debugger/viz_debugger.h",
   ]
 
-  configs += [
-    "//build/config/compiler:wexit_time_destructors",
-    "//build/config/compiler:wglobal_constructors",
-  ]
+  configs += [ "//build/config/compiler:wglobal_constructors" ]
 
   defines = [ "VIZ_SERVICE_IMPLEMENTATION" ]
 
@@ -43,6 +38,7 @@ static_library("viz_debugger") {
     "//base",
     "//components/viz/common:buildflags",
     "//components/viz/service/debugger/mojom",
+    "//components/vrp_flags:buildflags",
     "//mojo/public/cpp/bindings",
     "//skia",
     "//skia:skia_core_public_headers",
@@ -95,10 +91,16 @@ viz_component("service") {
     "display/draw_polygon.h",
     "display/external_use_client.cc",
     "display/external_use_client.h",
+    "display/frame_deadline_decider.cc",
+    "display/frame_deadline_decider.h",
     "display/frame_interval_decider.cc",
     "display/frame_interval_decider.h",
     "display/frame_interval_matchers.cc",
     "display/frame_interval_matchers.h",
+    "display/full_screen_video_util.cc",
+    "display/full_screen_video_util.h",
+    "display/hdr_video_passthrough.cc",
+    "display/hdr_video_passthrough.h",
     "display/null_renderer.cc",
     "display/null_renderer.h",
     "display/occlusion_culler.cc",
@@ -248,6 +250,8 @@ viz_component("service") {
     "input/render_input_router_support_child_frame.h",
     "layers/layer_context_impl.cc",
     "layers/layer_context_impl.h",
+    "layers/viz_layer_tree_host_impl.cc",
+    "layers/viz_layer_tree_host_impl.h",
     "performance_hint/boost_manager.cc",
     "performance_hint/boost_manager.h",
     "performance_hint/hint_session.cc",
@@ -282,10 +286,7 @@ viz_component("service") {
 
   defines = [ "VIZ_SERVICE_IMPLEMENTATION" ]
 
-  configs = [
-    "//build/config/compiler:wexit_time_destructors",
-    "//build/config/compiler:wglobal_constructors",
-  ]
+  configs = [ "//build/config/compiler:wglobal_constructors" ]
 
   deps = [
     "//build:chromecast_buildflags",
@@ -335,6 +336,7 @@ viz_component("service") {
     "//cc",
     "//cc/debug",
     "//components/viz/common",
+    "//components/vrp_flags:buildflags",
     "//gpu/command_buffer/service:gles2",
     "//gpu/ipc/service",
     "//gpu/vulkan:buildflags",
@@ -461,8 +463,6 @@ viz_component("service") {
 
   if (use_ozone) {
     sources += [
-      "display/overlay_processor_delegated.cc",
-      "display/overlay_processor_delegated.h",
       "display/overlay_processor_delegated_support.cc",
       "display/overlay_processor_delegated_support.h",
       "display/overlay_processor_ozone.cc",
@@ -546,7 +546,8 @@ viz_component("service") {
       ]
     }
 
-    # TODO(crbug.com/40193891): ideally, ozone_platform_x11 should not be used outside
+    # TODO(crbug.com/40193891): ideally, ozone_platform_x11 should not be used
+    # outside
     # ui/ozone.
     if (ozone_platform_x11) {
       sources += [
@@ -575,6 +576,12 @@ viz_component("service") {
         "display_embedder/skia_output_device_dawn.h",
       ]
     }
+    if (is_win) {
+      sources += [
+        "display_embedder/skia_output_device_dawn_d3d11_blt_mode.cc",
+        "display_embedder/skia_output_device_dawn_d3d11_blt_mode.h",
+      ]
+    }
     public_deps += [ "//third_party/dawn/include/dawn:headers" ]
 
     deps += [
@@ -582,6 +589,10 @@ viz_component("service") {
       "//third_party/dawn/src/dawn:proc",
       "//third_party/dawn/src/dawn/native",
     ]
+  }
+
+  if (enable_vrp_flags) {
+    deps += [ "//components/vrp_flags" ]
   }
 }
 
@@ -606,13 +617,15 @@ viz_source_set("unit_tests") {
     "display/display_unittest.cc",
     "display/display_utils_unittest.cc",
     "display/draw_polygon_unittest.cc",
+    "display/frame_deadline_decider_unittest.cc",
     "display/frame_interval_decider_unittest.cc",
     "display/frame_interval_matchers_unittest.cc",
+    "display/full_screen_video_util_unittest.cc",
+    "display/hdr_video_passthrough_unittest.cc",
     "display/occlusion_culler_unittest.cc",
     "display/overdraw_tracker_unittest.cc",
     "display/overlay_candidate_factory_unittest.cc",
     "display/readback_pixeltest.cc",
-    "display/renderer_pixeltest.cc",
     "display/resolved_frame_data_unittest.cc",
     "display/software_renderer_unittest.cc",
     "display/surface_aggregator_pixeltest.cc",
@@ -629,7 +642,6 @@ viz_source_set("unit_tests") {
     "frame_sinks/begin_frame_tracker_unittest.cc",
     "frame_sinks/compositor_frame_sink_support_unittest.cc",
     "frame_sinks/frame_sink_bundle_impl_unittest.cc",
-    "frame_sinks/frame_sink_manager_priority_unittest.cc",
     "frame_sinks/frame_sink_manager_unittest.cc",
     "frame_sinks/frame_sink_throttler_unittest.cc",
     "frame_sinks/surface_references_unittest.cc",
@@ -652,13 +664,35 @@ viz_source_set("unit_tests") {
     "layers/layer_context_impl_tiling_unittest.cc",
     "layers/layer_context_impl_unittest.cc",
     "layers/layer_context_impl_view_transition_unittest.cc",
+    "layers/viz_layer_context_unittest.cc",
+    "layers/viz_layer_context_unittest.h",
+    "layers/viz_layer_tree_host_impl_unittest.cc",
     "main/viz_compositor_thread_runner_impl_unittest.cc",
     "main/viz_main_impl_unittest.cc",
     "performance_hint/boost_manager_unittest.cc",
     "surfaces/referenced_surface_tracker_unittest.cc",
+    "surfaces/surface_dependency_deadline_unittest.cc",
+    "surfaces/surface_saved_frame_unittest.cc",
     "surfaces/surface_unittest.cc",
     "transitions/transferable_resource_tracker_unittest.cc",
   ]
+
+  if (!is_ios) {
+    # ExternalBeginFrameSourceMojo is only built on non-iOS; iOS uses
+    # ExternalBeginFrameSourceMojoIOS instead.
+    sources += [ "frame_sinks/external_begin_frame_source_mojo_unittest.cc" ]
+  }
+
+  if (!is_android) {
+    sources += [
+      "display/renderer_pixeltest.cc",
+      "display/renderer_pixeltest_delegated_ink.cc",
+      "display/renderer_pixeltest_intersecting_quad.cc",
+      "display/renderer_pixeltest_utils.cc",
+      "display/renderer_pixeltest_utils.h",
+      "display/renderer_pixeltest_video.cc",
+    ]
+  }
 
   if (!use_aura && !is_mac && !is_win) {
     sources -= [ "display_embedder/buffer_queue_unittest.cc" ]
@@ -670,6 +704,7 @@ viz_source_set("unit_tests") {
     "//base",
     "//base/test:test_support",
     "//cc:test_support",
+    "//cc/mojo_embedder",
     "//cc/paint",
     "//components/input",
     "//components/viz/client",
@@ -678,6 +713,7 @@ viz_source_set("unit_tests") {
     "//components/viz/service/main",
     "//components/viz/test:test_suite",
     "//components/viz/test:test_support",
+    "//components/vrp_flags:buildflags",
     "//gpu/command_buffer/client",
     "//gpu/command_buffer/client:raster_interface",
     "//gpu/ipc:gl_in_process_context",
@@ -715,6 +751,7 @@ viz_source_set("unit_tests") {
     sources += [
       "display/overlay_ca_unittest.cc",
       "display_embedder/software_output_device_mac_unittest.mm",
+      "frame_sinks/external_begin_frame_source_mac_unittest.cc",
     ]
     frameworks = [ "IOSurface.framework" ]
   }
@@ -723,6 +760,7 @@ viz_source_set("unit_tests") {
     sources += [
       "display/overlay_dc_unittest.cc",
       "display_embedder/output_device_backing_unittest.cc",
+      "display_embedder/skia_output_device_dcomp_unittest.cc",
       "display_embedder/software_output_device_win_swapchain_unittest.cc",
       "display_embedder/software_output_device_win_unittest.cc",
       "display_embedder/test_support/dcomp_mocks.cc",
@@ -753,12 +791,9 @@ viz_source_set("unit_tests") {
     deps += [ "//ui/events:motionevent_jni_headers" ]
   }
 
-  if (enable_vulkan) {
-    deps += [
-      "//gpu/vulkan:test_support",
-      "//gpu/vulkan/init",
-    ]
-  }
+  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
+  # enable the diagnostic by removing this line.
+  configs = [ "//build/config/compiler:no_exit_time_destructors" ]
 }
 
 viz_source_set("perf_tests") {
@@ -779,8 +814,10 @@ viz_source_set("perf_tests") {
     "//cc",
     "//cc:test_support",
     "//cc/base",
+    "//cc/mojo_embedder",
     "//components/viz/client",
     "//components/viz/test:test_support",
+    "//components/vrp_flags:buildflags",
     "//testing/gtest",
     "//testing/perf",
     "//third_party/zlib/google:zip",
@@ -796,6 +833,7 @@ fuzzer_test("hit_test_manager_fuzzer") {
     ":service",
     "//base/test:test_support",
     "//components/viz/test:test_support",
+    "//components/vrp_flags:buildflags",
     "//ui/gfx:test_support",
   ]
 }
@@ -805,6 +843,7 @@ if (is_android) {
     deps = [
       "//base:base_java",
       "//build/android:build_java",
+      "//components/vrp_flags:buildflags",
       "//third_party/androidx:androidx_annotation_annotation_java",
       "//third_party/jni_zero:jni_zero_java",
       "//ui/android:ui_no_recycler_view_java",
@@ -827,7 +866,66 @@ if (is_android) {
   }
 }
 
+import("//mojo/public/tools/fuzzers/mojolpm.gni")
+
+mojolpm_fuzzer_test("layer_context_impl_mojolpm_fuzzer") {
+  sources = [
+    "layers/layer_context_impl_base_unittest.cc",
+    "layers/layer_context_impl_base_unittest.h",
+    "layers/layer_context_impl_mojolpm_fuzzer.cc",
+  ]
+
+  proto_source = "layers/layer_context_impl_mojolpm_fuzzer.proto"
+
+  seed_corpus_sources = [
+    "layers/layer_context_impl_mojolpm_fuzzer_seed_corpus/simple.textproto",
+  ]
+  testcase_proto_kind = "viz.fuzzing.layer_context.proto.Testcase"
+
+  deps = [
+    ":service",
+    "//base",
+    "//base/test:test_support",
+    "//components/viz/test:test_support",
+    "//mojo/core/embedder",
+    "//mojo/public/tools/fuzzers:mojolpm",
+    "//services/viz/public/mojom:mojom_mojolpm",
+    "//testing/gtest",
+  ]
+
+  proto_deps = [ "//services/viz/public/mojom:mojom_mojolpm" ]
+}
+
+mojolpm_fuzzer_test("compositor_frame_sink_mojolpm_fuzzer") {
+  sources = [ "frame_sinks/compositor_frame_sink_mojolpm_fuzzer.cc" ]
+
+  proto_source = "frame_sinks/compositor_frame_sink_mojolpm_fuzzer.proto"
+
+  seed_corpus_sources = [ "frame_sinks/compositor_frame_sink_mojolpm_fuzzer_seed_corpus/simple.textproto" ]
+  testcase_proto_kind = "viz.fuzzing.compositor_frame_sink.proto.Testcase"
+
+  deps = [
+    ":service",
+    "//base",
+    "//base/test:test_support",
+    "//components/viz/test:test_support",
+    "//mojo/core/embedder",
+    "//mojo/public/tools/fuzzers:mojolpm",
+    "//services/viz/public/mojom:mojom_mojolpm",
+    "//testing/gtest",
+  ]
+
+  proto_deps = [ "//services/viz/public/mojom:mojom_mojolpm" ]
+}
+
 group("viz_service_fuzzers") {
   testonly = true
   deps = [ ":hit_test_manager_fuzzer" ]
+
+  if (enable_mojom_fuzzer) {
+    deps += [
+      ":compositor_frame_sink_mojolpm_fuzzer",
+      ":layer_context_impl_mojolpm_fuzzer",
+    ]
+  }
 }

@@ -153,7 +153,6 @@ bool DNRManifestHandler::Parse(Extension* extension, std::u16string* error) {
   }
 
   extension->SetManifestData(
-      dnr_api::ManifestKeys::kDeclarativeNetRequest,
       std::make_unique<DNRManifestData>(std::move(rulesets_info)));
   return true;
 }
@@ -161,11 +160,8 @@ bool DNRManifestHandler::Parse(Extension* extension, std::u16string* error) {
 bool DNRManifestHandler::Validate(const Extension& extension,
                                   std::string* error,
                                   std::vector<InstallWarning>* warnings) const {
-  DNRManifestData* data = static_cast<DNRManifestData*>(
-      extension.GetManifestData(dnr_api::ManifestKeys::kDeclarativeNetRequest));
-  DCHECK(data);
-
-  for (const DNRManifestData::RulesetInfo& info : data->rulesets) {
+  for (const DNRManifestData::RulesetInfo& info :
+       DNRManifestData::GetRulesets(extension)) {
     // Check file path validity. We don't use Extension::GetResource since it
     // returns a failure if the relative path contains Windows path separators
     // and we have already normalized the path separators.

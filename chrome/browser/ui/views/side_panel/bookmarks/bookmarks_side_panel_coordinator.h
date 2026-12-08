@@ -8,9 +8,15 @@
 #include <memory>
 
 #include "base/memory/raw_ptr.h"
+#include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
 
+class BrowserWindowInterface;
 class SidePanelEntryScope;
 class SidePanelRegistry;
+
+namespace ui {
+class UnownedUserDataHost;
+}  // namespace ui
 
 namespace views {
 class View;
@@ -20,14 +26,20 @@ class View;
 // bookmarks SidePanelEntry.
 class BookmarksSidePanelCoordinator {
  public:
-  BookmarksSidePanelCoordinator();
-  ~BookmarksSidePanelCoordinator() = default;
+  BookmarksSidePanelCoordinator(ui::UnownedUserDataHost& unowned_user_data_host,
+                                SidePanelRegistry& global_registry);
+  ~BookmarksSidePanelCoordinator();
 
-  void CreateAndRegisterEntry(SidePanelRegistry* global_registry);
+  static BookmarksSidePanelCoordinator* From(BrowserWindowInterface* browser);
+
+  DECLARE_USER_DATA(BookmarksSidePanelCoordinator);
 
  private:
   std::unique_ptr<views::View> CreateBookmarksWebView(
       SidePanelEntryScope& scope);
+
+  ui::ScopedUnownedUserData<BookmarksSidePanelCoordinator>
+      scoped_unowned_user_data_;
 };
 
 #endif  // CHROME_BROWSER_UI_VIEWS_SIDE_PANEL_BOOKMARKS_BOOKMARKS_SIDE_PANEL_COORDINATOR_H_

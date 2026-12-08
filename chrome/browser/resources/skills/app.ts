@@ -25,19 +25,19 @@ import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {getCss} from './app.css.js';
 import {getHtml} from './app.html.js';
 import type {DiscoverSkillsPageElement} from './discover_skills_page.js';
+import {ErrorType} from './error_page.js';
 import type {SkillsSidebarElement} from './sidebar.js';
 import {Page} from './sidebar.js';
 import {SkillsManagementAction, SkillsManagementPage} from './skill_metrics.mojom-webui.js';
-import {SkillsPageBrowserProxy} from './skills_page_browser_proxy.js';
+import {browserProxyFactory} from './skills.mojom-webui.js';
+import type {BrowserProxy} from './skills.mojom-webui.js';
 import type {UserSkillsPageElement} from './user_skills_page.js';
 
 export interface SkillsAppElement {
   $: {
-    menu: SkillsSidebarElement,
     toolbar: CrToolbarElement,
-    userSkillsPage: UserSkillsPageElement,
-    discoverSkillsPage: DiscoverSkillsPageElement,
     drawer: CrDrawerElement,
+    drawerMenu: SkillsSidebarElement,
   };
 }
 
@@ -59,21 +59,28 @@ export class SkillsAppElement extends CrLitElement {
       selectedPage_: {type: String},
       narrow_: {type: Boolean},
       isDrawerOpen_: {type: Boolean},
-      shouldShowErrorPage_: {type: Boolean},
+      isSkillsEnabled_: {type: Boolean},
     };
   }
 
   protected accessor selectedPage_: Page = Page.USER_SKILLS;
   protected accessor narrow_: boolean = false;
-  protected accessor isDrawerOpen_: boolean = false;
-  protected accessor shouldShowErrorPage_: boolean =
-      !loadTimeData.getBoolean('isGlicEnabled');
+  private accessor isDrawerOpen_: boolean = false;
+  private accessor isSkillsEnabled_: boolean =
+      loadTimeData.getBoolean('isSkillsEnabled');
+
   private eventTracker_: EventTracker = new EventTracker();
-  private proxy_: SkillsPageBrowserProxy = SkillsPageBrowserProxy.getInstance();
+  private proxy_: BrowserProxy = browserProxyFactory.getInstance();
+  private listenerIds_: number[] = [];
 
   override connectedCallback() {
     super.connectedCallback();
     ColorChangeUpdater.forDocument().start();
+    this.listenerIds_.push(
+        this.proxy_.callbackRouter.setSkillsEnabled.addListener(
+            (enabled: boolean) => {
+              this.isSkillsEnabled_ = enabled;
+            }));
     const router = CrRouter.getInstance();
     // Dwell time prevents polluting the browser history with rapid changes.
     // 0 to make sure every click is able to be navigated back to.
@@ -97,6 +104,8 @@ export class SkillsAppElement extends CrLitElement {
   override disconnectedCallback() {
     super.disconnectedCallback();
     this.eventTracker_.removeAll();
+    this.listenerIds_.forEach(
+        id => this.proxy_.callbackRouter.removeListener(id));
   }
 
   override updated(changedProperties: PropertyValues) {
@@ -106,6 +115,20 @@ export class SkillsAppElement extends CrLitElement {
         this.selectedPage_ === Page.DISCOVER_SKILLS) {
       this.proxy_.handler.request1PSkills();
     }
+  }
+
+  protected getErrorType_(): ErrorType|null {
+    if (loadTimeData.valueExists('isSkillsSupported') &&
+        !loadTimeData.getBoolean('isSkillsSupported')) {
+      return ErrorType.SKILLS_UNSUPPORTED;
+    }
+    if (!loadTimeData.getBoolean('isGlicEnabled')) {
+      return ErrorType.GLIC_NOT_ENABLED;
+    }
+    if (!this.isSkillsEnabled_) {
+      return ErrorType.SKILLS_DISABLED;
+    }
+    return null;
   }
 
   // Called when the page is narrow & the menu button appears.
@@ -118,8 +141,13 @@ export class SkillsAppElement extends CrLitElement {
   // Called whenever the text in the search input field changes.
   protected onSearchChanged_(e: CustomEvent<string>) {
     const searchTerm = e.detail;
-    this.$.userSkillsPage.onSearchChanged(searchTerm);
-    this.$.discoverSkillsPage.onSearchChanged(searchTerm);
+    if (this.getErrorType_() === null) {
+      this.shadowRoot.querySelector<UserSkillsPageElement>(
+                         '#userSkillsPage')!.onSearchChanged(searchTerm);
+      this.shadowRoot
+          .querySelector<DiscoverSkillsPageElement>(
+              '#discoverSkillsPage')!.onSearchChanged(searchTerm);
+    }
   }
 
   // Called whenever the browser window drops below the defined
@@ -141,21 +169,21 @@ export class SkillsAppElement extends CrLitElement {
   }
 
   protected shouldShowToolbarMenu_() {
-    return this.narrow_ && !this.shouldShowErrorPage_;
+    return this.narrow_ && this.getErrorType_() === null;
   }
 
   private onPathChanged_(newPath: string) {
-    if (this.shouldShowErrorPage_) {
+    if (this.getErrorType_() !== null) {
       return;
     }
+    const menu = this.shadowRoot.querySelector<SkillsSidebarElement>('#menu')!;
     const path = newPath.substring(1);
-    let menuItem = this.$.menu.menuItems.find(item => item.page === path);
+    let menuItem = menu.menuItems.find(item => item.page === path);
     // If the menu item isn't found, replace the undefined path with the
     // first menu item.
     if (!menuItem) {
-      window.history.replaceState(
-          undefined, '', '/' + this.$.menu.menuItems[0]!.page);
-      menuItem = this.$.menu.menuItems[0];
+      window.history.replaceState(undefined, '', '/' + menu.menuItems[0]!.page);
+      menuItem = menu.menuItems[0];
     }
     this.selectedPage_ = menuItem!.page;
 

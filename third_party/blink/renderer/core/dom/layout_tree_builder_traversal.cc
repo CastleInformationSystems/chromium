@@ -26,17 +26,19 @@
 
 #include "third_party/blink/renderer/core/dom/layout_tree_builder_traversal.h"
 
-#include "base/containers/adapters.h"
+#include <algorithm>
+#include <ranges>
+
 #include "third_party/blink/renderer/core/css/style_engine.h"
 #include "third_party/blink/renderer/core/dom/column_pseudo_element.h"
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/dom/flat_tree_traversal.h"
 #include "third_party/blink/renderer/core/dom/indexed_pseudo_element.h"
+#include "third_party/blink/renderer/core/dom/node-inl.h"
 #include "third_party/blink/renderer/core/dom/pseudo_element.h"
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/layout/layout_object.h"
 #include "third_party/blink/renderer/core/layout/layout_view.h"
-#include "third_party/blink/renderer/core/overscroll/overscroll_area_tracker.h"
 #include "third_party/blink/renderer/core/style/computed_style_constants.h"
 #include "third_party/blink/renderer/core/view_transition/view_transition_pseudo_element_base.h"
 
@@ -45,26 +47,6 @@ namespace blink {
 inline static bool HasDisplayContentsStyle(const Node& node) {
   auto* element = DynamicTo<Element>(node);
   return element && element->HasDisplayContentsStyle();
-}
-
-static bool IsLayoutObjectReparented(const LayoutObject* layout_object) {
-  return layout_object->IsInTopOrViewTransitionLayer() ||
-         layout_object->Style()->IsInternalOverscrollPositionAuto();
-}
-
-static Node* PreviousLayoutSiblingOfElement(Element& element) {
-  Node* originating_prev = LayoutTreeBuilderTraversal::PreviousSibling(element);
-  Element* originating_prev_element = DynamicTo<Element>(originating_prev);
-  if (originating_prev_element &&
-      originating_prev_element->GetComputedStyle() &&
-      originating_prev_element->GetComputedStyle()
-          ->HasScrollMarkerGroupAfter()) {
-    if (Element* pseudo = originating_prev_element->GetPseudoElement(
-            kPseudoIdScrollMarkerGroupAfter)) {
-      return pseudo;
-    }
-  }
-  return originating_prev;
 }
 
 ContainerNode* LayoutTreeBuilderTraversal::Parent(const Node& node) {
@@ -112,10 +94,13 @@ LayoutObject* LayoutTreeBuilderTraversal::ParentLayoutObject(const Node& node) {
     return scope->GetLayoutObject();
   }
   const Node* search_start_node = &node;
-  // Parent of ::scroll-marker-group and ::scroll-button() should be layout
-  // parent of its originating element.
+  // Parent of ::scroll-marker-group, ::scroll-button(), ::interest-button, and
+  // ::-internal-overscroll-area-parent should be layout parent of its
+  // originating element.
   if (node.IsScrollMarkerGroupPseudoElement() ||
-      node.IsScrollButtonPseudoElement()) {
+      node.IsScrollButtonPseudoElement() ||
+      node.IsInterestButtonPseudoElement() ||
+      node.GetPseudoId() == kPseudoIdOverscrollAreaParent) {
     search_start_node = node.parentNode();
   }
   ContainerNode* parent =
@@ -125,127 +110,72 @@ LayoutObject* LayoutTreeBuilderTraversal::ParentLayoutObject(const Node& node) {
 
 Node* LayoutTreeBuilderTraversal::NextSibling(const Node& node) {
   PseudoId pseudo_id = node.GetPseudoId();
-  AtomicString pseudo_argument;
   Element* parent_element;
   if (pseudo_id != kPseudoIdNone) {
-    const PseudoElement& pseudo_element = To<PseudoElement>(node);
-    pseudo_argument = pseudo_element.GetPseudoArgument();
     parent_element = DynamicTo<Element>(*node.parentNode());
     DCHECK(parent_element);
-  }
-  switch (pseudo_id) {
-    case kPseudoIdScrollMarkerGroupBefore:
-      if (Node* next = parent_element->GetPseudoElement(kPseudoIdMarker)) {
-        return next;
-      }
-      [[fallthrough]];
-    case kPseudoIdMarker:
-      if (const ColumnPseudoElementsVector* columns =
-              parent_element->GetColumnPseudoElements();
-          columns && !columns->empty()) {
-        return columns->front();
-      }
-      [[fallthrough]];
-    case kPseudoIdColumn:
-      if (auto* column = DynamicTo<ColumnPseudoElement>(node)) {
-        const ColumnPseudoElementsVector* columns =
-            parent_element->GetColumnPseudoElements();
-        if (column->Index() + 1u < columns->size()) {
-          return columns->at(column->Index() + 1u);
-        }
-      }
-      if (Node* next =
-              parent_element->GetPseudoElement(kPseudoIdScrollMarker)) {
-        return next;
-      }
-      [[fallthrough]];
-    case kPseudoIdScrollMarker:
-      if (Node* next = parent_element->GetPseudoElement(
-              kPseudoIdScrollButtonBlockStart)) {
-        return next;
-      }
-      [[fallthrough]];
-    case kPseudoIdScrollButtonBlockStart:
-      if (Node* next = parent_element->GetPseudoElement(
-              kPseudoIdScrollButtonInlineStart)) {
-        return next;
-      }
-      [[fallthrough]];
-    case kPseudoIdScrollButtonInlineStart:
-      if (Node* next = parent_element->GetPseudoElement(
-              kPseudoIdScrollButtonInlineEnd)) {
-        return next;
-      }
-      [[fallthrough]];
-    case kPseudoIdScrollButtonInlineEnd:
-      if (Node* next =
-              parent_element->GetPseudoElement(kPseudoIdScrollButtonBlockEnd)) {
-        return next;
-      }
-      [[fallthrough]];
-    case kPseudoIdScrollButtonBlockEnd:
-      if (Node* next =
-              parent_element->GetPseudoElement(kPseudoIdOverscrollAreaParent)) {
-        return next;
-      }
-      [[fallthrough]];
-    case kPseudoIdOverscrollAreaParent:
-      if (Node* next = parent_element->GetPseudoElement(kPseudoIdCheckMark)) {
-        return next;
-      }
-      [[fallthrough]];
-    case kPseudoIdCheckMark:
-      if (Node* next = parent_element->GetPseudoElement(kPseudoIdBefore))
-        return next;
-      [[fallthrough]];
-    case kPseudoIdBefore:
-      if (Node* next = FlatTreeTraversal::FirstChild(*parent_element))
-        return next;
-      [[fallthrough]];
-    case kPseudoIdNone:
-      if (pseudo_id == kPseudoIdNone) {  // Not falling through
-        if (Node* next = FlatTreeTraversal::NextSibling(node))
-          return next;
-        parent_element = DynamicTo<Element>(FlatTreeTraversal::Parent(node));
-        if (!parent_element)
-          return nullptr;
-      }
-      if (Node* next = parent_element->GetPseudoElement(kPseudoIdAfter))
-        return next;
-      if (Node* next =
-              parent_element->GetPseudoElement(kPseudoIdViewTransition)) {
-        // If parent is a non-root view transition scope, place this child
-        // before the ::view-transition pseudo-element.
-        // If parent is the document element, its ::view-transition is placed
-        // under the LayoutViewTransitionRoot instead.
-        if (!parent_element->IsDocumentElement()) {
-          return next;
-        }
-      }
-      [[fallthrough]];
-    case kPseudoIdAfter:
-      if (Node* next = parent_element->GetPseudoElement(kPseudoIdPickerIcon)) {
-        return next;
-      }
-      [[fallthrough]];
-    case kPseudoIdPickerIcon:
-      if (Node* next =
-              parent_element->GetPseudoElement(kPseudoIdInterestHint)) {
-        return next;
-      }
-      [[fallthrough]];
-    case kPseudoIdInterestHint:
-      if (Node* next = parent_element->GetPseudoElement(
-              kPseudoIdScrollMarkerGroupAfter)) {
-        return next;
-      }
-      [[fallthrough]];
-
-    // All of these pseudo-elements have no next sibling.
-    case kPseudoIdScrollMarkerGroupAfter:
-    case kPseudoIdViewTransition:
+  } else {
+    if (Node* next = FlatTreeTraversal::NextSibling(node)) {
+      return next;
+    }
+    parent_element = DynamicTo<Element>(FlatTreeTraversal::Parent(node));
+    if (!parent_element) {
       return nullptr;
+    }
+  }
 
+  if (!parent_element->HasPseudoElements()) {
+    return nullptr;
+  }
+
+  if (pseudo_id == kPseudoIdColumn) {
+    // kPseudoIdColumn is an array of indexed pseudo-elements.  If this node
+    // is one of them (and not the last), find the next one in the array.
+    auto* column = To<ColumnPseudoElement>(&node);
+    const ColumnPseudoElementsVector* columns =
+        parent_element->GetColumnPseudoElements();
+    if (column->Index() + 1u < columns->size()) {
+      return columns->at(column->Index() + 1u);
+    }
+  }
+  auto pseudo_iter =
+      std::ranges::find(Node::kElementChildPseudoOrder, pseudo_id);
+  if (pseudo_iter != Node::kElementChildPseudoOrder.end()) {
+    while (++pseudo_iter != Node::kElementChildPseudoOrder.end()) {
+      switch (*pseudo_iter) {
+        case kPseudoIdColumn:
+          // kPseudoIdColumn is an array of indexed pseudo-elements.  If this
+          // node is before it and the array is present, return its first
+          // item.
+          if (const ColumnPseudoElementsVector* columns =
+                  parent_element->GetColumnPseudoElements();
+              columns && !columns->empty()) {
+            return columns->front();
+          }
+          break;
+        case kPseudoIdNone:
+          if (Node* next = FlatTreeTraversal::FirstChild(*parent_element)) {
+            return next;
+          }
+          break;
+        case kPseudoIdViewTransition:
+          // If parent is the document element, its ::view-transition is placed
+          // under the LayoutViewTransitionRoot instead of the normal location.
+          if (parent_element->IsDocumentElement()) {
+            break;
+          }
+          [[fallthrough]];
+        default:
+          if (Node* next = parent_element->GetPseudoElement(*pseudo_iter)) {
+            return next;
+          }
+          break;
+      }
+    }
+    return nullptr;
+  }
+
+  switch (pseudo_id) {
     case kPseudoIdViewTransitionGroup: {
       auto* parent_pseudo =
           DynamicTo<ViewTransitionPseudoElementBase>(parent_element);
@@ -303,185 +233,123 @@ Node* LayoutTreeBuilderTraversal::NextSibling(const Node& node) {
 
 Node* LayoutTreeBuilderTraversal::PreviousSibling(const Node& node) {
   PseudoId pseudo_id = node.GetPseudoId();
-  AtomicString pseudo_argument;
   Element* parent_element;
   if (pseudo_id != kPseudoIdNone) {
-    const PseudoElement& pseudo_element = To<PseudoElement>(node);
-    pseudo_argument = pseudo_element.GetPseudoArgument();
     parent_element = DynamicTo<Element>(*node.parentNode());
     DCHECK(parent_element);
-  }
-  switch (pseudo_id) {
-    case kPseudoIdScrollMarkerGroupAfter:
-      if (Node* previous =
-              parent_element->GetPseudoElement(kPseudoIdInterestHint)) {
-        return previous;
-      }
-      [[fallthrough]];
-    case kPseudoIdInterestHint:
-      if (Node* previous =
-              parent_element->GetPseudoElement(kPseudoIdPickerIcon)) {
-        return previous;
-      }
-      [[fallthrough]];
-    case kPseudoIdPickerIcon:
-      if (Node* previous = parent_element->GetPseudoElement(kPseudoIdAfter)) {
-        return previous;
-      }
-      [[fallthrough]];
-    case kPseudoIdAfter:
-      if (Node* previous = FlatTreeTraversal::LastChild(*parent_element))
-        return previous;
-      [[fallthrough]];
-    case kPseudoIdNone:
-      if (pseudo_id == kPseudoIdNone) {  // Not falling through
-        if (Node* previous = FlatTreeTraversal::PreviousSibling(node))
-          return previous;
-        parent_element = DynamicTo<Element>(FlatTreeTraversal::Parent(node));
-        if (!parent_element)
-          return nullptr;
-      }
-      if (Node* previous = parent_element->GetPseudoElement(kPseudoIdBefore))
-        return previous;
-      [[fallthrough]];
-    case kPseudoIdBefore:
-      if (Node* previous =
-              parent_element->GetPseudoElement(kPseudoIdCheckMark)) {
-        return previous;
-      }
-      [[fallthrough]];
-    case kPseudoIdCheckMark:
-      if (Node* previous =
-              parent_element->GetPseudoElement(kPseudoIdOverscrollAreaParent)) {
-        return previous;
-      }
-      [[fallthrough]];
-    case kPseudoIdOverscrollAreaParent:
-      if (Node* previous =
-              parent_element->GetPseudoElement(kPseudoIdScrollButtonBlockEnd)) {
-        return previous;
-      }
-      [[fallthrough]];
-    case kPseudoIdScrollButtonBlockEnd:
-      if (Node* previous = parent_element->GetPseudoElement(
-              kPseudoIdScrollButtonInlineEnd)) {
-        return previous;
-      }
-      [[fallthrough]];
-    case kPseudoIdScrollButtonInlineEnd:
-      if (Node* previous = parent_element->GetPseudoElement(
-              kPseudoIdScrollButtonInlineStart)) {
-        return previous;
-      }
-      [[fallthrough]];
-    case kPseudoIdScrollButtonInlineStart:
-      if (Node* previous = parent_element->GetPseudoElement(
-              kPseudoIdScrollButtonBlockStart)) {
-        return previous;
-      }
-      [[fallthrough]];
-    case kPseudoIdScrollButtonBlockStart:
-      if (Node* previous =
-              parent_element->GetPseudoElement(kPseudoIdScrollMarker)) {
-        return previous;
-      }
-      [[fallthrough]];
-    case kPseudoIdScrollMarker:
-      if (const ColumnPseudoElementsVector* columns =
-              parent_element->GetColumnPseudoElements();
-          columns && !columns->empty()) {
-        return columns->back();
-      }
-      [[fallthrough]];
-    case kPseudoIdColumn:
-      if (auto* column = DynamicTo<ColumnPseudoElement>(node)) {
-        const ColumnPseudoElementsVector* columns =
-            parent_element->GetColumnPseudoElements();
-        if (column->Index() > 0) {
-          return columns->at(column->Index() - 1u);
-        }
-      }
-      if (Node* previous = parent_element->GetPseudoElement(kPseudoIdMarker)) {
-        return previous;
-      }
-      [[fallthrough]];
-    case kPseudoIdMarker:
-      if (Node* previous = parent_element->GetPseudoElement(
-              kPseudoIdScrollMarkerGroupBefore)) {
-        return previous;
-      }
-      [[fallthrough]];
-    case kPseudoIdScrollMarkerGroupBefore:
+  } else {
+    if (Node* previous = FlatTreeTraversal::PreviousSibling(node)) {
+      return previous;
+    }
+    parent_element = DynamicTo<Element>(FlatTreeTraversal::Parent(node));
+    if (!parent_element) {
       return nullptr;
-    default:
-      NOTREACHED();
+    }
   }
+
+  if (!parent_element->HasPseudoElements()) {
+    return nullptr;
+  }
+
+  if (pseudo_id == kPseudoIdColumn) {
+    // kPseudoIdColumn is an array of indexed pseudo-elements.  If this node
+    // is one of them (and not the first), find the previous one in the array.
+    auto* column = To<ColumnPseudoElement>(&node);
+    if (column->Index() > 0) {
+      return parent_element->GetColumnPseudoElements()->at(column->Index() -
+                                                           1u);
+    }
+  }
+
+  auto pseudo_iter =
+      std::ranges::find(Node::kElementChildPseudoOrder, pseudo_id);
+  if (pseudo_iter != Node::kElementChildPseudoOrder.end()) {
+    while (pseudo_iter != Node::kElementChildPseudoOrder.begin()) {
+      --pseudo_iter;
+      switch (*pseudo_iter) {
+        case kPseudoIdColumn:
+          // kPseudoIdColumn is an array of indexed pseudo-elements.  If this
+          // node is after it and the array is present, return its last item.
+          if (const ColumnPseudoElementsVector* columns =
+                  parent_element->GetColumnPseudoElements();
+              columns && !columns->empty()) {
+            return columns->back();
+          }
+          break;
+        case kPseudoIdNone:
+          if (Node* previous = FlatTreeTraversal::LastChild(*parent_element)) {
+            return previous;
+          }
+          break;
+        case kPseudoIdViewTransition:
+          // We don't need code like NextSibling has because the
+          // view-transition pseudo-element never has a next sibling.
+          NOTREACHED();
+        default:
+          if (Node* previous = parent_element->GetPseudoElement(*pseudo_iter)) {
+            return previous;
+          }
+          break;
+      }
+    }
+    return nullptr;
+  }
+
+  NOTREACHED();
 }
 
 Node* LayoutTreeBuilderTraversal::LastChild(const Node& node) {
   const auto* current_element = DynamicTo<Element>(node);
-  if (!current_element)
+  if (!current_element || !current_element->HasPseudoElements()) {
     return FlatTreeTraversal::LastChild(node);
+  }
 
-  if (Node* last =
-          current_element->GetPseudoElement(kPseudoIdScrollMarkerGroupAfter)) {
-    return last;
-  }
-  if (Node* last = current_element->GetPseudoElement(kPseudoIdInterestHint)) {
-    return last;
-  }
-  if (Node* last = current_element->GetPseudoElement(kPseudoIdPickerIcon)) {
-    return last;
-  }
-  if (Node* last = current_element->GetPseudoElement(kPseudoIdAfter))
-    return last;
-  if (Node* last = FlatTreeTraversal::LastChild(*current_element))
-    return last;
-  if (Node* last = current_element->GetPseudoElement(kPseudoIdBefore))
-    return last;
-  if (Node* last = current_element->GetPseudoElement(kPseudoIdCheckMark)) {
-    return last;
-  }
-  if (const ColumnPseudoElementsVector* columns =
-          current_element->GetColumnPseudoElements();
-      columns && !columns->empty()) {
-    if (Node* last = columns->back()) {
-      return last;
+  for (PseudoId pseudo_id :
+       std::views::reverse(Node::kElementChildPseudoOrder)) {
+    switch (pseudo_id) {
+      case kPseudoIdColumn:
+        // kPseudoIdColumn is an array of indexed pseudo-elements.  Return its
+        // last item if the array is present.
+        if (const ColumnPseudoElementsVector* columns =
+                current_element->GetColumnPseudoElements();
+            columns && !columns->empty()) {
+          if (Node* last = columns->back()) {
+            return last;
+          }
+        }
+        break;
+      case kPseudoIdNone:
+        if (Node* last = FlatTreeTraversal::LastChild(*current_element)) {
+          return last;
+        }
+        break;
+      case kPseudoIdViewTransition:
+        // If parent is the document element, its ::view-transition is placed
+        // under the LayoutViewTransitionRoot instead of the normal location.
+        if (current_element->IsDocumentElement()) {
+          break;
+        }
+        [[fallthrough]];
+      default:
+        if (Node* last = current_element->GetPseudoElement(pseudo_id)) {
+          return last;
+        }
+        break;
     }
   }
-  if (Node* last =
-          current_element->GetPseudoElement(kPseudoIdScrollButtonBlockEnd)) {
-    return last;
-  }
-  if (Node* last =
-          current_element->GetPseudoElement(kPseudoIdScrollButtonInlineEnd)) {
-    return last;
-  }
-  if (Node* last =
-          current_element->GetPseudoElement(kPseudoIdScrollButtonInlineStart)) {
-    return last;
-  }
-  if (Node* last =
-          current_element->GetPseudoElement(kPseudoIdScrollButtonBlockStart)) {
-    return last;
-  }
-  if (Node* last = current_element->GetPseudoElement(kPseudoIdScrollMarker)) {
-    return last;
-  }
-  if (Node* last = current_element->GetPseudoElement(kPseudoIdMarker)) {
-    return last;
-  }
-  return current_element->GetPseudoElement(kPseudoIdScrollMarkerGroupBefore);
+  return nullptr;
 }
 
 Node* LayoutTreeBuilderTraversal::Previous(const Node& node,
                                            const Node* stay_within) {
-  if (node == stay_within)
+  if (node == stay_within) {
     return nullptr;
+  }
 
   if (Node* previous_node = PreviousSibling(node)) {
-    while (Node* previous_last_child = LastChild(*previous_node))
+    while (Node* previous_last_child = LastChild(*previous_node)) {
       previous_node = previous_last_child;
+    }
     return previous_node;
   }
   return Parent(node);
@@ -489,62 +357,43 @@ Node* LayoutTreeBuilderTraversal::Previous(const Node& node,
 
 Node* LayoutTreeBuilderTraversal::FirstChild(const Node& node) {
   const auto* current_element = DynamicTo<Element>(node);
-  if (!current_element)
+  if (!current_element || !current_element->HasPseudoElements()) {
     return FlatTreeTraversal::FirstChild(node);
+  }
 
-  if (Node* first =
-          current_element->GetPseudoElement(kPseudoIdScrollMarkerGroupBefore)) {
-    return first;
-  }
-  if (Node* first = current_element->GetPseudoElement(kPseudoIdMarker))
-    return first;
-  if (Node* first = current_element->GetPseudoElement(kPseudoIdScrollMarker)) {
-    return first;
-  }
-  if (Node* first =
-          current_element->GetPseudoElement(kPseudoIdScrollButtonBlockStart)) {
-    return first;
-  }
-  if (Node* first =
-          current_element->GetPseudoElement(kPseudoIdScrollButtonInlineStart)) {
-    return first;
-  }
-  if (Node* first =
-          current_element->GetPseudoElement(kPseudoIdScrollButtonInlineEnd)) {
-    return first;
-  }
-  if (Node* first =
-          current_element->GetPseudoElement(kPseudoIdScrollButtonBlockEnd)) {
-    return first;
-  }
-  if (Node* first =
-          current_element->GetPseudoElement(kPseudoIdOverscrollAreaParent)) {
-    return first;
-  }
-  if (const ColumnPseudoElementsVector* columns =
-          current_element->GetColumnPseudoElements();
-      columns && !columns->empty()) {
-    if (Node* first = columns->front()) {
-      return first;
+  for (PseudoId pseudo_id : Node::kElementChildPseudoOrder) {
+    switch (pseudo_id) {
+      case kPseudoIdColumn:
+        // kPseudoIdColumn is an array of indexed pseudo-elements.  Return its
+        // first item if the array is present.
+        if (const ColumnPseudoElementsVector* columns =
+                current_element->GetColumnPseudoElements();
+            columns && !columns->empty()) {
+          if (Node* first = columns->front()) {
+            return first;
+          }
+        }
+        break;
+      case kPseudoIdNone:
+        if (Node* first = FlatTreeTraversal::FirstChild(node)) {
+          return first;
+        }
+        break;
+      case kPseudoIdViewTransition:
+        // If parent is the document element, its ::view-transition is placed
+        // under the LayoutViewTransitionRoot instead of the normal location.
+        if (current_element->IsDocumentElement()) {
+          break;
+        }
+        [[fallthrough]];
+      default:
+        if (Node* first = current_element->GetPseudoElement(pseudo_id)) {
+          return first;
+        }
+        break;
     }
   }
-  if (Node* first = current_element->GetPseudoElement(kPseudoIdCheckMark)) {
-    return first;
-  }
-  if (Node* first = current_element->GetPseudoElement(kPseudoIdBefore))
-    return first;
-  if (Node* first = FlatTreeTraversal::FirstChild(node))
-    return first;
-  if (Node* first = current_element->GetPseudoElement(kPseudoIdAfter)) {
-    return first;
-  }
-  if (Node* first = current_element->GetPseudoElement(kPseudoIdPickerIcon)) {
-    return first;
-  }
-  if (Node* first = current_element->GetPseudoElement(kPseudoIdInterestHint)) {
-    return first;
-  }
-  return current_element->GetPseudoElement(kPseudoIdScrollMarkerGroupAfter);
+  return nullptr;
 }
 
 static Node* NextAncestorSibling(const Node& node, const Node* stay_within) {
@@ -553,10 +402,13 @@ static Node* NextAncestorSibling(const Node& node, const Node* stay_within) {
   for (Node* parent_node = LayoutTreeBuilderTraversal::Parent(node);
        parent_node;
        parent_node = LayoutTreeBuilderTraversal::Parent(*parent_node)) {
-    if (parent_node == stay_within)
+    if (parent_node == stay_within) {
       return nullptr;
-    if (Node* next_node = LayoutTreeBuilderTraversal::NextSibling(*parent_node))
+    }
+    if (Node* next_node =
+            LayoutTreeBuilderTraversal::NextSibling(*parent_node)) {
       return next_node;
+    }
   }
   return nullptr;
 }
@@ -564,25 +416,39 @@ static Node* NextAncestorSibling(const Node& node, const Node* stay_within) {
 Node* LayoutTreeBuilderTraversal::NextSkippingChildren(
     const Node& node,
     const Node* stay_within) {
-  if (node == stay_within)
+  if (node == stay_within) {
     return nullptr;
-  if (Node* next_node = NextSibling(node))
+  }
+  if (Node* next_node = NextSibling(node)) {
     return next_node;
+  }
   return NextAncestorSibling(node, stay_within);
 }
 
 Node* LayoutTreeBuilderTraversal::Next(const Node& node,
                                        const Node* stay_within) {
-  if (Node* child = FirstChild(node))
+  if (Node* child = FirstChild(node)) {
     return child;
+  }
   return NextSkippingChildren(node, stay_within);
 }
 
-// Checks if current or (next/prev) sibling is either ::scroll-marker-group
-// or element with scroll-marker-group property set,
-// or ::scroll-button(), or element with scroll-button.
-static inline bool AreBoxTreeOrderSiblings(const Node& current, Node* sibling) {
-  if (current.IsScrollMarkerGroupPseudoElement()) {
+// Fast path for NextLayoutSiblingInBoxTreeOrder: checks if `sibling` (which is
+// `LayoutTreeBuilderTraversal::NextSibling(current)`) can be directly used as
+// the next layout sibling in box-tree order.
+//
+// If `current` is a sibling-box pseudo-element, or if `current` generates any
+// trailing sibling-box pseudo-elements (like ::interest-button,
+// ::scroll-button, or ::scroll-marker-group), the next box in box-tree order is
+// determined by those pseudo-elements rather than the DOM next sibling. In that
+// case, we can return false early without inspecting `sibling`.
+//
+// Similarly, if `sibling` is or generates any sibling-box pseudo-elements,
+// it cannot simply be used directly as the next layout sibling.
+static inline bool CanUseDomNextSiblingInBoxTreeOrder(const Node& current,
+                                                      Node* sibling) {
+  if (current.IsScrollMarkerGroupPseudoElement() ||
+      current.IsInterestButtonPseudoElement()) {
     return false;
   }
   if (const auto* element = DynamicTo<Element>(current)) {
@@ -590,13 +456,23 @@ static inline bool AreBoxTreeOrderSiblings(const Node& current, Node* sibling) {
     if (style && !style->ScrollMarkerGroupNone()) {
       return false;
     }
+    if (element->HasScrollButtonOrMarkerGroupPseudos()) {
+      return false;
+    }
+    if (element->HasInterestButtonPseudo()) {
+      return false;
+    }
   }
   if (Element* sibling_element = DynamicTo<Element>(sibling)) {
-    if (sibling_element->IsScrollMarkerGroupPseudoElement()) {
+    if (sibling_element->IsScrollMarkerGroupPseudoElement() ||
+        sibling_element->IsInterestButtonPseudoElement()) {
       return false;
     }
     const ComputedStyle* sibling_style = sibling_element->GetComputedStyle();
     if (sibling_style && !sibling_style->ScrollMarkerGroupNone()) {
+      return false;
+    }
+    if (sibling_element->HasInterestButtonPseudo()) {
       return false;
     }
   }
@@ -628,7 +504,7 @@ static inline bool AreBoxTreeOrderSiblings(const Node& current, Node* sibling) {
 // layout object is either previous or next sibling of its originating element,
 // but still a node child of it, as a pseudo-element.
 // Layout tree:
-//        (PS) (SMGB) (OE) (SMGA) (NS)
+//        (PS) (SMGB) (OE) (SB) (SMGA) (NS)
 //                  (B)  (A)
 // OE - originating element
 // PS - previous sibling of OE
@@ -644,7 +520,7 @@ static inline bool AreBoxTreeOrderSiblings(const Node& current, Node* sibling) {
 // Node tree is input (`node`), return output based on layout tree.
 static Node* NextLayoutSiblingInBoxTreeOrder(const Node& node) {
   Node* next = LayoutTreeBuilderTraversal::NextSibling(node);
-  if (AreBoxTreeOrderSiblings(node, next)) {
+  if (CanUseDomNextSiblingInBoxTreeOrder(node, next)) {
     return next;
   }
   // From PS to OE with SMGB, return SMGB.
@@ -656,185 +532,102 @@ static Node* NextLayoutSiblingInBoxTreeOrder(const Node& node) {
       return pseudo;
     }
   }
-  // From some pseudo to any SMG, just skip SMG.
-  if (next_element && next_element->IsScrollMarkerGroupPseudoElement()) {
-    return LayoutTreeBuilderTraversal::NextSibling(*next_element);
+  // From some pseudo to any pseudo that is a layout sibling outside, just skip
+  // it.
+  while (auto* next_pseudo = DynamicTo<PseudoElement>(next_element)) {
+    if (!next_pseudo->IsLayoutSiblingOfOriginatingElement()) {
+      break;
+    }
+    next = LayoutTreeBuilderTraversal::NextSibling(*next_pseudo);
+    next_element = DynamicTo<Element>(next);
   }
-  // From OE with SMGA to NS, return SMGA.
-  const Element* element = DynamicTo<Element>(node);
+  // Unified traversal logic using sibling sequence order:
+  const Element* element = DynamicTo<Element>(&node);
   if (!element) {
     return next;
   }
-  if (element->GetComputedStyle() &&
-      element->GetComputedStyle()->HasScrollMarkerGroupAfter()) {
-    if (Element* pseudo = To<Element>(node).GetPseudoElement(
-            kPseudoIdScrollMarkerGroupAfter)) {
+
+  const Element* originating =
+      element->IsPseudoElement() ? element->parentElement() : element;
+  if (!originating) {
+    return next;
+  }
+
+  static constexpr std::array kBoxTreeOrder{
+      kPseudoIdScrollMarkerGroupBefore, kPseudoIdNone,
+      kPseudoIdInterestButton,          kPseudoIdScrollButtonBlockStart,
+      kPseudoIdScrollButtonInlineStart, kPseudoIdScrollButtonInlineEnd,
+      kPseudoIdScrollButtonBlockEnd,    kPseudoIdScrollMarkerGroupAfter,
+  };
+
+  PseudoId current_id =
+      element->IsPseudoElement() ? element->GetPseudoId() : kPseudoIdNone;
+
+  auto it = std::find(kBoxTreeOrder.begin(), kBoxTreeOrder.end(), current_id);
+  if (it == kBoxTreeOrder.end()) {
+    return next;
+  }
+
+  // If we matched kPseudoIdNone, ensure we are actually the originating element
+  // (meaning we have scroll-buttons, scroll-marker-groups, or interest-button).
+  if (current_id == kPseudoIdNone &&
+      !originating->HasScrollButtonOrMarkerGroupPseudos() &&
+      !originating->HasInterestButtonPseudo()) {
+    return next;
+  }
+
+  for (auto next_it = std::next(it); next_it != kBoxTreeOrder.end();
+       ++next_it) {
+    PseudoId pseudo_id = *next_it;
+    if (pseudo_id == kPseudoIdNone) {
+      return const_cast<Element*>(originating);
+    }
+    if (Element* pseudo = originating->GetPseudoElement(pseudo_id)) {
       return pseudo;
     }
   }
-  // From SMGB.
-  if (element->IsScrollMarkerGroupBeforePseudoElement()) {
-    // return SB, if found.
-    if (next && next->IsScrollButtonPseudoElement()) {
-      return next;
-    }
-    // return OE, if not.
-    return element->parentNode();
-  }
-  // From SB.
-  if (element->IsScrollButtonPseudoElement()) {
-    // return next SB, if found.
-    if (next && next->IsScrollButtonPseudoElement()) {
-      return next;
-    }
-    // return OE, if not.
-    return element->parentNode();
-  }
-  // From SMGA, return NS, but check if NS has SMGB, then return NS's SMGB.
-  if (element->IsScrollMarkerGroupAfterPseudoElement()) {
-    Node* originating_next =
-        LayoutTreeBuilderTraversal::NextSibling(*element->parentNode());
-    Element* originating_next_element = DynamicTo<Element>(originating_next);
-    if (originating_next_element &&
-        originating_next_element->GetComputedStyle() &&
-        originating_next_element->GetComputedStyle()
-            ->HasScrollMarkerGroupBefore()) {
-      if (Element* pseudo = originating_next_element->GetPseudoElement(
-              kPseudoIdScrollMarkerGroupBefore)) {
+
+  // Fallthrough: traverse to originating's next sibling (checking for SMGB)
+  Node* originating_next =
+      LayoutTreeBuilderTraversal::NextSibling(*originating);
+  if (Element* next_el = DynamicTo<Element>(originating_next)) {
+    if (next_el->GetComputedStyle() &&
+        next_el->GetComputedStyle()->HasScrollMarkerGroupBefore()) {
+      if (Element* pseudo =
+              next_el->GetPseudoElement(kPseudoIdScrollMarkerGroupBefore)) {
         return pseudo;
       }
     }
-    return originating_next;
   }
-  return next;
+  return originating_next;
 }
 
-static Node* NextLayoutSiblingInternal(Node* node, int32_t& limit) {
-  for (Node* sibling = node; sibling && limit-- != 0;
+static Node* NextLayoutSiblingInternal(Node* node) {
+  for (Node* sibling = node; sibling;
        sibling = NextLayoutSiblingInBoxTreeOrder(*sibling)) {
-    if (!HasDisplayContentsStyle(*sibling))
+    if (!HasDisplayContentsStyle(*sibling)) {
       return sibling;
+    }
 
     if (Node* inner = NextLayoutSiblingInternal(
-            LayoutTreeBuilderTraversal::FirstChild(*sibling), limit))
+            LayoutTreeBuilderTraversal::FirstChild(*sibling))) {
       return inner;
-
-    if (limit == -1)
-      return nullptr;
+    }
   }
 
   return nullptr;
 }
 
-Node* LayoutTreeBuilderTraversal::NextLayoutSibling(const Node& node,
-                                                    int32_t& limit) {
-  DCHECK_NE(limit, -1);
-  if (Node* sibling = NextLayoutSiblingInternal(
-          NextLayoutSiblingInBoxTreeOrder(node), limit)) {
+Node* LayoutTreeBuilderTraversal::NextLayoutSibling(const Node& node) {
+  if (Node* sibling =
+          NextLayoutSiblingInternal(NextLayoutSiblingInBoxTreeOrder(node))) {
     return sibling;
   }
 
   Node* parent = LayoutTreeBuilderTraversal::Parent(node);
-  while (limit != -1 && parent && HasDisplayContentsStyle(*parent)) {
+  while (parent && HasDisplayContentsStyle(*parent)) {
     if (Node* sibling = NextLayoutSiblingInternal(
-            NextLayoutSiblingInBoxTreeOrder(*parent), limit)) {
-      return sibling;
-    }
-    parent = LayoutTreeBuilderTraversal::Parent(*parent);
-  }
-
-  return nullptr;
-}
-
-// See comments in NextLayoutSiblingInBoxTreeOrder.
-static Node* PreviousLayoutSiblingInBoxTreeOrder(const Node& node) {
-  Node* previous = LayoutTreeBuilderTraversal::PreviousSibling(node);
-  if (AreBoxTreeOrderSiblings(node, previous)) {
-    return previous;
-  }
-  Element* previous_element = DynamicTo<Element>(previous);
-  if (previous_element && previous_element->GetComputedStyle() &&
-      previous_element->GetComputedStyle()->HasScrollMarkerGroupAfter()) {
-    if (Element* pseudo = previous_element->GetPseudoElement(
-            kPseudoIdScrollMarkerGroupAfter)) {
-      return pseudo;
-    }
-  }
-  if (previous_element &&
-      previous_element->IsScrollMarkerGroupPseudoElement()) {
-    return LayoutTreeBuilderTraversal::PreviousSibling(*previous_element);
-  }
-  const Element* element = DynamicTo<Element>(node);
-  if (!element) {
-    return previous;
-  }
-  if (element->IsScrollMarkerGroupAfterPseudoElement()) {
-    return element->parentNode();
-  }
-  if (Element* pseudo =
-          element->GetPseudoElement(kPseudoIdScrollButtonBlockEnd)) {
-    return pseudo;
-  }
-  if (Element* pseudo =
-          element->GetPseudoElement(kPseudoIdScrollButtonInlineEnd)) {
-    return pseudo;
-  }
-  if (Element* pseudo =
-          element->GetPseudoElement(kPseudoIdScrollButtonInlineStart)) {
-    return pseudo;
-  }
-  if (Element* pseudo =
-          element->GetPseudoElement(kPseudoIdScrollButtonBlockStart)) {
-    return pseudo;
-  }
-  if (element->GetComputedStyle() &&
-      element->GetComputedStyle()->HasScrollMarkerGroupBefore()) {
-    if (Element* pseudo =
-            element->GetPseudoElement(kPseudoIdScrollMarkerGroupBefore)) {
-      return pseudo;
-    }
-  }
-  if (element->IsScrollButtonPseudoElement()) {
-    if (previous && previous->IsScrollMarkerGroupBeforePseudoElement()) {
-      return previous;
-    }
-    return PreviousLayoutSiblingOfElement(*element->parentElement());
-  }
-  if (element->IsScrollMarkerGroupBeforePseudoElement()) {
-    return PreviousLayoutSiblingOfElement(*element->parentElement());
-  }
-  return previous;
-}
-
-static Node* PreviousLayoutSiblingInternal(Node* node, int32_t& limit) {
-  for (Node* sibling = node; sibling && limit-- != 0;
-       sibling = PreviousLayoutSiblingInBoxTreeOrder(*sibling)) {
-    if (!HasDisplayContentsStyle(*sibling))
-      return sibling;
-
-    if (Node* inner = PreviousLayoutSiblingInternal(
-            LayoutTreeBuilderTraversal::LastChild(*sibling), limit))
-      return inner;
-
-    if (limit == -1)
-      return nullptr;
-  }
-
-  return nullptr;
-}
-
-Node* LayoutTreeBuilderTraversal::PreviousLayoutSibling(const Node& node,
-                                                        int32_t& limit) {
-  DCHECK_NE(limit, -1);
-  if (Node* sibling = PreviousLayoutSiblingInternal(
-          PreviousLayoutSiblingInBoxTreeOrder(node), limit)) {
-    return sibling;
-  }
-
-  Node* parent = LayoutTreeBuilderTraversal::Parent(node);
-  while (limit != -1 && parent && HasDisplayContentsStyle(*parent)) {
-    if (Node* sibling = PreviousLayoutSiblingInternal(
-            PreviousLayoutSiblingInBoxTreeOrder(*parent), limit)) {
+            NextLayoutSiblingInBoxTreeOrder(*parent))) {
       return sibling;
     }
     parent = LayoutTreeBuilderTraversal::Parent(*parent);
@@ -844,35 +637,83 @@ Node* LayoutTreeBuilderTraversal::PreviousLayoutSibling(const Node& node,
 }
 
 Node* LayoutTreeBuilderTraversal::FirstLayoutChild(const Node& node) {
-  int32_t limit = kTraverseAllSiblings;
-  return NextLayoutSiblingInternal(FirstChild(node), limit);
+  return NextLayoutSiblingInternal(FirstChild(node));
 }
+
+namespace {
+
+bool IsLayoutObjectReparented(const LayoutObject* layout_object) {
+  if (layout_object->IsInTopOrViewTransitionLayer()) {
+    return true;
+  }
+  if (auto* element = DynamicTo<Element>(layout_object->GetNode())) {
+    // Overscroll areas are reparented into their
+    // ::-internal-overscroll-area-parent.
+    return element->IsValidOverscrollArea();
+  }
+  return false;
+}
+
+// A sibling that is pending a layout tree re-attach may have a LayoutObject
+// that is not where the flat tree says it should be. In particular,
+// moveBefore() does not detach the layout tree of the moved node, so until the
+// next layout tree rebuild its LayoutObject is still a child of its old
+// parent's LayoutObject. Such a sibling is not a valid insertion point, and it
+// will be inserted relative to its own siblings when it is re-attached.
+bool IsPendingReattach(const Node& node) {
+  return node.GetForceReattachLayoutTree() || node.NeedsReattachLayoutTree();
+}
+
+LayoutObject* NextSiblingLayoutObjectInternal(const Node& node) {
+  for (Node* sibling = LayoutTreeBuilderTraversal::NextLayoutSibling(node);
+       sibling;
+       sibling = LayoutTreeBuilderTraversal::NextLayoutSibling(*sibling)) {
+    if (IsPendingReattach(*sibling)) {
+      continue;
+    }
+    LayoutObject* layout_object = sibling->GetLayoutObject();
+    if (layout_object && !IsLayoutObjectReparented(layout_object)) {
+      return layout_object;
+    }
+  }
+  return nullptr;
+}
+
+bool IsAnonymousInline(const LayoutObject* object) {
+  return object && object->IsAnonymous() && object->IsInline();
+}
+
+}  // namespace
 
 LayoutObject* LayoutTreeBuilderTraversal::NextSiblingLayoutObject(
-    const Node& node,
-    int32_t limit) {
-  DCHECK(limit == kTraverseAllSiblings || limit >= 0) << limit;
-  for (Node* sibling = NextLayoutSibling(node, limit); sibling && limit != -1;
-       sibling = NextLayoutSibling(*sibling, limit)) {
-    LayoutObject* layout_object = sibling->GetLayoutObject();
-    if (layout_object && !IsLayoutObjectReparented(layout_object))
-      return layout_object;
+    const Node& node) {
+  LayoutObject* next = NextSiblingLayoutObjectInternal(node);
+  // If a text node is wrapped in an anonymous inline for display:contents (see
+  // CreateInlineWrapperForDisplayContents()), use the wrapper as the next
+  // layout object. Otherwise we would need to add code to various AddChild()
+  // implementations to walk up the tree to find the correct layout tree
+  // parent/siblings.
+  if (!next || !next->IsText()) {
+    return next;
   }
-  return nullptr;
-}
 
-LayoutObject* LayoutTreeBuilderTraversal::PreviousSiblingLayoutObject(
-    const Node& node,
-    int32_t limit) {
-  DCHECK(limit == kTraverseAllSiblings || limit >= 0) << limit;
-  for (Node* sibling = PreviousLayoutSibling(node, limit);
-       sibling && limit != -1;
-       sibling = PreviousLayoutSibling(*sibling, limit)) {
-    LayoutObject* layout_object = sibling->GetLayoutObject();
-    if (layout_object && !IsLayoutObjectReparented(layout_object))
-      return layout_object;
+  auto* const parent = next->Parent();
+  if (!IsAnonymousInline(parent)) {
+    return next;
   }
-  return nullptr;
+  // Should return a normal result for display:ruby though it can be an
+  // anonymous inline.
+  if (parent->IsInlineRuby()) [[unlikely]] {
+    return next;
+  }
+  if (!parent->IsLayoutTextCombine()) [[unlikely]] {
+    return parent;
+  }
+  auto* const text_combine_parent = parent->Parent();
+  if (IsAnonymousInline(text_combine_parent)) {
+    return text_combine_parent;
+  }
+  return parent;
 }
 
 LayoutObject* LayoutTreeBuilderTraversal::NextInTopLayer(
@@ -890,8 +731,7 @@ LayoutObject* LayoutTreeBuilderTraversal::NextInTopLayer(
     // not re-attached and not in the top layer yet, thus we can not use it as a
     // sibling LayoutObject.
     if (layout_object &&
-        layout_object->StyleRef().IsRenderedInTopLayer(
-            *top_layer_elements[i]) &&
+        layout_object->Style().IsRenderedInTopLayer(*top_layer_elements[i]) &&
         IsA<LayoutView>(layout_object->Parent())) {
       return layout_object;
     }

@@ -2,12 +2,12 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'chrome://resources/cr_elements/cr_shared_vars.css.js';
-import 'chrome://resources/cr_elements/cr_input/cr_input_style.css.js';
+import 'chrome://resources/ash/common/cr_elements/cr_shared_vars.css.js';
+import 'chrome://resources/ash/common/cr_elements/cr_input/cr_input_style.css.js';
 import '/strings.m.js';
 
-import {I18nMixin} from 'chrome://resources/cr_elements/i18n_mixin.js';
-import {WebUiListenerMixin} from 'chrome://resources/cr_elements/web_ui_listener_mixin.js';
+import {I18nMixin} from 'chrome://resources/ash/common/cr_elements/i18n_mixin.js';
+import {WebUiListenerMixin} from 'chrome://resources/ash/common/cr_elements/web_ui_listener_mixin.js';
 import {assert} from 'chrome://resources/js/assert.js';
 import {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 
@@ -107,18 +107,17 @@ export class PrintPreviewMarginControlElement extends
     };
   }
 
-  disabled: boolean;
-  side: CustomMarginsOrientation;
-  invalid: boolean;
-  invisible: boolean;
-  measurementSystem: MeasurementSystem|null;
-  scaleTransform: number;
-  translateTransform: Coordinate2d;
-  pageSize: Size;
-  clipSize: Size|null;
-
-  private focused_: boolean;
-  private positionInPts_: number;
+  declare disabled: boolean;
+  declare side: CustomMarginsOrientation;
+  declare invalid: boolean;
+  declare invisible: boolean;
+  declare measurementSystem: MeasurementSystem|null;
+  declare private focused_: boolean;
+  declare private positionInPts_: number;
+  declare scaleTransform: number;
+  declare translateTransform: Coordinate2d;
+  declare pageSize: Size;
+  declare clipSize: Size|null;
 
   static get observers() {
     return [
@@ -147,7 +146,7 @@ export class PrintPreviewMarginControlElement extends
     if (pts !== null && valueInPts === Math.round(pts)) {
       // If the textbox's value represents the same value in pts as the new one,
       // don't reset. This allows the "undo" command to work as expected, see
-      // https://crbug.com/452844.
+      // https://crbug.com/41154323.
       return;
     }
 

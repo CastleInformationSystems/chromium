@@ -10,7 +10,6 @@
 #include "base/auto_reset.h"
 #include "base/containers/map_util.h"
 #include "base/feature_list.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/strings/string_util.h"
 #include "base/timer/elapsed_timer.h"
 #include "content/public/renderer/render_frame.h"
@@ -398,6 +397,8 @@ void ExtensionFrameHelper::ReadyToCommitNavigation(
     return;
   }
 
+  base::WeakPtr<ExtensionFrameHelper> weak_this =
+      weak_ptr_factory_.GetWeakPtr();
   base::AutoReset<bool> auto_reset(&is_initializing_main_world_script_context_,
                                    true);
   delayed_main_world_script_initialization_ = false;
@@ -416,6 +417,8 @@ void ExtensionFrameHelper::ReadyToCommitNavigation(
       web_frame, document_loader);
   extension_dispatcher_->DidCreateScriptContext(web_frame, context,
                                                 blink::kMainDOMWorldId);
+  // Initializing the script context should never invalidate the frame.
+  CHECK(weak_this);
   // TODO(devlin): Add constants for main world id, no extension group.
 }
 
@@ -510,7 +513,7 @@ void ExtensionFrameHelper::ExecuteCode(mojom::ExecuteCodeParamsPtr param,
 }
 
 void ExtensionFrameHelper::SetFrameName(const std::string& name) {
-  render_frame()->GetWebFrame()->SetName(blink::WebString::FromUTF8(name));
+  render_frame()->GetWebFrame()->SetName(blink::WebString::FromUtf8(name));
 }
 
 void ExtensionFrameHelper::AppWindowClosed(bool send_onclosed) {

@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "base/byte_size.h"
 #include "base/command_line.h"
 #include "base/feature_list.h"
 #include "base/files/scoped_file.h"
@@ -25,7 +26,6 @@
 #include "base/functional/callback.h"
 #include "base/logging.h"
 #include "base/memory/singleton.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/posix/eintr_wrapper.h"
 #include "base/process/set_process_title.h"
 #include "base/strings/string_number_conversions.h"
@@ -84,22 +84,6 @@ bool IsRunningTSAN() {
 #else
   return false;
 #endif
-}
-
-// In processes which must bring up GPU drivers before sandbox initialization,
-// we can't ensure that other threads won't be running already.
-bool ShouldAllowThreadsDuringSandboxInit(const std::string& process_type,
-                                         sandbox::mojom::Sandbox sandbox_type) {
-  if (process_type == switches::kGpuProcess) {
-    return true;
-  }
-
-  if (process_type == switches::kUtilityProcess &&
-      sandbox_type == sandbox::mojom::Sandbox::kOnDeviceModelExecution) {
-    return true;
-  }
-
-  return false;
 }
 
 // Get a file descriptor to /proc. Either duplicate |proc_fd| or try to open
@@ -362,9 +346,9 @@ bool SandboxLinux::InitializeSandbox(sandbox::mojom::Sandbox sandbox_type,
 
   const bool has_threads = !IsSingleThreaded();
 
-  // For now, restrict the |options.allow_threads_during_sandbox_init| option to
-  // the GPU process
-  DCHECK(process_type == switches::kGpuProcess ||
+  // The `options.allow_threads_during_sandbox_init` option is only used for
+  // the on-device model execution process.
+  DCHECK(sandbox_type == sandbox::mojom::Sandbox::kOnDeviceModelExecution ||
          !options.allow_threads_during_sandbox_init);
   if (has_threads && !options.allow_threads_during_sandbox_init) {
     std::string error_message =
@@ -375,18 +359,35 @@ bool SandboxLinux::InitializeSandbox(sandbox::mojom::Sandbox sandbox_type,
     if (IsRunningTSAN())
       return false;
 
-    // Only a few specific processes are allowed to call InitializeSandbox()
-    // with multiple threads running.
-    bool sandbox_failure_fatal =
-        !ShouldAllowThreadsDuringSandboxInit(process_type, sandbox_type);
-    // This can be disabled with the '--gpu-sandbox-failures-fatal' flag.
-    // Setting the flag with no value or any value different than 'yes' or 'no'
-    // is equal to setting '--gpu-sandbox-failures-fatal=yes'.
-    if (process_type == switches::kGpuProcess &&
-        command_line->HasSwitch(switches::kGpuSandboxFailuresFatal)) {
-      const std::string switch_value =
-          command_line->GetSwitchValueASCII(switches::kGpuSandboxFailuresFatal);
-      sandbox_failure_fatal = switch_value != "no";
+    bool sandbox_failure_fatal = true;
+    if (process_type == switches::kGpuProcess) {
+      // In the GPU process, bringing up GPU drivers before sandbox
+      // initialization may leave background worker threads running. By default,
+      // this causes InitializeSandbox() to fail non-fatally and skip
+      // seccomp-BPF.
+      //
+      // However, failures can be made fatal using
+      // '--gpu-sandbox-failures-fatal'. Passing the switch without a value (or
+      // with any value other than 'no') makes failures fatal. Passing
+      // '--gpu-sandbox-failures-fatal=no' keeps them non-fatal.
+      const bool switch_is_set_and_not_no =
+          command_line->HasSwitch(switches::kGpuSandboxFailuresFatal) &&
+          command_line->GetSwitchValueASCII(
+              switches::kGpuSandboxFailuresFatal) != "no";
+      if (switch_is_set_and_not_no) {
+        sandbox_failure_fatal = true;
+      } else {
+        sandbox_failure_fatal = false;
+      }
+    } else if (process_type == switches::kUtilityProcess &&
+               sandbox_type ==
+                   sandbox::mojom::Sandbox::kOnDeviceModelExecution) {
+      // When multithreaded sandbox initialization is disabled for on-device
+      // model execution, multiple threads cause sandbox initialization to fail
+      // non-fatally and skip seccomp-BPF.
+      CHECK(!base::FeatureList::IsEnabled(
+          features::kOnDeviceModelExecutionMultiThreadedSandbox));
+      sandbox_failure_fatal = false;
     }
 
     if (sandbox_failure_fatal && !IsUnsandboxedSandboxType(sandbox_type)) {
@@ -485,7 +486,7 @@ rlim_t GetProcessDataSizeLimit(sandbox::mojom::Sandbox sandbox_type) {
     // up to 64 GB.
     constexpr rlim_t GB = 1024 * 1024 * 1024;
     const rlim_t physical_memory =
-        base::SysInfo::AmountOfPhysicalMemory().InBytes();
+        base::SysInfo::AmountOfTotalPhysicalMemory().InBytes();
     rlim_t limit;
     if ((sandbox_type == sandbox::mojom::Sandbox::kGpu ||
          sandbox_type == sandbox::mojom::Sandbox::kOnDeviceModelExecution) &&

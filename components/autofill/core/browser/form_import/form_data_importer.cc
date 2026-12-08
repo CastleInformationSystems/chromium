@@ -7,44 +7,31 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <algorithm>
-#include <limits>
-#include <map>
-#include <memory>
-#include <set>
 #include <string>
-#include <utility>
+#include <vector>
 
 #include "base/check_deref.h"
 #include "base/containers/flat_set.h"
-#include "base/functional/bind.h"
-#include "base/strings/string_util.h"
-#include "base/strings/utf_string_conversions.h"
+#include "base/feature_list.h"
 #include "build/build_config.h"
-#include "components/autofill/core/browser/autofill_field.h"
 #include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
-#include "components/autofill/core/browser/data_model/addresses/autofill_i18n_api.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
-#include "components/autofill/core/browser/data_model/addresses/autofill_profile_comparator.h"
-#include "components/autofill/core/browser/data_model/payments/credit_card.h"
-#include "components/autofill/core/browser/data_model/payments/iban.h"
-#include "components/autofill/core/browser/field_type_utils.h"
-#include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/form_import/addresses/address_form_data_importer.h"
+#include "components/autofill/core/browser/form_import/form_data_importer_util.h"
 #include "components/autofill/core/browser/form_import/payments/payments_form_data_importer.h"
 #include "components/autofill/core/browser/form_structure.h"
 #include "components/autofill/core/browser/form_types.h"
 #include "components/autofill/core/browser/foundations/autofill_client.h"
-#include "components/autofill/core/browser/metrics/profile_import_metrics.h"
+#include "components/autofill/core/browser/metrics/autofill_metrics.h"
 #include "components/autofill/core/browser/payments/credit_card_save_manager.h"
-#include "components/autofill/core/browser/payments/mandatory_reauth_manager.h"
 #include "components/autofill/core/browser/payments/payments_autofill_client.h"
 #include "components/autofill/core/browser/payments/virtual_card_enrollment_manager.h"
 #include "components/autofill/core/common/autofill_features.h"
-#include "components/autofill/core/common/autofill_payments_features.h"
-#include "components/autofill/core/common/autofill_util.h"
+#include "components/autofill/core/common/signatures.h"
 #include "components/history/core/browser/history_service.h"
+#include "components/history/core/browser/history_types.h"
+#include "services/metrics/public/cpp/ukm_source_id.h"
 
 namespace autofill {
 
@@ -146,17 +133,13 @@ void FormDataImporter::ImportAndProcessFormData(
         AutofillMetrics::AutofillPromptStatus::kCreditCardShown);
   }
 
-  // TODO(crbug.com/356845298) Clean up when launched.
-  if (base::FeatureList::IsEnabled(
-          features::kAutofillEnableSupportForNameAndEmail)) {
-    base::flat_set<std::string> unedited_autofilled_profile_guids =
-        GetAddressFormDataImporter().ExtractGUIDsOfProfilesWithoutManualEdits(
-            submitted_form);
+  base::flat_set<std::string> unedited_autofilled_profile_guids =
+      GetAddressFormDataImporter().ExtractGUIDsOfProfilesWithoutManualEdits(
+          submitted_form);
 
-    for (auto& candidate : extracted_data.extracted_address_profiles) {
-      candidate.import_metadata.unedited_autofilled_profile_guids =
-          unedited_autofilled_profile_guids;
-    }
+  for (auto& candidate : extracted_data.extracted_address_profiles) {
+    candidate.import_metadata.unedited_autofilled_profile_guids =
+        unedited_autofilled_profile_guids;
   }
 
   GetAddressFormDataImporter().ProcessExtractedAddressProfiles(
@@ -199,12 +182,10 @@ FormDataImporter::ExtractedFormData FormDataImporter::ExtractFormData(
   }
 #endif  // !BUILDFLAG(IS_IOS)
 
-  size_t num_complete_address_profiles = 0;
   if (profile_autofill_enabled &&
       !base::FeatureList::IsEnabled(features::kAutofillDisableAddressImport)) {
-    num_complete_address_profiles =
-        GetAddressFormDataImporter().ExtractAddressProfiles(
-            submitted_form, &extracted_form_data.extracted_address_profiles);
+    extracted_form_data.extracted_address_profiles =
+        GetAddressFormDataImporter().ExtractAddressProfiles(submitted_form);
   }
 
   if (profile_autofill_enabled && payment_methods_autofill_enabled) {
@@ -212,7 +193,8 @@ FormDataImporter::ExtractedFormData FormDataImporter::ExtractFormData(
     FormSignature form_signature = submitted_form.form_signature();
     // If multiple complete address profiles were extracted, this most likely
     // corresponds to billing and shipping sections within the same form.
-    for (size_t i = 0; i < num_complete_address_profiles; ++i) {
+    for (size_t i = 0;
+         i < extracted_form_data.extracted_address_profiles.size(); ++i) {
       form_associator_.TrackFormAssociations(
           origin, form_signature, FormAssociator::FormType::kAddressForm);
     }
@@ -223,76 +205,6 @@ FormDataImporter::ExtractedFormData FormDataImporter::ExtractFormData(
   }
 
   return extracted_form_data;
-}
-
-std::optional<CreditCard> FormDataImporter::TryMatchingExistingServerCard(
-    const CreditCard& candidate) {
-  // Used for logging purposes later if we found a matching masked server card
-  // with the same last four digits, but different expiration date as
-  // `candidate`, and we treat it as a new card.
-  bool same_last_four_but_different_expiration_date = false;
-
-  for (const CreditCard* server_card :
-       payments_data_manager().GetServerCreditCards()) {
-    if (!server_card->HasSameNumberAs(candidate)) {
-      continue;
-    }
-
-    // Cards with invalid expiration dates can be uploaded due to the existence
-    // of the expiration date fix flow, however, since a server card with same
-    // number is found, the imported card is treated as invalid card, abort
-    // importing.
-    if (!candidate.HasValidExpirationDate()) {
-      return std::nullopt;
-    }
-
-    // Only return the masked server card if both the last four digits and
-    // expiration date match.
-    if (server_card->HasSameExpirationDateAs(candidate)) {
-      AutofillMetrics::LogSubmittedServerCardExpirationStatusMetric(
-          AutofillMetrics::MASKED_SERVER_CARD_EXPIRATION_DATE_MATCHED);
-
-      // Return that we found a masked server card with matching last four
-      // digits and copy over the user entered CVC so that future processing
-      // logic check if CVC upload save should be offered.
-      CreditCard server_card_with_cvc = *server_card;
-      server_card_with_cvc.set_cvc(candidate.cvc());
-
-      // If `credit_card_import_type_` was local card, then a local card was
-      // extracted from the form. If a server card is now also extracted from
-      // the form, the duplicate local and server card case is detected.
-      if (GetPaymentsFormDataImporter().credit_card_import_type_ ==
-          payments::PaymentsFormDataImporter::CreditCardImportType::
-              kLocalCard) {
-        GetPaymentsFormDataImporter().credit_card_import_type_ =
-            payments::PaymentsFormDataImporter::CreditCardImportType::
-                kDuplicateLocalServerCard;
-      } else {
-        GetPaymentsFormDataImporter().credit_card_import_type_ = payments::
-            PaymentsFormDataImporter::CreditCardImportType::kServerCard;
-      }
-      return server_card_with_cvc;
-    } else {
-      // Keep track of the fact that we found a server card with matching
-      // last four digits as `candidate`, but with a different expiration
-      // date. If we do not end up finding a masked server card with
-      // matching last four digits and the same expiration date as
-      // `candidate`, we will later use
-      // `same_last_four_but_different_expiration_date` for logging
-      // purposes.
-      same_last_four_but_different_expiration_date = true;
-    }
-  }
-
-  // The only case that this is true is that we found a masked server card has
-  // the same number as `candidate`, but with different expiration dates. Thus
-  // we want to log this information once.
-  if (same_last_four_but_different_expiration_date) {
-    AutofillMetrics::LogSubmittedServerCardExpirationStatusMetric(
-        AutofillMetrics::MASKED_SERVER_CARD_EXPIRATION_DATE_DID_NOT_MATCH);
-  }
-
-  return candidate;
 }
 
 void FormDataImporter::OnHistoryDeletions(

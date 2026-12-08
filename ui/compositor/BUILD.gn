@@ -53,14 +53,30 @@ component("compositor") {
     "layer_animator_collection.h",
     "layer_delegate.cc",
     "layer_delegate.h",
+    "layer_mirror.cc",
+    "layer_mirror.h",
+    "layer_nine_patch.cc",
+    "layer_nine_patch.h",
+    "layer_not_drawn.cc",
+    "layer_not_drawn.h",
     "layer_observer.h",
     "layer_owner.cc",
     "layer_owner.h",
+    "layer_solid_color.cc",
+    "layer_solid_color.h",
+    "layer_surface.cc",
+    "layer_surface.h",
+    "layer_test_api.cc",
+    "layer_test_api.h",
+    "layer_textured.cc",
+    "layer_textured.h",
     "layer_threaded_animation_delegate.h",
     "layer_tree_owner.cc",
     "layer_tree_owner.h",
     "layer_type.cc",
     "layer_type.h",
+    "layer_with_external_texture.cc",
+    "layer_with_external_texture.h",
     "overscroll/scroll_input_handler.cc",
     "overscroll/scroll_input_handler.h",
     "paint_cache.cc",
@@ -74,6 +90,8 @@ component("compositor") {
     "property_change_reason.h",
     "scoped_layer_animation_settings.cc",
     "scoped_layer_animation_settings.h",
+    "scoped_layer_request.cc",
+    "scoped_layer_request.h",
     "total_animation_throughput_reporter.cc",
     "total_animation_throughput_reporter.h",
     "transform_animation_curve_adapter.cc",
@@ -91,10 +109,18 @@ component("compositor") {
     ]
   }
 
+  if (is_linux || is_fuchsia) {
+    sources += [
+      "external_begin_frame_adapter.cc",
+      "external_begin_frame_adapter.h",
+    ]
+  }
+
   defines = [ "COMPOSITOR_IMPLEMENTATION" ]
 
   public_deps = [
     "//cc",
+    "//ui/base/interaction",
     "//ui/gfx:animation_scale",
   ]
   deps = [
@@ -113,7 +139,6 @@ component("compositor") {
     "//ui/gfx/animation",
     "//ui/gfx/animation/keyframe",
     "//ui/gfx/geometry",
-    "//ui/gl",
   ]
 
   if (is_apple) {
@@ -124,6 +149,10 @@ component("compositor") {
     # TODO(sky): before we make this real need to remove
     # IDR_BITMAP_BRUSH_IMAGE.
     deps += [ "//ui/resources" ]
+  }
+
+  if (is_linux || is_fuchsia) {
+    deps += [ "//ui/platform_window" ]
   }
 }
 
@@ -242,6 +271,7 @@ test("compositor_unittests") {
     "layer_unittest.cc",
     "presentation_time_recorder_unittest.cc",
     "run_all_unittests.cc",
+    "scoped_layer_request_unittest.cc",
     "transform_animation_curve_adapter_unittest.cc",
   ]
 

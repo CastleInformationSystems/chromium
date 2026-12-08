@@ -2,12 +2,12 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/config/chromeos/ui_mode.gni")
-
 assert(is_chromeos)
 
 static_library("nearby") {
   sources = [
+    "mdns/nearby_connections_mdns_manager.cc",
+    "mdns/nearby_connections_mdns_manager.h",
     "nearby_dependencies_provider.cc",
     "nearby_dependencies_provider.h",
     "nearby_dependencies_provider_factory.cc",
@@ -22,16 +22,15 @@ static_library("nearby") {
     "quick_start_connectivity_service_impl.h",
   ]
 
-  public_deps = [ "//chrome/browser:browser_public_dependencies" ]
-
   deps = [
     ":bluetooth_adapter_manager",
     ":quick_start_connectivity_service",
     "//ash/constants",
     "//ash/public/cpp",
     "//base",
-    "//chrome/browser/ash/nearby/presence/credential_storage/",
     "//chrome/browser/ash/profiles",
+    "//chrome/browser/local_discovery",
+    "//chrome/browser/nearby_sharing",
     "//chrome/browser/nearby_sharing/common",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/signin",
@@ -111,6 +110,7 @@ source_set("unit_tests") {
 
   sources = [
     "bluetooth_adapter_manager_unittest.cc",
+    "mdns/nearby_connections_mdns_manager_unittest.cc",
     "nearby_process_manager_impl_unittest.cc",
   ]
 
@@ -121,7 +121,8 @@ source_set("unit_tests") {
     "//base",
     "//base/test:test_support",
     "//chrome/browser",
-    "//chrome/browser/ash/nearby/presence/credential_storage:unit_tests",
+    "//chrome/browser/local_discovery",
+    "//chrome/browser/local_discovery:test_support",
     "//chrome/browser/nearby_sharing/common",
     "//chrome/browser/profiles:profile_util",
     "//chrome/services/sharing/nearby/test_support",

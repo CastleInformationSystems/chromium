@@ -9,8 +9,7 @@
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
 #include "chrome/browser/apps/app_service/app_service_test.h"
 #include "chrome/browser/apps/app_service/browser_app_launcher.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/web_applications/test/web_app_browsertest_util.h"
 #include "chrome/browser/ui/web_applications/web_app_browser_controller.h"
 #include "chrome/browser/ui/web_applications/web_app_browsertest_base.h"
@@ -30,7 +29,6 @@
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
-#include "ui/base/window_open_disposition.h"
 #include "ui/gfx/image/image_skia.h"
 #include "url/gurl.h"
 
@@ -45,32 +43,23 @@ class WebAppIconManagerBrowserTest : public WebAppBrowserTestBase {
 
   ~WebAppIconManagerBrowserTest() override = default;
 
- protected:
-  net::EmbeddedTestServer* https_server() { return &https_server_; }
-
   void SetUpOnMainThread() override {
-    Profile* profile = browser()->profile();
+    Profile* profile = browser()->GetProfile();
     app_service_test_.SetUp(profile);
     web_app::test::WaitUntilReady(WebAppProvider::GetForTest(profile));
+    WebAppBrowserTestBase::SetUpOnMainThread();
   }
 
-  // WebAppBrowserTestBase:
-  void SetUp() override {
-    https_server_.AddDefaultHandlers(GetChromeTestDataDir());
-    WebAppBrowserTestBase::SetUp();
-  }
-
+ protected:
   apps::AppServiceTest& app_service_test() { return app_service_test_; }
 
  private:
-  net::EmbeddedTestServer https_server_;
   apps::AppServiceTest app_service_test_;
 };
 
 IN_PROC_BROWSER_TEST_F(WebAppIconManagerBrowserTest, SingleIcon) {
-  ASSERT_TRUE(https_server()->Start());
-  const GURL start_url =
-      https_server()->GetURL("/banners/manifest_test_page.html");
+  const GURL start_url = embedded_https_test_server().GetURL(
+      "/banners/no_manifest_test_page.html");
 
   webapps::AppId app_id;
   {
@@ -89,7 +78,7 @@ IN_PROC_BROWSER_TEST_F(WebAppIconManagerBrowserTest, SingleIcon) {
 
     base::RunLoop run_loop;
 
-    auto* provider = WebAppProvider::GetForTest(browser()->profile());
+    auto* provider = WebAppProvider::GetForTest(browser()->GetProfile());
     provider->scheduler().InstallFromInfoNoIntegrationForTesting(
         std::move(install_info),
         /*overwrite_existing_manifest_fields=*/false,
@@ -108,11 +97,12 @@ IN_PROC_BROWSER_TEST_F(WebAppIconManagerBrowserTest, SingleIcon) {
   base::RunLoop run_loop;
   WebAppBrowserController::SetIconLoadCallbackForTesting(
       run_loop.QuitClosure());
-  Browser* app_browser = LaunchWebAppBrowser(app_id);
+  BrowserWindowInterface* app_browser = LaunchWebAppBrowser(app_id);
   run_loop.Run();
 
-  gfx::ImageSkia app_icon =
-      app_browser->app_controller()->GetWindowAppIcon().Rasterize(nullptr);
+  gfx::ImageSkia app_icon = web_app::AppBrowserController::From(app_browser)
+                                ->GetWindowAppIcon()
+                                .Rasterize(nullptr);
 
 #if BUILDFLAG(IS_CHROMEOS)
   gfx::ImageSkia image_skia =

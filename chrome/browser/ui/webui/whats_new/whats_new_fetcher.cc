@@ -6,10 +6,12 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "base/check.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/i18n/language_tag.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_functions.h"
@@ -21,15 +23,15 @@
 #include "chrome/browser/global_features.h"
 #include "chrome/browser/net/system_network_context_manager.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
-#include "chrome/browser/ui/ui_features.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/webui/whats_new/whats_new_util.h"
 #include "chrome/common/chrome_version.h"
+#include "components/language/core/browser/language_prefs.h"
 #include "components/user_education/webui/whats_new_registry.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
-#include "content/public/browser/reduce_accept_language_controller_delegate.h"
 #include "net/base/url_util.h"
 #include "net/http/http_util.h"
 #include "services/network/public/cpp/resource_request.h"
@@ -39,14 +41,15 @@
 
 namespace whats_new {
 const char kChromeWhatsNewURL[] = "https://www.google.com/chrome/whats-new/";
-const char kChromeWhatsNewRefreshURL[] =
-    "https://www.google.com/chrome/wn-2025/whats-new/";
 const char kChromeWhatsNewStagingURL[] =
     "https://chrome-staging.corp.google.com/chrome/whats-new/";
-const char kChromeWhatsNewRefreshStagingURL[] =
-    "https://chrome-staging.corp.google.com/chrome/wn-2025/whats-new/";
 
 const int64_t kMaxDownloadBytes = 1024 * 1024;
+
+// Query parameter telling the What's New page that Chrome shows its own native
+// "Sign in to Chrome on your phone" QR code bubble, so the page should hide its
+// inline QR code.
+constexpr char kUseNativeMobileQrParam[] = "use-native-mobile-qr";
 
 GURL AddVersionParameter(const WhatsNewRegistry& whats_new_registry,
                          const GURL& base_url) {
@@ -56,30 +59,17 @@ GURL AddVersionParameter(const WhatsNewRegistry& whats_new_registry,
           CHROME_VERSION_MAJOR)));
 }
 
-GURL GetServerLegacyURL(const WhatsNewRegistry& whats_new_registry,
-                        bool is_staging) {
-  const GURL base_url =
-      is_staging ? GURL(kChromeWhatsNewStagingURL) : GURL(kChromeWhatsNewURL);
-  return AddVersionParameter(whats_new_registry, base_url);
-}
-
-GURL GetServerRefreshURL(const WhatsNewRegistry& whats_new_registry,
-                         bool is_staging) {
-  const GURL base_url = is_staging ? GURL(kChromeWhatsNewRefreshStagingURL)
-                                   : GURL(kChromeWhatsNewRefreshURL);
-  return AddVersionParameter(whats_new_registry, base_url);
-}
-
 GURL GetServerURL(const WhatsNewRegistry& whats_new_registry, bool is_staging) {
   const bool use_staging = is_staging || UseStagingOverrideEnabled();
 
-  return base::FeatureList::IsEnabled(features::kWhatsNewDesktopRefresh)
-             ? GetServerRefreshURL(whats_new_registry, use_staging)
-             : GetServerLegacyURL(whats_new_registry, use_staging);
+  const GURL base_url =
+      use_staging ? GURL(kChromeWhatsNewStagingURL) : GURL(kChromeWhatsNewURL);
+  return AddVersionParameter(whats_new_registry, base_url);
 }
 
 GURL GetServerURLForRender(const WhatsNewRegistry& whats_new_registry,
-                           bool is_staging) {
+                           bool is_staging,
+                           bool use_native_mobile_qr) {
   GURL url = GetServerURL(whats_new_registry, is_staging);
   const auto active_features = whats_new_registry.GetActiveFeatureNames();
   if (!active_features.empty()) {
@@ -99,24 +89,24 @@ GURL GetServerURLForRender(const WhatsNewRegistry& whats_new_registry,
                                     base::JoinString(customizations, ","));
   }
 
+  if (use_native_mobile_qr) {
+    url = net::AppendQueryParameter(url, kUseNativeMobileQrParam, "true");
+  }
+
   return net::AppendQueryParameter(url, "internal", "true");
 }
 
 namespace {
 
+// TODO(crbug.com/417823694): Migrate this to BrowserWindowFeatures and refactor
+// it such that it is not self-owned.
 class WhatsNewFetcher {
  public:
-  explicit WhatsNewFetcher(Browser* browser) : browser_(browser) {
+  explicit WhatsNewFetcher(BrowserWindowInterface* browser)
+      : browser_(browser) {
     browser_did_close_subscription_ =
         browser_->RegisterBrowserDidClose(base::BindRepeating(
             &WhatsNewFetcher::OnBrowserClosed, base::Unretained(this)));
-    browser_did_become_active_subscription_ = browser_->RegisterDidBecomeActive(
-        base::BindRepeating(&WhatsNewFetcher::OnBrowserDidBecomeActive,
-                            base::Unretained(this)));
-    browser_did_become_inactive_subscription_ =
-        browser_->RegisterDidBecomeActive(
-            base::BindRepeating(&WhatsNewFetcher::OnBrowserDidBecomeInactive,
-                                base::Unretained(this)));
 
     const WhatsNewRegistry* whats_new_registry =
         g_browser_process->GetFeatures()->whats_new_registry();
@@ -173,13 +163,13 @@ class WhatsNewFetcher {
 
     // Inform the server of the top browser language via the
     // Accept-Language header.
-    if (auto* profile = browser->profile()) {
-      if (auto* delegate =
-              profile->GetReduceAcceptLanguageControllerDelegate()) {
-        auto languages = delegate->GetUserAcceptLanguages();
+    if (auto* profile = browser->GetProfile()) {
+      if (auto* prefs = profile->GetPrefs()) {
+        std::vector<base::i18n::LanguageTag> languages =
+            language::LanguagePrefs(prefs).GetAcceptLanguagesList();
         if (!languages.empty()) {
           request->headers.SetHeader(request->headers.kAcceptLanguage,
-                                     languages.front());
+                                     languages.front().tag_string());
         }
       }
     }
@@ -200,27 +190,19 @@ class WhatsNewFetcher {
 
   ~WhatsNewFetcher() = default;
 
-  void OnBrowserDidBecomeActive(BrowserWindowInterface* browser) {
-    browser_closed_or_inactive_ = false;
-  }
-
-  void OnBrowserDidBecomeInactive(BrowserWindowInterface* browser) {
-    browser_closed_or_inactive_ = true;
-  }
-
   void OnBrowserClosed(BrowserWindowInterface* browser) {
-    CHECK(browser_ == browser);
-    browser_closed_or_inactive_ = true;
-    browser_did_become_active_subscription_ = {};
-    browser_did_become_inactive_subscription_ = {};
-    browser_ = nullptr;
+    CHECK_EQ(browser_, browser);
+    // If the browser was closed while What's New was loading record the outcome
+    // and delete the dialog to avoid leaking memory.
+    LogLoadEvent(LoadEvent::kLoadAbort);
+    delete this;
   }
 
  private:
-  void AddWhatsNewTab(Browser* browser) {
+  void AddWhatsNewTab(BrowserWindowInterface* browser) {
     chrome::AddTabAt(browser, startup_url_, 0, true);
-    browser->tab_strip_model()->ActivateTabAt(
-        browser->tab_strip_model()->IndexOfFirstNonPinnedTab());
+    browser->GetTabStripModel()->ActivateTabAt(
+        browser->GetTabStripModel()->IndexOfFirstNonPinnedTab());
   }
 
   static void LogLoadEvent(LoadEvent event) {
@@ -228,7 +210,7 @@ class WhatsNewFetcher {
   }
 
   void OpenWhatsNewTabForTest() {
-    if (browser_closed_or_inactive_) {
+    if (!browser_->IsActive()) {
       return;
     }
 
@@ -237,6 +219,8 @@ class WhatsNewFetcher {
   }
 
   void OnResponseLoaded(std::optional<std::string> body) {
+    CHECK(browser_, base::NotFatalUntil::M162);
+
     int error_or_response_code = simple_loader_->NetError();
     const auto& headers = simple_loader_->ResponseInfo()
                               ? simple_loader_->ResponseInfo()->headers
@@ -257,36 +241,31 @@ class WhatsNewFetcher {
     success = success && error_or_response_code >= 200 &&
               error_or_response_code <= 302 && body;
 
-    // If the browser was closed or moved to the background while What's New was
-    // loading, return early before recording that the user saw the page.
-    if (browser_closed_or_inactive_) {
+    if (!browser_->IsActive()) {
+      // If the browser was moved to the background while What's New was loading
+      // log the appropriate event and immediately destroy the dialog to avoid
+      // leaking memory.
       LogLoadEvent(LoadEvent::kLoadAbort);
-      return;
-    }
+    } else {
+      LogLoadEvent(success ? LoadEvent::kLoadSuccess
+                           : LoadEvent::kLoadFailAndDoNotShow);
 
-    DCHECK(browser_);
-
-    LogLoadEvent(success ? LoadEvent::kLoadSuccess
-                         : LoadEvent::kLoadFailAndDoNotShow);
-
-    if (success) {
-      AddWhatsNewTab(browser_);
+      if (success) {
+        AddWhatsNewTab(browser_);
+      }
     }
     delete this;
   }
 
   std::unique_ptr<network::SimpleURLLoader> simple_loader_;
-  raw_ptr<Browser> browser_;
-  bool browser_closed_or_inactive_ = false;
+  raw_ptr<BrowserWindowInterface> browser_;
   GURL startup_url_;
   base::CallbackListSubscription browser_did_close_subscription_;
-  base::CallbackListSubscription browser_did_become_active_subscription_;
-  base::CallbackListSubscription browser_did_become_inactive_subscription_;
 };
 
 }  // namespace
 
-void StartWhatsNewFetch(Browser* browser) {
+void StartWhatsNewFetch(BrowserWindowInterface* browser) {
   new WhatsNewFetcher(browser);
 }
 

@@ -8,18 +8,19 @@
 #include <string>
 #include <vector>
 
-#include "base/command_line.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/values_test_util.h"
 #include "base/values.h"
 #include "chrome/common/extensions/manifest_tests/chrome_manifest_test.h"
 #include "chrome/grit/generated_resources.h"
 #include "extensions/buildflags/buildflags.h"
+#include "extensions/common/api/bluetooth/bluetooth_manifest_permission.h"
+#include "extensions/common/features/simple_feature.h"
 #include "extensions/common/permissions/permission_set.h"
 #include "extensions/common/permissions/permissions_data.h"
 #include "extensions/common/permissions/permissions_info.h"
 #include "extensions/common/permissions/settings_override_permission.h"
 #include "extensions/common/permissions/usb_device_permission.h"
-#include "extensions/common/switches.h"
 #include "extensions/common/url_pattern_set.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -38,7 +39,8 @@ namespace extensions {
 class ChromePermissionMessageProviderUnittest : public ChromeManifestTest {
  public:
   ChromePermissionMessageProviderUnittest()
-      : message_provider_(new ChromePermissionMessageProvider()) {}
+      : allowlisted_extension_id_("ddchlicdkolnonkihahngkmmmjnjlkkf"),
+        message_provider_(new ChromePermissionMessageProvider()) {}
 
   ChromePermissionMessageProviderUnittest(
       const ChromePermissionMessageProviderUnittest&) = delete;
@@ -77,7 +79,7 @@ class ChromePermissionMessageProviderUnittest : public ChromeManifestTest {
                       granted_hosts.Clone(), URLPatternSet()),
         PermissionSet(requested_permissions.Clone(), ManifestPermissionSet(),
                       requested_hosts.Clone(), URLPatternSet()),
-        Manifest::TYPE_EXTENSION);
+        Manifest::Type::kExtension);
   }
 
   ChromePermissionMessageProvider* message_provider() {
@@ -85,13 +87,7 @@ class ChromePermissionMessageProviderUnittest : public ChromeManifestTest {
   }
 
  private:
-  void SetUp() override {
-    auto* command_line = base::CommandLine::ForCurrentProcess();
-    command_line->AppendSwitchASCII(
-        extensions::switches::kAllowlistedExtensionID,
-        "ddchlicdkolnonkihahngkmmmjnjlkkf");
-  }
-
+  SimpleFeature::ScopedThreadUnsafeAllowlistForTest allowlisted_extension_id_;
   std::unique_ptr<ChromePermissionMessageProvider> message_provider_;
 };
 
@@ -103,7 +99,7 @@ TEST_F(ChromePermissionMessageProviderUnittest,
     APIPermissionSet permissions;
     permissions.insert(APIPermissionID::kTab);
     PermissionMessages messages =
-        GetMessages(permissions, Manifest::TYPE_PLATFORM_APP);
+        GetMessages(permissions, Manifest::Type::kPlatformApp);
     ASSERT_EQ(1U, messages.size());
     EXPECT_EQ(
         l10n_util::GetStringUTF16(IDS_EXTENSION_PROMPT_WARNING_HISTORY_READ),
@@ -113,7 +109,7 @@ TEST_F(ChromePermissionMessageProviderUnittest,
     APIPermissionSet permissions;
     permissions.insert(APIPermissionID::kTopSites);
     PermissionMessages messages =
-        GetMessages(permissions, Manifest::TYPE_PLATFORM_APP);
+        GetMessages(permissions, Manifest::Type::kPlatformApp);
     ASSERT_EQ(1U, messages.size());
     EXPECT_EQ(l10n_util::GetStringUTF16(IDS_EXTENSION_PROMPT_WARNING_TOPSITES),
               messages.front().message());
@@ -123,7 +119,7 @@ TEST_F(ChromePermissionMessageProviderUnittest,
     permissions.insert(APIPermissionID::kTab);
     permissions.insert(APIPermissionID::kTopSites);
     PermissionMessages messages =
-        GetMessages(permissions, Manifest::TYPE_PLATFORM_APP);
+        GetMessages(permissions, Manifest::Type::kPlatformApp);
     ASSERT_EQ(1U, messages.size());
     EXPECT_EQ(
         l10n_util::GetStringUTF16(IDS_EXTENSION_PROMPT_WARNING_HISTORY_READ),
@@ -144,15 +140,15 @@ TEST_F(ChromePermissionMessageProviderUnittest,
       new UsbDevicePermission(PermissionsInfo::GetInstance()->GetByID(
           mojom::APIPermissionID::kUsbDevice)));
   base::Value devices_list(base::Value::Type::LIST);
-  devices_list.GetList().Append(base::Value::FromUniquePtrValue(
-      UsbDevicePermissionData(0x02ad, 0x138c, -1, -1).ToValue()));
-  devices_list.GetList().Append(base::Value::FromUniquePtrValue(
-      UsbDevicePermissionData(0x02ad, 0x138d, -1, -1).ToValue()));
+  devices_list.GetList().Append(
+      UsbDevicePermissionData(0x02ad, 0x138c, -1, -1).ToValue());
+  devices_list.GetList().Append(
+      UsbDevicePermissionData(0x02ad, 0x138d, -1, -1).ToValue());
   ASSERT_TRUE(usb->FromValue(&devices_list, nullptr, nullptr));
   permissions.insert(std::move(usb));
 
   PermissionMessages messages =
-      GetMessages(permissions, Manifest::TYPE_EXTENSION);
+      GetMessages(permissions, Manifest::Type::kExtension);
 
   ASSERT_EQ(2U, messages.size());
   auto it = messages.begin();
@@ -184,7 +180,7 @@ TEST_F(ChromePermissionMessageProviderUnittest,
 
   PermissionMessages messages = message_provider()->GetPermissionMessages(
       message_provider()->GetAllPermissionIDs(permissions,
-                                              Manifest::TYPE_EXTENSION));
+                                              Manifest::Type::kExtension));
 
   ASSERT_EQ(1U, messages.size());
   EXPECT_EQ(l10n_util::GetStringFUTF16(IDS_EXTENSION_PROMPT_WARNING_2_HOSTS,
@@ -199,7 +195,7 @@ TEST_F(ChromePermissionMessageProviderUnittest, PowerfulPermissions) {
     APIPermissionSet permissions;
     permissions.insert(APIPermissionID::kTab);
     PermissionMessages messages = GetManagementUIPermissionIDs(
-        permissions, ManifestPermissionSet(), Manifest::TYPE_EXTENSION);
+        permissions, ManifestPermissionSet(), Manifest::Type::kExtension);
     ASSERT_EQ(1U, messages.size());
     EXPECT_EQ(
         l10n_util::GetStringUTF16(IDS_EXTENSION_PROMPT_WARNING_HISTORY_READ),
@@ -209,7 +205,7 @@ TEST_F(ChromePermissionMessageProviderUnittest, PowerfulPermissions) {
     APIPermissionSet permissions;
     permissions.insert(APIPermissionID::kBookmark);
     PermissionMessages messages = GetManagementUIPermissionIDs(
-        permissions, ManifestPermissionSet(), Manifest::TYPE_EXTENSION);
+        permissions, ManifestPermissionSet(), Manifest::Type::kExtension);
     ASSERT_EQ(0U, messages.size());
   }
   {
@@ -217,7 +213,7 @@ TEST_F(ChromePermissionMessageProviderUnittest, PowerfulPermissions) {
     permissions.insert(APIPermissionID::kTab);
     permissions.insert(APIPermissionID::kBookmark);
     PermissionMessages messages = GetManagementUIPermissionIDs(
-        permissions, ManifestPermissionSet(), Manifest::TYPE_EXTENSION);
+        permissions, ManifestPermissionSet(), Manifest::Type::kExtension);
     ASSERT_EQ(1U, messages.size());
     EXPECT_EQ(
         l10n_util::GetStringUTF16(IDS_EXTENSION_PROMPT_WARNING_HISTORY_READ),
@@ -236,7 +232,7 @@ TEST_F(ChromePermissionMessageProviderUnittest, PowerfulPermissions) {
     permissions.insert(APIPermissionID::kBookmark);
     permissions.insert(APIPermissionID::kDebugger);
     PermissionMessages messages = GetManagementUIPermissionIDs(
-        permissions, manifest_permissions, Manifest::TYPE_EXTENSION);
+        permissions, manifest_permissions, Manifest::Type::kExtension);
     ASSERT_EQ(2U, messages.size());
     EXPECT_EQ(l10n_util::GetStringUTF16(IDS_EXTENSION_PROMPT_WARNING_DEBUGGER),
               messages.front().message());
@@ -248,7 +244,7 @@ TEST_F(ChromePermissionMessageProviderUnittest, PowerfulPermissions) {
 
 // Checks that granted hosts that may cause API permission messages are
 // processed as part of IsPrivilegeIncrease. Regression test for
-// crbug.com/1014505.
+// crbug.com/40103313.
 TEST_F(ChromePermissionMessageProviderUnittest, PrivilegeIncreaseAllUrls) {
   APIPermissionSet granted_permissions;
   granted_permissions.insert(APIPermissionID::kWebRequest);
@@ -271,6 +267,113 @@ TEST_F(ChromePermissionMessageProviderUnittest, PrivilegeIncreaseAllUrls) {
   // privilege increase.
   EXPECT_FALSE(IsPrivilegeIncrease(granted_permissions, granted_hosts,
                                    requested_permissions, requested_hosts));
+}
+
+TEST_F(ChromePermissionMessageProviderUnittest, BluetoothSocketEscalation) {
+  // V1: only uuids
+  base::DictValue v1_dict;
+  base::ListValue v1_uuids;
+  v1_uuids.Append("180D");
+  v1_dict.Set("uuids", std::move(v1_uuids));
+  base::Value v1_value(std::move(v1_dict));
+  std::u16string error;
+  std::unique_ptr<BluetoothManifestPermission> v1_permission =
+      BluetoothManifestPermission::FromValue(v1_value, &error);
+  ASSERT_TRUE(v1_permission);
+
+  // V2: uuids + socket
+  base::DictValue v2_dict;
+  base::ListValue v2_uuids;
+  v2_uuids.Append("180D");
+  v2_dict.Set("uuids", std::move(v2_uuids));
+  v2_dict.Set("socket", true);
+  base::Value v2_value(std::move(v2_dict));
+  std::unique_ptr<BluetoothManifestPermission> v2_permission =
+      BluetoothManifestPermission::FromValue(v2_value, &error);
+  ASSERT_TRUE(v2_permission);
+
+  // Test serialization round-trip of V2 before comparing, to show it loses data
+  base::Value serialized = v2_permission->ToValue();
+
+  auto restored = std::make_unique<BluetoothManifestPermission>();
+  ASSERT_TRUE(restored->FromValue(&serialized));
+  // This will fail before the fix because ToValue/FromValue is lossy
+  EXPECT_TRUE(restored->CheckSocketPermitted(nullptr));
+
+  ManifestPermissionSet g_manifest_permissions;
+  g_manifest_permissions.insert(std::move(v1_permission));
+  PermissionSet granted_permissions(APIPermissionSet(),
+                                    std::move(g_manifest_permissions),
+                                    URLPatternSet(), URLPatternSet());
+
+  ManifestPermissionSet r_manifest_permissions;
+  r_manifest_permissions.insert(std::move(v2_permission));
+  PermissionSet requested_permissions(APIPermissionSet(),
+                                      std::move(r_manifest_permissions),
+                                      URLPatternSet(), URLPatternSet());
+
+  // This will fail before the fix because IsPrivilegeIncrease returns false
+  EXPECT_TRUE(message_provider()->IsPrivilegeIncrease(
+      granted_permissions, requested_permissions,
+      Manifest::Type::kPlatformApp));
+}
+
+TEST_F(ChromePermissionMessageProviderUnittest,
+       BluetoothSubCapabilityCoalesceBypass) {
+  // V1: uuids + low_energy
+  base::Value v1_value = base::test::ParseJson(R"(
+    {
+      "uuids": ["180D"],
+      "low_energy": true
+    }
+  )");
+  std::u16string error;
+  std::unique_ptr<BluetoothManifestPermission> v1_permission =
+      BluetoothManifestPermission::FromValue(v1_value, &error);
+  ASSERT_TRUE(v1_permission);
+
+  // V2: uuids + low_energy + socket + peripheral
+  base::Value v2_value = base::test::ParseJson(R"(
+    {
+      "uuids": ["180D"],
+      "low_energy": true,
+      "socket": true,
+      "peripheral": true
+    }
+  )");
+  std::unique_ptr<BluetoothManifestPermission> v2_permission =
+      BluetoothManifestPermission::FromValue(v2_value, &error);
+  ASSERT_TRUE(v2_permission);
+
+  ManifestPermissionSet granted_manifest_permissions;
+  granted_manifest_permissions.insert(std::move(v1_permission));
+  PermissionSet granted_permissions(APIPermissionSet(),
+                                    std::move(granted_manifest_permissions),
+                                    URLPatternSet(), URLPatternSet());
+
+  ManifestPermissionSet requested_manifest_permissions;
+  requested_manifest_permissions.insert(std::move(v2_permission));
+  PermissionSet requested_permissions(APIPermissionSet(),
+                                      std::move(requested_manifest_permissions),
+                                      URLPatternSet(), URLPatternSet());
+
+  // Assert preconditions:
+  // 1. granted_ids does not include requested_ids (so we don't early return
+  // false)
+  // 2. requested_ids has new IDs (kBluetoothSocket, kBluetoothPeripheral)
+  PermissionIDSet granted_ids = message_provider()->GetAllPermissionIDs(
+      granted_permissions, Manifest::Type::kPlatformApp);
+  PermissionIDSet requested_ids = message_provider()->GetAllPermissionIDs(
+      requested_permissions, Manifest::Type::kPlatformApp);
+  EXPECT_FALSE(granted_ids.Includes(requested_ids));
+  EXPECT_TRUE(requested_ids.ContainsID(APIPermissionID::kBluetoothSocket));
+  EXPECT_TRUE(requested_ids.ContainsID(APIPermissionID::kBluetoothPeripheral));
+
+  // Regression test for crbug.com/533474257: IsPrivilegeIncrease should return
+  // true because we added socket and peripheral.
+  EXPECT_TRUE(message_provider()->IsPrivilegeIncrease(
+      granted_permissions, requested_permissions,
+      Manifest::Type::kPlatformApp));
 }
 
 }  // namespace extensions

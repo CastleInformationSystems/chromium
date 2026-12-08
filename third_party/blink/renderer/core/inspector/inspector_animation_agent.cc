@@ -27,6 +27,7 @@
 #include "third_party/blink/renderer/core/animation/effect_model.h"
 #include "third_party/blink/renderer/core/animation/element_animations.h"
 #include "third_party/blink/renderer/core/animation/scroll_snapshot_timeline.h"
+#include "third_party/blink/renderer/core/animation/scroll_timeline.h"
 #include "third_party/blink/renderer/core/animation/string_keyframe.h"
 #include "third_party/blink/renderer/core/animation/view_timeline.h"
 #include "third_party/blink/renderer/core/css/css_keyframe_rule.h"
@@ -44,10 +45,12 @@
 #include "third_party/blink/renderer/core/inspector/inspector_style_sheet.h"
 #include "third_party/blink/renderer/core/inspector/protocol/animation.h"
 #include "third_party/blink/renderer/core/inspector/v8_inspector_string.h"
+#include "third_party/blink/renderer/core/layout/geometry/axis.h"
 #include "third_party/blink/renderer/platform/animation/timing_function.h"
 #include "third_party/blink/renderer/platform/crypto.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/heap/persistent.h"
+#include "third_party/blink/renderer/platform/text/writing_direction_mode.h"
 #include "third_party/blink/renderer/platform/wtf/hash_traits.h"
 #include "third_party/blink/renderer/platform/wtf/text/base64.h"
 #include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
@@ -55,25 +58,6 @@
 namespace blink {
 
 namespace {
-
-protocol::DOM::ScrollOrientation ToScrollOrientation(
-    ScrollSnapshotTimeline::ScrollAxis scroll_axis_enum,
-    bool is_horizontal_writing_mode) {
-  switch (scroll_axis_enum) {
-    case ScrollSnapshotTimeline::ScrollAxis::kBlock:
-      return is_horizontal_writing_mode
-                 ? protocol::DOM::ScrollOrientationEnum::Vertical
-                 : protocol::DOM::ScrollOrientationEnum::Horizontal;
-    case ScrollSnapshotTimeline::ScrollAxis::kInline:
-      return is_horizontal_writing_mode
-                 ? protocol::DOM::ScrollOrientationEnum::Horizontal
-                 : protocol::DOM::ScrollOrientationEnum::Vertical;
-    case ScrollSnapshotTimeline::ScrollAxis::kX:
-      return protocol::DOM::ScrollOrientationEnum::Horizontal;
-    case ScrollSnapshotTimeline::ScrollAxis::kY:
-      return protocol::DOM::ScrollOrientationEnum::Vertical;
-  }
-}
 
 double NormalizedDuration(
     V8UnionCSSNumericValueOrStringOrUnrestrictedDouble* duration) {
@@ -102,11 +86,9 @@ double AsDoubleOrZero(Timing::V8Delay* value) {
 
 InspectorAnimationAgent::InspectorAnimationAgent(
     InspectedFrames* inspected_frames,
-    InspectorCSSAgent* css_agent,
-    v8_inspector::V8InspectorSession* v8_session)
+    InspectorCSSAgent* css_agent)
     : inspected_frames_(inspected_frames),
       css_agent_(css_agent),
-      v8_session_(v8_session),
       is_cloning_(false),
       enabled_(&agent_state_, /*default_value=*/false),
       playback_rate_(&agent_state_, /*default_value=*/1.0) {
@@ -209,17 +191,20 @@ BuildObjectForViewOrScrollTimeline(AnimationTimeline* timeline) {
       return nullptr;
     }
 
-    LayoutBox* scroll_container = scroll_snapshot_timeline->ScrollContainer();
-    if (!scroll_container) {
+    std::optional<PhysicalDirection> scroll_direction =
+        scroll_snapshot_timeline->GetResolvedScrollDirection();
+    if (!scroll_direction) {
       return nullptr;
     }
 
+    PhysicalAxis physical_axis =
+        ScrollSnapshotTimeline::ToPhysicalAxis(*scroll_direction);
     std::unique_ptr<protocol::Animation::ViewOrScrollTimeline> timeline_object =
         protocol::Animation::ViewOrScrollTimeline::create()
             .setSourceNodeId(IdentifiersFactory::IntIdForNode(resolved_source))
-            .setAxis(ToScrollOrientation(
-                scroll_snapshot_timeline->GetAxis(),
-                scroll_container->IsHorizontalWritingMode()))
+            .setAxis(physical_axis == PhysicalAxis::kHorizontal
+                         ? protocol::DOM::ScrollOrientationEnum::Horizontal
+                         : protocol::DOM::ScrollOrientationEnum::Vertical)
             .build();
     std::optional<ScrollSnapshotTimeline::ScrollOffsets> scroll_offsets =
         scroll_snapshot_timeline->GetResolvedScrollOffsets();
@@ -275,7 +260,7 @@ static std::unique_ptr<protocol::Animation::KeyframeStyle>
 BuildObjectForStringKeyframe(const StringKeyframe* keyframe,
                              double computed_offset) {
   String offset =
-      StrCat({String::NumberToStringECMAScript(computed_offset * 100), "%"});
+      StrCat({String::NumberToStringEcmaScript(computed_offset * 100), "%"});
 
   std::unique_ptr<protocol::Animation::KeyframeStyle> keyframe_object =
       protocol::Animation::KeyframeStyle::create()
@@ -451,17 +436,40 @@ protocol::Response InspectorAnimationAgent::setPaused(
 
 protocol::Response InspectorAnimationAgent::seekAnimations(
     std::unique_ptr<protocol::Array<String>> animation_ids,
-    double current_time) {
+    std::optional<double> current_time,
+    std::unique_ptr<protocol::Array<double>> current_times) {
+  if (current_time.has_value() == (current_times != nullptr)) {
+    return protocol::Response::InvalidRequest(
+        "Only one of current_time or current_times may be set.");
+  }
+
+  if (current_times && current_times->size() != animation_ids->size()) {
+    return protocol::Response::InvalidRequest(
+        "current_times should be the same size as animation_ids.");
+  }
+
+  size_t index = 0;
   for (const String& animation_id : *animation_ids) {
     blink::Animation* animation = nullptr;
     protocol::Response response = AssertAnimation(animation_id, animation);
-    if (!response.IsSuccess())
+    if (!response.IsSuccess()) {
       return response;
+    }
     if (!animation->Paused()) {
       animation->play();
     }
-    animation->SetCurrentTimeInternal(
-        ANIMATION_TIME_DELTA_FROM_MILLISECONDS(current_time));
+    auto time_delta = ANIMATION_TIME_DELTA_FROM_MILLISECONDS(
+        !current_time ? current_times->at(index) : *current_time);
+
+    if (animation->effect()) {
+      // Seeking to a time past the end time will not allow the animation to
+      // play. But this can happen due to rounding errors, so we clamp the
+      // time delta to the end time.
+      auto end_time = animation->effect()->NormalizedTiming().end_time;
+      time_delta = std::min(time_delta, end_time);
+    }
+    animation->SetCurrentTimeInternal(time_delta);
+    index++;
   }
   return protocol::Response::Success();
 }
@@ -522,9 +530,9 @@ protocol::Response InspectorAnimationAgent::resolveAnimation(
 
   ScriptState::Scope scope(script_state);
   static const char kAnimationObjectGroup[] = "animation";
-  v8_session_->releaseObjectGroup(
+  V8Session()->releaseObjectGroup(
       ToV8InspectorStringView(kAnimationObjectGroup));
-  *result = v8_session_->wrapObject(
+  *result = V8Session()->wrapObject(
       script_state->GetContext(),
       ToV8Traits<Animation>::ToV8(script_state, animation),
       ToV8InspectorStringView(kAnimationObjectGroup),
@@ -569,7 +577,7 @@ String InspectorAnimationAgent::CreateCSSId(blink::Animation& animation) {
   Element* element = effect->EffectTarget();
   HeapVector<Member<CSSStyleDeclaration>> styles =
       css_agent_->MatchingStyles(element);
-  Digestor digestor(kHashAlgorithmSha256);
+  Digestor digestor(HashAlgorithm::kSha256);
   digestor.UpdateUtf8(IsA<CSSTransition>(animation)
                           ? AnimationType::CSSTransition
                           : AnimationType::CSSAnimation);

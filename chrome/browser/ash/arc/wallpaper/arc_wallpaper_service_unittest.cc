@@ -15,11 +15,11 @@
 #include "base/functional/bind.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
-#include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
+#include "base/task/execution_fence.h"
+#include "base/test/test_future.h"
 #include "chrome/browser/ash/wallpaper_handlers/test_wallpaper_fetcher_delegate.h"
 #include "chrome/browser/ui/ash/wallpaper/test_wallpaper_controller.h"
 #include "chrome/browser/ui/ash/wallpaper/wallpaper_controller_client_impl.h"
-#include "chrome/common/pref_names.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chromeos/ash/components/cryptohome/system_salt_getter.h"
@@ -29,10 +29,11 @@
 #include "chromeos/ash/experiences/arc/test/fake_wallpaper_instance.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/testing_pref_service.h"
-#include "components/user_manager/scoped_user_manager.h"
+#include "components/session_manager/test/user_session_test_environment.h"
 #include "components/user_manager/user_names.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_utils.h"
+#include "google_apis/gaia/gaia_id.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace {
@@ -61,8 +62,8 @@ class FailureImageDecoder : public arc::ArcWallpaperService::ImageDecoder {
 class ArcWallpaperServiceTest : public testing::Test {
  public:
   ArcWallpaperServiceTest()
-      : task_environment_(std::make_unique<content::BrowserTaskEnvironment>()),
-        fake_user_manager_(std::make_unique<ash::FakeChromeUserManager>()) {}
+      : task_environment_(std::make_unique<content::BrowserTaskEnvironment>()) {
+  }
 
   ArcWallpaperServiceTest(const ArcWallpaperServiceTest&) = delete;
   ArcWallpaperServiceTest& operator=(const ArcWallpaperServiceTest&) = delete;
@@ -70,10 +71,14 @@ class ArcWallpaperServiceTest : public testing::Test {
   ~ArcWallpaperServiceTest() override = default;
 
   void SetUp() override {
+    user_session_test_environment_ =
+        std::make_unique<ash::test::UserSessionTestEnvironment>(
+            TestingBrowserProcess::GetGlobal()->local_state());
     // User
-    fake_user_manager_->AddUser(user_manager::StubAccountId());
-    fake_user_manager_->LoginUser(user_manager::StubAccountId());
-    ASSERT_TRUE(fake_user_manager_->GetPrimaryUser());
+    const AccountId account_id(AccountId::FromUserEmailGaiaId(
+        user_manager::StubAccountId().GetUserEmail(), GaiaId("1234567890")));
+    ASSERT_TRUE(user_session_test_environment_->AddRegularUser(account_id));
+    user_session_test_environment_->LogIn(account_id);
 
     // Wallpaper
     wallpaper_controller_client_ = std::make_unique<
@@ -103,21 +108,23 @@ class ArcWallpaperServiceTest : public testing::Test {
         wallpaper_instance_.get());
     arc_service_manager_.set_browser_context(nullptr);
     wallpaper_instance_.reset();
+    service_ = nullptr;
 
-    wallpaper_controller_client_.reset();
     ash::SystemSaltGetter::Shutdown();
+    wallpaper_controller_client_.reset();
+    user_session_test_environment_.reset();
   }
 
  protected:
-  raw_ptr<arc::ArcWallpaperService, DanglingUntriaged> service_ = nullptr;
-  std::unique_ptr<arc::FakeWallpaperInstance> wallpaper_instance_;
   std::unique_ptr<WallpaperControllerClientImpl> wallpaper_controller_client_;
   TestWallpaperController test_wallpaper_controller_;
+  raw_ptr<arc::ArcWallpaperService> service_ = nullptr;
+  std::unique_ptr<arc::FakeWallpaperInstance> wallpaper_instance_;
 
  private:
   std::unique_ptr<content::BrowserTaskEnvironment> task_environment_;
-  user_manager::TypedScopedUserManager<ash::FakeChromeUserManager>
-      fake_user_manager_;
+  std::unique_ptr<ash::test::UserSessionTestEnvironment>
+      user_session_test_environment_;
   arc::ArcServiceManager arc_service_manager_;
   // testing_profile_ needs to be deleted before arc_service_manager_.
   TestingProfile testing_profile_;
@@ -168,10 +175,31 @@ TEST_F(ArcWallpaperServiceTest, SetWallpaperFailure) {
   ASSERT_EQ(0, test_wallpaper_controller_.get_third_party_wallpaper_count());
 }
 
-// For crbug.com/1325863
+// For crbug.com/40840090
 TEST_F(ArcWallpaperServiceTest, GetEmptyWallpaper) {
   test_wallpaper_controller_.ShowWallpaperImage(gfx::ImageSkia{});
 
   service_->GetWallpaper(base::DoNothing());
   content::RunAllTasksUntilIdle();
+}
+
+// Verifies that GetWallpaper() completes even while BEST_EFFORT tasks are
+// blocked by an execution fence (e.g. during Chrome startup before
+// AfterStartupTaskUtils unblocks BEST_EFFORT queues). Android SystemUI calls
+// GetWallpaper() synchronously during boot, so stalling it on BEST_EFFORT would
+// hang SystemUI and KeyguardService initialization (b/577511643).
+TEST_F(ArcWallpaperServiceTest, GetWallpaperDuringBestEffortFence) {
+  // Set up a valid wallpaper image via SetWallpaper() using the fake decoder.
+  service_->SetImageDecoderForTesting(std::make_unique<SuccessImageDecoder>());
+  test_wallpaper_controller_.SetCurrentUser(user_manager::StubAccountId());
+  service_->SetWallpaper(/*data=*/{}, /*wallpaper_id=*/10);
+
+  // Block all BEST_EFFORT tasks to simulate Chrome's startup task deferral.
+  base::ScopedBestEffortExecutionFence best_effort_fence;
+
+  // GetWallpaper() should still complete and return non-empty PNG bytes because
+  // it posts work at USER_VISIBLE priority rather than BEST_EFFORT.
+  base::test::TestFuture<const std::vector<uint8_t>&> future;
+  service_->GetWallpaper(future.GetCallback());
+  EXPECT_FALSE(future.Get().empty());
 }

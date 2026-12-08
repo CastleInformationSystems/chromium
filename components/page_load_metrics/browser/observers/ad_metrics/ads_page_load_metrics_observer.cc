@@ -12,6 +12,7 @@
 
 #include "base/check_op.h"
 #include "base/feature_list.h"
+#include "base/functional/bind.h"
 #include "base/metrics/field_trial_params.h"
 #include "base/notreached.h"
 #include "base/rand_util.h"
@@ -19,6 +20,7 @@
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/cancelable_task_tracker.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/time/default_tick_clock.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
@@ -239,23 +241,28 @@ FrameTreeData* AdsPageLoadMetricsObserver::FrameInstance::Get() {
 }
 
 FrameTreeData* AdsPageLoadMetricsObserver::FrameInstance::GetOwnedFrame() {
-  if (owned_frame_data_) {
-    return owned_frame_data_.get();
-  }
-  return nullptr;
+  return owned_frame_data_.get();
+}
+
+const FrameTreeData* AdsPageLoadMetricsObserver::FrameInstance::GetOwnedFrame()
+    const {
+  return owned_frame_data_.get();
 }
 
 AdsPageLoadMetricsObserver::HeavyAdThresholdNoiseProvider::
     HeavyAdThresholdNoiseProvider(bool use_noise)
     : use_noise_(use_noise) {}
 
-base::ByteCount AdsPageLoadMetricsObserver::HeavyAdThresholdNoiseProvider::
+base::ByteSize AdsPageLoadMetricsObserver::HeavyAdThresholdNoiseProvider::
     GetNetworkThresholdNoiseForFrame() const {
-  return base::ByteCount(
+  return base::ByteSize(
       use_noise_
-          ? base::RandIntInclusive(0, kMaxNetworkThresholdNoiseBytes.InBytes())
-          : 0);
+          ? base::RandGenerator(kMaxNetworkThresholdNoiseBytes.InBytes() + 1)
+          : 0u);
 }
+
+const char AdsPageLoadMetricsObserver::kObserverName[] =
+    "AdsPageLoadMetricsObserver";
 
 AdsPageLoadMetricsObserver::AdsPageLoadMetricsObserver(
     heavy_ad_intervention::HeavyAdService* heavy_ad_service,
@@ -283,8 +290,7 @@ AdsPageLoadMetricsObserver::AdsPageLoadMetricsObserver(
 AdsPageLoadMetricsObserver::~AdsPageLoadMetricsObserver() = default;
 
 const char* AdsPageLoadMetricsObserver::GetObserverName() const {
-  static const char kName[] = "AdsPageLoadMetricsObserver";
-  return kName;
+  return kObserverName;
 }
 
 PageLoadMetricsObserver::ObservePolicy AdsPageLoadMetricsObserver::OnStart(
@@ -317,9 +323,8 @@ AdsPageLoadMetricsObserver::OnFencedFramesStart(
     content::NavigationHandle* navigation_handle,
     const GURL& currently_committed_url) {
   // Need the observer-level forwarding for FrameReceivedUserActivation,
-  // FrameDisplayStateChanged, FrameSizeChanged, MediaStartedPlaying,
-  // OnMainFrameIntersectionRectChanged, OnMainFrameViewportRectChanged,
-  // and OnV8MemoryChanged.
+  // FrameDisplayStateChanged, FrameSizeChanged, MediaStartedPlaying, and
+  // OnV8MemoryChanged.
   return FORWARD_OBSERVING;
 }
 
@@ -363,8 +368,12 @@ void AdsPageLoadMetricsObserver::OnTimingUpdate(
     return;
   }
 
-  FrameTreeData* ancestor_data = FindFrameData(frame_rfh->GetFrameTreeNodeId());
-
+  const auto id_and_data =
+      ad_frames_data_.find(frame_rfh->GetFrameTreeNodeId());
+  if (id_and_data == ad_frames_data_.end()) {
+    return;
+  }
+  FrameTreeData* ancestor_data = id_and_data->second.Get();
   if (!ancestor_data) {
     return;
   }
@@ -388,11 +397,10 @@ void AdsPageLoadMetricsObserver::OnTimingUpdate(
     // Determine the offset of this ad-frame FCP from main frame navigation
     // start, and remember it if it's the lowest. The time calculation is
     // (frame_fcp + frame_nav_start) - main_frame_nav_start.
-    auto id_and_start =
-        frame_navigation_starts_.find(frame_rfh->GetFrameTreeNodeId());
-    if (id_and_start != frame_navigation_starts_.end()) {
+    base::TimeTicks navigation_start = id_and_data->second.navigation_start();
+    if (!navigation_start.is_null()) {
       base::TimeDelta time_since_top_nav_start =
-          (id_and_start->second +
+          (navigation_start +
            timing.paint_timing->first_contentful_paint.value()) -
           GetDelegate().GetNavigationStart();
 
@@ -416,7 +424,8 @@ void AdsPageLoadMetricsObserver::OnCpuTimingUpdate(
   FrameTreeData* ancestor_data =
       FindFrameData(subframe_rfh->GetFrameTreeNodeId());
   aggregate_frame_data_->UpdateCpuUsage(current_time, timing.task_time,
-                                        ancestor_data);
+                                        timing.ad_task_time,
+                                        ancestor_data != nullptr);
   if (ancestor_data) {
     ancestor_data->UpdateCpuUsage(current_time, timing.task_time);
     MaybeTriggerHeavyAdIntervention(subframe_rfh, ancestor_data);
@@ -431,9 +440,10 @@ void AdsPageLoadMetricsObserver::UpdateAdFrameData(
     bool should_ignore_detected_ad) {
   const content::FrameTreeNodeId ad_id =
       navigation_handle->GetFrameTreeNodeId();
+  const base::TimeTicks navigation_start = navigation_handle->NavigationStart();
   // If an existing subframe is navigating and it was an ad previously that
   // hasn't navigated yet, then we need to update it.
-  const auto& id_and_data = ad_frames_data_.find(ad_id);
+  const auto id_and_data = ad_frames_data_.find(ad_id);
   FrameTreeData* previous_data = id_and_data != ad_frames_data_.end()
                                      ? id_and_data->second.Get()
                                      : nullptr;
@@ -450,17 +460,14 @@ void AdsPageLoadMetricsObserver::UpdateAdFrameData(
                           true /* update_density_tracker */,
                           false /* record_metrics */);
 
-      ad_frames_data_.erase(id_and_data);
-
       // Replace the tracked frame with null frame reference. This
       // allows child frames to still be tracked as ads.
-      ad_frames_data_.emplace(std::piecewise_construct,
-                              std::forward_as_tuple(ad_id),
-                              std::forward_as_tuple());
-
+      id_and_data->second = FrameInstance();
+      id_and_data->second.set_navigation_start(navigation_start);
       return;
     }
 
+    id_and_data->second.set_navigation_start(navigation_start);
     // As the frame has already navigated, we need to process the new navigation
     // resource in the frame.
     ProcessOngoingNavigationResource(navigation_handle);
@@ -494,6 +501,11 @@ void AdsPageLoadMetricsObserver::UpdateAdFrameData(
           : content::RenderFrameHost::FromID(
                 navigation_handle->GetPreviousRenderFrameHostId());
 
+  // Frames who are the children of ad frames should be associated with the
+  // ads FrameInstance. Otherwise, |ad_id| should be associated with an empty
+  // FrameInstance to indicate it is not associated with an ad, but that the
+  // frames navigation has been observed.
+  FrameInstance& frame_instance = ad_frames_data_[ad_id];
   if (should_create_new_frame_data) {
     // Construct a new FrameTreeData to track this ad frame, and update it for
     // the navigation.
@@ -502,31 +514,12 @@ void AdsPageLoadMetricsObserver::UpdateAdFrameData(
         heavy_ad_threshold_noise_provider_->GetNetworkThresholdNoiseForFrame());
     frame_data->UpdateForNavigation(ad_host);
     frame_data->MaybeUpdateFrameDepth(ad_host);
-
-    FrameInstance frame_instance(std::move(frame_data));
-    ad_frames_data_[ad_id] = std::move(frame_instance);
-    return;
-  }
-
-  if (ad_data) {
+    frame_instance = FrameInstance(std::move(frame_data));
+  } else if (ad_data) {
     ad_data->MaybeUpdateFrameDepth(ad_host);
-  }
-
-  // Don't overwrite the frame id if it is associated with an ad.
-  if (previous_data) {
-    return;
-  }
-
-  // Frames who are the children of ad frames should be associated with the
-  // ads FrameInstance. Otherwise, |ad_id| should be associated with an empty
-  // FrameInstance to indicate it is not associated with an ad, but that the
-  // frames navigation has been observed.
-  FrameInstance frame_instance;
-  if (ad_data) {
     frame_instance = FrameInstance(ad_data->AsWeakPtr());
   }
-
-  ad_frames_data_[ad_id] = std::move(frame_instance);
+  frame_instance.set_navigation_start(navigation_start);
 }
 
 void AdsPageLoadMetricsObserver::ReadyToCommitNextNavigation(
@@ -557,9 +550,6 @@ void AdsPageLoadMetricsObserver::OnDidFinishSubFrameNavigation(
       subresource_filter::ContentSubresourceFilterThrottleManager::
           FromNavigationHandle(*navigation_handle);
   DCHECK(throttle_manager);
-
-  frame_navigation_starts_[navigation_handle->GetFrameTreeNodeId()] =
-      navigation_handle->NavigationStart();
 
   const bool is_adframe = throttle_manager->IsFrameTaggedAsAd(
       navigation_handle->GetFrameTreeNodeId());
@@ -707,12 +697,9 @@ void AdsPageLoadMetricsObserver::MediaStartedPlaying(
   }
 }
 
-void AdsPageLoadMetricsObserver::OnMainFrameIntersectionRectChanged(
-    content::RenderFrameHost* render_frame_host,
-    const gfx::Rect& main_frame_intersection_rect) {
-  if (render_frame_host->IsInPrimaryMainFrame()) {
-    page_ad_density_tracker_.UpdateMainFrameRect(main_frame_intersection_rect);
-  }
+void AdsPageLoadMetricsObserver::OnMainFrameRectChanged(
+    const gfx::Rect& main_frame_rect) {
+  page_ad_density_tracker_.UpdateMainFrameRect(main_frame_rect);
 }
 
 void AdsPageLoadMetricsObserver::OnMainFrameViewportRectChanged(
@@ -733,8 +720,10 @@ void AdsPageLoadMetricsObserver::OnMainFrameAdRectsChanged(
 void AdsPageLoadMetricsObserver::CheckForAdDensityViolation() {
 #if BUILDFLAG(IS_ANDROID)
   const int kMaxMobileAdDensityByHeight = 30;
-  if (page_ad_density_tracker_.MaxPageAdDensityByHeight() >
-      kMaxMobileAdDensityByHeight) {
+  std::optional<int> max_page_ad_density_by_height =
+      page_ad_density_tracker_.MaxPageAdDensityByHeight();
+  if (max_page_ad_density_by_height &&
+      *max_page_ad_density_by_height > kMaxMobileAdDensityByHeight) {
     // TODO(bokan): ContentSubresourceFilterThrottleManager is now associated
     // with a FrameTree. When AdsPageLoadMetricsObserver becomes aware of MPArch
     // this should use the associated page rather than the primary page.
@@ -758,8 +747,6 @@ void AdsPageLoadMetricsObserver::CheckForAdDensityViolation() {
 
 void AdsPageLoadMetricsObserver::OnSubFrameDeleted(
     content::FrameTreeNodeId frame_tree_node_id) {
-  frame_navigation_starts_.erase(frame_tree_node_id);
-
   const auto& id_and_data = ad_frames_data_.find(frame_tree_node_id);
   if (id_and_data == ad_frames_data_.end()) {
     return;
@@ -788,12 +775,44 @@ void AdsPageLoadMetricsObserver::OnSubFrameDeleted(
   ad_frames_data_.erase(id_and_data);
 }
 
-void AdsPageLoadMetricsObserver::OnAdAuctionComplete(
-    bool is_server_auction,
-    bool is_on_device_auction,
-    content::AuctionResult result) {
-  aggregate_frame_data_->OnAdAuctionComplete(is_server_auction,
-                                             is_on_device_auction, result);
+base::TimeDelta AdsPageLoadMetricsObserver::GetTotalAdCpuTime() const {
+  return aggregate_frame_data_ ? aggregate_frame_data_->live_ad_cpu_usage()
+                               : base::TimeDelta();
+}
+
+int64_t AdsPageLoadMetricsObserver::GetTotalAdNetworkBytes() const {
+  return aggregate_frame_data_ ? aggregate_frame_data_->resource_data()
+                                     .ad_network_bytes()
+                                     .InBytes()
+                               : 0;
+}
+
+base::flat_map<base::UnguessableToken,
+               AdsPageLoadMetricsObserver::AdFrameLiveStats>
+AdsPageLoadMetricsObserver::GetAdFrameLiveStats() const {
+  base::flat_map<base::UnguessableToken, AdFrameLiveStats> stats;
+  for (const auto& [id, frame_instance] : ad_frames_data_) {
+    // Only collect stats for owned frames (i.e. root ad frames).
+    // Subframes of the root ad frame are rolled up into the owned frame's
+    // totals.
+    const FrameTreeData* frame_data = frame_instance.GetOwnedFrame();
+    if (frame_data && !frame_data->devtools_frame_token().is_empty()) {
+      AdFrameLiveStats ad_frame_data;
+      base::UnguessableToken frame_id = frame_data->devtools_frame_token();
+      ad_frame_data.initial_origin = frame_data->initial_origin();
+      ad_frame_data.network_bytes =
+          frame_data->resource_data().network_bytes().InBytes();
+      ad_frame_data.cpu_time = frame_data->GetTotalCpuUsage();
+
+      auto result =
+          stats.emplace(std::move(frame_id), std::move(ad_frame_data));
+
+      // Each FrameTreeData corresponds to a unique root ad frame, so its
+      // devtools frame token should also be unique among the owned frames.
+      DCHECK(result.second);
+    }
+  }
+  return stats;
 }
 
 void AdsPageLoadMetricsObserver::OnSubresourceFilterGoingAway() {
@@ -821,11 +840,11 @@ void AdsPageLoadMetricsObserver::OnPageActivationComputed(
   }
 }
 
-base::ByteCount AdsPageLoadMetricsObserver::GetUnaccountedAdBytes(
+base::ByteSize AdsPageLoadMetricsObserver::GetUnaccountedAdBytes(
     int process_id,
     const mojom::ResourceDataUpdatePtr& resource) const {
   if (!resource->reported_as_ad_resource) {
-    return base::ByteCount(0);
+    return base::ByteSize(0);
   }
   content::GlobalRequestID global_request_id(
       content::ToOriginatingProcessIdUnsafe(process_id), resource->request_id);
@@ -833,7 +852,7 @@ base::ByteCount AdsPageLoadMetricsObserver::GetUnaccountedAdBytes(
   // Resource just started loading.
   if (!GetDelegate().GetResourceTracker().HasPreviousUpdateForResource(
           global_request_id)) {
-    return base::ByteCount(0);
+    return base::ByteSize(0);
   }
 
   // If the resource had already started loading, and is now labeled as an ad,
@@ -843,8 +862,10 @@ base::ByteCount AdsPageLoadMetricsObserver::GetUnaccountedAdBytes(
       GetDelegate().GetResourceTracker().GetPreviousUpdateForResource(
           global_request_id);
   bool is_new_ad = !previous_update->reported_as_ad_resource;
-  return is_new_ad ? resource->received_data_length - resource->delta_bytes
-                   : base::ByteCount(0);
+  // AsByteSize() will CHECK if `delta_bytes` > `received_data_length`.
+  return is_new_ad ? (resource->received_data_length - resource->delta_bytes)
+                         .AsByteSize()
+                   : base::ByteSize(0);
 }
 
 void AdsPageLoadMetricsObserver::ProcessResourceForPage(
@@ -852,7 +873,7 @@ void AdsPageLoadMetricsObserver::ProcessResourceForPage(
     const mojom::ResourceDataUpdatePtr& resource) {
   int process_id = render_frame_host->GetProcess()->GetDeprecatedID();
   auto mime_type = ResourceLoadAggregator::GetResourceMimeType(resource);
-  base::ByteCount unaccounted_ad_bytes =
+  base::ByteSize unaccounted_ad_bytes =
       GetUnaccountedAdBytes(process_id, resource);
   bool is_outermost_main_frame = !render_frame_host->GetParentOrOuterDocument();
   aggregate_frame_data_->ProcessResourceLoadInFrame(resource,
@@ -901,7 +922,7 @@ void AdsPageLoadMetricsObserver::ProcessResourceForFrame(
   }
 
   auto mime_type = ResourceLoadAggregator::GetResourceMimeType(resource);
-  base::ByteCount unaccounted_ad_bytes = GetUnaccountedAdBytes(
+  base::ByteSize unaccounted_ad_bytes = GetUnaccountedAdBytes(
       render_frame_host->GetProcess()->GetDeprecatedID(), resource);
   if (!unaccounted_ad_bytes.is_zero()) {
     ancestor_data->AdjustAdBytes(unaccounted_ad_bytes, mime_type);
@@ -916,28 +937,42 @@ void AdsPageLoadMetricsObserver::RecordPageResourceTotalHistograms(
     ukm::SourceId source_id) {
   const auto& resource_data = aggregate_frame_data_->resource_data();
 
-  auto* ukm_recorder = ukm::UkmRecorder::Get();
+  page_ad_density_tracker_.Finalize();
 
   // AdPageLoadCustomSampling4 is recorded on all pages
   ukm::builders::AdPageLoadCustomSampling4 custom_sampling_builder(source_id);
 
-  page_ad_density_tracker_.Finalize();
+  if (auto moments =
+          page_ad_density_tracker_.GetViewportAdDensityByAreaStats()) {
+    custom_sampling_builder.SetAverageViewportAdDensity(
+        std::llround(moments->mean));
+    custom_sampling_builder.SetVarianceViewportAdDensity(
+        GetExponentialBucketForDistributionMoment(moments->variance));
+    custom_sampling_builder.SetSkewnessViewportAdDensity(
+        GetExponentialBucketForDistributionMoment(moments->skewness));
+    custom_sampling_builder.SetKurtosisViewportAdDensity(
+        GetExponentialBucketForDistributionMoment(moments->excess_kurtosis));
 
-  UnivariateStats::DistributionMoments moments =
-      page_ad_density_tracker_.GetAdDensityByAreaStats();
+    ADS_HISTOGRAM("AverageViewportAdDensity", base::UmaHistogramPercentage,
+                  FrameVisibility::kAnyVisibility, std::llround(moments->mean));
+  }
 
-  custom_sampling_builder.SetAverageViewportAdDensity(
-      std::llround(moments.mean));
-  custom_sampling_builder.SetVarianceViewportAdDensity(
-      GetExponentialBucketForDistributionMoment(moments.variance));
-  custom_sampling_builder.SetSkewnessViewportAdDensity(
-      GetExponentialBucketForDistributionMoment(moments.skewness));
-  custom_sampling_builder.SetKurtosisViewportAdDensity(
-      GetExponentialBucketForDistributionMoment(moments.excess_kurtosis));
+  if (auto moments = page_ad_density_tracker_.GetViewportAdCountStats()) {
+    int64_t average_viewport_ad_count_x100 = std::llround(moments->mean * 100);
+    custom_sampling_builder.SetAverageViewportAdCountX100(
+        ukm::GetExponentialBucketMinForCounts1000(
+            average_viewport_ad_count_x100));
+    custom_sampling_builder.SetAverageViewportAdCountX100_V2(
+        ukm::GetLinearBucketMin(
+            std::min<int64_t>(average_viewport_ad_count_x100, 500), 10));
+
+    ADS_HISTOGRAM("AverageViewportAdCountX100", base::UmaHistogramCounts1000,
+                  FrameVisibility::kAnyVisibility,
+                  average_viewport_ad_count_x100);
+  }
+
+  auto* ukm_recorder = ukm::UkmRecorder::Get();
   custom_sampling_builder.Record(ukm_recorder->Get());
-
-  ADS_HISTOGRAM("AverageViewportAdDensity", base::UmaHistogramPercentage,
-                FrameVisibility::kAnyVisibility, std::llround(moments.mean));
 
   // Only records histograms on pages that have some ad bytes.
   if (resource_data.ad_bytes().is_zero()) {
@@ -959,14 +994,24 @@ void AdsPageLoadMetricsObserver::RecordPageResourceTotalHistograms(
       .SetMainframeAdBytes(ukm::GetExponentialBucketMinForBytes(
           aggregate_frame_data_->outermost_main_frame_resource_data()
               .ad_network_bytes()
-              .InBytes()))
-      .SetMaxAdDensityByArea(page_ad_density_tracker_.MaxPageAdDensityByArea())
-      .SetMaxAdDensityByHeight(
-          page_ad_density_tracker_.MaxPageAdDensityByHeight());
+              .InBytes()));
+
+  if (std::optional<int> max_ad_density_by_area =
+          page_ad_density_tracker_.MaxPageAdDensityByArea()) {
+    builder.SetMaxAdDensityByArea(*max_ad_density_by_area);
+  }
+
+  if (std::optional<int> max_ad_density_by_height =
+          page_ad_density_tracker_.MaxPageAdDensityByHeight()) {
+    builder.SetMaxAdDensityByHeight(*max_ad_density_by_height);
+  }
 
   // Record cpu metrics for the page.
   builder.SetAdCpuTime(
       aggregate_frame_data_->total_ad_cpu_usage().InMilliseconds());
+  builder.SetNonAdFrameAdCpuTimeMs(
+      ukm::GetExponentialBucketMinForFineUserTiming(
+          aggregate_frame_data_->non_ad_frame_ad_cpu_usage().InMilliseconds()));
   builder.Record(ukm_recorder->Get());
 }
 
@@ -987,46 +1032,6 @@ void AdsPageLoadMetricsObserver::RecordHistograms(ukm::SourceId source_id) {
         "PageLoad.Clients.Ads.AdPaintTiming."
         "TopFrameNavigationToFirstAdFirstContentfulPaint",
         first_ad_fcp_after_main_nav_start.value());
-
-    std::string fcp_after_auction_metric_name;
-    if (aggregate_frame_data_->completed_fledge_server_auction_before_fcp()) {
-      if (aggregate_frame_data_
-              ->completed_fledge_on_device_auction_before_fcp()) {
-        fcp_after_auction_metric_name =
-            "PageLoad.Clients.Ads.AdPaintTiming."
-            "TopFrameNavigationToFirstAdFirstContentfulPaintAfter"
-            "ServerAndDeviceAuctions";
-      } else {
-        fcp_after_auction_metric_name =
-            "PageLoad.Clients.Ads.AdPaintTiming."
-            "TopFrameNavigationToFirstAdFirstContentfulPaintAfterServerAuction";
-        if (aggregate_frame_data_->completed_only_winning_fledge_auctions()) {
-          PAGE_LOAD_HISTOGRAM(
-              "PageLoad.Clients.Ads.AdPaintTiming."
-              "TopFrameNavigationToFirstAdFirstContentfulPaintAfterWinning"
-              "ServerAuction",
-              first_ad_fcp_after_main_nav_start.value());
-        }
-      }
-    } else if (aggregate_frame_data_
-                   ->completed_fledge_on_device_auction_before_fcp()) {
-      fcp_after_auction_metric_name =
-          "PageLoad.Clients.Ads.AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterDeviceAuction";
-      if (aggregate_frame_data_->completed_only_winning_fledge_auctions()) {
-        PAGE_LOAD_HISTOGRAM(
-            "PageLoad.Clients.Ads.AdPaintTiming."
-            "TopFrameNavigationToFirstAdFirstContentfulPaintAfter"
-            "WinningDeviceAuction",
-            first_ad_fcp_after_main_nav_start.value());
-      }
-    } else {
-      fcp_after_auction_metric_name =
-          "PageLoad.Clients.Ads.AdPaintTiming."
-          "TopFrameNavigationToFirstAdFirstContentfulPaintAfterNoAuction";
-    }
-    PAGE_LOAD_HISTOGRAM(fcp_after_auction_metric_name,
-                        first_ad_fcp_after_main_nav_start.value());
   }
 
   RecordAggregateHistogramsForAdTagging(FrameVisibility::kNonVisible);
@@ -1037,10 +1042,14 @@ void AdsPageLoadMetricsObserver::RecordHistograms(ukm::SourceId source_id) {
 }
 
 void AdsPageLoadMetricsObserver::RecordAggregateHistogramsForCpuUsage() {
-  // If the page has an ad with the relevant visibility and non-zero bytes.
-  if (aggregate_frame_data_
+  bool has_ad_frames =
+      aggregate_frame_data_
           ->get_ad_data_by_visibility(FrameVisibility::kAnyVisibility)
-          .frames == 0) {
+          .frames > 0;
+  bool has_non_ad_frame_ad_cpu =
+      !aggregate_frame_data_->non_ad_frame_ad_cpu_usage().is_zero();
+
+  if (!has_ad_frames && !has_non_ad_frame_ad_cpu) {
     return;
   }
 
@@ -1048,16 +1057,26 @@ void AdsPageLoadMetricsObserver::RecordAggregateHistogramsForCpuUsage() {
   // numbers do not change for different visibility types.
   FrameVisibility visibility = FrameVisibility::kAnyVisibility;
 
+  ADS_HISTOGRAM("Cpu.NonAdFrames.Aggregate.AdScripts.TotalUsage",
+                PAGE_LOAD_HISTOGRAM, visibility,
+                aggregate_frame_data_->non_ad_frame_ad_cpu_usage());
+  ADS_HISTOGRAM("Cpu.FullPage.TotalAdsUsage", PAGE_LOAD_HISTOGRAM, visibility,
+                aggregate_frame_data_->total_ad_cpu_usage());
+
+  if (!has_ad_frames) {
+    return;
+  }
+
   // Record the aggregate data, which is never considered activated.
   // TODO(crbug.com/40141881): Does it make sense to include an aggregate peak
   // windowed percent?  Obviously this would be a max of maxes, but might be
   // useful to have that for comparisons as well.
   ADS_HISTOGRAM("Cpu.AdFrames.Aggregate.TotalUsage2", PAGE_LOAD_HISTOGRAM,
-                visibility, aggregate_frame_data_->total_ad_cpu_usage());
+                visibility, aggregate_frame_data_->total_ad_frame_cpu_usage());
   ADS_HISTOGRAM("Cpu.NonAdFrames.Aggregate.TotalUsage2", PAGE_LOAD_HISTOGRAM,
                 visibility,
                 aggregate_frame_data_->total_cpu_usage() -
-                    aggregate_frame_data_->total_ad_cpu_usage());
+                    aggregate_frame_data_->total_ad_frame_cpu_usage());
   ADS_HISTOGRAM("Cpu.NonAdFrames.Aggregate.PeakWindowedPercent2",
                 base::UmaHistogramPercentage, visibility,
                 aggregate_frame_data_->peak_windowed_non_ad_cpu_percent());
@@ -1275,9 +1294,13 @@ void AdsPageLoadMetricsObserver::RecordPerFrameHistogramsForHeavyAds(
 
 void AdsPageLoadMetricsObserver::ProcessOngoingNavigationResource(
     content::NavigationHandle* navigation_handle) {
-  const auto& frame_id_and_request = ongoing_navigation_resources_.find(
+  // Extract the entry up front so the resource is owned locally for the rest
+  // of this call. Although the heavy ad intervention now runs asynchronously,
+  // extracting the node first defends against any synchronous re-entrancy into
+  // DidFinishNavigation observing or removing this entry again.
+  auto request_node = ongoing_navigation_resources_.extract(
       navigation_handle->GetFrameTreeNodeId());
-  if (frame_id_and_request == ongoing_navigation_resources_.end()) {
+  if (request_node.empty()) {
     return;
   }
 
@@ -1289,8 +1312,7 @@ void AdsPageLoadMetricsObserver::ProcessOngoingNavigationResource(
           : content::RenderFrameHost::FromID(
                 navigation_handle->GetPreviousRenderFrameHostId());
 
-  ProcessResourceForFrame(rfh, frame_id_and_request->second);
-  ongoing_navigation_resources_.erase(frame_id_and_request);
+  ProcessResourceForFrame(rfh, request_node.mapped());
 }
 
 FrameTreeData* AdsPageLoadMetricsObserver::FindFrameData(
@@ -1333,6 +1355,26 @@ void AdsPageLoadMetricsObserver::MaybeTriggerHeavyAdIntervention(
     content::RenderFrameHost* render_frame_host,
     FrameTreeData* frame_data) {
   DCHECK(render_frame_host);
+  if (frame_data->MaybeTriggerHeavyAdIntervention() == HeavyAdAction::kNone) {
+    return;
+  }
+
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&AdsPageLoadMetricsObserver::TriggerHeavyAdIntervention,
+                     ads_weak_factory_.GetWeakPtr(),
+                     render_frame_host->GetGlobalId(),
+                     frame_data->AsWeakPtr()));
+}
+
+void AdsPageLoadMetricsObserver::TriggerHeavyAdIntervention(
+    content::GlobalRenderFrameHostId render_frame_host_id,
+    base::WeakPtr<FrameTreeData> frame_data) {
+  content::RenderFrameHost* render_frame_host =
+      content::RenderFrameHost::FromID(render_frame_host_id);
+  if (!render_frame_host || !frame_data) {
+    return;
+  }
   HeavyAdAction action = frame_data->MaybeTriggerHeavyAdIntervention();
   if (action == HeavyAdAction::kNone) {
     return;

@@ -19,6 +19,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "build/build_config.h"
 #include "components/image_fetcher/core/fake_image_decoder.h"
+#include "components/metrics/profile_metrics_service.h"
 #include "components/signin/internal/identity_manager/account_fetcher_service.h"
 #include "components/signin/internal/identity_manager/account_tracker_service.h"
 #include "components/signin/internal/identity_manager/accounts_cookie_mutator_impl.h"
@@ -48,6 +49,7 @@
 #include "base/check_deref.h"
 #include "chromeos/ash/components/account_manager/account_manager_factory.h"
 #include "components/account_manager_core/chromeos/account_manager.h"
+#include "components/policy/core/common/policy_pref_names.h"
 #include "components/signin/internal/identity_manager/test_profile_oauth2_token_service_delegate_chromeos.h"
 #endif
 
@@ -82,6 +84,7 @@ class IdentityManagerDependenciesOwner {
 
   sync_preferences::TestingPrefServiceSyncable* pref_service();
   TestSigninClient* signin_client();
+  metrics::ProfileMetricsService* profile_metrics_service();
 
  private:
 #if BUILDFLAG(IS_CHROMEOS)
@@ -96,6 +99,8 @@ class IdentityManagerDependenciesOwner {
       nullptr;
   std::unique_ptr<TestSigninClient> owned_signin_client_;
   raw_ptr<TestSigninClient> raw_signin_client_ = nullptr;
+
+  metrics::ProfileMetricsService profile_metrics_service_;
 };
 
 IdentityManagerDependenciesOwner::IdentityManagerDependenciesOwner(
@@ -142,6 +147,11 @@ TestSigninClient* IdentityManagerDependenciesOwner::signin_client() {
 
   return raw_signin_client_ ? raw_signin_client_.get()
                             : owned_signin_client_.get();
+}
+
+metrics::ProfileMetricsService*
+IdentityManagerDependenciesOwner::profile_metrics_service() {
+  return &profile_metrics_service_;
 }
 
 IdentityTestEnvironment::IdentityTestEnvironment(
@@ -200,10 +210,12 @@ IdentityTestEnvironment::IdentityTestEnvironment(
   SigninPrefs::RegisterProfilePrefs(test_pref_service->registry());
   IdentityManager::RegisterLocalStatePrefs(test_pref_service->registry());
 #if BUILDFLAG(IS_CHROMEOS)
-  account_manager::AccountManager::RegisterPrefs(test_pref_service->registry());
+  test_pref_service->registry()->RegisterBooleanPref(
+      policy::policy_prefs::kSecondaryGoogleAccountSigninAllowed, true);
 #endif  // BUILDFLAG(IS_CHROMEOS)
   owned_identity_manager_ = BuildIdentityManagerForTests(
-      test_signin_client, test_pref_service, base::FilePath());
+      test_signin_client, test_pref_service,
+      dependencies_owner_->profile_metrics_service(), base::FilePath());
 
   Initialize();
 }
@@ -214,9 +226,10 @@ std::unique_ptr<IdentityManager>
 IdentityTestEnvironment::BuildIdentityManagerForTests(
     SigninClient* signin_client,
     PrefService* pref_service,
+    metrics::ProfileMetricsService* profile_metrics_service,
     base::FilePath user_data_dir) {
-  auto account_tracker_service = std::make_unique<AccountTrackerService>();
-  account_tracker_service->Initialize(pref_service, user_data_dir);
+  auto account_tracker_service =
+      std::make_unique<AccountTrackerService>(pref_service, user_data_dir);
 
   auto* account_manager_factory = ash::AccountManagerFactory::Get();
   CHECK(account_manager_factory);
@@ -265,7 +278,8 @@ IdentityTestEnvironment::BuildIdentityManagerForTests(
 
   return FinishBuildIdentityManagerForTests(
       std::move(account_tracker_service), std::move(token_service),
-      signin_client, pref_service, account_manager_facade);
+      signin_client, pref_service, profile_metrics_service,
+      account_manager_facade);
 }
 #else
 // static
@@ -273,17 +287,18 @@ std::unique_ptr<IdentityManager>
 IdentityTestEnvironment::BuildIdentityManagerForTests(
     SigninClient* signin_client,
     PrefService* pref_service,
+    metrics::ProfileMetricsService* profile_metrics_service,
     base::FilePath user_data_dir) {
 #if BUILDFLAG(IS_ANDROID)
   SetUpFakeAccountManagerFacade();
 #endif
-  auto account_tracker_service = std::make_unique<AccountTrackerService>();
-  account_tracker_service->Initialize(pref_service, user_data_dir);
+  auto account_tracker_service =
+      std::make_unique<AccountTrackerService>(pref_service, user_data_dir);
   auto token_service =
       std::make_unique<FakeProfileOAuth2TokenService>(pref_service);
-  return FinishBuildIdentityManagerForTests(std::move(account_tracker_service),
-                                            std::move(token_service),
-                                            signin_client, pref_service);
+  return FinishBuildIdentityManagerForTests(
+      std::move(account_tracker_service), std::move(token_service),
+      signin_client, pref_service, profile_metrics_service);
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
@@ -308,25 +323,32 @@ IdentityTestEnvironment::FinishBuildIdentityManagerForTests(
     std::unique_ptr<AccountTrackerService> account_tracker_service,
     std::unique_ptr<ProfileOAuth2TokenService> token_service,
     SigninClient* signin_client,
-    PrefService* pref_service
+    PrefService* pref_service,
+    metrics::ProfileMetricsService* profile_metrics_service
 #if BUILDFLAG(IS_CHROMEOS)
     ,
     account_manager::AccountManagerFacade* account_manager_facade
 #endif
 ) {
   auto account_fetcher_service = std::make_unique<AccountFetcherService>();
+  auto account_fetcher_factory = std::make_unique<FakeAccountFetcherFactory>(
+      *token_service, *signin_client);
   account_fetcher_service->Initialize(
       signin_client, token_service.get(), account_tracker_service.get(),
       std::make_unique<image_fetcher::FakeImageDecoder>(),
-      std::make_unique<FakeAccountFetcherFactory>());
+      std::move(account_fetcher_factory));
 
   std::unique_ptr<PrimaryAccountManager> primary_account_manager =
       std::make_unique<PrimaryAccountManager>(
-          signin_client, token_service.get(), account_tracker_service.get());
+          signin_client, token_service.get(), account_tracker_service.get(),
+          profile_metrics_service);
 
   std::unique_ptr<GaiaCookieManagerService> gaia_cookie_manager_service =
       std::make_unique<GaiaCookieManagerService>(
           account_tracker_service.get(), token_service.get(), signin_client);
+  // Tests fake /ListAccounts responses without setting cookies.
+  gaia_cookie_manager_service->set_ignore_missing_gaia_cookies_for_testing(
+      true);
   IdentityManager::InitParameters init_params;
   init_params.primary_account_mutator =
       std::make_unique<PrimaryAccountMutatorImpl>(account_tracker_service.get(),
@@ -404,7 +426,7 @@ void IdentityTestEnvironment::WaitForRefreshTokensLoaded() {
 }
 
 CoreAccountInfo IdentityTestEnvironment::SetPrimaryAccount(
-    const std::string& email,
+    std::string_view email,
     ConsentLevel consent_level) {
   return signin::SetPrimaryAccount(identity_manager(), email, consent_level);
 }
@@ -422,7 +444,7 @@ void IdentityTestEnvironment::RemoveRefreshTokenForPrimaryAccount() {
 }
 
 AccountInfo IdentityTestEnvironment::MakePrimaryAccountAvailable(
-    const std::string& email,
+    std::string_view email,
     ConsentLevel consent_level) {
   return signin::MakePrimaryAccountAvailable(identity_manager(), email,
                                              consent_level);
@@ -503,6 +525,19 @@ void IdentityTestEnvironment::TriggerListAccount() {
 void IdentityTestEnvironment::SetAutomaticIssueOfAccessTokens(bool grant) {
   fake_token_service()->set_auto_post_fetch_response_on_message_loop(grant);
 }
+
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+void IdentityTestEnvironment::EnableTokenBindingRegistration() {
+  fake_token_service()->EnableTokenBindingRegistration();
+}
+
+void IdentityTestEnvironment::IssueTokenBindingRegistrationTokenForAuthCode(
+    std::string_view auth_code,
+    std::optional<signin::BindingKeyRegistrationTokenResult> result) {
+  fake_token_service()->IssueTokenBindingRegistrationTokenForAuthCode(
+      auth_code, std::move(result));
+}
+#endif
 
 void IdentityTestEnvironment::
     WaitForAccessTokenRequestIfNecessaryAndRespondWithToken(
@@ -730,13 +765,13 @@ void IdentityTestEnvironment::EnableRemovalOfExtendedAccountInfo() {
 
 void IdentityTestEnvironment::SimulateSuccessfulFetchOfAccountInfo(
     const CoreAccountId& account_id,
-    const std::string& email,
+    std::string_view email,
     const GaiaId& gaia,
-    const std::string& hosted_domain,
-    const std::string& full_name,
-    const std::string& given_name,
-    const std::string& locale,
-    const std::string& picture_url) {
+    std::string_view hosted_domain,
+    std::string_view full_name,
+    std::string_view given_name,
+    std::string_view locale,
+    std::string_view picture_url) {
   signin::SimulateSuccessfulFetchOfAccountInfo(
       identity_manager(), account_id, email, gaia, hosted_domain, full_name,
       given_name, locale, picture_url);
@@ -776,6 +811,10 @@ int IdentityTestEnvironment::
                  ->GetAccountFetcherService()
                  ->GetAccountFetcherFactoryForTest())
       ->GetNumCallsToPrepareForFetchingAccountCapabilities();
+}
+
+base::WeakPtr<IdentityTestEnvironment> IdentityTestEnvironment::GetWeakPtr() {
+  return weak_ptr_factory_.GetWeakPtr();
 }
 
 }  // namespace signin

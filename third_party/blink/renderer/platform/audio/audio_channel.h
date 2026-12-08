@@ -29,11 +29,9 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_AUDIO_AUDIO_CHANNEL_H_
 #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_AUDIO_AUDIO_CHANNEL_H_
 
-#include <memory>
-
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
-#include "base/memory/raw_ptr.h"
+#include "base/memory/raw_span.h"
 #include "base/numerics/checked_math.h"
 #include "third_party/blink/renderer/platform/audio/audio_array.h"
 #include "third_party/blink/renderer/platform/platform_export.h"
@@ -48,66 +46,35 @@ class PLATFORM_EXPORT AudioChannel final {
   // Memory can be externally referenced, or can be internally allocated with an
   // AudioFloatArray.
 
-  // Reference an external buffer.
-  AudioChannel(float* storage, uint32_t length)
-      : length_(length), raw_pointer_(storage), silent_(false) {}
-
   // Manage storage for us.
-  explicit AudioChannel(uint32_t length)
-      : length_(0), raw_pointer_(nullptr), silent_(true) {
-    CHECK(TryAllocate(length));
-  }
+  explicit AudioChannel(uint32_t length) { CHECK(TryAllocate(length)); }
 
   // A "blank" audio channel -- must call Set() before it's useful...
-  AudioChannel() : length_(0), raw_pointer_(nullptr), silent_(true) {}
+  AudioChannel() = default;
 
   // Methods for internal allocation.
   bool TryAllocate(uint32_t length);
 
-  // Redefine the memory for this channel. |storage| represents external memory
-  // not managed by this object.
-  void Set(float* storage, uint32_t length) {
-    mem_buffer_.reset();  // cleanup managed storage
-    raw_pointer_ = storage;
-    length_ = length;
+  void Set(base::span<float> storage) {
+    mem_buffer_ = AudioFloatArray();  // cleanup managed storage
+    data_span_ = storage;
     silent_ = false;
   }
 
   // How many sample-frames do we contain?
-  uint32_t length() const { return length_; }
+  uint32_t length() const { return static_cast<uint32_t>(data_span_.size()); }
 
   // ResizeSmaller() can only be called with a new length <= the current length.
   // The data stored in the bus will remain undisturbed.
   void ResizeSmaller(uint32_t new_length);
 
   // Direct access to PCM sample data. Non-const accessor clears silent flag.
-  float* MutableData() {
-    ClearSilentFlag();
-    return raw_pointer_ ? raw_pointer_.get() : mem_buffer_->Data();
-  }
-
-  const float* Data() const {
-    return raw_pointer_ ? raw_pointer_.get() : mem_buffer_->Data();
-  }
-
-  // Span-based access to PCM sample data. Non-const accessor clears silent
-  // flag.
   base::span<float> MutableSpan() {
     ClearSilentFlag();
-    if (mem_buffer_) {
-      return mem_buffer_->as_span();
-    }
-    // TODO(crbug.com/375449662): Spanify `raw_pointer_`.
-    return UNSAFE_TODO(base::span<float>(raw_pointer_.get(), length_));
+    return data_span_;
   }
 
-  base::span<const float> Span() const {
-    if (mem_buffer_) {
-      return mem_buffer_->as_span();
-    }
-    // TODO(crbug.com/375449662): Spanify `raw_pointer_`.
-    return UNSAFE_TODO(base::span<const float>(raw_pointer_.get(), length_));
-  }
+  base::span<const float> Span() const { return data_span_; }
 
   // Zeroes out all sample values in buffer.
   void Zero() {
@@ -142,11 +109,9 @@ class PLATFORM_EXPORT AudioChannel final {
   float MaxAbsValue() const;
 
  private:
-  uint32_t length_;
-
-  raw_ptr<float, DanglingUntriaged> raw_pointer_;
-  std::unique_ptr<AudioFloatArray> mem_buffer_;
-  bool silent_;
+  AudioFloatArray mem_buffer_;
+  base::raw_span<float> data_span_;
+  bool silent_ = true;
 };
 
 }  // namespace blink

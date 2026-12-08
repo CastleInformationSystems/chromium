@@ -5,7 +5,9 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_REMOTE_FRAME_H_
 #define THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_REMOTE_FRAME_H_
 
+#include "base/memory/raw_ptr.h"
 #include "base/task/single_thread_task_runner.h"
+#include "components/viz/common/surfaces/local_surface_id.h"
 #include "components/viz/common/surfaces/parent_local_surface_id_allocator.h"
 #include "services/network/public/cpp/permissions_policy/permissions_policy_declaration.h"
 #include "services/network/public/mojom/web_sandbox_flags.mojom-blink-forward.h"
@@ -121,9 +123,6 @@ class CORE_EXPORT RemoteFrame final : public Frame,
 
   void DidChangeVisibleToHitTesting() override;
 
-  void SetReplicatedPermissionsPolicyHeader(
-      const network::ParsedPermissionsPolicy& parsed_header);
-
   void SetReplicatedSandboxFlags(network::mojom::blink::WebSandboxFlags);
   void SetInsecureRequestPolicy(mojom::blink::InsecureRequestPolicy);
   void FrameRectsChanged(const gfx::Size& local_frame_size,
@@ -155,8 +154,6 @@ class CORE_EXPORT RemoteFrame final : public Frame,
                               bool is_pinch_gesture_active);
   // Called when the local root's visible viewport changes size.
   void DidChangeVisibleViewportSize(const gfx::Size& visible_viewport_size);
-  // Called when the local root's capture sequence number has changed.
-  void UpdateCaptureSequenceNumber(uint32_t sequence_number);
   // Called when the cursor accessibility scale factor changed.
   void CursorAccessibilityScaleFactorChanged(float scale_factor);
 
@@ -175,7 +172,9 @@ class CORE_EXPORT RemoteFrame final : public Frame,
   void SetReplicatedOrigin(
       const scoped_refptr<const SecurityOrigin>& origin,
       bool is_potentially_trustworthy_unique_origin) override;
-  void SetReplicatedIsAdFrame(bool is_ad_frame) override;
+  void SetReplicatedAdFrameStatus(
+      mojom::blink::FrameAdStatus ad_frame_status) override;
+  void SetReplicatedIsSecureContextRoot(bool is_secure_context_root) override;
   void SetReplicatedName(const String& name,
                          const String& unique_name) override;
   void DispatchLoadEventForFrameOwner() override;
@@ -214,8 +213,8 @@ class CORE_EXPORT RemoteFrame final : public Frame,
   void EnableAutoResize(const gfx::Size& min_size,
                         const gfx::Size& max_size) override;
   void DisableAutoResize() override;
-  void DidUpdateVisualProperties(
-      const cc::RenderFrameMetadata& metadata) override;
+  void DidUpdateChildLocalSurfaceId(
+      const viz::LocalSurfaceId& local_surface_id) override;
   void SetFrameSinkId(const viz::FrameSinkId& frame_sink_id,
                       bool allow_paint_holding) override;
   void ChildProcessGone() override;
@@ -233,7 +232,6 @@ class CORE_EXPORT RemoteFrame final : public Frame,
       Vector<mojom::blink::CreateRemoteChildParamsPtr> params,
       const std::optional<base::UnguessableToken>& navigation_metrics_token)
       override;
-  void ForwardFencedFrameEventToEmbedder(const String& event_type) override;
 
   // Called only when this frame has a local frame owner.
   gfx::Size GetOutermostMainFrameSize() const override;
@@ -243,11 +241,6 @@ class CORE_EXPORT RemoteFrame final : public Frame,
 
   // blink::mojom::RemoteMainFrame overrides:
   //
-  // Use to transfer TextAutosizer state from the local main frame renderer to
-  // remote main frame renderers.
-  void UpdateTextAutosizerPageInfo(
-      mojom::blink::TextAutosizerPageInfoPtr page_info) override;
-
   // Indicate that this frame was attached as a MainFrame.
   void WasAttachedAsRemoteMainFrame(
       mojo::PendingAssociatedReceiver<mojom::blink::RemoteMainFrame>
@@ -305,7 +298,8 @@ class CORE_EXPORT RemoteFrame final : public Frame,
   // The WebFrameWidget of the nearest ancestor local root. If the proxy has no
   // local root ancestor (eg it is a proxy of the root frame) then the pointer
   // is null.
-  WebFrameWidget* ancestor_widget_;
+  raw_ptr<WebFrameWidget, UnprotectedInRelease | DanglingUntriaged>
+      ancestor_widget_;
 
   // True when the process rendering the child's frame contents has terminated
   // and ChildProcessGone() is called.
@@ -314,8 +308,9 @@ class CORE_EXPORT RemoteFrame final : public Frame,
   // Will be nullptr when this RemoteFrame's parent is not a LocalFrame.
   std::unique_ptr<ChildFrameCompositingHelper> compositing_helper_;
 
-  // Whether the frame is considered to be an ad frame by Ad Tagging.
-  bool is_ad_frame_;
+  // The ad status of this frame.
+  mojom::blink::FrameAdStatus ad_frame_status_ =
+      mojom::blink::FrameAdStatus::kNotAd;
 
   HeapMojoAssociatedRemote<mojom::blink::RemoteFrameHost>
       remote_frame_host_remote_{nullptr};

@@ -54,6 +54,7 @@
 #include "components/vector_icons/vector_icons.h"
 #include "ui/accessibility/ax_tree_id.h"
 #include "ui/aura/client/aura_constants.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/display/manager/display_manager.h"
 #include "ui/display/screen.h"
 #include "ui/gfx/canvas.h"
@@ -70,6 +71,13 @@
 namespace ash {
 namespace debug {
 namespace {
+
+// Toast debug shortcut constants.
+constexpr char16_t kOnelineToastText[] = u"SystemUI toast text string";
+constexpr char16_t kMultilineToastText[] =
+    u"SystemUI toast text string that breaks to two lines due to accomodate "
+    u"long strings or translations. The text container has a max-width of "
+    u"512px.";
 
 void HandlePrintLayerHierarchy() {
   std::ostringstream out;
@@ -259,13 +267,6 @@ void HandleShowInformedRestore() {
   }
 }
 
-// Toast debug shortcut constants.
-const std::u16string oneline_toast_text = u"SystemUI toast text string";
-const std::u16string multiline_toast_text =
-    u"SystemUI toast text string that breaks to two lines due to accomodate "
-    u"long strings or translations. The text container has a max-width of "
-    u"512px.";
-
 void HandleShowToast() {
   // Iterates through all toast variations, which are a combination of having
   // multi-line text, a leading icon, and a text or icon button.
@@ -280,7 +281,7 @@ void HandleShowToast() {
 
   ToastData toast_data(
       /*id=*/"id", ToastCatalogName::kDebugCommand,
-      has_multiline_text ? multiline_toast_text : oneline_toast_text,
+      has_multiline_text ? kMultilineToastText : kOnelineToastText,
       ToastData::kDefaultToastDuration,
       /*visible_on_lock_screen=*/true);
   if (has_leading_icon) {
@@ -330,7 +331,9 @@ void HandleShowSystemNudge() {
 
   if (has_image) {
     nudge_data.image_model = ui::ImageModel::FromVectorIcon(
-        vector_icons::kDogfoodIcon, kColorAshIconColorPrimary,
+        ::features::IsRoundedIconsEnabled() ? vector_icons::kPetsIcon
+                                            : vector_icons::kDogfoodOldIcon,
+        kColorAshIconColorPrimary,
         /*icon_size=*/60);
   }
 

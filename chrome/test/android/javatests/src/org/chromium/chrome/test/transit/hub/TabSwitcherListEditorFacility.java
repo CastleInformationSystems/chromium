@@ -9,8 +9,6 @@ import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withParent;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
 
-import static org.chromium.base.test.transit.ViewSpec.viewSpec;
-
 import android.view.View;
 
 import androidx.recyclerview.widget.RecyclerView;
@@ -22,7 +20,7 @@ import org.chromium.base.test.transit.Station;
 import org.chromium.base.test.transit.TripBuilder;
 import org.chromium.base.test.transit.ViewElement;
 import org.chromium.base.test.util.ViewActionOnDescendant;
-import org.chromium.chrome.test.R;
+import org.chromium.chrome.R;
 import org.chromium.chrome.test.transit.tabmodel.TabGroupUtil;
 
 import java.util.ArrayList;
@@ -41,6 +39,7 @@ public class TabSwitcherListEditorFacility<HostStationT extends TabSwitcherStati
     public final ViewElement<View> editorLayoutElement;
     public final ViewElement<RecyclerView> tabListRecyclerViewElement;
     public final ViewElement<View> selectionTitleElement;
+    public final ViewElement<View> menuButtonElement;
 
     public TabSwitcherListEditorFacility(
             List<Integer> tabIdsSelected, List<List<Integer>> tabGroupsSelected) {
@@ -54,10 +53,10 @@ public class TabSwitcherListEditorFacility<HostStationT extends TabSwitcherStati
                                 RecyclerView.class, withId(R.id.tab_list_recycler_view)));
         selectionTitleElement =
                 declareView(
-                        viewSpec(
-                                withText(getSelectionModeNumberText()),
-                                withId(R.id.down),
-                                withParent(withId(R.id.selection_mode_number))));
+                        withText(getSelectionModeNumberText()),
+                        withId(R.id.down),
+                        withParent(withId(R.id.selection_mode_number)));
+        menuButtonElement = declareView(withId(R.id.list_menu_button));
     }
 
     private String getSelectionModeNumberText() {
@@ -119,10 +118,7 @@ public class TabSwitcherListEditorFacility<HostStationT extends TabSwitcherStati
 
     /** Open the app menu, which looks different while selecting tabs. */
     public TabListEditorAppMenu<HostStationT> openAppMenuWithEditor() {
-        return mHostStation
-                .menuButtonElement
-                .clickTo()
-                .enterFacility(new TabListEditorAppMenu<>(this));
+        return menuButtonElement.clickTo().enterFacility(new TabListEditorAppMenu<>(this));
     }
 
     /**

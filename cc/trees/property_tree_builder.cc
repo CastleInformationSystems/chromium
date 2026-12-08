@@ -288,7 +288,7 @@ bool PropertyTreeBuilderContext::AddTransformNodeIfNeeded(
   }
 
   transform_tree_->Insert(TransformNode(), parent_index);
-  TransformNode* node = transform_tree_->back();
+  TransformNode* node = transform_tree_->MutableBack();
   layer->SetTransformTreeIndex(node->id);
   data_for_children->transform_tree_parent = node->id;
 
@@ -343,10 +343,6 @@ RenderSurfaceReason ComputeRenderSurfaceReason(const MutatorHost& mutator_host,
 
   if (layer->mask_layer()) {
     return RenderSurfaceReason::kMask;
-  }
-
-  if (layer->trilinear_filtering()) {
-    return RenderSurfaceReason::kTrilinearFiltering;
   }
 
   if (!layer->filters().IsEmpty()) {
@@ -488,7 +484,7 @@ bool PropertyTreeBuilderContext::AddEffectNodeIfNeeded(
   }
 
   int node_id = effect_tree_->Insert(EffectNode(), parent_id);
-  EffectNode* node = effect_tree_->back();
+  EffectNode* node = effect_tree_->MutableBack();
 
   node->element_id =
       layer->element_id() ? layer->element_id() : ElementId(layer->id());
@@ -522,11 +518,12 @@ bool PropertyTreeBuilderContext::AddEffectNodeIfNeeded(
     node->backdrop_mask_element_id = layer->mask_layer()->element_id();
     layer->mask_layer()->SetIsBackdropFilterMask(true);
   }
-  node->trilinear_filtering = layer->trilinear_filtering();
   node->has_potential_opacity_animation = has_potential_opacity_animation;
   node->has_potential_filter_animation = has_potential_filter_animation;
   node->subtree_hidden = layer->hide_layer_and_subtree();
-  node->effect_changed = layer->subtree_property_changed();
+  if (layer->subtree_property_changed()) {
+    node->SetEffectChanged(DamageReason::kUntracked);
+  }
   node->subtree_has_copy_request = layer->subtree_has_copy_request();
   node->render_surface_reason = render_surface_reason;
   node->closest_ancestor_with_cached_render_surface_id =
@@ -617,12 +614,11 @@ bool PropertyTreeBuilderContext::UpdateRenderSurfaceIfNeeded(
     return false;
   }
 
-  EffectNode* effect_node =
-      effect_tree_->Node(data_for_children->effect_tree_parent);
+  EffectNode& effect_node =
+      effect_tree_->MutableNode(data_for_children->effect_tree_parent);
   const bool has_rounded_corner =
-      effect_node->mask_filter_info.HasRoundedCorners();
-  const bool has_gradient_mask =
-      effect_node->mask_filter_info.HasGradientMask();
+      effect_node.mask_filter_info.HasRoundedCorners();
+  const bool has_gradient_mask = effect_node.mask_filter_info.HasGradientMask();
 
   // Having a mask (either rounded corner or gradient) should trigger a
   // transform node.
@@ -636,9 +632,9 @@ bool PropertyTreeBuilderContext::UpdateRenderSurfaceIfNeeded(
   // handle a single rrect/gradient mask per quad at draw time, it would be
   // unable to handle intersections thus resulting in artifacts.
   if (subtree_has_overlapping_rounded_corner && has_rounded_corner) {
-    effect_node->render_surface_reason = RenderSurfaceReason::kRoundedCorner;
+    effect_node.render_surface_reason = RenderSurfaceReason::kRoundedCorner;
   } else if (subtree_has_gradient_mask && has_gradient_mask) {
-    effect_node->render_surface_reason = RenderSurfaceReason::kGradientMask;
+    effect_node.render_surface_reason = RenderSurfaceReason::kGradientMask;
   }
 
   // Inform the parent that its subtree has a mask (either rounded corner or
@@ -651,12 +647,12 @@ bool PropertyTreeBuilderContext::UpdateRenderSurfaceIfNeeded(
   // rounded corners.
   *data_for_children->subtree_has_overlapping_rounded_corner =
       (subtree_has_overlapping_rounded_corner &&
-       !effect_node->HasRenderSurface()) ||
+       !effect_node.HasRenderSurface()) ||
       (has_rounded_corner && !is_rounded_corner_layer_within_parent_bounds);
   *data_for_children->subtree_has_gradient_mask =
-      (subtree_has_gradient_mask && !effect_node->HasRenderSurface()) ||
+      (subtree_has_gradient_mask && !effect_node.HasRenderSurface()) ||
       has_gradient_mask;
-  return effect_node->HasRenderSurface();
+  return effect_node.HasRenderSurface();
 }
 
 bool PropertyTreeBuilderContext::IsRoundedCornerLayerWithinParentLayerBounds(

@@ -9,7 +9,6 @@
 
 #import "ios/chrome/browser/save_to_drive/ui_bundled/file_destination_picker_action_delegate.h"
 
-@protocol AccountPickerCommands;
 @protocol AccountPickerConsumer;
 class AuthenticationService;
 class ChromeAccountManagerService;
@@ -32,6 +31,8 @@ class DownloadTask;
 }
 
 // Mediator for the Save to Drive feature.
+// All identities handled by this mediator are on the device and match
+// `kRestrictAccountsToPatterns`.
 @interface SaveToDriveMediator : NSObject <FileDestinationPickerActionDelegate>
 
 @property(nonatomic, weak) id<AccountPickerConsumer> accountPickerConsumer;
@@ -44,7 +45,6 @@ class DownloadTask;
            saveToDriveHandler:(id<SaveToDriveCommands>)saveToDriveHandler
     manageStorageAlertHandler:
         (id<ManageStorageAlertCommands>)manageStorageAlertHandler
-         accountPickerHandler:(id<AccountPickerCommands>)accountPickerHandler
                   prefService:(PrefService*)prefService
         authenticationService:(AuthenticationService*)authenticationService
         accountManagerService:
@@ -66,6 +66,16 @@ class DownloadTask;
 
 // Called when the user taps "Cancel" in the account picker view.
 - (void)cancelSaveToDrive;
+
+// Returns true if the selected file destination requires the user to be signed
+// in and the user is not signed in.
+- (BOOL)selectedFileDestinationRequiresSignin;
+
+// Returns true if the user has any identities on device.
+- (BOOL)hasIdentitiesOnDevice;
+
+// Returns true if the user is signed in.
+- (BOOL)isSignedIn;
 
 @end
 

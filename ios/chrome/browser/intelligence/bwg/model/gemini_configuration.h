@@ -20,7 +20,6 @@ enum class EntryPoint;
 
 namespace ios::provider {
 enum class GeminiLocationPermissionState;
-enum class BWGPageContextState;
 enum class GeminiPageContextComputationState;
 enum class GeminiPageContextAttachmentState;
 }  // namespace ios::provider
@@ -55,12 +54,6 @@ class PageContext;
 @property(nonatomic, assign) ios::provider::GeminiPageContextComputationState
     geminiPageContextComputationState;
 
-// The state of the BWG PageContext computation.
-// TODO(crbug.com/467341090): Remove this property once all callers have
-// migrated.
-@property(nonatomic, assign) ios::provider::GeminiPageContextComputationState
-    BWGPageContextComputationState;
-
 // The state of the Gemini PageContext attachment.
 @property(nonatomic, assign) ios::provider::GeminiPageContextAttachmentState
     geminiPageContextAttachmentState;
@@ -93,6 +86,9 @@ class PageContext;
 // Whether the zero-state suggestion chips should be shown.
 @property(nonatomic, assign) BOOL shouldShowSuggestionChips;
 
+// Whether to show the account snackbar when the active account is mismatched.
+@property(nonatomic, assign) BOOL shouldShowAccountSnackbar;
+
 // Label displayed from a Gemini contextual cue chip.
 @property(nonatomic, copy) NSString* contextualCueChipLabel;
 
@@ -102,15 +98,14 @@ class PageContext;
 // Whether to show the Gemini image remix in-product help in the Floaty.
 @property(nonatomic, assign) BOOL imageRemixIPHShouldShow;
 
-// Whether to use the response ready interval to show the response ready
-// notification in the floaty.
-@property(nonatomic, assign) double responseReadyInterval;
+// Whether to show the Gemini Live onboarding in-product help.
+@property(nonatomic, assign) BOOL shouldShowGeminiLiveIPH;
 
-// Whether to use the dynamic size for the response view in the floaty.
-@property(nonatomic, assign) BOOL responseViewDynamicSizeEnabled;
+// Whether to show the Gemini Live "new" badge.
+@property(nonatomic, assign) BOOL shouldShowGeminiLiveNewBadge;
 
-// Whether chat persistence is enabled.
-@property(nonatomic, assign) BOOL geminiChatPersistenceEnabled;
+// The text to display for the Gemini Live in-product help.
+@property(nonatomic, copy) NSString* geminiLiveIPHText;
 
 // The initial bottom offset of the floaty.
 @property(nonatomic, assign) CGFloat initialBottomOffset;
@@ -121,6 +116,20 @@ class PageContext;
 
 // The entry point where the floaty was triggered from.
 @property(nonatomic, assign) gemini::EntryPoint entryPoint;
+
+// Whether the account requires capability-based restriction.
+@property(nonatomic, assign) BOOL needsAccountCapabilityRestriction;
+
+// Whether query submission should be blocked while page context is loading.
+@property(nonatomic, assign) BOOL blockQuerySubmissionWhileLoading;
+
+// Whether to display the page loading snackbar on the opening invocation while
+// page context is loading.
+@property(nonatomic, assign) BOOL showPageLoadingSnackbarOnOpeningInvocation;
+
+// Whether to automatically submit the prepopulated prompt upon presenting the
+// floaty.
+@property(nonatomic, assign) BOOL shouldAutoSubmit;
 
 @end
 

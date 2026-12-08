@@ -13,13 +13,13 @@
 #include <vector>
 
 #include "base/functional/bind.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/task_runner.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "build/chromeos_buildflags.h"
+#include "components/user_prefs/user_prefs.h"
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/color_chooser.h"
@@ -52,10 +52,12 @@
 #include "third_party/blink/public/mojom/page/draggable_region.mojom.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkRegion.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
 #include "ui/events/keycodes/keyboard_codes.h"
+#include "ui/gfx/draggable_region.h"
 #include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/gfx/geometry/size.h"
 
@@ -336,6 +338,7 @@ void AppWindow::Init(const GURL& url,
 
   AppWindowRegistry::Get(browser_context_)->AddAppWindow(this);
 
+  base::WeakPtr<AppWindow> weak_this = weak_ptr_factory_.GetWeakPtr();
   if (new_params.hidden) {
     // Although the window starts hidden by default, calling Hide() here
     // notifies observers of the window being hidden.
@@ -351,12 +354,23 @@ void AppWindow::Init(const GURL& url,
       Minimize();
     }
 
+    // `Fullscreen()` (or another state transition) can synchronously close the
+    // window and destroy `this`.
+    if (!weak_this) {
+      return;
+    }
+
     Show(new_params.focused ? SHOW_ACTIVE : SHOW_INACTIVE);
+  }
+
+  if (!weak_this) {
+    return;
   }
 
   OnNativeWindowChanged();
 
-  ExtensionRegistry::Get(browser_context_)->AddObserver(this);
+  extension_registry_observation_.Observe(
+      ExtensionRegistry::Get(browser_context_));
 
   // Close when the browser process is exiting.
   app_delegate_->SetTerminatingCallback(base::BindOnce(
@@ -365,9 +379,7 @@ void AppWindow::Init(const GURL& url,
   app_window_contents_->LoadContents(new_params.creator_process_id);
 }
 
-AppWindow::~AppWindow() {
-  ExtensionRegistry::Get(browser_context_)->RemoveObserver(this);
-}
+AppWindow::~AppWindow() = default;
 
 void AppWindow::RequestMediaAccessPermission(
     content::WebContents* web_contents,
@@ -397,11 +409,16 @@ WebContents* AppWindow::OpenURLFromTab(
   return helper_->OpenURLFromTab(params, std::move(navigation_handle_callback));
 }
 
+bool AppWindow::ShouldAllowRendererInitiatedCrossProcessNavigation(
+    bool is_outermost_main_frame_navigation) {
+  return !is_outermost_main_frame_navigation;
+}
+
 content::WebContents* AppWindow::AddNewContents(
     WebContents* source,
     std::unique_ptr<WebContents> new_contents,
     const GURL& target_url,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     const blink::mojom::WindowFeatures& window_features,
     bool user_gesture,
     bool* was_blocked) {
@@ -645,9 +662,7 @@ void AppWindow::SetFullscreen(FullscreenType type, bool enable) {
     // TODO(bartfab): Add a test once it becomes possible to simulate a user
     // gesture. http://crbug.com/40300937
     if (type != FULLSCREEN_TYPE_FORCED) {
-      PrefService* prefs =
-          ExtensionsBrowserClient::Get()->GetPrefServiceForContext(
-              browser_context());
+      PrefService* prefs = user_prefs::UserPrefs::Get(browser_context());
       if (!prefs->GetBoolean(pref_names::kAppFullscreenAllowed))
         return;
     }
@@ -725,6 +740,7 @@ void AppWindow::Show(ShowType show_type) {
   bool was_hidden = is_hidden_ || !has_been_shown_;
   is_hidden_ = false;
 
+  base::WeakPtr<AppWindow> weak_this = weak_ptr_factory_.GetWeakPtr();
   switch (show_type) {
     case SHOW_ACTIVE:
       GetBaseWindow()->Show();
@@ -733,13 +749,20 @@ void AppWindow::Show(ShowType show_type) {
       GetBaseWindow()->ShowInactive();
       break;
   }
+  if (!weak_this) {
+    return;
+  }
   AppWindowRegistry::Get(browser_context_)->AppWindowShown(this, was_hidden);
   has_been_shown_ = true;
 }
 
 void AppWindow::Hide() {
   is_hidden_ = true;
+  base::WeakPtr<AppWindow> weak_this = weak_ptr_factory_.GetWeakPtr();
   GetBaseWindow()->Hide();
+  if (!weak_this) {
+    return;
+  }
   AppWindowRegistry::Get(browser_context_)->AppWindowHidden(this);
   app_delegate_->OnHide();
 }
@@ -855,7 +878,14 @@ void AppWindow::DidDownloadFavicon(
 }
 
 void AppWindow::SetNativeWindowFullscreen() {
+  // `SetFullscreen()` can trigger window closure (e.g. on macOS when spinning a
+  // nested run loop), destroying `this`. Use a WeakPtr to avoid Use-After-Free
+  // when calling RestoreAlwaysOnTop(). See crbug.com/516948486.
+  base::WeakPtr<AppWindow> weak_this = weak_ptr_factory_.GetWeakPtr();
   native_app_window_->SetFullscreen(fullscreen_types_);
+  if (!weak_this) {
+    return;
+  }
 
   RestoreAlwaysOnTop();
 }
@@ -1096,14 +1126,7 @@ AppWindow::CreateParams AppWindow::LoadDefaults(CreateParams params) const {
 // static
 SkRegion* AppWindow::RawDraggableRegionsToSkRegion(
     const std::vector<blink::mojom::DraggableRegionPtr>& regions) {
-  SkRegion* sk_region = new SkRegion;
-  for (const auto& region : regions) {
-    sk_region->op(
-        SkIRect::MakeLTRB(region->bounds.x(), region->bounds.y(),
-                          region->bounds.right(), region->bounds.bottom()),
-        region->draggable ? SkRegion::kUnion_Op : SkRegion::kDifference_Op);
-  }
-  return sk_region;
+  return new SkRegion(gfx::DraggableRegionsToSkRegion(regions));
 }
 
 }  // namespace extensions

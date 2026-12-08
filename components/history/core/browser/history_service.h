@@ -17,6 +17,7 @@
 #include "base/callback_list.h"
 #include "base/check.h"
 #include "base/containers/flat_set.h"
+#include "base/containers/span.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -38,6 +39,7 @@
 #include "components/favicon_base/favicon_types.h"
 #include "components/favicon_base/favicon_usage_data.h"
 #include "components/history/core/browser/history_types.h"
+#include "components/history/core/browser/journeys/journey.h"
 #include "components/history/core/browser/keyword_id.h"
 #include "components/history/core/browser/url_row.h"
 #include "components/keyed_service/core/keyed_service.h"
@@ -76,6 +78,7 @@ class DeleteDirectiveHandler;
 struct DownloadRow;
 struct HistoryAddPageArgs;
 class HistoryBackend;
+class HistoryBackendRunner;
 class HistoryClient;
 class HistoryDBTask;
 struct HistoryDatabaseParams;
@@ -109,11 +112,10 @@ class HistoryService : public KeyedService,
 
   ~HistoryService() override;
 
-  // Initializes the history service, returning true on success. On false, do
-  // not call any other functions. The given directory will be used for storing
-  // the history files.
-  bool Init(const HistoryDatabaseParams& history_database_params) {
-    return Init(false, history_database_params);
+  // Initializes the history service. The given directory will be used for
+  // storing the history files.
+  void Init(const HistoryDatabaseParams& history_database_params) {
+    Init(false, history_database_params);
   }
 
   // Returns the directory containing the History databases.
@@ -228,13 +230,6 @@ class HistoryService : public KeyedService,
                              const GURL& url,
                              base::Time end_ts);
 
-  // Updates the history database by setting the browsing topics allowed bit.
-  // The page can be identified by the combination of the context id, the
-  // navigation entry id and the url. No-op if the page is not found.
-  void SetBrowsingTopicsAllowed(ContextID context_id,
-                                int nav_entry_id,
-                                const GURL& url);
-
   // Updates the history database by setting the detected language of the page
   // content.
   // The page can be identified by the combination of the context id, the
@@ -311,6 +306,18 @@ class HistoryService : public KeyedService,
   virtual base::CancelableTaskTracker::TaskId QueryURL(
       const GURL& url,
       QueryURLCallback callback,
+      base::CancelableTaskTracker* tracker);
+
+  // Returns one `URLID` per input URL, in input order; unknown URLs map to 0.
+  // Returns `nullopt` if the history database is unavailable.
+  using QueryUrlIdsCallback =
+      base::OnceCallback<void(std::optional<std::vector<URLID>>)>;
+
+  // Bulk variant of `QueryURL` that resolves many URLs in a single backend
+  // round trip.
+  base::CancelableTaskTracker::TaskId QueryUrlIds(
+      const std::vector<GURL>& urls,
+      QueryUrlIdsCallback callback,
       base::CancelableTaskTracker* tracker);
 
   // Queries the basic information about the URL in the history database, and
@@ -663,7 +670,7 @@ class HistoryService : public KeyedService,
   // the new cluster. It is expected for this to only be called for local
   // visits. Virtual for testing.
   virtual base::CancelableTaskTracker::TaskId ReserveNextClusterIdWithVisit(
-      const ClusterVisit& cluster_visit,
+      ClusterVisit cluster_visit,
       base::OnceCallback<void(ClusterId)> callback,
       base::CancelableTaskTracker* tracker);
 
@@ -671,7 +678,7 @@ class HistoryService : public KeyedService,
   // Virtual for testing.
   virtual base::CancelableTaskTracker::TaskId AddVisitsToCluster(
       ClusterId cluster_id,
-      const std::vector<ClusterVisit>& visits,
+      std::vector<ClusterVisit> visits,
       base::OnceClosure callback,
       base::CancelableTaskTracker* tracker);
 
@@ -691,7 +698,7 @@ class HistoryService : public KeyedService,
   // Updates the details of the existing cluster visit that has the same visit
   // ID as `new_cluster_visit`.
   virtual base::CancelableTaskTracker::TaskId UpdateClusterVisit(
-      const history::ClusterVisit& new_cluster_visit,
+      history::ClusterVisit new_cluster_visit,
       base::OnceClosure callback,
       base::CancelableTaskTracker* tracker);
 
@@ -706,6 +713,44 @@ class HistoryService : public KeyedService,
       size_t max_visits_soft_cap,
       base::OnceCallback<void(std::vector<Cluster>)> callback,
       bool include_keywords_and_duplicates,
+      base::CancelableTaskTracker* tracker);
+
+  // Journeys ------------------------------------------------------------------
+
+  using GetJourneyCallback =
+      base::OnceCallback<void(std::optional<journeys::Journey>)>;
+  // Retrieves the journey identified by `journey_id`, with history entries
+  // resolved to URLs and titles. `callback` is invoked on the calling sequence
+  // with `std::nullopt` if there is no such journey, or if it contains
+  // unresolved visits (the same journeys `GetAllJourneys()` excludes).
+  // Note: Virtual needed for mocking.
+  virtual base::CancelableTaskTracker::TaskId GetJourney(
+      const std::string& journey_id,
+      GetJourneyCallback callback,
+      base::CancelableTaskTracker* tracker);
+
+  using GetAllJourneysCallback =
+      base::OnceCallback<void(std::vector<journeys::Journey>)>;
+  // Retrieves all stored journeys with history entries resolved to URLs and
+  // titles. Excludes journeys containing unresolved visits. `callback` is
+  // invoked on the calling sequence with the resulting journeys.
+  // Note: Virtual needed for mocking.
+  virtual base::CancelableTaskTracker::TaskId GetAllJourneys(
+      GetAllJourneysCallback callback,
+      base::CancelableTaskTracker* tracker);
+
+  using GetUnresolvableJourneysCountForFishfoodCallback =
+      base::OnceCallback<void(size_t)>;
+  // Retrieves the count of stored journeys that cannot be resolved due to at
+  // least one missing visit on this device. `callback` is invoked on the
+  // calling sequence. Temporary for Topics fishfood evaluation; will not stay
+  // in production code.
+  // TODO(crbug.com/568422896): Remove once Topics fishfood evaluation is
+  // complete.
+  // Note: Virtual needed for mocking.
+  virtual base::CancelableTaskTracker::TaskId
+  GetUnresolvableJourneysCountForFishfood(
+      GetUnresolvableJourneysCountForFishfoodCallback callback,
       base::CancelableTaskTracker* tracker);
 
   // Observers -----------------------------------------------------------------
@@ -804,17 +849,30 @@ class HistoryService : public KeyedService,
   std::unique_ptr<syncer::DataTypeControllerDelegate>
   GetHistorySyncControllerDelegate();
 
+  // For sync codebase only: instantiates a controller delegate to interact with
+  // JourneysSyncBridge. Must be called from the UI thread.
+  std::unique_ptr<syncer::DataTypeControllerDelegate>
+  GetJourneysSyncControllerDelegate();
+
   // Sends the SyncService's TransportState `state` to the backend, which will
   // pass it on to the HistorySyncBridge.
   void SetSyncTransportState(syncer::SyncService::TransportState state);
 
-  // Override `backend_task_runner_` for testing; needs to be called before
-  // Init.
+  // Ensures that HistoryBackend::Init has been scheduled. If backend
+  // initialization was deferred during startup, this will schedule it
+  // immediately. Safe to call multiple times (subsequent calls are no-ops).
+  void EnsureBackendInitScheduled() const;
+
+  // Override backend task runner for testing; needs to be called before Init().
   void set_backend_task_runner_for_testing(
       scoped_refptr<base::SequencedTaskRunner> task_runner) {
-    DCHECK(!backend_task_runner_);
-    backend_task_runner_ = std::move(task_runner);
+    DCHECK(!backend_runner_);
+    backend_task_runner_for_testing_ = std::move(task_runner);
   }
+
+  // Returns true if HistoryBackend::Init has been scheduled on the backend
+  // task runner.
+  bool is_backend_init_scheduled_for_testing() const;
 
  protected:
   // These are not currently used, hopefully we can do something in the future
@@ -854,7 +912,7 @@ class HistoryService : public KeyedService,
 
   // Low-level Init().  Same as the public version, but adds a `no_db` parameter
   // that is only set by unittests which causes the backend to not init its DB.
-  bool Init(bool no_db, const HistoryDatabaseParams& history_database_params);
+  void Init(bool no_db, const HistoryDatabaseParams& history_database_params);
 
   // Notification from the backend that it has finished loading. Sends
   // notification (NOTIFY_HISTORY_LOADED) and sets backend_loaded_ to true.
@@ -968,7 +1026,7 @@ class HistoryService : public KeyedService,
   // long as its size is larger than a specific value.
   base::CancelableTaskTracker::TaskId GetLargestFaviconForURL(
       const GURL& page_url,
-      const std::vector<favicon_base::IconTypeSet>& icon_types,
+      base::span<const favicon_base::IconTypeSet> icon_types,
       int minimum_size_in_pixels,
       favicon_base::FaviconRawBitmapCallback callback,
       base::CancelableTaskTracker* tracker);
@@ -1119,23 +1177,46 @@ class HistoryService : public KeyedService,
 
   // Whether the given `url` should be added to history. See
   // HistoryClient::GetCanAddURLCallback().
-  bool CanAddURL(const GURL& url);
+  bool CanAddURL(const GURL& url) const;
 
   // A helper function that records UMA metrics on the PageTransition type of
   // each visit added to the VisitedLinks hashtable.
   void LogTransitionMetricsForVisit(ui::PageTransition transition);
+
+  // Returns the backend task runner from `backend_runner_`, ensuring that
+  // HistoryBackend::Init has been scheduled first if it was deferred during
+  // startup. This is called when dispatching queries and requests to
+  // HistoryBackend.
+  base::SequencedTaskRunner* GetBackendTaskRunner() const;
+
+  // Dispatches a task to the backend sequence without triggering backend
+  // initialization. ONLY for in-memory updates (e.g. sync device info,
+  // shutdown) that do not require the database to be open.
+  void PostBackendTaskWithoutInit(const base::Location& from_here,
+                                  base::OnceClosure task);
+
+  bool ShouldDeferBackendInit() const;
 
   SEQUENCE_CHECKER(sequence_checker_);
 
   // The directory containing the History databases.
   base::FilePath history_dir_;
 
-  // The TaskRunner to which HistoryBackend tasks are posted. Nullptr once
-  // Cleanup() is called.
-  scoped_refptr<base::SequencedTaskRunner> backend_task_runner_;
+  // Manages the backend task runner and initialization of HistoryBackend.
+  // Nullptr once Cleanup() is called.
+  std::unique_ptr<HistoryBackendRunner> backend_runner_;
+
+  // True once Cleanup() has been called.
+  bool is_cleaned_up_ = false;
+
+  // Overridden backend task runner for testing, if set before Init().
+  scoped_refptr<base::SequencedTaskRunner> backend_task_runner_for_testing_;
 
   // This class has most of the implementation. You MUST communicate with this
-  // class ONLY through `backend_task_runner_`.
+  // class ONLY by dispatching tasks through `GetBackendTaskRunner()` (or
+  // `ScheduleTask()`) for tasks that require the database, or through
+  // `PostBackendTaskWithoutInit()` for in-memory tasks that should not trigger
+  // backend initialization.
   //
   // This pointer will be null once Cleanup() has been called, meaning no
   // more tasks should be scheduled.

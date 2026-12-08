@@ -13,15 +13,18 @@
 #include "base/debug/debugger.h"
 #include "base/debug/leak_annotations.h"
 #include "base/feature_list.h"
-#include "base/i18n/rtl.h"
+#include "base/i18n/icubridge/default_icu_locale.h"
+#include "base/i18n/language_tag.h"
+#include "base/i18n/tag_converters.h"
 #include "base/message_loop/message_pump.h"
 #include "base/message_loop/message_pump_type.h"
+#include "base/message_loop/message_pump_wakeup_counter.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/pending_task.h"
 #include "base/process/current_process.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/synchronization/lock_metrics_recorder.h"
 #include "base/system/sys_info.h"
 #include "base/task/sequence_manager/sequence_manager.h"
 #include "base/task/thread_pool.h"
@@ -33,6 +36,7 @@
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
 #include "components/performance_manager/scenario_api/performance_scenario_memory.h"
+#include "components/startup_metric_utils/renderer/startup_metric_utils.h"
 #include "content/child/memory_coordinator/child_memory_coordinator.h"
 #include "content/common/content_constants_internal.h"
 #include "content/common/content_switches_internal.h"
@@ -42,7 +46,7 @@
 #include "content/public/common/main_function_params.h"
 #include "content/public/renderer/content_renderer_client.h"
 #include "content/public/renderer/render_thread.h"
-#include "content/renderer/memory_coordinator/renderer_memory_coordinator_policy.h"
+#include "content/renderer/memory_coordinator/last_resort_gc_policy.h"
 #include "content/renderer/render_process_impl.h"
 #include "content/renderer/render_thread_impl.h"
 #include "content/renderer/renderer_main_platform_delegate.h"
@@ -52,6 +56,7 @@
 #include "mojo/public/cpp/bindings/mojo_buildflags.h"
 #include "sandbox/policy/switches.h"
 #include "services/tracing/public/cpp/trace_startup.h"
+#include "services/webnn/public/cpp/webnn_sandbox_init.h"
 #include "skia/ext/font_utils.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/platform/platform.h"
@@ -59,10 +64,6 @@
 #include "third_party/skia/include/core/SkFontMgr.h"
 #include "third_party/webrtc_overrides/init_webrtc.h"  // nogncheck
 #include "ui/base/ui_base_switches.h"
-
-#if BUILDFLAG(IS_WIN)
-#include "components/startup_metric_utils/renderer/startup_metric_utils.h"
-#endif  // BUILDFLAG(IS_WIN)
 
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/library_loader/library_loader_hooks.h"
@@ -116,9 +117,7 @@ std::unique_ptr<base::MessagePump> CreateMainThreadMessagePump() {
 
 void LogTimeToStartRunLoop(const base::CommandLine& command_line,
                            base::TimeTicks run_loop_start_time) {
-#if BUILDFLAG(IS_WIN)
   startup_metric_utils::GetRenderer().RecordRunLoopStart(run_loop_start_time);
-#endif
 
   if (!command_line.HasSwitch(switches::kRendererProcessLaunchTimeTicks)) {
     return;
@@ -143,7 +142,7 @@ void LogTimeToStartRunLoop(const base::CommandLine& command_line,
 int RendererMain(MainFunctionParams parameters) {
   // Don't use the TRACE_EVENT0 macro because the tracing infrastructure doesn't
   // expect synchronous events around the main loop of a thread.
-  TRACE_EVENT_INSTANT0("startup", "RendererMain", TRACE_EVENT_SCOPE_THREAD);
+  TRACE_EVENT_INSTANT("startup", "RendererMain");
 
 #if BUILDFLAG(IS_MAC)
   // Declare that this process has CPU security mitigations enabled (see
@@ -170,7 +169,11 @@ int RendererMain(MainFunctionParams parameters) {
   if (command_line.HasSwitch(switches::kLang)) {
     const std::string locale =
         command_line.GetSwitchValueASCII(switches::kLang);
-    base::i18n::SetICUDefaultLocale(locale);
+    std::optional<base::i18n::LanguageTag> lang_tag =
+        base::i18n::GetLanguageTagFromString(locale);
+    CHECK(lang_tag.has_value()) << "Invalid language tag: " << locale;
+    base::i18n::SetDefaultIcuLocale(base::i18n::DefaultIcuLocaleSetterKey(),
+                                    *lang_tag);
   }
 
   // When we start the renderer on ChromeOS if the system has core scheduling
@@ -198,6 +201,7 @@ int RendererMain(MainFunctionParams parameters) {
 
   base::PlatformThread::SetName("CrRendererMain");
   mojo::InterfaceEndpointClient::SetThreadNameSuffixForMetrics("RendererMain");
+  base::MessagePumpWakeupCounter::InitializeForCurrentThread("RendererMain");
 
   // Force main thread initialization. When the implementation is based on a
   // better means of determining which is the main thread, remove.
@@ -207,7 +211,11 @@ int RendererMain(MainFunctionParams parameters) {
   // can install observers.
   performance_scenarios::ScopedScenarioObserverList scenario_observer_list;
 
-  blink::Platform::InitializeBlink();
+  // This scope is used to reduce the number of stack frames needed to be
+  // scanned during conservative stack scanning in cppgc. It allows us to skip
+  // scanning the caller frames of this function.
+  cppgc::StackStartMarker cppgc_stack_start_marker;
+  blink::Platform::InitializeBlink(std::move(cppgc_stack_start_marker));
   std::unique_ptr<blink::scheduler::WebThreadScheduler> main_thread_scheduler =
       blink::scheduler::WebThreadScheduler::CreateMainThreadScheduler(
           CreateMainThreadMessagePump());
@@ -218,9 +226,13 @@ int RendererMain(MainFunctionParams parameters) {
   // zygote_main_linux.cc.  However, calling multiple times from the same thread
   // is OK.
   InitializeWebRtcModuleBeforeSandbox();
+  webnn::PreSandboxWebNNInitialization(/*is_gpu_process=*/false);
 
-  RendererMemoryCoordinatorPolicy render_memory_coordinator_policy(
-      ChildMemoryCoordinator::Get());
+  std::optional<LastResortGCPolicy> last_resort_gc_policy;
+  if (base::FeatureList::IsEnabled(kMemoryCoordinatorLastResortGC)) {
+    last_resort_gc_policy.emplace(
+        ChildMemoryCoordinator::Get().policy_manager());
+  }
 
   {
     content::ContentRendererClient* client = GetContentClient()->renderer();
@@ -262,8 +274,8 @@ int RendererMain(MainFunctionParams parameters) {
     if (parameters.needs_startup_tracing_after_sandbox_init) {
       tracing::InitTracingPostFeatureList(/*enable_consumer=*/false,
                                           /*will_trace_thread_restart=*/false);
-      TRACE_EVENT_INSTANT1("startup", "RendererMain", TRACE_EVENT_SCOPE_THREAD,
-                           "needs_startup_tracing_after_sandbox_init", true);
+      TRACE_EVENT_INSTANT("startup", "RendererMain",
+                          "needs_startup_tracing_after_sandbox_init", true);
     }
 
     std::unique_ptr<RenderProcess> render_process = RenderProcessImpl::Create();
@@ -275,12 +287,9 @@ int RendererMain(MainFunctionParams parameters) {
 
 #if BUILDFLAG(IS_WIN)
     // Now that Mojo is initialized, but before the sandbox is enabled, set up
-    // DirectReceiver.
-    if (base::FeatureList::IsEnabled(
-            blink::features::kDirectCompositorThreadIpc)) {
-      // Pre-initialize a transport since a feature that will use it is enabled.
-      mojo::CreateDirectReceiverTransportBeforeSandbox();
-    }
+    // DirectReceiver. Pre-initialize a transport since DirectReceiver is
+    // supported.
+    mojo::CreateDirectReceiverTransportBeforeSandbox();
 #endif  // BUILDFLAG(IS_WIN)
 
     if (need_sandbox) {
@@ -304,6 +313,8 @@ int RendererMain(MainFunctionParams parameters) {
       base::HangWatcher::GetInstance()->Start();
     }
 
+    base::LockMetricsRecorder::EnableRecordingOnCurrentThread("CrRendererMain");
+
 #if BUILDFLAG(IS_ANDROID)
     base::PlatformThreadPriorityMonitor::Get().RegisterCurrentThread(
         "RendererMain");
@@ -324,8 +335,7 @@ int RendererMain(MainFunctionParams parameters) {
       if (pool)
         pool->Recycle();
 #endif
-      TRACE_EVENT_INSTANT0("toplevel", "RendererMain.START_MSG_LOOP",
-                           TRACE_EVENT_SCOPE_THREAD);
+      TRACE_EVENT_INSTANT("toplevel", "RendererMain.START_MSG_LOOP");
       const base::TimeTicks run_loop_start_time = base::TimeTicks::Now();
       RenderThreadImpl::current()->set_run_loop_start_time(run_loop_start_time);
       LogTimeToStartRunLoop(command_line, run_loop_start_time);

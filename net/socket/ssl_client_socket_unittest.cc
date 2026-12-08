@@ -33,11 +33,13 @@
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/threading/platform_thread.h"
 #include "base/time/time.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "net/base/address_list.h"
 #include "net/base/completion_once_callback.h"
+#include "net/base/ech_mode.h"
 #include "net/base/features.h"
 #include "net/base/host_port_pair.h"
 #include "net/base/io_buffer.h"
@@ -58,7 +60,6 @@
 #include "net/cert/x509_util.h"
 #include "net/dns/host_resolver.h"
 #include "net/http/transport_security_state.h"
-#include "net/http/transport_security_state_test_util.h"
 #include "net/log/net_log_event_type.h"
 #include "net/log/net_log_source.h"
 #include "net/log/test_net_log.h"
@@ -82,6 +83,7 @@
 #include "net/ssl/ssl_server_config.h"
 #include "net/ssl/test_ssl_config_service.h"
 #include "net/ssl/test_ssl_private_key.h"
+#include "net/ssl/test_static_ech_mode_getter.h"
 #include "net/test/cert_test_util.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/embedded_test_server/http_request.h"
@@ -102,6 +104,10 @@
 #include "third_party/boringssl/src/include/openssl/pem.h"
 #include "third_party/boringssl/src/include/openssl/ssl.h"
 #include "url/gurl.h"
+
+#if BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
+#include "net/cert/key_pinning_state_chrome_test_util.h"
+#endif
 
 using net::test::IsError;
 using net::test::IsOk;
@@ -127,10 +133,12 @@ namespace {
 // base-64 alphabet.)
 const uint8_t kGoodHashValueVectorInput = 0;
 
+#if BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
 // When passed to |MakeHashValueVector|, this will generate a key pin that is
 // not sha256/AA...=, and hence will cause pin validation failure with the
 // TestSPKI pin.
 const uint8_t kBadHashValueVectorInput = 3;
+#endif  // BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
 
 // TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
 constexpr uint16_t kModernTLS12Cipher = 0xc02f;
@@ -578,15 +586,14 @@ class DeleteSocketCallback : public TestCompletionCallbackBase {
  private:
   void OnComplete(int result) {
     if (socket_) {
-      delete socket_;
-      socket_ = nullptr;
+      delete socket_.ExtractAsDangling();
     } else {
       ADD_FAILURE() << "Deleting socket twice";
     }
     SetResult(result);
   }
 
-  raw_ptr<StreamSocket, DanglingUntriaged> socket_;
+  raw_ptr<StreamSocket> socket_;
 };
 
 class MockSCTAuditingDelegate : public SCTAuditingDelegate {
@@ -759,7 +766,12 @@ class SSLClientSocketTest : public PlatformTest, public WithTaskEnvironment {
       const HostPortPair& host_port_pair,
       int* result) {
     auto transport = std::make_unique<TCPClientSocket>(
-        addr_, nullptr, nullptr, NetLog::Get(), NetLogSource());
+        addr_, nullptr, nullptr, NetLog::Get(), NetLogSource(),
+        // Currently no tests that rely on this test multi-network scenarios.
+        // This makes it safe to always target the default network. Consider
+        // exposing a `target_network` parameter to this method if
+        // this changes.
+        handles::kInvalidNetworkHandle);
     int rv = callback_.GetResult(transport->Connect(callback_.callback()));
     if (rv != OK) {
       LOG(ERROR) << "Could not connect to test server";
@@ -788,7 +800,7 @@ class SSLClientSocketTest : public PlatformTest, public WithTaskEnvironment {
   }
 
   RecordingNetLogObserver log_observer_;
-  raw_ptr<ClientSocketFactory, DanglingUntriaged> socket_factory_;
+  raw_ptr<ClientSocketFactory> socket_factory_;
   std::unique_ptr<TestSSLConfigService> ssl_config_service_;
   std::unique_ptr<ParamRecordingMockCertVerifier> cert_verifier_;
   std::unique_ptr<TransportSecurityState> transport_security_state_;
@@ -856,19 +868,22 @@ class ClientSocketFactoryWithoutReadIfReady : public ClientSocketFactory {
 
   std::unique_ptr<DatagramClientSocket> CreateDatagramClientSocket(
       DatagramSocket::BindType bind_type,
+      handles::NetworkHandle target_network,
       NetLog* net_log,
       const NetLogSource& source) override {
-    return factory_->CreateDatagramClientSocket(bind_type, net_log, source);
+    return factory_->CreateDatagramClientSocket(bind_type, target_network,
+                                                net_log, source);
   }
 
   std::unique_ptr<TransportClientSocket> CreateTransportClientSocket(
       const AddressList& addresses,
+      handles::NetworkHandle target_network,
       std::unique_ptr<SocketPerformanceWatcher> socket_performance_watcher,
       NetworkQualityEstimator* network_quality_estimator,
       NetLog* net_log,
       const NetLogSource& source) override {
     return factory_->CreateTransportClientSocket(
-        addresses, std::move(socket_performance_watcher),
+        addresses, target_network, std::move(socket_performance_watcher),
         network_quality_estimator, net_log, source);
   }
 
@@ -920,6 +935,13 @@ class SSLClientSocketReadTest
               socket_factory_);
       socket_factory_ = wrapped_socket_factory_.get();
     }
+  }
+
+  ~SSLClientSocketReadTest() override {
+    // `socket_factory_` is a member in the base class and destroyed after
+    // `wrapped_socket_factory_` so manually clear it now to avoid dangling
+    // references.
+    socket_factory_ = nullptr;
   }
 
   // Convienient wrapper to call Read()/ReadIfReady() depending on whether
@@ -1032,7 +1054,12 @@ class SSLClientSocketFalseStartTest : public SSLClientSocketTest {
     CHECK(embedded_test_server());
 
     auto real_transport = std::make_unique<TCPClientSocket>(
-        addr(), nullptr, nullptr, nullptr, NetLogSource());
+        addr(), nullptr, nullptr, nullptr, NetLogSource(),
+        // Currently no tests that rely on this test multi-network scenarios.
+        // This makes it safe to always target the default network. Consider
+        // exposing a `target_network` parameter to this method if
+        // this changes.
+        handles::kInvalidNetworkHandle);
     auto transport =
         std::make_unique<FakeBlockingStreamSocket>(std::move(real_transport));
     int rv = callback->GetResult(transport->Connect(callback->callback()));
@@ -1221,7 +1248,12 @@ class SSLClientSocketZeroRTTTest : public SSLClientSocketTest {
     ssl_config.early_data_enabled = early_data_enabled;
 
     real_transport_ = std::make_unique<TCPClientSocket>(
-        addr(), nullptr, nullptr, nullptr, NetLogSource());
+        addr(), nullptr, nullptr, nullptr, NetLogSource(),
+        // Currently no tests that rely on this test multi-network scenarios.
+        // This makes it safe to always target the default network. Consider
+        // exposing a `target_network` parameter to this method if
+        // this changes.
+        handles::kInvalidNetworkHandle);
     auto transport =
         std::make_unique<FakeBlockingStreamSocket>(std::move(real_transport_));
     FakeBlockingStreamSocket* raw_transport = transport.get();
@@ -1278,6 +1310,8 @@ class SSLClientSocketZeroRTTTest : public SSLClientSocketTest {
   }
 
   SSLClientSocket* ssl_socket() { return ssl_socket_.get(); }
+
+  void DestroyClient() { ssl_socket_.reset(); }
 
  private:
   TestCompletionCallback callback_;
@@ -1376,7 +1410,8 @@ TEST_P(SSLClientSocketVersionTest, Connect) {
 
   TestCompletionCallback callback;
   auto transport = std::make_unique<TCPClientSocket>(
-      addr(), nullptr, nullptr, NetLog::Get(), NetLogSource());
+      addr(), nullptr, nullptr, NetLog::Get(), NetLogSource(),
+      handles::kInvalidNetworkHandle);
   int rv = callback.GetResult(transport->Connect(callback.callback()));
   EXPECT_THAT(rv, IsOk());
 
@@ -1453,7 +1488,8 @@ TEST_P(SSLClientSocketVersionTest, SocketDestroyedDuringVerify) {
 
   TestCompletionCallback callback;
   auto transport = std::make_unique<TCPClientSocket>(
-      addr(), nullptr, nullptr, NetLog::Get(), NetLogSource());
+      addr(), nullptr, nullptr, NetLog::Get(), NetLogSource(),
+      handles::kInvalidNetworkHandle);
   int rv = callback.GetResult(transport->Connect(callback.callback()));
   ASSERT_THAT(rv, IsOk());
 
@@ -1602,8 +1638,9 @@ TEST_P(SSLClientSocketReadTest, Read) {
       StartEmbeddedTestServer(EmbeddedTestServer::CERT_OK, GetServerConfig()));
 
   TestCompletionCallback callback;
-  auto transport = std::make_unique<TCPClientSocket>(addr(), nullptr, nullptr,
-                                                     nullptr, NetLogSource());
+  auto transport = std::make_unique<TCPClientSocket>(
+      addr(), nullptr, nullptr, nullptr, NetLogSource(),
+      handles::kInvalidNetworkHandle);
   EXPECT_EQ(0, transport->GetTotalReceivedBytes());
 
   int rv = callback.GetResult(transport->Connect(callback.callback()));
@@ -1651,6 +1688,30 @@ TEST_P(SSLClientSocketReadTest, Read) {
   EXPECT_EQ(0, rv);
 }
 
+TEST_F(SSLClientSocketTest, MldsaSignature) {
+  auto [leaf, root] = CertBuilder::CreateSimpleChain2();
+  leaf->GenerateMldsa44Key();
+
+  EmbeddedTestServer::ServerCertificateConfig cert_config;
+  cert_config.cert_and_key = EmbeddedTestServer::CertAndKey(
+      leaf->DupCertBuffer(), bssl::UpRef(leaf->GetKey()));
+
+  ASSERT_TRUE(StartEmbeddedTestServer(cert_config, SSLServerConfig()));
+
+  cert_verifier_->set_default_result(OK);
+
+  TestCompletionCallback callback;
+  auto transport = std::make_unique<TCPClientSocket>(
+      addr(), nullptr, nullptr, nullptr, NetLogSource(),
+      handles::kInvalidNetworkHandle);
+  EXPECT_THAT(callback.GetResult(transport->Connect(callback.callback())),
+              IsOk());
+
+  std::unique_ptr<SSLClientSocket> sock(CreateSSLClientSocket(
+      std::move(transport), host_port_pair(), SSLConfig()));
+  EXPECT_THAT(callback.GetResult(sock->Connect(callback.callback())), IsOk());
+}
+
 // Tests that SSLClientSocket properly handles when the underlying transport
 // synchronously fails a transport write in during the handshake.
 TEST_F(SSLClientSocketTest, Connect_WithSynchronousError) {
@@ -1659,7 +1720,8 @@ TEST_F(SSLClientSocketTest, Connect_WithSynchronousError) {
 
   TestCompletionCallback callback;
   auto real_transport = std::make_unique<TCPClientSocket>(
-      addr(), nullptr, nullptr, nullptr, NetLogSource());
+      addr(), nullptr, nullptr, nullptr, NetLogSource(),
+      handles::kInvalidNetworkHandle);
   auto transport =
       std::make_unique<SynchronousErrorStreamSocket>(std::move(real_transport));
   int rv = callback.GetResult(transport->Connect(callback.callback()));
@@ -1686,7 +1748,8 @@ TEST_P(SSLClientSocketReadTest, Read_WithSynchronousError) {
 
   TestCompletionCallback callback;
   auto real_transport = std::make_unique<TCPClientSocket>(
-      addr(), nullptr, nullptr, nullptr, NetLogSource());
+      addr(), nullptr, nullptr, nullptr, NetLogSource(),
+      handles::kInvalidNetworkHandle);
   auto transport =
       std::make_unique<SynchronousErrorStreamSocket>(std::move(real_transport));
   int rv = callback.GetResult(transport->Connect(callback.callback()));
@@ -1733,7 +1796,8 @@ TEST_P(SSLClientSocketVersionTest, Write_WithSynchronousError) {
 
   TestCompletionCallback callback;
   auto real_transport = std::make_unique<TCPClientSocket>(
-      addr(), nullptr, nullptr, nullptr, NetLogSource());
+      addr(), nullptr, nullptr, nullptr, NetLogSource(),
+      handles::kInvalidNetworkHandle);
   // Note: |error_socket|'s ownership is handed to |transport|, but a pointer
   // is retained in order to configure additional errors.
   auto error_socket =
@@ -1795,7 +1859,8 @@ TEST_P(SSLClientSocketVersionTest, Write_WithSynchronousErrorNoRead) {
 
   TestCompletionCallback callback;
   auto real_transport = std::make_unique<TCPClientSocket>(
-      addr(), nullptr, nullptr, nullptr, NetLogSource());
+      addr(), nullptr, nullptr, nullptr, NetLogSource(),
+      handles::kInvalidNetworkHandle);
   // Note: intermediate sockets' ownership are handed to |sock|, but a pointer
   // is retained in order to query them.
   auto error_socket =
@@ -1893,7 +1958,8 @@ TEST_P(SSLClientSocketReadTest, Read_DeleteWhilePendingFullDuplex) {
 
   TestCompletionCallback callback;
   auto real_transport = std::make_unique<TCPClientSocket>(
-      addr(), nullptr, nullptr, nullptr, NetLogSource());
+      addr(), nullptr, nullptr, nullptr, NetLogSource(),
+      handles::kInvalidNetworkHandle);
   // Note: |error_socket|'s ownership is handed to |transport|, but a pointer
   // is retained in order to configure additional errors.
   auto error_socket =
@@ -1977,7 +2043,8 @@ TEST_P(SSLClientSocketReadTest, Read_WithWriteError) {
 
   TestCompletionCallback callback;
   auto real_transport = std::make_unique<TCPClientSocket>(
-      addr(), nullptr, nullptr, nullptr, NetLogSource());
+      addr(), nullptr, nullptr, nullptr, NetLogSource(),
+      handles::kInvalidNetworkHandle);
   // Note: |error_socket|'s ownership is handed to |transport|, but a pointer
   // is retained in order to configure additional errors.
   auto error_socket =
@@ -2063,7 +2130,8 @@ TEST_F(SSLClientSocketTest, Connect_WithZeroReturn) {
 
   TestCompletionCallback callback;
   auto real_transport = std::make_unique<TCPClientSocket>(
-      addr(), nullptr, nullptr, nullptr, NetLogSource());
+      addr(), nullptr, nullptr, nullptr, NetLogSource(),
+      handles::kInvalidNetworkHandle);
   auto transport =
       std::make_unique<SynchronousErrorStreamSocket>(std::move(real_transport));
   int rv = callback.GetResult(transport->Connect(callback.callback()));
@@ -2089,7 +2157,8 @@ TEST_P(SSLClientSocketReadTest, Read_WithZeroReturn) {
 
   TestCompletionCallback callback;
   auto real_transport = std::make_unique<TCPClientSocket>(
-      addr(), nullptr, nullptr, nullptr, NetLogSource());
+      addr(), nullptr, nullptr, nullptr, NetLogSource(),
+      handles::kInvalidNetworkHandle);
   auto transport =
       std::make_unique<SynchronousErrorStreamSocket>(std::move(real_transport));
   int rv = callback.GetResult(transport->Connect(callback.callback()));
@@ -2120,7 +2189,8 @@ TEST_P(SSLClientSocketReadTest, Read_WithAsyncZeroReturn) {
 
   TestCompletionCallback callback;
   auto real_transport = std::make_unique<TCPClientSocket>(
-      addr(), nullptr, nullptr, nullptr, NetLogSource());
+      addr(), nullptr, nullptr, nullptr, NetLogSource(),
+      handles::kInvalidNetworkHandle);
   auto error_socket =
       std::make_unique<SynchronousErrorStreamSocket>(std::move(real_transport));
   SynchronousErrorStreamSocket* raw_error_socket = error_socket.get();
@@ -2202,7 +2272,8 @@ TEST_P(SSLClientSocketReadTest, Read_ManySmallRecords) {
   TestCompletionCallback callback;
 
   auto real_transport = std::make_unique<TCPClientSocket>(
-      addr(), nullptr, nullptr, nullptr, NetLogSource());
+      addr(), nullptr, nullptr, nullptr, NetLogSource(),
+      handles::kInvalidNetworkHandle);
   auto transport =
       std::make_unique<ReadBufferingStreamSocket>(std::move(real_transport));
   ReadBufferingStreamSocket* raw_transport = transport.get();
@@ -2276,7 +2347,8 @@ TEST_P(SSLClientSocketReadTest, Read_FullLogging) {
   TestCompletionCallback callback;
   log_observer_.SetObserverCaptureMode(NetLogCaptureMode::kEverything);
   auto transport = std::make_unique<TCPClientSocket>(
-      addr(), nullptr, nullptr, NetLog::Get(), NetLogSource());
+      addr(), nullptr, nullptr, NetLog::Get(), NetLogSource(),
+      handles::kInvalidNetworkHandle);
   int rv = callback.GetResult(transport->Connect(callback.callback()));
   EXPECT_THAT(rv, IsOk());
 
@@ -2409,8 +2481,9 @@ TEST_F(SSLClientSocketTest, ClientSocketHandleNotFromPool) {
       StartEmbeddedTestServer(EmbeddedTestServer::CERT_OK, SSLServerConfig()));
 
   TestCompletionCallback callback;
-  auto transport = std::make_unique<TCPClientSocket>(addr(), nullptr, nullptr,
-                                                     nullptr, NetLogSource());
+  auto transport = std::make_unique<TCPClientSocket>(
+      addr(), nullptr, nullptr, nullptr, NetLogSource(),
+      handles::kInvalidNetworkHandle);
   int rv = callback.GetResult(transport->Connect(callback.callback()));
   EXPECT_THAT(rv, IsOk());
 
@@ -3015,7 +3088,8 @@ TEST_P(SSLClientSocketVersionTest, ReusableAfterWrite) {
 
   TestCompletionCallback callback;
   auto real_transport = std::make_unique<TCPClientSocket>(
-      addr(), nullptr, nullptr, nullptr, NetLogSource());
+      addr(), nullptr, nullptr, nullptr, NetLogSource(),
+      handles::kInvalidNetworkHandle);
   auto transport =
       std::make_unique<FakeBlockingStreamSocket>(std::move(real_transport));
   FakeBlockingStreamSocket* raw_transport = transport.get();
@@ -3075,7 +3149,8 @@ TEST_P(SSLClientSocketVersionTest, SessionResumption) {
 
   // Using a different HostPortPair uses a different session cache key.
   auto transport = std::make_unique<TCPClientSocket>(
-      addr(), nullptr, nullptr, NetLog::Get(), NetLogSource());
+      addr(), nullptr, nullptr, NetLog::Get(), NetLogSource(),
+      handles::kInvalidNetworkHandle);
   TestCompletionCallback callback;
   ASSERT_THAT(callback.GetResult(transport->Connect(callback.callback())),
               IsOk());
@@ -3137,7 +3212,8 @@ TEST_P(SSLClientSocketVersionTest, FlushSessionCacheDuringHandshake) {
   // before it completes.
   HostPortPair second_host("b.com", 443);
   auto real_transport = std::make_unique<TCPClientSocket>(
-      addr(), nullptr, nullptr, NetLog::Get(), NetLogSource());
+      addr(), nullptr, nullptr, NetLog::Get(), NetLogSource(),
+      handles::kInvalidNetworkHandle);
   auto transport =
       std::make_unique<FakeBlockingStreamSocket>(std::move(real_transport));
   FakeBlockingStreamSocket* raw_transport = transport.get();
@@ -3236,7 +3312,8 @@ TEST_F(SSLClientSocketTest, SessionResumption_RSA) {
       SCOPED_TRACE(i);
 
       auto transport = std::make_unique<TCPClientSocket>(
-          addr(), nullptr, nullptr, NetLog::Get(), NetLogSource());
+          addr(), nullptr, nullptr, NetLog::Get(), NetLogSource(),
+          handles::kInvalidNetworkHandle);
       TestCompletionCallback callback;
       ASSERT_THAT(callback.GetResult(transport->Connect(callback.callback())),
                   IsOk());
@@ -3311,8 +3388,7 @@ TEST_F(SSLClientSocketTest, SessionResumptionAlpn) {
 // feature is disabled.
 TEST_P(SSLClientSocketVersionTest,
        SessionResumptionNetworkIsolationKeyDisabled) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(
+  AddScopedFeatureList().InitAndDisableFeature(
       features::kPartitionConnectionsByNetworkIsolationKey);
 
   ASSERT_TRUE(
@@ -3367,8 +3443,7 @@ TEST_P(SSLClientSocketVersionTest,
 // feature is enabled.
 TEST_P(SSLClientSocketVersionTest,
        SessionResumptionNetworkIsolationKeyEnabled) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(
+  AddScopedFeatureList().InitAndEnableFeature(
       features::kPartitionConnectionsByNetworkIsolationKey);
 
   const SchemefulSite kSiteA(GURL("https://a.test"));
@@ -4691,12 +4766,20 @@ std::vector<SHA256HashValue> MakeHashValueVector(uint8_t tag) {
   return out;
 }
 
+// The PKP tests depend on ScopedKeyPinningStateChromeDefaults and
+// KeyPinningStateChrome which are only available when the builtin pin list is
+// compiled in. We could also make a separate version of these tests that use
+// the dynamic PKP path for testing on cronet, but it's not really worth the
+// effort, especially since this is only a temporary state. Once PKP refactor
+// is complete and pinning is only done in cert verification, then these tests
+// can just configure the mock cert verifier to test the desired pkp results.
+#if BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
 // Test that |ssl_info.pkp_bypassed| is set when a local trust anchor causes
 // pinning to be bypassed.
 TEST_P(SSLClientSocketVersionTest, PKPBypassedSet) {
-  base::test::ScopedFeatureList scoped_feature_list_;
-  scoped_feature_list_.InitAndEnableFeature(
+  AddScopedFeatureList().InitAndEnableFeature(
       net::features::kStaticKeyPinningEnforcement);
+
   ASSERT_TRUE(
       StartEmbeddedTestServer(EmbeddedTestServer::CERT_OK, GetServerConfig()));
   scoped_refptr<X509Certificate> server_cert =
@@ -4711,9 +4794,8 @@ TEST_P(SSLClientSocketVersionTest, PKPBypassedSet) {
       MakeHashValueVector(kBadHashValueVectorInput);
   cert_verifier_->AddResultForCert(server_cert.get(), verify_result, OK);
 
-  transport_security_state_->EnableStaticPinsForTesting();
-  transport_security_state_->SetPinningListAlwaysTimelyForTesting(true);
-  ScopedTransportSecurityStateSource scoped_security_state_source;
+  ScopedKeyPinningStateChromeDefaults scoped_key_pinning_enable;
+  transport_security_state_->ReinitializePinningForTesting();
 
   SSLConfig ssl_config;
   int rv;
@@ -4731,9 +4813,9 @@ TEST_P(SSLClientSocketVersionTest, PKPBypassedSet) {
 }
 
 TEST_P(SSLClientSocketVersionTest, PKPEnforced) {
-  base::test::ScopedFeatureList scoped_feature_list_;
-  scoped_feature_list_.InitAndEnableFeature(
+  AddScopedFeatureList().InitAndEnableFeature(
       net::features::kStaticKeyPinningEnforcement);
+
   ASSERT_TRUE(
       StartEmbeddedTestServer(EmbeddedTestServer::CERT_OK, GetServerConfig()));
   scoped_refptr<X509Certificate> server_cert =
@@ -4748,9 +4830,8 @@ TEST_P(SSLClientSocketVersionTest, PKPEnforced) {
       MakeHashValueVector(kBadHashValueVectorInput);
   cert_verifier_->AddResultForCert(server_cert.get(), verify_result, OK);
 
-  transport_security_state_->EnableStaticPinsForTesting();
-  transport_security_state_->SetPinningListAlwaysTimelyForTesting(true);
-  ScopedTransportSecurityStateSource scoped_security_state_source;
+  ScopedKeyPinningStateChromeDefaults scoped_key_pinning_enable;
+  transport_security_state_->ReinitializePinningForTesting();
 
   SSLConfig ssl_config;
   int rv;
@@ -4766,6 +4847,7 @@ TEST_P(SSLClientSocketVersionTest, PKPEnforced) {
 
   EXPECT_FALSE(ssl_info.pkp_bypassed);
 }
+#endif  // BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
 
 namespace {
 // TLS_RSA_WITH_AES_128_GCM_SHA256's key exchange involves encrypting to the
@@ -4869,12 +4951,20 @@ TEST_P(SSLClientSocketVersionTest, IgnoreCertificateErrorsBypassesRequiredCT) {
   EXPECT_TRUE(sock_->IsConnected());
 }
 
+// The PKP tests depend on ScopedKeyPinningStateChromeDefaults and
+// KeyPinningStateChrome which are only available when the builtin pin list is
+// compiled in. We could also make a separate version of these tests that use
+// the dynamic PKP path for testing on cronet, but it's not really worth the
+// effort, especially since this is only a temporary state. Once PKP refactor
+// is complete and pinning is only done in cert verification, then these tests
+// can just configure the mock cert verifier to test the desired pkp results.
+#if BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
 // When both PKP and CT are required for a host, and both fail, the more
 // serious error is that the pin validation failed.
 TEST_P(SSLClientSocketVersionTest, PKPMoreImportantThanCT) {
-  base::test::ScopedFeatureList scoped_feature_list_;
-  scoped_feature_list_.InitAndEnableFeature(
+  AddScopedFeatureList().InitAndEnableFeature(
       net::features::kStaticKeyPinningEnforcement);
+
   ASSERT_TRUE(
       StartEmbeddedTestServer(EmbeddedTestServer::CERT_OK, GetServerConfig()));
   scoped_refptr<X509Certificate> server_cert =
@@ -4893,9 +4983,8 @@ TEST_P(SSLClientSocketVersionTest, PKPMoreImportantThanCT) {
   cert_verifier_->AddResultForCert(server_cert.get(), verify_result,
                                    ERR_CERTIFICATE_TRANSPARENCY_REQUIRED);
 
-  transport_security_state_->EnableStaticPinsForTesting();
-  transport_security_state_->SetPinningListAlwaysTimelyForTesting(true);
-  ScopedTransportSecurityStateSource scoped_security_state_source;
+  ScopedKeyPinningStateChromeDefaults scoped_key_pinning_enable;
+  transport_security_state_->ReinitializePinningForTesting();
 
   const char kCTHost[] = "hsts-hpkp-preloaded.test";
 
@@ -4913,6 +5002,7 @@ TEST_P(SSLClientSocketVersionTest, PKPMoreImportantThanCT) {
               CERT_STATUS_CERTIFICATE_TRANSPARENCY_REQUIRED);
   EXPECT_FALSE(sock_->IsConnected());
 }
+#endif  // BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
 
 // Tests that the SCTAuditingDelegate is called to enqueue SCT reports.
 TEST_P(SSLClientSocketVersionTest, SCTAuditingReportCollected) {
@@ -4958,7 +5048,8 @@ TEST_F(SSLClientSocketTest, HandshakeFailureServerHello) {
 
   TestCompletionCallback callback;
   auto real_transport = std::make_unique<TCPClientSocket>(
-      addr(), nullptr, nullptr, nullptr, NetLogSource());
+      addr(), nullptr, nullptr, nullptr, NetLogSource(),
+      handles::kInvalidNetworkHandle);
   auto transport =
       std::make_unique<FakeBlockingStreamSocket>(std::move(real_transport));
   FakeBlockingStreamSocket* raw_transport = transport.get();
@@ -4993,7 +5084,8 @@ TEST_F(SSLClientSocketTest, HandshakeFailureNoClientCerts) {
 
   TestCompletionCallback callback;
   auto real_transport = std::make_unique<TCPClientSocket>(
-      addr(), nullptr, nullptr, nullptr, NetLogSource());
+      addr(), nullptr, nullptr, nullptr, NetLogSource(),
+      handles::kInvalidNetworkHandle);
   auto transport =
       std::make_unique<FakeBlockingStreamSocket>(std::move(real_transport));
   FakeBlockingStreamSocket* raw_transport = transport.get();
@@ -5042,7 +5134,8 @@ TEST_F(SSLClientSocketTest, LateHandshakeFailureMissingClientCerts) {
 
   TestCompletionCallback callback;
   auto real_transport = std::make_unique<TCPClientSocket>(
-      addr(), nullptr, nullptr, nullptr, NetLogSource());
+      addr(), nullptr, nullptr, nullptr, NetLogSource(),
+      handles::kInvalidNetworkHandle);
   auto transport =
       std::make_unique<FakeBlockingStreamSocket>(std::move(real_transport));
   FakeBlockingStreamSocket* raw_transport = transport.get();
@@ -5092,7 +5185,8 @@ TEST_F(SSLClientSocketTest, LateHandshakeFailureSendClientCerts) {
 
   TestCompletionCallback callback;
   auto real_transport = std::make_unique<TCPClientSocket>(
-      addr(), nullptr, nullptr, nullptr, NetLogSource());
+      addr(), nullptr, nullptr, nullptr, NetLogSource(),
+      handles::kInvalidNetworkHandle);
   auto transport =
       std::make_unique<FakeBlockingStreamSocket>(std::move(real_transport));
   FakeBlockingStreamSocket* raw_transport = transport.get();
@@ -5144,7 +5238,8 @@ TEST_F(SSLClientSocketTest, AccessDeniedNoClientCerts) {
 
   TestCompletionCallback callback;
   auto real_transport = std::make_unique<TCPClientSocket>(
-      addr(), nullptr, nullptr, nullptr, NetLogSource());
+      addr(), nullptr, nullptr, nullptr, NetLogSource(),
+      handles::kInvalidNetworkHandle);
   auto transport =
       std::make_unique<FakeBlockingStreamSocket>(std::move(real_transport));
   FakeBlockingStreamSocket* raw_transport = transport.get();
@@ -5191,7 +5286,8 @@ TEST_F(SSLClientSocketTest, AccessDeniedClientCerts) {
 
   TestCompletionCallback callback;
   auto real_transport = std::make_unique<TCPClientSocket>(
-      addr(), nullptr, nullptr, nullptr, NetLogSource());
+      addr(), nullptr, nullptr, nullptr, NetLogSource(),
+      handles::kInvalidNetworkHandle);
   auto transport =
       std::make_unique<FakeBlockingStreamSocket>(std::move(real_transport));
   FakeBlockingStreamSocket* raw_transport = transport.get();
@@ -5494,6 +5590,46 @@ TEST_F(SSLClientSocketZeroRTTTest, ZeroRTTReject) {
   EXPECT_EQ(SSLInfo::HANDSHAKE_FULL, ssl_info.handshake_type);
 }
 
+// Test that early data is cleared from the cache immediately when a read error
+// occurs, even if the socket is destroyed before the posted DoPeek task can
+// run. This prevents infinite retry loops in HttpNetworkTransaction.
+TEST_F(SSLClientSocketZeroRTTTest, ZeroRTTRejectNoRunLoop) {
+  ASSERT_TRUE(StartServer());
+  ASSERT_TRUE(RunInitialConnection());
+
+  SSLServerConfig server_config;
+  server_config.early_data_enabled = false;
+  server_config.version_max = SSL_PROTOCOL_VERSION_TLS1_3;
+  SetServerConfig(server_config);
+
+  // 0-RTT Connection
+  FakeBlockingStreamSocket* socket = MakeClient(true);
+  socket->BlockReadResult();
+  ASSERT_THAT(Connect(), IsOk());
+  constexpr std::string_view kRequest = "GET /zerortt HTTP/1.0\r\n\r\n";
+  EXPECT_EQ(static_cast<int>(kRequest.size()), WriteAndWait(kRequest));
+  socket->UnblockReadResult();
+  base::PlatformThread::Sleep(base::Milliseconds(100));
+
+  // Expect early data to be rejected.
+  auto buf = base::MakeRefCounted<IOBufferWithSize>(4096);
+  int rv = ReadAndWait(buf.get(), 4096);
+  EXPECT_EQ(ERR_EARLY_DATA_REJECTED, rv);
+
+  // Destroy the socket immediately without running the event loop.
+  // This simulates HttpNetworkTransaction destroying the socket on error.
+  DestroyClient();
+
+  // Try to connect again. Since the socket was destroyed immediately, the
+  // posted DoPeek task was cancelled. However, the cache should have been
+  // cleared during the read error mapping, so this connection should not
+  // attempt 0-RTT and should succeed.
+  socket = MakeClient(true);
+  ASSERT_THAT(Connect(), IsOk());
+  rv = MakeHTTPRequest(ssl_socket());
+  EXPECT_THAT(rv, IsOk());
+}
+
 TEST_F(SSLClientSocketZeroRTTTest, ZeroRTTWrongVersion) {
   ASSERT_TRUE(StartServer());
   ASSERT_TRUE(RunInitialConnection());
@@ -5680,7 +5816,8 @@ TEST_P(SSLClientSocketReadTest, IdleAfterRead) {
 
   TestCompletionCallback client_callback;
   auto client_transport = std::make_unique<TCPClientSocket>(
-      AddressList(server_address), nullptr, nullptr, nullptr, NetLogSource());
+      AddressList(server_address), nullptr, nullptr, nullptr, NetLogSource(),
+      handles::kInvalidNetworkHandle);
   int client_rv = client_transport->Connect(client_callback.callback());
 
   EXPECT_THAT(server_callback.GetResult(server_rv), IsOk());
@@ -5771,7 +5908,8 @@ TEST_F(SSLClientSocketTest, SSLOverSSLBadCertificate) {
 
   TestCompletionCallback client_callback;
   auto client_transport = std::make_unique<TCPClientSocket>(
-      AddressList(server_address), nullptr, nullptr, nullptr, NetLogSource());
+      AddressList(server_address), nullptr, nullptr, nullptr, NetLogSource(),
+      handles::kInvalidNetworkHandle);
   int client_rv = client_transport->Connect(client_callback.callback());
 
   ASSERT_THAT(server_callback.GetResult(server_rv), IsOk());
@@ -5826,7 +5964,8 @@ TEST_F(SSLClientSocketTest, Tag) {
       StartEmbeddedTestServer(EmbeddedTestServer::CERT_OK, SSLServerConfig()));
 
   auto transport = std::make_unique<TCPClientSocket>(
-      addr(), nullptr, nullptr, NetLog::Get(), NetLogSource());
+      addr(), nullptr, nullptr, NetLog::Get(), NetLogSource(),
+      handles::kInvalidNetworkHandle);
 
   auto tagging_sock =
       std::make_unique<MockTaggingStreamSocket>(std::move(transport));
@@ -6076,30 +6215,211 @@ TEST_F(SSLClientSocketTest, ECHGreaseEnabled) {
   EXPECT_TRUE(ran_callback);
 }
 
-// Test that, if ECH is disabled, the client does not send ECH GREASE.
-TEST_F(SSLClientSocketTest, ECHGreaseDisabled) {
-  SSLContextConfig context_config;
-  context_config.ech_enabled = false;
-  ssl_config_service_->UpdateSSLConfigAndNotify(context_config);
-
-  // Configure the server not to expect an ECH extension.
+// Test that, if EchMode is kDisabled, no ECH extension is sent.
+TEST_F(SSLClientSocketTest, ECHModeDisabled) {
   bool ran_callback = false;
   SSLServerConfig server_config;
   server_config.client_hello_callback_for_testing =
-      base::BindLambdaForTesting([&](const SSL_CLIENT_HELLO* client_hello) {
+      base::BindLambdaForTesting([&](const SSL_CLIENT_HELLO* ch) {
         const uint8_t* data;
         size_t len;
         EXPECT_FALSE(SSL_early_callback_ctx_extension_get(
-            client_hello, TLSEXT_TYPE_encrypted_client_hello, &data, &len));
+            ch, TLSEXT_TYPE_encrypted_client_hello, &data, &len));
         ran_callback = true;
         return true;
       });
   ASSERT_TRUE(
       StartEmbeddedTestServer(EmbeddedTestServer::CERT_OK, server_config));
+
+  ssl_config_service_->SetEchModeGetter(
+      std::make_unique<TestStaticEchModeGetter>(EchMode::kDisabled,
+                                                host_port_pair().host()));
+
   int rv;
   ASSERT_TRUE(CreateAndConnectSSLClientSocket(SSLConfig(), &rv));
   EXPECT_THAT(rv, IsOk());
   EXPECT_TRUE(ran_callback);
+}
+
+// Test that, if EchMode is kStrict and ECH configs are missing, the connection
+// is aborted without initiating a handshake.
+TEST_F(SSLClientSocketTest, ECHModeStrictMissingConfig) {
+  bool ran_callback = false;
+  SSLServerConfig server_config;
+  server_config.client_hello_callback_for_testing =
+      base::BindLambdaForTesting([&](const SSL_CLIENT_HELLO* ch) {
+        ADD_FAILURE() << "Server callback should not be reached";
+        ran_callback = true;
+        return true;
+      });
+  ASSERT_TRUE(
+      StartEmbeddedTestServer(EmbeddedTestServer::CERT_OK, server_config));
+
+  ssl_config_service_->SetEchModeGetter(
+      std::make_unique<TestStaticEchModeGetter>(EchMode::kStrict,
+                                                host_port_pair().host()));
+
+  int rv;
+  ASSERT_TRUE(CreateAndConnectSSLClientSocket(SSLConfig(), &rv));
+  EXPECT_THAT(rv, IsError(ERR_STRICT_ECH_REQUIRED));
+  EXPECT_FALSE(ran_callback);
+}
+
+// Test that, if EchMode is kStrict and ECHConfigList is available, the client
+// successfully connects using ECH.
+TEST_F(SSLClientSocketTest, ECHModeStrictHasConfig) {
+  std::vector<uint8_t> ech_config_list;
+  bssl::UniquePtr<SSL_ECH_KEYS> keys =
+      MakeTestEchKeys("public.example", /*max_name_len=*/64, &ech_config_list);
+  ASSERT_TRUE(keys);
+
+  bool ran_callback = false;
+  SSLServerConfig server_config;
+  server_config.ech_keys = std::move(keys);
+  server_config.client_hello_callback_for_testing =
+      base::BindLambdaForTesting([&](const SSL_CLIENT_HELLO* ch) {
+        const uint8_t* data;
+        size_t len;
+        EXPECT_TRUE(SSL_early_callback_ctx_extension_get(
+            ch, TLSEXT_TYPE_encrypted_client_hello, &data, &len));
+        ran_callback = true;
+        return true;
+      });
+  ASSERT_TRUE(
+      StartEmbeddedTestServer(EmbeddedTestServer::CERT_OK, server_config));
+
+  ssl_config_service_->SetEchModeGetter(
+      std::make_unique<TestStaticEchModeGetter>(EchMode::kStrict,
+                                                host_port_pair().host()));
+
+  SSLConfig client_config;
+  client_config.ech_config_list = std::move(ech_config_list);
+  int rv;
+  ASSERT_TRUE(CreateAndConnectSSLClientSocket(client_config, &rv));
+  EXPECT_THAT(rv, IsOk());
+  EXPECT_TRUE(ran_callback);
+  SSLInfo ssl_info;
+  EXPECT_TRUE(sock_->GetSSLInfo(&ssl_info));
+  EXPECT_TRUE(ssl_info.encrypted_client_hello);
+}
+
+// Test that, if EchMode is kStrict and the client only supports TLS 1.2, the
+// connection fails because ECH requires TLS 1.3.
+TEST_F(SSLClientSocketTest, ECHModeStrictTLS12) {
+  std::vector<uint8_t> ech_config_list;
+  bssl::UniquePtr<SSL_ECH_KEYS> keys =
+      MakeTestEchKeys("public.example", /*max_name_len=*/64, &ech_config_list);
+  ASSERT_TRUE(keys);
+
+  SSLServerConfig server_config;
+  server_config.version_max = SSL_PROTOCOL_VERSION_TLS1_2;
+  ASSERT_TRUE(
+      StartEmbeddedTestServer(EmbeddedTestServer::CERT_OK, server_config));
+
+  SSLContextConfig context_config;
+  context_config.version_max = SSL_PROTOCOL_VERSION_TLS1_2;
+  ssl_config_service_->UpdateSSLConfigAndNotify(context_config);
+  ssl_config_service_->SetEchModeGetter(
+      std::make_unique<TestStaticEchModeGetter>(EchMode::kStrict,
+                                                host_port_pair().host()));
+
+  SSLConfig client_config;
+  client_config.version_max_override = SSL_PROTOCOL_VERSION_TLS1_2;
+  client_config.ech_config_list = std::move(ech_config_list);
+  int rv;
+  ASSERT_TRUE(CreateAndConnectSSLClientSocket(client_config, &rv));
+  EXPECT_THAT(rv, IsError(ERR_SSL_PROTOCOL_ERROR));
+}
+
+// Test that, if EchMode is kOpportunistic, the connection succeeds even
+// without ECH configs.
+TEST_F(SSLClientSocketTest, ECHModeOpportunistic) {
+  bool ran_callback = false;
+  SSLServerConfig server_config;
+  server_config.client_hello_callback_for_testing =
+      base::BindLambdaForTesting([&](const SSL_CLIENT_HELLO* ch) {
+        const uint8_t* data;
+        size_t len;
+        // Should send GREASE.
+        EXPECT_TRUE(SSL_early_callback_ctx_extension_get(
+            ch, TLSEXT_TYPE_encrypted_client_hello, &data, &len));
+        ran_callback = true;
+        return true;
+      });
+  ASSERT_TRUE(
+      StartEmbeddedTestServer(EmbeddedTestServer::CERT_OK, server_config));
+
+  ssl_config_service_->SetEchModeGetter(
+      std::make_unique<TestStaticEchModeGetter>(EchMode::kOpportunistic,
+                                                host_port_pair().host()));
+
+  int rv;
+  ASSERT_TRUE(CreateAndConnectSSLClientSocket(SSLConfig(), &rv));
+  EXPECT_THAT(rv, IsOk());
+  EXPECT_TRUE(ran_callback);
+}
+
+// Test that, if EchMode is kStrict and the ECHConfigList only contains unusable
+// configs (e.g. unsupported KEM ID/version), the connection fails because ECH
+// cannot be negotiated.
+TEST_F(SSLClientSocketTest, ECHModeStrictUnusableConfig) {
+  std::vector<uint8_t> ech_config_list;
+  bssl::UniquePtr<SSL_ECH_KEYS> keys =
+      MakeTestEchKeys("public.example", /*max_name_len=*/64, &ech_config_list);
+  ASSERT_TRUE(keys);
+
+  // Mutate the ECHConfig version so that the config is unsupported/unusable,
+  // while remaining syntactically valid length-prefixed format.
+  // Bytes 0-1 are the list length, bytes 2-3 are the ECHConfig version.
+  ASSERT_GT(ech_config_list.size(), 4u);
+  ech_config_list[2] ^= 1;
+
+  SSLServerConfig server_config;
+  server_config.ech_keys = std::move(keys);
+  ASSERT_TRUE(
+      StartEmbeddedTestServer(EmbeddedTestServer::CERT_OK, server_config));
+
+  ssl_config_service_->SetEchModeGetter(
+      std::make_unique<TestStaticEchModeGetter>(EchMode::kStrict,
+                                                host_port_pair().host()));
+
+  SSLConfig client_config;
+  client_config.ech_config_list = std::move(ech_config_list);
+  int rv;
+  ASSERT_TRUE(CreateAndConnectSSLClientSocket(client_config, &rv));
+  EXPECT_THAT(rv, IsError(ERR_SSL_PROTOCOL_ERROR));
+}
+
+// Test that, if EchMode is kOpportunistic and the ECHConfigList only contains
+// unusable configs, the client silently falls back to plaintext without ECH
+// instead of failing the handshake.
+TEST_F(SSLClientSocketTest, ECHModeOpportunisticUnusableConfig) {
+  std::vector<uint8_t> ech_config_list;
+  bssl::UniquePtr<SSL_ECH_KEYS> keys =
+      MakeTestEchKeys("public.example", /*max_name_len=*/64, &ech_config_list);
+  ASSERT_TRUE(keys);
+
+  // Mutate the ECHConfig version so that the config is unsupported/unusable.
+  ASSERT_GT(ech_config_list.size(), 4u);
+  ech_config_list[2] ^= 1;
+
+  SSLServerConfig server_config;
+  server_config.ech_keys = std::move(keys);
+  ASSERT_TRUE(
+      StartEmbeddedTestServer(EmbeddedTestServer::CERT_OK, server_config));
+
+  ssl_config_service_->SetEchModeGetter(
+      std::make_unique<TestStaticEchModeGetter>(EchMode::kOpportunistic,
+                                                host_port_pair().host()));
+
+  SSLConfig client_config;
+  client_config.ech_config_list = std::move(ech_config_list);
+  int rv;
+  ASSERT_TRUE(CreateAndConnectSSLClientSocket(client_config, &rv));
+  EXPECT_THAT(rv, IsOk());
+  SSLInfo ssl_info;
+  EXPECT_TRUE(sock_->GetSSLInfo(&ssl_info));
+  EXPECT_FALSE(ssl_info.encrypted_client_hello);
 }
 
 struct SSLHandshakeDetailsParams {
@@ -6356,7 +6676,8 @@ TEST_F(SSLClientSocketTest, CancelReadIfReady) {
 
   // Connect with a FakeBlockingStreamSocket.
   auto real_transport = std::make_unique<TCPClientSocket>(
-      addr(), nullptr, nullptr, nullptr, NetLogSource());
+      addr(), nullptr, nullptr, nullptr, NetLogSource(),
+      handles::kInvalidNetworkHandle);
   auto transport =
       std::make_unique<FakeBlockingStreamSocket>(std::move(real_transport));
   FakeBlockingStreamSocket* raw_transport = transport.get();
@@ -6544,18 +6865,17 @@ class SSLClientSocketAlpsTest
  public:
   SSLClientSocketAlpsTest() {
     if (client_use_new_alps()) {
-      feature_list_.InitAndEnableFeature(features::kUseNewAlpsCodepointHttp2);
+      AddScopedFeatureList().InitAndEnableFeature(
+          features::kUseNewAlpsCodepointHttp2);
     } else {
-      feature_list_.InitAndDisableFeature(features::kUseNewAlpsCodepointHttp2);
+      AddScopedFeatureList().InitAndDisableFeature(
+          features::kUseNewAlpsCodepointHttp2);
     }
   }
 
   bool client_alps_enabled() const { return std::get<0>(GetParam()); }
   bool server_alps_enabled() const { return std::get<1>(GetParam()); }
   bool client_use_new_alps() const { return std::get<2>(GetParam()); }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
 };
 
 INSTANTIATE_TEST_SUITE_P(All,
@@ -6654,7 +6974,7 @@ TEST_P(SSLClientSocketAlpsTest, UnusedProtocols) {
             // The comment of `SSL_early_callback_ctx_extension_get` says that
             // `data` is set to extension contents, and `len` is the
             // length of the extension contents.
-            UNSAFE_BUFFERS(base::span(data, data + len)), base::span(expected));
+            UNSAFE_BUFFERS(base::span(data, len)), base::span(expected));
         return true;
       });
   ASSERT_TRUE(
@@ -6663,6 +6983,97 @@ TEST_P(SSLClientSocketAlpsTest, UnusedProtocols) {
   int rv;
   ASSERT_TRUE(CreateAndConnectSSLClientSocket(client_config, &rv));
   EXPECT_THAT(rv, IsOk());
+}
+
+TEST_F(SSLClientSocketTest, ServerPaddingSupported) {
+  SSLServerConfig server_config;
+  server_config.server_padding_enabled = true;
+  ASSERT_TRUE(
+      StartEmbeddedTestServer(EmbeddedTestServer::CERT_OK, server_config));
+
+  SSLConfig ssl_config;
+  ssl_config.server_padding_to_request = 128;
+  int rv;
+  ASSERT_TRUE(CreateAndConnectSSLClientSocket(ssl_config, &rv));
+  EXPECT_THAT(rv, IsOk());
+
+  SSLInfo ssl_info;
+  ASSERT_TRUE(sock_->GetSSLInfo(&ssl_info));
+  EXPECT_TRUE(ssl_info.server_padding_requested);
+  EXPECT_TRUE(ssl_info.server_padding_received);
+
+  auto entries = log_observer_.GetEntries();
+  EXPECT_TRUE(LogContainsEndEvent(entries, -1, NetLogEventType::SSL_CONNECT));
+  EXPECT_EQ(true, entries.back().params.FindBool("requested_server_padding"));
+  EXPECT_EQ(true, entries.back().params.FindBool("received_server_padding"));
+}
+
+TEST_F(SSLClientSocketTest, ServerPaddingSupportedZeroPadding) {
+  SSLServerConfig server_config;
+  server_config.server_padding_enabled = true;
+  ASSERT_TRUE(
+      StartEmbeddedTestServer(EmbeddedTestServer::CERT_OK, server_config));
+
+  SSLConfig ssl_config;
+  ssl_config.server_padding_to_request = 0;
+  int rv;
+  ASSERT_TRUE(CreateAndConnectSSLClientSocket(ssl_config, &rv));
+  EXPECT_THAT(rv, IsOk());
+
+  SSLInfo ssl_info;
+  ASSERT_TRUE(sock_->GetSSLInfo(&ssl_info));
+  EXPECT_TRUE(ssl_info.server_padding_requested);
+  EXPECT_TRUE(ssl_info.server_padding_received);
+
+  auto entries = log_observer_.GetEntries();
+  EXPECT_TRUE(LogContainsEndEvent(entries, -1, NetLogEventType::SSL_CONNECT));
+  EXPECT_EQ(true, entries.back().params.FindBool("requested_server_padding"));
+  EXPECT_EQ(true, entries.back().params.FindBool("received_server_padding"));
+}
+
+TEST_F(SSLClientSocketTest, ServerPaddingSupportedNoPaddingRequested) {
+  SSLServerConfig server_config;
+  server_config.server_padding_enabled = true;
+  ASSERT_TRUE(
+      StartEmbeddedTestServer(EmbeddedTestServer::CERT_OK, server_config));
+
+  SSLConfig ssl_config;
+  int rv;
+  ASSERT_TRUE(CreateAndConnectSSLClientSocket(ssl_config, &rv));
+  EXPECT_THAT(rv, IsOk());
+
+  SSLInfo ssl_info;
+  ASSERT_TRUE(sock_->GetSSLInfo(&ssl_info));
+  EXPECT_FALSE(ssl_info.server_padding_requested);
+  EXPECT_FALSE(ssl_info.server_padding_received);
+
+  auto entries = log_observer_.GetEntries();
+  EXPECT_TRUE(LogContainsEndEvent(entries, -1, NetLogEventType::SSL_CONNECT));
+  EXPECT_EQ(false, entries.back().params.FindBool("requested_server_padding"));
+  EXPECT_EQ(false, entries.back().params.FindBool("received_server_padding"));
+}
+
+TEST_F(SSLClientSocketTest, ServerPaddingUnsupported) {
+  SSLServerConfig server_config;
+  server_config.server_padding_enabled = false;
+  ASSERT_TRUE(
+      StartEmbeddedTestServer(EmbeddedTestServer::CERT_OK, server_config));
+
+  SSLConfig ssl_config;
+  ssl_config.server_padding_to_request = 128;
+  int rv;
+  ASSERT_TRUE(CreateAndConnectSSLClientSocket(ssl_config, &rv));
+  EXPECT_THAT(rv, IsOk());
+
+  SSLInfo ssl_info;
+  ASSERT_TRUE(sock_->GetSSLInfo(&ssl_info));
+  EXPECT_TRUE(ssl_info.server_padding_requested);
+  EXPECT_FALSE(ssl_info.server_padding_received);
+
+  auto entries = log_observer_.GetEntries();
+  EXPECT_TRUE(LogContainsEndEvent(entries, -1, NetLogEventType::SSL_CONNECT));
+  EXPECT_EQ(true, entries.back().params.FindBool("requested_server_padding"));
+  EXPECT_EQ(false, entries.back().params.FindBool("received_server_padding"));
 }
 
 }  // namespace net

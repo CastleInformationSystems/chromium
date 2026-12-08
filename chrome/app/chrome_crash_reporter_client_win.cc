@@ -9,23 +9,24 @@
 #include <windows.h>
 
 #include <assert.h>
-#include <shellapi.h>
+#include <stdint.h>
 
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
-#include "base/command_line.h"
+#include "base/containers/span.h"
 #include "base/debug/leak_annotations.h"
 #include "base/files/file_path.h"
-#include "base/format_macros.h"
+#include "base/memory/read_only_shared_memory_region.h"
 #include "base/notreached.h"
 #include "base/rand_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/win/current_module.h"
 #include "chrome/chrome_elf/chrome_elf_constants.h"
-#include "chrome/common/chrome_result_codes.h"
 #include "chrome/install_static/install_util.h"
 #include "chrome/install_static/user_data_dir.h"
 #include "components/crash/core/app/crashpad.h"
@@ -56,10 +57,12 @@ void ChromeCrashReporterClient::InitializeCrashReportingForProcess() {
 
     std::wstring user_data_dir;
     if (process_type.empty()) {
-      install_static::GetUserDataDirectory(&user_data_dir, nullptr);
+      install_static::GetUserDataDirectory(
+          &user_data_dir, /*invalid_user_data_directory=*/nullptr,
+          /*policy_set=*/nullptr);
     }
 
-    // TODO(wfh): Add a DCHECK for success. See https://crbug.com/1329269.
+    // TODO(wfh): Add a DCHECK for success. See https://crbug.com/40226723.
     std::ignore = crash_reporter::InitializeCrashpadWithEmbeddedHandler(
         /*initial_client=*/process_type.empty(),
         install_static::WideToUTF8(process_type),
@@ -96,9 +99,10 @@ void ChromeCrashReporterClient::GetProductInfo(ProductInfo* product_info) {
   CHECK(::GetModuleFileName(nullptr, exe_file, std::size(exe_file)));
   GetProductNameAndVersion(exe_file, &product_name, &version, &special_build,
                            &channel_name);
-  product_info->product_name = base::WideToUTF8(product_name);
-  product_info->version = base::WideToUTF8(version);
-  product_info->channel = base::WideToUTF8(channel_name);
+
+  *product_info =
+      ProductInfo(base::WideToUTF8(product_name), base::WideToUTF8(version),
+                  base::WideToUTF8(channel_name));
 }
 
 bool ChromeCrashReporterClient::GetShouldDumpLargerDumps() {
@@ -138,7 +142,9 @@ bool ChromeCrashReporterClient::GetCrashMetricsLocation(
   if (!GetCollectStatsConsent()) {
     return false;
   }
-  install_static::GetUserDataDirectory(metrics_dir, nullptr);
+  install_static::GetUserDataDirectory(metrics_dir,
+                                       /*invalid_user_data_directory=*/nullptr,
+                                       /*policy_set=*/nullptr);
   return !metrics_dir->empty();
 }
 
@@ -186,6 +192,23 @@ bool ChromeCrashReporterClient::EnableBreakpadForProcess(
     const std::string& process_type) {
   // This is not used by Crashpad (at least on Windows).
   NOTREACHED();
+}
+
+std::vector<base::ReadOnlySharedMemoryRegion>
+ChromeCrashReporterClient::GetUserStreamSharedMemoryRegions() {
+  if (!user_streams_) {
+    user_streams_.emplace();
+  }
+  return user_streams_->GetSharedMemoryRegions();
+}
+
+bool ChromeCrashReporterClient::WriteUserStreamData(
+    uint32_t user_stream_type,
+    base::span<const uint8_t> data) {
+  if (!user_streams_) {
+    return false;
+  }
+  return user_streams_->Write(user_stream_type, data);
 }
 
 std::wstring ChromeCrashReporterClient::GetWerRuntimeExceptionModule() {

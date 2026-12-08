@@ -149,7 +149,6 @@ class SynchronousLayerTreeFrameSink
   void InvokeComposite(const gfx::Transform& transform,
                        const gfx::Rect& viewport);
   void DidActivatePendingTree();
-  void DeliverMessages();
 
   const uint32_t layer_tree_frame_sink_id_;
   const raw_ptr<SynchronousCompositorRegistry> registry_;  // Not owned.
@@ -180,7 +179,7 @@ class SynchronousLayerTreeFrameSink
         viz::AggregatedRenderPassList* render_passes) override {}
     void DisplayDidDrawAndSwap() override {}
     void DisplayDidReceiveCALayerParams(
-        const gfx::CALayerParams& ca_layer_params) override {}
+        gfx::CALayerParams ca_layer_params) override {}
     void DisplayDidCompleteSwapWithSize(const gfx::Size& pixel_size) override {}
     void DisplayAddChildWindowToBrowser(
         gpu::SurfaceHandle child_window) override {}

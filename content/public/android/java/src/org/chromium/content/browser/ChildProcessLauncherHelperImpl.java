@@ -29,6 +29,7 @@ import org.chromium.base.CpuFeatures;
 import org.chromium.base.EarlyTraceEvent;
 import org.chromium.base.JavaExceptionReporter;
 import org.chromium.base.Log;
+import org.chromium.base.SysUtils;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.TraceEvent;
 import org.chromium.base.library_loader.IRelroLibInfo;
@@ -70,8 +71,6 @@ public final class ChildProcessLauncherHelperImpl {
     private static final String TAG = "ChildProcLH";
 
     // Manifest values used to specify the service names.
-    private static final String NUM_SANDBOXED_SERVICES_KEY =
-            "org.chromium.content.browser.NUM_SANDBOXED_SERVICES";
     private static final String NUM_PRIVILEGED_SERVICES_KEY =
             "org.chromium.content.browser.NUM_PRIVILEGED_SERVICES";
 
@@ -400,8 +399,10 @@ public final class ChildProcessLauncherHelperImpl {
             String[] commandLine,
             IFileDescriptorInfo[] filesToBeMapped,
             boolean canUseWarmUpConnection,
-            boolean isSpareRenderer) {
+            boolean isSpareRenderer,
+            boolean isForOutermostMainFrame) {
         assert LauncherThread.runningOnLauncherThread();
+        assert !isSpareRenderer || !isForOutermostMainFrame;
         String processType =
                 ContentSwitchUtils.getSwitchValue(commandLine, ContentSwitches.SWITCH_PROCESS_TYPE);
 
@@ -443,7 +444,8 @@ public final class ChildProcessLauncherHelperImpl {
                         reducePriorityOnBackground,
                         canUseWarmUpConnection,
                         binderCallback,
-                        isSpareRenderer);
+                        isSpareRenderer,
+                        isForOutermostMainFrame);
         helper.start();
 
         if (sandboxed && !sCheckedServiceGroupImportance) {
@@ -500,25 +502,11 @@ public final class ChildProcessLauncherHelperImpl {
                     @Override
                     public void run() {
                         assumeNonNull(sSandboxedChildConnectionRanking);
-                        ChildConnectionAllocator allocator =
-                                getConnectionAllocator(context, /* sandboxed= */ true);
-                        if (ChildProcessConnection.supportVariableConnections()) {
-                            sBindingManager =
-                                    new BindingManager(
-                                            context,
-                                            BindingManager.NO_MAX_SIZE,
-                                            sSandboxedChildConnectionRanking,
-                                            ChildProcessLauncherHelperImpl
-                                                    ::onBindingChangedImplicitly);
-                        } else {
-                            sBindingManager =
-                                    new BindingManager(
-                                            context,
-                                            allocator.getMaxNumberOfAllocations(),
-                                            sSandboxedChildConnectionRanking,
-                                            ChildProcessLauncherHelperImpl
-                                                    ::onBindingChangedImplicitly);
-                        }
+                        sBindingManager =
+                                new BindingManager(
+                                        context,
+                                        sSandboxedChildConnectionRanking,
+                                        ChildProcessLauncherHelperImpl::onBindingChangedImplicitly);
                         ChildProcessConnectionMetrics.getInstance()
                                 .setBindingManager(sBindingManager);
                     }
@@ -687,7 +675,15 @@ public final class ChildProcessLauncherHelperImpl {
                                 bindAsExternalService,
                                 /* fallbackToNextSlot= */ false,
                                 sandboxed);
-            } else if (ChildProcessConnection.supportVariableConnections()) {
+            } else {
+                final int maxIsolatedServices;
+                if (SysUtils.hasLargeProcessCountSupport()
+                        && ContentFeatureList.sSandboxedProcessServiceLimitOnAndroid.isEnabled()) {
+                    maxIsolatedServices = Integer.MAX_VALUE;
+                } else {
+                    maxIsolatedServices = ChildConnectionAllocator.MAX_VARIABLE_ALLOCATED;
+                }
+
                 connectionAllocator =
                         ChildConnectionAllocator.createVariableSize(
                                 context,
@@ -695,36 +691,17 @@ public final class ChildProcessLauncherHelperImpl {
                                 freeSlotRunnable,
                                 packageName,
                                 ChildProcessCreationParamsImpl.getSandboxedServicesName(),
-                                ChildProcessCreationParamsImpl.getBackupSandboxedServicesName(),
                                 bindToCaller,
                                 bindAsExternalService,
-                                sandboxed);
-            } else {
-                connectionAllocator =
-                        ChildConnectionAllocator.create(
-                                context,
-                                LauncherThread.getHandler(),
-                                freeSlotRunnable,
-                                packageName,
-                                ChildProcessCreationParamsImpl.getSandboxedServicesName(),
-                                NUM_SANDBOXED_SERVICES_KEY,
-                                bindToCaller,
-                                bindAsExternalService,
-                                /* fallbackToNextSlot= */ false,
-                                sandboxed);
+                                sandboxed,
+                                maxIsolatedServices);
             }
             if (sSandboxedServiceFactoryForTesting != null) {
                 connectionAllocator.setConnectionFactoryForTesting(
                         sSandboxedServiceFactoryForTesting);
             }
             sSandboxedChildConnectionAllocator = connectionAllocator;
-            if (ChildProcessConnection.supportVariableConnections()) {
-                sSandboxedChildConnectionRanking = new ChildProcessRanking();
-            } else {
-                sSandboxedChildConnectionRanking =
-                        new ChildProcessRanking(
-                                sSandboxedChildConnectionAllocator.getMaxNumberOfAllocations());
-            }
+            sSandboxedChildConnectionRanking = new ChildProcessRanking();
         }
         return sSandboxedChildConnectionAllocator;
     }
@@ -737,7 +714,8 @@ public final class ChildProcessLauncherHelperImpl {
             boolean reducePriorityOnBackground,
             boolean canUseWarmUpConnection,
             @Nullable IBinder binderCallback,
-            boolean isSpareRenderer) {
+            boolean isSpareRenderer,
+            boolean isForOutermostMainFrame) {
         assert LauncherThread.runningOnLauncherThread();
 
         mNativeChildProcessLauncherHelper = nativePointer;
@@ -776,7 +754,11 @@ public final class ChildProcessLauncherHelperImpl {
             if (useWaivedBinding) {
                 mEffectiveImportance = ChildProcessImportance.NORMAL;
             } else if (useNotPerceptibleBinding) {
-                mEffectiveImportance = ChildProcessImportance.PERCEPTIBLE;
+                mEffectiveImportance = ChildProcessImportance.NOT_PERCEPTIBLE;
+            } else if (!isSpareRenderer
+                    && isForOutermostMainFrame
+                    && ContentFeatureList.sEarlyTopAppForSandboxedRenderer.isEnabled()) {
+                mEffectiveImportance = ChildProcessImportance.IMPORTANT;
             } else {
                 mEffectiveImportance = ChildProcessImportance.MODERATE;
             }
@@ -849,7 +831,7 @@ public final class ChildProcessLauncherHelperImpl {
         switch (mEffectiveImportance) {
             case ChildProcessImportance.NORMAL:
                 return ChildBindingState.WAIVED;
-            case ChildProcessImportance.PERCEPTIBLE:
+            case ChildProcessImportance.NOT_PERCEPTIBLE:
                 return ChildBindingState.NOT_PERCEPTIBLE;
             case ChildProcessImportance.MODERATE:
                 return ChildBindingState.VISIBLE;
@@ -911,8 +893,7 @@ public final class ChildProcessLauncherHelperImpl {
             boolean boostForPendingViews,
             boolean boostForLoading,
             boolean isSpareRenderer,
-            @ChildProcessImportance int importance,
-            boolean hasActiveClients) {
+            @ChildProcessImportance int importance) {
         assert LauncherThread.runningOnLauncherThread();
         assert mLauncher.getPid() == pid
                 : "The provided pid ("
@@ -950,10 +931,10 @@ public final class ChildProcessLauncherHelperImpl {
                 || hasForegroundServiceWorker
                 || boostForLoading) {
             newEffectiveImportance = ChildProcessImportance.MODERATE;
-        } else if (importance == ChildProcessImportance.PERCEPTIBLE
+        } else if (importance == ChildProcessImportance.NOT_PERCEPTIBLE
                 || (isSpareRenderer
                         && ContentFeatureList.sSpareRendererAddNotPerceptibleBinding.getValue())) {
-            newEffectiveImportance = ChildProcessImportance.PERCEPTIBLE;
+            newEffectiveImportance = ChildProcessImportance.NOT_PERCEPTIBLE;
         } else {
             newEffectiveImportance = ChildProcessImportance.NORMAL;
         }
@@ -964,15 +945,7 @@ public final class ChildProcessLauncherHelperImpl {
                 case ChildProcessImportance.NORMAL:
                     // Nothing to add.
                     break;
-                case ChildProcessImportance.PERCEPTIBLE:
-                    // Use not-perceptible binding for protected tabs. A service binding which leads
-                    // to PERCEPTIBLE_APP_ADJ (= 200) is ideal for protected tabs, but Android does
-                    // not provide the service binding yet.
-                    // TODO(crbug.com/400602112): Use Context.BIND_NOT_VISIBLE binding instead.
-                    //
-                    // This binding is out of control of BindingManager which always unbinds the
-                    // lowest ranked process from not-perceptible binding by
-                    // ensureLowestRankIsWaived().
+                case ChildProcessImportance.NOT_PERCEPTIBLE:
                     connection.addNotPerceptibleBinding();
                     break;
                 case ChildProcessImportance.MODERATE:
@@ -991,12 +964,6 @@ public final class ChildProcessLauncherHelperImpl {
         // should be applied first.
         if (visible && !mVisible) {
             if (mBindingManager != null) mBindingManager.addConnection(connection);
-        } else if (!hasActiveClients
-                && ContentFeatureList.sRemoveCachedProcessFromBindingManager.isEnabled()) {
-            // If all RenderWidgetHost tied to the process connection are inactive (i.e. in
-            // bfcache), the process connection should be downgraded to NORMAL priority by removing
-            // from the BindingManager.
-            if (mBindingManager != null) mBindingManager.removeConnection(connection);
         }
         mVisible = visible;
 
@@ -1022,7 +989,7 @@ public final class ChildProcessLauncherHelperImpl {
                             case ChildProcessImportance.NORMAL:
                                 // Nothing to remove.
                                 break;
-                            case ChildProcessImportance.PERCEPTIBLE:
+                            case ChildProcessImportance.NOT_PERCEPTIBLE:
                                 connection.removeNotPerceptibleBinding();
                                 break;
                             case ChildProcessImportance.MODERATE:
@@ -1151,7 +1118,9 @@ public final class ChildProcessLauncherHelperImpl {
             boolean reducePriorityOnBackground,
             boolean canUseWarmUpConnection,
             IBinder binderCallback,
-            boolean doSetupConnection) {
+            boolean doSetupConnection,
+            boolean isSpareRenderer,
+            boolean isForOutermostMainFrame) {
         ChildProcessLauncherHelperImpl launcherHelper =
                 new ChildProcessLauncherHelperImpl(
                         0L,
@@ -1161,7 +1130,8 @@ public final class ChildProcessLauncherHelperImpl {
                         reducePriorityOnBackground,
                         canUseWarmUpConnection,
                         binderCallback,
-                        /* isSpareRenderer= */ false);
+                        isSpareRenderer,
+                        isForOutermostMainFrame);
         launcherHelper.mLauncher.start(
                 doSetupConnection,
                 /* queueIfNoFreeConnection= */ true,

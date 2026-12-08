@@ -16,16 +16,21 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/gmock_callback_support.h"
 #include "base/test/task_environment.h"
+#include "base/types/expected.h"
 #include "build/build_config.h"
+#include "components/affiliations/core/browser/match_type.h"
 #include "components/password_manager/core/browser/affiliation/affiliated_match_helper.h"
 #include "components/password_manager/core/browser/affiliation/mock_affiliated_match_helper.h"
+#include "components/password_manager/core/browser/http_password_store_migrator.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_manager_test_utils.h"
 #include "components/password_manager/core/browser/password_store/interactions_stats.h"
 #include "components/password_manager/core/browser/password_store/mock_password_store_interface.h"
 #include "components/password_manager/core/browser/password_store/mock_smart_bubble_stats_store.h"
+#include "components/password_manager/core/browser/password_store/password_form_converters.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/password_manager/core/browser/password_store/password_store_util.h"
+#include "components/password_manager/core/browser/password_string.h"
 #include "components/password_manager/core/browser/stub_credentials_filter.h"
 #include "components/password_manager/core/browser/stub_password_manager_client.h"
 #include "components/signin/public/base/gaia_id_hash.h"
@@ -169,9 +174,9 @@ PasswordForm CreateHTMLForm(const std::string& origin_url,
   form.url = GURL(origin_url);
   form.signon_realm = origin_url;
   form.username_value = ASCIIToUTF16(username_value);
-  form.password_value = ASCIIToUTF16(password_value);
+  form.password_value = PasswordString(ASCIIToUTF16(password_value));
   form.date_last_used = date_last_used;
-  form.match_type = PasswordForm::MatchType::kExact;
+  form.match_type = affiliations::MatchType::kExact;
   return form;
 }
 
@@ -184,7 +189,7 @@ PasswordForm CreateLeakedCredential(
   compromised.password_issues.insert(
       {InsecureType::kLeaked, insecurity_metadata});
   compromised.in_store = store;
-  compromised.match_type = PasswordForm::MatchType::kExact;
+  compromised.match_type = affiliations::MatchType::kExact;
   return compromised;
 }
 
@@ -194,7 +199,7 @@ PasswordForm CreateNonFederated(const std::string& username_value = "user",
   PasswordForm form =
       CreateHTMLForm(kTestHttpsURL, username_value, "password", date_last_used);
   form.action = GURL(kTestHttpsActionURL);
-  form.match_type = PasswordForm::MatchType::kExact;
+  form.match_type = affiliations::MatchType::kExact;
   return form;
 }
 
@@ -202,7 +207,7 @@ PasswordForm CreateNonFederated(const std::string& username_value = "user",
 PasswordForm CreateHTTPNonFederated() {
   PasswordForm form = CreateHTMLForm(kTestHttpURL, "user", "password");
   form.action = GURL(kTestHttpActionURL);
-  form.match_type = PasswordForm::MatchType::kExact;
+  form.match_type = affiliations::MatchType::kExact;
   return form;
 }
 
@@ -213,7 +218,7 @@ PasswordForm CreateFederated(const std::string& username_value = "user",
   form.signon_realm = kTestFederatedRealm;
   form.password_value.clear();
   form.federation_origin = url::SchemeHostPort(GURL(kTestFederationURL));
-  form.match_type = PasswordForm::MatchType::kExact;
+  form.match_type = affiliations::MatchType::kExact;
   return form;
 }
 
@@ -225,7 +230,7 @@ PasswordForm CreateAndroidFederated(
       CreateHTMLForm("android://hash@com.example.android/", username_value,
                      /*password_value=*/"", date_last_used);
   form.federation_origin = url::SchemeHostPort(GURL(kTestFederationURL));
-  form.match_type = PasswordForm::MatchType::kAffiliated;
+  form.match_type = affiliations::MatchType::kAffiliated;
   return form;
 }
 
@@ -238,19 +243,19 @@ PasswordForm CreateBlocked() {
 
 PasswordForm CreateBlockedPsl() {
   PasswordForm form = CreateBlocked();
-  form.match_type = PasswordForm::MatchType::kPSL;
+  form.match_type = affiliations::MatchType::kPSL;
   return form;
 }
 
 PasswordForm CreateGrouped() {
   PasswordForm form = CreateHTMLForm(kTestGroupedURL, "user", "password");
-  form.match_type = PasswordForm::MatchType::kGrouped;
+  form.match_type = affiliations::MatchType::kGrouped;
   return form;
 }
 
 PasswordForm CreateGroupedApp() {
   PasswordForm form = CreateHTMLForm(kTestAndroidFacetURI, "user", "password");
-  form.match_type = PasswordForm::MatchType::kGrouped;
+  form.match_type = affiliations::MatchType::kGrouped;
   return form;
 }
 
@@ -319,8 +324,11 @@ class FormFetcherImplTestBase : public testing::Test {
     }
   }
 
-  void DeliverPasswordStoreResults(LoginsResultOrError profile_store_results,
-                                   LoginsResultOrError account_store_results) {
+  void DeliverPasswordStoreResults(
+      base::expected<std::vector<StoredCredential>, PasswordStoreBackendError>
+          profile_store_results,
+      base::expected<std::vector<StoredCredential>, PasswordStoreBackendError>
+          account_store_results) {
     store_consumer()->OnGetPasswordStoreResultsOrErrorFrom(
         profile_mock_store_.get(), std::move(profile_store_results));
     if (account_mock_store_) {
@@ -386,8 +394,9 @@ TEST_P(FormFetcherImplTest, NonFederated) {
   form_fetcher_->AddConsumer(&consumer_);
   std::vector<PasswordForm> results = {non_federated};
   EXPECT_CALL(consumer_, OnFetchCompleted);
-  DeliverPasswordStoreResults(/*profile_store_results=*/std::move(results),
-                              /*account_store_results=*/{});
+  DeliverPasswordStoreResults(
+      /*profile_store_results=*/FromPasswordForms(std::move(results)),
+      /*account_store_results=*/{});
   EXPECT_EQ(FormFetcher::State::NOT_WAITING, form_fetcher_->GetState());
   EXPECT_THAT(form_fetcher_->GetNonFederatedMatches(),
               UnorderedElementsAre(non_federated));
@@ -406,8 +415,9 @@ TEST_P(FormFetcherImplTest, NonFederatedOtherSchemasOnly) {
   form_fetcher_->AddConsumer(&consumer_);
   std::vector<PasswordForm> results = {non_federated};
   EXPECT_CALL(consumer_, OnFetchCompleted);
-  DeliverPasswordStoreResults(/*profile_store_results=*/std::move(results),
-                              /*account_store_results=*/{});
+  DeliverPasswordStoreResults(
+      /*profile_store_results=*/FromPasswordForms(std::move(results)),
+      /*account_store_results=*/{});
   EXPECT_EQ(FormFetcher::State::NOT_WAITING, form_fetcher_->GetState());
   EXPECT_THAT(form_fetcher_->GetNonFederatedMatches(),
               UnorderedElementsAre(non_federated));
@@ -424,8 +434,9 @@ TEST_P(FormFetcherImplTest, Federated) {
   form_fetcher_->AddConsumer(&consumer_);
   std::vector<PasswordForm> results = {federated, android_federated};
   EXPECT_CALL(consumer_, OnFetchCompleted);
-  DeliverPasswordStoreResults(/*profile_store_results=*/std::move(results),
-                              /*account_store_results=*/{});
+  DeliverPasswordStoreResults(
+      /*profile_store_results=*/FromPasswordForms(std::move(results)),
+      /*account_store_results=*/{});
   EXPECT_EQ(FormFetcher::State::NOT_WAITING, form_fetcher_->GetState());
   EXPECT_THAT(form_fetcher_->GetNonFederatedMatches(), IsEmpty());
   EXPECT_THAT(form_fetcher_->GetAllRelevantMatches(), IsEmpty());
@@ -441,8 +452,9 @@ TEST_P(FormFetcherImplTest, Blocked) {
   form_fetcher_->AddConsumer(&consumer_);
   std::vector<PasswordForm> results = {blocked};
   EXPECT_CALL(consumer_, OnFetchCompleted);
-  DeliverPasswordStoreResults(/*profile_store_results=*/std::move(results),
-                              /*account_store_results=*/{});
+  DeliverPasswordStoreResults(
+      /*profile_store_results=*/FromPasswordForms(std::move(results)),
+      /*account_store_results=*/{});
   EXPECT_EQ(FormFetcher::State::NOT_WAITING, form_fetcher_->GetState());
   EXPECT_THAT(form_fetcher_->GetNonFederatedMatches(), IsEmpty());
   EXPECT_THAT(form_fetcher_->GetAllRelevantMatches(), IsEmpty());
@@ -456,8 +468,9 @@ TEST_P(FormFetcherImplTest, BlockedPSL) {
   form_fetcher_->AddConsumer(&consumer_);
   std::vector<PasswordForm> results = {CreateBlockedPsl()};
   EXPECT_CALL(consumer_, OnFetchCompleted);
-  DeliverPasswordStoreResults(/*profile_store_results=*/std::move(results),
-                              /*account_store_results=*/{});
+  DeliverPasswordStoreResults(
+      /*profile_store_results=*/FromPasswordForms(std::move(results)),
+      /*account_store_results=*/{});
   EXPECT_EQ(FormFetcher::State::NOT_WAITING, form_fetcher_->GetState());
   EXPECT_FALSE(form_fetcher_->IsBlocklisted());
 }
@@ -470,8 +483,9 @@ TEST_P(FormFetcherImplTest, BlockedDifferentScheme) {
   blocked_http_auth.scheme = PasswordForm::Scheme::kBasic;
   std::vector<PasswordForm> results = {blocked_http_auth};
   EXPECT_CALL(consumer_, OnFetchCompleted);
-  DeliverPasswordStoreResults(/*profile_store_results=*/std::move(results),
-                              /*account_store_results=*/{});
+  DeliverPasswordStoreResults(
+      /*profile_store_results=*/FromPasswordForms(std::move(results)),
+      /*account_store_results=*/{});
   EXPECT_EQ(FormFetcher::State::NOT_WAITING, form_fetcher_->GetState());
   EXPECT_FALSE(form_fetcher_->IsBlocklisted());
 }
@@ -485,8 +499,9 @@ TEST_P(FormFetcherImplTest, FiltersGroupedCredentials) {
   PasswordForm non_federated = CreateNonFederated();
   std::vector<PasswordForm> results = {non_federated, CreateGrouped()};
   EXPECT_CALL(consumer_, OnFetchCompleted);
-  DeliverPasswordStoreResults(/*profile_store_results=*/std::move(results),
-                              /*account_store_results=*/{});
+  DeliverPasswordStoreResults(
+      /*profile_store_results=*/FromPasswordForms(std::move(results)),
+      /*account_store_results=*/{});
   EXPECT_EQ(FormFetcher::State::NOT_WAITING, form_fetcher_->GetState());
   EXPECT_THAT(form_fetcher_->GetNonFederatedMatches(),
               UnorderedElementsAre(non_federated));
@@ -509,8 +524,9 @@ TEST_P(FormFetcherImplTest, ReturnsGroupedCredentialsIfConfigured) {
   PasswordForm grouped_app = CreateGroupedApp();
   std::vector<PasswordForm> results = {grouped_app};
   EXPECT_CALL(consumer_, OnFetchCompleted);
-  DeliverPasswordStoreResults(/*profile_store_results=*/std::move(results),
-                              /*account_store_results=*/{});
+  DeliverPasswordStoreResults(
+      /*profile_store_results=*/FromPasswordForms(std::move(results)),
+      /*account_store_results=*/{});
   EXPECT_EQ(FormFetcher::State::NOT_WAITING, form_fetcher_->GetState());
   EXPECT_THAT(form_fetcher_->GetNonFederatedMatches(),
               UnorderedElementsAre(grouped_app));
@@ -534,8 +550,9 @@ TEST_P(FormFetcherImplTest, ReturnsMultipleGroupedCredentialsIfConfigured) {
   PasswordForm grouped_app = CreateGroupedApp();
   std::vector<PasswordForm> results = {grouped_app, grouped};
   EXPECT_CALL(consumer_, OnFetchCompleted);
-  DeliverPasswordStoreResults(/*profile_store_results=*/std::move(results),
-                              /*account_store_results=*/{});
+  DeliverPasswordStoreResults(
+      /*profile_store_results=*/FromPasswordForms(std::move(results)),
+      /*account_store_results=*/{});
   EXPECT_EQ(FormFetcher::State::NOT_WAITING, form_fetcher_->GetState());
   EXPECT_THAT(form_fetcher_->GetNonFederatedMatches(),
               UnorderedElementsAre(grouped, grouped_app));
@@ -560,8 +577,9 @@ TEST_P(
   PasswordForm grouped_app = CreateGroupedApp();
   std::vector<PasswordForm> results = {grouped_app, grouped};
   EXPECT_CALL(consumer_, OnFetchCompleted);
-  DeliverPasswordStoreResults(/*profile_store_results=*/std::move(results),
-                              /*account_store_results=*/{});
+  DeliverPasswordStoreResults(
+      /*profile_store_results=*/FromPasswordForms(std::move(results)),
+      /*account_store_results=*/{});
   EXPECT_EQ(FormFetcher::State::NOT_WAITING, form_fetcher_->GetState());
   EXPECT_THAT(form_fetcher_->GetNonFederatedMatches(), IsEmpty());
   EXPECT_THAT(form_fetcher_->GetAllRelevantMatches(), IsEmpty());
@@ -595,8 +613,9 @@ TEST_P(FormFetcherImplTest, Mixed) {
       federated1,     federated2,     federated3, non_federated1,
       non_federated2, non_federated3, blocked};
   EXPECT_CALL(consumer_, OnFetchCompleted);
-  DeliverPasswordStoreResults(/*profile_store_results=*/std::move(results),
-                              /*account_store_results=*/{});
+  DeliverPasswordStoreResults(
+      /*profile_store_results=*/FromPasswordForms(std::move(results)),
+      /*account_store_results=*/{});
   EXPECT_EQ(FormFetcher::State::NOT_WAITING, form_fetcher_->GetState());
   EXPECT_THAT(
       form_fetcher_->GetNonFederatedMatches(),
@@ -625,8 +644,9 @@ TEST_P(FormFetcherImplTest, Filtered) {
   std::vector<PasswordForm> results = {federated, non_federated1,
                                        non_federated2};
   EXPECT_CALL(consumer_, OnFetchCompleted);
-  DeliverPasswordStoreResults(/*profile_store_results=*/std::move(results),
-                              /*account_store_results=*/{});
+  DeliverPasswordStoreResults(
+      /*profile_store_results=*/FromPasswordForms(std::move(results)),
+      /*account_store_results=*/{});
   EXPECT_EQ(FormFetcher::State::NOT_WAITING, form_fetcher_->GetState());
   // Expect that nothing got filtered out, since CredentialsFilter no longer
   // filters things out:
@@ -655,8 +675,9 @@ TEST_P(FormFetcherImplTest, InsecureCredentials) {
                                      TriggerBackendNotification(true)};
   form.password_issues.insert({InsecureType::kLeaked, leaked_metadata});
   std::vector<PasswordForm> results = {form};
-  DeliverPasswordStoreResults(/*profile_store_results=*/std::move(results),
-                              /*account_store_results=*/{});
+  DeliverPasswordStoreResults(
+      /*profile_store_results=*/FromPasswordForms(std::move(results)),
+      /*account_store_results=*/{});
   EXPECT_THAT(
       form_fetcher_->GetInsecureCredentials(),
       UnorderedElementsAre(CreateLeakedCredential(form, leaked_metadata)));
@@ -687,8 +708,9 @@ TEST_P(FormFetcherImplTest, Update_Reentrance) {
   EXPECT_CALL(*profile_mock_store_,
               GetLogins(form_digest_, WeakAddress<PasswordStoreConsumer>(
                                           form_fetcher_.get())));
-  DeliverPasswordStoreResults(/*profile_store_results=*/std::move(old_results),
-                              /*account_store_results=*/{});
+  DeliverPasswordStoreResults(
+      /*profile_store_results=*/FromPasswordForms(std::move(old_results)),
+      /*account_store_results=*/{});
 
   // Second response from the store should not be ignored.
   PasswordForm form_b = CreateNonFederated();
@@ -699,8 +721,9 @@ TEST_P(FormFetcherImplTest, Update_Reentrance) {
 
   EXPECT_CALL(consumer_, OnFetchCompleted);
   std::vector<PasswordForm> results = {form_b, form_c};
-  DeliverPasswordStoreResults(/*profile_store_results=*/std::move(results),
-                              /*account_store_results=*/{});
+  DeliverPasswordStoreResults(
+      /*profile_store_results=*/FromPasswordForms(std::move(results)),
+      /*account_store_results=*/{});
   EXPECT_THAT(form_fetcher_->GetNonFederatedMatches(),
               UnorderedElementsAre(form_b, form_c));
 }
@@ -769,7 +792,8 @@ TEST_P(FormFetcherImplTest, DoNotTryToMigrateHTTPPasswordsOnHTTPSites) {
   EXPECT_CALL(*profile_mock_store_, AddLogin).Times(0);
   EXPECT_CALL(consumer_, OnFetchCompleted);
   DeliverPasswordStoreResults(
-      /*profile_store_results=*/std::vector<PasswordForm>(empty_forms),
+      /*profile_store_results=*/password_manager::FromPasswordForms(
+          empty_forms),
       /*account_store_results=*/{});
   EXPECT_THAT(form_fetcher_->GetNonFederatedMatches(), IsEmpty());
   EXPECT_THAT(form_fetcher_->GetFederatedMatches(), IsEmpty());
@@ -778,7 +802,8 @@ TEST_P(FormFetcherImplTest, DoNotTryToMigrateHTTPPasswordsOnHTTPSites) {
   Fetch();
   EXPECT_CALL(consumer_, OnFetchCompleted);
   DeliverPasswordStoreResults(
-      /*profile_store_results=*/std::vector<PasswordForm>({http_form}),
+      /*profile_store_results=*/password_manager::FromPasswordForms(
+          {http_form}),
       /*account_store_results=*/{});
   EXPECT_THAT(form_fetcher_->GetNonFederatedMatches(),
               UnorderedElementsAre(http_form));
@@ -788,7 +813,7 @@ TEST_P(FormFetcherImplTest, DoNotTryToMigrateHTTPPasswordsOnHTTPSites) {
   Fetch();
   EXPECT_CALL(consumer_, OnFetchCompleted);
   DeliverPasswordStoreResults(
-      /*profile_store_results=*/std::vector<PasswordForm>(
+      /*profile_store_results=*/password_manager::FromPasswordForms(
           {http_form, federated_form}),
       /*account_store_results=*/{});
   EXPECT_THAT(form_fetcher_->GetNonFederatedMatches(),
@@ -821,11 +846,141 @@ TEST_P(FormFetcherImplTest, DoNotTryToMigrateHTTPPasswordsOnNonHTMLForms) {
   EXPECT_CALL(consumer_, OnFetchCompleted);
   std::vector<PasswordForm> empty_forms;
   DeliverPasswordStoreResults(
-      /*profile_store_results=*/std::vector<PasswordForm>(empty_forms),
+      /*profile_store_results=*/password_manager::FromPasswordForms(
+          empty_forms),
       /*account_store_results=*/{});
   EXPECT_THAT(form_fetcher_->GetNonFederatedMatches(), IsEmpty());
   EXPECT_THAT(form_fetcher_->GetFederatedMatches(), IsEmpty());
   EXPECT_FALSE(form_fetcher_->IsBlocklisted());
+}
+
+// Test that ensures HTTP passwords are not migrated on a backend error.
+TEST_P(FormFetcherImplTest, DoNotTryToMigrateHTTPPasswordsIfBackendError) {
+  GURL::Replacements https_rep;
+  https_rep.SetSchemeStr(url::kHttpsScheme);
+  const GURL https_url = form_digest_.url.ReplaceComponents(https_rep);
+  form_digest_ = PasswordFormDigest(PasswordForm::Scheme::kHtml,
+                                    https_url.DeprecatedGetOriginAsURL().spec(),
+                                    https_url);
+
+  // A new form fetcher is created to be able to set the form digest and
+  // migration flag.
+  form_fetcher_ = std::make_unique<FormFetcherImpl>(
+      form_digest_, &client_, true /* should_migrate_http_passwords */);
+  form_fetcher_->AddConsumer(&consumer_);
+
+  Fetch();
+  EXPECT_CALL(*profile_mock_store_, GetLogins(_, _)).Times(0);
+  EXPECT_CALL(*profile_mock_store_, AddLogin).Times(0);
+  EXPECT_CALL(consumer_, OnFetchCompleted);
+
+  DeliverPasswordStoreResults(
+      /*profile_store_results=*/base::unexpected(PasswordStoreBackendError(
+          PasswordStoreBackendErrorType::kAuthErrorResolvable)),
+      /*account_store_results=*/base::unexpected(PasswordStoreBackendError(
+          PasswordStoreBackendErrorType::kAuthErrorResolvable)));
+
+  EXPECT_THAT(form_fetcher_->GetNonFederatedMatches(), IsEmpty());
+  EXPECT_THAT(form_fetcher_->GetFederatedMatches(), IsEmpty());
+  EXPECT_FALSE(form_fetcher_->IsBlocklisted());
+}
+
+// Checks that HTTP-to-HTTPS migration runs when the HTTPS site only has a
+// blocklisted entry, and preserves the HTTPS blocklist state alongside the
+// migrated credential.
+TEST_P(FormFetcherImplTest,
+       MigratesHttpPasswordsAndKeepsBlocklistWhenHttpsOnlyBlocklisted) {
+  form_digest_ = PasswordFormDigest(PasswordForm::Scheme::kHtml, kTestHttpsURL,
+                                    GURL(kTestHttpsURL));
+  form_fetcher_ = std::make_unique<FormFetcherImpl>(
+      form_digest_, &client_, /*should_migrate_http_passwords=*/true);
+
+  const PasswordForm http_form = CreateHTTPNonFederated();
+  const PasswordForm https_form =
+      HttpPasswordStoreMigrator::MigrateHttpFormToHttps(http_form);
+  const PasswordForm blocked_form = CreateBlocked();
+  const PasswordFormDigest http_form_digest(PasswordForm::Scheme::kHtml,
+                                            kTestHttpURL, GURL(kTestHttpURL));
+
+  Fetch();
+  form_fetcher_->AddConsumer(&consumer_);
+  base::WeakPtr<PasswordStoreConsumer> profile_store_migrator;
+  base::WeakPtr<PasswordStoreConsumer> account_store_migrator;
+  EXPECT_CALL(*profile_mock_store_, GetLogins(http_form_digest, _))
+      .WillOnce(SaveArg<1>(&profile_store_migrator));
+  if (account_mock_store_) {
+    EXPECT_CALL(*account_mock_store_, GetLogins(http_form_digest, _))
+        .WillOnce(SaveArg<1>(&account_store_migrator));
+  }
+  DeliverPasswordStoreResults(
+      /*profile_store_results=*/FromPasswordForms({blocked_form}),
+      /*account_store_results=*/FromPasswordForms({blocked_form}));
+  EXPECT_EQ(FormFetcher::State::WAITING, form_fetcher_->GetState());
+  ASSERT_TRUE(profile_store_migrator);
+  if (account_mock_store_) {
+    ASSERT_TRUE(account_store_migrator);
+  }
+
+  EXPECT_CALL(consumer_, OnFetchCompleted);
+  profile_store_migrator->OnGetPasswordStoreResultsOrErrorFrom(
+      profile_mock_store_.get(), FromPasswordForms({http_form}));
+  if (account_mock_store_) {
+    account_store_migrator->OnGetPasswordStoreResultsOrErrorFrom(
+        account_mock_store_.get(), {});
+  }
+
+  EXPECT_THAT(form_fetcher_->GetNonFederatedMatches(),
+              UnorderedElementsAre(https_form));
+  EXPECT_TRUE(form_fetcher_->IsBlocklisted());
+}
+
+// Checks that HTTP-to-HTTPS migration does not start when the HTTPS site
+// already has a password credential alongside a blocklisted entry.
+TEST_P(FormFetcherImplTest,
+       DoesNotMigrateHttpPasswordsWhenHttpsHasUsableAndBlocklistedCredentials) {
+  form_digest_ = PasswordFormDigest(PasswordForm::Scheme::kHtml, kTestHttpsURL,
+                                    GURL(kTestHttpsURL));
+  form_fetcher_ = std::make_unique<FormFetcherImpl>(
+      form_digest_, &client_, /*should_migrate_http_passwords=*/true);
+
+  const std::vector<PasswordForm> https_forms = {CreateBlocked(),
+                                                 CreateNonFederated()};
+
+  Fetch();
+  form_fetcher_->AddConsumer(&consumer_);
+  EXPECT_CALL(*profile_mock_store_, GetLogins).Times(0);
+  if (account_mock_store_) {
+    EXPECT_CALL(*account_mock_store_, GetLogins).Times(0);
+  }
+  EXPECT_CALL(consumer_, OnFetchCompleted);
+  DeliverPasswordStoreResults(
+      /*profile_store_results=*/FromPasswordForms(https_forms),
+      /*account_store_results=*/FromPasswordForms(https_forms));
+}
+
+// Checks that HTTP-to-HTTPS migration does not start when the HTTPS site
+// already has a federated credential alongside a blocklisted entry.
+TEST_P(
+    FormFetcherImplTest,
+    DoesNotMigrateHttpPasswordsWhenHttpsHasFederatedAndBlocklistedCredentials) {
+  form_digest_ = PasswordFormDigest(PasswordForm::Scheme::kHtml, kTestHttpsURL,
+                                    GURL(kTestHttpsURL));
+  form_fetcher_ = std::make_unique<FormFetcherImpl>(
+      form_digest_, &client_, /*should_migrate_http_passwords=*/true);
+
+  const std::vector<PasswordForm> https_forms = {CreateBlocked(),
+                                                 CreateFederated()};
+
+  Fetch();
+  form_fetcher_->AddConsumer(&consumer_);
+  EXPECT_CALL(*profile_mock_store_, GetLogins).Times(0);
+  if (account_mock_store_) {
+    EXPECT_CALL(*account_mock_store_, GetLogins).Times(0);
+  }
+  EXPECT_CALL(consumer_, OnFetchCompleted);
+  DeliverPasswordStoreResults(
+      /*profile_store_results=*/FromPasswordForms(https_forms),
+      /*account_store_results=*/FromPasswordForms(https_forms));
 }
 
 // Test that ensures HTTP passwords are only migrated on HTTPS sites when no
@@ -878,10 +1033,12 @@ TEST_P(FormFetcherImplTest, TryToMigrateHTTPPasswordsOnHTTPSSites) {
     ASSERT_TRUE(account_store_migrator);
   }
   // Now perform the actual migration.
-  EXPECT_CALL(*profile_mock_store_, AddLogin(https_form, _));
+  EXPECT_CALL(*profile_mock_store_,
+              AddLogin(EqStoredCredential(https_form), _));
   EXPECT_CALL(consumer_, OnFetchCompleted);
   profile_store_migrator->OnGetPasswordStoreResultsOrErrorFrom(
-      profile_mock_store_.get(), std::vector<PasswordForm>({http_form}));
+      profile_mock_store_.get(),
+      password_manager::FromPasswordForms({http_form}));
   if (account_mock_store_) {
     account_store_migrator->OnGetPasswordStoreResultsOrErrorFrom(
         account_mock_store_.get(), {});
@@ -897,8 +1054,10 @@ TEST_P(FormFetcherImplTest, TryToMigrateHTTPPasswordsOnHTTPSSites) {
   EXPECT_CALL(*profile_mock_store_, AddLogin).Times(0);
   EXPECT_CALL(consumer_, OnFetchCompleted);
   DeliverPasswordStoreResults(
-      /*profile_store_results=*/std::vector<PasswordForm>({https_form}),
-      /*account_store_results=*/std::vector<PasswordForm>({https_form}));
+      /*profile_store_results=*/password_manager::FromPasswordForms(
+          {https_form}),
+      /*account_store_results=*/password_manager::FromPasswordForms(
+          {https_form}));
   if (account_mock_store_) {
     EXPECT_THAT(form_fetcher_->GetNonFederatedMatches(),
                 UnorderedElementsAre(https_form, https_form));
@@ -913,9 +1072,9 @@ TEST_P(FormFetcherImplTest, TryToMigrateHTTPPasswordsOnHTTPSSites) {
   Fetch();
   EXPECT_CALL(consumer_, OnFetchCompleted);
   DeliverPasswordStoreResults(
-      /*profile_store_results=*/std::vector<PasswordForm>(
+      /*profile_store_results=*/password_manager::FromPasswordForms(
           {https_form, federated_form}),
-      /*account_store_results=*/std::vector<PasswordForm>(
+      /*account_store_results=*/password_manager::FromPasswordForms(
           {https_form, federated_form}));
   if (account_mock_store_) {
     EXPECT_THAT(form_fetcher_->GetNonFederatedMatches(),
@@ -987,9 +1146,11 @@ TEST_P(FormFetcherImplTest, StateIsWaitingDuringMigration) {
   EXPECT_EQ(FormFetcher::State::WAITING, form_fetcher_->GetState());
 
   // Now perform the actual migration.
-  EXPECT_CALL(*profile_mock_store_, AddLogin(https_form, _));
+  EXPECT_CALL(*profile_mock_store_,
+              AddLogin(EqStoredCredential(https_form), _));
   profile_store_migrator->OnGetPasswordStoreResultsOrErrorFrom(
-      profile_mock_store_.get(), std::vector<PasswordForm>({http_form}));
+      profile_mock_store_.get(),
+      password_manager::FromPasswordForms({http_form}));
   if (account_mock_store_) {
     account_store_migrator->OnGetPasswordStoreResultsOrErrorFrom(
         account_mock_store_.get(), {});
@@ -1035,8 +1196,10 @@ TEST_P(FormFetcherImplTest, Clone_NonEmptyResults) {
   std::vector<PasswordForm> results = {non_federated, federated,
                                        android_federated};
 
-  DeliverPasswordStoreResults(/*profile_store_results=*/std::move(results),
-                              /*account_store_results=*/{});
+  DeliverPasswordStoreResults(
+      /*profile_store_results=*/password_manager::FromPasswordForms(
+          std::move(results)),
+      /*account_store_results=*/{});
   EXPECT_THAT(form_fetcher_->GetNonFederatedMatches(),
               UnorderedElementsAre(non_federated));
   EXPECT_THAT(form_fetcher_->GetAllRelevantMatches(),
@@ -1094,8 +1257,10 @@ TEST_P(FormFetcherImplTest, Clone_Insecure) {
                                      TriggerBackendNotification(true)};
   form.password_issues.insert({InsecureType::kLeaked, leaked_metadata});
   std::vector<PasswordForm> results = {form};
-  DeliverPasswordStoreResults(/*profile_store_results=*/std::move(results),
-                              /*account_store_results=*/{});
+  DeliverPasswordStoreResults(
+      /*profile_store_results=*/password_manager::FromPasswordForms(
+          std::move(results)),
+      /*account_store_results=*/{});
 
   auto clone = form_fetcher_->Clone();
   EXPECT_THAT(clone->GetInsecureCredentials(), UnorderedElementsAre(form));
@@ -1163,7 +1328,8 @@ TEST_F(MultiStoreFormFetcherTest, CloningMultiStoreFetcherClonesState) {
   PasswordForm blocked = CreateBlocked();
   blocked.in_store = PasswordForm::Store::kAccountStore;
   std::vector<PasswordForm> results = {blocked};
-  DeliverPasswordStoreResults({}, std::move(results));
+  DeliverPasswordStoreResults(
+      {}, password_manager::FromPasswordForms(std::move(results)));
 
   EXPECT_EQ(form_fetcher_->GetState(), FormFetcher::State::NOT_WAITING);
   EXPECT_TRUE(form_fetcher_->IsBlocklisted());
@@ -1192,7 +1358,8 @@ TEST_F(MultiStoreFormFetcherTest, CloningMultiStoreFetcherResumesFetch) {
   PasswordForm blocked = CreateBlocked();
   blocked.in_store = PasswordForm::Store::kAccountStore;
   std::vector<PasswordForm> results = {blocked};
-  DeliverPasswordStoreResults({}, std::move(results));
+  DeliverPasswordStoreResults(
+      {}, password_manager::FromPasswordForms(std::move(results)));
 
   EXPECT_EQ(form_fetcher_->GetState(), FormFetcher::State::NOT_WAITING);
   EXPECT_TRUE(form_fetcher_->IsBlocklisted());
@@ -1218,7 +1385,8 @@ TEST_F(MultiStoreFormFetcherTest, MergeFromBothStores) {
   std::vector<PasswordForm> results = {federated1, federated2, non_federated1,
                                        blocked};
   store_consumer()->OnGetPasswordStoreResultsOrErrorFrom(
-      profile_mock_store_.get(), std::move(results));
+      profile_mock_store_.get(),
+      password_manager::FromPasswordForms(std::move(results)));
 
   // We should be still waiting for the second store to respond.
   EXPECT_EQ(FormFetcher::State::WAITING, form_fetcher_->GetState());
@@ -1231,7 +1399,8 @@ TEST_F(MultiStoreFormFetcherTest, MergeFromBothStores) {
 
   EXPECT_CALL(consumer_, OnFetchCompleted);
   store_consumer()->OnGetPasswordStoreResultsOrErrorFrom(
-      account_mock_store_.get(), std::move(results));
+      account_mock_store_.get(),
+      password_manager::FromPasswordForms(std::move(results)));
 
   EXPECT_EQ(FormFetcher::State::NOT_WAITING, form_fetcher_->GetState());
 
@@ -1252,7 +1421,8 @@ TEST_F(MultiStoreFormFetcherTest, BlockedEntryInTheAccountStore) {
 
   // Deliver response from profile store and empty response from account.
   std::vector<PasswordForm> results = {blocked};
-  DeliverPasswordStoreResults(std::move(results), {});
+  DeliverPasswordStoreResults(
+      password_manager::FromPasswordForms(std::move(results)), {});
 
   // Simulate a user in the account mode.
   ON_CALL(*client()->GetPasswordFeatureManager(), IsAccountStorageActive())
@@ -1273,7 +1443,8 @@ TEST_F(MultiStoreFormFetcherTest, BlockedEntryInTheProfileStore) {
 
   // Deliver response from profile store and empty response from account.
   std::vector<PasswordForm> results = {blocked};
-  DeliverPasswordStoreResults(std::move(results), {});
+  DeliverPasswordStoreResults(
+      password_manager::FromPasswordForms(std::move(results)), {});
 
   // Simulate a user in the account mode.
   ON_CALL(*client()->GetPasswordFeatureManager(), IsAccountStorageActive())
@@ -1306,7 +1477,7 @@ TEST_F(MultiStoreFormFetcherTest, MovingToAccountStoreIsBlocked) {
 
   // PSL form that's blocked for |kUser| for "psl_username".
   PasswordForm psl_form = CreateHTMLForm("psl.url.com", "psl_username", "pass");
-  psl_form.match_type = PasswordForm::MatchType::kPSL;
+  psl_form.match_type = affiliations::MatchType::kPSL;
   psl_form.in_store = PasswordForm::Store::kProfileStore;
   psl_form.moving_blocked_for_list.push_back(kUser);
 
@@ -1314,7 +1485,8 @@ TEST_F(MultiStoreFormFetcherTest, MovingToAccountStoreIsBlocked) {
   std::vector<PasswordForm> results = {blocked_form, unblocked_form, psl_form};
 
   // Deliver response from profile store and empty response from account.
-  DeliverPasswordStoreResults(std::move(results), {});
+  DeliverPasswordStoreResults(
+      password_manager::FromPasswordForms(std::move(results)), {});
 
   // Moving should be blocked for |kUser| and |form1|.
   EXPECT_TRUE(
@@ -1352,8 +1524,9 @@ TEST_F(MultiStoreFormFetcherTest, InsecureCredentials) {
       PasswordForm::Store::kAccountStore;
   account_results.push_back(account_form_insecure_credential);
 
-  DeliverPasswordStoreResults(std::move(profile_results),
-                              std::move(account_results));
+  DeliverPasswordStoreResults(
+      password_manager::FromPasswordForms(std::move(profile_results)),
+      password_manager::FromPasswordForms(std::move(account_results)));
 
   EXPECT_THAT(form_fetcher_->GetInsecureCredentials(),
               testing::UnorderedElementsAre(profile_form_insecure_credential,
@@ -1365,8 +1538,8 @@ TEST_P(FormFetcherImplTest, ProfileBackendErrorResetsOnNewFetch) {
 
   Fetch();
 
-  PasswordStoreBackendError error_results = PasswordStoreBackendError(
-      PasswordStoreBackendErrorType::kAuthErrorResolvable);
+  auto error_results = base::unexpected(PasswordStoreBackendError(
+      PasswordStoreBackendErrorType::kAuthErrorResolvable));
   DeliverPasswordStoreResults(
       /*profile_store_results=*/std::move(error_results),
       /*account_store_results=*/{});
@@ -1381,8 +1554,10 @@ TEST_P(FormFetcherImplTest, ProfileBackendErrorResetsOnNewFetch) {
   std::vector<PasswordForm> form_results;
   form_results.push_back(form);
 
-  DeliverPasswordStoreResults(/*profile_store_results=*/std::move(form_results),
-                              /*account_store_results=*/{});
+  DeliverPasswordStoreResults(
+      /*profile_store_results=*/password_manager::FromPasswordForms(
+          std::move(form_results)),
+      /*account_store_results=*/{});
 
   EXPECT_EQ(form_fetcher_->GetProfileStoreBackendError(), std::nullopt);
 }
@@ -1392,8 +1567,8 @@ TEST_F(MultiStoreFormFetcherTest, AccountBackendErrorResetsOnNewFetch) {
 
   Fetch();
 
-  PasswordStoreBackendError error_results = PasswordStoreBackendError(
-      PasswordStoreBackendErrorType::kAuthErrorResolvable);
+  auto error_results = base::unexpected(PasswordStoreBackendError(
+      PasswordStoreBackendErrorType::kAuthErrorResolvable));
   DeliverPasswordStoreResults(
       /*profile_store_results=*/{},
       /*account_store_results=*/std::move(error_results));
@@ -1410,7 +1585,8 @@ TEST_F(MultiStoreFormFetcherTest, AccountBackendErrorResetsOnNewFetch) {
 
   DeliverPasswordStoreResults(
       /*profile_store_results=*/{},
-      /*account_store_results=*/std::move(form_results));
+      /*account_store_results=*/password_manager::FromPasswordForms(
+          std::move(form_results)));
 
   EXPECT_EQ(form_fetcher_->GetProfileStoreBackendError(), std::nullopt);
 }

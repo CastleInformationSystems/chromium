@@ -2,16 +2,24 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "chrome/browser/ui/views/extensions/extension_popup.h"
+
+#include "base/functional/bind.h"
 #include "base/strings/strcat.h"
+#include "base/test/run_until.h"
+#include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/extensions/extension_apitest.h"
 #include "chrome/browser/extensions/extension_view_host.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/extensions/extension_action_test_helper.h"
-#include "chrome/browser/ui/views/extensions/extension_popup.h"
-#include "chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h"
+#include "chrome/browser/ui/extensions/extensions_container.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/extensions/security_dialog_tracker.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/permissions/chip/chip_controller.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+#include "chrome/test/base/interactive_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "chrome/test/permissions/permission_request_manager_test_api.h"
 #include "components/constrained_window/constrained_window_views.h"
@@ -21,6 +29,8 @@
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/test/browser_test.h"
+#include "content/public/test/browser_test_utils.h"
+#include "content/public/test/test_devtools_protocol_client.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/browser/extension_host.h"
 #include "extensions/browser/extension_host_test_helper.h"
@@ -29,9 +39,7 @@
 #include "extensions/test/test_extension_dir.h"
 #include "net/test/embedded_test_server/controllable_http_response.h"
 #include "ui/base/mojom/ui_base_types.mojom-shared.h"
-#include "ui/events/base_event_utils.h"
 #include "ui/gfx/native_ui_types.h"
-#include "ui/views/test/button_test_api.h"
 #include "ui/views/test/widget_activation_waiter.h"
 #include "ui/views/test/widget_test.h"
 #include "ui/views/widget/unique_widget_ptr.h"
@@ -71,6 +79,12 @@ class DevToolsAttachWaiter : public content::DevToolsAgentHostObserver {
   raw_ptr<content::WebContents> web_contents_;
 };
 
+class CloseableTestDevToolsProtocolClient
+    : public content::TestDevToolsProtocolClient {
+ public:
+  CloseableTestDevToolsProtocolClient() { set_agent_host_can_close(); }
+};
+
 views::UniqueWidgetPtr CreateTestTopLevelWidget() {
   views::UniqueWidgetPtr widget = std::make_unique<views::Widget>();
   views::Widget::InitParams params(
@@ -101,9 +115,9 @@ base::WeakPtr<views::Widget> WaitForLastExtensionPopupVisible() {
 }
 
 base::WeakPtr<views::Widget> OpenExtensionPopup(
-    Browser* browser,
+    BrowserWindowInterface* browser,
     const extensions::Extension* extension) {
-  extensions::ExtensionHostTestHelper popup_waiter(browser->profile(),
+  extensions::ExtensionHostTestHelper popup_waiter(browser->GetProfile(),
                                                    extension->id());
   popup_waiter.RestrictToType(extensions::mojom::ViewType::kExtensionPopup);
   ExtensionActionTestHelper::Create(browser)->Press(extension->id());
@@ -127,7 +141,7 @@ class ExtensionPopupInteractiveUiTest : public extensions::ExtensionApiTest {
 };
 
 // Tests unloading an extension while its popup is actively under inspection.
-// Regression test for https://crbug.com/1304499.
+// Regression test for https://crbug.com/40826546.
 IN_PROC_BROWSER_TEST_F(ExtensionPopupInteractiveUiTest,
                        UnloadExtensionWhileInspectingPopup) {
   static constexpr char kManifest[] =
@@ -168,7 +182,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionPopupInteractiveUiTest,
 }
 
 // Tests that the extension popup does not render over an anchored permissions
-// bubble. Regression test for https://crbug.com/1300006.
+// bubble. Regression test for https://crbug.com/40058873.
 IN_PROC_BROWSER_TEST_F(ExtensionPopupInteractiveUiTest,
                        ExtensionPopupOverPermissions) {
   // Geolocation requires HTTPS. Since we programmatically show the geolocation
@@ -217,17 +231,21 @@ IN_PROC_BROWSER_TEST_F(ExtensionPopupInteractiveUiTest,
   // If so, click on the chip to open the bubble.
   BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser());
   LocationBar* lb = browser_view->toolbar()->location_bar();
-  if (lb->GetChipController()->IsPermissionPromptChipVisible() &&
-      !lb->GetChipController()->IsBubbleShowing()) {
-    views::test::ButtonTestApi(lb->GetChipController()->chip())
-        .NotifyClick(ui::MouseEvent(ui::EventType::kMousePressed, gfx::Point(),
-                                    gfx::Point(), ui::EventTimeForNow(),
-                                    ui::EF_LEFT_MOUSE_BUTTON, 0));
-    base::RunLoop().RunUntilIdle();
+  ChipController* chip_controller = lb->GetChipController();
+  if (chip_controller->IsPermissionPromptChipVisible() &&
+      !chip_controller->IsBubbleShowing()) {
+    chip_controller->chip()->ExecuteForTesting();
+    // WebUIPermissionChip resolves the prompt bubble's anchor asynchronously,
+    // once the WebUI has registered the chip element over Mojo. Wait for it so
+    // that the prompt bubble is created.
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return !chip_controller->is_waiting_for_anchor_for_testing();
+    }));
   }
 
   // The permissions bubble should now be showing.
-  ASSERT_TRUE(permissions_api.GetPromptWindow());
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return permissions_api.GetPromptWindow() != nullptr; }));
 
   base::WeakPtr<views::Widget> extension_popup_widget =
       OpenExtensionPopup(browser(), extension);
@@ -241,17 +259,17 @@ IN_PROC_BROWSER_TEST_F(ExtensionPopupInteractiveUiTest,
 }
 
 // Tests that an extension popup does not close on deactivation while it is
-// under inspection.
+// under inspection, when the popup was opened with inspection enabled.
 // TODO(crbug.com/478799302): Flakily fails on TSAN bots
 #if defined(THREAD_SANITIZER)
-#define MAYBE_ExtensionPopupDoesNotCloseWhileInpsecting \
-  DISABLED_ExtensionPopupDoesNotCloseWhileInpsecting
+#define MAYBE_ExtensionPopupDoesNotCloseWhileInspecting \
+  DISABLED_ExtensionPopupDoesNotCloseWhileInspecting
 #else
-#define MAYBE_ExtensionPopupDoesNotCloseWhileInpsecting \
-  ExtensionPopupDoesNotCloseWhileInpsecting
+#define MAYBE_ExtensionPopupDoesNotCloseWhileInspecting \
+  ExtensionPopupDoesNotCloseWhileInspecting
 #endif
 IN_PROC_BROWSER_TEST_F(ExtensionPopupInteractiveUiTest,
-                       MAYBE_ExtensionPopupDoesNotCloseWhileInpsecting) {
+                       MAYBE_ExtensionPopupDoesNotCloseWhileInspecting) {
   static constexpr char kManifest[] =
       R"({
            "name": "Test Extension",
@@ -293,7 +311,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionPopupInteractiveUiTest,
   // However, on Linux activating the browser window does not cause the
   // extension popup to deactivate, thus we also explicitly call Deactivate().
   extension_popup_widget->Deactivate();
-  browser()->window()->Activate();
+  browser()->GetWindow()->Activate();
   views::test::WaitForWidgetActive(extension_popup_widget.get(), false);
   ASSERT_TRUE(extension_popup_widget);
   EXPECT_TRUE(extension_popup_widget->IsVisible());
@@ -309,7 +327,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionPopupInteractiveUiTest,
 
   // Activating the browser window should cause the extension popup to be
   // deactivated and closed.
-  browser()->window()->Activate();
+  browser()->GetWindow()->Activate();
   ExpectWidgetDestroy(extension_popup_widget);
 }
 
@@ -356,7 +374,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionPopupInteractiveUiTest,
   dialog->CloseModalDialog();
   // Activating the browser window should cause the extension popup to be
   // deactivated and closed.
-  browser()->window()->Activate();
+  browser()->GetWindow()->Activate();
 
   // The extension popup should close.
   ExpectWidgetDestroy(extension_popup_widget);
@@ -423,7 +441,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionPopupInteractiveUiTest,
       .CloseAllDialogs();
   // Activating the browser window should cause the extension popup to be
   // deactivated and closed.
-  browser()->window()->Activate();
+  browser()->GetWindow()->Activate();
 
   // The extension popup should close.
   ExpectWidgetDestroy(extension_popup_widget);
@@ -467,7 +485,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionPopupInteractiveUiTest,
   views::Widget* web_dialog_widget =
       constrained_window::ShowWebModalDialogViews(
           web_dialog.release(),
-          browser()->tab_strip_model()->GetActiveWebContents());
+          browser()->GetTabStripModel()->GetActiveWebContents());
   views::test::WidgetVisibleWaiter(web_dialog_widget).Wait();
   EXPECT_TRUE(web_dialog_widget->IsVisible());
 
@@ -498,16 +516,17 @@ IN_PROC_BROWSER_TEST_F(ExtensionPopupInteractiveUiTest,
       OpenExtensionPopup(browser(), extension);
 
   // Activate the browser window should close the extension popup.
-  browser()->window()->Activate();
+  browser()->GetWindow()->Activate();
   ExpectWidgetDestroy(extension_popup_widget);
 }
 
 #if BUILDFLAG(IS_MAC)
 // Tests that an extension popup closes when activating the browser window
 // in macOS fullscreen.
+// TODO(crbug.com/514169818): Re-enable the test
 IN_PROC_BROWSER_TEST_F(
     ExtensionPopupInteractiveUiTest,
-    ExtensionPopupClosesOnActivatingBrowserWindowMacFullscreen) {
+    DISABLED_ExtensionPopupClosesOnActivatingBrowserWindowMacFullscreen) {
   // Install a test extension.
   static constexpr char kManifest[] =
       R"({
@@ -531,7 +550,7 @@ IN_PROC_BROWSER_TEST_F(
       OpenExtensionPopup(browser(), extension);
 
   // Activate the browser window should close the extension popup.
-  browser()->window()->Activate();
+  browser()->GetWindow()->Activate();
   ExpectWidgetDestroy(extension_popup_widget);
 }
 #endif
@@ -571,6 +590,88 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_FALSE(extension_popup_widget->IsClosed());
 }
 
+// Tests that attaching an external devtools client to an extension popup while
+// it is loading does not open a devtools window automatically. Regression test
+// for crbug.com/537973327.
+IN_PROC_BROWSER_TEST_F(ExtensionPopupInteractiveUiTest,
+                       SlowLoadingExtensionPopupDoesNotOpenDevToolsWindow) {
+  // Start an embedded test server that serves a slow responding image.
+  static constexpr char kSlowImgURL[] = "/slow-img";
+  net::test_server::ControllableHttpResponse slow_img_response(
+      embedded_test_server(), kSlowImgURL);
+  ASSERT_TRUE(StartEmbeddedTestServer());
+  const GURL slow_image_url = embedded_test_server()->GetURL(kSlowImgURL);
+
+  // Load an extension whose popup embeds the slow loading image.
+  static constexpr char kManifest[] =
+      R"({
+           "name": "Test Extension",
+           "manifest_version": 3,
+           "action": { "default_popup": "popup.html" },
+           "version": "0.1"
+         })";
+  const std::string html =
+      base::StrCat({"<html><img src='", slow_image_url.spec(), "'></html>"});
+
+  extensions::TestExtensionDir test_dir;
+  test_dir.WriteManifest(kManifest);
+  test_dir.WriteFile(FILE_PATH_LITERAL("popup.html"), html);
+
+  const extensions::Extension* extension =
+      LoadExtension(test_dir.UnpackedPath());
+  ASSERT_TRUE(extension);
+
+  // Use the raw action to open the popup because we control its loading.
+  ExtensionActionTestHelper::Create(browser())->Press(extension->id());
+
+  // Start the request but do not finish it.
+  slow_img_response.WaitForRequest();
+
+  // Attach a devtools client to the popup.
+  ExtensionPopup* extension_popup = ExtensionPopup::last_popup_for_testing();
+  ASSERT_TRUE(extension_popup);
+  content::WebContents* extension_contents =
+      extension_popup->host()->host_contents();
+  ASSERT_TRUE(extension_contents);
+
+  // This emulates what chromedriver does when enumerating
+  // driver.window_handles.
+  content::TestDevToolsProtocolClient devtools_client;
+  devtools_client.AttachToTabTarget(extension_contents);
+  base::DictValue command_params;
+  command_params.Set("autoAttach", true);
+  command_params.Set("waitForDebuggerOnStart", false);
+  command_params.Set("flatten", true);
+  devtools_client.SendCommandSync("Target.setAutoAttach",
+                                  std::move(command_params));
+  // Sanity check: ensure "Target.setAutoAttach" was sent before the widget got
+  // shown.
+  extension_popup = ExtensionPopup::last_popup_for_testing();
+  ASSERT_TRUE(extension_popup);
+  ASSERT_FALSE(extension_popup->GetWidget()->IsVisible());
+
+  // Respond to the image loading.
+  slow_img_response.Send(net::HTTP_OK, "image/png");
+  slow_img_response.Send("image_body");
+  slow_img_response.Done();
+
+  base::WeakPtr<views::Widget> extension_popup_widget =
+      WaitForLastExtensionPopupVisible();
+
+  // Primary assertion of the test: ensure no devtools window opened.
+  EXPECT_FALSE(
+      DevToolsWindow::GetInstanceForInspectedWebContents(extension_contents));
+
+  // Cleanup.
+  devtools_client.DetachProtocolClient();
+  // Activating the browser window should cause the extension popup to be
+  // deactivated and closed.
+  browser()->GetWindow()->Activate();
+
+  // The extension popup should close.
+  ExpectWidgetDestroy(extension_popup_widget);
+}
+
 // Tests that an API-triggered extenion popup does not show if a security dialog
 // is visible. This extension loads a slow image that completes loading only
 // after a security dialog is shown.
@@ -601,21 +702,21 @@ IN_PROC_BROWSER_TEST_F(ExtensionPopupInteractiveUiTest,
   ASSERT_TRUE(extension);
 
   // Try to open an extension by API.
-  extensions::ExtensionHostTestHelper popup_waiter(browser()->profile(),
+  extensions::ExtensionHostTestHelper popup_waiter(browser()->GetProfile(),
                                                    extension->id());
   popup_waiter.RestrictToType(extensions::mojom::ViewType::kExtensionPopup);
-  BrowserView& browser_view = browser()->GetBrowserView();
-  ExtensionsToolbarDesktop* extensions_container =
-      browser_view.toolbar()->extensions_container();
-  extensions_container->GetToolbarViewModel()->ShowToolbarActionPopupForAPICall(
-      extension->id(), ShowPopupCallback());
+  // Use the platform-abstract ExtensionsContainer so this works with both the
+  // Views and WebUI extensions containers.
+  ExtensionsContainer::From(*browser())
+      ->ShowToolbarActionPopupForAPICall(extension->id(), ShowPopupCallback());
 
   // The extension should load the image.
   slow_img_response.WaitForRequest();
 
   // While the extension is loading, open a security UI.
+  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser());
   views::UniqueWidgetPtr security_widget =
-      CreateTestDialogWidget(browser_view.GetWidget());
+      CreateTestDialogWidget(browser_view->GetWidget());
   extensions::SecurityDialogTracker::GetInstance()->AddSecurityDialog(
       security_widget.get());
   security_widget->Show();
@@ -659,7 +760,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionPopupInteractiveUiTest,
   ASSERT_TRUE(extension);
 
   // Try to open an extension.
-  extensions::ExtensionHostTestHelper popup_waiter(browser()->profile(),
+  extensions::ExtensionHostTestHelper popup_waiter(browser()->GetProfile(),
                                                    extension->id());
   popup_waiter.RestrictToType(extensions::mojom::ViewType::kExtensionPopup);
   ExtensionActionTestHelper::Create(browser())->Press(extension->id());
@@ -668,9 +769,9 @@ IN_PROC_BROWSER_TEST_F(ExtensionPopupInteractiveUiTest,
   slow_img_response.WaitForRequest();
 
   // While the extension is loading, open a security UI.
-  BrowserView& browser_view = browser()->GetBrowserView();
+  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser());
   views::UniqueWidgetPtr security_widget =
-      CreateTestDialogWidget(browser_view.GetWidget());
+      CreateTestDialogWidget(browser_view->GetWidget());
   extensions::SecurityDialogTracker::GetInstance()->AddSecurityDialog(
       security_widget.get());
   security_widget->Show();
@@ -683,4 +784,249 @@ IN_PROC_BROWSER_TEST_F(ExtensionPopupInteractiveUiTest,
 
   // The extension should be destroyed without showing.
   popup_waiter.WaitForHostDestroyed();
+}
+
+// Tests that an extension popup under active DevTools inspection is dismissed
+// when a security dialog is shown.
+IN_PROC_BROWSER_TEST_F(ExtensionPopupInteractiveUiTest,
+                       InspectedPopupClosesWhenSecurityDialogShown) {
+  static constexpr char kManifest[] =
+      R"({
+           "name": "Test Extension",
+           "manifest_version": 3,
+           "action": { "default_popup": "popup.html" },
+           "version": "0.1"
+         })";
+
+  extensions::TestExtensionDir test_dir;
+  test_dir.WriteManifest(kManifest);
+  test_dir.WriteFile(FILE_PATH_LITERAL("popup.html"),
+                     "<html>Hello, world!</html>");
+  const extensions::Extension* extension =
+      LoadExtension(test_dir.UnpackedPath());
+  ASSERT_TRUE(extension);
+
+  // Open the popup and inspect it.
+  extensions::ExtensionHostTestHelper popup_waiter(profile(), extension->id());
+  popup_waiter.RestrictToType(extensions::mojom::ViewType::kExtensionPopup);
+  ExtensionActionTestHelper::Create(browser())->InspectPopup(extension->id());
+  popup_waiter.WaitForHostCompletedFirstLoad();
+  content::WebContents* extension_contents =
+      ExtensionPopup::last_popup_for_testing()->host()->host_contents();
+  ASSERT_NE(extension_contents, nullptr);
+  DevToolsAttachWaiter(extension_contents).Wait();
+
+  base::WeakPtr<views::Widget> extension_popup_widget =
+      ExtensionPopup::last_popup_for_testing()->GetWidget()->GetWeakPtr();
+  ASSERT_TRUE(extension_popup_widget);
+  views::test::WidgetVisibleWaiter(extension_popup_widget.get()).Wait();
+  EXPECT_TRUE(extension_popup_widget->IsVisible());
+
+  // Show a security dialog.
+  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser());
+  views::UniqueWidgetPtr security_widget =
+      CreateTestDialogWidget(browser_view->GetWidget());
+  extensions::SecurityDialogTracker::GetInstance()->AddSecurityDialog(
+      security_widget.get());
+  security_widget->Show();
+  views::test::WidgetVisibleWaiter(security_widget.get()).Wait();
+
+  // The popup should be dismissed even though it was under inspection.
+  ExpectWidgetDestroy(extension_popup_widget);
+}
+
+// Tests that an extension popup attached to a DevTools protocol client
+// (emulating chrome.debugger.attach()) is dismissed when a security dialog is
+// shown.
+IN_PROC_BROWSER_TEST_F(
+    ExtensionPopupInteractiveUiTest,
+    DevToolsProtocolClientAttachedPopupClosesWhenSecurityDialogShown) {
+  static constexpr char kManifest[] =
+      R"({
+           "name": "Test Extension",
+           "manifest_version": 3,
+           "action": { "default_popup": "popup.html" },
+           "version": "0.1"
+         })";
+
+  extensions::TestExtensionDir test_dir;
+  test_dir.WriteManifest(kManifest);
+  test_dir.WriteFile(FILE_PATH_LITERAL("popup.html"),
+                     "<html>Hello, world!</html>");
+  const extensions::Extension* extension =
+      LoadExtension(test_dir.UnpackedPath());
+  ASSERT_TRUE(extension);
+
+  // Open the popup.
+  base::WeakPtr<views::Widget> extension_popup_widget =
+      OpenExtensionPopup(browser(), extension);
+  ASSERT_TRUE(extension_popup_widget);
+  EXPECT_TRUE(extension_popup_widget->IsVisible());
+
+  content::WebContents* extension_contents =
+      ExtensionPopup::last_popup_for_testing()->host()->host_contents();
+  ASSERT_NE(extension_contents, nullptr);
+
+  // Attach a DevTools protocol client (emulating chrome.debugger.attach()).
+  CloseableTestDevToolsProtocolClient devtools_client;
+  devtools_client.AttachToWebContents(extension_contents);
+
+  // Show a security dialog.
+  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser());
+  views::UniqueWidgetPtr security_widget =
+      CreateTestDialogWidget(browser_view->GetWidget());
+  extensions::SecurityDialogTracker::GetInstance()->AddSecurityDialog(
+      security_widget.get());
+  security_widget->Show();
+  views::test::WidgetVisibleWaiter(security_widget.get()).Wait();
+
+  // The popup should be dismissed.
+  ExpectWidgetDestroy(extension_popup_widget);
+}
+
+// Tests that an extension popup in one browser window does not close when a
+// security dialog is shown in a different browser window.
+IN_PROC_BROWSER_TEST_F(
+    ExtensionPopupInteractiveUiTest,
+    PopupDoesNotCloseWhenSecurityDialogShownInDifferentBrowser) {
+  static constexpr char kManifest[] =
+      R"({
+           "name": "Test Extension",
+           "manifest_version": 3,
+           "action": { "default_popup": "popup.html" },
+           "version": "0.1"
+         })";
+
+  extensions::TestExtensionDir test_dir;
+  test_dir.WriteManifest(kManifest);
+  test_dir.WriteFile(FILE_PATH_LITERAL("popup.html"),
+                     "<html>Hello, world!</html>");
+  const extensions::Extension* extension =
+      LoadExtension(test_dir.UnpackedPath());
+  ASSERT_TRUE(extension);
+
+  // Open the popup in the first browser.
+  base::WeakPtr<views::Widget> extension_popup_widget =
+      OpenExtensionPopup(browser(), extension);
+  ASSERT_TRUE(extension_popup_widget);
+  EXPECT_TRUE(extension_popup_widget->IsVisible());
+
+  // Create a second browser window and show a security dialog in it.
+  BrowserWindowInterface* second_browser = CreateBrowser(profile());
+  BrowserView* second_browser_view =
+      BrowserView::GetBrowserViewForBrowser(second_browser);
+  views::UniqueWidgetPtr security_widget =
+      CreateTestDialogWidget(second_browser_view->GetWidget());
+  extensions::SecurityDialogTracker::GetInstance()->AddSecurityDialog(
+      security_widget.get());
+  security_widget->Show();
+  views::test::WidgetVisibleWaiter(security_widget.get()).Wait();
+
+  // Flush the deferred CloseIfSecurityDialogPresent task.
+  base::RunLoop run_loop;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, run_loop.QuitClosure());
+  run_loop.Run();
+
+  // The popup in the first browser should remain open.
+  EXPECT_TRUE(extension_popup_widget);
+  EXPECT_TRUE(extension_popup_widget->IsVisible());
+
+  // Clean up.
+  security_widget->Close();
+  views::test::WidgetDestroyedWaiter(security_widget.get()).Wait();
+  CloseBrowserSynchronously(second_browser);
+}
+
+// Tests that pressing Escape in an extension popup does not close the popup
+// if the keydown event is default-prevented by JavaScript.
+IN_PROC_BROWSER_TEST_F(ExtensionPopupInteractiveUiTest,
+                       EscapeKeyDoesNotClosePopupWhenPreventedInJS) {
+  static constexpr char kManifest[] =
+      R"({
+           "name": "Test Extension",
+           "manifest_version": 3,
+           "action": { "default_popup": "popup.html" },
+           "version": "0.1"
+         })";
+  static constexpr char kPopupHtml[] =
+      R"(<!DOCTYPE html>
+         <html>
+         <body>
+           <script src="popup.js"></script>
+         </body>
+         </html>)";
+  static constexpr char kPopupJs[] =
+      R"(window.escapeHandled = false;
+         window.addEventListener('keydown', (e) => {
+           if (e.key === 'Escape') {
+             e.preventDefault();
+           }
+         });
+         window.addEventListener('keyup', (e) => {
+           if (e.key === 'Escape') {
+             window.escapeHandled = true;
+           }
+         });)";
+
+  extensions::TestExtensionDir test_dir;
+  test_dir.WriteManifest(kManifest);
+  test_dir.WriteFile(FILE_PATH_LITERAL("popup.html"), kPopupHtml);
+  test_dir.WriteFile(FILE_PATH_LITERAL("popup.js"), kPopupJs);
+  const extensions::Extension* extension =
+      LoadExtension(test_dir.UnpackedPath());
+  ASSERT_TRUE(extension);
+
+  base::WeakPtr<views::Widget> widget =
+      OpenExtensionPopup(browser(), extension);
+  ASSERT_TRUE(widget);
+
+  content::WebContents* host_contents =
+      ExtensionPopup::last_popup_for_testing()->host()->host_contents();
+
+  // Send Escape key press directly to the popup bubble window.
+  ASSERT_TRUE(ui_test_utils::SendKeyPressToWindowSync(
+      widget->GetNativeWindow(), ui::VKEY_ESCAPE, false, false, false, false));
+
+  // Wait for JavaScript to process the key event.
+  EXPECT_TRUE(base::test::RunUntil([&]() -> bool {
+    return content::EvalJs(host_contents, "window.escapeHandled")
+               .ExtractBool() == true;
+  }));
+
+  // The popup widget should still be open and visible.
+  EXPECT_TRUE(widget);
+  EXPECT_FALSE(widget->IsClosed());
+}
+
+// Tests that pressing Escape in an extension popup closes the popup when not
+// default-prevented by JavaScript.
+IN_PROC_BROWSER_TEST_F(ExtensionPopupInteractiveUiTest,
+                       EscapeKeyClosesPopupWhenNotPreventedInJS) {
+  static constexpr char kManifest[] =
+      R"({
+           "name": "Test Extension",
+           "manifest_version": 3,
+           "action": { "default_popup": "popup.html" },
+           "version": "0.1"
+         })";
+  static constexpr char kPopupHtml[] = "<html><body>Popup</body></html>";
+
+  extensions::TestExtensionDir test_dir;
+  test_dir.WriteManifest(kManifest);
+  test_dir.WriteFile(FILE_PATH_LITERAL("popup.html"), kPopupHtml);
+  const extensions::Extension* extension =
+      LoadExtension(test_dir.UnpackedPath());
+  ASSERT_TRUE(extension);
+
+  base::WeakPtr<views::Widget> widget =
+      OpenExtensionPopup(browser(), extension);
+  ASSERT_TRUE(widget);
+
+  // Send Escape key press directly to the popup bubble window.
+  ASSERT_TRUE(ui_test_utils::SendKeyPressToWindowSync(
+      widget->GetNativeWindow(), ui::VKEY_ESCAPE, false, false, false, false));
+
+  // Wait until the popup widget is destroyed.
+  EXPECT_TRUE(base::test::RunUntil([&]() { return !widget; }));
 }

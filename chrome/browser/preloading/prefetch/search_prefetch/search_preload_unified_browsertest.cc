@@ -15,9 +15,11 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/run_until.h"
 #include "base/timer/elapsed_timer.h"
+#include "build/android_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/browser/autocomplete/chrome_autocomplete_scheme_classifier.h"
 #include "chrome/browser/browser_features.h"
+#include "chrome/browser/page_load_metrics/chrome_navigation_initiator.h"
 #include "chrome/browser/preloading/chrome_preloading.h"
 #include "chrome/browser/preloading/prefetch/search_prefetch/cache_alias_search_prefetch_url_loader.h"
 #include "chrome/browser/preloading/prefetch/search_prefetch/field_trial_settings.h"
@@ -27,9 +29,10 @@
 #include "chrome/browser/preloading/prefetch/search_prefetch/search_preload_test_response_utils.h"
 #include "chrome/browser/preloading/prefetch/search_prefetch/streaming_search_prefetch_url_loader.h"
 #include "chrome/browser/preloading/prerender/prerender_manager.h"
-#include "chrome/browser/preloading/prerender/search_prewarm_progress_service.h"
-#include "chrome/browser/preloading/prerender/search_prewarm_progress_service_factory.h"
+#include "chrome/browser/preloading/prerender/search_preload_progress_service.h"
+#include "chrome/browser/preloading/prerender/search_preload_progress_service_factory.h"
 #include "chrome/browser/preloading/scoped_prewarm_feature_list.h"
+#include "chrome/browser/preloading/search_preload/search_preload_features.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/common/chrome_paths.h"
@@ -38,8 +41,13 @@
 #include "chrome/test/base/search_test_utils.h"
 #include "components/omnibox/browser/autocomplete_input.h"
 #include "components/omnibox/browser/autocomplete_result.h"
+#include "components/page_load_metrics/browser/navigation_handle_user_data.h"
+#include "components/page_load_metrics/browser/navigation_initiator.h"
+#include "components/page_load_metrics/browser/page_load_metrics_test_waiter.h"
 #include "components/search_engines/template_url_data.h"
 #include "components/search_engines/template_url_service.h"
+#include "content/public/browser/browser_thread.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/preloading.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_features.h"
@@ -61,10 +69,12 @@
 #include "services/network/public/mojom/url_response_head.mojom.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/base/page_transition_types.h"
 
 #if !BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/location_bar/location_bar.h"
 #include "chrome/browser/ui/omnibox/omnibox_controller.h"
 #include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
@@ -72,6 +82,48 @@
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/omnibox/browser/autocomplete_controller.h"
 #endif  // BUILDFLAG(IS_ANDROID)
+
+namespace page_load_metrics {
+
+class TestNavigationObserver : public content::WebContentsObserver {
+ public:
+  explicit TestNavigationObserver(content::WebContents* web_contents)
+      : content::WebContentsObserver(web_contents) {}
+  ~TestNavigationObserver() override = default;
+
+  void DidFinishNavigation(
+      content::NavigationHandle* navigation_handle) override {
+    if (navigation_handle->HasCommitted()) {
+      navigation_initiator_ =
+          page_load_metrics::GetNavigationInitiator(*navigation_handle);
+
+      // Note: This mirrors how
+      // `PreloadServingMetricsPageLoadMetricsObserver` reads the flag: the
+      // user data is absent unless the navigation was served by DSEv1 search
+      // prefetch.
+      auto* user_data =
+          page_load_metrics::NavigationHandleUserData::GetForNavigationHandle(
+              *navigation_handle);
+      is_served_by_legacy_search_prefetch_ =
+          user_data && user_data->is_served_by_legacy_search_prefetch();
+    }
+  }
+
+  std::optional<page_load_metrics::NavigationInitiator> navigation_initiator()
+      const {
+    return navigation_initiator_;
+  }
+
+  bool is_served_by_legacy_search_prefetch() const {
+    return is_served_by_legacy_search_prefetch_;
+  }
+
+ private:
+  std::optional<page_load_metrics::NavigationInitiator> navigation_initiator_;
+  bool is_served_by_legacy_search_prefetch_ = false;
+};
+
+}  // namespace page_load_metrics
 
 namespace {
 
@@ -103,7 +155,7 @@ class SearchPreloadUnifiedBrowserTest : public PlatformBrowserTest,
               {"cache_size", "1"},
               {"device_memory_threshold_MB", "0"}}},
         },
-        /*disabled_features=*/{});
+        /*disabled_features=*/{features::kDsePreload2});
   }
 
   void SetUp() override {
@@ -167,6 +219,16 @@ class SearchPreloadUnifiedBrowserTest : public PlatformBrowserTest,
       return nullptr;
     }
 
+    if (request.GetURL().path() == "/beacon") {
+      content::GetUIThreadTaskRunner({})->PostTask(
+          FROM_HERE,
+          base::BindOnce(&SearchPreloadUnifiedBrowserTest::OnBeaconReceived,
+                         base::Unretained(this)));
+      auto resp = std::make_unique<net::test_server::BasicHttpResponse>();
+      resp->set_code(net::HttpStatusCode::HTTP_OK);
+      return resp;
+    }
+
     std::string content = R"(
       <html><body>
       PRERENDER: HI PREFETCH! \o/
@@ -176,6 +238,9 @@ class SearchPreloadUnifiedBrowserTest : public PlatformBrowserTest,
         {"Content-Length", base::NumberToString(content.length())},
         {"content-type", "text/html"},
         {"No-Vary-Search", "params=(\"pf\" \"gs_lcrp\")"}};
+    if (request.GetURL().spec().find("q=beacon_test") != std::string::npos) {
+      headers.emplace_back("on-prefetch-activation", "/beacon");
+    }
     bool is_invalid_response_body =
         request.GetURL().spec().find("invalid_content") != std::string::npos;
 
@@ -221,7 +286,8 @@ class SearchPreloadUnifiedBrowserTest : public PlatformBrowserTest,
 
   SearchPrefetchURLLoader::RequestHandler CreatePrerenderRequestHandler(
       const network::ResourceRequest& request) {
-    return search_prefetch_service_->MaybeCreateResponseReader(request);
+    return search_prefetch_service_->MaybeCreateResponseReaderForPrerender(
+        request);
   }
 
   network::ResourceRequest CreateServingRequest(const GURL& url) {
@@ -353,6 +419,26 @@ class SearchPreloadUnifiedBrowserTest : public PlatformBrowserTest,
     return search_prefetch_service_;
   }
 
+  void OnBeaconReceived() {
+    DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    beacon_received_ = true;
+    if (beacon_callback_) {
+      std::move(beacon_callback_).Run();
+    }
+  }
+
+  bool beacon_received() const { return beacon_received_; }
+
+  void WaitForActivationBeacon() {
+    DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    if (beacon_received_) {
+      return;
+    }
+    base::RunLoop run_loop;
+    beacon_callback_ = run_loop.QuitClosure();
+    run_loop.Run();
+  }
+
   void ShutDownSearchServer() {
     ASSERT_TRUE(search_engine_server_.ShutdownAndWaitUntilComplete());
   }
@@ -385,7 +471,7 @@ class SearchPreloadUnifiedBrowserTest : public PlatformBrowserTest,
     // Prepare some context.
     AutocompleteInput input(
         base::ASCIIToUTF16(prerender_query), metrics::OmniboxEventProto::BLANK,
-        ChromeAutocompleteSchemeClassifier(browser()->profile()));
+        ChromeAutocompleteSchemeClassifier(browser()->GetProfile()));
     AutocompleteController* autocomplete_controller =
         location_bar->GetOmniboxController()->autocomplete_controller();
 
@@ -455,13 +541,16 @@ class SearchPreloadUnifiedBrowserTest : public PlatformBrowserTest,
       prediction_entry_builder_;
 
   content::test::PrerenderTestHelper prerender_helper_;
+  bool beacon_received_ = false;
+  base::OnceClosure beacon_callback_;
+
   base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 // Tests that the SearchSuggestionService can trigger prerendering after the
 // corresponding prefetch request succeeds.
 // TODO(crbug.com/40943413): enable the flaky test.
-#if BUILDFLAG(IS_LINUX)
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_ANDROID)
 #define MAYBE_PrerenderHintReceivedBeforeSucceed \
   DISABLED_PrerenderHintReceivedBeforeSucceed
 #else
@@ -521,7 +610,7 @@ IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest,
   prerender_observer.WaitForActivation();
   histogram_tester.ExpectUniqueSample(
       "Omnibox.SearchPrefetch.PrefetchFinalStatus.SuggestionPrefetch",
-      SearchPrefetchStatus::kComplete, 1);
+      SearchPrefetchStatus::kPrefetchServedForRealNavigation, 1);
 
   // On prerender activation, `URLLoaderRequestInterceptor` would not be called,
   // so no more sample should be recorded.
@@ -533,10 +622,10 @@ IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest,
     ukm::SourceId ukm_source_id = activation_observer.next_page_ukm_source_id();
     auto attempt_ukm_entries = test_ukm_recorder()->GetEntries(
         Preloading_Attempt::kEntryName,
-        content::test::kPreloadingAttemptUkmMetrics);
+        content::test::GetPreloadingAttemptUkmMetrics());
     auto prediction_ukm_entries = test_ukm_recorder()->GetEntries(
         Preloading_Prediction::kEntryName,
-        content::test::kPreloadingPredictionUkmMetrics);
+        content::test::GetPreloadingPredictionUkmMetrics());
     EXPECT_EQ(attempt_ukm_entries.size(), 2u);
     EXPECT_EQ(prediction_ukm_entries.size(), 2u);
 
@@ -556,7 +645,7 @@ IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest,
             ukm_source_id, content::PreloadingType::kPrefetch,
             content::PreloadingEligibility::kEligible,
             content::PreloadingHoldbackStatus::kAllowed,
-            content::PreloadingTriggeringOutcome::kReady,
+            content::PreloadingTriggeringOutcome::kSuccess,
             content::PreloadingFailureReason::kUnspecified,
             /*accurate=*/true,
             /*ready_time=*/kMockElapsedTime),
@@ -597,8 +686,16 @@ IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest,
 
 // Tests that the SearchSuggestionService can trigger prerendering if it
 // receives prerender hints after the previous prefetch request succeeds.
+// TODO(crbug.com/578809890): Deflake and re-enable on Android.
+#if BUILDFLAG(IS_ANDROID)
+#define MAYBE_PrerenderHintReceivedAfterSucceed \
+  DISABLED_PrerenderHintReceivedAfterSucceed
+#else
+#define MAYBE_PrerenderHintReceivedAfterSucceed \
+  PrerenderHintReceivedAfterSucceed
+#endif
 IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest,
-                       PrerenderHintReceivedAfterSucceed) {
+                       MAYBE_PrerenderHintReceivedAfterSucceed) {
   base::HistogramTester histogram_tester;
   const GURL kInitialUrl = embedded_test_server()->GetURL("/empty.html");
   ASSERT_TRUE(GetActiveWebContents());
@@ -649,12 +746,12 @@ IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest,
   prerender_observer.WaitForActivation();
   histogram_tester.ExpectUniqueSample(
       "Omnibox.SearchPrefetch.PrefetchFinalStatus.SuggestionPrefetch",
-      SearchPrefetchStatus::kComplete, 1);
+      SearchPrefetchStatus::kPrefetchServedForRealNavigation, 1);
   {
     ukm::SourceId ukm_source_id = activation_observer.next_page_ukm_source_id();
     auto ukm_entries = test_ukm_recorder()->GetEntries(
         Preloading_Attempt::kEntryName,
-        content::test::kPreloadingAttemptUkmMetrics);
+        content::test::GetPreloadingAttemptUkmMetrics());
     EXPECT_EQ(ukm_entries.size(), 3u);
 
     // Prerender should succeed and should be used for the next navigation.
@@ -663,7 +760,7 @@ IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest,
             ukm_source_id, content::PreloadingType::kPrefetch,
             content::PreloadingEligibility::kEligible,
             content::PreloadingHoldbackStatus::kAllowed,
-            content::PreloadingTriggeringOutcome::kReady,
+            content::PreloadingTriggeringOutcome::kSuccess,
             content::PreloadingFailureReason::kUnspecified,
             /*accurate=*/true,
             /*ready_time=*/kMockElapsedTime),
@@ -732,8 +829,6 @@ IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest,
       GetCanonicalSearchURL(GetSearchUrl(prerender_query, UrlType::kPrerender)),
       {SearchPrefetchStatus::kRequestFailed});
 
-  histogram_tester.ExpectUniqueSample(
-      "Omnibox.SearchPrefetch.FetchResult.SuggestionPrefetch", false, 1);
   EXPECT_FALSE(prerender_manager()->HasSearchResultPagePrerendered());
 
   auto entries = GetMergedUkmEntries(PrerenderPageLoad::kEntryName);
@@ -918,7 +1013,7 @@ IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest,
         GetActiveWebContents()->GetPrimaryMainFrame()->GetPageUkmSourceId();
     auto ukm_entries = test_ukm_recorder()->GetEntries(
         Preloading_Attempt::kEntryName,
-        content::test::kPreloadingAttemptUkmMetrics);
+        content::test::GetPreloadingAttemptUkmMetrics());
     EXPECT_EQ(ukm_entries.size(), 2u);
 
     // DispatchDelayedResponseTask will dispatch
@@ -1065,7 +1160,7 @@ IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest, DoNotRefetchSameTerms) {
     // Check that we log the correct PreloadingEligibility metrics.
     auto ukm_entries = test_ukm_recorder()->GetEntries(
         Preloading_Attempt::kEntryName,
-        content::test::kPreloadingAttemptUkmMetrics);
+        content::test::GetPreloadingAttemptUkmMetrics());
     EXPECT_EQ(ukm_entries.size(), 4u);
 
     ukm::SourceId ukm_source_id =
@@ -1124,7 +1219,7 @@ class HoldbackSearchPreloadUnifiedBrowserTest
               {"cache_size", "4"},
               {"device_memory_threshold_MB", "0"}}},
         },
-        {});
+        {features::kDsePreload2});
     preloading_config_override_.SetHoldback(
         content::PreloadingType::kPrerender,
         chrome_preloading_predictor::kDefaultSearchEngine, true);
@@ -1177,7 +1272,7 @@ class HoldbackSearchPreloadUnifiedBrowserTest
           activation_observer.next_page_ukm_source_id();
       auto ukm_entries = test_ukm_recorder()->GetEntries(
           Preloading_Attempt::kEntryName,
-          content::test::kPreloadingAttemptUkmMetrics);
+          content::test::GetPreloadingAttemptUkmMetrics());
       EXPECT_EQ(ukm_entries.size(), 3u);
 
       // Prerender should be under holdback and not succeed.
@@ -1236,7 +1331,8 @@ class HTTPCacheSearchPreloadUnifiedBrowserTest
          {{"max_attempts_per_caching_duration", "3"},
           {"cache_size", "4"},
           {"device_memory_threshold_MB", "0"}}}};
-    std::vector<base::test::FeatureRef> disabled_features = {};
+    std::vector<base::test::FeatureRef> disabled_features = {
+        features::kDsePreload2};
     if (GetParam()) {
       enabled_features.emplace_back(base::test::FeatureRefAndParams(
           kSearchPrefetchWithNoVarySearchDiskCache, {}));
@@ -1303,8 +1399,12 @@ IN_PROC_BROWSER_TEST_P(HTTPCacheSearchPreloadUnifiedBrowserTest,
     // Activate.
     content::test::PrerenderHostObserver prerender_observer(
         *GetActiveWebContents(), expected_prerender_url);
+    page_load_metrics::PageLoadMetricsTestWaiter waiter(GetActiveWebContents());
+    waiter.AddPageExpectation(page_load_metrics::PageLoadMetricsTestWaiter::
+                                  TimingField::kFirstContentfulPaint);
     NavigateToPrerenderedResult(expected_prerender_url);
     prerender_observer.WaitForActivation();
+    waiter.Wait();
 
     // No prerender requests went through network.
     EXPECT_EQ(1, prerender_helper().GetRequestCount(expected_prefetch_url));
@@ -1317,9 +1417,13 @@ IN_PROC_BROWSER_TEST_P(HTTPCacheSearchPreloadUnifiedBrowserTest,
 
   // Navigate back. Chrome is supposed to read the response from the cache,
   // instead of sending another request.
-  content::TestNavigationObserver back_load_observer(GetActiveWebContents());
+  page_load_metrics::PageLoadMetricsTestWaiter back_load_waiter(
+      GetActiveWebContents());
+  back_load_waiter.AddPageExpectation(
+      page_load_metrics::PageLoadMetricsTestWaiter::TimingField::
+          kFirstContentfulPaint);
   GetActiveWebContents()->GetController().GoBack();
-  back_load_observer.Wait();
+  back_load_waiter.Wait();
   EXPECT_EQ(expected_prerender_url_1,
             GetActiveWebContents()->GetLastCommittedURL());
   EXPECT_EQ(0, prerender_helper().GetRequestCount(expected_prerender_url_1));
@@ -1330,6 +1434,48 @@ IN_PROC_BROWSER_TEST_P(HTTPCacheSearchPreloadUnifiedBrowserTest,
       CacheAliasSearchPrefetchURLLoader::FallbackReason::kNoFallback, 1);
   histogram_tester.ExpectTotalCount(
       "Omnibox.SearchPrefetch.CacheAliasElapsedTimeToFallback", 0);
+  histogram_tester.ExpectUniqueSample("PreloadServingMetrics.Backward.All",
+                                      1 /* kPrefetch */, 0);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.All.All.All",
+      3);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.All.All.NoInstantLoad",
+      0);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.All.All.NoInstantLoadDiskCache",
+      1);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.All.All.Prefetch",
+      0);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.All.All.Prerender",
+      2);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.Backward.All.All",
+      1);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.Backward.All.NoInstantLoad",
+      0);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.Backward.All.NoInstantLoadDiskCache",
+      1);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.Backward.All.Prefetch",
+      0);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.Backward.All.Prerender",
+      0);
 }
 
 // Tests the started prerender is destroyed after prefetch request expired.
@@ -1392,7 +1538,8 @@ IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest, TriggerAndActivate) {
       GetSearchUrl(prerender_query, UrlType::kPrefetch);
   GURL expected_prerender_url =
       GetSearchUrl(prerender_query, UrlType::kPrerender);
-  LocationBar* location_bar = browser()->window()->GetLocationBar();
+  LocationBar* location_bar =
+      BrowserWindow::FromBrowser(browser())->GetLocationBar();
   // 2. Prepare some context and trigger prerender/prefetch.
   PrepareAutocompleteContextAndTrigger(location_bar, prerender_query);
   ChangeAutocompleteResult(search_query_1, prerender_query,
@@ -1419,7 +1566,7 @@ IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest, TriggerAndActivate) {
   prerender_observer.WaitForActivation();
   histogram_tester.ExpectUniqueSample(
       "Omnibox.SearchPrefetch.PrefetchFinalStatus.SuggestionPrefetch",
-      SearchPrefetchStatus::kComplete, 1);
+      SearchPrefetchStatus::kPrefetchServedForRealNavigation, 1);
   EXPECT_EQ(1, prerender_helper().GetRequestCount(expected_prefetch_url));
   EXPECT_EQ(0, prerender_helper().GetRequestCount(expected_prerender_url));
 }
@@ -1445,7 +1592,8 @@ IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest,
   GURL expected_prerender_url =
       GetSearchUrl(prerender_query, UrlType::kPrerender);
   GURL expected_real_url = GetSearchUrl(prerender_query, UrlType::kReal);
-  LocationBar* location_bar = browser()->window()->GetLocationBar();
+  LocationBar* location_bar =
+      BrowserWindow::FromBrowser(browser())->GetLocationBar();
   // 2. Prepare some context and trigger prerender/prefetch.
   PrepareAutocompleteContextAndTrigger(location_bar, prerender_query);
   ChangeAutocompleteResult(prerender_query, prerender_query,
@@ -1497,8 +1645,17 @@ IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest,
 
 // Tests prerender is not cancelled after SearchPrefetchService cancels prefetch
 // requests.
+// TODO(crbug.com/584572708): Fails consistently on
+// android-14-tablet-landscape-arm64-rel.
+#if BUILDFLAG(IS_ANDROID)
+#define MAYBE_SuggestionChangeAfterStartPrerender \
+  DISABLED_SuggestionChangeAfterStartPrerender
+#else
+#define MAYBE_SuggestionChangeAfterStartPrerender \
+  SuggestionChangeAfterStartPrerender
+#endif
 IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest,
-                       SuggestionChangeAfterStartPrerender) {
+                       MAYBE_SuggestionChangeAfterStartPrerender) {
   base::HistogramTester histogram_tester;
   const GURL kInitialUrl = embedded_test_server()->GetURL("/empty.html");
   ASSERT_TRUE(GetActiveWebContents());
@@ -1546,7 +1703,7 @@ IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest,
     ukm::SourceId ukm_source_id = activation_observer.next_page_ukm_source_id();
     auto ukm_entries = test_ukm_recorder()->GetEntries(
         Preloading_Attempt::kEntryName,
-        content::test::kPreloadingAttemptUkmMetrics);
+        content::test::GetPreloadingAttemptUkmMetrics());
     EXPECT_EQ(ukm_entries.size(), 2u);
 
     // Prerender should be used for the next navigation as it won't be cancelled
@@ -1556,7 +1713,7 @@ IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest,
             ukm_source_id, content::PreloadingType::kPrefetch,
             content::PreloadingEligibility::kEligible,
             content::PreloadingHoldbackStatus::kAllowed,
-            content::PreloadingTriggeringOutcome::kReady,
+            content::PreloadingTriggeringOutcome::kSuccess,
             content::PreloadingFailureReason::kUnspecified,
             /*accurate=*/true,
             /*ready_time=*/kMockElapsedTime),
@@ -1977,8 +2134,16 @@ IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest,
 
 // Edge case: when the prerendering navigation is still reading from the cache,
 // the loader would not be deleted until finishing reading.
+//  TODO(crbug.com/498955649): Flaky on Android device Pixel Tablet
+#if BUILDFLAG(IS_ANDROID)
+#define MAYBE_ServingToPrerenderingUntilCompletion \
+  DISABLED_ServingToPrerenderingUntilCompletion
+#else
+#define MAYBE_ServingToPrerenderingUntilCompletion \
+  ServingToPrerenderingUntilCompletion
+#endif
 IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest,
-                       ServingToPrerenderingUntilCompletion) {
+                       MAYBE_ServingToPrerenderingUntilCompletion) {
   base::HistogramTester histogram_tester;
   set_service_deferral_type(
       SearchPreloadTestResponseDeferralType::kDeferChunkedResponseBody);
@@ -2055,8 +2220,17 @@ IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest,
 
 // It is possible that one prefetched response is served to multiple prerender
 // in the current design.
+// TODO(crbug.com/587601601): Fails on Android when landing on index 0 of a
+// 64-test sub-batch due to Desktop UA mismatch.
+#if BUILDFLAG(IS_ANDROID)
+#define MAYBE_ServingToPrerenderNavigationTwice \
+  DISABLED_ServingToPrerenderNavigationTwice
+#else
+#define MAYBE_ServingToPrerenderNavigationTwice \
+  ServingToPrerenderNavigationTwice
+#endif
 IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest,
-                       ServingToPrerenderNavigationTwice) {
+                       MAYBE_ServingToPrerenderNavigationTwice) {
   base::HistogramTester histogram_tester;
   const GURL kInitialUrl = embedded_test_server()->GetURL("/empty.html");
   const GURL kNavigatedUrl = embedded_test_server()->GetURL("/title1.html");
@@ -2197,7 +2371,7 @@ class SearchPreloadServingTestURLLoader
   std::unique_ptr<mojo::DataPipeDrainer> pipe_drainer_;
 };
 
-// Regression test for https://crbug.com/1493229.
+// Regression test for https://crbug.com/40936560.
 IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest,
                        PrerenderHandlerExecutedAfterPrefetchHandler) {
   base::HistogramTester histogram_tester;
@@ -2320,12 +2494,11 @@ IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest,
   // when users open a suggestion in another tab. Prerender will be canceled in
   // this case.
   content::WebContents* new_prefetch_tab = GetActiveWebContents()->OpenURL(
-      content::OpenURLParams(
-          expected_prerender_url, content::Referrer(),
-          WindowOpenDisposition::NEW_BACKGROUND_TAB,
+      content::OpenURLParams::CreateBrowserInitiated(
+          expected_prerender_url,
+          ui::mojom::WindowOpenDisposition::kNewBackgroundTab,
           ui::PageTransitionFromInt(ui::PAGE_TRANSITION_GENERATED |
-                                    ui::PAGE_TRANSITION_FROM_ADDRESS_BAR),
-          /*is_renderer_initiated=*/false),
+                                    ui::PAGE_TRANSITION_FROM_ADDRESS_BAR)),
       /*navigation_handle_callback=*/{});
   WaitUntilStatusChangesTo(GetCanonicalSearchURL(expected_prerender_url), {});
 
@@ -2414,7 +2587,7 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchThrottleBrowserTest,
 
   // Start Prewarm.
   EXPECT_TRUE(prerender_manager()->MaybeStartPrewarmSearchResult());
-  auto* service = SearchPrewarmProgressServiceFactory::GetForProfile(
+  auto* service = SearchPreloadProgressServiceFactory::GetForProfile(
       Profile::FromBrowserContext(GetActiveWebContents()->GetBrowserContext()));
   EXPECT_TRUE(service && service->HasOnGoingSearchPrewarm());
 
@@ -2449,6 +2622,493 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchThrottleBrowserTest,
   }));
 
   EXPECT_EQ(1, prerender_helper().GetRequestCount(expected_prefetch_url));
+}
+
+class SearchPrefetchActivationBeaconBrowserTest
+    : public SearchPreloadUnifiedBrowserTest {
+ public:
+  SearchPrefetchActivationBeaconBrowserTest() {
+    feature_list_.InitAndEnableFeature(features::kPrefetchActivationBeacon);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(SearchPrefetchActivationBeaconBrowserTest,
+                       ActivationBeaconSent) {
+  const GURL kInitialUrl = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(content::NavigateToURL(GetActiveWebContents(), kInitialUrl));
+  SetUpContext();
+
+  // Trigger Prefetch.
+  std::string search_query = "beacon_test";
+  std::string prerender_query = "beacon_test";
+  GURL expected_prefetch_url =
+      GetSearchUrl(prerender_query, UrlType::kPrefetch);
+
+  ChangeAutocompleteResult(search_query, prerender_query,
+                           PrerenderHint::kDisabled, PrefetchHint::kEnabled);
+
+  // Wait for prefetch to complete.
+  std::optional<SearchPrefetchStatus> prefetch_status =
+      search_prefetch_service()->GetSearchPrefetchStatusForTesting(
+          GetCanonicalSearchURL(expected_prefetch_url));
+  EXPECT_TRUE(prefetch_status.has_value());
+  WaitUntilStatusChangesTo(GetCanonicalSearchURL(expected_prefetch_url),
+                           {SearchPrefetchStatus::kComplete});
+
+  // Navigate to the prefetched result.
+  NavigateToPrerenderedResult(expected_prefetch_url);
+
+  // Wait for the beacon request to be received by the server.
+  WaitForActivationBeacon();
+}
+
+// TODO(crbug.com/393195683): Same as the FetchPrerenderActivated test, the
+// user agent mismatch will cause the test to fail on Android desktop.
+#if BUILDFLAG(IS_DESKTOP_ANDROID)
+#define MAYBE_SearchPrefetchToPrerenderUpgradeActivationBeaconSent \
+  DISABLED_SearchPrefetchToPrerenderUpgradeActivationBeaconSent
+#else
+#define MAYBE_SearchPrefetchToPrerenderUpgradeActivationBeaconSent \
+  SearchPrefetchToPrerenderUpgradeActivationBeaconSent
+#endif
+IN_PROC_BROWSER_TEST_F(
+    SearchPrefetchActivationBeaconBrowserTest,
+    MAYBE_SearchPrefetchToPrerenderUpgradeActivationBeaconSent) {
+  const GURL kInitialUrl = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(content::NavigateToURL(GetActiveWebContents(), kInitialUrl));
+  SetUpContext();
+
+  // Trigger Prefetch and Prerender.
+  std::string search_query = "beacon_test";
+  std::string prerender_query = "beacon_test";
+  GURL expected_prefetch_url =
+      GetSearchUrl(prerender_query, UrlType::kPrefetch);
+  GURL expected_prerender_url =
+      GetSearchUrl(prerender_query, UrlType::kPrerender);
+
+  content::test::PrerenderHostRegistryObserver registry_observer(
+      *GetActiveWebContents());
+
+  ChangeAutocompleteResult(search_query, prerender_query,
+                           PrerenderHint::kEnabled, PrefetchHint::kEnabled);
+
+  // The suggestion service should hint expected_prerender_url, and prerendering
+  // for this url should start.
+  registry_observer.WaitForTrigger(expected_prerender_url);
+  prerender_helper().WaitForPrerenderLoadCompletion(*GetActiveWebContents(),
+                                                    expected_prerender_url);
+
+  // Prefetch should be triggered as well.
+  std::optional<SearchPrefetchStatus> prefetch_status =
+      search_prefetch_service()->GetSearchPrefetchStatusForTesting(
+          GetCanonicalSearchURL(expected_prefetch_url));
+  EXPECT_TRUE(prefetch_status.has_value());
+  WaitUntilStatusChangesTo(GetCanonicalSearchURL(expected_prefetch_url),
+                           {SearchPrefetchStatus::kComplete});
+
+  // No prerender requests went through network, so there should be only one
+  // request and it is with the prefetch flag attached.
+  EXPECT_EQ(1, prerender_helper().GetRequestCount(expected_prefetch_url));
+  EXPECT_EQ(0, prerender_helper().GetRequestCount(expected_prerender_url));
+
+  // The activation beacon should NOT be sent during prerendering.
+  EXPECT_FALSE(beacon_received());
+
+  // Navigate to the prerendered result.
+  content::test::PrerenderHostObserver prerender_observer(
+      *GetActiveWebContents(), expected_prerender_url);
+  NavigateToPrerenderedResult(expected_prerender_url);
+  prerender_observer.WaitForActivation();
+
+  // Wait for the beacon request to be received by the server.
+  WaitForActivationBeacon();
+}
+
+// Tests that the prerendering initial navigation has the correct
+// NavigationHandleUserData initiator location attached.
+IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest,
+                       PreloadingNavigationHandleUserData) {
+  const GURL kInitialUrl = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(GetActiveWebContents());
+  ASSERT_TRUE(content::NavigateToURL(GetActiveWebContents(), kInitialUrl));
+  SetUpContext();
+  content::test::PrerenderHostRegistryObserver registry_observer(
+      *GetActiveWebContents());
+
+  std::string search_query = "pre";
+  std::string prerender_query = "prerender";
+  GURL expected_prerender_url =
+      GetSearchUrl(prerender_query, UrlType::kPrerender);
+
+  page_load_metrics::TestNavigationObserver omnibox_observer(
+      GetActiveWebContents());
+
+  ChangeAutocompleteResult(search_query, prerender_query,
+                           PrerenderHint::kEnabled, PrefetchHint::kEnabled);
+
+  // The suggestion service should hint expected_prerender_url, and prerendering
+  // for this url should start.
+  registry_observer.WaitForTrigger(expected_prerender_url);
+  prerender_helper().WaitForPrerenderLoadCompletion(*GetActiveWebContents(),
+                                                    expected_prerender_url);
+
+  ASSERT_TRUE(omnibox_observer.navigation_initiator().has_value());
+  EXPECT_EQ(omnibox_observer.navigation_initiator().value(),
+            chrome_navigation_initiator::kOmniboxDefaultSearchEngine);
+}
+
+// TODO(crbug.com/517725655): Flaky on Android due to the wait mechanism,
+// investigate and re-enable this test.
+#if BUILDFLAG(IS_ANDROID)
+#define MAYBE_SearchPrefetchServedNavigationHandleUserData \
+  DISABLED_SearchPrefetchServedNavigationHandleUserData
+#else
+#define MAYBE_SearchPrefetchServedNavigationHandleUserData \
+  SearchPrefetchServedNavigationHandleUserData
+#endif
+// Tests that a navigation served by search prefetch marks
+// NavigationHandleUserData and records PreloadServingMetrics.
+IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest,
+                       MAYBE_SearchPrefetchServedNavigationHandleUserData) {
+  base::HistogramTester histogram_tester;
+  const GURL kInitialUrl = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(GetActiveWebContents());
+  ASSERT_TRUE(content::NavigateToURL(GetActiveWebContents(), kInitialUrl));
+  SetUpContext();
+
+  std::string search_query = "pre";
+  std::string prefetch_query = "prefetch";
+  GURL expected_prefetch_url = GetSearchUrl(prefetch_query, UrlType::kPrefetch);
+  GURL expected_real_url = GetSearchUrl(prefetch_query, UrlType::kReal);
+
+  ChangeAutocompleteResult(search_query, prefetch_query,
+                           PrerenderHint::kDisabled, PrefetchHint::kEnabled);
+
+  // Wait until prefetch request succeeds.
+  std::optional<SearchPrefetchStatus> prefetch_status =
+      search_prefetch_service()->GetSearchPrefetchStatusForTesting(
+          GetCanonicalSearchURL(expected_prefetch_url));
+  EXPECT_TRUE(prefetch_status.has_value());
+  WaitUntilStatusChangesTo(
+      GetCanonicalSearchURL(expected_prefetch_url),
+      {SearchPrefetchStatus::kCanBeServed, SearchPrefetchStatus::kComplete});
+
+  page_load_metrics::TestNavigationObserver omnibox_observer(
+      GetActiveWebContents());
+
+  page_load_metrics::PageLoadMetricsTestWaiter waiter(GetActiveWebContents());
+  waiter.AddPageExpectation(page_load_metrics::PageLoadMetricsTestWaiter::
+                                TimingField::kFirstContentfulPaint);
+
+  base::RepeatingCallback<void(content::NavigationHandle&)>
+      navigation_handle_callback =
+          page_load_metrics::NavigationInitiatorHolder::AttacherCallback(
+              chrome_navigation_initiator::kOmniboxDefaultSearchEngine);
+
+  GetActiveWebContents()->OpenURL(
+      content::OpenURLParams::CreateBrowserInitiated(
+          expected_real_url, ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PageTransitionFromInt(ui::PAGE_TRANSITION_GENERATED |
+                                    ui::PAGE_TRANSITION_FROM_ADDRESS_BAR)),
+      std::move(navigation_handle_callback));
+  waiter.Wait();
+
+  histogram_tester.ExpectUniqueSample(
+      "Omnibox.SearchPrefetch.PrefetchFinalStatus.SuggestionPrefetch",
+      SearchPrefetchStatus::kPrefetchServedForRealNavigation, 1);
+
+  ASSERT_TRUE(omnibox_observer.navigation_initiator().has_value());
+  EXPECT_EQ(omnibox_observer.navigation_initiator().value(),
+            chrome_navigation_initiator::kOmniboxDefaultSearchEngine);
+  EXPECT_TRUE(omnibox_observer.is_served_by_legacy_search_prefetch());
+
+  // Navigate away to flush PreloadServingMetrics.
+  ASSERT_TRUE(
+      content::NavigateToURL(GetActiveWebContents(), GURL("about:blank")));
+
+  histogram_tester.ExpectUniqueSample(
+      "PreloadServingMetrics.OmniboxDefaultSearchEngine.All", 1 /* kPrefetch */,
+      1);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.All.All.All",
+      1);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.All.All.NoInstantLoad",
+      0);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.All.All.Prefetch",
+      1);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.All.All.Prerender",
+      0);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.OmniboxDefaultSearchEngine.All.All",
+      1);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.OmniboxDefaultSearchEngine.All."
+      "NoInstantLoad",
+      0);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.OmniboxDefaultSearchEngine.All."
+      "Prefetch",
+      1);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.OmniboxDefaultSearchEngine.All."
+      "Prerender",
+      0);
+}
+
+class SearchPreloadUnifiedMetricsDisabledBrowserTest
+    : public SearchPreloadUnifiedBrowserTest {
+ public:
+  SearchPreloadUnifiedMetricsDisabledBrowserTest() {
+    feature_list_.InitAndDisableFeature(kSearchPrefetchPreloadServingMetrics);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+// TODO(crbug.com/517725655): Flaky on Android due to the wait mechanism,
+// investigate and re-enable this test.
+#if BUILDFLAG(IS_ANDROID)
+#define MAYBE_SearchPrefetchServedNavigationHandleUserDataFeatureDisabled \
+  DISABLED_SearchPrefetchServedNavigationHandleUserDataFeatureDisabled
+#else
+#define MAYBE_SearchPrefetchServedNavigationHandleUserDataFeatureDisabled \
+  SearchPrefetchServedNavigationHandleUserDataFeatureDisabled
+#endif
+// Tests that a navigation served by search prefetch does not mark
+// NavigationHandleUserData or record PreloadServingMetrics as kPrefetch
+// when kSearchPrefetchPreloadServingMetrics is disabled.
+IN_PROC_BROWSER_TEST_F(
+    SearchPreloadUnifiedMetricsDisabledBrowserTest,
+    MAYBE_SearchPrefetchServedNavigationHandleUserDataFeatureDisabled) {
+  base::HistogramTester histogram_tester;
+  const GURL kInitialUrl = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(GetActiveWebContents());
+  ASSERT_TRUE(content::NavigateToURL(GetActiveWebContents(), kInitialUrl));
+  SetUpContext();
+
+  std::string search_query = "pre";
+  std::string prefetch_query = "prefetch";
+  GURL expected_prefetch_url = GetSearchUrl(prefetch_query, UrlType::kPrefetch);
+  GURL expected_real_url = GetSearchUrl(prefetch_query, UrlType::kReal);
+
+  ChangeAutocompleteResult(search_query, prefetch_query,
+                           PrerenderHint::kDisabled, PrefetchHint::kEnabled);
+
+  // Wait until prefetch request succeeds.
+  std::optional<SearchPrefetchStatus> prefetch_status =
+      search_prefetch_service()->GetSearchPrefetchStatusForTesting(
+          GetCanonicalSearchURL(expected_prefetch_url));
+  EXPECT_TRUE(prefetch_status.has_value());
+  WaitUntilStatusChangesTo(
+      GetCanonicalSearchURL(expected_prefetch_url),
+      {SearchPrefetchStatus::kCanBeServed, SearchPrefetchStatus::kComplete});
+
+  page_load_metrics::TestNavigationObserver omnibox_observer(
+      GetActiveWebContents());
+
+  page_load_metrics::PageLoadMetricsTestWaiter waiter(GetActiveWebContents());
+  waiter.AddPageExpectation(page_load_metrics::PageLoadMetricsTestWaiter::
+                                TimingField::kFirstContentfulPaint);
+
+  base::RepeatingCallback<void(content::NavigationHandle&)>
+      navigation_handle_callback =
+          page_load_metrics::NavigationInitiatorHolder::AttacherCallback(
+              chrome_navigation_initiator::kOmniboxDefaultSearchEngine);
+
+  GetActiveWebContents()->OpenURL(
+      content::OpenURLParams::CreateBrowserInitiated(
+          expected_real_url, ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PageTransitionFromInt(ui::PAGE_TRANSITION_GENERATED |
+                                    ui::PAGE_TRANSITION_FROM_ADDRESS_BAR)),
+      std::move(navigation_handle_callback));
+  waiter.Wait();
+
+  histogram_tester.ExpectUniqueSample(
+      "Omnibox.SearchPrefetch.PrefetchFinalStatus.SuggestionPrefetch",
+      SearchPrefetchStatus::kPrefetchServedForRealNavigation, 1);
+
+  ASSERT_TRUE(omnibox_observer.navigation_initiator().has_value());
+  EXPECT_EQ(omnibox_observer.navigation_initiator().value(),
+            chrome_navigation_initiator::kOmniboxDefaultSearchEngine);
+  EXPECT_FALSE(omnibox_observer.is_served_by_legacy_search_prefetch());
+
+  // Navigate away to flush PreloadServingMetrics.
+  ASSERT_TRUE(
+      content::NavigateToURL(GetActiveWebContents(), GURL("about:blank")));
+
+  histogram_tester.ExpectUniqueSample(
+      "PreloadServingMetrics.OmniboxDefaultSearchEngine.All",
+      0 /* kNoInstantLoad */, 1);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.All.All.All",
+      1);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.All.All.NoInstantLoad",
+      1);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.All.All.Prefetch",
+      0);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.All.All.Prerender",
+      0);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.OmniboxDefaultSearchEngine.All.All",
+      1);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.OmniboxDefaultSearchEngine.All."
+      "NoInstantLoad",
+      1);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.OmniboxDefaultSearchEngine.All."
+      "Prefetch",
+      0);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.OmniboxDefaultSearchEngine.All."
+      "Prerender",
+      0);
+}
+
+// TODO(crbug.com/393195683): User-agent override mismatch causes this test to
+// fail on Android desktop.
+// TODO(crbug.com/517725655): Flaky on Android due to the wait mechanism.
+#if BUILDFLAG(IS_ANDROID)
+#define MAYBE_SearchPrerenderServedNavigationHandleUserData \
+  DISABLED_SearchPrerenderServedNavigationHandleUserData
+#else
+#define MAYBE_SearchPrerenderServedNavigationHandleUserData \
+  SearchPrerenderServedNavigationHandleUserData
+#endif
+// Tests that a navigation served by search prerender marks
+// NavigationHandleUserData and records PreloadServingMetrics.
+// When both prefetch and prerender are triggered and served (the prefetch
+// serves the prerender navigation, and the prerender is activated for the
+// primary navigation), PreloadServingMetrics prioritizes prerender over
+// prefetch and records a single UsedInstantLoad sample (kPrerender).
+IN_PROC_BROWSER_TEST_F(SearchPreloadUnifiedBrowserTest,
+                       MAYBE_SearchPrerenderServedNavigationHandleUserData) {
+  base::HistogramTester histogram_tester;
+  const GURL kInitialUrl = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(GetActiveWebContents());
+  ASSERT_TRUE(content::NavigateToURL(GetActiveWebContents(), kInitialUrl));
+  SetUpContext();
+  content::test::PrerenderHostRegistryObserver registry_observer(
+      *GetActiveWebContents());
+
+  std::string search_query = "pre";
+  std::string prerender_query = "prerender";
+  GURL expected_prerender_url =
+      GetSearchUrl(prerender_query, UrlType::kPrerender);
+
+  page_load_metrics::TestNavigationObserver omnibox_observer(
+      GetActiveWebContents());
+
+  ChangeAutocompleteResult(search_query, prerender_query,
+                           PrerenderHint::kEnabled, PrefetchHint::kEnabled);
+
+  // The suggestion service should hint expected_prerender_url, and prerendering
+  // for this url should start.
+  registry_observer.WaitForTrigger(expected_prerender_url);
+  prerender_helper().WaitForPrerenderLoadCompletion(*GetActiveWebContents(),
+                                                    expected_prerender_url);
+
+  ASSERT_TRUE(omnibox_observer.navigation_initiator().has_value());
+  EXPECT_EQ(omnibox_observer.navigation_initiator().value(),
+            chrome_navigation_initiator::kOmniboxDefaultSearchEngine);
+  EXPECT_TRUE(omnibox_observer.is_served_by_legacy_search_prefetch());
+
+  content::test::PrerenderHostObserver prerender_observer(
+      *GetActiveWebContents(), expected_prerender_url);
+  page_load_metrics::PageLoadMetricsTestWaiter waiter(GetActiveWebContents());
+  waiter.AddPageExpectation(page_load_metrics::PageLoadMetricsTestWaiter::
+                                TimingField::kFirstContentfulPaint);
+
+  base::RepeatingCallback<void(content::NavigationHandle&)>
+      navigation_handle_callback =
+          page_load_metrics::NavigationInitiatorHolder::AttacherCallback(
+              chrome_navigation_initiator::kOmniboxDefaultSearchEngine);
+
+  GetActiveWebContents()->OpenURL(
+      content::OpenURLParams::CreateBrowserInitiated(
+          expected_prerender_url, ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PageTransitionFromInt(ui::PAGE_TRANSITION_GENERATED |
+                                    ui::PAGE_TRANSITION_FROM_ADDRESS_BAR)),
+      std::move(navigation_handle_callback));
+  prerender_observer.WaitForActivation();
+  waiter.Wait();
+
+  histogram_tester.ExpectUniqueSample(
+      "Omnibox.SearchPrefetch.PrefetchFinalStatus.SuggestionPrefetch",
+      SearchPrefetchStatus::kPrefetchServedForRealNavigation, 1);
+
+  // Navigate away to flush PreloadServingMetrics.
+  ASSERT_TRUE(
+      content::NavigateToURL(GetActiveWebContents(), GURL("about:blank")));
+
+  // Even though both prefetch and prerender were served, PreloadServingMetrics
+  // only records one UsedInstantLoad bucket per navigation in order of priority
+  // (BFCache -> Prerender -> Prefetch -> NoInstantLoad), so it records
+  // kPrerender here.
+  histogram_tester.ExpectUniqueSample(
+      "PreloadServingMetrics.OmniboxDefaultSearchEngine.All",
+      2 /* kPrerender */, 1);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.All.All.All",
+      1);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.All.All.NoInstantLoad",
+      0);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.All.All.Prefetch",
+      0);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.All.All.Prerender",
+      1);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.OmniboxDefaultSearchEngine.All.All",
+      1);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.OmniboxDefaultSearchEngine.All."
+      "NoInstantLoad",
+      0);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.OmniboxDefaultSearchEngine.All."
+      "Prefetch",
+      0);
+  histogram_tester.ExpectTotalCount(
+      "PreloadServingMetrics.PageLoad.Clients.PaintTiming."
+      "NavigationToFirstContentfulPaint.OmniboxDefaultSearchEngine.All."
+      "Prerender",
+      1);
 }
 
 }  // namespace

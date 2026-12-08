@@ -5,7 +5,6 @@
 #include "chrome/browser/webshare/mac/sharing_service_operation.h"
 
 #include "base/test/bind.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -32,7 +31,6 @@ IN_PROC_BROWSER_TEST_F(SharingServiceOperationBrowserTest,
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GetAppUrl()));
   content::WebContents* const contents =
       browser()->tab_strip_model()->GetActiveWebContents();
-  std::vector<base::FilePath> file_paths;
 
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GetAppUrl()));
   SharingServiceOperation::SetSharePickerCallbackForTesting(

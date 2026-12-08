@@ -12,8 +12,12 @@
 #include "base/memory/raw_ptr.h"
 #include "base/strings/string_util.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_feature_list.h"
+#include "components/sync/base/custom_passphrase_bootstrap_token.h"
+#include "components/sync/base/features.h"
 #include "components/sync/base/time.h"
-#include "components/sync/engine/nigori/key_derivation_params.h"
+#include "components/sync/engine/required_passphrase_verifier.h"
+#include "components/sync/model/crypto/key_derivation_params.h"
 #include "components/sync/nigori/keystore_keys_cryptographer.h"
 #include "components/sync/nigori/nigori_state.h"
 #include "components/sync/nigori/nigori_storage.h"
@@ -44,12 +48,13 @@ MATCHER(NullTime, "") {
   return arg.is_null();
 }
 
-MATCHER_P(HasDefaultKeyDerivedFrom, key_params, "") {
+MATCHER_P(HasPrimaryKeyDerivedFrom, key_params, "") {
   const Cryptographer& cryptographer = arg;
-  std::unique_ptr<Nigori> expected_default_nigori = Nigori::CreateByDerivation(
-      key_params.derivation_params, key_params.password);
-  return cryptographer.GetDefaultEncryptionKeyName() ==
-         expected_default_nigori->GetKeyName();
+  std::unique_ptr<Nigori> expected_primary_nigori = Nigori::CreateByDerivation(
+      NigoriPassKey::ForTesting(), key_params.derivation_params,
+      key_params.password);
+  return cryptographer.GetPrimaryEncryptionKeyName() ==
+         expected_primary_nigori->GetKeyName();
 }
 
 MATCHER(HasKeystoreNigori, "") {
@@ -106,10 +111,28 @@ MATCHER(HasCustomPassphraseNigori, "") {
          specifics.has_custom_passphrase_key_derivation_method();
 }
 
+MATCHER(HasCustomPassphraseNigoriWithoutTime, "") {
+  const std::unique_ptr<EntityData>& entity_data = arg;
+  if (!entity_data || !entity_data->specifics.has_nigori()) {
+    return false;
+  }
+  const sync_pb::NigoriSpecifics& specifics = entity_data->specifics.nigori();
+  return specifics.passphrase_type() ==
+             sync_pb::NigoriSpecifics::CUSTOM_PASSPHRASE &&
+         !specifics.encryption_keybag().blob().empty() &&
+         !specifics.has_keystore_decryptor_token() &&
+         specifics.encrypt_everything() && specifics.keybag_is_frozen() &&
+         !specifics.has_custom_passphrase_time() &&
+         !specifics.has_keystore_migration_time() &&
+         specifics.custom_passphrase_key_derivation_method() ==
+             sync_pb::NigoriSpecifics::PBKDF2_HMAC_SHA1_1003;
+}
+
 MATCHER_P(CanDecryptWith, key_params, "") {
   const Cryptographer& cryptographer = arg;
   std::unique_ptr<Nigori> nigori = Nigori::CreateByDerivation(
-      key_params.derivation_params, key_params.password);
+      NigoriPassKey::ForTesting(), key_params.derivation_params,
+      key_params.password);
   const std::string unencrypted = "test";
   sync_pb::EncryptedData encrypted;
   encrypted.set_key_name(nigori->GetKeyName());
@@ -178,12 +201,41 @@ NigoriMetadataBatch CreateFakeNigoriMetadataBatch(
 }
 
 std::unique_ptr<Nigori> MakeNigoriKey(const KeyParamsForTesting& key_params) {
-  return Nigori::CreateByDerivation(key_params.derivation_params,
+  return Nigori::CreateByDerivation(NigoriPassKey::ForTesting(),
+                                    key_params.derivation_params,
                                     key_params.password);
 }
 
-KeyDerivationParams MakeCustomPassphraseKeyDerivationParams() {
-  return KeyDerivationParams::CreateForScrypt("salt");
+MATCHER(IsEmptyBootstrapToken, "") {
+  return arg.IsEmpty();
+}
+
+MATCHER_P(HasBootstrapTokenKeyDerivedFrom, expected_key_params, "") {
+  if (arg.IsEmpty()) {
+    return false;
+  }
+  std::unique_ptr<Nigori> expected_nigori = MakeNigoriKey(expected_key_params);
+  sync_pb::NigoriKey expected_key;
+  expected_nigori->ExportKeys(expected_key.mutable_encryption_key(),
+                              expected_key.mutable_mac_key());
+  const sync_pb::NigoriKey& given_key = arg.ToProto();
+  return given_key.encryption_key() == expected_key.encryption_key() &&
+         given_key.mac_key() == expected_key.mac_key();
+}
+
+MATCHER(IsValidCustomPassphraseBootstrapToken, "") {
+  if (arg.IsEmpty()) {
+    return false;
+  }
+  const sync_pb::NigoriKey& proto = arg.ToProto();
+  return !proto.encryption_key().empty() && !proto.mac_key().empty();
+}
+
+MATCHER_P(IsValidVerifierForPassphrase, expected_passphrase, "") {
+  if (!arg) {
+    return false;
+  }
+  return arg->IsValidDecryptionPassphrase(expected_passphrase);
 }
 
 class MockNigoriLocalChangeProcessor : public NigoriLocalChangeProcessor {
@@ -251,11 +303,16 @@ class MockObserver : public SyncEncryptionHandler::Observer {
   ~MockObserver() override = default;
   MOCK_METHOD(void,
               OnPassphraseRequired,
-              (const KeyDerivationParams&, const sync_pb::EncryptedData&),
+              (std::unique_ptr<RequiredPassphraseVerifier>),
               (override));
-  MOCK_METHOD(void, OnPassphraseAccepted, (), (override));
+  MOCK_METHOD(void,
+              OnPassphraseAccepted,
+              (const CustomPassphraseBootstrapToken&),
+              (override));
   MOCK_METHOD(void, OnTrustedVaultKeyRequired, (), (override));
   MOCK_METHOD(void, OnTrustedVaultKeyAccepted, (), (override));
+  MOCK_METHOD(void, OnKeystoreKeysRequired, (), (override));
+  MOCK_METHOD(void, OnKeystoreKeysAccepted, (), (override));
   MOCK_METHOD(void, OnEncryptedTypesChanged, (DataTypeSet, bool), (override));
   MOCK_METHOD(void,
               OnCryptographerStateChanged,
@@ -419,29 +476,26 @@ TEST_F(NigoriSyncBridgeImplTest, ShouldAcceptKeysFromImplicitPassphraseNigori) {
   EntityData entity_data;
   *entity_data.specifics.mutable_nigori() =
       sync_pb::NigoriSpecifics::default_instance();
-  ASSERT_TRUE(temp_cryptographer->Encrypt(
-      temp_cryptographer->ToProto().key_bag(),
-      entity_data.specifics.mutable_nigori()->mutable_encryption_keybag()));
+  *entity_data.specifics.mutable_nigori()->mutable_encryption_keybag() =
+      temp_cryptographer->ExportEncryptedKeyBag();
 
   EXPECT_CALL(*observer(), OnCryptographerStateChanged(
                                NotNull(), /*has_pending_keys=*/true));
   EXPECT_CALL(
       *observer(),
-      OnPassphraseRequired(
-          /*key_derivation_params=*/KeyDerivationParams::CreateForPbkdf2(),
-          /*pending_keys=*/
-          EncryptedDataEq(entity_data.specifics.nigori().encryption_keybag())));
+      OnPassphraseRequired(IsValidVerifierForPassphrase(kKeyParams.password)));
   EXPECT_THAT(bridge()->MergeFullSyncData(std::move(entity_data)),
               Eq(std::nullopt));
 
   testing::InSequence seq;
   EXPECT_CALL(*observer(), OnCryptographerStateChanged(
                                NotNull(), /*has_pending_keys=*/false));
-  EXPECT_CALL(*observer(), OnPassphraseAccepted());
-  bridge()->SetExplicitPassphraseDecryptionKey(MakeNigoriKey(kKeyParams));
+  EXPECT_CALL(*observer(), OnPassphraseAccepted(
+                               HasBootstrapTokenKeyDerivedFrom(kKeyParams)));
+  bridge()->SetDecryptionPassphrase(kKeyParams.password);
 
   EXPECT_THAT(*cryptographer(), CanDecryptWith(kKeyParams));
-  EXPECT_THAT(*cryptographer(), HasDefaultKeyDerivedFrom(kKeyParams));
+  EXPECT_THAT(*cryptographer(), HasPrimaryKeyDerivedFrom(kKeyParams));
 }
 
 // Simplest case of keystore Nigori: we have only one keystore key and no old
@@ -474,7 +528,7 @@ TEST_F(NigoriSyncBridgeImplTest,
   EXPECT_THAT(bridge()->GetKeystoreMigrationTime(), Not(NullTime()));
 
   EXPECT_THAT(*cryptographer(), CanDecryptWith(kKeystoreKeyParams));
-  EXPECT_THAT(*cryptographer(), HasDefaultKeyDerivedFrom(kKeystoreKeyParams));
+  EXPECT_THAT(*cryptographer(), HasPrimaryKeyDerivedFrom(kKeystoreKeyParams));
 }
 
 // Simplest case of keystore Nigori with CrossUserSharingKeys.
@@ -527,12 +581,12 @@ TEST_F(
   EXPECT_THAT(key_pair_in_cryptographer.GetRawPublicKey(),
               testing::ElementsAreArray(raw_public_key));
   EXPECT_THAT(*cryptographer(), CanDecryptWith(kKeystoreKeyParams));
-  EXPECT_THAT(*cryptographer(), HasDefaultKeyDerivedFrom(kKeystoreKeyParams));
+  EXPECT_THAT(*cryptographer(), HasPrimaryKeyDerivedFrom(kKeystoreKeyParams));
 }
 
 // Tests that client can properly process remote updates with rotated keystore
 // nigori. Cryptographer should be able to decrypt any data encrypted with any
-// keystore key and use current keystore key as default key.
+// keystore key and use current keystore key as primary key.
 TEST_F(NigoriSyncBridgeImplTest, ShouldAcceptKeysFromRotatedKeystoreNigori) {
   const std::vector<uint8_t> kRawOldKey = {5, 6, 7, 8};
   const KeyParamsForTesting kOldKeyParams =
@@ -552,7 +606,7 @@ TEST_F(NigoriSyncBridgeImplTest, ShouldAcceptKeysFromRotatedKeystoreNigori) {
 
   EXPECT_THAT(*cryptographer(), CanDecryptWith(kOldKeyParams));
   EXPECT_THAT(*cryptographer(), CanDecryptWith(kCurrentKeyParams));
-  EXPECT_THAT(*cryptographer(), HasDefaultKeyDerivedFrom(kCurrentKeyParams));
+  EXPECT_THAT(*cryptographer(), HasPrimaryKeyDerivedFrom(kCurrentKeyParams));
 }
 
 // In the backward compatible mode keystore Nigori's keystore_decryptor_token
@@ -576,7 +630,7 @@ TEST_F(NigoriSyncBridgeImplTest,
 
   EXPECT_THAT(*cryptographer(), CanDecryptWith(kGaiaKeyParams));
   EXPECT_THAT(*cryptographer(), CanDecryptWith(kKeystoreKeyParams));
-  EXPECT_THAT(*cryptographer(), HasDefaultKeyDerivedFrom(kGaiaKeyParams));
+  EXPECT_THAT(*cryptographer(), HasPrimaryKeyDerivedFrom(kGaiaKeyParams));
 }
 
 // Tests that we can successfully use old keys from encryption_keybag in
@@ -607,7 +661,7 @@ TEST_F(NigoriSyncBridgeImplTest,
   for (const KeyParamsForTesting& key_params : kAllKeyParams) {
     EXPECT_THAT(*cryptographer(), CanDecryptWith(key_params));
   }
-  EXPECT_THAT(*cryptographer(), HasDefaultKeyDerivedFrom(kCurrentKeyParams));
+  EXPECT_THAT(*cryptographer(), HasPrimaryKeyDerivedFrom(kCurrentKeyParams));
 }
 
 // Tests that we build keystore Nigori, put it to processor, initialize the
@@ -639,7 +693,7 @@ TEST_F(NigoriSyncBridgeImplTest,
   EXPECT_EQ(PassphraseType::kKeystorePassphrase, bridge()->GetPassphraseType());
 
   EXPECT_THAT(*cryptographer(), CanDecryptWith(kKeystoreKeyParams));
-  EXPECT_THAT(*cryptographer(), HasDefaultKeyDerivedFrom(kKeystoreKeyParams));
+  EXPECT_THAT(*cryptographer(), HasPrimaryKeyDerivedFrom(kKeystoreKeyParams));
 }
 
 // Tests that upon receiving Nigori corrupted due to absence of
@@ -664,55 +718,6 @@ TEST_F(NigoriSyncBridgeImplTest,
               Ne(std::nullopt));
 }
 
-TEST_F(NigoriSyncBridgeImplTest, ShouldRotateKeystoreKey) {
-  const std::vector<uint8_t> kRawKeystoreKey1{kRawKeystoreKey};
-  const KeyParamsForTesting kKeystoreKeyParams1 =
-      KeystoreKeyParamsForTesting(kRawKeystoreKey1);
-
-  sync_pb::NigoriSpecifics not_rotated_specifics = BuildKeystoreNigoriSpecifics(
-      /*keybag_keys_params=*/{kKeystoreKeyParams1},
-      /*keystore_decryptor_params=*/kKeystoreKeyParams1,
-      /*keystore_key_params=*/kKeystoreKeyParams1);
-  EntityData entity_data;
-  *entity_data.specifics.mutable_nigori() = not_rotated_specifics;
-  ASSERT_TRUE(bridge()->SetKeystoreKeys({kRawKeystoreKey1}));
-  ASSERT_THAT(bridge()->MergeFullSyncData(std::move(entity_data)),
-              Eq(std::nullopt));
-
-  const std::vector<uint8_t> kRawKeystoreKey2 = {5, 6, 7, 8};
-  const KeyParamsForTesting kKeystoreKeyParams2 =
-      KeystoreKeyParamsForTesting(kRawKeystoreKey2);
-  // Emulate server and client behavior: server sends both keystore keys and
-  // `not_rotated_specifics` with changed metadata. Client have already seen
-  // this specifics, but should pass it to the bridge, because bridge also
-  // issues a commit, which conflicts with `not_rotated_specifics`.
-
-  // Ensure bridge issues a commit right after SetKeystoreKeys() call, because
-  // otherwise there is no conflict and ApplyIncrementalSyncChanges() will be
-  // called with empty `data`.
-  EXPECT_CALL(*processor(), Put(HasKeystoreNigori()));
-  EXPECT_TRUE(bridge()->SetKeystoreKeys({kRawKeystoreKey1, kRawKeystoreKey2}));
-
-  // Populate new remote specifics to bridge, which is actually still
-  // `not_rotated_specifics`.
-  EntityData new_entity_data;
-  *new_entity_data.specifics.mutable_nigori() = not_rotated_specifics;
-  EXPECT_CALL(*processor(), Put(HasKeystoreNigori()));
-  EXPECT_THAT(bridge()->ApplyIncrementalSyncChanges(std::move(new_entity_data)),
-              Eq(std::nullopt));
-
-  // Mimic commit completion.
-  EXPECT_CALL(*observer(), OnCryptographerStateChanged(
-                               NotNull(), /*has_pending_keys=*/false));
-  EXPECT_THAT(bridge()->ApplyIncrementalSyncChanges(std::nullopt),
-              Eq(std::nullopt));
-  EXPECT_THAT(bridge()->GetDataForDebugging(), HasKeystoreNigori());
-
-  EXPECT_THAT(*cryptographer(), CanDecryptWith(kKeystoreKeyParams1));
-  EXPECT_THAT(*cryptographer(), CanDecryptWith(kKeystoreKeyParams2));
-  EXPECT_THAT(*cryptographer(), HasDefaultKeyDerivedFrom(kKeystoreKeyParams2));
-}
-
 // This test emulates late arrival of keystore keys, so neither
 // `keystore_decryptor_token` or `encryption_keybag` could be decrypted at the
 // moment NigoriSpecifics arrived. They should be decrypted right after
@@ -728,12 +733,7 @@ TEST_F(NigoriSyncBridgeImplTest, ShouldDecryptPendingKeysInKeystoreMode) {
 
   EXPECT_CALL(*observer(), OnCryptographerStateChanged(
                                NotNull(), /*has_pending_keys=*/true));
-  EXPECT_CALL(
-      *observer(),
-      OnPassphraseRequired(
-          /*key_derivation_params=*/KeyDerivationParams::CreateForPbkdf2(),
-          /*pending_keys=*/
-          EncryptedDataEq(entity_data.specifics.nigori().encryption_keybag())));
+  EXPECT_CALL(*observer(), OnKeystoreKeysRequired());
   EXPECT_THAT(bridge()->MergeFullSyncData(std::move(entity_data)),
               Eq(std::nullopt));
   EXPECT_FALSE(cryptographer()->CanEncrypt());
@@ -741,17 +741,17 @@ TEST_F(NigoriSyncBridgeImplTest, ShouldDecryptPendingKeysInKeystoreMode) {
   testing::InSequence seq;
   EXPECT_CALL(*observer(), OnCryptographerStateChanged(
                                NotNull(), /*has_pending_keys=*/false));
-  EXPECT_CALL(*observer(), OnPassphraseAccepted());
+  EXPECT_CALL(*observer(), OnKeystoreKeysAccepted());
   EXPECT_TRUE(bridge()->SetKeystoreKeys({kRawKeystoreKey}));
   EXPECT_THAT(*cryptographer(), CanDecryptWith(kKeystoreKeyParams));
-  EXPECT_THAT(*cryptographer(), HasDefaultKeyDerivedFrom(kKeystoreKeyParams));
+  EXPECT_THAT(*cryptographer(), HasPrimaryKeyDerivedFrom(kKeystoreKeyParams));
 }
 
 // This test emulates late arrival of keystore keys in backward-compatible
 // keystore mode, so neither `keystore_decryptor_token` or `encryption_keybag`
-// could be decrypted at the moment NigoriSpecifics arrived. Since default key
+// could be decrypted at the moment NigoriSpecifics arrived. Since primary key
 // is derived from legacy implicit passphrase, pending keys should be decrypted
-// once passphrase passed to SetExplicitPassphraseDecryptionKey().
+// once passphrase passed to SetDecryptionPassphrase().
 // SetKeystoreKeys() intentionally not called in this test, to not allow
 // decryption with `keystore_decryptor_token`.
 TEST_F(NigoriSyncBridgeImplTest,
@@ -766,19 +766,23 @@ TEST_F(NigoriSyncBridgeImplTest,
       /*keystore_decryptor_params=*/kPassphraseKeyParams,
       /*keystore_key_params=*/kKeystoreKeyParams);
 
+  EXPECT_CALL(*observer(), OnCryptographerStateChanged(
+                               NotNull(), /*has_pending_keys=*/true));
+  EXPECT_CALL(*observer(), OnPassphraseRequired(IsValidVerifierForPassphrase(
+                               kPassphraseKeyParams.password)));
   ASSERT_THAT(bridge()->MergeFullSyncData(std::move(entity_data)),
               Eq(std::nullopt));
 
   testing::InSequence seq;
   EXPECT_CALL(*observer(), OnCryptographerStateChanged(
                                NotNull(), /*has_pending_keys=*/false));
-  EXPECT_CALL(*observer(), OnPassphraseAccepted());
-  bridge()->SetExplicitPassphraseDecryptionKey(
-      MakeNigoriKey(kPassphraseKeyParams));
+  EXPECT_CALL(*observer(), OnPassphraseAccepted(HasBootstrapTokenKeyDerivedFrom(
+                               kPassphraseKeyParams)));
+  bridge()->SetDecryptionPassphrase(kPassphraseKeyParams.password);
 
   EXPECT_THAT(*cryptographer(), CanDecryptWith(kKeystoreKeyParams));
   EXPECT_THAT(*cryptographer(), CanDecryptWith(kPassphraseKeyParams));
-  EXPECT_THAT(*cryptographer(), HasDefaultKeyDerivedFrom(kPassphraseKeyParams));
+  EXPECT_THAT(*cryptographer(), HasPrimaryKeyDerivedFrom(kPassphraseKeyParams));
 
   // Regression part of the test, SetKeystoreKeys() call in this scenario used
   // to cause the crash (see crbug.com/1042203).
@@ -806,10 +810,43 @@ TEST_F(NigoriSyncBridgeImplTest,
 
   EXPECT_CALL(*observer(), OnCryptographerStateChanged(
                                NotNull(), /*has_pending_keys=*/false));
-  EXPECT_CALL(*observer(), OnPassphraseAccepted());
+  EXPECT_CALL(*observer(), OnKeystoreKeysAccepted());
   bridge()->SetKeystoreKeys({kRawKeystoreKey});
 
   EXPECT_THAT(*cryptographer(), CanDecryptWith(kKeystoreKeyParams));
+  EXPECT_FALSE(bridge()->NeedKeystoreKey());
+}
+
+// Tests that bridge is able to decrypt keystore nigori when
+// `keystore_decryptor_token` is not populated.
+TEST_F(NigoriSyncBridgeImplTest,
+       ShouldDecryptKeystoreNigoriWithoutKeystoreDecryptorToken) {
+  const KeyParamsForTesting kKeystoreKeyParams =
+      KeystoreKeyParamsForTesting(kRawKeystoreKey);
+
+  EntityData entity_data;
+  *entity_data.specifics.mutable_nigori() = BuildKeystoreNigoriSpecifics(
+      /*keybag_keys_params=*/{kKeystoreKeyParams},
+      /*keystore_decryptor_params=*/kKeystoreKeyParams,
+      /*keystore_key_params=*/kKeystoreKeyParams);
+  entity_data.specifics.mutable_nigori()->clear_keystore_decryptor_token();
+
+  EXPECT_CALL(*observer(), OnPassphraseRequired).Times(0);
+  EXPECT_CALL(*observer(), OnCryptographerStateChanged(
+                               NotNull(), /*has_pending_keys=*/true));
+  EXPECT_CALL(*observer(), OnKeystoreKeysRequired());
+  ASSERT_THAT(bridge()->MergeFullSyncData(std::move(entity_data)),
+              Eq(std::nullopt));
+  EXPECT_TRUE(bridge()->NeedKeystoreKey());
+  EXPECT_THAT(bridge()->GetDataForDebugging(), NotNull());
+
+  EXPECT_CALL(*observer(), OnCryptographerStateChanged(
+                               NotNull(), /*has_pending_keys=*/false));
+  EXPECT_CALL(*observer(), OnKeystoreKeysAccepted());
+  EXPECT_TRUE(bridge()->SetKeystoreKeys({kRawKeystoreKey}));
+
+  EXPECT_THAT(*cryptographer(), CanDecryptWith(kKeystoreKeyParams));
+  EXPECT_THAT(*cryptographer(), HasPrimaryKeyDerivedFrom(kKeystoreKeyParams));
   EXPECT_FALSE(bridge()->NeedKeystoreKey());
 }
 
@@ -828,19 +865,11 @@ TEST_F(NigoriSyncBridgeImplTest,
       /*keystore_decryptor_params=*/kKeystoreKeyParams,
       /*keystore_key_params=*/kKeystoreKeyParams);
 
-  sync_pb::EncryptedData expected_pending_keys =
-      entity_data.specifics.nigori().encryption_keybag();
   ASSERT_THAT(bridge()->MergeFullSyncData(std::move(entity_data)),
               Eq(std::nullopt));
 
-  EXPECT_CALL(
-      *observer(),
-      OnPassphraseRequired(
-          /*key_derivation_params=*/KeyDerivationParams::CreateForPbkdf2(),
-          /*pending_keys=*/
-          EncryptedDataEq(expected_pending_keys)));
-  bridge()->SetExplicitPassphraseDecryptionKey(
-      MakeNigoriKey(Pbkdf2PassphraseKeyParamsForTesting("wrong_passphrase")));
+  EXPECT_CALL(*observer(), OnKeystoreKeysRequired());
+  bridge()->SetDecryptionPassphrase("wrong_passphrase");
 
   EXPECT_THAT(bridge()->GetCryptographerImplForTesting().KeyBagSizeForTesting(),
               Eq(size_t(0)));
@@ -861,13 +890,12 @@ TEST_F(NigoriSyncBridgeImplTest,
 
   ASSERT_THAT(bridge()->MergeFullSyncData(std::move(entity_data)),
               Eq(std::nullopt));
-  bridge()->SetEncryptionPassphrase("passphrase",
-                                    MakeCustomPassphraseKeyDerivationParams());
+  bridge()->SetEncryptionPassphrase("passphrase");
   bridge()->SetKeystoreKeys({kRawKeystoreKey});
 
   EXPECT_THAT(bridge()->GetDataForDebugging(), HasKeystoreNigori());
   EXPECT_THAT(*cryptographer(), CanDecryptWith(kKeystoreKeyParams));
-  EXPECT_THAT(*cryptographer(), HasDefaultKeyDerivedFrom(kKeystoreKeyParams));
+  EXPECT_THAT(*cryptographer(), HasPrimaryKeyDerivedFrom(kKeystoreKeyParams));
 }
 
 // Tests that we can perform initial sync with custom passphrase Nigori.
@@ -975,8 +1003,7 @@ TEST_F(NigoriSyncBridgeImplTest,
   *entity_data.specifics.mutable_nigori() = specifics;
   ASSERT_THAT(bridge()->MergeFullSyncData(std::move(entity_data)),
               Eq(std::nullopt));
-  bridge()->SetExplicitPassphraseDecryptionKey(
-      MakeNigoriKey(kPassphraseKeyParams));
+  bridge()->SetDecryptionPassphrase(kPassphraseKeyParams.password);
 
   // Emulate `encryption_keybag` corruption: it will contain only key derived
   // from `kOldKeyParams`, but will be encrypted with key derived from
@@ -986,8 +1013,8 @@ TEST_F(NigoriSyncBridgeImplTest,
           kPassphraseKeyParams.password,
           kPassphraseKeyParams.derivation_params);
   NigoriKeyBag old_key_key_bag = NigoriKeyBag::CreateEmpty();
-  old_key_key_bag.AddKey(Nigori::CreateByDerivation(
-      kOldKeyParams.derivation_params, kOldKeyParams.password));
+  old_key_key_bag.AddKey(kOldKeyParams.derivation_params,
+                         kOldKeyParams.password);
   ASSERT_TRUE(passphrase_cryptographer->Encrypt(
       old_key_key_bag.ToProto(), specifics.mutable_encryption_keybag()));
   EntityData corrupted_entity_data;
@@ -1067,7 +1094,7 @@ TEST_F(NigoriSyncBridgeImplTest,
   ASSERT_THAT(bridge()->MergeFullSyncData(std::move(entity_data)),
               Eq(std::nullopt));
   ASSERT_TRUE(cryptographer()->CanEncrypt());
-  // Encryption should succeed since a default key exists.
+  // Encryption should succeed since a primary key exists.
   CrossUserSharingPublicPrivateKeyPair peer_key_pair =
       CrossUserSharingPublicPrivateKeyPair::GenerateNewKeyPair();
   ASSERT_TRUE(
@@ -1090,7 +1117,7 @@ TEST_F(NigoriSyncBridgeImplTest,
 // able to decrypt the data encrypted with old key (i.e. keystore keys or old
 // GAIA passphrase) we add one extra key to the encryption keybag.
 TEST_P(NigoriSyncBridgeImplTestWithOptionalScryptDerivation,
-       ShouldDecryptWithCustomPassphraseAndUpdateDefaultKey) {
+       ShouldDecryptWithCustomPassphraseAndUpdatePrimaryKey) {
   const KeyParamsForTesting kOldKeyParams =
       Pbkdf2PassphraseKeyParamsForTesting("old_key");
   const KeyParamsForTesting& passphrase_key_params =
@@ -1102,26 +1129,22 @@ TEST_P(NigoriSyncBridgeImplTestWithOptionalScryptDerivation,
 
   ASSERT_TRUE(bridge()->SetKeystoreKeys({kRawKeystoreKey}));
 
-  EXPECT_CALL(
-      *observer(),
-      OnPassphraseRequired(
-          /*key_derivation_params=*/passphrase_key_params.derivation_params,
-          /*pending_keys=*/
-          EncryptedDataEq(entity_data.specifics.nigori().encryption_keybag())));
+  EXPECT_CALL(*observer(), OnPassphraseRequired(IsValidVerifierForPassphrase(
+                               passphrase_key_params.password)));
   ASSERT_THAT(bridge()->MergeFullSyncData(std::move(entity_data)),
               Eq(std::nullopt));
 
   testing::InSequence seq;
   EXPECT_CALL(*observer(), OnCryptographerStateChanged(
                                NotNull(), /*has_pending_keys=*/false));
-  EXPECT_CALL(*observer(), OnPassphraseAccepted());
-  bridge()->SetExplicitPassphraseDecryptionKey(
-      MakeNigoriKey(passphrase_key_params));
+  EXPECT_CALL(*observer(), OnPassphraseAccepted(HasBootstrapTokenKeyDerivedFrom(
+                               passphrase_key_params)));
+  bridge()->SetDecryptionPassphrase(passphrase_key_params.password);
 
   EXPECT_THAT(*cryptographer(), CanDecryptWith(kOldKeyParams));
   EXPECT_THAT(*cryptographer(), CanDecryptWith(passphrase_key_params));
   EXPECT_THAT(*cryptographer(),
-              HasDefaultKeyDerivedFrom(passphrase_key_params));
+              HasPrimaryKeyDerivedFrom(passphrase_key_params));
 }
 
 TEST_P(NigoriSyncBridgeImplTestWithOptionalScryptDerivation,
@@ -1138,12 +1161,12 @@ TEST_P(NigoriSyncBridgeImplTestWithOptionalScryptDerivation,
               Eq(PassphraseType::kCustomPassphrase));
   EXPECT_FALSE(cryptographer()->CanEncrypt());
 
-  EXPECT_CALL(*observer(), OnPassphraseAccepted());
-  bridge()->SetExplicitPassphraseDecryptionKey(
-      MakeNigoriKey(GetCustomPassphraseKeyParams()));
+  EXPECT_CALL(*observer(), OnPassphraseAccepted(HasBootstrapTokenKeyDerivedFrom(
+                               GetCustomPassphraseKeyParams())));
+  bridge()->SetDecryptionPassphrase(GetCustomPassphraseKeyParams().password);
   EXPECT_TRUE(cryptographer()->CanEncrypt());
   EXPECT_THAT(*cryptographer(),
-              HasDefaultKeyDerivedFrom(GetCustomPassphraseKeyParams()));
+              HasPrimaryKeyDerivedFrom(GetCustomPassphraseKeyParams()));
 }
 
 TEST_P(NigoriSyncBridgeImplTestWithOptionalScryptDerivation,
@@ -1155,13 +1178,12 @@ TEST_P(NigoriSyncBridgeImplTestWithOptionalScryptDerivation,
   ASSERT_THAT(bridge()->MergeFullSyncData(std::move(entity_data)),
               Eq(std::nullopt));
 
-  bridge()->SetExplicitPassphraseDecryptionKey(
-      MakeNigoriKey(GetCustomPassphraseKeyParams()));
+  bridge()->SetDecryptionPassphrase(GetCustomPassphraseKeyParams().password);
 
   MimicRestartWithLocalData(nigori_local_data());
   EXPECT_TRUE(cryptographer()->CanEncrypt());
   EXPECT_THAT(*cryptographer(),
-              HasDefaultKeyDerivedFrom(GetCustomPassphraseKeyParams()));
+              HasPrimaryKeyDerivedFrom(GetCustomPassphraseKeyParams()));
 }
 
 INSTANTIATE_TEST_SUITE_P(Scrypt,
@@ -1193,8 +1215,7 @@ TEST_F(NigoriSyncBridgeImplTest,
   // Calling SetEncryptionPassphrase() triggers a commit cycle but doesn't
   // immediately expose the new state, until the commit completes.
   EXPECT_CALL(*processor(), Put(HasCustomPassphraseNigori()));
-  bridge()->SetEncryptionPassphrase(kCustomPassphrase,
-                                    MakeCustomPassphraseKeyDerivationParams());
+  bridge()->SetEncryptionPassphrase(kCustomPassphrase);
   EXPECT_THAT(bridge()->GetDataForCommit(), HasCustomPassphraseNigori());
 
   // Mimic commit completion.
@@ -1207,7 +1228,8 @@ TEST_F(NigoriSyncBridgeImplTest,
   EXPECT_CALL(*observer(), OnEncryptedTypesChanged(
                                /*encrypted_types=*/EncryptableUserTypes(),
                                /*encrypt_everything=*/true));
-  EXPECT_CALL(*observer(), OnPassphraseAccepted());
+  EXPECT_CALL(*observer(),
+              OnPassphraseAccepted(IsValidCustomPassphraseBootstrapToken()));
   EXPECT_THAT(bridge()->ApplyIncrementalSyncChanges(std::nullopt),
               Eq(std::nullopt));
   EXPECT_THAT(bridge()->GetDataForDebugging(), HasCustomPassphraseNigori());
@@ -1215,9 +1237,10 @@ TEST_F(NigoriSyncBridgeImplTest,
   const KeyParamsForTesting passphrase_key_params = {
       bridge()->GetCustomPassphraseKeyDerivationParamsForTesting(),
       kCustomPassphrase};
+
   EXPECT_THAT(*cryptographer(), CanDecryptWith(passphrase_key_params));
   EXPECT_THAT(*cryptographer(),
-              HasDefaultKeyDerivedFrom(passphrase_key_params));
+              HasPrimaryKeyDerivedFrom(passphrase_key_params));
 }
 
 // Tests that pending local change with setting custom passphrase is applied,
@@ -1241,8 +1264,7 @@ TEST_F(NigoriSyncBridgeImplTest,
 
   // Set up custom passphrase locally, but don't emulate commit completion.
   const std::string kCustomPassphrase = "custom_passphrase";
-  bridge()->SetEncryptionPassphrase(kCustomPassphrase,
-                                    MakeCustomPassphraseKeyDerivationParams());
+  bridge()->SetEncryptionPassphrase(kCustomPassphrase);
 
   // Emulate conflict with rotated keystore Nigori.
   const std::vector<uint8_t> kRawKeystoreKey2 = {5, 6, 7, 8};
@@ -1274,7 +1296,8 @@ TEST_F(NigoriSyncBridgeImplTest,
   EXPECT_CALL(*observer(), OnEncryptedTypesChanged(
                                /*encrypted_types=*/EncryptableUserTypes(),
                                /*encrypt_everything=*/true));
-  EXPECT_CALL(*observer(), OnPassphraseAccepted());
+  EXPECT_CALL(*observer(),
+              OnPassphraseAccepted(IsValidCustomPassphraseBootstrapToken()));
   EXPECT_THAT(bridge()->ApplyIncrementalSyncChanges(std::nullopt),
               Eq(std::nullopt));
   EXPECT_THAT(bridge()->GetDataForDebugging(), HasCustomPassphraseNigori());
@@ -1282,11 +1305,12 @@ TEST_F(NigoriSyncBridgeImplTest,
   const KeyParamsForTesting passphrase_key_params = {
       bridge()->GetCustomPassphraseKeyDerivationParamsForTesting(),
       kCustomPassphrase};
+
   EXPECT_THAT(*cryptographer(), CanDecryptWith(kKeystoreKeyParams1));
   EXPECT_THAT(*cryptographer(), CanDecryptWith(kKeystoreKeyParams2));
   EXPECT_THAT(*cryptographer(), CanDecryptWith(passphrase_key_params));
   EXPECT_THAT(*cryptographer(),
-              HasDefaultKeyDerivedFrom(passphrase_key_params));
+              HasPrimaryKeyDerivedFrom(passphrase_key_params));
 }
 
 // Tests that SetEncryptionPassphrase() call doesn't lead to custom passphrase
@@ -1300,9 +1324,8 @@ TEST_F(NigoriSyncBridgeImplTest, ShouldNotAllowCustomPassphraseChange) {
   ASSERT_THAT(bridge()->MergeFullSyncData(std::move(entity_data)),
               Eq(std::nullopt));
 
-  EXPECT_CALL(*observer(), OnPassphraseAccepted()).Times(0);
-  bridge()->SetEncryptionPassphrase("new_passphrase",
-                                    MakeCustomPassphraseKeyDerivationParams());
+  EXPECT_CALL(*observer(), OnPassphraseAccepted(_)).Times(0);
+  bridge()->SetEncryptionPassphrase("new_passphrase");
 }
 
 TEST_F(NigoriSyncBridgeImplTest, ShouldRestoreMetadata) {
@@ -1339,7 +1362,7 @@ TEST_F(NigoriSyncBridgeImplTest, ShouldRestoreKeystoreNigori) {
   EXPECT_THAT(*bridge()->GetCryptographer(),
               CanDecryptWith(kKeystoreKeyParams));
   EXPECT_THAT(*bridge()->GetCryptographer(),
-              HasDefaultKeyDerivedFrom(kKeystoreKeyParams));
+              HasPrimaryKeyDerivedFrom(kKeystoreKeyParams));
 }
 
 // Commit with keystore Nigori initialization might be not completed before
@@ -1378,7 +1401,7 @@ TEST_F(NigoriSyncBridgeImplTest,
   EXPECT_THAT(*bridge()->GetCryptographer(),
               CanDecryptWith(kKeystoreKeyParams));
   EXPECT_THAT(*bridge()->GetCryptographer(),
-              HasDefaultKeyDerivedFrom(kKeystoreKeyParams));
+              HasPrimaryKeyDerivedFrom(kKeystoreKeyParams));
 }
 
 // Tests the initial sync with a trusted vault Nigori. Observers should be
@@ -1510,6 +1533,49 @@ TEST_F(NigoriSyncBridgeImplTest,
   EXPECT_FALSE(bridge()->HasPendingKeysForTesting());
 }
 
+TEST_F(NigoriSyncBridgeImplTest,
+       ShouldFailOnInvalidRemoteKeyRotationForTrustedVault) {
+  const std::vector<uint8_t> kRotatedTrustedVaultKey = {7, 8, 9, 10};
+
+  EntityData entity_data;
+  *entity_data.specifics.mutable_nigori() =
+      BuildTrustedVaultNigoriSpecifics({kTrustedVaultKey});
+
+  ASSERT_TRUE(bridge()->SetKeystoreKeys({kRawKeystoreKey}));
+  ASSERT_THAT(bridge()->MergeFullSyncData(std::move(entity_data)),
+              Eq(std::nullopt));
+  bridge()->NotifyInitialStateToObservers();
+  ASSERT_TRUE(bridge()->HasPendingKeysForTesting());
+  bridge()->AddTrustedVaultDecryptionKeys({kTrustedVaultKey});
+  ASSERT_FALSE(bridge()->HasPendingKeysForTesting());
+
+  // Mimic an intermediate remote Trusted Vault update that can be decrypted
+  // inline using the existing cryptographer keys (regression test for
+  // crbug.com/556213137).
+  EntityData inline_decryptable_entity_data;
+  *inline_decryptable_entity_data.specifics.mutable_nigori() =
+      BuildTrustedVaultNigoriSpecifics({kTrustedVaultKey});
+  ASSERT_THAT(bridge()->ApplyIncrementalSyncChanges(
+                  std::move(inline_decryptable_entity_data)),
+              Eq(std::nullopt));
+  ASSERT_FALSE(bridge()->HasPendingKeysForTesting());
+
+  // Mimic an invalid remote key rotation whose keybag omits `kTrustedVaultKey`.
+  EntityData invalid_rotated_entity_data;
+  *invalid_rotated_entity_data.specifics.mutable_nigori() =
+      BuildTrustedVaultNigoriSpecifics({kRotatedTrustedVaultKey});
+  EXPECT_CALL(*observer(), OnTrustedVaultKeyRequired());
+  ASSERT_THAT(bridge()->ApplyIncrementalSyncChanges(
+                  std::move(invalid_rotated_entity_data)),
+              Eq(std::nullopt));
+  ASSERT_TRUE(bridge()->HasPendingKeysForTesting());
+
+  // Once the new decryption key is provided, the bridge should report a model
+  // error because `kTrustedVaultKey` is missing from the rotated keybag.
+  EXPECT_CALL(*processor(), ReportError);
+  bridge()->AddTrustedVaultDecryptionKeys({kRotatedTrustedVaultKey});
+}
+
 // Tests transitioning locally from trusted vault passphrase to custom
 // passphrase.
 TEST_F(NigoriSyncBridgeImplTest,
@@ -1535,8 +1601,7 @@ TEST_F(NigoriSyncBridgeImplTest,
   // Calling SetEncryptionPassphrase() triggers a commit cycle but doesn't
   // immediately expose the new state, until the commit completes.
   EXPECT_CALL(*processor(), Put(HasCustomPassphraseNigori()));
-  bridge()->SetEncryptionPassphrase(kCustomPassphrase,
-                                    MakeCustomPassphraseKeyDerivationParams());
+  bridge()->SetEncryptionPassphrase(kCustomPassphrase);
   EXPECT_THAT(bridge()->GetDataForCommit(), HasCustomPassphraseNigori());
 
   // Mimic commit completion.
@@ -1549,16 +1614,21 @@ TEST_F(NigoriSyncBridgeImplTest,
   EXPECT_CALL(*observer(), OnEncryptedTypesChanged(
                                /*encrypted_types=*/EncryptableUserTypes(),
                                /*encrypt_everything=*/true));
-  EXPECT_CALL(*observer(), OnPassphraseAccepted());
+  EXPECT_CALL(*observer(),
+              OnPassphraseAccepted(IsValidCustomPassphraseBootstrapToken()));
   EXPECT_THAT(bridge()->ApplyIncrementalSyncChanges(std::nullopt),
               Eq(std::nullopt));
   EXPECT_THAT(bridge()->GetDataForDebugging(), HasCustomPassphraseNigori());
+
+  const KeyParamsForTesting passphrase_key_params = {
+      bridge()->GetCustomPassphraseKeyDerivationParamsForTesting(),
+      kCustomPassphrase};
 }
 
 // Tests processing of remote incremental update that transits from trusted
-// vault to keystore passphrase.
+// vault to keystore passphrase. The bridge should report model error.
 TEST_F(NigoriSyncBridgeImplTest,
-       ShouldProcessRemoteTransitionFromTrustedVaultToKeystore) {
+       ShouldFailOnRemoteTransitionFromTrustedVaultToKeystore) {
   EntityData entity_data;
   *entity_data.specifics.mutable_nigori() =
       BuildTrustedVaultNigoriSpecifics({kTrustedVaultKey});
@@ -1585,23 +1655,58 @@ TEST_F(NigoriSyncBridgeImplTest,
       /*keystore_decryptor_params=*/kKeystoreKeyParams,
       /*keystore_key_params=*/kKeystoreKeyParams);
 
-  EXPECT_CALL(*observer(), OnEncryptedTypesChanged).Times(0);
+  EXPECT_THAT(bridge()->ApplyIncrementalSyncChanges(std::move(new_entity_data)),
+              Ne(std::nullopt));
+}
+
+TEST_F(NigoriSyncBridgeImplTest,
+       ShouldNotifyKeystoreKeysAcceptedUponRemoteFullKeystoreMigration) {
+  const std::string kPassphrase = "passphrase";
+  const KeyParamsForTesting kPassphraseKeyParams =
+      Pbkdf2PassphraseKeyParamsForTesting(kPassphrase);
+  const KeyParamsForTesting kKeystoreKeyParams =
+      KeystoreKeyParamsForTesting(kRawKeystoreKey);
+  const KeyParamsForTesting kWrongKeyParams =
+      KeystoreKeyParamsForTesting(std::vector<uint8_t>(32, 0x11));
+
+  // Start in half-migrated state: KEYSTORE_PASSPHRASE but pending keys.
+  // The keybag is encrypted with the implicit passphrase, and the token is
+  // encrypted with an unknown (e.g. rotated) keystore key.
+  EntityData entity_data;
+  *entity_data.specifics.mutable_nigori() = BuildKeystoreNigoriSpecifics(
+      /*keybag_keys_params=*/{kKeystoreKeyParams, kPassphraseKeyParams},
+      /*keystore_decryptor_params=*/kPassphraseKeyParams,
+      /*keystore_key_params=*/kWrongKeyParams);
+
+  // Initial sync. The bridge has the current keystore keys, but specifics use
+  // a different keystore key for the token.
+  ASSERT_TRUE(bridge()->SetKeystoreKeys({kRawKeystoreKey}));
+  EXPECT_CALL(*observer(), OnPassphraseRequired(IsValidVerifierForPassphrase(
+                               kPassphraseKeyParams.password)));
+  ASSERT_THAT(bridge()->MergeFullSyncData(std::move(entity_data)),
+              Eq(std::nullopt));
+
+  // The bridge has pending keys because the token is not decryptable.
+  ASSERT_TRUE(bridge()->HasPendingKeysForTesting());
+  ASSERT_THAT(bridge()->GetPassphraseType(),
+              Eq(PassphraseType::kKeystorePassphrase));
+
+  // Remote update with full keystore migration: the keystore_decryptor_token is
+  // now encrypted with a known keystore key, and the keybag is decryptable
+  // using the new token.
+  EntityData new_entity_data;
+  *new_entity_data.specifics.mutable_nigori() = BuildKeystoreNigoriSpecifics(
+      /*keybag_keys_params=*/{kKeystoreKeyParams},
+      /*keystore_decryptor_params=*/kKeystoreKeyParams,
+      /*keystore_key_params=*/kKeystoreKeyParams);
+
+  EXPECT_CALL(*observer(), OnKeystoreKeysAccepted());
   EXPECT_CALL(*observer(), OnCryptographerStateChanged(
                                NotNull(), /*has_pending_keys=*/false));
-  EXPECT_CALL(
-      *observer(),
-      OnPassphraseTypeChanged(PassphraseType::kKeystorePassphrase, NullTime()));
 
   EXPECT_THAT(bridge()->ApplyIncrementalSyncChanges(std::move(new_entity_data)),
               Eq(std::nullopt));
-  EXPECT_THAT(bridge()->GetPassphraseType(),
-              Eq(PassphraseType::kKeystorePassphrase));
-  EXPECT_THAT(bridge()->GetEncryptedTypes(), Eq(AlwaysEncryptedUserTypes()));
   EXPECT_FALSE(bridge()->HasPendingKeysForTesting());
-
-  EXPECT_THAT(*cryptographer(), CanDecryptWith(kTrustedVaultKeyParams));
-  EXPECT_THAT(*cryptographer(), CanDecryptWith(kKeystoreKeyParams));
-  EXPECT_THAT(*cryptographer(), HasDefaultKeyDerivedFrom(kKeystoreKeyParams));
 }
 
 // Tests processing of remote incremental update that transits from trusted
@@ -1648,48 +1753,14 @@ TEST_F(NigoriSyncBridgeImplTest,
 
   EXPECT_CALL(*observer(), OnCryptographerStateChanged(
                                NotNull(), /*has_pending_keys=*/false));
-  EXPECT_CALL(*observer(), OnPassphraseAccepted());
-  bridge()->SetExplicitPassphraseDecryptionKey(
-      MakeNigoriKey(kCustomPassphraseKeyParams));
+  EXPECT_CALL(*observer(), OnPassphraseAccepted(HasBootstrapTokenKeyDerivedFrom(
+                               kCustomPassphraseKeyParams)));
+  bridge()->SetDecryptionPassphrase(kCustomPassphraseKeyParams.password);
 
   EXPECT_THAT(*cryptographer(), CanDecryptWith(kTrustedVaultKeyParams));
   EXPECT_THAT(*cryptographer(), CanDecryptWith(kCustomPassphraseKeyParams));
   EXPECT_THAT(*cryptographer(),
-              HasDefaultKeyDerivedFrom(kCustomPassphraseKeyParams));
-}
-
-// Tests processing of remote incremental update that transits from trusted
-// vault to keystore passphrase, which doesn't contain trusted vault key. The
-// bridge should report model error.
-TEST_F(NigoriSyncBridgeImplTest,
-       ShouldFailOnInvalidRemoteTransitionFromTrustedVaultToKeystore) {
-  EntityData entity_data;
-  *entity_data.specifics.mutable_nigori() =
-      BuildTrustedVaultNigoriSpecifics({kTrustedVaultKey});
-
-  ASSERT_TRUE(bridge()->SetKeystoreKeys({kRawKeystoreKey}));
-  ASSERT_THAT(bridge()->MergeFullSyncData(std::move(entity_data)),
-              Eq(std::nullopt));
-  bridge()->NotifyInitialStateToObservers();
-  ASSERT_TRUE(bridge()->HasPendingKeysForTesting());
-  bridge()->AddTrustedVaultDecryptionKeys({kTrustedVaultKey});
-  ASSERT_FALSE(bridge()->HasPendingKeysForTesting());
-  ASSERT_THAT(bridge()->GetPassphraseType(),
-              Eq(PassphraseType::kTrustedVaultPassphrase));
-  ASSERT_THAT(bridge()->GetDataForDebugging(),
-              Not(HasCustomPassphraseNigori()));
-
-  const KeyParamsForTesting kKeystoreKeyParams =
-      KeystoreKeyParamsForTesting(kRawKeystoreKey);
-  // Don't populate kTrustedVaultKey into `new_entity_data`.
-  EntityData new_entity_data;
-  *new_entity_data.specifics.mutable_nigori() = BuildKeystoreNigoriSpecifics(
-      /*keybag_keys_params=*/{kKeystoreKeyParams},
-      /*keystore_decryptor_params=*/kKeystoreKeyParams,
-      /*keystore_key_params=*/kKeystoreKeyParams);
-
-  EXPECT_THAT(bridge()->ApplyIncrementalSyncChanges(std::move(new_entity_data)),
-              Ne(std::nullopt));
+              HasPrimaryKeyDerivedFrom(kCustomPassphraseKeyParams));
 }
 
 // Tests processing of remote incremental update that transits from trusted
@@ -1712,6 +1783,17 @@ TEST_F(NigoriSyncBridgeImplTest,
               Eq(PassphraseType::kTrustedVaultPassphrase));
   ASSERT_THAT(bridge()->GetDataForDebugging(),
               Not(HasCustomPassphraseNigori()));
+
+  // Mimic an intermediate remote Trusted Vault update that is decrypted inline
+  // before the transition to custom passphrase (regression test for
+  // crbug.com/556213137).
+  EntityData inline_decryptable_entity_data;
+  *inline_decryptable_entity_data.specifics.mutable_nigori() =
+      BuildTrustedVaultNigoriSpecifics({kTrustedVaultKey});
+  ASSERT_THAT(bridge()->ApplyIncrementalSyncChanges(
+                  std::move(inline_decryptable_entity_data)),
+              Eq(std::nullopt));
+  ASSERT_FALSE(bridge()->HasPendingKeysForTesting());
 
   const KeyParamsForTesting kCustomPassphraseKeyParams =
       Pbkdf2PassphraseKeyParamsForTesting("custom_passphrase");
@@ -1736,8 +1818,7 @@ TEST_F(NigoriSyncBridgeImplTest,
 
   // Once decryption passphrase is provided, bridge should ReportError().
   EXPECT_CALL(*processor(), ReportError);
-  bridge()->SetExplicitPassphraseDecryptionKey(
-      MakeNigoriKey(kCustomPassphraseKeyParams));
+  bridge()->SetDecryptionPassphrase(kCustomPassphraseKeyParams.password);
 }
 
 // Tests processing of remote incremental update that transits from trusted
@@ -1778,8 +1859,7 @@ TEST_F(NigoriSyncBridgeImplTest,
 
   // Once decryption passphrase is provided, bridge should ReportError().
   EXPECT_CALL(*processor(), ReportError);
-  bridge()->SetExplicitPassphraseDecryptionKey(
-      MakeNigoriKey(kCustomPassphraseKeyParams));
+  bridge()->SetDecryptionPassphrase(kCustomPassphraseKeyParams.password);
 }
 
 TEST_F(NigoriSyncBridgeImplTest,
@@ -1812,64 +1892,6 @@ TEST_F(NigoriSyncBridgeImplTest,
       cryptographer,
       Not(CanDecryptWith(TrustedVaultKeyParamsForTesting(kTrustedVaultKey2))));
   EXPECT_THAT(cryptographer.KeyBagSizeForTesting(), Eq(size_t(1)));
-}
-
-// Tests that upon startup bridge migrates the Nigori from backward compatible
-// keystore mode to full keystore mode.
-TEST_F(NigoriSyncBridgeImplTest, ShouldCompleteKeystoreMigration) {
-  // Perform initial sync with backward compatible keystore Nigori.
-  const KeyParamsForTesting kKeystoreKeyParams =
-      KeystoreKeyParamsForTesting(kRawKeystoreKey);
-  const KeyParamsForTesting kPassphraseKeyParams =
-      Pbkdf2PassphraseKeyParamsForTesting("passphrase");
-
-  ASSERT_TRUE(PerformInitialSyncWithNigori(BuildKeystoreNigoriSpecifics(
-      /*keybag_keys_params=*/{kKeystoreKeyParams, kPassphraseKeyParams},
-      /*keystore_decryptor_params=*/kPassphraseKeyParams,
-      /*keystore_key_params=*/kKeystoreKeyParams,
-      CreateNewCrossUserSharingKeys())));
-
-  // Upon startup bridge should issue a commit with full keystore Nigori.
-  EXPECT_CALL(*processor(), Put(HasKeystoreNigori()));
-
-  // Mimic the browser restart.
-  MimicRestartWithLocalData(nigori_local_data());
-
-  // Mimic commit completion.
-  EXPECT_THAT(bridge()->ApplyIncrementalSyncChanges(std::nullopt),
-              Eq(std::nullopt));
-  EXPECT_THAT(bridge()->GetDataForDebugging(), HasKeystoreNigori());
-
-  // Ensure the cryptographer corresponds to full keystore Nigori.
-  EXPECT_THAT(*bridge()->GetCryptographer(),
-              CanDecryptWith(kKeystoreKeyParams));
-  EXPECT_THAT(*bridge()->GetCryptographer(),
-              CanDecryptWith(kPassphraseKeyParams));
-  EXPECT_THAT(*bridge()->GetCryptographer(),
-              HasDefaultKeyDerivedFrom(kKeystoreKeyParams));
-}
-
-// Tests that upon startup bridge adds keystore keys into cryptographer, so it
-// can later decrypt the data using them.
-TEST_F(NigoriSyncBridgeImplTest, ShouldDecryptWithKeystoreKeysAfterRestart) {
-  // Perform initial sync with custom passphrase Nigori without keystore keys.
-  const KeyParamsForTesting kPassphraseKeyParams =
-      Pbkdf2PassphraseKeyParamsForTesting("passphrase");
-  ASSERT_TRUE(PerformInitialSyncWithNigori(
-      BuildCustomPassphraseNigoriSpecifics(kPassphraseKeyParams)));
-
-  bridge()->SetExplicitPassphraseDecryptionKey(
-      MakeNigoriKey(kPassphraseKeyParams));
-
-  // Mimic the browser restart.
-  MimicRestartWithLocalData(nigori_local_data());
-
-  ASSERT_THAT(*bridge()->GetCryptographer(),
-              CanDecryptWith(kPassphraseKeyParams));
-  ASSERT_THAT(*bridge()->GetCryptographer(),
-              HasDefaultKeyDerivedFrom(kPassphraseKeyParams));
-  EXPECT_THAT(*bridge()->GetCryptographer(),
-              CanDecryptWith(KeystoreKeyParamsForTesting(kRawKeystoreKey)));
 }
 
 TEST_F(NigoriSyncBridgeImplTest, ShouldRestoreTrustedVaultNigori) {
@@ -2183,6 +2205,40 @@ TEST_F(NigoriSyncBridgeImplTest,
   EXPECT_TRUE(PerformInitialSyncWithSimpleKeystoreNigori());
 }
 
+TEST_F(
+    NigoriSyncBridgeImplTest,
+    ShouldIgnoreLocalDataWithPendingKeystoreDecryptorTokenWithoutPendingKeys) {
+  ASSERT_TRUE(PerformInitialSyncWithSimpleKeystoreNigori());
+  sync_pb::NigoriLocalData local_data = nigori_local_data();
+  ASSERT_FALSE(local_data.nigori_model().has_pending_keys());
+  local_data.mutable_nigori_model()
+      ->mutable_pending_keystore_decryptor_token()
+      ->set_blob("token");
+
+  // Ensure that bridge ignores local state.
+  EXPECT_CALL(*processor(),
+              ModelReadyToSync(NotNull(), IsEmptyMetadataBatch()));
+  MimicRestartWithLocalData(local_data);
+  EXPECT_TRUE(PerformInitialSyncWithSimpleKeystoreNigori());
+}
+
+TEST_F(NigoriSyncBridgeImplTest,
+       ShouldIgnoreLocalDataWithEncryptionKeysWithoutPrimaryKeyName) {
+  ASSERT_TRUE(PerformInitialSyncWithSimpleKeystoreNigori());
+  sync_pb::NigoriLocalData local_data = nigori_local_data();
+  // Mimic legacy/corrupted state where `key_bag` is non-empty and
+  // `primary_key_name` is empty.
+  local_data.mutable_nigori_model()
+      ->mutable_cryptographer_data()
+      ->clear_primary_key_name();
+
+  // Ensure that bridge ignores local state.
+  EXPECT_CALL(*processor(),
+              ModelReadyToSync(NotNull(), IsEmptyMetadataBatch()));
+  MimicRestartWithLocalData(local_data);
+  EXPECT_TRUE(PerformInitialSyncWithSimpleKeystoreNigori());
+}
+
 // Regression test for crbug.com/422542565: bridge should reset local data
 // if processor reports that it doesn't track metadata upon ModelReadyToSync(),
 // meaning that metadata is corrupted.
@@ -2210,6 +2266,182 @@ TEST_F(NigoriSyncBridgeImplTest,
   EXPECT_THAT(bridge()->GetPassphraseType(),
               Eq(PassphraseType::kImplicitPassphrase));
   EXPECT_TRUE(PerformInitialSyncWithSimpleKeystoreNigori());
+}
+
+// Regression test for crbug.com/349558370. Verifies that GetDataForDebugging()
+// does not crash if a pending local commit fails to apply.
+TEST_F(NigoriSyncBridgeImplTest,
+       GetDataForDebuggingShouldNotCrashOnFailingPendingCommit) {
+  ASSERT_TRUE(PerformInitialSyncWithSimpleKeystoreNigori());
+
+  const std::string kLocalPassphrase = "local_passphrase";
+  const std::string kRemotePassphrase = "remote_passphrase";
+
+  // 1. Queue a local commit to set custom passphrase.
+  bridge()->SetEncryptionPassphrase(kLocalPassphrase);
+
+  // Verify it's reflected in "commit" data.
+  ASSERT_THAT(bridge()->GetDataForCommit(), HasCustomPassphraseNigori());
+
+  // 2. Simulate a remote update that also sets a custom passphrase, creating
+  // a conflict with the local change.
+  EntityData entity_data;
+  *entity_data.specifics.mutable_nigori() =
+      BuildCustomPassphraseNigoriSpecifics(
+          Pbkdf2PassphraseKeyParamsForTesting(kRemotePassphrase));
+
+  const sync_pb::NigoriSpecifics remote_specifics =
+      entity_data.specifics.nigori();
+
+  EXPECT_THAT(bridge()->ApplyIncrementalSyncChanges(std::move(entity_data)),
+              Eq(std::nullopt));
+
+  // 3. Call GetDataForDebugging() and verify it doesn't crash and returns the
+  // current bridge state (which should match the remote update).
+  std::unique_ptr<EntityData> debugging_data = bridge()->GetDataForDebugging();
+
+  ASSERT_THAT(debugging_data, NotNull());
+  const sync_pb::NigoriSpecifics& debugging_specifics =
+      debugging_data->specifics.nigori();
+  EXPECT_THAT(debugging_specifics.passphrase_type(),
+              Eq(sync_pb::NigoriSpecifics::CUSTOM_PASSPHRASE));
+  EXPECT_THAT(debugging_specifics.encryption_keybag().key_name(),
+              Eq(remote_specifics.encryption_keybag().key_name()));
+  EXPECT_TRUE(debugging_specifics.encrypt_everything());
+}
+
+TEST_F(NigoriSyncBridgeImplTest,
+       ShouldMigrateFromImplicitPassphraseToKeystoreUponRestart) {
+  base::test::ScopedFeatureList feature_list(
+      kSyncMigrateFromImplicitPassphrase);
+
+  const KeyParamsForTesting kKeyParams =
+      Pbkdf2PassphraseKeyParamsForTesting("password");
+  const KeyParamsForTesting kKeystoreKeyParams =
+      KeystoreKeyParamsForTesting(kRawKeystoreKey);
+  std::unique_ptr<CryptographerImpl> temp_cryptographer =
+      CryptographerImpl::FromSingleKeyForTesting(kKeyParams.password,
+                                                 kKeyParams.derivation_params);
+
+  EntityData entity_data;
+  *entity_data.specifics.mutable_nigori() =
+      sync_pb::NigoriSpecifics::default_instance();
+  *entity_data.specifics.mutable_nigori()->mutable_encryption_keybag() =
+      temp_cryptographer->ExportEncryptedKeyBag();
+
+  ASSERT_TRUE(bridge()->SetKeystoreKeys({kRawKeystoreKey}));
+  ASSERT_THAT(bridge()->MergeFullSyncData(std::move(entity_data)),
+              Eq(std::nullopt));
+  bridge()->SetDecryptionPassphrase(kKeyParams.password);
+  ASSERT_EQ(PassphraseType::kImplicitPassphrase, bridge()->GetPassphraseType());
+
+  // Upon restart, the bridge should queue a pending local commit to migrate to
+  // KEYSTORE_PASSPHRASE.
+  EXPECT_CALL(*processor(), Put(HasKeystoreNigori()));
+  MimicRestartWithLocalData(nigori_local_data());
+  EXPECT_THAT(bridge()->GetDataForCommit(), HasKeystoreNigori());
+  EXPECT_EQ(PassphraseType::kImplicitPassphrase, bridge()->GetPassphraseType());
+
+  // Mimic commit completion of the migration (followed by cross-user sharing
+  // key pair initialization).
+  testing::InSequence seq;
+  EXPECT_CALL(
+      *observer(),
+      OnPassphraseTypeChanged(PassphraseType::kKeystorePassphrase, NullTime()));
+  EXPECT_CALL(*observer(), OnCryptographerStateChanged(
+                               NotNull(), /*has_pending_keys=*/false));
+  EXPECT_CALL(*processor(), Put(HasPublicKeyVersion(0)));
+  EXPECT_THAT(bridge()->ApplyIncrementalSyncChanges(std::nullopt),
+              Eq(std::nullopt));
+
+  EXPECT_THAT(bridge()->GetDataForDebugging(), HasKeystoreNigori());
+  EXPECT_EQ(PassphraseType::kKeystorePassphrase, bridge()->GetPassphraseType());
+  EXPECT_THAT(bridge()->GetKeystoreMigrationTime(), Not(NullTime()));
+  EXPECT_THAT(*cryptographer(), CanDecryptWith(kKeyParams));
+  EXPECT_THAT(*cryptographer(), CanDecryptWith(kKeystoreKeyParams));
+  EXPECT_THAT(*cryptographer(), HasPrimaryKeyDerivedFrom(kKeystoreKeyParams));
+}
+
+TEST_F(NigoriSyncBridgeImplTest,
+       ShouldMigrateFromImplicitPassphraseToCustomPassphraseUponRestart) {
+  base::test::ScopedFeatureList feature_list(
+      kSyncMigrateFromImplicitPassphrase);
+
+  const KeyParamsForTesting kKeyParams =
+      Pbkdf2PassphraseKeyParamsForTesting("password");
+  const KeyParamsForTesting kKeystoreKeyParams =
+      KeystoreKeyParamsForTesting(kRawKeystoreKey);
+  std::unique_ptr<CryptographerImpl> temp_cryptographer =
+      CryptographerImpl::FromSingleKeyForTesting(kKeyParams.password,
+                                                 kKeyParams.derivation_params);
+
+  EntityData entity_data;
+  *entity_data.specifics.mutable_nigori() =
+      sync_pb::NigoriSpecifics::default_instance();
+  *entity_data.specifics.mutable_nigori()->mutable_encryption_keybag() =
+      temp_cryptographer->ExportEncryptedKeyBag();
+  entity_data.specifics.mutable_nigori()->set_encrypt_everything(true);
+
+  ASSERT_TRUE(bridge()->SetKeystoreKeys({kRawKeystoreKey}));
+  ASSERT_THAT(bridge()->MergeFullSyncData(std::move(entity_data)),
+              Eq(std::nullopt));
+  bridge()->SetDecryptionPassphrase(kKeyParams.password);
+  ASSERT_EQ(PassphraseType::kImplicitPassphrase, bridge()->GetPassphraseType());
+
+  // Upon restart, the bridge should queue a pending local commit to migrate to
+  // CUSTOM_PASSPHRASE.
+  EXPECT_CALL(*processor(), Put(HasCustomPassphraseNigoriWithoutTime()));
+  MimicRestartWithLocalData(nigori_local_data());
+  EXPECT_THAT(bridge()->GetDataForCommit(),
+              HasCustomPassphraseNigoriWithoutTime());
+  EXPECT_EQ(PassphraseType::kImplicitPassphrase, bridge()->GetPassphraseType());
+
+  // Mimic commit completion of the migration (followed by cross-user sharing
+  // key pair initialization).
+  testing::InSequence seq;
+  EXPECT_CALL(*observer(), OnPassphraseTypeChanged(
+                               PassphraseType::kCustomPassphrase, NullTime()));
+  EXPECT_CALL(*observer(), OnCryptographerStateChanged(
+                               NotNull(), /*has_pending_keys=*/false));
+  EXPECT_CALL(*processor(), Put(HasPublicKeyVersion(0)));
+  EXPECT_THAT(bridge()->ApplyIncrementalSyncChanges(std::nullopt),
+              Eq(std::nullopt));
+
+  EXPECT_THAT(bridge()->GetDataForDebugging(),
+              HasCustomPassphraseNigoriWithoutTime());
+  EXPECT_EQ(PassphraseType::kCustomPassphrase, bridge()->GetPassphraseType());
+  EXPECT_THAT(bridge()->GetKeystoreMigrationTime(), NullTime());
+  EXPECT_THAT(*cryptographer(), CanDecryptWith(kKeyParams));
+  EXPECT_THAT(*cryptographer(), Not(CanDecryptWith(kKeystoreKeyParams)));
+  EXPECT_THAT(*cryptographer(), HasPrimaryKeyDerivedFrom(kKeyParams));
+}
+
+TEST_F(NigoriSyncBridgeImplTest,
+       ShouldNotMigrateFromImplicitPassphraseUponRestartWithPendingKeys) {
+  base::test::ScopedFeatureList feature_list(
+      kSyncMigrateFromImplicitPassphrase);
+
+  const KeyParamsForTesting kKeyParams =
+      Pbkdf2PassphraseKeyParamsForTesting("password");
+  std::unique_ptr<CryptographerImpl> temp_cryptographer =
+      CryptographerImpl::FromSingleKeyForTesting(kKeyParams.password,
+                                                 kKeyParams.derivation_params);
+
+  EntityData entity_data;
+  *entity_data.specifics.mutable_nigori() =
+      sync_pb::NigoriSpecifics::default_instance();
+  *entity_data.specifics.mutable_nigori()->mutable_encryption_keybag() =
+      temp_cryptographer->ExportEncryptedKeyBag();
+
+  ASSERT_TRUE(bridge()->SetKeystoreKeys({kRawKeystoreKey}));
+  ASSERT_THAT(bridge()->MergeFullSyncData(std::move(entity_data)),
+              Eq(std::nullopt));
+  ASSERT_TRUE(bridge()->HasPendingKeysForTesting());
+
+  EXPECT_CALL(*processor(), Put).Times(0);
+  MimicRestartWithLocalData(nigori_local_data());
+  EXPECT_EQ(PassphraseType::kImplicitPassphrase, bridge()->GetPassphraseType());
+  EXPECT_TRUE(bridge()->HasPendingKeysForTesting());
 }
 
 }  // namespace

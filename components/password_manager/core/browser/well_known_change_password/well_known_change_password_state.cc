@@ -80,7 +80,7 @@ CreateResourceRequestToWellKnownNonExistingResourceFor(
 }
 }  // namespace
 
-constexpr base::TimeDelta WellKnownChangePasswordState::kPrefetchTimeout;
+constexpr base::TimeDelta WellKnownChangePasswordState::kFetchTimeout;
 
 WellKnownChangePasswordState::WellKnownChangePasswordState(
     WellKnownChangePasswordStateDelegate* delegate)
@@ -105,16 +105,18 @@ void WellKnownChangePasswordState::FetchNonExistingResource(
           base::Unretained(this)));
 }
 
-void WellKnownChangePasswordState::PrefetchChangePasswordURL(
+void WellKnownChangePasswordState::FetchChangePasswordURL(
     affiliations::AffiliationService* affiliation_service,
     const GURL& url) {
-  prefetch_timer_.Start(FROM_HERE, kPrefetchTimeout, this,
-                        &WellKnownChangePasswordState::ContinueProcessing);
-  affiliation_service->PrefetchChangePasswordURL(
+  if (!affiliation_service) {
+    return;
+  }
+  fetch_timer_.Start(FROM_HERE, kFetchTimeout, this,
+                     &WellKnownChangePasswordState::ContinueProcessing);
+  affiliation_service->FetchChangePasswordURL(
       url,
-      base::BindOnce(
-          &WellKnownChangePasswordState::PrefetchChangePasswordURLsCallback,
-          weak_factory_.GetWeakPtr()));
+      base::BindOnce(&WellKnownChangePasswordState::OnChangePasswordURLFetched,
+                     weak_factory_.GetWeakPtr()));
 }
 
 void WellKnownChangePasswordState::SetChangePasswordResponseCode(
@@ -130,9 +132,10 @@ void WellKnownChangePasswordState::FetchNonExistingResourceCallback(
   ContinueProcessing();
 }
 
-void WellKnownChangePasswordState::PrefetchChangePasswordURLsCallback() {
-  if (prefetch_timer_.IsRunning()) {
-    prefetch_timer_.Stop();
+void WellKnownChangePasswordState::OnChangePasswordURLFetched(GURL url) {
+  if (fetch_timer_.IsRunning()) {
+    change_password_url_override_ = std::move(url);
+    fetch_timer_.Stop();
     ContinueProcessing();
   }
 }
@@ -140,10 +143,24 @@ void WellKnownChangePasswordState::PrefetchChangePasswordURLsCallback() {
 void WellKnownChangePasswordState::ContinueProcessing() {
   if (BothRequestsFinished()) {
     bool is_well_known_supported = SupportsWellKnownChangePasswordUrl();
-    // Don't wait for change password URL from Affiliation Service if
-    // .well-known/change-password is supported.
-    if (is_well_known_supported || !prefetch_timer_.IsRunning()) {
-      delegate_->OnProcessingFinished(is_well_known_supported);
+    // We can proceed to notify the delegate in two cases:
+    // 1. The site supports the well-known change-password URL. In this case,
+    //    we don't need the affiliation fallback URL, so we can finish early
+    //    and stop the fetch timer.
+    // 2. We are not waiting for the affiliation fetch anymore (either it
+    //    finished or timed out, so the timer is not running).
+    if (is_well_known_supported || !fetch_timer_.IsRunning()) {
+      // Stop the timer if we are finishing early (case 1). This also prevents
+      // the fetch callback from running ContinueProcessing() again if it
+      // arrives later.
+      fetch_timer_.Stop();
+      if (delegate_) {
+        auto* delegate = delegate_.get();
+        delegate_ = nullptr;
+        delegate->OnProcessingFinished(is_well_known_supported);
+        // WARNING: `this` may be deleted after the call above.
+        return;
+      }
     }
   }
 }

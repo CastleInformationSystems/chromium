@@ -5,13 +5,21 @@
 #ifndef IOS_CHROME_BROWSER_CREDENTIAL_PROVIDER_MODEL_CREDENTIAL_PROVIDER_SERVICE_H_
 #define IOS_CHROME_BROWSER_CREDENTIAL_PROVIDER_MODEL_CREDENTIAL_PROVIDER_SERVICE_H_
 
-#import "base/memory/raw_ptr.h"
+#include <string>
+#include <vector>
+
+#include "base/containers/flat_map.h"
+#include "base/functional/callback.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/time/time.h"
+#include "base/types/expected.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_store/password_store_backend_error.h"
 #include "components/password_manager/core/browser/password_store/password_store_consumer.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
+#include "components/password_manager/core/browser/password_store/stored_credential.h"
 #include "components/prefs/pref_member.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/sync/protocol/webauthn_credential_specifics.pb.h"
@@ -29,6 +37,7 @@ class AffiliationService;
 
 namespace password_manager {
 class AffiliatedMatchHelper;
+struct StoredCredential;
 }  // namespace password_manager
 
 namespace syncer {
@@ -79,8 +88,8 @@ class CredentialProviderService
       password_manager::PasswordStoreInterface* store,
       const password_manager::PasswordStoreChangeList& changes) override;
   void OnLoginsRetained(password_manager::PasswordStoreInterface* store,
-                        const std::vector<password_manager::PasswordForm>&
-                            retained_passwords) override;
+                        const std::vector<password_manager::StoredCredential>&
+                            retained_credentials) override;
 
  private:
   // Request all the credentials to sync them. Before adding the fresh ones,
@@ -89,8 +98,16 @@ class CredentialProviderService
 
   // Replaces all data with credentials created from the passed forms and then
   // syncs to disk. Errors are treated as an empty list of credentials.
-  void SyncAllCredentials(password_manager::PasswordStoreInterface* store,
-                          password_manager::LoginsResultOrError forms_or_error);
+  void SyncAllCredentials(
+      password_manager::PasswordStoreInterface* store,
+      base::expected<std::vector<password_manager::StoredCredential>,
+                     password_manager::PasswordStoreBackendError>
+          forms_or_error);
+
+  // Helper for completion of `AddCredentials` in `SyncAllCredentials`.
+  void CompleteSyncAllCredentials(
+      MemoryCredentialStore* memory_credential_store,
+      password_manager::PasswordStoreInterface* store);
 
   // Syncs the credential store to disk.
   void SyncStore();
@@ -104,17 +121,26 @@ class CredentialProviderService
   // Add credentials from `forms`. Currently simply calls either the legacy or
   // refactored version of this function.
   void AddCredentials(MemoryCredentialStore* store,
-                      std::vector<password_manager::PasswordForm> forms);
+                      std::vector<password_manager::StoredCredential> forms,
+                      base::OnceClosure completion);
 
   // Add credentials from `forms`. This is the original legacy version.
-  void AddCredentialsLegacy(MemoryCredentialStore* store,
-                            std::vector<password_manager::PasswordForm> forms);
+  void AddCredentialsLegacy(
+      MemoryCredentialStore* store,
+      std::vector<password_manager::StoredCredential> forms);
 
-  // Add credentials from `forms`. This is the refactored version for better
-  // performance.
+  // Adds credentials from `forms` to `store` synchronously and executes
+  // `completion`. If `forms` contains valid URLs, asynchronously fetches stale
+  // favicons on a background thread.
   void AddCredentialsRefactored(
       MemoryCredentialStore* store,
-      std::vector<password_manager::PasswordForm> forms);
+      std::vector<password_manager::StoredCredential> forms,
+      base::OnceClosure completion);
+
+  // Helper for asynchronous favicon fetching in `AddCredentialsRefactored`.
+  // Fetches stale favicons from `favicon_urls` using `favicon_map` timestamps.
+  void FetchStaleFavicons(std::vector<GURL> favicon_urls,
+                          base::flat_map<std::string, base::Time> favicon_map);
 
   // Add credentials from passkeys.
   void AddCredentials(
@@ -123,7 +149,7 @@ class CredentialProviderService
 
   // Removes credentials from `forms`.
   void RemoveCredentials(MemoryCredentialStore* store,
-                         std::vector<password_manager::PasswordForm> forms);
+                         std::vector<password_manager::StoredCredential> forms);
 
   // Removes credentials from `passkeys`.
   void RemoveCredentials(
@@ -144,26 +170,24 @@ class CredentialProviderService
   // Syncs whether or not automatic passkey upgrade is enabled.
   void UpdateAutomaticPasskeyUpgradeSetting();
 
-  // Syncs whether or not PRF is enabled.
-  void UpdatePasskeyPRFSetting();
-
   // Syncs whether or not Large Blob is enabled.
   void UpdatePasskeyLargeBlobSetting();
-
-  // Syncs whether or not signal API is enabled.
-  void UpdateSignalAPISetting();
 
   // PasswordStoreConsumer:
   void OnGetPasswordStoreResultsOrErrorFrom(
       password_manager::PasswordStoreInterface* store,
-      password_manager::LoginsResultOrError results_or_error) override;
+      base::expected<std::vector<password_manager::StoredCredential>,
+                     password_manager::PasswordStoreBackendError>
+          results_or_error) override;
 
   // Completion called after the affiliations are injected in the added forms.
   // If no affiliation matcher is available, it is called right away. Errors are
   // treated as an empty list of credentials.
   void OnInjectedAffiliationAfterLoginsChanged(
       password_manager::PasswordStoreInterface* store,
-      password_manager::LoginsResultOrError results_or_error);
+      base::expected<std::vector<password_manager::StoredCredential>,
+                     password_manager::PasswordStoreBackendError>
+          results_or_error);
 
   // PasskeyModel::Observer:
   void OnPasskeysChanged(
@@ -209,7 +233,7 @@ class CredentialProviderService
   const raw_ptr<signin::IdentityManager> identity_manager_;
 
   // Sync Service to observe.
-  const raw_ptr<syncer::SyncService> sync_service_;
+  raw_ptr<syncer::SyncService> sync_service_;
 
   // Helper which injects branding information from affiliation service.
   const std::unique_ptr<password_manager::AffiliatedMatchHelper>

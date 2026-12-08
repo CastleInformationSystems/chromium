@@ -15,6 +15,7 @@
 #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
 #include "third_party/blink/renderer/core/html/media/html_media_element.h"
 #include "third_party/blink/renderer/core/paint/paint_controller_paint_test.h"
+#include "third_party/blink/renderer/platform/heap/persistent.h"
 #include "third_party/blink/renderer/platform/heap/thread_state.h"
 #include "third_party/blink/renderer/platform/media/media_player_client.h"
 #include "third_party/blink/renderer/platform/testing/empty_web_media_player.h"
@@ -90,7 +91,7 @@ class StubWebMediaPlayer : public EmptyWebMediaPlayer {
   ReadyState GetReadyState() const override { return ready_state_; }
 
  private:
-  MediaPlayerClient* client_;
+  Persistent<MediaPlayerClient> client_;
   scoped_refptr<cc::Layer> layer_;
   NetworkState network_state_ = kNetworkStateEmpty;
   ReadyState ready_state_ = kReadyStateHaveNothing;
@@ -151,8 +152,9 @@ class MockWebMediaPlayer : public StubWebMediaPlayer {
       : StubWebMediaPlayer(client) {}
   MOCK_CONST_METHOD0(HasAvailableVideoFrame, bool());
   MOCK_CONST_METHOD0(HasReadableVideoFrame, bool());
-  MOCK_METHOD3(Paint,
-               void(cc::PaintCanvas*, const gfx::Rect&, const cc::PaintFlags&));
+  MOCK_METHOD4(
+      Paint,
+      void(cc::PaintCanvas*, const gfx::Rect&, const cc::PaintFlags&, bool));
 };
 
 class TestWebFrameClientImpl : public frame_test_helpers::TestWebFrameClient {
@@ -312,7 +314,8 @@ TEST_P(VideoPaintPreviewTest, DISABLED_PosterFlagToggleFrameCapture) {
   auto* element = To<HTMLMediaElement>(GetDocument().body()->firstChild());
   MockWebMediaPlayer* player =
       static_cast<MockWebMediaPlayer*>(element->GetWebMediaPlayer());
-  EXPECT_CALL(*player, Paint(testing::_, testing::_, testing::_)).Times(0);
+  EXPECT_CALL(*player, Paint(testing::_, testing::_, testing::_, testing::_))
+      .Times(0);
   auto record = CapturePaintPreview(/*skip_accelerated_content=*/true);
 
   std::vector<std::pair<GURL, SkRect>> links;
@@ -325,7 +328,7 @@ TEST_P(VideoPaintPreviewTest, DISABLED_PosterFlagToggleFrameCapture) {
   EXPECT_EQ(1U, CountImagesOfType(record, cc::ImageType::kGIF));
 
   // Capture using video frame.
-  EXPECT_CALL(*player, Paint(testing::_, testing::_, testing::_));
+  EXPECT_CALL(*player, Paint(testing::_, testing::_, testing::_, testing::_));
   record = CapturePaintPreview(/*skip_accelerated_content=*/false);
 
   links.clear();
@@ -356,7 +359,8 @@ TEST_P(VideoPaintPreviewTest, PosterFlagToggleNoPosterFrameCapture) {
   auto* element = To<HTMLMediaElement>(GetDocument().body()->firstChild());
   MockWebMediaPlayer* player =
       static_cast<MockWebMediaPlayer*>(element->GetWebMediaPlayer());
-  EXPECT_CALL(*player, Paint(testing::_, testing::_, testing::_)).Times(0);
+  EXPECT_CALL(*player, Paint(testing::_, testing::_, testing::_, testing::_))
+      .Times(0);
 
   // Capture without poster.
   auto record = CapturePaintPreview(/*skip_accelerated_content=*/true);

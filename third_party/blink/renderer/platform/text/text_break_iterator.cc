@@ -26,6 +26,9 @@
 #include <unicode/uchar.h>
 #include <unicode/uvernum.h>
 
+#include <array>
+
+#include "base/numerics/safe_conversions.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/text/break_iterator_data_inline_header.h"
 #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
@@ -35,13 +38,6 @@
 
 namespace blink {
 
-// Pack 8 bits into one byte
-#define B(a, b, c, d, e, f, g, h)                                         \
-  ((a) | ((b) << 1) | ((c) << 2) | ((d) << 3) | ((e) << 4) | ((f) << 5) | \
-   ((g) << 6) | ((h) << 7))
-
-#define B1(a) ((a & 1))
-
 #define BA_LB_COUNT U_LB_COUNT
 // Line breaking table for CSS word-break: break-all. This table differs from
 // asciiLineBreakTable in:
@@ -50,68 +46,70 @@ namespace blink {
 // - 1 indicates additional break opportunities. 0 indicates to fallback to
 //   normal line break, not "prohibit break."
 // clang-format off
-static const unsigned char kBreakAllLineBreakClassTable[][BA_LB_COUNT / 8 + 1] = {
-    // XX AI AL B2 BA BB BK CB    CL CM CR EX GL HY ID IN    IS LF NS NU OP PO PR QU    SA SG SP SY ZW NL WJ H2    H3 JL JT JV CP CJ HL RI    EB EM ZWJ AK AP AS VF VI     HH
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // XX
-    { B(0, 1, 1, 0, 1, 0, 0, 0), B(0, 0, 0, 0, 0, 1, 0, 0), B(0, 0, 0, 1, 1, 0, 1, 0), B(1, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 1, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // AI
-    { B(0, 1, 1, 0, 1, 0, 0, 0), B(0, 0, 0, 0, 0, 1, 0, 0), B(0, 0, 0, 1, 1, 0, 1, 0), B(1, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 1, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // AL
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // B2
-    { B(0, 1, 1, 0, 1, 0, 0, 0), B(0, 0, 0, 0, 0, 1, 0, 0), B(0, 0, 0, 1, 1, 0, 1, 0), B(1, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 1, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // BA
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // BB
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // BK
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // CB
-    { B(0, 1, 1, 0, 1, 0, 0, 0), B(0, 0, 0, 0, 0, 1, 0, 0), B(0, 0, 0, 1, 0, 0, 1, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 1, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // CL
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // CM
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // CR
-    { B(0, 1, 1, 0, 1, 0, 0, 0), B(0, 0, 0, 0, 0, 1, 0, 0), B(0, 0, 0, 1, 0, 1, 1, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 1, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // EX
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // GL
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 1, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // HY
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // ID
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // IN
-    { B(0, 1, 1, 0, 1, 0, 0, 0), B(0, 0, 0, 0, 0, 1, 0, 0), B(0, 0, 0, 1, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 1, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // IS
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // LF
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // NS
-    { B(0, 1, 1, 0, 1, 0, 0, 0), B(0, 0, 0, 0, 0, 1, 0, 0), B(0, 0, 0, 1, 1, 0, 1, 0), B(1, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 1, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // NUx
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // OP
-    { B(0, 1, 1, 0, 1, 0, 0, 0), B(0, 0, 0, 0, 0, 1, 0, 0), B(0, 0, 0, 1, 0, 1, 1, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 1, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // PO
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 1, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // PR
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // QU
-    { B(0, 1, 1, 0, 1, 0, 0, 0), B(0, 0, 0, 0, 0, 1, 0, 0), B(0, 0, 0, 1, 1, 0, 1, 0), B(1, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 1, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // SA
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // SG
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // SP
-    { B(0, 1, 1, 0, 1, 0, 0, 0), B(0, 0, 0, 0, 0, 1, 0, 0), B(0, 0, 0, 1, 1, 0, 1, 0), B(1, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 1, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // SY
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // ZW
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // NL
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // WJ
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // H2
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // H3
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // JL
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // JT
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // JV
-    { B(0, 1, 1, 0, 1, 0, 0, 0), B(0, 0, 0, 0, 0, 1, 0, 0), B(0, 0, 0, 1, 0, 0, 1, 0), B(1, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 1, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // CP
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // CJ
-    { B(0, 1, 1, 0, 1, 0, 0, 0), B(0, 0, 0, 0, 0, 1, 0, 0), B(0, 0, 0, 1, 1, 0, 1, 0), B(1, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 1, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // HL
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // RI
-    // Added in ICU 58.
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // EB
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // EM
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // ZWJ
+static constexpr std::array<std::array<uint8_t, BA_LB_COUNT / 8 + 1>,
+                            BA_LB_COUNT>
+    kBreakAllLineBreakClassTable = {{
+  // XX AI AL B2 BA BB BK CB            SA SG SP SY ZW NL WJ H2             HH
+  //            CL CM CR EX GL HY ID IN             H3 JL JT JV CP CJ HL RI
+  //                        IS LF NS NU OP PO PR QU             EB EM ZWJ AK AP AS VF VI
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // XX
+  { 0b01101000, 0b00000100, 0b00011010, 0b10000000, 0b00000010, 0b00000000, 0b00000000 }, // AI
+  { 0b01101000, 0b00000100, 0b00011010, 0b10000000, 0b00000010, 0b00000000, 0b00000000 }, // AL
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // B2
+  { 0b01101000, 0b00000100, 0b00011010, 0b10000000, 0b00000010, 0b00000000, 0b00000000 }, // BA
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // BB
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // BK
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // CB
+  { 0b01101000, 0b00000100, 0b00010010, 0b00000000, 0b00000010, 0b00000000, 0b00000000 }, // CL
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // CM
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // CR
+  { 0b01101000, 0b00000100, 0b00010110, 0b00000000, 0b00000010, 0b00000000, 0b00000000 }, // EX
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // GL
+  { 0b00000000, 0b00000000, 0b00010000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // HY
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // ID
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // IN
+  { 0b01101000, 0b00000100, 0b00010000, 0b00000000, 0b00000010, 0b00000000, 0b00000000 }, // IS
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // LF
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // NS
+  { 0b01101000, 0b00000100, 0b00011010, 0b10000000, 0b00000010, 0b00000000, 0b00000000 }, // NUx
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // OP
+  { 0b01101000, 0b00000100, 0b00010110, 0b00000000, 0b00000010, 0b00000000, 0b00000000 }, // PO
+  { 0b00000000, 0b00000000, 0b00000100, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // PR
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // QU
+  { 0b01101000, 0b00000100, 0b00011010, 0b10000000, 0b00000010, 0b00000000, 0b00000000 }, // SA
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // SG
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // SP
+  { 0b01101000, 0b00000100, 0b00011010, 0b10000000, 0b00000010, 0b00000000, 0b00000000 }, // SY
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // ZW
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // NL
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // WJ
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // H2
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // H3
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // JL
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // JT
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // JV
+  { 0b01101000, 0b00000100, 0b00010010, 0b10000000, 0b00000010, 0b00000000, 0b00000000 }, // CP
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // CJ
+  { 0b01101000, 0b00000100, 0b00011010, 0b10000000, 0b00000010, 0b00000000, 0b00000000 }, // HL
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // RI
+  // Added in ICU 58.
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // EB
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // EM
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // ZWJ
 #if U_ICU_VERSION_MAJOR_NUM >= 74
-    // Added in ICU 74. https://icu.unicode.org/download/74
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // AK
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // AP
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // AS
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // VF
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // VI
+  // Added in ICU 74. https://icu.unicode.org/download/74
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // AK
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // AP
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // AS
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // VF
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // VI
 #endif  // U_ICU_VERSION_MAJOR_NUM >= 74
 #if U_ICU_VERSION_MAJOR_NUM >= 78
-    // Added in ICU 78, see uchar.h and https://www.unicode.org/reports/tr14/#HH
-    { B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0, 0, 0, 0, 0, 0, 0), B(0, 0,  0, 0, 0, 0, 0, 0), B1(0) }, // HH
+  // Added in ICU 78, see uchar.h and https://www.unicode.org/reports/tr14/#HH
+  { 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000, 0b00000000 }, // HH
 #endif
-};
+}};
 // clang-format on
-
-#undef B
 
 static_assert(std::size(kBreakAllLineBreakClassTable) == BA_LB_COUNT,
               "breakAllLineBreakClassTable should be consistent");
@@ -126,12 +124,27 @@ static inline ULineBreak LineBreakPropertyValue(UChar last_ch, UChar ch) {
 }
 
 static inline bool ShouldBreakAfterBreakAll(ULineBreak last_line_break,
-                                            ULineBreak line_break) {
+                                            ULineBreak line_break,
+                                            UChar ch,
+                                            LineBreakStrictness strictness) {
   if (line_break >= 0 && line_break < BA_LB_COUNT && last_line_break >= 0 &&
       last_line_break < BA_LB_COUNT) {
-    const unsigned char* table_row =
-        UNSAFE_TODO(kBreakAllLineBreakClassTable[last_line_break]);
-    return UNSAFE_TODO(table_row[line_break / 8]) & (1 << (line_break % 8));
+    const size_t last_line_break_index = last_line_break;
+    const size_t line_break_index = line_break;
+    if (!(kBreakAllLineBreakClassTable[last_line_break_index]
+                                      [line_break_index / 8] &
+          (0x80 >> (line_break_index % 8)))) {
+      return false;
+    }
+    // LB21: Do not break before BA (Break After) class characters
+    // (e.g., U+1361 Ethiopic Wordspace, U+007C Vertical Line),
+    // except U+007C (Vertical Line) which is not relevant for this case.
+    // Allow break only when line-break:loose relaxes LB21 for hyphens.
+    if (line_break == U_LB_BREAK_AFTER && ch != 0x007C &&
+        strictness != LineBreakStrictness::kLoose) {
+      return false;
+    }
+    return true;
   }
   return false;
 }
@@ -171,28 +184,31 @@ struct LazyLineBreakIterator::Context {
   };
 
   Context(const CharacterType* str,
-          unsigned len,
-          unsigned start_offset,
-          unsigned index) {
+          wtf_size_t len,
+          wtf_size_t start_offset,
+          wtf_size_t index) {
     DCHECK_GE(index, start_offset);
     CHECK_LE(index, len);
     if (index > start_offset) {
-      last = ContextChar(UNSAFE_TODO(str[index - 1]));
+      // SAFETY: `index <= len`, and `index > start_offset` guarantees
+      // `index - 1` is a valid character within `str`.
+      last = ContextChar(UNSAFE_BUFFERS(str[index - 1]));
       if (index > start_offset + 1) {
-        last_last_ch = UNSAFE_TODO(str[index - 2]);
+        last_last_ch = UNSAFE_BUFFERS(str[index - 2]);
       }
     }
   }
 
-  bool Fetch(const CharacterType* str, unsigned len, unsigned index) {
+  bool Fetch(const CharacterType* str, wtf_size_t len, wtf_size_t index) {
     if (index >= len) [[unlikely]] {
       return false;
     }
-    current = ContextChar(UNSAFE_TODO(str[index]));
+    // SAFETY: `index < len` was checked above.
+    current = ContextChar(UNSAFE_BUFFERS(str[index]));
     return true;
   }
 
-  void Advance(unsigned& index) {
+  void Advance(wtf_size_t& index) {
     ++index;
     last_last_ch = last.ch;
     last = current;
@@ -211,11 +227,11 @@ struct LazyLineBreakIterator::Context {
     if (last_ch == '-') [[unlikely]] {
       if (ch <= 0x7F) {
         // Up to U+007F is fast-breakable. See `LineBreakData::FillAscii()`.
-        if (IsASCIIDigit(ch)) {
+        if (IsAsciiDigit(ch)) {
           // Don't allow line breaking between '-' and a digit if the '-' may
           // mean a minus sign in the context, while allow breaking in
           // 'ABCD-1234' and '1234-5678' which may be in long URLs.
-          return IsASCIIAlphanumeric(last_last_ch) ? FastBreakResult::kCanBreak
+          return IsAsciiAlphanumeric(last_last_ch) ? FastBreakResult::kCanBreak
                                                    : FastBreakResult::kNoBreak;
         }
       } else {
@@ -238,6 +254,24 @@ struct LazyLineBreakIterator::Context {
       return FastBreakResult::kCanBreak;
     }
 
+    // U+2019 is common as an apostrophe in English. UAX#14 LB19 and LB19a
+    // prohibit breaks around it unless next to East Asian characters, none of
+    // which are in the fast table range. U+0085 NEL requires a break after it.
+    if constexpr (sizeof(CharacterType) > 1) {
+      static_assert(kFastLineBreakMaxChar <= 0xFF);
+      if (RuntimeEnabledFeatures::
+              BreakIteratorRightSingleQuotationMarkEnabled()) {
+        if (ch == uchar::kRightSingleQuotationMark) {
+          if (last_ch <= kFastLineBreakMaxChar && last_ch != uchar::kNextLine) {
+            return FastBreakResult::kNoBreak;
+          }
+        } else if (last_ch == uchar::kRightSingleQuotationMark &&
+                   ch <= kFastLineBreakMaxChar) {
+          return FastBreakResult::kNoBreak;
+        }
+      }
+    }
+
     // Otherwise defer to the Unicode algorithm.
     static_assert(uchar::kNoBreakSpace <= kFastLineBreakMaxChar,
                   "Include NBSP for the performance.");
@@ -250,22 +284,22 @@ struct LazyLineBreakIterator::Context {
 };
 
 template <typename CharacterType,
-          LineBreakType line_break_type,
-          BreakSpaceType break_space>
-inline unsigned LazyLineBreakIterator::NextBreakablePosition(
-    unsigned pos,
+          LineBreakType kLineBreakType,
+          BreakSpaceType kBreakSpace>
+inline wtf_size_t LazyLineBreakIterator::NextBreakablePosition(
+    wtf_size_t pos,
     base::span<const CharacterType> span) const {
   const CharacterType* str = span.data();
-  unsigned len = span.size();
+  wtf_size_t len = base::checked_cast<wtf_size_t>(span.size());
   Context<CharacterType> context(str, len, start_offset_, pos);
-  unsigned next_break = 0;
+  wtf_size_t next_break = 0;
   ULineBreak last_line_break;
-  if constexpr (line_break_type == LineBreakType::kBreakAll) {
+  if constexpr (kLineBreakType == LineBreakType::kBreakAll) {
     last_line_break =
         LineBreakPropertyValue(context.last_last_ch, context.last.ch);
   }
-  for (unsigned i = pos; context.Fetch(str, len, i); context.Advance(i)) {
-    switch (break_space) {
+  for (wtf_size_t i = pos; context.Fetch(str, len, i); context.Advance(i)) {
+    switch (kBreakSpace) {
       case BreakSpaceType::kAfterSpaceRun:
         if (context.current.is_space) {
           continue;
@@ -276,11 +310,11 @@ inline unsigned LazyLineBreakIterator::NextBreakablePosition(
         break;
       case BreakSpaceType::kAfterEverySpace:
         if (context.last.is_space ||
-            Character::IsOtherSpaceSeparator(context.last.ch)) {
+            unicode::IsOtherSpaceSeparator(context.last.ch)) {
           return i;
         }
         if ((context.current.is_space ||
-             Character::IsOtherSpaceSeparator(context.current.ch)) &&
+             unicode::IsOtherSpaceSeparator(context.current.ch)) &&
             i + 1 < len) {
           return i + 1;
         }
@@ -293,18 +327,34 @@ inline unsigned LazyLineBreakIterator::NextBreakablePosition(
       return i;
     }
 
-    if constexpr (line_break_type == LineBreakType::kBreakAll) {
+    if constexpr (kLineBreakType == LineBreakType::kBreakAll) {
       if (!U16_IS_LEAD(context.current.ch)) {
+        // https://drafts.csswg.org/css-text-4/#line-break-property
+        // * The following breaks are allowed for 'loose' line breaking if the
+        //   preceding character belongs to the Unicode line breaking class ID
+        //   ...:
+        //   breaks before hyphens:
+        //   U+2010, U+2013
+        if (strictness_ == LineBreakStrictness::kLoose &&
+            (context.current.ch == uchar::kHyphen ||
+             context.current.ch == uchar::kEnDash) &&
+            (last_line_break == U_LB_NUMERIC ||
+             last_line_break == U_LB_ALPHABETIC ||
+             last_line_break == U_LB_COMPLEX_CONTEXT ||
+             last_line_break == U_LB_IDEOGRAPHIC)) {
+          return i;
+        }
         ULineBreak line_break =
             LineBreakPropertyValue(context.last.ch, context.current.ch);
-        if (ShouldBreakAfterBreakAll(last_line_break, line_break)) {
+        if (ShouldBreakAfterBreakAll(last_line_break, line_break,
+                                     context.current.ch, strictness_)) {
           return i > pos && U16_IS_TRAIL(context.current.ch) ? i - 1 : i;
         }
         if (line_break != U_LB_COMBINING_MARK) {
           last_line_break = line_break;
         }
       }
-    } else if constexpr (line_break_type == LineBreakType::kKeepAll) {
+    } else if constexpr (kLineBreakType == LineBreakType::kKeepAll) {
       if (ShouldKeepAfterKeepAll(context.last_last_ch, context.last.ch,
                                  context.current.ch)) {
         // word-break:keep-all prevents breaks between East Asian ideographic.
@@ -338,8 +388,9 @@ inline unsigned LazyLineBreakIterator::NextBreakablePosition(
           break;
         }
         next_break = following + start_offset_;
-        if (disable_soft_hyphen_ && next_break > 0 &&
-            UNSAFE_TODO(str[next_break - 1]) == uchar::kSoftHyphen)
+        if (disable_soft_hyphen_ && next_break > 0 && next_break <= len &&
+            // SAFETY: `next_break` is checked to be within `(0, len]`.
+            UNSAFE_BUFFERS(str[next_break - 1]) == uchar::kSoftHyphen)
             [[unlikely]] {
           continue;
         }
@@ -354,38 +405,38 @@ inline unsigned LazyLineBreakIterator::NextBreakablePosition(
   return len;
 }
 
-template <typename CharacterType, LineBreakType lineBreakType>
-inline unsigned LazyLineBreakIterator::NextBreakablePosition(
-    unsigned pos,
+template <typename CharacterType, LineBreakType kLineBreakType>
+inline wtf_size_t LazyLineBreakIterator::NextBreakablePosition(
+    wtf_size_t pos,
     base::span<const CharacterType> span) const {
   switch (break_space_) {
     case BreakSpaceType::kAfterSpaceRun:
-      return NextBreakablePosition<CharacterType, lineBreakType,
+      return NextBreakablePosition<CharacterType, kLineBreakType,
                                    BreakSpaceType::kAfterSpaceRun>(pos, span);
     case BreakSpaceType::kAfterEverySpace:
-      return NextBreakablePosition<CharacterType, lineBreakType,
+      return NextBreakablePosition<CharacterType, kLineBreakType,
                                    BreakSpaceType::kAfterEverySpace>(pos, span);
   }
   NOTREACHED();
 }
 
-template <LineBreakType lineBreakType>
-inline unsigned LazyLineBreakIterator::NextBreakablePosition(
-    unsigned pos,
-    unsigned len) const {
+template <LineBreakType kLineBreakType>
+inline wtf_size_t LazyLineBreakIterator::NextBreakablePosition(
+    wtf_size_t pos,
+    wtf_size_t len) const {
   if (string_.IsNull()) [[unlikely]] {
     return 0;
   }
   if (string_.Is8Bit()) {
-    return NextBreakablePosition<LChar, lineBreakType>(
+    return NextBreakablePosition<LChar, kLineBreakType>(
         pos, string_.Span8().first(len));
   }
-  return NextBreakablePosition<UChar, lineBreakType>(
+  return NextBreakablePosition<UChar, kLineBreakType>(
       pos, string_.Span16().first(len));
 }
 
-unsigned LazyLineBreakIterator::NextBreakablePositionBreakCharacter(
-    unsigned pos) const {
+wtf_size_t LazyLineBreakIterator::NextBreakablePositionBreakCharacter(
+    wtf_size_t pos) const {
   DCHECK_LE(start_offset_, string_.length());
   CharacterBreakIterator& iterator = GetCharacterBreakIterator();
   DCHECK_GE(pos, start_offset_);
@@ -397,8 +448,8 @@ unsigned LazyLineBreakIterator::NextBreakablePositionBreakCharacter(
   return next != kTextBreakDone ? next + start_offset_ : string_.length();
 }
 
-unsigned LazyLineBreakIterator::NextBreakablePosition(unsigned pos,
-                                                      unsigned len) const {
+wtf_size_t LazyLineBreakIterator::NextBreakablePosition(wtf_size_t pos,
+                                                        wtf_size_t len) const {
   switch (break_type_) {
     case LineBreakType::kNormal:
     case LineBreakType::kPhrase:
@@ -413,35 +464,42 @@ unsigned LazyLineBreakIterator::NextBreakablePosition(unsigned pos,
   NOTREACHED();
 }
 
-unsigned LazyLineBreakIterator::NextBreakOpportunity(unsigned offset) const {
+wtf_size_t LazyLineBreakIterator::NextBreakOpportunity(
+    wtf_size_t offset) const {
   DCHECK_LE(offset, string_.length());
   return NextBreakablePosition(offset, string_.length());
 }
 
-unsigned LazyLineBreakIterator::NextBreakOpportunity(unsigned offset,
-                                                     unsigned len) const {
+wtf_size_t LazyLineBreakIterator::NextBreakOpportunity(wtf_size_t offset,
+                                                       wtf_size_t len) const {
   DCHECK_LE(offset, len);
   DCHECK_LE(len, string_.length());
   return NextBreakablePosition(offset, len);
 }
 
-unsigned LazyLineBreakIterator::PreviousBreakOpportunity(unsigned offset,
-                                                         unsigned min) const {
-  unsigned pos = std::min(offset, string_.length());
+wtf_size_t LazyLineBreakIterator::PreviousBreakOpportunity(
+    wtf_size_t offset,
+    wtf_size_t min) const {
+  wtf_size_t pos = std::min(offset, string_.length());
   // +2 to ensure at least one code point is included.
-  unsigned end = std::min(pos + 2, string_.length());
+  wtf_size_t end = std::min(pos + 2, string_.length());
+  const UChar* chars16 = string_.Is8Bit() ? nullptr : string_.Span16().data();
   while (pos > min) {
-    unsigned next_break = NextBreakablePosition(pos, end);
+    wtf_size_t next_break = NextBreakablePosition(pos, end);
     if (next_break == pos) {
       return next_break;
     }
 
     // There's no break opportunities at |pos| or after.
     end = pos;
-    if (string_.Is8Bit())
+    if (!chars16) {
       --pos;
-    else
-      UNSAFE_TODO(U16_BACK_1(string_.Characters16(), 0, pos));
+    } else {
+      // We don't use string_.Span16() here for performance reasons.
+      // SAFETY: U16_BACK_1() accesses `pos - 1` and `pos - 2`, and `pos` is
+      // <= string_.length().
+      UNSAFE_BUFFERS(U16_BACK_1(chars16, 0, pos));
+    }
   }
   return min;
 }

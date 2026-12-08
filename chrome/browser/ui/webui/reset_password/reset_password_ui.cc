@@ -10,16 +10,16 @@
 
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/safe_browsing/chrome_password_protection_service.h"
+#include "chrome/browser/safe_browsing/password_protection/chrome_password_protection_service.h"
 #include "chrome/browser/ui/webui/reset_password/reset_password.mojom.h"
 #include "chrome/common/url_constants.h"
 #include "chrome/common/webui_url_constants.h"
-#include "chrome/grit/browser_resources.h"
+#include "chrome/grit/reset_password_resources.h"
+#include "chrome/grit/reset_password_resources_map.h"
 #include "components/password_manager/core/browser/password_manager_metrics_util.h"
 #include "components/safe_browsing/content/browser/password_protection/password_protection_service.h"
 #include "components/safe_browsing/core/browser/password_protection/metrics_util.h"
@@ -62,7 +62,7 @@ class ResetPasswordHandlerImpl : public mojom::ResetPasswordHandler {
       content::WebContents* web_contents,
       mojo::PendingReceiver<mojom::ResetPasswordHandler> receiver)
       : web_contents_(web_contents), receiver_(this, std::move(receiver)) {
-    DCHECK(web_contents);
+    CHECK(web_contents, base::NotFatalUntil::M162);
   }
 
   ResetPasswordHandlerImpl(const ResetPasswordHandlerImpl&) = delete;
@@ -78,7 +78,7 @@ class ResetPasswordHandlerImpl : public mojom::ResetPasswordHandler {
         ChromePasswordProtectionService::GetPasswordProtectionService(profile);
     if (service) {
       service->OnUserAction(
-          web_contents_,
+          web_contents_->GetWeakPtr(),
           service->reused_password_account_type_for_last_shown_warning(),
           RequestOutcome::UNKNOWN,
           LoginReputationClientResponse::VERDICT_TYPE_UNSPECIFIED,
@@ -101,11 +101,9 @@ PasswordType GetPasswordType(content::WebContents* web_contents) {
     return PasswordType::PASSWORD_TYPE_UNKNOWN;
   }
   auto& post_data = nav_entry->GetPostData()->elements()->at(0);
-  if (post_data.type() == network::DataElement::Tag::kBytes) {
+  if (const auto* bytes = post_data.TryAs<network::DataElementBytes>()) {
     int post_data_int = -1;
-    if (base::StringToInt(
-            post_data.As<network::DataElementBytes>().AsStringPiece(),
-            &post_data_int)) {
+    if (base::StringToInt(bytes->AsStringPiece(), &post_data_int)) {
       return static_cast<PasswordType>(post_data_int);
     }
   }
@@ -135,11 +133,8 @@ ResetPasswordUI::ResetPasswordUI(content::WebUI* web_ui)
       content::WebUIDataSource::CreateAndAdd(
           web_ui->GetWebContents()->GetBrowserContext(),
           chrome::kChromeUIResetPasswordHost);
-  webui::EnableTrustedTypesCSP(html_source);
-  html_source->AddResourcePath("reset_password.js", IDR_RESET_PASSWORD_JS);
-  html_source->AddResourcePath("reset_password.mojom-webui.js",
-                               IDR_RESET_PASSWORD_MOJOM_WEBUI_JS);
-  html_source->SetDefaultResource(IDR_RESET_PASSWORD_HTML);
+  webui::SetupWebUIDataSource(html_source, kResetPasswordResources,
+                              IDR_RESET_PASSWORD_RESET_PASSWORD_HTML);
   html_source->AddLocalizedStrings(PopulateStrings());
 }
 

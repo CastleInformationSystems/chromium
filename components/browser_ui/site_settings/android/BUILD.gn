@@ -8,6 +8,7 @@ import("//third_party/jni_zero/jni_zero.gni")
 generate_jni("site_settings_jni_headers") {
   sources = [
     "java/src/org/chromium/components/browser_ui/site_settings/GeolocationSetting.java",
+    "java/src/org/chromium/components/browser_ui/site_settings/PermissionSetting.java",
     "java/src/org/chromium/components/browser_ui/site_settings/WebsitePreferenceBridge.java",
   ]
 }
@@ -51,7 +52,8 @@ source_set("unit_tests") {
   ]
 }
 
-# Constants only target without dependencies to allow embedders to only include relevant code.
+# Constants only target without dependencies to allow embedders to only include
+# relevant code.
 android_library("constants_java") {
   sources = [ "java/src/org/chromium/components/browser_ui/site_settings/SingleCategorySettingsConstants.java" ]
 }
@@ -60,7 +62,6 @@ android_library("java") {
   sources = [
     "java/src/org/chromium/components/browser_ui/site_settings/AddExceptionPreference.java",
     "java/src/org/chromium/components/browser_ui/site_settings/AllSiteSettings.java",
-    "java/src/org/chromium/components/browser_ui/site_settings/AutoDarkMetrics.java",
     "java/src/org/chromium/components/browser_ui/site_settings/BaseSiteSettingsFragment.java",
     "java/src/org/chromium/components/browser_ui/site_settings/BinaryStatePermissionPreference.java",
     "java/src/org/chromium/components/browser_ui/site_settings/ChosenObjectInfo.java",
@@ -85,6 +86,7 @@ android_library("java") {
     "java/src/org/chromium/components/browser_ui/site_settings/NfcCategory.java",
     "java/src/org/chromium/components/browser_ui/site_settings/NotificationCategory.java",
     "java/src/org/chromium/components/browser_ui/site_settings/PermissionInfo.java",
+    "java/src/org/chromium/components/browser_ui/site_settings/PermissionSetting.java",
     "java/src/org/chromium/components/browser_ui/site_settings/RwsCookieInfo.java",
     "java/src/org/chromium/components/browser_ui/site_settings/SharedDictionaryInfo.java",
     "java/src/org/chromium/components/browser_ui/site_settings/SingleCategorySettings.java",
@@ -145,6 +147,7 @@ android_library("java") {
     "//third_party/androidx:androidx_browser_browser_java",
     "//third_party/androidx:androidx_core_core_java",
     "//third_party/androidx:androidx_fragment_fragment_java",
+    "//third_party/androidx:androidx_lifecycle_lifecycle_common_java",
     "//third_party/androidx:androidx_preference_preference_java",
     "//third_party/androidx:androidx_recyclerview_recyclerview_java",
     "//third_party/androidx:androidx_vectordrawable_vectordrawable_java",
@@ -159,21 +162,18 @@ android_library("java") {
   ]
 }
 
-android_library("javatests") {
+android_library("unit_device_javatests") {
   testonly = true
   sources = [
     "javatests/src/org/chromium/components/browser_ui/site_settings/WebsiteAddressTest.java",
     "javatests/src/org/chromium/components/browser_ui/site_settings/WebsiteGroupTest.java",
     "javatests/src/org/chromium/components/browser_ui/site_settings/WebsiteRowPreferenceTest.java",
-    "javatests/src/org/chromium/components/browser_ui/site_settings/WebsiteTest.java",
   ]
   deps = [
     ":java",
     "//base:base_java",
     "//base:base_java_test_support",
     "//components/browser_ui/settings/android:test_support_java",
-    "//components/content_settings/android:content_settings_enums_java",
-    "//components/content_settings/core/common:content_settings_types_java",
     "//content/public/android:content_java",
     "//third_party/android_deps:espresso_java",
     "//third_party/androidx:androidx_preference_preference_java",
@@ -192,6 +192,7 @@ robolectric_library("junit") {
     "junit/src/org/chromium/components/browser_ui/site_settings/DesktopSiteMetricsUnitTest.java",
     "junit/src/org/chromium/components/browser_ui/site_settings/SiteDataCleanerUnitTest.java",
     "junit/src/org/chromium/components/browser_ui/site_settings/SiteSettingsUnitTest.java",
+    "junit/src/org/chromium/components/browser_ui/site_settings/WebsiteTest.java",
   ]
 
   deps = [
@@ -209,6 +210,7 @@ robolectric_library("junit") {
     "//third_party/jni_zero:jni_zero_java",
     "//third_party/junit",
     "//third_party/mockito:mockito_java",
+    "//ui/android:ui_java_test_support",
     "//url:url_java",
   ]
 }

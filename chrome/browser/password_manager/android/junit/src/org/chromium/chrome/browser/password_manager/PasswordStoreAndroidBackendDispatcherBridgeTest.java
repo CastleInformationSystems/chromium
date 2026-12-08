@@ -28,11 +28,9 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.annotation.Config;
 
 import org.chromium.base.Callback;
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.base.test.util.Batch;
 import org.chromium.components.password_manager.core.browser.proto.ListAffiliatedPasswordsResult;
 import org.chromium.components.password_manager.core.browser.proto.ListAffiliatedPasswordsResult.AffiliatedPassword;
 import org.chromium.components.password_manager.core.browser.proto.ListPasswordsResult;
@@ -41,13 +39,12 @@ import org.chromium.components.password_manager.core.browser.proto.ListPasswords
 import org.chromium.components.password_manager.core.browser.proto.PasswordWithLocalData;
 import org.chromium.components.signin.AccountUtils;
 import org.chromium.components.sync.protocol.PasswordSpecificsData;
+import org.chromium.ui.test.util.MockitoHelper;
 
 import java.util.Optional;
 
 /** Tests that dispatcher bridge calls as invoked by the password store reach the backend. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
-@Batch(Batch.PER_CLASS)
 public class PasswordStoreAndroidBackendDispatcherBridgeTest {
 
     private static final PasswordSpecificsData.Builder sTestProfile =
@@ -86,7 +83,7 @@ public class PasswordStoreAndroidBackendDispatcherBridgeTest {
 
         // Ensure the backend is called with a valid success callback.
         mBackendDispatcherBridge.getAllLogins(kTestTaskId, sTestAccountEmail);
-        ArgumentCaptor<Callback<byte[]>> successCallback = ArgumentCaptor.forClass(Callback.class);
+        ArgumentCaptor<Callback<byte[]>> successCallback = MockitoHelper.callbackCaptor();
         verify(mBackendMock).getAllLogins(eq(sTestAccount), successCallback.capture(), any());
         assertNotNull(successCallback.getValue());
 
@@ -100,9 +97,8 @@ public class PasswordStoreAndroidBackendDispatcherBridgeTest {
         final int kTestTaskId = 42069;
 
         // Ensure the backend is called with a valid failure callback.
-        mBackendDispatcherBridge.getAllLogins(kTestTaskId, null);
-        ArgumentCaptor<Callback<Exception>> failureCallback =
-                ArgumentCaptor.forClass(Callback.class);
+        mBackendDispatcherBridge.getAllLogins(kTestTaskId, "");
+        ArgumentCaptor<Callback<Exception>> failureCallback = MockitoHelper.callbackCaptor();
         verify(mBackendMock).getAllLogins(eq(Optional.empty()), any(), failureCallback.capture());
         assertNotNull(failureCallback.getValue());
 
@@ -118,8 +114,7 @@ public class PasswordStoreAndroidBackendDispatcherBridgeTest {
 
         // Ensure the backend is called with a valid failure callback.
         mBackendDispatcherBridge.getAllLogins(kTestTaskId, sTestAccountEmail);
-        ArgumentCaptor<Callback<Exception>> failureCallback =
-                ArgumentCaptor.forClass(Callback.class);
+        ArgumentCaptor<Callback<Exception>> failureCallback = MockitoHelper.callbackCaptor();
         verify(mBackendMock).getAllLogins(eq(sTestAccount), any(), failureCallback.capture());
         assertNotNull(failureCallback.getValue());
 
@@ -136,9 +131,8 @@ public class PasswordStoreAndroidBackendDispatcherBridgeTest {
         final int kTestTaskId = 42069;
 
         // Ensure the backend is called with a valid failure callback.
-        mBackendDispatcherBridge.getAllLogins(kTestTaskId, null);
-        ArgumentCaptor<Callback<Exception>> failureCallback =
-                ArgumentCaptor.forClass(Callback.class);
+        mBackendDispatcherBridge.getAllLogins(kTestTaskId, "");
+        ArgumentCaptor<Callback<Exception>> failureCallback = MockitoHelper.callbackCaptor();
         verify(mBackendMock).getAllLogins(eq(Optional.empty()), any(), failureCallback.capture());
         assertNotNull(failureCallback.getValue());
 
@@ -156,7 +150,7 @@ public class PasswordStoreAndroidBackendDispatcherBridgeTest {
 
         // Ensure the backend is called with a valid success callback.
         mBackendDispatcherBridge.getAllLoginsWithBrandingInfo(kTestTaskId, sTestAccountEmail);
-        ArgumentCaptor<Callback<byte[]>> successCallback = ArgumentCaptor.forClass(Callback.class);
+        ArgumentCaptor<Callback<byte[]>> successCallback = MockitoHelper.callbackCaptor();
         verify(mBackendMock)
                 .getAllLoginsWithBrandingInfo(eq(sTestAccount), successCallback.capture(), any());
         assertNotNull(successCallback.getValue());
@@ -176,8 +170,7 @@ public class PasswordStoreAndroidBackendDispatcherBridgeTest {
 
         // Ensure the backend is called with a valid failure callback.
         mBackendDispatcherBridge.getAllLoginsWithBrandingInfo(kTestTaskId, sTestAccountEmail);
-        ArgumentCaptor<Callback<Exception>> failureCallback =
-                ArgumentCaptor.forClass(Callback.class);
+        ArgumentCaptor<Callback<Exception>> failureCallback = MockitoHelper.callbackCaptor();
         verify(mBackendMock)
                 .getAllLoginsWithBrandingInfo(eq(sTestAccount), any(), failureCallback.capture());
         assertNotNull(failureCallback.getValue());
@@ -193,9 +186,8 @@ public class PasswordStoreAndroidBackendDispatcherBridgeTest {
         final int kTestTaskId = 42069;
 
         // Ensure the backend is called with a valid failure callback.
-        mBackendDispatcherBridge.getAllLogins(kTestTaskId, null);
-        ArgumentCaptor<Callback<Exception>> failureCallback =
-                ArgumentCaptor.forClass(Callback.class);
+        mBackendDispatcherBridge.getAllLogins(kTestTaskId, "");
+        ArgumentCaptor<Callback<Exception>> failureCallback = MockitoHelper.callbackCaptor();
         verify(mBackendMock).getAllLogins(eq(Optional.empty()), any(), failureCallback.capture());
         assertNotNull(failureCallback.getValue());
 
@@ -214,8 +206,8 @@ public class PasswordStoreAndroidBackendDispatcherBridgeTest {
         final int kTestTaskId = 1337;
 
         // Ensure the backend is called with a valid success callback.
-        mBackendDispatcherBridge.getAutofillableLogins(kTestTaskId, null);
-        ArgumentCaptor<Callback<byte[]>> successCallback = ArgumentCaptor.forClass(Callback.class);
+        mBackendDispatcherBridge.getAutofillableLogins(kTestTaskId, "");
+        ArgumentCaptor<Callback<byte[]>> successCallback = MockitoHelper.callbackCaptor();
         verify(mBackendMock)
                 .getAutofillableLogins(eq(Optional.empty()), successCallback.capture(), any());
         assertNotNull(successCallback.getValue());
@@ -231,8 +223,7 @@ public class PasswordStoreAndroidBackendDispatcherBridgeTest {
 
         // Ensure the backend is called with a valid failure callback.
         mBackendDispatcherBridge.getAutofillableLogins(kTestTaskId, sTestAccountEmail);
-        ArgumentCaptor<Callback<Exception>> failureCallback =
-                ArgumentCaptor.forClass(Callback.class);
+        ArgumentCaptor<Callback<Exception>> failureCallback = MockitoHelper.callbackCaptor();
         verify(mBackendMock)
                 .getAutofillableLogins(eq(sTestAccount), any(), failureCallback.capture());
         assertNotNull(failureCallback.getValue());
@@ -249,8 +240,8 @@ public class PasswordStoreAndroidBackendDispatcherBridgeTest {
 
         // Ensure the backend is called with a valid success callback.
         mBackendDispatcherBridge.getLoginsForSignonRealm(
-                kTestTaskId, "https://test_signon_realm.com", null);
-        ArgumentCaptor<Callback<byte[]>> successCallback = ArgumentCaptor.forClass(Callback.class);
+                kTestTaskId, "https://test_signon_realm.com", "");
+        ArgumentCaptor<Callback<byte[]>> successCallback = MockitoHelper.callbackCaptor();
         verify(mBackendMock)
                 .getLoginsForSignonRealm(
                         any(), eq(Optional.empty()), successCallback.capture(), any());
@@ -268,8 +259,7 @@ public class PasswordStoreAndroidBackendDispatcherBridgeTest {
         // Ensure the backend is called with a valid failure callback.
         mBackendDispatcherBridge.getLoginsForSignonRealm(
                 kTestTaskId, "https://test_signon_realm.com", sTestAccountEmail);
-        ArgumentCaptor<Callback<Exception>> failureCallback =
-                ArgumentCaptor.forClass(Callback.class);
+        ArgumentCaptor<Callback<Exception>> failureCallback = MockitoHelper.callbackCaptor();
         verify(mBackendMock)
                 .getLoginsForSignonRealm(any(), eq(sTestAccount), any(), failureCallback.capture());
         assertNotNull(failureCallback.getValue());
@@ -287,7 +277,7 @@ public class PasswordStoreAndroidBackendDispatcherBridgeTest {
         // Ensure the backend is called with a valid success callback.
         mBackendDispatcherBridge.getAffiliatedLoginsForSignonRealm(
                 kTestTaskId, "https://test_signon_realm.com", sTestAccountEmail);
-        ArgumentCaptor<Callback<byte[]>> successCallback = ArgumentCaptor.forClass(Callback.class);
+        ArgumentCaptor<Callback<byte[]>> successCallback = MockitoHelper.callbackCaptor();
         verify(mBackendMock)
                 .getAffiliatedLoginsForSignonRealm(
                         any(), eq(sTestAccount), successCallback.capture(), any());
@@ -311,8 +301,7 @@ public class PasswordStoreAndroidBackendDispatcherBridgeTest {
         // Ensure the backend is called with a valid failure callback.
         mBackendDispatcherBridge.getAffiliatedLoginsForSignonRealm(
                 kTestTaskId, "https://test_signon_realm.com", sTestAccountEmail);
-        ArgumentCaptor<Callback<Exception>> failureCallback =
-                ArgumentCaptor.forClass(Callback.class);
+        ArgumentCaptor<Callback<Exception>> failureCallback = MockitoHelper.callbackCaptor();
         verify(mBackendMock)
                 .getAffiliatedLoginsForSignonRealm(
                         any(), eq(sTestAccount), any(), failureCallback.capture());
@@ -330,7 +319,7 @@ public class PasswordStoreAndroidBackendDispatcherBridgeTest {
 
         // Ensure the backend is called with a valid success callback.
         byte[] pwdWithLocalData = sTestPwdWithLocalData.build().toByteArray();
-        mBackendDispatcherBridge.addLogin(kTestTaskId, pwdWithLocalData, null);
+        mBackendDispatcherBridge.addLogin(kTestTaskId, pwdWithLocalData, "");
         ArgumentCaptor<Runnable> successCallback = ArgumentCaptor.forClass(Runnable.class);
         verify(mBackendMock)
                 .addLogin(any(), eq(Optional.empty()), successCallback.capture(), any());
@@ -347,8 +336,7 @@ public class PasswordStoreAndroidBackendDispatcherBridgeTest {
         // Ensure the backend is called with a valid failure callback.
         byte[] pwdWithLocalData = sTestPwdWithLocalData.build().toByteArray();
         mBackendDispatcherBridge.addLogin(kTestTaskId, pwdWithLocalData, sTestAccountEmail);
-        ArgumentCaptor<Callback<Exception>> failureCallback =
-                ArgumentCaptor.forClass(Callback.class);
+        ArgumentCaptor<Callback<Exception>> failureCallback = MockitoHelper.callbackCaptor();
         verify(mBackendMock).addLogin(any(), eq(sTestAccount), any(), failureCallback.capture());
         assertNotNull(failureCallback.getValue());
 
@@ -364,7 +352,7 @@ public class PasswordStoreAndroidBackendDispatcherBridgeTest {
 
         // Ensure the backend is called with a valid success callback.
         byte[] pwdWithLocalData = sTestPwdWithLocalData.build().toByteArray();
-        mBackendDispatcherBridge.updateLogin(kTestTaskId, pwdWithLocalData, null);
+        mBackendDispatcherBridge.updateLogin(kTestTaskId, pwdWithLocalData, "");
         ArgumentCaptor<Runnable> successCallback = ArgumentCaptor.forClass(Runnable.class);
         verify(mBackendMock)
                 .updateLogin(any(), eq(Optional.empty()), successCallback.capture(), any());
@@ -381,8 +369,7 @@ public class PasswordStoreAndroidBackendDispatcherBridgeTest {
         // Ensure the backend is called with a valid failure callback.
         byte[] pwdWithLocalData = sTestPwdWithLocalData.build().toByteArray();
         mBackendDispatcherBridge.updateLogin(kTestTaskId, pwdWithLocalData, sTestAccountEmail);
-        ArgumentCaptor<Callback<Exception>> failureCallback =
-                ArgumentCaptor.forClass(Callback.class);
+        ArgumentCaptor<Callback<Exception>> failureCallback = MockitoHelper.callbackCaptor();
         verify(mBackendMock).updateLogin(any(), eq(sTestAccount), any(), failureCallback.capture());
         assertNotNull(failureCallback.getValue());
 
@@ -398,7 +385,7 @@ public class PasswordStoreAndroidBackendDispatcherBridgeTest {
 
         // Ensure the backend is called with a valid success callback.
         byte[] pwdSpecificsData = sTestProfile.build().toByteArray();
-        mBackendDispatcherBridge.removeLogin(kTestTaskId, pwdSpecificsData, null);
+        mBackendDispatcherBridge.removeLogin(kTestTaskId, pwdSpecificsData, "");
         ArgumentCaptor<Runnable> successCallback = ArgumentCaptor.forClass(Runnable.class);
         verify(mBackendMock)
                 .removeLogin(any(), eq(Optional.empty()), successCallback.capture(), any());
@@ -415,8 +402,7 @@ public class PasswordStoreAndroidBackendDispatcherBridgeTest {
         // Ensure the backend is called with a valid failure callback.
         byte[] pwdSpecificsData = sTestProfile.build().toByteArray();
         mBackendDispatcherBridge.removeLogin(kTestTaskId, pwdSpecificsData, sTestAccountEmail);
-        ArgumentCaptor<Callback<Exception>> failureCallback =
-                ArgumentCaptor.forClass(Callback.class);
+        ArgumentCaptor<Callback<Exception>> failureCallback = MockitoHelper.callbackCaptor();
         verify(mBackendMock).removeLogin(any(), eq(sTestAccount), any(), failureCallback.capture());
         assertNotNull(failureCallback.getValue());
 

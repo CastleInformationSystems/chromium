@@ -7,7 +7,6 @@
 <translation id="1049926623896334335">የWord ሰነድ</translation>
 <translation id="1056775291175587022">ምንም አውታረ መረቦች የሉም</translation>
 <translation id="1056898198331236512">ማስጠንቀቂያ</translation>
-<translation id="1060368002126861100">ፋይሎችን በ<ph name="APP_NAME" /> ለመክፈት፣ መጀመሪያ ወደ የመስኮቶች ፋይሎች አቃፊዉ ይውሰዷቸው።</translation>
 <translation id="1062407476771304334">ተካ</translation>
 <translation id="1119383441774809183">ኤስኤምኤሶችን አሳይ</translation>
 <translation id="1119447706177454957">ውስጣዊ ስህተት</translation>
@@ -30,6 +29,7 @@
 <translation id="1209796539517632982">የራስ-ሰር ስም አገልጋዮች</translation>
 <translation id="1210831758834677569">ላኦኛ</translation>
 <translation id="1221555006497674479">ማከማቻ ዝቅተኛ ነው ከእርስዎ <ph name="TOTAL_SPACE" /> የተጋራ Drive ማከማቻ <ph name="REMAINING_PERCENTAGE" />% ቀርቷል።</translation>
+<translation id="1239594683407221485">የመሣሪያውን ይዘት በፋይሎች መተግበሪያው ውስጥ ያስሱት።</translation>
 <translation id="1243314992276662751">ስቀል</translation>
 <translation id="1249250836236328755">ዘውግ</translation>
 <translation id="1254593899333212300">ቀጥተኛ የበይነመረብ ግንኙነት</translation>
@@ -41,6 +41,7 @@
 <translation id="1306130176943817227">መሰረዝ አይቻልም። ንጥል ጥቅም ላይ እየዋለ ነው።</translation>
 <translation id="1307931752636661898">የLinux ፋይሎችን መመልከት አልተቻለም</translation>
 <translation id="1313405956111467313">ራስ-ሰር የተኪ ውቅር</translation>
+<translation id="1340527397989195812">የፋይሎች መተግበሪያውን በመጠቀም በመሣሪያው ውስጥ ያለ የማህደረመረጃ ምትኬ ያስቀምጡ።</translation>
 <translation id="134645005685694099">የእርስዎ መሣሪያ የፋይል ማስመርን አብርቶ ለማቆየት በቂ የማከማቻ ቦታ የለውም። አዲስ ፋይሎች ከአሁን ወዲህ በራስ ሰር አይሰምሩም።</translation>
 <translation id="1353686479385938207"><ph name="PROVIDER_NAME" />፦ <ph name="NETWORK_NAME" /></translation>
 <translation id="1358735829858566124">ፋይሉ ወይም አቃፊው ሊሰራበት የሚችል አይደለም።</translation>
@@ -53,10 +54,11 @@
 <translation id="1399511500114202393">ምንም የተጠቃሚ እውቅና ማረጋገጫ የለም</translation>
 <translation id="1403008701842173542">ሁሉም ቦታ</translation>
 <translation id="1404323374378969387">ኖርዌይኛ</translation>
-<translation id="1433628812591023318">Parallels Desktop ውስጥ ፋይሎችን ለመጣል ፋይሉ ወደ Windows ፋይሎች መዛወር አለበት።</translation>
-<translation id="1435838927755162558">አቃፊን ለParallels ዴስክቶፕ አጋራ</translation>
+<translation id="1408504635543854729">የመሣሪያውን ይዘት በፋይሎች መተግበሪያው ውስጥ ያስሱት። ይዘቱ በአስተዳዳሪ የተገደበ ነው እና ሊሻሻል አይችልም።</translation>
+<translation id="1412476183660741812">የተፈረመ የድር ቅርቅብ</translation>
 <translation id="1439919885608649279">አበቦች የያዘ ሰው</translation>
 <translation id="1458457385801829801"><ph name="TARGET_NAME" /> አስወጣ</translation>
+<translation id="1464781208867302907">ለመሣሪያ ምርጫዎች፣ ወደ ቅንብሮች ሂድ</translation>
 <translation id="146691674290220697"><ph name="NUMBER_OF_FILES" /> ፋይሎች የተመሰጠሩ በመሆናቸው ሊቀዱ አልቻሉም።</translation>
 <translation id="1471718551822868769">ስሎቫክኛ</translation>
 <translation id="1482884275703521657">ፊንላንድኛ</translation>
@@ -71,6 +73,7 @@
 <translation id="1577977504532381335">የአስተዳዳሪ መመሪያን ይገምግሙ</translation>
 <translation id="158849752021629804">የቤት አውታረ መረብ ያስፈልጋል</translation>
 <translation id="1589128298353575783"><ph name="NUMBER_OF_PB" /> ፔባ</translation>
+<translation id="1593594475886691512">ቅርጸት በመስራት ላይ...</translation>
 <translation id="1601786938618212857">ዚፕ</translation>
 <translation id="1620510694547887537">ካሜራ</translation>
 <translation id="162175252992296058">ፖርቱጋልኛ በአሜሪካ ዓለም አቀፍ ቁልፍ ሰሌዳ</translation>
@@ -126,6 +129,7 @@
 <translation id="2001796770603320721">በDrive ውስጥ ያስተዳድሩ</translation>
 <translation id="2004942826429452291">ፋይሎች በደመናው ውስጥ እና በዚህ Chromebook ላይ ይቀመጣሉ።</translation>
 <translation id="2009067268969781306">አንጻፊን መቅረጽ በላዩ ላይ ያለን ሁሉንም ውሂብ ይሰርዛል። ይህ እርምጃ ሊቀለበስ አይችልም።</translation>
+<translation id="2018352199541442911">ይቅርታ፣ ውጫዊ ማከማቻዎ በዚህ ጊዜ አይደገፍም።</translation>
 <translation id="2025955442973426285">ትግርኛ</translation>
 <translation id="2029385776150020336">የአሜሪካ ተቀጥሎ</translation>
 <translation id="2037845485764049925">ሩሲያኛ</translation>
@@ -148,6 +152,7 @@
 <translation id="2142680004883808240">ሩሲያኛ በፎነቲክ YaZHert ቁልፍ ሰሌዳ</translation>
 <translation id="2143778271340628265">የእራስ ተኪ ውቅር</translation>
 <translation id="2148716181193084225">ዛሬ</translation>
+<translation id="2148756636027685713">ቅርጸት መስራት ተጠናቅቋል</translation>
 <translation id="2161573825856688200">የGoogle ፕሮጀክት</translation>
 <translation id="2163152940313951844">ልክ ያልሆነ ቁምፊ፦ <ph name="CHARACTER_NAME" /></translation>
 <translation id="2178056538281447670">Microsoft 365</translation>
@@ -193,6 +198,7 @@
 <translation id="2468402215065996499">ታማጎቺ</translation>
 <translation id="2468470447085858632">በፋይል ማስመር የእርስዎን የGoogle Drive ፋይሎች ከመስመር ውጭ ይድረሱ</translation>
 <translation id="2470939964922472929">የተሳሳተ ፒን ከልክ በላይ ብዙ ጊዜ ገብቷል። አዲስ ፒን ለማቀናበር በአገልግሎት አቅራቢዎ የቀረበውን ባለ8 አሃዝ የግል እገዳ ማንሻ ቁልፍ (PUK) ያስገቡ።</translation>
+<translation id="249113932447298600">ይቅርታ፣ መሣሪያ <ph name="DEVICE_LABEL" /> በአሁኑ ጊዜ አይደገፍም።</translation>
 <translation id="2500392669976258912">የጉጃራቲ ፎነቲክ</translation>
 <translation id="2515586267016047495">Alt</translation>
 <translation id="2517472476991765520">ቃኝ</translation>
@@ -215,17 +221,19 @@
 <translation id="2653059201992392941"><ph name="RETRIES" /> ቀሪ ሙከራዎች አሉዎት።</translation>
 <translation id="2663066752008346276">በርማኛ/ሚያንማር በሚያንሳን ቁልፍ ሰሌዳ</translation>
 <translation id="2664412712123763093">የፋይል ቦታ</translation>
+<translation id="2665919335226618153">ኧረ ቴች! ቅርጸት በሚሰራለት ጊዜ የሆነ ስህተት ነበር።</translation>
 <translation id="2672394942808662069">የካናዳ ባለብዙ ቋንቋ</translation>
 <translation id="2707357721402813583">አየርላንድኛ</translation>
 <translation id="2708477391501452176">የፈረንሳይኛ BÉPO</translation>
 <translation id="2719020180254996569">አውታረ መረብ <ph name="NETWORK_INDEX" /> ከ<ph name="NETWORK_COUNT" />፣ <ph name="NETWORK_NAME" />፣ <ph name="CONNECTION_STATUS" />፣ ዝርዝሮች</translation>
 <translation id="2724954091494693138">ቱርክኛ በF-ቁልፍ ሰሌዳ</translation>
+<translation id="2727633948226935816">ዳግም አታስታውሰኝ</translation>
 <translation id="2728450421877450246">ፈረንሳይኛ</translation>
 <translation id="2732288874651063549">የ<ph name="VM_NAME" /> ማጋራትን ያስተዳድሩ</translation>
 <translation id="2732839045120506979">ቪዬትናምኛ VNI</translation>
-<translation id="2735623501230989521">Parallels ዴስክቶፕ በ<ph name="FOLDER_NAME" /> አቃፊው ውስጥ ያሉ ፋይሎችን እንዲደርስ ፈቃድ ይስጡት</translation>
 <translation id="2764206540577097904">ሁሉንም የእርስዎን የግለሰብ የGoogle Workspace ማከማቻ ተጠቅመዋል።</translation>
 <translation id="2771816809568414714">ቺዝ</translation>
+<translation id="2783909841122647548">የDebian ጥቅል ጭነቶች ከእንግዲህ አይደገፉም። <ph name="BEGIN_LINK" />የበለጠ ለመረዳት<ph name="END_LINK" /></translation>
 <translation id="2802583107108007218">ስለ እነዚህ ገደቦች የበለጠ ይወቁ</translation>
 <translation id="2803375539583399270">ፒን ያስገቡ</translation>
 <translation id="2817444452774702982">ጆርጂያኛ</translation>
@@ -255,7 +263,6 @@
 <translation id="303198083543495566">ጂኦግራፊ</translation>
 <translation id="3044404008258011032">እነዚህን ንጥሎች ወደነበሩበት ለመመለስ ከመጣያ ውጭ ወደ አዲስ አቃፊ ይጎትቷቸው። ለእነዚህ ንጥሎች የመጀመሪያው አቃፊ «<ph name="PARENT_FOLDER_NAME" />» ተሰርዟል።</translation>
 <translation id="3047197340186497470">ቻይንኛ ዳዪ</translation>
-<translation id="3067790092342515856">የWindows ፋይሎች</translation>
 <translation id="3083975830683400843">Chromebits</translation>
 <translation id="3085752524577180175">የSOCKS አስተናጋጅ</translation>
 <translation id="3091469289665833668">ሮማኒያኛ</translation>
@@ -287,9 +294,11 @@
 <translation id="3293023191599135697">የደብሊውኢፒ አውታረመረቦች አይደገፉም</translation>
 <translation id="3295006446256079333">ይህ መጠን</translation>
 <translation id="3295357220137379386">መሣሪያው ሥራ ላይ ነው</translation>
+<translation id="3305389145870741612">ቅርጸት የመስራት ሂደቱ አንድ ሁለት ሰከንዶች ሊወስድ ይችላል። እባክዎ ይጠብቁ።</translation>
 <translation id="3307875152560779385">ዩክሬንኛ</translation>
 <translation id="3326821416087822643"><ph name="FILE_NAME" />ን በማጨቅ ላይ...</translation>
 <translation id="3335337277364016868">የተቀረጸበት ዓመት</translation>
+<translation id="3348038390189153836">ተነቃይ መሣሪያ ተገኝቷል</translation>
 <translation id="3353984535370177728">የሚሰቅሉትን አቃፊ ይምረጡ</translation>
 <translation id="3356580349448036450">ተጠናቅቋል</translation>
 <translation id="3358452157379365236">ጊታር</translation>
@@ -315,7 +324,6 @@
 <translation id="3529424493985988200">ለዝርዝሮች አስተዳዳሪዎን ያነጋግሩ።</translation>
 <translation id="3548125359243647069">የተሳሳተ ፒን ከልክ በላይ ብዙ ጊዜ ገብቷል።</translation>
 <translation id="3549797760399244642">ወደ drive.google.com ይሂዱ...</translation>
-<translation id="3553048479571901246">ፋይሎችን በ<ph name="APP_NAME" /> ለመክፈት፣መጀመሪያ ወደ የመስኮቶች ፋይሎች አቃፊዉ ይቅዱዋቸው።</translation>
 <translation id="3556731189587832921">እንግሊዝኛ (አሜሪካ) በዓለም ከአቀፍ ፒሲ ቁልፍ ሰሌዳ</translation>
 <translation id="3557414470514932909"><ph name="FILE_NAME" />ን ወደ መጣያው በመውሰድ ላይ</translation>
 <translation id="3560848236447534728">የአርሜኒያ ፎነቲክ</translation>
@@ -369,6 +377,7 @@
 <translation id="3971140002794351170">የሞባይል መገለጫን ያውርዱ፣ አውታረ መረብ <ph name="NETWORK_INDEX" /> ከ<ph name="NETWORK_COUNT" />፣ <ph name="NETWORK_NAME" />፣ <ph name="NETWORK_PROVIDER_NAME" /></translation>
 <translation id="3973925058222872294">እንግሊዝኛ (ዩኬ)</translation>
 <translation id="3975895378829046965">ባንግላ ፎነቲክ</translation>
+<translation id="3983764759749072418">የPlay መደብር መተግበሪያዎች የዚህ መሣሪያ መዳረሻ አላቸው።</translation>
 <translation id="3999574733850440202">በቅርቡ የተከፈቱት የMicrosoft ፋይሎች ወደ OneDrive ተንቀሳቅሰዋል</translation>
 <translation id="4002066346123236978">ርዕስ</translation>
 <translation id="4017788180641807848">እንግሊዝኛ (አሜሪካ) ከዎርክማን ቁልፍ ሰሌዳ ጋር</translation>
@@ -394,6 +403,7 @@
 <translation id="421017592316736757">ይህን ፋይል ለመድረስ መስመር ላይ መሆን አለብዎት።</translation>
 <translation id="4212740939091998969">«<ph name="FOLDER_NAME" />» የሚባል አቃፊ አስቀድሞ አለ። እባክዎ የተለየ ስም ይምረጡ።</translation>
 <translation id="4218274196133425560">ለ<ph name="HOST_NAME" /> ልዩ ሁኔታዎችን አስወግድ</translation>
+<translation id="4242533952199664413">ቅንብሮችን ክፈት</translation>
 <translation id="4261901459838235729">Google ማቅረቢያ</translation>
 <translation id="4277536868133419688"><ph name="FILTER_NAME" /> ማጣሪያ በርቷል።</translation>
 <translation id="4290535918735525311">1 አቃፊ ከLinux ጋር ተጋርቷል</translation>
@@ -434,7 +444,6 @@
 <translation id="4477002475007461989">ሮማኒያኛ</translation>
 <translation id="4508265954913339219">ማግበር አልተሳካም</translation>
 <translation id="4509667233588080747">እንግሊዝኛ (አሜሪካ) በዎርክማን ዓለም አቀፍ ቁልፍ ሰሌዳ</translation>
-<translation id="4527800702232535228">ይህ አቃፊ ለParallels ዴስክቶፕ ተጋርቷል</translation>
 <translation id="4552678318981539154">ተጨማሪ ማከማቻ ይግዙ</translation>
 <translation id="4552759165874948005"><ph name="NETWORK_TYPE" /> አውታረ መረብ፣ የሲግናል ጥንካሬ <ph name="SIGNAL_STRENGTH" />%</translation>
 <translation id="4559767610552730302">Bokeh</translation>
@@ -468,8 +477,8 @@
 <translation id="4779136857077979611">ኦኒጊሪ</translation>
 <translation id="4784330909746505604">PowerPoint ማቅረቢያ</translation>
 <translation id="4788401404269709922"><ph name="NUMBER_OF_KB" /> ኪባ</translation>
-<translation id="4789067489790477934">Parallels ዴስክቶፕ በእርስዎ Google Drive ውስጥ ፋይሎችን የመድረስ ፈቃድ ይስጧቸው። ለውጦች ከሌሎች መሣሪያዎችዎ ጋር ይሳመራሉ።</translation>
 <translation id="4790766916287588578">ሕንድኛ በInScript ቁልፍ ሰሌዳ</translation>
+<translation id="4798645114741131062">የእርስዎ የChromeOS Flex መሣሪያ በቅርቡ ዝማኔዎችን መቀበል ያቆማል። ወደ የChromeOS መሣሪያ ማላቅን ያስቡበት።</translation>
 <translation id="4801956050125744859">ሁለቱንም አስቀምጥ</translation>
 <translation id="4802185962157240723">ሀንጋሪኛ</translation>
 <translation id="4804827417948292437">አቮካዶ</translation>
@@ -487,12 +496,10 @@
 <translation id="4880214202172289027">የድምጽ ተንሸራታች</translation>
 <translation id="4881695831933465202">ክፍት የሚሆንባቸው</translation>
 <translation id="4891091358278567964">እነዚህን ንጥሎች ወደነበሩበት ለመመለስ ከመጣያ ውጭ ወደ አዲስ አቃፊ ይጎትቷቸው። ለእነዚህ ንጥሎች የመጀመሪያዎቹ አቃፊዎች ተሰርዘዋል።</translation>
-<translation id="4900532980794411603">በParallels ዴስክቶፕ አጋራ</translation>
 <translation id="4902546322522096650">አውታረ መረብ <ph name="NETWORK_INDEX" /> ከ<ph name="NETWORK_COUNT" />፣ <ph name="NETWORK_NAME" />፣ <ph name="SECURITY_STATUS" />፣ ሲግናል ጥንካሬ <ph name="SIGNAL_STRENGTH" />%፣ አገናኝ</translation>
 <translation id="4906580650526544301">አውታረ መረብ <ph name="NETWORK_INDEX" /> ከ<ph name="NETWORK_COUNT" />, <ph name="PHONE_NAME" />፣ <ph name="PROVIDER_NAME" />፣ <ph name="CONNECTION_STATUS" />፣ የሲግናል ጥንካሬ <ph name="SIGNAL_STRENGTH" />%፣ የስልክ ባትሪ <ph name="BATTERY_STATUS" />%፣ ዝርዝሮች</translation>
 <translation id="4935975195727477204">የጋንዛኒያ አበባ</translation>
 <translation id="4943368462779413526">የአሜሪካ እግር ኳስ</translation>
-<translation id="4961158930123534723">1 አቃፊ ለParallels ዴስክቶፕ ተጋርቷል</translation>
 <translation id="4965874878399872778">ፋይሎችን ከድርጅትዎ የደህንነት መመሪያዎች ጋር በመፈተሽ ላይ…</translation>
 <translation id="496656650103537022"><ph name="FILE_NAME" /> ወደነበረበት ተመልሷል</translation>
 <translation id="4969785127455456148">አልበም</translation>
@@ -507,16 +514,15 @@
 <translation id="5011233892417813670">Chromebook</translation>
 <translation id="5024856940085636730">አንድ ክወና ከሚጠበቀው በላይ ጊዜ እየወሰደ ነው። ማቋረጥ ይፈልጋሉ?</translation>
 <translation id="5036141350290856713">የራሽያኛ ፎነቲክ</translation>
-<translation id="5036159836254554629">የParallels ዴስክቶፕ ማጋራትን አቀናብር</translation>
 <translation id="5038625366300922036">ተጨማሪ ይመልከቱ...</translation>
 <translation id="5044852990838351217">አርሜኒያኛ</translation>
 <translation id="5045550434625856497">ትክክል ያልሆነ የይለፍ ቃል</translation>
 <translation id="5059127710849015030">በኔፓል ቋንቋ ፊደል መጻፍ</translation>
 <translation id="5068919226082848014">ፒዛ</translation>
+<translation id="5075336522277785691"><ph name="EXTENSION_NAME" /> የተኪ መሻሪያ ደንቦችን አቀናብረዋል</translation>
 <translation id="5081517858322016911"><ph name="TOTAL_FILE_SIZE" /> ከፋይሎች ይሰረዛል</translation>
 <translation id="508423945471810158"><ph name="NUMBER_OF_ITEMS" /> ንጥሎችን ወደ <ph name="FOLDER_NAME" /> በመውሰድ ላይ</translation>
 <translation id="509429900233858213">ስህተት አጋጥሟል።</translation>
-<translation id="5102922915594634436">የሰመሩ ማቀፊያዎችን አስተዳድር</translation>
 <translation id="5109254780565519649">ስህተት አጋጥሟል። አንዳንድ ንጥሎች ወደነበሩበት አልተመለሱም።</translation>
 <translation id="5110329002213341433">እንግሊዝኛ (ካናዳ)</translation>
 <translation id="5119780910075847424">ማስመር ባለበት ቆሟል</translation>
@@ -547,6 +553,7 @@
 <translation id="5275973617553375938">ከGoogle Drive መልሰው የተገኙ ፋይሎች</translation>
 <translation id="5278111733643988471">ይህን ንጥል ወደነበረበት ለመመለስ ከመጣያ ውጭ ወደ አዲስ አቃፊ ይጎትቱት። ለዚህ ንጥል የመጀመሪያው አቃፊ «<ph name="PARENT_FOLDER_NAME" />» ተሰርዟል።</translation>
 <translation id="5288441970121584418">በርገር</translation>
+<translation id="529175790091471945">ይህን መሣሪያ ቅርጸት ይስሩለት</translation>
 <translation id="5293615890992542006">ይህን ፋይል ማንቀሳቀስ በአስተዳዳሪ መመሪያ ታግዷል</translation>
 <translation id="5305688511332277257">ምንም አልተጫነም</translation>
 <translation id="5317780077021120954">አስቀምጥ</translation>
@@ -562,6 +569,7 @@
 <translation id="5411472733320185105">ተኪ ቅንብሮቹን ለእነዚህ አስተናጋጆች እና ጎራዎች አይጠቀሙ፦</translation>
 <translation id="541890217011173530">ሶራኒ ኩርድኛ በእንግሊዝኛ ላይ በተመሠረተ ቁልፍ ሰሌዳ</translation>
 <translation id="5422221874247253874">የመዳረሻ ነጥብ</translation>
+<translation id="5422781158178868512">ይቅርታ፣ የውጫዊ ማከማቻ መሣሪያዎ ሊታወቅ አልቻለም።</translation>
 <translation id="5438282218546237410">ለ <ph name="SEARCH_TERM" /> ምንም ውጤቶች የሉም።</translation>
 <translation id="5447680084201416734">በቂ ማከማቻ የለም።</translation>
 <translation id="5449551289610225147">ልክ ያልኾነ የይለፍ ቃል</translation>
@@ -582,6 +590,7 @@
 <translation id="5580591966435005537">ምናባዊ ማሽን</translation>
 <translation id="5583640892426849032">Backspace</translation>
 <translation id="5583664733673201137">የሥርዓተ ነጥብ ስፋት ሙሉ ነው</translation>
+<translation id="5585912436068747822">ቅርጸት መስራት አልተሳካም</translation>
 <translation id="5596627076506792578">ተጨማሪ አማራጮች</translation>
 <translation id="5602622065581044566">ቡልጋሪያኛ በፎነቲክ ቁልፍ ሰሌዳ</translation>
 <translation id="5604409170937514933">ስዊድንኛ</translation>
@@ -608,10 +617,12 @@
 <translation id="5760252553414789727"><ph name="SELECTED_FILES_COUNT" /> ንጥሎች ተመርጠዋል</translation>
 <translation id="5763377084591234761">ጀርመንኛ (ስዊዘርላንድ)</translation>
 <translation id="5769519078756170258">የሚገለል አስተናጋጅ ወይም ጎራ</translation>
+<translation id="5774295353725270860">የፋይሎች መተግበሪያን ክፈት</translation>
 <translation id="5775750595919327203">ኡርዱ</translation>
 <translation id="5776325638577448643">ደምስስ እና ቅረጽ</translation>
 <translation id="57838592816432529">ድምፅ ይዝጉ</translation>
 <translation id="5788127256798019331">የPlay ፋይሎች</translation>
+<translation id="5788367137662787332">ይቅርታ፣ በመሣሪያ <ph name="DEVICE_LABEL" /> ላይ ያለ ቢያንስ አንድ ክፍልፍል ሊፈናጠጥ አልቻለም።</translation>
 <translation id="5804245609861364054">በከናዳ ቋንቋ ፊደል መጻፍ</translation>
 <translation id="5814126672212206791">የግንኙነት ዓይነት</translation>
 <translation id="5817397429773072584">ባህላዊ ቻይንኛ</translation>
@@ -619,6 +630,7 @@
 <translation id="5819442873484330149">ሃንጉል 3 ስብስብ (የመጨረሻ)</translation>
 <translation id="5832976493438355584">ተቆልፏል</translation>
 <translation id="5833610766403489739">ይህ ፋይል ወደሆነ ቦታ ሄዷል። እባክዎ የውርድ አካባቢዎን ያረጋግጡና እንደገና ይሞክሩ።</translation>
+<translation id="5833859326857395309">የመጨረሻ ዝማኔ</translation>
 <translation id="5838451609423551646">ሁሉም ግቤቶች ከምርጫ ተወግደዋል።</translation>
 <translation id="5845721951356578987">ነርስ</translation>
 <translation id="5858478190805449225">የባትሪ ኃይል ቆጣቢ ሁነታ በርቷል። የባትሪ ኃይል ቆጣቢ ሁነታ ሲጠፋ እንደገና ይሞክሩ።</translation>
@@ -667,6 +679,7 @@
 <translation id="6220423280121890987">ፑንጃቢ</translation>
 <translation id="6224240818060029162">ዴንማርክኛ</translation>
 <translation id="6224253798271602650">ቅርጸት <ph name="DRIVE_NAME" /></translation>
+<translation id="6224481128663248237">ቅርጸት መስራት በተሳካ ሁኔታ ተጠናቅቋል!</translation>
 <translation id="6241349547798190358">ደች (ቤልጂየም)</translation>
 <translation id="6267547857941397424">አውታረ መረብ <ph name="NETWORK_INDEX" /> ከ<ph name="NETWORK_COUNT" />፣ <ph name="PHONE_NAME" />፣ የሲግናል ጥንካሬ <ph name="SIGNAL_STRENGTH" />%፣ የስልክ ባትሪ <ph name="BATTERY_STATUS" />%፣ አገናኝ</translation>
 <translation id="6269630227984243955">ማላይኛ</translation>
@@ -712,9 +725,7 @@
 <translation id="656398493051028875">«<ph name="FILENAME" />»ን በመሰረዝ ላይ...</translation>
 <translation id="6581162200855843583">Google Drive አገናኝ</translation>
 <translation id="6588648400954570689">የፋይል ማስመር ቅንብሮች</translation>
-<translation id="6594855146910089723">ይህ አቃፊ ለLinux እና ለParallels ዴስክቶፕ ተጋርቷል</translation>
 <translation id="6607272825297743757">የፋይል መረጃ</translation>
-<translation id="6609332149380188670"><ph name="NUMBER_OF_ITEMS" /> አቃፊዎች ለParallels ዴስክቶፕ ተጋርተዋል</translation>
 <translation id="6629518321609546825">ቢያንስ 4 ቁጥሮችን ያስገቡ</translation>
 <translation id="6643016212128521049">አጽዳ</translation>
 <translation id="6650726141019353908">ሮዝ ቢራቢሮ</translation>
@@ -802,9 +813,11 @@
 <translation id="7224162581405244205">አይስላንድኛ</translation>
 <translation id="7229570126336867161">ኢቪዲኦ ያስፈልጋል</translation>
 <translation id="7230898482850090046">አስተዳዳሪዎ እርስዎ «የሲም ቆልፍ» ቅንብሩን እንዲያጠፉ ጠይቋል</translation>
+<translation id="7232750842195536390">ዳግም መሰየም አልተሳካም</translation>
 <translation id="7238097264433196391">የአንጻፊ ስም</translation>
 <translation id="7238643356913091553"><ph name="NETWORK_NAME" />፣ ዝርዝሮች</translation>
 <translation id="7246947237293279874">የኤፍቲፒ ተኪ</translation>
+<translation id="725109152065019550">ይቅርታ፣ አስተዳዳሪዎ በመለያዎ ላይ ውጫዊ ማከማቻን አሰናክሏል።</translation>
 <translation id="7256405249507348194">ያልታወቀ ስህተት፦ <ph name="DESC" /></translation>
 <translation id="7268659760406822741">የሚገኙ አገልግሎቶች</translation>
 <translation id="7291818353625820805">ቁልፎች እንዲደጋገሙ ይፈልጋሉ? በቁልፍ ሰሌዳ ቅንብሮች ውስጥ የአጽንዖት ምልክቶችን ያጥፉ</translation>
@@ -827,9 +840,9 @@
 <translation id="7417705661718309329">Google ካርታ</translation>
 <translation id="7419668828140929293">«<ph name="FILENAME" />»ን ወደነበረበት በመመለስ ላይ</translation>
 <translation id="7435577899926900307">የአሜሪካ ድቮራክ</translation>
+<translation id="7436921188514130341">ኧረ ቴች! ዳግም በሚሰየምበት ጊዜ የሆነ ስህተት ነበር።</translation>
 <translation id="7458955835361612701">ምንም የቅርብ ጊዜ ምስሎች የሉም</translation>
 <translation id="7469894403370665791">ከዚህ አውታረ መረብ ጋር በራስ-ሰር ይገናኙ</translation>
-<translation id="7486315294984620427">በParallels Desktop ውስጥ ፋይሎችን ለመጣል ፋይሉ ወደ Windows ፋይሎች መቀዳት አለበት።</translation>
 <translation id="749452993132003881">ሂራጋንኛ</translation>
 <translation id="7495372004724182530">ማሊያላም ፎነቲክ</translation>
 <translation id="7505167922889582512">የተደበቁ ፋይሎችን አሳይ</translation>
@@ -842,6 +855,7 @@
 <translation id="7551643184018910560">መደርደሪያ ላይ ሰካ</translation>
 <translation id="7553492409867692754">የLinux መተግበሪያዎች በ<ph name="FOLDER_NAME" /> አቃፊ ውስጥ ያሉ ፋይሎችን እንዲደርስ ይፍቀዱ</translation>
 <translation id="7555339735447658365">በአሁኑ ጊዜ ከመስመር ውጭ ነዎት። የፋይል ማስመር ከበይነመረብ ጋር በሚገናኙበት ጊዜ ከቆመበት ይቀጥላል</translation>
+<translation id="7589461650300748890">ኸረ፣ እዚ ጋር። ጠንቀቅ ይበሉ።</translation>
 <translation id="7589661784326793847">አንድ ሰከንድ ብቻ ይጠብቁ</translation>
 <translation id="7600126690270271294">ሰርቢኛ</translation>
 <translation id="7603724359189955920">ፍርግርግ</translation>
@@ -855,7 +869,6 @@
 <translation id="7663224033570512922">ሂንዲ</translation>
 <translation id="7665680517722058469">ሌላ ፍለጋ ይሞክሩ</translation>
 <translation id="7689532716264131859"><ph name="NUMBER_OF_ITEMS" /> ንጥሎች ወደ መጣያ ተወስደዋል</translation>
-<translation id="7693909743393669729">በአንድ አንጻፊ ላይ ቅርጸት መስራት በእሱ ላይ የተከማቸውን ሁሉም ውሂብ ያጠፋል፣ እንዲሁም ላይታዩ የሚችሉ ክፍልፋዮችም ጨምሮ ሁሉንም ነባር ክፍልፋዮች ያስወግዳል። ይህ እርምጃ ሊቀለበስ አይችልም።</translation>
 <translation id="7695430100978772476"><ph name="DRIVE_NAME" /> ላይ ቅርጸት መስራት አልተቻለም</translation>
 <translation id="76959938259365003">መጣያውን ባዶ ማድረግ አልተሳካም።</translation>
 <translation id="7705251383879779343"><ph name="FILE_NAME" /> ተቀድቷል።</translation>
@@ -887,6 +900,7 @@
 <translation id="7814857791038398352">Microsoft OneDrive</translation>
 <translation id="7827012282502221009"><ph name="NUMBER_OF_TB" /> ቴባ</translation>
 <translation id="7831491651892296503">አውታረ መረብን ማዋቀር ላይ ስህተት</translation>
+<translation id="7839051173341654115">ማህደረመረጃን ይመልከቱ/ምትኬ ያስቀምጡ</translation>
 <translation id="7839804798877833423">እነዚህን ፋይሎች ማምጣት <ph name="FILE_SIZE" /> ገደማ የተንቀሳቃሽ ስልክ ውሂብ ይጠቀማል።</translation>
 <translation id="7846076177841592234">ምርጫ ሰርዝ</translation>
 <translation id="7857117644404132472">ለየት ያሉትን ያክሉ</translation>
@@ -894,9 +908,10 @@
 <translation id="7868774406711971383">ፖላንድኛ</translation>
 <translation id="7874321682039004450">ፊሊፒኖ</translation>
 <translation id="78946041517601018">የተጋሩ Drives</translation>
+<translation id="7897900149154324287">ለወደፊቱ የሚነቀል መሳሪያዎን ከመንቀልዎ በፊት በፋይሎች መተግበሪያው ውስጥ ማላቀቅዎን እርግጠኛ ይኑ። ያለበለዚያ የተወሰነ ውሂብ ሊጠፋብዎ ይችላል።</translation>
 <translation id="7901567919203965902">አሜሪካ ዎርክማን ዓለም አቀፍ</translation>
 <translation id="7903984238293908205">ካታካና</translation>
-<translation id="7908793776359722643">በክፍልፍል ላይ ቅርጸት መስራት በእሱ ላይ የተከማቸውን ሁሉም ውሂብ ያጠፋል። ይህ እርምጃ ሊቀለበስ አይችልም።</translation>
+<translation id="7908378463497120834">ይቅርታ፣ ቢያንስ አንድ በውጫዊ ማከማቻዎ ላይ ያለ ክፍልፍል ሊፈናጠጥ አልቻለም።</translation>
 <translation id="7911118814695487383">Linux</translation>
 <translation id="7920501309908018401">በMy Drive ውስጥ ያሉትን የእርስዎን ፋይሎች ያለ የበይነመረብ ግንኙነት መድረስ እንዲችሉ በራስ ሰር ወደ Chromebook ይሰምራሉ።</translation>
 <translation id="7925247922861151263">የAAA ማረጋገጥ አልተሳካም</translation>
@@ -1029,6 +1044,7 @@
 <translation id="8873014196523807561">እነዚህን ንጥሎች ወደነበሩበት ለመመለስ ወደ አዲስ አቃፊ ይጎትቷቸው። የእነዚህ ንጥሎች አንዳንዶቹ የመጀመሪያ አቃፊዎች ተሰርዘዋል።</translation>
 <translation id="8874184842967597500">አልተገናኘም</translation>
 <translation id="8876368061475701452">ተሰልፏል</translation>
+<translation id="8893928184421379330">ይቅርታ፣ መሣሪያ <ph name="DEVICE_LABEL" /> ሊታወቅ አልቻለም።</translation>
 <translation id="8902208737522818687">የአሜሪካ ዓለምአቀፍ (ፒሲ)</translation>
 <translation id="8903931173357132290">ትምህርት ይጨርሱ</translation>
 <translation id="8912078710089354287">ጅራቱን የሚቆላ ውሻ</translation>

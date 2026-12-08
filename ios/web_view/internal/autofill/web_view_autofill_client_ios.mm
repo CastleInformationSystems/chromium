@@ -16,9 +16,11 @@
 #import "components/autofill/core/browser/form_import/form_data_importer.h"
 #import "components/autofill/core/browser/logging/log_router.h"
 #import "components/autofill/core/browser/suggestions/suggestion_type.h"
+#import "components/autofill/core/browser/ui/autofill_suggestion_delegate.h"
 #import "components/autofill/core/common/autofill_prefs.h"
 #import "components/autofill/ios/browser/autofill_driver_ios_factory.h"
 #import "components/autofill/ios/browser/autofill_util.h"
+#import "components/device_reauth/device_authenticator.h"
 #import "components/password_manager/core/common/password_manager_pref_names.h"
 #import "components/security_state/ios/security_state_utils.h"
 #import "ios/web/public/browser_state.h"
@@ -27,8 +29,11 @@
 #import "ios/web_view/internal/autofill/ios_web_view_payments_autofill_client.h"
 #import "ios/web_view/internal/autofill/web_view_autocomplete_history_manager_factory.h"
 #import "ios/web_view/internal/autofill/web_view_autofill_log_router_factory.h"
+#import "ios/web_view/internal/autofill/web_view_device_auth_availability_checker.h"
+#import "ios/web_view/internal/autofill/web_view_device_authenticator.h"
 #import "ios/web_view/internal/autofill/web_view_personal_data_manager_factory.h"
 #import "ios/web_view/internal/autofill/web_view_strike_database_factory.h"
+#import "ios/web_view/internal/metrics/web_view_profile_metrics_service_factory.h"
 #import "ios/web_view/internal/signin/web_view_identity_manager_factory.h"
 #import "ios/web_view/internal/sync/web_view_sync_service_factory.h"
 #import "services/network/public/cpp/shared_url_loader_factory.h"
@@ -42,12 +47,12 @@ std::unique_ptr<WebViewAutofillClientIOS> WebViewAutofillClientIOS::Create(
     id<CWVAutofillClientIOSBridge, AutofillDriverIOSBridge> bridge) {
   auto* browser_state = ios_web_view::WebViewBrowserState::FromBrowserState(
       web_state->GetBrowserState());
-  return std::make_unique<autofill::WebViewAutofillClientIOS>(
+  return std::make_unique<WebViewAutofillClientIOS>(
       browser_state->GetPrefs(),
       ios_web_view::WebViewPersonalDataManagerFactory::GetForBrowserState(
           browser_state->GetRecordingBrowserState()),
       ios_web_view::WebViewAutocompleteHistoryManagerFactory::
-          GetForBrowserState(browser_state),
+          GetForBrowserState(browser_state->GetRecordingBrowserState()),
       web_state, bridge,
       ios_web_view::WebViewIdentityManagerFactory::GetForBrowserState(
           browser_state->GetRecordingBrowserState()),
@@ -55,8 +60,7 @@ std::unique_ptr<WebViewAutofillClientIOS> WebViewAutofillClientIOS::Create(
           browser_state->GetRecordingBrowserState()),
       ios_web_view::WebViewSyncServiceFactory::GetForBrowserState(
           browser_state),
-      autofill::WebViewAutofillLogRouterFactory::GetForBrowserState(
-          browser_state));
+      WebViewAutofillLogRouterFactory::GetForBrowserState(browser_state));
 }
 
 WebViewAutofillClientIOS::WebViewAutofillClientIOS(
@@ -83,7 +87,7 @@ WebViewAutofillClientIOS::WebViewAutofillClientIOS(
       log_router_(log_router) {}
 
 WebViewAutofillClientIOS::~WebViewAutofillClientIOS() {
-  HideAutofillSuggestions(SuggestionHidingReason::kTabGone);
+  HideSuggestions(SuggestionHidingReason::kTabGone, /*product=*/std::nullopt);
   if (web_state()) {
     // If web_state() is still valid, WebStateDestroyed() possibly hasn't been
     // called yet. To meet the AutofillClientIOS contract, we call it. See the
@@ -169,6 +173,16 @@ const signin::IdentityManager* WebViewAutofillClientIOS::GetIdentityManager()
   return identity_manager_;
 }
 
+metrics::ProfileMetricsService*
+WebViewAutofillClientIOS::GetProfileMetricsService() {
+  ios_web_view::WebViewBrowserState* browser_state =
+      ios_web_view::WebViewBrowserState::FromBrowserState(
+          web_state()->GetBrowserState());
+  CHECK(browser_state);
+  return ios_web_view::WebViewProfileMetricsServiceFactory::GetForBrowserState(
+      browser_state);
+}
+
 FormDataImporter* WebViewAutofillClientIOS::GetFormDataImporter() {
   return form_data_importer_.get();
 }
@@ -233,17 +247,30 @@ AutofillClient::SuggestionUiSessionId
 WebViewAutofillClientIOS::ShowAutofillSuggestions(
     const AutofillClient::PopupOpenArgs& open_args,
     base::WeakPtr<AutofillSuggestionDelegate> delegate) {
-  [bridge_ showAutofillPopup:open_args.suggestions suggestionDelegate:delegate];
+  active_suggestion_delegate_ = std::move(delegate);
+  [bridge_ showAutofillPopup:open_args.suggestions
+          suggestionDelegate:active_suggestion_delegate_
+                      formId:open_args.form_id
+                     fieldId:open_args.field_id];
   return SuggestionUiSessionId();
 }
 
 void WebViewAutofillClientIOS::UpdateAutofillDataListValues(
-    base::span<const autofill::SelectOption> datalist) {
+    const LocalFrameToken& frame_token,
+    base::span<const SelectOption> datalist) {
   // No op. ios/web_view does not support display datalist.
 }
 
-void WebViewAutofillClientIOS::HideAutofillSuggestions(
-    SuggestionHidingReason reason) {
+void WebViewAutofillClientIOS::HideSuggestions(
+    SuggestionHidingReason reason,
+    std::optional<FillingProduct> product) {
+  // If a `product` filter is specified, only hide if it matches the active
+  // popup.
+  if (product && active_suggestion_delegate_ &&
+      product != active_suggestion_delegate_->GetMainFillingProduct()) {
+    return;
+  }
+  active_suggestion_delegate_.reset();
   [bridge_ hideAutofillPopup];
 }
 
@@ -268,6 +295,10 @@ bool WebViewAutofillClientIOS::IsAutocompleteEnabled() const {
 bool WebViewAutofillClientIOS::IsPasswordManagerEnabled() const {
   return GetPrefs()->GetBoolean(
       password_manager::prefs::kCredentialsEnableService);
+}
+
+bool WebViewAutofillClientIOS::UsesPlatformAutofill() const {
+  return false;
 }
 
 bool WebViewAutofillClientIOS::IsContextSecure() const {
@@ -295,6 +326,28 @@ LogManager* WebViewAutofillClientIOS::GetCurrentLogManager() {
 autofill_metrics::FormInteractionsUkmLogger&
 WebViewAutofillClientIOS::GetFormInteractionsUkmLogger() {
   return form_interactions_ukm_logger_;
+}
+
+std::unique_ptr<device_reauth::DeviceAuthenticator>
+WebViewAutofillClientIOS::GetDeviceAuthenticator(std::string histogram) const {
+  // Without an embedder that can prompt, there is no way to authenticate.
+  // Returning null keeps consumers on their "no authenticator" path (for
+  // mandatory re-auth, filling without authentication).
+  if (![bridge_ canAuthenticateUser]) {
+    return nullptr;
+  }
+  return std::make_unique<WebViewDeviceAuthenticator>(bridge_);
+}
+
+std::unique_ptr<device_reauth::DeviceAuthAvailabilityChecker>
+WebViewAutofillClientIOS::GetDeviceAuthAvailabilityChecker() const {
+  // Without an embedder that can prompt, there is no way to authenticate.
+  // Returning null keeps consumers on their "no authenticator" path (for
+  // mandatory re-auth, filling without authentication).
+  if (![bridge_ canAuthenticateUser]) {
+    return nullptr;
+  }
+  return std::make_unique<WebViewDeviceAuthAvailabilityChecker>();
 }
 
 }  // namespace autofill

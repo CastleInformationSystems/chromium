@@ -39,7 +39,8 @@ class MEDIA_EXPORT DecoderSelector {
   typedef DecoderStreamTraits<StreamType> StreamTraits;
   typedef typename StreamTraits::DecoderType Decoder;
   typedef typename StreamTraits::DecoderConfigType DecoderConfig;
-  using DecoderOrError = DecoderStatus::Or<std::unique_ptr<Decoder>>;
+  using DecoderOrError =
+      base::expected<std::unique_ptr<Decoder>, DecoderStatus>;
 
   // Callback to create a list of decoders to select from.
   // TODO(xhwang): Use a DecoderFactory to create decoders one by one as needed,
@@ -122,7 +123,9 @@ class MEDIA_EXPORT DecoderSelector {
   void ReturnSelectionError(DecoderStatus error);
   void InitializeDecryptingDemuxerStream();
   void OnDecryptingDemuxerStreamInitializeDone(PipelineStatus status);
-  void RunSelectDecoderCB(DecoderOrError decoder_or_error);
+  void DeliverSelectedDecoder();
+  void EndSelectDecoderTrace(const char* decoder_name,
+                             bool has_decrypting_demuxer_stream);
   void FilterAndSortAvailableDecoders();
   void SelectDecoderInternal(SelectDecoderCB select_decoder_cb,
                              typename Decoder::OutputCB output_cb,
@@ -132,7 +135,7 @@ class MEDIA_EXPORT DecoderSelector {
   SEQUENCE_CHECKER(sequence_checker_);
 
   CreateDecodersCB create_decoders_cb_;
-  raw_ptr<MediaLog> media_log_;
+  const std::unique_ptr<MediaLog> media_log_;
 
   raw_ptr<StreamTraits, AcrossTasksDanglingUntriaged> traits_ = nullptr;
   raw_ptr<DemuxerStream, AcrossTasksDanglingUntriaged> stream_ = nullptr;

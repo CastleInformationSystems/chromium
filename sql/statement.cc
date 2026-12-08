@@ -17,14 +17,15 @@
 #include "base/check_op.h"
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
+#include "base/containers/to_vector.h"
 #include "base/dcheck_is_on.h"
 #include "base/location.h"
 #include "base/logging.h"
+#include "base/memory/ref_counted_memory.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/sequence_checker.h"
-#include "base/strings/string_util.h"
 #include "base/strings/string_view_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/threading/scoped_blocking_call.h"
@@ -572,8 +573,15 @@ base::span<const uint8_t> Statement::ColumnBlob(int column_index) {
   DCHECK(result_size == 0 || result_buffer != nullptr)
       << "sqlite3_column_blob() returned a null buffer for a non-empty BLOB";
 
-  return UNSAFE_TODO(base::span(static_cast<const uint8_t*>(result_buffer),
-                                base::checked_cast<size_t>(result_size)));
+  // TODO(crbug.com/566667042): `base::unchecked` is needed for now to
+  // unblock tighter bounds checking for Checked Span, but it's
+  // symptomatic of a bigger problem in SQLite3 that ought to be fixed.
+  //
+  // SAFETY: sqlite3_column_bytes(), called after sqlite3_column_blob() above,
+  // is the size of the buffer it returned.
+  return UNSAFE_BUFFERS(base::span(base::unchecked,
+                                   static_cast<const uint8_t*>(result_buffer),
+                                   base::checked_cast<size_t>(result_size)));
 }
 
 std::string Statement::ColumnBlobAsString(int column_index) {
@@ -592,8 +600,7 @@ std::optional<std::u16string> Statement::ColumnBlobAsString16(
 }
 
 std::vector<uint8_t> Statement::ColumnBlobAsVector(int column_index) {
-  base::span<const uint8_t> byte_span = ColumnBlob(column_index);
-  return std::vector<uint8_t>(byte_span.begin(), byte_span.end());
+  return base::ToVector(ColumnBlob(column_index));
 }
 
 std::string Statement::GetSQLStatement() {

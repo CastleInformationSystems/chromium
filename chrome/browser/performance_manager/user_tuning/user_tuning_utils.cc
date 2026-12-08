@@ -59,6 +59,9 @@ bool IsBatterySaverModeManagedByOS() {
 }
 
 base::ByteSize GetDiscardedMemoryEstimateForPage(const PageNode* node) {
+  // CHECK-exclusion: the DCHECKON_GRAPH_SEQUENCE() depends on
+  // SEQUENCE_CHECKER(sequence_checker_). If we convert it, need to enable
+  // SEQUENCE_CHECKER(sequence_checker_) independent of DCHECK_IS_ON().
   DCHECK_ON_GRAPH_SEQUENCE(node->GetGraph());
 
   return node->EstimatePrivateFootprintSize();
@@ -81,7 +84,7 @@ std::vector<std::string> GetCannotDiscardReasonsForPageNode(
   std::vector<policies::CannotDiscardReason> cannot_discard_reasons;
   discarding_helper->CanDiscard(
       page_node, policies::DiscardEligibilityPolicy::DiscardReason::PROACTIVE,
-      policies::kNonVisiblePagesUrgentProtectionTime, &cannot_discard_reasons);
+      /*ignore_recent_visibility=*/false, &cannot_discard_reasons);
 
   std::vector<std::string> results;
   results.reserve(cannot_discard_reasons.size());  // Reserve space
@@ -100,9 +103,7 @@ void DiscardPage(const PageNode* page_node,
   CHECK(page_node);
   discarding_helper->ImmediatelyDiscardMultiplePages(
       {page_node}, reason,
-      ignore_minimum_time_in_background
-          ? base::TimeDelta()
-          : policies::kNonVisiblePagesUrgentProtectionTime);
+      /*ignore_recent_visibility=*/ignore_minimum_time_in_background);
 }
 
 void DiscardAnyPage(::mojom::LifecycleUnitDiscardReason reason,
@@ -111,9 +112,7 @@ void DiscardAnyPage(::mojom::LifecycleUnitDiscardReason reason,
       PerformanceManager::GetGraph());
   CHECK(discarding_helper);
   discarding_helper->DiscardAPage(
-      reason, ignore_minimum_time_in_background
-                  ? base::TimeDelta()
-                  : policies::kNonVisiblePagesUrgentProtectionTime);
+      reason, /*ignore_recent_visibility=*/ignore_minimum_time_in_background);
 }
 
 }  //  namespace performance_manager::user_tuning

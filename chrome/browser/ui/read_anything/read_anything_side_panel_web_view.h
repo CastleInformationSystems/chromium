@@ -12,6 +12,10 @@ namespace content {
 class NavigationHandle;
 }
 
+namespace input {
+struct NativeWebKeyboardEvent;
+}
+
 class ReadAnythingSidePanelWebView
     : public SidePanelWebUIViewT<ReadAnythingUntrustedUI> {
   using SidePanelWebUIViewT_ReadAnythingUntrustedUI =
@@ -19,12 +23,7 @@ class ReadAnythingSidePanelWebView
   METADATA_HEADER(ReadAnythingSidePanelWebView,
                   SidePanelWebUIViewT_ReadAnythingUntrustedUI)
  public:
-  // Constructor for when this class creates its own WebUIContentsWrapper.
-  ReadAnythingSidePanelWebView(Profile* profile, SidePanelEntryScope& scope);
-
-  // Constructor for when the WebUIContentsWrapper is passed to this class.
   ReadAnythingSidePanelWebView(
-      Profile* profile,
       SidePanelEntryScope& scope,
       std::unique_ptr<WebUIContentsWrapperT<ReadAnythingUntrustedUI>>
           contents_wrapper);
@@ -40,6 +39,8 @@ class ReadAnythingSidePanelWebView
           navigation_handle_callback) override;
   bool HandleContextMenu(content::RenderFrameHost& render_frame_host,
                          const content::ContextMenuParams& params) override;
+  bool HandleKeyboardEvent(content::WebContents* source,
+                           const input::NativeWebKeyboardEvent& event) override;
 
   base::WeakPtr<ReadAnythingSidePanelWebView> GetWeakPtr();
 

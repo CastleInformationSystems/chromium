@@ -30,7 +30,9 @@ CascadeFilter AddValidPropertiesFilter(
     case ValidPropertyFilter::kHighlightLegacy:
       return filter.Add(CSSProperty::kValidForHighlightLegacy);
     case ValidPropertyFilter::kHighlight:
-      return filter.Add(CSSProperty::kValidForHighlight);
+      return RuntimeEnabledFeatures::CSSCustomHighlightExtensionsEnabled()
+                 ? filter.Add(CSSProperty::kValidForHighlightWithExtensions)
+                 : filter.Add(CSSProperty::kValidForHighlight);
     case ValidPropertyFilter::kPositionTry:
       return filter.Add(CSSProperty::kValidForPositionTry);
     case ValidPropertyFilter::kPageContext:

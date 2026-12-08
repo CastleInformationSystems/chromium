@@ -12,20 +12,17 @@
 #include "ui/base/ui_base_features.h"
 #include "ui/color/color_provider.h"
 #include "ui/gfx/color_utils.h"
+#include "ui/gfx/favicon_size.h"
 #include "ui/views/layout/layout_provider.h"
 
 namespace {
 
 // Thickness in DIPs of the separator painted on the left and right edges of
 // the tab.
-constexpr int kChromeRefreshSeparatorThickness = 2;
-constexpr int kChromeRefreshSeparatorHorizontalMargin = 2;
-// TODO (crbug.com/1451400): This constant should be in LayoutConstants.
-constexpr int kChromeRefreshSeparatorHeight = 16;
+constexpr int kSeparatorThickness = 2;
+constexpr int kSeparatorHorizontalMargin = 2;
+constexpr int kSeparatorHeight = 16;
 
-// The padding from the top of the tab to the content area.
-constexpr int kChromeRefreshTabVerticalPadding = 6;
-constexpr int kChromeRefreshTabHorizontalPadding = 8;
 
 // The standard tab width is 232 DIP, excluding separators and overlap.
 constexpr int kTabWidth = 232;
@@ -42,10 +39,10 @@ int TabStyle::GetStandardWidth(const bool is_split) const {
   if (is_split) {
     // Split tabs appear as half width with one bottom extension. They also must
     // include half the tab overlap as the tabs fill the space between them.
-    return kTabWidth / 2 + GetBottomCornerRadius() + GetTabOverlap() / 2;
+    return kTabWidth / 2 + GetBottomExtensionWidth() + GetTabOverlap() / 2;
   } else {
-    // The full width includes two extensions with the bottom corner radius.
-    return kTabWidth + 2 * GetBottomCornerRadius();
+    // The full width includes two extensions widths.
+    return kTabWidth + 2 * GetBottomExtensionWidth();
   }
 }
 
@@ -63,15 +60,23 @@ int TabStyle::GetPinnedWidth(const bool is_split) const {
 }
 
 int TabStyle::GetMinimumActiveWidth(const bool is_split) const {
-  const int close_button_size =
-      GetLayoutConstant(LayoutConstant::kTabCloseButtonSize);
   const gfx::Insets insets = GetContentsInsets();
+  // Rounded icons decreased `kTabCloseButtonSize` to less than
+  // `gfx::kFaviconSize`. We do not want the min size of the
+  // active tab to change from this, so we set the size large enough
+  // so that the active tab can always fit the favicon and close button.
+  static const int min_content_width =
+      features::IsRoundedIconsEnabled()
+          ? std::max(gfx::kFaviconSize,
+                     GetLayoutConstant(LayoutConstant::kTabCloseButtonSize))
+          : GetLayoutConstant(LayoutConstant::kTabCloseButtonSize);
   const int min_active_width =
-      close_button_size + insets.left() + insets.right();
+      min_content_width + insets.left() + insets.right();
 
   if (is_split) {
     // Only have one set of horizontal padding between tabs in an active split.
-    return min_active_width - kChromeRefreshTabHorizontalPadding / 2;
+    return min_active_width -
+           GetLayoutConstant(LayoutConstant::kTabHorizontalPadding) / 2;
   }
 
   return min_active_width;
@@ -97,11 +102,15 @@ int TabStyle::GetBottomCornerRadius() const {
   return 12;
 }
 
+int TabStyle::GetBottomExtensionWidth() const {
+  return GetBottomCornerRadius();
+}
+
 int TabStyle::GetTabOverlap() const {
   // The overlap removes the width and the margins of the separator.
   const float total_separator_width =
       GetSeparatorMargins().width() + GetSeparatorSize().width();
-  return 2 * GetBottomCornerRadius() - total_separator_width;
+  return 2 * GetBottomExtensionWidth() - total_separator_width;
 }
 
 gfx::Size TabStyle::GetPreviewImageSize() const {
@@ -111,23 +120,18 @@ gfx::Size TabStyle::GetPreviewImageSize() const {
 }
 
 gfx::Size TabStyle::GetSeparatorSize() const {
-  return gfx::Size(kChromeRefreshSeparatorThickness,
-                   kChromeRefreshSeparatorHeight);
+  return gfx::Size(kSeparatorThickness, kSeparatorHeight);
 }
 
 gfx::Insets TabStyle::GetSeparatorMargins() const {
   return gfx::Insets::TLBR(GetLayoutConstant(LayoutConstant::kTabStripPadding),
-                           kChromeRefreshSeparatorHorizontalMargin,
+                           kSeparatorHorizontalMargin,
                            GetLayoutConstant(LayoutConstant::kTabStripPadding),
-                           kChromeRefreshSeparatorHorizontalMargin);
+                           kSeparatorHorizontalMargin);
 }
 
 int TabStyle::GetSeparatorCornerRadius() const {
   return GetSeparatorSize().width() / 2;
-}
-
-int TabStyle::GetDragHandleExtension(int height) const {
-  return 6;
 }
 
 std::tuple<float, float, float, SkColor> TabStyle::GetContrastRatioValues(
@@ -164,7 +168,8 @@ std::tuple<float, float, float, SkColor> TabStyle::GetContrastRatioValues(
   float radial_highlight_opacity_ = get_hover_opacity(kRadialGradientContrast);
 
   const SkColor inactive_fg =
-      GetTabForegroundColor(false, frame_active, color_provider);
+      GetTabForegroundColor(/*apparently_active=*/false, /*hovered=*/false,
+                            frame_active, color_provider);
   // The contrast ratio for the separator between inactive tabs.
   constexpr float kTabSeparatorContrast = 2.5f;
   SkColor separator_color_ =
@@ -180,8 +185,8 @@ TabStyle::TabColors TabStyle::CalculateTargetColors(
     const bool hovered,
     const bool frame_active,
     const ui::ColorProvider* color_provider) const {
-  const SkColor foreground_color =
-      GetTabForegroundColor(apparently_active, frame_active, color_provider);
+  const SkColor foreground_color = GetTabForegroundColor(
+      apparently_active, hovered, frame_active, color_provider);
   const SkColor background_color =
       GetTabBackgroundColor(state, hovered, frame_active, color_provider);
   const ui::ColorId focus_ring_color =
@@ -195,19 +200,26 @@ TabStyle::TabColors TabStyle::CalculateTargetColors(
 
 SkColor TabStyle::GetTabForegroundColor(
     const bool apparently_active,
+    const bool hovered,
     const bool frame_active,
     const ui::ColorProvider* color_provider) const {
   if (!color_provider) {
     return gfx::kPlaceholderColor;
   }
 
-  static constexpr std::array<std::array<ChromeColorIds, 2>, 2> kColorIds = {
+  if (apparently_active) {
+    constexpr std::array<ChromeColorIds, 2> kActiveColorIds = {
+        kColorTabForegroundActiveFrameInactive,
+        kColorTabForegroundActiveFrameActive};
+    return color_provider->GetColor(kActiveColorIds[frame_active]);
+  }
+
+  constexpr std::array<std::array<ChromeColorIds, 2>, 2> kInactiveColorIds = {
       {{kColorTabForegroundInactiveFrameInactive,
         kColorTabForegroundInactiveFrameActive},
-       {kColorTabForegroundActiveFrameInactive,
-        kColorTabForegroundActiveFrameActive}}};
-
-  return color_provider->GetColor(kColorIds[apparently_active][frame_active]);
+       {kColorTabForegroundInactiveHoverFrameInactive,
+        kColorTabForegroundInactiveHoverFrameActive}}};
+  return color_provider->GetColor(kInactiveColorIds[hovered][frame_active]);
 }
 
 SkColor TabStyle::GetTabBackgroundColor(
@@ -247,31 +259,85 @@ SkColor TabStyle::GetTabBackgroundColor(
   }
 }
 
+SkColor TabStyle::GetTabBackgroundColor(
+    const TabSelectionState state,
+    const bool hovered,
+    const bool frame_active,
+    const bool frame_glass,
+    const ui::ColorProvider* color_provider) const {
+  if (!color_provider) {
+    return gfx::kPlaceholderColor;
+  }
+
+  SkColor color =
+      GetTabBackgroundColor(state, hovered, frame_active, color_provider);
+  if (!frame_glass) {
+    return color;
+  }
+
+  switch (state) {
+    case TabStyle::TabSelectionState::kActive:
+      return color;
+    case TabStyle::TabSelectionState::kSelected: {
+      // Apply the glass opacity to the unhovered selected tab color first so
+      // that hovering blends the translucent hover state over the translucent
+      // selected tab color rather than overriding its alpha after blending.
+      constexpr SkAlpha kSelectedTabOpacity = 0.80 * SK_AlphaOPAQUE;
+      const SkColor selected_color =
+          SkColorSetA(GetTabBackgroundColor(state, /*hovered=*/false,
+                                            frame_active, color_provider),
+                      kSelectedTabOpacity);
+      if (hovered) {
+        return color_utils::GetResultingPaintColor(
+            color_provider->GetColor(ui::kColorSysStateHoverDimBlendProtection),
+            selected_color);
+      }
+      return selected_color;
+    }
+    case TabStyle::TabSelectionState::kInactive: {
+      // When the frame is transparent, using the unhovered color
+      // as the background can produce jarring effects. So we just use the
+      // hovered color.
+      SkColor inactive_color = GetTabBackgroundColor(
+          state, /*hovered=*/true, frame_active, color_provider);
+      if (hovered) {
+        return inactive_color;
+      }
+      return SkColorSetA(inactive_color, 0);
+    }
+    default:
+      NOTREACHED();
+  }
+}
+
 SkColor TabStyle::GetCurrentTabBackgroundColor(
     const TabSelectionState state,
     const bool hovered,
     float hover_animation_value,
     const bool frame_active,
+    const bool frame_glass,
     const ui::ColorProvider* color_provider) const {
-  const SkColor color =
-      GetTabBackgroundColor(state, hovered, frame_active, color_provider);
+  const SkColor color = GetTabBackgroundColor(state, hovered, frame_active,
+                                              frame_glass, color_provider);
   if (!hovered) {
     return color;
   }
 
   const SkColor unhovered_color = GetTabBackgroundColor(
-      state, /*hovered=*/false, frame_active, color_provider);
+      state, /*hovered=*/false, frame_active, frame_glass, color_provider);
   return color_utils::AlphaBlend(color, unhovered_color, hover_animation_value);
 }
 
 gfx::Insets TabStyle::GetContentsInsets() const {
   return gfx::Insets::TLBR(
-      kChromeRefreshTabVerticalPadding +
+      GetLayoutConstant(LayoutConstant::kTabVerticalPadding) +
           GetLayoutConstant(LayoutConstant::kTabStripPadding),
-      GetBottomCornerRadius() + kChromeRefreshTabHorizontalPadding,
-      kChromeRefreshTabVerticalPadding +
+      GetBottomExtensionWidth() +
+          GetLayoutConstant(LayoutConstant::kTabHorizontalPadding),
+      GetLayoutConstant(LayoutConstant::kTabVerticalPadding) +
           GetLayoutConstant(LayoutConstant::kTabStripPadding),
-      GetBottomCornerRadius() + kChromeRefreshTabHorizontalPadding);
+      GetBottomExtensionWidth() +
+          GetLayoutConstant(LayoutConstant::kTabHorizontalPadding));
 }
 
 float TabStyle::GetSelectedTabOpacity() const {

@@ -24,6 +24,7 @@
 #include "base/mac/mac_util.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/notreached.h"
+#include "base/numerics/ranges.h"
 #include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/strings/utf_string_conversions.h"
@@ -34,6 +35,7 @@
 #import "components/input/events_helper.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "components/input/render_widget_host_input_event_router.h"
+#include "components/input/render_widget_host_view_input.h"
 #include "components/input/web_input_event_builders_mac.h"
 #include "components/remote_cocoa/browser/ns_view_ids.h"
 #include "components/remote_cocoa/common/application.mojom.h"
@@ -46,8 +48,11 @@
 #include "content/browser/renderer_host/render_view_host_delegate.h"
 #include "content/browser/renderer_host/render_view_host_impl.h"
 #include "content/browser/renderer_host/render_widget_helper.h"
+#include "content/browser/renderer_host/render_widget_host_delegate.h"
 #import "content/browser/renderer_host/text_input_client_mac.h"
+#include "content/browser/renderer_host/unbounded_surface_window_mac.h"
 #include "content/browser/renderer_host/visible_time_request_trigger.h"
+#include "content/common/features.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_plugin_guest_manager.h"
 #include "content/public/browser/render_widget_host.h"
@@ -58,7 +63,8 @@
 #include "skia/ext/skia_utils_mac.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/mojom/input/input_handler.mojom.h"
-#include "third_party/blink/public/mojom/widget/record_content_to_visible_time_request.mojom.h"
+#include "ui/accessibility/platform/ax_platform_node.h"
+#include "ui/accessibility/platform/ax_platform_node_delegate.h"
 #import "ui/accessibility/platform/browser_accessibility_cocoa.h"
 #import "ui/accessibility/platform/browser_accessibility_mac.h"
 #include "ui/accessibility/platform/browser_accessibility_manager_mac.h"
@@ -70,6 +76,8 @@
 #import "ui/base/cocoa/secure_password_input.h"
 #include "ui/base/cursor/cursor.h"
 #include "ui/base/ime/mojom/text_input_state.mojom.h"
+#include "ui/base/ime/text_input_flags.h"
+#include "ui/base/ime/text_input_type.h"
 #include "ui/base/mojom/attributed_string.mojom.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/display/display.h"
@@ -82,14 +90,18 @@
 #include "ui/events/keycodes/dom/dom_keyboard_layout_map.h"
 #include "ui/gfx/geometry/dip_util.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/transform.h"
+#include "ui/gfx/geometry/transform_util.h"
+#include "ui/gfx/geometry/vector2d_f.h"
 #include "ui/gfx/mac/coordinate_conversion.h"
 #include "ui/gfx/native_ui_types.h"
 #include "ui/menus/cocoa/text_services_context_menu.h"
 
+using blink::WebGestureEvent;
 using blink::WebInputEvent;
 using blink::WebMouseEvent;
-using blink::WebGestureEvent;
 using blink::WebTouchEvent;
+using input::ScopedInputDispatchPin;
 
 namespace content {
 
@@ -102,19 +114,40 @@ namespace {
 BASE_FEATURE(kDelayUpdateWindowsAfterTextInputStateChanged,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-// These values are persisted to logs. Entries should not be renumbered and
-// numeric values should never be reused.
-// LINT.IfChange(GetCachedFirstRectResult)
-enum class GetCachedFirstRectResult {
-  kFound = 0,
-  kNoTextInputManager = 1,
-  kNoTextSelection = 2,
-  kNotBoundedBySelection = 3,
-  kNoCompositionBounds = 4,
-  kInvalidCompositionRange = 5,
-  kMaxValue = kInvalidCompositionRange,
-};
-// LINT.ThenChange(//tools/metrics/histograms/metadata/input/enums.xml:GetCachedFirstRectResult)
+// If enabled, throttles resize IPCs on Mac to prevent jank during window
+// resize.
+BASE_FEATURE(kThrottleResizeIpc, base::FEATURE_ENABLED_BY_DEFAULT);
+
+// If enabled, RenderWidgetHostViewMac::HasFocus() returns false if it is in
+// a non-key NSWindow. This aligns with Aura behavior. crbug.com/441089142.
+BASE_FEATURE(kRWHVMacHasFocusReturnsFalseForNonKeyWindow,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Extract any events in `visible_time_request` that should go to the
+// DelegatedFrameHost and sends them to `delegated_frame_host`. Modifies
+// `visible_time_request` in place.
+void SendVisibleTimeRequestToDelegatedFrameHost(
+    blink::RecordContentToVisibleTimeRequest& visible_time_request,
+    DelegatedFrameHost* delegated_frame_host,
+    bool has_saved_frame) {
+  CHECK(delegated_frame_host);
+  std::optional<blink::RecordContentToVisibleTimeRequest> delegated_request;
+  // If there's already a Surface available, send all tab switch events to
+  // the DelegatedFrameHost. ContentToVisibleTimeRecorder will use the
+  // ".WithSavedFrame" suffix for the ones with `had_saved_frame_at_start`,
+  // and a ".NoSavedFrames_*" suffix for the rest.
+  if (has_saved_frame) {
+    delegated_request = visible_time_request.ExtractAllTabSwitchEvents();
+  } else {
+    delegated_request =
+        visible_time_request.ExtractTabSwitchEventsWithSavedFrame();
+  }
+
+  if (delegated_request) {
+    delegated_frame_host->RequestSuccessfulPresentationTimeForNextFrame(
+        std::move(*delegated_request));
+  }
+}
 
 }  // namespace
 
@@ -125,7 +158,7 @@ SkColor RenderWidgetHostViewMac::BrowserCompositorMacGetGutterColor() const {
   // When making an element on the page fullscreen the element's background
   // may not match the page's, so use black as the gutter color to avoid
   // flashes of brighter colors during the transition.
-  if (host()->delegate() && host()->delegate()->IsFullscreen()) {
+  if (host() && host()->delegate() && host()->delegate()->IsFullscreen()) {
     return SK_ColorBLACK;
   }
   return last_frame_root_background_color_;
@@ -142,15 +175,21 @@ void RenderWidgetHostViewMac::DestroyCompositorForShutdown() {
   // necessary to ensure that the ui::Compositor did not outlive the
   // infrastructure that was needed to support it.
   // https://crbug.com/805726
-  Destroy();
+  DestroyOrDefer();
 }
 
 bool RenderWidgetHostViewMac::OnBrowserCompositorSurfaceIdChanged() {
+  if (!host()) {
+    return false;
+  }
   return host()->SynchronizeVisualProperties();
 }
 
 std::vector<viz::SurfaceId>
 RenderWidgetHostViewMac::CollectSurfaceIdsForEviction() {
+  if (!host()) {
+    return {};
+  }
   return host()->CollectSurfaceIdsForEviction();
 }
 
@@ -165,10 +204,15 @@ void RenderWidgetHostViewMac::SetCurrentDeviceScaleFactor(
   screen_infos_.mutable_current().device_scale_factor = device_scale_factor;
 }
 
+bool RenderWidgetHostViewMac::ShouldUseDefaultDeadlineOnResize() const {
+  return use_default_deadline_on_resize_ || remote_ns_view_.is_bound();
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 // AcceleratedWidgetMacNSView, public:
 
-void RenderWidgetHostViewMac::AcceleratedWidgetCALayerParamsUpdated() {
+void RenderWidgetHostViewMac::AcceleratedWidgetCALayerParamsUpdated(
+    gfx::CALayerParams ca_layer_params) {
   // Set the background color for the root layer from the frame that just
   // swapped. See RenderWidgetHostViewAura for more details. Note that this is
   // done only after the swap has completed, so that the background is not set
@@ -176,10 +220,7 @@ void RenderWidgetHostViewMac::AcceleratedWidgetCALayerParamsUpdated() {
   SetBackgroundLayerColor(last_frame_root_background_color_);
 
   // Update the contents that the NSView is displaying.
-  const gfx::CALayerParams* ca_layer_params =
-      browser_compositor_->GetLastCALayerParams();
-  if (ca_layer_params)
-    ns_view_->SetCALayerParams(*ca_layer_params);
+  ns_view_->SetCALayerParams(std::move(ca_layer_params));
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -200,7 +241,7 @@ id RenderWidgetHostViewMac::GetAccessibilityFocusedUIElement() {
       host()->GetRootBrowserAccessibilityManager();
   if (manager) {
     ui::BrowserAccessibility* focused_item = manager->GetFocus();
-    DCHECK(focused_item);
+    CHECK(focused_item, base::NotFatalUntil::M152);
     if (focused_item) {
       return base::apple::ObjCCastStrict<BrowserAccessibilityCocoa>(
           focused_item->GetNativeViewAccessible().Get());
@@ -218,9 +259,10 @@ RenderWidgetHostViewMac::RenderWidgetHostViewMac(RenderWidgetHost* widget)
       is_loading_(false),
       popup_parent_host_view_(nullptr),
       popup_child_host_view_(nullptr),
-      gesture_provider_(ui::GetGestureProviderConfig(
-                            ui::GestureProviderConfigType::CURRENT_PLATFORM),
-                        this),
+      gesture_provider_(base::MakeRefCounted<ui::FilteredGestureProvider>(
+          ui::GetGestureProviderConfig(
+              ui::GestureProviderConfigType::CURRENT_PLATFORM),
+          this)),
       accessibility_focus_overrider_(this),
       ns_view_id_(remote_cocoa::GetNewNSViewId()),
       weak_factory_(this) {
@@ -242,7 +284,7 @@ RenderWidgetHostViewMac::RenderWidgetHostViewMac(RenderWidgetHost* widget)
 
   browser_compositor_ = std::make_unique<BrowserCompositorMac>(
       this, this, host()->IsHidden(), frame_sink_id);
-  DCHECK(![GetInProcessNSView() window]);
+  CHECK(![GetInProcessNSView() window], base::NotFatalUntil::M152);
 
   host()->SetView(this);
 
@@ -272,18 +314,7 @@ RenderWidgetHostViewMac::RenderWidgetHostViewMac(RenderWidgetHost* widget)
 }
 
 RenderWidgetHostViewMac::~RenderWidgetHostViewMac() {
-  if (popup_parent_host_view_) {
-    DCHECK(!popup_parent_host_view_->popup_child_host_view_ ||
-           popup_parent_host_view_->popup_child_host_view_ == this);
-    popup_parent_host_view_->popup_child_host_view_ = nullptr;
-  }
-  if (popup_child_host_view_) {
-    DCHECK(!popup_child_host_view_->popup_parent_host_view_ ||
-           popup_child_host_view_->popup_parent_host_view_ == this);
-    popup_child_host_view_->popup_parent_host_view_ = nullptr;
-  }
-  [CursorAccessibilityScaleFactorNotifier.sharedNotifier
-      removeObserver:cursor_scale_observer_];
+  ShutdownAndDisconnect();
 }
 
 void RenderWidgetHostViewMac::MigrateNSViewBridge(
@@ -323,6 +354,9 @@ void RenderWidgetHostViewMac::MigrateNSViewBridge(
     display::Screen::Get()->AddObserver(in_process_ns_view_bridge_.get());
     return;
   }
+
+  // Unbounded surfaces are not supported for remote NSViews (e.g. PWAs).
+  DCHECK(!unbounded_surface_window_);
 
   mojo::PendingAssociatedRemote<remote_cocoa::mojom::RenderWidgetHostNSViewHost>
       client = remote_ns_view_client_receiver_.BindNewEndpointAndPassRemote();
@@ -393,6 +427,15 @@ void RenderWidgetHostViewMac::SetParentUiLayer(ui::Layer* parent_ui_layer) {
 
 void RenderWidgetHostViewMac::SetParentAccessibilityElement(
     id parent_accessibility_element) {
+  parent_ax_tree_id_ = ui::AXTreeIDUnknown();
+  if (parent_accessibility_element) {
+    ui::AXPlatformNode* parent = ui::AXPlatformNode::FromNativeViewAccessible(
+        gfx::NativeViewAccessible(parent_accessibility_element));
+    if (parent && !parent->IsDestroyed() && parent->GetDelegate()) {
+      parent_ax_tree_id_ = parent->GetDelegate()->GetTreeData().tree_id;
+    }
+  }
+
   [GetInProcessNSView()
       setAccessibilityParentElement:parent_accessibility_element];
 }
@@ -435,14 +478,23 @@ RenderWidgetHostViewMac::GetTextSelection() {
 // RenderWidgetHostViewMac, RenderWidgetHostView implementation:
 
 void RenderWidgetHostViewMac::InitAsChild(gfx::NativeView parent_view) {
-  DCHECK_EQ(widget_type_, WidgetType::kFrame);
+  CHECK_EQ(widget_type_, WidgetType::kFrame, base::NotFatalUntil::M152);
+}
+
+ui::Compositor* RenderWidgetHostViewMac::GetCompositor() {
+  return browser_compositor_ ? browser_compositor_->GetCompositor() : nullptr;
 }
 
 void RenderWidgetHostViewMac::InitAsPopup(
     RenderWidgetHostView* parent_host_view,
     const gfx::Rect& pos,
     const gfx::Rect& anchor_rect) {
-  DCHECK_EQ(widget_type_, WidgetType::kPopup);
+  CHECK_EQ(widget_type_, WidgetType::kPopup, base::NotFatalUntil::M152);
+  // A popup cannot be parented by a child frame view. Its parent must be the
+  // top-level outer view (RenderWidgetHostViewMac). Match the Aura
+  // implementation and refuse to proceed if the parent is a child frame.
+  CHECK(!static_cast<RenderWidgetHostViewBase*>(parent_host_view)
+             ->IsRenderWidgetHostViewChildFrame());
 
   popup_parent_host_view_ =
       static_cast<RenderWidgetHostViewMac*>(parent_host_view);
@@ -450,7 +502,8 @@ void RenderWidgetHostViewMac::InitAsPopup(
   RenderWidgetHostViewMac* old_child =
       popup_parent_host_view_->popup_child_host_view_;
   if (old_child) {
-    DCHECK(old_child->popup_parent_host_view_ == popup_parent_host_view_);
+    CHECK(old_child->popup_parent_host_view_ == popup_parent_host_view_,
+          base::NotFatalUntil::M152);
     old_child->popup_parent_host_view_ = nullptr;
   }
   popup_parent_host_view_->popup_child_host_view_ = this;
@@ -468,7 +521,7 @@ void RenderWidgetHostViewMac::InitAsPopup(
 
   // This path is used by the time/date picker.
   ns_view_->InitAsPopup(pos, popup_parent_host_view_->ns_view_id_);
-  Show();
+  ShowWithVisibility(PageVisibilityState::kVisible);
 }
 
 RenderWidgetHostViewBase*
@@ -486,6 +539,8 @@ RenderWidgetHostViewMac::GetFocusedRenderWidgetHostDelegate() {
 }
 
 RenderWidgetHostImpl* RenderWidgetHostViewMac::GetWidgetForKeyboardEvent() {
+  // TODO(crbug.com/534500557): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(in_keyboard_event_);
   return RenderWidgetHostImpl::FromID(keyboard_event_widget_process_id_,
                                       keyboard_event_widget_routing_id_);
@@ -517,55 +572,47 @@ void RenderWidgetHostViewMac::Hide() {
   }
 }
 
-void RenderWidgetHostViewMac::WasUnOccluded() {
-  OnShowWithPageVisibility(PageVisibilityState::kVisible);
-}
-
 void RenderWidgetHostViewMac::NotifyHostAndDelegateOnWasShown(
-    blink::mojom::RecordContentToVisibleTimeRequestPtr tab_switch_start_state) {
-  DCHECK(host_->IsHidden());
+    std::optional<blink::RecordContentToVisibleTimeRequest>
+        tab_switch_start_state) {
+  CHECK(host()->IsHidden(), base::NotFatalUntil::M152);
 
   // SetRenderWidgetHostIsHidden may cause a state transition that switches to
-  // a new instance of DelegatedFrameHost and calls WasShown, which causes
-  // HasSavedFrame to always return true. So cache the HasSavedFrame result
-  // before the transition, and do not save this DelegatedFrameHost* locally.
+  // a new instance of DelegatedFrameHost and calls WasShown without a
+  // RecordContentToVisibleTimeRequest. So if there's a saved frame (meaning the
+  // tab switch measurement should go through DelegatedFrameHost) it's important
+  // to call RequestSuccessfulPresentationTimeForNextFrame to register the
+  // request before the compositor has a chance to commit.
   const bool has_saved_frame =
       browser_compositor_->GetDelegatedFrameHost()->HasSavedFrame();
 
   browser_compositor_->SetRenderWidgetHostIsHidden(false);
 
-  const bool renderer_should_record_presentation_time = !has_saved_frame;
-  host()->WasShown(renderer_should_record_presentation_time
-                       ? tab_switch_start_state.Clone()
-                       : blink::mojom::RecordContentToVisibleTimeRequestPtr());
-
   // If the frame for the renderer is already available, then the
   // tab-switching time is the presentation time for the browser-compositor.
   // SetRenderWidgetHostIsHidden above will show the DelegatedFrameHost
   // in this state, but doesn't include the presentation time request.
-  if (has_saved_frame && tab_switch_start_state) {
-    browser_compositor_->GetDelegatedFrameHost()
-        ->RequestSuccessfulPresentationTimeForNextFrame(
-            std::move(tab_switch_start_state));
+  if (tab_switch_start_state) {
+    SendVisibleTimeRequestToDelegatedFrameHost(
+        *tab_switch_start_state, browser_compositor_->GetDelegatedFrameHost(),
+        has_saved_frame);
   }
+
+  host()->WasShown(std::move(tab_switch_start_state));
 }
 
 void RenderWidgetHostViewMac::
     RequestSuccessfulPresentationTimeFromHostOrDelegate(
-        blink::mojom::RecordContentToVisibleTimeRequestPtr
-            visible_time_request) {
-  DCHECK(!host_->IsHidden());
-  DCHECK(visible_time_request);
+        blink::RecordContentToVisibleTimeRequest visible_time_request) {
+  CHECK(!host()->IsHidden(), base::NotFatalUntil::M152);
 
-  // No state transition here so don't use
-  // has_saved_frame_before_state_transition.
-  if (browser_compositor_->GetDelegatedFrameHost()->HasSavedFrame()) {
-    // If the frame for the renderer is already available, then the
-    // tab-switching time is the presentation time for the browser-compositor.
-    browser_compositor_->GetDelegatedFrameHost()
-        ->RequestSuccessfulPresentationTimeForNextFrame(
-            std::move(visible_time_request));
-  } else {
+  // If the frame for the renderer is already available, then the tab-switching
+  // time is the presentation time for the browser-compositor.
+  SendVisibleTimeRequestToDelegatedFrameHost(
+      visible_time_request, browser_compositor_->GetDelegatedFrameHost(),
+      browser_compositor_->GetDelegatedFrameHost()->HasSavedFrame());
+
+  if (!visible_time_request.events.empty()) {
     host()->RequestSuccessfulPresentationTimeForNextFrame(
         std::move(visible_time_request));
   }
@@ -573,7 +620,7 @@ void RenderWidgetHostViewMac::
 
 void RenderWidgetHostViewMac::
     CancelSuccessfulPresentationTimeRequestForHostAndDelegate() {
-  DCHECK(!host_->IsHidden());
+  CHECK(!host()->IsHidden(), base::NotFatalUntil::M152);
   host()->CancelSuccessfulPresentationTimeRequest();
   browser_compositor_->GetDelegatedFrameHost()
       ->CancelSuccessfulPresentationTimeRequest();
@@ -647,6 +694,15 @@ void RenderWidgetHostViewMac::Focus() {
 }
 
 bool RenderWidgetHostViewMac::HasFocus() {
+  if (has_focus_for_testing_.has_value()) {
+    return *has_focus_for_testing_;
+  }
+  if (base::FeatureList::IsEnabled(
+          kRWHVMacHasFocusReturnsFalseForNonKeyWindow)) {
+    // In headless mode the NSView is not in a NSWindow.
+    return is_first_responder_ && (IsHeadless() || is_window_key_);
+  }
+
   return is_first_responder_;
 }
 
@@ -673,7 +729,13 @@ void RenderWidgetHostViewMac::UpdateCursor(const ui::Cursor& cursor) {
 }
 
 void RenderWidgetHostViewMac::DisplayCursor(const ui::Cursor& cursor) {
+  last_displayed_cursor_ = cursor;
   ns_view_->DisplayCursor(cursor);
+  // The surface window shows the cursor itself while the pointer is over it;
+  // see UnboundedSurfaceWindowMac::DisplayCursor().
+  if (unbounded_surface_window_) {
+    unbounded_surface_window_->DisplayCursor(cursor);
+  }
 }
 
 input::CursorManager* RenderWidgetHostViewMac::GetCursorManager() {
@@ -683,15 +745,16 @@ input::CursorManager* RenderWidgetHostViewMac::GetCursorManager() {
 void RenderWidgetHostViewMac::OnOldViewDidNavigatePreCommit() {
   CHECK(browser_compositor_) << "Shouldn't be called during destruction!";
   browser_compositor_->DidNavigateMainFramePreCommit();
-  gesture_provider_.ResetDetection();
+  gesture_provider_->ResetDetection();
 }
 
 void RenderWidgetHostViewMac::OnNewViewDidNavigatePostCommit() {
-  gesture_provider_.ResetDetection();
+  gesture_provider_->ResetDetection();
 }
 
 void RenderWidgetHostViewMac::DidEnterBackForwardCache() {
   CHECK(browser_compositor_) << "Shouldn't be called during destruction!";
+  SetTextInputActive(false);
   browser_compositor_->DidEnterBackForwardCache();
   // If we have the fallback content timer running, force it to stop. Else, when
   // the page is restored the timer could also fire, setting whatever
@@ -747,13 +810,16 @@ void RenderWidgetHostViewMac::OnUpdateTextInputStateCalled(
 
   // Set the monitor state based on the text input focus state.
   const bool has_focus = HasFocus();
-  bool need_monitor_composition =
-      has_focus && state && state->type != ui::TEXT_INPUT_TYPE_NONE;
+  const bool is_active_view =
+      text_input_manager->GetActiveWidget() &&
+      text_input_manager->GetActiveWidget()->GetView() == updated_view;
+  bool need_monitor_composition = has_focus && is_active_view && state &&
+                                  state->type != ui::TEXT_INPUT_TYPE_NONE;
 
   widget_host->RequestCompositionUpdates(false /* immediate_request */,
                                          need_monitor_composition);
 
-  if (has_focus) {
+  if (has_focus && is_active_view) {
     SetTextInputActive(true);
 
     // Let AppKit cache the new input context to make IMEs happy.
@@ -790,7 +856,8 @@ void RenderWidgetHostViewMac::OnImeCompositionRangeChanged(
 void RenderWidgetHostViewMac::OnSelectionBoundsChanged(
     TextInputManager* text_input_manager,
     RenderWidgetHostViewBase* updated_view) {
-  DCHECK_EQ(GetTextInputManager(), text_input_manager);
+  CHECK_EQ(GetTextInputManager(), text_input_manager,
+           base::NotFatalUntil::M152);
 
   // The rest of the code is to support the Mac Zoom feature tracking the
   // text caret; we can skip it if that feature is not currently enabled.
@@ -823,7 +890,8 @@ void RenderWidgetHostViewMac::OnSelectionBoundsChanged(
 void RenderWidgetHostViewMac::OnTextSelectionChanged(
     TextInputManager* text_input_manager,
     RenderWidgetHostViewBase* updated_view) {
-  DCHECK_EQ(GetTextInputManager(), text_input_manager);
+  CHECK_EQ(GetTextInputManager(), text_input_manager,
+           base::NotFatalUntil::M152);
 
   const TextInputManager::TextSelection* selection = GetTextSelection();
   if (!selection)
@@ -835,6 +903,10 @@ void RenderWidgetHostViewMac::OnTextSelectionChanged(
 
 void RenderWidgetHostViewMac::OnGestureEvent(
     const ui::GestureEventData& gesture) {
+  if (!host()) {
+    return;
+  }
+  ScopedInputDispatchPin pin(this);
   blink::WebGestureEvent web_gesture =
       ui::CreateWebGestureEventFromGestureEventData(gesture);
 
@@ -842,8 +914,8 @@ void RenderWidgetHostViewMac::OnGestureEvent(
 
   if (ShouldRouteEvents()) {
     blink::WebGestureEvent gesture_event(web_gesture);
-    host()->delegate()->GetInputEventRouter()->RouteGestureEvent(
-        this, &gesture_event, latency_info);
+    host()->GetInputEventRouter()->RouteGestureEvent(this, &gesture_event,
+                                                     latency_info);
   } else {
     host()->GetRenderInputRouter()->ForwardGestureEventWithLatencyInfo(
         web_gesture, latency_info);
@@ -860,45 +932,76 @@ void RenderWidgetHostViewMac::OnRenderFrameMetadataChangedAfterActivation(
 }
 
 void RenderWidgetHostViewMac::RenderProcessGone() {
-  Destroy();
+  DestroyOrDefer();
 }
 
-void RenderWidgetHostViewMac::Destroy() {
-  host()->render_frame_metadata_provider()->RemoveObserver(this);
+void RenderWidgetHostViewMac::CleanUpHostObservers() {
+  if (host()) {
+    host()->render_frame_metadata_provider()->RemoveObserver(this);
+    host()->ViewDestroyed();
+  }
+}
+
+void RenderWidgetHostViewMac::DestroyImpl() {
+  browser_compositor_.reset();
+  delete this;
+}
+
+void RenderWidgetHostViewMac::OnDestroyOrDefer() {
+  ShutdownAndDisconnect();
+}
+
+void RenderWidgetHostViewMac::ShutdownAndDisconnect() {
+  if (disconnected_) {
+    return;
+  }
+  disconnected_ = true;
+
+  weak_factory_.InvalidateWeakPtrs();
+
+  if (text_input_manager_) {
+    text_input_manager_->RemoveObserver(this);
+  }
+
+  gesture_provider_->Shutdown();
+
+  if (popup_parent_host_view_) {
+    CHECK(!popup_parent_host_view_->popup_child_host_view_ ||
+              popup_parent_host_view_->popup_child_host_view_ == this,
+          base::NotFatalUntil::M152);
+    popup_parent_host_view_->popup_child_host_view_ = nullptr;
+  }
+  if (popup_child_host_view_) {
+    CHECK(!popup_child_host_view_->popup_parent_host_view_ ||
+              popup_child_host_view_->popup_parent_host_view_ == this,
+          base::NotFatalUntil::M152);
+    popup_child_host_view_->popup_parent_host_view_ = nullptr;
+  }
+
+  [CursorAccessibilityScaleFactorNotifier.sharedNotifier
+      removeObserver:cursor_scale_observer_];
+
+  UnlockKeyboard();
 
   // Unlock the mouse in the NSView's process before destroying our bridge to
   // it.
   if (pointer_locked_) {
     pointer_locked_ = false;
-    ns_view_->SetCursorLocked(false);
+    if (ns_view_) {
+      ns_view_->SetCursorLocked(false);
+    }
   }
 
-  // Destroy the local and remote bridges to the NSView. Note that the NSView on
-  // the other side of |ns_view_| may outlive us due to other retains.
+  // Destroy the local and remote bridges to the NSView.
   ns_view_ = nullptr;
   in_process_ns_view_bridge_.reset();
   remote_ns_view_client_receiver_.reset();
-  if (remote_ns_view_)
+  if (remote_ns_view_) {
     remote_ns_view_->Destroy();
+  }
   remote_ns_view_.reset();
 
-  // Delete the delegated frame state, which will reach back into
-  // host().
-  browser_compositor_.reset();
-
-  // Make sure none of our observers send events for us to process after
-  // we release host().
-  NotifyObserversAboutShutdown();
-
-  if (text_input_manager_)
-    text_input_manager_->RemoveObserver(this);
-
   mouse_wheel_phase_handler_.IgnorePendingWheelEndEvent();
-
-  // The call to the base class will set host() to nullptr.
-  RenderWidgetHostViewBase::Destroy();
-
-  delete this;
 }
 
 void RenderWidgetHostViewMac::UpdateTooltipUnderCursor(
@@ -958,8 +1061,11 @@ void RenderWidgetHostViewMac::UpdateScreenInfo() {
   // and for web platform APIs that expose screen and window info and events.
   // RenderWidgetHostImpl will query BrowserCompositorMac for the dimensions
   // to send to the renderer, so BrowserCompositorMac must be updated first.
-  if (dip_size_changed || any_display_changed)
-    host()->NotifyScreenInfoChanged();
+  if (dip_size_changed || any_display_changed) {
+    host()->NotifyScreenInfoChanged(
+        /*ignore_ack=*/any_display_changed ||
+        !base::FeatureList::IsEnabled(kThrottleResizeIpc));
+  }
 }
 
 viz::ScopedSurfaceIdAllocator
@@ -1067,6 +1173,25 @@ void RenderWidgetHostViewMac::SetWindowFrameInScreen(const gfx::Rect& rect) {
   RenderWidgetHostViewBase::UpdateScreenInfo();
 }
 
+void RenderWidgetHostViewMac::SetForceSpecifiedDeadline(
+    std::optional<uint32_t> deadline_in_frames) {
+  if (browser_compositor_) {
+    if (auto* dfh = browser_compositor_->GetDelegatedFrameHost()) {
+      dfh->SetForceSpecifiedDeadline(deadline_in_frames);
+    }
+  }
+}
+
+std::optional<uint32_t>
+RenderWidgetHostViewMac::GetForceSpecifiedDeadlineForTesting() {
+  if (browser_compositor_) {
+    if (auto* dfh = browser_compositor_->GetDelegatedFrameHost()) {
+      return dfh->GetForceSpecifiedDeadlineForTesting();
+    }
+  }
+  return std::nullopt;
+}
+
 //
 // RenderWidgetHostViewCocoa uses the stored selection text,
 // which implements NSServicesRequests protocol.
@@ -1076,13 +1201,14 @@ void RenderWidgetHostViewMac::SetShowingContextMenu(bool showing) {
   ns_view_->SetShowingContextMenu(showing);
 }
 
-uint32_t RenderWidgetHostViewMac::GetCaptureSequenceNumber() const {
-  return latest_capture_sequence_number_;
+void RenderWidgetHostViewMac::SetSupportsAutoFill(bool supports) {
+  ns_view_->SetSupportsAutoFill(supports);
 }
 
-void RenderWidgetHostViewMac::CopyFromSurface(
+void RenderWidgetHostViewMac::CopyFromSurfaceImpl(
     const gfx::Rect& src_subrect,
     const gfx::Size& dst_size,
+    bool is_copy_request_secure,
     base::TimeDelta timeout,
     base::OnceCallback<void(const content::CopyFromSurfaceResult&)> callback) {
   base::WeakPtr<RenderWidgetHostImpl> popup_host;
@@ -1098,18 +1224,13 @@ void RenderWidgetHostViewMac::CopyFromSurface(
   RenderWidgetHostViewBase::CopyMainAndPopupFromSurface(
       host()->GetWeakPtr(),
       browser_compositor_->GetDelegatedFrameHost()->GetWeakPtr(), popup_host,
-      popup_frame_host, src_subrect, dst_size, GetDeviceScaleFactor(), timeout,
-      std::move(callback));
-}
-
-void RenderWidgetHostViewMac::EnsureSurfaceSynchronizedForWebTest() {
-  ++latest_capture_sequence_number_;
-  browser_compositor_->ForceNewSurfaceId();
+      popup_frame_host, src_subrect, dst_size, GetDeviceScaleFactor(),
+      is_copy_request_secure, timeout, std::move(callback));
 }
 
 ui::FilteredGestureProvider*
 RenderWidgetHostViewMac::GetFilteredGestureProviderForTesting() {
-  return &gesture_provider_;
+  return gesture_provider_.get();
 }
 
 void RenderWidgetHostViewMac::OnDidUpdateVisualPropertiesComplete(
@@ -1122,21 +1243,20 @@ void RenderWidgetHostViewMac::OnDidUpdateVisualPropertiesComplete(
 
 void RenderWidgetHostViewMac::TakeFallbackContentFrom(
     RenderWidgetHostView* view) {
-  DCHECK(!static_cast<RenderWidgetHostViewBase*>(view)
-              ->IsRenderWidgetHostViewChildFrame());
+  CHECK(!static_cast<RenderWidgetHostViewBase*>(view)
+             ->IsRenderWidgetHostViewChildFrame(),
+        base::NotFatalUntil::M152);
   RenderWidgetHostViewMac* view_mac =
       static_cast<RenderWidgetHostViewMac*>(view);
   ScopedCAActionDisabler disabler;
-  std::optional<SkColor> color = view_mac->GetBackgroundColor();
-  if (color)
-    SetBackgroundColor(*color);
+  CopyBackgroundColorIfPresentFrom(*view);
 
   // Make the NSView for |this| display the same content as is being displayed
   // in the NSView for |view_mac|.
   const gfx::CALayerParams* ca_layer_params =
       view_mac->browser_compositor_->GetLastCALayerParams();
   if (ca_layer_params)
-    ns_view_->SetCALayerParams(*ca_layer_params);
+    ns_view_->SetCALayerParams(ca_layer_params->CloneWithoutFence());
   browser_compositor_->TakeFallbackContentFrom(
       view_mac->browser_compositor_.get());
 }
@@ -1149,11 +1269,15 @@ uint64_t RenderWidgetHostViewMac::GetNSViewId() const {
   return ns_view_id_;
 }
 
+void RenderWidgetHostViewMac::SetShouldUseDefaultDeadlineOnResize(bool enable) {
+  use_default_deadline_on_resize_ = enable;
+}
+
 bool RenderWidgetHostViewMac::GetLineBreakIndex(
     const std::vector<gfx::Rect>& bounds,
     const gfx::Range& range,
     size_t* line_break_point) {
-  DCHECK(line_break_point);
+  CHECK(line_break_point, base::NotFatalUntil::M152);
   if (range.start() >= bounds.size() || range.is_reversed() || range.is_empty())
     return false;
 
@@ -1193,10 +1317,12 @@ gfx::Rect RenderWidgetHostViewMac::GetFirstRectForCompositionRange(
   if (!composition_info)
     return gfx::Rect();
 
-  DCHECK(actual_range);
-  DCHECK(!composition_info->character_bounds.empty());
-  DCHECK(range.start() <= composition_info->character_bounds.size());
-  DCHECK(range.end() <= composition_info->character_bounds.size());
+  CHECK(actual_range, base::NotFatalUntil::M152);
+  CHECK(!composition_info->character_bounds.empty(), base::NotFatalUntil::M152);
+  CHECK(range.start() <= composition_info->character_bounds.size(),
+        base::NotFatalUntil::M152);
+  CHECK(range.end() <= composition_info->character_bounds.size(),
+        base::NotFatalUntil::M152);
 
   if (range.is_empty()) {
     *actual_range = range;
@@ -1226,9 +1352,8 @@ gfx::Rect RenderWidgetHostViewMac::GetFirstRectForCompositionRange(
 }
 
 gfx::Range RenderWidgetHostViewMac::ConvertCharacterRangeToCompositionRange(
-    const gfx::Range& request_range) {
-  const TextInputManager::CompositionRangeInfo* composition_info =
-      GetCompositionRangeInfo();
+    const gfx::Range& request_range,
+    const TextInputManager::CompositionRangeInfo* composition_info) {
   if (!composition_info)
     return gfx::Range::InvalidRange();
 
@@ -1255,21 +1380,16 @@ WebContents* RenderWidgetHostViewMac::GetWebContents() {
   return WebContents::FromRenderViewHost(RenderViewHost::From(host()));
 }
 
-bool RenderWidgetHostViewMac::GetCachedFirstRectForCharacterRange(
+RenderWidgetHostViewMac::GetCachedFirstRectResult
+RenderWidgetHostViewMac::GetCachedFirstRectForCharacterRange(
     const gfx::Range& requested_range,
     gfx::Rect* rect,
     gfx::Range* actual_range) {
-  auto log_result = [](GetCachedFirstRectResult result) -> bool {
-    base::UmaHistogramEnumeration("TextInputClient.GetCachedFirstRectResult",
-                                  result);
-    return result == GetCachedFirstRectResult::kFound;
-  };
-
   if (!GetTextInputManager()) {
-    return log_result(GetCachedFirstRectResult::kNoTextInputManager);
+    return GetCachedFirstRectResult::kNoTextInputManager;
   }
 
-  DCHECK(rect);
+  CHECK(rect, base::NotFatalUntil::M152);
   // This exists to make IMEs more responsive, see http://crbug.com/115920
   TRACE_EVENT1("ime",
                "RenderWidgetHostViewMac::GetCachedFirstRectForCharacterRange",
@@ -1277,13 +1397,13 @@ bool RenderWidgetHostViewMac::GetCachedFirstRectForCharacterRange(
 
   const TextInputManager::TextSelection* selection = GetTextSelection();
   if (!selection) {
-    return log_result(GetCachedFirstRectResult::kNoTextSelection);
+    return GetCachedFirstRectResult::kNoTextSelection;
   }
 
   // If requested range is right after caret, we can just return it.
   if (selection->range().is_empty() &&
       requested_range.start() == selection->range().end()) {
-    DCHECK(GetFocusedWidget());
+    CHECK(GetFocusedWidget(), base::NotFatalUntil::M152);
     if (actual_range)
       *actual_range = requested_range;
 
@@ -1296,7 +1416,7 @@ bool RenderWidgetHostViewMac::GetCachedFirstRectForCharacterRange(
           "ime",
           "RenderWidgetHostViewMac::GetCachedFirstRectForCharacterRange",
           "GetTextSelectionBounds", rect->ToString());
-      return log_result(GetCachedFirstRectResult::kFound);
+      return GetCachedFirstRectResult::kFound;
     }
 
     // If no selection bounds, fall back to use selection region.
@@ -1306,41 +1426,44 @@ bool RenderWidgetHostViewMac::GetCachedFirstRectForCharacterRange(
     TRACE_EVENT1(
         "ime", "RenderWidgetHostViewMac::GetCachedFirstRectForCharacterRange",
         "caret_rect", rect->ToString());
-    return log_result(GetCachedFirstRectResult::kFound);
+    return GetCachedFirstRectResult::kFound;
   }
 
   const TextInputManager::CompositionRangeInfo* composition_info =
       GetCompositionRangeInfo();
   if (!composition_info || composition_info->range.is_empty()) {
-    if (!requested_range.IsBoundedBy(selection->range())) {
-      return log_result(GetCachedFirstRectResult::kNotBoundedBySelection);
-    }
-    DCHECK(GetFocusedWidget());
-    if (actual_range)
-      *actual_range = selection->range();
-    *rect = GetTextInputManager()
-                ->GetSelectionRegion(GetFocusedWidget()->GetView())
-                ->first_selection_rect;
-    TRACE_EVENT1(
-        "ime", "RenderWidgetHostViewMac::GetCachedFirstRectForCharacterRange",
-        "first_selection_rect", rect->ToString());
-    return log_result(GetCachedFirstRectResult::kFound);
+    // Fall back to the selection range if there's no composition range.
+    return GetFirstRectFromSelection(requested_range, selection, rect,
+                                     actual_range);
   }
 
   // If firstRectForCharacterRange in WebFrame is failed in renderer,
   // ImeCompositionRangeChanged will be sent with empty vector.
   if (!composition_info || composition_info->character_bounds.empty()) {
-    return log_result(GetCachedFirstRectResult::kNoCompositionBounds);
+    // TODO(crbug.com/449764056): Modify this fallback when/if an async
+    // equivalent of NSTextInputClient becomes available. Return
+    // kNoCompositionBounds if the caller can make an async query to the
+    // renderer, and use the selection rect as a fallback if the caller can only
+    // make a sync query.
+    return GetFirstRectFromSelection(requested_range, selection, rect,
+                                     actual_range);
   }
 
   const gfx::Range request_range_in_composition =
-      ConvertCharacterRangeToCompositionRange(requested_range);
+      ConvertCharacterRangeToCompositionRange(requested_range,
+                                              composition_info);
   if (request_range_in_composition == gfx::Range::InvalidRange()) {
-    return log_result(GetCachedFirstRectResult::kInvalidCompositionRange);
+    // TODO(crbug.com/449764056): Modify this fallback when/if an async
+    // equivalent of NSTextInputClient becomes available. Return
+    // kInvalidCompositionRange if the caller can make an async query to the
+    // renderer, and use the selection rect as a fallback if the caller can only
+    // make a sync query.
+    return GetFirstRectFromSelection(requested_range, selection, rect,
+                                     actual_range);
   }
 
-  DCHECK_EQ(composition_info->character_bounds.size(),
-            composition_info->range.length());
+  CHECK_EQ(composition_info->character_bounds.size(),
+           composition_info->range.length(), base::NotFatalUntil::M152);
 
   gfx::Range ui_actual_range;
   *rect = GetFirstRectForCompositionRange(request_range_in_composition,
@@ -1355,7 +1478,40 @@ bool RenderWidgetHostViewMac::GetCachedFirstRectForCharacterRange(
         gfx::Range(composition_info->range.start() + ui_actual_range.start(),
                    composition_info->range.start() + ui_actual_range.end());
   }
-  return log_result(GetCachedFirstRectResult::kFound);
+  return GetCachedFirstRectResult::kFound;
+}
+
+RenderWidgetHostViewMac::GetCachedFirstRectResult
+RenderWidgetHostViewMac::GetFirstRectFromSelection(
+    const gfx::Range& requested_range,
+    const TextInputManager::TextSelection* selection,
+    gfx::Rect* rect,
+    gfx::Range* actual_range) {
+  CHECK(selection);
+  // TODO(crbug.com/449764056): Remove this feature check when/if an async
+  // equivalent of NSTextInputClient becomes available. Instead, check the
+  // selection bounds if the caller can make an async query to the renderer, and
+  // skip the check (potentially returning an empty result if the selection is
+  // invalid) if the caller can only make a sync query.
+  if (!base::FeatureList::IsEnabled(
+          features::kCachedFirstRectAllowRangeOutsideSelection) &&
+      !requested_range.IsBoundedBy(selection->range())) {
+    // An invalid range will always fail the IsBoundedBy() check.
+    return selection->range().IsValid()
+               ? GetCachedFirstRectResult::kNotBoundedBySelection
+               : GetCachedFirstRectResult::kInvalidSelection;
+  }
+  CHECK(GetFocusedWidget(), base::NotFatalUntil::M152);
+  if (actual_range) {
+    *actual_range = selection->range();
+  }
+  *rect = GetTextInputManager()
+              ->GetSelectionRegion(GetFocusedWidget()->GetView())
+              ->first_selection_rect;
+  TRACE_EVENT1("ime",
+               "RenderWidgetHostViewMac::GetCachedFirstRectForCharacterRange",
+               "first_selection_rect", rect->ToString());
+  return GetCachedFirstRectResult::kFound;
 }
 
 void RenderWidgetHostViewMac::FocusedNodeChanged(
@@ -1385,18 +1541,29 @@ void RenderWidgetHostViewMac::ResetFallbackToFirstNavigationSurface() {
 }
 
 void RenderWidgetHostViewMac::OnUnconfirmedTapConvertedToTap() {
-  gesture_provider_.OnUnconfirmedTapConvertedToTap();
+  gesture_provider_->OnUnconfirmedTapConvertedToTap();
 }
 
 bool RenderWidgetHostViewMac::RequestRepaintOnNewSurface() {
   return browser_compositor_->ForceNewSurfaceId();
 }
 
+bool RenderWidgetHostViewMac::HasSavedCompositorFrame() const {
+  return browser_compositor_ &&
+         browser_compositor_->GetDelegatedFrameHost()->HasSavedFrame();
+}
+
+void RenderWidgetHostViewMac::SetEvictOnHide(bool evict_on_hide) {
+  if (browser_compositor_) {
+    browser_compositor_->SetEvictOnHide(evict_on_hide);
+  }
+}
+
 void RenderWidgetHostViewMac::TransformPointToRootSurface(gfx::PointF* point) {
   browser_compositor_->TransformPointToRootSurface(point);
 }
 
-gfx::Rect RenderWidgetHostViewMac::GetBoundsInRootWindow() {
+gfx::Rect RenderWidgetHostViewMac::GetBoundsInScreen() {
   return window_frame_in_screen_dip_;
 }
 
@@ -1469,7 +1636,9 @@ void RenderWidgetHostViewMac::UnlockKeyboard() {
     return;
 
   is_keyboard_locked_ = false;
-  ns_view_->UnlockKeyboard();
+  if (ns_view_) {
+    ns_view_->UnlockKeyboard();
+  }
 }
 
 bool RenderWidgetHostViewMac::IsKeyboardLocked() {
@@ -1491,6 +1660,8 @@ void RenderWidgetHostViewMac::GestureEventAck(
   // but not consumed.
   StopFlingingIfNecessary(event, ack_result);
 
+  mouse_wheel_phase_handler_.GestureEventAck(event, ack_result);
+
   bool consumed = ack_result == blink::mojom::InputEventResultState::kConsumed;
   switch (event.GetType()) {
     case WebInputEvent::Type::kGestureScrollBegin:
@@ -1506,7 +1677,6 @@ void RenderWidgetHostViewMac::GestureEventAck(
     default:
       break;
   }
-  mouse_wheel_phase_handler_.GestureEventAck(event, ack_result);
 }
 
 void RenderWidgetHostViewMac::ProcessAckedTouchEvent(
@@ -1514,16 +1684,23 @@ void RenderWidgetHostViewMac::ProcessAckedTouchEvent(
     blink::mojom::InputEventResultState ack_result) {
   const bool event_consumed =
       ack_result == blink::mojom::InputEventResultState::kConsumed;
-  gesture_provider_.OnTouchEventAck(
+  // OnTouchEventAck() triggers synchronous gesture dispatch, which can lead to
+  // focus or window activation changes. Observers of these changes may
+  // synchronously destroy the WebContents and this view. Guard with
+  // ScopedInputDispatchPin.
+  ScopedInputDispatchPin pin(this);
+  scoped_refptr<ui::FilteredGestureProvider> protector(gesture_provider_);
+  protector->OnTouchEventAck(
       touch.event.unique_touch_event_id, event_consumed,
       input::InputEventResultStateIsSetBlocking(ack_result));
-  if (touch.event.touch_start_or_first_touch_move && event_consumed &&
-      host()->delegate() && host()->delegate()->GetInputEventRouter()) {
-    host()
-        ->delegate()
-        ->GetInputEventRouter()
-        ->OnHandledTouchStartOrFirstTouchMove(
-            touch.event.unique_touch_event_id);
+  if (destroy_pending()) {
+    return;
+  }
+  if (touch.event.touch_start_or_first_touch_move && event_consumed && host()) {
+    if (auto* router = host()->GetInputEventRouter()) {
+      router->OnHandledTouchStartOrFirstTouchMove(
+          touch.event.unique_touch_event_id);
+    }
   }
 }
 
@@ -1552,6 +1729,9 @@ void RenderWidgetHostViewMac::InvalidateLocalSurfaceIdAndAllocationGroup() {
 }
 
 void RenderWidgetHostViewMac::UpdateFrameSinkIdRegistration() {
+  if (destroy_pending()) {
+    return;
+  }
   RenderWidgetHostViewBase::UpdateFrameSinkIdRegistration();
   browser_compositor_->GetDelegatedFrameHost()->SetIsFrameSinkIdOwner(
       is_frame_sink_id_owner());
@@ -1562,21 +1742,29 @@ const viz::FrameSinkId& RenderWidgetHostViewMac::GetFrameSinkId() const {
 }
 
 bool RenderWidgetHostViewMac::ShouldRouteEvents() const {
+  if (!host()) {
+    return false;
+  }
   // Event routing requires a valid frame sink (that is, that we be connected to
   // a ui::Compositor), which is not guaranteed to be the case.
   // https://crbug.com/844095
-  if (!browser_compositor_->GetRootFrameSinkId().is_valid())
+  if (!browser_compositor_ ||
+      !browser_compositor_->GetRootFrameSinkId().is_valid()) {
     return false;
+  }
 
-  return host()->delegate() && host()->delegate()->GetInputEventRouter();
+  return !!host()->GetInputEventRouter();
 }
 
 void RenderWidgetHostViewMac::SendTouchpadZoomEvent(
     const WebGestureEvent* event) {
-  DCHECK(event->IsTouchpadZoomEvent());
+  if (destroy_pending()) {
+    return;
+  }
+  CHECK(event->IsTouchpadZoomEvent(), base::NotFatalUntil::M152);
   if (ShouldRouteEvents()) {
-    host()->delegate()->GetInputEventRouter()->RouteGestureEvent(
-        this, event, ui::LatencyInfo());
+    host()->GetInputEventRouter()->RouteGestureEvent(this, event,
+                                                     ui::LatencyInfo());
     return;
   }
   host()->ForwardGestureEvent(*event);
@@ -1585,15 +1773,18 @@ void RenderWidgetHostViewMac::SendTouchpadZoomEvent(
 void RenderWidgetHostViewMac::InjectTouchEvent(
     const WebTouchEvent& event,
     const ui::LatencyInfo& latency_info) {
+  ScopedInputDispatchPin pin(this);
+  scoped_refptr<ui::FilteredGestureProvider> protector(gesture_provider_);
   ui::FilteredGestureProvider::TouchHandlingResult result =
-      gesture_provider_.OnTouchEvent(MotionEventWeb(event));
-  if (!result.succeeded)
+      protector->OnTouchEvent(MotionEventWeb(event));
+  if (!result.succeeded || destroy_pending()) {
     return;
+  }
 
   if (ShouldRouteEvents()) {
     WebTouchEvent touch_event(event);
-    host()->delegate()->GetInputEventRouter()->RouteTouchEvent(
-        this, &touch_event, latency_info);
+    host()->GetInputEventRouter()->RouteTouchEvent(this, &touch_event,
+                                                   latency_info);
   } else {
     host()->GetRenderInputRouter()->ForwardTouchEventWithLatencyInfo(
         event, latency_info);
@@ -1602,6 +1793,10 @@ void RenderWidgetHostViewMac::InjectTouchEvent(
 
 bool RenderWidgetHostViewMac::HasFallbackSurface() const {
   return browser_compositor_->GetDelegatedFrameHost()->HasFallbackSurface();
+}
+
+void RenderWidgetHostViewMac::OptOutFrameEviction() {
+  browser_compositor_->GetDelegatedFrameHost()->OptOutFrameEviction();
 }
 
 bool RenderWidgetHostViewMac::TransformPointToCoordSpaceForView(
@@ -1645,8 +1840,13 @@ void RenderWidgetHostViewMac::SetActive(bool active) {
       host()->LostFocus();
     }
   }
-  if (HasFocus())
+  // Always deactivate text input when becoming inactive, so that Secure Event
+  // Input isn't left enabled for a focused password field in a window that is
+  // no longer key. Don't gate deactivation on HasFocus(), which already returns
+  // false once the window has resigned key. https://crbug.com/577708579
+  if (!active || HasFocus()) {
     SetTextInputActive(active);
+  }
   if (!active)
     UnlockPointer();
 }
@@ -1660,7 +1860,8 @@ void RenderWidgetHostViewMac::UpdateBackgroundColor() {
   // This is called by the embedding code prior to the first frame appearing,
   // to set a reasonable color to show before the web content generates its
   // first frame. This will be overridden by the web contents.
-  DCHECK(RenderWidgetHostViewBase::GetBackgroundColor());
+  CHECK(RenderWidgetHostViewBase::GetBackgroundColor(),
+        base::NotFatalUntil::M152);
   SkColor color = *RenderWidgetHostViewBase::GetBackgroundColor();
   SetBackgroundLayerColor(color);
   browser_compositor_->SetBackgroundColor(color);
@@ -1720,15 +1921,38 @@ RenderWidgetHostViewMac::AccessibilityGetNativeViewAccessibleForWindow() {
   return gfx::NativeViewAccessible([GetInProcessNSView() window]);
 }
 
+ui::AXTreeID RenderWidgetHostViewMac::AccessibilityGetParentAXTreeID() {
+  return parent_ax_tree_id_;
+}
+
 void RenderWidgetHostViewMac::SetTextInputActive(bool active) {
-  const bool should_enable_password_input =
-      active && GetTextInputType() == ui::TEXT_INPUT_TYPE_PASSWORD;
+  bool should_enable_password_input = [active, this] {
+    if (!active) {
+      return false;
+    }
+
+    if (!this->GetActiveWidget()) {
+      return false;
+    }
+
+    const ui::mojom::TextInputState* state =
+        this->text_input_manager_->GetTextInputState();
+    if (state->type == ui::TEXT_INPUT_TYPE_PASSWORD ||
+        state->flags & ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD ||
+        state->flags & ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD) {
+      return true;
+    }
+
+    return false;
+  }();
+
   if (should_enable_password_input) {
     password_input_enabler_ =
         std::make_unique<ui::ScopedPasswordInputEnabler>();
   } else {
     password_input_enabler_.reset();
   }
+
   update_windows_timer_.Stop();
 }
 
@@ -1787,7 +2011,7 @@ void RenderWidgetHostViewMac::SyncIsWidgetForMainFrame(
 }
 
 void RenderWidgetHostViewMac::RequestShutdown() {
-  if (!weak_factory_.HasWeakPtrs()) {
+  if (!weak_factory_.HasWeakPtrs() && !destroy_pending()) {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(&RenderWidgetHostViewMac::ShutdownHost,
                                   weak_factory_.GetWeakPtr()));
@@ -1795,6 +2019,9 @@ void RenderWidgetHostViewMac::RequestShutdown() {
 }
 
 void RenderWidgetHostViewMac::OnFirstResponderChanged(bool is_first_responder) {
+  if (destroy_pending()) {
+    return;
+  }
   if (is_first_responder_ == is_first_responder)
     return;
   is_first_responder_ = is_first_responder;
@@ -1816,7 +2043,8 @@ void RenderWidgetHostViewMac::OnFirstResponderChanged(bool is_first_responder) {
   //   overwriting the valid focus set by OnWindowIsKeyChanged.
   //
   // - Losing focus:
-  //   - Only when the host is currently focused.
+  //   - When the widget is currently focused. The widget can be the main
+  //   frame's widget, or a guest view's widget.
   //   This prevents duplicate LostFocus notifications.
   if (is_first_responder_) {
     if (IsHeadless() || is_getting_focus_ || is_window_key_) {
@@ -1824,7 +2052,11 @@ void RenderWidgetHostViewMac::OnFirstResponderChanged(bool is_first_responder) {
       SetTextInputActive(true);
     }
   } else {
-    if (IsHeadless() || host()->is_focused()) {
+    bool has_focused_widget =
+        host()->delegate() &&
+        host()->delegate()->GetRenderWidgetHostWithPageFocus() &&
+        host()->delegate()->GetRenderWidgetHostWithPageFocus()->is_focused();
+    if (IsHeadless() || has_focused_widget) {
       SetTextInputActive(false);
       host()->LostFocus();
     }
@@ -1836,6 +2068,9 @@ void RenderWidgetHostViewMac::OnWindowIsKeyChanged(bool is_key) {
     return;
   is_window_key_ = is_key;
   accessibility_focus_overrider_.SetWindowIsKey(is_window_key_);
+  if (!is_window_key_) {
+    DismissUnboundedSurface();
+  }
   if (is_first_responder_)
     SetActive(is_key);
 }
@@ -1861,6 +2096,9 @@ void RenderWidgetHostViewMac::OnBoundsInWindowChanged(
 
 void RenderWidgetHostViewMac::OnWindowFrameInScreenChanged(
     const gfx::Rect& window_frame_in_screen_dip) {
+  if (destroy_pending()) {
+    return;
+  }
   if (window_frame_in_screen_dip_ == window_frame_in_screen_dip)
     return;
 
@@ -1873,6 +2111,9 @@ void RenderWidgetHostViewMac::OnWindowFrameInScreenChanged(
 
 void RenderWidgetHostViewMac::OnScreenInfosChanged(
     const display::ScreenInfos& screen_infos) {
+  if (destroy_pending()) {
+    return;
+  }
   // Cache the screen infos, which may originate from a remote process that
   // hosts the associated NSWindow. The latest display::Screen info observed
   // directly in this process may be intermittently out-of-sync with that info.
@@ -1883,6 +2124,8 @@ void RenderWidgetHostViewMac::OnScreenInfosChanged(
 }
 
 void RenderWidgetHostViewMac::BeginKeyboardEvent() {
+  // TODO(crbug.com/527088952): CHECK-exclusion: Convert to CHECK once we are
+  // sure this isn't hit.
   DCHECK(!in_keyboard_event_);
   in_keyboard_event_ = true;
   RenderWidgetHostImpl* widget_host = host();
@@ -1915,6 +2158,9 @@ void RenderWidgetHostViewMac::ForwardKeyboardEventWithCommands(
     const input::NativeWebKeyboardEvent& key_event,
     const ui::LatencyInfo& latency_info,
     std::vector<blink::mojom::EditCommandPtr> commands) {
+  if (destroy_pending()) {
+    return;
+  }
   if (auto* widget_host = GetWidgetForKeyboardEvent()) {
     widget_host->ForwardKeyboardEventWithCommands(key_event, latency_info,
                                                   std::move(commands));
@@ -1923,30 +2169,46 @@ void RenderWidgetHostViewMac::ForwardKeyboardEventWithCommands(
 
 void RenderWidgetHostViewMac::RouteOrProcessMouseEvent(
     const blink::WebMouseEvent& const_web_event) {
+  if (destroy_pending()) {
+    return;
+  }
   blink::WebMouseEvent web_event = const_web_event;
   ui::LatencyInfo latency_info;
   latency_info.AddLatencyNumber(ui::INPUT_EVENT_LATENCY_UI_COMPONENT);
   if (ShouldRouteEvents()) {
-    host()->delegate()->GetInputEventRouter()->RouteMouseEvent(this, &web_event,
-                                                               latency_info);
+    host()->GetInputEventRouter()->RouteMouseEvent(this, &web_event,
+                                                   latency_info);
   } else {
     ProcessMouseEvent(web_event, latency_info);
+  }
+
+  // The tooltip is browser-side state that only changes when the renderer
+  // sends a tooltip update, so it has to be cleared explicitly once the cursor
+  // leaves the view. Otherwise a visible tooltip outlives the hover.
+  if (web_event.GetType() == WebInputEvent::Type::kMouseLeave) {
+    SetTooltipText(std::u16string());
   }
 }
 
 void RenderWidgetHostViewMac::RouteOrProcessTouchEvent(
     const blink::WebTouchEvent& const_web_event) {
-  blink::WebTouchEvent web_event = const_web_event;
-  ui::FilteredGestureProvider::TouchHandlingResult result =
-      gesture_provider_.OnTouchEvent(MotionEventWeb(web_event));
-  if (!result.succeeded)
+  if (destroy_pending()) {
     return;
+  }
+  blink::WebTouchEvent web_event = const_web_event;
+  ScopedInputDispatchPin pin(this);
+  scoped_refptr<ui::FilteredGestureProvider> protector(gesture_provider_);
+  ui::FilteredGestureProvider::TouchHandlingResult result =
+      protector->OnTouchEvent(MotionEventWeb(web_event));
+  if (!result.succeeded || destroy_pending()) {
+    return;
+  }
 
   ui::LatencyInfo latency_info;
   latency_info.AddLatencyNumber(ui::INPUT_EVENT_LATENCY_UI_COMPONENT);
   if (ShouldRouteEvents()) {
-    host()->delegate()->GetInputEventRouter()->RouteTouchEvent(this, &web_event,
-                                                               latency_info);
+    host()->GetInputEventRouter()->RouteTouchEvent(this, &web_event,
+                                                   latency_info);
   } else {
     ProcessTouchEvent(web_event, latency_info);
   }
@@ -1954,6 +2216,9 @@ void RenderWidgetHostViewMac::RouteOrProcessTouchEvent(
 
 void RenderWidgetHostViewMac::RouteOrProcessWheelEvent(
     const blink::WebMouseWheelEvent& const_web_event) {
+  if (destroy_pending()) {
+    return;
+  }
   blink::WebMouseWheelEvent web_event = const_web_event;
   ui::LatencyInfo latency_info;
   latency_info.AddLatencyNumber(ui::INPUT_EVENT_LATENCY_UI_COMPONENT);
@@ -1966,8 +2231,8 @@ void RenderWidgetHostViewMac::RouteOrProcessWheelEvent(
     return;
   }
   if (ShouldRouteEvents()) {
-    host()->delegate()->GetInputEventRouter()->RouteMouseWheelEvent(
-        this, &web_event, latency_info);
+    host()->GetInputEventRouter()->RouteMouseWheelEvent(this, &web_event,
+                                                        latency_info);
   } else {
     ProcessMouseWheelEvent(web_event, latency_info);
   }
@@ -2083,9 +2348,9 @@ void RenderWidgetHostViewMac::LookUpDictionaryOverlayFromRange(
 
 void RenderWidgetHostViewMac::LookUpDictionaryOverlayAtPoint(
     const gfx::PointF& root_point_in_dips) {
-  if (!host() || !host()->delegate() ||
-      !host()->delegate()->GetInputEventRouter())
+  if (!host() || !host()->GetInputEventRouter()) {
     return;
+  }
 
   // With zoom-for-dsf, RenderWidgetHost coordinate system is physical points,
   // which means we have to scale the point by device scale factor.
@@ -2093,11 +2358,9 @@ void RenderWidgetHostViewMac::LookUpDictionaryOverlayAtPoint(
   root_point.Scale(GetDeviceScaleFactor());
 
   gfx::PointF transformed_point;
-  auto* view = host()
-                   ->delegate()
-                   ->GetInputEventRouter()
-                   ->GetRenderWidgetHostViewInputAtPoint(this, root_point,
-                                                         &transformed_point);
+  auto* view =
+      host()->GetInputEventRouter()->GetRenderWidgetHostViewInputAtPoint(
+          this, root_point, &transformed_point);
   if (!view) {
     return;
   }
@@ -2126,16 +2389,14 @@ bool RenderWidgetHostViewMac::SyncGetCharacterIndexAtPoint(
     uint32_t* index) {
   *index = UINT32_MAX;
 
-  if (!host() || !host()->delegate() ||
-      !host()->delegate()->GetInputEventRouter())
+  if (!host() || !host()->GetInputEventRouter()) {
     return true;
+  }
 
   gfx::PointF transformed_point;
-  auto* view = host()
-                   ->delegate()
-                   ->GetInputEventRouter()
-                   ->GetRenderWidgetHostViewInputAtPoint(this, root_point,
-                                                         &transformed_point);
+  auto* view =
+      host()->GetInputEventRouter()->GetRenderWidgetHostViewInputAtPoint(
+          this, root_point, &transformed_point);
   if (!view) {
     return true;
   }
@@ -2145,7 +2406,7 @@ bool RenderWidgetHostViewMac::SyncGetCharacterIndexAtPoint(
   if (!widget_host)
     return true;
 
-  *index = TextInputClientMac::GetInstance()->GetCharacterIndexAtPoint(
+  *index = TextInputClientMac::GetInstance()->SyncGetCharacterIndexAtPoint(
       widget_host, gfx::ToFlooredPoint(transformed_point));
   return true;
 }
@@ -2172,19 +2433,33 @@ bool RenderWidgetHostViewMac::SyncGetFirstRectForRange(
     return true;
   }
   *success = true;
-  if (!GetCachedFirstRectForCharacterRange(requested_range, rect,
-                                           actual_range)) {
+
+  GetCachedFirstRectResult cache_result =
+      GetCachedFirstRectForCharacterRange(requested_range, rect, actual_range);
+  base::UmaHistogramEnumeration("TextInputClient.GetCachedFirstRectResult",
+                                cache_result);
+  if (cache_result != GetCachedFirstRectResult::kFound) {
+    // Cache the result of GetDeviceScaleFactor() before calling
+    // GetFirstRectForRange() in case anything clear the ScreenInfos list while
+    // waiting for the result.
+    const float device_scale_factor = GetDeviceScaleFactor();
+
     // https://crbug.com/121917
     base::ScopedAllowBlocking allow_wait;
     // TODO(thakis): Pipe |actualRange| through TextInputClientMac machinery.
     gfx::Rect blink_rect =
-        TextInputClientMac::GetInstance()->GetFirstRectForRange(
+        TextInputClientMac::GetInstance()->SyncGetFirstRectForRange(
             GetFocusedWidget(), requested_range);
 
     // With zoom-for-dsf, RenderWidgetHost coordinate system is physical points,
     // which means we have to scale the rect by the device scale factor.
-    *rect = gfx::ScaleToEnclosingRect(blink_rect, 1.f / GetDeviceScaleFactor());
+    *rect = gfx::ScaleToEnclosingRect(blink_rect, 1.f / device_scale_factor);
   }
+
+  // Ensure the returned rect is clamped to the viewport to prevent a
+  // compromised renderer from placing IME windows outside the page.
+  // See https://crbug.com/519210950.
+  rect->AdjustToFit(gfx::Rect(GetVisibleViewportSize()));
   return true;
 }
 
@@ -2197,6 +2472,51 @@ void RenderWidgetHostViewMac::SyncGetFirstRectForRange(
   SyncGetFirstRectForRange(requested_range, &out_rect, &out_actual_range,
                            &success);
   std::move(callback).Run(out_rect, out_actual_range, success);
+}
+
+void RenderWidgetHostViewMac::GetFirstRectForRange(
+    const gfx::Range& requested_range,
+    GetFirstRectForRangeCallback callback) {
+  TRACE_EVENT1("ime", "RenderWidgetHostViewMac::GetFirstRectForRange",
+               "requested range", requested_range.ToString());
+  RenderWidgetHostImpl* focused_widget = GetFocusedWidget();
+  if (!focused_widget) {
+    std::move(callback).Run(std::nullopt);
+    return;
+  }
+
+  // Ask the renderer for the bounds, since waiting for it here doesn't block
+  // and the cache may only have approximate bounds (e.g. the caret's, when
+  // kCachedFirstRectAllowRangeOutsideSelection is enabled).
+  TextInputClientMac::GetInstance()->AsyncGetFirstRectForRange(
+      focused_widget, requested_range,
+      base::BindOnce(&RenderWidgetHostViewMac::OnGotFirstRectForRange,
+                     weak_factory_.GetWeakPtr(), requested_range,
+                     GetDeviceScaleFactor(), std::move(callback)));
+}
+
+void RenderWidgetHostViewMac::OnGotFirstRectForRange(
+    const gfx::Range& requested_range,
+    float device_scale_factor,
+    GetFirstRectForRangeCallback callback,
+    gfx::Rect blink_rect) {
+  gfx::Rect rect =
+      gfx::ScaleToEnclosingRect(blink_rect, 1.f / device_scale_factor);
+
+  // If the renderer returns an empty rect, fall back to the cached bounds.
+  if (rect.IsEmpty() && GetFocusedWidget()) {
+    gfx::Rect cached_rect;
+    if (GetCachedFirstRectForCharacterRange(requested_range, &cached_rect,
+                                            /*actual_range=*/nullptr) ==
+        GetCachedFirstRectResult::kFound) {
+      rect = cached_rect;
+    }
+  }
+
+  // Clamp to the viewport so that a compromised renderer can't place UI outside
+  // the page. See https://crbug.com/519210950.
+  rect.AdjustToFit(gfx::Rect(GetVisibleViewportSize()));
+  std::move(callback).Run(rect);
 }
 
 void RenderWidgetHostViewMac::ExecuteEditCommand(const std::string& command) {
@@ -2455,19 +2775,32 @@ void RenderWidgetHostViewMac::OnGotStringForDictionaryOverlay(
     // https://crbug.com/737032
     auto* widget_host = content::RenderWidgetHost::FromID(
         target_widget_process_id, target_widget_routing_id);
-    gfx::Point updated_baseline_point = baseline_point_in_layout_space;
-    if (widget_host) {
-      if (auto* rwhv = widget_host->GetView()) {
-        updated_baseline_point = rwhv->TransformPointToRootCoordSpace(
-            baseline_point_in_layout_space);
+    // Layout space is physical pixels, but the transform below and ns_view_
+    // expect DIPs. Scale to DIPs before transforming.
+    gfx::PointF baseline_point =
+        gfx::ScalePoint(gfx::PointF(baseline_point_in_layout_space),
+                        1.f / GetDeviceScaleFactor());
+    // Values from an out-of-process iframe are in the iframe's own coordinates,
+    // which don't include its position or scale in the root view (such as from
+    // a pinch-zoom), so convert them to the root view's coordinates here.
+    RenderWidgetHostViewBase* target_view =
+        widget_host ? RenderWidgetHostImpl::From(widget_host)->GetView()
+                    : nullptr;
+    gfx::Transform to_root;
+    if (target_view &&
+        target_view->GetTransformToViewCoordSpace(this, &to_root)) {
+      baseline_point = to_root.MapPoint(baseline_point);
+      std::optional<gfx::Vector2dF> scale =
+          gfx::TryComputeTransform2dScaleComponents(to_root);
+      if (scale && scale->y() > 0) {
+        for (auto& attribute : attributed_string->attributes) {
+          attribute->font_point_size *= scale->y();
+        }
       }
     }
-    // Layout space is physical pixels. Scale
-    // it to get DIPs, which is what ns_view_ expects.
-    updated_baseline_point = gfx::ScaleToRoundedPoint(
-        updated_baseline_point, 1.f / GetDeviceScaleFactor());
+
     ns_view_->ShowDictionaryOverlay(std::move(attributed_string),
-                                    updated_baseline_point);
+                                    gfx::ToRoundedPoint(baseline_point));
   }
 }
 
@@ -2506,6 +2839,19 @@ RenderWidgetHostViewMac::MaybeUpdateScreenInfosForHiDPI() {
     return {true, current_display_changed};
   }
   return {false, false};
+}
+
+void RenderWidgetHostViewMac::CreateUnboundedSurface(
+    const gfx::Rect& bounds_in_screen,
+    base::WeakPtr<RenderWidgetHostViewBase> subframe_view) {
+  // Unbounded surfaces are not supported for remote NSViews (e.g. PWAs).
+  DCHECK(!remote_ns_view_);
+  unbounded_surface_window_ = std::make_unique<UnboundedSurfaceWindowMac>(
+      this, bounds_in_screen, std::move(subframe_view));
+  // Blink only sends cursor changes, so seed the new window with the cursor
+  // currently displayed; otherwise it would show the arrow until the cursor
+  // next changes. The window applies it once the pointer enters.
+  unbounded_surface_window_->DisplayCursor(last_displayed_cursor_);
 }
 
 bool RenderWidgetHostViewMac::IsHeadless() const {

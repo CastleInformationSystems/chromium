@@ -11,6 +11,8 @@
 #include "components/permissions/permission_util.h"
 #include "components/url_formatter/elide_url.h"
 #include "content/public/browser/render_frame_host.h"
+#include "device/base/public/cpp/string_util.h"
+#include "third_party/jni_zero/jni_zero.h"
 #include "ui/android/window_android.h"
 #include "url/gurl.h"
 #include "url/origin.h"
@@ -19,8 +21,6 @@
 #include "components/permissions/android/jni_headers/BluetoothScanningPermissionDialog_jni.h"
 
 using base::android::AttachCurrentThread;
-using base::android::ConvertUTF16ToJavaString;
-using base::android::ConvertUTF8ToJavaString;
 using base::android::ScopedJavaLocalRef;
 
 namespace permissions {
@@ -54,13 +54,12 @@ BluetoothScanningPromptAndroid::BluetoothScanningPromptAndroid(
 
   // Create (and show) the BluetoothScanningPermission dialog.
   JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jstring> origin_string = ConvertUTF16ToJavaString(
-      env, url_formatter::FormatUrlForSecurityDisplay(origin.GetURL()));
-  java_dialog_.Reset(std::move(create_java_dialog_callback)
-                         .Run(env, window_android, origin_string,
-                              delegate_->GetSecurityLevel(web_contents_),
-                              delegate_->GetJavaObject(),
-                              reinterpret_cast<intptr_t>(this)));
+  java_dialog_.Reset(
+      std::move(create_java_dialog_callback)
+          .Run(env, window_android,
+               url_formatter::FormatUrlForSecurityDisplay(origin.GetURL()),
+               delegate_->GetSecurityLevel(web_contents_),
+               delegate_->GetJavaObject(), jni_zero::MakeRaw(this)));
 }
 
 BluetoothScanningPromptAndroid::BluetoothScanningPromptAndroid(
@@ -84,28 +83,19 @@ void BluetoothScanningPromptAndroid::AddOrUpdateDevice(
     const std::string& device_id,
     bool should_update_name,
     const std::u16string& device_name) {
-  JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jstring> java_device_id =
-      ConvertUTF8ToJavaString(env, device_id);
-  ScopedJavaLocalRef<jstring> java_device_name =
-      ConvertUTF16ToJavaString(env, device_name);
   Java_BluetoothScanningPermissionDialog_addOrUpdateDevice(
-      env, java_dialog_, java_device_id, java_device_name);
+      AttachCurrentThread(), java_dialog_, device_id,
+      device::ContainStringForDisplay(device_name));
 }
 
-void BluetoothScanningPromptAndroid::OnDialogFinished(JNIEnv* env,
-                                                      int32_t event_type) {
-  // Values are defined in BluetoothScanningPromptDialog as DIALOG_FINISHED
-  // constants.
-  switch (event_type) {
-    case 0:
-      event_handler_.Run(content::BluetoothScanningPrompt::Event::kAllow);
-      return;
-    case 1:
-      event_handler_.Run(content::BluetoothScanningPrompt::Event::kBlock);
-      return;
-    case 2:
-      event_handler_.Run(content::BluetoothScanningPrompt::Event::kCanceled);
+void BluetoothScanningPromptAndroid::OnDialogFinished(
+    JNIEnv* env,
+    content::BluetoothScanningPrompt::Event event) {
+  switch (event) {
+    case content::BluetoothScanningPrompt::Event::kAllow:
+    case content::BluetoothScanningPrompt::Event::kBlock:
+    case content::BluetoothScanningPrompt::Event::kCanceled:
+      event_handler_.Run(event);
       return;
   }
   NOTREACHED();

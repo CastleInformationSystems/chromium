@@ -16,9 +16,15 @@ const char kAppProcessName[] = "app-process-name";
 
 const char kAndroidSdkInt[] = "android-sdk-int";
 
+const char kBrowserProcessBitness[] = "browser-process-bitness";
+
 const char kContextLossReason[] = "context-loss-reason";
 
+const char kPrimaryCpuAbiBitness[] = "primary-cpu-abi-bitness";
+
 const char kSupportLibraryWebkitVersion[] = "androidx-webkit-version";
+
+const char kSkippedDataDirLock[] = "skipped-data-dir-lock";
 
 // clang-format off
 const char* const kWebViewCrashKeyAllowList[] = {
@@ -26,8 +32,11 @@ const char* const kWebViewCrashKeyAllowList[] = {
     kAppPackageVersionCode,
     kAppProcessName,
     kAndroidSdkInt,
+    kBrowserProcessBitness,
     kContextLossReason,
+    kPrimaryCpuAbiBitness,
     kSupportLibraryWebkitVersion,
+    kSkippedDataDirLock,
 
     // process type
     "ptype",
@@ -48,6 +57,8 @@ const char* const kWebViewCrashKeyAllowList[] = {
     "gr-context-type",
     "oop_read_failure",
     "gpu-gl-error-message",
+    "skia-compile-error",
+    "skia-error-shader",
 
     // components/viz
     "viz_deserialization",
@@ -162,6 +173,9 @@ const char* const kWebViewCrashKeyAllowList[] = {
     "num-experiments",
     "variations-seed-version",
 
+    // crash keys about check failures
+    "Logging-FATAL_MILESTONE",
+
     // CRX components
     "crx-components",
     "crx-components-cohort-hashes",
@@ -221,6 +235,13 @@ const char* const kWebViewCrashKeyAllowList[] = {
 
     // crbug.com/456871291
     "BadHistogramArgs-name",
+    "BadHistogramArgs-validity",
+
+    // crbug.com/542413274
+    "MismatchedHistogramArgs-name",
+
+    // crbug.com/40260662
+    "PersistentSampleMap-corrupted",
 
     nullptr};
 // clang-format on

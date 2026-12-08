@@ -26,7 +26,7 @@ namespace {
 
 class MockCrasUtil : public CrasUtil {
  public:
-  MOCK_METHOD(std::vector<CrasDevice>,
+  MOCK_METHOD(std::optional<std::vector<CrasDevice>>,
               CrasGetAudioDevices,
               (DeviceType type),
               (override));
@@ -262,7 +262,7 @@ TEST_F(AudioManagerCrasTest, EnumerateOutputDevices) {
 }
 
 AudioParameters GetPreferredOutputStreamParameters(
-    const ChannelLayoutConfig& channel_layout_config,
+    ChannelLayoutConfig channel_layout_config,
     int32_t user_buffer_size = 0) {
   // Generated AudioParameters should follow the same rule as in
   // AudioManagerCras::GetPreferredOutputStreamParameters().
@@ -441,6 +441,8 @@ INSTANTIATE_TEST_SUITE_P(
 TEST_P(AudioManagerCrasTestAEC, DefaultBehavior) {
   AudioParameters params = audio_manager_->GetInputStreamParameters("");
   EXPECT_TRUE(AecActive(params));
+  EXPECT_EQ(params.channel_layout(), ChannelLayout::CHANNEL_LAYOUT_STEREO);
+  EXPECT_EQ(params.channels(), 2);
   auto aec_supported = std::get<0>(GetParam());
   auto ns_supported = std::get<2>(GetParam());
   auto agc_supported = std::get<3>(GetParam());

@@ -30,7 +30,7 @@
 #include "components/webapps/common/web_app_id.h"
 #include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents_observer.h"
-#include "third_party/blink/public/mojom/manifest/manifest.mojom.h"
+#include "third_party/blink/public/common/manifest/manifest.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 
 namespace content {
@@ -41,7 +41,7 @@ class NavigationHandle;
 namespace web_app {
 
 class AppLock;
-class FinalizeInstallJob;
+class FinalizeInstallOrUpdateJob;
 class WebAppDataRetriever;
 
 using ScreenshotInfo = std::tuple<SkBitmap, std::optional<std::u16string>>;
@@ -100,7 +100,7 @@ class FetchManifestAndInstallCommand
   void OnGetWebAppInstallInfo(
       std::unique_ptr<WebAppInstallInfo> fallback_web_app_info);
   void FetchManifest();
-  void OnDidPerformInstallableCheck(blink::mojom::ManifestPtr opt_manifest,
+  void OnDidPerformInstallableCheck(std::optional<blink::Manifest> opt_manifest,
                                     bool valid_manifest_for_web_app,
                                     webapps::InstallableStatusCode error_code);
 
@@ -130,14 +130,14 @@ class FetchManifestAndInstallCommand
 
   void ShowInstallDialog();
 
-  void OnDialogCompleted(bool user_accepted,
-                         std::unique_ptr<WebAppInstallInfo> web_app_info);
+  void OnDialogCompleted(
+      bool user_accepted,
+      std::unique_ptr<WebAppInstallInfo> web_app_info,
+      WebAppInstallationAcceptanceResultCallback result_callback);
   void OnInstallFinalizedMaybeReparentTab(const webapps::AppId& app_id,
                                           webapps::InstallResultCode code);
 
-  void OnInstallCompleted(const webapps::AppId& app_id,
-                          webapps::InstallResultCode code);
-  void MeasureUserInstalledAppHistogram(webapps::InstallResultCode code);
+  void MeasureUserInstalledAppHistograms(webapps::InstallResultCode code);
 
   // Start downloading screenshots if the manifest has them, so that the
   // detailed install dialog can show them.
@@ -155,6 +155,7 @@ class FetchManifestAndInstallCommand
   const webapps::WebappInstallSource install_surface_;
   const base::WeakPtr<content::WebContents> web_contents_;
   WebAppInstallDialogCallback dialog_callback_;
+  WebAppInstallationAcceptanceResultCallback acceptance_result_callback_;
   const FallbackBehavior fallback_behavior_;
   const base::WeakPtr<WebAppUiManager> ui_manager_;
 
@@ -165,9 +166,10 @@ class FetchManifestAndInstallCommand
   std::unique_ptr<ManifestToWebAppInstallInfoJob> manifest_to_install_info_job_;
 
   bool did_navigation_occur_before_start_ = false;
+  bool dialog_shown_ = false;
 
   std::unique_ptr<WebAppInstallInfo> web_app_info_;
-  blink::mojom::ManifestPtr opt_manifest_;
+  std::optional<blink::Manifest> opt_manifest_;
   bool valid_manifest_for_crafted_web_app_ = false;
   IconUrlSizeSet icons_from_manifest_;
   bool skip_page_favicons_on_initial_download_ = false;
@@ -179,7 +181,7 @@ class FetchManifestAndInstallCommand
       base::OnceCallback<void(SkBitmap, std::optional<std::u16string>)>>
       pending_screenshot_callbacks_;
 
-  std::unique_ptr<FinalizeInstallJob> install_job_;
+  std::unique_ptr<FinalizeInstallOrUpdateJob> install_job_;
 
   base::WeakPtrFactory<FetchManifestAndInstallCommand> weak_ptr_factory_{this};
 };

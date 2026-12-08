@@ -15,11 +15,11 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/web_contents.h"
 #include "net/base/auth.h"
+#include "third_party/jni_zero/jni_zero.h"
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
 #include "android_webview/browser_jni_headers/AwHttpAuthHandler_jni.h"
 
-using base::android::ConvertJavaStringToUTF16;
 using base::android::JavaRef;
 using content::BrowserThread;
 
@@ -39,7 +39,7 @@ AwHttpAuthHandler::AwHttpAuthHandler(
   }
   JNIEnv* env = base::android::AttachCurrentThread();
   http_auth_handler_.Reset(Java_AwHttpAuthHandler_create(
-      env, reinterpret_cast<intptr_t>(this), first_auth_attempt));
+      env, jni_zero::MakeRaw(this), first_auth_attempt));
 
   content::GetUIThreadTaskRunner({})->PostTask(
       FROM_HERE,
@@ -52,18 +52,15 @@ AwHttpAuthHandler::~AwHttpAuthHandler() {
                                           http_auth_handler_);
 }
 
-void AwHttpAuthHandler::Proceed(JNIEnv* env,
-                                const JavaRef<jstring>& user,
-                                const JavaRef<jstring>& password) {
+void AwHttpAuthHandler::Proceed(const std::u16string& user,
+                                const std::u16string& password) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
   if (callback_) {
-    std::move(callback_).Run(
-        net::AuthCredentials(ConvertJavaStringToUTF16(env, user),
-                             ConvertJavaStringToUTF16(env, password)));
+    std::move(callback_).Run(net::AuthCredentials(user, password));
   }
 }
 
-void AwHttpAuthHandler::Cancel(JNIEnv* env) {
+void AwHttpAuthHandler::Cancel() {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
   if (callback_) {
     std::move(callback_).Run(std::nullopt);

@@ -11,6 +11,7 @@
 #include "base/memory/raw_ref.h"
 #include "base/run_loop.h"
 #include "base/system/sys_info.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_amount_of_physical_memory_override.h"
@@ -49,7 +50,6 @@ namespace {
 using testing::_;
 using testing::AnyNumber;
 using testing::DoAll;
-using testing::InvokeWithoutArgs;
 using testing::Sequence;
 
 // Total number of stopping points in ::ExpectStopOnStepN
@@ -95,12 +95,7 @@ class StubDownload : public BruschettaDownload {
 class BruschettaInstallerTest : public testing::TestWithParam<int>,
                                 protected guest_os::FakeVmServicesHelper {
  public:
-  BruschettaInstallerTest()
-      : fake_20gb_memory(
-            // TODO(crbug.com/429140103): This was migrated as-is to 20TiB in
-            // ByteSize, but the legacy code potentially intended 20GiB, needs
-            // investigation.
-            base::GiBU(20 * 1024)) {}
+  BruschettaInstallerTest() : fake_20gb_memory(base::GiB(20)) {}
   BruschettaInstallerTest(const BruschettaInstallerTest&) = delete;
   BruschettaInstallerTest& operator=(const BruschettaInstallerTest&) = delete;
   ~BruschettaInstallerTest() override = default;
@@ -277,6 +272,22 @@ class BruschettaInstallerTest : public testing::TestWithParam<int>,
     };
   }
 
+  auto LaunchTerminalCallback() {
+    return [this]() {
+      this->expect_vm_registered_ = false;
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce([]() {
+            vm_tools::concierge::VmInstallStateSignal signal;
+            signal.set_state(
+                vm_tools::concierge::VmInstallStateSignal::SUCCEEDED);
+            for (auto& observer :
+                 ash::FakeConciergeClient::Get()->vm_observer_list()) {
+              observer.OnVmInstallState(signal);
+            }
+          }));
+    };
+  }
+
   void ErrorExpectation(Sequence seq) {
     EXPECT_CALL(observer_, Error)
         .Times(1)
@@ -286,14 +297,13 @@ class BruschettaInstallerTest : public testing::TestWithParam<int>,
 
   template <typename T, typename F>
   void MakeErrorPoint(T& expectation, Sequence seq, F callback) {
-    expectation.WillOnce(InvokeWithoutArgs(callback));
+    expectation.WillOnce(callback);
     ErrorExpectation(seq);
   }
 
   template <typename T, typename F, typename G>
   void MakeErrorPoint(T& expectation, Sequence seq, F callback1, G callback2) {
-    expectation.WillOnce(
-        DoAll(InvokeWithoutArgs(callback1), InvokeWithoutArgs(callback2)));
+    expectation.WillOnce(DoAll(callback1, callback2));
     ErrorExpectation(seq);
   }
 
@@ -326,11 +336,9 @@ class BruschettaInstallerTest : public testing::TestWithParam<int>,
       }
 
       if (use_pflash) {
-        expectation.WillOnce(
-            InvokeWithoutArgs(PrefsCallback(prefs_installable_)));
+        expectation.WillOnce(PrefsCallback(prefs_installable_));
       } else {
-        expectation.WillOnce(
-            InvokeWithoutArgs(PrefsCallback(prefs_installable_no_pflash_)));
+        expectation.WillOnce(PrefsCallback(prefs_installable_no_pflash_));
       }
     }
 
@@ -355,8 +363,7 @@ class BruschettaInstallerTest : public testing::TestWithParam<int>,
         return true;
       }
 
-      expectation.WillOnce(
-          InvokeWithoutArgs(DlcCallback(dlcservice::kErrorNone)));
+      expectation.WillOnce(DlcCallback(dlcservice::kErrorNone));
     }
 
     // UEFI DLC install step
@@ -380,8 +387,7 @@ class BruschettaInstallerTest : public testing::TestWithParam<int>,
         return true;
       }
 
-      expectation.WillOnce(
-          InvokeWithoutArgs(DlcCallback(dlcservice::kErrorNone)));
+      expectation.WillOnce(DlcCallback(dlcservice::kErrorNone));
     }
 
     // Boot disk download step
@@ -416,7 +422,7 @@ class BruschettaInstallerTest : public testing::TestWithParam<int>,
         return true;
       }
 
-      expectation.WillOnce(InvokeWithoutArgs(DownloadSuccessCallback()));
+      expectation.WillOnce(DownloadSuccessCallback());
     }
 
     // pflash download step
@@ -451,7 +457,7 @@ class BruschettaInstallerTest : public testing::TestWithParam<int>,
           return true;
         }
 
-        expectation.WillOnce(InvokeWithoutArgs(DownloadSuccessCallback()));
+        expectation.WillOnce(DownloadSuccessCallback());
       }
     }
 
@@ -499,8 +505,8 @@ class BruschettaInstallerTest : public testing::TestWithParam<int>,
         return true;
       }
 
-      expectation.WillOnce(InvokeWithoutArgs(DiskImageCallback(
-          vm_tools::concierge::DiskImageStatus::DISK_STATUS_CREATED)));
+      expectation.WillOnce(DiskImageCallback(
+          vm_tools::concierge::DiskImageStatus::DISK_STATUS_CREATED));
     }
 
     // Install pflash file step
@@ -528,7 +534,7 @@ class BruschettaInstallerTest : public testing::TestWithParam<int>,
           return true;
         }
 
-        expectation.WillOnce(InvokeWithoutArgs(InstallPflashCallback(true)));
+        expectation.WillOnce(InstallPflashCallback(true));
       }
     }
 
@@ -552,7 +558,7 @@ class BruschettaInstallerTest : public testing::TestWithParam<int>,
         return true;
       }
 
-      expectation.WillOnce(InvokeWithoutArgs(ClearVekCallback(true)));
+      expectation.WillOnce(ClearVekCallback(true));
     }
 
     // Start VM step
@@ -586,15 +592,15 @@ class BruschettaInstallerTest : public testing::TestWithParam<int>,
         return true;
       }
 
-      expectation.WillOnce(InvokeWithoutArgs(StartVmCallback(true)));
+      expectation.WillOnce(StartVmCallback(true));
     }
 
     // Open terminal step
     EXPECT_CALL(observer_,
                 StateChanged(BruschettaInstaller::State::kLaunchTerminal))
         .Times(1)
-        .InSequence(seq);
-    // Dialog closes after this without further action from us
+        .InSequence(seq)
+        .WillOnce(LaunchTerminalCallback());
 
     // Make sure all input steps other then kMaxSteps got handled earlier.
     if (n != 0) {

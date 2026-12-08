@@ -10,7 +10,6 @@
 #include "base/containers/flat_set.h"
 #include "chrome/browser/ash/app_list/search/chrome_search_result.h"
 #include "chrome/browser/ash/app_list/search/ranking/constants.h"
-#include "chrome/browser/ash/app_list/search/search_features.h"
 #include "chrome/browser/ash/app_list/search/types.h"
 
 namespace app_list {
@@ -41,7 +40,6 @@ bool ShouldIgnoreProvider(ProviderType type) {
       return true;
     case ProviderType::kArcAppShortcut:
     case ProviderType::kDriveSearch:
-    case ProviderType::kGames:
     case ProviderType::kZeroStateHelpApp:
     case ProviderType::kFileSearch:
     case ProviderType::kInstalledApp:
@@ -111,12 +109,11 @@ void BestMatchRanker::UpdateResultRanks(ResultsMap& results,
   // Insert into |best_matches_| any new results from this provider that meet
   // the best match threshold.
   const auto it = results.find(provider);
-  DCHECK(it != results.end());
+  CHECK(it != results.end(), base::NotFatalUntil::M160);
 
-  base::flat_set<std::string> seen_ids;
-  for (const auto result : best_matches_) {
-    seen_ids.insert(result->id());
-  }
+  auto seen_ids = base::MakeFlatSet<std::string>(
+      best_matches_, /*comp=*/{},
+      [](const auto& result) { return result->id(); });
 
   for (const auto& result : it->second) {
     if (ShouldIgnoreResult(result.get())) {
@@ -130,12 +127,7 @@ void BestMatchRanker::UpdateResultRanks(ResultsMap& results,
     }
     Scoring& scoring = result->scoring();
 
-    double threshold = kBestMatchThreshold;
-    if (search_features::IsLauncherKeywordExtractionScoringEnabled()) {
-      threshold = kBestMatchThresholdWithKeywordRanking;
-    }
-
-    if (scoring.BestMatchScore() >= threshold) {
+    if (scoring.BestMatchScore() >= kBestMatchThreshold) {
       best_matches_.push_back(result->GetWeakPtr());
     }
   }

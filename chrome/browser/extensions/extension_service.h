@@ -20,7 +20,6 @@
 #include "base/scoped_multi_source_observation.h"
 #include "base/scoped_observation.h"
 #include "build/chromeos_buildflags.h"
-#include "chrome/browser/extensions/cws_info_service.h"
 #include "chrome/browser/extensions/extension_management.h"
 #include "chrome/browser/extensions/extension_telemetry_service_verdict_handler.h"
 #include "chrome/browser/extensions/forced_extensions/force_installed_metrics.h"
@@ -35,6 +34,7 @@
 #include "content/public/browser/render_process_host_creation_observer.h"
 #include "extensions/browser/blocklist.h"
 #include "extensions/browser/crx_file_info.h"
+#include "extensions/browser/cws_info_service.h"
 #include "extensions/browser/delayed_install_manager.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/browser/extension_host_registry.h"
@@ -67,7 +67,6 @@ class ChromeExtensionRegistrarDelegate;
 class ComponentLoader;
 class CorruptedExtensionReinstaller;
 class DelayedInstallManager;
-class ExtensionActionStorageManager;
 class ExtensionAllowlist;
 class ExtensionErrorController;
 class ExtensionRegistry;
@@ -238,6 +237,8 @@ class ExtensionService : public ExtensionServiceInterface,
   void ProfileMarkedForPermanentDeletionForTest() {
     OnProfileMarkedForPermanentDeletion(profile_);
   }
+
+  void OnInstalledExtensionsLoadedForTest() { OnInstalledExtensionsLoaded(); }
 #endif
 
   // Load Extension Flags.
@@ -371,9 +372,6 @@ class ExtensionService : public ExtensionServiceInterface,
   // The manager for extensions that were externally installed that is
   // responsible for prompting the user about suspicious extensions. Not owned.
   raw_ptr<ExternalInstallManager> external_install_manager_ = nullptr;
-
-  std::unique_ptr<ExtensionActionStorageManager>
-      extension_action_storage_manager_;
 
   std::unique_ptr<ChromeExtensionRegistrarDelegate>
       extension_registrar_delegate_;

@@ -11,8 +11,13 @@
 
 #include "base/logging.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/task_environment.h"
 #include "build/build_config.h"
 #include "components/omnibox/browser/test_scheme_classifier.h"
+#include "components/search_engines/search_engines_test_environment.h"
+#include "components/search_engines/template_url.h"
+#include "components/search_engines/template_url_data.h"
+#include "components/search_engines/template_url_service.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/metrics_proto/omnibox_event.pb.h"
 #include "third_party/metrics_proto/omnibox_input_type.pb.h"
@@ -220,6 +225,10 @@ TEST(AutocompleteInputTest, InputType) {
       {u"foo local", metrics::OmniboxInputType::QUERY},
       {u"local", metrics::OmniboxInputType::UNKNOWN},
       {u".local", metrics::OmniboxInputType::UNKNOWN},
+      {u"foo.internal", metrics::OmniboxInputType::URL},
+      {u"foo internal", metrics::OmniboxInputType::QUERY},
+      {u"internal", metrics::OmniboxInputType::UNKNOWN},
+      {u".internal", metrics::OmniboxInputType::UNKNOWN},
   });
 
   for (size_t i = 0; i < std::size(input_cases); ++i) {
@@ -577,4 +586,89 @@ TEST(AutocompleteInputTest, ParseUrlLookalikeWithSearchQuery) {
   EXPECT_FALSE(parts.password.is_nonempty());
   EXPECT_EQ(metrics::OmniboxInputType::QUERY, input_type);
   EXPECT_FALSE(canonicalized_url.is_valid());
+}
+
+TEST(AutocompleteInputTest, SanitizeString) {
+  AutocompleteInput input;
+
+  // Test that set_current_title sanitizes the string (trims all whitespace and
+  // removes invalid chars).
+  input.set_current_title(u"  title \r\n\t ");
+  EXPECT_EQ(u"title", input.current_title());
+
+  // Test explicit SanitizeString call.
+  EXPECT_EQ(u"foo", AutocompleteInput::SanitizeString(u"  foo  "));
+  EXPECT_EQ(u"  foo  ", AutocompleteInput::SanitizeString(
+                            u"  foo  ", /*trim_whitespace=*/false));
+  EXPECT_EQ(u"bar", AutocompleteInput::SanitizeString(u"bar\r\n\t"));
+}
+
+TEST(AutocompleteInputTest, SuggestInventory) {
+  AutocompleteInput input;
+  // Should default to SUGGEST_INVENTORY_DEFAULT.
+  EXPECT_EQ(omnibox::SuggestInventory::SUGGEST_INVENTORY_DEFAULT,
+            input.suggest_inventory());
+
+  input.set_suggest_inventory(
+      omnibox::SuggestInventory::SUGGEST_INVENTORY_TRAVEL);
+  EXPECT_EQ(omnibox::SuggestInventory::SUGGEST_INVENTORY_TRAVEL,
+            input.suggest_inventory());
+
+  input.Clear();
+  // Clear should reset it back to default.
+  EXPECT_EQ(omnibox::SuggestInventory::SUGGEST_INVENTORY_DEFAULT,
+            input.suggest_inventory());
+}
+
+TEST(AutocompleteInputTest, ContextFlags) {
+  AutocompleteInput input;
+  EXPECT_FALSE(input.has_previous_submitted_thread_context());
+  EXPECT_FALSE(input.has_auto_suggested_tab());
+
+  input.set_has_previous_submitted_thread_context(true);
+  input.set_has_auto_suggested_tab(true);
+  EXPECT_TRUE(input.has_previous_submitted_thread_context());
+  EXPECT_TRUE(input.has_auto_suggested_tab());
+
+  input.Clear();
+  EXPECT_FALSE(input.has_previous_submitted_thread_context());
+  EXPECT_FALSE(input.has_auto_suggested_tab());
+}
+
+TEST(AutocompleteInputTest, GetSubstitutingTemplateURLForInput_InactiveEngine) {
+  base::test::TaskEnvironment task_environment;
+  search_engines::SearchEnginesTestEnvironment search_engines_test_environment;
+  TemplateURLService* template_url_service =
+      search_engines_test_environment.template_url_service();
+  ASSERT_NE(nullptr, template_url_service);
+
+  TemplateURLData data;
+  data.SetShortName(u"inactive");
+  data.SetKeyword(u"inactive");
+  data.SetURL("https://inactive.com/?q={searchTerms}");
+  data.is_active = TemplateURLData::ActiveStatus::kUnspecified;
+  TemplateURL* engine =
+      template_url_service->Add(std::make_unique<TemplateURL>(data));
+  ASSERT_NE(nullptr, engine);
+
+  AutocompleteInput input(u"inactive test", metrics::OmniboxEventProto::OTHER,
+                          TestSchemeClassifier());
+
+  // Inactive engine (kUnspecified) should return nullptr and not consume
+  // keyword.
+  EXPECT_EQ(nullptr, AutocompleteInput::GetSubstitutingTemplateURLForInput(
+                         template_url_service, &input));
+  EXPECT_EQ(u"inactive test", input.text());
+
+  // Inactive engine (kFalse) should also return nullptr.
+  template_url_service->SetIsActiveTemplateURL(engine, false);
+  EXPECT_EQ(nullptr, AutocompleteInput::GetSubstitutingTemplateURLForInput(
+                         template_url_service, &input));
+  EXPECT_EQ(u"inactive test", input.text());
+
+  // Active engine (kTrue) should be returned and keyword stripped from input.
+  template_url_service->SetIsActiveTemplateURL(engine, true);
+  EXPECT_EQ(engine, AutocompleteInput::GetSubstitutingTemplateURLForInput(
+                        template_url_service, &input));
+  EXPECT_EQ(u"test", input.text());
 }

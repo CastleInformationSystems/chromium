@@ -7,6 +7,7 @@ package org.chromium.chrome.browser.toolbar;
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.assertion.ViewAssertions.matches;
+import static androidx.test.espresso.matcher.ViewMatchers.isDescendantOfA;
 import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 
@@ -24,9 +25,11 @@ import static org.chromium.ui.test.util.ViewUtils.onViewWaiting;
 
 import android.content.ComponentCallbacks;
 import android.content.res.Configuration;
+import android.os.Build;
 import android.view.View;
 import android.view.ViewGroup.MarginLayoutParams;
 
+import androidx.activity.BackEventCompat;
 import androidx.annotation.Nullable;
 import androidx.test.annotation.UiThreadTest;
 import androidx.test.core.app.ApplicationProvider;
@@ -36,7 +39,6 @@ import androidx.test.platform.app.InstrumentationRegistry;
 
 import org.hamcrest.Matchers;
 import org.junit.After;
-import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -47,28 +49,34 @@ import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.Batch;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.ImportantFormFactors;
+import org.chromium.base.test.util.MinAndroidSdkLevel;
 import org.chromium.base.test.util.Restriction;
 import org.chromium.base.ui.KeyboardUtils;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
+import org.chromium.chrome.browser.back_press.BackPressManager;
+import org.chromium.chrome.browser.back_press.BackPressMetrics.PredictiveGestureNavPhase;
 import org.chromium.chrome.browser.bookmarks.bar.BookmarkBarSceneLayer;
 import org.chromium.chrome.browser.bookmarks.bar.BookmarkBarSceneLayerJni;
 import org.chromium.chrome.browser.bookmarks.bar.BookmarkBarUtils;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider.ControlsPosition;
 import org.chromium.chrome.browser.findinpage.FindToolbar;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.fullscreen.BrowserControlsManager;
 import org.chromium.chrome.browser.fullscreen.BrowserControlsManagerSupplier;
+import org.chromium.chrome.browser.homepage.HomepageManager;
 import org.chromium.chrome.browser.layouts.LayoutTestUtils;
 import org.chromium.chrome.browser.layouts.LayoutType;
+import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
+import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tabbed_mode.TabbedRootUiCoordinator;
@@ -77,10 +85,9 @@ import org.chromium.chrome.browser.tasks.tab_management.TabUiThemeUtil;
 import org.chromium.chrome.browser.toolbar.top.ToolbarControlContainer;
 import org.chromium.chrome.browser.toolbar.top.ToolbarPhone;
 import org.chromium.chrome.browser.toolbar.top.tab_strip.TabStripTransitionCoordinator;
-import org.chromium.chrome.browser.util.ChromeAccessibilityUtil;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.ChromeTriggers;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ntp.IncognitoNewTabPageStation;
 import org.chromium.chrome.test.transit.ntp.RegularNewTabPageStation;
@@ -91,14 +98,18 @@ import org.chromium.chrome.test.util.NewTabPageTestUtils;
 import org.chromium.chrome.test.util.OmniboxTestUtils;
 import org.chromium.components.browser_ui.widget.scrim.ScrimManager;
 import org.chromium.components.embedder_support.util.UrlConstants;
+import org.chromium.components.omnibox.AutocompleteInput;
+import org.chromium.components.omnibox.OmniboxCapabilities;
 import org.chromium.components.omnibox.OmniboxFocusReason;
 import org.chromium.net.NetworkChangeNotifier;
 import org.chromium.net.test.EmbeddedTestServer;
+import org.chromium.ui.accessibility.AccessibilityStateTestHelper;
 import org.chromium.ui.base.DeviceFormFactor;
+import org.chromium.ui.base.UiAndroidFeatures;
+import org.chromium.ui.test.util.DeviceRestriction;
 
 /** Tests for toolbar manager behavior. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 @Batch(Batch.PER_CLASS)
 public class ToolbarTest {
     @Rule
@@ -163,38 +174,20 @@ public class ToolbarTest {
     @Test
     @MediumTest
     @UiThreadTest
-    @DisableFeatures(ChromeFeatureList.ANDROID_BOOKMARK_BAR)
-    @Restriction({DeviceFormFactor.PHONE})
-    public void testControlContainerTopMarginWhenBookmarkBarIsDisabledOnPhone() {
-        testControlContainerTopMargin(/* expectBookmarkBar= */ false);
-    }
-
-    @Test
-    @MediumTest
-    @UiThreadTest
-    @DisableFeatures(ChromeFeatureList.ANDROID_BOOKMARK_BAR)
-    @Restriction(DeviceFormFactor.TABLET_OR_DESKTOP)
-    public void testControlContainerTopMarginWhenBookmarkBarIsDisabledOnTablet() {
-        testControlContainerTopMargin(/* expectBookmarkBar= */ false);
-    }
-
-    @Test
-    @MediumTest
-    @UiThreadTest
-    @EnableFeatures(ChromeFeatureList.ANDROID_BOOKMARK_BAR)
     @Restriction({DeviceFormFactor.PHONE})
     @DisabledTest
     // TODO(crbug.com/447525636): Re-enable tests.
-    public void testControlContainerTopMarginWhenBookmarkBarIsEnabledOnPhone() {
+    public void testControlContainerTopMarginOnPhone() {
         testControlContainerTopMargin(/* expectBookmarkBar= */ false);
     }
 
     @Test
     @MediumTest
     @UiThreadTest
-    @EnableFeatures(ChromeFeatureList.ANDROID_BOOKMARK_BAR)
     @Restriction(DeviceFormFactor.TABLET_OR_DESKTOP)
-    public void testControlContainerTopMarginWhenBookmarkBarIsEnabledOnTablet() {
+    public void testControlContainerTopMarginOnTablet() {
+        // Enable the bookmark bar setting for the test.
+        BookmarkBarUtils.setDevicePrefShowBookmarksBar(true, /* fromKeyboardShortcut= */ false);
         testControlContainerTopMargin(/* expectBookmarkBar= */ true);
     }
 
@@ -232,6 +225,8 @@ public class ToolbarTest {
         ToolbarManager toolbarManager = mActivity.getToolbarManager();
         ScrimManager scrimManager = mActivity.getRootUiCoordinatorForTesting().getScrimManager();
         scrimManager.disableAnimationForTesting(true);
+        OmniboxCapabilities.setHasDesktopExperienceForTesting(false);
+        OmniboxCapabilities.setIsDesktopPlatformForTesting(false);
 
         assertNull("The scrim should be null.", scrimManager.getViewForTesting());
         assertFalse(
@@ -239,7 +234,9 @@ public class ToolbarTest {
                 mActivity.getTabObscuringHandler().isTabContentObscured());
 
         ThreadUtils.runOnUiThreadBlocking(
-                () -> toolbarManager.setUrlBarFocus(true, OmniboxFocusReason.OMNIBOX_TAP));
+                () ->
+                        toolbarManager.beginFuseboxInput(
+                                new AutocompleteInput(OmniboxFocusReason.OMNIBOX_TAP)));
 
         assertNotNull("The scrim should not be null.", scrimManager.getViewForTesting());
         CriteriaHelper.pollInstrumentationThread(
@@ -250,8 +247,7 @@ public class ToolbarTest {
                             Matchers.is(true));
                 });
 
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> toolbarManager.setUrlBarFocus(false, OmniboxFocusReason.OMNIBOX_TAP));
+        ThreadUtils.runOnUiThreadBlocking(toolbarManager::endFuseboxInput);
         assertNull("The scrim should be null.", scrimManager.getViewForTesting());
         assertFalse(
                 "All tabs should not currently be obscured.",
@@ -260,7 +256,7 @@ public class ToolbarTest {
 
     @Test
     @MediumTest
-    @DisabledTest(message = "https://crbug.com/1230091")
+    @DisabledTest(message = "https://crbug.com/40190191")
     public void testNtpNavigatesToErrorPageOnDisconnectedNetwork() {
         EmbeddedTestServer testServer =
                 EmbeddedTestServer.createAndStartServer(
@@ -271,7 +267,7 @@ public class ToolbarTest {
 
         // Load new tab page.
         mActivityTestRule.loadUrl(getOriginalNativeNtpUrl());
-        Assert.assertEquals(getOriginalNativeNtpUrl(), ChromeTabUtils.getUrlStringOnUiThread(tab));
+        assertEquals(getOriginalNativeNtpUrl(), ChromeTabUtils.getUrlStringOnUiThread(tab));
         assertFalse(isErrorPage(tab));
 
         // Stop the server and also disconnect the network.
@@ -280,7 +276,7 @@ public class ToolbarTest {
                 () -> NetworkChangeNotifier.forceConnectivityState(false));
 
         mActivityTestRule.loadUrl(testUrl);
-        Assert.assertEquals(testUrl, ChromeTabUtils.getUrlStringOnUiThread(tab));
+        assertEquals(testUrl, ChromeTabUtils.getUrlStringOnUiThread(tab));
         assertTrue(isErrorPage(tab));
     }
 
@@ -289,15 +285,18 @@ public class ToolbarTest {
     @Restriction(DeviceFormFactor.TABLET_OR_DESKTOP)
     @Feature({"Omnibox"})
     public void testFindInPageDismissedOnOmniboxFocus() {
-        findInPageFromMenu();
         OmniboxTestUtils omnibox = new OmniboxTestUtils(mActivity);
+        omnibox.clearFocus();
+        findInPageFromMenu();
         omnibox.requestFocus();
         waitForFindInPageVisibility(false);
+        omnibox.clearFocus();
     }
 
     @Test
     @MediumTest
     @Restriction(DeviceFormFactor.TABLET_OR_DESKTOP)
+    @DisabledTest(message = "crbug.com/507245181")
     public void testNtpOmniboxFocusAndUnfocusWithHardwareKeyboardConnected() {
         // Simulate availability of a hardware keyboard.
         mActivity.getResources().getConfiguration().keyboard = Configuration.KEYBOARD_QWERTY;
@@ -339,6 +338,7 @@ public class ToolbarTest {
     @Test
     @MediumTest
     @Restriction(DeviceFormFactor.TABLET_OR_DESKTOP)
+    @DisabledTest(message = "crbug.com/522971839")
     public void testMaybeShowUrlBarFocusIfHardwareKeyboardAvailable_newTabFromTabSwitcher() {
         // Simulate availability of a hardware keyboard.
         mActivity.getResources().getConfiguration().keyboard = Configuration.KEYBOARD_QWERTY;
@@ -383,7 +383,7 @@ public class ToolbarTest {
         checkTabStripHeightOnUiThread(tabStripHeightResource);
         ComponentCallbacks tabStripCallback =
                 mActivity.getToolbarManager().getTabStripTransitionCoordinator();
-        Assert.assertNotNull("Tab strip transition callback is null.", tabStripCallback);
+        assertNotNull("Tab strip transition callback is null.", tabStripCallback);
 
         // Set the screen width bucket and trigger an configuration change to force toggle tab strip
         // visibility. This is an test only strategy, as we don't want to actually change the
@@ -581,7 +581,7 @@ public class ToolbarTest {
 
         // 4. Enter the tab switcher.
         LayoutTestUtils.startShowingAndWaitForLayout(
-                mActivity.getLayoutManager(), LayoutType.TAB_SWITCHER, false);
+                mActivity.getLayoutManager(), LayoutType.HUB, false);
 
         // 5. Verify accessibility order is reset upon entering tab switcher.
         verifyAccessibilityOrderIsReset(toolbarPhone, null);
@@ -589,7 +589,9 @@ public class ToolbarTest {
         // 6. Exit the tab switcher.
         LayoutTestUtils.startShowingAndWaitForLayout(
                 mActivity.getLayoutManager(), LayoutType.BROWSING, false);
-        NewTabPageTestUtils.waitForNtpLoaded(incognitoNtpTab);
+        // TODO(crbug.com/428022848): Hop on with NewTabPageTestUtils once the NTP Stations handle
+        // bottom controls after exiting the Hub, where the toolbar view stays invisible.
+        ChromeTabUtils.waitForNtpLoaded(incognitoNtpTab);
 
         // 7. Verify accessibility order is restored.
         verifyBottomControlsAccessibilityOrder(toolbarPhone, incognitoNtpTab.getView());
@@ -649,10 +651,9 @@ public class ToolbarTest {
 
     @Test
     @LargeTest
-    // Disable opening windows side-by-side because home button might not show up on small windows.
-    @EnableFeatures({
-        ChromeFeatureList.ROBUST_WINDOW_MANAGEMENT_EXPERIMENTAL + ":open_adjacently/false"
-    })
+    @EnableFeatures(
+            ChromeFeatureList.HOME_BUTTON_REMOVAL
+                    + ":set_default_to_false_on_homepage_on_desktop/false")
     @ImportantFormFactors(DeviceFormFactor.TABLET_OR_DESKTOP)
     public void testHomeButton_loadsNtpOnSameTab() {
         WebPageStation webPage = mPage;
@@ -678,9 +679,103 @@ public class ToolbarTest {
         incognitoNtp.homeButtonElement.checkPresent();
     }
 
+    @Test
+    @LargeTest
+    @DisableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
+    @EnableFeatures({ChromeFeatureList.HOME_BUTTON_REMOVAL + ":keep_home_button_on_ntp/true"})
+    public void testHomeButtonVisibility_KeepOnNtp() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    ChromeSharedPreferences.getInstance()
+                            .writeBoolean(ChromePreferenceKeys.HOMEPAGE_ENABLED, true);
+                });
+
+        // Verify that the home button is NOT visible on a regular web page.
+        onView(allOf(withId(R.id.home_button), isDescendantOfA(withId(R.id.toolbar))))
+                .check(matches(Matchers.not(isDisplayed())));
+
+        // Navigate to NTP.
+        RegularNewTabPageStation ntp = mPage.openNewTabFast();
+
+        // Verify that the home button IS visible on NTP.
+        onView(allOf(withId(R.id.home_button), isDescendantOfA(withId(R.id.toolbar))))
+                .check(matches(isDisplayed()));
+    }
+
+    @Test
+    @LargeTest
+    @DisableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
+    @EnableFeatures({
+        ChromeFeatureList.HOME_BUTTON_REMOVAL
+                + ":keep_home_button_on_ntp/true/set_default_to_false_on_homepage_on_desktop/false"
+    })
+    public void testHomeButtonVisibility_KeepOnNtp_Toggle() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    HomepageManager.getInstance().setPrefHomepageEnabled(false);
+                });
+
+        onView(allOf(withId(R.id.home_button), isDescendantOfA(withId(R.id.toolbar))))
+                .check(matches(Matchers.not(isDisplayed())));
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    HomepageManager.getInstance().setPrefHomepageEnabled(true);
+                });
+
+        onView(allOf(withId(R.id.home_button), isDescendantOfA(withId(R.id.toolbar))))
+                .check(matches(Matchers.not(isDisplayed())));
+
+        RegularNewTabPageStation ntp = mPage.openNewTabFast();
+
+        onView(allOf(withId(R.id.home_button), isDescendantOfA(withId(R.id.toolbar))))
+                .check(matches(isDisplayed()));
+    }
+
+    @Test
+    @MediumTest
+    @EnableFeatures({UiAndroidFeatures.MAXIMUM_WINDOW_FOR_GESTURE_NAV_DETECTION})
+    // Predictive back gesture navigation requires Android U+ and is not used on desktop or
+    // automotive devices.
+    @MinAndroidSdkLevel(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    @Restriction({DeviceFormFactor.PHONE_OR_TABLET, DeviceRestriction.RESTRICTION_TYPE_NON_AUTO})
+    public void testBackPressCancelledOnTabNull() throws Exception {
+        EmbeddedTestServer testServer =
+                EmbeddedTestServer.createAndStartServer(
+                        ApplicationProvider.getApplicationContext());
+        String testUrl = testServer.getURL("/chrome/test/data/android/test.html");
+        mPage = mPage.loadWebPageProgrammatically(testUrl);
+
+        ToolbarManager toolbarManager = mActivity.getToolbarManager();
+        assertNotNull(toolbarManager);
+
+        // Start a gesture
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    BackPressManager manager = mActivity.getBackPressManagerForTesting();
+                    var backEvent = new BackEventCompat(0, 0, 0, BackEventCompat.EDGE_LEFT);
+                    manager.getCallback().handleOnBackStarted(backEvent);
+                });
+
+        HistogramWatcher watcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                "Android.PredictiveGestureNavigation",
+                                PredictiveGestureNavPhase.CANCELLED)
+                        .build();
+
+        // Close all tabs to make current tab null
+        ChromeTriggers.closeAllTabsProgrammatically(mPage);
+
+        // Verify metric
+        watcher.assertExpected();
+
+        testServer.stopAndDestroyServer();
+    }
+
     private void setAccessibilityEnabled(boolean enabled) {
         ThreadUtils.runOnUiThreadBlocking(
-                () -> ChromeAccessibilityUtil.get().setAccessibilityEnabledForTesting(enabled));
+                () -> AccessibilityStateTestHelper.setAccessibilityEnabledForTesting(enabled));
     }
 
     private void setControlsPosition(@ControlsPosition int position) {

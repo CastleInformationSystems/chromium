@@ -21,7 +21,6 @@
 #include "base/time/time.h"
 #include "base/values.h"
 #include "components/account_id/account_id.h"
-#include "components/user_manager/multi_user/multi_user_sign_in_policy_controller.h"
 #include "components/user_manager/user.h"
 #include "components/user_manager/user_manager.h"
 #include "components/user_manager/user_manager_export.h"
@@ -167,6 +166,9 @@ class USER_MANAGER_EXPORT UserManagerImpl : public UserManager {
   void RemoveUserFromList(const AccountId& account_id) override;
   void RemoveUserFromListForRecreation(const AccountId& account_id) override;
   bool RemoveStaleEphemeralUsers() override;
+  void SetMaxUserProfiles(std::optional<int> max_user_profiles) override;
+  std::optional<int> GetMaxUserProfiles() const override;
+  bool TrimExcessUsers() override;
   void CleanStaleUserInformationFor(const AccountId& account_id) override;
   bool IsKnownUser(const AccountId& account_id) const override;
   const User* FindUser(const AccountId& account_id) const override;
@@ -263,6 +265,10 @@ class USER_MANAGER_EXPORT UserManagerImpl : public UserManager {
                      std::vector<AccountId>* users_vector,
                      std::set<AccountId>* users_set);
 
+  // Implementation of UserManager::RecordOwner.
+  static void RecordOwner(PrefService& local_state,
+                          std::string_view user_email);
+
  protected:
   friend class ash::UserManagerTest;
 
@@ -350,7 +356,12 @@ class USER_MANAGER_EXPORT UserManagerImpl : public UserManager {
   void RegularUserLoggedInAsEphemeral(const AccountId& account_id,
                                       const UserType user_type);
 
-  base::ObserverList<UserManager::Observer> observer_list_;
+  // TODO(crbug.com/484371187): Investigate if reentrancy can be removed.
+  base::ObserverList<
+      UserManager::Observer,
+      /*check_empty=*/false,
+      base::ObserverListReentrancyPolicy::kAllowReentrancyUntriaged>
+      observer_list_;
 
   // A list of User instances taking their ownership.
   // Following members can refer User instances in this vector.
@@ -484,6 +495,9 @@ class USER_MANAGER_EXPORT UserManagerImpl : public UserManager {
   // Cached name of device owner. Defaults to empty if the value has not
   // been read from trusted device policy yet.
   std::optional<AccountId> owner_account_id_ = std::nullopt;
+
+  // Maximum number of user profiles allowed on the device.
+  std::optional<int> max_user_profiles_ = std::nullopt;
 
   mutable base::OnceCallbackList<void(const AccountId&)>
       pending_owner_callbacks_;

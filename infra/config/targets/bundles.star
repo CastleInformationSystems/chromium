@@ -16,30 +16,17 @@ load("@chromium-luci//targets.star", "targets")
 # go/keep-sorted start newline_separated=yes numeric=yes skip_lines=1 group_prefixes=)
 
 targets.bundle(
-    name = "android_10_emulator_fyi_gtests",
-    targets = [
-        "android_content_browsertests_fyi",
-    ],
-)
-
-targets.bundle(
     name = "android_10_emulator_gtests",
     targets = [
         "android_emulator_specific_chrome_public_tests",
-        "android_trichrome_smoke_tests",
         "android_smoke_tests",
         "android_specific_chromium_gtests",  # Already includes gl_gtests.
+        "chrome_public_bundle_smoke_test",
         "chromium_gtests",
         "chromium_gtests_for_devices_with_graphical_output",
         "linux_flavor_specific_chromium_gtests",
         "system_webview_shell_instrumentation_tests",  # Not an experimental test
-        targets.bundle(
-            targets = "webview_cts_tests_suite",
-            variants = [
-                "WEBVIEW_FULL_CTS_TESTS",
-                "WEBVIEW_INSTANT_CTS_TESTS",
-            ],
-        ),
+        "webview_cts_tests_suite",
         "webview_instrumentation_test_apk_single_process_mode_gtests",
         "webview_ui_instrumentation_tests",
     ],
@@ -52,7 +39,6 @@ targets.bundle(
         "chromium_junit_tests_scripts",
         "components_perftests_isolated_scripts",
         "telemetry_android_minidump_unittests_isolated_scripts",
-        "telemetry_perf_unittests_isolated_scripts_android",
     ],
 )
 
@@ -60,7 +46,7 @@ targets.bundle(
     name = "android_10_rel_gtests",
     targets = [
         "android_ar_gtests",
-        "android_trichrome_smoke_tests",
+        "chrome_public_bundle_smoke_test",
         "vr_android_specific_chromium_tests",
     ],
 )
@@ -68,7 +54,7 @@ targets.bundle(
 targets.bundle(
     name = "android_11_emulator_fyi_gtests",
     targets = [
-        "android_content_browsertests_fyi",
+        "content_browsertests",
         "android_emulator_specific_chrome_public_tests",
     ],
 )
@@ -76,20 +62,14 @@ targets.bundle(
 targets.bundle(
     name = "android_11_emulator_gtests",
     targets = [
-        "android_trichrome_smoke_tests",
         "android_smoke_tests",
         "android_specific_chromium_gtests",  # Already includes gl_gtests.
+        "chrome_public_bundle_smoke_test",
         "chromium_gtests",
         "chromium_gtests_for_devices_with_graphical_output",
         "linux_flavor_specific_chromium_gtests",
         "system_webview_shell_instrumentation_tests",  # Not an experimental test
-        targets.bundle(
-            targets = "webview_cts_tests_suite",
-            variants = [
-                "WEBVIEW_FULL_CTS_TESTS",
-                "WEBVIEW_INSTANT_CTS_TESTS",
-            ],
-        ),
+        "webview_cts_tests_suite",
         "webview_ui_instrumentation_tests",
     ],
 )
@@ -97,7 +77,7 @@ targets.bundle(
 targets.bundle(
     name = "android_12_dbg_emulator_gtests",
     targets = [
-        "android_trichrome_smoke_tests",
+        "chrome_public_bundle_smoke_test",
     ],
 )
 
@@ -106,11 +86,11 @@ targets.bundle(
     targets = [
         "android_ci_only_fieldtrial_webview_tests",
         "android_emulator_specific_chrome_public_tests",
-        "android_trichrome_smoke_tests",
         "android_smoke_tests",
         # Already includes gl_gtests.
         "android_specific_chromium_gtests",
         "chrome_profile_generator_tests",
+        "chrome_public_bundle_smoke_test",
         "chromium_gtests",
         "chromium_gtests_for_devices_with_graphical_output",
         "fieldtrial_android_tests",
@@ -118,13 +98,7 @@ targets.bundle(
         "linux_flavor_specific_chromium_gtests",
         "minidump_uploader_test",
         "system_webview_shell_instrumentation_tests",  # Not an experimental test
-        targets.bundle(
-            targets = "webview_64_cts_tests_suite",
-            variants = [
-                "WEBVIEW_FULL_CTS_TESTS",
-                "WEBVIEW_INSTANT_CTS_TESTS",
-            ],
-        ),
+        "webview_64_cts_tests_suite",
         "webview_ui_instrumentation_tests",
     ],
 )
@@ -137,7 +111,7 @@ targets.bundle(
     per_test_modifications = {
         "chrome_public_test_apk_tablet": targets.mixin(
             swarming = targets.swarming(
-                shards = 2,
+                shards = 7,
             ),
         ),
     },
@@ -148,9 +122,9 @@ targets.bundle(
     targets = [
         "android_ci_only_fieldtrial_webview_tests",
         "android_emulator_specific_chrome_public_tests",
-        "android_trichrome_smoke_tests",
         "android_smoke_tests",
         "android_specific_chromium_gtests",  # Already includes gl_gtests.
+        "chrome_public_bundle_smoke_test",
         "chrome_profile_generator_tests",
         "chromium_gtests",
         "chromium_gtests_for_devices_with_graphical_output",
@@ -159,13 +133,7 @@ targets.bundle(
         "linux_flavor_specific_chromium_gtests",
         "minidump_uploader_test",
         "system_webview_shell_instrumentation_tests",  # Not an experimental test
-        targets.bundle(
-            targets = "webview_64_cts_tests_suite",
-            variants = [
-                "WEBVIEW_FULL_CTS_TESTS",
-                "WEBVIEW_INSTANT_CTS_TESTS",
-            ],
-        ),
+        "webview_64_cts_tests_suite",
         "webview_ui_instrumentation_tests",
     ],
 )
@@ -173,9 +141,9 @@ targets.bundle(
 targets.bundle(
     name = "android_14_automotive_landscape_emulator_gtests",
     targets = [
-        "android_trichrome_smoke_tests",
         "android_smoke_tests",
         "android_emulator_specific_chrome_public_tests",
+        "chrome_public_bundle_smoke_test",
     ],
     mixins = [
         "force-main-user",
@@ -186,13 +154,7 @@ targets.bundle(
     name = "android_14_device_ci_only_gtests",
     targets = [
         "system_webview_shell_instrumentation_tests",
-        targets.bundle(
-            targets = "webview_64_cts_tests_suite",
-            variants = [
-                "WEBVIEW_FULL_CTS_TESTS",
-                "WEBVIEW_INSTANT_CTS_TESTS",
-            ],
-        ),
+        "webview_64_cts_tests_suite",
         "webview_ui_instrumentation_tests",
     ],
     mixins = [
@@ -205,8 +167,8 @@ targets.bundle(
     targets = [
         "android_hardware_specific_gtests",
         "android_limited_capacity_gtests",
-        "android_trichrome_smoke_tests",
         "android_smoke_tests",
+        "chrome_public_bundle_smoke_test",
         "chrome_public_tests",
     ],
 )
@@ -215,20 +177,14 @@ targets.bundle(
     name = "android_14_emulator_gtests",
     targets = [
         "android_emulator_specific_chrome_public_tests",
-        "android_trichrome_smoke_tests",
         "android_smoke_tests",
         "android_specific_chromium_gtests",  # Already includes gl_gtests.
+        "chrome_public_bundle_smoke_test",
         "chromium_gtests",
         "chromium_gtests_for_devices_with_graphical_output",
         "linux_flavor_specific_chromium_gtests",
         "system_webview_shell_instrumentation_tests",  # Not an experimental test
-        targets.bundle(
-            targets = "webview_64_cts_tests_suite",
-            variants = [
-                "WEBVIEW_FULL_CTS_TESTS",
-                "WEBVIEW_INSTANT_CTS_TESTS",
-            ],
-        ),
+        "webview_64_cts_tests_suite",
         "webview_64_cts_tests_no_field_trial_suite",
         "webview_ui_instrumentation_tests",
     ],
@@ -237,37 +193,17 @@ targets.bundle(
 targets.bundle(
     name = "android_14_tablet_gtests",
     targets = [
-        "android_trichrome_smoke_tests",
         "android_smoke_tests",
         "android_specific_chromium_gtests",  # Already includes gl_gtests.
+        "chrome_public_bundle_smoke_test",
         "chrome_public_tests",
         "chromium_gtests",
         "chromium_gtests_for_devices_with_graphical_output",
         "linux_flavor_specific_chromium_gtests",
         "system_webview_shell_instrumentation_tests",  # Not an experimental test
-        targets.bundle(
-            targets = "webview_64_cts_tests_suite",
-            variants = [
-                "WEBVIEW_FULL_CTS_TESTS",
-                "WEBVIEW_INSTANT_CTS_TESTS",
-            ],
-        ),
+        "webview_64_cts_tests_suite",
         "webview_64_cts_tests_no_field_trial_suite",
         "webview_ui_instrumentation_tests",
-    ],
-)
-
-targets.bundle(
-    name = "android_15_emulator_fyi_gtests",
-    targets = [
-        targets.bundle(
-            targets = "webview_64_cts_tests_suite",
-            variants = [
-                "WEBVIEW_FULL_CTS_TESTS",
-                "WEBVIEW_INSTANT_CTS_TESTS",
-            ],
-        ),
-        "android_ci_only_fieldtrial_webview_tests",
     ],
 )
 
@@ -277,9 +213,9 @@ targets.bundle(
         "android_specific_chromium_gtests",  # Already includes gl_gtests.
         "chromium_gtests",
         "android_emulator_specific_chrome_public_tests",
-        "android_trichrome_smoke_tests",
         "android_smoke_tests",
         "chrome_profile_generator_tests",
+        "chrome_public_bundle_smoke_test",
         "chromium_gtests_for_devices_with_graphical_output",
         "fieldtrial_android_tests",
         "jni_zero_sample_apk_test",
@@ -287,13 +223,7 @@ targets.bundle(
         "minidump_uploader_test",
         "system_webview_shell_instrumentation_tests",  # Not an experimental test
         "webview_ui_instrumentation_tests",
-        targets.bundle(
-            targets = "webview_64_cts_tests_suite",
-            variants = [
-                "WEBVIEW_FULL_CTS_TESTS",
-                "WEBVIEW_INSTANT_CTS_TESTS",
-            ],
-        ),
+        "webview_64_cts_tests_suite",
         "android_ci_only_fieldtrial_webview_tests",
     ],
 )
@@ -301,13 +231,7 @@ targets.bundle(
 targets.bundle(
     name = "android_16_emulator_fyi_gtests",
     targets = [
-        targets.bundle(
-            targets = "webview_64_cts_tests_suite",
-            variants = [
-                "WEBVIEW_FULL_CTS_TESTS",
-                "WEBVIEW_INSTANT_CTS_TESTS",
-            ],
-        ),
+        "webview_64_cts_tests_suite",
         "webview_64_cts_tests_no_field_trial_suite",
     ],
 )
@@ -319,8 +243,8 @@ targets.bundle(
         "chrome_profile_generator_tests",
         "chromium_gtests",
         "android_emulator_specific_chrome_public_tests",
-        "android_trichrome_smoke_tests",
         "android_smoke_tests",
+        "chrome_public_bundle_smoke_test",
         "chromium_gtests_for_devices_with_graphical_output",
         "fieldtrial_android_tests",
         "jni_zero_sample_apk_test",
@@ -332,6 +256,13 @@ targets.bundle(
         # android_ci_only_fieldtrial_webview_tests (or appropriate cts tests)
         # once those tests are working on android 16.
         "webview_ui_test_app_test_apk_no_field_trial",
+    ],
+)
+
+targets.bundle(
+    name = "android_16_webview_64_cts_tests",
+    targets = [
+        "webview_64_cts_tests_suite",
     ],
 )
 
@@ -359,38 +290,6 @@ targets.bundle(
 )
 
 targets.bundle(
-    name = "android_canary_emulator_fyi_gtests",
-    targets = [
-        "android_specific_chromium_gtests",  # Already includes gl_gtests.
-        "chrome_profile_generator_tests",
-        "chromium_gtests",
-        "android_emulator_specific_chrome_public_tests",
-        "android_trichrome_smoke_tests",
-        "android_smoke_tests",
-        "chromium_gtests_for_devices_with_graphical_output",
-        "fieldtrial_android_tests",
-        "jni_zero_sample_apk_test",
-        "linux_flavor_specific_chromium_gtests",
-        "minidump_uploader_test",
-        "system_webview_shell_instrumentation_tests",  # Not an experimental test
-        "webview_ui_instrumentation_tests",
-        "webview_ui_test_app_test_apk_no_field_trial",
-    ],
-)
-
-targets.bundle(
-    name = "android_canary_isolated_scripts",
-    targets = [
-        "android_isolated_scripts",
-        "android_rel_isolated_scripts",
-        "chromium_junit_tests_scripts",
-        "components_perftests_isolated_scripts",
-        "telemetry_android_minidump_unittests_isolated_scripts",
-        "telemetry_perf_unittests_isolated_scripts_android",
-    ],
-)
-
-targets.bundle(
     name = "android_ci_only_fieldtrial_webview_tests",
     targets = [
         "webview_64_cts_tests_no_field_trial",
@@ -406,20 +305,6 @@ targets.bundle(
             ],
             swarming = targets.swarming(
                 shards = 2,
-            ),
-        ),
-    },
-)
-
-targets.bundle(
-    name = "android_content_browsertests_fyi",
-    targets = [
-        "content_browsertests",
-    ],
-    per_test_modifications = {
-        "content_browsertests": targets.mixin(
-            android_swarming = targets.swarming(
-                shards = 15,
             ),
         ),
     },
@@ -450,11 +335,10 @@ targets.bundle(
     targets = [
         "android_browsertests",
         "android_smoke_tests",
-        "android_trichrome_smoke_tests",
+        "chrome_public_bundle_smoke_test",
         "chrome_public_test_apk",
     ],
     mixins = [
-        "force-desktop-android",
         "has_native_resultdb_integration",
         "linux-jammy",
         "x86-64",
@@ -488,7 +372,6 @@ targets.bundle(
         "video_encode_accelerator_tests",
     ],
     mixins = [
-        "force-desktop-android",
         "has_native_resultdb_integration",
         "linux-jammy",
         "x86-64",
@@ -539,7 +422,6 @@ targets.bundle(
         "android_chrome_wpt_tests",
     ],
     mixins = [
-        "android_desktop_wpt_args",
         "has_native_resultdb_integration",
         "linux-jammy",
         "x86-64",
@@ -570,10 +452,30 @@ targets.bundle(
     per_test_modifications = {
         "chrome_junit_tests": targets.mixin(
             swarming = targets.swarming(
-                shards = 10,
+                shards = 4,
             ),
         ),
     },
+)
+
+targets.bundle(
+    name = "android_emulator_fyi_gtests",
+    targets = [
+        "android_specific_chromium_gtests",  # Already includes gl_gtests.
+        "chrome_profile_generator_tests",
+        "chromium_gtests",
+        "android_emulator_specific_chrome_public_tests",
+        "android_smoke_tests",
+        "chrome_public_bundle_smoke_test",
+        "chromium_gtests_for_devices_with_graphical_output",
+        "fieldtrial_android_tests",
+        "jni_zero_sample_apk_test",
+        "linux_flavor_specific_chromium_gtests",
+        "minidump_uploader_test",
+        "system_webview_shell_instrumentation_tests",  # Not an experimental test
+        "webview_ui_instrumentation_tests",
+        "webview_ui_test_app_test_apk_no_field_trial",
+    ],
 )
 
 targets.bundle(
@@ -645,6 +547,16 @@ targets.bundle(
     ],
 )
 
+targets.bundle(
+    name = "android_fyi_isolated_scripts",
+    targets = [
+        "android_isolated_scripts",
+        "android_rel_isolated_scripts",
+        "components_perftests_isolated_scripts",
+        "telemetry_android_minidump_unittests_isolated_scripts",
+    ],
+)
+
 # Test suites that need to run on hardware that is close to real Android device.
 targets.bundle(
     name = "android_hardware_specific_gtests",
@@ -671,14 +583,43 @@ targets.bundle(
     },
 )
 
+# Android suites that only need to run on a few builders rather than on every
+# builder that uses the common Android bundles. Builders using this bundle
+# need "chromium_with_telemetry_dependencies" in their gclient config, since
+# telemetry_perf_unittests needs the telemetry benchmark data. This group should
+# only be used across ~3 builders.
+targets.bundle(
+    name = "android_isolated_scripts_once",
+    targets = [
+        "telemetry_perf_unittests_isolated_scripts_android",
+    ],
+)
+
+targets.bundle(
+    name = "android_leakcanary_tests",
+    targets = [
+        "chrome_public_test_apk",
+    ],
+    per_test_modifications = {
+        "chrome_public_test_apk": targets.mixin(
+            args = [
+                "--enable-leak-checks",
+            ],
+            swarming = targets.swarming(
+                shards = 75,
+            ),
+        ),
+    },
+)
+
 # For Android large form factor.
 targets.bundle(
     name = "android_lff_emulator_gtests",
     targets = [
         "android_emulator_specific_chrome_public_tests",
-        "android_trichrome_smoke_tests",
         "android_smoke_tests",
         "android_specific_chromium_gtests",  # Already includes gl_gtests.
+        "chrome_public_bundle_smoke_test",
         "chromium_gtests",
         "chromium_gtests_for_devices_with_graphical_output",
         "linux_flavor_specific_chromium_gtests",
@@ -1012,32 +953,6 @@ targets.bundle(
 )
 
 targets.bundle(
-    name = "android_trichrome_smoke_tests",
-    targets = [
-        "trichrome_chrome_bundle_smoke_test",
-    ],
-)
-
-targets.bundle(
-    name = "android_webview_gpu_telemetry_tests",
-    targets = [
-        "android_webview_pixel_skia_gold_test",
-    ],
-    per_test_modifications = {
-        "android_webview_pixel_skia_gold_test": [
-            targets.mixin(
-                args = [
-                    "--dont-restore-color-profile-after-test",
-                    "--test-machine-name",
-                    "${buildername}",
-                ],
-            ),
-            "gpu_integration_test_common_args",
-        ],
-    },
-)
-
-targets.bundle(
     name = "ash_pixel_gtests",
     targets = [
         "ash_pixeltests",
@@ -1106,7 +1021,7 @@ targets.bundle(
     per_test_modifications = {
         "bf_cache_browser_tests": targets.mixin(
             swarming = targets.swarming(
-                shards = 10,
+                shards = 20,
             ),
         ),
     },
@@ -1209,34 +1124,6 @@ targets.bundle(
 )
 
 targets.bundle(
-    name = "chrome_sizes_android",
-    targets = [
-        "chrome_sizes",
-    ],
-    per_test_modifications = {
-        "chrome_sizes": targets.per_test_modification(
-            mixins = targets.mixin(
-                args = [
-                    "--platform=android",
-                ],
-                swarming = targets.swarming(
-                    dimensions = {
-                        "cpu": "x86-64",
-                        "os": "Ubuntu-22.04",
-                    },
-                ),
-            ),
-            remove_mixins = [
-                "chromium_nexus_5x_oreo",
-                "chromium_pixel_2_pie",
-                "marshmallow",
-                "oreo_mr1_fleet",
-            ],
-        ),
-    },
-)
-
-targets.bundle(
     name = "chromedriver_py_tests_isolated_scripts",
     targets = [
         "chromedriver_py_tests",
@@ -1283,101 +1170,6 @@ targets.bundle(
             # Then promote out of ci-only optionally.
             experiment_percentage = 100,
         ),
-    },
-)
-
-targets.bundle(
-    name = "chromeos_browser_all_tast_tests",
-    targets = [
-        "chrome_all_tast_tests",
-    ],
-    per_test_modifications = {
-        "chrome_all_tast_tests": [
-            targets.mixin(
-                args = [
-                    "--tast-retries=1",
-                ],
-                swarming = targets.swarming(
-                    shards = 10,
-                    # Tast test doesn't always output. See crbug.com/1306300
-                    io_timeout_sec = 3600,
-                    # https://crbug.com/923426#c27
-                    idempotent = False,
-                ),
-            ),
-            "has_native_resultdb_integration",
-        ],
-    },
-)
-
-# Test suite for running criticalstaging Tast tests.
-targets.bundle(
-    name = "chromeos_browser_criticalstaging_tast_tests",
-    targets = [
-        "chrome_criticalstaging_tast_tests",
-    ],
-    per_test_modifications = {
-        "chrome_criticalstaging_tast_tests": [
-            targets.mixin(
-                ci_only = True,
-                swarming = targets.swarming(
-                    shards = 2,
-                    # Tast test doesn't always output. See crbug.com/1306300
-                    io_timeout_sec = 3600,
-                    # https://crbug.com/923426#c27
-                    idempotent = False,
-                ),
-                experiment_percentage = 100,
-            ),
-            "has_native_resultdb_integration",
-        ],
-    },
-)
-
-# Test suite for running disabled Tast tests to collect data to re-enable
-# them. The test suite should not be critical to builders.
-targets.bundle(
-    name = "chromeos_browser_disabled_tast_tests",
-    targets = [
-        "chrome_disabled_tast_tests",
-    ],
-    per_test_modifications = {
-        "chrome_disabled_tast_tests": [
-            targets.mixin(
-                ci_only = True,
-                swarming = targets.swarming(
-                    shards = 2,
-                    # Tast test doesn't always output. See crbug.com/1306300
-                    io_timeout_sec = 3600,
-                    # https://crbug.com/923426#c27
-                    idempotent = False,
-                ),
-                experiment_percentage = 100,
-            ),
-            "has_native_resultdb_integration",
-        ],
-    },
-)
-
-targets.bundle(
-    name = "chromeos_browser_integration_tests",
-    targets = [
-        "disk_usage_tast_test",
-    ],
-    per_test_modifications = {
-        "disk_usage_tast_test": [
-            targets.mixin(
-                args = [
-                    # Stripping gives more accurate disk usage data.
-                    "--strip-chrome",
-                ],
-                swarming = targets.swarming(
-                    # https://crbug.com/923426#c27
-                    idempotent = False,
-                ),
-            ),
-            "has_native_resultdb_integration",
-        ],
     },
 )
 
@@ -1430,59 +1222,6 @@ targets.bundle(
 )
 
 targets.bundle(
-    name = "chromeos_jacuzzi_rel_skylab_tests",
-    targets = [
-        targets.bundle(
-            targets = "chromeos_chrome_all_tast_tests",
-            mixins = [
-                "chromeos-tast-public-builder",
-                "tfc-exclude-public",
-                # jacuzzi is slow. So that we use run fewer tests per shard.
-                "skylab-20-tests-per-shard",
-                "skylab-rdb-tast",
-            ],
-            variants = [
-                "CROS_PUBLIC_LKGM",
-            ],
-        ),
-        targets.bundle(
-            targets = "chromeos_chrome_criticalstaging_tast_tests",
-            mixins = [
-                "chromeos-tast-public-builder",
-                "skylab-20-tests-per-shard",
-                "skylab-rdb-tast",
-            ],
-            variants = [
-                "CROS_PUBLIC_LKGM",
-            ],
-        ),
-        targets.bundle(
-            targets = "chromeos_chrome_disabled_tast_tests",
-            mixins = [
-                "chromeos-tast-public-builder",
-                "tfc-run-public",
-                "skylab-20-tests-per-shard",
-                "skylab-rdb-tast",
-            ],
-            variants = [
-                "CROS_PUBLIC_LKGM",
-            ],
-        ),
-        # After the builder gets stabilized, 'chromeos_device_only_gtests' will
-        # be tried to be replaced with 'chromeos_system_friendly_gtests'.
-        targets.bundle(
-            targets = "chromeos_device_only_gtests",
-            mixins = [
-                "skylab-rdb-gtest",
-            ],
-            variants = [
-                "CROS_PUBLIC_LKGM",
-            ],
-        ),
-    ],
-)
-
-targets.bundle(
     name = "chromeos_js_code_coverage_browser_tests_suite",
     targets = [
         "chromeos_js_code_coverage_browser_tests",
@@ -1497,58 +1236,6 @@ targets.bundle(
 )
 
 targets.bundle(
-    name = "chromeos_octopus_rel_skylab_tests",
-    targets = [
-        targets.bundle(
-            targets = "chromeos_chrome_all_tast_tests",
-            mixins = [
-                "chromeos-tast-public-builder",
-                "tfc-exclude-public",
-                "skylab-50-tests-per-shard",
-                "skylab-rdb-tast",
-            ],
-            variants = [
-                "CROS_PUBLIC_LKGM",
-            ],
-        ),
-        targets.bundle(
-            targets = "chromeos_chrome_criticalstaging_tast_tests",
-            mixins = [
-                "chromeos-tast-public-builder",
-                "skylab-50-tests-per-shard",
-                "skylab-rdb-tast",
-            ],
-            variants = [
-                "CROS_PUBLIC_LKGM",
-            ],
-        ),
-        targets.bundle(
-            targets = "chromeos_chrome_disabled_tast_tests",
-            mixins = [
-                "chromeos-tast-public-builder",
-                "tfc-run-public",
-                "skylab-20-tests-per-shard",
-                "skylab-rdb-tast",
-            ],
-            variants = [
-                "CROS_PUBLIC_LKGM",
-            ],
-        ),
-        # After the builder gets stabilized, 'chromeos_device_only_gtests' will
-        # be tried to be replaced with 'chromeos_system_friendly_gtests'.
-        targets.bundle(
-            targets = "chromeos_device_only_gtests",
-            mixins = [
-                "skylab-rdb-gtest",
-            ],
-            variants = [
-                "CROS_PUBLIC_LKGM",
-            ],
-        ),
-    ],
-)
-
-targets.bundle(
     name = "chromeos_vaapi_fakelib_gtests",
     targets = [
         "vaapi_unittest",
@@ -1559,25 +1246,6 @@ targets.bundle(
             "vaapi_unittest_libfake_args",
         ],
     },
-)
-
-targets.bundle(
-    name = "chromeos_vm_gtests",
-    targets = [
-        "chromeos_integration_tests_suite",
-        "chromeos_system_friendly_gtests",
-        "chromeos_vaapi_fakelib_gtests",
-    ],
-)
-
-targets.bundle(
-    name = "chromeos_vm_tast",
-    targets = [
-        "chromeos_browser_all_tast_tests",
-        "chromeos_browser_criticalstaging_tast_tests",
-        "chromeos_browser_disabled_tast_tests",
-        "chromeos_browser_integration_tests",
-    ],
 )
 
 targets.bundle(
@@ -1665,7 +1333,6 @@ targets.bundle(
         "content_unittests",
         "interactive_ui_tests",
         "net_unittests",
-        "rust_gtest_interop_unittests",
         "unit_tests",
     ],
     per_test_modifications = {
@@ -1678,7 +1345,7 @@ targets.bundle(
         ),
         "browser_tests": targets.mixin(
             swarming = targets.swarming(
-                shards = 8,
+                shards = 16,
                 dimensions = {
                     "cores": "8",
                 },
@@ -1701,7 +1368,7 @@ targets.bundle(
         ),
         "interactive_ui_tests": targets.mixin(
             swarming = targets.swarming(
-                shards = 3,
+                shards = 6,
                 dimensions = {
                     "cores": "8",
                 },
@@ -1730,7 +1397,6 @@ targets.bundle(
         "base_unittests",
         "content_unittests",
         "net_unittests",
-        "rust_gtest_interop_unittests",
         "unit_tests",
     ],
 )
@@ -1743,7 +1409,6 @@ targets.bundle(
         "content_unittests",
         "interactive_ui_tests",
         "net_unittests",
-        "rust_gtest_interop_unittests",
         "unit_tests",
     ],
     per_test_modifications = {
@@ -1754,7 +1419,7 @@ targets.bundle(
         ),
         "interactive_ui_tests": targets.mixin(
             swarming = targets.swarming(
-                shards = 3,
+                shards = 4,
             ),
         ),
     },
@@ -1770,9 +1435,15 @@ targets.bundle(
 targets.bundle(
     name = "chromium_gtests_for_linux_only",
     targets = [
+        "gtk_unittests",
         "ozone_unittests",
         "ozone_x11_unittests",
     ],
+    per_test_modifications = {
+        "gtk_unittests": targets.mixin(
+            experiment_percentage = 100,
+        ),
+    },
 )
 
 targets.bundle(
@@ -1794,6 +1465,13 @@ targets.bundle(
             ),
         ),
     },
+)
+
+targets.bundle(
+    name = "chromium_gtests_for_win_mac_ios_and_cros",
+    targets = [
+        "rlz_unittests",
+    ],
 )
 
 targets.bundle(
@@ -2172,7 +1850,6 @@ targets.bundle(
         "mojo_python_unittests_isolated_scripts",
         "pytype_tests",
         "telemetry_perf_unittests_isolated_scripts",
-        "vulkan_swiftshader_isolated_scripts",
     ],
 )
 
@@ -2187,7 +1864,6 @@ targets.bundle(
         "mojo_python_unittests_isolated_scripts",
         "pytype_tests",
         "telemetry_perf_unittests_isolated_scripts_xvfb",
-        "vulkan_swiftshader_isolated_scripts",
     ],
 )
 
@@ -2206,11 +1882,16 @@ targets.bundle(
         "mojo_python_unittests_isolated_scripts",
         "pytype_tests",
         "telemetry_perf_unittests_isolated_scripts",
-        "vulkan_swiftshader_isolated_scripts",
         "chromium_web_tests_high_dpi_isolated_scripts",
         # TODO(crbug.com/40287410): Remove this once the BackgroundResourceFetch
         # feature launches.
         "chromium_web_tests_brfetch_isolated_scripts",
+        "devtools_api_tests",
+        "devtools_e2e_tests",
+        "devtools_node_unit_tests",
+        "devtools_unit_tests",
+        "webdriver_bidi_e2e_tests",
+        "webdriver_bidi_unittests",
     ],
 )
 
@@ -2222,7 +1903,7 @@ targets.bundle(
         "checkdeps",
         "checkperms",
         "metrics_python_tests",
-        "webkit_lint",
+        "blink_lint",
     ],
 )
 
@@ -2232,6 +1913,7 @@ targets.bundle(
         "chromium_gtests",
         "chromium_gtests_for_devices_with_graphical_output",
         "chromium_gtests_for_linux_and_mac_only",
+        "chromium_gtests_for_win_mac_ios_and_cros",
         "mac_specific_chromium_gtests",
         "non_android_and_cast_and_chromeos_chromium_gtests",
         "non_android_chromium_gtests_no_nacl",
@@ -2251,32 +1933,6 @@ targets.bundle(
         "mac_specific_chromium_gtests",
         "non_android_and_cast_and_chromeos_chromium_gtests",
         "non_android_chromium_gtests_no_nacl",
-    ],
-)
-
-# This test suite contains the exact same tests as
-# chromium_mac_gtests_no_nacl, with some tests default to run on mac vm.
-targets.bundle(
-    name = "chromium_mac_gtests_no_nacl_mac14_arm",
-    targets = [
-        "chromium_gtests",
-        "chromium_mac_gtests_vm_optional",
-        "non_android_and_cast_and_chromeos_chromium_gtests",
-        "non_android_chromium_gtests_no_nacl",
-    ],
-)
-
-# A subsuite tests of chromium_mac_gtests_no_nacl which
-# are safe to run on VMs
-targets.bundle(
-    name = "chromium_mac_gtests_vm_optional",
-    targets = [
-        "chromium_gtests_for_devices_with_graphical_output",
-        "chromium_gtests_for_linux_and_mac_only",
-        "mac_specific_chromium_gtests",
-    ],
-    mixins = [
-        "mac_15_vm_optional",
     ],
 )
 
@@ -2331,7 +1987,7 @@ targets.bundle(
     targets = [
         "check_static_initializers",
         "metrics_python_tests",
-        "webkit_lint",
+        "blink_lint",
     ],
 )
 
@@ -2341,16 +1997,14 @@ targets.bundle(
     targets = [
         "multiscreen_interactive_ui_tests",
     ],
+    mixins = [
+        "linux-noble",
+    ],
     per_test_modifications = {
         "multiscreen_interactive_ui_tests": targets.mixin(
             args = [
                 "--gtest_filter=*MultiScreen*:*VirtualDisplayUtil*",
             ],
-            swarming = targets.swarming(
-                dimensions = {
-                    "pool": "chromium.tests.multiscreen",
-                },
-            ),
         ),
     },
 )
@@ -2412,24 +2066,13 @@ targets.bundle(
 )
 
 targets.bundle(
-    name = "chromium_web_tests_graphite_isolated_scripts",
+    name = "chromium_web_tests_surface_embed_isolated_scripts",
     targets = [
-        "graphite_enabled_blink_web_tests",
-        "graphite_enabled_blink_wpt_tests",
-        "graphite_enabled_headless_shell_wpt_tests",
+        "surface_embed_chrome_wpt_tests",
     ],
     per_test_modifications = {
-        "graphite_enabled_blink_web_tests": targets.mixin(
-            swarming = targets.swarming(
-                shards = 2,
-            ),
-        ),
-        "graphite_enabled_blink_wpt_tests": targets.mixin(
-            swarming = targets.swarming(
-                shards = 1,
-            ),
-        ),
-        "graphite_enabled_headless_shell_wpt_tests": targets.mixin(
+        "surface_embed_chrome_wpt_tests": targets.mixin(
+            ci_only = True,
             swarming = targets.swarming(
                 shards = 7,
             ),
@@ -2448,6 +2091,7 @@ targets.bundle(
         "chromium_gtests",
         "chromium_gtests_for_devices_with_graphical_output",
         "chromium_gtests_for_win_and_linux_only",
+        "chromium_gtests_for_win_mac_ios_and_cros",
         "fieldtrial_browser_tests",
         "non_android_and_cast_and_chromeos_chromium_gtests",
         "non_android_chromium_gtests_no_nacl",
@@ -2476,6 +2120,7 @@ targets.bundle(
         "chromium_gtests",
         "chromium_gtests_for_devices_with_graphical_output",
         "chromium_gtests_for_win_and_linux_only",
+        "chromium_gtests_for_win_mac_ios_and_cros",
         "non_android_and_cast_and_chromeos_chromium_gtests",
         "non_android_chromium_gtests_no_nacl",
         "vr_platform_specific_chromium_gtests",
@@ -2527,7 +2172,7 @@ targets.bundle(
     targets = [
         "check_network_annotations",
         "metrics_python_tests",
-        "webkit_lint",
+        "blink_lint",
     ],
 )
 
@@ -2956,8 +2601,8 @@ targets.bundle(
                 "disable_field_trial_config_for_earl_grey",
             ],
             variants = [
-                "SIM_IPAD_AIR_6TH_GEN_18_2",
-                "SIM_IPHONE_15_18_2",
+                "SIM_IPAD_AIR_6TH_GEN_26_5",
+                "SIM_IPHONE_16_26_5",
             ],
         ),
         targets.bundle(
@@ -2967,8 +2612,8 @@ targets.bundle(
                 "disable_field_trial_config_for_earl_grey",
             ],
             variants = [
-                "SIM_IPAD_AIR_6TH_GEN_18_2",
-                "SIM_IPHONE_15_18_2",
+                "SIM_IPAD_AIR_6TH_GEN_26_5",
+                "SIM_IPHONE_16_26_5",
             ],
         ),
     ],
@@ -3007,7 +2652,12 @@ targets.bundle(
         "fuchsia_sizes_tests",
         targets.bundle(
             targets = [
-                "gpu_validating_telemetry_tests",
+                "context_lost_validating_tests",
+                "expected_color_pixel_validating_test",
+                "gpu_process_launch_tests",
+                "hardware_accelerated_feature_tests",
+                "pixel_skia_gold_validating_test",
+                "screenshot_sync_validating_tests",
                 "fuchsia_gtests",
                 targets.bundle(
                     targets = "gpu_angle_fuchsia_unittests_isolated_scripts",
@@ -3048,8 +2698,7 @@ targets.bundle(
         "display_unittests",
         "events_unittests",
         "filesystem_service_unittests",
-        # TODO(crbug.com/40821369): Enable this suite.
-        # "flatbuffers_unittests",
+        "flatbuffers_unittests",
         "gcm_unit_tests",
         "gfx_unittests",
         "gin_unittests",
@@ -3071,7 +2720,6 @@ targets.bundle(
         "ozone_gl_unittests",
         "ozone_unittests",
         "perfetto_unittests",
-        "rust_gtest_interop_unittests",
         "services_unittests",
         "shell_dialogs_unittests",
         "skia_unittests",
@@ -3111,6 +2759,14 @@ targets.bundle(
             swarming = targets.swarming(
                 shards = 14,
             ),
+        ),
+        "flatbuffers_unittests": targets.per_test_modification(
+            mixins = targets.mixin(
+                args = [
+                    "--platform=fuchsia",
+                ],
+            ),
+            remove_mixins = ["upload_inv_extended_properties"],
         ),
         "net_unittests": targets.mixin(
             args = [
@@ -3181,11 +2837,22 @@ targets.bundle(
 targets.bundle(
     name = "fuchsia_isolated_scripts",
     targets = [
-        "chromium_webkit_isolated_scripts",
+        "chromium_blink_isolated_scripts",
         "component_storage_test",
-        # TODO(crbug.com/40821367): Enable content_shell_crash_test
+        "content_shell_crash_test",
         "gpu_angle_fuchsia_unittests_isolated_scripts",
+        "views_perftests_fuchsia",
     ],
+    per_test_modifications = {
+        "content_shell_crash_test": targets.mixin(
+            args = [
+                "--platform=fuchsia",
+            ],
+        ),
+        "views_perftests_fuchsia": targets.mixin(
+            ci_only = True,
+        ),
+    },
 )
 
 targets.bundle(
@@ -3263,7 +2930,12 @@ targets.bundle(
 targets.bundle(
     name = "fuchsia_standard_tests",
     targets = [
-        "gpu_validating_telemetry_tests",
+        "context_lost_validating_tests",
+        "expected_color_pixel_validating_test",
+        "gpu_process_launch_tests",
+        "hardware_accelerated_feature_tests",
+        "pixel_skia_gold_validating_test",
+        "screenshot_sync_validating_tests",
         "fuchsia_gtests",
         targets.bundle(
             targets = "fuchsia_isolated_scripts",
@@ -3349,6 +3021,207 @@ targets.bundle(
 )
 
 targets.bundle(
+    name = "gpu_all_android_arm64_release_gtests",
+    targets = [
+        "gpu_android_arm64_release_gtests",
+        "gpu_fyi_android_arm64_release_gtests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_all_android_arm64_release_telemetry_tests",
+    targets = [
+        "gpu_android_arm64_release_telemetry_tests",
+        "gpu_fyi_android_arm64_release_telemetry_tests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_all_android_arm_release_gtests",
+    targets = [
+        "gpu_android_arm_release_gtests",
+        "gpu_fyi_android_arm_release_gtests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_all_android_arm_release_telemetry_tests",
+    targets = [
+        "gpu_android_arm_release_telemetry_tests",
+        "gpu_fyi_android_arm_release_telemetry_tests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_all_linux_debug_gtests",
+    targets = [
+        "gpu_linux_debug_gtests",
+        "gpu_fyi_linux_debug_gtests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_all_linux_debug_telemetry_tests",
+    targets = [
+        "gpu_linux_debug_telemetry_tests",
+        "gpu_fyi_linux_debug_telemetry_tests",
+    ],
+    per_test_modifications = {
+        "webgl_conformance_tests": targets.remove(
+            reason = "Default behavior only tested on non-FYI",
+        ),
+    },
+)
+
+targets.bundle(
+    name = "gpu_all_linux_release_gtests",
+    targets = [
+        "gpu_linux_release_gtests",
+        "gpu_fyi_linux_release_gtests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_all_linux_release_telemetry_tests",
+    targets = [
+        "gpu_linux_release_telemetry_tests",
+        "gpu_fyi_linux_release_telemetry_tests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_all_linux_tsan_gtests",
+    targets = [
+        "gpu_linux_tsan_gtests",
+        "gpu_fyi_linux_tsan_gtests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_all_linux_wayland_release_telemetry_tests",
+    targets = [
+        "gpu_linux_wayland_release_telemetry_tests",
+        "gpu_fyi_linux_wayland_release_telemetry_tests",
+    ],
+    per_test_modifications = {
+        "webgl_conformance_tests": targets.remove(
+            reason = "Only run the default behavior tests on non-FYI testers",
+        ),
+    },
+)
+
+targets.bundle(
+    name = "gpu_all_mac_debug_gtests",
+    targets = [
+        "gpu_mac_debug_gtests",
+        "gpu_fyi_mac_debug_gtests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_all_mac_debug_telemetry_tests",
+    targets = [
+        "gpu_mac_debug_telemetry_tests",
+        "gpu_fyi_mac_debug_telemetry_tests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_all_mac_release_gtests",
+    targets = [
+        "gpu_mac_release_gtests",
+        "gpu_fyi_mac_release_gtests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_all_mac_release_telemetry_tests",
+    targets = [
+        "gpu_mac_release_telemetry_tests",
+        "gpu_fyi_mac_release_telemetry_tests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_all_win_debug_gtests",
+    targets = [
+        "gpu_win_debug_gtests",
+        "gpu_fyi_win_debug_gtests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_all_win_debug_telemetry_tests",
+    targets = [
+        "gpu_win_debug_telemetry_tests",
+        "gpu_fyi_win_debug_telemetry_tests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_all_win_release_gtests",
+    targets = [
+        "gpu_win_release_gtests",
+        "gpu_fyi_win_release_gtests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_all_win_release_isolated_scripts",
+    targets = [
+        "gpu_win_release_isolated_scripts",
+        "gpu_fyi_win_release_isolated_scripts",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_all_win_release_telemetry_tests",
+    targets = [
+        "gpu_win_release_telemetry_tests",
+        "gpu_fyi_win_release_telemetry_tests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_android_arm64_release_gtests",
+    targets = [
+        # Identical to the arm tests at the moment.
+        "gpu_android_arm_release_gtests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_android_arm64_release_telemetry_tests",
+    targets = [
+        # Same as the arm tests for now, although there technically aren't any
+        # arm64 non-FYI testers at the moment.
+        "gpu_android_arm_release_telemetry_tests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_android_arm_release_gtests",
+    targets = [
+        # No non-FYI gtests at this time.
+    ],
+)
+
+targets.bundle(
+    name = "gpu_android_arm_release_telemetry_tests",
+    targets = [
+        "context_lost_passthrough_ganesh_tests",
+        "expected_color_pixel_passthrough_ganesh_test",
+        "gpu_process_launch_tests",
+        "hardware_accelerated_feature_tests",
+        "info_collection_tests",
+        "pixel_skia_gold_passthrough_ganesh_test",
+        "screenshot_sync_passthrough_ganesh_tests",
+        "trace_test",
+        "webgl_conformance_gles_passthrough_ganesh_tests",
+    ],
+)
+
+targets.bundle(
     name = "gpu_angle_fuchsia_unittests_isolated_scripts",
     targets = [
         "angle_unittests",
@@ -3364,6 +3237,8 @@ targets.bundle(
         "angle_end2end_tests": targets.mixin(
             args = [
                 "--release",
+                "--readline-timeout",
+                "600",
             ],
             use_isolated_scripts_api = True,
         ),
@@ -3376,13 +3251,17 @@ targets.bundle(
         targets.bundle(
             targets = "gpu_angle_ios_end2end_gtests",
             variants = [
-                "SIM_IPHONE_14_18_2",
+                "SIM_IPHONE_14_18_5",
+                "SIM_IPHONE_16_26_5",
+                "SIM_IPHONE_16_27_0",
             ],
         ),
         targets.bundle(
             targets = "gpu_angle_ios_white_box_gtests",
             variants = [
-                "SIM_IPHONE_14_18_2",
+                "SIM_IPHONE_14_18_5",
+                "SIM_IPHONE_16_26_5",
+                "SIM_IPHONE_16_27_0",
             ],
         ),
     ],
@@ -3397,6 +3276,8 @@ targets.bundle(
         "angle_white_box_tests": targets.mixin(
             args = [
                 "--release",
+                "--readline-timeout",
+                "600",
             ],
             use_isolated_scripts_api = True,
         ),
@@ -3406,59 +3287,52 @@ targets.bundle(
 targets.bundle(
     name = "gpu_angle_linux_telemetry_tests",
     targets = [
-        "gpu_common_and_optional_telemetry_tests",
-        "gpu_webgl2_conformance_gl_passthrough_telemetry_tests",
-        "gpu_webgl_conformance_gl_passthrough_telemetry_tests",
+        "info_collection_tests",
+        "trace_test",
+        "webgl_conformance_tests",
+        "webgl2_conformance_gl_passthrough_tests",
     ],
 )
 
 targets.bundle(
     name = "gpu_angle_mac_telemetry_tests",
     targets = [
-        "gpu_info_collection_telemetry_tests",
-        "gpu_webgl2_conformance_gl_passthrough_ganesh_telemetry_tests",
         "gpu_webgl2_conformance_metal_passthrough_graphite_telemetry_tests",
-        "gpu_webgl_conformance_gl_passthrough_ganesh_telemetry_tests",
-        "gpu_webgl_conformance_metal_passthrough_ganesh_telemetry_tests",
         "gpu_webgl_conformance_metal_passthrough_graphite_telemetry_tests",
         "gpu_webgl_conformance_swangle_passthrough_representative_telemetry_tests",
-    ],
-)
 
-targets.bundle(
-    name = "gpu_angle_unit_gtests",
-    targets = [
-        "angle_unittests",
+        # Migrated individual tests below.
+        # TODO(crbug.com/541312843): Remove this comment once all tests are
+        # directly included.
+        "info_collection_tests",
     ],
-    per_test_modifications = {
-        "angle_unittests": targets.mixin(
-            android_args = [
-                "-v",
-            ],
-            linux_args = [
-                "--no-xvfb",
-            ],
-            use_isolated_scripts_api = True,
-        ),
-    },
 )
 
 targets.bundle(
     name = "gpu_angle_win_intel_nvidia_telemetry_tests",
     targets = [
-        "gpu_info_collection_telemetry_tests",
         "gpu_webgl2_conformance_d3d11_passthrough_telemetry_tests",
         "gpu_webgl_conformance_d3d11_passthrough_telemetry_tests",
-        "gpu_webgl_conformance_d3d9_passthrough_telemetry_tests",
-        "gpu_webgl_conformance_vulkan_passthrough_telemetry_tests",
+
+        # Migrated individual tests below.
+        # TODO(crbug.com/541312843): Remove this comment once all tests are
+        # directly included.
+        "info_collection_tests",
     ],
 )
 
 targets.bundle(
     name = "gpu_chromeos_telemetry_tests",
     targets = [
-        "gpu_webgl_conformance_telemetry_tests",
+        "webgl_conformance_tests",
     ],
+    per_test_modifications = {
+        "webgl_conformance_tests": targets.mixin(
+            chromeos_swarming = targets.swarming(
+                shards = 20,
+            ),
+        ),
+    },
 )
 
 # The command buffer perf tests are only run on Windows.
@@ -3479,24 +3353,6 @@ targets.bundle(
             ],
         ),
     },
-)
-
-targets.bundle(
-    name = "gpu_common_android_telemetry_tests",
-    targets = [
-        "gpu_common_and_optional_telemetry_tests",
-        "gpu_validating_telemetry_tests",
-        "gpu_webgl_conformance_validating_telemetry_tests",
-    ],
-)
-
-targets.bundle(
-    name = "gpu_common_gl_passthrough_ganesh_telemetry_tests",
-    targets = [
-        "gpu_common_and_optional_telemetry_tests",
-        "gpu_gl_passthrough_ganesh_telemetry_tests",
-        "gpu_webgl_conformance_gl_passthrough_ganesh_telemetry_tests",
-    ],
 )
 
 # GPU gtests which run on both the main and FYI waterfalls.
@@ -3602,29 +3458,16 @@ targets.bundle(
 )
 
 targets.bundle(
-    name = "gpu_common_linux_telemetry_tests",
-    targets = [
-        "gpu_common_and_optional_telemetry_tests",
-        "gpu_passthrough_telemetry_tests",
-        "gpu_webgl_conformance_telemetry_tests",
-    ],
-)
-
-targets.bundle(
     name = "gpu_common_metal_passthrough_graphite_telemetry_tests",
     targets = [
-        "gpu_common_and_optional_telemetry_tests",
         "gpu_metal_passthrough_graphite_telemetry_tests",
         "gpu_webgl_conformance_metal_passthrough_graphite_telemetry_tests",
-    ],
-)
 
-targets.bundle(
-    name = "gpu_common_win_telemetry_tests",
-    targets = [
-        "gpu_common_and_optional_telemetry_tests",
-        "gpu_passthrough_telemetry_tests",
-        "gpu_webgl_conformance_d3d11_passthrough_telemetry_tests",
+        # Migrated individual tests below.
+        # TODO(crbug.com/541312843): Remove this comment once all tests are
+        # directly included.
+        "info_collection_tests",
+        "trace_test",
     ],
 )
 
@@ -3691,6 +3534,39 @@ targets.bundle(
         "gpu_dawn_webgpu_compat_cts",
         "gpu_dawn_webgpu_cts",
     ],
+)
+
+targets.bundle(
+    name = "gpu_dawn_galaxy_s24_gtests",
+    targets = [
+        "dawn_end2end_tests",
+    ],
+    per_test_modifications = {
+        "dawn_end2end_tests": targets.mixin(
+            android_swarming = targets.swarming(
+                shards = 2,
+            ),
+        ),
+    },
+)
+
+targets.bundle(
+    name = "gpu_dawn_galaxy_s24_telemetry_tests",
+    targets = [
+        "webgpu_cts_tests",
+    ],
+    per_test_modifications = {
+        "webgpu_cts_tests": [
+            targets.mixin(
+                android_swarming = targets.swarming(
+                    shards = 36,
+                ),
+            ),
+            "gpu_integration_test_common_args",
+            "webgpu_telemetry_cts",
+            "linux_vulkan",
+        ],
+    },
 )
 
 # GPU gtests that test only Dawn
@@ -4142,7 +4018,7 @@ targets.bundle(
                     "--use-fxc",
                 ],
                 swarming = targets.swarming(
-                    shards = 8,
+                    shards = 16,
                 ),
             ),
             "gpu_integration_test_common_args",
@@ -4172,7 +4048,26 @@ targets.bundle(
         "webgpu_cts_tests": [
             targets.mixin(
                 swarming = targets.swarming(
-                    shards = 8,
+                    shards = 16,
+                ),
+            ),
+            "gpu_integration_test_common_args",
+            "webgpu_telemetry_cts",
+            "linux_vulkan",
+        ],
+    },
+)
+
+targets.bundle(
+    name = "gpu_dawn_webgpu_cts_default_features",
+    targets = [
+        "webgpu_cts_default_features_tests",
+    ],
+    per_test_modifications = {
+        "webgpu_cts_default_features_tests": [
+            targets.mixin(
+                swarming = targets.swarming(
+                    shards = 14,
                 ),
             ),
             "gpu_integration_test_common_args",
@@ -4260,30 +4155,13 @@ targets.bundle(
 targets.bundle(
     name = "gpu_desktop_passthrough_gtests",
     targets = [
-        "gpu_angle_unit_gtests",
         "gpu_common_gtests_passthrough",
-        "gpu_desktop_specific_gtests",
-    ],
-)
 
-targets.bundle(
-    name = "gpu_desktop_specific_gtests",
-    targets = [
-        "tab_capture_end2end_tests",
+        # Migrated individual tests below.
+        # TODO(crbug.com/541312843): Remove this comment once all tests are
+        # directly included.
+        "angle_unittests",
     ],
-    per_test_modifications = {
-        "tab_capture_end2end_tests": targets.mixin(
-            args = [
-                "--enable-gpu",
-                "--test-launcher-bot-mode",
-                "--test-launcher-jobs=1",
-                "--gtest_filter=TabCaptureApiPixelTest.EndToEnd*",
-            ],
-            linux_args = [
-                "--no-xvfb",
-            ],
-        ),
-    },
 )
 
 targets.bundle(
@@ -4312,27 +4190,92 @@ targets.bundle(
 )
 
 targets.bundle(
-    name = "gpu_fyi_android_gtests",
+    name = "gpu_fyi_android_arm64_release_gtests",
     targets = [
-        "gpu_angle_unit_gtests",
-        "gpu_common_gtests_passthrough",
-        "gpu_common_gtests_validating",
-        "gpu_fyi_and_optional_non_linux_gtests",
+        # Identical to the arm tests at the moment.
+        "gpu_fyi_android_arm_release_gtests",
     ],
 )
 
 targets.bundle(
-    name = "gpu_fyi_android_shieldtv_gtests",
+    name = "gpu_fyi_android_arm64_release_telemetry_tests",
     targets = [
-        "gpu_angle_unit_gtests",
+        # arm64 tests are the arm tests + Graphite equivalents.
+        "gpu_fyi_android_arm_release_telemetry_tests",
+        "context_lost_passthrough_graphite_tests",
+        "expected_color_pixel_passthrough_graphite_test",
+        "pixel_skia_gold_passthrough_graphite_test",
+        "screenshot_sync_passthrough_graphite_tests",
+        "webcodecs_graphite_tests",
+        "webgl_conformance_gles_passthrough_graphite_tests",
+        "webgl_conformance_validating_graphite_tests",
+        "webrtc_graphite_tests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_fyi_android_arm_release_gtests",
+    targets = [
         "gpu_common_gtests_passthrough",
         "gpu_common_gtests_validating",
         "gpu_fyi_and_optional_non_linux_gtests",
+
+        # Migrated individual tests below.
+        # TODO(crbug.com/541312843): Remove this comment once all tests are
+        # directly included.
+        "angle_unittests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_fyi_android_arm_release_telemetry_tests",
+    targets = [
+        # Android/ARM only runs Ganesh tests since older devices that we
+        # typically use for 32-bit testing do not have good Vulkan support
+        # for Graphite.
+        "android_webview_pixel_skia_gold_test",
+        "context_lost_validating_tests",
+        "expected_color_pixel_validating_test",
+        "pixel_skia_gold_validating_test",
+        "screenshot_sync_validating_tests",
+        "webcodecs_validating_ganesh_tests",
+        "webgl2_conformance_gles_passthrough_tests",
+        "webgl2_conformance_validating_tests",
+        "webgl_conformance_validating_ganesh_tests",
+        "webrtc_validating_ganesh_tests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_fyi_android_gtests",
+    targets = [
+        "gpu_common_gtests_passthrough",
+        "gpu_common_gtests_validating",
+        "gpu_fyi_and_optional_non_linux_gtests",
+
+        # Migrated individual tests below.
+        # TODO(crbug.com/541312843): Remove this comment once all tests are
+        # directly included.
+        "angle_unittests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_fyi_android_release_gtests",
+    targets = [
+        "gpu_common_gtests_passthrough",
+        "gpu_common_gtests_validating",
+        "gpu_fyi_and_optional_non_linux_gtests",
+
+        # Migrated individual tests below.
+        # TODO(crbug.com/541312843): Remove this comment once all tests are
+        # directly included.
+        "angle_unittests",
     ],
 )
 
 # TODO(crbug.com/40130073): Merge with an existing set of tests such as
-# gpu_fyi_linux_release_gtests once all CrOS tests have been enabled.
+# gpu_all_linux_release_gtests once all CrOS tests have been enabled.
 targets.bundle(
     name = "gpu_fyi_chromeos_release_gtests",
     targets = [
@@ -4343,60 +4286,38 @@ targets.bundle(
 targets.bundle(
     name = "gpu_fyi_chromeos_release_telemetry_tests",
     targets = [
-        "gpu_common_and_optional_telemetry_tests",
-        "gpu_passthrough_telemetry_tests",
-        "gpu_webrtc_telemetry_test",
-        "gpu_webcodecs_telemetry_test",
-        "gpu_webgl2_conformance_gles_passthrough_telemetry_tests",
-        "gpu_webgl_conformance_gles_passthrough_telemetry_tests",
-    ],
-)
-
-targets.bundle(
-    name = "gpu_fyi_lacros_release_gtests",
-    targets = [
-        "mappable_buffer_tests_suite",
-    ],
-)
-
-# The same as gpu_fyi_chromeos_release_telemetry_tests, but using
-# passthrough instead of validating since the Lacros bots are actually
-# Lacros-like Linux bots, and Linux uses the passthrough decoder.
-# Additionally, we use GLES instead of GL since that's what is supported.
-targets.bundle(
-    name = "gpu_fyi_lacros_release_telemetry_tests",
-    targets = [
-        "gpu_common_and_optional_telemetry_tests",
-        "gpu_passthrough_telemetry_tests",
-        "gpu_webrtc_telemetry_test",
-        "gpu_webcodecs_telemetry_test",
-        "gpu_webgl2_conformance_gles_passthrough_telemetry_tests",
-        "gpu_webgl_conformance_gles_passthrough_telemetry_tests",
+        "context_lost_passthrough_tests",
+        "expected_color_pixel_passthrough_test",
+        "gpu_process_launch_tests",
+        "hardware_accelerated_feature_tests",
+        "info_collection_tests",
+        "pixel_skia_gold_passthrough_test",
+        "screenshot_sync_passthrough_tests",
+        "trace_test",
+        "webcodecs_tests",
+        "webgl2_conformance_gles_passthrough_tests",
+        "webgl_conformance_gles_passthrough_tests",
+        "webrtc_tests",
     ],
 )
 
 targets.bundle(
     name = "gpu_fyi_linux_debug_gtests",
     targets = [
-        "gpu_common_gtests_passthrough",
+        # No Linux/Debug FYI-only gtests at the moment.
     ],
 )
 
 targets.bundle(
     name = "gpu_fyi_linux_debug_telemetry_tests",
     targets = [
-        "gpu_common_and_optional_telemetry_tests",
-        "gpu_passthrough_telemetry_tests",
-        "gpu_webgl_conformance_gl_passthrough_telemetry_tests",
+        # No Linux/Debug FYI-only tests at the moment.
     ],
 )
 
 targets.bundle(
     name = "gpu_fyi_linux_release_gtests",
     targets = [
-        "gpu_angle_unit_gtests",
-        "gpu_common_gtests_passthrough",
-        "gpu_desktop_specific_gtests",
         "mappable_buffer_tests_suite",
         "gpu_vulkan_gtests",
     ],
@@ -4405,53 +4326,77 @@ targets.bundle(
 targets.bundle(
     name = "gpu_fyi_linux_release_telemetry_tests",
     targets = [
-        "gpu_common_and_optional_telemetry_tests",
-        "gpu_passthrough_telemetry_tests",
-        "gpu_webcodecs_telemetry_test",
-        "gpu_webgl2_conformance_gl_passthrough_telemetry_tests",
-        "gpu_webgl_conformance_gl_passthrough_telemetry_tests",
+        # TODO(jonross): remove this once Vulkan Swiftshader and Vulkan GL interop
+        # paths are merged.
+        "vulkan_pixel_skia_gold_test",
+        "webcodecs_tests",
+        "webgl2_conformance_gl_passthrough_tests",
+        "webgl2_conformance_webgl_on_webgpu_tests",
+        "webgl_conformance_webgl_on_webgpu_tests",
+        "webrtc_tests",
     ],
+)
+
+targets.bundle(
+    name = "gpu_fyi_linux_tsan_gtests",
+    targets = [
+        "gpu_common_gtests_passthrough_swiftshader",
+    ],
+)
+
+# Wayland tests use GLES instead of GL due to how ANGLE interfaces with
+# Wayland vs. X11.
+targets.bundle(
+    name = "gpu_fyi_linux_wayland_release_telemetry_tests",
+    targets = [
+        "gpu_fyi_linux_release_telemetry_tests",
+
+        # Migrated individual tests below.
+        # TODO(crbug.com/541312843): Remove this comment once all tests are
+        # directly included.
+        "webgl2_conformance_gles_passthrough_tests",
+        "webgl_conformance_gles_passthrough_tests",
+    ],
+    per_test_modifications = {
+        "vulkan_pixel_skia_gold_test": targets.per_test_modification(
+            replacements = targets.replacements(
+                args = {
+                    # Replaces --use-angle=gl with --use-angle=gles since
+                    # Wayland requires running tests with GLES, not GL.
+                    "--extra-browser-args": "--use-vulkan=native --disable-vulkan-fallback-to-gl-for-testing --enable-features=Vulkan --use-gl=angle --use-angle=gles --use-cmd-decoder=passthrough",
+                },
+            ),
+        ),
+        "webgl2_conformance_gl_passthrough_tests": targets.remove(
+            reason = "Wayland requires running tests with GLES, not GL",
+        ),
+        "webgl2_conformance_webgl_on_webgpu_tests": targets.remove(
+            reason = "WebGLOnWebGPU is only tested on X11 for now",
+        ),
+        "webgl_conformance_webgl_on_webgpu_tests": targets.remove(
+            reason = "WebGLOnWebGPU is only tested on X11 for now",
+        ),
+    },
 )
 
 targets.bundle(
     name = "gpu_fyi_mac_debug_gtests",
     targets = [
-        "gpu_angle_unit_gtests",
-        "gpu_common_gtests_passthrough",
-        "gpu_fyi_and_optional_non_linux_gtests",
-        "gpu_fyi_mac_specific_gtests",
+        # Identical to the release gtests for now
+        "gpu_fyi_mac_release_gtests",
     ],
 )
 
 targets.bundle(
-    name = "gpu_fyi_mac_nvidia_release_telemetry_tests",
+    name = "gpu_fyi_mac_debug_telemetry_tests",
     targets = [
-        "gpu_common_and_optional_telemetry_tests",
-        "gpu_gl_passthrough_ganesh_telemetry_tests",
-        "gpu_webrtc_gl_passthrough_ganesh_telemetry_test",
-        "gpu_webcodecs_gl_passthrough_ganesh_telemetry_test",
-        "gpu_webgl2_conformance_gl_passthrough_ganesh_telemetry_tests",
-        "gpu_webgl_conformance_gl_passthrough_ganesh_telemetry_tests",
-        "gpu_webgl_conformance_swangle_passthrough_representative_telemetry_tests",
-    ],
-)
-
-targets.bundle(
-    name = "gpu_fyi_mac_pro_release_telemetry_tests",
-    targets = [
-        "gpu_common_and_optional_telemetry_tests",
-        "gpu_metal_passthrough_graphite_telemetry_tests",
-        "gpu_webgl2_conformance_metal_passthrough_graphite_telemetry_tests",
-        "gpu_webgl_conformance_metal_passthrough_graphite_telemetry_tests",
+        # No FYI-only Mac/Debug Telemetry tests at this time.
     ],
 )
 
 targets.bundle(
     name = "gpu_fyi_mac_release_gtests",
     targets = [
-        "gpu_angle_unit_gtests",
-        "gpu_common_gtests_passthrough",
-        "gpu_desktop_specific_gtests",
         "gpu_fyi_and_optional_non_linux_gtests",
         "gpu_fyi_mac_specific_gtests",
     ],
@@ -4460,18 +4405,9 @@ targets.bundle(
 targets.bundle(
     name = "gpu_fyi_mac_release_telemetry_tests",
     targets = [
-        "gpu_gl_passthrough_ganesh_telemetry_tests",
-        "gpu_metal_passthrough_ganesh_telemetry_tests",
-        "gpu_webrtc_gl_passthrough_ganesh_telemetry_test",
-        "gpu_webcodecs_gl_passthrough_ganesh_telemetry_test",
-        "gpu_webrtc_metal_passthrough_ganesh_telemetry_test",
-        "gpu_webcodecs_metal_passthrough_ganesh_telemetry_test",
         "gpu_webrtc_metal_passthrough_graphite_telemetry_test",
         "gpu_webcodecs_metal_passthrough_graphite_telemetry_test",
-        "gpu_webgl2_conformance_gl_passthrough_ganesh_telemetry_tests",
         "gpu_webgl2_conformance_metal_passthrough_graphite_telemetry_tests",
-        "gpu_webgl_conformance_gl_passthrough_ganesh_telemetry_tests",
-        "gpu_webgl_conformance_metal_passthrough_ganesh_telemetry_tests",
         "gpu_webgl_conformance_swangle_passthrough_representative_telemetry_tests",
     ],
 )
@@ -4479,6 +4415,7 @@ targets.bundle(
 targets.bundle(
     name = "gpu_fyi_mac_specific_gtests",
     targets = [
+        "screen_capture_kit_mac_tests",
         # Face and barcode detection unit tests, which currently only run on
         # Mac OS, and require physical hardware.
         "services_unittests",
@@ -4491,19 +4428,6 @@ targets.bundle(
             ],
         ),
     },
-)
-
-targets.bundle(
-    name = "gpu_fyi_only_mac_release_graphite_telemetry_tests",
-    targets = [
-        "gpu_common_and_optional_telemetry_tests",
-        "gpu_metal_passthrough_graphite_telemetry_tests",
-        "gpu_webcodecs_metal_passthrough_graphite_telemetry_test",
-        "gpu_webrtc_metal_passthrough_graphite_telemetry_test",
-        "gpu_webgl2_conformance_metal_passthrough_graphite_telemetry_tests",
-        "gpu_webgl_conformance_metal_passthrough_graphite_telemetry_tests",
-        "gpu_webgl_conformance_swangle_passthrough_representative_telemetry_tests",
-    ],
 )
 
 targets.bundle(
@@ -4533,169 +4457,142 @@ targets.bundle(
 )
 
 targets.bundle(
-    name = "gpu_fyi_win_amd_release_telemetry_tests",
+    name = "gpu_fyi_win_debug_gtests",
     targets = [
-        "gpu_common_and_optional_telemetry_tests",
-        "gpu_passthrough_telemetry_tests",
-        "gpu_webcodecs_telemetry_test",
-        "gpu_webrtc_telemetry_test",
-        "gpu_webgl2_conformance_d3d11_passthrough_telemetry_tests",
-        "gpu_webgl_conformance_d3d11_passthrough_telemetry_tests",
-        "gpu_webgl_conformance_d3d9_passthrough_telemetry_tests",
+        # Identical to the release gtests for now.
+        "gpu_fyi_win_release_gtests",
     ],
 )
 
 targets.bundle(
     name = "gpu_fyi_win_debug_telemetry_tests",
     targets = [
-        "gpu_common_and_optional_telemetry_tests",
-        "gpu_passthrough_telemetry_tests",
-        "gpu_webgl_conformance_d3d11_passthrough_telemetry_tests",
-        "gpu_webgl_conformance_d3d9_passthrough_telemetry_tests",
-        "gpu_webgl_conformance_vulkan_passthrough_telemetry_tests",
+        # No FYI-only Windows/Debug Telemetry tests at this time.
     ],
 )
 
 targets.bundle(
-    name = "gpu_fyi_win_gtests",
+    name = "gpu_fyi_win_release_gtests",
     targets = [
-        "gpu_angle_unit_gtests",
-        "gpu_common_gtests_passthrough",
         "gpu_default_and_optional_win_media_foundation_specific_gtests",
-        "gpu_default_and_optional_win_specific_gtests",
-        "gpu_desktop_specific_gtests",
         "gpu_fyi_and_optional_non_linux_gtests",
         "gpu_fyi_and_optional_win_specific_gtests",
     ],
 )
 
 targets.bundle(
-    name = "gpu_fyi_win_intel_release_telemetry_tests",
-    targets = [
-        "gpu_common_and_optional_telemetry_tests",
-        "gpu_passthrough_telemetry_tests",
-        "gpu_webcodecs_telemetry_test",
-        "gpu_webrtc_telemetry_test",
-        "gpu_webgl2_conformance_d3d11_passthrough_telemetry_tests",
-        "gpu_webgl_conformance_d3d11_passthrough_telemetry_tests",
-        "gpu_webgl_conformance_d3d9_passthrough_telemetry_tests",
-        "gpu_webgl_conformance_vulkan_passthrough_telemetry_tests",
-    ],
-)
-
-targets.bundle(
-    name = "gpu_fyi_win_optional_isolated_scripts",
+    name = "gpu_fyi_win_release_isolated_scripts",
     targets = [
         "gpu_command_buffer_perf_passthrough_isolated_scripts",
     ],
 )
 
 targets.bundle(
-    name = "gpu_info_collection_telemetry_tests",
+    name = "gpu_fyi_win_release_telemetry_tests",
     targets = [
+        "gpu_webgl2_conformance_d3d11_passthrough_telemetry_tests",
+
+        # Migrated individual tests below.
+        # TODO(crbug.com/541312843): Remove this comment once all tests are
+        # directly included.
+        "context_lost_passthrough_graphite_tests",
+        "expected_color_pixel_passthrough_graphite_test",
+        "pixel_skia_gold_passthrough_graphite_test",
+        "screenshot_sync_passthrough_graphite_tests",
+        "webcodecs_tests",
+        "webrtc_tests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_linux_debug_gtests",
+    targets = [
+        "gpu_desktop_passthrough_gtests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_linux_debug_telemetry_tests",
+    targets = [
+        "gpu_passthrough_telemetry_tests",
+
+        # Migrated individual tests below.
+        # TODO(crbug.com/541312843): Remove this comment once all tests are
+        # directly included.
         "info_collection_tests",
-    ],
-    per_test_modifications = {
-        "info_collection_tests": [
-            targets.mixin(
-                args = [
-                    targets.magic_args.GPU_EXPECTED_VENDOR_ID,
-                    targets.magic_args.GPU_EXPECTED_DEVICE_ID,
-                    "--extra-browser-args=--force_high_performance_gpu",
-                ],
-            ),
-            "gpu_integration_test_common_args",
-        ],
-    },
-)
-
-targets.bundle(
-    name = "gpu_nexus5x_telemetry_tests",
-    targets = [
-        "gpu_common_and_optional_telemetry_tests",
-        "gpu_validating_telemetry_tests",
-        "gpu_webrtc_validating_ganesh_telemetry_test",
-        "gpu_webcodecs_validating_ganesh_telemetry_test",
-        "gpu_webgl_conformance_gles_passthrough_ganesh_telemetry_tests",
-        "gpu_webgl_conformance_validating_ganesh_telemetry_tests",
+        "trace_test",
+        "webgl_conformance_tests",
     ],
 )
 
-# Copy of gpu_passthrough_telemetry_tests that forces running with Skia/Ganesh.
 targets.bundle(
-    name = "gpu_passthrough_ganesh_telemetry_tests",
+    name = "gpu_linux_release_gtests",
     targets = [
-        "context_lost_passthrough_ganesh_tests",
-        "expected_color_pixel_passthrough_ganesh_test",
+        "gpu_desktop_passthrough_gtests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_linux_release_telemetry_tests",
+    targets = [
+        "context_lost_passthrough_tests",
+        "expected_color_pixel_passthrough_test",
         "gpu_process_launch_tests",
         "hardware_accelerated_feature_tests",
-        "pixel_skia_gold_passthrough_ganesh_test",
-        "screenshot_sync_passthrough_ganesh_tests",
-    ],
-    per_test_modifications = {
-        "gpu_process_launch_tests": [
-            "gpu_integration_test_common_args",
-        ],
-        "hardware_accelerated_feature_tests": [
-            "gpu_integration_test_common_args",
-        ],
-    },
-)
-
-targets.bundle(
-    name = "gpu_pixel_02_telemetry_tests",
-    targets = [
-        "gpu_validating_telemetry_tests",
-        "gpu_webgl_conformance_gles_passthrough_telemetry_tests",
-        "gpu_webgl2_conformance_gles_passthrough_telemetry_tests",
-        "gpu_webgl2_conformance_validating_telemetry_tests",
+        "info_collection_tests",
+        "pixel_skia_gold_passthrough_test",
+        "screenshot_sync_passthrough_tests",
+        "trace_test",
+        "webgl_conformance_tests",
     ],
 )
 
 targets.bundle(
-    name = "gpu_pixel_04_telemetry_tests",
+    name = "gpu_linux_tsan_gtests",
     targets = [
-        "gpu_common_and_optional_telemetry_tests",
-        "gpu_passthrough_ganesh_telemetry_tests",
-        "gpu_validating_telemetry_tests",
-        "gpu_webrtc_validating_ganesh_telemetry_test",
-        "gpu_webcodecs_validating_ganesh_telemetry_test",
-        "gpu_webgl2_conformance_gles_passthrough_telemetry_tests",
-        "gpu_webgl2_conformance_validating_telemetry_tests",
-        "gpu_webgl_conformance_gles_passthrough_ganesh_telemetry_tests",
-        "gpu_webgl_conformance_validating_ganesh_telemetry_tests",
+        # No non-FYI Linux/TSan gtests at the moment.
     ],
 )
 
 targets.bundle(
-    name = "gpu_pixel_06_telemetry_tests",
+    name = "gpu_linux_wayland_release_telemetry_tests",
     targets = [
-        "gpu_common_and_optional_telemetry_tests",
-        "gpu_passthrough_ganesh_telemetry_tests",
-        "gpu_passthrough_graphite_telemetry_tests",
-        "gpu_validating_telemetry_tests",
-        "gpu_webrtc_validating_ganesh_telemetry_test",
-        "gpu_webcodecs_validating_ganesh_telemetry_test",
-        "gpu_webrtc_validating_graphite_telemetry_test",
-        "gpu_webcodecs_validating_graphite_telemetry_test",
-        "gpu_webgl2_conformance_gles_passthrough_telemetry_tests",
-        "gpu_webgl2_conformance_validating_telemetry_tests",
-        "gpu_webgl_conformance_gles_passthrough_ganesh_telemetry_tests",
-        "gpu_webgl_conformance_gles_passthrough_graphite_telemetry_tests",
-        "gpu_webgl_conformance_validating_ganesh_telemetry_tests",
-        "gpu_webgl_conformance_validating_graphite_telemetry_tests",
+        "gpu_linux_release_telemetry_tests",
     ],
 )
 
 targets.bundle(
-    name = "gpu_pixel_10_telemetry_tests",
+    name = "gpu_mac_debug_gtests",
     targets = [
-        "gpu_common_and_optional_telemetry_tests",
-        "gpu_passthrough_telemetry_tests",
-        "gpu_webrtc_telemetry_test",
-        "gpu_webcodecs_telemetry_test",
-        "gpu_webgl2_conformance_gles_passthrough_telemetry_tests",
-        "gpu_webgl_conformance_gles_passthrough_telemetry_tests",
+        "gpu_mac_release_gtests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_mac_debug_telemetry_tests",
+    targets = [
+        "gpu_mac_release_telemetry_tests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_mac_release_gtests",
+    targets = [
+        "gpu_desktop_passthrough_gtests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_mac_release_telemetry_tests",
+    targets = [
+        "gpu_metal_passthrough_graphite_telemetry_tests",
+        "gpu_webgl_conformance_metal_passthrough_graphite_telemetry_tests",
+
+        # Migrated individual tests below.
+        # TODO(crbug.com/541312843): Remove this comment once all tests are
+        # directly included.
+        "info_collection_tests",
+        "trace_test",
     ],
 )
 
@@ -4724,79 +4621,6 @@ targets.bundle(
 )
 
 targets.bundle(
-    name = "gpu_webcodecs_validating_ganesh_telemetry_test",
-    targets = [
-        "webcodecs_tests",
-    ],
-    per_test_modifications = {
-        "webcodecs_tests": [
-            targets.mixin(
-                args = [
-                    "--extra-browser-args=--use-cmd-decoder=validating --disable-skia-graphite",
-                ],
-            ),
-        ],
-    },
-)
-
-targets.bundle(
-    name = "gpu_webcodecs_validating_graphite_telemetry_test",
-    targets = [
-        "webcodecs_graphite_tests",
-    ],
-)
-
-targets.bundle(
-    name = "gpu_webgl2_conformance_validating_telemetry_tests",
-    targets = [
-        "webgl2_conformance_validating_tests",
-    ],
-    per_test_modifications = {
-        "webgl2_conformance_validating_tests": [
-            targets.mixin(
-                swarming = targets.swarming(
-                    # These tests currently take about an hour and fifteen minutes
-                    # to run. Split them into roughly 5-minute shards.
-                    shards = 20,
-                ),
-            ),
-        ],
-    },
-)
-
-targets.bundle(
-    name = "gpu_webgl_conformance_gles_passthrough_ganesh_telemetry_tests",
-    targets = [
-        "webgl_conformance_gles_passthrough_ganesh_tests",
-    ],
-    per_test_modifications = {
-        "webgl_conformance_gles_passthrough_ganesh_tests": [
-            targets.mixin(
-                swarming = targets.swarming(
-                    shards = 6,
-                ),
-            ),
-        ],
-    },
-)
-
-targets.bundle(
-    name = "gpu_webgl_conformance_gles_passthrough_graphite_telemetry_tests",
-    targets = [
-        "webgl_conformance_gles_passthrough_graphite_tests",
-    ],
-    per_test_modifications = {
-        "webgl_conformance_gles_passthrough_graphite_tests": [
-            targets.mixin(
-                swarming = targets.swarming(
-                    shards = 3,
-                ),
-            ),
-        ],
-    },
-)
-
-targets.bundle(
     name = "gpu_webgl_conformance_swangle_passthrough_telemetry_tests",
     targets = [
         "webgl_conformance_swangle_passthrough_tests",
@@ -4816,95 +4640,55 @@ targets.bundle(
 )
 
 targets.bundle(
-    name = "gpu_webgl_conformance_telemetry_tests",
+    name = "gpu_win_debug_gtests",
     targets = [
-        "webgl_conformance_tests",
-    ],
-    per_test_modifications = {
-        "webgl_conformance_tests": [
-            targets.mixin(
-                swarming = targets.swarming(
-                    shards = 2,
-                ),
-                android_swarming = targets.swarming(
-                    shards = 12,
-                ),
-                chromeos_swarming = targets.swarming(
-                    shards = 20,
-                ),
-            ),
-        ],
-    },
-)
-
-targets.bundle(
-    name = "gpu_webgl_conformance_validating_ganesh_telemetry_tests",
-    targets = [
-        "webgl_conformance_validating_ganesh_tests",
-    ],
-    per_test_modifications = {
-        "webgl_conformance_validating_ganesh_tests": [
-            targets.mixin(
-                swarming = targets.swarming(
-                    shards = 2,
-                ),
-                android_swarming = targets.swarming(
-                    shards = 6,
-                ),
-            ),
-        ],
-    },
-)
-
-targets.bundle(
-    name = "gpu_webgl_conformance_validating_graphite_telemetry_tests",
-    targets = [
-        "webgl_conformance_validating_graphite_tests",
-    ],
-    per_test_modifications = {
-        "webgl_conformance_validating_graphite_tests": [
-            targets.mixin(
-                swarming = targets.swarming(
-                    shards = 2,
-                ),
-                android_swarming = targets.swarming(
-                    shards = 6,
-                ),
-            ),
-        ],
-    },
-)
-
-targets.bundle(
-    name = "gpu_webrtc_validating_ganesh_telemetry_test",
-    targets = [
-        "webrtc_tests",
-    ],
-    per_test_modifications = {
-        "webrtc_tests": [
-            targets.mixin(
-                args = [
-                    "--extra-browser-args=--use-cmd-decoder=validating --disable-skia-graphite",
-                ],
-            ),
-        ],
-    },
-)
-
-targets.bundle(
-    name = "gpu_webrtc_validating_graphite_telemetry_test",
-    targets = [
-        "webrtc_graphite_tests",
+        "gpu_win_release_gtests",
     ],
 )
 
 targets.bundle(
-    name = "gpu_win_gtests",
+    name = "gpu_win_debug_telemetry_tests",
     targets = [
-        "gpu_angle_unit_gtests",
+        "gpu_win_release_telemetry_tests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_win_release_gtests",
+    targets = [
         "gpu_common_gtests_passthrough",
         "gpu_default_and_optional_win_specific_gtests",
-        "gpu_desktop_specific_gtests",
+
+        # Migrated individual tests below.
+        # TODO(crbug.com/541312843): Remove this comment once all tests are
+        # directly included.
+        "angle_unittests",
+    ],
+)
+
+targets.bundle(
+    name = "gpu_win_release_isolated_scripts",
+    targets = [
+        # No non-FYI isolated script tests at the moment.
+    ],
+)
+
+targets.bundle(
+    name = "gpu_win_release_telemetry_tests",
+    targets = [
+        "gpu_webgl_conformance_d3d11_passthrough_telemetry_tests",
+
+        # Migrated individual tests below.
+        # TODO(crbug.com/541312843): Remove this comment once all tests are
+        # directly included.
+        "context_lost_passthrough_tests",
+        "expected_color_pixel_passthrough_test",
+        "gpu_process_launch_tests",
+        "hardware_accelerated_feature_tests",
+        "info_collection_tests",
+        "pixel_skia_gold_passthrough_test",
+        "screenshot_sync_passthrough_tests",
+        "trace_test",
     ],
 )
 
@@ -4947,12 +4731,13 @@ targets.bundle(
 )
 
 targets.bundle(
-    name = "ios18_beta_simulator_tests",
+    name = "ios27_beta_simulator_tests",
     targets = [
         targets.bundle(
             targets = "ios_common_tests",
             variants = [
-                "SIM_IPHONE_15_18_5",
+                "SIM_IPAD_A16_27_3",
+                "SIM_IPHONE_16_27_3",
             ],
         ),
         targets.bundle(
@@ -4961,7 +4746,8 @@ targets.bundle(
                 "xcodebuild_sim_runner",
             ],
             variants = [
-                "SIM_IPHONE_15_18_5",
+                "SIM_IPAD_A16_27_3",
+                "SIM_IPHONE_16_27_3",
             ],
         ),
         targets.bundle(
@@ -4971,9 +4757,8 @@ targets.bundle(
                 "record_failed_tests",
             ],
             variants = [
-                "SIM_IPAD_10TH_GEN_18_5",
-                "SIM_IPAD_AIR_6TH_GEN_18_5",
-                "SIM_IPHONE_15_18_5",
+                "SIM_IPAD_A16_27_3",
+                "SIM_IPHONE_16_27_3",
             ],
         ),
         targets.bundle(
@@ -4983,41 +4768,28 @@ targets.bundle(
                 "record_failed_tests",
             ],
             variants = [
-                "SIM_IPAD_10TH_GEN_18_5",
-                "SIM_IPAD_AIR_6TH_GEN_18_5",
-                "SIM_IPAD_PRO_7TH_GEN_18_5",
-                "SIM_IPHONE_15_18_5",
+                "SIM_IPAD_A16_27_3",
+                "SIM_IPHONE_16_27_3",
             ],
         ),
         targets.bundle(
             targets = "ios_screen_size_dependent_tests",
             variants = [
-                "SIM_IPAD_AIR_6TH_GEN_18_5",
-                "SIM_IPAD_PRO_7TH_GEN_18_5",
-                "SIM_IPHONE_15_18_5",
-                "SIM_IPHONE_15_PRO_MAX_18_5",
-            ],
-        ),
-        targets.bundle(
-            targets = "ios_swift_interop_xcuitests",
-            mixins = [
-                "xcodebuild_sim_runner",
-            ],
-            variants = [
-                "SIM_IPAD_PRO_7TH_GEN_18_5",
-                "SIM_IPHONE_15_18_5",
+                "SIM_IPAD_A16_27_3",
+                "SIM_IPHONE_16_27_3",
+                "SIM_IPHONE_SE_3RD_GEN_27_3",
             ],
         ),
     ],
 )
 
 targets.bundle(
-    name = "ios18_sdk_simulator_tests",
+    name = "ios27_duo_beta_simulator_tests",
     targets = [
         targets.bundle(
             targets = "ios_common_tests",
             variants = [
-                "SIM_IPHONE_15_18_5",
+                "SIM_IPHONE_DUO_27_3",
             ],
         ),
         targets.bundle(
@@ -5026,7 +4798,7 @@ targets.bundle(
                 "xcodebuild_sim_runner",
             ],
             variants = [
-                "SIM_IPHONE_15_18_5",
+                "SIM_IPHONE_DUO_27_3",
             ],
         ),
         targets.bundle(
@@ -5036,8 +4808,7 @@ targets.bundle(
                 "record_failed_tests",
             ],
             variants = [
-                "SIM_IPAD_PRO_7TH_GEN_18_5",
-                "SIM_IPHONE_15_18_5",
+                "SIM_IPHONE_DUO_27_3",
             ],
         ),
         targets.bundle(
@@ -5047,103 +4818,62 @@ targets.bundle(
                 "record_failed_tests",
             ],
             variants = [
-                "SIM_IPAD_PRO_7TH_GEN_18_5",
-                "SIM_IPHONE_15_18_5",
+                "SIM_IPHONE_DUO_27_3",
             ],
         ),
         targets.bundle(
             targets = "ios_screen_size_dependent_tests",
             variants = [
-                "SIM_IPAD_AIR_6TH_GEN_18_5",
-                "SIM_IPAD_PRO_7TH_GEN_18_5",
-                "SIM_IPHONE_15_18_5",
-                "SIM_IPHONE_SE_3RD_GEN_18_5",
-            ],
-        ),
-        targets.bundle(
-            targets = "ios_swift_interop_xcuitests",
-            mixins = [
-                "xcodebuild_sim_runner",
-            ],
-            variants = [
-                "SIM_IPAD_PRO_7TH_GEN_18_5",
-                "SIM_IPHONE_15_18_5",
+                "SIM_IPHONE_DUO_27_3",
             ],
         ),
     ],
 )
 
 targets.bundle(
-    name = "ios26_beta_simulator_tests",
+    name = "ios27_duo_simulator_tests",
     targets = [
         targets.bundle(
             targets = "ios_common_tests",
             variants = [
-                "SIM_IPAD_AIR_6TH_GEN_26_4",
-                "SIM_IPHONE_16_26_4",
-            ],
-        ),
-        targets.bundle(
-            targets = "ios_crash_xcuitests",
-            mixins = [
-                "xcodebuild_sim_runner",
-            ],
-            variants = [
-                "SIM_IPAD_AIR_6TH_GEN_26_4",
-                "SIM_IPHONE_16_26_4",
+                "SIM_IPHONE_DUO_27_3",
             ],
         ),
         targets.bundle(
             targets = "ios_eg2_cq_tests",
             mixins = [
                 "xcodebuild_sim_runner",
-                "record_failed_tests",
             ],
             variants = [
-                "SIM_IPAD_AIR_6TH_GEN_26_4",
-                "SIM_IPHONE_16_26_4",
+                "SIM_IPHONE_DUO_27_3",
             ],
         ),
         targets.bundle(
             targets = "ios_eg2_tests",
             mixins = [
                 "xcodebuild_sim_runner",
-                "record_failed_tests",
             ],
             variants = [
-                "SIM_IPAD_AIR_6TH_GEN_26_4",
-                "SIM_IPHONE_16_26_4",
+                "SIM_IPHONE_DUO_27_3",
             ],
         ),
         targets.bundle(
             targets = "ios_screen_size_dependent_tests",
             variants = [
-                "SIM_IPAD_AIR_6TH_GEN_26_4",
-                "SIM_IPHONE_16_26_4",
-                "SIM_IPHONE_SE_3RD_GEN_26_4",
-            ],
-        ),
-        targets.bundle(
-            targets = "ios_swift_interop_xcuitests",
-            mixins = [
-                "xcodebuild_sim_runner",
-            ],
-            variants = [
-                "SIM_IPAD_AIR_6TH_GEN_26_4",
-                "SIM_IPHONE_16_26_4",
+                "SIM_IPHONE_DUO_27_3",
             ],
         ),
     ],
 )
 
 targets.bundle(
-    name = "ios26_sdk_simulator_tests",
+    name = "ios27_sdk_simulator_tests",
     targets = [
         targets.bundle(
             targets = "ios_common_tests",
             variants = [
-                "SIM_IPAD_AIR_6TH_GEN_26_4",
-                "SIM_IPHONE_16_26_4",
+                "SIM_IPAD_A16_27_3",
+                "SIM_IPHONE_16_27_3",
             ],
         ),
         targets.bundle(
@@ -5152,8 +4882,8 @@ targets.bundle(
                 "xcodebuild_sim_runner",
             ],
             variants = [
-                "SIM_IPAD_AIR_6TH_GEN_26_4",
-                "SIM_IPHONE_16_26_4",
+                "SIM_IPAD_A16_27_3",
+                "SIM_IPHONE_16_27_3",
             ],
         ),
         targets.bundle(
@@ -5162,26 +4892,16 @@ targets.bundle(
                 "xcodebuild_sim_runner",
             ],
             variants = [
-                "SIM_IPAD_AIR_6TH_GEN_26_4",
-                "SIM_IPHONE_16_26_4",
+                "SIM_IPAD_A16_27_3",
+                "SIM_IPHONE_16_27_3",
             ],
         ),
         targets.bundle(
             targets = "ios_screen_size_dependent_tests",
             variants = [
-                "SIM_IPAD_AIR_6TH_GEN_26_4",
-                "SIM_IPHONE_16_26_4",
-                "SIM_IPHONE_SE_3RD_GEN_26_4",
-            ],
-        ),
-        targets.bundle(
-            targets = "ios_swift_interop_xcuitests",
-            mixins = [
-                "xcodebuild_sim_runner",
-            ],
-            variants = [
-                "SIM_IPAD_AIR_6TH_GEN_26_4",
-                "SIM_IPHONE_16_26_4",
+                "SIM_IPAD_A16_27_3",
+                "SIM_IPHONE_16_27_3",
+                "SIM_IPHONE_SE_3RD_GEN_27_3",
             ],
         ),
     ],
@@ -5193,15 +4913,15 @@ targets.bundle(
         targets.bundle(
             targets = "ios_common_tests",
             variants = [
-                "SIM_IPAD_AIR_6TH_GEN_18_2",
-                "SIM_IPHONE_15_18_2",
+                "SIM_IPAD_AIR_6TH_GEN_26_5",
+                "SIM_IPHONE_16_26_5",
             ],
         ),
         targets.bundle(
             targets = "ios_screen_size_dependent_tests",
             variants = [
-                "SIM_IPAD_AIR_6TH_GEN_18_2",
-                "SIM_IPHONE_15_18_2",
+                "SIM_IPAD_AIR_6TH_GEN_26_5",
+                "SIM_IPHONE_16_26_5",
             ],
         ),
         targets.bundle(
@@ -5210,8 +4930,8 @@ targets.bundle(
                 "xcodebuild_sim_runner",
             ],
             variants = [
-                "SIM_IPAD_AIR_6TH_GEN_18_2",
-                "SIM_IPHONE_15_18_2",
+                "SIM_IPAD_AIR_6TH_GEN_26_5",
+                "SIM_IPHONE_16_26_5",
             ],
         ),
         targets.bundle(
@@ -5220,8 +4940,8 @@ targets.bundle(
                 "xcodebuild_sim_runner",
             ],
             variants = [
-                "SIM_IPAD_AIR_6TH_GEN_18_2",
-                "SIM_IPHONE_15_18_2",
+                "SIM_IPAD_AIR_6TH_GEN_26_5",
+                "SIM_IPHONE_16_26_5",
             ],
         ),
     ],
@@ -5233,7 +4953,7 @@ targets.bundle(
         targets.bundle(
             targets = "ios_blink_tests",
             variants = [
-                "SIM_IPHONE_15_26_4",
+                "SIM_IPHONE_16_27_0",
             ],
         ),
     ],
@@ -5249,6 +4969,7 @@ targets.bundle(
         "blink_fuzzer_unittests",
         "blink_heap_unittests",
         "blink_platform_unittests",
+        "blink_unittests",
         "boringssl_crypto_tests",
         "boringssl_ssl_tests",
         "capture_unittests",
@@ -5272,6 +4993,7 @@ targets.bundle(
         "google_apis_unittests",
         "gpu_unittests",
         "gwp_asan_unittests",
+        "ios_web_content_unittests",
         "latency_unittests",
         "leveldb_unittests",
         "libjingle_xmpp_unittests",
@@ -5302,22 +5024,21 @@ targets.bundle(
         "angle_unittests": targets.mixin(
             use_isolated_scripts_api = True,
         ),
-        "base_unittests": targets.mixin(
-            args = [
-                "--test-launcher-bot-mode",
-                "--test-launcher-filter-file=testing/buildbot/filters/ios.base_unittests.filter",
-            ],
-        ),
         "blink_platform_unittests": targets.mixin(
             args = [
                 "--test-launcher-bot-mode",
                 "--test-launcher-filter-file=testing/buildbot/filters/ios.blink_platform_unittests.filter",
             ],
         ),
+        "blink_unittests": targets.mixin(
+            args = [
+                "--test-launcher-bot-mode",
+                "--test-launcher-filter-file=testing/buildbot/filters/ios.blink_unittests.filter",
+            ],
+        ),
         "cc_unittests": targets.mixin(
             args = [
                 "--test-launcher-bot-mode",
-                "--test-launcher-filter-file=testing/buildbot/filters/ios.cc_unittests.filter",
                 "--use-gpu-in-tests",
             ],
         ),
@@ -5345,7 +5066,7 @@ targets.bundle(
                 "--test-launcher-filter-file=testing/buildbot/filters/ios.content_browsertests.filter",
             ],
             swarming = targets.swarming(
-                shards = 10,
+                shards = 15,
             ),
         ),
         "content_unittests": targets.mixin(
@@ -5389,11 +5110,6 @@ targets.bundle(
                 "--test-launcher-filter-file=testing/buildbot/filters/ios.services_unittests.filter",
             ],
         ),
-        "ui_base_unittests": targets.mixin(
-            args = [
-                "--test-launcher-filter-file=testing/buildbot/filters/ios.ui_base_unittests.filter",
-            ],
-        ),
         "viz_unittests": targets.mixin(
             args = [
                 "--test-launcher-bot-mode",
@@ -5422,7 +5138,9 @@ targets.bundle(
         targets.bundle(
             targets = "clang_tot_gtests",
             variants = [
-                "SIM_IPHONE_15_18_2",
+                "SIM_IPHONE_15_18_5",
+                "SIM_IPHONE_16_26_5",
+                "SIM_IPHONE_16_27_0",
             ],
         ),
     ],
@@ -5430,48 +5148,44 @@ targets.bundle(
 
 # This suite is a union of ios_simulator_tests and
 # ios_simulator_full_configs_tests.
-# TODO(crbug.com/442375894): Add back ios26 variants after ARM migration is complete.
 targets.bundle(
     name = "ios_code_coverage_tests",
     targets = [
         targets.bundle(
             targets = "ios_common_tests",
             variants = [
-                "SIM_IPHONE_15_18_2",
-                #"SIM_IPHONE_16_26_0",
+                "SIM_IPHONE_15_18_5",
+                "SIM_IPHONE_16_26_5",
+                "SIM_IPHONE_16_27_0",
             ],
         ),
         targets.bundle(
-            targets = "ios_eg2_cq_tests",
+            targets = [
+                "ios_eg2_tests_all",
+                "ios_web_shell_eg2tests_module",
+            ],
             mixins = [
                 "xcodebuild_sim_runner",
+                "mac_26_vm_optional",
             ],
             variants = [
-                "SIM_IPAD_PRO_7TH_GEN_18_2",
-                #"SIM_IPAD_PRO_7TH_GEN_26_0",
-                "SIM_IPHONE_15_18_2",
-                #"SIM_IPHONE_16_26_0",
-            ],
-        ),
-        targets.bundle(
-            targets = "ios_eg2_tests",
-            mixins = [
-                "xcodebuild_sim_runner",
-            ],
-            variants = [
-                "SIM_IPAD_PRO_7TH_GEN_18_2",
-                #"SIM_IPAD_PRO_7TH_GEN_26_0",
-                "SIM_IPHONE_15_18_2",
-                #"SIM_IPHONE_16_26_0",
+                "SIM_IPAD_PRO_7TH_GEN_18_5",
+                "SIM_IPAD_PRO_7TH_GEN_26_5",
+                "SIM_IPAD_A16_27_0",
+                "SIM_IPHONE_15_18_5",
+                "SIM_IPHONE_16_26_5",
+                "SIM_IPHONE_16_27_0",
             ],
         ),
         targets.bundle(
             targets = "ios_screen_size_dependent_tests",
             variants = [
-                "SIM_IPAD_PRO_7TH_GEN_18_2",
-                #"SIM_IPAD_PRO_7TH_GEN_26_0",
-                "SIM_IPHONE_15_18_2",
-                #"SIM_IPHONE_16_26_0",
+                "SIM_IPAD_PRO_7TH_GEN_18_5",
+                "SIM_IPAD_PRO_7TH_GEN_26_5",
+                "SIM_IPAD_A16_27_0",
+                "SIM_IPHONE_15_18_5",
+                "SIM_IPHONE_16_26_5",
+                "SIM_IPHONE_16_27_0",
             ],
         ),
     ],
@@ -5483,8 +5197,7 @@ targets.bundle(
         "absl_hardening_tests",
         "boringssl_crypto_tests",
         "boringssl_ssl_tests",
-        # TODO(crbug.com/414602629): Re-enable after upgrading to iOS18.4.
-        # "crashpad_tests",
+        "crashpad_tests",
         "crypto_unittests",
         "google_apis_unittests",
         "gwp_asan_unittests",
@@ -5492,8 +5205,7 @@ targets.bundle(
         "ios_net_unittests",
         "ios_testing_unittests",
         "net_unittests",
-        # TODO(https://bugs.chromium.org/p/gn/issues/detail?id=340): Enable this.
-        # "rust_gtest_interop_unittests",
+        "rlz_unittests",
         "services_unittests",
         "sql_unittests",
         "url_unittests",
@@ -5578,6 +5290,20 @@ targets.bundle(
 )
 
 targets.bundle(
+    name = "ios_eg2_tests_all",
+    targets = [
+        "ios_chrome_all_eg2tests_module",
+    ],
+    per_test_modifications = {
+        "ios_chrome_all_eg2tests_module": targets.mixin(
+            swarming = targets.swarming(
+                shards = 66,
+            ),
+        ),
+    },
+)
+
+targets.bundle(
     name = "ios_screen_size_dependent_tests",
     targets = [
         "base_unittests",
@@ -5595,89 +5321,89 @@ targets.bundle(
 )
 
 # Please also change ios_code_coverage_tests for any change in this suite.
-# TODO(crbug.com/441038354): combine simulators for the same test target once
-# iOS26 performance issue is resolved on the VMs
+# CQ intentionally runs a diagonal slice across form factors and OS versions
+# (iPhone iOS 27 + iPad iOS 26); iOS 18.5, iPhone iOS 26, and iPad iOS 27
+# variants are ci_only.
 targets.bundle(
     name = "ios_simulator_full_configs_tests",
     targets = [
         targets.bundle(
             targets = "ios_common_tests",
             mixins = [
-                "mac_15_vm_optional",
+                "ci_only",
+                "mac_26_vm_optional",
             ],
             variants = [
-                "SIM_IPHONE_14_PLUS_18_2",
+                "SIM_IPHONE_14_PLUS_18_5",
+                "SIM_IPHONE_16_PLUS_26_5",
             ],
         ),
         targets.bundle(
             targets = "ios_common_tests",
+            mixins = [
+                "mac_26_vm_optional",
+            ],
             variants = [
-                "SIM_IPHONE_16_PLUS_26_0",
+                "SIM_IPHONE_16_PLUS_27_0",
             ],
         ),
         targets.bundle(
-            targets = "ios_eg2_cq_tests",
+            targets = [
+                "ios_eg2_tests_all",
+                "ios_web_shell_eg2tests_module",
+            ],
             mixins = [
+                "ci_only",
                 "xcodebuild_sim_runner",
-                "mac_15_vm_optional",
+                "mac_26_vm_optional",
             ],
             variants = [
-                "SIM_IPAD_PRO_7TH_GEN_18_2",
-                "SIM_IPHONE_15_18_2",
+                "SIM_IPAD_PRO_7TH_GEN_18_5",
+                "SIM_IPAD_A16_27_0",
+                "SIM_IPHONE_15_18_5",
+                "SIM_IPHONE_16_26_5",
             ],
         ),
         targets.bundle(
-            targets = "ios_eg2_cq_tests",
+            targets = [
+                "ios_eg2_tests_all",
+                "ios_web_shell_eg2tests_module",
+            ],
             mixins = [
                 "xcodebuild_sim_runner",
+                "mac_26_vm_optional",
             ],
             variants = [
-                "SIM_IPAD_PRO_7TH_GEN_26_0",
-                "SIM_IPHONE_16_26_0",
-            ],
-        ),
-        targets.bundle(
-            targets = "ios_eg2_tests",
-            mixins = [
-                "xcodebuild_sim_runner",
-                "mac_15_vm_optional",
-            ],
-            variants = [
-                "SIM_IPHONE_15_18_2",
-            ],
-        ),
-        targets.bundle(
-            targets = "ios_eg2_tests",
-            mixins = [
-                "xcodebuild_sim_runner",
-            ],
-            variants = [
-                "SIM_IPAD_PRO_7TH_GEN_26_0",
-                "SIM_IPHONE_16_26_0",
+                "SIM_IPAD_PRO_7TH_GEN_26_5",
+                "SIM_IPHONE_16_27_0",
             ],
         ),
         targets.bundle(
             targets = "ios_screen_size_dependent_tests",
             mixins = [
-                "mac_15_vm_optional",
+                "ci_only",
+                "mac_26_vm_optional",
             ],
             variants = [
-                "SIM_IPAD_PRO_7TH_GEN_18_2",
-                "SIM_IPHONE_15_18_2",
+                "SIM_IPAD_PRO_7TH_GEN_18_5",
+                "SIM_IPAD_A16_27_0",
+                "SIM_IPHONE_15_18_5",
+                "SIM_IPHONE_16_26_5",
             ],
         ),
         targets.bundle(
             targets = "ios_screen_size_dependent_tests",
+            mixins = [
+                "mac_26_vm_optional",
+            ],
             variants = [
-                "SIM_IPAD_PRO_7TH_GEN_26_0",
-                "SIM_IPHONE_16_26_0",
+                "SIM_IPAD_PRO_7TH_GEN_26_5",
+                "SIM_IPHONE_16_27_0",
             ],
         ),
     ],
 )
 
-# TODO(crbug.com/441038354): comebine simulators into the same test targets once
-# iOS26 performance issue is resolved on the VMs
 targets.bundle(
     name = "ios_simulator_noncq_tests",
     targets = [
@@ -5687,53 +5413,40 @@ targets.bundle(
                 "xcodebuild_sim_runner",
             ],
             variants = [
-                "SIM_IPHONE_SE_3RD_GEN_18_2",
-                "SIM_IPHONE_SE_3RD_GEN_26_0",
+                "SIM_IPHONE_SE_3RD_GEN_18_5",
+                "SIM_IPHONE_SE_3RD_GEN_26_5",
+                "SIM_IPHONE_SE_3RD_GEN_27_0",
             ],
         ),
         targets.bundle(
-            targets = "ios_vm_eg2_cq_tests",
+            targets = [
+                "ios_eg2_tests_all",
+                "ios_web_shell_eg2tests_module",
+            ],
             mixins = [
                 "xcodebuild_sim_runner",
-                "record_failed_tests",
-                "mac_15_vm_optional",
+                "mac_26_vm_optional",
             ],
             variants = [
-                "SIM_IPAD_AIR_6TH_GEN_18_2",
-            ],
-        ),
-        targets.bundle(
-            targets = "ios_eg2_cq_tests",
-            mixins = [
-                "xcodebuild_sim_runner",
-                "record_failed_tests",
-            ],
-            variants = [
-                "SIM_IPAD_AIR_6TH_GEN_26_0",
-            ],
-        ),
-        targets.bundle(
-            targets = "ios_eg2_tests",
-            mixins = [
-                "xcodebuild_sim_runner",
-                "record_failed_tests",
-            ],
-            variants = [
-                "SIM_IPAD_PRO_7TH_GEN_18_2",
-                "SIM_IPAD_PRO_7TH_GEN_26_0",
+                "SIM_IPAD_PRO_7TH_GEN_18_5",
+                "SIM_IPAD_PRO_7TH_GEN_26_5",
+                "SIM_IPAD_A16_27_0",
             ],
         ),
         targets.bundle(
             targets = "ios_screen_size_dependent_tests",
             variants = [
-                "SIM_IPAD_AIR_6TH_GEN_18_2",
-                "SIM_IPAD_AIR_6TH_GEN_26_0",
-                "SIM_IPAD_PRO_7TH_GEN_18_2",
-                "SIM_IPAD_PRO_7TH_GEN_26_0",
-                "SIM_IPHONE_14_PLUS_18_2",
-                "SIM_IPHONE_16_26_0",
-                "SIM_IPHONE_SE_3RD_GEN_18_2",
-                "SIM_IPHONE_SE_3RD_GEN_26_0",
+                "SIM_IPAD_AIR_6TH_GEN_18_5",
+                "SIM_IPAD_AIR_6TH_GEN_26_5",
+                "SIM_IPAD_A16_27_0",
+                "SIM_IPAD_PRO_7TH_GEN_18_5",
+                "SIM_IPAD_PRO_7TH_GEN_26_5",
+                "SIM_IPHONE_14_PLUS_18_5",
+                "SIM_IPHONE_16_26_5",
+                "SIM_IPHONE_16_27_0",
+                "SIM_IPHONE_SE_3RD_GEN_18_5",
+                "SIM_IPHONE_SE_3RD_GEN_26_5",
+                "SIM_IPHONE_SE_3RD_GEN_27_0",
             ],
         ),
     ],
@@ -5748,78 +5461,78 @@ targets.bundle(
         targets.bundle(
             targets = "ios_common_tests",
             mixins = [
-                "mac_15_vm_optional",
+                "ci_only",
+                "mac_26_vm_optional",
             ],
             variants = [
-                "SIM_IPHONE_15_18_2",
+                "SIM_IPHONE_15_18_5",
             ],
         ),
         targets.bundle(
             targets = "ios_common_tests",
+            mixins = [
+                "mac_26_vm_optional",
+            ],
             variants = [
-                "SIM_IPHONE_16_26_0",
+                "SIM_IPHONE_16_26_5",
+                "SIM_IPHONE_16_27_0",
             ],
         ),
         targets.bundle(
-            targets = "ios_vm_eg2_cq_tests",
+            targets = "ios_vm_eg2_smoke_cq_tests",
             mixins = [
                 "xcodebuild_sim_runner",
-                "mac_15_vm_optional",
+                "mac_26_vm_optional",
             ],
             variants = [
-                "SIM_IPHONE_15_18_2",
-            ],
-        ),
-        targets.bundle(
-            targets = "ios_eg2_cq_tests",
-            mixins = [
-                "xcodebuild_sim_runner",
-            ],
-            variants = [
-                "SIM_IPHONE_16_26_0",
+                "SIM_IPHONE_15_18_5",
+                "SIM_IPHONE_16_26_5",
+                "SIM_IPHONE_16_27_0",
             ],
         ),
         targets.bundle(
             targets = "ios_screen_size_dependent_tests",
             mixins = [
-                "mac_15_vm_optional",
+                "ci_only",
+                "mac_26_vm_optional",
             ],
             variants = [
-                "SIM_IPHONE_15_18_2",
-                "SIM_IPAD_PRO_7TH_GEN_18_2",
+                "SIM_IPHONE_15_18_5",
+                "SIM_IPAD_PRO_7TH_GEN_18_5",
             ],
         ),
         targets.bundle(
             targets = "ios_screen_size_dependent_tests",
+            mixins = [
+                "mac_26_vm_optional",
+            ],
             variants = [
-                "SIM_IPHONE_16_26_0",
+                "SIM_IPHONE_16_26_5",
+                "SIM_IPAD_A16_27_0",
+                "SIM_IPHONE_16_27_0",
             ],
         ),
     ],
 )
 
 targets.bundle(
-    name = "ios_swift_interop_xcuitests",
+    name = "ios_vm_eg2_smoke_cq_tests",
     targets = [
-        "ios_swift_interop_xcuitests_module",
-    ],
-)
-
-# This is essentially ios_eg2_cq_tests but runs on more shards,
-# because VM has slightly worse performance than bare metal.
-# TODO(crbug.com/427497507): remove once we have launced more VMs.
-targets.bundle(
-    name = "ios_vm_eg2_cq_tests",
-    targets = [
-        "ios_eg2_cq_tests",
+        "ios_chrome_all_eg2tests_module",
+        "ios_web_shell_eg2tests_module",
     ],
     per_test_modifications = {
-        "ios_chrome_integration_eg2tests_module": [
+        "ios_chrome_all_eg2tests_module": [
             targets.mixin(
+                args = [
+                    "--clones",
+                    "1",
+                ],
                 swarming = targets.swarming(
-                    shards = 10,
+                    shards = 3,
                 ),
             ),
+            "ios_smoke_tests",
         ],
     },
 )
@@ -5833,14 +5546,17 @@ targets.bundle(
                 "xcodebuild_sim_runner",
             ],
             variants = [
-                "SIM_IPHONE_16_26_0",
+                "SIM_IPHONE_16_26_5",
+                "SIM_IPHONE_16_27_0",
             ],
         ),
         targets.bundle(
             targets = "ios_vm_unittests",
             variants = [
-                "SIM_IPAD_10TH_GEN_26_0",
-                "SIM_IPHONE_16_26_0",
+                "SIM_IPAD_10TH_GEN_26_5",
+                "SIM_IPAD_10TH_GEN_27_0",
+                "SIM_IPHONE_16_26_5",
+                "SIM_IPHONE_16_27_0",
             ],
         ),
     ],
@@ -5854,54 +5570,6 @@ targets.bundle(
 )
 
 targets.bundle(
-    name = "ios_webkit_tot_tests",
-    targets = [
-        targets.bundle(
-            targets = "ios_common_tests",
-            variants = [
-                "SIM_IPAD_AIR_6TH_GEN_18_2",
-                "SIM_IPAD_AIR_6TH_GEN_26_0",
-                "SIM_IPHONE_15_18_2",
-                "SIM_IPHONE_16_26_0",
-            ],
-        ),
-        targets.bundle(
-            targets = "ios_eg2_cq_tests",
-            mixins = [
-                "xcodebuild_sim_runner",
-            ],
-            variants = [
-                "SIM_IPAD_AIR_6TH_GEN_18_2",
-                "SIM_IPAD_AIR_6TH_GEN_26_0",
-                "SIM_IPHONE_15_18_2",
-                "SIM_IPHONE_16_26_0",
-            ],
-        ),
-        targets.bundle(
-            targets = "ios_eg2_tests",
-            mixins = [
-                "xcodebuild_sim_runner",
-            ],
-            variants = [
-                "SIM_IPAD_AIR_6TH_GEN_18_2",
-                "SIM_IPAD_AIR_6TH_GEN_26_0",
-                "SIM_IPHONE_15_18_2",
-                "SIM_IPHONE_16_26_0",
-            ],
-        ),
-        targets.bundle(
-            targets = "ios_screen_size_dependent_tests",
-            variants = [
-                "SIM_IPAD_AIR_6TH_GEN_18_2",
-                "SIM_IPAD_AIR_6TH_GEN_26_0",
-                "SIM_IPHONE_15_18_2",
-                "SIM_IPHONE_16_26_0",
-            ],
-        ),
-    ],
-)
-
-targets.bundle(
     name = "js_code_coverage_browser_tests_suite",
     targets = [
         "js_code_coverage_browser_tests",
@@ -5909,7 +5577,7 @@ targets.bundle(
     per_test_modifications = {
         "js_code_coverage_browser_tests": targets.mixin(
             swarming = targets.swarming(
-                shards = 16,
+                shards = 30,
             ),
         ),
     },
@@ -6029,47 +5697,6 @@ targets.bundle(
 )
 
 targets.bundle(
-    name = "linux_optional_gpu_tests_rel_gpu_telemetry_tests",
-    targets = [
-        targets.bundle(
-            targets = "gpu_common_and_optional_telemetry_tests",
-            variants = [
-                "LINUX_INTEL_UHD_630_STABLE",
-                "LINUX_NVIDIA_GTX_1660_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_webcodecs_telemetry_test",
-            variants = [
-                "LINUX_INTEL_UHD_630_STABLE",
-                "LINUX_NVIDIA_GTX_1660_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_webrtc_telemetry_test",
-            variants = [
-                "LINUX_INTEL_UHD_630_STABLE",
-                "LINUX_NVIDIA_GTX_1660_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_webgl2_conformance_gl_passthrough_telemetry_tests",
-            variants = [
-                "LINUX_INTEL_UHD_630_STABLE",
-                "LINUX_NVIDIA_GTX_1660_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_webgl_conformance_gl_passthrough_telemetry_tests",
-            variants = [
-                "LINUX_INTEL_UHD_630_STABLE",
-                "LINUX_NVIDIA_GTX_1660_STABLE",
-            ],
-        ),
-    ],
-)
-
-targets.bundle(
     name = "linux_specific_xr_gtests",
     targets = [
         "xr_browser_tests",
@@ -6102,7 +5729,6 @@ targets.bundle(
     targets = [
         "absl_hardening_tests",
         "accessibility_unittests",
-        "app_shell_unittests",
         "base_unittests",
         "blink_heap_unittests",
         "blink_platform_unittests",
@@ -6113,125 +5739,6 @@ targets.bundle(
         "crashpad_tests",
         "device_unittests",
         "net_unittests",
-        # TODO(crbug.com/40274401): Enable this.
-        # "rust_gtest_interop_unittests",
-    ],
-)
-
-targets.bundle(
-    name = "mac_optional_gpu_tests_rel_gpu_telemetry_tests",
-    targets = [
-        targets.bundle(
-            targets = "gpu_common_and_optional_telemetry_tests",
-            variants = [
-                "MAC_MINI_INTEL_GPU_STABLE",
-                "MAC_RETINA_AMD_GPU_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_gl_passthrough_ganesh_telemetry_tests",
-            variants = [
-                "MAC_MINI_INTEL_GPU_STABLE",
-                "MAC_RETINA_AMD_GPU_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_metal_passthrough_ganesh_telemetry_tests",
-            variants = [
-                "MAC_MINI_INTEL_GPU_STABLE",
-                "MAC_RETINA_AMD_GPU_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_webcodecs_gl_passthrough_ganesh_telemetry_test",
-            variants = [
-                "MAC_MINI_INTEL_GPU_STABLE",
-                "MAC_RETINA_AMD_GPU_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_webrtc_gl_passthrough_ganesh_telemetry_test",
-            variants = [
-                "MAC_MINI_INTEL_GPU_STABLE",
-                "MAC_RETINA_AMD_GPU_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_webcodecs_metal_passthrough_ganesh_telemetry_test",
-            variants = [
-                "MAC_MINI_INTEL_GPU_STABLE",
-                "MAC_RETINA_AMD_GPU_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_webrtc_metal_passthrough_ganesh_telemetry_test",
-            variants = [
-                "MAC_MINI_INTEL_GPU_STABLE",
-                "MAC_RETINA_AMD_GPU_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_webcodecs_metal_passthrough_graphite_telemetry_test",
-            variants = [
-                "MAC_MINI_INTEL_GPU_STABLE",
-                "MAC_RETINA_AMD_GPU_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_webrtc_metal_passthrough_graphite_telemetry_test",
-            variants = [
-                "MAC_MINI_INTEL_GPU_STABLE",
-                "MAC_RETINA_AMD_GPU_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_webgl2_conformance_metal_passthrough_graphite_telemetry_tests",
-            variants = [
-                "MAC_MINI_INTEL_GPU_STABLE",
-                "MAC_RETINA_AMD_GPU_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_webgl_conformance_gl_passthrough_ganesh_telemetry_tests",
-            variants = [
-                "MAC_MINI_INTEL_GPU_STABLE",
-                "MAC_RETINA_AMD_GPU_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_webgl_conformance_metal_passthrough_ganesh_telemetry_tests",
-            variants = [
-                "MAC_MINI_INTEL_GPU_STABLE",
-                "MAC_RETINA_AMD_GPU_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_webgl_conformance_swangle_passthrough_representative_telemetry_tests",
-            variants = [
-                "MAC_MINI_INTEL_GPU_STABLE",
-                "MAC_RETINA_AMD_GPU_STABLE",
-            ],
-        ),
-    ],
-)
-
-targets.bundle(
-    name = "mac_optional_gpu_tests_rel_gtests",
-    targets = [
-        targets.bundle(
-            targets = "gpu_fyi_and_optional_non_linux_gtests",
-            variants = [
-                "MAC_MINI_INTEL_GPU_STABLE",
-                "MAC_RETINA_AMD_GPU_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_fyi_mac_specific_gtests",
-            variants = [
-                "MAC_MINI_INTEL_GPU_STABLE",
-                "MAC_RETINA_AMD_GPU_STABLE",
-            ],
-        ),
     ],
 )
 
@@ -6249,6 +5756,7 @@ targets.bundle(
     name = "mac_specific_isolated_scripts",
     targets = [
         "mac_signing_tests",
+        "views_examples_mac_signing_tests",
     ],
 )
 
@@ -6256,12 +5764,12 @@ targets.bundle(
     name = "mac_vm_tests",
     targets = [
         "base_unittests",
-        "interactive_ui_tests",
+        "browser_tests",
     ],
     per_test_modifications = {
-        "interactive_ui_tests": targets.mixin(
+        "browser_tests": targets.mixin(
             swarming = targets.swarming(
-                shards = 7,
+                shards = 25,
             ),
         ),
     },
@@ -6333,12 +5841,10 @@ targets.bundle(
     name = "non_android_chromium_gtests_no_nacl",
     targets = [
         "accessibility_unittests",
-        "app_shell_unittests",
         "blink_fuzzer_unittests",
         "browser_tests",
         "chrome_app_unittests",
         "chromedriver_unittests",
-        "extensions_browsertests",
         "extensions_unittests",
         "filesystem_service_unittests",
         "interactive_ui_tests",
@@ -6381,6 +5887,13 @@ targets.bundle(
             "skia_gold_test",
         ],
     },
+)
+
+targets.bundle(
+    name = "perfetto_diff_tests_bundle",
+    targets = [
+        "perfetto_diff_tests",
+    ],
 )
 
 targets.bundle(
@@ -6458,17 +5971,6 @@ targets.bundle(
 )
 
 targets.bundle(
-    name = "pie_isolated_scripts",
-    targets = [
-        "android_isolated_scripts",
-        "chromium_junit_tests_scripts",
-        "components_perftests_isolated_scripts",
-        "telemetry_android_minidump_unittests_isolated_scripts",
-        "telemetry_perf_unittests_isolated_scripts_android",
-    ],
-)
-
-targets.bundle(
     name = "pixel_browser_tests_gtests",
     targets = [
         "pixel_browser_tests",
@@ -6478,6 +5980,11 @@ targets.bundle(
         "pixel_browser_tests": targets.mixin(
             swarming = targets.swarming(
                 shards = 3,
+            ),
+        ),
+        "pixel_interactive_ui_tests": targets.mixin(
+            swarming = targets.swarming(
+                shards = 2,
             ),
         ),
     },
@@ -6501,32 +6008,6 @@ targets.bundle(
         "gold_common_pytype",
         "gpu_pytype",
         "testing_pytype",
-    ],
-)
-
-# Rust tests run on all targets.
-targets.bundle(
-    name = "rust_common_gtests",
-    targets = [
-        "base_unittests",
-        "rust_gtest_interop_unittests",
-        "test_cpp_including_rust_unittests",
-        "test_serde_json_lenient",
-    ],
-)
-
-# Rust tests run on non-cross builds.
-targets.bundle(
-    name = "rust_host_gtests",
-    targets = [
-        "rust_common_gtests",
-    ],
-)
-
-targets.bundle(
-    name = "rust_native_tests",
-    targets = [
-        "build_rust_tests",
     ],
 )
 
@@ -6837,6 +6318,36 @@ targets.bundle(
 )
 
 targets.bundle(
+    name = "trees_in_viz_disabled_tests_android",
+    targets = [
+        "cc_unittests",
+        "viz_unittests",
+        "content_browsertests",
+        "android_browsertests",
+    ],
+    mixins = [
+        targets.mixin(
+            args = ["--disable-features=TreesInViz"],
+        ),
+    ],
+)
+
+targets.bundle(
+    name = "trees_in_viz_disabled_tests_chromeos",
+    targets = [
+        "cc_unittests",
+        "viz_unittests",
+        "content_browsertests",
+        "browser_tests",
+    ],
+    mixins = [
+        targets.mixin(
+            args = ["--disable-features=TreesInViz"],
+        ),
+    ],
+)
+
+targets.bundle(
     name = "trees_in_viz_enabled_tests",
     targets = [
         "cc_unittests",
@@ -6865,36 +6376,6 @@ targets.bundle(
 )
 
 targets.bundle(
-    name = "trees_in_viz_enabled_tests_android",
-    targets = [
-        "cc_unittests",
-        "viz_unittests",
-        "content_browsertests",
-        "android_browsertests",
-    ],
-    mixins = [
-        targets.mixin(
-            args = ["--enable-features=TreesInViz"],
-        ),
-    ],
-)
-
-targets.bundle(
-    name = "trees_in_viz_enabled_tests_chromeos",
-    targets = [
-        "cc_unittests",
-        "viz_unittests",
-        "content_browsertests",
-        "browser_tests",
-    ],
-    mixins = [
-        targets.mixin(
-            args = ["--enable-features=TreesInViz"],
-        ),
-    ],
-)
-
-targets.bundle(
     name = "tvos_rel_tests",
     targets = [
         targets.bundle(
@@ -6916,12 +6397,6 @@ targets.bundle(
         "media_unittests",
     ],
     per_test_modifications = {
-        "base_unittests": targets.mixin(
-            args = [
-                "--test-launcher-bot-mode",
-                "--test-launcher-filter-file=testing/buildbot/filters/ios.base_unittests.filter",
-            ],
-        ),
         "components_browsertests": targets.mixin(
             args = [
                 "--test-launcher-bot-mode",
@@ -6953,6 +6428,7 @@ targets.bundle(
     name = "updater_gtests_linux",
     targets = [
         "updater_tests",
+        "updater_fuzztests",
         # 'updater_tests_system' is not yet supported on Linux.
     ],
     per_test_modifications = {
@@ -6967,12 +6443,18 @@ targets.bundle(
     targets = [
         "updater_tests",
         "updater_tests_system",
+        "updater_fuzztests",
     ],
     per_test_modifications = {
         "updater_tests": [
             "updater-default-pool",
         ],
         "updater_tests_system": [
+            targets.mixin(
+                swarming = targets.swarming(
+                    shards = 2,
+                ),
+            ),
             "updater-tests-pool",
         ],
     },
@@ -6983,6 +6465,7 @@ targets.bundle(
     targets = [
         "updater_tests",
         "updater_tests_system",
+        "updater_fuzztests",
     ],
     per_test_modifications = {
         "updater_tests": [
@@ -7151,10 +6634,6 @@ targets.bundle(
     targets = [
         "webview_cts_tests_suite",
     ],
-    variants = [
-        "WEBVIEW_FULL_CTS_TESTS",
-        "WEBVIEW_INSTANT_CTS_TESTS",
-    ],
 )
 
 targets.bundle(
@@ -7203,10 +6682,13 @@ targets.bundle(
     targets = [
         "webview_64_cts_hostside_tests",
     ],
-    variants = [
-        "WEBVIEW_FULL_CTS_TESTS",
-        "WEBVIEW_INSTANT_CTS_TESTS",
-    ],
+    per_test_modifications = {
+        "webview_64_cts_hostside_tests": targets.mixin(
+            swarming = targets.swarming(
+                shards = 2,
+            ),
+        ),
+    },
 )
 
 targets.bundle(
@@ -7356,6 +6838,9 @@ targets.bundle(
             args = [
                 "--store-tombstones",
             ],
+            swarming = targets.swarming(
+                shards = 2,
+            ),
         ),
     },
 )
@@ -7409,112 +6894,6 @@ targets.bundle(
     name = "webview_ui_instrumentation_tests_no_field_trial",
     targets = [
         "webview_ui_test_app_test_apk_no_field_trial",
-    ],
-)
-
-targets.bundle(
-    name = "win_optional_gpu_tests_rel_gpu_telemetry_tests",
-    targets = [
-        targets.bundle(
-            targets = "gpu_common_and_optional_telemetry_tests",
-            variants = [
-                "WIN10_INTEL_UHD_630_STABLE",
-                "WIN10_NVIDIA_GTX_1660_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_passthrough_graphite_telemetry_tests",
-            variants = [
-                "WIN10_NVIDIA_GTX_1660_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_webcodecs_telemetry_test",
-            variants = [
-                "WIN10_INTEL_UHD_630_STABLE",
-                "WIN10_NVIDIA_GTX_1660_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_webrtc_telemetry_test",
-            variants = [
-                "WIN10_INTEL_UHD_630_STABLE",
-                "WIN10_NVIDIA_GTX_1660_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_webgl2_conformance_d3d11_passthrough_telemetry_tests",
-            variants = [
-                "WIN10_INTEL_UHD_630_STABLE",
-                "WIN10_NVIDIA_GTX_1660_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_webgl_conformance_d3d11_passthrough_telemetry_tests",
-            variants = [
-                "WIN10_INTEL_UHD_630_STABLE",
-                "WIN10_NVIDIA_GTX_1660_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_webgl_conformance_d3d9_passthrough_telemetry_tests",
-            variants = [
-                "WIN10_INTEL_UHD_630_STABLE",
-                "WIN10_NVIDIA_GTX_1660_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_webgl_conformance_vulkan_passthrough_telemetry_tests",
-            variants = [
-                "WIN10_INTEL_UHD_630_STABLE",
-                "WIN10_NVIDIA_GTX_1660_STABLE",
-            ],
-        ),
-    ],
-)
-
-targets.bundle(
-    name = "win_optional_gpu_tests_rel_gtests",
-    targets = [
-        targets.bundle(
-            targets = "gpu_default_and_optional_win_media_foundation_specific_gtests",
-            variants = [
-                "WIN10_INTEL_UHD_630_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_default_and_optional_win_specific_gtests",
-            variants = [
-                "WIN10_INTEL_UHD_630_STABLE",
-                "WIN10_NVIDIA_GTX_1660_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_fyi_and_optional_non_linux_gtests",
-            variants = [
-                "WIN10_INTEL_UHD_630_STABLE",
-                "WIN10_NVIDIA_GTX_1660_STABLE",
-            ],
-        ),
-        targets.bundle(
-            targets = "gpu_fyi_and_optional_win_specific_gtests",
-            variants = [
-                "WIN10_INTEL_UHD_630_STABLE",
-                "WIN10_NVIDIA_GTX_1660_STABLE",
-            ],
-        ),
-    ],
-)
-
-targets.bundle(
-    name = "win_optional_gpu_tests_rel_isolated_scripts",
-    targets = [
-        targets.bundle(
-            targets = "gpu_command_buffer_perf_passthrough_isolated_scripts",
-            variants = [
-                "WIN10_NVIDIA_GTX_1660_STABLE",
-            ],
-        ),
     ],
 )
 

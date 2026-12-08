@@ -32,10 +32,7 @@ source_set("save_to_drive") {
     "time_remaining_calculator.cc",
   ]
 
-  configs += [
-    "//build/config/compiler:wexit_time_destructors",
-    "//build/config/compiler:wglobal_constructors",
-  ]
+  configs += [ "//build/config/compiler:wglobal_constructors" ]
 
   deps = [
     "//base",
@@ -55,7 +52,10 @@ source_set("save_to_drive") {
     "//components/pdf/browser",
     "//content/public/browser",
     "//extensions/browser",
+    "//extensions/browser/mime_handler",
+    "//extensions/browser/mime_handler:stream_container",
     "//pdf:features",
+    "//url",
   ]
 }
 
@@ -82,6 +82,10 @@ source_set("browser_tests") {
     "//testing/gtest",
     "//url",
   ]
+
+  if (enable_pdf) {
+    deps += [ "//chrome/browser/pdf:pdf_extension_test_base" ]
+  }
 }
 
 source_set("unit_tests") {
@@ -89,8 +93,10 @@ source_set("unit_tests") {
   sources = [
     "drive_uploader_unittest.cc",
     "multipart_drive_uploader_unittest.cc",
+    "pdf_content_reader_unittest.cc",
     "resumable_drive_uploader_unittest.cc",
     "save_to_drive_recorder_unittest.cc",
+    "save_to_drive_utils_unittest.cc",
     "time_remaining_calculator_unittest.cc",
   ]
   deps = [
@@ -99,6 +105,7 @@ source_set("unit_tests") {
     "//chrome/browser/ui/save_to_drive",
     "//chrome/common/extensions/api",
     "//chrome/test:test_support",
+    "//chrome/test/base:chrome_render_view_host_test_harness",
     "//content/test:test_support",
     "//extensions/browser",
     "//extensions/browser:test_support",

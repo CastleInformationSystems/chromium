@@ -8,8 +8,8 @@
 
 #include "chrome/browser/page_info/page_info_features.h"
 #include "chrome/browser/platform_util.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/page_info/chrome_page_info_delegate.h"
 #include "chrome/browser/ui/page_info/chrome_page_info_ui_delegate.h"
 #include "chrome/browser/ui/page_info/page_info_dialog.h"
@@ -22,24 +22,70 @@
 #include "chrome/browser/ui/views/page_info/page_info_merchant_trust_coordinator.h"
 #include "chrome/browser/ui/views/page_info/page_info_security_content_view.h"
 #include "chrome/browser/ui/views/page_info/page_info_view_factory.h"
-#include "components/dom_distiller/core/url_constants.h"
-#include "components/dom_distiller/core/url_utils.h"
 #include "components/page_info/core/features.h"
 #include "components/privacy_sandbox/privacy_sandbox_features.h"
 #include "components/strings/grit/components_branded_strings.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/strings/grit/privacy_sandbox_strings.h"
+#include "components/web_distiller/core/url_constants.h"
+#include "components/web_distiller/core/url_utils.h"
 #include "content/public/common/url_constants.h"
-#include "extensions/common/constants.h"
+#include "extensions/buildflags/buildflags.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/layout/box_layout.h"
 #include "url/gurl.h"
 
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+#include "chrome/browser/extensions/extension_ui_util.h"
+#include "extensions/common/constants.h"
+#endif
+
 using bubble_anchor_util::AnchorConfiguration;
 using bubble_anchor_util::GetPageInfoAnchorConfiguration;
 using bubble_anchor_util::GetPageInfoAnchorRect;
+
+namespace {
+
+bool IsExtensionPageInfoBubble(const GURL& url,
+                               content::WebContents* web_contents) {
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+  // The chrome-extension:// scheme is checked unconditionally, not via
+  // `GetEnabledExtensionNameForUrl()`, because the latter returns empty for an
+  // extension that is not currently enabled (or not installed). Such URLs still
+  // reach this routing -- e.g. via tests that navigate to a synthetic extension
+  // URL, or via stale entries left after an extension is uninstalled -- and the
+  // regular `PageInfoBubbleView` is unsafe for them:
+  // `PageInfo::ComputeUIInputs()` DCHECKs on the chrome-extension scheme.
+  // https://source.chromium.org/chromium/chromium/src/+/main:components/page_info/page_info.cc;l=1043;drc=a37b1257f15512a39c54e6b651dc28be3a50e4c5
+  return url.SchemeIs(extensions::kExtensionScheme) ||
+         !extensions::ui_util::GetEnabledExtensionNameForUrl(url, *web_contents)
+              .empty();
+#else
+  return false;
+#endif
+}
+
+// Returns true if the page-info bubble for `(url, web_contents)` should route
+// to `InternalPageInfoBubbleView` (the minimal "Page Info" surface) rather than
+// the regular `PageInfoBubbleView` with site-info / security controls.
+//
+// Routes to the internal bubble for:
+//  - File / internal pages (chrome://, chrome-untrusted://, etc).
+//  - Enabled extension pages.
+//  - chrome-distiller:// reader-mode pages.
+//  - Top-level MIME-handler-rendered tabs.
+bool ShouldRouteToInternalBubble(const GURL& url,
+                                 content::WebContents* web_contents) {
+  if (PageInfo::IsFileOrInternalPage(url) ||
+      url.SchemeIs(web_distiller::kWebDistillerScheme)) {
+    return true;
+  }
+  return IsExtensionPageInfoBubble(url, web_contents);
+}
+
+}  // namespace
 
 // The regular PageInfoBubbleView is not supported for internal Chrome pages and
 // extension pages. Instead of the |PageInfoBubbleView|, the
@@ -59,6 +105,9 @@ class InternalPageInfoBubbleView : public PageInfoBubbleViewBase {
   InternalPageInfoBubbleView& operator=(const InternalPageInfoBubbleView&) =
       delete;
   ~InternalPageInfoBubbleView() override;
+
+  // content::WebContentsObserver:
+  void DidChangeVisibleSecurityState() override { GetWidget()->Close(); }
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -77,7 +126,7 @@ InternalPageInfoBubbleView::InternalPageInfoBubbleView(
                              PageInfoBubbleViewBase::BUBBLE_INTERNAL_PAGE,
                              web_contents) {
   int text = IDS_PAGE_INFO_INTERNAL_PAGE;
-  if (url.SchemeIs(extensions::kExtensionScheme)) {
+  if (IsExtensionPageInfoBubble(url, web_contents)) {
     text = IDS_PAGE_INFO_EXTENSION_PAGE;
   } else if (url.SchemeIs(content::kViewSourceScheme)) {
     text = IDS_PAGE_INFO_VIEW_SOURCE_PAGE;
@@ -85,8 +134,8 @@ InternalPageInfoBubbleView::InternalPageInfoBubbleView(
     text = IDS_PAGE_INFO_FILE_PAGE;
   } else if (url.SchemeIs(content::kChromeDevToolsScheme)) {
     text = IDS_PAGE_INFO_DEVTOOLS_PAGE;
-  } else if (url.SchemeIs(dom_distiller::kDomDistillerScheme)) {
-    if (dom_distiller::url_utils::GetOriginalUrlFromDistillerUrl(url).SchemeIs(
+  } else if (url.SchemeIs(web_distiller::kWebDistillerScheme)) {
+    if (web_distiller::url_utils::GetOriginalUrlFromDistillerUrl(url).SchemeIs(
             url::kHttpsScheme)) {
       text = IDS_PAGE_INFO_READER_MODE_PAGE_SECURE;
     } else {
@@ -139,15 +188,18 @@ PageInfoBubbleView::PageInfoBubbleView(
     const GURL& url,
     base::OnceClosure initialized_callback,
     PageInfoClosingCallback closing_callback,
-    bool allow_extended_site_info)
+    bool allow_extended_site_info,
+    ChromePageInfoDelegate::GetBrowserCallback get_browser_callback,
+    base::RepeatingClosure open_extensions_menu_callback,
+    PageInfo::Surface surface)
     : PageInfoBubbleViewBase(anchor,
                              anchor_rect,
                              parent_window,
                              PageInfoBubbleViewBase::BUBBLE_PAGE_INFO,
                              associated_web_contents),
       closing_callback_(std::move(closing_callback)) {
-  DCHECK(closing_callback_);
-  DCHECK(web_contents());
+  CHECK(closing_callback_, base::NotFatalUntil::M162);
+  CHECK(web_contents(), base::NotFatalUntil::M162);
   ChromeLayoutProvider* layout_provider = ChromeLayoutProvider::Get();
 
   // Only set the top margin. The bottom margin is set for each subpage
@@ -158,10 +210,12 @@ PageInfoBubbleView::PageInfoBubbleView(
   ui_delegate_ =
       std::make_unique<ChromePageInfoUiDelegate>(web_contents(), url);
   presenter_ = std::make_unique<PageInfo>(
-      std::make_unique<ChromePageInfoDelegate>(web_contents()), web_contents(),
-      url);
+      std::make_unique<ChromePageInfoDelegate>(web_contents(),
+                                               std::move(get_browser_callback)),
+      web_contents(), url, surface);
   view_factory_ = std::make_unique<PageInfoViewFactory>(
-      presenter_.get(), ui_delegate_.get(), this, allow_extended_site_info);
+      presenter_.get(), ui_delegate_.get(), this, allow_extended_site_info,
+      std::move(open_extensions_menu_callback));
 
   SetShowTitle(false);
   SetShowCloseButton(false);
@@ -201,9 +255,7 @@ views::BubbleDialogDelegateView* PageInfoBubbleView::CreatePageInfoBubble(
       platform_util::GetViewForWindow(specification->parent_window());
   const GURL& url = specification->url();
 
-  if (PageInfo::IsFileOrInternalPage(url) ||
-      url.SchemeIs(extensions::kExtensionScheme) ||
-      url.SchemeIs(dom_distiller::kDomDistillerScheme)) {
+  if (ShouldRouteToInternalBubble(url, web_contents)) {
     return new InternalPageInfoBubbleView(anchor, anchor_rect, parent_view,
                                           web_contents, url);
   }
@@ -212,13 +264,12 @@ views::BubbleDialogDelegateView* PageInfoBubbleView::CreatePageInfoBubble(
       new PageInfoBubbleView(anchor, anchor_rect, parent_view, web_contents,
                              url, specification->initialized_callback(),
                              specification->page_info_closing_callback(),
-                             specification->show_extended_site_info());
+                             specification->show_extended_site_info(),
+                             specification->get_browser_callback(),
+                             specification->get_open_extensions_menu_callback(),
+                             specification->surface());
   if (specification->permission_page_type().has_value()) {
     bubble->OpenPermissionPage(specification->permission_page_type().value());
-  }
-  if (specification->show_merchant_trust_page()) {
-    bubble->OpenMerchantTrustPage(
-        page_info::MerchantBubbleOpenReferrer::kLocationBarChip);
   }
   return bubble;
 }
@@ -257,18 +308,6 @@ void PageInfoBubbleView::OpenPermissionPage(ContentSettingsType type) {
   AnnouncePageOpened(PageInfoUI::PermissionTypeToUIString(type));
 }
 
-void PageInfoBubbleView::OpenAdPersonalizationPage() {
-  presenter_->RecordPageInfoAction(
-      page_info::PAGE_INFO_AD_PERSONALIZATION_PAGE_OPENED);
-  std::unique_ptr<views::View> ad_personalization_page_view =
-      view_factory_->CreateAdPersonalizationPageView();
-  ad_personalization_page_view->SetID(
-      PageInfoViewFactory::VIEW_ID_PAGE_INFO_CURRENT_VIEW);
-  page_container_->SwitchToPage(std::move(ad_personalization_page_view));
-  AnnouncePageOpened(
-      l10n_util::GetStringUTF16(IDS_PAGE_INFO_AD_PRIVACY_HEADER));
-}
-
 void PageInfoBubbleView::OpenCookiesPage() {
   presenter_->OnCookiesPageOpened();
   std::unique_ptr<views::View> cookies_page_view =
@@ -278,8 +317,7 @@ void PageInfoBubbleView::OpenCookiesPage() {
   AnnouncePageOpened(l10n_util::GetStringUTF16(IDS_PAGE_INFO_COOKIES));
 }
 
-void PageInfoBubbleView::OpenMerchantTrustPage(
-    page_info::MerchantBubbleOpenReferrer referrer) {
+void PageInfoBubbleView::OpenMerchantTrustPage() {
   CHECK(merchant_trust_coordinator_);
   auto title = l10n_util::GetStringUTF16(IDS_PAGE_INFO_MERCHANT_TRUST_HEADER);
   auto page_content = merchant_trust_coordinator_->CreatePageContent();
@@ -292,7 +330,7 @@ void PageInfoBubbleView::OpenMerchantTrustPage(
   page_view->SetID(PageInfoViewFactory::VIEW_ID_PAGE_INFO_CURRENT_VIEW);
   page_container_->SwitchToPage(std::move(page_view));
   AnnouncePageOpened(title);
-  merchant_trust_coordinator_->OnBubbleOpened(referrer);
+  merchant_trust_coordinator_->OnBubbleOpened();
 }
 
 void PageInfoBubbleView::CloseBubble() {
@@ -308,21 +346,16 @@ void PageInfoBubbleView::OnWidgetDestroying(views::Widget* widget) {
   PageInfoBubbleViewBase::OnWidgetDestroying(widget);
 
   // This method mostly shouldn't be re-entrant but there are a few cases where
-  // it can be (see crbug/966308). In that case, we have already run the closing
-  // callback so should not attempt to do it again. As there will always be a
-  // |closing_callback_|, this is also used to ensure that the |presenter_| is
-  // informed exactly once.
+  // it can be (see crbug.com/41460626). In that case, we have already run the
+  // closing callback so should not attempt to do it again. As there will always
+  // be a |closing_callback_|, this is also used to ensure that the |presenter_|
+  // is informed exactly once.
   if (closing_callback_) {
     bool reload_prompt;
     presenter_->OnUIClosing(&reload_prompt);
 
     std::move(closing_callback_).Run(widget->closed_reason(), reload_prompt);
   }
-}
-
-void PageInfoBubbleView::WebContentsDestroyed() {
-  PageInfoBubbleViewBase::WebContentsDestroyed();
-  weak_factory_.InvalidateWeakPtrs();
 }
 
 gfx::Size PageInfoBubbleView::CalculatePreferredSize(
@@ -332,9 +365,12 @@ gfx::Size PageInfoBubbleView::CalculatePreferredSize(
   }
 
   int width = PageInfoViewFactory::kMinBubbleWidth;
-  if (page_container_) {
-    width = std::max(width, page_container_->GetPreferredSize().width());
-    width = std::min(width, PageInfoViewFactory::kMaxBubbleWidth);
+  if (available_size.width().is_bounded()) {
+    width = available_size.width().value();
+  } else {
+    width = std::clamp(page_container_->GetPreferredSize().width(),
+                       PageInfoViewFactory::kMinBubbleWidth,
+                       PageInfoViewFactory::kMaxBubbleWidth);
   }
   return gfx::Size(width,
                    GetLayoutManager()->GetPreferredHeightForWidth(this, width));
@@ -358,7 +394,7 @@ void PageInfoBubbleView::AnnouncePageOpened(std::u16string announcement) {
   back_button->RequestFocus();
 }
 
-void ShowPageInfoDialogImpl(Browser* browser,
+void ShowPageInfoDialogImpl(BrowserWindowInterface* browser,
                             content::WebContents* web_contents,
                             const GURL& virtual_url,
                             bubble_anchor_util::Anchor anchor,
@@ -367,11 +403,10 @@ void ShowPageInfoDialogImpl(Browser* browser,
                             std::optional<ContentSettingsType> type) {
   AnchorConfiguration configuration =
       GetPageInfoAnchorConfiguration(browser, anchor);
-  gfx::Rect anchor_rect =
-      std::holds_alternative<std::nullptr_t>(configuration.anchor)
-          ? GetPageInfoAnchorRect(browser)
-          : gfx::Rect();
-  gfx::NativeWindow parent_window = browser->window()->GetNativeWindow();
+  gfx::Rect anchor_rect = configuration.anchor.IsNull()
+                              ? GetPageInfoAnchorRect(browser)
+                              : gfx::Rect();
+  gfx::NativeWindow parent_window = browser->GetWindow()->GetNativeWindow();
 
   PageInfoBubbleSpecification::Builder page_info_bubble_builder(
       configuration.anchor, parent_window, web_contents, virtual_url);

@@ -26,21 +26,38 @@
 #include "third_party/blink/renderer/core/html/rel_list.h"
 #include "third_party/blink/renderer/core/svg/svg_graphics_element.h"
 #include "third_party/blink/renderer/core/svg/svg_uri_reference.h"
+#include "third_party/blink/renderer/core/url/dom_origin_utils.h"
+#include "third_party/blink/renderer/core/url/url_utils.h"
 
 namespace blink {
 
+class DOMOrigin;
+class LocalDOMWindow;
+
 class CORE_EXPORT SVGAElement final : public SVGGraphicsElement,
-                                      public SVGURIReference {
+                                      public SVGURIReference,
+                                      public DOMOriginUtils,
+                                      public UrlUtils {
   DEFINE_WRAPPERTYPEINFO();
 
  public:
   SVGAnimatedString* svgTarget() { return svg_target_.Get(); }
 
   explicit SVGAElement(Document&);
+  ElementType GetElementType() const final { return ElementType::kSVGAElement; }
 
   bool IsValidInterestInvoker(Element& target) const override;
 
   void Trace(Visitor*) const override;
+
+  // DOMOriginUtils overrides:
+  DOMOrigin* GetDOMOrigin(LocalDOMWindow*) const final;
+
+  void SetUrl(const KURL& url) override;
+  String Input() const override;
+  KURL Url() const override;
+
+  using SVGURIReference::href;
 
   uint32_t GetLinkRelations() const { return link_relations_; }
   DOMTokenList& relList() const { return *rel_list_; }
@@ -77,8 +94,6 @@ class CORE_EXPORT SVGAElement final : public SVGGraphicsElement,
   void SynchronizeAllSVGAttributes() const override;
 
   void ParseAttribute(const AttributeModificationParams&) override;
-
-  void SetRel(const AtomicString&);
 
   Member<SVGAnimatedString> svg_target_;
   Member<RelList> rel_list_;

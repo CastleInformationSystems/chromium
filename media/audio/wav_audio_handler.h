@@ -48,11 +48,14 @@ class MEDIA_EXPORT WavAudioHandler : public AudioHandler {
   base::TimeDelta GetDuration() const override;
   bool AtEnd() const override;
   bool CopyTo(AudioBus* bus, size_t* frames_written) override;
+  bool CopyPartialFramesTo(AudioBus* bus,
+                           int frame_count,
+                           int bus_start_frame,
+                           size_t* frames_written) override;
   void Reset() override;
 
   // Accessors.
   base::span<const uint8_t> data() const { return original_data_; }
-  AudioFormat audio_format() const { return audio_format_; }
 
   int total_frames_for_testing() const {
     return static_cast<int>(total_frames_);

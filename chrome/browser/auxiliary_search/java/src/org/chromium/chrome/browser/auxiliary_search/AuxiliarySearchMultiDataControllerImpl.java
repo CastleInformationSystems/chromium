@@ -4,15 +4,13 @@
 
 package org.chromium.chrome.browser.auxiliary_search;
 
-import static org.chromium.build.NullUtil.assumeNonNull;
-
 import android.content.Context;
 
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.TimeUtils;
 import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.ui.favicon.FaviconHelper;
@@ -148,12 +146,11 @@ public class AuxiliarySearchMultiDataControllerImpl extends AuxiliarySearchContr
         }
 
         if (mActivityLifecycleDispatcherSet.isEmpty()) {
-            if (mIsObservingTopSites) {
-                assumeNonNull(mAuxiliarySearchTopSiteProviderBridge);
+            if (mAuxiliarySearchTopSiteProviderBridge != null) {
                 mAuxiliarySearchTopSiteProviderBridge.destroy();
                 mAuxiliarySearchTopSiteProviderBridge = null;
-                mIsObservingTopSites = false;
             }
+            mIsObservingTopSites = false;
         }
     }
 

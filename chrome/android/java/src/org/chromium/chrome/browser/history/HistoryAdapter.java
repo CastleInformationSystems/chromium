@@ -7,10 +7,13 @@ package org.chromium.chrome.browser.history;
 import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.content.Context;
+import android.os.SystemClock;
+import android.text.TextUtils;
 import android.text.method.LinkMovementMethod;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver.OnPreDrawListener;
 import android.widget.Button;
 import android.widget.TextView;
 
@@ -24,29 +27,34 @@ import org.chromium.build.annotations.Initializer;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
-import org.chromium.chrome.browser.history.AppFilterCoordinator.AppInfo;
+import org.chromium.chrome.browser.history.HistoryContentManager.ActorFilter;
 import org.chromium.chrome.browser.history.HistoryProvider.BrowsingHistoryObserver;
+import org.chromium.chrome.browser.history.HistoryProvider.ClientGroup;
+import org.chromium.chrome.browser.history.HistoryProvider.TimePeriodOption;
 import org.chromium.chrome.browser.ui.favicon.FaviconHelper.DefaultFaviconHelper;
 import org.chromium.chrome.browser.ui.signin.signin_promo.SigninPromoCoordinator;
 import org.chromium.components.browser_ui.widget.DateDividedAdapter;
 import org.chromium.components.browser_ui.widget.MoreProgressButton;
 import org.chromium.components.browser_ui.widget.MoreProgressButton.State;
-import org.chromium.components.browser_ui.widget.chips.ChipView;
 import org.chromium.ui.text.ChromeClickableSpan;
 import org.chromium.ui.text.SpanApplier;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /** Bridges the user's browsing history and the UI used to display it. */
 @NullMarked
 public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistoryObserver {
     private static final String EMPTY_QUERY = "";
+    private static final String CLUSTER_EXPANSION_KEY_PREFIX = "cluster_";
 
     private final HistoryContentManager mManager;
     private final ArrayList<HistoryItemView> mItemViews;
     private final DefaultFaviconHelper mFaviconHelper;
-    private final boolean mShowAppFilter;
     private @Nullable final SigninPromoCoordinator mHistorySyncPromoCoordinator;
 
     private @Nullable RecyclerView mRecyclerView;
@@ -60,9 +68,7 @@ public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistor
     private @Nullable HeaderItem mClearBrowsingDataButtonHeaderItem;
     private @Nullable HeaderItem mHistoryOpenInChromeHeaderItem;
     private @Nullable HeaderItem mHistorySyncPromoHeaderItem;
-    private @Nullable HeaderItem mAppFilterHeaderItem;
-    private @Nullable HeaderItem mSearchBoxHeaderItem;
-    private ChipView mAppFilterChip;
+    private @Nullable HeaderItem mFilterChipsHeaderItem;
 
     // Footers
     private MoreProgressButton mMoreProgressButton;
@@ -78,41 +84,68 @@ public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistor
     private boolean mPrivacyDisclaimersVisible;
     private boolean mClearBrowsingDataButtonVisible;
     private boolean mHistorySyncPromoVisible;
-    private boolean mSearchBoxVisible;
     private String mQueryText = EMPTY_QUERY;
+    // Hostname currently chosen for host filtering (either via the Page Info UI or the host
+    // filter chip). If null, ignored when querying history.
     private @Nullable String mHostName;
-    private HistoryManagerToolbar mToolbar;
 
     // ID of the App currently chosen for app filtering. If null, ignored when querying history.
     private @Nullable String mAppId;
+    // Client IDs of the device currently chosen for client filtering. If empty, ignored when
+    // querying history.
+    private List<String> mClientIds = Collections.emptyList();
+    private @ActorFilter String mActorFilter = ActorFilter.ANY;
+    // Time period currently chosen for time period filtering. If null, ignored when querying
+    // history (i.e. history from all time is shown).
+    private @Nullable TimePeriodOption mTimePeriod;
     private boolean mDisableScrollToLoadForTest;
 
     // Whether we show the source app for each entry. We show it in BrApp in full history UI, but
     // not in search mode when app filter is in effect.
     private boolean mShowSourceApp;
 
-    private boolean mIsLargeScreenWithKeyboard;
+    private boolean mIsLargeFormFactorDevice;
+    private final boolean mShouldClusterByDomain;
+    private final Set<String> mExpandedClusterKeys = new HashSet<>();
+    private final List<HistoryItem> mAllItems = new ArrayList<>();
+    // Monotonically increasing ID for clustering.
+    private long mNextClusterId = 1;
 
+    private boolean mInitialLoadStarted;
+    private long mInitialLoadStartTimeMs;
+    private long mQueryStartTimeMs;
+
+    /**
+     * Creates a new instance of {@link HistoryAdapter}.
+     *
+     * @param manager The manager for history content.
+     * @param provider The provider for history data.
+     * @param historySyncPromoCoordinator The coordinator for the history sync promo, or null.
+     * @param shouldClusterByDomain Whether history items should be clustered by domain.
+     */
     public HistoryAdapter(
             HistoryContentManager manager,
             HistoryProvider provider,
-            @Nullable SigninPromoCoordinator historySyncPromoCoordinator) {
+            @Nullable SigninPromoCoordinator historySyncPromoCoordinator,
+            boolean shouldClusterByDomain) {
         setHasStableIds(true);
         mHistoryProvider = provider;
         mHistoryProvider.setObserver(this);
         mManager = manager;
         mFaviconHelper = new DefaultFaviconHelper();
         mItemViews = new ArrayList<>();
-        mShowAppFilter = mManager.showAppFilter();
-        mShowSourceApp = mShowAppFilter; // defaults to BrApp full history
+        mShowSourceApp = mManager.showAppFilter(); // defaults to BrApp full history
         mHistorySyncPromoCoordinator = historySyncPromoCoordinator;
-        mIsLargeScreenWithKeyboard = false;
+        mIsLargeFormFactorDevice = false;
+        mShouldClusterByDomain = shouldClusterByDomain;
     }
 
     /** Called when the activity/native page is destroyed. */
     @SuppressWarnings("NullAway")
     public void onDestroyed() {
         mIsDestroyed = true;
+        mInitialLoadStartTimeMs = 0;
+        mQueryStartTimeMs = 0;
 
         mHistoryProvider.destroy();
         mHistoryProvider = null;
@@ -121,16 +154,36 @@ public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistor
         mFaviconHelper.clearCache();
     }
 
+    private void executeQuery() {
+        long beginTimeMs =
+                mTimePeriod == null ? QueryOptions.UNBOUNDED_TIME_MS : mTimePeriod.beginTimeMs;
+        long endTimeMs =
+                mTimePeriod == null ? QueryOptions.UNBOUNDED_TIME_MS : mTimePeriod.endTimeMs;
+        mHistoryProvider.queryHistory(
+                mQueryText,
+                new QueryOptions(
+                        mAppId,
+                        mHostName,
+                        mClientIds,
+                        !mActorFilter.equals(ActorFilter.ACTOR),
+                        !mActorFilter.equals(ActorFilter.USER),
+                        beginTimeMs,
+                        endTimeMs));
+    }
+
     /** Starts loading the first set of browsing history items. */
     public void startLoadingItems() {
         mAreHeadersInitialized = false;
         mIsLoadingItems = true;
         mClearOnNextQueryComplete = true;
-        if (mHostName != null) {
-            mHistoryProvider.queryHistoryForHost(mHostName);
-        } else {
-            mHistoryProvider.queryHistory(mQueryText, mAppId);
+        if (mHostName == null) {
+            mQueryStartTimeMs = SystemClock.elapsedRealtime();
+            if (!mInitialLoadStarted) {
+                mInitialLoadStarted = true;
+                mInitialLoadStartTimeMs = mQueryStartTimeMs;
+            }
         }
+        executeQuery();
     }
 
     void onSearchStart() {
@@ -140,6 +193,14 @@ public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistor
 
     void queryApps() {
         mHistoryProvider.queryApps();
+    }
+
+    void queryClients() {
+        mHistoryProvider.queryClients();
+    }
+
+    void queryTimePeriodOptions() {
+        mHistoryProvider.queryTimePeriodOptions();
     }
 
     @Override
@@ -164,6 +225,9 @@ public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistor
             return;
         }
         mIsLoadingItems = true;
+        if (mHostName == null) {
+            mQueryStartTimeMs = SystemClock.elapsedRealtime();
+        }
         updateFooter();
         notifyDataSetChanged();
         mHistoryProvider.queryHistoryContinuation();
@@ -184,29 +248,58 @@ public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistor
     public void search(String query) {
         mQueryText = query;
         onSearchStart();
+        mIsLoadingItems = true;
         mClearOnNextQueryComplete = true;
-        mHistoryProvider.queryHistory(mQueryText, mAppId);
+        mInitialLoadStartTimeMs = 0;
+        if (mHostName == null) {
+            mQueryStartTimeMs = SystemClock.elapsedRealtime();
+        }
+        executeQuery();
     }
 
     /** Called when a search is ended. */
     public void onEndSearch() {
         mQueryText = EMPTY_QUERY;
         mIsSearching = false;
-        if (mShowAppFilter) setAppId(null);
-        mShowSourceApp = mShowAppFilter;
+        clearFilters();
 
         // Re-initialize the data in the adapter.
         startLoadingItems();
     }
 
+    /** Clears all applied filters and re-queries for history. */
+    public void resetFilters() {
+        clearFilters();
+        search(mQueryText);
+    }
+
+    /** Clears all applied filters but does not re-query for history. */
+    private void clearFilters() {
+        if (mManager.showAppFilter()) setAppId(null);
+        if (mManager.showHostFilter()) setHostName(null);
+        if (mManager.showClientFilter()) setClientIds(Collections.emptyList());
+        if (mManager.showActorFilter()) setActorFilter(ActorFilter.ANY);
+        if (mManager.showTimePeriodFilter()) setTimePeriod(null);
+        mShowSourceApp = mManager.showAppFilter();
+    }
+
     /**
      * Adds the HistoryItem to the list of items being removed and removes it from the adapter. The
      * removal will not be committed until #removeItems() is called.
+     *
      * @param item The item to mark for removal.
      */
     public void markItemForRemoval(HistoryItem item) {
-        removeItem(item);
-        mHistoryProvider.markItemForRemoval(item);
+        mAllItems.remove(item);
+        if (item.isClusterHead() && item.getSubItems() != null) {
+            mAllItems.removeAll(item.getSubItems());
+            for (HistoryItem subItem : item.getSubItems()) {
+                mHistoryProvider.markItemForRemoval(subItem);
+            }
+        } else {
+            mHistoryProvider.markItemForRemoval(item);
+        }
+        rebuildItemList();
     }
 
     /** Removes all items that have been marked for removal through #markItemForRemoval(). */
@@ -230,6 +323,7 @@ public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistor
 
     /**
      * Sets the selectable item mode. Items only selectable if they have a SelectableItemViewHolder.
+     *
      * @param active Whether the selection mode is on or not.
      */
     public void setSelectionActive(boolean active) {
@@ -237,8 +331,8 @@ public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistor
             mClearBrowsingDataButton.setEnabled(!active);
         }
 
-        // While the selection is active, we temporarily disable the app filter button.
-        if (mShowAppFilter) mAppFilterChip.setEnabled(!active);
+        // While the selection is active, we temporarily disable the filter buttons.
+        mManager.setFilterChipsEnabled(!active);
 
         int visibility = mManager.getRemoveItemButtonVisibility();
         if (active) {
@@ -267,6 +361,14 @@ public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistor
     @Override
     protected void bindViewHolderForTimedItem(ViewHolder current, TimedItem timedItem) {
         final HistoryItem item = (HistoryItem) timedItem;
+
+        HistoryItemView itemView = (HistoryItemView) current.itemView;
+        if (item.isClusterHead()) {
+            itemView.setClusterToggleHandler(() -> toggleCluster(item));
+        } else {
+            itemView.setClusterToggleHandler(null);
+        }
+
         mManager.bindViewHolderForHistoryItem(current, item);
     }
 
@@ -275,34 +377,71 @@ public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistor
         return R.layout.date_view;
     }
 
-    @SuppressWarnings("unchecked")
     @Override
     public void onQueryHistoryComplete(List<HistoryItem> items, boolean hasMorePotentialMatches) {
         // Return early if the results are returned after the activity/native page is
         // destroyed to avoid unnecessary work.
         if (mIsDestroyed) return;
 
+        removeFooter();
+
         if (mClearOnNextQueryComplete) {
+            mAllItems.clear();
             clear(true);
             mClearOnNextQueryComplete = false;
         }
 
-        removeFooter();
+        mAllItems.addAll(items);
 
-        loadItems(items);
-
-        boolean isEmpty = items.size() > 0 || mHistorySyncPromoVisible;
-        if ((!mAreHeadersInitialized && isEmpty && !mIsSearching)
-                || (mIsSearching && mShowAppFilter)
-                || mIsLargeScreenWithKeyboard) {
-            setHeaders();
-            mAreHeadersInitialized = true;
-        }
+        mManager.maybeUpdateHostInfoList(mAllItems);
 
         mIsLoadingItems = false;
         mHasMorePotentialItems = hasMorePotentialMatches;
 
+        rebuildItemList();
+
+        boolean hasVisibleContent = !items.isEmpty() || mHistorySyncPromoVisible;
+        if ((!mAreHeadersInitialized && hasVisibleContent && !mIsSearching)
+                || mIsSearching
+                || mIsLargeFormFactorDevice) {
+            setHeaders();
+            mAreHeadersInitialized = true;
+        }
+
         if (mHasMorePotentialItems) updateFooter();
+
+        if (mQueryStartTimeMs > 0) {
+            long durationMs = SystemClock.elapsedRealtime() - mQueryStartTimeMs;
+            mQueryStartTimeMs = 0;
+            mManager.getUmaRecorder().recordQueryDuration(durationMs);
+        }
+
+        if (mInitialLoadStartTimeMs > 0) {
+            final long initialLoadStartMs = mInitialLoadStartTimeMs;
+            mInitialLoadStartTimeMs = 0;
+            if (!items.isEmpty() && mRecyclerView != null) {
+                RecyclerView recyclerView = mRecyclerView;
+                recyclerView
+                        .getViewTreeObserver()
+                        .addOnPreDrawListener(
+                                new OnPreDrawListener() {
+                                    @Override
+                                    public boolean onPreDraw() {
+                                        recyclerView
+                                                .getViewTreeObserver()
+                                                .removeOnPreDrawListener(this);
+                                        if (mIsDestroyed || mRecyclerView == null) {
+                                            return true;
+                                        }
+                                        long durationMs =
+                                                SystemClock.elapsedRealtime() - initialLoadStartMs;
+                                        mManager.getUmaRecorder()
+                                                .recordTimeToFirstVisibleContent(durationMs);
+                                        return true;
+                                    }
+                                });
+            }
+        }
     }
 
     @Override
@@ -330,7 +469,31 @@ public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistor
 
         // Querying apps was completed after the search mode is entered (or within search mode).
         // Set the headers again to show/hide the header item for the app filter button.
-        if (mIsSearching) {
+        // On LFF devices, the filter chips are always visible.
+        if (mIsSearching || mIsLargeFormFactorDevice) {
+            setHeaders();
+        }
+    }
+
+    @Override
+    public void onQueryClientsComplete(List<ClientGroup> items) {
+        mManager.onQueryClientsComplete(items);
+
+        // Same as for apps: querying clients may complete after the search mode is entered (or
+        // within search mode). Set the headers again to show/hide the client filter chip.
+        // On LFF devices, the filter chips are always visible.
+        if (mIsSearching || mIsLargeFormFactorDevice) {
+            setHeaders();
+        }
+    }
+
+    @Override
+    public void onQueryTimePeriodOptionsComplete(List<TimePeriodOption> items) {
+        mManager.onQueryTimePeriodOptionsComplete(items);
+
+        // Same as for clients: set the headers again to show/hide the time period filter chip.
+        // On LFF devices, the filter chips are always visible.
+        if (mIsSearching || mIsLargeFormFactorDevice) {
             setHeaders();
         }
     }
@@ -342,8 +505,7 @@ public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistor
     }
 
     /**
-     * Initialize a more progress button as footer items that will be re-used
-     * during page loading.
+     * Initialize a more progress button as footer items that will be re-used during page loading.
      */
     @Initializer
     void generateFooterItems() {
@@ -383,20 +545,11 @@ public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistor
      */
     @Initializer
     void generateHeaderItems() {
-        ViewGroup historyAppFilterContainer = getAppFilterContainer(null);
+        ViewGroup historyFilterChipsContainer = getFilterChipsContainer(null);
         ViewGroup privacyDisclaimerContainer = getPrivacyDisclaimerContainer(null);
         ViewGroup clearBrowsingDataButtonContainer = getClearBrowsingDataButtonContainer(null);
 
-        // Add a search box in the recycler view iff lff device w/ phy keyboard
-        if (mIsLargeScreenWithKeyboard) {
-            @Nullable ViewGroup searchBoxContainer = getSearchBoxContainer(null);
-            mIsSearching = true;
-            if (searchBoxContainer != null) {
-                mSearchBoxHeaderItem = new StandardHeaderItem(-1, searchBoxContainer);
-            }
-        }
-
-        mAppFilterHeaderItem = new StandardHeaderItem(0, historyAppFilterContainer);
+        mFilterChipsHeaderItem = new StandardHeaderItem(0, historyFilterChipsContainer);
         mPrivacyDisclaimerHeaderItem = new StandardHeaderItem(0, privacyDisclaimerContainer);
         mPrivacyDisclaimerBottomSpace =
                 privacyDisclaimerContainer.findViewById(R.id.privacy_disclaimer_bottom_space);
@@ -421,7 +574,6 @@ public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistor
         setPrivacyDisclaimer();
         updatePrivacyDisclaimerBottomSpace();
         updateHistorySyncPromoVisibility();
-        updateSearchBoxVisibility();
     }
 
     private ViewGroup getClearBrowsingDataButtonContainer(@Nullable ViewGroup parent) {
@@ -431,7 +583,7 @@ public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistor
                                 .inflate(
                                         R.layout.history_clear_browsing_data_header, parent, false);
         Button clearBrowsingDataButton = viewGroup.findViewById(R.id.clear_browsing_data_button);
-        clearBrowsingDataButton.setOnClickListener(v -> mManager.onClearBrowsingDataClicked());
+        clearBrowsingDataButton.setOnClickListener(_ -> mManager.onClearBrowsingDataClicked());
         return viewGroup;
     }
 
@@ -442,28 +594,17 @@ public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistor
                                 .inflate(R.layout.open_full_chrome_history_header, parent, true);
         Button clearBrowsingDataButton =
                 viewGroup.findViewById(R.id.open_full_chrome_history_button);
-        clearBrowsingDataButton.setOnClickListener(v -> mManager.onOpenFullChromeHistoryClicked());
+        clearBrowsingDataButton.setOnClickListener(_ -> mManager.onOpenFullChromeHistoryClicked());
         return viewGroup;
     }
 
-    @EnsuresNonNull("mAppFilterChip")
-    private ViewGroup getAppFilterContainer(@Nullable ViewGroup parent) {
-        ViewGroup historyAppFilterContainer =
+    private ViewGroup getFilterChipsContainer(@Nullable ViewGroup parent) {
+        ViewGroup historyFilterChipsContainer =
                 (ViewGroup)
                         LayoutInflater.from(mManager.getContext())
-                                .inflate(R.layout.app_history_filter, parent, true);
-        mAppFilterChip = historyAppFilterContainer.findViewById(R.id.app_history_filter_chip);
-        mAppFilterChip.setOnClickListener(v -> mManager.onAppFilterClicked());
-        mAppFilterChip.getPrimaryTextView().setText(R.string.history_filter_by_app);
-        mAppFilterChip.addDropdownIcon();
-        return historyAppFilterContainer;
-    }
-
-    private @Nullable ViewGroup getSearchBoxContainer(@Nullable ViewGroup parent) {
-        if (mToolbar == null) return null;
-        ViewGroup searchBarContainer =
-                mToolbar.initializeSearchBoxContainer(parent, R.string.history_manager_search);
-        return searchBarContainer;
+                                .inflate(R.layout.history_filter_chips, parent, true);
+        mManager.initializeFilterChips(historyFilterChipsContainer);
+        return historyFilterChipsContainer;
     }
 
     private View getHistorySyncPromoView() {
@@ -473,25 +614,40 @@ public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistor
         return promoView;
     }
 
-    void updateHistory(@Nullable AppInfo appInfo) {
-        if (appInfo == null) {
-            setAppId(null);
-            resetAppFilterChip();
-            mShowSourceApp = mShowAppFilter;
-        } else {
-            setAppId(appInfo.id);
-            mAppFilterChip.getPrimaryTextView().setText(appInfo.label);
-            mAppFilterChip.setSelected(true);
-            mAppFilterChip.setIcon(R.drawable.ic_check_googblue_24dp, true);
-            mShowSourceApp = false;
-        }
-        search(EMPTY_QUERY);
+    void updateAppFilter(@Nullable String appId) {
+        setAppId(appId);
+        mShowSourceApp = appId == null && mManager.showAppFilter();
+        search(mQueryText);
     }
 
-    void resetAppFilterChip() {
-        mAppFilterChip.getPrimaryTextView().setText(R.string.history_filter_by_app);
-        mAppFilterChip.setSelected(false);
-        mAppFilterChip.setIcon(ChipView.INVALID_ICON_ID, false);
+    void updateHostFilter(@Nullable String hostName) {
+        setHostName(hostName);
+        search(mQueryText);
+    }
+
+    /**
+     * Updates the client filter.
+     *
+     * @param clientIds The selected client IDs, or null if the filter was cleared.
+     */
+    void updateClientFilter(@Nullable List<String> clientIds) {
+        setClientIds(clientIds == null ? Collections.emptyList() : clientIds);
+        search(mQueryText);
+    }
+
+    void updateActorFilter(@Nullable @ActorFilter String actorFilter) {
+        setActorFilter(actorFilter == null ? ActorFilter.ANY : actorFilter);
+        search(mQueryText);
+    }
+
+    /**
+     * Updates the time period filter.
+     *
+     * @param timePeriod The selected time period, or null if the filter was cleared.
+     */
+    void updateTimePeriodFilter(@Nullable TimePeriodOption timePeriod) {
+        setTimePeriod(timePeriod);
+        search(mQueryText);
     }
 
     @EnsuresNonNull("mPrivacyDisclaimerTextView")
@@ -545,14 +701,13 @@ public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistor
     private CharSequence getPrivacyDisclaimerClickableSpanString(
             Context context, @StringRes int resId) {
         var s = context.getString(resId);
-        var link =
-                new ChromeClickableSpan(context, (v) -> mManager.onPrivacyDisclaimerLinkClicked());
+        var link = new ChromeClickableSpan(context, _ -> mManager.onPrivacyDisclaimerLinkClicked());
         return SpanApplier.applySpans(s, new SpanApplier.SpanInfo("<link>", "</link>", link));
     }
 
     /** Pass header items to {@link #setHeaders(HeaderItem...)} as parameters. */
     private void setHeaders() {
-        if (mIsLargeScreenWithKeyboard) {
+        if (mIsLargeFormFactorDevice) {
             setLFFHeaders();
             return;
         }
@@ -560,7 +715,9 @@ public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistor
         if (mIsSearching) {
             // Query for apps could be still pending. |setHeaders()| will be invoked
             // again when the query is completed in order to set the header accordingly.
-            if (mShowAppFilter && mManager.hasFilterList()) args.add(mAppFilterHeaderItem);
+            if (mManager.hasFilterList()) {
+                args.add(mFilterChipsHeaderItem);
+            }
         } else {
             if (mPrivacyDisclaimersVisible) {
                 args.add(mPrivacyDisclaimerHeaderItem);
@@ -581,10 +738,9 @@ public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistor
     /** For LFF devices w/ physical keyboard attached, there's only search mode. */
     private void setLFFHeaders() {
         ArrayList<HeaderItem> args = new ArrayList<>();
-        if (mSearchBoxVisible) {
-            args.add(mSearchBoxHeaderItem);
+        if (mManager.hasFilterList()) {
+            args.add(mFilterChipsHeaderItem);
         }
-        if (mShowAppFilter && mManager.hasFilterList()) args.add(mAppFilterHeaderItem);
         if (isNormalContentAvailable()) {
             if (mPrivacyDisclaimersVisible) {
                 args.add(mPrivacyDisclaimerHeaderItem);
@@ -648,23 +804,6 @@ public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistor
         if (mAreHeadersInitialized) setHeaders();
     }
 
-    /* Set visible if current device is LFF device w/ physical keyboard attached */
-    private void updateSearchBoxVisibility() {
-        if (mToolbar == null) {
-            mSearchBoxVisible = false;
-            return;
-        }
-        mSearchBoxVisible = mIsLargeScreenWithKeyboard;
-    }
-
-    /* Regenerate searchbox header after toolbar becomes non-null*/
-    @Initializer
-    public void setToolbar(HistoryManagerToolbar toolbar) {
-        mToolbar = toolbar;
-        generateHeaderItems();
-        setHeaders();
-    }
-
     /**
      * @param hostName The hostName to retrieve history entries for.
      */
@@ -679,8 +818,31 @@ public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistor
         mAppId = appId;
     }
 
-    public void setIsLargeScreenWithKeyboard(boolean isLargeScreenWithKeyboard) {
-        mIsLargeScreenWithKeyboard = isLargeScreenWithKeyboard;
+    /**
+     * @param clientIds All client IDs of the device selected by the user, or empty for no filter.
+     */
+    public void setClientIds(List<String> clientIds) {
+        mClientIds = clientIds;
+    }
+
+    /**
+     * @param actorFilter The {@link ActorFilter} determining which visit sources are included when
+     *     querying history.
+     */
+    public void setActorFilter(@ActorFilter String actorFilter) {
+        mActorFilter = actorFilter;
+    }
+
+    /**
+     * @param timePeriod The time period to retrieve history entries for, or null for no time period
+     *     restriction.
+     */
+    public void setTimePeriod(@Nullable TimePeriodOption timePeriod) {
+        mTimePeriod = timePeriod;
+    }
+
+    public void setIsLargeFormFactorDevice(boolean isLargeFormFactorDevice) {
+        mIsLargeFormFactorDevice = isLargeFormFactorDevice;
     }
 
     void updateHistorySyncPromoVisibility() {
@@ -731,7 +893,7 @@ public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistor
         mPrivacyDisclaimerHeaderItem = new StandardHeaderItem(0, null);
         mClearBrowsingDataButtonHeaderItem = new StandardHeaderItem(1, null);
         mClearBrowsingDataButtonVisible = true;
-        mAppFilterHeaderItem = new StandardHeaderItem(0, null);
+        mFilterChipsHeaderItem = new StandardHeaderItem(0, null);
         mHistorySyncPromoHeaderItem = new PersistentHeaderItem(2, null);
     }
 
@@ -759,19 +921,145 @@ public class HistoryAdapter extends DateDividedAdapter implements BrowsingHistor
         return mMoreProgressButton;
     }
 
-    ChipView getAppFilterButtonForTest() {
-        return mAppFilterChip;
-    }
-
-    void setAppFilterButtonForTest(ChipView appFilterChip) {
-        mAppFilterChip = appFilterChip;
-    }
-
     boolean showSourceAppForTest() {
         return mShowSourceApp;
     }
 
     @Nullable String getAppIdForTest() {
         return mAppId;
+    }
+
+    @Nullable String getHostNameForTest() {
+        return mHostName;
+    }
+
+    List<String> getClientIdsForTest() {
+        return mClientIds;
+    }
+
+    @ActorFilter
+    String getActorFilterForTest() {
+        return mActorFilter;
+    }
+
+    @Nullable TimePeriodOption getTimePeriodForTest() {
+        return mTimePeriod;
+    }
+
+    public void toggleCluster(HistoryItem item) {
+        String key = getExpansionKey(item);
+        boolean expanding = !mExpandedClusterKeys.contains(key);
+        if (expanding) {
+            mExpandedClusterKeys.add(key);
+        } else {
+            mExpandedClusterKeys.remove(key);
+        }
+
+        int pos = item.getPosition();
+        if (pos == TimedItem.INVALID_POSITION) return;
+
+        HistoryItem newHead = item.toBuilder().setIsExpanded(expanding).build();
+
+        List<HistoryItem> subItems = item.getSubItems();
+        if (subItems == null) return;
+
+        if (expanding) {
+            updateGroupItems(pos, newHead, 0, subItems);
+        } else {
+            updateGroupItems(pos, newHead, subItems.size(), null);
+        }
+    }
+
+    private void rebuildItemList() {
+        clear(true);
+        List<HistoryItem> clustered = clusterItems(mAllItems);
+        loadItems(clustered);
+        if (mAreHeadersInitialized) {
+            setHeaders();
+        }
+        if (mHasMorePotentialItems) {
+            updateFooter();
+        }
+        if (mAreHeadersInitialized && clustered.isEmpty() && !mIsSearching) {
+            removeHeaderIfEmpty();
+        }
+    }
+
+    /**
+     * Groups consecutive history items with the same domain and timestamp into clusters. For each
+     * cluster, creates a virtual head item and optionally includes its sub-items if the cluster is
+     * expanded.
+     *
+     * @param items The list of history items to cluster.
+     * @return A new list of items with clustered items grouped under cluster heads.
+     */
+    private List<HistoryItem> clusterItems(List<HistoryItem> items) {
+        if (!mShouldClusterByDomain) {
+            return items;
+        }
+
+        List<HistoryItem> clusteredItems = new ArrayList<>();
+        int i = 0;
+        while (i < items.size()) {
+            HistoryItem current = items.get(i);
+
+            int j = i + 1;
+            while (j < items.size() && isSameCluster(current, items.get(j))) {
+                j++;
+            }
+
+            if (j > i + 1) {
+                List<HistoryItem> cluster = items.subList(i, j);
+                // Determine the cluster ID to use.
+                @Nullable Long existingClusterId = null;
+                for (HistoryItem item : cluster) {
+                    existingClusterId = item.getClusterId();
+                    if (existingClusterId != null) {
+                        break;
+                    }
+                }
+                long clusterId = existingClusterId != null ? existingClusterId : mNextClusterId++;
+
+                // Assign the cluster ID to all items in this cluster
+                for (int k = 0; k < cluster.size(); k++) {
+                    cluster.set(k, cluster.get(k).toBuilder().setClusterId(clusterId).build());
+                }
+
+                // Create a virtual head for the cluster
+                HistoryItem head = createClusterHead(cluster, clusterId);
+                clusteredItems.add(head);
+                if (head.isExpanded()) {
+                    clusteredItems.addAll(cluster);
+                }
+                i = j;
+            } else {
+                assert !current.isClusterHead();
+                clusteredItems.add(current);
+                i++;
+            }
+        }
+        return clusteredItems;
+    }
+
+    private boolean isSameCluster(HistoryItem item1, HistoryItem item2) {
+        return TextUtils.equals(item1.getDomain(), item2.getDomain())
+                && compareDate(new Date(item1.getTimestamp()), new Date(item2.getTimestamp())) == 0;
+    }
+
+    private HistoryItem createClusterHead(List<HistoryItem> cluster, long clusterId) {
+        HistoryItem template = cluster.get(0);
+        String expansionKey = CLUSTER_EXPANSION_KEY_PREFIX + clusterId;
+        return template.toBuilder()
+                .setTitle(template.getDomain())
+                .setIsClusterHead(true)
+                .setSubItems(new ArrayList<>(cluster))
+                .setClusterId(clusterId)
+                .setIsExpanded(mExpandedClusterKeys.contains(expansionKey))
+                .setHistoryManager(mManager)
+                .build();
+    }
+
+    private String getExpansionKey(HistoryItem item) {
+        return CLUSTER_EXPANSION_KEY_PREFIX + item.getClusterId();
     }
 }

@@ -6,6 +6,7 @@
 
 #include "base/files/file_util.h"
 #include "base/functional/function_ref.h"
+#include "base/logging.h"
 #include "base/path_service.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
@@ -20,11 +21,13 @@
 #include "content/public/test/test_utils.h"
 #include "content/shell/browser/shell.h"
 #include "gpu/config/gpu_finch_features.h"
+#include "third_party/blink/public/common/switches.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/base/ui_base_switches.h"
 
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/android_info.h"
+#include "base/android/device_info.h"
 #endif
 
 // TODO(crbug.com/40625383): Move the baselines to skia gold for easier
@@ -48,6 +51,13 @@ class FormControlsBrowserTest : public ContentBrowserTest {
     // enough to need separate expected images. Force using ganesh until either
     // all Android bots are running graphite or these tests support skia gold.
     feature_list_.InitAndDisableFeature(features::kSkiaGraphite);
+#elif BUILDFLAG(IS_WIN)
+    // On Windows, the baseline images were generated with Skia Graphite enabled
+    // via fieldtrial_testing_config.json. Explicitly enable Graphite so tests
+    // also match the baselines in branded builds, where
+    // fieldtrial_testing_config is disabled.
+    feature_list_.InitWithFeatures(
+        {features::kSkiaGraphite, features::kSkiaGraphiteWinIntel}, {});
 #endif
   }
 
@@ -114,6 +124,7 @@ class FormControlsBrowserTest : public ContentBrowserTest {
       golden_filepath = golden_filepath_platform;
     }
 
+    LOG(INFO) << "Loading golden file: " << golden_filepath;
     ASSERT_TRUE(
         NavigateToURL(shell()->web_contents(),
                       GURL("data:text/html,<!DOCTYPE html>" + body_html)));
@@ -281,7 +292,20 @@ IN_PROC_BROWSER_TEST_F(FormControlsBrowserTest, MAYBE_Textarea) {
   if (SkipTestForOldAndroidVersions())
     return;
 
-  RunTest("form_controls_browsertest_textarea",
+  std::string screenshot_filename = "form_controls_browsertest_textarea";
+#if BUILDFLAG(IS_ANDROID)
+  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+          blink::switches::kEnableDesktopAndroidScrollbars) &&
+      // This feature is not ready for non-desktop devices. See
+      // crbug.com/522529331.
+      base::android::device_info::is_desktop()) {
+    // Desktop style scrollbars have large thickness than mobile scrollbars
+    // which affects the size of the textarea resizer.
+    screenshot_filename += "_with_desktop_scrollbars";
+  }
+#endif
+
+  RunTest(screenshot_filename,
           R"HTML(
            <style>
              body {margin: 8px} textarea {width: 150px; margin-bottom: 18px}
@@ -356,7 +380,7 @@ IN_PROC_BROWSER_TEST_F(FormControlsBrowserTest, MAYBE_ColorInput) {
 #if BUILDFLAG(IS_WIN) && defined(ARCH_CPU_ARM64)
 #define MAYBE_Select DISABLED_Select
 #else
-#define MAYBE_Select DISABLED_Select
+#define MAYBE_Select Select
 #endif
 IN_PROC_BROWSER_TEST_F(FormControlsBrowserTest, MAYBE_Select) {
   if (SkipTestForOldAndroidVersions())
@@ -378,7 +402,13 @@ IN_PROC_BROWSER_TEST_F(FormControlsBrowserTest, MAYBE_Select) {
           <!-- disabled -->
           <select disabled></select><br>)HTML",
           /* screenshot_width */ 200,
-          /* screenshot_height */ 200);
+          /* screenshot_height */ 200, [](PixelComparatorType& comparator) {
+#if BUILDFLAG(IS_ANDROID)
+            // For the select test, allow larger absolute errors in exchange
+            // for less average error.
+            comparator.SetAvgAbsErrorLimit(8.f).SetAbsErrorLimit(200);
+#endif
+          });
 }
 
 // TODO(crbug.com/377986468) : Flaky on Windows. Seems to lose focus of top

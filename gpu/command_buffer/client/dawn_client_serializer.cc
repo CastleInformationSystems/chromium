@@ -36,17 +36,8 @@ size_t DawnClientSerializer::GetMaximumAllocationSize() const {
   return transfer_buffer_->GetMaxSize();
 }
 
-#if DCHECK_IS_ON()
-void DawnClientSerializer::OnSerializeError() {
-  NOTREACHED() << "DawnClientSerializer error";
-}
-#endif
-
-void* DawnClientSerializer::GetCmdSpace(size_t size) {
-  // Note: Dawn will never call this function with |size| >
-  // GetMaximumAllocationSize().
-  DCHECK_LE(size, GetMaximumAllocationSize());
-
+std::optional<std::span<volatile std::byte>>
+DawnClientSerializer::GetCommandSpace(size_t size) {
   // The buffer size must be initialized before any commands are serialized.
   DCHECK_NE(buffer_initial_size_, 0u);
 
@@ -57,17 +48,20 @@ void* DawnClientSerializer::GetCmdSpace(size_t size) {
   if (buffer_.valid() && !overflows_remaining_space) [[likely]] {
     // If the buffer is valid and has sufficient space, return the
     // pointer and increment the offset.
-    uint8_t* ptr = static_cast<uint8_t*>(buffer_.address());
-    UNSAFE_TODO(ptr += put_offset_);
-
+    auto space = buffer_.as_byte_span().subspan(put_offset_, size);
     put_offset_ += static_cast<uint32_t>(size);
-    return ptr;
+    return std::span<volatile std::byte>(
+        reinterpret_cast<std::byte*>(space.data()), space.size());
   }
 
   if (!transfer_buffer_) {
-    // The serializer hit a fatal error and was disconnected.
-    return nullptr;
+    // The serializer was disconnected.
+    return std::nullopt;
   }
+
+  // Note: Dawn will never call this function with |size| >
+  // GetMaximumAllocationSize().
+  DCHECK_LE(size, GetMaximumAllocationSize());
 
   // Otherwise, flush and reset the command stream.
   Flush();
@@ -75,18 +69,21 @@ void* DawnClientSerializer::GetCmdSpace(size_t size) {
   uint32_t allocation_size =
       std::max(buffer_initial_size_, static_cast<uint32_t>(size));
   TRACE_EVENT1(TRACE_DISABLED_BY_DEFAULT("gpu.dawn"),
-               "DawnClientSerializer::GetCmdSpace", "bytes", allocation_size);
+               "DawnClientSerializer::GetCommandSpace", "bytes",
+               allocation_size);
   buffer_.Reset(allocation_size);
 
   if (!buffer_.valid() || buffer_.size() < size) {
     DLOG(ERROR) << "Dawn wire transfer buffer allocation failed";
-    Disconnect();
     client_->OnGpuControlLostContextMaybeReentrant();
-    return nullptr;
+    Disconnect();
+    return std::nullopt;
   }
 
   put_offset_ = size;
-  return buffer_.address();
+  auto space = buffer_.as_byte_span().first(size);
+  return std::span<volatile std::byte>(
+      reinterpret_cast<std::byte*>(space.data()), space.size());
 }
 
 void DawnClientSerializer::Commit() {
@@ -135,6 +132,8 @@ void DawnClientSerializer::Disconnect() {
     helper_->Finish();
     transfer_buffer = nullptr;
   }
+  client_ = nullptr;
+  helper_ = nullptr;
 }
 
 bool DawnClientSerializer::Flush() {

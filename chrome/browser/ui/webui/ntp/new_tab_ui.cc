@@ -11,6 +11,7 @@
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/i18n/rtl.h"
+#include "base/logging.h"
 #include "base/memory/ref_counted_memory.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
@@ -58,6 +59,8 @@ bool NewTabUIConfig::IsWebUIEnabled(content::BrowserContext* browser_context) {
       [[fallthrough]];
     case NTPResourceCache::GUEST:
       [[fallthrough]];
+    case NTPResourceCache::ISOLATED:
+      [[fallthrough]];
     case NTPResourceCache::NON_PRIMARY_OTR:
       return true;
   }
@@ -86,11 +89,14 @@ NewTabUI::NewTabUI(content::WebUI* web_ui) : content::WebUIController(web_ui) {
   Profile* profile = GetProfile();
 
   // The title should be "New Tab" for regular mode and guest mode, while it
-  // should be "New Incognito Tab" for incognito mode.
-  const int title_resource_id =
-      profile->IsOffTheRecord() && !profile->IsGuestSession()
-          ? IDS_NEW_INCOGNITO_TAB_TITLE
-          : IDS_NEW_TAB_TITLE;
+  // should be "New Incognito Tab" for incognito mode and "New Isolated Tab"
+  // for isolated mode.
+  int title_resource_id = IDS_NEW_TAB_TITLE;
+  if (profile->IsEnterpriseIsolatedModeProfile()) {
+    title_resource_id = IDS_NEW_ISOLATED_TAB_TITLE;
+  } else if (profile->IsIncognitoProfile()) {
+    title_resource_id = IDS_NEW_INCOGNITO_TAB_TITLE;
+  }
   web_ui->OverrideTitle(l10n_util::GetStringUTF16(title_resource_id));
 
   if (!profile->IsGuestSession()) {
@@ -104,12 +110,6 @@ NewTabUI::NewTabUI(content::WebUI* web_ui) : content::WebUIController(web_ui) {
 }
 
 NewTabUI::~NewTabUI() = default;
-
-// static
-bool NewTabUI::IsNewTab(const GURL& url) {
-  return url.DeprecatedGetOriginAsURL() ==
-         GURL(chrome::kChromeUINewTabURL).DeprecatedGetOriginAsURL();
-}
 
 // static
 void NewTabUI::SetUrlTitleAndDirection(base::DictValue* dictionary,
@@ -171,7 +171,7 @@ void NewTabUI::NewTabHTMLSource::StartDataRequest(
     const GURL& url,
     const content::WebContents::Getter& wc_getter,
     content::URLDataSource::GotDataCallback callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
 
   // Sometimes the |profile_| is the parent (non-incognito) version of the user
   // so we check the |web_contents| if it is provided.

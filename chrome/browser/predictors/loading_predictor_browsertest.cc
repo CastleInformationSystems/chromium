@@ -40,8 +40,9 @@
 #include "chrome/browser/predictors/predictors_enums.h"
 #include "chrome/browser/predictors/predictors_features.h"
 #include "chrome/browser/predictors/predictors_switches.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/test/base/in_process_browser_test.h"
@@ -53,6 +54,8 @@
 #include "components/page_load_metrics/browser/page_load_metrics_test_waiter.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/page_navigator.h"
 #include "content/public/browser/preconnect_manager.h"
@@ -61,16 +64,17 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/common/content_features.h"
+#include "content/public/common/page_type.h"
 #include "content/public/common/referrer.h"
 #include "content/public/test/back_forward_cache_util.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/content_mock_cert_verifier.h"
-#include "content/public/test/fenced_frame_test_util.h"
 #include "content/public/test/preconnect_test_util.h"
 #include "content/public/test/prerender_test_util.h"
 #include "content/public/test/simple_url_loader_test_helper.h"
 #include "content/public/test/test_frame_navigation_observer.h"
+#include "content/public/test/test_navigation_observer.h"
 #include "net/base/features.h"
 #include "net/base/network_anonymization_key.h"
 #include "net/dns/mock_host_resolver.h"
@@ -85,6 +89,7 @@
 #include "services/network/public/cpp/cors/cors_error_status.h"
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/network_quality_tracker.h"
+#include "services/network/public/cpp/network_switches.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/simple_url_loader.h"
 #include "services/network/public/mojom/clear_data_filter.mojom.h"
@@ -95,6 +100,7 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/navigation/preloading_headers.h"
+#include "ui/base/page_transition_types.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
@@ -220,11 +226,21 @@ class TestPreconnectManagerObserver
     preconnect_manager->SetObserverForTesting(this);
   }
 
-  void OnPreconnectUrl(const GURL& url,
-                       int num_sockets,
-                       bool allow_credentials) override {
+  void OnPreconnectUrl(
+      const GURL& url,
+      int num_sockets,
+      bool allow_credentials,
+      const net::NetworkAnonymizationKey& network_anonymization_key,
+      mojo::PendingRemote<network::mojom::ConnectionChangeObserverClient>&
+          connection_change_observer_client) override {
     preconnect_url_attempts_.insert(url.DeprecatedGetOriginAsURL());
     preconnect_url_attempts_history_.push_back(url.DeprecatedGetOriginAsURL());
+    if (!ProxyFound(url, network_anonymization_key)) {
+      ResolveHostRequestInfo preconnect_info{url.GetHost(),
+                                             network_anonymization_key};
+      successful_dns_lookups_.insert(preconnect_info);
+    }
+    CheckForWaitingLoop();
   }
 
   void OnPreresolveFinished(
@@ -501,7 +517,7 @@ class LoadingPredictorBrowserTest : public InProcessBrowserTest {
     preconnecting_test_server_.StartAcceptingConnections();
 
     loading_predictor_ =
-        LoadingPredictorFactory::GetForProfile(browser()->profile());
+        LoadingPredictorFactory::GetForProfile(browser()->GetProfile());
     ASSERT_TRUE(loading_predictor_);
     preconnect_manager_observer_ =
         std::make_unique<TestPreconnectManagerObserver>(
@@ -530,9 +546,9 @@ class LoadingPredictorBrowserTest : public InProcessBrowserTest {
   // simultaneous navigations and avoids triggering the reload behavior.
   std::unique_ptr<content::TestNavigationManager> NavigateToURLAsync(
       const GURL& url) {
-    chrome::NewTab(browser());
+    chrome::NewTab(browser(), NewTabTypes::kNoUserAction);
     content::WebContents* tab =
-        browser()->tab_strip_model()->GetActiveWebContents();
+        browser()->GetTabStripModel()->GetActiveWebContents();
     DCHECK(tab);
     auto observer = std::make_unique<content::TestNavigationManager>(tab, url);
     tab->GetController().LoadURL(url, content::Referrer(),
@@ -541,8 +557,10 @@ class LoadingPredictorBrowserTest : public InProcessBrowserTest {
   }
 
   void ResetNetworkState() {
-    auto* network_context =
-        browser()->profile()->GetDefaultStoragePartition()->GetNetworkContext();
+    auto* network_context = browser()
+                                ->GetProfile()
+                                ->GetDefaultStoragePartition()
+                                ->GetNetworkContext();
     base::RunLoop clear_host_cache_loop;
     base::RunLoop close_all_connections_loop;
     network_context->ClearHostCache(nullptr,
@@ -723,7 +741,7 @@ IN_PROC_BROWSER_TEST_F(LoadingPredictorBrowserTest,
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
   net::SchemefulSite site = net::SchemefulSite(url);
   auto network_anonymization_key =
-      net::NetworkAnonymizationKey ::CreateSameSite(site);
+      net::NetworkAnonymizationKey ::CreateSameSite(std::move(site));
   // Ensure that no backgound task would make a host lookup or attempt to
   // preconnect.
   base::RunLoop().RunUntilIdle();
@@ -766,7 +784,7 @@ IN_PROC_BROWSER_TEST_F(LoadingPredictorBrowserTest,
                                              embedded_test_server()->port()));
   net::SchemefulSite site = net::SchemefulSite(url);
   auto network_anonymization_key =
-      net::NetworkAnonymizationKey ::CreateSameSite(site);
+      net::NetworkAnonymizationKey ::CreateSameSite(std::move(site));
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
   ResetNetworkState();
   ResetPredictorState();
@@ -919,7 +937,7 @@ IN_PROC_BROWSER_TEST_F(LoadingPredictorBrowserTest,
                                              embedded_test_server()->port()));
   net::SchemefulSite site = net::SchemefulSite(url);
   auto network_anonymization_key =
-      net::NetworkAnonymizationKey::CreateSameSite(site);
+      net::NetworkAnonymizationKey::CreateSameSite(std::move(site));
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
   ResetNetworkState();
 
@@ -946,7 +964,7 @@ IN_PROC_BROWSER_TEST_F(LoadingPredictorBrowserTest, DnsPrefetch) {
   GURL url = embedded_test_server()->GetURL("/predictor/dns_prefetch.html");
   net::SchemefulSite site = net::SchemefulSite(url);
   auto network_anonymization_key =
-      net::NetworkAnonymizationKey::CreateSameSite(site);
+      net::NetworkAnonymizationKey::CreateSameSite(std::move(site));
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
   preconnect_manager_observer()->WaitUntilHostLookedUp(
       GURL(kChromiumUrl).GetHost(), network_anonymization_key);
@@ -970,13 +988,26 @@ IN_PROC_BROWSER_TEST_F(LoadingPredictorBrowserTest, PreconnectNonCors) {
 
 class LCPPBrowserTestBase : public LoadingPredictorBrowserTest {
  public:
+  void SetUp() override {
+    embedded_https_test_server().SetCertHostnames(
+        {"a.test", "p.com", "q.com", "exclude.test", "exclude2.test"});
+    embedded_https_test_server().RegisterRequestHandler(base::BindRepeating(
+        &LoadingPredictorBrowserTest::HandleFaviconRequest));
+    LoadingPredictorBrowserTest::SetUp();
+  }
+
+  void SetUpOnMainThread() override {
+    LoadingPredictorBrowserTest::SetUpOnMainThread();
+    ASSERT_TRUE(embedded_https_test_server().Start());
+  }
+
   void NavigateAndWaitForLcpElement(
       const GURL& url,
       const base::Location& from_here = FROM_HERE) {
     LcpElementLearnWaiter lcp_element_waiter(
         loading_predictor()->resource_prefetch_predictor());
     page_load_metrics::PageLoadMetricsTestWaiter waiter(
-        browser()->tab_strip_model()->GetActiveWebContents());
+        browser()->GetTabStripModel()->GetActiveWebContents());
     waiter.AddPageExpectation(page_load_metrics::PageLoadMetricsTestWaiter::
                                   TimingField::kLargestContentfulPaint);
     ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url))
@@ -1048,12 +1079,12 @@ class LCPCriticalPathPredictorBrowserTest : public LCPPBrowserTestBase {
 // LCP: https://web.dev/lcp/
 IN_PROC_BROWSER_TEST_F(LCPCriticalPathPredictorBrowserTest,
                        LearnLCPPFromNavigation) {
-  const GURL kUrlA =
-      embedded_test_server()->GetURL("p.com", "/predictors/load_image_a.html");
-  const GURL kUrlB =
-      embedded_test_server()->GetURL("p.com", "/predictors/load_image_b.html");
-  const GURL kUrlC =
-      embedded_test_server()->GetURL("q.com", "/predictors/load_image_a.html");
+  const GURL kUrlA = embedded_https_test_server().GetURL(
+      "p.com", "/predictors/load_image_a.html");
+  const GURL kUrlB = embedded_https_test_server().GetURL(
+      "p.com", "/predictors/load_image_b.html");
+  const GURL kUrlC = embedded_https_test_server().GetURL(
+      "q.com", "/predictors/load_image_a.html");
 
   // There is no knowledge in the beginning.
   ExpectLcpElementLocatorsPrediction(FROM_HERE, kUrlA,
@@ -1106,13 +1137,13 @@ IN_PROC_BROWSER_TEST_F(LCPCriticalPathPredictorBrowserTest,
 }
 
 IN_PROC_BROWSER_TEST_F(LCPCriticalPathPredictorBrowserTest, LearnLCPPFont) {
-  const GURL kUrlA =
-      embedded_test_server()->GetURL("p.com", "/predictors/lcpp_font.html");
+  const GURL kUrlA = embedded_https_test_server().GetURL(
+      "p.com", "/predictors/lcpp_font.html");
   const GURL kFontUrlA =
-      embedded_test_server()->GetURL("p.com", "/predictors/font.ttf");
-  const GURL kUrlB = embedded_test_server()->GetURL(
+      embedded_https_test_server().GetURL("p.com", "/predictors/font.ttf");
+  const GURL kUrlB = embedded_https_test_server().GetURL(
       "exclude.test", "/predictors/lcpp_font.html");
-  const GURL kUrlC = embedded_test_server()->GetURL(
+  const GURL kUrlC = embedded_https_test_server().GetURL(
       "exclude2.test", "/predictors/lcpp_font.html");
 
   EXPECT_EQ(std::vector<std::string>(), GetLCPPFonts(kUrlA));
@@ -1152,7 +1183,7 @@ class LCPPPrefetchSubresourceTest : public LCPPBrowserTestBase {
   }
 
   GURL GetURL(const std::string& path) {
-    return embedded_test_server()->GetURL("a.test", path);
+    return embedded_https_test_server().GetURL("a.test", path);
   }
 
  private:
@@ -1237,13 +1268,14 @@ class LCPPTimingPredictorTestBase : public InProcessBrowserTest {
   void SetUpOnMainThread() override {
     host_resolver()->AddRule("*", "127.0.0.1");
 
+    embedded_https_test_server().SetCertHostnames({"a.test"});
     slow_response_manager_ =
         std::make_unique<net::test_server::ControllableHttpResponseManager>(
-            embedded_test_server(), "/image_slow.png");
-    ASSERT_TRUE(embedded_test_server()->Start());
+            &embedded_https_test_server(), "/image_slow.png");
+    ASSERT_TRUE(embedded_https_test_server().Start());
 
     loading_predictor_ =
-        LoadingPredictorFactory::GetForProfile(browser()->profile());
+        LoadingPredictorFactory::GetForProfile(browser()->GetProfile());
     ASSERT_TRUE(loading_predictor_);
     loading_predictor_->EnableLCPPTesting();
     PredictorInitializer initializer(
@@ -1260,7 +1292,7 @@ class LCPPTimingPredictorTestBase : public InProcessBrowserTest {
       const std::optional<size_t>& expected_lcp_index,
       const base::Location& from_here = FROM_HERE) {
     content::WebContents* web_contents =
-        browser()->tab_strip_model()->GetActiveWebContents();
+        browser()->GetTabStripModel()->GetActiveWebContents();
 
     page_load_metrics::PageLoadMetricsTestWaiter onload_waiter(web_contents);
     onload_waiter.AddPageExpectation(
@@ -1337,7 +1369,7 @@ class LCPPTimingPredictorBrowserTest : public LCPPTimingPredictorTestBase {
   }
 
   void TestPrediction(const base::Location& from_here = FROM_HERE) {
-    const GURL kUrl = embedded_test_server()->GetURL(
+    const GURL kUrl = embedded_https_test_server().GetURL(
         "a.test", "/predictors/lcp_occur_twice.html");
 
     NavigateAndWaitForLcpElement(kUrl,
@@ -1419,10 +1451,12 @@ class LCPPAutoPreconnectTest : public InProcessBrowserTest,
   void SetUpOnMainThread() override {
     host_resolver()->AddRule("*", "127.0.0.1");
 
-    ASSERT_TRUE(embedded_test_server()->Start());
+    embedded_https_test_server().SetCertHostnames(
+        {"a.test", "foo.com", "bar.com"});
+    ASSERT_TRUE(embedded_https_test_server().Start());
 
     loading_predictor_ =
-        LoadingPredictorFactory::GetForProfile(browser()->profile());
+        LoadingPredictorFactory::GetForProfile(browser()->GetProfile());
     ASSERT_TRUE(loading_predictor_);
 
     PredictorInitializer initializer(
@@ -1440,7 +1474,7 @@ class LCPPAutoPreconnectTest : public InProcessBrowserTest,
       const GURL& url,
       const base::Location& from_here = FROM_HERE) {
     content::WebContents* web_contents =
-        browser()->tab_strip_model()->GetActiveWebContents();
+        browser()->GetTabStripModel()->GetActiveWebContents();
 
     page_load_metrics::PageLoadMetricsTestWaiter waiter(web_contents);
     waiter.AddMinimumLargestContentfulPaintImageExpectation(1);
@@ -1452,9 +1486,9 @@ class LCPPAutoPreconnectTest : public InProcessBrowserTest,
     EXPECT_TRUE(content::ExecJs(
         web_contents, base::StringPrintf(R"(
     const img_bar = document.getElementById("bar");
-    img_bar.src = "http://bar.com:%d/predictors/lcp-100x50.png";
+    img_bar.src = "https://bar.com:%d/predictors/lcp-100x50.png";
         )",
-                                         embedded_test_server()->port())));
+                                         embedded_https_test_server().port())));
     waiter.Wait();
 
     // Navigate to about:blank to force recording a LCP element.
@@ -1486,9 +1520,10 @@ class LCPPAutoPreconnectTest : public InProcessBrowserTest,
 IN_PROC_BROWSER_TEST_P(LCPPAutoPreconnectTest, DISABLED_EnabledAllOrigins) {
   const bool kEnabledAllOrigins = GetParam();
 
-  const GURL kUrl = embedded_test_server()->GetURL(
-      "a.test", GetPathWithPortReplacement("/predictors/preconnect.html",
-                                           embedded_test_server()->port()));
+  const GURL kUrl = embedded_https_test_server().GetURL(
+      "a.test",
+      GetPathWithPortReplacement("/predictors/preconnect.html",
+                                 embedded_https_test_server().port()));
   base::HistogramTester histogram_tester;
 
   NavigateAndWaitForLcpElement(kUrl);
@@ -1508,57 +1543,6 @@ INSTANTIATE_TEST_SUITE_P(Flags,
                          LCPPAutoPreconnectTest,
                          ::testing::Bool(),
                          ::testing::PrintToStringParamName());
-
-class SuppressesLoadingPredictorOnSlowNetworkBrowserTest
-    : public LoadingPredictorBrowserTest {
- public:
-  SuppressesLoadingPredictorOnSlowNetworkBrowserTest() {
-    scoped_feature_list_.InitWithFeaturesAndParameters(
-        {{features::kSuppressesLoadingPredictorOnSlowNetwork,
-          {{features::kSuppressesLoadingPredictorOnSlowNetworkThreshold.name,
-            "500ms"}}}},
-        {});
-  }
-
-  network::NetworkQualityTracker& GetNetworkQualityTracker() const {
-    return *g_browser_process->network_quality_tracker();
-  }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-// Tests that kSuppressesLoadingPredictorOnSlowNetwork feature suppresses
-// LoadingPredictor on slow network.
-IN_PROC_BROWSER_TEST_F(SuppressesLoadingPredictorOnSlowNetworkBrowserTest,
-                       SuppressesOnSlowNetwork) {
-  GURL url = embedded_test_server()->GetURL("/nocontent");
-  base::TimeDelta http_rtt = GetNetworkQualityTracker().GetHttpRTT();
-  int32_t downstream_throughput_kbps =
-      GetNetworkQualityTracker().GetDownstreamThroughputKbps();
-
-  {
-    // LoadingPredictor will be suppressed on slow networks.
-    GetNetworkQualityTracker().ReportRTTsAndThroughputForTesting(
-        base::Milliseconds(501), downstream_throughput_kbps);
-    auto observer = NavigateToURLAsync(url);
-    ASSERT_TRUE(observer->WaitForNavigationFinished());
-    EXPECT_EQ(0u, loading_predictor()->GetTotalHintsActivatedForTesting());
-  }
-
-  {
-    // LoadingPredictor will not be suppressed on fast networks.
-    GetNetworkQualityTracker().ReportRTTsAndThroughputForTesting(
-        base::Milliseconds(500), downstream_throughput_kbps);
-    auto observer = NavigateToURLAsync(url);
-    ASSERT_TRUE(observer->WaitForNavigationFinished());
-    EXPECT_EQ(1u, loading_predictor()->GetTotalHintsActivatedForTesting());
-  }
-
-  // Reset to the original values.
-  GetNetworkQualityTracker().ReportRTTsAndThroughputForTesting(
-      http_rtt, downstream_throughput_kbps);
-}
 
 enum class NetworkIsolationKeyMode {
   kDisabled,
@@ -1625,7 +1609,7 @@ class LoadingPredictorNetworkIsolationKeyBrowserTest
         network::SimpleURLLoader::Create(std::move(request),
                                          TRAFFIC_ANNOTATION_FOR_TESTS);
     simple_loader->DownloadToStringOfUnboundedSizeUntilCrashAndDie(
-        browser()->profile()->GetURLLoaderFactory().get(),
+        browser()->GetProfile()->GetURLLoaderFactory().get(),
         simple_loader_helper.GetCallback());
     simple_loader_helper.WaitForCallback();
     ASSERT_TRUE(simple_loader_helper.response_body());
@@ -1655,7 +1639,7 @@ class LoadingPredictorNetworkIsolationKeyBrowserTest
 
     // Preconnect a socket.
     content::WebContents* tab =
-        browser()->tab_strip_model()->GetActiveWebContents();
+        browser()->GetTabStripModel()->GetActiveWebContents();
     GURL preconnect_url = embedded_test_server()->base_url();
     std::string start_preconnect = base::StringPrintf(
         "var link = document.createElement('link');"
@@ -1739,7 +1723,7 @@ IN_PROC_BROWSER_TEST_P(LoadingPredictorNetworkIsolationKeyBrowserTest,
         "  return resp.status; })();",
         embedded_test_server()->GetURL("/echo").spec().c_str());
     EXPECT_EQ(200, EvalJs(browser()
-                              ->tab_strip_model()
+                              ->GetTabStripModel()
                               ->GetActiveWebContents()
                               ->GetPrimaryMainFrame(),
                           fetch_resource));
@@ -1786,7 +1770,7 @@ IN_PROC_BROWSER_TEST_P(LoadingPredictorNetworkIsolationKeyBrowserTest,
       "  return resp.status; })();",
       embedded_test_server()->GetURL("/echo").spec().c_str());
   EXPECT_EQ(200, EvalJs(browser()
-                            ->tab_strip_model()
+                            ->GetTabStripModel()
                             ->GetActiveWebContents()
                             ->GetPrimaryMainFrame(),
                         fetch_resource));
@@ -1851,7 +1835,7 @@ IN_PROC_BROWSER_TEST_P(LoadingPredictorNetworkIsolationKeyBrowserTest,
         network::SimpleURLLoader::Create(std::move(request),
                                          TRAFFIC_ANNOTATION_FOR_TESTS);
     simple_loader->DownloadToStringOfUnboundedSizeUntilCrashAndDie(
-        browser()->profile()->GetURLLoaderFactory().get(),
+        browser()->GetProfile()->GetURLLoaderFactory().get(),
         simple_loader_helper.GetCallback());
     simple_loader_helper.WaitForCallback();
     ASSERT_TRUE(simple_loader_helper.response_body());
@@ -1871,13 +1855,13 @@ IN_PROC_BROWSER_TEST_P(LoadingPredictorNetworkIsolationKeyBrowserTest,
   // Navigate two tabs, one to each host.
 
   content::WebContents* tab1 =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(ui_test_utils::NavigateToURL(
       browser(), preconnecting_test_server()->GetURL(kHost1, "/title1.html")));
 
-  chrome::NewTab(browser());
+  chrome::NewTab(browser(), NewTabTypes::kNoUserAction);
   content::WebContents* tab2 =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(ui_test_utils::NavigateToURL(
       browser(), preconnecting_test_server()->GetURL(kHost2, "/title1.html")));
 
@@ -1930,7 +1914,7 @@ IN_PROC_BROWSER_TEST_P(LoadingPredictorNetworkIsolationKeyBrowserTest,
 
   // Tab 1 has two iframes, one at kHost1, one at kHost2.
   content::WebContents* tab1 =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(ui_test_utils::NavigateToURL(
       browser(), preconnecting_test_server()->GetURL(
                      kHost1, GetPathWithPortReplacement(
@@ -1946,9 +1930,9 @@ IN_PROC_BROWSER_TEST_P(LoadingPredictorNetworkIsolationKeyBrowserTest,
   ASSERT_EQ(kHost2, iframe_2->GetLastCommittedOrigin().host());
 
   // Create another tab without an iframe, at kHost2.
-  chrome::NewTab(browser());
+  chrome::NewTab(browser(), NewTabTypes::kNoUserAction);
   content::WebContents* tab2 =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(ui_test_utils::NavigateToURL(
       browser(), preconnecting_test_server()->GetURL(kHost2, "/title1.html")));
 
@@ -2076,7 +2060,7 @@ IN_PROC_BROWSER_TEST_F(LoadingPredictorBrowserTestWithProxy,
                                              embedded_test_server()->port()));
   net::SchemefulSite site = net::SchemefulSite(url);
   auto network_anonymization_key =
-      net::NetworkAnonymizationKey::CreateSameSite(site);
+      net::NetworkAnonymizationKey::CreateSameSite(std::move(site));
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
   ResetNetworkState();
   ResetPredictorState();
@@ -2105,7 +2089,7 @@ IN_PROC_BROWSER_TEST_F(LoadingPredictorBrowserTestWithProxy,
                                              embedded_test_server()->port()));
   net::SchemefulSite site = net::SchemefulSite(url);
   auto network_anonymization_key =
-      net::NetworkAnonymizationKey::CreateSameSite(site);
+      net::NetworkAnonymizationKey::CreateSameSite(std::move(site));
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
   ResetNetworkState();
 
@@ -2199,7 +2183,7 @@ class LoadingPredictorBrowserTestWithOptimizationGuide
       const std::vector<Subresource>& predicted_subresources) {
     auto* optimization_guide_keyed_service =
         OptimizationGuideKeyedServiceFactory::GetForProfile(
-            browser()->profile());
+            browser()->GetProfile());
     optimization_guide::proto::LoadingPredictorMetadata
         loading_predictor_metadata;
     for (const auto& subresource : predicted_subresources) {
@@ -2241,7 +2225,7 @@ IN_PROC_BROWSER_TEST_P(LoadingPredictorBrowserTestWithOptimizationGuide,
                                              embedded_test_server()->port()));
   net::SchemefulSite site = net::SchemefulSite(url);
   auto network_anonymization_key =
-      net::NetworkAnonymizationKey::CreateSameSite(site);
+      net::NetworkAnonymizationKey::CreateSameSite(std::move(site));
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
   ResetNetworkState();
 
@@ -2283,7 +2267,7 @@ IN_PROC_BROWSER_TEST_P(LoadingPredictorBrowserTestWithOptimizationGuide,
   url::Origin origin = url::Origin::Create(url);
   net::SchemefulSite site = net::SchemefulSite(origin);
   auto network_anonymization_key =
-      net::NetworkAnonymizationKey::CreateSameSite(site);
+      net::NetworkAnonymizationKey::CreateSameSite(std::move(site));
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
   ResetNetworkState();
 
@@ -2343,7 +2327,7 @@ IN_PROC_BROWSER_TEST_P(LoadingPredictorBrowserTestWithOptimizationGuide,
   url::Origin origin = url::Origin::Create(url);
   net::SchemefulSite site = net::SchemefulSite(origin);
   auto network_anonymization_key =
-      net::NetworkAnonymizationKey::CreateSameSite(site);
+      net::NetworkAnonymizationKey::CreateSameSite(std::move(site));
 
   auto observer = NavigateToURLAsync(url);
   EXPECT_TRUE(observer->WaitForRequestStart());
@@ -2382,7 +2366,7 @@ IN_PROC_BROWSER_TEST_P(LoadingPredictorBrowserTestWithOptimizationGuide,
       observer->web_contents()->GetPrimaryMainFrame());
   // Disable BFCache to ensure the navigation below unloads |rfh|.
   content::DisableBackForwardCacheForTesting(
-      browser()->tab_strip_model()->GetActiveWebContents(),
+      browser()->GetTabStripModel()->GetActiveWebContents(),
       content::BackForwardCache::DisableForTestingReason::
           TEST_REQUIRES_NO_CACHING);
   ASSERT_TRUE(ui_test_utils::NavigateToURL(
@@ -2496,7 +2480,7 @@ IN_PROC_BROWSER_TEST_F(LoadingPredictorBrowserTestWithNoLocalPredictions,
   url::Origin origin = url::Origin::Create(url);
   net::SchemefulSite site = net::SchemefulSite(origin);
   auto network_anonymization_key =
-      net::NetworkAnonymizationKey::CreateSameSite(site);
+      net::NetworkAnonymizationKey::CreateSameSite(std::move(site));
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
   ResetNetworkState();
 
@@ -2553,7 +2537,7 @@ class LoadingPredictorPrefetchBrowserTest
     loop.Run();
   }
 
- private:
+ protected:
   void MonitorRequest(const net::test_server::HttpRequest& request) {
     // Monitor only prefetches.
     if (request.headers.find(blink::kSecPurposeHeaderName) ==
@@ -2569,7 +2553,8 @@ class LoadingPredictorPrefetchBrowserTest
     GURL url = request.GetURL();
     auto host_iter = request.headers.find("Host");
     if (host_iter != request.headers.end()) {
-      url = GURL("http://" + host_iter->second + request.relative_url);
+      url = GURL(std::string(request.GetURL().scheme()) + "://" +
+                 host_iter->second + request.relative_url);
     }
 
     // Remove the expected request.
@@ -2727,7 +2712,7 @@ class LoadingPredictorPrefetchBrowserTestWithBlockedLocalRequest
 };
 
 // Test that prefetches to local resources are blocked.
-// Disabled for being flaky. crbug.com/1116599
+// Disabled for being flaky. crbug.com/40144804
 IN_PROC_BROWSER_TEST_P(
     LoadingPredictorPrefetchBrowserTestWithBlockedLocalRequest,
     DISABLED_PrepareForPageLoadWithPredictionForPrefetch) {
@@ -2882,7 +2867,7 @@ class LoadingPredictorMultiplePageBrowserTest
   }
 
   content::WebContents* GetWebContents() {
-    return browser()->tab_strip_model()->GetActiveWebContents();
+    return browser()->GetTabStripModel()->GetActiveWebContents();
   }
 
  protected:
@@ -2900,8 +2885,8 @@ IN_PROC_BROWSER_TEST_F(LoadingPredictorMultiplePageBrowserTest,
   GURL first_main = embedded_test_server()->GetURL("/title1.html");
   GURL prerender = embedded_test_server()->GetURL("/title2.html");
   GURL second_main = embedded_test_server()->GetURL("/title3.html");
-  auto* loading_predictor =
-      predictors::LoadingPredictorFactory::GetForProfile(browser()->profile());
+  auto* loading_predictor = predictors::LoadingPredictorFactory::GetForProfile(
+      browser()->GetProfile());
 
   // Start navigation in the primary main frame.
   auto first_main_observer = std::make_unique<content::TestNavigationManager>(
@@ -2942,8 +2927,8 @@ IN_PROC_BROWSER_TEST_F(LoadingPredictorMultiplePageBrowserTest,
                        PrerenderActivationNotObserved) {
   GURL main_url = embedded_test_server()->GetURL("/title1.html");
   GURL prerender_url = embedded_test_server()->GetURL("/title2.html");
-  auto* loading_predictor =
-      predictors::LoadingPredictorFactory::GetForProfile(browser()->profile());
+  auto* loading_predictor = predictors::LoadingPredictorFactory::GetForProfile(
+      browser()->GetProfile());
 
   // Navigate primary main frame.
   GetWebContents()->GetController().LoadURL(
@@ -2972,8 +2957,8 @@ IN_PROC_BROWSER_TEST_F(LoadingPredictorMultiplePageBrowserTest,
                        MAYBE_BackForwardCacheNavigationNotObserved) {
   GURL url_1 = embedded_test_server()->GetURL("a.com", "/title1.html");
   GURL url_2 = embedded_test_server()->GetURL("b.com", "/title2.html");
-  auto* loading_predictor =
-      predictors::LoadingPredictorFactory::GetForProfile(browser()->profile());
+  auto* loading_predictor = predictors::LoadingPredictorFactory::GetForProfile(
+      browser()->GetProfile());
 
   // Navigate primary main frame twice.
   ASSERT_TRUE(content::NavigateToURL(GetWebContents(), url_1));
@@ -2990,291 +2975,11 @@ IN_PROC_BROWSER_TEST_F(LoadingPredictorMultiplePageBrowserTest,
   EXPECT_EQ(2u, loading_predictor->GetTotalHintsActivatedForTesting());
 }
 
-// Test interaction with fenced frame `window.fence.disableUntrustedNetwork()`
-// API. See:
-// https://github.com/WICG/fenced-frame/blob/master/explainer/fenced_frames_with_local_unpartitioned_data_access.md#revoking-network-access
-class FencedFrameLoadingPredictorBrowserTest
-    : public LoadingPredictorBrowserTest {
- public:
-  void SetUpOnMainThread() override {
-    LoadingPredictorBrowserTest::SetUpOnMainThread();
+// Test interaction with fenced frames.
 
-    // Set up the embedded https test server for fenced frame which requires a
-    // secure context to load.
-    embedded_https_test_server().SetSSLConfig(
-        net::EmbeddedTestServer::CERT_TEST_NAMES);
-
-    // Add content/test/data for cross_site_iframe_factory.html.
-    embedded_https_test_server().ServeFilesFromSourceDirectory(
-        "content/test/data");
-    embedded_https_test_server().ServeFilesFromDirectory(
-        GetChromeTestDataDir());
-  }
-
-  content::test::FencedFrameTestHelper& fenced_frame_test_helper() {
-    return fenced_frame_test_helper_;
-  }
-
-  content::WebContents* GetWebContents() {
-    return browser()->tab_strip_model()->GetActiveWebContents();
-  }
-
- private:
-  content::test::FencedFrameTestHelper fenced_frame_test_helper_;
-};
 
 // Verify DNS prefetch is working in fenced frame.
-IN_PROC_BROWSER_TEST_F(FencedFrameLoadingPredictorBrowserTest, DnsPrefetch) {
-  ASSERT_TRUE(embedded_https_test_server().Start());
 
-  // Navigate to a page that contains a fenced frame.
-  const GURL main_url = embedded_https_test_server().GetURL(
-      "a.test", "/cross_site_iframe_factory.html?a.test(a.test{fenced})");
-  EXPECT_TRUE(ui_test_utils::NavigateToURL(browser(), main_url));
-
-  // Get fenced frame render frame host.
-  std::vector<content::RenderFrameHost*> child_frames =
-      fenced_frame_test_helper().GetChildFencedFrameHosts(
-          GetWebContents()->GetPrimaryMainFrame());
-  ASSERT_EQ(child_frames.size(), 1u);
-  content::RenderFrameHost* fenced_frame_rfh = child_frames[0];
-
-  // Get fenced frame NetworkAnonymizationKey.
-  const net::NetworkAnonymizationKey& network_anonymization_key =
-      fenced_frame_rfh->GetIsolationInfoForSubresources()
-          .network_anonymization_key();
-
-  GURL dns_prefetch_url("https://chromium.org");
-
-  // Add a link element in fenced frame that does a DNS prefetch.
-  EXPECT_TRUE(ExecJs(fenced_frame_rfh, content::JsReplace(R"(
-                    var link_element = document.createElement('link');
-                    link_element.href = $1;
-                    link_element.rel = 'dns-prefetch';
-                    document.body.appendChild(link_element);
-          )",
-                                                          dns_prefetch_url)));
-
-  // The observer should observe a DNS prefetch which succeeds.
-  preconnect_manager_observer()->WaitUntilHostLookedUp(
-      dns_prefetch_url.GetHost(), network_anonymization_key);
-  EXPECT_TRUE(preconnect_manager_observer()->HasHostBeenLookedUp(
-      dns_prefetch_url.GetHost(), network_anonymization_key));
-  EXPECT_TRUE(preconnect_manager_observer()->HostFound(
-      dns_prefetch_url.GetHost(), network_anonymization_key));
-}
-
-// Verify DNS prefetch is disabled after fenced frame untrusted network cutoff.
-IN_PROC_BROWSER_TEST_F(FencedFrameLoadingPredictorBrowserTest,
-                       NetworkCutoffDisablesDnsPrefetch) {
-  ASSERT_TRUE(embedded_https_test_server().Start());
-
-  // Navigate to a page that contains a fenced frame.
-  const GURL main_url = embedded_https_test_server().GetURL(
-      "a.test", "/cross_site_iframe_factory.html?a.test(a.test{fenced})");
-  EXPECT_TRUE(ui_test_utils::NavigateToURL(browser(), main_url));
-
-  // Get fenced frame render frame host.
-  std::vector<content::RenderFrameHost*> child_frames =
-      fenced_frame_test_helper().GetChildFencedFrameHosts(
-          GetWebContents()->GetPrimaryMainFrame());
-  ASSERT_EQ(child_frames.size(), 1u);
-  content::RenderFrameHost* fenced_frame_rfh = child_frames[0];
-
-  // Get fenced frame NetworkAnonymizationKey.
-  const net::NetworkAnonymizationKey& network_anonymization_key =
-      fenced_frame_rfh->GetIsolationInfoForSubresources()
-          .network_anonymization_key();
-
-  GURL dns_prefetch_url("https://chromium.org");
-
-  // Disable fenced frame untrusted network access, then add a link element
-  // that does a DNS prefetch.
-  EXPECT_TRUE(ExecJs(fenced_frame_rfh, content::JsReplace(R"(
-            (async () => {
-              await window.fence.disableUntrustedNetwork().then(
-                () => {
-                  var link_element = document.createElement('link');
-                  link_element.href = $1;
-                  link_element.rel = 'dns-prefetch';
-                  document.body.appendChild(link_element);
-                }
-              );
-            })();
-          )",
-                                                          dns_prefetch_url)));
-
-  // The observer should observe a DNS prefetch which is cancelled.
-  preconnect_manager_observer()->WaitUntilHostLookedUp(
-      dns_prefetch_url.GetHost(), network_anonymization_key);
-
-  // The host is looked up, but the lookup is eventually cancelled because the
-  // fenced frame untrusted network access has been disabled.
-  EXPECT_TRUE(preconnect_manager_observer()->HasHostBeenLookedUp(
-      dns_prefetch_url.GetHost(), network_anonymization_key));
-  EXPECT_FALSE(preconnect_manager_observer()->HostFound(
-      dns_prefetch_url.GetHost(), network_anonymization_key));
-}
-
-// Verify DNS prefetch triggered by link response header is working in fenced
-// frame.
-// TODO(crbug.com/360154073): Disabled for flakiness.
-IN_PROC_BROWSER_TEST_F(FencedFrameLoadingPredictorBrowserTest,
-                       DISABLED_DnsPrefetchFromLinkHeader) {
-  std::string relative_url = "/title1.html";
-  net::test_server::ControllableHttpResponse response(
-      &embedded_https_test_server(), relative_url);
-
-  ASSERT_TRUE(embedded_https_test_server().Start());
-
-  // Navigate to a page that contains a fenced frame.
-  const GURL main_url = embedded_https_test_server().GetURL(
-      "a.test", "/cross_site_iframe_factory.html?a.test(a.test{fenced})");
-  EXPECT_TRUE(ui_test_utils::NavigateToURL(browser(), main_url));
-
-  // Get fenced frame render frame host.
-  std::vector<content::RenderFrameHost*> child_frames =
-      fenced_frame_test_helper().GetChildFencedFrameHosts(
-          GetWebContents()->GetPrimaryMainFrame());
-  ASSERT_EQ(child_frames.size(), 1u);
-  content::RenderFrameHost* fenced_frame_rfh = child_frames[0];
-
-  GURL dns_prefetch_url("https://chromium.org");
-  GURL navigation_url =
-      embedded_https_test_server().GetURL("a.test", relative_url);
-
-  // Navigate the fenced frame.
-  content::TestFrameNavigationObserver observer(fenced_frame_rfh);
-
-  EXPECT_TRUE(
-      ExecJs(GetWebContents()->GetPrimaryMainFrame(),
-             content::JsReplace(
-                 R"(document.getElementsByTagName('fencedframe')[0].config =
-                         new FencedFrameConfig($1);)",
-                 navigation_url)));
-
-  // Send a response header with link dns-prefetch field.
-  response.WaitForRequest();
-  ResetNetworkState();
-  ResetPredictorState();
-  response.Send(
-      base::StringPrintf("HTTP/1.1 200 OK\r\n"
-                         "Content-Type: text/html; charset=utf-8\r\n"
-                         "Supports-Loading-Mode: fenced-frame\r\n"
-                         "Link: <%s>; rel=dns-prefetch\r\n"
-                         "\r\n",
-                         dns_prefetch_url.spec().c_str()));
-  response.Done();
-
-  // Wait until navigation commits.
-  observer.WaitForCommit();
-
-  // Get the fenced frame render frame host again as it has changed after
-  // navigation.
-  child_frames = fenced_frame_test_helper().GetChildFencedFrameHosts(
-      GetWebContents()->GetPrimaryMainFrame());
-  ASSERT_EQ(child_frames.size(), 1u);
-  fenced_frame_rfh = child_frames[0];
-
-  // Get fenced frame NetworkAnonymizationKey after navigation commits. This
-  // is because DNS prefetch uses the NetworkAnonymizationKey from the
-  // IsolationInfo of the pending navigation. So the NetworkAnonymizationKey
-  // used for the checks below needs to be obtained from the new fenced frame
-  // render frame host.
-  const net::NetworkAnonymizationKey& network_anonymization_key =
-      fenced_frame_rfh->GetIsolationInfoForSubresources()
-          .network_anonymization_key();
-
-  // The observer should observe a DNS prefetch which succeeds.
-  preconnect_manager_observer()->WaitUntilHostLookedUp(
-      dns_prefetch_url.GetHost(), network_anonymization_key);
-  EXPECT_TRUE(preconnect_manager_observer()->HasHostBeenLookedUp(
-      dns_prefetch_url.GetHost(), network_anonymization_key));
-  EXPECT_TRUE(preconnect_manager_observer()->HostFound(
-      dns_prefetch_url.GetHost(), network_anonymization_key));
-}
-
-// Verify DNS prefetch triggered by link response header is disabled after
-// fenced frame untrusted network cutoff.
-IN_PROC_BROWSER_TEST_F(FencedFrameLoadingPredictorBrowserTest,
-                       NetworkCutoffDisablesDnsPrefetchFromLinkHeader) {
-  std::string relative_url = "/title1.html";
-  net::test_server::ControllableHttpResponse dns_prefetch_response(
-      &embedded_https_test_server(), relative_url);
-
-  ASSERT_TRUE(embedded_https_test_server().Start());
-
-  // Navigate to a page that contains a fenced frame and a nested iframe.
-  const GURL main_url = embedded_https_test_server().GetURL(
-      "a.test",
-      "/cross_site_iframe_factory.html?a.test(a.test{fenced}(a.test))");
-  EXPECT_TRUE(ui_test_utils::NavigateToURL(browser(), main_url));
-
-  // Get fenced frame render frame host.
-  std::vector<content::RenderFrameHost*> child_frames =
-      fenced_frame_test_helper().GetChildFencedFrameHosts(
-          GetWebContents()->GetPrimaryMainFrame());
-  ASSERT_EQ(child_frames.size(), 1u);
-  content::RenderFrameHost* fenced_frame_rfh = child_frames[0];
-
-  // Get nested iframe render frame host.
-  content::RenderFrameHost* nested_iframe_rfh =
-      content::ChildFrameAt(fenced_frame_rfh, 0);
-
-  // Get fenced frame NetworkAnonymizationKey.
-  const net::NetworkAnonymizationKey& network_anonymization_key =
-      fenced_frame_rfh->GetIsolationInfoForSubresources()
-          .network_anonymization_key();
-
-  GURL dns_prefetch_url("https://chromium.org");
-  GURL navigation_url =
-      embedded_https_test_server().GetURL("a.test", relative_url);
-
-  // Disable fenced frame untrusted network access.
-  EXPECT_TRUE(ExecJs(fenced_frame_rfh, R"(
-                    (async () => {
-                      await window.fence.disableUntrustedNetwork();
-                    })();
-          )"));
-
-  // Exempt `navigation_url` from fenced frame network revocation.
-  content::test::ExemptUrlsFromFencedFrameNetworkRevocation(fenced_frame_rfh,
-                                                            {navigation_url});
-
-  // Navigate the nested iframe. The navigation is allowed because the url has
-  // been exempted from network revocation.
-  content::TestFrameNavigationObserver observer(nested_iframe_rfh);
-
-  EXPECT_TRUE(ExecJs(
-      fenced_frame_rfh,
-      content::JsReplace("document.getElementsByTagName('iframe')[0].src = $1;",
-                         navigation_url)));
-
-  // Send a response header with link dns-prefetch field.
-  dns_prefetch_response.WaitForRequest();
-  ResetNetworkState();
-  ResetPredictorState();
-  dns_prefetch_response.Send(
-      base::StringPrintf("HTTP/1.1 200 OK\r\n"
-                         "Content-Type: text/html; charset=utf-8\r\n"
-                         "Supports-Loading-Mode: fenced-frame\r\n"
-                         "Link: <%s>; rel=dns-prefetch\r\n"
-                         "\r\n",
-                         dns_prefetch_url.spec().c_str()));
-  dns_prefetch_response.Done();
-
-  // Wait until navigation commits.
-  observer.WaitForCommit();
-  ASSERT_TRUE(WaitForLoadStop(GetWebContents()));
-
-  base::RunLoop().RunUntilIdle();
-
-  // In rare cases, the NetworkHintsHandler will not receive the dns prefetch
-  // IPC call. Then there is no dns prefetch request initiated at all.
-  // `HasHostBeenLookedUp()` is not checked here to avoid flakiness.
-  EXPECT_FALSE(preconnect_manager_observer()->HostFound(
-      dns_prefetch_url.GetHost(), network_anonymization_key));
-}
 
 // TODO(crbug.com/489349560): Allow `LoadingPredictorBrowserTest` to specify the
 // type of EmbeddedTestServer, instead of the subclass to construct its own.
@@ -3282,8 +2987,9 @@ class ConnectionAllowlistLoadingPredictorBrowserTest
     : public LoadingPredictorBrowserTest {
  public:
   ConnectionAllowlistLoadingPredictorBrowserTest() {
-    feature_list_.InitAndEnableFeature(
-        network::features::kConnectionAllowlists);
+    feature_list_.InitWithFeatures(
+        /*enabled_features=*/{network::features::kConnectionAllowlists},
+        /*disabled_features=*/{features::kPreconnectManagerDirectFastPath});
   }
 
   // Note: `LoadingPredictorBrowserTest::SetUpOnMainThread()` sets up the
@@ -3376,7 +3082,7 @@ IN_PROC_BROWSER_TEST_F(ConnectionAllowlistLoadingPredictorBrowserTest,
   GURL dns_prefetch_url("https://c.test");
 
   content::RenderFrameHost* main_frame_rfh = browser()
-                                                 ->tab_strip_model()
+                                                 ->GetTabStripModel()
                                                  ->GetActiveWebContents()
                                                  ->GetPrimaryMainFrame();
   // Add a link element that does a DNS prefetch.
@@ -3416,7 +3122,7 @@ IN_PROC_BROWSER_TEST_F(ConnectionAllowlistLoadingPredictorBrowserTest,
   GURL dns_prefetch_url("https://b.test");
 
   content::RenderFrameHost* main_frame_rfh = browser()
-                                                 ->tab_strip_model()
+                                                 ->GetTabStripModel()
                                                  ->GetActiveWebContents()
                                                  ->GetPrimaryMainFrame();
   // Add a link element that does a DNS prefetch.
@@ -3441,6 +3147,90 @@ IN_PROC_BROWSER_TEST_F(ConnectionAllowlistLoadingPredictorBrowserTest,
       dns_prefetch_url.GetHost(), network_anonymization_key));
   EXPECT_TRUE(preconnect_manager_observer()->HostFound(
       dns_prefetch_url.GetHost(), network_anonymization_key));
+}
+
+// Verify that window.open() to a host disallowed by the initiator's
+// Connection-Allowlist does not leak the destination host's DNS via the
+// speculative navigation preconnect. The navigation is blocked, so no
+// speculative network activity (which would carry no enforcing
+// network_restrictions_id) must reach the destination host.
+// Regression test for https://github.com/WICG/connection-allowlists/issues/11.
+IN_PROC_BROWSER_TEST_F(ConnectionAllowlistLoadingPredictorBrowserTest,
+                       ConnectionAllowlistWindowOpenNoTargetNoDnsLeak) {
+  // Navigate the main frame to a page that enforces a Connection-Allowlist of
+  // {a.test, b.test}.
+  const GURL main_url =
+      embedded_https_test_server().GetURL("a.test", "/connection-allowlist");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), main_url));
+
+  content::RenderFrameHost* main_frame_rfh = browser()
+                                                 ->GetTabStripModel()
+                                                 ->GetActiveWebContents()
+                                                 ->GetPrimaryMainFrame();
+  ASSERT_FALSE(main_frame_rfh->GetNetworkRestrictionsID().is_empty());
+
+  // c.test is not on the allowlist, so opening it must be blocked. The
+  // speculative navigation preconnect must not resolve its DNS.
+  const GURL disallowed_url("https://c.test");
+  const net::NetworkAnonymizationKey disallowed_nak =
+      net::NetworkAnonymizationKey::CreateSameSite(
+          net::SchemefulSite(disallowed_url));
+
+  content::WebContentsAddedObserver popup_observer;
+  ASSERT_TRUE(content::ExecJs(
+      main_frame_rfh, content::JsReplace("window.open($1);", disallowed_url)));
+  content::WebContents* popup = popup_observer.GetWebContents();
+  ASSERT_TRUE(popup);
+  // The popup navigation is blocked by the Connection-Allowlist; wait for it to
+  // finish so DidStartNavigation() (and any speculative preconnect it would
+  // trigger) has run. The blocked navigation commits an error page, so
+  // WaitForLoadStop() reports failure.
+  EXPECT_FALSE(content::WaitForLoadStop(popup));
+  // Confirm the navigation really was blocked (committed an error page) so the
+  // assertions below test the blocked path rather than passing vacuously.
+  ASSERT_TRUE(popup->GetController().GetLastCommittedEntry());
+  EXPECT_EQ(content::PAGE_TYPE_ERROR,
+            popup->GetController().GetLastCommittedEntry()->GetPageType());
+
+  // Synchronize on an allowed dns-prefetch from the opener. Preconnect jobs run
+  // concurrently (up to PreconnectManagerImpl::kMaxInflightPreresolves) and
+  // their lookups can finish in any order, so this is a run-loop barrier, not an
+  // in-order guarantee. The speculative preconnect for the blocked
+  // window.open() navigation, if it were attempted, has its DNS resolve started
+  // while that navigation is handled -- before this dns-prefetch is even issued
+  // -- and these localhost lookups settle during the run-loop spins here. So
+  // once this allowed lookup is observed (and pending callbacks are drained
+  // below), a disallowed-host lookup/preconnect would already have been recorded
+  // if the leak were present.
+  const GURL allowed_url("https://b.test");
+  const net::NetworkAnonymizationKey allowed_nak =
+      main_frame_rfh->GetIsolationInfoForSubresources()
+          .network_anonymization_key();
+  ASSERT_TRUE(content::ExecJs(main_frame_rfh, content::JsReplace(R"(
+            var link = document.createElement('link');
+            link.rel = 'dns-prefetch';
+            link.href = $1;
+            document.body.appendChild(link);
+          )",
+                                                                 allowed_url)));
+  preconnect_manager_observer()->WaitUntilHostLookedUp(allowed_url.GetHost(),
+                                                       allowed_nak);
+  ASSERT_TRUE(preconnect_manager_observer()->HostFound(allowed_url.GetHost(),
+                                                       allowed_nak));
+
+  // Drain any pending preconnect-manager completion callbacks so the checks
+  // below observe fully-settled state.
+  base::RunLoop().RunUntilIdle();
+
+  // The HasHostBeenLookedUp call triggers because the preresolve reaches the
+  // network service, but the host is never found and the preconnect never
+  // occurs due to the Connection Allowlist.
+  EXPECT_FALSE(preconnect_manager_observer()->HasHostBeenLookedUp(
+      disallowed_url.GetHost(), disallowed_nak));
+  EXPECT_FALSE(preconnect_manager_observer()->HostFound(
+      disallowed_url.GetHost(), disallowed_nak));
+  EXPECT_FALSE(preconnect_manager_observer()->HasOriginAttemptedToPreconnect(
+      GURL("https://c.test/")));
 }
 
 IN_PROC_BROWSER_TEST_F(ConnectionAllowlistLoadingPredictorBrowserTest,
@@ -3475,6 +3265,491 @@ IN_PROC_BROWSER_TEST_F(ConnectionAllowlistLoadingPredictorBrowserTest,
       denied_prefetch_url.GetHost(), network_anonymization_key));
   EXPECT_FALSE(preconnect_manager_observer()->HostFound(
       denied_prefetch_url.GetHost(), network_anonymization_key));
+}
+
+// Verify that Connection-Allowlist policy is inherited by about:blank
+// iframes. When a parent document has Connection-Allowlist active, hints
+// injected into an about:blank iframe's contentDocument should be blocked
+// for non-allowlisted hosts.
+// Bug: crbug.com/496096539, crbug.com/496907108
+IN_PROC_BROWSER_TEST_F(ConnectionAllowlistLoadingPredictorBrowserTest,
+                       ConnectionAllowlistAboutBlankIframePolicyInheritance) {
+  const GURL main_url =
+      embedded_https_test_server().GetURL("a.test", "/connection-allowlist");
+  EXPECT_TRUE(ui_test_utils::NavigateToURL(browser(), main_url));
+
+  GURL dns_prefetch_url("https://c.test");
+
+  content::RenderFrameHost* main_frame_rfh = browser()
+                                                 ->GetTabStripModel()
+                                                 ->GetActiveWebContents()
+                                                 ->GetPrimaryMainFrame();
+  EXPECT_FALSE(main_frame_rfh->GetNetworkRestrictionsID().is_empty());
+
+  // Create an iframe and wait for it to load. The initial about:blank
+  // document should now correctly inherit policies and get a
+  // network_restrictions_id.
+  content::TestNavigationObserver observer(
+      browser()->GetTabStripModel()->GetActiveWebContents());
+  EXPECT_TRUE(ExecJs(main_frame_rfh, R"(
+            var iframe = document.createElement('iframe');
+            document.body.appendChild(iframe);
+          )"));
+  observer.Wait();
+
+  content::RenderFrameHost* child_frame_rfh =
+      content::ChildFrameAt(main_frame_rfh, 0);
+  ASSERT_TRUE(child_frame_rfh);
+  EXPECT_FALSE(child_frame_rfh->GetNetworkRestrictionsID().is_empty());
+
+  net::NetworkAnonymizationKey network_anonymization_key =
+      child_frame_rfh->GetIsolationInfoForSubresources()
+          .network_anonymization_key();
+
+  // Inject a dns-prefetch link into the iframe's contentDocument.
+  EXPECT_TRUE(ExecJs(child_frame_rfh, content::JsReplace(R"(
+                var link = document.createElement('link');
+                link.rel = 'dns-prefetch';
+                link.href = $1;
+                document.head.appendChild(link);
+          )",
+                                                         dns_prefetch_url)));
+
+  preconnect_manager_observer()->WaitUntilHostLookedUp(
+      dns_prefetch_url.GetHost(), network_anonymization_key);
+
+  EXPECT_TRUE(preconnect_manager_observer()->HasHostBeenLookedUp(
+      dns_prefetch_url.GetHost(), network_anonymization_key));
+  EXPECT_FALSE(preconnect_manager_observer()->HostFound(
+      dns_prefetch_url.GetHost(), network_anonymization_key))
+      << "DNS lookup via initial about:blank iframe contentWindow injection "
+         "should be blocked for non-allowlisted host.";
+}
+
+// Verify that Connection-Allowlist policy is inherited by space-prefixed
+// " about:" iframes. The space before "about:" should not prevent policy
+// inheritance from the parent document.
+IN_PROC_BROWSER_TEST_F(
+    ConnectionAllowlistLoadingPredictorBrowserTest,
+    ConnectionAllowlistSpacePrefixedAboutIframePolicyInheritance) {
+  const GURL main_url =
+      embedded_https_test_server().GetURL("a.test", "/connection-allowlist");
+  EXPECT_TRUE(ui_test_utils::NavigateToURL(browser(), main_url));
+
+  GURL dns_prefetch_url("https://c.test");
+
+  content::RenderFrameHost* main_frame_rfh = browser()
+                                                 ->GetTabStripModel()
+                                                 ->GetActiveWebContents()
+                                                 ->GetPrimaryMainFrame();
+  content::TestNavigationObserver observer(
+      browser()->GetTabStripModel()->GetActiveWebContents());
+  EXPECT_TRUE(ExecJs(main_frame_rfh, R"(
+            var iframe = document.createElement('iframe');
+            iframe.src = ' about:';
+            document.body.appendChild(iframe);
+          )"));
+  observer.Wait();
+
+  content::RenderFrameHost* child_frame_rfh =
+      content::ChildFrameAt(main_frame_rfh, 0);
+  ASSERT_TRUE(child_frame_rfh);
+  net::NetworkAnonymizationKey network_anonymization_key =
+      child_frame_rfh->GetIsolationInfoForSubresources()
+          .network_anonymization_key();
+
+  // Inject a dns-prefetch link into the iframe's contentDocument.
+  EXPECT_TRUE(ExecJs(child_frame_rfh, content::JsReplace(R"(
+              var link = document.createElement('link');
+              link.rel = 'dns-prefetch';
+              link.href = $1;
+              document.head.appendChild(link);
+            )",
+                                                         dns_prefetch_url)));
+
+  preconnect_manager_observer()->WaitUntilHostLookedUp(
+      dns_prefetch_url.GetHost(), network_anonymization_key);
+
+  EXPECT_TRUE(preconnect_manager_observer()->HasHostBeenLookedUp(
+      dns_prefetch_url.GetHost(), network_anonymization_key));
+  EXPECT_FALSE(preconnect_manager_observer()->HostFound(
+      dns_prefetch_url.GetHost(), network_anonymization_key))
+      << "DNS lookup via space-prefixed about: iframe contentWindow "
+         "injection should be blocked for non-allowlisted host.";
+}
+
+// Verify that entity-encoded rel attributes (e.g. rel="preco&#110;&#110;ect"
+// decoded by the HTML parser to "preconnect") are subject to
+// Connection-Allowlist enforcement when injected into an iframe's
+// contentDocument via innerHTML.
+IN_PROC_BROWSER_TEST_F(
+    ConnectionAllowlistLoadingPredictorBrowserTest,
+    ConnectionAllowlistEntityEncodedRelIframePolicyInheritance) {
+  const GURL main_url =
+      embedded_https_test_server().GetURL("a.test", "/connection-allowlist");
+  EXPECT_TRUE(ui_test_utils::NavigateToURL(browser(), main_url));
+
+  GURL dns_prefetch_url("https://c.test");
+
+  content::RenderFrameHost* main_frame_rfh = browser()
+                                                 ->GetTabStripModel()
+                                                 ->GetActiveWebContents()
+                                                 ->GetPrimaryMainFrame();
+  // Create about:blank iframe and wait for it to load.
+  content::TestNavigationObserver observer(
+      browser()->GetTabStripModel()->GetActiveWebContents());
+  EXPECT_TRUE(ExecJs(main_frame_rfh, R"(
+            var iframe = document.createElement('iframe');
+            iframe.src = 'about:blank';
+            document.body.appendChild(iframe);
+          )"));
+  observer.Wait();
+
+  content::RenderFrameHost* child_frame_rfh =
+      content::ChildFrameAt(main_frame_rfh, 0);
+  ASSERT_TRUE(child_frame_rfh);
+  net::NetworkAnonymizationKey network_anonymization_key =
+      child_frame_rfh->GetIsolationInfoForSubresources()
+          .network_anonymization_key();
+
+  // Inject entity-encoded rel via innerHTML. The HTML parser decodes
+  // "preco&#110;&#110;ect" to "preconnect".
+  EXPECT_TRUE(ExecJs(child_frame_rfh, content::JsReplace(R"(
+              document.head.innerHTML =
+                  '<link rel="preco&#110;&#110;ect" href="' + $1 + '">';
+            )",
+                                                         dns_prefetch_url)));
+
+  preconnect_manager_observer()->WaitUntilHostLookedUp(
+      dns_prefetch_url.GetHost(), network_anonymization_key);
+
+  EXPECT_TRUE(preconnect_manager_observer()->HasHostBeenLookedUp(
+      dns_prefetch_url.GetHost(), network_anonymization_key));
+  EXPECT_FALSE(preconnect_manager_observer()->HostFound(
+      dns_prefetch_url.GetHost(), network_anonymization_key))
+      << "Entity-encoded rel in iframe contentWindow should be blocked "
+         "for non-allowlisted host.";
+}
+
+class LoadingPredictorBrowserTestWithOptimizationGuideAndConnectionAllowlist
+    : public LoadingPredictorBrowserTestWithOptimizationGuide {
+ public:
+  LoadingPredictorBrowserTestWithOptimizationGuideAndConnectionAllowlist() {
+    connection_allowlist_feature_list_.InitWithFeatures(
+        {network::features::kConnectionAllowlists}, {});
+  }
+
+ private:
+  base::test::ScopedFeatureList connection_allowlist_feature_list_;
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    LoadingPredictorBrowserTestWithOptimizationGuideAndConnectionAllowlist,
+    testing::Combine(
+        /*IsLocalPredictionEnabled()=*/testing::Bool(),
+        /*ShouldUseOptimizationGuidePredictions()=*/testing::Bool(),
+        /*IsPrefetchEnabled()=*/testing::Values(false),
+        /*GetSubresourceType()=*/testing::Values("")));
+
+IN_PROC_BROWSER_TEST_P(
+    LoadingPredictorBrowserTestWithOptimizationGuideAndConnectionAllowlist,
+    PreconnectBlockedByConnectionAllowlist) {
+  GURL url = embedded_test_server()->GetURL(
+      "test.com", "/preload/connection_allowlist_redirect_allowed.html");
+  net::SchemefulSite site = net::SchemefulSite(url);
+  auto network_anonymization_key =
+      net::NetworkAnonymizationKey::CreateSameSite(std::move(site));
+
+  // 1. Navigate to first document and wait for it to complete.
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+
+  ASSERT_TRUE(browser()
+                  ->GetTabStripModel()
+                  ->GetActiveWebContents()
+                  ->GetPrimaryMainFrame()
+                  ->GetConnectionAllowlists()
+                  .enforced.has_value());
+
+  // 2. Set up optimization hints for the second navigation to secondnav.com.
+  GURL url2 = embedded_test_server()->GetURL("secondnav.com", "/title1.html");
+  net::SchemefulSite site2 = net::SchemefulSite(url2);
+  auto network_anonymization_key2 =
+      net::NetworkAnonymizationKey::CreateSameSite(std::move(site2));
+
+  // Set up optimization hints.
+  // 1. Allowed cross-origin preconnect (https://example.com)
+  // 2. Blocked cross-origin preconnect (https://blocked.com)
+  SetUpOptimizationHint(
+      url2, {Subresource("https://example.com",
+                         optimization_guide::proto::RESOURCE_TYPE_CSS,
+                         /*preconnect_only=*/true),
+             Subresource("https://blocked.com",
+                         optimization_guide::proto::RESOURCE_TYPE_CSS,
+                         /*preconnect_only=*/true)});
+
+  content::WebContents* tab =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  EXPECT_TRUE(
+      content::ExecJs(tab, content::JsReplace("window.location = $1", url2)));
+
+  // Same-origin preconnect for url2 navigation (to secondnav.com) should
+  // succeed because secondnav.com is also in the allowlist of url.
+  preconnect_manager_observer()->WaitUntilHostLookedUp(
+      url2.GetHost(), network_anonymization_key2);
+  EXPECT_TRUE(preconnect_manager_observer()->HostFound(
+      url2.GetHost(), network_anonymization_key2));
+
+  if (ShouldUseOptimizationGuidePredictions()) {
+    // Optimization Guide preconnect to https://example.com should succeed.
+    preconnect_manager_observer()->WaitUntilHostLookedUp(
+        "example.com", network_anonymization_key2);
+    EXPECT_TRUE(preconnect_manager_observer()->HostFound(
+        "example.com", network_anonymization_key2));
+
+    // Optimization Guide preconnect to https://blocked.com should fail.
+    preconnect_manager_observer()->WaitUntilHostLookedUp(
+        "blocked.com", network_anonymization_key2);
+    EXPECT_FALSE(preconnect_manager_observer()->HostFound(
+        "blocked.com", network_anonymization_key2));
+  } else {
+    // Optimization guide predictions are not used. So no preconnects to
+    // example.com or blocked.com should happen.
+    base::RunLoop().RunUntilIdle();
+    EXPECT_FALSE(preconnect_manager_observer()->HasHostBeenLookedUp(
+        "example.com", network_anonymization_key2));
+    EXPECT_FALSE(preconnect_manager_observer()->HasHostBeenLookedUp(
+        "blocked.com", network_anonymization_key2));
+  }
+}
+
+// A history navigation initiated by a document with a Connection-Allowlist
+// should not trigger any speculative preconnects, since those would be checked
+// against (and reported to) the initiator's Connection-Allowlist and disclose
+// the session history entry to it.
+IN_PROC_BROWSER_TEST_P(
+    LoadingPredictorBrowserTestWithOptimizationGuideAndConnectionAllowlist,
+    NoPreconnectForHistoryNavigationFromConnectionAllowlistInitiator) {
+  content::WebContents* tab =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  // Disable BFCache so that the history navigation below goes to the network.
+  content::DisableBackForwardCacheForTesting(
+      tab, content::BackForwardCache::DisableForTestingReason::
+               TEST_REQUIRES_NO_CACHING);
+
+  // secondnav.com is in the allowlist of `allowlist_url`, so the history
+  // navigation to it is not blocked.
+  GURL history_url =
+      embedded_test_server()->GetURL("secondnav.com", "/title1.html");
+  GURL allowlist_url = embedded_test_server()->GetURL(
+      "test.com", "/preload/connection_allowlist_redirect_allowed.html");
+  SetUpOptimizationHint(
+      history_url, {Subresource("https://example.com",
+                                optimization_guide::proto::RESOURCE_TYPE_CSS,
+                                /*preconnect_only=*/true)});
+
+  // 1. Create the session history entry, then navigate to a document with a
+  // Connection-Allowlist.
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), history_url));
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), allowlist_url));
+  ASSERT_TRUE(tab->GetPrimaryMainFrame()
+                  ->GetConnectionAllowlists()
+                  .enforced.has_value());
+
+  auto count_attempts = [&]() {
+    const std::vector<GURL>& history =
+        preconnect_manager_observer()->PreconnectUrlAttemptsHistory();
+    return std::ranges::count_if(history, [&](const GURL& origin) {
+      return origin == history_url.DeprecatedGetOriginAsURL() ||
+             origin == GURL("https://example.com");
+    });
+  };
+  const auto attempts_before_history_navigation = count_attempts();
+
+  // 2. Go back from the Connection-Allowlist document.
+  content::TestNavigationObserver back_observer(tab);
+  EXPECT_TRUE(content::ExecJs(tab, "history.back();"));
+  back_observer.Wait();
+  EXPECT_EQ(history_url, tab->GetLastCommittedURL());
+  base::RunLoop().RunUntilIdle();
+
+  // No preconnects should have been made for the history navigation.
+  EXPECT_EQ(attempts_before_history_navigation, count_attempts());
+}
+
+class LoadingPredictorPrefetchBrowserTestWithConnectionAllowlist
+    : public LoadingPredictorPrefetchBrowserTest {
+ public:
+  LoadingPredictorPrefetchBrowserTestWithConnectionAllowlist() {
+    connection_allowlist_feature_list_.InitWithFeatures(
+        {network::features::kConnectionAllowlists}, {});
+  }
+
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    LoadingPredictorPrefetchBrowserTest::SetUpCommandLine(command_line);
+    mock_cert_verifier_.SetUpCommandLine(command_line);
+    command_line->AppendSwitchASCII(network::switches::kIpAddressSpaceOverrides,
+                                    "127.0.0.1:0=public");
+  }
+
+  void SetUpInProcessBrowserTestFixture() override {
+    LoadingPredictorPrefetchBrowserTest::SetUpInProcessBrowserTestFixture();
+    mock_cert_verifier_.SetUpInProcessBrowserTestFixture();
+  }
+
+  void TearDownInProcessBrowserTestFixture() override {
+    LoadingPredictorPrefetchBrowserTest::TearDownInProcessBrowserTestFixture();
+    mock_cert_verifier_.TearDownInProcessBrowserTestFixture();
+  }
+
+  void SetUpOnMainThread() override {
+    LoadingPredictorPrefetchBrowserTest::SetUpOnMainThread();
+    // Note: Some prefetch behavior may rely on HTTPS. We configure the test
+    // server here to avoid any issues in this class and subclasses.
+    mock_cert_verifier_.mock_cert_verifier()->set_default_result(net::OK);
+    embedded_https_test_server().SetSSLConfig(
+        net::EmbeddedTestServer::CERT_TEST_NAMES);
+    embedded_https_test_server().AddDefaultHandlers();
+    embedded_https_test_server().RegisterRequestMonitor(base::BindRepeating(
+        &LoadingPredictorPrefetchBrowserTestWithConnectionAllowlist::
+            MonitorRequest,
+        base::Unretained(this)));
+    ASSERT_TRUE(embedded_https_test_server().Start());
+  }
+
+ protected:
+  virtual bool ShouldCheckObserver() const { return true; }
+  void RunTest() {
+    // Navigate to a document that has a connection allowlist only accepting
+    // example.com and secondnav.com. We use
+    // `connection_allowlist_redirect_allowed.html` because
+    // NetworkContext::Prefetch cancels the entire prefetch if the allowlist has
+    // a redirect policy of "block" (which is the default).
+    GURL url = embedded_https_test_server().GetURL(
+        "test.com", "/preload/connection_allowlist_redirect_allowed.html");
+
+    // 1. Navigate to first document and wait for it to complete.
+    ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+
+    ASSERT_TRUE(browser()
+                    ->GetTabStripModel()
+                    ->GetActiveWebContents()
+                    ->GetPrimaryMainFrame()
+                    ->GetConnectionAllowlists()
+                    .enforced.has_value());
+
+    // 2. Set up optimization hints for the second navigation to secondnav.com.
+    GURL url2 =
+        embedded_https_test_server().GetURL("secondnav.com", "/title1.html");
+
+    // Set up optimization hints.
+    // 1. Allowed cross-origin prefetch (https://example.com:<port>/css)
+    // 2. Blocked cross-origin prefetch (https://blocked.com:<port>/css)
+    GURL allowed_prefetch_url =
+        embedded_https_test_server().GetURL("example.com", "/css");
+    GURL blocked_prefetch_url =
+        embedded_https_test_server().GetURL("blocked.com", "/css");
+
+    SetUpOptimizationHint(
+        url2, {Subresource(allowed_prefetch_url.spec(),
+                           optimization_guide::proto::RESOURCE_TYPE_CSS,
+                           /*preconnect_only=*/false),
+               Subresource(blocked_prefetch_url.spec(),
+                           optimization_guide::proto::RESOURCE_TYPE_CSS,
+                           /*preconnect_only=*/false)});
+
+    // 3. Set expected requests.
+    // We only expect the allowed prefetch url.
+    std::vector<GURL> expected_requests = {allowed_prefetch_url};
+    SetExpectedRequests(std::move(expected_requests));
+
+    // 4. Initiate second navigation.
+    content::WebContents* tab =
+        browser()->GetTabStripModel()->GetActiveWebContents();
+    EXPECT_TRUE(
+        content::ExecJs(tab, content::JsReplace("window.location = $1", url2)));
+
+    // 5. Wait for the expected prefetch.
+    WaitForRequests();
+
+    if (ShouldCheckObserver()) {
+      // 6. Verify that the blocked prefetch failed.
+      prefetch_manager_observer()->WaitForPrefetchesForNavigation(url2);
+      const auto results = prefetch_manager_observer()->results();
+
+      bool found_allowed = false;
+      bool found_blocked = false;
+      for (const auto& result : results) {
+        if (result.prefetch_url == allowed_prefetch_url) {
+          EXPECT_EQ(result.status.error_code, net::OK);
+          found_allowed = true;
+        } else if (result.prefetch_url == blocked_prefetch_url) {
+          found_blocked = true;
+        }
+      }
+      EXPECT_TRUE(found_allowed);
+      EXPECT_FALSE(found_blocked);
+    } else {
+      // For NetworkContextPrefetch, we can't observe completion via
+      // PrefetchManager::Observer. Just wait a bit to ensure no unexpected
+      // requests (like the blocked one) arrive. We will still assert if any
+      // unexpected request is found in MonitorRequest;
+      base::RunLoop().RunUntilIdle();
+    }
+  }
+
+ private:
+  content::ContentMockCertVerifier mock_cert_verifier_;
+  base::test::ScopedFeatureList connection_allowlist_feature_list_;
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    LoadingPredictorPrefetchBrowserTestWithConnectionAllowlist,
+    testing::Combine(
+        /*IsLocalPredictionEnabled()=*/testing::Values(true, false),
+        /*ShouldUseOptimizationGuidePredictions()=*/
+        testing::Values(true),
+        /*IsPrefetchEnabled()=*/testing::Values(true),
+        /*GetSubresourceType()=*/testing::Values("all", "css", "js_css")));
+
+IN_PROC_BROWSER_TEST_P(
+    LoadingPredictorPrefetchBrowserTestWithConnectionAllowlist,
+    PrefetchBlockedByConnectionAllowlist) {
+  RunTest();
+}
+
+class
+    LoadingPredictorPrefetchBrowserTestWithConnectionAllowlistAndNetworkContextPrefetch
+    : public LoadingPredictorPrefetchBrowserTestWithConnectionAllowlist {
+ public:
+  LoadingPredictorPrefetchBrowserTestWithConnectionAllowlistAndNetworkContextPrefetch() {
+    network_context_prefetch_feature_list_.InitWithFeatures(
+        {features::kPrefetchManagerUseNetworkContextPrefetch,
+         network::features::kNetworkContextPrefetch},
+        {});
+  }
+
+  bool ShouldCheckObserver() const override { return false; }
+
+ private:
+  base::test::ScopedFeatureList network_context_prefetch_feature_list_;
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    LoadingPredictorPrefetchBrowserTestWithConnectionAllowlistAndNetworkContextPrefetch,
+    testing::Combine(
+        /*IsLocalPredictionEnabled()=*/testing::Values(true, false),
+        /*ShouldUseOptimizationGuidePredictions()=*/
+        testing::Values(true),
+        /*IsPrefetchEnabled()=*/testing::Values(true),
+        /*GetSubresourceType()=*/testing::Values("all", "css", "js_css")));
+
+IN_PROC_BROWSER_TEST_P(
+    LoadingPredictorPrefetchBrowserTestWithConnectionAllowlistAndNetworkContextPrefetch,
+    PrefetchBlockedByConnectionAllowlist) {
+  RunTest();
 }
 
 }  // namespace predictors

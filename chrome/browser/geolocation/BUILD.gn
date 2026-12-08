@@ -53,14 +53,10 @@ source_set("impl") {
     deps += [
       "//chrome/browser/android:tabs_public",
       "//chrome/browser/search_engines",
+      "//chrome/browser/webapps/installable:android",
       "//components/search_engines",
     ]
   }
-
-  # Standard for impl targets; on Android also provides access to browser
-  # headers (e.g. installed_webapp_bridge.h) via allow_circular_includes_from
-  # set in chrome/browser/BUILD.gn.
-  public_deps = [ "//chrome/browser:browser_public_dependencies" ]
 }
 
 source_set("unit_tests") {
@@ -68,10 +64,10 @@ source_set("unit_tests") {
   sources = [ "geolocation_permission_context_delegate_unittest.cc" ]
   deps = [
     ":impl",
-    "//chrome/browser",
     "//chrome/browser/content_settings",
     "//chrome/browser/permissions",
     "//chrome/test:test_support",
+    "//chrome/test/base:chrome_render_view_host_test_harness",
     "//components/content_settings/browser",
     "//components/permissions",
     "//components/permissions:test_support",
@@ -93,8 +89,8 @@ if (!is_android) {
       ":impl",
       "//base",
       "//chrome/browser",
+      "//chrome/browser/ui:browser_commands",
       "//chrome/test:test_support",
-      "//chrome/test:test_support_ui",
       "//components/content_settings/browser",
       "//components/content_settings/core/browser",
       "//components/content_settings/core/common",

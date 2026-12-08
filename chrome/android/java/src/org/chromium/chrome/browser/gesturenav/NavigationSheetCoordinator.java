@@ -26,7 +26,7 @@ import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.SheetState;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.StateChangeReason;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetObserver;
-import org.chromium.components.browser_ui.bottomsheet.EmptyBottomSheetObserver;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetType;
 import org.chromium.content_public.browser.NavigationHistory;
 import org.chromium.ui.modelutil.LayoutViewBuilder;
 import org.chromium.ui.modelutil.MVCListAdapter.ModelList;
@@ -40,6 +40,9 @@ import java.util.function.Supplier;
 /** Coordinator class for navigation sheet. TODO(jinsukkim): Write tests. */
 @NullMarked
 class NavigationSheetCoordinator implements BottomSheetContent, NavigationSheet {
+    private static final BottomSheetType BOTTOM_SHEET_TYPE =
+            new BottomSheetType.Builder().setUserInitiated(true).build();
+
     // Type of the navigation list item. We have only single type.
     static final int NAVIGATION_LIST_ITEM_TYPE_ID = 0;
 
@@ -65,10 +68,10 @@ class NavigationSheetCoordinator implements BottomSheetContent, NavigationSheet 
 
     private final View mToolbarView;
     private final LayoutInflater mLayoutInflater;
-    private final Supplier<BottomSheetController> mBottomSheetController;
+    private final Supplier<@Nullable BottomSheetController> mBottomSheetController;
     private final NavigationSheetMediator mMediator;
     private final BottomSheetObserver mSheetObserver =
-            new EmptyBottomSheetObserver() {
+            new BottomSheetObserver() {
                 @Override
                 public void onSheetClosed(@StateChangeReason int reason) {
                     close(false);
@@ -117,7 +120,7 @@ class NavigationSheetCoordinator implements BottomSheetContent, NavigationSheet 
     NavigationSheetCoordinator(
             View parent,
             Context context,
-            Supplier<BottomSheetController> bottomSheetController,
+            Supplier<@Nullable BottomSheetController> bottomSheetController,
             Profile profile) {
         mParentView = parent;
         mBottomSheetController = bottomSheetController;
@@ -141,7 +144,7 @@ class NavigationSheetCoordinator implements BottomSheetContent, NavigationSheet 
                         });
         mModelAdapter.registerType(
                 NAVIGATION_LIST_ITEM_TYPE_ID,
-                new LayoutViewBuilder(R.layout.navigation_popup_item),
+                new LayoutViewBuilder<>(R.layout.navigation_popup_item),
                 NavigationItemViewBinder::bind);
         mOpenSheetRunnable =
                 () -> {
@@ -174,12 +177,14 @@ class NavigationSheetCoordinator implements BottomSheetContent, NavigationSheet 
         // Incognito NTP.
         if (history.getEntryCount() == 0) return false;
         mMediator.populateEntries(history);
-        if (!mBottomSheetController.get().requestShowContent(this, true)) {
+        BottomSheetController controller = mBottomSheetController.get();
+        if (controller == null) return false;
+        if (!controller.requestShowContent(this, true)) {
             close(false);
             mContentView = null;
             return false;
         }
-        mBottomSheetController.get().addObserver(mSheetObserver);
+        controller.addObserver(mSheetObserver);
         if (expandIfSmall && history.getEntryCount() <= SKIP_PEEK_COUNT) {
             expandSheet();
         }
@@ -187,7 +192,9 @@ class NavigationSheetCoordinator implements BottomSheetContent, NavigationSheet 
     }
 
     private void expandSheet() {
-        mBottomSheetController.get().expandSheet();
+        BottomSheetController controller = mBottomSheetController.get();
+        assert controller != null;
+        controller.expandSheet();
     }
 
     // NavigationSheet
@@ -276,10 +283,10 @@ class NavigationSheetCoordinator implements BottomSheetContent, NavigationSheet 
     }
 
     private @SheetState int getTargetOrCurrentState() {
-        @SheetState int state = mBottomSheetController.get().getTargetSheetState();
-        return state != BottomSheetController.SheetState.NONE
-                ? state
-                : mBottomSheetController.get().getSheetState();
+        BottomSheetController controller = mBottomSheetController.get();
+        assert controller != null;
+        @SheetState int state = controller.getTargetSheetState();
+        return state != BottomSheetController.SheetState.NONE ? state : controller.getSheetState();
     }
 
     @Override
@@ -312,6 +319,11 @@ class NavigationSheetCoordinator implements BottomSheetContent, NavigationSheet 
     @Override
     public void destroy() {
         mMediator.destroy();
+    }
+
+    @Override
+    public BottomSheetType getSheetType() {
+        return BOTTOM_SHEET_TYPE;
     }
 
     @Override

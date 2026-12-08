@@ -24,6 +24,7 @@
 #include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_process_host_observer.h"
+#include "content/public/browser/weak_document_ptr.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver.h"
@@ -41,6 +42,7 @@
 #include "third_party/blink/public/mojom/blob/blob_url_store.mojom-forward.h"
 #include "third_party/blink/public/mojom/broadcastchannel/broadcast_channel.mojom.h"
 #include "third_party/blink/public/mojom/frame/back_forward_cache_controller.mojom.h"
+#include "third_party/blink/public/mojom/hid/hid.mojom-forward.h"
 #include "third_party/blink/public/mojom/idle/idle_manager.mojom-forward.h"
 #include "third_party/blink/public/mojom/loader/code_cache.mojom.h"
 #include "third_party/blink/public/mojom/loader/content_security_notifier.mojom.h"
@@ -56,7 +58,6 @@
 
 #if !BUILDFLAG(IS_ANDROID)
 #include "third_party/blink/public/mojom/direct_sockets/direct_sockets.mojom-forward.h"
-#include "third_party/blink/public/mojom/hid/hid.mojom-forward.h"
 #endif
 
 #if BUILDFLAG(ENABLE_COMPUTE_PRESSURE)
@@ -112,15 +113,15 @@ class CONTENT_EXPORT DedicatedWorkerHost final
       const blink::DedicatedWorkerToken& token,
       RenderProcessHost* worker_process_host,
       DedicatedWorkerCreator creator,
-      GlobalRenderFrameHostId ancestor_render_frame_host_id,
-      const blink::StorageKey& creator_storage_key,
+      WeakDocumentPtr ancestor_document,
+      const url::Origin& creator_origin,
+      const blink::StorageKey& worker_storage_key,
       const url::Origin& renderer_origin,
       const net::IsolationInfo& isolation_info,
       network::mojom::ClientSecurityStatePtr creator_client_security_state,
       const PolicyContainerPolicies& creator_policies,
       base::WeakPtr<CrossOriginEmbedderPolicyReporter> creator_coep_reporter,
-      const std::optional<base::UnguessableToken>&
-          creator_network_restrictions_id,
+      const base::UnguessableToken& creator_network_restrictions_id,
       mojo::PendingReceiver<blink::mojom::DedicatedWorkerHost> host,
       net::StorageAccessApiStatus storage_access_api_status);
 
@@ -134,10 +135,16 @@ class CONTENT_EXPORT DedicatedWorkerHost final
 
   const blink::DedicatedWorkerToken& GetToken() const { return token_; }
   RenderProcessHost* GetProcessHost() const { return worker_process_host_; }
-  const blink::StorageKey& GetStorageKey() const { return storage_key_; }
-  const GlobalRenderFrameHostId& GetAncestorRenderFrameHostId() const {
-    return ancestor_render_frame_host_id_;
+  const blink::StorageKey& GetWorkerStorageKey() const {
+    return worker_storage_key_;
   }
+  net::StorageAccessApiStatus storage_access_api_status() const {
+    return storage_access_api_status_;
+  }
+  GlobalRenderFrameHostId GetAncestorRenderFrameHostId() const;
+  // Returns the ancestor RenderFrameHost if it still hosts the document that
+  // created this worker, or nullptr otherwise.
+  RenderFrameHostImpl* GetAncestorRenderFrameHost() const;
   DedicatedWorkerCreator GetCreator() const { return creator_; }
   const std::optional<GURL>& GetFinalResponseURL() const {
     return final_response_url_;
@@ -147,8 +154,7 @@ class CONTENT_EXPORT DedicatedWorkerHost final
     return network_restrictions_id_;
   }
 
-  const std::optional<base::UnguessableToken>& creator_network_restrictions_id()
-      const {
+  const base::UnguessableToken& creator_network_restrictions_id() const {
     return creator_network_restrictions_id_;
   }
 
@@ -200,9 +206,7 @@ class CONTENT_EXPORT DedicatedWorkerHost final
 
   void BindSerialService(
       mojo::PendingReceiver<blink::mojom::SerialService> receiver);
-#if !BUILDFLAG(IS_ANDROID)
   void BindHidService(mojo::PendingReceiver<blink::mojom::HidService> receiver);
-#endif
 
   void StartScriptLoad(
       const GURL& script_url,
@@ -235,13 +239,11 @@ class CONTENT_EXPORT DedicatedWorkerHost final
 
   const network::CrossOriginEmbedderPolicy& cross_origin_embedder_policy()
       const {
-    DCHECK(worker_client_security_state_);
+    CHECK(worker_client_security_state_, base::NotFatalUntil::M160);
     return worker_client_security_state_->cross_origin_embedder_policy;
   }
 
-  ServiceWorkerMainResourceHandle* service_worker_handle() {
-    return service_worker_handle_.get();
-  }
+  bool file_url_support() const { return file_url_support_; }
 
 #if BUILDFLAG(ENABLE_COMPUTE_PRESSURE)
   PressureServiceForDedicatedWorker* pressure_service() {
@@ -299,6 +301,8 @@ class CONTENT_EXPORT DedicatedWorkerHost final
   }
 
  private:
+  friend class DedicatedWorkerServiceImplTest;
+
   // RenderProcessHostObserver:
   void RenderProcessExited(RenderProcessHost* render_process_host,
                            const ChildProcessTerminationInfo& info) override;
@@ -306,7 +310,7 @@ class CONTENT_EXPORT DedicatedWorkerHost final
   void RenderProcessHostDestroyed(RenderProcessHost* host) override;
 
   // LockObserver
-  void OnLockContention() override;
+  bool OnLockContention() override;
 
   // Called from `WorkerScriptFetcher`. Continues starting the dedicated worker
   // in the renderer process.
@@ -318,6 +322,12 @@ class CONTENT_EXPORT DedicatedWorkerHost final
 
   // Sets up the observer of network service crash.
   void ObserveNetworkServiceCrash(StoragePartitionImpl* storage_partition_impl);
+
+  // Creates a PendingURLLoaderFactoryBundle for non-network subresource
+  // requests from this worker.
+  std::unique_ptr<blink::PendingURLLoaderFactoryBundle>
+  CreateSubresourceLoaderFactoryBundle(
+      RenderFrameHostImpl* ancestor_render_frame_host);
 
   // Creates a network factory for subresource requests from this worker. The
   // network factory is meant to be passed to the renderer.
@@ -332,6 +342,8 @@ class CONTENT_EXPORT DedicatedWorkerHost final
 
   // Returns whether creator and worker's COEP values are compatible.
   bool CheckCOEP();
+
+  void UpdateIsolationInfoAndStorageAccessForOpaqueOrigin();
 
   base::WeakPtr<CrossOriginEmbedderPolicyReporter> GetWorkerCoepReporter();
 
@@ -357,28 +369,38 @@ class CONTENT_EXPORT DedicatedWorkerHost final
   // worker is nested.
   const DedicatedWorkerCreator creator_;
 
-  // The ID of the frame that owns this worker, either directly, or (in the case
-  // of nested workers) indirectly via a tree of dedicated workers.
-  const GlobalRenderFrameHostId ancestor_render_frame_host_id_;
+  // The document that owns this worker, either directly, or (in the case of
+  // nested workers) indirectly via a tree of dedicated workers.
+  const WeakDocumentPtr ancestor_document_;
 
   // The origin of the frame or dedicated worker that starts this worker.
   const url::Origin creator_origin_;
 
-  // The origin used by this dedicated worker on the renderer side. This will
-  // almost always be the same as `storage_key_`'s origin, except in the case of
-  // data: URL workers, as described in the linked bug.
-  // TODO(crbug.com/40051700): Make the storage key's origin always match this,
-  // so that we can stop tracking this separately.
-  const url::Origin renderer_origin_;
-
   // The storage key of this worker. This is used for storage partitioning and
   // for retrieving the origin of this worker
   // (https://html.spec.whatwg.org/C/#concept-settings-object-origin).
-  const blink::StorageKey storage_key_;
+  // Updated to an opaque StorageKey in `DidStartScriptLoad()` if the worker
+  // script response includes a CSP sandbox directive without
+  // `allow-same-origin` (when `kCSPSandboxedWorkerOpaqueOrigin` is enabled).
+  blink::StorageKey worker_storage_key_;
+  // Fallback opaque-origin StorageKey handed to nested workers when this worker
+  // is CSP-sandboxed without `allow-same-origin` and `worker_storage_key_`
+  // remains non-opaque (e.g., when `kCSPSandboxedWorkerOpaqueOrigin` is
+  // disabled). Derived once so that sibling nested workers share one opaque
+  // origin, like workers of a sandboxed document.
+  std::optional<blink::StorageKey> nested_worker_storage_key_for_sandbox_;
 
-  // The IsolationInfo associated with this worker. Same as that of the
-  // frame or the worker that created this worker.
-  const net::IsolationInfo isolation_info_;
+  // The origin used by this dedicated worker on the renderer side. This will
+  // almost always be the same as `worker_storage_key_`'s origin, except in the
+  // case of data: URL workers when the feature is disabled.
+  // TODO(crbug.com/40051700): Remove this when the feature is enabled by
+  // default.
+  url::Origin renderer_origin_;
+
+  // The IsolationInfo associated with this worker. Initialized from the frame
+  // or the worker that created this worker, and updated if this worker has an
+  // opaque origin.
+  net::IsolationInfo isolation_info_;
 
   const base::UnguessableToken reporting_source_;
 
@@ -467,10 +489,14 @@ class CONTENT_EXPORT DedicatedWorkerHost final
 
   // Nonce used to restrict network traffic for the main script fetch of this
   // worker.
-  const std::optional<base::UnguessableToken> creator_network_restrictions_id_;
+  const base::UnguessableToken creator_network_restrictions_id_;
 
   // The policies of the creator context. Used for inheritance.
   const PolicyContainerPolicies creator_policies_;
+
+  // The policy container host for this worker. Initialized in
+  // `DidStartScriptLoad()`.
+  scoped_refptr<PolicyContainerHost> policy_container_host_;
 
   base::WeakPtrFactory<DedicatedWorkerHost> weak_factory_{this};
 };

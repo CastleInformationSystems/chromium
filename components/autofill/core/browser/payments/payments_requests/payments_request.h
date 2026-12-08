@@ -5,15 +5,22 @@
 #ifndef COMPONENTS_AUTOFILL_CORE_BROWSER_PAYMENTS_PAYMENTS_REQUESTS_PAYMENTS_REQUEST_H_
 #define COMPONENTS_AUTOFILL_CORE_BROWSER_PAYMENTS_PAYMENTS_REQUESTS_PAYMENTS_REQUEST_H_
 
-#include <string>
+#include <stdint.h>
 
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "base/time/time.h"
 #include "base/values.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
 #include "components/autofill/core/browser/data_model/form_group.h"
 #include "components/autofill/core/browser/data_model/payments/credit_card.h"
+#include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/payments/client_behavior_constants.h"
 #include "components/autofill/core/browser/payments/payments_autofill_client.h"
-#include "components/autofill/core/common/autofill_payments_features.h"
 
 namespace autofill::payments {
 
@@ -22,6 +29,7 @@ namespace autofill::payments {
 inline constexpr int kUnmaskPaymentMethodBillableServiceNumber = 70154;
 inline constexpr int kUploadPaymentMethodBillableServiceNumber = 70073;
 inline constexpr int kMigrateCardsBillableServiceNumber = 70264;
+inline constexpr int kWalletPassBillableServiceNumber = 70758;
 
 // Shared class for the various Payments request types.
 class PaymentsRequest {
@@ -53,6 +61,9 @@ class PaymentsRequest {
 
   // Invokes the appropriate callback in the delegate based on what type of
   // request this is.
+  // Note: In `PaymentsNetworkInterfaceBase`, the request object is destroyed
+  // immediately after this method returns. Callers must not rely on the
+  // request object or any of its members staying alive after this call.
   virtual void RespondToDelegate(
       PaymentsAutofillClient::PaymentsRpcResult result) = 0;
 
@@ -89,15 +100,14 @@ class PaymentsRequest {
       int64_t external_customer_id);
 
  protected:
-  // Shared helper function that builds the Chrome user context which is then
+  // Shared helper functions that builds the Chrome user context which is then
   // set in the payment requests.
-  // Note: `full_sync_enabled` is being deprecated. Don't call this in new code.
-  // Use the below function instead.
+  base::DictValue BuildChromeUserContext();
+  base::DictValue BuildChromeUserContext(
+      const std::vector<ClientBehaviorConstants>& client_behavior_signals);
   base::DictValue BuildChromeUserContext(
       const std::vector<ClientBehaviorConstants>& client_behavior_signals,
       bool full_sync_enabled);
-  base::DictValue BuildChromeUserContext(
-      const std::vector<ClientBehaviorConstants>& client_behavior_signals);
 
   // Shared helper functoin that returns a dictionary with the structure
   // expected by Payments RPCs, containing each of the fields in |profile|,
@@ -133,6 +143,27 @@ class PaymentsRequest {
   // and end (ex. 1234-1234).
   std::vector<std::pair<int, int>> ParseSupportedCardBinRangesString(
       const std::string& supported_card_bin_ranges_string);
+
+ private:
+  friend class PaymentsRequestTestApi;
+
+  // Represents the client type, based on expectations in the
+  // ChromeUserContext::ClientType enum in the internal Payments proto. This
+  // list must stay consistent with that enum.
+  enum class ClientType {
+    kUnknown = 0,
+    kWindows = 1,
+    kMac = 2,
+    kLinux = 3,
+    kChromeOs = 4,
+    kClank = 5,
+    kBling = 6,
+    kMaxValue = kBling,
+  };
+
+  // Returns the user's client type, based on expectations in the
+  // ChromeUserContext::ClientType enum in the internal Payments proto.
+  PaymentsRequest::ClientType GetChromeUserContextClientType();
 };
 
 }  // namespace autofill::payments

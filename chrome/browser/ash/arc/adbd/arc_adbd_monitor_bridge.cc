@@ -15,14 +15,13 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
-#include "base/memory/singleton.h"
+#include "base/no_destructor.h"
 #include "base/strings/stringprintf.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
 #include "base/threading/thread_restrictions.h"
 #include "chrome/browser/ash/guest_os/guest_os_session_tracker.h"
 #include "chrome/browser/ash/guest_os/guest_os_session_tracker_factory.h"
-#include "chrome/browser/profiles/profile.h"
 #include "chromeos/ash/components/system/statistics_provider.h"
 #include "chromeos/ash/experiences/arc/arc_browser_context_keyed_service_factory_base.h"
 #include "chromeos/ash/experiences/arc/arc_util.h"
@@ -59,11 +58,12 @@ class ArcAdbdMonitorBridgeFactory
   static constexpr const char* kName = "ArcAdbdMonitorBridgeFactory";
 
   static ArcAdbdMonitorBridgeFactory* GetInstance() {
-    return base::Singleton<ArcAdbdMonitorBridgeFactory>::get();
+    static base::NoDestructor<ArcAdbdMonitorBridgeFactory> instance;
+    return instance.get();
   }
 
  private:
-  friend base::DefaultSingletonTraits<ArcAdbdMonitorBridgeFactory>;
+  friend base::NoDestructor<ArcAdbdMonitorBridgeFactory>;
   ArcAdbdMonitorBridgeFactory() = default;
   ~ArcAdbdMonitorBridgeFactory() override = default;
 };

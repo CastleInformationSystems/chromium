@@ -5,12 +5,12 @@
 import type {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 
 import {LineFocusType} from '../content/read_anything_types.js';
+import type {AudioBrowserProxy} from '../read_aloud/audio_browser_proxy.js';
+import {AudioBrowserProxyImpl} from '../read_aloud/audio_browser_proxy.js';
 
-// Constants for styling the app when page zoom changes.
-const OVERFLOW_X_TYPICAL = 'hidden';
-const OVERFLOW_X_SCROLL = 'scroll';
-const MIN_WIDTH_TYPICAL = 'auto';
-const MIN_WIDTH_OVERFLOW = 'fit-content';
+import type {VisualBrowserProxy} from './visual_browser_proxy.js';
+import {VisualBrowserProxyImpl} from './visual_browser_proxy.js';
+
 // Empty state colors.
 const EMPTY_STATE_HEADING = 'var(--color-read-anything-foreground';
 const EMPTY_STATE_BODY_DEFAULT =
@@ -48,6 +48,7 @@ const TOOLBAR_FOCUS_OUTLINE = 'var(--color-read-anything-toolbar-focus-outline';
 const ON_AUDIO_PLAYER_FOCUS_OUTLINE =
     'var(--color-read-anything-on-audio-player-focus-outline';
 const AUDIO_CONTROLS_ICON = 'var(--color-read-anything-audio-controls-icon';
+const FULL_PAGE_SCROLLBAR = 'var(--color-read-anything-full-page-scrollbar';
 // Line focus styles.
 // Determined by experimentation to balance visibility without risking
 // obstructing any text.
@@ -75,47 +76,39 @@ enum ColorSuffix {
 // Handles updating the visual styles for the Reading mode content panel.
 export class AppStyleUpdater {
   private app_: CrLitElement;
+  private visualBrowserProxy_: VisualBrowserProxy =
+      VisualBrowserProxyImpl.getInstance();
+  private audioBrowserProxy_: AudioBrowserProxy =
+      AudioBrowserProxyImpl.getInstance();
 
   constructor(app: CrLitElement) {
     this.app_ = app;
   }
 
   setMaxLineWidth() {
-    this.setStyle_('--max-width', `${chrome.readingMode.maxLineWidth}ch`);
+    this.setStyle_(
+        '--max-width', `${this.visualBrowserProxy_.getMaxLineWidth()}ch`);
   }
 
   setPaddingForLineFocus(padding: number) {
-    if (!chrome.readingMode.isLineFocusEnabled) {
-      return;
-    }
-
     this.setStyle_('--line-focus-padding', `${padding}px`);
   }
 
   getPaddingForLineFocus(): number {
-    if (!chrome.readingMode.isLineFocusEnabled) {
-      return 0;
-    }
     const padding = this.app_.style.getPropertyValue('--line-focus-padding');
     return padding ? parseInt(padding) : 0;
   }
 
-  setLineFocusPos(y: number, height: number|null, container: HTMLElement) {
-    const containerTop = container.offsetTop;
-    const containerHeight = container.offsetHeight;
+  setLineFocusPos(y: number, height: number) {
     this.setStyle_('--line-focus-y', `${y}px`);
-    this.setStyle_('--line-focus-clip-top', `-${y - containerTop}px`);
-    if (height) {
+    if (height > 0) {
       this.setStyle_('--line-focus-height', `${height}px`);
-      this.setStyle_(
-          '--line-focus-clip-bottom',
-          `${- (containerHeight - y - height + containerTop)}px`);
     }
   }
 
-  setLineFocusStyle(type?: LineFocusType) {
-    if (type === undefined || !chrome.readingMode.isLineFocusEnabled ||
-        type === LineFocusType.NONE) {
+  setLineFocusStyle(type: LineFocusType) {
+    this.setToolbarIconColorForLineFocus_(type);
+    if (type === LineFocusType.NONE) {
       this.setStyle_('--line-focus-display', 'none');
       return;
     }
@@ -134,13 +127,25 @@ export class AppStyleUpdater {
     this.setStyle_('--line-focus-display', 'block');
   }
 
+  private setToolbarIconColorForLineFocus_(type: LineFocusType) {
+    // Since the window line focus scrim goes into the toolbar area, update the
+    // toolbar icons as needed to maintain visibility on top of the dark scrim.
+    const isWindow = type === LineFocusType.WINDOW;
+    const colorSuffix =
+        isWindow ? ColorSuffix.DARK : this.getCurrentColorSuffix_();
+    this.setStyle_(
+        '--toolbar-icon-color', this.getToolbarIconColor_(colorSuffix));
+  }
+
   setLineFocusHeight() {
     // The height of the line focus underline should be dependent on the font
     // size. This height should be overridden dynamically if the line focus is a
     // window.
     this.setStyle_(
         '--line-focus-height',
-        `${chrome.readingMode.fontSize * LINE_FOCUS_LINE_HEIGHT_SCALE}px`);
+        `${
+            this.visualBrowserProxy_.getFontSize() *
+            LINE_FOCUS_LINE_HEIGHT_SCALE}px`);
   }
 
   setAllTextStyles() {
@@ -152,49 +157,38 @@ export class AppStyleUpdater {
   }
 
   setLineSpacing() {
-    this.setStyle_(
-        '--line-height',
-        `${
-            chrome.readingMode.getLineSpacingValue(
-                chrome.readingMode.lineSpacing)}`);
+    const lineHeight = this.visualBrowserProxy_.getLineSpacingValue(
+        this.visualBrowserProxy_.getLineSpacing());
+    this.setStyle_('--line-height', `${lineHeight}`);
+
+    const minLineHeight = this.visualBrowserProxy_.getLineSpacingValue(
+        this.visualBrowserProxy_.getStandardLineSpacing());
+    const pSpacing = minLineHeight ? (lineHeight / minLineHeight) : lineHeight;
+    this.setStyle_('--paragraph-spacing', `${pSpacing}em`);
   }
 
   setLetterSpacing() {
-    const letterSpacing = chrome.readingMode.getLetterSpacingValue(
-        chrome.readingMode.letterSpacing);
+    const letterSpacing = this.visualBrowserProxy_.getLetterSpacingValue(
+        this.visualBrowserProxy_.getLetterSpacing());
     this.setStyle_('--letter-spacing', `${letterSpacing}em`);
   }
 
   setFontSize() {
-    this.setStyle_('--font-size', `${chrome.readingMode.fontSize}em`);
+    this.setStyle_(
+        '--font-size', `${this.visualBrowserProxy_.getFontSize()}em`);
   }
 
   setFont() {
     this.setStyle_(
         '--font-family',
-        chrome.readingMode.getValidatedFontName(chrome.readingMode.fontName));
+        this.visualBrowserProxy_.getValidatedFontName(
+            this.visualBrowserProxy_.getFontName()));
   }
 
   setHighlight() {
     this.setStyle_(
         '--current-highlight-bg-color',
         this.getCurrentHighlightColor_(this.getCurrentColorSuffix_()));
-  }
-
-  resetToolbar() {
-    this.setStyle_('--app-overflow-x', OVERFLOW_X_TYPICAL);
-    this.setStyle_('--container-min-width', MIN_WIDTH_TYPICAL);
-  }
-
-  overflowToolbar(shouldScroll: boolean) {
-    this.setStyle_(
-        '--app-overflow-x',
-        shouldScroll ? OVERFLOW_X_SCROLL : OVERFLOW_X_TYPICAL);
-    this.setStyle_(
-        // When we scroll, we should allow the container to expand and scroll
-        // horizontally.
-        '--container-min-width',
-        shouldScroll ? MIN_WIDTH_OVERFLOW : MIN_WIDTH_TYPICAL);
   }
 
   setTheme() {
@@ -222,8 +216,22 @@ export class AppStyleUpdater {
     this.setStyle_(
         '--audio-player-icon-color',
         this.getAudioPlayerIconColor_(colorSuffix));
-    this.setStyle_(
-        '--toolbar-icon-color', this.getToolbarIconColor_(colorSuffix));
+    const lineFocusBg = this.app_.style.getPropertyValue('--line-focus-bg');
+    const isLineFocusWindow = lineFocusBg === LINE_FOCUS_BG_WINDOW;
+    if (!isLineFocusWindow) {
+      this.setStyle_('--line-focus-bg', this.getLineFocusColor_(colorSuffix));
+    }
+
+    // When line focus window mode is enabled, the toolbar icons are on top of
+    // a dark scrim, so they should not change color when the theme changes.
+    // Therefore, only update the toolbar icon colors when line focus is
+    // disabled (via flag), off, or in line mode.
+    const lineFocusDisplay =
+        this.app_.style.getPropertyValue('--line-focus-display');
+    if (lineFocusDisplay === 'none' || !isLineFocusWindow) {
+      this.setStyle_(
+          '--toolbar-icon-color', this.getToolbarIconColor_(colorSuffix));
+    }
     this.setStyle_(
         '--toolbar-icon-hover-background-color',
         this.getToolbarIconHoverBackgroundColor_(colorSuffix));
@@ -236,10 +244,15 @@ export class AppStyleUpdater {
     this.setStyle_(
         '--audio-controls-icon-color',
         this.getAudioControlsIconColor_(colorSuffix));
-    const lineFocusBg = this.app_.style.getPropertyValue('--line-focus-bg');
-    if (lineFocusBg !== LINE_FOCUS_BG_WINDOW) {
-      this.setStyle_('--line-focus-bg', this.getLineFocusColor_(colorSuffix));
-    }
+    this.setStyle_(
+        '--toggle-inactive-background-color',
+        this.getToggleInactiveBackgroundColor_(colorSuffix));
+    this.setStyle_(
+        '--toggle-active-background-color',
+        this.getToggleActiveBackgroundColor_(colorSuffix));
+    this.setStyle_(
+        '--color-read-anything-full-page-scrollbar',
+        this.getFullPageScrollbarColor_(colorSuffix));
 
     document.documentElement.style.setProperty(
         '--selection-color', this.getSelectionColor_(colorSuffix));
@@ -252,20 +265,20 @@ export class AppStyleUpdater {
   }
 
   private getCurrentColorSuffix_(): ColorSuffix {
-    switch (chrome.readingMode.colorTheme) {
-      case chrome.readingMode.lightTheme:
+    switch (this.visualBrowserProxy_.getColorTheme()) {
+      case this.visualBrowserProxy_.getLightTheme():
         return ColorSuffix.LIGHT;
-      case chrome.readingMode.darkTheme:
+      case this.visualBrowserProxy_.getDarkTheme():
         return ColorSuffix.DARK;
-      case chrome.readingMode.yellowTheme:
+      case this.visualBrowserProxy_.getYellowTheme():
         return ColorSuffix.YELLOW;
-      case chrome.readingMode.blueTheme:
+      case this.visualBrowserProxy_.getBlueTheme():
         return ColorSuffix.BLUE;
-      case chrome.readingMode.highContrastTheme:
+      case this.visualBrowserProxy_.getHighContrastTheme():
         return ColorSuffix.HIGH_CONTRAST;
-      case chrome.readingMode.lowContrastLightTheme:
+      case this.visualBrowserProxy_.getLowContrastLightTheme():
         return ColorSuffix.LOW_CONTRAST_LIGHT;
-      case chrome.readingMode.lowContrastDarkTheme:
+      case this.visualBrowserProxy_.getLowContrastDarkTheme():
         return ColorSuffix.LOW_CONTRAST_DARK;
       default:
         return ColorSuffix.DEFAULT;
@@ -282,7 +295,7 @@ export class AppStyleUpdater {
   }
 
   private getCurrentHighlightColor_(colorSuffix: ColorSuffix): string {
-    if (!chrome.readingMode.isHighlightOn()) {
+    if (!this.audioBrowserProxy_.isHighlightOn()) {
       return TRANSPARENT;
     }
     if (colorSuffix === ColorSuffix.DEFAULT) {
@@ -333,44 +346,68 @@ export class AppStyleUpdater {
 
   private getAudioPlayerBackgroundColor_(colorSuffix: ColorSuffix): string {
     return (colorSuffix === ColorSuffix.DEFAULT) ?
-        AUDIO_PLAYER_BACKGROUND :
+        `${AUDIO_PLAYER_BACKGROUND})` :
         `${AUDIO_PLAYER_BACKGROUND}${colorSuffix})`;
   }
 
   private getAudioPlayerIconColor_(colorSuffix: ColorSuffix): string {
     return (colorSuffix === ColorSuffix.DEFAULT) ?
-        AUDIO_PLAYER_ICON :
+        `${AUDIO_PLAYER_ICON})` :
         `${AUDIO_PLAYER_ICON}${colorSuffix})`;
   }
 
   private getToolbarIconColor_(colorSuffix: ColorSuffix): string {
     return (colorSuffix === ColorSuffix.DEFAULT) ?
-        TOOLBAR_ICON :
+        `${TOOLBAR_ICON})` :
         `${TOOLBAR_ICON}${colorSuffix})`;
   }
 
   private getToolbarIconHoverBackgroundColor_(colorSuffix: ColorSuffix):
       string {
     return (colorSuffix === ColorSuffix.DEFAULT) ?
-        TOOLBAR_ICON_HOVER_BACKGROUND :
-        (`${TOOLBAR_ICON_HOVER_BACKGROUND}${colorSuffix})`);
+        `${TOOLBAR_ICON_HOVER_BACKGROUND})` :
+        `${TOOLBAR_ICON_HOVER_BACKGROUND}${colorSuffix})`;
   }
 
   private getToolbarFocusOutlineColor_(colorSuffix: ColorSuffix): string {
     return (colorSuffix === ColorSuffix.DEFAULT) ?
-        TOOLBAR_FOCUS_OUTLINE :
-        (`${TOOLBAR_FOCUS_OUTLINE}${colorSuffix})`);
+        `${TOOLBAR_FOCUS_OUTLINE})` :
+        `${TOOLBAR_FOCUS_OUTLINE}${colorSuffix})`;
   }
 
   private getOnAudioPlayerFocusOutlineColor_(colorSuffix: ColorSuffix): string {
     return (colorSuffix === ColorSuffix.DEFAULT) ?
-        ON_AUDIO_PLAYER_FOCUS_OUTLINE :
-        (`${ON_AUDIO_PLAYER_FOCUS_OUTLINE}${colorSuffix})`);
+        `${ON_AUDIO_PLAYER_FOCUS_OUTLINE})` :
+        `${ON_AUDIO_PLAYER_FOCUS_OUTLINE}${colorSuffix})`;
   }
 
   private getAudioControlsIconColor_(colorSuffix: ColorSuffix): string {
     return (colorSuffix === ColorSuffix.DEFAULT) ?
-        AUDIO_CONTROLS_ICON :
+        `${AUDIO_CONTROLS_ICON})` :
         `${AUDIO_CONTROLS_ICON}${colorSuffix})`;
+  }
+
+  private getFullPageScrollbarColor_(colorSuffix: ColorSuffix): string {
+    return (colorSuffix === ColorSuffix.DEFAULT) ?
+        `${FULL_PAGE_SCROLLBAR})` :
+        `${FULL_PAGE_SCROLLBAR}${colorSuffix})`;
+  }
+
+  private getToggleInactiveBackgroundColor_(colorSuffix: ColorSuffix): string {
+    if (colorSuffix === ColorSuffix.BLUE) {
+      return `${AUDIO_PLAYER_ICON}${colorSuffix})`;
+    }
+    return (colorSuffix === ColorSuffix.DEFAULT) ?
+        `${AUDIO_PLAYER_BACKGROUND})` :
+        `${AUDIO_PLAYER_BACKGROUND}${colorSuffix})`;
+  }
+
+  private getToggleActiveBackgroundColor_(colorSuffix: ColorSuffix): string {
+    if (colorSuffix === ColorSuffix.BLUE) {
+      return `${AUDIO_PLAYER_BACKGROUND}${colorSuffix})`;
+    }
+    return (colorSuffix === ColorSuffix.DEFAULT) ?
+        `${AUDIO_PLAYER_ICON})` :
+        `${AUDIO_PLAYER_ICON}${colorSuffix})`;
   }
 }

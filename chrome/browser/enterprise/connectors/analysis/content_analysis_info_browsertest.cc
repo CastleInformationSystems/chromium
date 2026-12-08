@@ -4,32 +4,44 @@
 
 #include "chrome/browser/enterprise/connectors/analysis/content_analysis_info.h"
 
+#include <optional>
+
 #include "base/command_line.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/threading/thread_restrictions.h"
 #include "chrome/browser/enterprise/connectors/test/active_user_test_mixin.h"
+#include "chrome/browser/extensions/api/downloads/downloads_api.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/safe_browsing/safe_browsing_navigation_observer_manager_factory.h"
+#include "chrome/browser/safe_browsing/navigation_observer/safe_browsing_navigation_observer_manager_factory.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/mixin_based_in_process_browser_test.h"
-#include "chrome/test/base/test_browser_window.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/download/public/common/mock_download_item.h"
 #include "components/enterprise/connectors/core/content_area_user_provider.h"
-#include "components/safe_browsing/content/browser/safe_browsing_navigation_observer_manager.h"
+#include "components/enterprise/connectors/core/features.h"
+#include "components/safe_browsing/content/browser/navigation_observer/safe_browsing_navigation_observer_manager.h"
+#include "components/sessions/core/session_id.h"
 #include "components/signin/public/identity_manager/test_identity_manager_observer.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/download_item_utils.h"
+#include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/test/browser_test.h"
+#include "content/public/test/browser_test_utils.h"
 #include "google_apis/gaia/fake_gaia.h"
 #include "google_apis/gaia/gaia_constants.h"
 #include "google_apis/gaia/gaia_id.h"
 #include "google_apis/gaia/gaia_switches.h"
 #include "google_apis/gaia/gaia_urls.h"
 #include "net/dns/mock_host_resolver.h"
+#include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/embedded_test_server/http_response.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "url/origin.h"
 
 namespace enterprise_connectors {
 
@@ -415,11 +427,11 @@ IN_PROC_BROWSER_TEST_P(ActiveUserEmailBrowserTest, GetActiveUser) {
     expected_email = expected_default_active_email();
   }
   ASSERT_EQ(expected_email,
-            ContentAreaUserProvider::GetUser(browser()->profile(),
+            ContentAreaUserProvider::GetUser(browser()->GetProfile(),
                                              /*web_contents=*/nullptr, url()));
 
   auto* identity_manager =
-      IdentityManagerFactory::GetForProfile(browser()->profile());
+      IdentityManagerFactory::GetForProfile(browser()->GetProfile());
   ASSERT_EQ(expected_active_email(),
             GetActiveContentAreaUser(identity_manager, url()));
   ASSERT_EQ(expected_active_email(),
@@ -450,11 +462,11 @@ IN_PROC_BROWSER_TEST_P(ActiveUserEmailBrowserTest,
     expected_email = expected_default_active_email();
   }
   ASSERT_EQ(expected_email, ContentAreaUserProvider::GetUser(
-                                browser()->profile(),
+                                browser()->GetProfile(),
                                 /*web_contents=*/nullptr, non_urlf_url));
 
   auto* identity_manager =
-      IdentityManagerFactory::GetForProfile(browser()->profile());
+      IdentityManagerFactory::GetForProfile(browser()->GetProfile());
   ASSERT_EQ(expected_active_email(),
             GetActiveContentAreaUser(identity_manager, non_urlf_url));
 }
@@ -468,7 +480,7 @@ IN_PROC_BROWSER_TEST_P(ActiveFrameUserEmailBrowserTest, GetActiveUserForFrame) {
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), tab_url()));
   ASSERT_EQ(expected_active_email(),
             GetActiveFrameUser(
-                IdentityManagerFactory::GetForProfile(browser()->profile()),
+                IdentityManagerFactory::GetForProfile(browser()->GetProfile()),
                 tab_url(), frame_url()));
 }
 
@@ -483,7 +495,7 @@ IN_PROC_BROWSER_TEST_P(ReferrerChainActiveUserEmailBrowserTest,
   GURL url("https://docs.google.com/");
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
   ASSERT_EQ(ContentAreaUserProvider::GetUser(
-                browser()->profile(),
+                browser()->GetProfile(),
                 browser()->tab_strip_model()->GetActiveWebContents(), url),
             expected_active_email());
 }
@@ -491,5 +503,105 @@ IN_PROC_BROWSER_TEST_P(ReferrerChainActiveUserEmailBrowserTest,
 INSTANTIATE_TEST_SUITE_P(,
                          ReferrerChainActiveUserEmailBrowserTest,
                          testing::ValuesIn(ReferrerChainTestCases()));
+
+using DownloadContentAreaUserProviderTest = InProcessBrowserTest;
+
+IN_PROC_BROWSER_TEST_F(DownloadContentAreaUserProviderTest, FrameUrlChain) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  // Navigate to a page with an existing iframe.
+  GURL main_url = embedded_test_server()->GetURL("/iframe.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), main_url));
+
+  content::WebContents* web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+
+  GURL iframe_url = embedded_test_server()->GetURL("/title1.html");
+  content::RenderFrameHost* child_rfh =
+      content::ChildFrameAt(web_contents->GetPrimaryMainFrame(), 0);
+  ASSERT_TRUE(child_rfh);
+
+  // Focus the main frame, simulating focus shifting away from the iframe.
+  web_contents->Focus();
+
+  // Construct a mock DownloadItem originating from the child frame.
+  GURL empty_url;
+  std::vector<GURL> empty_url_chain;
+  std::optional<url::Origin> no_initiator;
+  testing::NiceMock<download::MockDownloadItem> mock_download_item;
+  ON_CALL(mock_download_item, GetURL())
+      .WillByDefault(testing::ReturnRef(empty_url));
+  ON_CALL(mock_download_item, GetTabUrl())
+      .WillByDefault(testing::ReturnRef(empty_url));
+  ON_CALL(mock_download_item, GetUrlChain())
+      .WillByDefault(testing::ReturnRef(empty_url_chain));
+  ON_CALL(mock_download_item, GetRequestInitiator())
+      .WillByDefault(testing::ReturnRef(no_initiator));
+
+  content::DownloadItemUtils::AttachInfo(&mock_download_item,
+                                         browser()->GetProfile(), web_contents,
+                                         child_rfh->GetGlobalId());
+
+  // Initialize the provider, trigger iframe urls collection.
+  DownloadContentAreaUserProvider provider(mock_download_item);
+
+  // Verify that the iframe url chain contains the initiating iframe despite
+  // main frame focus.
+  auto frame_url_chain = provider.frame_url_chain();
+  ASSERT_EQ(1u, frame_url_chain.size());
+  EXPECT_EQ(iframe_url.spec(), frame_url_chain[0]);
+}
+
+// Enables extension-initiator reporting. The feature must be overridden in the
+// fixture constructor, before the browser process initializes FeatureList.
+class DownloadContentAreaUserProviderInitiatorTest
+    : public InProcessBrowserTest {
+ public:
+  DownloadContentAreaUserProviderInitiatorTest() {
+    feature_list_.InitAndEnableFeature(kEnterpriseExtensionActorAttribution);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(DownloadContentAreaUserProviderInitiatorTest,
+                       ExtensionInitiator) {
+  constexpr char kExtensionId[] = "abcdefghijklmnopabcdefghijklmnop";
+  constexpr char kExtensionName[] = "Test Extension";
+
+  GURL empty_url;
+  std::vector<GURL> empty_url_chain;
+  std::optional<url::Origin> no_initiator;
+  testing::NiceMock<download::MockDownloadItem> mock_download_item;
+  ON_CALL(mock_download_item, GetURL())
+      .WillByDefault(testing::ReturnRef(empty_url));
+  ON_CALL(mock_download_item, GetTabUrl())
+      .WillByDefault(testing::ReturnRef(empty_url));
+  ON_CALL(mock_download_item, GetUrlChain())
+      .WillByDefault(testing::ReturnRef(empty_url_chain));
+  ON_CALL(mock_download_item, GetRequestInitiator())
+      .WillByDefault(testing::ReturnRef(no_initiator));
+  content::DownloadItemUtils::AttachInfo(
+      &mock_download_item, browser()->GetProfile(),
+      browser()->tab_strip_model()->GetActiveWebContents(),
+      content::GlobalRenderFrameHostId());
+
+  // Not initiated by an extension.
+  EXPECT_FALSE(DownloadContentAreaUserProvider(mock_download_item)
+                   .extension_initiator()
+                   .has_value());
+
+  // Marks the item as initiated via the chrome.downloads API.
+  // `DownloadedByExtension` attaches itself to the item as user data.
+  new extensions::DownloadedByExtension(&mock_download_item, kExtensionId,
+                                        kExtensionName);
+
+  auto initiator =
+      DownloadContentAreaUserProvider(mock_download_item).extension_initiator();
+  ASSERT_TRUE(initiator.has_value());
+  EXPECT_EQ(kExtensionId, initiator->id());
+  EXPECT_EQ(kExtensionName, initiator->name());
+}
 
 }  // namespace enterprise_connectors

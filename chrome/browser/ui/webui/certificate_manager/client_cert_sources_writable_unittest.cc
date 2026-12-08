@@ -27,10 +27,10 @@
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/testing_profile_manager.h"
 #include "components/prefs/pref_service.h"
-#include "components/user_manager/scoped_user_manager.h"
+#include "components/user_manager/test_helper.h"
 #include "content/public/browser/web_contents.h"
+#include "crypto/hash.h"
 #include "crypto/nss_util_internal.h"
-#include "crypto/sha2.h"
 #include "net/cert/nss_cert_database.h"
 #include "net/cert/x509_util_nss.h"
 #include "net/test/cert_test_util.h"
@@ -42,13 +42,13 @@
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/constants/ash_features.h"
-#include "chrome/browser/ash/crosapi/crosapi_manager.h"
+#include "ash/constants/ash_pref_names.h"
 #include "chrome/browser/ash/kcer/kcer_factory_ash.h"
-#include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
-#include "chromeos/ash/components/login/login_state/login_state.h"
 #include "chromeos/constants/chromeos_features.h"
+#include "components/account_id/account_id_literal.h"
 #include "crypto/scoped_test_nss_chromeos_user.h"
 #include "crypto/scoped_test_system_nss_key_slot.h"
+#include "google_apis/gaia/gaia_id.h"
 #endif
 
 #if BUILDFLAG(IS_LINUX)
@@ -60,7 +60,9 @@ using testing::ElementsAre;
 namespace {
 
 #if BUILDFLAG(IS_CHROMEOS)
-constexpr char kUsername[] = "test@example.com";
+constexpr AccountId::Literal kAccountId =
+    AccountId::Literal::FromUserEmailGaiaId("test@example.com",
+                                            GaiaId::Literal("123456"));
 #endif
 
 bool SlotContainsCertWithHash(PK11SlotInfo* slot, std::string_view hash_hex) {
@@ -85,7 +87,7 @@ bool SlotContainsCertWithHash(PK11SlotInfo* slot, std::string_view hash_hex) {
 }
 
 std::string HexHash(base::span<const uint8_t> data) {
-  return base::HexEncodeLower(crypto::SHA256Hash(data));
+  return base::HexEncodeLower(crypto::hash::Sha256(data));
 }
 
 class FakeCertificateManagerPage
@@ -150,29 +152,25 @@ class ClientCertSourceWritableUnitTest
       public testing::WithParamInterface<bool>
 {
  public:
-  void SetUp() override {
-    ASSERT_TRUE(profile_manager_.SetUp());
+#if BUILDFLAG(IS_CHROMEOS)
+  // nss_service_chromeos configures the system slot only for affiliated users.
+  ClientCertSourceWritableUnitTest()
+      : ChromeRenderViewHostTestHarness(LogInParams{.account_id = kAccountId,
+                                                    .is_managed = true,
+                                                    .is_affiliated = true}) {}
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
+  void SetUp() override {
 #if BUILDFLAG(IS_CHROMEOS)
     ASSERT_TRUE(test_nss_user_.constructed_successfully());
     test_nss_user_.FinishInit();
-
-    ash::LoginState::Initialize();
-    crosapi_manager_ = std::make_unique<crosapi::CrosapiManager>();
+#else
+    ASSERT_TRUE(profile_manager_.SetUp());
 #endif
 
     ChromeRenderViewHostTestHarness::SetUp();
 
-#if BUILDFLAG(IS_CHROMEOS)
-    fake_user_manager_.Reset(std::make_unique<ash::FakeChromeUserManager>());
-    // is_affiliated=true is required for nss_service_chromeos to configure the
-    // system slot.
-    fake_user_manager_->AddUserWithAffiliationAndTypeAndProfile(
-        account_, /*is_affiliated=*/true, user_manager::UserType::kRegular,
-        profile());
-    fake_user_manager_->OnUserProfileCreated(account_, profile()->GetPrefs());
-    fake_user_manager_->LoginUser(account_);
-#else
+#if !BUILDFLAG(IS_CHROMEOS)
     nss_service_ = FakeNssService::InitializeForBrowserContext(profile());
 #endif
 
@@ -187,9 +185,6 @@ class ClientCertSourceWritableUnitTest
     ui::SelectFileDialog::SetFactory(nullptr);
     cert_source_.reset();
 #if BUILDFLAG(IS_CHROMEOS)
-    fake_user_manager_.Reset();
-    crosapi_manager_.reset();
-    ash::LoginState::Shutdown();
     kcer::KcerFactoryAsh::ClearNssTokenMapForTesting();
 #else
     nss_service_ = nullptr;
@@ -201,7 +196,7 @@ class ClientCertSourceWritableUnitTest
   bool use_hardware_backed() const { return GetParam(); }
 
   std::string username_hash() const {
-    return user_manager::FakeUserManager::GetFakeUsernameHash(account_);
+    return user_manager::TestHelper::GetFakeUsernameHash(kAccountId);
   }
 #endif
 
@@ -294,22 +289,22 @@ class ClientCertSourceWritableUnitTest
       return {};
     }
 
-    net::ScopedCERTCertificateList imported_certs;
-    int r = nss_db->ImportFromPKCS12(slot.get(), std::move(p12_file_data),
-                                     base::UTF8ToUTF16(password),
-                                     /*is_extractable=*/true, &imported_certs);
+    net::ScopedCERTCertificateList imported_certs_with_keys;
+    int r = nss_db->ImportFromPKCS12(
+        slot.get(), std::move(p12_file_data), base::UTF8ToUTF16(password),
+        /*is_extractable=*/true, &imported_certs_with_keys);
     if (r != net::OK) {
       ADD_FAILURE() << "NSS import result " << r;
       return {};
     }
-    if (imported_certs.size() != 1) {
-      ADD_FAILURE() << "NSS imported " << imported_certs.size()
-                    << " certs, expected 1";
+    if (imported_certs_with_keys.size() != 1) {
+      ADD_FAILURE() << "NSS imported " << imported_certs_with_keys.size()
+                    << " certs with keys, expected 1";
       return {};
     }
 
-    return HexHash(
-        net::x509_util::CERTCertificateAsSpan(imported_certs[0].get()));
+    return HexHash(net::x509_util::CERTCertificateAsSpan(
+        imported_certs_with_keys[0].get()));
   }
 
   std::string ImportToUserSlotForTesting(base::FilePath file_path,
@@ -336,19 +331,13 @@ class ClientCertSourceWritableUnitTest
  protected:
 #if BUILDFLAG(IS_CHROMEOS)
   base::test::ScopedFeatureList feature_list_;
-  AccountId account_{AccountId::FromUserEmail(kUsername)};
   crypto::ScopedTestNSSChromeOSUser test_nss_user_{username_hash()};
   crypto::ScopedTestSystemNSSKeySlot test_nss_system_slot_{
       /*simulate_token_loader=*/true};
-
-  std::unique_ptr<crosapi::CrosapiManager> crosapi_manager_;
-  user_manager::TypedScopedUserManager<ash::FakeChromeUserManager>
-      fake_user_manager_;
 #else
   raw_ptr<FakeNssService> nss_service_;
-#endif
-
   TestingProfileManager profile_manager_{TestingBrowserProcess::GetGlobal()};
+#endif
 
   mojo::Remote<certificate_manager::mojom::CertificateManagerPage>
       fake_page_remote_;
@@ -379,8 +368,8 @@ TEST_P(ClientCertSourceWritableUnitTest, TriggerReloadOnKcerDbChange) {
 TEST_P(ClientCertSourceWritableUnitTest,
        ImportPkcs12AndGetCertificateInfosAndDelete) {
 #if BUILDFLAG(IS_CHROMEOS)
-  EXPECT_FALSE(
-      profile()->GetPrefs()->GetBoolean(prefs::kNssChapsDualWrittenCertsExist));
+  EXPECT_FALSE(profile()->GetPrefs()->GetBoolean(
+      ash::prefs::kNssChapsDualWrittenCertsExist));
 #endif
 
   ui::FakeSelectFileDialog::Factory* factory =
@@ -420,9 +409,9 @@ TEST_P(ClientCertSourceWritableUnitTest,
   // The cert should be dual written only if dual-write feature is enabled
   // and the import was not hardware backed (if it's hardware backed it
   // already gets imported to Chaps so the dual write isn't needed.)
-  EXPECT_EQ(
-      profile()->GetPrefs()->GetBoolean(prefs::kNssChapsDualWrittenCertsExist),
-      !use_hardware_backed());
+  EXPECT_EQ(profile()->GetPrefs()->GetBoolean(
+                ash::prefs::kNssChapsDualWrittenCertsExist),
+            !use_hardware_backed());
 #endif
 
   EXPECT_TRUE(NSSContainsCertWithHash(client_1_hash_hex));
@@ -454,9 +443,9 @@ TEST_P(ClientCertSourceWritableUnitTest, PolicyAllAllowsDeletion) {
   std::string client_1_hash_hex = ImportToUserSlotForTesting(
       net::GetTestCertsDirectory().AppendASCII("client_1.p12"), "chrome");
   ASSERT_FALSE(client_1_hash_hex.empty());
-  std::string client_4_hash_hex = ImportToSystemSlotForTesting(
-      net::GetTestCertsDirectory().AppendASCII("client_4.p12"), "chrome");
-  ASSERT_FALSE(client_4_hash_hex.empty());
+  std::string client_p256_hash_hex = ImportToSystemSlotForTesting(
+      net::GetTestCertsDirectory().AppendASCII("client_p256.p12"), "chrome");
+  ASSERT_FALSE(client_p256_hash_hex.empty());
 
   profile()->GetPrefs()->SetInteger(
       prefs::kClientCertificateManagementAllowed,
@@ -465,8 +454,8 @@ TEST_P(ClientCertSourceWritableUnitTest, PolicyAllAllowsDeletion) {
   EXPECT_TRUE(GetCertificateInfosContainsCertWithHash(client_1_hash_hex));
   EXPECT_TRUE(GetCertificateInfosIsCertDeletable(client_1_hash_hex));
 
-  EXPECT_TRUE(GetCertificateInfosContainsCertWithHash(client_4_hash_hex));
-  EXPECT_TRUE(GetCertificateInfosIsCertDeletable(client_4_hash_hex));
+  EXPECT_TRUE(GetCertificateInfosContainsCertWithHash(client_p256_hash_hex));
+  EXPECT_TRUE(GetCertificateInfosIsCertDeletable(client_p256_hash_hex));
 
   {
     fake_page_->set_mocked_confirmation_result(true);
@@ -486,7 +475,7 @@ TEST_P(ClientCertSourceWritableUnitTest, PolicyAllAllowsDeletion) {
     fake_page_->set_mocked_confirmation_result(true);
     base::test::TestFuture<certificate_manager::mojom::ActionResultPtr>
         delete_waiter;
-    cert_source_->DeleteCertificate("", client_4_hash_hex,
+    cert_source_->DeleteCertificate("", client_p256_hash_hex,
                                     delete_waiter.GetCallback());
 
     certificate_manager::mojom::ActionResultPtr delete_result =
@@ -494,7 +483,7 @@ TEST_P(ClientCertSourceWritableUnitTest, PolicyAllAllowsDeletion) {
     ASSERT_TRUE(delete_result);
     ASSERT_TRUE(delete_result->is_success());
   }
-  EXPECT_FALSE(GetCertificateInfosContainsCertWithHash(client_4_hash_hex));
+  EXPECT_FALSE(GetCertificateInfosContainsCertWithHash(client_p256_hash_hex));
 }
 
 TEST_P(ClientCertSourceWritableUnitTest,
@@ -502,9 +491,9 @@ TEST_P(ClientCertSourceWritableUnitTest,
   std::string client_1_hash_hex = ImportToUserSlotForTesting(
       net::GetTestCertsDirectory().AppendASCII("client_1.p12"), "chrome");
   ASSERT_FALSE(client_1_hash_hex.empty());
-  std::string client_4_hash_hex = ImportToSystemSlotForTesting(
-      net::GetTestCertsDirectory().AppendASCII("client_4.p12"), "chrome");
-  ASSERT_FALSE(client_4_hash_hex.empty());
+  std::string client_p256_hash_hex = ImportToSystemSlotForTesting(
+      net::GetTestCertsDirectory().AppendASCII("client_p256.p12"), "chrome");
+  ASSERT_FALSE(client_p256_hash_hex.empty());
 
   profile()->GetPrefs()->SetInteger(
       prefs::kClientCertificateManagementAllowed,
@@ -515,8 +504,8 @@ TEST_P(ClientCertSourceWritableUnitTest,
   EXPECT_TRUE(GetCertificateInfosIsCertDeletable(client_1_hash_hex));
 
   // A client certificate in the system slot should not be deletable.
-  EXPECT_TRUE(GetCertificateInfosContainsCertWithHash(client_4_hash_hex));
-  EXPECT_FALSE(GetCertificateInfosIsCertDeletable(client_4_hash_hex));
+  EXPECT_TRUE(GetCertificateInfosContainsCertWithHash(client_p256_hash_hex));
+  EXPECT_FALSE(GetCertificateInfosIsCertDeletable(client_p256_hash_hex));
 
   {
     fake_page_->set_mocked_confirmation_result(true);
@@ -536,7 +525,7 @@ TEST_P(ClientCertSourceWritableUnitTest,
     fake_page_->set_mocked_confirmation_result(true);
     base::test::TestFuture<certificate_manager::mojom::ActionResultPtr>
         delete_waiter;
-    cert_source_->DeleteCertificate("", client_4_hash_hex,
+    cert_source_->DeleteCertificate("", client_p256_hash_hex,
                                     delete_waiter.GetCallback());
 
     certificate_manager::mojom::ActionResultPtr delete_result =
@@ -547,16 +536,16 @@ TEST_P(ClientCertSourceWritableUnitTest,
               l10n_util::GetStringUTF8(
                   IDS_SETTINGS_CERTIFICATE_MANAGER_V2_DELETE_ERROR));
   }
-  EXPECT_TRUE(GetCertificateInfosContainsCertWithHash(client_4_hash_hex));
+  EXPECT_TRUE(GetCertificateInfosContainsCertWithHash(client_p256_hash_hex));
 }
 
 TEST_P(ClientCertSourceWritableUnitTest, PolicyNoneDoesNotAllowDeletion) {
   std::string client_1_hash_hex = ImportToUserSlotForTesting(
       net::GetTestCertsDirectory().AppendASCII("client_1.p12"), "chrome");
   ASSERT_FALSE(client_1_hash_hex.empty());
-  std::string client_4_hash_hex = ImportToSystemSlotForTesting(
-      net::GetTestCertsDirectory().AppendASCII("client_4.p12"), "chrome");
-  ASSERT_FALSE(client_4_hash_hex.empty());
+  std::string client_p256_hash_hex = ImportToSystemSlotForTesting(
+      net::GetTestCertsDirectory().AppendASCII("client_p256.p12"), "chrome");
+  ASSERT_FALSE(client_p256_hash_hex.empty());
 
   profile()->GetPrefs()->SetInteger(
       prefs::kClientCertificateManagementAllowed,
@@ -565,8 +554,8 @@ TEST_P(ClientCertSourceWritableUnitTest, PolicyNoneDoesNotAllowDeletion) {
   EXPECT_TRUE(GetCertificateInfosContainsCertWithHash(client_1_hash_hex));
   EXPECT_FALSE(GetCertificateInfosIsCertDeletable(client_1_hash_hex));
 
-  EXPECT_TRUE(GetCertificateInfosContainsCertWithHash(client_4_hash_hex));
-  EXPECT_FALSE(GetCertificateInfosIsCertDeletable(client_4_hash_hex));
+  EXPECT_TRUE(GetCertificateInfosContainsCertWithHash(client_p256_hash_hex));
+  EXPECT_FALSE(GetCertificateInfosIsCertDeletable(client_p256_hash_hex));
 
   {
     fake_page_->set_mocked_confirmation_result(true);
@@ -589,7 +578,7 @@ TEST_P(ClientCertSourceWritableUnitTest, PolicyNoneDoesNotAllowDeletion) {
     fake_page_->set_mocked_confirmation_result(true);
     base::test::TestFuture<certificate_manager::mojom::ActionResultPtr>
         delete_waiter;
-    cert_source_->DeleteCertificate("", client_4_hash_hex,
+    cert_source_->DeleteCertificate("", client_p256_hash_hex,
                                     delete_waiter.GetCallback());
 
     certificate_manager::mojom::ActionResultPtr delete_result =
@@ -600,7 +589,7 @@ TEST_P(ClientCertSourceWritableUnitTest, PolicyNoneDoesNotAllowDeletion) {
               l10n_util::GetStringUTF8(
                   IDS_SETTINGS_CERTIFICATE_MANAGER_V2_DELETE_ERROR));
   }
-  EXPECT_TRUE(GetCertificateInfosContainsCertWithHash(client_4_hash_hex));
+  EXPECT_TRUE(GetCertificateInfosContainsCertWithHash(client_p256_hash_hex));
 }
 
 TEST_P(ClientCertSourceWritableUnitTest, ImportPkcs12NotAllowedByPolicy) {

@@ -734,12 +734,20 @@ VideoEncoderOutput Av1VideoEncoder::GetEncoderOutput(
       output.key_frame = (pkt->data.frame.flags & AOM_FRAME_IS_KEY) != 0;
       output.temporal_id = output.key_frame ? 0 : temporal_id;
       output.color_space = color_space;
+      int qp = -1;
+      if (aom_codec_control(codec_.get(), AOME_GET_LAST_QUANTIZER_64, &qp) ==
+              AOM_CODEC_OK &&
+          qp >= 0) {
+        constexpr double kMaxAv1Quantizer = 63.0;
+        output.qp = std::clamp(qp / kMaxAv1Quantizer, 0.0, 1.0);
+      }
     }
   }
   return output;
 }
 
-EncoderStatus::Or<int> Av1VideoEncoder::AssignNextTemporalId(bool key_frame) {
+base::expected<int, EncoderStatus> Av1VideoEncoder::AssignNextTemporalId(
+    bool key_frame) {
   if (svc_params_.number_temporal_layers <= 1) {
     return 0;
   }
@@ -774,7 +782,8 @@ EncoderStatus::Or<int> Av1VideoEncoder::AssignNextTemporalId(bool key_frame) {
   if (error != AOM_CODEC_OK) {
     auto msg = LogAomErrorMessage(codec_.get(),
                                   "Set AV1E_SET_SVC_LAYER_ID error", error);
-    return EncoderStatus(EncoderStatus::Codes::kEncoderFailedEncode, msg);
+    return base::unexpected(
+        EncoderStatus(EncoderStatus::Codes::kEncoderFailedEncode, msg));
   }
   return temporal_id;
 }
@@ -797,22 +806,22 @@ void Av1VideoEncoder::Flush(EncoderStatusCB done_cb) {
 
 void Av1VideoEncoder::UpdateEncoderColorSpace() {
   auto aom_cs = VideoColorSpace::FromGfxColorSpace(last_frame_color_space_);
-  if (aom_cs.primaries != VideoColorSpace::PrimaryID::INVALID) {
+  if (aom_cs.primaries() != VideoColorSpace::PrimaryID::INVALID) {
     auto status = aom_codec_control(codec_.get(), AV1E_SET_COLOR_PRIMARIES,
-                                    static_cast<int>(aom_cs.primaries));
+                                    static_cast<int>(aom_cs.primaries()));
     if (status != AOM_CODEC_OK)
       LogAomErrorMessage(codec_.get(), "Failed to set color primaries", status);
   }
-  if (aom_cs.transfer != VideoColorSpace::TransferID::INVALID) {
+  if (aom_cs.transfer() != VideoColorSpace::TransferID::INVALID) {
     auto status =
         aom_codec_control(codec_.get(), AV1E_SET_TRANSFER_CHARACTERISTICS,
-                          static_cast<int>(aom_cs.transfer));
+                          static_cast<int>(aom_cs.transfer()));
     if (status != AOM_CODEC_OK)
       LogAomErrorMessage(codec_.get(), "Failed to set color transfer", status);
   }
-  if (aom_cs.matrix != VideoColorSpace::MatrixID::INVALID) {
+  if (aom_cs.matrix() != VideoColorSpace::MatrixID::INVALID) {
     auto status = aom_codec_control(codec_.get(), AV1E_SET_MATRIX_COEFFICIENTS,
-                                    static_cast<int>(aom_cs.matrix));
+                                    static_cast<int>(aom_cs.matrix()));
     if (status != AOM_CODEC_OK)
       LogAomErrorMessage(codec_.get(), "Failed to set color matrix", status);
   }

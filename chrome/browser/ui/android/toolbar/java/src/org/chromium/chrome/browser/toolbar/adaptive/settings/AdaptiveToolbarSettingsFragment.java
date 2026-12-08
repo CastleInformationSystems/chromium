@@ -5,6 +5,7 @@
 package org.chromium.chrome.browser.toolbar.adaptive.settings;
 
 import android.app.Activity;
+import android.content.Context;
 import android.os.Bundle;
 
 import androidx.annotation.VisibleForTesting;
@@ -24,8 +25,10 @@ import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarPrefs;
 import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarStatePredictor;
 import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarStatePredictor.UiState;
 import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarStats;
+import org.chromium.chrome.browser.ui.bottombar.BottomBarConfigUtils;
 import org.chromium.components.browser_ui.settings.ChromeSwitchPreference;
 import org.chromium.components.browser_ui.settings.SettingsUtils;
+import org.chromium.components.browser_ui.settings.search.SettingsIndexData;
 import org.chromium.ui.permissions.ActivityAndroidPermissionDelegate;
 import org.chromium.ui.permissions.AndroidPermissionDelegate;
 
@@ -58,11 +61,17 @@ public class AdaptiveToolbarSettingsFragment extends ChromeBaseSettingsFragment 
 
     @Override
     public void onCreatePreferences(@Nullable Bundle bundle, @Nullable String s) {
-        mPageTitle.set(getString(R.string.toolbar_shortcut));
+        Context context = getContext();
+        int titleRes =
+                BottomBarConfigUtils.shouldMoveToolbarSettingsToAppearance(context)
+                        ? R.string.address_bar_shortcut
+                        : R.string.toolbar_shortcut;
+        mPageTitle.set(getString(titleRes));
         SettingsUtils.addPreferencesFromResource(this, R.xml.adaptive_toolbar_preference);
 
         mToolbarShortcutSwitch =
                 (ChromeSwitchPreference) findPreference(PREF_TOOLBAR_SHORTCUT_SWITCH);
+        mToolbarShortcutSwitch.setTitle(titleRes);
         mToolbarShortcutSwitch.setChecked(AdaptiveToolbarPrefs.isCustomizationPreferenceEnabled());
         mToolbarShortcutSwitch.setOnPreferenceChangeListener(
                 (preference, newValue) -> {
@@ -72,18 +81,26 @@ public class AdaptiveToolbarSettingsFragment extends ChromeBaseSettingsFragment 
 
         mRadioButtonGroup = findPreference(PREF_ADAPTIVE_RADIO_GROUP);
         if (mRadioButtonGroup != null) {
+            var profile = getProfile();
+            // When the bottom bar is enabled, the new tab and glic buttons are available there
+            // instead.
+            boolean isBottomBarEnabled = BottomBarConfigUtils.isBottomBarEnabled(context);
+            mRadioButtonGroup.setCanUseNewTab(!isBottomBarEnabled);
             mRadioButtonGroup.setOnComponentUpdatedListener(this::notifyPreferencesUpdated);
             mRadioButtonGroup.setCanUseVoiceSearch(getCanUseVoiceSearch());
             mRadioButtonGroup.setCanUseReadAloud(
-                    AdaptiveToolbarFeatures.isAdaptiveToolbarReadAloudEnabled(getProfile()));
-            mRadioButtonGroup.setCanUsePageSummary(
-                    AdaptiveToolbarFeatures.isAdaptiveToolbarPageSummaryEnabled());
+                    AdaptiveToolbarFeatures.isAdaptiveToolbarReadAloudEnabled(profile));
+            mRadioButtonGroup.setCanUseTranslate(
+                    AdaptiveToolbarFeatures.isTranslateEnabled(profile));
+            mRadioButtonGroup.setCanUseGlic(
+                    AdaptiveToolbarFeatures.isGlicEnabledForAdaptiveToolbar(context, profile));
             maybeSetUiStateFromBundleArgs();
             mRadioButtonGroup.setStatePredictor(
                     new AdaptiveToolbarStatePredictor(
-                            getContext(),
-                            getProfile(),
-                            new ActivityAndroidPermissionDelegate(new WeakReference(getActivity())),
+                            context,
+                            profile,
+                            new ActivityAndroidPermissionDelegate(
+                                    new WeakReference<>(getActivity())),
                             /* behavior= */ null));
             mRadioButtonGroup.setOnPreferenceChangeListener(
                     (preference, newValue) -> {
@@ -98,8 +115,6 @@ public class AdaptiveToolbarSettingsFragment extends ChromeBaseSettingsFragment 
     private void maybeSetUiStateFromBundleArgs() {
         Bundle args = getArguments();
         if (!args.containsKey(ARG_UI_STATE_CAN_SHOW_UI)) return;
-
-        boolean defaultCanShow = AdaptiveToolbarFeatures.isCustomizationEnabled();
         int defaultVariant = AdaptiveToolbarButtonVariant.UNKNOWN;
         @Nullable ArrayList<Integer> rankedToolbarButtonStates =
                 args.getIntegerArrayList(ARG_UI_STATE_RANKED_TOOLBAR_BUTTON_STATES);
@@ -109,7 +124,7 @@ public class AdaptiveToolbarSettingsFragment extends ChromeBaseSettingsFragment 
         }
         mRadioButtonGroup.initButtonsFromUiState(
                 new UiState(
-                        args.getBoolean(ARG_UI_STATE_CAN_SHOW_UI, defaultCanShow),
+                        args.getBoolean(ARG_UI_STATE_CAN_SHOW_UI, true),
                         rankedToolbarButtonStates,
                         args.getInt(ARG_UI_STATE_PREFERENCE_SELECTION, defaultVariant),
                         args.getInt(ARG_UI_STATE_AUTO_BUTTON_CAPTION, defaultVariant)));
@@ -135,8 +150,8 @@ public class AdaptiveToolbarSettingsFragment extends ChromeBaseSettingsFragment 
         Activity activity = getActivity();
         if (activity == null) return false;
         AndroidPermissionDelegate permissionDelegate =
-                new ActivityAndroidPermissionDelegate(new WeakReference(activity));
-        return VoiceRecognitionUtil.isVoiceSearchEnabled(permissionDelegate);
+                new ActivityAndroidPermissionDelegate(new WeakReference<>(activity));
+        return VoiceRecognitionUtil.isVoiceSearchEnabled(permissionDelegate, getProfile());
     }
 
     /*package*/ void setCanUseVoiceSearchForTesting(boolean canUseVoiceSearch) {
@@ -148,13 +163,18 @@ public class AdaptiveToolbarSettingsFragment extends ChromeBaseSettingsFragment 
         return AnimationType.PROPERTY;
     }
 
-    @Override
-    public @Nullable String getMainMenuKey() {
-        return "toolbar_shortcut";
-    }
-
     public static final ChromeBaseSearchIndexProvider SEARCH_INDEX_DATA_PROVIDER =
             new ChromeBaseSearchIndexProvider(
                     AdaptiveToolbarSettingsFragment.class.getName(),
-                    R.xml.adaptive_toolbar_preference);
+                    R.xml.adaptive_toolbar_preference) {
+                @Override
+                public void updateDynamicPreferences(Context context, SettingsIndexData indexData) {
+                    if (BottomBarConfigUtils.shouldMoveToolbarSettingsToAppearance(context)) {
+                        indexData.updateEntryForKey(
+                                getPrefFragmentName(),
+                                PREF_TOOLBAR_SHORTCUT_SWITCH,
+                                R.string.address_bar_shortcut);
+                    }
+                }
+            };
 }

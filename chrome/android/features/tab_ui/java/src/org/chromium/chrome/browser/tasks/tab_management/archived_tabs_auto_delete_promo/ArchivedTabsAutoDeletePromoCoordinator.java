@@ -9,19 +9,21 @@ import android.view.LayoutInflater;
 import android.view.View;
 
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 
 import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.settings.SettingsNavigationFactory;
 import org.chromium.chrome.browser.tab.TabArchiveSettings;
-import org.chromium.chrome.browser.tasks.tab_management.TabArchiveSettingsFragment;
+import org.chromium.chrome.browser.tasks.tab_management.archived_tabs.TabArchiveSettingsFragment;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.StateChangeReason;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetObserver;
-import org.chromium.components.browser_ui.bottomsheet.EmptyBottomSheetObserver;
 import org.chromium.components.browser_ui.settings.SettingsNavigation;
+import org.chromium.components.feature_engagement.FeatureConstants;
+import org.chromium.components.feature_engagement.Tracker;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
 
@@ -41,6 +43,7 @@ public class ArchivedTabsAutoDeletePromoCoordinator {
     private final Context mContext;
     private final BottomSheetController mBottomSheetController;
     private final TabArchiveSettings mTabArchiveSettings;
+    private final @Nullable Tracker mTracker;
     private final PropertyModel mModel;
     private SettingsNavigation mSettingsNavigation;
 
@@ -74,24 +77,38 @@ public class ArchivedTabsAutoDeletePromoCoordinator {
             Context context,
             BottomSheetController bottomSheetController,
             TabArchiveSettings tabArchiveSettings) {
+        this(context, bottomSheetController, tabArchiveSettings, /* tracker= */ null);
+    }
+
+    /**
+     * Constructor.
+     *
+     * @param context The Android {@link Context}.
+     * @param bottomSheetController The system {@link BottomSheetController}.
+     * @param tabArchiveSettings The {@link TabArchiveSettings} instance for managing related
+     *     preferences.
+     * @param tracker The Feature Engagement {@link Tracker} to notify when the promo is dismissed.
+     */
+    public ArchivedTabsAutoDeletePromoCoordinator(
+            Context context,
+            BottomSheetController bottomSheetController,
+            TabArchiveSettings tabArchiveSettings,
+            @Nullable Tracker tracker) {
         mContext = context;
         mBottomSheetController = bottomSheetController;
         mTabArchiveSettings = tabArchiveSettings;
+        mTracker = tracker;
         mSettingsNavigation = SettingsNavigationFactory.createSettingsNavigation();
 
         mModel = ArchivedTabsAutoDeletePromoProperties.createDefaultModel();
 
         mModel.set(
                 ArchivedTabsAutoDeletePromoProperties.ON_YES_BUTTON_CLICK_LISTENER,
-                (v) -> {
-                    onPromoChoice(UserChoice.YES);
-                });
+                _ -> onPromoChoice(UserChoice.YES));
 
         mModel.set(
                 ArchivedTabsAutoDeletePromoProperties.ON_NO_BUTTON_CLICK_LISTENER,
-                (v) -> {
-                    onPromoChoice(UserChoice.NO);
-                });
+                _ -> onPromoChoice(UserChoice.NO));
     }
 
     /** Cleans up resources. */
@@ -131,7 +148,7 @@ public class ArchivedTabsAutoDeletePromoCoordinator {
         mSheetContent = new ArchivedTabsAutoDeletePromoSheetContent(contentView, descriptionString);
 
         mSheetObserver =
-                new EmptyBottomSheetObserver() {
+                new BottomSheetObserver() {
                     @Override
                     public void onSheetClosed(@StateChangeReason int reason) {
                         if (reason != StateChangeReason.INTERACTION_COMPLETE) {
@@ -146,6 +163,7 @@ public class ArchivedTabsAutoDeletePromoCoordinator {
             mIsSheetCurrentlyManagedByController = true;
         } else {
             // Failed to show. Promo was NOT seen. Clean up resources just created.
+            notifyTrackerDismissed();
             cleanupSheetResourcesOnly();
         }
     }
@@ -188,7 +206,15 @@ public class ArchivedTabsAutoDeletePromoCoordinator {
         } else {
             RecordUserAction.record("Tabs.ArchivedTabAutoDeletePromo.Yes");
         }
+        notifyTrackerDismissed();
         cleanupSheetResourcesOnly();
+    }
+
+    private void notifyTrackerDismissed() {
+        if (mTracker != null
+                && ChromeFeatureList.sUserEducationInterruptiveCooldownGroup.isEnabled()) {
+            mTracker.dismissed(FeatureConstants.ARCHIVED_TABS_AUTO_DELETE_PROMO_FEATURE);
+        }
     }
 
     /**
@@ -201,6 +227,9 @@ public class ArchivedTabsAutoDeletePromoCoordinator {
             mSheetObserver = null;
         }
         if (mSheetContent != null) {
+            if (mBottomSheetController != null) {
+                mBottomSheetController.hideContent(mSheetContent, false);
+            }
             mSheetContent.destroy();
             mSheetContent = null;
         }

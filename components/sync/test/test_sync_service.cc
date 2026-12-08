@@ -7,6 +7,8 @@
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/time/time.h"
 #include "base/values.h"
 #include "build/build_config.h"
@@ -49,10 +51,9 @@ CoreAccountInfo GetDefaultAccountInfo() {
 
 TestSyncService::TestSyncService()
     : user_settings_(this), last_cycle_snapshot_(MakeDefaultCycleSnapshot()) {
-  SetSignedIn(
-      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos)
-          ? signin::ConsentLevel::kSignin
-          : signin::ConsentLevel::kSync);
+  SetSignedIn(IsReplaceSyncPromosWithSignInPromosEnabled()
+                  ? signin::ConsentLevel::kSignin
+                  : signin::ConsentLevel::kSync);
 }
 
 TestSyncService::~TestSyncService() = default;
@@ -63,6 +64,10 @@ void TestSyncService::SetSignedIn(signin::ConsentLevel consent_level) {
 
 void TestSyncService::SetSignedIn(signin::ConsentLevel consent_level,
                                   const CoreAccountInfo& account_info) {
+  CHECK(!local_sync_enabled_)
+      << "Cannot set signed in while local sync is enabled.";
+  CHECK(!account_info.IsEmpty()) << "Cannot set signed in with empty account.";
+
   disable_reasons_.Remove(DISABLE_REASON_NOT_SIGNED_IN);
   account_info_ = account_info;
   if (consent_level == signin::ConsentLevel::kSync) {
@@ -112,7 +117,20 @@ void TestSyncService::SetMaxTransportState(TransportState max_transport_state) {
 }
 
 void TestSyncService::SetLocalSyncEnabled(bool local_sync_enabled) {
+  if (local_sync_enabled == local_sync_enabled_) {
+    return;
+  }
+
   local_sync_enabled_ = local_sync_enabled;
+  if (local_sync_enabled_) {
+    SetSignedOut();
+    disable_reasons_.Remove(DISABLE_REASON_NOT_SIGNED_IN);
+    disable_reasons_.Remove(DISABLE_REASON_ENTERPRISE_POLICY);
+  } else {
+    SetSignedIn(IsReplaceSyncPromosWithSignInPromosEnabled()
+                    ? signin::ConsentLevel::kSignin
+                    : signin::ConsentLevel::kSync);
+  }
 }
 
 void TestSyncService::SetPersistentAuthError() {
@@ -170,6 +188,10 @@ void TestSyncService::SetTrustedVaultKeyRequired(bool required) {
 
 void TestSyncService::SetTrustedVaultRecoverabilityDegraded(bool degraded) {
   user_settings_.SetTrustedVaultRecoverabilityDegraded(degraded);
+}
+
+bool TestSyncService::passkeys_locked() const {
+  return passkeys_locked_;
 }
 
 void TestSyncService::SetIsUsingExplicitPassphrase(bool enabled) {
@@ -234,7 +256,7 @@ SyncService::TransportState TestSyncService::GetTransportState() const {
 
 SyncService::UserActionableError TestSyncService::GetUserActionableError()
     const {
-#if !BUILDFLAG(IS_IOS)
+#if !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
   if (HasSyncConsent()) {
     if (!user_settings_.IsInitialSyncFeatureSetupComplete()) {
       return UserActionableError::kNeedsSettingsConfirmation;
@@ -247,7 +269,7 @@ SyncService::UserActionableError TestSyncService::GetUserActionableError()
       return UserActionableError::kUnrecoverableError;
     }
   }
-#endif  // !BUILDFLAG(IS_IOS)
+#endif  // !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
 
   if (GetAuthError().state() != GoogleServiceAuthError::NONE) {
     return UserActionableError::kSignInNeedsUpdate;
@@ -264,6 +286,11 @@ SyncService::UserActionableError TestSyncService::GetUserActionableError()
                ? UserActionableError::kNeedsTrustedVaultKeyForEverything
                : UserActionableError::kNeedsTrustedVaultKeyForPasswords;
   }
+#if !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
+  if (passkeys_locked_ && GetActiveDataTypes().Has(WEBAUTHN_CREDENTIAL)) {
+    return UserActionableError::kPasskeysLocked;
+  }
+#endif  // !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
   if (user_settings_.IsTrustedVaultRecoverabilityDegraded()) {
     return user_settings_.IsEncryptEverythingEnabled()
                ? UserActionableError::
@@ -366,6 +393,16 @@ void TestSyncService::TriggerRefresh(TriggerRefreshSource source,
 
 void TestSyncService::DataTypePreconditionChanged(DataType type) {}
 
+base::flat_set<std::string>
+TestSyncService::GetCurrentDeviceCacheGuidsForAllGaiaIds() const {
+  return current_device_cache_guids_for_all_gaia_ids_;
+}
+
+void TestSyncService::SetCurrentDeviceCacheGuidsForAllGaiaIds(
+    base::flat_set<std::string> guids) {
+  current_device_cache_guids_for_all_gaia_ids_ = std::move(guids);
+}
+
 void TestSyncService::AddObserver(SyncServiceObserver* observer) {
   observers_.AddObserver(observer);
 }
@@ -408,6 +445,10 @@ const GURL& TestSyncService::GetSyncServiceUrlForDebugging() const {
   return sync_service_url_;
 }
 
+base::FilePath TestSyncService::GetLocalSyncBackendFolderForDebugging() const {
+  return base::FilePath();
+}
+
 std::string TestSyncService::GetUnrecoverableErrorMessageForDebugging() const {
   return std::string();
 }
@@ -434,7 +475,13 @@ SyncService::DataTypeDownloadStatus TestSyncService::GetDownloadStatusFor(
   return DataTypeDownloadStatus::kUpToDate;
 }
 
+#if BUILDFLAG(IS_ANDROID)
 void TestSyncService::SetInvalidationsForSessionsEnabled(bool enabled) {}
+#endif  // BUILDFLAG(IS_ANDROID)
+
+void TestSyncService::SetPasskeysLocked(bool passkeys_locked) {
+  passkeys_locked_ = passkeys_locked;
+}
 
 void TestSyncService::SendExplicitPassphraseToPlatformClient() {
   if (send_passphrase_to_platform_client_cb_) {

@@ -4,20 +4,20 @@
 
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
 
-#import "base/apple/foundation_util.h"
 #import "base/ios/crb_protocol_observers.h"
 #import "base/ios/ios_util.h"
 #import "base/logging.h"
 #import "base/notreached.h"
 #import "base/strings/sys_string_conversions.h"
-#import "ios/chrome/app/application_delegate/app_state.h"
-#import "ios/chrome/app/profile/profile_state.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_in_progress.h"
+#import "ios/chrome/browser/scoped_ui_blocker/ui_bundled/scoped_ui_blocker.h"
+#import "ios/chrome/browser/shared/coordinator/scene/scene_agent.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_controller.h"
-#import "ios/chrome/browser/shared/coordinator/scene/scene_util.h"
 #import "ios/chrome/browser/shared/coordinator/scene/state/incognito_state.h"
+#import "ios/chrome/browser/shared/coordinator/scene/state/lens_overlay_state_notifier.h"
+#import "ios/chrome/browser/shared/coordinator/scene/state/scene_layout_state.h"
+#import "ios/chrome/browser/shared/coordinator/scene/state/scene_ui_blocker_state.h"
 #import "ios/chrome/browser/shared/coordinator/scene/state/tab_grid_state.h"
-#import "ios/chrome/browser/shared/ui/chrome_overlay_window/chrome_overlay_window.h"
 
 @interface SceneStateObserverList : CRBProtocolObservers <SceneStateObserver>
 @end
@@ -32,11 +32,8 @@
 @end
 
 @implementation SceneState {
-  // Cache the session identifier.
+  // The identifier for the scene.
   std::string _sceneSessionID;
-
-  // The AppState passed to the initializer.
-  AppState* _appState;
 
   // Container for this object's observers.
   SceneStateObserverList* _observers;
@@ -61,20 +58,19 @@
   NSInteger _numberOfSigninInProgress;
 }
 
-- (instancetype)initWithAppState:(AppState*)appState {
-  self = [super init];
-  if (self) {
-    _appState = appState;
+@synthesize multipleScenesAvailable = _multipleScenesAvailable;
+
+- (instancetype)init {
+  if ((self = [super init])) {
     _observers = [SceneStateObserverList
         observersWithProtocol:@protocol(SceneStateObserver)];
     _agents = [[NSMutableArray alloc] init];
+    _uiBlockerState = [[SceneUIBlockerState alloc] init];
     _tabGridState = [[TabGridState alloc] init];
     _incognitoState = [[IncognitoState alloc] initWithSceneState:self];
-
-    // AppState might be nil in tests.
-    if (appState) {
-      [self addObserver:appState];
-    }
+    _layoutState = [[SceneLayoutState alloc] init];
+    _lensOverlayStateNotifier = [[LensOverlayStateNotifier alloc] init];
+    _prefs = nil;
   }
   return self;
 }
@@ -105,27 +101,12 @@
 
 #pragma mark - Setters & Getters.
 
-- (UIWindow*)window {
-  UIWindow* mainWindow = nil;
-  for (UIWindow* window in self.scene.windows) {
-    if ([window isKindOfClass:[ChromeOverlayWindow class]]) {
-      mainWindow = window;
-    }
-  }
-  return mainWindow;
-}
-
-- (const std::string&)sceneSessionID {
+- (std::string_view)sceneSessionID {
   return _sceneSessionID;
 }
 
-- (void)setScene:(UIWindowScene*)scene {
-  _scene = scene;
-  if (_scene) {
-    _sceneSessionID = SessionIdentifierForScene(_scene);
-  } else {
-    _sceneSessionID.clear();
-  }
+- (void)setSceneSessionID:(std::string_view)sceneSessionID {
+  _sceneSessionID = std::string(sceneSessionID);
 }
 
 - (void)setActivationLevel:(SceneActivationLevel)newLevel {
@@ -154,22 +135,6 @@
   return self.controller.browserProviderInterface;
 }
 
-- (void)setPresentingModalOverlay:(BOOL)presentingModalOverlay {
-  if (_presentingModalOverlay == presentingModalOverlay) {
-    return;
-  }
-  if (presentingModalOverlay) {
-    [_observers sceneStateWillShowModalOverlay:self];
-  } else {
-    [_observers sceneStateWillHideModalOverlay:self];
-  }
-
-  _presentingModalOverlay = presentingModalOverlay;
-
-  if (!presentingModalOverlay) {
-    [_observers sceneStateDidHideModalOverlay:self];
-  }
-}
 
 - (void)setURLContextsToOpen:(NSSet<UIOpenURLContext*>*)URLContextsToOpen {
   if (_URLContextsToOpen == nil || URLContextsToOpen == nil) {
@@ -192,6 +157,15 @@
   return _numberOfSigninInProgress > 0;
 }
 
+- (void)setMultipleScenesAvailable:(BOOL)available {
+  if (_multipleScenesAvailable == available) {
+    return;
+  }
+  _multipleScenesAvailable = available;
+  [_observers sceneState:self
+      multipleScenesAvailabilityDidChange:_multipleScenesAvailable];
+}
+
 - (void)setProfileState:(ProfileState*)profileState {
   _profileState = profileState;
   [_observers sceneState:self profileStateConnected:_profileState];
@@ -200,16 +174,7 @@
 #pragma mark - UIBlockerTarget
 
 - (BOOL)isUIBlocked {
-  return _presentingModalOverlay;
-}
-
-- (id<UIBlockerManager>)uiBlockerManagerForExtent:(UIBlockerExtent)extent {
-  switch (extent) {
-    case UIBlockerExtent::kProfile:
-      return _profileState;
-    case UIBlockerExtent::kApplication:
-      return _appState;
-  }
+  return self.uiBlockerState.presentingModalOverlay;
 }
 
 - (void)bringBlockerToFront:(UIScene*)requestingScene {
@@ -264,81 +229,22 @@
       [NSString stringWithFormat:@"SceneState %p (%@)", self, activityString];
 }
 
-#pragma mark - Session scoped defaults.
-
-// Helper methods to get/set values that are "per-scene" (such as whether the
-// incognito or regular UI is presented, ...). Those methods store/fetch the
-// values from -userInfo property of UISceneSession for devices that support
-// multi-window or in NSUserDefaults for other device.
-//
-// The reason the values are not always stored in UISceneSession -userInfo is
-// that iOS consider that the "swipe gesture" can mean "close the window" even
-// on device that do not support multi-window (such as iPhone) if multi-window
-// support is enabled. As enabling the support is done in the Info.plist and
-// Chrome does not want to distribute a different app to phones and tablets,
-// this means that on iPhone the scene may be closed by the OS and the session
-// destroyed. On device that support multi-window, the user has the option to
-// re-open the window via a shortcut presented by the OS, but there is no such
-// options for device that do not support multi-window.
-//
-// Finally, the methods also support moving the value from NSUserDefaults to
-// UISceneSession -userInfo as required when Chrome is updated from an old
-// version to one where multi-window is enabled (or when the users upgrade
-// their devices).
-//
-// The heuristic is:
-// -  if the device does not support multi-window, NSUserDefaults is used,
-// -  otherwise, the value is first looked up in UISceneSession -userInfo,
-//    if present, it is used (and any copy in NSUserDefaults is deleted),
-//    if not present, the value is looked in NSUserDefaults.
-
-- (NSObject*)sessionObjectForKey:(NSString*)key {
-  if (base::ios::IsMultipleScenesSupported()) {
-    NSObject* value = [_scene.session.userInfo objectForKey:key];
-    if (value) {
-      NSUserDefaults* userDefaults = [NSUserDefaults standardUserDefaults];
-      if ([userDefaults objectForKey:key]) {
-        [userDefaults removeObjectForKey:key];
-        [userDefaults synchronize];
-      }
-      return value;
-    }
-  }
-
-  NSUserDefaults* userDefaults = [NSUserDefaults standardUserDefaults];
-  return [userDefaults objectForKey:key];
-}
-
-- (void)setSessionObject:(NSObject*)object forKey:(NSString*)key {
-  if (base::ios::IsMultipleScenesSupported()) {
-    NSMutableDictionary<NSString*, id>* userInfo =
-        [NSMutableDictionary dictionaryWithDictionary:_scene.session.userInfo];
-    [userInfo setObject:object forKey:key];
-    _scene.session.userInfo = userInfo;
-    return;
-  }
-
-  NSUserDefaults* userDefaults = [NSUserDefaults standardUserDefaults];
-  [userDefaults setObject:object forKey:key];
-  [userDefaults synchronize];
-}
-
 #pragma mark - SignInInProgressAudience
 
 - (void)signInStarted {
   if (_numberOfSigninInProgress == 0) {
     [_observers signinDidStart:self];
-    CHECK(!_signinUIBlocker, base::NotFatalUntil::M146);
-    _signinUIBlocker = std::make_unique<ScopedUIBlocker>(self);
+    CHECK(!_signinUIBlocker);
+    _signinUIBlocker = ScopedUIBlocker::ProfileScoped(self);
   } else {
-    CHECK(_signinUIBlocker, base::NotFatalUntil::M146);
+    CHECK(_signinUIBlocker);
   }
   _numberOfSigninInProgress++;
 }
 
 - (void)signinFinished {
   _numberOfSigninInProgress--;
-  CHECK_GE(_numberOfSigninInProgress, 0, base::NotFatalUntil::M146);
+  CHECK_GE(_numberOfSigninInProgress, 0);
   if (_numberOfSigninInProgress < 0) {
     _numberOfSigninInProgress = 0;
   }

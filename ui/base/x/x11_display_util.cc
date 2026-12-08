@@ -19,9 +19,11 @@
 #include "base/containers/flat_map.h"
 #include "base/logging.h"
 #include "base/notimplemented.h"
+#include "base/numerics/checked_math.h"
 #include "base/numerics/clamped_math.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
+#include "skia/ext/color_profile.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/x/x11_util.h"
 #include "ui/display/util/display_util.h"
@@ -32,7 +34,6 @@
 #include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/switches.h"
-#include "ui/gfx/x/atom_cache.h"
 #include "ui/gfx/x/connection.h"
 #include "ui/gfx/x/randr.h"
 #include "ui/strings/grit/ui_strings.h"
@@ -82,25 +83,41 @@ gfx::Rect GetWorkAreaSync(x11::Future<x11::GetPropertyReply> future) {
 x11::Future<x11::GetPropertyReply> GetIccProfileFuture(
     x11::Connection* connection,
     size_t monitor) {
+  // Limit the size of the ICC profile to 4MB. Most monitor profiles are
+  // much smaller than this (typically < 1MB). This prevents potential
+  // memory exhaustion and serves as a first-line defense against malicious
+  // profiles with massive CLUTs.
+  constexpr size_t kMaxIccProfileSize = 4 * 1024 * 1024;
+  // GetProperty takes the length in 4-byte multiples.
+  constexpr uint32_t kMaxIccProfileLongLength = kMaxIccProfileSize / 4;
+
   std::string atom_name = monitor == 0
                               ? "_ICC_PROFILE"
                               : base::StringPrintf("_ICC_PROFILE_%zu", monitor);
   auto future = connection->GetProperty({
       .window = connection->default_root(),
-      .property = x11::GetAtom(atom_name.c_str()),
-      .long_length = std::numeric_limits<uint32_t>::max(),
+      .property = connection->GetAtom(atom_name.c_str()),
+      .long_length = kMaxIccProfileLongLength,
   });
   future.IgnoreError();
   return future;
 }
 
-gfx::ICCProfile GetIccProfileSync(x11::Future<x11::GetPropertyReply> future) {
+sk_sp<skia::ColorProfile> GetIccProfileSync(
+    x11::Future<x11::GetPropertyReply> future) {
   auto response = future.Sync();
-  if (!response || !response->value_len) {
-    return gfx::ICCProfile();
+  if (!response || !response->value_len || response->bytes_after > 0) {
+    return nullptr;
   }
-  return gfx::ICCProfile::FromData(response->value->bytes(),
-                                   response->value_len * response->format / 8u);
+
+  base::CheckedNumeric<size_t> size = response->value_len;
+  size *= (response->format / 8u);
+  if (!size.IsValid()) {
+    return nullptr;
+  }
+
+  return skia::ColorProfile::Make(
+      UNSAFE_BUFFERS(base::span(response->value->bytes(), size.ValueOrDie())));
 }
 
 x11::Future<x11::RandR::GetOutputPropertyReply> GetEdidFuture(
@@ -108,7 +125,7 @@ x11::Future<x11::RandR::GetOutputPropertyReply> GetEdidFuture(
     x11::RandR::Output output) {
   auto future = connection->randr().GetOutputProperty({
       .output = output,
-      .property = x11::GetAtom(kRandrEdidProperty),
+      .property = connection->GetAtom(kRandrEdidProperty),
       .long_length = 128,
   });
   future.IgnoreError();
@@ -277,6 +294,8 @@ std::vector<display::Display> GetFallbackDisplayList(
 
   if (!display::Display::HasForceDeviceScaleFactor() &&
       display::IsDisplaySizeValid(physical_size)) {
+    // TODO(crbug.com/586148927): CHECK-exclusion: Convert to a CHECK once we
+    // are confident it won't be triggered.
     DCHECK_LE(1.0f, scale);
     gfx_display.set_size_in_pixels(bounds_in_pixels.size());
     gfx_display.SetScale(scale);
@@ -302,12 +321,13 @@ std::vector<display::Display> GetFallbackDisplayList(
 std::vector<display::Display> BuildDisplaysFromXRandRInfo(
     const display::DisplayConfig& display_config,
     size_t* primary_display_index_out) {
-  DCHECK(primary_display_index_out);
+  CHECK(primary_display_index_out, base::NotFatalUntil::M163);
   auto* command_line = base::CommandLine::ForCurrentProcess();
   const float primary_scale = display_config.primary_scale;
 
   auto* connection = x11::Connection::Get();
-  DCHECK(connection->randr_version() >= kMinVersionXrandr);
+  CHECK(connection->randr_version() >= kMinVersionXrandr,
+        base::NotFatalUntil::M163);
   auto& randr = connection->randr();
   auto x_root_window = ui::GetX11RootWindow();
   std::vector<display::Display> displays;
@@ -380,7 +400,7 @@ std::vector<display::Display> BuildDisplaysFromXRandRInfo(
     crtcs.emplace(resources->crtcs[i], crtc_futures[i].Sync());
   }
 
-  std::vector<gfx::ICCProfile> iccs;
+  std::vector<sk_sp<skia::ColorProfile>> iccs;
   iccs.reserve(n_iccs);
   for (auto& future : icc_futures) {
     iccs.push_back(GetIccProfileSync(std::move(future)));
@@ -476,8 +496,11 @@ std::vector<display::Display> BuildDisplaysFromXRandRInfo(
     if (!display::HasForceDisplayColorProfile()) {
       const size_t monitor =
           monitor_iter == output_to_monitor.end() ? 0 : monitor_iter->second;
-      const auto& icc_profile = iccs[monitor < iccs.size() ? monitor : 0];
-      gfx::ColorSpace color_space = icc_profile.GetPrimariesOnlyColorSpace();
+      gfx::ColorSpace color_space;
+      if (const auto& icc_profile = iccs[monitor < iccs.size() ? monitor : 0]) {
+        color_space = gfx::ColorSpace(
+            icc_profile->GetDisplaySkColorSpace()->makeSRGBGamma().get());
+      }
 
       // Most folks do not have an ICC profile set up, but we still want to
       // detect if a display has a wide color gamut so that HDR videos can be
@@ -526,18 +549,28 @@ std::vector<display::Display> BuildDisplaysFromXRandRInfo(
   return displays;
 }
 
-base::TimeDelta GetPrimaryDisplayRefreshIntervalFromXrandr() {
+base::TimeDelta GetDisplayRefreshInterval(
+    const std::vector<display::Display>& displays,
+    size_t primary_display_index,
+    const std::optional<gfx::Rect>& bounds_px) {
   constexpr base::TimeDelta kDefaultInterval = base::Seconds(1. / 60);
 
-  size_t primary_display_index = 0;
-  auto displays = BuildDisplaysFromXRandRInfo(display::DisplayConfig(),
-                                              &primary_display_index);
   CHECK_LT(primary_display_index, displays.size());
+  const display::Display* best_display = &displays[primary_display_index];
+  if (bounds_px) {
+    uint64_t best_area = 0;
+    for (const auto& display : displays) {
+      gfx::Rect intersection(display.native_origin(), display.GetSizeInPixel());
+      intersection.Intersect(*bounds_px);
+      const uint64_t area = intersection.size().Area64();
+      if (area > best_area) {
+        best_area = area;
+        best_display = &display;
+      }
+    }
+  }
 
-  // TODO(crbug.com/41321728): It might make sense here to pick the output that
-  // the window is on. On the other hand, if compositing is enabled, all drawing
-  // might be synced to the primary output anyway. Needs investigation.
-  auto frequency = displays[primary_display_index].display_frequency();
+  const float frequency = best_display->display_frequency();
   return frequency > 0 ? base::Seconds(1. / frequency) : kDefaultInterval;
 }
 

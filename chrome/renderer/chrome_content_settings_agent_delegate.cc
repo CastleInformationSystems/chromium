@@ -5,7 +5,9 @@
 #include "chrome/renderer/chrome_content_settings_agent_delegate.h"
 
 #include "build/build_config.h"
+#include "extensions/buildflags/buildflags.h"
 #include "pdf/buildflags.h"
+#include "ui/base/page_transition_types.h"
 
 // TODO(b/197163596): Remove File Manager constants
 #if BUILDFLAG(IS_CHROMEOS)
@@ -149,7 +151,7 @@ void ChromeContentSettingsAgentDelegate::DidCommitProvisionalLoad(
 void ChromeContentSettingsAgentDelegate::OnDestruct() {}
 
 bool ChromeContentSettingsAgentDelegate::IsPlatformApp() {
-#if BUILDFLAG(ENABLE_EXTENSIONS)
+#if BUILDFLAG(ENABLE_PLATFORM_APPS)
   blink::WebLocalFrame* frame = render_frame_->GetWebFrame();
   blink::WebSecurityOrigin origin = frame->GetDocument().GetSecurityOrigin();
   const extensions::Extension* extension = GetExtension(origin);

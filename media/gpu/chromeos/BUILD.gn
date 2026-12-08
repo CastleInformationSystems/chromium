@@ -4,11 +4,9 @@
 
 import("//gpu/vulkan/features.gni")
 import("//media/gpu/args.gni")
+import("//media/media_options.gni")
 import("//testing/test.gni")
 import("//third_party/protobuf/proto_library.gni")
-
-# V4L2 and VAAPI for video acceleration should not be enabled simultaneously.
-assert(!(use_v4l2_codec && use_vaapi))
 
 assert(use_linux_video_acceleration)
 
@@ -21,9 +19,12 @@ source_set("chromeos") {
   defines = [ "MEDIA_GPU_IMPLEMENTATION" ]
   sources = [
     "image_processor_factory.cc",
-    "oop_video_decoder.cc",
     "video_decoder_pipeline.cc",
   ]
+
+  if (enable_oop_video_decoder) {
+    sources += [ "oop_video_decoder.cc" ]
+  }
 
   public_deps = [ ":common" ]
 
@@ -85,7 +86,6 @@ source_set("common") {
     "mailbox_video_frame_converter.h",
     "native_pixmap_frame_resource.cc",
     "native_pixmap_frame_resource.h",
-    "oop_video_decoder.h",
     "platform_video_frame_pool.cc",
     "platform_video_frame_pool.h",
     "registered_frame_converter.cc",
@@ -99,6 +99,10 @@ source_set("common") {
     "vda_video_frame_pool.h",
     "video_decoder_pipeline.h",
   ]
+
+  if (enable_oop_video_decoder) {
+    sources += [ "oop_video_decoder.h" ]
+  }
 
   # TODO(crbug.com/40652235): Merge :fourcc to :common.
   public_deps = [
@@ -242,6 +246,7 @@ source_set("unit_tests") {
   testonly = true
   deps = [
     ":common",
+    ":video_frame_mapper",
     "//base",
     "//base/test:test_support",
     "//build/config/linux/libdrm",
@@ -260,6 +265,7 @@ source_set("unit_tests") {
   sources = [
     "fourcc_unittest.cc",
     "frame_registry_unittest.cc",
+    "generic_dmabuf_video_frame_mapper_unittest.cc",
     "mailbox_video_frame_converter_unittest.cc",
     "mock_native_pixmap_dmabuf.cc",
     "mock_native_pixmap_dmabuf.h",
@@ -273,10 +279,6 @@ source_set("unit_tests") {
     deps +=
         [ "//chromeos/components/cdm_factory_daemon:cdm_factory_daemon_gpu" ]
   }
-
-  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
-  # enable the diagnostic by removing this line.
-  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }
 
 source_set("perf_test_utils") {
@@ -292,10 +294,6 @@ source_set("perf_test_utils") {
     "perf_test_util.cc",
     "perf_test_util.h",
   ]
-
-  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
-  # enable the diagnostic by removing this line.
-  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }
 
 test("image_processor_test") {
@@ -327,10 +325,6 @@ test("image_processor_test") {
   if (enable_vulkan) {
     deps += [ "//gpu/command_buffer/service:gles2" ]
   }
-
-  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
-  # enable the diagnostic by removing this line.
-  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }
 
 if (use_v4l2_codec) {

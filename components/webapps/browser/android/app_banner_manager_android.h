@@ -21,7 +21,7 @@
 #include "components/webapps/browser/installable/installable_metrics.h"
 #include "components/webapps/browser/pwa_install_path_tracker.h"
 #include "components/webapps/common/web_app_id.h"
-#include "content/public/browser/web_contents_user_data.h"
+#include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
 #include "url/gurl.h"
 
 class SkBitmap;
@@ -29,6 +29,10 @@ class PrefService;
 
 namespace segmentation_platform {
 class SegmentationPlatformService;
+}
+
+namespace tabs {
+class TabInterface;
 }
 
 namespace webapps {
@@ -59,10 +63,10 @@ struct InstallBannerConfig;
 //
 // TODO(crbug.com/40730613): remove remaining Chrome-specific functionality and
 // move to //components/webapps.
-class AppBannerManagerAndroid
-    : public AppBannerManager::Delegate,
-      public content::WebContentsUserData<AppBannerManagerAndroid> {
+class AppBannerManagerAndroid : public AppBannerManager::Delegate {
  public:
+  DECLARE_USER_DATA(AppBannerManagerAndroid);
+
   class ChromeDelegate {
    public:
     virtual ~ChromeDelegate() = default;
@@ -85,13 +89,16 @@ class AppBannerManagerAndroid
         const AddToHomescreenParams& a2hs_params) = 0;
   };
 
-  static void CreateForWebContents(content::WebContents* web_contents,
-                                   std::unique_ptr<ChromeDelegate> delegate);
-  using content::WebContentsUserData<AppBannerManagerAndroid>::FromWebContents;
+  static AppBannerManagerAndroid* From(tabs::TabInterface* tab);
+  static AppBannerManagerAndroid* FromWebContents(
+      content::WebContents* web_contents);
 
+  AppBannerManagerAndroid(tabs::TabInterface& tab,
+                          content::WebContents* web_contents,
+                          std::unique_ptr<ChromeDelegate> delegate);
   AppBannerManagerAndroid(const AppBannerManagerAndroid&) = delete;
   AppBannerManagerAndroid& operator=(const AppBannerManagerAndroid&) = delete;
-  ~AppBannerManagerAndroid() override;
+  virtual ~AppBannerManagerAndroid();
 
   // TODO(b/323192242): Remove this in favor of an optional getter in
   // AppBannerManager later in the refactor.
@@ -111,6 +118,7 @@ class AppBannerManagerAndroid
 
   // Returns true if the banner pipeline is currently running.
   bool IsRunningForTesting(JNIEnv* env);
+  void RecheckInstallability(JNIEnv* env);
 
   // Returns the state of the processing pipeline for testing purposes.
   int GetPipelineStatusForTesting(JNIEnv* env);
@@ -119,13 +127,12 @@ class AppBannerManagerAndroid
 
   // Called when the Java-side has retrieved information for the app.
   // Returns |false| if an icon fetch couldn't be kicked off.
-  void OnAppDetailsRetrieved(
-      JNIEnv* env,
-      int request_id,
-      const base::android::JavaRef<jobject>& japp_data,
-      const base::android::JavaRef<jstring>& japp_title,
-      const base::android::JavaRef<jstring>& japp_package,
-      const base::android::JavaRef<jstring>& jicon_url);
+  void OnAppDetailsRetrieved(JNIEnv* env,
+                             int request_id,
+                             const base::android::JavaRef<jobject>& japp_data,
+                             std::u16string&& app_title,
+                             std::string&& app_package,
+                             std::string&& icon_url);
 
   void ShowBannerFromBadge(const InstallBannerConfig& config);
 
@@ -147,8 +154,6 @@ class AppBannerManagerAndroid
   }
 
  protected:
-  friend class content::WebContentsUserData<AppBannerManagerAndroid>;
-
   // Creates the AddToHomescreenParams for a given install source and
   // configuration.
   // TODO(b/320681613): Wrap this configuration in a struct.
@@ -157,29 +162,35 @@ class AppBannerManagerAndroid
       const base::android::ScopedJavaGlobalRef<jobject>& native_java_app_data,
       WebappInstallSource install_source);
 
+  // For testing only (TestAppBannerManager in
+  // ambient_badge_manager_browsertest.cc), which creates a standalone test
+  // instance alongside the tab's production manager without registering on
+  // UnownedUserDataHost.
+  // TODO(crbug.com/570628166): Migrate AmbientBadgeManagerBrowserTest to
+  // TabFeatures factory overrides and remove this constructor.
   AppBannerManagerAndroid(content::WebContents* web_contents,
                           std::unique_ptr<ChromeDelegate> delegate);
 
   // AppBannerManager::Delegate overrides.
   bool CanRequestAppBanner() const override;
   InstallableParams ParamsToPerformInstallableWebAppCheck() override;
-  bool ShouldDoNativeAppCheck(
-      const blink::mojom::Manifest& manifest) const override;
+  bool ShouldDoNativeAppCheck(const blink::Manifest& manifest) const override;
   void DoNativeAppInstallableCheck(content::WebContents* web_contents,
                                    const GURL& validated_url,
-                                   const blink::mojom::Manifest& manifest,
+                                   const blink::Manifest& manifest,
                                    NativeCheckCallback callback) override;
   void OnWebAppInstallableCheckedNoErrors(
       const ManifestId& manifest_id) override;
   base::expected<void, InstallableStatusCode> CanRunWebAppInstallableChecks(
-      const blink::mojom::Manifest& manifest) override;
+      const blink::Manifest& manifest) override;
   bool IsSupportedNonWebAppPlatform(
       const std::u16string& platform) const override;
   bool IsRelatedNonWebAppInstalled(
       const blink::Manifest::RelatedApplication& related_app) const override;
   void MaybeShowAmbientBadge(const InstallBannerConfig& config) override;
-  void ShowBannerUi(WebappInstallSource install_source,
-                    const InstallBannerConfig& config) override;
+  AppBannerManager::ShowBannerUiResult ShowBannerUi(
+      WebappInstallSource install_source,
+      const InstallBannerConfig& config) override;
   void InvalidateWeakPtrsForThisNavigation() override;
   void ResetCurrentPageData() override;
   void InstallableWebAppStatusUpdate() override;
@@ -199,19 +210,16 @@ class AppBannerManagerAndroid
   }
 
  private:
-  friend class content::WebContentsUserData<AppBannerManagerAndroid>;
-
   struct QueryNativeAppConfig {
-    QueryNativeAppConfig(
-        const base::android::ScopedJavaLocalRef<jstring>& url,
-        const base::android::ScopedJavaLocalRef<jstring>& package,
-        const base::android::ScopedJavaLocalRef<jstring>& referrer);
+    QueryNativeAppConfig(const std::string& url,
+                         const std::string& package,
+                         const std::string& referrer);
     QueryNativeAppConfig(const QueryNativeAppConfig& config);
     ~QueryNativeAppConfig();
 
-    base::android::ScopedJavaLocalRef<jstring> url;
-    base::android::ScopedJavaLocalRef<jstring> package;
-    base::android::ScopedJavaLocalRef<jstring> referrer;
+    std::string url;
+    std::string package;
+    std::string referrer;
   };
 
   // Creates the Java-side AppBannerManager.
@@ -226,7 +234,6 @@ class AppBannerManagerAndroid
   base::expected<QueryNativeAppConfig, InstallableStatusCode>
   GetNativeAppFetchRequestConfig(
       const GURL& validated_url,
-      JNIEnv* env,
       const blink::Manifest::RelatedApplication& related_application) const;
 
   // Called when the download of a native app's icon is complete, as native
@@ -255,9 +262,16 @@ class AppBannerManagerAndroid
 
   std::unique_ptr<AmbientBadgeManager> ambient_badge_manager_;
 
-  base::WeakPtrFactory<AppBannerManagerAndroid> weak_factory_{this};
+  // This is std::optional for testing only (TestAppBannerManager in
+  // ambient_badge_manager_browsertest.cc), which creates a standalone test
+  // instance alongside the tab's production manager without registering on
+  // UnownedUserDataHost.
+  // TODO(crbug.com/570628166): Migrate AmbientBadgeManagerBrowserTest to
+  // TabFeatures factory overrides.
+  std::optional<ui::ScopedUnownedUserData<AppBannerManagerAndroid>>
+      scoped_unowned_user_data_;
 
-  WEB_CONTENTS_USER_DATA_KEY_DECL();
+  base::WeakPtrFactory<AppBannerManagerAndroid> weak_factory_{this};
 };
 
 }  // namespace webapps

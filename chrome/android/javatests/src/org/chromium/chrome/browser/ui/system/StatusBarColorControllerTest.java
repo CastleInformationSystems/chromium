@@ -12,10 +12,10 @@ import static org.junit.Assert.assertTrue;
 import static org.chromium.chrome.browser.url_constants.UrlConstantResolver.getOriginalNativeNtpUrl;
 import static org.chromium.ui.test.util.ViewUtils.onViewWaiting;
 
-import android.app.Activity;
 import android.content.res.Resources;
 import android.graphics.Color;
 import android.os.Build;
+import android.view.View;
 
 import androidx.annotation.ColorInt;
 import androidx.core.content.ContextCompat;
@@ -31,7 +31,6 @@ import org.junit.runner.RunWith;
 
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.Batch;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisableIf;
@@ -39,20 +38,22 @@ import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features;
 import org.chromium.base.test.util.Restriction;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.app.ChromeActivity;
 import org.chromium.chrome.browser.compositor.layouts.LayoutManagerImpl;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.layouts.LayoutTestUtils;
 import org.chromium.chrome.browser.layouts.LayoutType;
+import org.chromium.chrome.browser.logo.LogoUtils;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tasks.tab_management.TabUiThemeUtil;
 import org.chromium.chrome.browser.toolbar.top.ToolbarLayout;
 import org.chromium.chrome.browser.toolbar.top.ToolbarPhone;
+import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeUtils;
+import org.chromium.chrome.browser.ui.theme.ChromeSemanticColorUtils;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.page.WebPageStation;
@@ -73,18 +74,11 @@ import java.util.function.Supplier;
  */
 @RunWith(ChromeJUnit4ClassRunner.class)
 @Batch(Batch.PER_CLASS)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
-// TODO(crbug.com/419289558): Re-enable color surface feature flags
-@Features.DisableFeatures({
-    ChromeFeatureList.EDGE_TO_EDGE_EVERYWHERE,
-    ChromeFeatureList.ANDROID_SURFACE_COLOR_UPDATE,
-    ChromeFeatureList.GRID_TAB_SWITCHER_SURFACE_COLOR_UPDATE,
-    ChromeFeatureList.ANDROID_THEME_MODULE
-})
-// TODO(crbug.com/428056054): Do not read color from system window bars on B+.
+@Features.DisableFeatures({ChromeFeatureList.ANDROID_THEME_MODULE})
+// TODO(crbug.com/428281352): Do not read color from system window bars on B+.
 @DisableIf.Build(
         sdk_is_greater_than = Build.VERSION_CODES.VANILLA_ICE_CREAM,
-        message = "crbug.com/428056054")
+        message = "crbug.com/428281352")
 public class StatusBarColorControllerTest {
     @Rule
     public AutoResetCtaTransitTestRule mActivityTestRule =
@@ -123,8 +117,7 @@ public class StatusBarColorControllerTest {
                 });
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    activity.getLayoutManager()
-                            .showLayout(LayoutType.TAB_SWITCHER, /* animate= */ false);
+                    activity.getLayoutManager().showLayout(LayoutType.HUB, /* animate= */ false);
                 });
 
         waitForStatusBarColor(activity, expectedOverviewIncognitoColor);
@@ -157,8 +150,7 @@ public class StatusBarColorControllerTest {
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    activity.getLayoutManager()
-                            .showLayout(LayoutType.TAB_SWITCHER, /* animate= */ false);
+                    activity.getLayoutManager().showLayout(LayoutType.HUB, /* animate= */ false);
                 });
         waitForStatusBarColor(activity, expectedDefaultStandardColor);
     }
@@ -172,7 +164,7 @@ public class StatusBarColorControllerTest {
     public void testStatusBarColorNtp() {
         ChromeTabbedActivity activity = mActivityTestRule.getActivity();
         final @ColorInt int expectedColor =
-                ContextCompat.getColor(activity, R.color.home_surface_background_color);
+                ChromeSemanticColorUtils.getHomeSurfaceBackgroundColor(activity);
 
         mActivityTestRule.loadUrlInNewTab(getOriginalNativeNtpUrl(), false);
         NewTabPageTestUtils.waitForNtpLoaded(activity.getActivityTab());
@@ -194,7 +186,7 @@ public class StatusBarColorControllerTest {
                         .getActivity()
                         .getRootUiCoordinatorForTesting()
                         .getStatusBarColorController();
-        final Supplier<Integer> statusBarColor = () -> activity.getWindow().getStatusBarColor();
+        final Supplier<Integer> statusBarColor = () -> getStatusBarColor(activity);
         final @ColorInt int initialColor = statusBarColor.get();
 
         // Initially, StatusBarColorController#getStatusBarColorWithoutStatusIndicator should return
@@ -304,8 +296,11 @@ public class StatusBarColorControllerTest {
         waitForStatusBarColor(activity, Color.RED);
 
         mOmniboxUtils.requestFocus();
+        mOmniboxUtils.waitAnimationsComplete();
+        mOmniboxUtils.checkFocus(true);
         waitForStatusBarColor(activity, expectedFocusedColor);
         mOmniboxUtils.clearFocus();
+        mOmniboxUtils.waitAnimationsComplete();
         waitForStatusBarColor(activity, Color.RED);
     }
 
@@ -351,7 +346,7 @@ public class StatusBarColorControllerTest {
                         .getActivity()
                         .getRootUiCoordinatorForTesting()
                         .getStatusBarColorController();
-        final Supplier<Integer> statusBarColor = () -> activity.getWindow().getStatusBarColor();
+        final Supplier<Integer> statusBarColor = () -> getStatusBarColor(activity);
         final @ColorInt int initialColor = statusBarColor.get();
 
         // Initially, StatusBarColorController#getStatusBarColorWithoutStatusIndicator should return
@@ -402,7 +397,6 @@ public class StatusBarColorControllerTest {
     @LargeTest
     @Feature({"StatusBar"})
     @Restriction({DeviceFormFactor.TABLET_OR_DESKTOP, DeviceRestriction.RESTRICTION_TYPE_NON_AUTO})
-    @DisableIf.Build(sdk_equals = Build.VERSION_CODES.S_V2, message = "crbug.com/41485874")
     public void testStatusBarColorForTabStripRedesignFolioTablet() {
         final ChromeActivity activity = mActivityTestRule.getActivity();
         final StatusBarColorController statusBarColorController =
@@ -415,7 +409,7 @@ public class StatusBarColorControllerTest {
         assertEquals(
                 "Wrong value returned for Tab Strip Redesign Folio.",
                 TabUiThemeUtil.getTabStripBackgroundColor(activity, false),
-                activity.getWindow().getStatusBarColor());
+                getStatusBarColor(activity));
     }
 
     @Test
@@ -447,7 +441,7 @@ public class StatusBarColorControllerTest {
                 "Status bar color on tablet should match the toolbar background when the tab strip"
                         + " is hidden.",
                 toolbarColor,
-                activity.getWindow().getStatusBarColor());
+                getStatusBarColor(activity));
 
         // Simulate an in-progress hide->show transition, where a scrim will be added on the status
         // bar.
@@ -464,7 +458,7 @@ public class StatusBarColorControllerTest {
                         TabUiThemeUtil.getTabStripBackgroundColor(activity, false),
                         toolbarColor,
                         0.5f),
-                activity.getWindow().getStatusBarColor());
+                getStatusBarColor(activity));
 
         // Simulate transition completion by resetting the transition overlay state in
         // StatusBarColorController.
@@ -474,7 +468,7 @@ public class StatusBarColorControllerTest {
                 "Status bar color on tablet should match the default tab strip background when the"
                         + " tab strip is visible.",
                 TabUiThemeUtil.getTabStripBackgroundColor(activity, false),
-                activity.getWindow().getStatusBarColor());
+                getStatusBarColor(activity));
     }
 
     /** Test status bar is always black in Automotive devices. */
@@ -487,24 +481,23 @@ public class StatusBarColorControllerTest {
         assertEquals(
                 "Status bar should always be black in automotive devices.",
                 Color.BLACK,
-                activity.getWindow().getStatusBarColor());
+                getStatusBarColor(activity));
     }
 
     private int calculateScrimmedColor(@ColorInt int color, float fraction) {
         return ColorUtils.overlayColor(color, mScrimColor, fraction);
     }
 
-    private void waitForStatusBarColor(Activity activity, int expectedColor) {
+    private void waitForStatusBarColor(ChromeActivity activity, int expectedColor) {
         CriteriaHelper.pollUiThread(
                 () -> {
-                    Criteria.checkThat(
-                            activity.getWindow().getStatusBarColor(), Matchers.is(expectedColor));
+                    Criteria.checkThat(getStatusBarColor(activity), Matchers.is(expectedColor));
                 },
                 CriteriaHelper.DEFAULT_MAX_TIME_TO_POLL,
                 CriteriaHelper.DEFAULT_POLLING_INTERVAL);
     }
 
-    private void waitForStatusBarColorToMatchToolbarColor(Activity activity) {
+    private void waitForStatusBarColorToMatchToolbarColor(ChromeActivity activity) {
         ToolbarLayout toolbar = activity.findViewById(R.id.toolbar);
         assertTrue(
                 "ToolbarLayout should be of type ToolbarPhone to get and check toolbar background.",
@@ -514,19 +507,21 @@ public class StatusBarColorControllerTest {
                 ((ToolbarPhone) toolbar).getBackgroundDrawable().getColor();
         CriteriaHelper.pollUiThread(
                 () -> {
-                    Criteria.checkThat(
-                            activity.getWindow().getStatusBarColor(), Matchers.is(toolbarColor));
+                    Criteria.checkThat(getStatusBarColor(activity), Matchers.is(toolbarColor));
                 },
                 CriteriaHelper.DEFAULT_MAX_TIME_TO_POLL,
                 CriteriaHelper.DEFAULT_POLLING_INTERVAL);
     }
 
-    private void scrollUpToolbarUntilPinnedAtTop(Activity activity) {
+    private void scrollUpToolbarUntilPinnedAtTop(ChromeActivity activity) {
         Resources resources = activity.getResources();
         // Drag the Feed header title to scroll the toolbar to the top.
+        View logoView = activity.findViewById(R.id.search_provider_logo);
+        int totalLogoHeight = LogoUtils.getTotalLogoHeight(logoView);
+
         int toY =
                 -resources.getDimensionPixelOffset(R.dimen.toolbar_height_no_shadow)
-                        - activity.findViewById(R.id.logo_holder).getHeight();
+                        - totalLogoHeight;
         TestTouchUtils.dragCompleteView(
                 InstrumentationRegistry.getInstrumentation(),
                 activity.findViewById(R.id.header_title),
@@ -563,5 +558,15 @@ public class StatusBarColorControllerTest {
         @ColorInt int compositeScrimColor = ColorUtils.applyAlphaFloat(mScrimColor, fraction);
         ThreadUtils.runOnUiThreadBlocking(
                 () -> statusBarColorController.onScrimColorChanged(compositeScrimColor));
+    }
+
+    private int getStatusBarColor(ChromeActivity activity) {
+        // TODO(crbug.com/571073808): Clean up E2E check.
+        if (EdgeToEdgeUtils.isEdgeToEdgeEverywhereEnabled()) {
+            return activity.getEdgeToEdgeManager()
+                    .getEdgeToEdgeSystemBarColorHelper()
+                    .getStatusBarColor();
+        }
+        return activity.getWindow().getStatusBarColor();
     }
 }

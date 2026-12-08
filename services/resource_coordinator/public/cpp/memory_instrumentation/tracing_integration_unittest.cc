@@ -14,8 +14,8 @@
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
 #include "base/test/test_io_thread.h"
-#include "base/test/trace_event_analyzer.h"
-#include "base/test/trace_test_utils.h"
+#include "base/test/tracing/trace_event_analyzer.h"
+#include "base/test/tracing/trace_test_utils.h"
 #include "base/trace_event/memory_dump_manager.h"
 #include "base/trace_event/memory_dump_manager_test_utils.h"
 #include "base/trace_event/memory_dump_scheduler.h"
@@ -140,13 +140,10 @@ class MockCoordinator : public mojom::Coordinator {
 class MemoryTracingIntegrationTest : public testing::Test {
  public:
   void SetUp() override {
-    task_environment_ =
-        std::make_unique<base::test::SingleThreadTaskEnvironment>();
+    task_environment_ = std::make_unique<base::test::TaskEnvironment>();
     coordinator_ = std::make_unique<MockCoordinator>(this);
 
     tracing_environment_ = std::make_unique<base::test::TracingEnvironment>();
-    tracing::PerfettoTracedProcess::DataSourceBase::ResetTaskRunner(
-        base::SingleThreadTaskRunner::GetCurrentDefault());
     TracingObserverProto::GetInstance()->ResetForTesting();
   }
 
@@ -249,7 +246,7 @@ class MemoryTracingIntegrationTest : public testing::Test {
   raw_ptr<MemoryDumpManager> mdm_;
 
  private:
-  std::unique_ptr<base::test::SingleThreadTaskEnvironment> task_environment_;
+  std::unique_ptr<base::test::TaskEnvironment> task_environment_;
   std::unique_ptr<MockCoordinator> coordinator_;
   std::unique_ptr<base::test::TracingEnvironment> tracing_environment_;
   std::unique_ptr<ClientProcessImpl> client_process_;

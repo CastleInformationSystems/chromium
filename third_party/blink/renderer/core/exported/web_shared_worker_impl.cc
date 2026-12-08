@@ -37,6 +37,7 @@
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "net/storage_access_api/status.h"
 #include "services/network/public/mojom/fetch_api.mojom-shared.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/loader/worker_main_script_load_parameters.h"
 #include "third_party/blink/public/mojom/browser_interface_broker.mojom-blink.h"
 #include "third_party/blink/public/mojom/devtools/devtools_agent.mojom-blink.h"
@@ -72,7 +73,6 @@
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
 #include "third_party/blink/renderer/platform/weborigin/security_policy.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_public.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
 
@@ -96,8 +96,9 @@ WebSharedWorkerImpl::~WebSharedWorkerImpl() {
 
 void WebSharedWorkerImpl::TerminateWorkerThread() {
   DCHECK(IsMainThread());
-  if (asked_to_terminate_)
+  if (asked_to_terminate_) {
     return;
+  }
   asked_to_terminate_ = true;
   pending_channels_.clear();
   worker_thread_->Terminate();
@@ -163,8 +164,9 @@ void WebSharedWorkerImpl::DidTerminateWorkerThread() {
 void WebSharedWorkerImpl::Connect(int connection_request_id,
                                   MessagePortDescriptor port) {
   DCHECK(IsMainThread());
-  if (asked_to_terminate_)
+  if (asked_to_terminate_) {
     return;
+  }
 
   blink::MessagePortChannel channel(std::move(port));
   if (running_) {
@@ -190,8 +192,9 @@ void WebSharedWorkerImpl::ConnectToChannel(int connection_request_id,
 
 void WebSharedWorkerImpl::DispatchPendingConnections() {
   DCHECK(IsMainThread());
-  for (auto& item : pending_channels_)
+  for (auto& item : pending_channels_) {
     ConnectToChannel(item.first, std::move(item.second));
+  }
   pending_channels_.clear();
 }
 
@@ -216,6 +219,9 @@ void WebSharedWorkerImpl::StartWorkerContext(
     const UserAgentMetadata& ua_metadata,
     const std::vector<WebContentSecurityPolicy>& content_security_policies,
     const WebFetchClientSettingsObject& outside_fetch_client_settings_object,
+    CrossVariantMojoRemote<
+        mojom::blink::OutsideContextCSPViolationReporterInterfaceBase>
+        outside_settings_reporter,
     const base::UnguessableToken& devtools_worker_token,
     CrossVariantMojoRemote<
         mojom::blink::WorkerContentSettingsProxyInterfaceBase> content_settings,
@@ -232,10 +238,14 @@ void WebSharedWorkerImpl::StartWorkerContext(
         coep_reporting_observer,
     CrossVariantMojoReceiver<mojom::blink::ReportingObserverInterfaceBase>
         dip_reporting_observer,
-    bool is_cross_origin_isolated) {
+    bool is_cross_origin_isolated,
+    const network::PermissionsPolicyFeaturesBitset& permissions_policy) {
   DCHECK(IsMainThread());
   DCHECK(web_worker_fetch_context);
-  CHECK(constructor_origin.Get()->CanAccessSharedWorkers());
+  CHECK(constructor_origin.Get()->CanAccessSharedWorkers() ||
+        (script_request_url.ProtocolIs("data") &&
+         base::FeatureList::IsEnabled(
+             blink::features::kDataUrlWorkerOpaqueOrigin)));
 
   // Creates 'outside settings' used in the "Processing model" algorithm in the
   // HTML spec:
@@ -270,9 +280,8 @@ void WebSharedWorkerImpl::StartWorkerContext(
       script_request_url, script_type, name, user_agent, ua_metadata,
       std::move(web_worker_fetch_context),
       ToVector(content_security_policies, FromWebContentSecurityPolicy),
-      Vector<network::mojom::blink::ContentSecurityPolicyPtr>(),
+      std::move(outside_settings_reporter),
       outside_settings_object->GetReferrerPolicy(),
-      DocumentPolicy::DocumentPolicyBundle{},
       outside_settings_object->GetSecurityOrigin(),
       is_constructor_secure_context, outside_settings_object->GetHttpsState(),
       MakeGarbageCollected<WorkerClients>(),
@@ -288,6 +297,7 @@ void WebSharedWorkerImpl::StartWorkerContext(
       ukm_source_id,
       /*parent_context_token=*/std::nullopt, is_cross_origin_isolated,
       /*parent_is_isolated_context=*/false,
+      /*direct_sockets_force_enabled_in_parent=*/false,
       /*interface_registry=*/nullptr,
       /*agent_group_scheduler_compositor_task_runner=*/nullptr,
       /*top_level_frame_security_origin=*/nullptr,
@@ -297,6 +307,19 @@ void WebSharedWorkerImpl::StartWorkerContext(
       blink::SecurityOrigin::CreateFromUrlOrigin(
           url::Origin(origin_from_browser)),
       std::move(coep_reporting_observer), std::move(dip_reporting_observer));
+
+  if (RuntimeEnabledFeatures::PermissionsPolicyForSharedWorkersEnabled()) {
+    const url::Origin worker_origin =
+        (creation_params->origin_to_use
+             ? creation_params->origin_to_use.get()
+             : outside_settings_object->GetSecurityOrigin())
+            ->ToUrlOrigin();
+    creation_params->worker_permissions_policy =
+        network::PermissionsPolicy::CreateFromInheritedPolicy(
+            // TODO(https://crbug.com/562705553): Parse the Permissions-Policy
+            // header and take header_policy into account.
+            permissions_policy, /*header_policy=*/{}, worker_origin);
+  }
 
   auto thread_startup_data = WorkerBackingThreadStartupData::CreateDefault();
   thread_startup_data.atomics_wait_mode =
@@ -365,6 +388,9 @@ std::unique_ptr<WebSharedWorker> WebSharedWorker::CreateAndStart(
     const UserAgentMetadata& ua_metadata,
     const std::vector<WebContentSecurityPolicy>& content_security_policies,
     const WebFetchClientSettingsObject& outside_fetch_client_settings_object,
+    CrossVariantMojoRemote<
+        mojom::blink::OutsideContextCSPViolationReporterInterfaceBase>
+        outside_settings_reporter,
     const base::UnguessableToken& devtools_worker_token,
     CrossVariantMojoRemote<
         mojom::blink::WorkerContentSettingsProxyInterfaceBase> content_settings,
@@ -383,20 +409,22 @@ std::unique_ptr<WebSharedWorker> WebSharedWorker::CreateAndStart(
         coep_reporting_observer,
     CrossVariantMojoReceiver<mojom::blink::ReportingObserverInterfaceBase>
         dip_reporting_observer,
-    bool is_cross_origin_isolated) {
+    bool is_cross_origin_isolated,
+    const network::PermissionsPolicyFeaturesBitset& permissions_policy) {
   auto worker =
       base::WrapUnique(new WebSharedWorkerImpl(token, std::move(host), client));
   worker->StartWorkerContext(
       script_request_url, script_type, credentials_mode, name,
       constructor_origin, origin_from_browser, is_constructor_secure_context,
       user_agent, ua_metadata, content_security_policies,
-      outside_fetch_client_settings_object, devtools_worker_token,
+      outside_fetch_client_settings_object,
+      std::move(outside_settings_reporter), devtools_worker_token,
       std::move(content_settings), std::move(browser_interface_broker),
       pause_worker_context_on_start, std::move(worker_main_script_load_params),
       std::move(policy_container), std::move(web_worker_fetch_context),
       ukm_source_id, require_cross_site_request_for_cookies,
       std::move(coep_reporting_observer), std::move(dip_reporting_observer),
-      is_cross_origin_isolated);
+      is_cross_origin_isolated, permissions_policy);
   return worker;
 }
 

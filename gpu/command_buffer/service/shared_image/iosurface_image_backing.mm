@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "gpu/command_buffer/service/shared_image/iosurface_image_backing.h"
 
 #include <EGL/egl.h>
@@ -19,12 +14,13 @@
 #include "base/apple/scoped_cftyperef.h"
 #include "base/apple/scoped_nsobject.h"
 #include "base/bits.h"
+#include "base/compiler_specific.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/scoped_policy.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/notimplemented.h"
 #include "base/trace_event/memory_dump_manager.h"
 #include "components/viz/common/resources/shared_image_format_utils.h"
+#include "gpu/command_buffer/common/shared_image_info.h"
 #include "gpu/command_buffer/common/shared_image_trace_utils.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
 #include "gpu/command_buffer/service/dawn_context_provider.h"
@@ -36,7 +32,6 @@
 #include "gpu/command_buffer/service/shared_image/shared_image_gl_utils.h"
 #include "gpu/command_buffer/service/shared_image/skia_graphite_dawn_image_representation.h"
 #include "gpu/command_buffer/service/skia_utils.h"
-#include "gpu/config/gpu_finch_features.h"
 #include "third_party/angle/include/EGL/eglext_angle.h"
 #include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/gpu/ganesh/GrContextThreadSafeProxy.h"
@@ -48,6 +43,7 @@
 #include "ui/gl/egl_surface_io_surface.h"
 #include "ui/gl/gl_context.h"
 #include "ui/gl/gl_display.h"
+#include "ui/gl/gl_display_manager.h"
 #include "ui/gl/gl_fence_egl.h"
 #include "ui/gl/gl_gl_api_implementation.h"
 #include "ui/gl/gl_implementation.h"
@@ -82,28 +78,6 @@ struct ScopedIOSurfaceLock {
   const IOSurfaceLockOptions options_;
 };
 
-// Returns planar format for given multiplanar `format`.
-viz::SharedImageFormat GetFormatForPlane(viz::SharedImageFormat format,
-                                         int plane) {
-  DCHECK(format.is_multi_plane());
-  DCHECK(format.IsValidPlaneIndex(plane));
-
-  // IOSurfaceBacking does not support external sampler use cases.
-  int num_channels = format.NumChannelsInPlane(plane);
-  DCHECK_LE(num_channels, 2);
-  switch (format.channel_format()) {
-    case viz::SharedImageFormat::ChannelFormat::k8:
-      return num_channels == 2 ? viz::SinglePlaneFormat::kRG_88
-                               : viz::SinglePlaneFormat::kR_8;
-    case viz::SharedImageFormat::ChannelFormat::k10:
-    case viz::SharedImageFormat::ChannelFormat::k16:
-    case viz::SharedImageFormat::ChannelFormat::k16F:
-      return num_channels == 2 ? viz::SinglePlaneFormat::kRG_1616
-                               : viz::SinglePlaneFormat::kR_16;
-  }
-  NOTREACHED();
-}
-
 wgpu::Texture CreateWGPUTexture(wgpu::SharedTextureMemory shared_texture_memory,
                                 SharedImageUsageSet shared_image_usage,
                                 const gfx::Size& io_surface_size,
@@ -137,21 +111,9 @@ wgpu::Texture CreateWGPUTexture(wgpu::SharedTextureMemory shared_texture_memory,
 }
 
 id<MTLDevice> QueryMetalDeviceFromANGLE(EGLDisplay display) {
-  id<MTLDevice> metal_device = nil;
-  if (gl::GetANGLEImplementation() == gl::ANGLEImplementation::kMetal) {
-    EGLAttrib angle_device_attrib = 0;
-    if (eglQueryDisplayAttribEXT(display, EGL_DEVICE_EXT,
-                                 &angle_device_attrib)) {
-      EGLDeviceEXT angle_device =
-          reinterpret_cast<EGLDeviceEXT>(angle_device_attrib);
-      EGLAttrib metal_device_attrib = 0;
-      if (eglQueryDeviceAttribEXT(angle_device, EGL_METAL_DEVICE_ANGLE,
-                                  &metal_device_attrib)) {
-        metal_device = (__bridge id)(void*)metal_device_attrib;
-      }
-    }
-  }
-  return metal_device;
+  auto* display_egl =
+      gl::GLDisplayManagerEGL::GetInstance()->GetDisplay(display);
+  return display_egl ? display_egl->GetMetalDevice() : nil;
 }
 
 }  // namespace
@@ -172,6 +134,9 @@ IOSurfaceImageBacking::DawnBufferCopyRepresentation::
 
 wgpu::Buffer IOSurfaceImageBacking::DawnBufferCopyRepresentation::BeginAccess(
     wgpu::BufferUsage usage) {
+  CHECK(this->usage().HasAll(SHARED_IMAGE_USAGE_WEBGPU_READ |
+                             SHARED_IMAGE_USAGE_WEBGPU_WRITE));
+
   auto scoped_access = dawn_image_representation_->BeginScopedAccess(
       wgpu::TextureUsage::CopySrc, wgpu::TextureUsage::None,
       /*allow_uncleared=*/AllowUnclearedAccess::kYes);
@@ -218,7 +183,8 @@ wgpu::Buffer IOSurfaceImageBacking::DawnBufferCopyRepresentation::BeginAccess(
   // 3. Create the final packed destination buffer
   wgpu::BufferDescriptor final_buffer_desc;
   final_buffer_desc.size = packed_bytes_per_row * size().height();
-  final_buffer_desc.usage = usage | wgpu::BufferUsage::CopySrc;
+  final_buffer_desc.usage =
+      usage | wgpu::BufferUsage::CopySrc | wgpu::BufferUsage::CopyDst;
   buffer_ = device_.CreateBuffer(&final_buffer_desc);
 
   // 4. Copy from the staging buffer to the final packed buffer, row by row.
@@ -289,6 +255,10 @@ void IOSurfaceImageBacking::DawnBufferCopyRepresentation::EndAccess() {
 
   wgpu::CommandBuffer command_buffer = encoder.Finish();
   device_.GetQueue().Submit(1, &command_buffer);
+
+  // We no longer need the buffer (which was created in BeginAccess).
+  buffer_.Destroy();
+  buffer_ = {};
 }
 
 WebNNIOSurfaceTensorRepresentation::WebNNIOSurfaceTensorRepresentation(
@@ -353,7 +323,7 @@ IOSurfaceBackingEGLState::~IOSurfaceBackingEGLState() {
   }
 }
 
-GLuint IOSurfaceBackingEGLState::GetGLServiceId(int plane_index) const {
+GLuint IOSurfaceBackingEGLState::GetGLServiceId(size_t plane_index) const {
   return GetGLTexture(plane_index)->service_id();
 }
 
@@ -398,7 +368,7 @@ class IOSurfaceImageBacking::GLTextureIRepresentation final
  private:
   // GLTexturePassthroughImageRepresentation:
   const scoped_refptr<gles2::TexturePassthrough>& GetTexturePassthrough(
-      int plane_index) override {
+      size_t plane_index) override {
     return egl_state_->GetGLTexture(plane_index);
   }
 
@@ -716,6 +686,72 @@ bool IOSurfaceImageBacking::OverlayRepresentation::IsInUseByWindowServer()
 }
 
 ///////////////////////////////////////////////////////////////////////////////
+// VideoRepresentation
+
+// Hands the IOSurface to a video consumer (VTVideoEncodeAccelerator) that
+// wraps it in a CVPixelBuffer. Read access is synchronized the same way as
+// OverlayRepresentation: VideoToolbox, like CoreAnimation, has no other way to
+// wait for pending GPU work on the IOSurface.
+class IOSurfaceImageBacking::VideoRepresentation final
+    : public VideoImageRepresentation {
+ public:
+  VideoRepresentation(SharedImageManager* manager,
+                      SharedImageBacking* backing,
+                      MemoryTypeTracker* tracker,
+                      gfx::ScopedIOSurface io_surface)
+      : VideoImageRepresentation(manager, backing, tracker),
+        io_surface_(std::move(io_surface)) {}
+  ~VideoRepresentation() override = default;
+
+ private:
+  bool BeginWriteAccess() override;
+  void EndWriteAccess() override;
+  bool BeginReadAccess() override;
+  void EndReadAccess() override;
+  gfx::ScopedIOSurface GetIOSurface() const override;
+
+  gfx::ScopedIOSurface io_surface_;
+};
+
+bool IOSurfaceImageBacking::VideoRepresentation::BeginWriteAccess() {
+  // The only video consumer on Apple platforms is the VideoToolbox encoder,
+  // which reads the IOSurface. Writes go through the GL, Skia or Dawn
+  // representations.
+  NOTIMPLEMENTED();
+  return false;
+}
+
+void IOSurfaceImageBacking::VideoRepresentation::EndWriteAccess() {
+  NOTREACHED();
+}
+
+bool IOSurfaceImageBacking::VideoRepresentation::BeginReadAccess() {
+  auto* iosurface_backing = static_cast<IOSurfaceImageBacking*>(backing());
+  AutoLock auto_lock(iosurface_backing);
+
+  if (!iosurface_backing->BeginAccess(/*readonly=*/true)) {
+    return false;
+  }
+
+  // This will transition the image to be accessed by VideoToolbox.
+  iosurface_backing->WaitForCommandsToBeScheduled();
+
+  return true;
+}
+
+void IOSurfaceImageBacking::VideoRepresentation::EndReadAccess() {
+  auto* iosurface_backing = static_cast<IOSurfaceImageBacking*>(backing());
+  AutoLock auto_lock(iosurface_backing);
+
+  iosurface_backing->EndAccess(/*readonly=*/true);
+}
+
+gfx::ScopedIOSurface IOSurfaceImageBacking::VideoRepresentation::GetIOSurface()
+    const {
+  return io_surface_;
+}
+
+///////////////////////////////////////////////////////////////////////////////
 // DawnRepresentation
 
 class IOSurfaceImageBacking::DawnRepresentation final
@@ -837,6 +873,7 @@ wgpu::Texture IOSurfaceImageBacking::DawnRepresentation::BeginAccess(
   CHECK(shared_fences.size() == signaled_values.size());
   begin_access_desc.fenceCount = shared_fences.size();
   begin_access_desc.fences = shared_fences.data();
+  begin_access_desc.signaledValueCount = signaled_values.size();
   begin_access_desc.signaledValues = signaled_values.data();
 
   if (shared_texture_memory_.BeginAccess(texture_, &begin_access_desc) !=
@@ -896,6 +933,7 @@ void IOSurfaceImageBacking::DawnRepresentation::EndAccess() {
 
   CHECK_EQ(shared_texture_memory_.EndAccess(texture_, &end_access_state),
            wgpu::Status::Success);
+  CHECK(end_access_state.fenceCount == end_access_state.signaledValueCount);
 
   if (end_access_state.initialized) {
     iosurface_backing->SetClearedInternal();
@@ -905,8 +943,8 @@ void IOSurfaceImageBacking::DawnRepresentation::EndAccess() {
   // IOSurface must wait upon before attempting to use that IOSurface on another
   // command queue. Store these events in the underlying IOSurfaceImageBacking.
   for (size_t i = 0; i < end_access_state.fenceCount; i++) {
-    auto fence = end_access_state.fences[i];
-    auto signaled_value = end_access_state.signaledValues[i];
+    auto fence = UNSAFE_TODO(end_access_state.fences[i]);
+    auto signaled_value = UNSAFE_TODO(end_access_state.signaledValues[i]);
 
     wgpu::SharedFenceExportInfo fence_export_info;
     wgpu::SharedFenceMTLSharedEventExportInfo fence_mtl_export_info;
@@ -973,30 +1011,19 @@ bool IOSurfaceImageBacking::SkiaGraphiteDawnMetalRepresentation::
 IOSurfaceImageBacking::IOSurfaceImageBacking(
     gfx::ScopedIOSurface io_surface,
     const Mailbox& mailbox,
-    viz::SharedImageFormat format,
-    const gfx::Size& size,
-    const gfx::ColorSpace& color_space,
-    GrSurfaceOrigin surface_origin,
-    SkAlphaType alpha_type,
-    gpu::SharedImageUsageSet usage,
-    std::string debug_label,
+    const SharedImageInfo& si_info,
     GLenum gl_target,
     bool framebuffer_attachment_angle,
     bool is_cleared,
     bool is_thread_safe,
     GrContextType gr_context_type,
     std::optional<gfx::BufferUsage> buffer_usage)
-    : ClearTrackingSharedImageBacking(mailbox,
-                                      format,
-                                      size,
-                                      color_space,
-                                      surface_origin,
-                                      alpha_type,
-                                      usage,
-                                      std::move(debug_label),
-                                      format.EstimatedSizeInBytes(size),
-                                      is_thread_safe,
-                                      std::move(buffer_usage)),
+    : ClearTrackingSharedImageBacking(
+          mailbox,
+          si_info,
+          si_info.format.EstimatedSizeInBytes(si_info.size),
+          is_thread_safe,
+          std::move(buffer_usage)),
       io_surface_(std::move(io_surface)),
       io_surface_size_(IOSurfaceGetWidth(io_surface_.get()),
                        IOSurfaceGetHeight(io_surface_.get())),
@@ -1006,20 +1033,18 @@ IOSurfaceImageBacking::IOSurfaceImageBacking(
       framebuffer_attachment_angle_(framebuffer_attachment_angle),
       weak_factory_(this) {
   CHECK(io_surface_);
-  CHECK(!is_thread_safe ||
-        base::FeatureList::IsEnabled(features::kIOSurfaceMultiThreading));
 
   // Set the color space for the underlying IOSurface when it's used as overlay.
-  gfx::IOSurfaceSetColorSpace(io_surface_.get(), color_space);
+  gfx::IOSurfaceSetColorSpace(io_surface_.get(), si_info.color_space);
 
   // If this will be bound to different GL backends, then make RetainGLTexture
   // and ReleaseGLTexture actually create and destroy the texture.
   // https://crbug.com/1251724
-  if (usage.Has(SHARED_IMAGE_USAGE_HIGH_PERFORMANCE_GPU)) {
+  if (si_info.usage.Has(SHARED_IMAGE_USAGE_HIGH_PERFORMANCE_GPU)) {
     return;
   }
 
-  SetClearedRectInternal((is_cleared ? gfx::Rect(size) : gfx::Rect()));
+  SetClearedRectInternal((is_cleared ? gfx::Rect(si_info.size) : gfx::Rect()));
 
   // NOTE: Mac currently retains GLTexture and reuses it. This might lead to
   // issues with context losses, but is also beneficial to performance at
@@ -1081,10 +1106,10 @@ bool IOSurfaceImageBacking::ReadbackToMemory(
 
     const void* io_surface_base_address =
         IOSurfaceGetBaseAddressOfPlane(io_surface_.get(), plane_index);
-    DCHECK_EQ(plane_size.width(), static_cast<int>(IOSurfaceGetWidthOfPlane(
+    CHECK_EQ(plane_size.width(), static_cast<int>(IOSurfaceGetWidthOfPlane(
+                                     io_surface_.get(), plane_index)));
+    CHECK_EQ(plane_size.height(), static_cast<int>(IOSurfaceGetHeightOfPlane(
                                       io_surface_.get(), plane_index)));
-    DCHECK_EQ(plane_size.height(), static_cast<int>(IOSurfaceGetHeightOfPlane(
-                                       io_surface_.get(), plane_index)));
 
     int io_surface_row_bytes = 0;
     int dst_bytes_per_row = 0;
@@ -1106,8 +1131,8 @@ bool IOSurfaceImageBacking::ReadbackToMemory(
 
     const int copy_bytes =
         static_cast<int>(pixmaps[plane_index].info().minRowBytes());
-    DCHECK_LE(copy_bytes, io_surface_row_bytes);
-    DCHECK_LE(copy_bytes, dst_bytes_per_row);
+    CHECK_LE(copy_bytes, io_surface_row_bytes);
+    CHECK_LE(copy_bytes, dst_bytes_per_row);
 
     CopyImagePlane(src_ptr, io_surface_row_bytes, dst_ptr, dst_bytes_per_row,
                    copy_bytes, plane_size.height());
@@ -1132,10 +1157,10 @@ bool IOSurfaceImageBacking::UploadFromMemory(
 
     void* io_surface_base_address =
         IOSurfaceGetBaseAddressOfPlane(io_surface_.get(), plane_index);
-    DCHECK_EQ(plane_size.width(), static_cast<int>(IOSurfaceGetWidthOfPlane(
+    CHECK_EQ(plane_size.width(), static_cast<int>(IOSurfaceGetWidthOfPlane(
+                                     io_surface_.get(), plane_index)));
+    CHECK_EQ(plane_size.height(), static_cast<int>(IOSurfaceGetHeightOfPlane(
                                       io_surface_.get(), plane_index)));
-    DCHECK_EQ(plane_size.height(), static_cast<int>(IOSurfaceGetHeightOfPlane(
-                                       io_surface_.get(), plane_index)));
 
     int io_surface_row_bytes = 0;
     int src_bytes_per_row = 0;
@@ -1155,8 +1180,8 @@ bool IOSurfaceImageBacking::UploadFromMemory(
 
     const int copy_bytes =
         static_cast<int>(pixmaps[plane_index].info().minRowBytes());
-    DCHECK_LE(copy_bytes, src_bytes_per_row);
-    DCHECK_LE(copy_bytes, io_surface_row_bytes);
+    CHECK_LE(copy_bytes, src_bytes_per_row);
+    CHECK_LE(copy_bytes, io_surface_row_bytes);
 
     uint8_t* dst_ptr = static_cast<uint8_t*>(io_surface_base_address);
 
@@ -1274,6 +1299,16 @@ IOSurfaceImageBacking::ProduceOverlay(SharedImageManager* manager,
                                                  io_surface_);
 }
 
+std::unique_ptr<VideoImageRepresentation> IOSurfaceImageBacking::ProduceVideo(
+    SharedImageManager* manager,
+    MemoryTypeTracker* tracker,
+    VideoDevice device) {
+  // `device` is a D3D concept; on Apple platforms VideoToolbox consumes the
+  // IOSurface directly, so there is no device to bind to and it is ignored.
+  return std::make_unique<VideoRepresentation>(manager, this, tracker,
+                                               io_surface_);
+}
+
 int IOSurfaceImageBacking::TrackBeginAccessToWGPUTexture(
     wgpu::Texture texture) {
   AssertLockAcquired();
@@ -1309,8 +1344,6 @@ void IOSurfaceImageBacking::WaitForCommandsToBeScheduled(
     id<MTLDevice> waiting_device) {
   AssertLockAcquired();
   TRACE_EVENT0("gpu", "IOSurfaceImageBacking::WaitForCommandsToBeScheduled");
-  base::TimeDelta dawn_wait_time;
-  base::TimeDelta angle_wait_time;
 
   base::flat_map<wgpu::Device, wgpu::Future, WGPUDeviceCompare> futures_to_keep;
   for (const auto& [device, future] : wgpu_commands_scheduled_futures_) {
@@ -1322,13 +1355,11 @@ void IOSurfaceImageBacking::WaitForCommandsToBeScheduled(
 
     TRACE_EVENT0("gpu",
                  "IOSurfaceImageBacking::WaitForCommandsToBeScheduled::Dawn");
-    base::TimeTicks start_time = base::TimeTicks::Now();
     wgpu::WaitStatus status =
         device.GetAdapter().GetInstance().WaitAny(future, UINT64_MAX);
     if (status != wgpu::WaitStatus::Success) {
       LOG(ERROR) << "WaitAny on commandsScheduledFuture failed with " << status;
     }
-    dawn_wait_time += base::TimeTicks::Now() - start_time;
   }
   wgpu_commands_scheduled_futures_ = std::move(futures_to_keep);
 
@@ -1341,39 +1372,9 @@ void IOSurfaceImageBacking::WaitForCommandsToBeScheduled(
 
     TRACE_EVENT0("gpu",
                  "IOSurfaceImageBacking::WaitForCommandsToBeScheduled::ANGLE");
-    base::TimeTicks start_time = base::TimeTicks::Now();
     fence->ClientWait();
-    angle_wait_time += base::TimeTicks::Now() - start_time;
   }
   egl_commands_scheduled_fences_ = std::move(fences_to_keep);
-
-  // Record the time it takes to schedule the commands on Dawn and ANGLE.
-  // Here we use the same kWaitTimeMax from Compositing.Display.DrawToSwapUs.
-  static constexpr base::TimeDelta kWaitTimeMin = base::Microseconds(5);
-  static constexpr base::TimeDelta kWaitTimeMax = base::Milliseconds(50);
-  static constexpr uint32_t kCommandsScheduledBuckets = 50;
-
-  const base::TimeDelta total_wait_time = dawn_wait_time + angle_wait_time;
-
-  if (total_wait_time.is_positive() &&
-      base::ShouldRecordSubsampledMetric(0.01)) {
-    if (dawn_wait_time.is_positive()) {
-      UMA_HISTOGRAM_CUSTOM_MICROSECONDS_TIMES(
-          "GPU.IOSurface.WaitForCommandsToBeScheduledTimeUs.Dawn",
-          dawn_wait_time, kWaitTimeMin, kWaitTimeMax,
-          kCommandsScheduledBuckets);
-    }
-    if (angle_wait_time.is_positive()) {
-      UMA_HISTOGRAM_CUSTOM_MICROSECONDS_TIMES(
-          "GPU.IOSurface.WaitForCommandsToBeScheduledTimeUs.ANGLE",
-          angle_wait_time, kWaitTimeMin, kWaitTimeMax,
-          kCommandsScheduledBuckets);
-    }
-
-    UMA_HISTOGRAM_CUSTOM_MICROSECONDS_TIMES(
-        "GPU.IOSurface.WaitForCommandsToBeScheduledTimeUs", total_wait_time,
-        kWaitTimeMin, kWaitTimeMax, kCommandsScheduledBuckets);
-  }
 }
 
 IOSurfaceRef IOSurfaceImageBacking::GetIOSurface() {
@@ -1573,7 +1574,7 @@ bool IOSurfaceImageBacking::IsPurgeable() const {
   return purgeable_;
 }
 
-void IOSurfaceImageBacking::Update(std::unique_ptr<gfx::GpuFence> in_fence) {
+void IOSurfaceImageBacking::Update(gfx::GpuFenceHandle in_fence) {
   AutoLock auto_lock(this);
 #if BUILDFLAG(IS_IOS)
   {
@@ -1744,27 +1745,20 @@ bool IOSurfaceImageBacking::IOSurfaceBackingEGLStateBeginAccess(
     std::vector<std::unique_ptr<gl::ScopedEGLSurfaceIOSurface>> egl_surfaces;
     for (int plane_index = 0; plane_index < format().NumberOfPlanes();
          plane_index++) {
-      viz::SharedImageFormat plane_format;
-      if (format().is_single_plane()) {
-        plane_format = format();
-        // See comments in IOSurfaceImageBackingFactory::CreateSharedImage about
-        // RGBA versus BGRA when using Skia Ganesh GL backend or ANGLE.
-        if (io_surface_format_ == 'BGRA') {
-          if (plane_format == viz::SinglePlaneFormat::kRGBA_8888) {
-            plane_format = viz::SinglePlaneFormat::kBGRA_8888;
-          } else if (plane_format == viz::SinglePlaneFormat::kRGBX_8888) {
-            plane_format = viz::SinglePlaneFormat::kBGRX_8888;
-          }
+      viz::SharedImageFormat buffer_format = format();
+      // See comments in IOSurfaceImageBackingFactory::CreateSharedImage about
+      // RGBA versus BGRA when using Skia Ganesh GL backend or ANGLE.
+      if (io_surface_format_ == 'BGRA') {
+        if (buffer_format == viz::SinglePlaneFormat::kRGBA_8888) {
+          buffer_format = viz::SinglePlaneFormat::kBGRA_8888;
+        } else if (buffer_format == viz::SinglePlaneFormat::kRGBX_8888) {
+          buffer_format = viz::SinglePlaneFormat::kBGRX_8888;
         }
-      } else {
-        // For multiplanar formats (without external sampler) get planar buffer
-        // format.
-        plane_format = GetFormatForPlane(format(), plane_index);
       }
 
       auto egl_surface = gl::ScopedEGLSurfaceIOSurface::Create(
           egl_state->egl_display_, egl_state->GetGLTarget(), io_surface_.get(),
-          plane_index, plane_format);
+          plane_index, buffer_format);
       if (!egl_surface) {
         LOG(ERROR) << "Failed to create ScopedEGLSurfaceIOSurface.";
         EndAccess(readonly);
@@ -1942,9 +1936,9 @@ bool IOSurfaceImageBacking::InitializePixels(
   }
 
   for (size_t y = 0; y < height; ++y) {
-    memcpy(dst_data, src_data, src_stride);
-    dst_data += dst_stride;
-    src_data += src_stride;
+    UNSAFE_TODO(memcpy(dst_data, src_data, src_stride));
+    UNSAFE_TODO(dst_data += dst_stride);
+    UNSAFE_TODO(src_data += src_stride);
   }
 
   return true;

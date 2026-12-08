@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -18,6 +19,7 @@
 #include "base/i18n/time_formatting.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/user_metrics.h"
+#include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "base/values.h"
@@ -32,6 +34,7 @@
 #include "components/content_settings/core/browser/permission_settings_registry.h"
 #include "components/content_settings/core/common/content_settings.h"
 #include "components/content_settings/core/common/content_settings_constraints.h"
+#include "components/content_settings/core/common/content_settings_enums.mojom-shared.h"
 #include "components/content_settings/core/common/content_settings_pattern.h"
 #include "components/content_settings/core/common/content_settings_types.h"
 #include "components/content_settings/core/common/content_settings_utils.h"
@@ -55,7 +58,7 @@
 #include "components/permissions/request_type.h"
 #include "components/privacy_sandbox/privacy_sandbox_features.h"
 #include "components/safe_browsing/buildflags.h"
-#include "components/safe_browsing/core/browser/safe_browsing_metrics_collector.h"
+#include "components/safe_browsing/core/browser/metrics_collector/safe_browsing_metrics_collector.h"
 #include "components/safe_browsing/core/common/proto/csd.pb.h"
 #include "components/security_interstitials/content/stateful_ssl_host_state_delegate.h"
 #include "components/ssl_errors/error_info.h"
@@ -80,13 +83,13 @@
 #include "services/metrics/public/cpp/ukm_recorder.h"
 #include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "third_party/blink/public/common/features.h"
+#include "third_party/blink/public/public_buildflags.h"
 #include "third_party/boringssl/src/include/openssl/ssl.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "url/origin.h"
 
 #if BUILDFLAG(IS_ANDROID)
 #include "components/browser_ui/util/android/url_constants.h"
-#include "components/permissions/android/permissions_android_feature_map.h"
 #include "components/permissions/permission_request_manager.h"
 #include "components/resources/android/theme_resources.h"
 #include "components/strings/grit/components_branded_strings.h"
@@ -166,7 +169,6 @@ ContentSettingsType kPermissionType[] = {
 #if BUILDFLAG(IS_CHROMEOS)
     ContentSettingsType::WEB_PRINTING,
 #endif  // BUILDFLAG(IS_CHROMEOS)
-    ContentSettingsType::LOCAL_NETWORK_ACCESS,
     ContentSettingsType::LOCAL_NETWORK,
     ContentSettingsType::LOOPBACK_NETWORK,
 };
@@ -237,21 +239,19 @@ const PageInfo::ChooserUIInfo kChooserUIInfo[] = {
      IDS_PAGE_INFO_USB_DEVICE_SECONDARY_LABEL,
      IDS_PAGE_INFO_USB_DEVICE_ALLOWED_BY_POLICY_LABEL,
      IDS_PAGE_INFO_DELETE_USB_DEVICE_WITH_NAME},
-#if !BUILDFLAG(IS_ANDROID)
     {ContentSettingsType::HID_CHOOSER_DATA,
      IDS_PAGE_INFO_HID_DEVICE_SECONDARY_LABEL,
      IDS_PAGE_INFO_HID_DEVICE_ALLOWED_BY_POLICY_LABEL,
      IDS_PAGE_INFO_DELETE_HID_DEVICE_WITH_NAME},
-#if BUILDFLAG(IS_CHROMEOS)
-    {ContentSettingsType::SMART_CARD_DATA,
-     IDS_PAGE_INFO_SMART_CARD_READER_SECONDARY_LABEL,
-     IDS_PAGE_INFO_SMART_CARD_READER_ALLOWED_BY_POLICY_LABEL,
-     IDS_PAGE_INFO_DELETE_SMART_CARD_READER_WITH_NAME},
-#endif
     {ContentSettingsType::SERIAL_CHOOSER_DATA,
      IDS_PAGE_INFO_SERIAL_PORT_SECONDARY_LABEL,
      IDS_PAGE_INFO_SERIAL_PORT_ALLOWED_BY_POLICY_LABEL,
      IDS_PAGE_INFO_DELETE_SERIAL_PORT_WITH_NAME},
+#if BUILDFLAG(ENABLE_SMART_CARD)
+    {ContentSettingsType::SMART_CARD_DATA,
+     IDS_PAGE_INFO_SMART_CARD_READER_SECONDARY_LABEL,
+     IDS_PAGE_INFO_SMART_CARD_READER_ALLOWED_BY_POLICY_LABEL,
+     IDS_PAGE_INFO_DELETE_SMART_CARD_READER_WITH_NAME},
 #endif
     {ContentSettingsType::BLUETOOTH_CHOOSER_DATA,
      IDS_PAGE_INFO_BLUETOOTH_DEVICE_SECONDARY_LABEL,
@@ -285,7 +285,7 @@ void LogTimeOpenHistogram(const std::string& name, base::TimeTicks start_time) {
 }
 
 bool HasSiteSpecificDecision(const PageInfo::PermissionInfo& permission,
-                             bool is_incognito) {
+                             bool is_off_the_record) {
   auto* info = content_settings::PermissionSettingsRegistry::GetInstance()->Get(
       permission.type);
 
@@ -294,16 +294,16 @@ bool HasSiteSpecificDecision(const PageInfo::PermissionInfo& permission,
           ->Get(permission.type)
           ->GetInitialDefaultSetting();
 
-  // Settings that are granted in regular mode get reduced to ASK in incognito
-  // mode. In this case, the site should trigger a permission prompt if/when
-  // appropriate to change the setting, and until then, the capability cannot be
-  // used, so no need to show it in page info.
-  const bool is_incognito_default =
-      is_incognito && permission.setting &&
+  // Settings that are granted in regular mode get reduced to ASK in
+  // off-the-record mode. In this case, the site should trigger a permission
+  // prompt if/when appropriate to change the setting, and until then, the
+  // capability cannot be used, so no need to show it in page info.
+  const bool is_off_the_record_default =
+      is_off_the_record && permission.setting &&
       info->delegate().IsUndecided(*permission.setting) &&
       info->delegate().IsUndecided(factory_default_setting);
 
-  return permission.setting && !is_incognito_default;
+  return permission.setting && !is_off_the_record_default;
 }
 
 bool IsDefaultSameAsFactoryDefault(const PageInfo::PermissionInfo& permission) {
@@ -320,6 +320,35 @@ const char kPageInfoTimeActionPrefix[] = "Security.PageInfo.TimeOpen.Action";
 const char kPageInfoTimeNoActionPrefix[] =
     "Security.PageInfo.TimeOpen.NoAction";
 const base::TimeDelta kRecordPageInfoPermissionChangeWindow = base::Minutes(1);
+
+std::string_view GetSurfaceHistogramSuffix(PageInfo::Surface surface) {
+  switch (surface) {
+    case PageInfo::Surface::kContextualTasks:
+      return ".ContextualTasks";
+    case PageInfo::Surface::kDefault:
+      return ".Default";
+  }
+}
+
+template <typename T>
+void RecordSlicedHistogramEnumeration(std::string_view base_histogram,
+                                      PageInfo::Surface surface,
+                                      T sample) {
+  base::UmaHistogramEnumeration(base_histogram, sample);
+  base::UmaHistogramEnumeration(
+      base::StrCat({base_histogram, GetSurfaceHistogramSuffix(surface)}),
+      sample);
+}
+
+void RecordSlicedContentSettingsHistogram(std::string_view base_histogram,
+                                          PageInfo::Surface surface,
+                                          ContentSettingsType type) {
+  content_settings_uma_util::RecordContentSettingsHistogram(
+      std::string(base_histogram), type);
+  content_settings_uma_util::RecordContentSettingsHistogram(
+      base::StrCat({base_histogram, GetSurfaceHistogramSuffix(surface)}), type);
+}
+
 }  // namespace
 
 using PermissionInfo = PageInfo::PermissionInfo;
@@ -331,7 +360,8 @@ PermissionInfo::~PermissionInfo() = default;
 
 PageInfo::PageInfo(std::unique_ptr<PageInfoDelegate> delegate,
                    content::WebContents* web_contents,
-                   const GURL& url)
+                   const GURL& url,
+                   Surface surface)
     : web_contents_(web_contents->GetWeakPtr()),
       delegate_(std::move(delegate)),
       show_info_bar_(false),
@@ -343,8 +373,13 @@ PageInfo::PageInfo(std::unique_ptr<PageInfoDelegate> delegate,
       show_ssl_decision_revoke_button_(false),
       did_revoke_user_ssl_decisions_(false),
       show_change_password_buttons_(false),
-      did_perform_action_(false) {
+      did_perform_action_(false),
+      surface_(surface) {
   DCHECK(delegate_);
+  if (auto* pscs = content_settings::PageSpecificContentSettings::GetForFrame(
+          web_contents->GetPrimaryMainFrame())) {
+    page_specific_content_settings_ = pscs->AsWeakPtr();
+  }
   security_level_ = delegate_->GetSecurityLevel();
   visible_security_state_for_metrics_ = delegate_->GetVisibleSecurityState();
 
@@ -366,11 +401,10 @@ PageInfo::PageInfo(std::unique_ptr<PageInfoDelegate> delegate,
 
     // TODO(crbug.com/40901748): SetCookieInfo is called twice, once from here
     // and once from InitializeUiState. This should be cleaned up.
-    cookie_controller_->Update(web_contents);
+    cookie_controller_->Update(web_contents, site_url_);
 
-    auto* pscs = GetPageSpecificContentSettings();
-    if (pscs) {
-      pscs->AddPermissionUsageObserver(this);
+    if (page_specific_content_settings_) {
+      page_specific_content_settings_->AddPermissionUsageObserver(this);
     }
   }
 #endif
@@ -417,11 +451,8 @@ PageInfo::~PageInfo() {
   base::RecordAction(base::UserMetricsAction("PageInfo.Closed"));
 
 #if !BUILDFLAG(IS_ANDROID)
-  if (web_contents_) {
-    auto* pscs = GetPageSpecificContentSettings();
-    if (pscs) {
-      pscs->RemovePermissionUsageObserver(this);
-    }
+  if (page_specific_content_settings_) {
+    page_specific_content_settings_->RemovePermissionUsageObserver(this);
   }
 #endif
 }
@@ -463,7 +494,6 @@ void PageInfo::InitializeUiState(PageInfoUI* ui, base::OnceClosure done) {
   PresentSiteIdentity();
   PresentPageFeatureInfo();
   PresentSiteData(std::move(done));
-  PresentAdPersonalizationData();
 }
 
 void PageInfo::UpdateSecurityState() {
@@ -480,8 +510,8 @@ void PageInfo::RecordPageInfoAction(page_info::PageInfoAction action) {
   delegate_->OnPageInfoActionOccurred(action);
 #endif
 
-  base::UmaHistogramEnumeration(page_info::kWebsiteSettingsActionHistogram,
-                                action);
+  RecordSlicedHistogramEnumeration(page_info::kWebsiteSettingsActionHistogram,
+                                   surface_, action);
 
   if (web_contents_) {
     ukm::builders::PageInfoBubble(
@@ -490,34 +520,9 @@ void PageInfo::RecordPageInfoAction(page_info::PageInfoAction action) {
         .Record(ukm::UkmRecorder::Get());
   }
 
-  auto* settings = GetPageSpecificContentSettings();
-  if (!settings) {
-    return;
-  }
-
-  bool has_topic = settings->HasAccessedTopics();
-  bool has_fledge = settings->HasJoinedUserToInterestGroup();
   switch (action) {
     case page_info::PAGE_INFO_OPENED:
       base::RecordAction(base::UserMetricsAction("PageInfo.Opened"));
-      base::UmaHistogramBoolean("Security.PageInfo.AdPersonalizationRowShown",
-                                has_fledge || has_topic);
-      break;
-    case page_info::PAGE_INFO_AD_PERSONALIZATION_PAGE_OPENED:
-      if (has_fledge && has_topic) {
-        base::RecordAction(base::UserMetricsAction(
-            "PageInfo.AdPersonalization.OpenedWithFledgeAndTopics"));
-      } else if (has_fledge) {
-        base::RecordAction(base::UserMetricsAction(
-            "PageInfo.AdPersonalization.OpenedWithFledge"));
-      } else if (has_topic) {
-        base::RecordAction(base::UserMetricsAction(
-            "PageInfo.AdPersonalization.OpenedWithTopics"));
-      }
-      break;
-    case page_info::PAGE_INFO_AD_PERSONALIZATION_SETTINGS_OPENED:
-      base::RecordAction(base::UserMetricsAction(
-          "PageInfo.AdPersonalization.ManageInterestClicked"));
       break;
     case page_info::PAGE_INFO_CERTIFICATE_DIALOG_OPENED:
       base::RecordAction(
@@ -630,9 +635,17 @@ void PageInfo::RecordPageInfoAction(page_info::PageInfoAction action) {
       base::RecordAction(
           base::UserMetricsAction("PageInfo.SafeBrowsing.HelpOpened"));
       break;
+    case page_info::PAGE_INFO_UNSAFE_SITE_HELP_OPENED:
+      base::RecordAction(
+          base::UserMetricsAction("PageInfo.UnsafeSite.HelpOpened"));
+      break;
     case page_info::PAGE_INFO_SYNC_SETTINGS_OPENED:
       base::RecordAction(base::UserMetricsAction(
           "PageInfo.CookiesSubpage.SyncSettingsLinkClicked"));
+      break;
+    case page_info::PAGE_INFO_EXTENSIONS_MENU_OPENED:
+      base::RecordAction(
+          base::UserMetricsAction("PageInfo.ExtensionsMenu.Opened"));
       break;
   }
 }
@@ -656,15 +669,15 @@ void PageInfo::OnSitePermissionChanged(
 
   // Count how often a permission for a specific content type is changed using
   // the Page Info UI.
-  content_settings_uma_util::RecordContentSettingsHistogram(
-      "WebsiteSettings.OriginInfo.PermissionChanged", type);
+  RecordSlicedContentSettingsHistogram(
+      "WebsiteSettings.OriginInfo.PermissionChanged", surface_, type);
 
   if (setting && info->delegate().IsAnyPermissionAllowed(*setting)) {
-    content_settings_uma_util::RecordContentSettingsHistogram(
-        "WebsiteSettings.OriginInfo.PermissionChanged.Allowed", type);
+    RecordSlicedContentSettingsHistogram(
+        "WebsiteSettings.OriginInfo.PermissionChanged.Allowed", surface_, type);
   } else if (setting && info->delegate().IsBlocked(*setting)) {
-    content_settings_uma_util::RecordContentSettingsHistogram(
-        "WebsiteSettings.OriginInfo.PermissionChanged.Blocked", type);
+    RecordSlicedContentSettingsHistogram(
+        "WebsiteSettings.OriginInfo.PermissionChanged.Blocked", surface_, type);
   }
 
   // This is technically redundant given the histogram above, but putting the
@@ -715,8 +728,8 @@ void PageInfo::OnSitePermissionChanged(
 
   auto primary_url =
       requesting_origin.has_value() ? requesting_origin->GetURL() : site_url_;
-  ContentSetting setting_old =
-      map->GetContentSetting(primary_url, site_url_, type);
+  PermissionSetting setting_old =
+      map->GetPermissionSetting(primary_url, site_url_, type);
 
   permissions::PermissionUmaUtil::ScopedRevocationReporter
       scoped_revocation_reporter(web_contents_->GetBrowserContext(),
@@ -749,6 +762,7 @@ void PageInfo::OnSitePermissionChanged(
     if (content_settings::ShouldTypeExpireActively(type)) {
       constraints.set_lifetime(permissions::kOneTimePermissionMaximumLifetime);
     }
+    constraints.set_ephemeral_clears_persistent_grant(true);
   }
   if (type == ContentSettingsType::STORAGE_ACCESS) {
     constraints.set_lifetime(
@@ -761,15 +775,15 @@ void PageInfo::OnSitePermissionChanged(
           permissions::features::
               kSafetyHubUnusedPermissionRevocationForAllSurfaces) &&
       setting &&
-      content_settings::CanBeAutoRevokedAsUnusedPermission(
-          type, info->delegate().ToValue(*setting), is_one_time)) {
+      content_settings::CanBeAutoRevokedAsUnusedPermission(type, *setting,
+                                                           is_one_time)) {
     constraints.set_track_last_visit_for_autoexpiration(true);
   }
 
   // If notification permission changes from allowed to not allowed, log the
   // histogram.
   if (type == ContentSettingsType::NOTIFICATIONS &&
-      setting_old == CONTENT_SETTING_ALLOW &&
+      setting_old == PermissionSetting(CONTENT_SETTING_ALLOW) &&
       (!setting ||
        ToContentSettingForMetrics(info, setting) == CONTENT_SETTING_ASK ||
        ToContentSettingForMetrics(info, setting) == CONTENT_SETTING_BLOCK)) {
@@ -801,12 +815,15 @@ void PageInfo::OnSitePermissionChanged(
             permission_type, web_contents_->GetPrimaryMainFrame()) ||
         is_subscribed_to_permission_change_for_testing;
 
+    CHECK(std::holds_alternative<ContentSetting>(setting_old));
     permissions::PermissionUmaUtil::RecordPageInfoCameraMicPermissionChange(
-        type, setting_old, ToContentSettingForMetrics(info, setting),
+        type, std::get<ContentSetting>(setting_old),
+        ToContentSettingForMetrics(info, setting),
         is_subscribed_to_permission_change_event);
 
     permissions::PermissionUmaUtil::RecordPageInfoPermissionChange(
-        type, setting_old, ToContentSettingForMetrics(info, setting),
+        type, std::get<ContentSetting>(setting_old),
+        ToContentSettingForMetrics(info, setting),
         is_subscribed_to_permission_change_event);
   }
 
@@ -831,8 +848,10 @@ void PageInfo::OnSitePermissionChanged(
         permissions::PermissionRecoverySuccessRateTracker::FromWebContents(
             web_contents_.get());
 
-    permission_tracker->PermissionStatusChanged(
-        type, ToContentSettingForMetrics(info, setting), show_info_bar_);
+    if (permission_tracker) {
+      permission_tracker->PermissionStatusChanged(
+          type, ToContentSettingForMetrics(info, setting), show_info_bar_);
+    }
   }
 
   // Refresh the UI to reflect the new setting.
@@ -971,13 +990,22 @@ void PageInfo::OpenConnectionHelpCenterPage(const ui::Event& event) {
 #endif
 }
 
-void PageInfo::OpenSafeBrowsingHelpCenterPage(const ui::Event& event) {
-#if BUILDFLAG(IS_ANDROID)
-  NOTREACHED();
-#else
-  RecordPageInfoAction(page_info::PAGE_INFO_SAFE_BROWSING_HELP_OPENED);
-  delegate_->OpenSafeBrowsingHelpCenterPage(event);
-#endif
+void PageInfo::OpenSafeBrowsingHelpCenterPage(const ui::Event* event,
+                                              bool is_suspicious_site) {
+  if (is_suspicious_site) {
+    RecordPageInfoAction(page_info::PAGE_INFO_UNSAFE_SITE_HELP_OPENED);
+  } else {
+    RecordPageInfoAction(page_info::PAGE_INFO_SAFE_BROWSING_HELP_OPENED);
+  }
+  delegate_->OpenSafeBrowsingHelpCenterPage(event, is_suspicious_site);
+}
+
+void PageInfo::OnSuspiciousSiteBackToSafety() {
+  delegate_->OnSuspiciousSiteBackToSafety();
+}
+
+void PageInfo::OnSuspiciousSiteMarkAsSafe() {
+  delegate_->OnSuspiciousSiteMarkAsSafe();
 }
 
 void PageInfo::OpenContentSettingsExceptions(
@@ -1284,10 +1312,7 @@ void PageInfo::ComputeUIInputs(const GURL& url) {
   // without the user proceeding through a warning. Only show a warning decision
   // revocation button for HTTP allowlist entries added because HTTPS was
   // enforced by HTTPS-First Mode.
-  bool is_https_enforced =
-      delegate->IsHttpsEnforcedForUrl(
-          url, web_contents_->GetPrimaryMainFrame()->GetStoragePartition()) ||
-      delegate_->IsHttpsFirstModeEnabled();
+  bool is_https_enforced = delegate_->IsHttpsFirstModeEnabledForUrl(url);
 
   bool has_warning_bypass_exception =
       has_cert_allow_exception ||
@@ -1319,14 +1344,13 @@ void PageInfo::PopulatePermissionInfo(PermissionInfo& permission_info,
       content_settings::PermissionSettingsRegistry::GetInstance()->Get(
           permission_info.type);
 
-  auto* page_specific_content_settings = GetPageSpecificContentSettings();
-  if (page_specific_content_settings &&
+  if (page_specific_content_settings_ &&
       setting_info->delegate().IsAnyPermissionAllowed(setting)) {
     permission_info.is_in_use =
-        page_specific_content_settings->IsInUse(permission_info.type);
+        page_specific_content_settings_->IsInUse(permission_info.type);
 
     permission_info.last_used =
-        page_specific_content_settings->GetLastUsedTime(permission_info.type);
+        page_specific_content_settings_->GetLastUsedTime(permission_info.type);
   }
 
   if (info.primary_pattern == ContentSettingsPattern::Wildcard() &&
@@ -1374,6 +1398,18 @@ void PageInfo::PopulatePermissionInfo(PermissionInfo& permission_info,
             : CONTENT_SETTING_ALLOW;
     permission_info.default_setting = effective_default_setting;
   }
+  if (base::FeatureList::IsEnabled(
+          permissions::features::kPermanentNotificationSubscribeInPageInfo) &&
+      permission_info.type == ContentSettingsType::NOTIFICATIONS &&
+      web_contents_) {
+    if (permissions::PermissionRequestManager* manager =
+            permissions::PermissionRequestManager::FromWebContents(
+                web_contents_.get())) {
+      if (manager->has_requested_notifications()) {
+        permission_info.is_requested = true;
+      }
+    }
+  }
 #endif  // BUILDFLAG(IS_ANDROID)
 }
 
@@ -1384,25 +1420,26 @@ void PageInfo::PopulatePermissionInfo(PermissionInfo& permission_info,
 // second section, the default behavior used when no per-type exception applies.
 bool PageInfo::ShouldShowPermission(
     const PageInfo::PermissionInfo& info) const {
-  // For the Clapper experiment Chrome should display NOTIFICATIONS
-  // permission while it is being requested.
 #if BUILDFLAG(IS_ANDROID)
-  if (info.type == ContentSettingsType::NOTIFICATIONS &&
-      (base::FeatureList::IsEnabled(
-           permissions::kPermissionsAndroidClapperLoud) ||
-       base::FeatureList::IsEnabled(
-           permissions::kPermissionsAndroidClapperQuiet)
-
-           ) &&
-      web_contents_) {
-    permissions::PermissionRequestManager* manager =
-        permissions::PermissionRequestManager::FromWebContents(
-            web_contents_.get());
-    if (manager && manager->IsRequestInProgress()) {
-      for (const auto& request : manager->Requests()) {
-        if (request->GetContentSettingsType() ==
-            ContentSettingsType::NOTIFICATIONS) {
-          return true;
+  if (info.type == ContentSettingsType::NOTIFICATIONS) {
+    // `is_requested` is only populated if
+    // `kPermanentNotificationSubscribeInPageInfo` is enabled: in that case, we
+    // should show the notification entry in Page Info.
+    if (info.is_requested) {
+      CHECK(base::FeatureList::IsEnabled(
+          permissions::features::kPermanentNotificationSubscribeInPageInfo));
+      return true;
+    }
+    if (web_contents_) {
+      permissions::PermissionRequestManager* manager =
+          permissions::PermissionRequestManager::FromWebContents(
+              web_contents_.get());
+      if (manager && manager->IsRequestInProgress()) {
+        for (const auto& request : manager->Requests()) {
+          if (request->GetContentSettingsType() ==
+              ContentSettingsType::NOTIFICATIONS) {
+            return true;
+          }
         }
       }
     }
@@ -1434,20 +1471,11 @@ bool PageInfo::ShouldShowPermission(
     }
   }
 
-  // Filter Local Network Access permissions based on split permissions
-  // feature. When enabled, show LOCAL_NETWORK and LOOPBACK_NETWORK.
-  // When disabled, show LOCAL_NETWORK_ACCESS.
-  if (delegate_->IsLocalNetworkAccessSplitPermissionsEnabled()) {
-    // Split permissions enabled: hide the legacy permission
-    if (info.type == ContentSettingsType::LOCAL_NETWORK_ACCESS) {
-      return false;
-    }
-  } else {
-    // Split permissions disabled: hide the new split permissions
-    if (info.type == ContentSettingsType::LOCAL_NETWORK ||
-        info.type == ContentSettingsType::LOOPBACK_NETWORK) {
-      return false;
-    }
+  // Filter Local Network Access permissions.
+  // Show LOCAL_NETWORK and LOOPBACK_NETWORK.
+  // Hide the legacy LOCAL_NETWORK_ACCESS permission.
+  if (info.type == ContentSettingsType::LOCAL_NETWORK_ACCESS) {
+    return false;
   }
 
   if (info.type == ContentSettingsType::SOUND) {
@@ -1477,14 +1505,14 @@ bool PageInfo::ShouldShowPermission(
   }
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
-  const bool is_incognito =
+  const bool is_off_the_record =
       web_contents_->GetBrowserContext()->IsOffTheRecord();
 #if BUILDFLAG(IS_ANDROID)
   // Special geolocation DSE settings apply only on Android, so make sure it
   // gets checked there regardless of default setting on Desktop.
   // DSE settings don't apply to incognito mode.
   if (info.type == permissions::PermissionUtil::GetGeolocationType() &&
-      !is_incognito) {
+      !is_off_the_record) {
     return true;
   }
 #else
@@ -1535,7 +1563,7 @@ bool PageInfo::ShouldShowPermission(
   //   default to a setting that prevents sites from prompting, so users must
   //   resort to making per-site decisions using page info.
 
-  if (HasSiteSpecificDecision(info, is_incognito)) {
+  if (HasSiteSpecificDecision(info, is_off_the_record)) {
     return true;
   }
 
@@ -1587,9 +1615,7 @@ void PageInfo::PresentSitePermissions() {
       ContentSetting setting = content_settings->GetContentSetting(
           requester.GetURL(), site_url_, permission_info.type, &info);
 
-      if (info.metadata.decided_by_related_website_sets() &&
-          !base::FeatureList::IsEnabled(
-              permissions::features::kShowRelatedWebsiteSetsPermissionGrants)) {
+      if (info.metadata.decided_by_related_website_sets()) {
         continue;
       }
 
@@ -1624,9 +1650,9 @@ std::set<net::SchemefulSite> PageInfo::GetTwoSitePermissionRequesters(
     ContentSettingsType type) {
   std::set<net::SchemefulSite> requesters;
   // Collect sites that have tried to request a permission.
-  auto* pscs = GetPageSpecificContentSettings();
-  if (pscs) {
-    for (auto& [requester, allowed] : pscs->GetTwoSiteRequests(type)) {
+  if (page_specific_content_settings_) {
+    for (auto& [requester, allowed] :
+         page_specific_content_settings_->GetTwoSiteRequests(type)) {
       requesters.insert(requester);
     }
   }
@@ -1651,9 +1677,7 @@ std::set<net::SchemefulSite> PageInfo::GetTwoSitePermissionRequesters(
       if (setting.primary_pattern.Matches(site_url_)) {
         continue;  // Skip first-party settings.
       }
-      if (setting.metadata.decided_by_related_website_sets() &&
-          !base::FeatureList::IsEnabled(
-              permissions::features::kShowRelatedWebsiteSetsPermissionGrants)) {
+      if (setting.metadata.decided_by_related_website_sets()) {
         continue;
       }
     }
@@ -1688,15 +1712,13 @@ void PageInfo::PresentSiteDataInternal(base::OnceClosure done) {
   cookies_info.controls_state = cookie_controls_state_;
   cookies_info.enforcement = cookie_enforcement_;
   cookies_info.expiration = cookie_exception_expiration_;
-  cookies_info.is_incognito = delegate_->IsIncognitoProfile();
   ui_->SetCookieInfo(cookies_info);
 
   std::move(done).Run();
 }
 
 void PageInfo::PresentSiteData(base::OnceClosure done) {
-  auto* settings = GetPageSpecificContentSettings();
-  if (settings && weak_factory_.GetWeakPtr()) {
+  if (page_specific_content_settings_ && weak_factory_.GetWeakPtr()) {
     PresentSiteDataInternal(std::move(done));
   } else {
     std::move(done).Run();
@@ -1735,25 +1757,6 @@ void PageInfo::PresentPageFeatureInfo() {
       delegate_->IsContentDisplayedInVrHeadset();
 
   ui_->SetPageFeatureInfo(info);
-}
-
-void PageInfo::PresentAdPersonalizationData() {
-  PageInfoUI::AdPersonalizationInfo info;
-  auto* settings = GetPageSpecificContentSettings();
-  if (!settings) {
-    return;
-  }
-
-  info.has_joined_user_to_interest_group =
-      settings->HasJoinedUserToInterestGroup();
-  info.accessed_topics = settings->GetAccessedTopics();
-  std::sort(info.accessed_topics.begin(), info.accessed_topics.end(),
-            [](const privacy_sandbox::CanonicalTopic& a,
-               const privacy_sandbox::CanonicalTopic& b) {
-              return a.GetLocalizedRepresentation() <
-                     b.GetLocalizedRepresentation();
-            });
-  ui_->SetAdPersonalizationInfo(info);
 }
 
 #if BUILDFLAG(FULL_SAFE_BROWSING)
@@ -1849,45 +1852,39 @@ void PageInfo::GetSafeBrowsingStatusByMaliciousContentStatus(
       *details =
           l10n_util::GetStringUTF16(IDS_PAGE_INFO_ENTERPRISE_WARN_DETAILS);
       break;
+    case security_state::MALICIOUS_CONTENT_STATUS_WARNABLE_SUSPICIOUS_SITE:
+      *status = PageInfo::SAFE_BROWSING_STATUS_WARNABLE_SUSPICIOUS_SITE;
+      *details =
+          l10n_util::GetStringUTF16(IDS_PAGE_INFO_SUSPICIOUS_SITE_DETAILS);
+      break;
   }
-}
-
-content_settings::PageSpecificContentSettings*
-PageInfo::GetPageSpecificContentSettings() const {
-  // TODO(https://crbug.com/1103176, https://crbug.com/1233122): PageInfo should
-  // be per page. Why is it a WebContentsObserver if it is not observing
-  // anything?
-  DCHECK(web_contents_);
-  return content_settings::PageSpecificContentSettings::GetForFrame(
-      web_contents_->GetPrimaryMainFrame());
 }
 
 bool PageInfo::HasContentSettingChangedViaPageInfo(
     ContentSettingsType type) const {
-  auto* settings = GetPageSpecificContentSettings();
-  if (!settings) {
+  if (!page_specific_content_settings_) {
     return false;
   }
 
-  return settings->HasContentSettingChangedViaPageInfo(type);
+  return page_specific_content_settings_->HasContentSettingChangedViaPageInfo(
+      type);
 }
 
 void PageInfo::ContentSettingChangedViaPageInfo(ContentSettingsType type) {
-  auto* settings = GetPageSpecificContentSettings();
-  if (!settings) {
+  if (!page_specific_content_settings_) {
     return;
   }
 
-  return settings->ContentSettingChangedViaPageInfo(type);
+  return page_specific_content_settings_->ContentSettingChangedViaPageInfo(
+      type);
 }
 
 int PageInfo::GetSitesWithAllowedCookiesAccessCount() {
-  auto* settings = GetPageSpecificContentSettings();
-  if (!settings) {
+  if (!page_specific_content_settings_) {
     return 0;
   }
   return browsing_data::GetUniqueHostCount(
-      *(settings->allowed_browsing_data_model()));
+      *(page_specific_content_settings_->allowed_browsing_data_model()));
 }
 
 bool PageInfo::IsIsolatedWebApp() const {

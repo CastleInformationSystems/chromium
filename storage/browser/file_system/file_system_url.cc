@@ -9,6 +9,7 @@
 
 #include "base/check.h"
 #include "base/files/safe_base_name.h"
+#include "base/logging.h"
 #include "base/notreached.h"
 #include "base/strings/escape.h"
 #include "base/strings/string_util.h"
@@ -141,11 +142,11 @@ bool FileSystemURL::TypeImpliesPathIsReal(FileSystemType type) {
     case kFileSystemTypeDeviceMedia:
     case kFileSystemTypeSyncable:
     case kFileSystemTypeSyncableForInternalSync:
-    case kFileSystemTypeForTransientFile:
     case kFileSystemTypeProvided:
     case kFileSystemTypeDeviceMediaAsFileStorage:
     case kFileSystemTypeArcContent:
     case kFileSystemTypeArcDocumentsProvider:
+    case kFileSystemTypeInMemory:
       break;
 
       // We don't use a "default:" case. Whenever `FileSystemType` gains a

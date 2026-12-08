@@ -5,6 +5,7 @@
 #include "third_party/blink/renderer/core/dom/scroll_marker_group_pseudo_element.h"
 
 #include "third_party/blink/renderer/bindings/core/v8/v8_scroll_axis.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_scroll_into_view_options.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/focus_params.h"
 #include "third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.h"
@@ -12,6 +13,36 @@
 #include "third_party/blink/renderer/core/scroll/scroll_into_view_util.h"
 
 namespace blink {
+
+// static
+mojom::blink::ScrollIntoViewParamsPtr
+ScrollMarkerGroupPseudoElement::CreateScrollIntoViewParamsForScrollMarkerTarget(
+    Element* scroll_target) {
+  const ComputedStyle& computed_style = *scroll_target->GetComputedStyle();
+  ScrollIntoViewOptions* options = ScrollIntoViewOptions::Create();
+
+  // Per https://www.w3.org/TR/css-overflow-5/#scroll-marker-activation
+  // default to 'start' if scroll-snap-align is 'none'.
+
+  cc::SnapAlignment alignment_block =
+      computed_style.GetScrollSnapAlign().alignment_block;
+  options->setBlock(
+      alignment_block == cc::SnapAlignment::kNone
+          ? V8ScrollLogicalPosition::Enum::kStart
+          : scroll_into_view_util::SnapAlignmentToV8ScrollLogicalPosition(
+                alignment_block));
+
+  cc::SnapAlignment alignment_inline =
+      computed_style.GetScrollSnapAlign().alignment_inline;
+  options->setInlinePosition(
+      alignment_inline == cc::SnapAlignment::kNone
+          ? V8ScrollLogicalPosition::Enum::kStart
+          : scroll_into_view_util::SnapAlignmentToV8ScrollLogicalPosition(
+                alignment_inline));
+
+  return scroll_into_view_util::CreateScrollIntoViewParams(*options,
+                                                           computed_style);
+}
 
 ScrollMarkerGroupPseudoElement::ScrollMarkerGroupPseudoElement(
     Element* originating_element,
@@ -65,8 +96,8 @@ void ScrollMarkerGroupPseudoElement::ActivateScrollMarker(
   // parentElement is ::column for column scroll marker and
   // ultimate originating element for regular scroll marker.
   mojom::blink::ScrollIntoViewParamsPtr params =
-      scroll_into_view_util::CreateScrollIntoViewParams(
-          *scroll_marker->parentElement()->GetComputedStyle());
+      CreateScrollIntoViewParamsForScrollMarkerTarget(
+          scroll_marker->parentElement());
   scroll_marker->ScrollIntoViewNoVisualUpdate(
       std::move(params), &UltimateOriginatingElement(),
       /* include_self = */ scroll_marker->UltimateOriginatingElement() ==
@@ -90,7 +121,20 @@ void ScrollMarkerGroupPseudoElement::ActivateScrollMarker(
     // we lose focus from ::scroll-marker upon activation.
     GetDocument().ClearFocusedElement();
   }
-  SetSelected(*scroll_marker, apply_snap_alignment);
+  // Focus changes (SetFocusedElement / ClearFocusedElement) fire synchronous
+  // events whose handlers may remove the scroll container, disposing this
+  // group and its markers.
+  if (!isConnected() || !scroll_marker->isConnected() ||
+      !scroll_marker->parentElement()) {
+    return;
+  }
+  // Activating a scroll marker is a targeted scroll to its scroll target, so
+  // the marker must become selected and stay selected until a non-targeted
+  // scroll happens. Don't rely on the scroll-into-view above to pin the
+  // marker: it infers the targeted marker from the box being scrolled, which
+  // for a ::column::scroll-marker is the scroll container itself, and thus
+  // cannot identify the marker.
+  PinSelectedMarker(scroll_marker, apply_snap_alignment);
   // If the scroller's scroll-marker-group property is set to `links`,
   // per https://drafts.csswg.org/css-overflow-5/#scroll-target-focus
   // we want to start our search from scroll target of ::scroll-marker,
@@ -116,8 +160,10 @@ ScrollMarkerPseudoElement* ScrollMarkerGroupPseudoElement::Selected() const {
 }
 
 void ScrollMarkerGroupPseudoElement::PinSelectedMarker(
-    ScrollMarkerPseudoElement* scroll_marker) {
-  scroll_marker_group_data_->PinSelectedMarker(scroll_marker);
+    ScrollMarkerPseudoElement* scroll_marker,
+    bool apply_snap_alignment) {
+  scroll_marker_group_data_->PinSelectedMarker(scroll_marker,
+                                               apply_snap_alignment);
 }
 
 void ScrollMarkerGroupPseudoElement::UnPinSelectedMarker() {

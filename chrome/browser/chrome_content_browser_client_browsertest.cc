@@ -5,6 +5,7 @@
 #include "chrome/browser/chrome_content_browser_client.h"
 
 #include <memory>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -12,31 +13,42 @@
 #include "base/containers/fixed_flat_map.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
+#include "base/metrics/field_trial.h"
 #include "base/path_service.h"
 #include "base/strings/strcat.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
+#include "base/threading/thread_restrictions.h"
+#include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/browser/accessibility/page_colors_controller.h"
 #include "chrome/browser/accessibility/page_colors_controller_factory.h"
 #include "chrome/browser/browser_features.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/custom_handlers/protocol_handler_registry_factory.h"
-#include "chrome/browser/enterprise/connectors/analysis/clipboard_request_handler.h"
+#include "chrome/browser/enterprise/browser_management/management_service_factory.h"
 #include "chrome/browser/enterprise/connectors/test/fake_clipboard_request_handler.h"
 #include "chrome/browser/external_protocol/external_protocol_handler.h"
+#include "chrome/browser/external_protocol/features.h"
+#include "chrome/browser/glic/test_support/glic_browser_test.h"
 #include "chrome/browser/glic/test_support/glic_test_environment.h"
 #include "chrome/browser/glic/test_support/glic_test_util.h"
-#include "chrome/browser/glic/test_support/non_interactive_glic_test.h"
+#include "chrome/browser/lifetime/browser_shutdown.h"
+#include "chrome/browser/policy/chrome_policy_blocklist_service_factory.h"
+#include "chrome/browser/privacy_sandbox/privacy_sandbox_settings_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search/instant_service.h"
 #include "chrome/browser/search/instant_service_factory.h"
 #include "chrome/browser/search/search.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
+#include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/themes/theme_service.h"
 #include "chrome/browser/themes/theme_service_factory.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/search/instant_test_base.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/ui_features.h"
@@ -44,34 +56,48 @@
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/url_constants.h"
-#include "chrome/test/base/chrome_test_utils.h"
+#include "chrome/common/webui_url_constants.h"
+#include "chrome/test/base/chrome_test_path_utils.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/content_settings/core/browser/cookie_settings.h"
+#include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/content_settings/core/common/pref_names.h"
 #include "components/custom_handlers/protocol_handler.h"
 #include "components/custom_handlers/protocol_handler_registry.h"
 #include "components/enterprise/buildflags/buildflags.h"
+#include "components/enterprise/connectors/core/cloud_content_scanning/clipboard_request_handler.h"
 #include "components/enterprise/connectors/core/cloud_content_scanning/common.h"
 #include "components/enterprise/data_controls/core/browser/test_utils.h"
+#include "components/enterprise/isolated_mode/isolated_mode_features.h"
 #include "components/guest_view/browser/guest_view_base.h"
 #include "components/guest_view/browser/guest_view_manager.h"
 #include "components/guest_view/browser/guest_view_manager_delegate.h"
 #include "components/guest_view/browser/test_guest_view_manager.h"
+#include "components/input/native_web_keyboard_event.h"
+#include "components/policy/core/browser/url_list/policy_blocklist_service.h"
+#include "components/policy/core/browser/url_list/url_list_policy_pref_names.h"
 #include "components/policy/core/common/cloud/cloud_policy_constants.h"
+#include "components/policy/core/common/features.h"
+#include "components/policy/core/common/management/scoped_management_service_override_for_testing.h"
 #include "components/policy/core/common/policy_pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/privacy_sandbox/privacy_sandbox_attestations/privacy_sandbox_attestations.h"
 #include "components/privacy_sandbox/privacy_sandbox_attestations/scoped_privacy_sandbox_attestations.h"
 #include "components/privacy_sandbox/privacy_sandbox_features.h"
+#include "components/privacy_sandbox/privacy_sandbox_settings.h"
 #include "components/safe_browsing/buildflags.h"
+#include "components/search_engines/template_url_service.h"
 #include "components/site_isolation/site_isolation_policy.h"
+#include "components/webui/chrome_urls/pref_names.h"
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_view_host.h"
+#include "content/public/browser/security_principal.h"
+#include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
@@ -79,13 +105,15 @@
 #include "content/public/common/url_utils.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
-#include "content/public/test/fenced_frame_test_util.h"
 #include "content/public/test/frame_test_utils.h"
+#include "content/public/test/scoped_page_focus_override.h"
 #include "content/public/test/test_devtools_protocol_client.h"
 #include "content/public/test/test_frame_navigation_observer.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "content/public/test/url_loader_interceptor.h"
+#include "content/public/test/web_ui_browsertest_util.h"
 #include "extensions/browser/api/extensions_api_client.h"
+#include "extensions/buildflags/buildflags.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/http/http_status_code.h"
 #include "net/test/embedded_test_server/controllable_http_response.h"
@@ -93,11 +121,14 @@
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
 #include "services/network/public/cpp/url_loader_factory_builder.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/blink/public/mojom/webpreferences/web_preferences.mojom.h"
 #include "ui/base/clipboard/clipboard.h"
 #include "ui/base/clipboard/clipboard_buffer.h"
 #include "ui/base/clipboard/clipboard_monitor.h"
 #include "ui/base/data_transfer_policy/data_transfer_endpoint.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/color/color_provider.h"
 #include "ui/color/color_provider_key.h"
 #include "ui/color/color_provider_manager.h"
@@ -105,8 +136,13 @@
 #include "ui/color/color_provider_utils.h"
 #include "ui/native_theme/mock_os_settings_provider.h"
 #include "ui/native_theme/native_theme.h"
+#include "ui/webui/webui_allowlist.h"
 #include "url/gurl.h"
 #include "url/origin.h"
+
+#if BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
+#include "chrome/test/base/scoped_channel_override.h"
+#endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
 #include "extensions/common/constants.h"
@@ -176,6 +212,27 @@ IN_PROC_BROWSER_TEST_F(ChromeContentBrowserClientBrowserTest,
   EXPECT_EQ(url, entry->GetVirtualURL());
 }
 
+// Test that chrome://omnibox, the former name of chrome://omnibox-internals,
+// loads chrome://omnibox-internals and displays the new URL.
+IN_PROC_BROWSER_TEST_F(ChromeContentBrowserClientBrowserTest,
+                       LegacyOmniboxURLRedirectsToOmniboxInternals) {
+  g_browser_process->local_state()->SetBoolean(
+      chrome_urls::kInternalOnlyUisEnabled, true);
+
+  ASSERT_TRUE(
+      ui_test_utils::NavigateToURL(browser(), GURL("chrome://omnibox/")));
+  content::NavigationEntry* entry = browser()
+                                        ->tab_strip_model()
+                                        ->GetActiveWebContents()
+                                        ->GetController()
+                                        .GetLastCommittedEntry();
+
+  ASSERT_TRUE(entry != nullptr);
+  const GURL expected_url(chrome::kChromeUIOmniboxInternalsURL);
+  EXPECT_EQ(expected_url, entry->GetURL());
+  EXPECT_EQ(expected_url, entry->GetVirtualURL());
+}
+
 // Helper class to mark "https://ntp.com/" as an isolated origin.
 class IsolatedOriginNTPBrowserTest : public InProcessBrowserTest,
                                      public InstantTestBase {
@@ -208,25 +265,25 @@ IN_PROC_BROWSER_TEST_F(IsolatedOriginNTPBrowserTest,
       https_test_server().GetURL("ntp.com", "/instant_extended.html");
   GURL ntp_url =
       https_test_server().GetURL("ntp.com", "/instant_extended_ntp.html");
-  SetupInstant(browser()->profile(), base_url, ntp_url);
+  SetupInstant(browser()->GetProfile(), base_url, ntp_url);
 
   // Sanity check that a SiteInstance for a generic ntp.com URL requires a
   // dedicated process.
-  content::BrowserContext* context = browser()->profile();
+  content::BrowserContext* context = browser()->GetProfile();
   GURL isolated_url(https_test_server().GetURL("ntp.com", "/title1.html"));
   scoped_refptr<content::SiteInstance> site_instance =
       content::SiteInstance::CreateForURL(context, isolated_url);
   EXPECT_TRUE(site_instance->RequiresDedicatedProcess());
   // Verify the isolated origin does not receive an NTP site URL scheme.
-  EXPECT_FALSE(
-      site_instance->GetSiteURL().SchemeIs(chrome::kChromeSearchScheme));
+  EXPECT_FALSE(site_instance->GetSecurityPrincipal().SchemeIs(
+      chrome::kChromeSearchScheme));
 
   // The site URL for the NTP URL should resolve to a chrome-search:// URL via
   // GetEffectiveURL(), even if the NTP URL matches an isolated origin.
   scoped_refptr<content::SiteInstance> ntp_site_instance =
       content::SiteInstance::CreateForURL(context, ntp_url);
-  EXPECT_TRUE(
-      ntp_site_instance->GetSiteURL().SchemeIs(chrome::kChromeSearchScheme));
+  EXPECT_TRUE(ntp_site_instance->GetSecurityPrincipal().SchemeIs(
+      chrome::kChromeSearchScheme));
 
   // Navigate to the NTP URL and verify that the resulting process is marked as
   // an Instant process.
@@ -234,19 +291,25 @@ IN_PROC_BROWSER_TEST_F(IsolatedOriginNTPBrowserTest,
   content::WebContents* contents =
       browser()->tab_strip_model()->GetActiveWebContents();
   InstantService* instant_service =
-      InstantServiceFactory::GetForProfile(browser()->profile());
+      InstantServiceFactory::GetForProfile(browser()->GetProfile());
   EXPECT_TRUE(instant_service->IsInstantProcess(
       contents->GetPrimaryMainFrame()->GetProcess()->GetDeprecatedID()));
-  EXPECT_EQ(contents->GetPrimaryMainFrame()->GetSiteInstance()->GetSiteURL(),
-            ntp_site_instance->GetSiteURL());
+  EXPECT_EQ(contents->GetPrimaryMainFrame()
+                ->GetSiteInstance()
+                ->GetSecurityPrincipal()
+                .GetDeprecatedSiteURL(),
+            ntp_site_instance->GetSecurityPrincipal().GetDeprecatedSiteURL());
 
   // Navigating to a non-NTP URL on ntp.com should not result in an Instant
   // process.
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), isolated_url));
   EXPECT_FALSE(instant_service->IsInstantProcess(
       contents->GetPrimaryMainFrame()->GetProcess()->GetDeprecatedID()));
-  EXPECT_EQ(contents->GetPrimaryMainFrame()->GetSiteInstance()->GetSiteURL(),
-            site_instance->GetSiteURL());
+  EXPECT_EQ(contents->GetPrimaryMainFrame()
+                ->GetSiteInstance()
+                ->GetSecurityPrincipal()
+                .GetDeprecatedSiteURL(),
+            site_instance->GetSecurityPrincipal().GetDeprecatedSiteURL());
 }
 
 // Helper class to test window creation from NTP.
@@ -271,7 +334,7 @@ IN_PROC_BROWSER_TEST_F(OpenWindowFromNTPBrowserTest,
       https_test_server().GetURL("ntp.com", "/instant_extended.html");
   GURL ntp_url =
       https_test_server().GetURL("ntp.com", "/instant_extended_ntp.html");
-  SetupInstant(browser()->profile(), search_url, ntp_url);
+  SetupInstant(browser()->GetProfile(), search_url, ntp_url);
 
   // Navigate to the NTP URL and verify that the resulting process is marked as
   // an Instant process.
@@ -279,7 +342,7 @@ IN_PROC_BROWSER_TEST_F(OpenWindowFromNTPBrowserTest,
   content::WebContents* ntp_tab =
       browser()->tab_strip_model()->GetActiveWebContents();
   InstantService* instant_service =
-      InstantServiceFactory::GetForProfile(browser()->profile());
+      InstantServiceFactory::GetForProfile(browser()->GetProfile());
   EXPECT_TRUE(instant_service->IsInstantProcess(
       ntp_tab->GetPrimaryMainFrame()->GetProcess()->GetDeprecatedID()));
 
@@ -351,7 +414,7 @@ IN_PROC_BROWSER_TEST_P(ForcedColorsTest, ForcedColorsWithBlockList) {
   // Add url to the page colors block list.
   base::ListValue list;
   list.Append(url);
-  Profile* profile = browser()->profile();
+  Profile* profile = browser()->GetProfile();
   profile->GetPrefs()->SetList(prefs::kPageColorsBlockList, list.Clone());
   browser()
       ->tab_strip_model()
@@ -395,7 +458,7 @@ using PageColorsBrowserClientTest = InProcessBrowserTest;
 
 IN_PROC_BROWSER_TEST_F(PageColorsBrowserClientTest,
                        PageColorsAffectsWebContents) {
-  PageColorsControllerFactory::GetForProfile(browser()->profile())
+  PageColorsControllerFactory::GetForProfile(browser()->GetProfile())
       ->SetRequestedPageColors(PageColors::kDusk);
 
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GURL("http://foo.com")));
@@ -412,7 +475,7 @@ IN_PROC_BROWSER_TEST_F(PageColorsBrowserClientTest,
 
 IN_PROC_BROWSER_TEST_F(PageColorsBrowserClientTest,
                        PageColorsAffectsCssPseudoElements) {
-  PageColorsControllerFactory::GetForProfile(browser()->profile())
+  PageColorsControllerFactory::GetForProfile(browser()->GetProfile())
       ->SetRequestedPageColors(PageColors::kDesert);
 
   ASSERT_TRUE(ui_test_utils::NavigateToURL(
@@ -431,7 +494,7 @@ IN_PROC_BROWSER_TEST_F(PageColorsBrowserClientTest,
                    "getPropertyValue('color').toString()"));
 }
 
-using PrefersColorSchemeTestBase = glic::NonInteractiveGlicTest;
+using PrefersColorSchemeTestBase = glic::GlicBrowserTest;
 
 // Tests for the preferred color scheme for a given WebContents. The first param
 // controls whether the web NativeTheme is light or dark the second controls
@@ -440,6 +503,8 @@ class PrefersColorSchemeTest
     : public testing::WithParamInterface<std::tuple<bool, bool>>,
       public PrefersColorSchemeTestBase {
  public:
+  using PlatformBrowserTest::CreateIncognitoBrowser;
+
   void SetUpOnMainThread() override {
     PrefersColorSchemeTestBase::SetUpOnMainThread();
 
@@ -449,9 +514,9 @@ class PrefersColorSchemeTest
 
     guest_view_manager_ =
         guest_view_manager_factory_.GetOrCreateTestGuestViewManager(
-            browser()->profile(), extensions::ExtensionsAPIClient::Get()
-                                      ->CreateGuestViewManagerDelegate());
-    ApplyColorProvider(*browser()->tab_strip_model()->GetActiveWebContents());
+            GetBrowser()->GetProfile(), extensions::ExtensionsAPIClient::Get()
+                                            ->CreateGuestViewManagerDelegate());
+    ApplyColorProvider(*GetTabListInterface()->GetActiveTab()->GetContents());
   }
 
   void TearDownOnMainThread() override {
@@ -464,9 +529,9 @@ class PrefersColorSchemeTest
     // Most web content should follow the browser theme, with the exception of
     // non-WebUI incognito pages, which follow the device theme directly.
     const auto* const web_contents =
-        browser()->tab_strip_model()->GetActiveWebContents();
+        GetTabListInterface()->GetActiveTab()->GetContents();
     const bool use_os_theme =
-        browser()->profile()->IsIncognitoProfile() &&
+        GetBrowser()->GetProfile()->IsIncognitoProfile() &&
         !web_contents->GetLastCommittedURL().SchemeIs(content::kChromeUIScheme);
     const bool dark_mode = use_os_theme ? DarkOs() : DarkColorProvider();
     return dark_mode ? "dark" : "light";
@@ -524,35 +589,37 @@ class PrefersColorSchemeTest
 };
 
 IN_PROC_BROWSER_TEST_P(PrefersColorSchemeTest, PrefersColorScheme) {
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(
-      browser(),
+  ASSERT_TRUE(content::NavigateToURL(
+      GetTabListInterface()->GetActiveTab()->GetContents(),
       chrome_test_utils::GetTestUrl(
           base::FilePath(base::FilePath::kCurrentDirectory),
           base::FilePath(FILE_PATH_LITERAL("prefers-color-scheme.html")))));
-  std::u16string tab_title;
-  ASSERT_TRUE(ui_test_utils::GetCurrentTabTitle(browser(), &tab_title));
-  EXPECT_EQ(base::ASCIIToUTF16(ExpectedColorScheme()), tab_title);
+  EXPECT_EQ(base::ASCIIToUTF16(ExpectedColorScheme()),
+            GetTabListInterface()->GetActiveTab()->GetContents()->GetTitle());
 }
 
 IN_PROC_BROWSER_TEST_P(PrefersColorSchemeTest, FeatureOverridesChromeSchemes) {
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(
-      browser(), GURL(chrome::kChromeUIDownloadsURL)));
+  ASSERT_TRUE(content::NavigateToURL(
+      GetTabListInterface()->GetActiveTab()->GetContents(),
+      GURL(chrome::kChromeUIDownloadsURL)));
 
   EXPECT_EQ(
       true,
-      EvalJs(browser()->tab_strip_model()->GetActiveWebContents(),
+      EvalJs(GetTabListInterface()->GetActiveTab()->GetContents(),
              base::StringPrintf(
                  "window.matchMedia('(prefers-color-scheme: %s)').matches",
                  ExpectedColorScheme())));
 }
 
 IN_PROC_BROWSER_TEST_P(PrefersColorSchemeTest, PrefersColorSchemeGlic) {
-  RunTestSequence(OpenGlic(GlicInstrumentMode::kHostAndContents));
-  content::RenderFrameHost* webui_frame =
-      GetWebFrame(TargetWebContents::kGlicWebUi).value();
-  ApplyColorProvider(*content::WebContents::FromRenderFrameHost(webui_frame));
+  ASSERT_OK_AND_ASSIGN(auto* instance, OpenGlicForActiveTab());
+  ASSERT_OK(WaitForGlicClient(instance));
+  content::WebContents* webui_contents = instance->host().webui_contents();
+  ASSERT_TRUE(webui_contents);
+  ApplyColorProvider(*webui_contents);
 
-  auto* frame = GetWebFrame(TargetWebContents::kGlicClient).value();
+  content::RenderFrameHost* frame = instance->host().GetGuestMainFrame();
+  ASSERT_TRUE(frame);
 
   EXPECT_EQ(
       true,
@@ -562,17 +629,45 @@ IN_PROC_BROWSER_TEST_P(PrefersColorSchemeTest, PrefersColorSchemeGlic) {
                  ExpectedColorScheme())));
 }
 
+// chrome-search:// is now recognized as WebUI by SecurityPrincipal::IsWebUI(),
+// so incognito pages with this scheme should follow the browser incognito mode
+// theme - always dark for incognito, not the OS theme(dark or light) or
+// browser theme.
+IN_PROC_BROWSER_TEST_P(PrefersColorSchemeTest, ChromeSearchTheme) {
+  // Open an incognito browser and navigate to search scheme.
+  BrowserWindowInterface* incognito_browser =
+      CreateIncognitoBrowser(GetBrowser()->GetProfile());
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      incognito_browser, GURL("chrome-search://most-visited/title.html")));
+
+  auto* tab_list = TabListInterface::From(incognito_browser);
+  ASSERT_TRUE(tab_list);
+  auto* incognito_ntp_web_contents = tab_list->GetActiveTab()->GetContents();
+  auto& security_principal = incognito_ntp_web_contents->GetPrimaryMainFrame()
+                                 ->GetSiteInstance()
+                                 ->GetSecurityPrincipal();
+
+  ASSERT_TRUE(security_principal.SchemeIs(chrome::kChromeSearchScheme));
+  ASSERT_TRUE(security_principal.IsWebUI());
+
+  EXPECT_EQ(
+      true,
+      EvalJs(incognito_ntp_web_contents,
+             "window.matchMedia('(prefers-color-scheme: dark)').matches"));
+}
+
 #if BUILDFLAG(ENABLE_EXTENSIONS)
 IN_PROC_BROWSER_TEST_P(PrefersColorSchemeTest, FeatureOverridesPdfUI) {
   std::string pdf_extension_url(extensions::kExtensionScheme);
   pdf_extension_url.append(url::kStandardSchemeSeparator);
   pdf_extension_url.append(extension_misc::kPdfExtensionId);
   GURL pdf_index = GURL(pdf_extension_url).Resolve("/index.html");
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), pdf_index));
+  ASSERT_TRUE(content::NavigateToURL(
+      GetTabListInterface()->GetActiveTab()->GetContents(), pdf_index));
 
   EXPECT_EQ(
       true,
-      EvalJs(browser()->tab_strip_model()->GetActiveWebContents(),
+      EvalJs(GetTabListInterface()->GetActiveTab()->GetContents(),
              base::StringPrintf(
                  "window.matchMedia('(prefers-color-scheme: %s)').matches",
                  ExpectedColorScheme())));
@@ -589,6 +684,45 @@ INSTANTIATE_TEST_SUITE_P(
                            std::get<1>(info.param) ? "Dark" : "Light",
                            "ColorProvider"});
     });
+
+class PrefersColorSchemeEnterpriseIsolatedTest : public InProcessBrowserTest {
+ public:
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    command_line->AppendSwitch(
+        enterprise_isolated_mode::switches::
+            kForceEnterpriseIsolatedModeReplacesIncognito);
+  }
+
+ private:
+#if BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
+  chrome::ScopedChannelOverride channel_override_{
+      chrome::ScopedChannelOverride::Channel::kDev};
+#endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
+};
+
+IN_PROC_BROWSER_TEST_F(PrefersColorSchemeEnterpriseIsolatedTest,
+                       PrefersColorSchemeLightInIsolatedMode) {
+  BrowserWindowInterface* isolated_browser =
+      CreateIncognitoBrowser(browser()->GetProfile());
+  ASSERT_TRUE(
+      isolated_browser->GetProfile()->IsEnterpriseIsolatedModeProfile());
+
+  auto* tab_list = TabListInterface::From(isolated_browser);
+  ASSERT_TRUE(tab_list);
+  auto* web_contents = tab_list->GetActiveTab()->GetContents();
+
+  ASSERT_TRUE(content::NavigateToURL(
+      web_contents,
+      chrome_test_utils::GetTestUrl(
+          base::FilePath(base::FilePath::kCurrentDirectory),
+          base::FilePath(FILE_PATH_LITERAL("prefers-color-scheme.html")))));
+
+  EXPECT_EQ(u"light", web_contents->GetTitle());
+  EXPECT_EQ(
+      true,
+      EvalJs(web_contents,
+             "window.matchMedia('(prefers-color-scheme: light)').matches"));
+}
 
 class PreferredRootScrollbarColorSchemeChromeClientTest
     : public testing::WithParamInterface<std::tuple<bool, bool>>,
@@ -608,7 +742,7 @@ class PreferredRootScrollbarColorSchemeChromeClientTest
         DarkMode() ? ui::NativeTheme::PreferredColorScheme::kDark
                    : ui::NativeTheme::PreferredColorScheme::kLight);
     ThemeService* const theme_service =
-        ThemeServiceFactory::GetForProfile(browser()->profile());
+        ThemeServiceFactory::GetForProfile(browser()->GetProfile());
     if (UsesCustomTheme()) {
       // Browser themes adapt their hue to match the used color scheme (light
       // or dark), however autogenerated themes don't take color schemes into
@@ -638,7 +772,9 @@ class PreferredRootScrollbarColorSchemeChromeClientTest
     if (!UsesCustomTheme()) {
       return !root_scrollbar_pref.has_value();
     }
-    EXPECT_TRUE(root_scrollbar_pref.has_value());
+    if (!root_scrollbar_pref.has_value()) {
+      return false;
+    }
     const SkColor root_scrollbar_color = root_scrollbar_pref.value();
     // `root_scrollbar_theme_color` is set based off the toolbar color, which is
     // generated using the theme's color. Because of this, we can't directly
@@ -674,9 +810,10 @@ IN_PROC_BROWSER_TEST_P(PreferredRootScrollbarColorSchemeChromeClientTest,
                        ScrollbarFollowsPreferredColorScheme) {
   auto* const web_contents =
       browser()->tab_strip_model()->GetActiveWebContents();
-  EXPECT_EQ(web_contents->GetOrCreateWebPreferences()
-                .preferred_root_scrollbar_color_scheme,
-            ExpectedColorScheme());
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return web_contents->GetOrCreateWebPreferences()
+               .preferred_root_scrollbar_color_scheme == ExpectedColorScheme();
+  }));
 }
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
@@ -684,7 +821,7 @@ IN_PROC_BROWSER_TEST_P(PreferredRootScrollbarColorSchemeChromeClientTest,
 // when using a custom theme.
 IN_PROC_BROWSER_TEST_P(PreferredRootScrollbarColorSchemeChromeClientTest,
                        VerifyRootScrollbarColorTheme) {
-  EXPECT_TRUE(ThemeColorMatches());
+  ASSERT_TRUE(base::test::RunUntil([&]() { return ThemeColorMatches(); }));
 }
 #endif  //  BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
 
@@ -784,9 +921,62 @@ class ProtocolHandlerTest : public InProcessBrowserTest {
 
   custom_handlers::ProtocolHandlerRegistry* protocol_handler_registry() {
     return ProtocolHandlerRegistryFactory::GetInstance()->GetForBrowserContext(
-        browser()->profile());
+        browser()->GetProfile());
   }
 };
+
+class ProtocolHandlerLocalOnlyBaseTest : public ProtocolHandlerTest {
+ public:
+  ProtocolHandlerLocalOnlyBaseTest() {
+    feature_list_.InitWithFeatures(
+        {features::kLocalOnlyAppProtocolPrefix,
+         policy::features::kUseManagementServiceForSensitivePolicies},
+        {});
+  }
+
+  void SetUpOnMainThread() override {
+    ProtocolHandlerTest::SetUpOnMainThread();
+    ASSERT_TRUE(ui_test_utils::NavigateToURL(
+        browser(), embedded_test_server()->GetURL("/empty.html")));
+  }
+
+ protected:
+  void SetURLAllowlistAndWait(const GURL& url) {
+    base::ListValue allowlist;
+    allowlist.Append("local+custom:*");
+    browser()->GetProfile()->GetPrefs()->SetList(
+        policy::policy_prefs::kUrlAllowlist, std::move(allowlist));
+    PolicyBlocklistService* policy_service =
+        ChromePolicyBlocklistServiceFactory::GetForProfile(
+            browser()->GetProfile());
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return policy_service->GetURLBlocklistState(url) ==
+             policy::URLBlocklist::URL_IN_ALLOWLIST;
+    }));
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+class ProtocolHandlerLocalOnlyTest : public ProtocolHandlerLocalOnlyBaseTest {
+ private:
+  policy::ScopedManagementServiceOverrideForTesting platform_management_{
+      policy::ManagementServiceFactory::GetForPlatform(),
+      policy::EnterpriseManagementAuthority::DOMAIN_LOCAL};
+};
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+// URLAllowlist is ignored on unmanaged Windows and macOS. Other platforms do
+// not gate this policy on the platform management service.
+class ProtocolHandlerLocalOnlyUnmanagedTest
+    : public ProtocolHandlerLocalOnlyBaseTest {
+ private:
+  policy::ScopedManagementServiceOverrideForTesting platform_management_{
+      policy::ManagementServiceFactory::GetForPlatform(),
+      policy::EnterpriseManagementAuthority::NONE};
+};
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 
 // TODO(crbug.com/40917055): Enable test when MacOS flake is fixed.
 #if BUILDFLAG(IS_MAC)
@@ -838,6 +1028,7 @@ IN_PROC_BROWSER_TEST_F(ProtocolHandlerTest, ExternalProgramNotLaunched) {
       browser()->tab_strip_model()->GetActiveWebContents(), expected_title);
   EXPECT_EQ(expected_title, title_watcher.WaitAndGetTitle());
 }
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 namespace {
 class FakeExternalProtocolHandlerWorker
@@ -904,6 +1095,7 @@ class ScopedFakeExternalProtocolHandlerDelegate
     EXPECT_EQ(program_name_, program_name);
     external_protocol_dialog_called_ = true;
     launched_url_with_security_check_ = url.spec();
+    initiating_origin_ = initiating_origin;
   }
 
   void LaunchUrlWithoutSecurityCheck(
@@ -926,6 +1118,9 @@ class ScopedFakeExternalProtocolHandlerDelegate
   std::string_view launched_url_with_security_check() const {
     return launched_url_with_security_check_;
   }
+  const std::optional<url::Origin>& initiating_origin() const {
+    return initiating_origin_;
+  }
 
  private:
   base::RunLoop launch_url_run_loop_;
@@ -933,16 +1128,80 @@ class ScopedFakeExternalProtocolHandlerDelegate
   bool external_protocol_dialog_called_ = false;
   std::string launched_url_without_security_check_;
   std::string launched_url_with_security_check_;
+  std::optional<url::Origin> initiating_origin_;
 };
 
 }  // namespace
 
+IN_PROC_BROWSER_TEST_F(ProtocolHandlerLocalOnlyTest,
+                       URLAllowlistOverridesLocalOnlyBlock) {
+  const GURL local_only_url("local+custom:test");
+  content::WebContents* web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  {
+    content::WebContentsConsoleObserver observer(web_contents);
+    observer.SetPattern("Not allowed to launch 'local+custom:'.");
+    ASSERT_TRUE(
+        content::ExecJs(web_contents, "location.href = 'local+custom:test';"));
+    ASSERT_TRUE(observer.Wait());
+    ASSERT_EQ(1u, observer.messages().size());
+  }
+
+  SetURLAllowlistAndWait(local_only_url);
+
+  ScopedFakeExternalProtocolHandlerDelegate delegate;
+  ASSERT_TRUE(
+      content::ExecJs(web_contents, "location.href = 'local+custom:test';"));
+  delegate.WaitExternalUrlLaunchCompleted();
+
+  EXPECT_FALSE(delegate.external_protocol_dialog_called());
+  EXPECT_EQ(local_only_url.spec(),
+            delegate.launched_url_without_security_check());
+  EXPECT_EQ("", delegate.launched_url_with_security_check());
+}
+
+IN_PROC_BROWSER_TEST_F(ProtocolHandlerLocalOnlyTest,
+                       AllowsBrowserInitiatedNavigation) {
+  const GURL local_only_url("local+custom:test");
+  EXPECT_EQ(ExternalProtocolHandler::UNKNOWN,
+            ExternalProtocolHandler::GetBlockState(
+                local_only_url.GetScheme(), nullptr, browser()->GetProfile()));
+
+  ScopedFakeExternalProtocolHandlerDelegate delegate;
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), local_only_url));
+  delegate.WaitExternalUrlLaunchCompleted();
+
+  EXPECT_TRUE(delegate.external_protocol_dialog_called());
+  EXPECT_EQ("", delegate.launched_url_without_security_check());
+  EXPECT_EQ(local_only_url.spec(), delegate.launched_url_with_security_check());
+  EXPECT_FALSE(delegate.initiating_origin().has_value());
+}
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+IN_PROC_BROWSER_TEST_F(ProtocolHandlerLocalOnlyUnmanagedTest,
+                       URLAllowlistDoesNotOverrideLocalOnlyBlock) {
+  const GURL local_only_url("local+custom:test");
+  SetURLAllowlistAndWait(local_only_url);
+
+  content::WebContents* web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  content::WebContentsConsoleObserver observer(web_contents);
+  observer.SetPattern("Not allowed to launch 'local+custom:'.");
+
+  ASSERT_TRUE(
+      content::ExecJs(web_contents, "location.href = 'local+custom:test';"));
+  ASSERT_TRUE(observer.Wait());
+  ASSERT_EQ(1u, observer.messages().size());
+}
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+
+#if BUILDFLAG(IS_CHROMEOS)
 // URLs which are explicitly allowlisted by policy can bypass security checks.
 // TODO: https://crbug.com/434758587 - Re-enable this test.
 IN_PROC_BROWSER_TEST_F(ProtocolHandlerTest,
                        DISABLED_SecurityCheckExceptionForAllowlistedUrls) {
   ProtocolHandlerRegistryFactory::GetInstance()
-      ->GetForBrowserContext(browser()->profile())
+      ->GetForBrowserContext(browser()->GetProfile())
       ->OnAcceptRegisterProtocolHandler(
           custom_handlers::ProtocolHandler::CreateProtocolHandler(
               "map", GURL("geo://%s")));
@@ -951,8 +1210,8 @@ IN_PROC_BROWSER_TEST_F(ProtocolHandlerTest,
 
   base::ListValue allowlist;
   allowlist.Append("geo://*");
-  browser()->profile()->GetPrefs()->SetList(policy::policy_prefs::kUrlAllowlist,
-                                            std::move(allowlist));
+  browser()->GetProfile()->GetPrefs()->SetList(
+      policy::policy_prefs::kUrlAllowlist, std::move(allowlist));
   // The call to update the internal allowlist value is async.
   base::RunLoop().RunUntilIdle();
 
@@ -972,7 +1231,7 @@ IN_PROC_BROWSER_TEST_F(ProtocolHandlerTest,
 IN_PROC_BROWSER_TEST_F(ProtocolHandlerTest,
                        IntentSchemeBypassSecurityExceptions) {
   ProtocolHandlerRegistryFactory::GetInstance()
-      ->GetForBrowserContext(browser()->profile())
+      ->GetForBrowserContext(browser()->GetProfile())
       ->OnAcceptRegisterProtocolHandler(
           custom_handlers::ProtocolHandler::CreateProtocolHandler(
               "search", GURL("intent://%s")));
@@ -981,8 +1240,8 @@ IN_PROC_BROWSER_TEST_F(ProtocolHandlerTest,
 
   base::ListValue allowlist;
   allowlist.Append("intent://*");
-  browser()->profile()->GetPrefs()->SetList(policy::policy_prefs::kUrlAllowlist,
-                                            std::move(allowlist));
+  browser()->GetProfile()->GetPrefs()->SetList(
+      policy::policy_prefs::kUrlAllowlist, std::move(allowlist));
   // The call to update the internal allowlist value is async.
   base::RunLoop().RunUntilIdle();
 
@@ -1016,26 +1275,26 @@ class KeepaliveDurationOnShutdownTest : public InProcessBrowserTest,
   }
 
  protected:
-  const ChromeContentBrowserClient* client() const { return client_; }
+  ChromeContentBrowserClient* client() const { return client_; }
 
  private:
   raw_ptr<ChromeContentBrowserClient> client_ = nullptr;
 };
 
 IN_PROC_BROWSER_TEST_F(KeepaliveDurationOnShutdownTest, DefaultValue) {
-  Profile* profile = browser()->profile();
+  Profile* profile = browser()->GetProfile();
   EXPECT_EQ(client()->GetKeepaliveTimerTimeout(profile), base::TimeDelta());
 }
 
 IN_PROC_BROWSER_TEST_F(KeepaliveDurationOnShutdownTest, PolicySettings) {
-  Profile* profile = browser()->profile();
+  Profile* profile = browser()->GetProfile();
   profile->GetPrefs()->SetInteger(prefs::kFetchKeepaliveDurationOnShutdown, 2);
 
   EXPECT_EQ(client()->GetKeepaliveTimerTimeout(profile), base::Seconds(2));
 }
 
 IN_PROC_BROWSER_TEST_F(KeepaliveDurationOnShutdownTest, DynamicUpdate) {
-  Profile* profile = browser()->profile();
+  Profile* profile = browser()->GetProfile();
   profile->GetPrefs()->SetInteger(prefs::kFetchKeepaliveDurationOnShutdown, 2);
 
   EXPECT_EQ(client()->GetKeepaliveTimerTimeout(profile), base::Seconds(2));
@@ -1043,6 +1302,19 @@ IN_PROC_BROWSER_TEST_F(KeepaliveDurationOnShutdownTest, DynamicUpdate) {
   profile->GetPrefs()->SetInteger(prefs::kFetchKeepaliveDurationOnShutdown, 3);
 
   EXPECT_EQ(client()->GetKeepaliveTimerTimeout(profile), base::Seconds(3));
+}
+
+IN_PROC_BROWSER_TEST_F(KeepaliveDurationOnShutdownTest,
+                       DoesNotStartTimerAfterShutdownStarts) {
+  Profile* profile = browser()->GetProfile();
+  profile->GetPrefs()->SetInteger(prefs::kFetchKeepaliveDurationOnShutdown, 2);
+  const auto shutdown = browser_shutdown::SetShutdownTypeForTesting(
+      browser_shutdown::ShutdownType::kBrowserExit);
+
+  client()->OnKeepaliveRequestStarted(profile);
+
+  EXPECT_FALSE(client()->IsKeepaliveTimerRunningForTesting());
+  client()->OnKeepaliveRequestFinished();
 }
 
 #endif  // !BUILDFLAG(IS_ANDROID)
@@ -1058,10 +1330,11 @@ class ClipboardTestContentAnalysisDelegate
       std::string dm_token,
       content::WebContents* web_contents,
       Data data,
-      CompletionCallback callback) {
+      CompletionCallback callback,
+      enterprise_connectors::DeepScanAccessPoint access_point) {
     auto ret = std::make_unique<ClipboardTestContentAnalysisDelegate>(
         delete_closure, std::move(status_callback), std::move(dm_token),
-        web_contents, std::move(data), std::move(callback));
+        web_contents, std::move(data), std::move(callback), access_point);
     enterprise_connectors::FilesRequestHandler::SetFactoryForTesting(
         base::BindRepeating(
             &enterprise_connectors::test::FakeFilesRequestHandler::Create,
@@ -1104,11 +1377,11 @@ class IsClipboardPasteAllowedTest : public InProcessBrowserTest {
 
     // Make sure enterprise policies are set to turn on content analysis.
     enterprise_connectors::test::SetAnalysisConnector(
-        browser()->profile()->GetPrefs(),
+        browser()->GetProfile()->GetPrefs(),
         enterprise_connectors::BULK_DATA_ENTRY, kBulkDataEntryPolicyValue);
     enterprise_connectors::test::SetAnalysisConnector(
-        browser()->profile()->GetPrefs(), enterprise_connectors::FILE_ATTACHED,
-        kFileAttachedPolicyValue);
+        browser()->GetProfile()->GetPrefs(),
+        enterprise_connectors::FILE_ATTACHED, kFileAttachedPolicyValue);
 
     enterprise_connectors::ContentAnalysisDelegate::SetFactoryForTesting(
         base::BindRepeating(
@@ -1201,9 +1474,9 @@ IN_PROC_BROWSER_TEST_F(IsClipboardPasteAllowedTest, BitmapAllowed) {
   clipboard_paste_data.png = StringToVector("allowed");
 
   client()->IsClipboardPasteAllowedByPolicy(
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForOutsideChrome(
           ui::DataTransferEndpoint(GURL("https://google.com"))),
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForFrame(
           ui::DataTransferEndpoint(GURL("https://google.com")),
           base::BindLambdaForTesting(
               [contents] { return contents->GetBrowserContext(); }),
@@ -1228,9 +1501,9 @@ IN_PROC_BROWSER_TEST_F(IsClipboardPasteAllowedTest, BitmapBlocked) {
   clipboard_paste_data.png = StringToVector("blocked");
 
   client()->IsClipboardPasteAllowedByPolicy(
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForOutsideChrome(
           ui::DataTransferEndpoint(GURL("https://google.com"))),
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForFrame(
           ui::DataTransferEndpoint(GURL("https://google.com")),
           base::BindLambdaForTesting(
               [contents] { return contents->GetBrowserContext(); }),
@@ -1262,9 +1535,9 @@ IN_PROC_BROWSER_TEST_F(IsClipboardPasteAllowedTest, TextAllowed) {
   clipboard_paste_data.text = u"allowed";
 
   client()->IsClipboardPasteAllowedByPolicy(
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForOutsideChrome(
           ui::DataTransferEndpoint(GURL("https://google.com"))),
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForFrame(
           ui::DataTransferEndpoint(GURL("https://google.com")),
           base::BindLambdaForTesting(
               [contents] { return contents->GetBrowserContext(); }),
@@ -1289,9 +1562,9 @@ IN_PROC_BROWSER_TEST_F(IsClipboardPasteAllowedTest, TextBlocked) {
   clipboard_paste_data.text = u"blocked";
 
   client()->IsClipboardPasteAllowedByPolicy(
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForOutsideChrome(
           ui::DataTransferEndpoint(GURL("https://google.com"))),
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForFrame(
           ui::DataTransferEndpoint(GURL("https://google.com")),
           base::BindLambdaForTesting(
               [contents] { return contents->GetBrowserContext(); }),
@@ -1323,9 +1596,9 @@ IN_PROC_BROWSER_TEST_F(IsClipboardPasteAllowedTest, HtmlAllowed) {
   clipboard_paste_data.html = u"allowed";
 
   client()->IsClipboardPasteAllowedByPolicy(
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForOutsideChrome(
           ui::DataTransferEndpoint(GURL("https://google.com"))),
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForFrame(
           ui::DataTransferEndpoint(GURL("https://google.com")),
           base::BindLambdaForTesting(
               [contents] { return contents->GetBrowserContext(); }),
@@ -1350,9 +1623,9 @@ IN_PROC_BROWSER_TEST_F(IsClipboardPasteAllowedTest, HtmlBlocked) {
   clipboard_paste_data.html = u"blocked";
 
   client()->IsClipboardPasteAllowedByPolicy(
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForOutsideChrome(
           ui::DataTransferEndpoint(GURL("https://google.com"))),
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForFrame(
           ui::DataTransferEndpoint(GURL("https://google.com")),
           base::BindLambdaForTesting(
               [contents] { return contents->GetBrowserContext(); }),
@@ -1384,9 +1657,9 @@ IN_PROC_BROWSER_TEST_F(IsClipboardPasteAllowedTest, SvgAllowed) {
   clipboard_paste_data.svg = u"allowed";
 
   client()->IsClipboardPasteAllowedByPolicy(
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForOutsideChrome(
           ui::DataTransferEndpoint(GURL("https://google.com"))),
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForFrame(
           ui::DataTransferEndpoint(GURL("https://google.com")),
           base::BindLambdaForTesting(
               [contents] { return contents->GetBrowserContext(); }),
@@ -1411,9 +1684,9 @@ IN_PROC_BROWSER_TEST_F(IsClipboardPasteAllowedTest, SvgBlocked) {
   clipboard_paste_data.svg = u"blocked";
 
   client()->IsClipboardPasteAllowedByPolicy(
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForOutsideChrome(
           ui::DataTransferEndpoint(GURL("https://google.com"))),
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForFrame(
           ui::DataTransferEndpoint(GURL("https://google.com")),
           base::BindLambdaForTesting(
               [contents] { return contents->GetBrowserContext(); }),
@@ -1444,9 +1717,9 @@ IN_PROC_BROWSER_TEST_F(IsClipboardPasteAllowedTest, RtfAllowed) {
   clipboard_paste_data.rtf = "allowed";
 
   client()->IsClipboardPasteAllowedByPolicy(
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForOutsideChrome(
           ui::DataTransferEndpoint(GURL("https://google.com"))),
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForFrame(
           ui::DataTransferEndpoint(GURL("https://google.com")),
           base::BindLambdaForTesting(
               [contents] { return contents->GetBrowserContext(); }),
@@ -1471,9 +1744,9 @@ IN_PROC_BROWSER_TEST_F(IsClipboardPasteAllowedTest, RtfBlocked) {
   clipboard_paste_data.rtf = "blocked";
 
   client()->IsClipboardPasteAllowedByPolicy(
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForOutsideChrome(
           ui::DataTransferEndpoint(GURL("https://google.com"))),
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForFrame(
           ui::DataTransferEndpoint(GURL("https://google.com")),
           base::BindLambdaForTesting(
               [contents] { return contents->GetBrowserContext(); }),
@@ -1505,9 +1778,9 @@ IN_PROC_BROWSER_TEST_F(IsClipboardPasteAllowedTest, CustomDataAllowed) {
   clipboard_paste_data.custom_data[u"custom/data"] = u"allowed";
 
   client()->IsClipboardPasteAllowedByPolicy(
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForOutsideChrome(
           ui::DataTransferEndpoint(GURL("https://google.com"))),
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForFrame(
           ui::DataTransferEndpoint(GURL("https://google.com")),
           base::BindLambdaForTesting(
               [contents] { return contents->GetBrowserContext(); }),
@@ -1536,9 +1809,9 @@ IN_PROC_BROWSER_TEST_F(IsClipboardPasteAllowedTest, CustomDataBlocked) {
   clipboard_paste_data.custom_data[u"custom/data"] = u"blocked";
 
   client()->IsClipboardPasteAllowedByPolicy(
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForOutsideChrome(
           ui::DataTransferEndpoint(GURL("https://google.com"))),
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForFrame(
           ui::DataTransferEndpoint(GURL("https://google.com")),
           base::BindLambdaForTesting(
               [contents] { return contents->GetBrowserContext(); }),
@@ -1578,9 +1851,9 @@ IN_PROC_BROWSER_TEST_F(IsClipboardPasteAllowedTest, DISABLED_AllFilesAllowed) {
   content::WebContents* contents =
       browser()->tab_strip_model()->GetWebContentsAt(0);
   client()->IsClipboardPasteAllowedByPolicy(
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForOutsideChrome(
           ui::DataTransferEndpoint(GURL("https://google.com"))),
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForFrame(
           ui::DataTransferEndpoint(GURL("https://google.com")),
           base::BindLambdaForTesting(
               [contents] { return contents->GetBrowserContext(); }),
@@ -1610,9 +1883,9 @@ IN_PROC_BROWSER_TEST_F(IsClipboardPasteAllowedTest, DISABLED_AllFilesBlocked) {
   content::WebContents* contents =
       browser()->tab_strip_model()->GetWebContentsAt(0);
   client()->IsClipboardPasteAllowedByPolicy(
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForOutsideChrome(
           ui::DataTransferEndpoint(GURL("https://google.com"))),
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForFrame(
           ui::DataTransferEndpoint(GURL("https://google.com")),
           base::BindLambdaForTesting(
               [contents] { return contents->GetBrowserContext(); }),
@@ -1648,9 +1921,9 @@ IN_PROC_BROWSER_TEST_F(IsClipboardPasteAllowedTest, DISABLED_SomeFilesBlocked) {
   content::WebContents* contents =
       browser()->tab_strip_model()->GetWebContentsAt(0);
   client()->IsClipboardPasteAllowedByPolicy(
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForOutsideChrome(
           ui::DataTransferEndpoint(GURL("https://google.com"))),
-      content::ClipboardEndpoint(
+      content::ClipboardEndpoint::ForFrame(
           ui::DataTransferEndpoint(GURL("https://google.com")),
           base::BindLambdaForTesting(
               [contents] { return contents->GetBrowserContext(); }),
@@ -1675,7 +1948,7 @@ IN_PROC_BROWSER_TEST_F(IsClipboardPasteAllowedTest,
       browser()->tab_strip_model()->GetWebContentsAt(0);
 
   // Set policy that blocks copying to the OS clipboard for a specific source.
-  data_controls::SetDataControls(browser()->profile()->GetPrefs(), {R"({
+  data_controls::SetDataControls(browser()->GetProfile()->GetPrefs(), {R"({
       "name": "test rule",
       "sources": {
         "urls": ["https://google.com"]
@@ -1700,7 +1973,7 @@ IN_PROC_BROWSER_TEST_F(IsClipboardPasteAllowedTest,
   // Initiates a copy request and verify that replacement is written as per the
   // policy.
   client()->IsClipboardCopyAllowedByPolicy(
-      /*source=*/content::ClipboardEndpoint(
+      /*source=*/content::ClipboardEndpoint::ForFrame(
           ui::DataTransferEndpoint(GURL("https://google.com")),
           base::BindLambdaForTesting(
               [&contents]() { return contents->GetBrowserContext(); }),
@@ -1726,122 +1999,434 @@ IN_PROC_BROWSER_TEST_F(IsClipboardPasteAllowedTest,
 
 #endif  // BUILDFLAG(ENTERPRISE_CONTENT_ANALYSIS)
 
-class AutomaticBeaconCredentialsBrowserTest : public InProcessBrowserTest,
-                                              public InstantTestBase {
+class ChromeContentBrowserClientClipboardTest : public InProcessBrowserTest {
  public:
-  AutomaticBeaconCredentialsBrowserTest() {
-    scoped_feature_list_.InitAndEnableFeature(
-        privacy_sandbox::kOverridePrivacySandboxSettingsLocalTesting);
-  }
+  static constexpr std::string_view kPastedText =
+      "text copied from another app";
+
+  ChromeContentBrowserClientClipboardTest() = default;
 
   void SetUpOnMainThread() override {
     InProcessBrowserTest::SetUpOnMainThread();
     host_resolver()->AddRule("*", "127.0.0.1");
-    https_test_server().SetSSLConfig(net::EmbeddedTestServer::CERT_TEST_NAMES);
+    embedded_test_server()->ServeFilesFromSourceDirectory("content/test/data");
   }
 
- protected:
-  content::RenderFrameHost* primary_main_frame_host() {
-    auto* const web_contents =
+  void SetPermission(const GURL& url,
+                     ContentSettingsType type,
+                     ContentSetting setting) {
+    HostContentSettingsMapFactory::GetForProfile(browser()->GetProfile())
+        ->SetContentSettingDefaultScope(url, url, type, setting);
+  }
+
+  bool IsClipboardPasteAllowed(content::RenderFrameHost* rfh) {
+    return content::GetContentClientForTesting()
+        ->browser()
+        ->IsClipboardPasteAllowed(rfh);
+  }
+
+  void NavigateToPageWithCrossOriginIframe(
+      content::RenderFrameHost** parent_rfh,
+      content::RenderFrameHost** child_rfh) {
+    NavigateToCrossOriginFrameTree("a(b)");
+    content::WebContents* web_contents =
         browser()->tab_strip_model()->GetActiveWebContents();
-    return web_contents->GetPrimaryMainFrame();
+    *parent_rfh = web_contents->GetPrimaryMainFrame();
+    *child_rfh = content::ChildFrameAt(*parent_rfh, 0);
+    ASSERT_TRUE(*child_rfh);
   }
 
-  content::test::FencedFrameTestHelper& fenced_frame_test_helper() {
-    return fenced_frame_test_helper_;
+  void NavigateToCrossOriginFrameTree(std::string_view frame_tree) {
+    ASSERT_TRUE(embedded_test_server()->Start());
+    ASSERT_TRUE(ui_test_utils::NavigateToURL(
+        browser(),
+        embedded_test_server()->GetURL(
+            "a.com",
+            base::StrCat({"/cross_site_iframe_factory.html?", frame_tree}))));
   }
 
- private:
-  content::test::FencedFrameTestHelper fenced_frame_test_helper_;
-  base::test::ScopedFeatureList scoped_feature_list_;
+  // Navigates to a page whose main frame, returned in `rfh`, has a focused
+  // textarea added by AddFocusedTextarea().
+  void NavigateToPageWithFocusedTextarea(content::RenderFrameHost** rfh) {
+    ASSERT_TRUE(embedded_test_server()->Start());
+    ASSERT_TRUE(ui_test_utils::NavigateToURL(
+        browser(), embedded_test_server()->GetURL("/empty.html")));
+    *rfh = browser()
+               ->tab_strip_model()
+               ->GetActiveWebContents()
+               ->GetPrimaryMainFrame();
+    (*rfh)->GetRenderWidgetHost()->Focus();
+    ASSERT_NO_FATAL_FAILURE(AddFocusedTextarea(*rfh));
+  }
+
+  // Appends a focused textarea to `rfh`'s document without giving `rfh` user
+  // activation. Sets `window.pastedText` to a promise that resolves to the
+  // textarea's value once the next paste command has been handled, whether or
+  // not reading the clipboard was allowed.
+  void AddFocusedTextarea(content::RenderFrameHost* rfh) {
+    // The paste event is dispatched before the clipboard text is inserted, so
+    // read the textarea's value in a later task.
+    ASSERT_TRUE(content::ExecJs(rfh, R"(
+          const textarea = document.createElement('textarea');
+          document.body.appendChild(textarea);
+          window.pastedText = new Promise(resolve => {
+            document.addEventListener('paste', () => {
+              setTimeout(() => resolve(textarea.value));
+            }, {once: true});
+          });
+          textarea.focus();
+        )",
+                                content::EXECUTE_SCRIPT_NO_USER_GESTURE));
+  }
+
+  // Waits for the paste command to be handled in `rfh`, and returns the text
+  // pasted into the textarea added by AddFocusedTextarea().
+  content::EvalJsResult GetPastedText(content::RenderFrameHost* rfh) {
+    // Don't use a user gesture, as activating `rfh` before it handles the
+    // paste command could authorize reading the clipboard.
+    return content::EvalJs(rfh, "pastedText",
+                           content::EXECUTE_SCRIPT_NO_USER_GESTURE);
+  }
+
+  // Gives the page containing `rfh` focus again without changing which of its
+  // frames is focused, since the page loses focus whenever its browser window
+  // is deactivated, e.g. by another test's window when tests run in parallel.
+  void FocusPage(content::RenderFrameHost* rfh) {
+    rfh->GetRenderWidgetHost()->Focus();
+  }
 };
 
-IN_PROC_BROWSER_TEST_F(AutomaticBeaconCredentialsBrowserTest,
-                       3PCEnabledAndDisabled) {
-  privacy_sandbox::ScopedPrivacySandboxAttestations scoped_attestations(
-      privacy_sandbox::PrivacySandboxAttestations::CreateForTesting());
-  // Mark all Privacy Sandbox APIs as attested since the test case is testing
-  // behaviors not related to attestations.
-  privacy_sandbox::PrivacySandboxAttestations::GetInstance()
-      ->SetAllPrivacySandboxAttestedForTesting(true);
+// Verify that a frame still needs to be focused in order to read the
+// clipboard even if it has transient user activation.
+//
+// TODO(https://crbug.com/553327084): Disabled to land a revert for a related
+// fix (https://crbug.com/544222453)
+IN_PROC_BROWSER_TEST_F(ChromeContentBrowserClientClipboardTest,
+                       DISABLED_PasteAllowedByActivation_RequiresFrameFocus) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL test_url = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), test_url));
 
-  static constexpr char kReportingURL[] = "/_report_event_server.html";
-  static constexpr char kBeaconMessage[] = "this is the message";
+  content::RenderFrameHost* rfh = browser()
+                                      ->tab_strip_model()
+                                      ->GetActiveWebContents()
+                                      ->GetPrimaryMainFrame();
 
-  net::test_server::ControllableHttpResponse first_response(
-      &https_test_server(), kReportingURL);
-  net::test_server::ControllableHttpResponse second_response(
-      &https_test_server(), kReportingURL);
+  // Arm transient user activation via ExecJs's synthetic user gesture.
+  ASSERT_TRUE(content::ExecJs(rfh, "// no-op"));
+  rfh->GetRenderWidgetHost()->Focus();
+  ASSERT_TRUE(rfh->HasTransientUserActivation());
 
-  ASSERT_TRUE(https_test_server().Start());
+  // Activation on a focused frame is allowed.
+  EXPECT_TRUE(rfh->IsFocused());
+  EXPECT_TRUE(IsClipboardPasteAllowed(rfh));
 
-  // Set up the document.cookie for credentialed automatic beacons. Automatic
-  // beacons are set up in chrome/test/data/interest_group/bidding_logic.js to
-  // send to "d.test/_report_event_server.html".
-  auto cookie_url = https_test_server().GetURL("d.test", "/empty.html");
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), cookie_url));
-  EXPECT_TRUE(
-      ExecJs(primary_main_frame_host(),
-             "document.cookie = 'name=foobarbaz; SameSite=None; Secure';"));
+  // Blur does not clear transient activation, but an unfocused frame must not
+  // be allowed to read the clipboard on activation alone.
+  rfh->GetRenderWidgetHost()->Blur();
+  EXPECT_FALSE(rfh->IsFocused());
+  EXPECT_TRUE(rfh->HasTransientUserActivation());
+  EXPECT_FALSE(IsClipboardPasteAllowed(rfh));
 
-  auto initial_url = https_test_server().GetURL("a.test", "/empty.html");
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), initial_url));
+  // Restoring focus allows clipboard access again.
+  rfh->GetRenderWidgetHost()->Focus();
+  EXPECT_TRUE(rfh->IsFocused());
+  EXPECT_TRUE(IsClipboardPasteAllowed(rfh));
+}
 
-  // Load a fenced frame.
-  GURL fenced_frame_url(
-      https_test_server().GetURL("a.test", "/fenced_frames/title1.html"));
-  GURL new_tab_url(https_test_server().GetURL("a.test", "/title2.html"));
-  EXPECT_TRUE(ExecJs(primary_main_frame_host(),
-                     "var fenced_frame = document.createElement('fencedframe');"
-                     "fenced_frame.id = 'fenced_frame';"
-                     "document.body.appendChild(fenced_frame);"));
-  auto* fenced_frame_host =
-      fenced_frame_test_helper().GetMostRecentlyAddedFencedFrame(
-          primary_main_frame_host());
-  content::TestFrameNavigationObserver observer(fenced_frame_host);
-  fenced_frame_test_helper().NavigateFencedFrameUsingFledge(
-      primary_main_frame_host(), fenced_frame_url, "fenced_frame");
-  observer.Wait();
+// Verifies that even when persistent clipboard permission is granted,
+// IsClipboardPasteAllowed requires the requesting frame to be focused.
+// If a page loses focus (e.g., when a popup window is opened), clipboard
+// access is disallowed until focus is restored.
+IN_PROC_BROWSER_TEST_F(ChromeContentBrowserClientClipboardTest,
+                       PasteAllowedByPermission_RequiresFrameFocus) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL test_url = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), test_url));
 
-  // The navigation will change the fenced frame node. Get the handle to the new
-  // node.
-  fenced_frame_host =
-      fenced_frame_test_helper().GetMostRecentlyAddedFencedFrame(
-          primary_main_frame_host());
+  content::RenderFrameHost* rfh = browser()
+                                      ->tab_strip_model()
+                                      ->GetActiveWebContents()
+                                      ->GetPrimaryMainFrame();
+  SetPermission(test_url, ContentSettingsType::CLIPBOARD_READ_WRITE,
+                CONTENT_SETTING_ALLOW);
+  rfh->GetRenderWidgetHost()->Focus();
 
-  // Set the automatic beacon
-  EXPECT_TRUE(
-      ExecJs(fenced_frame_host,
-             content::JsReplace(R"(
-      window.fence.setReportEventDataForAutomaticBeacons({
-        eventType: $1,
-        eventData: $2,
-        destination: ['seller', 'buyer']
-      });
-    )",
-                                "reserved.top_navigation", kBeaconMessage)));
+  // Active, focused foreground tab with permission granted returns true.
+  EXPECT_TRUE(IsClipboardPasteAllowed(rfh));
 
-  // Trigger the first automatic beacon and verify it was sent with cookie data.
-  auto top_nav_url = https_test_server().GetURL("a.test", "/empty.html");
-  EXPECT_TRUE(
-      ExecJs(fenced_frame_host,
-             content::JsReplace("window.open($1, '_blank');", top_nav_url)));
-  first_response.WaitForRequest();
-  EXPECT_EQ(1U, first_response.http_request()->headers.count("Cookie"));
-  EXPECT_EQ("name=foobarbaz",
-            first_response.http_request()->headers.at("Cookie"));
+  // Even with permission granted, clipboard access is disallowed while
+  // unfocused.
+  rfh->GetRenderWidgetHost()->Blur();
+  EXPECT_FALSE(rfh->IsFocused());
+  EXPECT_FALSE(IsClipboardPasteAllowed(rfh));
 
-  // Disable 3rd party cookies.
-  browser()->profile()->GetPrefs()->SetInteger(
-      prefs::kCookieControlsMode,
-      static_cast<int>(content_settings::CookieControlsMode::kBlockThirdParty));
+  // Restoring focus allows clipboard access again.
+  rfh->GetRenderWidgetHost()->Focus();
+  EXPECT_TRUE(rfh->IsFocused());
+  EXPECT_TRUE(IsClipboardPasteAllowed(rfh));
+}
 
-  // Verify automatic beacons no longer are sent with cookie data.
-  EXPECT_TRUE(
-      ExecJs(fenced_frame_host,
-             content::JsReplace("window.open($1, '_blank');", top_nav_url)));
-  second_response.WaitForRequest();
-  EXPECT_EQ(0U, second_response.http_request()->headers.count("Cookie"));
+IN_PROC_BROWSER_TEST_F(ChromeContentBrowserClientClipboardTest,
+                       PasteAllowedByPermission_FocusEmulation) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL test_url = embedded_test_server()->GetURL("/iframe.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), test_url));
+
+  content::WebContents* web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  content::RenderFrameHost* parent_rfh = web_contents->GetPrimaryMainFrame();
+  content::RenderFrameHost* child_rfh = content::ChildFrameAt(parent_rfh, 0);
+  ASSERT_TRUE(child_rfh);
+
+  SetPermission(test_url, ContentSettingsType::CLIPBOARD_READ_WRITE,
+                CONTENT_SETTING_ALLOW);
+  parent_rfh->GetRenderWidgetHost()->Blur();
+  EXPECT_FALSE(parent_rfh->IsFocused());
+  EXPECT_FALSE(IsClipboardPasteAllowed(parent_rfh));
+
+  {
+    content::ScopedPageFocusOverride focus_override(web_contents);
+    EXPECT_TRUE(parent_rfh->IsFocused());
+    EXPECT_TRUE(IsClipboardPasteAllowed(parent_rfh));
+    EXPECT_FALSE(child_rfh->IsFocused());
+  }
+
+  EXPECT_FALSE(parent_rfh->IsFocused());
+  EXPECT_FALSE(IsClipboardPasteAllowed(parent_rfh));
+}
+
+IN_PROC_BROWSER_TEST_F(ChromeContentBrowserClientClipboardTest,
+                       FocusEmulationDoesNotPropagateToCrossProcessFrame) {
+  content::RenderFrameHost* parent_rfh = nullptr;
+  content::RenderFrameHost* child_rfh = nullptr;
+  ASSERT_NO_FATAL_FAILURE(
+      NavigateToPageWithCrossOriginIframe(&parent_rfh, &child_rfh));
+  content::WebContents* web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+
+  parent_rfh->GetRenderWidgetHost()->Focus();
+  ASSERT_TRUE(content::ExecJs(parent_rfh,
+                              "document.querySelector('iframe').focus();",
+                              content::EXECUTE_SCRIPT_NO_USER_GESTURE));
+  ASSERT_NE(parent_rfh->GetRenderWidgetHost(),
+            child_rfh->GetRenderWidgetHost());
+  ASSERT_TRUE(child_rfh->IsFocused());
+
+  parent_rfh->GetRenderWidgetHost()->Blur();
+  EXPECT_FALSE(parent_rfh->IsFocused());
+  EXPECT_FALSE(child_rfh->IsFocused());
+
+  {
+    content::ScopedPageFocusOverride focus_override(web_contents);
+    EXPECT_TRUE(parent_rfh->IsFocused());
+    EXPECT_FALSE(child_rfh->IsFocused());
+  }
+
+  EXPECT_FALSE(parent_rfh->IsFocused());
+  EXPECT_FALSE(child_rfh->IsFocused());
+}
+
+// Verifies that IsClipboardPasteAllowed mirrors Blink's Document::hasFocus()
+// for subframes:
+// - Unfocused child iframes are blocked from reading the clipboard.
+// - Focused child iframes are allowed to read the clipboard.
+// - When a child iframe is focused, its ancestor main frame is also allowed.
+// - When the top-level tab loses focus, all frames are blocked.
+IN_PROC_BROWSER_TEST_F(ChromeContentBrowserClientClipboardTest,
+                       PasteAllowedByPermission_Subframes) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL test_url = embedded_test_server()->GetURL("/iframe.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), test_url));
+
+  content::WebContents* web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  content::RenderFrameHost* parent_rfh = web_contents->GetPrimaryMainFrame();
+  content::RenderFrameHost* child_rfh = content::ChildFrameAt(parent_rfh, 0);
+  ASSERT_TRUE(child_rfh);
+
+  SetPermission(test_url, ContentSettingsType::CLIPBOARD_READ_WRITE,
+                CONTENT_SETTING_ALLOW);
+  parent_rfh->GetRenderWidgetHost()->Focus();
+
+  // An unfocused child iframe is not allowed to read the clipboard.
+  EXPECT_FALSE(child_rfh->IsFocused());
+  EXPECT_FALSE(IsClipboardPasteAllowed(child_rfh));
+
+  // Focusing the child iframe in the frame tree allows clipboard access.
+  ASSERT_TRUE(content::ExecJs(parent_rfh,
+                              "document.getElementById('test').focus();",
+                              content::EXECUTE_SCRIPT_NO_USER_GESTURE));
+  ASSERT_TRUE(content::ExecJs(child_rfh, "window.focus();",
+                              content::EXECUTE_SCRIPT_NO_USER_GESTURE));
+  EXPECT_TRUE(child_rfh->IsFocused());
+  EXPECT_TRUE(IsClipboardPasteAllowed(child_rfh));
+
+  // When a child iframe is focused, its ancestor main frame is also allowed.
+  EXPECT_TRUE(parent_rfh->IsFocused());
+  EXPECT_TRUE(IsClipboardPasteAllowed(parent_rfh));
+
+  // When the top-level tab loses focus, both child and parent are blocked.
+  child_rfh->GetRenderWidgetHost()->Blur();
+  EXPECT_FALSE(child_rfh->IsFocused());
+  EXPECT_FALSE(IsClipboardPasteAllowed(child_rfh));
+  EXPECT_FALSE(parent_rfh->IsFocused());
+  EXPECT_FALSE(IsClipboardPasteAllowed(parent_rfh));
+}
+
+// Verifies that chrome-untrusted:// pages holding an auto-granted clipboard
+// permission are subject to the same frame focus requirement as standard web
+// pages. chrome-untrusted:// pages render untrustworthy content and must not
+// get more clipboard access than an ordinary page with the same grant
+// (see docs/webui/chrome_untrusted.md).
+IN_PROC_BROWSER_TEST_F(
+    ChromeContentBrowserClientClipboardTest,
+    PasteAllowedByPermission_UntrustedWebUIRequiresFrameFocus) {
+  content::AddUntrustedDataSource(browser()->GetProfile(), "test-host");
+  GURL untrusted_url =
+      content::GetChromeUntrustedUIURL("test-host/title1.html");
+
+  // Grant the clipboard permission the same way production untrusted WebUIs
+  // receive it (e.g. TerminalSource): auto-granted via WebUIAllowlist.
+  WebUIAllowlist::GetOrCreate(browser()->GetProfile())
+      ->RegisterAutoGrantedPermission(
+          url::Origin::Create(untrusted_url),
+          ContentSettingsType::CLIPBOARD_READ_WRITE);
+
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), untrusted_url));
+  content::RenderFrameHost* rfh = browser()
+                                      ->tab_strip_model()
+                                      ->GetActiveWebContents()
+                                      ->GetPrimaryMainFrame();
+  ASSERT_FALSE(rfh->HasTransientUserActivation());
+
+  // The granted permission allows clipboard access while focused.
+  rfh->GetRenderWidgetHost()->Focus();
+  EXPECT_TRUE(rfh->IsFocused());
+  EXPECT_TRUE(IsClipboardPasteAllowed(rfh));
+
+  // Unlike trusted WebUI pages, chrome-untrusted:// pages are not exempt from
+  // the focus requirement, so clipboard access is disallowed while unfocused.
+  rfh->GetRenderWidgetHost()->Blur();
+  EXPECT_FALSE(rfh->IsFocused());
+  EXPECT_FALSE(IsClipboardPasteAllowed(rfh));
+
+  // Restoring focus allows clipboard access again.
+  rfh->GetRenderWidgetHost()->Focus();
+  EXPECT_TRUE(rfh->IsFocused());
+  EXPECT_TRUE(IsClipboardPasteAllowed(rfh));
+}
+
+// Verifies that trusted WebUI pages (chrome://) with a granted clipboard
+// permission may access clipboard data without frame focus. Trusted WebUI
+// system apps invoke clipboard commands via context menus, background UIs,
+// or standalone windows where the page lacks focus.
+IN_PROC_BROWSER_TEST_F(
+    ChromeContentBrowserClientClipboardTest,
+    PasteAllowedByPermission_TrustedWebUIDoesNotRequireFrameFocus) {
+  GURL webui_url(chrome::kChromeUIVersionURL);
+  WebUIAllowlist::GetOrCreate(browser()->GetProfile())
+      ->RegisterAutoGrantedPermission(
+          url::Origin::Create(webui_url),
+          ContentSettingsType::CLIPBOARD_READ_WRITE);
+
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), webui_url));
+  content::RenderFrameHost* rfh = browser()
+                                      ->tab_strip_model()
+                                      ->GetActiveWebContents()
+                                      ->GetPrimaryMainFrame();
+  ASSERT_FALSE(rfh->HasTransientUserActivation());
+
+  // Trusted WebUI pages may access the clipboard even while unfocused.
+  rfh->GetRenderWidgetHost()->Blur();
+  EXPECT_FALSE(rfh->IsFocused());
+  EXPECT_TRUE(IsClipboardPasteAllowed(rfh));
+}
+
+// Browser-issued paste (e.g. macOS Edit > Paste) serves as user activation,
+// allowing clipboard access without prior activation.
+// (https://crbug.com/559872994)
+IN_PROC_BROWSER_TEST_F(ChromeContentBrowserClientClipboardTest,
+                       PasteAllowedByPasteCommand_MainFrame) {
+  content::BrowserTestClipboardScope clipboard;
+  clipboard.SetText(std::string(kPastedText));
+  content::RenderFrameHost* rfh = nullptr;
+  ASSERT_NO_FATAL_FAILURE(NavigateToPageWithFocusedTextarea(&rfh));
+  content::WebContents* web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  FocusPage(rfh);
+  ASSERT_TRUE(rfh->IsFocused());
+  ASSERT_FALSE(rfh->HasTransientUserActivation());
+  ASSERT_FALSE(web_contents->HasRecentInteraction());
+  ASSERT_FALSE(IsClipboardPasteAllowed(rfh));
+
+  web_contents->Paste();
+  EXPECT_TRUE(IsClipboardPasteAllowed(rfh));
+  EXPECT_EQ(kPastedText, GetPastedText(rfh));
+  EXPECT_FALSE(rfh->HasTransientUserActivation());
+  EXPECT_TRUE(web_contents->HasRecentInteraction());
+}
+
+// Browser-issued paste and match style serves as user activation, allowing
+// clipboard access without prior activation. (https://crbug.com/559872994)
+IN_PROC_BROWSER_TEST_F(ChromeContentBrowserClientClipboardTest,
+                       PasteAllowedByPasteAndMatchStyleCommand_MainFrame) {
+  content::BrowserTestClipboardScope clipboard;
+  clipboard.SetText(std::string(kPastedText));
+  content::RenderFrameHost* rfh = nullptr;
+  ASSERT_NO_FATAL_FAILURE(NavigateToPageWithFocusedTextarea(&rfh));
+  content::WebContents* web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  FocusPage(rfh);
+  ASSERT_TRUE(rfh->IsFocused());
+  ASSERT_FALSE(rfh->HasTransientUserActivation());
+  ASSERT_FALSE(web_contents->HasRecentInteraction());
+  ASSERT_FALSE(IsClipboardPasteAllowed(rfh));
+
+  web_contents->PasteAndMatchStyle();
+  EXPECT_TRUE(IsClipboardPasteAllowed(rfh));
+  EXPECT_EQ(kPastedText, GetPastedText(rfh));
+  EXPECT_FALSE(rfh->HasTransientUserActivation());
+  EXPECT_TRUE(web_contents->HasRecentInteraction());
+}
+
+// Browser-issued paste in a cross-origin iframe serves as user activation,
+// allowing clipboard access without prior activation.
+// (https://crbug.com/559872994)
+IN_PROC_BROWSER_TEST_F(ChromeContentBrowserClientClipboardTest,
+                       PasteAllowedByPasteCommand_CrossOriginSubframe) {
+  content::BrowserTestClipboardScope clipboard;
+  clipboard.SetText(std::string(kPastedText));
+  content::RenderFrameHost* parent_rfh = nullptr;
+  content::RenderFrameHost* child_rfh = nullptr;
+  ASSERT_NO_FATAL_FAILURE(
+      NavigateToPageWithCrossOriginIframe(&parent_rfh, &child_rfh));
+  content::WebContents* web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  parent_rfh->GetRenderWidgetHost()->Focus();
+  // If the page wasn't focused when the iframe loaded, e.g. because another
+  // test's window was active, focusing the page makes the iframe's renderer
+  // focus the main frame. Wait for that before focusing the iframe, so that it
+  // can't override focusing the iframe.
+  ASSERT_TRUE(
+      content::ExecJs(child_rfh, "", content::EXECUTE_SCRIPT_NO_USER_GESTURE));
+  ASSERT_TRUE(content::ExecJs(parent_rfh,
+                              "document.querySelector('iframe').focus();",
+                              content::EXECUTE_SCRIPT_NO_USER_GESTURE));
+  ASSERT_NO_FATAL_FAILURE(AddFocusedTextarea(child_rfh));
+  FocusPage(parent_rfh);
+  ASSERT_TRUE(child_rfh->IsFocused());
+  ASSERT_FALSE(parent_rfh->HasTransientUserActivation());
+  ASSERT_FALSE(child_rfh->HasTransientUserActivation());
+  ASSERT_FALSE(web_contents->HasRecentInteraction());
+  ASSERT_FALSE(IsClipboardPasteAllowed(child_rfh));
+
+  web_contents->Paste();
+  EXPECT_TRUE(IsClipboardPasteAllowed(child_rfh));
+  EXPECT_EQ(kPastedText, GetPastedText(child_rfh));
+  EXPECT_FALSE(parent_rfh->HasTransientUserActivation());
+  EXPECT_FALSE(child_rfh->HasTransientUserActivation());
+  EXPECT_TRUE(web_contents->HasRecentInteraction());
 }
 
 class TopChromeChromeContentBrowserClientTest
@@ -1860,95 +2445,6 @@ class TopChromeChromeContentBrowserClientTest
   raw_ptr<ChromeContentBrowserClient> client_ = nullptr;
   base::test::ScopedFeatureList feature_list_;
 };
-
-IN_PROC_BROWSER_TEST_F(TopChromeChromeContentBrowserClientTest,
-                       UnboundRequestDoesNothing) {
-#if BUILDFLAG(IS_ANDROID)
-  network::URLLoaderFactoryBuilder factory_builder;
-  client()->MaybeProxyNetworkBoundRequest(browser()->profile(),
-                                          net::handles::kInvalidNetworkHandle,
-                                          factory_builder, nullptr);
-  EXPECT_EQ(
-      client()
-          ->get_target_network_for_network_bound_network_context_for_testing(),
-      net::handles::kInvalidNetworkHandle);
-  EXPECT_FALSE(
-      client()->get_network_bound_network_context_for_testing().is_bound());
-#else   // !BUILDFLAG(IS_ANDROID)
-  GTEST_SKIP() << "proxying bound requests is supported only on Android";
-#endif  // BUILDFLAG(IS_ANDROID)
-}
-
-IN_PROC_BROWSER_TEST_F(TopChromeChromeContentBrowserClientTest,
-                       BoundRequestCreatesNetworkContext) {
-#if BUILDFLAG(IS_ANDROID)
-  constexpr net::handles::NetworkHandle network = 1;
-  network::URLLoaderFactoryBuilder factory_builder;
-  client()->MaybeProxyNetworkBoundRequest(browser()->profile(), network,
-                                          factory_builder, nullptr);
-  EXPECT_EQ(
-      client()
-          ->get_target_network_for_network_bound_network_context_for_testing(),
-      network);
-  EXPECT_TRUE(
-      client()->get_network_bound_network_context_for_testing().is_bound());
-  EXPECT_TRUE(
-      client()->get_network_bound_network_context_for_testing().is_connected());
-  {
-    base::RunLoop run_loop;
-    client()
-        ->get_network_bound_network_context_for_testing()
-        ->GetBoundNetworkForTesting(base::BindOnce(
-            [](base::OnceClosure callback,
-               net::handles::NetworkHandle bound_network) {
-              EXPECT_EQ(bound_network, network);
-              std::move(callback).Run();
-            },
-            run_loop.QuitClosure()));
-    run_loop.Run();
-  }
-#else   // !BUILDFLAG(IS_ANDROID)
-  GTEST_SKIP() << "proxying bound requests is supported only on Android";
-#endif  // BUILDFLAG(IS_ANDROID)
-}
-
-IN_PROC_BROWSER_TEST_F(TopChromeChromeContentBrowserClientTest,
-                       BoundRequestWithOverrideCreatesNetworkContext) {
-#if BUILDFLAG(IS_ANDROID)
-  constexpr net::handles::NetworkHandle network = 1;
-  network::URLLoaderFactoryBuilder factory_builder;
-  network::mojom::URLLoaderFactoryOverridePtr factory_override;
-  EXPECT_FALSE(factory_override);
-  client()->MaybeProxyNetworkBoundRequest(browser()->profile(), network,
-                                          factory_builder, &factory_override);
-  EXPECT_EQ(
-      client()
-          ->get_target_network_for_network_bound_network_context_for_testing(),
-      network);
-  EXPECT_TRUE(
-      client()->get_network_bound_network_context_for_testing().is_bound());
-  EXPECT_TRUE(
-      client()->get_network_bound_network_context_for_testing().is_connected());
-  EXPECT_TRUE(factory_override->overriding_factory);
-  mojo::Remote<network::mojom::URLLoaderFactory> overridden_factory;
-  overridden_factory.Bind(std::move(factory_override->overriding_factory));
-  {
-    base::RunLoop run_loop;
-    client()
-        ->get_network_bound_network_context_for_testing()
-        ->GetBoundNetworkForTesting(base::BindOnce(
-            [](base::OnceClosure callback,
-               net::handles::NetworkHandle bound_network) {
-              EXPECT_EQ(bound_network, network);
-              std::move(callback).Run();
-            },
-            run_loop.QuitClosure()));
-    run_loop.Run();
-  }
-#else   // !BUILDFLAG(IS_ANDROID)
-  GTEST_SKIP() << "proxying bound requests is supported only on Android";
-#endif  // BUILDFLAG(IS_ANDROID)
-}
 
 IN_PROC_BROWSER_TEST_F(TopChromeChromeContentBrowserClientTest,
                        ShouldReuseRendererWhenTopChromePagesPresent) {
@@ -1973,13 +2469,13 @@ IN_PROC_BROWSER_TEST_F(TopChromeChromeContentBrowserClientTest,
 
   // The browser now hosts a top chrome page and the client should return true
   // to reuse the current renderer Host for the other Top Chrome UI pages.
-  EXPECT_TRUE(client()->ShouldTryToUseExistingProcessHost(browser()->profile(),
-                                                          top_chrome_url2));
+  EXPECT_TRUE(client()->ShouldTryToUseExistingProcessHost(
+      browser()->GetProfile(), top_chrome_url2));
 
   // Should not reuse existing process host for pages that are not Top Chrome
   // UI.
-  EXPECT_FALSE(client()->ShouldTryToUseExistingProcessHost(browser()->profile(),
-                                                           random_url));
+  EXPECT_FALSE(client()->ShouldTryToUseExistingProcessHost(
+      browser()->GetProfile(), random_url));
 }
 
 class BundledCodeCacheChromeContentBrowserClientTest
@@ -2004,13 +2500,13 @@ IN_PROC_BROWSER_TEST_P(BundledCodeCacheChromeContentBrowserClientTest,
   ASSERT_TRUE(embedded_test_server()->Start());
   const GURL top_chrome_url1(chrome::kChromeUITabSearchURL);
   const GURL top_chrome_url2(chrome::kChromeUIReadLaterURL);
-  const GURL non_top_chrome_url1(chrome::kChromeUINewTabPageURL);
+  const GURL& non_top_chrome_url1 = chrome::ChromeUINewTabPageURLAsGURL();
   const GURL non_top_chrome_url2(
       embedded_test_server()->GetURL("/title1.html"));
   EXPECT_TRUE(top_chrome_url1.DomainIs(chrome::kChromeUITopChromeDomain));
   EXPECT_TRUE(top_chrome_url2.DomainIs(chrome::kChromeUITopChromeDomain));
   EXPECT_FALSE(non_top_chrome_url1.DomainIs(chrome::kChromeUITopChromeDomain));
-  EXPECT_FALSE(non_top_chrome_url1.DomainIs(chrome::kChromeUITopChromeDomain));
+  EXPECT_FALSE(non_top_chrome_url2.DomainIs(chrome::kChromeUITopChromeDomain));
 
   // Disallow V8 feature flag overrides should only apply to top-chrome URLs
   // when bundled code caching is enabled.
@@ -2025,7 +2521,7 @@ IN_PROC_BROWSER_TEST_P(BundledCodeCacheChromeContentBrowserClientTest,
   navigate_and_expect_policy_result(top_chrome_url2,
                                     IsBundledCodeCacheEnabled());
   navigate_and_expect_policy_result(non_top_chrome_url1, false);
-  navigate_and_expect_policy_result(non_top_chrome_url1, false);
+  navigate_and_expect_policy_result(non_top_chrome_url2, false);
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -2075,7 +2571,7 @@ class DevToolsOverridesThirdPartyCookiesBrowserTest
   GURL GetURL(std::string_view host) { return https_server_.GetURL(host, "/"); }
 
   void NavigateToPageWithFrame(std::string_view host,
-                               Browser* browser_ptr = nullptr) {
+                               BrowserWindowInterface* browser_ptr = nullptr) {
     GURL main_url(https_server_.GetURL(host, "/iframe.html"));
     ASSERT_TRUE(ui_test_utils::NavigateToURL(
         browser_ptr ? browser_ptr : browser(), main_url));
@@ -2098,22 +2594,99 @@ IN_PROC_BROWSER_TEST_F(DevToolsOverridesThirdPartyCookiesBrowserTest,
   // Apply devtools overrides to enable 3pc restriction.
   base::DictValue command_params;
   command_params.Set("enableThirdPartyCookieRestriction", true);
-  command_params.Set("disableThirdPartyCookieMetadata", false);
-  command_params.Set("disableThirdPartyCookieHeuristics", false);
   SendCommandSync("Network.setCookieControls", std::move(command_params));
 
   NavigateToPageWithFrame(kHostA);
   // Navigate iframe to a cross-site, cookie-setting endpoint, and verify that
   // setting 3pc should be blocked due to devtools overrides.
   NavigateFrameTo(kHostB, "/set-cookie?thirdparty=1;SameSite=None;Secure");
-  EXPECT_EQ(content::GetCookies(browser()->profile(), GetURL(kHostB)), "");
+  EXPECT_EQ(content::GetCookies(browser()->GetProfile(), GetURL(kHostB)), "");
 
   SendCommandAsync("Network.disable");
   // The override should stop working and setting 3pc is re-allowed after
   // devtools is disabled.
   NavigateToPageWithFrame(kHostA);
   NavigateFrameTo(kHostB, "/set-cookie?thirdparty=1;SameSite=None;Secure");
-  EXPECT_EQ(content::GetCookies(browser()->profile(), GetURL(kHostB)),
+  EXPECT_EQ(content::GetCookies(browser()->GetProfile(), GetURL(kHostB)),
             "thirdparty=1");
 }
+
+// This test opens two URLs using ContentBrowserClient::OpenURL. It expects the
+// URLs to be opened in new tabs and activated, changing the active tabs after
+// each call and increasing the tab count by 2.
+IN_PROC_BROWSER_TEST_F(ChromeContentBrowserClientBrowserTest, OpenURL) {
+  ChromeContentBrowserClient client;
+
+  int previous_count = browser()->tab_strip_model()->count();
+
+  GURL urls[] = {GURL("https://www.google.com"),
+                 GURL("https://www.chromium.org")};
+
+  for (const GURL& url : urls) {
+    content::OpenURLParams params =
+        content::OpenURLParams::CreateBrowserInitiated(
+            url, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+            ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
+    // TODO(peter): We should have more in-depth browser tests for the window
+    // opening functionality, which also covers Android. This test can currently
+    // only be ran on platforms where OpenURL is implemented synchronously.
+    // See https://crbug.com/41156995.
+    base::test::TestFuture<content::WebContents*> opened_contents;
+    scoped_refptr<content::SiteInstance> site_instance =
+        content::SiteInstance::Create(browser()->GetProfile());
+    client.OpenURL(site_instance.get(), params, opened_contents.GetCallback());
+
+    content::WebContents* web_contents = opened_contents.Get();
+    EXPECT_TRUE(web_contents);
+
+    content::WebContents* active_contents =
+        browser()->tab_strip_model()->GetActiveWebContents();
+    EXPECT_EQ(web_contents, active_contents);
+    EXPECT_EQ(url, active_contents->GetVisibleURL());
+  }
+
+  EXPECT_EQ(previous_count + 2, browser()->tab_strip_model()->count());
+}
+
+class InstantNTPURLRewriteBrowserTest : public InProcessBrowserTest,
+                                        public InstantTestBase {
+ protected:
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    InProcessBrowserTest::SetUpCommandLine(command_line);
+    command_line->AppendSwitch("ignore-certificate-errors");
+  }
+
+  void SetUpOnMainThread() override {
+    InProcessBrowserTest::SetUpOnMainThread();
+    host_resolver()->AddRule("*", "127.0.0.1");
+    ASSERT_TRUE(https_test_server().Start());
+  }
+
+  void InstallTemplateURLWithNewTabPage(GURL new_tab_page_url) {
+    SetupInstant(browser()->GetProfile(), GURL("http://foo.com/url"),
+                 new_tab_page_url);
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(InstantNTPURLRewriteBrowserTest,
+                       UberURLHandler_InstantExtendedNewTabPage) {
+  const GURL& url_original = chrome::ChromeUINewTabURLAsGURL();
+  const GURL url_rewritten =
+      https_test_server().GetURL("localhost", "/title1.html");
+  InstallTemplateURLWithNewTabPage(url_rewritten);
+  ASSERT_TRUE(base::FieldTrialList::CreateFieldTrial(
+      "InstantExtended", "Group1 use_cacheable_ntp:1"));
+
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url_original));
+
+  content::NavigationEntry* entry = browser()
+                                        ->tab_strip_model()
+                                        ->GetActiveWebContents()
+                                        ->GetController()
+                                        .GetLastCommittedEntry();
+  ASSERT_NE(nullptr, entry);
+  EXPECT_EQ(url_rewritten, entry->GetURL());
+  EXPECT_EQ(url_original, entry->GetVirtualURL());
+}
+
 }  // namespace

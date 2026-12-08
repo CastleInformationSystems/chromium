@@ -8,16 +8,19 @@
 #include <optional>
 
 #include "base/timer/timer.h"
+#include "chrome/browser/ui/page_action/page_action_observer.h"
 #include "chrome/browser/ui/read_anything/read_anything_enums.h"
 #include "chrome/browser/ui/read_anything/read_anything_lifecycle_observer.h"
-#include "chrome/browser/ui/views/page_action/page_action_observer.h"
+#include "chrome/browser/ui/tabs/contents_observing_tab_feature.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/user_education/common/feature_promo/feature_promo_result.h"
-#include "content/public/browser/web_contents_observer.h"
+#include "services/metrics/public/cpp/ukm_source_id.h"
+
+using read_anything::mojom::ReadAnythingOpenTrigger;
 
 // A per-tab class that handles the logic for showing or hiding the omnibox
 // entry point for Reading mode.
-class ReadAnythingOmniboxController : public content::WebContentsObserver,
+class ReadAnythingOmniboxController : public tabs::ContentsObservingTabFeature,
                                       public page_actions::PageActionObserver,
                                       public ReadAnythingLifecycleObserver {
  public:
@@ -33,15 +36,25 @@ class ReadAnythingOmniboxController : public content::WebContentsObserver,
   void DidStopLoading() override;
 
   // ReadAnythingLifecycleObserver:
-  void Activate(bool active,
-                std::optional<ReadAnythingOpenTrigger> open_trigger) override;
+  void Activate(
+      bool active,
+      ReadAnythingOpenTrigger open_trigger,
+      std::optional<base::TimeDelta> completed_session_duration) override;
   void OnDestroyed() override;
-  void OnReadingModePresenterChanged() override;
   void OnWillClose(ReadAnythingCloseReason reason) override;
 
   void SetDwellTimeForTesting(base::TimeTicks test_time) {
-    candidate_check_triggered_time_ms_ = test_time;
+    entry_point_shown_time_ = test_time;
   }
+
+  // tabs::ContentsObservingTabFeature:
+  void OnDiscardContents(tabs::TabInterface* tab,
+                         content::WebContents* old_contents,
+                         content::WebContents* new_contents) override;
+
+  // page_actions::PageActionObserver:
+  void OnPageActionIconShown(
+      const page_actions::PageActionState& page_action) override;
 
  protected:
   // Runs a heuristic to check if the current tab's contents are a good
@@ -51,8 +64,8 @@ class ReadAnythingOmniboxController : public content::WebContentsObserver,
   virtual void CheckIfShouldSuggestReadingMode();
 
  private:
-  // The amount of time the user must spend on the previous page before it seems
-  // they are ignoring the omnibox entry point.
+  // The amount of time the omnibox entry point must be showing on the previous
+  // page before it seems the user is ignoring it.
   static const int kTimeOnPreviousPageBeforeIgnored = 3000;
   // Delay before logging whether the user opened RM after seeing the IPH for
   // the omnibox entrypoint. If they don't open RM within this time, log that
@@ -94,15 +107,33 @@ class ReadAnythingOmniboxController : public content::WebContentsObserver,
   // active or RM is already open.
   bool IsIrrelevant();
 
-  // The time when CheckIfShouldSuggestReadingMode was triggered.
-  base::TimeTicks candidate_check_triggered_time_ms_;
+  // Logs the UKM metrics for the omnibox entry point.
+  void LogUkm();
+
+  // When the entry point was last shown on the current page. Null if it hasn't
+  // been shown.
+  base::TimeTicks entry_point_shown_time_;
 
   // The cached result of CheckIfShouldSuggestReadingMode.
   bool was_last_checked_page_distillable_ = false;
 
-  // The last reason Immersive RM was closed. Used to determine whether to show
-  // the omnibox entrypoint after RM is closed. This needs to be stored because
-  // the ReadingModePresenterChanged callback happens asynchronously.
+  // Whether the current page has been already been checked for suggesting RM.
+  bool was_page_checked_ = false;
+
+  // Whether Omnibox was triggered to open reading mode on the current page.
+  bool was_triggered_ = false;
+
+  // Whether the entry point was actually shown to the user.
+  bool was_shown_ = false;
+
+  // The current ukm source.
+  ukm::SourceId ukm_source_id_ = ukm::kInvalidSourceId;
+
+  // The reason Reading Mode was last closed. Activate(false) consumes it to
+  // decide whether to show the omnibox entry point again once the session
+  // ends, which can be after the side panel's close animation. Cleared when
+  // Reading Mode is shown again or the page changes, so it can't apply to a
+  // later session or another page.
   std::optional<ReadAnythingCloseReason> last_close_reason_;
 
   // A timer for logging whether the user opened RM after seeing the IPH.

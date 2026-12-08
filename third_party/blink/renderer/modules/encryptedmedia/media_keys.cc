@@ -210,7 +210,7 @@ class GetStatusForPolicyResultPromise
         builder.SetUseHardwareSecureCodecs(
             static_cast<int>(GetMediaKeysConfig().use_hardware_secure_codecs));
         std::optional<media::HdcpVersion> hdcp_version;
-        if (min_hdcp_version_.ContainsOnlyASCII()) {
+        if (min_hdcp_version_.ContainsOnlyAscii()) {
           hdcp_version =
               media::MaybeHdcpVersionFromString(min_hdcp_version_.Ascii());
         }
@@ -253,7 +253,7 @@ MediaKeys::MediaKeys(
       config_(config),
       media_element_(nullptr),
       reserved_for_media_element_(false),
-      timer_(context->GetTaskRunner(TaskType::kMiscPlatformAPI),
+      timer_(context->GetTaskRunner(TaskType::kMediaElementEvent),
              this,
              &MediaKeys::TimerFired) {
   DVLOG(MEDIA_KEYS_LOG_LEVEL) << __func__ << "(" << this << ")";
@@ -266,14 +266,14 @@ MediaKeys::~MediaKeys() {
 }
 
 MediaKeySession* MediaKeys::createSession(
-    ScriptState* script_state,
     const V8MediaKeySessionType& v8_session_type,
     ExceptionState& exception_state) {
   DVLOG(MEDIA_KEYS_LOG_LEVEL)
       << __func__ << "(" << this << ") " << v8_session_type.AsCStr();
 
   // If the context for MediaKeys has been destroyed, fail.
-  if (!GetExecutionContext()) {
+  ExecutionContext* execution_context = GetExecutionContext();
+  if (!execution_context || execution_context->IsContextDestroyed()) {
     exception_state.ThrowDOMException(DOMExceptionCode::kInvalidAccessError,
                                       "The context provided is invalid.");
     return nullptr;
@@ -302,13 +302,16 @@ MediaKeySession* MediaKeys::createSession(
   //    follows:
   //    (Initialization is performed in the constructor.)
   // 4. Return session.
-  return MakeGarbageCollected<MediaKeySession>(script_state, this, session_type,
-                                               config_);
+  // Bind the session to MediaKeys' ExecutionContext rather than the receiver
+  // wrapper's realm so it shares MediaKeys' lifecycle and cannot observe an
+  // already-destroyed context.
+  return MakeGarbageCollected<MediaKeySession>(execution_context, this,
+                                               session_type, config_);
 }
 
 ScriptPromise<IDLBoolean> MediaKeys::setServerCertificate(
     ScriptState* script_state,
-    const DOMArrayPiece& server_certificate,
+    base::span<const uint8_t> server_certificate,
     ExceptionState& exception_state) {
   // If the context for MediaKeys has been destroyed, fail.
   if (!GetExecutionContext()) {
@@ -331,7 +334,7 @@ ScriptPromise<IDLBoolean> MediaKeys::setServerCertificate(
   //
   // 2. If serverCertificate is an empty array, return a promise rejected
   //    with a new a newly created TypeError.
-  if (!server_certificate.ByteLength()) {
+  if (server_certificate.empty()) {
     exception_state.ThrowTypeError("The serverCertificate parameter is empty.");
     return EmptyPromise();
   }
@@ -339,7 +342,7 @@ ScriptPromise<IDLBoolean> MediaKeys::setServerCertificate(
   // 3. Let certificate be a copy of the contents of the serverCertificate
   //    parameter.
   DOMArrayBuffer* server_certificate_buffer =
-      DOMArrayBuffer::Create(server_certificate.ByteSpan());
+      DOMArrayBuffer::Create(server_certificate);
 
   // 4. Let promise be a new promise.
   auto* resolver = MakeGarbageCollected<ScriptPromiseResolver<IDLBoolean>>(

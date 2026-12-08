@@ -204,6 +204,8 @@ source_set("common_sources") {
     "drop_data.h",
     "isolated_world_ids.h",
     "javascript_dialog_type.h",
+    "memory_coordinator/memory_coordinator_policy.h",
+    "memory_coordinator/predicate_memory_coordinator_policy.h",
     "mhtml_generation_params.cc",
     "mhtml_generation_params.h",
     "origin_util.h",
@@ -286,6 +288,7 @@ source_set("common_sources") {
     "//build:android_buildflags",
     "//build:branding_buildflags",
     "//build/config/chromebox_for_meetings:buildflags",
+    "//components/attribution_reporting:features",
 
     # This looks needless as we have //content/common in public_deps, but it's
     # needed because of allow_circular_includes_from.
@@ -354,8 +357,6 @@ source_set("common_sources") {
 
 mojom("interfaces") {
   # We don't want Blink variants of these bindings to be generated.
-  disable_variants = true
-
   # Must depend on //content/public/common/ instead, for component build.
   visibility = [
     ":common_sources",

@@ -38,7 +38,11 @@ MockCastSocketService::MockCastSocketService(
 MockCastSocketService::~MockCastSocketService() = default;
 
 MockCastSocket::MockCastSocket()
-    : mock_transport_(std::make_unique<MockCastTransport>()) {}
+    : channel_id_(0),
+      error_state_(ChannelError::NONE),
+      keep_alive_(false),
+      audio_only_(false),
+      mock_transport_(new MockCastTransport()) {}
 MockCastSocket::~MockCastSocket() = default;
 
 net::IPEndPoint CreateIPEndPointForTest() {
@@ -46,12 +50,8 @@ net::IPEndPoint CreateIPEndPointForTest() {
 }
 
 MockCastMessageHandler::MockCastMessageHandler(
-    MockCastSocketService* socket_service)
-    : CastMessageHandler(socket_service,
-                         /* parse_json */ base::DoNothing(),
-                         "userAgent",
-                         "1.2.3.4",
-                         "en-US") {}
+    CastSocketService* socket_service)
+    : CastMessageHandler(socket_service, "userAgent", "1.2.3.4", "en-US") {}
 
 MockCastMessageHandler::~MockCastMessageHandler() = default;
 

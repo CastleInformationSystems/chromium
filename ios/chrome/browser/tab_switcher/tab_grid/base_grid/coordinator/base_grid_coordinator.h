@@ -14,7 +14,7 @@ class Browser;
 @class GridContainerViewController;
 @protocol GridMediatorDelegate;
 @protocol GridToolbarsMutator;
-@class LegacyGridTransitionLayout;
+
 @class TabGridTransitionLayout;
 @protocol TabContextMenuDelegate;
 @class TabGridModeHolder;
@@ -61,14 +61,9 @@ class Browser;
 - (BOOL)bringTabGroupIntoViewIfPresent:(const TabGroup*)tabGroup
                               animated:(BOOL)animated;
 
-// Returns the legacy transition layout for this grid.
-- (LegacyGridTransitionLayout*)legacyTransitionLayout;
 
 // Returns the transition layout for this grid.
 - (TabGridTransitionLayout*)transitionLayout;
-
-// Returns whether the selected cell is visible.
-- (BOOL)isSelectedCellVisible;
 
 // The view displaying the grid. Used for layout purpose.
 - (UIView*)gridView;

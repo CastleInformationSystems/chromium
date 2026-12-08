@@ -8,6 +8,7 @@
 
 #include <utility>
 
+#include "base/containers/to_vector.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
@@ -227,10 +228,9 @@ SyncableServiceBasedBridge::SyncableServiceBasedBridge(
     SyncableService* syncable_service)
     : DataTypeSyncBridge(std::move(change_processor)),
       type_(type),
-      syncable_service_(syncable_service) {
+      syncable_service_(syncable_service),
+      init_start_time_(base::Time::Now()) {
   DCHECK(syncable_service_);
-
-  init_start_time_ = base::Time::Now();
 
   std::move(store_factory)
       .Run(type_, base::BindOnce(&SyncableServiceBasedBridge::OnStoreCreated,
@@ -248,11 +248,6 @@ SyncableServiceBasedBridge::~SyncableServiceBasedBridge() {
   }
 }
 
-std::unique_ptr<MetadataChangeList>
-SyncableServiceBasedBridge::CreateMetadataChangeList() {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  return DataTypeStore::WriteBatch::CreateMetadataChangeList();
-}
 
 std::optional<ModelError> SyncableServiceBasedBridge::MergeFullSyncData(
     std::unique_ptr<MetadataChangeList> metadata_change_list,
@@ -330,7 +325,16 @@ std::string SyncableServiceBasedBridge::GetClientTag(
 
 std::string SyncableServiceBasedBridge::GetStorageKey(
     const EntityData& entity_data) const {
-  return syncable_service_->GetClientTag(entity_data);
+  // Not supported as per SupportsGetStorageKey().
+  NOTREACHED();
+}
+
+sync_pb::EntitySpecifics
+SyncableServiceBasedBridge::TrimAllSupportedFieldsFromRemoteSpecifics(
+    const sync_pb::EntitySpecifics& entity_specifics) const {
+  // Clears all fields by default to avoid the memory and I/O overhead of an
+  // additional copy of the data.
+  return sync_pb::EntitySpecifics();
 }
 
 bool SyncableServiceBasedBridge::IsEntityDataValid(
@@ -373,7 +377,8 @@ void SyncableServiceBasedBridge::ApplyDisableSyncChanges(
   DCHECK(store_);
 
   in_memory_store_.clear();
-  store_->DeleteAllDataAndMetadata(base::DoNothing());
+  store_->DeleteAllDataAndMetadata(std::move(delete_metadata_change_list),
+                                   base::DoNothing());
 
   if (syncable_service_started_) {
     syncable_service_->StopSyncing(type_);
@@ -470,7 +475,8 @@ void SyncableServiceBasedBridge::OnSyncableServiceReady(
           metadata_batch->GetDataTypeState().initial_sync_state()) &&
       !in_memory_store_.empty()) {
     in_memory_store_.clear();
-    store_->DeleteAllDataAndMetadata(base::DoNothing());
+    store_->DeleteAllDataAndMetadata(/*metadata_change_list=*/nullptr,
+                                     base::DoNothing());
     change_processor()->ModelReadyToSync(std::make_unique<MetadataBatch>());
     DCHECK(!change_processor()->IsTrackingMetadata());
     return;
@@ -488,8 +494,8 @@ void SyncableServiceBasedBridge::OnSyncableServiceReady(
     } else {
       // Using the same range as Sync.DataTypeConfigurationTime.* metric.
       base::UmaHistogramCustomTimes(
-          base::StringPrintf("Sync.SyncableServiceStartTime.%s",
-                             DataTypeToHistogramSuffix(type_)),
+          base::StrCat({"Sync.SyncableServiceStartTime.",
+                        DataTypeToHistogramSuffix(type_)}),
           base::Time::Now() - init_start_time_,
           /*min=*/base::Milliseconds(1),
           /*max=*/base::Seconds(60), /*buckets=*/50);
@@ -514,14 +520,14 @@ std::optional<ModelError> SyncableServiceBasedBridge::StartSyncableService() {
 
   // Sync enabled, so exercise MergeDataAndStartSyncing() immediately, since
   // this function is reached only if sync is starting already.
-  SyncDataList initial_sync_data;
-  initial_sync_data.reserve(in_memory_store_.size());
-  for (const auto& [storage_key, persisted_entity_data] : in_memory_store_) {
-    // Note that client tag hash is used as storage key too.
-    initial_sync_data.push_back(
-        SyncData::CreateRemoteData(persisted_entity_data.specifics(),
-                                   ClientTagHash::FromHashed(storage_key)));
-  }
+  const SyncDataList initial_sync_data =
+      base::ToVector(in_memory_store_, [](const auto& entry) {
+        const auto& [storage_key, persisted_entity_data] = entry;
+        // Note that client tag hash is used as storage key too.
+        return SyncData::CreateRemoteData(
+            persisted_entity_data.specifics(),
+            ClientTagHash::FromHashed(storage_key));
+      });
 
   auto error_callback =
       base::BindRepeating(&SyncableServiceBasedBridge::ReportErrorIfSet,
@@ -592,8 +598,8 @@ void SyncableServiceBasedBridge::ProcessRemoteAddOrUpdate(
 SyncChangeList SyncableServiceBasedBridge::StoreAndConvertRemoteChanges(
     std::unique_ptr<MetadataChangeList> initial_metadata_change_list,
     EntityChangeList input_entity_change_list) {
-  std::unique_ptr<DataTypeStore::WriteBatch> batch = store_->CreateWriteBatch();
-  batch->TakeMetadataChangesFrom(std::move(initial_metadata_change_list));
+  std::unique_ptr<DataTypeStore::WriteBatch> batch =
+      store_->CreateWriteBatch(std::move(initial_metadata_change_list));
 
   SyncChangeList output_sync_change_list;
   output_sync_change_list.reserve(input_entity_change_list.size());

@@ -4,14 +4,16 @@
 
 package org.chromium.chrome.browser.keyboard_accessory.sheet_tabs;
 
+import static org.chromium.build.NullUtil.assertNonNull;
 import static org.chromium.chrome.browser.keyboard_accessory.sheet_tabs.AccessorySheetTabProperties.IS_DEFAULT_A11Y_FOCUS_REQUESTED;
 import static org.chromium.chrome.browser.keyboard_accessory.sheet_tabs.AccessorySheetTabProperties.ITEMS;
 
 import androidx.annotation.CallSuper;
 
 import org.chromium.base.TraceEvent;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.keyboard_accessory.AccessoryAction;
-import org.chromium.chrome.browser.keyboard_accessory.AccessoryTabType;
 import org.chromium.chrome.browser.keyboard_accessory.AccessoryToggleType;
 import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData.AccessorySheetData;
 import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData.FooterCommand;
@@ -19,7 +21,6 @@ import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData
 import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData.LoyaltyCardInfo;
 import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData.OptionToggle;
 import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData.PasskeySection;
-import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData.PlusAddressInfo;
 import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData.PromoCodeInfo;
 import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData.UserInfo;
 import org.chromium.chrome.browser.keyboard_accessory.data.Provider;
@@ -38,13 +39,14 @@ import java.util.List;
  * PropertyModel} are observed by a {@link PropertyModelChangeProcessor} and affect the accessory
  * sheet tab view.
  */
+@NullMarked
 class AccessorySheetTabMediator implements Provider.Observer<AccessorySheetData> {
     private final PropertyModel mModel;
     private final @Type int mUserInfoType;
     private final @AccessoryAction int mManageActionToRecord;
 
     @Override
-    public void onItemAvailable(int typeId, AccessorySheetData accessorySheetData) {
+    public void onItemAvailable(int typeId, @Nullable AccessorySheetData accessorySheetData) {
         TraceEvent.begin("AccessorySheetTabMediator#onItemAvailable");
         mModel.get(ITEMS).set(splitIntoDataPieces(accessorySheetData));
         TraceEvent.end("AccessorySheetTabMediator#onItemAvailable");
@@ -88,7 +90,8 @@ class AccessorySheetTabMediator implements Provider.Observer<AccessorySheetData>
      */
     protected void onToggleChanged(boolean enabled) {}
 
-    private AccessorySheetDataPiece[] splitIntoDataPieces(AccessorySheetData accessorySheetData) {
+    private AccessorySheetDataPiece[] splitIntoDataPieces(
+            @Nullable AccessorySheetData accessorySheetData) {
         if (accessorySheetData == null) return new AccessorySheetDataPiece[0];
 
         List<AccessorySheetDataPiece> items = new ArrayList<>();
@@ -105,19 +108,11 @@ class AccessorySheetTabMediator implements Provider.Observer<AccessorySheetData>
         if (!accessorySheetData.getWarning().isEmpty()) {
             items.add(new AccessorySheetDataPiece(accessorySheetData.getWarning(), Type.WARNING));
         }
-        if (accessorySheetData.getSheetType() == AccessoryTabType.ADDRESSES) {
-            // Plus address section is displayed at the top for addresses tab.
-            addPlusAddressSection(accessorySheetData, items);
-        }
         for (PasskeySection passkey : accessorySheetData.getPasskeySectionList()) {
             items.add(new AccessorySheetDataPiece(passkey, Type.PASSKEY_SECTION));
         }
         for (UserInfo userInfo : accessorySheetData.getUserInfoList()) {
             items.add(new AccessorySheetDataPiece(userInfo, mUserInfoType));
-        }
-        if (accessorySheetData.getSheetType() == AccessoryTabType.PASSWORDS) {
-            // Plus address section is displayed at the bottom for passwords tab.
-            addPlusAddressSection(accessorySheetData, items);
         }
         for (IbanInfo ibanInfo : accessorySheetData.getIbanInfoList()) {
             items.add(new AccessorySheetDataPiece(ibanInfo, Type.IBAN_INFO));
@@ -133,16 +128,6 @@ class AccessorySheetTabMediator implements Provider.Observer<AccessorySheetData>
         }
 
         return items.toArray(new AccessorySheetDataPiece[0]);
-    }
-
-    private void addPlusAddressSection(
-            AccessorySheetData data, List<AccessorySheetDataPiece> items) {
-        if (!data.getPlusAddressSectionTitle().isEmpty()) {
-            items.add(new AccessorySheetDataPiece(data.getPlusAddressSectionTitle(), Type.TITLE));
-        }
-        for (PlusAddressInfo plusAddress : data.getPlusAddressInfoList()) {
-            items.add(new AccessorySheetDataPiece(plusAddress, Type.PLUS_ADDRESS_SECTION));
-        }
     }
 
     private AccessorySheetDataPiece createDataPieceForToggle(OptionToggle toggle) {
@@ -167,7 +152,7 @@ class AccessorySheetTabMediator implements Provider.Observer<AccessorySheetData>
         for (int i = 0; i < mModel.get(ITEMS).size(); ++i) {
             AccessorySheetDataPiece data = mModel.get(ITEMS).get(i);
             if (AccessorySheetDataPiece.getType(data) == Type.OPTION_TOGGLE) {
-                OptionToggle toggle = (OptionToggle) data.getDataPiece();
+                OptionToggle toggle = (OptionToggle) assertNonNull(data.getDataPiece());
                 OptionToggle updatedToggle =
                         new OptionToggle(
                                 toggle.getDisplayText(),
@@ -185,7 +170,7 @@ class AccessorySheetTabMediator implements Provider.Observer<AccessorySheetData>
         for (int i = 0; i < mModel.get(ITEMS).size(); ++i) {
             AccessorySheetDataPiece data = mModel.get(ITEMS).get(i);
             if (AccessorySheetDataPiece.getType(data) == Type.OPTION_TOGGLE) {
-                OptionToggle toggle = (OptionToggle) data.getDataPiece();
+                OptionToggle toggle = (OptionToggle) assertNonNull(data.getDataPiece());
                 ManualFillingMetricsRecorder.recordToggleImpression(
                         getRecordingTypeForToggle(toggle));
             }

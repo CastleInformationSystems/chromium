@@ -12,6 +12,7 @@
 
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/time/time.h"
 #include "build/build_config.h"
 #include "content/common/content_export.h"
 #include "mojo/public/cpp/system/message_pipe.h"
@@ -148,6 +149,11 @@ class CONTENT_EXPORT ContentClient {
     std::vector<std::pair<std::string, std::string>> predefined_handler_schemes;
     // Registers a URL scheme as an Isolated Web App scheme.
     std::vector<std::string> isolated_app_schemes;
+    // Registers a URL scheme whose scripts may use the V8 code cache. It must
+    // also be in standard_schemes; http, https, chrome and chrome-untrusted are
+    // not allowed. Entries are keyed by the requesting process's lock like
+    // http(s), and a process locked to this scheme as a whole gets none.
+    std::vector<std::string> code_cache_schemes;
 #if BUILDFLAG(IS_ANDROID)
     // Normally, non-standard schemes canonicalize to opaque origins. However,
     // Android WebView requires non-standard schemes to still be preserved.
@@ -176,7 +182,8 @@ class CONTENT_EXPORT ContentClient {
       ui::ResourceScaleFactor scale_factor);
 
   // Returns the raw bytes of a scale independent data resource.
-  virtual base::RefCountedMemory* GetDataResourceBytes(int resource_id);
+  virtual scoped_refptr<base::RefCountedMemory> GetDataResourceBytes(
+      int resource_id);
 
   // Returns the string contents of a resource given the resource id.
   virtual std::string GetDataResourceString(int resource_id);
@@ -230,9 +237,8 @@ class CONTENT_EXPORT ContentClient {
   // Returns whether duplicate navigations should be ignored.
   //
   // Currently, returns true (ignore) if:
-  // 1. The feature `kIgnoreDuplicateNavs` is enabled.
-  // 2. The specific initiator's skip param (browser or renderer) is disabled.
-  // 3. AND one of the following origin criteria is met:
+  // 1. The specific initiator's skip param (browser or renderer) is disabled.
+  // 2. AND one of the following origin criteria is met:
   //    - It is a browser-initiated navigation.
   //    - The origin list `kIgnoreDuplicateNavsOrigins` is empty (applies to all
   //      origins).
@@ -240,6 +246,8 @@ class CONTENT_EXPORT ContentClient {
   // Returns false otherwise.
   virtual bool ShouldIgnoreDuplicateNavs(const GURL& url,
                                          bool is_renderer_initiated) const;
+
+  virtual base::TimeDelta GetIgnoreDuplicateNavsThreshold() const;
 
   // Returns whether the navigation's origin is included in the
   // kIgnoreDuplicateNavsOrigins parameter list for the

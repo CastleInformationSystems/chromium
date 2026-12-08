@@ -6,10 +6,8 @@
 
 #include <utility>
 
-#include "base/feature_list.h"
 #include "base/memory/weak_ptr.h"
 #include "components/history/core/browser/history_service.h"
-#include "components/sync/base/features.h"
 #include "components/sync/model/data_type_store_service.h"
 #include "components/sync/service/sync_service.h"
 #include "components/sync/service/sync_user_settings.h"
@@ -26,19 +24,6 @@ base::WeakPtr<syncer::SyncableService> GetSyncableServiceFromHistoryService(
   return nullptr;
 }
 
-using DelegateMode =
-    syncer::SyncableServiceBasedDataTypeController::DelegateMode;
-
-DelegateMode GetDelegateMode() {
-  // Transport mode is only supported if if `kReplaceSyncPromosWithSignInPromos`
-  // is enabled.
-  if (base::FeatureList::IsEnabled(
-          syncer::kReplaceSyncPromosWithSignInPromos)) {
-    return DelegateMode::kTransportModeWithSingleModel;
-  }
-  return DelegateMode::kLegacyFullSyncModeOnly;
-}
-
 }  // namespace
 
 HistoryDeleteDirectivesDataTypeController::
@@ -53,8 +38,12 @@ HistoryDeleteDirectivesDataTypeController::
           data_type_store_service->GetStoreFactory(),
           GetSyncableServiceFromHistoryService(history_service),
           dump_stack,
-          GetDelegateMode()),
-      helper_(syncer::HISTORY_DELETE_DIRECTIVES, sync_service, pref_service) {}
+          DelegateMode::kTransportModeWithSingleModel),
+      helper_(syncer::HISTORY_DELETE_DIRECTIVES,
+              sync_service,
+              pref_service,
+              HistoryDataTypeControllerHelper::AccountManagedStatusPolicy::
+                  kAllowAll) {}
 
 HistoryDeleteDirectivesDataTypeController::
     ~HistoryDeleteDirectivesDataTypeController() = default;
@@ -62,7 +51,7 @@ HistoryDeleteDirectivesDataTypeController::
 syncer::DataTypeController::PreconditionState
 HistoryDeleteDirectivesDataTypeController::GetPreconditionState(
     const PreconditionContext& context) const {
-  DCHECK(CalledOnValidThread());
+  DCHECK(CalledOnValidSequence());
   if (helper_.sync_service()->GetUserSettings()->IsEncryptEverythingEnabled()) {
     return PreconditionState::kMustStopAndClearData;
   }
@@ -72,7 +61,7 @@ HistoryDeleteDirectivesDataTypeController::GetPreconditionState(
 void HistoryDeleteDirectivesDataTypeController::LoadModels(
     const syncer::ConfigureContext& configure_context,
     const ModelLoadCallback& model_load_callback) {
-  DCHECK(CalledOnValidThread());
+  DCHECK(CalledOnValidSequence());
   DCHECK_EQ(NOT_RUNNING, state());
 
   sync_service_observation_.Observe(helper_.sync_service());
@@ -83,7 +72,7 @@ void HistoryDeleteDirectivesDataTypeController::LoadModels(
 void HistoryDeleteDirectivesDataTypeController::Stop(
     syncer::SyncStopMetadataFate fate,
     StopCallback callback) {
-  DCHECK(CalledOnValidThread());
+  DCHECK(CalledOnValidSequence());
 
   sync_service_observation_.Reset();
 
@@ -92,7 +81,7 @@ void HistoryDeleteDirectivesDataTypeController::Stop(
 
 void HistoryDeleteDirectivesDataTypeController::OnStateChanged(
     syncer::SyncService* sync) {
-  DCHECK(CalledOnValidThread());
+  DCHECK(CalledOnValidSequence());
   // Most of these calls will be no-ops but SyncService handles that just fine.
   helper_.sync_service()->DataTypePreconditionChanged(type());
 }

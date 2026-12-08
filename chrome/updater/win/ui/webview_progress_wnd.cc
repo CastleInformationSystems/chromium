@@ -10,6 +10,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
+#include "base/version.h"
 
 namespace updater::ui {
 
@@ -25,7 +26,6 @@ WebviewProgressWnd::~WebviewProgressWnd() {
 
 HRESULT WebviewProgressWnd::Initialize() {
   wv_.Initialize(nullptr);
-  m_hWnd = wv_.hwnd();
   return S_OK;
 }
 

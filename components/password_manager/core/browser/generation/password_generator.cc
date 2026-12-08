@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -14,7 +15,8 @@
 #include "base/rand_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "components/autofill/core/browser/proto/password_requirements.pb.h"
-#include "components/password_manager/core/browser/features/password_features.h"
+#include "components/password_manager/core/browser/password_string.h"
+#include "components/password_manager/core/common/password_manager_constants.h"
 
 namespace autofill {
 
@@ -23,10 +25,6 @@ namespace autofill {
 // crowd-sourcing server. (The server predicts password lengths only if the
 // prediction is smaller than the default.)
 const uint32_t kDefaultPasswordLength = 15;
-
-// The minimum length to chunk password with
-// `password_manager::features::PasswordGenerationChunking` feature.
-const uint32_t kMinLengthToChunkPassword = 9;
 
 namespace {
 
@@ -88,15 +86,6 @@ bool IsDifficultToRead(const std::u16string& password) {
   return std::ranges::adjacent_find(password, [](auto a, auto b) {
            return a == b && (a == '-' || a == '_');
          }) != password.end();
-}
-
-bool ChunkingPasswordEnabled() {
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)  // Desktop
-  return base::FeatureList::IsEnabled(
-      password_manager::features::kPasswordGenerationChunking);
-#else
-  return false;
-#endif
 }
 
 // Generates a password according to |spec| and tries to maximize the entropy
@@ -220,41 +209,41 @@ std::u16string GenerateMaxEntropyPassword(PasswordRequirementsSpec spec) {
   return password;
 }
 
-// Generates a max entropy password with a dash symbol every 4th character by
-// modifying `spec` in the following way:
-// * max_length() is reduced to make space for dashes,
-// * symbols() are removed to not conflict visually with the added dashes.
-//
-// If the modified `spec` contains all values for the required fields, then we
-// insert dash every 4th character. Otherwise, the password using default spec
-// is returned.
-std::u16string GenerateMaxEntropyChunkedPassword(
-    PasswordRequirementsSpec spec) {
-  // Disallow symbols so they do not conflict visually with the added dashes.
-  PasswordRequirementsSpec modified_spec = spec;
-  modified_spec.mutable_symbols()->set_min(0);
-  modified_spec.mutable_symbols()->set_max(0);
-  modified_spec.mutable_symbols()->mutable_character_set()->clear();
-  // Generate max entropy password without dashes.
-  int number_of_dashes = std::ceil(modified_spec.max_length() / 5.0) - 1;
-  modified_spec.set_max_length(modified_spec.max_length() - number_of_dashes);
-
-  std::u16string password =
-      GenerateMaxEntropyPassword(std::move(modified_spec));
-
-  // Catch cases where the modified spec is infeasible.
-  if (password.empty()) {
-    return GenerateMaxEntropyPassword(std::move(spec));
-  }
-
-  // Add dash every 4th character.
-  for (int i = 0; i < number_of_dashes; i++) {
-    password.insert((i + 1) * 4 + i, u"-");
-  }
-  return password;
-}
-
 }  // namespace
+
+PasswordRequirementsSpec SanitizeRequirementsSpec(
+    const PasswordRequirementsSpec& spec) {
+  if (spec.has_lower_case() && spec.lower_case().has_character_set()) {
+    return PasswordRequirementsSpec();
+  }
+  if (spec.has_upper_case() && spec.upper_case().has_character_set()) {
+    return PasswordRequirementsSpec();
+  }
+  if (spec.has_alphabetic() && spec.alphabetic().has_character_set()) {
+    return PasswordRequirementsSpec();
+  }
+  if (spec.has_numeric() && spec.numeric().has_character_set()) {
+    return PasswordRequirementsSpec();
+  }
+  if (spec.has_max_length() &&
+      spec.max_length() < password_manager::constants::kMinimumPasswordLength) {
+    return PasswordRequirementsSpec();
+  }
+  if (spec.has_symbols() && spec.symbols().has_character_set() &&
+      !std::ranges::all_of(spec.symbols().character_set(), [](char c) {
+        return password_manager::constants::kSpecialSymbols.contains(c);
+      })) {
+    return PasswordRequirementsSpec();
+  }
+  if (spec.has_lower_case() && spec.lower_case().has_max() &&
+      spec.lower_case().max() == 0 && spec.has_upper_case() &&
+      spec.upper_case().has_max() && spec.upper_case().max() == 0 &&
+      spec.has_numeric() && spec.numeric().has_max() &&
+      spec.numeric().max() == 0) {
+    return PasswordRequirementsSpec();
+  }
+  return spec;
+}
 
 void ConditionallyAddNumericDigitsToAlphabet(PasswordRequirementsSpec* spec) {
   DCHECK(spec);
@@ -263,7 +252,8 @@ void ConditionallyAddNumericDigitsToAlphabet(PasswordRequirementsSpec* spec) {
   }
 }
 
-std::u16string GeneratePassword(const PasswordRequirementsSpec& spec) {
+password_manager::PasswordString GeneratePassword(
+    const PasswordRequirementsSpec& spec) {
   PasswordRequirementsSpec actual_spec = BuildDefaultSpec();
 
   // Override all fields that are set in |spec|. Character classes are merged
@@ -275,16 +265,6 @@ std::u16string GeneratePassword(const PasswordRequirementsSpec& spec) {
 
   std::u16string password;
 
-  // For specs that allow dash symbol and can be longer than 8 chars generate a
-  // chunked password with `PasswordGenerationChunking` feature enabled.
-  if (actual_spec.symbols().character_set().find('-') != std::string::npos &&
-      actual_spec.max_length() >= kMinLengthToChunkPassword &&
-      ChunkingPasswordEnabled()) {
-    password = GenerateMaxEntropyChunkedPassword(std::move(actual_spec));
-    CHECK_LE(4u, password.size());
-    return password;
-  }
-
   password = GenerateMaxEntropyPassword(std::move(actual_spec));
 
   // Catch cases where supplied spec is infeasible.
@@ -295,7 +275,7 @@ std::u16string GeneratePassword(const PasswordRequirementsSpec& spec) {
   }
 
   CHECK_LE(4u, password.size());
-  return password;
+  return password_manager::PasswordString(std::move(password));
 }
 
 }  // namespace autofill

@@ -24,6 +24,7 @@
 #include "base/trace_event/trace_event.h"
 #include "base/tracing_buildflags.h"
 #include "build/build_config.h"
+#include "components/viz/common/features.h"
 #include "components/viz/common/frame_sinks/copy_output_request.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "components/viz/common/frame_sinks/copy_output_util.h"
@@ -247,16 +248,6 @@ void FrameSinkVideoCapturerImpl::ResolveTarget() {
               : nullptr);
 }
 
-bool FrameSinkVideoCapturerImpl::TryResolveTarget() {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-
-  if (!resolved_target_) {
-    ResolveTarget();
-  }
-
-  return resolved_target_;
-}
-
 void FrameSinkVideoCapturerImpl::SetResolvedTarget(
     CapturableFrameSink* target) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -421,6 +412,10 @@ void FrameSinkVideoCapturerImpl::SetAutoThrottlingEnabled(bool enabled) {
   oracle_->SetAutoThrottlingEnabled(enabled);
 }
 
+void FrameSinkVideoCapturerImpl::SetIsSecure(bool is_secure) {
+  is_secure_ = is_secure;
+}
+
 void FrameSinkVideoCapturerImpl::ChangeTarget(
     const std::optional<VideoCaptureTarget>& target,
     uint32_t sub_capture_version) {
@@ -545,7 +540,10 @@ void FrameSinkVideoCapturerImpl::Stop() {
 void FrameSinkVideoCapturerImpl::RequestRefreshFrame() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  if (!TryResolveTarget()) {
+  if (!resolved_target_) {
+    // If we don't have a target, attempting to resolve it will force a high
+    // priority refresh.
+    ResolveTarget();
     return;
   }
 
@@ -594,24 +592,32 @@ void FrameSinkVideoCapturerImpl::RefreshNow() {
 gfx::Rect FrameSinkVideoCapturerImpl::GetContentRectangle(
     const gfx::Rect& visible_rect,
     const gfx::Size& source_size,
-    media::VideoPixelFormat pixel_format) {
+    media::VideoPixelFormat pixel_format,
+    std::optional<gfx::Size> requested_capture_size) {
   CHECK(pixel_format == media::PIXEL_FORMAT_I420 ||
         pixel_format == media::PIXEL_FORMAT_NV12 ||
         pixel_format == media::PIXEL_FORMAT_ARGB ||
         pixel_format == media::PIXEL_FORMAT_RGBAF16);
 
+  // Decide whether to letterbox at all by looking at the size the oracle
+  // asked for, before AdjustSizeForPixelFormat() rounded it down to even for
+  // I420/NV12. If the source fits that size, fill the whole frame. Otherwise
+  // the rounding makes the source look a bit narrower or shorter than the
+  // frame, and the letterbox math leaves a thin black strip on the right or
+  // bottom edge (https://crbug.com/326509139). The media letterboxing
+  // computation also allows for off-by-one errors, so we accept those here.
+  const gfx::Rect requested_rect(
+      requested_capture_size.value_or(visible_rect.size()));
+  if (media::ComputeLetterboxRegion(requested_rect, source_size)
+          .ApproximatelyEqual(requested_rect, 1)) {
+    return visible_rect;
+  }
+
   if (pixel_format == media::PIXEL_FORMAT_I420 ||
       pixel_format == media::PIXEL_FORMAT_NV12) {
     return media::ComputeLetterboxRegionForI420(visible_rect, source_size);
-  } else {
-    const gfx::Rect content_rect =
-        media::ComputeLetterboxRegion(visible_rect, source_size);
-
-    // The media letterboxing computation explicitly allows for off-by-one
-    // errors due to computation, so we address those here.
-    return content_rect.ApproximatelyEqual(visible_rect, 1) ? visible_rect
-                                                            : content_rect;
   }
+  return media::ComputeLetterboxRegion(visible_rect, source_size);
 }
 
 void FrameSinkVideoCapturerImpl::MaybeScheduleRefreshFrame() {
@@ -666,8 +672,17 @@ void FrameSinkVideoCapturerImpl::RefreshInternal(
 
   // If the capture target has not yet been resolved, first try changing the
   // target since it may be available now.
-  if (!TryResolveTarget()) {
-    MaybeScheduleRefreshFrame();
+  if (!resolved_target_) {
+    ResolveTarget();
+
+    // ResolveTarget() may have updated `resolved_target_`. If it failed to do so, we may
+    // need a refresh frame.
+    if (!resolved_target_) {
+      MaybeScheduleRefreshFrame();
+    }
+
+    // Attempting to resolve the target will implicitly request a refresh frame,
+    // so we can exit early here.
     return;
   }
 
@@ -890,8 +905,9 @@ void FrameSinkVideoCapturerImpl::MaybeCaptureFrame(
   // Size of the video frames that we are supposed to produce. Depends on the
   // pixel format and the capture size as determined by the oracle (which in
   // turn depends on the capture constraints).
+  const gfx::Size requested_capture_size = oracle_->capture_size();
   const gfx::Size capture_size =
-      AdjustSizeForPixelFormat(oracle_->capture_size());
+      AdjustSizeForPixelFormat(requested_capture_size);
 
   // Size of the source that we are capturing.
   const gfx::Size source_size = oracle_->source_size();
@@ -909,14 +925,7 @@ void FrameSinkVideoCapturerImpl::MaybeCaptureFrame(
                         region_properties->root_render_pass_size.ToString(),
                         "render_pass_subrect",
                         region_properties->render_pass_subrect.ToString());
-    auto reserve_start_time = base::TimeTicks::Now();
-
     frame = frame_pool_->ReserveVideoFrame(pixel_format_, capture_size);
-
-    UMA_HISTOGRAM_CUSTOM_TIMES(
-        "Viz.FrameSinkVideoCapturer.ReserveFrameDuration",
-        base::TimeTicks::Now() - reserve_start_time, base::Milliseconds(1),
-        base::Milliseconds(250), 50);
   }
 
   UMA_HISTOGRAM_BOOLEAN("Viz.FrameSinkVideoCapturer.FrameResurrected",
@@ -968,7 +977,7 @@ void FrameSinkVideoCapturerImpl::MaybeCaptureFrame(
   // will cause the queue to be permanently stuck.
   VideoFrameMetadata& metadata = frame->metadata();
   metadata.capture_begin_time = capture_begin_time;
-  metadata.capture_counter = capture_frame_number;
+  metadata.capture.counter = capture_frame_number;
   metadata.frame_duration = oracle_->estimated_frame_duration();
   metadata.frame_rate = 1.0 / oracle_->min_capture_period().InSecondsF();
   metadata.reference_time = event_time;
@@ -979,7 +988,7 @@ void FrameSinkVideoCapturerImpl::MaybeCaptureFrame(
   metadata.page_scale_factor = frame_metadata.page_scale_factor;
   metadata.root_scroll_offset_x = frame_metadata.root_scroll_offset.x();
   metadata.root_scroll_offset_y = frame_metadata.root_scroll_offset.y();
-  metadata.source_size = source_size;
+  metadata.capture.source_size = source_size;
   if (frame_metadata.top_controls_visible_height.has_value()) {
     last_top_controls_visible_height_ =
         *frame_metadata.top_controls_visible_height;
@@ -1007,7 +1016,10 @@ void FrameSinkVideoCapturerImpl::MaybeCaptureFrame(
   // aspect ratio does not have to be maintained, we should use a size that we
   // know would not require letterboxing).
   const gfx::Rect content_rect =
-      GetContentRectangle(frame->visible_rect(), source_size, pixel_format_);
+      GetContentRectangle(frame->visible_rect(), source_size, pixel_format_,
+                          frame->visible_rect().size() == capture_size
+                              ? std::make_optional(requested_capture_size)
+                              : std::nullopt);
   TRACE_EVENT_INSTANT("gpu.capture", "ContentRectDeterminedForCapture",
                       "content_rect", content_rect.ToString(), "source_size",
                       source_size.ToString());
@@ -1034,7 +1046,7 @@ void FrameSinkVideoCapturerImpl::MaybeCaptureFrame(
       update_rect = ExpandRectToI420SubsampleBoundaries(update_rect);
     }
   }
-  metadata.capture_update_rect = update_rect;
+  metadata.capture.update_rect = update_rect;
 
   // If the frame is a resurrected one, just deliver it since it already
   // contains the most up-to-date capture of the source content.
@@ -1089,17 +1101,6 @@ void FrameSinkVideoCapturerImpl::MaybeCaptureFrame(
   if (content_rect.IsEmpty()) {
     media::LetterboxVideoFrame(frame.get(), gfx::Rect());
 
-    if (pixel_format_ == media::PIXEL_FORMAT_I420 ||
-        pixel_format_ == media::PIXEL_FORMAT_NV12) {
-      frame->set_color_space(gfx::ColorSpace::CreateREC709());
-    } else if (pixel_format_ == media::PIXEL_FORMAT_ARGB) {
-      frame->set_color_space(gfx::ColorSpace::CreateSRGB());
-    } else if (pixel_format_ == media::PIXEL_FORMAT_RGBAF16) {
-      frame->set_color_space(gfx::ColorSpace::CreateSRGBLinear());
-    } else {
-      NOTREACHED() << "Unexpected pixel format: " << pixel_format_;
-    }
-
     dirty_rect_ = gfx::Rect();
     FrameCapture frame_capture(
         capture_frame_number, oracle_frame_number, content_version_,
@@ -1118,18 +1119,50 @@ void FrameSinkVideoCapturerImpl::MaybeCaptureFrame(
   // embedded in different renderers.
   const bool is_same_frame_sink_as_requested =
       resolved_target_->GetFrameSinkId() == target_->frame_sink_id;
-  if (IsRegionCapture(target_->sub_target) && is_same_frame_sink_as_requested) {
-    const float scale_factor = frame_metadata.device_scale_factor;
-    metadata.region_capture_rect =
-        scale_factor
-            ? ScaleToEnclosingRect(region_properties->render_pass_subrect,
-                                   1.0f / scale_factor)
-            : region_properties->render_pass_subrect;
-    metadata.source_size = source_size;
+  if (IsRegionCapture(target_->sub_target)) {
+    // The frame was physically cropped to the crop-target, so the target
+    // occupies the entirety of the frame. This holds irrespective of which
+    // frame sink the target resolved to.
+    metadata.capture.region_capture_bounds = {
+        {std::get<RegionCaptureCropId>(target_->sub_target),
+         frame->visible_rect()}};
+
+    if (is_same_frame_sink_as_requested) {
+      const float scale_factor = frame_metadata.device_scale_factor;
+      metadata.capture.region_capture_rect =
+          scale_factor
+              ? ScaleToEnclosingRect(region_properties->render_pass_subrect,
+                                     1.0f / scale_factor)
+              : region_properties->render_pass_subrect;
+    }
+  } else if (IsEntireTabCapture(target_->sub_target) &&
+             !frame_metadata.capture_bounds.IsEmpty()) {
+    // In full-frame mode (multi-target or uncropped capture), populate
+    // `capture.region_capture_bounds` with the bounding rectangles for active
+    // targets.
+    const float scale_x =
+        static_cast<float>(content_rect.width()) / source_size.width();
+    const float scale_y =
+        static_cast<float>(content_rect.height()) / source_size.height();
+    std::vector<std::pair<base::Token, gfx::Rect>> scaled_bounds;
+    scaled_bounds.reserve(frame_metadata.capture_bounds.bounds().size());
+    for (const auto& [crop_id, rect] : frame_metadata.capture_bounds.bounds()) {
+      gfx::Rect scaled_rect = gfx::ScaleToEnclosingRect(rect, scale_x, scale_y);
+      scaled_rect.Offset(content_rect.OffsetFromOrigin());
+      scaled_rect.Intersect(content_rect);
+      scaled_bounds.emplace_back(crop_id, scaled_rect);
+    }
+    // `bounds()` is a `base::flat_map<base::Token, gfx::Rect>`, so elements are
+    // iterated in strictly increasing key order with unique keys. Since we only
+    // modify the rect values, `scaled_bounds` preserves this sorted unique
+    // order.
+    metadata.capture.region_capture_bounds =
+        base::flat_map<base::Token, gfx::Rect>(base::sorted_unique,
+                                               std::move(scaled_bounds));
   }
   // Note that this is done unconditionally, as a new sub-capture-target version
   // may indicate that the stream has been successfully uncropped.
-  metadata.capture_version = capture_version();
+  metadata.capture.version = capture_version();
   FrameCapture frame_capture(capture_frame_number, oracle_frame_number,
                              content_version_, content_rect, *region_properties,
                              std::move(frame), capture_begin_time);
@@ -1137,21 +1170,37 @@ void FrameSinkVideoCapturerImpl::MaybeCaptureFrame(
   // TODO(crbug.com/346799708): The condition to check `pixel_format_` shouldn't
   // be necessary but video capture is started with I420+mappable SI in tests.
   // That still captures software I420 frames and not textures.
-  const bool capture_texture_results =
+  const bool prefer_mappable_shared_image =
       buffer_format_preference_ ==
-          mojom::BufferFormatPreference::kPreferMappableSharedImage &&
-      (pixel_format_ == media::PIXEL_FORMAT_NV12 ||
-       pixel_format_ == media::PIXEL_FORMAT_ARGB ||
-       pixel_format_ == media::PIXEL_FORMAT_RGBAF16);
+      mojom::BufferFormatPreference::kPreferMappableSharedImage;
+#if BUILDFLAG(IS_LINUX)
+  const bool prefer_shared_image =
+      prefer_mappable_shared_image ||
+      buffer_format_preference_ ==
+          mojom::BufferFormatPreference::kPreferSharedImageWithNativeHandle;
+#else
+  const bool prefer_shared_image = prefer_mappable_shared_image;
+#endif
+  const bool should_capture_texture_results =
+      prefer_shared_image && (pixel_format_ == media::PIXEL_FORMAT_NV12 ||
+                              pixel_format_ == media::PIXEL_FORMAT_ARGB ||
+                              pixel_format_ == media::PIXEL_FORMAT_RGBAF16);
 
   std::optional<BlitRequest> blit_request;
-  if (capture_texture_results) {
+  if (should_capture_texture_results) {
     TRACE_EVENT("gpu.capture", "PopulateBlitRequest");
 
     auto sync_token = frame_capture.frame->acquire_sync_token();
 
     // TODO(crbug.com/41350322): change the capturer to only request the
     // parts of the frame that have changed whenever possible.
+    // Consumers read the frame outside of the shared image system, either by
+    // mapping it or by importing its native handle, so they can't wait on the
+    // write fence. Deliver it only once the GPU work populating it is done.
+    CHECK(buffer_format_preference_ ==
+              mojom::BufferFormatPreference::kPreferMappableSharedImage ||
+          buffer_format_preference_ ==
+              mojom::BufferFormatPreference::kPreferSharedImageWithNativeHandle);
     blit_request =
         BlitRequest(content_rect.origin(), LetterboxingBehavior::kLetterbox,
                     frame_capture.frame->shared_image(), sync_token,
@@ -1185,13 +1234,14 @@ void FrameSinkVideoCapturerImpl::MaybeCaptureFrame(
   // Request a copy of the next frame from the frame sink.
   auto request = std::make_unique<CopyOutputRequest>(
       VideoPixelFormatToCopyOutputRequestFormat(pixel_format_),
-      capture_texture_results
+      should_capture_texture_results
           ? CopyOutputRequest::ResultDestination::kSharedImage
           : CopyOutputRequest::ResultDestination::kSystemMemory,
       base::BindOnce(&FrameSinkVideoCapturerImpl::DidCopyFrame,
                      capture_weak_factory_.GetWeakPtr(),
                      std::move(frame_capture)));
 
+  request->set_is_secure(is_secure_);
   request->set_result_task_runner(
       base::SequencedTaskRunner::GetCurrentDefault());
   request->set_source(copy_request_source_);
@@ -1365,8 +1415,16 @@ void FrameSinkVideoCapturerImpl::DidCopyFrame(
         frame_capture.CaptureFailed(CaptureResult::kARGBReadbackFailed);
       }
     } else {
+#if BUILDFLAG(IS_LINUX)
+      CHECK(buffer_format_preference_ ==
+                mojom::BufferFormatPreference::kPreferMappableSharedImage ||
+            buffer_format_preference_ ==
+                mojom::BufferFormatPreference::
+                    kPreferSharedImageWithNativeHandle);
+#else
       CHECK_EQ(buffer_format_preference_,
                mojom::BufferFormatPreference::kPreferMappableSharedImage);
+#endif
       // MappableSI ARGB results are written to the existing pool texture.
       if (result->IsEmpty()) {
         frame_capture.CaptureFailed(
@@ -1494,7 +1552,7 @@ void FrameSinkVideoCapturerImpl::MaybeDeliverFrame(FrameCapture frame_capture) {
     // a new frame. (Whether there has been a change in crop-status,
     // restriction-status, share-this-tab-instead of anything else, an early new
     // frame is desirable.)
-    if (frame_capture.frame->metadata().capture_version != capture_version()) {
+    if (frame_capture.frame->metadata().capture.version != capture_version()) {
       frame_capture.CaptureFailed(CaptureResult::kSubCaptureTargetChanged);
     } else if (!oracle_->CompleteCapture(frame_capture.oracle_frame_number,
                                          frame_capture.success(),
@@ -1511,7 +1569,7 @@ void FrameSinkVideoCapturerImpl::MaybeDeliverFrame(FrameCapture frame_capture) {
     TRACE_EVENT_END("gpu.capture", CaptureTrack(metadata), "result",
                     frame_capture.result());
     TRACE_EVENT_END("gpu.capture", FrameInUseTrack(metadata), "frame_number",
-                    metadata.capture_counter, "utilization_pct",
+                    metadata.capture.counter, "utilization_pct",
                     AsPercent(GetPipelineUtilization()));
     MaybeScheduleRefreshFrame();
     return;
@@ -1544,6 +1602,7 @@ void FrameSinkVideoCapturerImpl::MaybeDeliverFrame(FrameCapture frame_capture) {
   info->pixel_format = frame->format();
   info->coded_size = frame->coded_size();
   info->visible_rect = frame->visible_rect();
+  info->natural_size = frame->natural_size();
   DCHECK(frame->ColorSpace().IsValid());  // Ensure it was set by this point.
   info->color_space = frame->ColorSpace();
 
@@ -1637,7 +1696,7 @@ void FrameSinkVideoCapturerImpl::NotifyFrameReleased(
   num_frames_in_flight_--;
   const media::VideoFrameMetadata metadata = frame->metadata();
   TRACE_EVENT_END("gpu.capture", FrameInUseTrack(metadata), "frame_number",
-                  metadata.capture_counter, "utilization_pct",
+                  metadata.capture.counter, "utilization_pct",
                   AsPercent(GetPipelineUtilization()));
 }
 
@@ -1657,6 +1716,11 @@ void FrameSinkVideoCapturerImpl::MaybeInformConsumerOfEmptyRegion() {
 
   consumer_->OnFrameWithEmptyRegionCapture();
   consumer_informed_of_empty_region_ = true;
+}
+
+void FrameSinkVideoCapturerImpl::InvalidateBuffers() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  frame_pool_->InvalidateBuffers();
 }
 
 }  // namespace viz

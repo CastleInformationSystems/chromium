@@ -5,12 +5,14 @@
 #include "chrome/browser/ui/tabs/existing_window_sub_menu_model.h"
 
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
 #include "chrome/browser/ui/tabs/tab_menu_model_delegate.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
+#include "chrome/browser/ui/window_metadata/window_metadata_controller.h"
 #include "chrome/grit/generated_resources.h"
+#include "components/tabs/public/tab_interface.h"
 #include "ui/base/accelerators/accelerator.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -29,16 +31,27 @@ std::unique_ptr<ExistingWindowSubMenuModel> ExistingWindowSubMenuModel::Create(
     ui::SimpleMenuModel::Delegate* parent_delegate,
     TabMenuModelDelegate* tab_menu_model_delegate,
     TabStripModel* model,
-    int context_index) {
+    tabs::TabHandle context_tab) {
 #if BUILDFLAG(IS_CHROMEOS)
   return std::make_unique<chromeos::ExistingWindowSubMenuModelChromeOS>(
       GetPassKey(), parent_delegate, tab_menu_model_delegate, model,
-      context_index);
+      context_tab);
 #else
   return std::make_unique<ExistingWindowSubMenuModel>(
       GetPassKey(), parent_delegate, tab_menu_model_delegate, model,
-      context_index);
+      context_tab);
 #endif
+}
+
+std::unique_ptr<ExistingWindowSubMenuModel> ExistingWindowSubMenuModel::Create(
+    ui::SimpleMenuModel::Delegate* parent_delegate,
+    TabMenuModelDelegate* tab_menu_model_delegate,
+    TabStripModel* model,
+    int context_index) {
+  return Create(parent_delegate, tab_menu_model_delegate, model,
+                model->ContainsIndex(context_index)
+                    ? model->GetTabAtIndex(context_index)->GetHandle()
+                    : tabs::TabHandle::Null());
 }
 
 ExistingWindowSubMenuModel::ExistingWindowSubMenuModel(
@@ -46,10 +59,10 @@ ExistingWindowSubMenuModel::ExistingWindowSubMenuModel(
     ui::SimpleMenuModel::Delegate* parent_delegate,
     TabMenuModelDelegate* tab_menu_model_delegate,
     TabStripModel* model,
-    int context_index)
+    tabs::TabHandle context_tab)
     : ExistingBaseSubMenuModel(parent_delegate,
                                model,
-                               context_index,
+                               context_tab,
                                kMinExistingWindowCommandId,
                                TabStripModel::CommandMoveTabsToNewWindow) {
   Build(IDS_TAB_CXMENU_MOVETOANOTHERNEWWINDOW,
@@ -88,7 +101,18 @@ bool ExistingWindowSubMenuModel::IsCommandIdEnabled(int command_id) const {
 
 // static:
 bool ExistingWindowSubMenuModel::ShouldShowSubmenu(Profile* profile) {
-  return chrome::GetTabbedBrowserCount(profile) > 1;
+  int tabbed_browser_count = 0;
+  ProfileBrowserCollection::GetForProfile(profile)->ForEach(
+      [&tabbed_browser_count](BrowserWindowInterface* browser) {
+        // Stop iterating if `tabbed_browser_count` is already greater than 1.
+        if (browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL) {
+          tabbed_browser_count++;
+          return tabbed_browser_count < 2;
+        }
+        // Continue iterating if not a tabbed browser.
+        return true;
+      });
+  return tabbed_browser_count > 1;
 }
 
 bool ExistingWindowSubMenuModel::ShouldShowSubmenuForApp(
@@ -111,7 +135,7 @@ ExistingWindowSubMenuModel::BuildMenuItemInfoVectorForBrowsers(
   for (size_t i = 0; i < existing_browsers.size(); ++i) {
     BrowserWindowInterface* browser = existing_browsers[i];
     auto window_title =
-        browser->GetBrowserForMigrationOnly()->GetWindowTitleForMaxWidth(
+        WindowMetadataController::From(browser)->GetWindowTitleForMaxWidth(
             kWindowTitleForMenuMaxWidth);
     menu_item_infos.emplace_back(window_title);
     menu_item_infos.back().may_have_mnemonics = false;
@@ -121,5 +145,5 @@ ExistingWindowSubMenuModel::BuildMenuItemInfoVectorForBrowsers(
 }
 
 void ExistingWindowSubMenuModel::ExecuteExistingCommand(size_t target_index) {
-  model()->ExecuteAddToExistingWindowCommand(GetContextIndex(), target_index);
+  model()->ExecuteAddToExistingWindowCommand(GetContextTab(), target_index);
 }

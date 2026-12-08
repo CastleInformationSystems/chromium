@@ -23,49 +23,45 @@
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
-#include "chrome/browser/browser_features.h"
 #include "chrome/browser/browser_process.h"
-#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/download/download_item_warning_data.h"
 #include "chrome/browser/net/system_network_context_manager.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profiles_state.h"
-#include "chrome/browser/safe_browsing/chrome_password_protection_service.h"
-#include "chrome/browser/safe_browsing/chrome_password_protection_service_factory.h"
-#include "chrome/browser/safe_browsing/chrome_ping_manager_factory.h"
-#include "chrome/browser/safe_browsing/chrome_safe_browsing_blocking_page_factory.h"
-#include "chrome/browser/safe_browsing/chrome_ui_manager_delegate.h"
 #include "chrome/browser/safe_browsing/chrome_user_population_helper.h"
-#include "chrome/browser/safe_browsing/chrome_v4_protocol_config_provider.h"
-#include "chrome/browser/safe_browsing/external_app_redirect_checking.h"
+#include "chrome/browser/safe_browsing/db/chrome_sb_protocol_config_provider.h"
+#include "chrome/browser/safe_browsing/interstitials/chrome_safe_browsing_blocking_page_factory.h"
+#include "chrome/browser/safe_browsing/interstitials/chrome_ui_manager_delegate.h"
+#include "chrome/browser/safe_browsing/metrics_collector/safe_browsing_metrics_collector_factory.h"
+#include "chrome/browser/safe_browsing/navigation_observer/safe_browsing_navigation_observer_manager_factory.h"
 #include "chrome/browser/safe_browsing/network_context_service.h"
 #include "chrome/browser/safe_browsing/network_context_service_factory.h"
-#include "chrome/browser/safe_browsing/safe_browsing_metrics_collector_factory.h"
-#include "chrome/browser/safe_browsing/safe_browsing_navigation_observer_manager_factory.h"
-#include "chrome/browser/safe_browsing/safe_browsing_pref_change_handler.h"
+#include "chrome/browser/safe_browsing/password_protection/chrome_password_protection_service.h"
+#include "chrome/browser/safe_browsing/password_protection/chrome_password_protection_service_factory.h"
+#include "chrome/browser/safe_browsing/ping_manager/chrome_ping_manager_factory.h"
+#include "chrome/browser/safe_browsing/security_settings_bundle_pref_change_handler.h"
 #include "chrome/browser/safe_browsing/services_delegate.h"
+#include "chrome/browser/safe_browsing/settings/safe_browsing_pref_change_handler.h"
 #include "chrome/browser/site_protection/site_familiarity_utils.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/chrome_switches.h"
+#include "chrome/common/pref_names.h"
 #include "chrome/common/url_constants.h"
-#include "components/content_settings/core/browser/host_content_settings_map.h"
-#include "components/content_settings/core/common/features.h"
-#include "components/content_settings/core/common/pref_names.h"
 #include "components/download/public/common/download_item.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
 #include "components/safe_browsing/buildflags.h"
-#include "components/safe_browsing/content/browser/safe_browsing_navigation_observer_manager.h"
+#include "components/safe_browsing/content/browser/interstitials/ui_manager.h"
+#include "components/safe_browsing/content/browser/navigation_observer/safe_browsing_navigation_observer_manager.h"
 #include "components/safe_browsing/content/browser/triggers/trigger_manager.h"
-#include "components/safe_browsing/content/browser/ui_manager.h"
 #include "components/safe_browsing/content/browser/web_ui/web_ui_content_info_singleton.h"
-#include "components/safe_browsing/content/common/file_type_policies.h"
+#include "components/safe_browsing/content/common/file_type_policies/file_type_policies.h"
 #include "components/safe_browsing/core/browser/db/database_manager.h"
-#include "components/safe_browsing/core/browser/ping_manager.h"
+#include "components/safe_browsing/core/browser/metrics_collector/safe_browsing_metrics_collector.h"
+#include "components/safe_browsing/core/browser/ping_manager/ping_manager.h"
 #include "components/safe_browsing/core/browser/realtime/policy_engine.h"
 #include "components/safe_browsing/core/browser/referrer_chain_provider.h"
-#include "components/safe_browsing/core/browser/safe_browsing_metrics_collector.h"
 #include "components/safe_browsing/core/common/features.h"
 #include "components/safe_browsing/core/common/safe_browsing_policy_handler.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
@@ -77,6 +73,7 @@
 #include "content/public/browser/download_item_utils.h"
 #include "services/network/public/cpp/cross_thread_pending_shared_url_loader_factory.h"
 #include "services/network/public/cpp/features.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/preferences/public/mojom/tracked_preference_validation_delegate.mojom.h"
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN) || \
@@ -102,7 +99,7 @@
 #endif
 
 #if BUILDFLAG(FULL_SAFE_BROWSING)
-#include "chrome/browser/safe_browsing/hash_realtime_service_factory.h"
+#include "chrome/browser/safe_browsing/hashprefix_realtime/hash_realtime_service_factory.h"
 #include "chrome/browser/safe_browsing/incident_reporting/binary_integrity_analyzer.h"
 #endif
 
@@ -135,7 +132,7 @@ std::unique_ptr<ClientSafeBrowsingReportRequest> CreateDownloadReport(
     ClientSafeBrowsingReportRequest::ReportType report_type,
     bool did_proceed,
     std::optional<bool> show_download_in_folder) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   Profile* profile = Profile::FromBrowserContext(
       content::DownloadItemUtils::GetBrowserContext(download));
   auto report = std::make_unique<ClientSafeBrowsingReportRequest>();
@@ -164,21 +161,6 @@ std::unique_ptr<ClientSafeBrowsingReportRequest> CreateDownloadReport(
 }
 #endif
 
-void OnGotCookies(
-    std::unique_ptr<mojo::Remote<network::mojom::CookieManager>> remote,
-    const std::vector<net::CanonicalCookie>& cookies) {
-  base::UmaHistogramBoolean("SafeBrowsing.HasCookieAtStartup2",
-                            !cookies.empty());
-  if (!cookies.empty()) {
-    base::TimeDelta age = base::Time::Now() - cookies.front().CreationDate();
-    // Cookies can be up to 6 months old. Using millisecond precision over such
-    // a long time period overflows numeric limits. Instead, use a counts
-    // histogram and lower granularity.
-    base::UmaHistogramCounts10000("SafeBrowsing.CookieAgeHours2",
-                                  age.InHours());
-  }
-}
-
 void TriggerSecuritySettingsBundleToastIfNeeded(
     base::WeakPtr<Profile> profile) {
   if (!profile) {
@@ -196,134 +178,40 @@ void TriggerSecuritySettingsBundleToastIfNeeded(
         // BUILDFLAG(IS_MAC)
 }
 
-// Helper function to determine if any Javascript Optimizer settings are
-// managed by a policy.
-// TODO(crbug.com/491533053): Find a better place to define this helper
-// function.
-bool IsJavascriptOptimizerPolicyManaged(const PrefService& prefs) {
-  return prefs.IsManagedPreference(
-             prefs::kManagedDefaultJavaScriptOptimizerSetting) ||
-         prefs.IsManagedPreference(
-             prefs::kManagedJavaScriptOptimizerAllowedForSites) ||
-         prefs.IsManagedPreference(
-             prefs::kManagedJavaScriptOptimizerBlockedForSites);
-}
-
-// Migrate enhanced-safe-browsing user to enhanced-security bundle if needed.
-void MigrateUserToEnhancedSecurityBundleIfNeeded(
-    base::WeakPtr<Profile> profile) {
-  if (!profile) {
-    return;
-  }
-
-  // Do not perform migration if the any bundled settings are managed by a
-  // policy.
-  PrefService* prefs = profile->GetPrefs();
-  if (IsSafeBrowsingPolicyManaged(*prefs) ||
-      IsJavascriptOptimizerPolicyManaged(*prefs)) {
-    return;
-  }
-
-  if (!base::FeatureList::IsEnabled(kMigrateEnhancedSbUserToEnhancedBundle)) {
-    return;
-  }
-
-  // If we have attempted to migrate the user previously, don't try again. This
-  // is a one-time migration. That's why this check needs to happen before
-  // attempting the checks below.
-  if (prefs->GetBoolean(
-          ::prefs::kBundledSettingsCheckedMigrateUserToEnhancedBundle)) {
-    return;
-  }
-  prefs->SetBoolean(::prefs::kBundledSettingsCheckedMigrateUserToEnhancedBundle,
-                    true);
-
-  // Don't migrate if the user is already using the enhanced bundle.
-  if (GetSecurityBundleSetting(*prefs) ==
-      SecuritySettingsBundleSetting::ENHANCED) {
-    return;
-  }
-
-  // Only migrate enhanced safe-browsing users.
-  if (GetSafeBrowsingState(*prefs) != SafeBrowsingState::ENHANCED_PROTECTION) {
-    return;
-  }
-
-  // LINT.IfChange
-  // TODO(http://crbug.com/464331450): Add migration code once https-first
-  // feature row is added.
-  // LINT.ThenChange(//chrome/browser/resources/settings/privacy_page/security/security_page_v2.ts,//chrome/browser/safe_browsing/metrics/bundled_settings_metrics_provider.cc)
-
-  SetSecurityBundleSetting(*prefs, SecuritySettingsBundleSetting::ENHANCED);
-
-  // TODO(crbug.com/491533053): Fix the circular dependency for generated
-  // preferences.
-  if (site_protection::CanEnableBlockingJavascriptOptimizersForUnfamiliarSites(
-          profile.get()) &&
-      site_protection::ComputeDefaultJavascriptOptimizerSetting(
-          profile.get()) ==
-          content_settings::JavascriptOptimizerSetting::kAllowed) {
-    HostContentSettingsMapFactory::GetForProfile(profile.get())
-        ->SetDefaultContentSetting(ContentSettingsType::JAVASCRIPT_OPTIMIZER,
-                                   CONTENT_SETTING_ALLOW);
-    prefs->SetBoolean(prefs::kJavascriptOptimizerBlockedForUnfamiliarSites,
-                      true);
-  }
-
-  prefs->SetInteger(
-      prefs::kSecuritySettingsBundleMigrationToastState,
-      static_cast<int>(SecuritySettingsBundleToastState::kPending));
-}
-
-// Performs a one-time migration for the
-// kMigrateToBlockV8OptimizerOnUnfamiliarSites. The feature enables automatic
-// JavaScript optimizer blocking on unfamiliar sites for users that have the
-// setting available in the UI, have Safe Browsing enabled, and have not
-// explicitly disabled JavaScript optimizers for all sites.
+// Performs a one-time cleanup for the legacy,
+// kMigrateToBlockV8OptimizerOnUnfamiliarSites migration.
+//
+// Previously, the migration logic would explicitly set the user's
+// js-opt preference to
+// `JavascriptOptimizerSetting::kBlockedForUnfamiliarSites`. Now, the
+// setting is dynamically determined in
+// `site_protection::ComputeDefaultJavascriptOptimizerSetting`.
+//
+// This function clears the preference backing
+// kBlockedForUnfamiliarSites for users who were migrated by the legacy
+// functionality.
 void MigrateUserToAutomaticJavaScriptBlocking(base::WeakPtr<Profile> profile) {
   if (!profile) {
     return;
   }
 
-  const content_settings::JavascriptOptimizerSetting
-      current_js_optimizer_setting =
-          site_protection::ComputeDefaultJavascriptOptimizerSetting(
-              profile.get());
-
-  // Profiles that have JS optimizers blocked for all sites are not migrated.
-  if (current_js_optimizer_setting ==
-      content_settings::JavascriptOptimizerSetting::kBlocked) {
-    return;
-  }
-
-  if (!site_protection::CanEnableBlockingJavascriptOptimizersForUnfamiliarSites(
-          profile.get())) {
-    return;
-  }
-
   PrefService* pref_service = profile->GetPrefs();
-  const bool opted_self_out_of_feature =
-      pref_service->GetBoolean(
-          prefs::kMigratedToJavascriptOptimizerBlockedForUnfamiliarSites) &&
-      current_js_optimizer_setting !=
-          content_settings::JavascriptOptimizerSetting::
-              kBlockedForUnfamiliarSites;
 
-  if (opted_self_out_of_feature ||
-      !base::FeatureList::IsEnabled(
-          kMigrateToBlockV8OptimizerOnUnfamiliarSites)) {
-    // opted_self_out_of_feature must be checked before feature state to ensure
-    // that only profiles that have kBlockedForUnfamiliarSites selected are
-    // included in the "Enabled" arm.
-    return;
+  if (pref_service->GetBoolean(
+          prefs::kMigratedToJavascriptOptimizerBlockedForUnfamiliarSites)) {
+    if (pref_service->GetBoolean(
+            prefs::kJavascriptOptimizerBlockedForUnfamiliarSites)) {
+      // We can't differentiate whether the preference was set by the legacy
+      // migration or by the user themselves without additional state, so
+      // assume it was the migration and clear it to allow the new
+      // declarative implementation to take effect.
+      pref_service->ClearPref(
+          prefs::kJavascriptOptimizerBlockedForUnfamiliarSites);
+    }
+    // Clear the migration marker so this cleanup runs only once.
+    pref_service->ClearPref(
+        prefs::kMigratedToJavascriptOptimizerBlockedForUnfamiliarSites);
   }
-
-  // Set pref to prevent future migrations.
-  pref_service->SetBoolean(
-      prefs::kMigratedToJavascriptOptimizerBlockedForUnfamiliarSites, true);
-
-  pref_service->SetBoolean(prefs::kJavascriptOptimizerBlockedForUnfamiliarSites,
-                           true);
 }
 }  // namespace
 
@@ -337,7 +225,7 @@ base::FilePath SafeBrowsingServiceImpl::GetCookieFilePathForTesting() {
 base::FilePath SafeBrowsingServiceImpl::GetBaseFilename() {
   base::FilePath path;
   bool result = base::PathService::Get(chrome::DIR_USER_DATA, &path);
-  DCHECK(result);
+  CHECK(result, base::NotFatalUntil::M162);
   return path.Append(safe_browsing::kSafeBrowsingBaseFilename);
 }
 
@@ -351,6 +239,9 @@ bool SafeBrowsingServiceImpl::IsUserEligibleForESBPromo(Profile* profile) {
          SafeBrowsingState::STANDARD_PROTECTION;
 }
 
+SafeBrowsingServiceImpl::ProfileState::ProfileState() = default;
+SafeBrowsingServiceImpl::ProfileState::~ProfileState() = default;
+
 SafeBrowsingServiceImpl::SafeBrowsingServiceImpl()
     : services_delegate_(ServicesDelegate::Create(this)),
       estimated_extended_reporting_by_prefs_(SBER_LEVEL_OFF),
@@ -361,7 +252,7 @@ SafeBrowsingServiceImpl::SafeBrowsingServiceImpl()
 SafeBrowsingServiceImpl::~SafeBrowsingServiceImpl() {
   // We should have already been shut down. If we're still enabled, then the
   // database isn't going to be closed properly, which could lead to corruption.
-  DCHECK(!enabled_);
+  CHECK(!enabled_, base::NotFatalUntil::M162);
 }
 
 void SafeBrowsingServiceImpl::Initialize() {
@@ -371,7 +262,7 @@ void SafeBrowsingServiceImpl::Initialize() {
 
   base::FilePath user_data_dir;
   bool result = base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir);
-  DCHECK(result);
+  CHECK(result, base::NotFatalUntil::M162);
 
   WebUIContentInfoSingleton::GetInstance()->set_safe_browsing_service(this);
 
@@ -385,8 +276,9 @@ void SafeBrowsingServiceImpl::Initialize() {
   // Track profile creation and destruction.
   if (g_browser_process->profile_manager()) {
     g_browser_process->profile_manager()->AddObserver(this);
-    DCHECK_EQ(0U,
-              g_browser_process->profile_manager()->GetLoadedProfiles().size());
+    CHECK_EQ(0U,
+             g_browser_process->profile_manager()->GetLoadedProfiles().size(),
+             base::NotFatalUntil::M162);
   }
 
   // Register all the delayed analysis to the incident reporting service.
@@ -394,7 +286,7 @@ void SafeBrowsingServiceImpl::Initialize() {
 }
 
 void SafeBrowsingServiceImpl::ShutDown() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
 
   shutdown_ = true;
 
@@ -406,10 +298,7 @@ void SafeBrowsingServiceImpl::ShutDown() {
 
   // Delete the PrefChangeRegistrars, whose dtors also unregister |this| as an
   // observer of the preferences.
-  prefs_map_.clear();
-  user_population_prefs_.clear();
-  min_allowed_time_for_referrer_chains_.clear();
-  pref_change_handlers_map_.clear();
+  profile_states_.clear();
 
   Stop(true);
 
@@ -422,7 +311,7 @@ void SafeBrowsingServiceImpl::ShutDown() {
 
 network::mojom::NetworkContext* SafeBrowsingServiceImpl::GetNetworkContext(
     content::BrowserContext* browser_context) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   NetworkContextService* service =
       NetworkContextServiceFactory::GetForBrowserContext(browser_context);
   if (!service) {
@@ -435,7 +324,7 @@ network::mojom::NetworkContext* SafeBrowsingServiceImpl::GetNetworkContext(
 scoped_refptr<network::SharedURLLoaderFactory>
 SafeBrowsingServiceImpl::GetURLLoaderFactory(
     content::BrowserContext* browser_context) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   if (url_loader_factory_for_testing_) {
     return url_loader_factory_for_testing_;
   }
@@ -488,7 +377,7 @@ internal::ReferringAppInfo SafeBrowsingServiceImpl::GetReferringAppInfo(
 #endif
 
 TriggerManager* SafeBrowsingServiceImpl::trigger_manager() const {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   return trigger_manager_.get();
 }
 
@@ -529,7 +418,7 @@ SafeBrowsingUIManager* SafeBrowsingServiceImpl::CreateUIManager() {
   return new SafeBrowsingUIManager(
       std::make_unique<ChromeSafeBrowsingUIManagerDelegate>(),
       std::make_unique<ChromeSafeBrowsingBlockingPageFactory>(),
-      GURL(chrome::kChromeUINewTabURL));
+      chrome::ChromeUINewTabURLAsGURL());
 }
 
 void SafeBrowsingServiceImpl::RegisterAllDelayedAnalysis() {
@@ -538,27 +427,8 @@ void SafeBrowsingServiceImpl::RegisterAllDelayedAnalysis() {
 #endif
 }
 
-V4ProtocolConfig SafeBrowsingServiceImpl::GetV4ProtocolConfig() const {
-  return safe_browsing::GetV4ProtocolConfig();
-}
-
-void SafeBrowsingServiceImpl::ReportExternalAppRedirect(
-    content::WebContents* web_contents,
-    std::string_view app_name,
-    std::string_view uri) {
-  std::unique_ptr<ClientSafeBrowsingReportRequest> report =
-      MakeExternalAppRedirectReport(web_contents, uri);
-
-  if (!report) {
-    return;
-  }
-
-  ShouldReportExternalAppRedirect(
-      database_manager(), web_contents, app_name, uri,
-      base::BindOnce(
-          &SafeBrowsingServiceImpl::MaybeSendExternalAppRedirectReport, this,
-          Profile::FromBrowserContext(web_contents->GetBrowserContext()),
-          std::string(app_name), std::move(report)));
+SBProtocolConfig SafeBrowsingServiceImpl::GetSBProtocolConfig() const {
+  return safe_browsing::GetSBProtocolConfig();
 }
 
 void SafeBrowsingServiceImpl::SetDatabaseManagerForTest(
@@ -567,12 +437,12 @@ void SafeBrowsingServiceImpl::SetDatabaseManagerForTest(
 }
 
 void SafeBrowsingServiceImpl::Start() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
 
   if (!enabled_) {
     enabled_ = true;
     services_delegate_->StartOnUIThread(
-        g_browser_process->shared_url_loader_factory(), GetV4ProtocolConfig());
+        g_browser_process->shared_url_loader_factory(), GetSBProtocolConfig());
   }
 }
 
@@ -593,7 +463,8 @@ void SafeBrowsingServiceImpl::OnProfileAdded(Profile* profile) {
 
   // Start following the safe browsing preference on |pref_service|.
   PrefService* pref_service = profile->GetPrefs();
-  DCHECK(prefs_map_.find(pref_service) == prefs_map_.end());
+  ProfileState& profile_state = profile_states_[profile];
+  CHECK(!profile_state.prefs_registrar, base::NotFatalUntil::M162);
   std::unique_ptr<PrefChangeRegistrar> registrar =
       std::make_unique<PrefChangeRegistrar>();
   registrar->Init(pref_service);
@@ -609,12 +480,16 @@ void SafeBrowsingServiceImpl::OnProfileAdded(Profile* profile) {
                  base::BindRepeating(
                      &SafeBrowsingServiceImpl::EnhancedProtectionPrefChange,
                      base::Unretained(this), profile));
+  registrar->Add(prefs::kSecuritySettingsBundle,
+                 base::BindRepeating(
+                     &SafeBrowsingServiceImpl::SecuritySettingsBundlePrefChange,
+                     base::Unretained(this), profile));
   registrar->Add(
       unified_consent::prefs::kUrlKeyedAnonymizedDataCollectionEnabled,
       base::BindRepeating(
           &SafeBrowsingServiceImpl::UpdateMinAllowedTimeForReferrerChains,
           base::Unretained(this), profile));
-  prefs_map_[pref_service] = std::move(registrar);
+  profile_state.prefs_registrar = std::move(registrar);
   RefreshState();
   UpdateMinAllowedTimeForReferrerChains(profile);
 
@@ -637,7 +512,8 @@ void SafeBrowsingServiceImpl::OnProfileAdded(Profile* profile) {
       unified_consent::prefs::kUrlKeyedAnonymizedDataCollectionEnabled,
       base::BindRepeating(&ClearCachedUserPopulation, profile,
                           NoCachedPopulationReason::kChangeMbbPref));
-  user_population_prefs_[pref_service] = std::move(user_population_registrar);
+  profile_state.user_population_prefs_registrar =
+      std::move(user_population_registrar);
 
   // Record the current pref state for standard protection.
   UMA_HISTOGRAM_BOOLEAN(kSafeBrowsingEnabledHistogramName,
@@ -677,29 +553,16 @@ void SafeBrowsingServiceImpl::OnProfileAdded(Profile* profile) {
   }
 
   // Create pref change handler for each profile.
-  pref_change_handlers_map_[profile] =
+  profile_state.pref_change_handler =
       std::make_unique<SafeBrowsingPrefChangeHandler>(profile);
+  profile_state.bundled_settings_pref_change_handler =
+      std::make_unique<SecuritySettingsBundlePrefChangeHandler>(profile);
 
   SafeBrowsingMetricsCollectorFactory::GetForProfile(profile)->StartLogging();
 
   CreateServicesForProfile(profile);
 
-  RecordStartupCookieMetrics(profile);
-
-  CleanupExternalAppRedirectTimestamps(*pref_service);
-
-  // Post task to isolate enhanced-security-bundle migration from other code
-  // which reads settings controlled by the bundle on startup. Migration should
-  // be viewed similarly to user changing individual settings in the bundle via
-  // chrome://settings.
-  content::BrowserThread::GetTaskRunnerForThread(content::BrowserThread::UI)
-      ->PostTask(FROM_HERE,
-                 base::BindOnce(&MigrateUserToEnhancedSecurityBundleIfNeeded,
-                                profile->GetWeakPtr()));
-
   // If the user was migrated to the enhanced security bundle, show the toast.
-  // This is separate from the above task in case the browser was killed after
-  // the migration occurred.
   content::BrowserThread::GetTaskRunnerForThread(content::BrowserThread::UI)
       ->PostTask(FROM_HERE,
                  base::BindOnce(&TriggerSecuritySettingsBundleToastIfNeeded,
@@ -733,12 +596,8 @@ void SafeBrowsingServiceImpl::OnProfileWillBeDestroyed(Profile* profile) {
   services_delegate_->RemoveTelemetryService(profile);
   services_delegate_->OnProfileWillBeDestroyed(profile);
 
-  PrefService* pref_service = profile->GetPrefs();
-  DCHECK(pref_service);
-  prefs_map_.erase(pref_service);
-  pref_change_handlers_map_.erase(profile);
-  user_population_prefs_.erase(pref_service);
-  min_allowed_time_for_referrer_chains_.erase(profile);
+  CHECK(profile->GetPrefs(), base::NotFatalUntil::M162);
+  profile_states_.erase(profile);
 }
 
 void SafeBrowsingServiceImpl::CreateServicesForProfile(Profile* profile) {
@@ -748,7 +607,7 @@ void SafeBrowsingServiceImpl::CreateServicesForProfile(Profile* profile) {
 
 base::CallbackListSubscription SafeBrowsingServiceImpl::RegisterStateCallback(
     const base::RepeatingClosure& callback) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   return state_callback_list_.Add(callback);
 }
 
@@ -756,9 +615,20 @@ void SafeBrowsingServiceImpl::EnhancedProtectionPrefChange(Profile* profile) {
   RefreshState();
   UpdateMinAllowedTimeForReferrerChains(profile);
   // Get the handler for this profile.
-  auto it = pref_change_handlers_map_.find(profile);
-  if (it != pref_change_handlers_map_.end()) {
-    it->second->MaybeShowEnhancedProtectionSettingChangeNotification();
+  auto it = profile_states_.find(profile);
+  if (it != profile_states_.end() && it->second.pref_change_handler) {
+    it->second.pref_change_handler
+        ->MaybeShowEnhancedProtectionSettingChangeNotification();
+  }
+}
+
+void SafeBrowsingServiceImpl::SecuritySettingsBundlePrefChange(
+    Profile* profile) {
+  auto it = profile_states_.find(profile);
+  if (it != profile_states_.end() &&
+      it->second.bundled_settings_pref_change_handler) {
+    it->second.bundled_settings_pref_change_handler
+        ->MaybeShowEnhancedBundleSettingChangeNotification();
   }
 }
 
@@ -766,8 +636,8 @@ void SafeBrowsingServiceImpl::UpdateMinAllowedTimeForReferrerChains(
     Profile* profile) {
   bool enabled = RealTimePolicyEngine::HasPrefPermissionsToPerformFullURLLookup(
       profile->GetPrefs());
-  std::optional<base::Time> url_lookup_enabled_timestamp =
-      min_allowed_time_for_referrer_chains_[profile];
+  std::optional<base::Time>& url_lookup_enabled_timestamp =
+      profile_states_[profile].min_allowed_time_for_referrer_chains;
   bool previously_enabled = url_lookup_enabled_timestamp.has_value();
   // Only update the timestamp if the prefs are enabling full URL lookups.
   if (enabled && !previously_enabled) {
@@ -777,33 +647,36 @@ void SafeBrowsingServiceImpl::UpdateMinAllowedTimeForReferrerChains(
   if (!enabled) {
     url_lookup_enabled_timestamp = std::nullopt;
   }
-  min_allowed_time_for_referrer_chains_[profile] = url_lookup_enabled_timestamp;
 }
 
 base::Time SafeBrowsingServiceImpl::GetMinAllowedTimestampForReferrerChains(
     Profile* profile) {
-  auto it = min_allowed_time_for_referrer_chains_.find(profile);
-  if (it == min_allowed_time_for_referrer_chains_.end() ||
-      it->second == std::nullopt) {
+  auto it = profile_states_.find(profile);
+  if (it == profile_states_.end() ||
+      !it->second.min_allowed_time_for_referrer_chains.has_value()) {
     // If this method gets called when the map value indicates no referrer
     // chains are allowed, return the max time.
     return base::Time::Max();
   }
-  return *it->second;
+  return *it->second.min_allowed_time_for_referrer_chains;
 }
 
 void SafeBrowsingServiceImpl::RefreshState() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
 
   // Check if any profile requires the service to be active.
   enabled_by_prefs_ = false;
   estimated_extended_reporting_by_prefs_ = SBER_LEVEL_OFF;
-  for (const auto& pref : prefs_map_) {
-    if (IsSafeBrowsingEnabled(*pref.first)) {
+  for (const auto& [profile, state] : profile_states_) {
+    if (!state.prefs_registrar) {
+      continue;
+    }
+    PrefService* prefs = profile->GetPrefs();
+    if (IsSafeBrowsingEnabled(*prefs)) {
       enabled_by_prefs_ = true;
 
       ExtendedReportingLevel erl =
-          safe_browsing::GetExtendedReportingLevel(*pref.first);
+          safe_browsing::GetExtendedReportingLevel(*prefs);
       if (erl != SBER_LEVEL_OFF) {
         estimated_extended_reporting_by_prefs_ = erl;
       }
@@ -827,7 +700,7 @@ void SafeBrowsingServiceImpl::SendDownloadReport(
     ClientSafeBrowsingReportRequest::ReportType report_type,
     bool did_proceed,
     std::optional<bool> show_download_in_folder) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   if (!ShouldSendDangerousDownloadReport(download, report_type)) {
     return;
   }
@@ -835,11 +708,8 @@ void SafeBrowsingServiceImpl::SendDownloadReport(
                                      show_download_in_folder);
   Profile* profile = Profile::FromBrowserContext(
       content::DownloadItemUtils::GetBrowserContext(download));
-  PingManager::ReportThreatDetailsResult result =
-      ChromePingManagerFactory::GetForBrowserContext(profile)
-          ->ReportThreatDetails(std::move(report));
-  base::UmaHistogramEnumeration(
-      "SafeBrowsing.ClientSafeBrowsingReport.SendDownloadReportResult", result);
+  ChromePingManagerFactory::GetForBrowserContext(profile)->ReportThreatDetails(
+      std::move(report));
   return;
 }
 
@@ -848,7 +718,7 @@ void SafeBrowsingServiceImpl::PersistDownloadReportAndSendOnNextStartup(
     ClientSafeBrowsingReportRequest::ReportType report_type,
     bool did_proceed,
     std::optional<bool> show_download_in_folder) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   if (!ShouldSendDangerousDownloadReport(download, report_type)) {
     return;
   }
@@ -876,7 +746,7 @@ bool SafeBrowsingServiceImpl::SendPhishyInteractionsReport(
       profile->IsOffTheRecord()) {
     return false;
   }
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   auto report = std::make_unique<ClientSafeBrowsingReportRequest>();
   report->set_type(ClientSafeBrowsingReportRequest::PHISHY_SITE_INTERACTIONS);
   report->set_url(url.spec());
@@ -899,7 +769,7 @@ bool SafeBrowsingServiceImpl::SendPhishyInteractionsReport(
     }
   }
   auto* ping_manager = ChromePingManagerFactory::GetForBrowserContext(profile);
-  DCHECK(ping_manager);
+  CHECK(ping_manager, base::NotFatalUntil::M162);
   return ping_manager->ReportThreatDetails(std::move(report)) ==
          PingManager::ReportThreatDetailsResult::SUCCESS;
 }
@@ -912,7 +782,7 @@ bool SafeBrowsingServiceImpl::MaybeSendNotificationsAcceptedReport(
     const GURL& page_url,
     const GURL& permission_prompt_origin,
     base::TimeDelta permission_prompt_display_duration_sec) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   if (!profile || !IsExtendedReportingEnabled(*profile->GetPrefs()) ||
       !base::FeatureList::IsEnabled(
           kCreateNotificationsAcceptedClientSafeBrowsingReports) ||
@@ -944,7 +814,7 @@ bool SafeBrowsingServiceImpl::MaybeSendNotificationsAcceptedReport(
 }
 
 void SafeBrowsingServiceImpl::CreateTriggerManager() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   trigger_manager_ = std::make_unique<TriggerManager>(
       ui_manager_.get(), g_browser_process->local_state());
 }
@@ -966,26 +836,7 @@ SafeBrowsingServiceImpl::CreateNetworkContextParams() {
   return params;
 }
 
-void SafeBrowsingServiceImpl::RecordStartupCookieMetrics(Profile* profile) {
-  // Exclude system profiles.
-  if (!profile->IsRegularProfile() && !profile->IsIncognitoProfile()) {
-    return;
-  }
-  network::mojom::NetworkContext* network_context = GetNetworkContext(profile);
-  if (!network_context) {
-    return;
-  }
-  auto cookie_manager_remote =
-      std::make_unique<mojo::Remote<network::mojom::CookieManager>>();
-  network_context->GetCookieManager(
-      cookie_manager_remote->BindNewPipeAndPassReceiver());
 
-  mojo::Remote<network::mojom::CookieManager>* cookie_manager_raw =
-      cookie_manager_remote.get();
-  (*cookie_manager_raw)
-      ->GetAllCookies(
-          base::BindOnce(&OnGotCookies, std::move(cookie_manager_remote)));
-}
 
 void SafeBrowsingServiceImpl::FillReferrerChain(
     Profile* profile,
@@ -1016,22 +867,8 @@ bool SafeBrowsingServiceImpl::IsURLAllowlisted(
           primary_main_frame->GetFrameToken().value());
   return ui_manager_->IsAllowlisted(url, rfh_locator,
                                     /*navigation_id=*/std::nullopt,
-                                    SBThreatType::SB_THREAT_TYPE_URL_PHISHING);
-}
-
-void SafeBrowsingServiceImpl::MaybeSendExternalAppRedirectReport(
-    Profile* profile,
-    const std::string& app_name,
-    std::unique_ptr<ClientSafeBrowsingReportRequest> report,
-    bool should_send) {
-  LogExternalAppRedirectTimestamp(*profile->GetPrefs(), app_name);
-
-  if (!should_send) {
-    return;
-  }
-
-  ChromePingManagerFactory::GetForBrowserContext(profile)->ReportThreatDetails(
-      std::move(report));
+                                    SBThreatType::SB_THREAT_TYPE_URL_PHISHING,
+                                    safe_browsing::ThreatSource::UNKNOWN);
 }
 
 // The default SafeBrowsingServiceFactory.  Global, made a singleton so we

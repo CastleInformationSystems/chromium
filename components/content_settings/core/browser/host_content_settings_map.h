@@ -289,7 +289,7 @@ class HostContentSettingsMap : public content_settings::Observer,
       const GURL& requesting_url,
       const GURL& top_level_url,
       ContentSettingsType content_type,
-      base::Value value,
+      const base::Value& value,
       const content_settings::ContentSettingConstraints& constraints = {});
 
   // Sets a rule to apply the |value| for all sites matching |pattern|,
@@ -300,7 +300,7 @@ class HostContentSettingsMap : public content_settings::Observer,
       const ContentSettingsPattern& primary_pattern,
       const ContentSettingsPattern& secondary_pattern,
       ContentSettingsType content_type,
-      base::Value value,
+      const base::Value& value,
       const content_settings::ContentSettingConstraints& constraints = {});
 
   // Check if a call to SetNarrowestContentSetting would succeed or if it would
@@ -331,15 +331,17 @@ class HostContentSettingsMap : public content_settings::Observer,
                           ContentSettingsType type,
                           const base::Time time);
 
-  // Reset the last visited time to base::Time().
-  void ResetLastVisitedTime(const ContentSettingsPattern& primary_pattern,
-                            const ContentSettingsPattern& secondary_pattern,
-                            ContentSettingsType type);
   // Updates the last visited time to a recent coarse timestamp
   // (week-precision).
   void UpdateLastVisitedTime(const ContentSettingsPattern& primary_pattern,
                              const ContentSettingsPattern& secondary_pattern,
                              ContentSettingsType type);
+
+  // Sets the `autorevocation_bypassed_by_user` field for the given setting.
+  void SetAutorevocationBypassedByUser(
+      const ContentSettingsPattern& primary_pattern,
+      const ContentSettingsPattern& secondary_pattern,
+      ContentSettingsType type);
 
   // Updates the expiration to `lifetime + now()`, if `setting_to_match` is
   // nullopt or if it matches the rule's value. Returns the TimeDelta between
@@ -436,6 +438,11 @@ class HostContentSettingsMap : public content_settings::Observer,
       HostContentSettingsMapTest,
       MigrateSettingsEmbeddingOriginToWildcardForGeolocationWithOptions);
   FRIEND_TEST_ALL_PREFIXES(HostContentSettingsMapTest,
+                           SetOneTimeAndPersistentGeolocationSetting);
+  FRIEND_TEST_ALL_PREFIXES(
+      HostContentSettingsMapTest,
+      SetOneTimeGeolocationGrantWithPersistentPermissionBlocked);
+  FRIEND_TEST_ALL_PREFIXES(HostContentSettingsMapTest,
                            MigrateRequestingAndTopLevelOriginSettings);
   FRIEND_TEST_ALL_PREFIXES(
       HostContentSettingsMapTest,
@@ -521,6 +528,8 @@ class HostContentSettingsMap : public content_settings::Observer,
   void MigrateSettingsPrecedingPermissionDelegationActivation();
   void MigrateSingleSettingPrecedingPermissionDelegationActivation(
       const content_settings::WebsiteSettingsInfo* info);
+
+  void DeleteStorageAccessRwsGrants();
 
   // Verifies that this secondary pattern is allowed.
   bool IsSecondaryPatternAllowed(

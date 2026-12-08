@@ -6,14 +6,26 @@
 
 #import <Foundation/Foundation.h>
 
+#import <optional>
+
+#import "base/command_line.h"
 #import "base/strings/stringprintf.h"
+#import "base/strings/sys_string_conversions.h"
 #import "base/test/metrics/histogram_tester.h"
 #import "base/test/scoped_feature_list.h"
 #import "components/password_manager/core/browser/manage_passwords_referrer.h"
+#import "components/password_manager/core/common/remote_actor/remote_actor_features.h"
 #import "ios/chrome/app/app_startup_parameters.h"
 #import "ios/chrome/app/startup/app_launch_metrics.h"
+#import "ios/chrome/app/startup/app_startup_utils.h"
+#import "ios/chrome/app/startup/remote_actor_startup_test_util.h"
 #import "ios/chrome/browser/default_browser/model/utils.h"
 #import "ios/chrome/browser/default_browser/model/utils_test_support.h"
+#import "ios/chrome/browser/flags/chrome_switches.h"
+#import "ios/chrome/browser/intelligence/features/features.h"
+#import "ios/chrome/browser/passwords/model/remote_actor/remote_actor_constants.h"
+#import "ios/chrome/browser/passwords/model/remote_actor/remote_actor_metrics.h"
+#import "ios/chrome/browser/passwords/model/remote_actor/test/scoped_keychain_access_group_override.h"
 #import "ios/chrome/browser/shared/model/url/chrome_url_constants.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/common/app_group/app_group_constants.h"
@@ -34,8 +46,30 @@ void CheckLaunchSourceForURL(first_run::ExternalLaunch expectedSource,
   EXPECT_EQ(expectedSource, [params launchSource]);
 }
 
-typedef PlatformTest AppStartupParametersTest;
-TEST_F(PlatformTest, ParseURLWithEmptyURL) {
+// Test fixture for testing `ChromeAppStartupParameters` with the legacy startup
+// flow.
+class AppStartupParametersTest : public PlatformTest {
+ protected:
+  AppStartupParametersTest() {
+    ResetEnableNewStartupFlowEnabledForTesting();
+    scoped_feature_list_.InitAndDisableFeature(kEnableNewStartupFlow);
+    SaveEnableNewStartupFlowForNextStart();
+  }
+
+  ~AppStartupParametersTest() override {
+    ResetEnableNewStartupFlowEnabledForTesting();
+    CleanupRemoteActorTestData();
+    [app_group::GetCommonGroupUserDefaults()
+        removeObjectForKey:app_group::kChromeCapabilitiesPreference];
+  }
+
+  base::test::ScopedFeatureList scoped_feature_list_;
+  ScopedRemoteActorKeychainAccessGroupOverrideForTesting keychain_override_{
+      nil};
+};
+
+// Tests that parsing an empty URL returns nil.
+TEST_F(AppStartupParametersTest, ParseURLWithEmptyURL) {
   NSURL* url = [NSURL URLWithString:@""];
   ChromeAppStartupParameters* params = [ChromeAppStartupParameters
       startupParametersWithURL:url
@@ -355,7 +389,7 @@ TEST_F(AppStartupParametersTest, ParseSearchWidgetKit) {
 
   EXPECT_EQ(params.externalURL.spec(), expected_url_string);
   EXPECT_EQ(params.postOpeningAction, FOCUS_OMNIBOX);
-  [params requestApplicationModeWithBlock:^(
+  [params fetchAppSwitcherParamsWithBlock:^(
               ApplicationModeForTabOpening applicationMode) {
     EXPECT_NE(applicationMode, ApplicationModeForTabOpening::INCOGNITO);
   }];
@@ -380,7 +414,7 @@ TEST_F(AppStartupParametersTest, ParseQuickActionsWidgetKitSearch) {
 
   EXPECT_EQ(params.externalURL.spec(), expected_url_string);
   EXPECT_EQ(params.postOpeningAction, FOCUS_OMNIBOX);
-  [params requestApplicationModeWithBlock:^(
+  [params fetchAppSwitcherParamsWithBlock:^(
               ApplicationModeForTabOpening applicationMode) {
     EXPECT_NE(applicationMode, ApplicationModeForTabOpening::INCOGNITO);
   }];
@@ -404,7 +438,7 @@ TEST_F(AppStartupParametersTest, ParseQuickActionsWidgetKitIncognito) {
 
   EXPECT_EQ(params.externalURL.spec(), expected_url_string);
   EXPECT_EQ(params.postOpeningAction, FOCUS_OMNIBOX);
-  [params requestApplicationModeWithBlock:^(
+  [params fetchAppSwitcherParamsWithBlock:^(
               ApplicationModeForTabOpening applicationMode) {
     EXPECT_EQ(applicationMode, ApplicationModeForTabOpening::INCOGNITO);
   }];
@@ -552,7 +586,7 @@ TEST_F(AppStartupParametersTest, ParseLockscreenLauncherSearch) {
 
   EXPECT_EQ(params.externalURL.spec(), expected_url_string);
   EXPECT_EQ(params.postOpeningAction, FOCUS_OMNIBOX);
-  [params requestApplicationModeWithBlock:^(
+  [params fetchAppSwitcherParamsWithBlock:^(
               ApplicationModeForTabOpening applicationMode) {
     EXPECT_NE(applicationMode, ApplicationModeForTabOpening::INCOGNITO);
   }];
@@ -575,7 +609,7 @@ TEST_F(AppStartupParametersTest, ParseLockscreenLauncherIncognito) {
 
   EXPECT_EQ(params.externalURL.spec(), expected_url_string);
   EXPECT_EQ(params.postOpeningAction, FOCUS_OMNIBOX);
-  [params requestApplicationModeWithBlock:^(
+  [params fetchAppSwitcherParamsWithBlock:^(
               ApplicationModeForTabOpening applicationMode) {
     EXPECT_EQ(applicationMode, ApplicationModeForTabOpening::INCOGNITO);
   }];
@@ -636,7 +670,7 @@ TEST_F(AppStartupParametersTest, ParseSearchPasswordsWidgetKit) {
 
   EXPECT_TRUE(params.externalURL.is_empty());
   EXPECT_EQ(params.postOpeningAction, SEARCH_PASSWORDS);
-  [params requestApplicationModeWithBlock:^(
+  [params fetchAppSwitcherParamsWithBlock:^(
               ApplicationModeForTabOpening applicationMode) {
     EXPECT_NE(applicationMode, ApplicationModeForTabOpening::INCOGNITO);
   }];
@@ -712,6 +746,30 @@ TEST_F(AppStartupParametersTest,
   histogram_tester.ExpectBucketCount(
       kExternalActionHistogram,
       /*ACTION_SKIPPED_DEFAULT_BROWSER_SETTINGS_FOR_NTP*/ 3, 1);
+}
+
+// Tests that the external action scheme is handled correctly with the
+// "appstoregeminipromo" action.
+TEST_F(AppStartupParametersTest, ExternalActionSchemeAppStoreGeminiPromo) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures({kPageActionMenu}, {});
+
+  base::HistogramTester histogram_tester;
+  NSURL* url =
+      [NSURL URLWithString:
+                 @"googlechromes://ChromeExternalAction/appstoregeminipromo"];
+  ChromeAppStartupParameters* params = [ChromeAppStartupParameters
+      startupParametersWithURL:url
+             sourceApplication:nil
+               applicationMode:ApplicationModeForTabOpening::UNDETERMINED
+          forceApplicationMode:NO];
+
+  EXPECT_TRUE(params);
+  EXPECT_EQ(kGeminiAppStorePromoURL, params.externalURL.spec());
+  histogram_tester.ExpectBucketCount(kAppLaunchSource,
+                                     AppLaunchSource::EXTERNAL_ACTION, 1);
+  histogram_tester.ExpectBucketCount(kExternalActionHistogram,
+                                     /*ACTION_APP_STORE_GEMINI_PROMO*/ 4, 1);
 }
 
 // Tests that the external action scheme is handled with a Chromium-flavored
@@ -808,6 +866,291 @@ TEST_F(AppStartupParametersTest, ExternalActionSchemeInvalidActionNoPath) {
                                      AppLaunchSource::EXTERNAL_ACTION, 1);
   histogram_tester.ExpectBucketCount(kExternalActionHistogram,
                                      /*ACTION_INVALID*/ 0, 1);
+}
+
+// Tests that Google One deep links do not open the URL when the feature is
+// enabled.
+TEST_F(AppStartupParametersTest, GoogleOneDeepLink) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(kSupportGoogleOneDeepLink);
+
+  NSURL* url = [NSURL URLWithString:@"https://one.google.com/deeplink"];
+  ChromeAppStartupParameters* params = [ChromeAppStartupParameters
+      startupParametersWithURL:url
+             sourceApplication:@"com.apple.mobilesafari"
+               applicationMode:ApplicationModeForTabOpening::UNDETERMINED
+          forceApplicationMode:NO];
+
+  ASSERT_TRUE(params);
+  EXPECT_TRUE([params externalURL].is_empty());
+  EXPECT_EQ("https://one.google.com/deeplink", [params completeURL].spec());
+  EXPECT_EQ(SHOW_GOOGLE_ONE_SCREEN, [params postOpeningAction]);
+}
+
+// Tests that Google One deep links open the URL normally when the feature is
+// disabled.
+TEST_F(AppStartupParametersTest, GoogleOneDeepLinkDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(kSupportGoogleOneDeepLink);
+
+  NSURL* url = [NSURL URLWithString:@"https://one.google.com/deeplink"];
+  ChromeAppStartupParameters* params = [ChromeAppStartupParameters
+      startupParametersWithURL:url
+             sourceApplication:@"com.apple.mobilesafari"
+               applicationMode:ApplicationModeForTabOpening::UNDETERMINED
+          forceApplicationMode:NO];
+
+  ASSERT_TRUE(params);
+  EXPECT_EQ("https://one.google.com/deeplink", [params externalURL].spec());
+  EXPECT_EQ("https://one.google.com/deeplink", [params completeURL].spec());
+  EXPECT_EQ(NO_ACTION, [params postOpeningAction]);
+}
+
+// Tests that IsAppSwitcherAISummarizationTestingExternalURLEnabled returns
+// true only when both the feature and switch are enabled.
+TEST_F(AppStartupParametersTest,
+       AppSwitcherAISummarizationTestingExternalURLEnabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+
+  // 1. Both disabled.
+  scoped_feature_list.InitWithFeatures(
+      {}, {kPageActionMenu, kAppSwitcherAISummarization});
+  EXPECT_FALSE(IsAppSwitcherAISummarizationTestingExternalURLEnabled());
+
+  // 2. Feature enabled, switch not enabled.
+  scoped_feature_list.Reset();
+  scoped_feature_list.InitWithFeatures(
+      {kPageActionMenu, kAppSwitcherAISummarization}, {});
+  EXPECT_FALSE(IsAppSwitcherAISummarizationTestingExternalURLEnabled());
+
+  // 3. Both feature and switch enabled.
+  base::CommandLine::ForCurrentProcess()->AppendSwitch(
+      switches::kEnableAppSwitcherAISummarizationTestingExternalURL);
+  EXPECT_TRUE(IsAppSwitcherAISummarizationTestingExternalURLEnabled());
+
+  // 4. Switch enabled, but feature disabled.
+  scoped_feature_list.Reset();
+  scoped_feature_list.InitWithFeatures(
+      {}, {kPageActionMenu, kAppSwitcherAISummarization});
+  EXPECT_FALSE(IsAppSwitcherAISummarizationTestingExternalURLEnabled());
+}
+
+// Tests that a valid Remote Actor URL successfully parses when the feature flag
+// is enabled.
+TEST_F(AppStartupParametersTest, RemoteActorURL_Success) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      password_manager::features::kRemoteActorCredentialSharing);
+
+  RemoteActorTestData test_data = CreateRemoteActorTestData(@"chromium");
+
+  ChromeAppStartupParameters* params = [ChromeAppStartupParameters
+      startupParametersWithURL:test_data.url
+             sourceApplication:@"com.google.gemini"
+               applicationMode:ApplicationModeForTabOpening::UNDETERMINED
+          forceApplicationMode:NO];
+
+  ASSERT_TRUE(params);
+  EXPECT_TRUE([params externalURL].is_empty());
+  EXPECT_EQ(REMOTE_ACTOR_CREDENTIAL_SHARING, [params postOpeningAction]);
+  ASSERT_TRUE(params.remoteActorRequest.has_value());
+  EXPECT_EQ(test_data.expectation.payload, params.remoteActorRequest->payload);
+  EXPECT_EQ(test_data.expectation.nonce, params.remoteActorRequest->nonce);
+  EXPECT_FALSE(params.remoteActorRequest->request.has_value());
+}
+
+// Tests that a Remote Actor URL with a different scheme is also recognized when
+// the feature flag is enabled.
+TEST_F(AppStartupParametersTest, RemoteActorURL_DifferentScheme) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      password_manager::features::kRemoteActorCredentialSharing);
+
+  RemoteActorTestData test_data = CreateRemoteActorTestData(@"foo");
+
+  ChromeAppStartupParameters* params = [ChromeAppStartupParameters
+      startupParametersWithURL:test_data.url
+             sourceApplication:@"com.google.gemini"
+               applicationMode:ApplicationModeForTabOpening::UNDETERMINED
+          forceApplicationMode:NO];
+
+  ASSERT_TRUE(params);
+  EXPECT_TRUE([params externalURL].is_empty());
+  EXPECT_EQ(REMOTE_ACTOR_CREDENTIAL_SHARING, [params postOpeningAction]);
+  ASSERT_TRUE(params.remoteActorRequest.has_value());
+  EXPECT_EQ(test_data.expectation.payload, params.remoteActorRequest->payload);
+  EXPECT_EQ(test_data.expectation.nonce, params.remoteActorRequest->nonce);
+  EXPECT_FALSE(params.remoteActorRequest->request.has_value());
+}
+
+// Tests that Remote Actor URLs are ignored when the feature flag is disabled.
+TEST_F(AppStartupParametersTest, RemoteActorURL_FeatureDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      password_manager::features::kRemoteActorCredentialSharing);
+  base::HistogramTester histogram_tester;
+
+  NSString* url_string = [NSString
+      stringWithFormat:@"chromium://%@?%@=dummy_payload&%@=dummy_nonce",
+                       kRemoteActorURLHost, kRemoteActorPayloadQueryParam,
+                       kRemoteActorNonceQueryParam];
+  NSURL* url = [NSURL URLWithString:url_string];
+
+  ChromeAppStartupParameters* params = [ChromeAppStartupParameters
+      startupParametersWithURL:url
+             sourceApplication:@"com.google.gemini"
+               applicationMode:ApplicationModeForTabOpening::UNDETERMINED
+          forceApplicationMode:NO];
+
+  EXPECT_EQ(nil, params);
+  histogram_tester.ExpectTotalCount(kRemoteActorRequestParsingResultHistogram,
+                                    0);
+}
+
+// Tests that Remote Actor URLs are ignored when only the Search feature flag is
+// enabled and the Gemini feature flag is disabled.
+TEST_F(AppStartupParametersTest, RemoteActorURL_OnlySearchFeatureEnabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      {password_manager::features::kRemoteActorCredentialSharingSearch},
+      {password_manager::features::kRemoteActorCredentialSharing});
+
+  RemoteActorTestData test_data = CreateRemoteActorTestData(@"chromium");
+
+  ChromeAppStartupParameters* params = [ChromeAppStartupParameters
+      startupParametersWithURL:test_data.url
+             sourceApplication:@"com.google.gemini"
+               applicationMode:ApplicationModeForTabOpening::UNDETERMINED
+          forceApplicationMode:NO];
+
+  EXPECT_EQ(nil, params);
+}
+
+// Tests that Remote Actor URLs with missing payload or nonce return nil.
+TEST_F(AppStartupParametersTest, RemoteActorURL_MissingPayloadOrNonce) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      password_manager::features::kRemoteActorCredentialSharing);
+  base::HistogramTester histogram_tester;
+
+  NSString* missing_nonce_string = [NSString
+      stringWithFormat:@"chromium://%@?%@=some_payload", kRemoteActorURLHost,
+                       kRemoteActorPayloadQueryParam];
+  NSURL* missing_nonce_url = [NSURL URLWithString:missing_nonce_string];
+  ChromeAppStartupParameters* params1 = [ChromeAppStartupParameters
+      startupParametersWithURL:missing_nonce_url
+             sourceApplication:@"com.google.gemini"
+               applicationMode:ApplicationModeForTabOpening::UNDETERMINED
+          forceApplicationMode:NO];
+  EXPECT_EQ(nil, params1);
+
+  NSString* missing_payload_string = [NSString
+      stringWithFormat:@"chromium://%@?%@=some_nonce", kRemoteActorURLHost,
+                       kRemoteActorNonceQueryParam];
+  NSURL* missing_payload_url = [NSURL URLWithString:missing_payload_string];
+  ChromeAppStartupParameters* params2 = [ChromeAppStartupParameters
+      startupParametersWithURL:missing_payload_url
+             sourceApplication:@"com.google.gemini"
+               applicationMode:ApplicationModeForTabOpening::UNDETERMINED
+          forceApplicationMode:NO];
+  EXPECT_EQ(nil, params2);
+  histogram_tester.ExpectUniqueSample(
+      kRemoteActorRequestParsingResultHistogram,
+      IOSRemoteActorRequestParsingResult::kMissingQueryParameters, 2);
+}
+
+// Tests that Remote Actor URLs with an un-decryptable payload do not access the
+// Keychain synchronously during startup parameter parsing.
+TEST_F(AppStartupParametersTest, RemoteActorURL_DefersPayloadDecryption) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      password_manager::features::kRemoteActorCredentialSharing);
+  base::HistogramTester histogram_tester;
+
+  NSString* url_string = [NSString
+      stringWithFormat:@"chromium://%@?%@=invalid_payload&%@=invalid_nonce",
+                       kRemoteActorURLHost, kRemoteActorPayloadQueryParam,
+                       kRemoteActorNonceQueryParam];
+  NSURL* url = [NSURL URLWithString:url_string];
+  ChromeAppStartupParameters* params = [ChromeAppStartupParameters
+      startupParametersWithURL:url
+             sourceApplication:@"com.google.gemini"
+               applicationMode:ApplicationModeForTabOpening::UNDETERMINED
+          forceApplicationMode:NO];
+
+  ASSERT_TRUE(params);
+  EXPECT_EQ(REMOTE_ACTOR_CREDENTIAL_SHARING, [params postOpeningAction]);
+  ASSERT_TRUE(params.remoteActorRequest.has_value());
+  EXPECT_EQ("invalid_payload", params.remoteActorRequest->payload);
+  EXPECT_EQ("invalid_nonce", params.remoteActorRequest->nonce);
+  EXPECT_FALSE(params.remoteActorRequest->request.has_value());
+  histogram_tester.ExpectTotalCount(kRemoteActorRequestParsingResultHistogram,
+                                    0);
+}
+
+// Tests that `SaveFieldTrialValuesForGroupApp()` sets
+// `kChromeSupportsRemoteActorCredentialSharingCapability` when the feature is
+// enabled.
+TEST_F(AppStartupParametersTest, SaveFieldTrialValues_RemoteActorEnabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      password_manager::features::kRemoteActorCredentialSharing);
+
+  SaveFieldTrialValuesForGroupApp();
+
+  NSUserDefaults* defaults = app_group::GetCommonGroupUserDefaults();
+  NSDictionary* capabilities =
+      [defaults dictionaryForKey:app_group::kChromeCapabilitiesPreference];
+  EXPECT_TRUE([capabilities
+          [app_group::kChromeSupportsRemoteActorCredentialSharingCapability]
+      boolValue]);
+}
+
+// Tests that `SaveFieldTrialValuesForGroupApp()` removes
+// `kChromeSupportsRemoteActorCredentialSharingCapability` when the feature is
+// disabled.
+TEST_F(AppStartupParametersTest, SaveFieldTrialValues_RemoteActorDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      password_manager::features::kRemoteActorCredentialSharing);
+
+  // Pre-populate defaults to verify it gets cleared when feature is disabled.
+  NSUserDefaults* defaults = app_group::GetCommonGroupUserDefaults();
+  [defaults setObject:@{
+    app_group::kChromeSupportsRemoteActorCredentialSharingCapability : @YES
+  }
+               forKey:app_group::kChromeCapabilitiesPreference];
+
+  SaveFieldTrialValuesForGroupApp();
+
+  NSDictionary* capabilities =
+      [defaults dictionaryForKey:app_group::kChromeCapabilitiesPreference];
+  EXPECT_NSEQ(
+      nil,
+      capabilities
+          [app_group::kChromeSupportsRemoteActorCredentialSharingCapability]);
+}
+
+// Tests that `SaveFieldTrialValuesForGroupApp()` leaves
+// `kChromeSupportsRemoteActorCredentialSharingCapability` absent when only the
+// Search feature is enabled and the Gemini feature is disabled.
+TEST_F(AppStartupParametersTest,
+       SaveFieldTrialValues_RemoteActorOnlySearchFeatureEnabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      {password_manager::features::kRemoteActorCredentialSharingSearch},
+      {password_manager::features::kRemoteActorCredentialSharing});
+
+  SaveFieldTrialValuesForGroupApp();
+
+  NSUserDefaults* defaults = app_group::GetCommonGroupUserDefaults();
+  NSDictionary* capabilities =
+      [defaults dictionaryForKey:app_group::kChromeCapabilitiesPreference];
+  EXPECT_NE(nil, capabilities);
+  EXPECT_NSEQ(
+      nil,
+      capabilities
+          [app_group::kChromeSupportsRemoteActorCredentialSharingCapability]);
 }
 
 }  // namespace

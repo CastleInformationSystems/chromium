@@ -7,15 +7,22 @@
 #include <optional>
 #include <string>
 
+#include "base/containers/fixed_flat_map.h"
 #include "base/containers/flat_map.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_path.h"
+#include "base/files/file_util.h"
+#include "base/i18n/chinese_helpers.h"
+#include "base/i18n/language_tag.h"
+#include "base/i18n/legacy_language_tag_helpers.h"
+#include "base/i18n/tag_converters.h"
 #include "base/metrics/field_trial_params.h"
 #include "base/notreached.h"
 #include "base/path_service.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
+#include "base/version.h"
 #include "build/build_config.h"
 #include "components/component_updater/component_updater_paths.h"
 #include "components/crx_file/id_util.h"
@@ -25,27 +32,96 @@
 #include "ui/base/l10n/l10n_util.h"
 
 namespace speech {
+namespace {
+
+using ::base::i18n::GetKnownLanguageTag;
+using ::base::i18n::GetLanguageTagFromString;
+using ::base::i18n::LanguageTag;
+
+constexpr auto kChineseLocaleMap =
+    base::MakeFixedFlatMap<std::string_view, std::string_view>(
+        {{"cmn-hans-cn", "cmn-Hans-CN"},
+         {"cmn-hant-tw", "cmn-Hant-TW"},
+         {"zh-cn", "cmn-Hans-CN"},
+         {"zh-hans-cn", "cmn-Hans-CN"},
+         {"zh-hant-tw", "cmn-Hant-TW"},
+         {"zh-tw", "cmn-Hant-TW"}});
+
+// Returns the subdirectory of `parent_dir` whose name is the highest version
+// number, or an empty path if there isn't one. Directories that aren't named
+// after a version are ignored. Directories that actually contain
+// `expected_subpath` win over ones that don't, so that a partially installed or
+// partially cleaned up component doesn't shadow a working one.
+base::FilePath GetLatestVersionDirectory(
+    const base::FilePath& parent_dir,
+    const base::FilePath::CharType* expected_subpath) {
+  if (parent_dir.empty()) {
+    return base::FilePath();
+  }
+
+  base::FileEnumerator enumerator(parent_dir, /*recursive=*/false,
+                                  base::FileEnumerator::DIRECTORIES);
+  base::FilePath latest_dir;
+  base::Version latest_version;
+  base::FilePath latest_verified_dir;
+  base::Version latest_verified_version;
+  for (base::FilePath version_dir = enumerator.Next(); !version_dir.empty();
+       version_dir = enumerator.Next()) {
+    const base::Version version(version_dir.BaseName().MaybeAsASCII());
+    if (!version.IsValid()) {
+      continue;
+    }
+    if (!latest_version.IsValid() || latest_version < version) {
+      latest_version = version;
+      latest_dir = version_dir;
+    }
+    if ((!latest_verified_version.IsValid() ||
+         latest_verified_version < version) &&
+        base::PathExists(version_dir.Append(expected_subpath))) {
+      latest_verified_version = version;
+      latest_verified_dir = version_dir;
+    }
+  }
+
+  return latest_verified_dir.empty() ? latest_dir : latest_verified_dir;
+}
+
+}  // namespace
+
 // If `language_name` is Chinese variant, then return the master locale.
 // Otherwise, return `language_name`.
 const std::string MaybeMapToChineseLocale(std::string_view language_name) {
-  const base::flat_map<std::string, std::string> chinese_locale_map = {
-      {"cmn-hans-cn", "cmn-Hans-CN"}, {"cmn-hant-tw", "cmn-Hant-TW"},
-      {"zh-cn", "cmn-Hans-CN"},       {"zh-hans-cn", "cmn-Hans-CN"},
-      {"zh-hant-tw", "cmn-Hant-TW"},  {"zh-tw", "cmn-Hant-TW"},
-  };
   auto chinese_locale =
-      chinese_locale_map.find(base::ToLowerASCII(language_name));
-  if (chinese_locale != chinese_locale_map.end()) {
-    return chinese_locale->second;
+      kChineseLocaleMap.find(base::ToLowerASCII(language_name));
+  if (chinese_locale != kChineseLocaleMap.end()) {
+    return std::string(chinese_locale->second);
   }
 
   return std::string(language_name);
+}
+
+std::optional<LanguageTag> GetLanguageTagFromSodaLanguage(
+    std::string_view soda_language) {
+  std::optional<LanguageTag> soda_language_tag =
+      GetLanguageTagFromString(soda_language);
+  if (!soda_language_tag) {
+    return std::nullopt;
+  }
+  if (!base::i18n::IsChinese(*soda_language_tag)) {
+    return *soda_language_tag;
+  }
+  return base::i18n::IsTraditionalChinese(*soda_language_tag)
+             ? GetKnownLanguageTag("zh-Hant")
+             : GetKnownLanguageTag("zh");
 }
 
 const char kUsEnglishLocale[] = "en-US";
 
 const char kEnglishLocaleNoCountry[] = "en";
 const char kChineseLocaleNoCountry[] = "cmn";
+
+const char kSodaPreemptiveDownloadStarted[] =
+    "SodaInstaller.PreemptiveDownloadStarted";
 
 const char kSodaBinaryInstallationResult[] =
     "SodaInstaller.BinaryInstallationResult";
@@ -110,33 +186,17 @@ const base::FilePath GetSodaTestResourcesDirectory() {
 
 const base::FilePath GetLatestSodaLanguagePackDirectory(
     std::string_view language) {
-  base::FileEnumerator enumerator(
-      GetSodaLanguagePacksDirectory().AppendASCII(language), false,
-      base::FileEnumerator::DIRECTORIES);
-
-  // Use the lexographical order of the directory names to determine the latest
-  // version. This mirrors the logic in the component updater.
-  base::FilePath latest_version_dir;
-  for (base::FilePath version_dir = enumerator.Next(); !version_dir.empty();
-       version_dir = enumerator.Next()) {
-    latest_version_dir =
-        latest_version_dir < version_dir ? version_dir : latest_version_dir;
-  }
-
-  return latest_version_dir.Append(kSodaLanguagePackDirectoryRelativePath);
+  base::FilePath latest_version_dir = GetLatestVersionDirectory(
+      GetSodaLanguagePacksDirectory().AppendASCII(language),
+      kSodaLanguagePackDirectoryRelativePath);
+  return latest_version_dir.empty()
+             ? base::FilePath()
+             : latest_version_dir.Append(
+                   kSodaLanguagePackDirectoryRelativePath);
 }
 
 const base::FilePath GetLatestSodaDirectory() {
-  base::FileEnumerator enumerator(GetSodaDirectory(), false,
-                                  base::FileEnumerator::DIRECTORIES);
-  base::FilePath latest_version_dir;
-  for (base::FilePath version_dir = enumerator.Next(); !version_dir.empty();
-       version_dir = enumerator.Next()) {
-    latest_version_dir =
-        latest_version_dir < version_dir ? version_dir : latest_version_dir;
-  }
-
-  return latest_version_dir;
+  return GetLatestVersionDirectory(GetSodaDirectory(), kSodaBinaryRelativePath);
 }
 
 const base::FilePath GetSodaBinaryPath() {
@@ -168,8 +228,7 @@ std::optional<SodaLanguagePackComponentConfig> GetLanguageComponentConfig(
   auto locale = MaybeMapToChineseLocale(language_name);
   for (const SodaLanguagePackComponentConfig& config :
        kLanguageComponentConfigs) {
-    if (base::ToLowerASCII(config.language_name) ==
-        base::ToLowerASCII(locale)) {
+    if (base::EqualsCaseInsensitiveASCII(config.language_name, locale)) {
       return config;
     }
   }
@@ -188,8 +247,10 @@ GetLanguageComponentConfigMatchingLanguageSubtag(
 
   for (const SodaLanguagePackComponentConfig& config :
        kLanguageComponentConfigs) {
-    if (l10n_util::GetLanguage(base::ToLowerASCII(config.language_name)) ==
-        l10n_util::GetLanguage(base::ToLowerASCII(language_name))) {
+    if (base::i18n::GetLanguageSubtagUsingLanguageTag(
+            base::ToLowerASCII(config.language_name)) ==
+        base::i18n::GetLanguageSubtagUsingLanguageTag(
+            base::ToLowerASCII(language_name))) {
       return config;
     }
   }
@@ -233,14 +294,19 @@ LanguageCode GetLanguageCode(std::string_view language_name) {
 
 const std::u16string GetLanguageDisplayName(std::string_view language_name,
                                             std::string_view display_locale) {
-  if (language_name.substr(0, 3) == kChineseLocaleNoCountry) {
-    return l10n_util::GetDisplayNameForLocale(language_name.substr(0, 8),
-                                              display_locale, true);
-
-  } else {
-    return l10n_util::GetDisplayNameForLocaleWithoutCountry(
-        language_name, display_locale, true);
+  std::optional<LanguageTag> language_tag_name =
+      GetLanguageTagFromString(language_name);
+  std::optional<LanguageTag> display_locale_tag =
+      GetLanguageTagFromString(display_locale);
+  if (!language_tag_name || !display_locale_tag) {
+    return std::u16string();
   }
+
+  return l10n_util::GetDisplayNameForLocale(
+      base::i18n::IsChinese(*language_tag_name)
+          ? *language_tag_name
+          : language_tag_name->WithLanguageSubtagOnly(),
+      *display_locale_tag, true);
 }
 
 const std::string GetInstallationSuccessTimeMetricForLanguagePack(
@@ -281,9 +347,21 @@ const std::string GetInstallationResultMetricForLanguage(
       {"SodaInstaller.Language.", language, ".InstallationResult"});
 }
 
+const std::string GetUninstalledDueToExpirationMetricForLanguage(
+    std::string_view language) {
+  return base::StrCat(
+      {"SodaInstaller.Language.", language, ".UninstalledDueToExpiration"});
+}
+
+const std::string GetRedownloadedAfterExpirationMetricForLanguage(
+    std::string_view language) {
+  return base::StrCat(
+      {"SodaInstaller.Language.", language, ".RedownloadedAfterExpiration"});
+}
+
 std::string_view GetDefaultLiveCaptionLanguage(
     std::string_view application_locale,
-    PrefService* profile_prefs) {
+    const PrefService& profile_prefs) {
   std::optional<SodaLanguagePackComponentConfig> application_locale_config =
       GetLanguageComponentConfigMatchingLanguageSubtag(application_locale);
 
@@ -293,7 +371,7 @@ std::string_view GetDefaultLiveCaptionLanguage(
   }
 
   std::string accept_languages_pref =
-      profile_prefs->GetString(language::prefs::kAcceptLanguages);
+      profile_prefs.GetString(language::prefs::kAcceptLanguages);
   for (std::string language :
        base::SplitString(accept_languages_pref, ",", base::TRIM_WHITESPACE,
                          base::SPLIT_WANT_NONEMPTY)) {

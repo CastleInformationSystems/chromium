@@ -3,7 +3,7 @@
 // found in the LICENSE file.
 
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/webui/sanitized_image_source.h"
+#include "chrome/browser/ui/webui/sanitized_image/sanitized_image_source.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/chrome_test_utils.h"
 #include "chrome/test/base/in_process_browser_test.h"
@@ -53,7 +53,7 @@ IN_PROC_BROWSER_TEST_F(ImageNavigationThrottleTest, SubresourceLoadSucceeds) {
 
   // Ensure that chrome://image URLs are available in WebUIs. WebUI data sources
   // are registered per-profile and available in all WebUIs once registered.
-  auto* profile = browser()->profile();
+  auto* profile = browser()->GetProfile();
   content::URLDataSource::Add(profile,
                               std::make_unique<SanitizedImageSource>(profile));
 

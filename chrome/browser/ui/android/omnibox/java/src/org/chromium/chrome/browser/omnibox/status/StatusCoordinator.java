@@ -5,42 +5,42 @@
 package org.chromium.chrome.browser.omnibox.status;
 
 import static org.chromium.build.NullUtil.assertNonNull;
-import static org.chromium.build.NullUtil.assumeNonNull;
 
-import android.animation.Animator;
 import android.app.Activity;
 import android.content.res.Resources;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
+import android.view.View.OnClickListener;
 
 import androidx.annotation.DrawableRes;
-import androidx.annotation.StringRes;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.ContextUtils;
 import org.chromium.base.supplier.MonotonicObservableSupplier;
+import org.chromium.base.supplier.NonNullObservableSupplier;
 import org.chromium.base.supplier.OneshotSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.browser_controls.BrowserStateBrowserControlsVisibilityDelegate;
-import org.chromium.chrome.browser.merchant_viewer.MerchantTrustSignalsCoordinator;
+import org.chromium.chrome.browser.omnibox.FuseboxSessionState;
 import org.chromium.chrome.browser.omnibox.LocationBarDataProvider;
 import org.chromium.chrome.browser.omnibox.R;
-import org.chromium.chrome.browser.omnibox.UrlBarEditingTextStateProvider;
+import org.chromium.chrome.browser.omnibox.fusebox.Fusebox.FuseboxLayoutMode;
+import org.chromium.chrome.browser.omnibox.fusebox.Fusebox.FuseboxState;
+import org.chromium.chrome.browser.omnibox.status.StatusView.IconTransitionType;
+import org.chromium.chrome.browser.omnibox.styles.OmniboxResourceProvider;
 import org.chromium.chrome.browser.page_info.ChromePageInfoHighlight;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
 import org.chromium.chrome.browser.user_education.UserEducationHelper;
-import org.chromium.components.embedder_support.util.UrlUtilities;
 import org.chromium.components.permissions.PermissionDialogController;
 import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
 
-import java.util.List;
 import java.util.function.Supplier;
 
 /**
@@ -48,7 +48,7 @@ import java.util.function.Supplier;
  * verbose status text.
  */
 @NullMarked
-public class StatusCoordinator implements View.OnClickListener, LocationBarDataProvider.Observer {
+public class StatusCoordinator implements LocationBarDataProvider.Observer {
 
     /** Interface for displaying page info popup on omnibox. */
     public interface PageInfoAction {
@@ -62,79 +62,92 @@ public class StatusCoordinator implements View.OnClickListener, LocationBarDataP
     // TODO(crbug.com/40707964): Do not store the StatusView
     private final StatusView mStatusView;
     private final StatusMediator mMediator;
+    private final FuseboxPlusButtonIphController mFuseboxPlusButtonIphController;
     private final PropertyModel mModel;
     private final boolean mIsTablet;
-    private final PageInfoAction mPageInfoAction;
     private LocationBarDataProvider mLocationBarDataProvider;
-    private boolean mUrlHasFocus;
-    private View.@Nullable OnClickListener mOnStatusIconNavigateBackButtonPress;
 
     /**
      * Creates a new {@link StatusCoordinator}.
      *
+     * @param resourceProvider Provides omnibox-specific resources.
      * @param isTablet Whether the UI is shown on a tablet.
      * @param statusView The status view, used to supply and manipulate child views.
-     * @param urlBarEditingTextStateProvider The url coordinator.
+     * @param locationBarDataProvider Provider for location bar and page state.
      * @param templateUrlServiceSupplier A supplier for {@link TemplateUrlService} used to query the
      *     default search engine.
+     * @param profileSupplier Supplier providing the active user Profile.
      * @param windowAndroid The {@link WindowAndroid} that is used by the owning {@link Activity}.
      * @param pageInfoAction Displays page info popup.
-     * @param merchantTrustSignalsCoordinatorSupplier Supplier of {@link
-     *     MerchantTrustSignalsCoordinator}. Can be null if a store icon shouldn't be shown, such as
-     *     when called from a search activity.
      * @param browserControlsVisibilityDelegate Delegate interface allowing control of the
      *     visibility of the browser controls (i.e. toolbar).
+     * @param fuseboxStateSupplier Used to decide if an plus button for fusebox should be shown.
+     * @param fuseboxLayoutModeSupplier Used to decide if the plus button should be hidden (AL).
+     * @param onPlusButtonClicked Toggle the fusebox attachments menu when plus button used.
      */
     public StatusCoordinator(
+            OmniboxResourceProvider resourceProvider,
             boolean isTablet,
             StatusView statusView,
-            UrlBarEditingTextStateProvider urlBarEditingTextStateProvider,
             LocationBarDataProvider locationBarDataProvider,
             OneshotSupplier<TemplateUrlService> templateUrlServiceSupplier,
             MonotonicObservableSupplier<Profile> profileSupplier,
             WindowAndroid windowAndroid,
             PageInfoAction pageInfoAction,
-            @Nullable Supplier<MerchantTrustSignalsCoordinator>
-                    merchantTrustSignalsCoordinatorSupplier,
             @Nullable BrowserStateBrowserControlsVisibilityDelegate
-                    browserControlsVisibilityDelegate) {
+                    browserControlsVisibilityDelegate,
+            NonNullObservableSupplier<@FuseboxState Integer> fuseboxStateSupplier,
+            NonNullObservableSupplier<@FuseboxLayoutMode Integer> fuseboxLayoutModeSupplier,
+            Runnable onPlusButtonClicked) {
         mIsTablet = isTablet;
         mStatusView = statusView;
         mLocationBarDataProvider = locationBarDataProvider;
-        mPageInfoAction = pageInfoAction;
 
-        mModel = new PropertyModel(StatusProperties.ALL_KEYS);
+        mModel =
+                new PropertyModel.Builder(StatusProperties.ALL_KEYS)
+                        .with(StatusProperties.RESOURCE_PROVIDER, resourceProvider)
+                        .build();
 
         PropertyModelChangeProcessor.create(mModel, mStatusView, new StatusViewBinder());
 
         Activity activity =
                 assertNonNull(ContextUtils.activityFromContext(mStatusView.getContext()));
+        UserEducationHelper userEducationHelper =
+                new UserEducationHelper(
+                        activity,
+                        (Supplier<@Nullable Profile>) profileSupplier,
+                        new Handler(Looper.getMainLooper()));
         PageInfoIphController pageInfoIphController =
-                new PageInfoIphController(
-                        new UserEducationHelper(
-                                activity,
-                                (Supplier<@Nullable Profile>) profileSupplier,
-                                new Handler(Looper.getMainLooper())),
-                        getSecurityIconView());
+                new PageInfoIphController(userEducationHelper, getSecurityIconView());
 
         mMediator =
                 new StatusMediator(
+                        resourceProvider,
                         mModel,
                         mStatusView.getContext(),
-                        urlBarEditingTextStateProvider,
-                        isTablet,
                         locationBarDataProvider,
                         PermissionDialogController.getInstance(),
                         templateUrlServiceSupplier,
                         profileSupplier,
                         pageInfoIphController,
                         windowAndroid,
-                        merchantTrustSignalsCoordinatorSupplier);
+                        pageInfoAction,
+                        fuseboxStateSupplier,
+                        fuseboxLayoutModeSupplier,
+                        onPlusButtonClicked);
+
+        mFuseboxPlusButtonIphController =
+                new FuseboxPlusButtonIphController(
+                        userEducationHelper,
+                        mStatusView,
+                        fuseboxStateSupplier,
+                        mMediator.getStatusIconTypeSupplier());
 
         Resources res = mStatusView.getResources();
+        int statusIconWidth = resourceProvider.getStatusIconSize();
         mMediator.setUrlMinWidth(
                 res.getDimensionPixelSize(R.dimen.location_bar_min_url_width)
-                        + res.getDimensionPixelSize(R.dimen.location_bar_status_icon_width)
+                        + statusIconWidth
                         + res.getDimensionPixelSize(R.dimen.location_bar_start_padding)
                         + res.getDimensionPixelSize(R.dimen.location_bar_end_padding));
 
@@ -153,64 +166,39 @@ public class StatusCoordinator implements View.OnClickListener, LocationBarDataP
         mLocationBarDataProvider.addObserver(this);
         mStatusView.setBrowserControlsVisibilityDelegate(browserControlsVisibilityDelegate);
 
-        if (isSearchEngineStatusIconVisible()) {
-            setTooltipText(R.string.accessibility_menu_info);
-        } else {
-            setTooltipText(Resources.ID_NULL);
-        }
         setBackground();
     }
 
     /** Signals that native initialization has completed. */
     public void onNativeInitialized() {
-        mMediator.updateLocationBarIcon(StatusView.IconTransitionType.CROSSFADE);
-        mMediator.setStatusClickListener(
-                mOnStatusIconNavigateBackButtonPress != null
-                        ? mOnStatusIconNavigateBackButtonPress
-                        : this);
-        mMediator.updateStatusVisibility();
-        mMediator.setStoreIconController();
+        updateSecurityIcon();
+        mMediator.updateLocationBarIcon(IconTransitionType.CROSSFADE);
     }
 
     /**
-     * @param urlHasFocus Whether the url currently has focus.
+     * Signals that the Omnibox input session has begun.
+     *
+     * @param sessionState The state of the current input session.
      */
-    public void onUrlFocusChange(boolean urlHasFocus) {
-        mMediator.setUrlHasFocus(urlHasFocus);
-        mUrlHasFocus = urlHasFocus;
-        updateVerboseStatusVisibility();
+    public void beginInput(FuseboxSessionState sessionState) {
+        mMediator.beginInput(sessionState);
+    }
+
+    /** Signals that the Omnibox input session has ended. */
+    public void endInput() {
+        mMediator.endInput();
     }
 
     /**
      * @param listener The custom listener that will execute when the status view is clicked.
      */
-    public void setOnStatusIconNavigateBackButtonPress(View.OnClickListener listener) {
-        mOnStatusIconNavigateBackButtonPress = listener;
-        mMediator.setStatusClickListener(listener != null ? listener : this);
+    public void setOnStatusIconNavigateBackButtonPress(OnClickListener listener) {
+        mMediator.setOnStatusIconNavigateBackButtonPress(listener);
     }
 
     /** Toggle whether the status icon should be hidden for secure origins. */
     public void setShowStatusIconForSecureOrigins(boolean showStatusIconForSecureOrigins) {
         mMediator.setShowStatusIconForSecureOrigins(showStatusIconForSecureOrigins);
-    }
-
-    /**
-     * Set the url focus change percent.
-     *
-     * @param percent The current focus percent.
-     */
-    public void setUrlFocusChangePercent(float percent) {
-        mMediator.setUrlFocusChangePercent(percent);
-    }
-
-    /** Set the x translation of the status view. */
-    public void setTranslationX(float translationX) {
-        mMediator.setTranslationX(translationX);
-    }
-
-    /** Set the tooltip text of the status view. */
-    public void setTooltipText(@StringRes int tooltipTextResId) {
-        mMediator.setTooltipText(tooltipTextResId);
     }
 
     /** Set the highlight background of the status view. */
@@ -230,18 +218,8 @@ public class StatusCoordinator implements View.OnClickListener, LocationBarDataP
     }
 
     // LocationBarDataProvider.Observer implementation.
-    // Using the default empty onPrimaryColorChanged.
-    // Using the default empty onTitleChanged.
-
     @Override
-    public void onNtpStartedLoading() {
-        mMediator.updateStatusVisibility();
-    }
-
-    @Override
-    public void onIncognitoStateChanged() {
-        mMediator.onIncognitoStateChanged();
-    }
+    public void onNtpStartedLoading() {}
 
     @Override
     public void onSecurityStateChanged() {
@@ -251,7 +229,7 @@ public class StatusCoordinator implements View.OnClickListener, LocationBarDataP
 
     @Override
     public void onUrlChanged(boolean isTabChanging) {
-        mMediator.onUrlChanged(isTabChanging);
+        mMediator.onUrlChanged();
     }
 
     @Override
@@ -261,6 +239,20 @@ public class StatusCoordinator implements View.OnClickListener, LocationBarDataP
 
     public void setUseSmallWidget(boolean useSmallWidget) {
         mMediator.setUseSmallWidget(useSmallWidget);
+    }
+
+    /**
+     * Sets an icon override resource ID to replace the default status icon. For each {@link
+     * PageClassification} type, a status icon for the location bar is set up within the status
+     * mediator via #updateLocationBarIcon(), which is considered to be the default status icon. At
+     * runtime, this helper can replace that default status icon for edge cases which require the
+     * functionality of the used page classification with a different icon.
+     *
+     * @param iconOverrideResId The resource ID of the override icon, or {@link Resources#ID_NULL}
+     *     to clear.
+     */
+    public void setDefaultStatusIconOverrideResId(@DrawableRes int iconOverrideResId) {
+        mMediator.setDefaultStatusIconOverrideResId(iconOverrideResId);
     }
 
     /** Returns the resource identifier of the current security icon drawable. */
@@ -277,7 +269,7 @@ public class StatusCoordinator implements View.OnClickListener, LocationBarDataP
     }
 
     /** Returns the view displaying the security icon. */
-    public View getSecurityIconView() {
+    private View getSecurityIconView() {
         return mStatusView.getSecurityView();
     }
 
@@ -293,18 +285,6 @@ public class StatusCoordinator implements View.OnClickListener, LocationBarDataP
         return mStatusView.isSearchEngineStatusIconVisible();
     }
 
-    /** Returns {@code true} if the search engine icon is currently being displayed. */
-    public boolean shouldDisplaySearchEngineIcon() {
-        return mMediator.shouldDisplaySearchEngineIcon();
-    }
-
-    /** Returns the ID of the drawable currently shown in the security icon. */
-    public @DrawableRes int getSecurityIconResourceIdForTesting() {
-        return mModel.get(StatusProperties.STATUS_ICON_RESOURCE) == null
-                ? 0
-                : mModel.get(StatusProperties.STATUS_ICON_RESOURCE).getIconRes();
-    }
-
     /**
      * Update visibility of the verbose status based on the button type and focus state of the
      * omnibox.
@@ -314,21 +294,6 @@ public class StatusCoordinator implements View.OnClickListener, LocationBarDataP
                 mLocationBarDataProvider.getSecurityLevel(),
                 mLocationBarDataProvider.isOfflinePage(),
                 mLocationBarDataProvider.isPaintPreview());
-    }
-
-    @Override
-    public void onClick(View view) {
-        if (mUrlHasFocus) return;
-
-        if (!mLocationBarDataProvider.hasTab()
-                || assumeNonNull(mLocationBarDataProvider.getTab()).getWebContents() == null) {
-            return;
-        }
-
-        if (UrlUtilities.isNtpUrl(mLocationBarDataProvider.getCurrentGurl())) return;
-
-        mPageInfoAction.show(mLocationBarDataProvider.getTab(), mMediator.getPageInfoHighlight());
-        mMediator.onPageInfoOpened();
     }
 
     /**
@@ -353,30 +318,18 @@ public class StatusCoordinator implements View.OnClickListener, LocationBarDataP
     }
 
     /**
-     * @see View#getMeasuredWidth()
-     */
-    public int getMeasuredWidth() {
-        // TODO(crbug.com/40707964): try to hide this method
-        return mStatusView.getMeasuredWidth();
-    }
-
-    /**
-     * Notifies StatusCoordinator that the default match for the currently entered autocomplete text
-     * has been classified, indicating whether the default match is a search.
+     * Sets the callback to be executed when the status view is hidden due to the Page Info removal
+     * feature.
      *
-     * @param defaultMatchIsSearch Whether the default match is a search.
+     * @param runnable The callback to run.
      */
-    public void onDefaultMatchClassified(boolean defaultMatchIsSearch) {
-        mMediator.updateLocationBarIconForDefaultMatchCategory(defaultMatchIsSearch);
-    }
-
-    @SuppressWarnings("NullAway")
-    public StatusMediator getMediatorForTesting() {
-        return mMediator;
+    public void setOnStatusViewHiddenForPageInfoRemoval(Runnable runnable) {
+        mMediator.setOnStatusViewHiddenForPageInfoRemoval(runnable);
     }
 
     @SuppressWarnings("NullAway")
     public void destroy() {
+        mFuseboxPlusButtonIphController.destroy();
         mMediator.destroy();
         mLocationBarDataProvider.removeObserver(this);
         mLocationBarDataProvider = null;
@@ -387,15 +340,19 @@ public class StatusCoordinator implements View.OnClickListener, LocationBarDataP
         return mStatusView.isStatusIconAnimating();
     }
 
-    /** Returns the start time (ms) of the current or most recent status icon animation. */
     public long getAnimationStartTimeMs() {
         return mStatusView.getAnimationStartTimeMs();
     }
 
-    /**
-     * Populates an animation that fades =/unfades the entire StatusView container with the given
-     * start delay and duration, adding it to the given list of animators.
-     */
-    public void populateFadeAnimation(
-            List<Animator> animators, long startDelayMs, long durationMs, float targetAlpha) {}
+    /** Returns the ID of the drawable currently shown in the security icon. */
+    public @DrawableRes int getSecurityIconResourceIdForTesting() {
+        return mModel.get(StatusProperties.STATUS_ICON_RESOURCE) == null
+                ? 0
+                : mModel.get(StatusProperties.STATUS_ICON_RESOURCE).getIconRes();
+    }
+
+    @SuppressWarnings("NullAway")
+    public StatusMediator getMediatorForTesting() {
+        return mMediator;
+    }
 }

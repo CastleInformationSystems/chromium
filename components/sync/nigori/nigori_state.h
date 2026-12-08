@@ -11,9 +11,9 @@
 
 #include "base/time/time.h"
 #include "components/sync/base/data_type.h"
-#include "components/sync/engine/nigori/cross_user_sharing_public_key.h"
-#include "components/sync/engine/nigori/key_derivation_params.h"
-#include "components/sync/engine/nigori/nigori.h"
+#include "components/sync/model/crypto/key_derivation_params.h"
+#include "components/sync/model/crypto/nigori.h"
+#include "components/sync/nigori/cross_user_sharing_public_key.h"
 #include "components/sync/protocol/nigori_specifics.pb.h"
 
 namespace sync_pb {
@@ -50,10 +50,9 @@ struct NigoriState {
   // Makes a deep copy of `this`.
   NigoriState Clone() const;
 
-  bool NeedsKeystoreReencryption() const;
-
   DataTypeSet GetEncryptedTypes() const;
   bool NeedsGenerateCrossUserSharingKeyPair() const;
+  bool NeedsImplicitPassphraseMigration() const;
 
   // TODO(crbug.com/40141634): Make this const unique_ptr to avoid the object
   // being destroyed after it's been injected to the DataTypeWorker-s.
@@ -61,8 +60,8 @@ struct NigoriState {
 
   // Pending keys represent a remote update that contained a keybag that cannot
   // be decrypted (e.g. user needs to enter a custom passphrase). If pending
-  // keys are present, `*cryptographer` does not have a default encryption key
-  // set and instead the should-be default encryption key is determined by the
+  // keys are present, `*cryptographer` does not have a primary encryption key
+  // set and instead the should-be primary encryption key is determined by the
   // key in `pending_keys_`.
   std::optional<sync_pb::EncryptedData> pending_keys;
 
@@ -88,10 +87,6 @@ struct NigoriState {
   // can't be decrypted right after remote update arrival due to lack of
   // keystore keys. May be set only for keystore Nigori.
   std::optional<sync_pb::EncryptedData> pending_keystore_decryptor_token;
-
-  // The name of the latest available trusted vault key that was used as the
-  // default encryption key.
-  std::optional<std::string> last_default_trusted_vault_key_name;
 
   // Some debug-only fields for passphrase type TRUSTED_VAULT_PASSPHRASE.
   sync_pb::NigoriSpecifics::TrustedVaultDebugInfo trusted_vault_debug_info;

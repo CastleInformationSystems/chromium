@@ -20,7 +20,7 @@
 #include <string>
 #include <vector>
 
-#include "third_party/private-join-and-compute/src/crypto/ec_commutative_cipher.h"
+#include "third_party/private-join-and-compute/src/private_join_and_compute/crypto/ec_commutative_cipher.h"
 #include "third_party/private_membership/src/private_membership.pb.h"
 #include "third_party/private_membership/base/private_membership_export.h"
 #include "third_party/private_membership/src/private_membership_rlwe.pb.h"
@@ -230,6 +230,8 @@ class PRIVATE_MEMBERSHIP_EXPORT PrivateMembershipRlweClient {
           query_response);
 
  private:
+  friend class PrivateMembershipRlweClientTestPeer;
+
   static ::rlwe::StatusOr<std::unique_ptr<PrivateMembershipRlweClient>>
   CreateInternal(
       private_membership::rlwe::RlweUseCase use_case,

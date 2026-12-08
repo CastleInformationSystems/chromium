@@ -11,6 +11,7 @@
 #include <functional>
 #include <initializer_list>
 #include <ostream>
+#include <ranges>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -18,7 +19,6 @@
 #include "base/check.h"
 #include "base/check_is_test.h"
 #include "base/check_op.h"
-#include "base/containers/adapters.h"
 #include "base/containers/extend.h"
 #include "base/containers/flat_tree.h"
 #include "base/containers/span.h"
@@ -581,14 +581,14 @@ TypedResult<SkBitmap> ReadShortcutsMenuIconBlocking(
 
 // Performs blocking I/O. May be called on another thread.
 // Returns empty map if any errors occurred.
-TypedResult<SizeToBitmap> ReadIconAndResizeBlocking(
+TypedResult<OrderedSizeToBitmap> ReadIconAndResizeBlocking(
     scoped_refptr<FileUtilsWrapper> utils,
     const base::FilePath& web_apps_directory,
     const IconId& icon_id,
     SquareSizePx target_icon_size_px,
     bool is_trusted) {
   TRACE_EVENT0("ui", "web_app_icon_manager::ReadIconAndResizeBlocking");
-  TypedResult<SizeToBitmap> result;
+  TypedResult<OrderedSizeToBitmap> result;
 
   TypedResult<SkBitmap> read_result =
       ReadIconBlocking(std::move(utils), web_apps_directory, icon_id,
@@ -818,7 +818,7 @@ TypedResult<ShortcutsMenuIconBitmaps> ReadShortcutsMenuIconsBlocking(
     IconBitmaps result;
 
     for (IconPurpose purpose : kIconPurposes) {
-      SizeToBitmap bitmaps;
+      OrderedSizeToBitmap bitmaps;
 
       for (SquareSizePx icon_size_px :
            item_info.downloaded_icon_sizes.GetSizesForPurpose(purpose)) {
@@ -834,9 +834,9 @@ TypedResult<ShortcutsMenuIconBitmaps> ReadShortcutsMenuIconsBlocking(
     }
 
     ++curr_index;
-    // We always push_back (even when result is empty) to keep a given
-    // std::map's index in sync with that of its corresponding shortcuts menu
-    // item.
+    // We always append one |IconBitmaps| entry per shortcut menu item, even
+    // when no icon bitmaps were read for that item, to keep the vector index in
+    // sync with the corresponding shortcut menu item.
     results.value.push_back(std::move(result));
   }
   CHECK_EQ(shortcuts_menu_item_infos.size(), results.value.size());
@@ -872,9 +872,9 @@ ReadShortcutMenuIconsWithTimestampBlocking(
       data[purpose] = bitmap_with_time;
     }
     ++curr_index;
-    // We always push_back (even when result is empty) to keep a given
-    // std::map's index in sync with that of its corresponding shortcuts menu
-    // item.
+    // We always append one |ShortcutMenuIconTimes| entry per shortcut menu
+    // item, even when every per-purpose time map is empty, to keep the vector
+    // index in sync with the corresponding shortcut menu item.
     results.value.push_back(std::move(data));
   }
   CHECK_EQ(shortcuts_menu_icon_infos.size(), results.value.size());
@@ -951,7 +951,7 @@ WebAppIconManager::IconFilesCheck CheckForEmptyOrMissingIconFilesBlocking(
 }
 
 gfx::ImageSkia ConvertFaviconBitmapsToImageSkia(
-    const SizeToBitmap& icon_bitmaps) {
+    const OrderedSizeToBitmap& icon_bitmaps) {
   TRACE_EVENT0("ui", "web_app_icon_manager::ConvertFaviconBitmapsToImageSkia");
   gfx::ImageSkia image_skia;
 
@@ -1128,7 +1128,7 @@ class WriteIconsJob {
       const base::FilePath& subdir_for_icons) {
     TRACE_EVENT0("ui",
                  "web_app_icon_manager::WriteIconsJob::AtomicallyWriteIcons");
-    DCHECK(!subdir_for_icons.IsAbsolute());
+    CHECK(!subdir_for_icons.IsAbsolute(), base::NotFatalUntil::M162);
     // Create the temp directory under the web apps root.
     // This guarantees it is on the same file system as the WebApp's eventual
     // install target.
@@ -1196,10 +1196,9 @@ class WriteIconsJob {
         return create_result;
       }
 
-      for (const std::pair<const SquareSizePx, SkBitmap>& icon_bitmap :
+      for (const auto& [size, bitmap] :
            icon_bitmaps.GetBitmapsForPurpose(purpose)) {
-        TypedResult<bool> write_result =
-            EncodeAndWriteIcon(icons_dir, icon_bitmap.second);
+        TypedResult<bool> write_result = EncodeAndWriteIcon(icons_dir, bitmap);
         if (write_result.HasErrors()) {
           return write_result;
         }
@@ -1226,7 +1225,7 @@ class WriteIconsJob {
       int shortcut_index = -1;
       for (const IconBitmaps& icon_bitmaps : shortcuts_menu_icon_bitmaps_) {
         ++shortcut_index;
-        const SizeToBitmap& bitmaps =
+        const OrderedSizeToBitmap& bitmaps =
             icon_bitmaps.GetBitmapsForPurpose(purpose);
         if (bitmaps.empty())
           continue;
@@ -1238,10 +1237,9 @@ class WriteIconsJob {
         if (create_result.HasErrors())
           return create_result;
 
-        for (const std::pair<const SquareSizePx, SkBitmap>& icon_bitmap :
-             bitmaps) {
+        for (const auto& [size, bitmap] : bitmaps) {
           TypedResult<bool> write_result =
-              EncodeAndWriteIcon(shortcuts_menu_icon_dir, icon_bitmap.second);
+              EncodeAndWriteIcon(shortcuts_menu_icon_dir, bitmap);
           if (write_result.HasErrors())
             return write_result;
         }
@@ -1293,7 +1291,10 @@ class WriteIconsJob {
                                        const SkBitmap& bitmap) {
     TRACE_EVENT0("ui",
                  "web_app_icon_manager::WriteIconsJob::EncodeAndWriteIcon");
-    DCHECK_NE(bitmap.colorType(), kUnknown_SkColorType);
+    CHECK_NE(bitmap.colorType(), kUnknown_SkColorType,
+             base::NotFatalUntil::M162);
+    // TODO(crbug.com/580255013): CHECK-exclusion: Convert to a CHECK once we
+    // are confident it won't be triggered.
     DCHECK_EQ(bitmap.width(), bitmap.height());
     base::FilePath icon_file =
         icons_dir.AppendASCII(base::StringPrintf("%i.png", bitmap.width()));
@@ -1383,10 +1384,9 @@ WebAppIconManager::~WebAppIconManager() = default;
 
 // static
 ReadIconMetadataCallback WebAppIconManager::BitmapsFromIconMetadataExtractor(
-    base::OnceCallback<void(std::map<int, SkBitmap>)> icon_metadata_callback) {
+    base::OnceCallback<void(OrderedSizeToBitmap)> icon_metadata_callback) {
   return base::BindOnce(
-      [](base::OnceCallback<void(std::map<int, SkBitmap>)>
-             icon_metadata_callback,
+      [](base::OnceCallback<void(OrderedSizeToBitmap)> icon_metadata_callback,
          IconMetadataFromDisk icon_metadata_from_disk) {
         std::move(icon_metadata_callback)
             .Run(std::move(icon_metadata_from_disk.icons_map));
@@ -1402,7 +1402,7 @@ void WebAppIconManager::WriteData(
     IconsMap other_icons_map,
     WriteDataCallback callback) {
   TRACE_EVENT0("ui", "WebAppIconManager::WriteData");
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
 
   icon_task_runner_->PostTaskAndReplyWithResult(
       FROM_HERE,
@@ -1421,7 +1421,7 @@ void WebAppIconManager::WritePendingIconData(
     IconBitmaps pending_manifest_icon_bitmaps,
     WriteDataCallback callback) {
   TRACE_EVENT0("ui", "WebAppIconManager::WriteData");
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
 
   icon_task_runner_->PostTaskAndReplyWithResult(
       FROM_HERE,
@@ -1437,7 +1437,7 @@ void WebAppIconManager::WritePendingIconData(
 
 void WebAppIconManager::DeleteData(webapps::AppId app_id,
                                    WriteDataCallback callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
 
   icon_task_runner_->PostTaskAndReplyWithResult(
       FROM_HERE,
@@ -1470,7 +1470,7 @@ void WebAppIconManager::Shutdown() {}
 bool WebAppIconManager::HasIcons(const webapps::AppId& app_id,
                                  IconPurpose purpose,
                                  const SortedSizesPx& icon_sizes) const {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   const WebApp* web_app = provider_->registrar_unsafe().GetAppById(app_id);
   if (!web_app)
     return false;
@@ -1482,7 +1482,7 @@ bool WebAppIconManager::HasIcons(const webapps::AppId& app_id,
 bool WebAppIconManager::HasTrustedIcons(const webapps::AppId& app_id,
                                         IconPurpose purpose,
                                         const SortedSizesPx& icon_sizes) const {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   // There can never be monochrome trusted icons.
   if (purpose == IconPurpose::MONOCHROME) {
     return false;
@@ -1502,7 +1502,7 @@ WebAppIconManager::FindIconMatchBigger(
     const std::vector<IconPurpose>& purposes,
     SquareSizePx min_size,
     bool skip_trusted_icons_for_favicons) const {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   const WebApp* web_app = provider_->registrar_unsafe().GetAppById(app_id);
   if (!web_app)
     return std::nullopt;
@@ -1550,7 +1550,7 @@ void WebAppIconManager::ReadTrustedIconsWithFallbackToManifestIcons(
     ReadIconMetadataCallback callback) {
   TRACE_EVENT0(
       "ui", "WebAppIconManager::ReadTrustedIconsWithFallbackToManifestIcons");
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
 
   const WebApp* web_app = provider_->registrar_unsafe().GetAppById(app_id);
   if (!web_app) {
@@ -1576,12 +1576,7 @@ void WebAppIconManager::ReadIconsForPendingUpdate(
     std::optional<IconPurpose> purpose_for_pending_info,
     ReadIconMetadataForUpdateCallback callback) {
   TRACE_EVENT0("ui", "WebAppIconManager::ReadIconsForPendingUpdate");
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  if (!base::FeatureList::IsEnabled(features::kWebAppPredictableAppUpdating)) {
-    std::move(callback).Run(IconMetadataForUpdate());
-    return;
-  }
-
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   if (!provider_->registrar_unsafe().GetAppById(app_id)) {
     std::move(callback).Run(IconMetadataForUpdate());
     return;
@@ -1611,7 +1606,7 @@ void WebAppIconManager::ReadAllShortcutMenuIconsWithTimestamp(
     ShortcutIconDataCallback callback) {
   TRACE_EVENT0("ui",
                "WebAppIconManager::ReadAllShortcutMenuIconsWithTimestamp");
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   const WebApp* web_app = provider_->registrar_unsafe().GetAppById(app_id);
   if (!web_app) {
     std::move(callback).Run(ShortcutIconDataVector());
@@ -1630,7 +1625,7 @@ void WebAppIconManager::ReadIconsLastUpdateTime(
     const webapps::AppId& app_id,
     ReadIconsUpdateTimeCallback callback) {
   TRACE_EVENT0("ui", "WebAppIconManager::ReadIconsLastUpdateTime");
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   const WebApp* web_app = provider_->registrar_unsafe().GetAppById(app_id);
   if (!web_app) {
     std::move(callback).Run(base::flat_map<SquareSizePx, base::Time>());
@@ -1681,7 +1676,7 @@ void WebAppIconManager::ReadIconsLastUpdateTime(
 void WebAppIconManager::ReadAllIcons(const webapps::AppId& app_id,
                                      ReadIconBitmapsCallback callback) {
   TRACE_EVENT0("ui", "WebAppIconManager::ReadAllIcons");
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   const WebApp* web_app = provider_->registrar_unsafe().GetAppById(app_id);
   if (!web_app) {
     std::move(callback).Run(WebAppBitmaps());
@@ -1729,7 +1724,7 @@ void WebAppIconManager::ReadAllShortcutsMenuIcons(
     const webapps::AppId& app_id,
     ReadShortcutsMenuIconsCallback callback) {
   TRACE_EVENT0("ui", "WebAppIconManager::ReadAllShortcutsMenuIcons");
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   const WebApp* web_app = provider_->registrar_unsafe().GetAppById(app_id);
   if (!web_app) {
     std::move(callback).Run(ShortcutsMenuIconBitmaps{});
@@ -1788,7 +1783,7 @@ void WebAppIconManager::ReadSmallestIcon(
     SquareSizePx min_size_in_px,
     ReadIconWithPurposeCallback callback) {
   TRACE_EVENT0("ui", "WebAppIconManager::ReadSmallestIcon");
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
 
   std::optional<IconSizeAndPurpose> best_icon =
       FindIconMatchBigger(app_id, purposes, min_size_in_px);
@@ -1813,7 +1808,7 @@ void WebAppIconManager::ReadSmallestCompressedIcon(
     SquareSizePx min_size_in_px,
     ReadCompressedIconWithPurposeCallback callback) {
   TRACE_EVENT0("ui", "WebAppIconManager::ReadSmallestCompressedIcon");
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
 
   std::optional<IconSizeAndPurpose> best_icon =
       FindIconMatchBigger(app_id, purposes, min_size_in_px);
@@ -1836,7 +1831,7 @@ void WebAppIconManager::OverwriteAppIconsFromPendingIcons(
     base::PassKey<ApplyPendingManifestUpdateCommand>,
     OverwriteAppIconsFromPendingIconsCallback callback) {
   TRACE_EVENT0("ui", "WebAppIconManager::OverwriteIconsFromPendingIcons");
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   if (!provider_->registrar_unsafe().GetInstallState(app_id)) {
     std::move(callback).Run(false);
     return;
@@ -1864,7 +1859,7 @@ void WebAppIconManager::DeletePendingIconData(
     DeletePendingPassKey,
     DeletePendingIconDataCallback callback) {
   TRACE_EVENT0("ui", "WebAppIconManager::DeletePendingIconData");
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   if (!provider_->registrar_unsafe().GetInstallState(app_id)) {
     std::move(callback).Run(false);
     return;
@@ -1914,7 +1909,7 @@ void WebAppIconManager::CopyIconsFromOneAppToAnother(
     base::PassKey<ApplyManifestMigrationCommand>,
     AppIconsCopySuccessCallback callback) {
   TRACE_EVENT0("ui", "WebAppIconManager::OverwriteIconsFromPendingIcons");
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   if (!provider_->registrar_unsafe().GetInstallState(from_app_id) ||
       !provider_->registrar_unsafe().GetInstallState(to_app_id)) {
     std::move(callback).Run(false);
@@ -1982,7 +1977,7 @@ void WebAppIconManager::ReadIconAndResize(const webapps::AppId& app_id,
   }
 
   if (!best_icon) {
-    std::move(callback).Run(SizeToBitmap());
+    std::move(callback).Run(OrderedSizeToBitmap());
     return;
   }
 
@@ -1992,7 +1987,7 @@ void WebAppIconManager::ReadIconAndResize(const webapps::AppId& app_id,
       base::BindOnce(ReadIconAndResizeBlocking, provider_->file_utils(),
                      web_apps_directory_, std::move(icon_id), desired_icon_size,
                      best_icon->is_trusted),
-      base::BindOnce(&LogErrorsCallCallback<SizeToBitmap>, GetWeakPtr(),
+      base::BindOnce(&LogErrorsCallCallback<OrderedSizeToBitmap>, GetWeakPtr(),
                      std::move(callback)));
 }
 
@@ -2131,13 +2126,13 @@ void WebAppIconManager::ReadUntrustedIcons(const webapps::AppId& app_id,
                                            const SortedSizesPx& icon_sizes,
                                            ReadIconMetadataCallback callback) {
   TRACE_EVENT0("ui", "WebAppIconManager::ReadIcons");
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
 
   if (!provider_->registrar_unsafe().GetAppById(app_id)) {
     std::move(callback).Run(IconMetadataFromDisk());
     return;
   }
-  DCHECK(HasIcons(app_id, purpose, icon_sizes));
+  CHECK(HasIcons(app_id, purpose, icon_sizes), base::NotFatalUntil::M162);
 
   icon_task_runner_->PostTaskAndReplyWithResult(
       FROM_HERE,
@@ -2156,7 +2151,7 @@ WebAppIconManager::FindIconMatchSmaller(
     const std::vector<IconPurpose>& purposes,
     SquareSizePx max_size,
     bool skip_trusted_icons_for_favicons) const {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   const WebApp* web_app = provider_->registrar_unsafe().GetAppById(app_id);
   if (!web_app)
     return std::nullopt;
@@ -2169,7 +2164,7 @@ WebAppIconManager::FindIconMatchSmaller(
       }
       // Must iterate sizes from smallest to largest.
       const SortedSizesPx& sizes = web_app->stored_trusted_icon_sizes(purpose);
-      for (SquareSizePx size : base::Reversed(sizes)) {
+      for (SquareSizePx size : std::views::reverse(sizes)) {
         if (size <= max_size) {
           return IconSizeAndPurpose{size, purpose, /*is_trusted=*/true};
         }
@@ -2181,7 +2176,7 @@ WebAppIconManager::FindIconMatchSmaller(
   for (IconPurpose purpose : purposes) {
     // Must iterate sizes from largest to smallest.
     const SortedSizesPx& sizes = web_app->downloaded_icon_sizes(purpose);
-    for (SquareSizePx size : base::Reversed(sizes)) {
+    for (SquareSizePx size : std::views::reverse(sizes)) {
       if (size <= max_size)
         return IconSizeAndPurpose{size, purpose};
     }

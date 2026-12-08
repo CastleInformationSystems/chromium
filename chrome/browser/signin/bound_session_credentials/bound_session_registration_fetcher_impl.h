@@ -11,16 +11,16 @@
 
 #include "base/functional/callback.h"
 #include "base/memory/raw_ref.h"
+#include "base/memory/weak_ptr.h"
 #include "base/timer/elapsed_timer.h"
 #include "base/types/expected.h"
 #include "chrome/browser/signin/bound_session_credentials/bound_session_cookie_refresh_service.h"
 #include "chrome/browser/signin/bound_session_credentials/bound_session_registration_fetcher.h"
 #include "chrome/browser/signin/bound_session_credentials/bound_session_registration_fetcher_param.h"
-#include "chrome/browser/signin/binding_key_registration_token_helper.h"
+#include "components/signin/public/base/binding_key_registration_token_helper.h"
 #include "components/unexportable_keys/service_error.h"
 #include "components/unexportable_keys/unexportable_key_id.h"
 #include "services/network/public/cpp/simple_url_loader.h"
-#include "url/gurl.h"
 
 namespace network {
 class SimpleURLLoader;
@@ -77,7 +77,7 @@ class BoundSessionRegistrationFetcherImpl
   void OnURLLoaderComplete(std::optional<std::string> response_body);
   void OnRegistrationTokenCreated(
       base::ElapsedTimer generate_registration_token_timer,
-      std::optional<BindingKeyRegistrationTokenHelper::Result> result);
+      std::optional<signin::BindingKeyRegistrationTokenHelper::Result> result);
 
   void StartFetchingRegistration(const std::string& registration_token);
 
@@ -97,9 +97,18 @@ class BoundSessionRegistrationFetcherImpl
   std::unique_ptr<network::SimpleURLLoader> url_loader_;
   std::optional<base::ElapsedTimer> registration_duration_;
   const scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory_;
-  std::unique_ptr<BindingKeyRegistrationTokenHelper>
+  std::unique_ptr<signin::BindingKeyRegistrationTokenHelper>
       registration_token_helper_;
 
   RegistrationCompleteCallback callback_;
+
+  // Must be the last member so that it's destroyed first. This invalidates
+  // weak pointers before any other member is destroyed, in particular before
+  // `registration_token_helper_`, which synchronously runs pending callbacks
+  // with a cancellation error from its destructor.
+  // TODO(crbug.com/514242898): Remove the factory once `UnexportableKeyLoader`
+  // no longer invokes callbacks from its destructor.
+  base::WeakPtrFactory<BoundSessionRegistrationFetcherImpl> weak_ptr_factory_{
+      this};
 };
 #endif  // CHROME_BROWSER_SIGNIN_BOUND_SESSION_CREDENTIALS_BOUND_SESSION_REGISTRATION_FETCHER_IMPL_H_

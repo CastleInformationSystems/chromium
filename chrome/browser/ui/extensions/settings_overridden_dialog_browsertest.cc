@@ -2,6 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+// NOTE: For new tests, consider adding them to
+// chrome/browser/ui/extensions/settings_overridden_dialog_interactive_uitest.cc
+// which supports more complex interaction and explicit-choice dialogs.
+
 #include "chrome/browser/ui/extensions/settings_overridden_dialog.h"
 
 #include <algorithm>
@@ -9,15 +13,16 @@
 #include "base/memory/raw_ptr.h"
 #include "base/path_service.h"
 #include "base/strings/string_util.h"
+#include "base/task/current_thread.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
 #include "chrome/browser/extensions/chrome_test_extension_loader.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
-#include "chrome/browser/ui/extensions/extensions_dialogs.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/extensions/settings_api_bubble_helpers.h"
+#include "chrome/browser/ui/extensions/settings_overridden_dialog.h"
 #include "chrome/browser/ui/extensions/settings_overridden_dialog_controller.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/test/test_browser_dialog.h"
@@ -32,6 +37,7 @@
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "extensions/common/extension_features.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/views/test/widget_test.h"
 #include "ui/views/widget/any_widget_observer.h"
 #include "ui/views/widget/widget.h"
@@ -58,7 +64,7 @@ class TestDialogController : public SettingsOverriddenDialogController {
  private:
   bool ShouldShow() override { return true; }
   ShowParams GetShowParams() override { return show_params_; }
-  void OnDialogShown() override {}
+  void OnDialogWillBeShown() override {}
   void HandleDialogResult(DialogResult result) override {
     ASSERT_FALSE(dialog_result_out_->has_value());
     *dialog_result_out_ = result;
@@ -86,7 +92,7 @@ class SettingsOverriddenDialogBrowserTest : public DialogBrowserTest {
   void SetUpOnMainThread() override {
     DialogBrowserTest::SetUpOnMainThread();
     search_test_utils::WaitForTemplateURLServiceToLoad(
-        TemplateURLServiceFactory::GetForProfile(browser()->profile()));
+        TemplateURLServiceFactory::GetForProfile(browser()->GetProfile()));
   }
 
   void ShowUi(const std::string& name) override {
@@ -111,7 +117,8 @@ class SettingsOverriddenDialogBrowserTest : public DialogBrowserTest {
 
   // Creates, shows, and returns a dialog anchored to the given `browser`. The
   // dialog is owned by the views framework.
-  views::Widget* ShowSimpleDialog(bool show_icon, Browser* browser) {
+  views::Widget* ShowSimpleDialog(bool show_icon,
+                                  BrowserWindowInterface* browser) {
     SettingsOverriddenDialogController::ShowParams params(
         u"Settings overridden dialog title",
         u"Settings overriden dialog body, which is quite a bit "
@@ -127,8 +134,10 @@ class SettingsOverriddenDialogBrowserTest : public DialogBrowserTest {
     extensions::ShowSettingsOverriddenDialog(
         std::make_unique<TestDialogController>(std::move(params),
                                                &dialog_result_),
-        browser->window()->GetNativeWindow());
-    return waiter.WaitIfNeededAndGet();
+        browser->GetWindow()->GetNativeWindow());
+    views::Widget* widget = waiter.WaitIfNeededAndGet();
+    EXPECT_TRUE(base::test::RunUntil([&] { return widget->IsVisible(); }));
+    return widget;
   }
 
   void ShowNtpOverriddenDefaultDialog() {
@@ -161,7 +170,7 @@ class SettingsOverriddenDialogBrowserTest : public DialogBrowserTest {
       // to succeed. But we can still check that the user was sent to
       // example.com (the new search engine).
       EXPECT_EQ("www.example.com", browser()
-                                       ->tab_strip_model()
+                                       ->GetTabStripModel()
                                        ->GetActiveWebContents()
                                        ->GetLastCommittedURL()
                                        .host());
@@ -177,7 +186,7 @@ class SettingsOverriddenDialogBrowserTest : public DialogBrowserTest {
     base::FilePath test_root_path;
     ASSERT_TRUE(base::PathService::Get(chrome::DIR_TEST_DATA, &test_root_path));
 
-    Profile* const profile = browser()->profile();
+    Profile* const profile = browser()->GetProfile();
     scoped_refptr<const extensions::Extension> extension =
         extensions::ChromeTestExtensionLoader(profile).LoadExtension(
             test_root_path.AppendASCII("extensions/api_test/override/newtab"));
@@ -188,7 +197,7 @@ class SettingsOverriddenDialogBrowserTest : public DialogBrowserTest {
     base::FilePath test_root_path;
     ASSERT_TRUE(base::PathService::Get(chrome::DIR_TEST_DATA, &test_root_path));
 
-    Profile* const profile = browser()->profile();
+    Profile* const profile = browser()->GetProfile();
     scoped_refptr<const extensions::Extension> extension =
         extensions::ChromeTestExtensionLoader(profile).LoadExtension(
             test_root_path.AppendASCII("extensions/search_provider_override"));
@@ -197,8 +206,8 @@ class SettingsOverriddenDialogBrowserTest : public DialogBrowserTest {
 
   void NavigateToNewTab() {
     ui_test_utils::NavigateToURLWithDisposition(
-        browser(), GURL(chrome::kChromeUINewTabURL),
-        WindowOpenDisposition::NEW_FOREGROUND_TAB,
+        browser(), chrome::ChromeUINewTabURLAsGURL(),
+        ui::mojom::WindowOpenDisposition::kNewForegroundTab,
         ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
   }
 
@@ -208,7 +217,7 @@ class SettingsOverriddenDialogBrowserTest : public DialogBrowserTest {
     }
 
     TemplateURLService* const template_url_service =
-        TemplateURLServiceFactory::GetForProfile(browser()->profile());
+        TemplateURLServiceFactory::GetForProfile(browser()->GetProfile());
 
     bool new_search_shows_in_default_list = true;
     // If the test requires a search engine that doesn't show in the default
@@ -238,7 +247,7 @@ class SettingsOverriddenDialogBrowserTest : public DialogBrowserTest {
     ui_test_utils::SendToOmniboxAndSubmit(browser(), "Penguin",
                                           base::TimeTicks::Now());
     content::WaitForLoadStop(
-        browser()->tab_strip_model()->GetActiveWebContents());
+        browser()->GetTabStripModel()->GetActiveWebContents());
   }
 
   std::string test_name_;
@@ -319,7 +328,8 @@ IN_PROC_BROWSER_TEST_F(SearchOverriddenLegacyDialogBrowserTest,
 // controller that it was closed without any user action.
 IN_PROC_BROWSER_TEST_F(SettingsOverriddenDialogBrowserTest,
                        DialogWindowClosed) {
-  Browser* second_browser = CreateBrowser(browser()->profile());
+  BrowserWindowInterface* second_browser =
+      CreateBrowser(browser()->GetProfile());
   ASSERT_TRUE(second_browser);
 
   views::Widget* dialog = ShowSimpleDialog(false, second_browser);

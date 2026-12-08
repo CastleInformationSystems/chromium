@@ -5,10 +5,12 @@
 #include "third_party/blink/renderer/core/layout/flex/flex_layout_algorithm.h"
 
 #include "testing/gmock/include/gmock/gmock.h"
+#include "third_party/blink/renderer/core/css/resolver/style_resolver.h"
 #include "third_party/blink/renderer/core/layout/base_layout_algorithm_test.h"
 #include "third_party/blink/renderer/core/layout/block_node.h"
 #include "third_party/blink/renderer/core/layout/flex/devtools_flex_info.h"
 #include "third_party/blink/renderer/core/layout/flex/layout_flexible_box.h"
+#include "third_party/blink/renderer/core/layout/gap/flex_gap_geometry.h"
 #include "third_party/blink/renderer/core/layout/length_utils.h"
 #include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
 #include "third_party/blink/renderer/core/testing/core_unit_test_helper.h"
@@ -31,7 +33,7 @@ class FlexLayoutAlgorithmTest : public BaseLayoutAlgorithmTest {
     if (!flex) {
       return nullptr;
     }
-    flex->SetNeedsLayoutForDevtools();
+    flex->SetNeedsDevtoolsInfo();
     UpdateAllLifecyclePhasesForTest();
     return flex->FlexLayoutData();
   }
@@ -68,7 +70,6 @@ TEST_F(FlexLayoutAlgorithmTest, ReplacedAspectRatioPrecision) {
 }
 
 TEST_F(FlexLayoutAlgorithmTest, GapDecorationsOneLine) {
-  ScopedCSSGapDecorationForTest scoped_gap_decoration(true);
   SetBodyInnerHTML(R"HTML(
     <style>
     body {
@@ -141,7 +142,6 @@ TEST_F(FlexLayoutAlgorithmTest, GapDecorationsOneLine) {
 }
 
 TEST_F(FlexLayoutAlgorithmTest, GapDecorationsBasic) {
-  ScopedCSSGapDecorationForTest scoped_gap_decoration(true);
   SetBodyInnerHTML(R"HTML(
     <style>
     body {
@@ -218,7 +218,6 @@ TEST_F(FlexLayoutAlgorithmTest, GapDecorationsBasic) {
 
 TEST_F(FlexLayoutAlgorithmTest,
        GapDecorationsContentEndPastContainer) {
-  ScopedCSSGapDecorationForTest scoped_gap_decoration(true);
   SetBodyInnerHTML(R"HTML(
     <style>
     body {
@@ -284,7 +283,6 @@ TEST_F(FlexLayoutAlgorithmTest,
 }
 
 TEST_F(FlexLayoutAlgorithmTest, GapDecorationsNonAlignedColumn) {
-  ScopedCSSGapDecorationForTest scoped_gap_decoration(true);
   SetBodyInnerHTML(R"HTML(
     <style>
 body {
@@ -370,7 +368,6 @@ body {
 }
 
 TEST_F(FlexLayoutAlgorithmTest, GapDecorationsNonAlignedColumn2) {
-  ScopedCSSGapDecorationForTest scoped_gap_decoration(true);
   SetBodyInnerHTML(R"HTML(
     <style>
 body {
@@ -455,7 +452,6 @@ body {
 
 TEST_F(FlexLayoutAlgorithmTest,
        GapDecorationsVerticalFlexAlignedCenter) {
-  ScopedCSSGapDecorationForTest scoped_gap_decoration(true);
   SetBodyInnerHTML(R"HTML(
     <style>
 body {
@@ -541,7 +537,6 @@ body {
 
 TEST_F(FlexLayoutAlgorithmTest,
        GapDecorationsVerticalFlexAlignedStart) {
-  ScopedCSSGapDecorationForTest scoped_gap_decoration(true);
   SetBodyInnerHTML(R"HTML(
     <style>
 body {
@@ -627,7 +622,6 @@ body {
 
 TEST_F(FlexLayoutAlgorithmTest,
        GapDecorationsVerticalFlexAlignedStretch) {
-  ScopedCSSGapDecorationForTest scoped_gap_decoration(true);
   SetBodyInnerHTML(R"HTML(
     <style>
 body {
@@ -712,7 +706,6 @@ body {
 }
 
 TEST_F(FlexLayoutAlgorithmTest, GapDecorationsColumnFlexDirection) {
-  ScopedCSSGapDecorationForTest scoped_gap_decoration(true);
   SetBodyInnerHTML(R"HTML(
     <style>
     body {
@@ -795,7 +788,6 @@ TEST_F(FlexLayoutAlgorithmTest, GapDecorationsColumnFlexDirection) {
 }
 
 TEST_F(FlexLayoutAlgorithmTest, GapDecorationsContentDistributionGaps) {
-  ScopedCSSGapDecorationForTest scoped_gap_decoration(true);
   SetBodyInnerHTML(R"HTML(
     <style>
     body {
@@ -876,15 +868,15 @@ TEST_F(FlexLayoutAlgorithmTest, GapDecorationsContentDistributionGaps) {
   // Validate per-line effective gap sizes (column-gap + content distribution
   // space). Line 1: 5 items, free = 50px, space-between = 12.5px.
   // Line 2: 4 items, free = 120px, space-between = 40px.
-  EXPECT_EQ(gap_geometry->GetFlexCrossGapSize(0), LayoutUnit(12.5));
-  EXPECT_EQ(gap_geometry->GetFlexCrossGapSize(1), LayoutUnit(40));
+  const auto& flex_gap_geometry = To<FlexGapGeometry>(*gap_geometry);
+  EXPECT_EQ(flex_gap_geometry.GetCrossGapSizeForLine(0), LayoutUnit(12.5));
+  EXPECT_EQ(flex_gap_geometry.GetCrossGapSizeForLine(1), LayoutUnit(40));
 
   VerifyCrossGaps(expected_column_gaps, column_gaps);
 }
 
 TEST_F(FlexLayoutAlgorithmTest,
        GapDecorationsContentDistributionGapsBetweenLines) {
-  ScopedCSSGapDecorationForTest scoped_gap_decoration(true);
   SetBodyInnerHTML(R"HTML(
     <style>
     body {
@@ -1130,6 +1122,48 @@ TEST_F(FlexLayoutAlgorithmTest, DevtoolsAutoScrollbar) {
 
   devtools = LayoutForDevtools();
   EXPECT_TRUE(devtools);
+}
+
+TEST_F(FlexLayoutAlgorithmTest, SingleAxisScrollerAutoMinSizeUseCount) {
+  ScopedSingleAxisScrollContainersForTest single_axis_scroll_containers(true);
+
+  SetBodyInnerHTML(R"HTML(
+    <div style='display: flex'>
+      <div style='overflow-x: clip; overflow-y: auto; min-width: 0'></div>
+    </div>
+  )HTML");
+  EXPECT_FALSE(
+      GetDocument().IsUseCounted(WebFeature::kSingleAxisScrollerAutoMinSize));
+  GetDocument().ClearUseCounterForTesting(
+      WebFeature::kSingleAxisScrollerAutoMinSize);
+
+  SetBodyInnerHTML(R"HTML(
+    <div style='display: flex'>
+      <div style='overflow-x: clip; overflow-y: auto'></div>
+    </div>
+  )HTML");
+  EXPECT_TRUE(
+      GetDocument().IsUseCounted(WebFeature::kSingleAxisScrollerAutoMinSize));
+  GetDocument().ClearUseCounterForTesting(
+      WebFeature::kSingleAxisScrollerAutoMinSize);
+
+  SetBodyInnerHTML(R"HTML(
+    <div style='display: flex; flex-direction: column'>
+      <div style='overflow-x: auto; overflow-y: clip'></div>
+    </div>
+  )HTML");
+  EXPECT_TRUE(
+      GetDocument().IsUseCounted(WebFeature::kSingleAxisScrollerAutoMinSize));
+  GetDocument().ClearUseCounterForTesting(
+      WebFeature::kSingleAxisScrollerAutoMinSize);
+
+  SetBodyInnerHTML(R"HTML(
+    <div style='display: flex'>
+      <div style='overflow-y: auto'></div>
+    </div>
+  )HTML");
+  EXPECT_FALSE(
+      GetDocument().IsUseCounted(WebFeature::kSingleAxisScrollerAutoMinSize));
 }
 
 }  // namespace

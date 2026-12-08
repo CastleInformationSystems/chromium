@@ -7,49 +7,51 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
-#include <type_traits>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "base/callback_list.h"
 #include "base/cancelable_callback.h"
 #include "base/check.h"
 #include "base/containers/circular_deque.h"
+#include "base/containers/flat_map.h"
 #include "base/containers/map_util.h"
+#include "base/containers/to_value_list.h"
 #include "base/containers/unique_ptr_adapters.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/location.h"
+#include "base/logging.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
+#include "base/observer_list.h"
 #include "base/rand_util.h"
 #include "base/scoped_observation.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
-#include "base/timer/timer.h"
 #include "base/types/expected.h"
 #include "base/types/expected_macros.h"
-#include "base/types/optional_util.h"
 #include "base/values.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/web_applications/isolated_web_apps/commands/isolated_web_app_apply_update_command.h"
-#include "chrome/browser/web_applications/isolated_web_apps/commands/isolated_web_app_install_command_helper.h"
-#include "chrome/browser/web_applications/isolated_web_apps/install/isolated_web_app_install_source.h"
-#include "chrome/browser/web_applications/isolated_web_apps/install/non_installed_bundle_inspection_context.h"
 #include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_trust_checker.h"
 #include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_url_info.h"
-#include "chrome/browser/web_applications/isolated_web_apps/policy/isolated_web_app_external_install_options.h"
-#include "chrome/browser/web_applications/isolated_web_apps/policy/isolated_web_app_policy_manager.h"
-#include "chrome/browser/web_applications/isolated_web_apps/runtime_data/chrome_iwa_runtime_data_provider.h"
+#include "chrome/browser/web_applications/isolated_web_apps/key_rotation_util.h"
 #include "chrome/browser/web_applications/isolated_web_apps/update/isolated_web_app_update_apply_task.h"
 #include "chrome/browser/web_applications/isolated_web_apps/update/isolated_web_app_update_apply_waiter.h"
-#include "chrome/browser/web_applications/isolated_web_apps/update/isolated_web_app_update_discovery_task.h"
+#include "chrome/browser/web_applications/isolated_web_apps/update/isolated_web_app_update_check_and_prepare_task.h"
 #include "chrome/browser/web_applications/web_app_command_scheduler.h"
 #include "chrome/browser/web_applications/web_app_filter.h"
 #include "chrome/browser/web_applications/web_app_install_manager.h"
-#include "chrome/browser/web_applications/web_app_management_type.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_registrar.h"
+#include "chrome/browser/web_applications/web_app_ui_manager.h"
+#include "chrome/common/chrome_features.h"
 #include "chrome/common/pref_names.h"
 #include "components/keep_alive_registry/keep_alive_types.h"
 #include "components/keep_alive_registry/scoped_keep_alive.h"
@@ -57,8 +59,11 @@
 #include "components/web_package/signed_web_bundles/signed_web_bundle_id.h"
 #include "components/webapps/common/web_app_id.h"
 #include "components/webapps/isolated_web_apps/error/uma_logging.h"
+#include "components/webapps/isolated_web_apps/key_distribution/iwa_runtime_data_provider.h"
+#include "components/webapps/isolated_web_apps/types/isolated_web_app_external_install_options.h"
 #include "components/webapps/isolated_web_apps/types/iwa_origin.h"
-#include "components/webapps/isolated_web_apps/types/storage_location.h"
+#include "components/webapps/isolated_web_apps/types/iwa_version.h"
+#include "components/webapps/isolated_web_apps/types/source.h"
 #include "components/webapps/isolated_web_apps/types/update_channel.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/isolated_web_apps_policy.h"
@@ -67,6 +72,7 @@
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/ash/app_mode/isolated_web_app/kiosk_iwa_policy_util.h"
+#include "chrome/browser/web_applications/isolated_web_apps/update/isolated_web_app_update_notification_service.h"
 #include "chromeos/components/kiosk/kiosk_utils.h"
 #endif
 
@@ -94,9 +100,7 @@ IsolatedWebAppUpdateOptions& IsolatedWebAppUpdateOptions::operator=(
     IsolatedWebAppUpdateOptions&& other) = default;
 IsolatedWebAppUpdateOptions::~IsolatedWebAppUpdateOptions() = default;
 
-// This helper class acts similarly to `IsolatedWebAppUpdateDiscoveryTask`, the
-// difference being that this class is for discovering local updates for
-// dev-mode installed IWAs.
+// Helper for discovering local updates for dev-mode installed IWAs.
 class IsolatedWebAppUpdateManager::LocalDevModeUpdateDiscoverer {
  public:
   using Callback =
@@ -124,8 +128,7 @@ class IsolatedWebAppUpdateManager::LocalDevModeUpdateDiscoverer {
 
     provider_->scheduler().PrepareAndStoreIsolatedWebAppUpdate(
         IsolatedWebAppUpdatePrepareAndStoreCommand::UpdateInfo(
-            location,
-            /*expected_version=*/std::nullopt),
+            location, /*expected_version=*/std::nullopt),
         url_info, /*optional_keep_alive=*/nullptr,
         /*optional_profile_keep_alive=*/nullptr,
         base::BindOnce(&LocalDevModeUpdateDiscoverer::OnUpdatePrepared,
@@ -140,10 +143,8 @@ class IsolatedWebAppUpdateManager::LocalDevModeUpdateDiscoverer {
       Callback callback,
       IsolatedWebAppUpdatePrepareAndStoreCommandResult result) {
     std::move(callback).Run(
-        result
-            .transform(
-                [](const auto& success) { return success.update_version; })
-            .transform_error([](const auto& error) { return error.message; }));
+        result.transform([](const auto& ok) { return ok.update_version; })
+            .transform_error([](const auto& err) { return err.message; }));
   }
 
   raw_ref<Profile> profile_;
@@ -163,15 +164,28 @@ constexpr net::BackoffEntry::Policy kUpdateRetryBackoffPolicy = {
     .always_use_initial_delay = false,
 };
 
-using IwaBundleIdToUpdateOptionsMap =
-    base::flat_map<web_package::SignedWebBundleId, IsolatedWebAppUpdateOptions>;
+struct UpdateInfo {
+  IsolatedWebAppUrlInfo url_info;
+  IsolatedWebAppUpdateOptions update_options;
+};
 
-IwaBundleIdToUpdateOptionsMap GetForceInstalledPolicyIsolatedWebApps(
+IwaBundleIdToUpdateOptionsMap GetBundleIdToIsolatedWebAppsUpdateOptionsMap(
     Profile* profile) {
   IwaBundleIdToUpdateOptionsMap result;
-
+#if BUILDFLAG(IS_CHROMEOS)
+  if (chromeos::IsKioskSession()) {
+    if (auto kiosk_data = ash::GetCurrentKioskIwaUpdateData()) {
+      result[kiosk_data->web_bundle_id] = IsolatedWebAppUpdateOptions(
+          kiosk_data->update_manifest_url, kiosk_data->update_channel,
+          kiosk_data->allow_downgrades, kiosk_data->pinned_version);
+    }
+    return result;
+  }
+#endif
+  // Data coming from IWA policy source takes precedence.
   for (const auto& install_options :
-       IsolatedWebAppPolicyManager::GetIwaInstallForceList(*profile)) {
+       ParseIwaInstallForceList(profile->GetPrefs()->GetList(
+           prefs::kIsolatedWebAppInstallForceList))) {
     result.emplace(
         install_options.web_bundle_id(),
         IsolatedWebAppUpdateOptions(install_options.update_manifest_url(),
@@ -180,62 +194,25 @@ IwaBundleIdToUpdateOptionsMap GetForceInstalledPolicyIsolatedWebApps(
                                     install_options.pinned_version()));
   }
 
-  return result;
-}
-
-#if BUILDFLAG(IS_CHROMEOS)
-IwaBundleIdToUpdateOptionsMap GetKioskPolicyIsolatedWebApps() {
-  IwaBundleIdToUpdateOptionsMap result;
-  std::optional<ash::KioskIwaUpdateData> kiosk_iwa_policy_data =
-      ash::GetCurrentKioskIwaUpdateData();
-  if (kiosk_iwa_policy_data) {
-    result[kiosk_iwa_policy_data->web_bundle_id] =
-        IsolatedWebAppUpdateOptions(kiosk_iwa_policy_data->update_manifest_url,
-                                    kiosk_iwa_policy_data->update_channel,
-                                    kiosk_iwa_policy_data->allow_downgrades,
-                                    kiosk_iwa_policy_data->pinned_version);
-  }
-  return result;
-}
-#endif
-
-IwaBundleIdToUpdateOptionsMap GetIsolatedWebAppsWithOnlyUserManagement(
-    Profile* profile) {
-  IwaBundleIdToUpdateOptionsMap result;
   for (const WebApp& iwa :
        web_app::WebAppProvider::GetForWebApps(profile)
            ->registrar_unsafe()
            .GetApps(WebAppFilter::IsIsolatedWebAppWithOnlyUserManagement())) {
     auto url_info = IsolatedWebAppUrlInfo::Create(iwa.start_url());
     CHECK(url_info.has_value());
-
     if (!iwa.isolation_data()->update_manifest_url()) {
       continue;
     }
-
-    result[url_info->web_bundle_id()] = IsolatedWebAppUpdateOptions(
-        *iwa.isolation_data()->update_manifest_url());
+    UpdateChannel update_channel =
+        iwa.isolation_data()->update_channel().value_or(
+            UpdateChannel::default_channel());
+    result.emplace(
+        url_info->web_bundle_id(),
+        IsolatedWebAppUpdateOptions(
+            *iwa.isolation_data()->update_manifest_url(), update_channel,
+            /*allow_downgrades=*/false,
+            /*pinned_version=*/std::nullopt));
   }
-  return result;
-}
-
-IwaBundleIdToUpdateOptionsMap GetBundleIdToIsolatedWebAppsUpdateOptionsMap(
-    Profile* profile) {
-#if BUILDFLAG(IS_CHROMEOS)
-  // DeviceLocalAccounts policy defines an IWA used in kiosk mode.
-  // IsolatedWebAppInstallForceList is used in other session types.
-  if (chromeos::IsKioskSession()) {
-    return GetKioskPolicyIsolatedWebApps();
-  }
-#endif
-  IwaBundleIdToUpdateOptionsMap result =
-      GetIsolatedWebAppsWithOnlyUserManagement(profile);
-
-  // Data coming from IWA policy source takes precedence.
-  for (auto& [id, options] : GetForceInstalledPolicyIsolatedWebApps(profile)) {
-    result.insert_or_assign(id, std::move(options));
-  }
-
   return result;
 }
 
@@ -248,7 +225,6 @@ bool ShouldProceedWithAppUpdate(
       (pinned_version < isolation_data.version() && allow_downgrades)) {
     return true;
   }
-
   if (pinned_version == isolation_data.version()) {
     if (auto kr_data = GetKeyRotationData(web_bundle_id, isolation_data)) {
       return !kr_data->current_installation_has_rk;
@@ -260,24 +236,58 @@ bool ShouldProceedWithAppUpdate(
 std::vector<webapps::AppId> GetIwasAffectedByRecentKeyRotation(
     WebAppProvider& provider) {
   std::vector<webapps::AppId> iwa_ids;
-
-  // Queue updates for all apps affected by key rotation.
   for (const auto& iwa :
        provider.registrar_unsafe().GetApps(WebAppFilter::IsIsolatedApp())) {
     auto web_bundle_id = IwaOrigin::Create(iwa.scope())->web_bundle_id();
     std::optional<KeyRotationData> data =
         GetKeyRotationData(web_bundle_id, *iwa.isolation_data());
-    // If there's no KR data or either the bundle or the pending update already
-    // includes the rotated key, there's no need to rush with updates.
     if (!data ||
         (data->current_installation_has_rk || data->pending_update_has_rk)) {
       continue;
     }
-
     iwa_ids.push_back(iwa.app_id());
   }
-
   return iwa_ids;
+}
+
+std::optional<UpdateInfo> GetUpdateOptionsIfAllowed(
+    Profile& profile,
+    const WebApp* web_app,
+    const IwaBundleIdToUpdateOptionsMap& id_to_update_options_map) {
+  // Never automatically update IWAs installed in dev mode. Updates for dev
+  // mode apps can be triggered manually from the browser's dev mode UI.
+  if (!web_app || !web_app->isolation_data() ||
+      web_app->isolation_data()->location().dev_mode()) {
+    return std::nullopt;
+  }
+
+  ASSIGN_OR_RETURN(
+      auto url_info,
+      IsolatedWebAppUrlInfo::Create(web_app->manifest_id().value()),
+      [](auto) -> std::optional<UpdateInfo> { return std::nullopt; });
+
+  const IsolatedWebAppUpdateOptions* update_options =
+      base::FindOrNull(id_to_update_options_map, url_info.web_bundle_id());
+  if (!update_options) {
+    return std::nullopt;
+  }
+
+  if (!IsolatedWebAppTrustChecker::IsOperationAllowed(
+           profile, url_info.web_bundle_id(), /*dev_mode=*/false,
+           IwaUpdateOperation{})
+           .has_value()) {
+    return std::nullopt;
+  }
+
+  if (update_options->pinned_version.has_value() &&
+      !ShouldProceedWithAppUpdate(
+          *update_options->pinned_version, update_options->allow_downgrades,
+          url_info.web_bundle_id(), *web_app->isolation_data())) {
+    return std::nullopt;
+  }
+
+  return UpdateInfo{.url_info = std::move(url_info),
+                    .update_options = *update_options};
 }
 
 }  // namespace
@@ -301,24 +311,25 @@ void IsolatedWebAppUpdateManager::SetProvider(base::PassKey<WebAppProvider>,
 }
 
 void IsolatedWebAppUpdateManager::Start() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   if (!content::AreIsolatedWebAppsEnabled(&*profile_)) {
     return;
   }
 
   has_started_ = true;
+#if BUILDFLAG(IS_CHROMEOS)
+  update_notification_service_ =
+      std::make_unique<IsolatedWebAppUpdateNotificationService>(*profile_,
+                                                                *provider_);
+#endif
   install_manager_observation_.Observe(&provider_->install_manager());
   runtime_data_changed_subscription_ =
-      ChromeIwaRuntimeDataProvider::GetInstance().OnRuntimeDataChanged(
+      IwaRuntimeDataProvider::GetInstance().OnRuntimeDataChanged(
           base::BindRepeating(
               &IsolatedWebAppUpdateManager::OnRuntimeDataChanged,
               weak_factory_.GetWeakPtr()));
 
   if (!IsAnyIwaInstalled()) {
-    // If no IWA is installed, then we do not need to regularly check for
-    // updates and can therefore be a little more efficient.
-    // `install_manager_observation_` will take care of starting the timer once
-    // an IWA is installed.
     return;
   }
 
@@ -330,28 +341,16 @@ void IsolatedWebAppUpdateManager::Start() {
     auto url_info = IsolatedWebAppUrlInfo::Create(web_app.scope());
     CHECK(url_info.has_value());
 
-    // Off the record profiles cannot have `ScopedProfileKeepAlive`s.
-    auto profile_keep_alive = std::make_unique<ScopedProfileKeepAlive>(
-        &*profile_, ProfileKeepAliveOrigin::kIsolatedWebAppUpdate);
-
-    // During startup of the `IsolatedWebAppUpdateManager`, we do not use
-    // `IsolatedWebAppUpdateApplyWaiter`s to wait for all windows to close
-    // before applying the update. Instead, we schedule the update apply tasks
-    // directly (but do not start them yet). These tasks will be started one
-    // after the other eventually (see the `BEST_EFFORT` call below), or via
-    // `MaybeWaitUntilPendingUpdateIsApplied` if a window for an to-be-updated
-    // app is opened.
-    //
-    // At this point, it is guaranteed that no IWA window has loaded, since the
-    // `IsolatedWebAppURLLoaderFactory` can only create `URLLoader`s for IWAs
-    // after the `WebAppProvider` has fully started, and this code runs as part
-    // of the startup process of the `WebAppProvider`.
+    // During startup, no IWA window has loaded yet, so pending update apply
+    // tasks can be queued directly without `IsolatedWebAppUpdateApplyWaiter`.
     task_queue_.Push(std::make_unique<IsolatedWebAppUpdateApplyTask>(
         *url_info,
         std::make_unique<ScopedKeepAlive>(
             KeepAliveOrigin::ISOLATED_WEB_APP_UPDATE,
             KeepAliveRestartOption::DISABLED),
-        std::move(profile_keep_alive), provider_->scheduler(), &*profile_));
+        std::make_unique<ScopedProfileKeepAlive>(
+            &*profile_, ProfileKeepAliveOrigin::kIsolatedWebAppUpdate),
+        provider_->scheduler(), &*profile_));
   }
 
   content::GetUIThreadTaskRunner({base::TaskPriority::BEST_EFFORT})
@@ -361,31 +360,33 @@ void IsolatedWebAppUpdateManager::Start() {
 }
 
 void IsolatedWebAppUpdateManager::DelayedStart() {
-  // Kick-off task processing. The task queue can already contain
-  // `IsolatedWebAppUpdateApplyTask`s for updates that are pending from the last
-  // browser session and were created in `IsolatedWebAppUpdateManager::Start`.
   task_queue_.MaybeStartNextTask();
-
-  QueueUpdateDiscoveryTasks();
+  if (base::FeatureList::IsEnabled(features::kIsolatedWebAppFastUpdateCheck)) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce(
+            base::IgnoreResult(&IsolatedWebAppUpdateManager::
+                                   QueueUpdateDiscoverAndPrepareTasks),
+            weak_factory_.GetWeakPtr()),
+        base::Minutes(1));
+  } else {
+    QueueUpdateDiscoverAndPrepareTasks();
+  }
 }
 
 void IsolatedWebAppUpdateManager::Shutdown() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-
-  // Stop all potentially ongoing tasks and avoid scheduling new tasks.
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   install_manager_observation_.Reset();
   runtime_data_changed_subscription_ = {};
   next_update_discovery_check_.Reset();
   task_queue_.Clear();
   update_apply_waiters_.clear();
+#if BUILDFLAG(IS_CHROMEOS)
+  update_notification_service_.reset();
+#endif
 }
 
 base::Value IsolatedWebAppUpdateManager::AsDebugValue() const {
-  base::ListValue update_apply_waiters;
-  for (const auto& [app_id, waiter] : update_apply_waiters_) {
-    update_apply_waiters.Append(waiter->AsDebugValue());
-  }
-
   return base::Value(
       base::DictValue()
           .Set("automatic_updates_enabled", automatic_updates_enabled_)
@@ -395,7 +396,10 @@ base::Value IsolatedWebAppUpdateManager::AsDebugValue() const {
           .Set("next_update_discovery_check",
                next_update_discovery_check_.AsDebugValue())
           .Set("task_queue", task_queue_.AsDebugValue())
-          .Set("update_apply_waiters", std::move(update_apply_waiters)));
+          .Set("update_apply_waiters",
+               base::ToValueList(update_apply_waiters_, [](const auto& entry) {
+                 return entry.second->AsDebugValue();
+               })));
 }
 
 bool IsolatedWebAppUpdateManager::IsUpdateBeingApplied(
@@ -406,27 +410,19 @@ bool IsolatedWebAppUpdateManager::IsUpdateBeingApplied(
 void IsolatedWebAppUpdateManager::PrioritizeUpdateAndWait(
     const webapps::AppId& app_id,
     base::OnceCallback<void(IsolatedWebAppApplyUpdateCommandResult)> callback) {
-  PrioritizeUpdateAndWaitImpl(app_id, std::move(callback));
-}
-
-void IsolatedWebAppUpdateManager::PrioritizeUpdateAndWaitImpl(
-    const webapps::AppId& app_id,
-    base::OnceCallback<void(IsolatedWebAppApplyUpdateCommandResult)> callback) {
-  bool task_has_started =
-      task_queue_.EnsureQueuedUpdateApplyTaskHasStarted(app_id);
-  if (task_has_started) {
+  if (task_queue_.EnsureQueuedUpdateApplyTaskHasStarted(app_id)) {
     on_update_finished_callbacks_
         .try_emplace(app_id, std::make_unique<base::OnceCallbackList<void(
                                  IsolatedWebAppApplyUpdateCommandResult)>>())
         .first->second->AddUnsafe(std::move(callback));
-  } else {
-    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE,
-        base::BindOnce(
-            std::move(callback),
-            base::unexpected(IsolatedWebAppApplyUpdateCommandError{
-                .message = "Update is not currently being applied."})));
+    return;
   }
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          std::move(callback),
+          base::unexpected(IsolatedWebAppApplyUpdateCommandError{
+              .message = "Update is not currently being applied."})));
 }
 
 void IsolatedWebAppUpdateManager::SetEnableAutomaticUpdatesForTesting(
@@ -448,49 +444,50 @@ void IsolatedWebAppUpdateManager::OnWebAppUninstalled(
   MaybeResetScheduledUpdateDiscoveryCheck();
 }
 
-bool IsolatedWebAppUpdateManager::MaybeDiscoverUpdatesForApp(
-    const webapps::AppId& app_id) {
-  const WebApp* iwa = provider_->registrar_unsafe().GetAppById(
-      app_id, WebAppFilter::IsIsolatedApp());
-  if (!iwa) {
-    return false;
-  }
-
-  IwaBundleIdToUpdateOptionsMap id_to_update_options_map =
-      GetBundleIdToIsolatedWebAppsUpdateOptionsMap(&*profile_);
-
-  bool queued_update_discovery_task =
-      MaybeQueueUpdateDiscoveryTask(*iwa, id_to_update_options_map);
+bool IsolatedWebAppUpdateManager::DiscoverUpdate(const webapps::AppId& app_id) {
+  bool queued_update_discovery_task = MaybeQueueUpdateDiscoverAndPrepareTask(
+      provider_->registrar_unsafe().GetAppById(app_id,
+                                               WebAppFilter::IsIsolatedApp()),
+      GetBundleIdToIsolatedWebAppsUpdateOptionsMap(&*profile_),
+      /*update_manifest_check_only=*/true);
   if (queued_update_discovery_task) {
     task_queue_.MaybeStartNextTask();
   }
-
   return queued_update_discovery_task;
 }
 
-void IsolatedWebAppUpdateManager::DiscoverUpdatesForApp(
+bool IsolatedWebAppUpdateManager::MaybeDiscoverAndPrepareUpdate(
+    const webapps::AppId& app_id) {
+  bool queued_update_discovery_task = MaybeQueueUpdateDiscoverAndPrepareTask(
+      provider_->registrar_unsafe().GetAppById(app_id,
+                                               WebAppFilter::IsIsolatedApp()),
+      GetBundleIdToIsolatedWebAppsUpdateOptionsMap(&*profile_),
+      /*update_manifest_check_only=*/false);
+  if (queued_update_discovery_task) {
+    task_queue_.MaybeStartNextTask();
+  }
+  return queued_update_discovery_task;
+}
+
+void IsolatedWebAppUpdateManager::DiscoverAndPrepareUpdate(
     const IsolatedWebAppUrlInfo& url_info,
     const GURL& update_manifest_url,
     const UpdateChannel& update_channel,
     bool allow_downgrades,
     const std::optional<IwaVersion>& pinned_version,
     bool dev_mode) {
-  task_queue_.Push(std::make_unique<IsolatedWebAppUpdateDiscoveryTask>(
-      IwaUpdateDiscoveryTaskParams(update_manifest_url, update_channel,
-                                   allow_downgrades, pinned_version, url_info,
-                                   dev_mode),
+  task_queue_.Push(std::make_unique<IsolatedWebAppUpdateCheckAndPrepareTask>(
+      IwaUpdateCheckAndPrepareTaskParams(update_manifest_url, update_channel,
+                                         allow_downgrades, pinned_version,
+                                         url_info, dev_mode),
       provider_->scheduler(), provider_->registrar_unsafe(),
       profile_->GetURLLoaderFactory(), *profile_));
-
   task_queue_.MaybeStartNextTask();
 }
 
-size_t IsolatedWebAppUpdateManager::DiscoverUpdatesNow() {
-  // If an update discovery check is already scheduled, reset it, so that the
-  // next update discovery happens based on `update_discovery_frequency_` time
-  // after `QueueUpdateDiscoveryTasks` is called.
+size_t IsolatedWebAppUpdateManager::DiscoverAndPrepareUpdatesNow() {
   next_update_discovery_check_.Reset();
-  return QueueUpdateDiscoveryTasks();
+  return QueueUpdateDiscoverAndPrepareTasks();
 }
 
 void IsolatedWebAppUpdateManager::DiscoverApplyAndPrioritizeLocalDevModeUpdate(
@@ -506,13 +503,10 @@ void IsolatedWebAppUpdateManager::DiscoverApplyAndPrioritizeLocalDevModeUpdate(
 }
 
 void IsolatedWebAppUpdateManager::OnRuntimeDataChanged() {
-  // The corresponding observer is added during `Start()`.
   CHECK(has_started_);
-
   if (!automatic_updates_enabled_) {
     return;
   }
-
   key_rotation_backoff_retry_entry_.Reset();
   QueueUpdatesForIwasAffectedByKeyRotation();
 }
@@ -527,7 +521,7 @@ void IsolatedWebAppUpdateManager::QueueUpdatesForIwasAffectedByKeyRotation() {
   key_rotation_backoff_retry_entry_.InformOfRequest(/*succeeded=*/false);
 
   for (const auto& iwa_id : iwa_ids) {
-    MaybeDiscoverUpdatesForApp(iwa_id);
+    MaybeDiscoverAndPrepareUpdate(iwa_id);
   }
 
   base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
@@ -544,81 +538,42 @@ bool IsolatedWebAppUpdateManager::IsAnyIwaInstalled() {
   return apps.begin() != apps.end();
 }
 
-size_t IsolatedWebAppUpdateManager::QueueUpdateDiscoveryTasks() {
-  // Clear the log of previously finished update discovery tasks when queueing
-  // new tasks so that it doesn't grow forever.
+size_t IsolatedWebAppUpdateManager::QueueUpdateDiscoverAndPrepareTasks() {
   task_queue_.ClearUpdateDiscoveryLog();
-
   IwaBundleIdToUpdateOptionsMap id_to_update_manifest_map =
       GetBundleIdToIsolatedWebAppsUpdateOptionsMap(&*profile_);
 
   size_t num_new_tasks = 0;
   for (const WebApp& web_app :
        provider_->registrar_unsafe().GetApps(WebAppFilter::IsIsolatedApp())) {
-    if (MaybeQueueUpdateDiscoveryTask(web_app, id_to_update_manifest_map)) {
+    if (MaybeQueueUpdateDiscoverAndPrepareTask(
+            &web_app, id_to_update_manifest_map,
+            /*update_manifest_check_only=*/false)) {
       ++num_new_tasks;
     }
   }
   task_queue_.MaybeStartNextTask();
-
   MaybeScheduleUpdateDiscoveryCheck();
   return num_new_tasks;
 }
 
-bool IsolatedWebAppUpdateManager::MaybeQueueUpdateDiscoveryTask(
-    const WebApp& web_app,
-    const base::flat_map<web_package::SignedWebBundleId,
-                         IsolatedWebAppUpdateOptions>&
-        id_to_update_options_map) {
-  const std::optional<IsolationData>& isolation_data = web_app.isolation_data();
-  if (!isolation_data) {
-    return false;
-  }
-  if (isolation_data->location().dev_mode()) {
-    // Never automatically update IWAs installed in dev mode. Updates for dev
-    // mode apps can be triggered manually from the browser's dev mode UI.
-    return false;
-  }
+bool IsolatedWebAppUpdateManager::MaybeQueueUpdateDiscoverAndPrepareTask(
+    const WebApp* web_app,
+    const IwaBundleIdToUpdateOptionsMap& id_to_update_options_map,
+    bool update_manifest_check_only) {
+  ASSIGN_OR_RETURN(
+      auto url_info_and_options,
+      GetUpdateOptionsIfAllowed(*profile_, web_app, id_to_update_options_map),
+      [] { return false; });
+  auto& [url_info, update_options] = url_info_and_options;
 
-  ASSIGN_OR_RETURN(auto url_info,
-                   IsolatedWebAppUrlInfo::Create(web_app.manifest_id()),
-                   [](auto error) { return false; });
-
-  const IsolatedWebAppUpdateOptions* update_options =
-      base::FindOrNull(id_to_update_options_map, url_info.web_bundle_id());
-  if (!update_options) {
-    // The app is no longer part of the policy (and thus should soon be
-    // uninstalled), so no need to check for updates.
-    return false;
-  }
-
-  RETURN_IF_ERROR(IsolatedWebAppTrustChecker::IsOperationAllowed(
-                      *profile_, url_info.web_bundle_id(), /*dev_mode=*/false,
-                      IwaUpdateOperation{}),
-                  [&](const std::string& error) {
-                    LOG(WARNING) << "The app " << url_info.web_bundle_id()
-                                 << " cannot be updated: " << error;
-                    return false;
-                  });
-
-  if (update_options->pinned_version.has_value() &&
-      !ShouldProceedWithAppUpdate(
-          *update_options->pinned_version, update_options->allow_downgrades,
-          url_info.web_bundle_id(), isolation_data.value())) {
-    // By default, pinning an app to a lower version than the current one is
-    // impossible.
-    // The same version updates can only be performed when allowed by key
-    // rotation.
-    // Setting the pinned_version field in policy prevents any further updates
-    // to the IWA as long as it is set.
-    return false;
-  }
-
-  DiscoverUpdatesForApp(url_info, update_options->update_manifest_url,
-                        update_options->update_channel,
-                        update_options->allow_downgrades,
-                        update_options->pinned_version, /*dev_mode=*/false);
-
+  task_queue_.Push(std::make_unique<IsolatedWebAppUpdateCheckAndPrepareTask>(
+      IwaUpdateCheckAndPrepareTaskParams(
+          update_options.update_manifest_url, update_options.update_channel,
+          update_options.allow_downgrades, update_options.pinned_version,
+          url_info, /*dev_mode=*/false, update_manifest_check_only),
+      provider_->scheduler(), provider_->registrar_unsafe(),
+      profile_->GetURLLoaderFactory(), *profile_));
   return true;
 }
 
@@ -628,10 +583,9 @@ void IsolatedWebAppUpdateManager::MaybeScheduleUpdateDiscoveryCheck() {
     next_update_discovery_check_.ScheduleWithJitter(
         update_discovery_frequency_,
         base::BindOnce(
-            base::IgnoreResult(
-                &IsolatedWebAppUpdateManager::QueueUpdateDiscoveryTasks),
-            // Ok to use `base::Unretained` here because `this` owns
-            // `next_update_check_`.
+            base::IgnoreResult(&IsolatedWebAppUpdateManager::
+                                   QueueUpdateDiscoverAndPrepareTasks),
+            // Safe because `next_update_discovery_check_` is owned by `this`.
             base::Unretained(this)));
   }
 }
@@ -658,29 +612,40 @@ void IsolatedWebAppUpdateManager::CreateUpdateApplyWaiter(
       base::BindOnce(&IsolatedWebAppUpdateManager::OnUpdateApplyWaiterFinished,
                      weak_factory_.GetWeakPtr(), url_info,
                      std::move(on_update_apply_task_created)));
+#if BUILDFLAG(IS_CHROMEOS)
+  if (provider_->ui_manager().GetNumWindowsForApp(app_id) > 0 &&
+      update_notification_service_) {
+    update_notification_service_->ShowUpdatePendingNotification(app_id);
+  }
+#endif
 }
 
-void IsolatedWebAppUpdateManager::OnUpdateDiscoveryTaskCompleted(
-    std::unique_ptr<IsolatedWebAppUpdateDiscoveryTask> task,
-    IsolatedWebAppUpdateDiscoveryTask::CompletionStatus status) {
+void IsolatedWebAppUpdateManager::OnUpdateDiscoverAndPrepareTaskCompleted(
+    std::unique_ptr<IsolatedWebAppUpdateCheckAndPrepareTask> task,
+    IwaUpdateCheckAndPrepareResult status) {
   TrackResultOfUpdateDiscoveryTask(status);
 
   for (auto& observer : task_observers_) {
-    observer.OnUpdateDiscoveryTaskCompleted(task->url_info().app_id(), status);
+    observer.OnUpdateDiscoveryCompleted(task->url_info().app_id(), status,
+                                        task->discovered_version());
+    if (!task->update_manifest_check_only()) {
+      observer.OnUpdateDiscoverAndPrepareTaskCompleted(
+          task->url_info().app_id(), status);
+    }
   }
 
   if (status.has_value()) {
     switch (*status) {
-      case IsolatedWebAppUpdateDiscoveryTask::Success::
-          kUpdateFoundAndSavedInDatabase:
-      case IsolatedWebAppUpdateDiscoveryTask::Success::
+      case IwaUpdateCheckAndPrepareSuccess::kUpdateFoundAndSavedInDatabase:
+      case IwaUpdateCheckAndPrepareSuccess::
           kPinnedVersionUpdateFoundAndSavedInDatabase:
-      case IsolatedWebAppUpdateDiscoveryTask::Success::
+      case IwaUpdateCheckAndPrepareSuccess::
           kDowngradeVersionFoundAndSavedInDatabase:
         CreateUpdateApplyWaiter(task->url_info());
         break;
-      case IsolatedWebAppUpdateDiscoveryTask::Success::kNoUpdateFound:
-      case IsolatedWebAppUpdateDiscoveryTask::Success::kUpdateAlreadyPending:
+      case IwaUpdateCheckAndPrepareSuccess::kNoUpdateFound:
+      case IwaUpdateCheckAndPrepareSuccess::kUpdateAlreadyPending:
+      case IwaUpdateCheckAndPrepareSuccess::kUpdateFound:
         break;
     }
   }
@@ -689,7 +654,7 @@ void IsolatedWebAppUpdateManager::OnUpdateDiscoveryTaskCompleted(
 }
 
 void IsolatedWebAppUpdateManager::TrackResultOfUpdateDiscoveryTask(
-    IsolatedWebAppUpdateDiscoveryTask::CompletionStatus status) const {
+    IwaUpdateCheckAndPrepareResult status) const {
   if (!status.has_value()) {
     web_app::UmaLogExpectedStatus<IsolatedWebAppUpdateError>(
         "WebApp.Isolated.Update",
@@ -702,13 +667,17 @@ void IsolatedWebAppUpdateManager::OnUpdateApplyWaiterFinished(
     base::OnceClosure on_update_apply_task_created,
     std::unique_ptr<ScopedKeepAlive> keep_alive,
     std::unique_ptr<ScopedProfileKeepAlive> profile_keep_alive) {
+#if BUILDFLAG(IS_CHROMEOS)
+  if (update_notification_service_) {
+    update_notification_service_->CloseNotification(url_info.app_id());
+  }
+#endif
   update_apply_waiters_.erase(url_info.app_id());
 
   task_queue_.Push(std::make_unique<IsolatedWebAppUpdateApplyTask>(
       url_info, std::move(keep_alive), std::move(profile_keep_alive),
       provider_->scheduler(), &*profile_));
   std::move(on_update_apply_task_created).Run();
-
   task_queue_.MaybeStartNextTask();
 }
 
@@ -735,14 +704,10 @@ void IsolatedWebAppUpdateManager::OnUpdateApplyTaskCompleted(
 
 void IsolatedWebAppUpdateManager::TrackResultOfUpdateApplyTask(
     IsolatedWebAppApplyUpdateCommandResult status) const {
-  if (status.has_value()) {
-    web_app::UmaLogExpectedStatus<IsolatedWebAppUpdateError>(
-        "WebApp.Isolated.Update", base::ok());
-  } else {
-    web_app::UmaLogExpectedStatus<IsolatedWebAppUpdateError>(
-        "WebApp.Isolated.Update",
-        base::unexpected(IsolatedWebAppUpdateError::kUpdateApplyFailed));
-  }
+  web_app::UmaLogExpectedStatus<IsolatedWebAppUpdateError>(
+      "WebApp.Isolated.Update", status.transform_error([](const auto&) {
+        return IsolatedWebAppUpdateError::kUpdateApplyFailed;
+      }));
 }
 
 void IsolatedWebAppUpdateManager::AddObserver(Observer* observer) {
@@ -763,11 +728,10 @@ void IsolatedWebAppUpdateManager::OnLocalUpdateDiscovered(
                    });
 
   CreateUpdateApplyWaiter(
-      url_info,
-      /*on_update_apply_task_created=*/base::BindOnce(
-          &IsolatedWebAppUpdateManager::OnLocalUpdateApplyTaskCreated,
-          weak_factory_.GetWeakPtr(), url_info, std::move(update_version),
-          std::move(callback)));
+      url_info, base::BindOnce(
+                    &IsolatedWebAppUpdateManager::OnLocalUpdateApplyTaskCreated,
+                    weak_factory_.GetWeakPtr(), url_info,
+                    std::move(update_version), std::move(callback)));
 }
 
 void IsolatedWebAppUpdateManager::OnLocalUpdateApplyTaskCreated(
@@ -775,18 +739,15 @@ void IsolatedWebAppUpdateManager::OnLocalUpdateApplyTaskCreated(
     IwaVersion update_version,
     base::OnceCallback<void(base::expected<IwaVersion, std::string>)>
         callback) {
-  auto transform_status = [](IwaVersion update_version,
-                             IsolatedWebAppApplyUpdateCommandResult status) {
-    return status.transform([&]() { return update_version; })
-        .transform_error(
-            [](const IsolatedWebAppApplyUpdateCommandError& error) {
-              return error.message;
-            });
-  };
-
-  PrioritizeUpdateAndWaitImpl(
+  PrioritizeUpdateAndWait(
       url_info.app_id(),
-      base::BindOnce(std::move(transform_status), std::move(update_version))
+      base::BindOnce(
+          [](IwaVersion version,
+             IsolatedWebAppApplyUpdateCommandResult status) {
+            return status.transform([&]() { return version; })
+                .transform_error([](const auto& err) { return err.message; });
+          },
+          std::move(update_version))
           .Then(std::move(callback)));
 }
 
@@ -799,15 +760,12 @@ IsolatedWebAppUpdateManager::NextUpdateDiscoveryCheck::
 void IsolatedWebAppUpdateManager::NextUpdateDiscoveryCheck::ScheduleWithJitter(
     const base::TimeDelta& base_delay,
     base::OnceClosure callback) {
-  // 20% jitter (between 0.8 and 1.2)
   double jitter_factor = base::RandDouble() * 0.4 + 0.8;
   base::TimeDelta delay = base_delay * jitter_factor;
 
   auto cancelable_callback = std::make_unique<base::CancelableOnceClosure>(
-      base::BindOnce(&NextUpdateDiscoveryCheck::Reset,
-                     // Okay to use `base::Unretained` here, since `this`
-                     // owns `next_check_`.
-                     base::Unretained(this))
+      // Safe because `cancelable_callback` is owned by `this`.
+      base::BindOnce(&NextUpdateDiscoveryCheck::Reset, base::Unretained(this))
           .Then(std::move(callback)));
 
   next_check_ = {
@@ -819,10 +777,7 @@ void IsolatedWebAppUpdateManager::NextUpdateDiscoveryCheck::ScheduleWithJitter(
 std::optional<base::TimeTicks>
 IsolatedWebAppUpdateManager::NextUpdateDiscoveryCheck::GetScheduledTime()
     const {
-  if (next_check_.has_value()) {
-    return next_check_->first;
-  }
-  return std::nullopt;
+  return next_check_ ? std::optional(next_check_->first) : std::nullopt;
 }
 
 bool IsolatedWebAppUpdateManager::NextUpdateDiscoveryCheck::IsScheduled()
@@ -831,8 +786,6 @@ bool IsolatedWebAppUpdateManager::NextUpdateDiscoveryCheck::IsScheduled()
 }
 
 void IsolatedWebAppUpdateManager::NextUpdateDiscoveryCheck::Reset() {
-  // This will cancel any scheduled callbacks, because it deletes the
-  // `base::CancelableOnceCallback`.
   next_check_.reset();
 }
 
@@ -841,14 +794,11 @@ IsolatedWebAppUpdateManager::NextUpdateDiscoveryCheck::AsDebugValue() const {
   if (!next_check_.has_value()) {
     return base::Value("not scheduled");
   }
-
-  base::TimeDelta next_update_check =
-      next_check_->first - base::TimeTicks::Now();
-  double next_update_check_in_minutes =
-      next_update_check.InSecondsF() / base::Time::kSecondsPerMinute;
-
+  double next_check_minutes =
+      (next_check_->first - base::TimeTicks::Now()).InSecondsF() /
+      base::Time::kSecondsPerMinute;
   return base::Value(base::DictValue().Set("next_update_check_in_minutes",
-                                           next_update_check_in_minutes));
+                                           next_check_minutes));
 }
 
 IsolatedWebAppUpdateManager::TaskQueue::TaskQueue(
@@ -858,21 +808,16 @@ IsolatedWebAppUpdateManager::TaskQueue::TaskQueue(
 IsolatedWebAppUpdateManager::TaskQueue::~TaskQueue() = default;
 
 base::Value IsolatedWebAppUpdateManager::TaskQueue::AsDebugValue() const {
-  base::ListValue update_discovery_tasks;
-  for (const auto& task : update_discovery_tasks_) {
-    update_discovery_tasks.Append(task->AsDebugValue());
-  }
-
-  base::ListValue update_apply_tasks;
-  for (const auto& task : update_apply_tasks_) {
-    update_apply_tasks.Append(task->AsDebugValue());
-  }
-
   return base::Value(
       base::DictValue()
-          .Set("update_discovery_tasks", std::move(update_discovery_tasks))
+          .Set("update_discovery_tasks",
+               base::ToValueList(
+                   update_discovery_tasks_,
+                   &IsolatedWebAppUpdateCheckAndPrepareTask::AsDebugValue))
           .Set("update_discovery_log", update_discovery_results_log_.Clone())
-          .Set("update_apply_tasks", std::move(update_apply_tasks))
+          .Set("update_apply_tasks",
+               base::ToValueList(update_apply_tasks_,
+                                 &IsolatedWebAppUpdateApplyTask::AsDebugValue))
           .Set("update_apply_log", update_apply_results_log_.Clone()));
 }
 
@@ -881,7 +826,7 @@ void IsolatedWebAppUpdateManager::TaskQueue::ClearUpdateDiscoveryLog() {
 }
 
 void IsolatedWebAppUpdateManager::TaskQueue::Push(
-    std::unique_ptr<IsolatedWebAppUpdateDiscoveryTask> task) {
+    std::unique_ptr<IsolatedWebAppUpdateCheckAndPrepareTask> task) {
   update_discovery_tasks_.push_back(std::move(task));
 }
 
@@ -904,7 +849,6 @@ bool IsolatedWebAppUpdateManager::TaskQueue::
   if (task_it == update_apply_tasks_.end()) {
     return false;
   }
-
   if (!task_it->get()->has_started()) {
     StartUpdateApplyTask(task_it->get());
   }
@@ -925,17 +869,10 @@ void IsolatedWebAppUpdateManager::TaskQueue::MaybeStartNextTask() {
   if (IsAnyTaskRunning()) {
     return;
   }
-
-  auto next_update_apply_task_it = update_apply_tasks_.begin();
-  if (next_update_apply_task_it != update_apply_tasks_.end()) {
-    StartUpdateApplyTask(next_update_apply_task_it->get());
-    return;
-  }
-
-  auto next_update_discovery_task_it = update_discovery_tasks_.begin();
-  if (next_update_discovery_task_it != update_discovery_tasks_.end()) {
-    StartUpdateDiscoveryTask(next_update_discovery_task_it->get());
-    return;
+  if (!update_apply_tasks_.empty()) {
+    StartUpdateApplyTask(update_apply_tasks_.front().get());
+  } else if (!update_discovery_tasks_.empty()) {
+    StartUpdateDiscoveryTask(update_discovery_tasks_.front().get());
   }
 }
 
@@ -947,19 +884,19 @@ bool IsolatedWebAppUpdateManager::TaskQueue::IsUpdateApplyTaskQueued(
 }
 
 void IsolatedWebAppUpdateManager::TaskQueue::StartUpdateDiscoveryTask(
-    IsolatedWebAppUpdateDiscoveryTask* task_ptr) {
-  task_ptr->Start(base::BindOnce(
-      &TaskQueue::OnUpdateDiscoveryTaskCompleted,
-      // We can use `base::Unretained` here, because `this` owns the task.
-      base::Unretained(this), task_ptr));
+    IsolatedWebAppUpdateCheckAndPrepareTask* task_ptr) {
+  task_ptr->Start(
+      // Safe because `this` owns `task_ptr`.
+      base::BindOnce(&TaskQueue::OnUpdateDiscoverAndPrepareTaskCompleted,
+                     base::Unretained(this), task_ptr));
 }
 
 void IsolatedWebAppUpdateManager::TaskQueue::StartUpdateApplyTask(
     IsolatedWebAppUpdateApplyTask* task_ptr) {
-  task_ptr->Start(base::BindOnce(
-      &TaskQueue::OnUpdateApplyTaskCompleted,
-      // We can use `base::Unretained` here, because `this` owns the task.
-      base::Unretained(this), task_ptr));
+  task_ptr->Start(
+      // Safe because `this` owns `task_ptr`.
+      base::BindOnce(&TaskQueue::OnUpdateApplyTaskCompleted,
+                     base::Unretained(this), task_ptr));
 }
 
 bool IsolatedWebAppUpdateManager::TaskQueue::IsAnyTaskRunning() const {
@@ -971,13 +908,15 @@ bool IsolatedWebAppUpdateManager::TaskQueue::IsAnyTaskRunning() const {
          });
 }
 
-void IsolatedWebAppUpdateManager::TaskQueue::OnUpdateDiscoveryTaskCompleted(
-    IsolatedWebAppUpdateDiscoveryTask* task_ptr,
-    IsolatedWebAppUpdateDiscoveryTask::CompletionStatus status) {
+void IsolatedWebAppUpdateManager::TaskQueue::
+    OnUpdateDiscoverAndPrepareTaskCompleted(
+        IsolatedWebAppUpdateCheckAndPrepareTask* task_ptr,
+        IwaUpdateCheckAndPrepareResult status) {
   auto task_it = std::ranges::find_if(update_discovery_tasks_,
                                       base::MatchesUniquePtr(task_ptr));
   CHECK(task_it != update_discovery_tasks_.end());
-  std::unique_ptr<IsolatedWebAppUpdateDiscoveryTask> task = std::move(*task_it);
+  std::unique_ptr<IsolatedWebAppUpdateCheckAndPrepareTask> task =
+      std::move(*task_it);
   update_discovery_tasks_.erase(task_it);
 
   update_discovery_results_log_.Append(task->AsDebugValue());
@@ -992,7 +931,8 @@ void IsolatedWebAppUpdateManager::TaskQueue::OnUpdateDiscoveryTaskCompleted(
             << " succeeded: " << status.value();
   }
 
-  update_manager_->OnUpdateDiscoveryTaskCompleted(std::move(task), status);
+  update_manager_->OnUpdateDiscoverAndPrepareTaskCompleted(std::move(task),
+                                                           status);
 }
 
 void IsolatedWebAppUpdateManager::TaskQueue::OnUpdateApplyTaskCompleted(
@@ -1019,33 +959,29 @@ void IsolatedWebAppUpdateManager::TaskQueue::OnUpdateApplyTaskCompleted(
 }
 
 IsolatedWebAppUpdateError IsolatedWebAppUpdateManager::FromDiscoveryTaskError(
-    const IsolatedWebAppUpdateDiscoveryTask::Error& error) const {
+    const IwaUpdateCheckAndPrepareError& error) const {
   switch (error) {
-    case IsolatedWebAppUpdateDiscoveryTask::Error::
-        kUpdateManifestDownloadFailed:
+    case IwaUpdateCheckAndPrepareError::kUpdateManifestDownloadFailed:
       return IsolatedWebAppUpdateError::kUpdateManifestDownloadFailed;
-    case IsolatedWebAppUpdateDiscoveryTask::Error::kUpdateManifestInvalidJson:
+    case IwaUpdateCheckAndPrepareError::kUpdateManifestInvalidJson:
       return IsolatedWebAppUpdateError::kUpdateManifestInvalidJson;
-    case IsolatedWebAppUpdateDiscoveryTask::Error::
-        kUpdateManifestInvalidManifest:
+    case IwaUpdateCheckAndPrepareError::kUpdateManifestInvalidManifest:
       return IsolatedWebAppUpdateError::kUpdateManifestInvalidManifest;
-    case IsolatedWebAppUpdateDiscoveryTask::Error::
-        kUpdateManifestNoApplicableVersion:
+    case IwaUpdateCheckAndPrepareError::kUpdateManifestNoApplicableVersion:
       return IsolatedWebAppUpdateError::kUpdateManifestNoApplicableVersion;
-    case IsolatedWebAppUpdateDiscoveryTask::Error::kIwaNotInstalled:
+    case IwaUpdateCheckAndPrepareError::kIwaNotInstalled:
       return IsolatedWebAppUpdateError::kIwaNotInstalled;
-    case IsolatedWebAppUpdateDiscoveryTask::Error::
-        kPinnedVersionNotFoundInUpdateManifest:
+    case IwaUpdateCheckAndPrepareError::kPinnedVersionNotFoundInUpdateManifest:
       return IsolatedWebAppUpdateError::kPinnedVersionNotFoundInUpdateManifest;
-    case IsolatedWebAppUpdateDiscoveryTask::Error::kDowngradetNotAllowed:
+    case IwaUpdateCheckAndPrepareError::kDowngradeNotAllowed:
       return IsolatedWebAppUpdateError::kDowngradeNotAllowed;
-    case IsolatedWebAppUpdateDiscoveryTask::Error::kDownloadPathCreationFailed:
+    case IwaUpdateCheckAndPrepareError::kDownloadPathCreationFailed:
       return IsolatedWebAppUpdateError::kDownloadPathCreationFailed;
-    case IsolatedWebAppUpdateDiscoveryTask::Error::kBundleDownloadError:
+    case IwaUpdateCheckAndPrepareError::kBundleDownloadError:
       return IsolatedWebAppUpdateError::kBundleDownloadError;
-    case IsolatedWebAppUpdateDiscoveryTask::Error::kUpdateDryRunFailed:
+    case IwaUpdateCheckAndPrepareError::kUpdateDryRunFailed:
       return IsolatedWebAppUpdateError::kUpdateDryRunFailed;
-    case IsolatedWebAppUpdateDiscoveryTask::Error::kSystemShutdown:
+    case IwaUpdateCheckAndPrepareError::kSystemShutdown:
       return IsolatedWebAppUpdateError::kSystemShutdown;
   }
 }

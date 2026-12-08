@@ -9,8 +9,10 @@
 #include <unordered_map>
 
 #include "base/check.h"
+#include "base/debug/dump_without_crashing.h"
 #include "cc/base/features.h"
 #include "components/viz/common/view_transition_element_resource_id.h"
+#include "third_party/blink/public/common/dom/dom_node_id.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/resources/grit/blink_resources.h"
 #include "third_party/blink/renderer/bindings/core/v8/frozen_array.h"
@@ -24,8 +26,11 @@
 #include "third_party/blink/renderer/core/css/style_sheet_contents.h"
 #include "third_party/blink/renderer/core/css_value_keywords.h"
 #include "third_party/blink/renderer/core/display_lock/display_lock_document_state.h"
+#include "third_party/blink/renderer/core/dom/first_letter_pseudo_element.h"
 #include "third_party/blink/renderer/core/dom/node.h"
 #include "third_party/blink/renderer/core/dom/pseudo_element.h"
+#include "third_party/blink/renderer/core/dom/scroll_marker_group_pseudo_element.h"
+#include "third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.h"
 #include "third_party/blink/renderer/core/frame/browser_controls.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/page_scale_constraints_set.h"
@@ -145,34 +150,6 @@ CSSPropertyID FromTransitionPropertyId(
     return CSSPropertyID::k##id;
   switch (id) { FOR_EACH_CSS_PROPERTY(FROM_TRANSITION_PROPERTY_ID) }
   return CSSPropertyID::kInvalid;
-}
-
-const String& StaticUAStyles() {
-  DEFINE_STATIC_LOCAL(
-      String, kStaticUAStyles,
-      (UncompressResourceAsASCIIString(IDR_UASTYLE_TRANSITION_CSS)));
-  return kStaticUAStyles;
-}
-
-const String& StaticUAStylesScoped() {
-  DEFINE_STATIC_LOCAL(
-      String, kStaticUAStylesScoped,
-      (UncompressResourceAsASCIIString(IDR_UASTYLE_TRANSITION_SCOPED_CSS)));
-  return kStaticUAStylesScoped;
-}
-
-const String& AnimationUAStyles() {
-  DEFINE_STATIC_LOCAL(
-      String, kAnimationUAStyles,
-      (UncompressResourceAsASCIIString(IDR_UASTYLE_TRANSITION_ANIMATIONS_CSS)));
-  return kAnimationUAStyles;
-}
-
-const String& AnimationUAStylesScoped() {
-  DEFINE_STATIC_LOCAL(String, kAnimationUAStyles,
-                      (UncompressResourceAsASCIIString(
-                          IDR_UASTYLE_TRANSITION_ANIMATIONS_SCOPED_CSS)));
-  return kAnimationUAStyles;
 }
 
 // Computes and returns the start offset for element's painting in horizontal or
@@ -371,7 +348,7 @@ float DevicePixelRatioFromDocument(Document& document) {
       document.documentElement()->GetLayoutObject()) {
     return document.documentElement()
         ->GetLayoutObject()
-        ->StyleRef()
+        ->Style()
         .EffectiveZoom();
   }
 
@@ -451,9 +428,11 @@ class ViewTransitionStyleTracker::ImageWrapperPseudoElement
 
 ViewTransitionStyleTracker::ViewTransitionStyleTracker(
     Document& document,
-    const blink::ViewTransitionToken& transition_token)
+    const blink::ViewTransitionToken& transition_token,
+    bool generates_pseudo_element_tree)
     : document_(document),
       transition_token_(transition_token),
+      generates_pseudo_element_tree_(generates_pseudo_element_tree),
       device_pixel_ratio_(DevicePixelRatioFromDocument(document)) {}
 
 ViewTransitionStyleTracker::ViewTransitionStyleTracker(
@@ -485,8 +464,7 @@ ViewTransitionStyleTracker::ViewTransitionStyleTracker(
   VectorOf<AtomicString> transition_names;
   transition_names.ReserveInitialCapacity(captured_name_count_);
   for (const auto& transition_state_element : transition_state.elements) {
-    auto name =
-        AtomicString::FromUTF8(transition_state_element.tag_name.c_str());
+    auto name = AtomicString::FromUtf8(transition_state_element.tag_name);
     transition_names.push_back(name);
 
     DCHECK(!element_data_map_.Contains(name));
@@ -517,7 +495,7 @@ ViewTransitionStyleTracker::ViewTransitionStyleTracker(
 
           for (const auto& [id, value] : source) {
             builder.Insert(FromTransitionPropertyId(id),
-                           String::FromUTF8(value));
+                           String::FromUtf8(value));
           }
           destination = std::move(builder).Finish();
         };
@@ -535,15 +513,14 @@ ViewTransitionStyleTracker::ViewTransitionStyleTracker(
     element_data->border_offset = transition_state_element.border_offset;
 
     for (const auto& class_name : transition_state_element.class_list) {
-      element_data->class_list.push_back(
-          AtomicString::FromUTF8(class_name.c_str()));
+      element_data->class_list.push_back(AtomicString::FromUtf8(class_name));
     }
 
     element_data->containing_group_name =
         transition_state_element.containing_group_name.empty()
             ? AtomicString()
-            : AtomicString::FromUTF8(
-                  transition_state_element.containing_group_name.c_str());
+            : AtomicString::FromUtf8(
+                  transition_state_element.containing_group_name);
     element_data->CacheStateForOldSnapshot();
 
     element_data_map_.insert(name, std::move(element_data));
@@ -558,8 +535,8 @@ ViewTransitionStyleTracker::ViewTransitionStyleTracker(
   }
 
   for (auto& p : transition_state.id_to_auto_name_map) {
-    id_to_auto_name_map_.Set(AtomicString::FromUTF8(p.first),
-                             AtomicString::FromUTF8(p.second));
+    id_to_auto_name_map_.Set(AtomicString::FromUtf8(p.first),
+                             AtomicString::FromUtf8(p.second));
   }
 
   // The aim of this flag is to serialize/deserialize SPA state using MPA
@@ -571,12 +548,13 @@ ViewTransitionStyleTracker::ViewTransitionStyleTracker(
     InvalidateHitTestingCache();
     InvalidateStyleAndCompositing();
     view_transition_names_.clear();
+    scope_tag_ = g_null_atom;
   }
 }
 
 void ViewTransitionStyleTracker::AddConsoleError(
     String message,
-    Vector<DOMNodeId> related_nodes) {
+    Vector<DOMNodeIdType> related_nodes) {
   auto* console_message = MakeGarbageCollected<ConsoleMessage>(
       mojom::blink::ConsoleMessageSource::kRendering,
       mojom::blink::ConsoleMessageLevel::kError, std::move(message));
@@ -753,7 +731,7 @@ void ViewTransitionStyleTracker::AddTransitionElementsFromCSSRecursive(
   // which by default will also represent the paint order of the pseudo-elements
   // (unless changed by something like z-index on the pseudo-elements).
   auto& root_object = root->GetLayoutObject();
-  auto& root_style = root_object.StyleRef();
+  auto& root_style = root_object.Style();
 
   const auto& view_transition_name = root_style.ViewTransitionName();
   AtomicString current_name;
@@ -879,7 +857,7 @@ bool ViewTransitionStyleTracker::FlattenAndVerifyElements(
       message.Append(kDuplicateTagBaseError);
       message.Append(name);
 
-      Vector<DOMNodeId> nodes;
+      Vector<DOMNodeIdType> nodes;
       // Find all the elements with this name.
       for (auto& name_finder : flat_list) {
         if (name_finder->name == name) {
@@ -900,7 +878,7 @@ bool ViewTransitionStyleTracker::FlattenAndVerifyElements(
       message.Append(kTagCollisionBaseError);
       message.Append(name);
       AddConsoleError(message.ReleaseString(),
-                      Vector<DOMNodeId>(element->GetDomNodeId()));
+                      Vector<DOMNodeIdType>(element->GetDomNodeId()));
       return false;
     }
 
@@ -919,6 +897,12 @@ bool ViewTransitionStyleTracker::HasContainmentBoundary(
   if (!node) {
     return false;
   }
+  // The search for "view-transition-scope: all" is done using flat-tree
+  // traversal rather than layout objects as the containment boundary could
+  // be on an element without a layout object (e.g. "display: contents").
+  // There are several discrepancies between the element hierarchy and
+  // layout hierarchy that need to be taken into account to ensure that we
+  // properly scan the correct range.
   Node* root_node = root_object.GetNode();
   while (node != root_node) {
     if (Element* element = DynamicTo<Element>(node)) {
@@ -927,8 +911,55 @@ bool ViewTransitionStyleTracker::HasContainmentBoundary(
               EViewTransitionScope::kAll) {
         return true;
       }
+
+      // No need to search inside the VT-pseudo tree. The ultimate
+      // originating element is already marked as a containment boundary while
+      // the view-transition is active.
+      if (IsTransitionPseudoElement(element->GetPseudoId())) {
+        return true;
+      }
+
+      // See LayoutTreeBuilderTraversal::ParentLayoutObject
+      if (element->IsScrollMarkerPseudoElement()) {
+        node = static_cast<ScrollMarkerPseudoElement*>(element)
+                   ->ScrollMarkerGroup();
+        continue;
+      }
+
+      // ::first-letter's originating element can be outside of a nested div.
+      // In the following example:
+      // <div id="a">
+      //   <div id="b">A</div>
+      // <div>
+      // #a::first-letter is associated with a LayoutText object inside #b.
+      // If #a::first-letter and #b both have paint layers, the pseudo's
+      // paint layer will be a descendant of #b, but the traversal
+      // through the pseudo's ancestors will bypass #b.
+      // Though we could drill down to the text node for the first letter and
+      // resume the search from there, we can abort since a text node cannot
+      // contain a VT participant.
+      if (element->GetPseudoId() == PseudoId::kPseudoIdFirstLetter) {
+        // TODO(crbug.com/434891109): Currently, inline elements are not
+        // supported. Should this change, we'll need to change this return to
+        // traverse from the associated layout text box.
+        return true;
+      }
     }
     node = FlatTreeTraversal::Parent(*node);
+    // Sanity check in case we have missed anything.
+    if (!node && root_node) {
+      StringBuilder sb;
+      sb.Append(child_object.GetNode()->nodeName());
+      sb.Append(" / ");
+      sb.Append(root_node->nodeName());
+      String message = sb.ReleaseString();
+      DCHECK(false) << "Failed traversal: " << message;
+      auto* key = base::debug::AllocateCrashKeyString(
+          "Bug493082131-view-transition", base::debug::CrashKeySize::Size1024);
+      base::debug::SetCrashKeyString(key, message.Ascii().c_str());
+      base::debug::DumpWithoutCrashing();
+      break;
+    }
   }
   return false;
 }
@@ -936,11 +967,12 @@ bool ViewTransitionStyleTracker::HasContainmentBoundary(
 AtomicString ViewTransitionStyleTracker::ComputeContainingGroupName(
     const AtomicString& name,
     const StyleViewTransitionGroup& group) const {
-  if (!group_state_map_.Contains(name)) {
+  const auto it = group_state_map_.find(name);
+  if (it == group_state_map_.end()) {
     return g_null_atom;
   }
 
-  const auto& parent_state = group_state_map_.at(name);
+  const auto& parent_state = it->value;
   if (group.IsNormal() || group.IsContain()) {
     return parent_state.contain;
   }
@@ -1016,6 +1048,7 @@ bool ViewTransitionStyleTracker::Capture(bool snap_browser_controls) {
 
     auto* element_data = MakeGarbageCollected<ElementData>();
     element_data->target_element = element;
+    element_data->is_document_element = element->IsDocumentElement();
     element_data->element_index = next_index++;
     element_data->old_snapshot_id = snapshot_id;
     element_data->class_list = GetDocumentScopedClassList(element);
@@ -1046,7 +1079,8 @@ bool ViewTransitionStyleTracker::Capture(bool snap_browser_controls) {
 
   view_transition_names_ = std::move(transition_names);
 
-  // We need a style invalidation to generate the pseudo-element tree.
+  // We need a style invalidation to generate the pseudo-element tree (if any)
+  // and to update the participants' style and paint properties.
   InvalidateStyleAndCompositing();
 
   set_element_sequence_id_ = 0;
@@ -1097,19 +1131,25 @@ void ViewTransitionStyleTracker::SetCaptureRectsFromCompositor(
     // This rect no longer matters.
     element_data->cached_captured_rect_in_layout_space.reset();
 
-    if (auto* pseudo_element = OriginatingElement()->GetStyledPseudoElement(
-            PseudoId::kPseudoIdViewTransitionOld, entry.key)) {
-      static_cast<ViewTransitionContentElement*>(pseudo_element)
-          ->SetIntrinsicSize(rect_from_compositor,
-                             element_data->GetReferenceRect(
-                                 /*use_cached_data=*/true, device_pixel_ratio_),
-                             /*propagates_max_extents_rect=*/false);
+    auto* originating_element = OriginatingElement();
+    if (!originating_element) {
+      continue;
     }
+    auto* pseudo_element = originating_element->GetStyledPseudoElement(
+        PseudoId::kPseudoIdViewTransitionOld, entry.key);
+    if (!pseudo_element) {
+      continue;
+    }
+    static_cast<ViewTransitionContentElement*>(pseudo_element)
+        ->SetIntrinsicSize(rect_from_compositor,
+                           element_data->GetReferenceRect(
+                               /*use_cached_data=*/true, device_pixel_ratio_),
+                           /*propagates_max_extents_rect=*/false);
   }
 }
 
 void ViewTransitionStyleTracker::CaptureResolved() {
-  DCHECK_EQ(state_, State::kCapturing);
+  CHECK_EQ(state_, State::kOldSnapshotFrozen);
 
   state_ = State::kCaptured;
   // TODO(crbug.com/1347473): We should also suppress hit testing at this point,
@@ -1133,8 +1173,10 @@ void ViewTransitionStyleTracker::CaptureResolved() {
 
 VectorOf<Element> ViewTransitionStyleTracker::GetTransitioningElements() const {
   // In stable states, we don't have transitioning elements.
-  if (state_ == State::kIdle || state_ == State::kCaptured)
+  if (state_ == State::kIdle || state_ == State::kCaptured ||
+      state_ == State::kFinished) {
     return {};
+  }
 
   VectorOf<Element> result;
   for (auto& entry : element_data_map_) {
@@ -1149,10 +1191,11 @@ VectorOf<Element> ViewTransitionStyleTracker::GetTransitioningElements() const {
 const Vector<AtomicString>
 ViewTransitionStyleTracker::GetViewTransitionClassList(
     const AtomicString& name) const {
-  if (!element_data_map_.Contains(name)) {
+  const auto it = element_data_map_.find(name);
+  if (it == element_data_map_.end()) {
     return Vector<AtomicString>();
   }
-  return element_data_map_.at(name)->class_list;
+  return it->value->class_list;
 }
 
 const AtomicString& ViewTransitionStyleTracker::GetContainingGroupName(
@@ -1163,10 +1206,11 @@ const AtomicString& ViewTransitionStyleTracker::GetContainingGroupName(
 
   // GetContainingGroup can be called on an invalid name, e.g. when searching
   // for the parent of a non-existent name.
-  if (!element_data_map_.Contains(name)) {
+  const auto it = element_data_map_.find(name);
+  if (it == element_data_map_.end()) {
     return g_null_atom;
   }
-  return element_data_map_.at(name)->containing_group_name;
+  return it->value->containing_group_name;
 }
 
 bool ViewTransitionStyleTracker::Start() {
@@ -1225,6 +1269,7 @@ bool ViewTransitionStyleTracker::Start() {
     auto& element_data = element_data_map_.find(name)->value;
     DCHECK(!element_data->target_element);
     element_data->target_element = element;
+    element_data->is_document_element = element->IsDocumentElement();
     element_data->new_snapshot_id = snapshot_id;
     element_data->class_list = GetDocumentScopedClassList(element);
 
@@ -1301,7 +1346,8 @@ void ViewTransitionStyleTracker::Abort() {
 }
 
 void ViewTransitionStyleTracker::PauseRendering() {
-  DCHECK_EQ(state_, State::kCapturing);
+  CHECK_EQ(state_, State::kCapturing);
+  state_ = State::kOldSnapshotFrozen;
 
   if (scope_snapshot_layer_) {
     auto bounds = scope_snapshot_layer_->bounds();
@@ -1331,6 +1377,7 @@ void ViewTransitionStyleTracker::EndTransition() {
   pending_transition_element_names_.clear();
   set_element_sequence_id_ = 0;
   view_transition_names_.clear();
+  scope_tag_ = g_null_atom;
   is_root_transitioning_ = false;
 }
 
@@ -1445,17 +1492,28 @@ PseudoElement* ViewTransitionStyleTracker::CreatePseudoElement(
 bool ViewTransitionStyleTracker::RunPostPrePaintSteps() {
   DCHECK_GE(document_->Lifecycle().GetState(),
             DocumentLifecycle::kPrePaintClean);
+  CHECK_NE(state_, State::kFinished);
+
   // Abort if the originating element is not there.
   Element* scope = OriginatingElement();
   if (!scope) {
     return false;
   }
 
-  if (!scope->GetLayoutObject()) {
-    // If we have any view transition elements, while having no
-    // scope->GetLayoutObject(), we should abort. Target elements are
-    // only set on the current phase of the animation, so it means that the
-    // scope's layout object disappeared in this phase.
+  const LayoutObject* layout_object = scope->GetLayoutObject();
+  bool is_element_scoped = element_ && element_ != document_->documentElement();
+  bool has_valid_layout =
+      is_element_scoped
+          ? (layout_object && layout_object->ShouldApplyLayoutContainment())
+          : IsA<LayoutBox>(layout_object);
+  if (!has_valid_layout) {
+    if (is_element_scoped) {
+      return false;
+    }
+    // If we have any view transition elements, while not having a valid layout
+    // for the document element, we should abort. Target elements are only set
+    // on the current phase of the animation, so it means that the scope's
+    // layout object changed in this phase.
     for (auto& entry : element_data_map_) {
       auto& element_data = entry.value;
       if (element_data->target_element) {
@@ -1474,6 +1532,16 @@ bool ViewTransitionStyleTracker::RunPostPrePaintSteps() {
 
   if (SnapshotRootDidChangeSize()) {
     return false;
+  }
+
+  // If we haven't captured the snapshot root size yet, we can't compute the
+  // max capture size. This can happen if RunPostPrePaintSteps is called before
+  // Capture (e.g., by forcing layout early).
+  // In this case, we should only proceed if we are still in the idle state
+  // (i.e. before capture has even started). If we are past the idle state but
+  // don't have the size, we should abort the transition.
+  if (!snapshot_root_layout_size_at_capture_.has_value()) {
+    return state_ == State::kIdle;
   }
 
   const int max_capture_size_in_layout = ComputeMaxCaptureSize(
@@ -1570,7 +1638,7 @@ bool ViewTransitionStyleTracker::RunPostPrePaintStepsForElement(
     ElementData* element_data,
     const int max_capture_size_in_layout,
     bool& needs_style_invalidation) {
-  if (!element_data->target_element) {
+  if (!element_data->target_element || state_ == State::kOldSnapshotFrozen) {
     // For an exiting element, there is no "new" geometry. But if it's parented
     // to a group that has a "new" geometry, the UA stylesheet needs a
     // transform to correctly position this element relative to the parent's
@@ -1623,7 +1691,7 @@ bool ViewTransitionStyleTracker::RunPostPrePaintStepsForElement(
                               FlatMapBuilder<CSSPropertyID, String>& builder) {
     if (const CSSValue* css_value =
             CSSProperty::Get(id).CSSValueFromComputedStyle(
-                layout_object->StyleRef(),
+                layout_object->Style(),
                 /*layout_object=*/nullptr,
                 /*allow_visited_style=*/false, CSSValuePhase::kResolvedValue)) {
       builder.Insert(id, css_value->CssText());
@@ -1646,10 +1714,10 @@ bool ViewTransitionStyleTracker::RunPostPrePaintStepsForElement(
   auto group_children_css_properties =
       std::move(group_children_css_property_builder).Finish();
 
-  const auto& style = layout_object->StyleRef();
-  gfx::Vector2d border_offset(
-      AdjustForAbsoluteZoom::AdjustInt(style.BorderLeftWidth(), style),
-      AdjustForAbsoluteZoom::AdjustInt(style.BorderTopWidth(), style));
+  const auto& style = layout_object->Style();
+  gfx::Vector2dF border_offset(
+      AdjustForAbsoluteZoom::AdjustFloat(style.BorderLeftWidth(), style),
+      AdjustForAbsoluteZoom::AdjustFloat(style.BorderTopWidth(), style));
 
   if (element_data->container_properties == container_properties &&
       visual_overflow_rect_in_layout_space ==
@@ -1662,6 +1730,10 @@ bool ViewTransitionStyleTracker::RunPostPrePaintStepsForElement(
       border_offset == element_data->border_offset) {
     return true;
   }
+
+  const bool captured_rect_changed =
+      captured_rect_in_layout_space !=
+      element_data->captured_rect_in_layout_space;
 
   element_data->container_properties = container_properties;
 
@@ -1697,7 +1769,10 @@ bool ViewTransitionStyleTracker::RunPostPrePaintStepsForElement(
     element_data->CacheStateForOldSnapshot();
   }
 
-  needs_style_invalidation = true;
+  // Without the pseudo-element tree, the invalidation is only needed to update
+  // the capture clip, which is a paint property of the participant.
+  needs_style_invalidation |=
+      generates_pseudo_element_tree_ || captured_rect_changed;
   return true;
 }
 
@@ -1765,7 +1840,7 @@ void ViewTransitionStyleTracker::ComputeLiveElementGeometry(
     border_box_size_in_css_space.Scale(1.f / device_pixel_ratio_);
   }
 
-  float effective_zoom = layout_object.StyleRef().EffectiveZoom();
+  float effective_zoom = layout_object.Style().EffectiveZoom();
 
   // If the object's effective zoom differs from device_pixel_ratio, adjust
   // the border box size by that difference to get the css space size.
@@ -1827,23 +1902,9 @@ gfx::Transform ViewTransitionStyleTracker::ComputeTransformForParticipant(
   }
 
   if (!scope_box->IsLayoutView()) {
-    DCHECK(RuntimeEnabledFeatures::ScopedViewTransitionsEnabled());
-
-    // TODO(crbug.com/394052227): Should we force compositing on the scope?
-    // If we do, its paint offset will always be zero.
-
     // Adjust for the scope element's borders and scrollbars.
-    transform.Translate(-scope_box->ClientLeft(), -scope_box->ClientTop());
-    transform.Translate(-gfx::Vector2dF(scope_fragment.PaintOffset()));
-  }
-
-  if (!transform.HasPerspective()) {
-    if (base::FeatureList::IsEnabled(
-            ::features::kViewTransitionFloorTransform)) {
-      transform.Floor2dTranslationComponents();
-    } else {
-      transform.Round2dTranslationComponents();
-    }
+    transform.Translate(
+        -gfx::Vector2dF(scope_box->PhysicalPaddingBoxRect().offset));
   }
 
   return transform;
@@ -1964,6 +2025,7 @@ bool ViewTransitionStyleTracker::HasInternalPseudoElements() const {
   switch (state_) {
     case State::kIdle:
     case State::kCapturing:
+    case State::kOldSnapshotFrozen:
     case State::kCaptured:
       return true;
     case State::kStarted:
@@ -2047,8 +2109,8 @@ gfx::Rect ViewTransitionStyleTracker::GetSnapshotRootInFixedViewport() const {
   gfx::Rect snapshot_viewport_rect =
       document_->GetSettings()->GetViewportEnabled()
           ? gfx::Rect(frame_view.Size().width(), frame_view.Size().height())
-          : gfx::Rect(layout_view.ClientWidth().ToInt(),
-                      layout_view.ClientHeight().ToInt());
+          : gfx::Rect(layout_view.PhysicalPaddingBoxRect().Width().ToInt(),
+                      layout_view.PhysicalPaddingBoxRect().Height().ToInt());
   snapshot_viewport_rect.Outset(GetFixedToSnapshotViewportOutsets(*document_));
 
   return snapshot_viewport_rect;
@@ -2208,6 +2270,9 @@ void ViewTransitionStyleTracker::InvalidateStyleAndCompositing() {
     return;
   }
 
+  // This is needed even if the pseudo-element tree isn't generated, since it
+  // ensures that the lifecycle reruns to apply the paint property updates
+  // below (e.g. if the root is the only participant).
   originating_element->SetNeedsStyleRecalc(
       kLocalStyleChange, StyleChangeReasonForTracing::Create(
                              style_change_reason::kViewTransition));
@@ -2283,14 +2348,10 @@ CSSStyleSheet& ViewTransitionStyleTracker::UAStyleSheet() {
   const bool in_start_phase = state_ == State::kStarted;
 
   ViewTransitionStyleBuilder builder;
-  builder.AddUAStyle(RuntimeEnabledFeatures::ScopedViewTransitionsEnabled()
-                         ? StaticUAStylesScoped()
-                         : StaticUAStyles());
-  if (in_start_phase) {
-    builder.AddUAStyle(RuntimeEnabledFeatures::ScopedViewTransitionsEnabled()
-                           ? AnimationUAStylesScoped()
-                           : AnimationUAStyles());
-  }
+
+  // Default rules that are not specific to the instance of the transition
+  // are loaded via CSSDefaultStyleSheets. Only need to add rules specific
+  // to the active transition here.
 
   // If we started the animation then we always create the full dynamic style
   // sheet. However, before the animation phase, the dynamic sheet should only
@@ -2319,11 +2380,11 @@ CSSStyleSheet& ViewTransitionStyleTracker::UAStyleSheet() {
         const auto& containing_group_data =
             element_data_map_.at(element_data->containing_group_name);
 
-        auto compute_parent_transform = [](gfx::Transform matrix,
-                                           const gfx::Vector2d& border_offset) {
-          matrix.Translate(border_offset);
-          return matrix;
-        };
+        auto compute_parent_transform =
+            [](gfx::Transform matrix, const gfx::Vector2dF& border_offset) {
+              matrix.Translate(border_offset);
+              return matrix;
+            };
 
         old_parent_transform = compute_parent_transform(
             containing_group_data->cached_container_properties.snapshot_matrix,
@@ -2455,7 +2516,7 @@ gfx::RectF ViewTransitionStyleTracker::ElementData::GetReferenceRect(
 
 bool ViewTransitionStyleTracker::ElementData::
     ShouldPropagateVisualOverflowRectAsMaxExtentsRect() const {
-  return target_element && !target_element->IsDocumentElement();
+  return !is_document_element;
 }
 
 void ViewTransitionStyleTracker::ElementData::CacheStateForOldSnapshot() {
@@ -2519,6 +2580,8 @@ const char* ViewTransitionStyleTracker::StateToString(State state) {
       return "Idle";
     case State::kCapturing:
       return "Capturing";
+    case State::kOldSnapshotFrozen:
+      return "OldSnapshotFrozen";
     case State::kCaptured:
       return "Captured";
     case State::kStarted:
@@ -2626,9 +2689,6 @@ gfx::Transform ViewTransitionStyleTracker::ContainerProperties::
 }
 
 bool ViewTransitionStyleTracker::NeedsSnapshotForCapture() const {
-  if (!RuntimeEnabledFeatures::ScopedViewTransitionsEnabled()) {
-    return !document_->GetFrame()->IsLocalRoot();
-  }
   auto* element = OriginatingElement();
   if (!element) {
     return false;

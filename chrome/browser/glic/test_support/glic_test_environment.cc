@@ -7,19 +7,21 @@
 #include "base/command_line.h"
 #include "base/no_destructor.h"
 #include "base/path_service.h"
-#include "chrome/browser/glic/fre/glic_fre_controller.h"
 #include "chrome/browser/glic/host/auth_controller.h"
 #include "chrome/browser/glic/host/glic_cookie_synchronizer.h"
+#include "chrome/browser/glic/public/features.h"
 #include "chrome/browser/glic/public/glic_enabling.h"
 #include "chrome/browser/glic/public/glic_keyed_service.h"
 #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
 #include "chrome/browser/glic/test_support/glic_test_util.h"
-#include "chrome/browser/glic/widget/glic_window_controller.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
+#include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_switches.h"
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
+#include "components/signin/public/identity_manager/account_info.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
+#include "components/skills/features.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "url/url_util.h"
 
@@ -84,15 +86,13 @@ void AddTestAccountToFakeAccountManagerFacade(const std::string& email,
           "()Lorg/chromium/components/signin/AccountManagerFacade;");
 
   // 6. Get AccountManagerFacade instance
-  base::android::ScopedJavaLocalRef<jobject> facade_obj =
-      base::android::ScopedJavaLocalRef<jobject>::Adopt(
-          env, env->CallStaticObjectMethod(provider_class.obj(),
-                                           get_instance_method));
+  base::android::ScopedJavaLocalRef<jobject> facade_obj = jni_zero::AdoptRef(
+      env,
+      env->CallStaticObjectMethod(provider_class.obj(), get_instance_method));
 
   // 7. Get addAccount method (FakeAccountManagerFacade specific)
   base::android::ScopedJavaLocalRef<jclass> facade_class =
-      base::android::ScopedJavaLocalRef<jclass>::Adopt(
-          env, env->GetObjectClass(facade_obj.obj()));
+      jni_zero::AdoptRef(env, env->GetObjectClass(facade_obj.obj()));
   jmethodID add_account_method =
       base::android::MethodID::Get<base::android::MethodID::TYPE_INSTANCE>(
           env, facade_class.obj(), "addAccount",
@@ -106,38 +106,60 @@ void AddTestAccountToFakeAccountManagerFacade(const std::string& email,
 }  // namespace
 #endif
 
+namespace {
+
+void ServeGlicFiles(net::test_server::EmbeddedTestServer* server,
+                    std::string_view server_name) {
+  if (!server) {
+    return;
+  }
+  if (server->StartedAcceptingConnection()) {
+    LOG(WARNING) << server_name
+                 << " was already started; unable to serve Glic test files.";
+    return;
+  }
+  // On Desktop, tests serve test files directly from the repository source
+  // directory. However, on Android automated testing bots and devices, the
+  // host repository checkout path does not exist on the device filesystem;
+  // test files are packaged under DIR_ASSETS/chrome/test/data/webui/glic/.
+  // Both gen/ and source asset paths must be served to prevent 404 errors
+  // when loading scripts and initializing Mojo connection in test
+  // environments.
+  server->ServeFilesFromDirectory(
+      base::PathService::CheckedGet(base::DIR_ASSETS)
+          .AppendASCII("gen/chrome/test/data/webui/glic/"));
+#if BUILDFLAG(IS_ANDROID)
+  server->ServeFilesFromDirectory(
+      base::PathService::CheckedGet(base::DIR_ASSETS)
+          .AppendASCII("chrome/test/data/webui/glic/"));
+#else
+  server->ServeFilesFromSourceDirectory("chrome/test/data/webui/glic/");
+#endif
+}
+
+}  // namespace
+
 namespace glic {
 
 namespace internal {
-GlicTestEnvironmentConfig& GetConfig() {
-  static GlicTestEnvironmentConfig config;
-  return config;
-}
+GlicTestEnvironmentConfig* g_current_config = nullptr;
 
 // A fake GlicCookieSynchronizer.
 class TestCookieSynchronizer : public glic::GlicCookieSynchronizer {
  public:
-  static std::pair<TestCookieSynchronizer*, TestCookieSynchronizer*>
-  InjectForProfile(Profile* profile) {
+  static TestCookieSynchronizer* InjectForProfile(Profile* profile) {
     GlicKeyedService* service =
         GlicKeyedServiceFactory::GetGlicKeyedService(profile, true);
+    auto* auth_controller = service->GetAuthController();
+    if (!auth_controller) {
+      return nullptr;
+    }
     auto cookie_synchronizer = std::make_unique<TestCookieSynchronizer>(
-        profile, IdentityManagerFactory::GetForProfile(profile),
-        /*for_fre=*/false);
+        profile, IdentityManagerFactory::GetForProfile(profile));
     TestCookieSynchronizer* ptr = cookie_synchronizer.get();
-    service->GetAuthController().SetCookieSynchronizerForTesting(
+    auth_controller->SetCookieSynchronizerForTesting(
         std::move(cookie_synchronizer));
-
-    auto fre_cookie_synchronizer = std::make_unique<TestCookieSynchronizer>(
-        profile, IdentityManagerFactory::GetForProfile(profile),
-        /*for_fre=*/true);
-    TestCookieSynchronizer* fre_cookie_synchronizer_ptr =
-        fre_cookie_synchronizer.get();
-    service->fre_controller()
-        .GetAuthControllerForTesting()
-        .SetCookieSynchronizerForTesting(std::move(fre_cookie_synchronizer));
-
-    return std::make_pair(ptr, fre_cookie_synchronizer_ptr);
+    return ptr;
   }
 
   using GlicCookieSynchronizer::GlicCookieSynchronizer;
@@ -196,6 +218,14 @@ class GlicTestEnvironmentServiceFactory : public ProfileKeyedServiceFactory {
 
 std::vector<base::test::FeatureRef> GetDefaultEnabledGlicTestFeatures() {
   return {features::kGlic, features::kGlicRollout,
+          // Live mode is disabled by default on Linux, but we still want to
+          // test it.
+          features::kGlicLiveMode,
+          // The anchor entry point is disabled by default globally, but we want
+          // all glic tests to run with the intended future behavior. Explicit
+          // enabling is required here because some tests instantiate their own
+          // ScopedFeatureList which can clobber the field trial testing config.
+          features::kGlicAnchorEntryPointForOnboardedUsers,
 #if BUILDFLAG(IS_CHROMEOS)
           chromeos::features::kFeatureManagementGlic
 #endif  // BUILDFLAG(IS_CHROMEOS)
@@ -203,16 +233,16 @@ std::vector<base::test::FeatureRef> GetDefaultEnabledGlicTestFeatures() {
 }
 std::vector<base::test::FeatureRef> GetDefaultDisabledGlicTestFeatures() {
   return {features::kGlicWarming, features::kGlicCountryFiltering,
-          features::kGlicLocaleFiltering};
+          features::kGlicLocaleFiltering, features::kSkillsServiceApi};
 }
 
 GlicTestEnvironment::GlicTestEnvironment(
     const GlicTestEnvironmentConfig& config,
     std::vector<base::test::FeatureRef> enabled_features,
     std::vector<base::test::FeatureRef> disabled_features)
-    : shared_(enabled_features, disabled_features) {
-  internal::GetConfig() = config;
-
+    : config_(config),
+      current_config_resetter_(&internal::g_current_config, &config_),
+      shared_(enabled_features, disabled_features) {
   // The service factory needs to be created before any services are created.
   internal::GlicTestEnvironmentServiceFactory::GetInstance();
   create_services_subscription_ =
@@ -234,12 +264,12 @@ GlicTestEnvironment::~GlicTestEnvironment() = default;
 
 void GlicTestEnvironment::SetForceSigninAndModelExecutionCapability(
     bool force) {
-  internal::GetConfig().force_signin_and_glic_capability = force;
+  config_.force_signin_and_glic_capability = force;
 }
 
 void GlicTestEnvironment::SetFreStatusForNewProfiles(
     std::optional<prefs::FreStatus> fre_status) {
-  internal::GetConfig().fre_status = fre_status;
+  config_.fre_status = fre_status;
 }
 
 GlicTestEnvironmentService* GlicTestEnvironment::GetService(Profile* profile,
@@ -260,7 +290,7 @@ void GlicTestEnvironment::OnWillCreateBrowserContextKeyedServices(
                     "ineligible profile.";
     return;
   }
-  if (internal::GetConfig().force_signin_and_glic_capability) {
+  if (config_.force_signin_and_glic_capability) {
     IdentityTestEnvironmentProfileAdaptor::
         SetIdentityTestEnvironmentFactoriesOnBrowserContext(context);
 
@@ -283,30 +313,31 @@ void GlicTestEnvironment::OnProfileInitializationComplete(Profile* profile) {
   GetService(profile, true);
 }
 
-bool GlicTestEnvironment::SetupEmbeddedTestServers(
-    net::test_server::EmbeddedTestServer* http_server,
-    net::test_server::EmbeddedTestServer* https_server) {
-  CHECK(guest_url_.is_empty()) << "SetupEmbeddedTestServers called twice";
-
-  http_server->ServeFilesFromDirectory(
-      base::PathService::CheckedGet(base::DIR_ASSETS)
-          .AppendASCII("gen/chrome/test/data/webui/glic/"));
-  http_server->ServeFilesFromSourceDirectory("chrome/test/data/webui/glic/");
-  if (https_server) {
-    https_server->ServeFilesFromDirectory(
-        base::PathService::CheckedGet(base::DIR_ASSETS)
-            .AppendASCII("gen/chrome/test/data/webui/glic/"));
-    https_server->ServeFilesFromSourceDirectory("chrome/test/data/webui/glic/");
+bool GlicTestEnvironment::StartTestServerIfNeeded(
+    net::test_server::EmbeddedTestServer* server,
+    net::test_server::EmbeddedTestServerHandle& handle) {
+  if (server->StartedAcceptingConnection()) {
+    return true;
   }
 
-  test_server_handle_ = http_server->StartAndReturnHandle();
-  if (!test_server_handle_) {
+  handle = server->Started()
+               ? server->StartAcceptingConnectionsAndReturnHandle()
+               : server->StartAndReturnHandle();
+  return static_cast<bool>(handle);
+}
+
+bool GlicTestEnvironment::InitializeEmbeddedTestServers(
+    net::test_server::EmbeddedTestServer* https_server) {
+  CHECK(guest_url_.is_empty()) << "InitializeEmbeddedTestServers called twice";
+  CHECK(https_server);
+
+  // Initialize the listen socket so the port is known and `GetURL()` can be
+  // queried in `SetUpCommandLine()`, without starting the IO thread before the
+  // sandbox is initialized.
+  if (!https_server->Started() && !https_server->InitializeAndListen()) {
     return false;
   }
 
-  // Need to set this here rather than in SetUpCommandLine because we need to
-  // use the embedded test server to get the right URL and it's not started
-  // at that time.
   std::ostringstream path;
   path << glic_page_path_;
 
@@ -321,37 +352,48 @@ bool GlicTestEnvironment::SetupEmbeddedTestServers(
     }
   }
 
+  guest_url_ = https_server->GetURL(path.str());
   auto* command_line = base::CommandLine::ForCurrentProcess();
-  guest_url_ = http_server->GetURL(path.str());
   command_line->AppendSwitchASCII(::switches::kGlicGuestURL, guest_url_.spec());
 
-  if (glic_fre_url_override_) {
-    glic_fre_url_ = *glic_fre_url_override_;
-  } else {
-    glic_fre_url_ = http_server->GetURL("/glic/test_client/fre.html");
+  return true;
+}
+
+bool GlicTestEnvironment::SetupEmbeddedTestServers(
+    net::test_server::EmbeddedTestServer* http_server,
+    net::test_server::EmbeddedTestServer* https_server) {
+  CHECK(https_server);
+
+  if (guest_url_.is_empty() && !InitializeEmbeddedTestServers(https_server)) {
+    return false;
   }
-  command_line->AppendSwitchASCII(switches::kGlicFreURL, glic_fre_url_->spec());
+
+  if (http_server) {
+    ServeGlicFiles(http_server, "HTTP test server");
+    if (!StartTestServerIfNeeded(http_server, test_server_handle_)) {
+      return false;
+    }
+  }
+  ServeGlicFiles(https_server, "HTTPS test server");
+
+  if (!StartTestServerIfNeeded(https_server, https_test_server_handle_)) {
+    return false;
+  }
 
   return true;
 }
 
 void GlicTestEnvironment::SetGlicPagePath(const std::string& path) {
   CHECK(guest_url_.is_empty())
-      << "SetGlicPagePath must be called before SetupEmbeddedTestServers";
+      << "SetGlicPagePath must be called before InitializeEmbeddedTestServers";
   glic_page_path_ = path;
 }
 
 void GlicTestEnvironment::AddMockGlicQueryParam(const std::string_view& key,
                                                 const std::string_view& value) {
-  CHECK(guest_url_.is_empty())
-      << "AddMockGlicQueryParam must be called before SetupEmbeddedTestServers";
+  CHECK(guest_url_.is_empty()) << "AddMockGlicQueryParam must be called before "
+                                  "InitializeEmbeddedTestServers";
   mock_glic_query_params_.emplace(key, value);
-}
-
-void GlicTestEnvironment::SetGlicFreUrlOverride(const GURL& url) {
-  CHECK(guest_url_.is_empty())
-      << "SetGlicFreUrlOverride must be called before SetupEmbeddedTestServers";
-  glic_fre_url_override_ = url;
 }
 
 GURL GlicTestEnvironment::GetGuestURL() const {
@@ -359,23 +401,22 @@ GURL GlicTestEnvironment::GetGuestURL() const {
   return guest_url_;
 }
 
-const std::optional<GURL>& GlicTestEnvironment::GetGlicFreUrl() const {
-  CHECK(glic_fre_url_.has_value()) << "GLIC FRE URL not yet configured.";
-  return glic_fre_url_;
-}
-
 GlicTestEnvironmentService::GlicTestEnvironmentService(Profile* profile)
     : profile_(profile) {
-  std::pair<internal::TestCookieSynchronizer*,
-            internal::TestCookieSynchronizer*>
-      cookie_synchronizers =
-          internal::TestCookieSynchronizer::InjectForProfile(profile);
+  internal::TestCookieSynchronizer* cookie_synchronizer =
+      internal::TestCookieSynchronizer::InjectForProfile(profile);
 
-  cookie_synchronizer_ = cookie_synchronizers.first->GetWeakPtr();
-  fre_cookie_synchronizer_ = cookie_synchronizers.second->GetWeakPtr();
-  const GlicTestEnvironmentConfig& config = internal::GetConfig();
+  if (cookie_synchronizer) {
+    cookie_synchronizer_ = cookie_synchronizer->GetWeakPtr();
+  }
+  const GlicTestEnvironmentConfig default_config;
+  const GlicTestEnvironmentConfig& config =
+      internal::g_current_config ? *internal::g_current_config : default_config;
   if (config.fre_status) {
     SetFRECompletion(*config.fre_status);
+  }
+  if (config.override_cookie_sync_result.has_value()) {
+    SetResultForFutureCookieSync(*config.override_cookie_sync_result);
   }
   if (config.force_signin_and_glic_capability) {
 #if BUILDFLAG(IS_CHROMEOS)
@@ -405,7 +446,17 @@ GlicTestEnvironmentService::GlicTestEnvironmentService(Profile* profile)
         "glic-test@example.com",
         signin::GetTestGaiaIdForEmail("glic-test@example.com").ToString());
 #endif
-    SigninWithPrimaryAccount(profile);
+    auto* identity_manager = IdentityManagerFactory::GetForProfile(profile);
+    if (!identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin)) {
+      AccountInfo::Builder builder(signin::MakePrimaryAccountAvailable(
+          identity_manager, "glic-test@example.com",
+          signin::ConsentLevel::kSignin));
+      builder.SetFullName("Glic Testing").SetGivenName("Glic");
+      if (!config.default_account_hosted_domain.empty()) {
+        builder.SetHostedDomain(config.default_account_hosted_domain);
+      }
+      signin::UpdateAccountInfoForAccount(identity_manager, builder.Build());
+    }
     SetModelExecutionCapability(true);
   }
 }
@@ -417,12 +468,9 @@ GlicKeyedService* GlicTestEnvironmentService::GetService() {
 }
 
 void GlicTestEnvironmentService::SetResultForFutureCookieSync(bool result) {
-  cookie_synchronizer_->set_copy_cookies_result(result);
-}
-
-void GlicTestEnvironmentService::SetResultForFutureCookieSyncInFre(
-    bool result) {
-  fre_cookie_synchronizer_->set_copy_cookies_result(result);
+  if (cookie_synchronizer_) {
+    cookie_synchronizer_->set_copy_cookies_result(result);
+  }
 }
 
 void GlicTestEnvironmentService::SetFRECompletion(prefs::FreStatus fre_status) {
@@ -450,6 +498,18 @@ internal::GlicTestEnvironmentShared::GlicTestEnvironmentShared(
     std::vector<base::test::FeatureRef> enabled_features,
     std::vector<base::test::FeatureRef> disabled_features) {
   scoped_feature_list_.InitWithFeatures(enabled_features, disabled_features);
+
+  // The enabled list above includes chromeos::features::kFeatureManagementGlic
+  // so that the system requirement is met, but
+  // GlicGlobalEnabling::IsSystemRequirementMet() reads it into a
+  // function-local static. That static is settled by whichever test in the
+  // process asks first, so without pinning it here the features set up above
+  // may have no effect.
+  GlicEnabling::SetSystemRequirementMetForTesting(true);
+}
+
+internal::GlicTestEnvironmentShared::~GlicTestEnvironmentShared() {
+  GlicEnabling::SetSystemRequirementMetForTesting(std::nullopt);
 }
 
 }  // namespace glic

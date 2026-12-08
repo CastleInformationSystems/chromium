@@ -8,12 +8,15 @@
 #include <string>
 
 #include "base/functional/bind.h"
+#include "base/run_loop.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "media/base/audio_bus.h"
 #include "media/base/audio_glitch_info.h"
 #include "media/base/audio_parameters.h"
+#include "media/base/audio_processor_controls.h"
 #include "media/base/audio_timestamp_helper.h"
 #include "media/base/media_switches.h"
 #include "media/media_buildflags.h"
@@ -22,9 +25,12 @@
 #include "third_party/blink/public/platform/modules/mediastream/web_media_stream_audio_sink.h"
 #include "third_party/blink/public/platform/scheduler/test/renderer_scheduler_test_support.h"
 #include "third_party/blink/public/web/web_heap.h"
+#include "third_party/blink/renderer/core/frame/local_dom_window.h"
+#include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/testing/sim/sim_test.h"
 #include "third_party/blink/renderer/modules/mediastream/media_constraints.h"
 #include "third_party/blink/renderer/modules/mediastream/testing_platform_support_with_mock_audio_capture_source.h"
+#include "third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h"
 #include "third_party/blink/renderer/modules/webrtc/webrtc_audio_device_impl.h"
 #include "third_party/blink/renderer/platform/mediastream/media_stream_audio_processor_options.h"
 #include "third_party/blink/renderer/platform/mediastream/media_stream_audio_track.h"
@@ -85,6 +91,15 @@ class FormatCheckingMockAudioSink : public WebMediaStreamAudioSink {
   media::AudioParameters params_;
 };
 
+class MockAudioProcessorControls : public media::AudioProcessorControls {
+ public:
+  void GetStats(GetStatsCB callback) override {
+    std::move(callback).Run(media::AudioProcessingStats());
+  }
+  MOCK_METHOD(void, SetPreferredNumCaptureChannels, (int32_t), (override));
+  MOCK_METHOD(void, SetVoiceIsolation, (bool), (override));
+};
+
 }  // namespace
 
 class ProcessedLocalAudioSourceBase : public SimTest {
@@ -102,21 +117,23 @@ class ProcessedLocalAudioSourceBase : public SimTest {
   }
 
   void CreateProcessedLocalAudioSource(
-      const MediaStreamAudioProcessingLayout& processing_layout) {
+      const MediaStreamAudioProcessingLayout& processing_layout,
+      mojom::MediaStreamType stream_type =
+          mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE) {
     std::unique_ptr<blink::ProcessedLocalAudioSource> source =
         std::make_unique<blink::ProcessedLocalAudioSource>(
             *MainFrame().GetFrame(),
             MediaStreamDevice(
-                mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE,
-                "mock_audio_device_id", "Mock audio device", kSampleRate,
+                stream_type, "mock_audio_device_id", "Mock audio device",
+                kSampleRate,
                 media::ChannelLayoutConfig::FromLayout<kDeviceChannelLayout>(),
                 kDeviceBufferSize),
             /*disable_local_echo=*/false, processing_layout, base::DoNothing(),
             scheduler::GetSingleThreadTaskRunnerForTesting());
     source->SetAllowInvalidRenderFrameIdForTesting(true);
     audio_source_ = MakeGarbageCollected<MediaStreamSource>(
-        String::FromUTF8("audio_label"), MediaStreamSource::kTypeAudio,
-        String::FromUTF8("audio_track"), /*remote=*/false, std::move(source));
+        "audio_label", MediaStreamSource::kTypeAudio, "audio_track",
+        /*remote=*/false, std::move(source));
     audio_component_ = MakeGarbageCollected<MediaStreamComponentImpl>(
         audio_source_->Id(), audio_source_,
         std::make_unique<MediaStreamAudioTrack>(/*is_local=*/true));
@@ -263,6 +280,248 @@ TEST_P(ProcessedLocalAudioSourceTest, VerifyAudioFlow) {
   EXPECT_CALL(*mock_audio_capturer_source(), Stop());
   MediaStreamAudioTrack::From(audio_track())->Stop();
 }
+
+// Verifies that an active ProcessedLocalAudioSource remains registered with
+// WebRtcAudioDeviceImpl across Terminate(), so subsequent
+// SetOutputDeviceForAec() calls continue to reach the capturer.
+TEST_P(ProcessedLocalAudioSourceTest,
+       SetOutputDeviceForAecSurvivesWebRtcAudioDeviceTerminate) {
+  base::test::ScopedFeatureList scoped_feature_list;
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+  if (GetParam() == ProcessingLocation::kAudioService) {
+    scoped_feature_list.InitAndEnableFeature(
+        media::kChromeWideEchoCancellation);
+  } else {
+    scoped_feature_list.InitAndDisableFeature(
+        media::kChromeWideEchoCancellation);
+  }
+#endif
+
+  CreateProcessedLocalAudioSource(MediaStreamAudioProcessingLayout(
+      AudioProcessingProperties(), /*available_platform_effects=*/0,
+      /*channels=*/1));
+  ASSERT_TRUE(audio_source()->ConnectToInitializedTrack(audio_track()));
+
+  WebRtcAudioDeviceImpl* rtc_audio_device =
+      PeerConnectionDependencyFactory::From(
+          *MainFrame().GetFrame()->DomWindow())
+          .GetWebRtcAudioDevice();
+  webrtc::AudioDeviceModule* adm = rtc_audio_device;
+  adm->Init();
+  adm->Terminate();
+
+  EXPECT_CALL(*mock_audio_capturer_source(),
+              SetOutputDeviceForAec("non_default_speaker_id"));
+  rtc_audio_device->SetOutputDeviceForAec("non_default_speaker_id");
+}
+
+// A capture error reported by the platform capturer (e.g. the Audio Service
+// stream failed) must stop the capturer and end the track, and the error code
+// must be recorded on the source.
+TEST_P(ProcessedLocalAudioSourceTest, CaptureErrorStopsCapturerAndEndsTrack) {
+  base::test::ScopedFeatureList scoped_feature_list;
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+  if (GetParam() == ProcessingLocation::kAudioService) {
+    scoped_feature_list.InitAndEnableFeature(
+        media::kChromeWideEchoCancellation);
+  } else {
+    scoped_feature_list.InitAndDisableFeature(
+        media::kChromeWideEchoCancellation);
+  }
+#endif
+
+  AudioProcessingProperties properties;
+  CreateProcessedLocalAudioSource(MediaStreamAudioProcessingLayout(
+      properties,
+      /*available_platform_effects=*/0,
+      /*channels=*/ChannelLayoutToChannelCount(kProcessedChannelLayout)));
+
+  EXPECT_CALL(*mock_audio_capturer_source(),
+              Initialize(_, capture_source_callback()));
+  EXPECT_CALL(*mock_audio_capturer_source(), SetAutomaticGainControl(_));
+  EXPECT_CALL(*mock_audio_capturer_source(), Start())
+      .WillOnce(Invoke(
+          capture_source_callback(),
+          &media::AudioCapturerSource::CaptureCallback::OnCaptureStarted));
+  ASSERT_TRUE(audio_source()->ConnectToInitializedTrack(audio_track()));
+  ASSERT_EQ(audio_track()->GetReadyState(), MediaStreamSource::kReadyStateLive);
+  ASSERT_FALSE(audio_source()->ErrorCode().has_value());
+
+  // The error is handled on a posted task, which must stop the capturer.
+  EXPECT_CALL(*mock_audio_capturer_source(), Stop());
+  capture_source_callback()->OnCaptureError(
+      media::AudioCapturerSource::ErrorCode::kUnknown, "stream error");
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return audio_track()->GetReadyState() ==
+           MediaStreamSource::kReadyStateEnded;
+  }));
+  EXPECT_EQ(audio_source()->ErrorCode(),
+            media::AudioCapturerSource::ErrorCode::kUnknown);
+}
+
+// Stale capture errors from a previous AudioCapturerSource (queued either
+// before ChangeSource() or while Stop() is joining the capture thread) must not
+// terminate the track after switching to a new source.
+TEST_P(ProcessedLocalAudioSourceTest,
+       StaleCaptureErrorIgnoredAcrossChangeSource) {
+  base::test::ScopedFeatureList scoped_feature_list;
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+  if (GetParam() == ProcessingLocation::kAudioService) {
+    scoped_feature_list.InitAndEnableFeature(
+        media::kChromeWideEchoCancellation);
+  } else {
+    scoped_feature_list.InitAndDisableFeature(
+        media::kChromeWideEchoCancellation);
+  }
+#endif
+
+  AudioProcessingProperties properties;
+  CreateProcessedLocalAudioSource(
+      MediaStreamAudioProcessingLayout(
+          properties,
+          /*available_platform_effects=*/0,
+          /*channels=*/ChannelLayoutToChannelCount(kProcessedChannelLayout)),
+      mojom::MediaStreamType::DISPLAY_AUDIO_CAPTURE);
+
+  EXPECT_CALL(*mock_audio_capturer_source(),
+              Initialize(_, capture_source_callback()));
+  EXPECT_CALL(*mock_audio_capturer_source(), SetAutomaticGainControl(_));
+  EXPECT_CALL(*mock_audio_capturer_source(), Start())
+      .WillOnce(Invoke(
+          capture_source_callback(),
+          &media::AudioCapturerSource::CaptureCallback::OnCaptureStarted));
+  ASSERT_TRUE(audio_source()->ConnectToInitializedTrack(audio_track()));
+  ASSERT_EQ(audio_track()->GetReadyState(), MediaStreamSource::kReadyStateLive);
+  ASSERT_FALSE(audio_source()->ErrorCode().has_value());
+  testing::Mock::VerifyAndClearExpectations(mock_audio_capturer_source());
+
+  // Queue an error before ChangeSource() starts, and another inside Stop()
+  // (simulating an error posted on the audio thread right before Stop() joins
+  // it) to ensure invalidation happens after Stop() returns.
+  capture_source_callback()->OnCaptureError(
+      media::AudioCapturerSource::ErrorCode::kUnknown,
+      "stale error before stop");
+
+  EXPECT_CALL(*mock_audio_capturer_source(), Stop()).WillOnce([&]() {
+    capture_source_callback()->OnCaptureError(
+        media::AudioCapturerSource::ErrorCode::kUnknown,
+        "stale error during stop");
+  });
+  EXPECT_CALL(*mock_audio_capturer_source(),
+              Initialize(_, capture_source_callback()));
+  EXPECT_CALL(*mock_audio_capturer_source(), SetAutomaticGainControl(_));
+  EXPECT_CALL(*mock_audio_capturer_source(), Start())
+      .WillOnce(Invoke(
+          capture_source_callback(),
+          &media::AudioCapturerSource::CaptureCallback::OnCaptureStarted));
+
+  MediaStreamDevice new_device(
+      mojom::MediaStreamType::DISPLAY_AUDIO_CAPTURE, "new_audio_device_id",
+      "New mock audio device", kSampleRate,
+      media::ChannelLayoutConfig::FromLayout<kDeviceChannelLayout>(),
+      kDeviceBufferSize);
+  audio_source()->ChangeSource(new_device);
+  testing::Mock::VerifyAndClearExpectations(mock_audio_capturer_source());
+
+  // Flush the source's task runner so any posted StopSourceOnErrorOnTaskRunner
+  // callbacks have had their turn to execute.
+  base::RunLoop flush_loop;
+  scheduler::GetSingleThreadTaskRunnerForTesting()->PostTask(
+      FROM_HERE, flush_loop.QuitClosure());
+  flush_loop.Run();
+
+  EXPECT_EQ(audio_track()->GetReadyState(), MediaStreamSource::kReadyStateLive);
+  EXPECT_FALSE(audio_source()->ErrorCode().has_value());
+
+  // A subsequent error from the newly started source must still stop the track.
+  EXPECT_CALL(*mock_audio_capturer_source(), Stop());
+  capture_source_callback()->OnCaptureError(
+      media::AudioCapturerSource::ErrorCode::kSocketError, "new source error");
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return audio_track()->GetReadyState() ==
+           MediaStreamSource::kReadyStateEnded;
+  }));
+  EXPECT_EQ(audio_source()->ErrorCode(),
+            media::AudioCapturerSource::ErrorCode::kSocketError);
+}
+
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+TEST_P(
+    ProcessedLocalAudioSourceTest,
+    SetVoiceIsolationCallsAudioProcessorControlsAndUpdatesProcessingProperties) {
+  if (GetParam() != ProcessingLocation::kAudioService) {
+    GTEST_SKIP();
+  }
+
+  // 1. Create processed local audio source with voice isolation enabled.
+  AudioProcessingProperties properties;
+  properties.voice_isolation =
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled;
+  CreateProcessedLocalAudioSource(MediaStreamAudioProcessingLayout(
+      properties,
+      /*available_platform_effects=*/0,
+      /*channels=*/ChannelLayoutToChannelCount(kProcessedChannelLayout)));
+
+  auto* source = ProcessedLocalAudioSource::From(audio_source());
+  ASSERT_TRUE(source);
+  ASSERT_TRUE(source->GetInitialAudioProcessingProperties().has_value());
+  EXPECT_EQ(
+      source->GetInitialAudioProcessingProperties()->voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+  EXPECT_EQ(
+      audio_source()->GetAudioProcessingProperties()->voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+
+  // 2. Connect the track, and expect the MockAudioCapturerSource to be
+  // initialized and started by ProcessedLocalAudioSource.
+  EXPECT_CALL(*mock_audio_capturer_source(),
+              Initialize(_, capture_source_callback()));
+  // ProcessedLocalAudioSource configures AGC on the capturer source before
+  // starting capture.
+  EXPECT_CALL(*mock_audio_capturer_source(), SetAutomaticGainControl(_));
+  EXPECT_CALL(*mock_audio_capturer_source(), Start())
+      .WillOnce(Invoke(
+          capture_source_callback(),
+          &media::AudioCapturerSource::CaptureCallback::OnCaptureStarted));
+  ASSERT_TRUE(audio_source()->ConnectToInitializedTrack(audio_track()));
+
+  // 3. Call SetVoiceIsolation(false) before controls are created. The setting
+  // should be cached in the proxy.
+  audio_source()->SetVoiceIsolation(false);
+  EXPECT_EQ(
+      audio_source()->GetAudioProcessingProperties()->voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationDisabled);
+  EXPECT_EQ(
+      source->GetInitialAudioProcessingProperties()->voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+  MediaStreamTrackPlatform::Settings settings;
+  audio_track()->GetSettings(settings);
+  EXPECT_EQ(settings.voice_isolation, false);
+
+  // 4. Inject mock controls. The cached voice isolation setting should be
+  // applied immediately.
+  testing::StrictMock<MockAudioProcessorControls> mock_controls;
+  EXPECT_CALL(mock_controls, SetVoiceIsolation(false));
+  capture_source_callback()->OnCaptureProcessorCreated(&mock_controls);
+
+  // 5. Call SetVoiceIsolation(true) after controls are created. This should be
+  // forwarded to the mock controls immediately.
+  EXPECT_CALL(mock_controls, SetVoiceIsolation(true));
+  audio_source()->SetVoiceIsolation(true);
+  EXPECT_EQ(
+      audio_source()->GetAudioProcessingProperties()->voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+  EXPECT_EQ(
+      source->GetInitialAudioProcessingProperties()->voice_isolation,
+      AudioProcessingProperties::VoiceIsolationType::kVoiceIsolationEnabled);
+  audio_track()->GetSettings(settings);
+  EXPECT_EQ(settings.voice_isolation, true);
+
+  // Clean up.
+  EXPECT_CALL(*mock_audio_capturer_source(), Stop());
+  MediaStreamAudioTrack::From(audio_track())->Stop();
+}
+#endif
 
 #if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
 INSTANTIATE_TEST_SUITE_P(All,

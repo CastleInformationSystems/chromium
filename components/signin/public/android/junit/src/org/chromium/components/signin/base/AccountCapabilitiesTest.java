@@ -4,32 +4,31 @@
 
 package org.chromium.components.signin.base;
 
-import com.google.common.collect.Lists;
-
 import org.junit.Assert;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.robolectric.annotation.Config;
+import org.robolectric.ParameterizedRobolectricTestRunner;
+import org.robolectric.ParameterizedRobolectricTestRunner.Parameter;
+import org.robolectric.ParameterizedRobolectricTestRunner.Parameters;
 
-import org.chromium.base.test.params.BlockJUnit4RunnerDelegate;
-import org.chromium.base.test.params.ParameterAnnotations;
-import org.chromium.base.test.params.ParameterProvider;
-import org.chromium.base.test.params.ParameterSet;
-import org.chromium.base.test.params.ParameterizedRunner;
+import org.chromium.base.test.BaseRobolectricTestRule;
 import org.chromium.components.signin.AccountCapabilitiesConstants;
 import org.chromium.components.signin.AccountManagerDelegate;
 import org.chromium.components.signin.Tribool;
 
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 /** Test class for {@link AccountCapabilities}. */
-@RunWith(ParameterizedRunner.class)
-@ParameterAnnotations.UseRunnerDelegate(BlockJUnit4RunnerDelegate.class)
-@Config(manifest = Config.NONE)
+@RunWith(ParameterizedRobolectricTestRunner.class)
 public final class AccountCapabilitiesTest {
+
+    @Rule public BaseRobolectricTestRule mBaseRule = new BaseRobolectricTestRule();
+
+    @Parameter(0)
+    public String mCapabilityName;
 
     /**
      * Returns the capability value for the specified capability name from the appropriate getter in
@@ -43,8 +42,8 @@ public final class AccountCapabilitiesTest {
                 return capabilities.canFetchFamilyMemberInfo();
             case AccountCapabilitiesConstants.CAN_HAVE_EMAIL_ADDRESS_DISPLAYED_CAPABILITY_NAME:
                 return capabilities.canHaveEmailAddressDisplayed();
-            case AccountCapabilitiesConstants.CAN_RUN_CHROME_PRIVACY_SANDBOX_TRIALS_CAPABILITY_NAME:
-                return capabilities.canRunChromePrivacySandboxTrials();
+            case AccountCapabilitiesConstants.CAN_OVERRIDE_ACCOUNT_INFO_CAPABILITY_NAME:
+                return capabilities.canOverrideAccountInfo();
             case AccountCapabilitiesConstants
                     .CAN_SHOW_HISTORY_SYNC_OPT_INS_WITHOUT_MINOR_MODE_RESTRICTIONS_CAPABILITY_NAME:
                 return capabilities.canShowHistorySyncOptInsWithoutMinorModeRestrictions();
@@ -66,13 +65,30 @@ public final class AccountCapabilitiesTest {
             case AccountCapabilitiesConstants.IS_OPTED_IN_TO_PARENTAL_SUPERVISION_CAPABILITY_NAME:
                 return capabilities.isOptedInToParentalSupervision();
             case AccountCapabilitiesConstants
-                    .IS_SUBJECT_TO_CHROME_PRIVACY_SANDBOX_RESTRICTED_MEASUREMENT_NOTICE:
-                return capabilities.isSubjectToChromePrivacySandboxRestrictedMeasurementNotice();
+                    .IS_SUBJECT_TO_ACCOUNT_LEVEL_ENTERPRISE_POLICIES_CAPABILITY_NAME:
+                return capabilities.isSubjectToAccountLevelEnterprisePolicies();
             case AccountCapabilitiesConstants.IS_SUBJECT_TO_ENTERPRISE_POLICIES_CAPABILITY_NAME:
                 return capabilities.isSubjectToEnterpriseFeatures();
             case AccountCapabilitiesConstants.IS_SUBJECT_TO_PARENTAL_CONTROLS_CAPABILITY_NAME:
                 return capabilities.isSubjectToParentalControls();
-                /** keep-sorted end */
+            case AccountCapabilitiesConstants
+                    .IS_SUBJECT_TO_PARENTAL_CONTROLS_VIA_BUNDLE_CAPABILITY_NAME:
+                return capabilities.isSubjectToParentalControlsViaBundle();
+            case AccountCapabilitiesConstants.IS_SUBJECT_TO_UNIVERSAL_OPT_OUT_CAPABILITY_NAME:
+                return capabilities.isSubjectToUniversalOptOut();
+            case AccountCapabilitiesConstants
+                    .MUST_SHOW_EQUALLY_WEIGHTED_BUTTONS_FOR_PRIVATE_PASSES_IN_CHROME_AUTOFILL_CAPABILITY_NAME:
+                return capabilities
+                        .mustShowEquallyWeightedButtonsForPrivatePassesInChromeAutofill();
+            case AccountCapabilitiesConstants.SHOULD_BE_ADDRESSED_IN_FEMININE_GRAMMATICAL_GENDER:
+                return capabilities.shouldBeAddressedInFeminineGrammaticalGender();
+            case AccountCapabilitiesConstants.SHOULD_BE_ADDRESSED_IN_MASCULINE_GRAMMATICAL_GENDER:
+                return capabilities.shouldBeAddressedInMasculineGrammaticalGender();
+            case AccountCapabilitiesConstants.SHOULD_BE_ADDRESSED_IN_NEUTER_GRAMMATICAL_GENDER:
+                return capabilities.shouldBeAddressedInNeuterGrammaticalGender();
+            case AccountCapabilitiesConstants.SUPPORTS_WALLET_PRIVATE_PASSES_IN_AUTOFILL_NAME:
+                return capabilities.supportsWalletPrivatePassesInAutofill();
+            /** keep-sorted end */
         }
         throw new AssertionError("Capability name is not known.");
     }
@@ -88,112 +104,27 @@ public final class AccountCapabilitiesTest {
         return response;
     }
 
-    /** List of parameters to run in capability fetching tests. */
-    public static class CapabilitiesTestParams implements ParameterProvider {
-        private static final List<ParameterSet> sCapabilties =
-                Arrays.asList(
-                        new ParameterSet()
-                                .name("CanHaveEmailAddressDisplayed")
-                                .value(
-                                        AccountCapabilitiesConstants
-                                                .CAN_HAVE_EMAIL_ADDRESS_DISPLAYED_CAPABILITY_NAME),
-                        new ParameterSet()
-                                .name("CanShowHistorySyncOptInsWithoutMinorModeRestrictions")
-                                .value(
-                                        AccountCapabilitiesConstants
-                                                .CAN_SHOW_HISTORY_SYNC_OPT_INS_WITHOUT_MINOR_MODE_RESTRICTIONS_CAPABILITY_NAME),
-                        new ParameterSet()
-                                .name("CanRunChromePrivacySandboxTrials")
-                                .value(
-                                        AccountCapabilitiesConstants
-                                                .CAN_RUN_CHROME_PRIVACY_SANDBOX_TRIALS_CAPABILITY_NAME),
-                        new ParameterSet()
-                                .name("IsOptedInToParentalSupervision")
-                                .value(
-                                        AccountCapabilitiesConstants
-                                                .IS_OPTED_IN_TO_PARENTAL_SUPERVISION_CAPABILITY_NAME),
-                        new ParameterSet()
-                                .name("CanUseDevToolsGenerativeAiFeatures")
-                                .value(
-                                        AccountCapabilitiesConstants
-                                                .CAN_USE_DEVTOOLS_GENERATIVE_AI_FEATURES_CAPABILITY_NAME),
-                        new ParameterSet()
-                                .name("CanUseMantaService")
-                                .value(AccountCapabilitiesConstants.CAN_USE_MANTA_SERVICE_NAME),
-                        new ParameterSet()
-                                .name("CanUseModelExecutionFeatures")
-                                .value(
-                                        AccountCapabilitiesConstants
-                                                .CAN_USE_MODEL_EXECUTION_FEATURES_NAME),
-                        new ParameterSet()
-                                .name("IsAllowedForMachineLearning")
-                                .value(
-                                        AccountCapabilitiesConstants
-                                                .IS_ALLOWED_FOR_MACHINE_LEARNING_CAPABILITY_NAME),
-                        new ParameterSet()
-                                .name("IsSubjectToEnterpriseFeatures")
-                                .value(
-                                        AccountCapabilitiesConstants
-                                                .IS_SUBJECT_TO_ENTERPRISE_POLICIES_CAPABILITY_NAME),
-                        new ParameterSet()
-                                .name("CanFetchFamilyMemberInfo")
-                                .value(
-                                        AccountCapabilitiesConstants
-                                                .CAN_FETCH_FAMILY_MEMBER_INFO_CAPABILITY_NAME),
-                        new ParameterSet()
-                                .name("canUseGeminiInChromeCapability")
-                                .value(
-                                        AccountCapabilitiesConstants
-                                                .CAN_USE_GEMINI_IN_CHROME_CAPABILITY_NAME),
-                        new ParameterSet()
-                                .name("IsSubjectToParentalControls")
-                                .value(
-                                        AccountCapabilitiesConstants
-                                                .IS_SUBJECT_TO_PARENTAL_CONTROLS_CAPABILITY_NAME),
-                        new ParameterSet()
-                                .name("CanUseSpeakerLabelInRecorderApp")
-                                .value(
-                                        AccountCapabilitiesConstants
-                                                .CAN_USE_SPEAKER_LABEL_IN_RECORDER_APP));
-
-        // Returns String value added from Capabilities ParameterSet.
-        static String getCapabilityName(ParameterSet parameterSet) {
-            String parameterSetString = parameterSet.toString();
-            // Removes the brackets added by Arrays.toString for parameter value.
-            return parameterSetString.replace("[", "").replace("]", "");
-        }
-
-        static {
-            // Asserts that the list of parameters contains all supported capability names.
-            assert AccountCapabilitiesConstants.SUPPORTED_ACCOUNT_CAPABILITY_NAMES.containsAll(
-                    Lists.transform(sCapabilties, (paramSet) -> getCapabilityName(paramSet)));
-        }
-
-        @Override
-        public Iterable<ParameterSet> getParameters() {
-            return sCapabilties;
-        }
+    @Parameters
+    public static List<String> data() {
+        return List.copyOf(AccountCapabilitiesConstants.SUPPORTED_ACCOUNT_CAPABILITY_NAMES);
     }
 
     @Test
-    @ParameterAnnotations.UseMethodParameter(CapabilitiesTestParams.class)
-    public void testCapabilityResponseException(String capabilityName) {
+    public void testCapabilityResponseException() {
         AccountCapabilities capabilities = new AccountCapabilities(Map.of());
-        Assert.assertEquals(Tribool.UNKNOWN, getCapability(capabilityName, capabilities));
+        Assert.assertEquals(Tribool.UNKNOWN, getCapability(mCapabilityName, capabilities));
     }
 
     @Test
-    @ParameterAnnotations.UseMethodParameter(CapabilitiesTestParams.class)
-    public void testCapabilityResponseYes(String capabilityName) {
-        AccountCapabilities capabilities = new AccountCapabilities(Map.of(capabilityName, true));
-        Assert.assertEquals(Tribool.TRUE, getCapability(capabilityName, capabilities));
+    public void testCapabilityResponseYes() {
+        AccountCapabilities capabilities = new AccountCapabilities(Map.of(mCapabilityName, true));
+        Assert.assertEquals(Tribool.TRUE, getCapability(mCapabilityName, capabilities));
     }
 
     @Test
-    @ParameterAnnotations.UseMethodParameter(CapabilitiesTestParams.class)
-    public void testCapabilityResponseNo(String capabilityName) {
-        AccountCapabilities capabilities = new AccountCapabilities(Map.of(capabilityName, false));
-        Assert.assertEquals(Tribool.FALSE, getCapability(capabilityName, capabilities));
+    public void testCapabilityResponseNo() {
+        AccountCapabilities capabilities = new AccountCapabilities(Map.of(mCapabilityName, false));
+        Assert.assertEquals(Tribool.FALSE, getCapability(mCapabilityName, capabilities));
     }
 
     @Test

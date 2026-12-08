@@ -20,8 +20,6 @@
 #include "chrome/browser/ash/crostini/crostini_export_import.h"
 #include "chrome/browser/ash/crostini/crostini_export_import_factory.h"
 #include "chrome/browser/ash/crostini/crostini_features.h"
-#include "chrome/browser/ash/crostini/crostini_installer.h"
-#include "chrome/browser/ash/crostini/crostini_installer_factory.h"
 #include "chrome/browser/ash/crostini/crostini_port_forwarder.h"
 #include "chrome/browser/ash/crostini/crostini_port_forwarder_factory.h"
 #include "chrome/browser/ash/crostini/crostini_pref_names.h"
@@ -34,14 +32,14 @@
 #include "chrome/browser/ash/guest_os/guest_os_session_tracker.h"
 #include "chrome/browser/ash/guest_os/guest_os_session_tracker_factory.h"
 #include "chrome/browser/ash/guest_os/guest_os_terminal.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/views/bruschetta/bruschetta_installer_view.h"
 #include "chrome/browser/ui/views/bruschetta/bruschetta_uninstaller_view.h"
 #include "chrome/browser/ui/views/crostini/crostini_uninstaller_view.h"
-#include "chrome/common/pref_names.h"
+#include "chrome/browser/ui/webui/ash/crostini_installer/crostini_installer_dialog.h"
 #include "chromeos/ash/components/login/session/session_termination_manager.h"
 #include "chromeos/ash/components/network/network_handler.h"
+#include "chromeos/ash/experiences/arc/arc_prefs.h"
 #include "components/prefs/pref_service.h"
 #include "components/services/app_service/public/cpp/intent_util.h"
 #include "content/public/browser/browser_task_traits.h"
@@ -66,7 +64,8 @@ void LogEvent(CrostiniSettingsEvent action) {
 
 }  // namespace
 
-CrostiniHandler::CrostiniHandler(Profile* profile) : profile_(profile) {}
+CrostiniHandler::CrostiniHandler(PrefService* local_state, Profile* profile)
+    : local_state_(CHECK_DEREF(local_state)), profile_(profile) {}
 
 CrostiniHandler::~CrostiniHandler() {
   DisallowJavascript();
@@ -194,7 +193,7 @@ void CrostiniHandler::RegisterMessages() {
 
 void CrostiniHandler::OnJavascriptAllowed() {
   auto* crostini_manager = crostini::CrostiniManager::GetForProfile(profile_);
-  crostini_manager->AddCrostiniDialogStatusObserver(this);
+  crostini_manager->AddCrostiniInstallerStatusObserver(this);
   crostini_manager->AddContainerShutdownObserver(this);
   crostini::CrostiniExportImportFactory::GetForProfile(profile_)->AddObserver(
       this);
@@ -227,7 +226,7 @@ void CrostiniHandler::OnJavascriptAllowed() {
 
 void CrostiniHandler::OnJavascriptDisallowed() {
   auto* crostini_manager = crostini::CrostiniManager::GetForProfile(profile_);
-  crostini_manager->RemoveCrostiniDialogStatusObserver(this);
+  crostini_manager->RemoveCrostiniInstallerStatusObserver(this);
   crostini_manager->RemoveContainerShutdownObserver(this);
   crostini::CrostiniExportImportFactory::GetForProfile(profile_)
       ->RemoveObserver(this);
@@ -244,9 +243,8 @@ void CrostiniHandler::OnJavascriptDisallowed() {
 void CrostiniHandler::HandleRequestCrostiniInstallerView(
     const base::ListValue& args) {
   AllowJavascript();
-  crostini::CrostiniInstallerFactory::GetForProfile(
-      Profile::FromWebUI(web_ui()))
-      ->ShowDialog(crostini::CrostiniUISurface::kSettings);
+  ash::CrostiniInstallerDialog::Show(Profile::FromWebUI(web_ui()),
+                                     crostini::CrostiniUISurface::kSettings);
 }
 
 void CrostiniHandler::HandleRequestRemoveCrostini(const base::ListValue& args) {
@@ -322,8 +320,8 @@ void CrostiniHandler::HandleCrostiniInstallerStatusRequest(
   AllowJavascript();
   CHECK_EQ(0U, args.size());
   bool status = crostini::CrostiniManager::GetForProfile(profile_)
-                    ->GetCrostiniDialogStatus(crostini::DialogType::INSTALLER);
-  OnCrostiniDialogStatusChanged(crostini::DialogType::INSTALLER, status);
+                    ->IsCrostiniInstallerOpen();
+  OnCrostiniInstallerStatusChanged(status);
 }
 
 void CrostiniHandler::HandleCrostiniExportImportOperationStatusRequest(
@@ -336,25 +334,12 @@ void CrostiniHandler::HandleCrostiniExportImportOperationStatusRequest(
   OnCrostiniExportImportOperationStatusChanged(in_progress);
 }
 
-void CrostiniHandler::OnCrostiniDialogStatusChanged(
-    crostini::DialogType dialog_type,
-    bool status) {
+void CrostiniHandler::OnCrostiniInstallerStatusChanged(bool status) {
   // It's technically possible for this to be called before Javascript is
   // enabled, in which case we must not call FireWebUIListener
   if (IsJavascriptAllowed()) {
     // Other side listens with cr.addWebUIListener
-    switch (dialog_type) {
-      case crostini::DialogType::INSTALLER:
-        FireWebUIListener("crostini-installer-status-changed",
-                          base::Value(status));
-        break;
-      case crostini::DialogType::REMOVER:
-        FireWebUIListener("crostini-remover-status-changed",
-                          base::Value(status));
-        break;
-      default:
-        NOTREACHED();
-    }
+    FireWebUIListener("crostini-installer-status-changed", base::Value(status));
   }
 }
 
@@ -389,9 +374,8 @@ void CrostiniHandler::OnCanEnableArcAdbSideloading(
 
   LogEvent(CrostiniSettingsEvent::kEnableAdbSideloading);
 
-  PrefService* prefs = g_browser_process->local_state();
-  prefs->SetBoolean(::prefs::kEnableAdbSideloadingRequested, true);
-  prefs->CommitPendingWrite();
+  local_state_->SetBoolean(arc::prefs::kEnableAdbSideloadingRequested, true);
+  local_state_->CommitPendingWrite();
 
   // TODO(crbug.com/479113713): Use better reason and description.
   ash::SessionTerminationManager::Get()->Reboot(
@@ -414,9 +398,8 @@ void CrostiniHandler::OnCanDisableArcAdbSideloading(
 
   LogEvent(CrostiniSettingsEvent::kDisableAdbSideloading);
 
-  PrefService* prefs = g_browser_process->local_state();
-  prefs->SetBoolean(ash::prefs::kFactoryResetRequested, true);
-  prefs->CommitPendingWrite();
+  local_state_->SetBoolean(ash::prefs::kFactoryResetRequested, true);
+  local_state_->CommitPendingWrite();
 
   chromeos::PowerManagerClient::Get()->RequestRestart(
       power_manager::REQUEST_RESTART_FOR_USER, "disable adb sideloading");
@@ -746,7 +729,7 @@ void CrostiniHandler::HandleRequestBruschettaInstallerView(
     const base::ListValue& args) {
   AllowJavascript();
   BruschettaInstallerView::Show(Profile::FromWebUI(web_ui()),
-                                CHECK_DEREF(g_browser_process->local_state()),
+                                local_state_.get(),
                                 bruschetta::GetBruschettaAlphaId());
 }
 

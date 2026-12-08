@@ -4,8 +4,10 @@
 
 #include "third_party/blink/renderer/platform/graphics/paint/paint_controller_test.h"
 
+#include "base/containers/span.h"
 #include "base/dcheck_is_on.h"
 #include "build/build_config.h"
+#include "components/viz/common/surfaces/tracked_element_rects.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/blink/renderer/platform/graphics/graphics_context.h"
 #include "third_party/blink/renderer/platform/graphics/paint/display_item_cache_skipper.h"
@@ -21,6 +23,7 @@
 #include "third_party/skia/include/core/SkPathBuilder.h"
 
 using testing::ElementsAre;
+using testing::Property;
 
 namespace blink {
 
@@ -56,11 +59,10 @@ PaintControllerTestBase::DrawResult PaintControllerTestBase::Draw(
 
   if (matching_cached_item) {
     // We should reused the cached paint record and paint into it.
+    const auto& items =
+        GetNewPaintArtifact(paint_controller).GetDisplayItemList();
     PaintRecord new_record =
-        To<DrawingDisplayItem>(UNSAFE_TODO(GetNewPaintArtifact(paint_controller)
-                                               .GetDisplayItemList()
-                                               .back()))
-            .GetPaintRecord();
+        To<DrawingDisplayItem>(items.back()).GetPaintRecord();
     EXPECT_NE(&old_record.GetFirstOp(), &new_record.GetFirstOp());
     EXPECT_EQ(old_record.bytes_used(), new_record.bytes_used());
     return kRepaintedCachedItem;
@@ -1874,16 +1876,15 @@ TEST_P(PaintControllerTest, SkipCacheDuplicatedItemAndChunkIds) {
   EXPECT_THAT(GetPersistentData().GetDisplayItemList(),
               ElementsAre(IsSameId(item_client.Id(), kBackgroundType),
                           IsSameId(item_client.Id(), kBackgroundType)));
-  EXPECT_FALSE(
-      UNSAFE_TODO(GetPersistentData().GetDisplayItemList()[0]).IsCacheable());
-  EXPECT_FALSE(
-      UNSAFE_TODO(GetPersistentData().GetDisplayItemList()[1]).IsCacheable());
+  EXPECT_THAT(GetPersistentData().GetDisplayItemList(),
+              ElementsAre(Property(&DisplayItem::IsCacheable, false),
+                          Property(&DisplayItem::IsCacheable, false)));
 
-  EXPECT_THAT(GetPersistentData().GetPaintChunks(),
-              ElementsAre(IsPaintChunk(0, 1, chunk_id, properties),
-                          IsPaintChunk(1, 2, chunk_id, properties)));
-  EXPECT_FALSE(GetPersistentData().GetPaintChunks()[0].is_cacheable);
-  EXPECT_FALSE(GetPersistentData().GetPaintChunks()[1].is_cacheable);
+  base::span chunks = GetPersistentData().GetPaintChunks();
+  EXPECT_THAT(chunks, ElementsAre(IsPaintChunk(0, 1, chunk_id, properties),
+                                  IsPaintChunk(1, 2, chunk_id, properties)));
+  EXPECT_FALSE(chunks[0].is_cacheable);
+  EXPECT_FALSE(chunks[1].is_cacheable);
 }
 
 TEST_P(PaintControllerTest, SmallPaintControllerHasOnePaintChunk) {
@@ -2122,12 +2123,10 @@ TEST_P(PaintControllerTest, AllowDuplicatedIdForUncacheableItem) {
       DrawRect(context, uncacheable, kBackgroundType, gfx::Rect(r));
     }
   }
-  EXPECT_TRUE(
-      UNSAFE_TODO(GetPersistentData().GetDisplayItemList()[0]).IsCacheable());
-  EXPECT_FALSE(
-      UNSAFE_TODO(GetPersistentData().GetDisplayItemList()[1]).IsCacheable());
-  EXPECT_FALSE(
-      UNSAFE_TODO(GetPersistentData().GetDisplayItemList()[2]).IsCacheable());
+  EXPECT_THAT(GetPersistentData().GetDisplayItemList(),
+              ElementsAre(Property(&DisplayItem::IsCacheable, true),
+                          Property(&DisplayItem::IsCacheable, false),
+                          Property(&DisplayItem::IsCacheable, false)));
   EXPECT_TRUE(cacheable.IsCacheable());
   EXPECT_FALSE(uncacheable.IsCacheable());
 
@@ -2137,12 +2136,10 @@ TEST_P(PaintControllerTest, AllowDuplicatedIdForUncacheableItem) {
     InitRootChunk(paint_controller);
     EXPECT_TRUE(paint_controller.UseCachedSubsequenceIfPossible(cacheable));
   }
-  EXPECT_TRUE(
-      UNSAFE_TODO(GetPersistentData().GetDisplayItemList()[0]).IsCacheable());
-  EXPECT_FALSE(
-      UNSAFE_TODO(GetPersistentData().GetDisplayItemList()[1]).IsCacheable());
-  EXPECT_FALSE(
-      UNSAFE_TODO(GetPersistentData().GetDisplayItemList()[2]).IsCacheable());
+  EXPECT_THAT(GetPersistentData().GetDisplayItemList(),
+              ElementsAre(Property(&DisplayItem::IsCacheable, true),
+                          Property(&DisplayItem::IsCacheable, false),
+                          Property(&DisplayItem::IsCacheable, false)));
   EXPECT_TRUE(cacheable.IsCacheable());
   EXPECT_FALSE(uncacheable.IsCacheable());
 }
@@ -2173,6 +2170,16 @@ TEST_P(PaintControllerTest, RecordRegionCaptureDataValidData) {
 TEST_P(PaintControllerTest, RecordTrackedElementData) {
   static const auto kId = TrackedElementId(base::Token::CreateRandom());
   static const gfx::Rect kBounds(1, 2, 640, 480);
+  const auto kFeature0 = static_cast<viz::TrackedElementFeature>(0);
+  const auto kFeature1 = static_cast<viz::TrackedElementFeature>(1);
+  const auto kFeature0ElementSubRect = TrackedElementSubRect(kId);
+  const auto kFeature1ElementSubRect = TrackedElementSubRect(
+      kId, /*should_add_to_compositor_frame_metadata=*/true);
+  TrackedElementSubRects tracked_element_sub_rects;
+  tracked_element_sub_rects.insert_or_assign(
+      kFeature0, std::move(kFeature0ElementSubRect));
+  tracked_element_sub_rects.insert_or_assign(
+      kFeature1, std::move(kFeature1ElementSubRect));
 
   FakeDisplayItemClient& client =
       *MakeGarbageCollected<FakeDisplayItemClient>("client");
@@ -2180,16 +2187,30 @@ TEST_P(PaintControllerTest, RecordTrackedElementData) {
     AutoCommitPaintController paint_controller(GetPersistentData());
     GraphicsContext context(paint_controller);
     InitRootChunk(paint_controller);
-    auto tracked_element_rect = std::make_unique<TrackedElementRect>(kId);
-    paint_controller.RecordTrackedElementData(client, *tracked_element_rect,
-                                              kBounds);
+    paint_controller.RecordTrackedElementData(client, kBounds,
+                                              tracked_element_sub_rects);
   }
 
   ASSERT_EQ(1u, GetPersistentData().GetPaintChunks().size());
   const auto& chunk = GetPersistentData().GetPaintChunks()[0];
-  ASSERT_TRUE(chunk.tracked_element_data);
-  ASSERT_EQ(1u, chunk.tracked_element_data->map.size());
-  EXPECT_EQ(kBounds, chunk.tracked_element_data->map.find(kId)->second);
+  ASSERT_TRUE(chunk.tracked_element_rects);
+  ASSERT_EQ(2u, chunk.tracked_element_rects->map.size());
+
+  // Check the data for feature 0.
+  ASSERT_TRUE(chunk.tracked_element_rects->map.contains(kFeature0));
+  const auto& feature0_rects = chunk.tracked_element_rects->map.at(kFeature0);
+  ASSERT_EQ(1u, feature0_rects.size());
+  EXPECT_EQ(kId, feature0_rects[0].id);
+  EXPECT_EQ(kBounds, feature0_rects[0].bounds);
+  EXPECT_FALSE(feature0_rects[0].should_add_to_compositor_frame_metadata);
+
+  // Check the data for feature 1.
+  ASSERT_TRUE(chunk.tracked_element_rects->map.contains(kFeature1));
+  const auto& feature1_rects = chunk.tracked_element_rects->map.at(kFeature1);
+  ASSERT_EQ(1u, feature1_rects.size());
+  EXPECT_EQ(kId, feature1_rects[0].id);
+  EXPECT_EQ(kBounds, feature1_rects[0].bounds);
+  EXPECT_TRUE(feature1_rects[0].should_add_to_compositor_frame_metadata);
 }
 
 // Death tests don't work properly on Android.

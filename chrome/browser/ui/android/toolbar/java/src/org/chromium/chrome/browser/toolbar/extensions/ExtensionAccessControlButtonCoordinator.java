@@ -4,13 +4,18 @@
 
 package org.chromium.chrome.browser.toolbar.extensions;
 
-import android.view.View;
+import android.widget.TextView;
 
+import org.chromium.base.Callback;
 import org.chromium.base.lifetime.Destroyable;
 import org.chromium.base.supplier.NullableObservableSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.ui.extensions.ExtensionsToolbarBridge;
+import org.chromium.ui.modelutil.PropertyModel;
+import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
+
+import java.util.function.Supplier;
 
 /**
  * Coordinator for the request access button. This class is responsible for the button that allows
@@ -18,6 +23,7 @@ import org.chromium.chrome.browser.ui.extensions.ExtensionsToolbarBridge;
  */
 @NullMarked
 public class ExtensionAccessControlButtonCoordinator implements Destroyable {
+    private final PropertyModelChangeProcessor mChangeProcessor;
     private final ExtensionAccessControlButtonMediator mMediator;
 
     /**
@@ -26,18 +32,38 @@ public class ExtensionAccessControlButtonCoordinator implements Destroyable {
      * @param currentTabSupplier Supplies the current {@link Tab}.
      * @param extensionsToolbarBridge The bridge to interact with extensions.
      * @param requestAccessButton The button to request access to the current site.
+     * @param visibilityObserver The observer to be notified of visibility changes.
      */
     public ExtensionAccessControlButtonCoordinator(
+            PropertyModel model,
             NullableObservableSupplier<Tab> currentTabSupplier,
             ExtensionsToolbarBridge extensionsToolbarBridge,
-            View requestAccessButton) {
+            TextView requestAccessButton,
+            Callback<Boolean> visibilityObserver,
+            Supplier<Boolean> isWindowCompactSupplier,
+            Runnable clearOmniboxFocus) {
+        mChangeProcessor =
+                PropertyModelChangeProcessor.create(
+                        model, requestAccessButton, ExtensionAccessControlButtonViewBinder::bind);
+
         mMediator =
                 new ExtensionAccessControlButtonMediator(
-                        currentTabSupplier, extensionsToolbarBridge, requestAccessButton);
+                        requestAccessButton.getContext(),
+                        model,
+                        currentTabSupplier,
+                        extensionsToolbarBridge,
+                        visibilityObserver,
+                        isWindowCompactSupplier,
+                        clearOmniboxFocus);
+    }
+
+    public void requestVisibilityUpdate() {
+        mMediator.requestVisibilityUpdate();
     }
 
     @Override
     public void destroy() {
+        mChangeProcessor.destroy();
         mMediator.destroy();
     }
 }

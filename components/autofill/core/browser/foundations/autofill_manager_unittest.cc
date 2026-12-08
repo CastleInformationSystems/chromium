@@ -24,20 +24,18 @@
 #include "components/autofill/core/browser/foundations/test_autofill_driver.h"
 #include "components/autofill/core/browser/foundations/test_autofill_manager_waiter.h"
 #include "components/autofill/core/browser/foundations/with_test_autofill_client_driver_manager.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/ml_model/field_classification_model_handler.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/autofill/core/common/autofill_constants.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/form_data_test_api.h"
 #include "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
+#include "components/autofill/core/common/signatures.h"
 #include "components/optimization_guide/core/delivery/test_optimization_guide_model_provider.h"
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/translate/core/common/language_detection_details.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
-
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
-#include "components/autofill/core/browser/ml_model/field_classification_model_handler.h"
-#endif
 
 namespace autofill {
 namespace {
@@ -56,13 +54,23 @@ using ::testing::Property;
 using ::testing::Ref;
 using ::testing::Return;
 using ::testing::StrictMock;
+using ::testing::UnorderedElementsAre;
 using ::testing::UnorderedElementsAreArray;
 using ::testing::VariantWith;
 using FieldTypeSource = AutofillManager::Observer::FieldTypeSource;
 
 class MockAutofillDriver : public TestAutofillDriver {
  public:
-  using TestAutofillDriver::TestAutofillDriver;
+  explicit MockAutofillDriver(TestAutofillClient* client)
+      : TestAutofillDriver(client) {
+    ON_CALL(*this, TriggerFormExtractionInAllFrames)
+        .WillByDefault([this](bool force,
+                              base::OnceCallback<void(bool)>
+                                  form_extraction_finished_callback) {
+          TestAutofillDriver::TriggerFormExtractionInAllFrames(
+              force, std::move(form_extraction_finished_callback));
+        });
+  }
   MockAutofillDriver(const MockAutofillDriver&) = delete;
   MockAutofillDriver& operator=(const MockAutofillDriver&) = delete;
   ~MockAutofillDriver() override = default;
@@ -70,11 +78,10 @@ class MockAutofillDriver : public TestAutofillDriver {
   MOCK_METHOD(bool, CanShowAutofillUi, (), (const));
   MOCK_METHOD(void,
               TriggerFormExtractionInAllFrames,
-              (base::OnceCallback<void(bool)>),
-              ());
+              (bool, base::OnceCallback<void(bool)>),
+              (override));
 };
 
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
 class MockFieldClassificationModelHandler
     : public FieldClassificationModelHandler {
  public:
@@ -94,7 +101,6 @@ class MockFieldClassificationModelHandler
                base::OnceCallback<void(std::vector<ModelPredictions>)>),
               (override));
 };
-#endif
 
 // Creates a vector of test forms which differ in their FormGlobalIds
 // and FieldGlobalIds.
@@ -125,10 +131,12 @@ auto HaveSameFormIdsAs(const std::vector<FormData>& forms) {
 }
 
 // Expects the calls triggered by OnFormsSeen().
-void OnFormsSeenWithExpectations(MockAutofillManager& autofill_manager,
-                                 const std::vector<FormData>& updated_forms,
-                                 const std::vector<FormGlobalId>& removed_forms,
-                                 const std::vector<FormData>& expectation) {
+void OnFormsSeenWithExpectations(
+    MockAutofillManager& autofill_manager,
+    const std::vector<FormData>& updated_forms,
+    const std::vector<FormGlobalId>& removed_forms,
+    const std::vector<FormData>& expectation,
+    std::optional<size_t> expected_form_processed_calls = std::nullopt) {
   const size_t num =
       std::min(updated_forms.size(),
                kAutofillManagerMaxFormCacheSize -
@@ -137,10 +145,15 @@ void OnFormsSeenWithExpectations(MockAutofillManager& autofill_manager,
       .Times(1)
       .WillOnce(Return(true));
   EXPECT_CALL(autofill_manager, OnBeforeProcessParsedForms()).Times(num > 0);
-  EXPECT_CALL(autofill_manager, OnFormProcessed).Times(num);
+  // By default, `num` assumes each form is processed exactly once via local
+  // parsing. However, tests that simulate server parsing will override this
+  // expectation to expect additional calls.
+  EXPECT_CALL(autofill_manager, OnFormProcessed)
+      .Times(expected_form_processed_calls.value_or(num));
   TestAutofillManagerWaiter waiter(autofill_manager,
                                    {AutofillManagerEvent::kFormsSeen});
-  autofill_manager.OnFormsSeen(updated_forms, removed_forms);
+  autofill_manager.OnFormsSeen(updated_forms, removed_forms,
+                               AutofillManagerTestApi::pass_key());
   ASSERT_TRUE(waiter.Wait());
   EXPECT_THAT(test_api(autofill_manager).form_structures(),
               HaveSameFormIdsAs(expectation));
@@ -154,7 +167,6 @@ class AutofillManagerTest
  public:
   void SetUp() override {
     InitAutofillClient();
-    autofill_client().SetPrefs(test::PrefServiceForTesting());
     CreateAutofillDriver();
   }
 
@@ -269,41 +281,47 @@ TEST_F(AutofillManagerTest, FormCacheUpdatesValue) {
 
   // Triggers a parse.
   test_api(form).field(0).set_value(u"first seen value");
-  autofill_manager().OnFormsSeen({form}, {});
+  autofill_manager().OnFormsSeen({form}, {},
+                                 AutofillManagerTestApi::pass_key());
   ASSERT_TRUE(waiter.Wait());
   EXPECT_EQ(current_cached_value(), u"first seen value");
 
   // Triggers a reparse.
   test_api(form).field(0).set_value(u"second seen value");
-  autofill_manager().OnFormsSeen({form}, {});
+  autofill_manager().OnFormsSeen({form}, {},
+                                 AutofillManagerTestApi::pass_key());
   ASSERT_TRUE(waiter.Wait());
   EXPECT_EQ(current_cached_value(), u"second seen value");
 
   // Triggers no reparse.
   test_api(form).field(0).set_value(u"first changed value");
-  autofill_manager().OnTextFieldValueChanged(form, form.fields()[0].global_id(),
-                                             {});
+  autofill_manager().OnTextFieldValueChanged(
+      form, form.fields()[0].global_id(), {},
+      AutofillManagerTestApi::pass_key());
   ASSERT_TRUE(waiter.Wait());
   EXPECT_EQ(current_cached_value(), u"first changed value");
 
   // Triggers no reparse.
   test_api(form).field(0).set_value(u"second changed value");
-  autofill_manager().OnTextFieldValueChanged(form, form.fields()[0].global_id(),
-                                             {});
+  autofill_manager().OnTextFieldValueChanged(
+      form, form.fields()[0].global_id(), {},
+      AutofillManagerTestApi::pass_key());
   ASSERT_TRUE(waiter.Wait());
   EXPECT_EQ(current_cached_value(), u"second changed value");
 
   // Triggers a reparse.
   test_api(form).Remove(-1);
   test_api(form).field(0).set_value(u"first reparse value");
-  autofill_manager().OnFocusOnFormField(form, form.fields()[0].global_id());
+  autofill_manager().OnFocusOnFormField(form, form.fields()[0].global_id(),
+                                        AutofillManagerTestApi::pass_key());
   ASSERT_TRUE(waiter.Wait());
   EXPECT_EQ(current_cached_value(), u"first reparse value");
 
   // Triggers a second reparse.
   test_api(form).Remove(-1);
   test_api(form).field(0).set_value(u"second reparse value");
-  autofill_manager().OnFocusOnFormField(form, form.fields()[0].global_id());
+  autofill_manager().OnFocusOnFormField(form, form.fields()[0].global_id(),
+                                        AutofillManagerTestApi::pass_key());
   ASSERT_TRUE(waiter.Wait());
   EXPECT_EQ(current_cached_value(), u"second reparse value");
 }
@@ -318,7 +336,6 @@ class AutofillManagerTest_ObserverCalls
  public:
   void SetUp() override {
     InitAutofillClient();
-    autofill_client().SetPrefs(test::PrefServiceForTesting());
     CreateAutofillDriver();
     ON_CALL(autofill_manager(), ShouldParseForms).WillByDefault(Return(true));
     observation_.Observe(&autofill_manager());
@@ -336,6 +353,33 @@ class AutofillManagerTest_ObserverCalls
     return observation_;
   }
 
+  void SeeForms(const std::vector<FormData>& forms) {
+    auto m = Ref(autofill_manager());
+    std::vector<FormGlobalId> form_ids = GetFormIds(forms);
+    base::RunLoop run_loop;
+    EXPECT_CALL(observer(),
+                OnBeforeFormsSeen(m, ElementsAreArray(form_ids), IsEmpty()));
+    EXPECT_CALL(observer(),
+                OnBeforeLoadedServerPredictions(m, ElementsAreArray(form_ids)));
+    EXPECT_CALL(observer(),
+                OnAfterLoadedServerPredictions(m, ElementsAreArray(form_ids)));
+    EXPECT_CALL(observer(),
+                OnAfterFormsSeen(m, ElementsAreArray(form_ids), IsEmpty()))
+        .WillOnce(RunClosure(run_loop.QuitClosure()));
+    for (const FormGlobalId& form_id : form_ids) {
+      EXPECT_CALL(
+          observer(),
+          OnFieldTypesDetermined(m, form_id,
+                                 Eq(FieldTypeSource::kHeuristicsOrAutocomplete),
+                                 Eq(autofill_client().IsTabInActorMode())));
+    }
+    autofill_manager().OnFormsSeen(forms, {},
+                                   AutofillManagerTestApi::pass_key());
+    std::move(run_loop).Run();
+  }
+
+  void SeeForm(const FormData& form) { SeeForms({form}); }
+
  private:
   base::test::ScopedFeatureList feature_list{
       features::kAutofillPageLanguageDetection};
@@ -348,24 +392,15 @@ class AutofillManagerTest_ObserverCalls
       observation_{&observer_};
 };
 
-// Tests that AutofillManager::OnFoo() fires
+// The following tests verify that AutofillManager::OnFoo() fires
 // AutofillManager::Observer::OnBeforeFoo() and
-// AutofillManager::Observer::OnAfterFoo().
-TEST_F(AutofillManagerTest_ObserverCalls, CallsEvents) {
-  std::vector<FormData> forms = CreateTestForms(2);
-  FormData form = forms[0];
-  FormData other_form = forms[1];
-  FormFieldData field = form.fields().front();
-  FormGlobalId id_to_remove = test::MakeFormGlobalId();
+// AutofillManager::Observer::OnAfterFoo() (and other lifecycle events).
 
-  // Shorthands for matchers to reduce visual noise.
+// Tests that changing the LifecycleState of AutofillManager fires
+// OnAutofillManagerStateChanged() observer events.
+TEST_F(AutofillManagerTest_ObserverCalls, OnAutofillManagerStateChanged) {
   using enum AutofillManager::LifecycleState;
   auto m = Ref(autofill_manager());
-  auto f = Eq(form.global_id());
-  auto g = Eq(other_form.global_id());
-  auto ff = Eq(field.global_id());
-  auto heuristics = Eq(FieldTypeSource::kHeuristicsOrAutocomplete);
-  auto small_forms_parsing = Eq(autofill_client().IsTabInActorMode());
 
   // Reset the manager and transition from kInactive to kActive. The observers
   // should stick around.
@@ -380,160 +415,339 @@ TEST_F(AutofillManagerTest_ObserverCalls, CallsEvents) {
   // Test that not changing the LifecycleState does not fire events.
   ActivateAutofillDriver(autofill_driver());
 
-  {
-    // Test that even if the vector of new forms is too large, events are still
-    // fired for the removed form.
-    base::RunLoop run_loop;
-    EXPECT_CALL(observer(),
-                OnBeforeFormsSeen(m, IsEmpty(), ElementsAre(id_to_remove)));
-    EXPECT_CALL(observer(),
-                OnAfterFormsSeen(m, IsEmpty(), ElementsAre(id_to_remove)))
-        .WillOnce(RunClosure(run_loop.QuitClosure()));
-    autofill_manager().OnFormsSeen(std::vector<FormData>(kMaxListSize + 10),
-                                   {id_to_remove});
-    std::move(run_loop).Run();
-  }
-
-  // Test that seeing a normal amount of new forms triggers all events. Parsing
-  // is asynchronous, so the OnAfterFoo() events are asynchronous, too.
-  {
-    base::RunLoop run_loop;
-    EXPECT_CALL(observer(), OnBeforeFormsSeen(m, ElementsAre(f, g),
-                                              ElementsAre(id_to_remove)));
-    EXPECT_CALL(observer(), OnBeforeLoadedServerPredictions(m));
-    autofill_manager().OnFormsSeen(forms, {id_to_remove});
-    EXPECT_CALL(observer(), OnAfterLoadedServerPredictions(m));
-    EXPECT_CALL(observer(), OnAfterFormsSeen(m, ElementsAre(f, g),
-                                             ElementsAre(id_to_remove)))
-        .WillOnce(RunClosure(run_loop.QuitClosure()));
-    EXPECT_CALL(observer(),
-                OnFieldTypesDetermined(m, f, heuristics, small_forms_parsing));
-    EXPECT_CALL(observer(),
-                OnFieldTypesDetermined(m, g, heuristics, small_forms_parsing));
-    std::move(run_loop).Run();
-  }
-
-  {
-    base::RunLoop run_loop;
-    EXPECT_CALL(observer(), OnBeforeLanguageDetermined(m));
-    autofill_manager().OnLanguageDetermined([] {
-      translate::LanguageDetectionDetails details;
-      details.adopted_language = "en";
-      return details;
-    }());
-    EXPECT_CALL(observer(), OnAfterLanguageDetermined(m))
-        .WillOnce(RunClosure(run_loop.QuitClosure()));
-    EXPECT_CALL(observer(),
-                OnFieldTypesDetermined(m, f, heuristics, small_forms_parsing));
-    EXPECT_CALL(observer(),
-                OnFieldTypesDetermined(m, g, heuristics, small_forms_parsing));
-    std::move(run_loop).Run();
-  }
-
-  test_api(form).Append(form.fields().back());
-  test_api(form).field(-1).set_renderer_id(test::MakeFieldRendererId());
-
-  {
-    // The form was just changed, which causes a reparse. The reparse is
-    // asynchronous, so OnAfterTextFieldValueChanged() is asynchronous, too.
-    base::RunLoop run_loop;
-    EXPECT_CALL(observer(), OnBeforeTextFieldValueChanged(m, f, ff));
-    autofill_manager().OnTextFieldValueChanged(form, field.global_id(), {});
-    EXPECT_CALL(observer(), OnAfterTextFieldValueChanged(m, f, ff))
-        .WillOnce(RunClosure(run_loop.QuitClosure()));
-    EXPECT_CALL(observer(),
-                OnFieldTypesDetermined(m, f, heuristics, small_forms_parsing));
-    std::move(run_loop).Run();
-  }
-
-  {
-    base::RunLoop run_loop;
-    EXPECT_CALL(observer(), OnBeforeTextFieldDidScroll(m, f, ff));
-    EXPECT_CALL(observer(), OnAfterTextFieldDidScroll(m, f, ff))
-        .WillOnce(RunClosure(run_loop.QuitClosure()));
-    autofill_manager().OnTextFieldDidScroll(form, field.global_id());
-    std::move(run_loop).Run();
-  }
-
-  {
-    base::RunLoop run_loop;
-    EXPECT_CALL(observer(), OnBeforeSelectControlSelectionChanged(m, f, ff));
-    EXPECT_CALL(observer(), OnAfterSelectControlSelectionChanged(m, f, ff))
-        .WillOnce(RunClosure(run_loop.QuitClosure()));
-    autofill_manager().OnSelectControlSelectionChanged(form, field.global_id());
-    std::move(run_loop).Run();
-  }
-
-  {
-    base::RunLoop run_loop;
-    EXPECT_CALL(observer(), OnBeforeSelectFieldOptionsDidChange(m, f));
-    EXPECT_CALL(observer(), OnAfterSelectFieldOptionsDidChange(m, f))
-        .WillOnce(RunClosure(run_loop.QuitClosure()));
-    autofill_manager().OnSelectFieldOptionsDidChange(form, field.global_id());
-    std::move(run_loop).Run();
-  }
-
-  {
-    base::RunLoop run_loop;
-    EXPECT_CALL(observer(), OnBeforeDidAutofillForm(m, f));
-    EXPECT_CALL(observer(), OnAfterDidAutofillForm(m, f))
-        .WillOnce(RunClosure(run_loop.QuitClosure()));
-    autofill_manager().OnDidAutofillForm(form);
-    std::move(run_loop).Run();
-  }
-
-  {
-    base::RunLoop run_loop;
-    EXPECT_CALL(observer(), OnBeforeAskForValuesToFill(m, f, ff, Ref(form)));
-    EXPECT_CALL(observer(), OnAfterAskForValuesToFill(m, f, ff))
-        .WillOnce(RunClosure(run_loop.QuitClosure()));
-    autofill_manager().OnAskForValuesToFill(
-        form, field.global_id(), gfx::Rect(),
-        AutofillSuggestionTriggerSource::kUnspecified, std::nullopt);
-    std::move(run_loop).Run();
-  }
-
-  {
-    base::RunLoop run_loop;
-    EXPECT_CALL(observer(), OnBeforeFocusOnFormField(m, f, ff));
-    EXPECT_CALL(observer(), OnAfterFocusOnFormField(m, f, ff))
-        .WillOnce(RunClosure(run_loop.QuitClosure()));
-    autofill_manager().OnFocusOnFormField(form, field.global_id());
-    std::move(run_loop).Run();
-  }
-
-  EXPECT_CALL(observer(), OnBeforeFocusOnNonFormField(m));
-  EXPECT_CALL(observer(), OnAfterFocusOnNonFormField(m));
-  autofill_manager().OnFocusOnNonFormField();
-
-  {
-    base::RunLoop run_loop;
-    EXPECT_CALL(observer(), OnBeforeJavaScriptChangedAutofilledValue(m, f, ff));
-    EXPECT_CALL(observer(), OnAfterJavaScriptChangedAutofilledValue(m, f, ff))
-        .WillOnce(RunClosure(run_loop.QuitClosure()));
-    autofill_manager().OnJavaScriptChangedAutofilledValue(
-        form, field.global_id(), {});
-    std::move(run_loop).Run();
-  }
-
-  // TODO(crbug.com/) Test in browser_autofill_manager_unittest.cc that
-  // FillOrPreviewForm() triggers OnFillOrPreviewForm().
-
-  {
-    base::RunLoop run_loop;
-    EXPECT_CALL(observer(), OnBeforeFormSubmitted(m, Ref(form)));
-    EXPECT_CALL(observer(), OnAfterFormSubmitted(m, Ref(form)))
-        .WillOnce(RunClosure(run_loop.QuitClosure()));
-    autofill_manager().OnFormSubmitted(
-        form, mojom::SubmissionSource::FORM_SUBMISSION);
-    std::move(run_loop).Run();
-  }
-
   // Reset the manager, the observers should stick around.
   EXPECT_CALL(observer(),
               OnAutofillManagerStateChanged(m, kActive, kPendingDeletion))
       .WillOnce([this] { observation().Reset(); });
   DeleteAutofillDriver(autofill_driver());
+}
+
+// Tests that even if the vector of new forms is too large, events are still
+// fired for the removed form.
+TEST_F(AutofillManagerTest_ObserverCalls, OnFormsSeen_TooManyForms) {
+  auto m = Ref(autofill_manager());
+  FormGlobalId id_to_remove = test::MakeFormGlobalId();
+
+  base::RunLoop run_loop;
+  EXPECT_CALL(observer(),
+              OnBeforeFormsSeen(m, IsEmpty(), ElementsAre(id_to_remove)));
+  EXPECT_CALL(observer(),
+              OnAfterFormsSeen(m, IsEmpty(), ElementsAre(id_to_remove)))
+      .WillOnce(RunClosure(run_loop.QuitClosure()));
+  autofill_manager().OnFormsSeen(std::vector<FormData>(kMaxListSize + 10),
+                                 {id_to_remove},
+                                 AutofillManagerTestApi::pass_key());
+  std::move(run_loop).Run();
+}
+
+// Tests that seeing new forms fires OnBeforeFormsSeen(), OnAfterFormsSeen(),
+// and field type determination observer events.
+TEST_F(AutofillManagerTest_ObserverCalls, OnFormsSeen) {
+  std::vector<FormData> forms = CreateTestForms(2);
+  FormData form = forms[0];
+  FormData other_form = forms[1];
+  FormGlobalId id_to_remove = test::MakeFormGlobalId();
+
+  auto m = Ref(autofill_manager());
+  auto f = Eq(form.global_id());
+  auto g = Eq(other_form.global_id());
+  auto heuristics = Eq(FieldTypeSource::kHeuristicsOrAutocomplete);
+  auto small_forms_parsing = Eq(autofill_client().IsTabInActorMode());
+
+  // Parsing is asynchronous, so the OnAfterFoo() events are asynchronous, too.
+  base::RunLoop run_loop;
+  EXPECT_CALL(observer(), OnBeforeFormsSeen(m, ElementsAre(f, g),
+                                            ElementsAre(id_to_remove)));
+  EXPECT_CALL(observer(),
+              OnBeforeLoadedServerPredictions(m, ElementsAre(f, g)));
+  EXPECT_CALL(observer(), OnAfterLoadedServerPredictions(m, ElementsAre(f, g)));
+  autofill_manager().OnFormsSeen(forms, {id_to_remove},
+                                 AutofillManagerTestApi::pass_key());
+  EXPECT_CALL(observer(),
+              OnAfterFormsSeen(m, ElementsAre(f, g), ElementsAre(id_to_remove)))
+      .WillOnce(RunClosure(run_loop.QuitClosure()));
+  EXPECT_CALL(observer(),
+              OnFieldTypesDetermined(m, f, heuristics, small_forms_parsing));
+  EXPECT_CALL(observer(),
+              OnFieldTypesDetermined(m, g, heuristics, small_forms_parsing));
+  std::move(run_loop).Run();
+}
+
+// Tests that determining the page language triggers form extraction and
+// re-determines field types for known forms.
+TEST_F(AutofillManagerTest_ObserverCalls, OnLanguageDetermined) {
+  std::vector<FormData> forms = CreateTestForms(2);
+  SeeForms(forms);
+
+  auto m = Ref(autofill_manager());
+  auto f = Eq(forms[0].global_id());
+  auto g = Eq(forms[1].global_id());
+  auto heuristics = Eq(FieldTypeSource::kHeuristicsOrAutocomplete);
+  auto small_forms_parsing = Eq(autofill_client().IsTabInActorMode());
+
+  base::RunLoop run_loop;
+  EXPECT_CALL(observer(),
+              OnBeforeFormsSeen(m, UnorderedElementsAre(f, g), IsEmpty()));
+  EXPECT_CALL(observer(),
+              OnBeforeLoadedServerPredictions(m, UnorderedElementsAre(f, g)));
+  EXPECT_CALL(observer(),
+              OnAfterLoadedServerPredictions(m, UnorderedElementsAre(f, g)));
+  EXPECT_CALL(observer(),
+              OnFieldTypesDetermined(m, f, heuristics, small_forms_parsing));
+  EXPECT_CALL(observer(),
+              OnFieldTypesDetermined(m, g, heuristics, small_forms_parsing));
+  EXPECT_CALL(observer(),
+              OnAfterFormsSeen(m, UnorderedElementsAre(f, g), IsEmpty()))
+      .WillOnce(RunClosure(run_loop.QuitClosure()));
+  autofill_manager().OnLanguageDetermined([] {
+    translate::LanguageDetectionDetails details;
+    details.adopted_language = "en";
+    return details;
+  }());
+  std::move(run_loop).Run();
+}
+
+// Tests that modifying a text field fires OnBeforeTextFieldValueChanged(),
+// OnAfterTextFieldValueChanged(), and triggers form reparsing.
+TEST_F(AutofillManagerTest_ObserverCalls, OnTextFieldValueChanged) {
+  FormData form = test::CreateTestAddressFormData();
+  FormFieldData field = form.fields().front();
+  SeeForm(form);
+
+  test_api(form).Append(form.fields().back());
+  test_api(form).field(-1).set_renderer_id(test::MakeFieldRendererId());
+
+  auto m = Ref(autofill_manager());
+  auto f = Eq(form.global_id());
+  auto ff = Eq(field.global_id());
+  auto heuristics = Eq(FieldTypeSource::kHeuristicsOrAutocomplete);
+  auto small_forms_parsing = Eq(autofill_client().IsTabInActorMode());
+
+  // The form was just changed, which causes a reparse. The reparse is
+  // asynchronous, so OnAfterTextFieldValueChanged() is asynchronous, too.
+  base::RunLoop run_loop;
+  EXPECT_CALL(observer(), OnBeforeTextFieldValueChanged(m, f, ff));
+  autofill_manager().OnTextFieldValueChanged(
+      form, field.global_id(), {}, AutofillManagerTestApi::pass_key());
+  EXPECT_CALL(observer(), OnAfterTextFieldValueChanged(m, f, ff))
+      .WillOnce(RunClosure(run_loop.QuitClosure()));
+  EXPECT_CALL(observer(),
+              OnFieldTypesDetermined(m, f, heuristics, small_forms_parsing));
+  std::move(run_loop).Run();
+}
+
+// Tests that scrolling a text field fires OnBeforeTextFieldDidScroll() and
+// OnAfterTextFieldDidScroll().
+TEST_F(AutofillManagerTest_ObserverCalls, OnTextFieldDidScroll) {
+  FormData form = test::CreateTestAddressFormData();
+  FormFieldData field = form.fields().front();
+  SeeForm(form);
+
+  auto m = Ref(autofill_manager());
+  auto f = Eq(form.global_id());
+  auto ff = Eq(field.global_id());
+
+  base::RunLoop run_loop;
+  EXPECT_CALL(observer(), OnBeforeTextFieldDidScroll(m, f, ff));
+  EXPECT_CALL(observer(), OnAfterTextFieldDidScroll(m, f, ff))
+      .WillOnce(RunClosure(run_loop.QuitClosure()));
+  autofill_manager().OnTextFieldDidScroll(form, field.global_id(),
+                                          AutofillManagerTestApi::pass_key());
+  std::move(run_loop).Run();
+}
+
+// Tests that changing a select control selection fires
+// OnBeforeSelectControlSelectionChanged() and
+// OnAfterSelectControlSelectionChanged().
+TEST_F(AutofillManagerTest_ObserverCalls, OnSelectControlSelectionChanged) {
+  FormData form = test::CreateTestAddressFormData();
+  FormFieldData field = form.fields().front();
+  SeeForm(form);
+
+  auto m = Ref(autofill_manager());
+  auto f = Eq(form.global_id());
+  auto ff = Eq(field.global_id());
+
+  base::RunLoop run_loop;
+  EXPECT_CALL(observer(), OnBeforeSelectControlSelectionChanged(m, f, ff));
+  EXPECT_CALL(observer(), OnAfterSelectControlSelectionChanged(m, f, ff))
+      .WillOnce(RunClosure(run_loop.QuitClosure()));
+  autofill_manager().OnSelectControlSelectionChanged(
+      form, field.global_id(), AutofillManagerTestApi::pass_key());
+  std::move(run_loop).Run();
+}
+
+// Tests that changing the options of a select field fires
+// OnBeforeSelectFieldOptionsDidChange() and
+// OnAfterSelectFieldOptionsDidChange().
+TEST_F(AutofillManagerTest_ObserverCalls, OnSelectFieldOptionsDidChange) {
+  FormData form = test::CreateTestAddressFormData();
+  FormFieldData field = form.fields().front();
+  SeeForm(form);
+
+  auto m = Ref(autofill_manager());
+  auto f = Eq(form.global_id());
+
+  base::RunLoop run_loop;
+  EXPECT_CALL(observer(), OnBeforeSelectFieldOptionsDidChange(m, f));
+  EXPECT_CALL(observer(), OnAfterSelectFieldOptionsDidChange(m, f))
+      .WillOnce(RunClosure(run_loop.QuitClosure()));
+  autofill_manager().OnSelectFieldOptionsDidChange(
+      form, field.global_id(), AutofillManagerTestApi::pass_key());
+  std::move(run_loop).Run();
+}
+
+// Tests that autofilling a form fires OnBeforeDidAutofillForm() and
+// OnAfterDidAutofillForm().
+TEST_F(AutofillManagerTest_ObserverCalls, OnDidAutofillForm) {
+  FormData form = test::CreateTestAddressFormData();
+  SeeForm(form);
+
+  auto m = Ref(autofill_manager());
+  auto f = Eq(form.global_id());
+
+  base::RunLoop run_loop;
+  EXPECT_CALL(observer(), OnBeforeDidAutofillForm(m, f));
+  EXPECT_CALL(observer(), OnAfterDidAutofillForm(m, f))
+      .WillOnce(RunClosure(run_loop.QuitClosure()));
+  autofill_manager().OnDidAutofillForm(form,
+                                       AutofillManagerTestApi::pass_key());
+  std::move(run_loop).Run();
+}
+
+// Tests that asking for values to fill fires OnBeforeAskForValuesToFill() and
+// OnAfterAskForValuesToFill().
+TEST_F(AutofillManagerTest_ObserverCalls, OnAskForValuesToFill) {
+  FormData form = test::CreateTestAddressFormData();
+  FormFieldData field = form.fields().front();
+  SeeForm(form);
+
+  auto m = Ref(autofill_manager());
+  auto f = Eq(form.global_id());
+  auto ff = Eq(field.global_id());
+
+  base::RunLoop run_loop;
+  EXPECT_CALL(observer(), OnBeforeAskForValuesToFill(m, f, ff, Ref(form)));
+  EXPECT_CALL(observer(), OnAfterAskForValuesToFill(m, f, ff))
+      .WillOnce(RunClosure(run_loop.QuitClosure()));
+  autofill_manager().OnAskForValuesToFill(
+      form, field.global_id(), gfx::Rect(),
+      AutofillSuggestionTriggerSource::kUnspecified, std::nullopt,
+      AutofillManagerTestApi::pass_key());
+  std::move(run_loop).Run();
+}
+
+// Tests that focusing a form field fires OnBeforeFocusOnFormField() and
+// OnAfterFocusOnFormField().
+TEST_F(AutofillManagerTest_ObserverCalls, OnFocusOnFormField) {
+  FormData form = test::CreateTestAddressFormData();
+  FormFieldData field = form.fields().front();
+  SeeForm(form);
+
+  auto m = Ref(autofill_manager());
+  auto f = Eq(form.global_id());
+  auto ff = Eq(field.global_id());
+
+  base::RunLoop run_loop;
+  EXPECT_CALL(observer(), OnBeforeFocusOnFormField(m, f, ff));
+  EXPECT_CALL(observer(), OnAfterFocusOnFormField(m, f, ff))
+      .WillOnce(RunClosure(run_loop.QuitClosure()));
+  autofill_manager().OnFocusOnFormField(form, field.global_id(),
+                                        AutofillManagerTestApi::pass_key());
+  std::move(run_loop).Run();
+}
+
+// Tests that focusing a non-form field fires OnBeforeFocusOnNonFormField() and
+// OnAfterFocusOnNonFormField().
+TEST_F(AutofillManagerTest_ObserverCalls, OnFocusOnNonFormField) {
+  auto m = Ref(autofill_manager());
+
+  EXPECT_CALL(observer(), OnBeforeFocusOnNonFormField(m));
+  EXPECT_CALL(observer(), OnAfterFocusOnNonFormField(m));
+  autofill_manager().OnFocusOnNonFormField(AutofillManagerTestApi::pass_key());
+}
+
+// Tests that JavaScript modifying an autofilled value fires
+// OnBeforeJavaScriptChangedAutofilledValue() and
+// OnAfterJavaScriptChangedAutofilledValue().
+TEST_F(AutofillManagerTest_ObserverCalls, OnJavaScriptChangedAutofilledValue) {
+  FormData form = test::CreateTestAddressFormData();
+  FormFieldData field = form.fields().front();
+  SeeForm(form);
+
+  auto m = Ref(autofill_manager());
+  auto f = Eq(form.global_id());
+  auto ff = Eq(field.global_id());
+
+  base::RunLoop run_loop;
+  EXPECT_CALL(observer(), OnBeforeJavaScriptChangedAutofilledValue(m, f, ff));
+  EXPECT_CALL(observer(), OnAfterJavaScriptChangedAutofilledValue(m, f, ff))
+      .WillOnce(RunClosure(run_loop.QuitClosure()));
+  autofill_manager().OnJavaScriptChangedAutofilledValue(
+      form, field.global_id(), {}, AutofillManagerTestApi::pass_key());
+  std::move(run_loop).Run();
+}
+
+// Tests that hiding suggestions fires OnSuggestionsHidden().
+TEST_F(AutofillManagerTest_ObserverCalls, OnSuggestionsHidden) {
+  auto m = Ref(autofill_manager());
+
+  EXPECT_CALL(observer(),
+              OnSuggestionsHidden(m, SuggestionHidingReason::kFocusChanged));
+  autofill_manager().OnSuggestionsHidden(SuggestionHidingReason::kFocusChanged);
+
+  // TODO(crbug.com/) Test in browser_autofill_manager_unittest.cc that
+  // FillOrPreviewForm() triggers OnFillOrPreviewForm().
+}
+
+// Tests that submitting a form fires OnBeforeFormSubmitted() and
+// OnAfterFormSubmitted().
+TEST_F(AutofillManagerTest_ObserverCalls, OnFormSubmitted) {
+  FormData form = test::CreateTestAddressFormData();
+  SeeForm(form);
+
+  auto m = Ref(autofill_manager());
+
+  base::RunLoop run_loop;
+  EXPECT_CALL(observer(), OnBeforeFormSubmitted(m, Ref(form)));
+  EXPECT_CALL(observer(), OnAfterFormSubmitted(m, Ref(form)))
+      .WillOnce(RunClosure(run_loop.QuitClosure()));
+  autofill_manager().OnFormSubmitted(form,
+                                     mojom::SubmissionSource::FORM_SUBMISSION,
+                                     AutofillManagerTestApi::pass_key());
+  std::move(run_loop).Run();
+}
+
+// Tests that calling TriggerFormExtractionInAllFrames() fires
+// OnBeforeFormsSeen(), OnAfterFormsSeen(), and re-determines field types for
+// known forms.
+TEST_F(AutofillManagerTest_ObserverCalls, TriggerFormExtractionInAllFrames) {
+  std::vector<FormData> forms = CreateTestForms(2);
+  SeeForms(forms);
+
+  auto m = Ref(autofill_manager());
+  auto f = Eq(forms[0].global_id());
+  auto g = Eq(forms[1].global_id());
+  auto heuristics = Eq(FieldTypeSource::kHeuristicsOrAutocomplete);
+  auto small_forms_parsing = Eq(autofill_client().IsTabInActorMode());
+
+  base::RunLoop run_loop;
+  EXPECT_CALL(observer(),
+              OnBeforeFormsSeen(m, UnorderedElementsAre(f, g), IsEmpty()));
+  EXPECT_CALL(observer(),
+              OnBeforeLoadedServerPredictions(m, UnorderedElementsAre(f, g)));
+  EXPECT_CALL(observer(),
+              OnAfterLoadedServerPredictions(m, UnorderedElementsAre(f, g)));
+  EXPECT_CALL(observer(),
+              OnFieldTypesDetermined(m, f, heuristics, small_forms_parsing));
+  EXPECT_CALL(observer(),
+              OnFieldTypesDetermined(m, g, heuristics, small_forms_parsing));
+  EXPECT_CALL(observer(),
+              OnAfterFormsSeen(m, UnorderedElementsAre(f, g), IsEmpty()))
+      .WillOnce(RunClosure(run_loop.QuitClosure()));
+  autofill_manager().TriggerFormExtractionInAllFrames(/*force=*/true,
+                                                      base::DoNothing());
+  std::move(run_loop).Run();
 }
 
 // Tests that AutofillManager::OnFoo() fires
@@ -553,7 +767,8 @@ class AutofillManagerTest_ObserverCalls_FullCache
     EXPECT_CALL(observer(), OnAfterFormsSeen)
         .WillOnce(RunClosure(run_loop.QuitClosure()));
     autofill_manager().OnFormsSeen(
-        CreateTestForms(kAutofillManagerMaxFormCacheSize - 1), {});
+        CreateTestForms(kAutofillManagerMaxFormCacheSize - 1), {},
+        AutofillManagerTestApi::pass_key());
     std::move(run_loop).Run();
     EXPECT_EQ(GetCacheSize(), kAutofillManagerMaxFormCacheSize - 1);
   }
@@ -592,7 +807,8 @@ TEST_F(AutofillManagerTest_ObserverCalls_FullCache,
 
   EXPECT_GT(GetCacheSize() + updated_form_ids.size() - removed_form_ids.size(),
             kAutofillManagerMaxFormCacheSize);
-  autofill_manager().OnFormsSeen(updated_forms, removed_form_ids);
+  autofill_manager().OnFormsSeen(updated_forms, removed_form_ids,
+                                 AutofillManagerTestApi::pass_key());
   std::move(run_loop).Run();
   EXPECT_EQ(GetCacheSize(), kAutofillManagerMaxFormCacheSize);
 }
@@ -624,13 +840,15 @@ TEST_F(AutofillManagerTest_ObserverCalls_FullCache,
       .WillOnce(RunClosure(run_loop2.QuitClosure()));
 
   autofill_manager().OnTextFieldValueChanged(
-      form1, form1.fields().front().global_id(), base::TimeTicks::Now());
+      form1, form1.fields().front().global_id(), base::TimeTicks::Now(),
+      AutofillManagerTestApi::pass_key());
   std::move(run_loop1).Run();
   EXPECT_TRUE(CacheContains(form_id1));
   EXPECT_EQ(GetCacheSize(), kAutofillManagerMaxFormCacheSize);
 
   autofill_manager().OnTextFieldValueChanged(
-      form2, form2.fields().front().global_id(), base::TimeTicks::Now());
+      form2, form2.fields().front().global_id(), base::TimeTicks::Now(),
+      AutofillManagerTestApi::pass_key());
   std::move(run_loop2).Run();
   EXPECT_FALSE(CacheContains(form_id2));
   EXPECT_EQ(GetCacheSize(), kAutofillManagerMaxFormCacheSize);
@@ -662,9 +880,11 @@ TEST_F(AutofillManagerTest_ObserverCalls_FullCache,
       .WillOnce(RunClosure(run_loop.QuitClosure()));
 
   autofill_manager().OnTextFieldValueChanged(
-      form1, form1.fields().front().global_id(), base::TimeTicks::Now());
+      form1, form1.fields().front().global_id(), base::TimeTicks::Now(),
+      AutofillManagerTestApi::pass_key());
   autofill_manager().OnTextFieldValueChanged(
-      form2, form2.fields().front().global_id(), base::TimeTicks::Now());
+      form2, form2.fields().front().global_id(), base::TimeTicks::Now(),
+      AutofillManagerTestApi::pass_key());
   EXPECT_FALSE(CacheContains(form_id1));
   EXPECT_FALSE(CacheContains(form_id2));
   std::move(run_loop).Run();
@@ -679,11 +899,16 @@ TEST_F(AutofillManagerTest, CanShowAutofillUi) {
 }
 
 TEST_F(AutofillManagerTest, TriggerFormExtractionInAllFrames) {
-  EXPECT_CALL(autofill_driver(), TriggerFormExtractionInAllFrames);
-  autofill_manager().TriggerFormExtractionInAllFrames(base::DoNothing());
+  EXPECT_CALL(autofill_driver(),
+              TriggerFormExtractionInAllFrames(/*force=*/false, _));
+  autofill_manager().TriggerFormExtractionInAllFrames(/*force=*/false,
+                                                      base::DoNothing());
+  EXPECT_CALL(autofill_driver(),
+              TriggerFormExtractionInAllFrames(/*force=*/true, _));
+  autofill_manager().TriggerFormExtractionInAllFrames(/*force=*/true,
+                                                      base::DoNothing());
 }
 
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
 // Ensure that `FieldClassificationModelHandler`s are called when parsing the
 // form in `ParseFormsAsync()`. These tests intentionally don't associate
 // predictions to the `FormStructure`, they only verify that
@@ -792,7 +1017,6 @@ TEST_F(AutofillManagerTestForModelPredictions,
   OnFormsSeenWithExpectations(autofill_manager(), /*updated_forms=*/{form},
                               /*removed_forms=*/{}, /*expectation=*/{form});
 }
-#endif
 
 TEST_F(
     AutofillManagerTest_OnLoadedServerPredictionsObserver,
@@ -800,7 +1024,8 @@ TEST_F(
   std::vector<FormData> forms = CreateTestForms(1);
   base::RunLoop run_loop;
   EXPECT_CALL(observer_,
-              OnBeforeLoadedServerPredictions(Ref(autofill_manager())));
+              OnBeforeLoadedServerPredictions(
+                  Ref(autofill_manager()), ElementsAre(forms[0].global_id())));
   EXPECT_CALL(observer_, OnFieldTypesDetermined).Times(0);
   EXPECT_CALL(observer_, OnFieldTypesDetermined(
                              Ref(autofill_manager()), forms[0].global_id(),
@@ -815,7 +1040,8 @@ TEST_F(
             return true;
           });
   EXPECT_CALL(observer_,
-              OnAfterLoadedServerPredictions(Ref(autofill_manager())))
+              OnAfterLoadedServerPredictions(Ref(autofill_manager()),
+                                             ElementsAre(forms[0].global_id())))
       .WillOnce(RunClosure(run_loop.QuitClosure()));
   OnFormsSeenWithExpectations(autofill_manager(), forms, {}, forms);
   std::move(run_loop).Run();
@@ -831,7 +1057,8 @@ TEST_F(AutofillManagerTest_OnLoadedServerPredictionsObserver, TabInActorMode) {
                              FieldTypeSource::kHeuristicsOrAutocomplete,
                              /*small_forms_were_parsed=*/true));
   EXPECT_CALL(observer_,
-              OnAfterLoadedServerPredictions(Ref(autofill_manager())))
+              OnAfterLoadedServerPredictions(Ref(autofill_manager()),
+                                             ElementsAre(forms[0].global_id())))
       .WillOnce(RunClosure(run_loop.QuitClosure()));
   OnFormsSeenWithExpectations(autofill_manager(), forms, {}, forms);
   std::move(run_loop).Run();
@@ -843,7 +1070,8 @@ TEST_F(
   std::vector<FormData> forms = CreateTestForms(1);
   base::RunLoop run_loop;
   EXPECT_CALL(observer_,
-              OnBeforeLoadedServerPredictions(Ref(autofill_manager())));
+              OnBeforeLoadedServerPredictions(
+                  Ref(autofill_manager()), ElementsAre(forms[0].global_id())));
   EXPECT_CALL(observer_, OnFieldTypesDetermined).Times(0);
   EXPECT_CALL(observer_, OnFieldTypesDetermined(
                              Ref(autofill_manager()), forms[0].global_id(),
@@ -857,19 +1085,22 @@ TEST_F(
                   Eq(autofill_client().IsTabInActorMode())));
   EXPECT_CALL(crowdsourcing_manager(), StartQueryRequest)
       .WillOnce(
-          [&](const auto&, const auto&,
+          [&](const std::vector<FormData>& forms_passed, const auto&,
               base::OnceCallback<void(std::optional<QueryResponse>)> callback) {
             std::move(callback).Run(
                 // Server responses always have non-empty form signatures.
-                QueryResponse("", {autofill_manager()
-                                       .FindCachedFormById(forms[0].global_id())
-                                       ->form_signature()}));
+                QueryResponse("", {CalculateFormSignature(forms_passed[0])}));
             return true;
           });
   EXPECT_CALL(observer_,
-              OnAfterLoadedServerPredictions(Ref(autofill_manager())))
+              OnAfterLoadedServerPredictions(Ref(autofill_manager()),
+                                             ElementsAre(forms[0].global_id())))
       .WillOnce(RunClosure(run_loop.QuitClosure()));
-  OnFormsSeenWithExpectations(autofill_manager(), forms, {}, forms);
+  // We expect 2 calls to OnFormProcessed() here: the first is triggered by the
+  // local heuristics parsing during OnFormsSeen(), and the second is triggered
+  // immediately after when the mocked server predictions arrive.
+  OnFormsSeenWithExpectations(autofill_manager(), forms, {}, forms,
+                              /*expected_form_processed_calls=*/2);
   std::move(run_loop).Run();
 }
 
@@ -881,23 +1112,22 @@ TEST_F(AutofillManagerTest, GetHeuristicPredictionForForm) {
   ASSERT_NE(seen_form.global_id(), unseen_form.global_id());
 
   // Check that predictions are returned for the form that was seen.
-  EXPECT_EQ(autofill_manager()
-                .GetHeuristicPredictionForForm(
-                    autofill::HeuristicSource::kPasswordManagerMachineLearning,
-                    seen_form.global_id(),
-                    base::ToVector(seen_form.fields(),
-                                   &autofill::FormFieldData::global_id))
-                .size(),
-            seen_form.fields().size());
+  EXPECT_EQ(
+      autofill_manager()
+          .GetHeuristicPredictionForForm(
+              HeuristicSource::kPasswordManagerMachineLearning,
+              seen_form.global_id(),
+              base::ToVector(seen_form.fields(), &FormFieldData::global_id))
+          .size(),
+      seen_form.fields().size());
 
   // Check that no predictions are returned for the unseen form.
   EXPECT_TRUE(
       autofill_manager()
           .GetHeuristicPredictionForForm(
-              autofill::HeuristicSource::kPasswordManagerMachineLearning,
+              HeuristicSource::kPasswordManagerMachineLearning,
               unseen_form.global_id(),
-              base::ToVector(unseen_form.fields(),
-                             &autofill::FormFieldData::global_id))
+              base::ToVector(unseen_form.fields(), &FormFieldData::global_id))
           .empty());
 }
 
@@ -906,9 +1136,6 @@ TEST_F(AutofillManagerTest, GetHeuristicPredictionForForm) {
 // OnLoadedServerPredictions() adds a new form structure to the cache.
 TEST_F(AutofillManagerTest,
        EarlyServerPredictions_QueryServerPredictions_StartQueryRequestCalled) {
-  base::test::ScopedFeatureList feature_list{
-      features::kAutofillServerQueryPredictionsEarly};
-
   std::vector<FormData> forms = CreateTestForms(1);
   std::vector<FormSignature> form_signatures = {
       CalculateFormSignature(forms[0])};
@@ -937,14 +1164,12 @@ TEST_F(AutofillManagerTest,
 // same form ID but different form signature and lower version.
 TEST_F(AutofillManagerTest,
        EarlyServerPredictions_QueryServerPredictions_UpdatesExistingFormId) {
-  base::test::ScopedFeatureList feature_list{
-      features::kAutofillServerQueryPredictionsEarly};
-
   // Create a form and add it to the form cache via OnFormsSeen().
   EXPECT_CALL(autofill_manager(), ShouldParseForms).WillOnce(Return(true));
   TestAutofillManagerWaiter waiter(autofill_manager());
   FormData initial_form = test::CreateTestAddressFormData();
-  autofill_manager().OnFormsSeen({initial_form}, /*removed_forms=*/{});
+  autofill_manager().OnFormsSeen({initial_form}, /*removed_forms=*/{},
+                                 AutofillManagerTestApi::pass_key());
   ASSERT_TRUE(waiter.Wait());
   ASSERT_EQ(test_api(autofill_manager()).form_structures().size(), 1u);
 
@@ -952,8 +1177,8 @@ TEST_F(AutofillManagerTest,
   // version for server predictions.
   FormData updated_form = initial_form;
   updated_form.set_action(GURL("https://example.test/"));
-  updated_form.set_version(autofill::FormVersion::FromUnsafeValue(
-      initial_form.version().value() + 1));
+  updated_form.set_version(
+      FormVersion::FromUnsafeValue(initial_form.version().value() + 1));
   std::vector<FormSignature> form_signatures = {
       CalculateFormSignature(updated_form)};
   ASSERT_NE(test_api(autofill_manager()).form_structures()[0]->form_signature(),
@@ -989,14 +1214,12 @@ TEST_F(AutofillManagerTest,
 TEST_F(
     AutofillManagerTest,
     EarlyServerPredictions_QueryServerPredictions_UpdatesExistingFormIdWithSameSignature) {
-  base::test::ScopedFeatureList feature_list{
-      features::kAutofillServerQueryPredictionsEarly};
-
   // Create a form and add it to the form cache via OnFormsSeen().
   EXPECT_CALL(autofill_manager(), ShouldParseForms).WillOnce(Return(true));
   TestAutofillManagerWaiter waiter(autofill_manager());
   FormData initial_form = test::CreateTestAddressFormData();
-  autofill_manager().OnFormsSeen({initial_form}, /*removed_forms=*/{});
+  autofill_manager().OnFormsSeen({initial_form}, /*removed_forms=*/{},
+                                 AutofillManagerTestApi::pass_key());
   ASSERT_TRUE(waiter.Wait());
   ASSERT_EQ(test_api(autofill_manager()).form_structures().size(), 1u);
   const FormStructure& form_structure = CHECK_DEREF(
@@ -1008,8 +1231,8 @@ TEST_F(
   // Create a form with the same form ID but same form signature and higher
   // version for server predictions.
   FormData updated_form = initial_form;
-  updated_form.set_version(autofill::FormVersion::FromUnsafeValue(
-      initial_form.version().value() + 1));
+  updated_form.set_version(
+      FormVersion::FromUnsafeValue(initial_form.version().value() + 1));
   std::vector<FormSignature> form_signatures = {
       CalculateFormSignature(updated_form)};
   ASSERT_EQ(test_api(autofill_manager()).form_structures()[0]->form_signature(),
@@ -1047,15 +1270,13 @@ TEST_F(
 TEST_F(
     AutofillManagerTest,
     EarlyServerPredictions_QueryServerPredictions_DoesNotOverridesExistingFormIdWithHigherVersion) {
-  base::test::ScopedFeatureList feature_list{
-      features::kAutofillServerQueryPredictionsEarly};
-
   // Create a form and add it to the form cache via OnFormsSeen().
   EXPECT_CALL(autofill_manager(), ShouldParseForms).WillOnce(Return(true));
   TestAutofillManagerWaiter waiter(autofill_manager());
   FormData initial_form = test::CreateTestAddressFormData();
-  initial_form.set_version(autofill::FormVersion::FromUnsafeValue(1));
-  autofill_manager().OnFormsSeen({initial_form}, /*removed_forms=*/{});
+  initial_form.set_version(FormVersion::FromUnsafeValue(1));
+  autofill_manager().OnFormsSeen({initial_form}, /*removed_forms=*/{},
+                                 AutofillManagerTestApi::pass_key());
   ASSERT_TRUE(waiter.Wait());
   ASSERT_EQ(test_api(autofill_manager()).form_structures().size(), 1u);
 
@@ -1063,8 +1284,8 @@ TEST_F(
   // version for server predictions.
   FormData previous_form = initial_form;
   previous_form.set_action(GURL("https://example.test/"));
-  previous_form.set_version(autofill::FormVersion::FromUnsafeValue(
-      initial_form.version().value() - 1));
+  previous_form.set_version(
+      FormVersion::FromUnsafeValue(initial_form.version().value() - 1));
   std::vector<FormSignature> form_signatures = {
       CalculateFormSignature(previous_form)};
   ASSERT_NE(test_api(autofill_manager()).form_structures()[0]->form_signature(),
@@ -1096,9 +1317,6 @@ TEST_F(
 // their signature is not part of the query response.
 TEST_F(AutofillManagerTest,
        EarlyServerPredictions_QueryServerPredictions_MissingSignature) {
-  base::test::ScopedFeatureList feature_list{
-      features::kAutofillServerQueryPredictionsEarly};
-
   std::vector<FormData> forms = {
       test::CreateTestAddressFormData(/*unique_id=*/"0"),
       test::CreateTestAddressFormData(/*unique_id=*/"1")};
@@ -1128,9 +1346,6 @@ TEST_F(AutofillManagerTest,
 TEST_F(
     AutofillManagerTest,
     EarlyServerPredictions_OnLoadedServerPredictions_QueryServerPredictions_RespectsCacheSize) {
-  base::test::ScopedFeatureList feature_list{
-      features::kAutofillServerQueryPredictionsEarly};
-
   std::vector<FormData> forms;
   for (size_t i = 0; i < kAutofillManagerMaxFormCacheSize + 1; ++i) {
     forms.push_back(test::CreateTestAddressFormData(

@@ -49,8 +49,6 @@ namespace blink {
 // thread.
 class PLATFORM_EXPORT HRTFDatabaseLoader final
     : public RefCounted<HRTFDatabaseLoader> {
-  USING_FAST_MALLOC(HRTFDatabaseLoader);
-
  public:
   // Lazily creates a HRTFDatabaseLoader (if not already created) for the given
   // sample-rate and starts loading asynchronously (when created the first
@@ -62,10 +60,6 @@ class PLATFORM_EXPORT HRTFDatabaseLoader final
 
   // Both constructor and destructor must be called from the main thread.
   ~HRTFDatabaseLoader();
-
-  // Returns true once the default database has been completely loaded.  This
-  // must be called from the audio thread.
-  bool IsLoaded() { return Database(); }
 
   // May be called from both main and audio thread, and also can be called more
   // than once.

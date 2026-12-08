@@ -8,11 +8,11 @@
 #include <set>
 #include <string>
 
+#include "ash/constants/ash_features.h"
+#include "ash/constants/ash_pref_names.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/test/scoped_feature_list.h"
 #include "chrome/browser/ash/hats/hats_config.h"
-#include "chrome/common/chrome_features.h"
-#include "chrome/common/pref_names.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/test/browser_task_environment.h"
@@ -32,7 +32,7 @@ class HatsFinchHelperTest : public testing::Test {
 
   void SetFeatureParams(const base::FieldTrialParams& params) {
     scoped_feature_list_.InitAndEnableFeatureWithParameters(
-        features::kHappinessTrackingSystem, params);
+        ash::features::kHappinessTrackingSystem, params);
   }
 
   base::FieldTrialParams CreateParamMap(
@@ -72,7 +72,7 @@ TEST_F(HatsFinchHelperTest, InitFinchSeed_ValidValues) {
       "1.0", "7", "1475613895337", "false", "false", kValidTriggerId);
   SetFeatureParams(params);
 
-  HatsFinchHelper hats_finch_helper(&profile_, kHatsGeneralSurvey);
+  HatsFinchHelper hats_finch_helper(profile_.GetPrefs(), kHatsGeneralSurvey);
 
   EXPECT_EQ(hats_finch_helper.probability_of_pick_, 1.0);
   EXPECT_EQ(hats_finch_helper.survey_cycle_length_, 7);
@@ -89,7 +89,7 @@ TEST_F(HatsFinchHelperTest, InitFinchSeed_Invalidalues) {
   SetFeatureParams(params);
 
   base::Time current_time = base::Time::Now();
-  HatsFinchHelper hats_finch_helper(&profile_, kHatsGeneralSurvey);
+  HatsFinchHelper hats_finch_helper(profile_.GetPrefs(), kHatsGeneralSurvey);
 
   EXPECT_EQ(hats_finch_helper.probability_of_pick_, 0.0);
   EXPECT_EQ(hats_finch_helper.survey_cycle_length_, INT_MAX);
@@ -108,7 +108,7 @@ TEST_F(HatsFinchHelperTest, TestComputeNextDate) {
 
   base::Time current_time = base::Time::Now();
 
-  HatsFinchHelper hats_finch_helper(&profile_, kHatsGeneralSurvey);
+  HatsFinchHelper hats_finch_helper(profile_.GetPrefs(), kHatsGeneralSurvey);
 
   // Case 1
   base::Time start_date = current_time - base::Days(10);
@@ -136,12 +136,12 @@ TEST_F(HatsFinchHelperTest, ResetSurveyCycle) {
 
   int64_t initial_timestamp = base::Time::Now().ToInternalValue();
   PrefService* pref_service = profile_.GetPrefs();
-  pref_service->SetBoolean(prefs::kHatsDeviceIsSelected, true);
-  pref_service->SetInt64(prefs::kHatsSurveyCycleEndTimestamp,
+  pref_service->SetBoolean(ash::prefs::kHatsDeviceIsSelected, true);
+  pref_service->SetInt64(ash::prefs::kHatsSurveyCycleEndTimestamp,
                          initial_timestamp);
 
   base::Time current_time = base::Time::Now();
-  HatsFinchHelper hats_finch_helper(&profile_, kHatsGeneralSurvey);
+  HatsFinchHelper hats_finch_helper(profile_.GetPrefs(), kHatsGeneralSurvey);
 
   EXPECT_EQ(hats_finch_helper.probability_of_pick_, 0);
   EXPECT_EQ(hats_finch_helper.survey_cycle_length_, INT_MAX);
@@ -149,8 +149,8 @@ TEST_F(HatsFinchHelperTest, ResetSurveyCycle) {
                 .InMillisecondsFSinceUnixEpoch(),
             2 * current_time.InMillisecondsFSinceUnixEpoch());
 
-  EXPECT_FALSE(pref_service->GetBoolean(prefs::kHatsDeviceIsSelected));
-  EXPECT_NE(pref_service->GetInt64(prefs::kHatsSurveyCycleEndTimestamp),
+  EXPECT_FALSE(pref_service->GetBoolean(ash::prefs::kHatsDeviceIsSelected));
+  EXPECT_NE(pref_service->GetInt64(ash::prefs::kHatsSurveyCycleEndTimestamp),
             initial_timestamp);
 }
 
@@ -161,14 +161,14 @@ TEST_F(HatsFinchHelperTest, ResetHats) {
 
   int64_t initial_timestamp = base::Time::Now().ToInternalValue();
   PrefService* pref_service = profile_.GetPrefs();
-  pref_service->SetBoolean(prefs::kHatsDeviceIsSelected, true);
-  pref_service->SetInt64(prefs::kHatsSurveyCycleEndTimestamp,
+  pref_service->SetBoolean(ash::prefs::kHatsDeviceIsSelected, true);
+  pref_service->SetInt64(ash::prefs::kHatsSurveyCycleEndTimestamp,
                          initial_timestamp);
-  pref_service->SetInt64(prefs::kHatsLastInteractionTimestamp,
+  pref_service->SetInt64(ash::prefs::kHatsLastInteractionTimestamp,
                          initial_timestamp);
 
   base::Time current_time = base::Time::Now();
-  HatsFinchHelper hats_finch_helper(&profile_, kHatsGeneralSurvey);
+  HatsFinchHelper hats_finch_helper(profile_.GetPrefs(), kHatsGeneralSurvey);
 
   EXPECT_EQ(hats_finch_helper.probability_of_pick_, 0);
   EXPECT_EQ(hats_finch_helper.survey_cycle_length_, INT_MAX);
@@ -176,10 +176,10 @@ TEST_F(HatsFinchHelperTest, ResetHats) {
                 .InMillisecondsFSinceUnixEpoch(),
             2 * current_time.InMillisecondsFSinceUnixEpoch());
 
-  EXPECT_FALSE(pref_service->GetBoolean(prefs::kHatsDeviceIsSelected));
-  EXPECT_NE(pref_service->GetInt64(prefs::kHatsSurveyCycleEndTimestamp),
+  EXPECT_FALSE(pref_service->GetBoolean(ash::prefs::kHatsDeviceIsSelected));
+  EXPECT_NE(pref_service->GetInt64(ash::prefs::kHatsSurveyCycleEndTimestamp),
             initial_timestamp);
-  EXPECT_NE(pref_service->GetInt64(prefs::kHatsLastInteractionTimestamp),
+  EXPECT_NE(pref_service->GetInt64(ash::prefs::kHatsLastInteractionTimestamp),
             initial_timestamp);
 }
 
@@ -188,7 +188,7 @@ TEST_F(HatsFinchHelperTest, NoCustomClientData) {
       "1.0", "7", "1475613895337", "false", "false", kValidTriggerId);
   SetFeatureParams(params);
 
-  HatsFinchHelper hats_finch_helper(&profile_, kHatsGeneralSurvey);
+  HatsFinchHelper hats_finch_helper(profile_.GetPrefs(), kHatsGeneralSurvey);
 
   EXPECT_EQ(hats_finch_helper.GetCustomClientDataAsString(kHatsGeneralSurvey),
             std::string());
@@ -199,7 +199,7 @@ TEST_F(HatsFinchHelperTest, CustomClientData) {
       "1.0", "7", "1475613895337", "false", "false", kValidTriggerId, "12345");
   SetFeatureParams(params);
 
-  HatsFinchHelper hats_finch_helper(&profile_, kHatsGeneralSurvey);
+  HatsFinchHelper hats_finch_helper(profile_.GetPrefs(), kHatsGeneralSurvey);
 
   EXPECT_EQ(hats_finch_helper.GetCustomClientDataAsString(kHatsGeneralSurvey),
             "12345");
@@ -210,7 +210,7 @@ TEST_F(HatsFinchHelperTest, NoEnabledForGooglersConfig) {
       "1.0", "7", "1475613895337", "false", "false", kValidTriggerId);
   SetFeatureParams(params);
 
-  HatsFinchHelper hats_finch_helper(&profile_, kHatsGeneralSurvey);
+  HatsFinchHelper hats_finch_helper(profile_.GetPrefs(), kHatsGeneralSurvey);
 
   EXPECT_EQ(hats_finch_helper.IsEnabledForGooglers(kHatsGeneralSurvey), false);
 }
@@ -221,7 +221,7 @@ TEST_F(HatsFinchHelperTest, EnabledForGooglers) {
                      kValidTriggerId, "", "true");
   SetFeatureParams(params);
 
-  HatsFinchHelper hats_finch_helper(&profile_, kHatsGeneralSurvey);
+  HatsFinchHelper hats_finch_helper(profile_.GetPrefs(), kHatsGeneralSurvey);
 
   EXPECT_EQ(hats_finch_helper.IsEnabledForGooglers(kHatsGeneralSurvey), true);
 }

@@ -10,15 +10,20 @@
 #include "base/check_is_test.h"
 #include "base/check_op.h"
 #include "base/command_line.h"
+#include "base/notreached.h"
+#include "base/strings/strcat.h"
 #include "build/build_config.h"
 #include "build/chromeos_buildflags.h"
-#include "chrome/browser/extensions/shared_module_service.h"
 #include "chrome/browser/extensions/sync/extension_sync_service.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/webui/extensions/extension_icon_source.h"
 #include "chrome/common/extensions/api/url_handlers/url_handlers_parser.h"
+#include "chrome/common/extensions/extension_constants.h"
+#include "chrome/common/extensions/manifest_handlers/settings_overrides_handler.h"
 #include "chrome/common/extensions/sync_helper.h"
 #include "chrome/common/pref_names.h"
+#include "chrome/common/webui_url_constants.h"
+#include "components/crx_file/id_util.h"
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/pref_service.h"
 #include "components/variations/variations_associated_data.h"
@@ -29,14 +34,19 @@
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_system.h"
 #include "extensions/browser/extension_util.h"
+#include "extensions/browser/extensions_browser_client.h"
+#include "extensions/browser/management_policy.h"
 #include "extensions/browser/permissions/permissions_updater.h"
 #include "extensions/browser/pref_names.h"
 #include "extensions/browser/renderer_startup_helper.h"
+#include "extensions/browser/shared_module_service.h"
 #include "extensions/browser/user_script_manager.h"
 #include "extensions/buildflags/buildflags.h"
 #include "extensions/common/extension.h"
+#include "extensions/common/extension_urls.h"
 #include "extensions/common/features/feature_developer_mode_only.h"
 #include "extensions/common/icons/extension_icon_set.h"
+#include "extensions/common/manifest_handlers/chrome_url_overrides_handler.h"
 #include "extensions/common/manifest_handlers/incognito_info.h"
 #include "extensions/common/permissions/permissions_data.h"
 #include "extensions/common/switches.h"
@@ -94,12 +104,7 @@ bool IsForceInstalledExtension(const ExtensionId& extension_id,
       pref->GetType() != base::Value::Type::DICT) {
     return false;
   }
-  for (const auto item : pref->GetValue()->GetDict()) {
-    if (extension_id == item.first) {
-      return true;
-    }
-  }
-  return false;
+  return pref->GetValue()->GetDict().Find(extension_id) != nullptr;
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
@@ -138,6 +143,99 @@ bool IsPolicyInstalled(const ExtensionId& extension_id,
   return Manifest::IsPolicyLocation(extension->location());
 }
 #endif
+
+void SetIsIncognitoEnabledImpl(const ExtensionId& extension_id,
+                               content::BrowserContext* context,
+                               bool enabled,
+                               bool isolated_mode) {
+  ExtensionRegistry* registry = ExtensionRegistry::Get(context);
+  const Extension* extension =
+      registry->GetExtensionById(extension_id, ExtensionRegistry::EVERYTHING);
+
+  if (extension) {
+    if (!util::CanBeIncognitoEnabled(extension)) {
+      return;
+    }
+    if (isolated_mode && MustRemainIsolatedModeEnabled(extension, context)) {
+      return;
+    }
+
+    // TODO(crbug.com/356905053): Enable handling component extensions on
+    // desktop android.
+#if !BUILDFLAG(IS_ANDROID)
+    // TODO(treib,kalman): Should this be Manifest::IsComponentLocation(..)?
+    // (which also checks for kExternalComponent).
+    if (extension->location() == mojom::ManifestLocation::kComponent) {
+      // This shouldn't be called for component extensions unless it is called
+      // by sync, for syncable component extensions.
+      // See http://crbug.com/40716400 and associated CLs for the sordid
+      // history.
+      bool syncable = sync_helper::IsSyncableComponentExtension(extension);
+#if BUILDFLAG(IS_CHROMEOS)
+      // For some users, the file manager app somehow ended up being synced even
+      // though it's supposed to be unsyncable; see crbug.com/40452071. If the
+      // bad data ever gets cleaned up, this hack should be removed.
+      syncable = syncable || extension->id() == file_manager::kFileManagerAppId;
+#endif
+      CHECK(syncable, base::NotFatalUntil::M161);
+      CHECK(!isolated_mode);
+
+      // If we are here, make sure the we aren't trying to change the value.
+      CHECK_EQ(enabled, IsIncognitoEnabledForSync(extension_id, context),
+               base::NotFatalUntil::M161);
+      return;
+    }
+#endif  // !BUILDFLAG(IS_ANDROID)
+  }
+
+  ExtensionPrefs* extension_prefs = ExtensionPrefs::Get(context);
+#if BUILDFLAG(IS_CHROMEOS)
+  // Admin installed extensions should not be restartable, so we will apply the
+  // change when Chrome restarts.
+  if (IsPolicyInstalled(extension_id, context)) {
+    // TODO(crbug.com/573504328): Add isolated mode support.
+    extension_prefs->SetIsIncognitoEnabledDelayed(extension_id, enabled);
+    return;
+  }
+#endif
+  // Broadcast unloaded and loaded events to update browser state. Only bother
+  // if the value changed and the extension is actually enabled, since there is
+  // no UI otherwise.
+  const bool old_enabled =
+      isolated_mode ? extension_prefs->IsIsolatedModeEnabled(extension_id)
+                    : extension_prefs->IsIncognitoEnabled(extension_id);
+  if (enabled == old_enabled) {
+    return;
+  }
+
+  if (isolated_mode) {
+    extension_prefs->SetIsIsolatedModeEnabled(extension_id, enabled);
+  } else {
+    extension_prefs->SetIsIncognitoEnabled(extension_id, enabled);
+  }
+
+  // If the updated setting is not for the currently active mode
+  // (which can happen during sync), skip reloading the extension.
+  if (isolated_mode !=
+      ExtensionsBrowserClient::Get()->IsolatedModeReplacesIncognito(context)) {
+    return;
+  }
+
+  std::string id = ReloadExtensionIfEnabled(extension_id, context);
+
+  // Isolated mode pref is not syncable so we skip sync.
+  if (isolated_mode) {
+    return;
+  }
+
+  // Reloading the extension invalidates the |extension| pointer.
+  extension = registry->GetExtensionById(id, ExtensionRegistry::EVERYTHING);
+  if (extension) {
+    Profile* profile = Profile::FromBrowserContext(context);
+    ExtensionSyncService::Get(profile)->SyncExtensionChangeIfNeeded(*extension);
+  }
+}
+
 }  // namespace
 
 bool HasIsolatedStorage(const ExtensionId& extension_id,
@@ -163,71 +261,37 @@ bool HasIsolatedStorage(const Extension& extension,
   return extension.is_platform_app();
 }
 
+bool IsExtensionForceInstalled(const std::string& extension_id,
+                               content::BrowserContext* context,
+                               std::u16string* reason) {
+  auto* registry = ExtensionRegistry::Get(context);
+  if (!registry) {
+    return false;
+  }
+  auto* extension_system = ExtensionSystem::Get(context);
+  if (!extension_system) {
+    return false;
+  }
+  const Extension* extension = registry->GetInstalledExtension(extension_id);
+  return extension &&
+         extension_system->management_policy()->MustRemainInstalled(extension,
+                                                                    reason);
+}
+
 void SetIsIncognitoEnabled(const std::string& extension_id,
                            content::BrowserContext* context,
                            bool enabled) {
-  ExtensionRegistry* registry = ExtensionRegistry::Get(context);
-  const Extension* extension =
-      registry->GetExtensionById(extension_id, ExtensionRegistry::EVERYTHING);
+  SetIsIncognitoEnabledImpl(
+      extension_id, context, enabled,
+      /*isolated_mode=*/
+      ExtensionsBrowserClient::Get()->IsolatedModeReplacesIncognito(context));
+}
 
-  if (extension) {
-    if (!util::CanBeIncognitoEnabled(extension)) {
-      return;
-    }
-
-    // TODO(crbug.com/356905053): Enable handling component extensions on
-    // desktop android.
-#if !BUILDFLAG(IS_ANDROID)
-    // TODO(treib,kalman): Should this be Manifest::IsComponentLocation(..)?
-    // (which also checks for kExternalComponent).
-    if (extension->location() == mojom::ManifestLocation::kComponent) {
-      // This shouldn't be called for component extensions unless it is called
-      // by sync, for syncable component extensions.
-      // See http://crbug.com/40716400 and associated CLs for the sordid
-      // history.
-      bool syncable = sync_helper::IsSyncableComponentExtension(extension);
-#if BUILDFLAG(IS_CHROMEOS)
-      // For some users, the file manager app somehow ended up being synced even
-      // though it's supposed to be unsyncable; see crbug.com/40452071. If the
-      // bad data ever gets cleaned up, this hack should be removed.
-      syncable = syncable || extension->id() == file_manager::kFileManagerAppId;
-#endif
-      DCHECK(syncable);
-
-      // If we are here, make sure the we aren't trying to change the value.
-      DCHECK_EQ(enabled, IsIncognitoEnabled(extension_id, context));
-      return;
-    }
-#endif  // !BUILDFLAG(IS_ANDROID)
-  }
-
-  ExtensionPrefs* extension_prefs = ExtensionPrefs::Get(context);
-#if BUILDFLAG(IS_CHROMEOS)
-  // Admin installed extensions should not be restartable, so we will apply the
-  // change when Chrome restarts.
-  if (IsPolicyInstalled(extension_id, context)) {
-    extension_prefs->SetIsIncognitoEnabledDelayed(extension_id, enabled);
-    return;
-  }
-#endif
-  // Broadcast unloaded and loaded events to update browser state. Only bother
-  // if the value changed and the extension is actually enabled, since there is
-  // no UI otherwise.
-  bool old_enabled = extension_prefs->IsIncognitoEnabled(extension_id);
-  if (enabled == old_enabled) {
-    return;
-  }
-
-  extension_prefs->SetIsIncognitoEnabled(extension_id, enabled);
-
-  std::string id = ReloadExtensionIfEnabled(extension_id, context);
-
-  // Reloading the extension invalidates the |extension| pointer.
-  extension = registry->GetExtensionById(id, ExtensionRegistry::EVERYTHING);
-  if (extension) {
-    Profile* profile = Profile::FromBrowserContext(context);
-    ExtensionSyncService::Get(profile)->SyncExtensionChangeIfNeeded(*extension);
-  }
+void SetIsIncognitoEnabledForSync(const ExtensionId& extension_id,
+                                  content::BrowserContext* context,
+                                  bool enabled) {
+  SetIsIncognitoEnabledImpl(extension_id, context, enabled,
+                            /*isolated_mode=*/false);
 }
 
 void SetAllowFileAccess(const std::string& extension_id,
@@ -255,7 +319,7 @@ void SetAllowFileAccess(const std::string& extension_id,
 }
 
 base::DictValue GetExtensionInfo(const Extension* extension) {
-  DCHECK(extension);
+  CHECK(extension, base::NotFatalUntil::M161);
   base::DictValue dict;
 
   dict.Set("id", extension->id());
@@ -329,6 +393,7 @@ void SetDeveloperModeForProfile(Profile* profile, bool in_developer_mode) {
 void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
   registry->RegisterBooleanPref(prefs::kShouldGarbageCollectStoragePartitions,
                                 false);
+  registry->RegisterBooleanPref(prefs::kExtensionReviewPromptsAllowed, true);
 }
 
 bool AreExtensionsDisabled(const base::CommandLine& command_line,
@@ -338,4 +403,72 @@ bool AreExtensionsDisabled(const base::CommandLine& command_line,
          profile->GetPrefs()->GetBoolean(prefs::kDisableExtensions);
 }
 
-} // namespace extensions::util
+GURL GetExtensionsPageUrl(const ExtensionId& extension_id) {
+  GURL url(chrome::kChromeUIExtensionsURL);
+  if (!extension_id.empty()) {
+    GURL::Replacements replacements;
+    std::string query("id=");
+    query += extension_id;
+    replacements.SetQueryStr(query);
+    url = url.ReplaceComponents(replacements);
+  }
+  return url;
+}
+
+DseNtpOverrideType GetDseNtpOverrideType(const Extension& extension) {
+  enum Flags {
+    kNone = 0,
+    kDse = 1 << 0,
+    kNtp = 1 << 1,
+  };
+
+  int mask = kNone;
+
+  const SettingsOverrides* settings_overrides =
+      SettingsOverrides::Get(&extension);
+  if (settings_overrides && settings_overrides->search_engine.has_value() &&
+      settings_overrides->search_engine->is_default) {
+    mask |= kDse;
+  }
+
+  const URLOverrides::URLOverrideMap& url_overrides =
+      URLOverrides::GetChromeURLOverrides(&extension);
+  if (url_overrides.contains("newtab")) {
+    mask |= kNtp;
+  }
+
+  switch (mask) {
+    case kDse:
+      return DseNtpOverrideType::kDse;
+    case kNtp:
+      return DseNtpOverrideType::kNtp;
+    case kDse | kNtp:
+      return DseNtpOverrideType::kBoth;
+    default:
+      return DseNtpOverrideType::kNone;
+  }
+}
+
+GURL GetCWSWritingReviewUrl(const ExtensionId& extension_id,
+                            CWSReviewSource source) {
+  CHECK(crx_file::id_util::IdIsValid(extension_id));
+
+  const char* source_str = nullptr;
+  switch (source) {
+    case CWSReviewSource::kExtensionsMenu:
+      source_str = extension_urls::kReviewExtensionsMenuUtmSource;
+      break;
+    case CWSReviewSource::kExtensionsPage:
+      source_str = extension_urls::kReviewExtensionsPageUtmSource;
+      break;
+    case CWSReviewSource::kContextMenu:
+      source_str = extension_urls::kReviewContextMenuUtmSource;
+      break;
+  }
+
+  GURL review_url = extension_urls::GetNewWebstoreLaunchURL().Resolve(
+      base::StrCat({"detail/", extension_id, "/reviews/my-review"}));
+  return extension_urls::AppendUtmSource(review_url, source_str);
+}
+
+}  // namespace extensions::util

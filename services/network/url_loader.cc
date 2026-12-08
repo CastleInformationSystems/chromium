@@ -14,8 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include "base/byte_size.h"
 #include "base/command_line.h"
-#include "base/containers/enum_set.h"
 #include "base/containers/fixed_flat_set.h"
 #include "base/feature_list.h"
 #include "base/files/file.h"
@@ -31,7 +31,6 @@
 #include "base/numerics/safe_conversions.h"
 #include "base/sequence_checker.h"
 #include "base/strings/strcat.h"
-#include "base/strings/string_util.h"
 #include "base/strings/string_view_util.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
@@ -44,6 +43,7 @@
 #include "build/build_config.h"
 #include "mojo/public/cpp/bindings/shared_remote.h"
 #include "mojo/public/cpp/system/simple_watcher.h"
+#include "net/base/auth.h"
 #include "net/base/completion_once_callback.h"
 #include "net/base/features.h"
 #include "net/base/isolation_info.h"
@@ -85,12 +85,11 @@
 #include "net/url_request/url_request.h"
 #include "net/url_request/url_request_context.h"
 #include "net/url_request/url_request_context_getter.h"
+#include "net/url_request/url_request_http_transaction_factory_override.h"
 #include "services/network/accept_ch_frame_interceptor.h"
-#include "services/network/ad_heuristic_cookie_overrides.h"
 #include "services/network/cookie_settings.h"
 #include "services/network/devtools_durable_msg_writer.h"
 #include "services/network/file_opener_for_upload.h"
-#include "services/network/orb/orb_impl.h"
 #include "services/network/pervasive_resources/shared_resource_checker.h"
 #include "services/network/public/cpp/client_hints.h"
 #include "services/network/public/cpp/constants.h"
@@ -104,10 +103,12 @@
 #include "services/network/public/cpp/loading_params.h"
 #include "services/network/public/cpp/net_adapters.h"
 #include "services/network/public/cpp/network_switches.h"
+#include "services/network/public/cpp/orb/orb_api.h"
 #include "services/network/public/cpp/parsed_headers.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/sri_message_signatures.h"
 #include "services/network/public/cpp/synthetic_response_util.h"
+#include "services/network/public/cpp/trust_token_http_headers.h"
 #include "services/network/public/mojom/client_security_state.mojom.h"
 #include "services/network/public/mojom/cookie_access_observer.mojom.h"
 #include "services/network/public/mojom/cookie_manager.mojom.h"
@@ -125,7 +126,6 @@
 #include "services/network/shared_dictionary/shared_dictionary_access_checker.h"
 #include "services/network/shared_dictionary/shared_dictionary_manager.h"
 #include "services/network/shared_dictionary/shared_dictionary_storage.h"
-#include "services/network/shared_storage/shared_storage_request_helper.h"
 #include "services/network/slop_bucket.h"
 #include "services/network/ssl_private_key_proxy.h"
 #include "services/network/throttling/scoped_throttling_token.h"
@@ -175,7 +175,9 @@ bool ShouldNotifyAboutCookie(net::CookieInclusionStatus status) {
          status.HasExclusionReason(net::CookieInclusionStatus::ExclusionReason::
                                        EXCLUDE_PORT_MISMATCH) ||
          status.HasExclusionReason(net::CookieInclusionStatus::ExclusionReason::
-                                       EXCLUDE_SCHEME_MISMATCH);
+                                       EXCLUDE_SCHEME_MISMATCH) ||
+         status.HasExclusionReason(
+             net::CookieInclusionStatus::ExclusionReason::EXCLUDE_INVALID_HOST);
 }
 
 scoped_refptr<RefCountedDeviceBoundSessionAccessObserverRemote>
@@ -255,7 +257,8 @@ bool IncludesValidLoadField(const net::HttpResponseHeaders* headers) {
   if (!item.has_value()) {
     return false;
   }
-  return item->item.is_token() && item->item.GetString() == "load";
+  const std::string* token = item->item.GetIfToken();
+  return token && *token == "load";
 }
 
 int32_t PopulateOptions(int32_t initial_options,
@@ -342,7 +345,6 @@ URLLoader::URLLoader(
     ObserverWrapper<mojom::DeviceBoundSessionAccessObserver>
         device_bound_session_observer,
     mojo::PendingRemote<mojom::AcceptCHFrameObserver> accept_ch_frame_observer,
-    bool shared_storage_writable_eligible,
     SharedResourceChecker& shared_resource_checker,
     std::unique_ptr<DevtoolsDurableMessageWriter> maybe_durable_message_writer,
     mojo::ScopedDataPipeProducerHandle response_body_stream)
@@ -354,6 +356,7 @@ URLLoader::URLLoader(
       factory_params_(context.GetFactoryParams()),
       coep_reporter_(context.GetCoepReporter()),
       dip_reporter_(context.GetDipReporter()),
+      url_loader_header_client_(context.GetUrlLoaderHeaderClient()),
       request_id_(request_id),
       keepalive_request_size_(keepalive_request_size),
       keepalive_(request.keepalive),
@@ -401,13 +404,6 @@ URLLoader::URLLoader(
           InitializeDeviceBoundSessionAccessObserverSharedRemote(
               std::move(device_bound_session_observer),
               context)),
-      shared_storage_request_helper_(
-          std::make_unique<SharedStorageRequestHelper>(
-              shared_storage_writable_eligible,
-              url_loader_network_observer_.get())),
-      ad_auction_event_record_request_helper_(
-          request.attribution_reporting_eligibility,
-          url_loader_network_observer_.get()),
       has_fetch_streaming_upload_body_(
           url_loader_util::HasFetchStreamingUploadBody(request)),
       accept_ch_frame_interceptor_(AcceptCHFrameInterceptor::MaybeCreate(
@@ -438,6 +434,13 @@ URLLoader::URLLoader(
       durable_message_writer_(std::move(maybe_durable_message_writer)) {
   DCHECK(delete_callback_);
 
+  // To minimize performance overhead and UMA report volume, this metric is
+  // only logged for extremely long URLs, and aims to track their prevalence.
+  if (request.url.GetWithoutRef().spec().length() > 8192) {
+    base::UmaHistogramCounts10M("Net.RequestedUrlLength",
+                                request.url.GetWithoutRef().spec().length());
+  }
+
   if (options_ & mojom::kURLLoadOptionReadAndDiscardBody) {
     if (!factory_params_->is_orb_enabled) {
       discard_buffer_ =
@@ -466,6 +469,8 @@ URLLoader::URLLoader(
 
   url_request_ = url_request_context_->CreateRequest(
       request.url, request.priority, this, traffic_annotation,
+      factory_params_->target_network.value_or(
+          net::handles::kInvalidNetworkHandle),
       /*is_for_websockets=*/false, request.net_log_create_info);
 
   // If the request is to a URL that we can determine is an LNA request from
@@ -539,6 +544,16 @@ URLLoader::URLLoader(
 
   throttling_token_ = network::ScopedThrottlingToken::MaybeCreate(
       url_request_->net_log().source().id, request.throttling_profile_id);
+
+  // Route through isolated session's delayed sockets if one exists for
+  // this request's throttling profile and URL.
+  if (auto handle = request.throttling_profile_id
+                        ? context.GetIsolatedTransactionFactory(
+                              *request.throttling_profile_id, request.url)
+                        : nullptr) {
+    net::HttpTransactionFactoryOverride::Set(url_request_.get(),
+                                             std::move(handle));
+  }
 
   if (keepalive_ && keepalive_statistics_recorder_) {
     keepalive_statistics_recorder_->OnLoadStarted(
@@ -668,7 +683,7 @@ void URLLoader::ProcessOutboundTrustTokenInterceptor(
   // If no Trust Token parameters are specified, proceed to the next
   // interceptor.
   if (!request.trust_token_params) {
-    ProcessOutboundSharedStorageInterceptor();
+    ScheduleStart();
     return;
   }
   // If trust_token_params exist, the interceptor MUST have been created in the
@@ -733,13 +748,7 @@ void URLLoader::OnDoneBeginningTrustTokenOperation(
     url_request_->SetExtraRequestHeaderByName(
         header_pair.key, header_pair.value, /*overwrite=*/true);
   }
-  // Trust Token outbound processing is done, proceed to the next interceptor.
-  ProcessOutboundSharedStorageInterceptor();
-}
-
-void URLLoader::ProcessOutboundSharedStorageInterceptor() {
-  DCHECK(shared_storage_request_helper_);
-  shared_storage_request_helper_->ProcessOutgoingRequest(*url_request_);
+  // Trust Token outbound processing is done, proceed to ScheduleStart.
   ScheduleStart();
 }
 
@@ -781,9 +790,7 @@ URLLoader::~URLLoader() {
 const void* const URLLoader::kUserDataKey = &URLLoader::kUserDataKey;
 
 void URLLoader::FollowRedirect(
-    const std::vector<std::string>& removed_headers,
-    const net::HttpRequestHeaders& modified_headers,
-    const net::HttpRequestHeaders& modified_cors_exempt_headers,
+    network::HttpRequestHeadersUpdateParams headers_update_params,
     const std::optional<GURL>& new_url) {
   if (!deferred_redirect_url_) {
     NOTREACHED();
@@ -812,8 +819,9 @@ void URLLoader::FollowRedirect(
 
   // Removing headers can't make the set of pre-existing headers unsafe, but
   // adding headers can.
-  if (!AreRequestHeadersSafe(modified_headers) ||
-      !AreRequestHeadersSafe(modified_cors_exempt_headers)) {
+  if (!AreRequestHeadersSafe(headers_update_params.modified_headers) ||
+      !AreRequestHeadersSafe(
+          headers_update_params.modified_cors_exempt_headers)) {
     NotifyCompleted(net::ERR_INVALID_ARGUMENT);
     // |this| may have been deleted.
     return;
@@ -823,7 +831,8 @@ void URLLoader::FollowRedirect(
   // the request.
   if (allow_cookies_from_browser_) {
     cookies_from_browser_ = url_loader_util::GetCookiesFromHeaders(
-        modified_headers, modified_cors_exempt_headers);
+        headers_update_params.modified_headers,
+        headers_update_params.modified_cors_exempt_headers);
   }
 
   // Reset the state of the LNA checker - redirects should be treated like new
@@ -831,19 +840,21 @@ void URLLoader::FollowRedirect(
   local_network_access_interceptor_.ResetForRedirect(
       new_url ? *new_url : *deferred_redirect_url_);
 
-  // Propagate removal or restoration of shared storage eligiblity to the helper
-  // if the "Sec-Shared-Storage-Writable" request header has been removed or
-  // restored.
-  DCHECK(shared_storage_request_helper_);
-  shared_storage_request_helper_->UpdateSharedStorageWritableEligible(
-      removed_headers, modified_headers);
-
   deferred_redirect_url_.reset();
   new_redirect_url_ = new_url;
+  pvt_token_removed_due_to_cookies_ = false;
 
-  net::HttpRequestHeaders merged_modified_headers = modified_headers;
-  merged_modified_headers.MergeFrom(modified_cors_exempt_headers);
-  url_request_->FollowDeferredRedirect(removed_headers,
+  if (base::FeatureList::IsEnabled(
+          net::features::kEnablePrivateVerificationTokens)) {
+    url_request_->RemoveRequestHeaderByName(
+        net::HttpRequestHeaders::kSecPrivateVerificationToken);
+  }
+
+  net::HttpRequestHeaders merged_modified_headers =
+      std::move(headers_update_params.modified_headers);
+  merged_modified_headers.MergeFrom(
+      headers_update_params.modified_cors_exempt_headers);
+  url_request_->FollowDeferredRedirect(headers_update_params.removed_headers,
                                        merged_modified_headers);
   new_redirect_url_.reset();
 }
@@ -955,6 +966,8 @@ mojom::URLResponseHeadPtr URLLoader::BuildResponseHead() const {
       include_load_timing_internal_info_with_response_,
       /*response_start=*/base::TimeTicks::Now(), devtools_observer_.get(),
       devtools_request_id().value_or(""));
+  response->pvt_token_removed_due_to_cookies =
+      pvt_token_removed_due_to_cookies_;
   if (response->load_timing_internal_info) {
     response->load_timing_internal_info->accept_ch_frame_received =
         accept_ch_frame_received_;
@@ -1020,7 +1033,8 @@ void URLLoader::OnReceivedRedirect(net::URLRequest* url_request,
   url_loader_util::SetRequestCredentials(
       redirect_info.new_url, factory_params_->client_security_state,
       request_mode_, request_credentials_mode_, url_request_->initiator(),
-      *url_request_);
+      *url_request_, &origin_access_list_.get(),
+      factory_params_->disable_web_security);
 
   // Clear the Cookie header to ensure that cookies passed in through the
   // `ResourceRequest` do not persist across redirects.
@@ -1036,6 +1050,18 @@ void URLLoader::OnReceivedRedirect(net::URLRequest* url_request,
         net::CookieSettingOverride::kStorageAccessGrantEligibleViaHeader);
     url_request_->cookie_setting_overrides().Remove(
         net::CookieSettingOverride::kStorageAccessGrantEligible);
+
+    // Request headers added by `trust_token_interceptor_` are computed for the
+    // initial request origin and must not be sent to a different origin. In
+    // addition, `trust_token_interceptor_` must handle the cross-origin
+    // redirect so that subsequent responses are not processed against the
+    // initial request origin and the operation fails.
+    if (trust_token_interceptor_) {
+      for (std::string_view header : TrustTokensRequestHeaders()) {
+        url_request_->RemoveRequestHeaderByName(header);
+      }
+      trust_token_interceptor_->OnCrossOriginRedirect();
+    }
   }
 
   DCHECK_EQ(emitted_devtools_raw_request_, emitted_devtools_raw_response_);
@@ -1049,30 +1075,6 @@ void URLLoader::OnReceivedRedirect(net::URLRequest* url_request,
     return;
   }
 
-  ad_auction_event_record_request_helper_.HandleResponse(
-      *url_request_, GetPermissionsPolicy());
-
-  ProcessInboundSharedStorageInterceptorOnReceivedRedirect(redirect_info,
-                                                           std::move(response));
-}
-
-void URLLoader::ProcessInboundSharedStorageInterceptorOnReceivedRedirect(
-    const net::RedirectInfo& redirect_info,
-    mojom::URLResponseHeadPtr response) {
-  DCHECK(shared_storage_request_helper_);
-
-  auto split = base::SplitOnceCallback(base::BindOnce(
-      &URLLoader::ContinueOnReceiveRedirect, weak_ptr_factory_.GetWeakPtr(),
-      redirect_info, std::move(response)));
-  if (!shared_storage_request_helper_->ProcessIncomingResponse(
-          *url_request_, std::move(split.first))) {
-    std::move(split.second).Run();
-  }
-}
-
-void URLLoader::ContinueOnReceiveRedirect(
-    const net::RedirectInfo& redirect_info,
-    mojom::URLResponseHeadPtr response) {
   DCHECK(response);
   url_loader_client_.Get()->OnReceiveRedirect(redirect_info,
                                               std::move(response));
@@ -1090,7 +1092,13 @@ void URLLoader::OnAuthRequired(net::URLRequest* url_request,
     return;
   }
 
-  if (do_not_prompt_for_login_) {
+  // Server auth challenges for requests that must not prompt for login are
+  // cancelled here. Proxy auth challenges are forwarded, flagged, so that
+  // non-UI credential sources in the browser (e.g. extensions or enterprise
+  // policy) can still answer them. The browser never shows login UI for them.
+  if (do_not_prompt_for_login_ &&
+      (!auth_info.is_proxy || !base::FeatureList::IsEnabled(
+                                  features::kForwardProxyAuthWithoutPrompt))) {
     OnAuthCredentials(std::nullopt);
     return;
   }
@@ -1099,7 +1107,7 @@ void URLLoader::OnAuthRequired(net::URLRequest* url_request,
 
   url_loader_network_observer_->OnAuthRequired(
       fetch_window_id_, request_id_, url_request_->url(), first_auth_attempt_,
-      auth_info, url_request->response_headers(),
+      do_not_prompt_for_login_, auth_info, url_request->response_headers(),
       auth_challenge_responder_receiver_.BindNewPipeAndPassRemote());
 
   auth_challenge_responder_receiver_.set_disconnect_handler(
@@ -1127,6 +1135,29 @@ void URLLoader::OnCertificateRequested(net::URLRequest* unused,
       base::BindOnce(&URLLoader::CancelRequest, base::Unretained(this)));
 }
 
+void URLLoader::OnPlatformLocalNetworkAccessPermissionRequired(
+    net::URLRequest* request) {
+  CHECK(!is_waiting_for_platform_local_network_permission_);
+  if (!url_loader_network_observer_) {
+    request->CancelWithError(net::ERR_LOCAL_NETWORK_PERMISSION_MISSING);
+    return;
+  }
+  is_waiting_for_platform_local_network_permission_ = true;
+  url_loader_network_observer_->OnPlatformLocalNetworkPermissionRequired(
+      base::BindOnce(
+          &URLLoader::OnPlatformLocalNetworkPermissionRequiredResponse,
+          weak_ptr_factory_.GetWeakPtr()));
+}
+
+void URLLoader::OnPlatformLocalNetworkPermissionRequiredResponse(bool granted) {
+  is_waiting_for_platform_local_network_permission_ = false;
+  if (granted) {
+    url_request_->SetPlatformLocalNetworkAccessGranted();
+  } else {
+    url_request_->CancelPlatformLocalNetworkAccessRequest();
+  }
+}
+
 void URLLoader::OnSSLCertificateError(net::URLRequest* request,
                                       int net_error,
                                       const net::SSLInfo& ssl_info,
@@ -1141,14 +1172,6 @@ void URLLoader::OnSSLCertificateError(net::URLRequest* request,
                      weak_ptr_factory_.GetWeakPtr(), ssl_info));
 }
 
-void URLLoader::ProcessInboundSharedStorageInterceptorOnResponseStarted() {
-  DCHECK(shared_storage_request_helper_);
-  if (!shared_storage_request_helper_->ProcessIncomingResponse(
-          *url_request_, base::BindOnce(&URLLoader::ContinueOnResponseStarted,
-                                        weak_ptr_factory_.GetWeakPtr()))) {
-    ContinueOnResponseStarted();
-  }
-}
 
 void URLLoader::OnResponseStarted(net::URLRequest* url_request, int net_error) {
   DCHECK(url_request == url_request_.get());
@@ -1170,6 +1193,7 @@ void URLLoader::OnResponseStarted(net::URLRequest* url_request, int net_error) {
   ReportFlaggedResponseCookies(!delay_cookie_call);
 
   if (net_error != net::OK) {
+    MaybeNotifyHeaderClientOfFailure(net_error);
     NotifyCompleted(net_error);
     // |this| may have been deleted.
     return;
@@ -1181,15 +1205,13 @@ void URLLoader::OnResponseStarted(net::URLRequest* url_request, int net_error) {
   if (expected_response_headers_for_synthetic_response &&
       !CheckHeaderConsistencyForSyntheticResponse(
           *response_->headers,
-          *expected_response_headers_for_synthetic_response)) {
+          *expected_response_headers_for_synthetic_response,
+          url_request_->url().spec())) {
     // If `expected_response_headers_for_synthetic_response` is set, check the
     // headers are expected ones. If not, returns a fallback response.
     PerformSyntheticResponseFallback();
     return;
   }
-
-  ad_auction_event_record_request_helper_.HandleResponse(
-      *url_request_, GetPermissionsPolicy());
 
   // Parse and remove the Trust Tokens response headers, if any are expected,
   // potentially failing the request if an error occurs.
@@ -1203,7 +1225,7 @@ void URLLoader::OnResponseStarted(net::URLRequest* url_request, int net_error) {
     return;
   }
 
-  ProcessInboundSharedStorageInterceptorOnResponseStarted();
+  ContinueOnResponseStarted();
 }
 
 void URLLoader::OnDoneFinalizingTrustTokenOperation(net::Error error) {
@@ -1212,12 +1234,13 @@ void URLLoader::OnDoneFinalizingTrustTokenOperation(net::Error error) {
     // |this| may have been deleted.
     return;
   }
-  ProcessInboundSharedStorageInterceptorOnResponseStarted();
+  ContinueOnResponseStarted();
 }
 
 void URLLoader::ContinueOnResponseStarted() {
   // Do not account header bytes when reporting received body bytes to client.
-  reported_total_encoded_bytes_ = url_request_->GetTotalReceivedBytes();
+  reported_total_encoded_bytes_ =
+      url_request_->GetTotalReceivedBytes().InBytes();
 
   if (upload_progress_tracker_) {
     upload_progress_tracker_->OnUploadCompleted();
@@ -1295,41 +1318,28 @@ void URLLoader::ContinueOnResponseStarted() {
     return;
   }
 
-  // Enforce ad-auction-only signals -- the renderer process isn't allowed
-  // to read auction-only signals for ad auctions; only the browser process
-  // is allowed to read those, and only the browser process can issue trusted
-  // requests.
-  // TODO(crbug.com/40269364): Remove old names once API users have migrated to
-  // new names.
-  if (!factory_params_->is_trusted && response_->headers) {
-    std::optional<std::string> auction_only =
-        response_->headers->GetNormalizedHeader("Ad-Auction-Only");
-    if (!auction_only) {
-      auction_only =
-          response_->headers->GetNormalizedHeader("X-FLEDGE-Auction-Only");
-    }
-    if (auction_only &&
-        base::EqualsCaseInsensitiveASCII(*auction_only, "true")) {
-      CompleteBlockedResponse(net::ERR_BLOCKED_BY_RESPONSE, false);
-      url_request_->AbortAndCloseConnection();
-      DeleteSelf();
-      return;
-    }
-  }
-
   // Figure out if we need to sniff (for MIME type detection or for Opaque
   // Response Blocking / ORB).
   if (factory_params_->is_orb_enabled) {
     // TODO(ricea): Make ORB and ReadAndDiscardBody work together if necessary.
     CHECK(!(options_ & mojom::kURLLoadOptionReadAndDiscardBody))
         << "ORB is incompatible with the ReadAndDiscardBody option";
-    orb_analyzer_ = orb::ResponseAnalyzer::Create(&*per_factory_orb_state_);
-    is_more_orb_sniffing_needed_ = true;
-    auto decision =
-        orb_analyzer_->Init(url_request_->url(), url_request_->initiator(),
-                            request_mode_, request_destination_, *response_);
-    if (MaybeBlockResponseForOrb(decision)) {
-      return;
+
+    // Don't apply ORB to non-webby-initiators who may have been granted a
+    // permission to the target origin (granular enforcement for
+    // https://crbug.com/497058611).
+    if (!url_request_->initiator().has_value() ||
+        cors::OriginAccessList::AccessState::kAllowed !=
+            origin_access_list_->CheckAccessState(
+                url_request_->initiator().value(), url_request_->url())) {
+      orb_analyzer_ = orb::ResponseAnalyzer::Create(&*per_factory_orb_state_);
+      is_more_orb_sniffing_needed_ = true;
+      auto decision =
+          orb_analyzer_->Init(url_request_->url(), url_request_->initiator(),
+                              request_mode_, request_destination_, *response_);
+      if (MaybeBlockResponseForOrb(decision)) {
+        return;
+      }
     }
   }
 
@@ -1668,7 +1678,8 @@ void URLLoader::DidRead(int num_bytes,
     // Only notify client of download progress if we're done sniffing and
     // started sending response.
     if (!consumer_handle_.is_valid()) {
-      int64_t total_encoded_bytes = url_request_->GetTotalReceivedBytes();
+      int64_t total_encoded_bytes =
+          url_request_->GetTotalReceivedBytes().InBytes();
       if (ShouldSendTransferSizeUpdated()) {
         int64_t delta = total_encoded_bytes - reported_total_encoded_bytes_;
         DCHECK_LE(0, delta);
@@ -1759,6 +1770,9 @@ void URLLoader::DidRead(int num_bytes,
       CHECK(!into_slop_bucket);
       CompletePendingWrite(num_bytes == 0);
     }
+    if (num_bytes < 0) {
+      MaybeNotifyHeaderClientOfFailure(num_bytes);
+    }
     // If we are reading into the SlopBucket then notification of completion
     // will be postponed until the data has been forwarded to the mojo data
     // pipe.
@@ -1803,9 +1817,27 @@ int URLLoader::OnBeforeStartTransaction(
     net::NetworkDelegate::OnBeforeStartTransactionCallback callback) {
   const net::HttpRequestHeaders* used_headers = &headers;
   net::HttpRequestHeaders headers_with_bonus_cookies;
+  bool headers_modified = false;
   if (!cookies_from_browser_.empty()) {
     headers_with_bonus_cookies = AttachCookies(headers, cookies_from_browser_);
     used_headers = &headers_with_bonus_cookies;
+    headers_modified = true;
+  }
+
+  net::HttpRequestHeaders modified_headers_removed_pvt;
+
+  if (base::FeatureList::IsEnabled(
+          net::features::kEnablePrivateVerificationTokens)) {
+    if (used_headers->HasHeader(
+            net::HttpRequestHeaders::kSecPrivateVerificationToken) &&
+        used_headers->HasHeader(net::HttpRequestHeaders::kCookie)) {
+      modified_headers_removed_pvt = *used_headers;
+      modified_headers_removed_pvt.RemoveHeader(
+          net::HttpRequestHeaders::kSecPrivateVerificationToken);
+      used_headers = &modified_headers_removed_pvt;
+      pvt_token_removed_due_to_cookies_ = true;
+      headers_modified = true;
+    }
   }
 
   if (include_request_cookies_with_response_) {
@@ -1820,20 +1852,19 @@ int URLLoader::OnBeforeStartTransaction(
   if (header_client_) {
     on_before_send_headers_start_time_ = base::TimeTicks::Now();
     header_client_->OnBeforeSendHeaders(
-        *used_headers,
+        url_request_->url(), *used_headers,
         base::BindOnce(&URLLoader::OnBeforeSendHeadersComplete,
                        weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
     return net::ERR_IO_PENDING;
   }
 
-  // Additional cookies were added to the existing headers, so `callback` must
-  // be invoked to ensure that the cookies are included in the request.
-  if (!cookies_from_browser_.empty()) {
-    CHECK_EQ(used_headers, &headers_with_bonus_cookies);
+  // If headers were modified (e.g. bonus cookies added or PVT token stripped
+  // due to cookies), `callback` must be invoked to ensure that the updated
+  // headers are used for the transaction.
+  if (headers_modified) {
     TaskRunner(url_request_->priority())
         ->PostTask(FROM_HERE,
-                   base::BindOnce(std::move(callback), net::OK,
-                                  std::move(headers_with_bonus_cookies)));
+                   base::BindOnce(std::move(callback), net::OK, *used_headers));
     return net::ERR_IO_PENDING;
   }
 
@@ -1950,14 +1981,22 @@ void URLLoader::CancelRequest() {
   url_request_->CancelWithError(net::ERR_SSL_CLIENT_AUTH_CERT_NEEDED);
 }
 
-void URLLoader::CancelRequestIfNonceMatchesAndUrlNotExempted(
-    const base::UnguessableToken& nonce,
-    const std::set<GURL>& exemptions) {
-  if (url_request_->isolation_info().nonce() == nonce) {
-    if (!exemptions.contains(
-            url_request_->original_url().GetWithoutFilename())) {
-      url_request_->CancelWithError(net::ERR_NETWORK_ACCESS_REVOKED);
+void URLLoader::MaybeNotifyHeaderClientOfFailure(int net_error) {
+  DCHECK_LT(net_error, 0);
+  if (!url_loader_header_client_ ||
+      (options_ & mojom::kURLLoadOptionAsCorsPreflight)) {
+    return;
+  }
+  net::IPEndPoint remote_endpoint;
+  if (!url_request_->GetTransactionRemoteEndpoint(&remote_endpoint)) {
+    net::ConnectionAttempts attempts = url_request_->GetConnectionAttempts();
+    if (!attempts.empty() && attempts.back().result == net_error) {
+      remote_endpoint = attempts.back().endpoint;
     }
+  }
+  if (!remote_endpoint.address().empty()) {
+    url_loader_header_client_->OnLoaderFailedWithRemoteEndpoint(
+        request_id_, remote_endpoint);
   }
 }
 
@@ -1972,9 +2011,10 @@ void URLLoader::NotifyCompleted(int error_code) {
 
   auto total_received = url_request_->GetTotalReceivedBytes();
   auto total_sent = url_request_->GetTotalSentBytes();
-  if (total_received > 0) {
+  if (total_received.is_positive()) {
     base::UmaHistogramCustomCounts("DataUse.BytesReceived3.Delegate",
-                                   total_received, 50, 10 * 1000 * 1000, 50);
+                                   total_received.InBytes(), 50,
+                                   10 * 1000 * 1000, 50);
     mojo_begin_write_count_for_uma_ =
         std::max(mojo_begin_write_count_for_uma_, 1);
     const int proportion = mojo_blocked_write_count_for_uma_ * 100 /
@@ -1998,20 +2038,20 @@ void URLLoader::NotifyCompleted(int error_code) {
     }
   }
 
-  if (total_sent > 0) {
-    UMA_HISTOGRAM_COUNTS_1M("DataUse.BytesSent3.Delegate", total_sent);
+  if (total_sent.is_positive()) {
+    UMA_HISTOGRAM_COUNTS_1M("DataUse.BytesSent3.Delegate",
+                            total_sent.InBytes());
   }
 
   url_loader_util::MaybeRecordSharedDictionaryUsedResponseMetrics(
       error_code, request_destination_, url_request_->response_info(),
       shared_dictionary_allowed_check_passed_);
 
-  if ((total_received > 0 || total_sent > 0)) {
+  if ((total_received.is_positive() || total_sent.is_positive())) {
     if (url_loader_network_observer_ && provide_data_use_updates_) {
       url_loader_network_observer_->OnDataUseUpdate(
           url_request_->traffic_annotation().unique_id_hash_code,
-          base::ByteSize(base::checked_cast<uint64_t>(total_received)),
-          base::ByteSize(base::checked_cast<uint64_t>(total_sent)));
+          total_received, total_sent);
     }
   }
 
@@ -2108,7 +2148,7 @@ void URLLoader::CompletePendingWrite(bool success) {
     response_body_stream_ =
         pending_write_->Complete(pending_write_buffer_offset_);
   }
-  total_written_bytes_ += pending_write_buffer_offset_;
+  total_written_bytes_ += base::ByteSize(pending_write_buffer_offset_);
   pending_write_ = nullptr;
   pending_write_buffer_offset_ = 0;
 }
@@ -2125,16 +2165,16 @@ void URLLoader::NotifyEarlyResponse(
   DCHECK(headers);
   DCHECK_EQ(headers->response_code(), 103);
 
-  // Calculate IP address space.
   mojom::ParsedHeadersPtr parsed_headers =
       PopulateParsedHeaders(headers.get(), url_request_->url());
+
+  // Calculate IP address space.
   net::IPEndPoint transaction_endpoint;
   bool has_endpoint =
       url_request_->GetTransactionRemoteEndpoint(&transaction_endpoint);
   DCHECK(has_endpoint);
   CalculateClientAddressSpaceParams params{
       .client_address_space_inherited_from_service_worker = std::nullopt,
-      .parsed_headers = &parsed_headers,
       .remote_endpoint = &transaction_endpoint,
   };
   mojom::IPAddressSpace ip_address_space =
@@ -2360,7 +2400,8 @@ void URLLoader::ResumeStart() {
 void URLLoader::OnBeforeSendHeadersComplete(
     net::NetworkDelegate::OnBeforeStartTransactionCallback callback,
     int result,
-    const std::optional<net::HttpRequestHeaders>& headers) {
+    const std::optional<net::HttpRequestHeaders>& headers,
+    std::optional<base::DictValue> extended_net_log_events) {
   CHECK(!on_before_send_headers_start_time_.is_null());
   base::UmaHistogramTimes(
       "Net.URLLoader.OnBeforeSendHeadersDuration",
@@ -2371,6 +2412,13 @@ void URLLoader::OnBeforeSendHeadersComplete(
         headers->GetHeader(net::HttpRequestHeaders::kCookie)
             .value_or(std::string());
     net::cookie_util::ParseRequestCookieLine(cookie_header, &request_cookies_);
+  }
+  if (extended_net_log_events) {
+    url_request_->net_log().AddEvent(
+        net::NetLogEventType::ON_BEFORE_SEND_HEADERS_RESULT,
+        [&](net::NetLogCaptureMode capture_mode) {
+          return extended_net_log_events->Clone();
+        });
   }
   std::move(callback).Run(result, headers);
 }
@@ -2406,9 +2454,9 @@ void URLLoader::CompleteBlockedResponse(
   URLLoaderCompletionStatus status;
   status.error_code = error_code;
   status.completion_time = base::TimeTicks::Now();
-  status.encoded_data_length = 0;
-  status.encoded_body_length = 0;
-  status.decoded_body_length = 0;
+  status.encoded_data_length = base::ByteSize(0);
+  status.encoded_body_length = base::ByteSize(0);
+  status.decoded_body_length = base::ByteSize(0);
   status.should_report_orb_blocking = should_report_orb_blocking;
   status.blocked_by_response_reason = reason;
 
@@ -2567,69 +2615,8 @@ void URLLoader::StartReading() {
   ReadMore();
 }
 
-bool URLLoader::ShouldForceIgnoreSiteForCookies(
-    const ResourceRequest& request) {
-  // Ignore site for cookies in requests from an initiator covered by the
-  // same-origin-policy exclusions in `origin_access_list_` (typically requests
-  // initiated by Chrome Extensions).
-  if (request.request_initiator.has_value() &&
-      cors::OriginAccessList::AccessState::kAllowed ==
-          origin_access_list_->CheckAccessState(
-              request.request_initiator.value(), request.url)) {
-    return true;
-  }
-
-  // Convert `site_for_cookies` into an origin (an opaque origin if
-  // `net::SiteForCookies::IsNull()` returns true).
-  //
-  // Note that `site_for_cookies` is a _site_ rather than an _origin_, but for
-  // Chrome Extensions the _site_ and _origin_ of a host are the same extension
-  // id.  Thanks to this, for Chrome Extensions, we can pass a _site_ into
-  // OriginAccessChecks (which normally expect an _origin_).
-  url::Origin site_origin =
-      url::Origin::Create(request.site_for_cookies.RepresentativeUrl());
-
-  // If `site_for_cookies` represents an origin that is granted access to the
-  // initiator and the target by `origin_access_list_` (typically such
-  // `site_for_cookies` represents a Chrome Extension), then we also should
-  // force ignoring of site for cookies if the initiator and the target are
-  // same-site.
-  //
-  // Ideally we would walk up the frame tree and check that each ancestor is
-  // first-party to the main frame (treating the `origin_access_list_`
-  // exceptions as "first-party").  But walking up the tree is not possible in
-  // //services/network and so we make do with just checking the direct
-  // initiator of the request.
-  //
-  // We also check same-siteness between the initiator and the requested URL,
-  // because setting `force_ignore_site_for_cookies` to true causes Strict
-  // cookies to be attached, and having the initiator be same-site to the
-  // request URL is a requirement for Strict cookies (see
-  // net::cookie_util::ComputeSameSiteContext).
-  if (!site_origin.opaque() && request.request_initiator.has_value()) {
-    bool site_can_access_target =
-        cors::OriginAccessList::AccessState::kAllowed ==
-        origin_access_list_->CheckAccessState(site_origin, request.url);
-    bool site_can_access_initiator =
-        cors::OriginAccessList::AccessState::kAllowed ==
-        origin_access_list_->CheckAccessState(
-            site_origin, request.request_initiator->GetURL());
-    net::SiteForCookies site_of_initiator =
-        net::SiteForCookies::FromOrigin(request.request_initiator.value());
-    bool are_initiator_and_target_same_site =
-        site_of_initiator.IsFirstParty(request.url);
-    if (site_can_access_initiator && site_can_access_target &&
-        are_initiator_and_target_same_site) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
 bool URLLoader::ShouldSendTransferSizeUpdated() const {
-  return devtools_request_id() || url_request_->ad_tagged() ||
-         !base::FeatureList::IsEnabled(features::kReduceTransferSizeUpdatedIPC);
+  return devtools_request_id() || url_request_->ad_tagged();
 }
 
 bool URLLoader::ShouldSetLoadWithStorageAccess() const {
@@ -2721,7 +2708,7 @@ void URLLoader::PerformSyntheticResponseFallback() {
       WriteSyntheticResponseFallbackBody(response_body_stream_);
   if (result == MOJO_RESULT_OK) {
     CHECK_GT(written_bytes, 0u);
-    total_written_bytes_ += written_bytes;
+    total_written_bytes_ += base::ByteSize(written_bytes);
     SendResponseToClient();
     NotifyCompleted(net::OK);
   } else {

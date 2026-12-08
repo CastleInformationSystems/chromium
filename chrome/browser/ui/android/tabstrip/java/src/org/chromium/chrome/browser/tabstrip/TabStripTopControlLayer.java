@@ -6,8 +6,8 @@ package org.chromium.chrome.browser.tabstrip;
 
 import static org.chromium.build.NullUtil.assertNonNull;
 
+import org.chromium.base.Callback;
 import org.chromium.base.Log;
-import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.supplier.NonNullObservableSupplier;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableNonNullObservableSupplier;
@@ -22,7 +22,6 @@ import org.chromium.chrome.browser.browser_controls.TopControlLayer;
 import org.chromium.chrome.browser.browser_controls.TopControlsStacker;
 import org.chromium.chrome.browser.browser_controls.TopControlsStacker.TopControlType;
 import org.chromium.chrome.browser.browser_controls.TopControlsStacker.TopControlVisibility;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.toolbar.ControlContainer;
 import org.chromium.chrome.browser.toolbar.top.tab_strip.TabStripTransitionCoordinator.TabStripTransitionHandler;
 import org.chromium.ui.util.TokenHolder;
@@ -42,6 +41,7 @@ public class TabStripTopControlLayer implements TopControlLayer, TabStripTransit
     private final @Nullable TokenHolder mLockTopControlsTokenJar;
 
     private int mLockTopControlsToken = TokenHolder.INVALID_TOKEN;
+    private @Nullable Callback<Boolean> mTransitionFinishedCallback;
     private @Nullable BrowserControlsOffsetTagsInfo mOffsetTagsInfo;
 
     // Not null after #initializeWithNative.
@@ -54,7 +54,9 @@ public class TabStripTopControlLayer implements TopControlLayer, TabStripTransit
     static class TransitionState {
         public final int startHeight;
         public final int targetHeight;
+        public final int topPadding;
         public final boolean applyScrimOverlay;
+        public final boolean isVerticalTabToggle;
         public final Runnable transitionStartedCallback;
         public final boolean hasAnimation;
         public final @TopControlVisibility int visibility;
@@ -64,14 +66,20 @@ public class TabStripTopControlLayer implements TopControlLayer, TabStripTransit
         private TransitionState(
                 int startHeight,
                 int targetHeight,
+                int topPadding,
                 boolean applyScrimOverlay,
+                boolean isVerticalTabToggle,
                 Runnable transitionStartedCallback) {
             this.startHeight = startHeight;
             this.targetHeight = targetHeight;
+            this.topPadding = topPadding;
             this.applyScrimOverlay = applyScrimOverlay;
+            this.isVerticalTabToggle = isVerticalTabToggle;
             this.transitionStartedCallback = transitionStartedCallback;
 
-            hasAnimation = calculateHasAnimation(startHeight, targetHeight, applyScrimOverlay);
+            hasAnimation =
+                    calculateHasAnimation(
+                            startHeight, targetHeight, applyScrimOverlay, isVerticalTabToggle);
             visibility = calculateVisibility(startHeight, targetHeight, hasAnimation);
         }
 
@@ -90,8 +98,13 @@ public class TabStripTopControlLayer implements TopControlLayer, TabStripTransit
         }
 
         private static boolean calculateHasAnimation(
-                int startHeight, int targetHeight, boolean applyScrimOverlay) {
-            if (startHeight == targetHeight) return false;
+                int startHeight,
+                int targetHeight,
+                boolean applyScrimOverlay,
+                boolean isVerticalTabToggle) {
+            if (startHeight == targetHeight || isVerticalTabToggle) {
+                return false;
+            }
 
             return applyScrimOverlay && (startHeight == 0 || targetHeight == 0);
         }
@@ -127,15 +140,14 @@ public class TabStripTopControlLayer implements TopControlLayer, TabStripTransit
         mLockTopControlsTokenJar = lockTopControlsTokenJar;
         mSupplier = ObservableSuppliers.createNonNull(tabStripHeight);
 
-        if (ChromeFeatureList.sTopControlsRefactor.isEnabled()) {
-            mTopControlsStacker.addControl(this);
-        }
+        mTopControlsStacker.addControl(this);
     }
 
     /** Destroy the instance and remove all dependencies. */
     public void destroy() {
         mTopControlsStacker.removeControl(this);
         mSupplier.destroy();
+        mTransitionFinishedCallback = null;
         if (mLockTopControlsTokenJar != null) {
             mLockTopControlsTokenJar.releaseToken(mLockTopControlsToken);
             mLockTopControlsToken = TokenHolder.INVALID_TOKEN;
@@ -175,7 +187,7 @@ public class TabStripTopControlLayer implements TopControlLayer, TabStripTransit
 
     @Override
     public int getTopControlVisibility() {
-        if (BrowserControlsUtils.isTopControlsRefactorOffsetEnabled() && mTransitionState != null) {
+        if (mTransitionState != null) {
             return mTransitionState.visibility;
         }
 
@@ -237,22 +249,53 @@ public class TabStripTopControlLayer implements TopControlLayer, TabStripTransit
 
     @Override
     public void onTransitionRequested(
-            int newHeight, boolean applyScrimOverlay, Runnable transitionStartedCallback) {
-        prepForTransitionRequested(newHeight, applyScrimOverlay, transitionStartedCallback);
-
+            int newHeight,
+            int topPadding,
+            boolean applyScrimOverlay,
+            boolean isVerticalTabToggle,
+            Runnable transitionStartedCallback) {
+        prepForTransitionRequested(
+                newHeight,
+                topPadding,
+                applyScrimOverlay,
+                isVerticalTabToggle,
+                transitionStartedCallback);
         // TODO(crbug.com/41481630): Supplier can have an inconsistent value with
         //  mToolbar.getTabStripHeight().
         mSupplier.set(newHeight);
 
-        if (BrowserControlsUtils.isTopControlsRefactorOffsetEnabled()
-                && isInTransition()
-                && mTransitionState.targetHeight != mTransitionState.startHeight) {
+        // TODO(crbug.com/557679152): Ensure transitions complete and dispatch a resting-position
+        // offset update even when targetHeight == startHeight or on native pages (e.g. NTP) where
+        // renderer-driven onBrowserControlsOffsetUpdate() callbacks do not fire.
+        if (isInTransition() && mTransitionState.targetHeight != mTransitionState.startHeight) {
             mTopControlsStacker.requestLayerUpdateSync(mTransitionState.hasAnimation);
+            // onBrowserControlsOffsetUpdate() can be frozen if a tab is actively loading
+            // (!tab.isUserInteractable()). To prevent the transition from hanging indefinitely and
+            // blocking V <-> H slide animations, synchronously complete the transition immediately.
+            // Re-check isInTransition() in case the transition was finished synchronously by
+            // earlier steps.
+            if (isInTransition()
+                    && mTransitionState.isVerticalTabToggle
+                    && mBrowserControls.getTopControlOffset() == 0) {
+                if (mTransitionState.checkIsFirstUpdate()) {
+                    handleTransitionStart();
+                }
+                handleTransitionFinished();
+            }
         }
     }
 
+    @Override
+    public void setTransitionFinishedCallback(Callback<Boolean> callback) {
+        mTransitionFinishedCallback = callback;
+    }
+
     private void prepForTransitionRequested(
-            int newHeight, boolean applyScrimOverlay, Runnable onHeightTransitionStartCallback) {
+            int newHeight,
+            int topPadding,
+            boolean applyScrimOverlay,
+            boolean isVerticalTabToggle,
+            Runnable onHeightTransitionStartCallback) {
         if (mTabStrip == null && !canTransitionWithoutTabStrip()) return;
 
         if (mTransitionState != null) {
@@ -271,7 +314,9 @@ public class TabStripTopControlLayer implements TopControlLayer, TabStripTransit
                 new TransitionState(
                         getTopControlHeight(),
                         newHeight,
+                        topPadding,
                         applyScrimOverlay,
+                        isVerticalTabToggle,
                         onHeightTransitionStartCallback);
     }
 
@@ -316,11 +361,9 @@ public class TabStripTopControlLayer implements TopControlLayer, TabStripTransit
 
         int effectiveHeight = getTopControlHeight();
         if (isInTransition()) {
-            assert mBrowserControls.getBottomControlsMinHeightOffset() == 0;
-
-            // Assuming tab strip is the top most layer, and there's no minHeight available.
-            // The top controls offset stands for the folded portion of the tab strip when negative
-            // (tab strip showing), or remaining portion when offset > 0 (tab strip hiding).
+            // Assuming tab strip is the top most layer,the top controls offset stands for the
+            // folded portion of the tab strip when negative (tab strip showing), or remaining
+            // portion when offset > 0 (tab strip hiding).
             int topControlOffset = mBrowserControls.getTopControlOffset();
             if (topControlOffset <= 0) {
                 effectiveHeight += topControlOffset;
@@ -335,10 +378,14 @@ public class TabStripTopControlLayer implements TopControlLayer, TabStripTransit
         assertNonNull(mTransitionState);
         mTransitionState.transitionStartedCallback.run();
         mControlContainer.onHeightChanged(
-                mTransitionState.targetHeight, mTransitionState.applyScrimOverlay);
+                mTransitionState.targetHeight,
+                mTransitionState.topPadding,
+                mTransitionState.applyScrimOverlay);
         if (mTabStrip != null) {
             mTabStrip.onHeightChanged(
-                    mTransitionState.targetHeight, mTransitionState.applyScrimOverlay);
+                    mTransitionState.targetHeight,
+                    mTransitionState.topPadding,
+                    mTransitionState.applyScrimOverlay);
         } else {
             assert canTransitionWithoutTabStrip() : "Transition started when mTabStrip == null.";
         }
@@ -352,15 +399,13 @@ public class TabStripTopControlLayer implements TopControlLayer, TabStripTransit
             assert canTransitionWithoutTabStrip() : "Transition finished when mTabStrip == null.";
         }
 
-        recordTabStripTransitionFinished(success);
         if (!success) {
             Log.i(TAG, "Transition canceled.");
         }
-    }
 
-    private void recordTabStripTransitionFinished(boolean finished) {
-        RecordHistogram.recordBooleanHistogram(
-                "Android.DynamicTopChrome.TabStripTransition.Finished", finished);
+        if (mTransitionFinishedCallback != null) {
+            mTransitionFinishedCallback.onResult(success);
+        }
     }
 
     private boolean canTransitionWithoutTabStrip() {

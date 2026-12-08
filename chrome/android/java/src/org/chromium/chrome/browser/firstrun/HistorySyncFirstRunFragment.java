@@ -27,7 +27,6 @@ import org.chromium.chrome.browser.signin.services.SigninManager;
 import org.chromium.chrome.browser.ui.signin.history_sync.HistorySyncConfig;
 import org.chromium.chrome.browser.ui.signin.history_sync.HistorySyncCoordinator;
 import org.chromium.chrome.browser.ui.signin.history_sync.HistorySyncView;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
 
 @NullMarked
@@ -89,9 +88,9 @@ public class HistorySyncFirstRunFragment extends Fragment
         // resumed. Note that this is a safeguard -- FirstRunActivity#setCurrentItemForPager already
         // contains logic to handle page mismatches, but this prevents the redundant advance trigger
         // from occurring in the first place.
-        boolean canSkipAdvanceToNextPage =
-                ChromeFeatureList.sDefaultBrowserPromoFre.isEnabled() && !isResumed();
-        if (signinManager.getIdentityManager().getPrimaryAccountInfo(ConsentLevel.SIGNIN) == null) {
+        boolean canSkipAdvanceToNextPage = isFrePromoEnabled() && !isResumed();
+
+        if (signinManager.getIdentityManager().getPrimaryAccountInfo() == null) {
             if (!canSkipAdvanceToNextPage) {
                 Log.w(TAG, "No primary account set, dismissing the history sync screen.");
                 getPageDelegate().advanceToNextPage();
@@ -109,6 +108,7 @@ public class HistorySyncFirstRunFragment extends Fragment
                         SigninAccessPoint.START_PAGE,
                         false,
                         false,
+                        /* isFre= */ true,
                         null);
     }
 
@@ -125,7 +125,21 @@ public class HistorySyncFirstRunFragment extends Fragment
     /** Implements {@link HistorySyncDelegate} */
     @Override
     public void dismissHistorySync(boolean didSignOut, boolean isHistorySyncAccepted) {
-        assumeNonNull(getPageDelegate()).advanceToNextPage();
+        FirstRunPageDelegate delegate = getPageDelegate();
+        if (delegate == null) return;
+
+        if (isHistorySyncAccepted) {
+            delegate.recordFreProgressHistogram(MobileFreProgress.HISTORY_SYNC_ACCEPTED);
+        } else {
+            delegate.recordFreProgressHistogram(MobileFreProgress.HISTORY_SYNC_DISMISSED);
+        }
+
+        // We mark the step as completed no matter what the user chose.
+        if (ChromeFeatureList.isEnabled(ChromeFeatureList.DEFAULT_BROWSER_PROMO_FRE)) {
+            delegate.setHistorySyncStepCompleted(true);
+        }
+
+        delegate.advanceToNextPage();
         if (mHistorySyncCoordinator != null) {
             mHistorySyncCoordinator.destroy();
             mHistorySyncCoordinator = null;
@@ -139,5 +153,9 @@ public class HistorySyncFirstRunFragment extends Fragment
             mHistorySyncCoordinator.destroy();
             mHistorySyncCoordinator = null;
         }
+    }
+
+    private static boolean isFrePromoEnabled() {
+        return ChromeFeatureList.isEnabled(ChromeFeatureList.DEFAULT_BROWSER_PROMO_FRE);
     }
 }

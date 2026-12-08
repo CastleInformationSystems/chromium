@@ -51,6 +51,7 @@
 #include "third_party/blink/renderer/core/streams/writable_stream_transferring_optimizer.h"
 #include "third_party/blink/renderer/core/typed_arrays/array_buffer/array_buffer_contents.h"
 #include "third_party/blink/renderer/platform/bindings/v8_external_memory_accounter.h"
+#include "third_party/blink/renderer/platform/graphics/canvas_drawable_paint_record.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/partitions.h"
 #include "third_party/blink/renderer/platform/wtf/hash_map.h"
@@ -72,7 +73,7 @@ class Transferables;
 class UnpackedSerializedScriptValue;
 class WebBlobInfo;
 
-typedef HashMap<String, scoped_refptr<BlobDataHandle>> BlobDataHandleMap;
+typedef Vector<scoped_refptr<BlobDataHandle>> BlobDataHandleArray;
 typedef Vector<mojo::ScopedHandle> MojoScopedHandleArray;
 typedef Vector<WebBlobInfo> WebBlobInfoArray;
 typedef HeapVector<Member<DOMSharedArrayBuffer>> SharedArrayBufferArray;
@@ -104,7 +105,10 @@ class CORE_EXPORT SerializedScriptValue
 
   using ArrayBufferContentsArray = Vector<ArrayBufferContents, 1>;
   using SharedArrayBufferContentsArray = Vector<ArrayBufferContents, 1>;
+  using SharedImmutableArrayBufferContentsArray =
+      Vector<ArrayBufferContents, 1>;
   using ImageBitmapContentsArray = Vector<scoped_refptr<StaticBitmapImage>, 1>;
+  using ElementImageContentsArray = Vector<CanvasDrawablePaintRecord, 1>;
   using TransferredWasmModulesArray = Vector<v8::CompiledWasmModule>;
   using MessagePortChannelArray = Vector<MessagePortChannel>;
   using StreamArray = Vector<Stream>;
@@ -210,6 +214,9 @@ class CORE_EXPORT SerializedScriptValue
     return data_buffer_.as_span();
   }
 
+  bool HasDeserializationError() const { return deserialization_error_; }
+  void SetDeserializationError(bool error) { deserialization_error_ = error; }
+
   // Deserializes the value (in the current context). Returns a null value in
   // case of failure.
   struct DeserializeOptions {
@@ -221,6 +228,8 @@ class CORE_EXPORT SerializedScriptValue
     // Slow mode is intended to mitigate possible timing attacks on v8 string
     // table.
     bool slow_mode = false;
+    // When non-null, used to record UMA.
+    String histogram_variant;
   };
   v8::Local<v8::Value> Deserialize(v8::Isolate* isolate) {
     return Deserialize(isolate, DeserializeOptions());
@@ -251,8 +260,6 @@ class CORE_EXPORT SerializedScriptValue
                                    Transferables&,
                                    ExceptionState&);
 
-  static ArrayBufferArray ExtractNonSharedArrayBuffers(Transferables&);
-
   // Helper function which pulls ArrayBufferContents out of an ArrayBufferArray
   // and neuters the ArrayBufferArray.  Returns nullptr if there is an
   // exception.
@@ -264,6 +271,11 @@ class CORE_EXPORT SerializedScriptValue
   static ImageBitmapContentsArray TransferImageBitmapContents(
       v8::Isolate*,
       const ImageBitmapArray&,
+      ExceptionState&);
+
+  static ElementImageContentsArray TransferElementImageContents(
+      v8::Isolate*,
+      const ElementImageArray&,
       ExceptionState&);
 
   // Informs V8 about external memory allocated and owned by this object.
@@ -288,7 +300,17 @@ class CORE_EXPORT SerializedScriptValue
   SharedArrayBufferContentsArray& SharedArrayBuffersContents() {
     return shared_array_buffers_contents_;
   }
-  BlobDataHandleMap& BlobDataHandles() { return blob_data_handles_; }
+  SharedImmutableArrayBufferContentsArray&
+  SharedImmutableArrayBuffersContents() {
+    return shared_immutable_array_buffers_contents_;
+  }
+  void MoveSharedImmutableBackingStores(
+      decltype(std::declval<v8::ValueSerializer>()
+                   .ReleaseSharedImmutableBackingStores()) backing_stores);
+  decltype(std::declval<v8::ValueSerializer>()
+               .ReleaseSharedImmutableBackingStores())
+  ReleaseSharedImmutableBackingStores() const;
+  BlobDataHandleArray& BlobDataHandles() { return blob_data_handles_; }
   FileSystemAccessTokensArray& FileSystemAccessTokens() {
     return file_system_access_tokens_;
   }
@@ -304,11 +326,32 @@ class CORE_EXPORT SerializedScriptValue
   }
   void SetImageBitmapContentsArray(ImageBitmapContentsArray contents);
 
+  ElementImageContentsArray& GetElementImageContentsArray() {
+    return element_image_contents_array_;
+  }
+  void SetElementImageContentsArray(ElementImageContentsArray contents);
+
   StreamArray& GetStreams() { return streams_; }
 
   const v8::SharedValueConveyor* MaybeGetSharedValueConveyor() const;
 
   bool IsLockedToAgentCluster() const;
+
+  enum class OriginCheckRequirement {
+    // No additional origin check is required.
+    kNone,
+
+    // The origins of the contexts must match, except that a related audio
+    // worklet is acceptable (for WebAssembly modules, which are subject to
+    // a Chromium-specific restriction).
+    kAllowRelatedAudioWorklet,
+
+    // The origins of the sender and receiver contexts must match.
+    kStrict,
+  };
+
+  // Returns the origin check required to receive this value.
+  OriginCheckRequirement GetOriginCheckRequirement() const;
 
   // Returns true after serializing script values that remote origins cannot
   // access.
@@ -377,7 +420,6 @@ class CORE_EXPORT SerializedScriptValue
   DataBufferPtr ConsumeAndTakeBuffer() &&;
 
  private:
-  friend class ScriptValueSerializer;
   friend class V8ScriptValueSerializer;
   friend class UnpackedSerializedScriptValue;
 
@@ -392,6 +434,9 @@ class CORE_EXPORT SerializedScriptValue
   void TransferImageBitmaps(v8::Isolate*,
                             const ImageBitmapArray&,
                             ExceptionState&);
+  void TransferElementImages(v8::Isolate*,
+                             const ElementImageArray&,
+                             ExceptionState&);
   void TransferOffscreenCanvas(v8::Isolate*,
                                const OffscreenCanvasArray&,
                                ExceptionState&);
@@ -423,6 +468,7 @@ class CORE_EXPORT SerializedScriptValue
   // UnpackedSerializedScriptValue thereafter.
   ArrayBufferContentsArray array_buffer_contents_array_;
   ImageBitmapContentsArray image_bitmap_contents_array_;
+  ElementImageContentsArray element_image_contents_array_;
 
   // |streams_| is also single-use but is special-cased because it works
   // with ServiceWorkers.
@@ -430,15 +476,18 @@ class CORE_EXPORT SerializedScriptValue
 
   // These do not have one-use transferred contents, like the above.
   TransferredWasmModulesArray wasm_modules_;
-  BlobDataHandleMap blob_data_handles_;
+  BlobDataHandleArray blob_data_handles_;
   MojoScopedHandleArray mojo_handles_;
   SharedArrayBufferContentsArray shared_array_buffers_contents_;
+  SharedImmutableArrayBufferContentsArray
+      shared_immutable_array_buffers_contents_;
   FileSystemAccessTokensArray file_system_access_tokens_;
   HashMap<const void* const*, std::unique_ptr<Attachment>> attachments_;
 
   std::optional<v8::SharedValueConveyor> shared_value_conveyor_;
   raw_ptr<v8::Isolate> isolate_;
   bool has_registered_external_allocation_;
+  bool deserialization_error_ = false;
 #if DCHECK_IS_ON()
   bool was_unpacked_ = false;
 #endif

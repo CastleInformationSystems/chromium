@@ -12,12 +12,15 @@
 
 #include "base/containers/circular_deque.h"
 #include "base/containers/flat_set.h"
+#include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/observer_list.h"
+#include "base/observer_list_types.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
+#include "components/viz/common/display/display_scheduler_draw_result.h"
 #include "components/viz/common/frame_sinks/begin_frame_source.h"
 #include "components/viz/common/gpu/context_lost_observer.h"
 #include "components/viz/common/resources/returned_resource.h"
@@ -35,6 +38,7 @@
 #include "components/viz/service/surfaces/surface.h"
 #include "components/viz/service/surfaces/surface_manager.h"
 #include "components/viz/service/viz_service_export.h"
+#include "services/viz/privileged/mojom/compositing/display_private.mojom-shared.h"
 #include "ui/gfx/display_color_spaces.h"
 #include "ui/gfx/overlay_transform.h"
 #include "ui/gfx/swap_result.h"
@@ -66,11 +70,12 @@ class SkiaOutputSurface;
 class SoftwareRenderer;
 class OcclusionCuller;
 
-class VIZ_SERVICE_EXPORT DisplayObserver {
+class VIZ_SERVICE_EXPORT DisplayObserver : public base::CheckedObserver {
  public:
-  virtual ~DisplayObserver() = default;
+  ~DisplayObserver() override = default;
 
-  virtual void OnDisplayDidFinishFrame(const BeginFrameAck& ack) = 0;
+  virtual void OnDisplayDidFinishFrame(const BeginFrameId& frame_id,
+                                       DisplaySchedulerDrawResult result) = 0;
   virtual void OnDisplayDestroyed() = 0;
 };
 
@@ -123,6 +128,7 @@ class VIZ_SERVICE_EXPORT Display : public DisplaySchedulerClient,
   // what scale this was rendered at.
   void SetLocalSurfaceId(const LocalSurfaceId& id, float device_scale_factor);
   void SetVisible(bool visible);
+  void SetVisible(mojom::DisplayVisibility visibility);
   void Resize(const gfx::Size& new_size);
 
   // Sets additional clip rect for the OutputSurface. DirectRenderer will not
@@ -137,14 +143,6 @@ class VIZ_SERVICE_EXPORT Display : public DisplaySchedulerClient,
   // outside of Initialize, DrawAndSwap and dtor.
   void DisableGPUAccessByDefault();
 
-  // Stop drawing until Resize() is called with a new size. If the display
-  // hasn't drawn a frame at the current size *and* it's possible to immediately
-  // draw then this will run DrawAndSwap() first.
-  //
-  // |no_pending_swaps_callback| will be run there are no more swaps pending and
-  // may be run immediately.
-  void DisableSwapUntilResize(base::OnceClosure no_pending_swaps_callback);
-
   // Sets the color matrix that will be used to transform the output of this
   // display. This is only supported for GPU compositing.
   void SetColorMatrix(const SkM44& matrix);
@@ -152,18 +150,20 @@ class VIZ_SERVICE_EXPORT Display : public DisplaySchedulerClient,
   void SetDisplayColorSpaces(
       const gfx::DisplayColorSpaces& display_color_spaces);
   void SetOutputIsSecure(bool secure);
+  void NotifyMinSupportedVsyncInterval(base::TimeDelta min_vsync_interval);
 
   const SurfaceId& CurrentSurfaceId() const;
 
   // DisplaySchedulerClient implementation.
   bool DrawAndSwap(const DrawAndSwapParams& params) override;
-  void DidFinishFrame(const BeginFrameAck& ack) override;
+  void DidFinishFrame(const BeginFrameId& frame_id,
+                      DisplaySchedulerDrawResult result) override;
+  int GetCurrentAllocatedBuffers() const override;
 
   // OutputSurfaceClient implementation.
-  void DidReceiveSwapBuffersAck(const gpu::SwapBuffersCompleteParams& params,
+  void DidReceiveSwapBuffersAck(gpu::SwapBuffersCompleteParams params,
                                 gfx::GpuFenceHandle release_fence) override;
-  void DidReceiveCALayerParams(
-      const gfx::CALayerParams& ca_layer_params) override;
+  void DidReceiveCALayerParams(gfx::CALayerParams ca_layer_params) override;
   void DidSwapWithSize(const gfx::Size& pixel_size) override;
   void DidReceivePresentationFeedback(
       const gfx::PresentationFeedback& feedback) override;
@@ -177,10 +177,12 @@ class VIZ_SERVICE_EXPORT Display : public DisplaySchedulerClient,
 
   // SoftwareOutputDeviceClient implementation
   void SoftwareDeviceUpdatedCALayerParams(
-      const gfx::CALayerParams& ca_layer_params) override;
+      gfx::CALayerParams ca_layer_params) override;
 
   bool has_scheduler() const { return !!scheduler_; }
-  bool visible() const { return visible_; }
+  bool visible() const {
+    return visibility_ == mojom::DisplayVisibility::kVisible;
+  }
   const RendererSettings& settings() const { return settings_; }
   DirectRenderer* renderer_for_testing() const { return renderer_.get(); }
 
@@ -197,6 +199,15 @@ class VIZ_SERVICE_EXPORT Display : public DisplaySchedulerClient,
 #endif
 
   void PreserveChildSurfaceControls();
+
+  // Returns main thread ids of Renderers that should be included in the ADPF
+  // hint session even though they have not contributed a surface to the last
+  // drawn frame yet (e.g. the Renderer committing a page load). Runs on the
+  // viz compositor thread during DrawAndSwap.
+  using PendingRendererMainThreadsCallback =
+      base::RepeatingCallback<base::flat_set<base::PlatformThreadId>()>;
+  void SetPendingRendererMainThreadsCallback(
+      PendingRendererMainThreadsCallback callback);
 
 #if BUILDFLAG(IS_ANDROID)
   base::ScopedClosureRunner GetCacheBackBufferCb();
@@ -254,9 +265,7 @@ class VIZ_SERVICE_EXPORT Display : public DisplaySchedulerClient,
                 HintSession::BoostType boost_type,
                 int64_t choreographer_vsync_id,
                 int64_t swap_trace_id,
-                std::optional<PossibleDeadline> deadline,
-                std::optional<PossibleDeadline> preferred,
-                base::TimeTicks throttled_adjusted_frame_time);
+                std::optional<PossibleDeadline> selected_deadline);
     void OnSwap(gfx::SwapTimings timings, DisplaySchedulerBase* scheduler);
     bool HasSwapped() const { return !swap_timings_.is_null(); }
     void OnPresent(const gfx::PresentationFeedback& feedback);
@@ -269,11 +278,8 @@ class VIZ_SERVICE_EXPORT Display : public DisplaySchedulerClient,
 
     int64_t choreographer_vsync_id() const { return choreographer_vsync_id_; }
     int64_t swap_trace_id() const { return swap_trace_id_; }
-    const std::optional<PossibleDeadline>& deadline() const {
-      return deadline_;
-    }
-    const std::optional<PossibleDeadline>& preferred() const {
-      return preferred_;
+    const std::optional<PossibleDeadline>& selected_deadline() const {
+      return selected_deadline_;
     }
 
    private:
@@ -288,9 +294,7 @@ class VIZ_SERVICE_EXPORT Display : public DisplaySchedulerClient,
     HintSession::BoostType boost_type_;
     int64_t choreographer_vsync_id_ = 0;
     int64_t swap_trace_id_ = 0;
-    std::optional<PossibleDeadline> deadline_;
-    std::optional<PossibleDeadline> preferred_;
-    base::TimeTicks throttled_adjusted_frame_time_;
+    std::optional<PossibleDeadline> selected_deadline_;
   };
 
   void InitializeRenderer();
@@ -306,15 +310,15 @@ class VIZ_SERVICE_EXPORT Display : public DisplaySchedulerClient,
   const raw_ptr<const DebugRendererSettings> debug_settings_;
 
   raw_ptr<DisplayClient> client_ = nullptr;
-  base::ObserverList<DisplayObserver>::Unchecked observers_;
+  base::ObserverList<DisplayObserver> observers_;
   raw_ptr<SurfaceManager> surface_manager_ = nullptr;
+  PendingRendererMainThreadsCallback pending_renderer_main_threads_callback_;
   const FrameSinkId frame_sink_id_;
   SurfaceId current_surface_id_;
   gfx::Size current_surface_size_;
   float device_scale_factor_ = 1.f;
   gfx::DisplayColorSpaces display_color_spaces_;
-  bool visible_ = false;
-  bool swapped_since_resize_ = false;
+  mojom::DisplayVisibility visibility_ = mojom::DisplayVisibility::kInvisible;
   bool output_is_secure_ = false;
 
 #if DCHECK_IS_ON()
@@ -362,9 +366,6 @@ class VIZ_SERVICE_EXPORT Display : public DisplaySchedulerClient,
       pending_presentation_group_timings_;
 
   bool disable_swap_until_resize_ = true;
-
-  // Callback that will be run after all pending swaps have acked.
-  base::OnceClosure no_pending_swaps_callback_;
 
   int pending_swaps_ = 0;
 

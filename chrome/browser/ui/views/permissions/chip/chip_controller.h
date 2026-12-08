@@ -15,10 +15,11 @@
 #include "base/observer_list.h"
 #include "base/observer_list_types.h"
 #include "base/timer/timer.h"
-#include "chrome/browser/ui/views/permissions/chip/permission_chip_view.h"
+#include "chrome/browser/ui/views/permissions/chip/permission_chip_interface.h"
 #include "components/permissions/permission_prompt.h"
 #include "components/permissions/permission_request_manager.h"
 #include "components/permissions/permission_util.h"
+#include "ui/views/view_tracker.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_observer.h"
 
@@ -26,30 +27,20 @@ class ContentSettingBubbleContents;
 class ContentSettingImageViewDelegate;
 class LocationBar;
 class PermissionDashboardController;
-class PermissionDashboardView;
+class PermissionDashboardInterface;
 class PermissionPromptBubbleBaseView;
 class PermissionPromptChipModel;
 
-// ButtonController that NotifyClick from being called when the
-// BubbleOwnerDelegate's bubble is showing. Otherwise the bubble will show again
-// immediately after being closed via losing focus.
-class BubbleOwnerDelegate {
- public:
-  virtual bool IsBubbleShowing() = 0;
-  virtual bool IsAnimating() const = 0;
-  virtual void RestartTimersOnMouseHover() = 0;
-};
-
-// This class controls a chip UI view to surface permission related information
+// This class controls a chip UI to surface permission related information
 // and prompts. For its creation, the controller expects an object of type
-// PermissionChipView which should be a child view of another view. No ownership
-// is transferred through the creation, and the controller will never destruct
-// the PermissionChipView object. The controller and it's view are intended to
-// be long-lived.
+// PermissionChipInterface which should be a child of another UI component. No
+// ownership is transferred through the creation, and the controller will never
+// destruct the PermissionChipInterface object. The controller and its chip are
+// intended to be long-lived.
 class ChipController : public permissions::PermissionRequestManager::Observer,
                        public views::WidgetObserver,
-                       public BubbleOwnerDelegate,
-                       public PermissionChipView::Observer {
+                       public PermissionChipInterface::BubbleOwnerDelegate,
+                       public PermissionChipInterface::Observer {
  public:
   class Observer : public base::CheckedObserver {
    public:
@@ -63,8 +54,8 @@ class ChipController : public permissions::PermissionRequestManager::Observer,
   ChipController(
       LocationBar* location_bar,
       ContentSettingImageViewDelegate* content_settings_image_delegate,
-      PermissionChipView* chip_view,
-      PermissionDashboardView* permission_dashboard_view = nullptr,
+      PermissionChipInterface* chip,
+      PermissionDashboardInterface* permission_dashboard = nullptr,
       PermissionDashboardController* permission_dashboard_controller = nullptr);
 
   ~ChipController() override;
@@ -90,7 +81,7 @@ class ChipController : public permissions::PermissionRequestManager::Observer,
   // Called when there is a decision for a permission request.
   void OnRequestDecided(permissions::PermissionAction permissions) override;
 
-  // BubbleOwnerDelegate:
+  // PermissionChipInterface::BubbleOwnerDelegate:
   bool IsBubbleShowing() override;
   bool IsAnimating() const override;
   void RestartTimersOnMouseHover() override;
@@ -100,7 +91,7 @@ class ChipController : public permissions::PermissionRequestManager::Observer,
   void OnWidgetDestroyed(views::Widget* widget) override;
   void OnWidgetActivationChanged(views::Widget* widget, bool active) override;
 
-  // PermissionChipView::Observer
+  // PermissionChipInterface::Observer
   void OnChipVisibilityChanged(bool is_visible) override;
   void OnExpandAnimationEnded() override;
   void OnCollapseAnimationEnded() override;
@@ -112,7 +103,7 @@ class ChipController : public permissions::PermissionRequestManager::Observer,
   // manager and observes the prompt bubble.
   void InitializePermissionPrompt(
       base::WeakPtr<permissions::PermissionPrompt::Delegate> delegate,
-      base::OnceCallback<void()> = base::DoNothing());
+      base::OnceCallback<void()> callback = base::DoNothing());
 
   // Displays a permission chip. Call ShowPermissionPrompt() instead to show
   // both a chip and a prompt.
@@ -123,8 +114,9 @@ class ChipController : public permissions::PermissionRequestManager::Observer,
   void ShowPermissionPrompt(
       base::WeakPtr<permissions::PermissionPrompt::Delegate> delegate);
 
-  // Chip View.
-  PermissionChipView* chip() { return chip_; }
+  // Returns the PermissionChipInterface (e.g. PermissionChipView or
+  // WebUIPermissionChip) controlled by this class.
+  PermissionChipInterface* chip() { return chip_; }
 
   // Hide and clean up the chip.
   void ResetPermissionPromptChip();
@@ -172,10 +164,19 @@ class ChipController : public permissions::PermissionRequestManager::Observer,
     return dismiss_timer_.IsRunning();
   }
 
-  void stop_animation_for_test() {
+  void fire_dismiss_timer_for_testing() {
     CHECK_IS_TEST();
-    chip_->animation_for_testing()->Stop();
-    OnExpandAnimationEnded();
+    dismiss_timer_.FireNow();
+  }
+
+  bool is_delay_prompt_timer_running_for_testing() const {
+    CHECK_IS_TEST();
+    return delay_prompt_timer_.IsRunning();
+  }
+
+  void fire_delay_prompt_timer_for_testing() {
+    CHECK_IS_TEST();
+    delay_prompt_timer_.FireNow();
   }
 
   views::View* get_prompt_bubble_view_for_testing() {
@@ -195,6 +196,11 @@ class ChipController : public permissions::PermissionRequestManager::Observer,
     return is_waiting_for_confirmation_collapse_;
   }
 
+  bool is_waiting_for_anchor_for_testing() const {
+    CHECK_IS_TEST();
+    return is_waiting_for_anchor_;
+  }
+
   void set_is_bubble_suppressed(bool is_bubble_suppressed) {
     is_bubble_suppressed_ = is_bubble_suppressed;
   }
@@ -202,7 +208,7 @@ class ChipController : public permissions::PermissionRequestManager::Observer,
   void DoNotCollapseForTesting() { do_no_collapse_for_testing_ = true; }
 
  private:
-  FRIEND_TEST_ALL_PREFIXES(PermissionChipUnitTest, AccessibleName);
+  FRIEND_TEST_ALL_PREFIXES(PermissionChipBrowserTest, AccessibleName);
 
   bool ShouldWaitForConfirmationToComplete() const;
   bool ShouldWaitForLHSIndicatorToCollapse() const;
@@ -224,6 +230,13 @@ class ChipController : public permissions::PermissionRequestManager::Observer,
 
   // Permission prompt bubble functiontionality.
   void OpenPermissionPromptBubble();
+
+  // Called from `chip_->WaitForAnchor()` once the chip's anchor is ready.
+  // For native Views, this is invoked synchronously; for WebUI, this may be
+  // invoked asynchronously once the WebUI element registers over Mojo. The
+  // loud bubble then looks up the chip anchor itself when it's created, and
+  // the quiet bubble anchors to the location bar.
+  void OnPromptBubbleAnchorReady();
   void ClosePermissionPromptBubbleWithReason(
       views::Widget::ClosedReason reason);
 
@@ -251,6 +264,9 @@ class ChipController : public permissions::PermissionRequestManager::Observer,
   // Timer functionality.
   void StartCollapseTimer();
   void StartDismissTimer();
+  // Starts the dismiss timer if the chip is already collapsed, or the collapse
+  // timer otherwise.
+  void StartCollapseOrDismissTimer();
   void ResetTimers();
 
   // The location bar to which the chip is attached.
@@ -266,11 +282,11 @@ class ChipController : public permissions::PermissionRequestManager::Observer,
   raw_ptr<ContentSettingImageViewDelegate> content_settings_image_delegate_ =
       nullptr;
 
-  // The chip view this controller modifies.
-  raw_ptr<PermissionChipView> chip_;
+  // The chip this controller modifies.
+  raw_ptr<PermissionChipInterface> chip_;
 
-  // `PermissionDashboardView` is an owner of PermissionChipView.
-  raw_ptr<PermissionDashboardView> permission_dashboard_view_;
+  // `PermissionDashboardView` is an owner of PermissionChipInterface.
+  raw_ptr<PermissionDashboardInterface> permission_dashboard_;
   // `PermissionDashboardController` is an owner of this.
   raw_ptr<PermissionDashboardController> permission_dashboard_controller_;
 
@@ -303,11 +319,22 @@ class ChipController : public permissions::PermissionRequestManager::Observer,
 
   base::ScopedClosureRunner disallowed_custom_cursors_scope_;
 
-  base::ScopedObservation<PermissionChipView, PermissionChipView::Observer>
+  // Tracks whether we are currently waiting for `chip_->WaitForAnchor()` to
+  // run its callback. Prevents re-entrancy and duplicate prompt bubbles while
+  // WebUI chips wait asynchronously for the element to be rendered and
+  // registered over Mojo (native Views resolves synchronously).
+  bool is_waiting_for_anchor_ = false;
+
+  base::ScopedObservation<PermissionChipInterface,
+                          PermissionChipInterface::Observer>
       observation_{this};
 
   base::ObserverList<Observer> permission_prompt_observers_;
 
+  // Weak pointer factory used exclusively for anchor resolution callbacks,
+  // allowing pending asynchronous anchor requests (WebUI) to be invalidated
+  // independently when the prompt chip state resets.
+  base::WeakPtrFactory<ChipController> anchor_weak_factory_{this};
   base::WeakPtrFactory<ChipController> weak_factory_{this};
 };
 

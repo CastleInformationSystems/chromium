@@ -21,6 +21,14 @@ cargo_crate("{{this.name}}") {
   enabled = {{cond}}
   {{/if}}
   crate_type = "{{crate_type}}"
+  {{#if_key_present "override_crate_type_as_dylib_in_component_builds" extra_kv
+    }}override_crate_type_as_dylib_in_component_builds = {{#if
+      extra_kv.override_crate_type_as_dylib_in_component_builds}}
+        true
+    {{else}}
+      false
+    {{/if}}
+  {{/if_key_present}}
   crate_root = "{{crate_root}}"
   sources = [
     {{#each sources}}
@@ -32,6 +40,21 @@ cargo_crate("{{this.name}}") {
     "{{this}}",
     {{/each}}
   ]
+
+  {{#if_key_present "cpp_api_from_rust" extra_kv}}
+  {{#with extra_kv.cpp_api_from_rust}}
+  cpp_api_from_rust = {
+    target_name = "cpp_api_from_rust"
+    {{#if_key_present "bindings_deps" this}}
+      bindings_deps = [
+        {{#each this.bindings_deps}}
+          "//third_party/rust/{{this}}:cpp_api_from_rust",
+        {{/each}}
+      ]
+    {{/if_key_present}}
+  }
+  {{/with}}
+  {{/if_key_present}}
 
   build_native_rust_unit_tests = false
   edition = "{{edition}}"
@@ -68,14 +91,22 @@ cargo_crate("{{this.name}}") {
     ":lib",
     {{/if}}
     {{#each this.packages}}
+      {{#if this.target}}
+      "{{this.target}}",
+      {{else}}
       "//third_party/rust/{{this.name}}/{{this.epoch}}:lib",
+      {{/if}}
     {{/each}}
   ]
   {{else}}
   if ({{this.cond}}) {
     deps += [
       {{#each this.packages}}
+      {{#if this.target}}
+      "{{this.target}}",
+      {{else}}
       "//third_party/rust/{{this.name}}/{{this.epoch}}:lib",
+      {{/if}}
       {{/each}}
     ]
   }
@@ -91,7 +122,11 @@ cargo_crate("{{this.name}}") {
   {{#if aliased_deps}}
   aliased_deps = {
     {{#each aliased_deps}}
+    {{#if this.1.target}}
+    {{this.0}} = "{{this.1.target}}"
+    {{else}}
     {{this.0}} = "//third_party/rust/{{this.1.name}}/{{this.1.epoch}}:lib"
+    {{/if}}
     {{/each}}
   }
   {{/if}}
@@ -99,14 +134,22 @@ cargo_crate("{{this.name}}") {
   {{#if @first}}
   build_deps = [
     {{#each this.packages}}
+      {{#if this.target}}
+      "{{this.target}}",
+      {{else}}
       "//third_party/rust/{{this.name}}/{{this.epoch}}:buildrs_support",
+      {{/if}}
     {{/each}}
   ]
   {{else}}
   if ({{this.cond}}) {
     build_deps += [
     {{#each this.packages}}
+      {{#if this.target}}
+      "{{this.target}}",
+      {{else}}
       "//third_party/rust/{{this.name}}/{{this.epoch}}:buildrs_support",
+      {{/if}}
     {{/each}}
     ]
   }
@@ -169,7 +212,13 @@ cargo_crate("{{this.name}}") {
     {{/each}}
   {{/if}}
   {{#if gn_visibility.testonly}}
+  {{#if_key_present "testonly" detail.extra_kv}}
+    {{#if detail.extra_kv.testonly}}
   testonly = true
+    {{/if}}
+  {{else}}
+  testonly = true
+  {{/if_key_present}}
   {{/if}}
 
   {{#if detail.extra_kv.allow_unstable_features}}

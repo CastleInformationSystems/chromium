@@ -7,7 +7,6 @@
 #import <utility>
 
 #import "base/feature_list.h"
-#import "base/no_destructor.h"
 #import "base/strings/string_util.h"
 #import "components/application_locale_storage/application_locale_storage.h"
 #import "components/autofill/core/browser/data_manager/personal_data_manager.h"
@@ -28,53 +27,43 @@
 
 namespace autofill {
 
-// static
-PersonalDataManager* PersonalDataManagerFactory::GetForProfile(
-    ProfileIOS* profile) {
-  return GetInstance()->GetServiceForProfileAs<PersonalDataManager>(
-      profile, /*create=*/true);
-}
-
-// static
-PersonalDataManagerFactory* PersonalDataManagerFactory::GetInstance() {
-  static base::NoDestructor<PersonalDataManagerFactory> instance;
-  return instance.get();
-}
-
-PersonalDataManagerFactory::PersonalDataManagerFactory()
-    : ProfileKeyedServiceFactoryIOS("PersonalDataManager") {
+PersonalDataManagerFactory::PersonalDataManagerFactory(PassKey key)
+    : TypedProfileKeyedServiceFactoryIOS(
+          std::move(key),
+          "PersonalDataManager",
+          ProfileSelection::kRedirectedInIncognito) {
   DependsOn(IdentityManagerFactory::GetInstance());
   DependsOn(ios::HistoryServiceFactory::GetInstance());
   DependsOn(ios::WebDataServiceFactory::GetInstance());
+  DependsOn(StrikeDatabaseFactory::GetInstance());
+  DependsOn(AutofillImageFetcherFactory::GetInstance());
   DependsOn(SyncServiceFactory::GetInstance());
 }
 
-PersonalDataManagerFactory::~PersonalDataManagerFactory() = default;
-
 std::unique_ptr<KeyedService>
-PersonalDataManagerFactory::BuildServiceInstanceFor(ProfileIOS* profile) const {
-  scoped_refptr<autofill::AutofillWebDataService> local_storage =
+PersonalDataManagerFactory::BuildServiceInstanceFor(ProfileIOS& profile) const {
+  scoped_refptr<AutofillWebDataService> local_storage =
       ios::WebDataServiceFactory::GetAutofillWebDataForProfile(
           profile, ServiceAccessType::EXPLICIT_ACCESS);
-  scoped_refptr<autofill::AutofillWebDataService> account_storage =
+  scoped_refptr<AutofillWebDataService> account_storage =
       ios::WebDataServiceFactory::GetAutofillWebDataForAccount(
           profile, ServiceAccessType::EXPLICIT_ACCESS);
   history::HistoryService* history_service =
-      ios::HistoryServiceFactory::GetForProfile(
-          profile, ServiceAccessType::EXPLICIT_ACCESS);
+      ios::HistoryServiceFactory::GetForProfile(profile);
   syncer::SyncService* sync_service =
       SyncServiceFactory::GetForProfile(profile);
   AutofillImageFetcherBase* autofill_image_fetcher =
       AutofillImageFetcherFactory::GetForProfile(profile);
 
   return std::make_unique<PersonalDataManager>(
-      local_storage, account_storage, profile->GetPrefs(),
-      GetApplicationContext()->GetLocalState(),
+      local_storage, account_storage, profile.GetPrefs(),
       IdentityManagerFactory::GetForProfile(profile), history_service,
       sync_service, StrikeDatabaseFactory::GetForProfile(profile),
       autofill_image_fetcher,
-      /*shared_storage_handler=*/nullptr,
-      GetApplicationContext()->GetApplicationLocaleStorage()->Get(),
+      std::string(GetApplicationContext()
+                      ->GetApplicationLocaleStorage()
+                      ->GetTag()
+                      .tag_string()),
       GetCountryCodeFromVariations(), /*autofill_optimization_guide=*/nullptr);
 }
 

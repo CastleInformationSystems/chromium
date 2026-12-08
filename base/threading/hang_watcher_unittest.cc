@@ -168,16 +168,27 @@ TEST_P(HangWatcherEnabledTest, HangWatcherEnabled) {
   EXPECT_TRUE(hang_watcher.IsEnabled());
 }
 
-TEST(HangWatcherGpuEnabledTest, HangWatcherDisabledOnGpuProcessByDefault) {
-  ScopedFeatureList enable_hang_watcher(kEnableHangWatcher);
+TEST(HangWatcherGpuEnabledTest, HangWatcherEnabledOnGpuProcessByDefault) {
   ManualHangWatcher hang_watcher(HangWatcher::ProcessType::kGPUProcess);
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS) || \
+    BUILDFLAG(IS_LINUX)
+  EXPECT_TRUE(hang_watcher.IsEnabled());
+#else
   EXPECT_FALSE(hang_watcher.IsEnabled());
+#endif
 }
 
 TEST(HangWatcherGpuEnabledTest, HangWatcherEnabledOnGpuProcessViaFeature) {
   ScopedFeatureList enable_gpu_watcher(kEnableHangWatcherOnGpuProcess);
   ManualHangWatcher hang_watcher(HangWatcher::ProcessType::kGPUProcess);
   EXPECT_TRUE(hang_watcher.IsEnabled());
+}
+
+TEST(HangWatcherGpuEnabledTest, HangWatchedDisabledOnGpuProcessViaFeature) {
+  ScopedFeatureList disable_gpu_watcher;
+  disable_gpu_watcher.InitAndDisableFeature(kEnableHangWatcherOnGpuProcess);
+  ManualHangWatcher hang_watcher(HangWatcher::ProcessType::kGPUProcess);
+  EXPECT_FALSE(hang_watcher.IsEnabled());
 }
 
 TEST_F(HangWatcherTest, InvalidatingExpectationsPreventsCapture) {
@@ -225,9 +236,7 @@ TEST_F(HangWatcherTest, MultipleInvalidateExpectationsDoNotCancelOut) {
   EXPECT_EQ(hang_watcher.GetHangCount(), 0);
 }
 
-// TODO(crbug.com/385732561): Test is flaky.
-TEST_F(HangWatcherTest,
-       DISABLED_NewInnerWatchHangsInScopeAfterInvalidationDetectsHang) {
+TEST_F(HangWatcherTest, NewInnerWatchHangsInScopeAfterInvalidationDetectsHang) {
   ScopedFeatureList enable_hang_watcher(kEnableHangWatcher);
   ManualHangWatcher hang_watcher(HangWatcher::ProcessType::kBrowserProcess);
 
@@ -494,7 +503,9 @@ INSTANTIATE_TEST_SUITE_P(
 // Checks that Any and AnyCritical are correctly recorded for different process
 // and thread types.
 // TODO(crbug.com/446160865): Re-enable this test.
-#if BUILDFLAG(IS_IOS)
+// TODO(crbug.com/424376542): Flaky on Android, where tests share a process and
+// an earlier test can leave the histogram registry in a bad state.
+#if BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
 #define MAYBE_AnyCriticalThreadHung DISABLED_AnyCriticalThreadHung
 #else
 #define MAYBE_AnyCriticalThreadHung AnyCriticalThreadHung
@@ -604,6 +615,39 @@ TEST_F(HangWatcherTest, HistogramsLoggedOnEachHang) {
                BucketsAre(Bucket(true, /*count=*/2)))));
 }
 
+// BestEffort histogram recorded (but no AnyCritical) if page is backgrounded.
+TEST_F(HangWatcherTest, BestEffortHistograms) {
+  ScopedFeatureList enable_hang_watcher(kEnableHangWatcher);
+  base::HistogramTester histogram_tester;
+  ManualHangWatcher hang_watcher(HangWatcher::ProcessType::kRendererProcess);
+
+  // Start a blocked thread and simulate a hang.
+  BlockedThread thread(HangWatcher::ThreadType::kMainThread, base::Seconds(10));
+  task_environment_.FastForwardBy(base::Seconds(11));
+
+  std::atomic<base::TimeTicks> shared_last_foreground_time = TimeTicks::Now();
+  internal::SetSharedLastForegroundTimeForMetrics(&shared_last_foreground_time);
+  // Reset the global state at the end of the test. Otherwise, it keeps pointing
+  // to `shared_last_foreground_time` after it goes out of scope, which makes
+  // later tests in the same process (e.g. AnyCriticalThreadHung) read a
+  // dangling pointer.
+  base::ScopedClosureRunner reset_last_foreground_time(base::BindOnce(
+      &internal::SetSharedLastForegroundTimeForMetrics, nullptr));
+
+  // First monitoring catches the hang and emits the histogram.
+  hang_watcher.TriggerSynchronousMonitoring();
+  EXPECT_THAT(
+      histogram_tester.GetAllSamplesForPrefix("HangWatcher.IsThreadHung"),
+      UnorderedElementsAre(Pair("HangWatcher.IsThreadHung.RendererProcess."
+                                "MainThread.BestEffort",
+                                BucketsAre(Bucket(true, /*count=*/1))),
+                           Pair("HangWatcher.IsThreadHung.Any",
+                                BucketsAre(Bucket(true, /*count=*/1))),
+                           Pair("HangWatcher.IsThreadHung.AnyCritical",
+                                BucketsAre(Bucket(false, /*count=*/1)))));
+  internal::SetSharedLastForegroundTimeForMetrics(nullptr);
+}
+
 // Checks that the browser process emits Shutdown histograms on shutdown.
 TEST_F(HangWatcherTest, HistogramsLoggedWithShutdownFlag) {
   ScopedFeatureList enable_hang_watcher(kEnableHangWatcher);
@@ -669,19 +713,19 @@ INSTANTIATE_TEST_SUITE_P(
          .thread_type = HangWatcher::ThreadType::kMainThread,
          .enabled_feature = raw_ref(kEnableHangWatcherOnGpuProcess),
          .feature_param = kGpuProcessMainThreadLogLevelParam,
-         .emits_crash_by_default = false},
+         .emits_crash_by_default = true},
         {.test_name = "GpuIoThreadCrashReportsDisabledByDefault",
          .process_type = HangWatcher::ProcessType::kGPUProcess,
          .thread_type = HangWatcher::ThreadType::kIOThread,
          .enabled_feature = raw_ref(kEnableHangWatcherOnGpuProcess),
          .feature_param = kGpuProcessIoThreadLogLevelParam,
-         .emits_crash_by_default = false},
+         .emits_crash_by_default = true},
         {.test_name = "GpuCompositorThreadCrashReportsDisabledByDefault",
          .process_type = HangWatcher::ProcessType::kGPUProcess,
          .thread_type = HangWatcher::ThreadType::kCompositorThread,
          .enabled_feature = raw_ref(kEnableHangWatcherOnGpuProcess),
          .feature_param = kGpuProcessCompositorThreadLogLevelParam,
-         .emits_crash_by_default = false},
+         .emits_crash_by_default = true},
         {.test_name = "GpuThreadPoolCrashReportsDisabledByDefault",
          .process_type = HangWatcher::ProcessType::kGPUProcess,
          .thread_type = HangWatcher::ThreadType::kThreadPoolThread,
@@ -860,9 +904,10 @@ TEST_F(HangWatcherTest, Hang) {
   EXPECT_EQ(hang_watcher.GetHangCount(), 1);
 }
 
-// Tests that hangs don't get recorded for the GPU process by default.
-TEST_F(HangWatcherTest, GpuProcessHangReportingDisabledByDefault) {
-  ScopedFeatureList enable_gpu_watcher(kEnableHangWatcherOnGpuProcess);
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS) || \
+    BUILDFLAG(IS_LINUX)
+// Tests that hangs get recorded for the GPU process by default.
+TEST_F(HangWatcherTest, GpuProcessHangReportingEnabledByDefault) {
   ManualHangWatcher hang_watcher(HangWatcher::ProcessType::kGPUProcess);
 
   // Start a blocked thread and simulate a hang.
@@ -871,11 +916,12 @@ TEST_F(HangWatcherTest, GpuProcessHangReportingDisabledByDefault) {
 
   // Hang reports are disabled by default on the GPU process.
   hang_watcher.TriggerSynchronousMonitoring();
-  EXPECT_EQ(hang_watcher.GetHangCount(), 0);
+  EXPECT_EQ(hang_watcher.GetHangCount(), 1);
 }
+#endif
 
 // Tests that hang detection can be enabled on the GPU process.
-TEST_F(HangWatcherTest, GpuProcessHangReportingCanBeEnabled) {
+TEST_F(HangWatcherTest, GpuProcessHangReportingCanBeEnabledViaFeature) {
   ScopedFeatureList enable_hang_watcher;
   enable_hang_watcher.InitWithFeaturesAndParameters(
       {{kEnableHangWatcherOnGpuProcess,
@@ -890,6 +936,24 @@ TEST_F(HangWatcherTest, GpuProcessHangReportingCanBeEnabled) {
   // Hang reports are disabled by default on the GPU process.
   hang_watcher.TriggerSynchronousMonitoring();
   EXPECT_EQ(hang_watcher.GetHangCount(), 1);
+}
+
+// Tests that hang detection can be disabled on the GPU process.
+TEST_F(HangWatcherTest, GpuProcessHangReportingCanBeDisabledViaFeature) {
+  ScopedFeatureList enable_hang_watcher;
+  enable_hang_watcher.InitWithFeaturesAndParameters(
+      {{kEnableHangWatcherOnGpuProcess,
+        {{kGpuProcessMainThreadLogLevelParam, "1"}}}},
+      {});
+  ManualHangWatcher hang_watcher(HangWatcher::ProcessType::kGPUProcess);
+
+  // Start a blocked thread and simulate a hang.
+  BlockedThread thread(HangWatcher::ThreadType::kMainThread, base::Seconds(10));
+  task_environment_.FastForwardBy(base::Seconds(11));
+
+  // Hang reports are disabled by default on the GPU process.
+  hang_watcher.TriggerSynchronousMonitoring();
+  EXPECT_EQ(hang_watcher.GetHangCount(), 0);
 }
 
 // Test that a single hang gets recorded when multiple threads hung.

@@ -12,13 +12,13 @@
 #include <vector>
 
 #include "base/containers/flat_map.h"
+#include "base/feature.h"
 #include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "chrome/browser/web_applications/externally_managed_app_manager.h"
-#include "chrome/browser/web_applications/isolated_web_apps/policy/isolated_web_app_policy_manager.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/webapps/common/web_app_id.h"
 #include "content/public/browser/render_frame_host.h"
@@ -26,13 +26,17 @@
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
-#include "ash/webui/system_apps/public/system_web_app_type.h"
 #include "chrome/browser/policy/system_features_disable_list_policy_handler.h"
+#include "chromeos/ash/components/system_web_apps/system_web_app_type.h"
 #include "chromeos/ash/experiences/system_web_apps/types/system_web_app_delegate_map.h"
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
 class PrefService;
 class Profile;
+
+namespace blink {
+class Manifest;
+}  // namespace blink
 
 namespace user_prefs {
 class PrefRegistrySyncable;
@@ -42,6 +46,7 @@ namespace web_app {
 
 BASE_DECLARE_FEATURE(kDesktopPWAsForceUnregisterOSIntegration);
 
+class WebApp;
 class WebAppProvider;
 
 // Policy installation allows enterprise admins to control and manage
@@ -141,8 +146,9 @@ class WebAppPolicyManager {
   void SynchronizeOsWithPolicyDefinedFileHandlers();
 
   // Changes the manifest to conform to the WebAppInstallForceList policy.
-  void MaybeOverrideManifest(content::RenderFrameHost* frame_host,
-                             blink::mojom::ManifestPtr& manifest) const;
+  std::optional<blink::Manifest> MaybeOverrideManifest(
+      content::RenderFrameHost* frame_host,
+      const blink::Manifest& manifest) const;
 
   bool IsPreventCloseEnabled(const webapps::AppId& app_id) const;
 
@@ -193,8 +199,9 @@ class WebAppPolicyManager {
   void ApplyForceOSUnregistrationPolicySettings(
       base::OnceClosure policy_settings_applied_callback);
 
-  void OverrideManifest(const GURL& custom_values_key,
-                        blink::mojom::ManifestPtr& manifest) const;
+  std::optional<blink::Manifest> OverrideManifest(
+      const GURL& custom_values_key,
+      const blink::Manifest& manifest) const;
   RunOnOsLoginPolicy GetUrlRunOnOsLoginPolicyByManifestId(
       const std::string& manifest_id) const;
 

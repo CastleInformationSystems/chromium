@@ -7,43 +7,37 @@
 #include <utility>
 
 #include "base/command_line.h"
-#include "base/compiler_specific.h"
-#include "base/path_service.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/scoped_feature_list.h"
-#include "base/threading/thread_restrictions.h"
 #include "build/build_config.h"
 #include "chrome/browser/media/clear_key_cdm_test_helper.h"
 #include "chrome/browser/media/media_browsertest.h"
-#include "chrome/browser/media/test_license_server.h"
-#include "chrome/browser/media/wv_test_license_server_config.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/pref_names.h"
-#include "chrome/test/base/test_launcher_utils.h"
+#include "chrome/test/base/ui_test_utils.h"
 #include "components/prefs/pref_service.h"
 #include "components/ukm/test_ukm_recorder.h"
-#include "components/variations/variations_switches.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "media/base/key_system_names.h"
-#include "media/base/key_systems.h"
 #include "media/base/media_switches.h"
 #include "media/base/test_data_util.h"
 #include "media/cdm/clear_key_cdm_common.h"
 #include "media/cdm/supported_cdm_versions.h"
 #include "media/media_buildflags.h"
+#include "net/test/embedded_test_server/embedded_test_server.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
-#include "testing/gtest/include/gtest/gtest-spi.h"
 #include "third_party/widevine/cdm/buildflags.h"
 #include "third_party/widevine/cdm/widevine_cdm_common.h"
-#include "ui/gl/gl_switches.h"
+#include "ui/gfx/geometry/size.h"
 
 #if BUILDFLAG(IS_WIN)
 #include <mfapi.h>
@@ -124,24 +118,18 @@ enum class PlayCount { ZERO = 0, ONCE = 1, TWICE = 2 };
 
 using testing::Bool;
 using testing::Combine;
-using testing::Eq;
-using testing::Not;
 using testing::Pair;
 using testing::UnitTest;
 using testing::UnorderedElementsAre;
 using testing::Values;
 using testing::WithParamInterface;
-using ukm::builders::Media_EME_ApiPromiseRejection;
 using ukm::builders::Media_EME_CdmMetrics;
-using ukm::builders::Media_EME_CreateMediaKeys;
-using ukm::builders::Media_EME_RequestMediaKeySystemAccess;
-using ukm::builders::Media_EME_Usage;
 using ukm::builders::Media_WebMediaPlayerState;
 
 // Base class for encrypted media tests.
 class EncryptedMediaTestBase : public MediaBrowserTest {
  public:
-  // Occasionally these tests are timing out (see crbug.com/1444672).
+  // Occasionally these tests are timing out (see crbug.com/40911995).
   // Overriding the setup/run/teardown methods so that the failures will log
   // when these happen to see if we can get a better understanding of what
   // causes the timeout.
@@ -177,7 +165,7 @@ class EncryptedMediaTestBase : public MediaBrowserTest {
     }
 #endif  // BUILDFLAG(IS_WIN)
     std::string prefix = std::string(media::kExternalClearKeyKeySystem) + '.';
-    return key_system.substr(0, prefix.size()) == prefix;
+    return key_system.starts_with(prefix);
   }
 
 #if BUILDFLAG(IS_WIN)
@@ -196,9 +184,7 @@ class EncryptedMediaTestBase : public MediaBrowserTest {
                                  const std::string& key_system,
                                  const base::StringPairs& query_params,
                                  const std::string& expected_title) {
-    base::StringPairs new_query_params = query_params;
-    StartLicenseServerIfNeeded(key_system, &new_query_params);
-    RunMediaTestPage(html_page, new_query_params, expected_title, true);
+    RunMediaTestPage(html_page, query_params, expected_title, true);
   }
 
   // Tests |html_page| using |media_file| and |key_system|.
@@ -250,7 +236,7 @@ class EncryptedMediaTestBase : public MediaBrowserTest {
                           kNoSessionToLoad, false, play_count, expected_title);
     // Check KeyMessage received for all key systems.
     EXPECT_EQ(true, content::EvalJs(
-                        browser()->tab_strip_model()->GetActiveWebContents(),
+                        browser()->GetTabStripModel()->GetActiveWebContents(),
                         "document.querySelector('video').receivedKeyMessage;"));
   }
 
@@ -281,50 +267,16 @@ class EncryptedMediaTestBase : public MediaBrowserTest {
                               query_params, expected_title);
   }
 
-  // Starts a license server if available for the |key_system| and adds a
-  // 'licenseServerURL' query parameter to |query_params|.
-  void StartLicenseServerIfNeeded(const std::string& key_system,
-                                  base::StringPairs* query_params) {
-    std::unique_ptr<TestLicenseServerConfig> config =
-        GetServerConfig(key_system);
-    if (!config) {
-      return;
-    }
-    license_server_ = std::make_unique<TestLicenseServer>(std::move(config));
-    {
-      base::ScopedAllowBlockingForTesting allow_blocking;
-      EXPECT_TRUE(license_server_->Start());
-    }
-    query_params->push_back(
-        std::make_pair("licenseServerURL", license_server_->GetServerURL()));
-  }
-
   bool IsPlayBackPossible(const std::string& key_system) {
 #if BUILDFLAG(ENABLE_WIDEVINE)
-    if (IsWidevine(key_system) && !GetServerConfig(key_system)) {
+    if (IsWidevine(key_system)) {
       return false;
     }
 #endif  // BUILDFLAG(ENABLE_WIDEVINE)
     return true;
   }
 
-  std::unique_ptr<TestLicenseServerConfig> GetServerConfig(
-      const std::string& key_system) {
-#if BUILDFLAG(ENABLE_WIDEVINE)
-    if (IsWidevine(key_system)) {
-      std::unique_ptr<TestLicenseServerConfig> config(
-          new WVTestLicenseServerConfig);
-      if (config->IsPlatformSupported()) {
-        return config;
-      }
-    }
-#endif  // BUILDFLAG(ENABLE_WIDEVINE)
-    return nullptr;
-  }
-
  protected:
-  std::unique_ptr<TestLicenseServer> license_server_;
-
   // We want to fail quickly when a test fails because an error is encountered.
   void AddWaitForTitles(content::TitleWatcher* title_watcher) override {
     MediaBrowserTest::AddWaitForTitles(title_watcher);
@@ -364,13 +316,6 @@ class EncryptedMediaTestBase : public MediaBrowserTest {
       base::CommandLine* command_line,
       const std::vector<base::test::FeatureRefAndParams>&
           enable_additional_features = {}) {
-    if (GetServerConfig(key_system)) {
-      // Since the web and license servers listen on different ports, we need to
-      // disable web-security to send license requests to the license server.
-      // TODO(shadi): Add port forwarding to the test web server configuration.
-      command_line->AppendSwitch(switches::kDisableWebSecurity);
-    }
-
     // TODO(crbug.com/40787541): WhatsNewUI might be causing timeouts.
     command_line->AppendSwitch(switches::kNoFirstRun);
 
@@ -390,8 +335,6 @@ class EncryptedMediaTestBase : public MediaBrowserTest {
 #if BUILDFLAG(IS_WIN)
     if (IsMediaFoundationClearKey(key_system)) {
       RegisterMediaFoundationClearKeyCdm(enabled_features);
-      enabled_features.push_back(
-          {media::kHardwareSecureDecryptionExperiment, {}});
 
       base::FieldTrialParams fallback_params;
       fallback_params["per_site"] = "true";
@@ -572,7 +515,7 @@ class EncryptedMediaVisibilityRatioReportTest : public EncryptedMediaTestBase {
     ukm_recorder_->SetOnAddEntryCallback(Media_WebMediaPlayerState::kEntryName,
                                          run_loop.QuitClosure());
 
-    browser()->tab_strip_model()->CloseWebContentsAt(
+    browser()->GetTabStripModel()->CloseWebContentsAt(
         0, TabCloseTypes::CLOSE_USER_GESTURE);
     run_loop.Run();
 
@@ -776,6 +719,7 @@ class ParameterizedEncryptedMediaTestBase : public EncryptedMediaTestBase {
     }
     query_params.emplace_back("keySystem", CurrentKeySystem());
     query_params.emplace_back("policyCheck", "1");
+
     RunEncryptedMediaTestPage(kDefaultEmePlayer, CurrentKeySystem(),
                               query_params, kUnitTestSuccess);
   }
@@ -788,7 +732,7 @@ class ParameterizedEncryptedMediaTestBase : public EncryptedMediaTestBase {
   }
 
   void DisableEncryptedMedia() {
-    PrefService* pref_service = browser()->profile()->GetPrefs();
+    PrefService* pref_service = browser()->GetProfile()->GetPrefs();
     pref_service->SetBoolean(prefs::kEnableEncryptedMedia, false);
   }
 
@@ -1052,149 +996,6 @@ IN_PROC_BROWSER_TEST_P(MseEncryptedMediaTest, EncryptedMediaDisabled) {
                         expected_title);
 }
 
-IN_PROC_BROWSER_TEST_P(MseEncryptedMediaTest, Playback_Check_Ukm) {
-  bool is_widevine =
-#if BUILDFLAG(ENABLE_WIDEVINE)
-      IsWidevine(CurrentKeySystem());
-#else
-      false;
-#endif  // BUILDFLAG(ENABLE_WIDEVINE)
-
-  ukm::TestAutoSetUkmRecorder ukm_recorder;
-  TestSimplePlayback("bear-320x240-av_enc-a.webm");
-
-  // Check Media_EME_RequestMediaKeySystemAccess UKM. It is only recorded for
-  // Widevine.
-  auto request_entries = ukm_recorder.GetEntries(
-      Media_EME_RequestMediaKeySystemAccess::kEntryName,
-      {Media_EME_RequestMediaKeySystemAccess::kIsAdFrameName,
-       Media_EME_RequestMediaKeySystemAccess::kIsCrossOriginName,
-       Media_EME_RequestMediaKeySystemAccess::kIsFromMediaCapabilitiesName,
-       Media_EME_RequestMediaKeySystemAccess::kIsTopFrameName,
-       Media_EME_RequestMediaKeySystemAccess::kKeySystemName,
-       Media_EME_RequestMediaKeySystemAccess::kVideoCapabilitiesName,
-       Media_EME_RequestMediaKeySystemAccess::
-           kVideoCapabilities_HasEmptyRobustnessName,
-       Media_EME_RequestMediaKeySystemAccess::
-           kVideoCapabilities_HasHwSecureAllRobustnessName});
-  if (is_widevine) {
-    EXPECT_EQ(request_entries.size(), 1u);
-    EXPECT_THAT(
-        request_entries[0].metrics,
-        UnorderedElementsAre(
-            Pair(Media_EME_RequestMediaKeySystemAccess::kIsAdFrameName,
-                 /*false=*/0),
-            Pair(Media_EME_RequestMediaKeySystemAccess::kIsCrossOriginName,
-                 /*false=*/0),
-            Pair(Media_EME_RequestMediaKeySystemAccess::
-                     kIsFromMediaCapabilitiesName,
-                 /*false=*/0),
-            Pair(Media_EME_RequestMediaKeySystemAccess::kIsTopFrameName,
-                 /*true=*/1),
-            Pair(Media_EME_RequestMediaKeySystemAccess::kKeySystemName,
-                 /*blink::KeySystemForUkmLegacy::kWidevine=*/1),
-            Pair(Media_EME_RequestMediaKeySystemAccess::kVideoCapabilitiesName,
-                 /*true=*/1),
-            Pair(Media_EME_RequestMediaKeySystemAccess::
-                     kVideoCapabilities_HasEmptyRobustnessName,
-                 /*true=*/1),
-            Pair(Media_EME_RequestMediaKeySystemAccess::
-                     kVideoCapabilities_HasHwSecureAllRobustnessName,
-                 /*false=*/0)));
-  } else {
-    // Not Widevine, so nothing should be recorded.
-    EXPECT_EQ(request_entries.size(), 0u);
-  }
-
-  // Check Media_EME_CreateMediaKeys UKM. It is also only recorded for Widevine.
-  auto create_entries =
-      ukm_recorder.GetEntries(Media_EME_CreateMediaKeys::kEntryName,
-                              {Media_EME_CreateMediaKeys::kIsAdFrameName,
-                               Media_EME_CreateMediaKeys::kIsCrossOriginName,
-                               Media_EME_CreateMediaKeys::kIsTopFrameName,
-                               Media_EME_CreateMediaKeys::kKeySystemName});
-  if (is_widevine) {
-    EXPECT_EQ(create_entries.size(), 1u);
-    EXPECT_THAT(create_entries[0].metrics,
-                UnorderedElementsAre(
-                    Pair(Media_EME_CreateMediaKeys::kIsAdFrameName,
-                         /*false=*/0),
-                    Pair(Media_EME_CreateMediaKeys::kIsCrossOriginName,
-                         /*false=*/0),
-                    Pair(Media_EME_CreateMediaKeys::kIsTopFrameName,
-                         /*true=*/1),
-                    Pair(Media_EME_CreateMediaKeys::kKeySystemName,
-                         /*blink::KeySystemForUkmLegacy::kWidevine=*/1)));
-  } else {
-    // Not Widevine, so nothing should be recorded.
-    EXPECT_EQ(create_entries.size(), 0u);
-  }
-
-  // Check Media_EME_Usage UKM. It is recorded for all key systems. Currently
-  // only setServerCertificate(), generateRequest() and update() will be called
-  // during playback.
-  auto usage_entries = ukm_recorder.GetEntries(
-      Media_EME_Usage::kEntryName,
-      {Media_EME_Usage::kApiName, Media_EME_Usage::kIsPersistentSessionName,
-       Media_EME_Usage::kKeySystemName,
-       Media_EME_Usage::kUseHardwareSecureCodecsName});
-  EXPECT_EQ(usage_entries.size(), 3u);
-  EXPECT_THAT(usage_entries[0].metrics,
-              UnorderedElementsAre(
-                  Pair(Media_EME_Usage::kApiName,
-                       /*blink::EmeApiType::kSetServerCertificate=*/2),
-                  Pair(Media_EME_Usage::kIsPersistentSessionName, 0),
-                  Pair(Media_EME_Usage::kKeySystemName,
-                       media::GetKeySystemIntForUKM(CurrentKeySystem())),
-                  Pair(Media_EME_Usage::kUseHardwareSecureCodecsName, 0)));
-  EXPECT_THAT(
-      usage_entries[1].metrics,
-      UnorderedElementsAre(
-          Pair(Media_EME_Usage::kApiName,
-               /*blink::EmeApiType::kGenerateRequest=*/4),
-          Pair(Media_EME_Usage::kIsPersistentSessionName, /*false=*/0),
-          Pair(Media_EME_Usage::kKeySystemName,
-               media::GetKeySystemIntForUKM(CurrentKeySystem())),
-          Pair(Media_EME_Usage::kUseHardwareSecureCodecsName, /*false=*/0)));
-  EXPECT_THAT(
-      usage_entries[2].metrics,
-      UnorderedElementsAre(
-          Pair(Media_EME_Usage::kApiName, /*blink::EmeApiType::kUpdate=*/6),
-          Pair(Media_EME_Usage::kIsPersistentSessionName, /*false=*/0),
-          Pair(Media_EME_Usage::kKeySystemName,
-               media::GetKeySystemIntForUKM(CurrentKeySystem())),
-          Pair(Media_EME_Usage::kUseHardwareSecureCodecsName, /*false=*/0)));
-
-  // Check Media_EME_ApiPromiseRejection. With Widevine if there is no license
-  // server Update() will fail. With ClearKey a valid response is provided, so
-  // there is no failure.
-  auto promise_entries = ukm_recorder.GetEntries(
-      Media_EME_ApiPromiseRejection::kEntryName,
-      {Media_EME_ApiPromiseRejection::kApiName,
-       Media_EME_ApiPromiseRejection::kKeySystemName,
-       Media_EME_ApiPromiseRejection::kSystemCodeName,
-       Media_EME_ApiPromiseRejection::kUseHardwareSecureCodecsName});
-  if (is_widevine && !license_server_) {
-    // Update() should have failed due to invalid license response.
-    EXPECT_EQ(promise_entries.size(), 1u);
-    // Media_EME_ApiPromiseRejection::kSystemCodeName is key system
-    // implementation specific, so exact value may change.
-    EXPECT_THAT(
-        promise_entries[0].metrics,
-        UnorderedElementsAre(
-            Pair(Media_EME_ApiPromiseRejection::kApiName,
-                 /*blink::EmeApiType::kUpdate=*/6),
-            Pair(Media_EME_ApiPromiseRejection::kKeySystemName,
-                 media::GetKeySystemIntForUKM(CurrentKeySystem())),
-            Pair(Media_EME_ApiPromiseRejection::kSystemCodeName, Not(Eq(0))),
-            Pair(Media_EME_ApiPromiseRejection::kUseHardwareSecureCodecsName,
-                 /*false=*/0)));
-  } else {
-    // No error with ClearKey or with Widevine if a license server is available.
-    EXPECT_EQ(promise_entries.size(), 0u);
-  }
-}
-
 #if BUILDFLAG(USE_PROPRIETARY_CODECS)
 
 IN_PROC_BROWSER_TEST_P(MseEncryptedMediaTest, Playback_VideoOnly_MP4) {
@@ -1274,7 +1075,7 @@ IN_PROC_BROWSER_TEST_P(ECKEncryptedMediaReportMetricsTest, RecordUkmTest) {
     RunSimpleEncryptedMediaTest("bear-320x240-av_enc-a.webm",
                                 media::kExternalClearKeyKeySystem, SrcType::SRC,
                                 PlayCount::ONCE);
-    browser()->tab_strip_model()->CloseWebContentsAt(
+    browser()->GetTabStripModel()->CloseWebContentsAt(
         0, TabCloseTypes::CLOSE_USER_GESTURE);
     run_loop.Run();
 
@@ -1286,6 +1087,10 @@ IN_PROC_BROWSER_TEST_P(ECKEncryptedMediaReportMetricsTest, RecordUkmTest) {
             Media_EME_CdmMetrics::kDecoderCheck1SuccessCountName,
             Media_EME_CdmMetrics::kDecoderCheck1WarningCountName,
             Media_EME_CdmMetrics::kDecoderCheck1ErrorCountName,
+            Media_EME_CdmMetrics::kKeySystemDataTime1Name,
+            Media_EME_CdmMetrics::kKeySystemDataTime2Name,
+            Media_EME_CdmMetrics::kKeySystemDataTime3Name,
+            Media_EME_CdmMetrics::kKeySystemDataBool1Name,
             Media_EME_CdmMetrics::kLicenseSdkVersionName,
             Media_EME_CdmMetrics::kNumberOfOnMessageEventsName,
             Media_EME_CdmMetrics::kNumberOfUpdateCallsName,
@@ -1305,7 +1110,11 @@ IN_PROC_BROWSER_TEST_P(ECKEncryptedMediaReportMetricsTest, RecordUkmTest) {
             Pair(Media_EME_CdmMetrics::kLicenseSdkVersionName, 12345),
             Pair(Media_EME_CdmMetrics::kNumberOfOnMessageEventsName, 1),
             Pair(Media_EME_CdmMetrics::kNumberOfUpdateCallsName, 1),
-            Pair(Media_EME_CdmMetrics::kDecoderCheck1SuccessCountName, 1)));
+            Pair(Media_EME_CdmMetrics::kDecoderCheck1SuccessCountName, 1),
+            Pair(Media_EME_CdmMetrics::kKeySystemDataTime1Name, 111),
+            Pair(Media_EME_CdmMetrics::kKeySystemDataTime2Name, 222),
+            Pair(Media_EME_CdmMetrics::kKeySystemDataTime3Name, 333),
+            Pair(Media_EME_CdmMetrics::kKeySystemDataBool1Name, 1)));
   } else {
     // Wait for a standard media metric to ensure the reporting pipeline has
     // flushed.
@@ -1314,7 +1123,7 @@ IN_PROC_BROWSER_TEST_P(ECKEncryptedMediaReportMetricsTest, RecordUkmTest) {
     RunSimpleEncryptedMediaTest("bear-320x240-av_enc-a.webm",
                                 media::kExternalClearKeyKeySystem, SrcType::SRC,
                                 PlayCount::ONCE);
-    browser()->tab_strip_model()->CloseWebContentsAt(
+    browser()->GetTabStripModel()->CloseWebContentsAt(
         0, TabCloseTypes::CLOSE_USER_GESTURE);
     run_loop.Run();
 
@@ -1329,15 +1138,9 @@ IN_PROC_BROWSER_TEST_P(ECKEncryptedMediaTest, InitializeCDMFail) {
                        kEmeNotSupportedError);
 }
 
-// TODO(crbug.com/40105240): Failing on Windows.
-#if BUILDFLAG(IS_WIN)
-#define MAYBE_CDMCrashDuringDecode DISABLED_CDMCrashDuringDecode
-#else
-#define MAYBE_CDMCrashDuringDecode CDMCrashDuringDecode
-#endif
 // When CDM crashes, we should still get a decode error and all sessions should
 // be closed.
-IN_PROC_BROWSER_TEST_P(ECKEncryptedMediaTest, MAYBE_CDMCrashDuringDecode) {
+IN_PROC_BROWSER_TEST_P(ECKEncryptedMediaTest, CDMCrashDuringDecode) {
   TestNonPlaybackCases(media::kExternalClearKeyCrashKeySystem,
                        kEmeSessionClosedAndError);
 }
@@ -1366,7 +1169,7 @@ IN_PROC_BROWSER_TEST_P(ECKEncryptedMediaTest, MAYBE_MessageTypeTest) {
   // 'individualization-request'.
   EXPECT_EQ(3,
             content::EvalJs(
-                browser()->tab_strip_model()->GetActiveWebContents(),
+                browser()->GetTabStripModel()->GetActiveWebContents(),
                 "document.querySelector('video').receivedMessageTypes.size;"));
 }
 
@@ -1459,14 +1262,7 @@ IN_PROC_BROWSER_TEST_P(ECKEncryptedMediaTest, StorageIdTest) {
                        kUnitTestSuccess);
 }
 
-// TODO(crbug.com/40601162): Times out in debug builds.
-// TODO(crbug.com/40916095): Test flakiness.
-#if !defined(NDEBUG) || BUILDFLAG(IS_CHROMEOS)
-#define MAYBE_MultipleCdmTypes DISABLED_MultipeCdmTypes
-#else
-#define MAYBE_MultipleCdmTypes MultipeCdmTypes
-#endif
-IN_PROC_BROWSER_TEST_P(ECKEncryptedMediaTest, MAYBE_MultipleCdmTypes) {
+IN_PROC_BROWSER_TEST_P(ECKEncryptedMediaTest, MultipleCdmTypes) {
   base::StringPairs empty_query_params;
   RunMediaTestPage("multiple_cdm_types.html", empty_query_params,
                    media::kEndedTitle, true);
@@ -1556,6 +1352,206 @@ class MediaFoundationEncryptedMediaTest : public EncryptedMediaTestBase {
                                 SrcType::MSE, PlayCount::ONCE);
   }
 
+  void TestMediaFoundationTrackSwitchPlayback(const std::string& video_file_0,
+                                              const gfx::Size& video_size_0,
+                                              const std::string& video_file_1,
+                                              const gfx::Size& video_size_1,
+                                              const std::string& audio_file) {
+    ASSERT_TRUE(IsPlayBackPossible(media::kMediaFoundationClearKeyKeySystem));
+
+    base::StringPairs query_params;
+    const auto video_format_0 = media::GetMimeTypeForFile(video_file_0);
+    const auto video_format_1 = media::GetMimeTypeForFile(video_file_1);
+    const auto audio_format = media::GetMimeTypeForFile(audio_file);
+    const auto media_type =
+        media::GetMimeTypeForFile(audio_file + ";" + video_file_0);
+    query_params.emplace_back("keySystem",
+                              media::kMediaFoundationClearKeyKeySystem);
+    query_params.emplace_back("runEncrypted", "1");
+    query_params.emplace_back("useMSE", "1");
+    query_params.emplace_back("playCount", "1");
+    query_params.emplace_back("videoFile", video_file_0);
+    query_params.emplace_back("videoFormat", video_format_0);
+    query_params.emplace_back("secondVideoFile", video_file_1);
+    query_params.emplace_back("secondVideoFormat", video_format_1);
+    query_params.emplace_back("audioFile", audio_file);
+    query_params.emplace_back("audioFormat", audio_format);
+    query_params.emplace_back("mediaType", media_type);
+
+    net::EmbeddedTestServer http_test_server;
+    http_test_server.ServeFilesFromSourceDirectory(media::GetTestDataPath());
+    ASSERT_TRUE(http_test_server.Start());
+
+    content::WebContents* web_contents =
+        browser()->GetTabStripModel()->GetActiveWebContents();
+    content::TitleWatcher title_watcher(web_contents,
+                                        base::ASCIIToUTF16(media::kEndedTitle));
+    AddWaitForTitles(&title_watcher);
+
+    GURL gurl =
+        http_test_server.GetURL("/" + std::string(kDefaultEmePlayer) + "?" +
+                                media::GetURLQueryString(query_params));
+    ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), gurl));
+
+    // In MediaFoundationRenderer:
+    // - WebMediaPlayerImpl::SelectedVideoTrackChanged does not update
+    //   video.videoWidth or video.videoHeight.
+    // - MediaFoundationH264VideoStream::AreFormatChangesEnabled() returns
+    //   false, so DemuxerStream::Status::kConfigChanged does not send a format
+    //   change event to IMFMediaEngine.
+    // Therefore, video.videoWidth and video.videoHeight only change when
+    // IMFMediaEngine's H.264 decoder actually decodes the newly selected video
+    // track's bitstream and fires MF_MEDIA_ENGINE_EVENT_FORMATCHANGE ->
+    // MediaFoundationRenderer::OnVideoNaturalSizeChange().
+    //
+    // This helper waits for:
+    // 1. video.videoWidth and video.videoHeight to match `expected_size`, and
+    // 2. video.webkitDecodedFrameCount to increase across two subsequent
+    //    pipeline statistics updates while at `expected_size`.
+    auto wait_for_track_decoding = [&](int baseline_frames,
+                                       const gfx::Size& expected_size) -> int {
+      static constexpr char kWaitForTrackDecodingScript[] = R"(
+        new Promise((resolve, reject) => {
+          const minBaseline = $1;
+          const expectedWidth = $2;
+          const expectedHeight = $3;
+          let sizeMatchedBaseline = null;
+          let firstIncreaseSeen = null;
+          const check = () => {
+            const video = document.querySelector('video');
+            if (!video) {
+              setTimeout(check, 50);
+              return;
+            }
+            video.loop = true;
+            if (video.error) {
+              reject('Video error: ' + video.error.message);
+              return;
+            }
+            if (Utils.titleChanged && document.title !== 'ENDED') {
+              reject('Test failed with title: ' + document.title);
+              return;
+            }
+            if (!video.videoTracks || video.videoTracks.length < 2) {
+              setTimeout(check, 50);
+              return;
+            }
+            if (video.videoWidth !== expectedWidth ||
+                video.videoHeight !== expectedHeight) {
+              sizeMatchedBaseline = null;
+              firstIncreaseSeen = null;
+              setTimeout(check, 50);
+              return;
+            }
+            const count = video.webkitDecodedFrameCount;
+            if (sizeMatchedBaseline === null) {
+              sizeMatchedBaseline = Math.max(minBaseline, count);
+            } else if (firstIncreaseSeen === null) {
+              if (count > sizeMatchedBaseline) {
+                firstIncreaseSeen = count;
+              }
+            } else if (count > firstIncreaseSeen) {
+              resolve(count);
+              return;
+            }
+            setTimeout(check, 50);
+          };
+          check();
+        });
+      )";
+      return content::EvalJs(web_contents,
+                             content::JsReplace(
+                                 kWaitForTrackDecodingScript, baseline_frames,
+                                 expected_size.width(), expected_size.height()))
+          .ExtractInt();
+    };
+
+    // 1. Wait for initial playback to decode frames on video track 0
+    // (640x360).
+    int frames_on_track_0 = wait_for_track_decoding(0, video_size_0);
+    ASSERT_GT(frames_on_track_0, 0);
+    EXPECT_EQ(2, content::EvalJs(
+                     web_contents,
+                     "document.querySelector('video').videoTracks.length;"));
+    EXPECT_EQ(true,
+              content::EvalJs(
+                  web_contents,
+                  "document.querySelector('video').videoTracks[0].selected;"));
+    EXPECT_EQ(video_size_0.width(),
+              content::EvalJs(web_contents,
+                              "document.querySelector('video').videoWidth;"));
+    EXPECT_EQ(video_size_0.height(),
+              content::EvalJs(web_contents,
+                              "document.querySelector('video').videoHeight;"));
+
+    // 2. Switch to video track 1 (1280x720) and verify that the decoded video
+    // resolution changes to 1280x720 and decoded frames keep increasing.
+    // Note: Because each video track is loaded in its own MSE SourceBuffer,
+    // SourceBuffer::InitializationSegmentReceived initially sets
+    // VideoTrack::selected to true on the first video track of each
+    // SourceBuffer before attaching it to HTMLMediaElement (while ChunkDemuxer
+    // only enables video track 0). Clear videoTracks[1].selected to false first
+    // so that setting it to true transitions its state and triggers
+    // HTMLMediaElement::SelectedVideoTrackChanged.
+    ASSERT_TRUE(content::ExecJs(web_contents,
+                                "const video = document.querySelector('video');"
+                                "video.videoTracks[1].selected = false;"
+                                "video.videoTracks[1].selected = true;"));
+    EXPECT_EQ(false,
+              content::EvalJs(
+                  web_contents,
+                  "document.querySelector('video').videoTracks[0].selected;"));
+    EXPECT_EQ(true,
+              content::EvalJs(
+                  web_contents,
+                  "document.querySelector('video').videoTracks[1].selected;"));
+
+    int frames_after_switch_to_track_1 =
+        wait_for_track_decoding(frames_on_track_0, video_size_1);
+    EXPECT_GT(frames_after_switch_to_track_1, frames_on_track_0);
+    EXPECT_EQ(video_size_1.width(),
+              content::EvalJs(web_contents,
+                              "document.querySelector('video').videoWidth;"));
+    EXPECT_EQ(video_size_1.height(),
+              content::EvalJs(web_contents,
+                              "document.querySelector('video').videoHeight;"));
+
+    // 3. Switch back to video track 0 (640x360) and verify that the decoded
+    // video resolution returns to 640x360 and decoded frames keep increasing.
+    ASSERT_TRUE(content::ExecJs(
+        web_contents,
+        "document.querySelector('video').videoTracks[0].selected = true;"));
+    EXPECT_EQ(true,
+              content::EvalJs(
+                  web_contents,
+                  "document.querySelector('video').videoTracks[0].selected;"));
+    EXPECT_EQ(false,
+              content::EvalJs(
+                  web_contents,
+                  "document.querySelector('video').videoTracks[1].selected;"));
+
+    int frames_after_switch_back_to_track_0 =
+        wait_for_track_decoding(frames_after_switch_to_track_1, video_size_0);
+    EXPECT_GT(frames_after_switch_back_to_track_0,
+              frames_after_switch_to_track_1);
+    EXPECT_EQ(video_size_0.width(),
+              content::EvalJs(web_contents,
+                              "document.querySelector('video').videoWidth;"));
+    EXPECT_EQ(video_size_0.height(),
+              content::EvalJs(web_contents,
+                              "document.querySelector('video').videoHeight;"));
+
+    // 4. Disable looping, wait for playback to finish cleanly, and verify EME
+    // key exchange occurred.
+    ASSERT_TRUE(content::ExecJs(
+        web_contents, "document.querySelector('video').loop = false;"));
+    EXPECT_EQ(base::ASCIIToUTF16(media::kEndedTitle),
+              title_watcher.WaitAndGetTitle());
+    EXPECT_EQ(true, content::EvalJs(
+                        web_contents,
+                        "document.querySelector('video').receivedKeyMessage;"));
+  }
+
   void TestMediaFoundationMultipleFilePlayback(const std::string& video_file,
                                                const std::string& audio_file) {
     std::string expected_title = media::kEndedTitle;
@@ -1584,7 +1580,7 @@ class MediaFoundationEncryptedMediaTest : public EncryptedMediaTestBase {
 
     // Check KeyMessage received for all key systems.
     EXPECT_EQ(true, content::EvalJs(
-                        browser()->tab_strip_model()->GetActiveWebContents(),
+                        browser()->GetTabStripModel()->GetActiveWebContents(),
                         "document.querySelector('video').receivedKeyMessage;"));
   }
 
@@ -1593,6 +1589,8 @@ class MediaFoundationEncryptedMediaTest : public EncryptedMediaTestBase {
     EncryptedMediaTestBase::SetUpCommandLine(command_line);
     SetUpCommandLineForKeySystem(media::kMediaFoundationClearKeyKeySystem,
                                  command_line);
+    command_line->AppendSwitchASCII(switches::kEnableBlinkFeatures,
+                                    "AudioVideoTracks");
   }
 
   bool IsMediaFoundationEncryptedPlaybackSupported() {
@@ -1776,6 +1774,29 @@ IN_PROC_BROWSER_TEST_F(MediaFoundationEncryptedMediaTest,
 }
 
 IN_PROC_BROWSER_TEST_F(MediaFoundationEncryptedMediaTest,
+                       Playback_EncryptedCencVideoAudio_TrackSwitch) {
+  if (!IsMediaFoundationEncryptedPlaybackSupported()) {
+    GTEST_SKIP() << "MediaFoundationEncryptedPlayback not supported on device.";
+  }
+
+  // TODO(crbug.com/575560149): Re-enable once flakiness on these GPUs is
+  // resolved.
+  const auto& active_gpu =
+      content::GpuDataManager::GetInstance()->GetGPUInfo().active_gpu();
+  if (active_gpu.device_id == 0x2783 || active_gpu.device_id == 0x7480 ||
+      active_gpu.device_id == 0x4680 || active_gpu.device_id == 0x9bc5) {
+    GTEST_SKIP() << "Skipped on NVIDIA RTX 4070 Super (0x2783), AMD RX 7600 "
+                    "(0x7480), Intel UHD 770 (0x4680), and Intel UHD 630 "
+                    "(0x9bc5).";
+  }
+
+  TestMediaFoundationTrackSwitchPlayback(
+      "bear-640x360-v_frag-cenc.mp4", gfx::Size(640, 360),    // H.264 640x360
+      "bear-1280x720-v_frag-cenc.mp4", gfx::Size(1280, 720),  // H.264 1280x720
+      "bear-640x360-a_frag-cenc.mp4");                        // MP4 AAC
+}
+
+IN_PROC_BROWSER_TEST_F(MediaFoundationEncryptedMediaTest,
                        Playback_EncryptedCencAudio_Success) {
   if (!IsMediaFoundationEncryptedPlaybackSupported()) {
     GTEST_SKIP() << "MediaFoundationEncryptedPlayback not supported on device.";
@@ -1824,9 +1845,8 @@ IN_PROC_BROWSER_TEST_F(MediaFoundationEncryptedMediaTest,
     GTEST_SKIP() << "MediaFoundationEncryptedPlayback not supported on device.";
   }
 
-  // MediaFoundationServiceMonitor gets lazily initialized in
-  // media_foundation_widevine_cdm_component_installer which is not call by the
-  // browser tests. Lazily initialize it here.
+  // MediaFoundationServiceMonitor gets lazily initialized which is not call by
+  // the browser tests. Lazily initialize it here.
   MediaFoundationServiceMonitor::GetInstance();
 
   const char* fallback_expected_title = media::kEndedTitle;
@@ -1842,7 +1862,7 @@ IN_PROC_BROWSER_TEST_F(MediaFoundationEncryptedMediaTest,
     GTEST_SKIP() << "MediaFoundationEncryptedPlayback not supported on device.";
   }
 
-  PrefService* prefs = browser()->profile()->GetPrefs();
+  PrefService* prefs = browser()->GetProfile()->GetPrefs();
   ASSERT_TRUE(prefs);
 
   prefs->SetInteger(kProtectedContentIdPrefPath, kAllowProtectedContentId);
@@ -1859,7 +1879,7 @@ IN_PROC_BROWSER_TEST_F(MediaFoundationEncryptedMediaTest,
     GTEST_SKIP() << "MediaFoundationEncryptedPlayback not supported on device.";
   }
 
-  PrefService* prefs = browser()->profile()->GetPrefs();
+  PrefService* prefs = browser()->GetProfile()->GetPrefs();
   ASSERT_TRUE(prefs);
 
 
@@ -1877,7 +1897,7 @@ IN_PROC_BROWSER_TEST_F(MediaFoundationEncryptedMediaTest,
     GTEST_SKIP() << "MediaFoundationEncryptedPlayback not supported on device.";
   }
 
-  PrefService* prefs = browser()->profile()->GetPrefs();
+  PrefService* prefs = browser()->GetProfile()->GetPrefs();
   ASSERT_TRUE(prefs);
 
   // Disable protected media identifier by default.
@@ -1902,7 +1922,7 @@ IN_PROC_BROWSER_TEST_F(MediaFoundationEncryptedMediaTest,
     GTEST_SKIP() << "MediaFoundationEncryptedPlayback not supported on device.";
   }
 
-  PrefService* prefs = browser()->profile()->GetPrefs();
+  PrefService* prefs = browser()->GetProfile()->GetPrefs();
   ASSERT_TRUE(prefs);
 
   // Enable protected media identifier by default.

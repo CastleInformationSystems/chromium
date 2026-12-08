@@ -10,8 +10,8 @@
 #include <vector>
 
 #include "base/strings/string_number_conversions.h"
+#include "content/browser/back_forward_cache/back_forward_cache_disable.h"
 #include "content/browser/devtools/devtools_agent_host_impl.h"
-#include "content/browser/renderer_host/back_forward_cache_disable.h"
 #include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/public/browser/back_forward_cache.h"
 #include "content/public/browser/navigation_controller.h"
@@ -43,12 +43,12 @@ void SecurityHandler::Wire(UberDispatcher* dispatcher) {
 }
 
 void SecurityHandler::AttachToRenderFrameHost() {
-  DCHECK(host_);
+  CHECK(host_, base::NotFatalUntil::M159);
   WebContents* web_contents = WebContents::FromRenderFrameHost(host_);
   WebContentsObserver::Observe(web_contents);
 
   // Send an initial DidChangeVisibleSecurityState event.
-  DCHECK(enabled_);
+  CHECK(enabled_, base::NotFatalUntil::M159);
   DidChangeVisibleSecurityState();
 }
 
@@ -178,7 +178,7 @@ Response SecurityHandler::SetIgnoreCertificateErrors(bool ignore) {
 }
 
 Response SecurityHandler::AssureTopLevelActiveFrame() {
-  DCHECK(host_);
+  CHECK(host_, base::NotFatalUntil::M159);
   constexpr char kCommandIsOnlyAvailableAtTopTarget[] =
       "Command can only be executed on top-level targets";
   if (host_->GetParentOrOuterDocument())

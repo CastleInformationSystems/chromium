@@ -9,11 +9,11 @@
 #import "components/policy/policy_constants.h"
 #import "components/signin/internal/identity_manager/account_capabilities_constants.h"
 #import "components/signin/ios/browser/features.h"
-#import "components/signin/public/base/consent_level.h"
 #import "components/signin/public/base/signin_metrics.h"
 #import "components/strings/grit/components_strings.h"
 #import "components/sync/base/user_selectable_type.h"
 #import "components/unified_consent/pref_names.h"
+#import "google_apis/gaia/core_account_id.h"
 #import "ios/chrome/browser/authentication/test/expected_signin_histograms.h"
 #import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
 #import "ios/chrome/browser/authentication/test/signin_earl_grey_ui_test_util.h"
@@ -27,14 +27,15 @@
 #import "ios/chrome/browser/metrics/model/metrics_app_interface.h"
 #import "ios/chrome/browser/policy/model/policy_earl_grey_utils.h"
 #import "ios/chrome/browser/policy/model/policy_util.h"
-#import "ios/chrome/browser/settings/ui_bundled/google_services/google_services_settings_constants.h"
-#import "ios/chrome/browser/settings/ui_bundled/google_services/manage_sync_settings_constants.h"
+#import "ios/chrome/browser/settings/google_services/public/google_services_settings_constants.h"
+#import "ios/chrome/browser/settings/manage_sync/public/manage_sync_settings_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/settings_app_interface.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/elements/elements_constants.h"
 #import "ios/chrome/browser/signin/model/capabilities_types.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/browser/signin/model/test_constants.h"
+#import "ios/chrome/common/ui/button_stack/button_stack_constants.h"
 #import "ios/chrome/common/ui/colors/semantic_color_names.h"
 #import "ios/chrome/common/ui/promo_style/constants.h"
 #import "ios/chrome/common/ui/table_view/table_view_cells_constants.h"
@@ -49,6 +50,7 @@
 #import "ios/testing/earl_grey/app_launch_configuration.h"
 #import "ios/testing/earl_grey/app_launch_manager.h"
 #import "ios/testing/earl_grey/earl_grey_test.h"
+#import "ios/testing/test_tag_registry.h"
 #import "ui/base/device_form_factor.h"
 #import "ui/base/l10n/l10n_util.h"
 #import "ui/base/test/ios/ui_image_test_utils.h"
@@ -72,6 +74,9 @@ id<GREYMatcher> ManageUMALinkMatcher() {
 
 - (AppLaunchConfiguration)appConfigurationForTestCase {
   AppLaunchConfiguration config = [super appConfigurationForTestCase];
+  config.features_disabled.push_back(kAuthenticationFlowReauthFirstKillswitch);
+  // TODO(crbug.com/556834550): Enable feature and remove
+  // FirstRunWithUpdatedFRESequenceTestCase.
   config.additional_args.push_back(
       "--disable-features=UpdatedFirstRunSequence");
   config.additional_args.push_back(
@@ -91,7 +96,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackSecondaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Skip remaining screens.
   [[self class] dismissDefaultBrowserAndRemainingScreens];
@@ -110,7 +115,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackSecondaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Check that UMA is on.
   GREYAssertTrue(
@@ -130,7 +135,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
                                                ManageUMALinkMatcher(),
                                                grey_sufficientlyVisible(), nil)
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   [ChromeEarlGreyUI waitForAppToIdle];
   // Turn off UMA.
@@ -148,7 +153,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackSecondaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Check that UMA is off.
   GREYAssertFalse(
@@ -168,7 +173,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
       grey_allOf(ManageUMALinkMatcher(), grey_sufficientlyVisible(), nil);
   [[self elementInteractionWithGreyMatcher:manageUMALinkMatcher
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
 
   // This wait is required because, on devices, EG-test may tap on the button
@@ -194,7 +199,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   // Open UMA dialog again.
   [[self elementInteractionWithGreyMatcher:manageUMALinkMatcher
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Check UMA off.
   [ChromeEarlGrey waitForUIElementToAppearWithMatcher:
@@ -212,7 +217,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackSecondaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Check that UMA is off.
   GREYAssertFalse(
@@ -223,8 +228,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
 }
 
 // Tests to turn off UMA, and open the UMA dialog to turn it back on.
-// TODO(crbug.com/377227225): Reenable when flakiness is fixed.
-- (void)DISABLED_testUMAUncheckedAndCheckItAgain {
+- (void)testUMAUncheckedAndCheckItAgain {
   // Verify 2 steps FRE.
   [self verifyEnterpriseWelcomeScreenIsDisplayedWithFRESigninIntent:
             FRESigninIntentRegular];
@@ -233,9 +237,18 @@ id<GREYMatcher> ManageUMALinkMatcher() {
       grey_allOf(ManageUMALinkMatcher(), grey_sufficientlyVisible(), nil);
   [[self elementInteractionWithGreyMatcher:manageUMALinkMatcher
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
-  [ChromeEarlGreyUI waitForAppToIdle];
+
+  // Wait for the switch cell to be visible before tapping to avoid tapping
+  // while the modal sheet is sliding up.
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:
+                      grey_allOf(chrome_test_util::TableViewSwitchCell(
+                                     kImproveChromeItemAccessibilityIdentifier,
+                                     /*is_toggled_on=*/YES,
+                                     /*enabled=*/YES),
+                                 grey_sufficientlyVisible(), nil)];
+
   // Turn off UMA.
   [[EarlGrey
       selectElementWithMatcher:chrome_test_util::TableViewSwitchCell(
@@ -250,9 +263,18 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   // Open UMA dialog again.
   [[self elementInteractionWithGreyMatcher:manageUMALinkMatcher
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
-  [ChromeEarlGreyUI waitForAppToIdle];
+
+  // Wait for the switch cell in the toggled-off state before turning it back
+  // on.
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:
+                      grey_allOf(chrome_test_util::TableViewSwitchCell(
+                                     kImproveChromeItemAccessibilityIdentifier,
+                                     /*is_toggled_on=*/NO,
+                                     /*enabled=*/YES),
+                                 grey_sufficientlyVisible(), nil)];
+
   // Turn UMA back on.
   [[EarlGrey
       selectElementWithMatcher:chrome_test_util::TableViewSwitchCell(
@@ -260,6 +282,15 @@ id<GREYMatcher> ManageUMALinkMatcher() {
                                    /*is_toggled_on=*/NO,
                                    /*enabled=*/YES)]
       performAction:chrome_test_util::TurnTableViewSwitchOn(YES)];
+
+  // Wait for the switch cell to reflect the toggled-on state before closing.
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:
+                      grey_allOf(chrome_test_util::TableViewSwitchCell(
+                                     kImproveChromeItemAccessibilityIdentifier,
+                                     /*is_toggled_on=*/YES,
+                                     /*enabled=*/YES),
+                                 grey_sufficientlyVisible(), nil)];
+
   // Close UMA dialog.
   [[EarlGrey
       selectElementWithMatcher:chrome_test_util::NavigationBarDoneButton()]
@@ -268,7 +299,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackSecondaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Check that UMA is on.
   GREYAssertTrue(
@@ -291,7 +322,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
                                                ManageUMALinkMatcher(),
                                                grey_sufficientlyVisible(), nil)
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   [ChromeEarlGreyUI waitForAppToIdle];
   // Turn off UMA.
@@ -309,7 +340,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Accept sync.
   [self acceptSyncOrHistory];
@@ -326,6 +357,8 @@ id<GREYMatcher> ManageUMALinkMatcher() {
 }
 
 // Tests FRE with UMA default value and with sign-in.
+TAG_SMOKE_TEST(FirstRunWithoutSearchEngineChoiceTestCase,
+               testWithUMACheckedAndSignin);
 - (void)testWithUMACheckedAndSignin {
   // Add identity.
   FakeSystemIdentity* fakeIdentity = [FakeSystemIdentity fakeIdentity1];
@@ -337,7 +370,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Accept sync.
   [self acceptSyncOrHistory];
@@ -353,6 +386,30 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [self verifySyncOrHistoryEnabled:YES];
 }
 
+// Tests FRE with identity requiring reauthentication. The user signs in but
+// retains persistent auth error status.
+- (void)testWithUMACheckedAndSigninNeedsReauth {
+  // Add identity needing reauthentication.
+  FakeSystemIdentity* fakeIdentity = [FakeSystemIdentity fakeIdentity1];
+  [SigninEarlGrey addFakeIdentity:fakeIdentity];
+  [SigninEarlGrey setPersistentAuthErrorForAccount:CoreAccountId::FromGaiaId(
+                                                       fakeIdentity.gaiaId)];
+
+  // Verify 2 steps FRE.
+  [self verifyEnterpriseWelcomeScreenIsDisplayedWithFRESigninIntent:
+            FRESigninIntentRegular];
+  // Accept sign-in.
+  [[self elementInteractionWithGreyMatcher:chrome_test_util::
+                                               ButtonStackPrimaryButton()
+                      scrollViewIdentifier:
+                          kButtonStackScrollViewAccessibilityIdentifier]
+      performAction:grey_tap()];
+  // Accept sync.
+  [self acceptSyncOrHistory];
+  // Check signed in.
+  [SigninEarlGrey verifySignedInWithFakeIdentity:fakeIdentity];
+}
+
 // Tests FRE with UMA default value, with sign-in and no sync.
 - (void)testWithUMACheckedAndSigninAndNoSync {
   // Add identity.
@@ -365,13 +422,13 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Refuse sync.
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackSecondaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Check that UMA is on.
   GREYAssertTrue(
@@ -398,7 +455,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Check that UMA is on.
   GREYAssertTrue(
@@ -423,7 +480,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Accept sync.
   [self acceptSyncOrHistory];
@@ -457,13 +514,13 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Refuse history sync.
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackSecondaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Check that UMA is on.
   GREYAssertTrue(
@@ -496,7 +553,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Check that UMA is on.
   GREYAssertTrue(
@@ -527,7 +584,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackSecondaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Check that UMA is on.
   GREYAssertTrue(
@@ -562,7 +619,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Accept sync.
   [self acceptSyncOrHistory];
@@ -592,7 +649,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Accept sync.
   [self acceptSyncOrHistory];
@@ -606,9 +663,8 @@ id<GREYMatcher> ManageUMALinkMatcher() {
 
 #pragma mark - Supervised User
 
-// TODO(crbug.com/40070867): This test is failing.
 // Tests FRE with UMA default value and with sign-in for a supervised user.
-- (void)DISABLED_testWithUMACheckedAndSigninSupervised {
+- (void)testWithUMACheckedAndSigninSupervised {
   // Add a fake supervised identity to the device.
   FakeSystemIdentity* fakeSupervisedIdentity =
       [FakeSystemIdentity fakeIdentity1];
@@ -624,7 +680,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Accept sync.
   [self acceptSyncOrHistory];
@@ -655,7 +711,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   [SigninEarlGrey verifyPrimaryAccountWithEmail:fakeIdentity.userEmail];
   // Verify that the History Sync Opt-In screen is shown.
@@ -677,7 +733,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Verify that latency metrics are recorded.
   GREYAssertNil([MetricsAppInterface
@@ -723,7 +779,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   [SigninEarlGrey verifyPrimaryAccountWithEmail:fakeIdentity.userEmail];
   // Verify that the History Sync Opt-In screen is shown.
@@ -746,7 +802,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackSecondaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Verify that History Sync buttons metrics are recorded.
   GREYAssertNil(
@@ -770,7 +826,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   [SigninEarlGrey verifyPrimaryAccountWithEmail:fakeIdentity.userEmail];
   // Wait for the History Sync Opt-In screen.
@@ -798,7 +854,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Verify that latency metrics are recorded later for when the capability is
   // not immediately available.
@@ -841,7 +897,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   [SigninEarlGrey verifyPrimaryAccountWithEmail:fakeIdentity.userEmail];
   // Wait for the History Sync Opt-In screen.
@@ -852,7 +908,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackSecondaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Verify that latency metrics are recorded later for when the capability is
   // not immediately available.
@@ -893,7 +949,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   FakeSystemIdentity* fakeIdentity = [FakeSystemIdentity fakeIdentity1];
   [SigninEarlGreyUI addFakeAccountInFakeAddAccountMenu:fakeIdentity];
@@ -910,7 +966,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Verify that the History Sync Opt-In screen is shown.
   [[EarlGrey
@@ -936,7 +992,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackSecondaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   [SigninEarlGrey verifySignedOut];
   // Verify that the History Sync Opt-In screen is hidden.
@@ -958,7 +1014,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   [SigninEarlGrey verifyPrimaryAccountWithEmail:fakeIdentity.userEmail];
   // Verify that the History Sync Opt-In screen is shown.
@@ -973,7 +1029,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
                                                grey_text(disclaimerText),
                                                grey_sufficientlyVisible(), nil)
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       assertWithMatcher:grey_notNil()];
   // Verify that buttons have the expected colors.
   [[EarlGrey
@@ -990,7 +1046,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Verify that History Sync buttons metrics are recorded.
   GREYAssertNil(
@@ -1018,7 +1074,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
                                                grey_text(subtitle),
                                                grey_sufficientlyVisible(), nil)
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       assertWithMatcher:grey_notNil()];
 }
 
@@ -1045,13 +1101,13 @@ id<GREYMatcher> ManageUMALinkMatcher() {
                                                grey_text(subtitle),
                                                grey_sufficientlyVisible(), nil)
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       assertWithMatcher:grey_notNil()];
   // Accept sign-in.
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   [SigninEarlGrey verifyPrimaryAccountWithEmail:fakeIdentity.userEmail];
   // Verify that the History Sync Opt-In screen is hidden.
@@ -1086,13 +1142,13 @@ id<GREYMatcher> ManageUMALinkMatcher() {
                                                grey_text(subtitle),
                                                grey_sufficientlyVisible(), nil)
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       assertWithMatcher:grey_notNil()];
   // Accept sign-in.
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   [SigninEarlGrey verifyPrimaryAccountWithEmail:fakeIdentity.userEmail];
   // Verify that the History Sync Opt-In screen is hidden.
@@ -1127,13 +1183,13 @@ id<GREYMatcher> ManageUMALinkMatcher() {
                                                grey_text(subtitle),
                                                grey_sufficientlyVisible(), nil)
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       assertWithMatcher:grey_notNil()];
   // Accept sign-in.
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   [SigninEarlGrey verifyPrimaryAccountWithEmail:fakeIdentity.userEmail];
   // Verify that the History Sync Opt-In screen is shown.
@@ -1153,13 +1209,13 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Accept History Sync.
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Verify that the default browser screen is shown.
   [self verifyDefaultBrowserIsDisplayed];
@@ -1190,13 +1246,13 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Refuse History Sync.
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackSecondaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Verify that the default browser screen is shown.
   [self verifyDefaultBrowserIsDisplayed];
@@ -1227,7 +1283,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   [[self elementInteractionWithGreyMatcher:chrome_test_util::
                                                ButtonStackPrimaryButton()
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   // Verify that the History Sync Opt-In screen is shown.
   [[EarlGrey
@@ -1254,8 +1310,9 @@ id<GREYMatcher> ManageUMALinkMatcher() {
 
 @end
 
-// Test first run stages with the updated FRE sequence. The Best Features screen
-// feature is disabled when the updated FRE sequence feature is enabled.
+// Test first run stages with the updated FRE sequence. When there are no
+// identities on the account, the sign-in/sync screens are skipped and the DB
+// promo is shown first with the UMA disclaimer.
 @interface FirstRunWithUpdatedFRESequenceTestCase : FirstRunTestCaseBase
 
 @end
@@ -1264,18 +1321,19 @@ id<GREYMatcher> ManageUMALinkMatcher() {
 
 - (AppLaunchConfiguration)appConfigurationForTestCase {
   AppLaunchConfiguration config = [super appConfigurationForTestCase];
-  config.additional_args.push_back("--enable-features=UpdatedFirstRunSequence");
+  std::erase(config.additional_args,
+             std::string("-") + test_switches::kAddFakeIdentitiesAtStartup);
+  config.features_disabled.push_back(kAuthenticationFlowReauthFirstKillswitch);
   config.additional_args.push_back(
       "--disable-features=AnimatedDefaultBrowserPromoInFRE");
   return config;
 }
 
-#pragma mark - Tests
+#pragma mark - No Account Tests
 
-// Tests FRE with UMA default value when the default browser promo is first in
-// the sequence.
-- (void)testWithUMAChecked_DBPromoFirst {
-  // Verify DB promo and disclaimer string.
+// Tests FRE with UMA default value.
+- (void)testWithoutAccount_UMAChecked {
+  // Verify DB promo is first in the FRE and the disclaimer string.
   [self verifyDefaultBrowserIsDisplayedWithScreenIntent:
             FREDefaultBrowserIntent::kRegular];
   // Skip default browser promo.
@@ -1284,16 +1342,15 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   GREYAssertTrue(
       [FirstRunAppInterface isUMACollectionEnabled],
       @"kMetricsReportingEnabled pref was unexpectedly false by default.");
-  // Verify that sign-in screen is displayed.
+  // Verify that sign-in screen is skipped and FRE is completed.
   [[EarlGrey selectElementWithMatcher:
                  grey_accessibilityID(
                      first_run::kFirstRunSignInScreenAccessibilityIdentifier)]
-      assertWithMatcher:grey_notNil()];
+      assertWithMatcher:grey_nil()];
 }
 
-// Tests FRE with UMA off when the default browser promo is first in the
-// sequence.
-- (void)testWithUMAUnchecked_DBPromoFirst {
+// Tests FRE with UMA off.
+- (void)testWithoutAccount_UMAUnchecked {
   // Verify DB promo and disclaimer string.
   [self verifyDefaultBrowserIsDisplayedWithScreenIntent:
             FREDefaultBrowserIntent::kRegular];
@@ -1302,7 +1359,7 @@ id<GREYMatcher> ManageUMALinkMatcher() {
                                                ManageUMALinkMatcher(),
                                                grey_sufficientlyVisible(), nil)
                       scrollViewIdentifier:
-                          kPromoStyleScrollViewAccessibilityIdentifier]
+                          kButtonStackScrollViewAccessibilityIdentifier]
       performAction:grey_tap()];
   [ChromeEarlGreyUI waitForAppToIdle];
   // Turn off UMA.
@@ -1322,28 +1379,21 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   GREYAssertFalse(
       [FirstRunAppInterface isUMACollectionEnabled],
       @"kMetricsReportingEnabled pref was unexpectedly true by default.");
-  // Verify that sign-in screen is displayed.
+  // Verify that sign-in screen is skipped and FRE is completed.
   [[EarlGrey selectElementWithMatcher:
                  grey_accessibilityID(
                      first_run::kFirstRunSignInScreenAccessibilityIdentifier)]
-      assertWithMatcher:grey_notNil()];
-  ;
+      assertWithMatcher:grey_nil()];
 }
 
 #pragma mark - Enterprise tests
 
 // Tests that the UMA link does not appear in FRE when UMA is disabled by
-// enterprise policy and the default browser promo is the first screen in the
-// sequence.
-- (void)testUMADisabledByPolicy_DBPromoFirst {
-  // Configure the policy to disable UMA.
+// enterprise policy and there are no accounts on the device.
+- (void)testWithoutAccount_UMADisabledByPolicy {
   [self relaunchAppWithPolicyKey:policy::key::kMetricsReportingEnabled
                   xmlPolicyValue:"<false/>"];
-  FakeSystemIdentity* fakeIdentity = [FakeSystemIdentity fakeIdentity1];
-  GREYAssertTrue(
-      [SigninEarlGrey isIdentityAdded:fakeIdentity],
-      @"Identity not added by kSignInAtStartup flag, in "
-      @"`relaunchAppWithPolicyKey:xmlPolicyValue:`, during the relaunch.");
+
   // Verify DB promo with no UMA footer.
   [self verifyDefaultBrowserIsDisplayedWithScreenIntent:
             FREDefaultBrowserIntent::kEnterpriseWithoutUMADisclaimer];
@@ -1353,6 +1403,11 @@ id<GREYMatcher> ManageUMALinkMatcher() {
   GREYAssertFalse(
       [FirstRunAppInterface isUMACollectionEnabled],
       @"kMetricsReportingEnabled pref was unexpectedly true by default.");
+  // Verify that sign-in screen is skipped and FRE is completed.
+  [[EarlGrey selectElementWithMatcher:
+                 grey_accessibilityID(
+                     first_run::kFirstRunSignInScreenAccessibilityIdentifier)]
+      assertWithMatcher:grey_nil()];
 }
 
 @end

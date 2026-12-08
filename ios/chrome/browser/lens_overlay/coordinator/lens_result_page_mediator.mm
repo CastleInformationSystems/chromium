@@ -12,10 +12,10 @@
 #import "base/strings/sys_string_conversions.h"
 #import "components/lens/lens_url_utils.h"
 #import "ios/chrome/browser/context_menu/ui_bundled/context_menu_configuration_provider.h"
-#import "ios/chrome/browser/lens_overlay/coordinator/lens_overlay_availability.h"
 #import "ios/chrome/browser/lens_overlay/coordinator/lens_overlay_tab_change_audience.h"
 #import "ios/chrome/browser/lens_overlay/coordinator/lens_result_page_mediator_delegate.h"
 #import "ios/chrome/browser/lens_overlay/model/lens_overlay_url_utils.h"
+#import "ios/chrome/browser/lens_overlay/public/lens_overlay_availability.h"
 #import "ios/chrome/browser/lens_overlay/ui/lens_overlay_error_handler.h"
 #import "ios/chrome/browser/lens_overlay/ui/lens_result_page_consumer.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
@@ -44,6 +44,7 @@
 #import "net/base/apple/url_conversions.h"
 #import "net/base/url_util.h"
 #import "ui/base/l10n/l10n_util_mac.h"
+#import "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #import "url/gurl.h"
 
 namespace {
@@ -124,6 +125,15 @@ BOOL IsMaximizeBottomSheetURL(const GURL& URL) {
   return base::EqualsCaseInsensitiveASCII(host, "resultpanel-header-hide");
 }
 
+// Detect if the AIM overlay is displayed based on the fragment.
+BOOL IsAIMOverlayShownUrl(const GURL& URL) {
+  if (!(lens::IsGoogleHostURL(URL) && URLHasLensRequestQueryParam(URL))) {
+    return NO;
+  }
+
+  return URL.ref().find("aimos=1") != std::string::npos;
+}
+
 // Maps `value` of the closed interval [`in_min`, `in_max`] to
 // [`out_min`, `out_max`].
 float IntervalMap(float value,
@@ -188,6 +198,8 @@ inline constexpr char kDarkModeParameterDarkValue[] = "1";
   float _lastCommitedProgress;
   /// Most recent loaded HTTP headers.
   NSDictionary<NSString*, NSString*>* _latestHttpHeaders;
+  /// Whether the AIM overlay is currently displayed.
+  BOOL _isAIMOverlayShown;
 }
 
 - (instancetype)
@@ -279,10 +291,12 @@ inline constexpr char kDarkModeParameterDarkValue[] = "1";
     _latestHttpHeaders = [httpHeaders copy];
   }
   NSMutableDictionary<NSString*, NSString*>* headers =
-      [_latestHttpHeaders mutableCopy] ?: [NSMutableDictionary dictionary];
-  // Add variation headers last, because they have precedence.
-  [headers addEntriesFromDictionary:web_navigation_util::VariationHeadersForURL(
-                                        URL, _isIncognito)];
+      [web_navigation_util::VariationHeadersForURL(URL, _isIncognito)
+          mutableCopy];
+  if (_latestHttpHeaders) {
+    // Add latest HTTP headers last, because they have precedence.
+    [headers addEntriesFromDictionary:_latestHttpHeaders];
+  }
   webParams.extra_headers = headers;
 
   _webState->GetNavigationManager()->LoadURLWithParams(webParams);
@@ -334,6 +348,10 @@ inline constexpr char kDarkModeParameterDarkValue[] = "1";
       return;
     }
 
+    if (!URL.SchemeIsHTTPOrHTTPS()) {
+      return;
+    }
+
     [self.delegate lensResultPageOpenURLInNewTabRequested:URL];
     [self.delegate
          lensResultPageMediator:self
@@ -349,8 +367,7 @@ inline constexpr char kDarkModeParameterDarkValue[] = "1";
     [self.delegate
          lensResultPageMediator:self
         didOpenNewTabFromSource:lens::LensOverlayNewTabSource::kExploreBarTab];
-  } else if (base::FeatureList::IsEnabled(kLensSearchHeadersCheckEnabled) &&
-             requestInfo.target_frame_is_main && lens::IsGoogleHostURL(URL) &&
+  } else if (requestInfo.target_frame_is_main && lens::IsGoogleHostURL(URL) &&
              [self shouldAddHeaders:request]) {
     // Only attach headers for navigation clicks targeting main frame.
     [self loadResultsURL:URL httpHeaders:_latestHttpHeaders];
@@ -408,9 +425,20 @@ inline constexpr char kDarkModeParameterDarkValue[] = "1";
 - (void)webState:(web::WebState*)webState
     didStartNavigation:(web::NavigationContext*)navigationContext {
   BOOL isSameDocument = navigationContext->IsSameDocument();
-  // Disregard same document navigation from initiating progress loading.
   if (!isSameDocument) {
+    // Reset progress for new page.
     _lastCommitedProgress = 0;
+  }
+
+  // Check for overlay status.
+  GURL URL = navigationContext->GetUrl();
+  if (IsAIMOverlayShownUrl(URL)) {
+    _isAIMOverlayShown = YES;
+    [self.bottomSheetCommands requestMaximizeBottomSheet];
+    [self.bottomSheetCommands hideSearchBar];
+  } else if (_isAIMOverlayShown) {
+    _isAIMOverlayShown = NO;
+    [self.bottomSheetCommands showSearchBar];
   }
 }
 
@@ -464,7 +492,7 @@ inline constexpr char kDarkModeParameterDarkValue[] = "1";
     web::Referrer referrer(_webState->GetLastCommittedURL(),
                            web::ReferrerPolicyDefault);
     _webState->OpenURL(web::WebState::OpenURLParams(
-        URLToLoad, referrer, WindowOpenDisposition::CURRENT_TAB,
+        URLToLoad, referrer, ui::mojom::WindowOpenDisposition::kCurrentTab,
         ui::PAGE_TRANSITION_LINK, false));
   }
 }
@@ -500,6 +528,11 @@ inline constexpr char kDarkModeParameterDarkValue[] = "1";
       return nullptr;
     }
   }
+
+  if (!URL.SchemeIsHTTPOrHTTPS()) {
+    return nullptr;
+  }
+
   // Open the URL in a new tab.
   [self.delegate lensResultPageOpenURLInNewTabRequested:URL];
   [self.delegate
@@ -513,7 +546,26 @@ inline constexpr char kDarkModeParameterDarkValue[] = "1";
 
 - (web::WebState*)webState:(web::WebState*)webState
          openURLWithParams:(const web::WebState::OpenURLParams&)params {
-  return _browserWebStateDelegate->OpenURLFromWebState(webState, params);
+  switch (params.disposition) {
+    case ui::mojom::WindowOpenDisposition::kNewForegroundTab:
+    case ui::mojom::WindowOpenDisposition::kNewBackgroundTab:
+    case ui::mojom::WindowOpenDisposition::kNewPopup: {
+      // `webState` is standalone and not part of any `WebStateList`, so
+      // `_browserWebStateDelegate->OpenURLFromWebState` cannot be used to open
+      // a new tab (it expects `webState` to be present in the `WebStateList` as
+      // the opener). Ask the delegate to open the URL in a new tab instead.
+      if (!params.url.SchemeIsHTTPOrHTTPS()) {
+        return nullptr;
+      }
+      [self.delegate lensResultPageOpenURLInNewTabRequested:params.url];
+      [self.delegate lensResultPageMediator:self
+                    didOpenNewTabFromSource:lens::LensOverlayNewTabSource::
+                                                kWebNavigation];
+      return nullptr;
+    }
+    default:
+      return _browserWebStateDelegate->OpenURLFromWebState(webState, params);
+  }
 }
 
 - (web::JavaScriptDialogPresenter*)javaScriptDialogPresenterForWebState:
@@ -544,6 +596,22 @@ inline constexpr char kDarkModeParameterDarkValue[] = "1";
                                  (void (^)(SecIdentityRef))handler {
   _browserWebStateDelegate->OnAuthRequired(webState, protectionSpace,
                                            base::BindOnce(handler));
+}
+
+- (void)webState:(web::WebState*)webState
+    didRequestProxyAuthForProtectionSpace:(NSURLProtectionSpace*)protectionSpace
+                       proposedCredential:(NSURLCredential*)proposedCredential
+                          failureResponse:(NSURLResponse*)failureResponse
+                        completionHandler:(void (^)(NSString* username,
+                                                    NSString* password,
+                                                    NSError* error))handler
+    API_AVAILABLE(ios(18.1)) {
+  if (!handler) {
+    return;
+  }
+  _browserWebStateDelegate->OnProxyAuthChallenge(
+      webState, protectionSpace, proposedCredential, failureResponse,
+      base::BindOnce(handler));
 }
 
 // This API can be used to show custom input views in the web view.

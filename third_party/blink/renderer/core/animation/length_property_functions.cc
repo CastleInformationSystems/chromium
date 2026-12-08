@@ -16,6 +16,7 @@ Length::ValueRange LengthPropertyFunctions::GetValueRange(
     case CSSPropertyID::kBorderLeftWidth:
     case CSSPropertyID::kBorderRightWidth:
     case CSSPropertyID::kBorderTopWidth:
+    case CSSPropertyID::kFitTolerance:
     case CSSPropertyID::kFlexBasis:
     case CSSPropertyID::kHeight:
     case CSSPropertyID::kLineHeight:
@@ -28,6 +29,7 @@ Length::ValueRange LengthPropertyFunctions::GetValueRange(
     case CSSPropertyID::kPaddingLeft:
     case CSSPropertyID::kPaddingRight:
     case CSSPropertyID::kPaddingTop:
+    case CSSPropertyID::kPathLength:
     case CSSPropertyID::kPerspective:
     case CSSPropertyID::kR:
     case CSSPropertyID::kRx:
@@ -154,15 +156,6 @@ bool LengthPropertyFunctions::GetInitialLength(
     case CSSPropertyID::kOutlineWidth:
       result = Length::Fixed(ComputedStyleInitialValues::InitialOutlineWidth());
       return true;
-    case CSSPropertyID::kColumnRuleWidth:
-      result =
-          Length::Fixed(ComputedStyleInitialValues::InitialColumnRuleWidth()
-                            .GetLegacyValue());
-      return true;
-    case CSSPropertyID::kRowRuleWidth:
-      result = Length::Fixed(
-          ComputedStyleInitialValues::InitialRowRuleWidth().GetLegacyValue());
-      return true;
     default:
       return GetLength(property, initial_style, result);
   }
@@ -185,6 +178,13 @@ bool LengthPropertyFunctions::GetLength(const CSSProperty& property,
     case CSSPropertyID::kCy:
       result = style.Cy();
       success = true;
+      break;
+    case CSSPropertyID::kFitTolerance:
+      if (!style.GetFitTolerance().IsNormal() &&
+          !style.GetFitTolerance().IsInfinite()) {
+        result = style.GetFitTolerance().GetLength();
+        success = true;
+      }
       break;
     case CSSPropertyID::kFlexBasis:
       result = style.FlexBasis();
@@ -250,6 +250,10 @@ bool LengthPropertyFunctions::GetLength(const CSSProperty& property,
       result = style.PaddingTop();
       success = true;
       break;
+    case CSSPropertyID::kPathLength:
+      result = style.PathLength();
+      success = true;
+      break;
     case CSSPropertyID::kR:
       result = style.R();
       success = true;
@@ -273,6 +277,12 @@ bool LengthPropertyFunctions::GetLength(const CSSProperty& property,
     case CSSPropertyID::kStrokeDashoffset:
       result = style.StrokeDashOffset();
       success = true;
+      break;
+    case CSSPropertyID::kTextDecorationThickness:
+      if (!style.GetTextDecorationThickness().IsFromFont()) {
+        result = style.GetTextDecorationThickness().Thickness();
+        success = true;
+      }
       break;
     case CSSPropertyID::kTextIndent:
       result = style.TextIndent();
@@ -316,31 +326,19 @@ bool LengthPropertyFunctions::GetLength(const CSSProperty& property,
       break;
 
     case CSSPropertyID::kBorderBottomWidth:
-      result =
-          RuntimeEnabledFeatures::DecoupleComputedBorderWidthFromStyleEnabled()
-              ? Length::Fixed(style.BorderBottomWidthInternal())
-              : Length::Fixed(style.BorderBottomWidth());
+      result = Length::Fixed(style.SpecifiedBorderBottomWidth());
       success = true;
       break;
     case CSSPropertyID::kBorderLeftWidth:
-      result =
-          RuntimeEnabledFeatures::DecoupleComputedBorderWidthFromStyleEnabled()
-              ? Length::Fixed(style.BorderLeftWidthInternal())
-              : Length::Fixed(style.BorderLeftWidth());
+      result = Length::Fixed(style.SpecifiedBorderLeftWidth());
       success = true;
       break;
     case CSSPropertyID::kBorderRightWidth:
-      result =
-          RuntimeEnabledFeatures::DecoupleComputedBorderWidthFromStyleEnabled()
-              ? Length::Fixed(style.BorderRightWidthInternal())
-              : Length::Fixed(style.BorderRightWidth());
+      result = Length::Fixed(style.SpecifiedBorderRightWidth());
       success = true;
       break;
     case CSSPropertyID::kBorderTopWidth:
-      result =
-          RuntimeEnabledFeatures::DecoupleComputedBorderWidthFromStyleEnabled()
-              ? Length::Fixed(style.BorderTopWidthInternal())
-              : Length::Fixed(style.BorderTopWidth());
+      result = Length::Fixed(style.SpecifiedBorderTopWidth());
       success = true;
       break;
     case CSSPropertyID::kLetterSpacing:
@@ -352,10 +350,7 @@ bool LengthPropertyFunctions::GetLength(const CSSProperty& property,
       success = true;
       break;
     case CSSPropertyID::kOutlineWidth:
-      result =
-          RuntimeEnabledFeatures::DecoupleComputedBorderWidthFromStyleEnabled()
-              ? Length::Fixed(style.OutlineWidthInternal())
-              : Length::Fixed(style.OutlineWidth());
+      result = Length::Fixed(style.OutlineWidth());
       success = true;
       break;
     case CSSPropertyID::kWebkitBorderHorizontalSpacing:
@@ -378,53 +373,37 @@ bool LengthPropertyFunctions::GetLength(const CSSProperty& property,
         success = true;
       }
       break;
-    case CSSPropertyID::kColumnRuleEdgeInsetEnd:
-      result = style.ColumnRuleEdgeInsetEnd();
+    case CSSPropertyID::kColumnRuleInsetCapEnd:
+      result = style.ColumnRuleInsetCapEnd();
       success = true;
       break;
-    case CSSPropertyID::kRowRuleEdgeInsetEnd:
-      result = style.RowRuleEdgeInsetEnd();
+    case CSSPropertyID::kRowRuleInsetCapEnd:
+      result = style.RowRuleInsetCapEnd();
       success = true;
       break;
-    case CSSPropertyID::kColumnRuleEdgeInsetStart:
-      result = style.ColumnRuleEdgeInsetStart();
+    case CSSPropertyID::kColumnRuleInsetCapStart:
+      result = style.ColumnRuleInsetCapStart();
       success = true;
       break;
-    case CSSPropertyID::kRowRuleEdgeInsetStart:
-      result = style.RowRuleEdgeInsetStart();
+    case CSSPropertyID::kRowRuleInsetCapStart:
+      result = style.RowRuleInsetCapStart();
       success = true;
       break;
-    case CSSPropertyID::kColumnRuleInteriorInsetEnd:
-      result = style.ColumnRuleInteriorInsetEnd();
+    case CSSPropertyID::kColumnRuleInsetJunctionEnd:
+      result = style.ColumnRuleInsetJunctionEnd();
       success = true;
       break;
-    case CSSPropertyID::kRowRuleInteriorInsetEnd:
-      result = style.RowRuleInteriorInsetEnd();
+    case CSSPropertyID::kRowRuleInsetJunctionEnd:
+      result = style.RowRuleInsetJunctionEnd();
       success = true;
       break;
-    case CSSPropertyID::kColumnRuleInteriorInsetStart:
-      result = style.ColumnRuleInteriorInsetStart();
+    case CSSPropertyID::kColumnRuleInsetJunctionStart:
+      result = style.ColumnRuleInsetJunctionStart();
       success = true;
       break;
-    case CSSPropertyID::kRowRuleInteriorInsetStart:
-      result = style.RowRuleInteriorInsetStart();
+    case CSSPropertyID::kRowRuleInsetJunctionStart:
+      result = style.RowRuleInsetJunctionStart();
       success = true;
-      break;
-    case CSSPropertyID::kColumnRuleWidth:
-      // TODO(crbug.com/357648037): Investigate whether we'll need a new way of
-      // handling multiple lengths.
-      if (style.ColumnRuleWidth().HasSingleValue()) {
-        result = Length::Fixed(style.ColumnRuleWidth().GetLegacyValue());
-        success = true;
-      }
-      break;
-    case CSSPropertyID::kRowRuleWidth:
-      // TODO(crbug.com/357648037): Investigate whether we'll need a new way of
-      // handling multiple lengths.
-      if (style.RowRuleWidth().HasSingleValue()) {
-        result = Length::Fixed(style.RowRuleWidth().GetLegacyValue());
-        success = true;
-      }
       break;
     case CSSPropertyID::kWebkitTransformOriginZ:
       result = Length::Fixed(style.GetTransformOrigin().Z());
@@ -442,7 +421,7 @@ bool LengthPropertyFunctions::GetLength(const CSSProperty& property,
       }
       break;
     case CSSPropertyID::kLineHeight: {
-      const Length& line_height = style.SpecifiedLineHeight();
+      const Length& line_height = style.LineHeight();
       // Percent Lengths are used to represent numbers on line-height.
       if (!line_height.HasPercent()) {
         result = line_height;
@@ -518,6 +497,30 @@ bool LengthPropertyFunctions::SetLength(const CSSProperty& property,
     case CSSPropertyID::kBottom:
       builder.SetBottom(value);
       return true;
+    case CSSPropertyID::kColumnRuleInsetCapEnd:
+      builder.SetColumnRuleInsetCapEnd(value);
+      return true;
+    case CSSPropertyID::kRowRuleInsetCapEnd:
+      builder.SetRowRuleInsetCapEnd(value);
+      return true;
+    case CSSPropertyID::kColumnRuleInsetCapStart:
+      builder.SetColumnRuleInsetCapStart(value);
+      return true;
+    case CSSPropertyID::kRowRuleInsetCapStart:
+      builder.SetRowRuleInsetCapStart(value);
+      return true;
+    case CSSPropertyID::kColumnRuleInsetJunctionEnd:
+      builder.SetColumnRuleInsetJunctionEnd(value);
+      return true;
+    case CSSPropertyID::kRowRuleInsetJunctionEnd:
+      builder.SetRowRuleInsetJunctionEnd(value);
+      return true;
+    case CSSPropertyID::kColumnRuleInsetJunctionStart:
+      builder.SetColumnRuleInsetJunctionStart(value);
+      return true;
+    case CSSPropertyID::kRowRuleInsetJunctionStart:
+      builder.SetRowRuleInsetJunctionStart(value);
+      return true;
     case CSSPropertyID::kCx:
       builder.SetCx(value);
       return true;
@@ -571,6 +574,9 @@ bool LengthPropertyFunctions::SetLength(const CSSProperty& property,
       return true;
     case CSSPropertyID::kPaddingTop:
       builder.SetPaddingTop(value);
+      return true;
+    case CSSPropertyID::kPathLength:
+      builder.SetPathLength(value);
       return true;
     case CSSPropertyID::kR:
       builder.SetR(value);

@@ -4,8 +4,6 @@
 
 package org.chromium.chrome.browser.compositor;
 
-import static org.chromium.build.NullUtil.assumeNonNull;
-
 import android.content.Context;
 import android.content.res.Resources;
 import android.graphics.Bitmap;
@@ -17,6 +15,10 @@ import androidx.annotation.ColorInt;
 
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniPtr;
+import org.jni_zero.JniType;
+import org.jni_zero.JniTypeToken;
+import org.jni_zero.JniUniquePtr;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.base.Token;
@@ -27,8 +29,8 @@ import org.chromium.chrome.browser.compositor.layouts.content.TitleBitmapFactory
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabFavicon;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
 import org.chromium.chrome.browser.tabmodel.TabGroupTitleUtils;
+import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tasks.tab_management.TabUiThemeProvider;
 import org.chromium.chrome.browser.tasks.tab_management.TabUiThemeUtil;
@@ -40,6 +42,7 @@ import org.chromium.ui.resources.ResourceManager;
 import org.chromium.ui.resources.dynamics.BitmapDynamicResource;
 import org.chromium.ui.resources.dynamics.DynamicResourceLoader;
 import org.chromium.ui.resources.dynamics.ViewResourceAdapter;
+import org.chromium.url.GURL;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -52,6 +55,9 @@ import java.util.Map;
 @JNINamespace("android")
 @NullMarked
 public class LayerTitleCache {
+    @JniType("::android::LayerTitleCache")
+    interface NativeLayerTitleCache extends JniTypeToken {}
+
     private final Context mContext;
     private final TabModelSelector mTabModelSelector;
 
@@ -60,6 +66,7 @@ public class LayerTitleCache {
     private final Map<Token, Integer> mSharedAvatarResIds = new HashMap<>();
     private final HashSet<Integer> mTabBubbles = new HashSet<>();
     private final BitmapDynamicResource mGlicButtonTextRes;
+    private final BitmapDynamicResource mGlicActorButtonTextRes;
     private final int mFaviconSize;
     private final int mSharedGroupAvatarPaddingPx;
     private final int mBubbleOuterCircleSize;
@@ -68,7 +75,7 @@ public class LayerTitleCache {
     private final @ColorInt int mBubbleFillColor;
     private final @ColorInt int mBubbleBorderColor;
 
-    private long mNativeLayerTitleCache;
+    private @Nullable JniUniquePtr<NativeLayerTitleCache> mNativeLayerTitleCache;
     private final ResourceManager mResourceManager;
 
     private @Nullable FaviconHelper mFaviconHelper;
@@ -84,8 +91,8 @@ public class LayerTitleCache {
      * @param context The Android {@link Context}.
      * @param resourceManager The manager for static resources to be used by native layers.
      * @param tabStripHeightPx The height of the tab strip in pixels.
-     * @param tabModelSelector The {@link TabModelSelector} to retrieve {@link TabGroupModelFilter}
-     *     and get {@link Tab} by id.
+     * @param tabModelSelector The {@link TabModelSelector} to retrieve {@link TabModel} and get
+     *     {@link Tab} by id.
      */
     public LayerTitleCache(
             Context context,
@@ -109,6 +116,7 @@ public class LayerTitleCache {
         mDarkTitleBitmapFactory =
                 new TitleBitmapFactory(context, /* incognito= */ true, tabStripHeightPx);
         mGlicButtonTextRes = new BitmapDynamicResource(View.generateViewId());
+        mGlicActorButtonTextRes = new BitmapDynamicResource(View.generateViewId());
         mDefaultFaviconHelper = new DefaultFaviconHelper();
         mBubbleOuterCircleSize =
                 res.getDimensionPixelSize(R.dimen.compositor_tab_title_favicon_bubble_outer_size);
@@ -143,13 +151,13 @@ public class LayerTitleCache {
             mFaviconHelper = null;
         }
 
-        if (mNativeLayerTitleCache == 0) return;
-        LayerTitleCacheJni.get().destroy(mNativeLayerTitleCache);
-        mNativeLayerTitleCache = 0;
+        if (mNativeLayerTitleCache == null) return;
+        mNativeLayerTitleCache.destroy();
+        mNativeLayerTitleCache = null;
     }
 
     @CalledByNative
-    private long getNativePtr() {
+    private @Nullable JniPtr<NativeLayerTitleCache> getNativePtr() {
         return mNativeLayerTitleCache;
     }
 
@@ -172,6 +180,7 @@ public class LayerTitleCache {
         } else {
             mTabBubbles.remove(tabId);
         }
+        if (mNativeLayerTitleCache == null) return;
         LayerTitleCacheJni.get().updateTabBubble(mNativeLayerTitleCache, tabId, showBubble);
     }
 
@@ -213,7 +222,7 @@ public class LayerTitleCache {
                 fetchFaviconFromHistory);
 
         boolean showBubble = mTabBubbles.contains(tab.getId());
-        if (mNativeLayerTitleCache != 0) {
+        if (mNativeLayerTitleCache != null) {
             String tabTitle = tab.getTitle();
             boolean isRtl =
                     tabTitle != null
@@ -234,11 +243,10 @@ public class LayerTitleCache {
 
     @CalledByNative
     private void buildUpdatedGroupTitle(Token groupId, boolean incognito) {
-        TabGroupModelFilter filter = mTabModelSelector.getTabGroupModelFilter(incognito);
-        assumeNonNull(filter);
-        if (!filter.tabGroupExists(groupId)) return;
+        TabModel tabModel = mTabModelSelector.getModel(incognito);
+        if (!tabModel.containsTabGroup(groupId)) return;
 
-        String titleString = TabGroupTitleUtils.getDisplayableTitle(mContext, filter, groupId);
+        String titleString = TabGroupTitleUtils.getDisplayableTitle(mContext, tabModel, groupId);
         getUpdatedGroupTitle(groupId, titleString, incognito);
     }
 
@@ -262,21 +270,24 @@ public class LayerTitleCache {
             title.register();
         }
 
-        TabGroupModelFilter filter = mTabModelSelector.getCurrentTabGroupModelFilter();
-        assert filter != null;
+        TabModel tabModel = mTabModelSelector.getCurrentModel();
         Bitmap titleBitmap =
-                titleBitmapFactory.getGroupTitleBitmap(filter, mContext, groupId, titleString);
+                titleBitmapFactory.getGroupTitleBitmap(tabModel, mContext, groupId, titleString);
         if (titleBitmap == null) return;
         title.set(titleBitmap);
 
         Integer avatarResId = mSharedAvatarResIds.get(groupId);
         ViewResourceAdapter avatarResource = null;
+        int nativeAvatarResId = Resources.ID_NULL;
         if (avatarResId != null) {
             avatarResource = getResourceAdapterFromLoader(avatarResId);
-            if (avatarResource != null) avatarResource.invalidate(null);
+            if (avatarResource != null) {
+                avatarResource.invalidate(null);
+                nativeAvatarResId = avatarResId;
+            }
         }
 
-        if (mNativeLayerTitleCache != 0) {
+        if (mNativeLayerTitleCache != null) {
             boolean isRtl =
                     titleString != null
                             && LocalizationUtils.getFirstStrongCharacterDirection(titleString)
@@ -286,7 +297,7 @@ public class LayerTitleCache {
                             mNativeLayerTitleCache,
                             groupId,
                             title.getTitleResId(),
-                            avatarResource == null ? Resources.ID_NULL : avatarResId,
+                            nativeAvatarResId,
                             avatarResource == null ? 0 : mSharedGroupAvatarPaddingPx,
                             incognito,
                             isRtl);
@@ -298,7 +309,7 @@ public class LayerTitleCache {
      * @param titleString The title to measure.
      * @return The width in px of the title.
      */
-    public int getTitleWidth(boolean incognito, String titleString) {
+    public int getTitleWidth(boolean incognito, @Nullable String titleString) {
         if (titleString == null) return 0;
 
         TitleBitmapFactory titleBitmapFactory =
@@ -307,33 +318,50 @@ public class LayerTitleCache {
     }
 
     /**
+     * @param titleString The button text to measure.
+     * @return The width in px of the button text.
+     */
+    public int getButtonTextWidth(@Nullable String titleString) {
+        if (titleString == null) return 0;
+        return mStandardTitleBitmapFactory.getButtonTextWidth(titleString);
+    }
+
+    /**
      * Updates the Glic button text texture.
      *
-     * @param titleString the text to be displayed on the button
-     * @return the resource ID for the generated text bitmap.
+     * @param titleString The text to be displayed on the button.
+     * @param isActor Whether the button is the actor button.
+     * @param isIncognito Whether the button is in incognito mode.
+     * @return The resource ID for the generated text bitmap.
      */
-    public int getUpdatedGlicButtonText(@Nullable String titleString) {
+    public int getUpdatedGlicButtonText(
+            @Nullable String titleString, boolean isActor, boolean isIncognito) {
+        BitmapDynamicResource res = isActor ? mGlicActorButtonTextRes : mGlicButtonTextRes;
         if (TextUtils.isEmpty(titleString)) {
-            mResourceManager
-                    .getDynamicResourceLoader()
-                    .unregisterResource(mGlicButtonTextRes.getResId());
+            mResourceManager.getDynamicResourceLoader().unregisterResource(res.getResId());
             return Resources.ID_NULL;
         }
 
-        Bitmap titleBitmap = mStandardTitleBitmapFactory.getButtonTextBitmap(titleString);
-        mGlicButtonTextRes.setBitmap(titleBitmap);
-        if (mResourceManager.getDynamicResourceLoader().getResource(mGlicButtonTextRes.getResId())
-                == null) {
-            mResourceManager
-                    .getDynamicResourceLoader()
-                    .registerResource(mGlicButtonTextRes.getResId(), mGlicButtonTextRes);
+        TitleBitmapFactory titleBitmapFactory =
+                isIncognito ? mDarkTitleBitmapFactory : mStandardTitleBitmapFactory;
+        Bitmap titleBitmap = titleBitmapFactory.getButtonTextBitmap(titleString);
+        res.setBitmap(titleBitmap);
+        if (mResourceManager.getDynamicResourceLoader().getResource(res.getResId()) == null) {
+            mResourceManager.getDynamicResourceLoader().registerResource(res.getResId(), res);
         }
 
-        return mGlicButtonTextRes.getResId();
+        return res.getResId();
     }
 
     private void fetchFaviconForTab(final Tab tab) {
-        fetchFaviconWithCallback(tab, (favicon, iconUrl) -> updateFaviconFromHistory(tab, favicon));
+        final GURL originalUrl = tab.getUrl();
+        fetchFaviconWithCallback(
+                tab,
+                (favicon, iconUrl) -> {
+                    if (originalUrl.equals(tab.getUrl())) {
+                        updateFaviconFromHistory(tab, favicon);
+                    }
+                });
     }
 
     /**
@@ -350,10 +378,18 @@ public class LayerTitleCache {
             // See TabListFaviconProvider#getFaviconForTabAsync for more detailed notes.
             // TODO(crbug.com/394165786): Unify with the aforementioned TabListFaviconProvider code.
             mFaviconHelper.getForeignFaviconImageForURL(
-                    tab.getProfile(), tab.getUrl(), mFaviconSize, callback);
+                    tab.getProfile(),
+                    tab.getUrl(),
+                    mFaviconSize,
+                    /* fallbackToHost= */ false,
+                    callback);
         } else {
             mFaviconHelper.getLocalFaviconImageForURL(
-                    tab.getProfile(), tab.getUrl(), mFaviconSize, callback);
+                    tab.getProfile(),
+                    tab.getUrl(),
+                    mFaviconSize,
+                    /* fallbackToHost= */ false,
+                    callback);
         }
     }
 
@@ -414,12 +450,11 @@ public class LayerTitleCache {
         FaviconTitle title = mTabTitles.get(tabId);
         if (title == null) return;
 
-        boolean showBubble = mTabBubbles.contains(tab.getId());
         if (!title.updateFaviconFromHistory(faviconBitmap)) return;
 
-        if (mNativeLayerTitleCache != 0) {
+        if (mNativeLayerTitleCache != null) {
             LayerTitleCacheJni.get()
-                    .updateIcon(mNativeLayerTitleCache, tabId, title.getFaviconResId(), showBubble);
+                    .updateIcon(mNativeLayerTitleCache, tabId, title.getFaviconResId());
         }
     }
 
@@ -428,7 +463,7 @@ public class LayerTitleCache {
         if (title == null) return;
         title.unregister();
         mTabTitles.remove(tabId);
-        if (mNativeLayerTitleCache == 0) return;
+        if (mNativeLayerTitleCache == null) return;
         LayerTitleCacheJni.get()
                 .updateLayer(
                         mNativeLayerTitleCache,
@@ -445,7 +480,7 @@ public class LayerTitleCache {
         if (title == null) return;
         title.unregister();
         mGroupTitles.remove(groupId);
-        if (mNativeLayerTitleCache == 0) return;
+        if (mNativeLayerTitleCache == null) return;
         LayerTitleCacheJni.get()
                 .updateGroupLayer(
                         mNativeLayerTitleCache,
@@ -535,7 +570,7 @@ public class LayerTitleCache {
 
     @NativeMethods
     interface Natives {
-        long init(
+        JniUniquePtr<NativeLayerTitleCache> init(
                 LayerTitleCache self,
                 int fadeWidth,
                 int faviconStartPadding,
@@ -549,10 +584,8 @@ public class LayerTitleCache {
                 @ColorInt int tabBubbleOuterColor,
                 ResourceManager resourceManager);
 
-        void destroy(long nativeLayerTitleCache);
-
         void updateLayer(
-                long nativeLayerTitleCache,
+                JniPtr<NativeLayerTitleCache> self,
                 int tabId,
                 int titleResId,
                 int faviconResId,
@@ -561,7 +594,7 @@ public class LayerTitleCache {
                 boolean showBubble);
 
         void updateGroupLayer(
-                long nativeLayerTitleCache,
+                JniPtr<NativeLayerTitleCache> self,
                 @Nullable Token groupId,
                 int titleResId,
                 int avatarResId,
@@ -569,9 +602,8 @@ public class LayerTitleCache {
                 boolean isIncognito,
                 boolean isRtl);
 
-        void updateIcon(
-                long nativeLayerTitleCache, int tabId, int faviconResId, boolean showBubble);
+        void updateIcon(JniPtr<NativeLayerTitleCache> self, int tabId, int faviconResId);
 
-        void updateTabBubble(long nativeLayerTitleCache, int tabId, boolean showBubble);
+        void updateTabBubble(JniPtr<NativeLayerTitleCache> self, int tabId, boolean showBubble);
     }
 }

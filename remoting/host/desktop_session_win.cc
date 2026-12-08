@@ -9,7 +9,6 @@
 #include <sddl.h>
 #include <wrl/client.h>
 
-#include <algorithm>
 #include <limits>
 #include <memory>
 #include <string>
@@ -18,7 +17,6 @@
 #include "base/base_switches.h"
 #include "base/command_line.h"
 #include "base/files/file_path.h"
-#include "base/i18n/time_formatting.h"
 #include "base/logging.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/weak_ptr.h"
@@ -27,10 +25,10 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/threading/thread_checker.h"
 #include "base/timer/timer.h"
-#include "base/uuid.h"
 #include "base/win/registry.h"
 #include "base/win/scoped_bstr.h"
 #include "base/win/scoped_handle.h"
+#include "base/win/trust_util.h"
 #include "remoting/base/auto_thread_task_runner.h"
 #include "remoting/host/base/screen_resolution.h"
 #include "remoting/host/base/switches.h"
@@ -42,12 +40,13 @@
 // MIDL-generated declarations and definitions.
 #include "remoting/host/win/chromoting_lib.h"
 #include "remoting/host/win/host_service.h"
-#include "remoting/host/win/trust_util.h"
+#include "remoting/host/win/rdp_client.h"
 #include "remoting/host/win/wts_session_process_delegate.h"
 #include "remoting/host/win/wts_terminal_monitor.h"
 #include "remoting/host/win/wts_terminal_observer.h"
 #include "remoting/host/worker_process_ipc_delegate.h"
 #include "remoting/host/worker_process_launcher.h"
+#include "third_party/webrtc/modules/desktop_capture/desktop_geometry.h"
 
 using base::win::ScopedHandle;
 
@@ -71,14 +70,6 @@ const char* const kCopiedSwitchNames[] = {switches::kV, switches::kVModule};
 // The default screen dimensions for an RDP session.
 const int kDefaultRdpScreenWidth = 1280;
 const int kDefaultRdpScreenHeight = 768;
-
-// The minimum effective screen dimensions supported by Windows are 800x600.
-const int kMinRdpScreenWidth = 800;
-const int kMinRdpScreenHeight = 600;
-
-// Windows supports dimensions up to 8192x8192.
-const int kMaxRdpScreenWidth = 8192;
-const int kMaxRdpScreenHeight = 8192;
 
 // Default dots per inch used by RDP is 96 DPI.
 const int kDefaultRdpDpi = 96;
@@ -104,12 +95,6 @@ const wchar_t kRdpPortValueName[] = L"PortNumber";
 const wchar_t kDenyTsConnectionsValueName[] = L"fDenyTSConnections";
 const wchar_t kNetworkLevelAuthValueName[] = L"UserAuthentication";
 const wchar_t kSecurityLayerValueName[] = L"SecurityLayer";
-
-webrtc::DesktopSize GetBoundedRdpDesktopSize(int width, int height) {
-  return webrtc::DesktopSize(
-      std::clamp(width, kMinRdpScreenWidth, kMaxRdpScreenWidth),
-      std::clamp(height, kMinRdpScreenHeight, kMaxRdpScreenHeight));
-}
 
 // DesktopSession implementation which attaches to the host's physical console.
 // Receives IPC messages from the desktop process, running in the console
@@ -219,6 +204,8 @@ class RdpSession : public DesktopSessionWin {
   // Used to match |rdp_desktop_session_| with the session it is attached to.
   std::string terminal_id_;
 
+  bool rdp_connected_ = false;
+
   base::WeakPtrFactory<RdpSession> weak_factory_{this};
 };
 
@@ -321,7 +308,7 @@ bool RdpSession::Initialize(const mojom::DesktopSessionOptions& options) {
   // Create an RDP session.
   Microsoft::WRL::ComPtr<IRdpDesktopSessionEventHandler> event_handler(
       new EventHandler(weak_factory_.GetWeakPtr()));
-  terminal_id_ = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  terminal_id_ = WtsTerminalMonitor::GenerateVirtualTerminalId();
   base::win::ScopedBstr terminal_id(base::UTF8ToWide(terminal_id_));
   result = rdp_desktop_session_->Connect(
       host_size.width(), host_size.height(), kDefaultRdpDpi, kDefaultRdpDpi,
@@ -338,6 +325,7 @@ bool RdpSession::Initialize(const mojom::DesktopSessionOptions& options) {
 void RdpSession::OnRdpConnected() {
   DCHECK(caller_task_runner()->BelongsToCurrentThread());
 
+  rdp_connected_ = true;
   StopMonitoring();
   StartMonitoring(terminal_id_);
 }
@@ -345,19 +333,26 @@ void RdpSession::OnRdpConnected() {
 void RdpSession::OnRdpClosed() {
   DCHECK(caller_task_runner()->BelongsToCurrentThread());
 
+  if (!rdp_connected_) {
+    TerminateSession(ErrorCode::HOST_CONFIGURATION_ERROR,
+                     "Failed to establish an RDP connection.", FROM_HERE);
+    return;
+  }
   TerminateSession();
 }
 
 void RdpSession::SetScreenResolution(const ScreenResolution& resolution) {
   DCHECK(caller_task_runner()->BelongsToCurrentThread());
-  DCHECK(!resolution.IsEmpty());
+  if (resolution.IsEmpty()) {
+    LOG(ERROR) << "Invalid resolution specified: " << resolution;
+    return;
+  }
 
-  webrtc::DesktopSize bounded_size = GetBoundedRdpDesktopSize(
-      resolution.dimensions().width(), resolution.dimensions().height());
+  ScreenResolution bounded = GetBoundedRdpResolution(resolution);
 
-  rdp_desktop_session_->ChangeResolution(
-      bounded_size.width(), bounded_size.height(), resolution.dpi().x(),
-      resolution.dpi().y());
+  rdp_desktop_session_->ChangeResolution(bounded.dimensions().width(),
+                                         bounded.dimensions().height(),
+                                         bounded.dpi().x(), bounded.dpi().y());
 }
 
 void RdpSession::InjectSas() {
@@ -546,7 +541,9 @@ void DesktopSessionWin::OnSessionAttachTimeout() {
 
   LOG(ERROR) << "Session attach notification didn't arrived within "
              << kSessionAttachTimeoutSeconds << " seconds.";
-  TerminateSession();
+  TerminateSession(ErrorCode::HOST_CONFIGURATION_ERROR,
+                   "Session attach notification didn't arrive in time.",
+                   FROM_HERE);
 }
 
 void DesktopSessionWin::StartMonitoring(const std::string& terminal_id) {
@@ -578,13 +575,22 @@ void DesktopSessionWin::StopMonitoring() {
   OnSessionDetached();
 }
 
-void DesktopSessionWin::TerminateSession() {
+void DesktopSessionWin::TerminateSession(ErrorCode error_code,
+                                         const std::string& error_details,
+                                         const SourceLocation& error_location) {
   DCHECK(caller_task_runner_->BelongsToCurrentThread());
+
+  if (!error_details.empty() || error_code != ErrorCode::OK) {
+    LOG(ERROR) << "Terminating session " << id()
+               << " (error code: " << ErrorCodeToString(error_code)
+               << "): " << error_details << " at " << error_location.ToString();
+  }
 
   StopMonitoring();
 
   // This call will delete |this| so it should be at the very end of the method.
-  daemon_process()->CloseDesktopSession(id());
+  daemon_process()->CloseDesktopSessionWithError(id(), error_code,
+                                                 error_details, error_location);
 }
 
 void DesktopSessionWin::OnChannelConnected(int32_t peer_pid) {
@@ -640,12 +646,13 @@ void DesktopSessionWin::OnSessionAttached(uint32_t session_id) {
   base::FilePath desktop_binary;
   bool result = GetInstalledBinaryPath(kDesktopBinaryName, &desktop_binary);
 
-  if (!result || !IsBinaryTrusted(desktop_binary)) {
+  if (!result || !base::win::IsBinaryTrusted(desktop_binary)) {
     result = GetInstalledBinaryPath(kHostBinaryName, &desktop_binary);
   }
 
   if (!result) {
-    TerminateSession();
+    TerminateSession(ErrorCode::HOST_CONFIGURATION_ERROR,
+                     "Failed to find trusted desktop binary.", FROM_HERE);
     return;
   }
 
@@ -665,7 +672,8 @@ void DesktopSessionWin::OnSessionAttached(uint32_t session_id) {
           io_task_runner_, std::move(target), /*launch_elevated=*/true,
           base::WideToUTF8(kDaemonIpcSecurityDescriptor)));
   if (!delegate->Initialize(session_id)) {
-    TerminateSession();
+    TerminateSession(ErrorCode::HOST_CONFIGURATION_ERROR,
+                     "Failed to initialize session delegate.", FROM_HERE);
     return;
   }
 
@@ -696,7 +704,7 @@ void DesktopSessionWin::ConnectDesktopChannel(
   DCHECK(caller_task_runner_->BelongsToCurrentThread());
 
   if (!daemon_process()->OnDesktopSessionAgentAttached(
-          id(), session_id_, std::move(desktop_pipe))) {
+          id(), std::move(desktop_pipe))) {
     CrashDesktopProcess(FROM_HERE);
   }
 }
@@ -729,10 +737,14 @@ void DesktopSessionWin::ReportElapsedTime(const std::string& event) {
                                 (now - last_timestamp_).InSecondsF());
   }
 
-  VLOG(1) << base::StringPrintf(
-      "session(%d): %s at %s%s", id(), event.c_str(),
-      base::UnlocalizedTimeFormatWithPattern(now, "HH:mm:ss.SSS").c_str(),
-      passed.c_str());
+  base::Time::Exploded exploded;
+  now.LocalExplode(&exploded);
+  std::string time_str =
+      base::StringPrintf("%02d:%02d:%02d.%03d", exploded.hour, exploded.minute,
+                         exploded.second, exploded.millisecond);
+
+  VLOG(1) << base::StringPrintf("session(%d): %s at %s%s", id(), event.c_str(),
+                                time_str.c_str(), passed.c_str());
 
   last_timestamp_ = now;
 }

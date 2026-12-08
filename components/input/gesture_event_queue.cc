@@ -5,6 +5,8 @@
 #include "components/input/gesture_event_queue.h"
 
 #include "base/auto_reset.h"
+#include "base/logging.h"
+#include "base/memory/weak_auto_reset.h"
 #include "base/trace_event/trace_event.h"
 #include "components/input/touchpad_tap_suppression_controller.h"
 #include "components/input/touchscreen_tap_suppression_controller.h"
@@ -222,7 +224,10 @@ void GestureEventQueue::AckCompletedEvents() {
   if (processing_acks_) {
     return;
   }
-  base::AutoReset<bool> process_acks(&processing_acks_, true);
+  base::WeakAutoReset reset_processing_acks(
+      weak_ptr_factory_.GetWeakPtr(), &GestureEventQueue::processing_acks_,
+      true);
+  auto weak_this = weak_ptr_factory_.GetWeakPtr();
   while (!sent_events_awaiting_ack_.empty()) {
     auto iter = sent_events_awaiting_ack_.begin();
     if (iter->ack_state() == blink::mojom::InputEventResultState::kUnknown) {
@@ -232,6 +237,9 @@ void GestureEventQueue::AckCompletedEvents() {
     sent_events_awaiting_ack_.erase(iter);
 
     AckGestureEventToClient(event, event.ack_source(), event.ack_state());
+    if (!weak_this) {
+      return;
+    }
   }
 }
 
@@ -252,11 +260,16 @@ void GestureEventQueue::SendScrollEndingEventsNow() {
   if (debouncing_deferral_queue_.empty()) {
     return;
   }
+  auto weak_this = weak_ptr_factory_.GetWeakPtr();
   GestureWithCallbackQueue debouncing_deferral_queue;
   debouncing_deferral_queue.swap(debouncing_deferral_queue_);
   for (auto& gesture_with_callback : debouncing_deferral_queue) {
-    if (!fling_controller_.ObserveAndMaybeConsumeGestureEvent(
-            gesture_with_callback)) {
+    const bool consumed = fling_controller_.ObserveAndMaybeConsumeGestureEvent(
+        gesture_with_callback);
+    if (!weak_this) {
+      return;
+    }
+    if (!consumed) {
       if (gesture_with_callback.event.GetType() ==
           WebInputEvent::Type::kGestureScrollEnd) {
         scroll_end_filtered_by_deboucing_deferral_queue_ = false;
@@ -267,6 +280,9 @@ void GestureEventQueue::SendScrollEndingEventsNow() {
       std::move(gesture_with_callback.dispatch_callback)
           .Run(gesture_with_callback.event,
                DispatchToRendererResult::kNotDispatched);
+    }
+    if (!weak_this) {
+      return;
     }
   }
 }

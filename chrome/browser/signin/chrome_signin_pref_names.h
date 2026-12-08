@@ -12,21 +12,6 @@ namespace prefs {
 inline constexpr char kProfileCreationInterceptionDeclined[] =
     "signin.ProfileCreationInterceptionDeclinedPref";
 
-// Integer pref to store the number of times the password bubble signin promo
-// has been shown per profile while the user is signed out.
-inline constexpr char kPasswordSignInPromoShownCountPerProfile[] =
-    "signin.PasswordSignInPromoShownCount";
-
-// Integer pref to store the number of times the address bubble signin promo
-// has been shown per profile while the user is signed out.
-inline constexpr char kAddressSignInPromoShownCountPerProfile[] =
-    "signin.AddressSignInPromoShownCount";
-
-// Integer pref to store the number of times the bookmark bubble signin promo
-// has been shown per profile while the user is signed out.
-inline constexpr char kBookmarkSignInPromoShownCountPerProfile[] =
-    "signin.BookmarkSignInPromoShownCount";
-
 // A timestamp of the last time the history sync promo was dismissed.
 inline constexpr char
     kHistoryPageHistorySyncPromoLastDismissedTimestampPerProfile[] =
@@ -49,23 +34,21 @@ inline constexpr char kHistoryPageHistorySyncPromoShownCountPerProfile[] =
 inline constexpr char kAutofillSignInPromoDismissCountPerProfile[] =
     "signin.AutofillSignInPromoDismissCount";
 
-// Integer pref to store the number of times any address bubble signin promo
-// has been dismissed per profile while the user is signed out.
-inline constexpr char
-    kAddressSignInPromoDismissCountPerProfileForLimitsExperiment[] =
-        "signin.AddressSignInPromoDismissCountForLimitsExperiment";
+// Integer pref to store the number of times the Search AI Mode bubble signin
+// promo has been shown per profile while the user is signed out.
+inline constexpr char kSearchAIModeSignInPromoShownCountPerProfile[] =
+    "signin.SearchAIModeSignInPromoShownCount";
 
-// Integer pref to store the number of times the password bubble signin promo
-// has been dismissed per profile while the user is signed out.
-inline constexpr char
-    kPasswordSignInPromoDismissCountPerProfileForLimitsExperiment[] =
-        "signin.PasswordSignInPromoDismissCountForLimitsExperiment";
+// Integer pref to store the number of times the Search AI Mode bubble signin
+// promo has been explicitly dismissed per profile while the user is signed out.
+inline constexpr char kSearchAIModeSignInPromoDismissCountPerProfile[] =
+    "signin.SearchAIModeSignInPromoDismissCount";
 
-// Integer pref to store the number of times the bookmark bubble signin promo
-// has been dismissed per profile while the user is signed out.
+// A timestamp of the last time the Search AI Mode bubble signin promo was
+// shown.
 inline constexpr char
-    kBookmarkSignInPromoDismissCountPerProfileForLimitsExperiment[] =
-        "signin.BookmarkSignInPromoDismissCountForLimitsExperiment";
+    kSearchAIModeSignInPromoLastImpressionTimestampPerProfile[] =
+        "signin.SearchAIModeSignInPromoLastImpressionTimestamp";
 
 }  // namespace prefs
 

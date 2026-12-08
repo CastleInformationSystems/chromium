@@ -6,24 +6,41 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <numeric>
+#include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/command_line.h"
-#include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/feature_list.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback.h"
+#include "base/functional/callback_forward.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/read_only_shared_memory_region.h"
+#include "base/memory/scoped_refptr.h"
+#include "base/memory/shared_memory_mapping.h"
 #include "base/memory/unsafe_shared_memory_region.h"
+#include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/notreached.h"
 #include "base/numerics/safe_conversions.h"
+#include "base/sequence_checker.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
+#include "base/synchronization/lock.h"
 #include "base/synchronization/waitable_event.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
@@ -35,8 +52,10 @@
 #include "components/viz/common/resources/shared_image_format_utils.h"
 #include "gpu/command_buffer/client/client_shared_image.h"
 #include "gpu/command_buffer/client/shared_image_interface.h"
+#include "gpu/command_buffer/common/shared_image_usage.h"
 #include "media/base/bitrate.h"
 #include "media/base/bitstream_buffer.h"
+#include "media/base/encoder_status.h"
 #include "media/base/media_switches.h"
 #include "media/base/media_util.h"
 #include "media/base/platform_features.h"
@@ -44,7 +63,9 @@
 #include "media/base/svc_scalability_mode.h"
 #include "media/base/video_bitrate_allocation.h"
 #include "media/base/video_codecs.h"
+#include "media/base/video_encoder_metrics_provider.h"
 #include "media/base/video_frame.h"
+#include "media/base/video_types.h"
 #include "media/base/video_util.h"
 #include "media/capture/capture_switches.h"
 #include "media/media_buildflags.h"
@@ -53,31 +74,54 @@
 #include "media/video/gpu_video_accelerator_factories.h"
 #include "media/video/video_encode_accelerator.h"
 #include "media/webrtc/webrtc_features.h"
+#include "third_party/abseil-cpp/absl/container/inlined_vector.h"
 #include "third_party/blink/public/common/buildflags.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/renderer/platform/allow_discouraged_type.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
 #include "third_party/blink/renderer/platform/graphics/web_graphics_context_3d_video_frame_pool.h"
+#include "third_party/blink/renderer/platform/peerconnection/h265_parameter_sets_tracker.h"
+#include "third_party/blink/renderer/platform/peerconnection/rtc_video_encoder_media_log.h"
 #include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
 #include "third_party/blink/renderer/platform/webrtc/convert_to_webrtc_video_frame_buffer.h"
 #include "third_party/blink/renderer/platform/webrtc/webrtc_video_frame_adapter.h"
 #include "third_party/blink/renderer/platform/webrtc/webrtc_video_utils.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_base.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_gfx.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_std.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
 #include "third_party/blink/renderer/platform/wtf/deque.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "third_party/blink/renderer/platform/wtf/thread_safe_ref_counted.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
+#include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
 #include "third_party/libyuv/include/libyuv.h"
+#include "third_party/libyuv/include/libyuv/convert_from.h"
+#include "third_party/libyuv/include/libyuv/scale.h"
+#include "third_party/webrtc/api/make_ref_counted.h"
+#include "third_party/webrtc/api/scoped_refptr.h"
+#include "third_party/webrtc/api/video/encoded_image.h"
+#include "third_party/webrtc/api/video/video_bitrate_allocation.h"
+#include "third_party/webrtc/api/video/video_codec_constants.h"
+#include "third_party/webrtc/api/video/video_codec_type.h"
+#include "third_party/webrtc/api/video/video_content_type.h"
+#include "third_party/webrtc/api/video/video_frame.h"
 #include "third_party/webrtc/api/video/video_frame_buffer.h"
+#include "third_party/webrtc/api/video/video_frame_type.h"
+#include "third_party/webrtc/api/video_codecs/scalability_mode.h"
+#include "third_party/webrtc/api/video_codecs/spatial_layer.h"
+#include "third_party/webrtc/api/video_codecs/video_codec.h"
+#include "third_party/webrtc/api/video_codecs/video_encoder.h"
+#include "third_party/webrtc/common_video/generic_frame_descriptor/generic_frame_info.h"
 #include "third_party/webrtc/modules/video_coding/codecs/h264/include/h264.h"
+#include "third_party/webrtc/modules/video_coding/codecs/h264/include/h264_globals.h"
+#include "third_party/webrtc/modules/video_coding/codecs/interface/common_constants.h"
+#include "third_party/webrtc/modules/video_coding/codecs/vp9/include/vp9_globals.h"
+#include "third_party/webrtc/modules/video_coding/include/video_codec_interface.h"
 #include "third_party/webrtc/modules/video_coding/include/video_error_codes.h"
 #include "third_party/webrtc/modules/video_coding/svc/create_scalability_structure.h"
+#include "third_party/webrtc/modules/video_coding/svc/scalable_video_controller.h"
 #include "third_party/webrtc/modules/video_coding/svc/simulcast_to_svc_converter.h"
 #include "third_party/webrtc/rtc_base/time_utils.h"
+#include "ui/gfx/buffer_types.h"
 
 namespace {
 
@@ -192,12 +236,7 @@ class RefCountedWritableSharedMemoryMapping
   RefCountedWritableSharedMemoryMapping& operator=(
       const RefCountedWritableSharedMemoryMapping&) = delete;
 
-  const unsigned char* front() const {
-    return static_cast<const unsigned char*>(mapping_.memory());
-  }
-  unsigned char* front() {
-    return static_cast<unsigned char*>(mapping_.memory());
-  }
+  base::span<const uint8_t> AsSpan() const { return mapping_; }
   size_t size() const { return mapping_.size(); }
 
  private:
@@ -221,7 +260,7 @@ class EncodedDataWrapper : public webrtc::EncodedImageBufferInterface {
     DCHECK(reuse_buffer_callback_);
     std::move(reuse_buffer_callback_).Run();
   }
-  const uint8_t* data() const override { return mapping_->front(); }
+  const uint8_t* data() const override { return mapping_->AsSpan().data(); }
   size_t size() const override { return size_; }
 
  private:
@@ -344,20 +383,22 @@ bool IsValidTemporalSVC(
   return (num_temporal_layers <= 3);
 }
 
+void CopyColorSpaceFromNativeFrame(const webrtc::VideoFrameBuffer& from_buffer,
+                                   scoped_refptr<media::VideoFrame> to_frame) {
+  if (from_buffer.type() != webrtc::VideoFrameBuffer::Type::kNative) {
+    LOG(ERROR) << "Color space information lost because frame is not kNative";
+    return;
+  }
+  const blink::WebRtcVideoFrameAdapterInterface* frame_adapter =
+      static_cast<const blink::WebRtcVideoFrameAdapterInterface*>(&from_buffer);
+  to_frame->set_color_space(frame_adapter->getMediaVideoFrame()->ColorSpace());
+}
+
 }  // namespace
 
 namespace blink {
 
 namespace features {
-
-// Enabled-by-default, except for Android where SW encoder for H264 and AV1 are
-// not available. The existence of this flag remains only for testing purposes.
-BASE_FEATURE(kForceSoftwareForLowResolutions,
-#if !BUILDFLAG(IS_ANDROID)
-             base::FEATURE_ENABLED_BY_DEFAULT);
-#else
-             base::FEATURE_DISABLED_BY_DEFAULT);
-#endif
 
 // Avoids large latencies to build up by dropping frames when the number of
 // frames that are sent to a hardware video encoder reaches a certain limit.
@@ -453,10 +494,12 @@ bool CreateSpatialLayersConfig(
           codec_settings.VP9().numberOfSpatialLayers > 1) {
         std::optional<gfx::Size> top_res;
         spatial_layers->clear();
+        CHECK_LE(codec_settings.VP9().numberOfSpatialLayers,
+                 webrtc::kMaxSpatialLayers);
+        auto input_spatial_layers = base::span(codec_settings.spatialLayers);
         for (size_t i = 0; i < codec_settings.VP9().numberOfSpatialLayers;
              ++i) {
-          const webrtc::SpatialLayer& rtc_sl =
-              UNSAFE_TODO(codec_settings.spatialLayers[i]);
+          const webrtc::SpatialLayer& rtc_sl = input_spatial_layers[i];
           // We ignore non active spatial layer and don't proceed further. There
           // must NOT be an active higher spatial layer than non active spatial
           // layer.
@@ -612,11 +655,28 @@ bool IsZeroCopyEnabled(webrtc::VideoContentType content_type) {
   if (content_type == webrtc::VideoContentType::SCREENSHARE) {
     return false;
   }
+  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+          switches::kDisableVideoCaptureUseGpuMemoryBuffer)) {
+    return false;
+  }
+#if BUILDFLAG(IS_MAC)
+  if (base::FeatureList::IsEnabled(features::kWebRtcMacSharedImageEncode)) {
+    return true;
+  }
+#endif
   // Zero copy video capture from other sources (e.g. camera).
-  return !base::CommandLine::ForCurrentProcess()->HasSwitch(
-             switches::kDisableVideoCaptureUseGpuMemoryBuffer) &&
-         base::CommandLine::ForCurrentProcess()->HasSwitch(
-             switches::kVideoCaptureUseGpuMemoryBuffer);
+  return base::CommandLine::ForCurrentProcess()->HasSwitch(
+      switches::kVideoCaptureUseGpuMemoryBuffer);
+}
+
+bool ShouldCheckIncomingFrameStorage() {
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID)
+  return true;
+#elif BUILDFLAG(IS_MAC)
+  return base::FeatureList::IsEnabled(features::kWebRtcMacSharedImageEncode);
+#else
+  return false;
+#endif
 }
 
 bool UseSoftwareForLowResolution(const webrtc::VideoCodecType codec,
@@ -631,14 +691,10 @@ bool UseSoftwareForLowResolution(const webrtc::VideoCodecType codec,
   // situations where a codec like H264 is available in HW but not SW in which
   // case SW fallback would result in a change of codec, see
   // https://crbug.com/1469318.
+  // Note: This flag will be rolled and enabled everywhere since we now check
+  // for actual software code availability when determining if it's possible.
   if (!base::FeatureList::IsEnabled(
-          features::kForceSoftwareForLowResolutions)) {
-    return false;
-  }
-
-  // H.265 does not support SW fallback, so it is excluded from low resoloution
-  // fallback.
-  if (codec == webrtc::kVideoCodecH265) {
+          media::kForceSoftwareForRtcLowResolutions)) {
     return false;
   }
 
@@ -672,8 +728,9 @@ scoped_refptr<gpu::ClientSharedImage> CreateClientSharedImage(
     return nullptr;
   }
 
+  const gfx::ColorSpace color_space = gfx::ColorSpace::CreateREC709();
   auto shared_image = sii->CreateSharedImage(
-      {si_format, size, gfx::ColorSpace(), gpu::SharedImageUsageSet(si_usage),
+      {si_format, size, color_space, gpu::SharedImageUsageSet(si_usage),
        "RTCVideoEncoder"},
       gpu::kNullSurfaceHandle, buffer_usage);
   LOG_IF(ERROR, !shared_image) << "Unable to create a mappable shared image";
@@ -722,6 +779,7 @@ class RTCVideoEncoder::Impl : public media::VideoEncodeAccelerator::Client {
   // its own thread, hence the |init_event| argument.
   void CreateAndInitializeVEA(
       const media::VideoEncodeAccelerator::Config& vea_config,
+      std::optional<webrtc::SimulcastToSvcConverter> simulcast_to_svc_converter,
       SignaledValue init_event);
 
   // Enqueue a frame from WebRTC for encoding. This function is called
@@ -766,10 +824,6 @@ class RTCVideoEncoder::Impl : public media::VideoEncodeAccelerator::Client {
 
   void Drain(SignaledValue event);
   void DrainCompleted(bool success);
-
-  void SetSimulcastToSvcConverter(std::optional<webrtc::SimulcastToSvcConverter>
-                                      simulcast_to_svc_converter);
-  void UpdateEncoderInfo(media::VideoEncoderInfo encoder_info);
 
  private:
   enum {
@@ -932,7 +986,7 @@ class RTCVideoEncoder::Impl : public media::VideoEncodeAccelerator::Client {
   Vector<InputBufferResource> input_buffers_;
   // The slot of |input_buffers_| that is available to use for input. As a LIFO
   // since we don't care about ordering.
-  Vector<size_t> input_buffers_free_;
+  Vector<wtf_size_t> input_buffers_free_;
 
   Vector<std::pair<base::UnsafeSharedMemoryRegion,
                    scoped_refptr<RefCountedWritableSharedMemoryMapping>>>
@@ -1030,6 +1084,8 @@ class RTCVideoEncoder::Impl : public media::VideoEncodeAccelerator::Client {
   // instead of SVC. Set only when simulcat config is emulated by SVC one.
   std::optional<webrtc::SimulcastToSvcConverter> simulcast_to_svc_converter_;
 
+  std::unique_ptr<media::MediaLog> media_log_;
+
   // They are bound to |gpu_task_runner_|, which is sequence checked by
   // |sequence_checker|.
   base::WeakPtr<Impl> weak_this_;
@@ -1078,11 +1134,13 @@ RTCVideoEncoder::Impl::Impl(
 
 void RTCVideoEncoder::Impl::CreateAndInitializeVEA(
     const media::VideoEncodeAccelerator::Config& vea_config,
+    std::optional<webrtc::SimulcastToSvcConverter> simulcast_to_svc_converter,
     SignaledValue init_event) {
   TRACE_EVENT0("webrtc", "RTCVideoEncoder::Impl::CreateAndInitializeVEA");
   DVLOG(3) << __func__;
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
+  simulcast_to_svc_converter_ = std::move(simulcast_to_svc_converter);
   status_ = WEBRTC_VIDEO_CODEC_UNINITIALIZED;
   async_init_event_ = ScopedSignaledValue(std::move(init_event));
 
@@ -1112,13 +1170,15 @@ void RTCVideoEncoder::Impl::CreateAndInitializeVEA(
       /*is_hardware_encoder=*/true,
       ToSVCScalabilityMode(vea_config.spatial_layers,
                            vea_config.inter_layer_pred));
-  if (auto status = video_encoder_->Initialize(
-          vea_config, this, std::make_unique<media::NullMediaLog>());
+
+  if (!media_log_) {
+    media_log_ = std::make_unique<RTCVideoEncoderMediaLog>();
+  }
+
+  if (auto status =
+          video_encoder_->Initialize(vea_config, this, media_log_->Clone());
       !status.is_ok()) {
-    NotifyErrorStatus(
-        {media::EncoderStatus::Codes::kEncoderInitializationError,
-         base::StrCat({"Failed to initialize VideoEncodeAccelerator: ",
-                       status.message()})});
+    NotifyErrorStatus(std::move(status).AddHere());
     return;
   }
 
@@ -1142,6 +1202,7 @@ void RTCVideoEncoder::Impl::CreateAndInitializeVEA(
 
 void RTCVideoEncoder::Impl::NotifyEncoderInfoChange(
     const media::VideoEncoderInfo& info) {
+  encoder_info_ = info;
   update_encoder_info_callback_.Run(
       info,
       std::vector<webrtc::VideoFrameBuffer::Type>(
@@ -1177,11 +1238,11 @@ void RTCVideoEncoder::Impl::Enqueue(FrameChunk frame_chunk) {
     return;
   }
 
-// On Windows and Android it is possible that RtcVideoEncoder is configured to
-// only accept native inputs, but the incoming frame is not backed by
-// GpuMemoryBuffer and is not a black frame.
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID)
-  {
+  // On Windows, Android, and macOS (when kWebRtcMacSharedImageEncode is
+  // enabled), it is possible that RTCVideoEncoder is configured to accept
+  // native inputs, but the incoming frame is not backed by GpuMemoryBuffer /
+  // SharedImage and is not a black frame.
+  if (ShouldCheckIncomingFrameStorage()) {
     // Check if the incoming frame is backed by owned or unowned memory type.
     // This could happen when: 1. Zero-copy capture feature is turned on but
     // device does not support MediaFoundation; 2. Zero-copy is enabled and
@@ -1203,15 +1264,23 @@ void RTCVideoEncoder::Impl::Enqueue(FrameChunk frame_chunk) {
           use_native_input_ = false;
         }
       } else if (frame->HasSharedImage()) {
-        if (!use_native_input_) {
-          use_native_input_ = true;
-          // TODO(https://issuetracker.google.com/issues/337130619): Ideally
-          // |input_buffers_| should be cleaned up here.
-        }
+        // Native input is supported if:
+        // 1. The frame is backed by a *mappable* SharedImage, or
+        // 2. The VEA supports direct encoding for this SharedImage
+        // usage/format,
+        //    or
+        // 3. The renderer can convert textures to NV12 via GPU shaders.
+        bool can_encode_natively =
+            frame->HasMappableSharedImage() ||
+            encoder_info_.DoesSupportGpuSharedImages(
+                frame->shared_image()->usage(), frame->format()) ||
+            (use_accelerated_pool_ &&
+             WebGraphicsContext3DVideoFramePool::
+                 IsGpuMemoryBufferReadbackFromTextureEnabled());
+        use_native_input_ = can_encode_natively;
       }
     }
   }
-#endif
 
   pending_frames_.push_back(std::move(frame_chunk));
   // When |input_buffers_free_| is empty, EncodeOneFrame() or
@@ -1276,16 +1345,6 @@ void RTCVideoEncoder::Impl::DrainCompleted(bool success) {
     NotifyErrorStatus({media::EncoderStatus::Codes::kEncoderInitializationError,
                        "Failed to flush VideoEncodeAccelerator"});
   }
-}
-
-void RTCVideoEncoder::Impl::SetSimulcastToSvcConverter(
-    std::optional<webrtc::SimulcastToSvcConverter> simulcast_to_svc_converter) {
-  simulcast_to_svc_converter_ = std::move(simulcast_to_svc_converter);
-}
-
-void RTCVideoEncoder::Impl::UpdateEncoderInfo(
-    media::VideoEncoderInfo encoder_info) {
-  encoder_info_ = std::move(encoder_info);
 }
 
 void RTCVideoEncoder::Impl::UseOutputBitstreamBuffer(
@@ -1431,7 +1490,8 @@ void RTCVideoEncoder::Impl::RequireBitstreamBuffers(
     return;
 
   input_frame_coded_size_ = input_coded_size;
-  size_t input_buffers_requested_count = input_count + kInputBufferExtraCount;
+  wtf_size_t input_buffers_requested_count =
+      input_count + kInputBufferExtraCount;
 
   input_buffers_.resize(input_buffers_requested_count);
   input_buffers_free_.resize(input_buffers_requested_count);
@@ -1527,7 +1587,9 @@ media::EncoderStatus RTCVideoEncoder::Impl::FillGenericFrameInfo(
       encode_buffers_tid_.resize(webrtc::kMaxEncoderBuffers);
     }
     uint32_t temporal_id = md_generic.temporal_idx;
-    for (int i = 0; i < webrtc::kMaxEncoderBuffers; i++) {
+    // This awkward cast is used to permit a change in the underlying
+    // type for webrtc::kMaxEncoderBuffers.
+    for (int i = 0; i < int{webrtc::kMaxEncoderBuffers}; i++) {
       bool referenced = !!(*md_generic.reference_flags & (1u << i));
       if (referenced) {
         // If VEA doesn't follow the SVC spec, we need to check whether
@@ -1686,8 +1748,8 @@ void RTCVideoEncoder::Impl::BitstreamBufferReady(
 #if BUILDFLAG(RTC_USE_H265)
   if (ps_tracker_.get()) {
     H265ParameterSetsTracker::FixedBitstream fixed =
-        ps_tracker_->MaybeFixBitstream(webrtc::MakeArrayView(
-            output_mapping->front(), metadata.payload_size_bytes));
+        ps_tracker_->MaybeFixBitstream(
+            output_mapping->AsSpan().first(metadata.payload_size_bytes));
     if (fixed.action == H265ParameterSetsTracker::PacketAction::kInsert) {
       image.SetEncodedData(fixed.bitstream);
       BitstreamBufferAvailable(bitstream_buffer_id);
@@ -1718,6 +1780,14 @@ void RTCVideoEncoder::Impl::BitstreamBufferReady(
   // media::BitstreamBufferMetadata, and libwebrtc would parse bitstream to get
   // the qp if |qp_| is less than zero.
   image.qp_ = metadata.qp;
+
+  if (metadata.yuv_psnr) {
+    image.set_psnr(webrtc::EncodedImage::Psnr{
+        .y = metadata.yuv_psnr->y,
+        .u = metadata.yuv_psnr->u,
+        .v = metadata.yuv_psnr->v,
+    });
+  }
 
   image.set_end_of_temporal_unit(metadata.end_of_picture());
 
@@ -1781,10 +1851,13 @@ void RTCVideoEncoder::Impl::BitstreamBufferReady(
             return;
           }
 
-          const std::vector<gfx::Size> expected_resolutions(
-              UNSAFE_TODO(init_spatial_layer_resolutions_.begin() +
-                          begin_index),
-              UNSAFE_TODO(init_spatial_layer_resolutions_.begin() + end_index));
+          CHECK_LE(begin_index, end_index);
+          CHECK_LE(begin_index, init_spatial_layer_resolutions_.size());
+          CHECK_LE(end_index, init_spatial_layer_resolutions_.size());
+          auto subspan = base::span(init_spatial_layer_resolutions_)
+                             .subspan(begin_index, end_index - begin_index);
+          const std::vector<gfx::Size> expected_resolutions(subspan.begin(),
+                                                            subspan.end());
           if (metadata.vp9->spatial_layer_resolutions != expected_resolutions) {
             NotifyErrorStatus(
                 {media::EncoderStatus::Codes::kEncoderFailedEncode,
@@ -1834,8 +1907,11 @@ void RTCVideoEncoder::Impl::BitstreamBufferReady(
         vp9.inter_layer_predicted =
             metadata.vp9->reference_lower_spatial_layers;
         vp9.num_ref_pics = metadata.vp9->p_diffs.size();
-        for (size_t i = 0; i < metadata.vp9->p_diffs.size(); ++i)
-          UNSAFE_TODO(vp9.p_diff[i]) = metadata.vp9->p_diffs[i];
+        CHECK_LE(metadata.vp9->p_diffs.size(), webrtc::kMaxVp9RefPics);
+        auto output_p_diff = base::span(vp9.p_diff);
+        for (size_t i = 0; i < metadata.vp9->p_diffs.size(); ++i) {
+          output_p_diff[i] = metadata.vp9->p_diffs[i];
+        }
         vp9.ss_data_available = metadata.key_frame;
 
         // |num_spatial_layers| is not the number of active spatial layers,
@@ -1846,18 +1922,22 @@ void RTCVideoEncoder::Impl::BitstreamBufferReady(
         if (vp9.ss_data_available) {
           vp9.spatial_layer_resolution_present = true;
           vp9.gof.num_frames_in_gof = 0;
+          auto output_width = base::span(vp9.width);
+          auto output_height = base::span(vp9.height);
+          CHECK_LE(vea_active_spatial_layers.begin_index,
+                   webrtc::kMaxVp9NumberOfSpatialLayers);
           for (size_t i = 0; i < vea_active_spatial_layers.begin_index; ++i) {
             // Signal disabled layers.
-            UNSAFE_TODO(vp9.width[i]) = 0;
-            UNSAFE_TODO(vp9.height[i]) = 0;
+            output_width[i] = 0;
+            output_height[i] = 0;
           }
+          CHECK_LE(vea_active_spatial_layers.end_index,
+                   webrtc::kMaxVp9NumberOfSpatialLayers);
           for (size_t i = vea_active_spatial_layers.begin_index;
                i < vea_active_spatial_layers.end_index; ++i) {
             wtf_size_t wtf_i = base::checked_cast<wtf_size_t>(i);
-            UNSAFE_TODO(vp9.width[i]) =
-                init_spatial_layer_resolutions_[wtf_i].width();
-            UNSAFE_TODO(vp9.height[i]) =
-                init_spatial_layer_resolutions_[wtf_i].height();
+            output_width[i] = init_spatial_layer_resolutions_[wtf_i].width();
+            output_height[i] = init_spatial_layer_resolutions_[wtf_i].height();
           }
         }
         vp9.flexible_mode = true;
@@ -1899,6 +1979,8 @@ void RTCVideoEncoder::Impl::BitstreamBufferReady(
         media::EncoderStatus status = FillGenericFrameInfo(info, metadata);
         if (!status.is_ok()) {
           NotifyErrorStatus(status);
+        } else {
+          image.SetTemporalIndex(info.generic_frame_info->temporal_id);
         }
       }
       break;
@@ -1927,9 +2009,7 @@ void RTCVideoEncoder::Impl::NotifyErrorStatus(
   TRACE_EVENT0("webrtc", "RTCVideoEncoder::Impl::NotifyErrorStatus");
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(!status.is_ok());
-  LOG(ERROR) << "NotifyErrorStatus is called with code="
-             << static_cast<int>(status.code())
-             << ", message=" << status.message();
+  status.DebugLog(1);
   if (encoder_metrics_provider_) {
     // |encoder_metrics_provider_| is nullptr if NotifyErrorStatus() is called
     // before it is created in CreateAndInitializeVEA().
@@ -2048,6 +2128,7 @@ RTCVideoEncoder::Impl::CreateUnownedMemoryFrameByWebRTCVideoFrameBuffer(
          "Failed to convert WebRTC mapped buffer to media::VideoFrame"});
     return nullptr;
   }
+  CopyColorSpaceFromNativeFrame(frame_buffer, frame);
   return frame;
 }
 
@@ -2083,6 +2164,7 @@ RTCVideoEncoder::Impl::CreateI420SharedMemoryFrameByLibyuv(
                        "Failed to create input buffer"});
     return nullptr;
   }
+  CopyColorSpaceFromNativeFrame(frame_buffer, frame);
 
   // |frame| is STORAGE_UNOWNED_MEMORY at this point. Writing the data is
   // allowed.
@@ -2096,11 +2178,11 @@ RTCVideoEncoder::Impl::CreateI420SharedMemoryFrameByLibyuv(
           i420_buffer->StrideU(), i420_buffer->DataV(), i420_buffer->StrideV(),
           i420_buffer->width(), i420_buffer->height(),
           frame->GetWritableVisibleData(media::VideoFrame::Plane::kY),
-          frame->stride(media::VideoFrame::Plane::kY),
+          base::checked_cast<int>(frame->stride(media::VideoFrame::Plane::kY)),
           frame->GetWritableVisibleData(media::VideoFrame::Plane::kU),
-          frame->stride(media::VideoFrame::Plane::kU),
+          base::checked_cast<int>(frame->stride(media::VideoFrame::Plane::kU)),
           frame->GetWritableVisibleData(media::VideoFrame::Plane::kV),
-          frame->stride(media::VideoFrame::Plane::kV),
+          base::checked_cast<int>(frame->stride(media::VideoFrame::Plane::kV)),
           frame->visible_rect().width(), frame->visible_rect().height(),
           libyuv::kFilterBox)) {
     NotifyErrorStatus({media::EncoderStatus::Codes::kFormatConversionError,
@@ -2152,13 +2234,16 @@ RTCVideoEncoder::Impl::CreateNV12SharedImageFrame(
   CHECK(!input_buffers_free_.empty());
   TRACE_EVENT1("webrtc", "RTCVideoEncoder::Impl::CreateNV12SharedImageFrame",
                "visible_rect", frame->visible_rect().ToString());
+
+  // ToI420() below may rescale the image. It will always output the
+  // resolution reported by VideoFrameBuffer.
+  const gfx::Size frame_size(frame_buffer.width(), frame_buffer.height());
+
   const int index = input_buffers_free_.back();
   scoped_refptr<gpu::ClientSharedImage>& nv12_shared_image =
       input_buffers_[index].nv12_shared_image;
-  if (!nv12_shared_image ||
-      nv12_shared_image->size() != frame->visible_rect().size()) {
-    nv12_shared_image =
-        CreateClientSharedImage(gpu_factories_, frame->visible_rect().size());
+  if (!nv12_shared_image || nv12_shared_image->size() != frame_size) {
+    nv12_shared_image = CreateClientSharedImage(gpu_factories_, frame_size);
     if (!nv12_shared_image) {
       NotifyErrorStatus({media::EncoderStatus::Codes::kSystemAPICallError,
                          "Failed to allocate shared image"});
@@ -2166,11 +2251,12 @@ RTCVideoEncoder::Impl::CreateNV12SharedImageFrame(
     }
   }
 
-  TRACE_EVENT_BEGIN0("webrtc", "CreateNV12SharedImageFrame-ToI420");
-  webrtc::scoped_refptr<webrtc::I420BufferInterface> i420_buffer =
-      frame_buffer.ToI420();
+  webrtc::scoped_refptr<webrtc::I420BufferInterface> i420_buffer;
+  {
+    TRACE_EVENT("webrtc", "CreateNV12SharedImageFrame-ToI420");
+    i420_buffer = frame_buffer.ToI420();
+  }
   CHECK(i420_buffer);
-  TRACE_EVENT_END0("webrtc", "CreateNV12SharedImageFrame-ToI420");
 
   // Map in order to write to it.
   auto mapping = nv12_shared_image->Map();
@@ -2180,33 +2266,38 @@ RTCVideoEncoder::Impl::CreateNV12SharedImageFrame(
     return nullptr;
   }
 
-  TRACE_EVENT_BEGIN0("webrtc", "CreateNV12SharedImageFrame-I420ToNV12");
-  uint8_t* dst_y = mapping->GetMemoryForPlane(0).data();
-  uint8_t* dst_uv = mapping->GetMemoryForPlane(1).data();
-  const size_t dst_y_stride = mapping->Stride(0);
-  const size_t dst_uv_stride = mapping->Stride(1);
-  const size_t width = frame->visible_rect().width();
-  const size_t height = frame->visible_rect().height();
-  if (libyuv::I420ToNV12(i420_buffer->DataY(), i420_buffer->StrideY(),
-                         i420_buffer->DataU(), i420_buffer->StrideU(),
-                         i420_buffer->DataV(), i420_buffer->StrideV(), dst_y,
-                         dst_y_stride, dst_uv, dst_uv_stride, width, height)) {
-    NotifyErrorStatus({media::EncoderStatus::Codes::kFormatConversionError,
-                       "Failed to convert I420 to NV12 SharedImage"});
-    return nullptr;
+  {
+    TRACE_EVENT("webrtc", "CreateNV12SharedImageFrame-I420ToNV12");
+    uint8_t* dst_y = mapping->GetMemoryForPlane(0).data();
+    uint8_t* dst_uv = mapping->GetMemoryForPlane(1).data();
+    const size_t dst_y_stride = mapping->Stride(0);
+    const size_t dst_uv_stride = mapping->Stride(1);
+    const size_t width = frame_size.width();
+    const size_t height = frame_size.height();
+    if (libyuv::I420ToNV12(i420_buffer->DataY(), i420_buffer->StrideY(),
+                           i420_buffer->DataU(), i420_buffer->StrideU(),
+                           i420_buffer->DataV(), i420_buffer->StrideV(), dst_y,
+                           base::checked_cast<int>(dst_y_stride), dst_uv,
+                           base::checked_cast<int>(dst_uv_stride),
+                           base::checked_cast<int>(width),
+                           base::checked_cast<int>(height))) {
+      NotifyErrorStatus({media::EncoderStatus::Codes::kFormatConversionError,
+                         "Failed to convert I420 to NV12 SharedImage"});
+      return nullptr;
+    }
   }
-  TRACE_EVENT_END0("webrtc", "CreateNV12SharedImageFrame-I420ToNV12");
 
-  TRACE_EVENT_BEGIN0("webrtc",
-                     "CreateNV12SharedImageFrame-GenVerifiedSyncToken");
-  auto* sii = gpu_factories_->SharedImageInterface();
-  CHECK(sii);
-  gpu::SyncToken sync_token = sii->GenVerifiedSyncToken();
-  TRACE_EVENT_END0("webrtc", "CreateNV12SharedImageFrame-GenVerifiedSyncToken");
+  gpu::SyncToken sync_token = nv12_shared_image->creation_sync_token();
+  {
+    TRACE_EVENT("webrtc", "CreateNV12SharedImageFrame-VerifySyncToken");
+    auto* sii = gpu_factories_->SharedImageInterface();
+    CHECK(sii);
+    sii->VerifySyncToken(sync_token);
+  }
   // The timestamp is set later in EncodeOneFrameWithNativeInput().
   frame = media::VideoFrame::WrapMappableSharedImage(
       nv12_shared_image, sync_token, base::NullCallback(),
-      frame->visible_rect(), frame->visible_rect().size(), base::TimeDelta());
+      gfx::Rect(frame_size), frame_size, base::TimeDelta());
   if (!frame) {
     NotifyErrorStatus({media::EncoderStatus::Codes::kEncoderFailedEncode,
                        "Failed to create video frame"});
@@ -2291,7 +2382,8 @@ bool RTCVideoEncoder::Impl::MaybeConvertRGBAToNV12AndEncode(
           IsGpuMemoryBufferReadbackFromTextureEnabled()) {
     if (auto wrapper = SharedGpuContext::ContextProviderWrapper()) {
       accelerated_frame_pool_ =
-          std::make_unique<WebGraphicsContext3DVideoFramePool>(wrapper);
+          std::make_unique<WebGraphicsContext3DVideoFramePool>(
+              wrapper, media::PIXEL_FORMAT_NV12);
       if (!accelerated_frame_pool_) {
         use_accelerated_pool_ = false;
       }
@@ -2384,6 +2476,11 @@ void RTCVideoEncoder::Impl::EncodeOneFrameWithNativeInput(
 void RTCVideoEncoder::Impl::DoNativeEncodeWithNativeInput(
     FrameChunk frame_chunk,
     scoped_refptr<media::VideoFrame> frame) {
+  if (!video_encoder_) {
+    // Accelerated pool path may call this asynchronously after the encoder has
+    // been destroyed.
+    return;
+  }
   frame->set_timestamp(base::Microseconds(frame_chunk.timestamp_us));
 
   if (!failed_timestamp_match_) {
@@ -2427,10 +2524,12 @@ bool RTCVideoEncoder::Impl::CreateBlackMappableSIFrame(
   std::ranges::fill(mapping->GetMemoryForPlane(0), 0x0);
   std::ranges::fill(mapping->GetMemoryForPlane(1), 0x80);
 
-  gpu::SyncToken sync_token = sii->GenVerifiedSyncToken();
+  gpu::SyncToken sync_token = shared_image->creation_sync_token();
+  sii->VerifySyncToken(sync_token);
   black_frame_ = media::VideoFrame::WrapMappableSharedImage(
       std::move(shared_image), sync_token, base::NullCallback(),
       gfx::Rect(mapping->Size()), natural_size, base::TimeDelta());
+
   return true;
 }
 
@@ -2478,9 +2577,11 @@ RTCVideoEncoder::RTCVideoEncoder(
     bool is_constrained_h264,
     media::GpuVideoAcceleratorFactories* gpu_factories,
     scoped_refptr<media::MojoVideoEncoderMetricsProviderFactory>
-        encoder_metrics_provider_factory)
+        encoder_metrics_provider_factory,
+    bool is_software_fallback_available)
     : profile_(profile),
       is_constrained_h264_(is_constrained_h264),
+      is_software_fallback_available_(is_software_fallback_available),
       gpu_factories_(gpu_factories),
       encoder_metrics_provider_factory_(
           std::move(encoder_metrics_provider_factory)),
@@ -2577,7 +2678,8 @@ int32_t RTCVideoEncoder::DrainEncoderAndUpdateFrameSize(
 }
 
 int32_t RTCVideoEncoder::InitializeEncoder(
-    const media::VideoEncodeAccelerator::Config& vea_config) {
+    const media::VideoEncodeAccelerator::Config& vea_config,
+    std::optional<webrtc::SimulcastToSvcConverter> simulcast_to_svc_converter) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(webrtc_sequence_checker_);
   TRACE_EVENT1("webrtc", "RTCVideoEncoder::InitEncode", "config",
                vea_config.AsHumanReadableString());
@@ -2597,7 +2699,7 @@ int32_t RTCVideoEncoder::InitializeEncoder(
         *gpu_task_runner_.get(), FROM_HERE,
         CrossThreadBindOnce(
             &RTCVideoEncoder::Impl::CreateAndInitializeVEA, weak_impl_,
-            vea_config,
+            vea_config, std::move(simulcast_to_svc_converter),
             SignaledValue(&initialization_waiter, &initialization_retval)));
     // webrtc::VideoEncoder expects this call to be synchronous.
     initialization_waiter.Wait();
@@ -2692,7 +2794,8 @@ int32_t RTCVideoEncoder::InitEncode(
 
   codec_settings_ = converted_settings;
 
-  if (UseSoftwareForLowResolution(codec_settings_.codecType,
+  if (is_software_fallback_available_ &&
+      UseSoftwareForLowResolution(codec_settings_.codecType,
                                   codec_settings_.width,
                                   codec_settings_.height)) {
     return initialization_error_message;
@@ -2847,12 +2950,11 @@ int32_t RTCVideoEncoder::InitEncode(
         media::VideoEncodeAccelerator::Config::EncoderType::kNoPreference;
   }
 
-  int32_t initialization_ret = InitializeEncoder(vea_config);
+  int32_t initialization_ret =
+      InitializeEncoder(vea_config, std::move(simulcast_to_svc_converter));
   if (initialization_ret != WEBRTC_VIDEO_CODEC_OK) {
     ReleaseImpl();
     CHECK(!impl_);
-  } else {
-    impl_->SetSimulcastToSvcConverter(std::move(simulcast_to_svc_converter));
   }
   return initialization_ret;
 }
@@ -3030,7 +3132,6 @@ void RTCVideoEncoder::UpdateEncoderInfo(
     }
   }
 
-  impl_->UpdateEncoderInfo(media_enc_info);
   encoder_info_.requested_resolution_alignment =
       media_enc_info.requested_resolution_alignment;
   encoder_info_.apply_alignment_to_all_simulcast_layers =
@@ -3039,10 +3140,11 @@ void RTCVideoEncoder::UpdateEncoderInfo(
       webrtc::kMaxSpatialLayers >= media::VideoEncoderInfo::kMaxSpatialLayers,
       "webrtc::kMaxSpatiallayers is less than "
       "media::VideoEncoderInfo::kMaxSpatialLayers");
+  auto output_fps_allocation = base::span(encoder_info_.fps_allocation);
   for (size_t i = 0; i < std::size(media_enc_info.fps_allocation); ++i) {
     if (media_enc_info.fps_allocation[i].empty())
       continue;
-    UNSAFE_TODO(encoder_info_.fps_allocation[i]) =
+    output_fps_allocation[i] =
         absl::InlinedVector<uint8_t, webrtc::kMaxTemporalStreams>(
             media_enc_info.fps_allocation[i].begin(),
             media_enc_info.fps_allocation[i].end());

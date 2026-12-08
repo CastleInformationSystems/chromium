@@ -7,13 +7,6 @@
 load("@chromium-luci//gn_args.star", "gn_args")
 
 gn_args.config(
-    name = "afl",
-    args = {
-        "use_afl": True,
-    },
-)
-
-gn_args.config(
     name = "amd64-generic",
     args_file = "//build/args/chromeos/amd64-generic.gni",
 )
@@ -61,10 +54,25 @@ gn_args.config(
 # android:debuggable="true" causes ART to run more slowly, so tests run
 # faster without it. https://crbug.com/1276429
 gn_args.config(
-    name = "android_builder_without_codecs",
-    configs = ["android"],
+    name = "android_non_debuggable",
     args = {
         "debuggable_apks": False,
+    },
+)
+
+gn_args.config(
+    name = "android_builder_without_codecs",
+    configs = [
+        "android",
+        "android_non_debuggable",
+    ],
+)
+
+# For builds requiring debuggable_apks.
+gn_args.config(
+    name = "debuggable_apks",
+    args = {
+        "debuggable_apks": True,
     },
 )
 
@@ -79,10 +87,15 @@ gn_args.config(
 # Representative GN args for Android developer builds.
 gn_args.config(
     name = "android_developer",
+    args = {
+        # Developer uses build_server, but that needs autoninja. So disable static analysis on bots.
+        "android_static_analysis": "off",
+    },
     configs = [
         "android",
-        "arm64",
-        "developer",
+        "debug",
+        "minimal_symbols",
+        "x64",
     ],
 )
 
@@ -412,6 +425,7 @@ gn_args.config(
     },
     configs = [
         "clang",
+        "enable_rust_clippy",
     ],
 )
 
@@ -511,7 +525,6 @@ gn_args.config(
     name = "debug_builder",
     configs = [
         "debug",
-        "shared",
         "minimal_symbols",
     ],
 )
@@ -544,15 +557,7 @@ gn_args.config(
     configs = [
         "debug",
         "full_symbols",
-        "shared",
     ],
-)
-
-gn_args.config(
-    name = "devtools_do_typecheck",
-    args = {
-        "devtools_skip_typecheck": False,
-    },
 )
 
 gn_args.config(
@@ -574,6 +579,16 @@ gn_args.config(
     name = "enable_android_secondary_abi",
     args = {
         "enable_android_secondary_abi": True,
+    },
+)
+
+# Enables Asan backup ref ptr v2 service for Asan build. This enables raw_ptr
+# refcount emulation on Asan build, but at the cost of some runtime
+# performance. This feature depends on Asan, BackupRefPtr, and Asan hooks.
+gn_args.config(
+    name = "enable_asan_backup_ref_ptr_v2",
+    args = {
+        "use_asan_backup_ref_ptr_v2": True,
     },
 )
 
@@ -655,13 +670,6 @@ gn_args.config(
     name = "enable_vulkan",
     args = {
         "enable_vulkan": True,
-    },
-)
-
-gn_args.config(
-    name = "enterprise_companion",
-    args = {
-        "enable_enterprise_companion": True,
     },
 )
 
@@ -781,13 +789,6 @@ gn_args.config(
 )
 
 gn_args.config(
-    name = "reclient",
-    args = {
-        "use_reclient": True,
-    },
-)
-
-gn_args.config(
     name = "include_unwind_tables",
     args = {
         "exclude_unwind_tables": False,
@@ -812,6 +813,7 @@ gn_args.config(
     name = "ios_catalyst",
     args = {
         "target_environment": "catalyst",
+        "use_lld": False,
     },
     configs = [
         "ios",
@@ -820,7 +822,18 @@ gn_args.config(
 
 gn_args.config(
     name = "ios_developer",
-    configs = ["ios_simulator", "debug"],
+    # Settings from ios/build/tools/setup-gn.py, which is used by 90% of iOS developer builds now.
+    args = {
+        "bundle_pool_depth": 64,
+        "enable_dsyms": False,
+        "enable_remoting": False,
+        "enable_stripping": False,
+        "is_chrome_branded": False,
+        "is_official_build": False,
+        "target_platform": "iphoneos",
+        "use_official_google_api_keys": False,
+    },
+    configs = ["ios_simulator"],
 )
 
 gn_args.config(
@@ -896,6 +909,20 @@ gn_args.config(
 )
 
 gn_args.config(
+    name = "linux_native_wayland",
+    configs = [
+        "linux",
+    ],
+    args = {
+        "ozone_auto_platforms": False,
+        "ozone_platform_wayland": True,
+        "ozone_platform": "wayland",
+        "use_bundled_weston": False,
+        "use_bundled_mutter": False,
+    },
+)
+
+gn_args.config(
     name = "linux_wayland",
     configs = [
         "linux",
@@ -928,6 +955,21 @@ gn_args.config(
     args = {
         "target_os": "mac",
     },
+)
+
+gn_args.config(
+    name = "mac_developer",
+    # This configuration is commonly used, but there are other frequently used
+    # configurations as well.
+    args = {
+        "is_debug": False,
+    },
+    configs = [
+        "no_symbols",
+        "static",
+        "mac",
+        "arm64",
+    ],
 )
 
 gn_args.config(
@@ -999,9 +1041,23 @@ gn_args.config(
 )
 
 gn_args.config(
+    name = "no_devtools_bundled_chromium_deps",
+    args = {
+        "devtools_build_with_bundled_chromium_deps": False,
+    },
+)
+
+gn_args.config(
     name = "no_dsyms",
     args = {
         "enable_dsyms": False,
+    },
+)
+
+gn_args.config(
+    name = "no_fuzztest_fuzz",
+    args = {
+        "enable_fuzztest_fuzz": False,
     },
 )
 
@@ -1013,9 +1069,9 @@ gn_args.config(
 )
 
 gn_args.config(
-    name = "no_reclient",
+    name = "no_mold",
     args = {
-        "use_reclient": False,
+        "use_mold": False,
     },
 )
 
@@ -1147,9 +1203,6 @@ gn_args.config(
     args = {
         "chrome_pgo_phase": 1,
     },
-    configs = [
-        "v8_release_branch",
-    ],
 )
 
 gn_args.config(
@@ -1176,6 +1229,15 @@ gn_args.config(
 )
 
 gn_args.config(
+    name = "release_builder_with_dchecks",
+    configs = [
+        "release_builder",
+        # Must come after "release_builder", which turns DCHECKs off.
+        "dcheck_always_on",
+    ],
+)
+
+gn_args.config(
     name = "release_builder_blink",
     configs = [
         "release_builder",
@@ -1184,14 +1246,10 @@ gn_args.config(
 )
 
 gn_args.config(
-    name = "release_java",
-    args = {
-        "is_java_debug": False,
-    },
-)
-
-gn_args.config(
     name = "release_try_builder",
+    args = {
+        "enable_expensive_dchecks": False,
+    },
     configs = [
         "release_builder",
         "try_builder",
@@ -1302,6 +1360,14 @@ gn_args.config(
     name = "thin_lto",
     args = {
         "use_thin_lto": True,
+    },
+)
+
+gn_args.config(
+    name = "tint_mesa_fuzz",
+    args = {
+        "tint_build_mesa": True,
+        "tint_build_fuzzer_vulkan_support": True,
     },
 )
 
@@ -1454,14 +1520,6 @@ gn_args.config(
     ],
 )
 
-# V8 flag that disables v8_enable_runtime_call_stats on release branches.
-gn_args.config(
-    name = "v8_release_branch",
-    args = {
-        "v8_is_on_release_branch": True,
-    },
-)
-
 gn_args.config(
     name = "v8_sandbox_testing",
     args = {
@@ -1519,10 +1577,28 @@ gn_args.config(
 
 # For Android >=Q, only userdebug/eng
 gn_args.config(
-    name = "webview_trichrome",
+    name = "webview_debug_package_name",
     args = {
         "system_webview_package_name": "com.google.android.webview.debug",
     },
+)
+
+gn_args.config(
+    name = "windows_developer",
+    # Currently, 70% of Windows developers use this configuration.
+    # See: https://chromium.googlesource.com/chromium/src/+/HEAD/docs/windows_build_instructions.md#faster-builds
+    args = {
+        "is_component_build": False,
+        "is_debug": False,
+        "v8_symbol_level": 0,
+        "blink_symbol_level": 0,
+    },
+    configs = [
+        "chrome_with_codecs",
+        "full_symbols",
+        "win",
+        "x64",
+    ],
 )
 
 gn_args.config(
@@ -1567,13 +1643,13 @@ gn_args.config(
 )
 
 gn_args.config(
-    name = "high_end_fuzzer_targets",
-    args = {
-        "high_end_fuzzer_targets": True,
-    },
+    name = "enable_swift_cxx_interop",
+    args = {"enable_swift_cxx_interop": True},
 )
 
 gn_args.config(
-    name = "enable_swift_cxx_interop",
-    args = {"enable_swift_cxx_interop": True},
+    name = "separate_renderer",
+    args = {
+        "enable_separate_renderer_binary": True,
+    },
 )

@@ -94,14 +94,14 @@ bool SharedBufferChunkReader::NextChunk(Vector<char>& chunk,
   NOTREACHED();
 }
 
-String SharedBufferChunkReader::NextChunkAsUTF8StringWithLatin1Fallback(
+String SharedBufferChunkReader::NextChunkAsUtf8StringWithLatin1Fallback(
     bool include_separator) {
   Vector<char> data;
   if (!NextChunk(data, include_separator))
     return String();
 
   return data.size()
-             ? String::FromUTF8WithLatin1Fallback(base::as_byte_span(data))
+             ? String::FromUtf8WithLatin1Fallback(base::as_byte_span(data))
              : g_empty_string;
 }
 

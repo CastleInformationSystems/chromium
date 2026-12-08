@@ -4,11 +4,14 @@
 
 #include "components/guest_view/browser/slim_web_view/slim_web_view_url_loader_factory_interceptor.h"
 
+#include "base/logging.h"
+#include "base/memory/self_deleting.h"
 #include "base/memory/weak_ptr.h"
 #include "components/guest_view/browser/slim_web_view/request_utils.h"
 #include "components/guest_view/browser/slim_web_view/slim_web_view_guest.h"
 #include "content/public/browser/render_frame_host.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
+#include "net/base/net_errors.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/self_deleting_url_loader_factory.h"
 #include "services/network/public/cpp/url_loader_factory_builder.h"
@@ -33,7 +36,8 @@ class SlimWebViewHeaderClient : public network::mojom::TrustedHeaderClient {
   ~SlimWebViewHeaderClient() override = default;
 
   // network::mojom::TrustedHeaderClient:
-  void OnBeforeSendHeaders(const net::HttpRequestHeaders& headers,
+  void OnBeforeSendHeaders(const GURL& request_url,
+                           const net::HttpRequestHeaders& headers,
                            OnBeforeSendHeadersCallback callback) override {
     net::HttpRequestHeaders modified_headers = headers;
     if (guest_) {
@@ -45,10 +49,10 @@ class SlimWebViewHeaderClient : public network::mojom::TrustedHeaderClient {
       }
     }
     if (target_client_) {
-      target_client_->OnBeforeSendHeaders(modified_headers,
+      target_client_->OnBeforeSendHeaders(request_url, modified_headers,
                                           std::move(callback));
     } else {
-      std::move(callback).Run(net::OK, modified_headers);
+      std::move(callback).Run(net::OK, modified_headers, std::nullopt);
     }
   }
 
@@ -84,9 +88,12 @@ class URLLoaderFactoryProxy
           header_client_receiver,
       mojo::PendingRemote<network::mojom::TrustedURLLoaderHeaderClient>
           target_header_client_remote,
-      SlimWebViewGuest* guest)
-      : network::SelfDeletingURLLoaderFactory(std::move(loader_receiver)),
-        guest_(guest->GetWeakPtr()) {
+      SlimWebViewGuest* guest,
+      bool is_subframe_request,
+      base::SelfDeletingPassKey key)
+      : network::SelfDeletingURLLoaderFactory(std::move(loader_receiver), key),
+        guest_(guest->GetWeakPtr()),
+        is_subframe_request_(is_subframe_request) {
     target_factory_.Bind(std::move(target_factory));
     target_factory_.set_disconnect_handler(
         base::BindOnce(&URLLoaderFactoryProxy::DisconnectReceiversAndDestroy,
@@ -104,7 +111,6 @@ class URLLoaderFactoryProxy
                          weak_ptr_factory_.GetWeakPtr()));
     }
   }
-  ~URLLoaderFactoryProxy() override = default;
 
   // network::mojom::URLLoaderFactory:
   void CreateLoaderAndStart(
@@ -116,10 +122,22 @@ class URLLoaderFactoryProxy
       const net::MutableNetworkTrafficAnnotationTag& traffic_annotation)
       override {
     auto type = RequestResourceTypeFromResourceRequest(request);
+    if (guest_) {
+      const GURL& url = request.url;
+      if (auto result = guest_->IsUrlAllowed(type, url); !result.has_value()) {
+        DVLOG(2) << "Blocked SlimWebView request: " << result.error();
+        mojo::Remote<network::mojom::URLLoaderClient>(std::move(client))
+            ->OnComplete(
+                network::URLLoaderCompletionStatus(net::ERR_BLOCKED_BY_CLIENT));
+        return;
+      }
+    }
+
     bool should_add_headers = false;
     if (guest_) {
       const auto& params = guest_->before_send_headers_params();
-      if (params.has_value() && params->resource_types.contains(type)) {
+      if (params.has_value() && params->resource_types.contains(type) &&
+          (params->include_sub_frame_requests || !is_subframe_request_)) {
         should_add_headers = true;
       }
     }
@@ -180,8 +198,19 @@ class URLLoaderFactoryProxy
     }
   }
 
+  void OnLoaderFailedWithRemoteEndpoint(
+      int32_t request_id,
+      const net::IPEndPoint& remote_endpoint) override {
+    if (target_url_loader_header_client_) {
+      target_url_loader_header_client_->OnLoaderFailedWithRemoteEndpoint(
+          request_id, remote_endpoint);
+    }
+  }
+
  private:
   using SelfDeletingURLLoaderFactory::DisconnectReceiversAndDestroy;
+
+  ~URLLoaderFactoryProxy() override = default;
 
   void OnTargetHeaderClientDisconnect() {
     // The downstream header client factory has disconnected.
@@ -192,6 +221,7 @@ class URLLoaderFactoryProxy
   }
 
   base::WeakPtr<SlimWebViewGuest> guest_;
+  bool is_subframe_request_;
   mojo::Remote<network::mojom::URLLoaderFactory> target_factory_;
   mojo::Remote<network::mojom::TrustedURLLoaderHeaderClient>
       target_url_loader_header_client_;
@@ -217,13 +247,6 @@ void MaybeInterceptURLLoaderFactoryForSlimWebView(
   if (!guest) {
     return;
   }
-  if (!guest->before_send_headers_params().has_value()) {
-    return;
-  }
-  if (!guest->before_send_headers_params()->include_sub_frame_requests &&
-      render_frame_host->GetParent() != nullptr) {
-    return;
-  }
 
   mojo::PendingRemote<network::mojom::TrustedURLLoaderHeaderClient>
       target_header_client;
@@ -242,10 +265,10 @@ void MaybeInterceptURLLoaderFactoryForSlimWebView(
 
   // Insert the proxy factory.
   auto [receiver, remote] = factory_builder.Append();
-  // The proxy factory manages its own lifetime.
-  new URLLoaderFactoryProxy(std::move(receiver), std::move(remote),
-                            std::move(header_client_receiver),
-                            std::move(target_header_client), guest);
+  bool is_subframe_request = render_frame_host->GetParent() != nullptr;
+  base::MakeSelfDeleting<URLLoaderFactoryProxy>(
+      std::move(receiver), std::move(remote), std::move(header_client_receiver),
+      std::move(target_header_client), guest, is_subframe_request);
 }
 
 }  // namespace guest_view

@@ -45,7 +45,6 @@
 #include "base/numerics/safe_conversions.h"
 #include "build/build_config.h"
 #include "third_party/blink/renderer/platform/platform_export.h"
-#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
 #include "third_party/blink/renderer/platform/wtf/forward.h"
 #include "third_party/blink/renderer/platform/wtf/vector_traits.h"
@@ -811,11 +810,6 @@ inline int SnapSizeToPixel(LayoutUnit size, LayoutUnit location) {
     return size > 0 ? 1 : -1;
   }
   return result;
-}
-
-inline int SnapSizeToPixelAllowingZero(LayoutUnit size, LayoutUnit location) {
-  LayoutUnit fraction = location.Fraction();
-  return (fraction + size).Round() - fraction.Round();
 }
 
 inline int RoundToInt(LayoutUnit value) {

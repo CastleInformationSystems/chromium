@@ -118,7 +118,6 @@ class TestRemoter final : public mojom::Remoter {
 
   // mojom::Remoter implementation.
   void Start() override { source_->OnStarted(); }
-  void StartWithPermissionAlreadyGranted() override { source_->OnStarted(); }
 
   void StartDataStreams(mojo::ScopedDataPipeConsumerHandle audio_pipe,
                         mojo::ScopedDataPipeConsumerHandle video_pipe,
@@ -145,11 +144,6 @@ class TestRemoter final : public mojom::Remoter {
   void SendMessageToSink(const std::vector<uint8_t>& message) override {
     if (send_message_to_sink_cb_)
       send_message_to_sink_cb_.Run(message);
-  }
-
-  void EstimateTransmissionCapacity(
-      mojom::Remoter::EstimateTransmissionCapacityCallback callback) override {
-    std::move(callback).Run(0);
   }
 
   // Called when receives RPC messages from receiver.

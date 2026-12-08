@@ -17,6 +17,7 @@
 #include "chrome/browser/tab/protocol/tab_state.pb.h"
 #include "chrome/browser/tab/protocol/tab_strip_collection_state.pb.h"
 #include "chrome/browser/tab/restore_entity_tracker.h"
+#include "chrome/browser/tab/storage_loading_context.h"
 #include "chrome/browser/tab/tab_group_collection_data.h"
 #include "chrome/browser/tab/tab_state_storage_database.h"
 #include "chrome/browser/tab/tab_state_storage_service.h"
@@ -41,19 +42,16 @@ void SortTabsInOrder(
     absl::flat_hash_map<StorageId, tabs_pb::TabState>& loaded_tabs_map,
     std::vector<tabs_pb::TabState>& sorted_tabs,
     std::optional<int>& active_tab_index,
-    StorageLoadedData::StorageLoadingContext* context,
+    StorageLoadingContext* context,
     int depth = 0) {
   if (depth > kMaxTreeHeight) {
-    context->SetStatus(StorageLoadingStatus::kTreeTooDeepError,
-                       "Tree is too tall, possible cycle?");
+    context->AddWarning(StorageLoadWarningCode::kTreeTooDeepError,
+                        "Tree is too tall, possible cycle?");
     return;
   }
   const auto it = children_map.find(current_node_storage_id);
   if (it != children_map.end()) {
     for (const auto& child_id : it->second) {
-      if (context->HasError()) {
-        return;
-      }
       SortTabsInOrder(child_id, active_tab_storage_id, children_map,
                       loaded_tabs_map, sorted_tabs, active_tab_index, context,
                       depth + 1);
@@ -74,38 +72,18 @@ void SortTabsInOrder(
   }
 }
 
-}  // namespace
-
-StorageLoadedData::StorageLoadingContext::StorageLoadingContext() = default;
-StorageLoadedData::StorageLoadingContext::~StorageLoadingContext() = default;
-
-StorageLoadedData::StorageLoadingContext::StorageLoadingContext(
-    StorageLoadingContext&&) = default;
-StorageLoadedData::StorageLoadingContext&
-StorageLoadedData::StorageLoadingContext::operator=(StorageLoadingContext&&) =
-    default;
-
-void StorageLoadedData::StorageLoadingContext::SetStatus(
-    StorageLoadingStatus status,
-    std::string message) {
-  if (status_ == StorageLoadingStatus::kSuccess) {
-    status_ = status;
-    error_message_ = std::move(message);
+std::vector<uint8_t> SerializeChildren(base::span<const StorageId> children) {
+  tabs_pb::Children children_proto;
+  for (const auto& child_id : children) {
+    StorageIdToTokenProto(child_id, children_proto.add_storage_id());
   }
+  std::vector<uint8_t> serialized_children(children_proto.ByteSizeLong());
+  children_proto.SerializeToArray(serialized_children.data(),
+                                  serialized_children.size());
+  return serialized_children;
 }
 
-bool StorageLoadedData::StorageLoadingContext::HasError() const {
-  return status_ != StorageLoadingStatus::kSuccess;
-}
-
-StorageLoadingStatus StorageLoadedData::StorageLoadingContext::status() const {
-  return status_;
-}
-
-const std::optional<std::string>&
-StorageLoadedData::StorageLoadingContext::error_message() const {
-  return error_message_;
-}
+}  // namespace
 
 StorageLoadedData::Builder::Builder(
     std::string_view window_tag,
@@ -129,23 +107,19 @@ void StorageLoadedData::Builder::AddNode(
     base::span<const uint8_t> payload,
     std::optional<base::span<const uint8_t>> children,
     base::PassKey<TabStateStorageDatabase> passkey) {
-  if (context_.HasError()) {
-    return;
-  }
-
   if (type == TabStorageType::kTab) {
     tabs_pb::TabState tab_state;
     if (tab_state.ParseFromArray(payload.data(), payload.size())) {
       tracker_->RegisterTab(id, tab_state, passkey);
       loaded_tabs_map_.emplace(id, std::move(tab_state));
     } else {
-      context_.SetStatus(StorageLoadingStatus::kParseError,
-                         "Failed to parse tab state for id: " + id.ToString());
+      context_.AddWarning(StorageLoadWarningCode::kParseError,
+                          "Failed to parse tab state for id: " + id.ToString());
     }
     return;
   }
 
-  DCHECK(children.has_value());
+  CHECK(children.has_value(), base::NotFatalUntil::M163);
   std::optional<tabs_pb::Children> children_proto =
       ParseChildren(id, *children, children_map_);
   if (!children_proto.has_value()) {
@@ -155,8 +129,9 @@ void StorageLoadedData::Builder::AddNode(
   std::optional<base::Token> collection_specific_id;
   if (type == TabStorageType::kTabStrip) {
     if (root_storage_id_.has_value()) {
-      context_.SetStatus(StorageLoadingStatus::kMultipleUniqueNodesError,
-                         "Multiple root nodes for window tag in the database.");
+      context_.AddWarning(
+          StorageLoadWarningCode::kMultipleUniqueNodesError,
+          "Multiple root nodes for window tag in the database.");
       return;
     }
     root_storage_id_ = id;
@@ -167,8 +142,8 @@ void StorageLoadedData::Builder::AddNode(
             StorageIdFromTokenProto(tab_strip_state.active_tab_storage_id());
       }
     } else {
-      context_.SetStatus(
-          StorageLoadingStatus::kParseError,
+      context_.AddWarning(
+          StorageLoadWarningCode::kParseError,
           "Failed to parse tab strip state for id: " + id.ToString());
     }
   } else if (type == TabStorageType::kGroup) {
@@ -178,8 +153,8 @@ void StorageLoadedData::Builder::AddNode(
           std::make_unique<TabGroupCollectionData>(group_state));
       collection_specific_id = loaded_groups_.back()->tab_group_id_;
     } else {
-      context_.SetStatus(
-          StorageLoadingStatus::kParseError,
+      context_.AddWarning(
+          StorageLoadWarningCode::kParseError,
           "Failed to parse group state for id: " + id.ToString());
     }
   } else if (type == TabStorageType::kSplit) {
@@ -187,8 +162,8 @@ void StorageLoadedData::Builder::AddNode(
     // are supported on Android.
     NOTIMPLEMENTED();
   }
-  tracker_->RegisterCollection(id, type, *children_proto, collection_specific_id,
-                               passkey);
+  tracker_->RegisterCollection(id, type, *children_proto,
+                               collection_specific_id, passkey);
 }
 
 void StorageLoadedData::Builder::AddDivergentNode(
@@ -196,11 +171,7 @@ void StorageLoadedData::Builder::AddDivergentNode(
     TabStorageType type,
     std::optional<base::span<const uint8_t>> children,
     base::PassKey<TabStateStorageDatabase> passkey) {
-  if (context_.HasError()) {
-    return;
-  }
-
-  DCHECK(children.has_value());
+  CHECK(children.has_value(), base::NotFatalUntil::M163);
   std::optional<tabs_pb::Children> children_proto =
       ParseChildren(id, *children, divergent_children_map_);
   if (!children_proto.has_value()) {
@@ -232,35 +203,47 @@ void StorageLoadedData::Builder::ReconcileDivergentNodes(
 
     auto canonical_it = children_map_.find(id);
     if (canonical_it != children_map_.end()) {
-      bool found_divergent_match = false;
-
-      // Append canonical children starting from the first that is not in any
-      // divergent vector and not deleted.
+      // Append canonical children that are not in any divergent vector and not
+      // deleted.
       for (const auto& canonical_child : canonical_it->second) {
-        if (deleted_nodes.contains(canonical_child)) {
-          continue;
-        } else if (found_divergent_match) {
+        if (!all_divergent_children.contains(canonical_child) &&
+            !deleted_nodes.contains(canonical_child)) {
           reconciled_children.push_back(canonical_child);
-        } else if (all_divergent_children.find(canonical_child) ==
-                       all_divergent_children.end()) {
-          found_divergent_match = true;
         }
       }
     }
 
     // The reconciled children vector is now canonical. Save it to the database.
-    tabs_pb::Children children_proto;
-    for (const auto& child_id : reconciled_children) {
-      tabs_pb::Token* token = children_proto.add_storage_id();
-      StorageIdToTokenProto(child_id, token);
-    }
-
-    std::vector<uint8_t> serialized_children(children_proto.ByteSizeLong());
-    children_proto.SerializeToArray(serialized_children.data(),
-                                    serialized_children.size());
-    database->SaveNodeChildren(transaction, id, std::move(serialized_children));
+    database->SaveNodeChildren(transaction, id,
+                               SerializeChildren(reconciled_children));
 
     children_map_[id] = std::move(reconciled_children);
+  }
+
+  // Filter canonical collections that had no divergent entry of their own
+  // (e.g., an un-restored tab group whose child tab was restored out-of-order
+  // into the unpinned collection or deleted mid-restore).
+  for (auto& [id, canonical_children] : children_map_) {
+    if (divergent_children_map_.contains(id)) {
+      continue;
+    }
+
+    std::vector<StorageId> filtered_children;
+    filtered_children.reserve(canonical_children.size());
+    for (const auto& canonical_child : canonical_children) {
+      if (!all_divergent_children.contains(canonical_child) &&
+          !deleted_nodes.contains(canonical_child)) {
+        filtered_children.push_back(canonical_child);
+      }
+    }
+
+    if (filtered_children.size() == canonical_children.size()) {
+      continue;
+    }
+
+    database->SaveNodeChildren(transaction, id,
+                               SerializeChildren(filtered_children));
+    canonical_children = std::move(filtered_children);
   }
 
   // Clear the divergent window from the database now that we have reconciled
@@ -291,8 +274,8 @@ std::optional<tabs_pb::Children> StorageLoadedData::Builder::ParseChildren(
   tabs_pb::Children children_proto;
   if (!children_proto.ParseFromArray(children_payload.data(),
                                      children_payload.size())) {
-    context_.SetStatus(StorageLoadingStatus::kParseError,
-                       "Failed to parse children for id: " + id.ToString());
+    context_.AddWarning(StorageLoadWarningCode::kParseError,
+                        "Failed to parse children for id: " + id.ToString());
     return std::nullopt;
   }
 
@@ -309,13 +292,6 @@ std::optional<tabs_pb::Children> StorageLoadedData::Builder::ParseChildren(
 std::unique_ptr<StorageLoadedData> StorageLoadedData::Builder::Build(
     base::PassKey<TabStateStorageDatabase> passkey,
     TabStateStorageDatabase* database) {
-  if (context_.HasError()) {
-    return base::WrapUnique(new StorageLoadedData(
-        window_tag_, is_off_the_record_, std::vector<tabs_pb::TabState>(),
-        std::vector<std::unique_ptr<TabGroupCollectionData>>(),
-        std::move(tracker_), std::nullopt, std::move(context_)));
-  }
-
   ReconcileDivergentNodes(base::PassKey<Builder>(), database);
 
   std::vector<tabs_pb::TabState> loaded_tabs;
@@ -329,6 +305,10 @@ std::unique_ptr<StorageLoadedData> StorageLoadedData::Builder::Build(
                     children_map_, loaded_tabs_map_, loaded_tabs,
                     active_tab_index, &context_);
   } else {
+    if (!loaded_tabs_map_.empty()) {
+      context_.AddWarning(StorageLoadWarningCode::kMissingRootNodeWithTabs,
+                          "Root node missing but tabs are present.");
+    }
     // Temporarily fallback to just loading the tabs in a random order. It is
     // not possible to determine the `active_tab_index` as
     // `active_tab_storage_id` is not set if `root_storage_id` is not set.
@@ -386,8 +366,7 @@ std::optional<int> StorageLoadedData::GetActiveTabIndex() const {
   return active_tab_index_;
 }
 
-const StorageLoadedData::StorageLoadingContext&
-StorageLoadedData::GetLoadingContext() const {
+const StorageLoadingContext& StorageLoadedData::GetLoadingContext() const {
   return context_;
 }
 

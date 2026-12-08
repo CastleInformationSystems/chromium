@@ -8,7 +8,6 @@
 #include <array>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <vector>
 
 #include "base/containers/flat_map.h"
@@ -17,29 +16,25 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
+#include "base/strings/stringprintf.h"
 #include "base/test/gmock_expected_support.h"
 #include "base/test/metrics/histogram_tester.h"
-#include "base/test/scoped_feature_list.h"
 #include "base/types/expected.h"
-#include "net/base/features.h"
 #include "net/base/pickle.h"
 #include "net/http/http_response_headers.h"
 #include "net/http/http_util.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/abseil-cpp/absl/hash/hash_testing.h"
-#include "third_party/fuzztest/src/fuzztest/fuzztest.h"
 #include "url/gurl.h"
 
 namespace net {
 
 namespace {
 
-using ::testing::Combine;
 using ::testing::IsEmpty;
 using ::testing::Optional;
 using ::testing::UnorderedElementsAreArray;
-using ::testing::Values;
 using ::testing::ValuesIn;
 
 TEST(HttpNoVarySearchCreateTest, CreateFromNoVaryParamsNonEmptyVaryOnKeyOrder) {
@@ -101,6 +96,96 @@ TEST(HttpNoVarySearchCreateTest, CreateFromVaryParamsEmptyVaryOnKeyOrder) {
   EXPECT_THAT(no_vary_search.GetAffectedParams(), IsEmpty());
   EXPECT_TRUE(no_vary_search.vary_on_key_order());
   EXPECT_FALSE(no_vary_search.vary_by_default());
+}
+
+TEST(HttpNoVarySearchDataTest, ParseFromHeaderValueSuccess) {
+  ASSERT_OK_AND_ASSIGN(const auto no_vary_search,
+                       HttpNoVarySearchData::ParseFromHeaderValue(
+                           R"(key-order, params=("j" "b"))"));
+  EXPECT_FALSE(no_vary_search.vary_on_key_order());
+  EXPECT_TRUE(no_vary_search.vary_by_default());
+  EXPECT_THAT(no_vary_search.GetAffectedParams(),
+              UnorderedElementsAreArray({"j", "b"}));
+}
+
+TEST(HttpNoVarySearchDataTest, ParseFromHeaderValueFailure) {
+  struct FailureCase {
+    std::string_view description;
+    std::string_view header_value;
+    HttpNoVarySearchData::ParseErrorEnum expected_error;
+  };
+  using enum HttpNoVarySearchData::ParseErrorEnum;
+  static constexpr FailureCase cases[] = {
+      {"empty", "", kDefaultValue},
+      {"params-not-bool-or-list", "params=1", kParamsNotStringList},
+      {"except-not-list", "params, except=a", kExceptNotStringList},
+      {"except-without-params", "except=(\"a\")", kExceptWithoutTrueParams},
+      {"key-order-not-bool", "key-order=1", kNonBooleanKeyOrder},
+      {"unknown-dict-key", "unknown=a", kDefaultValue},
+      {"not-a-dictionary", "(\"a\", \"b\")", kNotDictionary},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.description);
+    const auto result =
+        HttpNoVarySearchData::ParseFromHeaderValue(c.header_value);
+    EXPECT_THAT(result, base::test::ErrorIs(c.expected_error));
+  }
+}
+
+// Test cases for round-trip: Parse -> Serialize -> Parse.
+// The first parse (P1) and the second parse (P2) should result in equivalent
+// `HttpNoVarySearchData` objects.
+TEST(HttpNoVarySearchDataTest, ParseSerializeRoundTrip) {
+  struct TestCase {
+    const char* header_value;
+    const char* description;
+  };
+  static const TestCase cases[] = {
+      {"params", "Basic case with only params"},
+      {"key-order", "Basic case with only key-order"},
+      {R"(params=("a" "b"))", "Params with multiple values"},
+      {R"(params, except=("a"))", "Params with except list"},
+      {R"(key-order, params=("a" "b"))",
+       "Key-order and params with multiple values"},
+      {R"(key-order, params, except=("a"))",
+       "Key-order, params and except list"},
+      // Equivalent variants should also round-trip (though the serialized
+      // string might be normalized, the parsed data should be equivalent).
+      {"params=?1", "Equivalent to 'params'"},
+      {"key-order=?1", "Equivalent to 'key-order'"},
+      {R"(params, key-order=?0)",
+       "Equivalent to 'params' (key-order is true by default)"},
+      {R"(params, except=())", "Equivalent to 'params' with empty except"},
+      {R"(params, except=("a"), key-order)",
+       "Equivalent to 'params, except=(\"a\"), key-order=?0'"},
+      // Horrible parameter names that should be correctly escaped/unescaped.
+      {R"(params=("a+b"))", "Parameter name contains space (encoded as '+')"},
+      {R"(params=("a%20b"))",
+       "Parameter name contains space (encoded as '%20')"},
+      {R"(params=("a%22b"))", "Parameter name contains double quote ('\"')"},
+      {R"(params=("a%25b"))", "Parameter name contains percent sign ('%')"},
+      {R"(params=("a%F0%9F%98%80b"))",
+       "Parameter name contains UTF-8 emoji (😀)"},
+      {R"(params=("a%00b"))", "Parameter name contains null character ('\\0')"},
+      {R"(params=("a%0Ab"))", "Parameter name contains newline ('\\n')"},
+      {R"(params=("a%0Db"))",
+       "Parameter name contains carriage return ('\\r')"},
+  };
+
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.description);
+
+    auto parsed1 = HttpNoVarySearchData::ParseFromHeaderValue(c.header_value);
+    ASSERT_OK_AND_ASSIGN(const auto data1, parsed1);
+
+    std::optional<std::string> serialized = data1.SerializeToString();
+    ASSERT_TRUE(serialized.has_value());
+
+    auto parsed2 = HttpNoVarySearchData::ParseFromHeaderValue(*serialized);
+    ASSERT_OK_AND_ASSIGN(const auto data2, parsed2);
+
+    EXPECT_EQ(data1, data2);
+  }
 }
 
 struct TestData {
@@ -344,6 +429,11 @@ FailureData response_header_failed[] = {
      "No-Vary-Search: params=?1\r\n"
      "No-Vary-Search: except\r\n\r\n",
      HttpNoVarySearchData::ParseErrorEnum::kExceptNotStringList},
+
+    {// empty header value
+     "HTTP/1.1 200 OK\r\n"
+     "No-Vary-Search:",
+     HttpNoVarySearchData::ParseErrorEnum::kDefaultValue},
 };
 
 const TestData response_headers_tests[] = {
@@ -764,40 +854,29 @@ TEST(HttpNoVarySearchAreEquivalentTest, CheckUrlEqualityWithSpecialCharacters) {
       {"@", "%40"},    {"[", "%5B"},    {"]", R"(%5D)"}, {"^", R"(%5E)"},
       {"_", R"(%5F)"}, {"`", "%60"},    {"{", "%7B"},    {"|", R"(%7C)"},
       {"}", R"(%7D)"}, {"~", R"(%7E)"}, {"", ""}};
-  const std::string_view raw_headers =
-      "HTTP/1.1 200 OK\r\n"
-      R"(No-Vary-Search: params=("c"))"
-      "\r\n\r\n";
 
-  const auto no_vary_search_data = CreateFromRawHeaders(raw_headers);
+  ASSERT_OK_AND_ASSIGN(
+      const auto no_vary_search_data,
+      HttpNoVarySearchData::ParseFromHeaderValue(R"(params=("c"))"));
 
   for (const auto& [key, value] : percent_encoding) {
-    std::string request_url_template =
-        R"(https://a.test/index.html?$key=$value)";
-    std::string cached_url_template =
-        R"(https://a.test/index.html?c=3&$key=$value)";
+    std::string request_url =
+        base::StringPrintf("https://a.test/index.html?%s=%s", value, value);
+    std::string cached_url =
+        base::StringPrintf("https://a.test/index.html?c=3&%s=%s", value, value);
 
-    base::ReplaceSubstringsAfterOffset(&request_url_template, 0, "$key", value);
-    base::ReplaceSubstringsAfterOffset(&request_url_template, 0, "$value",
-                                       value);
-    base::ReplaceSubstringsAfterOffset(&cached_url_template, 0, "$key", value);
-    base::ReplaceSubstringsAfterOffset(&cached_url_template, 0, "$value",
-                                       value);
+    EXPECT_TRUE(
+        no_vary_search_data.AreEquivalent(GURL(request_url), GURL(cached_url)));
 
-    EXPECT_TRUE(no_vary_search_data.AreEquivalent(GURL(request_url_template),
-                                                  GURL(cached_url_template)));
+    std::string header_value =
+        base::StringPrintf(R"(params, except=("%s"))", key);
 
-    std::string header_template =
-        "HTTP/1.1 200 OK\r\n"
-        R"(No-Vary-Search: params, except=("$key"))"
-        "\r\n\r\n";
-    base::ReplaceSubstringsAfterOffset(&header_template, 0, "$key", key);
-
-    const auto no_vary_search_data_special_char =
-        CreateFromRawHeaders(header_template);
+    ASSERT_OK_AND_ASSIGN(
+        const auto no_vary_search_data_special_char,
+        HttpNoVarySearchData::ParseFromHeaderValue(header_value));
 
     EXPECT_TRUE(no_vary_search_data_special_char.AreEquivalent(
-        GURL(request_url_template), GURL(cached_url_template)));
+        GURL(request_url), GURL(cached_url)));
   }
 }
 
@@ -812,121 +891,53 @@ constexpr std::pair<std::string_view, std::string_view>
         {"𐨀", R"(%F0%90%A8%80)"},
 };
 
-enum class AreEquivalentImplementation {
-  kOld,
-  kNew,
-};
+TEST(HttpNoVarySearchAreEquivalentTest,
+     CheckUrlEqualityWithPercentEncodedNonASCIICharactersExcept) {
+  for (const auto& [key, value] : kPercentEncodedNonAsciiKeys) {
+    std::string request_url =
+        base::StringPrintf("https://a.test/index.html?%s=c", key);
+    std::string cached_url =
+        base::StringPrintf("https://a.test/index.html?c=3&%s=c", key);
+    std::string header_value =
+        base::StringPrintf("params, except=(\"%s\")", value);
 
-// Configures the ImplementationOverrideForTesting object to simulate
-// enabling/disabling feature "HttpNoVarySearchDataUseNewAreEquivalent".
-std::unique_ptr<
-    ScopedHttpNoVarySearchDataEquivalentImplementationOverrideForTesting>
-ConfigureAreEquivalentImplementation(
-    AreEquivalentImplementation implementation) {
-  switch (implementation) {
-    case AreEquivalentImplementation::kOld:
-      return std::make_unique<
-          ScopedHttpNoVarySearchDataEquivalentImplementationOverrideForTesting>(
-          false);
+    ASSERT_OK_AND_ASSIGN(
+        const auto no_vary_search_data_special_char,
+        HttpNoVarySearchData::ParseFromHeaderValue(header_value));
 
-    case AreEquivalentImplementation::kNew:
-      return std::make_unique<
-          ScopedHttpNoVarySearchDataEquivalentImplementationOverrideForTesting>(
-          true);
+    EXPECT_TRUE(no_vary_search_data_special_char.AreEquivalent(
+        GURL(request_url), GURL(cached_url)))
+        << "request_url = " << request_url << " cached_url = " << cached_url
+        << " header_value = " << header_value;
   }
 }
 
-class HttpNoVarySearchAreEquivalentTest
-    : public ::testing::Test,
-      public ::testing::WithParamInterface<AreEquivalentImplementation> {
- public:
-  HttpNoVarySearchAreEquivalentTest() {
-    are_equivalent_implementation_override_ =
-        ConfigureAreEquivalentImplementation(GetParam());
-  }
-
- private:
-  std::unique_ptr<
-      ScopedHttpNoVarySearchDataEquivalentImplementationOverrideForTesting>
-      are_equivalent_implementation_override_;
-};
-
-INSTANTIATE_TEST_SUITE_P(HttpNoVarySearchAreEquivalentTest,
-                         HttpNoVarySearchAreEquivalentTest,
-                         Values(AreEquivalentImplementation::kOld,
-                                AreEquivalentImplementation::kNew));
-
-TEST_P(HttpNoVarySearchAreEquivalentTest,
-       CheckUrlEqualityWithPercentEncodedNonASCIICharactersExcept) {
+TEST(HttpNoVarySearchAreEquivalentTest,
+     CheckUrlEqualityWithPercentEncodedNonASCIICharacters) {
   for (const auto& [key, value] : kPercentEncodedNonAsciiKeys) {
-    std::string request_url_template = R"(https://a.test/index.html?$key=c)";
-    std::string cached_url_template = R"(https://a.test/index.html?c=3&$key=c)";
-    base::ReplaceSubstringsAfterOffset(&request_url_template, 0, "$key", key);
-    base::ReplaceSubstringsAfterOffset(&cached_url_template, 0, "$key", key);
-    std::string header_template =
-        "HTTP/1.1 200 OK\r\n"
-        R"(No-Vary-Search: params, except=("$key"))"
-        "\r\n\r\n";
-    base::ReplaceSubstringsAfterOffset(&header_template, 0, "$key", value);
+    std::string request_url =
+        base::StringPrintf("https://a.test/index.html?a=2&%s=c", key);
+    std::string cached_url =
+        base::StringPrintf("https://a.test/index.html?%s=d&a=2", key);
+    std::string header_value = base::StringPrintf("params=(\"%s\")", value);
 
-    const auto no_vary_search_data_special_char =
-        CreateFromRawHeaders(header_template);
+    ASSERT_OK_AND_ASSIGN(
+        const auto no_vary_search_data_special_char,
+        HttpNoVarySearchData::ParseFromHeaderValue(header_value));
 
     EXPECT_TRUE(no_vary_search_data_special_char.AreEquivalent(
-        GURL(request_url_template), GURL(cached_url_template)))
-        << "request_url = " << request_url_template
-        << " cached_url = " << cached_url_template
-        << " headers = " << header_template;
-  }
-}
-
-TEST_P(HttpNoVarySearchAreEquivalentTest,
-       CheckUrlEqualityWithPercentEncodedNonASCIICharacters) {
-  for (const auto& [key, value] : kPercentEncodedNonAsciiKeys) {
-    std::string request_url_template =
-        R"(https://a.test/index.html?a=2&$key=c)";
-    std::string cached_url_template = R"(https://a.test/index.html?$key=d&a=2)";
-    base::ReplaceSubstringsAfterOffset(&request_url_template, 0, "$key", key);
-    base::ReplaceSubstringsAfterOffset(&cached_url_template, 0, "$key", key);
-    std::string header_template =
-        "HTTP/1.1 200 OK\r\n"
-        R"(No-Vary-Search: params=("$key"))"
-        "\r\n\r\n";
-    base::ReplaceSubstringsAfterOffset(&header_template, 0, "$key", value);
-
-    const auto no_vary_search_data_special_char =
-        CreateFromRawHeaders(header_template);
-
-    EXPECT_TRUE(no_vary_search_data_special_char.AreEquivalent(
-        GURL(request_url_template), GURL(cached_url_template)))
-        << "request_url = " << request_url_template
-        << " cached_url = " << cached_url_template
-        << " headers = " << header_template;
+        GURL(request_url), GURL(cached_url)))
+        << "request_url = " << request_url << " cached_url = " << cached_url
+        << " header_value = " << header_value;
   }
 }
 
 class HttpNoVarySearchAreEquivalentParameterizedTest
-    : public ::testing::TestWithParam<std::tuple<NoVarySearchCompareTestData,
-                                                 AreEquivalentImplementation>> {
- protected:
-  HttpNoVarySearchAreEquivalentParameterizedTest() {
-    are_equivalent_implementation_override_ =
-        ConfigureAreEquivalentImplementation(std::get<1>(GetParam()));
-  }
-
-  const NoVarySearchCompareTestData& GetTestData() const {
-    return std::get<0>(GetParam());
-  }
-
- private:
-  std::unique_ptr<
-      ScopedHttpNoVarySearchDataEquivalentImplementationOverrideForTesting>
-      are_equivalent_implementation_override_;
-};
+    : public ::testing::TestWithParam<NoVarySearchCompareTestData> {};
 
 TEST_P(HttpNoVarySearchAreEquivalentParameterizedTest,
        CheckUrlEqualityByNoVarySearch) {
-  const auto& test_data = GetTestData();
+  const auto& test_data = GetParam();
 
   const auto no_vary_search_data = CreateFromRawHeaders(test_data.raw_headers);
 
@@ -1158,55 +1169,19 @@ const NoVarySearchCompareTestData no_vary_search_compare_tests[] = {
      R"(No-Vary-Search: params, except=("%C3%A9"))"
      "\r\n\r\n",
      false},
+    // URLs with different fragments (including a URL with a fragment and no
+    // query parameters) are equivalent when the query parameter is ignored.
+    {GURL("https://a.test/index.html#ref1"),
+     GURL("https://a.test/index.html?a=2#ref2"),
+     "HTTP/1.1 200 OK\r\n"
+     R"(No-Vary-Search: params=("a"))"
+     "\r\n\r\n",
+     true},
 };
 
 INSTANTIATE_TEST_SUITE_P(HttpNoVarySearchAreEquivalentParameterizedTest,
                          HttpNoVarySearchAreEquivalentParameterizedTest,
-                         Combine(ValuesIn(no_vary_search_compare_tests),
-                                 Values(AreEquivalentImplementation::kOld,
-                                        AreEquivalentImplementation::kNew)));
-
-// AreEquivalent() needs to operate on a URL that has a scheme that has a query
-// and fragment. Rather than forcing the fuzzer to work that it needs to start
-// the string with an http(s) scheme by itself, this function always creates an
-// https URL.
-GURL CreateUrlFromSuffix(const std::string& suffix) {
-  return GURL(base::StrCat({"https://", suffix}));
-}
-
-// Verifies that the old and new implementations of AreEquivalent() give the
-// same output for the same input. `url_suffix_a` and `url_suffix_b` are the
-// URLs to test without the initial "https://". `params`, `vary_on_params` and
-// `vary_on_key_order` are used to configure the HttpNoVarySearchData object.
-void AreEquivalentImplementationsMatch(const std::string& url_suffix_a,
-                                       const std::string& url_suffix_b,
-                                       const std::vector<std::string>& params,
-                                       bool vary_on_params,
-                                       bool vary_on_key_order) {
-  // Discard invalid configurations early so we don't waste time on them.
-  if (vary_on_params && params.empty() && vary_on_key_order) {
-    // This configuration is equivalent to the default configuration, so is
-    // invalid.
-    return;
-  }
-  const GURL url_a = CreateUrlFromSuffix(url_suffix_a);
-  if (!url_a.is_valid()) {
-    return;
-  }
-  const GURL url_b = CreateUrlFromSuffix(url_suffix_b);
-  if (!url_b.is_valid()) {
-    return;
-  }
-  const HttpNoVarySearchData data =
-      vary_on_params ? HttpNoVarySearchData::CreateFromNoVaryParams(
-                           params, vary_on_key_order)
-                     : HttpNoVarySearchData::CreateFromVaryParams(
-                           params, vary_on_key_order);
-  EXPECT_EQ(data.AreEquivalentOldImplForTesting(url_a, url_b),
-            data.AreEquivalentNewImplForTesting(url_a, url_b));
-}
-
-FUZZ_TEST(HttpNoVarySearchTest, AreEquivalentImplementationsMatch);
+                         ValuesIn(no_vary_search_compare_tests));
 
 TEST(HttpNoVarySearchTest, CanonicalizeQuery) {
   HttpNoVarySearchData data =
@@ -1264,11 +1239,8 @@ TEST_P(HttpNoVarySearchCanonicalizeQueryTest, ResultsSameAsAreEquivalent) {
 
 TEST(HttpNoVarySearchResponseHeadersParseHistogramTest, NoUnrecognizedKeys) {
   base::HistogramTester histogram_tester;
-  const std::string raw_headers = HttpUtil::AssembleRawHeaders(
-      "HTTP/1.1 200 OK\r\nNo-Vary-Search: params\r\n\r\n");
-  const auto parsed = base::MakeRefCounted<HttpResponseHeaders>(raw_headers);
   const auto no_vary_search_data =
-      HttpNoVarySearchData::ParseFromHeaders(*parsed);
+      HttpNoVarySearchData::ParseFromHeaderValue("params");
   EXPECT_THAT(no_vary_search_data, base::test::HasValue());
   histogram_tester.ExpectUniqueSample(
       "Net.HttpNoVarySearch.HasUnrecognizedKeys", false, 1);
@@ -1276,11 +1248,8 @@ TEST(HttpNoVarySearchResponseHeadersParseHistogramTest, NoUnrecognizedKeys) {
 
 TEST(HttpNoVarySearchResponseHeadersParseHistogramTest, UnrecognizedKeys) {
   base::HistogramTester histogram_tester;
-  const std::string raw_headers = HttpUtil::AssembleRawHeaders(
-      "HTTP/1.1 200 OK\r\nNo-Vary-Search: params, rainbows\r\n\r\n");
-  const auto parsed = base::MakeRefCounted<HttpResponseHeaders>(raw_headers);
   const auto no_vary_search_data =
-      HttpNoVarySearchData::ParseFromHeaders(*parsed);
+      HttpNoVarySearchData::ParseFromHeaderValue("params, rainbows");
   EXPECT_THAT(no_vary_search_data, base::test::HasValue());
   histogram_tester.ExpectUniqueSample(
       "Net.HttpNoVarySearch.HasUnrecognizedKeys", true, 1);
@@ -1292,10 +1261,7 @@ TEST(HttpNoVarySearchDataTest, ComparisonOperators) {
        R"(params=("b"))", R"(params, except=("a"))", R"(params, except=("b"))",
        R"(params, except=("a"), key-order)"});
   auto data_vector = base::ToVector(kValues, [](std::string_view value) {
-    auto headers = HttpResponseHeaders::Builder({1, 1}, "200 OK")
-                       .AddHeader("No-Vary-Search", value)
-                       .Build();
-    auto result = HttpNoVarySearchData::ParseFromHeaders(*headers);
+    auto result = HttpNoVarySearchData::ParseFromHeaderValue(value);
     CHECK(result.has_value());
     return result.value();
   });
@@ -1404,6 +1370,19 @@ TEST(HttpNoVarySearchEmptyPickleTest, ReadEmptyPickle) {
   EXPECT_EQ(ReadValueFromPickle<HttpNoVarySearchData>(pickle), std::nullopt);
 }
 
+TEST(HttpNoVarySearchDataTest, HasBooleanParamsMember) {
+  EXPECT_TRUE(HttpNoVarySearchData::HasBooleanParamsMember("params"));
+  EXPECT_TRUE(HttpNoVarySearchData::HasBooleanParamsMember("params=?1"));
+  EXPECT_TRUE(HttpNoVarySearchData::HasBooleanParamsMember("params=?0"));
+  EXPECT_TRUE(
+      HttpNoVarySearchData::HasBooleanParamsMember("key-order, params"));
+  EXPECT_FALSE(HttpNoVarySearchData::HasBooleanParamsMember("key-order"));
+  EXPECT_FALSE(HttpNoVarySearchData::HasBooleanParamsMember(R"(params=("a"))"));
+  EXPECT_FALSE(HttpNoVarySearchData::HasBooleanParamsMember(R"(params="a")"));
+  EXPECT_FALSE(
+      HttpNoVarySearchData::HasBooleanParamsMember("not a dictionary"));
+}
+
 TEST(HttpNoVarySearchDataTest, AbslHashValue) {
   EXPECT_TRUE(absl::VerifyTypeImplementsAbslHashCorrectly({
       // Two identical objects.
@@ -1422,6 +1401,40 @@ TEST(HttpNoVarySearchDataTest, AbslHashValue) {
       // Object that only varies on one param.
       HttpNoVarySearchData::CreateFromVaryParams({"a"}, true),
   }));
+}
+
+TEST(HttpNoVarySearchDataTest, DescribeForLog) {
+  struct FailureCase {
+    std::string_view header_value;
+    HttpNoVarySearchData::ParseErrorEnum expected_error;
+  };
+  struct TestCase {
+    std::string_view header_value;
+    std::string_view debug_output;
+  };
+  static constexpr TestCase cases[] = {
+      {R"(params=("a"))",
+       R"(HttpNoVarySearchData{vary_on_key_order: true, vary_by_default: true, affected_params: ["a"]})"},
+      {R"(key-order, params=("a" "b"))",
+       R"(HttpNoVarySearchData{vary_on_key_order: false, vary_by_default: true, affected_params: ["a", "b"]})"},
+      {R"(params, except=("a"))",
+       R"(HttpNoVarySearchData{vary_on_key_order: true, vary_by_default: false, affected_params: ["a"]})"},
+      {R"(key-order, params, except=("a" "b"))",
+       R"(HttpNoVarySearchData{vary_on_key_order: false, vary_by_default: false, affected_params: ["a", "b"]})"},
+      // The order of `affected_params` is the iteration order of `flat_set`.
+      {R"(params=("b" "alice" "a"))",
+       R"(HttpNoVarySearchData{vary_on_key_order: true, vary_by_default: true, affected_params: ["a", "alice", "b"]})"},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.header_value);
+    const auto result =
+        HttpNoVarySearchData::ParseFromHeaderValue(c.header_value);
+    EXPECT_TRUE(result.has_value());
+
+    std::ostringstream oss;
+    oss << result.value();
+    EXPECT_EQ(c.debug_output, oss.str());
+  }
 }
 
 }  // namespace

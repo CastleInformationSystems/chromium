@@ -2,27 +2,21 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(https://crbug.com/40773069): The function FlipSkPixmapInPlace triggers
-// unsafe buffer access warnings that were suppressed in the path it was moved
-// from. Update the function to fix this issue.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "third_party/blink/renderer/platform/graphics/static_bitmap_image_transform.h"
 
 #include <utility>
 
+#include "base/compiler_specific.h"
 #include "cc/paint/skia_paint_canvas.h"
 #include "components/viz/common/resources/shared_image_format_utils.h"
 #include "gpu/command_buffer/client/shared_image_interface.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
 #include "third_party/blink/renderer/platform/graphics/accelerated_static_bitmap_image.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_resource_provider.h"
 #include "third_party/blink/renderer/platform/graphics/skia/skia_utils.h"
 #include "third_party/blink/renderer/platform/graphics/unaccelerated_static_bitmap_image.h"
 #include "third_party/blink/renderer/platform/transforms/affine_transform.h"
 #include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/skia/include/core/SkSurface.h"
 #include "ui/gfx/geometry/skia_conversions.h"
 
 namespace blink {
@@ -52,8 +46,8 @@ void FlipSkPixmapInPlace(SkPixmap& pm, bool horizontal) {
         size_t first_element = i * row_bytes + j * pixel_bytes;
         size_t last_element = i * row_bytes + (j + 1) * pixel_bytes;
         size_t bottom_element = (i + 1) * row_bytes - (j + 1) * pixel_bytes;
-        std::swap_ranges(&data[first_element], &data[last_element],
-                         &data[bottom_element]);
+        UNSAFE_TODO(std::swap_ranges(&data[first_element], &data[last_element],
+                                     &data[bottom_element]));
       }
     }
   } else {
@@ -61,8 +55,9 @@ void FlipSkPixmapInPlace(SkPixmap& pm, bool horizontal) {
       size_t top_first_element = i * row_bytes;
       size_t top_last_element = (i + 1) * row_bytes;
       size_t bottom_first_element = (pm.height() - 1 - i) * row_bytes;
-      std::swap_ranges(&data[top_first_element], &data[top_last_element],
-                       &data[bottom_first_element]);
+      UNSAFE_TODO(std::swap_ranges(&data[top_first_element],
+                                   &data[top_last_element],
+                                   &data[bottom_first_element]));
     }
   }
 }
@@ -96,6 +91,8 @@ void BlitToCanvas(cc::PaintCanvas& canvas,
                   SkISize dest_size,
                   const StaticBitmapImageTransform::Params& options) {
   cc::PaintFlags paint;
+  paint.setTargetedHdrHeadroom(
+      cc::PaintFlags::TargetedHdrHeadroom::kDisableEverything);
   paint.setBlendMode(SkBlendMode::kSrc);
   if (options.flip_y) {
     if (source_orientation.UsesWidthAsHeight()) {
@@ -223,8 +220,10 @@ scoped_refptr<StaticBitmapImage> StaticBitmapImageTransform::ApplyUsingPixmap(
   auto dest_image = bm.asImage();
 
   // Strip the color space if requested.
+  gfx::HDRMetadata dest_hdr_metadata = source->GetHdrMetadata();
   if (options.reinterpret_as_srgb) {
     dest_image = dest_image->reinterpretColorSpace(SkColorSpace::MakeSRGB());
+    dest_hdr_metadata = gfx::HDRMetadata();
   }
 
   // Return the result.
@@ -232,6 +231,7 @@ scoped_refptr<StaticBitmapImage> StaticBitmapImageTransform::ApplyUsingPixmap(
       PaintImageBuilder::WithDefault()
           .set_id(cc::PaintImage::GetNextId())
           .set_image(std::move(dest_image), cc::PaintImage::GetNextContentId())
+          .set_hdr_metadata(dest_hdr_metadata)
           .TakePaintImage();
   return UnacceleratedStaticBitmapImage::Create(std::move(dest_paint_image),
                                                 source_orientation);
@@ -260,28 +260,34 @@ scoped_refptr<StaticBitmapImage> StaticBitmapImageTransform::ApplyWithBlit(
   SkIRect source_rect;
   SkIRect source_rect_valid;
   SkISize dest_size;
+  gfx::HDRMetadata dest_hdr_metadata = options.reinterpret_as_srgb
+                                           ? gfx::HDRMetadata()
+                                           : source->GetHdrMetadata();
   ComputeSubsetParameters(source, options, source_rect, source_rect_valid,
                           dest_size);
 
-  // If `source` is accelerated and there is a context provider, try to use an
-  // accelerated SharedImage provider.
+  // If `source` is accelerated and there is a context provider, try to create
+  // an accelerated snapshot.
   auto source_paint_image = source->PaintImageForCurrentFrame();
   const auto source_orientation = GetSourceOrientation(source, options);
-  if (source_paint_image.IsTextureBacked() &&
-      source->ContextProviderWrapper()) {
-    auto resource_provider = CanvasNon2DResourceProviderSharedImage::Create(
-        gfx::Size(dest_size.width(), dest_size.height()), dest_format,
-        dest_alpha_type, dest_color_space,
-        source->ContextProviderWrapper(), source->GetSharedImage()->usage());
+  if (source_paint_image.IsTextureBacked()) {
+    CHECK(source->IsTextureBacked());
+    auto* accelerated_source =
+        static_cast<AcceleratedStaticBitmapImage*>(source.get());
 
-    if (resource_provider) {
-      // Perform the blit and return the drawn resource.
-      return resource_provider->DoExternalDrawAndSnapshot(
-          [&](cc::PaintCanvas& canvas) {
-            BlitToCanvas(canvas, source_paint_image, source_orientation,
-                         SkRect::Make(source_rect), dest_size, options);
-          },
-          source_orientation);
+    if (auto provider = accelerated_source->SkiaContextProviderWrapper()) {
+      if (auto image = AcceleratedStaticBitmapImage::CreateFromRaster(
+              gfx::Size(dest_size.width(), dest_size.height()), dest_format,
+              dest_alpha_type, dest_color_space, dest_hdr_metadata, provider,
+              gpu::Intersection(
+                  source->GetSharedImage()->usage(),
+                  AcceleratedStaticBitmapImage::kAllowedReadUsages),
+              [&](cc::PaintCanvas& canvas) {
+                BlitToCanvas(canvas, source_paint_image, source_orientation,
+                             SkRect::Make(source_rect), dest_size, options);
+              })) {
+        return image;
+      }
     }
   }
 
@@ -300,9 +306,8 @@ scoped_refptr<StaticBitmapImage> StaticBitmapImageTransform::ApplyWithBlit(
   cc::SkiaPaintCanvas canvas(surface->getCanvas());
   BlitToCanvas(canvas, source_paint_image, source_orientation,
                SkRect::Make(source_rect), dest_size, options);
-  canvas.flush();
-  return UnacceleratedStaticBitmapImage::Create(surface->makeImageSnapshot(),
-                                                source_orientation);
+  return UnacceleratedStaticBitmapImage::Create(
+      surface->makeImageSnapshot(), source_orientation, dest_hdr_metadata);
 }
 
 // Apply the transformations indicated in `options` on `source`, and return the
@@ -349,11 +354,13 @@ scoped_refptr<StaticBitmapImage> StaticBitmapImageTransform::Apply(
   // requested, fall back to software. The test ImageBitmapTest.AvoidGPUReadback
   // expects this, even if the source had premultiplied alpha (in which case we
   // are falling back to the CPU for no increased precision).
-  scoped_refptr<StaticBitmapImage> result;
-  if (!options.premultiply_alpha) {
-    return ApplyUsingPixmap(source, options);
+  scoped_refptr<StaticBitmapImage> result =
+      !options.premultiply_alpha ? ApplyUsingPixmap(source, options)
+                                 : ApplyWithBlit(source, options);
+  if (result) {
+    result->SetOriginClean(source->OriginClean());
   }
-  return ApplyWithBlit(source, options);
+  return result;
 }
 
 scoped_refptr<StaticBitmapImage> StaticBitmapImageTransform::Clone(

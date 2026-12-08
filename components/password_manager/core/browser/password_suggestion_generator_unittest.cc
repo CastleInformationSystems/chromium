@@ -14,12 +14,13 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/types/expected.h"
+#include "components/affiliations/core/browser/match_type.h"
 #include "components/autofill/core/browser/foundations/test_autofill_client.h"
 #include "components/autofill/core/browser/integrators/identity_credential/mock_identity_credential_delegate.h"
 #include "components/autofill/core/browser/suggestions/suggestion.h"
 #include "components/autofill/core/browser/suggestions/suggestion_test_helpers.h"
 #include "components/autofill/core/browser/suggestions/suggestion_type.h"
-#include "components/autofill/core/common/autofill_test_utils.h"
+#include "components/autofill/core/common/autofill_test_util.h"
 #include "components/autofill/core/common/password_form_fill_data.h"
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/mock_password_feature_manager.h"
@@ -28,11 +29,13 @@
 #include "components/password_manager/core/browser/password_manager_interface.h"
 #include "components/password_manager/core/browser/password_manager_test_utils.h"
 #include "components/password_manager/core/browser/password_manager_util.h"
+#include "components/password_manager/core/browser/password_string.h"
 #include "components/password_manager/core/browser/stub_password_manager_client.h"
 #include "components/password_manager/core/browser/stub_password_manager_driver.h"
 #include "components/password_manager/core/browser/undo_password_change_controller.h"
 #include "components/password_manager/core/common/password_manager_constants.h"
 #include "components/signin/public/base/consent_level.h"
+#include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
 #include "components/strings/grit/components_strings.h"
@@ -81,8 +84,6 @@ Matcher<Suggestion> EqualsDomainPasswordSuggestion(
     const std::u16string& realm_label,
     const gfx::Image& custom_icon,
     Suggestion::Icon trailing_icon = Suggestion::Icon::kNoIcon) {
-  const std::u16string voice_over_suffix =
-      realm_label.empty() ? u"" : base::StrCat({u", ", realm_label});
   return AllOf(
       EqualsSuggestion(id, main_text, Suggestion::Icon::kGlobe),
       Field("additional_label", &Suggestion::additional_label, realm_label),
@@ -239,19 +240,24 @@ Suggestion::PasswordSuggestionDetails PasswordAndMetadataToSuggestionDetails(
     const PasswordAndMetadata& credential) {
   return Suggestion::PasswordSuggestionDetails(
       credential.username_value, credential.password_value,
-      credential.backup_password_value.value());
+      credential.backup_password_value.value(), credential.realm,
+      credential.is_grouped_affiliation);
 }
 class MockPasswordManagerClient : public StubPasswordManagerClient {
  public:
   MockPasswordManagerClient() = default;
   ~MockPasswordManagerClient() override = default;
 
-  MOCK_METHOD(const syncer::SyncService*, GetSyncService, (), (const override));
+  MOCK_METHOD(const syncer::SyncService*,
+              GetSyncService,
+              (),
+              (const, override));
   MOCK_METHOD(WebAuthnCredentialsDelegate*,
               GetWebAuthnCredentialsDelegateForDriver,
               (PasswordManagerDriver*),
               (override));
   MOCK_METHOD(const GURL&, GetLastCommittedURL, (), (const, override));
+  MOCK_METHOD(bool, IsChromeSigninPage, (), (const, override));
 
   const MockPasswordFeatureManager* GetPasswordFeatureManager() const override {
     return &feature_manager_;
@@ -284,11 +290,13 @@ class PasswordSuggestionGeneratorTest : public testing::Test {
     identity_test_env_ = std::make_unique<signin::IdentityTestEnvironment>();
     client_.SetIdentityManager(identity_test_env_->identity_manager());
 
+    driver_.set_last_committed_url(GURL(kExternalURL));
     ON_CALL(client_, GetSyncService).WillByDefault(Return(&sync_service()));
     ON_CALL(client_, GetWebAuthnCredentialsDelegateForDriver)
         .WillByDefault(Return(&credentials_delegate()));
     ON_CALL(client_, GetLastCommittedURL)
         .WillByDefault(ReturnRef(kExternalURL));
+    ON_CALL(client_, IsChromeSigninPage).WillByDefault(Return(false));
   }
 
   const gfx::Image& favicon() const { return favicon_; }
@@ -312,12 +320,18 @@ class PasswordSuggestionGeneratorTest : public testing::Test {
   PasswordForm password_form() const {
     return CreateEntry("username@example.com", "password",
                        GURL("https://google.com/"),
-                       PasswordForm::MatchType::kExact);
+                       affiliations::MatchType::kExact);
+  }
+
+  PasswordForm grouped_password_form() const {
+    return CreateEntry("username@example.com", "password",
+                       GURL("https://google.com/"),
+                       affiliations::MatchType::kGrouped);
   }
 
   PasswordForm password_form_no_username() const {
     return CreateEntry("", "password", GURL("https://google.com/"),
-                       PasswordForm::MatchType::kExact);
+                       affiliations::MatchType::kExact);
   }
 
   CredentialUIEntry credential_ui_entry() const {
@@ -361,7 +375,7 @@ class PasswordSuggestionGeneratorTest : public testing::Test {
   CredentialUIEntry android_credential_ui_entry() const {
     PasswordForm form;
     form.username_value = u"username@example.com";
-    form.password_value = u"password";
+    form.password_value = PasswordString(u"password");
     const std::string url =
         "android://"
         "Jzj5T2E45Hb33D-lk-"
@@ -398,6 +412,23 @@ class PasswordSuggestionGeneratorTest : public testing::Test {
         base::span(suggested_credentials), base::span(all_credentials),
         on_password_form);
   }
+
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+  auto ExpectedHttpManualFallbackSuggestions(
+      const std::u16string& username = u"username@example.com") {
+    return testing::ElementsAre(
+        EqualsManualFallbackSuggestion(
+            SuggestionType::kPasswordEntry, u"http://example.com", username,
+            Suggestion::Icon::kGlobe,
+            /*is_acceptable=*/true, gfx::Image(),
+            Suggestion::PasswordSuggestionDetails(username, u"password",
+                                                  "http://example.com/",
+                                                  u"http://example.com",
+                                                  /*is_cross_domain=*/true)),
+        EqualsSuggestion(SuggestionType::kSeparator),
+        EqualsManagePasswordsSuggestion());
+  }
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 
   void EnablePasswordSync() {
     ON_CALL(sync_service(), GetActiveDataTypes)
@@ -856,6 +887,67 @@ TEST_F(PasswordSuggestionGeneratorTest, ManualFallback_NoCredentials) {
 }
 
 TEST_F(PasswordSuggestionGeneratorTest,
+       ManualFallback_HttpPage_FiltersOutHttpsCredentials) {
+  driver().set_last_committed_url(GURL("http://example.com/"));
+
+  EXPECT_THAT(GenerateBothSections({password_form()}, {credential_ui_entry()},
+                                   IsTriggeredOnPasswordForm(true)),
+              IsEmpty());
+}
+
+TEST_F(PasswordSuggestionGeneratorTest,
+       ManualFallback_HttpPage_AllowsHttpCredentials) {
+  driver().set_last_committed_url(GURL("http://example.com/"));
+
+  EXPECT_THAT(
+      GenerateAllPasswordsSection(
+          {CredentialUIEntry(CreateEntry("username@example.com", "password",
+                                         GURL("http://example.com/"),
+                                         affiliations::MatchType::kExact))},
+          IsTriggeredOnPasswordForm(true)),
+      ExpectedHttpManualFallbackSuggestions());
+}
+
+TEST_F(PasswordSuggestionGeneratorTest,
+       ManualFallback_HttpPage_FiltersOutAndroidCredentials) {
+  driver().set_last_committed_url(GURL("http://example.com/"));
+
+  EXPECT_THAT(GenerateBothSections({}, {android_credential_ui_entry()},
+                                   IsTriggeredOnPasswordForm(true)),
+              IsEmpty());
+}
+
+TEST_F(PasswordSuggestionGeneratorTest,
+       ManualFallback_HttpPage_MixedAffiliatedDomains) {
+  driver().set_last_committed_url(GURL("http://example.com/"));
+
+  EXPECT_THAT(
+      GenerateAllPasswordsSection(
+          {CredentialUIEntry({CreateEntry("user@example.com", "password",
+                                          GURL("https://example.com/"),
+                                          affiliations::MatchType::kExact),
+                              CreateEntry("user@example.com", "password",
+                                          GURL("http://example.com/"),
+                                          affiliations::MatchType::kExact)})},
+          IsTriggeredOnPasswordForm(true)),
+      ExpectedHttpManualFallbackSuggestions(u"user@example.com"));
+}
+
+TEST_F(PasswordSuggestionGeneratorTest,
+       ManualFallback_HttpPage_AsymmetricSections_NoSuggestedHeader) {
+  driver().set_last_committed_url(GURL("http://example.com/"));
+
+  EXPECT_THAT(
+      GenerateBothSections(
+          {password_form()},
+          {CredentialUIEntry(CreateEntry("username@example.com", "password",
+                                         GURL("http://example.com/"),
+                                         affiliations::MatchType::kExact))},
+          IsTriggeredOnPasswordForm(true)),
+      ExpectedHttpManualFallbackSuggestions());
+}
+
+TEST_F(PasswordSuggestionGeneratorTest,
        ManualFallback_SuggestedPasswords_SuggestionContent) {
   std::vector<Suggestion> suggestions = GenerateSuggestedPasswordsSection(
       {password_form()}, IsTriggeredOnPasswordForm(true));
@@ -871,6 +963,26 @@ TEST_F(PasswordSuggestionGeneratorTest,
                                   u"username@example.com", u"password",
                                   "https://google.com/", u"google.com",
                                   /*is_cross_domain=*/false)),
+                          EqualsSuggestion(SuggestionType::kSeparator),
+                          EqualsManagePasswordsSuggestion()));
+}
+
+TEST_F(PasswordSuggestionGeneratorTest,
+       ManualFallback_GroupedCredential_IsCrossDomain) {
+  std::vector<Suggestion> suggestions = GenerateSuggestedPasswordsSection(
+      {grouped_password_form()}, IsTriggeredOnPasswordForm(true));
+
+  EXPECT_THAT(suggestions,
+              ElementsAre(EqualsManualFallbackSuggestion(
+                              SuggestionType::kPasswordEntry, u"google.com",
+                              u"username@example.com", Suggestion::Icon::kGlobe,
+                              /*is_acceptable=*/true,
+                              Suggestion::FaviconDetails(
+                                  /*domain_url=*/GURL("https://google.com")),
+                              Suggestion::PasswordSuggestionDetails(
+                                  u"username@example.com", u"password",
+                                  "https://google.com/", u"google.com",
+                                  /*is_cross_domain=*/true)),
                           EqualsSuggestion(SuggestionType::kSeparator),
                           EqualsManagePasswordsSuggestion()));
 }
@@ -1003,10 +1115,10 @@ TEST_F(PasswordSuggestionGeneratorTest,
        ManualFallback_AllPasswords_AllDomainsAreUsed) {
   PasswordForm form_1 =
       CreateEntry("example@google.com", "password", GURL("https://google.com/"),
-                  PasswordForm::MatchType::kExact);
+                  affiliations::MatchType::kExact);
   PasswordForm form_2 =
       CreateEntry("example@google.com", "password", GURL("https://amazon.com/"),
-                  PasswordForm::MatchType::kExact);
+                  affiliations::MatchType::kExact);
   CredentialUIEntry entry({std::move(form_1), std::move(form_2)});
   std::vector<Suggestion> suggestions =
       GenerateAllPasswordsSection({entry}, IsTriggeredOnPasswordForm(true));
@@ -1041,16 +1153,16 @@ TEST_F(PasswordSuggestionGeneratorTest,
        ManualFallback_AllPasswords_SortedByDomain) {
   PasswordForm form_1 =
       CreateEntry("first@google.com", "first", GURL("https://google.com/"),
-                  PasswordForm::MatchType::kExact);
+                  affiliations::MatchType::kExact);
   PasswordForm form_2 =
       CreateEntry("second@google.com", "first", GURL("https://microsoft.com/"),
-                  PasswordForm::MatchType::kExact);
+                  affiliations::MatchType::kExact);
   PasswordForm form_3 =
       CreateEntry("third@google.com", "second", GURL("https://netflix.com/"),
-                  PasswordForm::MatchType::kExact);
+                  affiliations::MatchType::kExact);
   PasswordForm form_4 =
       CreateEntry("fourth@google.com", "second", GURL("https://amazon.com/"),
-                  PasswordForm::MatchType::kExact);
+                  affiliations::MatchType::kExact);
 
   std::vector<Suggestion> suggestions =
       GenerateAllPasswordsSection({CredentialUIEntry({std::move(form_1)}),
@@ -1105,6 +1217,41 @@ TEST_F(PasswordSuggestionGeneratorTest,
                           EqualsManagePasswordsSuggestion()));
 }
 
+// Test that the webauthn sign in with another device suggestion is positioned
+// correctly in the manual fallback dropdown, i.e. below a separator and above
+// the manage passwords entry.
+TEST_F(PasswordSuggestionGeneratorTest,
+       WebAuthnSuggestionPositionInManualFallback) {
+  const std::vector<PasskeyCredential> kEmptyPasskeyVector;
+  ON_CALL(credentials_delegate(), GetPasskeys)
+      .WillByDefault(Return(base::ok(&kEmptyPasskeyVector)));
+  ON_CALL(credentials_delegate(), IsSecurityKeyOrHybridFlowAvailable)
+      .WillByDefault(Return(true));
+
+  std::vector<Suggestion> suggestions = GenerateSuggestedPasswordsSection(
+      {password_form()}, IsTriggeredOnPasswordForm(true));
+
+  EXPECT_THAT(
+      suggestions,
+      ElementsAre(
+          EqualsManualFallbackSuggestion(
+              SuggestionType::kPasswordEntry, u"google.com",
+              u"username@example.com", Suggestion::Icon::kGlobe,
+              /*is_acceptable=*/true,
+              Suggestion::FaviconDetails(
+                  /*domain_url=*/GURL("https://google.com")),
+              Suggestion::PasswordSuggestionDetails(
+                  u"username@example.com", u"password", "https://google.com/",
+                  u"google.com",
+                  /*is_cross_domain=*/false)),
+          EqualsSuggestion(SuggestionType::kSeparator),
+          EqualsSuggestion(SuggestionType::kWebauthnSignInWithAnotherDevice,
+                           l10n_util::GetStringUTF16(
+                               IDS_PASSWORD_MANAGER_USE_PASSKEY_OTHER_DEVICE),
+                           Suggestion::Icon::kDevice),
+          EqualsManagePasswordsSuggestion()));
+}
+
 TEST_F(PasswordSuggestionGeneratorTest,
        ManualFallback_SuggestedPasswords_ChildSuggestionContent) {
   std::vector<Suggestion> suggestions = GenerateSuggestedPasswordsSection(
@@ -1116,7 +1263,11 @@ TEST_F(PasswordSuggestionGeneratorTest,
       suggestions[0].children,
       ElementsAre(
           EqualsSuggestion(SuggestionType::kPasswordFieldByFieldFilling,
-                           u"username@example.com"),
+                           u"username@example.com", Suggestion::Icon::kNoIcon,
+                           Suggestion::PasswordSuggestionDetails(
+                               u"username@example.com", u"password",
+                               "https://google.com/", u"google.com",
+                               /*is_cross_domain=*/false)),
           EqualsSuggestion(
               SuggestionType::kFillPassword,
               l10n_util::GetStringUTF16(
@@ -1145,7 +1296,11 @@ TEST_F(PasswordSuggestionGeneratorTest,
       suggestions[0].children,
       ElementsAre(
           EqualsSuggestion(SuggestionType::kPasswordFieldByFieldFilling,
-                           u"username@example.com"),
+                           u"username@example.com", Suggestion::Icon::kNoIcon,
+                           Suggestion::PasswordSuggestionDetails(
+                               u"username@example.com", u"password",
+                               "https://google.com/", u"google.com",
+                               /*is_cross_domain=*/true)),
           EqualsSuggestion(
               SuggestionType::kFillPassword,
               l10n_util::GetStringUTF16(
@@ -1216,18 +1371,97 @@ TEST_F(PasswordSuggestionGeneratorTest,
 }
 
 TEST_F(PasswordSuggestionGeneratorTest,
+       ManualFallback_BothSections_GroupedCredentials) {
+  PasswordForm form_1 =
+      CreateEntry("first@google.com", "first", GURL("https://google.com/"),
+                  affiliations::MatchType::kExact);
+
+  PasswordForm form_2 =
+      CreateEntry("second@google.com", "second", GURL("https://microsoft.com/"),
+                  affiliations::MatchType::kGrouped);
+
+  std::vector<Suggestion> suggestions = GenerateBothSections(
+      {form_1, form_2},
+      {CredentialUIEntry({form_1}), CredentialUIEntry({form_2})},
+      IsTriggeredOnPasswordForm(true));
+
+  // Expected suggestions are:
+  // 0. Suggested passwords section title.
+  // 1. Suggestion for google.com.
+  // 2. Suggestion for microsoft.com.
+  // 3. All passwords section title.
+  // 4. Suggestion for google.com.
+  // 5. Suggestion for microsoft.com.
+  // 6. Footer section separator.
+  // 7. "Manage passwords" suggestion.
+  EXPECT_THAT(
+      suggestions,
+      ElementsAre(
+          EqualsSuggestion(
+              SuggestionType::kTitle,
+              l10n_util::GetStringUTF16(
+                  IDS_PASSWORD_MANAGER_MANUAL_FALLBACK_SUGGESTED_PASSWORDS_SECTION_TITLE)),
+          EqualsManualFallbackSuggestion(
+              SuggestionType::kPasswordEntry, u"google.com",
+              u"first@google.com", Suggestion::Icon::kGlobe,
+              /*is_acceptable=*/true,
+              Suggestion::FaviconDetails(
+                  /*domain_url=*/GURL("https://google.com/")),
+              Suggestion::PasswordSuggestionDetails(
+                  u"first@google.com", u"first", "https://google.com/",
+                  u"google.com",
+                  /*is_cross_domain=*/false)),
+          EqualsManualFallbackSuggestion(
+              SuggestionType::kPasswordEntry, u"microsoft.com",
+              u"second@google.com", Suggestion::Icon::kGlobe,
+              /*is_acceptable=*/true,
+              Suggestion::FaviconDetails(
+                  /*domain_url=*/GURL("https://microsoft.com/")),
+              Suggestion::PasswordSuggestionDetails(
+                  u"second@google.com", u"second", "https://microsoft.com/",
+                  u"microsoft.com",
+                  /*is_cross_domain=*/true)),
+          EqualsSuggestion(
+              SuggestionType::kTitle,
+              l10n_util::GetStringUTF16(
+                  IDS_PASSWORD_MANAGER_MANUAL_FALLBACK_ALL_PASSWORDS_SECTION_TITLE)),
+          EqualsManualFallbackSuggestion(
+              SuggestionType::kPasswordEntry, u"google.com",
+              u"first@google.com", Suggestion::Icon::kGlobe,
+              /*is_acceptable=*/true,
+              Suggestion::FaviconDetails(
+                  /*domain_url=*/GURL("https://google.com/")),
+              Suggestion::PasswordSuggestionDetails(
+                  u"first@google.com", u"first", "https://google.com/",
+                  u"google.com",
+                  /*is_cross_domain=*/false)),
+          EqualsManualFallbackSuggestion(
+              SuggestionType::kPasswordEntry, u"microsoft.com",
+              u"second@google.com", Suggestion::Icon::kGlobe,
+              /*is_acceptable=*/true,
+              Suggestion::FaviconDetails(
+                  /*domain_url=*/GURL("https://microsoft.com/")),
+              Suggestion::PasswordSuggestionDetails(
+                  u"second@google.com", u"second", "https://microsoft.com/",
+                  u"microsoft.com",
+                  /*is_cross_domain=*/true)),
+          EqualsSuggestion(SuggestionType::kSeparator),
+          EqualsManagePasswordsSuggestion()));
+}
+
+TEST_F(PasswordSuggestionGeneratorTest,
        ManualFallback_BothSections_OnlyAllPasswordsSectionIsSorted) {
   PasswordForm form_1 =
       CreateEntry("first@google.com", "first", GURL("https://microsoft.com/"),
-                  PasswordForm::MatchType::kExact);
+                  affiliations::MatchType::kExact);
 
   PasswordForm form_2 =
       CreateEntry("second@google.com", "second", GURL("https://google.com/"),
-                  PasswordForm::MatchType::kExact);
+                  affiliations::MatchType::kExact);
 
   PasswordForm form_3 =
       CreateEntry("third@google.com", "third", GURL("https://amazon.com/"),
-                  PasswordForm::MatchType::kExact);
+                  affiliations::MatchType::kExact);
 
   std::vector<Suggestion> suggestions = GenerateBothSections(
       {form_1, form_2},
@@ -1343,10 +1577,10 @@ TEST_F(PasswordSuggestionGeneratorTest,
        ManualFallback_Favicons_CanBeRequestedFromGoogleForAccountPassword) {
   CredentialUIEntry credendials_1(
       {CreateEntry("example1@google.com", "first", GURL("https://amazon.com/"),
-                   PasswordForm::MatchType::kExact)});
+                   affiliations::MatchType::kExact)});
   CredentialUIEntry credendials_2(
       {CreateEntry("example2@google.com", "second", GURL("https://google.com/"),
-                   PasswordForm::MatchType::kExact)});
+                   affiliations::MatchType::kExact)});
 
   // Make the google.com password coming from user account.
   credendials_2.stored_in.insert(PasswordForm::Store::kAccountStore);
@@ -1373,7 +1607,7 @@ TEST_F(
 
   CredentialUIEntry credendials(
       {CreateEntry("example2@google.com", "second", GURL("https://google.com/"),
-                   PasswordForm::MatchType::kExact)});
+                   affiliations::MatchType::kExact)});
   credendials.stored_in.insert(PasswordForm::Store::kAccountStore);
 
   std::vector<Suggestion> suggestions = GenerateAllPasswordsSection(
@@ -1381,6 +1615,21 @@ TEST_F(
 
   ASSERT_GT(suggestions.size(), 1u);
   EXPECT_THAT(suggestions[0], Not(FaviconCanBeRequestedFromGoogle()));
+}
+
+TEST_F(PasswordSuggestionGeneratorTest,
+       ManualFallback_Favicons_NoFaviconDetailsForNonHttpsUrl) {
+  PasswordForm form =
+      CreateEntry("user@example.com", "pass", GURL("http://127.0.0.1:8080/"),
+                  affiliations::MatchType::kExact);
+  form.signon_realm = "https://example.com/";
+
+  std::vector<Suggestion> suggestions = GenerateSuggestedPasswordsSection(
+      {form}, IsTriggeredOnPasswordForm(true));
+
+  ASSERT_GE(suggestions.size(), 1u);
+  EXPECT_FALSE(std::holds_alternative<Suggestion::FaviconDetails>(
+      suggestions[0].custom_icon));
 }
 
 #endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
@@ -1397,7 +1646,7 @@ TEST_F(PasswordSuggestionGeneratorTest,
   AccountInfo account = signin::MakePrimaryAccountAvailable(
       identity_test_env()->identity_manager(), "example@google.com",
       signin::ConsentLevel::kSignin);
-  identity_test_env()->SetInvalidRefreshTokenForAccount(account.account_id);
+  identity_test_env()->SetInvalidRefreshTokenForAccount(account.GetAccountId());
 
   std::vector<Suggestion> suggestions = generator().GetSuggestionsForDomain(
       undo_controller(),
@@ -1425,7 +1674,7 @@ TEST_F(PasswordSuggestionGeneratorTest,
   AccountInfo account = signin::MakePrimaryAccountAvailable(
       identity_test_env()->identity_manager(), "example@google.com",
       signin::ConsentLevel::kSignin);
-  identity_test_env()->SetInvalidRefreshTokenForAccount(account.account_id);
+  identity_test_env()->SetInvalidRefreshTokenForAccount(account.GetAccountId());
 
   std::vector<Suggestion> suggestions = generator().GetSuggestionsForDomain(
       undo_controller(), password_form_fill_data(), favicon(),
@@ -1458,7 +1707,7 @@ TEST_F(PasswordSuggestionGeneratorTest,
   AccountInfo account = signin::MakePrimaryAccountAvailable(
       identity_test_env()->identity_manager(), "example@google.com",
       signin::ConsentLevel::kSignin);
-  identity_test_env()->SetInvalidRefreshTokenForAccount(account.account_id);
+  identity_test_env()->SetInvalidRefreshTokenForAccount(account.GetAccountId());
 
   std::vector<Suggestion> suggestions = generator().GetSuggestionsForDomain(
       undo_controller(),
@@ -1480,7 +1729,7 @@ TEST_F(PasswordSuggestionGeneratorTest,
   AccountInfo account = signin::MakePrimaryAccountAvailable(
       identity_test_env()->identity_manager(), "example@google.com",
       signin::ConsentLevel::kSignin);
-  identity_test_env()->SetInvalidRefreshTokenForAccount(account.account_id);
+  identity_test_env()->SetInvalidRefreshTokenForAccount(account.GetAccountId());
 
   std::vector<Suggestion> suggestions = generator().GetSuggestionsForDomain(
       undo_controller(), password_form_fill_data(), favicon(),
@@ -1510,7 +1759,7 @@ TEST_F(PasswordSuggestionGeneratorTest,
   AccountInfo account = signin::MakePrimaryAccountAvailable(
       identity_test_env()->identity_manager(), "example@google.com",
       signin::ConsentLevel::kSignin);
-  identity_test_env()->SetInvalidRefreshTokenForAccount(account.account_id);
+  identity_test_env()->SetInvalidRefreshTokenForAccount(account.GetAccountId());
 
   std::vector<Suggestion> suggestions = generator().GetSuggestionsForDomain(
       undo_controller(),
@@ -1533,7 +1782,7 @@ TEST_F(PasswordSuggestionGeneratorTest,
   AccountInfo account = signin::MakePrimaryAccountAvailable(
       identity_test_env()->identity_manager(), "example@google.com",
       signin::ConsentLevel::kSignin);
-  identity_test_env()->SetInvalidRefreshTokenForAccount(account.account_id);
+  identity_test_env()->SetInvalidRefreshTokenForAccount(account.GetAccountId());
 
   std::vector<Suggestion> suggestions = generator().GetSuggestionsForDomain(
       undo_controller(), password_form_fill_data(), favicon(),
@@ -1719,60 +1968,6 @@ TEST_F(PasswordSuggestionGeneratorTest,
 #if !BUILDFLAG(IS_ANDROID)
 TEST_F(PasswordSuggestionGeneratorTest,
        GetWebauthnSignInWithAnotherDeviceSuggestion) {
-#if !BUILDFLAG(IS_IOS)
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(
-      features::kWebAuthnUsePasskeyFromAnotherDeviceInContextMenu);
-#endif  // !BUILDFLAG(IS_IOS)
-  const std::vector<PasskeyCredential> passkeys;
-  ON_CALL(credentials_delegate(), GetPasskeys)
-      .WillByDefault(Return(base::ok(&passkeys)));
-  ON_CALL(credentials_delegate(), IsSecurityKeyOrHybridFlowAvailable)
-      .WillByDefault(Return(true));
-
-  std::optional<Suggestion> suggestion =
-      generator().GetWebauthnSignInWithAnotherDeviceSuggestion();
-  ASSERT_TRUE(suggestion.has_value());
-  EXPECT_THAT(*suggestion,
-              EqualsSuggestion(
-                  SuggestionType::kWebauthnSignInWithAnotherDevice,
-                  l10n_util::GetStringUTF16(IDS_PASSWORD_MANAGER_USE_PASSKEY),
-                  Suggestion::Icon::kDevice));
-}
-
-TEST_F(PasswordSuggestionGeneratorTest,
-       GetWebauthnSignInWithAnotherDeviceSuggestionWithListedPasskeys) {
-#if !BUILDFLAG(IS_IOS)
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(
-      features::kWebAuthnUsePasskeyFromAnotherDeviceInContextMenu);
-#endif  // !BUILDFLAG(IS_IOS)
-  const std::vector<PasskeyCredential> passkeys = {
-      passkey_credential(PasskeyCredential::Source::kWindowsHello, "username")};
-  ON_CALL(credentials_delegate(), GetPasskeys)
-      .WillByDefault(Return(base::ok(&passkeys)));
-  ON_CALL(credentials_delegate(), IsSecurityKeyOrHybridFlowAvailable)
-      .WillByDefault(Return(true));
-
-  std::optional<Suggestion> suggestion =
-      generator().GetWebauthnSignInWithAnotherDeviceSuggestion();
-  ASSERT_TRUE(suggestion.has_value());
-  EXPECT_THAT(*suggestion,
-              EqualsSuggestion(SuggestionType::kWebauthnSignInWithAnotherDevice,
-                               l10n_util::GetStringUTF16(
-                                   IDS_PASSWORD_MANAGER_USE_DIFFERENT_PASSKEY),
-                               Suggestion::Icon::kDevice));
-}
-
-TEST_F(PasswordSuggestionGeneratorTest,
-       GetWebauthnSignInWithAnotherDeviceSuggestionWhenHybridFlagIsReenabled) {
-#if !BUILDFLAG(IS_IOS)
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {features::kWebAuthnUsePasskeyFromAnotherDeviceInContextMenu,
-       features::kAutofillReintroduceHybridPasskeyDropdownItem},
-      {});
-#endif  // !BUILDFLAG(IS_IOS)
   const std::vector<PasskeyCredential> passkeys;
   ON_CALL(credentials_delegate(), GetPasskeys)
       .WillByDefault(Return(base::ok(&passkeys)));
@@ -1794,15 +1989,51 @@ TEST_F(PasswordSuggestionGeneratorTest,
                   Suggestion::Icon::kDevice));
 }
 
-TEST_F(PasswordSuggestionGeneratorTest,
-       GetWebauthnSignInWithAnotherDeviceSuggestionWhenHybridFlagIsDisabled) {
-#if !BUILDFLAG(IS_IOS)
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+TEST_F(PasswordSuggestionGeneratorTest, GetWebauthnInlineQrCodeSuggestion) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {}, {features::kAutofillReintroduceHybridPasskeyDropdownItem,
-           features::kWebAuthnUsePasskeyFromAnotherDeviceInContextMenu});
-#endif  // !BUILDFLAG(IS_IOS)
-  const std::vector<PasskeyCredential> passkeys;
+  feature_list.InitAndEnableFeatureWithParameters(
+      switches::kMagiChromePasskeySignIn, {{"flow_type", "autofill"}});
+
+  const std::string kTestQrString = "test_qr_string";
+  ON_CALL(credentials_delegate(), GetCableQrString)
+      .WillByDefault(Return(kTestQrString));
+  EXPECT_CALL(client(), IsChromeSigninPage).WillOnce(Return(true));
+
+  std::optional<Suggestion> suggestion =
+      generator().GetWebauthnInlineQrCodeSuggestion();
+  ASSERT_TRUE(suggestion.has_value());
+  EXPECT_THAT(*suggestion,
+              EqualsSuggestion(SuggestionType::kWebauthnPasskeyQrCode,
+                               l10n_util::GetStringUTF16(
+                                   IDS_PASSWORD_MANAGER_PASSKEY_QR_CODE_TITLE),
+                               Suggestion::Icon::kNoIcon,
+                               autofill::Suggestion::Guid(kTestQrString)));
+  EXPECT_EQ(suggestion->filtration_policy,
+            autofill::Suggestion::FiltrationPolicy::kStatic);
+}
+
+TEST_F(PasswordSuggestionGeneratorTest,
+       GetWebauthnInlineQrCodeSuggestion_NotChromeSigninPage) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      switches::kMagiChromePasskeySignIn, {{"flow_type", "autofill"}});
+
+  const std::string kTestQrString = "test_qr_string";
+  ON_CALL(credentials_delegate(), GetCableQrString)
+      .WillByDefault(Return(kTestQrString));
+  EXPECT_CALL(client(), IsChromeSigninPage).WillOnce(Return(false));
+
+  std::optional<Suggestion> suggestion =
+      generator().GetWebauthnInlineQrCodeSuggestion();
+  EXPECT_FALSE(suggestion.has_value());
+}
+#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
+
+TEST_F(PasswordSuggestionGeneratorTest,
+       GetWebauthnSignInWithAnotherDeviceSuggestionWithListedPasskeys) {
+  const std::vector<PasskeyCredential> passkeys = {
+      passkey_credential(PasskeyCredential::Source::kWindowsHello, "username")};
   ON_CALL(credentials_delegate(), GetPasskeys)
       .WillByDefault(Return(base::ok(&passkeys)));
   ON_CALL(credentials_delegate(), IsSecurityKeyOrHybridFlowAvailable)
@@ -1811,38 +2042,19 @@ TEST_F(PasswordSuggestionGeneratorTest,
   std::optional<Suggestion> suggestion =
       generator().GetWebauthnSignInWithAnotherDeviceSuggestion();
   ASSERT_TRUE(suggestion.has_value());
+  auto expected_message =
+#if BUILDFLAG(IS_IOS)
+      l10n_util::GetStringUTF16(IDS_PASSWORD_MANAGER_USE_DIFFERENT_PASSKEY);
+#else
+      l10n_util::GetStringUTF16(IDS_PASSWORD_MANAGER_USE_PASSKEY_OTHER_DEVICE);
+#endif  // BUILDFLAG(IS_IOS)
   EXPECT_THAT(*suggestion,
-              EqualsSuggestion(
-                  SuggestionType::kWebauthnSignInWithAnotherDevice,
-                  l10n_util::GetStringUTF16(IDS_PASSWORD_MANAGER_USE_PASSKEY),
-                  Suggestion::Icon::kDevice));
+              EqualsSuggestion(SuggestionType::kWebauthnSignInWithAnotherDevice,
+                               expected_message, Suggestion::Icon::kDevice));
 }
-
-#if !BUILDFLAG(IS_IOS)
-TEST_F(PasswordSuggestionGeneratorTest,
-       NoWebauthnSignInWithAnotherDeviceSuggestionWhenHybridIsOff) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(
-      features::kWebAuthnUsePasskeyFromAnotherDeviceInContextMenu);
-  const std::vector<PasskeyCredential> passkeys;
-  ON_CALL(credentials_delegate(), GetPasskeys)
-      .WillByDefault(Return(base::ok(&passkeys)));
-  ON_CALL(credentials_delegate(), IsSecurityKeyOrHybridFlowAvailable)
-      .WillByDefault(Return(true));
-
-  std::optional<Suggestion> suggestion =
-      generator().GetWebauthnSignInWithAnotherDeviceSuggestion();
-  EXPECT_FALSE(suggestion.has_value());
-}
-#endif  // !BUILDFLAG(IS_IOS)
 
 TEST_F(PasswordSuggestionGeneratorTest,
        NoWebauthnSignInWithAnotherDeviceSuggestionWhenNoPasskeys) {
-#if !BUILDFLAG(IS_IOS)
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(
-      features::kWebAuthnUsePasskeyFromAnotherDeviceInContextMenu);
-#endif  // !BUILDFLAG(IS_IOS)
   ON_CALL(credentials_delegate(), GetPasskeys)
       .WillByDefault(Return(
           base::unexpected(WebAuthnCredentialsDelegate::
@@ -1857,11 +2069,6 @@ TEST_F(PasswordSuggestionGeneratorTest,
 
 TEST_F(PasswordSuggestionGeneratorTest,
        NoWebauthnSignInWithAnotherDeviceSuggestionWhenHybridFlowUnavailable) {
-#if !BUILDFLAG(IS_IOS)
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(
-      features::kWebAuthnUsePasskeyFromAnotherDeviceInContextMenu);
-#endif  // !BUILDFLAG(IS_IOS)
   const std::vector<PasskeyCredential> passkeys;
   ON_CALL(credentials_delegate(), GetPasskeys)
       .WillByDefault(Return(base::ok(&passkeys)));
@@ -1877,14 +2084,6 @@ TEST_F(PasswordSuggestionGeneratorTest,
 // correctly in the dropdown, i.e. below a separator and above the manage
 // passwords entry.
 TEST_F(PasswordSuggestionGeneratorTest, WebAuthnSuggestionPosition) {
-#if !BUILDFLAG(IS_IOS)
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {features::kWebAuthnUsePasskeyFromAnotherDeviceInContextMenu,
-       features::kAutofillReintroduceHybridPasskeyDropdownItem},
-      {});
-#endif  // !BUILDFLAG(IS_IOS)
-
   const std::vector<PasskeyCredential> kEmptyPasskeyVector;
   ON_CALL(credentials_delegate(), GetPasskeys)
       .WillByDefault(Return(base::ok(&kEmptyPasskeyVector)));
@@ -1914,5 +2113,82 @@ TEST_F(PasswordSuggestionGeneratorTest, WebAuthnSuggestionPosition) {
           EqualsManagePasswordsSuggestion()));
 }
 #endif  // !BUILDFLAG(IS_ANDROID)
+
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+TEST_F(PasswordSuggestionGeneratorTest,
+       GetSuggestionsForDomain_InlineQrAndHybridBothIncluded) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      switches::kMagiChromePasskeySignIn, {{"flow_type", "autofill"}});
+
+  const std::string kTestQrString = "test_qr_string";
+  ON_CALL(credentials_delegate(), GetCableQrString)
+      .WillByDefault(Return(kTestQrString));
+  ON_CALL(client(), IsChromeSigninPage).WillByDefault(Return(true));
+  ON_CALL(credentials_delegate(), IsSecurityKeyOrHybridFlowAvailable)
+      .WillByDefault(Return(true));
+  const std::vector<PasskeyCredential> passkeys;
+  ON_CALL(credentials_delegate(), GetPasskeys)
+      .WillByDefault(Return(base::ok(&passkeys)));
+
+  std::vector<Suggestion> suggestions = generator().GetSuggestionsForDomain(
+      undo_controller(), password_form_fill_data(), favicon(),
+      /*username_filter=*/u"", OffersGeneration(false),
+      ShowPasswordSuggestions(true), ShowWebAuthnCredentials(false),
+      ShowIdentityCredentials(false));
+
+  EXPECT_THAT(
+      suggestions,
+      ElementsAre(
+          EqualsDomainPasswordSuggestion(SuggestionType::kPasswordEntry,
+                                         u"username", password_label(8u),
+                                         /*realm_label=*/u"", favicon()),
+          EqualsSuggestion(SuggestionType::kSeparator),
+          EqualsSuggestion(SuggestionType::kWebauthnPasskeyQrCode,
+                           l10n_util::GetStringUTF16(
+                               IDS_PASSWORD_MANAGER_PASSKEY_QR_CODE_TITLE)),
+          EqualsSuggestion(SuggestionType::kSeparator),
+          EqualsSuggestion(
+              SuggestionType::kWebauthnSignInWithAnotherDevice,
+              l10n_util::GetStringUTF16(
+                  BUILDFLAG(IS_IOS)
+                      ? IDS_PASSWORD_MANAGER_USE_PASSKEY
+                      : IDS_PASSWORD_MANAGER_USE_PASSKEY_OTHER_DEVICE),
+              Suggestion::Icon::kDevice),
+          EqualsManagePasswordsSuggestion()));
+}
+
+TEST_F(PasswordSuggestionGeneratorTest, GetSuggestionsForDomain_InlineQrOnly) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      switches::kMagiChromePasskeySignIn, {{"flow_type", "autofill"}});
+
+  const std::string kTestQrString = "test_qr_string";
+  ON_CALL(credentials_delegate(), GetCableQrString)
+      .WillByDefault(Return(kTestQrString));
+  ON_CALL(client(), IsChromeSigninPage).WillByDefault(Return(true));
+  ON_CALL(credentials_delegate(), IsSecurityKeyOrHybridFlowAvailable)
+      .WillByDefault(Return(false));
+
+  std::vector<Suggestion> suggestions = generator().GetSuggestionsForDomain(
+      undo_controller(), password_form_fill_data(), favicon(),
+      /*username_filter=*/u"", OffersGeneration(false),
+      ShowPasswordSuggestions(true), ShowWebAuthnCredentials(false),
+      ShowIdentityCredentials(false));
+
+  EXPECT_THAT(
+      suggestions,
+      ElementsAre(
+          EqualsDomainPasswordSuggestion(SuggestionType::kPasswordEntry,
+                                         u"username", password_label(8u),
+                                         /*realm_label=*/u"", favicon()),
+          EqualsSuggestion(SuggestionType::kSeparator),
+          EqualsSuggestion(SuggestionType::kWebauthnPasskeyQrCode,
+                           l10n_util::GetStringUTF16(
+                               IDS_PASSWORD_MANAGER_PASSKEY_QR_CODE_TITLE)),
+          EqualsSuggestion(SuggestionType::kSeparator),
+          EqualsManagePasswordsSuggestion()));
+}
+#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
 }  // namespace password_manager

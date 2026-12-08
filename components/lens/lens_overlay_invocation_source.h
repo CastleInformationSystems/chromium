@@ -13,6 +13,8 @@ namespace lens {
 // These values are persisted to logs. Entries should not be renumbered and
 // numeric values should never be reused.
 //
+// GENERATED_JAVA_ENUM_PACKAGE: org.chromium.chrome.browser.ui.lens
+//
 // LINT.IfChange(LensOverlayInvocationSource)
 enum class LensOverlayInvocationSource {
   // The Chrome app ("3-dot") menu entry.
@@ -82,7 +84,34 @@ enum class LensOverlayInvocationSource {
   // The cobrowse toolbar button.
   kCobrowseToolbarButton = 19,
 
-  kMaxValue = kCobrowseToolbarButton
+  // The cobrowse pinned toolbar button.
+  kCobrowsePinnedToolbarButton = 20,
+
+  // Action chips shown on the new tab page.
+  kNtpActionChips = 21,
+
+  // The AIM button on the App Bar in Chrome iOS.
+  kAppBarAimButton = 22,
+
+  // The everywhere omnibox contextual composebox.
+  kOmniboxEverywhereComposebox = 23,
+
+  // The popup button in the omnibox.
+  kOmniboxPopupButton = 24,
+
+  // The contextual cue in top chrome.
+  kContextualCue = 25,
+
+  // The selection suggestion chip.
+  kSelectionSuggestion = 26,
+
+  // The "Ask Google about this page" Chrome app ("3-dot") menu entry.
+  kAppMenuAskGoogle = 27,
+
+  // The "Ask Google about this page" content area context menu entry.
+  kContentAreaContextMenuPageAskGoogle = 28,
+
+  kMaxValue = kContentAreaContextMenuPageAskGoogle
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/lens/enums.xml:LensOverlayInvocationSource)
 // When adding a value here, also update:

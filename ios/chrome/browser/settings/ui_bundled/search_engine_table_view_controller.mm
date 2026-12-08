@@ -15,10 +15,11 @@
 #import "base/metrics/user_metrics.h"
 #import "base/metrics/user_metrics_action.h"
 #import "base/strings/sys_string_conversions.h"
-#import "components/password_manager/core/common/password_manager_features.h"
 #import "components/prefs/pref_service.h"
 #import "components/regional_capabilities/regional_capabilities_service.h"
+#import "components/search_engines/search_engine_settings_data_provider.h"
 #import "components/search_engines/search_engines_pref_names.h"
+#import "components/search_engines/search_engines_switches.h"
 #import "components/search_engines/template_url_service.h"
 #import "components/search_engines/template_url_service_observer.h"
 #import "components/search_engines/template_url_starter_pack_data.h"
@@ -81,6 +82,11 @@ const char kUmaSelectDefaultSearchEngine[] =
   raw_ptr<PrefService> _prefService;                // weak
   raw_ptr<regional_capabilities::RegionalCapabilitiesService>
       _regionalCapabilitiesService;  // weak
+  // Prepares the engine lists shown by this screen. Owned for the lifetime of
+  // this controller and reset in `-settingsWillBeDismissed`, since it holds
+  // references to profile-keyed services.
+  std::unique_ptr<search_engines::SearchEngineSettingsDataProvider>
+      _settingsDataProvider;
   std::unique_ptr<SearchEngineObserverBridge> _observer;
   // The list of choice screen search engines retrieved from the
   // TemplateURLService.
@@ -89,13 +95,17 @@ const char kUmaSelectDefaultSearchEngine[] =
   // search engines that are created by policy, and possibly one custom search
   // engine if it's selected as default search engine.
   // Note that `TemplateURL` pointers should not be freed. They either come from
-  // `TemplateURLService::GetTemplateURLs()`, or they are owned by
+  // `TemplateURLService::GetTemplateURLs()`,
+  // `SearchEngineSettingsDataProvider::
+  // GetPrepopulatedAndRecentlyVisitedTemplateURLs()`, or they are owned by
   // `_choiceScreenTemplateUrls`.
   std::vector<raw_ptr<TemplateURL, DanglingUntriaged>> _firstList;
   // The second list in the page which contains all remaining custom search
   // engines.
   // Note that `TemplateURL` pointers should not be freed. They either come from
-  // `TemplateURLService::GetTemplateURLs()`, or they are owned by
+  // `TemplateURLService::GetTemplateURLs()`,
+  // `SearchEngineSettingsDataProvider::
+  // GetPrepopulatedAndRecentlyVisitedTemplateURLs()`, or they are owned by
   // `_choiceScreenTemplateUrls`.
   std::vector<raw_ptr<TemplateURL, DanglingUntriaged>> _secondList;
   // FaviconLoader is a keyed service that uses LargeIconService to retrieve
@@ -112,6 +122,8 @@ const char kUmaSelectDefaultSearchEngine[] =
   if (self) {
     _templateURLService =
         ios::TemplateURLServiceFactory::GetForProfile(profile);
+    _settingsDataProvider =
+        _templateURLService->CreateSearchEngineSettingsDataProvider();
     _observer =
         std::make_unique<SearchEngineObserverBridge>(self, _templateURLService);
     _templateURLService->Load();
@@ -136,11 +148,20 @@ const char kUmaSelectDefaultSearchEngine[] =
 
   _updatingBackend = updatingBackend;
 
+  if (_updatingBackend) {
+    // When `YES`, the view is going to update the backend. The model should
+    // not be reloaded.
+    return;
+  }
   if (!self.searchEngineChangedInBackground) {
+    // If `-[<SearchEngineObserving> searchEngineChanged]` was not called while
+    // `_updatingBackend` was `YES`, there is no point to reload the search
+    // engines list.
     return;
   }
 
   [self loadSearchEngines];
+  self.searchEngineChangedInBackground = NO;
 
   BOOL hasSecondSection = [self.tableViewModel
       hasSectionForSectionIdentifier:SectionIdentifierSecondList];
@@ -238,6 +259,9 @@ const char kUmaSelectDefaultSearchEngine[] =
   TableViewModel* model = self.tableViewModel;
   [self loadSearchEngines];
 
+  _settingsDataProvider->MaybeRecordSettingsPageLoadMetrics(
+      {_firstList, _secondList});
+
   // Add prior search engines.
   if (_firstList.size() > 0) {
     [model addSectionWithIdentifier:SectionIdentifierFirstList];
@@ -245,8 +269,8 @@ const char kUmaSelectDefaultSearchEngine[] =
     if (_regionalCapabilitiesService->IsInSearchEngineChoiceScreenRegion()) {
       TableViewTextHeaderFooterItem* header =
           [[TableViewTextHeaderFooterItem alloc] initWithType:ItemTypeHeader];
-      header.subtitle =
-          l10n_util::GetNSString(IDS_SEARCH_ENGINE_CHOICE_SETTINGS_SUBTITLE);
+      header.subtitle = l10n_util::GetNSString(
+          IDS_SEARCH_ENGINE_CHOICE_SETTINGS_SUBTITLE_RANDOM_ORDER);
       [model setHeader:header
           forSectionWithIdentifier:SectionIdentifierFirstList];
     }
@@ -296,6 +320,9 @@ const char kUmaSelectDefaultSearchEngine[] =
 
   // Remove observer bridges.
   _observer.reset();
+
+  // Destroy before the keyed services it references are cleared below.
+  _settingsDataProvider.reset();
 
   // Clear C++ ivars.
   _templateURLService = nullptr;
@@ -454,12 +481,23 @@ const char kUmaSelectDefaultSearchEngine[] =
 
 #pragma mark - Private methods
 
-// Loads all TemplateURLs from TemplateURLService and classifies them into
-// `_firstList` and `_secondList`. If a TemplateURL is
-// prepopulated, created by policy or the default search engine, it will get
-// into the first list, otherwise the second list.
+// Loads the separated TemplateURLs from TemplateURLService and populates the
+// `_firstList` and `_secondList`:
+// * `_firstList`: Prepopulated engines, engines created by policy, default
+// search engine
+// * `_secondList`: Other recently visited TemplateURLs
 - (void)loadSearchEngines {
   if (_settingsAreDismissed) {
+    return;
+  }
+
+  if (base::FeatureList::IsEnabled(switches::kSearchSettingsUpdateV2)) {
+    // Retrieve separated URLs from the provider.
+    search_engines::PrepopulatedAndRecentlyVisitedTemplateUrls urls =
+        _settingsDataProvider->GetPrepopulatedAndRecentlyVisitedTemplateURLs();
+
+    _firstList = std::move(urls.prepopulated_urls);
+    _secondList = std::move(urls.recently_visited_urls);
     return;
   }
 
@@ -469,6 +507,7 @@ const char kUmaSelectDefaultSearchEngine[] =
   _firstList.reserve(urls.size());
   _secondList.clear();
   _secondList.reserve(urls.size());
+
   // Classify TemplateURLs.
   for (TemplateURL* url : urls) {
     // Starter pack is not supported on iOS.

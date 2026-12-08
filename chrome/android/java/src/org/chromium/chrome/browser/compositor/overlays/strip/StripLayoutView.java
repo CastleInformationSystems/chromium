@@ -43,15 +43,35 @@ public abstract class StripLayoutView implements VirtualView {
         void onClick(long time, StripLayoutView view, int motionEventButtonState, int modifiers);
     }
 
+    /** Handler for long click actions on VirtualViews. */
+    public interface StripLayoutViewOnLongClickHandler {
+        /**
+         * Handles the long click action on {@code view}.
+         *
+         * @param view The {@link StripLayoutView} receiving the long click.
+         */
+        void onLongClick(StripLayoutView view);
+    }
+
     /** Handler for keyboard focus on VirtualViews. */
     public interface StripLayoutViewOnKeyboardFocusHandler {
         /**
-         * Handles keyboard focus change on this {@param view}.
+         * Handles keyboard focus change on this {@code view}.
          *
-         * @param isFocused Whether {@param view} is now focused.
+         * @param isFocused Whether {@code view} is now focused.
          * @param view The {@link StripLayoutView} in question.
          */
         void onKeyboardFocus(boolean isFocused, StripLayoutView view);
+    }
+
+    /** Handler for accessibility focus on VirtualViews. */
+    public interface StripLayoutViewOnAccessibilityFocusHandler {
+        /**
+         * Handles accessibility focus on this {@code view}.
+         *
+         * @param view The {@link StripLayoutView} in question.
+         */
+        void onAccessibilityFocus(StripLayoutView view);
     }
 
     /** A property for animations to use for changing the X offset of the view. */
@@ -129,6 +149,8 @@ public abstract class StripLayoutView implements VirtualView {
     // Event handlers.
     private final StripLayoutViewOnClickHandler mOnClickHandler;
     private final StripLayoutViewOnKeyboardFocusHandler mOnKeyboardFocusHandler;
+    private final @Nullable StripLayoutViewOnAccessibilityFocusHandler mOnAccessibilityFocusHandler;
+    private @Nullable StripLayoutViewOnLongClickHandler mOnLongClickHandler;
 
     // Tab group share properties.
     private boolean mShowNotificationBubble;
@@ -137,19 +159,27 @@ public abstract class StripLayoutView implements VirtualView {
     private float mTrailingMargin;
 
     /**
+     * Creates a {@link StripLayoutView}.
+     *
      * @param incognito The incognito state of the view.
      * @param clickHandler StripLayoutViewOnClickHandler for this view.
+     * @param longClickHandler Handles long click actions for this view.
      * @param keyboardFocusHandler Handles keyboard focus gain/loss for this view.
+     * @param accessibilityFocusHandler Handles accessibility focus for this view.
      * @param context The context for the view.
      */
     protected StripLayoutView(
             boolean incognito,
             StripLayoutViewOnClickHandler clickHandler,
+            @Nullable StripLayoutViewOnLongClickHandler longClickHandler,
             StripLayoutViewOnKeyboardFocusHandler keyboardFocusHandler,
+            @Nullable StripLayoutViewOnAccessibilityFocusHandler accessibilityFocusHandler,
             Context context) {
         mIsIncognito = incognito;
         mOnClickHandler = clickHandler;
+        mOnLongClickHandler = longClickHandler;
         mOnKeyboardFocusHandler = keyboardFocusHandler;
+        mOnAccessibilityFocusHandler = accessibilityFocusHandler;
         mContext = context;
     }
 
@@ -418,11 +448,15 @@ public abstract class StripLayoutView implements VirtualView {
 
     @Override
     public boolean checkClickedOrHovered(float x, float y) {
-        return mTouchTargetBounds.contains(x, y);
+        return isVisible() && mTouchTargetBounds.contains(x, y);
     }
 
     @Override
     public void getTouchTarget(RectF outTarget) {
+        if (!isVisible()) {
+            outTarget.setEmpty();
+            return;
+        }
         outTarget.set(mTouchTargetBounds);
     }
 
@@ -431,8 +465,38 @@ public abstract class StripLayoutView implements VirtualView {
         mOnClickHandler.onClick(time, this, motionEventButtonState, modifiers);
     }
 
+    /**
+     * Sets the long click handler for this view.
+     *
+     * @param handler The handler for long click actions.
+     */
+    public void setOnLongClickHandler(@Nullable StripLayoutViewOnLongClickHandler handler) {
+        mOnLongClickHandler = handler;
+    }
+
+    @Override
+    public boolean hasLongClickAction() {
+        return mOnLongClickHandler != null;
+    }
+
+    @Override
+    public boolean handleLongClick() {
+        if (mOnLongClickHandler != null) {
+            mOnLongClickHandler.onLongClick(this);
+            return true;
+        }
+        return false;
+    }
+
+    @Override
+    public void onAccessibilityFocused() {
+        if (mOnAccessibilityFocusHandler != null) {
+            mOnAccessibilityFocusHandler.onAccessibilityFocus(this);
+        }
+    }
+
     /** Returns cached touch target bounds. */
-    protected RectF getTouchTargetBounds() {
+    public RectF getTouchTargetBounds() {
         return mTouchTargetBounds;
     }
 
@@ -494,7 +558,7 @@ public abstract class StripLayoutView implements VirtualView {
         return mKeyboardFocused;
     }
 
-    /** {@return The {@link ColorInt} of the keyboard focus ring color} */
+    /** Returns the {@link ColorInt} of the keyboard focus ring color. */
     public @ColorInt int getKeyboardFocusRingColor() {
         return ChromeColors.getKeyboardFocusRingColor(mContext, isIncognito());
     }

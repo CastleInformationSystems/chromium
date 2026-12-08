@@ -6,18 +6,24 @@
 #define COMPONENTS_SYNC_DEVICE_INFO_DEVICE_NAME_UTIL_H_
 
 #include <string>
-
-#include "components/sync_device_info/device_info.h"
+#include <vector>
 
 namespace syncer {
 
-struct DeviceDisplayNames {
-  std::string full_name;
-  std::string short_name;
-};
+class DeviceInfo;
 
-// Returns full and short names for `device`.
-DeviceDisplayNames GetDeviceDisplayNames(const DeviceInfo* device);
+// Returns the display name for `device`, combining various sources such as
+// server-provided marketing names, client-defined names, and hardware
+// heuristics.
+std::string GetDeviceDisplayName(const DeviceInfo* device);
+
+// Returns a list of display names for the given `devices`.
+// When `kSyncDisambiguateDeviceNamesWithChannel` is enabled, this resolves
+// duplicate display names across `devices` and against `local_device` (if
+// provided) by appending release channel labels.
+std::vector<std::string> GetDeviceDisplayNames(
+    const std::vector<const DeviceInfo*>& devices,
+    const DeviceInfo* local_device = nullptr);
 
 }  // namespace syncer
 

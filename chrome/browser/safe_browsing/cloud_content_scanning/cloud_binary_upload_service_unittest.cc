@@ -15,32 +15,38 @@
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/path_service.h"
+#include "base/strings/strcat.h"
 #include "base/test/bind.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_command_line.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "chrome/browser/enterprise/connectors/common.h"
 #include "chrome/browser/policy/chrome_browser_policy_connector.h"
-#include "chrome/browser/safe_browsing/advanced_protection_status_manager.h"
-#include "chrome/browser/safe_browsing/advanced_protection_status_manager_factory.h"
-#include "chrome/browser/safe_browsing/cloud_content_scanning/file_analysis_request.h"
+#include "chrome/browser/safe_browsing/advanced_protection/advanced_protection_status_manager.h"
+#include "chrome/browser/safe_browsing/advanced_protection/advanced_protection_status_manager_factory.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/enterprise/common/proto/connectors.pb.h"
 #include "components/enterprise/connectors/core/cloud_content_scanning/binary_upload_request.h"
 #include "components/enterprise/connectors/core/cloud_content_scanning/binary_upload_service.h"
-#include "components/enterprise/connectors/core/cloud_content_scanning/multipart_uploader.h"
-#include "components/enterprise/connectors/core/cloud_content_scanning/resumable_uploader.h"
 #include "components/enterprise/connectors/core/features.h"
+#include "components/safe_browsing/buildflags.h"
+#include "components/safe_browsing/content/browser/web_ui/web_ui_content_info_singleton.h"
 #include "components/safe_browsing/core/common/features.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_utils.h"
 #include "net/http/http_status_code.h"
 #include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+#include "chrome/browser/safe_browsing/cloud_content_scanning/file_analysis_request.h"
+#endif
 
 using testing::_;
 
@@ -179,6 +185,20 @@ class FakeConnectorUploadRequestFactory : public ConnectorUploadRequestFactory {
         should_succeed_, response_, http_status_, std::move(callback));
   }
 
+  std::unique_ptr<ConnectorUploadRequest> CreateNetworkRequest(
+      scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
+      const GURL& base_url,
+      const std::string& metadata,
+      enterprise_connectors::ScanRequestUploadResult get_data_result,
+      scoped_refptr<network::ResourceRequestBody> request_body,
+      const std::string& histogram_suffix,
+      const net::NetworkTrafficAnnotationTag& traffic_annotation,
+      ConnectorUploadRequest::Callback callback) override {
+    called_ = true;
+    return std::make_unique<FakeConnectorUploadRequest>(
+        should_succeed_, response_, http_status_, std::move(callback));
+  }
+
   bool called() const { return called_; }
 
  private:
@@ -197,7 +217,9 @@ class CloudBinaryUploadServiceTest : public ::testing::Test {
 
     // Since we have mocked the MultipartUploadRequest, we don't need a
     // URLLoaderFactory, so pass nullptr here.
-    service_ = std::make_unique<CloudBinaryUploadService>(nullptr, &profile_);
+    service_ =
+        std::make_unique<enterprise_connectors::CloudBinaryUploadServiceBase>(
+            nullptr, std::make_unique<CloudBinaryUploadService>(&profile_));
     scoped_feature_list_.InitWithFeatures(
         {enterprise_connectors::kDlpScanPastedImages}, {});
   }
@@ -233,10 +255,12 @@ class CloudBinaryUploadServiceTest : public ::testing::Test {
 
   void ReceiveResponseFromUpload(BinaryUploadRequest::Id request_id,
                                  bool success,
-                                 const std::string& response) {
-    service_->OnUploadComplete(request_id, success,
-                               success ? net::HTTP_OK : net::HTTP_BAD_REQUEST,
-                               response);
+                                 const std::string& response,
+                                 int http_status = -1) {
+    if (http_status == -1) {
+      http_status = success ? net::HTTP_OK : net::HTTP_BAD_REQUEST;
+    }
+    service_->OnUploadComplete(request_id, success, http_status, response);
   }
 
   std::unique_ptr<MockRequest> MakeRequest(
@@ -274,6 +298,10 @@ class CloudBinaryUploadServiceTest : public ::testing::Test {
     return request;
   }
 
+  void ValidateRequestIdMapsCleanedUp(BinaryUploadRequest::Id request_id) {
+    EXPECT_FALSE(service_->active_requests_.contains(request_id));
+  }
+
   void ValidateAuthorizationTimerIdle() {
     EXPECT_FALSE(service_->timer_.IsRunning());
     EXPECT_EQ(base::Hours(0), service_->timer_.GetCurrentDelay());
@@ -291,7 +319,7 @@ class CloudBinaryUploadServiceTest : public ::testing::Test {
  protected:
   content::BrowserTaskEnvironment task_environment_;
   TestingProfile profile_;
-  std::unique_ptr<CloudBinaryUploadService> service_;
+  std::unique_ptr<enterprise_connectors::CloudBinaryUploadServiceBase> service_;
   FakeConnectorUploadRequestFactory fake_factory_;
   base::RepeatingClosure request_done_closure_;
   base::test::ScopedFeatureList scoped_feature_list_;
@@ -365,6 +393,52 @@ TEST_F(CloudBinaryUploadServiceTest, FailsForLargeFile) {
 
   EXPECT_EQ(scanning_result,
             enterprise_connectors::ScanRequestUploadResult::kUploadFailure);
+}
+
+// TODO(b/498192657): Add an integration test for resumable uploads.
+TEST_F(CloudBinaryUploadServiceTest,
+       UploadSucceedsWithRegisterOnGotHashCallback) {
+  enterprise_connectors::ScanRequestUploadResult scanning_result;
+  enterprise_connectors::ContentAnalysisResponse scanning_response;
+
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  base::FilePath file_path = temp_dir.GetPath().AppendASCII("normal.doc");
+  ASSERT_TRUE(base::WriteFile(file_path, "test"));
+
+  base::RunLoop run_loop;
+
+  std::unique_ptr<MockRequest> request = MakeRequest(
+      &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
+  request->set_analysis_connector(
+      enterprise_connectors::AnalysisConnector::FILE_ATTACHED);
+  auto request_ptr = request.get();
+  request->register_on_got_hash_callback_ = base::BindLambdaForTesting(
+      [&](bool call_last, enterprise_connectors::OnGotHashCallback callback) {
+        EXPECT_TRUE(call_last);
+        EXPECT_EQ(request_ptr->content_hash_in_final_call(), true);
+        std::move(callback).Run("123456");
+        run_loop.Quit();
+      });
+
+  ON_CALL(*request, GetRequestData(_))
+      .WillByDefault([file_path](BinaryUploadRequest::DataCallback callback) {
+        BinaryUploadRequest::Data data;
+        data.path = file_path;
+        data.hash = "";
+        data.size = 4;  // Must not be zero.
+        std::move(callback).Run(
+            enterprise_connectors::ScanRequestUploadResult::kSuccess,
+            std::move(data));
+      });
+
+  UploadForDeepScanning(std::move(request));
+
+  run_loop.Run();
+  content::RunAllTasksUntilIdle();
+
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kSuccess);
 }
 
 TEST_F(CloudBinaryUploadServiceTest, FailsForEncryptedFile) {
@@ -462,6 +536,20 @@ TEST_F(CloudBinaryUploadServiceTest, Succeeds) {
 
   EXPECT_EQ(scanning_result,
             enterprise_connectors::ScanRequestUploadResult::kSuccess);
+}
+
+TEST_F(CloudBinaryUploadServiceTest, CleansUpRequestAfterSucceeds) {
+  enterprise_connectors::ScanRequestUploadResult scanning_result;
+  enterprise_connectors::ContentAnalysisResponse scanning_response;
+
+  std::unique_ptr<MockRequest> request = MakeRequest(
+      &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
+  BinaryUploadRequest::Id request_id = request->id();
+
+  UploadForDeepScanning(std::move(request));
+  content::RunAllTasksUntilIdle();
+
+  ValidateRequestIdMapsCleanedUp(request_id);
 }
 
 TEST_F(CloudBinaryUploadServiceTest, SucceedsForAuthentication) {
@@ -1170,19 +1258,6 @@ TEST_F(CloudBinaryUploadServiceTest, UrlOverride) {
             request.GetUrlWithParams());
 }
 
-TEST_F(CloudBinaryUploadServiceTest, GetUploadUrl) {
-  // testing enterprise scenario
-  ASSERT_EQ(CloudBinaryUploadService::GetUploadUrl(
-                /*is_consumer_scan_eligible */ false),
-            GURL("https://safebrowsing.google.com/safebrowsing/uploads/scan"));
-
-  // testing APP scenario with Deep Scanning for ESB Feature enabled
-  ASSERT_EQ(
-      CloudBinaryUploadService::GetUploadUrl(
-          /*is_consumer_scan_eligible */ true),
-      GURL("https://safebrowsing.google.com/safebrowsing/uploads/consumer"));
-}
-
 TEST_F(CloudBinaryUploadServiceTest, RequestQueue) {
   enterprise_connectors::ScanRequestUploadResult scanning_result =
       enterprise_connectors::ScanRequestUploadResult::kUnknown;
@@ -1194,7 +1269,8 @@ TEST_F(CloudBinaryUploadServiceTest, RequestQueue) {
   // Uploading 2*max requests before any response is received ensures that the
   // queue is populated and processed correctly.
   for (size_t i = 0;
-       i < 2 * CloudBinaryUploadService::GetParallelActiveRequestsMax(); ++i) {
+       i < 2 * enterprise_connectors::kDefaultMaxParallelActiveRequests;
+       ++i) {
     std::unique_ptr<MockRequest> request = MakeRequest(
         &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
     request->add_tag("dlp");
@@ -1222,34 +1298,7 @@ TEST_F(CloudBinaryUploadServiceTest, RequestQueue) {
             enterprise_connectors::ScanRequestUploadResult::kSuccess);
 }
 
-TEST_F(CloudBinaryUploadServiceTest, TestMaxParallelRequestsFlag) {
-  EXPECT_EQ(15UL, CloudBinaryUploadService::GetParallelActiveRequestsMax());
-
-  {
-    base::test::ScopedFeatureList scoped_feature_list;
-    scoped_feature_list.InitAndEnableFeatureWithParameters(
-        enterprise_connectors::kEnableNewUploadCountLimit,
-        {{"max_parallel_requests", "0"}});
-    EXPECT_EQ(15UL, CloudBinaryUploadService::GetParallelActiveRequestsMax());
-  }
-
-  {
-    base::test::ScopedFeatureList scoped_feature_list;
-    scoped_feature_list.InitAndEnableFeatureWithParameters(
-        enterprise_connectors::kEnableNewUploadCountLimit,
-        {{"max_parallel_requests", "twenty"}});
-    EXPECT_EQ(15UL, CloudBinaryUploadService::GetParallelActiveRequestsMax());
-  }
-
-  {
-    base::test::ScopedFeatureList scoped_feature_list;
-    scoped_feature_list.InitAndEnableFeatureWithParameters(
-        enterprise_connectors::kEnableNewUploadCountLimit,
-        {{"max_parallel_requests", "25"}});
-    EXPECT_EQ(25UL, CloudBinaryUploadService::GetParallelActiveRequestsMax());
-  }
-}
-
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
 TEST_F(CloudBinaryUploadServiceTest, EmptyFileRequest) {
   base::ScopedTempDir temp_dir;
   ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
@@ -1305,6 +1354,7 @@ TEST_F(CloudBinaryUploadServiceTest, RunsStartCallback) {
 
   EXPECT_TRUE(was_started);
 }
+#endif  // BUILDFLAG(SAFE_BROWSING_AVAILABLE)
 
 TEST_F(CloudBinaryUploadServiceTest, VerifyBlockingSet) {
   enterprise_connectors::ScanRequestUploadResult scanning_result;
@@ -1317,6 +1367,167 @@ TEST_F(CloudBinaryUploadServiceTest, VerifyBlockingSet) {
 
   request->set_blocking(false);
   ASSERT_FALSE(request->blocking());
+}
+
+TEST_F(CloudBinaryUploadServiceTest, CancelUploadFeatureEnabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      enterprise_connectors::kEnableCancelUploadOnContentAnalysis);
+
+  enterprise_connectors::ScanRequestUploadResult scanning_result =
+      enterprise_connectors::ScanRequestUploadResult::kUnknown;
+  enterprise_connectors::ContentAnalysisResponse scanning_response;
+  std::unique_ptr<MockRequest> request = MakeRequest(
+      &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
+
+  std::string user_action_id = "test_action_id";
+  request->set_user_action_id(user_action_id);
+  request->set_analysis_connector(enterprise_connectors::FILE_ATTACHED);
+
+  // We don't want the upload to complete immediately, but wait for
+  // cancellation.
+  ExpectNetworkResponse(true, std::nullopt);
+
+  UploadForDeepScanning(std::move(request));
+
+  auto cancel_request =
+      std::make_unique<enterprise_connectors::BinaryUploadCancelRequests>(
+          enterprise_connectors::CloudOrLocalAnalysisSettings(
+              enterprise_connectors::CloudAnalysisSettings()));
+  cancel_request->set_user_action_id(user_action_id);
+  service_->MaybeCancelRequests(std::move(cancel_request));
+
+  content::RunAllTasksUntilIdle();
+
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kUserCancelled);
+}
+
+TEST_F(CloudBinaryUploadServiceTest,
+       CancelUploadFeatureEnabledMultipleRequests) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      enterprise_connectors::kEnableCancelUploadOnContentAnalysis);
+
+  std::vector<enterprise_connectors::ScanRequestUploadResult> scanning_results;
+  std::vector<enterprise_connectors::ContentAnalysisResponse>
+      scanning_responses;
+
+  std::string user_action_id = "test_action_id";
+
+  // Create enough requests to fill the active queue and spill over into the
+  // pending queue
+  size_t num_requests =
+      enterprise_connectors::kDefaultMaxParallelActiveRequests + 5;
+  scanning_results.resize(
+      num_requests, enterprise_connectors::ScanRequestUploadResult::kUnknown);
+  scanning_responses.resize(num_requests);
+
+  // We don't want the upload to complete immediately, but wait for
+  // cancellation.
+  ExpectNetworkResponse(true, std::nullopt);
+
+  for (size_t i = 0; i < num_requests; ++i) {
+    std::unique_ptr<MockRequest> request =
+        MakeRequest(&scanning_results[i], &scanning_responses[i],
+                    /*is_advanced_protection*/ false);
+    request->set_user_action_id(user_action_id);
+    request->set_analysis_connector(enterprise_connectors::FILE_ATTACHED);
+    UploadForDeepScanning(std::move(request));
+  }
+
+  auto cancel_request =
+      std::make_unique<enterprise_connectors::BinaryUploadCancelRequests>(
+          enterprise_connectors::CloudOrLocalAnalysisSettings(
+              enterprise_connectors::CloudAnalysisSettings()));
+  cancel_request->set_user_action_id(user_action_id);
+  service_->MaybeCancelRequests(std::move(cancel_request));
+
+  content::RunAllTasksUntilIdle();
+
+  // All requests should have been cancelled, both active and pending.
+  for (size_t i = 0; i < num_requests; ++i) {
+    EXPECT_EQ(scanning_results[i],
+              enterprise_connectors::ScanRequestUploadResult::kUserCancelled);
+  }
+}
+
+TEST_F(CloudBinaryUploadServiceTest, CancelUploadFeatureDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      enterprise_connectors::kEnableCancelUploadOnContentAnalysis);
+
+  enterprise_connectors::ScanRequestUploadResult scanning_result =
+      enterprise_connectors::ScanRequestUploadResult::kUnknown;
+  enterprise_connectors::ContentAnalysisResponse scanning_response;
+  std::unique_ptr<MockRequest> request = MakeRequest(
+      &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
+
+  std::string user_action_id = "test_action_id";
+  request->set_user_action_id(user_action_id);
+  request->set_analysis_connector(enterprise_connectors::FILE_ATTACHED);
+
+  // No response is returned from the server.
+  ExpectNetworkResponse(true, std::nullopt);
+
+  UploadForDeepScanning(std::move(request));
+
+  auto cancel_request =
+      std::make_unique<enterprise_connectors::BinaryUploadCancelRequests>(
+          enterprise_connectors::CloudOrLocalAnalysisSettings(
+              enterprise_connectors::CloudAnalysisSettings()));
+  cancel_request->set_user_action_id(user_action_id);
+  service_->MaybeCancelRequests(std::move(cancel_request));
+
+  content::RunAllTasksUntilIdle();
+
+  // The request is not cancelled, so it should still be pending/unknown.
+  EXPECT_EQ(scanning_result,
+            enterprise_connectors::ScanRequestUploadResult::kUnknown);
+}
+
+// Tests the cancellation timing metric when upload cancellation is disabled,
+// i.e. when the upload keeps running until its response arrives. With
+// `kEnableCancelUploadOnContentAnalysis` enabled the upload is finished within
+// the `MaybeCancelRequests()` call itself, so the measured duration is 0ms and
+// `RecordDeepScanMetrics()` drops it by design. The enabled behavior is covered
+// by `CancelUploadFeatureEnabled`.
+//
+// TODO(crbug.com/567912137): the metric is therefore no longer needed, to be
+// removed alongside with the test.
+TEST_F(CloudBinaryUploadServiceTest, TrackUserCancellation) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      enterprise_connectors::kEnableCancelUploadOnContentAnalysis);
+
+  base::HistogramTester histogram_tester;
+  enterprise_connectors::ScanRequestUploadResult scanning_result =
+      enterprise_connectors::ScanRequestUploadResult::kUnknown;
+  enterprise_connectors::ContentAnalysisResponse scanning_response;
+  std::unique_ptr<MockRequest> request = MakeRequest(
+      &scanning_result, &scanning_response, /*is_advanced_protection*/ false);
+
+  std::string user_action_id = "test_action_id";
+  request->set_user_action_id(user_action_id);
+  request->set_analysis_connector(enterprise_connectors::FILE_ATTACHED);
+
+  ExpectNetworkResponse(true, enterprise_connectors::ContentAnalysisResponse());
+
+  UploadForDeepScanning(std::move(request));
+
+  auto cancel_request =
+      std::make_unique<enterprise_connectors::BinaryUploadCancelRequests>(
+          enterprise_connectors::CloudOrLocalAnalysisSettings(
+              enterprise_connectors::CloudAnalysisSettings()));
+  cancel_request->set_user_action_id(user_action_id);
+  service_->MaybeCancelRequests(std::move(cancel_request));
+
+  task_environment_.AdvanceClock(base::Seconds(1));
+  content::RunAllTasksUntilIdle();
+
+  histogram_tester.ExpectTotalCount(
+      "SafeBrowsing.DeepScan.Upload.CancelledByUserCancellationTime.Duration",
+      1);
 }
 
 TEST_F(CloudBinaryUploadServiceTest, SkipMalwareScanForLargeFiles) {
@@ -1360,5 +1571,83 @@ TEST_F(CloudBinaryUploadServiceTest, SkipMalwareScanForLargeFiles) {
   EXPECT_EQ(scanning_result,
             enterprise_connectors::ScanRequestUploadResult::kSuccess);
 }
+
+struct LogResponseDebugInfoTestCase {
+  int http_status;
+  std::string response_data;
+  std::string expected_status;
+};
+
+class CloudBinaryUploadServiceDebugInfoTest
+    : public CloudBinaryUploadServiceTest,
+      public testing::WithParamInterface<LogResponseDebugInfoTestCase> {};
+
+// Tests that LogResponseDebugInfo appends the HTTP status code and response
+// body when an upload fails after some HTTP activity, and that it appends
+// nothing when there was no HTTP activity at all.
+TEST_P(CloudBinaryUploadServiceDebugInfoTest,
+       LogResponseDebugInfo_OnUploadFailure) {
+  WebUIContentInfoSingleton::GetInstance()->AddListenerForTesting();
+
+  enterprise_connectors::ScanRequestUploadResult scanning_result;
+  enterprise_connectors::ContentAnalysisResponse scanning_response;
+  std::unique_ptr<MockRequest> request = MakeRequest(
+      &scanning_result, &scanning_response, /*is_advanced_protection=*/false);
+
+  // Do not automatically complete the upload in Start() so we can supply the
+  // raw response string via ReceiveResponseFromUpload.
+  ExpectNetworkResponse(/*should_succeed=*/false, std::nullopt);
+
+  MockRequest* raw_request = request.get();
+  UploadForDeepScanning(std::move(request));
+  BinaryUploadRequest::Id request_id = raw_request->id();
+  std::string token = raw_request->request_token();
+  content::RunAllTasksUntilIdle();
+
+  ReceiveResponseFromUpload(request_id, /*success=*/false,
+                            GetParam().response_data, GetParam().http_status);
+
+  const auto& requests =
+      WebUIContentInfoSingleton::GetInstance()->deep_scan_requests();
+  ASSERT_TRUE(requests.contains(token));
+  EXPECT_EQ(requests.at(token).response_status, GetParam().expected_status);
+
+  WebUIContentInfoSingleton::GetInstance()->ClearDeepScans();
+  WebUIContentInfoSingleton::GetInstance()->ClearListenerForTesting();
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    CloudBinaryUploadServiceDebugInfoTest,
+    testing::Values(
+        // The server returned an error status and a text/HTML body.
+        LogResponseDebugInfoTestCase{
+            .http_status = net::HTTP_SERVICE_UNAVAILABLE,
+            .response_data = "Service Unavailable",
+            .expected_status =
+                "UPLOAD_FAILURE (HTTP 503): Service Unavailable"},
+        // The server returned an error status but no body.
+        LogResponseDebugInfoTestCase{
+            .http_status = net::HTTP_SERVICE_UNAVAILABLE,
+            .response_data = "",
+            .expected_status =
+                "UPLOAD_FAILURE (HTTP 503): No response to show"},
+        // Long bodies are truncated to `kMaxResponseDataLength`.
+        LogResponseDebugInfoTestCase{
+            .http_status = net::HTTP_SERVICE_UNAVAILABLE,
+            .response_data = std::string(2000, 'a'),
+            .expected_status = base::StrCat(
+                {"UPLOAD_FAILURE (HTTP 503): ", std::string(1024, 'a')})},
+        // No HTTP status and no body, e.g. a failure with no server response
+        // at all. Nothing meaningful can be appended to the status.
+        LogResponseDebugInfoTestCase{.http_status = 0,
+                                     .response_data = "",
+                                     .expected_status = "UPLOAD_FAILURE"},
+        // A body arrived without a usable HTTP status, so it is still logged.
+        LogResponseDebugInfoTestCase{
+            .http_status = 0,
+            .response_data = "Connection reset",
+            .expected_status =
+                "UPLOAD_FAILURE (HTTP 0): Connection reset"}));
 
 }  // namespace safe_browsing

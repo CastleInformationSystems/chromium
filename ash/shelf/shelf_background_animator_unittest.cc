@@ -92,7 +92,7 @@ class ShelfBackgroundAnimatorTestApi {
   ShelfBackgroundAnimatorTestApi& operator=(
       const ShelfBackgroundAnimatorTestApi&) = delete;
 
-  ~ShelfBackgroundAnimatorTestApi() = default;
+  ~ShelfBackgroundAnimatorTestApi() { animator_ = nullptr; }
 
   ShelfBackgroundType previous_background_type() const {
     return animator_->previous_background_type_;
@@ -106,7 +106,7 @@ class ShelfBackgroundAnimatorTestApi {
 
  private:
   // The instance to provide internal access to.
-  raw_ptr<ShelfBackgroundAnimator, DanglingUntriaged> animator_;
+  raw_ptr<ShelfBackgroundAnimator> animator_;
 };
 
 class ShelfBackgroundAnimatorTest : public AshTestBase {
@@ -121,6 +121,12 @@ class ShelfBackgroundAnimatorTest : public AshTestBase {
 
   // testing::Test:
   void SetUp() override;
+
+  void TearDown() override {
+    animator_ = nullptr;
+    test_api_.reset();
+    AshTestBase::TearDown();
+  }
 
  protected:
   // Convenience wrapper for |animator_|'s PaintBackground().
@@ -137,7 +143,7 @@ class ShelfBackgroundAnimatorTest : public AshTestBase {
   TestShelfBackgroundObserver observer_;
 
   // Test target.
-  raw_ptr<ShelfBackgroundAnimator, DanglingUntriaged> animator_;
+  raw_ptr<ShelfBackgroundAnimator> animator_;
 
   // Provides internal access to |animator_|.
   std::unique_ptr<ShelfBackgroundAnimatorTestApi> test_api_;
@@ -352,7 +358,7 @@ TEST_F(ShelfBackgroundTargetColorTest, ShelfBackgroundColorUpdatedFromLogin) {
   NotifySessionStateChanged(session_manager::SessionState::LOGIN_PRIMARY);
   EXPECT_EQ(test_api.shelf_background_target_color(), SK_ColorTRANSPARENT);
 
-  SimulateUserLogin({"user1@test.com"});
+  SimulateUserLogin(AccountId::FromUserEmail("user1@test.com"));
 
   NotifySessionStateChanged(session_manager::SessionState::ACTIVE);
   EXPECT_EQ(test_api.shelf_background_target_color(),
@@ -371,7 +377,7 @@ TEST_F(ShelfBackgroundTargetColorTest, ShelfBackgroundColorUpdatedFromOOBE) {
   NotifySessionStateChanged(session_manager::SessionState::OOBE);
   EXPECT_EQ(test_api.shelf_background_target_color(), SK_ColorTRANSPARENT);
 
-  SimulateUserLogin({"user1@test.com"});
+  SimulateUserLogin(AccountId::FromUserEmail("user1@test.com"));
 
   NotifySessionStateChanged(
       session_manager::SessionState::LOGGED_IN_NOT_ACTIVE);

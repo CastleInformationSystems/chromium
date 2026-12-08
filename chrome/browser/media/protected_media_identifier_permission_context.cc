@@ -4,9 +4,11 @@
 
 #include "chrome/browser/media/protected_media_identifier_permission_context.h"
 
+#include "base/check.h"
 #include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/logging.h"
 #include "base/metrics/user_metrics.h"
 #include "base/strings/string_split.h"
 #include "build/build_config.h"
@@ -28,7 +30,6 @@
 #include <utility>
 
 #include "ash/constants/ash_switches.h"
-#include "base/metrics/histogram_macros.h"
 #include "chromeos/ash/components/settings/cros_settings.h"
 #include "chromeos/ash/components/settings/cros_settings_names.h"
 #include "chromeos/dbus/constants/dbus_switches.h"
@@ -49,7 +50,7 @@ namespace {
 // enterprise policy.
 bool IsProtectedContentIdentifierAllowedByPolicy(Profile* profile) {
   PrefService* service = profile->GetPrefs();
-  DCHECK(service);
+  CHECK(service, base::NotFatalUntil::M161);
 
   return service->GetBoolean(
       policy::policy_prefs::kProtectedContentIdentifiersAllowed);
@@ -85,6 +86,8 @@ ProtectedMediaIdentifierPermissionContext::GetContentSettingStatusInternal(
   ContentSetting content_setting = permissions::
       ContentSettingPermissionContextBase::GetContentSettingStatusInternal(
           render_frame_host, requesting_origin, embedding_origin);
+  // TODO(crbug.com/576042411): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(content_setting == CONTENT_SETTING_ALLOW ||
 #if BUILDFLAG(IS_ANDROID)
          content_setting == CONTENT_SETTING_ASK ||
@@ -123,7 +126,7 @@ bool ProtectedMediaIdentifierPermissionContext::IsOriginAllowed(
 void ProtectedMediaIdentifierPermissionContext::UpdateTabContext(
     const permissions::PermissionRequestData& request_data,
     bool allowed) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 
   // WebContents may have gone away.
   content_settings::PageSpecificContentSettings* content_settings =

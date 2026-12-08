@@ -26,6 +26,7 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/openscreen/src/cast/streaming/public/rpc_messenger.h"
+#include "ui/gfx/geometry/size.h"
 
 using openscreen::cast::RpcMessenger;
 using testing::_;
@@ -165,7 +166,7 @@ class CourierRendererTest : public testing::Test {
 
   // Use this function to mimic receiver to handle RPC message for renderer
   // initialization,
-  void RpcMessageResponseBot(std::vector<uint8_t> message) {
+  void RpcMessageResponseBot(base::span<const uint8_t> message) {
     openscreen::cast::RpcMessage rpc;
     ASSERT_TRUE(rpc.ParseFromArray(message.data(), message.size()));
     switch (rpc.proc()) {
@@ -302,17 +303,15 @@ class CourierRendererTest : public testing::Test {
   }
 
   // Callback from RpcMessenger when sending message to remote sink.
-  void OnSendMessageToSink(std::vector<uint8_t> message) {
+  void OnSendMessageToSink(base::span<const uint8_t> message) {
     openscreen::cast::RpcMessage rpc;
     ASSERT_TRUE(rpc.ParseFromArray(message.data(), message.size()));
     received_rpc_.push_back(std::move(rpc));
   }
 
   void RewireSendMessageCallbackToSink() {
-    controller_->GetRpcMessenger()->set_send_message_cb_for_testing(
-        [this](std::vector<uint8_t> message) {
-          this->OnSendMessageToSink(message);
-        });
+    current_rpc_cb_ = base::BindRepeating(
+        &CourierRendererTest::OnSendMessageToSink, base::Unretained(this));
   }
 
  protected:
@@ -323,10 +322,8 @@ class CourierRendererTest : public testing::Test {
     EXPECT_CALL(*render_client_, OnPipelineStatus(_)).Times(1);
     DCHECK(renderer_);
     // Redirect RPC message for simulate receiver scenario
-    controller_->GetRpcMessenger()->set_send_message_cb_for_testing(
-        [this](std::vector<uint8_t> message) {
-          this->RpcMessageResponseBot(message);
-        });
+    current_rpc_cb_ = base::BindRepeating(
+        &CourierRendererTest::RpcMessageResponseBot, base::Unretained(this));
     RunPendingTasks();
     renderer_->Initialize(
         media_resource_.get(), render_client_.get(),
@@ -358,7 +355,9 @@ class CourierRendererTest : public testing::Test {
   }
 
   void SetUp() override {
-    controller_ = FakeRemoterFactory::CreateController(false);
+    controller_ = FakeRemoterFactory::CreateController(
+        false, base::BindRepeating(&CourierRendererTest::OnSendRpc,
+                                   base::Unretained(this)));
     controller_->OnMetadataChanged(DefaultMetadata());
 
     RewireSendMessageCallbackToSink();
@@ -369,6 +368,12 @@ class CourierRendererTest : public testing::Test {
     clock_.Advance(base::Seconds(1));
 
     RunPendingTasks();
+  }
+
+  void OnSendRpc(base::span<const uint8_t> message) {
+    if (current_rpc_cb_) {
+      current_rpc_cb_.Run(message);
+    }
   }
 
   CourierRenderer::State state() const { return renderer_->state_; }
@@ -389,6 +394,7 @@ class CourierRendererTest : public testing::Test {
 
   void ValidateCurrentTime(base::TimeDelta current,
                            base::TimeDelta current_max) const {
+    base::AutoLock auto_lock(renderer_->time_lock_);
     ASSERT_EQ(renderer_->current_media_time_, current);
     ASSERT_EQ(renderer_->current_max_time_, current_max);
   }
@@ -463,7 +469,8 @@ class CourierRendererTest : public testing::Test {
     RunPendingTasks();
   }
 
-  base::test::SingleThreadTaskEnvironment task_environment_;
+  base::test::SingleThreadTaskEnvironment task_environment_{
+      base::test::TaskEnvironment::TimeSource::MOCK_TIME};
   std::unique_ptr<RendererController> controller_;
   std::unique_ptr<RendererClientImpl> render_client_;
   std::unique_ptr<FakeMediaResource> media_resource_;
@@ -496,6 +503,8 @@ class CourierRendererTest : public testing::Test {
 
   // Stores RPC messages that have been sent to the remote sink.
   std::vector<openscreen::cast::RpcMessage> received_rpc_;
+
+  base::RepeatingCallback<void(base::span<const uint8_t>)> current_rpc_cb_;
 };
 
 TEST_F(CourierRendererTest, Initialize) {
@@ -546,6 +555,35 @@ TEST_F(CourierRendererTest, InitializeFailed) {
   ASSERT_EQ(0, ReceivedRpcMessageCount());
 }
 
+TEST_F(CourierRendererTest, InitializeTimeout) {
+  render_client_ = std::make_unique<RendererClientImpl>();
+  media_resource_ = std::make_unique<FakeMediaResource>();
+  EXPECT_CALL(*render_client_, OnPipelineStatus(HasStatusCode(PIPELINE_OK)))
+      .Times(1);
+  ASSERT_TRUE(renderer_);
+
+  // Drop RPCs without replying, simulating a receiver whose remoting handler
+  // is an unimplemented stub.
+  current_rpc_cb_ = base::DoNothing();
+  RunPendingTasks();
+
+  renderer_->Initialize(media_resource_.get(), render_client_.get(),
+                        base::BindOnce(&RendererClientImpl::OnPipelineStatus,
+                                       base::Unretained(render_client_.get())));
+  RunPendingTasks();
+
+  // The renderer should not have encountered an error before the timeout.
+  ASSERT_FALSE(DidEncounterFatalError());
+
+  // Fast forward past the 5-second init timeout.
+  task_environment_.FastForwardBy(base::Seconds(5));
+
+  // The timeout should trigger a fatal error and complete the init callback
+  // with PIPELINE_OK to allow clean fallback to local rendering.
+  ASSERT_TRUE(DidEncounterFatalError());
+  ASSERT_EQ(render_client_->status(), PIPELINE_OK);
+}
+
 TEST_F(CourierRendererTest, Flush) {
   // Initialize Renderer.
   InitializeRenderer();
@@ -555,10 +593,8 @@ TEST_F(CourierRendererTest, Flush) {
 
   // Flush Renderer.
   // Redirect RPC message for simulate receiver scenario
-  controller_->GetRpcMessenger()->set_send_message_cb_for_testing(
-      [this](std::vector<uint8_t> message) {
-        this->RpcMessageResponseBot(message);
-      });
+  current_rpc_cb_ = base::BindRepeating(
+      &CourierRendererTest::RpcMessageResponseBot, base::Unretained(this));
   RunPendingTasks();
   EXPECT_CALL(*render_client_, OnFlushCallback()).Times(1);
   renderer_->Flush(base::BindOnce(&RendererClientImpl::OnFlushCallback,
@@ -647,8 +683,9 @@ TEST_F(CourierRendererTest, OnBufferingStateChange) {
 
 TEST_F(CourierRendererTest, OnAudioConfigChange) {
   const AudioDecoderConfig kNewAudioConfig(
-      AudioCodec::kVorbis, kSampleFormatPlanarF32, CHANNEL_LAYOUT_STEREO, 44100,
-      EmptyExtraData(), EncryptionScheme::kUnencrypted);
+      AudioCodec::kVorbis, kSampleFormatPlanarF32,
+      ChannelLayoutConfig::Stereo(), 44100, EmptyExtraData(),
+      EncryptionScheme::kUnencrypted);
   InitializeRenderer();
   // Make sure initial audio config does not match the one we intend to send.
   ASSERT_FALSE(render_client_->audio_decoder_config().Matches(kNewAudioConfig));

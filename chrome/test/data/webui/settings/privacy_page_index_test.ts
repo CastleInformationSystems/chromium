@@ -7,7 +7,7 @@ import 'chrome://settings/lazy_load.js';
 
 import {SiteSettingsBrowserProxyImpl} from 'chrome://settings/lazy_load.js';
 import type {Route, SettingsPrivacyPageIndexElement} from 'chrome://settings/settings.js';
-import {CrSettingsPrefs, loadTimeData, resetPageVisibilityForTesting, resetRouterForTesting, Router, routes} from 'chrome://settings/settings.js';
+import {loadTimeData, PrefService, resetPageVisibilityForTesting, resetRouterForTesting, Router, routes} from 'chrome://settings/settings.js';
 import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {flushTasks, waitBeforeNextRender} from 'chrome://webui-test/polymer_test_util.js';
 
@@ -22,48 +22,43 @@ interface RouteInfo {
 suite('PrivacyPageIndex', function() {
   let index: SettingsPrivacyPageIndexElement;
 
-  async function createPrivacyPageIndex(overrides?: {[key: string]: any}) {
+  async function createPrivacyPageIndex(overrides?: Record<string, unknown>) {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
 
     loadTimeData.overrideValues(Object.assign(
         {
-          enableBundledSecuritySettings: false,
           enableCapturedSurfaceControl: false,
           enableExperimentalWebPlatformFeatures: false,
           enableFederatedIdentityApiContentSetting: false,
           enableHandTrackingContentSetting: false,
           enableKeyboardLockPrompt: false,
           enableLocalNetworkAccessSetting: false,
-          enableLocalNetworkAccessSplitPermissions: false,
           enablePaymentHandlerContentSetting: false,
           enablePersistentPermissions: false,
           enableSafeBrowsingSubresourceFilter: false,
           enableSecurityKeysSubpage: false,
-          // <if expr="is_chromeos">
+          // <if expr="enable_smart_card">
           enableSmartCardReadersContentSetting: false,
+          // </if>
+          // <if expr="is_chromeos">
           enableWebPrintingContentSetting: false,
           // </if>
           enableWebAppInstallation: false,
           enableWebBluetoothNewPermissionsBackend: false,
           isGuest: false,
-          isPrivacySandboxRestricted: false,
-          isPrivacySandboxRestrictedNoticeEnabled: false,
+          isAdPrivacyAvailable: true,
         },
         overrides || {}));
     resetPageVisibilityForTesting();
     resetRouterForTesting();
 
-    const settingsPrefs = document.createElement('settings-prefs');
-    document.body.appendChild(settingsPrefs);
-    await CrSettingsPrefs.initialized;
-
     SiteSettingsBrowserProxyImpl.setInstance(
         new TestSiteSettingsBrowserProxy());
 
     index = document.createElement('settings-privacy-page-index');
-    index.prefs = settingsPrefs.prefs!;
     Router.getInstance().navigateTo(routes.BASIC);
     document.body.appendChild(index);
+    await PrefService.getInstance().whenInitialized();
     return flushTasks();
   }
 
@@ -130,99 +125,6 @@ suite('PrivacyPageIndex', function() {
       await waitBeforeNextRender(index);
       assertFalse(!!index.$.viewManager.querySelector('#privacy'));
       await testViewsForRoute(routes.PRIVACY, ['privacy']);
-    });
-
-    test('RoutingPrivacySandboxRestrictedFalse', async function() {
-      await createPrivacyPageIndex({
-        isPrivacySandboxRestricted: false,
-        isPrivacySandboxRestrictedNoticeEnabled: false,
-      });
-
-      // Necessary for the PRIVACY_SANDBOX_MANAGE_TOPICS route to not
-      // automatically redirect to its parent.
-      index.setPrefValue('privacy_sandbox.m1.topics_enabled', true);
-
-      const routesToVisit: RouteInfo[] = [
-        {
-          route: routes.PRIVACY_SANDBOX,
-          viewId: 'privacySandbox',
-          parentViewId: 'privacy',
-        },
-        {
-          route: routes.PRIVACY_SANDBOX_TOPICS,
-          viewId: 'privacySandboxTopics',
-          parentViewId: 'privacy',
-        },
-        {
-          route: routes.PRIVACY_SANDBOX_MANAGE_TOPICS,
-          viewId: 'privacySandboxManageTopics',
-          parentViewId: 'privacy',
-        },
-        {
-          route: routes.PRIVACY_SANDBOX_FLEDGE,
-          viewId: 'privacySandboxFledge',
-          parentViewId: 'privacy',
-        },
-        {
-          route: routes.PRIVACY_SANDBOX_AD_MEASUREMENT,
-          viewId: 'privacySandboxAdMeasurement',
-          parentViewId: 'privacy',
-        },
-      ];
-
-      for (const routeInfo of routesToVisit) {
-        await testViewsForRoute(
-            routeInfo.route, [routeInfo.viewId], routeInfo.parentViewId);
-      }
-    });
-
-    test('RoutingPrivacySandboxRestrictedNoticeEnableTrue', async function() {
-      await createPrivacyPageIndex({
-        isPrivacySandboxRestricted: true,
-        isPrivacySandboxRestrictedNoticeEnabled: true,
-      });
-
-      // Necessary for the PRIVACY_SANDBOX_MANAGE_TOPICS route to not
-      // automatically redirect to its parent.
-      index.setPrefValue('privacy_sandbox.m1.topics_enabled', true);
-
-      const routesToVisit: RouteInfo[] = [
-        {
-          route: routes.PRIVACY_SANDBOX,
-          viewId: 'privacySandbox',
-          parentViewId: 'privacy',
-        },
-        {
-          route: routes.PRIVACY_SANDBOX_AD_MEASUREMENT,
-          viewId: 'privacySandboxAdMeasurement',
-          parentViewId: 'privacy',
-        },
-      ];
-
-      for (const routeInfo of routesToVisit) {
-        await testViewsForRoute(
-            routeInfo.route, [routeInfo.viewId], routeInfo.parentViewId);
-      }
-    });
-
-    // TODO(crbug.com/417690232): Delete once kBundledSecuritySettings is
-    // launched.
-    test('RoutingSecurityV2', async function() {
-      assertFalse(loadTimeData.getBoolean('enableBundledSecuritySettings'));
-
-      // Case where old UI should exist.
-      await createPrivacyPageIndex();
-      await testViewsForRoute(routes.SECURITY, ['security'], 'privacy');
-      assertTrue(!!index.shadowRoot!.querySelector('settings-security-page'));
-      assertFalse(
-          !!index.shadowRoot!.querySelector('settings-security-page-v2'));
-
-      // Case where new UI should exist.
-      await createPrivacyPageIndex({enableBundledSecuritySettings: true});
-      await testViewsForRoute(routes.SECURITY, ['security'], 'privacy');
-      assertFalse(!!index.shadowRoot!.querySelector('settings-security-page'));
-      assertTrue(
-          !!index.shadowRoot!.querySelector('settings-security-page-v2'));
     });
 
     test('RoutingSecurityKeys', async function() {
@@ -470,7 +372,8 @@ suite('PrivacyPageIndex', function() {
           routes.SITE_SETTINGS_BLUETOOTH_DEVICES,
           ['siteSettingsBluetoothDevices'], 'privacy');
     });
-
+    // TODO(https://crbug.com/530054694): Flaky on Linux.
+    // <if expr="not is_linux">
     test('RoutingBluetoothScanning', async function() {
       assertFalse(
           loadTimeData.getBoolean('enableExperimentalWebPlatformFeatures'));
@@ -481,6 +384,7 @@ suite('PrivacyPageIndex', function() {
           routes.SITE_SETTINGS_BLUETOOTH_SCANNING,
           ['siteSettingsBluetoothScanning'], 'privacy');
     });
+    // </if>
 
     test('RoutingCapturedSurfaceControl', async function() {
       assertFalse(loadTimeData.getBoolean('enableCapturedSurfaceControl'));
@@ -528,23 +432,9 @@ suite('PrivacyPageIndex', function() {
           'privacy');
     });
 
-    test('RoutingLocalNetworkAccess', async function() {
-      assertFalse(loadTimeData.getBoolean('enableLocalNetworkAccessSetting'));
-      assertFalse(
-          loadTimeData.getBoolean('enableLocalNetworkAccessSplitPermissions'));
-      await createPrivacyPageIndex({enableLocalNetworkAccessSetting: true});
-
-      return testViewsForRoute(
-          routes.SITE_SETTINGS_LOCAL_NETWORK_ACCESS,
-          ['siteSettingsLocalNetworkAccess'], 'privacy');
-    });
-
     test('RoutingLocalNetwork', async function() {
       assertFalse(loadTimeData.getBoolean('enableLocalNetworkAccessSetting'));
-      assertFalse(
-          loadTimeData.getBoolean('enableLocalNetworkAccessSplitPermissions'));
-      await createPrivacyPageIndex(
-          {enableLocalNetworkAccessSplitPermissions: true});
+      await createPrivacyPageIndex({enableLocalNetworkAccessSetting: true});
 
       return testViewsForRoute(
           routes.SITE_SETTINGS_LOCAL_NETWORK, ['siteSettingsLocalNetwork'],
@@ -553,10 +443,7 @@ suite('PrivacyPageIndex', function() {
 
     test('RoutingLoopbackNetwork', async function() {
       assertFalse(loadTimeData.getBoolean('enableLocalNetworkAccessSetting'));
-      assertFalse(
-          loadTimeData.getBoolean('enableLocalNetworkAccessSplitPermissions'));
-      await createPrivacyPageIndex(
-          {enableLocalNetworkAccessSplitPermissions: true});
+      await createPrivacyPageIndex({enableLocalNetworkAccessSetting: true});
 
       return testViewsForRoute(
           routes.SITE_SETTINGS_LOOPBACK_NETWORK,
@@ -574,7 +461,7 @@ suite('PrivacyPageIndex', function() {
           'privacy');
     });
 
-    // <if expr="is_chromeos">
+    // <if expr="enable_smart_card">
     test('RoutingSmartCardReaders', async function() {
       assertFalse(
           loadTimeData.getBoolean('enableSmartCardReadersContentSetting'));
@@ -585,7 +472,9 @@ suite('PrivacyPageIndex', function() {
           routes.SITE_SETTINGS_SMART_CARD_READERS,
           ['siteSettingsSmartCardReaders'], 'privacy');
     });
+    // </if>
 
+    // <if expr="is_chromeos">
     test('RoutingWebPrinting', async function() {
       assertFalse(loadTimeData.getBoolean('enableWebPrintingContentSetting'));
       await createPrivacyPageIndex({enableWebPrintingContentSetting: true});

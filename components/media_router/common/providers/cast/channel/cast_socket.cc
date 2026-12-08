@@ -19,12 +19,14 @@
 #include "base/numerics/safe_conversions.h"
 #include "base/observer_list.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/task/bind_post_task.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "components/media_router/common/providers/cast/channel/cast_auth_util.h"
 #include "components/media_router/common/providers/cast/channel/cast_framer.h"
 #include "components/media_router/common/providers/cast/channel/cast_message_util.h"
 #include "components/media_router/common/providers/cast/channel/cast_transport.h"
+#include "components/media_router/common/providers/cast/channel/keep_alive_delegate.h"
 #include "components/media_router/common/providers/cast/channel/logger.h"
 #include "components/media_router/common/providers/cast/channel/mojo_data_pump.h"
 #include "content/public/browser/browser_task_traits.h"
@@ -56,24 +58,11 @@ bool IsTerminalState(ConnectionState state) {
          state == ConnectionState::TIMEOUT;
 }
 
-void OnConnected(
-    network::mojom::NetworkContext::CreateTCPConnectedSocketCallback callback,
-    int result,
-    const std::optional<net::IPEndPoint>& local_addr,
-    const std::optional<net::IPEndPoint>& peer_addr,
-    mojo::ScopedDataPipeConsumerHandle receive_stream,
-    mojo::ScopedDataPipeProducerHandle send_stream) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  content::GetIOThreadTaskRunner({})->PostTask(
-      FROM_HERE,
-      base::BindOnce(std::move(callback), result, local_addr, peer_addr,
-                     std::move(receive_stream), std::move(send_stream)));
-}
-
 void ConnectOnUIThread(
     network::NetworkContextGetter network_context_getter,
     const net::AddressList& remote_address_list,
     mojo::PendingReceiver<network::mojom::TCPConnectedSocket> receiver,
+    scoped_refptr<base::SequencedTaskRunner> task_runner,
     network::mojom::NetworkContext::CreateTCPConnectedSocketCallback callback) {
   network_context_getter.Run()->CreateTCPConnectedSocket(
       std::nullopt /* local_addr */, remote_address_list,
@@ -81,7 +70,7 @@ void ConnectOnUIThread(
       net::MutableNetworkTrafficAnnotationTag(
           CastSocketImpl::GetNetworkTrafficAnnotationTag()),
       std::move(receiver), mojo::NullRemote() /* observer */,
-      base::BindOnce(OnConnected, std::move(callback)));
+      base::BindPostTask(task_runner, std::move(callback)));
 }
 
 }  // namespace
@@ -155,6 +144,10 @@ int CastSocketImpl::id() const {
 
 void CastSocketImpl::set_id(int id) {
   channel_id_ = id;
+}
+
+bool CastSocketImpl::keep_alive() const {
+  return open_params_.liveness_timeout.is_positive();
 }
 
 bool CastSocketImpl::audio_only() const {
@@ -274,6 +267,7 @@ CastSocketImpl::GetNetworkTrafficAnnotationTag() {
             "A serialized Cast protocol or application-level protobuf message. "
             "A non-exhaustive list of Cast protocol messages:\n"
             "- nonce challenge,\n"
+            "- ping/pong data,\n"
             "- Virtual connection requests,\n"
             "- App availability / media status / receiver status requests,\n"
             "- Launch / stop Cast session requests,\n"
@@ -364,8 +358,7 @@ void CastSocketImpl::DoConnectLoop(int result) {
         DCHECK(IsTerminalState(connect_state_));
         break;
       default:
-        NOTREACHED() << "Unknown state in connect flow: "
-                     << std::to_underlying(state);
+        NOTREACHED() << "Unknown state in connect flow: " << AsInteger(state);
     }
   } while (rv != net::ERR_IO_PENDING && !IsTerminalState(connect_state_));
   // Exit the state machine if an asynchronous network operation is pending
@@ -386,11 +379,13 @@ int CastSocketImpl::DoTcpConnect() {
   SetConnectState(ConnectionState::TCP_CONNECT_COMPLETE);
 
   content::GetUIThreadTaskRunner({})->PostTask(
-      FROM_HERE, base::BindOnce(ConnectOnUIThread, network_context_getter_,
-                                net::AddressList(open_params_.ip_endpoint),
-                                tcp_socket_.BindNewPipeAndPassReceiver(),
-                                base::BindOnce(&CastSocketImpl::OnConnect,
-                                               weak_factory_.GetWeakPtr())));
+      FROM_HERE,
+      base::BindOnce(ConnectOnUIThread, network_context_getter_,
+                     net::AddressList(open_params_.ip_endpoint),
+                     tcp_socket_.BindNewPipeAndPassReceiver(),
+                     base::SingleThreadTaskRunner::GetCurrentDefault(),
+                     base::BindOnce(&CastSocketImpl::OnConnect,
+                                    weak_factory_.GetWeakPtr())));
 
   return net::ERR_IO_PENDING;
 }
@@ -588,6 +583,12 @@ void CastSocketImpl::DoConnectCallback() {
 
   if (error_state_ == ChannelError::NONE) {
     SetReadyState(ReadyState::OPEN);
+    if (keep_alive()) {
+      auto* keep_alive_delegate = new KeepAliveDelegate(
+          this, logger_, std::move(delegate_), open_params_.ping_interval,
+          open_params_.liveness_timeout);
+      delegate_.reset(keep_alive_delegate);
+    }
     transport_->SetReadDelegate(std::move(delegate_));
   } else {
     CloseInternal();
@@ -694,13 +695,14 @@ CastSocketOpenParams::CastSocketOpenParams(const net::IPEndPoint& ip_endpoint,
 CastSocketOpenParams::CastSocketOpenParams(
     const net::IPEndPoint& ip_endpoint,
     base::TimeDelta connect_timeout,
+    base::TimeDelta liveness_timeout,
+    base::TimeDelta ping_interval,
     CastDeviceCapabilitySet device_capabilities)
     : ip_endpoint(ip_endpoint),
       connect_timeout(connect_timeout),
+      liveness_timeout(liveness_timeout),
+      ping_interval(ping_interval),
       device_capabilities(device_capabilities) {}
 
 }  // namespace cast_channel
-
-#undef CONNECTION_INFO
 #undef VLOG_WITH_CONNECTION
-#undef LOG_WITH_CONNECTION

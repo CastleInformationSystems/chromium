@@ -6,6 +6,8 @@
 #define CHROME_BROWSER_SSL_KNOWN_INTERCEPTION_DISCLOSURE_INFOBAR_DELEGATE_H_
 
 #include <algorithm>
+#include <memory>
+
 #include "base/memory/raw_ptr.h"
 #include "base/memory/singleton.h"
 #include "base/time/default_clock.h"
@@ -51,6 +53,11 @@ class KnownInterceptionDisclosureCooldown {
 
   void SetClockForTesting(std::unique_ptr<base::Clock> clock);
 
+  // Resets the clock to base::DefaultClock, resets singleton state flags,
+  // and (on Android) clears the cooldown timestamp from the provided profile's
+  // preferences if non-null.
+  void ResetForTesting(Profile* profile = nullptr);
+
  private:
   friend struct base::DefaultSingletonTraits<
       KnownInterceptionDisclosureCooldown>;
@@ -90,13 +97,6 @@ class KnownInterceptionDisclosureInfoBarDelegate
   bool Accept() override;
 
 #if BUILDFLAG(IS_ANDROID)
-  int GetIconId() const override;
-  std::u16string GetButtonLabel(InfoBarButton button) const override;
-
-  // This function is the equivalent of GetMessageText(), but for the portion of
-  // the infobar below the 'message' title for the Android infobar.
-  std::u16string GetDescriptionText() const;
-
   static void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry);
 #endif
 

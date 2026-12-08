@@ -21,15 +21,11 @@
 #if BUILDFLAG(BUILD_WITH_INTERNAL_OPTIMIZATION_GUIDE)
 #import "base/memory/weak_ptr.h"
 #import "base/strings/stringprintf.h"
-#import "components/optimization_guide/core/model_execution/feature_keys.h"  // nogncheck
-#import "components/optimization_guide/core/model_execution/on_device_model_component.h"  // nogncheck
+#import "components/optimization_guide/core/feature_registry/feature_keys.h"  // nogncheck
 #import "components/optimization_guide/core/model_execution/on_device_model_execution_proto_descriptors.h"  // nogncheck
 #import "components/optimization_guide/core/model_execution/optimization_guide_model_execution_error.h"  // nogncheck
-#import "components/optimization_guide/core/optimization_guide_constants.h"  // nogncheck
 #import "components/optimization_guide/core/optimization_guide_features.h"  // nogncheck
-#import "components/optimization_guide/core/optimization_guide_switches.h"  // nogncheck
 #import "components/optimization_guide/core/optimization_guide_util.h"  // nogncheck
-#import "components/optimization_guide/machine_learning_tflite_buildflags.h"  // nogncheck
 #import "components/optimization_guide/proto/model_execution.pb.h"  // nogncheck
 #import "components/optimization_guide/proto/model_validation.pb.h"  // nogncheck
 #import "components/optimization_guide/proto/string_value.pb.h"  // nogncheck

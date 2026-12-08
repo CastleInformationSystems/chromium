@@ -4,6 +4,7 @@
 
 #include "components/paint_preview/player/android/javatests/paint_preview_test_service.h"
 
+#include <array>
 #include <memory>
 #include <utility>
 
@@ -14,6 +15,7 @@
 #include "base/compiler_specific.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
+#include "base/logging.h"
 #include "base/strings/strcat.h"
 #include "base/threading/thread_restrictions.h"
 #include "components/paint_preview/browser/paint_preview_base_service.h"
@@ -156,9 +158,13 @@ PaintPreviewTestService::CreateSingleSkp(
   if (id == 0) {
     color = SK_ColorGRAY;
   } else {
-    constexpr SkColor colors[4] = {SK_ColorRED, SK_ColorBLUE, SK_ColorGREEN,
-                                   SK_ColorMAGENTA};
-    color = UNSAFE_TODO(colors[id % 4]);
+    static constexpr std::array<SkColor, 4> colors = {
+        SK_ColorRED,
+        SK_ColorBLUE,
+        SK_ColorGREEN,
+        SK_ColorMAGENTA,
+    };
+    color = colors[id % colors.size()];
   }
   CreateBackground(canvas, color, width, height);
 

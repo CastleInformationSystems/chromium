@@ -2,13 +2,17 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <array>
 #include <string>
 #include <string_view>
 
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
+#include "ash/login/resources/grit/ash_login_strings.h"
 #include "ash/public/cpp/login_accelerators.h"
+#include "ash/strings/grit/ash_strings.h"
+#include "base/check_deref.h"
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
 #include "base/containers/flat_map.h"
@@ -47,6 +51,7 @@
 #include "chrome/browser/ash/login/wizard_controller.h"
 #include "chrome/browser/ash/policy/core/browser_policy_connector_ash.h"
 #include "chrome/browser/ash/policy/enrollment/enrollment_status.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/chrome_browser_main.h"
 #include "chrome/browser/chrome_browser_main_extra_parts.h"
 #include "chrome/browser/component_updater/cros_component_installer_chromeos.h"
@@ -57,9 +62,7 @@
 #include "chrome/browser/ui/webui/ash/login/gaia_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/network_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/welcome_screen_handler.h"
-#include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/browser_process_platform_part_test_api_chromeos.h"
-#include "chrome/test/base/testing_browser_process.h"
 #include "chromeos/ash/components/dbus/shill/shill_service_client.h"
 #include "chromeos/ash/components/dbus/update_engine/fake_update_engine_client.h"
 #include "chromeos/ash/components/demo_mode/utils/demo_session_utils.h"
@@ -71,7 +74,6 @@
 #include "chromeos/ash/components/system/fake_statistics_provider.h"
 #include "chromeos/ash/components/system/statistics_provider.h"
 #include "chromeos/ash/experiences/arc/arc_util.h"
-#include "chromeos/constants/chromeos_features.h"
 #include "components/component_updater/ash/fake_component_manager_ash.h"
 #include "components/policy/core/common/cloud/cloud_policy_constants.h"
 #include "components/policy/core/common/cloud/mock_cloud_policy_store.h"
@@ -534,14 +536,17 @@ class DemoSetupArcSupportedTest : public DemoSetupTestBase {
 
     // Verify the email corresponds to France.
     EXPECT_EQ("admin-fr@cros-demo-mode.com",
-              DemoSetupController::GetSubOrganizationEmail());
+              DemoSetupController::GetSubOrganizationEmail(
+                  CHECK_DEREF(g_browser_process->local_state())));
 
     // LoginOrLockScreen is shown at beginning of OOBE, so we need to wait until
     // it's shown again when Demo setup completes.
     LoginOrLockScreenVisibleWaiter().WaitEvenIfShown();
 
-    EXPECT_TRUE(StartupUtils::IsOobeCompleted());
-    EXPECT_TRUE(StartupUtils::IsDeviceRegistered());
+    EXPECT_TRUE(StartupUtils::IsOobeCompleted(
+        CHECK_DEREF(g_browser_process->local_state())));
+    EXPECT_TRUE(StartupUtils::IsDeviceRegistered(
+        CHECK_DEREF(g_browser_process->local_state())));
   }
 };
 
@@ -633,14 +638,17 @@ IN_PROC_BROWSER_TEST_F(DemoSetupArcSupportedTest,
 
   // Verify the email corresponds to US.
   EXPECT_EQ("admin-us@cros-demo-mode.com",
-            DemoSetupController::GetSubOrganizationEmail());
+            DemoSetupController::GetSubOrganizationEmail(
+                CHECK_DEREF(g_browser_process->local_state())));
 
   // LoginOrLockScreen is shown at beginning of OOBE, so we need to wait until
   // it's shown again when Demo setup completes.
   LoginOrLockScreenVisibleWaiter().WaitEvenIfShown();
 
-  EXPECT_TRUE(StartupUtils::IsOobeCompleted());
-  EXPECT_TRUE(StartupUtils::IsDeviceRegistered());
+  EXPECT_TRUE(StartupUtils::IsOobeCompleted(
+      CHECK_DEREF(g_browser_process->local_state())));
+  EXPECT_TRUE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
 
   // Both components were successfully loaded on the initial attempt.
   histogram_tester_.ExpectTotalCount(
@@ -735,7 +743,8 @@ IN_PROC_BROWSER_TEST_F(DemoSetupArcSupportedTest,
   AcceptTermsAndExpectDemoSetupProgress();
 
   EXPECT_EQ("admin-us@cros-demo-mode.com",
-            DemoSetupController::GetSubOrganizationEmail());
+            DemoSetupController::GetSubOrganizationEmail(
+                CHECK_DEREF(g_browser_process->local_state())));
   // LoginOrLockScreen is shown at beginning of OOBE, so we need to wait until
   // it's shown again when Demo setup completes.
   LoginOrLockScreenVisibleWaiter().WaitEvenIfShown();
@@ -746,8 +755,10 @@ IN_PROC_BROWSER_TEST_F(DemoSetupArcSupportedTest,
   EXPECT_EQ("1234", g_browser_process->local_state()->GetString(
                         prefs::kDemoModeStoreId));
 
-  EXPECT_TRUE(StartupUtils::IsOobeCompleted());
-  EXPECT_TRUE(StartupUtils::IsDeviceRegistered());
+  EXPECT_TRUE(StartupUtils::IsOobeCompleted(
+      CHECK_DEREF(g_browser_process->local_state())));
+  EXPECT_TRUE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
 
   // Both components were successfully loaded on the initial attempt.
   histogram_tester_.ExpectTotalCount(
@@ -809,8 +820,10 @@ IN_PROC_BROWSER_TEST_F(DemoSetupArcSupportedTest,
   SetAndVerifyValidRetailerNameAndStoreNumber("ValidRetailer", "1234");
   SetAndVerifyInvalidRetailerNameAndStoreNumber("", "");
 
-  EXPECT_FALSE(StartupUtils::IsOobeCompleted());
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsOobeCompleted(
+      CHECK_DEREF(g_browser_process->local_state())));
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
 }
 
 IN_PROC_BROWSER_TEST_F(DemoSetupArcSupportedTest, OnlineSetupFlowErrorDefault) {
@@ -842,8 +855,10 @@ IN_PROC_BROWSER_TEST_F(DemoSetupArcSupportedTest, OnlineSetupFlowErrorDefault) {
   test::OobeJS().ExpectHiddenPath(kDemoSetupErrorDialogPowerwash);
   test::OobeJS().ExpectEnabledPath(kDemoSetupErrorDialogBack);
 
-  EXPECT_FALSE(StartupUtils::IsOobeCompleted());
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsOobeCompleted(
+      CHECK_DEREF(g_browser_process->local_state())));
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
 
   // The error occurred at the enrollment step. In the previous component
   // loading step, both components were still successfully loaded on the initial
@@ -888,8 +903,10 @@ IN_PROC_BROWSER_TEST_F(DemoSetupArcSupportedTest,
   test::OobeJS().ExpectVisiblePath(kDemoSetupErrorDialogPowerwash);
   test::OobeJS().ExpectDisabledPath(kDemoSetupErrorDialogBack);
 
-  EXPECT_FALSE(StartupUtils::IsOobeCompleted());
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsOobeCompleted(
+      CHECK_DEREF(g_browser_process->local_state())));
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
 
   // The error occurred at the enrollment step. In the previous component
   // loading step, both components were still successfully loaded on the initial
@@ -913,7 +930,7 @@ IN_PROC_BROWSER_TEST_F(DemoSetupArcSupportedTest, OfflineDemoModeUnavailable) {
   test::OobeJS().ExpectDisabledPath(kNetworkNextButton);
 }
 
-// Flaky. https://crbug.com/1453362.
+// Flaky. https://crbug.com/40916392.
 IN_PROC_BROWSER_TEST_F(DemoSetupArcSupportedTest,
                        DISABLED_ClickNetworkOnNetworkScreen) {
   TriggerDemoModeOnWelcomeScreen();
@@ -1045,8 +1062,10 @@ IN_PROC_BROWSER_TEST_F(DemoSetupArcSupportedTest, DISABLED_RetryOnErrorScreen) {
   // it's shown again when Demo setup completes.
   LoginOrLockScreenVisibleWaiter().WaitEvenIfShown();
 
-  EXPECT_TRUE(StartupUtils::IsOobeCompleted());
-  EXPECT_TRUE(StartupUtils::IsDeviceRegistered());
+  EXPECT_TRUE(StartupUtils::IsOobeCompleted(
+      CHECK_DEREF(g_browser_process->local_state())));
+  EXPECT_TRUE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   // The enum of success (no error) is recorded to DemoMode.Setup.Error on
   // success. There should have been two counts because of two tries.
   histogram_tester_.ExpectBucketCount(
@@ -1084,8 +1103,10 @@ IN_PROC_BROWSER_TEST_F(DemoSetupArcSupportedTest, ClickRetryOnErrorScreen) {
   test::OobeJS().ExpectHiddenPath(kDemoSetupErrorDialogPowerwash);
   test::OobeJS().ExpectEnabledPath(kDemoSetupErrorDialogBack);
 
-  EXPECT_FALSE(StartupUtils::IsOobeCompleted());
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsOobeCompleted(
+      CHECK_DEREF(g_browser_process->local_state())));
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
 
   test::LockDemoDeviceInstallAttributes();
 
@@ -1150,18 +1171,18 @@ IN_PROC_BROWSER_TEST_F(DemoSetupProgressStepsTest,
 
   DemoSetupScreen* demoSetupScreen = GetDemoSetupScreen();
 
-  DemoSetupController::DemoSetupStep orderedSteps[] = {
+  constexpr std::array kOrderedSteps = {
       DemoSetupController::DemoSetupStep::kDownloadResources,
       DemoSetupController::DemoSetupStep::kEnrollment,
-      DemoSetupController::DemoSetupStep::kComplete};
+      DemoSetupController::DemoSetupStep::kComplete,
+  };
 
   // Subtract 1 to account for kComplete step
-  int numSteps =
-      static_cast<int>(sizeof(orderedSteps) / sizeof(*orderedSteps)) - 1;
+  int numSteps = static_cast<int>(kOrderedSteps.size()) - 1;
   ASSERT_EQ(CountNumberOfStepsInUi(), numSteps);
 
   for (int i = 0; i < numSteps; i++) {
-    demoSetupScreen->SetCurrentSetupStepForTest(UNSAFE_TODO(orderedSteps[i]));
+    demoSetupScreen->SetCurrentSetupStepForTest(kOrderedSteps[i]);
     ASSERT_EQ(CountStepsInUi("pending"), numSteps - i - 1);
     ASSERT_EQ(CountStepsInUi("active"), 1);
     ASSERT_EQ(CountStepsInUi("completed"), i);
@@ -1250,8 +1271,10 @@ IN_PROC_BROWSER_TEST_F(DemoSetupComponentLoadErrorTest,
   ExpectErrorMessage(IDS_DEMO_SETUP_COMPONENT_ERROR,
                      IDS_DEMO_SETUP_RECOVERY_CHECK_NETWORK);
 
-  EXPECT_FALSE(StartupUtils::IsOobeCompleted());
-  EXPECT_FALSE(StartupUtils::IsDeviceRegistered());
+  EXPECT_FALSE(StartupUtils::IsOobeCompleted(
+      CHECK_DEREF(g_browser_process->local_state())));
+  EXPECT_FALSE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
 
   // DemoSetupComponentLoadErrorTest gives INSTALL_FAILURE to the demo mode app
   // component. So there should be app failure and resources success. There is
@@ -1279,7 +1302,7 @@ class DemoSetupVariantCountryCodeRegionTest : public DemoSetupArcSupportedTest {
   }
 };
 
-// Flaky test: crbug.com/1340982, crbug.com/1147265
+// Flaky test: crbug.com/40850762, crbug.com/40730610
 IN_PROC_BROWSER_TEST_F(DemoSetupVariantCountryCodeRegionTest,
                        DISABLED_VariantCountryCodeRegionDefaultCountryIsSet) {
   // Simulate successful online setup.
@@ -1300,14 +1323,17 @@ IN_PROC_BROWSER_TEST_F(DemoSetupVariantCountryCodeRegionTest,
 
   // Verify the email corresponds to France.
   EXPECT_EQ("admin-ca@cros-demo-mode.com",
-            DemoSetupController::GetSubOrganizationEmail());
+            DemoSetupController::GetSubOrganizationEmail(
+                CHECK_DEREF(g_browser_process->local_state())));
 
   // LoginOrLockScreen is shown at beginning of OOBE, so we need to wait until
   // it's shown again when Demo setup completes.
   LoginOrLockScreenVisibleWaiter().WaitEvenIfShown();
 
-  EXPECT_TRUE(StartupUtils::IsOobeCompleted());
-  EXPECT_TRUE(StartupUtils::IsDeviceRegistered());
+  EXPECT_TRUE(StartupUtils::IsOobeCompleted(
+      CHECK_DEREF(g_browser_process->local_state())));
+  EXPECT_TRUE(StartupUtils::IsDeviceRegistered(
+      CHECK_DEREF(g_browser_process->local_state())));
   // The enum of success (no error) is recorded to DemoMode.Setup.Error on
   // success.
   histogram_tester_.ExpectBucketCount(
@@ -1328,8 +1354,8 @@ class DemoSetupVirtualSetRegionCodeTest : public DemoSetupArcSupportedTest {
   }
 };
 
-// Flake on ASAN: crbug.com/1340618
-// Flake on Linux Chrome OS: crbug.com/1351186
+// Flake on ASAN: crbug.com/40850488
+// Flake on Linux Chrome OS: crbug.com/40856996
 #if defined(ADDRESS_SANITIZER) || !defined(NDEBUG) || BUILDFLAG(IS_CHROMEOS)
 #define MAYBE_VirtualSetCountryCodeRegionPlaceholderIsSet \
   DISABLED_VirtualSetCountryCodeRegionPlaceholderIsSet
@@ -1396,71 +1422,6 @@ IN_PROC_BROWSER_TEST_F(DemoSetupRegionCodeNotExistTest,
   test::OobeJS().ExpectElementValue("N/A", kDemoPreferencesCountrySelect);
 
   PopulateDemoPreferencesAndFinishSetup();
-  // The enum of success (no error) is recorded to DemoMode.Setup.Error on
-  // success.
-  histogram_tester_.ExpectBucketCount(
-      "DemoMode.Setup.Error",
-      DemoSetupController::DemoSetupError::ErrorCode::kSuccess, 1);
-  histogram_tester_.ExpectTotalCount("DemoMode.Setup.Error", 1);
-}
-
-/**
- * Test case of Blazey specific device.
- */
-class DemoSetupBlazeyDeviceTest : public DemoSetupArcSupportedTest {
- public:
-  ~DemoSetupBlazeyDeviceTest() override = default;
-
-  DemoSetupBlazeyDeviceTest() {
-    statistics_provider_.SetMachineStatistic(system::kRegionKey, "us");
-    feature_list_.InitAndEnableFeature(chromeos::features::kCloudGamingDevice);
-  }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-// TODO(crbug.com/1342461): Flaky on release bots.
-#if defined(ADDRESS_SANITIZER) || defined(NDEBUG)
-#define MAYBE_DeviceIsBlazeyEnabledDevice DISABLED_DeviceIsBlazeyEnabledDevice
-#else
-#define MAYBE_DeviceIsBlazeyEnabledDevice DeviceIsBlazeyEnabledDevice
-#endif
-IN_PROC_BROWSER_TEST_F(DemoSetupBlazeyDeviceTest,
-                       MAYBE_DeviceIsBlazeyEnabledDevice) {
-  // `LoginOrLockScreenVisibleWaiter::WaitImpl` has a time out equals to
-  // `TestTimeouts::test_launcher_timeout()` (which is equals to 135s in this
-  // test), but sometimes it might be longer than 2 minutes, which left 15s for
-  // this test to run. Increase the timeout of this test so that it has enough
-  // time.
-  base::test::ScopedRunLoopTimeout increase_timeout(
-      FROM_HERE, TestTimeouts::test_launcher_timeout() + base::Seconds(60));
-
-  // Simulate successful online setup.
-  enrollment_helper_.ExpectEnrollmentMode(
-      policy::EnrollmentConfig::MODE_ATTESTATION);
-  enrollment_helper_.ExpectAttestationEnrollmentSuccess();
-  SimulateNetworkConnected();
-
-  TriggerDemoModeOnWelcomeScreen();
-  UseOnlineModeOnNetworkScreen();
-
-  // Expect active "OK" button when entering the preference screen.
-  test::OobeJS().ExpectElementValue("US", kDemoPreferencesCountrySelect);
-  ProceedThroughDemoPreferencesScreen();
-
-  AcceptTermsAndExpectDemoSetupProgress();
-
-  // Verify the email corresponds to US.
-  EXPECT_EQ("admin-us-blazey@cros-demo-mode.com",
-            DemoSetupController::GetSubOrganizationEmail());
-
-  // LoginOrLockScreen is shown at beginning of OOBE, so we need to wait until
-  // it's shown again when Demo setup completes.
-  LoginOrLockScreenVisibleWaiter().WaitEvenIfShown();
-
-  EXPECT_TRUE(StartupUtils::IsOobeCompleted());
-  EXPECT_TRUE(StartupUtils::IsDeviceRegistered());
   // The enum of success (no error) is recorded to DemoMode.Setup.Error on
   // success.
   histogram_tester_.ExpectBucketCount(
@@ -1557,7 +1518,8 @@ class DemoSetupGrowthFrameworkEnabledTest : public DemoSetupArcSupportedTest {
     AcceptTermsAndExpectDemoSetupProgress();
 
     EXPECT_EQ("admin-us@cros-demo-mode.com",
-              DemoSetupController::GetSubOrganizationEmail());
+              DemoSetupController::GetSubOrganizationEmail(
+                  CHECK_DEREF(g_browser_process->local_state())));
     // LoginOrLockScreen is shown at beginning of OOBE, so we need to wait until
     // it's shown again when Demo setup completes.
     LoginOrLockScreenVisibleWaiter().WaitEvenIfShown();

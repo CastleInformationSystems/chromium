@@ -5,10 +5,12 @@
 #include "services/network/network_service.h"
 
 #include <array>
+#include <memory>
 #include <optional>
 
 #include "base/base_paths.h"
 #include "base/command_line.h"
+#include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/files/file.h"
 #include "base/files/file_enumerator.h"
@@ -23,6 +25,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "base/test/test_timeouts.h"
@@ -31,7 +34,9 @@
 #include "build/build_config.h"
 #include "components/os_crypt/async/browser/key_provider.h"
 #include "components/os_crypt/async/browser/os_crypt_async.h"
+#include "components/os_crypt/async/browser/test_key_provider.h"
 #include "components/os_crypt/async/browser/test_utils.h"
+#include "components/os_crypt/async/common/algorithm.mojom.h"
 #include "components/os_crypt/async/common/encryptor.h"
 #include "content/browser/storage_partition_impl.h"
 #include "content/public/browser/browser_context.h"
@@ -97,6 +102,7 @@
 
 #include "base/files/memory_mapped_file.h"
 #include "base/files/scoped_temp_file.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/rand_util.h"
 #include "content/browser/network/network_service_process_tracker_win.h"
 #include "content/common/features.h"
@@ -112,7 +118,6 @@ class WebUITestWebUIControllerFactory : public WebUIControllerFactory {
   std::unique_ptr<WebUIController> CreateWebUIControllerForURL(
       WebUI* web_ui,
       const GURL& url) override {
-    std::string foo(url.GetPath());
     if (url.GetPath() == "/nobinding/") {
       web_ui->SetBindings(BindingsPolicySet());
     }
@@ -420,17 +425,8 @@ class NetworkServiceConnectionTypeSyncedBrowserTest
     : public NetworkServiceBrowserTest {
  public:
   NetworkServiceConnectionTypeSyncedBrowserTest() {
-#if BUILDFLAG(IS_LINUX)
-    scoped_feature_list_.InitAndEnableFeature(
-        net::features::kAddressTrackerLinuxIsProxied);
-#else
-    scoped_feature_list_.Init();
-#endif
     ForceOutOfProcessNetworkService();
   }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 IN_PROC_BROWSER_TEST_F(NetworkServiceConnectionTypeSyncedBrowserTest,
@@ -635,7 +631,7 @@ class NetworkServiceBrowserCacheResetTest : public NetworkServiceBrowserTest {
     // execution order, potentially causing disk_cache::Backend to be destructed
     // before disk_cache::Entry. See the crbug for more details.
     scoped_feature_list_.InitAndDisableFeature(
-        network::features::kNetworkServicePerPriorityTaskQueues);
+        net::features::kNetworkServicePerPriorityTaskQueues);
   }
 
  protected:
@@ -843,7 +839,8 @@ void SetCookie(
   auto cookie = net::CanonicalCookie::CreateUnsafeCookieForTesting(
       kCookieName, kCookieValue, "example.test", "/", t, t + base::Days(1),
       base::Time(), base::Time(), /*secure=*/true, /*http-only=*/false,
-      net::CookieSameSite::NO_RESTRICTION, net::COOKIE_PRIORITY_DEFAULT);
+      net::CookieSameSite::NO_RESTRICTION, net::COOKIE_PRIORITY_DEFAULT,
+      net::CookieSourceType::kOther);
   base::RunLoop run_loop;
   cookie_manager->SetCanonicalCookie(
       *cookie, net::cookie_util::SimulatedCookieSource(*cookie, "https"),
@@ -1821,25 +1818,6 @@ class NetworkServiceCookieEncryptionBrowserTest : public ContentBrowserTest {
     host_resolver()->AddRule("*", "127.0.0.1");
     ASSERT_TRUE(embedded_test_server()->Start());
   }
-
-  // A test key provider that takes a fixed key.
-  class TestKeyProvider : public os_crypt_async::KeyProvider {
-   public:
-    explicit TestKeyProvider(base::span<const uint8_t> key)
-        : key_(key.begin(), key.end()) {}
-
-   private:
-    void GetKey(KeyCallback callback) final {
-      std::move(callback).Run(
-          "_", os_crypt_async::Encryptor::Key(
-                   key_, os_crypt_async::mojom::Algorithm::kAES256GCM));
-    }
-
-    bool UseForEncryption() final { return true; }
-    bool IsCompatibleWithOsCryptSync() final { return false; }
-
-    const std::vector<uint8_t> key_;
-  };
 };
 
 // This test verifies that when a cookie encryption provider is set when
@@ -1873,8 +1851,12 @@ IN_PROC_BROWSER_TEST_F(NetworkServiceCookieEncryptionBrowserTest,
   std::vector<std::pair<size_t, std::unique_ptr<os_crypt_async::KeyProvider>>>
       providers;
 
-  providers.emplace_back(/*precedence=*/10u,
-                         std::make_unique<TestKeyProvider>(key_data));
+  providers.emplace_back(
+      /*precedence=*/10u,
+      std::make_unique<os_crypt_async::TestKeyProvider>(
+          "_", /*use_for_encryption=*/true,
+          os_crypt_async::Encryptor::Key(
+              key_data, os_crypt_async::mojom::Algorithm::kAES256GCM)));
 
   os_crypt_async::OSCryptAsync os_crypt_async(std::move(providers));
   EXPECT_CALL(provider, GetEncryptor)
@@ -1883,7 +1865,7 @@ IN_PROC_BROWSER_TEST_F(NetworkServiceCookieEncryptionBrowserTest,
         os_crypt_async.GetInstance(base::BindOnce(
             [](network::mojom::CookieEncryptionProvider::GetEncryptorCallback
                    callback,
-               os_crypt_async::Encryptor encryptor) {
+               scoped_refptr<os_crypt_async::Encryptor> encryptor) {
               std::move(callback).Run(std::move(encryptor));
             },
             std::move(callback)));
@@ -1966,6 +1948,115 @@ IN_PROC_BROWSER_TEST_F(NetworkServiceCodeIntegrityTest, Enabled) {
       NavigateToURL(shell(), embedded_test_server()->GetURL("/empty.html")));
 }
 #endif  // BUILDFLAG(IS_WIN)
+
+class NetworkServiceObserverBeforeLaunchTest
+    : public ContentBrowserTest,
+      public NetworkServiceProcessObserver {
+ public:
+  NetworkServiceObserverBeforeLaunchTest() {
+    ForceOutOfProcessNetworkService();
+  }
+
+  void SetUpOnMainThread() override {
+    ContentBrowserTest::SetUpOnMainThread();
+    // Register observer before any call to GetNetworkService(). This is the
+    // scenario that caused the startup crash.
+    AddNetworkServiceProcessObserver(this);
+  }
+
+  void TearDownOnMainThread() override {
+    RemoveNetworkServiceProcessObserver(this);
+    ContentBrowserTest::TearDownOnMainThread();
+  }
+
+  void WaitForLaunch() {
+    if (launched_) {
+      return;
+    }
+    base::RunLoop run_loop;
+    launch_closure_ = run_loop.QuitClosure();
+    run_loop.Run();
+  }
+
+  bool launched() const { return launched_; }
+  const base::Process& network_process() const { return network_process_; }
+
+ private:
+  // NetworkServiceProcessObserver:
+  void OnServiceLaunched(const ServiceProcessInfo& info) override {
+    launched_ = true;
+    network_process_ = info.GetProcess().Duplicate();
+    if (launch_closure_) {
+      std::move(launch_closure_).Run();
+    }
+  }
+
+  void OnServiceTerminatedNormally(const ServiceProcessInfo&) override {}
+  void OnServiceCrashed(const ServiceProcessInfo&) override {}
+
+  bool launched_ = false;
+  base::Process network_process_;
+  base::OnceClosure launch_closure_;
+};
+
+IN_PROC_BROWSER_TEST_F(NetworkServiceObserverBeforeLaunchTest,
+                       ObserverRegisteredBeforeServiceStart) {
+  // GetNetworkService() triggers the service launch. Our observer was
+  // registered in SetUpOnMainThread() before this call.
+  GetNetworkService();
+  WaitForLaunch();
+
+  EXPECT_TRUE(launched());
+  EXPECT_TRUE(network_process().IsValid());
+}
+
+// Regression test: observers registered via AddNetworkServiceProcessObserver()
+// must survive RestartNetworkService(). Previously, ShutDownNetworkService()
+// deleted the ObservedServiceRemote (and its observer hub), so observers were
+// silently lost on restart.
+class NetworkServiceObserverSurvivesRestartTest
+    : public ContentBrowserTest,
+      public NetworkServiceProcessObserver {
+ public:
+  NetworkServiceObserverSurvivesRestartTest() {
+    ForceOutOfProcessNetworkService();
+  }
+
+  void SetUpOnMainThread() override {
+    ContentBrowserTest::SetUpOnMainThread();
+    AddNetworkServiceProcessObserver(this);
+  }
+
+  void TearDownOnMainThread() override {
+    RemoveNetworkServiceProcessObserver(this);
+    ContentBrowserTest::TearDownOnMainThread();
+  }
+
+  int launch_count() const { return launch_count_; }
+
+ private:
+  // NetworkServiceProcessObserver:
+  void OnServiceLaunched(const ServiceProcessInfo& info) override {
+    ++launch_count_;
+  }
+  void OnServiceTerminatedNormally(const ServiceProcessInfo&) override {}
+  void OnServiceCrashed(const ServiceProcessInfo&) override {}
+
+  int launch_count_ = 0;
+};
+
+IN_PROC_BROWSER_TEST_F(NetworkServiceObserverSurvivesRestartTest,
+                       ObserverNotifiedAfterRestart) {
+  // The service is launched during browser startup, but the launch
+  // notification is asynchronous. Wait for it if it hasn't arrived yet.
+  ASSERT_TRUE(base::test::RunUntil([&]() { return launch_count() >= 1; }));
+  int count_before = launch_count();
+
+  // Restart and verify the same observer gets notified again.
+  RestartNetworkService();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return launch_count() >= count_before + 1; }));
+}
 
 }  // namespace
 

@@ -32,6 +32,7 @@ import org.chromium.chrome.browser.app.usb.UsbNotificationService;
 import org.chromium.chrome.browser.bluetooth.BluetoothNotificationManager;
 import org.chromium.chrome.browser.display_cutout.DisplayCutoutTabHelper;
 import org.chromium.chrome.browser.feedback.HelpAndFeedbackLauncherImpl;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.media.MediaCaptureNotificationServiceImpl;
 import org.chromium.chrome.browser.pdf.PdfUtils;
 import org.chromium.chrome.browser.policy.PolicyAuditor;
@@ -85,10 +86,12 @@ public class TabWebContentsObserver extends TabWebContentsUserData {
     }
 
     /**
-     * Adds an observer triggered when |initWebContents| is invoked.
-     * <p>A newly created tab adding this observer misses the event because
-     * |TabObserver.onContentChanged| -&gt; |TabWebContentsObserver.initWebContents|
-     * occurs before the observer is added. Manually trigger it here.
+     * Adds an observer triggered when {@code initWebContents} is invoked.
+     *
+     * <p>A newly created tab adding this observer misses the event because {@code
+     * TabObserver.onContentChanged} -&gt; {@code TabWebContentsObserver.initWebContents} occurs
+     * before the observer is added. Manually trigger it here.
+     *
      * @param observer Observer to add.
      */
     public void addInitWebContentsObserver(Callback<WebContents> observer) {
@@ -135,7 +138,7 @@ public class TabWebContentsObserver extends TabWebContentsUserData {
 
     private void showSadTab(SadTab sadTab) {
         sadTab.show(
-                mTab.getThemedApplicationContext(),
+                TabImpl.getThemedApplicationContext(),
                 /* suggestionAction= */ () -> {
                     Activity activity = mTab.getWindowAndroidChecked().getActivity().get();
                     assert activity != null;
@@ -148,11 +151,14 @@ public class TabWebContentsObserver extends TabWebContentsUserData {
 
                 /* buttonAction= */ () -> {
                     if (sadTab.showSendFeedbackView()) {
-                        assumeNonNull(mTab.getActivity())
-                                .startHelpAndFeedback(
-                                        mTab.getUrl().getSpec(),
-                                        "MobileSadTabFeedback",
-                                        mTab.getProfile());
+                        Activity activity = TabUtils.getActivity(mTab);
+                        if (activity != null) {
+                            HelpAndFeedbackLauncherImpl.getForProfile(mTab.getProfile())
+                                    .showHelpAndFeedbackForUrl(
+                                            activity,
+                                            mTab.getUrl().getSpec(),
+                                            "MobileSadTabFeedback");
+                        }
                     } else {
                         mTab.reload();
                     }
@@ -244,6 +250,16 @@ public class TabWebContentsObserver extends TabWebContentsUserData {
         }
 
         @Override
+        public void documentLoadedInPrimaryMainFrame(
+                Page page, GlobalRenderFrameHostId rfhId, @LifecycleState int rfhLifecycleState) {
+            if (rfhLifecycleState == LifecycleState.ACTIVE) {
+                for (TabObserver observer : mTab.getTabObservers()) {
+                    observer.onDocumentLoadedInPrimaryMainFrame(mTab);
+                }
+            }
+        }
+
+        @Override
         public void didFailLoad(
                 boolean isInPrimaryMainFrame,
                 int errorCode,
@@ -286,25 +302,24 @@ public class TabWebContentsObserver extends TabWebContentsUserData {
         public void didStartNavigationInPrimaryMainFrame(NavigationHandle navigation) {
             if (!navigation.isSameDocument()) {
                 mTab.didStartPageLoad(navigation.getUrl());
+                mTab.setNavigationStartMs(navigation.getNavigationStartMs());
             }
 
-            RewindableIterator<TabObserver> observers = mTab.getTabObservers();
-            while (observers.hasNext()) {
-                observers.next().onDidStartNavigationInPrimaryMainFrame(mTab, navigation);
+            for (TabObserver observer : mTab.getTabObservers()) {
+                observer.onDidStartNavigationInPrimaryMainFrame(mTab, navigation);
             }
         }
 
         @Override
         public void didRedirectNavigation(NavigationHandle navigation) {
-            RewindableIterator<TabObserver> observers = mTab.getTabObservers();
-            while (observers.hasNext()) {
-                observers.next().onDidRedirectNavigation(mTab, navigation);
+            for (TabObserver observer : mTab.getTabObservers()) {
+                observer.onDidRedirectNavigation(mTab, navigation);
             }
         }
 
         @Override
         public void didFinishNavigationInPrimaryMainFrame(NavigationHandle navigation) {
-            RewindableIterator<TabObserver> observers = mTab.getTabObservers();
+            RewindableIterator<TabObserver> observers = mTab.getRewindableTabObservers();
             while (observers.hasNext()) {
                 observers.next().onDidFinishNavigationInPrimaryMainFrame(mTab, navigation);
             }
@@ -314,7 +329,18 @@ public class TabWebContentsObserver extends TabWebContentsUserData {
             }
             mLastUrl = navigation.getUrl();
 
-            if (!navigation.hasCommitted()) return;
+            if (!navigation.hasCommitted()) {
+                // A navigation that started but never committed (e.g. a same-document
+                // traversal cancelled from the Navigation API's 'navigate' event) must
+                // still tell observers the navigation is over. Otherwise
+                // LocationBarModel's same-document debounce stays latched and silently
+                // drops later URL and security state updates.
+                observers.rewind();
+                while (observers.hasNext()) {
+                    observers.next().onDidFinishNavigationEnd();
+                }
+                return;
+            }
 
             mTab.updateTitle();
             mTab.handleDidFinishNavigation(
@@ -327,9 +353,11 @@ public class TabWebContentsObserver extends TabWebContentsUserData {
 
             // TODO(crbug.com/40264745) remove this call. onUrlUpdated should have been called
             // by NotifyNavigationStateChanged, which is always called before didFinishNavigation
-            observers.rewind();
-            while (observers.hasNext()) {
-                observers.next().onUrlUpdated(mTab);
+            if (!ChromeFeatureList.sSkipDuplicateOnUrlUpdated.isEnabled()) {
+                observers.rewind();
+                while (observers.hasNext()) {
+                    observers.next().onUrlUpdated(mTab);
+                }
             }
 
             // Stop swipe-to-refresh animation.
@@ -353,16 +381,22 @@ public class TabWebContentsObserver extends TabWebContentsUserData {
 
         @Override
         public void didFirstVisuallyNonEmptyPaint() {
-            RewindableIterator<TabObserver> observers = mTab.getTabObservers();
             mTab.notifyDidFirstVisuallyNonEmptyPaint();
-            while (observers.hasNext()) {
-                observers.next().didFirstVisuallyNonEmptyPaint(mTab);
+            for (TabObserver observer : mTab.getTabObservers()) {
+                observer.didFirstVisuallyNonEmptyPaint(mTab);
             }
         }
 
         @Override
         public void didChangeThemeColor() {
             mTab.updateThemeColor(assumeNonNull(mTab.getWebContents()).getThemeColor());
+        }
+
+        @Override
+        public void didChangeVisibleSecurityState() {
+            if (!mTab.isThemingAllowed()) {
+                mTab.updateThemeColor(assumeNonNull(mTab.getWebContents()).getThemeColor());
+            }
         }
 
         @Override
@@ -389,9 +423,8 @@ public class TabWebContentsObserver extends TabWebContentsUserData {
 
         @Override
         public void virtualKeyboardModeChanged(@VirtualKeyboardMode.EnumType int mode) {
-            RewindableIterator<TabObserver> observers = mTab.getTabObservers();
-            while (observers.hasNext()) {
-                observers.next().onVirtualKeyboardModeChanged(mTab, mode);
+            for (TabObserver observer : mTab.getTabObservers()) {
+                observer.onVirtualKeyboardModeChanged(mTab, mode);
             }
         }
 

@@ -7,17 +7,24 @@
 #include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/strings/strcat.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/metrics/user_action_tester.h"
+#include "base/test/scoped_feature_list.h"
+#include "base/version_info/version_info.h"
+#include "build/build_config.h"
+#include "build/chromeos_buildflags.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engine_choice/search_engine_choice_dialog_service_factory.h"
 #include "chrome/browser/search_engine_choice/search_engine_choice_service_factory.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/common/webui_url_constants.h"
+#include "chrome/test/base/search_test_utils.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile_manager.h"
 #include "components/country_codes/country_codes.h"
+#include "components/metrics/metrics_features.h"
 #include "components/regional_capabilities/regional_capabilities_switches.h"
 #include "components/regional_capabilities/regional_capabilities_utils.h"
 #include "components/search_engines/search_engine_choice/search_engine_choice_service.h"
@@ -26,10 +33,13 @@
 #include "components/search_engines/search_engines_pref_names.h"
 #include "components/search_engines/search_engines_switches.h"
 #include "components/search_engines/search_engines_test_util.h"
+#include "components/search_engines/template_url_data_util.h"
 #include "components/search_engines/template_url_prepopulate_data.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/signin/public/base/signin_switches.h"
+#include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "content/public/test/browser_task_environment.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/search_engines_data/resources/definitions/prepopulated_engines.h"
 #include "third_party/search_engines_data/resources/definitions/regional_settings.h"
@@ -39,9 +49,22 @@ using ::regional_capabilities::SearchEngineChoiceScreenConditions;
 
 namespace {
 
+MATCHER_P(RecordedChoiceScreenEvent, event, "") {
+  return arg.GetBucketCount(
+             search_engines::kSearchEngineChoiceScreenEventsHistogram, event) ==
+             1
+#if !BUILDFLAG(IS_CHROMEOS)
+         && arg.GetBucketCount(
+                base::StrCat(
+                    {search_engines::kSearchEngineChoiceScreenEventsHistogram,
+                     ".Profile1"}),
+                event) == 1
+#endif
+      ;
+}
+
 constexpr CountryId kBelgiumCountryId("BE");
 
-#if !BUILDFLAG(CHROME_FOR_TESTING)
 void SetUserSelectedDefaultSearchProvider(
     TemplateURLService* template_url_service,
     bool created_by_policy) {
@@ -67,6 +90,7 @@ void SetUserSelectedDefaultSearchProvider(
   template_url_service->SetUserSelectedDefaultSearchProvider(template_url);
 }
 
+#if !BUILDFLAG(CHROME_FOR_TESTING)
 struct TestParam {
   std::string test_suffix;
   std::optional<regional_capabilities::SearchEngineCountryListOverride>
@@ -152,6 +176,8 @@ class SearchEngineChoiceDialogServiceTest : public testing::Test {
   raw_ptr<TestingProfile> profile_;
   base::HistogramTester histogram_tester_;
   base::UserActionTester user_action_tester_;
+  base::test::ScopedFeatureList feature_list_{
+      metrics::features::kPerProfileMetrics};
   std::unique_ptr<base::AutoReset<bool>> scoped_chrome_build_override_;
 };
 
@@ -222,38 +248,24 @@ TEST_F(SearchEngineChoiceDialogServiceTest, NotifyLearnMoreLinkClicked) {
 
   search_engine_choice_dialog_service->NotifyLearnMoreLinkClicked(
       SearchEngineChoiceDialogService::EntryPoint::kDialog);
-  histogram_tester().ExpectBucketCount(
-      search_engines::kSearchEngineChoiceScreenEventsHistogram,
-      search_engines::SearchEngineChoiceScreenEvents::kLearnMoreWasDisplayed,
-      1);
-  histogram_tester().ExpectBucketCount(
-      search_engines::kPumaSearchChoiceScreenEventsHistogram,
-      search_engines::SearchEngineChoiceScreenEvents::kLearnMoreWasDisplayed,
-      1);
+  EXPECT_THAT(
+      histogram_tester(),
+      RecordedChoiceScreenEvent(search_engines::SearchEngineChoiceScreenEvents::
+                                    kLearnMoreWasDisplayed));
 
   search_engine_choice_dialog_service->NotifyLearnMoreLinkClicked(
       SearchEngineChoiceDialogService::EntryPoint::kFirstRunExperience);
-  histogram_tester().ExpectBucketCount(
-      search_engines::kSearchEngineChoiceScreenEventsHistogram,
-      search_engines::SearchEngineChoiceScreenEvents::kFreLearnMoreWasDisplayed,
-      1);
-  histogram_tester().ExpectBucketCount(
-      search_engines::kPumaSearchChoiceScreenEventsHistogram,
-      search_engines::SearchEngineChoiceScreenEvents::kFreLearnMoreWasDisplayed,
-      1);
+  EXPECT_THAT(
+      histogram_tester(),
+      RecordedChoiceScreenEvent(search_engines::SearchEngineChoiceScreenEvents::
+                                    kFreLearnMoreWasDisplayed));
 
   search_engine_choice_dialog_service->NotifyLearnMoreLinkClicked(
       SearchEngineChoiceDialogService::EntryPoint::kProfileCreation);
-  histogram_tester().ExpectBucketCount(
-      search_engines::kSearchEngineChoiceScreenEventsHistogram,
-      search_engines::SearchEngineChoiceScreenEvents::
-          kProfileCreationLearnMoreDisplayed,
-      1);
-  histogram_tester().ExpectBucketCount(
-      search_engines::kPumaSearchChoiceScreenEventsHistogram,
-      search_engines::SearchEngineChoiceScreenEvents::
-          kProfileCreationLearnMoreDisplayed,
-      1);
+  EXPECT_THAT(
+      histogram_tester(),
+      RecordedChoiceScreenEvent(search_engines::SearchEngineChoiceScreenEvents::
+                                    kProfileCreationLearnMoreDisplayed));
 }
 
 TEST_F(SearchEngineChoiceDialogServiceTest, NotifyMoreButtonClicked) {
@@ -262,36 +274,24 @@ TEST_F(SearchEngineChoiceDialogServiceTest, NotifyMoreButtonClicked) {
 
   search_engine_choice_dialog_service->NotifyMoreButtonClicked(
       SearchEngineChoiceDialogService::EntryPoint::kDialog);
-  histogram_tester().ExpectBucketCount(
-      search_engines::kSearchEngineChoiceScreenEventsHistogram,
-      search_engines::SearchEngineChoiceScreenEvents::kMoreButtonClicked, 1);
-
-  histogram_tester().ExpectBucketCount(
-      search_engines::kPumaSearchChoiceScreenEventsHistogram,
-      search_engines::SearchEngineChoiceScreenEvents::kMoreButtonClicked, 1);
+  EXPECT_THAT(
+      histogram_tester(),
+      RecordedChoiceScreenEvent(
+          search_engines::SearchEngineChoiceScreenEvents::kMoreButtonClicked));
 
   search_engine_choice_dialog_service->NotifyMoreButtonClicked(
       SearchEngineChoiceDialogService::EntryPoint::kFirstRunExperience);
-  histogram_tester().ExpectBucketCount(
-      search_engines::kSearchEngineChoiceScreenEventsHistogram,
-      search_engines::SearchEngineChoiceScreenEvents::kFreMoreButtonClicked, 1);
-
-  histogram_tester().ExpectBucketCount(
-      search_engines::kPumaSearchChoiceScreenEventsHistogram,
-      search_engines::SearchEngineChoiceScreenEvents::kFreMoreButtonClicked, 1);
+  EXPECT_THAT(
+      histogram_tester(),
+      RecordedChoiceScreenEvent(search_engines::SearchEngineChoiceScreenEvents::
+                                    kFreMoreButtonClicked));
 
   search_engine_choice_dialog_service->NotifyMoreButtonClicked(
       SearchEngineChoiceDialogService::EntryPoint::kProfileCreation);
-  histogram_tester().ExpectBucketCount(
-      search_engines::kSearchEngineChoiceScreenEventsHistogram,
-      search_engines::SearchEngineChoiceScreenEvents::
-          kProfileCreationMoreButtonClicked,
-      1);
-  histogram_tester().ExpectBucketCount(
-      search_engines::kPumaSearchChoiceScreenEventsHistogram,
-      search_engines::SearchEngineChoiceScreenEvents::
-          kProfileCreationMoreButtonClicked,
-      1);
+  EXPECT_THAT(
+      histogram_tester(),
+      RecordedChoiceScreenEvent(search_engines::SearchEngineChoiceScreenEvents::
+                                    kProfileCreationMoreButtonClicked));
 }
 
 TEST_F(SearchEngineChoiceDialogServiceTest, NotifyChoiceMade_Dialog) {
@@ -302,12 +302,10 @@ TEST_F(SearchEngineChoiceDialogServiceTest, NotifyChoiceMade_Dialog) {
       TemplateURLPrepopulateData::google.id,
       /*save_guest_mode_selection=*/false,
       SearchEngineChoiceDialogService::EntryPoint::kDialog);
-  histogram_tester().ExpectBucketCount(
-      search_engines::kSearchEngineChoiceScreenEventsHistogram,
-      search_engines::SearchEngineChoiceScreenEvents::kDefaultWasSet, 1);
-  histogram_tester().ExpectBucketCount(
-      search_engines::kPumaSearchChoiceScreenEventsHistogram,
-      search_engines::SearchEngineChoiceScreenEvents::kDefaultWasSet, 1);
+  EXPECT_THAT(
+      histogram_tester(),
+      RecordedChoiceScreenEvent(
+          search_engines::SearchEngineChoiceScreenEvents::kDefaultWasSet));
   // Recorded when we call `SetUserSelectedDefaultSearchProvider()`.
   histogram_tester().ExpectUniqueSample(
       search_engines::kSearchEngineChoiceScreenDefaultSearchEngineTypeHistogram,
@@ -322,12 +320,10 @@ TEST_F(SearchEngineChoiceDialogServiceTest, NotifyChoiceMade_Fre) {
       TemplateURLPrepopulateData::google.id,
       /*save_guest_mode_selection=*/false,
       SearchEngineChoiceDialogService::EntryPoint::kFirstRunExperience);
-  histogram_tester().ExpectBucketCount(
-      search_engines::kSearchEngineChoiceScreenEventsHistogram,
-      search_engines::SearchEngineChoiceScreenEvents::kFreDefaultWasSet, 1);
-  histogram_tester().ExpectBucketCount(
-      search_engines::kPumaSearchChoiceScreenEventsHistogram,
-      search_engines::SearchEngineChoiceScreenEvents::kFreDefaultWasSet, 1);
+  EXPECT_THAT(
+      histogram_tester(),
+      RecordedChoiceScreenEvent(
+          search_engines::SearchEngineChoiceScreenEvents::kFreDefaultWasSet));
   histogram_tester().ExpectUniqueSample(
       search_engines::kSearchEngineChoiceScreenDefaultSearchEngineTypeHistogram,
       SearchEngineType::SEARCH_ENGINE_GOOGLE, 1);
@@ -341,16 +337,10 @@ TEST_F(SearchEngineChoiceDialogServiceTest, NotifyChoiceMade_ProfileCreation) {
       TemplateURLPrepopulateData::google.id,
       /*save_guest_mode_selection=*/false,
       SearchEngineChoiceDialogService::EntryPoint::kProfileCreation);
-  histogram_tester().ExpectBucketCount(
-      search_engines::kSearchEngineChoiceScreenEventsHistogram,
-      search_engines::SearchEngineChoiceScreenEvents::
-          kProfileCreationDefaultWasSet,
-      1);
-  histogram_tester().ExpectBucketCount(
-      search_engines::kPumaSearchChoiceScreenEventsHistogram,
-      search_engines::SearchEngineChoiceScreenEvents::
-          kProfileCreationDefaultWasSet,
-      1);
+  EXPECT_THAT(
+      histogram_tester(),
+      RecordedChoiceScreenEvent(search_engines::SearchEngineChoiceScreenEvents::
+                                    kProfileCreationDefaultWasSet));
   histogram_tester().ExpectUniqueSample(
       search_engines::kSearchEngineChoiceScreenDefaultSearchEngineTypeHistogram,
       SearchEngineType::SEARCH_ENGINE_GOOGLE, 1);
@@ -482,7 +472,7 @@ TEST_F(SearchEngineChoiceDialogServiceTest, IsUrlSuitableForDialog) {
   EXPECT_FALSE(choice_dialog_service->IsUrlSuitableForDialog(
       GURL(chrome::kChromeUIDevToolsURL)));
   EXPECT_TRUE(choice_dialog_service->IsUrlSuitableForDialog(
-      GURL(chrome::kChromeUINewTabPageURL)));
+      chrome::ChromeUINewTabPageURLAsGURL()));
   EXPECT_TRUE(
       choice_dialog_service->IsUrlSuitableForDialog(GURL(url::kAboutBlankURL)));
 }
@@ -561,3 +551,255 @@ TEST_F(SearchEngineChoiceDialogServiceTest,
   ASSERT_EQ(search_engine_choice_dialog_service, nullptr);
 }
 #endif  // !BUILDFLAG(CHROME_FOR_TESTING)
+
+TEST_F(SearchEngineChoiceDialogServiceTest,
+       GetChoiceDataFromProfilePropagatesCurrentDefault) {
+  base::HistogramTester histogram_tester;
+  TemplateURLService* source_template_url_service =
+      TemplateURLServiceFactory::GetForProfile(profile());
+  search_test_utils::WaitForTemplateURLServiceToLoad(
+      source_template_url_service);
+
+  // Set a user-selected default search provider to ensure the source is
+  // FROM_USER.
+  SetUserSelectedDefaultSearchProvider(source_template_url_service,
+                                       /*created_by_policy=*/false);
+
+  const TemplateURL* underlying_default =
+      source_template_url_service->GetDefaultSearchProvider();
+  ASSERT_TRUE(underlying_default);
+  const std::string underlying_default_url = underlying_default->url();
+
+  std::optional<search_engines::ChoiceData> choice_data =
+      SearchEngineChoiceDialogService::GetChoiceDataFromProfile(*profile());
+  ASSERT_TRUE(choice_data.has_value());
+  EXPECT_EQ(choice_data->default_search_engine.url(), underlying_default_url);
+  EXPECT_FALSE(choice_data->metadata.has_value());
+
+  histogram_tester.ExpectUniqueSample(
+      "Search.ChoiceDebug.PropagatedDataOutcome",
+      SearchEngineChoiceDialogService::CurrentDefaultPropagationOutcome::
+          kPropagatedCurrentDefault,
+      1);
+}
+
+TEST_F(SearchEngineChoiceDialogServiceTest,
+       GetChoiceDataFromProfileIncludesMetadata) {
+  base::HistogramTester histogram_tester;
+  TemplateURLService* template_url_service =
+      TemplateURLServiceFactory::GetForProfile(profile());
+  search_test_utils::WaitForTemplateURLServiceToLoad(template_url_service);
+
+  SetUserSelectedDefaultSearchProvider(template_url_service,
+                                       /*created_by_policy=*/false);
+
+  const TemplateURL* underlying_default =
+      template_url_service->GetDefaultSearchProvider();
+  ASSERT_TRUE(underlying_default);
+
+  search_engines::ChoiceCompletionMetadata original_metadata{
+      .timestamp = base::Time::Now(),
+      .version = version_info::GetVersion(),
+      .serialized_program = regional_capabilities::SerializeProgram(
+          regional_capabilities::Program::kWaffle),
+  };
+  search_engines::SetChoiceCompletionMetadata(*profile()->GetPrefs(),
+                                              original_metadata);
+
+  std::optional<search_engines::ChoiceData> choice_data =
+      SearchEngineChoiceDialogService::GetChoiceDataFromProfile(*profile());
+  ASSERT_TRUE(choice_data.has_value());
+  EXPECT_EQ(choice_data->default_search_engine.url(),
+            underlying_default->url());
+  ASSERT_TRUE(choice_data->metadata.has_value());
+  EXPECT_EQ(
+      choice_data->metadata->timestamp.ToDeltaSinceWindowsEpoch().InSeconds(),
+      original_metadata.timestamp.ToDeltaSinceWindowsEpoch().InSeconds());
+  EXPECT_EQ(choice_data->metadata->version, original_metadata.version);
+  EXPECT_EQ(choice_data->metadata->serialized_program,
+            original_metadata.serialized_program);
+
+  histogram_tester.ExpectUniqueSample(
+      "Search.ChoiceDebug.PropagatedDataOutcome",
+      SearchEngineChoiceDialogService::CurrentDefaultPropagationOutcome::
+          kPropagatedCurrentDefault,
+      1);
+}
+
+TEST_F(SearchEngineChoiceDialogServiceTest,
+       UpdateProfileFromChoiceDataSetsMetadata) {
+  TemplateURLService* template_url_service =
+      TemplateURLServiceFactory::GetForProfile(profile());
+  search_test_utils::WaitForTemplateURLServiceToLoad(template_url_service);
+
+  TemplateURLData default_search_engine;
+  default_search_engine.SetURL("https://www.example.com/?q={searchTerms}");
+  default_search_engine.SetShortName(u"Example");
+  default_search_engine.SetKeyword(u"example");
+
+  search_engines::ChoiceCompletionMetadata expected_metadata{
+      .timestamp = base::Time::Now(),
+      .version = version_info::GetVersion(),
+      .serialized_program = regional_capabilities::SerializeProgram(
+          regional_capabilities::Program::kWaffle),
+  };
+
+  search_engines::ChoiceData choice_data{
+      .metadata = expected_metadata,
+      .default_search_engine = default_search_engine,
+  };
+
+  SearchEngineChoiceDialogService::UpdateProfileFromChoiceData(*profile(),
+                                                               choice_data);
+
+  EXPECT_EQ(template_url_service->GetDefaultSearchProvider()->url(),
+            default_search_engine.url());
+
+  base::expected<search_engines::ChoiceCompletionMetadata,
+                 search_engines::ChoiceCompletionMetadata::ParseError>
+      profile_metadata =
+          search_engines::GetChoiceCompletionMetadata(*profile()->GetPrefs());
+  ASSERT_TRUE(profile_metadata.has_value());
+  EXPECT_EQ(profile_metadata->timestamp.ToDeltaSinceWindowsEpoch().InSeconds(),
+            expected_metadata.timestamp.ToDeltaSinceWindowsEpoch().InSeconds());
+  EXPECT_EQ(profile_metadata->version, expected_metadata.version);
+  EXPECT_EQ(profile_metadata->serialized_program,
+            expected_metadata.serialized_program);
+}
+
+TEST_F(SearchEngineChoiceDialogServiceTest,
+       UpdateProfileFromChoiceDataWithoutMetadataDoesNotSetMetadata) {
+  TemplateURLService* template_url_service =
+      TemplateURLServiceFactory::GetForProfile(profile());
+  search_test_utils::WaitForTemplateURLServiceToLoad(template_url_service);
+
+  TemplateURLData default_search_engine;
+  default_search_engine.SetURL("https://www.example.com/?q={searchTerms}");
+  default_search_engine.SetShortName(u"Example");
+  default_search_engine.SetKeyword(u"example");
+
+  search_engines::ChoiceData choice_data{
+      .metadata = std::nullopt,
+      .default_search_engine = default_search_engine,
+  };
+
+  SearchEngineChoiceDialogService::UpdateProfileFromChoiceData(*profile(),
+                                                               choice_data);
+
+  EXPECT_EQ(template_url_service->GetDefaultSearchProvider()->url(),
+            default_search_engine.url());
+
+  base::expected<search_engines::ChoiceCompletionMetadata,
+                 search_engines::ChoiceCompletionMetadata::ParseError>
+      profile_metadata =
+          search_engines::GetChoiceCompletionMetadata(*profile()->GetPrefs());
+  EXPECT_FALSE(profile_metadata.has_value());
+}
+
+TEST_F(SearchEngineChoiceDialogServiceTest,
+       GetChoiceDataFromProfileIgnoresExtensionProvidedDefault) {
+  base::HistogramTester histogram_tester;
+  TemplateURLService* source_template_url_service =
+      TemplateURLServiceFactory::GetForProfile(profile());
+  search_test_utils::WaitForTemplateURLServiceToLoad(
+      source_template_url_service);
+
+  // Install an extension-provided default search engine in the source profile.
+  std::unique_ptr<TemplateURLData> extension_data =
+      GenerateDummyTemplateURLData("extension");
+  source_template_url_service->Add(std::make_unique<TemplateURL>(
+      *extension_data, TemplateURL::NORMAL_CONTROLLED_BY_EXTENSION,
+      "extension_id", base::Time(), /*wants_to_be_default_engine=*/true));
+  SetExtensionDefaultSearchInPrefs(profile()->GetTestingPrefService(),
+                                   *extension_data);
+  ASSERT_TRUE(
+      source_template_url_service->IsExtensionControlledDefaultSearch());
+
+  // The choice data captured for propagation to a new profile should be absent
+  // for extensions under the new logic.
+  std::optional<search_engines::ChoiceData> choice_data =
+      SearchEngineChoiceDialogService::GetChoiceDataFromProfile(*profile());
+  EXPECT_EQ(choice_data, std::nullopt);
+
+  histogram_tester.ExpectUniqueSample(
+      "Search.ChoiceDebug.PropagatedDataOutcome",
+      SearchEngineChoiceDialogService::CurrentDefaultPropagationOutcome::
+          kSkippedIsExtension,
+      1);
+
+  // Propagating absent choice data should leave the destination profile's
+  // default search engine unchanged from its own default.
+  TestingProfile* destination_profile =
+      profile_manager()->CreateTestingProfile("Profile 2");
+  TemplateURLServiceFactory::GetInstance()->SetTestingFactory(
+      destination_profile,
+      base::BindRepeating(&TemplateURLServiceFactory::BuildInstanceFor));
+  TemplateURLService* destination_template_url_service =
+      TemplateURLServiceFactory::GetForProfile(destination_profile);
+  search_test_utils::WaitForTemplateURLServiceToLoad(
+      destination_template_url_service);
+
+  const std::string destination_default_url =
+      destination_template_url_service->GetDefaultSearchProvider()->url();
+
+  SearchEngineChoiceDialogService::UpdateProfileFromChoiceData(
+      *destination_profile, choice_data);
+  EXPECT_FALSE(
+      destination_template_url_service->IsExtensionControlledDefaultSearch());
+  EXPECT_EQ(destination_template_url_service->GetDefaultSearchProvider()->url(),
+            destination_default_url);
+}
+
+TEST_F(SearchEngineChoiceDialogServiceTest,
+       GetChoiceDataFromProfileSkipsIfNoUnderlyingDefault) {
+  base::HistogramTester histogram_tester;
+  TemplateURLService* source_template_url_service =
+      TemplateURLServiceFactory::GetForProfile(profile());
+  search_test_utils::WaitForTemplateURLServiceToLoad(
+      source_template_url_service);
+
+  // When no user choice is made, a fresh profile uses the fallback search
+  // engine, which skips under the new FROM_FALLBACK policy.
+  std::optional<search_engines::ChoiceData> choice_data =
+      SearchEngineChoiceDialogService::GetChoiceDataFromProfile(*profile());
+  EXPECT_EQ(choice_data, std::nullopt);
+
+  histogram_tester.ExpectUniqueSample(
+      "Search.ChoiceDebug.PropagatedDataOutcome",
+      SearchEngineChoiceDialogService::CurrentDefaultPropagationOutcome::
+          kSkippedIsFallback,
+      1);
+}
+
+TEST_F(SearchEngineChoiceDialogServiceTest,
+       GetChoiceDataFromProfileSkipsIfManagedByPolicy) {
+  base::HistogramTester histogram_tester;
+  TemplateURLService* source_template_url_service =
+      TemplateURLServiceFactory::GetForProfile(profile());
+  search_test_utils::WaitForTemplateURLServiceToLoad(
+      source_template_url_service);
+
+  TemplateURLData data;
+  data.SetShortName(u"policy");
+  data.SetKeyword(u"policy");
+  data.SetURL("https://policy/url?bar={searchTerms}");
+  profile()->GetTestingPrefService()->SetManagedPref(
+      DefaultSearchManager::kDefaultSearchProviderDataPrefName,
+      TemplateURLDataToDictionary(data));
+
+  ASSERT_TRUE(source_template_url_service->is_default_search_managed());
+
+  std::optional<search_engines::ChoiceData> choice_data =
+      SearchEngineChoiceDialogService::GetChoiceDataFromProfile(*profile());
+  EXPECT_EQ(choice_data, std::nullopt);
+
+  histogram_tester.ExpectUniqueSample(
+      "Search.ChoiceDebug.PropagatedDataOutcome",
+      SearchEngineChoiceDialogService::CurrentDefaultPropagationOutcome::
+          kSkippedDueToPolicies,
+      1);
+
+  // Clear for subsequent tests.
+  profile()->GetTestingPrefService()->RemoveManagedPref(
+      DefaultSearchManager::kDefaultSearchProviderDataPrefName);
+}

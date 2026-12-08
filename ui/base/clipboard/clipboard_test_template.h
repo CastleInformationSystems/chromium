@@ -12,11 +12,6 @@
 // TODO(dcheng): This is really horrible. In general, all tests should run on
 // all platforms, to avoid this mess.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #ifndef UI_BASE_CLIPBOARD_CLIPBOARD_TEST_TEMPLATE_H_
 #define UI_BASE_CLIPBOARD_CLIPBOARD_TEST_TEMPLATE_H_
 
@@ -28,6 +23,7 @@
 #include <variant>
 #include <vector>
 
+#include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/files/file_path.h"
@@ -155,12 +151,14 @@ TYPED_TEST(ClipboardTest, ClearTest) {
   this->clipboard().Clear(ClipboardBuffer::kCopyPaste);
 
   EXPECT_TRUE(this->GetAvailableTypes(ClipboardBuffer::kCopyPaste).empty());
-  EXPECT_FALSE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::PlainTextType(), ClipboardBuffer::kCopyPaste,
+  EXPECT_FALSE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::PlainTextType(),
+      ClipboardBuffer::kCopyPaste,
       /* data_dst = */ nullptr));
 #if BUILDFLAG(IS_WIN)
-  EXPECT_FALSE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::PlainTextAType(), ClipboardBuffer::kCopyPaste,
+  EXPECT_FALSE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::PlainTextAType(),
+      ClipboardBuffer::kCopyPaste,
       /* data_dst = */ nullptr));
 #endif
 }
@@ -176,12 +174,14 @@ TYPED_TEST(ClipboardTest, TextTest) {
 
   EXPECT_THAT(this->GetAvailableTypes(ClipboardBuffer::kCopyPaste),
               Contains(kMimeTypePlainText16));
-  EXPECT_TRUE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::PlainTextType(), ClipboardBuffer::kCopyPaste,
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::PlainTextType(),
+      ClipboardBuffer::kCopyPaste,
       /* data_dst = */ nullptr));
 #if BUILDFLAG(IS_WIN)
-  EXPECT_TRUE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::PlainTextAType(), ClipboardBuffer::kCopyPaste,
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::PlainTextAType(),
+      ClipboardBuffer::kCopyPaste,
       /* data_dst = */ nullptr));
 #endif
 
@@ -198,7 +198,7 @@ TYPED_TEST(ClipboardTest, TextTest) {
 
 TYPED_TEST(ClipboardTest, HTMLTest) {
   std::u16string markup(u"<string>Hi!</string>"), markup_result;
-  std::u16string plain(u"Hi!"), plain_result;
+  std::u16string plain(u"Hi!");
   std::string url("http://www.example.com/"), url_result;
 
   {
@@ -209,8 +209,9 @@ TYPED_TEST(ClipboardTest, HTMLTest) {
 
   EXPECT_THAT(this->GetAvailableTypes(ClipboardBuffer::kCopyPaste),
               Contains(kMimeTypeHtml16));
-  EXPECT_TRUE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::HtmlType(), ClipboardBuffer::kCopyPaste,
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::HtmlType(),
+      ClipboardBuffer::kCopyPaste,
       /* data_dst = */ nullptr));
   uint32_t fragment_start;
   uint32_t fragment_end;
@@ -237,8 +238,9 @@ TYPED_TEST(ClipboardTest, SvgTest) {
 
   EXPECT_THAT(this->GetAvailableTypes(ClipboardBuffer::kCopyPaste),
               Contains(kMimeTypeSvg16));
-  EXPECT_TRUE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::SvgType(), ClipboardBuffer::kCopyPaste,
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::SvgType(),
+      ClipboardBuffer::kCopyPaste,
       /* data_dst = */ nullptr));
 
   std::u16string markup_result = clipboard_test_util::ReadSvg(
@@ -276,8 +278,9 @@ TYPED_TEST(ClipboardTest, RTFTest) {
 
   EXPECT_THAT(this->GetAvailableTypes(ClipboardBuffer::kCopyPaste),
               Contains(kMimeTypeRtf16));
-  EXPECT_TRUE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::RtfType(), ClipboardBuffer::kCopyPaste,
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::RtfType(),
+      ClipboardBuffer::kCopyPaste,
       /* data_dst = */ nullptr));
   std::string result = clipboard_test_util::ReadRTF(&this->clipboard(),
                                                     ClipboardBuffer::kCopyPaste,
@@ -314,18 +317,22 @@ TYPED_TEST(ClipboardTest, MultipleBufferTest) {
   EXPECT_THAT(this->GetAvailableTypes(ClipboardBuffer::kSelection),
               Contains(kMimeTypeHtml16));
 
-  EXPECT_TRUE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::PlainTextType(), ClipboardBuffer::kCopyPaste,
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::PlainTextType(),
+      ClipboardBuffer::kCopyPaste,
       /* data_dst = */ nullptr));
-  EXPECT_FALSE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::PlainTextType(), ClipboardBuffer::kSelection,
+  EXPECT_FALSE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::PlainTextType(),
+      ClipboardBuffer::kSelection,
       /* data_dst = */ nullptr));
 
-  EXPECT_FALSE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::HtmlType(), ClipboardBuffer::kCopyPaste,
+  EXPECT_FALSE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::HtmlType(),
+      ClipboardBuffer::kCopyPaste,
       /* data_dst = */ nullptr));
-  EXPECT_TRUE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::HtmlType(), ClipboardBuffer::kSelection,
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::HtmlType(),
+      ClipboardBuffer::kSelection,
       /* data_dst = */ nullptr));
 
   text_result = clipboard_test_util::ReadText(&this->clipboard(),
@@ -348,7 +355,7 @@ TYPED_TEST(ClipboardTest, MultipleBufferTest) {
 TYPED_TEST(ClipboardTest, TrickyHTMLTest) {
   std::u16string markup(u"<em>Bye!<!--EndFragment --></em>"), markup_result;
   std::string url, url_result;
-  std::u16string plain(u"Bye!"), plain_result;
+  std::u16string plain(u"Bye!");
 
   {
     ScopedClipboardWriter clipboard_writer(ClipboardBuffer::kCopyPaste);
@@ -358,8 +365,9 @@ TYPED_TEST(ClipboardTest, TrickyHTMLTest) {
 
   EXPECT_THAT(this->GetAvailableTypes(ClipboardBuffer::kCopyPaste),
               Contains(kMimeTypeHtml16));
-  EXPECT_TRUE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::HtmlType(), ClipboardBuffer::kCopyPaste,
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::HtmlType(),
+      ClipboardBuffer::kCopyPaste,
       /* data_dst = */ nullptr));
   uint32_t fragment_start;
   uint32_t fragment_end;
@@ -393,8 +401,9 @@ TYPED_TEST(ClipboardTest, UnicodeHTMLTest) {
 
   EXPECT_THAT(this->GetAvailableTypes(ClipboardBuffer::kCopyPaste),
               Contains(kMimeTypeHtml16));
-  EXPECT_TRUE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::HtmlType(), ClipboardBuffer::kCopyPaste,
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::HtmlType(),
+      ClipboardBuffer::kCopyPaste,
       /* data_dst = */ nullptr));
   uint32_t fragment_start;
   uint32_t fragment_end;
@@ -417,11 +426,13 @@ TYPED_TEST(ClipboardTest, BookmarkTest) {
 
   {
     ScopedClipboardWriter clipboard_writer(ClipboardBuffer::kCopyPaste);
-    clipboard_writer.WriteBookmark(title, url);
+    clipboard_writer.WriteURL(
+        ui::ClipboardUrlInfo{.url = GURL(url), .title = title});
   }
 
-  EXPECT_TRUE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::UrlType(), ClipboardBuffer::kCopyPaste,
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::UrlType(),
+      ClipboardBuffer::kCopyPaste,
       /* data_dst = */ nullptr));
   clipboard_test_util::ReadBookmark(&this->clipboard(),
                                     /* data_dst = */ nullptr, &title_result,
@@ -449,8 +460,9 @@ TYPED_TEST(ClipboardTest, FilenamesTest) {
         ui::FileInfosToURIList({ui::FileInfo(file, base::FilePath())}));
   }
 
-  EXPECT_TRUE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::FilenamesType(), ClipboardBuffer::kCopyPaste,
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::FilenamesType(),
+      ClipboardBuffer::kCopyPaste,
       /* data_dst = */ nullptr));
 
   std::vector<std::u16string> types = clipboard_test_util::ReadAvailableTypes(
@@ -482,15 +494,18 @@ TYPED_TEST(ClipboardTest, MultiFormatTest) {
               Contains(kMimeTypeHtml16));
   EXPECT_THAT(this->GetAvailableTypes(ClipboardBuffer::kCopyPaste),
               Contains(kMimeTypePlainText16));
-  EXPECT_TRUE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::HtmlType(), ClipboardBuffer::kCopyPaste,
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::HtmlType(),
+      ClipboardBuffer::kCopyPaste,
       /* data_dst = */ nullptr));
-  EXPECT_TRUE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::PlainTextType(), ClipboardBuffer::kCopyPaste,
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::PlainTextType(),
+      ClipboardBuffer::kCopyPaste,
       /* data_dst = */ nullptr));
 #if BUILDFLAG(IS_WIN)
-  EXPECT_TRUE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::PlainTextAType(), ClipboardBuffer::kCopyPaste,
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::PlainTextAType(),
+      ClipboardBuffer::kCopyPaste,
       /* data_dst = */ nullptr));
 #endif
   uint32_t fragment_start;
@@ -526,12 +541,14 @@ TYPED_TEST(ClipboardTest, URLTest) {
 
   EXPECT_THAT(this->GetAvailableTypes(ClipboardBuffer::kCopyPaste),
               Contains(kMimeTypePlainText16));
-  EXPECT_TRUE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::PlainTextType(), ClipboardBuffer::kCopyPaste,
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::PlainTextType(),
+      ClipboardBuffer::kCopyPaste,
       /* data_dst = */ nullptr));
 #if BUILDFLAG(IS_WIN)
-  EXPECT_TRUE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::PlainTextAType(), ClipboardBuffer::kCopyPaste,
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::PlainTextAType(),
+      ClipboardBuffer::kCopyPaste,
       /* data_dst = */ nullptr));
 #endif
   std::u16string text_result = clipboard_test_util::ReadText(
@@ -559,8 +576,8 @@ TYPED_TEST(ClipboardTest, URLTest) {
 #if BUILDFLAG(IS_WIN)
 // See crbug.com/1477344 for more details on the issue.
 TYPED_TEST(ClipboardTest, ChromiumCustomFormatTest) {
-  std::u16string markup(u"<strong>Hi!</string>"), markup_result;
-  std::string url("http://www.example.com/"), url_result;
+  std::u16string markup(u"<strong>Hi!</string>");
+  std::string url("http://www.example.com/");
 
   {
     ScopedClipboardWriter clipboard_writer(ClipboardBuffer::kCopyPaste);
@@ -624,9 +641,10 @@ void AssertBitmapMatchesExpected(const SkBitmap& image,
             gfx::Size(image.width(), image.height()));
   for (int y = 0; y < image.height(); ++y) {
     const uint32_t* actual_row = image.getAddr32(0, y);
-    const uint32_t* expect_row = &expect_data[y * info.width()];
+    const uint32_t* expect_row = UNSAFE_TODO(&expect_data[y * info.width()]);
     for (int x = 0; x < image.width(); ++x) {
-      EXPECT_EQ(expect_row[x], actual_row[x]) << "x = " << x << ", y = " << y;
+      EXPECT_EQ(UNSAFE_TODO(expect_row[x]), UNSAFE_TODO(actual_row[x]))
+          << "x = " << x << ", y = " << y;
     }
   }
 }
@@ -639,12 +657,12 @@ static void TestBitmapWriteAndPngRead(Clipboard* clipboard,
   WriteBitmap(clipboard, info, reinterpret_cast<const void*>(bitmap_data));
 
   // Expect to be able to read images as either bitmaps or PNGs.
-  EXPECT_TRUE(clipboard->IsFormatAvailable(ClipboardFormatType::BitmapType(),
-                                           ClipboardBuffer::kCopyPaste,
-                                           /* data_dst = */ nullptr));
-  EXPECT_TRUE(clipboard->IsFormatAvailable(ClipboardFormatType::PngType(),
-                                           ClipboardBuffer::kCopyPaste,
-                                           /* data_dst = */ nullptr));
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      clipboard, ClipboardFormatType::BitmapType(), ClipboardBuffer::kCopyPaste,
+      /* data_dst = */ nullptr));
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      clipboard, ClipboardFormatType::PngType(), ClipboardBuffer::kCopyPaste,
+      /* data_dst = */ nullptr));
   std::vector<uint8_t> result = clipboard_test_util::ReadPng(
       clipboard, ClipboardBuffer::kCopyPaste, /*data_dst=*/nullptr);
   SkBitmap image = gfx::PNGCodec::Decode(result);
@@ -711,8 +729,9 @@ TYPED_TEST(ClipboardTest, PickleTest) {
     clipboard_writer.WritePickledData(write_pickle, kFormat);
   }
 
-  ASSERT_TRUE(this->clipboard().IsFormatAvailable(
-      kFormat, ClipboardBuffer::kCopyPaste, /* data_dst = */ nullptr));
+  ASSERT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), kFormat, ClipboardBuffer::kCopyPaste,
+      /* data_dst = */ nullptr));
   std::string output = clipboard_test_util::ReadData(
       &this->clipboard(), kFormat, /* data_dst = */ nullptr);
   ASSERT_FALSE(output.empty());
@@ -743,10 +762,12 @@ TYPED_TEST(ClipboardTest, MultiplePickleTest) {
     clipboard_writer.WritePickledData(write_pickle2, kFormat2);
   }
 
-  ASSERT_TRUE(this->clipboard().IsFormatAvailable(
-      kFormat1, ClipboardBuffer::kCopyPaste, /* data_dst = */ nullptr));
-  ASSERT_TRUE(this->clipboard().IsFormatAvailable(
-      kFormat2, ClipboardBuffer::kCopyPaste, /* data_dst = */ nullptr));
+  ASSERT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), kFormat1, ClipboardBuffer::kCopyPaste,
+      /* data_dst = */ nullptr));
+  ASSERT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), kFormat2, ClipboardBuffer::kCopyPaste,
+      /* data_dst = */ nullptr));
 
   std::string output1 = clipboard_test_util::ReadData(
       &this->clipboard(), kFormat1, /* data_dst = */ nullptr);
@@ -775,8 +796,9 @@ TYPED_TEST(ClipboardTest, DataTest) {
   const std::string kFormatString = "web chromium/x-test-format";
   const std::u16string kFormatString16 = u"chromium/x-test-format";
   const std::string payload = "test string";
-  base::span<const uint8_t> payload_span(
-      reinterpret_cast<const uint8_t*>(payload.data()), payload.size());
+  base::span<const uint8_t> payload_span =
+      UNSAFE_TODO(base::span<const uint8_t>(
+          reinterpret_cast<const uint8_t*>(payload.data()), payload.size()));
 
   {
     ScopedClipboardWriter clipboard_writer(ClipboardBuffer::kCopyPaste);
@@ -804,14 +826,16 @@ TYPED_TEST(ClipboardTest, MultipleDataTest) {
   const std::string kFormatString1 = "web chromium/x-test-format1";
   const std::u16string kFormatString116 = u"chromium/x-test-format1";
   const std::string payload1("test string1");
-  base::span<const uint8_t> payload_span1(
-      reinterpret_cast<const uint8_t*>(payload1.data()), payload1.size());
+  base::span<const uint8_t> payload_span1 =
+      UNSAFE_TODO(base::span<const uint8_t>(
+          reinterpret_cast<const uint8_t*>(payload1.data()), payload1.size()));
 
   const std::string kFormatString2 = "web chromium/x-test-format2";
   const std::u16string kFormatString216 = u"chromium/x-test-format2";
   const std::string payload2("test string2");
-  base::span<const uint8_t> payload_span2(
-      reinterpret_cast<const uint8_t*>(payload2.data()), payload2.size());
+  base::span<const uint8_t> payload_span2 =
+      UNSAFE_TODO(base::span<const uint8_t>(
+          reinterpret_cast<const uint8_t*>(payload2.data()), payload2.size()));
 
   {
     ScopedClipboardWriter clipboard_writer(ClipboardBuffer::kCopyPaste);
@@ -865,14 +889,16 @@ TYPED_TEST(ClipboardTest, DataAndPortableFormatTest) {
   const std::string kFormatString1 = "web chromium/x-test-format1";
   const std::u16string kFormatString116 = u"chromium/x-test-format1";
   const std::string payload1("test string1");
-  base::span<const uint8_t> payload_span1(
-      reinterpret_cast<const uint8_t*>(payload1.data()), payload1.size());
+  base::span<const uint8_t> payload_span1 =
+      UNSAFE_TODO(base::span<const uint8_t>(
+          reinterpret_cast<const uint8_t*>(payload1.data()), payload1.size()));
 
   const std::string kFormatString2 = "web text/plain";
   const std::u16string kFormatString216 = u"text/plain";
   const std::string payload2("test string2");
-  base::span<const uint8_t> payload_span2(
-      reinterpret_cast<const uint8_t*>(payload2.data()), payload2.size());
+  base::span<const uint8_t> payload_span2 =
+      UNSAFE_TODO(base::span<const uint8_t>(
+          reinterpret_cast<const uint8_t*>(payload2.data()), payload2.size()));
 
   {
     ScopedClipboardWriter clipboard_writer(ClipboardBuffer::kCopyPaste);
@@ -946,9 +972,9 @@ TYPED_TEST(ClipboardTest, PlatformSpecificDataTest) {
 #else
   const std::string kPlatformSpecificText = text;
 #endif
-  base::span<const uint8_t> text_span(
+  base::span<const uint8_t> text_span = UNSAFE_TODO(base::span<const uint8_t>(
       reinterpret_cast<const uint8_t*>(kPlatformSpecificText.data()),
-      kPlatformSpecificText.size());
+      kPlatformSpecificText.size()));
   {
     ScopedClipboardWriter clipboard_writer(ClipboardBuffer::kCopyPaste);
     clipboard_writer.WriteData(kFormatString16,
@@ -975,6 +1001,26 @@ TYPED_TEST(ClipboardTest, PlatformSpecificDataTest) {
 }
 #endif
 
+#if !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_WIN)
+TYPED_TEST(ClipboardTest, NonAsciiFormatTest) {
+  ClipboardFormatType non_ascii_format =
+      ClipboardFormatType::Deserialize("non-ascii-\xff");
+  base::Pickle pickle;
+  pickle.WriteString("test data");
+  {
+    ScopedClipboardWriter writer(ClipboardBuffer::kCopyPaste);
+    writer.WritePickledData(pickle, non_ascii_format);
+  }
+
+  base::test::TestFuture<base::flat_set<ClipboardFormatType>> future;
+  this->clipboard().GetAllAvailableFormats(ClipboardBuffer::kCopyPaste,
+                                           /*data_dst=*/std::nullopt,
+                                           future.GetCallback());
+  // This should not crash.
+  std::ignore = future.Take();
+}
+#endif
+
 #if !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_ANDROID)
 TYPED_TEST(ClipboardTest, HyperlinkTest) {
   const std::string kTitle("The <Example> Company's \"home page\"");
@@ -990,8 +1036,9 @@ TYPED_TEST(ClipboardTest, HyperlinkTest) {
     clipboard_writer.WriteHyperlink(ASCIIToUTF16(kTitle), kUrl);
   }
 
-  EXPECT_TRUE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::HtmlType(), ClipboardBuffer::kCopyPaste,
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::HtmlType(),
+      ClipboardBuffer::kCopyPaste,
       /* data_dst = */ nullptr));
   uint32_t fragment_start;
   uint32_t fragment_end;
@@ -1010,8 +1057,9 @@ TYPED_TEST(ClipboardTest, WebSmartPasteTest) {
     clipboard_writer.WriteWebSmartPaste();
   }
 
-  EXPECT_TRUE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::WebKitSmartPasteType(), ClipboardBuffer::kCopyPaste,
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::WebKitSmartPasteType(),
+      ClipboardBuffer::kCopyPaste,
       /* data_dst = */ nullptr));
 }
 
@@ -1075,22 +1123,23 @@ TYPED_TEST(ClipboardTest, PrivacyMetadataTest) {
     clipboard_writer.MarkAsOffTheRecord();
   }
 
-  EXPECT_TRUE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::ClipboardHistoryType(), ClipboardBuffer::kCopyPaste,
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::ClipboardHistoryType(),
+      ClipboardBuffer::kCopyPaste,
       /* data_dst = */ nullptr));
-  EXPECT_TRUE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::UploadCloudClipboardType(),
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::UploadCloudClipboardType(),
       ClipboardBuffer::kCopyPaste,
       /* data_dst = */ nullptr));
   std::string result = clipboard_test_util::ReadData(
       &this->clipboard(), ClipboardFormatType::ClipboardHistoryType(),
       /* data_dst = */ nullptr);
-  DWORD history_data = std::strtoul(result.c_str(), nullptr, 16);
+  DWORD history_data = UNSAFE_TODO(std::strtoul(result.c_str(), nullptr, 16));
   EXPECT_EQ(0ul, history_data);
   result = clipboard_test_util::ReadData(
       &this->clipboard(), ClipboardFormatType::UploadCloudClipboardType(),
       /* data_dst = */ nullptr);
-  DWORD cloud_data = std::strtoul(result.c_str(), nullptr, 16);
+  DWORD cloud_data = UNSAFE_TODO(std::strtoul(result.c_str(), nullptr, 16));
   EXPECT_EQ(0ul, cloud_data);
 }
 #endif  // BUILDFLAG(IS_WIN)
@@ -1121,7 +1170,7 @@ TYPED_TEST(ClipboardTest, WriteEverything) {
     ScopedClipboardWriter writer(ClipboardBuffer::kCopyPaste);
     writer.WriteText(u"foo");
     writer.WriteHTML(u"foo", "bar");
-    writer.WriteBookmark(u"foo", "bar");
+    writer.WriteURL(ui::ClipboardUrlInfo{.url = GURL("bar"), .title = u"foo"});
     writer.WriteHyperlink(u"foo", "bar");
     writer.WriteWebSmartPaste();
     // Left out: WriteFile, WriteFiles, WriteBitmapFromPixels, WritePickledData.
@@ -1182,7 +1231,7 @@ TYPED_TEST(ClipboardTest, WriteRTFEmptyParams) {
 
 TYPED_TEST(ClipboardTest, WriteBookmarkEmptyParams) {
   ScopedClipboardWriter scw(ClipboardBuffer::kCopyPaste);
-  scw.WriteBookmark(std::u16string(), std::string());
+  scw.WriteURL(ui::ClipboardUrlInfo());
 }
 
 TYPED_TEST(ClipboardTest, WriteHyperlinkEmptyParams) {
@@ -1215,11 +1264,13 @@ TYPED_TEST(ClipboardTest, BookmarkTestWithoutTitle) {
 
   {
     ScopedClipboardWriter clipboard_writer(ClipboardBuffer::kCopyPaste);
-    clipboard_writer.WriteBookmark(std::u16string(), url);
+    clipboard_writer.WriteURL(
+        ui::ClipboardUrlInfo{.url = GURL(url), .title = std::u16string()});
   }
 
-  EXPECT_TRUE(this->clipboard().IsFormatAvailable(
-      ClipboardFormatType::UrlType(), ClipboardBuffer::kCopyPaste,
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::UrlType(),
+      ClipboardBuffer::kCopyPaste,
       /* data_dst = */ nullptr));
 
   clipboard_test_util::ReadBookmark(&this->clipboard(),
@@ -1294,6 +1345,40 @@ TYPED_TEST(ClipboardTest, PolicyDisallow_ReadPng) {
 }
 
 #endif  // BUILDFLAG(IS_CHROMEOS)
+
+#if !BUILDFLAG(IS_APPLE)
+// Ensures that BookmarkEntriesType can be written to and read from the
+// clipboard.
+// TODO(crbug.com/489283076): After BookmarkEntry is merged, modify the data
+// written to the clipboard in this unit test from pickle to BookmarkEntry.
+TYPED_TEST(ClipboardTest, BookmarkEntriesTest) {
+  std::string payload("test string");
+  base::Pickle pickle;
+  pickle.WriteString(payload);
+
+  {
+    ScopedClipboardWriter clipboard_writer(ClipboardBuffer::kCopyPaste);
+    clipboard_writer.WritePickledData(
+        pickle, ClipboardFormatType::BookmarkEntriesType());
+  }
+
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      &this->clipboard(), ClipboardFormatType::BookmarkEntriesType(),
+      ClipboardBuffer::kCopyPaste,
+      /* data_dst = */ nullptr));
+
+  std::string output = clipboard_test_util::ReadData(
+      &this->clipboard(), ClipboardFormatType::BookmarkEntriesType(),
+      /* data_dst = */ nullptr);
+  ASSERT_FALSE(output.empty());
+
+  base::Pickle read_pickle = base::Pickle::WithData(base::as_byte_span(output));
+  base::PickleIterator iter(read_pickle);
+  std::string unpickled_string;
+  ASSERT_TRUE(iter.ReadString(&unpickled_string));
+  EXPECT_EQ(payload, unpickled_string);
+}
+#endif
 
 }  // namespace ui
 

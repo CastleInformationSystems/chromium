@@ -17,7 +17,6 @@
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/synchronization/lock.h"
 #include "base/task/task_traits.h"
@@ -219,7 +218,7 @@ void ExtensionSpecialStoragePolicy::GrantRightsForExtension(
     const extensions::Extension* extension,
     content::BrowserContext* context) {
   base::AutoLock locker(lock_);
-  DCHECK(extension);
+  CHECK(extension, base::NotFatalUntil::M161);
 
   int change_flags = 0;
   if (extensions::ContentCapabilitiesInfo::Get(extension).permissions.count(
@@ -265,7 +264,7 @@ void ExtensionSpecialStoragePolicy::RevokeRightsForExtension(
     const extensions::Extension* extension,
     content::BrowserContext* context) {
   base::AutoLock locker(lock_);
-  DCHECK(extension);
+  CHECK(extension, base::NotFatalUntil::M161);
 
   int change_flags = 0;
   if (extensions::ContentCapabilitiesInfo::Get(extension).permissions.count(

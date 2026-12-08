@@ -38,6 +38,7 @@
 
 #include "base/check_op.h"
 #include "base/memory/ptr_util.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/strings/string_util.h"
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/public/platform/win/web_sandbox_support.h"
@@ -72,7 +73,7 @@ String GetLocaleInfoString(LCID lcid, LCTYPE type, bool defaults_for_locale) {
   StringBuffer<UChar> buffer(buffer_size_with_nul);
   auto span = buffer.Span();
   ::GetLocaleInfo(lcid, type, base::as_writable_wcstr(span.data()),
-                  span.size());
+                  base::checked_cast<int>(span.size()));
   buffer.Shrink(buffer_size_with_nul - 1);
   return String::Adopt(buffer);
 }
@@ -85,7 +86,7 @@ Vector<String> GetLocaleInfoStrings(LCID lcid,
                                     bool defaults_for_locale,
                                     bool allow_empty) {
   Vector<String> result;
-  result.reserve(types.size());
+  result.reserve(base::checked_cast<wtf_size_t>(types.size()));
   for (const auto& type : types) {
     result.push_back(GetLocaleInfoString(lcid, type, defaults_for_locale));
     if (result.back().empty() && !allow_empty) {
@@ -104,7 +105,7 @@ DWORD CallGetLocaleInfoDWORD(LCID lcid, LCTYPE type, DWORD on_failure = 0) {
 }
 
 // First day of week in blink's reckoning.
-unsigned GetFirstDayOfWeek(LCID lcid, bool defaults_for_locale) {
+wtf_size_t GetFirstDayOfWeek(LCID lcid, bool defaults_for_locale) {
   DWORD value = CallGetLocaleInfoDWORD(
       lcid, LOCALE_IFIRSTDAYOFWEEK |
                 (defaults_for_locale ? LOCALE_NOUSEROVERRIDE : 0));
@@ -114,10 +115,7 @@ unsigned GetFirstDayOfWeek(LCID lcid, bool defaults_for_locale) {
 }
 
 String ExtractLanguageCode(const String& locale) {
-  wtf_size_t dash_position = locale.find('-');
-  if (dash_position == kNotFound)
-    return locale;
-  return locale.Left(dash_position);
+  return locale.substr(0, locale.find('-'));
 }
 
 LCID LCIDFromLocaleInternal(LCID user_default_lcid,
@@ -127,8 +125,11 @@ LCID LCIDFromLocaleInternal(LCID user_default_lcid,
   if (DeprecatedEqualIgnoringCase(locale_language_code,
                                   user_default_language_code))
     return user_default_lcid;
-  if (locale.length() >= LOCALE_NAME_MAX_LENGTH)
+  // `locale` is null when the embedder reports an empty default locale; treat
+  // it like any other name that does not resolve.
+  if (locale.empty() || locale.length() >= LOCALE_NAME_MAX_LENGTH) {
     return 0;
+  }
   std::array<UChar, LOCALE_NAME_MAX_LENGTH> buffer;
   auto buffer_slice = base::span(buffer).first(locale.length());
   if (locale.Is8Bit())
@@ -151,8 +152,8 @@ LCID LCIDFromLocale(const String& locale, bool defaults_for_locale) {
   return lcid;
 }
 
-std::pair<LCID, unsigned> GetLcidAndFirstDayOfWeek(const String& locale,
-                                                   bool defaults_for_locale) {
+std::pair<LCID, wtf_size_t> GetLcidAndFirstDayOfWeek(const String& locale,
+                                                     bool defaults_for_locale) {
   WebSandboxSupport* proxy = Platform::Current()->GetSandboxSupport();
   if (proxy && proxy->IsLocaleProxyEnabled()) {
     return proxy->LcidAndFirstDayOfWeek(locale, DefaultLanguage(),
@@ -210,7 +211,7 @@ Vector<String> GetShortMonthLabels(LCID lcid, bool defaults_for_locale) {
   return GetLocaleInfoStrings(lcid, kTypes, defaults_for_locale, false);
 }
 
-Vector<String> GetTimeAMPMLabels(LCID lcid, bool defaults_for_locale) {
+Vector<String> GetTimeAmPmLabels(LCID lcid, bool defaults_for_locale) {
   WebSandboxSupport* proxy = Platform::Current()->GetSandboxSupport();
   if (proxy && proxy->IsLocaleProxyEnabled()) {
     return Vector<String>(proxy->AmPmLabels(lcid, defaults_for_locale));
@@ -271,7 +272,7 @@ void CommitLiteralToken(StringBuilder& literal_buffer,
                         StringBuilder& converted) {
   if (literal_buffer.length() <= 0)
     return;
-  DateTimeFormat::QuoteAndappend(literal_buffer.ToString(), converted);
+  date_time_format::QuoteAndAppend(StringView(literal_buffer), converted);
   literal_buffer.Clear();
 }
 
@@ -284,8 +285,8 @@ void CommitLiteralToken(StringBuilder& literal_buffer,
 //   We need to convert the following patterns:
 //     t -> a
 //     tt -> a
-//     ddd -> EEE
-//     dddd -> EEEE
+//     ddd -> ignore (day of week, no field UI; adjacent literals dropped)
+//     dddd -> ignore (ditto)
 //     g -> G
 //     gg -> ignore
 //
@@ -297,6 +298,8 @@ String ConvertWindowsDateTimeFormat(const String& format) {
   StringBuilder literal_buffer;
   bool in_quote = false;
   bool last_quote_can_be_literal = false;
+  bool in_day_of_week_gap = false;
+  bool field_before_day_of_week = false;
   for (wtf_size_t i = 0; i < format.length(); ++i) {
     UChar ch = format[i];
     if (in_quote) {
@@ -323,21 +326,30 @@ String ConvertWindowsDateTimeFormat(const String& format) {
       } else {
         last_quote_can_be_literal = true;
       }
-    } else if (IsASCIIAlpha(ch)) {
-      CommitLiteralToken(literal_buffer, converted);
+    } else if (IsAsciiAlpha(ch)) {
       wtf_size_t symbol_start = i;
       wtf_size_t count = CountContinuousLetters(format, i);
       i += count - 1;
+      if (ch == 'd' && count > 2) {
+        // ddd and dddd mean a day of week, which no date/time field UI can
+        // show; drop them and the literal before them (e.g. the " (" of
+        // "yyyy/MM/dd '('ddd')'"). A literal after them only survives as
+        // the separator between two remaining fields.
+        literal_buffer.Clear();
+        in_day_of_week_gap = true;
+        field_before_day_of_week = converted.length() > 0;
+        continue;
+      }
+      if (in_day_of_week_gap) {
+        in_day_of_week_gap = false;
+        if (!field_before_day_of_week) {
+          literal_buffer.Clear();
+        }
+      }
+      CommitLiteralToken(literal_buffer, converted);
       if (ch == 'h' || ch == 'H' || ch == 'm' || ch == 's' || ch == 'M' ||
-          ch == 'y') {
+          ch == 'y' || ch == 'd') {
         converted.Append(format, symbol_start, count);
-      } else if (ch == 'd') {
-        if (count <= 2)
-          converted.Append(format, symbol_start, count);
-        else if (count == 3)
-          converted.Append("EEE");
-        else
-          converted.Append("EEEE");
       } else if (ch == 'g') {
         if (count == 1) {
           converted.Append('G');
@@ -354,8 +366,11 @@ String ConvertWindowsDateTimeFormat(const String& format) {
       literal_buffer.Append(ch);
     }
   }
+  if (in_day_of_week_gap) {
+    literal_buffer.Clear();
+  }
   CommitLiteralToken(literal_buffer, converted);
-  return converted.ToString();
+  return converted.ReleaseString();
 }
 
 }  // namespace
@@ -370,14 +385,14 @@ std::unique_ptr<Locale> Locale::Create(const String& locale) {
 }
 
 inline LocaleWin::LocaleWin(LCID lcid,
-                            unsigned first_day_of_week,
+                            wtf_size_t first_day_of_week,
                             bool defaults_for_locale)
     : lcid_(lcid),
       first_day_of_week_(first_day_of_week),
       defaults_for_locale_(defaults_for_locale) {}
 
 std::unique_ptr<LocaleWin> LocaleWin::Create(LCID lcid,
-                                             unsigned first_day_of_week,
+                                             wtf_size_t first_day_of_week,
                                              bool defaults_for_locale) {
   return base::WrapUnique(
       new LocaleWin(lcid, first_day_of_week, defaults_for_locale));
@@ -414,11 +429,11 @@ const Vector<String>& LocaleWin::WeekDayShortLabels() {
   return week_day_short_labels_;
 }
 
-unsigned LocaleWin::FirstDayOfWeek() {
+wtf_size_t LocaleWin::FirstDayOfWeek() {
   return first_day_of_week_;
 }
 
-bool LocaleWin::IsRTL() {
+bool LocaleWin::IsRtl() {
   unicode::CharDirection dir = unicode::Direction(MonthLabels()[0][0]);
   return dir == unicode::kRightToLeft || dir == unicode::kRightToLeftArabic;
 }
@@ -513,9 +528,9 @@ const Vector<String>& LocaleWin::ShortStandAloneMonthLabels() {
   return ShortMonthLabels();
 }
 
-const Vector<String>& LocaleWin::TimeAMPMLabels() {
+const Vector<String>& LocaleWin::TimeAmPmLabels() {
   if (time_ampm_labels_.empty()) {
-    time_ampm_labels_ = GetTimeAMPMLabels(lcid_, defaults_for_locale_);
+    time_ampm_labels_ = GetTimeAmPmLabels(lcid_, defaults_for_locale_);
   }
   return time_ampm_labels_;
 }
@@ -578,7 +593,7 @@ void LocaleWin::InitializeLocaleData() {
   } else {
     DCHECK_GE(digits.length(), 10u);
     for (wtf_size_t i = 0; i < 10; ++i) {
-      symbols.push_back(digits.Substring(i, 1));
+      symbols.push_back(digits.substr(i, 1));
     }
   }
   DCHECK_EQ(symbols.size(), kDecimalSeparatorIndex);

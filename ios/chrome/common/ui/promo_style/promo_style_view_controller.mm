@@ -10,7 +10,6 @@
 #import "base/i18n/rtl.h"
 #import "base/metrics/histogram_functions.h"
 #import "base/notreached.h"
-#import "base/task/thread_pool.h"
 #import "base/time/time.h"
 #import "ios/chrome/common/app_group/app_group_utils.h"
 #import "ios/chrome/common/constants.h"
@@ -27,7 +26,6 @@
 #import "ios/chrome/common/ui/util/button_util.h"
 #import "ios/chrome/common/ui/util/chrome_button.h"
 #import "ios/chrome/common/ui/util/constraints_ui_util.h"
-#import "ios/chrome/common/ui/util/device_util.h"
 #import "ios/chrome/common/ui/util/image_util.h"
 #import "ios/chrome/common/ui/util/pointer_interaction_util.h"
 #import "ios/chrome/common/ui/util/text_view_util.h"
@@ -50,6 +48,7 @@ constexpr CGFloat kExtraTallBannerMultiplier = 0.5;
 constexpr CGFloat kDefaultBannerMultiplier = 0.25;
 constexpr CGFloat kShortBannerMultiplier = 0.2;
 constexpr CGFloat kExtraShortBannerMultiplier = 0.15;
+
 constexpr CGFloat kLearnMoreButtonSide = 40;
 constexpr CGFloat kheaderImageSize = 48;
 constexpr CGFloat kFullheaderImageSize = 100;
@@ -85,13 +84,14 @@ UIImage* ArrowDownImage() {
 }  // namespace
 
 @interface PromoStyleViewController () <ButtonStackActionDelegate,
-                                        UITextDragDelegate,
-                                        UIScrollViewDelegate>
+                                        UIScrollViewDelegate,
+                                        UITextDragDelegate>
 
-@property(nonatomic, strong) UIImageView* bannerImageView;
 // This view contains only the header image.
 @property(nonatomic, strong) UIImageView* headerImageView;
 @property(nonatomic, strong) UITextView* disclaimerView;
+@property(nonatomic, strong, readonly)
+    UIActivityIndicatorView* contentLoadingSpinner;
 // Read/Write override.
 @property(nonatomic, assign, readwrite) BOOL didReachBottom;
 
@@ -115,23 +115,23 @@ UIImage* ArrowDownImage() {
   // Vertical constraints for banner; used to deactivate these constraints when
   // the banner is hidden.
   NSArray<NSLayoutConstraint*>* _bannerConstraints;
+  // Aspect ratio constraint for banner image view when not filling top space.
+  NSLayoutConstraint* _bannerAspectRatioConstraint;
 
-  // Whether banner is light or dark mode.
-  UIUserInterfaceStyle _bannerStyle;
   // YES if the views can be updated on scroll updates (e.g., change the text
   // label string of the primary button) which corresponds to the moment where
   // the layout reflects the latest updates.
   BOOL _canUpdateViewsOnScroll;
-  // Whether the image is currently being calculated; used to prevent infinite
-  // recursions caused by `viewDidLayoutSubviews`.
-  BOOL _calculatingImageSize;
+  // YES if `updateViewsForInitialScrollState` was deferred because
+  // `contentLoading` was YES.
+  BOOL _initialScrollUpdateDeferredByLoading;
   // Indicate that the view should scroll to the bottom at the end of the next
   // layout.
   BOOL _shouldScrollToBottom;
-  // Task runner to resize banner image off the UI thread.
-  scoped_refptr<base::SequencedTaskRunner> _taskRunner;
   // Backup of the primary action string to restore it after "Read More" state.
   NSString* _originalPrimaryActionString;
+  // Spinner displayed while `_contentLoading` is YES.
+  UIActivityIndicatorView* _contentLoadingSpinner;
 }
 
 @synthesize actionButtonsVisibility = _actionButtonsVisibility;
@@ -140,10 +140,7 @@ UIImage* ArrowDownImage() {
 
 #pragma mark - Public
 
-- (instancetype)initWithTaskRunner:
-    (scoped_refptr<base::SequencedTaskRunner>)taskRunner {
-  ButtonStackConfiguration* configuration =
-      [[ButtonStackConfiguration alloc] init];
+- (instancetype)initWithConfiguration:(ButtonStackConfiguration*)configuration {
   self = [super initWithConfiguration:configuration];
   if (self) {
     self.actionDelegate = self;
@@ -153,19 +150,8 @@ UIImage* ArrowDownImage() {
     _headerImageBottomMargin = kButtonStackMargin;
     _noBackgroundHeaderImageTopMarginPercentage =
         kNoBackgroundHeaderImageTopMarginPercentage;
-    _taskRunner = taskRunner;
-    _bannerStyle = UIUserInterfaceStyleUnspecified;
   }
-
   return self;
-}
-
-- (instancetype)init {
-  scoped_refptr<base::SequencedTaskRunner> taskRunner =
-      base::ThreadPool::CreateSequencedTaskRunner(
-          {base::TaskPriority::USER_VISIBLE,
-           base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN});
-  return [self initWithTaskRunner:taskRunner];
 }
 
 - (UIFontTextStyle)titleLabelFontTextStyle {
@@ -433,6 +419,10 @@ UIImage* ArrowDownImage() {
     [self handleDidReachBottomOfContent];
   }
 
+  if (self.contentLoading) {
+    [self updateUIForContentLoading];
+  }
+
   NSArray<UITrait>* traits = @[
     UITraitVerticalSizeClass.class, UITraitHorizontalSizeClass.class,
     UITraitPreferredContentSizeCategory.class
@@ -443,14 +433,7 @@ UIImage* ArrowDownImage() {
 
 - (void)viewWillDisappear:(BOOL)animated {
   _canUpdateViewsOnScroll = NO;
-}
-
-- (void)viewDidDisappear:(BOOL)animated {
-  [super viewDidDisappear:animated];
-  if (self.isBeingDismissed &&
-      [self.delegate respondsToSelector:@selector(didDismissViewController)]) {
-    [self.delegate didDismissViewController];
-  }
+  _initialScrollUpdateDeferredByLoading = NO;
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -473,16 +456,10 @@ UIImage* ArrowDownImage() {
 - (void)viewDidLayoutSubviews {
   [super viewDidLayoutSubviews];
 
-  // Prevents potential recursive calls to `viewDidLayoutSubviews`.
-  if (_calculatingImageSize) {
-    return;
-  }
-  // Rescale image here as on iPad the view height isn't correctly set before
-  // subviews are laid out.
-  _calculatingImageSize = YES;
-  [self scaleBannerWithCurrentImage:self.bannerImageView.image
-                             toSize:[self computeBannerImageSize]];
-  _calculatingImageSize = NO;
+  // Re-evaluate the scroll position after a layout pass to ensure the button
+  // state matches the actual layout.
+  [self updateViewsOnScrollViewUpdate];
+
   if (_shouldScrollToBottom) {
     _shouldScrollToBottom = NO;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -514,10 +491,12 @@ UIImage* ArrowDownImage() {
         self.headerBackgroundImage == nil
             ? _noBackgroundHeaderImageTopMarginPercentage
             : kHeaderImageBackgroundTopMarginPercentage;
-    _headerBackgroundImageViewTopMargin.constant = AlignValueToPixel(
+    _headerBackgroundImageViewTopMargin.constant = AlignValueToLowerPixel(
         self.view.bounds.size.height * headerImageTopMarginPercentage);
   }
 }
+
+#pragma mark - Accessors
 
 - (void)setActionButtonsVisibility:
     (ActionButtonsVisibility)actionButtonsVisibility {
@@ -529,7 +508,7 @@ UIImage* ArrowDownImage() {
 
   // On hidden visibility, hide the entire button stack view and the disclaimer
   // view above it.
-  if (actionButtonsVisibility == ActionButtonsVisibility::kHidden) {
+  if ([self shouldHideButtonsAndDisclaimer]) {
     self.disclaimerView.hidden = YES;
     return;
   }
@@ -551,28 +530,43 @@ UIImage* ArrowDownImage() {
   }
 }
 
-#pragma mark - Accessors
+- (void)setContentLoading:(BOOL)contentLoading {
+  if (_contentLoading == contentLoading) {
+    return;
+  }
+  _contentLoading = contentLoading;
+  if (self.viewLoaded) {
+    [self updateUIForContentLoading];
+  }
+}
+
+- (void)setBannerName:(NSString*)bannerName {
+  if ([_bannerName isEqualToString:bannerName]) {
+    return;
+  }
+  _bannerName = [bannerName copy];
+  [self updateBannerImage];
+}
 
 - (void)setShouldBannerFillTopSpace:(BOOL)shouldBannerFillTopSpace {
   _shouldBannerFillTopSpace = shouldBannerFillTopSpace;
   [self setupBannerConstraints];
-  [self scaleBannerWithCurrentImage:self.bannerImageView.image
-                             toSize:[self computeBannerImageSize]];
+  [self updateBannerImage];
 }
 
 - (void)setShouldHideBanner:(BOOL)shouldHideBanner {
   _shouldHideBanner = shouldHideBanner;
   [self setupBannerConstraints];
-  [self scaleBannerWithCurrentImage:self.bannerImageView.image
-                             toSize:[self computeBannerImageSize]];
+  [self updateBannerImage];
 }
 
 - (UIImageView*)bannerImageView {
   if (!_bannerImageView) {
     _bannerImageView = [[UIImageView alloc] init];
-    [self scaleBannerWithCurrentImage:nil toSize:[self computeBannerImageSize]];
     _bannerImageView.clipsToBounds = YES;
     _bannerImageView.translatesAutoresizingMaskIntoConstraints = NO;
+    _bannerImageView.contentMode = UIViewContentModeScaleAspectFill;
+    [self updateBannerImage];
   }
   return _bannerImageView;
 }
@@ -718,6 +712,28 @@ UIImage* ArrowDownImage() {
   return _dismissButton;
 }
 
+// Helper to create the activity indicator shown when `contentLoading` is YES.
+- (UIActivityIndicatorView*)contentLoadingSpinner {
+  if (!_contentLoadingSpinner) {
+    _contentLoadingSpinner = [[UIActivityIndicatorView alloc]
+        initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+    _contentLoadingSpinner.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:_contentLoadingSpinner];
+    UILayoutGuide* layoutGuide = [[UILayoutGuide alloc] init];
+    [self.view addLayoutGuide:layoutGuide];
+    AddSameConstraintsToSides(layoutGuide, self.view,
+                              LayoutSides::kLeading | LayoutSides::kTrailing);
+    AddSameCenterConstraints(_contentLoadingSpinner, layoutGuide);
+    [NSLayoutConstraint activateConstraints:@[
+      [layoutGuide.topAnchor
+          constraintEqualToAnchor:self.titleLabel.bottomAnchor],
+      [layoutGuide.bottomAnchor
+          constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor],
+    ]];
+  }
+  return _contentLoadingSpinner;
+}
+
 #pragma mark - ButtonStackActionDelegate
 
 - (void)didTapPrimaryActionButton {
@@ -751,29 +767,97 @@ UIImage* ArrowDownImage() {
   }
 }
 
+- (void)didDismissButtonStackViewController {
+  if ([self.delegate respondsToSelector:@selector(didDismissViewController)]) {
+    [self.delegate didDismissViewController];
+  }
+}
+
 #pragma mark - Private
 
-// Sets the button styles based on `actionButtonsVisibility`.
+// Updates the aspect ratio constraint for `_bannerImageView` when it does not
+// fill the top space.
+- (void)updateBannerAspectRatioConstraint {
+  if (_bannerAspectRatioConstraint) {
+    _bannerAspectRatioConstraint.active = NO;
+    _bannerAspectRatioConstraint = nil;
+  }
+  if (self.shouldHideBanner || self.shouldBannerFillTopSpace) {
+    return;
+  }
+  UIImage* image = [self bannerImage];
+  if (!image || image.size.width <= 0 || image.size.height <= 0) {
+    return;
+  }
+
+  CGFloat aspectRatio = image.size.width / image.size.height;
+  _bannerAspectRatioConstraint = [_bannerImageView.widthAnchor
+      constraintEqualToAnchor:_bannerImageView.heightAnchor
+                   multiplier:aspectRatio];
+  _bannerAspectRatioConstraint.priority = UILayoutPriorityDefaultHigh;
+  _bannerAspectRatioConstraint.active = YES;
+}
+
+// Updates `_bannerImageView.image` and its aspect ratio constraint.
+- (void)updateBannerImage {
+  if (!_bannerImageView) {
+    return;
+  }
+  _bannerImageView.image = [self bannerImage];
+  [self updateBannerAspectRatioConstraint];
+}
+
+// Returns YES if the action buttons and disclaimer should be hidden based on
+// `actionButtonsVisibility` and `contentLoading`.
+- (BOOL)shouldHideButtonsAndDisclaimer {
+  return self.contentLoading ||
+         (self.actionButtonsVisibility == ActionButtonsVisibility::kHidden);
+}
+
+// Sets the button styles based on `actionButtonsVisibility` and
+// `contentLoading`.
 - (void)updateButtonStyles {
+  self.configuration.hideButtons = [self shouldHideButtonsAndDisclaimer];
   switch (self.actionButtonsVisibility) {
     case ActionButtonsVisibility::kDefault:
     case ActionButtonsVisibility::kRegularButtonsShown:
-      self.configuration.hideButtons = NO;
       self.configuration.primaryButtonStyle = ChromeButtonStylePrimary;
       self.configuration.secondaryButtonStyle = ChromeButtonStyleSecondary;
       self.configuration.tertiaryButtonStyle = ChromeButtonStyleTertiary;
       break;
     case ActionButtonsVisibility::kEquallyWeightedButtonShown:
-      self.configuration.hideButtons = NO;
       self.configuration.primaryButtonStyle = ChromeButtonStyleTertiary;
       self.configuration.secondaryButtonStyle = ChromeButtonStyleTertiary;
       self.configuration.tertiaryButtonStyle = ChromeButtonStyleTertiary;
       break;
     case ActionButtonsVisibility::kHidden:
-      self.configuration.hideButtons = YES;
       break;
   }
   [self reloadConfiguration];
+}
+
+// Updates the visibility of the content below the title, the action buttons,
+// and the loading spinner based on `contentLoading`.
+- (void)updateUIForContentLoading {
+  self.subtitleLabel.hidden = self.contentLoading;
+  self.specificContentView.hidden = self.contentLoading;
+  self.disclaimerView.hidden = [self shouldHideButtonsAndDisclaimer];
+  self.scrollEnabled = !self.contentLoading;
+  [self updateButtonStyles];
+
+  if (self.contentLoading) {
+    [self.contentLoadingSpinner startAnimating];
+  } else {
+    [self.contentLoadingSpinner stopAnimating];
+    if (_initialScrollUpdateDeferredByLoading) {
+      // Flush the pending layout changes from unhiding the content and action
+      // buttons so `_scrollView` has its final frame before evaluating the
+      // initial scroll state.
+      _initialScrollUpdateDeferredByLoading = NO;
+      [self.view layoutIfNeeded];
+      [self updateViewsForInitialScrollState];
+    }
+  }
 }
 
 // Creates and returns the full header image view based on the `headerImageType`
@@ -870,6 +954,10 @@ UIImage* ArrowDownImage() {
     // Constrain bottom of banner to top of view + C * height of view
     // where C = isTallBanner ? tallMultiplier : defaultMultiplier.
     _bannerConstraints = [_bannerConstraints arrayByAddingObjectsFromArray:@[
+      [self.bannerImageView.topAnchor
+          constraintEqualToAnchor:self.view.topAnchor],
+      [self.bannerImageView.widthAnchor
+          constraintEqualToAnchor:self.view.widthAnchor],
       [dimFromToOfViewToBottomOfBanner
           constraintEqualToAnchor:self.view.heightAnchor
                        multiplier:[self bannerMultiplier]]
@@ -878,10 +966,15 @@ UIImage* ArrowDownImage() {
     // bar.
     contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
   } else {
-    // Default.
+    // Cap width and lower aspect ratio priority to prevent overflow.
     _bannerConstraints = [_bannerConstraints arrayByAddingObjectsFromArray:@[
       [self.bannerImageView.topAnchor
           constraintEqualToAnchor:self.contentView.topAnchor],
+      [self.bannerImageView.widthAnchor
+          constraintLessThanOrEqualToAnchor:self.view.widthAnchor],
+      [self.bannerImageView.heightAnchor
+          constraintEqualToAnchor:self.view.heightAnchor
+                       multiplier:[self bannerMultiplier]]
     ]];
   }
   self.contentInsetAdjustmentBehavior = contentInsetAdjustmentBehavior;
@@ -891,37 +984,11 @@ UIImage* ArrowDownImage() {
 
 // Returns the banner image to be displayed.
 - (UIImage*)bannerImage {
-  if (self.shouldHideBanner && !self.bannerName) {
+  if (self.shouldHideBannerImage ||
+      (self.shouldHideBanner && !self.bannerName)) {
     return [[UIImage alloc] init];
   }
   return [UIImage imageNamed:self.bannerName];
-}
-
-// Computes banner's image size.
-- (CGSize)computeBannerImageSize {
-  if (self.shouldHideBanner) {
-    return CGSizeZero;
-  }
-  CGFloat bannerMultiplier = [self bannerMultiplier];
-  CGFloat bannerAspectRatio =
-      [self bannerImage].size.width / [self bannerImage].size.height;
-
-  CGFloat destinationHeight = 0;
-  CGFloat destinationWidth = 0;
-
-  if (!self.shouldBannerFillTopSpace) {
-    destinationHeight = roundf(self.view.bounds.size.height * bannerMultiplier);
-    destinationWidth = roundf(bannerAspectRatio * destinationHeight);
-  } else {
-    CGFloat minBannerWidth = self.view.bounds.size.width;
-    CGFloat minBannerHeight = self.view.bounds.size.height * bannerMultiplier;
-    destinationWidth =
-        roundf(fmax(minBannerWidth, bannerAspectRatio * minBannerHeight));
-    destinationHeight = roundf(bannerAspectRatio * destinationWidth);
-  }
-
-  CGSize newSize = CGSizeMake(destinationWidth, destinationHeight);
-  return newSize;
 }
 
 // Returns the multiplier for the banner height based on the `bannerSize`.
@@ -938,47 +1005,6 @@ UIImage* ArrowDownImage() {
     case BannerImageSizeType::kExtraTall:
       return kExtraTallBannerMultiplier;
   }
-}
-
-// Asynchronously updates `self.bannerImageView.image` to `[self bannerImage]`
-// resized to `newSize`. If `currentImage` is already the correct size then
-// `self.bannerImageView.image` is instead set to `currentImage` synchronously.
-// If there is no task runner, then `self.bannerImageView.image` is updated
-// synchronously.
-- (void)scaleBannerWithCurrentImage:(UIImage*)currentImage
-                             toSize:(CGSize)newSize {
-  UIUserInterfaceStyle currentStyle =
-      UITraitCollection.currentTraitCollection.userInterfaceStyle;
-  if (CGSizeEqualToSize(newSize, currentImage.size) &&
-      _bannerStyle == currentStyle) {
-    self.bannerImageView.image = currentImage;
-    return;
-  }
-
-  _bannerStyle = currentStyle;
-
-  // Resize on the UI thread if there is no TaskRunner (this can happen in
-  // application extensions).
-  if (!_taskRunner) {
-    self.bannerImageView.image =
-        ResizeImage([self bannerImage], newSize, ProjectionMode::kAspectFit);
-    return;
-  }
-
-  // Otherwise, resize image off the UI thread.
-  _taskRunner->PostTaskAndReplyWithResult(
-      FROM_HERE,
-      base::BindOnce(
-          [](UIImage* bannerImage, CGSize newSize) {
-            return ResizeImage(bannerImage, newSize,
-                               ProjectionMode::kAspectFit);
-          },
-          [self bannerImage], newSize),
-      base::BindOnce(
-          [](UIImageView* bannerImageView, UIImage* resizedBannerImage) {
-            bannerImageView.image = resizedBannerImage;
-          },
-          self.bannerImageView));
 }
 
 // Sets or resets the "Read More" text label when the bottom has not been
@@ -1016,6 +1042,13 @@ UIImage* ArrowDownImage() {
 // Updates views based on the initial scroll state. This should be
 // done only once all the view layouts are fully done.
 - (void)updateViewsForInitialScrollState {
+  if (self.contentLoading) {
+    // Defer the initial scroll state update until `contentLoading` becomes NO
+    // and the content and action buttons are visible.
+    _initialScrollUpdateDeferredByLoading = YES;
+    return;
+  }
+
   _canUpdateViewsOnScroll = YES;
 
   // At this point, the scroll view has computed its content height. If

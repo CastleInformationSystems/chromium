@@ -5,6 +5,7 @@
 #include "net/disk_cache/simple/simple_synchronous_entry.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <functional>
 #include <limits>
@@ -12,18 +13,19 @@
 
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
+#include "base/feature_list.h"
 #include "base/files/file_util.h"
 #include "base/hash/hash.h"
 #include "base/location.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/field_trial_params.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/metrics/histogram_macros_local.h"
 #include "base/numerics/checked_math.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/string_view_util.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/time/time.h"
 #include "base/timer/elapsed_timer.h"
 #include "crypto/hash.h"
 #include "net/base/hash_value.h"
@@ -216,27 +218,65 @@ using simple_util::GetDataSizeFromFileSize;
 using simple_util::GetFileSizeFromDataSize;
 using simple_util::GetFileIndexFromStreamIndex;
 
+// Enables fixed-length prefetching of either the full or trailing portion of
+// a simple cache entry upon opening the entry. Applies to all cache types. See
+// feature params.
+//
+// Note that prefetch lengths that are derived from trailer_prefetch_size_ are
+// not affected by this feature.
 BASE_FEATURE(kSimpleCachePrefetchExperiment,
              "SimpleCachePrefetchExperiment2",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
+const char kSimpleCachePrefetchDiskCacheOnlyParam[] = "PrefetchDiskCacheOnly";
+// If enabled, limits the SimpleCachePrefetchExperiment to the DISK_CACHE cache
+// type (HTTP Cache).
+constexpr base::FeatureParam<bool> kSimpleCachePrefetchDiskCacheOnly{
+    &kSimpleCachePrefetchExperiment, kSimpleCachePrefetchDiskCacheOnlyParam,
+    true};
+
 const char kSimpleCacheFullPrefetchBytesParam[] = "FullPrefetchBytes";
+// If the feature is enabled, cache entry files with a size less than or equal
+// to this value will be immediately read into memory upon opening the entry.
+// This can avoid the costs of task posting and non-sequential disk reads.
 constexpr base::FeatureParam<int> kSimpleCacheFullPrefetchSize{
-    &kSimpleCachePrefetchExperiment, kSimpleCacheFullPrefetchBytesParam, 0};
+    &kSimpleCachePrefetchExperiment, kSimpleCacheFullPrefetchBytesParam, 65536};
 
 const char kSimpleCacheTrailerPrefetchSpeculativeBytesParam[] =
     "TrailerPrefetchSpeculativeBytes";
+// If the feature is enabled, cache entry files with a size greater than
+// FullPrefetchBytes will have this many bytes from the end of the cache file
+// read into memory. This may avoid having to read stream0 footer separately,
+// which would happen out-of-order.
+//
+// Note that prefetch lengths that are passed in via trailer_prefetch_size_
+// take priority over the value set by this parameter.
 constexpr base::FeatureParam<int> kSimpleCacheTrailerPrefetchSpeculativeBytes{
     &kSimpleCachePrefetchExperiment,
-    kSimpleCacheTrailerPrefetchSpeculativeBytesParam, 0};
+    kSimpleCacheTrailerPrefetchSpeculativeBytesParam, 10240};
 
-uint32_t GetSimpleCacheFullPrefetchSize() {
+uint32_t GetSimpleCacheFullPrefetchSize(net::CacheType type) {
+  if (!base::FeatureList::IsEnabled(kSimpleCachePrefetchExperiment)) {
+    return 0;
+  }
+  if (type != net::CacheType::DISK_CACHE &&
+      kSimpleCachePrefetchDiskCacheOnly.Get()) {
+    return 0;
+  }
   return kSimpleCacheFullPrefetchSize.Get();
 }
 
-uint32_t GetSimpleCacheTrailerPrefetchSize(int hint_size) {
-  if (hint_size > 0)
+uint32_t GetSimpleCacheTrailerPrefetchSize(int hint_size, net::CacheType type) {
+  if (hint_size > 0) {
     return hint_size;
+  }
+  if (!base::FeatureList::IsEnabled(kSimpleCachePrefetchExperiment)) {
+    return 0;
+  }
+  if (type != net::CacheType::DISK_CACHE &&
+      kSimpleCachePrefetchDiskCacheOnly.Get()) {
+    return 0;
+  }
   return kSimpleCacheTrailerPrefetchSpeculativeBytes.Get();
 }
 
@@ -358,7 +398,7 @@ void SimpleSynchronousEntry::OpenEntry(
         out_results->stream_prefetch_data);
   }
   if (out_results->result != net::OK) {
-    sync_entry->Doom();
+    sync_entry->Doom(/*sparse_file_may_be_unchecked=*/true);
     sync_entry->CloseFiles();
     out_results->sync_entry = nullptr;
     out_results->unbound_file_operations =
@@ -397,7 +437,7 @@ void SimpleSynchronousEntry::CreateEntry(
   }
   if (out_results->result != net::OK) {
     if (out_results->result != net::ERR_FILE_EXISTS)
-      sync_entry->Doom();
+      sync_entry->Doom(/*sparse_file_may_be_unchecked=*/true);
     sync_entry->CloseFiles();
     out_results->unbound_file_operations =
         std::move(sync_entry->unbound_file_operations_);
@@ -446,7 +486,7 @@ void SimpleSynchronousEntry::OpenOrCreateEntry(
         if (optimistic_create) {
           // In this case, ::OpenOrCreateEntry already returned claiming it made
           // a new entry. Try extra-hard to make that the actual case.
-          sync_entry->Doom();
+          sync_entry->Doom(/*sparse_file_may_be_unchecked=*/true);
           sync_entry->CloseFiles();
           file_operations = std::move(sync_entry->unbound_file_operations_);
           sync_entry = nullptr;
@@ -458,7 +498,7 @@ void SimpleSynchronousEntry::OpenOrCreateEntry(
         break;
       default:
         // Trouble. Fail this time.
-        sync_entry->Doom();
+        sync_entry->Doom(/*sparse_file_may_be_unchecked=*/true);
         sync_entry->CloseFiles();
         out_results->unbound_file_operations =
             std::move(sync_entry->unbound_file_operations_);
@@ -505,14 +545,14 @@ int SimpleSynchronousEntry::DeleteEntryFilesInternal(
   return deleted_well ? net::OK : net::ERR_FAILED;
 }
 
-int SimpleSynchronousEntry::Doom() {
+int SimpleSynchronousEntry::Doom(bool sparse_file_may_be_unchecked) {
   BackendFileOperations* file_operations = nullptr;
   ScopedFileOperationsBinding binding(this, &file_operations);
-  return DoomInternal(file_operations);
+  return DoomInternal(file_operations, sparse_file_may_be_unchecked);
 }
 
-int SimpleSynchronousEntry::DoomInternal(
-    BackendFileOperations* file_operations) {
+int SimpleSynchronousEntry::DoomInternal(BackendFileOperations* file_operations,
+                                         bool sparse_file_may_be_unchecked) {
   if (entry_file_key_.doom_generation != 0u) {
     // Already doomed.
     return true;
@@ -542,6 +582,13 @@ int SimpleSynchronousEntry::DoomInternal(
       FilePath new_name =
           path_.AppendASCII(GetSparseFilenameFromEntryFileKey(entry_file_key_));
       ok = file_operations->ReplaceFile(old_name, new_name, &out_error) && ok;
+    } else if (sparse_file_may_be_unchecked) {
+      FilePath to_delete =
+          path_.AppendASCII(GetSparseFilenameFromEntryFileKey(orig_key));
+      ok = file_operations->DeleteFile(to_delete,
+                                       BackendFileOperations::DeleteFileMode::
+                                           kEnsureImmediateAvailability) &&
+           ok;
     }
 
     SIMPLE_CACHE_UMA(TIMES, "DiskDoomLatency", cache_type_,
@@ -1478,8 +1525,9 @@ int SimpleSynchronousEntry::InitializeForOpen(
       // knowing what our key is. We must therefore read the header immediately
       // to discover it, so SimpleEntryImpl can make it available to
       // disk_cache::Entry::GetKey().
-      if (!file.IsOK() || !CheckHeaderAndKey(file.get(), i))
+      if (!file.IsOK() || !CheckHeaderAndKey(file.get(), i)) {
         return net::ERR_FAILED;
+      }
     } else {
       // If we do know which key were are looking for, we still need to
       // check that the file actually has it (rather than just being a hash
@@ -1495,8 +1543,9 @@ int SimpleSynchronousEntry::InitializeForOpen(
       int ret_value_stream_0 = ReadAndValidateStream0AndMaybe1(
           file_operations, out_entry_stat->data_size(1), out_entry_stat,
           stream_prefetch_data);
-      if (ret_value_stream_0 != net::OK)
+      if (ret_value_stream_0 != net::OK) {
         return ret_value_stream_0;
+      }
     } else {
       out_entry_stat->set_data_size(
           2, GetDataSizeFromFileSize(key_size, out_entry_stat->data_size(2)));
@@ -1623,14 +1672,14 @@ int SimpleSynchronousEntry::ReadAndValidateStream0AndMaybe1(
   // Determine a threshold for fully prefetching the entire entry file.  If
   // the entry file is less than or equal to this number of bytes it will
   // be fully prefetched.
-  uint32_t full_prefetch_size = GetSimpleCacheFullPrefetchSize();
+  uint32_t full_prefetch_size = GetSimpleCacheFullPrefetchSize(cache_type_);
 
   // Determine how much trailer data to prefetch.  If the full file prefetch
   // does not trigger then this is the number of bytes to read from the end
   // of the file in a single file operation.  Ideally the trailer prefetch
   // will contain at least stream 0 and its EOF record.
   uint32_t trailer_prefetch_size =
-      GetSimpleCacheTrailerPrefetchSize(trailer_prefetch_size_);
+      GetSimpleCacheTrailerPrefetchSize(trailer_prefetch_size_, cache_type_);
 
   OpenPrefetchMode prefetch_mode = OPEN_PREFETCH_NONE;
   if (u_file_size <= full_prefetch_size ||
@@ -1977,6 +2026,21 @@ bool SimpleSynchronousEntry::ScanSparseFile(CacheFile* sparse_file,
 
   if (header.version != kSimpleSparseEntryVersion) {
     DLOG(WARNING) << "Sparse file unreadable version.";
+    return false;
+  }
+
+  size_t expected_header_size = GetHeaderSize(header.key_length);
+  if (expected_header_size > static_cast<size_t>(sparse_file->GetLength())) {
+    return false;
+  }
+
+  std::vector<char> key_data(header.key_length);
+  if (!sparse_file->ReadAndCheck(sizeof(header),
+                                 base::as_writable_byte_span(key_data))) {
+    return false;
+  }
+
+  if (key_.has_value() && *key_ != base::as_string_view(key_data)) {
     return false;
   }
 

@@ -115,7 +115,7 @@ class DownloadInterstitialMediator {
         mModel.set(ListProperties.CALLBACK_REMOVE, this::onDeleteItem);
         mModel.set(ListProperties.PROVIDER_VISUALS, (i, w, h, c) -> CallbackUtils.emptyRunnable());
         mModel.set(ListProperties.CALLBACK_RENAME, this::onRenameItem);
-        mModel.set(ListProperties.CALLBACK_SELECTION, (item) -> {});
+        mModel.set(ListProperties.CALLBACK_SELECTION, CallbackUtils.emptyCallback());
 
         mObserver = getOfflineContentProviderObserver();
         mProvider.addObserver(mObserver);
@@ -318,7 +318,7 @@ class DownloadInterstitialMediator {
         } catch (ActivityNotFoundException e) {
             Log.e(TAG, "Cannot find activity for sharing");
         } catch (Exception e) {
-            Log.e(TAG, "Cannot start activity for sharing, exception: " + e);
+            Log.e(TAG, "Cannot start activity for sharing", e);
         }
     }
 

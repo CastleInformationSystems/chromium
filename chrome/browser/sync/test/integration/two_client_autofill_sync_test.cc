@@ -16,8 +16,8 @@
 #include "components/autofill/core/browser/data_model/payments/credit_card.h"
 #include "components/autofill/core/browser/data_quality/addresses/profile_token_quality.h"
 #include "components/autofill/core/browser/data_quality/addresses/profile_token_quality_test_api.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
-#include "components/autofill/core/browser/webdata/autofill_table_utils.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
+#include "components/autofill/core/browser/webdata/autofill_table_util.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/sync/engine/cycle/entity_change_metric_recording.h"
 #include "content/public/test/browser_test.h"
@@ -40,7 +40,6 @@ using autofill_helper::PROFILE_MARION;
 using autofill_helper::PROFILE_NULL;
 using autofill_helper::ProfilesMatch;
 using autofill_helper::RemoveProfile;
-using autofill_helper::SetCreditCards;
 using autofill_helper::UpdateProfile;
 
 class TwoClientAutofillProfileSyncTest : public SyncTest {
@@ -438,9 +437,7 @@ IN_PROC_BROWSER_TEST_F(TwoClientAutofillProfileSyncTest, ExceedsMaxLength) {
 
   std::u16string exceeds_max_length_string(
       autofill::kMaxDataLengthForDatabase + 1, '.');
-  UpdateProfile(0, GetAllAutoFillProfiles(0)[0]->guid(), autofill::NAME_FIRST,
-                exceeds_max_length_string);
-  UpdateProfile(0, GetAllAutoFillProfiles(0)[0]->guid(), autofill::NAME_LAST,
+  UpdateProfile(0, GetAllAutoFillProfiles(0)[0]->guid(), autofill::NAME_FULL,
                 exceeds_max_length_string);
   UpdateProfile(0, GetAllAutoFillProfiles(0)[0]->guid(),
                 autofill::EMAIL_ADDRESS, exceeds_max_length_string);
@@ -448,9 +445,8 @@ IN_PROC_BROWSER_TEST_F(TwoClientAutofillProfileSyncTest, ExceedsMaxLength) {
                 autofill::ADDRESS_HOME_LINE1, exceeds_max_length_string);
   // The values stored on clients 0 are already truncated.
   const AutofillProfile* profile = GetAllAutoFillProfiles(0)[0];
-  for (const auto type :
-       {autofill::NAME_FIRST, autofill::NAME_LAST, autofill::EMAIL_ADDRESS,
-        autofill::ADDRESS_HOME_LINE1}) {
+  for (const auto type : {autofill::NAME_FULL, autofill::EMAIL_ADDRESS,
+                          autofill::ADDRESS_HOME_LINE1}) {
     EXPECT_EQ(profile->GetRawInfo(type).size(),
               autofill::kMaxDataLengthForDatabase);
   }
@@ -466,8 +462,8 @@ IN_PROC_BROWSER_TEST_F(TwoClientAutofillProfileSyncTest, NoCreditCardSync) {
 
   CreditCard card;
   card.SetRawInfo(autofill::CREDIT_CARD_NUMBER, u"6011111111111117");
-  std::vector<CreditCard> credit_cards{card};
-  SetCreditCards(0, &credit_cards);
+  PersonalDataManager* pdm = GetPersonalDataManager(0);
+  pdm->payments_data_manager().AddCreditCard(card);
 
   AddProfile(0, CreateAutofillProfile(PROFILE_HOMER));
 
@@ -477,7 +473,7 @@ IN_PROC_BROWSER_TEST_F(TwoClientAutofillProfileSyncTest, NoCreditCardSync) {
   // because we're expecting it to not sync.
   EXPECT_TRUE(AutofillProfileChecker(0, 1, /*expected_count=*/1U).Wait());
 
-  PersonalDataManager* pdm = GetPersonalDataManager(1);
+  pdm = GetPersonalDataManager(1);
   EXPECT_EQ(0U, pdm->payments_data_manager().GetCreditCards().size());
 }
 

@@ -8,6 +8,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 
 import org.jni_zero.CalledByNative;
+import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.build.annotations.NullMarked;
@@ -38,6 +39,13 @@ public class TemplateUrl {
     /** @return The name of the search engine. */
     public String getShortName() {
         return TemplateUrlJni.get().getShortName(mTemplateUrlPtr);
+    }
+
+    /**
+     * @return The unique id of the search engine.
+     */
+    public long getId() {
+        return TemplateUrlJni.get().getId(mTemplateUrlPtr);
     }
 
     /**
@@ -121,6 +129,25 @@ public class TemplateUrl {
         return pngData == null ? null : BitmapFactory.decodeByteArray(pngData, 0, pngData.length);
     }
 
+    /**
+     * @return Whether the user should be asked to confirm before removing this engine. Currently,
+     *     only built-in search engines and non default search engines created by policy require
+     *     confirmation before removal.
+     */
+    public boolean requiresRemovalConfirmation() {
+        return TemplateUrlJni.get().requiresRemovalConfirmation(mTemplateUrlPtr);
+    }
+
+    /**
+     * @return The extension id of the search engine if the search engine is provided by an
+     *     extension, otherwise return null.
+     */
+    public @Nullable String getProvidingExtensionId() {
+        String extensionId = TemplateUrlJni.get().getProvidingExtensionId(mTemplateUrlPtr);
+        return extensionId.isEmpty() ? null : extensionId;
+    }
+
+    @CalledByNative
     public long getNativePtr() {
         return mTemplateUrlPtr;
     }
@@ -165,6 +192,13 @@ public class TemplateUrl {
 
         GURL getFaviconURL(long templateUrlPtr);
 
+        boolean requiresRemovalConfirmation(long templateUrlPtr);
+
         byte @Nullable [] getBuiltInSearchEngineIcon(long templateUrlPtr);
+
+        @JniType("std::string")
+        String getProvidingExtensionId(long templateUrlPtr);
+
+        long getId(long templateUrlPtr);
     }
 }

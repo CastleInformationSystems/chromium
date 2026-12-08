@@ -29,6 +29,7 @@
 #include "third_party/blink/renderer/bindings/core/v8/v8_readable_stream_read_result.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_web_transport_bidirectional_stream.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_web_transport_options.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_web_transport_send_stream_options.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/streams/readable_stream.h"
 #include "third_party/blink/renderer/core/streams/readable_stream_default_reader.h"
@@ -114,10 +115,23 @@ class StubWebTransport : public network::mojom::blink::WebTransport {
                     base::OnceCallback<void(bool)>) override {
     NOTREACHED();
   }
+  void CreateDatagramWritable(
+      mojo::PendingReceiver<network::mojom::blink::WebTransportDatagramWritable>
+          writable,
+      network::mojom::blink::WebTransportStreamPriorityPtr priority) override {
+    NOTREACHED();
+  }
+
+  void ExportKeyingMaterial(
+      network::mojom::blink::WebTransportKeyingMaterialParamsPtr params,
+      ExportKeyingMaterialCallback callback) override {
+    NOTREACHED();
+  }
 
   void CreateStream(
       mojo::ScopedDataPipeConsumerHandle output_consumer,
       mojo::ScopedDataPipeProducerHandle input_producer,
+      network::mojom::blink::WebTransportStreamPriorityPtr priority,
       base::OnceCallback<void(bool, uint32_t)> callback) override {
     EXPECT_TRUE(output_consumer.is_valid());
     EXPECT_FALSE(output_consumer_.is_valid());
@@ -153,19 +167,38 @@ class StubWebTransport : public network::mojom::blink::WebTransport {
     was_send_fin_called_ = true;
   }
 
-  void AbortStream(uint32_t stream_id, uint8_t code) override {
+  void AbortStream(uint32_t stream_id,
+                   uint32_t code,
+                   AbortStreamCallback callback) override {
     EXPECT_EQ(stream_id, kDefaultStreamId);
     was_abort_stream_called_ = true;
+    std::move(callback).Run(nullptr);
   }
 
-  void StopSending(uint32_t stream_id, uint8_t code) override {
+  void StopSending(uint32_t stream_id, uint32_t code) override {
     // TODO(ricea): Record that this was called when a test needs it.
   }
+
+  void SetStreamPriority(
+      uint32_t stream_id,
+      network::mojom::blink::WebTransportStreamPriorityPtr priority) override {}
 
   void SetOutgoingDatagramExpirationDuration(base::TimeDelta) override {}
 
   void GetStats(GetStatsCallback callback) override {
     std::move(callback).Run(nullptr);
+  }
+
+  void GetReceiveStreamStats(uint32_t stream_id,
+                             GetReceiveStreamStatsCallback callback) override {
+    std::move(callback).Run(nullptr);
+  }
+
+  void GetSendStreamStats(const Vector<uint32_t>& stream_ids,
+                          GetSendStreamStatsCallback callback) override {
+    Vector<network::mojom::blink::WebTransportSendStreamStatsPtr> stats;
+    stats.resize(stream_ids.size());
+    std::move(callback).Run(std::move(stats));
   }
 
   void Close(network::mojom::blink::WebTransportCloseInfoPtr) override {}
@@ -206,8 +239,9 @@ class ScopedWebTransport {
   BidirectionalStream* CreateBidirectionalStream(const V8TestingScope& scope) {
     auto* script_state = scope.GetScriptState();
     auto bidirectional_stream_promise =
-        GetWebTransport()->createBidirectionalStream(script_state,
-                                                     ASSERT_NO_EXCEPTION);
+        GetWebTransport()->createBidirectionalStream(
+            script_state, MakeGarbageCollected<WebTransportSendStreamOptions>(),
+            ASSERT_NO_EXCEPTION);
     ScriptPromiseTester tester(script_state, bidirectional_stream_promise);
 
     tester.WaitUntilSettled();
@@ -354,7 +388,7 @@ TEST(BidirectionalStreamTest, IncomingStreamCleanClose) {
   ASSERT_TRUE(bidirectional_stream);
 
   scoped_web_transport.GetWebTransport()->OnIncomingStreamClosed(
-      kDefaultStreamId, true);
+      kDefaultStreamId, true, /*bytes_received=*/0);
   scoped_web_transport.Stub()->InputProducer().reset();
 
   auto* script_state = scope.GetScriptState();
@@ -389,7 +423,8 @@ TEST(BidirectionalStreamTest, OutgoingStreamCleanClose) {
       script_state, ASSERT_NO_EXCEPTION);
 
   scoped_web_transport.GetWebTransport()->OnOutgoingStreamClosed(
-      kDefaultStreamId);
+      kDefaultStreamId,
+      network::mojom::blink::WebTransportSendStreamStats::New());
 
   ScriptPromiseTester close_tester(script_state, close_promise);
   close_tester.WaitUntilSettled();
@@ -397,7 +432,7 @@ TEST(BidirectionalStreamTest, OutgoingStreamCleanClose) {
 
   // The incoming side is closed by the network service.
   scoped_web_transport.GetWebTransport()->OnIncomingStreamClosed(
-      kDefaultStreamId, false);
+      kDefaultStreamId, false, /*bytes_received=*/0);
   scoped_web_transport.Stub()->InputProducer().reset();
 
   const auto* const stub = scoped_web_transport.Stub();
@@ -465,7 +500,7 @@ TEST(BidirectionalStreamTest, WriteAfterIncomingClosed) {
   ASSERT_TRUE(bidirectional_stream);
 
   scoped_web_transport.GetWebTransport()->OnIncomingStreamClosed(
-      kDefaultStreamId, true);
+      kDefaultStreamId, true, /*bytes_received=*/0);
   scoped_web_transport.Stub()->InputProducer().reset();
 
   test::RunPendingTasks();
@@ -489,7 +524,8 @@ TEST(BidirectionalStreamTest, ReadAfterClosingOutgoing) {
       script_state, ASSERT_NO_EXCEPTION);
 
   scoped_web_transport.GetWebTransport()->OnOutgoingStreamClosed(
-      kDefaultStreamId);
+      kDefaultStreamId,
+      network::mojom::blink::WebTransportSendStreamStats::New());
 
   ScriptPromiseTester close_tester(script_state, close_promise);
   close_tester.WaitUntilSettled();

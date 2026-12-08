@@ -365,6 +365,10 @@ typedef PrefMember<int> IntegerPrefMember;
 typedef PrefMember<double> DoublePrefMember;
 typedef PrefMember<std::string> StringPrefMember;
 typedef PrefMember<base::FilePath> FilePathPrefMember;
+
+// This typedef is in pref_member_language_tag.h to keep pref_member.h smaller.
+// typedef PrefMember<base::i18n::LanguageTag> LanguageTagPrefMember;
+
 // This preference member is expensive for large string arrays.
 typedef PrefMember<std::vector<std::string>> StringListPrefMember;
 

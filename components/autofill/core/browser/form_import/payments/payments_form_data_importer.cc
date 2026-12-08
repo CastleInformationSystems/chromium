@@ -4,21 +4,38 @@
 
 #include "components/autofill/core/browser/form_import/payments/payments_form_data_importer.h"
 
+#include <algorithm>
+#include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "base/check_deref.h"
+#include "base/check_op.h"
 #include "base/containers/flat_set.h"
+#include "base/feature_list.h"
+#include "base/functional/bind.h"
+#include "base/strings/string_util.h"
+#include "build/buildflag.h"
+#include "components/autofill/core/browser/autofill_field.h"
 #include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #include "components/autofill/core/browser/data_model/payments/iban.h"
+#include "components/autofill/core/browser/data_quality/validation.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/form_structure.h"
 #include "components/autofill/core/browser/foundations/autofill_client.h"
+#include "components/autofill/core/browser/metrics/autofill_metrics.h"
+#include "components/autofill/core/browser/metrics/payments/wallet_reminder_notice_metrics.h"
 #include "components/autofill/core/browser/payments/credit_card_save_manager.h"
 #include "components/autofill/core/browser/payments/iban_save_manager.h"
 #include "components/autofill/core/browser/payments/mandatory_reauth_manager.h"
+#include "components/autofill/core/browser/payments/virtual_card_enrollment_flow.h"
 #include "components/autofill/core/browser/payments/virtual_card_enrollment_manager.h"
+#include "components/autofill/core/browser/payments/wallet_reminder_notice_manager.h"
+#include "components/autofill/core/common/autofill_payments_features.h"
+#include "components/autofill/core/common/form_field_data.h"
+#include "net/base/url_util.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
 
 namespace autofill::payments {
@@ -88,9 +105,12 @@ PaymentsFormDataImporter::ExtractCreditCardFromForm(const FormStructure& form) {
   auto extract_if_credit_card_field = [&result,
                                        app_locale](const AutofillField& field) {
     std::u16string value = [&field] {
-      if (field.Type().GetCreditCardType() == FieldType::CREDIT_CARD_NUMBER) {
-        // Credit card numbers are sometimes obfuscated on form submission.
-        // Therefore, we give preference to the user input over the field value.
+      if (field.Type().GetCreditCardType() == FieldType::CREDIT_CARD_NUMBER ||
+          field.Type().GetCreditCardType() ==
+              FieldType::CREDIT_CARD_VERIFICATION_CODE) {
+        // Credit card numbers and CVCs are sometimes obfuscated on form
+        // submission. Therefore, we give preference to the user input over the
+        // field value.
         std::u16string user_input = field.user_input();
         base::TrimWhitespace(user_input, base::TRIM_ALL);
         if (!user_input.empty()) {
@@ -107,11 +127,11 @@ PaymentsFormDataImporter::ExtractCreditCardFromForm(const FormStructure& form) {
         !field.Type().GetGroups().contains(FieldTypeGroup::kCreditCard)) {
       return;
     }
-    std::u16string old_value = result.card.GetInfo(field.Type(), app_locale);
+    const FieldType field_type = field.Type().GetCreditCardType();
+    std::u16string old_value = result.card.GetInfo(field_type, app_locale);
     if (field.form_control_type() == FormControlType::kInputMonth) {
       // If |field| is an HTML5 month input, handle it as a special case.
-      DCHECK_EQ(CREDIT_CARD_EXP_DATE_4_DIGIT_YEAR,
-                field.Type().GetCreditCardType());
+      DCHECK_EQ(CREDIT_CARD_EXP_DATE_4_DIGIT_YEAR, field_type);
       result.card.SetInfoForMonthInputType(value);
     } else {
       // If the credit card number offset is within the range of the old value,
@@ -124,7 +144,7 @@ PaymentsFormDataImporter::ExtractCreditCardFromForm(const FormStructure& form) {
         value = old_value.replace(field.credit_card_number_offset(),
                                   value.size(), value);
       }
-      bool saved = result.card.SetInfo(field.Type(), value, app_locale);
+      bool saved = result.card.SetInfo(field_type, value, app_locale);
       if (!saved && field.IsSelectElement()) {
         // Saving with the option text (here `value`) may fail for the
         // expiration month. Attempt to save with the option value. First find
@@ -133,16 +153,16 @@ PaymentsFormDataImporter::ExtractCreditCardFromForm(const FormStructure& form) {
         if (auto it =
                 std::ranges::find(field.options(), value, &SelectOption::text);
             it != field.options().end()) {
-          result.card.SetInfo(field.Type(), it->value, app_locale);
+          result.card.SetInfo(field_type, it->value, app_locale);
         }
       }
     }
 
-    std::u16string new_value = result.card.GetInfo(field.Type(), app_locale);
+    std::u16string new_value = result.card.GetInfo(field_type, app_locale);
     // Skip duplicate field check if the field is a split credit card
     // number field.
     const bool skip_duplication_check =
-        field.Type().GetCreditCardType() == FieldType::CREDIT_CARD_NUMBER &&
+        field_type == FieldType::CREDIT_CARD_NUMBER &&
         field.credit_card_number_offset() > 0;
     result.has_duplicate_credit_card_field_type |=
         !skip_duplication_check && !old_value.empty() && old_value != new_value;
@@ -164,7 +184,9 @@ PaymentsFormDataImporter::ExtractCreditCardFromForm(const FormStructure& form) {
         }
         std::erase_if(fields, [&](const AutofillField* field) {
           return std::invoke(pred, *field) ||
-                 !result.card.GetInfo(field->Type(), app_locale).empty();
+                 !result.card
+                      .GetInfo(field->Type().GetCreditCardType(), app_locale)
+                      .empty();
         });
       };
 
@@ -195,7 +217,7 @@ bool PaymentsFormDataImporter::ShouldProcessExtractedCreditCard() {
   // no credit card save or feature enrollment should happen in this case.
   if (base::FeatureList::IsEnabled(
           features::kAutofillSkipSaveCardForTabModalPopup) &&
-      client_->GetPaymentsAutofillClient()->IsTabModalPopupDeprecated()) {
+      client_->GetPaymentsAutofillClient()->IsTabModalPopup()) {
     return false;
   }
 
@@ -265,6 +287,12 @@ std::optional<CreditCard> PaymentsFormDataImporter::ExtractCreditCard(
   // overwrite this type if we discover it is already a local or server card.
   credit_card_import_type_ = CreditCardImportType::kNewCard;
 
+  // Capture the cardholder name extracted from `form` before merging with local
+  // cards, so a matched server card does not inherit a local card's name when
+  // `form` has no cardholder name field.
+  const std::u16string extracted_name =
+      candidate.GetInfo(CREDIT_CARD_NAME_FULL, client_->GetAppLocale());
+
   // Attempt to merge with an existing local credit card without presenting a
   // prompt.
   for (const CreditCard* local_card :
@@ -288,8 +316,7 @@ std::optional<CreditCard> PaymentsFormDataImporter::ExtractCreditCard(
 
   // Return `candidate` if no server card is matched but the card in the form is
   // a valid card.
-  return client_->GetFormDataImporter()->TryMatchingExistingServerCard(
-      candidate);
+  return TryMatchingExistingServerCard(candidate, extracted_name);
 }
 
 bool PaymentsFormDataImporter::ProcessExtractedCreditCard(
@@ -297,31 +324,52 @@ bool PaymentsFormDataImporter::ProcessExtractedCreditCard(
     const std::optional<CreditCard>& extracted_credit_card,
     bool is_credit_card_upstream_enabled,
     ukm::SourceId ukm_source_id) {
-  if (!base::FeatureList::IsEnabled(
-          features::kAutofillPrioritizeSaveCardOverMandatoryReauth) &&
-      ProceedWithCardMandatoryReauthOptInIfApplicable()) {
-    return true;
-  }
-
   // All of following processing requires the extracted credit card to exist.
   if (!extracted_credit_card.has_value()) {
     return false;
   }
 
+  bool is_wallet_reminder_notice_eligible = false;
+  WalletReminderNoticeManager* wallet_reminder_notice_manager = nullptr;
+  if (base::FeatureList::IsEnabled(
+          features::kAutofillEnableWalletReminderNotice)) {
+    wallet_reminder_notice_manager =
+        client_->GetPaymentsAutofillClient()->GetWalletReminderNoticeManager();
+    is_wallet_reminder_notice_eligible =
+        wallet_reminder_notice_manager &&
+        wallet_reminder_notice_manager->IsWalletReminderNoticeEligible(
+            *extracted_credit_card);
+  }
+
   // If a virtual card was extracted from the form, we do not do anything with
-  // virtual cards beyond this point. If
-  // `kAutofillPrioritizeSaveCardOverMandatoryReauth` is enabled, try to offer
-  // mandatory re-auth before returning.
+  // virtual cards beyond this point. Try to offer mandatory re-auth or show the
+  // Wallet reminder notice before returning.
   if (credit_card_import_type_ ==
       PaymentsFormDataImporter::CreditCardImportType::kVirtualCard) {
-    return base::FeatureList::IsEnabled(
-               features::kAutofillPrioritizeSaveCardOverMandatoryReauth) &&
-           ProceedWithCardMandatoryReauthOptInIfApplicable();
+    if (ProceedWithCardMandatoryReauthOptInIfApplicable()) {
+      if (is_wallet_reminder_notice_eligible) {
+        autofill_metrics::LogWalletReminderNoticeShowResult(
+            autofill_metrics::WalletReminderNoticeShowResult::
+                kNotShownDueToMandatoryReauth,
+            WalletReminderNoticeManager::FlowType::kChromeDownstream);
+      }
+      return true;
+    } else if (is_wallet_reminder_notice_eligible) {
+      wallet_reminder_notice_manager->ShowWalletReminderNotice(
+          WalletReminderNoticeManager::FlowType::kChromeDownstream);
+    }
+    return false;
   }
 
   // Do not offer upload save for google domain.
   if (net::HasGoogleHost(submitted_form.main_frame_origin().GetURL()) &&
       is_credit_card_upstream_enabled) {
+    // The Wallet reminder notice can still be applicable even for Google
+    // domains.
+    if (is_wallet_reminder_notice_eligible) {
+      wallet_reminder_notice_manager->ShowWalletReminderNotice(
+          WalletReminderNoticeManager::FlowType::kChromeDownstream);
+    }
     return false;
   }
 
@@ -332,6 +380,12 @@ bool PaymentsFormDataImporter::ProcessExtractedCreditCard(
       virtual_card_enrollment_manager->ShouldOfferVirtualCardEnrollment(
           *extracted_credit_card, context.fetched_card_instrument_id,
           context.card_was_fetched_from_cache)) {
+    if (is_wallet_reminder_notice_eligible) {
+      autofill_metrics::LogWalletReminderNoticeShowResult(
+          autofill_metrics::WalletReminderNoticeShowResult::
+              kNotShownDueToVcnEnrollment,
+          WalletReminderNoticeManager::FlowType::kChromeDownstream);
+    }
     virtual_card_enrollment_manager->InitVirtualCardEnroll(
         *extracted_credit_card, VirtualCardEnrollmentSource::kDownstream,
         base::BindOnce(
@@ -340,21 +394,72 @@ bool PaymentsFormDataImporter::ProcessExtractedCreditCard(
     return true;
   }
 
+  // The cardholder name update takes precedence over CVC save.
+  if (ShouldOfferCardholderNameUpdate(*extracted_credit_card,
+                                      is_credit_card_upstream_enabled) &&
+      credit_card_save_manager_->AttemptToOfferCardholderNameUpdate(
+          *extracted_credit_card)) {
+    // TODO(crbug.com/564568880): Log that the Wallet reminder notice was not
+    // shown because the cardholder name update was offered.
+    return true;
+  }
+
   // Proceed with card or CVC saving if applicable.
   if (credit_card_save_manager_->ProceedWithSavingIfApplicable(
           submitted_form, *extracted_credit_card, credit_card_import_type_,
           is_credit_card_upstream_enabled, ukm_source_id)) {
+    if (is_wallet_reminder_notice_eligible) {
+      autofill_metrics::LogWalletReminderNoticeShowResult(
+          autofill_metrics::WalletReminderNoticeShowResult::
+              kNotShownDueToCardOrCvcSave,
+          WalletReminderNoticeManager::FlowType::kChromeDownstream);
+    }
     return true;
   }
 
-  if (base::FeatureList::IsEnabled(
-          features::kAutofillPrioritizeSaveCardOverMandatoryReauth) &&
-      ProceedWithCardMandatoryReauthOptInIfApplicable()) {
-    // Try to offer mandatory re-auth as the last step.
+  if (ProceedWithCardMandatoryReauthOptInIfApplicable()) {
+    // Try to offer mandatory re-auth as the second-to-last step.
+    if (is_wallet_reminder_notice_eligible) {
+      autofill_metrics::LogWalletReminderNoticeShowResult(
+          autofill_metrics::WalletReminderNoticeShowResult::
+              kNotShownDueToMandatoryReauth,
+          WalletReminderNoticeManager::FlowType::kChromeDownstream);
+    }
     return true;
+  }
+
+  // Try to show the Wallet reminder notice as the last step.
+  if (is_wallet_reminder_notice_eligible) {
+    wallet_reminder_notice_manager->ShowWalletReminderNotice(
+        WalletReminderNoticeManager::FlowType::kChromeDownstream);
   }
 
   return false;
+}
+
+bool PaymentsFormDataImporter::ShouldOfferCardholderNameUpdate(
+    const CreditCard& extracted_credit_card,
+    bool is_credit_card_upstream_enabled) {
+  // A card with an updated expiration date doesn't match the existing server
+  // card, so it isn't a masked server card here. The expiration date fix
+  // (upload save) takes precedence in that case.
+  if (!base::FeatureList::IsEnabled(
+          features::kAutofillEnableCardholderNameFixFlow) ||
+      !is_credit_card_upstream_enabled ||
+      extracted_credit_card.record_type() !=
+          CreditCard::RecordType::kMaskedServerCard) {
+    return false;
+  }
+
+  const CreditCard* existing_server_card =
+      payments_data_manager().GetCreditCardByInstrumentId(
+          extracted_credit_card.instrument_id());
+  return existing_server_card && !existing_server_card->HasNameOnCard() &&
+         extracted_credit_card.HasNameOnCard() &&
+         IsValidNameOnCard(extracted_credit_card.GetInfo(
+             CREDIT_CARD_NAME_FULL, client_->GetAppLocale())) &&
+         IsValidCreditCardSecurityCode(extracted_credit_card.cvc(),
+                                       extracted_credit_card.network());
 }
 
 bool PaymentsFormDataImporter::
@@ -392,6 +497,84 @@ Iban PaymentsFormDataImporter::ExtractIbanFromForm(const FormStructure& form) {
     }
   }
   return candidate_iban;
+}
+
+std::optional<CreditCard>
+PaymentsFormDataImporter::TryMatchingExistingServerCard(
+    const CreditCard& candidate,
+    const std::u16string& extracted_name) {
+  // Used for logging purposes later if we found a matching masked server card
+  // with the same last four digits, but different expiration date as
+  // `candidate`, and we treat it as a new card.
+  bool same_last_four_but_different_expiration_date = false;
+
+  for (const CreditCard* server_card :
+       payments_data_manager().GetServerCreditCards()) {
+    if (!server_card->HasSameNumberAs(candidate)) {
+      continue;
+    }
+
+    // Cards with invalid expiration dates can be uploaded due to the existence
+    // of the expiration date fix flow, however, since a server card with same
+    // number is found, the imported card is treated as invalid card, abort
+    // importing.
+    if (!candidate.HasValidExpirationDate()) {
+      return std::nullopt;
+    }
+
+    // Only return the masked server card if both the last four digits and
+    // expiration date match.
+    if (server_card->HasSameExpirationDateAs(candidate)) {
+      AutofillMetrics::LogSubmittedServerCardExpirationStatusMetric(
+          AutofillMetrics::MASKED_SERVER_CARD_EXPIRATION_DATE_MATCHED);
+
+      // Return that we found a masked server card with matching last four
+      // digits and copy over the user entered CVC and cardholder name (if
+      // missing on the server card) so that future processing logic can check
+      // if CVC upload save or cardholder name fix flow should be offered.
+      CreditCard server_card_with_cvc = *server_card;
+      server_card_with_cvc.set_cvc(candidate.cvc());
+      if (!server_card->HasNameOnCard() && !extracted_name.empty() &&
+          IsValidNameOnCard(extracted_name) &&
+          base::FeatureList::IsEnabled(
+              features::kAutofillEnableCardholderNameFixFlow)) {
+        server_card_with_cvc.SetInfo(CREDIT_CARD_NAME_FULL, extracted_name,
+                                     client_->GetAppLocale());
+      }
+
+      // If `credit_card_import_type_` was local card, then a local card was
+      // extracted from the form. If a server card is now also extracted from
+      // the form, the duplicate local and server card case is detected.
+      if (credit_card_import_type_ ==
+          PaymentsFormDataImporter::CreditCardImportType::kLocalCard) {
+        credit_card_import_type_ = PaymentsFormDataImporter::
+            CreditCardImportType::kDuplicateLocalServerCard;
+      } else {
+        credit_card_import_type_ =
+            PaymentsFormDataImporter::CreditCardImportType::kServerCard;
+      }
+      return server_card_with_cvc;
+    } else {
+      // Keep track of the fact that we found a server card with matching
+      // last four digits as `candidate`, but with a different expiration
+      // date. If we do not end up finding a masked server card with
+      // matching last four digits and the same expiration date as
+      // `candidate`, we will later use
+      // `same_last_four_but_different_expiration_date` for logging
+      // purposes.
+      same_last_four_but_different_expiration_date = true;
+    }
+  }
+
+  // The only case that this is true is that we found a masked server card has
+  // the same number as `candidate`, but with different expiration dates. Thus
+  // we want to log this information once.
+  if (same_last_four_but_different_expiration_date) {
+    AutofillMetrics::LogSubmittedServerCardExpirationStatusMetric(
+        AutofillMetrics::MASKED_SERVER_CARD_EXPIRATION_DATE_DID_NOT_MATCH);
+  }
+
+  return candidate;
 }
 
 PaymentsDataManager& PaymentsFormDataImporter::payments_data_manager() {

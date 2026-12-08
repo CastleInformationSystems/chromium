@@ -6,12 +6,15 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <utility>
 
 #include "base/command_line.h"
+#include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/scoped_observation.h"
+#include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "ui/aura/client/capture_client.h"
 #include "ui/aura/client/focus_client.h"
@@ -20,9 +23,15 @@
 #include "ui/aura/window_tree_host_observer.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
 #include "ui/base/ui_base_features.h"
-#include "ui/compositor/layer.h"
+#include "ui/compositor/compositor.h"
+#include "ui/compositor/layer_textured.h"
 #include "ui/display/display_switches.h"
 #include "ui/display/types/display_constants.h"
+#include "ui/events/base_event_utils.h"
+#include "ui/events/event.h"
+#include "ui/events/event_constants.h"
+#include "ui/events/types/event_type.h"
+#include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/native_ui_types.h"
 #include "ui/platform_window/platform_window.h"
@@ -31,6 +40,8 @@
 #include "ui/views/widget/desktop_aura/desktop_native_widget_aura.h"
 #include "ui/views/widget/widget_delegate.h"
 #include "ui/views/widget/widget_observer.h"
+#include "ui/views/window/default_frame_view.h"
+#include "ui/views/window/frame_view.h"
 
 #if BUILDFLAG(IS_OZONE)
 #include "ui/ozone/public/ozone_platform.h"
@@ -137,6 +148,39 @@ std::unique_ptr<Widget> CreateWidgetWithNativeWidget() {
   return CreateWidgetWithNativeWidgetWithParams(std::move(params));
 }
 
+class CloseOnActivationWidgetObserver : public WidgetObserver {
+ public:
+  explicit CloseOnActivationWidgetObserver(Widget* widget) {
+    observation_.Observe(widget);
+  }
+  ~CloseOnActivationWidgetObserver() override = default;
+
+  void OnWidgetActivationChanged(Widget* widget, bool active) override {
+    observation_.Reset();
+    widget->CloseNow();
+  }
+
+ private:
+  base::ScopedObservation<Widget, WidgetObserver> observation_{this};
+};
+
+class CloseOnBoundsChangedWidgetObserver : public WidgetObserver {
+ public:
+  explicit CloseOnBoundsChangedWidgetObserver(Widget* widget) {
+    observation_.Observe(widget);
+  }
+  ~CloseOnBoundsChangedWidgetObserver() override = default;
+
+  void OnWidgetBoundsChanged(Widget* widget,
+                             const gfx::Rect& new_bounds) override {
+    observation_.Reset();
+    widget->CloseNow();
+  }
+
+ private:
+  base::ScopedObservation<Widget, WidgetObserver> observation_{this};
+};
+
 }  // namespace
 
 class DesktopWindowTreeHostPlatformTest : public ViewsTestBase {
@@ -204,10 +248,77 @@ TEST_F(DesktopWindowTreeHostPlatformTest,
   EXPECT_TRUE(widget->GetNativeWindow()->IsVisible());
 }
 
+// Tests that when video capture is active on a minimized window:
+// - The content window and widget are hidden (so page visibility is hidden).
+// - The compositor remains visible (so capture can continue).
+// - Releasing the capture lock while minimized hides the compositor.
+// - Re-acquiring the capture lock while minimized shows the compositor.
+// - Restoring the window shows the content window, widget, and compositor.
+TEST_F(DesktopWindowTreeHostPlatformTest, ToggleMinimizeWithVideoCaptureLock) {
+  std::unique_ptr<Widget> widget = CreateWidgetWithNativeWidget();
+  TestWidgetObserver observer(widget->native_widget_private()->GetWidget());
+  EXPECT_FALSE(observer.visible());
+
+  widget->Show();
+  EXPECT_TRUE(observer.visible());
+
+  auto* host_platform = DesktopWindowTreeHostPlatform::GetHostForWidget(
+      widget->GetNativeWindow()->GetHost()->GetAcceleratedWidget());
+  ASSERT_TRUE(host_platform);
+
+  EXPECT_TRUE(widget->GetNativeWindow()->IsVisible());
+  EXPECT_TRUE(host_platform->compositor()->IsVisible());
+
+  std::unique_ptr<aura::WindowTreeHost::VideoCaptureLock> lock =
+      host_platform->CreateVideoCaptureLock();
+
+  // Pretend a PlatformWindow enters the minimized state.
+  host_platform->OnWindowStateChanged(ui::PlatformWindowState::kUnknown,
+                                      ui::PlatformWindowState::kMinimized);
+
+  // Even with video capture active, content window and widget must be hidden.
+  EXPECT_FALSE(widget->GetNativeWindow()->IsVisible());
+  EXPECT_FALSE(observer.visible());
+
+  // But compositor must remain visible for video capture.
+  EXPECT_TRUE(host_platform->compositor()->IsVisible());
+
+  // Releasing the lock while still minimized should hide the compositor.
+  lock.reset();
+  EXPECT_FALSE(host_platform->compositor()->IsVisible());
+
+  // Re-acquiring the lock while minimized should make the compositor visible
+  // again, but content window and widget should stay hidden.
+  lock = host_platform->CreateVideoCaptureLock();
+  EXPECT_TRUE(host_platform->compositor()->IsVisible());
+  EXPECT_FALSE(widget->GetNativeWindow()->IsVisible());
+  EXPECT_FALSE(observer.visible());
+
+  // Restoring the window should make everything visible again.
+  host_platform->OnWindowStateChanged(ui::PlatformWindowState::kMinimized,
+                                      ui::PlatformWindowState::kNormal);
+  EXPECT_TRUE(widget->GetNativeWindow()->IsVisible());
+  EXPECT_TRUE(observer.visible());
+  EXPECT_TRUE(host_platform->compositor()->IsVisible());
+}
+
 // Tests that the window shape is updated from the
 // |NonClientView::GetWindowMask|.
 TEST_F(DesktopWindowTreeHostPlatformTest, UpdateWindowShapeFromWindowMask) {
-  std::unique_ptr<Widget> widget = CreateWidgetWithNativeWidget();
+  // Use DefaultFrameView, which produces a non-empty mask, so the test
+  // does not depend on the platform-specific default frame view.
+  auto delegate = std::make_unique<WidgetDelegate>();
+  delegate->SetFrameViewFactory(
+      base::BindRepeating([](Widget* widget) -> std::unique_ptr<FrameView> {
+        return std::make_unique<DefaultFrameView>(widget);
+      }));
+  Widget::InitParams params(Widget::InitParams::CLIENT_OWNS_WIDGET,
+                            Widget::InitParams::TYPE_WINDOW);
+  params.delegate = delegate.get();
+  params.remove_standard_frame = true;
+  params.bounds = gfx::Rect(100, 100, 100, 100);
+  std::unique_ptr<Widget> widget =
+      CreateWidgetWithNativeWidgetWithParams(std::move(params));
   widget->Show();
 
   auto* host_platform = DesktopWindowTreeHostPlatform::GetHostForWidget(
@@ -224,7 +335,8 @@ TEST_F(DesktopWindowTreeHostPlatformTest, UpdateWindowShapeFromWindowMask) {
   EXPECT_FALSE(host_platform->GetWindowMaskForWindowShapeInPixels().isEmpty());
   // SetClipPath for the layer of the content window is updated from it.
   EXPECT_FALSE(host_platform->GetWindowMaskForClipping().isEmpty());
-  EXPECT_FALSE(widget->GetLayer()->FillsBoundsCompletely());
+  EXPECT_TRUE(widget->GetLayer()->AsTextured());
+  EXPECT_FALSE(widget->GetLayer()->AsTextured()->FillsBoundsCompletely());
 
   // When fullscreen mode, clip_path_ is set to empty since there is no
   // |NonClientView::GetWindowMask|.
@@ -232,7 +344,8 @@ TEST_F(DesktopWindowTreeHostPlatformTest, UpdateWindowShapeFromWindowMask) {
   widget->SetBounds(gfx::Rect(800, 800));
   EXPECT_TRUE(host_platform->GetWindowMaskForWindowShapeInPixels().isEmpty());
   EXPECT_TRUE(host_platform->GetWindowMaskForClipping().isEmpty());
-  EXPECT_TRUE(widget->GetLayer()->FillsBoundsCompletely());
+  EXPECT_TRUE(widget->GetLayer()->AsTextured());
+  EXPECT_TRUE(widget->GetLayer()->AsTextured()->FillsBoundsCompletely());
 }
 
 // Calling show/hide/show triggers changing visibility of the native widget.
@@ -606,6 +719,332 @@ TEST_F(DesktopWindowTreeHostPlatformTest, FocusParentWindowWillActivate) {
   EXPECT_TRUE(host_platform->IsActive());
 }
 
+#if BUILDFLAG(IS_OZONE)
+namespace {
+
+// A StubWindow that models mutually-exclusive platform activation between a
+// parent DesktopWindowTreeHostPlatform and its child bubble hosts, matching how
+// platforms such as Wayland transfer activation between a top-level window and
+// its child subsurfaces.
+class TestBubbleStubWindow : public ui::StubWindow {
+ public:
+  TestBubbleStubWindow(ui::PlatformWindowDelegate* delegate,
+                       gfx::AcceleratedWidget widget,
+                       const gfx::Rect& bounds)
+      : ui::StubWindow(bounds) {
+    InitDelegateWithWidget(delegate, widget);
+  }
+
+  int activate_count() const { return activate_count_; }
+
+  // ui::StubWindow:
+  void Activate() override {
+    ++activate_count_;
+    auto* host = static_cast<DesktopWindowTreeHostPlatform*>(delegate());
+    if (host->window_parent() && host->window_parent()->IsActive()) {
+      host->window_parent()->Deactivate();
+    }
+    for (aura::WindowTreeHost* child_host : host->GetOwnedWindowTreeHosts()) {
+      auto* child_platform_host =
+          static_cast<DesktopWindowTreeHostPlatform*>(child_host);
+      if (child_platform_host->IsActive()) {
+        child_platform_host->Deactivate();
+      }
+    }
+    delegate()->OnActivationChanged(/*active=*/true);
+  }
+
+  void Deactivate() override {
+    delegate()->OnActivationChanged(/*active=*/false);
+  }
+
+ private:
+  int activate_count_ = 0;
+};
+
+class ScopedBubblePlatformWindowFactoryDelegate
+    : public aura::WindowTreeHostPlatform::
+          PlatformWindowFactoryDelegateForTesting {
+ public:
+  ScopedBubblePlatformWindowFactoryDelegate() {
+    aura::WindowTreeHostPlatform::SetPlatformWindowFactoryDelegateForTesting(
+        this);
+  }
+  ScopedBubblePlatformWindowFactoryDelegate(
+      const ScopedBubblePlatformWindowFactoryDelegate&) = delete;
+  ScopedBubblePlatformWindowFactoryDelegate& operator=(
+      const ScopedBubblePlatformWindowFactoryDelegate&) = delete;
+  ~ScopedBubblePlatformWindowFactoryDelegate() override {
+    aura::WindowTreeHostPlatform::SetPlatformWindowFactoryDelegateForTesting(
+        nullptr);
+  }
+
+  std::unique_ptr<ui::PlatformWindow> Create(
+      aura::WindowTreeHostPlatform* host) override {
+    return std::make_unique<TestBubbleStubWindow>(
+        host, ++last_accelerated_widget_, gfx::Rect(100, 100, 100, 100));
+  }
+
+ private:
+  gfx::AcceleratedWidget last_accelerated_widget_ = gfx::kNullAcceleratedWidget;
+};
+
+void ClickInHost(DesktopWindowTreeHostPlatform* host) {
+  ui::MouseEvent press_event(ui::EventType::kMousePressed, gfx::Point(10, 10),
+                             gfx::Point(10, 10), ui::EventTimeForNow(),
+                             ui::EF_LEFT_MOUSE_BUTTON,
+                             ui::EF_LEFT_MOUSE_BUTTON);
+  static_cast<ui::PlatformWindowDelegate*>(host)->DispatchEvent(&press_event);
+}
+
+}  // namespace
+
+class DesktopWindowTreeHostPlatformBubbleTest
+    : public DesktopWindowTreeHostPlatformTest {
+ public:
+  // DesktopWindowTreeHostPlatformTest:
+  void SetUp() override {
+    DesktopWindowTreeHostPlatformTest::SetUp();
+    factory_.emplace();
+  }
+
+  void TearDown() override {
+    factory_.reset();
+    DesktopWindowTreeHostPlatformTest::TearDown();
+  }
+
+ protected:
+  static DesktopWindowTreeHostPlatform* HostFor(Widget* widget) {
+    return DesktopWindowTreeHostPlatform::GetHostForWidget(
+        widget->GetNativeWindow()->GetHost()->GetAcceleratedWidget());
+  }
+
+  static TestBubbleStubWindow* StubFor(DesktopWindowTreeHostPlatform* host) {
+    return static_cast<TestBubbleStubWindow*>(host->platform_window());
+  }
+
+  std::unique_ptr<Widget> CreateChildWidget(
+      Widget* parent,
+      Widget::InitParams::Type type,
+      const gfx::Rect& bounds,
+      Widget::InitParams::Activatable activatable =
+          Widget::InitParams::Activatable::kDefault,
+      bool remove_standard_frame = false) {
+    Widget::InitParams params(Widget::InitParams::CLIENT_OWNS_WIDGET, type);
+    params.bounds = bounds;
+    params.parent = parent->GetNativeWindow();
+    params.activatable = activatable;
+    params.remove_standard_frame = remove_standard_frame;
+    return CreateWidgetWithNativeWidgetWithParams(std::move(params));
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_{
+      features::kOzoneBubblesUsePlatformWidgets};
+  std::optional<ScopedBubblePlatformWindowFactoryDelegate> factory_;
+};
+
+// Verifies that clicking inside an activatable child bubble shown via
+// ShowInactive() activates the bubble's platform window and deactivates the
+// parent, and that clicking back on the parent reactivates the parent and
+// deactivates the bubble.
+TEST_F(DesktopWindowTreeHostPlatformBubbleTest,
+       ActivateInactiveBubbleOnInputAndReactivateParent) {
+  auto parent_widget = CreateWidgetWithNativeWidget();
+  auto* parent_host = HostFor(parent_widget.get());
+  auto* parent_stub = StubFor(parent_host);
+  parent_widget->Show();
+  EXPECT_TRUE(parent_host->IsActive());
+  EXPECT_TRUE(parent_widget->IsActive());
+  EXPECT_EQ(1, parent_stub->activate_count());
+
+  auto bubble_widget =
+      CreateChildWidget(parent_widget.get(), Widget::InitParams::TYPE_BUBBLE,
+                        gfx::Rect(110, 110, 100, 100));
+  auto* bubble_host = HostFor(bubble_widget.get());
+  auto* bubble_stub = StubFor(bubble_host);
+  bubble_widget->ShowInactive();
+
+  // Showing the bubble inactive keeps the parent active and the bubble
+  // inactive.
+  EXPECT_TRUE(parent_host->IsActive());
+  EXPECT_TRUE(parent_widget->IsActive());
+  EXPECT_FALSE(bubble_host->IsActive());
+  EXPECT_FALSE(bubble_widget->IsActive());
+  EXPECT_EQ(0, bubble_stub->activate_count());
+
+  // Clicking inside the inactive bubble activates its content window in Aura,
+  // which should forward Activate() to the bubble's platform window once.
+  ClickInHost(bubble_host);
+
+  EXPECT_TRUE(bubble_host->IsActive());
+  EXPECT_TRUE(bubble_widget->IsActive());
+  EXPECT_EQ(1, bubble_stub->activate_count());
+  // TestBubbleStubWindow::Activate() deactivates the parent so the subsequent
+  // click on the parent exercises the parent reactivation path.
+  EXPECT_FALSE(parent_host->IsActive());
+  EXPECT_FALSE(parent_widget->IsActive());
+
+  // Clicking the already-active bubble a second time (or notifying
+  // OnActiveWindowChanged(true) while already active) should not call
+  // Activate() on the platform window again.
+  ClickInHost(bubble_host);
+  bubble_host->OnActiveWindowChanged(true);
+  EXPECT_EQ(1, bubble_stub->activate_count());
+
+  // Clicking back on the parent window reactivates the parent host and
+  // deactivates the child bubble.
+  ClickInHost(parent_host);
+
+  EXPECT_TRUE(parent_host->IsActive());
+  EXPECT_TRUE(parent_widget->IsActive());
+  EXPECT_EQ(2, parent_stub->activate_count());
+  EXPECT_FALSE(bubble_host->IsActive());
+  EXPECT_FALSE(bubble_widget->IsActive());
+}
+
+// Verifies that clicking a non-activatable child bubble or an inactive
+// non-bubble child window (TYPE_WINDOW or TYPE_WINDOW_FRAMELESS) does not
+// forward bubble subwindow activation.
+TEST_F(DesktopWindowTreeHostPlatformBubbleTest,
+       NonActivatableOrNonBubbleChildNotActivatedOnInput) {
+  auto parent_widget = CreateWidgetWithNativeWidget();
+  auto* parent_host = HostFor(parent_widget.get());
+  parent_widget->Show();
+  EXPECT_TRUE(parent_host->IsActive());
+
+  // A non-activatable bubble shown inactive should remain inactive when
+  // clicked, leaving the parent active.
+  auto non_activatable_bubble = CreateChildWidget(
+      parent_widget.get(), Widget::InitParams::TYPE_BUBBLE,
+      gfx::Rect(120, 120, 100, 100), Widget::InitParams::Activatable::kNo);
+  auto* non_activatable_host = HostFor(non_activatable_bubble.get());
+  auto* non_activatable_stub = StubFor(non_activatable_host);
+  non_activatable_bubble->ShowInactive();
+
+  ClickInHost(non_activatable_host);
+
+  EXPECT_FALSE(non_activatable_host->IsActive());
+  EXPECT_FALSE(non_activatable_bubble->IsActive());
+  EXPECT_EQ(0, non_activatable_stub->activate_count());
+  EXPECT_TRUE(parent_host->IsActive());
+
+  // A child TYPE_WINDOW is a top-level platform window rather than a bubble
+  // subwindow, so Aura focus inside it while inactive should not synthesize
+  // subwindow platform activation.
+  auto child_window_widget = CreateChildWidget(
+      parent_widget.get(), Widget::InitParams::TYPE_WINDOW,
+      gfx::Rect(130, 130, 100, 100), Widget::InitParams::Activatable::kDefault,
+      /*remove_standard_frame=*/true);
+  auto* child_window_host = HostFor(child_window_widget.get());
+  auto* child_window_stub = StubFor(child_window_host);
+  child_window_widget->ShowInactive();
+  EXPECT_FALSE(child_window_host->IsActive());
+
+  ClickInHost(child_window_host);
+
+  EXPECT_FALSE(child_window_host->IsActive());
+  EXPECT_EQ(0, child_window_stub->activate_count());
+  EXPECT_TRUE(parent_host->IsActive());
+
+  // A parented TYPE_WINDOW_FRAMELESS widget maps to kPopup in
+  // GetPlatformWindowType()'s default branch rather than kBubble, so clicking
+  // it while inactive should not forward bubble subwindow activation.
+  auto frameless_child_widget = CreateChildWidget(
+      parent_widget.get(), Widget::InitParams::TYPE_WINDOW_FRAMELESS,
+      gfx::Rect(140, 140, 100, 100));
+  auto* frameless_child_host = HostFor(frameless_child_widget.get());
+  auto* frameless_child_stub = StubFor(frameless_child_host);
+  frameless_child_widget->ShowInactive();
+  EXPECT_FALSE(frameless_child_host->IsActive());
+
+  ClickInHost(frameless_child_host);
+
+  EXPECT_FALSE(frameless_child_host->IsActive());
+  EXPECT_EQ(0, frameless_child_stub->activate_count());
+  EXPECT_TRUE(parent_host->IsActive());
+}
+
+// Verifies that when kOzoneBubblesUsePlatformWidgets is disabled, clicking an
+// inactive TYPE_BUBBLE child widget does not forward Activate() to the platform
+// window.
+TEST_F(DesktopWindowTreeHostPlatformBubbleTest,
+       InactiveBubbleNotActivatedOnInputWhenFeatureDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      features::kOzoneBubblesUsePlatformWidgets);
+
+  auto parent_widget = CreateWidgetWithNativeWidget();
+  auto* parent_host = HostFor(parent_widget.get());
+  parent_widget->Show();
+  EXPECT_TRUE(parent_host->IsActive());
+
+  auto bubble_widget =
+      CreateChildWidget(parent_widget.get(), Widget::InitParams::TYPE_BUBBLE,
+                        gfx::Rect(110, 110, 100, 100));
+  auto* bubble_host = HostFor(bubble_widget.get());
+  auto* bubble_stub = StubFor(bubble_host);
+  bubble_widget->ShowInactive();
+  EXPECT_FALSE(bubble_host->IsActive());
+  EXPECT_EQ(0, bubble_stub->activate_count());
+
+  ClickInHost(bubble_host);
+
+  EXPECT_FALSE(bubble_host->IsActive());
+  EXPECT_EQ(0, bubble_stub->activate_count());
+  EXPECT_TRUE(parent_host->IsActive());
+}
+#endif  // BUILDFLAG(IS_OZONE)
+
+TEST_F(DesktopWindowTreeHostPlatformTest,
+       OnActivationChangedSurvivesSynchronousClose) {
+  std::unique_ptr<Widget> widget = CreateWidgetWithNativeWidget();
+  widget->Show();
+
+  auto* host_platform = DesktopWindowTreeHostPlatform::GetHostForWidget(
+      widget->GetNativeWindow()->GetHost()->GetAcceleratedWidget());
+  ASSERT_TRUE(host_platform);
+
+  CloseOnActivationWidgetObserver observer(widget.get());
+
+  // This should not crash.
+  static_cast<ui::PlatformWindowDelegate*>(host_platform)
+      ->OnActivationChanged(false);
+}
+
+TEST_F(DesktopWindowTreeHostPlatformTest, OnPaintAsActiveChanged) {
+  std::unique_ptr<Widget> widget = CreateWidgetWithNativeWidget();
+  widget->Show();
+
+  auto* host_platform = DesktopWindowTreeHostPlatform::GetHostForWidget(
+      widget->GetNativeWindow()->GetHost()->GetAcceleratedWidget());
+  ASSERT_TRUE(host_platform);
+
+  auto* delegate = static_cast<ui::PlatformWindowDelegate*>(host_platform);
+
+  // Start with the widget input-inactive so paint-as-active is driven by
+  // the signal rather than by activation.
+  delegate->OnActivationChanged(false);
+  EXPECT_FALSE(widget->ShouldPaintAsActive());
+
+  // Signal flips on: frame paints as active despite input being elsewhere.
+  delegate->OnPaintAsActiveChanged(true);
+  EXPECT_FALSE(widget->IsActive());
+  EXPECT_TRUE(widget->ShouldPaintAsActive());
+
+  // Redundant true is idempotent.
+  delegate->OnPaintAsActiveChanged(true);
+  EXPECT_TRUE(widget->ShouldPaintAsActive());
+
+  // Signal flips off: paint follows activation again.
+  delegate->OnPaintAsActiveChanged(false);
+  EXPECT_FALSE(widget->ShouldPaintAsActive());
+
+  // Redundant false is a no-op.
+  delegate->OnPaintAsActiveChanged(false);
+  EXPECT_FALSE(widget->ShouldPaintAsActive());
+}
+
 #endif  // !BUILDFLAG(IS_FUCHSIA)
 
 class VisibilityObserver : public aura::WindowObserver {
@@ -640,5 +1079,123 @@ TEST_F(DesktopWindowTreeHostPlatformTest, ContentWindowShownOnce) {
 
   host_platform->GetContentWindow()->RemoveObserver(&observer);
 }
+
+#if !BUILDFLAG(IS_FUCHSIA)
+class MaximizeBoundsChangeStubWindow : public ui::StubWindow {
+ public:
+  explicit MaximizeBoundsChangeStubWindow(ui::PlatformWindowDelegate* delegate,
+                                          gfx::AcceleratedWidget widget,
+                                          const gfx::Rect& bounds)
+      : StubWindow(delegate, false, bounds) {
+    InitDelegateWithWidget(delegate, widget);
+  }
+
+  void Maximize() override {
+    delegate()->OnBoundsChanged({/*origin_changed=*/true});
+  }
+};
+
+class MaximizeBoundsChangePlatformWindowFactoryDelegate
+    : public aura::WindowTreeHostPlatform::
+          PlatformWindowFactoryDelegateForTesting {
+ public:
+  MaximizeBoundsChangePlatformWindowFactoryDelegate() {
+    aura::WindowTreeHostPlatform::SetPlatformWindowFactoryDelegateForTesting(
+        this);
+  }
+  MaximizeBoundsChangePlatformWindowFactoryDelegate(
+      const MaximizeBoundsChangePlatformWindowFactoryDelegate&) = delete;
+  MaximizeBoundsChangePlatformWindowFactoryDelegate& operator=(
+      const MaximizeBoundsChangePlatformWindowFactoryDelegate&) = delete;
+  ~MaximizeBoundsChangePlatformWindowFactoryDelegate() override {
+    aura::WindowTreeHostPlatform::SetPlatformWindowFactoryDelegateForTesting(
+        nullptr);
+  }
+
+  std::unique_ptr<ui::PlatformWindow> Create(
+      aura::WindowTreeHostPlatform* host) override {
+    return std::make_unique<MaximizeBoundsChangeStubWindow>(
+        host, ++last_accelerated_widget_, gfx::Rect(100, 100, 100, 100));
+  }
+
+  gfx::AcceleratedWidget last_accelerated_widget_ = gfx::kNullAcceleratedWidget;
+};
+
+TEST_F(DesktopWindowTreeHostPlatformTest,
+       MaximizeSurvivesSynchronousCloseDuringBoundsChange) {
+  auto scoped_platform_window_factory_delegate =
+      std::make_unique<MaximizeBoundsChangePlatformWindowFactoryDelegate>();
+
+  std::unique_ptr<Widget> widget = CreateWidgetWithNativeWidget();
+  widget->Show();
+
+  auto* host_platform = DesktopWindowTreeHostPlatform::GetHostForWidget(
+      widget->GetNativeWindow()->GetHost()->GetAcceleratedWidget());
+  ASSERT_TRUE(host_platform);
+
+  CloseOnBoundsChangedWidgetObserver observer(widget.get());
+
+  // This should not crash or trigger UAF.
+  host_platform->Maximize();
+}
+
+class RestoreBoundsChangeStubWindow : public ui::StubWindow {
+ public:
+  RestoreBoundsChangeStubWindow(ui::PlatformWindowDelegate* delegate,
+                                gfx::AcceleratedWidget widget,
+                                const gfx::Rect& bounds)
+      : StubWindow(delegate, false, bounds) {
+    InitDelegateWithWidget(delegate, widget);
+  }
+
+  void Restore() override {
+    delegate()->OnBoundsChanged({/*origin_changed=*/true});
+  }
+};
+
+class RestoreBoundsChangePlatformWindowFactoryDelegate
+    : public aura::WindowTreeHostPlatform::
+          PlatformWindowFactoryDelegateForTesting {
+ public:
+  RestoreBoundsChangePlatformWindowFactoryDelegate() {
+    aura::WindowTreeHostPlatform::SetPlatformWindowFactoryDelegateForTesting(
+        this);
+  }
+  RestoreBoundsChangePlatformWindowFactoryDelegate(
+      const RestoreBoundsChangePlatformWindowFactoryDelegate&) = delete;
+  RestoreBoundsChangePlatformWindowFactoryDelegate& operator=(
+      const RestoreBoundsChangePlatformWindowFactoryDelegate&) = delete;
+  ~RestoreBoundsChangePlatformWindowFactoryDelegate() override {
+    aura::WindowTreeHostPlatform::SetPlatformWindowFactoryDelegateForTesting(
+        nullptr);
+  }
+
+  std::unique_ptr<ui::PlatformWindow> Create(
+      aura::WindowTreeHostPlatform* host) override {
+    return std::make_unique<RestoreBoundsChangeStubWindow>(
+        host, ++last_accelerated_widget_, gfx::Rect(100, 100, 100, 100));
+  }
+
+  gfx::AcceleratedWidget last_accelerated_widget_ = gfx::kNullAcceleratedWidget;
+};
+
+TEST_F(DesktopWindowTreeHostPlatformTest,
+       RestoreSurvivesSynchronousCloseDuringBoundsChange) {
+  RestoreBoundsChangePlatformWindowFactoryDelegate
+      scoped_platform_window_factory_delegate;
+
+  std::unique_ptr<Widget> widget = CreateWidgetWithNativeWidget();
+  widget->Show();
+
+  auto* host_platform = DesktopWindowTreeHostPlatform::GetHostForWidget(
+      widget->GetNativeWindow()->GetHost()->GetAcceleratedWidget());
+  ASSERT_TRUE(host_platform);
+
+  CloseOnBoundsChangedWidgetObserver observer(widget.get());
+
+  // This should not crash or trigger UAF.
+  host_platform->Restore();
+}
+#endif  // !BUILDFLAG(IS_FUCHSIA)
 
 }  // namespace views

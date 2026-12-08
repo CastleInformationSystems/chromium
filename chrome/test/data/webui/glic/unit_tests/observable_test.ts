@@ -1,5 +1,8 @@
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
 
-import {ObservableValue, Subject} from 'chrome://glic/observable.js';
+import {ObservableValue, Subject} from 'chrome://glic/glic.js';
 import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
 
 suite('ObservableTest', () => {
@@ -15,6 +18,26 @@ suite('ObservableTest', () => {
     sub.unsubscribe();
     observable.assignAndSignal(2);
     assertEquals(1, valueReceived);
+  });
+
+  test('ObservableValue reset() clears stored value', () => {
+    const observable = ObservableValue.withNoValue<number>();
+    observable.assignAndSignal(1);
+    assertEquals(1, observable.getCurrentValue());
+
+    observable.reset();
+    assertEquals(undefined, observable.getCurrentValue());
+
+    const received: number[] = [];
+    const sub = observable.subscribe((value) => {
+      received.push(value);
+    });
+    assertEquals(0, received.length);
+
+    observable.assignAndSignal(1);
+    assertEquals(1, received.length);
+    assertEquals(1, received[0]);
+    sub.unsubscribe();
   });
 
   test('ObservableValue gets completion callback when complete', () => {

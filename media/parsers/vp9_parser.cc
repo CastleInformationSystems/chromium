@@ -13,8 +13,8 @@
 
 #include <algorithm>
 #include <array>
+#include <ranges>
 
-#include "base/compiler_specific.h"
 #include "base/containers/circular_deque.h"
 #include "base/containers/span.h"
 #include "base/containers/span_reader.h"
@@ -23,7 +23,6 @@
 #include "base/numerics/byte_conversions.h"
 #include "base/numerics/checked_math.h"
 #include "base/numerics/safe_conversions.h"
-#include "base/types/zip.h"
 #include "media/parsers/vp9_uncompressed_header_parser.h"
 
 namespace media {
@@ -286,10 +285,7 @@ bool IsByteNEncrypted(size_t byte,
 
 template <typename T>
 bool ContainsZero(const T& data) {
-  base::span<const uint8_t> span = base::as_byte_span(data);
-  // TODO(crbug.com/40284755): We should compare the performance differences
-  // between `memchr` and `std::range::find`.
-  return UNSAFE_TODO(memchr(span.data(), 0, span.size())) != nullptr;
+  return std::ranges::contains(base::as_byte_span(data), uint8_t{0});
 }
 
 }  // namespace
@@ -323,41 +319,38 @@ bool Vp9FrameHeader::IsIntra() const {
 }
 
 VideoColorSpace Vp9FrameHeader::GetColorSpace() const {
-  VideoColorSpace ret;
-  ret.range = color_range ? gfx::ColorSpace::RangeID::FULL
-                          : gfx::ColorSpace::RangeID::LIMITED;
+  gfx::ColorSpace::RangeID range = color_range
+                                       ? gfx::ColorSpace::RangeID::FULL
+                                       : gfx::ColorSpace::RangeID::LIMITED;
   switch (color_space) {
     case Vp9ColorSpace::RESERVED:
     case Vp9ColorSpace::UNKNOWN:
-      break;
+      return VideoColorSpace(VideoColorSpace::PrimaryID::UNSPECIFIED,
+                             VideoColorSpace::TransferID::UNSPECIFIED,
+                             VideoColorSpace::MatrixID::UNSPECIFIED, range);
     case Vp9ColorSpace::BT_601:
     case Vp9ColorSpace::SMPTE_170:
-      ret.primaries = VideoColorSpace::PrimaryID::SMPTE170M;
-      ret.transfer = VideoColorSpace::TransferID::SMPTE170M;
-      ret.matrix = VideoColorSpace::MatrixID::SMPTE170M;
-      break;
+      return VideoColorSpace(VideoColorSpace::PrimaryID::SMPTE170M,
+                             VideoColorSpace::TransferID::SMPTE170M,
+                             VideoColorSpace::MatrixID::SMPTE170M, range);
     case Vp9ColorSpace::BT_709:
-      ret.primaries = VideoColorSpace::PrimaryID::BT709;
-      ret.transfer = VideoColorSpace::TransferID::BT709;
-      ret.matrix = VideoColorSpace::MatrixID::BT709;
-      break;
+      return VideoColorSpace(VideoColorSpace::PrimaryID::BT709,
+                             VideoColorSpace::TransferID::BT709,
+                             VideoColorSpace::MatrixID::BT709, range);
     case Vp9ColorSpace::SMPTE_240:
-      ret.primaries = VideoColorSpace::PrimaryID::SMPTE240M;
-      ret.transfer = VideoColorSpace::TransferID::SMPTE240M;
-      ret.matrix = VideoColorSpace::MatrixID::SMPTE240M;
-      break;
+      return VideoColorSpace(VideoColorSpace::PrimaryID::SMPTE240M,
+                             VideoColorSpace::TransferID::SMPTE240M,
+                             VideoColorSpace::MatrixID::SMPTE240M, range);
     case Vp9ColorSpace::BT_2020:
-      ret.primaries = VideoColorSpace::PrimaryID::BT2020;
-      ret.transfer = VideoColorSpace::TransferID::BT2020_10;
-      ret.matrix = VideoColorSpace::MatrixID::BT2020_NCL;
-      break;
+      return VideoColorSpace(VideoColorSpace::PrimaryID::BT2020,
+                             VideoColorSpace::TransferID::BT2020_10,
+                             VideoColorSpace::MatrixID::BT2020_NCL, range);
     case Vp9ColorSpace::SRGB:
-      ret.primaries = VideoColorSpace::PrimaryID::BT709;
-      ret.transfer = VideoColorSpace::TransferID::IEC61966_2_1;
-      ret.matrix = VideoColorSpace::MatrixID::BT709;
-      break;
+      return VideoColorSpace(VideoColorSpace::PrimaryID::BT709,
+                             VideoColorSpace::TransferID::IEC61966_2_1,
+                             VideoColorSpace::MatrixID::BT709, range);
   }
-  return ret;
+  return VideoColorSpace();
 }
 
 Vp9Parser::FrameInfo::FrameInfo() = default;
@@ -486,22 +479,19 @@ Vp9Parser::Vp9Parser() {
 
 Vp9Parser::~Vp9Parser() = default;
 
-void Vp9Parser::SetStream(const uint8_t* stream,
-                          off_t stream_size,
+void Vp9Parser::SetStream(base::span<const uint8_t> stream,
                           const std::vector<uint32_t>& spatial_layer_frame_size,
                           std::unique_ptr<DecryptConfig> stream_config) {
-  DCHECK(stream);
-  stream_ =
-      UNSAFE_TODO(base::span(stream, base::checked_cast<size_t>(stream_size)));
+  DCHECK(stream.data());
+  stream_ = stream;
   frames_.clear();
   spatial_layer_frame_size_ = spatial_layer_frame_size;
   stream_decrypt_config_ = std::move(stream_config);
 }
 
-void Vp9Parser::SetStream(const uint8_t* stream,
-                          off_t stream_size,
+void Vp9Parser::SetStream(base::span<const uint8_t> stream,
                           std::unique_ptr<DecryptConfig> stream_config) {
-  SetStream(stream, stream_size, {}, std::move(stream_config));
+  SetStream(stream, {}, std::move(stream_config));
 }
 
 void Vp9Parser::Reset() {
@@ -905,7 +895,7 @@ void Vp9Parser::SetupLoopFilter() {
   }
 
   if (loop_filter.delta_enabled) {
-    for (auto [lvl, level] : base::zip(loop_filter.lvl, levels)) {
+    for (auto [lvl, level] : std::views::zip(loop_filter.lvl, levels)) {
       lvl[Vp9RefType::VP9_FRAME_INTRA][0] = ClampLf(
           level + loop_filter.ref_deltas[Vp9RefType::VP9_FRAME_INTRA] * scale);
       lvl[Vp9RefType::VP9_FRAME_INTRA][1] = 0;
@@ -913,7 +903,8 @@ void Vp9Parser::SetupLoopFilter() {
       auto remain_lvl = base::span(lvl).subspan<1u>();
       auto remain_ref_deltas = base::span(loop_filter.ref_deltas).subspan<1u>();
       DCHECK_EQ(remain_lvl.size(), remain_ref_deltas.size());
-      for (auto [lvl_type, delta] : base::zip(remain_lvl, remain_ref_deltas)) {
+      for (auto [lvl_type, delta] :
+           std::views::zip(remain_lvl, remain_ref_deltas)) {
         std::ranges::transform(loop_filter.mode_deltas, lvl_type.begin(),
                                ClampLf, [level, delta, scale](auto m) {
                                  return level + (delta + m) * scale;
@@ -921,7 +912,7 @@ void Vp9Parser::SetupLoopFilter() {
       }
     }
   } else {
-    for (auto [lvl, level] : base::zip(loop_filter.lvl, levels)) {
+    for (auto [lvl, level] : std::views::zip(loop_filter.lvl, levels)) {
       std::ranges::fill(base::as_writable_byte_span(lvl), level);
     }
   }

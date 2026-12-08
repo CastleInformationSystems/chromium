@@ -123,13 +123,9 @@ PhoneHubManagerImpl::PhoneHubManagerImpl(
               message_sender_.get(),
               connection_scheduler_.get())),
       screen_lock_manager_(
-          features::IsEcheSWAEnabled()
-              ? std::make_unique<ScreenLockManagerImpl>(pref_service)
-              : nullptr),
+          std::make_unique<ScreenLockManagerImpl>(pref_service)),
       notification_interaction_handler_(
-          features::IsEcheSWAEnabled()
-              ? std::make_unique<NotificationInteractionHandlerImpl>()
-              : nullptr),
+          std::make_unique<NotificationInteractionHandlerImpl>()),
       notification_manager_(
           std::make_unique<NotificationManagerImpl>(message_sender_.get(),
                                                     user_action_recorder_.get(),
@@ -144,12 +140,10 @@ PhoneHubManagerImpl::PhoneHubManagerImpl(
       notification_processor_(
           std::make_unique<NotificationProcessor>(notification_manager_.get())),
       recent_apps_interaction_handler_(
-          features::IsEcheSWAEnabled()
-              ? std::make_unique<RecentAppsInteractionHandlerImpl>(
-                    pref_service,
-                    multidevice_setup_client,
-                    multidevice_feature_access_manager_.get())
-              : nullptr),
+          std::make_unique<RecentAppsInteractionHandlerImpl>(
+              pref_service,
+              multidevice_setup_client,
+              multidevice_feature_access_manager_.get())),
       app_stream_manager_(std::make_unique<AppStreamManager>()),
       phone_status_processor_(std::make_unique<PhoneStatusProcessor>(
           do_not_disturb_controller_.get(),
@@ -187,14 +181,12 @@ PhoneHubManagerImpl::PhoneHubManagerImpl(
           std::make_unique<InvalidConnectionDisconnector>(
               connection_manager_.get(),
               phone_model_.get())),
-      camera_roll_manager_(features::IsPhoneHubCameraRollEnabled()
-                               ? std::make_unique<CameraRollManagerImpl>(
-                                     message_receiver_.get(),
-                                     message_sender_.get(),
-                                     multidevice_setup_client,
-                                     connection_manager_.get(),
-                                     std::move(camera_roll_download_manager))
-                               : nullptr),
+      camera_roll_manager_(std::make_unique<CameraRollManagerImpl>(
+          message_receiver_.get(),
+          message_sender_.get(),
+          multidevice_setup_client,
+          connection_manager_.get(),
+          std::move(camera_roll_download_manager))),
       feature_setup_response_processor_(
           std::make_unique<FeatureSetupResponseProcessor>(
               message_receiver_.get(),

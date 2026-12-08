@@ -5,6 +5,7 @@
 #include "chrome/browser/ui/safety_hub/revoked_permissions_service.h"
 
 #include "base/check.h"
+#include "base/containers/flat_map.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/memory/scoped_refptr.h"
@@ -25,6 +26,7 @@
 #include "chrome/browser/ui/safety_hub/safety_hub_result.h"
 #include "chrome/browser/ui/safety_hub/safety_hub_service.h"
 #include "chrome/browser/ui/safety_hub/safety_hub_util.h"
+#include "chrome/browser/ui/safety_hub/unused_site_permissions_manager.h"
 #include "chrome/common/chrome_features.h"
 #include "components/content_settings/core/browser/content_settings_info.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
@@ -46,11 +48,14 @@
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/page.h"
+#include "content/public/browser/web_contents.h"
 #include "revoked_permissions_service.h"
 #include "url/origin.h"
 
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+#include "chrome/browser/safe_browsing/db/v5_get_hash_protocol_manager_factory.h"
 #include "chrome/browser/safe_browsing/safe_browsing_service.h"
+#include "components/safe_browsing/core/browser/db/v5_get_hash_protocol_manager.h"
 #endif
 
 namespace {
@@ -98,15 +103,13 @@ base::TimeDelta RevokedPermissionsService::GetRepeatedUpdateInterval() {
   return kUnusedSitePermissionsRepeatedUpdateInterval;
 }
 
-RevokedPermissionsService::TabHelper::TabHelper(
+RevokedPermissionsTabHelper::RevokedPermissionsTabHelper(
     content::WebContents* web_contents,
-    RevokedPermissionsService* unused_site_permission_service)
+    RevokedPermissionsService* revoked_permissions_service)
     : content::WebContentsObserver(web_contents),
-      content::WebContentsUserData<TabHelper>(*web_contents),
-      unused_site_permission_service_(
-          unused_site_permission_service->AsWeakPtr()) {}
+      revoked_permissions_service_(revoked_permissions_service->AsWeakPtr()) {}
 
-RevokedPermissionsService::TabHelper::~TabHelper() = default;
+RevokedPermissionsTabHelper::~RevokedPermissionsTabHelper() = default;
 
 PermissionsData::PermissionsData() = default;
 
@@ -114,28 +117,20 @@ PermissionsData::~PermissionsData() = default;
 
 PermissionsData::PermissionsData(const PermissionsData& other)
     : primary_pattern(other.primary_pattern),
-      permission_types(other.permission_types),
       constraints(other.constraints.Clone()),
       revocation_type(other.revocation_type) {
-  chooser_permissions_data = other.chooser_permissions_data.Clone();
-}
-
-void RevokedPermissionsService::TabHelper::PrimaryPageChanged(
-    content::Page& page) {
-  Profile* profile =
-      Profile::FromBrowserContext(web_contents()->GetBrowserContext());
-  DisruptiveNotificationPermissionsManager::MaybeReportFalsePositive(
-      profile, page.GetMainDocument().GetLastCommittedURL(),
-      DisruptiveNotificationPermissionsManager::FalsePositiveReason::kPageVisit,
-      page.GetMainDocument().GetPageUkmSourceId());
-
-  if (unused_site_permission_service_) {
-    unused_site_permission_service_->OnPageVisited(
-        page.GetMainDocument().GetLastCommittedOrigin());
+  for (const auto& [type, value] : other.permissions) {
+    permissions[type] = value.Clone();
   }
 }
 
-WEB_CONTENTS_USER_DATA_KEY_IMPL(RevokedPermissionsService::TabHelper);
+void RevokedPermissionsTabHelper::PrimaryPageChanged(content::Page& page) {
+  if (revoked_permissions_service_) {
+    revoked_permissions_service_->OnPageVisited(
+        page.GetMainDocument().GetLastCommittedOrigin(),
+        page.GetMainDocument().GetPageUkmSourceId());
+  }
+}
 
 RevokedPermissionsService::RevokedPermissionsService(
     content::BrowserContext* browser_context,
@@ -150,11 +145,11 @@ RevokedPermissionsService::RevokedPermissionsService(
   pref_change_registrar_->Init(prefs);
 
 #if BUILDFLAG(IS_ANDROID)
-    pref_change_registrar_->Add(
-        safety_hub_prefs::kUnusedSitePermissionsRevocationEnabled,
-        base::BindRepeating(&RevokedPermissionsService::
-                                OnPermissionsAutorevocationControlChanged,
-                            base::Unretained(this)));
+  pref_change_registrar_->Add(
+      safety_hub_prefs::kUnusedSitePermissionsRevocationEnabled,
+      base::BindRepeating(
+          &RevokedPermissionsService::OnPermissionsAutorevocationControlChanged,
+          base::Unretained(this)));
 #else   // BUILDFLAG(IS_ANDROID)
   pref_change_registrar_->Add(
       safety_hub_prefs::kUnusedSitePermissionsRevocationEnabled,
@@ -163,20 +158,25 @@ RevokedPermissionsService::RevokedPermissionsService(
           base::Unretained(this)));
 #endif  // BUILDFLAG(IS_ANDROID)
 
-    RevokedPermissionsOSNotificationDisplayManager*
-        notification_display_manager =
-            RevokedPermissionsOSNotificationDisplayManagerFactory::
-                GetForProfile(Profile::FromBrowserContext(browser_context_));
-    abusive_notification_manager_ =
-        std::make_unique<AbusiveNotificationPermissionsManager>(
+  RevokedPermissionsOSNotificationDisplayManager* notification_display_manager =
+      RevokedPermissionsOSNotificationDisplayManagerFactory::GetForProfile(
+          Profile::FromBrowserContext(browser_context_));
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
-            g_browser_process->safe_browsing_service()
-                ? g_browser_process->safe_browsing_service()->database_manager()
-                : nullptr,
-#else
-          nullptr,
+  auto* v5_manager =
+      safe_browsing::V5GetHashProtocolManagerFactory::GetForBrowserContext(
+          browser_context_);
 #endif
-            hcsm(), pref_change_registrar_->prefs());
+  abusive_notification_manager_ =
+      std::make_unique<AbusiveNotificationPermissionsManager>(
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+          g_browser_process->safe_browsing_service()
+              ? g_browser_process->safe_browsing_service()->database_manager()
+              : nullptr,
+          v5_manager ? v5_manager->GetWeakPtr() : nullptr,
+#else
+          nullptr, nullptr,
+#endif
+          hcsm(), pref_change_registrar_->prefs());
 
   pref_change_registrar_->Add(
       prefs::kSafeBrowsingEnabled,
@@ -244,16 +244,15 @@ void RevokedPermissionsService::OnContentSettingChanged(
       (IsAbusiveNotificationAutoRevocationEnabled() &&
        abusive_notification_manager_->IsRevocationRunning()) ||
       (disruptive_notification_manager_ &&
-       disruptive_notification_manager_->IsChangingContentSettings());
+       disruptive_notification_manager_->IsRevocationRunning());
   if (is_revocation_running) {
     return;
   }
 
   if (content_settings::IsPermissionEligibleForAutoRevocation(
           content_type_set.GetType())) {
-    unused_site_permissions_manager_
-        ->DeletePatternFromRevokedUnusedSitePermissionList(primary_pattern,
-                                                           secondary_pattern);
+    unused_site_permissions_manager_->OnPermissionChanged(primary_pattern,
+                                                          secondary_pattern);
   }
 
   if (content_type_set.GetType() == ContentSettingsType::NOTIFICATIONS) {
@@ -291,12 +290,11 @@ void RevokedPermissionsService::Shutdown() {
 void RevokedPermissionsService::RegrantPermissionsForOrigin(
     const url::Origin& origin) {
   if (IsAbusiveNotificationAutoRevocationEnabled()) {
-    abusive_notification_manager_->RegrantPermissionForOriginIfNecessary(
-        origin.GetURL());
+    abusive_notification_manager_->RegrantPermissionForOrigin(origin);
   }
 
   if (disruptive_notification_manager_) {
-    disruptive_notification_manager_->RegrantPermissionForUrl(origin.GetURL());
+    disruptive_notification_manager_->RegrantPermissionForOrigin(origin);
   }
 
   unused_site_permissions_manager_->RegrantPermissionsForOrigin(origin);
@@ -304,18 +302,21 @@ void RevokedPermissionsService::RegrantPermissionsForOrigin(
 
 void RevokedPermissionsService::UndoRegrantPermissionsForOrigin(
     const PermissionsData& permissions_data) {
+  std::set<ContentSettingsType> permission_types;
+  for (const auto& [type, value] : permissions_data.permissions) {
+    permission_types.insert(type);
+  }
+  GURL rep_url = permissions_data.primary_pattern.ToRepresentativeUrl();
+  CHECK(rep_url.is_valid());
+  url::Origin origin = url::Origin::Create(rep_url);
   if (IsAbusiveNotificationAutoRevocationEnabled()) {
-    abusive_notification_manager_->UndoRegrantPermissionForOriginIfNecessary(
-        GURL(permissions_data.primary_pattern.ToString()),
-        permissions_data.permission_types,
-        permissions_data.constraints.Clone());
+    abusive_notification_manager_->UndoRegrantPermissionForOrigin(
+        origin, permission_types, permissions_data.constraints.Clone());
   }
 
   if (disruptive_notification_manager_) {
-    disruptive_notification_manager_->UndoRegrantPermissionForUrl(
-        GURL(permissions_data.primary_pattern.ToString()),
-        permissions_data.permission_types,
-        permissions_data.constraints.Clone());
+    disruptive_notification_manager_->UndoRegrantPermissionForOrigin(
+        origin, permission_types, permissions_data.constraints.Clone());
   }
 
   unused_site_permissions_manager_->UndoRegrantPermissionsForOrigin(
@@ -331,25 +332,27 @@ void RevokedPermissionsService::ClearRevokedPermissionsList() {
     disruptive_notification_manager_->ClearRevokedPermissionsList();
   }
 
-  for (const auto& revoked_permissions : hcsm()->GetSettingsForOneType(
-           ContentSettingsType::REVOKED_UNUSED_SITE_PERMISSIONS)) {
-    unused_site_permissions_manager_
-        ->DeletePatternFromRevokedUnusedSitePermissionList(
-            revoked_permissions.primary_pattern,
-            revoked_permissions.secondary_pattern);
-  }
+  unused_site_permissions_manager_->ClearRevokedPermissionsList();
 }
 
 // Called by TabHelper when a URL was visited.
-void RevokedPermissionsService::OnPageVisited(const url::Origin& origin) {
+void RevokedPermissionsService::OnPageVisited(const url::Origin& origin,
+                                              ukm::SourceId ukm_source_id) {
   CHECK(unused_site_permissions_manager_);
   unused_site_permissions_manager_->OnPageVisited(origin);
+  if (disruptive_notification_manager_) {
+    disruptive_notification_manager_->OnPageVisited(origin, ukm_source_id);
+  }
 }
 
 base::OnceCallback<std::unique_ptr<SafetyHubResult>()>
 RevokedPermissionsService::GetBackgroundTask() {
+  bool revocation_backfill_completed =
+      pref_change_registrar_->prefs()->GetBoolean(
+          safety_hub_prefs::kUnusedSitePermissionsRevocationBackfillCompleted);
   return base::BindOnce(&UnusedSitePermissionsManager::UpdateOnBackgroundThread,
-                        clock_, base::WrapRefCounted(hcsm()));
+                        clock_, base::WrapRefCounted(hcsm()),
+                        revocation_backfill_completed);
 }
 
 std::unique_ptr<SafetyHubResult> RevokedPermissionsService::UpdateOnUIThread(
@@ -369,51 +372,18 @@ std::unique_ptr<SafetyHubResult> RevokedPermissionsService::UpdateOnUIThread(
 
 std::unique_ptr<RevokedPermissionsResult>
 RevokedPermissionsService::GetRevokedPermissions() {
-  ContentSettingsForOneType settings = hcsm()->GetSettingsForOneType(
-      ContentSettingsType::REVOKED_UNUSED_SITE_PERMISSIONS);
   auto result = std::make_unique<RevokedPermissionsResult>();
 
-  for (const auto& revoked_permissions : settings) {
-    PermissionsData permissions_data;
-    permissions_data.primary_pattern = revoked_permissions.primary_pattern;
-    const base::Value& stored_value = revoked_permissions.setting_value;
-    CHECK(stored_value.is_dict());
-
-    const base::ListValue* type_list =
-        stored_value.GetDict().FindList(permissions::kRevokedKey);
-    CHECK(type_list);
-    for (const base::Value& type_value : *type_list) {
-      // To avoid crashes for unknown types skip integer values.
-      if (type_value.is_int()) {
-        continue;
-      }
-
-      ContentSettingsType type =
-          UnusedSitePermissionsManager::ConvertKeyToContentSettingsType(
-              type_value.GetString());
-      permissions_data.permission_types.insert(type);
-    }
-
-    permissions_data.constraints = content_settings::ContentSettingConstraints(
-        revoked_permissions.metadata.expiration() -
-        revoked_permissions.metadata.lifetime());
-    permissions_data.constraints.set_lifetime(
-        revoked_permissions.metadata.lifetime());
-
-    auto* chooser_permissions_data_dict = stored_value.GetDict().FindDict(
-        permissions::kRevokedChooserPermissionsKey);
-    if (chooser_permissions_data_dict) {
-      permissions_data.chooser_permissions_data =
-          chooser_permissions_data_dict->Clone();
-    }
-
+  for (auto& permissions_data :
+       unused_site_permissions_manager_->GetRevokedPermissions()) {
     // If the origin has a revoked notification, add `NOTIFICATIONS` to
     // the list of revoked permissions.
-    const GURL& url = GURL(revoked_permissions.primary_pattern.ToString());
+    const GURL url(permissions_data.primary_pattern.ToString());
     if (safety_hub_util::IsUrlRevokedAbusiveNotification(hcsm(), url)) {
       CHECK(IsAbusiveNotificationAutoRevocationEnabled());
-      permissions_data.permission_types.insert(
-          static_cast<ContentSettingsType>(ContentSettingsType::NOTIFICATIONS));
+      permissions_data.permissions.insert(std::make_pair(
+          static_cast<ContentSettingsType>(ContentSettingsType::NOTIFICATIONS),
+          base::Value()));
 
       // Update `constraints` to one with the latest expiration.
       content_settings::SettingInfo info;
@@ -422,7 +392,7 @@ RevokedPermissionsService::GetRevokedPermissions() {
           ContentSettingsType::REVOKED_ABUSIVE_NOTIFICATION_PERMISSIONS,
           &info));
       CHECK(!stored_abusive_value.is_none());
-      if (revoked_permissions.metadata.expiration() <
+      if (permissions_data.constraints.expiration() <
           info.metadata.expiration()) {
         permissions_data.constraints = GetConstraintFromInfo(info);
       }
@@ -442,8 +412,9 @@ RevokedPermissionsService::GetRevokedPermissions() {
                    IsUrlRevokedDisruptiveNotification(hcsm(), url)) {
       // If the origin has a revoked disruptive notification, add
       // `NOTIFICATIONS` to the list of revoked permissions.
-      permissions_data.permission_types.insert(
-          static_cast<ContentSettingsType>(ContentSettingsType::NOTIFICATIONS));
+      permissions_data.permissions.insert(std::make_pair(
+          static_cast<ContentSettingsType>(ContentSettingsType::NOTIFICATIONS),
+          base::Value()));
       // Update `constraints` to one with the latest expiration.
       content_settings::SettingInfo info;
       base::Value stored_disruptive_value(hcsm()->GetWebsiteSetting(
@@ -451,7 +422,7 @@ RevokedPermissionsService::GetRevokedPermissions() {
           ContentSettingsType::REVOKED_DISRUPTIVE_NOTIFICATION_PERMISSIONS,
           &info));
       CHECK(!stored_disruptive_value.is_none());
-      if (revoked_permissions.metadata.expiration() <
+      if (permissions_data.constraints.expiration() <
           info.metadata.expiration()) {
         permissions_data.constraints = GetConstraintFromInfo(info);
       }
@@ -462,7 +433,7 @@ RevokedPermissionsService::GetRevokedPermissions() {
           PermissionsRevocationType::kUnusedPermissions;
     }
 
-    result->AddRevokedPermission(permissions_data);
+    result->AddRevokedPermission(std::move(permissions_data));
   }
 
   ContentSettingsForOneType revoked_abusive_notification_settings =
@@ -479,8 +450,9 @@ RevokedPermissionsService::GetRevokedPermissions() {
     PermissionsData permissions_data;
     permissions_data.primary_pattern =
         revoked_abusive_notification_permission.primary_pattern;
-    permissions_data.permission_types.insert(
-        static_cast<ContentSettingsType>(ContentSettingsType::NOTIFICATIONS));
+    permissions_data.permissions.insert(std::make_pair(
+        static_cast<ContentSettingsType>(ContentSettingsType::NOTIFICATIONS),
+        base::Value()));
 
     permissions_data.constraints = content_settings::ContentSettingConstraints(
         revoked_abusive_notification_permission.metadata.expiration() -
@@ -497,12 +469,12 @@ RevokedPermissionsService::GetRevokedPermissions() {
           PermissionsRevocationType::kAbusiveNotificationPermissions;
     }
 
-    result->AddRevokedPermission(permissions_data);
+    result->AddRevokedPermission(std::move(permissions_data));
   }
 
   if (disruptive_notification_manager_) {
     ContentSettingsForOneType revoked_disruptive_notifications =
-        disruptive_notification_manager_->GetRevokedNotifications(hcsm());
+        disruptive_notification_manager_->GetRevokedPermissions();
     for (const auto& permission : revoked_disruptive_notifications) {
       // Skip origins with revoked unused site permissions, since these were
       // handled above.
@@ -520,8 +492,9 @@ RevokedPermissionsService::GetRevokedPermissions() {
       }
       PermissionsData permissions_data;
       permissions_data.primary_pattern = permission.primary_pattern;
-      permissions_data.permission_types.insert(
-          static_cast<ContentSettingsType>(ContentSettingsType::NOTIFICATIONS));
+      permissions_data.permissions.insert(std::make_pair(
+          static_cast<ContentSettingsType>(ContentSettingsType::NOTIFICATIONS),
+          base::Value()));
 
       permissions_data.constraints =
           content_settings::ContentSettingConstraints(
@@ -532,7 +505,7 @@ RevokedPermissionsService::GetRevokedPermissions() {
       permissions_data.revocation_type =
           PermissionsRevocationType::kDisruptiveNotificationPermissions;
 
-      result->AddRevokedPermission(permissions_data);
+      result->AddRevokedPermission(std::move(permissions_data));
     }
   }
 
@@ -543,13 +516,8 @@ void RevokedPermissionsService::RestoreDeletedRevokedPermissionsList(
     const std::vector<PermissionsData>& permissions_data_list) {
   for (const auto& permissions_data : permissions_data_list) {
     if (IsUnusedPermissionRevocation(permissions_data.revocation_type)) {
-      unused_site_permissions_manager_
-          ->StorePermissionInUnusedSitePermissionSetting(
-              permissions_data.permission_types,
-              permissions_data.chooser_permissions_data,
-              permissions_data.constraints.Clone(),
-              permissions_data.primary_pattern,
-              ContentSettingsPattern::Wildcard());
+      unused_site_permissions_manager_->RestoreDeletedRevokedPermission(
+          permissions_data);
     }
 
     if (IsAbusiveNotificationAutoRevocationEnabled() &&
@@ -578,12 +546,6 @@ void RevokedPermissionsService::OnPermissionsAutorevocationControlChanged() {
   } else {
     StopTimer();
   }
-}
-
-std::vector<ContentSettingEntry>
-RevokedPermissionsService::GetTrackedUnusedPermissionsForTesting() {
-  return unused_site_permissions_manager_
-      ->GetTrackedUnusedPermissionsForTesting();  // IN-TEST
 }
 
 void RevokedPermissionsService::SetClockForTesting(base::Clock* clock) {

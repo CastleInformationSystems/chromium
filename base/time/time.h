@@ -461,12 +461,28 @@ class TimeBase {
   // the other subclasses can vary each time the application is restarted.
   constexpr TimeDelta since_origin() const;
 
+  // Returns |this| snapped to the next tick, given a |tick_phase| and
+  // repeating |tick_interval| in both directions. |this| may be before,
+  // after, or equal to the |tick_phase|.
+  constexpr TimeClass SnappedToNextTick(TimeClass tick_phase,
+                                        TimeDelta tick_interval) const {
+    // |interval_offset| is the offset from |this| to the next multiple of
+    // |tick_interval| after |tick_phase|, possibly negative if in the past.
+    TimeDelta interval_offset = (tick_phase - *this) % tick_interval;
+    // If |this| is exactly on the interval (i.e. offset==0), don't adjust.
+    // Otherwise, if |tick_phase| was in the past, adjust forward to the next
+    // tick after |this|.
+    if (!interval_offset.is_zero() && tick_phase < *this) {
+      interval_offset += tick_interval;
+    }
+    return *this + interval_offset;
+  }
+
   // Compute the difference between two times.
 #if !defined(__aarch64__) && BUILDFLAG(IS_ANDROID)
   NOINLINE  // https://crbug.com/1369775
 #endif
-      constexpr TimeDelta
-      operator-(const TimeBase<TimeClass>& other) const;
+      constexpr TimeDelta operator-(const TimeBase<TimeClass>& other) const;
 
   // Return a new time modified by some delta.
   constexpr TimeClass operator+(TimeDelta delta) const;
@@ -526,7 +542,7 @@ class BASE_EXPORT Time : public time_internal::TimeBase<Time> {
   // following: ((1970-1601)*365+89)*24*60*60*1000*1000, where 89 is the number
   // of leap year days between 1601 and 1970: (1970-1601)/4 excluding 1700,
   // 1800, and 1900.
-  static constexpr int64_t kTimeTToMicrosecondsOffset =
+  static constexpr int64_t kMicrosecondsFromWindowsToUnixEpoch =
       INT64_C(11644473600000000);
 
 #if BUILDFLAG(IS_WIN)
@@ -607,7 +623,9 @@ class BASE_EXPORT Time : public time_internal::TimeBase<Time> {
   constexpr Time() : TimeBase(0) {}
 
   // Returns the time for epoch in Unix-like system (Jan 1, 1970).
-  static constexpr Time UnixEpoch() { return Time(kTimeTToMicrosecondsOffset); }
+  static constexpr Time UnixEpoch() {
+    return Time(kMicrosecondsFromWindowsToUnixEpoch);
+  }
 
   // Returns the current time. Watch out, the system might adjust its clock
   // in which case time will actually go backwards. We don't guarantee that
@@ -738,18 +756,6 @@ class BASE_EXPORT Time : public time_internal::TimeBase<Time> {
   // This is provided for testing only, and is not tracked in a thread-safe
   // way.
   static bool IsHighResolutionTimerInUse();
-
-  // The following two functions are used to report the fraction of elapsed time
-  // that the high resolution timer is activated.
-  // ResetHighResolutionTimerUsage() resets the cumulative usage and starts the
-  // measurement interval and GetHighResolutionTimerUsage() returns the
-  // percentage of time since the reset that the high resolution timer was
-  // activated.
-  // ResetHighResolutionTimerUsage() must be called at least once before calling
-  // GetHighResolutionTimerUsage(); otherwise the usage result would be
-  // undefined.
-  static void ResetHighResolutionTimerUsage();
-  static double GetHighResolutionTimerUsage();
 #endif  // BUILDFLAG(IS_WIN)
 
   // Converts an exploded structure representing either the local time or UTC
@@ -806,8 +812,23 @@ class BASE_EXPORT Time : public time_internal::TimeBase<Time> {
 
   // The following two functions round down the time to the nearest day in
   // either UTC or local time. It will represent midnight on that day.
+  //
+  // NOTE: Do not add `base::Days(N)` directly to `LocalMidnight()` to compute
+  // midnight on another local calendar day, as Daylight Saving Time transitions
+  // make some local days 23 or 25 hours long. Use `NextLocalMidnight()` or
+  // `LocalMidnightWithOffset()` instead.
   Time UTCMidnight() const { return Midnight(false); }
   Time LocalMidnight() const { return Midnight(true); }
+
+  // Returns local midnight on the calendar day `day_offset` days from the
+  // local calendar day of this Time (e.g., `day_offset = 1` returns midnight at
+  // the start of the next local day; `day_offset = -1` returns midnight at the
+  // start of the previous local day). Accounts for Daylight Saving Time
+  // transitions where a local calendar day may not be 24 hours long.
+  // Note: This is a precise "days" offset; e.g. "+365" does *not* guarantee
+  // "next year" (due to leap years), etc.
+  Time LocalMidnightWithOffset(int day_offset) const;
+  Time NextLocalMidnight() const { return LocalMidnightWithOffset(1); }
 
   // For legacy deserialization only. Converts an integer value representing
   // Time to a class. This may be used when deserializing a |Time| structure,
@@ -1280,32 +1301,6 @@ class BASE_EXPORT TimeTicks : public time_internal::TimeBase<TimeTicks> {
 
 #endif  // BUILDFLAG(IS_ANDROID)
 
-  // Get an estimate of the TimeTick value at the time of the UnixEpoch. Because
-  // Time and TimeTicks respond differently to user-set time and NTP
-  // adjustments, this number is only an estimate. Nevertheless, this can be
-  // useful when you need to relate the value of TimeTicks to a real time and
-  // date. Note: Upon first invocation, this function takes a snapshot of the
-  // realtime clock to establish a reference point.  This function will return
-  // the same value for the duration of the application, but will be different
-  // in future application runs.
-  // DEPRECATED:
-  // Because TimeTicks increments can get suspended on some platforms (e.g. Mac)
-  // and because this function returns a static value, this value will not get
-  // suspension time into account on those platforms.
-  // As TimeTicks is intended to be used to track a process duration and not an
-  // absolute time, if you plan to use this function, please consider using a
-  // Time instead.
-  // TODO(crbug.com/355423207): Remove function.
-  static TimeTicks UnixEpoch();
-
-  static void SetSharedUnixEpoch(TimeTicks);
-
-  // Returns |this| snapped to the next tick, given a |tick_phase| and
-  // repeating |tick_interval| in both directions. |this| may be before,
-  // after, or equal to the |tick_phase|.
-  TimeTicks SnappedToNextTick(TimeTicks tick_phase,
-                              TimeDelta tick_interval) const;
-
   // Returns an enum indicating the underlying clock being used to generate
   // TimeTicks timestamps. This function should only be used for debugging and
   // logging purposes.
@@ -1346,6 +1341,10 @@ BASE_EXPORT std::ostream& operator<<(std::ostream& os, TimeTicks time_ticks);
 // Behaves similarly to `TimeTicks` (a monotonically non-decreasing clock time)
 // with the main difference being that `LiveTicks` is guaranteed not to advance
 // while the system is suspended.
+//
+// TODO(crbug.com/567134137): Fully define "while the system is suspended",
+// e.g. how LiveTicks behaves in intermediate low-power modes like Windows
+// "Modern Standby".
 class BASE_EXPORT LiveTicks : public time_internal::TimeBase<LiveTicks> {
  public:
   constexpr LiveTicks() : TimeBase(0) {}
@@ -1361,6 +1360,51 @@ class BASE_EXPORT LiveTicks : public time_internal::TimeBase<LiveTicks> {
 
 // For logging use only.
 BASE_EXPORT std::ostream& operator<<(std::ostream& os, LiveTicks live_ticks);
+
+namespace time_internal {
+
+// RealTicks ------------------------------------------------------------------
+
+// Behaves similarly to `TimeTicks` (a monotonically non-decreasing clock time)
+// with the main difference being that `RealTicks` always returns clock ticks
+// since the system booted, continuing to advance while the system is suspended.
+//
+// IMPORTANT: `RealTicks` is GUARANTEED to advance in lockstep with `LiveTicks`
+// as long as the system is awake (not suspended). On all platforms, both clocks
+// are derived from the exact same underlying time source with an identical
+// ticking rate; they never drift relative to each other while awake, differing
+// solely by an offset representing cumulative time spent in system suspension.
+//
+// This is internal to base (e.g. for `ElapsedNoSleepTimer`).
+class BASE_EXPORT RealTicks : public TimeBase<RealTicks> {
+ public:
+  constexpr RealTicks() : TimeBase(0) {}
+  static RealTicks Now();
+
+ private:
+  friend class TimeBase<RealTicks>;
+
+  // Please use Now() to create a new object. This is for internal use
+  // and testing.
+  constexpr explicit RealTicks(int64_t us) : TimeBase(us) {}
+};
+
+// For logging use only.
+BASE_EXPORT std::ostream& operator<<(std::ostream& os, RealTicks real_ticks);
+
+struct BASE_EXPORT LiveAndRealTicks {
+  LiveTicks live;
+  RealTicks real;
+  // Upper bound on sampling error resulting from non-atomic clock reads and
+  // independent microsecond truncation.
+  TimeDelta max_error;
+};
+
+// Reads LiveTicks and RealTicks, making a best effort to be atomic without
+// locking.
+BASE_EXPORT LiveAndRealTicks SampleLiveAndRealTicks();
+
+}  // namespace time_internal
 
 // ThreadTicks ----------------------------------------------------------------
 

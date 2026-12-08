@@ -4,20 +4,21 @@
 
 #include "chrome/browser/ui/side_panel/side_panel_action_callback.h"
 
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/side_panel/side_panel_ui.h"
 
 namespace {
 constexpr std::underlying_type_t<SidePanelOpenTrigger>
-    kInvalidSidePanelOpenTrigger = -1;
+    kDefaultSidePanelOpenTrigger =
+        static_cast<std::underlying_type_t<SidePanelOpenTrigger>>(
+            SidePanelOpenTrigger::kUnknown);
 }
 
 DEFINE_UI_CLASS_PROPERTY_TYPE(SidePanelOpenTrigger)
 DEFINE_UI_CLASS_PROPERTY_KEY(std::underlying_type_t<SidePanelOpenTrigger>,
                              kSidePanelOpenTriggerKey,
-                             kInvalidSidePanelOpenTrigger)
+                             kDefaultSidePanelOpenTrigger)
 
 actions::ActionItem::InvokeActionCallback CreateToggleSidePanelActionCallback(
     SidePanelEntryKey key,
@@ -30,7 +31,10 @@ actions::ActionItem::InvokeActionCallback CreateToggleSidePanelActionCallback(
                 context.GetProperty(kSidePanelOpenTriggerKey));
         CHECK_GE(open_trigger, SidePanelOpenTrigger::kMinValue);
         CHECK_LE(open_trigger, SidePanelOpenTrigger::kMaxValue);
-        bwi->GetFeatures().side_panel_ui()->Toggle(key, open_trigger);
+// TODO(crbug.com/489780669): Temporarily disabled until a coordinator is made.
+#if !BUILDFLAG(IS_ANDROID)
+        SidePanelUI::From(bwi)->Toggle(key, open_trigger);
+#endif
       },
       key, bwi);
 }

@@ -12,7 +12,6 @@
 #include "base/time/clock.h"
 #include "base/time/default_clock.h"
 #include "base/time/time.h"
-#include "chrome/browser/ui/views/frame/browser_view.h"
 #include "components/user_education/common/feature_promo/feature_promo_precondition.h"
 #include "components/user_education/common/feature_promo/feature_promo_result.h"
 #include "components/user_education/common/feature_promo/impl/typed_data_collection.h"
@@ -22,6 +21,10 @@
 #include "ui/views/event_monitor.h"
 #include "ui/views/view.h"
 #include "ui/views/view_observer.h"
+
+class BrowserView;
+class BrowserWindowInterface;
+class ToolbarController;
 
 DECLARE_FEATURE_PROMO_PRECONDITION_IDENTIFIER_VALUE(kWindowActivePrecondition);
 DECLARE_FEATURE_PROMO_PRECONDITION_IDENTIFIER_VALUE(
@@ -56,7 +59,7 @@ class WindowActivePrecondition
 class ContentNotFullscreenPrecondition
     : public user_education::FeaturePromoPreconditionBase {
  public:
-  explicit ContentNotFullscreenPrecondition(Browser& browser);
+  explicit ContentNotFullscreenPrecondition(BrowserWindowInterface& browser);
   ~ContentNotFullscreenPrecondition() override;
 
   // FeaturePromoPreconditionBase:
@@ -64,7 +67,7 @@ class ContentNotFullscreenPrecondition
       user_education::UnownedTypedDataCollection& data) const override;
 
  private:
-  const raw_ref<Browser> browser_;
+  const raw_ref<BrowserWindowInterface> browser_;
 };
 
 // Precondition that the Omnibox isn't open.
@@ -91,6 +94,13 @@ class ToolbarNotCollapsedPrecondition
  public:
   explicit ToolbarNotCollapsedPrecondition(BrowserView& browser_view);
   ~ToolbarNotCollapsedPrecondition() override;
+
+  // Returns whether the toolbar has overflowed in tests, checking
+  // `kToolbarForwardButtonElementId` via `controller` when present or whether
+  // `container_view`'s minimum width exceeds its current width when the WebUI
+  // toolbar manages overflow without a `ToolbarController`.
+  static bool IsOverflowedForTesting(const ToolbarController* controller,
+                                     const views::View* container_view);
 
   // FeaturePromoPreconditionBase:
   user_education::FeaturePromoResult CheckPrecondition(

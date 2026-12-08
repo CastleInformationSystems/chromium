@@ -17,11 +17,11 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "build/build_config.h"
+#include "components/browser_actuator/public/features.h"
 #include "components/gcm_driver/instance_id/instance_id_driver.h"
 #include "components/prefs/pref_registry.h"
 #include "components/prefs/pref_service_factory.h"
 #include "components/sharing_message/features.h"
-#include "components/sharing_message/pref_names.h"
 #include "components/sharing_message/sharing_constants.h"
 #include "components/sharing_message/sharing_device_registration_result.h"
 #include "components/sharing_message/sharing_sync_preference.h"
@@ -30,7 +30,6 @@
 #include "components/sync_device_info/fake_device_info_sync_service.h"
 #include "components/sync_preferences/pref_service_mock_factory.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
-#include "google_apis/gcm/engine/account_mapping.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -115,29 +114,17 @@ class SharingDeviceRegistrationImplTest : public testing::Test {
  public:
   SharingDeviceRegistrationImplTest()
       : sync_prefs_(&prefs_, &fake_device_info_sync_service_),
-        sharing_device_registration_(pref_service_.get(),
-                                     &sync_prefs_,
-                                     &mock_instance_id_driver_,
-                                     &test_sync_service_) {
+        sharing_device_registration_(
+            &sync_prefs_,
+            &mock_instance_id_driver_,
+            &test_sync_service_,
+            /*glic_experimental_triggering_supported=*/false) {
     SharingSyncPreference::RegisterProfilePrefs(prefs_.registry());
-  }
-
-  static std::unique_ptr<PrefService> CreatePrefServiceAndRegisterPrefs() {
-    scoped_refptr<user_prefs::PrefRegistrySyncable> registry(
-        new user_prefs::PrefRegistrySyncable());
-    registry->RegisterBooleanPref(prefs::kSharedClipboardEnabled, true);
-    PrefServiceFactory factory;
-    factory.set_user_prefs(base::MakeRefCounted<TestingPrefStore>());
-    return factory.Create(registry);
   }
 
   void SetUp() override {
     ON_CALL(mock_instance_id_driver_, GetInstanceID(testing::_))
         .WillByDefault(testing::Return(&fake_instance_id_));
-  }
-
-  void SetSharedClipboardPolicy(bool val) {
-    pref_service_->SetBoolean(prefs::kSharedClipboardEnabled, val);
   }
 
   void RegisterDeviceSync() {
@@ -170,35 +157,35 @@ class SharingDeviceRegistrationImplTest : public testing::Test {
     fake_instance_id_.SetFCMResult(result);
   }
 
-  std::set<sync_pb::SharingSpecificFields::EnabledFeatures>
-  GetExpectedEnabledFeatures() {
-    std::set<sync_pb::SharingSpecificFields::EnabledFeatures> features;
-
-    // IsClickToCallSupported() involves JNI call which is hard to test.
-    if (sharing_device_registration_.IsClickToCallSupported()) {
-      features.insert(sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2);
-    }
-
-    // Shared clipboard should always be supported.
-    features.insert(sync_pb::SharingSpecificFields::SHARED_CLIPBOARD_V2);
+  std::set<syncer::DeviceInfo::SharingFeature> GetExpectedEnabledFeatures() {
+    std::set<syncer::DeviceInfo::SharingFeature> features;
 
     if (sharing_device_registration_.IsRemoteCopySupported()) {
-      features.insert(sync_pb::SharingSpecificFields::REMOTE_COPY);
+      features.insert(syncer::DeviceInfo::SharingFeature::kRemoteCopy);
     }
 
     if (sharing_device_registration_.IsSmsFetcherSupported()) {
-      features.insert(sync_pb::SharingSpecificFields::SMS_FETCHER);
+      features.insert(syncer::DeviceInfo::SharingFeature::kSmsFetcher);
     }
 
     if (supports_opt_guide()) {
-      features.insert(
-          sync_pb::SharingSpecificFields::OPTIMIZATION_GUIDE_PUSH_NOTIFICATION);
+      features.insert(syncer::DeviceInfo::SharingFeature::
+                          kOptimizationGuidePushNotification);
     }
 
     if (sharing_device_registration_
             .IsOneTimeTokenBackendNotificationSupported()) {
       features.insert(
-          sync_pb::SharingSpecificFields::ONE_TIME_TOKEN_BACKEND_NOTIFICATION);
+          syncer::DeviceInfo::SharingFeature::kOneTimeTokenBackendNotification);
+    }
+
+    if (sharing_device_registration_.IsGlicExperimentalTriggeringSupported()) {
+      features.insert(
+          syncer::DeviceInfo::SharingFeature::kGlicExperimentalTriggering);
+    }
+
+    if (sharing_device_registration_.IsBrowserActuatorSupported()) {
+      features.insert(syncer::DeviceInfo::SharingFeature::kBrowserActuator);
     }
 
     return features;
@@ -220,8 +207,6 @@ class SharingDeviceRegistrationImplTest : public testing::Test {
   syncer::FakeDeviceInfoSyncService fake_device_info_sync_service_;
   FakeInstanceID fake_instance_id_;
 
-  std::unique_ptr<PrefService> pref_service_ =
-      CreatePrefServiceAndRegisterPrefs();
   SharingSyncPreference sync_prefs_;
   syncer::TestSyncService test_sync_service_;
   SharingDeviceRegistrationImpl sharing_device_registration_;
@@ -233,18 +218,6 @@ class SharingDeviceRegistrationImplTest : public testing::Test {
 };
 
 }  // namespace
-
-TEST_F(SharingDeviceRegistrationImplTest, IsSharedClipboardSupported_True) {
-  SetSharedClipboardPolicy(true);
-
-  EXPECT_TRUE(sharing_device_registration_.IsSharedClipboardSupported());
-}
-
-TEST_F(SharingDeviceRegistrationImplTest, IsSharedClipboardSupported_False) {
-  SetSharedClipboardPolicy(false);
-
-  EXPECT_FALSE(sharing_device_registration_.IsSharedClipboardSupported());
-}
 
 TEST_F(SharingDeviceRegistrationImplTest,
        IsOneTimeTokenBackendNotificationSupported_True) {
@@ -264,6 +237,38 @@ TEST_F(SharingDeviceRegistrationImplTest,
                    .IsOneTimeTokenBackendNotificationSupported());
 }
 
+TEST_F(SharingDeviceRegistrationImplTest,
+       IsGlicExperimentalTriggeringSupported_True) {
+  SharingDeviceRegistrationImpl sharing_device_registration(
+      &sync_prefs_, &mock_instance_id_driver_, &test_sync_service_,
+      /*glic_experimental_triggering_supported=*/true);
+  EXPECT_TRUE(
+      sharing_device_registration.IsGlicExperimentalTriggeringSupported());
+}
+
+TEST_F(SharingDeviceRegistrationImplTest,
+       IsGlicExperimentalTriggeringSupported_False) {
+  SharingDeviceRegistrationImpl sharing_device_registration(
+      &sync_prefs_, &mock_instance_id_driver_, &test_sync_service_,
+      /*glic_experimental_triggering_supported=*/false);
+  EXPECT_FALSE(
+      sharing_device_registration.IsGlicExperimentalTriggeringSupported());
+}
+
+TEST_F(SharingDeviceRegistrationImplTest, IsBrowserActuatorSupported_True) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(browser_actuator::kBrowserActuator);
+
+  EXPECT_TRUE(sharing_device_registration_.IsBrowserActuatorSupported());
+}
+
+TEST_F(SharingDeviceRegistrationImplTest, IsBrowserActuatorSupported_False) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(browser_actuator::kBrowserActuator);
+
+  EXPECT_FALSE(sharing_device_registration_.IsBrowserActuatorSupported());
+}
+
 TEST_F(SharingDeviceRegistrationImplTest, RegisterDeviceTest_Success) {
   test_sync_service_.GetUserSettings()->SetSelectedTypes(
       /*sync_everything=*/false,
@@ -275,7 +280,7 @@ TEST_F(SharingDeviceRegistrationImplTest, RegisterDeviceTest_Success) {
 
   RegisterDeviceSync();
 
-  std::set<sync_pb::SharingSpecificFields::EnabledFeatures> enabled_features =
+  std::set<syncer::DeviceInfo::SharingFeature> enabled_features =
       GetExpectedEnabledFeatures();
   syncer::DeviceInfo::SharingInfo expected_sharing_info(
       {kSenderIdFCMToken, kSenderIdP256dh, kSenderIdAuthSecret},
@@ -297,7 +302,7 @@ TEST_F(SharingDeviceRegistrationImplTest, RegisterDeviceTest_SenderIDOnly) {
 
   RegisterDeviceSync();
 
-  std::set<sync_pb::SharingSpecificFields::EnabledFeatures> enabled_features =
+  std::set<syncer::DeviceInfo::SharingFeature> enabled_features =
       GetExpectedEnabledFeatures();
   syncer::DeviceInfo::SharingInfo expected_sharing_info(
       {kSenderIdFCMToken, kSenderIdP256dh, kSenderIdAuthSecret},
@@ -372,7 +377,7 @@ TEST_F(SharingDeviceRegistrationImplTest, UnregisterDeviceTest_Success) {
   RegisterDeviceSync();
 
   // Device should be registered with the new FCM token.
-  std::set<sync_pb::SharingSpecificFields::EnabledFeatures> enabled_features =
+  std::set<syncer::DeviceInfo::SharingFeature> enabled_features =
       GetExpectedEnabledFeatures();
   syncer::DeviceInfo::SharingInfo expected_sharing_info(
       {kSenderIdFCMToken, kSenderIdP256dh, kSenderIdAuthSecret},

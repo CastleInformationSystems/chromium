@@ -287,6 +287,17 @@ bool IsContainerOnAndroid(const ax::mojom::Role role) {
     case ax::mojom::Role::kNavigation:
     case ax::mojom::Role::kRegion:
     case ax::mojom::Role::kSearch:
+    case ax::mojom::Role::kComboBoxGrouping:
+    case ax::mojom::Role::kGrid:
+    case ax::mojom::Role::kListBox:
+    case ax::mojom::Role::kList:
+    case ax::mojom::Role::kMenu:
+    case ax::mojom::Role::kMenuBar:
+    case ax::mojom::Role::kRadioGroup:
+    case ax::mojom::Role::kTabList:
+    case ax::mojom::Role::kTree:
+    case ax::mojom::Role::kTreeGrid:
+    case ax::mojom::Role::kGroup:
       return true;
     default:
       return false;
@@ -385,6 +396,19 @@ bool IsImage(const ax::mojom::Role role) {
     case ax::mojom::Role::kGraphicsSymbol:
     case ax::mojom::Role::kImage:
     case ax::mojom::Role::kSvgRoot:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool IsLiveRegion(const ax::mojom::Role role) {
+  // Keep in sync with Blink's GetImplicitAriaLive(): alert is assertive; log
+  // and status (and roles mapping to them) are polite.
+  switch (role) {
+    case ax::mojom::Role::kAlert:
+    case ax::mojom::Role::kLog:
+    case ax::mojom::Role::kStatus:
       return true;
     default:
       return false;
@@ -1167,6 +1191,8 @@ bool IsPlainContentElement(ax::mojom::Role role) {
     case ax::mojom::Role::kGenericContainer:
     case ax::mojom::Role::kNone:
     case ax::mojom::Role::kGroup:
+    case ax::mojom::Role::kParagraph:
+    case ax::mojom::Role::kTooltip:
       return true;
     default:
       return false;
@@ -1203,6 +1229,10 @@ bool SupportsNamingWithChildContent(const ax::mojom::Role role) {
     default:
       return false;
   }
+}
+
+bool IsRoleFinal(ax::mojom::Role role) {
+  return role == ax::mojom::Role::kInlineTextBox;
 }
 
 }  // namespace ui

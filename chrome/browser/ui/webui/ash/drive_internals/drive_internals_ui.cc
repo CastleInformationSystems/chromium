@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "ash/constants/ash_features.h"
+#include "ash/constants/chrome_pref_names.h"
 #include "ash/constants/webui_url_constants.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
@@ -26,6 +27,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/path_service.h"
 #include "base/process/launch.h"
+#include "base/scoped_observation.h"
 #include "base/strings/pattern.h"
 #include "base/strings/strcat.h"
 #include "base/strings/stringprintf.h"
@@ -42,8 +44,8 @@
 #include "chrome/browser/ash/file_manager/path_util.h"
 #include "chrome/browser/file_util_service.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/common/pref_names.h"
-#include "chrome/grit/browser_resources.h"
+#include "chrome/grit/drive_internals_resources.h"
+#include "chrome/grit/drive_internals_resources_map.h"
 #include "chrome/services/file_util/public/cpp/zip_file_creator.h"
 #include "chromeos/ash/components/drivefs/drivefs_pinning_manager.h"
 #include "components/download/content/public/all_download_item_notifier.h"
@@ -107,14 +109,6 @@ std::string ToString(const T x) {
   return (std::ostringstream() << drivefs::pinning::NiceNum << x).str();
 }
 
-std::string ToString(const drive::FileError error) {
-  std::string s = drive::FileErrorToString(error);
-  if (const std::string_view prefix = "FILE_ERROR_"; s.starts_with(prefix)) {
-    s.erase(0, prefix.size());
-  }
-  return s;
-}
-
 template <typename T>
 std::string ToPercent(const T num, const T total) {
   if (num >= 0 && total > 0) {
@@ -136,7 +130,8 @@ std::string ToPercent(const T num, const T total) {
 // The list is sorted by the path.
 std::pair<base::ListValue, base::DictValue> GetGCacheContents(
     const FilePath& root_path) {
-  DCHECK(!BrowserThread::CurrentlyOn(BrowserThread::UI));
+  CHECK(!BrowserThread::CurrentlyOn(BrowserThread::UI),
+        base::NotFatalUntil::M162);
 
   // Use this map to sort the result list by the path.
   std::map<FilePath, base::DictValue> files;
@@ -279,22 +274,22 @@ class DriveInternalsWebUIHandler : public content::WebUIMessageHandler,
         net::FilePathToFileURL(path), {}, {}, {});
   }
 
-  void OnZipDone() { MaybeCallJavascript("onZipDone", base::Value()); }
+  void OnZipDone() { FireWebUIListenerIfAllowed("onZipDone"); }
 
  private:
-  void MaybeCallJavascript(const std::string& function,
-                           base::Value data1,
-                           base::Value data2 = {}) {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  template <typename... Values>
+  void FireWebUIListenerIfAllowed(std::string_view event_name,
+                                  const Values&... values) {
+    CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
     if (IsJavascriptAllowed()) {
-      CallJavascriptFunction(function, std::move(data1), std::move(data2));
+      FireWebUIListener(event_name, values...);
     }
   }
 
   // Hide or show a section of the page.
   void SetSectionEnabled(const std::string& section, bool enable) {
-    MaybeCallJavascript("setSectionEnabled", base::Value(section),
-                        base::Value(enable));
+    FireWebUIListenerIfAllowed("setSectionEnabled", base::Value(section),
+                               base::Value(enable));
   }
 
   // WebUIMessageHandler override.
@@ -316,20 +311,6 @@ class DriveInternalsWebUIHandler : public content::WebUIMessageHandler,
         base::BindRepeating(
             &DriveInternalsWebUIHandler::SetVerboseLoggingEnabled,
             weak_ptr_factory_.GetWeakPtr()));
-    web_ui()->RegisterMessageCallback(
-        "setMirroringEnabled",
-        base::BindRepeating(&DriveInternalsWebUIHandler::SetMirroringEnabled,
-                            weak_ptr_factory_.GetWeakPtr()));
-    web_ui()->RegisterMessageCallback(
-        "addSyncPath",
-        base::BindRepeating(&DriveInternalsWebUIHandler::ToggleSyncPath,
-                            weak_ptr_factory_.GetWeakPtr(),
-                            drivefs::mojom::MirrorPathStatus::kStart));
-    web_ui()->RegisterMessageCallback(
-        "removeSyncPath",
-        base::BindRepeating(&DriveInternalsWebUIHandler::ToggleSyncPath,
-                            weak_ptr_factory_.GetWeakPtr(),
-                            drivefs::mojom::MirrorPathStatus::kStop));
     web_ui()->RegisterMessageCallback(
         "enableTracing",
         base::BindRepeating(&DriveInternalsWebUIHandler::SetTracingEnabled,
@@ -406,7 +387,6 @@ class DriveInternalsWebUIHandler : public content::WebUIMessageHandler,
     UpdateCacheContentsSection();
     UpdateInFlightOperationsSection();
     UpdateDriveDebugSection();
-    UpdateMirrorSyncSection();
 
     // When the drive-internals page is reloaded by the reload key, the page
     // content is recreated, but this WebUI object is not (instead, OnPageLoaded
@@ -421,7 +401,7 @@ class DriveInternalsWebUIHandler : public content::WebUIMessageHandler,
 
   // Called when the page requests periodic update.
   void OnPeriodicUpdate(const base::ListValue& args) {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
 
     DriveIntegrationService* const service = GetIntegrationService();
     if (!service) {
@@ -444,8 +424,8 @@ class DriveInternalsWebUIHandler : public content::WebUIMessageHandler,
     connection_status.Set(
         "status", ToString(drive::util::GetDriveConnectionStatus(profile())));
 
-    MaybeCallJavascript("updateConnectionStatus",
-                        base::Value(std::move(connection_status)));
+    FireWebUIListenerIfAllowed("updateConnectionStatus",
+                               base::Value(std::move(connection_status)));
   }
 
   void UpdateAboutResourceSection() {
@@ -476,28 +456,29 @@ class DriveInternalsWebUIHandler : public content::WebUIMessageHandler,
     }
 
     const char* const kPathPreferences[] = {
-        prefs::kSelectFileLastDirectory,
-        prefs::kSaveFileDefaultDirectory,
-        prefs::kDownloadDefaultDirectory,
+        ash::chrome_prefs::kSelectFileLastDirectory,
+        ash::chrome_prefs::kSaveFileDefaultDirectory,
+        ash::chrome_prefs::kDownloadDefaultDirectory,
     };
 
     for (const char* key : kPathPreferences) {
       AppendKeyValue(paths, key, GetPrefs()->GetFilePath(key).AsUTF8Unsafe());
     }
 
-    MaybeCallJavascript("updatePathConfigurations",
-                        base::Value(std::move(paths)));
+    FireWebUIListenerIfAllowed("updatePathConfigurations",
+                               base::Value(std::move(paths)));
   }
 
   void UpdateDriveDebugSection() {
     SetSectionEnabled("drive-debug", true);
     const PrefService* const prefs = GetPrefs();
-    MaybeCallJavascript("updateBulkPinningVisible",
-                        base::Value(prefs->GetBoolean(
-                            drive::prefs::kDriveFsBulkPinningVisible)));
-    MaybeCallJavascript("updateVerboseLogging",
-                        base::Value(prefs->GetBoolean(
-                            drive::prefs::kDriveFsEnableVerboseLogging)));
+    FireWebUIListenerIfAllowed("updateBulkPinningVisible",
+                               base::Value(prefs->GetBoolean(
+                                   drive::prefs::kDriveFsBulkPinningVisible)));
+    FireWebUIListenerIfAllowed(
+        "updateVerboseLogging",
+        base::Value(
+            prefs->GetBoolean(drive::prefs::kDriveFsEnableVerboseLogging)));
 
     base::ThreadPool::PostTaskAndReplyWithResult(
         FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
@@ -518,77 +499,6 @@ class DriveInternalsWebUIHandler : public content::WebUIMessageHandler,
     }
   }
 
-  void UpdateMirrorSyncSection() {
-    if (!features::IsDriveFsMirroringEnabled()) {
-      SetSectionEnabled("mirror-sync-section", false);
-      return;
-    }
-
-    SetSectionEnabled("mirror-sync-section", true);
-
-    bool mirroring_enabled =
-        GetPrefs()->GetBoolean(drive::prefs::kDriveFsEnableMirrorSync);
-    MaybeCallJavascript("updateMirroring", base::Value(mirroring_enabled));
-    SetSectionEnabled("mirror-sync-paths", mirroring_enabled);
-    SetSectionEnabled("mirror-path-form", mirroring_enabled);
-    if (!mirroring_enabled) {
-      return;
-    }
-
-    DriveIntegrationService* const service = GetIntegrationService();
-    if (!service) {
-      return;
-    }
-
-    service->GetSyncingPaths(
-        base::BindOnce(&DriveInternalsWebUIHandler::OnGetSyncingPaths,
-                       weak_ptr_factory_.GetWeakPtr()));
-  }
-
-  void OnGetSyncingPaths(drive::FileError status,
-                         const std::vector<FilePath>& paths) {
-    if (status != drive::FILE_ERROR_OK) {
-      LOG(ERROR) << "Error retrieving syncing paths: " << status;
-      return;
-    }
-    for (const FilePath& sync_path : paths) {
-      MaybeCallJavascript("onAddSyncPath", base::Value(sync_path.value()),
-                          base::Value(ToString(drive::FILE_ERROR_OK)));
-    }
-  }
-
-  void ToggleSyncPath(drivefs::mojom::MirrorPathStatus status,
-                      const base::ListValue& args) {
-    if (!features::IsDriveFsMirroringEnabled()) {
-      return;
-    }
-
-    DriveIntegrationService* const service = GetIntegrationService();
-    if (!service) {
-      return;
-    }
-
-    if (args.size() == 1 && args[0].is_string()) {
-      const FilePath sync_path(args[0].GetString());
-      auto callback =
-          base::BindOnce((status == drivefs::mojom::MirrorPathStatus::kStart)
-                             ? &DriveInternalsWebUIHandler::OnAddSyncPath
-                             : &DriveInternalsWebUIHandler::OnRemoveSyncPath,
-                         weak_ptr_factory_.GetWeakPtr(), sync_path);
-      service->ToggleSyncForPath(sync_path, status, std::move(callback));
-    }
-  }
-
-  void OnAddSyncPath(const FilePath& sync_path, drive::FileError status) {
-    MaybeCallJavascript("onAddSyncPath", base::Value(sync_path.value()),
-                        base::Value(ToString(status)));
-  }
-
-  void OnRemoveSyncPath(const FilePath& sync_path, drive::FileError status) {
-    MaybeCallJavascript("onRemoveSyncPath", base::Value(sync_path.value()),
-                        base::Value(ToString(status)));
-  }
-
   void UpdateBulkPinningDeveloperSection() {
     DriveIntegrationService* const service = GetIntegrationService();
     if (!service) {
@@ -601,9 +511,9 @@ class DriveInternalsWebUIHandler : public content::WebUIMessageHandler,
       return;
     }
 
-    Observe(service);
+    drive_observation_.Observe(service);
 
-    MaybeCallJavascript(
+    FireWebUIListenerIfAllowed(
         "updateBulkPinning",
         base::Value(GetPrefs()->GetBoolean(kDriveFsBulkPinningEnabled)));
 
@@ -648,7 +558,12 @@ class DriveInternalsWebUIHandler : public content::WebUIMessageHandler,
                  drivefs::pinning::ToString(progress.time_spent_pinning_files))
             .Set("remaining_time",
                  drivefs::pinning::ToString(progress.remaining_time));
-    MaybeCallJavascript("onBulkPinningProgress", base::Value(std::move(dict)));
+    FireWebUIListenerIfAllowed("onBulkPinningProgress",
+                               base::Value(std::move(dict)));
+  }
+
+  void OnDriveIntegrationServiceDestroyed() override {
+    drive_observation_.Reset();
   }
 
   // Called when GetDeveloperMode() is complete.
@@ -670,21 +585,22 @@ class DriveInternalsWebUIHandler : public content::WebUIMessageHandler,
 
   // Called when GetStartupArguments() is complete.
   void OnGetStartupArguments(const std::string& arguments) {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
-    DCHECK(developer_mode_);
-    MaybeCallJavascript("updateStartupArguments", base::Value(arguments));
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
+    CHECK(developer_mode_, base::NotFatalUntil::M162);
+    FireWebUIListenerIfAllowed("updateStartupArguments",
+                               base::Value(arguments));
     SetSectionEnabled("developer-mode-controls", true);
     UpdateBulkPinningDeveloperSection();
   }
 
   // Called when AmountOfFreeDiskSpace() is complete.
   void OnGetFreeDiskSpace(std::optional<int64_t> free_space) {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
     base::DictValue local_storage_summary;
     local_storage_summary.Set("free_space",
                               static_cast<double>(free_space.value_or(-1)));
-    MaybeCallJavascript("updateLocalStorageUsage",
-                        base::Value(std::move(local_storage_summary)));
+    FireWebUIListenerIfAllowed("updateLocalStorageUsage",
+                               base::Value(std::move(local_storage_summary)));
   }
 
   void UpdateDriveRelatedPreferencesSection() {
@@ -696,7 +612,6 @@ class DriveInternalsWebUIHandler : public content::WebUIMessageHandler,
         drive::prefs::kDriveFsWasLaunchedAtLeastOnce,
         drive::prefs::kDriveFsPinnedMigrated,
         drive::prefs::kDriveFsEnableVerboseLogging,
-        drive::prefs::kDriveFsEnableMirrorSync,
     };
 
     PrefService* const prefs = GetPrefs();
@@ -706,8 +621,8 @@ class DriveInternalsWebUIHandler : public content::WebUIMessageHandler,
       AppendKeyValue(preferences, key, base::ToString(prefs->GetBoolean(key)));
     }
 
-    MaybeCallJavascript("updateDriveRelatedPreferences",
-                        base::Value(std::move(preferences)));
+    FireWebUIListenerIfAllowed("updateDriveRelatedPreferences",
+                               base::Value(std::move(preferences)));
   }
 
   void UpdateEventLogSection() {
@@ -737,7 +652,8 @@ class DriveInternalsWebUIHandler : public content::WebUIMessageHandler,
       last_sent_event_id_ = event.id;
     }
     if (!list.empty()) {
-      MaybeCallJavascript("updateEventLog", base::Value(std::move(list)));
+      FireWebUIListenerIfAllowed("updateEventLog",
+                                 base::Value(std::move(list)));
     }
   }
 
@@ -759,7 +675,7 @@ class DriveInternalsWebUIHandler : public content::WebUIMessageHandler,
       return;
     }
 
-    MaybeCallJavascript(
+    FireWebUIListenerIfAllowed(
         "updateOtherServiceLogsUrl",
         base::Value(net::FilePathToFileURL(log_path.DirName()).spec()));
 
@@ -779,8 +695,8 @@ class DriveInternalsWebUIHandler : public content::WebUIMessageHandler,
     }
     if (!response.second.empty()) {
       last_sent_line_number_ += response.second.size();
-      MaybeCallJavascript("updateServiceLog",
-                          base::Value(std::move(response.second)));
+      FireWebUIListenerIfAllowed("updateServiceLog",
+                                 base::Value(std::move(response.second)));
     }
     service_log_file_is_processing_ = false;
   }
@@ -805,10 +721,10 @@ class DriveInternalsWebUIHandler : public content::WebUIMessageHandler,
   // Called when GetGCacheContents() is complete.
   void OnGetGCacheContents(
       std::pair<base::ListValue, base::DictValue> response) {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
-    MaybeCallJavascript("updateGCacheContents",
-                        base::Value(std::move(response.first)),
-                        base::Value(std::move(response.second)));
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
+    FireWebUIListenerIfAllowed("updateGCacheContents",
+                               base::Value(std::move(response.first)),
+                               base::Value(std::move(response.second)));
   }
 
   // Called when the "Verbose Logging" checkbox on the page is changed.
@@ -824,21 +740,6 @@ class DriveInternalsWebUIHandler : public content::WebUIMessageHandler,
       GetPrefs()->SetBoolean(drive::prefs::kDriveFsEnableVerboseLogging,
                              enabled);
       RestartDrive(base::ListValue());
-    }
-  }
-
-  void SetMirroringEnabled(const base::ListValue& args) {
-    AllowJavascript();
-    DriveIntegrationService* const service = GetIntegrationService();
-    if (!service) {
-      return;
-    }
-
-    if (args.size() == 1 && args[0].is_bool()) {
-      bool enabled = args[0].GetBool();
-      GetPrefs()->SetBoolean(drive::prefs::kDriveFsEnableMirrorSync, enabled);
-      SetSectionEnabled("mirror-sync-paths", enabled);
-      SetSectionEnabled("mirror-path-form", enabled);
     }
   }
 
@@ -895,12 +796,13 @@ class DriveInternalsWebUIHandler : public content::WebUIMessageHandler,
   }
 
   void OnSetStartupArguments(bool success) {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
-    DCHECK(developer_mode_);
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
+    CHECK(developer_mode_, base::NotFatalUntil::M162);
     if (success) {
       RestartDrive(base::ListValue());
     }
-    MaybeCallJavascript("updateStartupArgumentsStatus", base::Value(success));
+    FireWebUIListenerIfAllowed("updateStartupArgumentsStatus",
+                               base::Value(success));
   }
 
   void SetTracingEnabled(bool enabled, const base::ListValue& args) {
@@ -975,8 +877,8 @@ class DriveInternalsWebUIHandler : public content::WebUIMessageHandler,
 
   // Called after file system reset for ResetDriveFileSystem is done.
   void ResetFinished(bool success) {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
-    MaybeCallJavascript("updateResetStatus", base::Value(success));
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
+    FireWebUIListenerIfAllowed("updateResetStatus", base::Value(success));
   }
 
   Profile* profile() { return Profile::FromWebUI(web_ui()); }
@@ -985,7 +887,7 @@ class DriveInternalsWebUIHandler : public content::WebUIMessageHandler,
   // Returns a DriveIntegrationService, if any.
   // May return nullptr in guest/incognito mode.
   DriveIntegrationService* GetIntegrationService() {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
     DriveIntegrationService* const service =
         drive::DriveIntegrationServiceFactory::FindForProfile(profile());
 
@@ -1001,6 +903,10 @@ class DriveInternalsWebUIHandler : public content::WebUIMessageHandler,
 
     return service;
   }
+
+  base::ScopedObservation<drive::DriveIntegrationService,
+                          drive::DriveIntegrationService::Observer>
+      drive_observation_{this};
 
   // The last event sent to the JavaScript side.
   int last_sent_event_id_ = -1;
@@ -1074,7 +980,7 @@ class LogsZipper : public download::AllDownloadItemNotifier::Observer {
   }
 
   void OnZipDone(const scoped_refptr<ZipFileCreator> creator) {
-    DCHECK(creator);
+    CHECK(creator, base::NotFatalUntil::M162);
     if (!drive_internals_ || creator->GetResult() != ZipFileCreator::kSuccess) {
       CleanUp();
       return;
@@ -1129,9 +1035,8 @@ DriveInternalsUI::DriveInternalsUI(content::WebUI* web_ui)
 
   content::WebUIDataSource* source = content::WebUIDataSource::CreateAndAdd(
       Profile::FromWebUI(web_ui), ash::kChromeUIDriveInternalsHost);
-  source->AddResourcePath("drive_internals.css", IDR_DRIVE_INTERNALS_CSS);
-  source->AddResourcePath("drive_internals.js", IDR_DRIVE_INTERNALS_JS);
-  source->SetDefaultResource(IDR_DRIVE_INTERNALS_HTML);
+  source->AddResourcePaths(kDriveInternalsResources);
+  source->SetDefaultResource(IDR_DRIVE_INTERNALS_DRIVE_INTERNALS_HTML);
 }
 
 }  // namespace ash

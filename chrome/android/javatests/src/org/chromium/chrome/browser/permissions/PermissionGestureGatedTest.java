@@ -19,6 +19,7 @@ import androidx.test.filters.MediumTest;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.RuleChain;
 import org.junit.runner.RunWith;
 
 import org.chromium.base.ThreadUtils;
@@ -31,10 +32,12 @@ import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.RequiresRestart;
 import org.chromium.base.test.util.Restriction;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
+import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
+import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.components.content_settings.ContentSetting;
 import org.chromium.components.content_settings.ContentSettingsType;
 import org.chromium.components.permissions.PermissionsAndroidFeatureList;
@@ -51,32 +54,32 @@ import org.chromium.ui.test.util.DeviceRestriction;
  */
 @RunWith(ChromeJUnit4ClassRunner.class)
 @CommandLineFlags.Add({
-    ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE,
     ChromeSwitches.DISABLE_STARTUP_PROMOS,
     ContentSwitches.HOST_RESOLVER_RULES + "=MAP * 127.0.0.1",
     "ignore-certificate-errors",
     "enable-features=PermissionsGestureGatedPrompts:mute_notifications/true/mute_geolocation/true"
 })
-@DisableFeatures({
-    ChromeFeatureList.SETTINGS_MULTI_COLUMN,
-    ChromeFeatureList.CHROME_SURVEY_NEXT_ANDROID
-})
+@DisableFeatures({ChromeFeatureList.CHROME_SURVEY_NEXT_ANDROID})
 @EnableFeatures({
     PermissionsAndroidFeatureList.APPROXIMATE_GEOLOCATION_PERMISSION,
     PermissionsAndroidFeatureList.PERMISSIONS_ANDROID_CLAPPER_LOUD,
-    PermissionsAndroidFeatureList.PERMISSIONS_ANDROID_CLAPPER_QUIET,
     PermissionsAndroidFeatureList.PERMISSIONS_GESTURE_GATED_PROMPTS
 })
 @Batch(Batch.PER_CLASS)
 public class PermissionGestureGatedTest {
 
-    @Rule public PermissionTestRule mPermissionRule = new PermissionTestRule();
+    public AutoResetCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.autoResetCtaActivityRule();
+    public PermissionTestRule mPermissionRule = new PermissionTestRule(mActivityTestRule);
+
+    @Rule
+    public RuleChain mRuleChain = RuleChain.outerRule(mActivityTestRule).around(mPermissionRule);
 
     private static final String PAGE_URL = "/content/test/data/android/permission_navigation.html";
 
     @Before
     public void setUp() throws Exception {
-        mPermissionRule.setUpActivity();
+        mActivityTestRule.startOnBlankPage();
         mPermissionRule.resetNotificationsSettingsForTest(/* enableQuietUi= */ false);
         mPermissionRule.setUpUrl(PAGE_URL);
         injectPermissionDelegate(
@@ -93,7 +96,7 @@ public class PermissionGestureGatedTest {
             String[] permissions, RuntimePermissionTestUtils.RuntimePromptResponse response) {
         RuntimePermissionTestUtils.TestAndroidPermissionDelegate testDelegate =
                 new RuntimePermissionTestUtils.TestAndroidPermissionDelegate(permissions, response);
-        WindowAndroid windowAndroid = mPermissionRule.getActivity().getWindowAndroid();
+        WindowAndroid windowAndroid = mActivityTestRule.getActivity().getWindowAndroid();
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     windowAndroid.setAndroidPermissionDelegate(testDelegate);
@@ -122,27 +125,27 @@ public class PermissionGestureGatedTest {
     private void triggerNotificationPermissionRequest(boolean withGesture) throws Exception {
         if (withGesture) {
             // Inject click handler.
-            mPermissionRule.runJavaScriptCodeInCurrentTab(
+            mActivityTestRule.runJavaScriptCodeInCurrentTab(
                     "window.onclick = function() { if (window.functionToRun) {"
                             + " eval(window.functionToRun); } };");
-            mPermissionRule.runJavaScriptCodeInCurrentTabWithGesture(
+            mActivityTestRule.runJavaScriptCodeWithUserGestureInCurrentTab(
                     "Notification.requestPermission()");
         } else {
-            mPermissionRule.runJavaScriptCodeInCurrentTab("Notification.requestPermission()");
+            mActivityTestRule.runJavaScriptCodeInCurrentTab("Notification.requestPermission()");
         }
     }
 
     private void triggerGeolocationPermissionRequest(boolean withGesture) throws Exception {
         if (withGesture) {
             // Inject click handler.
-            mPermissionRule.runJavaScriptCodeInCurrentTab(
+            mActivityTestRule.runJavaScriptCodeInCurrentTab(
                     "window.onclick = function() { if (window.functionToRun) {"
                             + " eval(window.functionToRun); } };");
-            mPermissionRule.runJavaScriptCodeInCurrentTabWithGesture(
+            mActivityTestRule.runJavaScriptCodeWithUserGestureInCurrentTab(
                     "navigator.geolocation.getCurrentPosition(function(){})");
         } else {
             // Use setTimeout to ensure any transient user gesture from the test runner is lost.
-            mPermissionRule.runJavaScriptCodeInCurrentTab(
+            mActivityTestRule.runJavaScriptCodeInCurrentTab(
                     "setTimeout(function() { navigator.geolocation.getCurrentPosition(function(){})"
                             + " }, 0)");
         }
@@ -178,7 +181,7 @@ public class PermissionGestureGatedTest {
         mPermissionRule.waitForDialogShownState(true);
 
         PermissionTestRule.replyToDialog(
-                PermissionTestRule.PromptDecision.ALLOW, mPermissionRule.getActivity());
+                PermissionTestRule.PromptDecision.ALLOW, mActivityTestRule.getActivity());
         mPermissionRule.waitForDialogShownState(false);
         mPermissionRule.waitForGeolocationSettingForOrigin(
                 /* usePrecise= */ true, ContentSetting.ALLOW, PAGE_URL);

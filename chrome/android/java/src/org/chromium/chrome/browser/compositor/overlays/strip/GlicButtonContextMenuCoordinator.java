@@ -15,11 +15,15 @@ import android.view.View;
 
 import androidx.annotation.VisibleForTesting;
 
+import org.chromium.base.MathUtils;
+import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
-import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
-import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+import org.chromium.chrome.browser.compositor.overlays.strip.TabContextMenuCoordinator.TabStripLayoutType;
+import org.chromium.chrome.browser.glic.GlicHelper;
+import org.chromium.chrome.browser.glic.GlicUtils;
+import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.components.browser_ui.widget.BrowserUiListMenuUtils;
 import org.chromium.components.browser_ui.widget.ListItemBuilder;
 import org.chromium.ui.listmenu.BasicListMenu;
@@ -33,38 +37,52 @@ import org.chromium.ui.widget.RectProvider;
 @NullMarked
 public class GlicButtonContextMenuCoordinator {
     private final Context mContext;
+    private final @TabStripLayoutType int mTabStripLayout;
     private @Nullable AnchoredPopupWindow mMenuWindow;
 
     /**
      * @param context The current Android {@link Context}.
+     * @param tabStripLayout The active {@link TabStripLayoutType}.
      */
-    public GlicButtonContextMenuCoordinator(Context context) {
+    public GlicButtonContextMenuCoordinator(
+            Context context, @TabStripLayoutType int tabStripLayout) {
         mContext = context;
+        mTabStripLayout = tabStripLayout;
     }
 
     /**
      * Shows the Glic button context menu.
      *
-     * @param anchorRectProvider The {@link RectProvider} for the anchor view.
+     * @param anchorViewRectProvider The {@link RectProvider} for the anchor view.
      * @param activity The {@link Activity} in which the menu is shown.
+     * @param profile The {@link Profile} associated with the menu.
+     * @param menuWidth The width of the menu in dp.
      */
-    public void showMenu(RectProvider anchorViewRectProvider, Activity activity) {
+    public void showMenu(
+            RectProvider anchorViewRectProvider,
+            Activity activity,
+            Profile profile,
+            float menuWidth) {
         ModelList modelList = new ModelList();
         modelList.add(
                 new ListItemBuilder()
-                        .withTitleRes(R.string.menu_unpin_glic_button)
+                        .withTitleRes(R.string.glic_button_cxmenu_unpin)
                         .withMenuId(R.id.unpin_glic)
                         .withIsIncognito(false)
                         .build());
 
         BasicListMenu listMenu =
-                BrowserUiListMenuUtils.getBasicListMenu(mContext, modelList, getListMenuDelegate());
+                BrowserUiListMenuUtils.getBasicListMenu(
+                        mContext, modelList, getListMenuDelegate(activity, profile));
         View contentView = listMenu.getContentView();
         View decorView = activity.getWindow().getDecorView();
-        int glicButtonMenuWidth =
-                mContext.getResources()
-                        .getDimensionPixelSize(R.dimen.tab_strip_glic_menu_max_width);
-
+        var popupWidthPx =
+                MathUtils.clamp(
+                        (int) (menuWidth * mContext.getResources().getDisplayMetrics().density),
+                        mContext.getResources()
+                                .getDimensionPixelSize(R.dimen.tab_strip_context_menu_min_width),
+                        mContext.getResources()
+                                .getDimensionPixelSize(R.dimen.tab_strip_context_menu_max_width));
         AnchoredPopupWindow.Builder builder =
                 new AnchoredPopupWindow.Builder(
                                 mContext,
@@ -77,7 +95,7 @@ public class GlicButtonContextMenuCoordinator {
                         .setHorizontalOverlapAnchor(true)
                         .setVerticalOverlapAnchor(false)
                         .setPreferredHorizontalOrientation(HorizontalOrientation.LAYOUT_DIRECTION)
-                        .setMaxWidth(glicButtonMenuWidth)
+                        .setDesiredContentWidth(popupWidthPx)
                         .setElevation(
                                 contentView
                                         .getResources()
@@ -93,11 +111,18 @@ public class GlicButtonContextMenuCoordinator {
     }
 
     @VisibleForTesting
-    Delegate getListMenuDelegate() {
+    Delegate getListMenuDelegate(Activity activity, Profile profile) {
         return (model, view) -> {
             if (model.get(MENU_ITEM_ID) == R.id.unpin_glic) {
-                ChromeSharedPreferences.getInstance()
-                        .writeBoolean(ChromePreferenceKeys.GLIC_BUTTON_PINNED, false);
+                if (mTabStripLayout == TabStripLayoutType.VERTICAL) {
+                    RecordUserAction.record(
+                            "Glic.Interaction.VerticalTabsToolbarButton.UnpinnedInContextMenu");
+                } else {
+                    RecordUserAction.record(
+                            "Glic.Interaction.TabStripButton.UnpinnedInContextMenu");
+                }
+                GlicUtils.setButtonPinnedToTabStrip(profile, false);
+                GlicHelper.showUnpinnedSnackbar(activity, profile);
             }
             assumeNonNull(mMenuWindow).dismiss();
         };

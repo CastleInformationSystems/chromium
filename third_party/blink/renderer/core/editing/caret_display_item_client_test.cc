@@ -7,6 +7,8 @@
 #include "build/build_config.h"
 #include "testing/gmock/include/gmock/gmock-matchers.h"
 #include "testing/gmock/include/gmock/gmock.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_union_cssnumericvalue_double.h"
+#include "third_party/blink/renderer/core/animation/animation.h"
 #include "third_party/blink/renderer/core/editing/frame_caret.h"
 #include "third_party/blink/renderer/core/editing/frame_selection.h"
 #include "third_party/blink/renderer/core/editing/position_with_affinity.h"
@@ -22,6 +24,7 @@
 #include "third_party/blink/renderer/core/paint/paint_layer.h"
 #include "third_party/blink/renderer/platform/testing/find_cc_layer.h"
 #include "third_party/blink/renderer/platform/testing/picture_matchers.h"
+#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 
 namespace blink {
 
@@ -76,6 +79,11 @@ class CaretDisplayItemClientTest : public PaintAndRasterInvalidationTest {
 
   const PhysicalBoxFragment* CaretBoxFragment() {
     return GetCaretDisplayItemClient().box_fragment_.Get();
+  }
+
+  // The text node tracked as the block-caret anchor.
+  Node* BlockCaretAnchor() {
+    return GetCaretDisplayItemClient().block_caret_anchor_.Get();
   }
 
   bool ShouldPaintCursorCaret(const LayoutBlock& block) {
@@ -149,7 +157,7 @@ TEST_P(CaretDisplayItemClientTest, CaretPaintInvalidation) {
   // Move the caret to the end of the text. Should invalidate both the old and
   // new carets.
   Selection().SetSelection(
-      SelectionInDOMTree::Builder().Collapse(Position(text, 5)).Build(),
+      SelectionInDomTree::Builder().Collapse(Position(text, 5)).Build(),
       SetSelectionOptions());
 
   EXPECT_TRUE(GetCaretDisplayItemClient().IsValid());
@@ -166,7 +174,7 @@ TEST_P(CaretDisplayItemClientTest, CaretPaintInvalidation) {
   ASSERT_CARET_LAYER();
 
   // Remove selection. Should invalidate the old caret.
-  Selection().SetSelection(SelectionInDOMTree(), SetSelectionOptions());
+  Selection().SetSelection(SelectionInDomTree(), SetSelectionOptions());
 
   EXPECT_TRUE(GetCaretDisplayItemClient().IsValid());
   UpdateAllLifecyclePhasesExceptPaint();
@@ -204,7 +212,7 @@ TEST_P(CaretDisplayItemClientTest, CaretMovesBetweenBlocks) {
   EXPECT_FALSE(ShouldPaintCursorCaret(*block2));
 
   // Move the caret into block2. Should invalidate both the old and new carets.
-  Selection().SetSelection(SelectionInDOMTree::Builder()
+  Selection().SetSelection(SelectionInDomTree::Builder()
                                .Collapse(Position(block_element2, 0))
                                .Build(),
                            SetSelectionOptions());
@@ -223,7 +231,7 @@ TEST_P(CaretDisplayItemClientTest, CaretMovesBetweenBlocks) {
   ASSERT_CARET_LAYER();
 
   // Move the caret back into block1.
-  Selection().SetSelection(SelectionInDOMTree::Builder()
+  Selection().SetSelection(SelectionInDomTree::Builder()
                                .Collapse(Position(block_element1, 0))
                                .Build(),
                            SetSelectionOptions());
@@ -254,7 +262,7 @@ TEST_P(CaretDisplayItemClientTest, UpdatePreviousLayoutBlock) {
 
   // Set caret into block2.
   GetDocument().body()->Focus();
-  Selection().SetSelection(SelectionInDOMTree::Builder()
+  Selection().SetSelection(SelectionInDomTree::Builder()
                                .Collapse(Position(block_element2, 0))
                                .Build(),
                            SetSelectionOptions());
@@ -266,7 +274,7 @@ TEST_P(CaretDisplayItemClientTest, UpdatePreviousLayoutBlock) {
   EXPECT_FALSE(PreviousCaretLayoutBlock());
 
   // Move caret into block1. Should set PreviousCaretLayoutBlock to block2.
-  Selection().SetSelection(SelectionInDOMTree::Builder()
+  Selection().SetSelection(SelectionInDomTree::Builder()
                                .Collapse(Position(block_element1, 0))
                                .Build(),
                            SetSelectionOptions());
@@ -279,7 +287,7 @@ TEST_P(CaretDisplayItemClientTest, UpdatePreviousLayoutBlock) {
 
   // Move caret into block2. Partial update should not change
   // PreviousCaretLayoutBlock.
-  Selection().SetSelection(SelectionInDOMTree::Builder()
+  Selection().SetSelection(SelectionInDomTree::Builder()
                                .Collapse(Position(block_element2, 0))
                                .Build(),
                            SetSelectionOptions());
@@ -296,13 +304,13 @@ TEST_P(CaretDisplayItemClientTest, UpdatePreviousLayoutBlock) {
   EXPECT_FALSE(PreviousCaretLayoutBlock());
 
   // Set caret into block1.
-  Selection().SetSelection(SelectionInDOMTree::Builder()
+  Selection().SetSelection(SelectionInDomTree::Builder()
                                .Collapse(Position(block_element1, 0))
                                .Build(),
                            SetSelectionOptions());
   UpdateAllLifecyclePhasesForCaretTest();
   // Remove selection.
-  Selection().SetSelection(SelectionInDOMTree(), SetSelectionOptions());
+  Selection().SetSelection(SelectionInDomTree(), SetSelectionOptions());
   GetDocument().View()->UpdateLifecycleToLayoutClean(
       DocumentUpdateReason::kTest);
   EXPECT_EQ(block1, PreviousCaretLayoutBlock());
@@ -340,13 +348,13 @@ TEST_P(CaretDisplayItemClientTest, EnsureInvalidatePreviousLayoutBlock) {
   GetDocument().GetPage()->GetFocusController().SetActive(true);
   GetDocument().GetPage()->GetFocusController().SetFocused(true);
   UpdateAllLifecyclePhasesForCaretTest();
-  auto* p1 = GetDocument().getElementById(AtomicString("p1"));
+  auto* p1 = GetElementById("p1");
   auto* p1_block = To<LayoutBlock>(p1->GetLayoutObject());
 
   // Set caret into p1.
   GetDocument().body()->Focus();
   Selection().SetSelection(
-      SelectionInDOMTree::Builder().Collapse(Position(p1, 0)).Build(),
+      SelectionInDomTree::Builder().Collapse(Position(p1, 0)).Build(),
       SetSelectionOptions());
 
   GetDocument().View()->UpdateLifecycleToLayoutClean(
@@ -360,10 +368,10 @@ TEST_P(CaretDisplayItemClientTest, EnsureInvalidatePreviousLayoutBlock) {
   GetDocument().documentElement()->setScrollTop(1000000000);
   UpdateAllLifecyclePhasesForCaretTest();
 
-  auto* p3 = GetDocument().getElementById(AtomicString("p3"));
+  auto* p3 = GetElementById("p3");
   // Set caret into p3. Should set PreviousCaretLayoutBlock to p1.
   Selection().SetSelection(
-      SelectionInDOMTree::Builder().Collapse(Position(p3, 0)).Build(),
+      SelectionInDomTree::Builder().Collapse(Position(p3, 0)).Build(),
       SetSelectionOptions());
   GetDocument().View()->UpdateLifecycleToLayoutClean(
       DocumentUpdateReason::kTest);
@@ -389,7 +397,7 @@ TEST_P(CaretDisplayItemClientTest, CaretHideMoveAndShow) {
   Selection().SetCaretEnabled(false);
   // Move the caret to the end of the text.
   Selection().SetSelection(
-      SelectionInDOMTree::Builder().Collapse(Position(text, 5)).Build(),
+      SelectionInDomTree::Builder().Collapse(Position(text, 5)).Build(),
       SetSelectionOptions());
   // Simulate that the cursor blinking is restarted.
   Selection().SetCaretEnabled(true);
@@ -442,11 +450,11 @@ TEST_P(CaretDisplayItemClientTest, CompositingChange) {
 
   GetDocument().GetPage()->GetFocusController().SetActive(true);
   GetDocument().GetPage()->GetFocusController().SetFocused(true);
-  auto* container = GetDocument().getElementById(AtomicString("container"));
-  auto* editor = GetDocument().getElementById(AtomicString("editor"));
+  auto* container = GetElementById("container");
+  auto* editor = GetElementById("editor");
   auto* editor_block = To<LayoutBlock>(editor->GetLayoutObject());
   Selection().SetSelection(
-      SelectionInDOMTree::Builder().Collapse(Position(editor, 0)).Build(),
+      SelectionInDomTree::Builder().Collapse(Position(editor, 0)).Build(),
       SetSelectionOptions());
 
   UpdateAllLifecyclePhasesExceptPaint();
@@ -482,14 +490,14 @@ TEST_P(CaretDisplayItemClientTest, PlainTextRTLCaretPosition) {
       "<div id='regular' dir='rtl'>&#1575;&#1582;&#1578;&#1576;&#1585;</div>"
       "<div id='plaintext'>&#1575;&#1582;&#1578;&#1576;&#1585;</div>");
 
-  auto* regular = GetDocument().getElementById(AtomicString("regular"));
+  auto* regular = GetElementById("regular");
   auto* regular_text_node = regular->firstChild();
   const Position& regular_position =
       Position::FirstPositionInNode(*regular_text_node);
   const PhysicalRect regular_caret_rect = ComputeCaretRect(
       PositionWithAffinity(regular_position), CaretShape::kBar);
 
-  auto* plaintext = GetDocument().getElementById(AtomicString("plaintext"));
+  auto* plaintext = GetElementById("plaintext");
   auto* plaintext_text_node = plaintext->firstChild();
   const Position& plaintext_position =
       Position::FirstPositionInNode(*plaintext_text_node);
@@ -520,7 +528,7 @@ TEST_P(CaretDisplayItemClientTest, MAYBE_InsertSpaceToWhiteSpacePreWrapRTL) {
       "<div id='editor' contentEditable='true' "
       "dir='rtl'>&#1575;&#1582;&#1578;&#1576;&#1585;</div>");
 
-  auto* editor = GetDocument().getElementById(AtomicString("editor"));
+  auto* editor = GetElementById("editor");
   auto* editor_block = To<LayoutBlock>(editor->GetLayoutObject());
   auto* text_node = editor->firstChild();
   const Position& position = Position::LastPositionInNode(*text_node);
@@ -530,7 +538,7 @@ TEST_P(CaretDisplayItemClientTest, MAYBE_InsertSpaceToWhiteSpacePreWrapRTL) {
   GetDocument().GetPage()->GetFocusController().SetActive(true);
   GetDocument().GetPage()->GetFocusController().SetFocused(true);
   Selection().SetSelection(
-      SelectionInDOMTree::Builder().Collapse(position).Build(),
+      SelectionInDomTree::Builder().Collapse(position).Build(),
       SetSelectionOptions());
 
   UpdateAllLifecyclePhasesExceptPaint();
@@ -576,7 +584,7 @@ TEST_P(CaretDisplayItemClientTest, InsertSpaceToWhiteSpacePreWrap) {
       "</style>"
       "<div id='editor' contentEditable='true'>XXXXX</div>");
 
-  auto* editor = GetDocument().getElementById(AtomicString("editor"));
+  auto* editor = GetElementById("editor");
   auto* editor_block = To<LayoutBlock>(editor->GetLayoutObject());
   auto* text_node = editor->firstChild();
   const Position position = Position::LastPositionInNode(*text_node);
@@ -589,7 +597,7 @@ TEST_P(CaretDisplayItemClientTest, InsertSpaceToWhiteSpacePreWrap) {
   GetDocument().GetPage()->GetFocusController().SetActive(true);
   GetDocument().GetPage()->GetFocusController().SetFocused(true);
   Selection().SetSelection(
-      SelectionInDOMTree::Builder().Collapse(position).Build(),
+      SelectionInDomTree::Builder().Collapse(position).Build(),
       SetSelectionOptions());
 
   UpdateAllLifecyclePhasesExceptPaint();
@@ -649,7 +657,7 @@ TEST_P(CaretDisplayItemClientTest, CaretAtEdgeOfInlineBlock) {
   auto test = [this, editable_block](const Position& position,
                                      const PhysicalRect& expected_rect) {
     Selection().SetSelection(
-        SelectionInDOMTree::Builder().Collapse(position).Build(),
+        SelectionInDomTree::Builder().Collapse(position).Build(),
         SetSelectionOptions());
 
     UpdateAllLifecyclePhasesExceptPaint();
@@ -668,6 +676,171 @@ TEST_P(CaretDisplayItemClientTest, CaretAtEdgeOfInlineBlock) {
 
   test(Position::FirstPositionInNode(editable), PhysicalRect(20, 0, 1, 10));
   test(Position::LastPositionInNode(editable), PhysicalRect(79, 0, 1, 10));
+}
+
+// https://crbug.com/353556446: the bar caret width is chosen in local CSS
+// px but painted through the element transform, so a transform scale made it
+// fade (scale down) or fatten (scale up) on screen.
+TEST_P(CaretDisplayItemClientTest, BarCaretWidthRespectsTransformScale) {
+  LoadAhem();
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      body { margin: 0; font: 10px/10px Ahem; }
+      #down { transform: scale(0.1); transform-origin: 0 0; }
+      #up { transform: scale(10); transform-origin: 0 0; }
+    </style>
+    <div id=down contenteditable>ABCDE</div>
+    <div id=up contenteditable>ABCDE</div>
+  )HTML");
+  GetDocument().GetPage()->GetFocusController().SetActive(true);
+  GetDocument().GetPage()->GetFocusController().SetFocused(true);
+
+  auto* down = GetElementById("down");
+  Selection().SetSelection(SelectionInDomTree::Builder()
+                               .Collapse(Position::FirstPositionInNode(*down))
+                               .Build(),
+                           SetSelectionOptions());
+  UpdateAllLifecyclePhasesForCaretTest();
+  // 1 CSS px worth of local px: 1 / 0.1.
+  EXPECT_EQ(10, CaretLocalRect().Width());
+
+  auto* up = GetElementById("up");
+  Selection().SetSelection(SelectionInDomTree::Builder()
+                               .Collapse(Position::FirstPositionInNode(*up))
+                               .Build(),
+                           SetSelectionOptions());
+  UpdateAllLifecyclePhasesForCaretTest();
+  // 1 CSS px worth of local px: 1 / 10.
+  EXPECT_EQ(LayoutUnit(0.1f), CaretLocalRect().Width());
+}
+
+// The compensation has to follow a transform that changes after the caret was
+// placed, not just the transform that was in effect at that time.
+TEST_P(CaretDisplayItemClientTest, BarCaretWidthFollowsTransformChange) {
+  LoadAhem();
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      body { margin: 0; font: 10px/10px Ahem; }
+      #editable { transform: scale(0.1); transform-origin: 0 0; }
+    </style>
+    <div id=editable contenteditable>ABCDE</div>
+  )HTML");
+  GetDocument().GetPage()->GetFocusController().SetActive(true);
+  GetDocument().GetPage()->GetFocusController().SetFocused(true);
+
+  auto* editable = GetElementById("editable");
+  Selection().SetSelection(
+      SelectionInDomTree::Builder()
+          .Collapse(Position::FirstPositionInNode(*editable))
+          .Build(),
+      SetSelectionOptions());
+  UpdateAllLifecyclePhasesForCaretTest();
+  EXPECT_EQ(10, CaretLocalRect().Width());
+
+  editable->SetInlineStyleProperty(CSSPropertyID::kTransform, "scale(0.5)");
+  UpdateAllLifecyclePhasesExceptPaint();
+  EXPECT_FALSE(GetCaretDisplayItemClient().IsValid());
+  UpdateAllLifecyclePhasesForCaretTest();
+  EXPECT_EQ(2, CaretLocalRect().Width());
+  ASSERT_TRUE(CaretLayer());
+
+  editable->SetInlineStyleProperty(CSSPropertyID::kTransform, "none");
+  UpdateAllLifecyclePhasesExceptPaint();
+  EXPECT_FALSE(GetCaretDisplayItemClient().IsValid());
+  UpdateAllLifecyclePhasesForCaretTest();
+  EXPECT_EQ(1, CaretLocalRect().Width());
+  ASSERT_CARET_LAYER();
+}
+
+TEST_P(CaretDisplayItemClientTest, BarCaretWidthFollowsTransformAnimation) {
+  LoadAhem();
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      body { margin: 0; font: 10px/10px Ahem; }
+      @keyframes zoom { from { transform: scale(0.1); }
+                         to { transform: scale(0.5); } }
+      #editable { animation: zoom 1s linear paused;
+                  transform-origin: 0 0; }
+    </style>
+    <div id=editable contenteditable>ABCDE</div>
+  )HTML");
+  GetDocument().GetPage()->GetFocusController().SetActive(true);
+  GetDocument().GetPage()->GetFocusController().SetFocused(true);
+
+  auto* editable = GetElementById("editable");
+  Selection().SetSelection(
+      SelectionInDomTree::Builder()
+          .Collapse(Position::FirstPositionInNode(*editable))
+          .Build(),
+      SetSelectionOptions());
+  UpdateAllLifecyclePhasesForCaretTest();
+  EXPECT_EQ(10, CaretLocalRect().Width());
+
+  auto animations = editable->getAnimations();
+  ASSERT_EQ(1u, animations.size());
+  animations[0]->setCurrentTime(MakeGarbageCollected<V8CSSNumberish>(999),
+                                ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesExceptPaint();
+  EXPECT_FALSE(GetCaretDisplayItemClient().IsValid());
+  UpdateAllLifecyclePhasesForCaretTest();
+  EXPECT_EQ(2, CaretLocalRect().Width());
+  ASSERT_TRUE(CaretLayer());
+}
+
+TEST_P(CaretDisplayItemClientTest, CharacterCaretShapesFollowTransformScale) {
+  LoadAhem();
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      body { margin: 0; font: 10px/10px Ahem; }
+      #editable { transform: scale(0.1); transform-origin: 0 0; }
+    </style>
+    <div id=editable contenteditable style="caret-color: black">ABCDE</div>
+  )HTML");
+  GetDocument().GetPage()->GetFocusController().SetActive(true);
+  GetDocument().GetPage()->GetFocusController().SetFocused(true);
+
+  auto* editable = GetElementById("editable");
+  Selection().SetSelection(
+      SelectionInDomTree::Builder()
+          .Collapse(Position::FirstPositionInNode(*editable->firstChild()))
+          .Build(),
+      SetSelectionOptions());
+
+  for (const char* shape : {"block", "underscore"}) {
+    editable->SetInlineStyleProperty(CSSPropertyID::kCaretShape, shape);
+    UpdateAllLifecyclePhasesForCaretTest();
+    EXPECT_EQ(10, CaretLocalRect().Width()) << shape;
+    ASSERT_CARET_LAYER();
+
+    editable->SetInlineStyleProperty(CSSPropertyID::kTransform, "scale(10)");
+    UpdateAllLifecyclePhasesForCaretTest();
+    EXPECT_EQ(10, CaretLocalRect().Width()) << shape;
+    ASSERT_CARET_LAYER();
+
+    editable->SetInlineStyleProperty(CSSPropertyID::kTransform, "scale(0.1)");
+  }
+}
+
+TEST_P(CaretDisplayItemClientTest, BarCaretWidthFollowsTransformWhenFlagOff) {
+  ScopedCaretWidthIgnoresTransformForTest scoped(false);
+  LoadAhem();
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      body { margin: 0; font: 10px/10px Ahem; }
+      #down { transform: scale(0.1); transform-origin: 0 0; }
+    </style>
+    <div id=down contenteditable>ABCDE</div>
+  )HTML");
+  GetDocument().GetPage()->GetFocusController().SetActive(true);
+  GetDocument().GetPage()->GetFocusController().SetFocused(true);
+
+  auto* down = GetElementById("down");
+  Selection().SetSelection(SelectionInDomTree::Builder()
+                               .Collapse(Position::FirstPositionInNode(*down))
+                               .Build(),
+                           SetSelectionOptions());
+  UpdateAllLifecyclePhasesForCaretTest();
+  EXPECT_EQ(1, CaretLocalRect().Width());
 }
 
 class ComputeCaretRectTest : public EditingTestBase {
@@ -749,6 +922,132 @@ TEST_F(ComputeCaretRectTest, CaretRectAvoidNonEditable) {
   const PhysicalRect& rect2 =
       ComputeCaretRect(caret_position2, CaretShape::kBar);
   EXPECT_EQ(PhysicalRect(69, 0, 1, 10), rect2);
+}
+
+// caret-color with the second value and caret-shape: block on a focused
+// editable make block_caret_anchor_ to be set to the editable's text node.
+TEST_P(CaretDisplayItemClientTest, BlockCaretAnchorSetForTwoValueCaretColor) {
+  ScopedCSSCaretColorWithOptionalSecondValueForTest scoped(true);
+  GetFocusController().SetActive(true);
+  GetFocusController().SetFocused(true);
+  SetBodyInnerHTML(R"HTML(
+    <div id='target' contenteditable
+         style='font: 16px monospace; caret-color: black white;
+                caret-shape: block; caret-animation: manual'>abc</div>
+  )HTML");
+  auto* target = GetElementById("target");
+  target->Focus();
+  UpdateAllLifecyclePhasesForCaretTest();
+
+  EXPECT_EQ(BlockCaretAnchor(), target->firstChild());
+}
+
+// When runtime flag is OFF, block_caret_anchor_ stays null.
+TEST_P(CaretDisplayItemClientTest, BlockCaretAnchorNotSetWhenFlagDisabled) {
+  ScopedCSSCaretColorWithOptionalSecondValueForTest scoped(false);
+  GetFocusController().SetActive(true);
+  GetFocusController().SetFocused(true);
+  SetBodyInnerHTML(R"HTML(
+    <div id='target' contenteditable
+         style='font: 16px monospace; caret-color: black;
+                caret-shape: block; caret-animation: manual'>abc</div>
+  )HTML");
+  auto* target = GetElementById("target");
+  target->Focus();
+  UpdateAllLifecyclePhasesForCaretTest();
+
+  EXPECT_EQ(BlockCaretAnchor(), nullptr);
+}
+
+// When caret-shape is not block, block_caret_anchor_ stays null.
+TEST_P(CaretDisplayItemClientTest, BlockCaretAnchorNotSetForBarShape) {
+  ScopedCSSCaretColorWithOptionalSecondValueForTest scoped(true);
+  GetFocusController().SetActive(true);
+  GetFocusController().SetFocused(true);
+  SetBodyInnerHTML(R"HTML(
+    <div id='target' contenteditable
+         style='font: 16px monospace; caret-color: black white;
+                caret-shape: bar; caret-animation: manual'>abc</div>
+  )HTML");
+  GetElementById("target")->Focus();
+  UpdateAllLifecyclePhasesForCaretTest();
+
+  EXPECT_EQ(BlockCaretAnchor(), nullptr);
+}
+
+// When the second value of caret-color is auto, block_caret_anchor_ stays null.
+TEST_P(CaretDisplayItemClientTest, BlockCaretAnchorNotSetForAutoSecondValue) {
+  ScopedCSSCaretColorWithOptionalSecondValueForTest scoped(true);
+  GetFocusController().SetActive(true);
+  GetFocusController().SetFocused(true);
+  SetBodyInnerHTML(R"HTML(
+    <div id='target' contenteditable
+         style='font: 16px monospace; caret-color: black auto;
+                caret-shape: block; caret-animation: manual'>abc</div>
+  )HTML");
+  GetElementById("target")->Focus();
+  UpdateAllLifecyclePhasesForCaretTest();
+
+  EXPECT_EQ(BlockCaretAnchor(), nullptr);
+}
+
+// Switching from caret-shape:block to other caret shape (e.g. caret-shape:bar)
+// at runtime clears block_caret_anchor_ .
+TEST_P(CaretDisplayItemClientTest, BlockCaretAnchorClearsOnShapeChange) {
+  ScopedCSSCaretColorWithOptionalSecondValueForTest scoped(true);
+  GetFocusController().SetActive(true);
+  GetFocusController().SetFocused(true);
+  SetBodyInnerHTML(R"HTML(
+    <div id='target' contenteditable
+         style='font: 16px monospace; caret-color: black white;
+                caret-shape: block; caret-animation: manual'>abc</div>
+  )HTML");
+  auto* target = GetElementById("target");
+  target->Focus();
+  UpdateAllLifecyclePhasesForCaretTest();
+  ASSERT_EQ(BlockCaretAnchor(), target->firstChild());
+
+  target->setAttribute(
+      html_names::kStyleAttr,
+      AtomicString("font: 16px monospace; caret-color: black white; "
+                   "caret-shape: bar; caret-animation: manual"));
+  UpdateAllLifecyclePhasesForCaretTest();
+
+  EXPECT_EQ(BlockCaretAnchor(), nullptr);
+}
+
+// Anchor follows the caret's move.
+TEST_P(CaretDisplayItemClientTest, BlockCaretAnchorFollowsCaretAcrossNodes) {
+  ScopedCSSCaretColorWithOptionalSecondValueForTest scoped(true);
+  GetFocusController().SetActive(true);
+  GetFocusController().SetFocused(true);
+  SetBodyInnerHTML(R"HTML(
+    <div id='target' contenteditable
+         style='font: 16px monospace; caret-color: black white;
+                caret-shape: block; caret-animation: manual'
+       ><span id='a'>ab</span><span id='b'>cd</span></div>
+  )HTML");
+  auto* target = GetElementById("target");
+  target->Focus();
+  Element* span_a = GetElementById("a");
+  Element* span_b = GetElementById("b");
+  Text* text_a = To<Text>(span_a->firstChild());
+  Text* text_b = To<Text>(span_b->firstChild());
+
+  // Place the caret in span 'a' first.
+  Selection().SetSelection(
+      SelectionInDomTree::Builder().Collapse(Position(text_a, 0)).Build(),
+      SetSelectionOptions());
+  UpdateAllLifecyclePhasesForCaretTest();
+  ASSERT_EQ(BlockCaretAnchor(), text_a);
+
+  // Move it into span 'b' at offset 1.
+  Selection().SetSelection(
+      SelectionInDomTree::Builder().Collapse(Position(text_b, 1)).Build(),
+      SetSelectionOptions());
+  UpdateAllLifecyclePhasesForCaretTest();
+
+  EXPECT_EQ(BlockCaretAnchor(), text_b);
 }
 
 }  // namespace blink

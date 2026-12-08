@@ -5,9 +5,15 @@
 #include "components/autofill/core/browser/filling/form_autofill_history.h"
 
 #include <algorithm>
+#include <list>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
 
+#include "base/containers/flat_set.h"
+#include "base/containers/span.h"
 #include "base/types/pass_key.h"
-#include "base/types/zip.h"
 #include "components/autofill/core/browser/autofill_field.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/filling/filling_product.h"
@@ -16,6 +22,29 @@
 #include "components/autofill/core/common/unique_ids.h"
 
 namespace autofill {
+
+bool ShouldRecordFillingHistory(FillingProduct filling_product) {
+  switch (filling_product) {
+    case FillingProduct::kAddress:
+    case FillingProduct::kAutofillAi:
+    case FillingProduct::kCreditCard:
+    case FillingProduct::kLoyaltyCard:
+    case FillingProduct::kOneTimePassword:
+      return true;
+    case FillingProduct::kNone:
+    case FillingProduct::kMerchantPromoCode:
+    case FillingProduct::kIban:
+    case FillingProduct::kAutocomplete:
+    case FillingProduct::kPasskey:
+    case FillingProduct::kPassword:
+    case FillingProduct::kCompose:
+    case FillingProduct::kIdentityCredential:
+    case FillingProduct::kDataList:
+    case FillingProduct::kAtMemory:
+      return false;
+  }
+  NOTREACHED();
+}
 
 FormAutofillHistory::FieldFillingEntry::FieldFillingEntry(
     std::u16string field_value,
@@ -48,8 +77,8 @@ FormAutofillHistory::FormAutofillHistory() = default;
 FormAutofillHistory::~FormAutofillHistory() = default;
 
 void FormAutofillHistory::AddFormFillingEntry(
-    base::span<const FormFieldData* const> filled_fields,
-    base::span<const AutofillField* const> filled_autofill_fields,
+    base::span<const AutofillField* const> filled_fields,
+    const base::flat_set<FieldGlobalId>& emptied_field_ids,
     FillingProduct filling_product,
     bool is_refill) {
   // Intuitively, `if (!is_refill) history_.emplace_front()` suffices, but it
@@ -61,33 +90,28 @@ void FormAutofillHistory::AddFormFillingEntry(
     history_.emplace_front();
   }
 
-  for (const auto [field, autofill_field] :
-       base::zip(filled_fields, filled_autofill_fields)) {
+  for (const AutofillField* field : filled_fields) {
     // During refills, a field that was previously filled in the original
     // fill operation, with initial value `A` and filled value `B`, might be
     // refilled with a newer value `C`. We do not store this so that upon
     // undoing Autofill, the field's value reverts from `C` to `A` directly as
-    // this is what happened from a user's perspective.
-    size_ +=
-        history_.front()
-            .emplace(
-                field->global_id(),
-                FieldFillingEntry(
-                    field->value(),
-                    field->is_autofilled_according_to_renderer(),
-                    autofill_field->field_modifiers(
-                        base::PassKey<FormAutofillHistory>()),
-                    autofill_field->autofill_source_profile_guid(),
-                    autofill_field->autofilled_type(),
-                    autofill_field->filling_product(),
-                    // `FormAutofillHistory::AddFormFillingEntry` only gets
-                    // fields that were autofilled. In case a field has an
-                    // empty value, this means Autofill intentionally
-                    // filled an empty string into it, and therefore when
-                    // undoing changes to this field we should not look at
-                    // `FormFieldData::is_autofilled_according_to_renderer`.
-                    /*ignore_is_autofilled=*/field->value().empty()))
-            .second;
+    // this is what happened from a user's perspective. However, update
+    // `ignore_is_autofilled` to reflect whether the latest fill/refill left
+    // a previously non-empty field intentionally empty.
+    auto [it, inserted] = history_.front().emplace(
+        field->global_id(),
+        FieldFillingEntry(field->value(),
+                          field->is_autofilled_according_to_renderer(),
+                          field->field_modifiers(/*pass_key=*/{}),
+                          field->autofill_source_profile_guid(),
+                          field->autofilled_type(), field->filling_product(),
+                          /*ignore_is_autofilled=*/false));
+    if (inserted) {
+      ++size_;
+    }
+    it->second.ignore_is_autofilled =
+        !it->second.value.empty() &&
+        emptied_field_ids.contains(field->global_id());
   }
   // Drop the last history entry while the history size exceeds the limit.
   while (size_ > kMaxStorableFieldFillHistory) {
@@ -95,12 +119,14 @@ void FormAutofillHistory::AddFormFillingEntry(
   }
 }
 
-void FormAutofillHistory::EraseFieldFillingEntry(
-    std::list<FormFillingEntry>::iterator fill_operation,
-    FieldGlobalId field_id) {
-  fill_operation->erase(field_id);
-  if (fill_operation->empty()) {
-    EraseFormFillEntry(fill_operation);
+void FormAutofillHistory::EraseFieldFillingEntries(
+    std::list<FormFillingEntry>::iterator filling_entry,
+    base::span<const FieldGlobalId> field_ids) {
+  for (const FieldGlobalId& field_id : field_ids) {
+    size_ -= filling_entry->erase(field_id);
+  }
+  if (filling_entry->empty()) {
+    EraseFormFillEntry(filling_entry);
   }
 }
 

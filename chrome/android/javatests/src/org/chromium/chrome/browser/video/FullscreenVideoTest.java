@@ -4,8 +4,6 @@
 
 package org.chromium.chrome.browser.video;
 
-import static org.chromium.base.test.util.Restriction.RESTRICTION_TYPE_NON_LOW_END_DEVICE;
-
 import android.graphics.Rect;
 
 import androidx.test.espresso.Espresso;
@@ -25,12 +23,12 @@ import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
+import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Features;
 import org.chromium.base.test.util.Restriction;
 import org.chromium.chrome.browser.app.ChromeActivity;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
@@ -41,16 +39,14 @@ import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.test.util.DOMUtils;
 import org.chromium.content_public.browser.test.util.TestTouchUtils;
 import org.chromium.media.MediaSwitches;
+import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.test.util.DeviceRestriction;
 
 import java.util.concurrent.TimeoutException;
 
 /** Test suite for fullscreen video implementation. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({
-    ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE,
-    MediaSwitches.AUTOPLAY_NO_GESTURE_REQUIRED_POLICY,
-})
+@CommandLineFlags.Add(MediaSwitches.AUTOPLAY_NO_GESTURE_REQUIRED_POLICY)
 @Features.EnableFeatures(ChromeFeatureList.DISPLAY_EDGE_TO_EDGE_FULLSCREEN)
 @Batch(Batch.PER_CLASS)
 public class FullscreenVideoTest {
@@ -73,7 +69,7 @@ public class FullscreenVideoTest {
      */
     @Test
     @MediumTest
-    @DisabledTest(message = "Flaky https://crbug.com/458368 https://crbug.com/1331504")
+    @DisabledTest(message = "Flaky https://crbug.com/41157404 https://crbug.com/40843959")
     public void testExitFullscreenNotifiesTabObservers() {
         testExitFullscreenNotifiesTabObserversInternal();
     }
@@ -103,10 +99,9 @@ public class FullscreenVideoTest {
     /** Tests that the PIP transition can be done. */
     @Test
     @MediumTest
-    @Restriction({
-        RESTRICTION_TYPE_NON_LOW_END_DEVICE,
-        DeviceRestriction.RESTRICTION_TYPE_NON_AUTO // PiP not supported on AAOS.
-    })
+    @Restriction(DeviceRestriction.RESTRICTION_TYPE_NON_AUTO) // PiP not supported on AAOS.
+    // Fullscreen PiP disabled on Desktop crbug.com/486262122#comment5.
+    @DisableIf.Device(DeviceFormFactor.DESKTOP_FREEFORM)
     public void testFullscreenToPip() throws TimeoutException {
         loadUrlAndEnterFullscreen("/content/test/data/media/video-player-pip.html");
         // Test framework requirement. This will prevent visual transition but should keep all the

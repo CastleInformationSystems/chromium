@@ -8,7 +8,7 @@
 #include "base/unguessable_token.h"
 #include "chrome/browser/ash/camera_mic/vm_camera_mic_manager.h"
 #include "chrome/browser/ash/video_conference/video_conference_client_base.h"
-#include "chrome/browser/chromeos/video_conference/video_conference_manager_client_common.h"
+#include "chrome/browser/ash/video_conference/video_conference_manager_client_common.h"
 
 namespace ash {
 
@@ -17,7 +17,7 @@ class VideoConferenceManagerAsh;
 // VideoConferenceAshFeatureClient is a client class for CrOS
 // videoconferencing.
 // It covers the individual features that are not covered by the browser or the
-// AppService. This includes: Vms (Crostini, PluginVm, Borealis), screen
+// AppService. This includes: VMs (Crostini and Borealis), screen
 // capturer, diction etc.
 class VideoConferenceAshFeatureClient : public VideoConferenceClientBase {
  public:

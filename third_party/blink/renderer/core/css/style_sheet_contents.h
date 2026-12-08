@@ -46,6 +46,8 @@ class CSSStyleSheetResource;
 class Document;
 class MediaQueryEvaluator;
 class Node;
+class PropertyRegistry;
+class ResourceFetcher;
 class StyleRuleBase;
 class StyleRuleFontFace;
 class RuleSet;
@@ -81,6 +83,13 @@ class CORE_EXPORT StyleSheetContents final
                                bool allow_import_rules = true,
                                CSSDeferPropertyParsing defer_property_parsing =
                                    CSSDeferPropertyParsing::kNo);
+  PropertyRegistry& EnsurePrivatePropertyRegistry();
+  PropertyRegistry* GetPrivatePropertyRegistry() {
+    return private_property_registry_.Get();
+  }
+  const PropertyRegistry* GetPrivatePropertyRegistry() const {
+    return private_property_registry_.Get();
+  }
 
   bool IsCacheableForResource() const;
   bool IsCacheableForStyleElement() const;
@@ -95,7 +104,6 @@ class CORE_EXPORT StyleSheetContents final
 
   StyleSheetContents* RootStyleSheet() const;
   bool HasSingleOwnerNode() const;
-  Node* SingleOwnerNode() const;
   Document* SingleOwnerDocument() const;
   bool HasSingleOwnerDocument() const { return has_single_owner_document_; }
 
@@ -109,7 +117,7 @@ class CORE_EXPORT StyleSheetContents final
   const TextEncoding& Charset() const { return parser_context_->Charset(); }
 
   bool LoadCompleted() const;
-  bool HasFailedOrCanceledSubresources() const;
+  bool HasFailedOrCanceledSubresources(ResourceFetcher*) const;
 
   void SetHasSyntacticallyValidCSSHeader(bool is_valid_css);
   bool HasSyntacticallyValidCSSHeader() const {
@@ -136,9 +144,9 @@ class CORE_EXPORT StyleSheetContents final
   // call on the same (new) rule. The position_hint is not capable of describing
   // rules nested within other rules; the result will still be correct, but the
   // search will be slow for such rules.
-  wtf_size_t ReplaceRuleIfExists(StyleRuleBase* old_rule,
-                                 StyleRuleBase* new_rule,
-                                 wtf_size_t position_hint);
+  wtf_size_t ReplaceChildRuleIfExists(StyleRuleBase* old_rule,
+                                      StyleRuleBase* new_rule,
+                                      wtf_size_t position_hint);
 
   // Notify the style sheet that a rule has changed externally, for diff
   // purposes (see RuleSetDiff). In particular, if a rule changes selector
@@ -155,7 +163,7 @@ class CORE_EXPORT StyleSheetContents final
     if (rule_set_diff_) {
       rule_set_diff_->MarkUnrepresentable();
     }
-    has_cached_mixins_ = false;
+    InvalidateCachedMixins();
   }
 
   // Get/clear the diff between last time we did StartMutation()
@@ -252,10 +260,12 @@ class CORE_EXPORT StyleSheetContents final
   // NOTE: “medium” must be the same as is later used for EnsureRuleSet(),
   // or the set of mixins and the rule set may be inconsistent.
   //
-  // If mixins were not already cached, and there is or previously was
-  // at least one mixin, the generation counter will be increased.
-  MixinMap& ExtractMixins(const MediaQueryEvaluator& medium,
-                          uint64_t& mixin_generation);
+  // Incremented when a previously extracted, non-empty mixin map is
+  // invalidated. Unlike has_cached_mixins_, this state is not consumed by
+  // ExtractMixins(), so every collection sharing these contents can observe
+  // the mutation.
+  uint64_t MixinCacheRevision() const { return mixin_cache_revision_; }
+  MixinMap& ExtractMixins(const MediaQueryEvaluator& medium);
 
   RuleSet& GetRuleSet() {
     DCHECK(rule_set_);
@@ -285,6 +295,7 @@ class CORE_EXPORT StyleSheetContents final
 
  private:
   StyleSheetContents& operator=(const StyleSheetContents&) = delete;
+  void InvalidateCachedMixins();
   void NotifyRemoveFontFaceRule(const StyleRuleFontFace*);
 
   Document* ClientSingleOwnerDocument() const;
@@ -313,6 +324,7 @@ class CORE_EXPORT StyleSheetContents final
   bool is_used_from_resource_cache_ : 1;
 
   Member<const CSSParserContext> parser_context_;
+  Member<PropertyRegistry> private_property_registry_;
 
   HeapHashSet<WeakMember<CSSStyleSheet>> loading_clients_;
   HeapHashSet<WeakMember<CSSStyleSheet>> completed_clients_;
@@ -329,6 +341,7 @@ class CORE_EXPORT StyleSheetContents final
   // _previous_ mixin map, which helps us to know if we have any mixins
   // that may have been removed.
   MixinMap mixins_;
+  uint64_t mixin_cache_revision_ = 0;
   bool has_cached_mixins_ = false;
 
   Member<RuleSet> rule_set_;

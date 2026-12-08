@@ -22,7 +22,7 @@ class StoragePartition;
 }
 
 namespace storage {
-class QuotaManager;
+class QuotaManagerProxy;
 }  // namespace storage
 
 namespace android_webview {
@@ -46,39 +46,28 @@ class AwQuotaManagerBridge
       AwBrowserContext* browser_context);
 
   // Delete all browsing data stored by the profile this bridge is attached to.
-  void DeleteBrowsingData(JNIEnv* env,
-                          const base::android::JavaRef<jobject>& callback);
+  void DeleteBrowsingData(const base::android::JavaRef<jobject>& callback);
   // Delete all browsing data stored by the profile this bridge is attached to,
   // for the specified eTLD+1 (site). The `domain` parameter can contain a
   // subdomain. Any subdomains will be ignored, and the actual site domain used
   // for deletion is returned.
   std::string DeleteBrowsingDataForSite(
-      JNIEnv* env,
       const std::string& domain,
       const base::android::JavaRef<jobject>& callback);
 
   // http://crbug.com/373826557 does not actually delete all data, preserved for
   // Android Framework implementation.
-  void DeleteAllDataFramework(JNIEnv* env);
+  void DeleteAllDataFramework();
   // http://crbug.com/373826557 does not actually delete all data, preserved for
   // Android Framework implementation.
-  void DeleteOriginFramework(JNIEnv* env,
-                             const base::android::JavaRef<jstring>& origin);
+  void DeleteOriginFramework(const std::u16string& origin);
   void GetOrigins(JNIEnv* env,
                   const base::android::JavaRef<jobject>& object,
                   const base::android::JavaRef<jobject>& callback);
   void GetUsageAndQuotaForOrigin(
-      JNIEnv* env,
-      const base::android::JavaRef<jstring>& origin,
+      const std::u16string& origin,
       const base::android::JavaRef<jobject>& callback,
       bool is_quota);
-
-  using GetOriginsCallback =
-      base::OnceCallback<void(const std::vector<std::string>& /* origin */,
-                              const std::vector<int64_t>& /* usaoge */,
-                              const std::vector<int64_t>& /* quota */)>;
-  using QuotaUsageCallback =
-      base::OnceCallback<void(int64_t /* usage */, int64_t /* quota */)>;
 
  private:
   friend class base::RefCountedThreadSafe<AwQuotaManagerBridge>;
@@ -87,7 +76,7 @@ class AwQuotaManagerBridge
 
   content::StoragePartition* GetStoragePartition() const;
 
-  storage::QuotaManager* GetQuotaManager() const;
+  scoped_refptr<storage::QuotaManagerProxy> GetQuotaManagerProxy() const;
 
   raw_ptr<AwBrowserContext> browser_context_;
 

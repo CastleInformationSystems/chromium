@@ -34,13 +34,15 @@ import org.chromium.base.Log;
 import org.chromium.base.test.util.DoNotBatch;
 import org.chromium.build.BuildConfig;
 import org.chromium.net.CronetTestFramework.CronetImplementation;
+import org.chromium.net.CronetTestRule.BoolFlag;
+import org.chromium.net.CronetTestRule.Flags;
 import org.chromium.net.CronetTestRule.IgnoreFor;
 import org.chromium.net.CronetTestRule.RequiresMinAndroidApi;
 import org.chromium.net.CronetTestRule.RequiresMinApi;
-import org.chromium.net.NetworkChangeNotifierAutoDetect.ConnectivityManagerDelegate;
 import org.chromium.net.TestUrlRequestCallback.FailureType;
 import org.chromium.net.TestUrlRequestCallback.ResponseStep;
 import org.chromium.net.apihelpers.UploadDataProviders;
+import org.chromium.net.httpflags.BaseFeature;
 import org.chromium.net.impl.CronetExceptionImpl;
 import org.chromium.net.impl.CronetLogger.CronetSource;
 import org.chromium.net.impl.CronetUrlRequest;
@@ -144,15 +146,15 @@ public class CronetUrlRequestTest {
     public void testBuilderChecks() throws Exception {
         TestUrlRequestCallback callback = new TestUrlRequestCallback();
 
+        ExperimentalCronetEngine experimentalCronetEngine =
+                mTestRule.getTestFramework().getEngine();
+        ExecutorService executor = callback.getExecutor();
         NullPointerException e =
                 assertThrows(
                         NullPointerException.class,
                         () ->
-                                mTestRule
-                                        .getTestFramework()
-                                        .getEngine()
-                                        .newUrlRequestBuilder(
-                                                null, callback, callback.getExecutor()));
+                                experimentalCronetEngine.newUrlRequestBuilder(
+                                        null, callback, executor));
         assertThat(e).hasMessageThat().isEqualTo("URL is required.");
 
         e =
@@ -196,7 +198,7 @@ public class CronetUrlRequestTest {
             reason = "The output differs depending on the type of Cronet Impl.")
     @RequiresMinAndroidApi(Build.VERSION_CODES.O)
     public void testTrafficInfoAtomSourceStaticallyLinked() throws Exception {
-        testSimpleGet();
+        testSimpleGetImpl();
         mTestLogger.waitForLogCronetTrafficInfo();
         assertThat(mTestLogger.getLastCronetTrafficInfo().getCronetSource())
                 .isEqualTo(
@@ -208,13 +210,17 @@ public class CronetUrlRequestTest {
     @Test
     @SmallTest
     public void testSimpleRequestMustNotCreateDeviceInfo() throws Exception {
-        testBindToDefaultNetworkSucceeds();
+        testBindToDefaultNetworkSucceedsImpl();
         assertThat(DeviceInfo.isInitializedForTesting()).isFalse();
     }
 
     @Test
     @SmallTest
     public void testSimpleGet() throws Exception {
+        testSimpleGetImpl();
+    }
+
+    private void testSimpleGetImpl() throws Exception {
         String url = mNativeTestServer.getEchoMethodURL();
         TestUrlRequestCallback callback = startAndWaitForComplete(url);
         assertThat(callback.getResponseInfoWithChecks()).hasHttpStatusCodeThat().isEqualTo(200);
@@ -356,7 +362,7 @@ public class CronetUrlRequestTest {
 
         // Wait for an unrelated request to finish. The request should not
         // advance until followRedirect is invoked.
-        testSimpleGet();
+        testSimpleGetImpl();
         assertThat(callback.mResponseStep).isEqualTo(ResponseStep.ON_RECEIVED_REDIRECT);
         assertThat(callback.mRedirectResponseInfoList).hasSize(1);
 
@@ -377,7 +383,7 @@ public class CronetUrlRequestTest {
 
         // Wait for an unrelated request to finish. The request should not
         // advance until read is invoked.
-        testSimpleGet();
+        testSimpleGetImpl();
         assertThat(callback.mResponseStep).isEqualTo(ResponseStep.ON_RESPONSE_STARTED);
 
         // One read should get all the characters, but best not to depend on
@@ -392,7 +398,7 @@ public class CronetUrlRequestTest {
             }
             // Should not receive any messages while waiting for another get,
             // as the next read has not been started.
-            testSimpleGet();
+            testSimpleGetImpl();
             assertThat(callback.mResponseAsString).isEqualTo(response);
             assertThat(callback.mResponseStep).isEqualTo(step);
         }
@@ -421,7 +427,7 @@ public class CronetUrlRequestTest {
         mTestRule.assertResponseEquals(urlResponseInfo, callback.getResponseInfoWithChecks());
         // Make sure there are no other pending messages, which would trigger
         // asserts in TestUrlRequestCallback.
-        testSimpleGet();
+        testSimpleGetImpl();
     }
 
     /** Tests redirect without location header doesn't cause a crash. */
@@ -557,7 +563,7 @@ public class CronetUrlRequestTest {
         // Wait for a couple round trips to make sure there are no pending
         // onFailed messages. This test relies on checks in
         // TestUrlRequestCallback catching a second onFailed call.
-        testSimpleGet();
+        testSimpleGetImpl();
     }
 
     @Test
@@ -587,6 +593,7 @@ public class CronetUrlRequestTest {
 
     @Test
     @SmallTest
+    @SuppressWarnings("AssertThrowsMinimizer") // Sometimes on .build(), sometimes on .start()
     public void testBadMethod() throws Exception {
         TestUrlRequestCallback callback = new TestUrlRequestCallback();
         UrlRequest.Builder builder =
@@ -602,6 +609,7 @@ public class CronetUrlRequestTest {
 
     @Test
     @SmallTest
+    @SuppressWarnings("AssertThrowsMinimizer") // Sometimes on .build(), sometimes on .start()
     public void testBadHeaderName() throws Exception {
         TestUrlRequestCallback callback = new TestUrlRequestCallback();
         UrlRequest.Builder builder =
@@ -645,6 +653,7 @@ public class CronetUrlRequestTest {
 
     @Test
     @SmallTest
+    @SuppressWarnings("AssertThrowsMinimizer") // Sometimes on .build(), sometimes on .start()
     public void testBadHeaderValue() throws Exception {
         TestUrlRequestCallback callback = new TestUrlRequestCallback();
         UrlRequest.Builder builder =
@@ -1162,7 +1171,7 @@ public class CronetUrlRequestTest {
 
         // Make sure there are no other pending messages, which would trigger
         // asserts in TestUrlRequestCallback.
-        testSimpleGet();
+        testSimpleGetImpl();
     }
 
     @Test
@@ -1366,6 +1375,7 @@ public class CronetUrlRequestTest {
 
     @Test
     @SmallTest
+    @SuppressWarnings("AssertThrowsMinimizer") // Sometimes on .build(), sometimes on .start()
     public void testUploadSetDataProvider() throws Exception {
         TestUrlRequestCallback callback = new TestUrlRequestCallback();
         UrlRequest.Builder builder =
@@ -1377,10 +1387,11 @@ public class CronetUrlRequestTest {
                                 callback,
                                 callback.getExecutor());
 
+        ExecutorService executor = callback.getExecutor();
         NullPointerException e =
                 assertThrows(
                         NullPointerException.class,
-                        () -> builder.setUploadDataProvider(null, callback.getExecutor()));
+                        () -> builder.setUploadDataProvider(null, executor));
         assertThat(e).hasMessageThat().isEqualTo("Invalid UploadDataProvider.");
 
         TestUploadDataProvider dataProvider =
@@ -3112,7 +3123,29 @@ public class CronetUrlRequestTest {
     }
 
     @Test
+    @Flags(
+            boolFlags = {
+                @BoolFlag(name = BaseFeature.FLAG_PREFIX + "CronetUseMultiNetworkV2", value = false)
+            })
+    @RequiresMinAndroidApi(Build.VERSION_CODES.N)
     public void testBindToInvalidNetworkFails() {
+        testBindToInvalidNetworkFailsImpl();
+    }
+
+    @Test
+    @IgnoreFor(
+            implementations = {CronetImplementation.FALLBACK, CronetImplementation.AOSP_PLATFORM},
+            reason = "CronetUseMultiNetworkV2 is only supported by the native implementation")
+    @Flags(
+            boolFlags = {
+                @BoolFlag(name = BaseFeature.FLAG_PREFIX + "CronetUseMultiNetworkV2", value = true)
+            })
+    @RequiresMinAndroidApi(Build.VERSION_CODES.N)
+    public void testBindToInvalidNetworkFailsWithMultiNetworkV2() {
+        testBindToInvalidNetworkFailsImpl();
+    }
+
+    private void testBindToInvalidNetworkFailsImpl() {
         String url = mNativeTestServer.getEchoMethodURL();
         ExperimentalCronetEngine cronetEngine = mTestRule.getTestFramework().getEngine();
         TestUrlRequestCallback callback = new TestUrlRequestCallback();
@@ -3126,9 +3159,8 @@ public class CronetUrlRequestTest {
             // itself at bind time, not at request execution time.
             // Note: this will never happen in prod, as translation failure can only happen if we're
             // given a fake networkHandle.
-            assertThrows(
-                    IllegalArgumentException.class,
-                    () -> builder.bindToNetwork(-150 /* invalid network handle */).build());
+            builder.bindToNetwork(-150 /* invalid network handle */);
+            assertThrows(IllegalArgumentException.class, builder::build);
             return;
         }
 
@@ -3145,11 +3177,33 @@ public class CronetUrlRequestTest {
     }
 
     @Test
+    @Flags(
+            boolFlags = {
+                @BoolFlag(name = BaseFeature.FLAG_PREFIX + "CronetUseMultiNetworkV2", value = false)
+            })
+    @RequiresMinAndroidApi(Build.VERSION_CODES.N)
     public void testBindToDefaultNetworkSucceeds() {
+        testBindToDefaultNetworkSucceedsImpl();
+    }
+
+    @Test
+    @IgnoreFor(
+            implementations = {CronetImplementation.FALLBACK, CronetImplementation.AOSP_PLATFORM},
+            reason = "CronetUseMultiNetworkV2 is only supported by the native implementation")
+    @Flags(
+            boolFlags = {
+                @BoolFlag(name = BaseFeature.FLAG_PREFIX + "CronetUseMultiNetworkV2", value = true)
+            })
+    @RequiresMinAndroidApi(Build.VERSION_CODES.N)
+    public void testBindToDefaultNetworkSucceedsWithMultiNetworkV2() {
+        testBindToDefaultNetworkSucceedsImpl();
+    }
+
+    private void testBindToDefaultNetworkSucceedsImpl() {
         String url = mNativeTestServer.getEchoMethodURL();
-        ConnectivityManagerDelegate delegate =
-                new ConnectivityManagerDelegate(mTestRule.getTestFramework().getContext());
-        Network defaultNetwork = delegate.getDefaultNetwork();
+        ConnectivityManagerWrapper wrapper =
+                new ConnectivityManagerWrapper(mTestRule.getTestFramework().getContext());
+        Network defaultNetwork = wrapper.getDefaultNetwork();
         assume().that(defaultNetwork).isNotNull();
 
         ExperimentalCronetEngine cronetEngine = mTestRule.getTestFramework().getEngine();
@@ -3347,7 +3401,7 @@ public class CronetUrlRequestTest {
         assertThat(onSucceededRequest.get() == request2).isTrue();
     }
 
-    @NativeMethods("cronet_tests")
+    @NativeMethods
     interface Natives {
         // Return connection migration disable load flag value.
         int getConnectionMigrationDisableLoadFlag();

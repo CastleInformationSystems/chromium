@@ -16,6 +16,7 @@
 #include "base/time/time.h"
 #include "base/trace_event/typed_macros.h"
 #include "ui/base/ui_base_features.h"
+#include "ui/events/gesture_detection/gesture_touch_uma_histogram.h"
 #include "ui/events/gesture_event_details.h"
 
 namespace ui {
@@ -30,30 +31,26 @@ static_assert(std::to_underlying(EventType::kGestureTypeEnd) -
 GestureEventData CreateGesture(GestureEventDetails details,
                                int motion_event_id,
                                MotionEvent::ToolType primary_tool_type,
+                               int flags,
                                const GestureEventDataPacket& packet) {
-  // As the event is purely synthetic, we needn't be strict with event flags.
-  int flags = EF_NONE;
+  // Synthetic gestures retain their origin without copying modifier state.
+  flags &= EF_FROM_DEBUGGER;
   details.set_device_type(GestureDeviceType::DEVICE_TOUCHSCREEN);
-  return GestureEventData(details,
-                          motion_event_id,
-                          primary_tool_type,
-                          packet.timestamp(),
-                          packet.touch_location().x(),
-                          packet.touch_location().y(),
-                          packet.raw_touch_location().x(),
-                          packet.raw_touch_location().y(),
-                          1,
-                          gfx::RectF(packet.touch_location(), gfx::SizeF()),
-                          flags,
-                          packet.unique_touch_event_id());
+  return GestureEventData(
+      details, motion_event_id, primary_tool_type, packet.timestamp(),
+      packet.touch_location().x(), packet.touch_location().y(),
+      packet.raw_touch_location().x(), packet.raw_touch_location().y(), 1,
+      gfx::RectF(packet.touch_location(), gfx::SizeF()), flags,
+      packet.unique_touch_event_id());
 }
 
 GestureEventData CreateGesture(EventType type,
                                int motion_event_id,
                                MotionEvent::ToolType primary_tool_type,
+                               int flags,
                                const GestureEventDataPacket& packet) {
   return CreateGesture(GestureEventDetails(type), motion_event_id,
-                       primary_tool_type, packet);
+                       primary_tool_type, flags, packet);
 }
 
 enum RequiredTouches {
@@ -140,8 +137,8 @@ DispositionHandlingInfo GetDispositionHandlingInfo(EventType type) {
 }
 
 int GetGestureTypeIndex(EventType type) {
-  DCHECK_GE(type, EventType::kGestureTypeStart);
-  DCHECK_LE(type, EventType::kGestureTypeEnd);
+  CHECK_GE(type, EventType::kGestureTypeStart, base::NotFatalUntil::M163);
+  CHECK_LE(type, EventType::kGestureTypeEnd, base::NotFatalUntil::M163);
   return std::to_underlying(type) -
          std::to_underlying(EventType::kGestureTypeStart);
 }
@@ -174,7 +171,7 @@ TouchDispositionGestureFilter::TouchDispositionGestureFilter(
       needs_show_press_event_(false),
       needs_fling_ending_event_(false),
       needs_scroll_ending_event_(false) {
-  DCHECK(client_);
+  CHECK(client_, base::NotFatalUntil::M163);
   if (base::FeatureList::IsEnabled(
           features::kCompensateGestureScrollUpdateLatency)) {
     scroll_update_compensator_.emplace(
@@ -183,7 +180,13 @@ TouchDispositionGestureFilter::TouchDispositionGestureFilter(
   }
 }
 
-TouchDispositionGestureFilter::~TouchDispositionGestureFilter() {
+TouchDispositionGestureFilter::~TouchDispositionGestureFilter() = default;
+void TouchDispositionGestureFilter::Shutdown() {
+  client_ = nullptr;
+}
+
+void TouchDispositionGestureFilter::DisableScrollUpdateCompensation() {
+  scroll_update_compensator_.reset();
 }
 
 TouchDispositionGestureFilter::PacketResult
@@ -217,14 +220,16 @@ TouchDispositionGestureFilter::OnGesturePacket(
   // |TOUCH_TIMEOUT| packets don't wait for an ack, they are dispatched
   // as soon as they reach the head of the queue, in |SendAckedEvents|.
   if (!Tail().empty()) {
-    DCHECK((packet.gesture_source() == GestureEventDataPacket::TOUCH_TIMEOUT)
-            || (packet.unique_touch_event_id() !=
-                    Tail().back().unique_touch_event_id()));
+    CHECK((packet.gesture_source() == GestureEventDataPacket::TOUCH_TIMEOUT) ||
+              (packet.unique_touch_event_id() !=
+               Tail().back().unique_touch_event_id()),
+          base::NotFatalUntil::M163);
   }
   if (!Head().empty()) {
-    DCHECK((packet.gesture_source() == GestureEventDataPacket::TOUCH_TIMEOUT) ||
-           packet.unique_touch_event_id() !=
-               Head().front().unique_touch_event_id());
+    CHECK((packet.gesture_source() == GestureEventDataPacket::TOUCH_TIMEOUT) ||
+              packet.unique_touch_event_id() !=
+                  Head().front().unique_touch_event_id(),
+          base::NotFatalUntil::M163);
   }
 
   Tail().push(packet);
@@ -254,7 +259,9 @@ void TouchDispositionGestureFilter::OnTouchEventAck(
     if (sequences_.size() == 1 && Tail().size() == 1)
       SendAckedEvents(event_latency_metadata);
   } else {
-    DCHECK(!Head().empty());
+    CHECK(!Head().empty(), base::NotFatalUntil::M163);
+    // TODO(crbug.com/582696857): CHECK-exclusion: Convert to a CHECK once we
+    // are confident it won't be triggered.
     DCHECK_EQ(Head().front().unique_touch_event_id(), unique_touch_event_id);
     Head().front().Ack(event_consumed, is_source_touch_event_set_blocking);
     SendAckedEvents(event_latency_metadata);
@@ -266,15 +273,15 @@ void TouchDispositionGestureFilter::SendAckedEvents(
   // Dispatch all packets corresponding to ack'ed touches, as well as
   // any pending timeout-based packets.
   bool touch_packet_for_current_ack_handled = false;
-  while (!IsEmpty() && (!Head().empty() || sequences_.size() != 1)) {
+  while (!IsEmpty() && client_ && (!Head().empty() || sequences_.size() != 1)) {
     if (Head().empty())
       PopGestureSequence();
     GestureSequence& sequence = Head();
 
-    DCHECK_NE(sequence.front().gesture_source(),
-              GestureEventDataPacket::UNDEFINED);
-    DCHECK_NE(sequence.front().gesture_source(),
-              GestureEventDataPacket::INVALID);
+    CHECK_NE(sequence.front().gesture_source(),
+             GestureEventDataPacket::UNDEFINED, base::NotFatalUntil::M163);
+    CHECK_NE(sequence.front().gesture_source(), GestureEventDataPacket::INVALID,
+             base::NotFatalUntil::M163);
 
     GestureEventDataPacket::GestureSource source =
         sequence.front().gesture_source();
@@ -311,7 +318,8 @@ void TouchDispositionGestureFilter::SendAckedEvents(
 
     FilterAndSendPacket(packet);
   }
-  DCHECK(touch_packet_for_current_ack_handled);
+  CHECK(touch_packet_for_current_ack_handled || !client_,
+        base::NotFatalUntil::M163);
 }
 
 bool TouchDispositionGestureFilter::IsEmpty() const {
@@ -349,14 +357,16 @@ void TouchDispositionGestureFilter::FilterAndSendPacket(
     TRACE_EVENT("input", "EmptyGestureScrollUpdate");
     SendGesture(CreateGesture(EventType::kGestureScrollUpdate,
                               packet.unique_touch_event_id(),
-                              packet.tool_type(), packet),
+                              packet.tool_type(), packet.flags(), packet),
                 packet);
   }
 
   for (size_t i = 0; i < packet.gesture_count(); ++i) {
     const GestureEventData& gesture = packet.gesture(i);
-    DCHECK_GE(gesture.details.type(), EventType::kGestureTypeStart);
-    DCHECK_LE(gesture.details.type(), EventType::kGestureTypeEnd);
+    CHECK_GE(gesture.details.type(), EventType::kGestureTypeStart,
+             base::NotFatalUntil::M163);
+    CHECK_LE(gesture.details.type(), EventType::kGestureTypeEnd,
+             base::NotFatalUntil::M163);
     if (state_.Filter(gesture.details.type())) {
       CancelTapIfNecessary(packet);
 
@@ -375,12 +385,13 @@ void TouchDispositionGestureFilter::FilterAndSendPacket(
       continue;
     }
     if (packet.gesture_source() == GestureEventDataPacket::TOUCH_TIMEOUT) {
+      GestureTouchUMAHistogram::RecordGestureTimeout(gesture);
       // Sending a timed gesture could delete |this|, so we need to return
       // directly after the |SendGesture| call.
       SendGesture(gesture, packet);
       // We should not have a timeout gesture and other gestures in the same
       // packet.
-      DCHECK_EQ(1U, packet.gesture_count());
+      CHECK_EQ(1U, packet.gesture_count(), base::NotFatalUntil::M163);
       return;
     }
     if (gesture.type() == EventType::kGestureScrollUpdate &&
@@ -396,13 +407,20 @@ void TouchDispositionGestureFilter::FilterAndSendPacket(
       }
       continue;
     }
+    if (gesture.type() == EventType::kGestureScrollEnd &&
+        scroll_update_compensator_) {
+      SendGesture(scroll_update_compensator_->GetCompensatedGestureScrollEnd(
+                      packet, gesture),
+                  packet);
+      continue;
+    }
     // Occasionally scroll or tap cancel events are synthesized when a touch
     // sequence has been canceled or terminated, we want to make sure that
     // EventType::kGestureEnd always happens after them.
     if (gesture.type() == EventType::kGestureEnd) {
       // Make sure there is at most one EventType::kGestureEnd event in each
       // packet.
-      DCHECK_EQ(-1, gesture_end_index);
+      CHECK_EQ(-1, gesture_end_index, base::NotFatalUntil::M163);
       gesture_end_index = static_cast<int>(i);
       continue;
     }
@@ -427,8 +445,9 @@ void TouchDispositionGestureFilter::SendGesture(
     const GestureEventData& event,
     const GestureEventDataPacket& packet_being_sent) {
   TRACE_EVENT("input", "TouchDispositionGestureFilter::SendGesture");
-  DCHECK(event.unique_touch_event_id ==
-         packet_being_sent.unique_touch_event_id());
+  CHECK(
+      event.unique_touch_event_id == packet_being_sent.unique_touch_event_id(),
+      base::NotFatalUntil::M163);
 
   // TODO(jdduke): Factor out gesture stream reparation code into a standalone
   // utility class.
@@ -440,9 +459,10 @@ void TouchDispositionGestureFilter::SendGesture(
       CancelFlingIfNecessary(packet_being_sent);
       break;
     case EventType::kGestureTapDown:
-      DCHECK(!needs_tap_ending_event_);
+      CHECK(!needs_tap_ending_event_, base::NotFatalUntil::M163);
       ending_event_motion_event_id_ = event.motion_event_id;
       ending_event_primary_tool_type_ = event.primary_tool_type;
+      ending_event_flags_ = event.flags;
       needs_show_press_event_ = true;
       needs_tap_ending_event_ = true;
       first_gsu_sent_ = false;
@@ -457,11 +477,13 @@ void TouchDispositionGestureFilter::SendGesture(
       needs_show_press_event_ = false;
       break;
     case EventType::kGestureTap:
+      // TODO(crbug.com/582454376): CHECK-exclusion: Convert to a CHECK once we
+      // are confident it won't be triggered.
       DCHECK(needs_tap_ending_event_);
       if (needs_show_press_event_) {
         SendGesture(GestureEventData(EventType::kGestureShowPress, event),
                     packet_being_sent);
-        DCHECK(!needs_show_press_event_);
+        CHECK(!needs_show_press_event_, base::NotFatalUntil::M163);
       }
       needs_tap_ending_event_ = false;
       break;
@@ -475,12 +497,12 @@ void TouchDispositionGestureFilter::SendGesture(
       EndScrollIfNecessary(packet_being_sent);
       ending_event_motion_event_id_ = event.motion_event_id;
       ending_event_primary_tool_type_ = event.primary_tool_type;
+      ending_event_flags_ = event.flags;
       needs_scroll_ending_event_ = true;
       if (scroll_update_compensator_.has_value()) {
         // The reference timestamp here since it is a good approximation of when
         // the ack for the first touch move is received.
-        scroll_update_compensator_->SetReferenceTimestamp(
-            base::TimeTicks::Now());
+        scroll_update_compensator_->Reset(base::TimeTicks::Now());
       }
       break;
     case EventType::kGestureScrollUpdate:
@@ -497,6 +519,7 @@ void TouchDispositionGestureFilter::SendGesture(
       CancelFlingIfNecessary(packet_being_sent);
       ending_event_motion_event_id_ = event.motion_event_id;
       ending_event_primary_tool_type_ = event.primary_tool_type;
+      ending_event_flags_ = event.flags;
       needs_fling_ending_event_ = true;
       needs_scroll_ending_event_ = false;
       break;
@@ -505,6 +528,9 @@ void TouchDispositionGestureFilter::SendGesture(
       break;
     default:
       break;
+  }
+  if (!client_) {
+    return;
   }
   client_->ForwardGestureEvent(event);
 }
@@ -516,9 +542,10 @@ void TouchDispositionGestureFilter::CancelTapIfNecessary(
 
   SendGesture(
       CreateGesture(EventType::kGestureTapCancel, ending_event_motion_event_id_,
-                    ending_event_primary_tool_type_, packet_being_sent),
+                    ending_event_primary_tool_type_, ending_event_flags_,
+                    packet_being_sent),
       packet_being_sent);
-  DCHECK(!needs_tap_ending_event_);
+  CHECK(!needs_tap_ending_event_, base::NotFatalUntil::M163);
 }
 
 void TouchDispositionGestureFilter::CancelFlingIfNecessary(
@@ -528,38 +555,47 @@ void TouchDispositionGestureFilter::CancelFlingIfNecessary(
 
   SendGesture(CreateGesture(EventType::kScrollFlingCancel,
                             ending_event_motion_event_id_,
-                            ending_event_primary_tool_type_, packet_being_sent),
+                            ending_event_primary_tool_type_,
+                            ending_event_flags_, packet_being_sent),
               packet_being_sent);
-  DCHECK(!needs_fling_ending_event_);
+  CHECK(!needs_fling_ending_event_, base::NotFatalUntil::M163);
 }
 
 void TouchDispositionGestureFilter::EndScrollIfNecessary(
     const GestureEventDataPacket& packet_being_sent) {
-  if (!needs_scroll_ending_event_)
+  if (!needs_scroll_ending_event_) {
     return;
+  }
 
-  SendGesture(
-      CreateGesture(EventType::kGestureScrollEnd, ending_event_motion_event_id_,
-                    ending_event_primary_tool_type_, packet_being_sent),
-      packet_being_sent);
-  DCHECK(!needs_scroll_ending_event_);
+  GestureEventData gesture = CreateGesture(
+      EventType::kGestureScrollEnd, ending_event_motion_event_id_,
+      ending_event_primary_tool_type_, ending_event_flags_, packet_being_sent);
+  if (scroll_update_compensator_.has_value()) {
+    gesture = scroll_update_compensator_->GetCompensatedGestureScrollEnd(
+        packet_being_sent, gesture);
+    gesture.motion_event_id = ending_event_motion_event_id_;
+    gesture.primary_tool_type = ending_event_primary_tool_type_;
+  }
+
+  SendGesture(gesture, packet_being_sent);
+  CHECK(!needs_scroll_ending_event_, base::NotFatalUntil::M163);
 }
 
 void TouchDispositionGestureFilter::PopGestureSequence() {
-  DCHECK(Head().empty());
+  CHECK(Head().empty(), base::NotFatalUntil::M163);
   state_ = GestureHandlingState();
   sequences_.pop();
 }
 
 TouchDispositionGestureFilter::GestureSequence&
 TouchDispositionGestureFilter::Head() {
-  DCHECK(!sequences_.empty());
+  CHECK(!sequences_.empty(), base::NotFatalUntil::M163);
   return sequences_.front();
 }
 
 TouchDispositionGestureFilter::GestureSequence&
 TouchDispositionGestureFilter::Tail() {
-  DCHECK(!sequences_.empty());
+  CHECK(!sequences_.empty(), base::NotFatalUntil::M163);
   return sequences_.back();
 }
 
@@ -620,8 +656,10 @@ TouchDispositionGestureFilter::OverrideReferenceTimestampForTesting(  // IN-TEST
                                           reference_timestamp);
 }
 
-void TouchDispositionGestureFilter::ScrollUpdateCompensator::
-    SetReferenceTimestamp(base::TimeTicks reference_timestamp) {
+void TouchDispositionGestureFilter::ScrollUpdateCompensator::Reset(
+    base::TimeTicks reference_timestamp) {
+  total_compensated_scroll_update_ = gfx::Vector2dF();
+
   const auto* timestamp_override = GetReferenceTimestampOverride();
   if (timestamp_override->is_null()) {
     reference_timestamp_ = reference_timestamp;
@@ -648,11 +686,33 @@ GestureEventData TouchDispositionGestureFilter::ScrollUpdateCompensator::
                                   (acceptable_latency_ - expected_latency_),
                         0.f, 1.f);
 
-  return CreateGesture(
-      GestureEventDetails(EventType::kGestureScrollUpdate,
-                          gesture.details.scroll_x() * compensation,
-                          gesture.details.scroll_y() * compensation),
-      packet.unique_touch_event_id(), packet.tool_type(), packet);
+  total_compensated_scroll_update_ +=
+      gfx::Vector2dF(gesture.details.scroll_x() * (1.f - compensation),
+                     gesture.details.scroll_y() * (1.f - compensation));
+
+  GestureEventData compensated_gesture(gesture);
+  compensated_gesture.details.set_scroll_x(gesture.details.scroll_x() *
+                                           compensation);
+  compensated_gesture.details.set_scroll_y(gesture.details.scroll_y() *
+                                           compensation);
+  compensated_gesture.details.set_scroll_x_unconstrained(
+      gesture.details.scroll_x_unconstrained() * compensation);
+  compensated_gesture.details.set_scroll_y_unconstrained(
+      gesture.details.scroll_y_unconstrained() * compensation);
+
+  return compensated_gesture;
 }
 
-}  // namespace content
+GestureEventData TouchDispositionGestureFilter::ScrollUpdateCompensator::
+    GetCompensatedGestureScrollEnd(const GestureEventDataPacket& packet,
+                                   const GestureEventData& gesture) {
+  CHECK_EQ(gesture.type(), EventType::kGestureScrollEnd);
+  return CreateGesture(
+      GestureEventDetails(EventType::kGestureScrollEnd,
+                          total_compensated_scroll_update_.x(),
+                          total_compensated_scroll_update_.y()),
+      packet.unique_touch_event_id(), packet.tool_type(), gesture.flags,
+      packet);
+}
+
+}  // namespace ui

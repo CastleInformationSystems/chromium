@@ -8,10 +8,10 @@
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/task/single_thread_task_runner.h"
 #include "build/build_config.h"
 #include "components/input/cursor_manager.h"
@@ -24,6 +24,7 @@
 #include "content/browser/compositor/surface_utils.h"
 #include "content/browser/gpu/compositor_util.h"
 #include "content/browser/renderer_host/cross_process_frame_connector.h"
+#include "content/browser/renderer_host/frame_connector.h"
 #include "content/browser/renderer_host/input/touch_selection_controller_client_child_frame.h"
 #include "content/browser/renderer_host/input/touch_selection_controller_input_observer.h"
 #include "content/browser/renderer_host/render_view_host_impl.h"
@@ -43,9 +44,14 @@
 #include "ui/base/ime/mojom/text_input_state.mojom.h"
 #include "ui/display/display_util.h"
 #include "ui/gfx/geometry/dip_util.h"
+#include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size_conversions.h"
 #include "ui/gfx/geometry/size_f.h"
 #include "ui/touch_selection/touch_selection_controller.h"
+
+#if BUILDFLAG(IS_WIN)
+#include "content/browser/renderer_host/input/stylus_handwriting_controller_win.h"
+#endif  // BUILDFLAG(IS_WIN)
 
 namespace content {
 
@@ -64,7 +70,8 @@ RenderWidgetHostViewChildFrame::RenderWidgetHostViewChildFrame(
     const display::ScreenInfos& parent_screen_infos)
     : RenderWidgetHostViewBase(widget_host),
       frame_sink_id_(widget_host->GetFrameSinkId()),
-      frame_connector_(nullptr) {
+      frame_connector_(nullptr),
+      mouse_wheel_phase_handler_(this) {
   // TODO(enne): this appears to have a null current() in some tests.
   screen_infos_ = parent_screen_infos;
 
@@ -75,15 +82,7 @@ RenderWidgetHostViewChildFrame::RenderWidgetHostViewChildFrame(
 }
 
 RenderWidgetHostViewChildFrame::~RenderWidgetHostViewChildFrame() {
-  // TODO(wjmaclean): The next two lines are a speculative fix for
-  // https://crbug.com/760074, based on the theory that perhaps something is
-  // destructing the class without calling Destroy() first.
-  if (frame_connector_)
-    DetachFromTouchSelectionClientManagerIfNecessary();
-
-  if (is_frame_sink_id_owner() && GetHostFrameSinkManager()) {
-    GetHostFrameSinkManager()->InvalidateFrameSinkId(frame_sink_id_, this, {});
-  }
+  ShutdownAndDisconnect();
 }
 
 void RenderWidgetHostViewChildFrame::Init() {
@@ -97,14 +96,19 @@ void RenderWidgetHostViewChildFrame::
   if (!selection_controller_client_)
     return;
 
-  auto* root_view = frame_connector_->GetRootRenderWidgetHostView();
+  auto* root_view = view_for_touch_selection_client_manager_.get();
+  view_for_touch_selection_client_manager_.reset();
   if (root_view) {
     auto* manager = root_view->GetTouchSelectionControllerClientManager();
     if (manager) {
       manager->RemoveObserver(this);
 #if BUILDFLAG(IS_ANDROID)
-      auto* observer = root_view->GetTouchSelectionControllerInputObserver();
-      host()->RemoveInputEventObserver(observer);
+      if (host()) {
+        auto* observer = root_view->GetTouchSelectionControllerInputObserver();
+        if (observer) {
+          host()->RemoveInputEventObserver(observer);
+        }
+      }
 #endif
     }
   } else {
@@ -118,11 +122,12 @@ void RenderWidgetHostViewChildFrame::
 }
 
 void RenderWidgetHostViewChildFrame::SetFrameConnector(
-    CrossProcessFrameConnector* frame_connector) {
+    FrameConnector* frame_connector) {
   if (frame_connector_ == frame_connector)
     return;
 
   if (frame_connector_) {
+    DestroyUnboundedSurfaceForThisView();
     SetParentFrameSinkId(viz::FrameSinkId());
 
     // Unlocks the mouse if this RenderWidgetHostView holds the lock.
@@ -133,7 +138,7 @@ void RenderWidgetHostViewChildFrame::SetFrameConnector(
     if (root_view) {
       auto* input_transfer_handler =
           root_view->GetInputTransferHandlerObserver();
-      if (input_transfer_handler) {
+      if (input_transfer_handler && host()) {
         host()->RemoveInputEventObserver(input_transfer_handler);
       }
     }
@@ -144,11 +149,13 @@ void RenderWidgetHostViewChildFrame::SetFrameConnector(
   if (!frame_connector_)
     return;
 
+  initial_size_ = gfx::Size();
+
   RenderWidgetHostViewBase* parent_view =
       frame_connector_->GetParentRenderWidgetHostView();
 
   if (parent_view) {
-    DCHECK(parent_view->GetFrameSinkId().is_valid());
+    CHECK(parent_view->GetFrameSinkId().is_valid(), base::NotFatalUntil::M152);
     SetParentFrameSinkId(parent_view->GetFrameSinkId());
   }
 
@@ -168,19 +175,30 @@ void RenderWidgetHostViewChildFrame::SetFrameConnector(
           std::make_unique<TouchSelectionControllerClientChildFrame>(this,
                                                                      manager);
       manager->AddObserver(this);
+      view_for_touch_selection_client_manager_ = root_view->GetWeakPtr();
 
 #if BUILDFLAG(IS_ANDROID)
       auto* observer = root_view->GetTouchSelectionControllerInputObserver();
-      host()->AddInputEventObserver(observer);
+      if (observer) {
+        host()->AddInputEventObserver(observer);
+      }
 #endif
     }
+  }
+
+  if (frame_connector_ && pending_sizing_info_) {
+    frame_connector_->SendIntrinsicSizingInfoToParent(
+        std::move(pending_sizing_info_));
   }
 }
 
 void RenderWidgetHostViewChildFrame::UpdateIntrinsicSizingInfo(
     blink::mojom::IntrinsicSizingInfoPtr sizing_info) {
-  if (frame_connector_)
+  if (frame_connector_) {
     frame_connector_->SendIntrinsicSizingInfoToParent(std::move(sizing_info));
+  } else {
+    pending_sizing_info_ = std::move(sizing_info);
+  }
 }
 
 std::unique_ptr<SyntheticGestureTarget>
@@ -203,11 +221,16 @@ void RenderWidgetHostViewChildFrame::InitAsChild(gfx::NativeView parent_view) {
 }
 
 void RenderWidgetHostViewChildFrame::SetSize(const gfx::Size& size) {
-  // Resizing happens in CrossProcessFrameConnector for child frames.
+  // The connector controls the size after attachment. Preserve a size supplied
+  // before attachment so a speculative nested main frame does not initialize
+  // its renderer with an empty viewport.
+  if (!frame_connector_) {
+    initial_size_ = size;
+  }
 }
 
 void RenderWidgetHostViewChildFrame::SetBounds(const gfx::Rect& rect) {
-  // Resizing happens in CrossProcessFrameConnector for child frames.
+  // Resizing happens in FrameConnector for child frames.
   if (rect != last_screen_rect_) {
     last_screen_rect_ = rect;
     host()->SendScreenRects();
@@ -219,32 +242,24 @@ void RenderWidgetHostViewChildFrame::Focus() {
     return;
   }
   if (frame_connector_->HasFocus() ==
-      CrossProcessFrameConnector::RootViewFocusState::kNotFocused) {
+      FrameConnector::RootViewFocusState::kNotFocused) {
     return frame_connector_->FocusRootView();
   }
 }
 
 bool RenderWidgetHostViewChildFrame::HasFocus() {
+  if (has_focus_for_testing_.has_value()) {
+    return *has_focus_for_testing_;
+  }
   if (!frame_connector_) {
     return false;
   }
   return frame_connector_->HasFocus() ==
-         CrossProcessFrameConnector::RootViewFocusState::kFocused;
+         FrameConnector::RootViewFocusState::kFocused;
 }
 
 bool RenderWidgetHostViewChildFrame::IsSurfaceAvailableForCopy() {
   return GetLocalSurfaceId().is_valid();
-}
-
-void RenderWidgetHostViewChildFrame::EnsureSurfaceSynchronizedForWebTest() {
-  // The capture sequence number which would normally be updated here is
-  // actually retrieved from the frame connector.
-}
-
-uint32_t RenderWidgetHostViewChildFrame::GetCaptureSequenceNumber() const {
-  if (!frame_connector_)
-    return 0u;
-  return frame_connector_->GetCaptureSequenceNumber();
 }
 
 void RenderWidgetHostViewChildFrame::ShowWithVisibility(
@@ -260,6 +275,10 @@ void RenderWidgetHostViewChildFrame::ShowWithVisibility(
 
   if (frame_connector_)
     frame_connector_->SetVisibilityForChildViews(true);
+}
+
+void RenderWidgetHostViewChildFrame::Show() {
+  ShowWithVisibility(PageVisibilityState::kVisible);
 }
 
 void RenderWidgetHostViewChildFrame::Hide() {
@@ -281,32 +300,44 @@ void RenderWidgetHostViewChildFrame::WasOccluded() {
   Hide();
 }
 
-void RenderWidgetHostViewChildFrame::WasUnOccluded() {
-  Show();
+gfx::Rect RenderWidgetHostViewChildFrame::GetViewBoundsHelper(
+    bool without_transform) {
+  if (!frame_connector_) {
+    return gfx::Rect(initial_size_);
+  }
+
+  gfx::Rect screen_space_rect = frame_connector_->GetRectInParentViewInDip();
+
+  RenderWidgetHostViewBase* parent_view =
+      frame_connector_->GetParentRenderWidgetHostView();
+
+  // The parent_view can be null in tests when using a TestWebContents.
+  if (parent_view) {
+    // Translate screen_space_rect by the parent's RenderWidgetHostView
+    // offset.
+    gfx::Vector2d offset;
+    if (without_transform) {
+      offset = parent_view->GetViewBoundsWithoutTransform().OffsetFromOrigin();
+    } else {
+      offset = parent_view->GetViewBounds().OffsetFromOrigin();
+    }
+    screen_space_rect.Offset(offset);
+  }
+  // TODO(wjmaclean): GetViewBounds is a bit of a mess. It's used to determine
+  // the size of the renderer content and where to place context menus and so
+  // on. We want the location of the frame in screen coordinates to place
+  // popups but we want the size in local coordinates to produce the right-
+  // sized CompositorFrames. https://crbug.com/928825.
+  screen_space_rect.set_size(frame_connector_->GetLocalFrameSizeInDip());
+  return screen_space_rect;
 }
 
 gfx::Rect RenderWidgetHostViewChildFrame::GetViewBounds() {
-  gfx::Rect screen_space_rect;
-  if (frame_connector_) {
-    screen_space_rect = frame_connector_->GetRectInParentViewInDip();
+  return GetViewBoundsHelper(/*without_transform=*/false);
+}
 
-    RenderWidgetHostView* parent_view =
-        frame_connector_->GetParentRenderWidgetHostView();
-
-    // The parent_view can be null in tests when using a TestWebContents.
-    if (parent_view) {
-      // Translate screen_space_rect by the parent's RenderWidgetHostView
-      // offset.
-      screen_space_rect.Offset(parent_view->GetViewBounds().OffsetFromOrigin());
-    }
-    // TODO(wjmaclean): GetViewBounds is a bit of a mess. It's used to determine
-    // the size of the renderer content and where to place context menus and so
-    // on. We want the location of the frame in screen coordinates to place
-    // popups but we want the size in local coordinates to produce the right-
-    // sized CompositorFrames. https://crbug.com/928825.
-    screen_space_rect.set_size(frame_connector_->GetLocalFrameSizeInDip());
-  }
-  return screen_space_rect;
+gfx::Rect RenderWidgetHostViewChildFrame::GetViewBoundsWithoutTransform() {
+  return GetViewBoundsHelper(/*without_transform=*/true);
 }
 
 gfx::Size RenderWidgetHostViewChildFrame::GetVisibleViewportSize() {
@@ -314,7 +345,7 @@ gfx::Size RenderWidgetHostViewChildFrame::GetVisibleViewportSize() {
   // this method would not even be called, the main frame's value should be
   // used instead. However a nested WebContents will have a ChildFrame view used
   // for the main frame.
-  DCHECK(host()->owner_delegate());
+  CHECK(host()->owner_delegate(), base::NotFatalUntil::M152);
 
   gfx::Rect requested_rect(GetRequestedRendererSize());
   requested_rect.Inset(insets_);
@@ -326,7 +357,7 @@ gfx::Size RenderWidgetHostViewChildFrame::GetVisibleViewportSizeDevicePx() {
   // this method would not even be called, the main frame's value should be
   // used instead. However a nested WebContents will have a ChildFrame view used
   // for the main frame.
-  DCHECK(host()->owner_delegate());
+  CHECK(host()->owner_delegate(), base::NotFatalUntil::M152);
 
   gfx::Rect requested_rect(GetRequestedRendererSizeDevicePx());
   auto scaled_insets = ScaleToCeiledInsets(insets_, GetDeviceScaleFactor());
@@ -369,9 +400,11 @@ void RenderWidgetHostViewChildFrame::UpdateFrameSinkIdRegistration() {
 }
 
 void RenderWidgetHostViewChildFrame::UpdateBackgroundColor() {
-  DCHECK(GetBackgroundColor());
+  CHECK(GetBackgroundColor(), base::NotFatalUntil::M152);
 
   SkColor color = *GetBackgroundColor();
+  // TODO(crbug.com/535539883): CHECK-exclusion: Convert to a CHECK once we
+  // are confident it won't be triggered.
   DCHECK(SkColorGetA(color) == SK_AlphaOPAQUE ||
          SkColorGetA(color) == SK_AlphaTRANSPARENT);
   if (host()->owner_delegate()) {
@@ -382,27 +415,33 @@ void RenderWidgetHostViewChildFrame::UpdateBackgroundColor() {
 
 std::optional<DisplayFeature>
 RenderWidgetHostViewChildFrame::GetDisplayFeature() {
-  NOTREACHED();
+  return display_feature_;
 }
 
 void RenderWidgetHostViewChildFrame::
     DisableDisplayFeatureOverrideForEmulation() {
-  NOTREACHED();
+  display_feature_ = std::nullopt;
+  host()->SynchronizeVisualProperties();
 }
 
 void RenderWidgetHostViewChildFrame::OverrideDisplayFeatureForEmulation(
-    const DisplayFeature*) {
-  NOTREACHED();
+    const DisplayFeature* display_feature) {
+  if (display_feature) {
+    display_feature_ = *display_feature;
+  } else {
+    display_feature_ = std::nullopt;
+  }
+  host()->SynchronizeVisualProperties();
 }
 
 void RenderWidgetHostViewChildFrame::NotifyHostAndDelegateOnWasShown(
-    blink::mojom::RecordContentToVisibleTimeRequestPtr) {
+    std::optional<blink::RecordContentToVisibleTimeRequest>) {
   NOTREACHED();
 }
 
 void RenderWidgetHostViewChildFrame::
     RequestSuccessfulPresentationTimeFromHostOrDelegate(
-        blink::mojom::RecordContentToVisibleTimeRequestPtr) {
+        blink::RecordContentToVisibleTimeRequest) {
   NOTREACHED();
 }
 
@@ -414,7 +453,7 @@ void RenderWidgetHostViewChildFrame::
 gfx::Size RenderWidgetHostViewChildFrame::GetCompositorViewportPixelSize() {
   if (frame_connector_)
     return frame_connector_->GetLocalFrameSizeInPixels();
-  return gfx::Size();
+  return gfx::ScaleToCeiledSize(initial_size_, GetDeviceScaleFactor());
 }
 
 #if BUILDFLAG(IS_ANDROID)
@@ -427,8 +466,8 @@ bool RenderWidgetHostViewChildFrame::IsTouchSequencePotentiallyActiveOnViz() {
 }
 
 void RenderWidgetHostViewChildFrame::RequestInputBackForDragAndDrop(
+    WeakDocumentPtr source_document,
     blink::mojom::DragDataPtr drag_data,
-    const url::Origin& source_origin,
     blink::DragOperationsMask drag_operations_mask,
     SkBitmap bitmap,
     gfx::Vector2d cursor_offset_in_dip,
@@ -437,9 +476,17 @@ void RenderWidgetHostViewChildFrame::RequestInputBackForDragAndDrop(
   RenderWidgetHostViewBase* root_view = GetRootView();
   CHECK(root_view);
   root_view->RequestInputBackForDragAndDrop(
-      std::move(drag_data), std::move(source_origin), drag_operations_mask,
+      std::move(source_document), std::move(drag_data), drag_operations_mask,
       std::move(bitmap), std::move(cursor_offset_in_dip),
       std::move(drag_obj_rect_in_dip), std::move(event_info));
+}
+
+void RenderWidgetHostViewChildFrame::ReportScrollJankStats(
+    uint32_t total_frames,
+    uint32_t janky_frames) {
+  if (auto* root_view = GetRootView()) {
+    root_view->ReportScrollJankStats(total_frames, janky_frames);
+  }
 }
 #endif
 
@@ -447,6 +494,71 @@ RenderWidgetHostViewBase* RenderWidgetHostViewChildFrame::GetRootView() {
   return frame_connector_ ? frame_connector_->GetRootRenderWidgetHostView()
                           : nullptr;
 }
+
+input::RenderWidgetHostViewInput*
+RenderWidgetHostViewChildFrame::GetPinchZoomTarget() {
+  return frame_connector_ ? frame_connector_->GetPinchZoomTarget() : nullptr;
+}
+
+#if BUILDFLAG(IS_WIN)
+bool RenderWidgetHostViewChildFrame::ShouldInitiateStylusWriting() {
+  auto* root = GetRootView();
+  return root ? root->ShouldInitiateStylusWriting()
+              : RenderWidgetHostViewBase::ShouldInitiateStylusWriting();
+}
+
+std::optional<gfx::Vector2dF>
+RenderWidgetHostViewChildFrame::GetStylusHandwritingPixelsPerInch() {
+  auto* root = GetRootView();
+  return root ? root->GetStylusHandwritingPixelsPerInch() : std::nullopt;
+}
+
+void RenderWidgetHostViewChildFrame::OnStartStylusWriting() {
+  auto* root = GetRootView();
+  if (!root) {
+    return;
+  }
+  root->StartStylusWritingFromChildHostView(
+      this, base::BindRepeating(
+                &RenderWidgetHostViewChildFrame::OnFocusHandwritingTarget,
+                weak_factory_.GetWeakPtr()));
+}
+
+void RenderWidgetHostViewChildFrame::OnEditElementFocusedForStylusWriting(
+    blink::mojom::StylusWritingFocusResultPtr focus_result) {
+  auto* root = GetRootView();
+  if (!root) {
+    if (StylusHandwritingControllerWin::GetInstance()) {
+      StylusHandwritingControllerWin::GetInstance()->OnFocusFailed();
+    }
+    return;
+  }
+  // Transform proximate character bounds from child frame widget space to root
+  // view widget space before forwarding.
+  if (focus_result && focus_result->proximate_bounds) {
+    for (auto& rect : focus_result->proximate_bounds->widget_bounds_in_dips) {
+      RenderWidgetHostViewBase::TransformPointAndRectToRootView(this, root,
+                                                                nullptr, &rect);
+    }
+  }
+  root->OnEditElementFocusedForStylusWriting(std::move(focus_result));
+}
+
+void RenderWidgetHostViewChildFrame::OnFocusHandwritingTarget(
+    const gfx::Rect& focus_screen_rect_in_dips,
+    const gfx::Size& tolerance_screen_distance_in_dips) {
+  // TODO(crbug.com/355578906): Consider `tolerance_screen_distance_in_dips`.
+  if (!host()) {
+    return;
+  }
+
+  // Convert the screen rect to child frame local coordinates by subtracting
+  // screen origin.
+  gfx::Rect local_rect = focus_screen_rect_in_dips;
+  local_rect.Offset(-GetViewBounds().OffsetFromOrigin());
+  host()->UpdateElementFocusForStylusWriting(local_rect);
+}
+#endif  // BUILDFLAG(IS_WIN)
 
 void RenderWidgetHostViewChildFrame::InitAsPopup(
     RenderWidgetHostView* parent_host_view,
@@ -487,28 +599,50 @@ void RenderWidgetHostViewChildFrame::SetIsLoading(bool is_loading) {
 void RenderWidgetHostViewChildFrame::RenderProcessGone() {
   if (frame_connector_)
     frame_connector_->RenderProcessGone();
-  Destroy();
+  DestroyOrDefer();
 }
 
-void RenderWidgetHostViewChildFrame::Destroy() {
-  host()->render_frame_metadata_provider()->RemoveObserver(this);
-
-  // FrameSinkIds registered with RenderWidgetHostInputEventRouter
-  // have already been cleared when RenderWidgetHostViewBase notified its
-  // observers of our impending destruction.
+void RenderWidgetHostViewChildFrame::CleanUpHostObservers() {
   if (frame_connector_) {
     frame_connector_->SetView(nullptr, /*allow_paint_holding=*/false);
     SetFrameConnector(nullptr);
   }
+  if (host()) {
+    host()->render_frame_metadata_provider()->RemoveObserver(this);
+    host()->ViewDestroyed();
+  }
+  ShutdownAndDisconnect();
+}
 
-  // We notify our observers about shutdown here since we are about to release
-  // host_ and do not want any event calls coming from
-  // RenderWidgetHostInputEventRouter afterwards.
-  NotifyObserversAboutShutdown();
-
-  RenderWidgetHostViewBase::Destroy();
-
+void RenderWidgetHostViewChildFrame::DestroyImpl() {
   delete this;
+}
+
+void RenderWidgetHostViewChildFrame::OnDestroyOrDefer() {
+  ShutdownAndDisconnect();
+}
+
+void RenderWidgetHostViewChildFrame::ShutdownAndDisconnect() {
+  if (disconnected_) {
+    return;
+  }
+  disconnected_ = true;
+
+  weak_factory_.InvalidateWeakPtrs();
+
+  DetachFromTouchSelectionClientManagerIfNecessary();
+
+  if (auto* frame_sink_manager = GetHostFrameSinkManager()) {
+    if (has_frame_sink_hierarchy_registered_) {
+      CHECK(parent_frame_sink_id_.is_valid());
+      frame_sink_manager->UnregisterFrameSinkHierarchy(parent_frame_sink_id_,
+                                                       frame_sink_id_);
+      has_frame_sink_hierarchy_registered_ = false;
+    }
+    if (is_frame_sink_id_owner()) {
+      frame_sink_manager->InvalidateFrameSinkId(frame_sink_id_, this, {});
+    }
+  }
 }
 
 void RenderWidgetHostViewChildFrame::UpdateTooltipUnderCursor(
@@ -533,17 +667,40 @@ void RenderWidgetHostViewChildFrame::UpdateTooltipUnderCursor(
 void RenderWidgetHostViewChildFrame::UpdateTooltipFromKeyboard(
     const std::u16string& tooltip_text,
     const gfx::Rect& bounds) {
-  if (!frame_connector_)
+  if (!frame_connector_) {
     return;
+  }
 
   auto* root_view = frame_connector_->GetRootRenderWidgetHostView();
-  if (!root_view)
+  if (!root_view) {
     return;
+  }
 
+  if (tooltip_text.empty()) {
+    ClearKeyboardTriggeredTooltip();
+    return;
+  }
+
+  gfx::Rect visible_bounds = bounds;
+  visible_bounds.Intersect(gfx::Rect(GetViewBounds().size()));
+  visible_bounds.Intersect(gfx::ScaleToEnclosingRect(
+      frame_connector_->GetIntersectionState().viewport_intersection,
+      1.0f / GetDeviceScaleFactor()));
+  if (visible_bounds.IsEmpty()) {
+    ClearKeyboardTriggeredTooltip();
+    return;
+  }
+
+  gfx::Rect adjusted_bounds = visible_bounds;
   // TODO(bebeaudr): Keyboard-triggered tooltips are not positioned correctly
   // when set for an element in an OOPIF. See https://crbug.com/1210269.
-  gfx::Rect adjusted_bounds(TransformPointToRootCoordSpace(bounds.origin()),
-                            bounds.size());
+  if (!RenderWidgetHostViewBase::TransformPointAndRectToRootView(
+          this, root_view, nullptr, &adjusted_bounds)) {
+    // No reliable transform (e.g. hit-test data not available yet); don't risk
+    // anchoring the tooltip at an arbitrary location.
+    ClearKeyboardTriggeredTooltip();
+    return;
+  }
   root_view->UpdateTooltipFromKeyboard(tooltip_text, adjusted_bounds);
 }
 
@@ -569,10 +726,10 @@ void RenderWidgetHostViewChildFrame::RegisterFrameSinkId() {
 }
 
 void RenderWidgetHostViewChildFrame::UnregisterFrameSinkId() {
-  DCHECK(host());
-  if (host()->delegate() && host()->delegate()->GetInputEventRouter()) {
-    host()->delegate()->GetInputEventRouter()->RemoveFrameSinkIdOwner(
-        frame_sink_id_);
+  if (host()) {
+    if (auto* router = host()->GetInputEventRouter()) {
+      router->RemoveFrameSinkIdOwner(frame_sink_id_);
+    }
   }
   DetachFromTouchSelectionClientManagerIfNecessary();
 }
@@ -585,7 +742,8 @@ void RenderWidgetHostViewChildFrame::UpdateViewportIntersection(
         !intersection_state.viewport_intersection.IsEmpty());
 
     // Do not send |visual_properties| to main frames.
-    DCHECK(!visual_properties.has_value() || !host()->owner_delegate());
+    CHECK(!visual_properties.has_value() || !host()->owner_delegate(),
+          base::NotFatalUntil::M152);
 
     bool is_fenced_frame = host()->frame_tree()->is_fenced_frame();
     if (!host()->owner_delegate() || is_fenced_frame) {
@@ -598,24 +756,26 @@ void RenderWidgetHostViewChildFrame::UpdateViewportIntersection(
 void RenderWidgetHostViewChildFrame::SetIsInert() {
   // Do not send inert to main frames.
   if (host() && frame_connector_ && !host()->owner_delegate()) {
-    host_->GetAssociatedFrameWidget()->SetIsInertForSubFrame(
+    host()->GetAssociatedFrameWidget()->SetIsInertForSubFrame(
         frame_connector_->IsInert());
   }
 }
 
 void RenderWidgetHostViewChildFrame::UpdateInheritedEffectiveTouchAction() {
   // Do not send inherited touch action to main frames.
-  if (host_ && frame_connector_ && !host()->owner_delegate()) {
-    host_->GetAssociatedFrameWidget()
+  if (host() && frame_connector_ && !host()->owner_delegate()) {
+    host()
+        ->GetAssociatedFrameWidget()
         ->SetInheritedEffectiveTouchActionForSubFrame(
             frame_connector_->InheritedEffectiveTouchAction());
   }
 }
 
 void RenderWidgetHostViewChildFrame::UpdateRenderThrottlingStatus() {
-  // Do not send throttling status to main frames.
-  if (host() && frame_connector_ && !host()->owner_delegate()) {
-    host_->GetAssociatedFrameWidget()->UpdateRenderThrottlingStatusForSubFrame(
+  // Send throttling status to subframes and embedded main frames except fenced
+  // frames.
+  if (host() && frame_connector_ && !host()->frame_tree()->is_fenced_frame()) {
+    host()->GetAssociatedFrameWidget()->UpdateRenderThrottlingStatusForSubFrame(
         frame_connector_->IsThrottled(), frame_connector_->IsSubtreeThrottled(),
         frame_connector_->IsDisplayLocked());
   }
@@ -633,6 +793,8 @@ void RenderWidgetHostViewChildFrame::GestureEventAck(
     blink::mojom::InputEventResultState ack_result) {
   TRACE_EVENT1("input", "RenderWidgetHostViewChildFrame::GestureEventAck",
                "type", blink::WebInputEvent::GetName(event.GetType()));
+
+  mouse_wheel_phase_handler_.GestureEventAck(event, ack_result);
 
 #if !BUILDFLAG(IS_ANDROID)
   HandleSwipeToMoveCursorGestureAck(event);
@@ -661,18 +823,23 @@ void RenderWidgetHostViewChildFrame::SetParentFrameSinkId(
 
   auto* host_frame_sink_manager = GetHostFrameSinkManager();
 
-  // Unregister hierarchy for the current parent, only if set.
-  if (parent_frame_sink_id_.is_valid()) {
-    host_frame_sink_manager->UnregisterFrameSinkHierarchy(parent_frame_sink_id_,
-                                                          frame_sink_id_);
+  // Unregister hierarchy for the current parent, only if set and registered.
+  if (parent_frame_sink_id_.is_valid() &&
+      has_frame_sink_hierarchy_registered_) {
+    if (host_frame_sink_manager) {
+      host_frame_sink_manager->UnregisterFrameSinkHierarchy(
+          parent_frame_sink_id_, frame_sink_id_);
+    }
+    has_frame_sink_hierarchy_registered_ = false;
   }
 
   parent_frame_sink_id_ = parent_frame_sink_id;
 
   // Register hierarchy for the new parent, only if set.
-  if (parent_frame_sink_id_.is_valid()) {
-    host_frame_sink_manager->RegisterFrameSinkHierarchy(parent_frame_sink_id_,
-                                                        frame_sink_id_);
+  if (parent_frame_sink_id_.is_valid() && host_frame_sink_manager) {
+    has_frame_sink_hierarchy_registered_ =
+        host_frame_sink_manager->RegisterFrameSinkHierarchy(
+            parent_frame_sink_id_, frame_sink_id_);
   }
 }
 
@@ -687,7 +854,7 @@ void RenderWidgetHostViewChildFrame::TransformPointToRootSurface(
   input_helper_->TransformPointToRootSurface(point);
 }
 
-gfx::Rect RenderWidgetHostViewChildFrame::GetBoundsInRootWindow() {
+gfx::Rect RenderWidgetHostViewChildFrame::GetBoundsInScreen() {
   gfx::Rect rect;
   if (frame_connector_) {
     RenderWidgetHostViewBase* root_view =
@@ -695,7 +862,21 @@ gfx::Rect RenderWidgetHostViewChildFrame::GetBoundsInRootWindow() {
 
     // The root_view can be null in tests when using a TestWebContents.
     if (root_view)
-      rect = root_view->GetBoundsInRootWindow();
+      rect = root_view->GetBoundsInScreen();
+  }
+  return rect;
+}
+
+gfx::Rect RenderWidgetHostViewChildFrame::GetBoundsInScreenWithoutTransform() {
+  gfx::Rect rect;
+  if (frame_connector_) {
+    RenderWidgetHostViewBase* root_view =
+        frame_connector_->GetRootRenderWidgetHostView();
+
+    // The root_view can be null in tests when using a TestWebContents.
+    if (root_view) {
+      rect = root_view->GetBoundsInScreenWithoutTransform();
+    }
   }
   return rect;
 }
@@ -703,6 +884,11 @@ gfx::Rect RenderWidgetHostViewChildFrame::GetBoundsInRootWindow() {
 void RenderWidgetHostViewChildFrame::DidStopFlinging() {
   if (selection_controller_client_)
     selection_controller_client_->DidStopFlinging();
+}
+
+MouseWheelPhaseHandler*
+RenderWidgetHostViewChildFrame::GetMouseWheelPhaseHandler() {
+  return &mouse_wheel_phase_handler_;
 }
 
 blink::mojom::PointerLockResult RenderWidgetHostViewChildFrame::LockPointer(
@@ -721,6 +907,9 @@ RenderWidgetHostViewChildFrame::ChangePointerLock(
 }
 
 void RenderWidgetHostViewChildFrame::UnlockPointer() {
+  if (!host()) {
+    return;
+  }
   if (host()->delegate() && host()->delegate()->HasPointerLock(host()) &&
       frame_connector_) {
     frame_connector_->UnlockPointer();
@@ -728,8 +917,9 @@ void RenderWidgetHostViewChildFrame::UnlockPointer() {
 }
 
 bool RenderWidgetHostViewChildFrame::IsPointerLocked() {
-  if (!host()->delegate())
+  if (!host() || !host()->delegate()) {
     return false;
+  }
 
   return host()->delegate()->HasPointerLock(host());
 }
@@ -776,15 +966,8 @@ void RenderWidgetHostViewChildFrame::PreProcessTouchEvent(
     return;
   }
 
-  CrossProcessFrameConnector::RootViewFocusState state =
-      frame_connector_->HasFocus();
-#if BUILDFLAG(IS_ANDROID)
-  UMA_HISTOGRAM_ENUMERATION(
-      "Android.FocusChanged.RenderWidgetHostViewChildFrame.RootViewFocusState",
-      state);
-#endif
-
-  if (state == CrossProcessFrameConnector::RootViewFocusState::kNotFocused) {
+  FrameConnector::RootViewFocusState state = frame_connector_->HasFocus();
+  if (state == FrameConnector::RootViewFocusState::kNotFocused) {
     Focus();
   }
 }
@@ -805,8 +988,13 @@ viz::SurfaceId RenderWidgetHostViewChildFrame::GetCurrentSurfaceId() const {
   return viz::SurfaceId(frame_sink_id_, GetLocalSurfaceId());
 }
 
+bool RenderWidgetHostViewChildFrame::HasSavedCompositorFrame() const {
+  return GetLocalSurfaceId().is_valid();
+}
+
 bool RenderWidgetHostViewChildFrame::HasSize() const {
-  return frame_connector_ && frame_connector_->HasSize();
+  return frame_connector_ ? frame_connector_->HasSize()
+                          : !initial_size_.IsEmpty();
 }
 
 double RenderWidgetHostViewChildFrame::GetCSSZoomFactor() const {
@@ -837,8 +1025,8 @@ bool RenderWidgetHostViewChildFrame::IsRenderWidgetHostViewChildFrame() const {
 
 void RenderWidgetHostViewChildFrame::
     InvalidateLocalSurfaceIdAndAllocationGroup() {
-  // This should only be handled by the top frame.
-  NOTREACHED();
+  // Child frames do not manage their own LocalSurfaceId or allocation groups in
+  // the browser process.
 }
 
 #if BUILDFLAG(IS_MAC)
@@ -874,9 +1062,10 @@ uint64_t RenderWidgetHostViewChildFrame::GetNSViewId() const {
 
 #endif  // BUILDFLAG(IS_MAC)
 
-void RenderWidgetHostViewChildFrame::CopyFromSurface(
+void RenderWidgetHostViewChildFrame::CopyFromSurfaceImpl(
     const gfx::Rect& src_subrect,
     const gfx::Size& output_size,
+    bool is_copy_request_secure,
     base::TimeDelta timeout,
     base::OnceCallback<void(const content::CopyFromSurfaceResult&)> callback) {
   if (!IsSurfaceAvailableForCopy()) {
@@ -898,6 +1087,7 @@ void RenderWidgetHostViewChildFrame::CopyFromSurface(
                         .GetOutScopedBitmapAndMetadata()));
               },
               std::move(callback)));
+  request->set_is_secure(is_copy_request_secure);
 
   // Run result callback on the current thread in case `callback` needs to run
   // on the current thread. See http://crbug.com/1431363.
@@ -929,6 +1119,14 @@ void RenderWidgetHostViewChildFrame::CopyFromSurface(
       GetCurrentSurfaceId(), std::move(request),
       /*capture_exact_surface_id=*/false, timeout);
 }
+
+#if BUILDFLAG(IS_ANDROID)
+void RenderWidgetHostViewChildFrame::OnReportScrollJankStats(
+    uint32_t total_frames,
+    uint32_t janky_frames) {
+  ReportScrollJankStats(total_frames, janky_frames);
+}
+#endif
 
 void RenderWidgetHostViewChildFrame::OnFirstSurfaceActivation(
     const viz::SurfaceInfo& surface_info) {}
@@ -1055,8 +1253,10 @@ bool RenderWidgetHostViewChildFrame::CanBecomeVisible() {
 
 void RenderWidgetHostViewChildFrame::OnDidUpdateVisualPropertiesComplete(
     const cc::RenderFrameMetadata& metadata) {
-  if (frame_connector_)
-    frame_connector_->DidUpdateVisualProperties(metadata);
+  if (frame_connector_ && metadata.local_surface_id.has_value()) {
+    frame_connector_->DidUpdateChildLocalSurfaceId(
+        metadata.local_surface_id.value());
+  }
   host()->SynchronizeVisualProperties();
 }
 

@@ -7,12 +7,12 @@
 
 #include "third_party/blink/renderer/core/layout/background_bleed_avoidance.h"
 #include "third_party/blink/renderer/core/layout/geometry/box_sides.h"
-#include "third_party/blink/renderer/core/layout/geometry/box_strut.h"
 #include "third_party/blink/renderer/core/layout/geometry/physical_rect.h"
 #include "third_party/blink/renderer/core/style/border_edge.h"
 #include "third_party/blink/renderer/platform/geometry/contoured_rect.h"
 #include "third_party/blink/renderer/platform/geometry/float_rounded_rect.h"
 #include "third_party/blink/renderer/platform/graphics/graphics_context.h"
+#include "ui/gfx/geometry/outsets.h"
 
 namespace blink {
 
@@ -35,11 +35,24 @@ class BoxBorderPainter {
         .Paint();
   }
 
+  // Paints the border area mask in opaque black, ignoring border colors and
+  // dark mode. Used by background-clip: border-area to create a DstIn mask
+  // that clips the background to where the border strokes would paint.
+  static void PaintBorderArea(GraphicsContext& context,
+                              const PhysicalRect& border_rect,
+                              const ComputedStyle& style,
+                              BackgroundBleedAvoidance bleed_avoidance,
+                              PhysicalBoxSides sides_to_include) {
+    BoxBorderPainter(context, border_rect, style, bleed_avoidance,
+                     sides_to_include, BorderAreaMaskTag::kTag)
+        .Paint();
+  }
+
   static void PaintSingleRectOutline(GraphicsContext& context,
                                      const ComputedStyle& style,
                                      const PhysicalRect& border_rect,
                                      int width,
-                                     const PhysicalBoxStrut& inner_outsets) {
+                                     const gfx::Outsets& inner_outsets) {
     BoxBorderPainter(context, style, border_rect, width, inner_outsets).Paint();
   }
 
@@ -60,18 +73,27 @@ class BoxBorderPainter {
                                 const AutoDarkMode& auto_dark_mode);
 
  private:
+  enum class BorderAreaMaskTag { kTag };
+
   // For PaintBorder().
   BoxBorderPainter(GraphicsContext&,
                    const PhysicalRect& border_rect,
                    const ComputedStyle&,
                    BackgroundBleedAvoidance,
                    PhysicalBoxSides sides_to_include);
+  // For PaintBorderArea().
+  BoxBorderPainter(GraphicsContext&,
+                   const PhysicalRect& border_rect,
+                   const ComputedStyle&,
+                   BackgroundBleedAvoidance,
+                   PhysicalBoxSides sides_to_include,
+                   BorderAreaMaskTag);
   // For PaintSingleRectOutline().
   BoxBorderPainter(GraphicsContext&,
                    const ComputedStyle&,
                    const PhysicalRect& border_rect,
                    int width,
-                   const PhysicalBoxStrut& inner_outsets);
+                   const gfx::Outsets& inner_outsets);
 
   void Paint() const;
 
@@ -82,6 +104,7 @@ class BoxBorderPainter {
     kHardMiter,  // Not anti-aliased
   };
 
+  void InitFromEdges(const PhysicalRect& border_rect);
   void ComputeBorderProperties();
 
   BorderEdgeFlags PaintOpacityGroup(const ComplexBorderInfo&,
@@ -121,8 +144,6 @@ class BoxBorderPainter {
   void ClipBorderSidePolygonCloseToEdges(BoxSide,
                                          MiterType miter1,
                                          MiterType miter2) const;
-  gfx::Rect CalculateSideRectIncludingInner(BoxSide) const;
-
   void ClipContouredRect(const ContouredRect&) const;
   void ClipOutContouredRect(const ContouredRect&) const;
   MiterType ComputeMiter(BoxSide, BoxSide adjacent_side, BorderEdgeFlags) const;
@@ -130,9 +151,8 @@ class BoxBorderPainter {
                                     MiterType miter2,
                                     EBorderStyle);
 
-  PhysicalBoxStrut DoubleStripeOutsets(
-      BorderEdge::DoubleBorderStripe stripe) const;
-  PhysicalBoxStrut CenterOutsets() const;
+  gfx::Outsets DoubleStripeOutsets(BorderEdge::DoubleBorderStripe stripe) const;
+  gfx::Outsets CenterOutsets() const;
 
   bool ColorsMatchAtCorner(BoxSide side, BoxSide adjacent_side) const;
 
@@ -150,26 +170,29 @@ class BoxBorderPainter {
 
   // const inputs
   const PhysicalRect border_rect_;
-  const PhysicalBoxStrut outer_outsets_;
+  const gfx::Outsets outer_outsets_;
   const ComputedStyle& style_;
   const BackgroundBleedAvoidance bleed_avoidance_;
   const PhysicalBoxSides sides_to_include_;
+
+  // invariant attributes
+  const DarkModeFilter::ElementRole element_role_ =
+      DarkModeFilter::ElementRole::kBorder;
 
   // computed attributes
   ContouredRect outer_;
   ContouredRect inner_;
   BorderEdgeArray edges_;
 
-  unsigned visible_edge_count_;
-  unsigned first_visible_edge_;
-  BorderEdgeFlags visible_edge_set_;
-  DarkModeFilter::ElementRole element_role_;
+  unsigned visible_edge_count_ = 0;
+  unsigned first_visible_edge_ = 0;
+  BorderEdgeFlags visible_edge_set_ = 0;
 
-  bool is_uniform_style_;
-  bool is_uniform_width_;
-  bool is_uniform_color_;
-  bool is_rounded_;
-  bool has_transparency_;
+  bool is_uniform_style_ = true;
+  bool is_uniform_width_ = true;
+  bool is_uniform_color_ = true;
+  bool is_rounded_ = false;
+  bool has_transparency_ = false;
 };
 
 }  // namespace blink

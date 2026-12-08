@@ -8,14 +8,14 @@
 
 #include <algorithm>
 
-#include "ash/public/ash_interfaces.h"
+#include "ash/display/cros_display_config.h"
+#include "base/check_deref.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_helpers.h"
-#include "base/strings/string_number_conversions.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
+#include "ui/display/types/display_constants.h"
 #include "ui/events/devices/touchscreen_device.h"
 
 using content::BrowserThread;
@@ -28,7 +28,7 @@ bool TouchSupportAvailable(const display::Display& display) {
   return display.touch_support() == display::Display::TouchSupport::AVAILABLE;
 }
 
-// TODO(felixe): More context at crbug.com/738885
+// TODO(felixe): More context at crbug.com/40528488
 const uint16_t kDeviceIds[] = {0x0457, 0x266e, 0x222a};
 
 // Returns true if `vendor_id` is a valid vendor id that may be made the primary
@@ -39,15 +39,14 @@ bool IsAllowListedVendorId(uint16_t vendor_id) {
 
 }  // namespace
 
-OobeDisplayChooser::OobeDisplayChooser() {
-  BindCrosDisplayConfigController(
-      cros_display_config_.BindNewPipeAndPassReceiver());
-}
+OobeDisplayChooser::OobeDisplayChooser(
+    ash::CrosDisplayConfig* cros_display_config)
+    : cros_display_config_(CHECK_DEREF(cros_display_config)) {}
 
 OobeDisplayChooser::~OobeDisplayChooser() = default;
 
 void OobeDisplayChooser::TryToPlaceUiOnTouchDisplay() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
 
   // Don't (potentially) queue a second task to run MoveToTouchDisplay if one
   // already is queued.
@@ -74,12 +73,13 @@ void OobeDisplayChooser::MaybeMoveToTouchDisplay() {
   } else if (!scoped_observation_.IsObserving()) {
     scoped_observation_.Observe(device_data_manager);
   } else {
-    DCHECK(scoped_observation_.IsObservingSource(device_data_manager));
+    CHECK(scoped_observation_.IsObservingSource(device_data_manager),
+          base::NotFatalUntil::M162);
   }
 }
 
 void OobeDisplayChooser::MoveToTouchDisplay() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
 
   scoped_observation_.Reset();
 
@@ -89,12 +89,11 @@ void OobeDisplayChooser::MoveToTouchDisplay() {
        device_data_manager->GetTouchscreenDevices()) {
     if (IsAllowListedVendorId(device.vendor_id) &&
         device.target_display_id != display::kInvalidDisplayId) {
-      auto config_properties = crosapi::mojom::DisplayConfigProperties::New();
-      config_properties->set_primary = true;
-      cros_display_config_->SetDisplayProperties(
-          base::NumberToString(device.target_display_id),
-          std::move(config_properties),
-          crosapi::mojom::DisplayConfigSource::kUser, base::DoNothing());
+      DisplayConfigProperties config_properties;
+      config_properties.set_primary = true;
+      cros_display_config_->SetDisplayProperties(device.target_display_id,
+                                                 config_properties,
+                                                 DisplayConfigSource::kUser);
       break;
     }
   }

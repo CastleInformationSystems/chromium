@@ -14,29 +14,23 @@
 #include <vector>
 
 #include "base/base64.h"
+#include "base/check_is_test.h"
 #include "base/check_op.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
-#include "base/metrics/field_trial_params.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/metrics/persistent_histogram_allocator.h"
-#include "base/metrics/persistent_memory_allocator.h"
 #include "base/metrics/statistics_recorder.h"
 #include "base/no_destructor.h"
-#include "base/notreached.h"
 #include "base/path_service.h"
-#include "base/rand_util.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
-#include "base/task/task_traits.h"
-#include "base/task/thread_pool.h"
-#include "base/threading/platform_thread.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/enterprise/browser_management/management_service_factory.h"
 #include "chrome/browser/glic/glic_metrics_provider.h"
 #include "chrome/browser/google/google_brand.h"
 #include "chrome/browser/history/history_service_factory.h"
@@ -46,6 +40,7 @@
 #include "chrome/browser/metrics/chrome_metrics_extensions_helper.h"
 #include "chrome/browser/metrics/chrome_metrics_service_accessor.h"
 #include "chrome/browser/metrics/chrome_metrics_services_manager_client.h"
+#include "chrome/browser/metrics/cpu_performance_metrics_provider.h"
 #include "chrome/browser/metrics/desktop_platform_features_metrics_provider.h"
 #include "chrome/browser/metrics/desktop_session_duration/desktop_profile_session_durations_service_factory.h"
 #include "chrome/browser/metrics/desktop_session_duration/desktop_session_metrics_provider.h"
@@ -54,7 +49,9 @@
 #include "chrome/browser/metrics/network_quality_estimator_provider_impl.h"
 #include "chrome/browser/metrics/usertype_by_devicetype_metrics_provider.h"
 #include "chrome/browser/performance_manager/metrics/metrics_provider_common.h"
+#include "chrome/browser/policy/profile_policy_connector.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/profiles/profile_selections.h"
 #include "chrome/browser/profiles/profiles_state.h"
 #include "chrome/browser/regional_capabilities/regional_capabilities_metrics_provider.h"
 #include "chrome/browser/regional_capabilities/regional_capabilities_service_factory.h"
@@ -69,13 +66,12 @@
 #include "chrome/common/channel_info.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_paths.h"
-#include "chrome/common/chrome_paths_internal.h"
 #include "chrome/common/chrome_switches.h"
-#include "chrome/common/pref_names.h"
 #include "components/component_updater/component_updater_service.h"
-#include "components/country_codes/country_codes.h"
+#include "components/crash/core/app/crashpad.h"
 #include "components/crash/core/common/crash_keys.h"
 #include "components/history/core/browser/history_service.h"
+#include "components/language/core/browser/locale_util.h"
 #include "components/metrics/call_stacks/call_stack_profile_metrics_provider.h"
 #include "components/metrics/component_metrics_provider.h"
 #include "components/metrics/content/content_stability_metrics_provider.h"
@@ -89,13 +85,13 @@
 #include "components/metrics/dwa/dwa_service.h"
 #include "components/metrics/entropy_state_provider.h"
 #include "components/metrics/install_date_provider.h"
+#include "components/metrics/metrics_features.h"
 #include "components/metrics/metrics_log_uploader.h"
 #include "components/metrics/metrics_pref_names.h"
 #include "components/metrics/metrics_reporting_default_state.h"
 #include "components/metrics/metrics_service.h"
 #include "components/metrics/metrics_service_client.h"
 #include "components/metrics/metrics_state_manager.h"
-#include "components/metrics/metrics_switches.h"
 #include "components/metrics/net/cellular_logic_helper.h"
 #include "components/metrics/net/net_metrics_log_uploader.h"
 #include "components/metrics/net/network_metrics_provider.h"
@@ -106,23 +102,27 @@
 #include "components/metrics/stability_metrics_helper.h"
 #include "components/metrics/structured/structured_metrics_features.h"  // nogncheck
 #include "components/metrics/structured/structured_metrics_service.h"  // nogncheck
+#include "components/metrics/system_profile_user_stream.h"
 #include "components/metrics/ui/form_factor_metrics_provider.h"
 #include "components/metrics/ui/screen_info_metrics_provider.h"
 #include "components/metrics/version_utils.h"
 #include "components/network_time/network_time_tracker.h"
 #include "components/omnibox/browser/omnibox_metrics_provider.h"
+#include "components/policy/core/common/enterprise_management_metrics_provider.h"
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
 #include "components/regional_capabilities/regional_capabilities_country_id.h"
 #include "components/regional_capabilities/regional_capabilities_service.h"
-#include "components/regional_capabilities/regional_capabilities_switches.h"
 #include "components/safe_browsing/buildflags.h"
 #include "components/safe_browsing/core/common/features.h"
+#include "components/site_token_provider/features.h"
+#include "components/site_token_provider/site_token_provider_metrics_provider.h"
 #include "components/sync/service/passphrase_type_metrics_provider.h"
 #include "components/sync/service/sync_service.h"
 #include "components/sync_device_info/device_count_metrics_provider.h"
 #include "components/ukm/field_trials_provider_helper.h"
+#include "components/ukm/observers/ukm_consent_state_observer.h"
 #include "components/ukm/ukm_service.h"
 #include "components/variations/synthetic_trial_registry.h"
 #include "components/version_info/version_info.h"
@@ -142,13 +142,16 @@
 #else
 #include "chrome/browser/metrics/browser_activity_watcher.h"
 #include "chrome/browser/performance_manager/metrics/metrics_provider_desktop.h"
+#include "chrome/browser/skills/skills_metrics_provider.h"  // nogncheck
+#include "chrome/browser/ui/tabs/tab_metrics_provider.h"
+#include "components/skills/features.h"  // nogncheck
 #endif
 
 #if BUILDFLAG(IS_POSIX)
 #include <signal.h>
 #endif
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 #include "chrome/browser/metrics/extensions_metrics_provider.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/buildflags/buildflags.h"
@@ -158,11 +161,9 @@
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/constants/ash_features.h"
 #include "base/feature_list.h"
-#include "chrome/browser/ash/arc/vmm/vmm_metrics_provider.h"
 #include "chrome/browser/ash/printing/printer_metrics_provider.h"
 #include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/ash/settings/device_settings_service.h"
-#include "chrome/browser/ash/system_web_apps/apps/personalization_app/keyboard_backlight_color_metrics_provider.h"
 #include "chrome/browser/ash/system_web_apps/apps/personalization_app/personalization_app_theme_metrics_provider.h"
 #include "chrome/browser/ash/system_web_apps/apps/personalization_app/wallpaper_metrics_provider.h"
 #include "chrome/browser/metrics/ambient_mode_metrics_provider.h"
@@ -171,26 +172,32 @@
 #include "chrome/browser/metrics/chromeos_system_profile_provider.h"
 #include "chrome/browser/metrics/class_management_enabled_metrics_provider.h"
 #include "chrome/browser/metrics/cros_healthd_metrics_provider.h"
-#include "chrome/browser/metrics/cros_pre_consent_metrics_manager.h"
+#include "chrome/browser/metrics/cros_pre_choice_metrics_manager.h"
 #include "chrome/browser/metrics/family_user_metrics_provider.h"
 #include "chrome/browser/metrics/k12_age_classification_metrics_provider.h"
 #include "chrome/browser/metrics/per_user_state_manager_chromeos.h"
+#include "chrome/browser/metrics/structured/ash_structured_metrics_recorder.h"
 #include "chrome/browser/metrics/update_engine_metrics_provider.h"
 #include "chrome/browser/ui/ash/shelf/chrome_shelf_metrics_provider.h"
+#include "chrome/browser/ui/tab_contents/tab_contents_iterator.h"
 #include "chrome/browser/ui/webui/ash/settings/services/metrics/os_settings_metrics_provider.h"
 #include "chromeos/ash/components/demo_mode/utils/demo_session_utils.h"
-#endif  // BUILDFLAG(IS_CHROMEOS)
-
-#if BUILDFLAG(IS_CHROMEOS)
-#include "chrome/browser/metrics/structured/ash_structured_metrics_recorder.h"
+#include "components/session_manager/core/session_manager.h"  // nogncheck
+#include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/web_contents.h"
+#include "content/public/common/url_constants.h"
 #else
+#include "chrome/browser/metrics/family_link_user_metrics_provider.h"
 #include "chrome/browser/metrics/structured/chrome_structured_metrics_delegate.h"
 #include "chrome/browser/metrics/structured/chrome_structured_metrics_recorder.h"
-#endif
+#include "chrome/browser/signin/chrome_signin_and_sync_status_metrics_provider.h"
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(IS_WIN)
 #include <windows.h>
 
+#include "base/win/windows_version.h"
 #include "chrome/browser/metrics/antivirus_metrics_provider_win.h"
 #include "chrome/browser/metrics/google_update_metrics_provider_win.h"
 #include "chrome/browser/metrics/system_memory_list_metrics_provider_win.h"
@@ -203,6 +210,8 @@
 
 #if BUILDFLAG(IS_MAC)
 #include "chrome/browser/metrics/google_update_metrics_provider_mac.h"
+#include "chrome/browser/metrics/power/power_metrics_provider_mac.h"
+#include "chrome/browser/metrics/task_info_metrics_provider_mac.h"
 #endif
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
@@ -213,26 +222,9 @@
 #include "chrome/browser/metrics/chrome_metrics_service_crash_reporter.h"
 #endif
 
-#if !BUILDFLAG(IS_CHROMEOS)
-#include "chrome/browser/metrics/family_link_user_metrics_provider.h"
-#include "chrome/browser/signin/chrome_signin_and_sync_status_metrics_provider.h"
-#endif  // !BUILDFLAG(IS_CHROMEOS)
-
-#if BUILDFLAG(IS_MAC)
-#include "chrome/browser/metrics/power/power_metrics_provider_mac.h"
-#endif
-
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/metrics/bluetooth_metrics_provider.h"
 #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
-
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
-    BUILDFLAG(IS_CHROMEOS)
-#include "chrome/browser/skills/skills_metrics_provider.h"
-#include "chrome/browser/ui/tabs/tab_metrics_provider.h"
-#include "components/skills/features.h"
-#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
-        // BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 #include "chrome/browser/updates/update_metrics_provider.h"
@@ -483,6 +475,11 @@ class ChromeComponentMetricsProviderDelegate
   ~ChromeComponentMetricsProviderDelegate() override = default;
 
   std::vector<component_updater::ComponentInfo> GetComponents() override {
+    if (!component_updater_service_) {
+      // `component_updater_service_` can be null in tests.
+      CHECK_IS_TEST();
+      return {};
+    }
     return component_updater_service_->GetComponents();
   }
 
@@ -491,9 +488,9 @@ class ChromeComponentMetricsProviderDelegate
 };
 
 #if BUILDFLAG(IS_CHROMEOS)
-// TODO(crbug.com/40214482): Remove this and use ChangeMetricsReportingState()
-// once crash no longer depends on GoogleUpdateSettings and per-user is
-// available outside of Ash.
+// TODO(crbug.com/40214482): Remove this and use
+// metrics::ChangeMetricsReportingState() once crash no longer depends on
+// GoogleUpdateSettings and per-user is available outside of Ash.
 void UpdateMetricsServicesForPerUser(bool enabled) {
   // Set the local state pref because a lot of services read directly from this
   // pref to obtain metrics consent.
@@ -510,6 +507,45 @@ void UpdateMetricsServicesForPerUser(bool enabled) {
   g_browser_process->GetMetricsServicesManager()->UpdateUploadPermissions();
 }
 #endif
+
+std::vector<policy::EnterpriseManagementMetricsProvider::ProfileState>
+GetEnterpriseManagementProfileStates() {
+  std::vector<policy::EnterpriseManagementMetricsProvider::ProfileState> states;
+  if (g_browser_process && g_browser_process->profile_manager()) {
+    ProfileSelections selections = ProfileSelections::BuildForRegularProfile();
+    for (Profile* profile :
+         g_browser_process->profile_manager()->GetLoadedProfiles()) {
+      Profile* target_profile = selections.ApplyProfileSelection(profile);
+      if (!target_profile) {
+        continue;
+      }
+      policy::ProfilePolicyConnector* connector =
+          target_profile->GetProfilePolicyConnector();
+      states.push_back({
+          policy::ManagementServiceFactory::GetForProfile(target_profile),
+          connector ? connector->policy_service() : nullptr
+      });
+    }
+  }
+  return states;
+}
+
+// Returns the prefs of all loaded regular profiles, excluding Guest, System,
+// and off-the-record profiles.
+std::vector<const PrefService*> GetSiteTokenProviderProfilePrefs() {
+  std::vector<const PrefService*> profile_prefs;
+  if (g_browser_process && g_browser_process->profile_manager()) {
+    ProfileSelections selections = ProfileSelections::BuildForRegularProfile();
+    for (Profile* profile :
+         g_browser_process->profile_manager()->GetLoadedProfiles()) {
+      if (Profile* regular_profile =
+              selections.ApplyProfileSelection(profile)) {
+        profile_prefs.push_back(regular_profile->GetPrefs());
+      }
+    }
+  }
+  return profile_prefs;
+}
 
 }  // namespace
 
@@ -629,6 +665,10 @@ int32_t ChromeMetricsServiceClient::GetProduct() {
 }
 
 std::string ChromeMetricsServiceClient::GetApplicationLocale() {
+  if (base::FeatureList::IsEnabled(
+          metrics::features::kConsolidateMetricsServiceLocales)) {
+    return language::GetApplicationLocale(g_browser_process->local_state());
+  }
   return g_browser_process->GetApplicationLocale();
 }
 
@@ -654,12 +694,20 @@ std::string ChromeMetricsServiceClient::GetVersionString() {
 }
 
 void ChromeMetricsServiceClient::OnEnvironmentUpdate(std::string* environment) {
-  // TODO(https://bugs.chromium.org/p/crashpad/issues/detail?id=135): call this
-  // on Mac when the Crashpad API supports it.
+  // Updates the environment (system profile) for the crash reporter. Note that
+  // there is a window from startup to this point during which crash reports
+  // will not have an environment set.
+  if (base::FeatureList::IsEnabled(
+          metrics::features::kSharedMemorySystemProfileMinidump)) {
+    metrics::WriteSystemProfileUserStream(*environment,
+                                          &crash_reporter::WriteUserStreamData);
+    return;
+  }
+
+  // TODO(crbug.com/514425492): The old SystemProfile to crashpad sharing
+  // flow is deprecated and will be removed once
+  // `kSharedMemorySystemProfileMinidump` is fully launched.
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
-  // Register the environment with the crash reporter. Note that there is a
-  // window from startup to this point during which crash reports will not have
-  // an environment set.
   GetCrashReporter().OnEnvironmentUpdate(*environment);
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
 }
@@ -706,15 +754,15 @@ base::TimeDelta ChromeMetricsServiceClient::GetStandardUploadInterval() {
 std::optional<base::TimeDelta>
 ChromeMetricsServiceClient::GetCustomUploadInterval() const {
 #if BUILDFLAG(IS_CHROMEOS)
-  if (cros_pre_consent_manager_) {
-    return cros_pre_consent_manager_->GetUploadInterval();
+  if (cros_pre_choice_metrics_manager_) {
+    return cros_pre_choice_metrics_manager_->GetUploadInterval();
   }
 #endif
   return std::nullopt;
 }
 
 bool ChromeMetricsServiceClient::IsReportingPolicyManaged() {
-  return IsMetricsReportingPolicyManaged();
+  return metrics::IsMetricsReportingPolicyManaged();
 }
 
 metrics::EnableMetricsDefault
@@ -772,12 +820,12 @@ void ChromeMetricsServiceClient::Initialize() {
   // currently in Demo Mode.
   SetIsDemoMode(ash::demo_mode::IsDeviceInDemoMode());
 
-  // Conditionally create the CrOSPreConsentMetricsManager.
+  // Conditionally create the CrOSPreChoiceMetricsManager.
   //
-  // See //chrome/browser/metrics/cros_pre_consent_metrics_manager.cc for all
+  // See //chrome/browser/metrics/cros_pre_choice_metrics_manager.cc for all
   // conditions.
-  cros_pre_consent_manager_ =
-      metrics::CrOSPreConsentMetricsManager::MaybeCreate();
+  cros_pre_choice_metrics_manager_ =
+      metrics::CrOSPreChoiceMetricsManager::MaybeCreate();
 #endif
 }
 
@@ -790,7 +838,7 @@ void ChromeMetricsServiceClient::RegisterMetricsServiceProviders() {
   metrics_service_->RegisterMetricsProvider(
       std::make_unique<AccessibilityStateProvider>());
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
   metrics_service_->RegisterMetricsProvider(
       std::make_unique<ExtensionsMetricsProvider>(metrics_state_manager_));
 #endif
@@ -834,8 +882,8 @@ void ChromeMetricsServiceClient::RegisterMetricsServiceProviders() {
       metrics_state_manager_->IsMetricsReportingEnabled()));
 
   metrics_service_->RegisterMetricsProvider(
-      std::make_unique<metrics::DriveMetricsProvider>(
-          chrome::FILE_LOCAL_STATE));
+      std::make_unique<metrics::DriveMetricsProvider>(chrome::FILE_LOCAL_STATE,
+                                                      local_state));
 
   metrics_service_->RegisterMetricsProvider(
       std::make_unique<metrics::CallStackProfileMetricsProvider>());
@@ -894,6 +942,9 @@ void ChromeMetricsServiceClient::RegisterMetricsServiceProviders() {
   metrics_service_->RegisterMetricsProvider(
       std::make_unique<performance_manager::MetricsProviderCommon>());
 
+  metrics_service_->RegisterMetricsProvider(
+      std::make_unique<metrics::CpuPerformanceMetricsProvider>());
+
 #if BUILDFLAG(IS_WIN)
   metrics_service_->RegisterMetricsProvider(
       std::make_unique<GoogleUpdateMetricsProviderWin>());
@@ -903,13 +954,21 @@ void ChromeMetricsServiceClient::RegisterMetricsServiceProviders() {
       std::make_unique<TPMMetricsProvider>());
   metrics_service_->RegisterMetricsProvider(
       std::make_unique<SystemMemoryListMetricsProvider>());
-  metrics_service_->RegisterMetricsProvider(
-      std::make_unique<SystemPdhMetricsProvider>());
+  // Process V2 metrics are only guaranteed to be supported on Win11.
+  if (base::win::GetVersion() >= base::win::Version::WIN11 &&
+      base::FeatureList::IsEnabled(features::kSystemPdhMetrics)) {
+    metrics_service_->RegisterMetricsProvider(
+        std::make_unique<SystemPdhMetricsProvider>());
+  }
 #endif  // BUILDFLAG(IS_WIN)
 
 #if BUILDFLAG(IS_MAC)
   metrics_service_->RegisterMetricsProvider(
       std::make_unique<GoogleUpdateMetricsProviderMac>());
+  if (base::FeatureList::IsEnabled(features::kTaskInfoMetricsMac)) {
+    metrics_service_->RegisterMetricsProvider(
+        std::make_unique<TaskInfoMetricsProviderMac>());
+  }
 #endif
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
@@ -956,21 +1015,18 @@ void ChromeMetricsServiceClient::RegisterMetricsServiceProviders() {
       std::make_unique<ChromeShelfMetricsProvider>());
 
   metrics_service_->RegisterMetricsProvider(
-      std::make_unique<UpdateEngineMetricsProvider>());
+      std::make_unique<UpdateEngineMetricsProvider>(
+          session_manager::SessionManager::Get()));
 
   metrics_service_->RegisterMetricsProvider(
       std::make_unique<UserTypeByDeviceTypeMetricsProvider>());
 
-  metrics_service_->RegisterMetricsProvider(
-      std::make_unique<KeyboardBacklightColorMetricsProvider>());
   metrics_service_->RegisterMetricsProvider(
       std::make_unique<PersonalizationAppThemeMetricsProvider>());
   metrics_service_->RegisterMetricsProvider(
       std::make_unique<ash::settings::OsSettingsMetricsProvider>());
   metrics_service_->RegisterMetricsProvider(
       std::make_unique<WallpaperMetricsProvider>());
-  metrics_service_->RegisterMetricsProvider(
-      std::make_unique<arc::VmmMetricsProvider>());
   metrics_service_->RegisterMetricsProvider(
       std::make_unique<K12AgeClassificationMetricsProvider>());
   if (base::FeatureList::IsEnabled(
@@ -996,22 +1052,12 @@ void ChromeMetricsServiceClient::RegisterMetricsServiceProviders() {
 
   metrics_service_->RegisterMetricsProvider(
       std::make_unique<syncer::PassphraseTypeMetricsProvider>(
-          syncer::PassphraseTypeMetricsProvider::HistogramVersion::kV2,
-          base::BindRepeating(&SyncServiceFactory::GetAllSyncServices)));
-  metrics_service_->RegisterMetricsProvider(
-      std::make_unique<syncer::PassphraseTypeMetricsProvider>(
-          syncer::PassphraseTypeMetricsProvider::HistogramVersion::kV4,
-          base::BindRepeating(&SyncServiceFactory::GetAllSyncServices)));
-  metrics_service_->RegisterMetricsProvider(
-      std::make_unique<syncer::PassphraseTypeMetricsProvider>(
-          syncer::PassphraseTypeMetricsProvider::HistogramVersion::kV5,
           base::BindRepeating(&SyncServiceFactory::GetAllSyncServices)));
 
   metrics_service_->RegisterMetricsProvider(
       std::make_unique<HttpsEngagementMetricsProvider>());
 
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
-    BUILDFLAG(IS_CHROMEOS)
+#if !BUILDFLAG(IS_ANDROID)
   metrics_service_->RegisterMetricsProvider(
       std::make_unique<TabMetricsProvider>(
           g_browser_process->profile_manager()));
@@ -1025,8 +1071,7 @@ void ChromeMetricsServiceClient::RegisterMetricsServiceProviders() {
                          : std::vector<Profile*>();
             })));
   }
-#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
-        // BUILDFLAG(IS_CHROMEOS)
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(IS_MAC)
   metrics_service_->RegisterMetricsProvider(
@@ -1043,18 +1088,25 @@ void ChromeMetricsServiceClient::RegisterMetricsServiceProviders() {
   metrics_service_->RegisterMetricsProvider(
       std::make_unique<glic::GlicMetricsProvider>());
 
-  // Only register the RegionalCapabilitiesMetricsProvider if the dynamic
-  // profile country feature is enabled. This is because that feature
-  // significantly changes the cases under which the "Mixed" bucket is emitted.
-  if (base::FeatureList::IsEnabled(switches::kDynamicProfileCountry)) {
-    metrics_service_->RegisterMetricsProvider(
-        std::make_unique<
-            regional_capabilities::RegionalCapabilitiesMetricsProvider>());
-  }
+  metrics_service_->RegisterMetricsProvider(
+      std::make_unique<
+          regional_capabilities::RegionalCapabilitiesMetricsProvider>());
 
   metrics_service_->RegisterMetricsProvider(
       std::make_unique<
           subscription_eligibility::SubscriptionEligibilityMetricsProvider>());
+
+  metrics_service_->RegisterMetricsProvider(
+      std::make_unique<policy::EnterpriseManagementMetricsProvider>(
+          policy::ManagementServiceFactory::GetForPlatform(),
+          base::BindRepeating(&GetEnterpriseManagementProfileStates)));
+
+  if (base::FeatureList::IsEnabled(
+          site_token_provider::features::kSiteTokenProviderEnabled)) {
+    metrics_service_->RegisterMetricsProvider(
+        std::make_unique<site_token_provider::SiteTokenProviderMetricsProvider>(
+            base::BindRepeating(&GetSiteTokenProviderProfilePrefs)));
+  }
 }
 
 void ChromeMetricsServiceClient::RegisterUKMProviders() {
@@ -1107,6 +1159,13 @@ void ChromeMetricsServiceClient::RegisterUKMProviders() {
       std::make_unique<ChromeAndroidMetricsProvider>(local_state));
 #endif  // BUILDFLAG(IS_ANDROID)
 
+  if (base::FeatureList::IsEnabled(
+          site_token_provider::features::kSiteTokenProviderEnabled)) {
+    ukm_service_->RegisterMetricsProvider(
+        std::make_unique<site_token_provider::SiteTokenProviderMetricsProvider>(
+            base::BindRepeating(&GetSiteTokenProviderProfilePrefs)));
+  }
+
   // LINT.ThenChange(/ios/chrome/browser/metrics/model/ios_chrome_metrics_service_client.mm:UkmProviders)
 }
 
@@ -1122,7 +1181,7 @@ void ChromeMetricsServiceClient::CollectFinalHistograms() {
   // finished, it will call OnMemoryDetailCollectionDone. That will in turn
   // call HistogramSynchronization to collect histograms from all renderers and
   // then call OnHistogramSynchronizationDone to continue processing.
-  DCHECK(!waiting_for_collect_final_metrics_step_);
+  CHECK(!waiting_for_collect_final_metrics_step_, base::NotFatalUntil::M161);
   waiting_for_collect_final_metrics_step_ = true;
 
   base::OnceClosure callback =
@@ -1139,7 +1198,7 @@ void ChromeMetricsServiceClient::OnMemoryDetailCollectionDone() {
 
   // This function should only be called as the callback from an ansynchronous
   // step.
-  DCHECK(waiting_for_collect_final_metrics_step_);
+  CHECK(waiting_for_collect_final_metrics_step_, base::NotFatalUntil::M161);
 
   // Create a callback_task for OnHistogramSynchronizationDone.
   base::RepeatingClosure callback = base::BindRepeating(
@@ -1149,7 +1208,8 @@ void ChromeMetricsServiceClient::OnMemoryDetailCollectionDone() {
   base::TimeDelta timeout =
       base::Milliseconds(kMaxHistogramGatheringWaitDuration);
 
-  DCHECK_EQ(num_async_histogram_fetches_in_progress_, 0);
+  CHECK_EQ(num_async_histogram_fetches_in_progress_, 0,
+           base::NotFatalUntil::M161);
   // `callback` is used 2 times below.
   num_async_histogram_fetches_in_progress_ = 2;
 
@@ -1172,8 +1232,9 @@ void ChromeMetricsServiceClient::OnHistogramSynchronizationDone() {
 
   // This function should only be called as the callback from an ansynchronous
   // step.
-  DCHECK(waiting_for_collect_final_metrics_step_);
-  DCHECK_GT(num_async_histogram_fetches_in_progress_, 0);
+  CHECK(waiting_for_collect_final_metrics_step_, base::NotFatalUntil::M161);
+  CHECK_GT(num_async_histogram_fetches_in_progress_, 0,
+           base::NotFatalUntil::M161);
 
   // Check if all expected requests finished.
   if (--num_async_histogram_fetches_in_progress_ > 0) {
@@ -1216,7 +1277,7 @@ bool ChromeMetricsServiceClient::RegisterForProfileEvents(Profile* profile) {
   // Guest Off the record status are not checked in this method for UKM consent.
   // The equivalent check is done in this method
   // `MetricsServicesManager::UpdateUkmService()`
-  DCHECK(!profile->IsOffTheRecord());
+  CHECK(!profile->IsOffTheRecord(), base::NotFatalUntil::M161);
 
   // Non-Regular Profiles consent information are not expected to be
   // observed or checked, therefore they are whitelisted for the UKM
@@ -1234,7 +1295,9 @@ bool ChromeMetricsServiceClient::RegisterForProfileEvents(Profile* profile) {
     if (!sync) {
       return false;
     }
+    profile_observations_.AddObservation(profile);
     StartObserving(sync, profile->GetPrefs());
+    MonitorAdvancedReportingPref(profile->GetPrefs());
     return true;
   }
 #endif
@@ -1259,7 +1322,9 @@ bool ChromeMetricsServiceClient::RegisterForProfileEvents(Profile* profile) {
   if (!sync) {
     return false;
   }
+  profile_observations_.AddObservation(profile);
   StartObserving(sync, profile->GetPrefs());
+  MonitorAdvancedReportingPref(profile->GetPrefs());
   return true;
 }
 
@@ -1271,6 +1336,36 @@ void ChromeMetricsServiceClient::OnProfileAdded(Profile* profile) {
     observers_active_ = false;
     UpdateRunningServices();
   }
+}
+
+void ChromeMetricsServiceClient::OnProfileWillBeDestroyed(Profile* profile) {
+  profile_observations_.RemoveObservation(profile);
+  StopMonitoringAdvancedReportingPref(profile->GetPrefs());
+}
+
+void ChromeMetricsServiceClient::
+    OnAdvancedReportingEnabledForAllProfilesChanged(bool enabled,
+                                                    bool reset_client_state) {
+  if (!metrics::MetricsReportingChoiceService::
+          ShouldUseMetricsConsentRestructure()) {
+    return;
+  }
+
+  if (ukm_service_) {
+    if (reset_client_state) {
+      ukm_service_->Purge();
+      ukm_service_->ResetClientState(
+          ukm::ResetReason::kOnUkmAllowedStateChanged);
+    }
+
+    ukm_service_->OnUkmAllowedStateChanged(enabled);
+  }
+
+  if (dwa_service_ && reset_client_state) {
+    dwa_service_->Purge();
+  }
+
+  UpdateRunningServices();
 }
 
 void ChromeMetricsServiceClient::OnProfileManagerDestroying() {
@@ -1305,6 +1400,10 @@ void ChromeMetricsServiceClient::OnHistoryDeleted() {
 void ChromeMetricsServiceClient::OnUkmAllowedStateChanged(
     bool total_purge,
     ukm::UkmConsentState previous_consent_state) {
+  if (metrics::MetricsReportingChoiceService::
+          ShouldUseMetricsConsentRestructure()) {
+    return;
+  }
   const ukm::UkmConsentState consent_state = GetUkmConsentState();
   // Apply UKM consent changes to UKM service.
   if (ukm_service_) {
@@ -1382,7 +1481,7 @@ void ChromeMetricsServiceClient::RenderProcessHostDestroyed(
 
 #if BUILDFLAG(IS_CHROMEOS)
 void ChromeMetricsServiceClient::AsyncInitSystemProfileProvider() {
-  DCHECK(cros_system_profile_provider_);
+  CHECK(cros_system_profile_provider_, base::NotFatalUntil::M161);
   cros_system_profile_provider_->AsyncInit(base::BindOnce([]() {
     // Structured metrics needs to know when the SystemProfile is
     // available since events should have SystemProfile populated.
@@ -1395,15 +1494,15 @@ void ChromeMetricsServiceClient::AsyncInitSystemProfileProvider() {
 
 // static
 bool ChromeMetricsServiceClient::IsWebstoreExtension(std::string_view id) {
-#if BUILDFLAG(ENABLE_EXTENSIONS)
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
   // Only acceptable if at least one profile knows the extension and all
   // profiles that know the extension say it was from the web-store.
   bool matched = false;
   ProfileManager* profile_manager = g_browser_process->profile_manager();
-  DCHECK(profile_manager);
+  CHECK(profile_manager, base::NotFatalUntil::M161);
   auto profiles = profile_manager->GetLoadedProfiles();
   for (Profile* profile : profiles) {
-    DCHECK(profile);
+    CHECK(profile, base::NotFatalUntil::M161);
     extensions::ExtensionRegistry* registry =
         extensions::ExtensionRegistry::Get(profile);
     if (!registry) {
@@ -1453,10 +1552,18 @@ void ChromeMetricsServiceClient::SetIsProcessRunningForTesting(
 }
 
 bool ChromeMetricsServiceClient::IsUkmAllowedForAllProfiles() {
+  if (metrics::MetricsReportingChoiceService::
+          ShouldUseMetricsConsentRestructure()) {
+    return IsAdvancedReportingEnabledForAllProfiles();
+  }
   return UkmConsentStateObserver::IsUkmAllowedForAllProfiles();
 }
 
 bool ChromeMetricsServiceClient::IsDwaAllowedForAllProfiles() {
+  if (metrics::MetricsReportingChoiceService::
+          ShouldUseMetricsConsentRestructure()) {
+    return IsAdvancedReportingEnabledForAllProfiles();
+  }
   return UkmConsentStateObserver::IsDwaAllowedForAllProfiles();
 }
 
@@ -1498,15 +1605,23 @@ ChromeMetricsServiceClient::AddOnClonedInstallDetectedCallback(
 
 #if BUILDFLAG(IS_CHROMEOS)
 
+bool ChromeMetricsServiceClient::IsUkmDebugDataAllowed() const {
+  // Do not expose UKM debug data when multiple users are logged in so that
+  // cross-user UKM data cannot be observed across profiles.
+  return !user_manager::UserManager::IsInitialized() ||
+         user_manager::UserManager::Get()->GetLoggedInUsers().size() <= 1;
+}
+
 bool ChromeMetricsServiceClient::ShouldUploadMetricsForUserId(
     const uint64_t user_id) {
   // Metrics logs with user ids should be stored in a user cryptohome so this
   // function should only be called after a user logins.
   // |per_user_state_manager_| is initialized before a user can login.
-  DCHECK(per_user_state_manager_);
+  CHECK(per_user_state_manager_, base::NotFatalUntil::M161);
 
   // This function should only be called if reporting is enabled.
-  DCHECK(ChromeMetricsServiceAccessor::IsMetricsAndCrashReportingEnabled());
+  CHECK(ChromeMetricsServiceAccessor::IsMetricsAndCrashReportingEnabled(),
+        base::NotFatalUntil::M161);
 
   auto current_user_id = per_user_state_manager_->GetCurrentUserId();
 
@@ -1525,25 +1640,67 @@ bool ChromeMetricsServiceClient::ShouldUploadMetricsForUserId(
   return user_id == metrics::MetricsLog::Hash(current_user_id.value());
 }
 
-void ChromeMetricsServiceClient::UpdateCurrentUserMetricsConsent(
-    bool user_metrics_consent) {
-  DCHECK(per_user_state_manager_);
-  per_user_state_manager_->SetCurrentUserMetricsConsent(user_metrics_consent);
+void ChromeMetricsServiceClient::UpdateCurrentUserMetricsChoice(
+    bool user_choice) {
+  CHECK(per_user_state_manager_, base::NotFatalUntil::M161);
+  per_user_state_manager_->SetCurrentUserMetricsChoice(user_choice);
 }
 
 void ChromeMetricsServiceClient::InitPerUserMetrics() {
   per_user_state_manager_ =
       std::make_unique<metrics::PerUserStateManagerChromeOS>(
           this, g_browser_process->local_state());
-  per_user_consent_change_subscription_ = per_user_state_manager_->AddObserver(
+  per_user_choice_change_subscription_ = per_user_state_manager_->AddObserver(
       base::BindRepeating(&UpdateMetricsServicesForPerUser));
+
+  // UserManager is guaranteed to be initialized here because
+  // InitPerUserMetrics() is called from ChromeBrowserMainPartsAsh::PreProfileInit()
+  // after UserManager initialization.
+  CHECK(user_manager::UserManager::IsInitialized());
+  user_session_state_observation_.Observe(user_manager::UserManager::Get());
 }
 
-std::optional<bool> ChromeMetricsServiceClient::GetCurrentUserMetricsConsent()
+void ChromeMetricsServiceClient::ActiveUserChanged(
+    user_manager::User* active_user) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!active_user) {
+    return;
+  }
+
+  // To avoid purging on initial login, only purge if we are switching to a
+  // DIFFERENT user.
+  if (current_user_account_id_.is_valid() &&
+      current_user_account_id_ != active_user->GetAccountId()) {
+    if (ukm_service_) {
+      // Flush and purge previously recorded UKM data from the outgoing user.
+      // Note that in a multi-user session, IsUkmDebugDataAllowed() also gates
+      // UKM debug data on chrome://ukm and chrome://metrics-internals while
+      // multiple users are logged in.
+      ukm_service_->Flush(
+          metrics::MetricsLogsEventManager::CreateReason::kFlush);
+      ukm_service_->PurgeInMemoryRecordings();
+    }
+    // Reload any open chrome://ukm tabs so their frontend JS cache is cleared
+    // and they do not continue displaying UKM data from the previous user.
+    tabs::ForEachTabInterface([](tabs::TabInterface* tab) {
+      if (content::WebContents* web_contents = tab->GetContents()) {
+        const GURL& url = web_contents->GetLastCommittedURL();
+        if (url.SchemeIs(content::kChromeUIScheme) &&
+            url.host() == content::kChromeUIUkmHost) {
+          web_contents->GetController().Reload(content::ReloadType::NORMAL,
+                                               /*check_for_repost=*/false);
+        }
+      }
+      return true;
+    });
+  }
+  current_user_account_id_ = active_user->GetAccountId();
+}
+
+std::optional<bool> ChromeMetricsServiceClient::GetCurrentUserMetricsChoice()
     const {
   if (per_user_state_manager_) {
-    return per_user_state_manager_
-        ->GetCurrentUserReportingConsentIfApplicable();
+    return per_user_state_manager_->GetCurrentUserReportingChoiceIfApplicable();
   }
 
   return std::nullopt;

@@ -16,6 +16,7 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/ptr_util.h"
+#include "base/numerics/checked_math.h"
 #include "base/task/thread_pool.h"
 #include "base/trace_event/trace_event.h"
 #include "base/types/expected.h"
@@ -68,6 +69,10 @@ int ConvertBlobErrorToNetError(BlobStatus reason) {
       NOTREACHED();
   }
   NOTREACHED();
+}
+
+perfetto::NamedTrack GetTracingTrack(const BlobReader* ptr) {
+  return perfetto::NamedTrack::FromPointer("storage::BlobReader", ptr);
 }
 }  // namespace
 
@@ -148,15 +153,14 @@ void BlobReader::DidReadSideData(StatusCallback done,
                                  int result,
                                  mojo_base::BigBuffer data) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (result >= 0) {
-    DCHECK_EQ(expected_size, result);
+  if (result == expected_size) {
     DCHECK_EQ(static_cast<size_t>(expected_size), data.size());
     RecordBytesReadFromDataHandle(/* item_index= */ 0, result);
     side_data_ = std::move(data);
     std::move(done).Run(Status::DONE);
     return;
   }
-  std::move(done).Run(ReportError(result));
+  std::move(done).Run(ReportError(result < 0 ? result : net::ERR_FAILED));
 }
 
 BlobReader::Status BlobReader::SetReadRange(uint64_t offset, uint64_t length) {
@@ -573,16 +577,15 @@ BlobReader::Status BlobReader::ReadFileItem(FileStreamReader* reader,
   DCHECK_GE(read_buf_->BytesRemaining(), bytes_to_read);
   DCHECK(reader);
   const int result = reader->Read(
-      read_buf_.get(), bytes_to_read,
+      read_buf_, bytes_to_read,
       base::BindOnce(&BlobReader::DidReadFile, weak_factory_.GetWeakPtr()));
   if (result >= 0) {
     AdvanceBytesRead(result);
     return Status::DONE;
   }
   if (result == net::ERR_IO_PENDING) {
-    TRACE_EVENT_BEGIN("Blob", "BlobReader::ReadFileItem",
-                      perfetto::Track::FromPointer(this), "uuid",
-                      blob_data_->uuid());
+    TRACE_EVENT_BEGIN("Blob", "BlobReader::ReadFileItem", GetTracingTrack(this),
+                      "uuid", blob_data_->uuid());
     io_pending_ = true;
     return Status::IO_PENDING;
   }
@@ -591,9 +594,8 @@ BlobReader::Status BlobReader::ReadFileItem(FileStreamReader* reader,
 
 void BlobReader::DidReadFile(int result) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  TRACE_EVENT_END("Blob", /*"BlobReader::ReadFileItem"*/
-                  perfetto::Track::FromPointer(this), "uuid",
-                  blob_data_->uuid());
+  TRACE_EVENT_END("Blob", /*"BlobReader::ReadFileItem"*/ GetTracingTrack(this),
+                  "uuid", blob_data_->uuid());
   DidReadItem(result);
 }
 
@@ -643,8 +645,7 @@ BlobReader::Status BlobReader::ReadReadableDataHandle(const BlobDataItem& item,
   }
   if (result == net::ERR_IO_PENDING) {
     TRACE_EVENT_BEGIN("Blob", "BlobReader::ReadReadableDataHandle",
-                      perfetto::Track::FromPointer(this), "uuid",
-                      blob_data_->uuid());
+                      GetTracingTrack(this), "uuid", blob_data_->uuid());
     io_pending_ = true;
     return Status::IO_PENDING;
   }
@@ -653,9 +654,9 @@ BlobReader::Status BlobReader::ReadReadableDataHandle(const BlobDataItem& item,
 
 void BlobReader::DidReadReadableDataHandle(int result) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  TRACE_EVENT_END("Blob", /*"BlobReader::ReadReadableDataHandle"*/
-                  perfetto::Track::FromPointer(this), "uuid",
-                  blob_data_->uuid());
+  TRACE_EVENT_END(
+      "Blob", /*"BlobReader::ReadReadableDataHandle"*/ GetTracingTrack(this),
+      "uuid", blob_data_->uuid());
   RecordBytesReadFromDataHandle(current_item_index_, result);
   DidReadItem(result);
 }
@@ -733,10 +734,14 @@ std::unique_ptr<FileStreamReader> BlobReader::CreateFileStreamReader(
           item.offset() + additional_offset, item.expected_modification_time(),
           item.file_access());
     case BlobDataItem::Type::kFileFilesystem: {
-      int64_t max_bytes_to_read =
-          item.length() == std::numeric_limits<uint64_t>::max()
-              ? kMaximumLength
-              : item.length() - additional_offset;
+      int64_t max_bytes_to_read;
+      if (item.length() == std::numeric_limits<uint64_t>::max()) {
+        max_bytes_to_read = kMaximumLength;
+      } else {
+        max_bytes_to_read = base::CheckSub(item.length(), additional_offset)
+                                .ValueOrDie<int64_t>();
+        CHECK_GE(max_bytes_to_read, 0);
+      }
       if (file_stream_provider_for_testing_) {
         return file_stream_provider_for_testing_->CreateFileStreamReader(
             item.filesystem_url().ToGURL(), item.offset() + additional_offset,

@@ -28,13 +28,13 @@ import org.chromium.base.task.TaskTraits;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Restriction;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.browserservices.intents.BitmapHelper;
 import org.chromium.chrome.browser.browserservices.intents.WebappConstants;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabTestUtils;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
 import org.chromium.ui.base.DeviceFormFactor;
 
 /** Tests for splash screens. */
@@ -248,16 +248,5 @@ public class WebappSplashScreenTest {
         Assert.assertEquals(0, rules[RelativeLayout.BELOW]);
         Assert.assertEquals(0, rules[RelativeLayout.CENTER_IN_PARENT]);
         Assert.assertEquals(R.id.webapp_splash_space, rules[RelativeLayout.ABOVE]);
-    }
-
-    @Test
-    @SmallTest
-    @Feature({"Webapps"})
-    public void testSplashScreenWithSynchronousLayoutInflation() {
-        WebappActivity.setOverrideCoreCountForTesting(2);
-
-        mActivityTestRule.startWebappActivityAndWaitForSplashScreen();
-        Assert.assertTrue(mActivityTestRule.isSplashScreenVisible());
-        Assert.assertTrue(mActivityTestRule.getActivity().isInitialLayoutInflationComplete());
     }
 }

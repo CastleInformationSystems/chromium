@@ -8,22 +8,24 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.content.Context;
 import android.content.Intent;
+import android.text.TextUtils;
 import android.util.AttributeSet;
 import android.view.View;
 import android.widget.ImageView;
 
+import androidx.annotation.Px;
 import androidx.appcompat.content.res.AppCompatResources;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceViewHolder;
 
 import org.chromium.base.metrics.RecordUserAction;
+import org.chromium.base.supplier.SupplierUtils;
 import org.chromium.build.annotations.Initializer;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.profiles.Profile;
-import org.chromium.chrome.browser.settings.search.ChromeBaseSearchIndexProvider;
 import org.chromium.chrome.browser.signin.SigninAndHistorySyncActivityLauncherImpl;
 import org.chromium.chrome.browser.signin.services.DisplayableProfileData;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
@@ -31,23 +33,27 @@ import org.chromium.chrome.browser.signin.services.ProfileDataCache;
 import org.chromium.chrome.browser.signin.services.SigninManager;
 import org.chromium.chrome.browser.signin.services.SigninManager.SignInStateObserver;
 import org.chromium.chrome.browser.sync.SyncServiceFactory;
+import org.chromium.chrome.browser.sync.SyncSettingsUtils;
 import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncConfig;
 import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncConfig.NoAccountSigninMode;
 import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncConfig.WithAccountSigninMode;
+import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncCoordinator;
 import org.chromium.chrome.browser.ui.signin.account_picker.AccountPickerBottomSheetStrings;
 import org.chromium.chrome.browser.ui.signin.history_sync.HistorySyncConfig;
 import org.chromium.components.browser_ui.settings.ManagedPreferencesUtils;
-import org.chromium.components.browser_ui.settings.search.SettingsIndexData;
 import org.chromium.components.prefs.PrefService;
 import org.chromium.components.signin.AccountManagerFacade;
 import org.chromium.components.signin.AccountsChangeObserver;
-import org.chromium.components.signin.base.CoreAccountInfo;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
+import org.chromium.components.signin.SigninFeatureMap;
+import org.chromium.components.signin.base.AccountInfo;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
 import org.chromium.components.sync.SyncService;
 import org.chromium.components.sync.UserActionableError;
 import org.chromium.components.user_prefs.UserPrefs;
+import org.chromium.google_apis.gaia.CoreAccountId;
 import org.chromium.ui.base.ViewUtils;
+
+import java.util.function.Supplier;
 
 /**
  * A preference that displays "Sign in to Chrome" when the user is not sign in, and displays the
@@ -58,11 +64,15 @@ public class SignInPreference extends Preference
         implements SignInStateObserver,
                 ProfileDataCache.Observer,
                 SyncService.SyncStateChangedListener,
-                AccountsChangeObserver {
+                AccountsChangeObserver,
+                BottomSheetSigninAndHistorySyncCoordinator.Delegate {
     private boolean mWasGenericSigninPromoDisplayed;
     private boolean mViewEnabled;
     private boolean mIsShowingSigninPromo;
     private boolean mShowAlertIcon;
+    // Whether the icon is the account's avatar, rather than the signed-out or managed icon.
+    private boolean mIconIsAvatar;
+    private @Nullable String mContentDescription;
 
     private Profile mProfile;
     private PrefService mPrefService;
@@ -70,6 +80,9 @@ public class SignInPreference extends Preference
     private AccountManagerFacade mAccountManagerFacade;
     private @Nullable SyncService mSyncService;
     private SigninManager mSigninManager;
+    // TODO(crbug.com/469772349): Remove @Nullable after activity-less sign-in launch.
+    private Supplier<@Nullable BottomSheetSigninAndHistorySyncCoordinator>
+            mSigninCoordinatorSupplier;
 
     public ProfileDataCache getProfileDataCache() {
         return mProfileDataCache;
@@ -78,7 +91,6 @@ public class SignInPreference extends Preference
     /** Constructor for inflating from XML. */
     public SignInPreference(Context context, AttributeSet attrs) {
         super(context, attrs);
-        setLayoutResource(R.layout.account_management_account_row);
         setViewId(R.id.account_management_account_row);
         mIsShowingSigninPromo = false;
     }
@@ -93,12 +105,25 @@ public class SignInPreference extends Preference
     public void initialize(
             Profile profile,
             ProfileDataCache profileDataCache,
-            AccountManagerFacade accountManagerFacade) {
+            AccountManagerFacade accountManagerFacade,
+            Supplier<@Nullable BottomSheetSigninAndHistorySyncCoordinator>
+                    signinCoordinatorSupplier) {
         mProfile = profile;
         mProfileDataCache = profileDataCache;
+        // Called before the preference's view is created, see MainSettings#onCreatePreferences.
+        // TODO(crbug.com/576944682): Keep only the ring layout after flag cleanup.
+        setLayoutResource(
+                mProfileDataCache.isAiTierRingEnabled()
+                        ? R.layout.account_management_account_row_with_ai_tier_ring
+                        : R.layout.account_management_account_row);
         mAccountManagerFacade = accountManagerFacade;
+        mSigninCoordinatorSupplier = signinCoordinatorSupplier;
         mPrefService = UserPrefs.get(mProfile);
-        mSyncService = SyncServiceFactory.getForProfile(mProfile);
+        // TODO(crbug.com/576944682): Remove the SyncService after flag cleanup. With the AI tier
+        // ring, the cache tracks the sync error and notifies this preference when it changes.
+        if (!mProfileDataCache.isAiTierRingEnabled()) {
+            mSyncService = SyncServiceFactory.getForProfile(mProfile);
+        }
         mSigninManager = assumeNonNull(IdentityServicesProvider.get().getSigninManager(mProfile));
     }
 
@@ -110,6 +135,8 @@ public class SignInPreference extends Preference
         mSigninManager.addSignInStateObserver(this);
         mProfileDataCache.addObserver(this);
         if (mSyncService != null) {
+            // Only without the AI tier ring, see initialize().
+            assert !mProfileDataCache.isAiTierRingEnabled();
             mSyncService.addSyncStateChangedListener(this);
         }
 
@@ -153,18 +180,10 @@ public class SignInPreference extends Preference
         }
 
         if (isSignedIn(mProfile)) {
-            setupSignedIn(assumeNonNull(getAccountInfo(mProfile)).getEmail());
+            setupSignedIn(assumeNonNull(getAccountInfo(mProfile)).getId());
         } else {
             setupGenericPromo();
         }
-    }
-
-    private static boolean shouldShowManageSyncFragment(Profile profile) {
-        return isSignedIn(profile) && !hasSyncConsent(profile);
-    }
-
-    private static boolean shouldShowAccountManagementFragment(Profile profile) {
-        return isSignedIn(profile) && hasSyncConsent(profile);
     }
 
     /** Returns whether Chrome is signed in. */
@@ -172,21 +191,18 @@ public class SignInPreference extends Preference
         return getAccountInfo(profile) != null;
     }
 
-    private static @Nullable CoreAccountInfo getAccountInfo(Profile profile) {
+    private static @Nullable AccountInfo getAccountInfo(Profile profile) {
         var identityManager =
                 assumeNonNull(IdentityServicesProvider.get().getIdentityManager(profile));
-        return identityManager.getPrimaryAccountInfo(ConsentLevel.SIGNIN);
-    }
-
-    private static boolean hasSyncConsent(Profile profile) {
-        var syncService = assumeNonNull(SyncServiceFactory.getForProfile(profile));
-        return assumeNonNull(syncService).hasSyncConsent();
+        return identityManager.getPrimaryAccountInfo();
     }
 
     private void setupSigninDisabledByPolicy() {
+        setRowContentDescription(null);
         setFragment(null);
         setTitle(R.string.signin_settings_title);
         setSummary(R.string.settings_signin_disabled_by_administrator);
+        mIconIsAvatar = false;
         setIcon(R.drawable.ic_business_small_with_bg);
         setViewEnabledAndShowAlertIcon(/* enabled= */ false, /* alertIconVisible= */ false);
         setOnPreferenceClickListener(
@@ -198,14 +214,17 @@ public class SignInPreference extends Preference
     }
 
     private void setupSigninDisallowed() {
+        setRowContentDescription(null);
         mWasGenericSigninPromoDisplayed = false;
     }
 
     private void setupGenericPromo() {
+        setRowContentDescription(null);
         setTitle(R.string.signin_settings_title);
         setSummary(R.string.signin_settings_subtitle);
 
         setFragment(null);
+        mIconIsAvatar = false;
         setIcon(AppCompatResources.getDrawable(getContext(), R.drawable.account_circle_with_bg));
         setViewEnabledAndShowAlertIcon(/* enabled= */ true, /* alertIconVisible= */ false);
         OnPreferenceClickListener clickListener =
@@ -226,16 +245,21 @@ public class SignInPreference extends Preference
                                             getContext().getString(R.string.history_sync_title),
                                             getContext().getString(R.string.history_sync_subtitle))
                                     .build();
-
-                    @Nullable Intent intent =
-                            SigninAndHistorySyncActivityLauncherImpl.get()
-                                    .createBottomSheetSigninIntentOrShowError(
-                                            getContext(),
-                                            mProfile,
-                                            config,
-                                            SigninAccessPoint.SETTINGS);
-                    if (intent != null) {
-                        getContext().startActivity(intent);
+                    if (SigninFeatureMap.getInstance().isActivitylessSigninAllEntryPointEnabled()) {
+                        SupplierUtils.asNonNull(mSigninCoordinatorSupplier)
+                                .get()
+                                .startSigninFlow(config);
+                    } else {
+                        @Nullable Intent intent =
+                                SigninAndHistorySyncActivityLauncherImpl.get()
+                                        .createBottomSheetSigninIntentOrShowError(
+                                                getContext(),
+                                                mProfile,
+                                                config,
+                                                SigninAccessPoint.SETTINGS);
+                        if (intent != null) {
+                            getContext().startActivity(intent);
+                        }
                     }
                     return true;
                 };
@@ -248,34 +272,71 @@ public class SignInPreference extends Preference
         mWasGenericSigninPromoDisplayed = true;
     }
 
-    private void setupSignedIn(String accountName) {
-        DisplayableProfileData profileData = mProfileDataCache.getProfileDataOrDefault(accountName);
+    private void setupSignedIn(CoreAccountId accountId) {
+        assert isSignedIn(mProfile);
+        DisplayableProfileData profileData = mProfileDataCache.getById(accountId);
         final boolean canShowEmailAddress = profileData.hasDisplayableEmailAddress();
-        setSummary(canShowEmailAddress ? accountName : "");
-        setTitle(
-                SyncSettingsUtils.getDisplayableFullNameOrEmailWithPreference(
-                        profileData, getContext(), SyncSettingsUtils.TitlePreference.FULL_NAME));
-        setFragment(getOpenFragmentName(mProfile));
+        String summary = canShowEmailAddress ? profileData.getAccountEmail() : "";
+        // Never null: falls back to the email or to a default name.
+        String title =
+                assumeNonNull(
+                        SyncSettingsUtils.getDisplayableFullNameOrEmailWithPreference(
+                                profileData,
+                                getContext(),
+                                SyncSettingsUtils.TitlePreference.FULL_NAME));
+        setSummary(summary);
+        setTitle(title);
+        setRowContentDescription(
+                profileData.hasAiTierRing() ? getDescriptionWithMembership(title, summary) : null);
+        setFragment(ManageSyncSettings.class.getName());
+        mIconIsAvatar = true;
         setIcon(profileData.getImage());
-        setViewEnabledAndShowAlertIcon(
-                /* enabled= */ true,
-                /* alertIconVisible= */ SyncSettingsUtils.getSyncError(mProfile)
-                        != UserActionableError.NONE);
+        setViewEnabledAndShowAlertIcon(/* enabled= */ true, /* alertIconVisible= */ hasSyncError());
         setOnPreferenceClickListener(null);
 
         mWasGenericSigninPromoDisplayed = false;
     }
 
-    /** Returns the fragment to open for this preference. */
-    public static String getOpenFragmentName(Profile profile) {
-        assert isSignedIn(profile);
-        if (shouldShowAccountManagementFragment(profile)) {
-            return AccountManagementFragment.class.getName();
-        } else {
-            // Fragment should be either AccountManagementFragment or ManageSyncSettings.
-            assert shouldShowManageSyncFragment(profile);
-            return ManageSyncSettings.class.getName();
+    /**
+     * Returns what screen readers read for the row with the AI tier ring: the title, the summary if
+     * any, and the membership, as for the New Tab Page's identity disc.
+     */
+    private String getDescriptionWithMembership(String title, String summary) {
+        // Without a full name, the title is the email too, which is read only once.
+        if (summary.isEmpty() || TextUtils.equals(title, summary)) {
+            return getContext()
+                    .getString(
+                            R.string.settings_account_row_description_single_line_with_membership,
+                            title);
         }
+        return getContext()
+                .getString(
+                        R.string.settings_account_row_description_with_membership, title, summary);
+    }
+
+    private void setRowContentDescription(@Nullable String contentDescription) {
+        if (TextUtils.equals(mContentDescription, contentDescription)) return;
+        mContentDescription = contentDescription;
+        notifyChanged();
+    }
+
+    private boolean hasSyncError() {
+        // TODO(crbug.com/576944682): Keep only the cache's error after flag cleanup.
+        if (mProfileDataCache.isAiTierRingEnabled()) {
+            return mProfileDataCache.hasIdentityError();
+        }
+        return SyncSettingsUtils.getSyncError(mProfile) != UserActionableError.NONE;
+    }
+
+    @Override
+    public @Nullable String getFragment() {
+        // Never show this UI for signed out users, or users in the process of an
+        // asynchronous sign-out operation. Returning null makes the settings UI skip to the
+        // next section. Also return null if this object isn't initialized (null profile).
+        if (mProfile == null || !isSignedIn(mProfile)) {
+            return null;
+        }
+        return super.getFragment();
     }
 
     // This just changes visual representation. Actual enabled flag in preference stays
@@ -299,6 +360,16 @@ public class SignInPreference extends Preference
 
         ImageView alertIcon = (ImageView) holder.findViewById(R.id.alert_icon);
         alertIcon.setVisibility(mShowAlertIcon ? View.VISIBLE : View.GONE);
+        holder.itemView.setContentDescription(mContentDescription);
+
+        // TODO(crbug.com/576944682): Remove the non-ring path once EnableAiSubscriptionAvatarRing
+        // and AiSubscriptionAvatarRingFollowup are cleaned up.
+        if (mProfileDataCache.isAiTierRingEnabled()) {
+            // The avatar image already includes the ring padding. The signed-out and managed
+            // icons get it as view padding, so they look the same as without the ring.
+            @Px int padding = mIconIsAvatar ? 0 : mProfileDataCache.getAiTierRingPadding();
+            holder.findViewById(android.R.id.icon).setPadding(padding, padding, padding, padding);
+        }
     }
 
     // SyncService.SyncStateChangedListener implementation.
@@ -321,33 +392,7 @@ public class SignInPreference extends Preference
 
     // AccountsChangeObserver implementation.
     @Override
-    public void onCoreAccountInfosChanged() {
+    public void onAccountsChanged() {
         update();
     }
-
-    public static final ChromeBaseSearchIndexProvider SEARCH_INDEX_DATA_PROVIDER =
-            new ChromeBaseSearchIndexProvider(SignInPreference.class.getName(), 0) {
-
-                @Override
-                public int getXmlRes(Profile profile) {
-                    if (!isSignedIn(profile)) return 0;
-
-                    return shouldShowAccountManagementFragment(profile)
-                            ? AccountManagementFragment.SEARCH_INDEX_DATA_PROVIDER.getXmlRes(
-                                    profile)
-                            : ManageSyncSettings.SEARCH_INDEX_DATA_PROVIDER.getXmlRes(profile);
-                }
-
-                @Override
-                public void updateDynamicPreferences(
-                        Context context, SettingsIndexData indexData, Profile profile) {
-                    if (shouldShowAccountManagementFragment(profile)) {
-                        AccountManagementFragment.SEARCH_INDEX_DATA_PROVIDER
-                                .updateDynamicPreferences(context, indexData, profile);
-                    } else {
-                        ManageSyncSettings.SEARCH_INDEX_DATA_PROVIDER.updateDynamicPreferences(
-                                context, indexData, profile);
-                    }
-                }
-            };
 }

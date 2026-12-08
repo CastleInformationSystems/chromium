@@ -31,9 +31,9 @@ static_library("projector_app") {
     "//ash/webui/media_app_ui:buildflags",
     "//ash/webui/projector_app/mojom:projector_mojo_bindings",
     "//ash/webui/projector_app/public/mojom:projector_mojo_bindings",
+    "//ash/webui/projector_app/resources/app/untrusted:resources",
     "//ash/webui/resources:media_app_bundle_resources",
     "//ash/webui/resources:projector_app_bundle_resources",
-    "//ash/webui/resources:projector_app_untrusted_resources",
     "//ash/webui/resources:projector_common_resources",
     "//chromeos/strings",
     "//components/prefs",
@@ -44,7 +44,10 @@ static_library("projector_app") {
     "//ui/webui",
   ]
 
-  public_deps = [ "//ash/webui/projector_app/public/cpp" ]
+  public_deps = [
+    "//ash/webui/projector_app/public/cpp",
+    "//components/account_id",
+  ]
 }
 
 source_set("test_support") {

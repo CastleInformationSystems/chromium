@@ -5,14 +5,23 @@
 #ifndef COMPONENTS_SEND_TAB_TO_SELF_PAGE_CONTEXT_H_
 #define COMPONENTS_SEND_TAB_TO_SELF_PAGE_CONTEXT_H_
 
+#include <cstdint>
 #include <string>
 #include <vector>
+
+#include "base/containers/flat_set.h"
+#include "components/autofill/core/common/form_field_data.h"
+#include "components/autofill/core/common/signatures.h"
+#include "components/sync/protocol/send_tab_to_self_specifics.pb.h"
 
 namespace shared_highlighting {
 class TextFragment;
 }  // namespace shared_highlighting
 
 namespace send_tab_to_self {
+
+// Returns true if the field type is password or other sensitive types.
+bool IsSensitiveFieldType(autofill::FormControlType type);
 
 // Text fragment data used for scroll position restoration.
 struct TextFragmentData {
@@ -68,6 +77,14 @@ struct ScrollPosition {
 };
 
 struct PageContext {
+  // Represents a combination of form and field signatures for identification.
+  struct FormFieldAutofillSignature {
+    autofill::FormSignature form_signature;
+    autofill::FieldSignature field_signature;
+
+    auto operator<=>(const FormFieldAutofillSignature& other) const = default;
+  };
+
   // Represents a single form field and its value.
   struct FormField {
     FormField();
@@ -79,8 +96,11 @@ struct PageContext {
 
     std::u16string id_attribute;
     std::u16string name_attribute;
-    std::string form_control_type;
+    autofill::FormControlType form_control_type =
+        autofill::FormControlType::kInputText;
     std::u16string value;
+    FormFieldAutofillSignature autofill_signature;
+    base::flat_set<sync_pb::FormField_AutofillFieldType> autofill_types;
 
     bool operator==(const FormField& other) const;
   };

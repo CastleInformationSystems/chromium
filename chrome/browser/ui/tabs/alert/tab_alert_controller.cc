@@ -16,16 +16,20 @@
 #include "base/metrics/user_metrics.h"
 #include "base/metrics/user_metrics_action.h"
 #include "base/notreached.h"
-#include "chrome/browser/actor/ui/actor_ui_tab_controller.h"
+#include "chrome/browser/actor/ui/actor_ui_tab_controller_interface.h"
 #include "chrome/browser/glic/browser_ui/glic_tab_indicator_helper.h"
 #include "chrome/browser/glic/public/context/glic_sharing_manager.h"
 #include "chrome/browser/glic/public/glic_keyed_service.h"
 #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
 #include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/recently_audible_helper.h"
-#include "chrome/browser/ui/tabs/alert/tab_alert.h"
+#include "chrome/browser/ui/tabs/alert/child_tab_alert_helper.h"
 #include "chrome/browser/vr/vr_tab_helper.h"
 #include "chrome/grit/generated_resources.h"
+#include "components/contextual_tasks/public/features.h"
+#include "components/tabs/public/tab_alert.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_capability_type.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -35,34 +39,60 @@ namespace tabs {
 
 DEFINE_USER_DATA(TabAlertController);
 
+// LINT.IfChange(TabAlertPriority)
 bool CompareAlerts::operator()(TabAlert first, TabAlert second) const {
   // Alerts are ordered from highest priority to be shown to lowest priority.
   static constexpr auto tab_alert_priority =
       base::MakeFixedFlatMap<TabAlert, int>(
-          {{TabAlert::kDesktopCapturing, 17},
-           {TabAlert::kTabCapturing, 16},
-           {TabAlert::kMediaRecording, 15},
-           {TabAlert::kAudioRecording, 14},
-           {TabAlert::kVideoRecording, 13},
-           {TabAlert::kBluetoothConnected, 12},
-           {TabAlert::kBluetoothScanActive, 11},
-           {TabAlert::kUsbConnected, 10},
-           {TabAlert::kHidConnected, 9},
-           {TabAlert::kSerialConnected, 8},
-           {TabAlert::kActorWaitingOnUser, 7},
-           {TabAlert::kActorAccessing, 6},
-           {TabAlert::kGlicAccessing, 5},
-           {TabAlert::kGlicSharing, 4},
-        // NOTE: VR must take priority over the audio alert ones
-        // because most VR content has audio and its usage is implied by the
-        // VR icon.
+          {{TabAlert::kDesktopCapturing, 18},
+           {TabAlert::kTabCapturing, 17},
+           {TabAlert::kMediaRecording, 16},
+           {TabAlert::kAudioRecording, 15},
+           {TabAlert::kVideoRecording, 14},
+           {TabAlert::kBluetoothConnected, 13},
+           {TabAlert::kBluetoothScanActive, 12},
+           {TabAlert::kUsbConnected, 11},
+           {TabAlert::kHidConnected, 10},
+           {TabAlert::kSerialConnected, 9},
+           {TabAlert::kActorWaitingOnUser, 8},
+           {TabAlert::kActorAccessing, 7},
+           {TabAlert::kGlicAccessing, 6},
+           {TabAlert::kGlicSharing, 5},
+           {TabAlert::kAiModeSharing, 4},
+           // NOTE: VR must take priority over the audio alert ones
+           // because most VR content has audio and its usage is implied by the
+           // VR icon.
            {TabAlert::kVrPresentingInHeadset, 3},
            {TabAlert::kPipPlaying, 2},
            {TabAlert::kAudioMuting, 1},
-           {TabAlert::kAudioPlaying, 0}});
+           {TabAlert::kAudioPlaying, 0},
+           {TabAlert::kNone, -1}});
 
   return tab_alert_priority.at(first) > tab_alert_priority.at(second);
 }
+// LINT.ThenChange(//chrome/android/java/src/org/chromium/chrome/browser/tab/TabUtils.java:TabAlertPriority)
+
+// Helper class that notifies subscribers if the alert state has changed when
+// the ScopedAlertNotifier is destroyed.
+class TabAlertController::ScopedAlertNotifier {
+ public:
+  explicit ScopedAlertNotifier(TabAlertController* tab_alert_controller)
+      : tab_alert_controller_(tab_alert_controller),
+        previous_alert_(tab_alert_controller->GetAlertToShow()) {}
+
+  ~ScopedAlertNotifier() {
+    std::optional<TabAlert> updated_alert =
+        tab_alert_controller_->GetAlertToShow();
+    if (previous_alert_ != updated_alert) {
+      tab_alert_controller_->alert_to_show_changed_callbacks_.Notify(
+          updated_alert);
+    }
+  }
+
+ private:
+  const raw_ptr<TabAlertController> tab_alert_controller_;
+  std::optional<TabAlert> previous_alert_;
+};
 
 TabAlertController::TabAlertController(TabInterface& tab)
     : tabs::ContentsObservingTabFeature(tab),
@@ -71,16 +101,19 @@ TabAlertController::TabAlertController(TabInterface& tab)
       MediaCaptureDevicesDispatcher::GetInstance()
           ->GetMediaStreamCaptureIndicator()
           .get());
-  vr_tab_helper_observation_.Observe(
-      vr::VrTabHelper::FromWebContents(web_contents()));
-  recently_audible_subscription_ =
-      RecentlyAudibleHelper::FromWebContents(tab.GetContents())
-          ->RegisterRecentlyAudibleChangedCallback(base::BindRepeating(
-              &TabAlertController::OnRecentlyAudibleStateChanged,
-              base::Unretained(this)));
+  if (auto* vr_tab_helper = vr::VrTabHelper::From(&tab)) {
+    vr_tab_helper_observation_.Observe(vr_tab_helper);
+  }
+  if (auto* audible_helper = RecentlyAudibleHelper::From(&tab)) {
+    recently_audible_subscription_ =
+        audible_helper->RegisterRecentlyAudibleChangedCallback(
+            base::BindRepeating(
+                &TabAlertController::OnRecentlyAudibleStateChanged,
+                base::Unretained(this)));
+  }
 
   if (auto* actor_ui_tab_controller =
-          actor::ui::ActorUiTabController::From(&tab)) {
+          actor::ui::ActorUiTabControllerInterface::From(&tab)) {
     actor_tab_indicator_callback_runner_ =
         actor_ui_tab_controller->RegisterActorTabIndicatorStateChangedCallback(
             base::BindRepeating(
@@ -100,6 +133,23 @@ TabAlertController::TabAlertController(TabInterface& tab)
             base::BindRepeating(&TabAlertController::OnGlicAccessingStateChange,
                                 base::Unretained(this))));
   }
+
+  if (auto* child_alert_helper = ChildTabAlertHelper::From(&tab)) {
+    callback_subscriptions_.emplace_back(
+        child_alert_helper->RegisterChildAlertsStateChange(
+            base::BindRepeating(&TabAlertController::OnChildAlertsStateChange,
+                                base::Unretained(this))));
+  }
+
+  if (contextual_tasks::IsContextualTasksSidePanelRearchitectureEnabled()) {
+    MaybeObserveActiveTaskContextProvider();
+    callback_subscriptions_.emplace_back(
+        tab.RegisterWillDetach(base::BindRepeating(
+            &TabAlertController::OnTabWillDetach, base::Unretained(this))));
+    callback_subscriptions_.emplace_back(
+        tab.RegisterDidInsert(base::BindRepeating(
+            &TabAlertController::OnTabDidInsert, base::Unretained(this))));
+  }
 }
 
 TabAlertController::~TabAlertController() = default;
@@ -112,16 +162,6 @@ const TabAlertController* TabAlertController::From(const TabInterface* tab) {
 // static:
 TabAlertController* TabAlertController::From(TabInterface* tab) {
   return Get(tab->GetUnownedUserDataHost());
-}
-
-// static
-std::optional<TabAlert> TabAlertController::GetAlertStateToShow(
-    const std::vector<TabAlert>& alert_states) {
-  if (alert_states.empty()) {
-    return std::nullopt;
-  }
-
-  return alert_states[0];
 }
 
 // static:
@@ -179,6 +219,11 @@ std::u16string TabAlertController::GetTabAlertStateText(
     case TabAlert::kGlicSharing:
       return l10n_util::GetStringUTF16(
           IDS_TOOLTIP_TAB_ALERT_STATE_GLIC_SHARING);
+    case TabAlert::kAiModeSharing:
+      return l10n_util::GetStringUTF16(
+          IDS_TOOLTIP_TAB_ALERT_STATE_AI_MODE_SHARING);
+    case TabAlert::kNone:
+      NOTREACHED();
   }
   NOTREACHED();
 }
@@ -221,6 +266,10 @@ int TabAlertController::GetAccessibleAlertStringId(const TabAlert alert_state) {
       return IDS_TAB_AX_LABEL_GLIC_ACCESSING;
     case TabAlert::kGlicSharing:
       return IDS_TAB_AX_LABEL_GLIC_SHARING;
+    case TabAlert::kAiModeSharing:
+      return IDS_TAB_AX_LABEL_AI_MODE_SHARING;
+    case TabAlert::kNone:
+      NOTREACHED();
   }
 }
 
@@ -250,6 +299,8 @@ void TabAlertController::RecordCloseTabMetrics(const TabAlert alert_state) {
     case TabAlert::kActorAccessing:
     case TabAlert::kGlicAccessing:
     case TabAlert::kGlicSharing:
+    case TabAlert::kAiModeSharing:
+    case TabAlert::kNone:
       break;
   }
 }
@@ -282,13 +333,16 @@ void TabAlertController::OnDiscardContents(TabInterface* tab_interface,
   tabs::ContentsObservingTabFeature::OnDiscardContents(
       tab_interface, old_contents, new_contents);
   vr_tab_helper_observation_.Reset();
-  vr_tab_helper_observation_.Observe(
-      vr::VrTabHelper::FromWebContents(new_contents));
-  recently_audible_subscription_ =
-      RecentlyAudibleHelper::FromWebContents(new_contents)
-          ->RegisterRecentlyAudibleChangedCallback(base::BindRepeating(
-              &TabAlertController::OnRecentlyAudibleStateChanged,
-              base::Unretained(this)));
+  if (auto* vr_tab_helper = vr::VrTabHelper::From(tab_interface)) {
+    vr_tab_helper_observation_.Observe(vr_tab_helper);
+  }
+  if (auto* audible_helper = RecentlyAudibleHelper::From(tab_interface)) {
+    recently_audible_subscription_ =
+        audible_helper->RegisterRecentlyAudibleChangedCallback(
+            base::BindRepeating(
+                &TabAlertController::OnRecentlyAudibleStateChanged,
+                base::Unretained(this)));
+  }
 }
 
 void TabAlertController::OnCapabilityTypesChanged(
@@ -314,11 +368,13 @@ void TabAlertController::OnCapabilityTypesChanged(
   }
 
   const TabAlert alert = capability_type_to_alert.at(capability_type);
+  ScopedAlertNotifier notifier(this);
   UpdateAlertState(alert, used);
 }
 
 void TabAlertController::MediaPictureInPictureChanged(
     bool is_picture_in_picture) {
+  ScopedAlertNotifier notifier(this);
   UpdateAlertState(TabAlert::kPipPlaying, is_picture_in_picture);
 }
 
@@ -327,8 +383,9 @@ void TabAlertController::DidUpdateAudioMutingState(bool muted) {
   // possible for a tab to be muted but never play audio, in such cases, the
   // muted alert should not show.
   RecentlyAudibleHelper* const audible_helper =
-      RecentlyAudibleHelper::FromWebContents(tab().GetContents());
+      RecentlyAudibleHelper::From(&tab());
   CHECK(audible_helper);
+  ScopedAlertNotifier notifier(this);
   UpdateAlertState(TabAlert::kAudioMuting,
                    audible_helper->WasRecentlyAudible() && muted);
 }
@@ -337,6 +394,7 @@ void TabAlertController::OnIsCapturingVideoChanged(
     content::WebContents* contents,
     bool is_capturing_video) {
   if (contents == web_contents()) {
+    ScopedAlertNotifier notifier(this);
     UpdateAlertState(TabAlert::kVideoRecording, is_capturing_video);
   }
 }
@@ -345,6 +403,7 @@ void TabAlertController::OnIsCapturingAudioChanged(
     content::WebContents* contents,
     bool is_capturing_audio) {
   if (contents == web_contents()) {
+    ScopedAlertNotifier notifier(this);
     UpdateAlertState(TabAlert::kAudioRecording, is_capturing_audio);
   }
 }
@@ -353,6 +412,7 @@ void TabAlertController::OnIsBeingMirroredChanged(
     content::WebContents* contents,
     bool is_being_mirrored) {
   if (contents == web_contents()) {
+    ScopedAlertNotifier notifier(this);
     UpdateAlertState(TabAlert::kTabCapturing, is_being_mirrored);
   }
 }
@@ -361,6 +421,7 @@ void TabAlertController::OnIsCapturingWindowChanged(
     content::WebContents* contents,
     bool is_capturing_window) {
   if (contents == web_contents()) {
+    ScopedAlertNotifier notifier(this);
     const bool is_desktop_capturing_active =
         is_capturing_window || MediaCaptureDevicesDispatcher::GetInstance()
                                    ->GetMediaStreamCaptureIndicator()
@@ -373,6 +434,7 @@ void TabAlertController::OnIsCapturingDisplayChanged(
     content::WebContents* contents,
     bool is_capturing_display) {
   if (contents == web_contents()) {
+    ScopedAlertNotifier notifier(this);
     const bool is_desktop_capturing_active =
         is_capturing_display || MediaCaptureDevicesDispatcher::GetInstance()
                                     ->GetMediaStreamCaptureIndicator()
@@ -382,19 +444,36 @@ void TabAlertController::OnIsCapturingDisplayChanged(
 }
 
 void TabAlertController::OnIsContentDisplayedInHeadsetChanged(bool state) {
+  ScopedAlertNotifier notifier(this);
   UpdateAlertState(TabAlert::kVrPresentingInHeadset, state);
 }
 
+void TabAlertController::OnContextTabsChanged(
+    const std::set<tabs::TabHandle>& context_tabs) {
+  ScopedAlertNotifier notifier(this);
+  UpdateAlertState(TabAlert::kAiModeSharing,
+                   context_tabs.contains(tab().GetHandle()));
+}
+
+void TabAlertController::OnActiveTaskContextProviderDestroyed() {
+  active_task_context_provider_observation_.Reset();
+  ScopedAlertNotifier notifier(this);
+  UpdateAlertState(TabAlert::kAiModeSharing, false);
+}
+
 void TabAlertController::OnGlicSharingStateChange(bool is_sharing) {
+  ScopedAlertNotifier notifier(this);
   UpdateAlertState(TabAlert::kGlicSharing, is_sharing);
 }
 
 void TabAlertController::OnGlicAccessingStateChange(bool is_accessing) {
+  ScopedAlertNotifier notifier(this);
   UpdateAlertState(TabAlert::kGlicAccessing, is_accessing);
 }
 
 void TabAlertController::OnActorTabIndicatorStateChanged(
     actor::ui::TabIndicatorStatus tab_indicator_status) {
+  ScopedAlertNotifier notifier(this);
   switch (tab_indicator_status) {
     case actor::ui::TabIndicatorStatus::kNone:
       UpdateAlertState(TabAlert::kActorWaitingOnUser, false);
@@ -415,13 +494,43 @@ void TabAlertController::OnRecentlyAudibleStateChanged(bool was_audible) {
   // Muted alert state also needs to update when audible state changes to ensure
   // that the muted alert becomes active if the tab is already muted but is
   // recently audible or inactive after the tab is no longer audible.
-  DidUpdateAudioMutingState(tab().GetContents()->IsAudioMuted());
+  ScopedAlertNotifier notifier(this);
   UpdateAlertState(TabAlert::kAudioPlaying, was_audible);
+  UpdateAlertState(TabAlert::kAudioMuting,
+                   was_audible && tab().GetContents()->IsAudioMuted());
+}
+
+void TabAlertController::OnChildAlertsStateChange() {
+  ScopedAlertNotifier notifier(this);
+  UpdateMediaAlert();
+}
+
+void TabAlertController::MaybeObserveActiveTaskContextProvider() {
+  if (active_task_context_provider_observation_.IsObserving()) {
+    return;
+  }
+  if (BrowserWindowInterface* browser_window =
+          tab().GetBrowserWindowInterface()) {
+    if (auto* active_task_context_provider =
+            contextual_tasks::ActiveTaskContextProvider::From(browser_window)) {
+      active_task_context_provider_observation_.Observe(
+          active_task_context_provider);
+    }
+  }
+}
+
+void TabAlertController::OnTabWillDetach(TabInterface* tab_interface,
+                                         TabInterface::DetachReason reason) {
+  active_task_context_provider_observation_.Reset();
+  ScopedAlertNotifier notifier(this);
+  UpdateAlertState(TabAlert::kAiModeSharing, false);
+}
+
+void TabAlertController::OnTabDidInsert(TabInterface* tab_interface) {
+  MaybeObserveActiveTaskContextProvider();
 }
 
 void TabAlertController::UpdateAlertState(TabAlert alert, bool is_active) {
-  std::optional<TabAlert> previous_alert = GetAlertToShow();
-
   if (alert == TabAlert::kAudioRecording ||
       alert == TabAlert::kVideoRecording) {
     UpdateMediaAlert();
@@ -432,11 +541,6 @@ void TabAlertController::UpdateAlertState(TabAlert alert, bool is_active) {
       active_alerts_.erase(alert);
     }
   }
-
-  std::optional<TabAlert> updated_alert = GetAlertToShow();
-  if (previous_alert != updated_alert) {
-    alert_to_show_changed_callbacks_.Notify(updated_alert);
-  }
 }
 
 void TabAlertController::UpdateMediaAlert() {
@@ -445,11 +549,18 @@ void TabAlertController::UpdateMediaAlert() {
           ->GetMediaStreamCaptureIndicator()
           .get();
   content::WebContents* const web_contents = tab().GetContents();
+  const auto* child_alert_helper = ChildTabAlertHelper::From(&tab());
+  auto is_child_alert_active = [&](TabAlert alert) {
+    return child_alert_helper && child_alert_helper->IsChildAlertActive(alert);
+  };
+  const bool child_media = is_child_alert_active(TabAlert::kMediaRecording);
 
   const bool is_capturing_audio =
-      media_stream_capture_indicator->IsCapturingAudio(web_contents);
+      media_stream_capture_indicator->IsCapturingAudio(web_contents) ||
+      is_child_alert_active(TabAlert::kAudioRecording) || child_media;
   const bool is_capturing_video =
-      media_stream_capture_indicator->IsCapturingVideo(web_contents);
+      media_stream_capture_indicator->IsCapturingVideo(web_contents) ||
+      is_child_alert_active(TabAlert::kVideoRecording) || child_media;
 
   active_alerts_.erase(TabAlert::kMediaRecording);
   active_alerts_.erase(TabAlert::kVideoRecording);

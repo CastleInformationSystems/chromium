@@ -33,7 +33,9 @@ source_set("public") {
     "host_resolver_results.h",
     "host_resolver_source.cc",
     "host_resolver_source.h",
+    "insecure_dns_mode.h",
     "mdns_listener_update_type.h",
+    "resolution_details.h",
     "resolve_error_info.cc",
     "resolve_error_info.h",
     "secure_dns_mode.h",
@@ -92,8 +94,4 @@ source_set("tests") {
     "//testing/gmock",
     "//testing/gtest",
   ]
-
-  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
-  # enable the diagnostic by removing this line.
-  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }

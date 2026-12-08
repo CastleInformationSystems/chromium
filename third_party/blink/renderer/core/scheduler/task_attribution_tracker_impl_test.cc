@@ -6,6 +6,7 @@
 
 #include <optional>
 
+#include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
@@ -66,7 +67,8 @@ class TaskAttributionTrackerImplTest : public PageTestBase {
     TaskAttributionInfoImpl* task_state =
         MakeGarbageCollected<TaskAttributionInfoImpl>(
             /*soft_navigation_context=*/nullptr,
-            /*resource_timing_context=*/nullptr, current_iteration);
+            /*resource_timing_context=*/nullptr,
+            /*script_tool_context=*/nullptr, current_iteration);
     std::optional<TaskAttributionTracker::TaskScope> scope(
         tracker_->SetCurrentTaskStateIfTopLevel(task_state,
                                                 TaskScopeType::kMiscEvent));
@@ -81,7 +83,8 @@ class TaskAttributionTrackerImplTest : public PageTestBase {
   }
 
  protected:
-  TaskAttributionTracker* tracker_ = nullptr;
+  raw_ptr<TaskAttributionTracker, UnprotectedInRelease | DanglingUntriaged>
+      tracker_ = nullptr;
 };
 
 TEST_F(TaskAttributionTrackerImplTest, TaskStateClearedOnNestedRunLoop) {

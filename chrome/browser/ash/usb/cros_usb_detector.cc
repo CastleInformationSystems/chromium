@@ -14,7 +14,9 @@
 #include "ash/constants/ash_pref_names.h"
 #include "ash/constants/notifier_catalogs.h"
 #include "ash/public/cpp/notification_utils.h"
+#include "ash/strings/grit/ash_strings.h"
 #include "ash/webui/settings/public/constants/routes.mojom.h"
+#include "base/check.h"
 #include "base/check_deref.h"
 #include "base/files/file_util.h"
 #include "base/functional/callback_helpers.h"
@@ -22,6 +24,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/task_traits.h"
 #include "base/values.h"
 #include "chrome/browser/ash/arc/arc_util.h"
 #include "chrome/browser/ash/bruschetta/bruschetta_util.h"
@@ -31,35 +34,40 @@
 #include "chrome/browser/ash/crostini/crostini_util.h"
 #include "chrome/browser/ash/guest_os/guest_id.h"
 #include "chrome/browser/ash/guest_os/guest_os_pref_names.h"
-#include "chrome/browser/ash/plugin_vm/plugin_vm_features.h"
-#include "chrome/browser/ash/plugin_vm/plugin_vm_util.h"
-#include "chrome/browser/notifications/system_notification_helper.h"
-#include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/grit/generated_resources.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/dbus/cicerone/cicerone_client.h"
 #include "chromeos/ash/components/dbus/concierge/concierge_client.h"
+#include "chromeos/ash/components/dbus/vm_concierge/concierge_service.pb.h"
 #include "chromeos/ash/components/disks/disk.h"
 #include "chromeos/ash/components/disks/disk_mount_manager.h"
 #include "chromeos/ash/experiences/arc/arc_util.h"
 #include "chromeos/ash/experiences/settings_ui/settings_app_manager.h"
 #include "chromeos/constants/chromeos_features.h"
+#include "components/account_id/account_id.h"
 #include "components/prefs/scoped_user_pref_update.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
+#include "components/user_manager/user.h"
+#include "components/user_manager/user_manager.h"
 #include "components/vector_icons/vector_icons.h"
+#include "content/public/browser/browser_thread.h"
 #include "content/public/browser/device_service.h"
 #include "services/device/public/cpp/usb/usb_utils.h"
 #include "services/device/public/mojom/usb_enumeration_options.mojom.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/chromeos/styles/cros_tokens_color_mappings.h"
 #include "ui/gfx/paint_vector_icon.h"
+#include "ui/message_center/message_center.h"
+#include "ui/message_center/public/cpp/notification.h"
 
 namespace ash {
 
 namespace {
 
 constexpr uint32_t kAllInterfacesMask = ~0U;
-const char16_t kParallelsShortName[] = u"Parallels";
-const char16_t kParallelsName[] = u"Parallels Desktop";
 
 // Not owned locally.
 static CrosUsbDetector* g_cros_usb_detector = nullptr;
@@ -150,27 +158,16 @@ uint32_t GetFilteredInterfacesMask(
   return mask;
 }
 
-Profile* profile() {
-  return ProfileManager::GetActiveUserProfile();
-}
-
-crostini::CrostiniManager* manager() {
-  return crostini::CrostiniManager::GetForProfile(profile());
-}
-
 // Delegate for CrosUsb notification
 class CrosUsbNotificationDelegate
     : public message_center::NotificationDelegate {
  public:
-  explicit CrosUsbNotificationDelegate(const std::string& notification_id,
-                                       std::string guid,
+  explicit CrosUsbNotificationDelegate(std::string guid,
                                        std::vector<std::string> vm_names,
                                        std::string settings_sub_page)
-      : notification_id_(notification_id),
-        guid_(std::move(guid)),
+      : guid_(std::move(guid)),
         vm_names_(std::move(vm_names)),
-        settings_sub_page_(std::move(settings_sub_page)),
-        disposition_(CrosUsbNotificationClosed::kUnknown) {}
+        settings_sub_page_(std::move(settings_sub_page)) {}
 
   CrosUsbNotificationDelegate(const CrosUsbNotificationDelegate&) = delete;
   CrosUsbNotificationDelegate& operator=(const CrosUsbNotificationDelegate&) =
@@ -178,7 +175,6 @@ class CrosUsbNotificationDelegate
 
   void Click(const std::optional<int>& button_index,
              const std::optional<std::u16string>& reply) override {
-    disposition_ = CrosUsbNotificationClosed::kUnknown;
     if (button_index && *button_index < static_cast<int>(vm_names_.size())) {
       LOG(WARNING)
           << "Share USB device with [some guest] notification was clicked";
@@ -192,24 +188,15 @@ class CrosUsbNotificationDelegate
     }
   }
 
-  void Close(bool by_user) override {
-    if (by_user) {
-      disposition_ = CrosUsbNotificationClosed::kByUser;
-    }
-  }
-
  private:
   ~CrosUsbNotificationDelegate() override = default;
   void HandleConnectToGuest(const guest_os::GuestId& guest_id) {
-    disposition_ = CrosUsbNotificationClosed::kConnectToLinux;
     CrosUsbDetector* detector = CrosUsbDetector::Get();
     if (detector) {
       LOG(WARNING)
           << "Handling guest connection, will attach USB device to guest";
       detector->AttachUsbDeviceToGuest(guest_id, guid_, base::DoNothing());
-      return;
     }
-    Close(false);
   }
 
   void HandleConnectToGuest(const std::string& vm_name) {
@@ -217,21 +204,19 @@ class CrosUsbNotificationDelegate
   }
 
   void HandleShowSettings(const std::string& sub_page) {
-    auto* user =
-        ash::BrowserContextHelper::Get()->GetUserByBrowserContext(profile());
-    if (user) {
-      // TODO(crbug.com/447287122): Revisit here to see if we always have the
-      // user.
-      ash::SettingsAppManager::Get()->Open(*user, {.sub_page = sub_page});
+    const session_manager::Session* primary_session =
+        session_manager::SessionManager::Get()->GetPrimarySession();
+    if (primary_session) {
+      ash::SettingsAppManager::Get()->Open(
+          CHECK_DEREF(user_manager::UserManager::Get()->FindUser(
+              primary_session->account_id())),
+          {.sub_page = sub_page});
     }
-    Close(false);
   }
 
-  std::string notification_id_;
   std::string guid_;
   std::vector<std::string> vm_names_;
   std::string settings_sub_page_;
-  CrosUsbNotificationClosed disposition_;
   base::WeakPtrFactory<CrosUsbNotificationDelegate> weak_ptr_factory_{this};
 };
 
@@ -277,7 +262,8 @@ bool IsPlayStoreEnabledWithArcVmForProfile(const Profile* profile) {
   return arc::IsArcPlayStoreEnabledForProfile(profile) && arc::IsArcVmEnabled();
 }
 
-void ShowNotificationForDevice(const std::string& guid,
+void ShowNotificationForDevice(Profile& profile,
+                               const std::string& guid,
                                const std::u16string& label) {
   message_center::RichNotificationData rich_notification_data;
   std::vector<std::string> vm_names;
@@ -285,12 +271,14 @@ void ShowNotificationForDevice(const std::string& guid,
   std::u16string vm_name;
   std::u16string vm_name_button_text;
   std::vector<std::u16string> vm_names_in_notification;
-  rich_notification_data.small_image = gfx::Image(
-      gfx::CreateVectorIcon(vector_icons::kUsbIcon, 64, gfx::kGoogleBlue800));
+  rich_notification_data.small_image = gfx::Image(gfx::CreateVectorIcon(
+      ::features::IsRoundedIconsEnabled() ? vector_icons::kUsbIcon
+                                          : vector_icons::kUsbOldIcon,
+      64, gfx::kGoogleBlue800));
 
   rich_notification_data.accent_color_id = cros_tokens::kCrosSysPrimary;
 
-  if (crostini::CrostiniFeatures::Get()->IsEnabled(profile())) {
+  if (crostini::CrostiniFeatures::Get()->IsEnabled(&profile)) {
     vm_name = l10n_util::GetStringUTF16(IDS_CROSTINI_LINUX);
     rich_notification_data.buttons.emplace_back(
         message_center::ButtonInfo(l10n_util::GetStringFUTF16(
@@ -300,20 +288,7 @@ void ShowNotificationForDevice(const std::string& guid,
     settings_sub_page =
         chromeos::settings::mojom::kCrostiniUsbPreferencesSubpagePath;
   }
-  if (plugin_vm::PluginVmFeatures::Get()->IsEnabled(profile())) {
-    vm_name = kParallelsName;
-    vm_name_button_text = kParallelsShortName;
-    rich_notification_data.buttons.emplace_back(
-        message_center::ButtonInfo(l10n_util::GetStringFUTF16(
-            IDS_CROSUSB_NOTIFICATION_BUTTON_CONNECT_TO_VM,
-            vm_name_button_text)));
-    vm_names.emplace_back(plugin_vm::kPluginVmName);
-    vm_names_in_notification.emplace_back(vm_name);
-    settings_sub_page =
-        chromeos::settings::mojom::kPluginVmUsbPreferencesSubpagePath;
-  }
-
-  if (IsPlayStoreEnabledWithArcVmForProfile(profile())) {
+  if (IsPlayStoreEnabledWithArcVmForProfile(&profile)) {
     vm_name = l10n_util::GetStringUTF16(IDS_CROSUSB_NOTIFICATION_ARCVM);
     vm_name_button_text =
         l10n_util::GetStringUTF16(IDS_CROSUSB_NOTIFICATION_ARCVM_BUTTON);
@@ -327,8 +302,8 @@ void ShowNotificationForDevice(const std::string& guid,
         chromeos::settings::mojom::kArcVmUsbPreferencesSubpagePath;
   }
 
-  if (bruschetta::IsInstalled(profile(), bruschetta::GetBruschettaAlphaId())) {
-    vm_name = bruschetta::GetOverallVmName(profile());
+  if (bruschetta::IsInstalled(&profile, bruschetta::GetBruschettaAlphaId())) {
+    vm_name = bruschetta::GetOverallVmName(&profile);
     rich_notification_data.buttons.emplace_back(
         message_center::ButtonInfo(l10n_util::GetStringFUTF16(
             IDS_CROSUSB_NOTIFICATION_BUTTON_CONNECT_TO_VM, vm_name)));
@@ -338,7 +313,7 @@ void ShowNotificationForDevice(const std::string& guid,
         chromeos::settings::mojom::kBruschettaUsbPreferencesSubpagePath;
   }
 
-  DCHECK(vm_names_in_notification.size());
+  CHECK(vm_names_in_notification.size(), base::NotFatalUntil::M160);
   std::u16string message = l10n_util::GetStringFUTF16(
       IDS_CROSUSB_DEVICE_DETECTED_NOTIFICATION, label,
       CombineVmNames(vm_names_in_notification));
@@ -348,7 +323,7 @@ void ShowNotificationForDevice(const std::string& guid,
   }
 
   std::string notification_id = CrosUsbDetector::MakeNotificationId(guid);
-  message_center::Notification notification(
+  auto notification = std::make_unique<message_center::Notification>(
       message_center::NOTIFICATION_TYPE_MULTIPLE, notification_id,
       l10n_util::GetStringUTF16(IDS_CROSUSB_DEVICE_DETECTED_NOTIFICATION_TITLE),
       message, ui::ImageModel(), std::u16string(), GURL(),
@@ -357,9 +332,9 @@ void ShowNotificationForDevice(const std::string& guid,
                                  NotificationCatalogName::kCrosUSBDetector),
       rich_notification_data,
       base::MakeRefCounted<CrosUsbNotificationDelegate>(
-          notification_id, guid, std::move(vm_names),
-          std::move(settings_sub_page)));
-  SystemNotificationHelper::GetInstance()->Display(notification);
+          guid, std::move(vm_names), std::move(settings_sub_page)));
+  message_center::MessageCenter::Get()->AddNotification(
+      std::move(notification));
 }
 
 class FilesystemUnmounter : public base::RefCounted<FilesystemUnmounter> {
@@ -435,7 +410,7 @@ CrosUsbDetector* CrosUsbDetector::Get() {
 }
 
 CrosUsbDetector::CrosUsbDetector() {
-  DCHECK(!g_cros_usb_detector);
+  CHECK(!g_cros_usb_detector, base::NotFatalUntil::M160);
   g_cros_usb_detector = this;
 
   // If *ALL* interfaces of a device match the below list, no notification will
@@ -474,16 +449,15 @@ CrosUsbDetector::CrosUsbDetector() {
 
   CiceroneClient::Get()->AddObserver(this);
   ConciergeClient::Get()->AddVmObserver(this);
-  VmPluginDispatcherClient::Get()->AddObserver(this);
   disks::DiskMountManager::GetInstance()->AddObserver(this);
+  session_manager_observation_.Observe(session_manager::SessionManager::Get());
 }
 
 CrosUsbDetector::~CrosUsbDetector() {
-  DCHECK_EQ(this, g_cros_usb_detector);
+  CHECK_EQ(this, g_cros_usb_detector, base::NotFatalUntil::M160);
   disks::DiskMountManager::GetInstance()->RemoveObserver(this);
   CiceroneClient::Get()->RemoveObserver(this);
   ConciergeClient::Get()->RemoveVmObserver(this);
-  VmPluginDispatcherClient::Get()->RemoveObserver(this);
   g_cros_usb_detector = nullptr;
 }
 
@@ -534,30 +508,30 @@ void CrosUsbDetector::ConnectToDeviceManager() {
     content::GetDeviceService().BindUsbDeviceManager(
         device_manager_.BindNewPipeAndPassReceiver());
   }
-  DCHECK(device_manager_);
+  CHECK(device_manager_, base::NotFatalUntil::M160);
   device_manager_.set_disconnect_handler(
       base::BindOnce(&CrosUsbDetector::OnDeviceManagerConnectionError,
                      weak_ptr_factory_.GetWeakPtr()));
 
   // Listen for added/removed device events.
-  DCHECK(!client_receiver_.is_bound());
+  CHECK(!client_receiver_.is_bound(), base::NotFatalUntil::M160);
   device_manager_->EnumerateDevicesAndSetClient(
       client_receiver_.BindNewEndpointAndPassRemote(),
       base::BindOnce(&CrosUsbDetector::OnListAttachedDevices,
                      weak_ptr_factory_.GetWeakPtr()));
 }
 
-bool CrosUsbDetector::ShouldShowNotification(const UsbDevice& device) {
-  PrefService* prefs = profile()->GetPrefs();
+bool CrosUsbDetector::ShouldShowNotification(Profile& profile,
+                                             const UsbDevice& device) {
+  PrefService* prefs = profile.GetPrefs();
   if (!prefs->GetBoolean(ash::prefs::kUsbDetectorNotificationEnabled) ||
       !prefs->GetBoolean(guest_os::prefs::kGuestOsUSBNotificationEnabled)) {
     return false;
   }
 
-  if (!crostini::CrostiniFeatures::Get()->IsEnabled(profile()) &&
-      !plugin_vm::PluginVmFeatures::Get()->IsEnabled(profile()) &&
-      !IsPlayStoreEnabledWithArcVmForProfile(profile()) &&
-      !bruschetta::IsInstalled(profile(), bruschetta::GetBruschettaAlphaId())) {
+  if (!crostini::CrostiniFeatures::Get()->IsEnabled(&profile) &&
+      !IsPlayStoreEnabledWithArcVmForProfile(&profile) &&
+      !bruschetta::IsInstalled(&profile, bruschetta::GetBruschettaAlphaId())) {
     return false;
   }
 
@@ -574,13 +548,17 @@ void CrosUsbDetector::OnContainerStarted(
     const vm_tools::cicerone::ContainerStartedSignal& signal) {
   const auto guest_id =
       guest_os::GuestId(signal.vm_name(), signal.container_name());
+  const session_manager::Session* primary_session =
+      session_manager::SessionManager::Get()->GetPrimarySession();
+  CHECK(primary_session);
   for (auto& it : usb_devices_) {
     auto& device = it.second;
     if (device.shared_guest_id == guest_id && device.guest_port.has_value()) {
       VLOG(1) << "Connecting " << device.label << " to " << guest_id.vm_name
               << ":" << guest_id.container_name;
-      AttachUsbDeviceToContainer(guest_id, *device.guest_port,
-                                 device.info->guid, base::DoNothing());
+      AttachUsbDeviceToContainer(primary_session->account_id(), guest_id,
+                                 *device.guest_port, device.info->guid,
+                                 base::DoNothing());
     }
   }
 }
@@ -611,20 +589,6 @@ void CrosUsbDetector::OnVmStarted(
 void CrosUsbDetector::OnVmStopped(
     const vm_tools::concierge::VmStoppedSignal& signal) {
   DisconnectSharedDevicesOnVmShutdown(signal.name());
-}
-
-void CrosUsbDetector::OnVmToolsStateChanged(
-    const vm_tools::plugin_dispatcher::VmToolsStateChangedSignal& signal) {}
-
-void CrosUsbDetector::OnVmStateChanged(
-    const vm_tools::plugin_dispatcher::VmStateChangedSignal& signal) {
-  if (signal.vm_state() ==
-      vm_tools::plugin_dispatcher::VmState::VM_STATE_RUNNING) {
-    ConnectSharedDevicesOnVmStartup(signal.vm_name());
-  } else if (signal.vm_state() ==
-             vm_tools::plugin_dispatcher::VmState::VM_STATE_STOPPED) {
-    DisconnectSharedDevicesOnVmShutdown(signal.vm_name());
-  }
 }
 
 void CrosUsbDetector::OnMountEvent(
@@ -663,6 +627,15 @@ void CrosUsbDetector::OnMountEvent(
       }
       return;
     }
+  }
+}
+
+void CrosUsbDetector::OnUserSessionStarted(bool is_primary_user) {
+  if (is_primary_user) {
+    content::GetUIThreadTaskRunner({base::TaskPriority::BEST_EFFORT})
+        ->PostTask(FROM_HERE,
+                   base::BindOnce(&CrosUsbDetector::ConnectToDeviceManager,
+                                  weak_ptr_factory_.GetWeakPtr()));
   }
 }
 
@@ -705,14 +678,20 @@ void CrosUsbDetector::OnDeviceChecked(
   std::string guid = device_info->guid;
   std::u16string label = new_device.label;
 
+  const session_manager::Session* primary_session =
+      session_manager::SessionManager::Get()->GetPrimarySession();
+  CHECK(primary_session);
+  Profile* profile = Profile::FromBrowserContext(
+      ash::BrowserContextHelper::Get()->GetBrowserContextByAccountId(
+          primary_session->account_id()));
+  CHECK(profile);
+
   // If device exists in persistent passthrough dict, skip notifications and
   // connect it to the appropriate guest.
-  PrefService* prefs = profile()->GetPrefs();
-  const base::DictValue& persistent_passthrough_devices =
-      prefs->GetDict(guest_os::prefs::kGuestOsUSBPersistentPassthroughDevices);
-
-  const std::string* device = persistent_passthrough_devices.FindString(
-      UsbDeviceIdentifier(device_info));
+  const std::string* device =
+      profile->GetPrefs()
+          ->GetDict(guest_os::prefs::kGuestOsUSBPersistentPassthroughDevices)
+          .FindString(UsbDeviceIdentifier(device_info));
 
   LOG(WARNING) << "Checking for persistence of USB device ["
                << UsbDeviceIdentifier(device_info) << "], "
@@ -741,12 +720,13 @@ void CrosUsbDetector::OnDeviceChecked(
   }
 
   // Some devices should not trigger the notification.
-  if (hide_notification || !ShouldShowNotification(result.first->second)) {
+  if (hide_notification ||
+      !ShouldShowNotification(*profile, result.first->second)) {
     VLOG(1) << "Not showing USB notification for " << label;
     return;
   }
 
-  ShowNotificationForDevice(guid, label);
+  ShowNotificationForDevice(*profile, guid, label);
 }
 
 void CrosUsbDetector::OnDeviceAdded(device::mojom::UsbDeviceInfoPtr device) {
@@ -764,8 +744,9 @@ void CrosUsbDetector::OnDeviceAdded(device::mojom::UsbDeviceInfoPtr device_info,
 
 void CrosUsbDetector::OnDeviceRemoved(
     device::mojom::UsbDeviceInfoPtr device_info) {
-  SystemNotificationHelper::GetInstance()->Close(
-      CrosUsbDetector::MakeNotificationId(device_info->guid));
+  message_center::MessageCenter::Get()->RemoveNotification(
+      CrosUsbDetector::MakeNotificationId(device_info->guid),
+      /*by_user=*/false);
 
   std::string guid = device_info->guid;
   auto it = usb_devices_.find(guid);
@@ -832,6 +813,10 @@ void CrosUsbDetector::AttachUsbDeviceToGuest(
   }
 
   auto& device = it->second;
+  const session_manager::Session* primary_session =
+      session_manager::SessionManager::Get()->GetPrimarySession();
+  CHECK(primary_session);
+  const AccountId& account_id = primary_session->account_id();
 
   // If we tried to share a device to a VM that wasn't started,
   // |shared_guest_id| would be set but |guest_port| would be empty. Once the VM
@@ -849,18 +834,30 @@ void CrosUsbDetector::AttachUsbDeviceToGuest(
       // the new container is stopped, detach it from the old container first,
       // so that it can be attached later.
       DetachUsbDeviceFromContainer(
-          guest_id.vm_name, *device.guest_port, device.info->guid,
+          account_id, guest_id.vm_name, *device.guest_port, device.info->guid,
           base::BindOnce(&CrosUsbDetector::ContainerAttachAfterDetach,
-                         weak_ptr_factory_.GetWeakPtr(), guest_id,
+                         weak_ptr_factory_.GetWeakPtr(), account_id, guest_id,
                          *device.guest_port, guid, std::move(callback)));
       return;
     }
   }
 
-  UnmountFilesystems(guest_id, guid, std::move(callback));
+  UnmountFilesystems(account_id, guest_id, guid, std::move(callback));
 }
 
 void CrosUsbDetector::DetachUsbDeviceFromVm(
+    const std::string& vm_name,
+    const std::string& guid,
+    base::OnceCallback<void(bool success)> callback) {
+  const session_manager::Session* primary_session =
+      session_manager::SessionManager::Get()->GetPrimarySession();
+  CHECK(primary_session);
+  DetachUsbDeviceFromVm(primary_session->account_id(), vm_name, guid,
+                        std::move(callback));
+}
+
+void CrosUsbDetector::DetachUsbDeviceFromVm(
+    const AccountId& account_id,
     const std::string& vm_name,
     const std::string& guid,
     base::OnceCallback<void(bool success)> callback) {
@@ -903,7 +900,9 @@ void CrosUsbDetector::DetachUsbDeviceFromVm(
 
   vm_tools::concierge::DetachUsbDeviceRequest request;
   request.set_vm_name(vm_name);
-  request.set_owner_id(crostini::CryptohomeIdForProfile(profile()));
+  const user_manager::User& user =
+      CHECK_DEREF(user_manager::UserManager::Get()->FindUser(account_id));
+  request.set_owner_id(user.username_hash());
   request.set_guest_port(*device.guest_port);
 
   ConciergeClient::Get()->DetachUsbDevice(
@@ -922,6 +921,7 @@ void CrosUsbDetector::OnListAttachedDevices(
 }
 
 void CrosUsbDetector::UnmountFilesystems(
+    const AccountId& account_id,
     const guest_os::GuestId& guest_id,
     const std::string& guid,
     base::OnceCallback<void(bool success)> callback) {
@@ -936,11 +936,12 @@ void CrosUsbDetector::UnmountFilesystems(
   FilesystemUnmounter::UnmountPaths(
       it->second.mount_points,
       base::BindOnce(&CrosUsbDetector::OnUnmountFilesystems,
-                     weak_ptr_factory_.GetWeakPtr(), guest_id, guid,
+                     weak_ptr_factory_.GetWeakPtr(), account_id, guest_id, guid,
                      std::move(callback)));
 }
 
 void CrosUsbDetector::OnUnmountFilesystems(
+    const AccountId& account_id,
     const guest_os::GuestId& guest_id,
     const std::string& guid,
     base::OnceCallback<void(bool success)> callback,
@@ -964,19 +965,21 @@ void CrosUsbDetector::OnUnmountFilesystems(
   // Detach first if device is attached elsewhere
   if (device.guest_port.has_value()) {
     LOG(WARNING) << "Device was attached already, detaching before attaching.";
-    DetachUsbDeviceFromVm(device.shared_guest_id->vm_name, guid,
-                          base::BindOnce(&CrosUsbDetector::AttachAfterDetach,
-                                         weak_ptr_factory_.GetWeakPtr(),
-                                         guest_id, guid, std::move(callback)));
+    DetachUsbDeviceFromVm(
+        account_id, device.shared_guest_id->vm_name, guid,
+        base::BindOnce(&CrosUsbDetector::AttachAfterDetach,
+                       weak_ptr_factory_.GetWeakPtr(), account_id, guest_id,
+                       guid, std::move(callback)));
   } else {
     // The device isn't attached.
     LOG(WARNING) << "Device was available (not attached to vm).";
-    AttachAfterDetach(guest_id, guid, std::move(callback),
+    AttachAfterDetach(account_id, guest_id, guid, std::move(callback),
                       /*detach_success=*/true);
   }
 }
 
 void CrosUsbDetector::AttachAfterDetach(
+    const AccountId& account_id,
     const guest_os::GuestId& guest_id,
     const std::string& guid,
     base::OnceCallback<void(bool success)> callback,
@@ -1007,8 +1010,8 @@ void CrosUsbDetector::AttachAfterDetach(
       LOG(WARNING) << "Device was already claimed.";
       // We take a dup here which will be closed if DoVmAttach fails.
       base::ScopedFD device_fd(dup(claim_it->second.device_file.get()));
-      DoVmAttach(guest_id, device.info.Clone(), std::move(device_fd),
-                 std::move(callback));
+      DoVmAttach(account_id, guest_id, device.info.Clone(),
+                 std::move(device_fd), std::move(callback));
     } else {
       LOG(WARNING) << "Device " << guid << " already claimed and awaiting fd.";
       std::move(callback).Run(false);
@@ -1033,17 +1036,19 @@ void CrosUsbDetector::AttachAfterDetach(
   device_manager_->OpenFileDescriptor(
       guid, kAllInterfacesMask, mojo::PlatformHandle(std::move(read_end)),
       base::BindOnce(&CrosUsbDetector::OnAttachUsbDeviceOpened,
-                     weak_ptr_factory_.GetWeakPtr(), guest_id,
+                     weak_ptr_factory_.GetWeakPtr(), account_id, guest_id,
                      device.info.Clone(), std::move(callback)));
 
   // Close any associated notifications (the user isn't using them). This
   // destroys the CrosUsbNotificationDelegate and vm_name and guid args may be
   // invalid after Close.
-  SystemNotificationHelper::GetInstance()->Close(
-      CrosUsbDetector::MakeNotificationId(guid));
+  message_center::MessageCenter::Get()->RemoveNotification(
+      CrosUsbDetector::MakeNotificationId(guid),
+      /*by_user=*/false);
 }
 
 void CrosUsbDetector::OnAttachUsbDeviceOpened(
+    const AccountId& account_id,
     const guest_os::GuestId& guest_id,
     device::mojom::UsbDeviceInfoPtr device_info,
     base::OnceCallback<void(bool success)> callback,
@@ -1055,23 +1060,28 @@ void CrosUsbDetector::OnAttachUsbDeviceOpened(
   }
   devices_claimed_[device_info->guid].device_file =
       base::ScopedFD(file.Duplicate().TakePlatformFile());
-  if (!manager()) {
+  if (!crostini::CrostiniManager::GetForProfile(Profile::FromBrowserContext(
+          ash::BrowserContextHelper::Get()->GetBrowserContextByAccountId(
+              account_id)))) {
     LOG(ERROR) << "Attaching device without Crostini manager instance";
     std::move(callback).Run(/*success=*/false);
     return;
   }
-  DoVmAttach(guest_id, device_info.Clone(),
+  DoVmAttach(account_id, guest_id, device_info.Clone(),
              base::ScopedFD(file.TakePlatformFile()), std::move(callback));
 }
 
 void CrosUsbDetector::DoVmAttach(
+    const AccountId& account_id,
     const guest_os::GuestId& guest_id,
     device::mojom::UsbDeviceInfoPtr device_info,
     base::ScopedFD fd,
     base::OnceCallback<void(bool success)> callback) {
   vm_tools::concierge::AttachUsbDeviceRequest request;
   request.set_vm_name(guest_id.vm_name);
-  request.set_owner_id(crostini::CryptohomeIdForProfile(profile()));
+  const user_manager::User& user =
+      CHECK_DEREF(user_manager::UserManager::Get()->FindUser(account_id));
+  request.set_owner_id(user.username_hash());
   request.set_bus_number(device_info->bus_number);
   request.set_port_number(device_info->port_number);
   request.set_vendor_id(device_info->vendor_id);
@@ -1080,11 +1090,12 @@ void CrosUsbDetector::DoVmAttach(
   ConciergeClient::Get()->AttachUsbDevice(
       std::move(fd), std::move(request),
       base::BindOnce(&CrosUsbDetector::OnUsbDeviceAttachFinished,
-                     weak_ptr_factory_.GetWeakPtr(), guest_id,
+                     weak_ptr_factory_.GetWeakPtr(), account_id, guest_id,
                      std::move(device_info), std::move(callback)));
 }
 
 void CrosUsbDetector::OnUsbDeviceAttachFinished(
+    const AccountId& account_id,
     const guest_os::GuestId& guest_id,
     device::mojom::UsbDeviceInfoPtr device_info,
     base::OnceCallback<void(bool success)> callback,
@@ -1110,7 +1121,11 @@ void CrosUsbDetector::OnUsbDeviceAttachFinished(
     }
   }
 
-  PrefService* prefs = profile()->GetPrefs();
+  PrefService* prefs =
+      CHECK_DEREF(
+          user_manager::UserManager::Get()->FindUserAndModify(account_id))
+          .GetProfilePrefs();
+  CHECK(prefs);
   if (success) {
     LOG(WARNING) << "Successful connection of "
                  << UsbDeviceIdentifier(device_info);
@@ -1136,7 +1151,7 @@ void CrosUsbDetector::OnUsbDeviceAttachFinished(
   }
 
   if (success && !guest_id.container_name.empty()) {
-    AttachUsbDeviceToContainer(guest_id, response->guest_port(),
+    AttachUsbDeviceToContainer(account_id, guest_id, response->guest_port(),
                                device_info->guid, std::move(callback));
   } else {
     SignalUsbDeviceObservers();
@@ -1145,6 +1160,7 @@ void CrosUsbDetector::OnUsbDeviceAttachFinished(
 }
 
 void CrosUsbDetector::AttachUsbDeviceToContainer(
+    const AccountId& account_id,
     const guest_os::GuestId& guest_id,
     uint8_t guest_port,
     const std::string& guid,
@@ -1152,7 +1168,9 @@ void CrosUsbDetector::AttachUsbDeviceToContainer(
   vm_tools::cicerone::AttachUsbToContainerRequest request;
   request.set_vm_name(guest_id.vm_name);
   request.set_container_name(guest_id.container_name);
-  request.set_owner_id(crostini::CryptohomeIdForProfile(profile()));
+  const user_manager::User& user =
+      CHECK_DEREF(user_manager::UserManager::Get()->FindUser(account_id));
+  request.set_owner_id(user.username_hash());
   request.set_port_num(static_cast<int32_t>(guest_port));
 
   CiceroneClient::Get()->AttachUsbToContainer(
@@ -1193,13 +1211,16 @@ void CrosUsbDetector::OnContainerAttachFinished(
 }
 
 void CrosUsbDetector::DetachUsbDeviceFromContainer(
+    const AccountId& account_id,
     const std::string& vm_name,
     uint8_t guest_port,
     const std::string& guid,
     base::OnceCallback<void(bool success)> callback) {
   vm_tools::cicerone::DetachUsbFromContainerRequest request;
   request.set_vm_name(vm_name);
-  request.set_owner_id(crostini::CryptohomeIdForProfile(profile()));
+  const user_manager::User& user =
+      CHECK_DEREF(user_manager::UserManager::Get()->FindUser(account_id));
+  request.set_owner_id(user.username_hash());
   request.set_port_num(static_cast<int32_t>(guest_port));
 
   CiceroneClient::Get()->DetachUsbFromContainer(
@@ -1241,6 +1262,7 @@ void CrosUsbDetector::OnContainerDetachFinished(
 }
 
 void CrosUsbDetector::ContainerAttachAfterDetach(
+    const AccountId& account_id,
     const guest_os::GuestId& guest_id,
     uint8_t guest_port,
     const std::string& guid,
@@ -1273,7 +1295,8 @@ void CrosUsbDetector::ContainerAttachAfterDetach(
   // Set the container name so if the container is stopped, the device will be
   // attached after the container starts.
   device.shared_guest_id->container_name = guest_id.container_name;
-  AttachUsbDeviceToContainer(guest_id, guest_port, guid, std::move(callback));
+  AttachUsbDeviceToContainer(account_id, guest_id, guest_port, guid,
+                             std::move(callback));
 }
 
 void CrosUsbDetector::OnUsbDeviceDetachFinished(

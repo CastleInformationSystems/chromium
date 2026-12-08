@@ -11,9 +11,9 @@
 
 #include "base/auto_reset.h"
 #include "base/base64.h"
-#include "base/containers/fixed_flat_map.h"
-#include "base/debug/dump_without_crashing.h"
+#include "base/check.h"
 #include "base/feature_list.h"
+#include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/observer_list.h"
 #include "base/one_shot_event.h"
@@ -21,13 +21,11 @@
 #include "base/version.h"
 #include "chrome/browser/extensions/extension_service.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/search/background/ntp_custom_background_service_constants.h"
 #include "chrome/browser/themes/theme_service.h"
 #include "chrome/browser/themes/theme_service_utils.h"
 #include "chrome/common/extensions/sync_helper.h"
 #include "chrome/common/pref_names.h"
 #include "components/prefs/pref_service.h"
-#include "components/sync/base/features.h"
 #include "components/sync/base/pref_names.h"
 #include "components/sync/model/sync_change_processor.h"
 #include "components/sync/protocol/entity_data.h"
@@ -35,8 +33,9 @@
 #include "components/sync/protocol/proto_value_conversions.h"
 #include "components/sync/protocol/theme_specifics.pb.h"
 #include "components/sync/protocol/theme_types.pb.h"
-#include "components/sync_preferences/pref_service_syncable.h"
-#include "components/sync_preferences/pref_service_syncable_observer.h"
+#include "components/themes/ntp_custom_background_service_base.h"
+#include "components/themes/ntp_custom_background_service_constants.h"
+#include "components/themes/theme_utils.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_registrar.h"
@@ -44,39 +43,11 @@
 #include "extensions/browser/extension_system.h"
 #include "extensions/browser/pending_extension_info.h"
 #include "extensions/browser/pending_extension_manager.h"
-#include "extensions/common/manifest_url_handlers.h"
+#include "extensions/common/manifest_handlers/manifest_url_handlers.h"
 
 using std::string;
 
 namespace {
-
-struct ThemePrefNames {
-  std::string_view syncing_pref_name;
-  std::string_view non_syncing_pref_name;
-};
-
-constexpr auto kThemePrefsInMigration =
-    base::MakeFixedFlatMap<ThemePrefInMigration, ThemePrefNames>({
-        {ThemePrefInMigration::kBrowserColorScheme,
-         {prefs::kDeprecatedBrowserColorSchemeDoNotUse,
-          prefs::kBrowserColorScheme}},
-        {ThemePrefInMigration::kUserColor,
-         {prefs::kDeprecatedUserColorDoNotUse, prefs::kUserColor}},
-        {ThemePrefInMigration::kBrowserColorVariant,
-         {prefs::kDeprecatedBrowserColorVariantDoNotUse,
-          prefs::kBrowserColorVariant}},
-        {ThemePrefInMigration::kGrayscaleThemeEnabled,
-         {prefs::kDeprecatedGrayscaleThemeEnabledDoNotUse,
-          prefs::kGrayscaleThemeEnabled}},
-        {ThemePrefInMigration::kNtpCustomBackgroundDict,
-         {prefs::kDeprecatedNtpCustomBackgroundDictDoNotUse,
-          prefs::kNtpCustomBackgroundDict}},
-    });
-
-static_assert(
-    kThemePrefsInMigration.size() ==
-        static_cast<size_t>(ThemePrefInMigration::kMaxValue) + 1,
-    "ThemePrefInMigration entry missing from kThemePrefsInMigration map.");
 
 bool IsTheme(const extensions::Extension* extension,
              content::BrowserContext* context) {
@@ -89,83 +60,6 @@ bool HasNonDefaultBrowserColorScheme(
          ProtoEnumToBrowserColorScheme(
              theme_specifics.browser_color_scheme()) !=
              ThemeService::BrowserColorScheme::kSystem;
-}
-
-std::optional<base::DictValue> NtpBackgroundDictFromSpecifics(
-    const sync_pb::ThemeSpecifics& theme_specifics) {
-  if (!theme_specifics.has_ntp_background()) {
-    return std::nullopt;
-  }
-  const sync_pb::NtpCustomBackground& ntp_background =
-      theme_specifics.ntp_background();
-  base::DictValue dict;
-  if (ntp_background.has_url()) {
-    dict.Set(kNtpCustomBackgroundURL, ntp_background.url());
-  }
-  if (ntp_background.has_attribution_line_1()) {
-    dict.Set(kNtpCustomBackgroundAttributionLine1,
-             ntp_background.attribution_line_1());
-  }
-  if (ntp_background.has_attribution_line_2()) {
-    dict.Set(kNtpCustomBackgroundAttributionLine2,
-             ntp_background.attribution_line_2());
-  }
-  if (ntp_background.has_attribution_action_url()) {
-    dict.Set(kNtpCustomBackgroundAttributionActionURL,
-             ntp_background.attribution_action_url());
-  }
-  if (ntp_background.has_collection_id()) {
-    dict.Set(kNtpCustomBackgroundCollectionId, ntp_background.collection_id());
-  }
-  if (ntp_background.has_resume_token()) {
-    dict.Set(kNtpCustomBackgroundResumeToken, ntp_background.resume_token());
-  }
-  if (ntp_background.has_refresh_timestamp_unix_epoch_seconds()) {
-    dict.Set(kNtpCustomBackgroundRefreshTimestamp,
-             static_cast<int>(
-                 ntp_background.refresh_timestamp_unix_epoch_seconds()));
-  }
-  if (ntp_background.has_main_color()) {
-    dict.Set(kNtpCustomBackgroundMainColor,
-             static_cast<int>(ntp_background.main_color()));
-  }
-  return dict;
-}
-
-sync_pb::NtpCustomBackground SpecificsNtpBackgroundFromDict(
-    const base::DictValue& dict) {
-  sync_pb::NtpCustomBackground ntp_background;
-  if (const std::string* value = dict.FindString(kNtpCustomBackgroundURL)) {
-    ntp_background.set_url(*value);
-  }
-  if (const std::string* value =
-          dict.FindString(kNtpCustomBackgroundAttributionLine1)) {
-    ntp_background.set_attribution_line_1(*value);
-  }
-  if (const std::string* value =
-          dict.FindString(kNtpCustomBackgroundAttributionLine2)) {
-    ntp_background.set_attribution_line_2(*value);
-  }
-  if (const std::string* value =
-          dict.FindString(kNtpCustomBackgroundAttributionActionURL)) {
-    ntp_background.set_attribution_action_url(*value);
-  }
-  if (const std::string* value =
-          dict.FindString(kNtpCustomBackgroundCollectionId)) {
-    ntp_background.set_collection_id(*value);
-  }
-  if (const std::string* value =
-          dict.FindString(kNtpCustomBackgroundResumeToken)) {
-    ntp_background.set_resume_token(*value);
-  }
-  if (std::optional<int> value =
-          dict.FindInt(kNtpCustomBackgroundRefreshTimestamp)) {
-    ntp_background.set_refresh_timestamp_unix_epoch_seconds(*value);
-  }
-  if (std::optional<int> value = dict.FindInt(kNtpCustomBackgroundMainColor)) {
-    ntp_background.set_main_color(*value);
-  }
-  return ntp_background;
 }
 
 bool AreSpecificsNtpBackgroundEquivalent(
@@ -182,90 +76,6 @@ bool AreSpecificsNtpBackgroundEquivalent(
 const char ThemeSyncableService::kSyncEntityClientTag[] = "current_theme";
 const char ThemeSyncableService::kSyncEntityTitle[] = "Current Theme";
 
-void MigrateSyncingThemePrefsToNonSyncingIfNeeded(PrefService* prefs) {
-  const bool pref_registered =
-      prefs->FindPreference(prefs::kSyncingThemePrefsMigratedToNonSyncing);
-  base::UmaHistogramBoolean("Theme.ThemePrefMigration.PrefRegistered",
-                            pref_registered);
-  // TODO(crbug.com/476288050): Investigate why the pref can not be registered
-  // at this point.
-  if (!pref_registered) {
-    base::debug::DumpWithoutCrashing(FROM_HERE);
-    return;
-  }
-  const bool already_migrated =
-      prefs->GetBoolean(prefs::kSyncingThemePrefsMigratedToNonSyncing);
-  base::UmaHistogramBoolean("Theme.ThemePrefMigration.AlreadyMigrated",
-                            already_migrated);
-  if (already_migrated) {
-    return;
-  }
-  for (const auto& [pref_in_migration, pref_names] : kThemePrefsInMigration) {
-    if (const base::Value* value =
-            prefs->GetUserPrefValue(pref_names.syncing_pref_name)) {
-      prefs->Set(pref_names.non_syncing_pref_name, value->Clone());
-      base::UmaHistogramEnumeration("Theme.ThemePrefMigration.MigratedPref",
-                                    pref_in_migration);
-    }
-  }
-
-  prefs->SetBoolean(prefs::kSyncingThemePrefsMigratedToNonSyncing, true);
-}
-
-class ThemeSyncableService::PrefServiceSyncableObserver
-    : public sync_preferences::PrefServiceSyncableObserver {
- public:
-  PrefServiceSyncableObserver(sync_preferences::PrefServiceSyncable* prefs,
-                              ThemeSyncableService* theme_syncable_service)
-      : prefs_(prefs), theme_syncable_service_(theme_syncable_service) {
-    observation_.Observe(prefs);
-    // Prefs sync might have already started.
-    OnIsSyncingChanged();
-  }
-
-  void OnIsSyncingChanged() override {
-    CHECK(prefs_->GetBoolean(prefs::kShouldReadIncomingSyncingThemePrefs));
-    if (prefs_->IsSyncing()) {
-      observation_.Reset();
-      bool should_notify = false;
-      {
-        // Block self-induced notifications (see crbug.com/375553464).
-        base::AutoReset<bool> processing_changes(
-            &theme_syncable_service_->processing_syncer_changes_, true);
-
-        // Copy over synced pref values to the new theme prefs.
-        for (const auto& [pref_in_migration, pref_names] :
-             kThemePrefsInMigration) {
-          if (const base::Value* value =
-                  prefs_->GetUserPrefValue(pref_names.syncing_pref_name)) {
-            // User color pref needs another pref to be set to be detected.
-            if (pref_in_migration == ThemePrefInMigration::kUserColor) {
-              prefs_->SetString(prefs::kCurrentThemeID,
-                                ThemeService::kUserColorThemeID);
-            }
-            prefs_->Set(pref_names.non_syncing_pref_name, value->Clone());
-            base::UmaHistogramEnumeration(
-                "Theme.ThemePrefMigration.IncomingSyncingPrefApplied",
-                pref_in_migration);
-            should_notify = true;
-          }
-        }
-      }
-      prefs_->SetBoolean(prefs::kShouldReadIncomingSyncingThemePrefs, false);
-      if (should_notify) {
-        theme_syncable_service_->OnThemeChanged();
-      }
-    }
-  }
-
- private:
-  base::ScopedObservation<sync_preferences::PrefServiceSyncable,
-                          sync_preferences::PrefServiceSyncableObserver>
-      observation_{this};
-  raw_ptr<sync_preferences::PrefServiceSyncable> prefs_;
-  raw_ptr<ThemeSyncableService> theme_syncable_service_;
-};
-
 ThemeSyncableService::ThemeSyncableService(Profile* profile,
                                            ThemeService* theme_service)
     : profile_(profile),
@@ -273,33 +83,19 @@ ThemeSyncableService::ThemeSyncableService(Profile* profile,
       use_system_theme_by_default_(false) {
   CHECK(profile_);
   CHECK(profile_->GetPrefs());
-  DCHECK(theme_service_);
+  CHECK(theme_service_, base::NotFatalUntil::M163);
   theme_service_->AddObserver(this);
 
-  sync_preferences::PrefServiceSyncable* prefs =
-      static_cast<sync_preferences::PrefServiceSyncable*>(profile_->GetPrefs());
   // Listen to NtpCustomBackgroundDict pref changes. This is done because
   // ThemeService doesn't convey ntp background change notifications.
-  pref_change_registrar_.Init(prefs);
+  pref_change_registrar_.Init(profile_->GetPrefs());
   pref_change_registrar_.Add(
       prefs::kNtpCustomBackgroundDict,
       base::BindRepeating(&ThemeSyncableService::OnThemeChanged,
                           base::Unretained(this)));
-
-  if (prefs->GetBoolean(prefs::kShouldReadIncomingSyncingThemePrefs)) {
-    // ThemeSyncableService instance is destroyed upon ThemeService::Shutdown.
-    // So `prefs` outlives this.
-    pref_service_syncable_observer_ =
-        std::make_unique<PrefServiceSyncableObserver>(
-            prefs,
-            // This is okay since `this` outlives
-            // `pref_service_syncable_observer_`.
-            this);
-  }
 }
 
 ThemeSyncableService::~ThemeSyncableService() {
-  pref_service_syncable_observer_.reset();
   theme_service_->RemoveObserver(this);
 }
 
@@ -340,14 +136,12 @@ void ThemeSyncableService::WaitUntilReadyToSync(base::OnceClosure done) {
 }
 
 void ThemeSyncableService::WillStartInitialSync() {
-  if (base::FeatureList::IsEnabled(syncer::kSeparateLocalAndAccountThemes)) {
-    // Save current theme specifics to pref. This is used to restore the local
-    // theme upon signout.
-    profile_->GetPrefs()->SetString(
-        prefs::kSavedLocalTheme,
-        base::Base64Encode(
-            GetThemeSpecificsFromCurrentTheme().SerializeAsString()));
-  }
+  // Save current theme specifics to pref. This is used to restore the local
+  // theme upon signout.
+  profile_->GetPrefs()->SetString(
+      prefs::kSavedLocalTheme,
+      base::Base64Encode(
+          GetThemeSpecificsFromCurrentTheme().SerializeAsString()));
 }
 
 std::optional<syncer::ModelError>
@@ -355,9 +149,9 @@ ThemeSyncableService::MergeDataAndStartSyncing(
     syncer::DataType type,
     const syncer::SyncDataList& initial_sync_data,
     std::unique_ptr<syncer::SyncChangeProcessor> sync_processor) {
-  DCHECK(thread_checker_.CalledOnValidThread());
-  DCHECK(!sync_processor_.get());
-  DCHECK(sync_processor.get());
+  CHECK(thread_checker_.CalledOnValidThread(), base::NotFatalUntil::M163);
+  CHECK(!sync_processor_.get(), base::NotFatalUntil::M163);
+  CHECK(sync_processor.get(), base::NotFatalUntil::M163);
 
   sync_processor_ = std::move(sync_processor);
 
@@ -402,18 +196,10 @@ ThemeSyncableService::MergeDataAndStartSyncing(
     }
   }
 
-  // No theme specifics found.
-  std::optional<syncer::ModelError> error;
-  ThemeSyncState startup_state = ThemeSyncState::kFailed;
-  if (!base::FeatureList::IsEnabled(syncer::kSeparateLocalAndAccountThemes)) {
-    // Commit the current theme and set the startup state accordingly.
-    error = ProcessNewTheme(syncer::SyncChange::ACTION_ADD, current_specifics);
-    startup_state = error ? ThemeSyncState::kFailed : ThemeSyncState::kApplied;
-  }
-  // Else, the startup state is failed because the account theme (which is none)
-  // is different from the currently applied theme.
-  NotifyOnSyncStarted(startup_state);
-  return error;
+  // No theme specifics found. The startup state is failed because the account
+  // theme (which is none) is different from the currently applied theme.
+  NotifyOnSyncStarted(ThemeSyncState::kFailed);
+  return std::nullopt;
 }
 
 void ThemeSyncableService::StopSyncing(syncer::DataType type) {
@@ -422,20 +208,18 @@ void ThemeSyncableService::StopSyncing(syncer::DataType type) {
 
   sync_processor_.reset();
 
-  if (base::FeatureList::IsEnabled(syncer::kSeparateLocalAndAccountThemes)) {
-    // It is possible that saved local theme was cleared by the batch uploader.
-    // In such a case, apply the default theme.
-    const bool result = ApplySavedLocalThemeIfExistsAndClear();
-    base::UmaHistogramBoolean("Theme.RestoredLocalThemeUponSignout", result);
-    if (!result) {
-      theme_service_->UseDefaultTheme();
-      // Explicitly reset the browser color scheme to default because
-      // UseDefaultTheme() does not do it.
-      // TODO(crbug.com/442592525): Consider resetting the browser color scheme
-      // in UseDefaultTheme().
-      theme_service_->SetBrowserColorScheme(
-          ThemeService::BrowserColorScheme::kSystem);
-    }
+  // It is possible that saved local theme was cleared by the batch uploader.
+  // In such a case, apply the default theme.
+  const bool result = ApplySavedLocalThemeIfExistsAndClear();
+  base::UmaHistogramBoolean("Theme.RestoredLocalThemeUponSignout", result);
+  if (!result) {
+    theme_service_->UseDefaultTheme();
+    // Explicitly reset the browser color scheme to default because
+    // UseDefaultTheme() does not do it.
+    // TODO(crbug.com/442592525): Consider resetting the browser color scheme
+    // in UseDefaultTheme().
+    theme_service_->SetBrowserColorScheme(
+        ThemeService::BrowserColorScheme::kSystem);
   }
 }
 
@@ -444,12 +228,10 @@ void ThemeSyncableService::StayStoppedAndMaybeClearData(syncer::DataType type) {
   CHECK_EQ(type, syncer::THEMES);
   CHECK(!sync_processor_);
 
-  if (base::FeatureList::IsEnabled(syncer::kSeparateLocalAndAccountThemes)) {
-    // Avoid applying the default theme unlike StopSyncing() does because this
-    // method can be called multiple times and applying default theme will cause
-    // the local theme to be lost.
-    ApplySavedLocalThemeIfExistsAndClear();
-  }
+  // Avoid applying the default theme unlike StopSyncing() does because this
+  // method can be called multiple times and applying default theme will cause
+  // the local theme to be lost.
+  ApplySavedLocalThemeIfExistsAndClear();
 }
 
 void ThemeSyncableService::OnBrowserShutdown(syncer::DataType type) {
@@ -461,8 +243,8 @@ void ThemeSyncableService::OnBrowserShutdown(syncer::DataType type) {
 
 syncer::SyncDataList ThemeSyncableService::GetAllSyncDataForTesting(
     syncer::DataType type) const {
-  DCHECK(thread_checker_.CalledOnValidThread());
-  DCHECK_EQ(type, syncer::THEMES);
+  CHECK(thread_checker_.CalledOnValidThread(), base::NotFatalUntil::M163);
+  CHECK_EQ(type, syncer::THEMES, base::NotFatalUntil::M163);
 
   syncer::SyncDataList list;
   if (IsCurrentThemeSyncable()) {
@@ -477,7 +259,7 @@ syncer::SyncDataList ThemeSyncableService::GetAllSyncDataForTesting(
 std::optional<syncer::ModelError> ThemeSyncableService::ProcessSyncChanges(
     const base::Location& from_here,
     const syncer::SyncChangeList& change_list) {
-  DCHECK(thread_checker_.CalledOnValidThread());
+  CHECK(thread_checker_.CalledOnValidThread(), base::NotFatalUntil::M163);
 
   if (!sync_processor_.get()) {
     return syncer::ModelError(
@@ -522,7 +304,7 @@ base::WeakPtr<syncer::SyncableService> ThemeSyncableService::AsWeakPtr() {
 
 std::string ThemeSyncableService::GetClientTag(
     const syncer::EntityData& entity_data) const {
-  DCHECK(entity_data.specifics.has_theme());
+  CHECK(entity_data.specifics.has_theme(), base::NotFatalUntil::M163);
   // Theme always returns the same client tag as there is only one single theme
   // entity.
   return kSyncEntityClientTag;
@@ -559,14 +341,6 @@ ThemeSyncableService::ThemeSyncState ThemeSyncableService::MaybeSetTheme(
     DVLOG(1) << "Applying browser color scheme";
     theme_service_->SetBrowserColorScheme(
         ProtoEnumToBrowserColorScheme(new_specs.browser_color_scheme()));
-
-    // Prior to the ThemeSpecifics migration (crbug.com/356148174),
-    // 'browser_color_scheme' was absent. Post-migration, it's always set. If
-    // this field exists, a newer theme has been synced, making reading the
-    // syncing theme prefs pointless.
-    profile_->GetPrefs()->SetBoolean(
-        prefs::kShouldReadIncomingSyncingThemePrefs, false);
-    pref_service_syncable_observer_.reset();
   }
 
   if (new_specs.use_custom_theme()) {
@@ -653,13 +427,17 @@ ThemeSyncableService::ThemeSyncState ThemeSyncableService::MaybeSetTheme(
 
   PrefService* prefs = profile_->GetPrefs();
   // NTP background can exist along with the other (non-extension) themes.
-  if (std::optional<base::DictValue> dict =
-          NtpBackgroundDictFromSpecifics(new_specs);
-      dict && !dict->empty()) {
+  const bool has_ntp_background = new_specs.has_ntp_background();
+  base::DictValue dict;
+  if (has_ntp_background) {
+    dict = themes::GetBackgroundDictFromProto(new_specs.ntp_background());
+  }
+
+  if (has_ntp_background && !dict.empty()) {
     DVLOG(1) << "Applying custom NTP background";
     // TODO(crbug.com/356148174): Set via NtpCustomBackgroundService instead
     // of setting the pref directly.
-    prefs->SetDict(prefs::kNtpCustomBackgroundDict, std::move(*dict));
+    prefs->SetDict(prefs::kNtpCustomBackgroundDict, std::move(dict));
   } else if (has_all_theme_attributes) {
     // Clear the current ntp background if none received from remote.
     // NOTE: Ntp background is only cleared if the incoming ThemeSpecifics
@@ -718,7 +496,7 @@ ThemeSyncableService::GetThemeSpecificsFromCurrentTheme() const {
           : nullptr;
   if (current_extension) {
     // Using custom theme and it's an extension.
-    DCHECK(current_extension->is_theme());
+    CHECK(current_extension->is_theme(), base::NotFatalUntil::M163);
     theme_specifics.set_use_custom_theme(true);
     theme_specifics.set_custom_theme_name(current_extension->name());
     theme_specifics.set_custom_theme_id(current_extension->id());
@@ -736,7 +514,7 @@ ThemeSyncableService::GetThemeSpecificsFromCurrentTheme() const {
     if (const base::Value* pref =
             prefs->GetUserPrefValue(prefs::kNtpCustomBackgroundDict)) {
       *theme_specifics.mutable_ntp_background() =
-          SpecificsNtpBackgroundFromDict(pref->GetDict());
+          themes::GetProtoFromBackgroundDict(pref->GetDict());
     }
   }
 
@@ -781,6 +559,14 @@ ThemeSyncableService::GetThemeSpecificsFromCurrentTheme() const {
 sync_pb::ThemeSpecifics
 ThemeSyncableService::GetThemeSpecificsFromCurrentThemeForTesting() const {
   return GetThemeSpecificsFromCurrentTheme();
+}
+
+std::string ThemeSyncableService::GetSavedLocalThemeExtensionID() const {
+  std::optional<sync_pb::ThemeSpecifics> specifics = GetSavedLocalTheme();
+  if (specifics && specifics->use_custom_theme()) {
+    return specifics->custom_theme_id();
+  }
+  return std::string();
 }
 
 /* static */
@@ -853,24 +639,6 @@ bool ThemeSyncableService::HasNonDefaultTheme(
 std::optional<syncer::ModelError> ThemeSyncableService::ProcessNewTheme(
     syncer::SyncChange::SyncChangeType change_type,
     const sync_pb::ThemeSpecifics& theme_specifics) {
-  // As part of the theme migration strategy, update the old syncing prefs with
-  // the new values.
-  PrefService* prefs = profile_->GetPrefs();
-  for (const auto& [pref_in_migration, pref_names] : kThemePrefsInMigration) {
-    // Skip setting ntp background pref if the background is currently set
-    // using a local resource.
-    if (pref_in_migration == ThemePrefInMigration::kNtpCustomBackgroundDict &&
-        prefs->GetBoolean(prefs::kNtpCustomBackgroundLocalToDevice)) {
-      continue;
-    }
-    if (const base::Value* value =
-            prefs->GetUserPrefValue(pref_names.non_syncing_pref_name)) {
-      prefs->Set(pref_names.syncing_pref_name, *value);
-    } else {
-      prefs->ClearPref(pref_names.syncing_pref_name);
-    }
-  }
-
   syncer::SyncChangeList changes;
   sync_pb::EntitySpecifics entity_specifics;
   entity_specifics.mutable_theme()->CopyFrom(theme_specifics);
@@ -911,7 +679,6 @@ void ThemeSyncableService::NotifyOnSyncStarted(ThemeSyncState startup_state) {
 
 std::optional<sync_pb::ThemeSpecifics>
 ThemeSyncableService::GetSavedLocalTheme() const {
-  CHECK(base::FeatureList::IsEnabled(syncer::kSeparateLocalAndAccountThemes));
   if (const base::Value* saved_local_theme =
           profile_->GetPrefs()->GetUserPrefValue(prefs::kSavedLocalTheme)) {
     std::string decoded_str;
@@ -926,13 +693,12 @@ ThemeSyncableService::GetSavedLocalTheme() const {
 }
 
 bool ThemeSyncableService::ApplySavedLocalThemeIfExistsAndClear() {
-  CHECK(base::FeatureList::IsEnabled(syncer::kSeparateLocalAndAccountThemes));
   std::optional<sync_pb::ThemeSpecifics> local_theme_specifics =
       GetSavedLocalTheme();
   if (local_theme_specifics) {
-    // This does not trigger a notification to OnThemeChanged() and thus does
-    // not commit the theme change to sync. That is done below.
-    MaybeSetTheme(GetThemeSpecificsFromCurrentTheme(), *local_theme_specifics);
+    // Remove any pending theme extension being installed. This is done before
+    // applying the local theme to avoid removing the local theme extension if
+    // it's being installed.
     if (remote_extension_theme_pending_install_) {
       extensions::PendingExtensionManager* pending_extension_manager =
           extensions::PendingExtensionManager::Get(profile_);
@@ -945,10 +711,18 @@ bool ThemeSyncableService::ApplySavedLocalThemeIfExistsAndClear() {
         pending_extension_manager->Remove(
             *remote_extension_theme_pending_install_);
       }
-      // Remove any unused theme extension. This should remove
-      // `remote_extension_theme_pending_install_` if it was installed.
-      theme_service_->RemoveUnusedThemes();
+      remote_extension_theme_pending_install_.reset();
     }
+    // Apply the local theme. This does not trigger a notification to
+    // OnThemeChanged() and thus does not commit the theme change to sync (which
+    // is desired in case of batch upload), but will be done so when
+    // `OnThemeChanged()` is called below.
+    MaybeSetTheme(GetThemeSpecificsFromCurrentTheme(), *local_theme_specifics);
+
+    // Remove any unused theme extension. This will specifically remove the
+    // account theme extension (if any) if it's no longer used.
+    theme_service_->RemoveUnusedThemes();
+
     // Commit the theme change to sync. Note that this does not trigger a commit
     // when called while StopSyncing().
     OnThemeChanged();

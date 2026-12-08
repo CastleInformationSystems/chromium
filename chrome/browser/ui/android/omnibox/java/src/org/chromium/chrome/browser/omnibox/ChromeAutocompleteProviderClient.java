@@ -4,14 +4,14 @@
 
 package org.chromium.chrome.browser.omnibox;
 
-
 import org.jni_zero.CalledByNative;
+import org.jni_zero.JniType;
 
 import org.chromium.build.annotations.NullMarked;
-import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabModel;
-import org.chromium.components.metrics.OmniboxEventProtos.OmniboxEventProto.PageClassification;
+import org.chromium.components.metrics.OmniboxEventProtosIntDef.PageClassification;
+import org.chromium.components.omnibox.PageClassificationUtils;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,19 +23,21 @@ import java.util.List;
 public class ChromeAutocompleteProviderClient {
     @CalledByNative
     // Returns all eligible tabs for the android tab matcher. For most {@link PageClassification}s
-    //  this is all hidden tabs, but for PageClassification.ANDROID_HUB it includes all tabs.
-    private static Tab @Nullable [] getAllEligibleTabs(
-            TabModel[] tabModels, int pageClassification) {
-        List<Tab> tabList = new ArrayList<>();
+    // this is all hidden tabs, but for PageClassification.ANDROID_HUB and
+    // PageClassification.ANDROID_TAB_SEARCH_OVERLAY, they include all tabs.
+    private static @JniType("std::vector<TabAndroid*>") List<Tab> getAllEligibleTabs(
+            TabModel[] tabModels, @PageClassification int pageClassification, int activeTabId) {
+        List<Tab> tabs = new ArrayList<>();
+        boolean includeActiveTab = PageClassificationUtils.isHubOrTabSearch(pageClassification);
         for (TabModel tabModel : tabModels) {
             if (tabModel == null) continue;
 
             for (Tab tab : tabModel) {
-                if (tab.isHidden() || pageClassification == PageClassification.ANDROID_HUB_VALUE) {
-                    tabList.add(tab);
+                if ((includeActiveTab || tab.getId() != activeTabId) && tab.isInitialized()) {
+                    tabs.add(tab);
                 }
             }
         }
-        return tabList.isEmpty() ? null : tabList.toArray(new Tab[0]);
+        return tabs;
     }
 }

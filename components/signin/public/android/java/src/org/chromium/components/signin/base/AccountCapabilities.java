@@ -85,11 +85,11 @@ public class AccountCapabilities {
     }
 
     /**
-     * @return canRunChromePrivacySandboxTrials capability value.
+     * @return canOverrideAccountInfo capability value.
      */
-    public @Tribool int canRunChromePrivacySandboxTrials() {
+    public @Tribool int canOverrideAccountInfo() {
         return getCapabilityByName(
-                AccountCapabilitiesConstants.CAN_RUN_CHROME_PRIVACY_SANDBOX_TRIALS_CAPABILITY_NAME);
+                AccountCapabilitiesConstants.CAN_OVERRIDE_ACCOUNT_INFO_CAPABILITY_NAME);
     }
 
     /**
@@ -166,12 +166,12 @@ public class AccountCapabilities {
     }
 
     /**
-     * @return isSubjectToChromePrivacySandboxRestrictedMeasurementNotice capability value.
+     * @return isSubjectToAccountLevelEnterprisePolicies capability value.
      */
-    public @Tribool int isSubjectToChromePrivacySandboxRestrictedMeasurementNotice() {
+    public @Tribool int isSubjectToAccountLevelEnterprisePolicies() {
         return getCapabilityByName(
                 AccountCapabilitiesConstants
-                        .IS_SUBJECT_TO_CHROME_PRIVACY_SANDBOX_RESTRICTED_MEASUREMENT_NOTICE);
+                        .IS_SUBJECT_TO_ACCOUNT_LEVEL_ENTERPRISE_POLICIES_CAPABILITY_NAME);
     }
 
     /**
@@ -190,32 +190,66 @@ public class AccountCapabilities {
                 AccountCapabilitiesConstants.IS_SUBJECT_TO_PARENTAL_CONTROLS_CAPABILITY_NAME);
     }
 
-    /** keep-sorted end */
+    /**
+     * @return isSubjectToParentalControlsViaBundle capability value.
+     */
+    public @Tribool int isSubjectToParentalControlsViaBundle() {
+        return getCapabilityByName(
+                AccountCapabilitiesConstants
+                        .IS_SUBJECT_TO_PARENTAL_CONTROLS_VIA_BUNDLE_CAPABILITY_NAME);
+    }
 
     /**
-     * Merges capabilities from another {@link AccountCapabilities} object into this one.
-     *
-     * <p>New capabilities that were not already set are added and existing ones are updated with
-     * the new values.
-     *
-     * @param other The {@link AccountCapabilities} object to merge values from.
-     * @return true if this object's capabilities were changed as a result of the update and false
-     *     otherwise.
+     * @return isSubjectToUniversalOptOut capability value.
      */
-    public boolean updateWith(AccountCapabilities other) {
-        boolean modified = false;
-        for (Map.Entry<String, Boolean> otherCapability : other.mAccountCapabilities.entrySet()) {
-            String name = otherCapability.getKey();
-            Boolean value = otherCapability.getValue();
-            if (mAccountCapabilities.containsKey(name)
-                    && mAccountCapabilities.get(name).equals(value)) {
-                continue;
-            }
-            mAccountCapabilities.put(name, value);
-            modified = true;
-        }
-        return modified;
+    public @Tribool int isSubjectToUniversalOptOut() {
+        return getCapabilityByName(
+                AccountCapabilitiesConstants
+                        .IS_SUBJECT_TO_UNIVERSAL_OPT_OUT_CAPABILITY_NAME);
     }
+
+    /**
+     * @return mustShowEquallyWeightedButtonsForPrivatePassesInChromeAutofill capability value.
+     */
+    public @Tribool int mustShowEquallyWeightedButtonsForPrivatePassesInChromeAutofill() {
+        return getCapabilityByName(
+                AccountCapabilitiesConstants
+                        .MUST_SHOW_EQUALLY_WEIGHTED_BUTTONS_FOR_PRIVATE_PASSES_IN_CHROME_AUTOFILL_CAPABILITY_NAME);
+    }
+
+    /**
+     * @return shouldBeAddressedInFeminineGrammaticalGender capability value.
+     */
+    public @Tribool int shouldBeAddressedInFeminineGrammaticalGender() {
+        return getCapabilityByName(
+                AccountCapabilitiesConstants.SHOULD_BE_ADDRESSED_IN_FEMININE_GRAMMATICAL_GENDER);
+    }
+
+    /**
+     * @return shouldBeAddressedInMasculineGrammaticalGender capability value.
+     */
+    public @Tribool int shouldBeAddressedInMasculineGrammaticalGender() {
+        return getCapabilityByName(
+                AccountCapabilitiesConstants.SHOULD_BE_ADDRESSED_IN_MASCULINE_GRAMMATICAL_GENDER);
+    }
+
+    /**
+     * @return shouldBeAddressedInNeuterGrammaticalGender capability value.
+     */
+    public @Tribool int shouldBeAddressedInNeuterGrammaticalGender() {
+        return getCapabilityByName(
+                AccountCapabilitiesConstants.SHOULD_BE_ADDRESSED_IN_NEUTER_GRAMMATICAL_GENDER);
+    }
+
+    /**
+     * @return supportsWalletPrivatePassesInAutofill capability value.
+     */
+    public @Tribool int supportsWalletPrivatePassesInAutofill() {
+        return getCapabilityByName(
+                AccountCapabilitiesConstants.SUPPORTS_WALLET_PRIVATE_PASSES_IN_AUTOFILL_NAME);
+    }
+
+    /** keep-sorted end */
 
     /**
      * @param capabilityName the name of the capability to lookup.

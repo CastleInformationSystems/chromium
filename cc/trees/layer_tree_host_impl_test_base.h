@@ -6,6 +6,7 @@
 #define CC_TREES_LAYER_TREE_HOST_IMPL_TEST_BASE_H_
 
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -22,12 +23,14 @@
 #include "cc/test/fake_rendering_stats_instrumentation.h"
 #include "cc/test/layer_test_common.h"
 #include "cc/test/property_tree_test_utils.h"
+#include "cc/test/scoped_browser_controls_linear_animation.h"
 #include "cc/test/test_task_graph_runner.h"
 #include "cc/trees/frame_data.h"
 #include "cc/trees/layer_tree_host_impl.h"
-#include "cc/trees/layer_tree_host_impl_client.h"
+#include "cc/trees/layer_tree_host_impl_delegate.h"
 #include "cc/trees/layer_tree_impl.h"
 #include "components/viz/common/quads/compositor_render_pass.h"
+#include "components/viz/common/quads/frame_interval_inputs.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace cc {
@@ -36,6 +39,18 @@ class PaintedScrollbarLayerImpl;
 class SolidColorScrollbarLayerImpl;
 
 constexpr gfx::Size kDefaultLayerSize(100, 100);
+
+std::unique_ptr<LayerTreeHostImpl> CreateLayerTreeHostImplForTesting(
+    const LayerTreeSettings& settings,
+    LayerTreeHostImplDelegate* delegate,
+    TaskRunnerProvider* task_runner_provider,
+    RenderingStatsInstrumentation* rendering_stats_instrumentation,
+    TaskGraphRunner* task_graph_runner,
+    std::unique_ptr<MutatorHost> mutator_host,
+    RasterDarkModeFilter* dark_mode_filter,
+    int id,
+    scoped_refptr<base::SequencedTaskRunner> image_worker_task_runner,
+    LayerTreeHostSchedulingDelegate* scheduling_delegate);
 
 struct TestFrameData : public FrameData {
   TestFrameData();
@@ -74,10 +89,89 @@ class DidDrawCheckLayer : public FakePictureLayerImpl {
   bool did_draw_called_;
 };
 
-class LayerTreeHostImplTestBase : public testing::Test,
-                                  public LayerTreeHostImplClient {
+class TestVizLayerTreeHostImpl : public LayerTreeHostImpl {
  public:
-  LayerTreeHostImplTestBase();
+  static std::unique_ptr<LayerTreeHostImpl> Create(
+      const LayerTreeSettings& settings,
+      LayerTreeHostImplDelegate* delegate,
+      TaskRunnerProvider* task_runner_provider,
+      RenderingStatsInstrumentation* rendering_stats_instrumentation,
+      TaskGraphRunner* task_graph_runner,
+      std::unique_ptr<MutatorHost> mutator_host,
+      RasterDarkModeFilter* dark_mode_filter,
+      int id,
+      scoped_refptr<base::SequencedTaskRunner> image_worker_task_runner,
+      LayerTreeHostSchedulingDelegate* scheduling_delegate) {
+    CHECK(settings.trees_in_viz_in_viz_process);
+    return base::WrapUnique(new TestVizLayerTreeHostImpl(
+        settings, delegate, task_runner_provider,
+        rendering_stats_instrumentation, task_graph_runner,
+        std::move(mutator_host), dark_mode_filter, id,
+        std::move(image_worker_task_runner), scheduling_delegate));
+  }
+  using LayerTreeHostImpl::LayerTreeHostImpl;
+  ~TestVizLayerTreeHostImpl() override = default;
+
+  void set_current_local_surface_id_from_client(
+      const viz::LocalSurfaceId& local_surface_id_from_client) {
+    current_local_surface_id_from_client_ = local_surface_id_from_client;
+  }
+
+  void set_next_frame_token_from_client(uint32_t frame_token) {
+    next_frame_token_from_client_ = frame_token;
+  }
+
+  void CreateUIResourceFromImportedResource(UIResourceId uid,
+                                            viz::ResourceId resource_id,
+                                            const gfx::Size& size,
+                                            bool is_opaque) {
+    DCHECK_GT(uid, 0);
+
+    viz::ResourceId id = ResourceIdForUIResource(uid);
+    if (id) {
+      DeleteUIResource(uid);
+    }
+
+    if (!has_valid_layer_tree_frame_sink_) {
+      EvictAllUIResources();
+      return;
+    }
+
+    UIResourceData data;
+    data.resource_id_for_export = resource_id;
+    data.opaque = is_opaque;
+    data.size = size;
+    ui_resource_map_[uid] = std::move(data);
+  }
+
+  void set_send_frame_token_to_embedder(bool send_frame_token_to_embedder) {
+    send_frame_token_to_embedder_ = send_frame_token_to_embedder;
+  }
+
+  void set_is_handling_interaction_from_client(bool is_handling_interaction) {
+    is_handling_interaction_from_client_ = is_handling_interaction;
+  }
+
+  void set_frame_interval_inputs_from_client(
+      std::optional<viz::FrameIntervalInputs> frame_interval_inputs) {
+    frame_interval_inputs_from_client_ = std::move(frame_interval_inputs);
+  }
+
+  const std::optional<viz::FrameIntervalInputs>&
+  frame_interval_inputs_from_client_for_testing() const {
+    return frame_interval_inputs_from_client_;
+  }
+};
+
+class LayerTreeHostImplTestBase : public testing::Test,
+                                  public LayerTreeHostImplDelegate {
+ public:
+  // Derived classes should create and initialize a ScopedFeatureList with
+  // the features they want to enable/disable and pass it to the base class (via
+  // this constructor) instead of storing it themselves. If they don't want to
+  // override any features, they can simply pass `ScopedFeatureList()`.
+  explicit LayerTreeHostImplTestBase(
+      base::test::ScopedFeatureList scoped_feature_list);
   ~LayerTreeHostImplTestBase() override;
 
   virtual LayerTreeSettings DefaultSettings();
@@ -89,7 +183,7 @@ class LayerTreeHostImplTestBase : public testing::Test,
   void EnsureSyncTree();
   void CreatePendingTree();
 
-  // LayerTreeHostImplClient implementation.
+  // LayerTreeHostImplDelegate implementation.
   void DidLoseLayerTreeFrameSinkOnImplThread() override;
   void SetBeginFrameSource(viz::BeginFrameSource* source) override;
   void DidReceiveCompositorFrameAckOnImplThread() override;
@@ -99,8 +193,11 @@ class LayerTreeHostImplTestBase : public testing::Test,
   void NotifyReadyToDraw() override;
   void SetNeedsRedrawOnImplThread() override;
   void SetNeedsOneBeginImplFrameOnImplThread() override;
+  void NotifyInputEvent() override;
   void SetNeedsPrepareTilesOnImplThread() override;
-  void SetNeedsCommitOnImplThread(bool urgent) override;
+  void SetNeedsCommitOnImplThread(BeginMainFrameReason,
+                                  bool urgent,
+                                  bool unthrottled) override;
   void SetVideoNeedsBeginFrames(bool needs_begin_frames) override;
   void DidChangeBeginFrameSourcePaused(bool paused) override;
   void SetDeferBeginMainFrameFromImpl(bool defer_begin_main_frame) override;
@@ -288,6 +385,11 @@ class LayerTreeHostImplTestBase : public testing::Test,
   FakeImplTaskRunnerProvider task_runner_provider_;
   DebugScopedSetMainThreadBlocked always_main_thread_blocked_;
 
+  // Note: `scoped_feature_list_` should always be declared (and initialized)
+  // before `task_graph_runner_`. `task_graph_runner_` spins up a background
+  // thread on initialization that might try to access the global feature list
+  // while it's being reset by `scoped_feature_list_`.
+  base::test::ScopedFeatureList scoped_feature_list_;
   TestTaskGraphRunner task_graph_runner_;
   std::unique_ptr<LayerTreeFrameSink> layer_tree_frame_sink_;
   std::unique_ptr<LayerTreeHostImpl> host_impl_;
@@ -297,6 +399,7 @@ class LayerTreeHostImplTestBase : public testing::Test,
   bool did_request_commit_;
   bool did_request_redraw_;
   bool did_request_next_frame_;
+  bool did_notify_input_event_;
   bool did_request_prepare_tiles_;
   bool did_prepare_tiles_;
   bool did_complete_page_scale_animation_;
@@ -312,17 +415,22 @@ class LayerTreeHostImplTestBase : public testing::Test,
   int first_scroll_observed = 0;
 };
 
+// TODO(crbug.com/489060623): Fix unit tests when running with snap animation
+// and remove ScopedBrowserControlsLinearAnimation.
 class LayerTreeHostImplTest
-    : public LayerTreeHostImplTestBase,
+    : private test::ScopedBrowserControlsLinearAnimation,
+      public LayerTreeHostImplTestBase,
       public testing::WithParamInterface<LayerTreeImplTestMode> {
  public:
   LayerTreeHostImplTest();
+  // Enables `extra_enabled_features` in addition to the features of the test
+  // mode. Derived classes must use this instead of a ScopedFeatureList member;
+  // see LayerTreeHostImplTestBase.
+  explicit LayerTreeHostImplTest(
+      const std::vector<base::test::FeatureRef>& extra_enabled_features);
   ~LayerTreeHostImplTest() override;
   static bool CommitsToActiveTree();
   LayerTreeSettings DefaultSettings() override;
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 }  // namespace cc

@@ -10,10 +10,10 @@
 
 #include "base/functional/callback.h"
 #include "base/functional/callback_forward.h"
-#include "chrome/browser/actor/aggregated_journal.h"
 #include "chrome/browser/actor/tools/observation_delay_controller.h"
 #include "chrome/browser/actor/tools/page_stability_test_util.h"
-#include "chrome/common/actor/task_id.h"
+#include "components/actor/core/aggregated_journal.h"
+#include "components/actor/core/task_id.h"
 #include "url/gurl.h"
 
 namespace content {
@@ -31,6 +31,8 @@ class TabInterface;
 }  // namespace tabs
 
 namespace actor {
+
+class ActorSurface;
 
 // Helper to start a navigation in the main frame to a page that reaches
 // DOMContentLoaded in the main frame but doesn't reach the load event until
@@ -80,6 +82,8 @@ class ObservationDelayTest : public PageStabilityTest {
   ~ObservationDelayTest() override;
 
   tabs::TabInterface* active_tab();
+  // The surface backing the active tab.
+  ActorSurface& active_surface();
 
   actor::AggregatedJournal& journal() { return journal_; }
 

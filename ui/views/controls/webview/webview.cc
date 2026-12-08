@@ -7,6 +7,7 @@
 #include <string>
 #include <utility>
 
+#include "base/memory/ptr_util.h"
 #include "base/no_destructor.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
@@ -58,6 +59,25 @@ WebView::ScopedWebContentsCreatorForTesting::
   *GetCreatorForTesting() = WebView::WebContentsCreator();
 }
 
+WebView::ScopedAxDisconnectLock::ScopedAxDisconnectLock(
+    base::WeakPtr<WebView> web_view)
+    : web_view_(web_view) {
+  CHECK(web_view_);
+  web_view_->UpdateAccessibilityDisconnectState(/*disconnect=*/true);
+}
+
+WebView::ScopedAxDisconnectLock::~ScopedAxDisconnectLock() {
+  if (web_view_) {
+    web_view_->UpdateAccessibilityDisconnectState(/*disconnect=*/false);
+  }
+}
+
+std::unique_ptr<WebView::ScopedAxDisconnectLock>
+WebView::DisconnectWebContentsAccessibility() {
+  return base::WrapUnique(
+      new ScopedAxDisconnectLock(weak_ptr_factory_.GetWeakPtr()));
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 // WebView, public:
 
@@ -101,7 +121,11 @@ void WebView::SetWebContents(content::WebContents* replacement) {
   if (replacement == web_contents()) {
     return;
   }
-  SetCrashedOverlayView(nullptr);
+
+  GetViewAccessibility().RemoveChildTreeID();
+  SetNativeViewHostAccessibleParent(nullptr);
+
+  TakeCrashedOverlayView(nullptr);
   DetachWebContentsNativeView();
   WebContentsObserver::Observe(replacement);
 
@@ -110,8 +134,12 @@ void WebView::SetWebContents(content::WebContents* replacement) {
   // notifications when in the background and not directly part of a UI
   // hierarchy. This avoids color pop-in if the WebContents is re-inserted into
   // the same hierarchy at a later point in time.
+  // Note that if the widget is not ready yet, we don't set the color provider
+  // source to avoid clearing the existing one.
   if (replacement) {
-    replacement->SetColorProviderSource(GetWidget());
+    if (GetWidget()) {
+      replacement->SetColorProviderSource(GetWidget());
+    }
     replacement->SetUserData(kIsWebViewContentsKey,
                              std::make_unique<base::SupportsUserData::Data>());
   }
@@ -127,6 +155,18 @@ void WebView::SetWebContents(content::WebContents* replacement) {
   } else {
     LostMainFrame();
   }
+}
+
+void WebView::SetOwnedWebContents(
+    std::unique_ptr<content::WebContents> replacement) {
+  if (!replacement) {
+    SetWebContents(nullptr);
+    return;
+  }
+
+  wc_owner_ = std::move(replacement);
+  wc_owner_->SetDelegate(this);
+  SetWebContents(wc_owner_.get());
 }
 
 content::BrowserContext* WebView::GetBrowserContext() {
@@ -152,7 +192,7 @@ void WebView::LoadInitialURL(const GURL& url,
           : GURL();
   content::WebContents* web_contents =
       GetWebContents(initial_url, invoke_location);
-  DCHECK(web_contents);
+  CHECK(web_contents, base::NotFatalUntil::M163);
   web_contents->GetController().LoadURLWithParams(params);
 }
 
@@ -166,7 +206,7 @@ bool WebView::GetFastResize() const {
 
 void WebView::EnableSizingFromWebContents(const gfx::Size& min_size,
                                           const gfx::Size& max_size) {
-  DCHECK(!max_size.IsEmpty());
+  CHECK(!max_size.IsEmpty(), base::NotFatalUntil::M163);
   min_size_ = min_size;
   max_size_ = max_size;
   if (web_contents() &&
@@ -175,35 +215,12 @@ void WebView::EnableSizingFromWebContents(const gfx::Size& min_size,
   }
 }
 
-void WebView::SetCrashedOverlayView(View* crashed_overlay_view) {
-  if (crashed_overlay_view_.view() == crashed_overlay_view) {
-    return;
-  }
+const gfx::Size& WebView::AutoResizeMinSize() const {
+  return min_size_;
+}
 
-  if (crashed_overlay_view_.view()) {
-    View* old_view = crashed_overlay_view_.view();
-    if (old_view->owned_by_client()) {
-      RemoveChildView(old_view);
-    } else {
-      std::move(return_crashed_overlay_to_owner_)
-          .Run(RemoveChildViewT(old_view));
-    }
-    // Show the hosted web contents view iff the crashed
-    // overlay is NOT showing, to ensure hit testing is
-    // correct on Mac. See https://crbug.com/896508
-    holder_->SetVisible(true);
-  }
-
-  crashed_overlay_view_.SetView(crashed_overlay_view);
-
-  if (crashed_overlay_view_.view()) {
-    CHECK(crashed_overlay_view_.view()->owned_by_client());
-    AddChildViewRaw(crashed_overlay_view_.view());
-    holder_->SetVisible(false);
-    crashed_overlay_view_.view()->SetBoundsRect(GetLocalBounds());
-  }
-
-  UpdateCrashedOverlayView();
+const gfx::Size& WebView::AutoResizeMaxSize() const {
+  return max_size_;
 }
 
 void WebView::TakeCrashedOverlayViewImpl(
@@ -213,21 +230,9 @@ void WebView::TakeCrashedOverlayViewImpl(
     CHECK(!crashed_overlay_view->owned_by_client());
   }
 
-  // TODO(http://crbug.com/486052969): Remove code below that depends on a
-  // transitory set_owned_by_client and non-set_owned_by_client state after
-  // SadTabView drops set_owned_by_client().
-  if (crashed_overlay_view_.view() == crashed_overlay_view.get()) {
-    return;
-  }
-
   if (crashed_overlay_view_.view()) {
     View* old_view = crashed_overlay_view_.view();
-    if (old_view->owned_by_client()) {
-      RemoveChildView(old_view);
-    } else {
-      std::move(return_crashed_overlay_to_owner_)
-          .Run(RemoveChildViewT(old_view));
-    }
+    std::move(return_crashed_overlay_to_owner_).Run(RemoveChildViewT(old_view));
     // Show the hosted web contents view iff the crashed
     // overlay is NOT showing, to ensure hit testing is
     // correct on Mac. See https://crbug.com/896508
@@ -258,6 +263,7 @@ std::unique_ptr<View> WebView::DetachCrashedOverlayViewImpl() {
   }
   std::unique_ptr<View> old_view =
       RemoveChildViewT(crashed_overlay_view_.view());
+  crashed_overlay_view_.SetView(nullptr);
   return_crashed_overlay_to_owner_.Reset();
   // Show the hosted web contents view iff the crashed
   // overlay is NOT showing, to ensure hit testing is
@@ -340,7 +346,10 @@ void WebView::ViewHierarchyChanged(const ViewHierarchyChangedDetails& details) {
 }
 
 bool WebView::SkipDefaultKeyEventProcessing(const ui::KeyEvent& event) {
-  if (allow_accelerators_) {
+  if (allow_accelerators_deprecated_ ||
+      (web_contents() &&
+       GetAcceleratorHandlingFor(*web_contents()) ==
+           WebContentsAcceleratorHandling::kProcessBeforeRenderer)) {
     return FocusManager::IsTabTraversalKeyEvent(event);
   }
 
@@ -414,6 +423,8 @@ void WebView::AboutToRequestFocusFromTabTraversal(bool reverse) {
 }
 
 void WebView::AddedToWidget() {
+  // Track lifecycle even before WebContents is attached.
+  UpdateWidgetAXManagerObservation();
   if (!web_contents()) {
     return;
   }
@@ -424,20 +435,25 @@ void WebView::AddedToWidget() {
   // attached, update the accessible parent here to support reparenting the
   // WebView.
   if (holder_->native_view()) {
-    UpdateNativeViewHostAccessibleParent();
+    SetNativeViewHostAccessibleParent(parent());
   }
-
-  HandleWidgetAXManagerEnablement();
 }
 
 void WebView::RemovedFromWidget() {
   // Immediately clear the accessible parent upon being removed, as it's a
   // weak reference to an object that is about to be destroyed.
   if (holder_->native_view()) {
-    holder_->SetParentAccessible(gfx::NativeViewAccessible());
+    SetNativeViewHostAccessibleParent(nullptr);
   }
 
   widget_ax_manager_observation_.Reset();
+}
+
+View::FocusBehavior WebView::GetFocusBehavior() const {
+  if (ax_disconnect_count_ > 0) {
+    return FocusBehavior::NEVER;
+  }
+  return View::GetFocusBehavior();
 }
 
 gfx::NativeViewAccessible WebView::GetNativeViewAccessible() {
@@ -461,14 +477,16 @@ gfx::NativeViewAccessible WebView::GetNativeViewAccessible() {
     if (host_view) {
       gfx::NativeViewAccessible accessible =
           host_view->GetNativeViewAccessible();
-      // |accessible| needs to know whether this is the primary WebContents.
-      if (is_primary_web_contents_for_window_) {
-        if (auto* ax_platform_node =
-                ui::AXPlatformNode::FromNativeViewAccessible(accessible)) {
-          ax_platform_node->GetDelegate()->SetIsPrimaryWebContentsForWindow();
+      if (accessible) {
+        // |accessible| needs to know whether this is the primary WebContents.
+        if (is_primary_web_contents_for_window_) {
+          if (auto* ax_platform_node =
+                  ui::AXPlatformNode::FromNativeViewAccessible(accessible)) {
+            ax_platform_node->GetDelegate()->SetIsPrimaryWebContentsForWindow();
+          }
         }
+        return accessible;
       }
-      return accessible;
     }
   }
   return View::GetNativeViewAccessible();
@@ -487,7 +505,7 @@ void WebView::OnAXModeAdded(ui::AXMode mode) {
   // TODO(crbug.com/40672441): Remove when we enable ViewsAX by default.
   // `OnWidgetAXManagerEnabled` will take care of this instead.
   if (!::features::IsAccessibilityTreeForViewsEnabled()) {
-    UpdateNativeViewHostAccessibleParent();
+    SetNativeViewHostAccessibleParent(parent());
   }
 }
 
@@ -527,11 +545,23 @@ void WebView::RenderFrameHostChanged(content::RenderFrameHost* old_host,
   // yet. If the DCHECK fires, then we would need to handle the initial main
   // frame when it its renderer frame is created.
   if (!old_host) {
-    DCHECK(!new_host->IsRenderFrameLive());
+    CHECK(!new_host->IsRenderFrameLive(), base::NotFatalUntil::M163);
     return;
   }
 
   SetUpNewMainFrame(new_host);
+}
+
+void WebView::PrimaryPageWillBeDeactivated(content::Page&) {
+  if (ViewAccessibility::IsViewsAccessibilityTreeEnabled()) {
+    SetNativeViewHostAccessibleParent(nullptr);
+  }
+}
+
+void WebView::PrimaryPageChanged(content::Page&) {
+  if (ViewAccessibility::IsViewsAccessibilityTreeEnabled()) {
+    NotifyAccessibilityWebContentsChanged();
+  }
 }
 
 void WebView::DidToggleFullscreenModeForTab(bool entered_fullscreen,
@@ -593,9 +623,9 @@ void WebView::AttachWebContentsNativeView() {
   holder_->Attach(view_to_attach);
 
   // We set the parent accessible of the native view to be our parent.
-  UpdateNativeViewHostAccessibleParent();
+  SetNativeViewHostAccessibleParent(parent());
 
-  HandleWidgetAXManagerEnablement();
+  UpdateWidgetAXManagerObservation();
 
   // The WebContents is not focused automatically when attached, so we need to
   // tell the WebContents it has focus if this has focus.
@@ -630,42 +660,117 @@ void WebView::UpdateCrashedOverlayView() {
   }
 }
 
-void WebView::UpdateNativeViewHostAccessibleParent() {
-  // Updates the parent accessible object on the NativeView. As WebView
-  // overrides GetNativeViewAccessible() to return the accessible from the
-  // WebContents, it needs to ensure the accessible from the parent is set on
-  // the NativeView.
-  View* parent =
-      ::features::IsAccessibilityTreeForViewsEnabled() ? this : this->parent();
-  if (!parent) {
-    return;
+void WebView::SetNativeViewHostAccessibleParent(View* parent) {
+  // The NativeView needs the accessible of an ancestor that platform APIs
+  // expose. That is never the web view itself, because its own accessible
+  // belongs to the web contents.
+  gfx::NativeViewAccessible parent_accessible = gfx::NativeViewAccessible();
+  if (parent) {
+    bool expose_parent = !ViewAccessibility::IsViewsAccessibilityTreeEnabled();
+    if (!expose_parent &&
+        GetViewAccessibility().GetChildTreeID() != ui::AXTreeIDUnknown()) {
+      Widget* widget = GetWidget();
+      WidgetAXManager* manager = widget ? widget->ax_manager() : nullptr;
+      expose_parent = manager && manager->is_enabled();
+    }
+    if (expose_parent) {
+      parent_accessible = parent->GetNativeViewAccessible();
+    }
   }
-  holder_->SetParentAccessible(parent->GetNativeViewAccessible());
+
+  if (holder_->native_view()) {
+    holder_->SetParentAccessible(parent_accessible);
+  }
+
+  if (web_contents() && ::features::IsAccessibilityTreeForViewsEnabled()) {
+    web_contents()->NotifyAccessibilityParentChanged();
+  }
 }
 
 void WebView::NotifyAccessibilityWebContentsChanged() {
   if (!lock_child_ax_tree_id_override_) {
     content::RenderFrameHost* rfh =
         web_contents() ? web_contents()->GetPrimaryMainFrame() : nullptr;
-    GetViewAccessibility().SetChildTreeID(rfh ? rfh->GetAXTreeID()
-                                              : ui::AXTreeIDUnknown());
+    const ui::AXTreeID child_tree_id =
+        rfh ? rfh->GetAXTreeID() : ui::AXTreeIDUnknown();
+    if (child_tree_id != ui::AXTreeIDUnknown()) {
+      GetViewAccessibility().SetChildTreeID(child_tree_id);
+    } else {
+      GetViewAccessibility().RemoveChildTreeID();
+    }
+
+    // The WebView is the ignored host of the web content accessibility tree.
+    // It shouldn't be exposed to platform APIs.
+    if (ViewAccessibility::IsViewsAccessibilityTreeEnabled()) {
+      GetViewAccessibility().SetIsIgnored(
+          GetViewAccessibility().GetChildTreeID() != ui::AXTreeIDUnknown());
+      SetNativeViewHostAccessibleParent(parent());
+    }
   }
   NotifyAccessibilityEventDeprecated(ax::mojom::Event::kChildrenChanged, false);
 }
 
+void WebView::UpdateAccessibilityDisconnectState(bool disconnect) {
+  if (disconnect) {
+    CHECK_GE(ax_disconnect_count_, 0);
+    ax_disconnect_count_++;
+    if (ax_disconnect_count_ > 1) {
+      // Already disconnected.
+      return;
+    }
+
+    // We set the WebView to be not accessible while disconnected, so that it
+    // won't receive screen reader focus or be navigable by keyboard. We achieve
+    // this by marking it as ignored, and also as a leaf, because the children
+    // of an ignored view still may be accessible if the parent is not marked as
+    // a leaf.
+    GetViewAccessibility().SetIsIgnored(true);
+    GetViewAccessibility().SetIsLeaf(true);
+
+    // The accessibility architecture bridges the native views tree to the
+    // WebContents tree using a ChildTreeID. Setting the WebView as ignored/leaf
+    // is not enough to stop screen readers from accessing the WebContents tree
+    // if the ChildTreeID bridge is still intact. We explicitly sever the
+    // connection by removing the ChildTreeID.
+    GetViewAccessibility().RemoveChildTreeID();
+    SetNativeViewHostAccessibleParent(parent());
+
+    // The WebView listens for WebContents updates and automatically
+    // reattaches the ChildTreeID when properties change. We must lock it to
+    // prevent it from restoring the bridge while disconnected.
+    set_lock_child_ax_tree_id_override(true);
+  } else {
+    CHECK_GT(ax_disconnect_count_, 0);
+    ax_disconnect_count_--;
+    if (ax_disconnect_count_ > 0) {
+      // Still disconnected.
+      return;
+    }
+
+    set_lock_child_ax_tree_id_override(false);
+    GetViewAccessibility().SetIsIgnored(false);
+    GetViewAccessibility().SetIsLeaf(false);
+
+    // Restore the ChildTreeID connection to the WebContents tree.
+    NotifyAccessibilityWebContentsChanged();
+  }
+}
+
 void WebView::OnWidgetAXManagerEnabled() {
   if (holder_->native_view()) {
-    UpdateNativeViewHostAccessibleParent();
+    SetNativeViewHostAccessibleParent(parent());
   }
+}
 
-  widget_ax_manager_observation_.Reset();
+void WebView::OnWidgetAXManagerDisabled() {
+  SetNativeViewHostAccessibleParent(nullptr);
 }
 
 bool WebView::IsWebContentsAlive() const {
   return web_contents() && !web_contents()->IsCrashed();
 }
 
-void WebView::HandleWidgetAXManagerEnablement() {
+void WebView::UpdateWidgetAXManagerObservation() {
   if (!::features::IsAccessibilityTreeForViewsEnabled()) {
     return;
   }
@@ -676,20 +781,20 @@ void WebView::HandleWidgetAXManagerEnablement() {
   }
 
   WidgetAXManager* manager = widget->ax_manager();
+  if (widget_ax_manager_observation_.GetSource() != manager) {
+    widget_ax_manager_observation_.Reset();
+    if (manager) {
+      widget_ax_manager_observation_.Observe(manager);
+    }
+  }
   if (!manager) {
     return;
   }
 
   if (manager->is_enabled()) {
     if (holder_->native_view()) {
-      UpdateNativeViewHostAccessibleParent();
+      SetNativeViewHostAccessibleParent(parent());
     }
-    widget_ax_manager_observation_.Reset();
-    return;
-  }
-
-  if (!widget_ax_manager_observation_.IsObserving()) {
-    widget_ax_manager_observation_.Observe(manager);
   }
 }
 
@@ -738,7 +843,7 @@ void WebView::LostMainFrame() {
 }
 
 void WebView::MaybeEnableAutoResize(content::RenderFrameHost* frame_host) {
-  DCHECK(frame_host->IsRenderFrameLive());
+  CHECK(frame_host->IsRenderFrameLive(), base::NotFatalUntil::M163);
   if (!max_size_.IsEmpty()) {
     frame_host->GetView()->EnableAutoResize(min_size_, max_size_);
   }

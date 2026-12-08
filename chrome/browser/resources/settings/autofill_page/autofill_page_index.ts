@@ -4,25 +4,27 @@
 
 /**
  * @fileoverview
- * 'settings-autofill-page-index' is the settings page containing settings for
- * passwords, payment methods and addresses.
+ * 'settings-autofill-page-index' is the settings page containing
+ * settings for passwords, payment methods, addresses and more.
  */
 import 'chrome://resources/cr_elements/cr_view_manager/cr_view_manager.js';
-import '/shared/settings/prefs/prefs.js';
 import './autofill_page.js';
+import './autofill_page_v2.js';
 
 import type {CrViewManagerElement} from 'chrome://resources/cr_elements/cr_view_manager/cr_view_manager.js';
 import {assert} from 'chrome://resources/js/assert.js';
-import {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
+import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
 import {loadTimeData} from '../i18n_setup.js';
 import {routes} from '../route.js';
-import {RouteObserverMixin} from '../router.js';
-import type {Route} from '../router.js';
+import type {Route, SettingsRoutes} from '../router.js';
+import {RouteObserverMixinLit} from '../router.js';
 import type {SettingsPlugin} from '../settings_main/settings_plugin.js';
-import {SearchableViewContainerMixin} from '../settings_page/searchable_view_container_mixin.js';
+import {SearchableViewContainerMixinLit} from '../settings_page/searchable_view_container_mixin_lit.js';
 
-import {getTemplate} from './autofill_page_index.html.js';
+import {getCss} from './autofill_page_index.css.js';
+import {getHtml} from './autofill_page_index.html.js';
+import {DataManagementSurvey, SavedInfoHandlerImpl} from './saved_info_handler_proxy.js';
 
 
 export interface SettingsAutofillPageIndexElement {
@@ -32,7 +34,7 @@ export interface SettingsAutofillPageIndexElement {
 }
 
 const SettingsAutofillPageIndexElementBase =
-    SearchableViewContainerMixin(RouteObserverMixin(PolymerElement));
+    SearchableViewContainerMixinLit(RouteObserverMixinLit(CrLitElement));
 
 export class SettingsAutofillPageIndexElement extends
     SettingsAutofillPageIndexElementBase implements SettingsPlugin {
@@ -40,29 +42,35 @@ export class SettingsAutofillPageIndexElement extends
     return 'settings-autofill-page-index';
   }
 
-  static get template() {
-    return getTemplate();
+  static override get styles() {
+    return getCss();
   }
 
-  static get properties() {
-    return {
-      prefs: Object,
+  override render() {
+    return getHtml.bind(this)();
+  }
 
-      autofillAiAvailable_: {
-        type: Boolean,
-        value() {
-          return loadTimeData.getBoolean('showAutofillAiControl');
-        },
-      },
+  static override get properties() {
+    return {
+      routes_: {type: Object},
+      isSettingsRefresh2026Enabled_: {type: Boolean},
+      isShoppingEnabled_: {type: Boolean},
+      showSuggestionsFromGeminiSettings_: {type: Boolean},
     };
   }
 
-  declare prefs: {[key: string]: any};
-  declare private autofillAiAvailable_: boolean;
+  protected accessor routes_: SettingsRoutes = routes;
+  protected accessor isSettingsRefresh2026Enabled_: boolean =
+      loadTimeData.getString('settingsRefresh2026') !== '';
+  protected accessor isShoppingEnabled_: boolean =
+      loadTimeData.getBoolean('shoppingIntegrationEnabled');
+  protected accessor showSuggestionsFromGeminiSettings_: boolean =
+      loadTimeData.getBoolean('showSuggestionsFromGeminiSettings');
 
   override currentRouteChanged(newRoute: Route, oldRoute?: Route) {
     super.currentRouteChanged(newRoute, oldRoute);
 
+    const isFromHomePage = oldRoute?.path === routes.AUTOFILL.path;
     // Need to wait for currentRouteChanged observers on child views to run
     // first, before switching views.
     queueMicrotask(() => {
@@ -70,19 +78,26 @@ export class SettingsAutofillPageIndexElement extends
         case routes.AUTOFILL:
           this.$.viewManager.switchView(
               'parent', 'no-animation', 'no-animation');
+          SavedInfoHandlerImpl.getInstance().requestDataManagementSurvey(
+              DataManagementSurvey.YOUR_SAVED_INFO, isFromHomePage);
           break;
-        case routes.PAYMENTS:
+        case routes.BASIC:
+          // Switch back to the default views in case they are part of search
+          // results.
           this.$.viewManager.switchView(
-              'payments', 'no-animation', 'no-animation');
+              'parent', 'no-animation', 'no-animation');
           break;
-        case routes.ADDRESSES:
+        case routes.CONTACT_INFO:
           this.$.viewManager.switchView(
-              'addresses', 'no-animation', 'no-animation');
+              'contactInfo', 'no-animation', 'no-animation');
+          SavedInfoHandlerImpl.getInstance().requestDataManagementSurvey(
+              DataManagementSurvey.CONTACT_INFO, isFromHomePage);
           break;
-        case routes.AUTOFILL_AI:
-          assert(this.autofillAiAvailable_);
+        case routes.IDENTITY_DOCS:
           this.$.viewManager.switchView(
-              'autofillAi', 'no-animation', 'no-animation');
+              'identityDocs', 'no-animation', 'no-animation');
+          SavedInfoHandlerImpl.getInstance().requestDataManagementSurvey(
+              DataManagementSurvey.IDENTITY_DOCS, isFromHomePage);
           break;
         // <if expr="is_win or is_macosx">
         case routes.PASSKEYS:
@@ -90,11 +105,27 @@ export class SettingsAutofillPageIndexElement extends
               'passkeys', 'no-animation', 'no-animation');
           break;
         // </if>
-        case routes.BASIC:
-          // Switch back to the default view in case they are part of search
-          // results.
+        case routes.PAYMENTS:
           this.$.viewManager.switchView(
-              'parent', 'no-animation', 'no-animation');
+              'payments', 'no-animation', 'no-animation');
+          SavedInfoHandlerImpl.getInstance().requestDataManagementSurvey(
+              DataManagementSurvey.PAYMENTS, isFromHomePage);
+          break;
+        case routes.TRAVEL:
+          this.$.viewManager.switchView(
+              'travel', 'no-animation', 'no-animation');
+          SavedInfoHandlerImpl.getInstance().requestDataManagementSurvey(
+              DataManagementSurvey.TRAVEL, isFromHomePage);
+          break;
+        case routes.SHOPPING:
+          assert(this.isShoppingEnabled_);
+          this.$.viewManager.switchView(
+              'shopping', 'no-animation', 'no-animation');
+          break;
+        case routes.SUGGESTIONS_FROM_GEMINI:
+          assert(this.showSuggestionsFromGeminiSettings_);
+          this.$.viewManager.switchView(
+              'suggestionsFromGemini', 'no-animation', 'no-animation');
           break;
         default:
           // Nothing to do. Other parent elements are responsible for updating

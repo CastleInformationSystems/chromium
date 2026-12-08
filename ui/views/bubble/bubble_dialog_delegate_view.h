@@ -12,6 +12,8 @@
 #include <utility>
 
 #include "base/check.h"
+#include "base/functional/callback_forward.h"
+#include "base/functional/callback_helpers.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_span.h"
@@ -20,6 +22,7 @@
 #include "build/build_config.h"
 #include "ui/accessibility/ax_enums.mojom-forward.h"
 #include "ui/base/class_property.h"
+#include "ui/base/interaction/anchored_dialog_registry.h"
 #include "ui/base/interaction/element_highlighter.h"
 #include "ui/base/interaction/element_tracker.h"
 #include "ui/base/metadata/metadata_header_macros.h"
@@ -29,6 +32,7 @@
 #include "ui/color/color_variant.h"
 #include "ui/compositor/layer_type.h"
 #include "ui/gfx/geometry/insets.h"
+#include "ui/views/bubble/bubble_anchor.h"
 #include "ui/views/bubble/bubble_border.h"
 #include "ui/views/bubble/bubble_frame_view.h"
 #include "ui/views/metadata/view_factory.h"
@@ -71,7 +75,6 @@ class LocationBarBubbleDelegateView;
 class NetworkProfileBubbleView;
 class PageInfoBubbleViewBase;
 class PermissionPromptBaseView;
-class PluginVmInstallerView;
 class ProfileMenuViewBase;
 class RemoveSuggestionBubbleDialogDelegateView;
 class StoragePressureBubbleView;
@@ -84,10 +87,6 @@ class WebBubbleView;
 class WebUIBubbleDialogView;
 FORWARD_DECLARE_TEST(InProcessBrowserTest,
                      RunsScheduledLayoutOnAnchoredBubbles);
-
-namespace ambient_signin {
-class AmbientSigninBubbleView;
-}
 
 namespace arc {
 class ArcSplashScreenDialogView;
@@ -120,8 +119,6 @@ class TestBubbleDialogDelegateView;
 class TestBubbleDialogDelegate;
 class TrayBubbleView;
 FORWARD_DECLARE_TEST(OverviewSessionTest, DoNotHideBubbleTransient);
-FORWARD_DECLARE_TEST(ResizeShadowAndCursorTest,
-                     DefaultCursorOnBubbleWidgetCorners);
 FORWARD_DECLARE_TEST(SnapGroupOverviewTest, BubbleTransientIsVisibleInOverview);
 FORWARD_DECLARE_TEST(
     SnapGroupDesksTest,
@@ -162,10 +159,6 @@ namespace media_router {
 class CastDialogView;
 class MediaRemotingDialogView;
 }  // namespace media_router
-
-namespace send_tab_to_self {
-class SendTabToSelfToolbarBubbleView;
-}
 
 namespace toasts {
 class ToastView;
@@ -220,27 +213,19 @@ FORWARD_DECLARE_TEST(InteractionTestUtilViewsTest, ActivateSurface);
 FORWARD_DECLARE_TEST(InteractionTestUtilViewsTest, Confirm);
 }  // namespace test
 
-// A bubble can be anchored to a view, a tracked element, or nothing.
-// BubbleAnchor is a variant type that can hold any of these.
-//
-// A tracked element is useful when the element could be either a View or a HTML
-// element in a WebUI. The element can be retrieved using its ElementIdentifier,
-// example:
-//
-//   #include "ui/base/interaction/element_tracker.h"
-//   ui::TrackedElement* element = ui::ElementTracker::GetElementTracker()
-//       ->GetElementInAnyContext(kElementId);
-//   auto bubble_delegate = std::make_unique<BubbleDialogDelegate>(
-//       element, BubbleBorder::Arrow::TOP_LEFT);
-//   views::BubbleDialogDelegate::CreateBubble(std::move(bubble_delegate));
-//   ...
-//
-using BubbleAnchor = std::variant<View*, ui::TrackedElement*, std::nullptr_t>;
-
-class VIEWS_EXPORT BubbleDialogDelegate : public DialogDelegate {
+class VIEWS_EXPORT BubbleDialogDelegate
+    : public DialogDelegate,
+      public ui::AnchoredDialogRegistry::FocusTarget {
  public:
   BubbleDialogDelegate(
       BubbleAnchor anchor,
+      BubbleBorder::Arrow arrow,
+      BubbleBorder::Shadow shadow = BubbleBorder::DIALOG_SHADOW,
+      bool autosize = false);
+
+  // Compatibility alias for old type.
+  BubbleDialogDelegate(
+      View* anchor_view,
       BubbleBorder::Arrow arrow,
       BubbleBorder::Shadow shadow = BubbleBorder::DIALOG_SHADOW,
       bool autosize = false);
@@ -254,20 +239,42 @@ class VIEWS_EXPORT BubbleDialogDelegate : public DialogDelegate {
   ClientView* CreateClientView(Widget* widget) override;
   ax::mojom::Role GetAccessibleWindowRole() final;
 
-  // Create and initialize the bubble Widget with proper bounds.
-  // The default ownership for now is NATIVE_WIDGET_OWNS_WIDGET. If any other
-  // ownership mode is used, the returned Widget's lifetime must be managed by
-  // the caller. This is usually done by wrapping the pointer as a unique_ptr
-  // using base::WrapUnique().
-  static Widget* CreateBubble(
-      std::unique_ptr<BubbleDialogDelegate> bubble_delegate,
-      Widget::InitParams::Ownership ownership =
-          Widget::InitParams::NATIVE_WIDGET_OWNS_WIDGET);
+  // ui::AnchoredDialogRegistry::FocusTarget:
+  // Moves focus into the bubble the same way views::FocusManager does when
+  // focus traversal enters a dialog anchored to a View: to the first focusable
+  // view, or to the last one if `reverse` is true.
+  bool FocusFromAnchor(bool reverse) override;
 
-  static Widget* CreateBubble(
+  // Create and initialize the bubble Widget with proper bounds.
+  // It's preferred to used `CLIENT_OWNS_WIDGET` as ownership. With
+  // `CLIENT_OWNS_WIDGET` as ownership, the returned Widget's lifetime must be
+  // managed by the caller. This is usually done by wrapping the pointer as a
+  // unique_ptr using base::WrapUnique().
+  //
+  //  If you encounter problems with this ownership mode, please file a bug.
+  //
+  // STRONGLY DISCOURAGED - USE CreateBubble() BELOW.
+  static Widget* CreateBubbleDeprecated(
+      std::unique_ptr<BubbleDialogDelegate> bubble_delegate,
+      Widget::InitParams::Ownership ownership);
+
+  // STRONGLY DISCOURAGED - USE CreateBubble() BELOW.
+  static Widget* CreateBubbleDeprecated(
       BubbleDialogDelegate* bubble_delegate,
-      Widget::InitParams::Ownership ownership =
-          Widget::InitParams::NATIVE_WIDGET_OWNS_WIDGET);
+      Widget::InitParams::Ownership ownership);
+
+  // Preferred alternative; defaults to CLIENT_OWNS_WIDGET. `on_close` is
+  // invoked synchronously when the bubble is closed; note that the callback is
+  // responsible for deleting the widget. When `on_close` is not provided, the
+  // caller is responsible to call MakeCloseSynchronous(..) and set the callback
+  // to handle the close event.
+  //
+  // `delegate` MUST outlive the returned `Widget`.
+  // TODO(https://crbug.com/510617577): Explore the possibility that the Widget
+  // should own the delegate.
+  static std::unique_ptr<Widget> CreateBubble(
+      BubbleDialogDelegate* delegate,
+      Widget::ClosedCallback on_close = base::NullCallback());
 
   //////////////////////////////////////////////////////////////////////////////
   // The anchor view and rectangle:
@@ -281,6 +288,7 @@ class VIEWS_EXPORT BubbleDialogDelegate : public DialogDelegate {
   void SetAnchorView(View* view);
   View* GetAnchorView() const;
 
+  // `main_image` must be empty or a `gfx::Image`, not a `VectorIconModel`.
   void SetMainImage(ui::ImageModel main_image);
   const ui::ImageModel& GetMainImage() const { return main_image_; }
 
@@ -297,6 +305,11 @@ class VIEWS_EXPORT BubbleDialogDelegate : public DialogDelegate {
   const std::optional<gfx::Rect>& anchor_rect() const { return anchor_rect_; }
   void SetAnchorRect(const gfx::Rect& rect);
 
+  // Whether the bubble will try to stay inside the bounds of its anchor
+  // view/rect.
+  bool use_anchor_window_bounds() const { return use_anchor_window_bounds_; }
+  void SetUseAnchorWindowBounds(bool use_anchor_bounds);
+
   //////////////////////////////////////////////////////////////////////////////
   // The generic anchor:
   //
@@ -309,6 +322,15 @@ class VIEWS_EXPORT BubbleDialogDelegate : public DialogDelegate {
   // anchor view can easily migrate to accept a WebUI anchor.
   void SetAnchor(BubbleAnchor anchor);
   BubbleAnchor GetAnchor() const;
+
+  // Returns the focus-traversable BubbleDialogDelegate anchored to `anchor`, or
+  // nullptr if none exists.
+  static BubbleDialogDelegate* GetAnchoredDialog(BubbleAnchor anchor);
+
+  // Returns true when this is anchored on the same thing in `anchor`; this is
+  // needed since GetAnchor() can return different representations than what
+  // was initially passed in.
+  bool IsSameAnchor(BubbleAnchor anchor) const;
 
   //////////////////////////////////////////////////////////////////////////////
   // The anchor widget:
@@ -351,8 +373,9 @@ class VIEWS_EXPORT BubbleDialogDelegate : public DialogDelegate {
   // are also changing the anchor rect, or similar.
   void SetArrowWithoutResizing(BubbleBorder::Arrow arrow);
 
-  // Whether the arrow will be automatically adjusted if needed to fit the
-  // bubble on screen. Has no effect if the bubble has no arrow.
+  // Whether the arrow will be automatically adjusted and the bubble bounds
+  // clamped if needed to fit the bubble within the available screen bounds
+  // (work area).
   bool adjust_if_offscreen() const { return adjust_if_offscreen_; }
   void set_adjust_if_offscreen(bool adjust) { adjust_if_offscreen_ = adjust; }
 
@@ -362,8 +385,48 @@ class VIEWS_EXPORT BubbleDialogDelegate : public DialogDelegate {
   // Bubbles may optionally have a shadow. Only some platforms support drawing
   // custom shadows on a bubble.
 
+  struct ShadowConfiguration {
+    BubbleBorder::Shadow shadow_type = BubbleBorder::DIALOG_SHADOW;
+    // Custom MD shadow elevation. A null value yields the default BubbleBorder
+    // MD shadow.
+    std::optional<int> elevation = std::nullopt;
+    // Whether to avoid the bubble's shadow overlapping the anchor.
+    bool avoid_overlap_shadow = false;
+  };
+
   BubbleBorder::Shadow GetShadow() const;
-  void set_shadow(BubbleBorder::Shadow shadow) { shadow_ = shadow; }
+  // Returns the shadow configuration as set. Unlike GetShadow(), this does not
+  // account for platform support (e.g. window compositing).
+  const ShadowConfiguration& shadow_config() const { return shadow_config_; }
+  void set_shadow_config(const ShadowConfiguration& shadow_config) {
+    shadow_config_ = shadow_config;
+  }
+  // DEPRECATED: Use set_shadow_config() instead. Existing callers will be
+  // migrated and this method removed. Only updates the shadow type; other
+  // ShadowConfiguration fields are left unchanged.
+  void set_shadow(BubbleBorder::Shadow shadow) {
+    shadow_config_.shadow_type = shadow;
+  }
+
+  //////////////////////////////////////////////////////////////////////////////
+  // Border style:
+  //
+  // Bubbles may optionally customize the insets and stroke of their border.
+
+  struct BorderStyle {
+    // Explicit border insets. A null value yields the default BubbleBorder
+    // insets, which are derived from the shadow and elevation.
+    std::optional<gfx::Insets> insets = std::nullopt;
+    // Whether to draw the border stroke. If null, the stroke is drawn only when
+    // the bubble has a shadow (i.e. GetShadow() is not NO_SHADOW) and no custom
+    // ShadowConfiguration::elevation is set.
+    std::optional<bool> draw_border_stroke = std::nullopt;
+  };
+
+  const BorderStyle& border_style() const { return border_style_; }
+  // Must be called before the bubble's widget is created (i.e. before
+  // CreateBubble()). Calling it afterwards has no effect.
+  void set_border_style(const BorderStyle& style) { border_style_ = style; }
 
   // Call this method to inform BubbleDialogDelegate that the return value of
   // GetAnchorRect() has changed. You only need to do this if you have
@@ -425,18 +488,18 @@ class VIEWS_EXPORT BubbleDialogDelegate : public DialogDelegate {
   // that is returned. The pin does nothing after the widget is closed.
   std::unique_ptr<CloseOnDeactivatePin> PreventCloseOnDeactivate();
 
-  // Explicitly set the button to automatically highlight when the bubble is
-  // shown. By default the anchor is highlighted, if it is a button.
-  //
-  // TODO(ellyjones): Is there ever a situation where this is the right thing to
-  // do UX-wise? It seems very odd to highlight something other than the anchor
-  // view.
-  // DEPRECATED: Please use SetHighlightedElement instead.
-  void SetHighlightedButton(Button* highlighted_button);
-
-  // Like SetHighlightedButton, but using a TrackedElement that's looked up
-  // by id, in the context based on the anchor widget.
+  // Explicitly set the element to automatically highlight when the bubble is
+  // shown. By default the anchor is highlighted, if it is highlightable
+  // (e.g. a button). The element is looked up by `id`, in the context based on
+  // the anchor widget.
   void SetHighlightedElement(ui::ElementIdentifier id);
+
+  // Same as above, but looks up `id` in `context` instead of the context based
+  // on the anchor widget. Use this when the element lives in a different
+  // context than the anchor widget, e.g. an element in a WebUI that has its own
+  // element context.
+  void SetHighlightedElement(ui::ElementIdentifier id,
+                             ui::ElementContext context);
 
   // The bubble's parent window - this can only be usefully set before creating
   // the bubble's widget. If there is one, the bubble will be stacked above it,
@@ -456,8 +519,15 @@ class VIEWS_EXPORT BubbleDialogDelegate : public DialogDelegate {
   bool accept_events() const { return accept_events_; }
   void set_accept_events(bool accept_events) { accept_events_ = accept_events; }
 
-  // Whether focus can traverse from the anchor view into the bubble. Only
-  // meaningful if there is an anchor view.
+  // Whether the bubble accepts drag and drop.
+  bool accept_drag_drop() const { return accept_drag_drop_; }
+  void set_accept_drag_drop(bool accept_drag_drop) {
+    accept_drag_drop_ = accept_drag_drop;
+  }
+
+  // Whether focus can traverse from the anchor into the bubble. Only meaningful
+  // if there is an anchor view, or an anchor that is a non-Views TrackedElement
+  // (see ui::AnchoredDialogRegistry).
   // TODO(pbos): See if this can be inferred from if the bubble is activatable
   // or if there's anything focusable within the dialog. This is currently used
   // for bubbles that should never receive focus and we should be able have
@@ -468,6 +538,7 @@ class VIEWS_EXPORT BubbleDialogDelegate : public DialogDelegate {
   // if fixing that bug removes the need for this for other dialogs.
   void set_focus_traversable_from_anchor_view(bool focusable) {
     focus_traversable_from_anchor_view_ = focusable;
+    UpdateAnchoredDialogRegistration();
   }
 
   // If this is true and either:
@@ -491,9 +562,7 @@ class VIEWS_EXPORT BubbleDialogDelegate : public DialogDelegate {
   void SetBackgroundColor(ui::ColorVariant color);
 
   // TODO(crbug.com/431219296): Deprecate after API migration.
-  gfx::Insets footnote_margins() const {
-    return frame_margins().footnote.value_or(gfx::Insets());
-  }
+  gfx::Insets footnote_margins() const { return frame_margins().footnote; }
 
   // Sets the content margins to a default picked for smaller bubbles.
   void UseCompactMargins();
@@ -539,6 +608,17 @@ class VIEWS_EXPORT BubbleDialogDelegate : public DialogDelegate {
   // Override this method if you want to position the bubble regardless of its
   // anchor, while retaining the other anchor view logic.
   virtual gfx::Rect GetBubbleBounds();
+
+  using GetAvailableScreenBoundsCallback =
+      BubbleFrameView::GetAvailableScreenBoundsCallback;
+
+  // This sets the callback to customize how the BubbleFrameView calculates the
+  // available screen bounds. When it is not set, the default implementation in
+  // BubbleFrameView is used.
+  void set_available_screen_bounds_callback(
+      GetAvailableScreenBoundsCallback callback) {
+    available_screen_bounds_callback_ = std::move(callback);
+  }
 
  protected:
   // A helper class for logging UMA metrics related to bubbles.
@@ -606,6 +686,12 @@ class VIEWS_EXPORT BubbleDialogDelegate : public DialogDelegate {
   virtual void OnWidgetVisibilityChanged(Widget* widget, bool visible) {}
 
  private:
+  static Widget* CreateBubbleInternal(
+      BubbleDialogDelegate* delegate,
+      Widget::InitParams::Ownership ownership,
+      base::OnceCallback<void(Widget::ClosedReason)> on_close =
+          base::NullCallback());
+
   class AnchorViewObserver;
   class AnchorWidgetObserver;
   class BubbleWidgetObserver;
@@ -614,8 +700,13 @@ class VIEWS_EXPORT BubbleDialogDelegate : public DialogDelegate {
                            VisibleWidgetShowsInkDropOnAttaching);
   FRIEND_TEST_ALL_PREFIXES(BubbleDialogDelegateViewTest,
                            AttachedWidgetShowsInkDropWhenVisible);
+  FRIEND_TEST_ALL_PREFIXES(BubbleDialogDelegateViewTest, HighlightPriority);
   FRIEND_TEST_ALL_PREFIXES(BubbleDialogDelegateViewTest,
                            DelayedHighlightByElement);
+  FRIEND_TEST_ALL_PREFIXES(BubbleDialogDelegateViewTest,
+                           HighlightByElementInExplicitContext);
+  FRIEND_TEST_ALL_PREFIXES(BubbleDialogDelegateViewTest,
+                           AnchorChangeChangesHighlight);
   FRIEND_TEST_ALL_PREFIXES(BubbleDialogDelegateViewTest,
                            MultipleBubbleAnchorHighlightTestInOrder);
   FRIEND_TEST_ALL_PREFIXES(BubbleDialogDelegateViewTest,
@@ -652,6 +743,13 @@ class VIEWS_EXPORT BubbleDialogDelegate : public DialogDelegate {
   void UpdateHighlightedButton(bool highlight);
 
   void SetAnchoredDialogKey();
+  void ClearAnchoredDialogKey();
+
+  // Keeps `anchored_dialog_registration_` in sync: a bubble that is anchored to
+  // a non-Views TrackedElement is inserted into that element's focus order
+  // while it is visible and focus-traversable from its anchor. Called whenever
+  // any of these might have changed.
+  void UpdateAnchoredDialogRegistration();
 
   gfx::Rect GetDesiredBubbleBounds();
 
@@ -659,16 +757,20 @@ class VIEWS_EXPORT BubbleDialogDelegate : public DialogDelegate {
   void SetResolvedHighlightedElement(ui::TrackedElement* element);
 
   BubbleBorder::Arrow arrow_ = BubbleBorder::NONE;
-  BubbleBorder::Shadow shadow_;
+  ShadowConfiguration shadow_config_;
+  BorderStyle border_style_;
   ui::ColorVariant color_ = ui::kColorBubbleBackground;
   raw_ptr<Widget> anchor_widget_ = nullptr;
-  raw_ptr<ui::TrackedElement> anchor_tracked_element_ = nullptr;
+  ui::SafeElementReference anchor_tracked_element_;
+  // Set while this bubble is in the focus order of `anchor_tracked_element_`.
+  std::unique_ptr<ui::AnchoredDialogRegistry::Registration>
+      anchored_dialog_registration_;
   std::unique_ptr<AnchorViewObserver> anchor_view_observer_;
   std::unique_ptr<AnchorWidgetObserver> anchor_widget_observer_;
   std::unique_ptr<BubbleWidgetObserver> bubble_widget_observer_;
   bool adjust_if_offscreen_ = true;
   bool focus_traversable_from_anchor_view_ = true;
-  ViewTracker highlighted_button_tracker_;
+  bool use_anchor_window_bounds_ = true;
   std::optional<ui::ElementTracker::Subscription>
       highlighted_element_shown_subscription_;
   ui::SafeElementReference highlighted_element_tracker_;
@@ -685,13 +787,14 @@ class VIEWS_EXPORT BubbleDialogDelegate : public DialogDelegate {
   bool close_on_deactivate_ = true;
   std::unique_ptr<CloseOnDeactivatePin::Pins> close_on_deactivate_pins_;
 
-  // Whether the |anchor_widget_| (or the |highlighted_button_tracker_|, when
+  // Whether the anchor (or the `highlighted_element_tracker_`, when
   // provided) should be highlighted when this bubble is shown.
   bool highlight_button_when_shown_ = true;
 
   mutable std::optional<gfx::Rect> anchor_rect_;
 
   bool accept_events_ = true;
+  bool accept_drag_drop_ = true;
   gfx::NativeView parent_window_ = gfx::NativeView();
 
   // By default, all BubbleDialogDelegates have parent windows.
@@ -704,7 +807,7 @@ class VIEWS_EXPORT BubbleDialogDelegate : public DialogDelegate {
   std::unique_ptr<ui::BubbleCloser> mac_bubble_closer_;
 #endif
 
-  // Used to ensure the button remains anchored while this dialog is open.
+  // Used to ensure the button remains highlighted while this dialog is open.
   std::optional<Button::ScopedAnchorHighlight> button_anchor_highlight_;
   // Same if going via TrackedElement.
   std::unique_ptr<ui::ElementHighlighter::Highlight> element_anchor_highlight_;
@@ -719,6 +822,8 @@ class VIEWS_EXPORT BubbleDialogDelegate : public DialogDelegate {
 
   // Cumulated time of bubble being visible.
   base::TimeDelta bubble_shown_duration_;
+
+  GetAvailableScreenBoundsCallback available_screen_bounds_callback_;
 };
 
 // BubbleDialogDelegateView is a BubbleDialogDelegate that is also a View.
@@ -745,17 +850,19 @@ class VIEWS_EXPORT BubbleDialogDelegateView : public View,
   }
 
   // Create and initialize the bubble Widget(s) with proper bounds.
-  // Like BubbleDialogDelegate::CreateBubble, the default ownership for now is
-  // NATIVE_WIDGET_OWNS_WIDGET. If any other ownership mode is used, the
-  // returned Widget's lifetime must be managed by the caller. This is usually
-  // done by wrapping the pointer as a unique_ptr using base::WrapUnique().
+  // Like BubbleDialogDelegate::CreateBubbleDeprecated, the default ownership
+  // for now is NATIVE_WIDGET_OWNS_WIDGET. If any other ownership mode is used,
+  // the returned Widget's lifetime must be managed by the caller. This is
+  // usually done by wrapping the pointer as a unique_ptr using
+  // base::WrapUnique().
   template <typename T>
   static Widget* CreateBubble(
       std::unique_ptr<T> delegate,
       Widget::InitParams::Ownership ownership =
           Widget::InitParams::NATIVE_WIDGET_OWNS_WIDGET) {
     CHECK(IsBubbleDialogDelegateView<T>(delegate.get()));
-    return BubbleDialogDelegate::CreateBubble(std::move(delegate), ownership);
+    return BubbleDialogDelegate::CreateBubbleDeprecated(std::move(delegate),
+                                                        ownership);
   }
   static Widget* CreateBubble(
       BubbleDialogDelegateView* bubble_delegate,
@@ -770,7 +877,10 @@ class VIEWS_EXPORT BubbleDialogDelegateView : public View,
       BubbleBorder::Arrow arrow = views::BubbleBorder::TOP_LEFT,
       BubbleBorder::Shadow shadow = BubbleBorder::DIALOG_SHADOW,
       bool autosize = false)
-      : BubbleDialogDelegateView(anchor_view, arrow, shadow, autosize) {}
+      : BubbleDialogDelegateView(BubbleAnchor(anchor_view),
+                                 arrow,
+                                 shadow,
+                                 autosize) {}
 
   BubbleDialogDelegateView(const BubbleDialogDelegateView&) = delete;
   BubbleDialogDelegateView& operator=(const BubbleDialogDelegateView&) = delete;
@@ -828,7 +938,6 @@ class VIEWS_EXPORT BubbleDialogDelegateView : public View,
   friend class ::NetworkProfileBubbleView;
   friend class ::PageInfoBubbleViewBase;
   friend class ::PermissionPromptBaseView;
-  friend class ::PluginVmInstallerView;
   friend class ::ProfileMenuViewBase;
   friend class ::RemoveSuggestionBubbleDialogDelegateView;
   friend class ::StoragePressureBubbleView;
@@ -841,7 +950,6 @@ class VIEWS_EXPORT BubbleDialogDelegateView : public View,
   friend class ::WebUIBubbleDialogView;
   FRIEND_TEST_ALL_PREFIXES(::InProcessBrowserTest,
                            RunsScheduledLayoutOnAnchoredBubbles);
-  friend class ::ambient_signin::AmbientSigninBubbleView;
   friend class ::arc::ArcSplashScreenDialogView;
   friend class ::arc::BaseDialogDelegateView;
   friend class ::arc::ResizeConfirmationDialogView;
@@ -867,8 +975,6 @@ class VIEWS_EXPORT BubbleDialogDelegateView : public View,
   friend class ::ash::TrayBubbleView;
   FRIEND_TEST_ALL_PREFIXES(::ash::OverviewSessionTest,
                            DoNotHideBubbleTransient);
-  FRIEND_TEST_ALL_PREFIXES(::ash::ResizeShadowAndCursorTest,
-                           DefaultCursorOnBubbleWidgetCorners);
   FRIEND_TEST_ALL_PREFIXES(::ash::SnapGroupOverviewTest,
                            BubbleTransientIsVisibleInOverview);
   FRIEND_TEST_ALL_PREFIXES(
@@ -888,7 +994,6 @@ class VIEWS_EXPORT BubbleDialogDelegateView : public View,
   friend class ::lens::LensRegionSearchInstructionsView;
   friend class ::media_router::CastDialogView;
   friend class ::media_router::MediaRemotingDialogView;
-  friend class ::send_tab_to_self::SendTabToSelfToolbarBubbleView;
   friend class ::toasts::ToastView;
   friend class ::ui::ime::AnnouncementView;
   friend class ::ui::ime::CandidateWindowView;
@@ -927,10 +1032,21 @@ class VIEWS_EXPORT BubbleDialogDelegateView : public View,
   // argument. Unless on Mac when the bubble needs to use Views base shadow,
   // override it with suitable bubble border type.
   explicit BubbleDialogDelegateView(
-      BubbleAnchor anchor = nullptr,
+      BubbleAnchor anchor = {},
       BubbleBorder::Arrow arrow = views::BubbleBorder::TOP_LEFT,
       BubbleBorder::Shadow shadow = BubbleBorder::DIALOG_SHADOW,
       bool autosize = false);
+
+  // Compat alias for old type.
+  explicit BubbleDialogDelegateView(
+      views::View* anchor_view,
+      BubbleBorder::Arrow arrow = views::BubbleBorder::TOP_LEFT,
+      BubbleBorder::Shadow shadow = BubbleBorder::DIALOG_SHADOW,
+      bool autosize = false)
+      : BubbleDialogDelegateView(BubbleAnchor(anchor_view),
+                                 arrow,
+                                 shadow,
+                                 autosize) {}
 
   static BddvPassKey CreatePassKey() { return BddvPassKey(); }
 };
@@ -965,7 +1081,8 @@ VIEW_BUILDER_PROPERTY(int, DefaultButton)
 VIEW_BUILDER_METHOD(SetButtonLabel, ui::mojom::DialogButton, std::u16string)
 VIEW_BUILDER_METHOD(SetButtonEnabled, ui::mojom::DialogButton, bool)
 VIEW_BUILDER_METHOD(set_margins, gfx::Insets)
-VIEW_BUILDER_METHOD(set_frame_margins, const DialogDelegate::FrameMargins&)
+VIEW_BUILDER_METHOD(set_frame_margins,
+                    const DialogDelegate::FrameMarginsParams&)
 VIEW_BUILDER_METHOD(set_use_round_corners, bool)
 VIEW_BUILDER_METHOD(set_corner_radius, int)
 VIEW_BUILDER_METHOD(set_draggable, bool)

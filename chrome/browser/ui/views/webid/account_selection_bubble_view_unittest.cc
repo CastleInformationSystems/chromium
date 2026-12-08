@@ -13,6 +13,7 @@
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "chrome/browser/ui/views/controls/hover_button.h"
@@ -40,6 +41,7 @@
 #include "ui/events/base_event_utils.h"
 #include "ui/events/event.h"
 #include "ui/gfx/image/image_unittest_util.h"
+#include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/controls/button/checkbox.h"
 #include "ui/views/controls/button/md_text_button.h"
@@ -74,9 +76,11 @@ class FakeTabInterface : public tabs::MockTabInterface {
   content::WebContents* GetContents() const override { return contents_; }
   bool IsActivated() const override { return true; }
   bool CanShowModalUI() const override { return true; }
+  ui::UnownedUserDataHost& GetUnownedUserDataHost() override { return host_; }
 
  private:
   raw_ptr<content::WebContents> contents_;
+  ui::UnownedUserDataHost host_;
 };
 
 class FakeFedCmAccountSelectionView : public FedCmAccountSelectionView {
@@ -448,6 +452,10 @@ class AccountSelectionBubbleViewTest : public ChromeViewsTestBase,
     ASSERT_TRUE(button);
     EXPECT_EQ(button->GetText(),
               l10n_util::GetStringUTF16(IDS_SIGNIN_CONTINUE));
+    EXPECT_EQ(
+        button->GetViewAccessibility().GetCachedName(),
+        l10n_util::GetStringUTF16(IDS_SIGNIN_CONTINUE) + u", " +
+            l10n_util::GetStringUTF16(IDS_ACCOUNT_SELECTION_OPENS_IN_NEW_TAB));
   }
 
   void TestErrorDialog(const std::u16string expected_title,
@@ -773,7 +781,7 @@ TEST_F(AccountSelectionBubbleViewTest,
   views::MdTextButton* button =
       static_cast<views::MdTextButton*>(chooser_children[1]);
   ASSERT_TRUE(button);
-  EXPECT_EQ(*(button->GetBgColorOverrideDeprecated()), bg_color);
+  EXPECT_EQ(button->GetBgColorOverride(), bg_color);
 }
 
 TEST_F(AccountSelectionBubbleViewTest,
@@ -810,7 +818,7 @@ TEST_F(AccountSelectionBubbleViewTest,
       static_cast<views::MdTextButton*>(chooser_children[1]);
   ASSERT_TRUE(button);
   // The button color is not customized by the IDP.
-  EXPECT_FALSE(button->GetBgColorOverrideDeprecated());
+  EXPECT_FALSE(button->GetBgColorOverride());
 }
 
 TEST_F(AccountSelectionBubbleViewTest, Verifying) {
@@ -1145,10 +1153,6 @@ TEST_F(AccountSelectionBubbleViewTest, MultipleReturningAccounts) {
 
 TEST_F(AccountSelectionBubbleViewTest,
        MultipleReturningAccountsWithTimestamps) {
-  const std::vector<std::string> kAccountSuffixes1 = {"new1", "returning1",
-                                                      "returning2"};
-  const std::vector<std::string> kAccountSuffixes2 = {"new2", "returning3",
-                                                      "returning4"};
   std::vector<IdentityProviderDataPtr> idp_list = {
       base::MakeRefCounted<content::IdentityProviderData>(
           kIdpForDisplay, content::IdentityProviderMetadata(),
@@ -1593,6 +1597,35 @@ TEST_F(AccountSelectionInteractionTest, ClickProtectionButtonState) {
                                   gfx::Point(), base::TimeTicks(),
                                   ui::EF_LEFT_MOUSE_BUTTON, 0));
   EXPECT_FALSE(account_hover_button->HasBeenClicked());
+}
+
+TEST_F(AccountSelectionInteractionTest, SynchronousDestruction) {
+  const std::vector<std::string> kAccountSuffixes = {"1", "2", "3"};
+  CreateAndShowMultiAccountPicker(kAccountSuffixes);
+
+  AccountHoverButton* account_hover_button =
+      static_cast<AccountHoverButton*>(GetFirstAccountHoverButton());
+  IdentityRequestAccountPtr account =
+      CreateTestIdentityRequestAccount("1", idp_data_, LoginState::kSignUp);
+
+  base::WeakPtr<AccountHoverButton> weak_button =
+      account_hover_button->GetWeakPtrForTesting();
+
+  // Set up a callback that destroys the bubble view.
+  account_hover_button->SetCallbackForTesting(
+      base::BindLambdaForTesting([&](const ui::Event& event) {
+        // This will destroy the AccountSelectionBubbleView and the button.
+        account_selection_view_->Close(true, false);
+        return false;
+      }));
+
+  // Create mouse event
+  ui::MouseEvent event(ui::EventType::kMousePressed, gfx::Point(), gfx::Point(),
+                       base::TimeTicks(), ui::EF_LEFT_MOUSE_BUTTON, 0);
+
+  // This should not crash.
+  account_hover_button->OnPressed(event);
+  EXPECT_FALSE(weak_button);
 }
 
 }  //  namespace webid

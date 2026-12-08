@@ -16,6 +16,7 @@
 #import "components/omnibox/browser/autocomplete_scheme_classifier.h"
 #import "components/omnibox/browser/omnibox_text_util.h"
 #import "components/search_engines/util.h"
+#import "components/send_tab_to_self/features.h"
 #import "ios/chrome/browser/autocomplete/model/autocomplete_scheme_classifier_impl.h"
 #import "ios/chrome/browser/crash_report/model/crash_reporter_url_observer.h"
 #import "ios/chrome/browser/incognito_reauth/ui_bundled/incognito_reauth_scene_agent.h"
@@ -32,11 +33,13 @@
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/tab_insertion/model/tab_insertion_browser_agent.h"
 #import "ios/chrome/browser/url_loading/model/scene_url_loading_service.h"
+#import "ios/chrome/browser/url_loading/model/url_interceptor.h"
 #import "ios/chrome/browser/url_loading/model/url_loading_notifier_browser_agent.h"
 #import "ios/chrome/browser/url_loading/model/url_loading_params.h"
 #import "ios/chrome/browser/url_loading/model/url_loading_util.h"
 #import "ios/chrome/browser/web/model/load_timing_tab_helper.h"
 #import "net/base/url_util.h"
+#import "ui/base/mojom/window_open_disposition.mojom-shared.h"
 
 namespace {
 
@@ -140,6 +143,10 @@ UrlLoadingBrowserAgent::UrlLoadingBrowserAgent(Browser* browser)
 
 UrlLoadingBrowserAgent::~UrlLoadingBrowserAgent() {}
 
+base::WeakPtr<UrlLoadingBrowserAgent> UrlLoadingBrowserAgent::AsWeakPtr() {
+  return weak_ptr_factory_.GetWeakPtr();
+}
+
 void UrlLoadingBrowserAgent::SetSceneService(
     SceneUrlLoadingService* scene_service) {
   scene_service_ = scene_service;
@@ -154,12 +161,35 @@ void UrlLoadingBrowserAgent::SetIncognitoLoader(
   incognito_loader_ = loader;
 }
 
+bool UrlLoadingBrowserAgent::AddInterceptor(
+    const GURL& url,
+    std::unique_ptr<URLInterceptor> interceptor) {
+  if (!scene_service_) {
+    return false;
+  }
+  return scene_service_->AddInterceptor(url, std::move(interceptor));
+}
+
+void UrlLoadingBrowserAgent::RemoveInterceptor(const GURL& url) {
+  if (!scene_service_) {
+    return;
+  }
+  scene_service_->RemoveInterceptor(url);
+}
+
 void UrlLoadingBrowserAgent::Load(const UrlLoadParams& params) {
+  if (scene_service_) {
+    if (scene_service_->OnIntercept(params)) {
+      return;
+    }
+  }
+
   // Apply any override load strategy and dispatch.
   switch (params.load_strategy) {
     case UrlLoadStrategy::ALWAYS_NEW_FOREGROUND_TAB: {
       UrlLoadParams fixed_params = params;
-      fixed_params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+      fixed_params.disposition =
+          ui::mojom::WindowOpenDisposition::kNewForegroundTab;
       Dispatch(fixed_params);
       break;
     }
@@ -203,14 +233,14 @@ void UrlLoadingBrowserAgent::LoadUrlInCurrentTab(const UrlLoadParams& params) {
 void UrlLoadingBrowserAgent::Dispatch(const UrlLoadParams& params) {
   // Then dispatch.
   switch (params.disposition) {
-    case WindowOpenDisposition::NEW_BACKGROUND_TAB:
-    case WindowOpenDisposition::NEW_FOREGROUND_TAB:
+    case ui::mojom::WindowOpenDisposition::kNewBackgroundTab:
+    case ui::mojom::WindowOpenDisposition::kNewForegroundTab:
       LoadUrlInNewTab(params);
       break;
-    case WindowOpenDisposition::CURRENT_TAB:
+    case ui::mojom::WindowOpenDisposition::kCurrentTab:
       LoadUrlInCurrentTab(params);
       break;
-    case WindowOpenDisposition::SWITCH_TO_TAB:
+    case ui::mojom::WindowOpenDisposition::kSwitchToTab:
       SwitchToTab(params);
       break;
     default:
@@ -235,8 +265,7 @@ void UrlLoadingBrowserAgent::LoadUrlInTab(const UrlLoadParams& params,
 
   ProfileIOS* profile = browser_->GetProfile();
 
-  notifier_->TabWillLoadUrl(web_params.url, web_params.transition_type,
-                            web_state);
+  notifier_->TabWillLoadUrl(params, web_state);
 
   // NOTE: This check for the Crash Host URL is here to avoid the URL from
   // ending up in the history causing the app to crash at every subsequent
@@ -269,7 +298,8 @@ void UrlLoadingBrowserAgent::LoadUrlInTab(const UrlLoadParams& params,
 
     if (!target_web_state) {
       UrlLoadParams fixed_params = params;
-      fixed_params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+      fixed_params.disposition =
+          ui::mojom::WindowOpenDisposition::kNewForegroundTab;
       fixed_params.in_incognito = profile->IsOffTheRecord();
       Load(fixed_params);
     } else {
@@ -501,6 +531,8 @@ void UrlLoadingBrowserAgent::LoadUrlInNewTabImpl(
 
   web::WebState* web_state =
       insertion_agent->InsertWebState(params.web_params, insertion_params);
+
+  notifier_->TabWillLoadUrl(params, web_state->GetWeakPtr());
 
   // If the tab was created as "unrealized" (e.g. `instant_load`
   // being false) then do not force a load. The tab will load

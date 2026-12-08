@@ -38,8 +38,10 @@
 #include "base/metrics/histogram_macros.h"
 #include "base/types/optional_util.h"
 #include "cc/animation/animation_timeline.h"
+#include "cc/animation/keyframe_effect.h"
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/public/platform/task_type.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_animation_play_state.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_timeline_range_offset.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_cssnumericvalue_double.h"
 #include "third_party/blink/renderer/core/animation/animation_effect.h"
@@ -53,6 +55,7 @@
 #include "third_party/blink/renderer/core/animation/document_timeline.h"
 #include "third_party/blink/renderer/core/animation/element_animations.h"
 #include "third_party/blink/renderer/core/animation/keyframe_effect.h"
+#include "third_party/blink/renderer/core/animation/keyframe_effect_model.h"
 #include "third_party/blink/renderer/core/animation/pending_animations.h"
 #include "third_party/blink/renderer/core/animation/scroll_timeline.h"
 #include "third_party/blink/renderer/core/animation/scroll_timeline_util.h"
@@ -203,32 +206,6 @@ Animation::AnimationClassPriority AnimationPriority(
   return priority;
 }
 
-void RecordCompositorAnimationFailureReasons(
-    CompositorAnimations::FailureReasons failure_reasons) {
-  // UMA_HISTOGRAM_ENUMERATION requires that the enum_max must be strictly
-  // greater than the sample value. kFailureReasonCount doesn't include the
-  // kNoFailure value but the histograms do so adding the +1 is necessary.
-  // TODO(dcheng): Fix https://crbug.com/705169 so this isn't needed.
-  constexpr uint32_t kFailureReasonEnumMax =
-      CompositorAnimations::kFailureReasonCount + 1;
-
-  if (failure_reasons == CompositorAnimations::kNoFailure) {
-    UMA_HISTOGRAM_ENUMERATION(
-        "Blink.Animation.CompositedAnimationFailureReason",
-        CompositorAnimations::kNoFailure, kFailureReasonEnumMax);
-    return;
-  }
-
-  for (uint32_t i = 0; i < CompositorAnimations::kFailureReasonCount; i++) {
-    unsigned val = 1 << i;
-    if (failure_reasons & val) {
-      UMA_HISTOGRAM_ENUMERATION(
-          "Blink.Animation.CompositedAnimationFailureReason", i + 1,
-          kFailureReasonEnumMax);
-    }
-  }
-}
-
 // Helper function to record both UMA histogram and UseCounter for animation
 // types
 void RecordAnimationTypeAndUseCounter(BlinkAnimationType animation_type,
@@ -341,6 +318,14 @@ class ScopedCommitStylesTiming {
 // Consider boundaries aligned if they round to the same integer pixel value.
 const double kScrollBoundaryTolerance = 0.5;
 
+// Returns true if none of the values of `effect` can change while it's in play,
+// e.g. for a `mix-blend-mode: plus-lighter` to `plus-lighter` animation. Such
+// an effect can only change at a phase boundary.
+bool HasOnlyStaticProperties(const KeyframeEffect* effect) {
+  const Element* target = effect ? effect->EffectTarget() : nullptr;
+  return target && effect->Model()->DynamicProperties(target).empty();
+}
+
 }  // namespace
 
 // static
@@ -437,7 +422,7 @@ Animation::Animation(ExecutionContext* execution_context,
       pending_finish_notification_(false),
       has_queued_microtask_(false),
       outdated_(false),
-      finished_(true),
+      inactive_(true),
       committed_finish_notification_(false),
       compositor_state_(nullptr),
       compositor_pending_(false),
@@ -529,8 +514,7 @@ bool Animation::ConvertCSSNumberishToTime(
           numberish->GetAsCSSNumericValue()->to(
               CSSPrimitiveValue::UnitType::kPercentage);
       if (!numberish_as_percentage) {
-        exception_state.ThrowDOMException(
-            DOMExceptionCode::kNotSupportedError,
+        exception_state.ThrowTypeError(
             StrCat({"Invalid ", variable_name,
                     ". CSSNumericValue must be a percentage for progress based "
                     "animations."}));
@@ -541,8 +525,7 @@ bool Animation::ConvertCSSNumberishToTime(
           (numberish_as_percentage->value() / 100) * timeline_duration_.value();
       return true;
     } else {
-      exception_state.ThrowDOMException(
-          DOMExceptionCode::kNotSupportedError,
+      exception_state.ThrowTypeError(
           StrCat({"Invalid ", variable_name, ". Setting ", variable_name,
                   " using absolute time values is not supported for progress "
                   "based animations."}));
@@ -578,8 +561,7 @@ bool Animation::ConvertCSSNumberishToTime(
 
     // TODO (crbug.com/1232181): Look into allowing document timelines to set
     // currentTime and startTime using CSSNumericValues that are percentages.
-    exception_state.ThrowDOMException(
-        DOMExceptionCode::kNotSupportedError,
+    exception_state.ThrowTypeError(
         StrCat({"Invalid ", variable_name,
                 ". CSSNumericValue must be either a number or a time value for "
                 "time based animations."}));
@@ -818,6 +800,16 @@ bool Animation::PreCommit(
     return false;
   }
 
+  Document* document = GetDocument();
+  if (should_start && start_on_compositor && Outdated() && document &&
+      document->Lifecycle().GetState() >= DocumentLifecycle::kPaintClean &&
+      ScriptForbiddenScope::WillBeScriptForbidden()) {
+    // Compositor eligibility can query effect timing, which can force an
+    // on-demand timing update and dirty animation style. Defer while in the
+    // post-paint lifecycle so timing can be serviced before this decision.
+    return false;
+  }
+
   std::optional<int> replaced_cc_animation_id;
   if (should_cancel_on_compositor) {
     if (should_start && GetCompositorAnimation() && !needs_timing_update) {
@@ -836,25 +828,31 @@ bool Animation::PreCommit(
   if (should_start) {
     compositor_group_ = compositor_group;
     if (start_on_compositor) {
-      std::optional<PropertyHandleSet> unsupported_properties_for_tracing;
-      if (TRACE_EVENT_CATEGORY_ENABLED(AnimationTraceCategories())) {
-        unsupported_properties_for_tracing.emplace();
+      // With NewAnimationCompositingChecking, we avoid re-checking if we've
+      // already encountered a failure earlier. This is currently only triggered
+      // with NPW animations, but more will be added for crbug.com/521921835.
+      // TODO(crbug.com/521921835): Add granular mask/pending disposition to
+      // allow for partial re-checks, as well as differentiating partial checks
+      // and full checks, as currently this blurs the two cases.
+      if (!RuntimeEnabledFeatures::NewAnimationCompositingCheckingEnabled() ||
+          compositing_decision_.disposition ==
+              CompositorAnimations::kNoFailure ||
+          compositing_decision_.disposition ==
+              CompositorAnimations::kUnchecked) {
+        CheckCanStartAnimationOnCompositor(paint_artifact_compositor,
+                                           StartOnCompositorReason::kGeneric);
       }
-      CompositorAnimations::FailureReasons failure_reasons =
-          CheckCanStartAnimationOnCompositor(
-              paint_artifact_compositor, StartOnCompositorReason::kGeneric,
-              base::OptionalToPtr(unsupported_properties_for_tracing));
-      last_compositor_failure_reasons_ = failure_reasons;
-      RecordCompositorAnimationFailureReasons(failure_reasons);
 
       // Record animation type metrics
       auto* keyframe_effect = DynamicTo<KeyframeEffect>(content_.Get());
       const bool is_svg_animation =
           keyframe_effect && IsA<SVGElement>(keyframe_effect->EffectTarget());
-      RecordAnimationTypeMetrics(is_svg_animation, failure_reasons,
+      RecordAnimationTypeMetrics(is_svg_animation,
+                                 compositing_decision_.disposition,
                                  GetExecutionContext());
 
-      if (failure_reasons == CompositorAnimations::kNoFailure) {
+      if (compositing_decision_.disposition ==
+          CompositorAnimations::kNoFailure) {
         // We could still have a stale compositor keyframe model ID if
         // a previous cancel failed due to not having a layout object at the
         // time of the cancel operation. The start and stop of an animation
@@ -869,20 +867,50 @@ bool Animation::PreCommit(
       }
 
       compositor_property_animations_have_no_effect_ =
-          failure_reasons & CompositorAnimations::kAnimationHasNoVisibleChange;
+          compositing_decision_.disposition &
+          CompositorAnimations::kAnimationHasNoVisibleChange;
+      // A static effect has no visible change until a phase boundary, so it
+      // doesn't need main thread ticks even if it can't be composited for
+      // another reason, e.g. because it affects an !important property.
       animation_has_no_effect_ =
-          failure_reasons == CompositorAnimations::kAnimationHasNoVisibleChange;
+          compositing_decision_.disposition ==
+              CompositorAnimations::kAnimationHasNoVisibleChange ||
+          (compositor_property_animations_have_no_effect_ &&
+           RuntimeEnabledFeatures::SkipTickingStaticAnimationsEnabled() &&
+           HasOnlyStaticProperties(keyframe_effect));
+      compositing_decision_.ReportHistogramsAndTracing(*this);
 
       DCHECK_EQ(V8AnimationPlayState::Enum::kRunning,
                 CalculateAnimationPlayState());
-      TRACE_EVENT_INSTANT(
-          AnimationTraceCategories(), "Animation",
-          perfetto::Track::FromPointer(this), "data",
-          [&](perfetto::TracedValue context) {
-            inspector_animation_compositor_event::Data(
-                std::move(context), failure_reasons,
-                unsupported_properties_for_tracing.value());
-          });
+    }
+  }
+
+  // If we fail to start an animation on the compositor that animates via a
+  // native paint worklet, then update the corresponding paint status entry.
+  // A preliminary compositing decision made during PrePaint or Paint is a
+  // necessary but insufficient condition for compositing. PreCommit has final
+  // say and if not composited, we need to downgrade the compositor paint
+  // status. An exception on the downgrade for the case of no visible change.
+  // For example, a box with a background-color animation that is outside the
+  // paint apron, might be still in the kNeedsRepaint state. Once painted, the
+  // animation may be able to start on the compositor.
+  NativePaintWorkletReasons npw_reasons = GetNativePaintWorkletReasons();
+  if (!compositor_state_ &&
+      npw_reasons != NativePaintWorkletProperties::kNoPaintWorklet) {
+    KeyframeEffect* keyframe_effect = DynamicTo<KeyframeEffect>(content_.Get());
+    Element* target =
+        keyframe_effect ? keyframe_effect->EffectTarget() : nullptr;
+    ElementAnimations* element_animations =
+        target ? target->GetElementAnimations() : nullptr;
+    if (element_animations) {
+      if (NativePaintWorkletData* npw_data =
+              element_animations->GetBackgroundColorNpwData()) {
+        npw_data->NotifyNotComposited(this);
+      }
+      if (NativePaintWorkletData* npw_data =
+              element_animations->GetClipPathNpwData()) {
+        npw_data->NotifyNotComposited(this);
+      }
     }
   }
 
@@ -998,6 +1026,52 @@ bool Animation::HasLowerCompositeOrdering(
   return animation1->SequenceNumber() < animation2->SequenceNumber();
 }
 
+void Animation::NotifyAnimationStartedAsync(base::TimeDelta monotonic_time,
+                                            Animation::AutoRewind auto_rewind) {
+  DCHECK(compositor_state_);
+  DCHECK(pending_play_);
+
+  double monotonic_animation_start_time = monotonic_time.InSecondsF();
+
+  // Prepare for an effective NotifyReady.
+  compositor_state_->pending_action = CompositorAction::kStart;
+  compositor_state_->start_time.reset();
+
+  AnimationTimeDelta ready_time =
+      ANIMATION_TIME_DELTA_FROM_SECONDS(monotonic_animation_start_time) -
+      TimelineInternal()->ZeroTime();
+  NotifyReady(ready_time);
+
+  double playback_rate = EffectivePlaybackRate();
+
+  compositor_state_->hold_time = hold_time_;
+  compositor_state_->playback_rate = playback_rate;
+
+  cc::Animation* cc_animation = GetCompositorAnimation()->CcAnimation();
+  cc_animation->PlayInternal(base::TimeTicks() + monotonic_time, auto_rewind,
+                             playback_rate);
+}
+
+void Animation::NotifyAnimationPausedAsync(base::TimeDelta monotonic_time) {
+  DCHECK(compositor_state_);
+  DCHECK(pending_pause_);
+
+  double monotonic_animation_start_time = monotonic_time.InSecondsF();
+
+  AnimationTimeDelta ready_time =
+      ANIMATION_TIME_DELTA_FROM_SECONDS(monotonic_animation_start_time) -
+      TimelineInternal()->ZeroTime();
+  NotifyReady(ready_time);
+
+  DCHECK(!start_time_.has_value());
+  compositor_state_->start_time = std::nullopt;
+  compositor_state_->hold_time = hold_time_;
+
+  cc::Animation* cc_animation = GetCompositorAnimation()->CcAnimation();
+  DCHECK(hold_time_);
+  cc_animation->Pause(ComputeCompositorHoldTime().value());
+}
+
 void Animation::NotifyReady(AnimationTimeDelta ready_time) {
   // Complete the pending updates prior to updating the compositor state in
   // order to ensure a correct start time for the compositor state without the
@@ -1077,6 +1151,15 @@ void Animation::CommitPendingPlay(AnimationTimeDelta ready_time) {
   //     animation with the did seek flag set to false, and the synchronously
   //     notify flag set to false.
   UpdateFinishedState(UpdateType::kContinuous, NotificationType::kAsync);
+
+  // Events, e.g. animationstart, aren't dispatched while play-pending (see
+  // IsEventDispatchAllowed()). An animation that doesn't tick on the main
+  // thread (see TimeToEffectChange()) needs a frame to dispatch them now,
+  // rather than at its next effect change.
+  if (animation_has_no_effect_ && content_ && content_->GetEventDelegate() &&
+      RuntimeEnabledFeatures::SkipTickingStaticAnimationsEnabled()) {
+    ForceServiceOnNextFrame();
+  }
 }
 
 // Microtask for pausing an animation.
@@ -1209,6 +1292,18 @@ void Animation::setTimeline(AnimationTimeline* timeline) {
     // infinite.
     if (progress) {
       SetCurrentTimeInternal(progress.value() * EffectEnd());
+    }
+  }
+
+  if (!start_time_ && !hold_time_) {
+    // When switching from a scroll-timeline to a document timeline and play
+    // or pause-pending, we can have no start or hold time since previously
+    // waiting on an auto-aligned start time. Force a hold time by calling back
+    // into pause or play depending on the pending task.
+    if (pending_pause_) {
+      PauseInternal(ASSERT_NO_EXCEPTION);
+    } else if (pending_play_) {
+      PlayInternal(AutoRewind::kEnabled, ASSERT_NO_EXCEPTION);
     }
   }
 
@@ -1366,7 +1461,8 @@ void Animation::setEffect(AnimationEffect* new_effect) {
   if (new_effect == old_effect)
     return;
 
-  if (old_effect) {
+  if (old_effect &&
+      !RuntimeEnabledFeatures::SyncCrossDocumentAnimationTimingEnabled()) {
     Element* old_target = nullptr;
     Element* new_target = nullptr;
     if (auto* keyframe_effect = DynamicTo<KeyframeEffect>(new_effect)) {
@@ -1705,8 +1801,11 @@ void Animation::PlayInternal(AutoRewind auto_rewind,
   bool has_pending_ready_promise = false;
   bool has_finite_timeline =
       timeline_ && !timeline_->IsMonotonicallyIncreasing();
+  // TODO(crbug.com/519573765): Update web-animations-2 spec to include
+  // force_rewind.
+  bool force_rewind = auto_rewind == AutoRewind::kForced;
   bool enable_seek =
-      auto_rewind == AutoRewind::kEnabled && !has_finite_timeline;
+      auto_rewind != AutoRewind::kDisabled && !has_finite_timeline;
 
   // 7. Perform the steps corresponding to the first matching condition from the
   //    following, if any:
@@ -1736,20 +1835,23 @@ void Animation::PlayInternal(AutoRewind auto_rewind,
   double effective_playback_rate = EffectivePlaybackRate();
   std::optional<AnimationTimeDelta> current_time = CurrentTimeInternal();
   std::optional<AnimationTimeDelta> effect_end = EffectEnd();
-  if (effective_playback_rate > 0 && enable_seek &&
-      (!current_time || current_time < AnimationTimeDelta() ||
-       current_time >= effect_end)) {
+  if (effective_playback_rate > 0 &&
+      (enable_seek && ((!current_time || current_time < AnimationTimeDelta() ||
+                        current_time >= effect_end) ||
+                       force_rewind))) {
     hold_time_ = AnimationTimeDelta();
-  } else if (effective_playback_rate < 0 && enable_seek &&
-             (!current_time || current_time <= AnimationTimeDelta() ||
-              current_time > EffectEnd())) {
-    if (EffectEnd().is_inf()) {
+  } else if (effective_playback_rate < 0 &&
+             (enable_seek &&
+              ((!current_time || current_time <= AnimationTimeDelta() ||
+                current_time > effect_end) ||
+               force_rewind))) {
+    if (effect_end->is_inf()) {
       exception_state.ThrowDOMException(
           DOMExceptionCode::kInvalidStateError,
           "Cannot play reversed Animation with infinite target effect end.");
       return;
     }
-    hold_time_ = EffectEnd();
+    hold_time_ = effect_end;
   } else if (effective_playback_rate == 0 && !current_time) {
     hold_time_ = AnimationTimeDelta();
   }
@@ -1828,10 +1930,23 @@ void Animation::PlayInternal(AutoRewind auto_rewind,
   pending_play_ = true;
 
   // Blink specific implementation details.
-  finished_ = false;
+  inactive_ = false;
   committed_finish_notification_ = false;
   SetOutdated();
-  SetCompositorPending(CompositorPendingReason::kPendingUpdate);
+
+  CompositorPendingReason reason = CompositorPendingReason::kPendingUpdate;
+  if (RuntimeEnabledFeatures::CompositorTimelineTriggerEnabled() &&
+      !triggers_.empty() && HasActiveAnimationsOnCompositor()) {
+    // If this is a triggered animation, we may have already created a
+    // compositor animation that is sitting "idle" on the compositor thread.
+    // As such, PreCommit may not see a need to create a playing compositor
+    // animation and fail to fulfil this play request.
+    // This cancel ensures that we fulfil this play request even if PreCommit
+    // can't detect any timing changes that warrant creating a playing
+    // animation.
+    reason = CompositorPendingReason::kPendingCancel;
+  }
+  SetCompositorPending(reason);
 
   // Update an animation’s finished state. As the finished state may be
   // transient, we defer resolving the finished promise until the next
@@ -1844,11 +1959,12 @@ void Animation::PlayInternal(AutoRewind auto_rewind,
 }
 
 void Animation::reverse(ExceptionState& exception_state) {
-  ReverseInternal(exception_state);
+  ReverseInternal(AutoRewind::kEnabled, exception_state);
 }
 
 // https://www.w3.org/TR/web-animations-1/#reversing-an-animation-section
-void Animation::ReverseInternal(ExceptionState& exception_state) {
+void Animation::ReverseInternal(AutoRewind auto_rewind,
+                                ExceptionState& exception_state) {
   // 1. If there is no timeline associated with animation, or the associated
   //    timeline is inactive throw an "InvalidStateError" DOMException and abort
   //    these steps.
@@ -1876,7 +1992,7 @@ void Animation::ReverseInternal(ExceptionState& exception_state) {
   //    If the steps to play an animation throw an exception, set animation’s
   //    pending playback rate to original pending playback rate and propagate
   //    the exception.
-  PlayInternal(AutoRewind::kEnabled, exception_state);
+  PlayInternal(auto_rewind, exception_state);
   if (exception_state.HadException())
     pending_playback_rate_ = original_pending_playback_rate;
 }
@@ -1939,7 +2055,7 @@ void Animation::UpdateFinishedState(UpdateType update_type,
   // for a new start time.
   if (timeline_ && timeline_->IsScrollTimeline() && pending_play_ &&
       auto_align_start_time_) {
-    finished_ = false;
+    inactive_ = false;
     pending_finish_notification_ = false;
     committed_finish_notification_ = false;
     return;
@@ -2024,12 +2140,12 @@ void Animation::UpdateFinishedState(UpdateType update_type,
     // Previously finished animation may restart so they should be added to
     // pending animations to make sure that a compositor animation is re-created
     // during future PreCommit.
-    if (finished_) {
+    if (inactive_) {
       SetCompositorPending(CompositorPendingReason::kPendingUpdate);
     }
     // 6. If not finished but the current finished promise is already resolved,
     //    create a new promise.
-    finished_ = pending_finish_notification_ = committed_finish_notification_ =
+    inactive_ = pending_finish_notification_ = committed_finish_notification_ =
         false;
     if (finished_promise_ &&
         finished_promise_->GetState() == AnimationPromise::kResolved) {
@@ -2101,6 +2217,7 @@ void Animation::updatePlaybackRate(double playback_rate,
   // 2. Let animation’s pending playback rate be new playback rate.
   V8AnimationPlayState::Enum play_state = CalculateAnimationPlayState();
   pending_playback_rate_ = playback_rate;
+  InvalidateNormalizedTiming();
 
   // 3. Perform the steps corresponding to the first matching condition from
   //    below:
@@ -2116,6 +2233,7 @@ void Animation::updatePlaybackRate(double playback_rate,
     case V8AnimationPlayState::Enum::kIdle:
     case V8AnimationPlayState::Enum::kPaused:
       ApplyPendingPlaybackRate();
+      SetCompositorPending(CompositorPendingReason::kPendingUpdate);
       break;
 
     // 3c If previous play state is finished,
@@ -2249,11 +2367,12 @@ bool Animation::HasPendingActivity() const {
 
   return pending_finished_event_ || pending_cancelled_event_ ||
          pending_remove_event_ || has_pending_promise || can_trigger ||
-         (!finished_ && HasEventListeners(event_type_names::kFinish));
+         pending_finish_notification_ ||
+         (!inactive_ && HasEventListeners(event_type_names::kFinish));
 }
 
 void Animation::ContextDestroyed() {
-  finished_ = true;
+  inactive_ = true;
   pending_finished_event_ = nullptr;
   pending_cancelled_event_ = nullptr;
   pending_remove_event_ = nullptr;
@@ -2346,11 +2465,26 @@ void Animation::ClearOutdated() {
 }
 
 void Animation::SetOutdated() {
-  if (outdated_)
-    return;
-  outdated_ = true;
-  if (timeline_)
-    timeline_->SetOutdatedAnimation(this);
+  if (!outdated_) {
+    outdated_ = true;
+    if (timeline_) {
+      timeline_->SetOutdatedAnimation(this);
+    }
+  }
+  KeyframeEffect* keyframe_effect = DynamicTo<KeyframeEffect>(content_.Get());
+  Element* target = keyframe_effect ? keyframe_effect->EffectTarget() : nullptr;
+  bool cross_document_target =
+      RuntimeEnabledFeatures::SyncCrossDocumentAnimationTimingEnabled() &&
+      target && timeline_ && timeline_->GetDocument() != &target->GetDocument();
+  if (!timeline_ || cross_document_target) {
+    // Animations without a timeline or targeting an element in a different
+    // document from the timeline will not be ticked when the target document
+    // updates its animation timing. Synchronously update so that the animation
+    // is not left in an outdated state, which could trigger a style
+    // invalidation post-style and layout, e.g. mid-paint (see
+    // crbug.com/567645136).
+    Update(kTimingUpdateOnDemand);
+  }
 }
 
 void Animation::ForceServiceOnNextFrame() {
@@ -2361,16 +2495,20 @@ void Animation::ForceServiceOnNextFrame() {
 CompositorAnimations::FailureReasons
 Animation::CheckCanStartAnimationOnCompositor(
     const PaintArtifactCompositor* paint_artifact_compositor,
-    StartOnCompositorReason check_reason,
-    PropertyHandleSet* unsupported_properties_for_tracing) const {
-  CompositorAnimations::FailureReasons reasons =
-      CheckCanStartAnimationOnCompositorInternal();
-  bool for_trigger = check_reason == StartOnCompositorReason::kAnimationTrigger;
+    StartOnCompositorReason start_reason) {
+  // TODO(crbug.com/521921832, crbug.com/521921835): When the V2 enum is
+  // implemented, individual methods should be responsible for clearing only the
+  // flags that they authoritatively check, to allow for more granular checks.
+  compositing_decision_.disposition = CompositorAnimations::kNoFailure;
+
+  CheckCanStartAnimationOnCompositorInternal();
+  bool for_trigger = start_reason == StartOnCompositorReason::kAnimationTrigger;
 
   // An Animation that is not playing will not produce a visual, so there is no
   // reason to composite it, unless it is attached to an animation trigger.
   if (!EffectivelyPlaying() && !for_trigger) {
-    reasons |= CompositorAnimations::kInvalidAnimationOrEffect;
+    compositing_decision_.disposition |=
+        CompositorAnimations::kInvalidAnimationOrEffect;
   }
 
   if (auto* keyframe_effect = DynamicTo<KeyframeEffect>(content_.Get())) {
@@ -2379,31 +2517,34 @@ Animation::CheckCanStartAnimationOnCompositor(
       // composite an effect that is not current, and
       // CheckCanStartAnimationOnCompositor might assert about having some but
       // not all properties if we call it on such an animation.
-      reasons |= CompositorAnimations::kInvalidAnimationOrEffect;
+      compositing_decision_.disposition |=
+          CompositorAnimations::kInvalidAnimationOrEffect;
     }
-    reasons |= keyframe_effect->CheckCanStartAnimationOnCompositor(
-        paint_artifact_compositor, playback_rate_,
-        unsupported_properties_for_tracing);
+    compositing_decision_.disposition |=
+        keyframe_effect->CheckCanStartAnimationOnCompositor(
+            paint_artifact_compositor, compositing_decision_, playback_rate_,
+            start_reason);
   }
-  return reasons;
+  return compositing_decision_.disposition;
 }
 
-CompositorAnimations::FailureReasons
-Animation::CheckCanStartAnimationOnCompositorInternal() const {
-  CompositorAnimations::FailureReasons reasons =
-      CompositorAnimations::kNoFailure;
+void Animation::CheckCanStartAnimationOnCompositorInternal() {
+  if (is_composited_animation_disabled_for_testing_) {
+    compositing_decision_.disposition |=
+        CompositorAnimations::kAcceleratedAnimationsDisabled;
+  }
 
-  if (is_composited_animation_disabled_for_testing_)
-    reasons |= CompositorAnimations::kAcceleratedAnimationsDisabled;
-
-  if (EffectSuppressed())
-    reasons |= CompositorAnimations::kEffectSuppressedByDevtools;
+  if (EffectSuppressed()) {
+    compositing_decision_.disposition |=
+        CompositorAnimations::kEffectSuppressedByDevtools;
+  }
 
   // An Animation with zero playback rate will produce no visual output, so
   // there is no reason to composite it.
   if (TimingCalculations::IsWithinAnimationTimeEpsilon(
           0, EffectivePlaybackRate())) {
-    reasons |= CompositorAnimations::kInvalidAnimationOrEffect;
+    compositing_decision_.disposition |=
+        CompositorAnimations::kInvalidAnimationOrEffect;
   }
 
   // Animation times with large magnitudes cannot be accurately reflected by
@@ -2412,27 +2553,35 @@ Animation::CheckCanStartAnimationOnCompositorInternal() const {
   // after the initial frame.
   std::optional<AnimationTimeDelta> current_time = CurrentTimeInternal();
   if (current_time.has_value() &&
-      !SupportedTimeValue(current_time.value().InMillisecondsF()))
-    reasons |= CompositorAnimations::kEffectHasUnsupportedTimingParameters;
+      !SupportedTimeValue(current_time.value().InMillisecondsF())) {
+    compositing_decision_.disposition |=
+        CompositorAnimations::kEffectHasUnsupportedTimingParameters;
+  }
 
-  if (!CurrentTimeInternal())
-    reasons |= CompositorAnimations::kInvalidAnimationOrEffect;
+  if (!CurrentTimeInternal()) {
+    compositing_decision_.disposition |=
+        CompositorAnimations::kInvalidAnimationOrEffect;
+  }
 
   // Cannot composite an infinite duration animation with a negative playback
   // rate. TODO(crbug.com/1029167): Fix calculation of compositor timing to
   // enable compositing provided the iteration duration is finite. Having an
   // infinite number of iterations in the animation should not impede the
   // ability to composite the animation.
-  if (EffectEnd().is_inf() && EffectivePlaybackRate() < 0)
-    reasons |= CompositorAnimations::kInvalidAnimationOrEffect;
+  if (EffectEnd().is_inf() && EffectivePlaybackRate() < 0) {
+    compositing_decision_.disposition |=
+        CompositorAnimations::kInvalidAnimationOrEffect;
+  }
 
   // An Animation without a timeline effectively isn't playing, so there is no
   // reason to composite it. Additionally, mutating the timeline playback rate
   // is a debug feature available via devtools; we don't support this on the
   // compositor currently and there is no reason to do so.
   if (!timeline_ || (timeline_->IsDocumentTimeline() &&
-                     To<DocumentTimeline>(*timeline_).PlaybackRate() != 1))
-    reasons |= CompositorAnimations::kInvalidAnimationOrEffect;
+                     To<DocumentTimeline>(*timeline_).PlaybackRate() != 1)) {
+    compositing_decision_.disposition |=
+        CompositorAnimations::kInvalidAnimationOrEffect;
+  }
 
   // If the scroll source is not composited, or we have not enabled scroll
   // driven animations on the compositor, fall back to main thread.
@@ -2441,15 +2590,16 @@ Animation::CheckCanStartAnimationOnCompositorInternal() const {
   if (timeline_ && timeline_->IsScrollSnapshotTimeline() &&
       !CompositorAnimations::CanStartScrollTimelineOnCompositor(
           To<ScrollSnapshotTimeline>(*timeline_).ResolvedSource())) {
-    reasons |= CompositorAnimations::kTimelineSourceHasInvalidCompositingState;
+    compositing_decision_.disposition |=
+        CompositorAnimations::kTimelineSourceHasInvalidCompositingState;
   }
 
   // An Animation without an effect cannot produce a visual, so there is no
   // reason to composite it.
-  if (!IsA<KeyframeEffect>(content_.Get()))
-    reasons |= CompositorAnimations::kInvalidAnimationOrEffect;
-
-  return reasons;
+  if (!IsA<KeyframeEffect>(content_.Get())) {
+    compositing_decision_.disposition |=
+        CompositorAnimations::kInvalidAnimationOrEffect;
+  }
 }
 
 bool Animation::EffectivelyPlaying() const {
@@ -2484,30 +2634,59 @@ void Animation::OnActivePhaseStateChange(bool in_active_phase) {
   }
 }
 
-base::TimeDelta Animation::ComputeCompositorTimeOffset() const {
-  if (start_time_ && !PendingInternal())
-    return base::TimeDelta();
+std::optional<base::TimeDelta> Animation::ComputeCompositorHoldTime() const {
+  if (std::optional<AnimationTimeDelta> current_time = CurrentTimeInternal()) {
+    return base::Seconds(current_time.value().InSecondsF());
+  }
+  return std::nullopt;
+}
 
-  double playback_rate = EffectivePlaybackRate();
-  if (!playback_rate)
-    return base::TimeDelta::Max();
+void AnimationCompositingDecisionState::Reset(
+    bool force_enable_tracing_for_test) {
+  disposition = CompositorAnimations::kUnchecked;
+  if (TRACE_EVENT_CATEGORY_ENABLED(AnimationTraceCategories()) ||
+      force_enable_tracing_for_test) {
+    specific_reasons = MakeGarbageCollected<CompositingDecisionDetailsMap>();
+  } else {
+    specific_reasons = nullptr;
+  }
+}
 
-  // Don't set a compositor time offset for progress-based timelines. When we
-  // tick the animation, we pass "absolute" times to cc::KeyframeEffect::Pause.
-  if (timeline_ && timeline_->IsProgressBased()) {
-    return base::TimeDelta();
+void AnimationCompositingDecisionState::ReportHistogramsAndTracing(
+    const Animation& animation) {
+  // UMA_HISTOGRAM_ENUMERATION requires that the enum_max must be strictly
+  // greater than the sample value. kFailureReasonCount doesn't include the
+  // kNoFailure value but the histograms do so adding the +1 is necessary.
+  // TODO(dcheng): Fix https://crbug.com/705169 so this isn't needed.
+  constexpr uint32_t kFailureReasonEnumMax =
+      CompositorAnimations::kFailureReasonCount + 1;
+
+  if (disposition == CompositorAnimations::kNoFailure) {
+    UMA_HISTOGRAM_ENUMERATION(
+        "Blink.Animation.CompositedAnimationFailureReason",
+        CompositorAnimations::kNoFailure, kFailureReasonEnumMax);
+    return;
   }
 
-  bool reversed = playback_rate < 0;
+  for (uint32_t i = 0; i < CompositorAnimations::kFailureReasonCount; i++) {
+    unsigned val = 1 << i;
+    if (disposition & val) {
+      UMA_HISTOGRAM_ENUMERATION(
+          "Blink.Animation.CompositedAnimationFailureReason", i + 1,
+          kFailureReasonEnumMax);
+    }
+  }
 
-  std::optional<AnimationTimeDelta> current_time = CurrentTimeInternal();
-  if (!current_time)
-    return base::TimeDelta();
-
-  double time_offset_s =
-      reversed ? EffectEnd().InSecondsF() - current_time.value().InSecondsF()
-               : current_time.value().InSecondsF();
-  return base::Seconds(time_offset_s / fabs(playback_rate));
+  if (specific_reasons) {
+    TRACE_EVENT_INSTANT(
+        AnimationTraceCategories(), "Animation",
+        perfetto::NamedTrack::FromPointer("blink::Animation", &animation),
+        "data", [&](perfetto::TracedValue context) {
+          inspector_animation_compositor_event::Data(
+              std::move(context), disposition, *specific_reasons);
+        });
+    specific_reasons = nullptr;
+  }
 }
 
 void Animation::MarkPendingIfCompositorPropertyAnimationChanges(
@@ -2556,10 +2735,10 @@ void Animation::OnPaintWorkletImageCreated() {
 
 void Animation::StartAnimationOnCompositor(
     const PaintArtifactCompositor* paint_artifact_compositor,
-    StartOnCompositorReason check_reason) {
-  DCHECK_EQ(CheckCanStartAnimationOnCompositor(paint_artifact_compositor,
-                                               check_reason, nullptr),
-            CompositorAnimations::kNoFailure);
+    StartOnCompositorReason start_reason) {
+  CHECK_EQ(compositing_decision_.disposition, CompositorAnimations::kNoFailure);
+  DCHECK(start_reason != StartOnCompositorReason::kAnimationTrigger ||
+         !Playing());
 
   // If PlaybackRate is 0, then we will run into divide by 0 issues.
   DCHECK(!TimingCalculations::IsWithinAnimationTimeEpsilon(
@@ -2568,10 +2747,10 @@ void Animation::StartAnimationOnCompositor(
   bool reversed = EffectivePlaybackRate() < 0;
 
   std::optional<AnimationTimeDelta> start_time;
-  base::TimeDelta time_offset = base::TimeDelta();
+  std::optional<base::TimeDelta> hold_time;
 
-  // Start the animation on the compositor with either a start time or time
-  // offset. The start time is used for synchronous updates where the
+  // Start the animation on the compositor with either a start time or a
+  // hold time. The start time is used for synchronous updates where the
   // compositor start time must be in precise alignment with the specified time
   // (e.g. after calling setStartTime). Scroll-driven animations always use this
   // mode even if it causes a discontinuity in the current time calculation.
@@ -2588,9 +2767,7 @@ void Animation::StartAnimationOnCompositor(
           start_time.value() - (EffectEnd() / fabs(EffectivePlaybackRate()));
     }
   } else {
-    // Update preserves current time, which may not align with the value
-    // computed from start time.
-    time_offset = ComputeCompositorTimeOffset();
+    hold_time = ComputeCompositorHoldTime();
   }
 
   DCHECK_NE(compositor_group_, PendingAnimations::kCompositorGroupAutoAssign);
@@ -2607,7 +2784,7 @@ void Animation::StartAnimationOnCompositor(
 
   To<KeyframeEffect>(content_.Get())
       ->StartAnimationOnCompositor(
-          compositor_group_, start_time_s, time_offset, EffectivePlaybackRate(),
+          compositor_group_, start_time_s, hold_time, EffectivePlaybackRate(),
           /*compositor_animation=*/nullptr,
           timeline()->IsMonotonicallyIncreasing(), boundary_aligned);
 }
@@ -2627,8 +2804,7 @@ Animation::NativePaintWorkletReasons Animation::GetNativePaintWorkletReasons()
     // TODO(kevers): There is room to optimize here as if in forced color mode
     // and forced colors are active for the element, we can optimize out the
     // animation as having no visual effect.
-    if (RuntimeEnabledFeatures::CompositeBGColorAnimationEnabled() &&
-        GetDocument() && !GetDocument()->InForcedColorsMode() &&
+    if (GetDocument() && !GetDocument()->InForcedColorsMode() &&
         keyframe_effect->Affects(
             PropertyHandle(GetCSSPropertyBackgroundColor()))) {
       reasons |= kBackgroundColorPaintWorklet;
@@ -2655,28 +2831,13 @@ void Animation::SetCompositorPending(CompositorPendingReason reason) {
     reason = CompositorPendingReason::kPendingRestart;
     // Composited paint status has already be set so we can skip the update.
   } else {
-    UpdateCompositedPaintStatus();
+    UpdateCompositedPaintStatus(reason);
   }
 
-  if (RuntimeEnabledFeatures::
-          CompositedAnimationsCancelledAsynchronouslyEnabled()) {
-    if (compositor_state_ &&
-        (reason == CompositorPendingReason::kPendingCancel ||
-         reason == CompositorPendingReason::kPendingRestart)) {
-      compositor_state_->pending_action = CompositorAction::kCancel;
-    }
-  } else {
-    if (reason == CompositorPendingReason::kPendingCancel) {
-      CancelAnimationOnCompositor();
-      return;
-    }
-    if (reason == CompositorPendingReason::kPendingRestart) {
-      CancelAnimationOnCompositor();
-    }
-    if (!HasActiveAnimationsOnCompositor()) {
-      DestroyCompositorAnimation();
-      compositor_state_.reset();
-    }
+  if (compositor_state_ &&
+      (reason == CompositorPendingReason::kPendingCancel ||
+        reason == CompositorPendingReason::kPendingRestart)) {
+    compositor_state_->pending_action = CompositorAction::kCancel;
   }
 
   if (compositor_state_) {
@@ -2718,15 +2879,16 @@ void Animation::SetCompositorPending(CompositorPendingReason reason) {
       !compositor_state_->start_time || !start_time_) {
     compositor_pending_ = true;
     document_->GetPendingAnimations().Add(this);
+    compositing_decision_.Reset();
   }
 }
 
 const Animation::RangeBoundary* Animation::rangeStart() {
-  return ToRangeBoundary(range_start_, GetKeyframeEffectTargetZoom());
+  return ToRangeBoundary(range_start_, RangeOffsetZoom(range_start_));
 }
 
 const Animation::RangeBoundary* Animation::rangeEnd() {
-  return ToRangeBoundary(range_end_, GetKeyframeEffectTargetZoom());
+  return ToRangeBoundary(range_end_, RangeOffsetZoom(range_end_));
 }
 
 void Animation::setRangeStart(const Animation::RangeBoundary* range_start,
@@ -2739,6 +2901,14 @@ void Animation::setRangeEnd(const Animation::RangeBoundary* range_end,
                             ExceptionState& exception_state) {
   SetRangeEndInternal(
       GetEffectiveTimelineOffset(range_end, 1, exception_state));
+}
+
+float Animation::RangeOffsetZoom(
+    const std::optional<TimelineOffset>& offset) const {
+  if (offset && offset->zoom) {
+    return *offset->zoom;
+  }
+  return GetKeyframeEffectTargetZoom();
 }
 
 std::optional<TimelineOffset> Animation::GetEffectiveTimelineOffset(
@@ -2803,6 +2973,10 @@ void Animation::UpdateAutoAlignedStartTime() {
 }
 
 bool Animation::OnValidateSnapshot(bool snapshot_changed) {
+  if (!timeline_) {
+    return true;
+  }
+  AnimationTimeline* initial_timeline = timeline_;
   bool needs_update = snapshot_changed;
 
   // Track a change in duration and update hold time if required.
@@ -2832,15 +3006,36 @@ bool Animation::OnValidateSnapshot(bool snapshot_changed) {
     if (keyframe_effect->target()) {
       if (style_dependent_range_start_) {
         DCHECK(range_start_);
-        range_changed |= range_start_->UpdateOffset(
-            keyframe_effect->target(), style_dependent_range_start_);
+        TimelineOffset range_start = *range_start_;
+        CSSValue* range_start_css = style_dependent_range_start_;
+        bool updated = range_start.UpdateOffset(keyframe_effect->target(),
+                                                range_start_css);
+        if (timeline_ == initial_timeline && range_start_ &&
+            style_dependent_range_start_ == range_start_css) {
+          range_start_ = range_start;
+          range_changed |= updated;
+        }
       }
-      if (style_dependent_range_end_) {
+      // Updating a style-dependent offset may synchronously recalculate slot
+      // assignments and run script that detaches the animation or modifies its
+      // effect or range offsets.
+      if (style_dependent_range_end_ && timeline_ == initial_timeline &&
+          effect() == keyframe_effect && keyframe_effect->target()) {
         DCHECK(range_end_);
-        range_changed |= range_end_->UpdateOffset(keyframe_effect->target(),
-                                                  style_dependent_range_end_);
+        TimelineOffset range_end = *range_end_;
+        CSSValue* range_end_css = style_dependent_range_end_;
+        bool updated =
+            range_end.UpdateOffset(keyframe_effect->target(), range_end_css);
+        if (timeline_ == initial_timeline && range_end_ &&
+            style_dependent_range_end_ == range_end_css) {
+          range_end_ = range_end;
+          range_changed |= updated;
+        }
       }
     }
+  }
+  if (timeline_ != initial_timeline) {
+    return true;
   }
 
   bool needs_new_start_time = false;
@@ -2921,8 +3116,23 @@ bool Animation::OnValidateSnapshot(bool snapshot_changed) {
   return !needs_update;
 }
 
+void Animation::ApplyZoomToTimelineOffset(
+    std::optional<TimelineOffset>& offset) {
+  // Only apply zoom for API-set offsets (which have style_dependent_offset
+  // storing the original CSS text). CSS-set offsets from MapAnimationRange/
+  // ConvertLength are already in physical pixels.
+  if (!offset || !offset->style_dependent_offset || !offset->offset.IsFixed() ||
+      offset->zoom) {
+    return;
+  }
+  float zoom = GetKeyframeEffectTargetZoom();
+  offset->offset = offset->offset.Zoom(zoom);
+  offset->zoom = zoom;
+}
+
 void Animation::SetRangeStartInternal(
-    const std::optional<TimelineOffset>& range_start) {
+    std::optional<TimelineOffset> range_start) {
+  ApplyZoomToTimelineOffset(range_start);
   auto_align_start_time_ = true;
   if (range_start_ != range_start) {
     range_start_ = range_start;
@@ -2936,8 +3146,8 @@ void Animation::SetRangeStartInternal(
   }
 }
 
-void Animation::SetRangeEndInternal(
-    const std::optional<TimelineOffset>& range_end) {
+void Animation::SetRangeEndInternal(std::optional<TimelineOffset> range_end) {
+  ApplyZoomToTimelineOffset(range_end);
   auto_align_start_time_ = true;
   if (range_end_ != range_end) {
     range_end_ = range_end;
@@ -2997,43 +3207,42 @@ void Animation::UpdateBoundaryAlignment(
     return;
   }
 
+  if (std::abs(EffectivePlaybackRate()) != 1) {
+    return;
+  }
+
   if (auto* scroll_timeline = DynamicTo<ScrollTimeline>(TimelineInternal())) {
-    std::optional<double> max_scroll =
-        scroll_timeline->GetMaximumScrollPosition();
-    if (!max_scroll) {
-      return;
-    }
+    // Scroll-offsets align with the scroll extents of a scroll timeline,
+    // and with the cover range for a view timeline.
     std::optional<ScrollOffsets> scroll_offsets =
         scroll_timeline->GetResolvedScrollOffsets();
-    if (!scroll_offsets) {
+
+    // Scroll-limits align with the scroll extents of a scroll timeline,
+    // and with the cover range for a view timeline.
+    std::optional<ScrollOffsets> scroll_limits =
+        scroll_timeline->GetResolvedScrollLimits();
+
+    if (!scroll_offsets || !scroll_limits) {
       return;
     }
+
+    // The start and end are relative positions along the timeline corresponding
+    // to the active range.
     TimelineRange timeline_range = scroll_timeline->GetTimelineRange();
     double start = range_start_
                        ? timeline_range.ToFractionalOffset(range_start_.value())
                        : 0;
     double end =
         range_end_ ? timeline_range.ToFractionalOffset(range_end_.value()) : 1;
-
-    AnimationTimeDelta timeline_duration =
-        scroll_timeline->GetDuration().value();
-    if (timeline_duration > AnimationTimeDelta()) {
-      start += timing.start_delay / timeline_duration;
-      end -= timing.end_delay / timeline_duration;
-    }
-
-    double start_offset =
-        start * scroll_offsets->end + (1 - start) * scroll_offsets->start;
-
-    double end_offset =
-        end * scroll_offsets->end + (1 - end) * scroll_offsets->start;
-
-    double rate = EffectivePlaybackRate();
+    double range = scroll_offsets->end - scroll_offsets->start;
+    double start_offset = scroll_offsets->start + start * range;
+    double end_offset = scroll_offsets->start + end * range;
     timing.is_start_boundary_aligned =
-        rate < 0 && start_offset <= kScrollBoundaryTolerance;
+        timing.start_delay <= AnimationTimeDelta() &&
+        start_offset - kScrollBoundaryTolerance <= scroll_limits->start;
     timing.is_end_boundary_aligned =
-        rate > 0 &&
-        rate * end_offset >= max_scroll.value() - kScrollBoundaryTolerance;
+        timing.end_delay <= AnimationTimeDelta() &&
+        end_offset + kScrollBoundaryTolerance >= scroll_limits->end;
   }
 }
 
@@ -3072,10 +3281,11 @@ void Animation::CancelAnimationOnCompositor() {
     keyframe_effect->CancelAnimationOnCompositor(GetCompositorAnimation());
   }
 
-  // Note: We do not update the composited paint status here since already
-  // updated via setCompositorPending. If the animation is to be restarted on
-  // compositor, paint has already been given the opportunity to make the
-  // compositing decision.
+  // Do not update the composited paint status here, as we may be in the
+  // process of restarting the animation on the compositor. A downgrade is
+  // enforced during Precommit if we fail to start the animation on the
+  // compositor.
+
   DestroyCompositorAnimation();
   compositor_state_.reset();
 }
@@ -3085,21 +3295,6 @@ void Animation::RestartAnimationOnCompositor(CompositorPendingReason reason) {
     return;
   }
   SetCompositorPending(reason);
-}
-
-bool Animation::CompositorPendingCancelOrEffectChange() const {
-  if (!compositor_state_) {
-    return false;
-  }
-  if (compositor_state_->pending_action == CompositorAction::kCancel) {
-    return true;
-  }
-
-  if (compositor_state_->effect_changed) {
-    return true;
-  }
-
-  return false;
 }
 
 void Animation::CancelIncompatibleAnimationsOnCompositor() {
@@ -3122,10 +3317,14 @@ bool Animation::Update(TimingUpdateReason reason) {
   // time of an animation also involves:
   //   * Running the update an animation’s finished state procedure.
   //   * Queueing animation events.
-
   if (!Outdated() && reason == kTimingUpdateForAnimationFrame &&
-      IsInDisplayLockedSubtree())
-    return true;
+      IsInDisplayLockedSubtree()) {
+    // IsInDisplayLockedSubtree() may trigger slot assignment recalc and update
+    // animation state.
+    if (!Outdated()) {
+      return !inactive_;
+    }
+  }
 
   ClearOutdated();
   bool idle =
@@ -3157,12 +3356,22 @@ bool Animation::Update(TimingUpdateReason reason) {
     // animation. This is known to occur when a retargeted transition is
     // finished before PreCommit has run the first time and a compositor state
     // has been created.
-    if (!finished_ && !HasActiveAnimationsOnCompositor()) {
-      UpdateCompositedPaintStatus();
+    if (!inactive_ && !HasActiveAnimationsOnCompositor() &&
+        CompositorPending()) {
+      // TODO(kevers): Revisit this special casing for guarding against a stale
+      // compositing decision. The compositing decision should be linked to the
+      // animation and not the element. When the animation changes, we should
+      // reset. Otherwise, a compositor decision on a finished animation should
+      // remain firm.
+      UpdateCompositedPaintStatus(
+          CompositorPendingReason::kPendingEffectChange);
     }
 
-    if (reason == kTimingUpdateForAnimationFrame) {
-      finished_ = true;
+    // Animations linked to scroll-timelines remain active since a scroll update
+    // can effectively roll back time.
+    if (idle || (reason == kTimingUpdateForAnimationFrame &&
+                 (!timeline_ || timeline_->IsMonotonicallyIncreasing()))) {
+      inactive_ = true;
     }
   }
 
@@ -3172,12 +3381,7 @@ bool Animation::Update(TimingUpdateReason reason) {
 
   DCHECK(!outdated_);
 
-  return !finished_ || TimeToEffectChange() ||
-         // Always return true for not idle animations attached to not
-         // monotonically increasing timelines even if the animation is
-         // finished. This is required to accommodate cases where timeline ticks
-         // back in time.
-         (!idle && timeline_ && !timeline_->IsMonotonicallyIncreasing());
+  return !inactive_ || TimeToEffectChange();
 }
 
 void Animation::QueueFinishedEvent() {
@@ -3208,7 +3412,7 @@ void Animation::EffectInvalidated() {
 }
 
 bool Animation::IsEventDispatchAllowed() const {
-  return (Paused() || start_time_) && !PausedForTrigger();
+  return Paused() || start_time_;
 }
 
 std::optional<AnimationTimeDelta> Animation::TimeToEffectChange() {
@@ -3274,7 +3478,6 @@ void Animation::cancel() {
   start_time_ = std::nullopt;
 
   SetCompositorPending(CompositorPendingReason::kPendingCancel);
-  SetOutdated();
 
   // Force dispatch of canceled event.
   if (content_)
@@ -3362,8 +3565,7 @@ void Animation::DetachCompositedLayers() {
 }
 
 bool Animation::StartTriggeredAnimationOnCompositor(
-    const PaintArtifactCompositor* paint_artifact_compositor,
-    bool& pause_keyframe_models) {
+    const PaintArtifactCompositor* paint_artifact_compositor) {
   CompositorAnimation* compositor_anim = GetCompositorAnimation();
   bool has_cc_animation = compositor_anim && compositor_anim->CcAnimation();
 
@@ -3375,7 +3577,6 @@ bool Animation::StartTriggeredAnimationOnCompositor(
   }
 
   if (has_cc_animation) {
-    compositor_group_ = PendingAnimations::kCompositorGroupTriggered;
     return true;
   }
 
@@ -3384,35 +3585,35 @@ bool Animation::StartTriggeredAnimationOnCompositor(
   // whitelisted in kRecheckCompositingReasons, the trigger is not going to
   // affect that compositing decision and we can avoid the check altogether.
   bool should_check_compositing_reasons =
-      (last_compositor_failure_reasons_ &
-       ~AnimationTrigger::kRecheckCompositingReasons) ==
-      CompositorAnimations::kNoFailure;
+      ((compositing_decision_.disposition &
+        ~AnimationTrigger::kRecheckCompositingReasons) ==
+       CompositorAnimations::kNoFailure);
 
   if (!should_check_compositing_reasons) {
     return false;
   }
 
-  CompositorAnimations::FailureReasons failure_reasons =
-      CheckCanStartAnimationOnCompositor(
-          paint_artifact_compositor, StartOnCompositorReason::kAnimationTrigger,
-          /*unsupported_categories_for_tracing*/ nullptr);
-  last_compositor_failure_reasons_ = failure_reasons;
+  CheckCanStartAnimationOnCompositor(
+      paint_artifact_compositor, StartOnCompositorReason::kAnimationTrigger);
 
-  if (failure_reasons != CompositorAnimations::kNoFailure) {
+  if (compositing_decision_.disposition != CompositorAnimations::kNoFailure) {
     return false;
   }
 
   CreateCompositorAnimation(std::nullopt);
   compositor_state_ = std::make_unique<CompositorState>(*this);
-  compositor_group_ = PendingAnimations::kCompositorGroupTriggered;
+  compositor_group_ = document_->GetPendingAnimations().NextCompositorGroup();
   StartAnimationOnCompositor(paint_artifact_compositor,
                              StartOnCompositorReason::kAnimationTrigger);
 
-  // An animation attached to a trigger should either be paused, running or
-  // finished. We should pause the cc keyframes only in the paused and finished
-  // cases to prevent the compositor from playing the animation while waiting
-  // for the trigger condition.
-  pause_keyframe_models = !Playing();
+  base::TimeDelta hold_time = *ComputeCompositorHoldTime();
+  // TODO(crbug.com/451238244): If finished, use FINISHED run state. To do this,
+  // we will need to ensure that triggered animations in the FINISHED state
+  // don't get deleted by
+  // KeyframeEffect::RemoveKeyframeModelsCompletedOnMainThread.
+  GetCompositorAnimation()->CcAnimation()->Pause(
+      hold_time, paused_for_trigger_ ? cc::KeyframeModel::PAUSED_EXCLUSIVE
+                                     : cc::KeyframeModel::PAUSED);
 
   return true;
 }
@@ -3465,7 +3666,7 @@ void Animation::PauseForTesting(AnimationTimeDelta pause_time) {
   pending_play_ = false;
   hold_time_ = pause_time;
   start_time_ = std::nullopt;
-  UpdateCompositedPaintStatus();
+  UpdateCompositedPaintStatus(CompositorPendingReason::kPendingUpdate);
 }
 
 void Animation::SetEffectSuppressed(bool suppressed) {
@@ -3563,25 +3764,26 @@ void Animation::NotifyProbe() {
                      new_play_state == V8AnimationPlayState::Enum::kRunning;
 
     if (!was_active && is_active) {
-      TRACE_EVENT_BEGIN(AnimationTraceCategories(), "Animation",
-                        perfetto::Track::FromPointer(this), "data",
-                        [&](perfetto::TracedValue context) {
-                          inspector_animation_event::Data(std::move(context),
-                                                          *this);
-                        });
+      TRACE_EVENT_BEGIN(
+          AnimationTraceCategories(), "Animation",
+          perfetto::NamedTrack::FromPointer("blink::Animation", this), "data",
+          [&](perfetto::TracedValue context) {
+            inspector_animation_event::Data(std::move(context), *this);
+          });
     } else if (was_active && !is_active) {
       TRACE_EVENT_END(
-          AnimationTraceCategories(), perfetto::Track::FromPointer(this),
+          AnimationTraceCategories(),
+          perfetto::NamedTrack::FromPointer("blink::Animation", this),
           "endData", [&](perfetto::TracedValue context) {
             inspector_animation_state_event::Data(std::move(context), *this);
           });
     } else {
-      TRACE_EVENT_INSTANT(AnimationTraceCategories(), "Animation",
-                          perfetto::Track::FromPointer(this), "data",
-                          [&](perfetto::TracedValue context) {
-                            inspector_animation_state_event::Data(
-                                std::move(context), *this);
-                          });
+      TRACE_EVENT_INSTANT(
+          AnimationTraceCategories(), "Animation",
+          perfetto::NamedTrack::FromPointer("blink::Animation", this), "data",
+          [&](perfetto::TracedValue context) {
+            inspector_animation_state_event::Data(std::move(context), *this);
+          });
     }
   }
 }
@@ -3782,7 +3984,7 @@ bool Animation::IsInDisplayLockedSubtree() {
   return is_in_display_locked_subtree_;
 }
 
-void Animation::UpdateCompositedPaintStatus() {
+void Animation::UpdateCompositedPaintStatus(CompositorPendingReason reason) {
   // Calling Animation::setEffect can result in a change to the animation
   // effect target. In such cases, we need to update the composited paint
   // status on the old target.
@@ -3793,7 +3995,7 @@ void Animation::UpdateCompositedPaintStatus() {
       // Possible to not have element animations on the old target if the
       // effect change introduced ahead of a style update.
       element_animations->RecalcCompositedStatus(
-          prior_native_paint_worklet_target_);
+          prior_native_paint_worklet_target_, reason);
     }
     prior_native_paint_worklet_target_ = nullptr;
   }
@@ -3822,7 +4024,7 @@ void Animation::UpdateCompositedPaintStatus() {
   ElementAnimations* element_animations = target->GetElementAnimations();
   DCHECK(element_animations);
 
-  element_animations->RecalcCompositedStatus(target);
+  element_animations->RecalcCompositedStatus(target, reason);
 }
 
 void Animation::Trace(Visitor* visitor) const {
@@ -3839,6 +4041,7 @@ void Animation::Trace(Visitor* visitor) const {
   visitor->Trace(style_dependent_range_end_);
   visitor->Trace(prior_native_paint_worklet_target_);
   visitor->Trace(triggers_);
+  visitor->Trace(compositing_decision_);
   EventTarget::Trace(visitor);
   ExecutionContextLifecycleObserver::Trace(visitor);
 }
@@ -3877,13 +4080,12 @@ void Animation::CompositorAnimationHolder::Detach() {
 void Animation::ResetPlayback() {
   bool advances_backwards = playbackRate() < 0;
 
-  AnimationTimeDelta reset_time =
-      advances_backwards ? EffectEnd() : AnimationTimeDelta();
-
-  setCurrentTime(ConvertTimeToCSSNumberish(reset_time), ASSERT_NO_EXCEPTION);
-
   // We must pause the animation, otherwise it will just continue playing.
   pause();
+
+  AnimationTimeDelta reset_time =
+      advances_backwards ? EffectEnd() : AnimationTimeDelta();
+  setCurrentTime(ConvertTimeToCSSNumberish(reset_time), ASSERT_NO_EXCEPTION);
 
   SetPausedForTrigger(true);
 }
@@ -3905,6 +4107,19 @@ const HeapHashSet<WeakMember<AnimationTrigger>>& Animation::GetTriggers() {
 }
 
 void Animation::DisassociateTriggers() {
+  if (auto* css_animation = DynamicTo<CSSAnimation>(this)) {
+    // Style changes, including changes to animation-trigger, don't attach the
+    // animation to triggers again, just as they don't revive a cancelled
+    // animation otherwise.
+    css_animation->SetIgnoreCSSTrigger(true);
+    css_animation->SetTriggerAttachments(nullptr);
+    css_animation->NamedTriggerAttachments().clear();
+    if (GetDocument()) {
+      GetDocument()
+          ->GetDocumentAnimations()
+          .RemoveCSSAnimationNeedingTriggerAttachment(css_animation);
+    }
+  }
   HeapHashSet<WeakMember<AnimationTrigger>> triggers;
   triggers.swap(triggers_);
   for (AnimationTrigger* trigger : triggers) {

@@ -6,25 +6,42 @@ package org.chromium.chrome.browser.toolbar.signin_button;
 
 import android.view.View;
 
+import androidx.core.widget.ImageViewCompat;
+
 import org.chromium.build.annotations.NullMarked;
+import org.chromium.ui.listmenu.ListMenuButton;
 import org.chromium.ui.modelutil.PropertyKey;
 import org.chromium.ui.modelutil.PropertyModel;
-import org.chromium.ui.widget.ChromeImageButton;
 
 /** The ViewBinder connecting SigninButtonProperties and SigninButtonView. */
 @NullMarked
 final class SigninButtonViewBinder {
     public static void bind(PropertyModel model, SigninButtonView view, PropertyKey propertyKey) {
         if (SigninButtonProperties.BUTTON_AVATAR.equals(propertyKey)) {
-            ChromeImageButton avatarButton = view.getAvatarButton();
+            ListMenuButton avatarButton = view.getAvatarButton();
             avatarButton.setImageDrawable(model.get(SigninButtonProperties.BUTTON_AVATAR));
-        } else if (SigninButtonProperties.SHOW_BUTTON.equals(propertyKey)) {
+        } else if (SigninButtonProperties.IS_VISIBLE.equals(propertyKey)) {
             view.setVisibility(
-                    model.get(SigninButtonProperties.SHOW_BUTTON) ? View.VISIBLE : View.GONE);
-        } else if (SigninButtonProperties.SHOW_AVATAR.equals(propertyKey)) {
-            ChromeImageButton avatarButton = view.getAvatarButton();
-            avatarButton.setVisibility(
-                    model.get(SigninButtonProperties.SHOW_AVATAR) ? View.VISIBLE : View.GONE);
+                    model.get(SigninButtonProperties.IS_VISIBLE) ? View.VISIBLE : View.GONE);
+        } else if (SigninButtonProperties.USE_SIGNIN_TEXT_BUTTON.equals(propertyKey)) {
+            boolean useSigninText = model.get(SigninButtonProperties.USE_SIGNIN_TEXT_BUTTON);
+            view.getSigninTextButton().setVisibility(useSigninText ? View.VISIBLE : View.GONE);
+            view.getAvatarButton().setVisibility(useSigninText ? View.GONE : View.VISIBLE);
+        } else if (SigninButtonProperties.AVATAR_TINT.equals(propertyKey)) {
+            ImageViewCompat.setImageTintList(
+                    view.getAvatarButton(), model.get(SigninButtonProperties.AVATAR_TINT));
+        } else if (SigninButtonProperties.ON_CLICK.equals(propertyKey)) {
+            view.getAvatarButton().setOnClickListener(model.get(SigninButtonProperties.ON_CLICK));
+            view.getSigninTextButton()
+                    .setOnClickListener(model.get(SigninButtonProperties.ON_CLICK));
+        } else if (SigninButtonProperties.AVATAR_CONTENT_DESCRIPTION.equals(propertyKey)) {
+            view.getAvatarButton()
+                    .setContentDescription(
+                            model.get(SigninButtonProperties.AVATAR_CONTENT_DESCRIPTION));
+        } else if (SigninButtonProperties.IS_ENABLED.equals(propertyKey)) {
+            boolean isEnabled = model.get(SigninButtonProperties.IS_ENABLED);
+            view.getAvatarButton().setEnabled(isEnabled);
+            view.getSigninTextButton().setEnabled(isEnabled);
         }
     }
 }

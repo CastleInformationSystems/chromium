@@ -7,7 +7,6 @@
 <translation id="1049926623896334335">Word-dokumentum</translation>
 <translation id="1056775291175587022">Nincs hálózat</translation>
 <translation id="1056898198331236512">Figyelmeztetés</translation>
-<translation id="1060368002126861100">Fájlok <ph name="APP_NAME" /> alkalmazással való megnyitásához először helyezze át őket a Windows-fájlok mappába.</translation>
 <translation id="1062407476771304334">Csere</translation>
 <translation id="1119383441774809183">Szöveges üzenetek megjelenítése</translation>
 <translation id="1119447706177454957">Belső hiba</translation>
@@ -30,6 +29,7 @@
 <translation id="1209796539517632982">Automatikus névszerverek</translation>
 <translation id="1210831758834677569">lao</translation>
 <translation id="1221555006497674479">Kevés tárhely (<ph name="REMAINING_PERCENTAGE" />%) maradt a(z) <ph name="TOTAL_SPACE" /> megosztott meghajtón.</translation>
+<translation id="1239594683407221485">Fedezze fel az eszköz tartalmát a Fájlok alkalmazással.</translation>
 <translation id="1243314992276662751">Feltöltés</translation>
 <translation id="1249250836236328755">Műfaj</translation>
 <translation id="1254593899333212300">Közvetlen internetkapcsolat</translation>
@@ -41,6 +41,7 @@
 <translation id="1306130176943817227">Sikertelen törlés. Az elem használatban van.</translation>
 <translation id="1307931752636661898">A Linux-fájlok megtekintése nem sikerült</translation>
 <translation id="1313405956111467313">Automatikus proxykonfiguráció</translation>
+<translation id="1340527397989195812">Az eszközön található médiafájlok biztonsági mentése a Fájlok alkalmazással.</translation>
 <translation id="134645005685694099">Az eszközön nincs elég tárhely a fájlszinkronizálás bekapcsolva tartásához. A továbbiakban nem kerül sor új fájlok szinkronizálására.</translation>
 <translation id="1353686479385938207"><ph name="PROVIDER_NAME" />: <ph name="NETWORK_NAME" /></translation>
 <translation id="1358735829858566124">A fájl vagy könyvtár nem használható.</translation>
@@ -53,10 +54,11 @@
 <translation id="1399511500114202393">Felhasználói tanúsítvány nélkül</translation>
 <translation id="1403008701842173542">Mindenhol</translation>
 <translation id="1404323374378969387">norvég</translation>
-<translation id="1433628812591023318">Ha fájlokat szeretne a Parallels Desktop felületére húzni, az adott fájlt előbb a Windows-fájlok közé kell helyezni.</translation>
-<translation id="1435838927755162558">Mappa megosztása a Parallels Desktoppal</translation>
+<translation id="1408504635543854729">Fedezze fel az eszköz tartalmait a Fájlok alkalmazásban. A rendszergazda korlátozta a tartalmakat, így nem lehet módosítani őket.</translation>
+<translation id="1412476183660741812">Aláírt internetes csomag</translation>
 <translation id="1439919885608649279">Ember virágokkal</translation>
 <translation id="1458457385801829801"><ph name="TARGET_NAME" /> eltávolítása</translation>
+<translation id="1464781208867302907">Az eszközbeállításokhoz nyissa meg a Beállításokat.</translation>
 <translation id="146691674290220697"><ph name="NUMBER_OF_FILES" /> fájl másolása nem sikerült, mert titkosítva vannak.</translation>
 <translation id="1471718551822868769">szlovák</translation>
 <translation id="1482884275703521657">finn</translation>
@@ -71,6 +73,7 @@
 <translation id="1577977504532381335">Rendszergazdai házirend áttekintése</translation>
 <translation id="158849752021629804">Otthoni hálózat szükséges</translation>
 <translation id="1589128298353575783"><ph name="NUMBER_OF_PB" /> PB</translation>
+<translation id="1593594475886691512">Formázás...</translation>
 <translation id="1601786938618212857">ZIP-archívum létrehozása</translation>
 <translation id="1620510694547887537">Kamera</translation>
 <translation id="162175252992296058">portugál, amerikai nemzetközi billentyűzettel</translation>
@@ -126,6 +129,7 @@
 <translation id="2001796770603320721">Kezelés a Drive-ban</translation>
 <translation id="2004942826429452291">A fájlok a felhőben és ezen a Chromebookon lesznek tárolva.</translation>
 <translation id="2009067268969781306">A meghajtó formázásával törli a rajta lévő összes adatot. A művelet nem vonható vissza.</translation>
+<translation id="2018352199541442911">Sajnos ez a külső tárolóeszköz jelenleg nem támogatott.</translation>
 <translation id="2025955442973426285">tigrinya</translation>
 <translation id="2029385776150020336">USA bővített</translation>
 <translation id="2037845485764049925">orosz</translation>
@@ -148,6 +152,7 @@
 <translation id="2142680004883808240">orosz, fonetikus YaZHert-billentyűzettel</translation>
 <translation id="2143778271340628265">Proxy beállítása kézzel</translation>
 <translation id="2148716181193084225">Ma</translation>
+<translation id="2148756636027685713">A formázás elkészült</translation>
 <translation id="2161573825856688200">Google-projekt</translation>
 <translation id="2163152940313951844">Érvénytelen karakter: <ph name="CHARACTER_NAME" /></translation>
 <translation id="2178056538281447670">Microsoft 365</translation>
@@ -193,6 +198,7 @@
 <translation id="2468402215065996499">Tamagocsi</translation>
 <translation id="2468470447085858632">A fájlszinkronizálással offline is hozzáférhet Google Drive-fájljaihoz</translation>
 <translation id="2470939964922472929">Túl sokszor lett megadva helytelen PIN-kód. Új PIN-kód beállításához adja meg a szolgáltatótól kapott nyolcjegyű PUK-kódot.</translation>
+<translation id="249113932447298600">Elnézést kérünk, de a(z) <ph name="DEVICE_LABEL" /> eszköz jelenleg nem támogatott.</translation>
 <translation id="2500392669976258912">gudzsaráti, fonetikus</translation>
 <translation id="2515586267016047495">Alt</translation>
 <translation id="2517472476991765520">Szkennelés</translation>
@@ -215,17 +221,19 @@
 <translation id="2653059201992392941"><ph name="RETRIES" /> próbálkozási lehetősége maradt.</translation>
 <translation id="2663066752008346276">burmai (Mianmar), myansan billentyűzettel</translation>
 <translation id="2664412712123763093">Fájl helye</translation>
+<translation id="2665919335226618153">Ajjaj! Hiba történt formázás közben.</translation>
 <translation id="2672394942808662069">Kanadai többnyelvű</translation>
 <translation id="2707357721402813583">Ír</translation>
 <translation id="2708477391501452176">Francia BÉPO</translation>
 <translation id="2719020180254996569"><ph name="NETWORK_INDEX" />. hálózat (összesen <ph name="NETWORK_COUNT" />), <ph name="NETWORK_NAME" />, <ph name="CONNECTION_STATUS" />, részletek</translation>
 <translation id="2724954091494693138">török, F-billentyűzettel</translation>
+<translation id="2727633948226935816">Ne emlékeztessen újra</translation>
 <translation id="2728450421877450246">Francia</translation>
 <translation id="2732288874651063549">A(z) <ph name="VM_NAME" />-megosztás kezelése</translation>
 <translation id="2732839045120506979">vietnámi, VNI</translation>
-<translation id="2735623501230989521">A Parallels Desktop engedélyt kap arra, hogy hozzáférjen a fájlokhoz a következő mappában: <ph name="FOLDER_NAME" />.</translation>
 <translation id="2764206540577097904">Felhasználta Google Workspace-tárhelyét.</translation>
 <translation id="2771816809568414714">Sajt</translation>
+<translation id="2783909841122647548">A Debian-csomagok telepítése már nem támogatott. <ph name="BEGIN_LINK" />További információ<ph name="END_LINK" />.</translation>
 <translation id="2802583107108007218">További információ ezekről a korlátozásokról</translation>
 <translation id="2803375539583399270">PIN-kód megadása</translation>
 <translation id="2817444452774702982">Grúz</translation>
@@ -255,7 +263,6 @@
 <translation id="303198083543495566">Földrajzi helyzet</translation>
 <translation id="3044404008258011032">Az elemek visszaállításához húzza őket a kukán kívülre, egy új mappába. Az elemek eredeti „<ph name="PARENT_FOLDER_NAME" />” mappája törlésre került.</translation>
 <translation id="3047197340186497470">kínai dayi</translation>
-<translation id="3067790092342515856">Windows-fájlok</translation>
 <translation id="3083975830683400843">Chromebitek</translation>
 <translation id="3085752524577180175">SOCKS-szerver</translation>
 <translation id="3091469289665833668">Román</translation>
@@ -287,9 +294,11 @@
 <translation id="3293023191599135697">A WEP-hálózatok nem támogatottak</translation>
 <translation id="3295006446256079333">Ez a mennyiség</translation>
 <translation id="3295357220137379386">Az eszköz elfoglalt</translation>
+<translation id="3305389145870741612">A formázási folyamat eltarthat néhány másodpercig. Kérjük, várjon.</translation>
 <translation id="3307875152560779385">ukrán</translation>
 <translation id="3326821416087822643"><ph name="FILE_NAME" /> tömörítése...</translation>
 <translation id="3335337277364016868">Felvétel éve</translation>
+<translation id="3348038390189153836">A rendszer cserélhető eszközt észlelt</translation>
 <translation id="3353984535370177728">Válassza ki a feltölteni kívánt mappát</translation>
 <translation id="3356580349448036450">Kész</translation>
 <translation id="3358452157379365236">Gitár</translation>
@@ -315,7 +324,6 @@
 <translation id="3529424493985988200">A részletekért forduljon a rendszergazdához.</translation>
 <translation id="3548125359243647069">Túl sokszor lett megadva helytelen PIN-kód.</translation>
 <translation id="3549797760399244642">Ugrás ide: drive.google.com...</translation>
-<translation id="3553048479571901246">Fájlok <ph name="APP_NAME" /> alkalmazással való megnyitásához először másolja be őket a Windows-fájlok mappába.</translation>
 <translation id="3556731189587832921">angol (USA) billentyűzet nemzetközi PC kiosztással</translation>
 <translation id="3557414470514932909"><ph name="FILE_NAME" /> áthelyezése a kukába</translation>
 <translation id="3560848236447534728">Örmény fonetikus</translation>
@@ -369,6 +377,7 @@
 <translation id="3971140002794351170">Mobilprofil letöltése, <ph name="NETWORK_COUNT" />/<ph name="NETWORK_INDEX" />. hálózat, <ph name="NETWORK_NAME" />, <ph name="NETWORK_PROVIDER_NAME" /></translation>
 <translation id="3973925058222872294">angol (Egyesült Királyság)</translation>
 <translation id="3975895378829046965">bengáli, fonetikus</translation>
+<translation id="3983764759749072418">A Play Áruház alkalmazásai hozzáférhetnek ehhez az eszközhöz.</translation>
 <translation id="3999574733850440202">A közelmúltban megnyitott Microsoft-fájlok átkerültek a OneDrive szolgáltatásba</translation>
 <translation id="4002066346123236978">Cím</translation>
 <translation id="4017788180641807848">angol (USA) billentyűzet Workman kiosztással</translation>
@@ -394,6 +403,7 @@
 <translation id="421017592316736757">Online kell lennie a fájl eléréséhez.</translation>
 <translation id="4212740939091998969">Már van „<ph name="FOLDER_NAME" />” nevű mappa. Válasszon másik nevet.</translation>
 <translation id="4218274196133425560">A(z) <ph name="HOST_NAME" /> webhelyre vonatkozó kivétel eltávolítása</translation>
+<translation id="4242533952199664413">Beállítások megnyitása</translation>
 <translation id="4261901459838235729">Google-bemutató</translation>
 <translation id="4277536868133419688">A(z) <ph name="FILTER_NAME" /> szűrő be van kapcsolva.</translation>
 <translation id="4290535918735525311">1 mappa megosztva Linuxszal</translation>
@@ -434,7 +444,6 @@
 <translation id="4477002475007461989">román</translation>
 <translation id="4508265954913339219">Aktiválás sikertelen</translation>
 <translation id="4509667233588080747">angol (USA) billentyűzet nemzetközi Workman kiosztással</translation>
-<translation id="4527800702232535228">Ez a mappa meg van osztva a Parallels Desktop rendszerrel</translation>
 <translation id="4552678318981539154">További tárhely vásárlása</translation>
 <translation id="4552759165874948005">Hálózat: <ph name="NETWORK_TYPE" />, jelerősség: <ph name="SIGNAL_STRENGTH" />%</translation>
 <translation id="4559767610552730302">Elmosódott</translation>
@@ -468,8 +477,8 @@
 <translation id="4779136857077979611">Onigiri</translation>
 <translation id="4784330909746505604">PowerPoint-bemutató</translation>
 <translation id="4788401404269709922"><ph name="NUMBER_OF_KB" /> kB</translation>
-<translation id="4789067489790477934">A Parallels Desktop engedélyt kap arra, hogy hozzáférjen a fájlokhoz az Ön Google Drive-fiókjában. A változtatások minden eszközön szinkronizálódnak.</translation>
 <translation id="4790766916287588578">Hindi InScript kiosztással</translation>
+<translation id="4798645114741131062">Hamarosan leállítjuk a frissítések küldését az Ön ChromeOS Flex-eszközére. Érdemes lehet ChromeOS-eszközre váltania.</translation>
 <translation id="4801956050125744859">Mindkettő megtartása</translation>
 <translation id="4802185962157240723">Magyar</translation>
 <translation id="4804827417948292437">Avokádó</translation>
@@ -487,12 +496,10 @@
 <translation id="4880214202172289027">Hangerőcsúszka</translation>
 <translation id="4881695831933465202">Megnyitás</translation>
 <translation id="4891091358278567964">Az elemek visszaállításához húzza őket a kukán kívülre, egy új mappába. Az elemek eredeti mappái törlésre kerültek.</translation>
-<translation id="4900532980794411603">Megosztás a Parallels Desktoppal</translation>
 <translation id="4902546322522096650"><ph name="NETWORK_INDEX" />. hálózat (összesen <ph name="NETWORK_COUNT" />), <ph name="NETWORK_NAME" />, <ph name="SECURITY_STATUS" />, jelerősség: <ph name="SIGNAL_STRENGTH" />%, csatlakozás</translation>
 <translation id="4906580650526544301"><ph name="NETWORK_INDEX" />. hálózat (összesen <ph name="NETWORK_COUNT" />), <ph name="PHONE_NAME" />, <ph name="PROVIDER_NAME" />, <ph name="CONNECTION_STATUS" />, jelerősség: <ph name="SIGNAL_STRENGTH" />%, telefon akkumulátora: <ph name="BATTERY_STATUS" />%, részletek</translation>
 <translation id="4935975195727477204">Záporvirág</translation>
 <translation id="4943368462779413526">Focilabda</translation>
-<translation id="4961158930123534723">1 mappa megosztva a Parallels Desktoppal</translation>
 <translation id="4965874878399872778">Folyamatban van annak ellenőrzése, hogy a fájlok megfelelnek-e szervezete biztonsági házirendjeinek…</translation>
 <translation id="496656650103537022"><ph name="FILE_NAME" /> visszaállítva</translation>
 <translation id="4969785127455456148">Album</translation>
@@ -507,16 +514,15 @@
 <translation id="5011233892417813670">Chromebook</translation>
 <translation id="5024856940085636730">Egy művelet végrehajtása a vártnál tovább tart. Megszakítja?</translation>
 <translation id="5036141350290856713">Orosz fonetikus</translation>
-<translation id="5036159836254554629">Parallels Desktop-megosztások kezelése</translation>
 <translation id="5038625366300922036">Továbbiak...</translation>
 <translation id="5044852990838351217">örmény</translation>
 <translation id="5045550434625856497">Helytelen jelszó</translation>
 <translation id="5059127710849015030">nepáli, betű szerinti átírás</translation>
 <translation id="5068919226082848014">Pizza</translation>
+<translation id="5075336522277785691">A(z) <ph name="EXTENSION_NAME" /> proxy-felülbírálási szabályokat állított be</translation>
 <translation id="5081517858322016911">A törlésre kerülő fájlok mérete összesen <ph name="TOTAL_FILE_SIZE" /></translation>
 <translation id="508423945471810158"><ph name="NUMBER_OF_ITEMS" /> elem áthelyezése ide: <ph name="FOLDER_NAME" /></translation>
 <translation id="509429900233858213">Hiba történt.</translation>
-<translation id="5102922915594634436">Szinkronizált mappák kezelése</translation>
 <translation id="5109254780565519649">Hiba történt. Előfordulhat, hogy egyes elemek visszaállítására nem került sor.</translation>
 <translation id="5110329002213341433">angol (Kanada)</translation>
 <translation id="5119780910075847424">A szinkronizálás szünetel</translation>
@@ -547,6 +553,7 @@
 <translation id="5275973617553375938">A Google Drive-ról visszaállított fájlok</translation>
 <translation id="5278111733643988471">Az elem visszaállításához húzza a kukán kívülre, egy új mappába. Az elem eredeti „<ph name="PARENT_FOLDER_NAME" />” mappája törlésre került.</translation>
 <translation id="5288441970121584418">Hamburger</translation>
+<translation id="529175790091471945">Az eszköz formázása</translation>
 <translation id="5293615890992542006">Egy rendszergazdai házirend tiltja a fájl áthelyezését</translation>
 <translation id="5305688511332277257">Nincs telepítve</translation>
 <translation id="5317780077021120954">Mentés</translation>
@@ -562,6 +569,7 @@
 <translation id="5411472733320185105">Ne használja a proxy-beállításokat ezekhez a hosztokhoz és domainekhez:</translation>
 <translation id="541890217011173530">szoráni kurd, angolalapú billentyűzettel</translation>
 <translation id="5422221874247253874">Hozzáférési pont</translation>
+<translation id="5422781158178868512">Elnézést kérünk, de a külső tárolóeszköz nem ismerhető fel.</translation>
 <translation id="5438282218546237410">Nincs találat a következő kifejezésre: <ph name="SEARCH_TERM" />.</translation>
 <translation id="5447680084201416734">Nincs elég tárhely.</translation>
 <translation id="5449551289610225147">Érvénytelen jelszó</translation>
@@ -582,6 +590,7 @@
 <translation id="5580591966435005537">virtuális gép</translation>
 <translation id="5583640892426849032">Backspace</translation>
 <translation id="5583664733673201137">A központozás teljes szélességű</translation>
+<translation id="5585912436068747822">A formázás sikertelen</translation>
 <translation id="5596627076506792578">További lehetőségek</translation>
 <translation id="5602622065581044566">bolgár, fonetikus billentyűzettel</translation>
 <translation id="5604409170937514933">Svéd</translation>
@@ -608,10 +617,12 @@
 <translation id="5760252553414789727"><ph name="SELECTED_FILES_COUNT" /> elem kijelölve</translation>
 <translation id="5763377084591234761">német (Svájc)</translation>
 <translation id="5769519078756170258">A kizárandó gazdagép vagy domain</translation>
+<translation id="5774295353725270860">Fájlok alkalmazás megnyitása</translation>
 <translation id="5775750595919327203">urdu</translation>
 <translation id="5776325638577448643">Törlés és formázás</translation>
 <translation id="57838592816432529">Némítás</translation>
 <translation id="5788127256798019331">Play-fájlok</translation>
+<translation id="5788367137662787332">Elnézést kérünk, de a(z) <ph name="DEVICE_LABEL" /> eszköz legalább egy partíciója nem csatolható.</translation>
 <translation id="5804245609861364054">kannada, betű szerinti átírás</translation>
 <translation id="5814126672212206791">Csatlakozás típusa</translation>
 <translation id="5817397429773072584">Hagyományos kínai</translation>
@@ -619,6 +630,7 @@
 <translation id="5819442873484330149">Hangul 3 készlet (végleges)</translation>
 <translation id="5832976493438355584">Zárolva</translation>
 <translation id="5833610766403489739">Ez a fájl elkóborolt valahová. Kérjük, ellenőrizze a letöltés helyének beállítását, és próbálja újra.</translation>
+<translation id="5833859326857395309">Végső frissítés</translation>
 <translation id="5838451609423551646">Összes bejegyzés eltávolítva a kijelöltek közül.</translation>
 <translation id="5845721951356578987">Ápoló</translation>
 <translation id="5858478190805449225">Az Akkumulátorkímélő mód be van kapcsolva. Próbálkozzon újra, amikor ki van kapcsolva az Akkumulátorkímélő mód.</translation>
@@ -667,6 +679,7 @@
 <translation id="6220423280121890987">pandzsábi</translation>
 <translation id="6224240818060029162">dán</translation>
 <translation id="6224253798271602650"><ph name="DRIVE_NAME" /> formázása</translation>
+<translation id="6224481128663248237">A formázás sikeresen befejeződött!</translation>
 <translation id="6241349547798190358">holland (Belgium)</translation>
 <translation id="6267547857941397424"><ph name="NETWORK_INDEX" />. hálózat (összesen <ph name="NETWORK_COUNT" />), <ph name="PHONE_NAME" />, jelerősség: <ph name="SIGNAL_STRENGTH" />%, telefon akkumulátora: <ph name="BATTERY_STATUS" />%, csatlakozás</translation>
 <translation id="6269630227984243955">maláj</translation>
@@ -712,9 +725,7 @@
 <translation id="656398493051028875">„<ph name="FILENAME" />” törlése...</translation>
 <translation id="6581162200855843583">Google Drive link</translation>
 <translation id="6588648400954570689">Fájlszinkronizálási beállítások</translation>
-<translation id="6594855146910089723">Ez a mappa meg van osztva a Linux és a Parallels Desktop rendszerrel</translation>
 <translation id="6607272825297743757">Fájlinformáció</translation>
-<translation id="6609332149380188670"><ph name="NUMBER_OF_ITEMS" /> mappa megosztva a Parallels Desktoppal</translation>
 <translation id="6629518321609546825">Adjon meg legalább 4 számot</translation>
 <translation id="6643016212128521049">Törlés</translation>
 <translation id="6650726141019353908">Rózsaszín pillangó</translation>
@@ -802,9 +813,11 @@
 <translation id="7224162581405244205">Izlandi</translation>
 <translation id="7229570126336867161">EVDO szükséges</translation>
 <translation id="7230898482850090046">A rendszergazda a „SIM zárolása” beállítás kikapcsolására kérte.</translation>
+<translation id="7232750842195536390">Az átnevezés nem sikerült</translation>
 <translation id="7238097264433196391">Meghajtó neve</translation>
 <translation id="7238643356913091553"><ph name="NETWORK_NAME" />, részletek</translation>
 <translation id="7246947237293279874">FTP-proxy</translation>
+<translation id="725109152065019550">Sajnos a rendszergazda letiltotta a fióknál a külső tárolóeszközt.</translation>
 <translation id="7256405249507348194">Ismeretlen hiba: <ph name="DESC" /></translation>
 <translation id="7268659760406822741">Igénybe vehető szolgáltatások</translation>
 <translation id="7291818353625820805">Szeretne ismétlődő billentyűlenyomást? Kapcsolja ki az ékezeteket a billentyűzet beállításaiban.</translation>
@@ -827,9 +840,9 @@
 <translation id="7417705661718309329">Google-térkép</translation>
 <translation id="7419668828140929293">„<ph name="FILENAME" />” visszaállítása</translation>
 <translation id="7435577899926900307">USA Dvorak</translation>
+<translation id="7436921188514130341">Ajjaj! Hiba történt az átnevezés közben.</translation>
 <translation id="7458955835361612701">Nincsenek új képek</translation>
 <translation id="7469894403370665791">Automatikus kapcsolódás ehhez a hálózathoz</translation>
-<translation id="7486315294984620427">Ha fájlokat szeretne a Parallels Desktop felületére húzni, az adott fájlt előbb a Windows-fájlok közé kell másolni.</translation>
 <translation id="749452993132003881">Hiragana</translation>
 <translation id="7495372004724182530">malajálam, fonetikus</translation>
 <translation id="7505167922889582512">Rejtett fájlok megjelenítése</translation>
@@ -842,6 +855,7 @@
 <translation id="7551643184018910560">Rögzítés a polcra</translation>
 <translation id="7553492409867692754">A Linux-alkalmazások engedélyt kapnak a(z) <ph name="FOLDER_NAME" /> mappában lévő fájlokhoz való hozzáférésre.</translation>
 <translation id="7555339735447658365">Ön jelenleg offline állapotban van. A fájlok szinkronizálása folytatódik, amint létrejön az internetkapcsolat.</translation>
+<translation id="7589461650300748890">Hoppá! Legyen óvatosabb.</translation>
 <translation id="7589661784326793847">Egy pillanat…</translation>
 <translation id="7600126690270271294">szerb</translation>
 <translation id="7603724359189955920">Rácsok</translation>
@@ -855,7 +869,6 @@
 <translation id="7663224033570512922">hindi</translation>
 <translation id="7665680517722058469">Próbálkozzon másik kereséssel</translation>
 <translation id="7689532716264131859"><ph name="NUMBER_OF_ITEMS" /> elem áthelyezve a kukába</translation>
-<translation id="7693909743393669729">A meghajtó formázásával minden rajta tárolt adat, és ezzel együtt az összes meglévő partíció is törlődik (többek között az esetlegesen nem láthatók is). A művelet nem vonható vissza.</translation>
 <translation id="7695430100978772476">Nem sikerült a(z) <ph name="DRIVE_NAME" /> formázása</translation>
 <translation id="76959938259365003">Nem sikerült kiüríteni a kukát.</translation>
 <translation id="7705251383879779343"><ph name="FILE_NAME" /> a vágólapra másolva.</translation>
@@ -887,6 +900,7 @@
 <translation id="7814857791038398352">Microsoft OneDrive</translation>
 <translation id="7827012282502221009"><ph name="NUMBER_OF_TB" /> TB</translation>
 <translation id="7831491651892296503">Hiba történt a hálózat konfigurálásakor</translation>
+<translation id="7839051173341654115">Média megtekintése/biztonsági másolat készítése</translation>
 <translation id="7839804798877833423">E fájlok lekérése mintegy <ph name="FILE_SIZE" />-nyi mobiladat-forgalmat fog generálni.</translation>
 <translation id="7846076177841592234">Kijelölés törlése</translation>
 <translation id="7857117644404132472">Kivétel hozzáadása</translation>
@@ -894,9 +908,10 @@
 <translation id="7868774406711971383">lengyel</translation>
 <translation id="7874321682039004450">filippínó</translation>
 <translation id="78946041517601018">Megosztott meghajtók</translation>
+<translation id="7897900149154324287">A jövőben mindenképpen adja ki az eltávolítható eszközt a Fájlok alkalmazásban, mielőtt kihúzná, máskülönben adatvesztés történhet.</translation>
 <translation id="7901567919203965902">USA „Workman” nemzetközi</translation>
 <translation id="7903984238293908205">Katakana</translation>
-<translation id="7908793776359722643">A partíció formázásával törli a rajta lévő összes adatot. A művelet nem vonható vissza.</translation>
+<translation id="7908378463497120834">Sajnos a külső eszközön legalább egy partíció nem csatlakoztatható.</translation>
 <translation id="7911118814695487383">Linux</translation>
 <translation id="7920501309908018401">A Saját meghajtón lévő fájljai automatikusan szinkronizálódnak a Chromebookkal, így internetkapcsolat nélkül is hozzájuk férhet.</translation>
 <translation id="7925247922861151263">AAA-ellenőrzés sikertelen</translation>
@@ -1029,6 +1044,7 @@
 <translation id="8873014196523807561">Az elemek visszaállításához húzza őket egy új mappába. Az elemek egy részének eredeti mappái törlésre kerültek.</translation>
 <translation id="8874184842967597500">Nincs csatl.</translation>
 <translation id="8876368061475701452">Várólistán</translation>
+<translation id="8893928184421379330">Elnézést kérünk, de a(z) <ph name="DEVICE_LABEL" /> eszköz nem ismerhető fel.</translation>
 <translation id="8902208737522818687">USA nemzetközi (PC)</translation>
 <translation id="8903931173357132290">Diplomás</translation>
 <translation id="8912078710089354287">Kutya csóválja a farkát</translation>

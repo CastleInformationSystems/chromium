@@ -22,7 +22,7 @@
 #include "components/autofill/core/browser/payments/payments_autofill_client.h"
 #include "components/autofill/core/browser/payments/payments_network_interface.h"
 #include "components/autofill/core/browser/payments/test_payments_network_interface.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/autofill/core/browser/ui/payments/card_unmask_prompt_options.h"
 #include "components/autofill/core/common/autofill_clock.h"
 #include "components/autofill/core/common/autofill_payments_features.h"
@@ -36,26 +36,26 @@
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace autofill::payments {
+namespace {
 
 using testing::_;
 using testing::NiceMock;
 using PaymentsRpcCardType = PaymentsAutofillClient::PaymentsRpcCardType;
 using PaymentsRpcResult = PaymentsAutofillClient::PaymentsRpcResult;
-using UnmaskCardReason = payments::PaymentsAutofillClient::UnmaskCardReason;
+using UnmaskCardReason = PaymentsAutofillClient::UnmaskCardReason;
 
-namespace {
 // The consumer of the full card request API.
 class MockResultDelegate : public FullCardRequest::ResultDelegate {
  public:
   MOCK_METHOD(void,
               OnFullCardRequestSucceeded,
-              (const payments::FullCardRequest&,
+              (const FullCardRequest&,
                const CreditCard&,
                const std::u16string&),
               (override));
   MOCK_METHOD(void,
               OnFullCardRequestFailed,
-              (CreditCard::RecordType, payments::FullCardRequest::FailureType),
+              (CreditCard::RecordType, FullCardRequest::FailureType),
               (override));
 
   base::WeakPtr<MockResultDelegate> AsWeakPtr() {
@@ -80,11 +80,11 @@ class MockUIDelegate : public FullCardRequest::UIDelegate {
               (PaymentsRpcResult),
               (override));
 #if BUILDFLAG(IS_ANDROID)
-  MOCK_METHOD(bool, ShouldOfferFidoAuth, (), (const override));
+  MOCK_METHOD(bool, ShouldOfferFidoAuth, (), (const, override));
   MOCK_METHOD(bool,
               UserOptedInToFidoFromSettingsPageOnMobile,
               (),
-              (const override));
+              (const, override));
 #endif
 
   base::WeakPtr<MockUIDelegate> AsWeakPtr() {
@@ -94,16 +94,6 @@ class MockUIDelegate : public FullCardRequest::UIDelegate {
  private:
   base::WeakPtrFactory<MockUIDelegate> weak_ptr_factory_{this};
 };
-
-class MockPaymentsDataManager : public TestPaymentsDataManager {
- public:
-  using TestPaymentsDataManager::TestPaymentsDataManager;
-  MOCK_METHOD(void,
-              UpdateCreditCard,
-              (const CreditCard& credit_card),
-              (override));
-};
-}  // namespace
 
 // TODO(crbug.com/41412501): Simplify this test setup.
 // The test fixture for full card request.
@@ -129,7 +119,7 @@ class FullCardRequestTest : public testing::Test {
             base::MakeRefCounted<network::WeakWrapperSharedURLLoaderFactory>(
                 &test_url_loader_factory_)) {
     personal_data().set_payments_data_manager(
-        std::make_unique<MockPaymentsDataManager>());
+        std::make_unique<TestPaymentsDataManager>());
     personal_data().test_payments_data_manager().SetPrefService(
         autofill_client().GetPrefs());
     personal_data().SetSyncServiceForTest(&sync_service_);
@@ -158,7 +148,7 @@ class FullCardRequestTest : public testing::Test {
   void OnDidGetRealPan(PaymentsRpcResult result,
                        const std::string& real_pan,
                        bool is_virtual_card = false) {
-    payments::UnmaskResponseDetails response;
+    UnmaskResponseDetails response;
     response.card_type = is_virtual_card ? PaymentsRpcCardType::kVirtualCard
                                          : PaymentsRpcCardType::kServerCard;
     request_->OnDidGetRealPan(result, response.with_real_pan(real_pan));
@@ -168,7 +158,7 @@ class FullCardRequestTest : public testing::Test {
                                const std::string& real_pan,
                                const std::string& dcvv,
                                bool is_virtual_card = false) {
-    payments::UnmaskResponseDetails response;
+    UnmaskResponseDetails response;
     response.card_type = is_virtual_card ? PaymentsRpcCardType::kVirtualCard
                                          : PaymentsRpcCardType::kServerCard;
     request_->OnDidGetRealPan(result,
@@ -209,8 +199,8 @@ class FullCardRequestTest : public testing::Test {
   variations::test::ScopedVariationsIdsProvider scoped_variations_ids_provider_{
       variations::VariationsIdsProvider::Mode::kUseSignedInState};
   syncer::TestSyncService sync_service_;
-  MockResultDelegate result_delegate_;
-  MockUIDelegate ui_delegate_;
+  testing::NiceMock<MockResultDelegate> result_delegate_;
+  testing::NiceMock<MockUIDelegate> ui_delegate_;
   TestAutofillClient autofill_client_;
   network::TestURLLoaderFactory test_url_loader_factory_;
   scoped_refptr<network::SharedURLLoaderFactory> test_shared_loader_factory_;
@@ -295,25 +285,6 @@ TEST_F(FullCardRequestTest, GetFullCardPanAndCvcForMaskedServerCardViaFido) {
   OnDidGetRealPan(PaymentsRpcResult::kSuccess, "4111");
 }
 
-// Verify getting the CVC for a local card.
-TEST_F(FullCardRequestTest, GetFullCardPanAndCvcForLocalCard) {
-  EXPECT_CALL(result_delegate(),
-              OnFullCardRequestSucceeded(
-                  testing::Ref(request()),
-                  CardMatches(CreditCard::RecordType::kLocalCard, "4111"),
-                  testing::Eq(u"123")));
-  EXPECT_CALL(ui_delegate(), ShowUnmaskPrompt);
-  EXPECT_CALL(ui_delegate(),
-              OnUnmaskVerificationResult(PaymentsRpcResult::kSuccess));
-
-  CreditCard card;
-  test::SetCreditCardInfo(&card, nullptr, "4111", "12", "2050", "1");
-  MakeGetFullCardRequest(FullCardRequestOptions().with_credit_card(card));
-  CardUnmaskDelegate::UserProvidedUnmaskDetails details;
-  details.cvc = u"123";
-  card_unmask_delegate().OnUnmaskPromptAccepted(details);
-}
-
 // Verify getting the CVC for a masked server card with expiration date in the past.
 TEST_F(FullCardRequestTest, GetFullCardPanAndCvcForExpiredMaskedServerCard) {
   EXPECT_CALL(result_delegate(),
@@ -369,8 +340,8 @@ TEST_F(FullCardRequestTest,
       card, UnmaskCardReason::kAutofill, result_delegate().AsWeakPtr(),
       ui_delegate().AsWeakPtr(), GURL("https://example.com/"),
       "test_context_token", challenge_option);
-  ASSERT_TRUE(request().GetShouldUnmaskCardForTesting());
-  payments::UnmaskRequestDetails* request_details =
+  ASSERT_TRUE(request().GetUnmaskRequestDetailsForTesting());
+  UnmaskRequestDetails* request_details =
       request().GetUnmaskRequestDetailsForTesting();
   EXPECT_EQ(request_details->selected_challenge_option->type,
             CardUnmaskChallengeOptionType::kCvc);
@@ -386,7 +357,7 @@ TEST_F(FullCardRequestTest,
   details.exp_year = base::UTF8ToUTF16(test::NextYear());
   details.enable_fido_auth = false;
   card_unmask_delegate().OnUnmaskPromptAccepted(details);
-  payments::UnmaskResponseDetails response;
+  UnmaskResponseDetails response;
   response.real_pan = "4111";
   response.dcvv = "123";
   response.expiration_month = "12";
@@ -413,8 +384,8 @@ TEST_F(FullCardRequestTest, OneRequestAtATime) {
       FullCardRequestOptions()
           .with_credit_card(CreditCard(
               CreditCard::RecordType::kMaskedServerCard, "server_id_2"))
-          .with_unmask_card_reason(payments::PaymentsAutofillClient::
-                                       UnmaskCardReason::kPaymentRequest));
+          .with_unmask_card_reason(
+              PaymentsAutofillClient::UnmaskCardReason::kPaymentRequest));
 }
 
 // After the first request completes, it's OK to start the second request.
@@ -423,7 +394,7 @@ TEST_F(FullCardRequestTest, SecondRequestOkAfterFirstFinished) {
   EXPECT_CALL(result_delegate(),
               OnFullCardRequestSucceeded(
                   testing::Ref(request()),
-                  CardMatches(CreditCard::RecordType::kLocalCard, "4111"),
+                  CardMatches(CreditCard::RecordType::kFullServerCard, "4111"),
                   testing::Eq(u"123")))
       .Times(2);
   EXPECT_CALL(ui_delegate(), ShowUnmaskPrompt).Times(2);
@@ -431,15 +402,17 @@ TEST_F(FullCardRequestTest, SecondRequestOkAfterFirstFinished) {
               OnUnmaskVerificationResult(PaymentsRpcResult::kSuccess))
       .Times(2);
 
-  CreditCard card;
-  test::SetCreditCardInfo(&card, nullptr, "4111", "12", "2050", "1");
-  MakeGetFullCardRequest(FullCardRequestOptions().with_credit_card(card));
+  CreditCard card(CreditCard::RecordType::kMaskedServerCard, "server_id");
   CardUnmaskDelegate::UserProvidedUnmaskDetails details;
   details.cvc = u"123";
-  card_unmask_delegate().OnUnmaskPromptAccepted(details);
 
   MakeGetFullCardRequest(FullCardRequestOptions().with_credit_card(card));
   card_unmask_delegate().OnUnmaskPromptAccepted(details);
+  OnDidGetRealPan(PaymentsRpcResult::kSuccess, "4111");
+
+  MakeGetFullCardRequest(FullCardRequestOptions().with_credit_card(card));
+  card_unmask_delegate().OnUnmaskPromptAccepted(details);
+  OnDidGetRealPan(PaymentsRpcResult::kSuccess, "4111");
 }
 
 // If the user cancels the CVC prompt,
@@ -693,36 +666,6 @@ TEST_F(FullCardRequestTest, UpdateExpDateForMaskedServerCard) {
   OnDidGetRealPan(PaymentsRpcResult::kSuccess, "4111");
 }
 
-// Verify updating expiration date for a local card.
-TEST_F(FullCardRequestTest, UpdateExpDateForLocalCard) {
-  EXPECT_CALL(
-      result_delegate(),
-      OnFullCardRequestSucceeded(
-          testing::Ref(request()),
-          CardMatches(CreditCard::RecordType::kLocalCard, "4111", "12", "2051"),
-          testing::Eq(u"123")));
-  EXPECT_CALL(ui_delegate(), ShowUnmaskPrompt);
-  EXPECT_CALL(static_cast<MockPaymentsDataManager&>(
-                  personal_data().payments_data_manager()),
-              UpdateCreditCard(CardMatches(CreditCard::RecordType::kLocalCard,
-                                           "4111", "12", "2051")));
-  EXPECT_CALL(ui_delegate(),
-              OnUnmaskVerificationResult(PaymentsRpcResult::kSuccess));
-
-  base::Time::Exploded today;
-  AutofillClock::Now().LocalExplode(&today);
-  CreditCard card;
-  test::SetCreditCardInfo(&card, nullptr, "4111", "10",
-                          base::StringPrintf("%d", today.year - 1).c_str(),
-                          "1");
-  MakeGetFullCardRequest(FullCardRequestOptions().with_credit_card(card));
-  CardUnmaskDelegate::UserProvidedUnmaskDetails details;
-  details.cvc = u"123";
-  details.exp_month = u"12";
-  details.exp_year = u"2051";
-  card_unmask_delegate().OnUnmaskPromptAccepted(details);
-}
-
 // Verify getting full PAN and CVC for PaymentRequest.
 TEST_F(FullCardRequestTest, UnmaskForPaymentRequest) {
   EXPECT_CALL(result_delegate(),
@@ -738,8 +681,8 @@ TEST_F(FullCardRequestTest, UnmaskForPaymentRequest) {
       FullCardRequestOptions()
           .with_credit_card(CreditCard(
               CreditCard::RecordType::kMaskedServerCard, "server_id"))
-          .with_unmask_card_reason(payments::PaymentsAutofillClient::
-                                       UnmaskCardReason::kPaymentRequest));
+          .with_unmask_card_reason(
+              PaymentsAutofillClient::UnmaskCardReason::kPaymentRequest));
   CardUnmaskDelegate::UserProvidedUnmaskDetails details;
   details.cvc = u"123";
   card_unmask_delegate().OnUnmaskPromptAccepted(details);
@@ -778,7 +721,7 @@ TEST_P(FullCardRequestCardMetadataTest, MetadataSignal) {
 
   MakeGetFullCardRequest(FullCardRequestOptions().with_credit_card(card));
 
-  EXPECT_TRUE(request().GetShouldUnmaskCardForTesting());
+  ASSERT_TRUE(request().GetUnmaskRequestDetailsForTesting());
   std::vector<ClientBehaviorConstants> signals =
       request().GetUnmaskRequestDetailsForTesting()->client_behavior_signals;
   if (CardNameAvailable() && CardArtAvailable()) {
@@ -795,23 +738,14 @@ TEST_P(FullCardRequestCardMetadataTest, MetadataSignal) {
 // Params:
 // 1. Function reference to call which creates the appropriate credit card
 // benefit for the unittest.
-// 2. Whether the flag to render benefits is enabled.
-// 3. Benefit source which is set for the credit card with benefits.
+// 2. Benefit source which is set for the credit card with benefits.
 class FullCardRequestCardBenefitsTest
     : public FullCardRequestTest,
       public ::testing::WithParamInterface<
           std::tuple<base::FunctionRef<CreditCardBenefit()>,
-                     bool,
                      std::string>> {
  public:
   void SetUp() override {
-    scoped_feature_list_.InitWithFeatureStates(
-        {{features::kAutofillEnableCardBenefitsForAmericanExpress,
-          IsCreditCardBenefitsEnabled()},
-         {features::kAutofillEnableCardBenefitsForBmo,
-          IsCreditCardBenefitsEnabled()},
-         {features::kAutofillEnableFlatRateCardBenefitsFromCurinos,
-          IsCreditCardBenefitsEnabled()}});
     card_ = test::GetMaskedServerCard();
     autofill_client().set_last_committed_primary_main_frame_url(
         test::GetOriginsForMerchantBenefit().begin()->GetURL());
@@ -823,26 +757,26 @@ class FullCardRequestCardBenefitsTest
 
   CreditCardBenefit GetBenefit() const { return std::get<0>(GetParam())(); }
 
-  bool IsCreditCardBenefitsEnabled() const { return std::get<1>(GetParam()); }
-
   const std::string& GetBenefitSource() const {
-    return std::get<2>(GetParam());
+    return std::get<1>(GetParam());
   }
 
   bool ShouldShowCardBenefits() const {
+#if !BUILDFLAG(IS_IOS)
     // Benefits sourced from Curinos currently only supports flat rate benefits.
     if (GetBenefitSource() == "curinos") {
-      return IsCreditCardBenefitsEnabled() &&
-             std::holds_alternative<CreditCardFlatRateBenefit>(GetBenefit());
+      return std::holds_alternative<CreditCardFlatRateBenefit>(GetBenefit());
     }
-    return IsCreditCardBenefitsEnabled();
+    return true;
+#else
+    return false;
+#endif  // !BUILDFLAG(IS_IOS)
   }
 
   const CreditCard& card() { return card_; }
 
  private:
   CreditCard card_;
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 INSTANTIATE_TEST_SUITE_P(
@@ -852,7 +786,6 @@ INSTANTIATE_TEST_SUITE_P(
         ::testing::Values(&test::GetActiveCreditCardFlatRateBenefit,
                           &test::GetActiveCreditCardCategoryBenefit,
                           &test::GetActiveCreditCardMerchantBenefit),
-        ::testing::Bool(),
         ::testing::Values("amex", "bmo", "curinos")));
 
 // Checks that ClientBehaviorConstants::kShowingCardBenefits is populated as a
@@ -860,7 +793,7 @@ INSTANTIATE_TEST_SUITE_P(
 // through the FullCardRequest.
 TEST_P(FullCardRequestCardBenefitsTest, Benefits_ClientBehaviorConstants) {
   MakeGetFullCardRequest(FullCardRequestOptions().with_credit_card(card()));
-  ASSERT_TRUE(request().GetShouldUnmaskCardForTesting());
+  ASSERT_TRUE(request().GetUnmaskRequestDetailsForTesting());
   std::vector<ClientBehaviorConstants> signals =
       request().GetUnmaskRequestDetailsForTesting()->client_behavior_signals;
   EXPECT_EQ(std::ranges::find(signals,
@@ -869,4 +802,5 @@ TEST_P(FullCardRequestCardBenefitsTest, Benefits_ClientBehaviorConstants) {
             ShouldShowCardBenefits());
 }
 
+}  // namespace
 }  // namespace autofill::payments

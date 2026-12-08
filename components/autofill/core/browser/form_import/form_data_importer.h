@@ -5,17 +5,20 @@
 #ifndef COMPONENTS_AUTOFILL_CORE_BROWSER_FORM_IMPORT_FORM_DATA_IMPORTER_H_
 #define COMPONENTS_AUTOFILL_CORE_BROWSER_FORM_IMPORT_FORM_DATA_IMPORTER_H_
 
-#include <memory>
 #include <optional>
-#include <string>
-#include <utility>
+#include <vector>
 
-#include "base/containers/flat_set.h"
+#include "base/memory/raw_ref.h"
 #include "base/scoped_observation.h"
+#include "components/autofill/core/browser/data_model/payments/credit_card.h"
 #include "components/autofill/core/browser/form_import/addresses/address_form_data_importer.h"
+#include "components/autofill/core/browser/form_import/form_data_importer_util.h"
 #include "components/autofill/core/browser/form_import/payments/payments_form_data_importer.h"
 #include "components/autofill/core/browser/form_structure.h"
+#include "components/autofill/core/common/signatures.h"
 #include "components/history/core/browser/history_service_observer.h"
+#include "components/history/core/browser/history_types.h"
+#include "services/metrics/public/cpp/ukm_source_id.h"
 
 namespace history {
 class HistoryService;
@@ -93,22 +96,6 @@ class FormDataImporter : public history::HistoryServiceObserver {
   ExtractedFormData ExtractFormData(const FormStructure& form,
                                     bool profile_autofill_enabled,
                                     bool payment_methods_autofill_enabled);
-
-  // Returns an existing server card based on the following criteria:
-  // - If `candidate` compares with a full server card, this function returns
-  //   the existing full server card which has the same full card number as
-  //   `candidate`, if one exists.
-  // - If `candidate` compares with a masked server card, this function returns
-  //   an existing masked server card which has the same last four digits and
-  //   the same expiration date as `candidate`, if one exists.
-  // additionally, set `credit_card_import_type_` set to `kServerCard`.
-  // Or returns the `candidate`:
-  // - If there is no matching existing server card.
-  // or returns nullopt:
-  // - If there is a server card which has the same number as `candidate`, but
-  //   the `candidate` does not have expiration date.
-  std::optional<CreditCard> TryMatchingExistingServerCard(
-      const CreditCard& candidate);
 
   PaymentsDataManager& payments_data_manager();
 

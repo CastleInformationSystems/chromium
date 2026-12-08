@@ -9,6 +9,7 @@ import android.util.AttributeSet;
 import android.view.Menu;
 import android.view.MenuItem;
 
+import androidx.annotation.LayoutRes;
 import androidx.appcompat.widget.Toolbar;
 
 import org.chromium.build.annotations.NullMarked;
@@ -18,6 +19,7 @@ import org.chromium.chrome.browser.autofill.R;
 @NullMarked
 public class EditorDialogToolbar extends Toolbar {
     private boolean mShowDeleteMenuItem = true;
+    private @LayoutRes int mBrandingIcon;
 
     /** Constructor for when the toolbar is inflated from XML. */
     public EditorDialogToolbar(Context context, AttributeSet attrs) {
@@ -26,9 +28,14 @@ public class EditorDialogToolbar extends Toolbar {
         updateMenu();
     }
 
-    /** Sets whether or not the the delete menu item will be shown. */
+    /** Sets whether or not the delete menu item will be shown. */
     public void setShowDeleteMenuItem(boolean state) {
         mShowDeleteMenuItem = state;
+        updateMenu();
+    }
+
+    public void setBrandingIcon(@LayoutRes int brandingIcon) {
+        mBrandingIcon = brandingIcon;
         updateMenu();
     }
 
@@ -38,5 +45,18 @@ public class EditorDialogToolbar extends Toolbar {
 
         MenuItem deleteMenuItem = menu.findItem(R.id.delete_menu_id);
         if (deleteMenuItem != null) deleteMenuItem.setVisible(mShowDeleteMenuItem);
+
+        MenuItem brandingIcon = menu.findItem(R.id.branding_icon_id);
+
+        if (mBrandingIcon == 0) {
+            brandingIcon.setVisible(false);
+        } else {
+            brandingIcon.setVisible(true);
+            brandingIcon.setActionView(mBrandingIcon);
+        }
+    }
+
+    public MenuItem getBrandingIconForTest() {
+        return getMenu().findItem(R.id.branding_icon_id);
     }
 }

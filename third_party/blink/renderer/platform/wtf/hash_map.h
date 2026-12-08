@@ -53,19 +53,22 @@ struct KeyValuePairExtractor {
   static typename T::KeyType& ExtractKey(T& p) {
     return p.key;
   }
-  // Assumes out points to a buffer of size at least sizeof(T::KeyType).
+  // PRECONDITIONS: out points to a buffer of size at least sizeof(T::KeyType).
   template <typename T>
-  static void ExtractKeyToMemory(const T& p, void* out) {
-    AtomicReadMemcpy<sizeof(typename T::KeyType), alignof(typename T::KeyType)>(
-        out, &p.key);
+  UNSAFE_BUFFER_USAGE static void ExtractKeyToMemory(const T& p, void* out) {
+    // SAFETY: required from caller, enforced by UNSAFE_BUFFER_USAGE.
+    UNSAFE_BUFFERS(AtomicReadMemcpy<sizeof(typename T::KeyType),
+                                    alignof(typename T::KeyType)>(out, &p.key));
   }
   template <typename T>
   static void ClearValue(T& p) {
     using ValueType = typename T::ValueType;
     if (IsTraceableV<ValueType>) {
-      AtomicMemzero<sizeof(ValueType), alignof(ValueType)>(&p.value);
+      // SAFETY: size of `p.value` determined by compiler.
+      UNSAFE_BUFFERS(
+          AtomicMemzero<sizeof(ValueType), alignof(ValueType)>(&p.value));
     } else {
-      // SAFETY: Passing the address and the size of `p.value` correctly.
+      // SAFETY: size of `p.value` determined by compiler.
       UNSAFE_BUFFERS(memset(static_cast<void*>(&p.value), 0, sizeof(p.value)));
     }
   }
@@ -90,27 +93,26 @@ class HashMap {
   friend class HashCountedSet;
 
  private:
-  typedef KeyTraitsArg KeyTraits;
-  typedef MappedTraitsArg MappedTraits;
-  typedef HashMapValueTraits<KeyTraits, MappedTraits> ValueTraits;
+  using KeyTraits = KeyTraitsArg;
+  using MappedTraits = MappedTraitsArg;
+  using ValueTraits = HashMapValueTraits<KeyTraits, MappedTraits>;
 
  public:
-  typedef typename KeyTraits::TraitType KeyType;
-  typedef const typename KeyTraits::PeekInType& KeyPeekInType;
-  typedef typename MappedTraits::TraitType MappedType;
-  typedef typename ValueTraits::TraitType ValueType;
+  using KeyType = typename KeyTraits::TraitType;
+  using KeyPeekInType = const typename KeyTraits::PeekInType&;
+  using MappedType = typename MappedTraits::TraitType;
+  using ValueType = typename ValueTraits::TraitType;
   using value_type = ValueType;
 
  private:
-  typedef typename MappedTraits::PeekOutType MappedPeekType;
+  using MappedPeekType = typename MappedTraits::PeekOutType;
 
-  typedef HashTable<KeyType,
-                    ValueType,
-                    KeyValuePairExtractor,
-                    ValueTraits,
-                    KeyTraits,
-                    Allocator>
-      HashTableType;
+  using HashTableType = HashTable<KeyType,
+                                  ValueType,
+                                  KeyValuePairExtractor,
+                                  ValueTraits,
+                                  KeyTraits,
+                                  Allocator>;
 
   class HashMapKeysProxy;
   class HashMapValuesProxy;
@@ -136,10 +138,10 @@ class HashMap {
     requires(std::forward_iterator<It>)
   HashMap(It begin, It end);
 
-  typedef HashTableIteratorAdapter<HashTableType, ValueType> iterator;
-  typedef HashTableConstIteratorAdapter<HashTableType, ValueType>
-      const_iterator;
-  typedef typename HashTableType::AddResult AddResult;
+  using iterator = HashTableIteratorAdapter<HashTableType, ValueType>;
+  using const_iterator =
+      HashTableConstIteratorAdapter<HashTableType, ValueType>;
+  using AddResult = typename HashTableType::AddResult;
 
   void swap(HashMap& ref) { impl_.swap(ref.impl_); }
 
@@ -211,7 +213,7 @@ class HashMap {
   // An alternate version of find() that finds the object by hashing and
   // comparing with some other type, to avoid the cost of type conversion.
   // HashTranslator must have the following function members:
-  //   static unsigned GetHash(const T&);
+  //   static uint32_t GetHash(const T&);
   //   static bool Equal(const ValueType&, const T&);
   template <typename HashTranslator, typename T>
   iterator Find(const T&);
@@ -349,7 +351,7 @@ template <typename KeyTraits, typename ValueTraits>
 struct HashMapTranslator {
   STATIC_ONLY(HashMapTranslator);
   template <typename T>
-  static unsigned GetHash(const T& key) {
+  static uint32_t GetHash(const T& key) {
     return KeyTraits::GetHash(key);
   }
   template <typename T, typename U>
@@ -567,7 +569,7 @@ bool operator==(const HashMap<T, U, V, W, X>& a,
   if (a.size() != b.size())
     return false;
 
-  typedef typename HashMap<T, U, V, W, X>::const_iterator const_iterator;
+  using const_iterator = typename HashMap<T, U, V, W, X>::const_iterator;
 
   const_iterator a_end = a.end();
   const_iterator b_end = b.end();

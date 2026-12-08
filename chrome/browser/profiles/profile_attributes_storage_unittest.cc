@@ -167,6 +167,11 @@ class ProfileAttributesTestObserver
                void(const base::FilePath& profile_path));
   MOCK_METHOD1(OnProfileManagementIdChanged,
                void(const base::FilePath& profile_path));
+  MOCK_METHOD1(OnProfileIsGlicEligibleChanged,
+               void(const base::FilePath& profile_path));
+  MOCK_METHOD2(OnProfileAiSubscriptionTierUpdated,
+               void(const base::FilePath& profile_path, int tier));
+  MOCK_METHOD0(OnProfilesOrderChanged, void());
 };
 
 size_t GetDefaultAvatarIconResourceIDAtIndex(int index) {
@@ -227,6 +232,8 @@ class ProfileAttributesStorageTest : public testing::Test {
     EXPECT_CALL(observer_, OnProfileManagementEnrollmentTokenChanged(_))
         .Times(0);
     EXPECT_CALL(observer_, OnProfileManagementIdChanged(_)).Times(0);
+    EXPECT_CALL(observer_, OnProfileIsGlicEligibleChanged(_)).Times(0);
+    EXPECT_CALL(observer_, OnProfilesOrderChanged()).Times(0);
   }
 
   void EnableObserver() { scoped_observation_.Observe(storage()); }
@@ -250,7 +257,7 @@ class ProfileAttributesStorageTest : public testing::Test {
 
   ProfileAttributesTestObserver& observer() { return observer_; }
 
-  void AddTestingProfile() {
+  base::FilePath AddTestingProfile() {
     size_t number_of_profiles = storage()->GetNumberOfProfiles();
 
     base::FilePath profile_path = GetProfilePath(
@@ -273,6 +280,7 @@ class ProfileAttributesStorageTest : public testing::Test {
     storage()->AddProfile(std::move(params));
 
     EXPECT_EQ(number_of_profiles + 1, storage()->GetNumberOfProfiles());
+    return profile_path;
   }
 
   void ResetProfileAttributesStorage() {
@@ -325,12 +333,10 @@ TEST_F(ProfileAttributesStorageTest, ProfileNotFound) {
                 GetProfilePath("testing_profile_path0")),
             nullptr);
 
-  AddTestingProfile();
+  base::FilePath profile_path = AddTestingProfile();
   EXPECT_EQ(1U, storage()->GetNumberOfProfiles());
 
-  ASSERT_NE(storage()->GetProfileAttributesWithPath(
-                GetProfilePath("testing_profile_path0")),
-            nullptr);
+  ASSERT_NE(storage()->GetProfileAttributesWithPath(profile_path), nullptr);
   ASSERT_EQ(storage()->GetProfileAttributesWithPath(
                 GetProfilePath("testing_profile_path1")),
             nullptr);
@@ -445,21 +451,19 @@ TEST_F(ProfileAttributesStorageTest, RemoveProfile) {
       GetProfilePath("testing_profile_path0"));
   ASSERT_EQ(entry, nullptr);
 
-  AddTestingProfile();
+  base::FilePath profile_path = AddTestingProfile();
   EXPECT_EQ(1U, storage()->GetNumberOfProfiles());
-  entry = storage()->GetProfileAttributesWithPath(
-      GetProfilePath("testing_profile_path0"));
+  entry = storage()->GetProfileAttributesWithPath(profile_path);
   ASSERT_NE(entry, nullptr);
   EXPECT_EQ(u"testing_profile_name0", entry->GetName());
 
   // Deleting an existing profile. This should call observers and make the entry
   // un-retrievable.
   AddCallExpectationsForRemoveProfile(0);
-  storage()->RemoveProfile(GetProfilePath("testing_profile_path0"));
+  storage()->RemoveProfile(profile_path);
   VerifyAndResetCallExpectations();
   EXPECT_EQ(0U, storage()->GetNumberOfProfiles());
-  entry = storage()->GetProfileAttributesWithPath(
-      GetProfilePath("testing_profile_path0"));
+  entry = storage()->GetProfileAttributesWithPath(profile_path);
   EXPECT_EQ(entry, nullptr);
 }
 
@@ -679,7 +683,7 @@ TEST_F(ProfileAttributesStorageTest, InitialValues_Defaults) {
 
 // Checks that ProfileAttributesStorage doesn't crash when
 // ProfileAttributesEntry initialization modifies an attributes entry.
-// This is a regression test for https://crbug.com/1180497.
+// This is a regression test for https://crbug.com/40169970.
 TEST_F(ProfileAttributesStorageTest, ModifyEntryWhileInitializing) {
   DisableObserver();  // This test doesn't test observers.
   base::FilePath profile_path = GetProfilePath("test");
@@ -757,9 +761,7 @@ TEST_F(ProfileAttributesStorageTest, ProfileNamesOnInit) {
 }
 
 TEST_F(ProfileAttributesStorageTest, EntryAccessors) {
-  AddTestingProfile();
-
-  base::FilePath path = GetProfilePath("testing_profile_path0");
+  base::FilePath path = AddTestingProfile();
 
   ProfileAttributesEntry* entry = storage()->GetProfileAttributesWithPath(path);
   ASSERT_NE(entry, nullptr);
@@ -804,6 +806,10 @@ TEST_F(ProfileAttributesStorageTest, EntryAccessors) {
 
   TEST_BOOL_ACCESSORS(ProfileAttributesEntry, entry, IsEphemeral);
 
+  EXPECT_CALL(observer(), OnProfileAiSubscriptionTierUpdated(path, _)).Times(2);
+  TEST_ACCESSORS(ProfileAttributesEntry, entry, AiSubscriptionTier, 1, 2);
+  VerifyAndResetCallExpectations();
+
   TEST_BOOL_ACCESSORS(ProfileAttributesEntry, entry, IsUsingDefaultAvatar);
   TEST_STRING_ACCESSORS(ProfileAttributesEntry, entry,
                         LastDownloadedGAIAPictureUrlWithSize);
@@ -820,17 +826,19 @@ TEST_F(ProfileAttributesStorageTest, EntryAccessors) {
   EXPECT_CALL(observer(), OnProfileManagementIdChanged(path)).Times(2);
   TEST_STRING_ACCESSORS(ProfileAttributesEntry, entry, ProfileManagementId);
 
+  EXPECT_CALL(observer(), OnProfileIsGlicEligibleChanged(path)).Times(2);
+  TEST_BOOL_ACCESSORS(ProfileAttributesEntry, entry, IsGlicEligible);
+
   VerifyAndResetCallExpectations();
 }
 
 TEST_F(ProfileAttributesStorageTest, EntryInternalAccessors) {
-  AddTestingProfile();
+  base::FilePath path = AddTestingProfile();
 
-  ProfileAttributesEntry* entry = storage()->GetProfileAttributesWithPath(
-      GetProfilePath("testing_profile_path0"));
+  ProfileAttributesEntry* entry = storage()->GetProfileAttributesWithPath(path);
   ASSERT_NE(entry, nullptr);
 
-  EXPECT_EQ(GetProfilePath("testing_profile_path0"), entry->GetPath());
+  EXPECT_EQ(path, entry->GetPath());
 
   const char key[] = "test";
 
@@ -910,10 +918,9 @@ TEST_F(ProfileAttributesStorageTest, EntryInternalAccessors) {
 }
 
 TEST_F(ProfileAttributesStorageTest, ProfileActiveTime) {
-  AddTestingProfile();
+  base::FilePath path = AddTestingProfile();
 
-  ProfileAttributesEntry* entry = storage()->GetProfileAttributesWithPath(
-      GetProfilePath("testing_profile_path0"));
+  ProfileAttributesEntry* entry = storage()->GetProfileAttributesWithPath(path);
   ASSERT_NE(entry, nullptr);
 
   // Check the state before active time is stored.
@@ -946,9 +953,7 @@ TEST_F(ProfileAttributesStorageTest, ProfileActiveTime) {
 }
 
 TEST_F(ProfileAttributesStorageTest, AuthInfo) {
-  AddTestingProfile();
-
-  base::FilePath path = GetProfilePath("testing_profile_path0");
+  base::FilePath path = AddTestingProfile();
 
   ProfileAttributesEntry* entry = storage()->GetProfileAttributesWithPath(path);
   ASSERT_NE(entry, nullptr);
@@ -1126,12 +1131,9 @@ TEST_F(ProfileAttributesStorageTest, ConcatenateGaiaNameAndProfileName) {
 }
 
 TEST_F(ProfileAttributesStorageTest, SupervisedUsersAccessors) {
-  AddTestingProfile();
+  base::FilePath path = AddTestingProfile();
 
-  base::FilePath path = GetProfilePath("testing_profile_path0");
-
-  ProfileAttributesEntry* entry = storage()->GetProfileAttributesWithPath(
-      GetProfilePath("testing_profile_path0"));
+  ProfileAttributesEntry* entry = storage()->GetProfileAttributesWithPath(path);
   ASSERT_NE(entry, nullptr);
 
   entry->SetSupervisedUserId("");
@@ -1205,45 +1207,42 @@ TEST_F(ProfileAttributesStorageTest, ReSortTriggered) {
 }
 
 TEST_F(ProfileAttributesStorageTest, RemoveOtherProfile) {
-  AddTestingProfile();
-  AddTestingProfile();
+  base::FilePath path0 = AddTestingProfile();
+  base::FilePath path1 = AddTestingProfile();
 
   EXPECT_EQ(2U, storage()->GetNumberOfProfiles());
 
-  ProfileAttributesEntry* first_entry = storage()->GetProfileAttributesWithPath(
-      GetProfilePath("testing_profile_path0"));
+  ProfileAttributesEntry* first_entry =
+      storage()->GetProfileAttributesWithPath(path0);
   ASSERT_NE(first_entry, nullptr);
 
   ProfileAttributesEntry* second_entry =
-      storage()->GetProfileAttributesWithPath(
-          GetProfilePath("testing_profile_path1"));
+      storage()->GetProfileAttributesWithPath(path1);
   ASSERT_NE(second_entry, nullptr);
 
   EXPECT_EQ(u"testing_profile_name0", first_entry->GetName());
 
   AddCallExpectationsForRemoveProfile(1);
-  storage()->RemoveProfile(GetProfilePath("testing_profile_path1"));
+  storage()->RemoveProfile(path1);
   VerifyAndResetCallExpectations();
-  second_entry = storage()->GetProfileAttributesWithPath(
-      GetProfilePath("testing_profile_path1"));
+  second_entry = storage()->GetProfileAttributesWithPath(path1);
   ASSERT_EQ(second_entry, nullptr);
 
-  EXPECT_EQ(GetProfilePath("testing_profile_path0"), first_entry->GetPath());
+  EXPECT_EQ(path0, first_entry->GetPath());
   EXPECT_EQ(u"testing_profile_name0", first_entry->GetName());
 }
 
 TEST_F(ProfileAttributesStorageTest, AccessFromElsewhere) {
-  AddTestingProfile();
+  base::FilePath path = AddTestingProfile();
 
   DisableObserver();  // No need to test observers in this test.
 
-  ProfileAttributesEntry* first_entry = storage()->GetProfileAttributesWithPath(
-      GetProfilePath("testing_profile_path0"));
+  ProfileAttributesEntry* first_entry =
+      storage()->GetProfileAttributesWithPath(path);
   ASSERT_NE(first_entry, nullptr);
 
   ProfileAttributesEntry* second_entry =
-      storage()->GetProfileAttributesWithPath(
-          GetProfilePath("testing_profile_path0"));
+      storage()->GetProfileAttributesWithPath(path);
   ASSERT_NE(second_entry, nullptr);
 
   first_entry->SetLocalProfileName(u"NewName",
@@ -1386,9 +1385,7 @@ TEST_F(ProfileAttributesStorageTest,
 TEST_F(ProfileAttributesStorageTest, ProfileForceSigninLock) {
   signin_util::ScopedForceSigninSetterForTesting force_signin_setter(true);
 
-  AddTestingProfile();
-
-  base::FilePath path = GetProfilePath("testing_profile_path0");
+  base::FilePath path = AddTestingProfile();
 
   ProfileAttributesEntry* entry = storage()->GetProfileAttributesWithPath(path);
   ASSERT_NE(entry, nullptr);
@@ -1411,9 +1408,7 @@ TEST_F(ProfileAttributesStorageTest, ProfileForceSigninLock) {
 // Avatar icons not used on Android.
 #if !BUILDFLAG(IS_ANDROID)
 TEST_F(ProfileAttributesStorageTest, AvatarIconIndex) {
-  AddTestingProfile();
-
-  base::FilePath profile_path = GetProfilePath("testing_profile_path0");
+  base::FilePath profile_path = AddTestingProfile();
 
   ProfileAttributesEntry* entry =
       storage()->GetProfileAttributesWithPath(profile_path);
@@ -1755,8 +1750,7 @@ TEST_F(ProfileAttributesStorageTest, ProfilesState_SingleProfile) {
 #if !BUILDFLAG(IS_ANDROID)
 TEST_F(ProfileAttributesStorageTest, ProfileThemeColors) {
   ui::MockOsSettingsProvider os_settings_provider;
-  AddTestingProfile();
-  base::FilePath profile_path = GetProfilePath("testing_profile_path0");
+  base::FilePath profile_path = AddTestingProfile();
 
   ProfileAttributesEntry* entry =
       storage()->GetProfileAttributesWithPath(profile_path);
@@ -1956,10 +1950,9 @@ TEST_F(ProfileAttributesStorageTest, GetAllProfilesKeys) {
             base::flat_set<std::string>());
 
   // Add a profile, and check that it is returned.
-  AddTestingProfile();
+  base::FilePath path = AddTestingProfile();
   EXPECT_EQ(ProfileAttributesStorage::GetAllProfilesKeys(local_state),
-            base::flat_set<std::string>({base::StringPrintf(
-                "testing_profile_path%" PRIuS, (size_t)0U)}));
+            base::flat_set<std::string>({path.BaseName().MaybeAsASCII()}));
 }
 
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
@@ -2241,6 +2234,7 @@ TEST_F(ProfileAttributesStorageTest, UpdateProfilesOrderPref) {
   AddSimpleTestingProfileWithName(u"C");
   AddSimpleTestingProfileWithName(u"D");
 
+  EnableObserver();
   base::HistogramTester histogram_tester;
 
   {
@@ -2248,28 +2242,37 @@ TEST_F(ProfileAttributesStorageTest, UpdateProfilesOrderPref) {
     ASSERT_EQ(
         EntriesToKeys(storage()->GetAllProfilesAttributesSortedForDisplay()),
         expected_keys);
-    histogram_tester.ExpectUniqueSample("Profile.ProfilesOrderChanged", true,
-                                        0u);
+    histogram_tester.ExpectTotalCount("Profile.ProfilesOrderChanged", 0u);
   }
 
   {
-    storage()->UpdateProfilesOrderPref(0, 1);
+    EXPECT_CALL(observer(), OnProfilesOrderChanged()).Times(1);
+    storage()->UpdateProfilesOrderPref(0, 1,
+                                       ProfileOrderUpdateType::kDragAndDrop);
+    VerifyAndResetCallExpectations();
     std::vector<std::string> expected_keys{"B", "A", "C", "D"};
     EXPECT_EQ(
         EntriesToKeys(storage()->GetAllProfilesAttributesSortedForDisplay()),
         expected_keys);
-    histogram_tester.ExpectUniqueSample("Profile.ProfilesOrderChanged", true,
-                                        1u);
+    histogram_tester.ExpectBucketCount("Profile.ProfilesOrderChanged",
+                                       ProfileOrderUpdateType::kDragAndDrop,
+                                       1u);
+    histogram_tester.ExpectTotalCount("Profile.ProfilesOrderChanged", 1u);
   }
 
   {
-    storage()->UpdateProfilesOrderPref(3, 0);
+    EXPECT_CALL(observer(), OnProfilesOrderChanged()).Times(1);
+    storage()->UpdateProfilesOrderPref(
+        3, 0, ProfileOrderUpdateType::kContextMenuButton);
+    VerifyAndResetCallExpectations();
     std::vector<std::string> expected_keys{"D", "B", "A", "C"};
     EXPECT_EQ(
         EntriesToKeys(storage()->GetAllProfilesAttributesSortedForDisplay()),
         expected_keys);
-    histogram_tester.ExpectUniqueSample("Profile.ProfilesOrderChanged", true,
-                                        2u);
+    histogram_tester.ExpectBucketCount(
+        "Profile.ProfilesOrderChanged",
+        ProfileOrderUpdateType::kContextMenuButton, 1u);
+    histogram_tester.ExpectTotalCount("Profile.ProfilesOrderChanged", 2u);
   }
 }
 
@@ -2295,7 +2298,8 @@ TEST_F(ProfileAttributesStorageTest, UpdateProfilesOrderPrefIsSymetric) {
   int to_index = 3;
   {
     // Initial shift.
-    storage()->UpdateProfilesOrderPref(from_index, to_index);
+    storage()->UpdateProfilesOrderPref(from_index, to_index,
+                                       ProfileOrderUpdateType::kDragAndDrop);
     std::vector<std::string> expected_keys{"A", "C", "D", "B"};
     EXPECT_EQ(
         EntriesToKeys(storage()->GetAllProfilesAttributesSortedForDisplay()),
@@ -2303,12 +2307,14 @@ TEST_F(ProfileAttributesStorageTest, UpdateProfilesOrderPrefIsSymetric) {
   }
 
   // Perform the reverse of the initial shift by inverting the inputs.
-  storage()->UpdateProfilesOrderPref(to_index, from_index);
+  storage()->UpdateProfilesOrderPref(to_index, from_index,
+                                     ProfileOrderUpdateType::kDragAndDrop);
   EXPECT_EQ(
       EntriesToKeys(storage()->GetAllProfilesAttributesSortedForDisplay()),
       initial_keys_order);
 
-  histogram_tester.ExpectUniqueSample("Profile.ProfilesOrderChanged", true, 2u);
+  histogram_tester.ExpectUniqueSample("Profile.ProfilesOrderChanged",
+                                      ProfileOrderUpdateType::kDragAndDrop, 2u);
 }
 
 TEST_F(ProfileAttributesStorageTest, UpdateProfilesOrderPrefSameIndex) {
@@ -2318,6 +2324,7 @@ TEST_F(ProfileAttributesStorageTest, UpdateProfilesOrderPrefSameIndex) {
   AddSimpleTestingProfileWithName(u"B");
   AddSimpleTestingProfileWithName(u"C");
 
+  EnableObserver();
   base::HistogramTester histogram_tester;
 
   std::vector<std::string> initial_keys_order{"A", "B", "C"};
@@ -2327,13 +2334,14 @@ TEST_F(ProfileAttributesStorageTest, UpdateProfilesOrderPrefSameIndex) {
 
   int index = 2;
   // Use the same index as from and to.
-  storage()->UpdateProfilesOrderPref(index, index);
+  storage()->UpdateProfilesOrderPref(index, index,
+                                     ProfileOrderUpdateType::kDragAndDrop);
 
   // No changes expected with the initial value.
   EXPECT_EQ(
       EntriesToKeys(storage()->GetAllProfilesAttributesSortedForDisplay()),
       initial_keys_order);
-  histogram_tester.ExpectUniqueSample("Profile.ProfilesOrderChanged", true, 0u);
+  histogram_tester.ExpectTotalCount("Profile.ProfilesOrderChanged", 0u);
 }
 
 class ProfileAttributesStorageTestWithProfileReorderingParam
@@ -2401,9 +2409,7 @@ TEST_P(ProfileAttributesStorageTestWithProfileReorderingParam,
 }
 
 TEST_F(ProfileAttributesStorageTest, EnterpriseLabelOverridesLocalProfileName) {
-  AddTestingProfile();
-
-  base::FilePath path = GetProfilePath("testing_profile_path0");
+  base::FilePath path = AddTestingProfile();
 
   ProfileAttributesEntry* entry = storage()->GetProfileAttributesWithPath(path);
   ASSERT_NE(entry, nullptr);
@@ -2419,8 +2425,7 @@ TEST_F(ProfileAttributesStorageTest, EnterpriseLabelOverridesLocalProfileName) {
 }
 
 TEST_F(ProfileAttributesStorageTest, GetHostedDomainFormatStability) {
-  AddTestingProfile();
-  base::FilePath path = GetProfilePath("testing_profile_path0");
+  base::FilePath path = AddTestingProfile();
   ProfileAttributesEntry* entry = storage()->GetProfileAttributesWithPath(path);
   ASSERT_NE(entry, nullptr);
 
@@ -2466,6 +2471,27 @@ TEST_F(ProfileAttributesStorageTest, GetHostedDomainFormatStability) {
   }
   EXPECT_EQ(entry->GetHostedDomain(), std::nullopt);
   EXPECT_EQ(entry->GetIsManaged(), signin::Tribool::kUnknown);
+}
+
+TEST_F(ProfileAttributesStorageTest, SetAiSubscriptionTierNotifiesObservers) {
+  base::FilePath profile_path = AddTestingProfile();
+
+  ProfileAttributesEntry* entry =
+      storage()->GetProfileAttributesWithPath(profile_path);
+  ASSERT_NE(entry, nullptr);
+
+  // Changing the AI subscription tier notifies observers via
+  // OnProfileAiSubscriptionTierUpdated.
+  EXPECT_CALL(observer(), OnProfileAiSubscriptionTierUpdated(profile_path, 1))
+      .Times(1);
+  entry->SetAiSubscriptionTier(1);
+  EXPECT_EQ(1, entry->GetAiSubscriptionTier());
+
+  // Setting the same tier does not trigger duplicate notifications.
+  EXPECT_CALL(observer(), OnProfileAiSubscriptionTierUpdated(profile_path, 1))
+      .Times(0);
+  entry->SetAiSubscriptionTier(1);
+  EXPECT_EQ(1, entry->GetAiSubscriptionTier());
 }
 
 INSTANTIATE_FEATURE_OVERRIDE_TEST_SUITE(

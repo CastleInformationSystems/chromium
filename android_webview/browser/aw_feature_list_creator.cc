@@ -5,6 +5,7 @@
 #include "android_webview/browser/aw_feature_list_creator.h"
 
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -13,9 +14,13 @@
 #include "android_webview/browser/aw_browser_context.h"
 #include "android_webview/browser/aw_browser_context_store.h"
 #include "android_webview/browser/aw_browser_process.h"
+#include "android_webview/browser/aw_enterprise_authentication_app_link_manager.h"
 #include "android_webview/browser/aw_metrics_service_client_delegate.h"
+#include "android_webview/browser/content_restriction/aw_content_restriction_manager_client.h"
 #include "android_webview/browser/metrics/android_metrics_provider.h"
+#include "android_webview/browser/metrics/aw_entropy_state_provider.h"
 #include "android_webview/browser/metrics/aw_metrics_service_client.h"
+#include "android_webview/browser/safe_browsing/aw_url_checker_delegate_impl.h"
 #include "android_webview/browser/supervised_user/aw_supervised_user_url_classifier.h"
 #include "android_webview/browser/tracing/aw_tracing_delegate.h"
 #include "android_webview/browser/variations/aw_entropy_providers.h"
@@ -30,6 +35,7 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/metrics/field_trial.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/path_service.h"
 #include "base/strings/string_split.h"
 #include "base/time/time.h"
@@ -38,6 +44,7 @@
 #include "components/embedder_support/origin_trials/origin_trial_prefs.h"
 #include "components/embedder_support/origin_trials/pref_names.h"
 #include "components/metrics/android_metrics_helper.h"
+#include "components/metrics/entropy_state.h"
 #include "components/metrics/metrics_pref_names.h"
 #include "components/metrics/metrics_state_manager.h"
 #include "components/metrics/persistent_histograms.h"
@@ -55,7 +62,7 @@
 #include "components/variations/pref_names.h"
 #include "components/variations/service/safe_seed_manager.h"
 #include "components/variations/service/variations_service.h"
-#include "components/variations/variations_safe_seed_store_local_state.h"
+#include "components/variations/variations_safe_seed_store.h"
 #include "components/variations/variations_switches.h"
 #include "content/public/common/content_switch_dependent_feature_overrides.h"
 #include "net/base/features.h"
@@ -67,18 +74,99 @@ namespace {
 
 bool g_signature_verification_enabled = true;
 
-// A list of Finch study names that should use the nonembedded low entropy
+// A list of Finch study names that should NOT use the nonembedded low entropy
 // source.
-const char* const kNonembeddedLowEntropySourceAllowlist[] = {
-    "DefaultPassthroughCommandDecoder",
-    "WebViewTestNonembeddedLowEntropySource",
+const char* const kNonembeddedLowEntropySourceDenylist[] = {
+    "AsyncThreadPoolInit",
+    "AttributionReportingDeprecation",
+    "AudioRendererMixerImmediatePause",
+    "AutofillAiCrowdsourcingPredictions",
+    "AutofillAndroidUseGlobalIdForFormComparison",
+    "AutofillFixIframeOwnership",
+    "AutofillOnlyConsiderSingleFieldFormsAsSearchForms",
+    "AutofillSupportSplitZipCode",
+    "ComponentsBase32InRust",
+    "CompressionDictionaryTTL",
+    "DefaultANGLEVulkan",
+    "DomStorageSqliteNewDatabases",
+    "EnableQuicReadMultipleAndUdpGRO",
+    "FlushPersistentSystemProfileOnWrite",
+    "GamepadPollingInterval",
+    "HardenUrlProvisionFetcher",
+    "HarfRustShaping",
+    "HeapVectorPromptlyFree",
+    "IcuNormalizerMigration",
+    "IdbSqliteOnDiskRollout",
+    "IndexedDBConnectionDeduplication",
+    "MediaCodecLinearBlock",
+    "MetricsLogTrimmingLimitsWebView",
+    "MojoDirectSharedMemoryAllocation",
+    "MutationEvents",
+    "MutationEventsTurnDownHighRisk",
+    "NoSelectionMenuCaching",
+    "PartitionAllocBackupRefPtrAndroid",
+    "PartitionAllocMiracleObject",
+    "PartitionAllocTighterAlignedAllocBound",
+    "PaymentRequestEnforceLNAWithClientSecurityState",
+    "PreviewHandwritingGesture",
+    "PrioritizeMainFrameNavigationNetworkResponse",
+    "QUIC",
+    "RebindServiceBatchApi",
+    "RequiresLoadIgnoreLimitsForDomWindowsOnly",
+    "RestrictLinkHeaderOnSubresource",
+    "RustyIcoFeature",
+    "ScrollJankV4MetricFastScrollContinuityRequiresSameDirection",
+    "ScrollPredictorEnhancements",
+    "TextClassifierTimeout",
+    "ThreeDSecureTelemetry",
+    "UMA-Uniformity-Trial-0.5-Percent-1",
+    "UMA-Uniformity-Trial-0.5-Percent-2",
+    "UMA-Uniformity-Trial-1-Percent",
+    "UMA-Uniformity-Trial-10-Percent",
+    "UMA-Uniformity-Trial-10-Percent-sanity",
+    "UMA-Uniformity-Trial-20-Percent",
+    "UMA-Uniformity-Trial-5-Percent",
+    "UMA-Uniformity-Trial-50-Percent",
+    "UnthrottleAsyncTouchMovesV2",
+    "UseDynamicBackingAllocations",
+    "UseRustCborParser",
+    "UseRustCborWriter",
+    "V8DateTimePatternGeneratorCacheEviction",
+    "V8SqrtAllocationLimits",
+    "V8Turbolev",
+    "VariationsFeatureAccessLogging",
+    "VulkanImaginationMSAA",
+    "WebViewMemoryProfilingClient",
+    "WebViewMigrateVisitedLinks",
+    "WebViewMultiProfileSkipDefaultProfile",
+    "WebViewPrefetchAheadOfPrerender",
+    "WebViewReducedFinchTime",
+    "WebViewSurfaceControlV2",
+    "WebviewSingleSharedContextState",
+    "XMLParsingRustNonXslt",
+    "XSLTSpecialTrialWebView",
 };
+
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+//
+// LINT.IfChange(LimitedEntropySourceState)
+enum class LimitedEntropySourceState {
+  kUnset = 0,
+  kSetValid = 1,
+  kSetInvalid = 2,
+  kMaxValue = kSetInvalid,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/variations/enums.xml:LimitedEntropySourceState)
 
 // These prefs go in the JsonPrefStore, and will persist across runs. Other
 // prefs go in the InMemoryPrefStore, and will be lost when the process ends.
 const char* const kPersistentPrefsAllowlist[] = {
     // Restricted content blocking.
     android_webview::prefs::kShouldBlockRestrictedContent,
+
+    // Safe Browsing user opt-in.
+    android_webview::prefs::kSafeBrowsingUserOptIn,
 
     // Last known value of the app's cache quota.
     android_webview::prefs::kLastKnownAppCacheQuota,
@@ -118,6 +206,8 @@ const char* const kPersistentPrefsAllowlist[] = {
     // determine if the seed is expired.
     variations::prefs::kVariationsLastFetchTime,
     variations::prefs::kVariationsSeedDate,
+    // Flag indicating that the legacy seed signing key is distrusted.
+    variations::prefs::kVariationsLegacySeedKeyDistrusted,
 
     // The state of the previous background tracing session.
     tracing::kBackgroundTracingSessionState,
@@ -129,6 +219,9 @@ const char* const kPersistentPrefsAllowlist[] = {
     // Records about profiles/contexts and their stored data
     prefs::kProfileListPref,
     prefs::kProfileCounterPref,
+
+    // Content restriction enabled state.
+    android_webview::prefs::kContentRestrictionEnabled,
 };
 
 void HandleReadError(PersistentPrefStore::PrefReadError error) {}
@@ -184,12 +277,13 @@ std::unique_ptr<PrefService> AwFeatureListCreator::CreatePrefService() {
 
   embedder_support::OriginTrialPrefs::RegisterPrefs(pref_registry.get());
   AwBrowserProcess::RegisterNetworkContextLocalStatePrefs(pref_registry.get());
-  AwBrowserProcess::RegisterEnterpriseAuthenticationAppLinkPolicyPref(
-      pref_registry.get());
+  EnterpriseAuthenticationAppLinkManager::RegisterPrefs(pref_registry.get());
   AwBrowserProcess::RegisterAppCacheQuotaLocalStatePref(pref_registry.get());
   AwTracingDelegate::RegisterPrefs(pref_registry.get());
   AwBrowserContextStore::RegisterPrefs(pref_registry.get());
   AwSupervisedUserUrlClassifier::RegisterPrefs(pref_registry.get());
+  AwUrlCheckerDelegateImpl::RegisterPrefs(pref_registry.get());
+  AwContentRestrictionManagerClient::RegisterPrefs(pref_registry.get());
 
   PrefServiceFactory pref_service_factory;
 
@@ -233,6 +327,7 @@ void AwFeatureListCreator::SetUpFieldTrials() {
   std::unique_ptr<variations::SeedResponse> seed;
   base::Time seed_date;  // Initializes to null time.
   int nonembedded_low_entropy_source = -1;
+  std::string limited_entropy_randomization_source;
   if (seed_proto) {
     // We set the seed fetch time to when the service downloaded the seed rather
     // than base::Time::Now() because we want to compute seed freshness based on
@@ -246,21 +341,41 @@ void AwFeatureListCreator::SetUpFieldTrials() {
     seed->country = seed_proto->country();
     seed->date = seed_date;
     seed->is_gzip_compressed = seed_proto->is_gzip_compressed();
-    // Use the cached flag to gate the nonembedded low entropy source logic.
-    // This is required because entropy provider selection happens before
-    // the variations framework is fully initialized.
-    if (CachedFlags::IsEnabled(
-            features::kWebViewUseNonembeddedLowEntropySource) &&
+
+    // Use the cached flag as a kill switch to gate the nonembedded low entropy
+    // source logic. Reading without checking for presence would result in a
+    // default value of 0, which would be indistinguishable from a valid low
+    // entropy source.
+    if (!CachedFlags::IsEnabled(
+            features::kWebViewNonembeddedLowEntropySourceKillSwitch) &&
         seed_proto->has_low_entropy_source()) {
       nonembedded_low_entropy_source = seed_proto->low_entropy_source();
     }
+    LimitedEntropySourceState limited_source_state;
+    if (!seed_proto->has_limited_entropy_randomization_source()) {
+      limited_source_state = LimitedEntropySourceState::kUnset;
+    } else if (metrics::EntropyState::IsValidLimitedEntropyRandomizationSource(
+                   seed_proto->limited_entropy_randomization_source())) {
+      limited_source_state = LimitedEntropySourceState::kSetValid;
+      limited_entropy_randomization_source =
+          seed_proto->limited_entropy_randomization_source();
+    } else {
+      limited_source_state = LimitedEntropySourceState::kSetInvalid;
+    }
+    base::UmaHistogramEnumeration(
+        "Variations.LimitedEntropyRandomizationSource.State",
+        limited_source_state);
   }
 
   client_ = std::make_unique<AwVariationsServiceClient>();
   auto seed_store = std::make_unique<variations::VariationsSeedStore>(
       local_state_.get(), /*initial_seed=*/std::move(seed),
-      /*signature_verification_enabled=*/g_signature_verification_enabled,
-      std::make_unique<variations::VariationsSafeSeedStoreLocalState>(
+      /*signature_verification_enabled_on_load=*/
+      client_->EnableSignatureVerificationOnLoad() &&
+          g_signature_verification_enabled,
+      /*signature_verification_enabled_on_receive=*/
+      g_signature_verification_enabled,
+      std::make_unique<variations::VariationsSafeSeedStore>(
           local_state_.get(), client_->GetVariationsSeedFileDir(),
           client_->GetChannelForVariations(), /*entropy_providers=*/nullptr),
       client_->GetChannelForVariations(), client_->GetVariationsSeedFileDir(),
@@ -304,15 +419,23 @@ void AwFeatureListCreator::SetUpFieldTrials() {
           /*enable_limited_entropy_mode=*/false);
 
   std::unique_ptr<const variations::EntropyProviders> entropy_providers;
+  std::optional<int> low_entropy_source_value;
 
   if (nonembedded_low_entropy_source >= 0) {
+    local_state_->SetInteger(prefs::kWebViewLowEntropySource,
+                             nonembedded_low_entropy_source);
+    low_entropy_source_value = nonembedded_low_entropy_source;
+
     // If we have a nonembedded low entropy source, wrap the standard providers.
     entropy_providers = std::make_unique<AwEntropyProviders>(
         std::move(standard_providers),
         /*nonembedded_low_entropy_source=*/nonembedded_low_entropy_source,
         std::make_unique<std::set<std::string_view>>(
-            std::from_range, kNonembeddedLowEntropySourceAllowlist));
+            std::from_range, kNonembeddedLowEntropySourceDenylist),
+        limited_entropy_randomization_source);
   } else {
+    low_entropy_source_value =
+        metrics_client->metrics_state_manager()->GetLowEntropySource();
     entropy_providers = std::move(standard_providers);
   }
 
@@ -322,13 +445,10 @@ void AwFeatureListCreator::SetUpFieldTrials() {
   // variation_ids can be overridden by calls to ForceVariationIds in other
   // places.
   variations_field_trial_creator_->SetUpFieldTrials(
-      variation_ids,
-      command_line->GetSwitchValueASCII(
-          variations::switches::kForceVariationIds),
-      GetSwitchDependentFeatureOverrides(*command_line),
+      variation_ids, GetSwitchDependentFeatureOverrides(*command_line),
       std::move(feature_list), metrics_client->metrics_state_manager(),
       aw_field_trials_.get(), &ignored_safe_seed_manager,
-      /*add_entropy_source_to_variations_ids=*/true, *entropy_providers);
+      low_entropy_source_value, *entropy_providers);
 }
 
 }  // namespace android_webview

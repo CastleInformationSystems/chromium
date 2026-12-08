@@ -13,6 +13,7 @@
 #include "base/time/time.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/user_education/common/feature_promo/feature_promo_precondition.h"
+#include "components/user_education/common/user_education_features.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/interaction/element_tracker.h"
@@ -26,10 +27,11 @@ namespace {
 // It is not to be modified except by the Frizzle team.
 bool IsAllowedLegalNotice(const base::Feature& promo_feature) {
   // Add the text names of allowlisted critical promos here:
-  // static constexpr auto kAllowedPromoNames =
-  //     base::MakeFixedFlatSet<std::string_view>({ });
-  // return kAllowedPromoNames.contains(promo_feature.name);
-  return false;
+  static constexpr auto kAllowedPromoNames =
+      base::MakeFixedFlatSet<std::string_view>({
+          "IPH_PdfGlicSummarizeFeature",
+      });
+  return kAllowedPromoNames.contains(promo_feature.name);
 }
 
 bool IsAllowedActionableAlert(const base::Feature& promo_feature) {
@@ -39,7 +41,6 @@ bool IsAllowedActionableAlert(const base::Feature& promo_feature) {
           "IPH_DownloadEsbPromo",
           "IPH_HighEfficiencyMode",
           "IPH_iOSEnhancedBrowsingDesktop",
-          "IPH_SignInBenefits",
           "IPH_SupervisedUserProfileSignin",
           "IPH_TabSearchToolbarButton",
       });
@@ -83,29 +84,22 @@ bool IsAllowedCustomUiPromo(const base::Feature& promo_feature) {
   // Add the text names of allowlisted rotating promos here:
   static constexpr auto kAllowedPromoNames =
       base::MakeFixedFlatSet<std::string_view>(
-          {"IPH_ExtensionsZeroStatePromo", "IPH_iOSEnhancedBrowsingDesktop",
-           "IPH_iOSLensPromoDesktop", "IPH_iOSPasswordPromoDesktop",
-           "IPH_iOSTabGroupsDesktop", "IPH_iOSPriceTrackingDesktop"});
-  return kAllowedPromoNames.contains(promo_feature.name);
-}
-
-bool IsAllowedToastWithNoTimeout(const base::Feature& promo_feature) {
-  // Test-only features are allowed.
-  if (std::string(promo_feature.name).starts_with("TEST_")) {
-    return true;
-  }
-
-  // This is the allow-list for non-timeout toasts. Please contact Frizzle Team
-  // or a direct OWNERS of this folder if you think you need to add to this
-  // list.
-  static constexpr auto kAllowedPromoNames =
-      base::MakeFixedFlatSet<std::string_view>({"IPH_TabSearchComboButton"});
+          {"IPH_AutofillAtMemory", "IPH_ExtensionsZeroStatePromo",
+           "IPH_iOSEnhancedBrowsingDesktop", "IPH_iOSLensPromoDesktop",
+           "IPH_iOSPasswordPromoDesktop", "IPH_iOSTabGroupsDesktop",
+           "IPH_iOSPriceTrackingDesktop"});
   return kAllowedPromoNames.contains(promo_feature.name);
 }
 
 bool IsAllowedLegacyPromo(const base::Feature& promo_feature) {
+  // LINT.IfChange(LegacyPromoMessage)
+  // ----------------------------------------------------------------
   // NOTE: LEGACY PROMOS ARE DEPRECATED.
   // NO NEW ITEMS SHOULD BE ADDED TO THIS LIST, EVER.
+  // ----------------------------------------------------------------
+  // LINT.ThenChange(:LegacyPromoList)
+
+  // LINT.IfChange(LegacyPromoList)
   static constexpr auto kAllowedPromoNames =
       base::MakeFixedFlatSet<std::string_view>({
           "IPH_AutofillExternalAccountProfileSuggestion",
@@ -118,6 +112,8 @@ bool IsAllowedLegacyPromo(const base::Feature& promo_feature) {
           "IPH_ReadingListInSidePanel",
           "IPH_TabSearch",
       });
+  // LINT.ThenChange(:LegacyPromoMessage)
+
   return kAllowedPromoNames.contains(promo_feature.name);
 }
 
@@ -147,8 +143,17 @@ bool IsAllowedPreconditionExemption(const base::Feature& promo_feature) {
     return true;
   }
 
+  // Add the text names of allowlisted promos here:
   static constexpr auto kAllowedPromoNames =
-      base::MakeFixedFlatSet<std::string_view>({"IPH_AutofillAiOptIn"});
+      base::MakeFixedFlatSet<std::string_view>({
+          // The WebUI extensions container forces the IPH anchor to be visible
+          // even when the toolbar is in overflow mode (exempt from
+          // `kToolbarNotCollapsedPrecondition`).
+          "IPH_ExtensionsPinnedByDefault",
+          // Anchored inside the omnibox popup, so it can only show while the
+          // omnibox is open (exempt from `kOmniboxNotOpenPrecondition`).
+          "IPH_OmniboxAskGLensIcon",
+      });
   return kAllowedPromoNames.contains(promo_feature.name);
 }
 
@@ -388,8 +393,13 @@ FeaturePromoSpecification FeaturePromoSpecification::CreateForCustomAction(
     CustomActionCallback custom_action_callback) {
   FeaturePromoSpecification spec(&feature, PromoType::kCustomAction,
                                  anchor_element_id, body_text_string_id);
-  spec.custom_action_caption_ =
-      l10n_util::GetStringUTF16(custom_action_string_id);
+
+  if (base::FeatureList::IsEnabled(features::kLazilySetCustomActionCaption)) {
+    spec.custom_action_caption_string_or_id_ = custom_action_string_id;
+  } else {
+    spec.custom_action_caption_string_or_id_ =
+        l10n_util::GetStringUTF16(custom_action_string_id);
+  }
   spec.custom_action_callback_ = custom_action_callback;
   return spec;
 }
@@ -515,15 +525,6 @@ FeaturePromoSpecification& FeaturePromoSpecification::OverrideFocusOnShow(
   return *this;
 }
 
-FeaturePromoSpecification&
-FeaturePromoSpecification::OverrideBubbleShouldTimeOut(
-    bool bubble_should_time_out) {
-  CHECK_EQ(promo_type(), PromoType::kToast);
-  CHECK(bubble_should_time_out || IsAllowedToastWithNoTimeout(*feature_));
-  bubble_should_time_out_override_ = bubble_should_time_out;
-  return *this;
-}
-
 FeaturePromoSpecification& FeaturePromoSpecification::SetPromoSubtype(
     PromoSubtype promo_subtype) {
   CHECK_NE(promo_type_, PromoType::kUnspecified);
@@ -620,15 +621,18 @@ FeaturePromoSpecification& FeaturePromoSpecification::SetHighlightedMenuItem(
 
 ui::TrackedElement* FeaturePromoSpecification::GetAnchorElement(
     ui::ElementContext context,
+    user_education::AnchorElementFilter default_filter,
     std::optional<int> index) const {
   if (index) {
     CHECK_EQ(PromoType::kRotating, promo_type_);
-    return rotating_promos_.at(*index)->GetAnchorElement(context, std::nullopt);
+    return rotating_promos_.at(*index)->GetAnchorElement(
+        context, default_filter, std::nullopt);
   }
 
   // Should not be called directly on a rotating promo.
   CHECK_NE(PromoType::kRotating, promo_type_);
-  return AnchorElementProviderCommon::GetAnchorElement(context, std::nullopt);
+  return AnchorElementProviderCommon::GetAnchorElement(context, default_filter,
+                                                       std::nullopt);
 }
 
 int FeaturePromoSpecification::GetNextValidIndex(int starting_index) const {

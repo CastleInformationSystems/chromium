@@ -14,14 +14,16 @@
 #include "ash/shell.h"
 #include "ash/strings/grit/ash_strings.h"
 #include "ash/style/ash_color_id.h"
-#include "ash/style/ash_color_provider.h"
 #include "ash/style/icon_button.h"
 #include "ash/style/pill_button.h"
+#include "ash/style/style_util.h"
+#include "ash/style/system_decoration.h"
 #include "ash/style/typography.h"
 #include "chromeos/constants/chromeos_features.h"
 #include "components/vector_icons/vector_icons.h"
 #include "third_party/skia/include/core/SkPath.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/chromeos/styles/cros_tokens_color_mappings.h"
 #include "ui/color/color_id.h"
 #include "ui/compositor/layer.h"
@@ -34,7 +36,6 @@
 #include "ui/views/controls/focus_ring.h"
 #include "ui/views/controls/image_view.h"
 #include "ui/views/controls/label.h"
-#include "ui/views/highlight_border.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/view_utils.h"
@@ -216,8 +217,8 @@ AppListToastView::AppListToastView(const std::u16string& title,
     SetPaintToLayer();
     if (chromeos::features::IsSystemBlurEnabled()) {
       layer()->SetFillsBoundsOpaquely(false);
-      layer()->SetBackgroundBlur(ColorProvider::kBackgroundBlurSigma);
-      layer()->SetBackdropFilterQuality(ColorProvider::kBackgroundBlurQuality);
+      layer()->SetBackgroundBlur(StyleUtil::kBackgroundBlurSigma);
+      layer()->SetBackdropFilterQuality(StyleUtil::kBackgroundBlurQuality);
     }
 
     layer()->SetRoundedCornerRadius(gfx::RoundedCornersF(kCornerRadius));
@@ -227,8 +228,14 @@ AppListToastView::AppListToastView(const std::u16string& title,
             ? cros_tokens::kCrosSysSystemBaseElevated
             : cros_tokens::kCrosSysSystemBaseElevatedOpaque;
     SetBackground(views::CreateSolidBackground(background_color_id));
-    SetBorder(std::make_unique<views::HighlightBorder>(
-        kCornerRadius, views::HighlightBorder::Type::kHighlightBorderNoShadow));
+    // Parent the highlight border under `layer()` rather than as a sibling
+    // region layer so it inherits `layer()`'s opacity during fade-out
+    // animations.
+    highlight_border_ = SystemDecoration::CreateForView(
+        this, SystemDecoration::ShadowType::kNone,
+        SystemDecoration::HighlightBorderMode::kHighlightBorder,
+        SystemDecoration::LayerParent::kViewLayer);
+    highlight_border_->SetRoundedCornerRadius(kCornerRadius);
   } else {
     const ui::ColorId background_color_id = cros_tokens::kCrosSysSystemOnBase;
     SetBackground(
@@ -257,7 +264,8 @@ void AppListToastView::SetCloseButton(
 
   close_button_ = AddChildView(std::make_unique<IconButton>(
       std::move(close_button_callback), IconButton::Type::kMediumFloating,
-      &vector_icons::kCloseIcon,
+      &(::features::IsRoundedIconsEnabled() ? vector_icons::kCloseIcon
+                                            : vector_icons::kCloseOldIcon),
       IDS_ASH_LAUNCHER_CLOSE_SORT_TOAST_BUTTON_SPOKEN_TEXT));
   close_button_->SetProperty(views::kMarginsKey, kCloseButtonMargin);
 }
@@ -387,12 +395,12 @@ AppListToastView::ToastPillButton::ToastPillButton(
 
 void AppListToastView::ToastPillButton::OnFocus() {
   PillButton::OnFocus();
-  views::FocusRing::Get(this)->SchedulePaint();
+  views::FocusRing::Get(this)->Refresh();
 }
 
 void AppListToastView::ToastPillButton::OnBlur() {
   PillButton::OnBlur();
-  views::FocusRing::Get(this)->SchedulePaint();
+  views::FocusRing::Get(this)->Refresh();
 }
 
 BEGIN_METADATA(AppListToastView, ToastPillButton)

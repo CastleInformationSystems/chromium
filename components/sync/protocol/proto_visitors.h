@@ -6,12 +6,14 @@
 #define COMPONENTS_SYNC_PROTOCOL_PROTO_VISITORS_H_
 
 #include "components/sync/base/data_type.h"
+#include "components/sync/protocol/agile_encryption_keys.pb.h"
 #include "components/sync/protocol/ai_thread_specifics.pb.h"
 #include "components/sync/protocol/app_list_specifics.pb.h"
 #include "components/sync/protocol/app_setting_specifics.pb.h"
 #include "components/sync/protocol/app_specifics.pb.h"
 #include "components/sync/protocol/arc_package_specifics.pb.h"
-#include "components/sync/protocol/autofill_offer_specifics.pb.h"
+#include "components/sync/protocol/attachment.pb.h"
+#include "components/sync/protocol/autofill_entity_suppression_specifics.pb.h"
 #include "components/sync/protocol/autofill_specifics.pb.h"
 #include "components/sync/protocol/autofill_valuable_metadata_specifics.pb.h"
 #include "components/sync/protocol/autofill_valuable_specifics.pb.h"
@@ -25,6 +27,8 @@
 #include "components/sync/protocol/data_type_state.pb.h"
 #include "components/sync/protocol/deletion_origin.pb.h"
 #include "components/sync/protocol/dictionary_specifics.pb.h"
+#include "components/sync/protocol/encrypted_tab_context_container_specifics.pb.h"
+#include "components/sync/protocol/encrypted_tab_context_item_specifics.pb.h"
 #include "components/sync/protocol/encryption.pb.h"
 #include "components/sync/protocol/entity_metadata.pb.h"
 #include "components/sync/protocol/entity_specifics.pb.h"
@@ -40,8 +44,6 @@
 #include "components/sync/protocol/password_sharing_invitation_specifics.pb.h"
 #include "components/sync/protocol/password_specifics.pb.h"
 #include "components/sync/protocol/persisted_entity_data.pb.h"
-#include "components/sync/protocol/plus_address_setting_specifics.pb.h"
-#include "components/sync/protocol/plus_address_specifics.pb.h"
 #include "components/sync/protocol/power_bookmark_specifics.pb.h"
 #include "components/sync/protocol/preference_specifics.pb.h"
 #include "components/sync/protocol/printer_specifics.pb.h"
@@ -62,7 +64,9 @@
 #include "components/sync/protocol/sync.pb.h"
 #include "components/sync/protocol/sync_entity.pb.h"
 #include "components/sync/protocol/sync_invalidations_payload.pb.h"
+#include "components/sync/protocol/tab_context_container_access_token.pb.h"
 #include "components/sync/protocol/tab_group_attribution_metadata.pb.h"
+#include "components/sync/protocol/theme_android_specifics.pb.h"
 #include "components/sync/protocol/theme_ios_specifics.pb.h"
 #include "components/sync/protocol/theme_specifics.pb.h"
 #include "components/sync/protocol/theme_types.pb.h"
@@ -71,7 +75,6 @@
 #include "components/sync/protocol/unique_position.pb.h"
 #include "components/sync/protocol/user_consent_specifics.pb.h"
 #include "components/sync/protocol/user_event_specifics.pb.h"
-#include "components/sync/protocol/web_apk_specifics.pb.h"
 #include "components/sync/protocol/web_app_specifics.pb.h"
 #include "components/sync/protocol/webauthn_credential_specifics.pb.h"
 #include "components/sync/protocol/workspace_desk_specifics.pb.h"
@@ -130,6 +133,31 @@
 
 namespace syncer {
 
+VISIT_PROTO_FIELDS(const sync_pb::AgileSymmetricKey& proto) {
+  VISIT(legacy_nigori);
+  VISIT(aes_256_gcm);
+  VISIT(chacha20_poly1305);
+}
+
+VISIT_PROTO_FIELDS(const sync_pb::AgileSymmetricKey::Aes256GcmKey& proto) {
+  VISIT_SECRET(key);
+}
+
+VISIT_PROTO_FIELDS(
+    const sync_pb::AgileSymmetricKey::Chacha20Poly1305Key& proto) {
+  VISIT_SECRET(key);
+}
+
+VISIT_PROTO_FIELDS(const sync_pb::AgileSymmetricKeySet& proto) {
+  VISIT(primary_key_id);
+  VISIT_REP(key);
+}
+
+VISIT_PROTO_FIELDS(const sync_pb::AgileSymmetricKeySet::Key& proto) {
+  VISIT(key_data);
+  VISIT(key_id);
+}
+
 VISIT_PROTO_FIELDS(const sync_pb::AppListSpecifics& proto) {
   VISIT(item_id);
   VISIT_ENUM(item_type);
@@ -171,48 +199,6 @@ VISIT_PROTO_FIELDS(const sync_pb::ArcPackageSpecifics& proto) {
   VISIT(last_backup_time);
 }
 
-VISIT_PROTO_FIELDS(const sync_pb::AutofillOfferSpecifics& proto) {
-  VISIT(id);
-  VISIT(offer_details_url);
-  VISIT_REP(merchant_domain);
-  VISIT_REP(merchant_app_package);
-  VISIT(offer_expiry_date);
-  VISIT(card_linked_offer_data);
-  VISIT(promo_code_offer_data);
-  VISIT(display_strings);
-  VISIT(percentage_reward);
-  VISIT(fixed_amount_reward);
-}
-
-VISIT_PROTO_FIELDS(
-    const sync_pb::AutofillOfferSpecifics::CardLinkedOfferData& proto) {
-  VISIT_REP(instrument_id);
-}
-
-VISIT_PROTO_FIELDS(
-    const sync_pb::AutofillOfferSpecifics::PromoCodeOfferData& proto) {
-  VISIT(promo_code);
-}
-
-VISIT_PROTO_FIELDS(
-    const sync_pb::AutofillOfferSpecifics::DisplayStrings& proto) {
-  VISIT(value_prop_text);
-  VISIT(see_details_text_mobile);
-  VISIT(see_details_text_desktop);
-  VISIT(usage_instructions_text_mobile);
-  VISIT(usage_instructions_text_desktop);
-}
-
-VISIT_PROTO_FIELDS(
-    const sync_pb::AutofillOfferSpecifics::PercentageReward& proto) {
-  VISIT(percentage);
-}
-
-VISIT_PROTO_FIELDS(
-    const sync_pb::AutofillOfferSpecifics::FixedAmountReward& proto) {
-  VISIT(amount);
-}
-
 VISIT_PROTO_FIELDS(const sync_pb::AutofillProfileSpecifics& proto) {
   VISIT(guid);
   VISIT(deprecated_origin);
@@ -221,8 +207,6 @@ VISIT_PROTO_FIELDS(const sync_pb::AutofillProfileSpecifics& proto) {
   VISIT(profile_label);
   VISIT_REP(name_first);
   VISIT_REP(name_middle);
-  VISIT_REP(name_last_prefix);
-  VISIT_REP(name_last_core);
   VISIT_REP(name_last_first);
   VISIT_REP(name_last_conjunction);
   VISIT_REP(name_last_second);
@@ -231,8 +215,6 @@ VISIT_PROTO_FIELDS(const sync_pb::AutofillProfileSpecifics& proto) {
 
   VISIT_REP(name_first_status);
   VISIT_REP(name_middle_status);
-  VISIT_REP(name_last_prefix_status);
-  VISIT_REP(name_last_core_status);
   VISIT_REP(name_last_first_status);
   VISIT_REP(name_last_conjunction_status);
   VISIT_REP(name_last_second_status);
@@ -419,8 +401,6 @@ VISIT_PROTO_FIELDS(const sync_pb::ContactInfoSpecifics& proto) {
   VISIT(name_first);
   VISIT(name_middle);
   VISIT(name_last);
-  VISIT(name_last_prefix);
-  VISIT(name_last_core);
   VISIT(name_last_first);
   VISIT(name_last_conjunction);
   VISIT(name_last_second);
@@ -511,6 +491,7 @@ VISIT_PROTO_FIELDS(const sync_pb::CustomNudgeDelay& proto) {
 VISIT_PROTO_FIELDS(const sync_pb::ClientCommand& proto) {
   VISIT(set_sync_poll_interval);
   VISIT(max_commit_batch_size);
+  VISIT(max_target_commit_batch_specifics_bytes);
   VISIT(throttle_delay_seconds);
   VISIT(client_invalidation_hint_buffer_size);
   VISIT_REP(custom_nudge_delays);
@@ -531,7 +512,6 @@ VISIT_PROTO_FIELDS(const sync_pb::ClientConfigParams& proto) {
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::ClientStatus& proto) {
-  VISIT(hierarchy_conflict_detected);
   VISIT(is_sync_feature_enabled);
 }
 
@@ -581,7 +561,7 @@ VISIT_PROTO_FIELDS(const sync_pb::CommitResponse::EntryResponse& proto) {
   VISIT(id_string);
   VISIT(version);
   VISIT(error_message);
-  VISIT(mtime);
+  VISIT(attachment_modification_time_unix_epoch_millis);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::DataTypeContext& proto) {
@@ -600,6 +580,7 @@ VISIT_PROTO_FIELDS(const sync_pb::DataTypeProgressMarker& proto) {
 VISIT_PROTO_FIELDS(const sync_pb::GarbageCollectionDirective& proto) {
   VISIT(version_watermark);
   VISIT(collaboration_gc);
+  VISIT(clear_metadata);
 }
 
 VISIT_PROTO_FIELDS(
@@ -654,6 +635,9 @@ VISIT_PROTO_FIELDS(const sync_pb::DeviceInfoSpecifics& proto) {
   VISIT(google_play_services_version_info);
   VISIT_ENUM(os_type);
   VISIT_ENUM(device_form_factor);
+  VISIT(android_os_build_fingerprint_prefix);
+  VISIT(server_determined_model_name);
+  VISIT(personal_context_fields);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::DesktopToMobilePromoMessage& proto) {
@@ -672,6 +656,10 @@ VISIT_PROTO_FIELDS(const sync_pb::FeatureSpecificFields& proto) {
   VISIT_ENUM(send_tab_to_self_receiving_type);
   VISIT(auto_sign_out_last_signin_timestamp_windows_epoch_micros);
   VISIT(desktop_to_ios_promo_receiving_enabled);
+  VISIT_REP(desktop_to_ios_promo_receiving_types);
+  VISIT_ENUM(glic_experimental_triggering_state);
+  VISIT(glic_experimental_triggering_version);
+  VISIT_REP(glic_experimental_triggering_capabilities);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::SharingSpecificFields& proto) {
@@ -700,6 +688,12 @@ VISIT_PROTO_FIELDS(const sync_pb::GooglePlayServicesVersionInfo& proto) {
   VISIT(apk_version_name);
 }
 
+VISIT_PROTO_FIELDS(const sync_pb::PersonalContextSpecificFields& proto) {
+  VISIT_BYTES(p256dh_v2);
+  VISIT_BYTES(serialized_tink_keyset);
+  VISIT(eligible_for_spii);
+}
+
 VISIT_PROTO_FIELDS(const sync_pb::DictionarySpecifics& proto) {
   VISIT(word);
 }
@@ -707,6 +701,26 @@ VISIT_PROTO_FIELDS(const sync_pb::DictionarySpecifics& proto) {
 VISIT_PROTO_FIELDS(const sync_pb::EncryptedData& proto) {
   VISIT(key_name);
   VISIT_BYTES(blob);
+  VISIT_BYTES(blob_v2);
+  VISIT(key_id_v2);
+}
+
+VISIT_PROTO_FIELDS(const sync_pb::TabContextItemContent& proto) {
+  VISIT_BYTES(raw_data);
+  VISIT_BYTES(gzip_compressed_data);
+}
+
+VISIT_PROTO_FIELDS(const sync_pb::EncryptedTabContextItemSpecifics& proto) {
+  VISIT(container_id);
+  VISIT(item_id);
+  VISIT(encrypted_content);
+}
+
+VISIT_PROTO_FIELDS(
+    const sync_pb::EncryptedTabContextContainerSpecifics& proto) {
+  VISIT(uuid);
+  VISIT(encryption_key);
+  VISIT_BYTES(container_access_token);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::EntityMetadata& proto) {
@@ -724,6 +738,18 @@ VISIT_PROTO_FIELDS(const sync_pb::EntityMetadata& proto) {
   VISIT(deleted_by_version);
   VISIT(collaboration);
   VISIT(deletion_origin);
+  VISIT(attachment_metadata);
+}
+
+VISIT_PROTO_FIELDS(
+    const sync_pb::EntityMetadata::AttachmentMetadata::PendingUpload& proto) {
+  VISIT(file_path);
+  VISIT(upload_url);
+}
+
+VISIT_PROTO_FIELDS(const sync_pb::EntityMetadata::AttachmentMetadata& proto) {
+  VISIT(attachment);
+  VISIT(pending_upload);
 }
 
 VISIT_PROTO_FIELDS(
@@ -739,7 +765,7 @@ VISIT_PROTO_FIELDS(
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::EntitySpecifics& proto) {
-  static_assert(63 == GetNumDataTypes(),
+  static_assert(64 == GetNumDataTypes(),
                 "When adding a new protocol type, you will likely need to add "
                 "it here as well.");
   VISIT(encrypted);
@@ -749,7 +775,7 @@ VISIT_PROTO_FIELDS(const sync_pb::EntitySpecifics& proto) {
   VISIT(app_setting);
   VISIT(arc_package);
   VISIT(autofill);
-  VISIT(autofill_offer);
+  VISIT(autofill_entity_suppression);
   VISIT(autofill_profile);
   VISIT(autofill_valuable);
   VISIT(autofill_valuable_metadata);
@@ -762,6 +788,8 @@ VISIT_PROTO_FIELDS(const sync_pb::EntitySpecifics& proto) {
   VISIT(cookie);
   VISIT(device_info);
   VISIT(dictionary);
+  VISIT(encrypted_tab_context_container);
+  VISIT(encrypted_tab_context_item);
   VISIT(extension);
   VISIT(extension_setting);
   VISIT(history);
@@ -773,8 +801,6 @@ VISIT_PROTO_FIELDS(const sync_pb::EntitySpecifics& proto) {
   VISIT(os_priority_preference);
   VISIT(outgoing_password_sharing_invitation);
   VISIT(password);
-  VISIT(plus_address);
-  VISIT(plus_address_setting);
   VISIT(preference);
   VISIT(printer);
   VISIT(printers_authorization_server);
@@ -791,12 +817,12 @@ VISIT_PROTO_FIELDS(const sync_pb::EntitySpecifics& proto) {
   VISIT(shared_tab_group_data);
   VISIT(sharing_message);
   VISIT(theme);
+  VISIT(theme_android);
   VISIT(theme_ios);
   VISIT(typed_url);
   VISIT(user_consent);
   VISIT(user_event);
   VISIT(wallet_metadata);
-  VISIT(web_apk);
   VISIT(web_app);
   VISIT(webauthn_credential);
   VISIT(wifi_configuration);
@@ -806,7 +832,8 @@ VISIT_PROTO_FIELDS(const sync_pb::EntitySpecifics& proto) {
   VISIT(contextual_task);
   VISIT(skill);
   VISIT(gemini_thread);
-  VISIT(accessibility_annotation);
+  VISIT(notebook);
+  VISIT(journey);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::ExtensionSettingSpecifics& proto) {
@@ -825,6 +852,7 @@ VISIT_PROTO_FIELDS(const sync_pb::ExtensionSpecifics& proto) {
   VISIT(all_urls_enabled);
   VISIT(disable_reasons);
   VISIT_REP(disable_reasons_list);
+  VISIT(withhold_permissions);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::GetUpdateTriggers& proto) {
@@ -929,7 +957,7 @@ VISIT_PROTO_FIELDS(const sync_pb::ReplacedNavigation& proto) {
 
 VISIT_PROTO_FIELDS(const sync_pb::CryptographerData& proto) {
   VISIT(key_bag);
-  VISIT(default_key_name);
+  VISIT(primary_key_name);
   VISIT(cross_user_sharing_keys);
 }
 
@@ -944,7 +972,6 @@ VISIT_PROTO_FIELDS(const sync_pb::CustomPassphraseKeyDerivationParams& proto) {
 
 VISIT_PROTO_FIELDS(const sync_pb::NigoriModel& proto) {
   VISIT(cryptographer_data);
-  VISIT(current_keystore_key_name);
   VISIT(pending_keys);
   VISIT(passphrase_type);
   VISIT(keystore_migration_time);
@@ -954,7 +981,6 @@ VISIT_PROTO_FIELDS(const sync_pb::NigoriModel& proto) {
   VISIT_REP(encrypted_types_specifics_field_number);
   VISIT_REP(keystore_key);
   VISIT(pending_keystore_decryptor_token);
-  VISIT(last_default_trusted_vault_key_name);
   VISIT(trusted_vault_debug_info);
   VISIT(cross_user_sharing_public_key);
 }
@@ -973,6 +999,11 @@ VISIT_PROTO_FIELDS(const sync_pb::CrossUserSharingPublicKey& proto) {
 VISIT_PROTO_FIELDS(const sync_pb::CrossUserSharingPrivateKey& proto) {
   VISIT(version);
   VISIT(x25519_private_key);
+}
+
+VISIT_PROTO_FIELDS(const sync_pb::NigoriKey& proto) {
+  VISIT_SECRET(encryption_key);
+  VISIT_SECRET(mac_key);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::NigoriSpecifics& proto) {
@@ -1010,6 +1041,22 @@ VISIT_PROTO_FIELDS(const sync_pb::WebauthnCredentialSpecifics& proto) {
   VISIT(edited_by_user);
   VISIT(hidden);
   VISIT(hidden_time);
+}
+
+VISIT_PROTO_FIELDS(
+    const sync_pb::WebauthnCredentialSpecifics::Encrypted& proto) {
+  VISIT_SECRET(private_key);
+  VISIT_SECRET(hmac_secret);
+  VISIT_SECRET(cred_blob);
+  VISIT_SECRET(large_blob);
+  VISIT(large_blob_uncompressed_size);
+  VISIT_REP(cmtg_keys);
+}
+
+VISIT_PROTO_FIELDS(
+    const sync_pb::WebauthnCredentialSpecifics::Encrypted::CmtgKey& proto) {
+  VISIT_SECRET(private_key);
+  VISIT(creation_time_unix_epoch_millis);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::HistorySpecifics::PageTransition& proto) {
@@ -1151,6 +1198,8 @@ VISIT_PROTO_FIELDS(const sync_pb::PasswordSpecificsData& proto) {
   VISIT(date_received_windows_epoch_micros);
   VISIT(sharing_notification_displayed);
   VISIT(sender_profile_image_url);
+  VISIT(date_last_filled_windows_epoch_micros);
+  VISIT(actor_login_approved);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::PasswordIssues& proto) {
@@ -1208,23 +1257,6 @@ VISIT_PROTO_FIELDS(const sync_pb::NoteEntity& proto) {
 VISIT_PROTO_FIELDS(const sync_pb::PersistedEntityData& proto) {
   VISIT(name);
   VISIT(specifics);
-}
-
-VISIT_PROTO_FIELDS(const sync_pb::PlusAddressSettingSpecifics& proto) {
-  VISIT(name);
-  VISIT(bool_value);
-  VISIT(string_value);
-  VISIT(int_value);
-}
-
-VISIT_PROTO_FIELDS(const sync_pb::PlusAddressSpecifics& proto) {
-  VISIT(profile_id);
-  VISIT(facet);
-  VISIT(plus_email);
-}
-
-VISIT_PROTO_FIELDS(const sync_pb::PlusEmail& proto) {
-  VISIT(email_address);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::PreferenceSpecifics& proto) {
@@ -1301,6 +1333,7 @@ VISIT_PROTO_FIELDS(const sync_pb::SavedTabGroup& proto) {
   VISIT_ENUM(color);
   VISIT(pinned_position);
   VISIT(bookmark_node_id);
+  VISIT(projects_position);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::SavedTabGroupTab& proto) {
@@ -1375,6 +1408,12 @@ VISIT_PROTO_FIELDS(const sync_pb::SendTabToSelfSpecifics& proto) {
   VISIT(opened);
   VISIT(notification_dismissed);
   VISIT(page_context);
+  VISIT(encrypted_page_context);
+  VISIT_REP(navigation);
+  VISIT(current_navigation_index);
+  VISIT(received_time_windows_epoch_micros);
+  VISIT(opened_time_windows_epoch_micros);
+  VISIT(activated_time_windows_epoch_micros);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::TextFragmentData& proto) {
@@ -1391,6 +1430,7 @@ VISIT_PROTO_FIELDS(const sync_pb::ScrollPosition& proto) {
 VISIT_PROTO_FIELDS(const sync_pb::PageContext& proto) {
   VISIT(form_field_info);
   VISIT(scroll_position);
+  VISIT(url);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::FormFieldInfo& proto) {
@@ -1402,6 +1442,9 @@ VISIT_PROTO_FIELDS(const sync_pb::FormField& proto) {
   VISIT(name_attribute);
   VISIT(form_control_type);
   VISIT(value);
+  VISIT(form_signature);
+  VISIT(field_signature);
+  VISIT_REP(autofill_types);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::SessionHeader& proto) {
@@ -1416,6 +1459,7 @@ VISIT_PROTO_FIELDS(const sync_pb::SessionSpecifics& proto) {
   VISIT(session_tag);
   VISIT(header);
   VISIT(tab);
+  VISIT(tab_screenshot);
   VISIT(tab_node_id);
 }
 
@@ -1433,6 +1477,12 @@ VISIT_PROTO_FIELDS(const sync_pb::SessionTab& proto) {
   VISIT_REP(variation_id);
   VISIT_ENUM(browser_type);
   VISIT(last_active_time_unix_epoch_millis);
+}
+
+VISIT_PROTO_FIELDS(const sync_pb::SessionTabScreenshot& proto) {
+  VISIT_BYTES(screenshot_data);
+  VISIT(url);
+  VISIT(timestamp_unix_epoch_millis);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::SessionWindow& proto) {
@@ -1492,11 +1542,8 @@ VISIT_PROTO_FIELDS(
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::SyncCycleCompletedEventInfo& proto) {
-  VISIT(num_encryption_conflicts);
-  VISIT(num_hierarchy_conflicts);
   VISIT(num_server_conflicts);
   VISIT(num_updates_downloaded);
-  VISIT(num_reflected_updates_downloaded);
   VISIT(caller_info);
   VISIT_ENUM(get_updates_origin);
 }
@@ -1519,6 +1566,12 @@ VISIT_PROTO_FIELDS(const sync_pb::SyncEntity& proto) {
   VISIT(client_tag_hash);
   VISIT(collaboration);
   VISIT(deletion_origin);
+  VISIT(attachment);
+}
+
+VISIT_PROTO_FIELDS(const sync_pb::Attachment& proto) {
+  VISIT(temporary_blob_id);
+  VISIT(modification_time_unix_epoch_millis);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::SyncEntity::CollaborationMetadata& proto) {
@@ -1545,6 +1598,8 @@ VISIT_PROTO_FIELDS(const sync_pb::SyncInvalidationsPayload& proto) {
   VISIT_REP(data_type_invalidations);
   VISIT_BYTES(hint);
   VISIT(version);
+  VISIT(server_publish_time_unix_epoch_millis);
+  VISIT(server_dispatch_time_unix_epoch_millis);
 }
 
 VISIT_PROTO_FIELDS(
@@ -1608,6 +1663,22 @@ VISIT_PROTO_FIELDS(const sync_pb::UserEventSpecifics::FlocIdComputed& proto) {
   VISIT(floc_id);
 }
 
+VISIT_PROTO_FIELDS(const google::protobuf::Timestamp& proto) {
+  visitor.Visit(proto, "seconds", proto.seconds());
+  visitor.Visit(proto, "nanos", proto.nanos());
+}
+
+VISIT_PROTO_FIELDS(
+    const sync_pb::TabContextContainerAccessToken::Payload& proto) {
+  VISIT(container_key);
+}
+
+VISIT_PROTO_FIELDS(const sync_pb::TabContextContainerAccessToken& proto) {
+  VISIT(name);
+  VISIT_BYTES(encrypted_payload);
+  VISIT(expire_time);
+}
+
 VISIT_PROTO_FIELDS(const sync_pb::TabNavigation& proto) {
   VISIT(virtual_url);
   VISIT(referrer);
@@ -1651,6 +1722,18 @@ VISIT_PROTO_FIELDS(const sync_pb::ThemeSpecifics& proto) {
 VISIT_PROTO_FIELDS(
     const sync_pb::ThemeSpecifics::AutogeneratedColorTheme& proto) {
   VISIT(color);
+}
+
+VISIT_PROTO_FIELDS(const sync_pb::ThemeAndroidSpecifics& proto) {
+  VISIT(use_custom_theme);
+  VISIT(ntp_background);
+  VISIT(user_color_theme);
+  VISIT(chrome_color_info);
+}
+
+VISIT_PROTO_FIELDS(const sync_pb::ChromeColorInfo& proto) {
+  VISIT(theme_color_id);
+  VISIT(last_daily_update_timestamp_unix_epoch_millis);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::ThemeIosSpecifics& proto) {
@@ -1716,6 +1799,7 @@ VISIT_PROTO_FIELDS(const sync_pb::UniquePosition& proto) {
 VISIT_PROTO_FIELDS(const sync_pb::UserConsentSpecifics& proto) {
   VISIT(locale);
   VISIT(client_consent_time_usec);
+  VISIT(session_id);
   VISIT(obfuscated_gaia_id);
   VISIT(sync_consent);
   VISIT(arc_backup_and_restore_consent);
@@ -1724,6 +1808,12 @@ VISIT_PROTO_FIELDS(const sync_pb::UserConsentSpecifics& proto) {
   VISIT(assistant_activity_control_consent);
   VISIT(account_passwords_consent);
   VISIT(recorder_speaker_label_consent);
+  VISIT(wallet_private_pass_consent);
+}
+
+VISIT_PROTO_FIELDS(const sync_pb::UserConsentSpecifics::SessionId& proto) {
+  VISIT(most_significant_uuid_bits);
+  VISIT(least_significant_uuid_bits);
 }
 
 VISIT_PROTO_FIELDS(
@@ -1779,6 +1869,12 @@ VISIT_PROTO_FIELDS(
   VISIT_ENUM(status);
 }
 
+VISIT_PROTO_FIELDS(
+    const sync_pb::UserConsentTypes::WalletPrivatePassConsent& proto) {
+  VISIT_REP(description_grd_ids);
+  VISIT(confirmation_grd_id);
+}
+
 VISIT_PROTO_FIELDS(const sync_pb::UserEventSpecifics& proto) {
   VISIT(event_time_usec);
   VISIT(navigation_id);
@@ -1815,7 +1911,17 @@ VISIT_PROTO_FIELDS(const sync_pb::PaymentInstrument& proto) {
 VISIT_PROTO_FIELDS(const sync_pb::PaymentInstrumentCreationOption& proto) {
   VISIT(id);
   VISIT(buy_now_pay_later_option);
+  VISIT(ewallet_creation_option);
+  VISIT(pix_creation_option);
 }
+
+VISIT_PROTO_FIELDS(const sync_pb::EwalletCreationOption& proto) {
+  VISIT(issuer_id);
+  VISIT(issuer_display_name);
+  VISIT_REP(supported_payment_link_uris);
+}
+
+VISIT_PROTO_FIELDS(const sync_pb::PixCreationOption& proto) {}
 
 VISIT_PROTO_FIELDS(const sync_pb::BankAccountDetails& proto) {
   VISIT(bank_name);
@@ -1926,22 +2032,6 @@ VISIT_PROTO_FIELDS(const sync_pb::WalletMaskedIban& proto) {
   VISIT(suffix);
   VISIT(length);
   VISIT(nickname);
-}
-
-VISIT_PROTO_FIELDS(const sync_pb::WebApkIconInfo& proto) {
-  VISIT(size_in_px);
-  VISIT(url);
-  VISIT_ENUM(purpose);
-}
-
-VISIT_PROTO_FIELDS(const sync_pb::WebApkSpecifics& proto) {
-  VISIT(manifest_id);
-  VISIT(start_url);
-  VISIT(name);
-  VISIT(theme_color);
-  VISIT(scope);
-  VISIT_REP(icon_infos);
-  VISIT(last_used_time_windows_epoch_micros);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::WebAppIconInfo& proto) {
@@ -2098,6 +2188,13 @@ VISIT_PROTO_FIELDS(const sync_pb::AutofillValuableSpecifics& proto) {
   VISIT(redress_number);
   VISIT(known_traveler_number);
   VISIT(serialized_chrome_valuables_metadata);
+  VISIT(event_ticket);
+  VISIT(transit_pass);
+  VISIT(offer);
+  VISIT(order);
+  VISIT(shipment);
+  VISIT(pass_view_url);
+  VISIT_BYTES(legal_message_token);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::Any& proto) {
@@ -2129,6 +2226,10 @@ VISIT_PROTO_FIELDS(const sync_pb::VehicleRegistration& proto) {
   VISIT(license_plate_country);
   VISIT(owner_name);
   VISIT(issuer_name);
+  VISIT(issue_date_unix_epoch_micros);
+  VISIT(expiration_date_unix_epoch_micros);
+  VISIT(logo_url);
+  VISIT(owner_address);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::FlightReservation& proto) {
@@ -2144,6 +2245,8 @@ VISIT_PROTO_FIELDS(const sync_pb::FlightReservation& proto) {
   VISIT(carrier_code);
   VISIT(departure_airport_utc_offset_seconds);
   VISIT(arrival_airport_utc_offset_seconds);
+  VISIT(issuer_name);
+  VISIT_REP(issuer_domains);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::Passport& proto) {
@@ -2180,6 +2283,58 @@ VISIT_PROTO_FIELDS(const sync_pb::KnownTravelerNumber& proto) {
   VISIT(masked_number);
   VISIT(owner_name);
   VISIT(expiration_date);
+}
+
+VISIT_PROTO_FIELDS(const sync_pb::EventTicket& proto) {
+  VISIT(ticket_holder_name);
+  VISIT(event_name);
+  VISIT(event_venue_name);
+  VISIT(event_venue_address);
+  VISIT(ticket_number);
+  VISIT(issuer_name);
+  VISIT(event_start_time_windows_epoch_micros);
+  VISIT(event_end_time_windows_epoch_micros);
+  VISIT(logo_url);
+  VISIT_REP(issuer_domains);
+}
+
+VISIT_PROTO_FIELDS(const sync_pb::TransitPass& proto) {
+  VISIT(agency_name);
+  VISIT(passenger_name);
+  VISIT(transit_pass_number);
+  VISIT(agency_logo_url);
+  VISIT_REP(agency_domains);
+}
+
+VISIT_PROTO_FIELDS(const sync_pb::Offer& proto) {
+  VISIT(issuer_name);
+  VISIT(provider_name);
+  VISIT(offer_short_title);
+  VISIT(expiration_time_unix_epoch_micros);
+  VISIT(offer_code);
+  VISIT(offer_title_image_url);
+  VISIT_REP(issuer_domains);
+  VISIT(description);
+  VISIT(issue_time_unix_epoch_micros);
+}
+
+VISIT_PROTO_FIELDS(const sync_pb::Order& proto) {
+  VISIT(id);
+  VISIT(account);
+  VISIT(order_date);
+  VISIT(merchant_name);
+  VISIT(merchant_domain);
+  VISIT_REP(product_names);
+}
+
+VISIT_PROTO_FIELDS(const sync_pb::Shipment& proto) {
+  VISIT(tracking_number);
+  VISIT(delivery_zip_code);
+  VISIT(shipping_date);
+  VISIT(carrier_name);
+  VISIT(carrier_domain);
+  VISIT(merchant_name);
+  VISIT_REP(product_names);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::AutofillValuableMetadataSpecifics& proto) {
@@ -2277,6 +2432,7 @@ VISIT_PROTO_FIELDS(const sync_pb::SkillSpecifics& proto) {
   VISIT(schema_version);
   VISIT_ENUM(skill_source);
   VISIT(source_skill_id);
+  VISIT(enabled);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::SimpleSkill& proto) {
@@ -2290,94 +2446,44 @@ VISIT_PROTO_FIELDS(const sync_pb::GeminiThreadSpecifics& proto) {
   VISIT(last_turn_time_unix_epoch_millis);
 }
 
-VISIT_PROTO_FIELDS(
-    const sync_pb::AccessibilityAnnotationSpecifics::Order& proto) {
-  VISIT(order_id);
-  VISIT(account);
-  VISIT(order_date);
-  VISIT(merchant_name);
-  VISIT(merchant_domain);
-  VISIT_REP(product_names);
-  VISIT(grand_total);
+VISIT_PROTO_FIELDS(const sync_pb::NotebookSpecifics& proto) {
+  VISIT(uuid);
+  VISIT(creation_time_windows_epoch_micros);
+  VISIT(update_time_windows_epoch_micros);
+  VISIT(notebook);
+  VISIT(schema_version);
 }
 
-VISIT_PROTO_FIELDS(
-    const sync_pb::AccessibilityAnnotationSpecifics::Shipment& proto) {
-  VISIT(tracking_number);
-  VISIT_REP(associated_order_ids);
-  VISIT(delivery_address);
-  VISIT(carrier_name);
-  VISIT(carrier_domain);
-  VISIT(estimated_delivery_date);
+VISIT_PROTO_FIELDS(const sync_pb::Notebook& proto) {}
+
+VISIT_PROTO_FIELDS(const sync_pb::JourneySpecifics::HistoryEntry& proto) {
+  VISIT(visit_timestamp_windows_epoch_micros);
 }
 
-VISIT_PROTO_FIELDS(
-    const sync_pb::AccessibilityAnnotationSpecifics::DriversLicense& proto) {
-  VISIT(name);
-  VISIT(number);
-  VISIT(expiration_date);
-  VISIT(issue_date);
-  VISIT(state);
+VISIT_PROTO_FIELDS(const sync_pb::JourneySpecifics::ContinuationQuery& proto) {
+  VISIT(title);
+  VISIT(prompt);
 }
 
-VISIT_PROTO_FIELDS(
-    const sync_pb::AccessibilityAnnotationSpecifics::Passport& proto) {
-  VISIT(name);
-  VISIT(number);
-  VISIT(expiration_date);
-  VISIT(issue_date);
-  VISIT(issuing_country);
+VISIT_PROTO_FIELDS(const sync_pb::JourneySpecifics::CollectionItem& proto) {
+  VISIT(history_entry);
 }
 
-VISIT_PROTO_FIELDS(
-    const sync_pb::AccessibilityAnnotationSpecifics::NationalId& proto) {
-  VISIT(name);
-  VISIT(number);
-  VISIT(expiration_date);
-  VISIT(issue_date);
-  VISIT(issuing_country);
+VISIT_PROTO_FIELDS(const sync_pb::JourneySpecifics::Collection& proto) {
+  VISIT(title);
+  VISIT_REP(items);
 }
 
-VISIT_PROTO_FIELDS(
-    const sync_pb::AccessibilityAnnotationSpecifics::FlightReservation& proto) {
-  VISIT(flight_number);
-  VISIT(flight_ticket_number);
-  VISIT(flight_confirmation_code);
-  VISIT(passenger_name);
-  VISIT(departure_airport);
-  VISIT(arrival_airport);
-  VISIT(departure_date_unix_epoch_seconds);
-  VISIT(arrival_date_unix_epoch_seconds);
-}
-
-VISIT_PROTO_FIELDS(
-    const sync_pb::AccessibilityAnnotationSpecifics::Vehicle& proto) {
-  VISIT(vehicle_make);
-  VISIT(vehicle_model);
-  VISIT(vehicle_year);
-  VISIT(vehicle_identification_number);
-  VISIT(vehicle_license_plate);
-  VISIT(license_plate_region);
-  VISIT(license_plate_country);
-  VISIT(owner_name);
-}
-
-VISIT_PROTO_FIELDS(
-    const sync_pb::AccessibilityAnnotationSpecifics::NaiveDate& proto) {
-  VISIT(day);
-  VISIT(month);
-  VISIT(year);
-}
-
-VISIT_PROTO_FIELDS(const sync_pb::AccessibilityAnnotationSpecifics& proto) {
-  VISIT(id);
-  VISIT(order);
-  VISIT(shipment);
-  VISIT(drivers_license);
-  VISIT(passport);
-  VISIT(national_id);
-  VISIT(flight_reservation);
-  VISIT(vehicle);
+VISIT_PROTO_FIELDS(const sync_pb::JourneySpecifics& proto) {
+  VISIT(journey_id);
+  VISIT(title);
+  VISIT(emoji);
+  VISIT(overview);
+  VISIT(short_overview);
+  VISIT(creation_time_windows_epoch_micros);
+  VISIT_REP(history_entries);
+  VISIT_REP(continuation_queries);
+  VISIT_REP(collections);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::AiThreadSpecifics& proto) {
@@ -2404,6 +2510,35 @@ VISIT_PROTO_FIELDS(const sync_pb::ContextualTaskSpecifics& proto) {
   VISIT(contextual_task);
   VISIT(url_resource);
   VISIT(version);
+}
+
+VISIT_PROTO_FIELDS(const sync_pb::EntitySuppressionKey::Attribute& proto) {
+  VISIT(name);
+  VISIT_BYTES(value_hash);
+}
+
+VISIT_PROTO_FIELDS(const sync_pb::EntitySuppressionKey& proto) {
+  VISIT(entity_type_name);
+  VISIT_REP(attributes);
+}
+
+VISIT_PROTO_FIELDS(
+    const sync_pb::AutofillEntitySuppressionSpecifics::Suppression& proto) {
+  VISIT(hash);
+}
+
+VISIT_PROTO_FIELDS(
+    const sync_pb::AutofillEntitySuppressionSpecifics::Confirmation& proto) {
+  VISIT(hash);
+}
+
+VISIT_PROTO_FIELDS(const sync_pb::AutofillEntitySuppressionSpecifics& proto) {
+  VISIT(guid);
+  VISIT(entity_suppression_key);
+  VISIT(creation_time_windows_epoch_micros);
+  VISIT(entity_suppression_hash);
+  VISIT(suppression);
+  VISIT(confirmation);
 }
 
 }  // namespace syncer

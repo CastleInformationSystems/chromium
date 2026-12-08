@@ -39,7 +39,6 @@
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/tab_groups/recent_activity_coordinator.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/tab_groups/tab_group_coordinator.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/tab_groups/tab_group_view_controller.h"
-#import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/transitions/legacy_grid_transition_layout.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_group_action_type.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_group_confirmation_coordinator.h"
 #import "ios/chrome/grit/ios_strings.h"
@@ -121,20 +120,8 @@ using collaboration::CollaborationControllerDelegate;
   return YES;
 }
 
-- (LegacyGridTransitionLayout*)legacyTransitionLayout {
-  NOTREACHED() << "This should be implemented in subclasses.";
-}
-
 - (TabGridTransitionLayout*)transitionLayout {
   NOTREACHED() << "This should be implemented in subclasses.";
-}
-
-- (BOOL)isSelectedCellVisible {
-  if (_tabGroupCoordinator) {
-    return _tabGroupCoordinator.viewController.gridViewController
-        .selectedCellVisible;
-  }
-  return self.gridViewController.selectedCellVisible;
 }
 
 - (UIView*)gridView {
@@ -221,38 +208,6 @@ using collaboration::CollaborationControllerDelegate;
   return _tabGroupCoordinator;
 }
 
-- (LegacyGridTransitionLayout*)
-    combineTransitionLayout:(LegacyGridTransitionLayout*)primaryLayout
-       withTransitionLayout:(LegacyGridTransitionLayout*)secondaryLayout {
-  NSArray<LegacyGridTransitionItem*>* primaryInactiveItems =
-      primaryLayout.inactiveItems;
-  NSArray<LegacyGridTransitionItem*>* secondaryInactiveItems =
-      secondaryLayout.inactiveItems;
-
-  NSArray<LegacyGridTransitionItem*>* inactiveItems =
-      [self combineInactiveItems:primaryInactiveItems
-               withInactiveItems:secondaryInactiveItems];
-
-  LegacyGridTransitionActiveItem* primaryActiveItem = primaryLayout.activeItem;
-  LegacyGridTransitionActiveItem* secondaryActiveItem =
-      secondaryLayout.activeItem;
-
-  // Prefer primary active item.
-  LegacyGridTransitionActiveItem* activeItem =
-      primaryActiveItem ? primaryActiveItem : secondaryActiveItem;
-
-  LegacyGridTransitionItem* primarySelectionItem = primaryLayout.selectionItem;
-  LegacyGridTransitionItem* secondarySelectionItem =
-      secondaryLayout.selectionItem;
-
-  // Prefer primary selection item.
-  LegacyGridTransitionItem* selectionItem =
-      primarySelectionItem ? primarySelectionItem : secondarySelectionItem;
-
-  return [LegacyGridTransitionLayout layoutWithInactiveItems:inactiveItems
-                                                  activeItem:activeItem
-                                               selectionItem:selectionItem];
-}
 
 #pragma mark - ChromeCoordinator
 
@@ -327,9 +282,12 @@ using collaboration::CollaborationControllerDelegate;
 }
 
 - (void)showTabGroupCreationWithoutTabs {
-  CHECK(!_tabGroupCreator)
-      << "There is an attempt to create a tab group when a "
-         "creation process is still running.";
+  if (_tabGroupCreator) {
+    // Gracefully exit the creation flow if a creation process already exists.
+    // This method is called by persistent entry points that can create
+    // reentrancy issues, leading to duplicate creation processes being started.
+    return;
+  }
 
   _tabGroupCreator = [[CreateTabGroupCoordinator alloc]
       initEmptyTabGroupCreationWithBaseViewController:self.baseViewController
@@ -345,10 +303,17 @@ using collaboration::CollaborationControllerDelegate;
   _tabGroupCreator = nil;
 }
 
-- (void)showTabGroupEditionForGroup:(const TabGroup*)tabGroup {
-  CHECK(!_tabGroupCreator) << "There is an attempt to edit a tab group when a "
-                              "creation process is still running.";
-  CHECK(tabGroup) << "To edit a tab group you should pass a group.";
+- (void)showTabGroupEditionForGroup:(base::WeakPtr<const TabGroup>)tabGroup {
+  if (_tabGroupCreator) {
+    // Gracefully exit if the user double-taps the title button too quickly,
+    // which can trigger this flow twice before the UI has time to disable
+    // the entry point.
+    return;
+  }
+
+  if (!tabGroup) {
+    return;
+  }
 
   UIViewController* backgroundView = _tabGroupCoordinator
                                          ? _tabGroupCoordinator.viewController
@@ -356,7 +321,7 @@ using collaboration::CollaborationControllerDelegate;
   _tabGroupCreator = [[CreateTabGroupCoordinator alloc]
       initTabGroupEditionWithBaseViewController:backgroundView
                                         browser:self.browser
-                                       tabGroup:tabGroup];
+                                       tabGroup:tabGroup.get()];
   _tabGroupCreator.delegate = self;
   [_tabGroupCreator start];
 }
@@ -456,6 +421,9 @@ using collaboration::CollaborationControllerDelegate;
 }
 
 - (void)showRecentActivityForGroup:(base::WeakPtr<const TabGroup>)tabGroup {
+  if (!tabGroup) {
+    return;
+  }
   _tabGroupRecentActivityCoordinator = [[RecentActivityCoordinator alloc]
       initWithBaseViewController:self.baseViewController
                          browser:self.browser
@@ -510,21 +478,6 @@ using collaboration::CollaborationControllerDelegate;
   self.mediator.baseDelegate = _tabGroupCoordinator;
 }
 
-// Combines two arrays of inactive items into one. The `primaryInactiveItems`
-// (if any) would be placed in the front of the resulting array, whether the
-// `secondaryInactiveItems` would be placed in the back.
-- (NSArray<LegacyGridTransitionItem*>*)
-    combineInactiveItems:
-        (NSArray<LegacyGridTransitionItem*>*)primaryInactiveItems
-       withInactiveItems:
-           (NSArray<LegacyGridTransitionItem*>*)secondaryInactiveItems {
-  if (primaryInactiveItems == nil) {
-    primaryInactiveItems = @[];
-  }
-
-  return [primaryInactiveItems
-      arrayByAddingObjectsFromArray:secondaryInactiveItems];
-}
 
 // Helper method to execute a corresponded action to `actionType` and dismiss
 // the confirmation coordinator.

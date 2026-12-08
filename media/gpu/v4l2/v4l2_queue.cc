@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and spanify to fix the errors.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "media/gpu/v4l2/v4l2_queue.h"
 
 #include <errno.h>
@@ -17,6 +12,8 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 
+#include "base/compiler_specific.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/not_fatal_until.h"
@@ -26,6 +23,7 @@
 #include "media/gpu/chromeos/native_pixmap_frame_resource.h"
 #include "media/gpu/chromeos/platform_video_frame_utils.h"
 #include "media/gpu/macros.h"
+#include "third_party/perfetto/include/perfetto/tracing/string_helpers.h"
 #include "third_party/perfetto/include/perfetto/tracing/track.h"
 
 namespace media {
@@ -46,8 +44,7 @@ struct v4l2_format BuildV4L2Format(const enum v4l2_buf_type type,
                                    uint32_t fourcc,
                                    const gfx::Size& size,
                                    size_t buffer_size) {
-  struct v4l2_format format;
-  memset(&format, 0, sizeof(format));
+  struct v4l2_format format = {};
   format.type = type;
   format.fmt.pix_mp.pixelformat = fourcc;
   format.fmt.pix_mp.width = size.width();
@@ -101,8 +98,8 @@ void V4L2ProcessingTrace(const struct v4l2_buffer* v4l2_buffer, bool start) {
   }
 
   const char* name = start ? kQueueBuffer : kDequeueBuffer;
-  TRACE_EVENT_INSTANT1(kTracingCategory, name, TRACE_EVENT_SCOPE_THREAD, "type",
-                       v4l2_buffer->type);
+  TRACE_EVENT_INSTANT(kTracingCategory, perfetto::StaticString(name), "type",
+                      v4l2_buffer->type);
 
   // TODO(mcasas): Consider using TimeValToTimeDelta().
   const int64_t timestamp = V4L2BufferTimestampInMilliseconds(v4l2_buffer);
@@ -134,8 +131,7 @@ std::vector<base::ScopedFD> GetDmabufsForV4L2Buffer(
 
   std::vector<base::ScopedFD> dmabuf_fds;
   for (size_t i = 0; i < num_planes; ++i) {
-    struct v4l2_exportbuffer expbuf;
-    memset(&expbuf, 0, sizeof(expbuf));
+    struct v4l2_exportbuffer expbuf = {};
     expbuf.type = buf_type;
     expbuf.index = index;
     expbuf.plane = i;
@@ -154,7 +150,6 @@ std::vector<base::ScopedFD> GetDmabufsForV4L2Buffer(
 }  // namespace
 
 V4L2ExtCtrl::V4L2ExtCtrl(uint32_t id) {
-  memset(&ctrl, 0, sizeof(ctrl));
   ctrl.id = id;
 }
 
@@ -200,14 +195,14 @@ class V4L2Buffer {
 
   const IoctlAsCallback ioctl_cb_;
   const MmapAsCallback mmap_cb_;
-  std::vector<void*> plane_mappings_;
+  std::vector<raw_ptr<void>> plane_mappings_;
 
   // V4L2 data as queried by QUERYBUF.
-  struct v4l2_buffer v4l2_buffer_;
+  struct v4l2_buffer v4l2_buffer_ = {};
   // WARNING: do not change this to a vector or something smaller than
   // VIDEO_MAX_PLANES (the maximum number of planes V4L2 supports). The
   // element overhead is small and may avoid memory corruption bugs.
-  struct v4l2_plane v4l2_planes_[VIDEO_MAX_PLANES];
+  struct v4l2_plane v4l2_planes_[VIDEO_MAX_PLANES] = {};
 
   struct v4l2_format format_;
   scoped_refptr<FrameResource> frame_;
@@ -242,8 +237,6 @@ V4L2Buffer::V4L2Buffer(const IoctlAsCallback& ioctl_cb,
   DCHECK(V4L2_TYPE_IS_MULTIPLANAR(type));
   DCHECK_LE(format.fmt.pix_mp.num_planes, std::size(v4l2_planes_));
 
-  memset(&v4l2_buffer_, 0, sizeof(v4l2_buffer_));
-  memset(v4l2_planes_, 0, sizeof(v4l2_planes_));
   v4l2_buffer_.m.planes = v4l2_planes_;
   // Just in case we got more planes than we want.
   v4l2_buffer_.length =
@@ -259,7 +252,8 @@ V4L2Buffer::~V4L2Buffer() {
   if (v4l2_buffer_.memory == V4L2_MEMORY_MMAP) {
     for (size_t i = 0; i < plane_mappings_.size(); i++) {
       if (plane_mappings_[i] != nullptr) {
-        munmap(plane_mappings_[i], v4l2_buffer_.m.planes[i].length);
+        munmap(plane_mappings_[i],
+               UNSAFE_TODO(v4l2_buffer_.m.planes[i].length));
       }
     }
   }
@@ -295,9 +289,9 @@ void* V4L2Buffer::GetPlaneMapping(const size_t plane) {
     return nullptr;
   }
 
-  p = mmap_cb_.Run(nullptr, v4l2_buffer_.m.planes[plane].length,
+  p = mmap_cb_.Run(nullptr, UNSAFE_TODO(v4l2_buffer_.m.planes[plane].length),
                    PROT_READ | PROT_WRITE, MAP_SHARED,
-                   v4l2_buffer_.m.planes[plane].m.mem_offset);
+                   UNSAFE_TODO(v4l2_buffer_.m.planes[plane].m.mem_offset));
   if (p == MAP_FAILED) {
     VPLOGF(1) << "mmap() failed: ";
     return nullptr;
@@ -310,7 +304,7 @@ void* V4L2Buffer::GetPlaneMapping(const size_t plane) {
 size_t V4L2Buffer::GetMemoryUsage() const {
   size_t usage = 0;
   for (size_t i = 0; i < v4l2_buffer_.length; i++) {
-    usage += v4l2_buffer_.m.planes[i].length;
+    usage += UNSAFE_TODO(v4l2_buffer_.m.planes[i].length);
   }
   return usage;
 }
@@ -457,7 +451,7 @@ class V4L2BufferRefBase {
   bool QueueBuffer(scoped_refptr<FrameResource> frame);
   void* GetPlaneMapping(const size_t plane);
 
-  const scoped_refptr<FrameResource>& GetFrameResource();
+  scoped_refptr<FrameResource> GetFrameResource();
   // Checks that the number of passed FDs is adequate for the current format
   // and buffer configuration. Only useful for DMABUF buffers.
   bool CheckNumFDsForFormat(const size_t num_fds) const;
@@ -493,9 +487,9 @@ V4L2BufferRefBase::V4L2BufferRefBase(const struct v4l2_buffer& v4l2_buffer,
   DCHECK_LE(v4l2_buffer.length, std::size(v4l2_planes_));
   DCHECK(return_to_);
 
-  memcpy(&v4l2_buffer_, &v4l2_buffer, sizeof(v4l2_buffer_));
-  memcpy(v4l2_planes_, v4l2_buffer.m.planes,
-         sizeof(struct v4l2_plane) * v4l2_buffer.length);
+  UNSAFE_TODO(memcpy(&v4l2_buffer_, &v4l2_buffer, sizeof(v4l2_buffer_)));
+  UNSAFE_TODO(memcpy(v4l2_planes_, v4l2_buffer.m.planes,
+                     sizeof(struct v4l2_plane) * v4l2_buffer.length));
   v4l2_buffer_.m.planes = v4l2_planes_;
 }
 
@@ -531,14 +525,11 @@ void* V4L2BufferRefBase::GetPlaneMapping(const size_t plane) {
   return queue_->buffers_[BufferId()]->GetPlaneMapping(plane);
 }
 
-const scoped_refptr<FrameResource>& V4L2BufferRefBase::GetFrameResource() {
+scoped_refptr<FrameResource> V4L2BufferRefBase::GetFrameResource() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  // Used so we can return a const scoped_refptr& in all cases.
-  static const scoped_refptr<FrameResource> null_frame_resource;
-
   if (!queue_) {
-    return null_frame_resource;
+    return nullptr;
   }
 
   DCHECK_LE(BufferId(), queue_->buffers_.size());
@@ -573,7 +564,7 @@ bool V4L2BufferRefBase::CheckNumFDsForFormat(const size_t num_fds) const {
     // Assume that an fd is a duplicate of a previous plane's fd if offset != 0.
     // Otherwise, if offset == 0, return error as it is likely pointing to
     // a new plane.
-    if (planes[i].data_offset == 0) {
+    if (UNSAFE_TODO(planes[i].data_offset == 0)) {
       VLOGF(1) << "Additional dmabuf fds point to a new buffer.";
       return false;
     }
@@ -684,8 +675,8 @@ bool V4L2WritableBufferRef::QueueUserPtr(const std::vector<void*>& ptrs,
   }
 
   for (size_t i = 0; i < ptrs.size(); i++) {
-    self.buffer_data_->v4l2_buffer_.m.planes[i].m.userptr =
-        reinterpret_cast<unsigned long>(ptrs[i]);
+    UNSAFE_TODO(self.buffer_data_->v4l2_buffer_.m.planes[i].m.userptr =
+                    reinterpret_cast<unsigned long>(ptrs[i]));
   }
 
   return std::move(self).DoQueue(request_ref, nullptr);
@@ -710,7 +701,8 @@ bool V4L2WritableBufferRef::QueueDMABuf(const std::vector<base::ScopedFD>& fds,
 
   size_t num_planes = self.PlanesCount();
   for (size_t i = 0; i < num_planes; i++) {
-    self.buffer_data_->v4l2_buffer_.m.planes[i].m.fd = fds[i].get();
+    UNSAFE_TODO(self.buffer_data_->v4l2_buffer_.m.planes[i].m.fd =
+                    fds[i].get());
   }
 
   return std::move(self).DoQueue(request_ref, nullptr);
@@ -756,7 +748,8 @@ bool V4L2WritableBufferRef::QueueDMABuf(scoped_refptr<FrameResource> frame,
 
   size_t num_planes = self.PlanesCount();
   for (size_t i = 0; i < num_planes; i++) {
-    self.buffer_data_->v4l2_buffer_.m.planes[i].m.fd = planes[i].fd.get();
+    UNSAFE_TODO(self.buffer_data_->v4l2_buffer_.m.planes[i].m.fd =
+                    planes[i].fd.get());
   }
 
   return std::move(self).DoQueue(request_ref, std::move(frame));
@@ -782,7 +775,8 @@ bool V4L2WritableBufferRef::QueueDMABuf(
 
   size_t num_planes = self.PlanesCount();
   for (size_t i = 0; i < num_planes; i++) {
-    self.buffer_data_->v4l2_buffer_.m.planes[i].m.fd = planes[i].fd.get();
+    UNSAFE_TODO(self.buffer_data_->v4l2_buffer_.m.planes[i].m.fd =
+                    planes[i].fd.get());
   }
 
   return std::move(self).DoQueue(request_ref, nullptr);
@@ -828,7 +822,7 @@ size_t V4L2WritableBufferRef::GetPlaneSize(const size_t plane) const {
     return 0;
   }
 
-  return buffer_data_->v4l2_buffer_.m.planes[plane].length;
+  return UNSAFE_TODO(buffer_data_->v4l2_buffer_.m.planes[plane].length);
 }
 
 void V4L2WritableBufferRef::SetPlaneSize(const size_t plane,
@@ -838,7 +832,8 @@ void V4L2WritableBufferRef::SetPlaneSize(const size_t plane,
 
   enum v4l2_memory memory = Memory();
   if (memory == V4L2_MEMORY_MMAP) {
-    DCHECK_EQ(buffer_data_->v4l2_buffer_.m.planes[plane].length, size);
+    DCHECK_EQ(UNSAFE_TODO(buffer_data_->v4l2_buffer_.m.planes[plane].length),
+              size);
     return;
   }
   DCHECK(memory == V4L2_MEMORY_USERPTR || memory == V4L2_MEMORY_DMABUF);
@@ -848,7 +843,7 @@ void V4L2WritableBufferRef::SetPlaneSize(const size_t plane,
     return;
   }
 
-  buffer_data_->v4l2_buffer_.m.planes[plane].length = size;
+  UNSAFE_TODO(buffer_data_->v4l2_buffer_.m.planes[plane].length = size);
 }
 
 void* V4L2WritableBufferRef::GetPlaneMapping(const size_t plane) {
@@ -888,7 +883,8 @@ void V4L2WritableBufferRef::SetPlaneBytesUsed(const size_t plane,
     return;
   }
 
-  buffer_data_->v4l2_buffer_.m.planes[plane].bytesused = bytes_used;
+  UNSAFE_TODO(buffer_data_->v4l2_buffer_.m.planes[plane].bytesused =
+                  bytes_used);
 }
 
 size_t V4L2WritableBufferRef::GetPlaneBytesUsed(const size_t plane) const {
@@ -900,7 +896,7 @@ size_t V4L2WritableBufferRef::GetPlaneBytesUsed(const size_t plane) const {
     return 0;
   }
 
-  return buffer_data_->v4l2_buffer_.m.planes[plane].bytesused;
+  return UNSAFE_TODO(buffer_data_->v4l2_buffer_.m.planes[plane].bytesused);
 }
 
 void V4L2WritableBufferRef::SetPlaneDataOffset(const size_t plane,
@@ -913,7 +909,8 @@ void V4L2WritableBufferRef::SetPlaneDataOffset(const size_t plane,
     return;
   }
 
-  buffer_data_->v4l2_buffer_.m.planes[plane].data_offset = data_offset;
+  UNSAFE_TODO(buffer_data_->v4l2_buffer_.m.planes[plane].data_offset =
+                  data_offset);
 }
 
 size_t V4L2WritableBufferRef::BufferId() const {
@@ -1007,7 +1004,7 @@ size_t V4L2ReadableBuffer::GetPlaneBytesUsed(const size_t plane) const {
     return 0;
   }
 
-  return buffer_data_->v4l2_planes_[plane].bytesused;
+  return UNSAFE_TODO(buffer_data_->v4l2_planes_[plane]).bytesused;
 }
 
 size_t V4L2ReadableBuffer::GetPlaneDataOffset(const size_t plane) const {
@@ -1019,7 +1016,7 @@ size_t V4L2ReadableBuffer::GetPlaneDataOffset(const size_t plane) const {
     return 0;
   }
 
-  return buffer_data_->v4l2_planes_[plane].data_offset;
+  return UNSAFE_TODO(buffer_data_->v4l2_planes_[plane]).data_offset;
 }
 
 size_t V4L2ReadableBuffer::BufferId() const {
@@ -1126,8 +1123,7 @@ std::optional<struct v4l2_format> V4L2Queue::TryFormat(uint32_t fourcc,
 
 std::pair<std::optional<struct v4l2_format>, int> V4L2Queue::GetFormat() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  struct v4l2_format format;
-  memset(&format, 0, sizeof(format));
+  struct v4l2_format format = {};
   format.type = type_;
   if (ioctl_cb_.Run(VIDIOC_G_FMT, &format) != 0) {
     VPQLOGF(2) << "Failed to get format";
@@ -1313,7 +1309,7 @@ class V4L2BufferRefFactory {
   }
 };
 
-CroStatus::Or<uint64_t> V4L2Queue::GetFreeSecureHandle() {
+base::expected<uint64_t, CroStatus> V4L2Queue::GetFreeSecureHandle() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   // Go through the list of secure buffers and find one that is not owned or
   // queued.
@@ -1323,7 +1319,7 @@ CroStatus::Or<uint64_t> V4L2Queue::GetFreeSecureHandle() {
       return buf.secure_handle;
     }
   }
-  return CroStatus::Codes::kSecureBufferPoolEmpty;
+  return base::unexpected(CroStatus::Codes::kSecureBufferPoolEmpty);
 }
 
 void V4L2Queue::ReleaseSecureHandle(uint64_t secure_handle) {
@@ -1441,13 +1437,11 @@ std::pair<bool, V4L2ReadableBufferRef> V4L2Queue::DequeueBuffer() {
     return std::make_pair(true, nullptr);
   }
 
-  struct v4l2_buffer v4l2_buffer;
-  memset(&v4l2_buffer, 0, sizeof(v4l2_buffer));
+  struct v4l2_buffer v4l2_buffer = {};
   // WARNING: do not change this to a vector or something smaller than
   // VIDEO_MAX_PLANES (the maximum number of planes V4L2 supports). The
   // element overhead is small and may avoid memory corruption bugs.
-  struct v4l2_plane planes[VIDEO_MAX_PLANES];
-  memset(planes, 0, sizeof(planes));
+  struct v4l2_plane planes[VIDEO_MAX_PLANES] = {};
   v4l2_buffer.type = type_;
   v4l2_buffer.memory = memory_;
   v4l2_buffer.m.planes = planes;
@@ -1609,7 +1603,7 @@ bool V4L2Queue::SetBufferFdForSecureHandle(uint64_t secure_handle,
         return false;
       }
       buf.queued_buffer_indexes.emplace_back(v4l2_buffer->index);
-      v4l2_buffer->m.planes[0].m.fd = buf.fd.get();
+      UNSAFE_TODO(v4l2_buffer->m.planes[0].m.fd = buf.fd.get());
       return true;
     }
   }
@@ -1621,8 +1615,7 @@ bool V4L2Queue::SendCommand(__u32 command) {
   // TODO(mcasas): Restrict this to V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, after
   // deprecating V4L2StatefulVideoDecoderBackend.
 
-  struct v4l2_decoder_cmd cmd;
-  memset(&cmd, 0, sizeof(cmd));  // Must use memset() due to unions.
+  struct v4l2_decoder_cmd cmd = {};
   cmd.cmd = command;
   const bool success = ioctl_cb_.Run(VIDIOC_DECODER_CMD, &cmd) == kIoctlOk;
   PLOG_IF(ERROR, !success) << "Failed to issue command " << command
@@ -1876,8 +1869,10 @@ std::optional<base::ScopedFD> V4L2RequestsQueue::CreateRequestFD() {
 std::optional<V4L2RequestRef> V4L2RequestsQueue::GetFreeRequest() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  V4L2Request* request_ptr =
-      free_requests_.empty() ? nullptr : free_requests_.front();
+  V4L2Request* request_ptr = nullptr;
+  if (!free_requests_.empty()) {
+    request_ptr = free_requests_.front();
+  }
   if (request_ptr && request_ptr->IsCompleted()) {
     // Previous request is already completed, just recycle it.
     free_requests_.pop();

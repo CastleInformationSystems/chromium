@@ -10,11 +10,16 @@ import org.chromium.base.Token;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.tab.TabRestoreEntryId;
 import org.chromium.chrome.browser.tab.TabSelectionType;
+import org.chromium.chrome.browser.tabmodel.undo.UndoClosureSnapshot.ClosedTab;
+
+import java.util.Arrays;
+import java.util.List;
 
 /**
  * This class serves as a callback from TabModel to TabModelSelector. Avoid adding unnecessary
- * methods that expose too much access to TabModel. http://crbug.com/263579
+ * methods that expose too much access to TabModel. http://crbug.com/40326216
  */
 @NullMarked
 public interface TabModelDelegate {
@@ -39,6 +44,25 @@ public interface TabModelDelegate {
     default void openMostRecentlyClosedEntry(TabModel model) {}
 
     /**
+     * Requests the native TabRestoreService to restore the tabs of a Recent Tabs entry for an undo
+     * operation. The entry is consumed. The delegate itself does not commit pending closures, but
+     * adding the restored tabs to {@code tabModel} may commit them.
+     *
+     * @param tabModel The model to restore the tabs into.
+     * @param entryId The id of the TabRestoreService entry holding the closed tabs.
+     * @param tabs The closed tabs to restore, each with the placement it had before closure.
+     * @return The restored tab ids using the same indexing as {@code tabs}, i.e. element {@code i}
+     *     is the new id of {@code tabs.get(i)}, or {@link Tab#INVALID_TAB_ID} if that tab was not
+     *     restored. Always has {@code tabs.size()} elements.
+     */
+    default int[] restoreForUndo(
+            TabModel tabModel, @TabRestoreEntryId int entryId, List<ClosedTab> tabs) {
+        int[] restoredIds = new int[tabs.size()];
+        Arrays.fill(restoredIds, Tab.INVALID_TAB_ID);
+        return restoredIds;
+    }
+
+    /**
      * Gets the timestamp of the most recent tab closure event stored by the native
      * TabRestoreService. If a valid, non-zero timestamp is not available, this should return {@link
      * TabModel#INVALID_TIMESTAMP}.
@@ -55,14 +79,11 @@ public interface TabModelDelegate {
     /** Provides the top level tab manager object for the current scope. */
     TabModel getModel(boolean incognito);
 
-    /** Provides the top level tab group manager object for the current scope. */
-    TabGroupModelFilter getFilter(boolean incognito);
-
     /**
      * Whether all the tabs in the tab model have been restored from disk. If this is false session
      * restore is still ongoing.
      */
-    boolean isTabModelRestored();
+    boolean isTabStateInitialized();
 
     void selectModel(boolean incognito);
 
@@ -82,7 +103,10 @@ public interface TabModelDelegate {
      * @param activity The activity to move the tab group to.
      * @param newIndex The index to move the tab group to.
      * @param isIncognito Whether the tab group is in the incognito model.
+     * @return Whether the move succeeded.
      */
-    default void moveTabGroupToWindow(
-            Token tabGroupId, Activity activity, int newIndex, boolean isIncognito) {}
+    default boolean moveTabGroupToWindow(
+            Token tabGroupId, Activity activity, int newIndex, boolean isIncognito) {
+        return false;
+    }
 }

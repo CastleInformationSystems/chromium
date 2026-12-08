@@ -15,6 +15,10 @@ import android.view.Surface;
 
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniPtr;
+import org.jni_zero.JniRawPtr;
+import org.jni_zero.JniType;
+import org.jni_zero.JniTypeToken;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.base.ContextUtils;
@@ -53,18 +57,22 @@ public abstract class VideoCapture {
     // individual implementations.
     protected boolean mInvertDeviceOrientationReadings;
 
+    protected boolean mIsExternalCamera;
+
     protected @Nullable VideoCaptureFormat mCaptureFormat;
 
-    protected final int mId;
-    // Native callback context variable.
-    private long mNativeVideoCaptureDeviceAndroid;
+    @JniType("media::VideoCaptureDeviceAndroid")
+    interface NativeVideoCaptureDeviceAndroid extends JniTypeToken {}
 
-    protected boolean mUseBackgroundThreadForTesting;
+    protected final String mId;
+    // Native callback context variable.
+    private @Nullable JniRawPtr<NativeVideoCaptureDeviceAndroid> mNativeVideoCaptureDeviceAndroid;
 
     // Lock for guarding |mNativeVideoCaptureDeviceAndroid|.
     private final Object mNativeVideoCaptureLock = new Object();
 
-    VideoCapture(int id, long nativeVideoCaptureDeviceAndroid) {
+    VideoCapture(
+            String id, JniRawPtr<NativeVideoCaptureDeviceAndroid> nativeVideoCaptureDeviceAndroid) {
         mId = id;
         mNativeVideoCaptureDeviceAndroid = nativeVideoCaptureDeviceAndroid;
     }
@@ -76,7 +84,8 @@ public abstract class VideoCapture {
             int height,
             int frameRate,
             boolean enableFaceDetection,
-            boolean useHardwareBuffers);
+            boolean useHardwareBuffers,
+            boolean enableBackgroundMediaCapturing);
 
     // Success is indicated by returning true and a callback to
     // VideoCaptureJni.get().onStarted(,  VideoCapture.this), which may occur synchronously or
@@ -143,7 +152,10 @@ public abstract class VideoCapture {
     @CalledByNative
     public void deallocate() {
         synchronized (mNativeVideoCaptureLock) {
-            mNativeVideoCaptureDeviceAndroid = 0;
+            if (mNativeVideoCaptureDeviceAndroid != null) {
+                mNativeVideoCaptureDeviceAndroid.release();
+                mNativeVideoCaptureDeviceAndroid = null;
+            }
         }
         deallocateInternal();
     }
@@ -169,7 +181,7 @@ public abstract class VideoCapture {
     }
 
     @CalledByNative
-    public final int getColorspace() {
+    public final int getPixelFormat() {
         assumeNonNull(mCaptureFormat);
         switch (mCaptureFormat.mPixelFormat) {
             case ImageFormat.YV12:
@@ -184,12 +196,11 @@ public abstract class VideoCapture {
         }
     }
 
-    @CalledByNative
-    public final void setTestMode() {
-        mUseBackgroundThreadForTesting = true;
-    }
-
     protected final int getCameraRotation() {
+        // For external camera, we should not rotate the frame.
+        if (mIsExternalCamera) {
+            return 0;
+        }
         int rotation =
                 mInvertDeviceOrientationReadings
                         ? (360 - getDeviceRotation())
@@ -225,7 +236,7 @@ public abstract class VideoCapture {
     // problem after {@link takePhotoAsync()} has returned true.
     protected void notifyTakePhotoError(long callbackId) {
         synchronized (mNativeVideoCaptureLock) {
-            if (mNativeVideoCaptureDeviceAndroid != 0) {
+            if (mNativeVideoCaptureDeviceAndroid != null) {
                 VideoCaptureJni.get()
                         .onPhotoTaken(mNativeVideoCaptureDeviceAndroid, callbackId, null);
             }
@@ -299,15 +310,6 @@ public abstract class VideoCapture {
     }
 
     // JNI wrapper methods.
-    protected void onFrameAvailable(byte[] data, int length, int rotation) {
-        synchronized (mNativeVideoCaptureLock) {
-            if (mNativeVideoCaptureDeviceAndroid != 0) {
-                VideoCaptureJni.get()
-                        .onFrameAvailable(mNativeVideoCaptureDeviceAndroid, data, length, rotation);
-            }
-        }
-    }
-
     protected void onI420FrameAvailable(
             ByteBuffer yBuffer,
             int yStride,
@@ -318,9 +320,10 @@ public abstract class VideoCapture {
             int width,
             int height,
             int rotation,
-            long timestamp) {
+            long timestamp,
+            int dataSpace) {
         synchronized (mNativeVideoCaptureLock) {
-            if (mNativeVideoCaptureDeviceAndroid != 0) {
+            if (mNativeVideoCaptureDeviceAndroid != null) {
                 VideoCaptureJni.get()
                         .onI420FrameAvailable(
                                 mNativeVideoCaptureDeviceAndroid,
@@ -333,19 +336,21 @@ public abstract class VideoCapture {
                                 width,
                                 height,
                                 rotation,
-                                timestamp);
+                                timestamp,
+                                dataSpace);
             }
         }
     }
 
     protected void onHardwareBufferAvailable(
-            HardwareBuffer hardwareBuffer, int rotation, long timestamp) {
+            HardwareBuffer hardwareBuffer, int dataSpace, int rotation, long timestamp) {
         synchronized (mNativeVideoCaptureLock) {
-            if (mNativeVideoCaptureDeviceAndroid != 0) {
+            if (mNativeVideoCaptureDeviceAndroid != null) {
                 VideoCaptureJni.get()
                         .onHardwareBufferAvailable(
                                 mNativeVideoCaptureDeviceAndroid,
                                 hardwareBuffer,
+                                dataSpace,
                                 rotation,
                                 timestamp);
             }
@@ -354,7 +359,7 @@ public abstract class VideoCapture {
 
     protected void onError(int androidVideoCaptureError, String message) {
         synchronized (mNativeVideoCaptureLock) {
-            if (mNativeVideoCaptureDeviceAndroid != 0) {
+            if (mNativeVideoCaptureDeviceAndroid != null) {
                 VideoCaptureJni.get()
                         .onError(
                                 mNativeVideoCaptureDeviceAndroid,
@@ -367,7 +372,7 @@ public abstract class VideoCapture {
     // Method for VideoCapture implementations to signal that a frame was dropped.
     protected void onFrameDropped(int androidVideoCaptureFrameDropReason) {
         synchronized (mNativeVideoCaptureLock) {
-            if (mNativeVideoCaptureDeviceAndroid != 0) {
+            if (mNativeVideoCaptureDeviceAndroid != null) {
                 VideoCaptureJni.get()
                         .onFrameDropped(
                                 mNativeVideoCaptureDeviceAndroid,
@@ -379,7 +384,7 @@ public abstract class VideoCapture {
     protected void onGetPhotoCapabilitiesReply(
             long callbackId, @Nullable PhotoCapabilities result) {
         synchronized (mNativeVideoCaptureLock) {
-            if (mNativeVideoCaptureDeviceAndroid != 0) {
+            if (mNativeVideoCaptureDeviceAndroid != null) {
                 VideoCaptureJni.get()
                         .onGetPhotoCapabilitiesReply(
                                 mNativeVideoCaptureDeviceAndroid, callbackId, result);
@@ -389,7 +394,7 @@ public abstract class VideoCapture {
 
     protected void onPhotoTaken(long callbackId, byte[] data) {
         synchronized (mNativeVideoCaptureLock) {
-            if (mNativeVideoCaptureDeviceAndroid != 0) {
+            if (mNativeVideoCaptureDeviceAndroid != null) {
                 VideoCaptureJni.get()
                         .onPhotoTaken(mNativeVideoCaptureDeviceAndroid, callbackId, data);
             }
@@ -398,15 +403,24 @@ public abstract class VideoCapture {
 
     protected void onStarted() {
         synchronized (mNativeVideoCaptureLock) {
-            if (mNativeVideoCaptureDeviceAndroid != 0) {
+            if (mNativeVideoCaptureDeviceAndroid != null) {
                 VideoCaptureJni.get().onStarted(mNativeVideoCaptureDeviceAndroid);
+            }
+        }
+    }
+
+    protected void onInteractiveStateChanged(boolean isInteractive) {
+        synchronized (mNativeVideoCaptureLock) {
+            if (mNativeVideoCaptureDeviceAndroid != null) {
+                VideoCaptureJni.get()
+                        .onInteractiveStateChanged(mNativeVideoCaptureDeviceAndroid, isInteractive);
             }
         }
     }
 
     protected void dCheckCurrentlyOnIncomingTaskRunner() {
         synchronized (mNativeVideoCaptureLock) {
-            if (mNativeVideoCaptureDeviceAndroid != 0) {
+            if (mNativeVideoCaptureDeviceAndroid != null) {
                 VideoCaptureJni.get()
                         .dCheckCurrentlyOnIncomingTaskRunner(mNativeVideoCaptureDeviceAndroid);
             }
@@ -416,11 +430,8 @@ public abstract class VideoCapture {
     @NativeMethods
     interface Natives {
         // Method for VideoCapture implementations to call back native code.
-        void onFrameAvailable(
-                long nativeVideoCaptureDeviceAndroid, byte[] data, int length, int rotation);
-
         void onI420FrameAvailable(
-                long nativeVideoCaptureDeviceAndroid,
+                JniPtr<NativeVideoCaptureDeviceAndroid> self,
                 ByteBuffer yBuffer,
                 int yStride,
                 ByteBuffer uBuffer,
@@ -430,35 +441,46 @@ public abstract class VideoCapture {
                 int width,
                 int height,
                 int rotation,
-                long timestamp);
+                long timestamp,
+                int dataSpace);
 
         void onHardwareBufferAvailable(
-                long nativeVideoCaptureDeviceAndroid,
+                JniPtr<NativeVideoCaptureDeviceAndroid> self,
                 HardwareBuffer hardwareBuffer,
+                int dataSpace,
                 int rotation,
                 long timestamp);
 
         // Method for VideoCapture implementations to signal an asynchronous error.
         void onError(
-                long nativeVideoCaptureDeviceAndroid, int androidVideoCaptureError, String message);
+                JniPtr<NativeVideoCaptureDeviceAndroid> self,
+                int androidVideoCaptureError,
+                String message);
 
         // Method for VideoCapture implementations to signal that a frame was dropped.
         void onFrameDropped(
-                long nativeVideoCaptureDeviceAndroid, int androidVideoCaptureFrameDropReason);
+                JniPtr<NativeVideoCaptureDeviceAndroid> self,
+                int androidVideoCaptureFrameDropReason);
 
         void onGetPhotoCapabilitiesReply(
-                long nativeVideoCaptureDeviceAndroid,
+                JniPtr<NativeVideoCaptureDeviceAndroid> self,
                 long callbackId,
                 @Nullable PhotoCapabilities result);
 
         // Callback for calls to takePhoto(). This can indicate both success and
         // failure. Failure is indicated by |data| being null.
         void onPhotoTaken(
-                long nativeVideoCaptureDeviceAndroid, long callbackId, byte @Nullable [] data);
+                JniPtr<NativeVideoCaptureDeviceAndroid> self,
+                long callbackId,
+                byte @Nullable [] data);
 
         // Method for VideoCapture implementations to report device started event.
-        void onStarted(long nativeVideoCaptureDeviceAndroid);
+        void onStarted(JniPtr<NativeVideoCaptureDeviceAndroid> self);
 
-        void dCheckCurrentlyOnIncomingTaskRunner(long nativeVideoCaptureDeviceAndroid);
+        // Method for VideoCapture implementations to report screen state change.
+        void onInteractiveStateChanged(
+                JniPtr<NativeVideoCaptureDeviceAndroid> self, boolean isInteractive);
+
+        void dCheckCurrentlyOnIncomingTaskRunner(JniPtr<NativeVideoCaptureDeviceAndroid> self);
     }
 }

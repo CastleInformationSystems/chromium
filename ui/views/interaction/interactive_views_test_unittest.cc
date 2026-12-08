@@ -13,9 +13,11 @@
 #include "base/test/mock_callback.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/interaction/element_identifier.h"
+#include "ui/base/interaction/element_test_util.h"
 #include "ui/base/interaction/element_tracker.h"
 #include "ui/base/interaction/expect_call_in_scope.h"
 #include "ui/base/interaction/state_observer.h"
+#include "ui/views/controls/button/button.h"
 #include "ui/views/controls/button/label_button.h"
 #include "ui/views/controls/scroll_view.h"
 #include "ui/views/controls/tabbed_pane/tabbed_pane.h"
@@ -34,9 +36,12 @@ namespace {
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kContentsId);
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kButtonsId);
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kButton1Id);
+DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kLabelId);
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kTabbedPaneId);
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kScrollChild1Id);
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kScrollChild2Id);
+constexpr char16_t kLabel1Text[] = u"Label 1";
+constexpr char16_t kLabel2Text[] = u"Label 2";
 constexpr char16_t kButton1Caption[] = u"Button 1";
 constexpr char16_t kButton2Caption[] = u"Button 2";
 constexpr char16_t kTab1Title[] = u"Tab 1";
@@ -47,6 +52,8 @@ constexpr char16_t kTab2Contents[] = u"Tab 2 Contents";
 constexpr char16_t kTab3Contents[] = u"Tab 3 Contents";
 constexpr char kViewName[] = "Named View";
 constexpr char kViewName2[] = "Second Named View";
+constexpr char kSecondaryId[] = "test:secondary-id";
+constexpr char kSecondaryId2[] = "test:secondary-id2";
 }  // namespace
 
 class InteractiveViewsTestTest
@@ -77,6 +84,16 @@ class InteractiveViewsTestTest
                     .SetProperty(kElementIdentifierKey, kButtonsId)
                     .SetOrientation(LayoutOrientation::kHorizontal)
                     .AddChildren(
+                        Builder<Label>()
+                            .CopyAddressTo(&label1_)
+                            .SetProperty(kElementIdentifierKey, kLabelId)
+                            .SetText(kLabel1Text),
+                        Builder<Label>()
+                            .CopyAddressTo(&label2_)
+                            .SetProperty(kElementIdentifierKey, kLabelId)
+                            .SetProperty(kElementSecondaryIdentifierKey,
+                                         std::string(kSecondaryId))
+                            .SetText(kLabel2Text),
                         Builder<LabelButton>()
                             .CopyAddressTo(&button1_)
                             .SetProperty(kElementIdentifierKey, kButton1Id)
@@ -120,6 +137,8 @@ class InteractiveViewsTestTest
   void TearDown() override {
     SetContextWidget(nullptr);
     tabs_ = nullptr;
+    label1_ = nullptr;
+    label2_ = nullptr;
     button1_ = nullptr;
     button2_ = nullptr;
     scroll_ = nullptr;
@@ -144,6 +163,8 @@ class InteractiveViewsTestTest
 
   std::unique_ptr<Widget> widget_;
   raw_ptr<TabbedPane> tabs_;
+  raw_ptr<Label> label1_;
+  raw_ptr<Label> label2_;
   raw_ptr<LabelButton> button1_;
   raw_ptr<LabelButton> button2_;
   raw_ptr<ScrollView> scroll_;
@@ -228,13 +249,12 @@ TEST_F(InteractiveViewsTestTest, PollView) {
 }
 
 TEST_F(InteractiveViewsTestTest, PollViewProperty) {
-  using Observer = PollingViewPropertyObserver<std::u16string, LabelButton>;
-  DEFINE_LOCAL_STATE_IDENTIFIER_VALUE(Observer, kButtonTextState);
+  DEFINE_LOCAL_POLLING_VIEW_PROPERTY_STATE_IDENTIFIER(LabelButton, GetText,
+                                                      kButtonTextState);
   DoPost(base::BindLambdaForTesting(
       [this]() { button1_->SetText(kButton2Caption); }));
-  RunTestSequence(
-      PollViewProperty(kButtonTextState, kButton1Id, &LabelButton::GetText),
-      WaitForState(kButtonTextState, kButton2Caption));
+  RunTestSequence(PollViewProperty(kButtonTextState, kButton1Id),
+                  WaitForState(kButtonTextState, kButton2Caption));
 }
 
 TEST_F(InteractiveViewsTestTest, WaitForViewPropertyFails) {
@@ -301,12 +321,12 @@ TEST_F(InteractiveViewsTestTest, NameViewAbsoluteCallback) {
 
 TEST_F(InteractiveViewsTestTest, NameChildViewByIndex) {
   RunTestSequence(
-      NameChildView(kButtonsId, kViewName, 1U),
+      NameChildView(kButtonsId, kViewName, 3U),
       WithElement(kViewName,
                   base::BindLambdaForTesting([&](ui::TrackedElement* el) {
                     auto* const button = AsView<LabelButton>(el);
                     EXPECT_EQ(button2_.get(), button);
-                    EXPECT_EQ(1U, button->parent()->GetIndexOf(button));
+                    EXPECT_EQ(3U, button->parent()->GetIndexOf(button));
                   })));
 }
 
@@ -380,6 +400,36 @@ TEST_F(InteractiveViewsTestTest, NameDescendantViewByTypeAndIndex) {
                         kTab1Title),
       CheckViewProperty(kViewName2, &views::TabbedPaneTab::GetTitleText,
                         kTab3Title));
+}
+
+TEST_F(InteractiveViewsTestTest, NameViewWithSecondaryId) {
+  RunTestSequence(NameElementWithSecondaryId(kLabelId, kSecondaryId, kViewName),
+                  CheckViewProperty(kViewName, &Label::GetText, kLabel2Text));
+}
+
+TEST_F(InteractiveViewsTestTest, NameViewWithSecondaryIdWhichChanges) {
+  RunTestSequence(
+      NameElementWithSecondaryId(kLabelId, kSecondaryId, kViewName),
+      CheckView(
+          kViewName,
+          [](Label* label) {
+            return *label->GetProperty(kElementSecondaryIdentifierKey);
+          },
+          kSecondaryId),
+      WithView(kViewName,
+               [](Label* label) {
+                 label->SetProperty(kElementSecondaryIdentifierKey,
+                                    kSecondaryId2);
+               })
+          .SetMustRemainVisible(false),
+      WaitForHide(kViewName),
+      NameElementWithSecondaryId(kLabelId, kSecondaryId2, kViewName),
+      CheckView(
+          kViewName,
+          [](Label* label) {
+            return *label->GetProperty(kElementSecondaryIdentifierKey);
+          },
+          kSecondaryId2));
 }
 
 TEST_F(InteractiveViewsTestTest, IfViewTrue) {
@@ -500,6 +550,29 @@ TEST_F(InteractiveViewsTestTest, ScrollIntoView) {
                   CheckView(kScrollChild2Id, visible, true),
                   ScrollIntoView(kScrollChild1Id),
                   CheckView(kScrollChild1Id, visible, true));
+}
+
+TEST_F(InteractiveViewsTestTest, AsViewNotAViewAbortsTest) {
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kTestId);
+  ui::test::TestElement el(
+      kTestId, ElementTrackerViews::GetContextForWidget(widget_.get()));
+  el.Show();
+
+  UNCALLED_MOCK_CALLBACK(ui::InteractionSequence::AbortedCallback, aborted);
+  private_test_impl().set_aborted_callback_for_testing(aborted.Get());
+  EXPECT_CALL_IN_SCOPE(
+      aborted, Run,
+      RunTestSequence(WithElement(
+          kTestId, [this](ui::TrackedElement* el) { AsView<View>(el); })));
+}
+
+TEST_F(InteractiveViewsTestTest, AsViewWrongViewAbortsTest) {
+  UNCALLED_MOCK_CALLBACK(ui::InteractionSequence::AbortedCallback, aborted);
+  private_test_impl().set_aborted_callback_for_testing(aborted.Get());
+  EXPECT_CALL_IN_SCOPE(
+      aborted, Run,
+      RunTestSequence(WithElement(
+          kLabelId, [this](ui::TrackedElement* el) { AsView<Button>(el); })));
 }
 
 }  // namespace views::test

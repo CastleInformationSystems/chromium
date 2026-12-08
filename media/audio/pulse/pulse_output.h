@@ -26,7 +26,8 @@
 #include <string>
 
 #include "base/memory/raw_ptr.h"
-#include "base/threading/thread_checker.h"
+#include "base/sequence_checker.h"
+#include "base/unguessable_token.h"
 #include "media/audio/audio_io.h"
 #include "media/audio/audio_manager.h"
 #include "media/base/amplitude_peak_detector.h"
@@ -61,8 +62,10 @@ class PulseAudioOutputStream : public AudioOutputStream {
   void GetVolume(double* volume) override;
 
  private:
+  bool ShouldLog() const { return !log_callback_.is_null(); }
+
   // Helper method used for sending native logs to the registered client.
-  PRINTF_FORMAT(2, 3) void SendLogMessage(const char* format, ...);
+  void SendLogMessage(const std::string& message);
 
   // Called by PulseAudio when |pa_stream_| change state.  If an unexpected
   // failure state change happens and |source_callback_| is set
@@ -78,6 +81,8 @@ class PulseAudioOutputStream : public AudioOutputStream {
 
   // Close() helper function to free internal structs.
   void Reset();
+
+  const base::UnguessableToken id_;
 
   // AudioParameters from the constructor.
   const AudioParameters params_;
@@ -110,7 +115,7 @@ class PulseAudioOutputStream : public AudioOutputStream {
 
   AmplitudePeakDetector peak_detector_;
 
-  base::ThreadChecker thread_checker_;
+  SEQUENCE_CHECKER(sequence_checker_);
 };
 
 }  // namespace media

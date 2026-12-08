@@ -10,9 +10,7 @@
 #include <vector>
 
 #include "base/strings/string_util.h"
-#include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
-#include "components/history/core/browser/features.h"
 #include "components/history/core/browser/history_types.h"
 #include "components/history/core/browser/url_database.h"
 #include "components/history/core/browser/visit_annotations_database.h"
@@ -885,12 +883,12 @@ TEST_F(VisitDatabaseTest, GetVisibleVisitsInRange) {
   }
   AddContextAnnotationsForVisit(visit_404.visit_id, context_annotations_404);
 
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+#if BUILDFLAG(IS_IOS)
   for (auto& test_visit_row : test_visit_rows) {
     test_visit_row.source = std::nullopt;
   }
   visit_404.source = std::nullopt;
-#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+#endif  // BUILDFLAG(IS_IOS)
 
   // Query the visits for all time.
   VisitVector results;
@@ -1020,6 +1018,117 @@ TEST_F(VisitDatabaseTest, GetVisibleVisitsInRange) {
   EXPECT_THAT(results[0], MatchesVisitInfo(test_visit_rows[3]));
 }
 
+TEST_F(VisitDatabaseTest, GetVisibleVisitsInRange_RestrictToSyncedUrls) {
+  GURL url1("http://www.google.com/url1");
+  URLRow url_row1(url1);
+  URLID url_id1 = AddURL(url_row1);
+  ASSERT_NE(0, url_id1);
+
+  // Visit 1: Local visit, not known to sync.
+  VisitRow visit1(url_id1, base::Time::Now(), 0,
+                  ui::PageTransitionFromInt(ui::PAGE_TRANSITION_LINK |
+                                            ui::PAGE_TRANSITION_CHAIN_START |
+                                            ui::PAGE_TRANSITION_CHAIN_END),
+                  0, false, 0);
+  visit1.source = SOURCE_BROWSED;
+  visit1.is_known_to_sync = false;
+  ASSERT_TRUE(AddVisit(&visit1));
+
+  // Visit 2: Synced visit (known to sync).
+  VisitRow visit2(url_id1, base::Time::Now() + base::Seconds(1), 0,
+                  ui::PageTransitionFromInt(ui::PAGE_TRANSITION_LINK |
+                                            ui::PAGE_TRANSITION_CHAIN_START |
+                                            ui::PAGE_TRANSITION_CHAIN_END),
+                  0, false, 0);
+  visit2.source = SOURCE_BROWSED;
+  visit2.is_known_to_sync = true;
+  ASSERT_TRUE(AddVisit(&visit2));
+
+  QueryOptions options;
+  options.duplicate_policy = QueryOptions::KEEP_ALL_DUPLICATES;
+  VisitVector results;
+
+  // By default, both visits should be returned.
+  GetVisibleVisitsInRange(options, &results);
+  ASSERT_EQ(2U, results.size());
+
+  // Restrict to synced URLs only.
+  options.restrict_to_synced_urls = true;
+  GetVisibleVisitsInRange(options, &results);
+  ASSERT_EQ(1U, results.size());
+  EXPECT_EQ(visit2.visit_time, results[0].visit_time);
+}
+
+TEST_F(VisitDatabaseTest, GetVisibleVisitsInRange_ClientIds) {
+  GURL url1("http://www.google.com/url1");
+  URLRow url_row1(url1);
+  URLID url_id1 = AddURL(url_row1);
+  ASSERT_NE(0, url_id1);
+
+  // Visit 1: Local visit (empty originator_cache_guid).
+  VisitRow visit1(url_id1, base::Time::Now(), 0,
+                  ui::PageTransitionFromInt(ui::PAGE_TRANSITION_LINK |
+                                            ui::PAGE_TRANSITION_CHAIN_START |
+                                            ui::PAGE_TRANSITION_CHAIN_END),
+                  0, false, 0);
+  visit1.source = SOURCE_BROWSED;
+  visit1.originator_cache_guid = "";
+  ASSERT_TRUE(AddVisit(&visit1));
+
+  // Visit 2: Foreign visit from client_1.
+  VisitRow visit2(url_id1, base::Time::Now() + base::Seconds(1), 0,
+                  ui::PageTransitionFromInt(ui::PAGE_TRANSITION_LINK |
+                                            ui::PAGE_TRANSITION_CHAIN_START |
+                                            ui::PAGE_TRANSITION_CHAIN_END),
+                  0, false, 0);
+  visit2.source = SOURCE_BROWSED;
+  visit2.originator_cache_guid = "client_1";
+  ASSERT_TRUE(AddVisit(&visit2));
+
+  // Visit 3: Foreign visit from client_2.
+  VisitRow visit3(url_id1, base::Time::Now() + base::Seconds(2), 0,
+                  ui::PageTransitionFromInt(ui::PAGE_TRANSITION_LINK |
+                                            ui::PAGE_TRANSITION_CHAIN_START |
+                                            ui::PAGE_TRANSITION_CHAIN_END),
+                  0, false, 0);
+  visit3.source = SOURCE_BROWSED;
+  visit3.originator_cache_guid = "client_2";
+  ASSERT_TRUE(AddVisit(&visit3));
+
+  QueryOptions options;
+  options.duplicate_policy = QueryOptions::KEEP_ALL_DUPLICATES;
+  VisitVector results;
+
+  // By default (empty client_ids), all 3 visits should be returned.
+  GetVisibleVisitsInRange(options, &results);
+  ASSERT_EQ(3U, results.size());
+
+  // Filter for client_1 when local device GUID is not set or different.
+  options.client_ids = {"client_1"};
+  GetVisibleVisitsInRange(options, &results);
+  ASSERT_EQ(1U, results.size());
+  EXPECT_EQ(visit2.visit_time, results[0].visit_time);
+
+  // Set the local device cache GUID to "client_1".
+  SetLocalDeviceOriginatorCacheGuid("client_1");
+
+  // Filtering for "client_1" should now match both local visit1 and visit2.
+  options.client_ids = {"client_1"};
+  GetVisibleVisitsInRange(options, &results);
+  ASSERT_EQ(2U, results.size());
+
+  // Filtering for "client_2" should only match foreign visit3.
+  options.client_ids = {"client_2"};
+  GetVisibleVisitsInRange(options, &results);
+  ASSERT_EQ(1U, results.size());
+  EXPECT_EQ(visit3.visit_time, results[0].visit_time);
+
+  // Filtering for both "client_1" and "client_2" should match all 3 visits.
+  options.client_ids = {"client_1", "client_2"};
+  GetVisibleVisitsInRange(options, &results);
+  ASSERT_EQ(3U, results.size());
+}
+
 TEST_F(VisitDatabaseTest, VisitSource) {
   // Add visits.
   VisitRow visit_info1(111, Time::Now(), 0, ui::PAGE_TRANSITION_LINK, 0, false,
@@ -1115,11 +1224,11 @@ TEST_F(VisitDatabaseTest, GetVisibleVisitsForURL) {
   // Make `visit_info9` a 404 visit.
   AddContextAnnotationsForVisit(visit_info9.visit_id, context_annotations_404);
 
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+#if BUILDFLAG(IS_IOS)
   for (auto& test_visit_row : test_visit_rows) {
     test_visit_row.source = std::nullopt;
   }
-#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+#endif  // BUILDFLAG(IS_IOS)
 
   // Query the visits for the first url id, excluding 404s.
   VisitVector results;
@@ -1181,36 +1290,45 @@ TEST_F(VisitDatabaseTest, GetVisibleVisitsForURL) {
   options = QueryOptions();  // Reset options to default.
 
   // Now try with only per-day de-duping -- the second visit should appear,
-  // since it's a duplicate of visit6 but on a different day.
+  // since it's a duplicate of visit 9 but on a different day. 404s are included
+  // by default, so we expect visit 9 instead of visit6.
   options.duplicate_policy = QueryOptions::REMOVE_DUPLICATES_PER_DAY;
   GetVisibleVisitsForURL(url_id, options, &results);
   ASSERT_EQ(3U, results.size());
-  EXPECT_THAT(results[0], MatchesVisitInfo(test_visit_rows[6]));
+#if !defined(ANDROID)
+  EXPECT_THAT(results[0], MatchesVisitInfo(test_visit_rows[8]));
+#else
+  // On Android, the ones with an `app_id` are chosen among the duplicates.
+  // Visit 8 is the most recent of those.
+  EXPECT_THAT(results[0], MatchesVisitInfo(test_visit_rows[7]));
+#endif
   EXPECT_THAT(results[1], MatchesVisitInfo(test_visit_rows[5]));
   EXPECT_THAT(results[2], MatchesVisitInfo(test_visit_rows[1]));
 
   // Now try without de-duping, expect to see all visible visits to url id 1.
   options.duplicate_policy = QueryOptions::KEEP_ALL_DUPLICATES;
   GetVisibleVisitsForURL(url_id, options, &results);
-  ASSERT_EQ(4U, results.size());
-  EXPECT_THAT(results[0], MatchesVisitInfo(test_visit_rows[6]));
-  EXPECT_THAT(results[1], MatchesVisitInfo(test_visit_rows[5]));
-  EXPECT_THAT(results[2], MatchesVisitInfo(test_visit_rows[1]));
-  EXPECT_THAT(results[3], MatchesVisitInfo(test_visit_rows[0]));
+  ASSERT_EQ(6U, results.size());
+  EXPECT_THAT(results[0], MatchesVisitInfo(test_visit_rows[8]));
+  EXPECT_THAT(results[1], MatchesVisitInfo(test_visit_rows[7]));
+  EXPECT_THAT(results[2], MatchesVisitInfo(test_visit_rows[6]));
+  EXPECT_THAT(results[3], MatchesVisitInfo(test_visit_rows[5]));
+  EXPECT_THAT(results[4], MatchesVisitInfo(test_visit_rows[1]));
+  EXPECT_THAT(results[5], MatchesVisitInfo(test_visit_rows[0]));
 
   // Now try with a `max_count` limit to get the newest 2 visits only.
   options.max_count = 2;
   GetVisibleVisitsForURL(url_id, options, &results);
   ASSERT_EQ(2U, results.size());
-  EXPECT_THAT(results[0], MatchesVisitInfo(test_visit_rows[6]));
-  EXPECT_THAT(results[1], MatchesVisitInfo(test_visit_rows[5]));
-
-  // Try `max_count` again, including 404s this time.
-  options.policy_for_404_visits = VisitQuery404sPolicy::kInclude404s;
-  GetVisibleVisitsForURL(url_id, options, &results);
-  ASSERT_EQ(2U, results.size());
   EXPECT_THAT(results[0], MatchesVisitInfo(test_visit_rows[8]));
   EXPECT_THAT(results[1], MatchesVisitInfo(test_visit_rows[7]));
+
+  // Try `max_count` again, excluding 404s this time.
+  options.policy_for_404_visits = VisitQuery404sPolicy::kExclude404s;
+  GetVisibleVisitsForURL(url_id, options, &results);
+  ASSERT_EQ(2U, results.size());
+  EXPECT_THAT(results[0], MatchesVisitInfo(test_visit_rows[6]));
+  EXPECT_THAT(results[1], MatchesVisitInfo(test_visit_rows[5]));
 
   // Now try getting the oldest 2 visits and make sure they're ordered oldest
   // first.
@@ -1242,9 +1360,6 @@ TEST_F(VisitDatabaseTest, GetVisibleVisitsForURL) {
 
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 TEST_F(VisitDatabaseTest, GetVisibleVisits_ActorVisits) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(kBrowsingHistoryActorIntegrationM2);
-
   const URLID kUrlId1 = 1U;
   VisitRow visit_browsed(
       kUrlId1, Time::Now(), 0,
@@ -1298,9 +1413,6 @@ TEST_F(VisitDatabaseTest, GetVisibleVisits_ActorVisits) {
 }
 
 TEST_F(VisitDatabaseTest, GetVisibleVisits_SeparateBySource) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(kBrowsingHistoryActorIntegrationM2);
-
   const URLID kUrlId = 1U;
   const Time kDay = Time::Now().LocalMidnight() + base::Hours(1);
 
@@ -2020,8 +2132,11 @@ TEST_F(VisitDatabaseTest, GetDailyVisitsToOrigin_WithVisits) {
   base::Time begin_time = base::Time::Now();
   base::Time end_time = begin_time + base::Days(10);
 
-  base::Time day1_time = begin_time.LocalMidnight() + base::Hours(24);
-  base::Time day2_time = day1_time + base::Hours(24);
+  // Due to DST, the next day at midnight may be more than 24 hours away, so
+  // add 36 hours and round back down to midnight.
+  base::Time day1_time =
+      (begin_time.LocalMidnight() + base::Hours(36)).LocalMidnight();
+  base::Time day2_time = (day1_time + base::Hours(36)).LocalMidnight();
 
   auto add_visit = [&](const GURL& url, base::Time visit_time) {
     VisitRow row{AddURL(URLRow(url)),
@@ -2040,8 +2155,7 @@ TEST_F(VisitDatabaseTest, GetDailyVisitsToOrigin_WithVisits) {
   add_visit(GURL("https://foo.com/"), begin_time - base::Hours(1));
   // Two visits on first day.
   add_visit(GURL("https://foo.com/bar"), day1_time);
-  add_visit(GURL("https://foo.com/baz"),
-            day1_time + base::Hours(24) - base::Seconds(1));
+  add_visit(GURL("https://foo.com/baz"), day2_time - base::Seconds(1));
   // Five visits on the next day.
   for (int i = 0; i < 5; ++i) {
     add_visit(GURL("https://foo.com/bar"), day2_time);
@@ -2338,31 +2452,17 @@ TEST_F(VisitDatabaseTest, ShouldFilterUserAndActorVisits) {
 
   struct TestCase {
     std::string name;
-    bool m3_enabled;
     bool include_user;
     bool include_actor;
     size_t expected_count;
   } cases[] = {
-      {"All History", true, true, true, 2},
-      {"User Only", true, true, false, 1},
-      {"Agent Only", true, false, true, 1},
-      {"M3 Disabled", false, false, true, 2},
+      {"All History", true, true, 2},
+      {"User Only", true, false, 1},
+      {"Agent Only", false, true, 1},
   };
 
   for (const auto& c : cases) {
     SCOPED_TRACE(c.name);
-    base::test::ScopedFeatureList feature_list;
-
-    std::vector<base::test::FeatureRef> enabled = {
-        history::kBrowsingHistoryActorIntegrationM2};
-    std::vector<base::test::FeatureRef> disabled;
-
-    if (c.m3_enabled) {
-      enabled.push_back(history::kBrowsingHistoryActorIntegrationM3);
-    } else {
-      disabled.push_back(history::kBrowsingHistoryActorIntegrationM3);
-    }
-    feature_list.InitWithFeatures(enabled, disabled);
 
     QueryOptions options;
     options.include_user_visits = c.include_user;
@@ -2393,5 +2493,84 @@ TEST_F(VisitDatabaseTest, ShouldFilterUserAndActorVisits) {
   }
 }
 #endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+
+// Tests for FillVisitRow micro-optimizations ----------------------------------
+
+TEST_F(VisitDatabaseTest, FillVisitRowEmptyReferrer) {
+  // Most visits have no external referrer. Verify the empty-referrer
+  // optimization produces the same default GURL() as before.
+  VisitRow visit(1, Time::Now(), 0, ui::PAGE_TRANSITION_LINK, 0, false, 0);
+  visit.source = SOURCE_BROWSED;
+  // external_referrer_url is default (empty GURL).
+  ASSERT_TRUE(AddVisit(&visit));
+
+  VisitRow fetched;
+  ASSERT_TRUE(GetRowForVisit(visit.visit_id, &fetched));
+  EXPECT_FALSE(fetched.external_referrer_url.is_valid());
+  EXPECT_TRUE(fetched.external_referrer_url.is_empty());
+}
+
+TEST_F(VisitDatabaseTest, FillVisitRowNonEmptyReferrer) {
+  // Verify visits with a real external referrer URL are preserved correctly.
+  VisitRow visit(1, Time::Now(), 0, ui::PAGE_TRANSITION_LINK, 0, false, 0);
+  visit.source = SOURCE_BROWSED;
+  visit.external_referrer_url = GURL("http://referrer.example.com/page");
+  ASSERT_TRUE(AddVisit(&visit));
+
+  VisitRow fetched;
+  ASSERT_TRUE(GetRowForVisit(visit.visit_id, &fetched));
+  EXPECT_EQ(fetched.external_referrer_url,
+            GURL("http://referrer.example.com/page"));
+}
+
+TEST_F(VisitDatabaseTest, FillVisitRowEmptyAppId) {
+  // Most visits have no app_id. Verify the ColumnStringView optimization
+  // correctly leaves app_id as nullopt when the column is empty.
+  VisitRow visit(1, Time::Now(), 0, ui::PAGE_TRANSITION_LINK, 0, false, 0);
+  visit.source = SOURCE_BROWSED;
+  // app_id is default (nullopt).
+  ASSERT_TRUE(AddVisit(&visit));
+
+  VisitRow fetched;
+  ASSERT_TRUE(GetRowForVisit(visit.visit_id, &fetched));
+  EXPECT_FALSE(fetched.app_id.has_value());
+}
+
+TEST_F(VisitDatabaseTest, FillVisitRowNonEmptyAppId) {
+  // Verify visits with an app_id preserve it correctly.
+  VisitRow visit(1, Time::Now(), 0, ui::PAGE_TRANSITION_LINK, 0, false, 0);
+  visit.source = SOURCE_BROWSED;
+  visit.app_id = "com.example.app";
+  ASSERT_TRUE(AddVisit(&visit));
+
+  VisitRow fetched;
+  ASSERT_TRUE(GetRowForVisit(visit.visit_id, &fetched));
+  ASSERT_TRUE(fetched.app_id.has_value());
+  EXPECT_EQ(fetched.app_id.value(), "com.example.app");
+}
+
+TEST_F(VisitDatabaseTest, FillVisitVectorEmplaceBack) {
+  // Add multiple visits and verify FillVisitVector returns them all correctly
+  // (exercises the emplace_back + reserve optimization).
+  URLID url_id = 1;
+  std::vector<VisitID> visit_ids;
+  for (int i = 0; i < 50; i++) {
+    VisitRow visit(url_id, Time::Now() + base::Seconds(i), 0,
+                   ui::PAGE_TRANSITION_LINK, 0, false, 0);
+    visit.source = SOURCE_BROWSED;
+    ASSERT_TRUE(AddVisit(&visit));
+    visit_ids.push_back(visit.visit_id);
+  }
+
+  VisitVector visits;
+  ASSERT_TRUE(GetMostRecentVisitsForURL(
+      url_id, 50, VisitQuery404sPolicy::kInclude404s, &visits));
+  EXPECT_EQ(50u, visits.size());
+
+  // Verify visits are in descending time order.
+  for (size_t i = 1; i < visits.size(); i++) {
+    EXPECT_GE(visits[i - 1].visit_time, visits[i].visit_time);
+  }
+}
 
 }  // namespace history

@@ -76,6 +76,7 @@ static int GetFFmpegVideoDecoderThreadCount(const VideoDecoderConfig& config) {
     case VideoCodec::kHEVC:
     case VideoCodec::kVP9:
     case VideoCodec::kAV1:
+    case VideoCodec::kAV2:
     case VideoCodec::kDolbyVision:
     case VideoCodec::kTheora:
     case VideoCodec::kMPEG4:
@@ -121,8 +122,8 @@ bool FFmpegVideoDecoder::IsCodecSupported(VideoCodec codec) {
   return codec == VideoCodec::kH264 && IsDecoderBuiltInVideoCodec(codec);
 }
 
-FFmpegVideoDecoder::FFmpegVideoDecoder(MediaLog* media_log)
-    : media_log_(media_log) {
+FFmpegVideoDecoder::FFmpegVideoDecoder(std::unique_ptr<MediaLog> media_log)
+    : media_log_(std::move(media_log)) {
   DVLOG(1) << __func__;
   DETACH_FROM_SEQUENCE(sequence_checker_);
 }
@@ -212,14 +213,12 @@ int FFmpegVideoDecoder::GetVideoBuffer(struct AVCodecContext* codec_context,
       base::bits::AlignUp(span_ptr, layout->buffer_addr_align());
   auto aligned_span = span.subspan(aligned_span_ptr - span_ptr);
 
-  // SAFETY: This CHECK makes sure that we don't go out of bounds accessing
-  // `AVFrame::data` and `AVFrame::linesize`.
-  // `AV_NUM_DATA_POINTERS` is their size.
-  CHECK_LE(base::saturated_cast<int>(num_planes), AV_NUM_DATA_POINTERS);
+  const auto frame_data = base::span(frame->data);
+  const auto frame_linesize = base::span(frame->linesize);
   for (size_t plane = 0; plane < num_planes; ++plane) {
-    UNSAFE_BUFFERS(frame->data[plane]) =
+    frame_data[plane] =
         aligned_span.subspan(layout->planes()[plane].offset).data();
-    UNSAFE_BUFFERS(frame->linesize[plane]) = layout->planes()[plane].stride;
+    frame_linesize[plane] = layout->planes()[plane].stride;
   }
 
   // This will be freed by `ReleaseVideoBufferImpl`.
@@ -338,6 +337,7 @@ void FFmpegVideoDecoder::Reset(base::OnceClosure closure) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   avcodec_flush_buffers(codec_context_.get());
+  hdr_metadata_reordering_map_.Clear();
   state_ = DecoderState::kNormal;
   error_status_ = DecoderStatus::Codes::kFailed;
 
@@ -367,9 +367,10 @@ bool FFmpegVideoDecoder::FFmpegDecode(const DecoderBuffer& buffer) {
     packet->data = nullptr;
     packet->size = 0;
   } else {
+    hdr_metadata_reordering_map_.Insert(buffer);
     auto buffer_span = base::span(buffer);
     packet->data = const_cast<uint8_t*>(buffer_span.data());
-    packet->size = buffer_span.size();
+    packet->size = base::checked_cast<int>(buffer_span.size());
     packet->pts = ConvertToTimeBase(codec_context_->pkt_timebase, buffer.timestamp());
 
     DCHECK(packet->data);
@@ -416,10 +417,23 @@ bool FFmpegVideoDecoder::OnNewFrame(AVFrame* frame) {
   CHECK(!!opaque);
 
   // `frame->width,height` may be different from what they were when we
-  // allocated the buffer.  Presumably `width` is always the same, but in
-  // practice `height` can be smaller.  They are advertised as the coded size,
-  // though, so that's how we use them here.  `crop*` take this difference into
-  // account, and are meant to be applied to `width` and `height` as they are.
+  // allocated the buffer in `GetVideoBuffer()`.  `opaque->layout.coded_size()`
+  // includes FFmpeg's internal over-allocation from `avcodec_align_dimensions2`
+  // (e.g. 32-row alignment and +2 rows for SIMD chroma MC overread protection)
+  // which FFmpeg never writes to.  Do not expose that over-allocation as the
+  // `VideoFrame::coded_size()`: downstream paths (such as
+  // `ConvertYuvVideoFrameToRgbSharedImage`) upload `coded_size` and draw
+  // `visible_rect` with `SkFilterMode::kNearest`, where Skia's YUVA fancy
+  // upsampling promotes chroma planes to linear filtering that samples just
+  // outside `visible_rect`.  Since `FrameBufferPool` zero-initializes buffers
+  // (`U=0, V=0` is bright green in YUV, not neutral `128`) and does not
+  // re-clear on reuse, exposing the unwritten padding rows in `coded_size`
+  // causes edge bleeding (http://crbug.com/578868477).
+  //
+  // `crop*` take this difference into account, and are meant to be applied to
+  // `width` and `height` as they are.
+  const gfx::Size coded_size = VideoFrame::DetermineAlignedSize(
+      opaque->layout.format(), gfx::Size(frame->width, frame->height));
   const gfx::Rect visible_rect(frame->crop_left, frame->crop_top,
                                frame->width - frame->crop_right,
                                frame->height - frame->crop_bottom);
@@ -433,8 +447,14 @@ bool FFmpegVideoDecoder::OnNewFrame(AVFrame* frame) {
   gfx::Size natural_size = aspect_ratio.GetNaturalSize(visible_rect);
 
   const auto pts = ConvertFromTimeBase(codec_context_->pkt_timebase, frame->pts);
+  auto layout = VideoFrameLayout::CreateWithPlanes(
+      opaque->layout.format(), coded_size, opaque->layout.planes(),
+      opaque->layout.buffer_addr_align());
+  if (!layout) {
+    return false;
+  }
   auto video_frame = VideoFrame::WrapExternalDataWithLayout(
-      opaque->layout, visible_rect, natural_size, opaque->data, pts);
+      *layout, visible_rect, natural_size, opaque->data, pts);
   if (!video_frame) {
     return false;
   }
@@ -469,6 +489,11 @@ bool FFmpegVideoDecoder::OnNewFrame(AVFrame* frame) {
   // Prefer the frame color space over what's in the config.
   video_frame->set_color_space(color_space.IsValid() ? color_space : config_cs);
 
+  gfx::HDRMetadata hdr_metadata = config_.hdr_metadata();
+  hdr_metadata_reordering_map_.MergeAndEraseMetadataForTimestamp(pts,
+                                                                 hdr_metadata);
+  video_frame->set_hdr_metadata(hdr_metadata);
+
   video_frame->metadata().power_efficient = false;
   video_frame->AddDestructionObserver(
       frame_pool_->CreateFrameCallback(opaque->fb_priv));
@@ -479,6 +504,7 @@ bool FFmpegVideoDecoder::OnNewFrame(AVFrame* frame) {
 void FFmpegVideoDecoder::ReleaseFFmpegResources() {
   decoding_loop_.reset();
   codec_context_.reset();
+  hdr_metadata_reordering_map_.Clear();
 }
 
 bool FFmpegVideoDecoder::ConfigureDecoder(const VideoDecoderConfig& config,
@@ -500,10 +526,6 @@ bool FFmpegVideoDecoder::ConfigureDecoder(const VideoDecoderConfig& config,
   codec_context_->opaque = this;
   codec_context_->get_buffer2 = GetVideoBufferImpl;
   codec_context_->flags |= AV_CODEC_FLAG_COPY_OPAQUE;
-
-  if (decode_nalus_) {
-    codec_context_->flags2 |= AV_CODEC_FLAG2_CHUNKS;
-  }
 
   // Timebase must be at most 1us because of web-facing APIs with
   // microsecond-level precision such as VideoFrame.timestamp.

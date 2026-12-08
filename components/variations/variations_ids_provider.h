@@ -13,6 +13,7 @@
 
 #include "base/component_export.h"
 #include "base/functional/callback.h"
+#include "base/memory/raw_ptr.h"
 #include "base/metrics/field_trial.h"
 #include "base/synchronization/lock.h"
 #include "base/time/clock.h"
@@ -68,7 +69,8 @@ class COMPONENT_EXPORT(VARIATIONS) VariationsIdsProvider
  public:
   class COMPONENT_EXPORT(VARIATIONS) Observer {
    public:
-    // Called when variation ids headers are updated.
+    // Called when variation ids headers are updated and at least one header
+    // value has changed.
     virtual void VariationIdsHeaderUpdated() = 0;
 
    protected:
@@ -234,8 +236,12 @@ class COMPONENT_EXPORT(VARIATIONS) VariationsIdsProvider
       const std::vector<SyntheticTrialGroup>& groups) override;
 
   // Updates `active_variation_ids_set_` and `variations_headers_map_` if
-  // necessary.
-  void MaybeUpdateVariationIDsAndHeaders() EXCLUSIVE_LOCKS_REQUIRED(lock_);
+  // necessary. `optimize_ipc` must be evaluated by the caller before acquiring
+  // `lock_` because `FeatureList::IsEnabled()` can activate the feature's
+  // backing field trial and synchronously re-enter
+  // `OnFieldTrialGroupFinalized()`.
+  void MaybeUpdateVariationIDsAndHeaders(bool optimize_ipc)
+      EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
   // Implementation of ForceVariationIds().
   ForceIdsResult ForceVariationIdsImpl(
@@ -377,7 +383,7 @@ class COMPONENT_EXPORT(VARIATIONS) VariationsIdsProvider
   // NOTE this should really check observers are unregistered but due to
   // https://crbug.com/1051937 this isn't currently possible. Note that
   // ObserverList is sequence checked so we can't use that here.
-  std::vector<Observer*> observer_list_ GUARDED_BY(lock_);
+  std::vector<raw_ptr<Observer>> observer_list_ GUARDED_BY(lock_);
 
   // Whether this instance is subscribed to the field trial list. This is used
   // to ensure that the instance is only subscribed once, on first use.

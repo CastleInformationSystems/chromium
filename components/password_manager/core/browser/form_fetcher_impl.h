@@ -13,12 +13,14 @@
 #include "base/memory/raw_ptr_exclusion.h"
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
+#include "base/types/expected.h"
 #include "components/password_manager/core/browser/form_fetcher.h"
 #include "components/password_manager/core/browser/http_password_store_migrator.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_store/password_store_backend_error.h"
 #include "components/password_manager/core/browser/password_store/password_store_consumer.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
+#include "components/password_manager/core/browser/password_store/stored_credential.h"
 
 namespace password_manager {
 
@@ -49,16 +51,16 @@ class FormFetcherImpl : public FormFetcher,
   void Fetch() override;
   State GetState() const override;
   const std::vector<InteractionsStats>& GetInteractionsStats() const override;
-  base::span<const PasswordForm> GetInsecureCredentials() const override;
-  base::span<const PasswordForm> GetNonFederatedMatches() const override;
-  base::span<const PasswordForm> GetFederatedMatches() const override;
+  base::span<const StoredCredential> GetInsecureCredentials() const override;
+  base::span<const StoredCredential> GetNonFederatedMatches() const override;
+  base::span<const StoredCredential> GetFederatedMatches() const override;
   bool IsBlocklisted() const override;
   bool IsMovingBlocked(const signin::GaiaIdHash& destination,
                        const std::u16string& username) const override;
 
-  base::span<const PasswordForm> GetAllRelevantMatches() const override;
-  base::span<const PasswordForm> GetBestMatches() const override;
-  const PasswordForm* GetPreferredMatch() const override;
+  base::span<const StoredCredential> GetAllRelevantMatches() const override;
+  base::span<const StoredCredential> GetBestMatches() const override;
+  const StoredCredential* GetPreferredMatch() const override;
   std::optional<PasswordFormMetricsRecorder::MatchedFormType>
   GetPreferredOrPotentialMatchedFormType() const override;
   std::unique_ptr<FormFetcher> Clone() override;
@@ -77,30 +79,26 @@ class FormFetcherImpl : public FormFetcher,
   void NotifyConsumer(FormFetcher::Consumer* consumer);
 
   // Actually finds best matches and notifies consumers.
-  void FindMatchesAndNotifyConsumers(
-      std::vector<std::unique_ptr<PasswordForm>> results);
+  void FindMatchesAndNotifyConsumers(std::vector<StoredCredential> results);
 
   // Splits |results| into |federated_|, |non_federated_|,
   // |is_blocklisted_in_profile_store_| and |is_blocklisted_in_account_store_|.
-  void SplitResults(std::vector<std::unique_ptr<PasswordForm>> results);
+  void SplitResults(std::vector<StoredCredential> results);
 
   // PasswordStoreConsumer:
-  void OnGetPasswordStoreResults(
-      std::vector<std::unique_ptr<PasswordForm>> results) override;
-  void OnGetPasswordStoreResultsFrom(
-      PasswordStoreInterface* store,
-      std::vector<std::unique_ptr<PasswordForm>> results) override;
   void OnGetSiteStatistics(std::vector<InteractionsStats> stats) override;
   void OnGetPasswordStoreResultsOrErrorFrom(
       PasswordStoreInterface* store,
-      LoginsResultOrError results_or_error) override;
+      base::expected<std::vector<StoredCredential>, PasswordStoreBackendError>
+          results_or_error) override;
 
   // HttpPasswordStoreMigrator::Consumer:
-  void ProcessMigratedForms(
-      std::vector<std::unique_ptr<PasswordForm>> forms) override;
+  void ProcessMigratedForms(std::vector<PasswordForm> forms) override;
 
-  void AggregatePasswordStoreResults(
-      std::vector<std::unique_ptr<PasswordForm>> results);
+  // Appends `results` to `partial_results_` and decrements `wait_counter_`.
+  // Once all pending store queries and HTTP migrations finish, splits matches
+  // and notifies consumers (or triggers a queued refetch).
+  void AddResultsAndFinishIfDone(std::vector<StoredCredential> results);
 
   // PasswordStore results will be fetched for this description.
   const PasswordFormDigest form_digest_;
@@ -118,28 +116,29 @@ class FormFetcherImpl : public FormFetcher,
   // Results obtained from PasswordStore. Matches with the same schema as the
   // observed form are always at the beginning of the vector, sorted by their
   // priority.
-  std::vector<PasswordForm> non_federated_;
+  std::vector<StoredCredential> non_federated_;
 
   // Federated credentials relevant to the observed form. They are neither
   // filled not saved by PasswordFormManager, so they are kept separately from
   // non-federated matches.
-  std::vector<PasswordForm> federated_;
+  std::vector<StoredCredential> federated_;
 
   // List of insecure credentials for the current domain.
-  std::vector<PasswordForm> insecure_credentials_;
+  std::vector<StoredCredential> insecure_credentials_;
 
   // Indicates whether HTTP passwords should be migrated to HTTPS. This is
   // always false for non HTML forms.
   const bool should_migrate_http_passwords_;
 
-  // Does the actual migration.
+  // Active HTTP-to-HTTPS migrators keyed by the password store being migrated
+  // (profile and/or account store).
   base::flat_map<PasswordStoreInterface*,
                  std::unique_ptr<HttpPasswordStoreMigrator>>
       http_migrators_;
 
-  // Set of nonblocklisted PasswordForms from the password store that best match
-  // the form being managed by |this|.
-  std::vector<PasswordForm> best_matches_;
+  // Set of nonblocklisted StoredCredentials from the password store that best
+  // match the form being managed by |this|.
+  std::vector<StoredCredential> best_matches_;
 
   // Whether there were any blocklisted credentials obtained from the profile
   // and account password stores respectively.
@@ -151,8 +150,13 @@ class FormFetcherImpl : public FormFetcher,
   // form fetcher.
   bool filter_grouped_credentials_ = true;
 
+  // Number of in-flight store queries and HTTP migrations for the active
+  // `Fetch()`. Reaching 0 finishes the fetch.
   int wait_counter_ = 0;
-  std::vector<std::unique_ptr<PasswordForm>> partial_results_;
+
+  // Credentials accumulated across stores and HTTP migrators while
+  // `wait_counter_ > 0`, before `SplitResults()` partitions them.
+  std::vector<StoredCredential> partial_results_;
 
   // Statistics for the current domain.
   std::vector<InteractionsStats> interactions_stats_;

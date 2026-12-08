@@ -11,6 +11,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 
 import static org.chromium.chrome.browser.flags.ActivityType.CUSTOM_TAB;
+import static org.chromium.chrome.browser.flags.ActivityType.DEV_TOOLS;
 import static org.chromium.chrome.browser.flags.ActivityType.WEBAPP;
 
 import android.app.AppOpsManager;
@@ -27,22 +28,19 @@ import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.annotation.Config;
 
 import org.chromium.base.SysUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider;
-import org.chromium.chrome.browser.customtabs.features.minimizedcustomtab.MinimizedFeatureUtils.MinimizedFeatureAvailability;
+import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider.CustomTabsUiType;
+import org.chromium.chrome.browser.util.BrowserUiUtils;
 
 /** Unit tests for {@link MinimizedFeatureUtils}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 public class MinimizedFeatureUtilsUnitTest {
     private static final String NAME = "Chrome";
     private static final int UID = 101;
-    private static final String HISTOGRAM = "CustomTabs.MinimizedFeatureAvailability";
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -75,33 +73,27 @@ public class MinimizedFeatureUtilsUnitTest {
     }
 
     @Test
+    public void testAndroidAutoProjected() {
+        BrowserUiUtils.setIsAndroidAutoProjectedForTesting(true);
+        assertFalse(MinimizedFeatureUtils.isMinimizedCustomTabAvailable(mContext));
+    }
+
+    @Test
     public void testSdkLevel_OAndAbove() {
-        try (var ignored =
-                HistogramWatcher.newSingleRecordWatcher(
-                        HISTOGRAM, MinimizedFeatureAvailability.AVAILABLE)) {
-            assertTrue(MinimizedFeatureUtils.isMinimizedCustomTabAvailable(mContext));
-        }
+        assertTrue(MinimizedFeatureUtils.isMinimizedCustomTabAvailable(mContext));
     }
 
     @Test
     public void testLowEndDevice() {
         SysUtils.setIsLowEndDeviceForTesting(true);
-        try (var ignored =
-                HistogramWatcher.newSingleRecordWatcher(
-                        HISTOGRAM, MinimizedFeatureAvailability.UNAVAILABLE_LOW_END_DEVICE)) {
-            assertFalse(MinimizedFeatureUtils.isMinimizedCustomTabAvailable(mContext));
-        }
+        assertFalse(MinimizedFeatureUtils.isMinimizedCustomTabAvailable(mContext));
     }
 
     @Test
     public void testHasSystemFeatureFalse() {
         when(mPackageManager.hasSystemFeature(eq(PackageManager.FEATURE_PICTURE_IN_PICTURE)))
                 .thenReturn(false);
-        try (var ignored =
-                HistogramWatcher.newSingleRecordWatcher(
-                        HISTOGRAM, MinimizedFeatureAvailability.UNAVAILABLE_SYSTEM_FEATURE)) {
-            assertFalse(MinimizedFeatureUtils.isMinimizedCustomTabAvailable(mContext));
-        }
+        assertFalse(MinimizedFeatureUtils.isMinimizedCustomTabAvailable(mContext));
     }
 
     @Test
@@ -109,11 +101,7 @@ public class MinimizedFeatureUtilsUnitTest {
         when(mAppOpsManager.checkOpNoThrow(
                         eq(AppOpsManager.OPSTR_PICTURE_IN_PICTURE), eq(UID), eq(NAME)))
                 .thenReturn(AppOpsManager.MODE_IGNORED);
-        try (var ignored =
-                HistogramWatcher.newSingleRecordWatcher(
-                        HISTOGRAM, MinimizedFeatureAvailability.UNAVAILABLE_PIP_PERMISSION)) {
-            assertFalse(MinimizedFeatureUtils.isMinimizedCustomTabAvailable(mContext));
-        }
+        assertFalse(MinimizedFeatureUtils.isMinimizedCustomTabAvailable(mContext));
     }
 
     @Test
@@ -123,6 +111,16 @@ public class MinimizedFeatureUtilsUnitTest {
         when(mIntent.getIntExtra(eq(IntentHandler.EXTRA_FEDCM_ID), anyInt())).thenReturn(-1);
         when(mIntentDataProvider.getActivityType()).thenReturn(CUSTOM_TAB);
         assertTrue(MinimizedFeatureUtils.shouldEnableMinimizedCustomTabs(mIntentDataProvider));
+
+        // False if has target network
+        when(mIntentDataProvider.hasTargetNetwork()).thenReturn(true);
+        assertFalse(MinimizedFeatureUtils.shouldEnableMinimizedCustomTabs(mIntentDataProvider));
+        when(mIntentDataProvider.hasTargetNetwork()).thenReturn(false);
+
+        // False for DevTools
+        when(mIntentDataProvider.getActivityType()).thenReturn(DEV_TOOLS);
+        assertFalse(MinimizedFeatureUtils.shouldEnableMinimizedCustomTabs(mIntentDataProvider));
+
         // False for Webapps
         when(mIntentDataProvider.getActivityType()).thenReturn(WEBAPP);
         assertFalse(MinimizedFeatureUtils.shouldEnableMinimizedCustomTabs(mIntentDataProvider));
@@ -135,6 +133,11 @@ public class MinimizedFeatureUtilsUnitTest {
         when(mIntent.getIntExtra(eq(IntentHandler.EXTRA_FEDCM_ID), anyInt())).thenReturn(-1);
         when(mIntentDataProvider.isTrustedIntent()).thenReturn(false);
         when(mIntentDataProvider.isAuthTab()).thenReturn(true);
+        assertFalse(MinimizedFeatureUtils.shouldEnableMinimizedCustomTabs(mIntentDataProvider));
+        when(mIntentDataProvider.isAuthTab()).thenReturn(false);
+
+        // False for POPUP
+        when(mIntentDataProvider.getUiType()).thenReturn(CustomTabsUiType.POPUP);
         assertFalse(MinimizedFeatureUtils.shouldEnableMinimizedCustomTabs(mIntentDataProvider));
     }
 }

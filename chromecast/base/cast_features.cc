@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "base/command_line.h"
+#include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/logging.h"
 #include "base/metrics/field_trial.h"
@@ -142,14 +143,6 @@ BASE_FEATURE(kSingleBuffer,
              "enable_single_buffer",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kEnableGeneralAudienceBrowsing,
-             "enable_general_audience_browsing",
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
-BASE_FEATURE(kEnableSideGesturePassThrough,
-             "enable_side_gesture_pass_through",
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
 // Uses AudioManagerAndroid, instead of CastAudioManagerAndroid. This will
 // disable lots of Cast features, so it should only be used for development and
 // testing.
@@ -184,13 +177,11 @@ BASE_FEATURE(kEnableStarboardRenderer,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 // End Chromecast Feature definitions.
-const base::Feature* kFeatures[] = {
+constexpr const base::Feature* kFeatures[] = {
     &kAllowUserMediaAccess,
     &kEnableQuic,
     &kTripleBuffer720,
     &kSingleBuffer,
-    &kEnableGeneralAudienceBrowsing,
-    &kEnableSideGesturePassThrough,
     &kEnableChromeAudioManagerAndroid,
     &kEnableCastAudioOutputDevice,
     &kEnableStarboardMimeChecks,
@@ -198,21 +189,11 @@ const base::Feature* kFeatures[] = {
     &kEnableStarboardRenderer,
 };
 
-std::vector<const base::Feature*> GetInternalFeatures();
-
-const std::vector<const base::Feature*>& GetFeatures() {
-  static const base::NoDestructor<std::vector<const base::Feature*>> features(
-      [] {
-        std::vector<const base::Feature*> features(std::begin(kFeatures),
-                                                   std::end(kFeatures));
-        auto internal_features = GetInternalFeatures();
-        features.insert(features.end(), internal_features.begin(),
-                        internal_features.end());
-        return features;
-      }());
-  if (GetTestFeatures().size() > 0)
+base::span<const base::Feature* const> GetFeatures() {
+  if (!GetTestFeatures().empty()) {
     return GetTestFeatures();
-  return *features;
+  }
+  return kFeatures;
 }
 
 void InitializeFeatureList(const base::DictValue& dcs_features,
@@ -295,7 +276,7 @@ void InitializeFeatureList(const base::DictValue& dcs_features,
 
         // Register the params, so that they can be queried by client code.
         bool success = base::AssociateFieldTrialParams(
-            feature_name, kDefaultDCSFeaturesGroup, params);
+            feature_name, kDefaultDCSFeaturesGroup, std::move(params));
         DCHECK(success);
       }
       continue;

@@ -5,7 +5,9 @@
 #include "components/history/core/browser/url_row.h"
 
 #include <algorithm>
+#include <string_view>
 
+#include "base/containers/span.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/trace_event/memory_usage_estimator.h"
@@ -51,8 +53,8 @@ VisitContentModelAnnotations::Category::Category() = default;
 
 // static
 std::optional<VisitContentModelAnnotations::Category>
-VisitContentModelAnnotations::Category::FromStringVector(
-    const std::vector<std::string>& vector) {
+VisitContentModelAnnotations::Category::FromStringViewVector(
+    base::span<const std::string_view> vector) {
   if (vector.size() != 2)
     return std::nullopt;
 
@@ -79,7 +81,13 @@ VisitContentModelAnnotations::VisitContentModelAnnotations(
 VisitContentModelAnnotations::VisitContentModelAnnotations() = default;
 VisitContentModelAnnotations::VisitContentModelAnnotations(
     const VisitContentModelAnnotations&) = default;
+VisitContentModelAnnotations::VisitContentModelAnnotations(
+    VisitContentModelAnnotations&&) noexcept = default;
 VisitContentModelAnnotations::~VisitContentModelAnnotations() = default;
+VisitContentModelAnnotations& VisitContentModelAnnotations::operator=(
+    const VisitContentModelAnnotations&) = default;
+VisitContentModelAnnotations& VisitContentModelAnnotations::operator=(
+    VisitContentModelAnnotations&&) noexcept = default;
 
 // static
 void VisitContentModelAnnotations::MergeCategoryIntoVector(
@@ -138,7 +146,13 @@ VisitContentAnnotations::VisitContentAnnotations(
 VisitContentAnnotations::VisitContentAnnotations() = default;
 VisitContentAnnotations::VisitContentAnnotations(
     const VisitContentAnnotations&) = default;
+VisitContentAnnotations::VisitContentAnnotations(
+    VisitContentAnnotations&&) noexcept = default;
 VisitContentAnnotations::~VisitContentAnnotations() = default;
+VisitContentAnnotations& VisitContentAnnotations::operator=(
+    const VisitContentAnnotations&) = default;
+VisitContentAnnotations& VisitContentAnnotations::operator=(
+    VisitContentAnnotations&&) noexcept = default;
 
 URLResult::URLResult() = default;
 

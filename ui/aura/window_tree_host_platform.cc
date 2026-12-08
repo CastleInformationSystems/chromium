@@ -70,7 +70,7 @@ WindowTreeHostPlatform::WindowTreeHostPlatform(
       widget_(gfx::kNullAcceleratedWidget),
       current_cursor_(ui::mojom::CursorType::kNull) {
   size_in_pixels_ = properties.bounds.size();
-  CreateCompositor(false, false, properties.enable_compositing_based_throttling,
+  CreateCompositor(false, properties.enable_compositing_based_throttling,
                    properties.compositor_memory_limit_mb);
   CreateAndSetPlatformWindow(std::move(properties));
 }
@@ -157,7 +157,7 @@ bool WindowTreeHostPlatform::CaptureSystemKeyEventsImpl(
   // Only one KeyboardHook should be active at a time, otherwise there will be
   // problems with event routing (i.e. which Hook takes precedence) and
   // destruction ordering.
-  DCHECK(!keyboard_hook_);
+  CHECK(!keyboard_hook_, base::NotFatalUntil::M163);
   keyboard_hook_ = ui::KeyboardHook::CreateModifierKeyboardHook(
       std::move(dom_codes), GetAcceleratedWidget(),
       base::BindRepeating(
@@ -174,7 +174,8 @@ void WindowTreeHostPlatform::ReleaseSystemKeyEventCapture() {
 }
 
 bool WindowTreeHostPlatform::IsKeyLocked(ui::DomCode dom_code) {
-  return keyboard_hook_ && keyboard_hook_->IsKeyLocked(dom_code);
+  return WindowTreeHost::IsKeyLocked(dom_code) ||
+         (keyboard_hook_ && keyboard_hook_->IsKeyLocked(dom_code));
 }
 
 base::flat_map<std::string, std::string>
@@ -272,19 +273,25 @@ void WindowTreeHostPlatform::OnBoundsChanged(const BoundsChange& change) {
   auto new_size = GetBoundsInPixels().size();
   bool size_changed = size_in_pixels_ != new_size;
   size_in_pixels_ = new_size;
+
+  // Notify size changed first to prevent running OnHostMovedInPixels callbacks
+  // with outdated size.
+  if (size_changed || current_scale != new_scale) {
+    OnHostResizedInPixels(new_size);
+    // Changing the size may destroy this.
+    if (!weak_ref) {
+      return;
+    }
+  }
+
   if (change.origin_changed) {
     OnHostMovedInPixels();
     // Changing the bounds may destroy this.
     if (!weak_ref)
       return;
   }
-  if (size_changed || current_scale != new_scale) {
-    OnHostResizedInPixels(new_size);
-    // Changing the size may destroy this.
-    if (!weak_ref)
-      return;
-  }
-  DCHECK_GT(on_bounds_changed_recursion_depth_, 0);
+
+  CHECK_GT(on_bounds_changed_recursion_depth_, 0, base::NotFatalUntil::M163);
   if (--on_bounds_changed_recursion_depth_ == 0) {
     observers().Notify(&WindowTreeHostObserver::OnHostDidProcessBoundsChange,
                        this);
@@ -330,7 +337,7 @@ void WindowTreeHostPlatform::OnWillDestroyAcceleratedWidget() {}
 
 void WindowTreeHostPlatform::OnAcceleratedWidgetDestroyed() {
   gfx::AcceleratedWidget widget = compositor()->ReleaseAcceleratedWidget();
-  DCHECK_EQ(widget, widget_);
+  CHECK_EQ(widget, widget_, base::NotFatalUntil::M163);
   widget_ = gfx::kNullAcceleratedWidget;
 }
 
@@ -340,7 +347,7 @@ void WindowTreeHostPlatform::OnCursorUpdate() {
   client::CursorClient* cursor_client = client::GetCursorClient(window());
   if (cursor_client) {
     auto display = display::Screen::Get()->GetDisplayNearestWindow(window());
-    DCHECK(display.is_valid());
+    CHECK(display.is_valid(), base::NotFatalUntil::M163);
     cursor_client->SetDisplay(display);
   }
 }
@@ -375,7 +382,12 @@ int64_t WindowTreeHostPlatform::OnStateUpdate(
   if (old.bounds_dip != latest.bounds_dip || old.size_px != latest.size_px ||
       old.window_scale != latest.window_scale) {
     bool origin_changed = old.bounds_dip.origin() != latest.bounds_dip.origin();
+    auto weak_ref = GetWeakPtr();
     OnBoundsChanged({origin_changed});
+    // Notifying observers of the bounds change may delete this.
+    if (!weak_ref) {
+      return -1;
+    }
   }
 
   bool needs_frame = latest.WillProduceFrameOnUpdateFrom(old);

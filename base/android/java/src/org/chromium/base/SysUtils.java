@@ -114,9 +114,7 @@ public class SysUtils {
         return 0;
     }
 
-    /**
-     * @return Whether or not this device should be considered a low end device.
-     */
+    /** Returns whether or not this device should be considered a low end device. */
     public static boolean isLowEndDevice() {
         if (sLowEndDevice == null) {
             // Do not cache in tests since command-line flags can change.
@@ -129,9 +127,7 @@ public class SysUtils {
         return sLowEndDevice;
     }
 
-    /**
-     * @return amount of physical ram detected in KB, or 0 if detection failed.
-     */
+    /** Returns the amount of physical ram detected in KB, or 0 if detection failed. */
     public static int amountOfPhysicalMemoryKB() {
         if (sAmountOfPhysicalMemoryKB == null) {
             sAmountOfPhysicalMemoryKB = detectAmountOfPhysicalMemoryKB();
@@ -139,9 +135,7 @@ public class SysUtils {
         return sAmountOfPhysicalMemoryKB;
     }
 
-    /**
-     * @return Whether or not the system has low available memory.
-     */
+    /** Returns whether or not the system has low available memory. */
     public static boolean isCurrentlyLowMemory() {
         if (sIsCurrentlyLowMemoryForTesting != null) {
             return sIsCurrentlyLowMemoryForTesting;
@@ -203,6 +197,20 @@ public class SysUtils {
         return sLowMemoryThresholdMB;
     }
 
+    /** Queries ActivityManager and checks if the process importance is Cached or below. */
+    @CalledByNative
+    public static boolean isProcessInBackground() {
+        ActivityManager.RunningAppProcessInfo processInfo =
+                new ActivityManager.RunningAppProcessInfo();
+        try {
+            ActivityManager.getMyMemoryState(processInfo);
+            return processInfo.importance
+                    >= ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     /**
      * Creates a new trace event to log the number of minor / major page faults, if tracing is
      * enabled.
@@ -211,8 +219,15 @@ public class SysUtils {
         SysUtilsJni.get().logPageFaultCountToTracing();
     }
 
+    /** Returns whether the device has support for large process counts. */
+    public static boolean hasLargeProcessCountSupport() {
+        return SysUtilsJni.get().hasLargeProcessCountSupport();
+    }
+
     @NativeMethods
     interface Natives {
         void logPageFaultCountToTracing();
+
+        boolean hasLargeProcessCountSupport();
     }
 }

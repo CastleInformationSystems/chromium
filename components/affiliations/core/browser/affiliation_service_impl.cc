@@ -11,7 +11,6 @@
 #include "base/functional/bind.h"
 #include "base/location.h"
 #include "base/memory/weak_ptr.h"
-#include "base/metrics/histogram_functions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/time/default_clock.h"
@@ -21,36 +20,24 @@
 #include "components/affiliations/core/browser/affiliation_utils.h"
 #include "services/network/public/cpp/network_connection_tracker.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
+#include "third_party/re2/src/re2/re2.h"
 #include "url/gurl.h"
 
 namespace affiliations {
 
 namespace {
 
-void LogFetchResult(GetChangePasswordUrlMetric result) {
-  base::UmaHistogramEnumeration(kGetChangePasswordURLMetricName, result);
-}
-
-// Creates a look-up (Facet URI : change password URL) map for facets from
-// requested |groupings|. If a facet does not have change password URL it gets
-// paired with another facet's URL, which belongs to the same group. In case
-// none of the group's facets have change password URLs then those facets are
-// not inserted to the map.
-std::map<FacetURI, AffiliationServiceImpl::ChangePasswordUrlMatch>
-CreateFacetUriToChangePasswordUrlMap(
-    const std::vector<GroupedFacets>& groupings) {
-  std::map<FacetURI, AffiliationServiceImpl::ChangePasswordUrlMatch> uri_to_url;
+const Facet* FindNonSynthesizedFacet(
+    const std::vector<GroupedFacets>& groupings,
+    const FacetURI& uri) {
   for (const auto& grouped_facets : groupings) {
     for (const auto& facet : grouped_facets.facets) {
-      // Affiliation server didn't generate it. Such facets can be skipped.
-      if (facet.is_facet_synthesized) {
-        continue;
+      if (!facet.is_facet_synthesized && facet.uri == uri) {
+        return &facet;
       }
-      uri_to_url[facet.uri] = AffiliationServiceImpl::ChangePasswordUrlMatch{
-          .change_password_url = facet.change_password_url};
     }
   }
-  return uri_to_url;
+  return nullptr;
 }
 
 FacetURI ConvertGURLToFacet(const GURL& url) {
@@ -62,53 +49,49 @@ FacetURI ConvertGURLToFacet(const GURL& url) {
   }
 }
 
-// Returns FacetURI corresponding to the top level domain of the `facet`. Empty
-// if `facet` is android app, eTLD+1 can't be extracted, or `facet` is already
-// top level domain.
+// Returns FacetURI corresponding to the top level domain of the `facet`.
+// If `kFetchChangePasswordPatterns` is enabled, returns `facet` as a fallback
+// when `facet` is an Android app, eTLD+1 can't be extracted, or `facet` is
+// already a top level domain. Otherwise, returns an empty FacetURI in these
+// cases.
 FacetURI GetFacetForTopLevelDomain(
     FacetURI facet,
     const base::flat_set<std::string>& psl_extension_list) {
+  FacetURI fallback = base::FeatureList::IsEnabled(kFetchChangePasswordPatterns)
+                          ? facet
+                          : FacetURI();
+
   if (!facet.IsValidWebFacetURI()) {
-    return FacetURI();
+    return fallback;
   }
 
   std::string top_domain = GetExtendedTopLevelDomain(
       GURL(facet.canonical_spec()), psl_extension_list);
   if (top_domain.empty()) {
-    return FacetURI();
+    return fallback;
   }
 
   FacetURI result =
       FacetURI::FromPotentiallyInvalidSpec("https://" + top_domain);
 
   if (!result.is_valid() || result == facet) {
-    return FacetURI();
+    return fallback;
   }
 
   return result;
 }
 
-void LogChangePasswordURLTypeUsed(
-    const AffiliationServiceImpl::ChangePasswordUrlMatch& match) {
-  if (match.main_domain_override) {
-    LogFetchResult(GetChangePasswordUrlMetric::kMainDomainUsed);
-  } else {
-    LogFetchResult(GetChangePasswordUrlMetric::kUrlOverrideUsed);
-  }
-}
-
 }  // namespace
 
 BASE_FEATURE(kCachePSLExtensions, base::FEATURE_ENABLED_BY_DEFAULT);
-
-const char kGetChangePasswordURLMetricName[] =
-    "PasswordManager.AffiliationService.GetChangePasswordUsage";
+BASE_FEATURE(kFetchChangePasswordPatterns, base::FEATURE_ENABLED_BY_DEFAULT);
 
 struct AffiliationServiceImpl::FetchInfo {
-  FetchInfo(FacetURI facet,
+  FetchInfo(const GURL& url,
             const base::flat_set<std::string>& psl_extension_list,
-            base::OnceClosure result_callback)
-      : requested_facet(std::move(facet)),
+            base::OnceCallback<void(GURL)> result_callback)
+      : requested_url(url),
+        requested_facet(ConvertGURLToFacet(url)),
         top_level_domain(
             GetFacetForTopLevelDomain(requested_facet, psl_extension_list)),
         callback(std::move(result_callback)) {}
@@ -124,45 +107,61 @@ struct AffiliationServiceImpl::FetchInfo {
       // If a fetch is not possible, |AffiliationFetcherManager::Fetch| can
       // invoke its callback immediately. Posting a task here instead or
       // directly running it will prevent the caller of
-      // |PrefetchChangePasswordURL| from unexpectedly receiving the result of
-      // the callback during the execution of |PrefetchChangePasswordURL|.
+      // |FetchChangePasswordURL| from unexpectedly receiving the result of
+      // the callback during the execution of |FetchChangePasswordURL|.
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, std::move(callback));
+          FROM_HERE, base::BindOnce(std::move(callback), GURL()));
     }
   }
 
-  ChangePasswordUrlMatch GetChangePasswordURL(
+  GURL GetChangePasswordURL(
       const AffiliationFetcherInterface::ParsedFetchResponse& result) const {
-    std::map<FacetURI, AffiliationServiceImpl::ChangePasswordUrlMatch>
-        uri_to_url = CreateFacetUriToChangePasswordUrlMap(result.groupings);
+    // If pattern matching is enabled, try to match the requested URL against
+    // patterns defined for the top level domain.
+    if (base::FeatureList::IsEnabled(kFetchChangePasswordPatterns)) {
+      if (const Facet* facet =
+              FindNonSynthesizedFacet(result.groupings, top_level_domain)) {
+        for (const auto& pattern : facet->change_password_patterns) {
+          if (RE2::FullMatch(requested_url.spec(), pattern.url_pattern_re2)) {
+            return pattern.change_password_url;
+          }
+        }
+      }
+      return GURL();
+    }
 
-    auto it = uri_to_url.find(requested_facet);
-    if (it != uri_to_url.end()) {
-      return it->second;
+    if (const Facet* facet =
+            FindNonSynthesizedFacet(result.groupings, requested_facet)) {
+      return facet->change_password_url;
     }
 
     // Check if change password URL available for the main domain.
-    it = uri_to_url.find(top_level_domain);
-    if (it != uri_to_url.end()) {
-      it->second.main_domain_override = true;
-      return it->second;
+    if (const Facet* facet =
+            FindNonSynthesizedFacet(result.groupings, top_level_domain)) {
+      return facet->change_password_url;
     }
 
-    return ChangePasswordUrlMatch();
+    return GURL();
   }
 
   std::vector<FacetURI> FacetsToRequest() const {
+    // Patterns are available only for the top level domain.
+    if (base::FeatureList::IsEnabled(kFetchChangePasswordPatterns)) {
+      return {top_level_domain};
+    }
+
     if (top_level_domain.is_valid() && top_level_domain != requested_facet) {
       return {requested_facet, top_level_domain};
     }
     return {requested_facet};
   }
 
+  GURL requested_url;
   FacetURI requested_facet;
   FacetURI top_level_domain;
-  // Callback is passed in PrefetchChangePasswordURLs and is run to indicate the
-  // prefetch has finished or got canceled.
-  base::OnceClosure callback;
+  // Callback is passed in FetchChangePasswordURL and is run to indicate the
+  // fetch has finished or got canceled.
+  base::OnceCallback<void(GURL)> callback;
 };
 
 // TODO(crbug.com/40789139): Create the backend task runner in Init and stop
@@ -196,50 +195,41 @@ void AffiliationServiceImpl::Shutdown() {
   }
 }
 
-void AffiliationServiceImpl::PrefetchChangePasswordURL(
+void AffiliationServiceImpl::FetchChangePasswordURL(
     const GURL& url,
-    base::OnceClosure callback) {
+    base::OnceCallback<void(GURL)> callback) {
   FacetURI facet_uri = ConvertGURLToFacet(url);
-  if (!facet_uri.is_valid() || change_password_urls_.contains(facet_uri)) {
+  if (!facet_uri.is_valid()) {
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, std::move(callback));
+        FROM_HERE, base::BindOnce(std::move(callback), GURL()));
     return;
   }
 
-  FetchInfo fetch_info(facet_uri, psl_extension_list_, std::move(callback));
+  FetchInfo fetch_info(url, psl_extension_list_, std::move(callback));
   auto facets_to_request = fetch_info.FacetsToRequest();
+
+  AffiliationFetcherInterface::RequestInfo request_info =
+      kChangePasswordUrlRequestInfo;
+  request_info.fetch_patterns =
+      base::FeatureList::IsEnabled(kFetchChangePasswordPatterns);
+
   fetcher_manager_->Fetch(
-      facets_to_request, kChangePasswordUrlRequestInfo,
+      facets_to_request, request_info,
       base::BindOnce(&AffiliationServiceImpl::OnFetchFinished,
                      weak_ptr_factory_.GetWeakPtr(), std::move(fetch_info)));
 }
 
-GURL AffiliationServiceImpl::GetChangePasswordURL(const GURL& url) const {
-  FacetURI uri = ConvertGURLToFacet(url);
-
-  auto it = change_password_urls_.find(uri);
-  if (it != change_password_urls_.end() &&
-      it->second.change_password_url.is_valid()) {
-    LogChangePasswordURLTypeUsed(it->second);
-    return it->second.change_password_url;
-  }
-  auto requested_facet_uris = fetcher_manager_->GetRequestedFacetURIs();
-  if (std::ranges::contains(requested_facet_uris, uri)) {
-    LogFetchResult(GetChangePasswordUrlMetric::kNotFetchedYet);
-  } else {
-    LogFetchResult(GetChangePasswordUrlMetric::kNoUrlOverrideAvailable);
-  }
-  return GURL();
-}
-
 void AffiliationServiceImpl::OnFetchFinished(
-    const FetchInfo& fetch_info,
+    FetchInfo fetch_info,
     AffiliationFetcherInterface::FetchResult fetch_result) {
-  // Handle the successful case only. On failure the fetch will be discarded
-  // without retries.
+  GURL change_password_url;
   if (fetch_result.IsSuccessful()) {
-    change_password_urls_[fetch_info.requested_facet] =
+    change_password_url =
         fetch_info.GetChangePasswordURL(fetch_result.data.value());
+  }
+
+  if (fetch_info.callback) {
+    std::move(fetch_info.callback).Run(change_password_url);
   }
 }
 

@@ -129,9 +129,10 @@ class MediaCapabilitiesTest : public ContentBrowserTest {
                      color_gamut, transfer_function, key_system);
   }
 
-  std::string CanDecodeVideoWithKeySystem(std::string_view config_type,
-                                          std::string_view content_type,
-                                          std::string_view key_system) {
+  std::string CanDecodeVideoWithDolbyVisionAndKeySystem(
+      std::string_view config_type,
+      std::string_view content_type,
+      std::string_view key_system) {
     return CanDecode(config_type, content_type,
                      StreamType::kVideoWithDolbyVisionAndKeySystem,
                      /* spatialRendering */ false, "", "", "", key_system);
@@ -351,11 +352,11 @@ IN_PROC_BROWSER_TEST_P(MediaCapabilitiesTestWithConfigType,
   EXPECT_TRUE(
       NavigateToURL(shell(), content::GetFileUrlWithQuery(file_path, "")));
 
-  EXPECT_EQ(kSupported, CanDecodeVideoWithKeySystem(
+  EXPECT_EQ(kSupported, CanDecodeVideoWithDolbyVisionAndKeySystem(
                             config_type, "'video/mp4; codecs=\"dvh1.05.06\"'",
                             media::kExternalClearKeyKeySystem));
 
-  EXPECT_EQ(kSupported, CanDecodeVideoWithKeySystem(
+  EXPECT_EQ(kSupported, CanDecodeVideoWithDolbyVisionAndKeySystem(
                             config_type, "'video/mp4; codecs=\"dvhe.08.07\"'",
                             media::kExternalClearKeyKeySystem));
 }
@@ -524,11 +525,11 @@ IN_PROC_BROWSER_TEST_P(MediaCapabilitiesTestWithConfigType,
 
   const auto config_type = GetTypeString();
 
-  // None of the content types below are supported for WebRtc.
+  // HDR and color space fields are invalid (reject with TypeError) for WebRtc.
   const std::string_view type_supported =
-      GetParam() != kWebRtc ? kSupported : kUnsupported;
+      GetParam() != kWebRtc ? kSupported : kError;
   const std::string_view prop_type_supported =
-      GetParam() != kWebRtc ? kPropSupported : kUnsupported;
+      GetParam() != kWebRtc ? kPropSupported : kError;
 
   EXPECT_TRUE(
       NavigateToURL(shell(), content::GetFileUrlWithQuery(file_path, "")));
@@ -537,8 +538,8 @@ IN_PROC_BROWSER_TEST_P(MediaCapabilitiesTestWithConfigType,
     for (auto transfer_function : {kSrgb, kPq, kHlg, kInvalid}) {
       // All valid color gamuts and transfer functions without HDR metadata
       // should be supported.
-      auto is_invalid =
-          color_gamut == kInvalid || transfer_function == kInvalid;
+      auto is_invalid = GetParam() == kWebRtc || color_gamut == kInvalid ||
+                        transfer_function == kInvalid;
       EXPECT_EQ(is_invalid ? kError : type_supported,
                 CanDecodeVideoWithHdrMetadata(config_type,
                                               "'video/webm; codecs=\"vp8\"'",

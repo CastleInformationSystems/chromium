@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "base/functional/callback.h"
-#import "base/memory/raw_ptr.h"
+#import "base/memory/weak_ptr.h"
 #include "base/values.h"
 #import "ios/web/public/js_messaging/java_script_feature.h"
 #include "ios/web/public/js_messaging/script_message.h"
@@ -39,18 +39,34 @@ class FakeJavaScriptFeature : public JavaScriptFeature {
   ~FakeJavaScriptFeature() override;
 
   // Executes `kJavaScriptFeatureTestScriptReplaceDivContents` in `web_frame`.
-  void ReplaceDivContents(WebFrame* web_frame);
+  // Returns the value of `JavaScriptFeature::CallJavaScriptFunction` from the
+  // call to trigger the underlying JavaScript function.
+  bool ReplaceDivContents(WebFrame* web_frame);
 
   // Executes `kJavaScriptFeatureTestScriptReplyWithPostMessage` with
   // `parameters` in `web_frame`.
-  void ReplyWithPostMessage(WebFrame* web_frame,
+  // Returns the value of `JavaScriptFeature::CallJavaScriptFunction` from the
+  // call to trigger the underlying JavaScript function.
+  bool ReplyWithPostMessage(WebFrame* web_frame,
                             const base::ListValue& parameters);
 
   // Returns the number of errors received
-  void GetErrorCount(WebFrame* web_frame,
+  // Returns the value of `JavaScriptFeature::CallJavaScriptFunction` from the
+  // call to trigger the underlying JavaScript function.
+  bool GetErrorCount(WebFrame* web_frame,
                      base::OnceCallback<void(const base::Value*)> callback);
 
-  WebState* last_received_web_state() const { return last_received_web_state_; }
+  bool CallAsyncSum(WebFrame* web_frame,
+                    int addend1,
+                    int addend2,
+                    ExecuteJavaScriptCallbackWithError callback);
+
+  // Executes `feature_script` in `web_frame` on demand.
+  bool ExecuteScript(WebFrame* web_frame, const FeatureScript& feature_script);
+
+  WebState* last_received_web_state() const {
+    return last_received_web_state_.get();
+  }
 
   const ScriptMessage* last_received_message() const {
     return last_received_message_.get();
@@ -77,7 +93,10 @@ class FakeJavaScriptFeature : public JavaScriptFeature {
       const ScriptMessage& message,
       ScriptMessageReplyCallback callback) override;
 
-  raw_ptr<WebState, DanglingUntriaged> last_received_web_state_ = nullptr;
+  // Clones `message` and sets it to `last_received_message_`.
+  void SetLastReceivedMessage(const ScriptMessage& message);
+
+  base::WeakPtr<WebState> last_received_web_state_;
   std::unique_ptr<const ScriptMessage> last_received_message_;
   int received_message_count_ = 0;
   bool reply_to_messages_ = false;

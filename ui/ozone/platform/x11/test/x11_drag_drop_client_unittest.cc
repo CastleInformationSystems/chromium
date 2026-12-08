@@ -15,6 +15,7 @@
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/run_loop.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
@@ -33,7 +34,6 @@
 #include "ui/base/x/x11_util.h"
 #include "ui/events/event_utils.h"
 #include "ui/events/platform/x11/x11_event_source.h"
-#include "ui/gfx/x/atom_cache.h"
 #include "ui/gfx/x/connection.h"
 #include "ui/gfx/x/xproto.h"
 #include "ui/ozone/platform/x11/os_exchange_data_provider_x11.h"
@@ -365,7 +365,7 @@ TestDragDropClient::TestDragDropClient(X11Window* window)
 TestDragDropClient::~TestDragDropClient() = default;
 
 x11::Atom TestDragDropClient::GetAtom(const char* name) {
-  return x11::GetAtom(name);
+  return x11::Connection::Get()->GetAtom(name);
 }
 
 bool TestDragDropClient::MessageHasType(const x11::ClientMessageEvent& event,
@@ -510,6 +510,7 @@ class X11DragDropClientTest : public testing::Test {
   }
 
   TestDragDropClient* client() { return client_.get(); }
+  gfx::AcceleratedWidget GetWidget() { return window_->GetWidget(); }
 
  private:
   std::unique_ptr<base::test::TaskEnvironment> task_env_;
@@ -543,7 +544,7 @@ void BasicStep2(TestDragDropClient* client, x11::Window toplevel) {
   EXPECT_EQ(1u, events[0].data.data32[1] & 1);
   std::vector<x11::Atom> targets;
   x11::Connection::Get()->GetArrayProperty(
-      client->source_xwindow(), x11::GetAtom("XdndTypeList"), &targets);
+      client->source_xwindow(), client->GetAtom("XdndTypeList"), &targets);
   EXPECT_FALSE(targets.empty());
 
   EXPECT_TRUE(client->MessageHasType(events[1], "XdndPosition"));
@@ -829,6 +830,206 @@ TEST_F(X11DragDropClientTest, RejectAfterMouseRelease) {
       FROM_HERE, base::BindOnce(&RejectAfterMouseReleaseStep3, client()));
   result = StartDragAndDrop();
   EXPECT_EQ(DragOperation::kNone, result);
+}
+
+class OwningDelegate : public XDragDropClient::Delegate {
+ public:
+  OwningDelegate() = default;
+  ~OwningDelegate() override = default;
+
+  void SetClient(std::unique_ptr<XDragDropClient> client) {
+    client_ = std::move(client);
+  }
+
+  XDragDropClient* client() { return client_.get(); }
+
+  // XDragDropClient::Delegate:
+  std::optional<gfx::AcceleratedWidget> GetDragWidget() override {
+    return std::nullopt;
+  }
+
+  int UpdateDrag(const gfx::Point& screen_point) override {
+    if (destroy_during_update_drag_) {
+      client_.reset();
+    }
+    return 0;
+  }
+
+  void UpdateCursor(mojom::DragOperation negotiated_operation) override {}
+  void OnBeginForeignDrag(x11::Window window) override {}
+  void OnEndForeignDrag() override {}
+
+  void OnBeforeDragLeave() override {
+    if (destroy_during_before_drag_leave_) {
+      client_.reset();
+    }
+  }
+
+  mojom::DragOperation PerformDrop() override {
+    if (destroy_during_perform_drop_) {
+      client_.reset();
+    }
+    return mojom::DragOperation::kNone;
+  }
+
+  void EndDragLoop() override {}
+
+  bool destroy_during_update_drag_ = false;
+  bool destroy_during_before_drag_leave_ = false;
+  bool destroy_during_perform_drop_ = false;
+
+ private:
+  std::unique_ptr<XDragDropClient> client_;
+};
+
+TEST_F(X11DragDropClientTest, ClientDestroyedDuringPerformDrop) {
+  OwningDelegate delegate;
+  auto client = std::make_unique<XDragDropClient>(
+      &delegate, static_cast<x11::Window>(GetWidget()));
+  delegate.SetClient(std::move(client));
+  delegate.destroy_during_perform_drop_ = true;
+
+  x11::ClientMessageEvent event;
+  event.type = x11::Connection::Get()->GetAtom("XdndDrop");
+  event.format = 32;
+  event.data.data32[0] = 1;  // dummy source_window
+
+  // This should not crash!
+  delegate.client()->HandleXdndEvent(event);
+  EXPECT_EQ(delegate.client(), nullptr);
+}
+
+TEST_F(X11DragDropClientTest, ClientDestroyedDuringOnBeforeDragLeave) {
+  OwningDelegate delegate;
+  auto client = std::make_unique<XDragDropClient>(
+      &delegate, static_cast<x11::Window>(GetWidget()));
+  delegate.SetClient(std::move(client));
+  delegate.destroy_during_before_drag_leave_ = true;
+
+  x11::ClientMessageEvent event;
+  event.type = x11::Connection::Get()->GetAtom("XdndLeave");
+  event.format = 32;
+
+  // This should not crash!
+  delegate.client()->HandleXdndEvent(event);
+  EXPECT_EQ(delegate.client(), nullptr);
+}
+
+TEST_F(X11DragDropClientTest, ClientDestroyedDuringUpdateDrag) {
+  OwningDelegate delegate;
+  auto client = std::make_unique<XDragDropClient>(
+      &delegate, static_cast<x11::Window>(GetWidget()));
+  delegate.SetClient(std::move(client));
+  delegate.destroy_during_update_drag_ = true;
+
+  // CompleteXdndPosition is called to trigger UpdateDrag
+  // Let's call CompleteXdndPosition(1, {}) on the client.
+  delegate.client()->CompleteXdndPosition(static_cast<x11::Window>(1), {});
+  EXPECT_EQ(delegate.client(), nullptr);
+}
+
+namespace {
+
+void DriveSelectionNotifyPath(XDragDropClient* client,
+                              x11::Window source_window) {
+  auto* connection = x11::Connection::Get();
+  // 1. Send XdndEnter
+  x11::ClientMessageEvent enter_event;
+  enter_event.type = connection->GetAtom("XdndEnter");
+  enter_event.format = 32;
+  enter_event.data.data32[0] = static_cast<uint32_t>(source_window);
+  enter_event.data.data32[1] = 5 << 24;  // version 5
+  enter_event.data.data32[2] =
+      static_cast<uint32_t>(connection->GetAtom("text/plain"));
+  enter_event.data.data32[3] = 0;
+  enter_event.data.data32[4] = 0;
+  client->HandleXdndEvent(enter_event);
+
+  // 2. Send XdndPosition
+  x11::ClientMessageEvent pos_event;
+  pos_event.type = connection->GetAtom("XdndPosition");
+  pos_event.format = 32;
+  pos_event.data.data32[0] = static_cast<uint32_t>(source_window);
+  pos_event.data.data32[1] = 0;
+  pos_event.data.data32[2] = (100 << 16) | 200;  // x=100, y=200
+  pos_event.data.data32[3] = 0;                  // time_stamp
+  pos_event.data.data32[4] =
+      static_cast<uint32_t>(connection->GetAtom("XdndActionCopy"));
+  client->HandleXdndEvent(pos_event);
+
+  // 3. Send SelectionNotify
+  x11::SelectionNotifyEvent selection_event;
+  selection_event.requestor = static_cast<x11::Window>(1);
+  selection_event.selection = connection->GetAtom("XdndSelection");
+  selection_event.target = connection->GetAtom("text/plain");
+  selection_event.property = connection->GetAtom("_CHROMIUM_DRAG_RECEIVER");
+  selection_event.time = x11::Time::CurrentTime;
+  client->OnSelectionNotify(selection_event);
+}
+
+class ReentrantLeaveDelegate : public XDragDropClient::Delegate {
+ public:
+  ReentrantLeaveDelegate() = default;
+  ~ReentrantLeaveDelegate() override = default;
+
+  void SetClient(std::unique_ptr<XDragDropClient> client) {
+    client_ = std::move(client);
+  }
+
+  XDragDropClient* client() { return client_.get(); }
+
+  // XDragDropClient::Delegate:
+  std::optional<gfx::AcceleratedWidget> GetDragWidget() override {
+    return std::nullopt;
+  }
+
+  int UpdateDrag(const gfx::Point& screen_point) override {
+    if (client_) {
+      x11::ClientMessageEvent event;
+      event.type = x11::Connection::Get()->GetAtom("XdndLeave");
+      event.format = 32;
+      client_->HandleXdndEvent(event);
+    }
+    return 0;
+  }
+
+  void UpdateCursor(mojom::DragOperation negotiated_operation) override {}
+  void OnBeginForeignDrag(x11::Window window) override {}
+  void OnEndForeignDrag() override {}
+  void OnBeforeDragLeave() override {}
+  mojom::DragOperation PerformDrop() override {
+    return mojom::DragOperation::kNone;
+  }
+  void EndDragLoop() override {}
+
+ private:
+  std::unique_ptr<XDragDropClient> client_;
+};
+
+}  // namespace
+
+TEST_F(X11DragDropClientTest,
+       ClientDestroyedDuringUpdateDragViaSelectionNotify) {
+  OwningDelegate delegate;
+  auto client = std::make_unique<XDragDropClient>(
+      &delegate, static_cast<x11::Window>(GetWidget()));
+  delegate.SetClient(std::move(client));
+  delegate.destroy_during_update_drag_ = true;
+
+  DriveSelectionNotifyPath(delegate.client(), static_cast<x11::Window>(1));
+  EXPECT_FALSE(delegate.client());
+}
+
+TEST_F(X11DragDropClientTest,
+       DragContextResetDuringUpdateDragViaSelectionNotify) {
+  ReentrantLeaveDelegate delegate;
+  auto client = std::make_unique<XDragDropClient>(
+      &delegate, static_cast<x11::Window>(GetWidget()));
+  delegate.SetClient(std::move(client));
+
+  DriveSelectionNotifyPath(delegate.client(), static_cast<x11::Window>(1));
+  ASSERT_TRUE(delegate.client());
+  EXPECT_FALSE(delegate.client()->target_current_context());
 }
 
 }  // namespace ui

@@ -6,13 +6,16 @@
 
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <utility>
 
 #include "base/base64.h"
 #include "base/functional/callback.h"
 #include "base/logging.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/no_destructor.h"
+#include "base/strings/strcat.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "components/os_crypt/async/browser/os_crypt_async.h"
@@ -35,6 +38,11 @@ void LogSaveHmacKeyResult(AppShimRegistry::SaveHmacKeyResult result) {
                                 result);
 }
 
+void LogVerifyCdHashResult(AppShimRegistry::VerifyCdHashResult result) {
+  base::UmaHistogramEnumeration("Apps.AppShimRegistry.VerifyCdHashResult",
+                                result);
+}
+
 const char kAppShims[] = "app_shims";
 const char kAppShimsCdHashHmacKey[] = "app_shims_cdhash_hmac_key";
 const char kInstalledProfiles[] = "installed_profiles";
@@ -45,6 +53,27 @@ const char kFileHandlerMimeTypes[] = "mime_types";
 const char kProtocolHandlers[] = "protocols";
 const char kCdHashHmac[] = "cdhash_hmac";
 const char kNotificationPermissionStatus[] = "notification_permission";
+const char kNotificationBubbleAutoOpenCount[] =
+    "notification_bubble_auto_open_count";
+
+// LINT.IfChange(NotificationPermissionStatusVariant)
+std::string_view PermissionStatusToHistogramVariant(
+    AppShimRegistry::NotificationPermissionStatus status) {
+  using PermissionStatus = AppShimRegistry::NotificationPermissionStatus;
+  switch (status) {
+    case PermissionStatus::kNotDetermined:
+      return "NotDetermined";
+    case PermissionStatus::kPromptPending:
+      return "PromptPending";
+    case PermissionStatus::kImplicitlyDenied:
+      return "ImplicitlyDenied";
+    case PermissionStatus::kGranted:
+      return "Granted";
+    case PermissionStatus::kExplicitlyDenied:
+      return "ExplicitlyDenied";
+  }
+}
+// LINT.ThenChange(//tools/metrics/histograms/metadata/notifications/histograms.xml:NotificationPermissionStatusVariant)
 
 base::ListValue SetToValueList(const std::set<std::string>& values) {
   base::ListValue result;
@@ -376,11 +405,12 @@ void AppShimRegistry::SaveCdHashForApp(const std::string& app_id,
           .Then(std::move(callback)));
 }
 
-void AppShimRegistry::DoSaveCdHashForApp(const std::string& app_id,
-                                         std::vector<uint8_t> cd_hash,
-                                         os_crypt_async::Encryptor encryptor) {
+void AppShimRegistry::DoSaveCdHashForApp(
+    const std::string& app_id,
+    std::vector<uint8_t> cd_hash,
+    scoped_refptr<os_crypt_async::Encryptor> encryptor) {
   std::string cd_hash_hmac_base64 = base::Base64Encode(
-      crypto::hmac::SignSha256(GetCdHashHmacKey(encryptor), cd_hash));
+      crypto::hmac::SignSha256(GetCdHashHmacKey(*encryptor), cd_hash));
   SetAppInfo(app_id, /*installed_profiles=*/nullptr,
              /*last_active_profiles=*/nullptr, /*handlers=*/nullptr,
              &cd_hash_hmac_base64,
@@ -403,23 +433,26 @@ void AppShimRegistry::VerifyCdHashForApp(
 bool AppShimRegistry::DoVerifyCdHashForApp(
     const std::string& app_id,
     std::vector<uint8_t> cd_hash,
-    os_crypt_async::Encryptor encryptor) {
+    scoped_refptr<os_crypt_async::Encryptor> encryptor) {
   const base::DictValue& cache = GetPrefService()->GetDict(kAppShims);
   const base::DictValue* app_info = cache.FindDict(app_id);
   if (!app_info) {
     LOG(WARNING) << "No info found for app_id";
+    LogVerifyCdHashResult(VerifyCdHashResult::kNoAppInfo);
     return false;
   }
 
   const std::string* cd_hash_hmac_base64 = app_info->FindString(kCdHashHmac);
   if (!cd_hash_hmac_base64 || cd_hash_hmac_base64->empty()) {
     LOG(WARNING) << "App shim has no associated code directory hash";
+    LogVerifyCdHashResult(VerifyCdHashResult::kNoCdHash);
     return false;
   }
 
   auto cd_hash_hmac = base::Base64Decode(*cd_hash_hmac_base64);
   if (!cd_hash_hmac) {
     LOG(WARNING) << "App shim's code directory hash could not be decoded";
+    LogVerifyCdHashResult(VerifyCdHashResult::kDecodeFailure);
     return false;
   }
 
@@ -427,43 +460,86 @@ bool AppShimRegistry::DoVerifyCdHashForApp(
       base::span(*cd_hash_hmac).to_fixed_extent<crypto::hash::kSha256Size>();
   if (!cd_hash_hmac_span) {
     LOG(WARNING) << "App shim's code directory hash is unexpected size";
+    LogVerifyCdHashResult(VerifyCdHashResult::kUnexpectedSize);
     return false;
   }
 
-  return crypto::hmac::VerifySha256(GetCdHashHmacKey(encryptor), cd_hash,
-                                    *cd_hash_hmac_span);
+  bool verified = crypto::hmac::VerifySha256(GetCdHashHmacKey(*encryptor),
+                                             cd_hash, *cd_hash_hmac_span);
+  LogVerifyCdHashResult(verified ? VerifyCdHashResult::kSuccess
+                                 : VerifyCdHashResult::kVerificationFailed);
+  return verified;
 }
 
 void AppShimRegistry::SaveNotificationPermissionStatusForApp(
     const std::string& app_id,
-    mac_notifications::mojom::PermissionStatus status) {
+    NotificationPermissionStatus status) {
+  if (GetInstalledProfilesForApp(app_id).empty()) {
+    return;
+  }
+
+  const NotificationPermissionStatus old_status =
+      GetNotificationPermissionStatusForApp(app_id);
+
   SetAppInfo(app_id, /*installed_profiles=*/nullptr,
              /*last_active_profiles=*/nullptr, /*handlers=*/nullptr,
              /*cd_hash_hmac_base64=*/nullptr, &status);
+
+  if (old_status != status) {
+    base::UmaHistogramEnumeration(
+        base::StrCat({"Notifications.Permissions.AppShim.StatusTransition.",
+                      PermissionStatusToHistogramVariant(old_status)}),
+        status);
+  }
 }
 
-mac_notifications::mojom::PermissionStatus
+AppShimRegistry::NotificationPermissionStatus
 AppShimRegistry::GetNotificationPermissionStatusForApp(
     const std::string& app_id) {
-  using PermissionStatus = mac_notifications::mojom::PermissionStatus;
   const base::DictValue& cache = GetPrefService()->GetDict(kAppShims);
   const base::DictValue* app_info = cache.FindDict(app_id);
   if (!app_info) {
-    return PermissionStatus::kNotDetermined;
+    return NotificationPermissionStatus::kNotDetermined;
   }
   std::optional<int> status_as_int =
       app_info->FindInt(kNotificationPermissionStatus);
   if (!status_as_int.has_value()) {
-    return PermissionStatus::kNotDetermined;
+    return NotificationPermissionStatus::kNotDetermined;
   }
   switch (*status_as_int) {
-    case static_cast<int>(PermissionStatus::kNotDetermined):
-    case static_cast<int>(PermissionStatus::kPromptPending):
-    case static_cast<int>(PermissionStatus::kDenied):
-    case static_cast<int>(PermissionStatus::kGranted):
-      return static_cast<PermissionStatus>(*status_as_int);
+    case static_cast<int>(NotificationPermissionStatus::kNotDetermined):
+    case static_cast<int>(NotificationPermissionStatus::kPromptPending):
+    case static_cast<int>(NotificationPermissionStatus::kImplicitlyDenied):
+    case static_cast<int>(NotificationPermissionStatus::kGranted):
+    case static_cast<int>(NotificationPermissionStatus::kExplicitlyDenied):
+      return static_cast<NotificationPermissionStatus>(*status_as_int);
   }
-  return PermissionStatus::kNotDetermined;
+  return NotificationPermissionStatus::kNotDetermined;
+}
+
+int AppShimRegistry::GetNotificationBubbleAutoOpenCountForApp(
+    const std::string& app_id) const {
+  const base::DictValue& cache = GetPrefService()->GetDict(kAppShims);
+  const base::DictValue* app_info = cache.FindDict(app_id);
+  if (!app_info) {
+    return 0;
+  }
+  return app_info->FindInt(kNotificationBubbleAutoOpenCount).value_or(0);
+}
+
+void AppShimRegistry::IncrementNotificationBubbleAutoOpenCountForApp(
+    const std::string& app_id) {
+  if (GetInstalledProfilesForApp(app_id).empty()) {
+    return;
+  }
+  ScopedDictPrefUpdate update(GetPrefService(), kAppShims);
+  base::DictValue* app_info = update->FindDict(app_id);
+  if (!app_info) {
+    return;
+  }
+  const int current =
+      app_info->FindInt(kNotificationBubbleAutoOpenCount).value_or(0);
+  app_info->Set(kNotificationBubbleAutoOpenCount, current + 1);
 }
 
 base::CallbackListSubscription AppShimRegistry::RegisterAppChangedCallback(
@@ -508,8 +584,7 @@ void AppShimRegistry::SetAppInfo(
     const std::set<base::FilePath>* last_active_profiles,
     const std::map<base::FilePath, HandlerInfo>* handlers,
     const std::string* cd_hash_hmac_base64,
-    const mac_notifications::mojom::PermissionStatus*
-        notification_permission_status) {
+    const NotificationPermissionStatus* notification_permission_status) {
   ScopedDictPrefUpdate update(GetPrefService(), kAppShims);
 
   // If there are no installed profiles, clear the app's key.
@@ -563,6 +638,10 @@ void AppShimRegistry::SetAppInfo(
   if (notification_permission_status) {
     app_info->Set(kNotificationPermissionStatus,
                   static_cast<int>(*notification_permission_status));
+    if (*notification_permission_status ==
+        NotificationPermissionStatus::kGranted) {
+      app_info->Remove(kNotificationBubbleAutoOpenCount);
+    }
   }
   app_changed_callbacks_.Notify(app_id);
 }

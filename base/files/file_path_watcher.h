@@ -7,13 +7,14 @@
 #ifndef BASE_FILES_FILE_PATH_WATCHER_H_
 #define BASE_FILES_FILE_PATH_WATCHER_H_
 
+#include <stdint.h>
+
 #include <memory>
 #include <optional>
 #include <string>
 #include <utility>
 
 #include "base/base_export.h"
-#include "base/containers/enum_set.h"
 #include "base/files/file_path.h"
 #include "base/functional/callback_forward.h"
 #include "base/memory/scoped_refptr.h"
@@ -162,6 +163,12 @@ class BASE_EXPORT FilePathWatcher {
     // Watch thread. Tests can use this to block that thread and cause a buffer
     // overflow.
     virtual Lock& GetWatchThreadLockForTest() = 0;
+
+    // Gets the OVERLAPPED structure associated with the watch. Tests can use
+    // this to ensure each watch has a separate asynchronous I/O request state.
+    virtual const void* GetOverlappedPointerForTest() = 0;
+
+    virtual void SetNextReadDirectoryChangesErrorForTest(uint32_t error) = 0;
 #endif
 
    protected:
@@ -225,6 +232,12 @@ class BASE_EXPORT FilePathWatcher {
   // Watch thread. Tests can use this to block that thread and cause a buffer
   // overflow.
   Lock& GetWatchThreadLockForTest();
+
+  // Gets the OVERLAPPED structure associated with the watch.
+  const void* GetOverlappedPointerForTest();
+
+  // Makes the next ReadDirectoryChangesW call fail with `error`.
+  void SetNextReadDirectoryChangesErrorForTest(uint32_t error);
 #endif
 
  private:

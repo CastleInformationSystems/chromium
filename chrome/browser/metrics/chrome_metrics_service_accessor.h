@@ -11,17 +11,18 @@
 
 #include "base/gtest_prod_util.h"
 #include "build/build_config.h"
-#include "chrome/browser/glic/host/glic_synthetic_trial_manager.h"
 #include "chrome/browser/metrics/metrics_reporting_state.h"
-#include "chrome/browser/supervised_user/metrics_service_accessor_delegate.h"
 #include "chrome/common/buildflags.h"
 #include "components/metrics/metrics_service_accessor.h"
 #include "components/variations/synthetic_trials.h"
 
 class BrowserProcessImpl;
+class BrowserWindowInterface;
 class CampaignsManagerClientImpl;
 class ChromeMetricsServiceClient;
 class ChromePasswordManagerClient;
+class ChromeSyncClient;
+class DeviceInfoSyncClientImpl;
 class GlobalFeatures;
 class HttpsFirstModeService;
 class NavigationMetricsRecorder;
@@ -35,9 +36,9 @@ class CrashesDOMHandler;
 class ChromeCameraAppUIDelegate;
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
-namespace browser_sync {
-class ChromeSyncClient;
-}
+namespace subscription_eligibility {
+class SubscriptionEligibilityMetricsProvider;
+}  // namespace subscription_eligibility
 
 class ChromeDomainReliabilityDelegate;
 namespace domain_reliability {
@@ -47,16 +48,24 @@ class TestDomainReliabilityServiceDelegate;
 namespace extensions {
 class ChromeGuestViewManagerDelegate;
 class ChromeMetricsPrivateDelegate;
+class GlicPrivateInvokeFunction;
 }  // namespace extensions
 
 namespace first_run {
-class FirstRunMasterPrefsVariationsSeedTest;
+class FirstRunInitialPrefsVariationsSeedTest;
 }
+
+namespace glic {
+class GlicEnabling;
+class GlicMetricsProvider;
+class GlicSyntheticTrialManager;
+}  // namespace glic
 
 namespace metrics {
 class ChromeOSPerUserMetricsBrowserTestBase;
 class UkmConsentParamBrowserTest;
-class CrOSPreConsentMetricsManagerTest;
+class UkmPolicyBrowserTest;
+class CrOSPreChoiceMetricsManagerTest;
 }  // namespace metrics
 
 namespace optimization_guide {
@@ -66,6 +75,7 @@ class ChromeOnDeviceModelServiceController;
 namespace safe_browsing {
 class ChromeSafeBrowsingUIManagerDelegate;
 class DownloadUrlSBClient;
+class ExtensionTelemetryService;
 class IncidentReportingService;
 class ServicesDelegateDesktop;
 
@@ -84,12 +94,7 @@ class FieldTrialRegisterImpl;
 
 namespace feed {
 class FeedServiceDelegateImpl;
-class WebFeedSubscriptionCoordinator;
 }  // namespace feed
-
-namespace browser_sync {
-class DeviceInfoSyncClientImpl;
-}  // namespace browser_sync
 
 namespace webauthn {
 namespace authenticator {
@@ -139,22 +144,23 @@ class ChromeMetricsServiceAccessor : public metrics::MetricsServiceAccessor {
   friend class ChromeBrowserMainParts;
   friend class ChromeContentBrowserClient;
   friend class ChromeMetricsServicesManagerClient;
-  friend class ChromeSigninClient;
-  friend class browser_sync::ChromeSyncClient;
+  friend class ChromeSyncClient;
   friend class ChromeDomainReliabilityDelegate;
   friend class domain_reliability::TestDomainReliabilityServiceDelegate;
   friend class extensions::ChromeGuestViewManagerDelegate;
   friend class extensions::ChromeMetricsPrivateDelegate;
-  friend void ChangeMetricsReportingStateWithReply(
+  friend class extensions::GlicPrivateInvokeFunction;
+  friend void metrics::ChangeMetricsReportingStateWithReply(
       bool,
-      OnMetricsReportingCallbackType,
-      ChangeMetricsReportingStateCalledFrom);
-  friend void ApplyMetricsReportingPolicy();
+      metrics::OnMetricsReportingCallbackType,
+      metrics::ChangeMetricsReportingStateCalledFrom);
+  friend void metrics::ApplyMetricsReportingPolicy();
   friend class ash::settings::PerSessionSettingsUserActionTracker;
   friend class settings::MetricsReportingHandler;
   friend class UmaSessionStats;
   friend class safe_browsing::ChromeSafeBrowsingUIManagerDelegate;
   friend class safe_browsing::DownloadUrlSBClient;
+  friend class safe_browsing::ExtensionTelemetryService;
   friend class safe_browsing::IncidentReportingService;
   friend class safe_browsing::ServicesDelegateDesktop;
   friend class safe_browsing::internal::ReporterRunner;
@@ -163,18 +169,19 @@ class ChromeMetricsServiceAccessor : public metrics::MetricsServiceAccessor {
   friend class ChromePasswordManagerClient;
   friend class NavigationMetricsRecorder;
   friend class ChromeBrowserMainExtraPartsGpu;
-  friend class Browser;
+  friend class BrowserWindowInterface;
   friend class BrowserProcessImpl;
   friend class GlobalFeatures;
-  friend class supervised_user::MetricsServiceAccessorDelegateImpl;
+  friend class subscription_eligibility::SubscriptionEligibilityMetricsProvider;
+  friend class glic::GlicEnabling;
+  friend class glic::GlicMetricsProvider;
   friend class glic::GlicSyntheticTrialManager;
   friend class OptimizationGuideKeyedService;
   friend class optimization_guide::ChromeOnDeviceModelServiceController;
   friend class WebUITabStripFieldTrial;
   friend class feed::FeedServiceDelegateImpl;
   friend class FirstRunService;
-  friend class browser_sync::DeviceInfoSyncClientImpl;
-  friend class feed::WebFeedSubscriptionCoordinator;
+  friend class DeviceInfoSyncClientImpl;
   friend class HttpsFirstModeService;
   friend class ash::DemoSession;
   friend class DataSharingUI;
@@ -191,17 +198,24 @@ class ChromeMetricsServiceAccessor : public metrics::MetricsServiceAccessor {
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
   // Testing related friends.
-  friend class first_run::FirstRunMasterPrefsVariationsSeedTest;
+  friend class first_run::FirstRunInitialPrefsVariationsSeedTest;
   friend class ForceFieldTrialsBrowserTest;
   friend class MetricsReportingStateTest;
   friend class metrics::UkmConsentParamBrowserTest;
+  friend class metrics::UkmPolicyBrowserTest;
   friend class ClonedInstallClientIdResetBrowserTest;
   friend class metrics::ChromeOSPerUserMetricsBrowserTestBase;
   friend class SampledOutClientIdSavedBrowserTest;
   friend class MetricsInternalsUIBrowserTestWithLog;
-  friend class metrics::CrOSPreConsentMetricsManagerTest;
+  friend class metrics::CrOSPreChoiceMetricsManagerTest;
   FRIEND_TEST_ALL_PREFIXES(ChromeMetricsServiceAccessorTest,
                            MetricsReportingEnabled);
+  FRIEND_TEST_ALL_PREFIXES(
+      ChromeMetricsServiceAccessorTest,
+      MetricsReportingEnabled_RestructureMetricsConsentSettings_FeatureOff);
+  FRIEND_TEST_ALL_PREFIXES(
+      ChromeMetricsServiceAccessorTest,
+      MetricsReportingEnabled_RestructureMetricsConsentSettings);
   FRIEND_TEST_ALL_PREFIXES(ChromeMetricsServicesManagerClientTest,
                            ForceTrialsDisablesReporting);
 

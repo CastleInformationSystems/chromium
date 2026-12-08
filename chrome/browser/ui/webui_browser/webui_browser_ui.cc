@@ -4,50 +4,57 @@
 
 #include "chrome/browser/ui/webui_browser/webui_browser_ui.h"
 
+#include <array>
+
+#include "base/containers/to_vector.h"
 #include "base/notimplemented.h"
+#include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/contextual_search/contextual_search_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/bookmarks/bookmark_bar_controller.h"
+#include "chrome/browser/ui/bookmarks/bookmarks_service_feature.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/interaction/browser_elements.h"
 #include "chrome/browser/ui/omnibox/omnibox_next_features.h"
 #include "chrome/browser/ui/side_panel/side_panel_entry_id.h"
+#include "chrome/browser/ui/tabs/tab_drag_api/tab_drag_service_feature.h"
+#include "chrome/browser/ui/tabs/tab_strip_api/controllers/tab_strip_ui_controller_impl.h"
 #include "chrome/browser/ui/tabs/tab_strip_api/tab_strip_service_feature.h"
 #include "chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.h"
+#include "chrome/browser/ui/webui/favicon_source.h"
 #include "chrome/browser/ui/webui/searchbox/realbox_handler.h"
+#include "chrome/browser/ui/webui/webui_toolbar/webui_toolbar_extensions_container.h"
 #include "chrome/browser/ui/webui_browser/bookmark_bar_page_handler.h"
 #include "chrome/browser/ui/webui_browser/webui_browser.h"
-#include "chrome/browser/ui/webui_browser/webui_browser_extensions_container.h"
 #include "chrome/browser/ui/webui_browser/webui_browser_page_handler.h"
 #include "chrome/browser/ui/webui_browser/webui_browser_side_panel_ui.h"
+#include "chrome/browser/ui/webui_browser/webui_browser_window.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/grit/tab_strip_api_resources_map.h"
 #include "chrome/grit/webui_browser_resources.h"
 #include "chrome/grit/webui_browser_resources_map.h"
+#include "chrome/grit/webui_toolbar_shared_resources.h"
+#include "chrome/grit/webui_toolbar_shared_resources_map.h"
 #include "components/contextual_search/contextual_search_service.h"
 #include "components/contextual_search/contextual_search_session_handle.h"
+#include "components/favicon_base/favicon_url_parser.h"
 #include "components/guest_contents/browser/guest_contents_host_impl.h"
-#include "components/surface_embed/buildflags/buildflags.h"
+#include "components/surface_embed/browser/surface_embed_handle.h"
+#include "components/surface_embed/common/features.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
 #include "content/public/browser/web_ui_data_source.h"
+#include "services/network/public/mojom/content_security_policy.mojom.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/views/interaction/element_tracker_views.h"
 #include "ui/webui/tracked_element/tracked_element_handler.h"
+#include "ui/webui/tracked_element/tracked_element_handler_document_singleton.h"
 #include "ui/webui/webui_util.h"
-
-#if BUILDFLAG(ENABLE_SURFACE_EMBED)
-#include "components/surface_embed/common/features.h"
-#include "services/network/public/mojom/content_security_policy.mojom.h"
-#endif  // BUILDFLAG(ENABLE_SURFACE_EMBED)
-
-#if BUILDFLAG(IS_MAC)
-#include "base/mac/mac_util.h"
-#endif
 
 namespace {
 
@@ -95,7 +102,10 @@ WebUIBrowserUI::WebUIBrowserUI(content::WebUI* web_ui)
                               /*enable_chrome_histograms=*/true) {
   WebUIBrowserWindow* webui_browser_window =
       WebUIBrowserWindow::FromWebShellWebContents(web_ui->GetWebContents());
+  Profile* profile = Profile::FromWebUI(web_ui);
   browser_ = webui_browser_window->browser();
+
+  webui::SetBrowserWindowInterface(web_ui->GetWebContents(), browser_);
 
   // Set up the chrome://webui-browser source.
   content::WebUIDataSource* source = content::WebUIDataSource::CreateAndAdd(
@@ -106,6 +116,7 @@ WebUIBrowserUI::WebUIBrowserUI(content::WebUI* web_ui)
   webui::SetupWebUIDataSource(source, kWebuiBrowserResources,
                               IDR_WEBUI_BROWSER_WEBUI_BROWSER_HTML);
   source->AddResourcePaths(kTabStripApiResources);
+  source->AddResourcePaths(kWebuiToolbarSharedResources);
 
   static constexpr webui::LocalizedString kStrings[] = {
       // Localized strings (alphabetical order).
@@ -117,10 +128,12 @@ WebUIBrowserUI::WebUIBrowserUI(content::WebUI* web_ui)
   };
   source->AddLocalizedStrings(kStrings);
 
-  SearchboxHandler::SetupWebUIDataSource(source, Profile::FromWebUI(web_ui));
-  source->AddBoolean("composeboxContextDragAndDropEnabled", false);
+  source->AddLocalizedStrings(
+      SearchboxHandler::GetWebUIDataSourceDict(profile));
 
-#if BUILDFLAG(ENABLE_SURFACE_EMBED)
+  source->AddInteger("tabStripInset",
+                     WebUIBrowserPageHandler::GetTabStripInsetWidth());
+
   source->AddBoolean(
       "enableSurfaceEmbed",
       base::FeatureList::IsEnabled(surface_embed::features::kSurfaceEmbed));
@@ -130,9 +143,6 @@ WebUIBrowserUI::WebUIBrowserUI(content::WebUI* web_ui)
     source->OverrideContentSecurityPolicy(
         network::mojom::CSPDirectiveName::ObjectSrc, "object-src 'self';");
   }
-#else
-  source->AddBoolean("enableSurfaceEmbed", false);
-#endif  // BUILDFLAG(ENABLE_SURFACE_EMBED)
 
   // TODO(crbug.com/445510209): Uncomment after installing WebUIOmniboxHandler.
   // source->AddBoolean("reportMetrics", true);
@@ -141,6 +151,24 @@ WebUIBrowserUI::WebUIBrowserUI(content::WebUI* web_ui)
   // source->AddString(
   //     "resultChangedToPaintMetricName",
   //     "Omnibox.Popup.WebUI.ResultChangedToRepaintLatency.ToPaint");
+
+  content::URLDataSource::Add(
+      profile, std::make_unique<FaviconSource>(
+                   profile, chrome::FaviconUrlFormat::kFavicon2));
+
+  if (browser_) {
+    // This use of unretained is safe because the
+    // TrackedElementHandlerDocumentSingleton only stores the callback for at
+    // most the lifetime of the WebContents, which is always shorter than the
+    // Browser.
+    ui::TrackedElementHandlerDocumentSingleton::Register(
+        this, GetKnownElementIdentifiers(),
+        base::BindRepeating(
+            [](BrowserWindowInterface* browser) {
+              return BrowserElements::From(browser)->GetContext();
+            },
+            base::Unretained(browser_)));
+  }
 }
 
 WebUIBrowserUI::~WebUIBrowserUI() = default;
@@ -164,15 +192,37 @@ void WebUIBrowserUI::BindInterface(
 }
 
 void WebUIBrowserUI::BindInterface(
+    mojo::PendingReceiver<searchbox::mojom::PageHandlerFactory> receiver) {
+  searchbox_page_factory_receiver_.reset();
+  searchbox_page_factory_receiver_.Bind(std::move(receiver));
+}
+
+void WebUIBrowserUI::CreatePageHandler(
+    mojo::PendingRemote<searchbox::mojom::Page> page,
     mojo::PendingReceiver<searchbox::mojom::PageHandler> pending_page_handler) {
-  content::WebUI* webui = web_ui();
-  content::WebContents* web_contents = webui->GetWebContents();
+  content::WebContents* web_contents = web_ui()->GetWebContents();
   // TODO(crbug.com/445510209): Pass `metrics_reporter_` after installing a
   // WebUIOmniboxHandler.
   realbox_handler_ = std::make_unique<RealboxHandler>(
-      std::move(pending_page_handler), Profile::FromWebUI(webui), web_contents,
+      std::move(pending_page_handler), std::move(page),
+      Profile::FromWebUI(web_ui()), web_contents,
       base::BindRepeating(&WebUIBrowserUI::GetOrCreateContextualSessionHandle,
                           base::Unretained(this)));
+}
+
+void WebUIBrowserUI::BindInterface(
+    mojo::PendingReceiver<bookmarks_api::mojom::BookmarksService> receiver) {
+  WebUIBrowserWindow* window =
+      WebUIBrowserWindow::FromWebShellWebContents(web_ui()->GetWebContents());
+  if (window) {
+    BrowserWindowInterface* browser_window = window->browser();
+    if (browser_window) {
+      auto* feature = BookmarksServiceFeature::From(browser_window);
+      if (feature) {
+        feature->Accept(std::move(receiver));
+      }
+    }
+  }
 }
 
 void WebUIBrowserUI::BindInterface(
@@ -183,22 +233,32 @@ void WebUIBrowserUI::BindInterface(
 
 void WebUIBrowserUI::BindInterface(
     mojo::PendingReceiver<tabs_api::mojom::TabStripService> receiver) {
-  auto* tab_strip_service_feature =
-      browser_->browser_window_features()->tab_strip_service_feature();
-  CHECK(tab_strip_service_feature)
-      << "Browser missing TabStripService, did you enable "
-         "TabStripBrowserApi feature flag?";
+  auto* tab_strip_service_feature = TabStripServiceFeature::From(browser_);
+  CHECK(tab_strip_service_feature) << "Browser missing TabStripService";
   tab_strip_service_feature->Accept(std::move(receiver));
 }
 
 void WebUIBrowserUI::BindInterface(
-    mojo::PendingReceiver<tracked_element::mojom::TrackedElementHandler>
+    mojo::PendingReceiver<tabs_api::mojom::TabStripExperimentService>
         receiver) {
-  const ui::ElementContext context =
-      BrowserElements::From(browser_)->GetContext();
-  tracked_element_handler_ = std::make_unique<ui::TrackedElementHandler>(
-      web_ui()->GetWebContents(), std::move(receiver), context,
-      GetKnownElementIdentifiers());
+  auto* tab_strip_service_feature = TabStripServiceFeature::From(browser_);
+  CHECK(tab_strip_service_feature) << "Browser missing TabStripService";
+  tab_strip_service_feature->AcceptExperimental(std::move(receiver));
+}
+
+void WebUIBrowserUI::BindInterface(
+    mojo::PendingReceiver<tabs_api::mojom::TabDragService> receiver) {
+  auto* tab_drag_service_feature = TabDragServiceFeature::From(browser_);
+  CHECK(tab_drag_service_feature) << "Browser missing TabDragService";
+  tab_drag_service_feature->AcceptDragService(
+      std::move(receiver), web_ui()->GetWebContents()->GetNativeView());
+}
+
+void WebUIBrowserUI::BindInterface(
+    mojo::PendingReceiver<tabs_api::mojom::TabStripUIController> receiver) {
+  auto* ui_controller = tabs_api::TabStripUIControllerImpl::From(browser_);
+  CHECK(ui_controller) << "Browser missing TabStripUIController";
+  ui_controller->Bind(std::move(receiver));
 }
 
 base::WeakPtr<WebUIBrowserUI> WebUIBrowserUI::GetWeakPtr() {
@@ -213,17 +273,8 @@ void WebUIBrowserUI::CreatePageHandler(
   auto* render_frame_host = web_ui()->GetRenderFrameHost();
   WebUIBrowserPageHandler::CreateForRenderFrameHost(*render_frame_host,
                                                     std::move(receiver), this);
-}
-
-void WebUIBrowserUI::GetTabStripInset(GetTabStripInsetCallback callback) {
-  std::move(callback).Run(
-#if BUILDFLAG(IS_MAC)
-      // Values from BrowserFrameViewMac::GetCaptionButtonBounds()
-      (base::mac::MacOSVersion() >= 26'00'00) ? 76 : 82
-#else
-      0
-#endif
-  );
+  page_->OnPaintAsActiveChanged(
+      browser_window()->widget()->ShouldPaintAsActive());
 }
 
 void WebUIBrowserUI::CreatePageHandler(
@@ -237,18 +288,21 @@ void WebUIBrowserUI::CreatePageHandler(
 void WebUIBrowserUI::CreatePageHandler(
     mojo::PendingRemote<extensions_bar::mojom::Page> page,
     mojo::PendingReceiver<extensions_bar::mojom::PageHandler> receiver) {
-  static_cast<WebUIBrowserExtensionsContainer*>(
+  static_cast<WebUIToolbarExtensionsContainer*>(
       ExtensionsContainer::From(*browser()))
       ->Bind(std::move(page), std::move(receiver));
 }
 
-const std::vector<ui::ElementIdentifier>&
-WebUIBrowserUI::GetKnownElementIdentifiers() const {
-  static const std::vector<ui::ElementIdentifier> kKnownElementIdentifiers{
-      kContentsContainerViewElementId, kExtensionsMenuButtonElementId,
-      kLocationBarElementId,           kLocationIconElementId,
-      kToolbarAppMenuButtonElementId,  kToolbarAvatarButtonElementId};
-  return kKnownElementIdentifiers;
+std::vector<ui::ElementIdentifier> WebUIBrowserUI::GetKnownElementIdentifiers()
+    const {
+  static constexpr auto kKnownElementIdentifiers =
+      std::to_array<ui::ElementIdentifier>(
+          {kContentsContainerViewElementId, kExtensionsMenuButtonElementId,
+           kToolbarActionViewElementId, kExtensionsRequestAccessButtonElementId,
+           kLocationBarElementId, kLocationIconElementId,
+           kToolbarAppMenuButtonElementId, kToolbarAvatarButtonElementId,
+           kToolbarBackButtonElementId, kToolbarForwardButtonElementId});
+  return base::ToVector(kKnownElementIdentifiers);
 }
 
 void WebUIBrowserUI::BookmarkBarStateChanged(
@@ -261,18 +315,18 @@ void WebUIBrowserUI::BookmarkBarStateChanged(
 }
 
 void WebUIBrowserUI::ShowSidePanel(SidePanelEntryKey side_panel_entry_key) {
-  // Create guest contents.
+  // Create side panel contents.
   WebUIBrowserSidePanelUI* side_panel_ui =
       browser_window()->GetWebUIBrowserSidePanelUI();
   content::WebContents* web_contents =
       side_panel_ui->GetWebContentsForId(side_panel_entry_key.id());
   web_contents->SetColorProviderSource(browser_window());
   CHECK(web_contents);
-  auto* guest_handle =
-      guest_contents::GuestContentsHandle::CreateForWebContents(web_contents);
+  auto* embedded_handle =
+      surface_embed::SurfaceEmbedHandle::CreateForWebContents(web_contents);
 
   // Notify JS.
-  page_->ShowSidePanel(guest_handle->id(),
+  page_->ShowSidePanel(embedded_handle->id(),
                        SidePanelEntryIdToTitle(side_panel_entry_key.id()));
 }
 

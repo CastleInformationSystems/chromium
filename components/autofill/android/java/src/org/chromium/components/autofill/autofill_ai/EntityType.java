@@ -29,9 +29,17 @@ public class EntityType {
     private final boolean mIsEnabled;
     // Used to sort entity types and groups and as title of each entity group in the list of
     // entities.
+    // Whether this entity type can be stored in Google Wallet.
+    // Note, this is currently behind `kAutofillAiWalletPrivatePasses` feature flag.
+    private final boolean mIsEligibleForWalletStorage;
+    // Whether this entity type supports masked storage.
+    // TODO(crbug.com/501037715): Rename to `mIsWalletPrivatePass`.
+    private final boolean mIsMaskedStorageSupported;
     private final String mTypeNameAsString;
     // Used for histogram recording.
     private final String mTypeNameAsMetricsString;
+    // Used to display entity sections in settings.
+    private final String mTypeNameSectionTitleString;
     // Used as title in the add entity dialog.
     private final String mAddEntityTypeString;
     // Used as title in the edit entity dialog.
@@ -48,8 +56,11 @@ public class EntityType {
             @EntityTypeName int typeName,
             boolean isReadOnly,
             boolean isEnabled,
+            boolean isEligibleForWalletStorage,
+            boolean isMaskedStorageSupported,
             @JniType("std::u16string") String typeNameAsString,
             @JniType("std::string") String typeNameAsMetricsString,
+            @JniType("std::string") String typeNameSectionTitleString,
             @JniType("std::string") String addEntityTypeString,
             @JniType("std::string") String editEntityTypeString,
             @JniType("std::string") String deleteEntityTypeString,
@@ -60,8 +71,11 @@ public class EntityType {
         mTypeName = typeName;
         mIsReadOnly = isReadOnly;
         mIsEnabled = isEnabled;
+        mIsEligibleForWalletStorage = isEligibleForWalletStorage;
+        mIsMaskedStorageSupported = isMaskedStorageSupported;
         mTypeNameAsString = typeNameAsString;
         mTypeNameAsMetricsString = typeNameAsMetricsString;
+        mTypeNameSectionTitleString = typeNameSectionTitleString;
         mAddEntityTypeString = addEntityTypeString;
         mEditEntityTypeString = editEntityTypeString;
         mDeleteEntityTypeString = deleteEntityTypeString;
@@ -84,12 +98,26 @@ public class EntityType {
         return mIsEnabled;
     }
 
+    @CalledByNative
+    public boolean isEligibleForWalletStorage() {
+        return mIsEligibleForWalletStorage;
+    }
+
+    @CalledByNative
+    public boolean isMaskedStorageSupported() {
+        return mIsMaskedStorageSupported;
+    }
+
     public String getTypeNameAsString() {
         return mTypeNameAsString;
     }
 
     public String getTypeNameAsMetricsString() {
         return mTypeNameAsMetricsString;
+    }
+
+    public String getTypeNameSectionTitleString() {
+        return mTypeNameSectionTitleString;
     }
 
     public String getAddEntityTypeString() {

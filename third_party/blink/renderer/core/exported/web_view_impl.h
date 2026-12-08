@@ -33,10 +33,12 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
-#include "base/debug/stack_trace.h"
 #include "base/gtest_prod_util.h"
+#include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ref.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/observer_list.h"
 #include "build/build_config.h"
@@ -104,14 +106,6 @@ class WebViewClient;
 class WebFrameWidgetImpl;
 
 enum class FullscreenRequestType;
-
-namespace mojom {
-namespace blink {
-class TextAutosizerPageInfo;
-}
-}  // namespace mojom
-
-using PaintHoldingCommitTrigger = cc::PaintHoldingCommitTrigger;
 
 class CORE_EXPORT WebViewImpl final : public WebView,
                                       public mojom::blink::PageBroadcast {
@@ -185,7 +179,8 @@ class CORE_EXPORT WebViewImpl final : public WebView,
   gfx::Size ContentsPreferredMinimumSize() override;
   void UpdatePreferredSize() override;
   void EnablePreferredSizeChangedMode() override;
-  void SetZoomFactorForDeviceScaleFactor(float) override;
+  void SetZoomFactorForDeviceScaleFactor(float device_scale_factor,
+                                         float text_scale_multiplier) override;
   float ZoomFactorForViewportLayout() override {
     // This returns the zoom factor to use when determining the layout width
     // while processing the viewport meta tag. We use only the device scale
@@ -201,6 +196,10 @@ class CORE_EXPORT WebViewImpl final : public WebView,
     return compositor_device_scale_factor_override_
                ? compositor_device_scale_factor_override_
                : zoom_factor_for_device_scale_factor_;
+  }
+  float ZoomFactorForViewportLayoutWithoutTextScale() override {
+    return ZoomFactorForViewportLayout() /
+           zoom_factor_for_text_scale_multiplier_;
   }
   bool AutoResizeMode() override;
   void EnableAutoResizeForTesting(const gfx::Size& min_window_size,
@@ -266,6 +265,9 @@ class CORE_EXPORT WebViewImpl final : public WebView,
   void SetBaseBackgroundColorOverrideTransparent(bool override_to_transparent);
   void SetBaseBackgroundColorOverrideForInspector(std::optional<SkColor>);
 
+  // Called when the text-scale meta tag is added or removed
+  void OnTextScaleMetaTagPresentChanged();
+
   // Resize the WebView. You likely should be using
   // MainFrameWidget()->Resize instead.
   void Resize(const gfx::Size&);
@@ -297,6 +299,7 @@ class CORE_EXPORT WebViewImpl final : public WebView,
       mojom::blink::PrerenderPageActivationParamsPtr
           prerender_page_activation_params,
       ActivatePrerenderedPageCallback callback) override;
+  void UpgradePrerenderUntilScriptToFullPrerender() override;
   void UpdateWebPreferences(
       const blink::web_pref::WebPreferences& preferences) override;
   void UpdateRendererPreferences(
@@ -316,8 +319,6 @@ class CORE_EXPORT WebViewImpl final : public WebView,
       override;
   void UpdatePageBrowsingContextGroup(
       const base::UnguessableToken& browsing_context_group_token) override;
-  void SetPageAttributionSupport(
-      network::mojom::AttributionSupport support) override;
   void UpdateColorProviders(
       const ColorProviderColorMaps& color_provider_colors) override;
   void SetSupportsDraggableRegions(bool supports_draggable_regions) override;
@@ -325,6 +326,7 @@ class CORE_EXPORT WebViewImpl final : public WebView,
   void DispatchPersistedPageshow(base::TimeTicks navigation_start);
   void DispatchPagehide(mojom::blink::PagehideDispatch pagehide_dispatch);
   void HookBackForwardCacheEviction(bool hook);
+  void FlushRestoreCallbacks();
 
   float DefaultMinimumPageScaleFactor() const;
   float DefaultMaximumPageScaleFactor() const;
@@ -422,9 +424,6 @@ class CORE_EXPORT WebViewImpl final : public WebView,
   void DidChangeContentsSize();
   void PageScaleFactorChanged();
   void OutermostMainFrameScrollOffsetChanged();
-  void TextAutosizerPageInfoChanged(
-      const mojom::blink::TextAutosizerPageInfo& page_info);
-
   bool ShouldAutoResize() const { return should_auto_resize_; }
 
   gfx::Size MinAutoSize() const { return min_auto_size_; }
@@ -545,6 +544,11 @@ class CORE_EXPORT WebViewImpl final : public WebView,
   void DidEnterFullscreen();
   void DidExitFullscreen();
 
+  // Called when a pending fullscreen request was not granted by the browser
+  // (e.g. if an entry and exit coalesced while visual property updates were
+  // being throttled). Rejects any pending request and resets state to kInitial.
+  void DidFailToEnterFullscreen();
+
   // Called when some JS code has instructed the window associated to the main
   // frame to close, which will result in a request to the browser to close the
   // Widget associated to it.
@@ -585,10 +589,16 @@ class CORE_EXPORT WebViewImpl final : public WebView,
   // browser has processed it.
   void SendWindowRectToMainFrameHost(const gfx::Rect& bounds,
                                      base::OnceClosure ack_callback);
+  void SendMoveWindowToMainFrameHost(const gfx::Point& origin,
+                                     base::OnceClosure ack_callback);
+  void SendResizeWindowToMainFrameHost(const gfx::Size& size,
+                                       base::OnceClosure ack_callback);
 
   // Tells the browser that another page has accessed the DOM of the initial
   // empty document of a main frame.
   void DidAccessInitialMainDocument();
+  void DidChangeThemeColor(std::optional<SkColor> theme_color);
+  void DidChangeBackgroundColor(SkColor4f background_color, bool color_adjust);
 
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
   // Additional Windowing Controls API.
@@ -601,11 +611,6 @@ class CORE_EXPORT WebViewImpl final : public WebView,
   void Restore(WindowingControlsChangeCallback);
   // Sends window.setResizable() requests to the browser window.
   void SetResizable(bool resizable, WindowingControlsChangeCallback);
-
-  // Resolve promises to window functions above.
-  void OnWindowShowStateChanged(ui::mojom::blink::WindowShowState old_state,
-                                ui::mojom::blink::WindowShowState new_state);
-  void OnResizableChanged(bool new_resizable);
 #endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 
   // TODO(crbug.com/1149992): This is called from the associated widget and this
@@ -631,7 +636,11 @@ class CORE_EXPORT WebViewImpl final : public WebView,
   void DidFirstVisuallyNonEmptyPaint();
 
   // Called once the first contentful paint happens on the main frame.
-  void OnFirstContentfulPaint(const base::TimeDelta& duration);
+  void OnFirstContentfulPaint(const base::TimeTicks& presentation_time);
+
+  // Called when the outermost main frame's largest contentful paint candidate
+  // changed.
+  void OnLargestContentfulPaint(const base::TimeTicks& presentation_time);
 
   scheduler::WebAgentGroupScheduler& GetWebAgentGroupScheduler();
 
@@ -706,10 +715,6 @@ class CORE_EXPORT WebViewImpl final : public WebView,
   // browser.
   void DoDeferredCloseWindowSoon();
 
-#if BUILDFLAG(IS_CHROMEOS)
-  void UpdateUseOverlayScrollbar(bool use_overlay_scrollbar);
-#endif
-
   WebViewImpl(
       WebViewClient*,
       mojom::blink::PageVisibilityState visibility,
@@ -750,10 +755,10 @@ class CORE_EXPORT WebViewImpl final : public WebView,
 
   LocalFrame* FocusedLocalFrameInWidget() const;
 
-  // Clear focus and text input state of the page. If there was a focused
-  // element, this will trigger updates to observers and send focus, selection,
-  // and text input-related events.
-  void RemoveFocusAndTextInputState();
+  // Clear text input state of the page, and optionally clear DOM focus too.
+  // If there was a focused element, this may trigger updates to observers and
+  // send focus, selection, and text input-related events.
+  void RemoveFocusAndTextInputState(bool clear_focus);
 
   // Finds the zoom and scroll parameters for zooming into an editable element
   // with bounds |element_bounds_in_root_frame| and caret bounds
@@ -799,22 +804,6 @@ class CORE_EXPORT WebViewImpl final : public WebView,
   void UpdateWidgetZoomFactors();
   void UpdateInspectorDeviceScaleFactorOverride();
 
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
-  // Additional Windowing Controls API helpers.
-  void WasMaximized();
-  void WasMinimized();
-  void WasRestored();
-
-  enum class WindowShowStateChangeType {
-    kMaximize,
-    kMinimize,
-    kRestore,
-  };
-  void PostDelayedRejectionForAWCPromise(uint64_t id);
-  void RejectAWCPromise(uint64_t id);
-  void HandleWindowShowStateChangeCallbackWith(WindowShowStateChangeType type);
-#endif
-
   // A value provided by the browser to state that all Widgets in this
   // WebView's frame tree will never be user-visible and thus never need to
   // produce pixels for display. This is separate from Page visibility, as
@@ -826,7 +815,8 @@ class CORE_EXPORT WebViewImpl final : public WebView,
   const bool widgets_never_composited_;
 
   // Can be null (e.g. unittests, shared workers, etc).
-  WebViewClient* web_view_client_;
+  raw_ptr<WebViewClient, UnprotectedInRelease | DanglingUntriaged>
+      web_view_client_;
   Persistent<ChromeClient> chrome_client_;
   Persistent<Page> page_;
 
@@ -837,6 +827,9 @@ class CORE_EXPORT WebViewImpl final : public WebView,
   // contents [e.g. to accomodate a keyboard] without forcing the web page to
   // relayout. For more details, see the header for the VisualViewport class.
   gfx::Size size_;
+  // Size before internal scroll-width autosize measurements, used to report
+  // only a stable size change.
+  std::optional<gfx::Size> size_before_suppressed_autosize_;
   // If true, automatically resize the layout view around its content.
   bool should_auto_resize_ = false;
   // The lower bound on the size when auto-resizing.
@@ -885,6 +878,10 @@ class CORE_EXPORT WebViewImpl final : public WebView,
 
   // Additional zoom factor used to scale the content by device scale factor.
   double zoom_factor_for_device_scale_factor_ = 1.;
+
+  // The portion of |zoom_factor_for_device_scale_factor_| that is due to the
+  // system text scale factor.
+  double zoom_factor_for_text_scale_multiplier_ = 1.f;
 
   // This value, when multiplied by the font scale factor, gives the maximum
   // page scale that can result from automatic zooms.
@@ -1019,34 +1016,24 @@ class CORE_EXPORT WebViewImpl final : public WebView,
   ui::mojom::blink::VirtualKeyboardMode virtual_keyboard_mode_ =
       ui::mojom::blink::VirtualKeyboardMode::kUnset;
 
-  scheduler::WebAgentGroupScheduler& web_agent_group_scheduler_;
-
-  // TODO(crbug.com/1499519): Remove this temporary debugging.
-  std::optional<base::debug::StackTrace> close_task_posted_stack_trace_;
-  std::optional<base::debug::StackTrace> close_called_stack_trace_;
-  std::optional<base::debug::StackTrace> close_window_called_stack_trace_;
+  const raw_ref<scheduler::WebAgentGroupScheduler,
+                UnprotectedInRelease | DanglingUntriaged>
+      web_agent_group_scheduler_;
 
   // Indicates whether the page supports draggable regions via the app-region
   // CSS property.
   bool supports_draggable_regions_ = false;
 
+  // True if the most recent navigation was a bfcache restoration. This is used
+  // to skip Blink-side scroll restoration to avoid conflicts with the cache's
+  // native restoration. Reset on each lifecycle update.
+  bool last_page_lifecycle_state_update_restored_from_bfcache_ = false;
+
+  // Whether we're currently in Close().
+  bool is_closing_ = false;
+
   // All the registered observers.
   base::ObserverList<WebViewObserver> observers_;
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
-  struct WindowShowStateCallbackData {
-    uint64_t id;
-    WindowShowStateChangeType requested_action;
-    WindowingControlsChangeCallback callback;
-  };
-  std::optional<WindowShowStateCallbackData> window_show_state_change_callback_;
-
-  struct SetResizableCallbackData {
-    uint64_t id;
-    bool requested_resizable;
-    WindowingControlsChangeCallback callback;
-  };
-  std::optional<SetResizableCallbackData> set_resizable_change_callback_;
-#endif
 };
 
 // WebView is always implemented by WebViewImpl, so explicitly allow the

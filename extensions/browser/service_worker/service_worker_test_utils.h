@@ -16,11 +16,14 @@
 #include "base/scoped_observation.h"
 #include "content/public/browser/service_worker_context_observer.h"
 #include "content/public/browser/storage_partition.h"
+#include "extensions/browser/events/listener_registration_phase_map.h"
 #include "extensions/browser/process_manager.h"
 #include "extensions/browser/process_manager_observer.h"
 #include "extensions/browser/service_worker/service_worker_task_queue.h"
 #include "extensions/common/extension_id.h"
+#include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/service_worker/service_worker_status_code.h"
+#include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "url/gurl.h"
 
 namespace content {
@@ -34,6 +37,20 @@ namespace service_worker_test_utils {
 // Get the ServiceWorkerContext for the `browser_context`.
 content::ServiceWorkerContext* GetServiceWorkerContext(
     content::BrowserContext* browser_context);
+
+// Returns the state of the listener registration phase of the service worker
+// of `extension_id` in `browser_context`, or std::nullopt if no phase exists.
+std::optional<ListenerRegistrationPhaseMap::State>
+GetListenerRegistrationPhaseState(content::BrowserContext& browser_context,
+                                  const ExtensionId& extension_id);
+
+// Stops the service worker running for the given `sw_scope` and
+// `sw_storage_key`. Wait until it actually stops. Returns an assertion
+// result indicating success or failure.
+testing::AssertionResult StopServiceWorkerForScope(
+    content::ServiceWorkerContext* sw_context,
+    const GURL& sw_scope,
+    const blink::StorageKey& sw_storage_key);
 
 // A class for ServiceWorkerContextObserver events.
 // Note: This class only works well when there is a *single* service worker
@@ -104,7 +121,10 @@ class TestServiceWorkerContextObserver
   // ServiceWorkerContextObserverSynchronous:
   void OnStartWorkerMessageSentSync(int64_t version_id,
                                     const GURL& scope) override;
-  void OnStoppingSync(int64_t version_id, const GURL& scope) override;
+  void OnStoppingSync(
+      int64_t version_id,
+      const GURL& scope,
+      const blink::ServiceWorkerToken& service_worker_token) override;
 
   using RegistrationsMap = std::map<GURL, int>;
 
@@ -151,6 +171,7 @@ class UnregisterWorkerObserver : public ProcessManagerObserver {
 
   // ProcessManagerObserver:
   void OnStoppedTrackingServiceWorkerInstance(
+      content::BrowserContext& browser_context,
       const WorkerId& worker_id) override;
 
   // Waits for ProcessManager::UnregisterServiceWorker for `extension_id_`.
@@ -188,6 +209,8 @@ class TestServiceWorkerTaskQueueObserver
   void WaitForOnActivateExtension(const ExtensionId& extension_id);
   bool WaitForRegistrationMismatchMitigation(const ExtensionId& extension_id);
   void WaitForUntrackServiceWorkerState(const GURL& scope);
+  void WaitForWorkerUnregistered(const ExtensionId& extension_id);
+  void WaitForWorkerRegistrationStarted(const ExtensionId& extension_id);
 
   std::optional<bool> WillRegisterServiceWorker(
       const ExtensionId& extension_id) const;
@@ -209,6 +232,8 @@ class TestServiceWorkerTaskQueueObserver
   void RendererDidStopServiceWorkerContext(
       const ExtensionId& extension_id) override;
   void UntrackServiceWorkerState(const GURL& scope) override;
+  void WorkerUnregistered(const ExtensionId& extension_id) override;
+  void OnWorkerRegistrationStarted(const ExtensionId& extension_id) override;
 
  private:
   std::map<ExtensionId, bool> activated_map_;
@@ -227,11 +252,19 @@ class TestServiceWorkerTaskQueueObserver
 
   std::set<GURL> untracked_set_;
 
+  std::set<ExtensionId> unregistered_set_;
+
+  std::set<ExtensionId> registration_started_set_;
+
   base::OnceClosure quit_closure_;
 
   base::OnceClosure started_quit_closure_;
 
   base::OnceClosure untrack_quit_closure_;
+
+  base::OnceClosure unregistered_quit_closure_;
+
+  base::OnceClosure registration_started_quit_closure_;
 };
 
 }  // namespace service_worker_test_utils

@@ -14,6 +14,7 @@
 #include "base/time/time.h"
 #include "chrome/browser/ui/webui/signin/signin_utils.h"
 #include "components/keyed_service/core/keyed_service.h"
+#include "components/signin/core/browser/account_preview_data_service.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "google_apis/gaia/core_account_id.h"
 #include "third_party/skia/include/core/SkColor.h"
@@ -22,14 +23,16 @@ namespace content {
 class WebContents;
 }
 
-struct AccountInfo;
-class Browser;
+class AccountInfo;
+class BrowserWindowInterface;
 class SigninUIError;
 
 // Outcome of the interception heuristic (decision whether the interception
 // bubble is shown or not).
 // These values are persisted to logs. Entries should not be renumbered and
 // numeric values should never be reused.
+//
+// LINT.IfChange(SigninInterceptionHeuristicOutcome)
 enum class SigninInterceptionHeuristicOutcome {
   // Interception succeeded:
   kInterceptProfileSwitch = 0,
@@ -37,8 +40,8 @@ enum class SigninInterceptionHeuristicOutcome {
   kInterceptEnterprise = 2,
 
   // Interception aborted:
-  // This is a "Sync" sign in and not a "web" sign in.
-  kAbortSyncSignin = 3,
+  // This is a sign in to Chrome flow and not a "web" sign in.
+  kAbortChromeSignin = 3,
   // Another interception is already in progress.
   kAbortInterceptInProgress = 4,
   // This is not a new account (reauth).
@@ -89,9 +92,12 @@ enum class SigninInterceptionHeuristicOutcome {
   kAbortNotFirstAccountButNoPrimaryAccount = 21,
   // The profile management disclaimer service is already handling an account.
   kAbortDisclaimerServiceInProgress = 22,
+  // Account is already connected to the primary account.
+  kAbortAccountConnected = 23,
 
-  kMaxValue = kAbortDisclaimerServiceInProgress,
+  kMaxValue = kAbortAccountConnected,
 };
+// LINT.ThenChange(//tools/metrics/histograms/metadata/signin/enums.xml:SigninInterceptHeuristicOutcome)
 
 // Returns whether the heuristic outcome is a success (the signin should be
 // intercepted).
@@ -157,7 +163,10 @@ class WebSigninInterceptor {
     kEnterpriseAcceptManagement,
     kProfileSwitchForced,
     kChromeSignin,
-    kEnterpriseOIDC
+    kEnterpriseOIDC,
+    // Used when displaying the Chrome Signin bubble directly (e.g. from the
+    // 3-dots menu) rather than from a web sign-in interception.
+    kChromeSigninNonIntercept,
   };
 
   // Delegate class responsible for showing the various interception UIs.
@@ -165,16 +174,26 @@ class WebSigninInterceptor {
    public:
     // Parameters for interception bubble UIs.
     struct BubbleParameters {
-      BubbleParameters(SigninInterceptionType interception_type,
-                       AccountInfo intercepted_account,
-                       AccountInfo primary_account,
-                       SkColor profile_highlight_color = SkColor(),
-                       bool show_link_data_option = false,
-                       bool show_managed_disclaimer = false);
+      BubbleParameters(
+          SigninInterceptionType interception_type,
+          AccountInfo intercepted_account,
+          AccountInfo primary_account,
+          SkColor profile_highlight_color = SkColor(),
+          bool show_link_data_option = false,
+          bool show_managed_disclaimer = false,
+          std::optional<
+              signin::AccountPreviewDataService::AccountPreviewPreference>
+              account_preview_preference = std::nullopt,
+          std::optional<base::TimeDelta> account_preview_fetch_duration =
+              std::nullopt);
 
       BubbleParameters(const BubbleParameters& copy);
       BubbleParameters& operator=(const BubbleParameters&);
       ~BubbleParameters();
+
+      // Returns true if the bubble is a Chrome Signin bubble (`kChromeSignin`
+      // or `kChromeSigninNonIntercept`).
+      bool IsChromeSignin() const;
 
       SigninInterceptionType interception_type;
       AccountInfo intercepted_account;
@@ -182,11 +201,16 @@ class WebSigninInterceptor {
       SkColor profile_highlight_color;
       bool show_link_data_option;
       bool show_managed_disclaimer;
+      std::optional<signin::AccountPreviewDataService::AccountPreviewPreference>
+          account_preview_preference;
+      std::optional<base::TimeDelta> account_preview_fetch_duration;
     };
 
     virtual ~Delegate() = default;
 
     // Returns whether the `web_contents` supports signin interception.
+    // Interception is supported in normal browser windows and popup windows
+    // (which support modal enterprise interception), but not in web apps.
     virtual bool IsSigninInterceptionSupported(
         const content::WebContents& web_contents) = 0;
 
@@ -218,7 +242,7 @@ class WebSigninInterceptor {
     // Shows the first run experience for `account_id` in `browser` opened for
     // a newly created profile.
     virtual void ShowFirstRunExperienceInNewProfile(
-        Browser* browser,
+        BrowserWindowInterface* browser,
         const CoreAccountId& account_id,
         SigninInterceptionType interception_type) = 0;
 

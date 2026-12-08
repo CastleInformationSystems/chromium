@@ -11,11 +11,13 @@
 #include "components/content_settings/core/common/content_settings_types.h"
 #include "components/permissions/android/permission_prompt/permission_prompt_android.h"
 #include "components/permissions/features.h"
+#include "components/permissions/permission_uma_constants.h"
 #include "components/permissions/permission_uma_util.h"
 #include "components/permissions/permission_util.h"
 #include "components/permissions/permissions_client.h"
 #include "components/permissions/resolvers/permission_prompt_options.h"
 #include "content/public/browser/web_contents.h"
+#include "third_party/jni_zero/jni_zero.h"
 #include "ui/android/window_android.h"
 #include "ui/base/models/image_model.h"
 #include "ui/gfx/android/java_bitmap.h"
@@ -42,17 +44,16 @@ void PermissionDialogJavaDelegate::CreateJavaDelegate(
   bool is_one_time = PermissionUtil::DoesSupportTemporaryGrants(
       permission_prompt_->GetContentSettingType(0));
   j_delegate_.Reset(Java_PermissionDialogDelegate_create(
-      env, reinterpret_cast<uintptr_t>(owner),
+      env, jni_zero::MakeRaw(owner),
       web_contents->GetTopLevelNativeWindow()->GetJavaObject(),
       permission_prompt_->GetContentSettingTypes(env),
       PermissionsClient::Get()->MapToJavaDrawableId(
           permission_prompt_->GetIconId()),
-      ConvertUTF16ToJavaString(
-          env, permission_prompt_->GetAnnotatedMessageText().text),
+      permission_prompt_->GetAnnotatedMessageText().text,
       permission_prompt_->GetBoldRanges(env),
-      permission_prompt_->GetPositiveButtonText(env, is_one_time),
-      permission_prompt_->GetNegativeButtonText(env, is_one_time),
-      permission_prompt_->GetPositiveEphemeralButtonText(env, is_one_time),
+      permission_prompt_->GetPositiveButtonText(is_one_time),
+      permission_prompt_->GetNegativeButtonText(is_one_time),
+      permission_prompt_->GetPositiveEphemeralButtonText(is_one_time),
       /*showPositiveNonEphemeralAsFirstButton=*/is_one_time,
       static_cast<int>(permission_prompt_->GetEmbeddedPromptVariant())));
 }
@@ -118,6 +119,14 @@ void PermissionDialogJavaDelegate::NotifyPermissionAllowed() {
   Java_PermissionDialogDelegate_notifyPermissionAllowed(env, j_delegate_);
 }
 
+void PermissionDialogJavaDelegate::ClearNativePtr() {
+  if (!j_delegate_) {
+    return;
+  }
+  JNIEnv* env = base::android::AttachCurrentThread();
+  Java_PermissionDialogDelegate_clearNativePtr(env, j_delegate_);
+}
+
 void PermissionDialogJavaDelegate::UpdateDialog() {
   CHECK(permission_prompt_->GetEmbeddedPromptVariant() !=
         EmbeddedPermissionPromptFlowModel::Variant::kUninitialized);
@@ -128,12 +137,11 @@ void PermissionDialogJavaDelegate::UpdateDialog() {
       env, j_delegate_, permission_prompt_->GetContentSettingTypes(env),
       PermissionsClient::Get()->MapToJavaDrawableId(
           permission_prompt_->GetIconId()),
-      ConvertUTF16ToJavaString(
-          env, permission_prompt_->GetAnnotatedMessageText().text),
+      permission_prompt_->GetAnnotatedMessageText().text,
       permission_prompt_->GetBoldRanges(env),
-      permission_prompt_->GetPositiveButtonText(env, is_one_time),
-      permission_prompt_->GetNegativeButtonText(env, is_one_time),
-      permission_prompt_->GetPositiveEphemeralButtonText(env, is_one_time),
+      permission_prompt_->GetPositiveButtonText(is_one_time),
+      permission_prompt_->GetNegativeButtonText(is_one_time),
+      permission_prompt_->GetPositiveEphemeralButtonText(is_one_time),
       /*showPositiveNonEphemeralAsFirstButton=*/is_one_time,
       static_cast<int>(permission_prompt_->GetEmbeddedPromptVariant()));
 }
@@ -202,21 +210,10 @@ void PermissionDialogDelegate::SystemPermissionResolved(JNIEnv* env,
 
 void PermissionDialogDelegate::Dismissed(JNIEnv* env, int dismissalType) {
   CHECK(permission_prompt_);
-  std::vector<ContentSettingsType> content_settings_types;
-  for (size_t i = 0; i < permission_prompt_->PermissionCount(); ++i) {
-    ContentSettingsType type = permission_prompt_->GetContentSettingType(i);
-    // Not all request types have an associated ContentSettingsType.
-    if (type == ContentSettingsType::DEFAULT) {
-      break;
-    }
-    content_settings_types.push_back(type);
-  }
-
-  if (content_settings_types.size() == permission_prompt_->PermissionCount()) {
-    PermissionUmaUtil::RecordDismissalType(
-        content_settings_types, permission_prompt_->GetPromptDisposition(),
-        static_cast<DismissalType>(dismissalType));
-  }
+  PermissionUmaUtil::RecordDismissalType(
+      permission_prompt_->Requests(),
+      permission_prompt_->GetPromptDisposition(),
+      static_cast<DismissalType>(dismissalType));
 
   if (!permission_prompt_->IsShowing()) {
     // This probably happens synchronously when creating the
@@ -226,13 +223,17 @@ void PermissionDialogDelegate::Dismissed(JNIEnv* env, int dismissalType) {
     // But, all the underlying data associated with it will get wiped.
     // So, we destroy the Java delegate and use the `IsJavaDelegateDestroyed`
     // signal as a way to tell if the `PermissionPrompt` creation failed.
-    DestroyJavaDelegate();
+
+    // Delete asynchronously to avoid re-entrancy issues.
+    java_delegate_->ClearNativePtr();
+    base::SequencedTaskRunner::GetCurrentDefault()->DeleteSoon(
+        FROM_HERE, std::move(java_delegate_));
   }
   permission_prompt_->Dismiss(prompt_options_);
 }
 
 void PermissionDialogDelegate::Destroy(JNIEnv* env) {
-  DestroyJavaDelegate();
+  java_delegate_.reset();
 }
 
 void PermissionDialogDelegate::NotifyPermissionAllowed() {
@@ -306,6 +307,15 @@ int32_t PermissionDialogDelegate::GetInitialGeolocationAccuracySelection(
            ContentSettingsType::GEOLOCATION_WITH_OPTIONS);
   return static_cast<int>(
       permission_prompt_->GetInitialGeolocationAccuracySelection());
+}
+
+int PermissionDialogDelegate::GetGeolocationPromptType(JNIEnv* env) const {
+  CHECK(permission_prompt_);
+  CHECK_EQ(permission_prompt_->PermissionCount(), 1u);
+  CHECK_EQ(permission_prompt_->GetContentSettingType(0),
+           ContentSettingsType::GEOLOCATION_WITH_OPTIONS);
+  return static_cast<int>(
+      permission_prompt_->GetGeolocationPromptType().value());
 }
 
 }  // namespace permissions

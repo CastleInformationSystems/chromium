@@ -3,8 +3,8 @@
 # found in the LICENSE file.
 
 import("//build/config/cast.gni")
-import("//build/config/chromeos/ui_mode.gni")
 import("//build/config/ui.gni")
+import("//components/vrp_flags/features.gni")
 import("//content/common/features.gni")
 import("//media/media_options.gni")
 import("//printing/buildflags/buildflags.gni")
@@ -60,8 +60,6 @@ target(link_target_type, "renderer") {
     "client_navigation_throttler.h",
     "content_security_policy_util.cc",
     "content_security_policy_util.h",
-    "discardable_memory_utils.cc",
-    "discardable_memory_utils.h",
     "document_state.cc",
     "document_state.h",
     "dom_automation_controller.cc",
@@ -96,8 +94,8 @@ target(link_target_type, "renderer") {
     "media/renderer_web_media_player_delegate.h",
     "media/renderer_webaudiodevice_impl.cc",
     "media/renderer_webaudiodevice_impl.h",
-    "memory_coordinator/renderer_memory_coordinator_policy.cc",
-    "memory_coordinator/renderer_memory_coordinator_policy.h",
+    "memory_coordinator/last_resort_gc_policy.cc",
+    "memory_coordinator/last_resort_gc_policy.h",
     "memory_reclaimer_pressure_listener.cc",
     "memory_reclaimer_pressure_listener.h",
     "mhtml_handle_writer.cc",
@@ -239,7 +237,6 @@ target(link_target_type, "renderer") {
     "//cc/mojom",
     "//cc/paint",
     "//components/discardable_memory/client",
-    "//components/history/core/browser:features",
     "//components/input",
     "//components/metrics",
     "//components/metrics:single_sample_metrics",
@@ -250,6 +247,7 @@ target(link_target_type, "renderer") {
     "//components/variations/net",
     "//components/viz/client",
     "//components/viz/common",
+    "//components/vrp_flags:buildflags",
     "//content:content_resources",
     "//content/child",
     "//content/common",
@@ -259,7 +257,6 @@ target(link_target_type, "renderer") {
     "//content/gpu:gpu_sources",
     "//content/public/child:child_sources",
     "//content/public/common:buildflags",
-    "//content/services/auction_worklet",
     "//crypto",
     "//device/base/synchronization",
     "//device/gamepad/public/cpp:shared_with_blink",
@@ -297,12 +294,12 @@ target(link_target_type, "renderer") {
     "//services/service_manager/public/mojom",
     "//services/tracing/public/cpp",
     "//services/viz/public/cpp/gpu",
+    "//services/webnn/public/cpp",
     "//skia",
     "//storage/common",
     "//third_party/blink/public:blink",
     "//third_party/blink/public:buildflags",
     "//third_party/blink/public/common",
-    "//third_party/blink/public/platform/media",
     "//third_party/boringssl",
     "//third_party/icu",
     "//third_party/libyuv",
@@ -325,7 +322,6 @@ target(link_target_type, "renderer") {
     "//url",
     "//v8",
   ]
-  allow_circular_includes_from = []
 
   if (is_android) {
     deps += [
@@ -344,6 +340,8 @@ target(link_target_type, "renderer") {
 
   if (enable_screen_ai_service) {
     sources += [
+      "accessibility/annotations/ax_canvas_annotator.cc",
+      "accessibility/annotations/ax_canvas_annotator.h",
       "accessibility/annotations/ax_main_node_annotator.cc",
       "accessibility/annotations/ax_main_node_annotator.h",
     ]
@@ -381,15 +379,6 @@ target(link_target_type, "renderer") {
     }
 
     if (is_castos || is_cast_android) {
-      if (enable_cast_audio_renderer) {
-        sources += [
-          "media/cast_renderer_factory.cc",
-          "media/cast_renderer_factory.h",
-        ]
-
-        deps += [ "//chromecast/media/audio:audio_renderer" ]
-      }
-
       deps += [ "//media/remoting:remoting_renderer" ]
     }
   }
@@ -431,31 +420,19 @@ target(link_target_type, "renderer") {
   if (enable_ipc_fuzzer) {
     configs += [ "//tools/ipc_fuzzer:ipc_fuzzer_config" ]
   }
+
+  if (enable_vrp_flags) {
+    deps += [
+      "//components/vrp_flags",
+      "//components/vrp_flags:mojom",
+    ]
+  }
 }
 
 # See comment at the top of //content/BUILD.gn for how this works.
 group("for_content_tests") {
   visibility = [
-    ":audio_decoder_fuzzer",
-    ":audio_decoder_fuzzer__apk__compile_java",
-    ":audio_decoder_fuzzer__apk__compile_resources",
-    ":audio_decoder_fuzzer__apk__create",
-    ":audio_decoder_fuzzer__apk__java",
-    ":audio_decoder_fuzzer__apk__java__dex",
-    ":audio_decoder_fuzzer__apk__java__header",
-    ":audio_decoder_fuzzer__apk__java__validate",
-    ":audio_decoder_fuzzer__library",
-    ":audio_decoder_fuzzer__library__jni_registration__native_sources",
-    ":content_security_policy_util_fuzzer",
-    ":content_security_policy_util_fuzzer__apk__compile_java",
-    ":content_security_policy_util_fuzzer__apk__compile_resources",
-    ":content_security_policy_util_fuzzer__apk__create",
-    ":content_security_policy_util_fuzzer__apk__java",
-    ":content_security_policy_util_fuzzer__apk__java__dex",
-    ":content_security_policy_util_fuzzer__apk__java__header",
-    ":content_security_policy_util_fuzzer__apk__java__validate",
-    ":content_security_policy_util_fuzzer__library",
-    ":content_security_policy_util_fuzzer__library__jni_registration__native_sources",
+    ":*",
     "//content/test/*",
     "//content/web_test:web_test_renderer_public_deps",
   ]
@@ -477,6 +454,16 @@ fuzzer_test("audio_decoder_fuzzer") {
     ":for_content_tests",
     "//content/test:test_support",
   ]
+  if (is_android) {
+    deps += [
+      # content::BlinkTestEnvironment from //content/test:test_support
+      # transitively requires org.chromium.ui.base.ResourceBundle for its
+      # execution on Android. //content/test:test_support is a static_library
+      # which wouldn't pass a java dependency to this target, thus the need of
+      # this here directly.
+      "//ui/android:ui_no_recycler_view_java",
+    ]
+  }
   seed_corpus = "//media/test/data"
 }
 
@@ -496,6 +483,16 @@ fuzzer_test("content_security_policy_util_fuzzer") {
     "//services/network/public/cpp",
     "//services/network/public/mojom",
   ]
+  if (is_android) {
+    deps += [
+      # content::BlinkTestEnvironment from //content/test:test_support
+      # transitively requires org.chromium.ui.base.ResourceBundle for its
+      # execution on Android. //content/test:test_support is a static_library
+      # which wouldn't pass a java dependency to this target, thus the need of
+      # adding this here directly.
+      "//ui/android:ui_no_recycler_view_java",
+    ]
+  }
   dict = "//testing/libfuzzer/fuzzers/dicts/content_security_policy.dict"
   seed_corpus = "//testing/libfuzzer/fuzzers/content_security_policy_corpus"
 }

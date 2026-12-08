@@ -132,7 +132,7 @@ Low-privilege processes include sandboxed utility processes and renderer
 processes with [Site Isolation](
 https://www.chromium.org/Home/chromium-security/site-isolation) (very good) or
 [origin isolation](
-https://cloud.google.com/docs/chrome-enterprise/policies/?policy=IsolateOrigins)
+https://chromeenterprise.google/policies/?policy=IsolateOrigins)
 (even better).
 
 ### Processing, Parsing, And Deserializing
@@ -164,7 +164,7 @@ Where possible, it's great to use a memory-safe language. The following
 memory-safe languages are approved for use in Chromium:
 * Java (on Android only)
 * Swift (on iOS only)
-* [Rust](../rust.md) (for [third-party use](
+* [Rust](../rust/README.md) (for [third-party use](
   ../adding_to_third_party.md#Rust))
 * JavaScript or WebAssembly (although we don't currently use them in
   high-privilege processes like the browser/gpu process)

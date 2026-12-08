@@ -6,18 +6,19 @@
 
 #include <sys/prctl.h>
 
+#include <algorithm>
+#include <array>
 #include <cassert>
 #include <type_traits>
 
-#include "third_party/jni_zero/generate_jni/JniInit_jni.h"
+#include "third_party/jni_zero/generate_jni/JniPtrImpl_jni.h"
+#include "third_party/jni_zero/generate_jni/JniRawPtrImpl_jni.h"
+#include "third_party/jni_zero/generate_jni/JniUniquePtrImpl_jni.h"
+#include "third_party/jni_zero/generate_jni/JniZero_jni.h"
 #include "third_party/jni_zero/jni_methods.h"
 #include "third_party/jni_zero/jni_zero_internal.h"
 #include "third_party/jni_zero/logging.h"
-
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/393091624): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
+#include "third_party/jni_zero/system_jni_unchecked_exceptions/ClassLoader_jni.h"
 
 #if defined(JNI_ZERO_MULTIPLEXING_ENABLED)
 extern const int64_t kJniZeroHashWhole;
@@ -36,56 +37,62 @@ static_assert(std::is_same<jlong, int64_t>::value);
 static_assert(std::is_same<jfloat, float>::value);
 static_assert(std::is_same<jdouble, double>::value);
 
+// Make sure our array type aliasing works.
+static_assert(std::is_same<JArray<jobject>, jobjectArray>::value);
+static_assert(std::is_same<JArray<bool>, jbooleanArray>::value);
+
 namespace jni_zero {
+namespace internal {
+RawPtrWrapFn g_raw_ptr_wrap_fn = nullptr;
+RawPtrReleaseFn g_raw_ptr_release_fn = nullptr;
+}  // namespace internal
+
+void SetRawPtrHooks(RawPtrWrapFn wrap_fn, RawPtrReleaseFn release_fn) {
+  internal::g_raw_ptr_wrap_fn = wrap_fn;
+  internal::g_raw_ptr_release_fn = release_fn;
+}
+
 namespace {
+
+
 // Until we fully migrate base's jni_android, we will maintain a copy of this
 // global here and will have base set this variable when it sets its own.
 JavaVM* g_jvm = nullptr;
 
-jclass (*g_class_resolver)(JNIEnv*, const char*, const char*) = nullptr;
+jclass (*g_class_resolver)(JNIEnv*, const char*) = nullptr;
+
+LeakedJavaGlobalRef<JClassLoader> g_class_loader = nullptr;
 
 void (*g_exception_handler_callback)(JNIEnv*) = nullptr;
 
-jclass GetClassInternal(JNIEnv* env,
-                        const char* class_name,
-                        const char* split_name) {
-  jclass clazz;
-  if (g_class_resolver != nullptr) {
-    clazz = g_class_resolver(env, class_name, split_name);
-  } else {
-    clazz = env->FindClass(class_name);
-  }
-  if (ClearException(env) || !clazz) {
-    JNI_ZERO_FLOG("Failed to find class %s", class_name);
-  }
-  return clazz;
+jclass DefaultClassResolver(JNIEnv* env, const char* class_name) {
+  JNI_ZERO_DCHECK(g_class_loader);
+  auto j_class_name = jni_zero::AdoptRef(env, env->NewStringUTF(class_name));
+  return g_class_loader->loadClass(env, j_class_name).Release();
 }
 
-jclass LazyGetClassInternal(JNIEnv* env,
-                            const char* class_name,
-                            const char* split_name,
-                            std::atomic<jclass>* atomic_class_id) {
-  jclass ret = nullptr;
-  auto local_ref = ScopedJavaLocalRef<jclass>::Adopt(
-      env, GetClassInternal(env, class_name, split_name));
-  jclass global_ref = static_cast<jclass>(env->NewGlobalRef(local_ref.obj()));
-  if (atomic_class_id->compare_exchange_strong(ret, global_ref,
-                                               std::memory_order_acq_rel)) {
-    // We intentionally leak the global ref since we are now storing it as a raw
-    // pointer in |atomic_class_id|.
-    ret = global_ref;
-  } else {
-    env->DeleteGlobalRef(global_ref);
-  }
-  return ret;
+jclass GetClassGlobalRef(JNIEnv* env, jobject obj) {
+  return static_cast<jclass>(env->NewGlobalRef(env->GetObjectClass(obj)));
 }
 
-jclass GetSystemClassGlobalRef(JNIEnv* env, const char* class_name) {
-  return static_cast<jclass>(env->NewGlobalRef(env->FindClass(class_name)));
+ScopedJavaLocalRef<jstring> CreationContextToJava(
+    JNIEnv* env,
+    const char* creation_context) {
+  if (!creation_context) {
+    return nullptr;
+  }
+  return AdoptRef(env, env->NewStringUTF(creation_context));
 }
 
 }  // namespace
 
+void JNI_JniZero_SetJniClassLoader(
+    JNIEnv* env,
+    const jni_zero::JavaRef<jobject>& classLoader) {
+  SetClassLoader(env, classLoader);
+}
+
+jclass g_class_loader_class = nullptr;
 jclass g_object_class = nullptr;
 jclass g_string_class = nullptr;
 LeakedJavaGlobalRef<jstring> g_empty_string = nullptr;
@@ -102,13 +109,13 @@ JNIEnv* AttachCurrentThread() {
     args.group = nullptr;
 
     // 16 is the maximum size for thread names on Android.
-    char thread_name[16];
-    int err = prctl(PR_GET_NAME, thread_name);
+    std::array<char, 16> thread_name;
+    int err = prctl(PR_GET_NAME, thread_name.data());
     if (err < 0) {
       JNI_ZERO_ELOG("prctl(PR_GET_NAME)");
       args.name = nullptr;
     } else {
-      args.name = thread_name;
+      args.name = thread_name.data();
     }
 
 #if defined(JNI_ZERO_IS_ROBOLECTRIC)
@@ -152,24 +159,38 @@ void InitVM(JavaVM* vm) {
   }
   g_jvm = vm;
   JNIEnv* env = AttachCurrentThread();
-  g_object_class = GetSystemClassGlobalRef(env, "java/lang/Object");
-  g_string_class = GetSystemClassGlobalRef(env, "java/lang/String");
-  g_empty_string.Reset(
-      env, ScopedJavaLocalRef<jstring>::Adopt(env, env->NewString(nullptr, 0)));
 #if defined(JNI_ZERO_MULTIPLEXING_ENABLED)
-  Java_JniInit_crashIfMultiplexingMisaligned(env, kJniZeroHashWhole,
-                                             kJniZeroHashPriority);
+  JniZeroJni::crashIfMultiplexingMisaligned(env, kJniZeroHashWhole,
+                                            kJniZeroHashPriority);
 #else
   // Mark as used when multiplexing not enabled.
-  (void)&Java_JniInit_crashIfMultiplexingMisaligned;
+  (void)&Java_JniZero_crashIfMultiplexingMisaligned;
 #endif
-  ScopedJavaLocalRef<jobjectArray> globals = Java_JniInit_init(env);
-  g_empty_list.Reset(env,
-                     ScopedJavaLocalRef<jobject>::Adopt(
-                         env, env->GetObjectArrayElement(globals.obj(), 0)));
-  g_empty_map.Reset(env,
-                    ScopedJavaLocalRef<jobject>::Adopt(
-                        env, env->GetObjectArrayElement(globals.obj(), 1)));
+  ScopedJavaLocalRef<JArray<jobject>> globals =
+      JniZeroJni::init(env, internal::g_raw_ptr_release_fn != nullptr);
+  jobject empty_list = env->GetObjectArrayElement(globals.obj(), 0);
+  jobject empty_map = env->GetObjectArrayElement(globals.obj(), 1);
+  jobject jni_class_loader = env->GetObjectArrayElement(globals.obj(), 2);
+
+  // Leak a few local refs since JNI will clean them up for us anyways.
+  g_empty_list.Reset(env, CreateLeaky(env, empty_list));
+  g_empty_map.Reset(env, CreateLeaky(env, empty_map));
+  g_empty_string.Reset(env, CreateLeaky(env, env->NewString(nullptr, 0)));
+
+  g_string_class = GetClassGlobalRef(env, g_empty_string.obj());
+  g_class_loader_class = GetClassGlobalRef(env, jni_class_loader);
+  g_object_class = static_cast<jclass>(
+      env->NewGlobalRef(env->GetSuperclass(g_string_class)));
+
+  if (!g_class_resolver) {
+    // Use ClassLoader.loadClass() rather than env->FindClass() because
+    // env->FindClass() uses the bootstrap classloader for threads created by
+    // native code (which leads to classes not being able to be found).
+    if (!g_class_loader) {
+      g_class_loader.Reset(env, CreateLeaky(env, jni_class_loader));
+    }
+    g_class_resolver = &DefaultClassResolver;
+  }
 }
 
 void DisableJvmForTesting() {
@@ -213,20 +234,21 @@ void CheckException(JNIEnv* env) {
   JNI_ZERO_FLOG("jni_zero crashing due to uncaught Java exception");
 }
 
-void SetClassResolver(jclass (*resolver)(JNIEnv*, const char*, const char*)) {
+void SetClassResolver(jclass (*resolver)(JNIEnv*, const char*)) {
   g_class_resolver = resolver;
 }
 
-ScopedJavaLocalRef<jclass> GetClass(JNIEnv* env,
-                                    const char* class_name,
-                                    const char* split_name) {
-  return ScopedJavaLocalRef<jclass>::Adopt(
-      env, GetClassInternal(env, class_name, split_name));
+void SetClassLoader(JNIEnv* env, const JavaRef<jobject>& class_loader) {
+  JNI_ZERO_DCHECK(class_loader);
+  // g_class_loader is used by codegen to resolve classes. Rather than
+  // introduce a lock when resolving classes, leak the old ref.
+  // https://crbug.com/542753540
+  g_class_loader.ResetAndLeak(env, class_loader);
 }
 
 ScopedJavaLocalRef<jclass> GetClass(JNIEnv* env, const char* class_name) {
-  return ScopedJavaLocalRef<jclass>::Adopt(
-      env, GetClassInternal(env, class_name, ""));
+  return jni_zero::AdoptRef(
+      env, jni_zero::internal::GetClassInternal(env, class_name));
 }
 
 template <MethodID::Type type>
@@ -348,15 +370,15 @@ template jfieldID FieldID::LazyGet<FieldID::TYPE_INSTANCE>(
     const char* jni_signature,
     std::atomic<jfieldID>* atomic_field_id);
 
-jclass LazyGetClass(JNIEnv* env,
-                    const char* class_name,
-                    const char* split_name,
-                    std::atomic<jclass>* atomic_class_id) {
-  jclass ret = atomic_class_id->load(std::memory_order_acquire);
-  if (ret == nullptr) {
-    ret = LazyGetClassInternal(env, class_name, split_name, atomic_class_id);
+jclass GetClassInternal(JNIEnv* env, const char* class_name) {
+  if (g_class_resolver != nullptr) {
+    return g_class_resolver(env, class_name);
   }
-  return ret;
+
+  // This code should be hit only before (or during) InitVM().
+  std::string slash_name(class_name);
+  std::replace(slash_name.begin(), slash_name.end(), '.', '/');
+  return env->FindClass(slash_name.c_str());
 }
 
 jclass LazyGetClass(JNIEnv* env,
@@ -364,12 +386,74 @@ jclass LazyGetClass(JNIEnv* env,
                     std::atomic<jclass>* atomic_class_id) {
   jclass ret = atomic_class_id->load(std::memory_order_acquire);
   if (ret == nullptr) {
-    ret = LazyGetClassInternal(env, class_name, "", atomic_class_id);
+    auto local_ref = jni_zero::AdoptRef(env, GetClassInternal(env, class_name));
+    jclass global_ref = static_cast<jclass>(env->NewGlobalRef(local_ref.obj()));
+    if (atomic_class_id->compare_exchange_strong(ret, global_ref,
+                                                 std::memory_order_acq_rel)) {
+      // We intentionally leak the global ref since we are now storing it as a
+      // raw pointer in |atomic_class_id|.
+      ret = global_ref;
+    } else {
+      env->DeleteGlobalRef(global_ref);
+    }
   }
   return ret;
+}
+
+ScopedJavaLocalRef<jobject> CreateJavaJniPtr(JNIEnv* env, jlong ptr) {
+  if (!ptr) {
+    return nullptr;
+  }
+  return Java_JniPtrImpl_Constructor(env, ptr);
+}
+
+ScopedJavaLocalRef<jobject> CreateJavaJniUniquePtr(
+    JNIEnv* env,
+    jlong ptr,
+    jlong deleter,
+    const char* creation_context) {
+  if (!ptr) {
+    return nullptr;
+  }
+  return Java_JniUniquePtrImpl_Constructor(
+      env, ptr, deleter, CreationContextToJava(env, creation_context));
+}
+
+ScopedJavaLocalRef<jobject> CreateJavaJniRawPtr(JNIEnv* env,
+                                                jlong ptr,
+                                                const char* creation_context) {
+  if (!ptr) {
+    return nullptr;
+  }
+  return Java_JniRawPtrImpl_Constructor(
+      env, WrapRawPtr(ptr), CreationContextToJava(env, creation_context));
+}
+
+void ReleaseJavaJniPtr(JNIEnv* env, const JavaRef<jobject>& obj) {
+  if (obj.is_null()) {
+    return;
+  }
+  // Called straight after the Java method returns, so an exception may still be
+  // pending. Generated calls treat a pending exception as fatal, so stash it.
+  ScopedJavaLocalRef<jthrowable> pending;
+  if (env->ExceptionCheck()) {
+    pending = AdoptRef(env, env->ExceptionOccurred());
+    env->ExceptionClear();
+  }
+  Java_JniPtrImpl_release(env, obj);
+  if (pending) {
+    env->Throw(pending.obj());
+  }
+}
+
+jlong GetJavaJniPtrRawValue(JNIEnv* env, const JavaRef<jobject>& obj) {
+  if (obj.is_null()) {
+    return 0;
+  }
+  return Java_JniZero_getNativePtr(env, obj);
 }
 
 }  // namespace internal
 }  // namespace jni_zero
 
-DEFINE_JNI(JniInit)
+DEFINE_JNI(JniZero)

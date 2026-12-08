@@ -16,7 +16,7 @@
 #include "chrome/browser/web_applications/commands/web_app_command.h"
 #include "chrome/browser/web_applications/generated_icon_fix_util.h"
 #include "chrome/browser/web_applications/install_bounce_metric.h"
-#include "chrome/browser/web_applications/jobs/finalize_install_job.h"
+#include "chrome/browser/web_applications/jobs/finalize_install_or_update_job.h"
 #include "chrome/browser/web_applications/jobs/manifest_to_web_app_install_info_job.h"
 #include "chrome/browser/web_applications/locks/shared_web_contents_with_app_lock.h"
 #include "chrome/browser/web_applications/os_integration/os_integration_manager.h"
@@ -41,6 +41,7 @@
 #include "components/webapps/browser/installable/installable_metrics.h"
 #include "components/webapps/browser/web_contents/web_app_url_loader.h"
 #include "content/public/browser/web_contents.h"
+#include "third_party/blink/public/common/manifest/manifest.h"
 
 namespace web_app {
 
@@ -95,7 +96,7 @@ InstallFromSyncCommand::Params::Params(
     : app_id(app_id),
       manifest_id(manifest_id),
       start_url(start_url),
-      title(title),
+      title(!title.empty() ? title : start_url.spec()),
       scope(scope),
       theme_color(theme_color),
       user_display_mode(user_display_mode),
@@ -103,8 +104,6 @@ InstallFromSyncCommand::Params::Params(
       trusted_icons(trusted_icons),
       migrated_from_manifest_id(migrated_from_manifest_id) {
   CHECK(!app_id.empty());
-  CHECK(manifest_id.is_valid());
-  CHECK(!manifest_id.is_empty());
 }
 
 InstallFromSyncCommand::Params::Params(const Params&) = default;
@@ -132,9 +131,9 @@ InstallFromSyncCommand::InstallFromSyncCommand(
       profile_(profile),
       params_(params) {
 #if BUILDFLAG(IS_CHROMEOS)
-  DCHECK(AreAppsLocallyInstalledBySync());
+  CHECK(AreAppsLocallyInstalledBySync(), base::NotFatalUntil::M162);
 #endif
-  DCHECK(params_.start_url.is_valid());
+  CHECK(params_.start_url.is_valid(), base::NotFatalUntil::M162);
   if (params_.migrated_from_manifest_id) {
     source_app_id_ =
         GenerateAppIdFromManifestId(*params_.migrated_from_manifest_id);
@@ -242,7 +241,7 @@ void InstallFromSyncCommand::OnGetWebAppInstallInfo(
 
 void InstallFromSyncCommand::OnDidPerformInstallableCheck(
     std::unique_ptr<WebAppInstallInfo> page_info,
-    blink::mojom::ManifestPtr opt_manifest,
+    std::optional<blink::Manifest> opt_manifest,
     bool valid_manifest_for_web_app,
     webapps::InstallableStatusCode error_code) {
   if (!opt_manifest) {
@@ -380,7 +379,7 @@ void InstallFromSyncCommand::FinalizeInstall(FinalizeMode mode) {
         /*force_trusted_silent_update=*/false, base::DoNothing());
   }
 
-  install_job_ = std::make_unique<FinalizeInstallJob>(
+  install_job_ = std::make_unique<FinalizeInstallOrUpdateJob>(
       *profile_, lock_.get(), lock_.get(), *current_info, finalize_options);
 
   install_job_->Start(
@@ -402,9 +401,11 @@ void InstallFromSyncCommand::OnInstallFinalized(
 }
 
 void InstallFromSyncCommand::InstallFallback(webapps::InstallResultCode code) {
-  DCHECK(!IsSuccess(code));
-  DCHECK(code != webapps::InstallResultCode::kWebContentsDestroyed);
-  DCHECK(code != webapps::InstallResultCode::kInstallTaskDestroyed);
+  CHECK(!IsSuccess(code), base::NotFatalUntil::M162);
+  CHECK(code != webapps::InstallResultCode::kWebContentsDestroyed,
+        base::NotFatalUntil::M162);
+  CHECK(code != webapps::InstallResultCode::kInstallTaskDestroyed,
+        base::NotFatalUntil::M162);
   GetMutableDebugValue().Set("fallback_install", true);
   GetMutableDebugValue().Set("fallback_install_reason", base::ToString(code));
 
@@ -420,7 +421,7 @@ void InstallFromSyncCommand::InstallFallback(webapps::InstallResultCode code) {
 
   // It is OK to skip downloading the page favicons as everything in is the URL
   // list.
-  // TODO(dmurph): Also use favicons. https://crbug.com/1328977.
+  // TODO(dmurph): Also use favicons. https://crbug.com/40226606.
   data_retriever_->GetIcons(
       &lock_->shared_web_contents(), std::move(icon_urls),
       /*download_page_favicons=*/false,
@@ -444,8 +445,9 @@ void InstallFromSyncCommand::ReportResultAndDestroy(
   // The install event is NOT reported on purpose (e.g.
   // `webapps::InstallableMetrics::TrackInstallEvent(source)` is not called), as
   // a sync install is not a recordable install source.
-  DCHECK(!webapps::InstallableMetrics::IsReportableInstallSource(
-      webapps::WebappInstallSource::SYNC));
+  CHECK(!webapps::InstallableMetrics::IsReportableInstallSource(
+            webapps::WebappInstallSource::SYNC),
+        base::NotFatalUntil::M162);
 
   base::UmaHistogramEnumeration("Webapp.InstallResult.Sync", code);
   CompleteAndSelfDestruct(

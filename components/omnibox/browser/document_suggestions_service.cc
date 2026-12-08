@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "base/functional/bind.h"
+#include "base/i18n/icubridge/default_icu_locale.h"
 #include "base/i18n/rtl.h"
 #include "base/json/json_writer.h"
 #include "base/memory/scoped_refptr.h"
@@ -61,8 +62,9 @@ std::string BuildDocumentSuggestionRequest(const std::u16string& query) {
   // and can be shared among multiple clients in some instances, clientId
   // identifies a client uniquely.
   request_options.Set("clientId", base::Value(chromeOmniboxClientId));
-  request_options.Set("languageCode",
-                      base::Value(base::i18n::GetConfiguredLocale()));
+  request_options.Set(
+      "languageCode",
+      base::Value(base::i18n::GetDefaultIcuLocale().tag_string()));
   root.Set("requestOptions", std::move(request_options));
 
   return base::WriteJson(root).value_or("");
@@ -123,6 +125,7 @@ void DocumentSuggestionsService::CreateDocumentSuggestionsRequest(
           trigger: "Signed-in user enters text in the omnibox."
           data: "The query string from the omnibox."
           destination: GOOGLE_OWNED_SERVICE
+          api_service_name: "cloudsearch.googleapis.com"
         }
         policy {
           cookies_allowed: YES
@@ -181,7 +184,8 @@ signin::Tribool DocumentSuggestionsService::IsAccountWorkspaceManaged() {
       identity_manager_->GetPrimaryAccountId(signin::ConsentLevel::kSignin);
   const auto& account_info =
       identity_manager_->FindExtendedAccountInfoByAccountId(account_id);
-  return account_info.capabilities.is_subject_to_enterprise_features();
+  return account_info.GetAccountCapabilities()
+      .is_subject_to_enterprise_features();
 }
 
 void DocumentSuggestionsService::AccessTokenAvailable(
@@ -240,7 +244,7 @@ void DocumentSuggestionsService::OnPrimaryAccountChanged(
 void DocumentSuggestionsService::OnExtendedAccountInfoUpdated(
     const AccountInfo& account_info) {
   account_is_workspace_managed_ =
-      account_info.capabilities.is_subject_to_enterprise_features();
+      account_info.GetAccountCapabilities().is_subject_to_enterprise_features();
 }
 
 void DocumentSuggestionsService::OnIdentityManagerShutdown(

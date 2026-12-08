@@ -69,6 +69,10 @@
 #include "net/cert/cert_verify_proc_ios.h"
 #endif
 
+#if BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
+#include "net/cert/key_pinning_state_chrome.h"
+#endif
+
 namespace net {
 
 namespace {
@@ -240,6 +244,8 @@ void BestEffortCheckOCSP(const std::string& raw_response,
 // |spki_hashes| - that is, situations in which the OS methods of detecting
 // a known root flag a certificate as known, but its hash is not known as part
 // of the built-in list.
+// TODO(crbug.com/347047630): Remove this after the new histogram has
+// accumulated sufficient history.
 void RecordTrustAnchorHistogram(const std::vector<SHA256HashValue>& spki_hashes,
                                 bool is_issued_by_known_root) {
   int32_t id = 0;
@@ -417,7 +423,11 @@ scoped_refptr<CertVerifyProc> CertVerifyProc::CreateBuiltinWithChromeRootStore(
   return CreateCertVerifyProcBuiltin(
       std::move(cert_net_fetcher), std::move(crl_set), std::move(ct_verifier),
       std::move(ct_policy_enforcer),
+#if BUILDFLAG(IS_CHROMEOS)
+      CreateChromeOnlySystemTrustStore(std::move(chrome_root)),
+#else
       CreateSslSystemTrustStoreChromeRoot(std::move(chrome_root)),
+#endif
       instance_params, std::move(time_tracker));
 }
 #endif
@@ -571,24 +581,13 @@ scoped_refptr<X509Certificate> CertVerifyProc::Verify2QwacBinding(
   return nullptr;
 }
 
-int CertVerifyProc::Verify2Qwac(X509Certificate* cert,
-                                const std::string& hostname,
-                                CertVerifyResult* verify_result,
-                                const NetLogWithSource& net_log) {
-  // Default implementation of Verify2QwacInternal that always fails.
-  // Subclasses that actually implement 2-QWAC verification should override
-  // this.
-  verify_result->cert_status |= CERT_STATUS_INVALID;
-  return ERR_CERT_INVALID;
-}
-
 // static
 void CertVerifyProc::LogNameNormalizationResult(
     const std::string& histogram_suffix,
     NameNormalizationResult result) {
   base::UmaHistogramEnumeration(
-      std::string("Net.CertVerifier.NameNormalizationPrivateRoots") +
-          histogram_suffix,
+      base::StrCat(
+          {"Net.CertVerifier.NameNormalizationPrivateRoots", histogram_suffix}),
       result);
 }
 
@@ -606,9 +605,6 @@ void CertVerifyProc::LogNameNormalizationMetrics(
     return;
   }
 
-  bssl::ParseCertificateOptions options;
-  options.allow_invalid_serial_numbers = true;
-
   std::vector<bssl::der::Input> subjects;
   std::vector<bssl::der::Input> issuers;
 
@@ -621,7 +617,8 @@ void CertVerifyProc::LogNameNormalizationMetrics(
                                                  CRYPTO_BUFFER_len(buf.get())),
                                 &tbs_certificate_tlv, &signature_algorithm_tlv,
                                 &signature_value, nullptr /* errors*/) ||
-        !ParseTbsCertificate(tbs_certificate_tlv, options, &tbs,
+        !ParseTbsCertificate(tbs_certificate_tlv,
+                             x509_util::DefaultParseCertificateOptions(), &tbs,
                              nullptr /*errors*/)) {
       LogNameNormalizationResult(histogram_suffix,
                                  NameNormalizationResult::kError);
@@ -835,6 +832,11 @@ bool CertVerifyProc::HasTooLongValidity(const X509Certificate& cert) {
 
 CertVerifyProc::ImplParams::ImplParams() {
   crl_set = net::CRLSet::BuiltinCRLSet();
+#if BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
+  key_pinning_state = KeyPinningStateChrome::CreateForCompiledIn();
+#else
+  key_pinning_state = base::MakeRefCounted<KeyPinningStateDummy>();
+#endif
 #if BUILDFLAG(CHROME_ROOT_STORE_OPTIONAL)
   // Defaults to using Chrome Root Store, though we have to keep this option in
   // here to allow WebView to turn this option off.

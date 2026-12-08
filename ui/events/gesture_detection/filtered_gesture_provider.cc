@@ -27,6 +27,11 @@ FilteredGestureProvider::FilteredGestureProvider(
 
 FilteredGestureProvider::~FilteredGestureProvider() = default;
 
+void FilteredGestureProvider::Shutdown() {
+  client_ = nullptr;
+  gesture_filter_.Shutdown();
+}
+
 void FilteredGestureProvider::UpdateConfig(
     const GestureProvider::Config& config) {
   gesture_provider_ = std::make_unique<ui::GestureProvider>(config, this);
@@ -34,7 +39,7 @@ void FilteredGestureProvider::UpdateConfig(
 
 FilteredGestureProvider::TouchHandlingResult
 FilteredGestureProvider::OnTouchEvent(const MotionEvent& event) {
-  DCHECK(!handling_event_);
+  CHECK(!handling_event_, base::NotFatalUntil::M163);
   base::AutoReset<bool> handling_event(&handling_event_, true);
 
   pending_gesture_packet_ = GestureEventDataPacket::FromTouch(event);
@@ -128,12 +133,18 @@ void FilteredGestureProvider::OnGestureEvent(const GestureEventData& event) {
 }
 
 bool FilteredGestureProvider::RequiresDoubleTapGestureEvents() const {
-  return client_->RequiresDoubleTapGestureEvents();
+  return client_ ? client_->RequiresDoubleTapGestureEvents() : false;
 }
 
 void FilteredGestureProvider::ForwardGestureEvent(
     const GestureEventData& event) {
-  client_->OnGestureEvent(event);
+  if (client_) {
+    client_->OnGestureEvent(event);
+  }
+}
+
+void FilteredGestureProvider::DisableScrollUpdateCompensation() {
+  gesture_filter_.DisableScrollUpdateCompensation();
 }
 
 }  // namespace ui

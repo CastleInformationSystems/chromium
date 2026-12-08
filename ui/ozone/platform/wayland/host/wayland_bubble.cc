@@ -34,8 +34,15 @@ void WaylandBubble::Show(bool inactive) {
     return;
   }
 
+  auto weak_this = AsWeakPtr();
   UpdateWindowScale(false);
+  if (!weak_this) {
+    return;
+  }
   AddToParentAsSubsurface();
+  if (!weak_this) {
+    return;
+  }
   WaylandWindow::Show(inactive);
 }
 
@@ -45,7 +52,11 @@ void WaylandBubble::Hide() {
   }
 
   WaylandWindow::Hide();
+  auto weak_this = AsWeakPtr();
   Deactivate();
+  if (!weak_this) {
+    return;
+  }
   subsurface_.reset();
   connection()->Flush();
 }
@@ -61,7 +72,11 @@ void WaylandBubble::SetBoundsInDIP(const gfx::Rect& bounds_dip) {
   // There is currently no guarantee that the 2 compositor frames arrive
   // together atomically.
   auto old_bounds_dip = GetBoundsInDIP();
+  auto weak_this = AsWeakPtr();
   WaylandWindow::SetBoundsInDIP(bounds_dip);
+  if (!weak_this) {
+    return;
+  }
 
   // TODO(crbug.com/329145822): Don't apply position immediately here, wait for
   // ackconfigure, otherwise it might jitter if offset changes.
@@ -79,20 +94,32 @@ void WaylandBubble::SetInputRegion(
 
 void WaylandBubble::Activate() {
   if (subsurface_ && activatable_ && parent_window()) {
+    auto weak_this = AsWeakPtr();
     parent_window()->ActivateBubble(this);
+    if (!weak_this) {
+      return;
+    }
   }
   WaylandWindow::Activate();
 }
 
 void WaylandBubble::Deactivate() {
   if (IsActive()) {
+    auto weak_this = AsWeakPtr();
     parent_window()->ActivateBubble(nullptr);
+    if (!weak_this) {
+      return;
+    }
   }
   WaylandWindow::Deactivate();
 }
 
 void WaylandBubble::UpdateWindowScale(bool update_bounds) {
+  auto weak_this = AsWeakPtr();
   WaylandWindow::UpdateWindowScale(update_bounds);
+  if (!weak_this) {
+    return;
+  }
   if (subsurface_) {
     SetSubsurfacePosition();
   }
@@ -127,11 +154,15 @@ void WaylandBubble::AddToParentAsSubsurface() {
   CHECK(parent_window());
 
   // We need to make sure that window scale matches the parent window.
+  auto weak_this = AsWeakPtr();
   UpdateWindowScale(true);
+  if (!weak_this) {
+    return;
+  }
 
   subsurface_ =
       root_surface()->CreateSubsurface(parent_window()->root_surface());
-  DCHECK(subsurface_);
+  CHECK(subsurface_, base::NotFatalUntil::M163);
 
   SetSubsurfacePosition();
 
@@ -168,7 +199,7 @@ void WaylandBubble::SetSubsurfacePosition() {
 
 bool WaylandBubble::OnInitialize(PlatformWindowInitProperties properties,
                                  PlatformWindowDelegate::State* state) {
-  DCHECK(parent_window());
+  CHECK(parent_window(), base::NotFatalUntil::M163);
 
   // `window_state` is always `kNormal` on WaylandBubble.
   state->window_state = PlatformWindowState::kNormal;

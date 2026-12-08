@@ -13,12 +13,13 @@
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
-#include "base/metrics/histogram_functions.h"
 #include "base/notimplemented.h"
+#include "base/rand_util.h"
 #include "base/task/common/task_annotator.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
+#include "base/trace_event/trace_event.h"
 #include "base/tracing/protos/chrome_track_event.pbzero.h"
 #include "build/build_config.h"
 #include "components/viz/common/features.h"
@@ -27,6 +28,7 @@
 #include "components/viz/service/display/output_surface.h"
 #include "components/viz/service/display_embedder/output_surface_provider.h"
 #include "components/viz/service/display_embedder/vsync_parameter_listener.h"
+#include "components/viz/service/frame_sinks/compositor_frame_sink_support.h"
 #include "components/viz/service/frame_sinks/frame_sink_manager_impl.h"
 #include "components/viz/service/hit_test/hit_test_aggregator.h"
 #include "services/viz/public/mojom/compositing/layer_context.mojom.h"
@@ -178,7 +180,7 @@ RootCompositorFrameSinkImpl::Create(
             frame_sink_manager,
             std::move(params->external_begin_frame_controller),
             std::move(params->external_begin_frame_controller_client),
-            restart_id);
+            restart_id, params->wait_for_all_frame_sinks);
     external_begin_frame_source_mojo =
         static_cast<ExternalBeginFrameSourceMojo*>(
             external_begin_frame_source.get());
@@ -223,7 +225,7 @@ RootCompositorFrameSinkImpl::Create(
       external_begin_frame_source =
           std::make_unique<ExternalBeginFrameSourceMac>(
               restart_id, params->renderer_settings.display_id,
-              output_surface.get());
+              params->refresh_rate, output_surface.get());
       created_external_begin_frame_source_mac = true;
 #endif
       if (!external_begin_frame_source && !synthetic_begin_frame_source) {
@@ -240,12 +242,12 @@ RootCompositorFrameSinkImpl::Create(
   BeginFrameSource* begin_frame_source = synthetic_begin_frame_source.get();
   if (external_begin_frame_source)
     begin_frame_source = external_begin_frame_source.get();
-  DCHECK(begin_frame_source);
+  CHECK(begin_frame_source);
 
   auto task_runner = base::SingleThreadTaskRunner::GetCurrentDefault();
 
   const auto& capabilities = output_surface->capabilities();
-  DCHECK_GT(capabilities.pending_swap_params.max_pending_swaps, 0);
+  CHECK_GT(capabilities.pending_swap_params.max_pending_swaps, 0);
   auto scheduler = std::make_unique<DisplayScheduler>(
       begin_frame_source, task_runner.get(), capabilities.pending_swap_params,
       hint_session_factory, run_all_compositor_stages_before_draw);
@@ -281,7 +283,16 @@ RootCompositorFrameSinkImpl::Create(
       std::move(params->display_private), std::move(display_client),
       std::move(synthetic_begin_frame_source),
       std::move(external_begin_frame_source), std::move(display),
-      hw_support_for_multiple_refresh_rates));
+      hw_support_for_multiple_refresh_rates,
+      params->enable_video_conference_matcher));
+
+  if (hint_session_factory &&
+      base::FeatureList::IsEnabled(features::kEnableADPFPendingRendererMain)) {
+    // |impl| owns and outlives display, so unretained is safe.
+    impl->display_->SetPendingRendererMainThreadsCallback(base::BindRepeating(
+        &RootCompositorFrameSinkImpl::GetPendingRendererMainThreads,
+        base::Unretained(impl.get())));
+  }
 
   // Set up the callback for updating VSyncParameters.
 #if !BUILDFLAG(IS_APPLE)
@@ -319,6 +330,15 @@ RootCompositorFrameSinkImpl::Create(
 }
 
 RootCompositorFrameSinkImpl::~RootCompositorFrameSinkImpl() {
+#if BUILDFLAG(IS_MAC)
+  if (external_begin_frame_source()) {
+    // Reset update_vsync_params_callback_ as it should not be called in
+    // destructor.
+    external_begin_frame_source()->SetUpdateVSyncParametersCallback(
+        UpdateVSyncParametersCallback());
+  }
+#endif
+
   support_->frame_sink_manager()->UnregisterBeginFrameSource(
       begin_frame_source());
 }
@@ -328,7 +348,7 @@ void RootCompositorFrameSinkImpl::DidEvictSurface(const SurfaceId& surface_id) {
   if (!current_surface_id.is_valid()) {
     return;
   }
-  DCHECK_EQ(surface_id.frame_sink_id(), current_surface_id.frame_sink_id());
+  CHECK_EQ(surface_id.frame_sink_id(), current_surface_id.frame_sink_id());
 
   // This matches CompositorFrameSinkSupport's eviction logic, which will
   // evict `surface_id` or matching but older ones. Avoid overwriting the
@@ -344,16 +364,10 @@ const SurfaceId& RootCompositorFrameSinkImpl::CurrentSurfaceId() const {
   return display_->CurrentSurfaceId();
 }
 
-void RootCompositorFrameSinkImpl::SetDisplayVisible(bool visible) {
-  display_->SetVisible(visible);
+void RootCompositorFrameSinkImpl::SetDisplayVisible(
+    mojom::DisplayVisibility visibility) {
+  display_->SetVisible(visibility);
 }
-
-#if BUILDFLAG(IS_WIN)
-void RootCompositorFrameSinkImpl::DisableSwapUntilResize(
-    DisableSwapUntilResizeCallback callback) {
-  display_->DisableSwapUntilResize(std::move(callback));
-}
-#endif
 
 void RootCompositorFrameSinkImpl::Resize(const gfx::Size& size) {
   if (!display_->resize_based_on_root_surface())
@@ -439,7 +453,8 @@ RootCompositorFrameSinkImpl::GetSupportedFrameIntervals() {
         display_frame_interval_);
   }
 
-  return {display_frame_interval_, display_frame_interval_ * 2};
+  return BeginFrameSource::GetDefaultSupportedFrameIntervals(
+      display_frame_interval_);
 }
 
 void RootCompositorFrameSinkImpl::UpdateVSyncParameters() {
@@ -465,12 +480,14 @@ void RootCompositorFrameSinkImpl::ForceImmediateDrawAndSwapIfPossible() {
   display_->ForceImmediateDrawAndSwapIfPossible();
 }
 
-#if BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_MAC)
 void RootCompositorFrameSinkImpl::UpdateRefreshRate(float refresh_rate) {
   if (external_begin_frame_source_)
     external_begin_frame_source_->UpdateRefreshRate(refresh_rate);
 }
+#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_MAC)
 
+#if BUILDFLAG(IS_ANDROID)
 void RootCompositorFrameSinkImpl::SetAdaptiveRefreshRateInfo(
     mojom::AdaptiveRefreshRateInfoPtr info) {
   supports_adaptive_refresh_rate_ =
@@ -521,6 +538,16 @@ void RootCompositorFrameSinkImpl::SetSupportedRefreshRates(
   for (float rate : supported_refresh_rates) {
     const base::TimeDelta interval = base::Hertz(rate);
     exact_supported_refresh_rates_[interval] = rate;
+  }
+
+  if (!exact_supported_refresh_rates_.empty() && display_) {
+    display_->NotifyMinSupportedVsyncInterval(
+        exact_supported_refresh_rates_.begin()->first);
+  }
+
+  if (external_begin_frame_source_) {
+    external_begin_frame_source_->SetSupportedRefreshRates(
+        exact_supported_refresh_rates_);
   }
 
   UpdateFrameIntervalDeciderSettings();
@@ -609,6 +636,30 @@ void RootCompositorFrameSinkImpl::SetThreads(
 }
 #endif
 
+base::flat_set<base::PlatformThreadId>
+RootCompositorFrameSinkImpl::GetPendingRendererMainThreads() const {
+  base::flat_set<base::PlatformThreadId> thread_ids;
+  FrameSinkManagerImpl* frame_sink_manager = support_->frame_sink_manager();
+  for (const FrameSinkId& child_id :
+       frame_sink_manager->GetChildrenByParent(support_->frame_sink_id())) {
+    CompositorFrameSinkSupport* child =
+        frame_sink_manager->GetFrameSinkForId(child_id);
+    // A child that has activated a surface is embedded in the drawn frame and
+    // picked up by Display through the regular per-surface path.
+    if (!child || child->last_activated_surface_id().is_valid()) {
+      continue;
+    }
+    for (const Thread& thread : child->GetThreads()) {
+      if (thread.type == Thread::Type::kMain) {
+        thread_ids.insert(thread.id);
+      }
+    }
+  }
+  TRACE_EVENT_INSTANT("android.adpf", "PendingRendererMainThreads", "count",
+                      thread_ids.size());
+  return thread_ids;
+}
+
 RootCompositorFrameSinkImpl::RootCompositorFrameSinkImpl(
     FrameSinkManagerImpl* frame_sink_manager,
     const FrameSinkId& frame_sink_id,
@@ -620,7 +671,8 @@ RootCompositorFrameSinkImpl::RootCompositorFrameSinkImpl(
     std::unique_ptr<SyntheticBeginFrameSource> synthetic_begin_frame_source,
     std::unique_ptr<ExternalBeginFrameSource> external_begin_frame_source,
     std::unique_ptr<Display> display,
-    bool hw_support_for_multiple_refresh_rates)
+    bool hw_support_for_multiple_refresh_rates,
+    bool enable_video_conference_matcher)
     : compositor_frame_sink_client_(std::move(frame_sink_client)),
       compositor_frame_sink_receiver_(this, std::move(frame_sink_receiver)),
       display_client_(std::move(display_client)),
@@ -632,9 +684,10 @@ RootCompositorFrameSinkImpl::RootCompositorFrameSinkImpl(
           /*is_root=*/true)),
       synthetic_begin_frame_source_(std::move(synthetic_begin_frame_source)),
       external_begin_frame_source_(std::move(external_begin_frame_source)),
-      display_(std::move(display)) {
-  DCHECK(display_);
-  DCHECK(begin_frame_source());
+      display_(std::move(display)),
+      enable_video_conference_matcher_(enable_video_conference_matcher) {
+  CHECK(display_);
+  CHECK(begin_frame_source());
   frame_sink_manager->RegisterBeginFrameSource(begin_frame_source(),
                                                support_->frame_sink_id());
   display_->Initialize(this, support_->frame_sink_manager()->surface_manager());
@@ -644,7 +697,7 @@ RootCompositorFrameSinkImpl::RootCompositorFrameSinkImpl(
   // client wants to refresh the content. It works two ways - a client setting a
   // preferred refresh rate and the system throttling the refresh rate in case
   // of battery saving or any other events.
-  DCHECK(hw_support_for_multiple_refresh_rates);
+  CHECK(hw_support_for_multiple_refresh_rates);
   use_preferred_interval_ = true;
 #else
   if (!hw_support_for_multiple_refresh_rates) {
@@ -675,7 +728,8 @@ void RootCompositorFrameSinkImpl::UpdateFrameIntervalDeciderSettings() {
   std::vector<std::unique_ptr<FrameIntervalMatcher>> matchers;
 
 #if BUILDFLAG(IS_ANDROID)
-  if (supports_adaptive_refresh_rate_) {
+  if (supports_adaptive_refresh_rate_ &&
+      !interval_decider_use_fixed_intervals_) {
     matchers.push_back(std::make_unique<UserInputBoostMatcher>());
     if (!adaptive_refresh_rate_velocity_points_.empty()) {
       matchers.push_back(std::make_unique<SlowScrollThrottleMatcher>(
@@ -689,9 +743,16 @@ void RootCompositorFrameSinkImpl::UpdateFrameIntervalDeciderSettings() {
 #endif
 
 #if BUILDFLAG(IS_ANDROID)
-  matchers.push_back(std::make_unique<OnlyVideoMatcher>());
+  const bool use_mixed_fixed_interval_matcher =
+      features::IsMixedFixedIntervalMatcherEnabled();
+  // MixedFixedIntervalMatcher, registered below, also covers these.
+  if (!use_mixed_fixed_interval_matcher) {
+    matchers.push_back(std::make_unique<OnlyVideoMatcher>());
+    if (supports_adaptive_refresh_rate_) {
+      matchers.push_back(std::make_unique<OnlyAnimatingImageMatcher>());
+    }
+  }
   if (supports_adaptive_refresh_rate_) {
-    matchers.push_back(std::make_unique<OnlyAnimatingImageMatcher>());
     matchers.push_back(
         std::make_unique<OnlyScrollBarFadeOutAnimationMatcher>());
   }
@@ -702,8 +763,19 @@ void RootCompositorFrameSinkImpl::UpdateFrameIntervalDeciderSettings() {
     matchers.push_back(std::make_unique<OnlyVideoMatcher>());
   }
 
-  // Only desktop platforms get VideoConferenceMatcher.
-  matchers.push_back(std::make_unique<VideoConferenceMatcher>());
+#endif
+
+  if (enable_video_conference_matcher_) {
+    matchers.push_back(std::make_unique<VideoConferenceMatcher>());
+  }
+
+#if BUILDFLAG(IS_ANDROID)
+  // After VideoConferenceMatcher, so frames with multiple videos keep its
+  // vote (the fastest video's interval) instead of a common cadence of all
+  // streams, which can be a much higher refresh rate.
+  if (use_mixed_fixed_interval_matcher) {
+    matchers.push_back(std::make_unique<MixedFixedIntervalMatcher>());
+  }
 #endif
 
   FrameIntervalDecider::Settings settings = decider->settings();
@@ -727,6 +799,21 @@ void RootCompositorFrameSinkImpl::UpdateFrameIntervalDeciderSettings() {
     continuous_range_settings.max_interval = max_vsync_interval_.value();
     continuous_range_settings.default_interval = base::TimeDelta();
     settings.interval_settings = continuous_range_settings;
+#if BUILDFLAG(IS_ANDROID)
+  } else if (!exact_supported_refresh_rates_.empty() &&
+             base::FeatureList::IsEnabled(
+                 features::kAndroidFrameIntervalContinuousRange)) {
+    // Bound matched frame intervals by the display's max supported refresh
+    // rate. The max interval is unbounded so that content slower than the
+    // display's supported rates is still voted as-is, leaving it to
+    // SurfaceFlinger to pick a compatible display mode.
+    FrameIntervalMatcher::ContinuousRangeSettings continuous_range_settings;
+    continuous_range_settings.min_interval =
+        exact_supported_refresh_rates_.begin()->first;
+    continuous_range_settings.max_interval = base::TimeDelta::Max();
+    continuous_range_settings.default_interval = base::TimeDelta();
+    settings.interval_settings = continuous_range_settings;
+#endif
   } else {
     settings.interval_settings = {};
   }
@@ -824,49 +911,15 @@ void RootCompositorFrameSinkImpl::DisplayOutputSurfaceLost() {
 void RootCompositorFrameSinkImpl::DisplayWillDrawAndSwap(
     bool will_draw_and_swap,
     AggregatedRenderPassList* render_passes) {
-  DCHECK(support_->GetHitTestAggregator());
+  CHECK(support_->GetHitTestAggregator());
   support_->GetHitTestAggregator()->Aggregate(display_->CurrentSurfaceId());
 
   if (external_begin_frame_source_ &&
       external_begin_frame_source_->last_begin_frame_args().IsValid() &&
       base::ShouldRecordSubsampledMetric(0.001)) {
-    const BeginFrameArgs& begin_frame_args =
-        external_begin_frame_source_->last_begin_frame_args();
-    constexpr base::TimeDelta kEpsilonTimeDelta = base::Milliseconds(0.5);
-    if (decided_display_interval_.is_zero()) {
-      base::UmaHistogramCustomTimes(
-          "Viz.FrameIntervalDecider.ActualIntervalDefault",
-          begin_frame_args.interval, base::Milliseconds(0),
-          base::Milliseconds(500), 50);
-    }
-    if ((decided_display_interval_ - base::Hertz(30)).magnitude() <
-        kEpsilonTimeDelta) {
-      base::UmaHistogramCustomTimes(
-          "Viz.FrameIntervalDecider.ActualIntervalFor30hz",
-          begin_frame_args.interval, base::Milliseconds(0),
-          base::Milliseconds(500), 50);
-    }
-    if ((decided_display_interval_ - base::Hertz(25)).magnitude() <
-        kEpsilonTimeDelta) {
-      base::UmaHistogramCustomTimes(
-          "Viz.FrameIntervalDecider.ActualIntervalFor25hz",
-          begin_frame_args.interval, base::Milliseconds(0),
-          base::Milliseconds(500), 50);
-    }
-    if ((decided_display_interval_ - base::Hertz(24)).magnitude() <
-        kEpsilonTimeDelta) {
-      base::UmaHistogramCustomTimes(
-          "Viz.FrameIntervalDecider.ActualIntervalFor24hz",
-          begin_frame_args.interval, base::Milliseconds(0),
-          base::Milliseconds(500), 50);
-    }
-    if ((decided_display_interval_ - base::Hertz(20)).magnitude() <
-        kEpsilonTimeDelta) {
-      base::UmaHistogramCustomTimes(
-          "Viz.FrameIntervalDecider.ActualIntervalFor20hz",
-          begin_frame_args.interval, base::Milliseconds(0),
-          base::Milliseconds(500), 50);
-    }
+    FrameIntervalDecider::RecordActualFrameInterval(
+        decided_display_interval_,
+        external_begin_frame_source_->last_begin_frame_args().interval);
   }
 }
 
@@ -893,16 +946,16 @@ RootCompositorFrameSinkImpl::StopOverdrawTracking() {
 }
 
 void RootCompositorFrameSinkImpl::DisplayDidReceiveCALayerParams(
-    const gfx::CALayerParams& ca_layer_params) {
+    gfx::CALayerParams ca_layer_params) {
 #if BUILDFLAG(IS_APPLE)
   // If |ca_layer_params| should have content only when there exists a client
   // to send it to.
-  DCHECK(ca_layer_params.is_empty || display_client_);
+  CHECK(ca_layer_params.IsEmpty() || display_client_);
   if (last_ca_layer_params_ == ca_layer_params &&
       base::TimeTicks::Now() < next_forced_ca_layer_params_update_time_) {
     return;
   }
-  last_ca_layer_params_ = ca_layer_params;
+  last_ca_layer_params_ = ca_layer_params.CloneWithoutFence();
   // OnDisplayReceivedCALayerParams() is ultimately responsible for triggering
   // updates to vsync. VSync may change dynamically. To ensure the value is
   // updated correctly, OnDisplayReceivedCALayerParams() is periodically called,
@@ -910,8 +963,10 @@ void RootCompositorFrameSinkImpl::DisplayDidReceiveCALayerParams(
   // DisplayLinkMac, which is responsible for querying for vsync updates.
   next_forced_ca_layer_params_update_time_ =
       base::TimeTicks::Now() + base::Seconds(10);
-  if (display_client_)
-    display_client_->OnDisplayReceivedCALayerParams(ca_layer_params);
+  if (display_client_) {
+    display_client_->OnDisplayReceivedCALayerParams(std::move(ca_layer_params));
+  }
+
 #else
   NOTREACHED();
 #endif

@@ -10,7 +10,6 @@
 #include "base/check.h"
 #include "base/check_is_test.h"
 #include "base/logging.h"
-#include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
 #include "chromeos/ash/components/browser_context_helper/annotated_account_id.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_types.h"
@@ -24,6 +23,7 @@ namespace {
 // Chrome OS profile directories have custom prefix.
 // Profile path format: [user_data_dir]/u-[$hash]
 // Ex.: /home/chronos/u-0123456789
+// Must be kept in sync with user_manager::User::GetDirName().
 constexpr char kBrowserContextDirPrefix[] = "u-";
 
 bool g_enable_implicit_browser_context_creation = true;
@@ -73,7 +73,14 @@ std::string BrowserContextHelper::GetUserIdHashFromBrowserContext(
     return std::string();
   }
 
-  const std::string dir = browser_context->GetPath().BaseName().value();
+  return GetUsernameHashFromBrowserContextDirName(
+      browser_context->GetPath().BaseName());
+}
+
+// static
+std::string BrowserContextHelper::GetUsernameHashFromBrowserContextDirName(
+    const base::FilePath& dir_name) {
+  const std::string dir = dir_name.value();
 
   // Don't strip prefix if the dir is not supposed to be prefixed.
   if (!ShouldAddBrowserContextDirPrefix(dir)) {
@@ -161,15 +168,6 @@ user_manager::User* BrowserContextHelper::GetUserByBrowserContext(
   return nullptr;
 }
 
-// static
-std::string BrowserContextHelper::GetUserBrowserContextDirName(
-    std::string_view user_id_hash) {
-  CHECK(!user_id_hash.empty());
-  return ShouldAddBrowserContextDirPrefix(user_id_hash)
-             ? base::StrCat({kBrowserContextDirPrefix, user_id_hash})
-             : std::string(user_id_hash);
-}
-
 base::FilePath BrowserContextHelper::GetBrowserContextPathByUserIdHash(
     std::string_view user_id_hash) {
   // Fails if Chrome runs with "--login-manager", but not "--login-profile", and
@@ -181,7 +179,7 @@ base::FilePath BrowserContextHelper::GetBrowserContextPathByUserIdHash(
       << "user_id_hash is empty, probably need to add "
          "--login-profile=user@example.com-hash to command line parameters";
   return delegate_->GetUserDataDir()->Append(
-      GetUserBrowserContextDirName(user_id_hash));
+      user_manager::User::GetDirName(user_id_hash));
 }
 
 base::FilePath BrowserContextHelper::GetSigninBrowserContextPath() const {

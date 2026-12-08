@@ -409,7 +409,7 @@ chromium-metrics-reviews@google.com.
   <int value="1" label="Testing"/>
   <int value="2" label="Chrome"/>
   <int value="3" label="Android"/>
-  <int value="4" label="PluginVM"/>
+  <int value="4" label="DEPRECATED: PluginVM"/>
   <int value="5" label="AshChrome"/>
   <int value="6" label="DEPRECATED: LacrosChrome"/>
 </enum>
@@ -434,14 +434,6 @@ chromium-metrics-reviews@google.com.
   <int value="0" label="Back"/>
   <int value="1" label="Front"/>
   <int value="2" label="External"/>
-</enum>
-
-<enum name="ChromeOSChannel">
-  <int value="0" label="Unknown"/>
-  <int value="1" label="Canary"/>
-  <int value="2" label="Dev"/>
-  <int value="3" label="Beta"/>
-  <int value="4" label="Stable"/>
 </enum>
 
 <!-- LINT.IfChange(ChromeOSFallbackCountry) -->
@@ -517,12 +509,6 @@ chromium-metrics-reviews@google.com.
 <enum name="ChromeOSJankinessTriggerStatus">
   <int value="0" label="CollectionAttempted"/>
   <int value="1" label="Throttled"/>
-</enum>
-
-<enum name="ChromeOSMachineIdReason">
-  <int value="0" label="Unknown"/>
-  <int value="1" label="Network"/>
-  <int value="2" label="Periodic"/>
 </enum>
 
 <enum name="ChromeOSMessageCenterScrollActionReason">
@@ -932,11 +918,6 @@ chromium-metrics-reviews@google.com.
   <int value="1" label="Click"/>
 </enum>
 
-<enum name="CrosSystemTrayToggleExpanded">
-  <int value="0" label="Toggled by button"/>
-  <int value="1" label="Toggled by gesture"/>
-</enum>
-
 <enum name="CustomizableButton">
   <int value="0" label="Left"/>
   <int value="1" label="Right"/>
@@ -992,12 +973,6 @@ chromium-metrics-reviews@google.com.
   <int value="1"
       label="Failed because DLC Service returned an error code (see separate
              DLC error code histogram)"/>
-</enum>
-
-<enum name="DpSuccessMetric">
-  <int value="0" label="Success with HotPlug Detect(HPD)"/>
-  <int value="1" label="Success without HotPlug Detect(HPD)"/>
-  <int value="2" label="Failure"/>
 </enum>
 
 <enum name="ExtendedFkeysModifier">
@@ -1187,29 +1162,6 @@ chromium-metrics-reviews@google.com.
 
 <!-- LINT.ThenChange(//chrome/browser/metrics/k12_age_classification_metrics_provider.h:K12AgeClassificationSegment,//components/policy/proto/device_management_backend.proto:K12AgeClassificationSegment) -->
 
-<enum name="KcerPkcs12ImportEvent">
-  <summary>Events related to KcerChapsUtil processing PKCS#12 Import.</summary>
-  <int value="0" label="AttemptedPkcs12ChapsImport"/>
-  <int value="1" label="AttemptedPkcs12ChapsImportTask"/>
-  <int value="2" label="SuccessPkcs12ChapsImport"/>
-  <int value="3" label="AttemptedRsaKeyImportTask"/>
-  <int value="4" label="SuccessRsaKeyImportTask"/>
-  <int value="5" label="SuccessRsaCertImportTask"/>
-  <int value="6" label="AttemptedEcKeyImportTask"/>
-  <int value="7" label="SuccessEcKeyImportTask"/>
-  <int value="8" label="SuccessEcCertImportTask"/>
-  <int value="9" label="AttemptedMultipleCertImport"/>
-  <int value="10" label="SuccessMultipleCertImport"/>
-</enum>
-
-<enum name="KcerPkcs12MigrationUmaEvent">
-  <summary>Events related to the migration of PKCS#12 Import.</summary>
-  <int value="0" label="Pkcs12ImportNssSuccess"/>
-  <int value="1" label="Pkcs12ImportNssFailed"/>
-  <int value="2" label="Pkcs12ImportKcerSuccess"/>
-  <int value="3" label="Pkcs12ImportKcerFailed"/>
-</enum>
-
 <enum name="KeyboardTopRowActionKeys">
   <summary>
     List of possible keyboard top-row action keys. This is defined in
@@ -1330,6 +1282,7 @@ chromeos/ash/components/language/language_packs/language_pack_manager.h -->
     at chromeos/ash/components/language/language_packs/metrics_unittest.cc.
   </summary>
   <int value="-1954182822" label="et"/>
+  <int value="-1915308934" label="en-in"/>
   <int value="-1902856059" label="tr"/>
   <int value="-1858573686" label="ga"/>
   <int value="-1840989837" label="ar"/>
@@ -1342,6 +1295,7 @@ chromeos/ash/components/language/language_packs/language_pack_manager.h -->
   <int value="-1688219359" label="pt-br"/>
   <int value="-1667118147" label="bg"/>
   <int value="-1660178764" label="bn"/>
+  <int value="-1613183516" label="fr-ca"/>
   <int value="-1391374456" label="ur"/>
   <int value="-1373851596" label="zh-HK"/>
   <int value="-1340196252" label="en-gb"/>
@@ -1403,6 +1357,7 @@ chromeos/ash/components/language/language_packs/language_pack_manager.h -->
   <int value="1652267726" label="ja"/>
   <int value="1840739667" label="ti"/>
   <int value="1889238869" label="pa"/>
+  <int value="1900098192" label="bn-in"/>
   <int value="1938425968" label="ro"/>
   <int value="2017029213" label="sr"/>
   <int value="2026210505" label="da"/>
@@ -1807,10 +1762,17 @@ chromeos/ash/components/language/language_packs/language_pack_manager.h -->
   <int value="2" label="Geolocation"/>
 </enum>
 
+<!-- LINT.IfChange(PrivacyHubNavigationOrigin) -->
+
 <enum name="PrivacyHubNavigationOrigin">
   <int value="0" label="System settings"/>
   <int value="1" label="Notification"/>
 </enum>
+
+<!-- LINT.ThenChange(
+  //ash/system/privacy_hub/privacy_hub_metrics.h:PrivacyHubNavigationOrigin,
+  //chrome/browser/resources/ash/settings/os_privacy_page/privacy_hub_subpage.ts:PrivacyHubNavigationOrigin
+) -->
 
 <enum name="RgbKeyboardBacklightChangeType">
   <int value="0" label="StaticBackgroundColorChanged"/>

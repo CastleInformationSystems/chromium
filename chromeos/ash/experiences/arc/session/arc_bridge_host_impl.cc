@@ -59,10 +59,8 @@
 #include "chromeos/ash/experiences/arc/mojom/sharesheet.mojom.h"
 #include "chromeos/ash/experiences/arc/mojom/system_state.mojom.h"
 #include "chromeos/ash/experiences/arc/mojom/system_ui.mojom.h"
-#include "chromeos/ash/experiences/arc/mojom/timer.mojom.h"
 #include "chromeos/ash/experiences/arc/mojom/tracing.mojom.h"
 #include "chromeos/ash/experiences/arc/mojom/tts.mojom.h"
-#include "chromeos/ash/experiences/arc/mojom/usb_host.mojom.h"
 #include "chromeos/ash/experiences/arc/mojom/video.mojom.h"
 #include "chromeos/ash/experiences/arc/mojom/volume_mounter.mojom.h"
 #include "chromeos/ash/experiences/arc/mojom/wake_lock.mojom.h"
@@ -399,11 +397,6 @@ void ArcBridgeHostImpl::OnSystemUiInstanceReady(
                   std::move(system_ui_remote));
 }
 
-void ArcBridgeHostImpl::OnTimerInstanceReady(
-    mojo::PendingRemote<mojom::TimerInstance> timer_remote) {
-  OnInstanceReady(arc_bridge_service_->timer(), std::move(timer_remote));
-}
-
 void ArcBridgeHostImpl::OnTracingInstanceReady(
     mojo::PendingRemote<mojom::TracingInstance> tracing_remote) {
   OnInstanceReady(arc_bridge_service_->tracing(), std::move(tracing_remote));
@@ -412,11 +405,6 @@ void ArcBridgeHostImpl::OnTracingInstanceReady(
 void ArcBridgeHostImpl::OnTtsInstanceReady(
     mojo::PendingRemote<mojom::TtsInstance> tts_remote) {
   OnInstanceReady(arc_bridge_service_->tts(), std::move(tts_remote));
-}
-
-void ArcBridgeHostImpl::OnUsbHostInstanceReady(
-    mojo::PendingRemote<mojom::UsbHostInstance> usb_host_remote) {
-  OnInstanceReady(arc_bridge_service_->usb_host(), std::move(usb_host_remote));
 }
 
 void ArcBridgeHostImpl::OnVideoInstanceReady(

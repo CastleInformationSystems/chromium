@@ -31,6 +31,7 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/numerics/checked_math.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/process/process.h"
 #include "base/strings/strcat.h"
 #include "base/strings/stringprintf.h"
@@ -64,6 +65,8 @@ using base::win::ScopedCOMInitializer;
 using Microsoft::WRL::ComPtr;
 
 namespace media {
+
+using Error = AudioInputStream::AudioInputCallback::Error;
 
 namespace {
 
@@ -99,6 +102,7 @@ std::string ErrorToString(HRESULT hresult) {
 // Errors when initializing the audio client related to the audio format. Split
 // by whether we're using format conversion or not. Used for reporting stats -
 // do not renumber entries.
+// LINT.IfChange(FormatRelatedInitError)
 enum FormatRelatedInitError {
   kUnsupportedFormat = 0,
   kUnsupportedFormatWithFormatConversion = 1,
@@ -106,6 +110,7 @@ enum FormatRelatedInitError {
   kInvalidArgumentWithFormatConversion = 3,
   kCount
 };
+// LINT.ThenChange(//tools/metrics/histograms/metadata/media/enums.xml:AudioStreamFormatRelatedInitError)
 
 bool IsSupportedFormatForConversion(WAVEFORMATEXTENSIBLE* format_ex) {
   WAVEFORMATEX* format = &format_ex->Format;
@@ -212,10 +217,10 @@ std::string GetOpenLogString(WASAPIAudioInputStream::StreamOpenResult result,
 
 void LogFakeAudioCaptureTimestamps(bool use_fake_audio_capture_timestamps,
                                    base::TimeDelta abs_delta_time) {
-  TRACE_EVENT_INSTANT2(
-      "audio", "AudioCaptureWinTimestamps", TRACE_EVENT_SCOPE_THREAD,
-      "use_fake_audio_capture_timestamps", use_fake_audio_capture_timestamps,
-      "abs_timestamp_diff_ms", abs_delta_time.InMilliseconds());
+  TRACE_EVENT_INSTANT("audio", "AudioCaptureWinTimestamps",
+                      "use_fake_audio_capture_timestamps",
+                      use_fake_audio_capture_timestamps,
+                      "abs_timestamp_diff_ms", abs_delta_time.InMilliseconds());
   base::UmaHistogramBoolean("Media.Audio.Capture.Win.FakeTimestamps",
                             use_fake_audio_capture_timestamps);
   base::UmaHistogramLongTimes("Media.Audio.Capture.Win.AbsTimestampDiffMs",
@@ -668,7 +673,8 @@ WASAPIAudioInputStream::WASAPIAudioInputStream(
     const AudioParameters& params,
     const std::string& device_id,
     AudioManager::LogCallback log_callback)
-    : manager_(manager),
+    : id_(base::UnguessableToken::Create()),
+      manager_(manager),
       params_(params),
       peak_detector_(base::BindRepeating(&AudioManager::TraceAmplitudePeak,
                                          base::Unretained(manager_),
@@ -696,8 +702,10 @@ WASAPIAudioInputStream::WASAPIAudioInputStream(
   DCHECK(params.channel_layout() == CHANNEL_LAYOUT_MONO ||
          params.channel_layout() == CHANNEL_LAYOUT_STEREO ||
          params.channel_layout() == CHANNEL_LAYOUT_DISCRETE);
+  std::string device_name =
+      manager_->GetDeviceNameFromCache(device_id_, /*is_input=*/true);
   SendLogMessage(
-      base::StrCat({__func__, "%s({device_id=", device_id, "}, {params=[",
+      base::StrCat({__func__, "({device_name=", device_name, "}, {params=[",
                     params.AsHumanReadableString(), "]})"}));
   if (AudioDeviceDescription::IsLoopbackDevice(device_id_)) {
     SendLogMessage(base::StrCat(
@@ -752,6 +760,9 @@ bool WASAPIAudioInputStream::UpdateFormats() {
         CoreAudioUtil::GetSharedModeMixFormat(audio_client_.Get(), &mix_format);
     if (FAILED(hr)) {
       ReportOpenResult(hr);
+      SendLogMessage(base::StrCat(
+          {__func__, " => (ERROR: CoreAudioUtil::GetSharedModeMixFormat=[",
+           ErrorToString(hr), "])"}));
       return false;
     }
     // Note that Windows Audio Engine could potentially be S32 or F32.
@@ -759,12 +770,9 @@ bool WASAPIAudioInputStream::UpdateFormats() {
     base::UmaHistogramEnumeration("Media.Audio.Capture.Win.AudioEngineFormat",
                                   mix_sample_format);
     if (mix_sample_format != kUnknownSampleFormat) {
-      // We are not sure if the Windows Audio Engine will ever choose 24bit over
-      // 32bit. Check if this is the case, and if so we choose S32 instead.
-      CHECK_NE(mix_sample_format, kSampleFormatS24, base::NotFatalUntil::M148);
-      sample_format_ = (mix_sample_format == kSampleFormatS24)
-                           ? kSampleFormatS32
-                           : mix_sample_format;
+      // The Windows Audio Engine should not choose 24bit over 32bit.
+      CHECK_NE(mix_sample_format, kSampleFormatS24);
+      sample_format_ = mix_sample_format;
 
       input_format_.SubFormat = GetSubFormat(mix_format);
 
@@ -778,13 +786,16 @@ bool WASAPIAudioInputStream::UpdateFormats() {
         output_format_.wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
       } else {
         // We don't support other wFormatTags, consider this as failed.
+        SendLogMessage(base::StrCat(
+            {__func__, " => (ERROR: unsupported wFormatTag in mix format)"}));
         return false;
       }
     } else {
       const uint32_t format_tag =
           EXTRACT_WAVEFORMATEX_ID(&mix_format.SubFormat);
-      base::UmaHistogramSparse(
-          "Media.Audio.Capture.Win.AudioEngineFormat.Unknown", format_tag);
+      SendLogMessage(base::StringPrintf(
+          "%s => (WARNING: unknown mix sample format (tag=%#x))", __func__,
+          format_tag));
 
       use_device_sample_format_ = false;
     }
@@ -939,6 +950,9 @@ AudioInputStream::OpenOutcome WASAPIAudioInputStream::Open() {
       return OpenOutcome::kFailedSystemPermissions;
     case AUDCLNT_E_DEVICE_IN_USE:
       return OpenOutcome::kFailedInUse;
+    case AUDCLNT_E_DEVICE_INVALIDATED:
+    case HRESULT_FROM_WIN32(ERROR_DEVICE_REMOVED):
+      return OpenOutcome::kFailedDeviceRemoved;
     default:
       return OpenOutcome::kFailed;
   }
@@ -965,8 +979,12 @@ void WASAPIAudioInputStream::Start(AudioInputCallback* callback) {
     // mute it again, and later we do not unmute system audio when stopping
     // capturing.
     if (!muted) {
+      SendLogMessage(base::StrCat({__func__, " => (muting system audio)"}));
       system_audio_volume_->SetMute(true, nullptr);
       mute_done_ = true;
+    } else {
+      SendLogMessage(
+          base::StrCat({__func__, " => (system audio is already muted)"}));
     }
   }
 
@@ -977,19 +995,35 @@ void WASAPIAudioInputStream::Start(AudioInputCallback* callback) {
   // using SetAutomaticGainControl().
   StartAgc();
 
+  // Before starting the capture thread, we should reset the stop event to
+  // ensure that it is not in a signaled state from a previous capture session.
+  if (stop_capture_event_.is_valid()) {
+    ResetEvent(stop_capture_event_.Get());
+  }
+
   // Create and start the thread that will drive the capturing by waiting for
   // capture events.
-  DCHECK(!capture_thread_.get());
+  DCHECK(!capture_thread_);
   capture_thread_ = std::make_unique<base::DelegateSimpleThread>(
       this, "wasapi_capture_thread",
       base::SimpleThread::Options(base::ThreadType::kRealtimeAudio));
   capture_thread_->Start();
 
   // Start streaming data between the endpoint buffer and the audio engine.
-  HRESULT hr = audio_client_->Start();
+  HRESULT hr =
+      audio_client_start_callback_for_testing_
+          ? audio_client_start_callback_for_testing_.Run(audio_client_.Get())
+          : audio_client_->Start();
   if (FAILED(hr)) {
     SendLogMessage(base::StrCat({__func__, " => (ERROR: IAudioClient::Start=[",
                                  ErrorToString(hr), "])"}));
+
+    // If the stream fails to start, we should to notify the rest of the
+    // pipeline to let them know that no audio data will be coming and something
+    // went wrong.
+    if (sink_) {
+      sink_->OnError(Error::kStartupFailed);
+    }
   }
 
   if (SUCCEEDED(hr) && audio_render_client_for_loopback_.Get()) {
@@ -1008,9 +1042,6 @@ void WASAPIAudioInputStream::Stop() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   SendLogMessage(base::StrCat(
       {__func__, "([started=", started_ ? "true" : "false", "])"}));
-  if (!started_)
-    return;
-
   // We have muted system audio for capturing, so we need to unmute it when
   // capturing stops.
   if (device_id_ == AudioDeviceDescription::kLoopbackWithMuteDeviceId &&
@@ -1031,23 +1062,30 @@ void WASAPIAudioInputStream::Stop() {
   }
 
   // Stop the input audio streaming.
-  HRESULT hr = audio_client_->Stop();
-  if (FAILED(hr)) {
-    SendLogMessage(base::StrCat({__func__, " => (ERROR: IAudioClient::Stop=[",
-                                 ErrorToString(hr), "])"}));
+  if (started_) {
+    HRESULT hr = audio_client_->Stop();
+    if (FAILED(hr)) {
+      SendLogMessage(base::StrCat({__func__, " => (ERROR: IAudioClient::Stop=[",
+                                   ErrorToString(hr), "])"}));
+    }
   }
 
   // Wait until the thread completes and perform cleanup.
   if (capture_thread_) {
-    SetEvent(stop_capture_event_.Get());
     capture_thread_->Join();
     capture_thread_.reset();
   }
+  if (converter_) {
+    converter_->Reset();
+    converter_->PrimeWithSilence();
+  }
 
-  SendLogMessage(base::StringPrintf(
-      "%s => (timestamp(n)-timestamp(n-1)=[min: %.3f msec, max: %.3f msec])",
-      __func__, min_timestamp_diff_.InMillisecondsF(),
-      max_timestamp_diff_.InMillisecondsF()));
+  if (started_) {
+    SendLogMessage(base::StringPrintf(
+        "%s => (timestamp(n)-timestamp(n-1)=[min: %.3f msec, max: %.3f msec])",
+        __func__, min_timestamp_diff_.InMillisecondsF(),
+        max_timestamp_diff_.InMillisecondsF()));
+  }
 
   started_ = false;
   sink_ = nullptr;
@@ -1165,11 +1203,10 @@ void WASAPIAudioInputStream::SetOutputDeviceForAec(
 }
 
 void WASAPIAudioInputStream::SendLogMessage(std::string message) {
-  if (log_callback_.is_null()) {
-    return;
+  if (log_callback_) {
+    log_callback_.Run(base::StringPrintf(
+        "WAIS[id=%s]: %s", id_.ToString().c_str(), message.c_str()));
   }
-  message.insert(0, "WAIS::");
-  log_callback_.Run(std::move(message));
 }
 
 // static
@@ -1197,6 +1234,9 @@ HRESULT WASAPIAudioInputStream::CreateFifoIfNeeded() {
   uint32_t endpoint_buffer_size_frames = 0;
   HRESULT hr = audio_client_->GetBufferSize(&endpoint_buffer_size_frames);
   if (FAILED(hr)) {
+    SendLogMessage(
+        base::StrCat({__func__, " => (ERROR: IAudioClient::GetBufferSize=[",
+                      ErrorToString(hr), "])"}));
     return hr;
   }
 
@@ -1205,23 +1245,16 @@ HRESULT WASAPIAudioInputStream::CreateFifoIfNeeded() {
   //    the selected packet size used in each callback.
   // 2) The selected buffer size is larger than the recorded buffer size in
   //    each event.
-  // In the case where no resampling is required, a single buffer should be
-  // enough but in case we get buffers that don't match exactly, we'll go with
-  // two. Same applies if we need to resample and the buffer ratio is perfect.
-  // However if the buffer ratio is imperfect, we will need 3 buffers to safely
-  // be able to buffer up data in cases where a conversion requires two audio
-  // buffers (and we need to be able to write to the third one).
-  size_t capture_buffer_size =
-      std::max(2 * endpoint_buffer_size_frames * frame_size_bytes_,
-               2 * packet_size_frames_ * frame_size_bytes_);
-  int buffers_required = capture_buffer_size / packet_size_bytes_;
-  if (converter_ && imperfect_buffer_size_conversion_)
-    ++buffers_required;
+  // Size `fifo_` to hold leftover frames kept between callbacks
+  // (`min_blocks_for_convert_ + 1` blocks, including a partial block) plus
+  // `2 * endpoint_buffer_size_frames` of new capture data without overflowing.
+  const int endpoint_blocks =
+      base::ClampCeil(2.0 * endpoint_buffer_size_frames / packet_size_frames_);
+  const int buffers_required = min_blocks_for_convert_ + 1 + endpoint_blocks;
 
   DCHECK(!fifo_);
   fifo_ = std::make_unique<AudioBlockFifo>(
       input_format_.Format.nChannels, packet_size_frames_, buffers_required);
-  DVLOG(1) << "AudioBlockFifo buffer count: " << buffers_required;
   return S_OK;
 }
 
@@ -1300,7 +1333,7 @@ void WASAPIAudioInputStream::Run() {
     audio_client_->Stop();
 
     // There was an error while recording audio.
-    sink_->OnError();
+    sink_->OnError(Error::kRuntimeError);
   }
 
   // Disable MMCSS.
@@ -1540,17 +1573,10 @@ void WASAPIAudioInputStream::PullCaptureDataAndPushToSink() {
     double volume = 0.0;
     GetAgcVolume(&volume);
 
-    // Deliver captured data to the registered consumer using a packet size
-    // which was specified at construction.
-    while (fifo_->available_blocks()) {
+    // Deliver captured data while enough input blocks are buffered (`1` block
+    // normally, or `2` blocks when resampling so `Convert()` never underflows).
+    while (fifo_->available_blocks() >= min_blocks_for_convert_) {
       if (converter_) {
-        if (imperfect_buffer_size_conversion_ &&
-            fifo_->available_blocks() == 1) {
-          // Special case. We need to buffer up more audio before we can convert
-          // or else we'll suffer an underrun.
-          // TODO(grunell): Verify this is really true.
-          return;
-        }
         converter_->Convert(convert_bus_.get());
         sink_->OnData(convert_bus_.get(), capture_time, volume,
                       glitch_accumulator_.GetAndReset());
@@ -1578,10 +1604,6 @@ void WASAPIAudioInputStream::PullCaptureDataAndPushToSink() {
       return;
     }
   }  // while (num_frames_in_next_packet > 0)
-}
-
-void WASAPIAudioInputStream::HandleError(HRESULT err) {
-  NOTREACHED() << "Error code: " << err;
 }
 
 HRESULT WASAPIAudioInputStream::SetCaptureDevice() {
@@ -1645,7 +1667,6 @@ HRESULT WASAPIAudioInputStream::SetCaptureDevice() {
   }
 
   if (!(state & DEVICE_STATE_ACTIVE)) {
-    DLOG(ERROR) << "Selected capture device is not active.";
     open_result_ = OPEN_RESULT_DEVICE_NOT_ACTIVE;
     hr = E_ACCESSDENIED;
   }
@@ -1658,8 +1679,14 @@ HRESULT WASAPIAudioInputStream::ActivateAudioClientInterface() {
     // Obtain an IAudioClient interface for the endpoint device which enables us
     // to create and initialize an audio stream between an audio application and
     // the audio engine.
-    return endpoint_device_->Activate(__uuidof(IAudioClient), CLSCTX_ALL,
-                                      nullptr, &audio_client_);
+    HRESULT hr = endpoint_device_->Activate(__uuidof(IAudioClient), CLSCTX_ALL,
+                                            nullptr, &audio_client_);
+    if (FAILED(hr)) {
+      SendLogMessage(base::StrCat(
+          {__func__, " => (ERROR: IMMDevice::Activate(IAudioClient)=[",
+           ErrorToString(hr), "])"}));
+    }
+    return hr;
   }
 
   CHECK(is_process_loopback_capture_);
@@ -1706,8 +1733,10 @@ HRESULT WASAPIAudioInputStream::ActivateAudioClientInterface() {
       VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, __uuidof(IAudioClient),
       &propvariant, completion_handler.Get(), &async_op);
   if (FAILED(hr)) {
-    TRACE_EVENT_INSTANT0("audio", "ActivateAudioInterfaceAsync failed",
-                         TRACE_EVENT_SCOPE_THREAD);
+    TRACE_EVENT_INSTANT("audio", "ActivateAudioInterfaceAsync failed");
+    SendLogMessage(base::StrCat(
+        {__func__, " => (ERROR: ActivateAudioInterfaceAsync::Run=[",
+         ErrorToString(hr), "])"}));
     return hr;
   }
 
@@ -1720,8 +1749,13 @@ HRESULT WASAPIAudioInputStream::ActivateAudioClientInterface() {
     base::UmaHistogramTimes("Media.Audio.Capture.Win.TimeToGetAudioClient",
                             timer.Elapsed());
   } else {
-    TRACE_EVENT_INSTANT0("audio", "GetAudioClient timed out",
-                         TRACE_EVENT_SCOPE_THREAD);
+    TRACE_EVENT_INSTANT("audio", "GetAudioClient timed out");
+  }
+
+  if (FAILED(hr)) {
+    SendLogMessage(
+        base::StrCat({__func__, " => (ERROR: WaitAndGetAudioClient=[",
+                      ErrorToString(hr), "])"}));
   }
 
   return hr;
@@ -1771,6 +1805,10 @@ HRESULT WASAPIAudioInputStream::GetAudioEngineNumChannels(WORD* channels) {
     *channels = wformat->nChannels;
     SendLogMessage(base::StringPrintf("%s => (native channels=[%d])", __func__,
                                       *channels));
+  } else {
+    SendLogMessage(base::StrCat(
+        {__func__, " => (ERROR: CoreAudioUtil::GetSharedModeMixFormat=[",
+         ErrorToString(hr), "])"}));
   }
   return hr;
 }
@@ -1805,7 +1843,13 @@ WASAPIAudioInputStream::SetCommunicationsCategoryAndMaybeRawCaptureMode(
     // Processing Object (APO), driver, and hardware.
     // See https://crbug.com/1257662 for details on why we avoid using raw
     // capture mode on devices with more than eight input channels.
-    if (channels > 0 && channels <= media::kMaxConcurrentChannels) {
+    // While we support >8 channels for general audio processing (see
+    // `kMaxConcurrentChannels`), raw capture mode is intentionally capped at 8
+    // to preserve the previous behavior. Once we have fully integrated higher
+    // channel counts, we can reconsider upgrading this value to be inline with
+    // `kMaxConcurrentChannels`.
+    constexpr int kMaxRawCaptureChannels = 8;
+    if (channels > 0 && channels <= kMaxRawCaptureChannels) {
       audio_props.Options = AUDCLNT_STREAMOPTIONS_RAW;
     }
     // Use AUDCLNT_STREAMOPTIONS_NONE instead of AUDCLNT_STREAMOPTIONS_RAW if
@@ -1881,7 +1925,7 @@ bool WASAPIAudioInputStream::DesiredFormatIsSupported(HRESULT* hr) {
       // Engine for its MixFormat. The MixFormat should in theory always be
       // supported and have the same bit depth, so we should not hit this
       // pathway.
-      CHECK(!use_device_sample_format_, base::NotFatalUntil::M148);
+      CHECK(!use_device_sample_format_);
       input_format->wBitsPerSample = closest_match->wBitsPerSample;
     }
 
@@ -1890,12 +1934,12 @@ bool WASAPIAudioInputStream::DesiredFormatIsSupported(HRESULT* hr) {
     input_format->nAvgBytesPerSec =
         input_format->nSamplesPerSec * input_format->nBlockAlign;
 
-    if (IsSupportedFormatForConversion(&input_format_)) {
+    if (IsSupportedFormatForConversion(&input_format_) &&
+        SetupConverterAndStoreFormatInfo()) {
       SendLogMessage(base::StrCat(
           {__func__, " => (WARNING: Captured audio will be converted: [",
            CoreAudioUtil::WaveFormatToString(&input_format_), "] ==> [",
            CoreAudioUtil::WaveFormatToString(&output_format_), "])"}));
-      SetupConverterAndStoreFormatInfo();
 
       // Indicate that we're good to go with a close match.
       hresult = S_OK;
@@ -1910,48 +1954,57 @@ bool WASAPIAudioInputStream::DesiredFormatIsSupported(HRESULT* hr) {
   return (hresult == S_OK);
 }
 
-void WASAPIAudioInputStream::SetupConverterAndStoreFormatInfo() {
-  // Ideally, we want a 1:1 ratio between the buffers we get and the buffers
-  // we give to OnData so that each buffer we receive from the OS can be
-  // directly converted to a buffer that matches with what was asked for.
-  const double buffer_ratio =
-      output_format_.nSamplesPerSec / static_cast<double>(packet_size_frames_);
-  double new_frames_per_buffer =
-      input_format_.Format.nSamplesPerSec / buffer_ratio;
-
-  const auto input_layout =
-      ChannelLayoutConfig::Guess(input_format_.Format.nChannels);
-  DCHECK_NE(CHANNEL_LAYOUT_UNSUPPORTED, input_layout.channel_layout());
+bool WASAPIAudioInputStream::SetupConverterAndStoreFormatInfo() {
   const auto output_layout =
       ChannelLayoutConfig::Guess(output_format_.nChannels);
-  DCHECK_NE(CHANNEL_LAYOUT_UNSUPPORTED, output_layout.channel_layout());
-
-  const AudioParameters input(AudioParameters::AUDIO_PCM_LOW_LATENCY,
-                              input_layout, input_format_.Format.nSamplesPerSec,
-                              static_cast<int>(new_frames_per_buffer));
-
   const AudioParameters output(AudioParameters::AUDIO_PCM_LOW_LATENCY,
                                output_layout, output_format_.nSamplesPerSec,
                                packet_size_frames_);
+  if (!output.IsValid()) {
+    return false;
+  }
 
-  converter_ = std::make_unique<AudioConverter>(input, output, false);
+  // Ideally, we want a 1:1 ratio between the buffers we get and the buffers
+  // we give to OnData so that each buffer we receive from the OS can be
+  // directly converted to a buffer that matches with what was asked for.
+  // Compute the proportional input size using exact 64-bit integer arithmetic
+  // to avoid double-division rounding truncation (e.g., 15 -> 14 frames).
+  const uint64_t ideal_input_frames =
+      (uint64_t{input_format_.Format.nSamplesPerSec} * packet_size_frames_) /
+      output_format_.nSamplesPerSec;
+  if (ideal_input_frames > media::limits::kMaxSamplesPerPacket) {
+    return false;
+  }
+
+  // AudioParameters requires a positive frame count; floor at 1 when
+  // `ideal_input_frames` truncates to 0 (e.g., high-ratio upsampling of a
+  // tiny output buffer).
+  const int input_frames_per_buffer =
+      std::max(1, static_cast<int>(ideal_input_frames));
+
+  const auto input_layout =
+      ChannelLayoutConfig::Guess(input_format_.Format.nChannels);
+  const AudioParameters input(AudioParameters::AUDIO_PCM_LOW_LATENCY,
+                              input_layout, input_format_.Format.nSamplesPerSec,
+                              input_frames_per_buffer);
+  if (!input.IsValid()) {
+    return false;
+  }
+
+  converter_ =
+      std::make_unique<AudioConverter>(input, output, /*disable_fifo=*/false);
   converter_->AddInput(this);
   converter_->PrimeWithSilence();
   convert_bus_ = AudioBus::Create(output);
 
-  // Update our packet size assumptions based on the new format.
-  const auto new_bytes_per_buffer = static_cast<int>(new_frames_per_buffer) *
-                                    input_format_.Format.nBlockAlign;
-  packet_size_frames_ = new_bytes_per_buffer / input_format_.Format.nBlockAlign;
-  packet_size_bytes_ = new_bytes_per_buffer;
+  // Update our packet size assumptions based on the converter input format.
+  packet_size_frames_ = input_frames_per_buffer;
+  packet_size_bytes_ = packet_size_frames_ * input_format_.Format.nBlockAlign;
   frame_size_bytes_ = input_format_.Format.nBlockAlign;
-
-  imperfect_buffer_size_conversion_ =
-      std::modf(new_frames_per_buffer, &new_frames_per_buffer) != 0.0;
-  if (imperfect_buffer_size_conversion_) {
-    SendLogMessage(base::StrCat(
-        {__func__, " => (WARNING: Audio capture conversion requires a FIFO)"}));
-  }
+  min_blocks_for_convert_ =
+      converter_->GetMaxInputFramesRequested(output.frames_per_buffer()) /
+      input_frames_per_buffer;
+  return true;
 }
 
 HRESULT WASAPIAudioInputStream::InitializeAudioEngine() {
@@ -1995,15 +2048,21 @@ HRESULT WASAPIAudioInputStream::InitializeAudioEngine() {
           ? &kCommunicationsSessionId
           : nullptr);
 
+  base::UmaHistogramBoolean(
+      "Media.Audio.Capture.Win.InitError.SystemPermissionDenied",
+      hr == E_ACCESSDENIED);
+
   if (FAILED(hr)) {
     SendLogMessage(
         base::StrCat({__func__, " => (ERROR: IAudioClient::Initialize=[",
                       ErrorToString(hr), "])"}));
     open_result_ = OPEN_RESULT_AUDIO_CLIENT_INIT_FAILED;
-    base::UmaHistogramSparse("Media.Audio.Capture.Win.InitError", hr);
-    if (is_process_loopback_capture_) {
-      base::UmaHistogramSparse(
-          "Media.Audio.Capture.Win.ProcessLoopbackInitError", hr);
+    if (hr != E_ACCESSDENIED) {
+      base::UmaHistogramSparse("Media.Audio.Capture.Win.InitError2", hr);
+      if (is_process_loopback_capture_) {
+        base::UmaHistogramSparse(
+            "Media.Audio.Capture.Win.ProcessLoopbackInitError2", hr);
+      }
     }
     MaybeReportFormatRelatedInitError(hr);
     return hr;
@@ -2135,11 +2194,11 @@ void WASAPIAudioInputStream::MaybeReportFormatRelatedInitError(
 
   const FormatRelatedInitError format_related_error =
       hr == AUDCLNT_E_UNSUPPORTED_FORMAT
-          ? converter_.get()
+          ? converter_
                 ? FormatRelatedInitError::kUnsupportedFormatWithFormatConversion
                 : FormatRelatedInitError::kUnsupportedFormat
       // Otherwise |hr| == E_INVALIDARG.
-      : converter_.get()
+      : converter_
           ? FormatRelatedInitError::kInvalidArgumentWithFormatConversion
           : FormatRelatedInitError::kInvalidArgument;
   base::UmaHistogramEnumeration(

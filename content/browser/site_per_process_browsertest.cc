@@ -48,7 +48,7 @@
 #include "base/test/test_future.h"
 #include "base/test/test_mock_time_task_runner.h"
 #include "base/test/test_timeouts.h"
-#include "base/test/test_trace_processor.h"
+#include "base/test/tracing/test_trace_processor.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "build/build_config.h"
@@ -61,7 +61,6 @@
 #include "components/input/switches.h"
 #include "components/input/utils.h"
 #include "components/viz/host/host_frame_sink_manager.h"
-#include "content/browser/child_process_security_policy_impl.h"
 #include "content/browser/compositor/surface_utils.h"
 #include "content/browser/gpu/compositor_util.h"
 #include "content/browser/gpu/gpu_data_manager_impl.h"
@@ -105,6 +104,7 @@
 #include "content/public/browser/javascript_dialog_manager.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_process_host_priority_client.h"
+#include "content/public/browser/security_principal.h"
 #include "content/public/browser/site_isolation_policy.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
@@ -116,10 +116,10 @@
 #include "content/public/test/content_browser_test_content_browser_client.h"
 #include "content/public/test/content_browser_test_utils.h"
 #include "content/public/test/content_mock_cert_verifier.h"
-#include "content/public/test/fenced_frame_test_util.h"
 #include "content/public/test/hit_test_region_observer.h"
 #include "content/public/test/navigation_handle_observer.h"
 #include "content/public/test/policy_container_utils.h"
+#include "content/public/test/popup_test_utils.h"
 #include "content/public/test/render_frame_host_test_support.h"
 #include "content/public/test/test_devtools_protocol_client.h"
 #include "content/public/test/test_frame_navigation_observer.h"
@@ -1722,12 +1722,22 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest, ProcessTransferAfterError) {
   EXPECT_EQ(2, shell()->web_contents()->GetController().GetEntryCount());
 
   // Ensure that we have created a new process for the subframe.
-  EXPECT_EQ(
-      " Site A ------------ proxies for B\n"
-      "   +--Site B ------- proxies for A\n"
-      "Where A = http://a.com/\n"
-      "      B = http://b.com/",
-      DepictFrameTree(root));
+  if (SiteIsolationPolicy::IsErrorPageIsolationEnabled(
+          /*in_main_frame=*/false)) {
+    EXPECT_EQ(
+        " Site A ------------ proxies for B\n"
+        "   +--Site B ------- proxies for A\n"
+        "Where A = http://a.com/\n"
+        "      B = chrome-error://chromewebdata/",
+        DepictFrameTree(root));
+  } else {
+    EXPECT_EQ(
+        " Site A ------------ proxies for B\n"
+        "   +--Site B ------- proxies for A\n"
+        "Where A = http://a.com/\n"
+        "      B = http://b.com/",
+        DepictFrameTree(root));
+  }
   EXPECT_NE(shell()->web_contents()->GetSiteInstance(),
             child->current_frame_host()->GetSiteInstance());
 
@@ -1745,6 +1755,8 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest, ProcessTransferAfterError) {
   // TODO(mustaq): Why does the |back_load_observer.Wait()| below time out
   // without the user activation?
   EXPECT_TRUE(ExecJs(root, "// No-op script"));
+  RenderFrameDeletedObserver error_page_deleted_observer(
+      child->current_frame_host());
   NavigateIframeToURL(shell()->web_contents(), "child-0", url_b);
   EXPECT_TRUE(observer.last_navigation_succeeded());
   EXPECT_EQ(url_b, observer.last_navigation_url());
@@ -1756,18 +1768,42 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest, ProcessTransferAfterError) {
             child->current_origin().Serialize() + '/');
 
   // Ensure that we have created a new process for the subframe.
-  EXPECT_EQ(
-      " Site A ------------ proxies for B\n"
-      "   +--Site B ------- proxies for A\n"
-      "Where A = http://a.com/\n"
-      "      B = http://b.com/",
-      DepictFrameTree(root));
+  if (SiteIsolationPolicy::IsErrorPageIsolationEnabled(
+          /*in_main_frame=*/false)) {
+    // With subframe error page isolation, the error page was in its own
+    // SiteInstanceGroup, so its RenderFrameHost was replaced and is now pending
+    // deletion. Its SiteInstanceGroup's proxies are only deleted once that
+    // RenderFrameHost is deleted, which happens asynchronously after its unload
+    // ACK. Wait for this to happen to avoid flakily observing leftover proxies.
+    // See https://crbug.com/566001008.
+    error_page_deleted_observer.WaitUntilDeleted();
+    EXPECT_EQ(
+        " Site A ------------ proxies for C\n"
+        "   +--Site C ------- proxies for A\n"
+        "Where A = http://a.com/\n"
+        "      C = http://b.com/",
+        DepictFrameTree(root));
+  } else {
+    EXPECT_EQ(
+        " Site A ------------ proxies for B\n"
+        "   +--Site B ------- proxies for A\n"
+        "Where A = http://a.com/\n"
+        "      B = http://b.com/",
+        DepictFrameTree(root));
+  }
   EXPECT_NE(shell()->web_contents()->GetSiteInstance(),
             child->current_frame_host()->GetSiteInstance());
 
-  // Make sure that the navigation replaced the error page and that going back
-  // ends up on the original site.
-  EXPECT_EQ(2, shell()->web_contents()->GetController().GetEntryCount());
+  // Navigating a subframe displaying an error page for b.com from cross-origin
+  // initiator (a.com) does not replace the entry, preventing cross-origin
+  // history length leaks. Thus, entry count is 3.
+  EXPECT_EQ(3, shell()->web_contents()->GetController().GetEntryCount());
+  {
+    TestNavigationObserver back_load_observer(shell()->web_contents());
+    shell()->web_contents()->GetController().GoBack();
+    back_load_observer.Wait();
+  }
+  // Going back a second time ends up on the original site.
   {
     RenderFrameDeletedObserver deleted_observer(child->current_frame_host());
     TestNavigationObserver back_load_observer(shell()->web_contents());
@@ -3821,90 +3857,6 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
   EXPECT_EQ(named_frame_url, foo_root->current_url());
 }
 
-class SitePerProcessFencedFrameTest : public SitePerProcessBrowserTestBase {
- public:
-  SitePerProcessFencedFrameTest() {
-    fenced_frame_helper_ =
-        std::make_unique<content::test::FencedFrameTestHelper>();
-  }
-
-  void SetUpOnMainThread() override {
-    SitePerProcessBrowserTestBase::SetUpOnMainThread();
-    https_server_.ServeFilesFromSourceDirectory(GetTestDataFilePath());
-    ASSERT_TRUE(https_server_.Start());
-  }
-
- protected:
-  net::EmbeddedTestServer& https_server() { return https_server_; }
-
-  content::RenderFrameHost* CreateFencedFrame(content::RenderFrameHost* parent,
-                                              const GURL& url) {
-    if (fenced_frame_helper_) {
-      return fenced_frame_helper_->CreateFencedFrame(parent, url);
-    }
-
-    // FencedFrameTestHelper only supports the MPArch version of fenced frames.
-    // So need to maually create a fenced frame for the ShadowDOM version.
-    content::TestNavigationManager navigation(web_contents(), url);
-
-    constexpr char kAddFencedFrameScript[] = R"({
-        const fenced_frame = document.createElement('fencedframe');
-        fenced_frame.src = $1;
-        document.body.appendChild(fenced_frame);
-    })";
-    EXPECT_TRUE(ExecJs(parent, content::JsReplace(kAddFencedFrameScript, url)));
-    EXPECT_TRUE(navigation.WaitForNavigationFinished());
-
-    return ChildFrameAt(parent, 0);
-  }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-  std::unique_ptr<content::test::FencedFrameTestHelper> fenced_frame_helper_;
-  net::EmbeddedTestServer https_server_{net::EmbeddedTestServer::TYPE_HTTPS};
-};
-
-IN_PROC_BROWSER_TEST_F(SitePerProcessFencedFrameTest,
-                       PopupFromFencedFrameDoesNotCreateProxy) {
-  GURL main_url(embedded_test_server()->GetURL("/title1.html"));
-  EXPECT_TRUE(NavigateToURL(shell(), main_url));
-
-  // It is safe to obtain the root frame tree node here, as it doesn't change.
-  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
-
-  // Create a fenced frame.
-  GURL fenced_frame_url(https_server().GetURL("/fenced_frames/title1.html"));
-  RenderFrameHost* fenced_frame_host = CreateFencedFrame(
-      web_contents()->GetPrimaryMainFrame(), fenced_frame_url);
-  EXPECT_NE(nullptr, fenced_frame_host);
-
-  // Open a popup named "foo" from the fenced frame.
-  Shell* popup_shell =
-      OpenPopup(fenced_frame_host, GURL(url::kAboutBlankURL), "foo", "", false);
-  EXPECT_TRUE(popup_shell);
-
-  // Check that the popup from the fenced frame didn't create a proxy.
-  // Opening popups from fenced frames forces noopener, which makes named
-  // frames not discoverable.
-  FrameTreeNode* popup_root =
-      static_cast<WebContentsImpl*>(popup_shell->web_contents())
-          ->GetPrimaryFrameTree()
-          .root();
-  EXPECT_EQ(nullptr, popup_root->opener());
-
-  SiteInstanceImpl* site_instance =
-      root->current_frame_host()->GetSiteInstance();
-  EXPECT_FALSE(popup_root->current_frame_host()
-                   ->browsing_context_state()
-                   ->GetRenderFrameProxyHost(site_instance->group()));
-
-  SiteInstanceImpl* embedder_site_instance =
-      static_cast<RenderFrameHostImpl*>(fenced_frame_host)->GetSiteInstance();
-  EXPECT_FALSE(popup_root->current_frame_host()
-                   ->browsing_context_state()
-                   ->GetRenderFrameProxyHost(embedder_site_instance->group()));
-}
-
 // Similar to DiscoverNamedFrameFromAncestorOfOpener, but check that if a
 // window is created without a name and acquires window.name later, it will
 // still be discoverable from its opener's ancestors.  Also, instead of using
@@ -4217,9 +4169,8 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
       rfh->lifecycle_state(),
       testing::AnyOf(
           testing::Eq(
-              RenderFrameHostImpl::LifecycleStateImpl::kRunningUnloadHandlers),
-          testing::Eq(
-              RenderFrameHostImpl::LifecycleStateImpl::kInBackForwardCache)));
+              RenderFrameHostLifecycleStateImpl::kRunningUnloadHandlers),
+          testing::Eq(RenderFrameHostLifecycleStateImpl::kInBackForwardCache)));
 
   // Without the mojo::AgentSchedulingGroupHost::DidUnloadRenderFrame and timer,
   // the process A will never shutdown. Simulate the process being killed now.
@@ -4769,6 +4720,7 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
     params->frame_token = frame_token;
     params->devtools_frame_token = base::UnguessableToken::Create();
     params->document_token = blink::DocumentToken();
+    params->initiator_state_token = blink::InitiatorStateToken();
     params->policy_container = CreateStubPolicyContainer();
     params->replication_state = blink::mojom::FrameReplicationState::New();
     agent_scheduling_group->CreateFrame(std::move(params));
@@ -4871,6 +4823,7 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest, ParentDetachRemoteChild) {
     params->frame_token = frame_token;
     params->devtools_frame_token = base::UnguessableToken::Create();
     params->document_token = blink::DocumentToken();
+    params->initiator_state_token = blink::InitiatorStateToken();
     params->policy_container = CreateStubPolicyContainer();
     agent_scheduling_group->CreateFrame(std::move(params));
   }
@@ -5226,6 +5179,17 @@ IN_PROC_BROWSER_TEST_P(
   // browser process. They should not have been inherited (for about:blank).
   EXPECT_EQ(network::mojom::WebSandboxFlags::kNone,
             foo_root->current_frame_host()->active_sandbox_flags());
+
+  // The opener's sandbox comes from the iframe's sandbox attribute, not CSP,
+  // so with allow-popups-to-escape-sandbox, neither the popup's browsing
+  // context nor its initial empty document is sandboxed. So the popup should
+  // get the opener's origin as is (opaque, since the opener is sandboxed), and
+  // no sandbox origin token. See https://crbug.com/486082219.
+  EXPECT_EQ(root->child_at(0)->current_frame_host()->GetLastCommittedOrigin(),
+            foo_root->current_frame_host()->GetLastCommittedOrigin());
+  EXPECT_FALSE(foo_root->current_frame_host()
+                   ->last_sandbox_origin_token_for_testing()
+                   .has_value());
 }
 
 // Verify that popup frames opened from sandboxed documents with the
@@ -5278,6 +5242,22 @@ IN_PROC_BROWSER_TEST_P(
   // browser process. They should have been inherited.
   EXPECT_EQ(expected_flags,
             foo_root->current_frame_host()->active_sandbox_flags());
+
+  // The popup's browsing context isn't sandboxed, but its initial empty
+  // document inherits the opener's CSP sandbox (checked above), so the
+  // renderer gives it an opaque origin with the opener as the precursor. The
+  // browser should too, derived from the same sandbox origin token, so that
+  // the nonces match as well. See https://crbug.com/486082219.
+  url::Origin popup_origin =
+      foo_root->current_frame_host()->GetLastCommittedOrigin();
+  EXPECT_TRUE(popup_origin.opaque());
+  EXPECT_EQ(url::SchemeHostPort(main_url),
+            popup_origin.GetTupleOrPrecursorTupleIfOpaque());
+  const std::optional<base::UnguessableToken> token =
+      foo_root->current_frame_host()->last_sandbox_origin_token_for_testing();
+  ASSERT_TRUE(token.has_value());
+  ASSERT_TRUE(popup_origin.GetNonceForTesting());
+  EXPECT_EQ(*token, *popup_origin.GetNonceForTesting());
 }
 
 // Test that subresources with certificate errors get reported to the
@@ -5870,8 +5850,12 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest, DataUrlsHaveUniqueSiteURLs) {
 
   auto* main_frame = shell()->web_contents()->GetPrimaryMainFrame();
   auto* new_frame = new_shell->web_contents()->GetPrimaryMainFrame();
-  GURL main_url = main_frame->GetSiteInstance()->GetSiteURL();
-  GURL new_url = new_frame->GetSiteInstance()->GetSiteURL();
+  GURL main_url = main_frame->GetSiteInstance()
+                      ->GetSecurityPrincipal()
+                      .GetDeprecatedSiteURL();
+  GURL new_url = new_frame->GetSiteInstance()
+                     ->GetSecurityPrincipal()
+                     .GetDeprecatedSiteURL();
   EXPECT_NE(new_frame->GetSiteInstance(), main_frame->GetSiteInstance());
 
   // The site URL is the data scheme followed by a serialized nonce, which is
@@ -6400,8 +6384,7 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
       event);
   run_loop1.Run();
 
-  auto first_popup_global_id =
-      GlobalRoutingID(process1->GetDeprecatedID(), routing_id1);
+  auto first_popup_global_id = GlobalRoutingID(process1->GetID(), routing_id1);
   // Add an interceptor for first popup widget so it doesn't get closed
   // immediately while the other one is being opened.
   EXPECT_TRUE(web_contents()->pending_widgets_.contains(first_popup_global_id));
@@ -6426,7 +6409,7 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
   // At this point, we should have two pending widgets.
   EXPECT_TRUE(web_contents()->pending_widgets_.contains(first_popup_global_id));
   EXPECT_TRUE(web_contents()->pending_widgets_.contains(
-      GlobalRoutingID(process2->GetDeprecatedID(), routing_id2)));
+      GlobalRoutingID(process2->GetID(), routing_id2)));
 
   // Both subframes were set up in the same way, so the next routing ID for the
   // new popup widgets should match up (this led to the collision in the
@@ -6437,9 +6420,9 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
   interceptor1.ResumeShowPopupWidget();
   interceptor2.ResumeShowPopupWidget();
   EXPECT_FALSE(web_contents()->pending_widgets_.contains(
-      GlobalRoutingID(process1->GetDeprecatedID(), routing_id1)));
+      GlobalRoutingID(process1->GetID(), routing_id1)));
   EXPECT_FALSE(web_contents()->pending_widgets_.contains(
-      GlobalRoutingID(process2->GetDeprecatedID(), routing_id2)));
+      GlobalRoutingID(process2->GetID(), routing_id2)));
 
   // There are posted tasks that must be run before the test shuts down, lest
   // they access deleted state.
@@ -6575,15 +6558,10 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
   EXPECT_TRUE(pending_process->Shutdown(0));
   crash_observer.Wait();
 
-  // The navigation may or may not get canceled, depending on whether the
-  // feature ResumeNavigationWithSpeculativeRFHProcessGone is enabled. However
-  // the navigation will never commit and hence the b.com RVH should not be
-  // active.
+  // Since the navigation above didn't commit, the b.com RenderViewHost in the
+  // main tab should still not be active.
   EXPECT_FALSE(rvh->is_active());
-  if (!base::FeatureList::IsEnabled(
-          features::kResumeNavigationWithSpeculativeRFHProcessGone)) {
-    EXPECT_EQ(net::ERR_ABORTED, handle_observer.net_error_code());
-  }
+  EXPECT_EQ(net::ERR_ABORTED, handle_observer.net_error_code());
 
   // Navigate popup to b.com to recreate the b.com process.  When creating
   // opener proxies, |rvh| should be reused as a swapped out RVH.  In
@@ -6841,7 +6819,9 @@ class NavigationHandleWatcher : public WebContentsObserver {
       : WebContentsObserver(web_contents) {}
   void DidStartNavigation(NavigationHandle* navigation_handle) override {
     DCHECK_EQ(GURL("http://b.com/"),
-              navigation_handle->GetStartingSiteInstance()->GetSiteURL());
+              navigation_handle->GetStartingSiteInstance()
+                  ->GetSecurityPrincipal()
+                  .GetDeprecatedSiteURL());
   }
 };
 
@@ -8142,8 +8122,6 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
       iframe_node->render_manager()->GetProxyToParent();
   EXPECT_TRUE(root_proxy->IsInertForTesting());
 
-  std::string focused_element;
-
   // Attempt to change focus in the inert subframe. This should work.
   // The setTimeout ensures that the inert bit can propagate before the
   // test JS code runs.
@@ -9356,21 +9334,7 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
   EXPECT_FALSE(mock_handler_speculative.did_receive_event());
 }
 
-class SitePerProcessBrowserTestWithSubframePriority
-    : public SitePerProcessBrowserTest {
- public:
-  SitePerProcessBrowserTestWithSubframePriority() {
-    scoped_feature_list_.InitWithFeatures(
-        /* enabled_features= */ {features::kSubframeImportance},
-        /* disabled_features= */ {});
-  }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTestWithSubframePriority,
-                       TestChildProcessImportance) {
+IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest, TestChildProcessImportance) {
   web_contents()->SetPrimaryPageImportance(ChildProcessImportance::IMPORTANT,
                                            ChildProcessImportance::MODERATE);
 
@@ -10185,8 +10149,10 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
     // In per-origin IsolatedSandboxedIframes mode, the server port is retained
     // in the site URL.
     GURL main_site(embedded_test_server()->GetURL("a.com", "/"));
-    EXPECT_EQ(main_site,
-              root->current_frame_host()->GetSiteInstance()->GetSiteURL());
+    EXPECT_EQ(main_site, root->current_frame_host()
+                             ->GetSiteInstance()
+                             ->GetSecurityPrincipal()
+                             .GetDeprecatedSiteURL());
   }
 
   FrameTreeNode* child_node = root->child_at(0);
@@ -10321,9 +10287,8 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
       rfh->lifecycle_state(),
       testing::AnyOf(
           testing::Eq(
-              RenderFrameHostImpl::LifecycleStateImpl::kRunningUnloadHandlers),
-          testing::Eq(
-              RenderFrameHostImpl::LifecycleStateImpl::kInBackForwardCache)));
+              RenderFrameHostLifecycleStateImpl::kRunningUnloadHandlers),
+          testing::Eq(RenderFrameHostLifecycleStateImpl::kInBackForwardCache)));
 
   ASSERT_FALSE(rfh_observer.deleted());
 
@@ -10725,9 +10690,10 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
       child->current_frame_host()->GetSiteInstance()->process_reuse_policy());
 
   EXPECT_TRUE(child->current_frame_host()->IsCrossProcessSubframe());
-  EXPECT_EQ(
-      bar_url.GetHost(),
-      child->current_frame_host()->GetSiteInstance()->GetSiteURL().GetHost());
+  EXPECT_EQ(bar_url.GetHost(), child->current_frame_host()
+                                   ->GetSiteInstance()
+                                   ->GetSecurityPrincipal()
+                                   .GetHost());
 
   // The subframe's SiteInstance should still be different from second_shell's
   // SiteInstance, and they should be in separate BrowsingInstances.
@@ -11084,7 +11050,7 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
 
   // Make sure the child frame keeps generating compositor frames.
   RenderFrameSubmissionObserver frame_counter(
-      child_view->host_->render_frame_metadata_provider());
+      child_view->host()->render_frame_metadata_provider());
   while (frame_counter.render_frame_count() < 10)
     frame_counter.WaitForAnyFrameSubmission();
 }
@@ -11745,54 +11711,59 @@ class GpuInfoUpdateObserver : public GpuDataManagerObserver {
 };
 
 // Checks if RenderInputRouterDelegate mojo connection is reset when GPU process
-// restarts. Disabled due to flake: crbug.com/439855865.
+// restarts.
+// TODO(crbug.com/439855865, crbug.com/544000851): Re-enable once
+// cc::slim::LayerTreeImpl resets frame_sink_ on GPU process crash so
+// HostFrameSinkManager reconnects on restart.
 IN_PROC_BROWSER_TEST_P(AndroidInputBrowserTest,
                        DISABLED_RestartingGPUProcessResetsMojoConnection) {
-  base::test::TestTraceProcessor ttp;
-  ttp.StartTrace("viz");
-  RenderFrameSubmissionObserver render_frame_submission_observer(
-      web_contents());
-  EXPECT_TRUE(NavigateToURL(
-      shell(), embedded_test_server()->GetURL("foo.com", "/title1.html")));
-  if (render_frame_submission_observer.render_frame_count() == 0) {
-    render_frame_submission_observer.WaitForAnyFrameSubmission();
+  // Return early if transferring input to Viz isn't supported.
+  if (!input::InputUtils::IsTransferInputToVizSupported()) {
+    return;
   }
 
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL("foo.com", "/title1.html")));
+
   base::RunLoop run_loop;
-  // This observer is begin used here to signal if the GPU process has
+  // This observer is being used here to signal if the GPU process has
   // restarted.
   GpuInfoUpdateObserver gpu_observer(run_loop.QuitClosure());
-
-  RenderFrameSubmissionObserver render_frame_submission_observer2(
-      web_contents());
 
   // Kill GPU process explicitly, this should trigger a restart.
   KillGpuProcess();
   run_loop.Run();
 
-  if (render_frame_submission_observer2.render_frame_count() == 0) {
-    render_frame_submission_observer2.WaitForAnyFrameSubmission();
-  }
+  base::test::TestTraceProcessor ttp;
+  ttp.StartTrace("viz");
+
+  // Navigate to URL and synchronize with Viz to verify the mojo connection
+  // is established with the new GPU process.
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL("bar.com", "/title2.html")));
+  mojo::ScopedAllowSyncCallForTesting allowed_for_testing;
+  bool enabled = false;
+  content::GetHostFrameSinkManager()
+      ->GetFrameSinkManagerTestApi()
+      .GetForceEnableZoomState(GetRenderWidgetHost()->GetFrameSinkId(),
+                               &enabled);
 
   absl::Status status = ttp.StopAndParseTrace();
   ASSERT_TRUE(status.ok()) << status.message();
 
   std::string query = R"(
-    SELECT COUNT(*) AS cnt
+    SELECT (COUNT(*) > 0) AS has_connection
     FROM slice
     WHERE name = 'InputManager::SetupRenderInputRouterDelegateConnection'
-    ORDER BY ts ASC
   )";
   auto result = ttp.RunQuery(query);
   ASSERT_TRUE(result.has_value());
 
-  // `result.value()` would look something like this: {{"cnt"}, {"<num>"}}.
-  EXPECT_THAT(
-      result.value(),
-      testing::ElementsAre(
-          testing::ElementsAre("cnt"),
-          testing::ElementsAre(
-              input::InputUtils::IsTransferInputToVizSupported() ? "2" : "0")));
+  // `result.value()` would look something like this: {{"has_connection"},
+  // {"<num>"}}.
+  EXPECT_THAT(result.value(),
+              testing::ElementsAre(testing::ElementsAre("has_connection"),
+                                   testing::ElementsAre("1")));
 }
 
 IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTouchActionTest,
@@ -12438,9 +12409,14 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
   EXPECT_NE(
       subframe->current_frame_host()->GetSiteInstance()->GetProcess(),
       popup_subframe->current_frame_host()->GetSiteInstance()->GetProcess());
-  EXPECT_NE(
-      subframe->current_frame_host()->GetSiteInstance()->GetSiteURL(),
-      popup_subframe->current_frame_host()->GetSiteInstance()->GetSiteURL());
+  EXPECT_NE(subframe->current_frame_host()
+                ->GetSiteInstance()
+                ->GetSecurityPrincipal()
+                .GetDeprecatedSiteURL(),
+            popup_subframe->current_frame_host()
+                ->GetSiteInstance()
+                ->GetSecurityPrincipal()
+                .GetDeprecatedSiteURL());
 }
 
 // Ensure that when a process is about to be destroyed after the last active
@@ -13072,11 +13048,11 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
   RenderFrameHostImpl* rfh_c =
       rfh_b->frame_tree_node()->render_manager()->speculative_frame_host();
 
-  EXPECT_EQ(RenderFrameHostImpl::LifecycleStateImpl::kActive,
+  EXPECT_EQ(RenderFrameHostLifecycleStateImpl::kActive,
             rfh_a->lifecycle_state());
-  EXPECT_EQ(RenderFrameHostImpl::LifecycleStateImpl::kActive,
+  EXPECT_EQ(RenderFrameHostLifecycleStateImpl::kActive,
             rfh_b->lifecycle_state());
-  EXPECT_EQ(RenderFrameHostImpl::LifecycleStateImpl::kSpeculative,
+  EXPECT_EQ(RenderFrameHostLifecycleStateImpl::kSpeculative,
             rfh_c->lifecycle_state());
 
   // 3) Deletion of B. The unload handler takes times to execute.
@@ -13085,9 +13061,9 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
       ExecJs(rfh_a, JsReplace("document.querySelector('iframe').remove();")));
   EXPECT_FALSE(delete_b.deleted());
   EXPECT_TRUE(delete_c.deleted());  // The speculative RFH is deleted.
-  EXPECT_EQ(RenderFrameHostImpl::LifecycleStateImpl::kActive,
+  EXPECT_EQ(RenderFrameHostLifecycleStateImpl::kActive,
             rfh_a->lifecycle_state());
-  EXPECT_EQ(RenderFrameHostImpl::LifecycleStateImpl::kRunningUnloadHandlers,
+  EXPECT_EQ(RenderFrameHostLifecycleStateImpl::kRunningUnloadHandlers,
             rfh_b->lifecycle_state());
 
   // The navigation has been canceled.
@@ -13128,13 +13104,13 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
   RenderFrameHostImpl* rfh_d =
       rfh_c->frame_tree_node()->render_manager()->speculative_frame_host();
 
-  EXPECT_EQ(RenderFrameHostImpl::LifecycleStateImpl::kActive,
+  EXPECT_EQ(RenderFrameHostLifecycleStateImpl::kActive,
             rfh_a->lifecycle_state());
-  EXPECT_EQ(RenderFrameHostImpl::LifecycleStateImpl::kActive,
+  EXPECT_EQ(RenderFrameHostLifecycleStateImpl::kActive,
             rfh_b->lifecycle_state());
-  EXPECT_EQ(RenderFrameHostImpl::LifecycleStateImpl::kActive,
+  EXPECT_EQ(RenderFrameHostLifecycleStateImpl::kActive,
             rfh_c->lifecycle_state());
-  EXPECT_EQ(RenderFrameHostImpl::LifecycleStateImpl::kSpeculative,
+  EXPECT_EQ(RenderFrameHostLifecycleStateImpl::kSpeculative,
             rfh_d->lifecycle_state());
 
   // 3) Deletion of D. The unload handler takes times to execute.
@@ -13144,13 +13120,13 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
   EXPECT_FALSE(delete_b.deleted());
   EXPECT_FALSE(delete_c.deleted());
   EXPECT_TRUE(delete_d.deleted());  // The speculative RFH is deleted.
-  EXPECT_EQ(RenderFrameHostImpl::LifecycleStateImpl::kActive,
+  EXPECT_EQ(RenderFrameHostLifecycleStateImpl::kActive,
             rfh_a->lifecycle_state());
-  EXPECT_EQ(RenderFrameHostImpl::LifecycleStateImpl::kReadyToBeDeleted,
+  EXPECT_EQ(RenderFrameHostLifecycleStateImpl::kReadyToBeDeleted,
             rfh_b->lifecycle_state());
   EXPECT_EQ(RenderFrameHost::LifecycleState::kPendingDeletion,
             rfh_b->GetLifecycleState());
-  EXPECT_EQ(RenderFrameHostImpl::LifecycleStateImpl::kRunningUnloadHandlers,
+  EXPECT_EQ(RenderFrameHostLifecycleStateImpl::kRunningUnloadHandlers,
             rfh_c->lifecycle_state());
   EXPECT_EQ(RenderFrameHost::LifecycleState::kPendingDeletion,
             rfh_c->GetLifecycleState());
@@ -14645,12 +14621,12 @@ class CrossProcessSubframeRenderProcessGoneLogger
     crashed_rfhs_.push_back(render_frame_host);
   }
 
-  const std::vector<RenderFrameHost*>& crashed_rfhs() const {
+  const std::vector<raw_ptr<RenderFrameHost>>& crashed_rfhs() const {
     return crashed_rfhs_;
   }
 
  private:
-  std::vector<RenderFrameHost*> crashed_rfhs_;
+  std::vector<raw_ptr<RenderFrameHost>> crashed_rfhs_;
 };
 
 // Test that when a process hosting multiple subframes dies,
@@ -14991,9 +14967,6 @@ INSTANTIATE_TEST_SUITE_P(All,
                          testing::ValuesIn(RenderDocumentFeatureLevelValues()));
 INSTANTIATE_TEST_SUITE_P(All,
                          AndroidInputBrowserTest,
-                         testing::ValuesIn(RenderDocumentFeatureLevelValues()));
-INSTANTIATE_TEST_SUITE_P(All,
-                         SitePerProcessBrowserTestWithSubframePriority,
                          testing::ValuesIn(RenderDocumentFeatureLevelValues()));
 #endif  // BUILDFLAG(IS_ANDROID)
 INSTANTIATE_TEST_SUITE_P(All,

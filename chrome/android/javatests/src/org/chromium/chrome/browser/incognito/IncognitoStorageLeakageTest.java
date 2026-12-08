@@ -11,7 +11,6 @@ import android.os.Build;
 import androidx.test.filters.LargeTest;
 
 import org.hamcrest.Matchers;
-import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -31,12 +30,12 @@ import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.incognito.IncognitoDataTestUtils.ActivityType;
 import org.chromium.chrome.browser.incognito.IncognitoDataTestUtils.TestParams;
 import org.chromium.chrome.browser.tab.Tab;
-import org.chromium.chrome.browser.tab.TabLoadIfNeededCaller;
 import org.chromium.chrome.test.ChromeJUnit4RunnerDelegate;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.content_public.browser.test.util.JavaScriptUtils;
 import org.chromium.net.test.EmbeddedTestServer;
+import org.chromium.ui.base.DeviceFormFactor;
 
 import java.util.Arrays;
 import java.util.List;
@@ -75,11 +74,6 @@ public class IncognitoStorageLeakageTest {
     public void setUp() throws TimeoutException {
         mTestServer = mChromeActivityTestRule.getTestServer();
         mSiteDataTestPage = mTestServer.getURL(SITE_DATA_HTML_PATH);
-    }
-
-    @After
-    public void tearDown() {
-        mChromeActivityTestRule.closeAllWindowsAndDeleteInstanceAndTabState();
     }
 
     @Test
@@ -126,6 +120,7 @@ public class IncognitoStorageLeakageTest {
     @LargeTest
     @UseMethodParameter(TestParams.AllTypesToAllTypes.class)
     @DisableIf.Build(sdk_equals = Build.VERSION_CODES.S_V2, message = "crbug.com/41484832")
+    @DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/563034651
     public void testStorageDoesNotLeakFromActivityToActivity(
             String activityType1, String activityType2)
             throws ExecutionException, TimeoutException {
@@ -153,7 +148,8 @@ public class IncognitoStorageLeakageTest {
             // Due to which tab1 could potentially be marked as frozen and invoking
             // getWebContents on it may return null. Please see the javadoc for
             // TabImpl#getWebContents.
-            ThreadUtils.runOnUiThreadBlocking(() -> tab1.loadIfNeeded(TabLoadIfNeededCaller.OTHER));
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> tab1.loadIfNeeded(/* forceBackingSize= */ false));
             CriteriaHelper.pollUiThread(
                     () -> Criteria.checkThat(tab1.getWebContents(), Matchers.notNullValue()));
             // Set the storage in tab1
@@ -167,7 +163,8 @@ public class IncognitoStorageLeakageTest {
                     JavaScriptUtils.runJavascriptWithAsyncResult(
                             tab1.getWebContents(), "has" + type + "Async()"));
 
-            ThreadUtils.runOnUiThreadBlocking(() -> tab2.loadIfNeeded(TabLoadIfNeededCaller.OTHER));
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> tab2.loadIfNeeded(/* forceBackingSize= */ false));
             CriteriaHelper.pollUiThread(
                     () -> Criteria.checkThat(tab2.getWebContents(), Matchers.notNullValue()));
             // Access the storage from tab2

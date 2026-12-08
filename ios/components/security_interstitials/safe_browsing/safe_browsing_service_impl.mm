@@ -10,11 +10,12 @@
 #import "build/branding_buildflags.h"
 #import "components/prefs/pref_change_registrar.h"
 #import "components/prefs/pref_service.h"
-#import "components/safe_browsing/core/browser/db/v4_local_database_manager.h"
+#import "components/safe_browsing/core/browser/db/sb_local_database_manager.h"
+#import "components/safe_browsing/core/browser/db/v5_get_hash_protocol_manager.h"
+#import "components/safe_browsing/core/browser/metrics_collector/safe_browsing_metrics_collector.h"
 #import "components/safe_browsing/core/browser/realtime/url_lookup_service_base.h"
-#import "components/safe_browsing/core/browser/safe_browsing_metrics_collector.h"
-#import "components/safe_browsing/core/browser/safe_browsing_url_checker_impl.h"
-#import "components/safe_browsing/core/browser/url_checker_delegate.h"
+#import "components/safe_browsing/core/browser/url_checker/safe_browsing_url_checker_impl.h"
+#import "components/safe_browsing/core/browser/url_checker/url_checker_delegate.h"
 #import "components/safe_browsing/core/browser/utils/url_loader_factory_params.h"
 #import "components/safe_browsing/core/common/features.h"
 #import "components/safe_browsing/core/common/safebrowsing_constants.h"
@@ -44,6 +45,11 @@ inline constexpr std::string_view kClientName = "googlechrome";
 inline constexpr std::string_view kClientName = "chromium";
 #endif
 
+std::string GetProfileModeSuffix(web::WebState* web_state) {
+  return web_state->GetBrowserState()->IsOffTheRecord() ? "Incognito"
+                                                        : "Regular";
+}
+
 }  // namespace
 
 SafeBrowsingServiceImpl::SafeBrowsingServiceImpl() {
@@ -62,7 +68,7 @@ void SafeBrowsingServiceImpl::Initialize(const base::FilePath& user_data_path) {
 
   base::FilePath safe_browsing_data_path =
       user_data_path.Append(safe_browsing::kSafeBrowsingBaseFilename);
-  safe_browsing_db_manager_ = safe_browsing::V4LocalDatabaseManager::Create(
+  safe_browsing_db_manager_ = safe_browsing::SBLocalDatabaseManager::Create(
       safe_browsing_data_path, web::GetUIThreadTaskRunner({}),
       web::GetIOThreadTaskRunner({}),
       safe_browsing::ExtendedReportingLevelCallback());
@@ -192,6 +198,9 @@ SafeBrowsingServiceImpl::CreateUrlChecker(
       can_perform_full_url_lookup ? url_lookup_service->GetMetricSuffix()
                                   : safe_browsing::kNoRealTimeURLLookupService;
 
+  safe_browsing::V5GetHashProtocolManager* v5_get_hash_protocol_manager =
+      client ? client->GetV5GetHashProtocolManager() : nullptr;
+
   return std::make_unique<safe_browsing::SafeBrowsingUrlCheckerImpl>(
       /*headers=*/net::HttpRequestHeaders(), /*load_flags=*/0,
       /*has_user_gesture=*/false, url_checker_delegate,
@@ -209,8 +218,11 @@ SafeBrowsingServiceImpl::CreateUrlChecker(
       url_lookup_service ? url_lookup_service->GetWeakPtr() : nullptr,
       hash_real_time_service ? hash_real_time_service->GetWeakPtr() : nullptr,
       hash_real_time_selection,
-      /*is_async_check=*/false, /*check_allowlist_before_hash_database=*/false,
-      SessionID::InvalidValue(), /*referring_app_info=*/std::nullopt);
+      /*is_async_check=*/false,
+      /*tab_id=*/SessionID::InvalidValue(), /*referring_app_info=*/std::nullopt,
+      v5_get_hash_protocol_manager ? v5_get_hash_protocol_manager->GetWeakPtr()
+                                   : nullptr,
+      GetProfileModeSuffix(web_state));
 }
 
 std::unique_ptr<safe_browsing::SafeBrowsingUrlCheckerImpl>
@@ -252,6 +264,9 @@ SafeBrowsingServiceImpl::CreateAsyncChecker(
       can_perform_full_url_lookup ? url_lookup_service->GetMetricSuffix()
                                   : safe_browsing::kNoRealTimeURLLookupService;
 
+  safe_browsing::V5GetHashProtocolManager* v5_get_hash_protocol_manager =
+      client ? client->GetV5GetHashProtocolManager() : nullptr;
+
   return std::make_unique<safe_browsing::SafeBrowsingUrlCheckerImpl>(
       /*headers=*/net::HttpRequestHeaders(), /*load_flags=*/0,
       /*has_user_gesture=*/false, url_checker_delegate,
@@ -269,8 +284,11 @@ SafeBrowsingServiceImpl::CreateAsyncChecker(
       url_lookup_service ? url_lookup_service->GetWeakPtr() : nullptr,
       hash_real_time_service ? hash_real_time_service->GetWeakPtr() : nullptr,
       hash_real_time_selection,
-      /*is_async_check=*/true, /*check_allowlist_before_hash_database=*/false,
-      SessionID::InvalidValue(), /*referring_app_info=*/std::nullopt);
+      /*is_async_check=*/true,
+      /*tab_id=*/SessionID::InvalidValue(), /*referring_app_info=*/std::nullopt,
+      v5_get_hash_protocol_manager ? v5_get_hash_protocol_manager->GetWeakPtr()
+                                   : nullptr,
+      GetProfileModeSuffix(web_state));
 }
 
 std::unique_ptr<safe_browsing::SafeBrowsingUrlCheckerImpl>
@@ -281,6 +299,9 @@ SafeBrowsingServiceImpl::CreateSyncChecker(
   scoped_refptr<safe_browsing::UrlCheckerDelegate> url_checker_delegate =
       base::MakeRefCounted<UrlCheckerDelegateImpl>(safe_browsing_db_manager_,
                                                    client->AsWeakPtr());
+
+  safe_browsing::V5GetHashProtocolManager* v5_get_hash_protocol_manager =
+      client ? client->GetV5GetHashProtocolManager() : nullptr;
 
   return std::make_unique<safe_browsing::SafeBrowsingUrlCheckerImpl>(
       /*headers=*/net::HttpRequestHeaders(), /*load_flags=*/0,
@@ -300,8 +321,11 @@ SafeBrowsingServiceImpl::CreateSyncChecker(
       /*hash_realtime_service=*/nullptr,
       /*hash_realtime_selection=*/
       safe_browsing::hash_realtime_utils::HashRealTimeSelection::kNone,
-      /*is_async_check=*/false, /*check_allowlist_before_hash_database=*/false,
-      SessionID::InvalidValue(), /*referring_app_info=*/std::nullopt);
+      /*is_async_check=*/false,
+      /*tab_id=*/SessionID::InvalidValue(), /*referring_app_info=*/std::nullopt,
+      v5_get_hash_protocol_manager ? v5_get_hash_protocol_manager->GetWeakPtr()
+                                   : nullptr,
+      GetProfileModeSuffix(web_state));
 }
 
 // Checks if async check should be created.
@@ -394,7 +418,7 @@ void SafeBrowsingServiceImpl::UpdateSafeBrowsingEnabledState() {
   if (enabled_) {
     safe_browsing_db_manager_->StartOnUIThread(
         shared_url_loader_factory_,
-        safe_browsing::GetV4ProtocolConfig(std::string(kClientName),
+        safe_browsing::GetSBProtocolConfig(std::string(kClientName),
                                            /*disable_auto_update=*/false));
   } else {
     safe_browsing_db_manager_->StopOnUIThread(false);

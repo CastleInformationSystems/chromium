@@ -4,6 +4,7 @@
 
 #include "components/password_manager/core/browser/password_manager_client.h"
 
+#include <string_view>
 #include <utility>
 
 #include "base/memory/raw_ptr.h"
@@ -14,17 +15,31 @@
 #include "components/password_manager/core/browser/http_auth_manager.h"
 #include "components/password_manager/core/browser/leak_detection/leak_detection_request_utils.h"
 #include "components/password_manager/core/browser/password_form_manager_for_ui.h"
+#include "components/password_manager/core/browser/password_store/stored_credential.h"
 #include "components/signin/public/base/signin_metrics.h"
 #include "components/version_info/channel.h"
 #include "url/origin.h"
 
 namespace password_manager {
 
-bool PasswordManagerClient::IsSavingAndFillingEnabled(const GURL& url) const {
+bool PasswordManagerClient::IsSavingAndFillingEnabled(
+    const url::Origin& origin) const {
+  return IsSavingAndFillingEnabled(origin, std::nullopt);
+}
+
+bool PasswordManagerClient::IsSavingAndFillingEnabled(
+    const url::Origin& origin,
+    base::optional_ref<const GURL> url) const {
   return true;
 }
 
-bool PasswordManagerClient::IsFillingEnabled(const GURL& url) const {
+bool PasswordManagerClient::IsFillingEnabled(const url::Origin& origin) const {
+  return IsFillingEnabled(origin, std::nullopt);
+}
+
+bool PasswordManagerClient::IsFillingEnabled(
+    const url::Origin& origin,
+    base::optional_ref<const GURL> url) const {
   return true;
 }
 
@@ -49,8 +64,18 @@ void PasswordManagerClient::ShowKeyboardReplacingSurface(
 #endif
 
 bool PasswordManagerClient::IsReauthBeforeFillingRequired(
+    device_reauth::DeviceAuthAvailabilityChecker*) {
+  return false;
+}
+
+bool PasswordManagerClient::IsReauthBeforeFillingRequiredLegacy(
     device_reauth::DeviceAuthenticator*) {
   return false;
+}
+
+std::unique_ptr<device_reauth::DeviceAuthAvailabilityChecker>
+PasswordManagerClient::GetDeviceAuthAvailabilityChecker() {
+  return nullptr;
 }
 
 std::unique_ptr<device_reauth::DeviceAuthenticator>
@@ -68,9 +93,9 @@ void PasswordManagerClient::UpdateCredentialCache(
     std::optional<PasswordStoreBackendError> backend_error) {}
 
 void PasswordManagerClient::PasswordWasAutofilled(
-    base::span<const PasswordForm> best_matches,
+    base::span<const StoredCredential> best_matches,
     const url::Origin& origin,
-    base::span<const PasswordForm> federated_matches,
+    base::span<const StoredCredential> federated_matches,
     bool was_autofilled_on_pageload) {}
 
 void PasswordManagerClient::AutofillHttpAuth(
@@ -181,8 +206,8 @@ PasswordManagerClient::GetWebAuthnCredentialsDelegateForDriver(
   return nullptr;
 }
 
-void PasswordManagerClient::TriggerUserPerceptionOfPasswordManagerSurvey(
-    const std::string& filling_assistance) {}
+void PasswordManagerClient::TriggerPersonalizationAndTrustSurvey(
+    std::string_view filling_assistance) {}
 
 #if BUILDFLAG(IS_ANDROID)
 webauthn::WebAuthnCredManDelegate*
@@ -191,7 +216,8 @@ PasswordManagerClient::GetWebAuthnCredManDelegateForDriver(
   return nullptr;
 }
 
-void PasswordManagerClient::MarkSharedCredentialsAsNotified(const GURL& url) {}
+void PasswordManagerClient::MarkSharedCredentialsAsNotified(
+    const url::Origin& origin) {}
 
 #endif  // BUILDFLAG(IS_ANDROID)
 
@@ -211,10 +237,21 @@ PasswordManagerClient::GetUndoPasswordChangeController() {
   return nullptr;
 }
 
-#if !BUILDFLAG(IS_ANDROID)
 bool PasswordManagerClient::IsActorTaskActive() {
   return false;
 }
-#endif  // !BUILDFLAG(IS_ANDROID)
+
+void PasswordManagerClient::OnPasswordFilled(PasswordManagerDriver* driver) {}
+
+bool PasswordManagerClient::IsChromeSigninPage() const {
+  return false;
+}
+
+ActionableError PasswordManagerClient::GetActionableError() const {
+  return ActionableError::kNoError;
+}
+
+void PasswordManagerClient::StartTrustedVaultKeyRetrieval(
+    trusted_vault::TrustedVaultUserActionTriggerForUMA /*trigger*/) {}
 
 }  // namespace password_manager

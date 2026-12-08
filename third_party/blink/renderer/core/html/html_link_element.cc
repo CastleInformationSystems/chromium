@@ -41,14 +41,15 @@
 #include "third_party/blink/renderer/core/frame/frame_console.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame_client.h"
-#include "third_party/blink/renderer/core/html/cross_origin_attribute.h"
 #include "third_party/blink/renderer/core/html/link_manifest.h"
+#include "third_party/blink/renderer/core/html/link_module_import.h"
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/inspector/console_message.h"
 #include "third_party/blink/renderer/core/loader/link_loader.h"
 #include "third_party/blink/renderer/core/loader/render_blocking_resource_manager.h"
 #include "third_party/blink/renderer/core/origin_trials/origin_trial_context.h"
 #include "third_party/blink/renderer/core/scheduler/task_attribution_util.h"
+#include "third_party/blink/renderer/core/skeleton/skeleton_loader.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
 #include "third_party/blink/renderer/platform/scheduler/public/task_attribution_info.h"
@@ -121,6 +122,9 @@ void HTMLLinkElement::ParseAttribute(
             dict.Add("url", url.GetString());
           });
     }
+    if (rel_attribute_.IsLinkPrefetchSkeleton()) {
+      HandleSkeletonPrefetchLink();
+    }
     rel_list_->DidUpdateAttributeValue(params.old_value, value);
     // We can respond to attribute mutations as usual, per the above code, but
     // the link fetch & processing model must not be re-invoked for idempotent
@@ -142,11 +146,37 @@ void HTMLLinkElement::ParseAttribute(
     LogUpdateAttributeIfIsolatedWorldAndInDocument("link", params);
     HandleExpectHrefChanges(params.old_value, value);
     MaybeHandlePaymentLink();
+    HandleSkeletonPrefetchLink();
     // We can respond to attribute mutations as usual, per the above code, but
     // the link fetch & processing model must not be re-invoked for idempotent
     // attribute mutations. See https://github.com/whatwg/html/issues/11400.
     if (value == params.old_value &&
         RuntimeEnabledFeatures::HTMLLinkElementAttributeValueChangesEnabled()) {
+      return;
+    }
+    Process();
+  } else if (name == html_names::kImportAttr &&
+             RuntimeEnabledFeatures::ModuleLinkStyleSheetEnabled(
+                 GetExecutionContext())) {
+    // We can respond to attribute mutations as usual, but the link fetch &
+    // processing model must not be re-invoked for idempotent attribute
+    // mutations. See https://github.com/whatwg/html/issues/11400.
+    if (value == params.old_value &&
+        RuntimeEnabledFeatures::HTMLLinkElementAttributeValueChangesEnabled()) {
+      return;
+    }
+    Process();
+  } else if (name == html_names::kCrossoriginAttr) {
+    // See https://github.com/whatwg/html/pull/11620
+    // FIXME(bug 530710321): Do the same for preconnect/prefetch/stylesheet.
+    if (!rel_attribute_.IsCompressionDictionary()) {
+      return;
+    }
+
+    // We can respond to attribute mutations as usual, per the above code, but
+    // the link fetch & processing model must not be re-invoked for idempotent
+    // attribute mutations. See https://github.com/whatwg/html/issues/11400.
+    if (value == params.old_value) {
       return;
     }
     Process();
@@ -186,7 +216,7 @@ void HTMLLinkElement::ParseAttribute(
       icon_sizes_[i] = web_icon_sizes[i];
     Process();
   } else if (name == html_names::kMediaAttr) {
-    media_ = value.LowerASCII();
+    media_ = value.ToAsciiLower();
     HandleExpectMediaChanges();
     // We can respond to attribute mutations as usual, per the above code, but
     // the link fetch & processing model must not be re-invoked for idempotent
@@ -242,6 +272,12 @@ bool HTMLLinkElement::ShouldLoadLink() {
     return false;
   }
 
+  // Module stylesheet links resolve `import` as a module specifier (which may
+  // be a bare specifier), so the classic dangling-markup check does not apply.
+  if (IsModuleStyleSheetLink()) {
+    return true;
+  }
+
   const KURL& href = GetNonEmptyURLAttribute(html_names::kHrefAttr);
   return !href.PotentiallyDanglingMarkup();
 }
@@ -287,7 +323,9 @@ LinkResource* HTMLLinkElement::LinkResourceToProcess() {
   }
 
   if (!link_) {
-    if (rel_attribute_.IsManifest()) {
+    if (IsModuleStyleSheetLink()) {
+      link_ = MakeGarbageCollected<LinkModuleImport>(this);
+    } else if (rel_attribute_.IsManifest()) {
       link_ = MakeGarbageCollected<LinkManifest>(this);
     } else {
       auto* link = MakeGarbageCollected<LinkStyle>(this);
@@ -302,10 +340,24 @@ LinkResource* HTMLLinkElement::LinkResourceToProcess() {
   return link_.Get();
 }
 
+LinkResource* HTMLLinkElement::GetStyleSheetResource() const {
+  if (LinkStyle* style = GetLinkStyle()) {
+    return style;
+  }
+  return GetLinkModuleImport();
+}
+
 LinkStyle* HTMLLinkElement::GetLinkStyle() const {
   if (!link_ || link_->GetType() != LinkResource::kStyle)
     return nullptr;
   return static_cast<LinkStyle*>(link_.Get());
+}
+
+LinkModuleImport* HTMLLinkElement::GetLinkModuleImport() const {
+  if (!link_ || link_->GetType() != LinkResource::kStyleModule) {
+    return nullptr;
+  }
+  return static_cast<LinkModuleImport*>(link_.Get());
 }
 
 void HTMLLinkElement::Process(LinkLoadParameters::Reason reason) {
@@ -324,6 +376,7 @@ Node::InsertionNotificationRequest HTMLLinkElement::InsertedInto(
   DCHECK(isConnected());
 
   MaybeHandlePaymentLink();
+  HandleSkeletonPrefetchLink();
 
   GetDocument().GetStyleEngine().AddStyleSheetCandidateNode(*this);
 
@@ -349,8 +402,14 @@ void HTMLLinkElement::RemovedFrom(ContainerNode& insertion_point) {
   // the flags.
   bool was_connected = isConnected();
   HTMLElement::RemovedFrom(insertion_point);
-  if (!insertion_point.isConnected() ||
-      GetDocument().StatePreservingAtomicMoveInProgress()) {
+  if (!insertion_point.isConnected()) {
+    return;
+  }
+  if (GetDocument().StatePreservingAtomicMoveInProgress()) {
+    if (was_connected) {
+      GetDocument().GetStyleEngine().RemoveStyleSheetCandidateNode(
+          *this, insertion_point);
+    }
     return;
   }
 
@@ -380,7 +439,34 @@ bool HTMLLinkElement::HasActivationBehavior() const {
 }
 
 bool HTMLLinkElement::StyleSheetIsLoading() const {
-  return GetLinkStyle() && GetLinkStyle()->StyleSheetIsLoading();
+  const LinkResource* resource = GetStyleSheetResource();
+  return resource && resource->StyleSheetIsLoading();
+}
+
+CSSStyleSheet* HTMLLinkElement::sheet() const {
+  const LinkResource* resource = GetStyleSheetResource();
+  return resource ? resource->Sheet() : nullptr;
+}
+
+bool HTMLLinkElement::IsDisabled() const {
+  const LinkResource* resource = GetStyleSheetResource();
+  return resource && resource->IsDisabled();
+}
+
+bool HTMLLinkElement::IsEnabledViaScript() const {
+  const LinkResource* resource = GetStyleSheetResource();
+  return resource && resource->IsEnabledViaScript();
+}
+
+bool HTMLLinkElement::HasStyleModuleResource() const {
+  return GetLinkModuleImport();
+}
+
+bool HTMLLinkElement::IsModuleStyleSheetLink() const {
+  return RuntimeEnabledFeatures::ModuleLinkStyleSheetEnabled(
+             GetExecutionContext()) &&
+         rel_attribute_.IsStyleSheet() &&
+         FastHasAttribute(html_names::kImportAttr);
 }
 
 void HTMLLinkElement::LinkLoaded() {
@@ -512,8 +598,7 @@ void HTMLLinkElement::HandleExpectBlockingChanges() {
     return;
   }
 
-  if (blocking_attribute_->HasRenderToken() ||
-      blocking_attribute_->HasFullFrameRateToken()) {
+  if (blocking_attribute_->HasRenderToken()) {
     AddExpectRenderBlockingLinkIfNeeded();
   } else {
     RemoveExpectRenderBlockingLink();
@@ -615,6 +700,18 @@ void HTMLLinkElement::MaybeHandlePaymentLink() {
     GetDocument().HandlePaymentLink(payment_link);
   }
 #endif
+}
+
+void HTMLLinkElement::HandleSkeletonPrefetchLink() {
+  if (!RuntimeEnabledFeatures::DeclarativeSkeletonsEnabled()) {
+    return;
+  }
+  KURL skeleton_prefetch_link = GetNonEmptyURLAttribute(html_names::kHrefAttr);
+  if (rel_attribute_.IsLinkPrefetchSkeleton() &&
+      !skeleton_prefetch_link.IsEmpty() && isConnected()) {
+    SkeletonLoader::Ensure(GetDocument())
+        .AddSkeletonPrefetchLink(skeleton_prefetch_link);
+  }
 }
 
 }  // namespace blink

@@ -15,6 +15,7 @@
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/simple_test_clock.h"
 #include "base/time/default_clock.h"
@@ -40,6 +41,7 @@
 #include "chrome/test/base/testing_browser_process.h"
 #include "components/content_settings/core/browser/content_settings_utils.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
+#include "components/content_settings/core/browser/permission_settings_registry.h"
 #include "components/content_settings/core/browser/website_settings_registry.h"
 #include "components/content_settings/core/common/content_settings.h"
 #include "components/content_settings/core/common/content_settings_constraints.h"
@@ -51,8 +53,10 @@
 #include "components/history/core/test/test_history_database.h"
 #include "components/keyed_service/core/refcounted_keyed_service.h"
 #include "components/permissions/constants.h"
+#include "components/permissions/features.h"
 #include "components/permissions/permission_uma_util.h"
 #include "components/permissions/permission_util.h"
+#include "components/safe_browsing/buildflags.h"
 #include "components/safe_browsing/core/common/features.h"
 #include "components/safety_check/safety_check.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
@@ -76,23 +80,18 @@ const char url5[] = "https://example5.com:443";
 const char url6[] = "https://example6.com:443";
 const char url7[] = "https://example7.com:443";
 const char url8[] = "https://example8.com:443";
-const ContentSettingsType automatic_downloads_type =
-    ContentSettingsType::AUTOMATIC_DOWNLOADS;
 const ContentSettingsType geolocation_type = ContentSettingsType::GEOLOCATION;
 const ContentSettingsType mediastream_type =
     ContentSettingsType::MEDIASTREAM_CAMERA;
 const ContentSettingsType notifications_type =
     ContentSettingsType::NOTIFICATIONS;
-const ContentSettingsType chooser_type =
-    ContentSettingsType::FILE_SYSTEM_ACCESS_CHOOSER_DATA;
 const ContentSettingsType revoked_unused_site_type =
     ContentSettingsType::REVOKED_UNUSED_SITE_PERMISSIONS;
 
 std::set<ContentSettingsType> abusive_permission_types({notifications_type});
-std::set<ContentSettingsType> unused_permission_types({geolocation_type,
-                                                       chooser_type});
+std::set<ContentSettingsType> unused_permission_types({geolocation_type});
 std::set<ContentSettingsType> abusive_and_unused_permission_types(
-    {notifications_type, geolocation_type, chooser_type});
+    {notifications_type, geolocation_type});
 
 std::unique_ptr<KeyedService> BuildRevokedPermissionsService(
     content::BrowserContext* context) {
@@ -135,29 +134,9 @@ BuildTestRevokedPermissionsOSNotificationDisplayManager(
 
 }  // namespace
 
-class RevokedPermissionsServiceTest
-    : public ChromeRenderViewHostTestHarness,
-      public testing::WithParamInterface<
-          std::tuple</*should_setup_abusive_notification_sites*/ bool,
-                     /*should_setup_unused_sites*/ bool,
-                     /*should_setup_disruptive_sites*/ bool>> {
+class RevokedPermissionsServiceTestBase
+    : public ChromeRenderViewHostTestHarness {
  public:
-  RevokedPermissionsServiceTest() {
-    std::vector<base::test::FeatureRef> enabled_features;
-    enabled_features.push_back(
-        content_settings::features::kSafetyCheckUnusedSitePermissions);
-    enabled_features.push_back(
-        content_settings::features::
-            kSafetyCheckUnusedSitePermissionsForSupportedChooserPermissions);
-    if (ShouldSetupDisruptiveSites()) {
-      enabled_features.push_back(
-          features::kSafetyHubDisruptiveNotificationRevocation);
-    }
-    feature_list_.InitWithFeatures(
-        /*enabled_features=*/enabled_features,
-        /*disabled_features=*/{});
-  }
-
   void SetUp() override {
     ChromeRenderViewHostTestHarness::SetUp();
     base::Time time;
@@ -165,9 +144,7 @@ class RevokedPermissionsServiceTest
     clock_.SetNow(time);
 
     ResetService();
-    if (ShouldSetupSafeBrowsing()) {
-      SetUpSafeBrowsingService();
-    }
+    SetUpSafeBrowsingService();
     prefs()->SetBoolean(
         safety_hub_prefs::kUnusedSitePermissionsRevocationEnabled, true);
     callback_count_ = 0;
@@ -181,13 +158,14 @@ class RevokedPermissionsServiceTest
   void TearDown() override {
     service()->SetClockForTesting(base::DefaultClock::GetInstance());
     hcsm()->SetClockForTesting(base::DefaultClock::GetInstance());
-    if (ShouldSetupSafeBrowsing()) {
-      TearDownSafeBrowsingService();
-    }
+    TearDownSafeBrowsingService();
 
     // ~BrowserTaskEnvironment() will properly call Shutdown on the services.
     ChromeRenderViewHostTestHarness::TearDown();
   }
+
+  virtual void SetUpSafeBrowsingService() {}
+  virtual void TearDownSafeBrowsingService() {}
 
   TestingProfile::TestingFactories GetTestingFactories() const override {
     return {TestingProfile::TestingFactory{
@@ -205,14 +183,6 @@ class RevokedPermissionsServiceTest
                     &BuildTestRevokedPermissionsOSNotificationDisplayManager)}};
   }
 
-  // There are two variations of the test: where safe browsing is enabled and
-  // disabled. The former should allow abusive notifications to be revoked and
-  // the latter should not. However, other permission revocations are not gated
-  // by the safe browsing setting.
-  bool ShouldSetupSafeBrowsing() { return get<0>(GetParam()); }
-  bool ShouldSetupUnusedSites() { return get<1>(GetParam()); }
-  bool ShouldSetupDisruptiveSites() { return get<2>(GetParam()); }
-
   void ResetService() {
     // Setting the factory has the side effect of resetting the service
     // instance.
@@ -228,10 +198,6 @@ class RevokedPermissionsServiceTest
 
   HostContentSettingsMap* hcsm() {
     return HostContentSettingsMapFactory::GetForProfile(profile());
-  }
-
-  MockSafeBrowsingDatabaseManager* mock_database_manager() {
-    return fake_database_manager_.get();
   }
 
   sync_preferences::TestingPrefServiceSyncable* prefs() {
@@ -251,6 +217,12 @@ class RevokedPermissionsServiceTest
     content_settings::SettingInfo info;
     hcsm()->GetWebsiteSetting(url, url, type, &info);
     return info.metadata.last_visited();
+  }
+
+  bool GetAutorevocationBypassedByUser(GURL url, ContentSettingsType type) {
+    content_settings::SettingInfo info;
+    hcsm()->GetWebsiteSetting(url, url, type, &info);
+    return info.metadata.autorevocation_bypassed_by_user();
   }
 
   ContentSettingsForOneType GetRevokedUnusedPermissions(
@@ -286,35 +258,6 @@ class RevokedPermissionsServiceTest
                                           setting_value, constraint);
   }
 
-  void SetTrackedChooserType(std::string url) {
-    content_settings::ContentSettingConstraints constraint;
-    constraint.set_track_last_visit_for_autoexpiration(true);
-    hcsm()->SetWebsiteSettingDefaultScope(
-        GURL(url), GURL(url), chooser_type,
-        base::Value(base::DictValue().Set("foo", "bar")), constraint);
-  }
-
-  void SetupAbusiveNotificationSite(std::string url, ContentSetting setting) {
-    hcsm()->SetContentSettingDefaultScope(GURL(url), GURL(url),
-                                          notifications_type, setting);
-    mock_database_manager()->SetThreatTypeForUrl(
-        GURL(url), safe_browsing::SBThreatType::SB_THREAT_TYPE_URL_PHISHING);
-  }
-
-  void SetupSafeNotificationSite(std::string url) {
-    hcsm()->SetContentSettingDefaultScope(
-        GURL(url), GURL(url), notifications_type,
-        ContentSetting::CONTENT_SETTING_ALLOW);
-    mock_database_manager()->SetThreatTypeForUrl(
-        GURL(url), safe_browsing::SBThreatType::SB_THREAT_TYPE_SAFE);
-  }
-
-  void ExpectRevokedAbusiveNotificationPermissionSize(size_t expected_size) {
-    ContentSettingsForOneType revoked_permissions_list =
-        safety_hub_util::GetRevokedAbusiveNotificationPermissions(hcsm());
-    EXPECT_EQ(expected_size, revoked_permissions_list.size());
-  }
-
   int GetRevokedDisruptiveNotificationPermissionSize() {
     int count = 0;
     for (const auto& [url, revocation_entry] :
@@ -335,29 +278,16 @@ class RevokedPermissionsServiceTest
     content_settings::ContentSettingConstraints constraint(clock()->Now());
     constraint.set_lifetime(lifetime);
 
-    // `REVOKED_UNUSED_SITE_PERMISSIONS` stores base::DictValue with two keys:
-    // (1) key for a string list of revoked permission types
-    // (2) key for a dictionary, which key is a string permission type, mapped
-    // to its revoked permission data in base::Value (i.e. {"foo": "bar"})
+    // `REVOKED_UNUSED_SITE_PERMISSIONS` stores base::DictValue with a key
+    // for a string list of revoked permission types.
     // {
-    //  "revoked": [geolocation, file-system-access-chooser-data, ... ],
-    //  "revoked-chooser-permissions": {"file-system-access-chooser-data":
-    //  {"foo": "bar"}}
+    //  "revoked": [geolocation, ... ],
     // }
-    auto dict =
-        base::DictValue()
-            .Set(permissions::kRevokedKey,
-                 base::ListValue()
-                     .Append(
-                         UnusedSitePermissionsManager::
-                             ConvertContentSettingsTypeToKey(geolocation_type))
-                     .Append(UnusedSitePermissionsManager::
-                                 ConvertContentSettingsTypeToKey(chooser_type)))
-            .Set(permissions::kRevokedChooserPermissionsKey,
-                 base::DictValue().Set(
-                     UnusedSitePermissionsManager::
-                         ConvertContentSettingsTypeToKey(chooser_type),
-                     base::Value(base::DictValue().Set("foo", "bar"))));
+    auto dict = base::DictValue().Set(
+        permissions::kRevokedKey,
+        base::ListValue().Append(
+            UnusedSitePermissionsManager::ConvertContentSettingsTypeToKey(
+                geolocation_type)));
 
     hcsm()->SetWebsiteSettingDefaultScope(
         GURL(url), GURL(url), revoked_unused_site_type,
@@ -411,11 +341,10 @@ class RevokedPermissionsServiceTest
     PermissionsData permissions_data;
     permissions_data.primary_pattern =
         ContentSettingsPattern::FromURLNoWildcard(GURL(url));
-    permissions_data.permission_types = permission_types;
-    permissions_data.chooser_permissions_data = base::DictValue().Set(
-        UnusedSitePermissionsManager::ConvertContentSettingsTypeToKey(
-            chooser_type),
-        base::DictValue().Set("foo", "bar"));
+    for (ContentSettingsType type : permission_types) {
+      permissions_data.permissions.insert(
+          std::make_pair(type, base::Value(CONTENT_SETTING_ALLOW)));
+    }
     permissions_data.constraints =
         content_settings::ContentSettingConstraints(expiration - lifetime);
     permissions_data.constraints.set_lifetime(lifetime);
@@ -524,22 +453,6 @@ class RevokedPermissionsServiceTest
   }
 
  private:
-  void SetUpSafeBrowsingService() {
-    prefs()->SetBoolean(prefs::kSafeBrowsingEnabled, true);
-    fake_database_manager_ =
-        base::MakeRefCounted<MockSafeBrowsingDatabaseManager>();
-    safe_browsing_factory_ =
-        std::make_unique<safe_browsing::TestSafeBrowsingServiceFactory>();
-    safe_browsing_factory_->SetTestDatabaseManager(
-        fake_database_manager_.get());
-    TestingBrowserProcess::GetGlobal()->SetSafeBrowsingService(
-        safe_browsing_factory_->CreateSafeBrowsingService());
-  }
-
-  void TearDownSafeBrowsingService() {
-    TestingBrowserProcess::GetGlobal()->SetSafeBrowsingService(nullptr);
-  }
-
   bool IsUrlInContentSettings(ContentSettingsForOneType content_settings,
                               std::string url) {
     // TODO(crbug.com/40250875): Replace the below with a lambda method and
@@ -557,10 +470,74 @@ class RevokedPermissionsServiceTest
 
   base::SimpleTestClock clock_;
   uint8_t callback_count_;
-  base::test::ScopedFeatureList feature_list_;
-  scoped_refptr<MockSafeBrowsingDatabaseManager> fake_database_manager_;
+  base::test::ScopedFeatureList feature_list_{
+      content_settings::features::kSafetyCheckUnusedSitePermissions};
+};
+
+class RevokedPermissionsServiceTest
+    : public RevokedPermissionsServiceTestBase,
+      public testing::WithParamInterface<
+          std::tuple</*should_setup_abusive_notification_sites*/ bool,
+                     /*should_setup_unused_sites*/ bool,
+                     /*should_setup_disruptive_sites*/ bool>> {
+ public:
+  bool ShouldSetupSafeBrowsing() const { return std::get<0>(GetParam()); }
+  bool ShouldSetupUnusedSites() const { return std::get<1>(GetParam()); }
+  bool ShouldSetupDisruptiveSites() const { return std::get<2>(GetParam()); }
+
+  MockSafeBrowsingDatabaseManager* mock_database_manager() {
+    return fake_database_manager_.get();
+  }
+
+  void SetupAbusiveNotificationSite(std::string url, ContentSetting setting) {
+    hcsm()->SetContentSettingDefaultScope(GURL(url), GURL(url),
+                                          notifications_type, setting);
+    mock_database_manager()->SetThreatTypeForUrl(
+        GURL(url), safe_browsing::SBThreatType::SB_THREAT_TYPE_URL_PHISHING);
+  }
+
+  void SetupSafeNotificationSite(std::string url) {
+    hcsm()->SetContentSettingDefaultScope(
+        GURL(url), GURL(url), notifications_type,
+        ContentSetting::CONTENT_SETTING_ALLOW);
+    mock_database_manager()->SetThreatTypeForUrl(
+        GURL(url), safe_browsing::SBThreatType::SB_THREAT_TYPE_SAFE);
+  }
+
+  void ExpectRevokedAbusiveNotificationPermissionSize(size_t expected_size) {
+    ContentSettingsForOneType revoked_permissions_list =
+        safety_hub_util::GetRevokedAbusiveNotificationPermissions(hcsm());
+    EXPECT_EQ(expected_size, revoked_permissions_list.size());
+  }
+
+ private:
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+  void SetUpSafeBrowsingService() override {
+    if (!ShouldSetupSafeBrowsing()) {
+      return;
+    }
+    prefs()->SetBoolean(prefs::kSafeBrowsingEnabled, true);
+    fake_database_manager_ =
+        base::MakeRefCounted<MockSafeBrowsingDatabaseManager>();
+    safe_browsing_factory_ =
+        std::make_unique<safe_browsing::TestSafeBrowsingServiceFactory>();
+    safe_browsing_factory_->SetTestDatabaseManager(
+        fake_database_manager_.get());
+    TestingBrowserProcess::GetGlobal()->SetSafeBrowsingService(
+        safe_browsing_factory_->CreateSafeBrowsingService());
+  }
+
+  void TearDownSafeBrowsingService() override {
+    if (!ShouldSetupSafeBrowsing()) {
+      return;
+    }
+    TestingBrowserProcess::GetGlobal()->SetSafeBrowsingService(nullptr);
+  }
+
   std::unique_ptr<safe_browsing::TestSafeBrowsingServiceFactory>
       safe_browsing_factory_;
+#endif
+  scoped_refptr<MockSafeBrowsingDatabaseManager> fake_database_manager_;
 };
 
 TEST_P(RevokedPermissionsServiceTest, RevokedPermissionsServiceTest) {
@@ -578,12 +555,11 @@ TEST_P(RevokedPermissionsServiceTest, RevokedPermissionsServiceTest) {
   history_service->AddPage(GURL(url1), clock()->Now(),
                            history::VisitSource::SOURCE_BROWSED);
   if (ShouldSetupUnusedSites()) {
-    // Add one content setting for `url1` and two content settings +
-    // one website setting for `url2`.
+    // Add one content setting for `url1` and two content settings
+    // for `url2`.
     SetTrackedContentSettingForType(url1, geolocation_type);
     SetTrackedContentSettingForType(url2, geolocation_type);
     SetTrackedContentSettingForType(url2, mediastream_type);
-    SetTrackedChooserType(url2);
   }
   if (ShouldSetupSafeBrowsing()) {
     // Add notifications setting for `url2` and `url3`, abusive notification
@@ -592,7 +568,11 @@ TEST_P(RevokedPermissionsServiceTest, RevokedPermissionsServiceTest) {
     SetupAbusiveNotificationSite(url3, ContentSetting::CONTENT_SETTING_ALLOW);
     SetupSafeNotificationSite(url4);
   }
-  EXPECT_EQ(service()->GetTrackedUnusedPermissionsForTesting().size(), 0u);
+  EXPECT_EQ(service()
+                ->unused_site_permissions_manager_for_testing()
+                ->GetTrackedUnusedPermissionsForTesting()
+                .size(),
+            0u);
   EXPECT_EQ(0U, GetRevokedUnusedPermissions(hcsm()).size());
   safety_hub_test_util::UpdateRevokedPermissionsServiceAsync(service());
   if (ShouldSetupSafeBrowsing()) {
@@ -610,12 +590,17 @@ TEST_P(RevokedPermissionsServiceTest, RevokedPermissionsServiceTest) {
 
   // The old settings should now be tracked as unused.
   safety_hub_test_util::UpdateRevokedPermissionsServiceAsync(service());
+  std::unique_ptr<RevokedPermissionsTabHelper> tab_helper;
   if (ShouldSetupUnusedSites()) {
-    EXPECT_EQ(service()->GetTrackedUnusedPermissionsForTesting().size(), 4u);
+    EXPECT_EQ(service()
+                  ->unused_site_permissions_manager_for_testing()
+                  ->GetTrackedUnusedPermissionsForTesting()
+                  .size(),
+              3u);
     EXPECT_EQ(GetRevokedUnusedPermissions(hcsm()).size(), 0u);
     // Visit `url2` and check that the corresponding content setting got
     // updated.
-    RevokedPermissionsService::TabHelper::CreateForWebContents(web_contents(),
+    tab_helper = std::make_unique<RevokedPermissionsTabHelper>(web_contents(),
                                                                service());
   }
   NavigateAndCommit(GURL(url2));
@@ -629,11 +614,13 @@ TEST_P(RevokedPermissionsServiceTest, RevokedPermissionsServiceTest) {
     EXPECT_LE(GetLastVisitedDate(GURL(url2), mediastream_type), future);
     EXPECT_GE(GetLastVisitedDate(GURL(url2), mediastream_type),
               future - precision);
-    EXPECT_LE(GetLastVisitedDate(GURL(url2), chooser_type), future);
-    EXPECT_GE(GetLastVisitedDate(GURL(url2), chooser_type), future - precision);
 
     // Check that the service is only tracking one entry now.
-    EXPECT_EQ(service()->GetTrackedUnusedPermissionsForTesting().size(), 1u);
+    EXPECT_EQ(service()
+                  ->unused_site_permissions_manager_for_testing()
+                  ->GetTrackedUnusedPermissionsForTesting()
+                  .size(),
+              1u);
   }
 
   // Travel through time for 50 days to make permissions be revoked.
@@ -650,15 +637,18 @@ TEST_P(RevokedPermissionsServiceTest, RevokedPermissionsServiceTest) {
 
   if (ShouldSetupUnusedSites()) {
     // url2 should be on tracked permissions list.
-    EXPECT_EQ(service()->GetTrackedUnusedPermissionsForTesting().size(), 3u);
+    EXPECT_EQ(service()
+                  ->unused_site_permissions_manager_for_testing()
+                  ->GetTrackedUnusedPermissionsForTesting()
+                  .size(),
+              2u);
     EXPECT_EQ(url2, service()
+                        ->unused_site_permissions_manager_for_testing()
                         ->GetTrackedUnusedPermissionsForTesting()[0]
                         .source.primary_pattern.ToString());
     EXPECT_EQ(url2, service()
+                        ->unused_site_permissions_manager_for_testing()
                         ->GetTrackedUnusedPermissionsForTesting()[1]
-                        .source.primary_pattern.ToString());
-    EXPECT_EQ(url2, service()
-                        ->GetTrackedUnusedPermissionsForTesting()[2]
                         .source.primary_pattern.ToString());
     // `url1` should be on revoked permissions list.
     EXPECT_EQ(GetRevokedUnusedPermissions(hcsm()).size(), 1u);
@@ -708,9 +698,9 @@ TEST_P(RevokedPermissionsServiceTest,
   scoped_feature.InitAndEnableFeature(
       content_settings::features::kSafetyCheckUnusedSitePermissions);
 
-  // Disable auto-revocation by setting kUnusedSitePermissionsRevocationEnabled
-  // pref to false and turning off safe browsing. This should stop the repeated
-  // timer.
+  // Disable auto-revocation by setting
+  // kUnusedSitePermissionsRevocationEnabled pref to false and turning off
+  // safe browsing. This should stop the repeated timer.
   prefs()->SetBoolean(safety_hub_prefs::kUnusedSitePermissionsRevocationEnabled,
                       false);
 
@@ -752,138 +742,6 @@ TEST_P(RevokedPermissionsServiceTest,
   }
 }
 
-TEST_P(RevokedPermissionsServiceTest, TrackOnlySingleOriginTest) {
-  std::string example_url1 = "https://example1.com";
-  std::string example_url2 = "https://[*.]example2.com";
-  std::string example_url3 = "file:///foo/bar.txt";
-  // Add one setting for all urls.
-  SetTrackedContentSettingForType(example_url1, geolocation_type);
-  SetTrackedContentSettingForType(example_url2, geolocation_type);
-  // TODO(crbug.com/40267370): The first parameter should be `example_url3`,
-  // but the test crashes.
-  hcsm()->SetContentSettingDefaultScope(GURL(example_url2), GURL(example_url3),
-                                        geolocation_type,
-                                        ContentSetting::CONTENT_SETTING_ALLOW);
-
-  safety_hub_test_util::UpdateRevokedPermissionsServiceAsync(service());
-  EXPECT_EQ(service()->GetTrackedUnusedPermissionsForTesting().size(), 0u);
-  EXPECT_EQ(GetRevokedUnusedPermissions(hcsm()).size(), 0u);
-
-  // Travel through time for 20 days.
-  clock()->Advance(base::Days(20));
-
-  // Only `url1` should be tracked because it is the only single origin url.
-  safety_hub_test_util::UpdateRevokedPermissionsServiceAsync(service());
-  EXPECT_EQ(service()->GetTrackedUnusedPermissionsForTesting().size(), 1u);
-  auto tracked_origin = service()->GetTrackedUnusedPermissionsForTesting()[0];
-  EXPECT_EQ(GURL(tracked_origin.source.primary_pattern.ToString()),
-            GURL(example_url1));
-}
-
-TEST_P(RevokedPermissionsServiceTest, TrackUnusedButDontRevoke) {
-  base::test::ScopedFeatureList scoped_feature;
-  scoped_feature.InitAndEnableFeature(
-      content_settings::features::kSafetyCheckUnusedSitePermissions);
-  SetTrackedContentSettingForType(url1, geolocation_type,
-                                  ContentSetting::CONTENT_SETTING_BLOCK);
-
-  // Travel through time for 20 days.
-  clock()->Advance(base::Days(20));
-
-  // GEOLOCATION permission should be on the tracked unused site permissions
-  // list as it is denied 20 days before. The permission is not suitable for
-  // revocation and this test verifies that RevokeUnusedPermissions() does not
-  // enter infinite loop in such case.
-  safety_hub_test_util::UpdateRevokedPermissionsServiceAsync(service());
-  auto unused_permissions = service()->GetTrackedUnusedPermissionsForTesting();
-  ASSERT_EQ(unused_permissions.size(), 1u);
-  EXPECT_EQ(unused_permissions[0].type, geolocation_type);
-  EXPECT_EQ(GetRevokedPermissionsForOneOrigin(hcsm(), GURL(url1)).size(), 0u);
-}
-
-TEST_P(RevokedPermissionsServiceTest, SecondaryPatternAlwaysWildcard) {
-  base::test::ScopedFeatureList scoped_feature;
-  scoped_feature.InitAndEnableFeature(
-      content_settings::features::kSafetyCheckUnusedSitePermissions);
-
-  const ContentSettingsType types[] = {geolocation_type,
-                                       automatic_downloads_type};
-  content_settings::ContentSettingConstraints constraint;
-  constraint.set_track_last_visit_for_autoexpiration(true);
-
-  // Test combinations of a single origin |primary_pattern| and different
-  // |secondary_pattern|s: equal to primary pattern, different single origin
-  // pattern, with domain with wildcard, wildcard.
-  for (const auto type : types) {
-    hcsm()->SetContentSettingDefaultScope(
-        GURL("https://example1.com"), GURL("https://example1.com"), type,
-        ContentSetting::CONTENT_SETTING_ALLOW, constraint);
-    hcsm()->SetContentSettingDefaultScope(
-        GURL("https://example2.com"), GURL("https://example3.com"), type,
-        ContentSetting::CONTENT_SETTING_ALLOW, constraint);
-    hcsm()->SetContentSettingDefaultScope(
-        GURL("https://example3.com"), GURL("https://[*.]example1.com"), type,
-        ContentSetting::CONTENT_SETTING_ALLOW, constraint);
-    hcsm()->SetContentSettingDefaultScope(
-        GURL("https://example4.com"), GURL("*"), type,
-        ContentSetting::CONTENT_SETTING_ALLOW, constraint);
-  }
-
-  safety_hub_test_util::UpdateRevokedPermissionsServiceAsync(service());
-  EXPECT_EQ(GetRevokedUnusedPermissions(hcsm()).size(), 0u);
-
-  // Travel through time for 70 days so that permissions are revoked.
-  clock()->Advance(base::Days(70));
-  safety_hub_test_util::UpdateRevokedPermissionsServiceAsync(service());
-
-  EXPECT_EQ(GetRevokedUnusedPermissions(hcsm()).size(), 4u);
-  for (auto unused_permission : GetRevokedUnusedPermissions(hcsm())) {
-    EXPECT_EQ(unused_permission.secondary_pattern,
-              ContentSettingsPattern::Wildcard());
-  }
-}
-
-TEST_P(RevokedPermissionsServiceTest, MultipleRevocationsForSameOrigin) {
-  base::test::ScopedFeatureList scoped_feature;
-  scoped_feature.InitAndEnableFeature(
-      content_settings::features::kSafetyCheckUnusedSitePermissions);
-
-  // Grant GEOLOCATION permission for the url.
-  SetTrackedContentSettingForType(url1, geolocation_type);
-  EXPECT_EQ(service()->GetTrackedUnusedPermissionsForTesting().size(), 0u);
-  EXPECT_EQ(GetRevokedUnusedPermissions(hcsm()).size(), 0u);
-
-  // Travel through time for 20 days.
-  clock()->Advance(base::Days(20));
-
-  // Grant MEDIASTREAM_CAMERA permission for the url.
-  SetTrackedContentSettingForType(url1, mediastream_type);
-
-  // GEOLOCATION permission should be on the tracked unused site permissions
-  // list as it is granted 20 days before. MEDIASTREAM_CAMERA permission should
-  // not be tracked as it is just granted.
-  safety_hub_test_util::UpdateRevokedPermissionsServiceAsync(service());
-  EXPECT_EQ(service()->GetTrackedUnusedPermissionsForTesting().size(), 1u);
-  EXPECT_EQ(service()->GetTrackedUnusedPermissionsForTesting()[0].type,
-            geolocation_type);
-
-  // Travel through time for 50 days.
-  clock()->Advance(base::Days(50));
-
-  // GEOLOCATION permission should be on the revoked permissions list as it is
-  // granted 70 days before. MEDIASTREAM_CAMERA permission should be on the
-  // recently unused permissions list as it is granted 50 days before.
-  safety_hub_test_util::UpdateRevokedPermissionsServiceAsync(service());
-  EXPECT_EQ(GetRevokedPermissionsForOneOrigin(hcsm(), GURL(url1)).size(), 1u);
-  EXPECT_EQ(
-      UnusedSitePermissionsManager::ConvertKeyToContentSettingsType(
-          GetRevokedPermissionsForOneOrigin(hcsm(), GURL(url1))[0].GetString()),
-      geolocation_type);
-  EXPECT_EQ(service()->GetTrackedUnusedPermissionsForTesting().size(), 1u);
-  EXPECT_EQ(service()->GetTrackedUnusedPermissionsForTesting()[0].type,
-            mediastream_type);
-}
-
 // TODO(crbug.com/40928115): Flaky on all platforms.
 TEST_P(RevokedPermissionsServiceTest,
        DISABLED_ClearRevokedPermissionsListAfter30d) {
@@ -893,7 +751,6 @@ TEST_P(RevokedPermissionsServiceTest,
 
   SetTrackedContentSettingForType(url1, geolocation_type);
   SetTrackedContentSettingForType(url1, mediastream_type);
-  SetTrackedChooserType(url1);
 
   // Travel through time for 70 days.
   clock()->Advance(base::Days(70));
@@ -901,7 +758,7 @@ TEST_P(RevokedPermissionsServiceTest,
   // Both GEOLOCATION and MEDIASTREAM_CAMERA permissions should be on the
   // revoked permissions list as they are granted more than 60 days before.
   safety_hub_test_util::UpdateRevokedPermissionsServiceAsync(service());
-  EXPECT_EQ(GetRevokedPermissionsForOneOrigin(hcsm(), GURL(url1)).size(), 3u);
+  EXPECT_EQ(GetRevokedPermissionsForOneOrigin(hcsm(), GURL(url1)).size(), 2u);
   EXPECT_EQ(
       UnusedSitePermissionsManager::ConvertKeyToContentSettingsType(
           GetRevokedPermissionsForOneOrigin(hcsm(), GURL(url1))[0].GetString()),
@@ -910,16 +767,12 @@ TEST_P(RevokedPermissionsServiceTest,
       UnusedSitePermissionsManager::ConvertKeyToContentSettingsType(
           GetRevokedPermissionsForOneOrigin(hcsm(), GURL(url1))[1].GetString()),
       mediastream_type);
-  EXPECT_EQ(
-      UnusedSitePermissionsManager::ConvertKeyToContentSettingsType(
-          GetRevokedPermissionsForOneOrigin(hcsm(), GURL(url1))[2].GetString()),
-      chooser_type);
 
   // Travel through time for 30 days.
   clock()->Advance(base::Days(30));
 
-  // No permission should be on the revoked permissions list as they are revoked
-  // more than 30 days before.
+  // No permission should be on the revoked permissions list as they are
+  // revoked more than 30 days before.
   safety_hub_test_util::UpdateRevokedPermissionsServiceAsync(service());
   EXPECT_EQ(GetRevokedPermissionsForOneOrigin(hcsm(), GURL(url1)).size(), 0u);
 }
@@ -950,13 +803,12 @@ TEST_P(RevokedPermissionsServiceTest, RegrantPermissionsForOrigin) {
   // Allow the permission for `url1` again, which is unused.
   service()->RegrantPermissionsForOrigin(url::Origin::Create(GURL(url1)));
   if (ShouldSetupUnusedSites()) {
+    EXPECT_TRUE(GetAutorevocationBypassedByUser(GURL(url1), geolocation_type));
     EXPECT_EQ(2U, GetRevokedUnusedPermissions(hcsm()).size());
     // Check if the permissions of `url1` is regranted.
     EXPECT_EQ(
         ContentSetting::CONTENT_SETTING_ALLOW,
         hcsm()->GetContentSetting(GURL(url1), GURL(url1), geolocation_type));
-    EXPECT_EQ(base::DictValue().Set("foo", "bar"),
-              hcsm()->GetWebsiteSetting(GURL(url1), GURL(url1), chooser_type));
   }
   if (ShouldSetupSafeBrowsing()) {
     ExpectRevokedAbusiveNotificationPermissionSize(3U);
@@ -968,13 +820,12 @@ TEST_P(RevokedPermissionsServiceTest, RegrantPermissionsForOrigin) {
   // Allow the permission for `url2`, which is both abusive and unused.
   service()->RegrantPermissionsForOrigin(url::Origin::Create(GURL(url2)));
   if (ShouldSetupUnusedSites()) {
+    EXPECT_TRUE(GetAutorevocationBypassedByUser(GURL(url2), geolocation_type));
     EXPECT_EQ(1U, GetRevokedUnusedPermissions(hcsm()).size());
     // Check if the permissions of `url2` is regranted.
     EXPECT_EQ(
         ContentSetting::CONTENT_SETTING_ALLOW,
         hcsm()->GetContentSetting(GURL(url2), GURL(url2), geolocation_type));
-    EXPECT_EQ(base::DictValue().Set("foo", "bar"),
-              hcsm()->GetWebsiteSetting(GURL(url2), GURL(url2), chooser_type));
   }
   if (ShouldSetupSafeBrowsing()) {
     ExpectRevokedAbusiveNotificationPermissionSize(2U);
@@ -1016,13 +867,12 @@ TEST_P(RevokedPermissionsServiceTest, RegrantPermissionsForOrigin) {
   }
   service()->RegrantPermissionsForOrigin(url::Origin::Create(GURL(url5)));
   if (ShouldSetupUnusedSites()) {
+    EXPECT_TRUE(GetAutorevocationBypassedByUser(GURL(url5), geolocation_type));
     EXPECT_EQ(0U, GetRevokedUnusedPermissions(hcsm()).size());
     // Check if the permissions of `url5` is regranted.
     EXPECT_EQ(
         ContentSetting::CONTENT_SETTING_ALLOW,
-        hcsm()->GetContentSetting(GURL(url1), GURL(url5), geolocation_type));
-    EXPECT_EQ(base::DictValue().Set("foo", "bar"),
-              hcsm()->GetWebsiteSetting(GURL(url1), GURL(url5), chooser_type));
+        hcsm()->GetContentSetting(GURL(url5), GURL(url5), geolocation_type));
   }
   if (ShouldSetupDisruptiveSites()) {
     ExpectCleanedUpDisruptiveNotificationSettingValues(url5,
@@ -1051,12 +901,11 @@ TEST_P(RevokedPermissionsServiceTest, RegrantPermissionsForOrigin) {
   // permissions and reset its permissions.
   UndoRegrantPermissionsForUrl(url1, unused_permission_types);
   if (ShouldSetupUnusedSites()) {
+    EXPECT_FALSE(GetAutorevocationBypassedByUser(GURL(url1), geolocation_type));
     EXPECT_EQ(1U, GetRevokedUnusedPermissions(hcsm()).size());
     EXPECT_EQ(
         ContentSetting::CONTENT_SETTING_ASK,
         hcsm()->GetContentSetting(GURL(url1), GURL(url1), geolocation_type));
-    EXPECT_EQ(base::Value(),
-              hcsm()->GetWebsiteSetting(GURL(url1), GURL(url1), chooser_type));
   }
   if (ShouldSetupSafeBrowsing()) {
     ExpectRevokedAbusiveNotificationPermissionSize(0U);
@@ -1069,12 +918,11 @@ TEST_P(RevokedPermissionsServiceTest, RegrantPermissionsForOrigin) {
   // Undoing `url2` adds it back to the revoked permissions lists.
   UndoRegrantPermissionsForUrl(url2, abusive_and_unused_permission_types);
   if (ShouldSetupUnusedSites()) {
+    EXPECT_FALSE(GetAutorevocationBypassedByUser(GURL(url2), geolocation_type));
     EXPECT_EQ(2U, GetRevokedUnusedPermissions(hcsm()).size());
     EXPECT_EQ(
         ContentSetting::CONTENT_SETTING_ASK,
         hcsm()->GetContentSetting(GURL(url2), GURL(url2), geolocation_type));
-    EXPECT_EQ(base::Value(),
-              hcsm()->GetWebsiteSetting(GURL(url2), GURL(url2), chooser_type));
   }
   if (ShouldSetupSafeBrowsing()) {
     ExpectRevokedAbusiveNotificationPermissionSize(1U);
@@ -1083,16 +931,14 @@ TEST_P(RevokedPermissionsServiceTest, RegrantPermissionsForOrigin) {
                                                     /*is_regranted=*/true);
   }
 
-  // Undoing `url3` adds it back to the revoked abusive notification permissions
-  // list.
+  // Undoing `url3` adds it back to the revoked abusive notification
+  // permissions list.
   UndoRegrantPermissionsForUrl(url3, abusive_permission_types);
   if (ShouldSetupUnusedSites()) {
     EXPECT_EQ(2U, GetRevokedUnusedPermissions(hcsm()).size());
     EXPECT_EQ(
         ContentSetting::CONTENT_SETTING_ASK,
         hcsm()->GetContentSetting(GURL(url3), GURL(url3), geolocation_type));
-    EXPECT_EQ(base::Value(),
-              hcsm()->GetWebsiteSetting(GURL(url3), GURL(url3), chooser_type));
   }
   if (ShouldSetupSafeBrowsing()) {
     ExpectRevokedAbusiveNotificationPermissionSize(2U);
@@ -1114,15 +960,13 @@ TEST_P(RevokedPermissionsServiceTest, RegrantPermissionsForOrigin) {
   if (ShouldSetupDisruptiveSites()) {
     EXPECT_CALL(*test_revoked_notification_manager(), UpdateNotification);
   }
-  UndoRegrantPermissionsForUrl(
-      url5, {notifications_type, geolocation_type, chooser_type});
+  UndoRegrantPermissionsForUrl(url5, {notifications_type, geolocation_type});
   if (ShouldSetupUnusedSites()) {
+    EXPECT_FALSE(GetAutorevocationBypassedByUser(GURL(url5), geolocation_type));
     EXPECT_EQ(3U, GetRevokedUnusedPermissions(hcsm()).size());
     EXPECT_EQ(
         ContentSetting::CONTENT_SETTING_ASK,
         hcsm()->GetContentSetting(GURL(url5), GURL(url5), geolocation_type));
-    EXPECT_EQ(base::Value(),
-              hcsm()->GetWebsiteSetting(GURL(url5), GURL(url5), chooser_type));
   }
   if (ShouldSetupDisruptiveSites()) {
     ExpectRevokedDisruptiveNotificationSettingValues(url5);
@@ -1172,12 +1016,14 @@ TEST_P(RevokedPermissionsServiceTest, RegrantPreventsAutorevoke) {
     ExpectRevokedAbusiveNotificationSettingValues(url3);
   }
 
-  // After regranting permissions they are not revoked again even after >60 days
-  // pass.
+  // After regranting permissions they are not revoked again even after >60
+  // days pass.
   service()->RegrantPermissionsForOrigin(url::Origin::Create(GURL(url1)));
   service()->RegrantPermissionsForOrigin(url::Origin::Create(GURL(url2)));
   service()->RegrantPermissionsForOrigin(url::Origin::Create(GURL(url3)));
   if (ShouldSetupUnusedSites()) {
+    EXPECT_TRUE(GetAutorevocationBypassedByUser(GURL(url1), geolocation_type));
+    EXPECT_TRUE(GetAutorevocationBypassedByUser(GURL(url2), geolocation_type));
     EXPECT_EQ(0U, GetRevokedUnusedPermissions(hcsm()).size());
   }
   if (ShouldSetupSafeBrowsing()) {
@@ -1204,7 +1050,6 @@ TEST_P(RevokedPermissionsServiceTest, UndoRegrantPermissionsForOrigin) {
       content_settings::features::kSafetyCheckUnusedSitePermissions);
 
   SetTrackedContentSettingForType(url1, geolocation_type);
-  SetTrackedChooserType(url1);
   EXPECT_EQ(GetRevokedUnusedPermissions(hcsm()).size(), 0u);
 
   // Travel 70 days through time so that the granted permission is revoked.
@@ -1216,9 +1061,11 @@ TEST_P(RevokedPermissionsServiceTest, UndoRegrantPermissionsForOrigin) {
 
   // Permission remains revoked after regrant and undo.
   service()->RegrantPermissionsForOrigin(url::Origin::Create(GURL(url1)));
+  EXPECT_TRUE(GetAutorevocationBypassedByUser(GURL(url1), geolocation_type));
   UndoRegrantPermissionsForUrl(url1, unused_permission_types,
                                revoked_permission.metadata.expiration(),
                                revoked_permission.metadata.lifetime());
+  EXPECT_FALSE(GetAutorevocationBypassedByUser(GURL(url1), geolocation_type));
   EXPECT_EQ(GetRevokedUnusedPermissions(hcsm()).size(), 1u);
 
   // Revoked permission is cleaned up after >30 days.
@@ -1228,47 +1075,9 @@ TEST_P(RevokedPermissionsServiceTest, UndoRegrantPermissionsForOrigin) {
 
   // If that permission is granted again, it will still be autorevoked.
   SetTrackedContentSettingForType(url1, geolocation_type);
-  SetTrackedChooserType(url1);
   clock()->Advance(base::Days(70));
   safety_hub_test_util::UpdateRevokedPermissionsServiceAsync(service());
   EXPECT_EQ(GetRevokedUnusedPermissions(hcsm()).size(), 1u);
-}
-
-TEST_P(RevokedPermissionsServiceTest, NotRevokeNotificationPermission) {
-  base::test::ScopedFeatureList scoped_feature;
-  scoped_feature.InitAndEnableFeature(
-      content_settings::features::kSafetyCheckUnusedSitePermissions);
-
-  // Grant GEOLOCATION and NOTIFICATION permission for the url.
-  SetTrackedContentSettingForType(url1, geolocation_type);
-  hcsm()->SetContentSettingDefaultScope(GURL(url1), GURL(url1),
-                                        notifications_type,
-                                        ContentSetting::CONTENT_SETTING_ALLOW);
-  EXPECT_EQ(service()->GetTrackedUnusedPermissionsForTesting().size(), 0u);
-  EXPECT_EQ(GetRevokedUnusedPermissions(hcsm()).size(), 0u);
-
-  // Travel through time for 70 days.
-  clock()->Advance(base::Days(70));
-
-  // GEOLOCATION permission should be on the revoked permissions list, but
-  // NOTIFICATION permissions should not be as notification permissions are out
-  // of scope.
-  safety_hub_test_util::UpdateRevokedPermissionsServiceAsync(service());
-  EXPECT_EQ(GetRevokedPermissionsForOneOrigin(hcsm(), GURL(url1)).size(), 1u);
-  EXPECT_EQ(
-      UnusedSitePermissionsManager::ConvertKeyToContentSettingsType(
-          GetRevokedPermissionsForOneOrigin(hcsm(), GURL(url1))[0].GetString()),
-      geolocation_type);
-
-  // Clearing revoked permissions list should delete unused GEOLOCATION from it
-  // but leave used NOTIFICATION permissions intact.
-  service()->ClearRevokedPermissionsList();
-  EXPECT_EQ(GetRevokedPermissionsForOneOrigin(hcsm(), GURL(url1)).size(), 0u);
-  EXPECT_EQ(hcsm()->GetContentSetting(GURL(url1), GURL(url1), geolocation_type),
-            ContentSetting::CONTENT_SETTING_ASK);
-  EXPECT_EQ(
-      hcsm()->GetContentSetting(GURL(url1), GURL(url1), notifications_type),
-      ContentSetting::CONTENT_SETTING_ALLOW);
 }
 
 TEST_P(RevokedPermissionsServiceTest, ClearRevokedPermissionsList) {
@@ -1390,8 +1199,8 @@ TEST_P(RevokedPermissionsServiceTest,
   }
 
   // If we grant revoked unused permission (geolocation) again for `url3`, it
-  // will be removed from the list of revoked unused sites but not from the list
-  // of revoked abusive notification sites.
+  // will be removed from the list of revoked unused sites but not from the
+  // list of revoked abusive notification sites.
   hcsm()->SetContentSettingDefaultScope(
       GURL(url3), GURL(url3), geolocation_type, CONTENT_SETTING_ALLOW);
   if (ShouldSetupUnusedSites()) {
@@ -1399,15 +1208,6 @@ TEST_P(RevokedPermissionsServiceTest,
   }
   if (ShouldSetupSafeBrowsing()) {
     ExpectRevokedAbusiveNotificationPermissionSize(1U);
-  }
-
-  // Grant the revoked chooser permissions again from url5, and check that
-  // the revoked permission list is empty.
-  if (ShouldSetupUnusedSites()) {
-    hcsm()->SetWebsiteSettingDefaultScope(
-        GURL(url4), GURL(), chooser_type,
-        base::Value(base::DictValue().Set("foo", "baz")));
-    EXPECT_EQ(0U, GetRevokedUnusedPermissions(hcsm()).size());
   }
 }
 
@@ -1629,9 +1429,9 @@ TEST_P(RevokedPermissionsServiceTest, AutoRevocationSetting) {
   ResetService();
   EXPECT_TRUE(service()->IsTimerRunningForTesting());
 
-  // Disable auto-revocation by setting kUnusedSitePermissionsRevocationEnabled
-  // pref to false and turning off safe browsing. This should stop the repeated
-  // timer.
+  // Disable auto-revocation by setting
+  // kUnusedSitePermissionsRevocationEnabled pref to false and turning off
+  // safe browsing. This should stop the repeated timer.
   prefs()->SetBoolean(safety_hub_prefs::kUnusedSitePermissionsRevocationEnabled,
                       false);
   prefs()->SetBoolean(prefs::kSafeBrowsingEnabled, false);
@@ -1660,11 +1460,10 @@ TEST_P(RevokedPermissionsServiceTest, AutoRevocationSetting) {
 
 TEST_P(RevokedPermissionsServiceTest, AutoCleanupRevokedPermissions) {
   if (ShouldSetupUnusedSites()) {
-    // Add one content setting for `url1` and two content settings +
-    // one website setting for `url2`.
+    // Add one content setting for `url1` and two content settings
+    // for `url2`.
     SetTrackedContentSettingForType(url1, geolocation_type);
     SetTrackedContentSettingForType(url2, geolocation_type);
-    SetTrackedChooserType(url2);
   }
 
   // Fast forward 50 days then maybe setup abusive notifications.
@@ -1720,11 +1519,10 @@ TEST_P(RevokedPermissionsServiceTest, AutoCleanupRevokedPermissions) {
 
 TEST_P(RevokedPermissionsServiceTest, ChangingSettingOnRevokedSettingClearsIt) {
   if (ShouldSetupUnusedSites()) {
-    // Add one content setting for `url1` and two content settings +
-    // one website setting for `url2`.
+    // Add one content setting for `url1` and two content settings
+    // for `url2`.
     SetTrackedContentSettingForType(url1, geolocation_type);
     SetTrackedContentSettingForType(url2, geolocation_type);
-    SetTrackedChooserType(url2);
   }
 
   // Fast forward 70 days will revoke any unused site permissions.
@@ -1753,8 +1551,8 @@ TEST_P(RevokedPermissionsServiceTest, ChangingSettingOnRevokedSettingClearsIt) {
     ExpectRevokedAbusiveNotificationPermissionSize(2U);
   }
 
-  // Fast forward 20 more days will cause auto-cleanup of unused sites, but not
-  // abusive sites.
+  // Fast forward 20 more days will cause auto-cleanup of unused sites, but
+  // not abusive sites.
   clock()->Advance(base::Days(20));
   safety_hub_test_util::UpdateRevokedPermissionsServiceAsync(service());
   if (ShouldSetupUnusedSites()) {
@@ -1906,6 +1704,10 @@ INSTANTIATE_TEST_SUITE_P(
     All,
     RevokedPermissionsServiceTest,
     testing::Combine(
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
         /*should_setup_abusive_notification_sites=*/testing::Bool(),
+#else
+        /*should_setup_abusive_notification_sites=*/testing::Values(false),
+#endif
         /*should_setup_unused_sites=*/testing::Bool(),
         /*should_setup_disruptive_sites=*/testing::Bool()));

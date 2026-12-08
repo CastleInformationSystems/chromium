@@ -17,6 +17,7 @@ import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
@@ -95,11 +96,13 @@ public class TabGridDialogView extends FrameLayout {
     private final Context mContext;
     private final float mTabGridCardPadding;
     private final Map<View, Integer> mAccessibilityImportanceMap = new HashMap<>();
+    private final Map<ViewGroup, Integer> mDescendantFocusabilityMap = new HashMap<>();
     private FrameLayout mAnimationClip;
     private FrameLayout mToolbarContainer;
     private FrameLayout mRecyclerViewContainer;
     private RoundedCornerImageView mBackgroundFrame;
     private View mAnimationCardView;
+    private @Nullable View mBackButton;
     private @Nullable View mItemView;
     private View mUngroupBar;
     private TextView mUngroupBarTextView;
@@ -200,7 +203,7 @@ public class TabGridDialogView extends FrameLayout {
                 () -> {
                     assumeNonNull(mParent);
                     // Skip updating the parent view size caused by keyboard showing.
-                    if (!KeyboardVisibilityDelegate.getInstance().isKeyboardShowing(this)) {
+                    if (!KeyboardVisibilityDelegate.getInstance().isKeyboardObscuring(this)) {
                         mParentWidth = mParent.getWidth();
                         mParentHeight = mParent.getHeight();
                         updateDialogWithOrientation(getOrientation());
@@ -296,7 +299,9 @@ public class TabGridDialogView extends FrameLayout {
                     @Override
                     public void onAnimationEnd(Animator animation) {
                         mCurrentDialogAnimator = null;
-                        mDialogContainerView.requestFocus();
+                        if (mBackButton != null && !mBackButton.isInTouchMode()) {
+                            mBackButton.requestFocus();
+                        }
                         mDialogContainerView.sendAccessibilityEvent(
                                 AccessibilityEvent.TYPE_VIEW_FOCUSED);
                         // TODO(crbug.com/40138401): Move clear/restore accessibility importance
@@ -317,7 +322,9 @@ public class TabGridDialogView extends FrameLayout {
                     public void onAnimationEnd(Animator animation) {
                         setVisibility(View.GONE);
                         mCurrentDialogAnimator = null;
-                        mDialogContainerView.clearFocus();
+                        if (mBackButton != null) {
+                            mBackButton.clearFocus();
+                        }
                         restoreBackgroundViewAccessibilityImportance();
                         notifyVisibilityListenerOnHide();
                     }
@@ -373,6 +380,7 @@ public class TabGridDialogView extends FrameLayout {
 
     private void clearBackgroundViewAccessibilityImportance() {
         assert mAccessibilityImportanceMap.isEmpty();
+        assert mDescendantFocusabilityMap.isEmpty();
         ViewGroup parent = (ViewGroup) getParent();
         ViewGroup grandparent = parent == null ? null : (ViewGroup) parent.getParent();
         // Fix for crbug.com/424865865, this can happen if the animation is forced to finish before
@@ -389,6 +397,11 @@ public class TabGridDialogView extends FrameLayout {
             }
             mAccessibilityImportanceMap.put(view, view.getImportantForAccessibility());
             view.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+
+            if (view instanceof ViewGroup viewGroup) {
+                mDescendantFocusabilityMap.put(viewGroup, viewGroup.getDescendantFocusability());
+                viewGroup.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+            }
         }
     }
 
@@ -401,15 +414,25 @@ public class TabGridDialogView extends FrameLayout {
             for (View view : mAccessibilityImportanceMap.keySet()) {
                 view.setImportantForAccessibility(mAccessibilityImportanceMap.get(view));
             }
+            for (ViewGroup viewGroup : mDescendantFocusabilityMap.keySet()) {
+                viewGroup.setDescendantFocusability(mDescendantFocusabilityMap.get(viewGroup));
+            }
         } else {
             for (int i = 0; i < grandparent.getChildCount(); i++) {
                 View view = grandparent.getChildAt(i);
                 if (view == parent) break;
 
                 setImportance(view, mAccessibilityImportanceMap.get(view));
+                if (view instanceof ViewGroup viewGroup) {
+                    Integer focusability = mDescendantFocusabilityMap.get(viewGroup);
+                    if (focusability != null) {
+                        viewGroup.setDescendantFocusability(focusability);
+                    }
+                }
             }
         }
         mAccessibilityImportanceMap.clear();
+        mDescendantFocusabilityMap.clear();
     }
 
     private static void setImportance(View view, @Nullable Integer importance) {
@@ -435,7 +458,10 @@ public class TabGridDialogView extends FrameLayout {
         // In case where user jumps to a new page from dialog, clean existing animations in
         // mHideDialogAnimation and play basic fade out instead of zooming back to corresponding tab
         // grid card.
-        if (sourceView == null) {
+        if (sourceView == null
+                || mParent == null
+                || !isAttachedToWindow()
+                || sourceView.getParent() == null) {
             mShowDialogAnimation = new AnimatorSet();
             mShowDialogAnimation.play(mBasicFadeInAnimation);
             mShowDialogAnimation.removeAllListeners();
@@ -456,7 +482,9 @@ public class TabGridDialogView extends FrameLayout {
 
         mItemView = sourceView;
         Rect rect = new Rect();
-        mItemView.getGlobalVisibleRect(rect);
+        Point itemViewOrigin = new Point();
+        mItemView.getGlobalVisibleRect(rect, itemViewOrigin);
+        boolean isClippedAtTop = rect.top > itemViewOrigin.y;
         // Offset for status bar (top) and nav bar when landscape (left).
         Rect dialogParentRect = new Rect();
         assumeNonNull(mParent).getGlobalVisibleRect(dialogParentRect);
@@ -472,7 +500,7 @@ public class TabGridDialogView extends FrameLayout {
         // Calculate a clip mask to avoid any source view that is not fully visible from drawing
         // over other UI.
         Rect itemViewParentRect = new Rect();
-        ((View) mItemView.getParent()).getGlobalVisibleRect(itemViewParentRect);
+        ((View) assumeNonNull(mItemView.getParent())).getGlobalVisibleRect(itemViewParentRect);
         int clipTop = itemViewParentRect.top - dialogParentRect.top;
         FrameLayout.LayoutParams params =
                 (FrameLayout.LayoutParams) mAnimationClip.getLayoutParams();
@@ -505,11 +533,11 @@ public class TabGridDialogView extends FrameLayout {
         // Calculate position and size info about the original tab grid card.
         float sourceTop = rect.top;
         float sourceLeft = rect.left + mTabGridCardPadding;
-        if (rect.top == clipTop) {
-            // If the clipping is off the "top" of the screen i.e. the rect is touching the clip
-            // bound. Then we need to add clip compensation when animating the card by starting it
-            // in its original position. However, if the clip is less than padding we also need to
-            // take whatever top padding is visible into account.
+        if (isClippedAtTop) {
+            // If the clipping is off the "top" of the screen. Then we need to add clip
+            // compensation when animating the card by starting it in its original position.
+            // However, if the clip is less than padding we also need to take whatever top padding
+            // is visible into account.
             if (isYClipLessThanPadding) {
                 float clipDelta = mTabGridCardPadding - yClip;
                 sourceTop += clipDelta;
@@ -1038,6 +1066,9 @@ public class TabGridDialogView extends FrameLayout {
         mRecyclerViewContainer.removeAllViews();
         mRecyclerViewContainer.addView(recyclerView);
 
+        mBackButton = toolbarView.findViewById(R.id.toolbar_back_button);
+        assumeNonNull(mBackButton);
+
         recyclerView.setVisibility(View.VISIBLE);
     }
 
@@ -1191,11 +1222,15 @@ public class TabGridDialogView extends FrameLayout {
     /** Sets an {@link Runnable} to be invoked when the feedback button is clicked. */
     void setSendFeedbackRunnable(@Nullable Runnable r) {
         mSendFeedbackButton.setOnClickListener(
-                unused -> {
+                _ -> {
                     if (r == null) return;
 
                     r.run();
                 });
+    }
+
+    @Nullable View getBackButtonForTesting() {
+        return mBackButton;
     }
 
     @Nullable Animator getCurrentDialogAnimatorForTesting() {

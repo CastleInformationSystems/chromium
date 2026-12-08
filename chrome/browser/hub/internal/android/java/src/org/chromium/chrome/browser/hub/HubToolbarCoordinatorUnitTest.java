@@ -4,20 +4,24 @@
 package org.chromium.chrome.browser.hub;
 
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Activity;
+import android.graphics.Rect;
 import android.view.LayoutInflater;
 import android.view.View;
+import android.view.View.MeasureSpec;
 
-import androidx.test.ext.junit.rules.ActivityScenarioRule;
-
+import com.google.android.material.tabs.TabLayout;
 import com.google.common.collect.ImmutableSet;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -28,6 +32,8 @@ import org.mockito.junit.MockitoRule;
 import org.robolectric.ParameterizedRobolectricTestRunner;
 import org.robolectric.ParameterizedRobolectricTestRunner.Parameter;
 import org.robolectric.ParameterizedRobolectricTestRunner.Parameters;
+import org.robolectric.Robolectric;
+import org.robolectric.android.controller.ActivityController;
 
 import org.chromium.base.DeviceInfo;
 import org.chromium.base.supplier.ObservableSuppliers;
@@ -36,7 +42,6 @@ import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRule;
 import org.chromium.base.test.RobolectricUtil;
 import org.chromium.chrome.R;
-import org.chromium.chrome.browser.toolbar.menu_button.MenuButton;
 import org.chromium.chrome.browser.toolbar.menu_button.MenuButtonCoordinator;
 import org.chromium.chrome.browser.ui.searchactivityutils.SearchActivityClient;
 import org.chromium.chrome.browser.user_education.UserEducationHelper;
@@ -62,10 +67,6 @@ public class HubToolbarCoordinatorUnitTest {
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
-    @Rule
-    public ActivityScenarioRule<TestActivity> mActivityScenarioRule =
-            new ActivityScenarioRule<>(TestActivity.class);
-
     @Rule public BaseRobolectricTestRule mBaseRule = new BaseRobolectricTestRule();
 
     private final SettableNonNullObservableSupplier<Boolean> mIsAnimatingSupplier =
@@ -73,9 +74,9 @@ public class HubToolbarCoordinatorUnitTest {
 
     private final SettableMonotonicObservableSupplier<Pane> mFocusedPaneSupplier =
             ObservableSuppliers.createMonotonic();
+    private ActivityController<TestActivity> mActivityController;
     private HubToolbarCoordinator mCoordinator;
     private HubToolbarView mHubToolbarView;
-    private MenuButton mMenuButton;
     private final SettableNonNullObservableSupplier<Boolean> mBottomToolbarVisibilitySupplier =
             ObservableSuppliers.createNonNull(false);
 
@@ -95,7 +96,13 @@ public class HubToolbarCoordinatorUnitTest {
         when(mPaneManager.getFocusedPaneSupplier()).thenReturn(mFocusedPaneSupplier);
         when(mPaneManager.getPaneOrderController()).thenReturn(mPaneOrderController);
         when(mPaneOrderController.getPaneOrder()).thenReturn(ImmutableSet.of());
-        mActivityScenarioRule.getScenario().onActivity(this::onActivity);
+        mActivityController = Robolectric.buildActivity(TestActivity.class).setup();
+        onActivity(mActivityController.get());
+    }
+
+    @After
+    public void tearDown() {
+        mActivityController.close();
     }
 
     private void onActivity(Activity activity) {
@@ -103,9 +110,7 @@ public class HubToolbarCoordinatorUnitTest {
         int layoutId = mIsXrDevice ? R.layout.hub_xr_layout : R.layout.hub_layout;
         View rootView = LayoutInflater.from(activity).inflate(layoutId, null);
         activity.setContentView(rootView);
-        mHubToolbarView = spy(rootView.findViewById(R.id.hub_toolbar));
-        mMenuButton = spy(mHubToolbarView.findViewById(R.id.menu_button_wrapper));
-        when(mHubToolbarView.findViewById(R.id.menu_button_wrapper)).thenReturn(mMenuButton);
+        mHubToolbarView = rootView.findViewById(R.id.hub_toolbar);
         mCoordinator =
                 new HubToolbarCoordinator(
                         activity,
@@ -118,7 +123,8 @@ public class HubToolbarCoordinatorUnitTest {
                         mUserEducationHelper,
                         mIsAnimatingSupplier,
                         mBottomToolbarVisibilitySupplier,
-                        mExitHubRunnable);
+                        mExitHubRunnable,
+                        ObservableSuppliers.alwaysNull());
     }
 
     @Test
@@ -142,5 +148,35 @@ public class HubToolbarCoordinatorUnitTest {
 
         // Verify that observer was removed from the bottom toolbar visibility supplier
         assertFalse(mBottomToolbarVisibilitySupplier.hasObservers());
+    }
+
+    @Test
+    public void testSetPaneSwitcherScrollPosition() {
+        TabLayout paneSwitcher = mHubToolbarView.findViewById(R.id.pane_switcher);
+        paneSwitcher.addTab(paneSwitcher.newTab().setText("A"));
+        paneSwitcher.addTab(paneSwitcher.newTab().setText("B"));
+        paneSwitcher.setVisibility(View.VISIBLE);
+        paneSwitcher.measure(
+                MeasureSpec.makeMeasureSpec(400, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(100, MeasureSpec.EXACTLY));
+        paneSwitcher.layout(0, 0, 400, 100);
+        int firstTabLeft = paneSwitcher.getTabAt(0).view.getLeft();
+        int secondTabLeft = paneSwitcher.getTabAt(1).view.getLeft();
+
+        // The indicator should be halfway between the first and second tab.
+        mCoordinator.setPaneSwitcherScrollPosition(0, 0.5f);
+        Rect indicatorBounds = paneSwitcher.getTabSelectedIndicator().getBounds();
+        assertTrue(indicatorBounds.left > firstTabLeft);
+        assertTrue(indicatorBounds.left < secondTabLeft);
+    }
+
+    @Test
+    public void testSetBlockTabSelectionCallback() {
+        TabLayout paneSwitcher = mHubToolbarView.findViewById(R.id.pane_switcher);
+        mCoordinator.setBlockTabSelectionCallback(true);
+        assertNotNull(shadowOf(paneSwitcher).getOnTouchListener());
+
+        mCoordinator.setBlockTabSelectionCallback(false);
+        assertNull(shadowOf(paneSwitcher).getOnTouchListener());
     }
 }

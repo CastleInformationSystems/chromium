@@ -26,6 +26,7 @@
 #include "ui/accessibility/ax_node_data.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/gfx/geometry/skia_conversions.h"
 #include "ui/gfx/text_constants.h"
 #include "ui/views/accessibility/view_accessibility.h"
@@ -83,10 +84,6 @@ constexpr char kMediaDisplayPageHistogram[] = "Media.Notification.DisplayPage";
 constexpr int kProgressRowHeight = 20;
 constexpr gfx::Insets kButtonRowInsets = gfx::Insets::TLBR(0, 8, 0, 0);
 constexpr char16_t kTimestampDelimiter[] = u" / ";
-const gfx::FontList kTimestampFont({"Google Sans"},
-                                   gfx::Font::NORMAL,
-                                   13,
-                                   gfx::Font::Weight::MEDIUM);
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
 class MediaLabelButton : public views::Button {
@@ -223,7 +220,9 @@ MediaItemUIDetailedView::MediaItemUIDetailedView(
   if (media_display_page_ == MediaDisplayPage::kQuickSettingsMediaView) {
     chevron_icon_ = title_row->AddChildView(
         std::make_unique<views::ImageView>(ui::ImageModel::FromVectorIcon(
-            media_message_center::kChevronRightIcon,
+            features::IsRoundedIconsEnabled()
+                ? media_message_center::kChevronRightIcon
+                : media_message_center::kChevronRightOldIcon,
             theme_.secondary_foreground_color_id, kChevronIconSize)));
     chevron_icon_->SetFlipCanvasOnPaintForRTLUI(true);
   }
@@ -256,11 +255,12 @@ MediaItemUIDetailedView::MediaItemUIDetailedView(
   // Create the play/pause button.
   play_pause_button_ = CreateMediaActionButton(
       controls_column, static_cast<int>(MediaSessionAction::kPlay),
-      media_message_center::kPlayArrowIcon,
+      features::IsRoundedIconsEnabled()
+          ? media_message_center::kPlayArrowFilledIcon
+          : media_message_center::kPlayArrowOldIcon,
       IDS_MEDIA_MESSAGE_CENTER_MEDIA_NOTIFICATION_ACTION_PLAY);
   play_pause_button_->SetBackground(
-      views::CreateRoundedRectBackground(theme_.play_button_container_color_id,
-                                         kPlayPauseButtonSize.height() / 2));
+      views::CreatePillBackground(theme_.play_button_container_color_id));
 
   // `controls_row` holds all the available media action buttons and the
   // progress view.
@@ -275,7 +275,9 @@ MediaItemUIDetailedView::MediaItemUIDetailedView(
   // Create the previous track button.
   CreateMediaActionButton(
       button_container_, static_cast<int>(MediaSessionAction::kPreviousTrack),
-      media_message_center::kMediaPreviousTrackIcon,
+      features::IsRoundedIconsEnabled()
+          ? media_message_center::kSkipPreviousFilledIcon
+          : media_message_center::kMediaPreviousTrackOldIcon,
       IDS_MEDIA_MESSAGE_CENTER_MEDIA_NOTIFICATION_ACTION_PREVIOUS_TRACK);
 
   // Create the progress view.
@@ -305,13 +307,15 @@ MediaItemUIDetailedView::MediaItemUIDetailedView(
     // Create the replay 10 button.
     CreateMediaActionButton(
         button_container_, static_cast<int>(MediaSessionAction::kSeekBackward),
-        vector_icons::kReplay10Icon,
+        features::IsRoundedIconsEnabled() ? vector_icons::kReplay10Icon
+                                          : vector_icons::kReplay10OldIcon,
         IDS_MEDIA_MESSAGE_CENTER_MEDIA_NOTIFICATION_ACTION_REPLAY_10);
 
     // Create the forward 10 button.
     CreateMediaActionButton(
         button_container_, static_cast<int>(MediaSessionAction::kSeekForward),
-        vector_icons::kForward10Icon,
+        features::IsRoundedIconsEnabled() ? vector_icons::kForward10Icon
+                                          : vector_icons::kForward10OldIcon,
         IDS_MEDIA_MESSAGE_CENTER_MEDIA_NOTIFICATION_ACTION_FORWARD_10);
   }
 #endif  // BUILDFLAG(IS_CHROMEOS)
@@ -319,11 +323,15 @@ MediaItemUIDetailedView::MediaItemUIDetailedView(
   // Create the next track button.
   CreateMediaActionButton(
       button_container_, static_cast<int>(MediaSessionAction::kNextTrack),
-      media_message_center::kMediaNextTrackIcon,
+      features::IsRoundedIconsEnabled()
+          ? media_message_center::kSkipNextFilledIcon
+          : media_message_center::kMediaNextTrackOldIcon,
       IDS_MEDIA_MESSAGE_CENTER_MEDIA_NOTIFICATION_ACTION_NEXT_TRACK);
 
   const gfx::VectorIcon* devices_icon =
-      &media_message_center::kMediaCastStartIcon;
+      &(features::IsRoundedIconsEnabled()
+            ? media_message_center::kCastIcon
+            : media_message_center::kMediaCastStartOldIcon);
 
 #if BUILDFLAG(IS_CHROMEOS)
   if (base::FeatureList::IsEnabled(media::kBackgroundListening)) {
@@ -332,15 +340,19 @@ MediaItemUIDetailedView::MediaItemUIDetailedView(
     // label is TBD.
     chapter_list_button_ = CreateMediaActionButton(
         button_container_, kEmptyMediaActionButtonId,
-        vector_icons::kVideoLibraryIcon,
+        features::IsRoundedIconsEnabled() ? vector_icons::kVideoLibraryIcon
+                                          : vector_icons::kVideoLibraryOldIcon,
         IDS_MEDIA_MESSAGE_CENTER_MEDIA_NOTIFICATION_ACTION_SHOW_DEVICE_LIST);
     chapter_list_button_->SetCallback(
         base::BindRepeating(&MediaItemUIDetailedView::ToggleChapterListView,
                             base::Unretained(this)));
     chapter_list_button_->SetVisible(false);
 
-    // Show the `kDevicesIcon` as the device selector button's icon.
-    devices_icon = &vector_icons::kDevicesIcon;
+    // Show the `features::IsRoundedIconsEnabled() ? vector_icons::kDevicesIcon
+    // : kDevicesOldIcon` as the device selector button's icon.
+    devices_icon =
+        &(features::IsRoundedIconsEnabled() ? vector_icons::kDevicesIcon
+                                            : vector_icons::kDevicesOldIcon);
   }
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
@@ -358,7 +370,9 @@ MediaItemUIDetailedView::MediaItemUIDetailedView(
   picture_in_picture_button_ = CreateMediaActionButton(
       button_container_,
       static_cast<int>(MediaSessionAction::kEnterPictureInPicture),
-      media_message_center::kMediaEnterPipIcon,
+      features::IsRoundedIconsEnabled()
+          ? media_message_center::kPipIcon
+          : media_message_center::kMediaEnterPipOldIcon,
       IDS_MEDIA_MESSAGE_CENTER_MEDIA_NOTIFICATION_ACTION_ENTER_PIP);
 
   // Create the stop casting button. It will only show up when this media item
@@ -399,21 +413,23 @@ void MediaItemUIDetailedView::UpdateWithMediaSessionInfo(
   if (playing) {
     play_pause_button_->Update(
         static_cast<int>(MediaSessionAction::kPause),
-        media_message_center::kPauseIcon,
+        features::IsRoundedIconsEnabled()
+            ? media_message_center::kPauseFilledIcon
+            : media_message_center::kPauseOldIcon,
         IDS_MEDIA_MESSAGE_CENTER_MEDIA_NOTIFICATION_ACTION_PAUSE,
         theme_.pause_button_foreground_color_id);
-    play_pause_button_->SetBackground(views::CreateRoundedRectBackground(
-        theme_.pause_button_container_color_id,
-        kPlayPauseButtonSize.height() / 2));
+    play_pause_button_->SetBackground(
+        views::CreatePillBackground(theme_.pause_button_container_color_id));
   } else {
     play_pause_button_->Update(
         static_cast<int>(MediaSessionAction::kPlay),
-        media_message_center::kPlayArrowIcon,
+        features::IsRoundedIconsEnabled()
+            ? media_message_center::kPlayArrowFilledIcon
+            : media_message_center::kPlayArrowOldIcon,
         IDS_MEDIA_MESSAGE_CENTER_MEDIA_NOTIFICATION_ACTION_PLAY,
         theme_.play_button_foreground_color_id);
-    play_pause_button_->SetBackground(views::CreateRoundedRectBackground(
-        theme_.play_button_container_color_id,
-        kPlayPauseButtonSize.height() / 2));
+    play_pause_button_->SetBackground(
+        views::CreatePillBackground(theme_.play_button_container_color_id));
   }
 
   in_picture_in_picture_ =
@@ -423,13 +439,17 @@ void MediaItemUIDetailedView::UpdateWithMediaSessionInfo(
   if (in_picture_in_picture_) {
     picture_in_picture_button_->Update(
         static_cast<int>(MediaSessionAction::kExitPictureInPicture),
-        media_message_center::kMediaExitPipIcon,
+        features::IsRoundedIconsEnabled()
+            ? media_message_center::kPipExitIcon
+            : media_message_center::kMediaExitPipOldIcon,
         IDS_MEDIA_MESSAGE_CENTER_MEDIA_NOTIFICATION_ACTION_EXIT_PIP,
         theme_.primary_foreground_color_id);
   } else {
     picture_in_picture_button_->Update(
         static_cast<int>(MediaSessionAction::kEnterPictureInPicture),
-        media_message_center::kMediaEnterPipIcon,
+        features::IsRoundedIconsEnabled()
+            ? media_message_center::kPipIcon
+            : media_message_center::kMediaEnterPipOldIcon,
         IDS_MEDIA_MESSAGE_CENTER_MEDIA_NOTIFICATION_ACTION_ENTER_PIP,
         theme_.primary_foreground_color_id);
   }
@@ -873,6 +893,8 @@ views::View* MediaItemUIDetailedView::CreateControlsRow() {
     return nullptr;
   }
 
+  const gfx::FontList timestamp_font({"Google Sans"}, gfx::Font::NORMAL, 13,
+                                     gfx::Font::Weight::MEDIUM);
   views::View* button_container;
   AddChildView(
       views::Builder<views::BoxLayoutView>()
@@ -888,14 +910,14 @@ views::View* MediaItemUIDetailedView::CreateControlsRow() {
                           .CopyAddressTo(&current_timestamp_view_)
                           .SetText(
                               GetFormattedDuration(position_.GetPosition()))
-                          .SetFontList(kTimestampFont)
+                          .SetFontList(timestamp_font)
                           .SetHorizontalAlignment(gfx::ALIGN_LEFT)
                           .SetEnabledColor(theme_.primary_foreground_color_id),
                       views::Builder<views::Label>()
                           .CopyAddressTo(&total_duration_view_)
                           .SetText(kTimestampDelimiter +
                                    GetFormattedDuration(position_.duration()))
-                          .SetFontList(kTimestampFont)
+                          .SetFontList(timestamp_font)
                           .SetHorizontalAlignment(gfx::ALIGN_LEFT)
                           .SetEnabledColor(theme_.primary_foreground_color_id)))
           .AddChildren(

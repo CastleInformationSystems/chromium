@@ -15,6 +15,15 @@
 // Returns the current viewport insets for the visible web content view.
 + (UIEdgeInsets)currentViewportInsets;
 
+// Returns the safe area insets of the key window.
++ (UIEdgeInsets)currentWindowSafeArea;
+
+// Returns whether FullscreenRefactoring is enabled.
++ (BOOL)isFullscreenRefactoringEnabled;
+
+// Returns whether the active web view is scrolled to the bottom.
++ (BOOL)isScrolledToBottom;
+
 @end
 
 #endif  // IOS_CHROME_BROWSER_FULLSCREEN_UI_BUNDLED_TEST_FULLSCREEN_APP_INTERFACE_H_

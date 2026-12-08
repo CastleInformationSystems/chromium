@@ -53,6 +53,7 @@ class CrosStateSenderTest : public testing::Test {
   }
 
   base::TimeDelta GetRetryDelay() { return cros_state_sender_->retry_delay_; }
+
   base::test::ScopedFeatureList feature_list_;
   std::unique_ptr<FakeMessageSender> fake_message_sender_;
   std::unique_ptr<secure_channel::FakeConnectionManager>
@@ -60,12 +61,10 @@ class CrosStateSenderTest : public testing::Test {
   std::unique_ptr<multidevice_setup::FakeMultiDeviceSetupClient>
       fake_multidevice_setup_client_;
   std::unique_ptr<MutablePhoneModel> phone_model_;
-  raw_ptr<FakeAttestationCertificateGenerator, DanglingUntriaged>
-      fake_attestation_certificate_generator_;
-  raw_ptr<base::MockOneShotTimer, DanglingUntriaged> mock_timer_;
-
- private:
   std::unique_ptr<CrosStateSender> cros_state_sender_;
+  raw_ptr<FakeAttestationCertificateGenerator>
+      fake_attestation_certificate_generator_;
+  raw_ptr<base::MockOneShotTimer> mock_timer_;
 };
 
 TEST_F(CrosStateSenderTest, PerformUpdateCrosStateRetrySequence) {
@@ -112,8 +111,6 @@ TEST_F(CrosStateSenderTest, PerformUpdateCrosStateRetrySequence) {
 }
 
 TEST_F(CrosStateSenderTest, UpdatesOnConnected) {
-  feature_list_.InitWithFeatures(/* enabled_features= */ {},
-                                 /* disabled_features= */ {features::kEcheSWA});
   // Set notification feature to be enabled.
   fake_multidevice_setup_client_->SetFeatureState(
       Feature::kPhoneHubNotifications, FeatureState::kEnabledByUser);
@@ -136,7 +133,8 @@ TEST_F(CrosStateSenderTest, UpdatesOnConnected) {
       secure_channel::ConnectionManager::Status::kConnected);
   EXPECT_TRUE(std::get<0>(fake_message_sender_->GetRecentCrosState()));
   EXPECT_TRUE(std::get<1>(fake_message_sender_->GetRecentCrosState()));
-  EXPECT_EQ(nullptr, std::get<2>(fake_message_sender_->GetRecentCrosState()));
+  EXPECT_EQ(&(fake_attestation_certificate_generator_->CERTS),
+            std::get<2>(fake_message_sender_->GetRecentCrosState()));
   EXPECT_EQ(1u, fake_message_sender_->GetCrosStateCallCount());
 
   // Phone model is populated.
@@ -154,8 +152,6 @@ TEST_F(CrosStateSenderTest, UpdatesOnConnected) {
 }
 
 TEST_F(CrosStateSenderTest, CrosStateMessageIncludesAttestationIfEcheEnabled) {
-  feature_list_.InitWithFeatures(/* enabled_features= */ {features::kEcheSWA},
-                                 /* disabled_features= */ {});
   // Set notification feature to be enabled.
   fake_multidevice_setup_client_->SetFeatureState(
       Feature::kPhoneHubNotifications, FeatureState::kEnabledByUser);
@@ -172,8 +168,6 @@ TEST_F(CrosStateSenderTest, CrosStateMessageIncludesAttestationIfEcheEnabled) {
 }
 
 TEST_F(CrosStateSenderTest, ResendOnNewAttestationCertificate) {
-  feature_list_.InitWithFeatures(/* enabled_features= */ {features::kEcheSWA},
-                                 /* disabled_features= */ {});
   // Set notification feature to be enabled.
   fake_multidevice_setup_client_->SetFeatureState(
       Feature::kPhoneHubNotifications, FeatureState::kEnabledByUser);

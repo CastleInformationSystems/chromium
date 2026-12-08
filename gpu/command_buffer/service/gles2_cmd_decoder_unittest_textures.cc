@@ -5,15 +5,21 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <algorithm>
+#include <array>
+
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/strings/string_number_conversions.h"
 #include "gpu/command_buffer/common/gles2_cmd_format.h"
 #include "gpu/command_buffer/common/gles2_cmd_utils.h"
 #include "gpu/command_buffer/common/id_allocator.h"
+#include "gpu/command_buffer/common/shared_image_info.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
 #include "gpu/command_buffer/service/context_group.h"
 #include "gpu/command_buffer/service/context_state.h"
+#include "gpu/command_buffer/service/copy_texture_chromium_mock.h"
 #include "gpu/command_buffer/service/gl_surface_mock.h"
 #include "gpu/command_buffer/service/gles2_cmd_decoder.h"
 #include "gpu/command_buffer/service/gles2_cmd_decoder_unittest.h"
@@ -450,6 +456,10 @@ TEST_P(GLES2DecoderTest, CopyTexSubImage2DValidArgs) {
               CopyTexSubImage2D(GL_TEXTURE_2D, 1, 0, 0, 0, 0, kWidth, kHeight))
       .Times(1)
       .RetiresOnSaturation();
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_NO_ERROR))
+      .RetiresOnSaturation();
   cmds::CopyTexSubImage2D cmd;
   cmd.Init(GL_TEXTURE_2D, 1, 0, 0, 0, 0, kWidth, kHeight);
   EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
@@ -585,6 +595,175 @@ TEST_P(GLES2DecoderTest, TexImage2DGLError) {
       texture->GetLevelSize(GL_TEXTURE_2D, level, &width, &height, nullptr));
 }
 
+TEST_P(GLES2DecoderManualInitTest,
+       TexImage2DUnpackOverlappingRowsWorkaroundGLError) {
+  gpu::GpuDriverBugWorkarounds workarounds;
+  workarounds.unpack_overlapping_rows_separately_unpack_buffer = true;
+  InitState init;
+  init.gl_version = "OpenGL ES 3.0";
+  init.context_type = CONTEXT_TYPE_OPENGLES3;
+  InitDecoderWithWorkarounds(init, workarounds);
+
+  const GLsizei kWidth = 2;
+  const GLsizei kHeight = 2;
+  const GLint kRowLength = 1;
+  const GLenum kFormat = GL_RGBA;
+  const GLenum kType = GL_UNSIGNED_BYTE;
+  const GLint kBufferSize = 16;
+
+  DoBindTexture(GL_TEXTURE_2D, client_texture_id_, kServiceTextureId);
+
+  cmds::PixelStorei pixel_store_cmd;
+  pixel_store_cmd.Init(GL_UNPACK_ROW_LENGTH, kRowLength);
+  EXPECT_EQ(error::kNoError, ExecuteCmd(pixel_store_cmd));
+
+  EXPECT_CALL(*gl_, PixelStorei(GL_UNPACK_ROW_LENGTH, kRowLength))
+      .Times(1)
+      .RetiresOnSaturation();
+  EXPECT_CALL(*gl_, PixelStorei(GL_UNPACK_IMAGE_HEIGHT, 0))
+      .Times(1)
+      .RetiresOnSaturation();
+  DoBindBuffer(GL_PIXEL_UNPACK_BUFFER, client_buffer_id_, kServiceBufferId);
+  DoBufferData(GL_PIXEL_UNPACK_BUFFER, kBufferSize);
+
+  TextureManager* manager = group().texture_manager();
+  TextureRef* texture_ref = manager->GetTexture(client_texture_id_);
+  ASSERT_TRUE(texture_ref != nullptr);
+  Texture* texture = texture_ref->texture();
+
+  EXPECT_CALL(*gl_, PixelStorei(_, _)).Times(AnyNumber());
+  EXPECT_CALL(*gl_, BindBuffer(GL_PIXEL_UNPACK_BUFFER, _)).Times(AnyNumber());
+  EXPECT_CALL(*gl_, TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kWidth, kHeight, 0,
+                               kFormat, kType, nullptr))
+      .Times(1)
+      .RetiresOnSaturation();
+  EXPECT_CALL(
+      *gl_, TexSubImage2D(GL_TEXTURE_2D, 0, 0, _, kWidth, 1, kFormat, kType, _))
+      .Times(kHeight)
+      .RetiresOnSaturation();
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_OUT_OF_MEMORY))
+      .RetiresOnSaturation();
+  cmds::TexImage2D cmd;
+  cmd.Init(GL_TEXTURE_2D, 0, GL_RGBA, kWidth, kHeight, kFormat, kType, 0, 0);
+  EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+  EXPECT_FALSE(texture->IsLevelCleared(GL_TEXTURE_2D, 0));
+  EXPECT_FALSE(texture->SafeToRenderFrom());
+  EXPECT_EQ(GL_OUT_OF_MEMORY, GetGLError());
+}
+
+TEST_P(GLES2DecoderManualInitTest, TexImage2DUnpackAlignmentWorkaroundGLError) {
+  gpu::GpuDriverBugWorkarounds workarounds;
+  workarounds.unpack_alignment_workaround_with_unpack_buffer = true;
+  InitState init;
+  init.gl_version = "OpenGL ES 3.0";
+  init.context_type = CONTEXT_TYPE_OPENGLES3;
+  InitDecoderWithWorkarounds(init, workarounds);
+
+  const GLsizei kWidth = 2;
+  const GLsizei kHeight = 2;
+  const GLenum kFormat = GL_RGB;
+  const GLenum kType = GL_UNSIGNED_BYTE;
+  // Padded row size 8 (alignment 4), unpadded row size 6; pixels_size = 14.
+  const GLint kBufferSize = 14;
+
+  DoBindTexture(GL_TEXTURE_2D, client_texture_id_, kServiceTextureId);
+
+  EXPECT_CALL(*gl_, PixelStorei(GL_UNPACK_ROW_LENGTH, 0))
+      .Times(1)
+      .RetiresOnSaturation();
+  EXPECT_CALL(*gl_, PixelStorei(GL_UNPACK_IMAGE_HEIGHT, 0))
+      .Times(1)
+      .RetiresOnSaturation();
+  DoBindBuffer(GL_PIXEL_UNPACK_BUFFER, client_buffer_id_, kServiceBufferId);
+  DoBufferData(GL_PIXEL_UNPACK_BUFFER, kBufferSize);
+
+  TextureManager* manager = group().texture_manager();
+  TextureRef* texture_ref = manager->GetTexture(client_texture_id_);
+  ASSERT_TRUE(texture_ref != nullptr);
+  Texture* texture = texture_ref->texture();
+
+  EXPECT_CALL(*gl_, PixelStorei(_, _)).Times(AnyNumber());
+  EXPECT_CALL(*gl_, BindBuffer(GL_PIXEL_UNPACK_BUFFER, _)).Times(AnyNumber());
+  EXPECT_CALL(*gl_, TexImage2D(GL_TEXTURE_2D, 0, GL_RGB, kWidth, kHeight, 0,
+                               kFormat, kType, nullptr))
+      .Times(1)
+      .RetiresOnSaturation();
+  EXPECT_CALL(
+      *gl_, TexSubImage2D(GL_TEXTURE_2D, 0, 0, _, kWidth, _, kFormat, kType, _))
+      .Times(2)
+      .RetiresOnSaturation();
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_OUT_OF_MEMORY))
+      .RetiresOnSaturation();
+  cmds::TexImage2D cmd;
+  cmd.Init(GL_TEXTURE_2D, 0, GL_RGB, kWidth, kHeight, kFormat, kType, 0, 0);
+  EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+  EXPECT_FALSE(texture->IsLevelCleared(GL_TEXTURE_2D, 0));
+  EXPECT_FALSE(texture->SafeToRenderFrom());
+  EXPECT_EQ(GL_OUT_OF_MEMORY, GetGLError());
+}
+
+TEST_P(GLES2DecoderTest, TexSubImage2DGLErrorDoesNotMarkLevelAsCleared) {
+  DoBindTexture(GL_TEXTURE_2D, client_texture_id_, kServiceTextureId);
+  DoTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0,
+               0);
+
+  TextureManager* manager = group().texture_manager();
+  TextureRef* texture_ref = manager->GetTexture(client_texture_id_);
+  ASSERT_TRUE(texture_ref != nullptr);
+  Texture* texture = texture_ref->texture();
+  EXPECT_FALSE(texture->SafeToRenderFrom());
+
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_OUT_OF_MEMORY))
+      .RetiresOnSaturation();
+  EXPECT_CALL(*gl_, TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA,
+                               GL_UNSIGNED_BYTE, shared_memory_address_.get()))
+      .Times(1)
+      .RetiresOnSaturation();
+  cmds::TexSubImage2D cmd;
+  cmd.Init(GL_TEXTURE_2D, 0, 0, 0, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE,
+           shared_memory_id_, kSharedMemoryOffset, GL_FALSE);
+  EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+  EXPECT_EQ(GL_OUT_OF_MEMORY, GetGLError());
+  EXPECT_FALSE(texture->SafeToRenderFrom());
+}
+
+TEST_P(GLES2DecoderTest, TexSubImage2DGLErrorDoesNotExpandClearedRect) {
+  DoBindTexture(GL_TEXTURE_2D, client_texture_id_, kServiceTextureId);
+  DoTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0,
+               0);
+
+  TextureManager* manager = group().texture_manager();
+  TextureRef* texture_ref = manager->GetTexture(client_texture_id_);
+  ASSERT_TRUE(texture_ref != nullptr);
+  Texture* texture = texture_ref->texture();
+  EXPECT_EQ(gfx::Rect(), texture->GetLevelClearedRect(GL_TEXTURE_2D, 0));
+
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_OUT_OF_MEMORY))
+      .RetiresOnSaturation();
+  EXPECT_CALL(*gl_,
+              TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 2, 1, GL_RGBA,
+                            GL_UNSIGNED_BYTE, shared_memory_address_.get()))
+      .Times(1)
+      .RetiresOnSaturation();
+  cmds::TexSubImage2D cmd;
+  cmd.Init(GL_TEXTURE_2D, 0, 0, 0, 2, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+           shared_memory_id_, kSharedMemoryOffset, GL_FALSE);
+  EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+  EXPECT_EQ(GL_OUT_OF_MEMORY, GetGLError());
+  EXPECT_EQ(gfx::Rect(), texture->GetLevelClearedRect(GL_TEXTURE_2D, 0));
+  EXPECT_FALSE(texture->SafeToRenderFrom());
+}
+
 TEST_P(GLES2DecoderTest, CopyTexImage2DGLError) {
   GLenum target = GL_TEXTURE_2D;
   GLint level = 0;
@@ -625,7 +804,7 @@ TEST_P(GLES2DecoderManualInitTest, CopyTexImage2DUnsizedInternalFormat) {
   init.context_type = CONTEXT_TYPE_OPENGLES2;
   InitDecoder(init);
 
-  GLenum kUnsizedInternalFormats[] = {
+  constexpr auto kUnsizedInternalFormats = std::to_array<GLenum>({
       GL_RED,
       GL_RG,
       GL_RGB,
@@ -635,7 +814,7 @@ TEST_P(GLES2DecoderManualInitTest, CopyTexImage2DUnsizedInternalFormat) {
       GL_LUMINANCE_ALPHA,
       GL_SRGB,
       GL_SRGB_ALPHA_EXT,
-  };
+  });
   GLenum target = GL_TEXTURE_2D;
   GLint level = 0;
   GLsizei width = 2;
@@ -651,10 +830,9 @@ TEST_P(GLES2DecoderManualInitTest, CopyTexImage2DUnsizedInternalFormat) {
   EXPECT_CALL(*gl_, GetError()).WillRepeatedly(Return(GL_NO_ERROR));
   EXPECT_CALL(*gl_, CheckFramebufferStatusEXT(_))
       .WillRepeatedly(Return(GL_FRAMEBUFFER_COMPLETE));
-  for (size_t i = 0; i < std::size(kUnsizedInternalFormats); ++i) {
+  for (GLenum internal_format : kUnsizedInternalFormats) {
     // Copy from main framebuffer to texture, using the unsized internal format.
     DoBindFramebuffer(GL_FRAMEBUFFER, 0, 0);
-    GLenum internal_format = UNSAFE_TODO(kUnsizedInternalFormats[i]);
     DoBindTexture(GL_TEXTURE_2D, client_texture_id_, kServiceTextureId);
     DoCopyTexImage2D(target, level, internal_format, 0, 0, width, height, border);
     EXPECT_EQ(GL_NO_ERROR, GetGLError());
@@ -708,14 +886,15 @@ TEST_P(GLES2DecoderManualInitTest, CopyTexImage2DUnsizedInternalFormatES3) {
     GLenum unsized;
     GLenum sized;
   };
-  UnsizedSizedInternalFormat kUnsizedInternalFormats[] = {
-      // GL_RED and GL_RG should not work.
-      {GL_RGB, GL_RGB8},
-      {GL_RGBA, GL_RGBA8},
-      {GL_BGRA_EXT, GL_RGBA8},
-      {GL_LUMINANCE, GL_RGB8},
-      {GL_LUMINANCE_ALPHA, GL_RGBA8},
-  };
+  constexpr auto kUnsizedInternalFormats =
+      std::to_array<UnsizedSizedInternalFormat>({
+          // GL_RED and GL_RG should not work.
+          {GL_RGB, GL_RGB8},
+          {GL_RGBA, GL_RGBA8},
+          {GL_BGRA_EXT, GL_RGBA8},
+          {GL_LUMINANCE, GL_RGB8},
+          {GL_LUMINANCE_ALPHA, GL_RGBA8},
+      });
   GLenum target = GL_TEXTURE_2D;
   GLint level = 0;
   GLsizei width = 2;
@@ -731,10 +910,10 @@ TEST_P(GLES2DecoderManualInitTest, CopyTexImage2DUnsizedInternalFormatES3) {
   EXPECT_CALL(*gl_, GetError()).WillRepeatedly(Return(GL_NO_ERROR));
   EXPECT_CALL(*gl_, CheckFramebufferStatusEXT(_))
       .WillRepeatedly(Return(GL_FRAMEBUFFER_COMPLETE));
-  for (size_t i = 0; i < std::size(kUnsizedInternalFormats); ++i) {
+  for (const auto& format_pair : kUnsizedInternalFormats) {
     // Copy from main framebuffer to texture, using the unsized internal format.
     DoBindFramebuffer(GL_FRAMEBUFFER, 0, 0);
-    GLenum internal_format = UNSAFE_TODO(kUnsizedInternalFormats[i]).unsized;
+    GLenum internal_format = format_pair.unsized;
     DoBindTexture(GL_TEXTURE_2D, client_texture_id_, kServiceTextureId);
     DoCopyTexImage2D(target, level, internal_format,
                      0, 0, width, height, border);
@@ -763,7 +942,7 @@ TEST_P(GLES2DecoderManualInitTest, CopyTexImage2DUnsizedInternalFormatES3) {
     if (DoCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
       continue;
 
-    internal_format = UNSAFE_TODO(kUnsizedInternalFormats[i]).sized;
+    internal_format = format_pair.sized;
     DoBindTexture(GL_TEXTURE_2D, kNewClientId, kNewServiceId);
 
     bool complete =
@@ -824,6 +1003,325 @@ TEST_P(GLES3DecoderTest, CompressedTexImage3DBucket) {
       .WillOnce(Return(GL_NO_ERROR))
       .WillOnce(Return(GL_NO_ERROR))
       .RetiresOnSaturation();
+  EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+  EXPECT_EQ(GL_NO_ERROR, GetGLError());
+}
+
+// Tests for ScopedCompressedUnpackStateScrub. Per OpenGL ES 3.2, "All pixel
+// storage modes are ignored when decoding a compressed texture image"
+// (sec. 8.7), so the decoder resets UNPACK_ROW_LENGTH / UNPACK_IMAGE_HEIGHT
+// in the real driver around every compressed dispatch that runs while a
+// pixel unpack buffer is bound, restoring the tracked values afterwards
+// (crbug.com/562279351). These tests assert that bracketing at each
+// compressed dispatch site, and its absence when no pixel unpack buffer is
+// bound.
+class GLES3DecoderCompressedUnpackScrubTest : public GLES3DecoderTest {
+ protected:
+  static constexpr GLint kLevel = 0;
+  static constexpr GLsizei kWidth = 4;
+  static constexpr GLsizei kHeight = 4;
+  static constexpr GLsizei kDepth = 4;
+  static constexpr GLint kBorder = 0;
+  static constexpr GLsizei kBufferSize = 16384;
+  // The reported tuple: large enough that a driver consuming these against
+  // the spec computes strides whose products wrap 32 bits.
+  static constexpr GLint kRowLength = 524292;
+  static constexpr GLint kImageHeight = 16384;
+  // Nonzero because the GL mock dispatches calls whose data pointer is null
+  // to separate *NoData mock methods, which the expectations in these tests
+  // would not match.
+  static constexpr uint32_t kPixelUnpackBufferOffset = 16;
+
+  // Expects UNPACK_ROW_LENGTH and then UNPACK_IMAGE_HEIGHT to be applied to
+  // the real driver.
+  void ExpectUnpackGeometry(GLint row_length, GLint image_height) {
+    EXPECT_CALL(*gl_, PixelStorei(GL_UNPACK_ROW_LENGTH, row_length))
+        .Times(1)
+        .RetiresOnSaturation();
+    EXPECT_CALL(*gl_, PixelStorei(GL_UNPACK_IMAGE_HEIGHT, image_height))
+        .Times(1)
+        .RetiresOnSaturation();
+  }
+
+  // Binds and sizes a pixel unpack buffer; binding one re-applies the
+  // tracked unpack parameters to the real driver.
+  void SetupPixelUnpackBuffer() {
+    ExpectUnpackGeometry(0, 0);
+    DoBindBuffer(GL_PIXEL_UNPACK_BUFFER, client_buffer_id_, kServiceBufferId);
+    DoBufferData(GL_PIXEL_UNPACK_BUFFER, kBufferSize);
+  }
+
+  // Sets kRowLength / kImageHeight through the command stream; with a pixel
+  // unpack buffer bound they are forwarded to the real driver.
+  void SetLargeUnpackGeometry() {
+    ExpectUnpackGeometry(kRowLength, kImageHeight);
+    cmds::PixelStorei cmd;
+    cmd.Init(GL_UNPACK_ROW_LENGTH, kRowLength);
+    EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+    cmd.Init(GL_UNPACK_IMAGE_HEIGHT, kImageHeight);
+    EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+  }
+};
+
+INSTANTIATE_TEST_SUITE_P(Service,
+                         GLES3DecoderCompressedUnpackScrubTest,
+                         ::testing::Bool());
+
+TEST_P(GLES3DecoderCompressedUnpackScrubTest,
+       CompressedTexImage3DWithPixelUnpackBufferScrubsUnpackState) {
+  const GLenum kTarget = GL_TEXTURE_2D_ARRAY;
+  const GLenum kInternalFormat = GL_COMPRESSED_R11_EAC;
+  const GLsizei kImageSize = 32;
+
+  DoBindTexture(kTarget, client_texture_id_, kServiceTextureId);
+  SetupPixelUnpackBuffer();
+  SetLargeUnpackGeometry();
+
+  // "All pixel storage modes are ignored when decoding a compressed texture
+  // image" (ES 3.2 sec. 8.7): the dispatch must be bracketed by a scrub of
+  // both values to their initial values and a restore of the tracked values
+  // afterwards.
+  {
+    InSequence scrub_then_upload_then_restore;
+    ExpectUnpackGeometry(0, 0);
+    EXPECT_CALL(*gl_,
+                CompressedTexImage3D(kTarget, kLevel, kInternalFormat, kWidth,
+                                     kHeight, kDepth, kBorder, kImageSize, _))
+        .Times(1)
+        .RetiresOnSaturation();
+    ExpectUnpackGeometry(kRowLength, kImageHeight);
+  }
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_NO_ERROR))
+      .RetiresOnSaturation();
+
+  cmds::CompressedTexImage3D cmd;
+  cmd.Init(kTarget, kLevel, kInternalFormat, kWidth, kHeight, kDepth,
+           kImageSize, /*data_shm_id=*/0, kPixelUnpackBufferOffset);
+  EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+  EXPECT_EQ(GL_NO_ERROR, GetGLError());
+}
+
+TEST_P(GLES3DecoderCompressedUnpackScrubTest,
+       CompressedTexImage3DWithPixelUnpackBufferScrubsDefaultUnpackState) {
+  const GLenum kTarget = GL_TEXTURE_2D_ARRAY;
+  const GLenum kInternalFormat = GL_COMPRESSED_R11_EAC;
+  const GLsizei kImageSize = 32;
+
+  DoBindTexture(kTarget, client_texture_id_, kServiceTextureId);
+  SetupPixelUnpackBuffer();
+
+  // The scrub is deliberately wider than the demonstrated need: it brackets
+  // the dispatch even though the tracked values are already the defaults, so
+  // the guarantee does not depend on the tracked state mirroring the driver
+  // state.
+  {
+    InSequence scrub_then_upload_then_restore;
+    ExpectUnpackGeometry(0, 0);
+    EXPECT_CALL(*gl_,
+                CompressedTexImage3D(kTarget, kLevel, kInternalFormat, kWidth,
+                                     kHeight, kDepth, kBorder, kImageSize, _))
+        .Times(1)
+        .RetiresOnSaturation();
+    ExpectUnpackGeometry(0, 0);
+  }
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_NO_ERROR))
+      .RetiresOnSaturation();
+
+  cmds::CompressedTexImage3D cmd;
+  cmd.Init(kTarget, kLevel, kInternalFormat, kWidth, kHeight, kDepth,
+           kImageSize, /*data_shm_id=*/0, kPixelUnpackBufferOffset);
+  EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+  EXPECT_EQ(GL_NO_ERROR, GetGLError());
+}
+
+TEST_P(GLES3DecoderCompressedUnpackScrubTest,
+       CompressedTexImage3DWithoutPixelUnpackBufferDoesNotScrub) {
+  const uint32_t kBucketId = 123;
+  const GLenum kTarget = GL_TEXTURE_2D_ARRAY;
+  const GLenum kInternalFormat = GL_COMPRESSED_R11_EAC;
+  const GLsizei kImageSize = 32;
+  CommonDecoder::Bucket* bucket = decoder_->CreateBucket(kBucketId);
+  ASSERT_TRUE(bucket != nullptr);
+  bucket->SetSize(kImageSize);
+
+  DoBindTexture(kTarget, client_texture_id_, kServiceTextureId);
+
+  // Without a pixel unpack buffer these values are tracked service-side but
+  // never forwarded to the real driver (see HandlePixelStorei), so the
+  // compressed dispatch below needs no scrub. StrictMock: any PixelStorei
+  // call in this test is a failure.
+  {
+    cmds::PixelStorei cmd;
+    cmd.Init(GL_UNPACK_ROW_LENGTH, kRowLength);
+    EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+  }
+  {
+    cmds::PixelStorei cmd;
+    cmd.Init(GL_UNPACK_IMAGE_HEIGHT, kImageHeight);
+    EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+  }
+
+  EXPECT_CALL(*gl_,
+              CompressedTexImage3D(kTarget, kLevel, kInternalFormat, kWidth,
+                                   kHeight, kDepth, kBorder, kImageSize, _))
+      .Times(1)
+      .RetiresOnSaturation();
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_NO_ERROR))
+      .RetiresOnSaturation();
+  cmds::CompressedTexImage3DBucket cmd;
+  cmd.Init(kTarget, kLevel, kInternalFormat, kWidth, kHeight, kDepth,
+           kBucketId);
+  EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+  EXPECT_EQ(GL_NO_ERROR, GetGLError());
+}
+
+TEST_P(GLES3DecoderCompressedUnpackScrubTest,
+       CompressedTexImage2DWithPixelUnpackBufferScrubsUnpackState) {
+  const GLenum kTarget = GL_TEXTURE_2D;
+  const GLenum kInternalFormat = GL_COMPRESSED_R11_EAC;
+  const GLsizei kImageSize = 8;
+
+  DoBindTexture(kTarget, client_texture_id_, kServiceTextureId);
+  SetupPixelUnpackBuffer();
+  SetLargeUnpackGeometry();
+
+  // The 2D compressed dispatch must be bracketed by the same scrub/restore
+  // as the 3D one.
+  {
+    InSequence scrub_then_upload_then_restore;
+    ExpectUnpackGeometry(0, 0);
+    EXPECT_CALL(*gl_,
+                CompressedTexImage2D(kTarget, kLevel, kInternalFormat, kWidth,
+                                     kHeight, kBorder, kImageSize, _))
+        .Times(1)
+        .RetiresOnSaturation();
+    ExpectUnpackGeometry(kRowLength, kImageHeight);
+  }
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_NO_ERROR))
+      .RetiresOnSaturation();
+
+  cmds::CompressedTexImage2D cmd;
+  cmd.Init(kTarget, kLevel, kInternalFormat, kWidth, kHeight, kImageSize,
+           /*data_shm_id=*/0, kPixelUnpackBufferOffset);
+  EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+  EXPECT_EQ(GL_NO_ERROR, GetGLError());
+}
+
+TEST_P(GLES3DecoderCompressedUnpackScrubTest,
+       CompressedTexSubImage3DWithPixelUnpackBufferScrubsUnpackState) {
+  const uint32_t kBucketId = 123;
+  const GLenum kTarget = GL_TEXTURE_2D_ARRAY;
+  const GLenum kInternalFormat = GL_COMPRESSED_R11_EAC;
+  const GLsizei kImageSize = 32;
+
+  EXPECT_CALL(*gl_, GetError()).WillRepeatedly(Return(GL_NO_ERROR));
+
+  CommonDecoder::Bucket* bucket = decoder_->CreateBucket(kBucketId);
+  ASSERT_TRUE(bucket != nullptr);
+  bucket->SetSize(kImageSize);
+
+  DoBindTexture(kTarget, client_texture_id_, kServiceTextureId);
+
+  // Define (and clear) the level with a bucket upload before any PBO exists.
+  EXPECT_CALL(*gl_,
+              CompressedTexImage3D(kTarget, kLevel, kInternalFormat, kWidth,
+                                   kHeight, kDepth, kBorder, kImageSize, _))
+      .Times(1)
+      .RetiresOnSaturation();
+  {
+    cmds::CompressedTexImage3DBucket tex_cmd;
+    tex_cmd.Init(kTarget, kLevel, kInternalFormat, kWidth, kHeight, kDepth,
+                 kBucketId);
+    EXPECT_EQ(error::kNoError, ExecuteCmd(tex_cmd));
+  }
+
+  SetupPixelUnpackBuffer();
+  SetLargeUnpackGeometry();
+
+  // Full-level sub-upload from the pixel unpack buffer (skips the clear
+  // path): the dispatch must be bracketed by scrub and restore.
+  {
+    InSequence scrub_then_upload_then_restore;
+    ExpectUnpackGeometry(0, 0);
+    EXPECT_CALL(*gl_, CompressedTexSubImage3DWithData(
+                          kTarget, kLevel, 0, 0, 0, kWidth, kHeight, kDepth,
+                          kInternalFormat, kImageSize))
+        .Times(1)
+        .RetiresOnSaturation();
+    ExpectUnpackGeometry(kRowLength, kImageHeight);
+  }
+
+  cmds::CompressedTexSubImage3D cmd;
+  cmd.Init(kTarget, kLevel, /*xoffset=*/0, /*yoffset=*/0, /*zoffset=*/0, kWidth,
+           kHeight, kDepth, kInternalFormat, kImageSize,
+           /*data_shm_id=*/0, kPixelUnpackBufferOffset);
+  EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+  EXPECT_EQ(GL_NO_ERROR, GetGLError());
+}
+
+TEST_P(GLES3DecoderCompressedUnpackScrubTest,
+       CompressedTexSubImage3DClearPathScrubsUnpackState) {
+  const GLenum kTarget = GL_TEXTURE_2D_ARRAY;
+  const GLenum kInternalFormat = GL_COMPRESSED_RGB8_ETC2;
+  const GLsizei kLevelImageSize = 32;  // whole level, zero-filled by the clear
+  const GLsizei kSubImageSize = 8;     // one 4x4 slice
+
+  EXPECT_CALL(*gl_, GetError()).WillRepeatedly(Return(GL_NO_ERROR));
+
+  DoBindTexture(kTarget, client_texture_id_, kServiceTextureId);
+  SetupPixelUnpackBuffer();
+  SetLargeUnpackGeometry();
+
+  // Immutable compressed storage: the level starts uncleared.
+  EXPECT_CALL(
+      *gl_, TexStorage3D(kTarget, 1, kInternalFormat, kWidth, kHeight, kDepth))
+      .Times(1)
+      .RetiresOnSaturation();
+  {
+    cmds::TexStorage3D cmd;
+    cmd.Init(kTarget, /*levels=*/1, kInternalFormat, kWidth, kHeight, kDepth);
+    EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+  }
+
+  // The partial sub-upload first zero-fills the uncleared level
+  // (ClearCompressedTextureLevel3D, which unbinds/rebinds the pixel unpack
+  // buffer around a CPU-sourced upload) and then performs the caller's
+  // upload. Both compressed dispatches must be bracketed by the scrub — the
+  // client's values are resident in the driver either way.
+  EXPECT_CALL(*gl_, BindBuffer(GL_PIXEL_UNPACK_BUFFER, _)).Times(AnyNumber());
+  EXPECT_CALL(*gl_, BindTexture(_, _)).Times(AnyNumber());
+  {
+    InSequence clear_then_upload_each_scrubbed;
+    // Zero-fill of the whole level (clear path).
+    ExpectUnpackGeometry(0, 0);
+    EXPECT_CALL(*gl_, CompressedTexSubImage3DWithData(
+                          kTarget, kLevel, 0, 0, 0, kWidth, kHeight, kDepth,
+                          kInternalFormat, kLevelImageSize))
+        .Times(1)
+        .RetiresOnSaturation();
+    ExpectUnpackGeometry(kRowLength, kImageHeight);
+    // The caller's partial upload from the PBO.
+    ExpectUnpackGeometry(0, 0);
+    EXPECT_CALL(*gl_, CompressedTexSubImage3DWithData(
+                          kTarget, kLevel, 0, 0, 0, kWidth, kHeight, 1,
+                          kInternalFormat, kSubImageSize))
+        .Times(1)
+        .RetiresOnSaturation();
+    ExpectUnpackGeometry(kRowLength, kImageHeight);
+  }
+
+  cmds::CompressedTexSubImage3D cmd;
+  cmd.Init(kTarget, kLevel, /*xoffset=*/0, /*yoffset=*/0, /*zoffset=*/0, kWidth,
+           kHeight, /*depth=*/1, kInternalFormat, kSubImageSize,
+           /*data_shm_id=*/0, kPixelUnpackBufferOffset);
   EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
   EXPECT_EQ(GL_NO_ERROR, GetGLError());
 }
@@ -1656,23 +2154,26 @@ TEST_P(GLES2DecoderManualInitTest, CompressedTexImage2DS3TCWebGL) {
 
   DoBindTexture(GL_TEXTURE_2D, client_texture_id_, kServiceTextureId);
 
-  static const S3TCTestData test_data[] = {
+  constexpr auto test_data = std::to_array<S3TCTestData>({
       {
-       GL_COMPRESSED_RGB_S3TC_DXT1_EXT, 8,
+          GL_COMPRESSED_RGB_S3TC_DXT1_EXT,
+          8,
       },
       {
-       GL_COMPRESSED_RGBA_S3TC_DXT1_EXT, 8,
+          GL_COMPRESSED_RGBA_S3TC_DXT1_EXT,
+          8,
       },
       {
-       GL_COMPRESSED_RGBA_S3TC_DXT3_EXT, 16,
+          GL_COMPRESSED_RGBA_S3TC_DXT3_EXT,
+          16,
       },
       {
-       GL_COMPRESSED_RGBA_S3TC_DXT5_EXT, 16,
+          GL_COMPRESSED_RGBA_S3TC_DXT5_EXT,
+          16,
       },
-  };
+  });
 
-  for (size_t ii = 0; ii < std::size(test_data); ++ii) {
-    const S3TCTestData& test = UNSAFE_TODO(test_data[ii]);
+  for (const auto& test : test_data) {
     cmds::CompressedTexImage2DBucket cmd;
     // test small width.
     DoCompressedTexImage2D(
@@ -1812,23 +2313,26 @@ TEST_P(GLES2DecoderManualInitTest, CompressedTexImage2DS3TC) {
 
   DoBindTexture(GL_TEXTURE_2D, client_texture_id_, kServiceTextureId);
 
-  static const S3TCTestData test_data[] = {
+  constexpr auto test_data = std::to_array<S3TCTestData>({
       {
-       GL_COMPRESSED_RGB_S3TC_DXT1_EXT, 8,
+          GL_COMPRESSED_RGB_S3TC_DXT1_EXT,
+          8,
       },
       {
-       GL_COMPRESSED_RGBA_S3TC_DXT1_EXT, 8,
+          GL_COMPRESSED_RGBA_S3TC_DXT1_EXT,
+          8,
       },
       {
-       GL_COMPRESSED_RGBA_S3TC_DXT3_EXT, 16,
+          GL_COMPRESSED_RGBA_S3TC_DXT3_EXT,
+          16,
       },
       {
-       GL_COMPRESSED_RGBA_S3TC_DXT5_EXT, 16,
+          GL_COMPRESSED_RGBA_S3TC_DXT5_EXT,
+          16,
       },
-  };
+  });
 
-  for (size_t ii = 0; ii < std::size(test_data); ++ii) {
-    const S3TCTestData& test = UNSAFE_TODO(test_data[ii]);
+  for (const auto& test : test_data) {
     cmds::CompressedTexImage2DBucket cmd;
     // test small width.
     DoCompressedTexImage2D(
@@ -2108,7 +2612,7 @@ TEST_P(GLES2DecoderManualInitTest, EGLImageExternalGetBinding) {
                 GL_TEXTURE_BINDING_EXTERNAL_OES),
             result->GetNumResults());
   EXPECT_EQ(GL_NO_ERROR, GetGLError());
-  EXPECT_EQ(client_texture_id_, (uint32_t)result->GetData()[0]);
+  EXPECT_EQ(client_texture_id_, (uint32_t)*result->GetData());
 }
 
 TEST_P(GLES2DecoderManualInitTest, EGLImageExternalTextureDefaults) {
@@ -2473,7 +2977,7 @@ TEST_P(GLES2DecoderManualInitTest, ARBTextureRectangleGetBinding) {
                 GL_TEXTURE_BINDING_RECTANGLE_ANGLE),
             result->GetNumResults());
   EXPECT_EQ(GL_NO_ERROR, GetGLError());
-  EXPECT_EQ(client_texture_id_, (uint32_t)result->GetData()[0]);
+  EXPECT_EQ(client_texture_id_, (uint32_t)*result->GetData());
 }
 
 TEST_P(GLES2DecoderManualInitTest, ARBTextureRectangleTextureDefaults) {
@@ -2619,6 +3123,10 @@ TEST_P(GLES2DecoderTest, TexSubImage2DClearsAfterTexImage2DNULL) {
   SetupClearTextureExpectations(kServiceTextureId, kServiceTextureId,
                                 GL_TEXTURE_2D, GL_TEXTURE_2D, 0, GL_RGBA,
                                 GL_UNSIGNED_BYTE, 0, 1, 2, 1, 0);
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_NO_ERROR))
+      .RetiresOnSaturation();
   EXPECT_CALL(*gl_,
               TexSubImage2D(GL_TEXTURE_2D, 0, 0, _, _, 1, GL_RGBA,
                             GL_UNSIGNED_BYTE, shared_memory_address_.get()))
@@ -2679,6 +3187,10 @@ TEST_P(GLES2DecoderTest, TexSubImage2DClearsAfterTexImage2DWithDataThenNULL) {
   SetupClearTextureExpectations(kServiceTextureId, kServiceTextureId,
                                 GL_TEXTURE_2D, GL_TEXTURE_2D, 0, GL_RGBA,
                                 GL_UNSIGNED_BYTE, 0, 1, 2, 1, 0);
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_NO_ERROR))
+      .RetiresOnSaturation();
   EXPECT_CALL(*gl_,
               TexSubImage2D(GL_TEXTURE_2D, 0, 0, _, _, 1, GL_RGBA,
                             GL_UNSIGNED_BYTE, shared_memory_address_.get()))
@@ -2707,6 +3219,10 @@ TEST_P(GLES3DecoderTest, ClearLevelWithBoundUnpackBuffer) {
   DoBindBuffer(GL_PIXEL_UNPACK_BUFFER, client_buffer_id_, kServiceBufferId);
   DoBufferData(GL_PIXEL_UNPACK_BUFFER, 8);
 
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_NO_ERROR))
+      .RetiresOnSaturation();
   EXPECT_CALL(*gl_, TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 2, 1, GL_RGBA,
                                   GL_UNSIGNED_BYTE, 0))
       .Times(1)
@@ -2729,6 +3245,37 @@ TEST_P(GLES3DecoderTest, ClearLevelWithBoundUnpackBuffer) {
   cmd.Init(GL_TEXTURE_2D, 0, 0, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, 0, 0,
            GL_FALSE);
   EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+}
+
+// If the lazy clear of a texture level fails, the level must not be recorded as
+// cleared, and the error must be surfaced.
+TEST_P(GLES2DecoderTest, ClearLevelNotMarkedClearedWhenTexSubImage2DFails) {
+  DoBindTexture(GL_TEXTURE_2D, client_texture_id_, kServiceTextureId);
+  DoTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0,
+               0);
+  TextureRef* texture_ref =
+      group().texture_manager()->GetTexture(client_texture_id_);
+  ASSERT_TRUE(texture_ref != nullptr);
+  Texture* texture = texture_ref->texture();
+  EXPECT_FALSE(texture->IsLevelCleared(GL_TEXTURE_2D, 0));
+
+  // The driver fails the zero upload with GL_OUT_OF_MEMORY.
+  SetupClearTextureExpectations(
+      kServiceTextureId, kServiceTextureId, GL_TEXTURE_2D, GL_TEXTURE_2D, 0,
+      GL_RGBA, GL_UNSIGNED_BYTE, 0, 0, 2, 2, 0, GL_OUT_OF_MEMORY);
+  EXPECT_FALSE(TextureManager::ClearTextureLevel(decoder_.get(), texture_ref,
+                                                 GL_TEXTURE_2D, 0));
+  EXPECT_FALSE(texture->IsLevelCleared(GL_TEXTURE_2D, 0));
+  EXPECT_EQ(GL_OUT_OF_MEMORY, GetGLError());
+
+  // A later clear retries; when it succeeds the level is marked cleared.
+  SetupClearTextureExpectations(kServiceTextureId, kServiceTextureId,
+                                GL_TEXTURE_2D, GL_TEXTURE_2D, 0, GL_RGBA,
+                                GL_UNSIGNED_BYTE, 0, 0, 2, 2, 0);
+  EXPECT_TRUE(TextureManager::ClearTextureLevel(decoder_.get(), texture_ref,
+                                                GL_TEXTURE_2D, 0));
+  EXPECT_TRUE(texture->IsLevelCleared(GL_TEXTURE_2D, 0));
+  EXPECT_EQ(GL_NO_ERROR, GetGLError());
 }
 
 TEST_P(GLES2DecoderTest, CopyTexImage2DMarksTextureAsCleared) {
@@ -2765,6 +3312,10 @@ TEST_P(GLES2DecoderTest, CopyTexSubImage2DTwiceMarksTextureAsCleared) {
     EXPECT_CALL(*gl_, CopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, 2, 1))
         .Times(1)
         .RetiresOnSaturation();
+    EXPECT_CALL(*gl_, GetError())
+        .WillOnce(Return(GL_NO_ERROR))
+        .WillOnce(Return(GL_NO_ERROR))
+        .RetiresOnSaturation();
     cmds::CopyTexSubImage2D cmd;
     cmd.Init(GL_TEXTURE_2D, 0, 0, 0, 0, 0, 2, 1);
     EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
@@ -2774,6 +3325,10 @@ TEST_P(GLES2DecoderTest, CopyTexSubImage2DTwiceMarksTextureAsCleared) {
   {
     EXPECT_CALL(*gl_, CopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 1, 0, 0, 2, 1))
         .Times(1)
+        .RetiresOnSaturation();
+    EXPECT_CALL(*gl_, GetError())
+        .WillOnce(Return(GL_NO_ERROR))
+        .WillOnce(Return(GL_NO_ERROR))
         .RetiresOnSaturation();
     cmds::CopyTexSubImage2D cmd;
     cmd.Init(GL_TEXTURE_2D, 0, 0, 1, 0, 0, 2, 1);
@@ -2797,6 +3352,10 @@ TEST_P(GLES2DecoderTest, CopyTexSubImage2DTwiceClearsUnclearedTexture) {
     EXPECT_CALL(*gl_, CopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, 2, 1))
         .Times(1)
         .RetiresOnSaturation();
+    EXPECT_CALL(*gl_, GetError())
+        .WillOnce(Return(GL_NO_ERROR))
+        .WillOnce(Return(GL_NO_ERROR))
+        .RetiresOnSaturation();
     cmds::CopyTexSubImage2D cmd;
     cmd.Init(GL_TEXTURE_2D, 0, 0, 0, 0, 0, 2, 1);
     EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
@@ -2811,6 +3370,10 @@ TEST_P(GLES2DecoderTest, CopyTexSubImage2DTwiceClearsUnclearedTexture) {
   {
     EXPECT_CALL(*gl_, CopyTexSubImage2D(GL_TEXTURE_2D, 0, 1, 1, 0, 0, 1, 1))
         .Times(1)
+        .RetiresOnSaturation();
+    EXPECT_CALL(*gl_, GetError())
+        .WillOnce(Return(GL_NO_ERROR))
+        .WillOnce(Return(GL_NO_ERROR))
         .RetiresOnSaturation();
     cmds::CopyTexSubImage2D cmd;
     cmd.Init(GL_TEXTURE_2D, 0, 1, 1, 0, 0, 1, 1);
@@ -2832,6 +3395,10 @@ TEST_P(GLES2DecoderTest, CopyTexSubImage2DClearsUnclearedBackBufferSizedTexture)
   EXPECT_CALL(*gl_, CopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0,
                                       kBackBufferWidth, kBackBufferHeight))
       .Times(1)
+      .RetiresOnSaturation();
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_NO_ERROR))
       .RetiresOnSaturation();
   cmds::CopyTexSubImage2D cmd;
   cmd.Init(GL_TEXTURE_2D, 0, 0, 0, 0, 0, kBackBufferWidth, kBackBufferHeight);
@@ -2889,10 +3456,12 @@ TEST_P(GLES2DecoderTest, CreateAndTexStorage2DSharedImageCHROMIUM) {
   std::unique_ptr<SharedImageRepresentationFactoryRef> shared_image =
       GetSharedImageManager()->Register(
           std::make_unique<TestImageBacking>(
-              mailbox, format, gfx::Size(10, 10), gfx::ColorSpace(),
-              kTopLeft_GrSurfaceOrigin, kPremul_SkAlphaType,
-              SharedImageUsageSet({SHARED_IMAGE_USAGE_GLES2_READ,
-                                   SHARED_IMAGE_USAGE_GLES2_WRITE}),
+              mailbox,
+              SharedImageInfo(format, gfx::Size(10, 10), gfx::ColorSpace(),
+                              kTopLeft_GrSurfaceOrigin, kPremul_SkAlphaType,
+                              {SHARED_IMAGE_USAGE_GLES2_READ,
+                               SHARED_IMAGE_USAGE_GLES2_WRITE},
+                              "TestLabel"),
               kEstimatedSize, kNewServiceId),
           &memory_tracker);
 
@@ -2955,13 +3524,13 @@ TEST_P(GLES2DecoderTest,
   std::unique_ptr<SharedImageRepresentationFactoryRef> shared_image =
       GetSharedImageManager()->Register(
           std::make_unique<TestImageBacking>(
-              mailbox, format, gfx::Size(10, 10), gfx::ColorSpace(),
-              kTopLeft_GrSurfaceOrigin, kPremul_SkAlphaType,
-              SharedImageUsageSet({SHARED_IMAGE_USAGE_GLES2_READ,
-                                   SHARED_IMAGE_USAGE_GLES2_WRITE}),
-              kEstimatedSize,
-
-              kNewServiceId),
+              mailbox,
+              SharedImageInfo(format, gfx::Size(10, 10), gfx::ColorSpace(),
+                              kTopLeft_GrSurfaceOrigin, kPremul_SkAlphaType,
+                              {SHARED_IMAGE_USAGE_GLES2_READ,
+                               SHARED_IMAGE_USAGE_GLES2_WRITE},
+                              "TestLabel"),
+              kEstimatedSize, kNewServiceId),
           &memory_tracker);
 
   auto& cmd = *GetImmediateAs<
@@ -2984,10 +3553,12 @@ TEST_P(GLES2DecoderTest, BeginEndSharedImageAccessCHROMIUM) {
   std::unique_ptr<SharedImageRepresentationFactoryRef> shared_image =
       GetSharedImageManager()->Register(
           std::make_unique<TestImageBacking>(
-              mailbox, format, gfx::Size(10, 10), gfx::ColorSpace(),
-              kTopLeft_GrSurfaceOrigin, kPremul_SkAlphaType,
-              SharedImageUsageSet({SHARED_IMAGE_USAGE_GLES2_READ,
-                                   SHARED_IMAGE_USAGE_GLES2_WRITE}),
+              mailbox,
+              SharedImageInfo(format, gfx::Size(10, 10), gfx::ColorSpace(),
+                              kTopLeft_GrSurfaceOrigin, kPremul_SkAlphaType,
+                              {SHARED_IMAGE_USAGE_GLES2_READ,
+                               SHARED_IMAGE_USAGE_GLES2_WRITE},
+                              "TestLabel"),
               0, kNewServiceId),
           &memory_tracker);
 
@@ -3046,9 +3617,10 @@ TEST_P(GLES2DecoderTest, BeginSharedImageAccessDirectCHROMIUMCantBeginAccess) {
   Mailbox mailbox = Mailbox::Generate();
   auto format = viz::SinglePlaneFormat::kRGBA_8888;
   auto shared_image_backing = std::make_unique<TestImageBacking>(
-      mailbox, format, gfx::Size(10, 10), gfx::ColorSpace(),
-      kTopLeft_GrSurfaceOrigin, kPremul_SkAlphaType,
-      SharedImageUsageSet({SHARED_IMAGE_USAGE_GLES2_READ}),
+      mailbox,
+      SharedImageInfo(format, gfx::Size(10, 10), gfx::ColorSpace(),
+                      kTopLeft_GrSurfaceOrigin, kPremul_SkAlphaType,
+                      {SHARED_IMAGE_USAGE_GLES2_READ}, "TestLabel"),
       /*estimated_size=*/0, kNewServiceId);
   // Set the shared image to fail BeginAccess.
   shared_image_backing->set_can_access(false);
@@ -3171,6 +3743,171 @@ TEST_P(GLES2DecoderManualInitTest, GenerateMipmapDepthTexture) {
   EXPECT_EQ(GL_INVALID_OPERATION, GetGLError());
 }
 
+class GLES2DecoderEnsurePrevFboWorkaroundTest
+    : public GLES2DecoderManualInitTest {
+ public:
+  GLES2DecoderEnsurePrevFboWorkaroundTest() = default;
+
+  void SetupMockGLBehaviors() override {
+    GLES2DecoderManualInitTest::SetupMockGLBehaviors();
+    if (enable_workaround_expectations_) {
+      EXPECT_CALL(*gl_, GenTextures(1, _))
+          .WillOnce(SetArgPointee<1>(kCompleteFboTextureId))
+          .RetiresOnSaturation();
+      EXPECT_CALL(*gl_, BindTexture(GL_TEXTURE_2D, kCompleteFboTextureId))
+          .Times(1)
+          .RetiresOnSaturation();
+      EXPECT_CALL(*gl_, TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA,
+                                   GL_UNSIGNED_BYTE, nullptr))
+          .Times(1)
+          .RetiresOnSaturation();
+      EXPECT_CALL(*gl_, GenFramebuffersEXT(1, _))
+          .WillOnce(SetArgPointee<1>(kCompleteFboId))
+          .RetiresOnSaturation();
+      EXPECT_CALL(*gl_, BindFramebufferEXT(GL_FRAMEBUFFER, kCompleteFboId))
+          .Times(3)
+          .RetiresOnSaturation();
+      EXPECT_CALL(*gl_, FramebufferTexture2DEXT(
+                            GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                            kCompleteFboTextureId, 0))
+          .Times(1)
+          .RetiresOnSaturation();
+      EXPECT_CALL(*gl_, CheckFramebufferStatusEXT(GL_FRAMEBUFFER))
+          .WillOnce(Return(GL_FRAMEBUFFER_COMPLETE))
+          .RetiresOnSaturation();
+      EXPECT_CALL(*gl_, DeleteTextures(1, Pointee(kCompleteFboTextureId)))
+          .Times(1)
+          .RetiresOnSaturation();
+    }
+  }
+
+ protected:
+  bool enable_workaround_expectations_ = false;
+  static constexpr GLuint kCompleteFboTextureId = 999;
+  static constexpr GLuint kCompleteFboId = 998;
+};
+
+// The test uses a depth texture to force GLES2DecoderImpl::ClearLevel to use
+// the ClearLevelUsingGL path, which is required to trigger the FBO restoration
+// workaround logic. For color textures, ClearLevel may fallback to the
+// TexSubImage2D clear path which does not use a temporary FBO.
+TEST_P(GLES2DecoderEnsurePrevFboWorkaroundTest, ClearLevelUsingGLOrder) {
+  enable_workaround_expectations_ = true;
+  gpu::GpuDriverBugWorkarounds workarounds;
+  workarounds.ensure_previous_framebuffer_not_deleted = true;
+  InitState init;
+  init.extensions = "GL_ANGLE_depth_texture";
+  init.gl_version = "OpenGL ES 2.0";
+  init.has_depth = true;
+  init.request_depth = true;
+  InitDecoderWithWorkarounds(init, workarounds);
+
+  // Set up texture
+  DoBindTexture(GL_TEXTURE_2D, client_texture_id_, kServiceTextureId);
+  DoTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, 1, 1, 0,
+               GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, 0, 0);
+
+  TextureRef* texture_ref =
+      group().texture_manager()->GetTexture(client_texture_id_);
+  ASSERT_TRUE(texture_ref != nullptr);
+  Texture* texture = texture_ref->texture();
+
+  // Expectations for ClearLevel
+  const GLuint kTempFboId = 777;
+  InSequence seq;
+
+  // 1. Gen temp FBO
+  EXPECT_CALL(*gl_, GenFramebuffersEXT(1, _))
+      .WillOnce(SetArgPointee<1>(kTempFboId))
+      .RetiresOnSaturation();
+
+  // 2. Bind temp FBO (wrapper triggers complete_fbo bind first)
+  EXPECT_CALL(*gl_, BindFramebufferEXT(GL_FRAMEBUFFER, kCompleteFboId))
+      .Times(1)
+      .RetiresOnSaturation();
+  EXPECT_CALL(*gl_, BindFramebufferEXT(GL_FRAMEBUFFER, kTempFboId))
+      .Times(1)
+      .RetiresOnSaturation();
+
+  // 3. Attach texture
+  EXPECT_CALL(*gl_,
+              FramebufferTexture2DEXT(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                      GL_TEXTURE_2D, kServiceTextureId, 0))
+      .Times(1)
+      .RetiresOnSaturation();
+
+  // 4. Check status
+  EXPECT_CALL(*gl_, CheckFramebufferStatusEXT(GL_FRAMEBUFFER))
+      .WillOnce(Return(GL_FRAMEBUFFER_COMPLETE))
+      .RetiresOnSaturation();
+
+  // 5. Clear calls
+  if (GetParam()) {
+    EXPECT_CALL(*gl_, ColorMask(true, true, true, true))
+        .Times(1)
+        .RetiresOnSaturation();
+  }
+  EXPECT_CALL(*gl_, ClearColor(0.0f, 0.0f, 0.0f, 0.0f))
+      .Times(1)
+      .RetiresOnSaturation();
+  EXPECT_CALL(*gl_, ClearStencil(0)).Times(1).RetiresOnSaturation();
+  if (GetParam()) {
+    EXPECT_CALL(*gl_, StencilMaskSeparate(GL_FRONT, 0xFFFFFFFF))
+        .Times(1)
+        .RetiresOnSaturation();
+    EXPECT_CALL(*gl_, StencilMaskSeparate(GL_BACK, 0xFFFFFFFF))
+        .Times(1)
+        .RetiresOnSaturation();
+  }
+  EXPECT_CALL(*gl_, ClearDepth(1.0f)).Times(1).RetiresOnSaturation();
+  if (GetParam()) {
+    EXPECT_CALL(*gl_, DepthMask(true)).Times(1).RetiresOnSaturation();
+  }
+  EXPECT_CALL(*gl_, Enable(GL_SCISSOR_TEST)).Times(1).RetiresOnSaturation();
+  EXPECT_CALL(*gl_, Scissor(0, 0, 1, 1)).Times(1).RetiresOnSaturation();
+  EXPECT_CALL(*gl_, Clear(GL_DEPTH_BUFFER_BIT)).Times(1).RetiresOnSaturation();
+
+  // 6. Restore state
+  EXPECT_CALL(*gl_, ClearColor(0.0f, 0.0f, 0.0f, 0.0f))
+      .Times(1)
+      .RetiresOnSaturation();
+  EXPECT_CALL(*gl_, ClearStencil(0)).Times(1).RetiresOnSaturation();
+  EXPECT_CALL(*gl_, ClearDepth(1.0f)).Times(1).RetiresOnSaturation();
+  EXPECT_CALL(*gl_, Disable(GL_SCISSOR_TEST)).Times(1).RetiresOnSaturation();
+  EXPECT_CALL(*gl_,
+              Scissor(0, 0, 128, 64))  // 128x64 is the default backbuffer size
+      .Times(1)
+      .RetiresOnSaturation();
+
+  // 7. Restore FBO binding (CRITICAL: Must happen BEFORE delete)
+  // Wrapper triggers complete_fbo bind first
+  EXPECT_CALL(*gl_, BindFramebufferEXT(GL_FRAMEBUFFER, kCompleteFboId))
+      .Times(1)
+      .RetiresOnSaturation();
+  EXPECT_CALL(*gl_, BindFramebufferEXT(GL_FRAMEBUFFER, 0))
+      .Times(1)
+      .RetiresOnSaturation();
+
+  // 8. Delete temp FBO
+  EXPECT_CALL(*gl_, DeleteFramebuffersEXT(1, Pointee(kTempFboId)))
+      .Times(1)
+      .RetiresOnSaturation();
+
+  // Call ClearLevel
+  EXPECT_TRUE(decoder_->ClearLevel(texture, GL_TEXTURE_2D, 0,
+                                   GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, 0, 0, 1,
+                                   1));
+
+  DoDeleteTexture(client_texture_id_, kServiceTextureId);
+}
+
+// The boolean parameter controls whether ignore_cached_state_for_test is
+// enabled in the base fixture GLES2DecoderTestBase. This forces GL state
+// restoration and helps test state-dirtying paths.
+INSTANTIATE_TEST_SUITE_P(Service,
+                         GLES2DecoderEnsurePrevFboWorkaroundTest,
+                         ::testing::Bool());
+
 TEST_P(GLES2DecoderManualInitTest, DrawWithGLImageExternal) {
   InitState init;
   init.extensions = "GL_OES_EGL_image_external";
@@ -3273,6 +4010,10 @@ TEST_P(GLES2DecoderManualInitTest, TexSubImage2DFloatOnGLES3) {
                GL_FLOAT,
                0,
                0);
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_NO_ERROR))
+      .RetiresOnSaturation();
   EXPECT_CALL(*gl_, TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, kWidth, kHeight, 0,
                                GL_RGBA, GL_FLOAT, shared_memory_address_.get()))
       .Times(1)
@@ -3305,6 +4046,10 @@ TEST_P(GLES2DecoderManualInitTest, TexSubImage2DFloatDoesClearOnGLES3) {
   SetupClearTextureExpectations(kServiceTextureId, kServiceTextureId,
                                 GL_TEXTURE_2D, GL_TEXTURE_2D, 0, GL_RGBA,
                                 GL_FLOAT, 0, kHeight - 1, kWidth, 1, 0);
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_NO_ERROR))
+      .RetiresOnSaturation();
   EXPECT_CALL(*gl_, TexSubImage2D(GL_TEXTURE_2D, 0, 0, _, _, _, GL_RGBA,
                                   GL_FLOAT, shared_memory_address_.get()))
       .Times(2)
@@ -3340,16 +4085,7 @@ class GLES2DecoderCompressedFormatsTest : public GLES2DecoderManualInitTest {
  public:
   GLES2DecoderCompressedFormatsTest() = default;
 
-  static bool ValueInArray(GLint value, GLint* array, GLint count) {
-    for (GLint ii = 0; ii < count; ++ii) {
-      if (UNSAFE_TODO(array[ii]) == value) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  void CheckFormats(const char* extension, const GLenum* formats, int count) {
+  void CheckFormats(const char* extension, base::span<const GLenum> formats) {
     // ES3 has 10 built-in compressed texture formats.
     const int kES3FormatCount = 10;
 
@@ -3374,9 +4110,10 @@ class GLES2DecoderCompressedFormatsTest : public GLES2DecoderManualInitTest {
              shared_memory_offset_);
     EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
     EXPECT_EQ(1, result->GetNumResults());
-    GLint num_formats = result->GetData()[0];
+    GLint num_formats = *result->GetData();
     // Since we don't emulate ES3 compressed formats on top of Desktop GL,
     // so totally supported formats may or may not include the 10 ES3 formats.
+    GLint count = static_cast<GLint>(formats.size());
     EXPECT_TRUE(count == num_formats || count + kES3FormatCount == num_formats);
     EXPECT_EQ(GL_NO_ERROR, GetGLError());
 
@@ -3387,9 +4124,13 @@ class GLES2DecoderCompressedFormatsTest : public GLES2DecoderManualInitTest {
     EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
     EXPECT_EQ(num_formats, result->GetNumResults());
 
-    for (int i = 0; i < count; ++i) {
-      UNSAFE_TODO(EXPECT_TRUE(ValueInArray(formats[i], result->GetData(),
-                                           result->GetNumResults())));
+    // SAFETY: The command buffer returns results in a buffer where the valid
+    // size is guaranteed to be at least `GetNumResults()` by the command
+    // execution.
+    auto data_span = UNSAFE_BUFFERS(base::span<const GLint>(
+        result->GetData(), static_cast<size_t>(result->GetNumResults())));
+    for (GLenum format : formats) {
+      EXPECT_TRUE(std::ranges::contains(data_span, static_cast<GLint>(format)));
     }
 
     EXPECT_EQ(GL_NO_ERROR, GetGLError());
@@ -3401,77 +4142,80 @@ INSTANTIATE_TEST_SUITE_P(Service,
                          ::testing::Bool());
 
 TEST_P(GLES2DecoderCompressedFormatsTest, GetCompressedTextureFormatsS3TC) {
-  const GLenum formats[] = {
-      GL_COMPRESSED_RGB_S3TC_DXT1_EXT, GL_COMPRESSED_RGBA_S3TC_DXT1_EXT,
-      GL_COMPRESSED_RGBA_S3TC_DXT3_EXT, GL_COMPRESSED_RGBA_S3TC_DXT5_EXT};
-  CheckFormats("GL_EXT_texture_compression_s3tc", formats, 4);
+  constexpr auto formats = std::to_array<GLenum>(
+      {GL_COMPRESSED_RGB_S3TC_DXT1_EXT, GL_COMPRESSED_RGBA_S3TC_DXT1_EXT,
+       GL_COMPRESSED_RGBA_S3TC_DXT3_EXT, GL_COMPRESSED_RGBA_S3TC_DXT5_EXT});
+  CheckFormats("GL_EXT_texture_compression_s3tc", formats);
 }
 
 TEST_P(GLES2DecoderCompressedFormatsTest, GetCompressedTextureFormatsATC) {
-  const GLenum formats[] = {GL_ATC_RGB_AMD, GL_ATC_RGBA_EXPLICIT_ALPHA_AMD,
-                            GL_ATC_RGBA_INTERPOLATED_ALPHA_AMD};
-  CheckFormats("GL_AMD_compressed_ATC_texture", formats, 3);
+  constexpr auto formats =
+      std::to_array<GLenum>({GL_ATC_RGB_AMD, GL_ATC_RGBA_EXPLICIT_ALPHA_AMD,
+                             GL_ATC_RGBA_INTERPOLATED_ALPHA_AMD});
+  CheckFormats("GL_AMD_compressed_ATC_texture", formats);
 }
 
 TEST_P(GLES2DecoderCompressedFormatsTest, GetCompressedTextureFormatsPVRTC) {
-  const GLenum formats[] = {
-      GL_COMPRESSED_RGB_PVRTC_4BPPV1_IMG, GL_COMPRESSED_RGB_PVRTC_2BPPV1_IMG,
-      GL_COMPRESSED_RGBA_PVRTC_4BPPV1_IMG, GL_COMPRESSED_RGBA_PVRTC_2BPPV1_IMG};
-  CheckFormats("GL_IMG_texture_compression_pvrtc", formats, 4);
+  constexpr auto formats = std::to_array<GLenum>(
+      {GL_COMPRESSED_RGB_PVRTC_4BPPV1_IMG, GL_COMPRESSED_RGB_PVRTC_2BPPV1_IMG,
+       GL_COMPRESSED_RGBA_PVRTC_4BPPV1_IMG,
+       GL_COMPRESSED_RGBA_PVRTC_2BPPV1_IMG});
+  CheckFormats("GL_IMG_texture_compression_pvrtc", formats);
 }
 
 TEST_P(GLES2DecoderCompressedFormatsTest, GetCompressedTextureFormatsETC1) {
-  const GLenum formats[] = {GL_ETC1_RGB8_OES};
-  CheckFormats("GL_OES_compressed_ETC1_RGB8_texture", formats, 1);
+  constexpr auto formats = std::to_array<GLenum>({GL_ETC1_RGB8_OES});
+  CheckFormats("GL_OES_compressed_ETC1_RGB8_texture", formats);
 }
 
 TEST_P(GLES2DecoderCompressedFormatsTest, GetCompressedTextureFormatsASTC) {
-  const GLenum formats[] = {
-      GL_COMPRESSED_RGBA_ASTC_4x4_KHR,
-      GL_COMPRESSED_RGBA_ASTC_5x4_KHR,
-      GL_COMPRESSED_RGBA_ASTC_5x5_KHR,
-      GL_COMPRESSED_RGBA_ASTC_6x5_KHR,
-      GL_COMPRESSED_RGBA_ASTC_6x6_KHR,
-      GL_COMPRESSED_RGBA_ASTC_8x5_KHR,
-      GL_COMPRESSED_RGBA_ASTC_8x6_KHR,
-      GL_COMPRESSED_RGBA_ASTC_8x8_KHR,
-      GL_COMPRESSED_RGBA_ASTC_10x5_KHR,
-      GL_COMPRESSED_RGBA_ASTC_10x6_KHR,
-      GL_COMPRESSED_RGBA_ASTC_10x8_KHR,
-      GL_COMPRESSED_RGBA_ASTC_10x10_KHR,
-      GL_COMPRESSED_RGBA_ASTC_12x10_KHR,
-      GL_COMPRESSED_RGBA_ASTC_12x12_KHR,
-      GL_COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR,
-      GL_COMPRESSED_SRGB8_ALPHA8_ASTC_5x4_KHR,
-      GL_COMPRESSED_SRGB8_ALPHA8_ASTC_5x5_KHR,
-      GL_COMPRESSED_SRGB8_ALPHA8_ASTC_6x5_KHR,
-      GL_COMPRESSED_SRGB8_ALPHA8_ASTC_6x6_KHR,
-      GL_COMPRESSED_SRGB8_ALPHA8_ASTC_8x5_KHR,
-      GL_COMPRESSED_SRGB8_ALPHA8_ASTC_8x6_KHR,
-      GL_COMPRESSED_SRGB8_ALPHA8_ASTC_8x8_KHR,
-      GL_COMPRESSED_SRGB8_ALPHA8_ASTC_10x5_KHR,
-      GL_COMPRESSED_SRGB8_ALPHA8_ASTC_10x6_KHR,
-      GL_COMPRESSED_SRGB8_ALPHA8_ASTC_10x8_KHR,
-      GL_COMPRESSED_SRGB8_ALPHA8_ASTC_10x10_KHR,
-      GL_COMPRESSED_SRGB8_ALPHA8_ASTC_12x10_KHR,
-      GL_COMPRESSED_SRGB8_ALPHA8_ASTC_12x12_KHR};
-  CheckFormats("GL_KHR_texture_compression_astc_ldr", formats, 28);
+  constexpr auto formats =
+      std::to_array<GLenum>({GL_COMPRESSED_RGBA_ASTC_4x4_KHR,
+                             GL_COMPRESSED_RGBA_ASTC_5x4_KHR,
+                             GL_COMPRESSED_RGBA_ASTC_5x5_KHR,
+                             GL_COMPRESSED_RGBA_ASTC_6x5_KHR,
+                             GL_COMPRESSED_RGBA_ASTC_6x6_KHR,
+                             GL_COMPRESSED_RGBA_ASTC_8x5_KHR,
+                             GL_COMPRESSED_RGBA_ASTC_8x6_KHR,
+                             GL_COMPRESSED_RGBA_ASTC_8x8_KHR,
+                             GL_COMPRESSED_RGBA_ASTC_10x5_KHR,
+                             GL_COMPRESSED_RGBA_ASTC_10x6_KHR,
+                             GL_COMPRESSED_RGBA_ASTC_10x8_KHR,
+                             GL_COMPRESSED_RGBA_ASTC_10x10_KHR,
+                             GL_COMPRESSED_RGBA_ASTC_12x10_KHR,
+                             GL_COMPRESSED_RGBA_ASTC_12x12_KHR,
+                             GL_COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR,
+                             GL_COMPRESSED_SRGB8_ALPHA8_ASTC_5x4_KHR,
+                             GL_COMPRESSED_SRGB8_ALPHA8_ASTC_5x5_KHR,
+                             GL_COMPRESSED_SRGB8_ALPHA8_ASTC_6x5_KHR,
+                             GL_COMPRESSED_SRGB8_ALPHA8_ASTC_6x6_KHR,
+                             GL_COMPRESSED_SRGB8_ALPHA8_ASTC_8x5_KHR,
+                             GL_COMPRESSED_SRGB8_ALPHA8_ASTC_8x6_KHR,
+                             GL_COMPRESSED_SRGB8_ALPHA8_ASTC_8x8_KHR,
+                             GL_COMPRESSED_SRGB8_ALPHA8_ASTC_10x5_KHR,
+                             GL_COMPRESSED_SRGB8_ALPHA8_ASTC_10x6_KHR,
+                             GL_COMPRESSED_SRGB8_ALPHA8_ASTC_10x8_KHR,
+                             GL_COMPRESSED_SRGB8_ALPHA8_ASTC_10x10_KHR,
+                             GL_COMPRESSED_SRGB8_ALPHA8_ASTC_12x10_KHR,
+                             GL_COMPRESSED_SRGB8_ALPHA8_ASTC_12x12_KHR});
+  CheckFormats("GL_KHR_texture_compression_astc_ldr", formats);
 }
 
 TEST_P(GLES2DecoderCompressedFormatsTest, GetCompressedTextureFormatsBPTC) {
-  const GLenum formats[] = {GL_COMPRESSED_RGBA_BPTC_UNORM_EXT,
-                            GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM_EXT,
-                            GL_COMPRESSED_RGB_BPTC_SIGNED_FLOAT_EXT,
-                            GL_COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT_EXT};
-  CheckFormats("GL_EXT_texture_compression_bptc", formats, 4);
+  constexpr auto formats =
+      std::to_array<GLenum>({GL_COMPRESSED_RGBA_BPTC_UNORM_EXT,
+                             GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM_EXT,
+                             GL_COMPRESSED_RGB_BPTC_SIGNED_FLOAT_EXT,
+                             GL_COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT_EXT});
+  CheckFormats("GL_EXT_texture_compression_bptc", formats);
 }
 
 TEST_P(GLES2DecoderCompressedFormatsTest, GetCompressedTextureFormatsRGTC) {
-  const GLenum formats[] = {GL_COMPRESSED_RED_RGTC1_EXT,
-                            GL_COMPRESSED_SIGNED_RED_RGTC1_EXT,
-                            GL_COMPRESSED_RED_GREEN_RGTC2_EXT,
-                            GL_COMPRESSED_SIGNED_RED_GREEN_RGTC2_EXT};
-  CheckFormats("GL_EXT_texture_compression_rgtc", formats, 4);
+  constexpr auto formats = std::to_array<GLenum>(
+      {GL_COMPRESSED_RED_RGTC1_EXT, GL_COMPRESSED_SIGNED_RED_RGTC1_EXT,
+       GL_COMPRESSED_RED_GREEN_RGTC2_EXT,
+       GL_COMPRESSED_SIGNED_RED_GREEN_RGTC2_EXT});
+  CheckFormats("GL_EXT_texture_compression_rgtc", formats);
 }
 
 TEST_P(GLES2DecoderManualInitTest, GetNoCompressedTextureFormats) {
@@ -3498,7 +4242,7 @@ TEST_P(GLES2DecoderManualInitTest, GetNoCompressedTextureFormats) {
            shared_memory_offset_);
   EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
   EXPECT_EQ(1, result->GetNumResults());
-  GLint num_formats = result->GetData()[0];
+  GLint num_formats = *result->GetData();
   // Since we don't emulate ES3 compressed formats on top of Desktop GL,
   // so totally supported formats may or may not include the 10 ES3 formats.
   EXPECT_TRUE(0 == num_formats || kES3FormatCount == num_formats);
@@ -3570,6 +4314,10 @@ class GLES2DecoderTexStorageFormatAndTypeTest
         *gl_, TexStorage2DEXT(GL_TEXTURE_2D, kLevels, format, kWidth, kHeight))
         .Times(1)
         .RetiresOnSaturation();
+    EXPECT_CALL(*gl_, GetError())
+        .WillOnce(Return(GL_NO_ERROR))
+        .WillOnce(Return(GL_NO_ERROR))
+        .RetiresOnSaturation();
     cmds::TexStorage2DEXT cmd;
     cmd.Init(GL_TEXTURE_2D, kLevels, format, kWidth, kHeight);
     EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
@@ -3632,8 +4380,93 @@ TEST_P(GLES3DecoderTest, TexStorage3DValidArgs) {
   EXPECT_CALL(*gl_, TexStorage3D(GL_TEXTURE_3D, 2, GL_RGB565, 4, 5, 6))
       .Times(1)
       .RetiresOnSaturation();
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_NO_ERROR))
+      .RetiresOnSaturation();
   cmds::TexStorage3D cmd;
   cmd.Init(GL_TEXTURE_3D, 2, GL_RGB565, 4, 5, 6);
+  EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+  EXPECT_EQ(GL_NO_ERROR, GetGLError());
+}
+
+TEST_P(GLES3DecoderManualInitTest, ResetTexStorageBaseLevelWorkaround) {
+  InitState init;
+  init.extensions = "GL_EXT_texture_storage";
+  init.gl_version = "OpenGL ES 3.0";
+  init.has_alpha = true;
+  init.has_depth = true;
+  init.context_type = CONTEXT_TYPE_OPENGLES3;
+  GpuDriverBugWorkarounds workarounds;
+  workarounds.reset_tex_storage_base_level = true;
+  InitDecoderWithWorkarounds(init, workarounds);
+
+  DoBindTexture(GL_TEXTURE_2D, client_texture_id_, kServiceTextureId);
+
+  // Set BASE_LEVEL to 1 before calling TexStorage2D.
+  cmds::TexParameteri param_cmd;
+  param_cmd.Init(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
+  EXPECT_CALL(*gl_, TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1))
+      .Times(1)
+      .RetiresOnSaturation();
+  EXPECT_EQ(error::kNoError, ExecuteCmd(param_cmd));
+
+  // Calling TexStorage2DEXT should reset BASE_LEVEL to 0 first, call
+  // TexStorage2DEXT, and then restore BASE_LEVEL to 1.
+  EXPECT_CALL(*gl_, TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0))
+      .Times(1)
+      .RetiresOnSaturation();
+  EXPECT_CALL(*gl_, TexStorage2DEXT(GL_TEXTURE_2D, 2, GL_RGBA8, 16, 16))
+      .Times(1)
+      .RetiresOnSaturation();
+  EXPECT_CALL(*gl_, TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1))
+      .Times(1)
+      .RetiresOnSaturation();
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_NO_ERROR))
+      .RetiresOnSaturation();
+
+  cmds::TexStorage2DEXT storage_cmd;
+  storage_cmd.Init(GL_TEXTURE_2D, 2, GL_RGBA8, 16, 16);
+  EXPECT_EQ(error::kNoError, ExecuteCmd(storage_cmd));
+}
+
+TEST_P(GLES3DecoderManualInitTest,
+       RoundUp3DTextureSizeToPOTForLimitWorkaround) {
+  InitState init;
+  init.gl_version = "OpenGL ES 3.0";
+  init.has_alpha = true;
+  init.has_depth = true;
+  init.context_type = CONTEXT_TYPE_OPENGLES3;
+  GpuDriverBugWorkarounds workarounds;
+  workarounds.round_up_3d_texture_size_to_pot_for_limit = true;
+  InitDecoderWithWorkarounds(init, workarounds);
+
+  DoBindTexture(GL_TEXTURE_3D, client_texture_id_, kServiceTextureId);
+
+  // 600 * 600 * 600 * 4 bytes is ~864MB, which fits in uint32_t.
+  // But rounded up to POT (1024 * 1024 * 1024 * 4 bytes = 4GB), it overflows
+  // uint32_t and should generate GL_OUT_OF_MEMORY.
+  cmds::TexStorage3D cmd;
+  cmd.Init(GL_TEXTURE_3D, 1, GL_RGBA8, 600, 600, 600);
+  EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+  EXPECT_EQ(GL_OUT_OF_MEMORY, GetGLError());
+
+  // A size whose POT-rounded dimensions fit in uint32_t should succeed.
+  EXPECT_CALL(*gl_, GenTextures(1, _))
+      .WillOnce(SetArgPointee<1>(kNewServiceId))
+      .RetiresOnSaturation();
+  GenHelper<cmds::GenTexturesImmediate>(kNewClientId);
+  DoBindTexture(GL_TEXTURE_3D, kNewClientId, kNewServiceId);
+  EXPECT_CALL(*gl_, TexStorage3D(GL_TEXTURE_3D, 1, GL_RGBA8, 600, 600, 512))
+      .Times(1)
+      .RetiresOnSaturation();
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_NO_ERROR))
+      .RetiresOnSaturation();
+  cmd.Init(GL_TEXTURE_3D, 1, GL_RGBA8, 600, 600, 512);
   EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
   EXPECT_EQ(GL_NO_ERROR, GetGLError());
 }
@@ -3921,7 +4754,7 @@ TEST_P(GLES3DecoderTest, TexSwizzleAllowed) {
     EXPECT_EQ(decoder_->GetGLES2Util()->GLGetNumValuesReturned(kSwizzleParam),
               result->GetNumResults());
     EXPECT_EQ(GL_NO_ERROR, GetGLError());
-    EXPECT_EQ(kSwizzleValue, static_cast<GLenum>(result->GetData()[0]));
+    EXPECT_EQ(kSwizzleValue, static_cast<GLenum>(*result->GetData()));
   }
 }
 
@@ -3977,6 +4810,10 @@ TEST_P(GLES2DecoderTest, CopySubTextureCHROMIUMTwiceClearsUnclearedTexture) {
              0 /* y */, 2 /* width */, 1 /* height */,
              false /* unpack_flip_y */, false /* unpack_premultiply_alpha */,
              false /* unpack_unmultiply_alpha */);
+    EXPECT_CALL(*gl_, GetError())
+        .WillOnce(Return(GL_NO_ERROR))
+        .WillOnce(Return(GL_NO_ERROR))
+        .RetiresOnSaturation();
     EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
   }
 
@@ -4004,6 +4841,65 @@ TEST_P(GLES2DecoderTest, CopySubTextureCHROMIUMTwiceClearsUnclearedTexture) {
   EXPECT_TRUE(texture->SafeToRenderFrom());
 }
 
+TEST_P(GLES2DecoderManualInitTest,
+       CopySubTextureCHROMIUMPreferDrawToCopyDestLevel) {
+  InitState init;
+  init.gl_version = "OpenGL ES 2.0";
+  init.has_alpha = true;
+  init.has_depth = true;
+  init.request_alpha = true;
+  init.request_depth = true;
+  gpu::GpuDriverBugWorkarounds workarounds;
+  workarounds.prefer_draw_to_copy = true;
+  InitDecoderWithWorkarounds(init, workarounds);
+  SetupDefaultProgram();
+
+  // Create dest texture with level 0 (4x4) and level 1 (2x2).
+  DoBindTexture(GL_TEXTURE_2D, client_texture_id_, kServiceTextureId);
+  DoTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0,
+               0);
+  DoTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0,
+               0);
+
+  // Create source texture with level 0 (2x2).
+  EXPECT_CALL(*gl_, GenTextures(1, _))
+      .WillOnce(SetArgPointee<1>(kNewServiceId))
+      .RetiresOnSaturation();
+  GenHelper<cmds::GenTexturesImmediate>(kNewClientId);
+  DoBindTexture(GL_TEXTURE_2D, kNewClientId, kNewServiceId);
+  DoTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0,
+               0);
+
+  // Set destination texture level 1 as cleared so ClearTextureLevel is not
+  // needed.
+  TextureRef* dest_texture_ref =
+      group().texture_manager()->GetTexture(client_texture_id_);
+  ASSERT_TRUE(dest_texture_ref != nullptr);
+  group().texture_manager()->SetLevelCleared(dest_texture_ref, GL_TEXTURE_2D, 1,
+                                             true);
+
+  // Set source texture level 0 as cleared.
+  TextureRef* src_texture_ref =
+      group().texture_manager()->GetTexture(kNewClientId);
+  ASSERT_TRUE(src_texture_ref != nullptr);
+  group().texture_manager()->SetLevelCleared(src_texture_ref, GL_TEXTURE_2D, 0,
+                                             true);
+
+  EXPECT_CALL(*gl_, GetError()).WillRepeatedly(Return(GL_NO_ERROR));
+
+  cmds::CopySubTextureCHROMIUM cmd;
+  cmd.Init(kNewClientId /* source_id */, 0 /* source_level */,
+           GL_TEXTURE_2D /* dest_target */, client_texture_id_ /* dest_id */,
+           1 /* dest_level */, 0 /* xoffset */, 0 /* yoffset */, 0 /* x */,
+           0 /* y */, 2 /* width */, 2 /* height */, false /* unpack_flip_y */,
+           false /* unpack_premultiply_alpha */,
+           false /* unpack_unmultiply_alpha */);
+  EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+  EXPECT_EQ(GL_NO_ERROR, GetGLError());
+  EXPECT_EQ(CopyTextureMethod::DIRECT_COPY,
+            copy_texture_manager()->last_copy_sub_texture_method());
+}
+
 TEST_P(GLES3DecoderTest, ImmutableTextureBaseLevelMaxLevelClamping) {
   GLenum kTarget = GL_TEXTURE_3D;
   GLint kBaseLevel = 1416354905;
@@ -4015,6 +4911,7 @@ TEST_P(GLES3DecoderTest, ImmutableTextureBaseLevelMaxLevelClamping) {
   GLsizei kDepth = 20;
   GLint kClampedBaseLevel = kLevels - 1;
   GLint kClampedMaxLevel = kLevels - 1;
+  GLint kMax3DLevel = 10;  // log2(kMax3DTextureSize (1024))
 
   DoBindTexture(kTarget, client_texture_id_, kServiceTextureId);
   TextureRef* texture_ref =
@@ -4022,9 +4919,10 @@ TEST_P(GLES3DecoderTest, ImmutableTextureBaseLevelMaxLevelClamping) {
   ASSERT_TRUE(texture_ref != nullptr);
   Texture* texture = texture_ref->texture();
 
-  // Before TexStorage3D call, base/max levels are not clamped.
+  // Before TexStorage3D call, base/max levels are clamped to target max levels.
   {
-    EXPECT_CALL(*gl_, TexParameteri(kTarget, GL_TEXTURE_BASE_LEVEL, kBaseLevel))
+    EXPECT_CALL(*gl_,
+                TexParameteri(kTarget, GL_TEXTURE_BASE_LEVEL, kMax3DLevel))
         .Times(1)
         .RetiresOnSaturation();
     cmds::TexParameteri cmd;
@@ -4032,7 +4930,7 @@ TEST_P(GLES3DecoderTest, ImmutableTextureBaseLevelMaxLevelClamping) {
     EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
   }
   {
-    EXPECT_CALL(*gl_, TexParameteri(kTarget, GL_TEXTURE_MAX_LEVEL, kMaxLevel))
+    EXPECT_CALL(*gl_, TexParameteri(kTarget, GL_TEXTURE_MAX_LEVEL, kMax3DLevel))
         .Times(1)
         .RetiresOnSaturation();
     cmds::TexParameteri cmd;
@@ -4040,13 +4938,17 @@ TEST_P(GLES3DecoderTest, ImmutableTextureBaseLevelMaxLevelClamping) {
     EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
   }
   EXPECT_EQ(GL_NO_ERROR, GetGLError());
-  EXPECT_EQ(kBaseLevel, texture->base_level());
-  EXPECT_EQ(kMaxLevel, texture->max_level());
+  EXPECT_EQ(kMax3DLevel, texture->base_level());
+  EXPECT_EQ(kMax3DLevel, texture->max_level());
 
   {
     EXPECT_CALL(*gl_, TexStorage3D(kTarget, kLevels, kInternalFormat, kWidth,
                                    kHeight, kDepth))
         .Times(1)
+        .RetiresOnSaturation();
+    EXPECT_CALL(*gl_, GetError())
+        .WillOnce(Return(GL_NO_ERROR))
+        .WillOnce(Return(GL_NO_ERROR))
         .RetiresOnSaturation();
     cmds::TexStorage3D cmd;
     cmd.Init(kTarget, kLevels, kInternalFormat, kWidth, kHeight, kDepth);
@@ -4094,7 +4996,7 @@ TEST_P(GLES3DecoderTest, ImmutableTextureBaseLevelMaxLevelClamping) {
     cmd.Init(kTarget, GL_TEXTURE_BASE_LEVEL, shared_memory_id_,
              shared_memory_offset_);
     EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
-    EXPECT_EQ(kNewBaseLevel, static_cast<GLint>(result->GetData()[0]));
+    EXPECT_EQ(kNewBaseLevel, static_cast<GLint>(*result->GetData()));
   }
   {
     EXPECT_CALL(*gl_, GetError())
@@ -4108,7 +5010,7 @@ TEST_P(GLES3DecoderTest, ImmutableTextureBaseLevelMaxLevelClamping) {
     cmd.Init(kTarget, GL_TEXTURE_MAX_LEVEL, shared_memory_id_,
              shared_memory_offset_);
     EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
-    EXPECT_EQ(kNewMaxLevel, static_cast<GLint>(result->GetData()[0]));
+    EXPECT_EQ(kNewMaxLevel, static_cast<GLint>(*result->GetData()));
   }
 }
 
@@ -4124,7 +5026,9 @@ TEST_P(GLES3DecoderTest, ClearRenderableLevelsWithOutOfRangeBaseLevel) {
   ASSERT_TRUE(texture_ref != nullptr);
 
   {
-    EXPECT_CALL(*gl_, TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 55));
+    // GL_TEXTURE_2D max levels is log2(kMaxTextureSize (2048)) = 11.
+    // 55 is clamped to 11.
+    EXPECT_CALL(*gl_, TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 11));
     cmds::TexParameteri cmd;
     cmd.Init(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 55);
     EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
@@ -4134,6 +5038,386 @@ TEST_P(GLES3DecoderTest, ClearRenderableLevelsWithOutOfRangeBaseLevel) {
   // The following call will trigger out-of-bounds access in asan build
   // without fixing the bug.
   manager->ClearRenderableLevels(GetDecoder(), texture_ref);
+}
+
+class GLES3DecoderNPOTImmutableTest : public GLES3DecoderManualInitTest {};
+
+INSTANTIATE_TEST_SUITE_P(Service,
+                         GLES3DecoderNPOTImmutableTest,
+                         ::testing::Bool());
+
+TEST_P(GLES3DecoderNPOTImmutableTest,
+       DontChangeBaseLevelForNPOTImmutableTextures) {
+  InitState init;
+  init.extensions = "GL_EXT_texture_storage ";
+  init.gl_version = "OpenGL ES 3.0";
+  init.context_type = CONTEXT_TYPE_OPENGLES3;
+  gpu::GpuDriverBugWorkarounds workarounds;
+  workarounds.dont_change_base_level_for_npot_immutable_textures = true;
+  InitDecoderWithWorkarounds(init, workarounds);
+
+  // Set up an NPOT immutable texture via TexStorage2D.
+  DoBindTexture(GL_TEXTURE_2D, client_texture_id_, kServiceTextureId);
+  EXPECT_CALL(*gl_, TexStorage2DEXT(GL_TEXTURE_2D, 1, GL_RGBA8, 5, 5))
+      .Times(1)
+      .RetiresOnSaturation();
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_NO_ERROR))
+      .RetiresOnSaturation();
+  cmds::TexStorage2DEXT storage_cmd;
+  storage_cmd.Init(GL_TEXTURE_2D, 1, GL_RGBA8, 5, 5);
+  EXPECT_EQ(error::kNoError, ExecuteCmd(storage_cmd));
+
+  // Setting BASE_LEVEL to 0 (same value) should succeed.
+  cmds::TexParameteri same_param_cmd;
+  same_param_cmd.Init(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+  EXPECT_CALL(*gl_, TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0))
+      .Times(1)
+      .RetiresOnSaturation();
+  EXPECT_EQ(error::kNoError, ExecuteCmd(same_param_cmd));
+
+  // Changing BASE_LEVEL to 1 should lose context when workaround is enabled.
+  cmds::TexParameteri param_cmd;
+  param_cmd.Init(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
+  EXPECT_EQ(error::kLostContext, ExecuteCmd(param_cmd));
+}
+
+class GLES3DecoderReattachTextureAfterLayerIncreaseTest
+    : public GLES3DecoderManualInitTest {};
+
+INSTANTIATE_TEST_SUITE_P(Service,
+                         GLES3DecoderReattachTextureAfterLayerIncreaseTest,
+                         ::testing::Bool());
+
+TEST_P(GLES3DecoderReattachTextureAfterLayerIncreaseTest,
+       ReattachTextureAfterLayerIncrease) {
+  InitState init;
+  init.gl_version = "OpenGL ES 3.0";
+  init.context_type = CONTEXT_TYPE_OPENGLES3;
+  gpu::GpuDriverBugWorkarounds workarounds;
+  workarounds.reattach_texture_to_fbo_after_layer_increase = GetParam();
+  InitDecoderWithWorkarounds(init, workarounds);
+
+  const GLenum kTarget = GL_TEXTURE_2D_ARRAY;
+  const GLint kLevel = 0;
+  const GLint kInternalFormat = GL_RGBA8;
+  const GLsizei kWidth = 4;
+  const GLsizei kHeight = 4;
+  const GLsizei kDepth = 1;
+  const GLsizei kNewDepth = 2;
+  const GLenum kFormat = GL_RGBA;
+  const GLenum kType = GL_UNSIGNED_BYTE;
+
+  DoBindTexture(kTarget, client_texture_id_, kServiceTextureId);
+  DoTexImage3D(kTarget, kLevel, kInternalFormat, kWidth, kHeight, kDepth, 0,
+               kFormat, kType, 0, 0);
+
+  DoBindFramebuffer(GL_FRAMEBUFFER, client_framebuffer_id_,
+                    kServiceFramebufferId);
+
+  EXPECT_CALL(*gl_,
+              FramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                      kServiceTextureId, kLevel, 0))
+      .Times(1)
+      .RetiresOnSaturation();
+  cmds::FramebufferTextureLayer attach_cmd;
+  attach_cmd.Init(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, client_texture_id_,
+                  kLevel, 0);
+  EXPECT_EQ(error::kNoError, ExecuteCmd(attach_cmd));
+  EXPECT_EQ(GL_NO_ERROR, GetGLError());
+
+  // Calling TexImage3D with increased depth should trigger detach, TexImage3D,
+  // and re-attach when the workaround is enabled.
+  EXPECT_CALL(*gl_, BindFramebufferEXT(_, _)).Times(::testing::AnyNumber());
+  ::testing::InSequence sequence;
+  if (GetParam()) {
+    EXPECT_CALL(*gl_, FramebufferTextureLayer(GL_FRAMEBUFFER,
+                                              GL_COLOR_ATTACHMENT0, 0, 0, 0))
+        .Times(1)
+        .RetiresOnSaturation();
+  }
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .RetiresOnSaturation();
+  EXPECT_CALL(*gl_, TexImage3D(kTarget, kLevel, _, kWidth, kHeight, kNewDepth,
+                               0, kFormat, kType, _))
+      .Times(1)
+      .RetiresOnSaturation();
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .RetiresOnSaturation();
+  if (GetParam()) {
+    EXPECT_CALL(*gl_,
+                FramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                        kServiceTextureId, kLevel, 0))
+        .Times(1)
+        .RetiresOnSaturation();
+  }
+
+  cmds::TexImage3D cmd;
+  cmd.Init(kTarget, kLevel, kInternalFormat, kWidth, kHeight, kNewDepth,
+           kFormat, kType, 0, 0);
+  EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+  EXPECT_EQ(GL_NO_ERROR, GetGLError());
+}
+
+TEST_P(GLES3DecoderReattachTextureAfterLayerIncreaseTest,
+       ReattachTextureAfterLayerIncrease_TexStorage3D) {
+  InitState init;
+  init.gl_version = "OpenGL ES 3.0";
+  init.context_type = CONTEXT_TYPE_OPENGLES3;
+  gpu::GpuDriverBugWorkarounds workarounds;
+  // Instantiation parameter is used to enable/disable the workaround.
+  workarounds.reattach_texture_to_fbo_after_layer_increase = GetParam();
+  InitDecoderWithWorkarounds(init, workarounds);
+
+  const GLenum kTarget = GL_TEXTURE_2D_ARRAY;
+  const GLint kLevel = 0;
+  const GLint kLevels = 1;
+  const GLint kInternalFormat = GL_RGBA8;
+  const GLsizei kWidth = 4;
+  const GLsizei kHeight = 4;
+  const GLsizei kDepth = 1;
+  const GLsizei kNewDepth = 2;
+  const GLenum kFormat = GL_RGBA;
+  const GLenum kType = GL_UNSIGNED_BYTE;
+
+  DoBindTexture(kTarget, client_texture_id_, kServiceTextureId);
+  DoTexImage3D(kTarget, kLevel, kInternalFormat, kWidth, kHeight, kDepth, 0,
+               kFormat, kType, 0, 0);
+
+  DoBindFramebuffer(GL_FRAMEBUFFER, client_framebuffer_id_,
+                    kServiceFramebufferId);
+
+  EXPECT_CALL(*gl_,
+              FramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                      kServiceTextureId, kLevel, 0))
+      .Times(1)
+      .RetiresOnSaturation();
+  cmds::FramebufferTextureLayer attach_cmd;
+  attach_cmd.Init(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, client_texture_id_,
+                  kLevel, 0);
+  EXPECT_EQ(error::kNoError, ExecuteCmd(attach_cmd));
+  EXPECT_EQ(GL_NO_ERROR, GetGLError());
+
+  // Calling TexStorage3D with increased depth should trigger detach,
+  // TexStorage3D, and re-attach when the workaround is enabled.
+  EXPECT_CALL(*gl_, BindFramebufferEXT(_, _)).Times(::testing::AnyNumber());
+  ::testing::InSequence sequence;
+  if (workarounds.reattach_texture_to_fbo_after_layer_increase) {
+    EXPECT_CALL(*gl_, FramebufferTextureLayer(GL_FRAMEBUFFER,
+                                              GL_COLOR_ATTACHMENT0, 0, 0, 0))
+        .Times(1)
+        .RetiresOnSaturation();
+  }
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .RetiresOnSaturation();
+  EXPECT_CALL(*gl_, TexStorage3D(kTarget, kLevels, kInternalFormat, kWidth,
+                                 kHeight, kNewDepth))
+      .Times(1)
+      .RetiresOnSaturation();
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .RetiresOnSaturation();
+  if (workarounds.reattach_texture_to_fbo_after_layer_increase) {
+    EXPECT_CALL(*gl_,
+                FramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                        kServiceTextureId, kLevel, 0))
+        .Times(1)
+        .RetiresOnSaturation();
+  }
+
+  cmds::TexStorage3D cmd;
+  cmd.Init(kTarget, kLevels, kInternalFormat, kWidth, kHeight, kNewDepth);
+  EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+  EXPECT_EQ(GL_NO_ERROR, GetGLError());
+}
+
+class GLES3DecoderRecreateMipmapLevelsBeforeGenerateTest
+    : public GLES3DecoderManualInitTest {};
+
+INSTANTIATE_TEST_SUITE_P(Service,
+                         GLES3DecoderRecreateMipmapLevelsBeforeGenerateTest,
+                         ::testing::Bool());
+
+TEST_P(GLES3DecoderRecreateMipmapLevelsBeforeGenerateTest,
+       RecreateMipmapLevelsBeforeGenerate2D) {
+  InitState init;
+  init.gl_version = "OpenGL ES 3.0";
+  init.context_type = CONTEXT_TYPE_OPENGLES3;
+  gpu::GpuDriverBugWorkarounds workarounds;
+  workarounds.recreate_mipmap_levels_before_generate = GetParam();
+  InitDecoderWithWorkarounds(init, workarounds);
+
+  const GLenum kTarget = GL_TEXTURE_2D;
+  const GLint kInternalFormat = GL_RGBA8;
+  const GLenum kFormat = GL_RGBA;
+  const GLenum kType = GL_UNSIGNED_BYTE;
+
+  DoBindTexture(kTarget, client_texture_id_, kServiceTextureId);
+  DoTexImage2D(kTarget, 1, kInternalFormat, 1, 1, 0, kFormat, kType,
+               shared_memory_id_, kSharedMemoryOffset);
+  DoTexImage2D(kTarget, 0, kInternalFormat, 4, 4, 0, kFormat, kType,
+               shared_memory_id_, kSharedMemoryOffset);
+
+  if (GetParam()) {
+    EXPECT_CALL(*gl_, PixelStorei(_, _)).Times(AnyNumber());
+    EXPECT_CALL(*gl_, TexImage2D(kTarget, 1, kInternalFormat, 2, 2, 0, kFormat,
+                                 kType, nullptr))
+        .Times(1)
+        .RetiresOnSaturation();
+    EXPECT_CALL(*gl_, TexImage2D(kTarget, 2, kInternalFormat, 1, 1, 0, kFormat,
+                                 kType, nullptr))
+        .Times(1)
+        .RetiresOnSaturation();
+  }
+
+  EXPECT_CALL(*gl_, GenerateMipmapEXT(kTarget)).Times(1).RetiresOnSaturation();
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_NO_ERROR))
+      .RetiresOnSaturation();
+
+  cmds::GenerateMipmap cmd;
+  cmd.Init(kTarget);
+  EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+  EXPECT_EQ(GL_NO_ERROR, GetGLError());
+}
+
+TEST_P(GLES3DecoderRecreateMipmapLevelsBeforeGenerateTest,
+       RecreateMipmapLevelsBeforeGenerate3D) {
+  InitState init;
+  init.gl_version = "OpenGL ES 3.0";
+  init.context_type = CONTEXT_TYPE_OPENGLES3;
+  gpu::GpuDriverBugWorkarounds workarounds;
+  workarounds.recreate_mipmap_levels_before_generate = GetParam();
+  InitDecoderWithWorkarounds(init, workarounds);
+
+  const GLenum kTarget = GL_TEXTURE_3D;
+  const GLint kInternalFormat = GL_RGBA8;
+  const GLenum kFormat = GL_RGBA;
+  const GLenum kType = GL_UNSIGNED_BYTE;
+
+  DoBindTexture(kTarget, client_texture_id_, kServiceTextureId);
+  DoTexImage3D(kTarget, 0, kInternalFormat, 4, 4, 4, 0, kFormat, kType,
+               shared_memory_id_, kSharedMemoryOffset);
+
+  if (GetParam()) {
+    EXPECT_CALL(*gl_, PixelStorei(_, _)).Times(AnyNumber());
+    EXPECT_CALL(*gl_, TexImage3D(kTarget, 1, kInternalFormat, 2, 2, 2, 0,
+                                 kFormat, kType, nullptr))
+        .Times(1)
+        .RetiresOnSaturation();
+    EXPECT_CALL(*gl_, TexImage3D(kTarget, 2, kInternalFormat, 1, 1, 1, 0,
+                                 kFormat, kType, nullptr))
+        .Times(1)
+        .RetiresOnSaturation();
+  }
+
+  EXPECT_CALL(*gl_, GenerateMipmapEXT(kTarget)).Times(1).RetiresOnSaturation();
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_NO_ERROR))
+      .RetiresOnSaturation();
+
+  cmds::GenerateMipmap cmd;
+  cmd.Init(kTarget);
+  EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+  EXPECT_EQ(GL_NO_ERROR, GetGLError());
+}
+
+TEST_P(GLES3DecoderRecreateMipmapLevelsBeforeGenerateTest,
+       RecreateMipmapLevelsBeforeGenerate2DArray) {
+  InitState init;
+  init.gl_version = "OpenGL ES 3.0";
+  init.context_type = CONTEXT_TYPE_OPENGLES3;
+  gpu::GpuDriverBugWorkarounds workarounds;
+  workarounds.recreate_mipmap_levels_before_generate = GetParam();
+  InitDecoderWithWorkarounds(init, workarounds);
+
+  const GLenum kTarget = GL_TEXTURE_2D_ARRAY;
+  const GLint kInternalFormat = GL_RGBA8;
+  const GLenum kFormat = GL_RGBA;
+  const GLenum kType = GL_UNSIGNED_BYTE;
+
+  DoBindTexture(kTarget, client_texture_id_, kServiceTextureId);
+  DoTexImage3D(kTarget, 0, kInternalFormat, 4, 4, 2, 0, kFormat, kType,
+               shared_memory_id_, kSharedMemoryOffset);
+
+  if (GetParam()) {
+    EXPECT_CALL(*gl_, PixelStorei(_, _)).Times(AnyNumber());
+    EXPECT_CALL(*gl_, TexImage3D(kTarget, 1, kInternalFormat, 2, 2, 2, 0,
+                                 kFormat, kType, nullptr))
+        .Times(1)
+        .RetiresOnSaturation();
+    EXPECT_CALL(*gl_, TexImage3D(kTarget, 2, kInternalFormat, 1, 1, 2, 0,
+                                 kFormat, kType, nullptr))
+        .Times(1)
+        .RetiresOnSaturation();
+  }
+
+  EXPECT_CALL(*gl_, GenerateMipmapEXT(kTarget)).Times(1).RetiresOnSaturation();
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_NO_ERROR))
+      .RetiresOnSaturation();
+
+  cmds::GenerateMipmap cmd;
+  cmd.Init(kTarget);
+  EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+  EXPECT_EQ(GL_NO_ERROR, GetGLError());
+}
+
+TEST_P(GLES3DecoderRecreateMipmapLevelsBeforeGenerateTest,
+       RecreateMipmapLevelsBeforeGenerateCubeMap) {
+  InitState init;
+  init.gl_version = "OpenGL ES 3.0";
+  init.context_type = CONTEXT_TYPE_OPENGLES3;
+  gpu::GpuDriverBugWorkarounds workarounds;
+  workarounds.recreate_mipmap_levels_before_generate = GetParam();
+  InitDecoderWithWorkarounds(init, workarounds);
+
+  const GLenum kTarget = GL_TEXTURE_CUBE_MAP;
+  const GLint kInternalFormat = GL_RGBA8;
+  const GLenum kFormat = GL_RGBA;
+  const GLenum kType = GL_UNSIGNED_BYTE;
+
+  DoBindTexture(kTarget, client_texture_id_, kServiceTextureId);
+  for (int face = 0; face < 6; ++face) {
+    DoTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 1, kInternalFormat, 1,
+                 1, 0, kFormat, kType, shared_memory_id_, kSharedMemoryOffset);
+    DoTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, kInternalFormat, 4,
+                 4, 0, kFormat, kType, shared_memory_id_, kSharedMemoryOffset);
+  }
+
+  if (GetParam()) {
+    EXPECT_CALL(*gl_, PixelStorei(_, _)).Times(AnyNumber());
+    for (int face = 0; face < 6; ++face) {
+      EXPECT_CALL(*gl_,
+                  TexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 1,
+                             kInternalFormat, 2, 2, 0, kFormat, kType, nullptr))
+          .Times(1)
+          .RetiresOnSaturation();
+      EXPECT_CALL(*gl_,
+                  TexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 2,
+                             kInternalFormat, 1, 1, 0, kFormat, kType, nullptr))
+          .Times(1)
+          .RetiresOnSaturation();
+    }
+  }
+
+  EXPECT_CALL(*gl_, GenerateMipmapEXT(kTarget)).Times(1).RetiresOnSaturation();
+  EXPECT_CALL(*gl_, GetError())
+      .WillOnce(Return(GL_NO_ERROR))
+      .WillOnce(Return(GL_NO_ERROR))
+      .RetiresOnSaturation();
+
+  cmds::GenerateMipmap cmd;
+  cmd.Init(kTarget);
+  EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
+  EXPECT_EQ(GL_NO_ERROR, GetGLError());
 }
 
 // TODO(gman): Complete this test.

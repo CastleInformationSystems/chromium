@@ -24,12 +24,9 @@ import org.chromium.base.library_loader.LibraryLoader;
 import org.chromium.base.test.BaseJUnit4ClassRunner;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CallbackHelper;
-import org.chromium.base.test.util.CommandLineFlags;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
-import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.components.segmentation_platform.ClassificationResult;
 import org.chromium.components.segmentation_platform.Constants;
 import org.chromium.components.segmentation_platform.InputContext;
@@ -42,7 +39,6 @@ import org.chromium.url.GURL;
 import java.util.concurrent.TimeoutException;
 
 @RunWith(BaseJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 @Batch(value = PER_CLASS)
 public class SegmentationPlatformServiceFactoryTest {
 
@@ -50,7 +46,6 @@ public class SegmentationPlatformServiceFactoryTest {
     public FreshCtaTransitTestRule mActivityTestRule =
             ChromeTransitTestRules.freshChromeTabbedActivityRule();
 
-    private WebPageStation mPage;
     private final CallbackHelper mCallbackHelper = new CallbackHelper();
 
     @Test
@@ -117,9 +112,6 @@ public class SegmentationPlatformServiceFactoryTest {
                                 ProcessedValue.fromFloat(0.0f));
                         inputContext.addEntry(
                                 Constants.CONTEXTUAL_PAGE_ACTIONS_TAB_GROPING_INPUT,
-                                ProcessedValue.fromFloat(0.0f));
-                        inputContext.addEntry(
-                                Constants.CONTEXTUAL_PAGE_ACTIONS_GLIC_INPUT,
                                 ProcessedValue.fromFloat(0.0f));
                         inputContext.addEntry("url", ProcessedValue.fromGURL(GURL.emptyGURL()));
 

@@ -41,8 +41,8 @@ TEST_F(FocusgroupFlagsTest, EmptyAttributeGeneratesError) {
 
   auto messages = CopyConsoleMessages();
   ASSERT_EQ(messages.size(), 1u);
-  EXPECT_TRUE(messages[0].contains("focusgroup requires a behavior token"));
-  EXPECT_TRUE(messages[0].contains("first value"));
+  EXPECT_TRUE(
+      messages[0].contains("focusgroup requires a recognized behavior token"));
 }
 
 TEST_F(FocusgroupFlagsTest, InvalidFirstTokenGeneratesError) {
@@ -59,8 +59,8 @@ TEST_F(FocusgroupFlagsTest, InvalidFirstTokenGeneratesError) {
 
   auto messages = CopyConsoleMessages();
   ASSERT_EQ(messages.size(), 1u);
-  EXPECT_TRUE(messages[0].contains("focusgroup requires a behavior token"));
-  EXPECT_TRUE(messages[0].contains("Found: 'invalid'"));
+  EXPECT_TRUE(
+      messages[0].contains("focusgroup requires a recognized behavior token"));
 }
 
 TEST_F(FocusgroupFlagsTest, MultipleBehaviorTokensGenerateWarning) {
@@ -73,8 +73,8 @@ TEST_F(FocusgroupFlagsTest, MultipleBehaviorTokensGenerateWarning) {
   FocusgroupData result =
       ParseFocusgroup(element, AtomicString("toolbar tablist"));
 
-  // Current implementation: toolbar is parsed as behavior, tablist as invalid
-  // modifier.  Toolbar defaults to inline-only axis.
+  // Toolbar is the first recognized behavior token. Tablist is a second
+  // behavior token and is reported as unrecognized.
   EXPECT_EQ(result.behavior, FocusgroupBehavior::kToolbar);
   EXPECT_EQ(result.flags, FocusgroupFlags::kInline);
 
@@ -103,7 +103,7 @@ TEST_F(FocusgroupFlagsTest, UnknownTokenGeneratesWarning) {
   EXPECT_TRUE(messages[0].contains("Valid tokens are"));
 }
 
-TEST_F(FocusgroupFlagsTest, NoneWithOtherTokensGeneratesWarning) {
+TEST_F(FocusgroupFlagsTest, NoneWithOtherTokensSilentlyOptsOut) {
   ScopedFocusgroupForTest focusgroup_scope(true);
 
   auto* element = MakeGarbageCollected<HTMLDivElement>(GetDocument());
@@ -116,9 +116,7 @@ TEST_F(FocusgroupFlagsTest, NoneWithOtherTokensGeneratesWarning) {
   EXPECT_EQ(result.flags, FocusgroupFlags::kNone);
 
   auto messages = CopyConsoleMessages();
-  ASSERT_EQ(messages.size(), 1u);
-  EXPECT_TRUE(messages[0].contains("disables focusgroup behavior"));
-  EXPECT_TRUE(messages[0].contains("all other tokens are ignored"));
+  EXPECT_EQ(messages.size(), 0u);
 }
 
 TEST_F(FocusgroupFlagsTest, RedundantInlineBlockGeneratesWarning) {
@@ -134,7 +132,9 @@ TEST_F(FocusgroupFlagsTest, RedundantInlineBlockGeneratesWarning) {
       ParseFocusgroup(element, AtomicString("radiogroup inline block"));
 
   EXPECT_EQ(result.behavior, FocusgroupBehavior::kRadiogroup);
-  EXPECT_EQ(result.flags, FocusgroupFlags::kInline | FocusgroupFlags::kBlock);
+  EXPECT_EQ(result.flags, FocusgroupFlags::kInline | FocusgroupFlags::kBlock |
+                              FocusgroupFlags::kWrapInline |
+                              FocusgroupFlags::kWrapBlock);
   auto messages = CopyConsoleMessages();
   ASSERT_GE(messages.size(), 1u);
   EXPECT_TRUE(messages[0].contains("redundant"));
@@ -155,7 +155,7 @@ TEST_F(FocusgroupFlagsTest, RedundantInlineBlockGeneratesWarning) {
 
 TEST_F(FocusgroupFlagsTest, InvalidAxisForGridGeneratesError) {
   ScopedFocusgroupForTest focusgroup_scope(true);
-  ScopedFocusgroupGridForTest grid_scope(true);
+  ScopedFocusgroupV2ForTest v2_scope(true);
 
   auto* element = MakeGarbageCollected<HTMLTableElement>(GetDocument());
   GetDocument().body()->appendChild(element);
@@ -164,25 +164,39 @@ TEST_F(FocusgroupFlagsTest, InvalidAxisForGridGeneratesError) {
   FocusgroupData result = ParseFocusgroup(element, AtomicString("grid inline"));
 
   EXPECT_EQ(result.behavior, FocusgroupBehavior::kGrid);
-  EXPECT_EQ(result.flags, FocusgroupFlags::kNone);
+  EXPECT_EQ(result.flags, FocusgroupFlags::kItemControls);
 
   auto messages = CopyConsoleMessages();
   ASSERT_EQ(messages.size(), 1u);
   EXPECT_TRUE(messages[0].contains("not valid for grid focusgroups"));
-  EXPECT_TRUE(messages[0].contains("row-wrap/col-wrap or flow modifiers"));
+  EXPECT_TRUE(messages[0].contains("rowwrap/colwrap or flow modifiers"));
+}
+
+TEST_F(FocusgroupFlagsTest, GridBehaviorRequiresFocusgroupV2) {
+  ScopedFocusgroupForTest focusgroup_scope(true);
+  ScopedFocusgroupV2ForTest v2_scope(false);
+
+  auto* element = MakeGarbageCollected<HTMLTableElement>(GetDocument());
+  GetDocument().body()->appendChild(element);
+
+  FocusgroupData result = ParseFocusgroup(element, AtomicString("grid"));
+
+  EXPECT_EQ(result.behavior, FocusgroupBehavior::kNoBehavior);
+  EXPECT_EQ(result.flags, FocusgroupFlags::kNone);
 }
 
 TEST_F(FocusgroupFlagsTest, GridTokensOnLinearGenerateError) {
   ScopedFocusgroupForTest focusgroup_scope(true);
+  ScopedFocusgroupV2ForTest v2_scope(true);
 
   auto* element = MakeGarbageCollected<HTMLDivElement>(GetDocument());
   GetDocument().body()->appendChild(element);
 
   ClearConsoleMessages();
   FocusgroupData result =
-      ParseFocusgroup(element, AtomicString("toolbar row-wrap"));
+      ParseFocusgroup(element, AtomicString("toolbar rowwrap"));
 
-  // Linear focusgroup uses toolbar's default axis (inline); row-wrap ignored
+  // Linear focusgroup uses toolbar's default axis (inline); rowwrap ignored
   // with warning.
   EXPECT_EQ(result.behavior, FocusgroupBehavior::kToolbar);
   EXPECT_EQ(result.flags, FocusgroupFlags::kInline);
@@ -190,6 +204,25 @@ TEST_F(FocusgroupFlagsTest, GridTokensOnLinearGenerateError) {
   ASSERT_GE(messages.size(), 1u);
   EXPECT_TRUE(messages[0].contains("only valid for grid focusgroups"));
   EXPECT_TRUE(messages[0].contains("use 'wrap' for linear focusgroups"));
+}
+
+TEST_F(FocusgroupFlagsTest, GridTokenSupportRequiresFocusgroupV2) {
+  ScopedFocusgroupV2ForTest v2_scope(false);
+
+  EXPECT_FALSE(IsValidFocusgroupToken(AtomicString("grid")));
+  EXPECT_FALSE(IsValidFocusgroupToken(AtomicString("rowwrap")));
+  EXPECT_FALSE(IsValidFocusgroupToken(AtomicString("flow")));
+  EXPECT_FALSE(IsValidFocusgroupToken(AtomicString("manual")));
+
+  {
+    ScopedFocusgroupV2ForTest v2_enabled(true);
+    EXPECT_TRUE(IsValidFocusgroupToken(AtomicString("grid")));
+    EXPECT_TRUE(IsValidFocusgroupToken(AtomicString("rowwrap")));
+    EXPECT_TRUE(IsValidFocusgroupToken(AtomicString("flow")));
+    EXPECT_TRUE(IsValidFocusgroupToken(AtomicString("manual")));
+    EXPECT_FALSE(IsValidFocusgroupToken(AtomicString("row-wrap")));
+    EXPECT_FALSE(IsValidFocusgroupToken(AtomicString("row-flow")));
+  }
 }
 
 TEST_F(FocusgroupFlagsTest, NowrapAlone) {
@@ -228,7 +261,7 @@ TEST_F(FocusgroupFlagsTest, WrapAndNowrapConflict) {
 
 TEST_F(FocusgroupFlagsTest, NowrapOnGrid) {
   ScopedFocusgroupForTest focusgroup_scope(true);
-  ScopedFocusgroupGridForTest grid_scope(true);
+  ScopedFocusgroupV2ForTest v2_scope(true);
 
   auto* element = MakeGarbageCollected<HTMLTableElement>(GetDocument());
   GetDocument().body()->appendChild(element);
@@ -237,11 +270,64 @@ TEST_F(FocusgroupFlagsTest, NowrapOnGrid) {
   FocusgroupData result = ParseFocusgroup(element, AtomicString("grid nowrap"));
 
   EXPECT_EQ(result.behavior, FocusgroupBehavior::kGrid);
-  EXPECT_EQ(result.flags, FocusgroupFlags::kNone);
+  EXPECT_EQ(result.flags, FocusgroupFlags::kItemControls);
+  EXPECT_TRUE(CopyConsoleMessages().empty());
+}
+
+TEST_F(FocusgroupFlagsTest, GridV2GrammarAndDefaults) {
+  ScopedFocusgroupForTest focusgroup_scope(true);
+  ScopedFocusgroupV2ForTest v2_scope(true);
+
+  auto* element = MakeGarbageCollected<HTMLDivElement>(GetDocument());
+  GetDocument().body()->appendChild(element);
+
+  EXPECT_EQ(ParseFocusgroup(element, AtomicString("grid manual")).flags,
+            FocusgroupFlags::kManual | FocusgroupFlags::kItemControls);
+  EXPECT_EQ(ParseFocusgroup(element, AtomicString("grid noitemcontrols")).flags,
+            FocusgroupFlags::kNone);
+  EXPECT_EQ(
+      ParseFocusgroup(element, AtomicString("grid rowwrap colflow")).flags,
+      FocusgroupFlags::kWrapInline | FocusgroupFlags::kColFlow |
+          FocusgroupFlags::kItemControls);
+  EXPECT_EQ(
+      ParseFocusgroup(element, AtomicString("grid rowflow colwrap")).flags,
+      FocusgroupFlags::kRowFlow | FocusgroupFlags::kWrapBlock |
+          FocusgroupFlags::kItemControls);
+}
+
+TEST_F(FocusgroupFlagsTest, GridConflictsFallBackPerAxis) {
+  ScopedFocusgroupForTest focusgroup_scope(true);
+  ScopedFocusgroupV2ForTest v2_scope(true);
+
+  auto* element = MakeGarbageCollected<HTMLDivElement>(GetDocument());
+  GetDocument().body()->appendChild(element);
+
+  EXPECT_EQ(ParseFocusgroup(element, AtomicString("grid wrap flow")).flags,
+            FocusgroupFlags::kItemControls);
+  EXPECT_EQ(ParseFocusgroup(element, AtomicString("grid wrap rowflow")).flags,
+            FocusgroupFlags::kWrapBlock | FocusgroupFlags::kItemControls);
+  EXPECT_EQ(ParseFocusgroup(element, AtomicString("grid nowrap flow")).flags,
+            FocusgroupFlags::kItemControls);
+}
+
+TEST_F(FocusgroupFlagsTest, LegacyGridSpellingsAreUnknown) {
+  ScopedFocusgroupForTest focusgroup_scope(true);
+  ScopedFocusgroupV2ForTest v2_scope(true);
+
+  auto* element = MakeGarbageCollected<HTMLDivElement>(GetDocument());
+  GetDocument().body()->appendChild(element);
+
+  ClearConsoleMessages();
+  FocusgroupData result = ParseFocusgroup(
+      element, AtomicString("grid row-wrap col-wrap row-flow col-flow"));
+  EXPECT_EQ(result.behavior, FocusgroupBehavior::kGrid);
+  EXPECT_EQ(result.flags, FocusgroupFlags::kItemControls);
   auto messages = CopyConsoleMessages();
-  ASSERT_GE(messages.size(), 1u);
-  EXPECT_TRUE(messages[0].contains("nowrap"));
-  EXPECT_TRUE(messages[0].contains("not valid for grid"));
+  ASSERT_EQ(messages.size(), 1u);
+  EXPECT_TRUE(messages[0].contains("row-wrap"));
+  EXPECT_TRUE(messages[0].contains("col-wrap"));
+  EXPECT_TRUE(messages[0].contains("row-flow"));
+  EXPECT_TRUE(messages[0].contains("col-flow"));
 }
 
 TEST_F(FocusgroupFlagsTest, NowrapOverridesDefaultWrap) {
@@ -358,35 +444,37 @@ TEST_F(FocusgroupFlagsTest, MenubarDefaults) {
             FocusgroupFlags::kBlock | FocusgroupFlags::kWrapBlock);
 }
 
-TEST_F(FocusgroupFlagsTest, RadiogroupNoDefaults) {
+TEST_F(FocusgroupFlagsTest, RadiogroupDefaultsWrap) {
   ScopedFocusgroupForTest focusgroup_scope(true);
 
   auto* element = MakeGarbageCollected<HTMLDivElement>(GetDocument());
   GetDocument().body()->appendChild(element);
 
-  // Radiogroup has no defaults; both axes, no wrap.
+  // Radiogroup defaults to wrap (both axes, wrap in both).
   ClearConsoleMessages();
   FocusgroupData result = ParseFocusgroup(element, AtomicString("radiogroup"));
   EXPECT_EQ(result.behavior, FocusgroupBehavior::kRadiogroup);
-  EXPECT_EQ(result.flags, FocusgroupFlags::kInline | FocusgroupFlags::kBlock);
+  EXPECT_EQ(result.flags, FocusgroupFlags::kInline | FocusgroupFlags::kBlock |
+                              FocusgroupFlags::kWrapInline |
+                              FocusgroupFlags::kWrapBlock);
 }
 
-TEST_F(FocusgroupFlagsTest, ListboxNoDefaults) {
+TEST_F(FocusgroupFlagsTest, ListboxDefaultsBlock) {
   ScopedFocusgroupForTest focusgroup_scope(true);
 
   auto* element = MakeGarbageCollected<HTMLDivElement>(GetDocument());
   GetDocument().body()->appendChild(element);
 
-  // Listbox has no defaults; both axes, no wrap.
+  // Listbox defaults to block axis only, no wrap.
   ClearConsoleMessages();
   FocusgroupData result = ParseFocusgroup(element, AtomicString("listbox"));
   EXPECT_EQ(result.behavior, FocusgroupBehavior::kListbox);
-  EXPECT_EQ(result.flags, FocusgroupFlags::kInline | FocusgroupFlags::kBlock);
+  EXPECT_EQ(result.flags, FocusgroupFlags::kBlock);
 }
 
 TEST_F(FocusgroupFlagsTest, ValidTokenListStringIncludesNowrap) {
   ScopedFocusgroupForTest focusgroup_scope(true);
-  ScopedFocusgroupGridForTest grid_scope(false);
+  ScopedFocusgroupV2ForTest v2_scope(false);
 
   auto* element = MakeGarbageCollected<HTMLDivElement>(GetDocument());
   GetDocument().body()->appendChild(element);
@@ -407,15 +495,16 @@ TEST_F(FocusgroupFlagsTest, ValidTokenListStringIncludesNowrap) {
   EXPECT_TRUE(messages[0].contains("nowrap"));
 
   // Grid-only tokens must not appear.
-  EXPECT_FALSE(messages[0].contains("row-wrap"));
-  EXPECT_FALSE(messages[0].contains("col-wrap"));
-  EXPECT_FALSE(messages[0].contains("row-flow"));
-  EXPECT_FALSE(messages[0].contains("col-flow"));
+  EXPECT_FALSE(messages[0].contains("rowwrap"));
+  EXPECT_FALSE(messages[0].contains("colwrap"));
+  EXPECT_FALSE(messages[0].contains("rowflow"));
+  EXPECT_FALSE(messages[0].contains("colflow"));
+  EXPECT_FALSE(messages[0].contains("manual"));
 }
 
 TEST_F(FocusgroupFlagsTest, ValidTokenListStringIncludesGridTokens) {
   ScopedFocusgroupForTest focusgroup_scope(true);
-  ScopedFocusgroupGridForTest grid_scope(true);
+  ScopedFocusgroupV2ForTest v2_scope(true);
 
   auto* element = MakeGarbageCollected<HTMLDivElement>(GetDocument());
   GetDocument().body()->appendChild(element);
@@ -428,11 +517,12 @@ TEST_F(FocusgroupFlagsTest, ValidTokenListStringIncludesGridTokens) {
   ASSERT_GE(messages.size(), 1u);
 
   // All tokens including grid-only should appear.
-  EXPECT_TRUE(messages[0].contains("row-wrap"));
-  EXPECT_TRUE(messages[0].contains("col-wrap"));
+  EXPECT_TRUE(messages[0].contains("rowwrap"));
+  EXPECT_TRUE(messages[0].contains("colwrap"));
   EXPECT_TRUE(messages[0].contains("flow"));
-  EXPECT_TRUE(messages[0].contains("row-flow"));
-  EXPECT_TRUE(messages[0].contains("col-flow"));
+  EXPECT_TRUE(messages[0].contains("rowflow"));
+  EXPECT_TRUE(messages[0].contains("colflow"));
+  EXPECT_TRUE(messages[0].contains("manual"));
   EXPECT_TRUE(messages[0].contains("nowrap"));
 }
 
@@ -454,6 +544,240 @@ TEST_F(FocusgroupFlagsTest, NomemoryModifierSetsFlag) {
 
   auto messages = CopyConsoleMessages();
   EXPECT_EQ(messages.size(), 0u);
+}
+
+TEST_F(FocusgroupFlagsTest, NoneAnywhereOptsOut) {
+  ScopedFocusgroupForTest focusgroup_scope(true);
+
+  auto* element = MakeGarbageCollected<HTMLDivElement>(GetDocument());
+  GetDocument().body()->appendChild(element);
+
+  // "none" after a behavior token still opts out.
+  ClearConsoleMessages();
+  FocusgroupData result =
+      ParseFocusgroup(element, AtomicString("toolbar none"));
+  EXPECT_EQ(result.behavior, FocusgroupBehavior::kOptOut);
+  EXPECT_EQ(result.flags, FocusgroupFlags::kNone);
+  auto messages = CopyConsoleMessages();
+  EXPECT_EQ(messages.size(), 0u);
+
+  // "none" before a behavior token also opts out.
+  ClearConsoleMessages();
+  FocusgroupData result2 =
+      ParseFocusgroup(element, AtomicString("none toolbar"));
+  EXPECT_EQ(result2.behavior, FocusgroupBehavior::kOptOut);
+  EXPECT_EQ(result2.flags, FocusgroupFlags::kNone);
+
+  // "none" between modifiers opts out.
+  ClearConsoleMessages();
+  FocusgroupData result3 =
+      ParseFocusgroup(element, AtomicString("toolbar wrap none block"));
+  EXPECT_EQ(result3.behavior, FocusgroupBehavior::kOptOut);
+  EXPECT_EQ(result3.flags, FocusgroupFlags::kNone);
+}
+
+TEST_F(FocusgroupFlagsTest, NoneAnywhereWithGridDisabled) {
+  ScopedFocusgroupForTest focusgroup_scope(true);
+  ScopedFocusgroupV2ForTest v2_scope(false);
+
+  auto* element = MakeGarbageCollected<HTMLDivElement>(GetDocument());
+  GetDocument().body()->appendChild(element);
+
+  // "grid none" should opt out even though grid is disabled. The none check
+  // must short-circuit before grid validation.
+  ClearConsoleMessages();
+  FocusgroupData result = ParseFocusgroup(element, AtomicString("grid none"));
+  EXPECT_EQ(result.behavior, FocusgroupBehavior::kOptOut);
+  EXPECT_EQ(result.flags, FocusgroupFlags::kNone);
+}
+
+TEST_F(FocusgroupFlagsTest, BehaviorTokenAnywhere) {
+  ScopedFocusgroupForTest focusgroup_scope(true);
+
+  auto* element = MakeGarbageCollected<HTMLDivElement>(GetDocument());
+  GetDocument().body()->appendChild(element);
+
+  // Behavior token not at position 0: modifier before behavior.
+  ClearConsoleMessages();
+  FocusgroupData result =
+      ParseFocusgroup(element, AtomicString("wrap toolbar"));
+  EXPECT_EQ(result.behavior, FocusgroupBehavior::kToolbar);
+  // Toolbar default is inline; explicit wrap applies to inline axis.
+  EXPECT_EQ(result.flags,
+            FocusgroupFlags::kInline | FocusgroupFlags::kWrapInline);
+  EXPECT_EQ(CopyConsoleMessages().size(), 0u);
+
+  // Unrecognized token before behavior: behavior still found.
+  ClearConsoleMessages();
+  FocusgroupData result2 =
+      ParseFocusgroup(element, AtomicString("invalid toolbar"));
+  EXPECT_EQ(result2.behavior, FocusgroupBehavior::kToolbar);
+  EXPECT_EQ(result2.flags, FocusgroupFlags::kInline);
+  auto messages2 = CopyConsoleMessages();
+  ASSERT_GE(messages2.size(), 1u);
+  EXPECT_TRUE(messages2[0].contains("Unrecognized"));
+  EXPECT_TRUE(messages2[0].contains("invalid"));
+
+  // Multiple modifiers around a behavior token.
+  ClearConsoleMessages();
+  FocusgroupData result3 =
+      ParseFocusgroup(element, AtomicString("wrap tablist nomemory"));
+  EXPECT_EQ(result3.behavior, FocusgroupBehavior::kTablist);
+  // Tablist default is inline+wrap; explicit wrap still applies, nomemory set.
+  EXPECT_TRUE(result3.flags & FocusgroupFlags::kInline);
+  EXPECT_TRUE(result3.flags & FocusgroupFlags::kWrapInline);
+  EXPECT_TRUE(result3.flags & FocusgroupFlags::kNoMemory);
+}
+
+TEST_F(FocusgroupFlagsTest, NoBehaviorTokenIsError) {
+  ScopedFocusgroupForTest focusgroup_scope(true);
+
+  auto* element = MakeGarbageCollected<HTMLDivElement>(GetDocument());
+  GetDocument().body()->appendChild(element);
+
+  // Only modifiers, no behavior token: error, no focusgroup.
+  ClearConsoleMessages();
+  FocusgroupData result = ParseFocusgroup(element, AtomicString("wrap block"));
+  EXPECT_EQ(result.behavior, FocusgroupBehavior::kNoBehavior);
+  EXPECT_EQ(result.flags, FocusgroupFlags::kNone);
+  auto messages = CopyConsoleMessages();
+  ASSERT_EQ(messages.size(), 1u);
+  EXPECT_TRUE(
+      messages[0].contains("focusgroup requires a recognized behavior token"));
+
+  // Single modifier, no behavior.
+  ClearConsoleMessages();
+  FocusgroupData result2 = ParseFocusgroup(element, AtomicString("nomemory"));
+  EXPECT_EQ(result2.behavior, FocusgroupBehavior::kNoBehavior);
+  EXPECT_EQ(result2.flags, FocusgroupFlags::kNone);
+  auto messages2 = CopyConsoleMessages();
+  ASSERT_EQ(messages2.size(), 1u);
+  EXPECT_TRUE(
+      messages2[0].contains("focusgroup requires a recognized behavior token"));
+}
+
+TEST_F(FocusgroupFlagsTest, CaseInsensitiveParsing) {
+  ScopedFocusgroupForTest focusgroup_scope(true);
+
+  auto* element = MakeGarbageCollected<HTMLDivElement>(GetDocument());
+  GetDocument().body()->appendChild(element);
+
+  // Mixed-case tokens should be recognized.
+  ClearConsoleMessages();
+  FocusgroupData result =
+      ParseFocusgroup(element, AtomicString("Toolbar Wrap"));
+  EXPECT_EQ(result.behavior, FocusgroupBehavior::kToolbar);
+  EXPECT_EQ(result.flags,
+            FocusgroupFlags::kInline | FocusgroupFlags::kWrapInline);
+  EXPECT_EQ(CopyConsoleMessages().size(), 0u);
+
+  // ALL CAPS.
+  ClearConsoleMessages();
+  FocusgroupData result2 = ParseFocusgroup(element, AtomicString("NONE"));
+  EXPECT_EQ(result2.behavior, FocusgroupBehavior::kOptOut);
+  EXPECT_EQ(result2.flags, FocusgroupFlags::kNone);
+}
+
+TEST_F(FocusgroupFlagsTest, FeedDefaultsToBlockItemControls) {
+  ScopedFocusgroupForTest focusgroup_scope(true);
+  ScopedFocusgroupV2ForTest v2_scope(true);
+
+  auto* element = MakeGarbageCollected<HTMLDivElement>(GetDocument());
+  GetDocument().body()->appendChild(element);
+
+  FocusgroupData result = ParseFocusgroup(element, AtomicString("feed"));
+
+  EXPECT_EQ(result.behavior, FocusgroupBehavior::kFeed);
+  EXPECT_EQ(result.flags,
+            FocusgroupFlags::kBlock | FocusgroupFlags::kItemControls);
+}
+
+TEST_F(FocusgroupFlagsTest, FeedNoItemControlsSuppressesDefault) {
+  ScopedFocusgroupForTest focusgroup_scope(true);
+  ScopedFocusgroupV2ForTest v2_scope(true);
+
+  auto* element = MakeGarbageCollected<HTMLDivElement>(GetDocument());
+  GetDocument().body()->appendChild(element);
+
+  FocusgroupData result =
+      ParseFocusgroup(element, AtomicString("feed noitemcontrols"));
+
+  EXPECT_EQ(result.behavior, FocusgroupBehavior::kFeed);
+  EXPECT_EQ(result.flags, FocusgroupFlags::kBlock);
+}
+
+TEST_F(FocusgroupFlagsTest, ItemControlsAppliesToLinearBehavior) {
+  ScopedFocusgroupForTest focusgroup_scope(true);
+  ScopedFocusgroupV2ForTest v2_scope(true);
+
+  auto* element = MakeGarbageCollected<HTMLDivElement>(GetDocument());
+  GetDocument().body()->appendChild(element);
+
+  FocusgroupData result =
+      ParseFocusgroup(element, AtomicString("toolbar itemcontrols"));
+
+  EXPECT_EQ(result.behavior, FocusgroupBehavior::kToolbar);
+  EXPECT_EQ(result.flags,
+            FocusgroupFlags::kInline | FocusgroupFlags::kItemControls);
+}
+
+TEST_F(FocusgroupFlagsTest, NoItemControlsTakesPrecedence) {
+  ScopedFocusgroupForTest focusgroup_scope(true);
+  ScopedFocusgroupV2ForTest v2_scope(true);
+
+  auto* element = MakeGarbageCollected<HTMLDivElement>(GetDocument());
+  GetDocument().body()->appendChild(element);
+  ClearConsoleMessages();
+
+  FocusgroupData result = ParseFocusgroup(
+      element, AtomicString("feed itemcontrols noitemcontrols"));
+
+  EXPECT_EQ(result.behavior, FocusgroupBehavior::kFeed);
+  EXPECT_EQ(result.flags, FocusgroupFlags::kBlock);
+  auto messages = CopyConsoleMessages();
+  ASSERT_EQ(messages.size(), 1u);
+  EXPECT_TRUE(messages[0].contains("author error"));
+  EXPECT_TRUE(messages[0].contains("noitemcontrols takes precedence"));
+}
+
+TEST_F(FocusgroupFlagsTest, V2TokensAreUnsupportedWhenDisabled) {
+  ScopedFocusgroupForTest focusgroup_scope(true);
+  ScopedFocusgroupV2ForTest v2_scope(false);
+
+  auto* element = MakeGarbageCollected<HTMLDivElement>(GetDocument());
+  GetDocument().body()->appendChild(element);
+
+  EXPECT_EQ(ParseFocusgroup(element, AtomicString("feed")), FocusgroupData());
+  EXPECT_EQ(
+      ParseFocusgroup(element,
+                      AtomicString("toolbar itemcontrols noitemcontrols")),
+      FocusgroupData(FocusgroupBehavior::kToolbar, FocusgroupFlags::kInline));
+  EXPECT_FALSE(IsValidFocusgroupToken(AtomicString("feed")));
+  EXPECT_FALSE(IsValidFocusgroupToken(AtomicString("itemcontrols")));
+  EXPECT_FALSE(IsValidFocusgroupToken(AtomicString("noitemcontrols")));
+}
+
+TEST_F(FocusgroupFlagsTest, DisabledFeedDoesNotMaskValidBehavior) {
+  ScopedFocusgroupForTest focusgroup_scope(true);
+  ScopedFocusgroupV2ForTest v2_scope(false);
+
+  auto* element = MakeGarbageCollected<HTMLDivElement>(GetDocument());
+  GetDocument().body()->appendChild(element);
+
+  FocusgroupData result =
+      ParseFocusgroup(element, AtomicString("feed toolbar"));
+
+  EXPECT_EQ(result, FocusgroupData(FocusgroupBehavior::kToolbar,
+                                   FocusgroupFlags::kInline));
+}
+
+TEST_F(FocusgroupFlagsTest, V2TokenSupport) {
+  ScopedFocusgroupForTest focusgroup_scope(true);
+  ScopedFocusgroupV2ForTest v2_scope(true);
+
+  EXPECT_TRUE(IsValidFocusgroupToken(AtomicString("feed")));
+  EXPECT_TRUE(IsValidFocusgroupToken(AtomicString("itemcontrols")));
+  EXPECT_TRUE(IsValidFocusgroupToken(AtomicString("noitemcontrols")));
 }
 
 }  // namespace blink::focusgroup

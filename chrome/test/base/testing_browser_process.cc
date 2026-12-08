@@ -5,8 +5,13 @@
 #include "chrome/test/base/testing_browser_process.h"
 
 #include <memory>
+#include <optional>
+#include <string>
+#include <utility>
 
 #include "base/functional/bind.h"
+#include "base/i18n/language_tag.h"
+#include "base/i18n/tag_converters.h"
 #include "base/notimplemented.h"
 #include "base/notreached.h"
 #include "base/path_service.h"
@@ -36,7 +41,6 @@
 #include "chrome/common/chrome_paths.h"
 #include "chrome/test/base/testing_browser_process_platform_part.h"
 #include "chrome/test/base/testing_profile_manager.h"
-#include "components/activity_reporter/activity_reporter.h"
 #include "components/application_locale_storage/application_locale_storage.h"
 #include "components/embedder_support/origin_trials/origin_trials_settings_storage.h"
 #include "components/metrics/metrics_service.h"
@@ -60,20 +64,23 @@
 #include "testing/gtest/include/gtest/gtest.h"
 
 #if BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
-#include "services/device/public/cpp/device_features.h"
-#include "services/device/public/cpp/geolocation/geolocation_system_permission_manager.h"
-#include "services/device/public/cpp/test/fake_geolocation_system_permission_manager.h"
+#include "services/device/public/cpp/device_features.h"  // nogncheck
+#include "services/device/public/cpp/geolocation/geolocation_system_permission_manager.h"  // nogncheck
+#include "services/device/public/cpp/test/fake_geolocation_system_permission_manager.h"  // nogncheck
 #endif
 
 #if BUILDFLAG(ENABLE_BACKGROUND_MODE)
 #include "chrome/browser/background/extensions/background_mode_manager.h"
 #endif
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
+#if BUILDFLAG(ENABLE_PLATFORM_APPS)
 #include "chrome/browser/apps/platform_apps/chrome_apps_browser_api_provider.h"
 #include "chrome/browser/ui/apps/chrome_app_window_client.h"
-#include "components/storage_monitor/storage_monitor.h"
-#include "components/storage_monitor/test_storage_monitor.h"
+#endif
+
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+#include "components/storage_monitor/storage_monitor.h"  // nogncheck crbug.com/40147906
+#include "components/storage_monitor/test_storage_monitor.h"  // nogncheck crbug.com/40147906
 #endif
 
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
@@ -86,6 +93,7 @@
 #endif
 
 #if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/speech/speech_recognition_small_expert_model_installer.h"
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/hid/hid_pinned_notification.h"
 #include "chrome/browser/usb/usb_pinned_notification.h"
@@ -114,6 +122,9 @@
 #include "components/supervised_user/core/browser/android/android_parental_controls.h"
 #endif  // BUILDFLAG(IS_ANDROID)
 
+#if !BUILDFLAG(IS_CHROMEOS)
+#include "components/activity_reporter/activity_reporter.h"
+
 namespace {
 
 class TestActivityReporter : public activity_reporter::ActivityReporter {
@@ -125,6 +136,7 @@ class TestActivityReporter : public activity_reporter::ActivityReporter {
 };
 
 }  // namespace
+#endif  // !BUILDFLAG(IS_CHROMEOS)
 
 // static
 TestingBrowserProcess* TestingBrowserProcess::GetGlobal() {
@@ -203,8 +215,16 @@ TestingBrowserProcess::~TestingBrowserProcess() {
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
   extensions::ExtensionsBrowserClient::Set(nullptr);
+#endif
+#if BUILDFLAG(ENABLE_PLATFORM_APPS)
   extensions::AppWindowClient::Set(nullptr);
 #endif
+
+#if BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
+  if (features::IsOsLevelGeolocationPermissionSupportEnabled()) {
+    device::GeolocationSystemPermissionManager::SetInstance(nullptr);
+  }
+#endif  // BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
 
   if (test_network_connection_tracker_) {
     content::SetNetworkConnectionTrackerForTesting(nullptr);
@@ -223,6 +243,7 @@ TestingBrowserProcess::~TestingBrowserProcess() {
 raw_ptr<TestingProfileManager>
 TestingBrowserProcess::SetUpGlobalFeaturesForTesting(bool profile_manager) {
   CreateGlobalFeaturesPreProfileManager();
+  is_global_features_torn_down_ = false;
 
   raw_ptr<TestingProfileManager> testing_profile_manager = nullptr;
   if (profile_manager) {
@@ -246,7 +267,13 @@ void TestingBrowserProcess::TearDownGlobalFeaturesForTesting() {
   CHECK(features_);
   features_->PostMainMessageLoopRun();
 
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+  extensions_browser_client_->StartTearDown();
+#endif
+
   testing_profile_manager_.reset();
+
+  profile_manager_.reset();
 
   // ResourceCoordinatorParts owns TabLifecycleUnitSource, which depends on a
   // Global Feature (GlobalBrowserCollection). Thus, we need to make sure
@@ -268,14 +295,13 @@ const ui::UnownedUserDataHost& TestingBrowserProcess::GetUnownedUserDataHost()
 
 void TestingBrowserProcess::Init() {
   features_ = GlobalFeatures::CreateGlobalFeatures();
+  features_->Init();
   // Only initialize core features for now. If needed unit tests can call
   // TestingBrowserProcess::CreateGlobalFeaturesForTesting() to initialize rest
   // of the features.
-  features_->PreBrowserProcessInitCore();
   features_->PostBrowserProcessInitCore();
 
-  // Assume locale is initialized to "en" during initialization.
-  features_->application_locale_storage()->Set("en");
+  InitApplicationLocale();
 
   // See comment in constructor.
   if (!network::TestNetworkConnectionTracker::HasInstance()) {
@@ -292,7 +318,7 @@ void TestingBrowserProcess::Init() {
   extensions::ExtensionsBrowserClient::Set(extensions_browser_client_.get());
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
+#if BUILDFLAG(ENABLE_PLATFORM_APPS)
   extensions_browser_client_->AddAPIProvider(
       std::make_unique<chrome_apps::ChromeAppsBrowserAPIProvider>());
   extensions::AppWindowClient::Set(ChromeAppWindowClient::GetInstance());
@@ -313,13 +339,6 @@ void TestingBrowserProcess::Init() {
   usb_system_tray_icon_ = std::make_unique<UsbStatusIcon>();
 #endif  // BUILDFLAG(IS_CHROMEOS)
 #endif  // !BUILDFLAG(IS_ANDROID)
-}
-
-void TestingBrowserProcess::FlushLocalStateAndReply(base::OnceClosure reply) {
-  // This could be implemented the same way as in BrowserProcessImpl but it's
-  // not currently expected to be used by TestingBrowserProcess users so we
-  // don't bother.
-  NOTREACHED();
 }
 
 void TestingBrowserProcess::EndSession() {}
@@ -387,6 +406,10 @@ void TestingBrowserProcess::SetVariationsService(
   variations_service_ = variations_service;
 }
 
+void TestingBrowserProcess::SetStartupData(StartupData* startup_data) {
+  startup_data_ = startup_data;
+}
+
 PrefService* TestingBrowserProcess::local_state() {
   return testing_local_state_.get();
 }
@@ -401,7 +424,7 @@ variations::VariationsService* TestingBrowserProcess::variations_service() {
 }
 
 StartupData* TestingBrowserProcess::startup_data() {
-  return nullptr;
+  return startup_data_;
 }
 
 policy::ChromeBrowserPolicyConnector*
@@ -502,11 +525,9 @@ TestingBrowserProcess::notification_platform_bridge() {
   return notification_platform_bridge_.get();
 }
 
-#if !BUILDFLAG(IS_ANDROID)
 IntranetRedirectDetector* TestingBrowserProcess::intranet_redirect_detector() {
   return nullptr;
 }
-#endif
 
 void TestingBrowserProcess::CreateDevToolsProtocolHandler() {}
 
@@ -571,14 +592,17 @@ TestingBrowserProcess::device_parental_controls() {
 const std::string& TestingBrowserProcess::GetApplicationLocale() {
   CHECK(features_);
   CHECK(features_->application_locale_storage());
-  return features_->application_locale_storage()->Get();
+  return application_locale_;
 }
 
 void TestingBrowserProcess::SetApplicationLocale(
     const std::string& actual_locale) {
   CHECK(features_);
   CHECK(features_->application_locale_storage());
-  return features_->application_locale_storage()->Set(actual_locale);
+  if (std::optional<base::i18n::LanguageTag> locale_tag =
+          base::i18n::GetLanguageTagFromString(actual_locale)) {
+    features_->application_locale_storage()->SetTag(*std::move(locale_tag));
+  }
 }
 
 DownloadStatusUpdater* TestingBrowserProcess::download_status_updater() {
@@ -592,6 +616,7 @@ DownloadRequestLimiter* TestingBrowserProcess::download_request_limiter() {
   return download_request_limiter_.get();
 }
 
+#if !BUILDFLAG(IS_CHROMEOS)
 activity_reporter::ActivityReporter*
 TestingBrowserProcess::activity_reporter() {
   if (!activity_reporter_) {
@@ -599,6 +624,7 @@ TestingBrowserProcess::activity_reporter() {
   }
   return activity_reporter_.get();
 }
+#endif  // !BUILDFLAG(IS_CHROMEOS)
 
 component_updater::ComponentUpdateService*
 TestingBrowserProcess::component_updater() {
@@ -625,7 +651,8 @@ TestingBrowserProcess::network_time_tracker() {
     network_time_tracker_ = std::make_unique<network_time::NetworkTimeTracker>(
         std::unique_ptr<base::Clock>(new base::DefaultClock()),
         std::unique_ptr<base::TickClock>(new base::DefaultTickClock()),
-        local_state(), nullptr, std::nullopt);
+        local_state(), nullptr,
+        network_time::NetworkTimeTracker::FETCHES_ON_DEMAND_ONLY);
   }
   return network_time_tracker_.get();
 }
@@ -658,8 +685,18 @@ HidSystemTrayIcon* TestingBrowserProcess::hid_system_tray_icon() {
   return hid_system_tray_icon_.get();
 }
 
+void TestingBrowserProcess::set_hid_system_tray_icon_for_test(
+    std::unique_ptr<HidSystemTrayIcon> icon) {
+  hid_system_tray_icon_ = std::move(icon);
+}
+
 UsbSystemTrayIcon* TestingBrowserProcess::usb_system_tray_icon() {
   return usb_system_tray_icon_.get();
+}
+
+void TestingBrowserProcess::set_usb_system_tray_icon_for_test(
+    std::unique_ptr<UsbSystemTrayIcon> icon) {
+  usb_system_tray_icon_ = std::move(icon);
 }
 #endif
 
@@ -670,8 +707,12 @@ os_crypt_async::OSCryptAsync* TestingBrowserProcess::os_crypt_async() {
 void TestingBrowserProcess::set_additional_os_crypt_async_provider_for_test(
     size_t precedence,
     std::unique_ptr<os_crypt_async::KeyProvider> provider) {
-  // Not implemented.
-  NOTREACHED();
+  std::vector<std::pair<os_crypt_async::OSCryptAsync::Precedence,
+                        std::unique_ptr<os_crypt_async::KeyProvider>>>
+      providers;
+  providers.emplace_back(precedence, std::move(provider));
+  os_crypt_async_ =
+      std::make_unique<os_crypt_async::OSCryptAsync>(std::move(providers));
 }
 
 BuildState* TestingBrowserProcess::GetBuildState() {
@@ -690,18 +731,42 @@ void TestingBrowserProcess::CreateGlobalFeaturesPreProfileManager() {
   // To replace the GlobalFeatures, shutdown the default instance first.
   CHECK(features_);
   features_->PostMainMessageLoopRun();
+
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+  extensions_browser_client_->StartTearDown();
+#endif
+
   features_->PostDestroyThreads();
   features_.reset();
 
   features_ = GlobalFeatures::CreateGlobalFeatures();
-  features_->PreBrowserProcessInit();
+  features_->Init();
 }
 
 void TestingBrowserProcess::CreateGlobalFeaturesPostProfileManager() {
   features_->PostBrowserProcessInit();
 
+  InitApplicationLocale();
+}
+
+void TestingBrowserProcess::InitApplicationLocale() {
+  ApplicationLocaleStorage* application_locale_storage =
+      features_->application_locale_storage();
+  CHECK(application_locale_storage);
+
+  // `Unretained` is safe as CallbackListSubscription does not outlive `this`.
+  on_locale_changed_callback_subscription_ =
+      application_locale_storage->RegisterOnLocaleChangedCallback(
+          base::BindRepeating(&TestingBrowserProcess::OnLocaleChanged,
+                              base::Unretained(this)));
+
   // Assume locale is initialized to "en" during initialization.
-  features_->application_locale_storage()->Set("en");
+  application_locale_storage->SetTag(base::i18n::GetKnownLanguageTag("en"));
+}
+
+void TestingBrowserProcess::OnLocaleChanged(
+    const base::i18n::LanguageTag& new_locale) {
+  application_locale_ = new_locale.tag_string();
 }
 
 void TestingBrowserProcess::WillDestroyCurrentTaskEnvironment() {
@@ -737,6 +802,12 @@ void TestingBrowserProcess::MaybeStartTearDown() {
   }
   is_torn_down_ = true;
 
+  // Shut down GlobalFeatures while TaskEnvironment and ThreadPool are still
+  // active, without destroying `testing_profile_manager_` or
+  // `profile_manager_` (which tests may still reference until their own
+  // TearDown() / destructor completes).
+  features_->PostMainMessageLoopRun();
+  os_crypt_async_.reset();
   network_time_tracker_.reset();
 #if BUILDFLAG(ENABLE_CHROME_NOTIFICATIONS)
   notification_ui_manager_.reset();
@@ -791,20 +862,21 @@ void TestingBrowserProcess::SetStatusTray(
 }
 
 #if !BUILDFLAG(IS_ANDROID)
+speech::SpeechRecognitionSmallExpertModelInstaller*
+TestingBrowserProcess::speech_recognition_small_expert_model_installer() {
+  return speech_recognition_small_expert_model_installer_.get();
+}
+
 void TestingBrowserProcess::SetComponentUpdater(
     std::unique_ptr<component_updater::ComponentUpdateService>
         component_updater) {
   component_updater_ = std::move(component_updater);
 }
 
-void TestingBrowserProcess::SetHidSystemTrayIcon(
-    std::unique_ptr<HidSystemTrayIcon> hid_system_tray_icon) {
-  hid_system_tray_icon_ = std::move(hid_system_tray_icon);
-}
-
-void TestingBrowserProcess::SetUsbSystemTrayIcon(
-    std::unique_ptr<UsbSystemTrayIcon> usb_system_tray_icon) {
-  usb_system_tray_icon_ = std::move(usb_system_tray_icon);
+void TestingBrowserProcess::SetSpeechRecognitionSmallExpertModelInstaller(
+    std::unique_ptr<speech::SpeechRecognitionSmallExpertModelInstaller>
+        installer) {
+  speech_recognition_small_expert_model_installer_ = std::move(installer);
 }
 #endif
 

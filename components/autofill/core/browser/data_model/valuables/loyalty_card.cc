@@ -4,12 +4,17 @@
 
 #include "components/autofill/core/browser/data_model/valuables/loyalty_card.h"
 
-#include <cstdint>
+#include <stdint.h>
+
+#include <algorithm>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "base/time/time.h"
 #include "components/affiliations/core/browser/affiliation_utils.h"
 #include "components/autofill/core/browser/data_model/valuables/valuable_types.h"
+#include "url/gurl.h"
 
 namespace autofill {
 
@@ -43,7 +48,7 @@ bool LoyaltyCard::IsValid() const {
 LoyaltyCard::AffiliationCategory LoyaltyCard::GetAffiliationCategory(
     const GURL& url) const {
   const bool has_affiliated_domain =
-      std::ranges::any_of(merchant_domains(), [url](const GURL& merchant_url) {
+      std::ranges::any_of(merchant_domains(), [&url](const GURL& merchant_url) {
         return affiliations::IsExtendedPublicSuffixDomainMatch(merchant_url,
                                                                url, {});
       });

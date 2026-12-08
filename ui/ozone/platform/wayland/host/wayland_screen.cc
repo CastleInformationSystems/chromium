@@ -36,6 +36,7 @@
 #include "ui/ozone/platform/wayland/host/wayland_buffer_manager_host.h"
 #include "ui/ozone/platform/wayland/host/wayland_connection.h"
 #include "ui/ozone/platform/wayland/host/wayland_cursor_position.h"
+#include "ui/ozone/platform/wayland/host/wayland_idle_notify.h"
 #include "ui/ozone/platform/wayland/host/wayland_output.h"
 #include "ui/ozone/platform/wayland/host/wayland_output_manager.h"
 #include "ui/ozone/platform/wayland/host/wayland_window.h"
@@ -75,7 +76,7 @@ display::Display::Rotation WaylandTransformToRotation(int32_t transform) {
 
 WaylandScreen::WaylandScreen(WaylandConnection* connection)
     : connection_(connection), weak_factory_(this) {
-  DCHECK(connection_);
+  CHECK(connection_, base::NotFatalUntil::M163);
 
   // Chromium specifies either RGBA_8888 or BGRA_8888 as initial image format
   // for alpha case and RGBX_8888 for no alpha case. Figure out
@@ -118,7 +119,7 @@ WaylandScreen::WaylandScreen(WaylandConnection* connection)
   // when it's available, but for some reason Chromium gets broken when it's
   // used. Though, we can import RGBX_8888 dma buffer to EGLImage
   // successfully. Enable that back when the issue is resolved.
-  DCHECK(!image_format_no_alpha_);
+  CHECK(!image_format_no_alpha_, base::NotFatalUntil::M163);
   image_format_no_alpha_ = image_format_alpha_;
 
   if (!image_format_hdr_)
@@ -137,7 +138,8 @@ void WaylandScreen::OnOutputAddedOrUpdated(
   WaylandOutput::Metrics copy = metrics;
 
   if (metrics.display_id == display::kInvalidDisplayId) {
-    DCHECK(display_id_map_.contains(metrics.output_id));
+    CHECK(display_id_map_.contains(metrics.output_id),
+          base::NotFatalUntil::M163);
     copy.display_id = display_id_map_[metrics.output_id];
   }
 
@@ -151,7 +153,8 @@ void WaylandScreen::OnOutputAddedOrUpdated(
 }
 
 void WaylandScreen::OnOutputRemoved(WaylandOutput::Id output_id) {
-  DCHECK(display_id_map_.contains(output_id));
+  // The compositor may remove an output before it has sent wl_output.done for
+  // it, in which case the output has never been added to the screen.
   auto iter = display_id_map_.find(output_id);
   if (iter == display_id_map_.end()) {
     return;
@@ -192,17 +195,22 @@ void WaylandScreen::OnOutputRemoved(WaylandOutput::Id output_id) {
 }
 
 void WaylandScreen::AddOrUpdateDisplay(const WaylandOutput::Metrics& metrics) {
-  DCHECK_NE(metrics.display_id, display::kInvalidDisplayId);
+  CHECK_NE(metrics.display_id, display::kInvalidDisplayId,
+           base::NotFatalUntil::M163);
   display::Display changed_display(metrics.display_id);
 
-  DCHECK_GE(metrics.panel_transform, WL_OUTPUT_TRANSFORM_NORMAL);
-  DCHECK_LE(metrics.panel_transform, WL_OUTPUT_TRANSFORM_FLIPPED_270);
+  CHECK_GE(metrics.panel_transform, WL_OUTPUT_TRANSFORM_NORMAL,
+           base::NotFatalUntil::M163);
+  CHECK_LE(metrics.panel_transform, WL_OUTPUT_TRANSFORM_FLIPPED_270,
+           base::NotFatalUntil::M163);
   display::Display::Rotation panel_rotation =
       WaylandTransformToRotation(metrics.panel_transform);
   changed_display.set_panel_rotation(panel_rotation);
 
-  DCHECK_GE(metrics.logical_transform, WL_OUTPUT_TRANSFORM_NORMAL);
-  DCHECK_LE(metrics.logical_transform, WL_OUTPUT_TRANSFORM_FLIPPED_270);
+  CHECK_GE(metrics.logical_transform, WL_OUTPUT_TRANSFORM_NORMAL,
+           base::NotFatalUntil::M163);
+  CHECK_LE(metrics.logical_transform, WL_OUTPUT_TRANSFORM_FLIPPED_270,
+           base::NotFatalUntil::M163);
   display::Display::Rotation rotation =
       WaylandTransformToRotation(metrics.logical_transform);
   changed_display.set_rotation(rotation);
@@ -241,6 +249,18 @@ void WaylandScreen::AddOrUpdateDisplay(const WaylandOutput::Metrics& metrics) {
   }
   color_spaces.SetOutputFormats(image_format_no_alpha_.value(),
                                 image_format_alpha_.value());
+  if (color_spaces.SupportsHDR() && image_format_hdr_) {
+    color_spaces.SetOutputColorSpaceAndFormat(
+        gfx::ContentColorUsage::kHDR, /*needs_alpha=*/false,
+        color_spaces.GetOutputColorSpace(gfx::ContentColorUsage::kHDR,
+                                         /*needs_alpha=*/false),
+        image_format_hdr_.value());
+    color_spaces.SetOutputColorSpaceAndFormat(
+        gfx::ContentColorUsage::kHDR, /*needs_alpha=*/true,
+        color_spaces.GetOutputColorSpace(gfx::ContentColorUsage::kHDR,
+                                         /*needs_alpha=*/true),
+        image_format_hdr_.value());
+  }
   changed_display.SetColorSpaces(std::move(color_spaces));
 
   // There are 2 cases where |changed_display| must be set as primary:
@@ -294,6 +314,11 @@ WaylandOutput* WaylandScreen::GetWaylandOutputForDisplayId(int64_t display_id) {
   return output_manager->GetOutput(GetOutputIdForDisplayId(display_id));
 }
 
+viz::SharedImageFormat WaylandScreen::GetHDRImageFormat() const {
+  CHECK(image_format_hdr_);
+  return image_format_hdr_.value();
+}
+
 WaylandOutput::Id WaylandScreen::GetOutputIdMatching(const gfx::Rect& bounds) {
   int64_t display_id = GetDisplayMatching(bounds).id();
   return GetOutputIdForDisplayId(display_id);
@@ -308,7 +333,7 @@ const std::vector<display::Display>& WaylandScreen::GetAllDisplays() const {
 }
 
 display::Display WaylandScreen::GetPrimaryDisplay() const {
-  DCHECK(display_list_.IsValid());
+  CHECK(display_list_.IsValid(), base::NotFatalUntil::M163);
   return display_list_.displays().empty()
              ? display::Display::GetDefaultDisplay()
              : *display_list_.GetPrimaryDisplayIterator();
@@ -341,7 +366,7 @@ display::Display WaylandScreen::GetDisplayForAcceleratedWidget(
 
   int64_t display_id = display_id_map_.find(entered_output_id.value())->second;
 
-  DCHECK(!display_list_.displays().empty());
+  CHECK(!display_list_.displays().empty(), base::NotFatalUntil::M163);
   for (const auto& display : display_list_.displays()) {
     if (display.id() == display_id)
       return display;
@@ -368,7 +393,7 @@ gfx::Point WaylandScreen::GetCursorScreenPoint() const {
 
   // Otherwise, make sure the returned point does not overlap any known window.
   auto* window = connection_->window_manager()->GetWindowWithLargestBounds();
-  DCHECK(window);
+  CHECK(window, base::NotFatalUntil::M163);
   const gfx::Rect bounds = window->GetBoundsInDIP();
   return gfx::Point(bounds.width() + 10, bounds.height() + 10);
 }
@@ -463,6 +488,13 @@ bool WaylandScreen::IsScreenSaverActive() const {
 }
 
 base::TimeDelta WaylandScreen::CalculateIdleTime() const {
+  // Try the ext_idle_notifier Wayland protocol.
+  if (const auto* wayland_idle = connection_->ext_idle_notifier()) {
+    const auto idle_time = wayland_idle->GetIdleTime();
+    if (idle_time)
+      return *idle_time;
+  }
+
   // Try the org_kde_kwin_idle Wayland protocol extension (KWin).
   if (const auto* kde_idle = connection_->org_kde_kwin_idle()) {
     const auto idle_time = kde_idle->GetIdleTime();

@@ -63,6 +63,7 @@
 #include "chromeos/ash/components/dbus/vm_concierge/concierge_service.pb.h"
 #include "chromeos/ash/experiences/arc/arc_features.h"
 #include "chromeos/ash/experiences/arc/arc_util.h"
+#include "chromeos/ash/experiences/arc/metrics/arc_metrics_constants.h"
 #include "chromeos/ash/experiences/arc/session/arc_bridge_service.h"
 #include "chromeos/ash/experiences/arc/session/arc_client_adapter.h"
 #include "chromeos/ash/experiences/arc/session/arc_service_manager.h"
@@ -151,8 +152,7 @@ std::vector<std::string> GenerateUpgradeProps(
     const std::string& serial_number,
     const std::string& prefix) {
   std::vector<std::string> result = {
-      base::StringPrintf("%s.disable_boot_completed=%d", prefix.c_str(),
-                         upgrade_params.skip_boot_completed_broadcast),
+      base::StringPrintf("%s.disable_boot_completed=0", prefix.c_str()),
       base::StringPrintf("%s.enable_adb_sideloading=%d", prefix.c_str(),
                          upgrade_params.is_adb_sideloading_enabled),
       base::StringPrintf("%s.copy_packages_cache=%d", prefix.c_str(),
@@ -171,14 +171,24 @@ std::vector<std::string> GenerateUpgradeProps(
       base::StringPrintf("%s.skip_tts_cache=%d", prefix.c_str(),
                          upgrade_params.skip_tts_cache),
   };
-  // Conditionally sets more properties based on |upgrade_params|.
+  // Conditionally sets more properties based on |upgrade_params|. Strip
+  // newlines so values cannot inject extra lines when joined by '\n'.
   if (!upgrade_params.locale.empty()) {
-    result.push_back(base::StringPrintf("%s.locale=%s", prefix.c_str(),
-                                        upgrade_params.locale.c_str()));
+    std::string locale;
+    base::RemoveChars(upgrade_params.locale, "\r\n", &locale);
+    result.push_back(
+        base::StringPrintf("%s.locale=%s", prefix.c_str(), locale.c_str()));
     if (!upgrade_params.preferred_languages.empty()) {
+      std::vector<std::string> preferred_languages;
+      preferred_languages.reserve(upgrade_params.preferred_languages.size());
+      for (const std::string& lang : upgrade_params.preferred_languages) {
+        std::string sanitized_lang;
+        base::RemoveChars(lang, "\r\n", &sanitized_lang);
+        preferred_languages.push_back(std::move(sanitized_lang));
+      }
       result.push_back(base::StringPrintf(
           "%s.preferred_languages=%s", prefix.c_str(),
-          base::JoinString(upgrade_params.preferred_languages, ",").c_str()));
+          base::JoinString(preferred_languages, ",").c_str()));
     }
   }
 
@@ -385,14 +395,8 @@ vm_tools::concierge::StartArcVmRequest CreateStartArcVmRequest(
   // Add ignore_dev_conf setting for dev mode.
   request.set_ignore_dev_conf(IsArcVmDevConfIgnored());
 
-  // Add enable_rt_vcpu.
-  request.set_enable_rt_vcpu(IsArcVmRtVcpuEnabled(cpus));
-
   // Add hugepages.
   request.set_use_hugepages(IsArcVmUseHugePages());
-
-  // Request guest memory locking, if configured.
-  request.set_lock_guest_memory(base::FeatureList::IsEnabled(kLockGuestMemory));
 
   // Controls whether WebView Zygote is lazily initialized in ARC.
   request.set_enable_web_view_zygote_lazy_init(false);
@@ -476,15 +480,7 @@ vm_tools::concierge::StartArcVmRequest CreateStartArcVmRequest(
   request.set_mglru_reclaim_interval(kArcMglruReclaimIntervalMs);
   request.set_mglru_reclaim_swappiness(kArcMglruReclaimSwappiness);
 
-  if (base::FeatureList::IsEnabled(kVmMemoryPSIReports)) {
-    request.set_vm_memory_psi_period(kVmMemoryPSIReportsPeriod.Get());
-  } else {
-    request.set_vm_memory_psi_period(-1);
-  }
-
-  request.set_enable_vmm_swap(
-      base::FeatureList::IsEnabled(kVmmSwapPolicy) ||
-      base::FeatureList::IsEnabled(kVmmSwapKeyboardShortcut));
+  request.set_vm_memory_psi_period(kVmMemoryPsiPeriod.InSeconds());
 
 #if defined(ARCH_CPU_X86_64)
   if (base::FeatureList::IsEnabled(kEnableArcS2Idle)) {
@@ -547,10 +543,9 @@ vm_tools::concierge::StartArcVmRequest CreateStartArcVmRequest(
 }
 
 const sockaddr_un* GetArcVmBootNotificationServerAddress() {
-  static struct sockaddr_un address {
-    .sun_family = AF_UNIX,
-    .sun_path = "/run/arcvm_boot_notification_server/host.socket"
-  };
+  static struct sockaddr_un address{
+      .sun_family = AF_UNIX,
+      .sun_path = "/run/arcvm_boot_notification_server/host.socket"};
   return &address;
 }
 
@@ -714,7 +709,11 @@ class ArcVmClientAdapter : public ArcClientAdapter,
     if (user_id_hash_.empty()) {
       LOG(ERROR) << "User ID hash is not set";
       StopArcInstanceInternal();
-      std::move(callback).Run(false);
+      // Post the callback asynchronously so that
+      // ArcSessionRunner::StartArcSession() does not synchronously destroy
+      // |arc_session_| in OnSessionStopped() before calling RequestUpgrade().
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(std::move(callback), false));
       return;
     }
 
@@ -831,8 +830,14 @@ class ArcVmClientAdapter : public ArcClientAdapter,
     DCHECK(arc_service_manager);
     arc_service_manager->arc_bridge_service()->app()->RemoveObserver(this);
 
+    if (user_id_hash_.empty()) {
+      // In browser tests that set up a fake AppInstance without configuring
+      // ARCVM user info, |user_id_hash_| can be empty.
+      LOG(WARNING) << "User ID hash is not set";
+      return;
+    }
+
     vm_tools::concierge::ArcVmCompleteBootRequest request;
-    DCHECK(!user_id_hash_.empty());
     request.set_owner_id(user_id_hash_);
     GetConciergeClient()->ArcVmCompleteBoot(
         request,

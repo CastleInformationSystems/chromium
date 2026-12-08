@@ -7,7 +7,11 @@
 #include <memory>
 #include <utility>
 
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/functional/bind.h"
+#include "base/logging.h"
+#include "base/notreached.h"
 #include "base/time/time.h"
 #include "components/messages/android/message_dispatcher_bridge.h"
 #include "components/resources/android/theme_resources.h"
@@ -15,6 +19,7 @@
 #include "components/webxr/android/webxr_utils.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+#include "third_party/jni_zero/jni_zero.h"
 #include "ui/base/l10n/l10n_util.h"
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
@@ -40,8 +45,8 @@ ArCoreInstallHelper::ArCoreInstallHelper() {
   Java_ArCoreInstallUtils_shouldRequestInstallSupportedArCore(
       AttachCurrentThread());
 
-  java_install_utils_ = Java_ArCoreInstallUtils_create(
-      AttachCurrentThread(), reinterpret_cast<int64_t>(this));
+  java_install_utils_ = Java_ArCoreInstallUtils_create(AttachCurrentThread(),
+                                                       jni_zero::MakeRaw(this));
 }
 
 ArCoreInstallHelper::~ArCoreInstallHelper() {
@@ -50,12 +55,12 @@ ArCoreInstallHelper::~ArCoreInstallHelper() {
                                             java_install_utils_);
   }
 
-  RunInstallFinishedCallback(false);
+  RunInstallFinishedCallback(content::XrInstallResult::kFailed);
 }
 
 void ArCoreInstallHelper::EnsureInstalled(
     const content::GlobalRenderFrameHostId& frame_id,
-    base::OnceCallback<void(bool)> install_callback) {
+    base::OnceCallback<void(content::XrInstallResult)> install_callback) {
   DVLOG(1) << __func__ << ": java_install_utils_.is_null()="
            << java_install_utils_.is_null();
 
@@ -63,7 +68,7 @@ void ArCoreInstallHelper::EnsureInstalled(
   install_finished_callback_ = std::move(install_callback);
 
   if (java_install_utils_.is_null()) {
-    RunInstallFinishedCallback(false);
+    RunInstallFinishedCallback(content::XrInstallResult::kFailed);
     return;
   }
 
@@ -74,9 +79,9 @@ void ArCoreInstallHelper::EnsureInstalled(
     return;
   }
 
-  // ARCore did not need to be installed/updated so mock out that its
-  // installation succeeded.
-  OnRequestInstallSupportedArCoreResult(nullptr, true);
+  // ARCore did not need to be installed/updated.
+  RunInstallFinishedCallback(
+      content::XrInstallResult::kSuccessAlreadyInstalled);
 }
 
 void ArCoreInstallHelper::ShowMessage(
@@ -89,7 +94,7 @@ void ArCoreInstallHelper::ShowMessage(
   int button_text = -1;
   switch (availability) {
     case ArCoreAvailability::kUnsupportedDeviceNotCapable: {
-      RunInstallFinishedCallback(false);
+      RunInstallFinishedCallback(content::XrInstallResult::kFailed);
       return;  // No need to process further
     }
     case ArCoreAvailability::kUnknownChecking:
@@ -159,12 +164,15 @@ void ArCoreInstallHelper::OnRequestInstallSupportedArCoreResult(JNIEnv* env,
   DVLOG(1) << __func__;
 
   // Nothing else to do, simply call the deferred callback.
-  RunInstallFinishedCallback(success);
+  RunInstallFinishedCallback(success
+                                 ? content::XrInstallResult::kSuccessInstalled
+                                 : content::XrInstallResult::kFailed);
 }
 
-void ArCoreInstallHelper::RunInstallFinishedCallback(bool succeeded) {
+void ArCoreInstallHelper::RunInstallFinishedCallback(
+    content::XrInstallResult result) {
   if (install_finished_callback_) {
-    std::move(install_finished_callback_).Run(succeeded);
+    std::move(install_finished_callback_).Run(result);
   }
 }
 

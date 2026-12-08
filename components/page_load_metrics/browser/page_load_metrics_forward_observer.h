@@ -47,8 +47,6 @@ class PageLoadMetricsForwardObserver final
       const GURL& currently_committed_url) override;
   ObservePolicy OnPrerenderStart(content::NavigationHandle* navigation_handle,
                                  const GURL& currently_committed_url) override;
-  ObservePolicy OnPreviewStart(content::NavigationHandle* navigation_handle,
-                               const GURL& currently_committed_url) override;
   ObservePolicy OnNavigationHandleTimingUpdated(
       content::NavigationHandle* navigation_handle) override;
   ObservePolicy OnRedirect(
@@ -74,7 +72,10 @@ class PageLoadMetricsForwardObserver final
   ObservePolicy ShouldObserveScheme(const GURL& url) const override;
   void OnTimingUpdate(content::RenderFrameHost* subframe_rfh,
                       const mojom::PageLoadTiming& timing) override;
-  void OnSoftNavigation() override;
+  void OnSoftNavigationFirstContentfulPaint(
+      const mojom::SoftNavigationMetrics& soft_navigation_metrics) override;
+  void OnSoftNavigationCompleted(
+      const SoftNavigationData& soft_navigation_data) override;
   void OnSoftNavigationLargestContentfulPaint(uint64_t num_soft_lcps) override;
   void OnEventTimingUpdate(
       content::RenderFrameHost* subframe_rfh,
@@ -132,17 +133,16 @@ class PageLoadMetricsForwardObserver final
   void OnFeaturesUsageObserved(
       content::RenderFrameHost* rfh,
       const std::vector<blink::UseCounterFeature>& features) override;
-  void SetUpSharedMemoryForDroppedFrames(
-      const base::ReadOnlySharedMemoryRegion& dropped_frames_memory) override;
   void OnResourceDataUseObserved(
       content::RenderFrameHost* rfh,
       const std::vector<mojom::ResourceDataUpdatePtr>& resources) override;
+  void OnSubresourceLoadMetricsObserved(
+      content::RenderFrameHost* rfh,
+      const blink::SubresourceLoadMetrics& subresource_load_metrics) override;
   void MediaStartedPlaying(
       const content::WebContentsObserver::MediaPlayerInfo& video_type,
       content::RenderFrameHost* render_frame_host) override;
-  void OnMainFrameIntersectionRectChanged(
-      content::RenderFrameHost* rfh,
-      const gfx::Rect& main_frame_intersection_rect) override;
+  void OnMainFrameRectChanged(const gfx::Rect& main_frame_rect) override;
   void OnMainFrameViewportRectChanged(
       const gfx::Rect& main_frame_viewport_rect) override;
   void OnMainFrameAdRectsChanged(
@@ -154,6 +154,8 @@ class PageLoadMetricsForwardObserver final
       const FailedProvisionalLoadInfo& failed_provisional_load_info) override;
   void OnLoadedResource(
       const ExtraRequestCompleteInfo& extra_request_complete_info) override;
+  void DidLoadResourceFromMemoryCache(
+      const MemoryResourceLoadInfo& memory_resource_load_info) override;
   void FrameReceivedUserActivation(
       content::RenderFrameHost* render_frame_host) override;
   void FrameDisplayStateChanged(content::RenderFrameHost* render_frame_host,
@@ -182,17 +184,11 @@ class PageLoadMetricsForwardObserver final
                          const GURL& first_party_url,
                          bool blocked_by_policy,
                          StorageType access_type) override;
-  void OnPrefetchLikely() override;
   void DidActivatePrerenderedPage(
       content::NavigationHandle* navigation_handle) override;
-  void DidActivatePreviewedPage(base::TimeTicks activation_time) override;
-  void OnSharedStorageWorkletHostCreated() override;
-  void OnSharedStorageSelectURLCalled() override;
   void OnCustomUserTimingMarkObserved(
       const std::vector<mojom::CustomUserTimingMarkPtr>& timings) override;
-  void OnAdAuctionComplete(bool is_server_auction,
-                           bool is_on_device_auction,
-                           content::AuctionResult result) override;
+
   void OnPrimaryPageRenderProcessGone() override;
 
   // Holds the forward target observer running in the parent PageLoadTracker.

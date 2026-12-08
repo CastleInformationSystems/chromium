@@ -6,17 +6,23 @@ import 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js'
 
 import {KEYBOARD_NAV_CLASS, MENU_SHOW_DELAY_MS, SUBMENU_SHOW_DELAY_MS} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
 import type {SettingsMenuElement} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
-import {SettingsOption, ToolbarEvent} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
+import {ReadAnythingSettingsAction, SettingsOption, ToolbarEvent} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
+import {loadTimeData} from 'chrome-untrusted://resources/js/load_time_data.js';
 import {assertEquals, assertFalse, assertNotEquals, assertTrue} from 'chrome-untrusted://webui-test/chai_assert.js';
 import {keyDownOn} from 'chrome-untrusted://webui-test/keyboard_mock_interactions.js';
 import {MockTimer} from 'chrome-untrusted://webui-test/mock_timer.js';
-import {eventToPromise, microtasksFinished} from 'chrome-untrusted://webui-test/test_util.js';
+import {eventToPromise, microtasksFinished, whenAttributeIs} from 'chrome-untrusted://webui-test/test_util.js';
 
-import {FakeReadingMode} from './fake_reading_mode.js';
-
+import {setupTestEnvironment} from './common.js';
+import type {TestContentBrowserProxy} from './test_content_browser_proxy.js';
+import type {TestMetricsBrowserProxy} from './test_metrics_browser_proxy.js';
+import type {TestVisualBrowserProxy} from './test_visual_browser_proxy.js';
 
 suite('SettingsMenuElement', () => {
   let settingsMenu: SettingsMenuElement;
+  let contentBrowserProxy: TestContentBrowserProxy;
+  let metrics: TestMetricsBrowserProxy;
+  let visualBrowserProxy: TestVisualBrowserProxy;
 
   function queryLinksToggle(): HTMLButtonElement|null {
     const actionMenu = settingsMenu.$.lazyMenu.get();
@@ -25,13 +31,9 @@ suite('SettingsMenuElement', () => {
     return menuItems.find(item => item.id === SettingsOption.LINKS) || null;
   }
 
-  setup(async () => {
-    document.body.innerHTML = window.trustedTypes!.emptyHTML;
-    const readingMode = new FakeReadingMode();
-    chrome.readingMode = readingMode as unknown as typeof chrome.readingMode;
-    chrome.readingMode.imagesFeatureEnabled = true;
-    chrome.readingMode.isLineFocusEnabled = true;
-
+  // Feature flags are read when the menu is built, so tests that flip a flag
+  // need a fresh menu.
+  async function createSettingsMenu() {
     settingsMenu = document.createElement('settings-menu');
     settingsMenu.id = 'settingsMenu';
     document.body.appendChild(settingsMenu);
@@ -42,12 +44,22 @@ suite('SettingsMenuElement', () => {
 
     settingsMenu.$.lazyMenu.get();
     await microtasksFinished();
+  }
+
+  setup(async () => {
+    const result = setupTestEnvironment();
+    contentBrowserProxy = result.contentBrowserProxy;
+    metrics = result.metrics;
+    visualBrowserProxy = result.visualBrowserProxy;
+    await createSettingsMenu();
   });
 
-  test('click outside fires close-all-menus event', () => {
-    let closeWasCalled = false;
-    document.addEventListener(
-        ToolbarEvent.CLOSE_ALL_MENUS, () => closeWasCalled = true);
+  teardown(() => {
+    settingsMenu.close();
+  });
+
+  test('click outside fires close-all-menus event', async () => {
+    const whenFired = eventToPromise(ToolbarEvent.CLOSE_ALL_MENUS, document);
 
     document.dispatchEvent(new PointerEvent('click', {
       bubbles: true,
@@ -55,9 +67,7 @@ suite('SettingsMenuElement', () => {
       cancelable: true,
       view: window,
     }));
-    assertTrue(
-        closeWasCalled,
-        'Clicking outside should fire the close-all-menus event');
+    await whenFired;
   });
 
   test('click inside does NOT fires close-all-menus event', () => {
@@ -97,6 +107,7 @@ suite('SettingsMenuElement', () => {
       'open settings submenu event is fired when menu items are hovered',
       () => {
         const actionMenu = settingsMenu.$.lazyMenu.get();
+        actionMenu.classList.remove(KEYBOARD_NAV_CLASS);
         const menuItems =
             actionMenu.querySelectorAll<HTMLButtonElement>('.menu-row');
 
@@ -116,25 +127,54 @@ suite('SettingsMenuElement', () => {
         assertEquals(8, submenuEvents);
       });
 
-  test('links event is fired when links item is clicked', () => {
+  test('pointerenter is ignored while in keyboard-nav mode', () => {
+    const actionMenu = settingsMenu.$.lazyMenu.get();
+    assertTrue(actionMenu.classList.contains(KEYBOARD_NAV_CLASS));
+    const menuItems =
+        actionMenu.querySelectorAll<HTMLButtonElement>('.menu-row');
+    const targetItem = menuItems[0]!;
+
+    let submenuEvents = 0;
+    settingsMenu.addEventListener(
+        ToolbarEvent.OPEN_SETTINGS_SUBMENU, () => submenuEvents++);
+
+    const timer = new MockTimer();
+    timer.install();
+    targetItem.dispatchEvent(new PointerEvent(
+        'pointerenter', {bubbles: true, cancelable: true, view: window}));
+    timer.tick(SUBMENU_SHOW_DELAY_MS + 10);
+    timer.uninstall();
+
+    assertEquals(0, submenuEvents);
+  });
+
+  test('with improved ui flag enabled', async () => {
+    visualBrowserProxy.readAnythingImprovedUiEnabled = true;
+    settingsMenu.isImmersiveMode = true;
+    await microtasksFinished();
+
+    const actionMenu = settingsMenu.$.lazyMenu.get();
+    const menuItems =
+        Array.from(actionMenu.querySelectorAll<HTMLButtonElement>('.menu-row'));
+    const ids = menuItems.map(item => item.id);
+    assertTrue(ids.includes(SettingsOption.APPEARANCE));
+    assertFalse(ids.includes(SettingsOption.COLOR));
+    assertFalse(ids.includes(SettingsOption.PRESENTATION));
+  });
+
+  test('links event is fired when links item is clicked', async () => {
     const actionMenu = settingsMenu.$.lazyMenu.get();
     const menuItems =
         Array.from(actionMenu.querySelectorAll<HTMLButtonElement>('.menu-row'));
     const targetItem = menuItems.find(item => item.id === SettingsOption.LINKS);
     assertTrue(!!targetItem);
 
-    let linksEventWasFired = false;
-    settingsMenu.addEventListener(
-        ToolbarEvent.LINKS, () => linksEventWasFired = true);
-    let linkEnabledTogled = false;
-    chrome.readingMode.onLinksEnabledToggled = () => linkEnabledTogled = true;
-
+    const whenFired = eventToPromise(ToolbarEvent.LINKS, settingsMenu);
     targetItem.click();
-    assertTrue(linksEventWasFired);
-    assertTrue(linkEnabledTogled);
+    await whenFired;
   });
 
-  test('images event is fired when images item is clicked', () => {
+  test('images event is fired when images item is clicked', async () => {
     const actionMenu = settingsMenu.$.lazyMenu.get();
     const menuItems =
         Array.from(actionMenu.querySelectorAll<HTMLButtonElement>('.menu-row'));
@@ -142,16 +182,69 @@ suite('SettingsMenuElement', () => {
         menuItems.find(item => item.id === SettingsOption.IMAGES);
     assertTrue(!!targetItem);
 
-    let imagesEventWasFired = false;
-    settingsMenu.addEventListener(
-        ToolbarEvent.IMAGES, () => imagesEventWasFired = true);
-    let imagesEnabledTogled = false;
-    chrome.readingMode.onImagesEnabledToggled = () => imagesEnabledTogled =
-        true;
-
+    const whenFired = eventToPromise(ToolbarEvent.IMAGES, settingsMenu);
     targetItem.click();
-    assertTrue(imagesEventWasFired);
-    assertTrue(imagesEnabledTogled);
+    await whenFired;
+  });
+
+  test('pin event is fired when pin item is clicked', async () => {
+    settingsMenu.isImmersiveMode = true;
+    await microtasksFinished();
+
+    const actionMenu = settingsMenu.$.lazyMenu.get();
+    const menuItems =
+        Array.from(actionMenu.querySelectorAll<HTMLButtonElement>('.menu-row'));
+    const targetItem =
+        menuItems.find(item => item.id === SettingsOption.PINNED_TO_TOOLBAR);
+    assertTrue(!!targetItem);
+
+    const whenFired = eventToPromise(ToolbarEvent.PIN, settingsMenu);
+    targetItem.click();
+    await whenFired;
+    assertEquals(0, visualBrowserProxy.getCallCount('togglePinState'));
+  });
+
+  test('images toggle is disabled when speech is active', async () => {
+    const actionMenu = settingsMenu.$.lazyMenu.get();
+    const menuItems =
+        Array.from(actionMenu.querySelectorAll<HTMLButtonElement>('.menu-row'));
+    const targetItem =
+        menuItems.find(item => item.id === SettingsOption.IMAGES);
+    assertTrue(!!targetItem);
+
+    settingsMenu.isSpeechActive = true;
+    await microtasksFinished();
+
+    assertTrue(targetItem.disabled);
+    const toggle = targetItem.querySelector('cr-toggle');
+    assertTrue(!!toggle);
+    assertTrue(toggle.disabled);
+
+    let fired = false;
+    settingsMenu.addEventListener(ToolbarEvent.IMAGES, () => fired = true);
+    targetItem.click();
+    assertFalse(fired);
+  });
+
+  test('links toggle is disabled when speech is active', async () => {
+    const actionMenu = settingsMenu.$.lazyMenu.get();
+    const menuItems =
+        Array.from(actionMenu.querySelectorAll<HTMLButtonElement>('.menu-row'));
+    const targetItem = menuItems.find(item => item.id === SettingsOption.LINKS);
+    assertTrue(!!targetItem);
+
+    settingsMenu.isSpeechActive = true;
+    await microtasksFinished();
+
+    assertTrue(targetItem.disabled);
+    const toggle = targetItem.querySelector('cr-toggle');
+    assertTrue(!!toggle);
+    assertTrue(toggle.disabled);
+
+    let fired = false;
+    settingsMenu.addEventListener(ToolbarEvent.LINKS, () => fired = true);
+    targetItem.click();
+    assertFalse(fired);
   });
 
   test('moving the mouse removes keyboard-nav class', () => {
@@ -159,13 +252,14 @@ suite('SettingsMenuElement', () => {
     actionMenu.classList.add(KEYBOARD_NAV_CLASS);
     assertTrue(actionMenu.classList.contains(KEYBOARD_NAV_CLASS));
 
-    actionMenu.dispatchEvent(new PointerEvent(
-        'pointerenter', {bubbles: true, cancelable: true, view: window}));
-    actionMenu.classList.remove(KEYBOARD_NAV_CLASS);
+    window.dispatchEvent(new PointerEvent(
+        'pointermove', {clientX: 10, clientY: 10, bubbles: true}));
+    assertFalse(actionMenu.classList.contains(KEYBOARD_NAV_CLASS));
   });
 
   test('mouse leave clears open timer', () => {
     const actionMenu = settingsMenu.$.lazyMenu.get();
+    actionMenu.classList.remove(KEYBOARD_NAV_CLASS);
     const menuItems =
         actionMenu.querySelectorAll<HTMLButtonElement>('.menu-row');
     const targetItem = menuItems[0];
@@ -208,18 +302,83 @@ suite('SettingsMenuElement', () => {
         assertTrue(!!targetItem);
         targetItem.click();
 
-        const whenFired =
+        let whenFired =
             eventToPromise(ToolbarEvent.CLOSE_SUBMENU_REQUESTED, settingsMenu);
         keyDownOn(settingsMenu, 0, undefined, 'Escape');
         await whenFired;
 
         targetItem.click();
+        whenFired =
+            eventToPromise(ToolbarEvent.CLOSE_SUBMENU_REQUESTED, settingsMenu);
         keyDownOn(settingsMenu, 0, undefined, 'ArrowLeft');
         await whenFired;
       });
 
+  test(
+      'pressing escape with mouse over main menu does not reopen submenu',
+      async () => {
+        const actionMenu = settingsMenu.$.lazyMenu.get();
+        actionMenu.classList.remove(KEYBOARD_NAV_CLASS);
+        const menuItems =
+            Array.from(actionMenu.querySelectorAll<HTMLElement>('.menu-row'));
+        const fontItem =
+            menuItems.find(item => item.id === SettingsOption.FONT);
+        const colorItem =
+            menuItems.find(item => item.id === SettingsOption.COLOR);
+        assertTrue(!!fontItem);
+        assertTrue(!!colorItem);
+
+        // Open the font submenu.
+        fontItem.click();
+
+        const timer = new MockTimer();
+        timer.install();
+
+        // Simulate the mouse hovering over a main menu item before Escape is
+        // pressed.
+        colorItem.dispatchEvent(new PointerEvent('pointerenter', {
+          clientX: 15,
+          clientY: 15,
+          bubbles: true,
+          cancelable: true,
+          view: window,
+        }));
+
+        let submenuOpenedAfterEscape = false;
+        settingsMenu.addEventListener(
+            ToolbarEvent.OPEN_SETTINGS_SUBMENU, () => {
+              submenuOpenedAfterEscape = true;
+            });
+
+        const whenClosed =
+            eventToPromise(ToolbarEvent.CLOSE_SUBMENU_REQUESTED, settingsMenu);
+        keyDownOn(settingsMenu, 0, undefined, 'Escape');
+        await whenClosed;
+
+        // Simulate synthetic pointer events on the stationary cursor after the
+        // submenu closes.
+        colorItem.dispatchEvent(new PointerEvent('pointerenter', {
+          clientX: 15,
+          clientY: 15,
+          bubbles: true,
+          cancelable: true,
+          view: window,
+        }));
+        colorItem.dispatchEvent(new PointerEvent('pointermove', {
+          clientX: 15,
+          clientY: 15,
+          bubbles: true,
+        }));
+
+        timer.tick(SUBMENU_SHOW_DELAY_MS + 10);
+        timer.uninstall();
+
+        assertFalse(submenuOpenedAfterEscape);
+      });
+
   test('closing the menu prevents open timer to be fired', () => {
     const actionMenu = settingsMenu.$.lazyMenu.get();
+    actionMenu.classList.remove(KEYBOARD_NAV_CLASS);
     const menuItems =
         Array.from(actionMenu.querySelectorAll<HTMLElement>('.menu-row'));
     const targetItem =
@@ -227,16 +386,17 @@ suite('SettingsMenuElement', () => {
     assertTrue(!!targetItem);
 
     let openSubmenuWasFiredAfterClose = false;
-    actionMenu.addEventListener(ToolbarEvent.OPEN_SETTINGS_SUBMENU, () => {
+    settingsMenu.addEventListener(ToolbarEvent.OPEN_SETTINGS_SUBMENU, () => {
       openSubmenuWasFiredAfterClose = true;
     });
 
     const timer = new MockTimer();
+    timer.install();
     targetItem.dispatchEvent(new PointerEvent(
         'pointerenter', {bubbles: true, cancelable: true, view: window}));
-    timer.tick(SUBMENU_SHOW_DELAY_MS - 1);
-    actionMenu.close();
-    timer.tick(1);
+    timer.tick(MENU_SHOW_DELAY_MS - 1);
+    settingsMenu.close();
+    timer.tick(MENU_SHOW_DELAY_MS + 1);
 
     assertFalse(openSubmenuWasFiredAfterClose);
     timer.uninstall();
@@ -283,8 +443,10 @@ suite('SettingsMenuElement', () => {
   });
 
   test('forward arrow is ignored when focus is on previewplaybutton', () => {
-    // Pretend we are in Voice Selection submenu.
-    settingsMenu['currentOpenId_'] = SettingsOption.VOICE_SELECTION;
+    // Open Voice Selection submenu.
+    const voiceItem = settingsMenu.$.lazyMenu.get().querySelector<HTMLButtonElement>(
+        `#${SettingsOption.VOICE_SELECTION}`)!;
+    voiceItem.click();
 
     // Move focus away from settings menu row.
     const dummySubmenuElement = document.createElement('button');
@@ -304,44 +466,7 @@ suite('SettingsMenuElement', () => {
     assertFalse(event.defaultPrevented, 'Should not have canceled the event');
   });
 
-
-  test(
-      'links toggle is hidden when readability is on but links are off',
-      async () => {
-        chrome.readingMode.isReadabilityEnabled = true;
-        chrome.readingMode.isReadabilityWithLinksEnabled = false;
-        settingsMenu.settingsPrefs = {...settingsMenu.settingsPrefs};
-        await microtasksFinished();
-
-        assertFalse(!!queryLinksToggle());
-      });
-
-  test(
-      'links toggle is shown when readability is on and links are on',
-      async () => {
-        chrome.readingMode.isReadabilityEnabled = true;
-        chrome.readingMode.isReadabilityWithLinksEnabled = true;
-        settingsMenu.settingsPrefs = {...settingsMenu.settingsPrefs};
-        await microtasksFinished();
-
-        assertTrue(!!queryLinksToggle());
-      });
-
-  test('links toggle is shown when readability is off', async () => {
-    chrome.readingMode.isReadabilityEnabled = false;
-    chrome.readingMode.isReadabilityWithLinksEnabled = false;
-    settingsMenu.settingsPrefs = {...settingsMenu.settingsPrefs};
-    await microtasksFinished();
-
-    assertTrue(!!queryLinksToggle());
-  });
-
-  test('links toggle has separator when visible', async () => {
-    chrome.readingMode.isReadabilityEnabled = true;
-    chrome.readingMode.isReadabilityWithLinksEnabled = true;
-    settingsMenu.settingsPrefs = {...settingsMenu.settingsPrefs};
-    await microtasksFinished();
-
+  test('links toggle has separator when visible', () => {
     const linksToggle = queryLinksToggle();
     assertTrue(!!linksToggle);
     const previous = linksToggle.previousElementSibling;
@@ -350,28 +475,6 @@ suite('SettingsMenuElement', () => {
     assertTrue(previous.classList.contains('separator'));
   });
 
-  test('images toggle has separator when links hidden', async () => {
-    chrome.readingMode.isReadabilityEnabled = true;
-    chrome.readingMode.isReadabilityWithLinksEnabled = false;
-    chrome.readingMode.imagesFeatureEnabled = true;
-    settingsMenu.settingsPrefs = {...settingsMenu.settingsPrefs};
-    await microtasksFinished();
-
-    const linksToggle = queryLinksToggle();
-    assertFalse(!!linksToggle);
-
-    const actionMenu = settingsMenu.$.lazyMenu.get();
-    const menuItems =
-        Array.from(actionMenu.querySelectorAll<HTMLButtonElement>('.menu-row'));
-    const imagesToggle =
-        menuItems.find(item => item.id === SettingsOption.IMAGES);
-    assertTrue(!!imagesToggle);
-
-    const previous = imagesToggle.previousElementSibling;
-    assertTrue(!!previous);
-    assertEquals('HR', previous.tagName);
-    assertTrue(previous.classList.contains('separator'));
-  });
 
   test('menu items have correct aria-haspopup attribute', () => {
     const actionMenu = settingsMenu.$.lazyMenu.get();
@@ -389,40 +492,43 @@ suite('SettingsMenuElement', () => {
     assertEquals('false', linksItem.getAttribute('aria-haspopup'));
   });
 
-  test('pinned toggle has separator when links and images hidden', async () => {
-    chrome.readingMode.isReadabilityEnabled = true;
-    chrome.readingMode.isReadabilityWithLinksEnabled = false;
-    chrome.readingMode.imagesFeatureEnabled = false;
-    settingsMenu.isImmersiveMode = true;
-    settingsMenu.settingsPrefs = {...settingsMenu.settingsPrefs};
+  test('menu items have correct aria-expanded attribute', async () => {
+    const actionMenu = settingsMenu.$.lazyMenu.get();
+    let menuItems =
+        Array.from(actionMenu.querySelectorAll<HTMLButtonElement>('.menu-row'));
+
+    // Submenu toggles should have aria-expanded false by default.
+    let fontItem = menuItems.find(item => item.id === SettingsOption.FONT);
+    assertTrue(!!fontItem);
+    assertEquals('false', fontItem.getAttribute('aria-expanded'));
+
+    // Toggles that are not submenus shouldn't have aria-expanded attribute.
+    const linksItem = menuItems.find(item => item.id === SettingsOption.LINKS);
+    assertTrue(!!linksItem);
+    assertFalse(linksItem.hasAttribute('aria-expanded'));
+
+    // Open the font submenu.
+    const whenFired =
+        eventToPromise(ToolbarEvent.OPEN_SETTINGS_SUBMENU, settingsMenu);
+    fontItem.click();
+    await whenFired;
+    await whenAttributeIs(fontItem, 'aria-expanded', 'true');
     await microtasksFinished();
 
-    const linksToggle = queryLinksToggle();
-    assertFalse(!!linksToggle);
-
-    const actionMenu = settingsMenu.$.lazyMenu.get();
-    const menuItems =
+    menuItems =
         Array.from(actionMenu.querySelectorAll<HTMLButtonElement>('.menu-row'));
-    const imagesToggle =
-        menuItems.find(item => item.id === SettingsOption.IMAGES);
-    assertFalse(!!imagesToggle);
-
-    const pinnedToggle =
-        menuItems.find(item => item.id === SettingsOption.PINNED_TO_TOOLBAR);
-    assertTrue(!!pinnedToggle);
-
-    const previous = pinnedToggle.previousElementSibling;
-    assertTrue(!!previous);
-    assertEquals('HR', previous.tagName);
-    assertTrue(previous.classList.contains('separator'));
+    fontItem = menuItems.find(item => item.id === SettingsOption.FONT)!;
+    // The font item should now be expanded.
+    assertEquals('true', fontItem.getAttribute('aria-expanded'));
+    // Another submenu should still not be expanded.
+    const letterSpacingItem =
+        menuItems.find(item => item.id === SettingsOption.LETTER_SPACING);
+    assertTrue(!!letterSpacingItem);
+    assertEquals('false', letterSpacingItem.getAttribute('aria-expanded'));
   });
 
   test('only first toggle has separator', async () => {
-    chrome.readingMode.isReadabilityEnabled = true;
-    chrome.readingMode.isReadabilityWithLinksEnabled = true;
-    chrome.readingMode.imagesFeatureEnabled = true;
     settingsMenu.isImmersiveMode = true;
-    settingsMenu.settingsPrefs = {...settingsMenu.settingsPrefs};
     await microtasksFinished();
 
     const linksToggle = queryLinksToggle();
@@ -450,4 +556,228 @@ suite('SettingsMenuElement', () => {
     assertTrue(!!pinnedPrevious);
     assertNotEquals('HR', pinnedPrevious.tagName);
   });
+
+  test(
+      'improved ui menu requires isReadAnythingImprovedUiEnabled', async () => {
+        visualBrowserProxy.readAnythingImprovedUiEnabled = true;
+        settingsMenu.remove();
+        await createSettingsMenu();
+
+        let actionMenu = settingsMenu.$.lazyMenu.get();
+        let menuItems = Array.from(
+            actionMenu.querySelectorAll<HTMLButtonElement>('.menu-row'));
+
+        assertTrue(
+            !!menuItems.find(item => item.id === SettingsOption.APPEARANCE));
+        assertTrue(!menuItems.find(item => item.id === SettingsOption.COLOR));
+
+        visualBrowserProxy.readAnythingImprovedUiEnabled = false;
+        settingsMenu.remove();
+        await createSettingsMenu();
+
+        actionMenu = settingsMenu.$.lazyMenu.get();
+        menuItems = Array.from(
+            actionMenu.querySelectorAll<HTMLButtonElement>('.menu-row'));
+        assertTrue(
+            !menuItems.find(item => item.id === SettingsOption.APPEARANCE));
+        assertTrue(!!menuItems.find(item => item.id === SettingsOption.COLOR));
+      });
+
+  test('LINE_FOCUS uses tools label and icon with improved ui', async () => {
+    visualBrowserProxy.readAnythingImprovedUiEnabled = true;
+    settingsMenu.remove();
+    await createSettingsMenu();
+
+    let actionMenu = settingsMenu.$.lazyMenu.get();
+    let menuItems = Array.from(
+        actionMenu.querySelectorAll<HTMLButtonElement>('.menu-row'));
+    let lineFocusItem =
+        menuItems.find(item => item.id === SettingsOption.LINE_FOCUS);
+    assertTrue(!!lineFocusItem);
+
+    let icon = lineFocusItem.querySelector('cr-icon');
+    assertTrue(!!icon);
+    assertEquals(icon.icon, 'read-anything:service_toolbox');
+
+    let title = lineFocusItem.querySelector('.label');
+    assertTrue(!!title);
+    assertEquals(
+        title.textContent.trim(), loadTimeData.getString('toolsLabel'));
+
+    visualBrowserProxy.readAnythingImprovedUiEnabled = false;
+    settingsMenu.remove();
+    await createSettingsMenu();
+
+    actionMenu = settingsMenu.$.lazyMenu.get();
+    menuItems = Array.from(
+        actionMenu.querySelectorAll<HTMLButtonElement>('.menu-row'));
+    lineFocusItem =
+        menuItems.find(item => item.id === SettingsOption.LINE_FOCUS);
+    assertTrue(!!lineFocusItem);
+
+    icon = lineFocusItem.querySelector('cr-icon');
+    assertTrue(!!icon);
+    const expectedIcon = loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+        'read-anything:wb-incandescent' :
+        'read-anything:line-focus-old';
+    assertEquals(icon.icon, expectedIcon);
+
+    title = lineFocusItem.querySelector('.label');
+    assertTrue(!!title);
+    assertEquals(
+        title.textContent.trim(), loadTimeData.getString('lineFocusLabel'));
+  });
+
+  test('translate action fires event when clicked', async () => {
+    visualBrowserProxy.translateEntryPointEnabled = true;
+    settingsMenu.remove();
+    await createSettingsMenu();
+
+    const actionMenu = settingsMenu.$.lazyMenu.get();
+    const menuItems =
+        Array.from(actionMenu.querySelectorAll<HTMLButtonElement>('.menu-row'));
+    const translateItem = menuItems.find(
+        item => item.id === SettingsOption.TRANSLATION_REQUESTED);
+    assertTrue(!!translateItem);
+
+    const whenFired =
+        eventToPromise(ToolbarEvent.TRANSLATION_REQUESTED, settingsMenu);
+    translateItem.click();
+    await whenFired;
+    assertFalse(actionMenu.open);
+  });
+
+  test('clicking translate closes open submenu', async () => {
+    visualBrowserProxy.translateEntryPointEnabled = true;
+    settingsMenu.remove();
+    await createSettingsMenu();
+
+    const actionMenu = settingsMenu.$.lazyMenu.get();
+    const menuItems =
+        Array.from(actionMenu.querySelectorAll<HTMLButtonElement>('.menu-row'));
+    const fontItem = menuItems.find(item => item.id === SettingsOption.FONT);
+    const translateItem = menuItems.find(
+        item => item.id === SettingsOption.TRANSLATION_REQUESTED);
+    assertTrue(!!fontItem);
+    assertTrue(!!translateItem);
+
+    // Click fontItem to open its submenu.
+    const whenSubmenuOpened =
+        eventToPromise(ToolbarEvent.OPEN_SETTINGS_SUBMENU, settingsMenu);
+    fontItem.click();
+    await whenSubmenuOpened;
+    await microtasksFinished();
+
+    const whenFired = eventToPromise<CustomEvent<{previousId: SettingsOption}>>(
+        ToolbarEvent.CLOSE_SUBMENU_REQUESTED, settingsMenu);
+
+    // Now click the Translate action item.
+    translateItem.click();
+    const event = await whenFired;
+    assertEquals(SettingsOption.FONT, event.detail.previousId);
+  });
+
+  test('send feedback action fires event when clicked', async () => {
+    contentBrowserProxy.sendFeedbackEnabled = true;
+    settingsMenu.remove();
+    await createSettingsMenu();
+
+    const actionMenu = settingsMenu.$.lazyMenu.get();
+    const menuItems =
+        Array.from(actionMenu.querySelectorAll<HTMLButtonElement>('.menu-row'));
+    const feedbackItem =
+        menuItems.find(item => item.id === SettingsOption.SEND_FEEDBACK);
+    assertTrue(!!feedbackItem);
+
+    const whenFired = eventToPromise(ToolbarEvent.SEND_FEEDBACK, settingsMenu);
+    feedbackItem.click();
+    await whenFired;
+    assertEquals(
+        ReadAnythingSettingsAction.SEND_FEEDBACK_ACTION,
+        await metrics.whenCalled('recordSettingsAction'));
+    assertFalse(actionMenu.open);
+  });
+
+  test('clicking send feedback closes open submenu', async () => {
+    visualBrowserProxy.readAnythingImprovedUiEnabled = true;
+    contentBrowserProxy.sendFeedbackEnabled = true;
+    settingsMenu.remove();
+    await createSettingsMenu();
+
+    const actionMenu = settingsMenu.$.lazyMenu.get();
+    const menuItems =
+        Array.from(actionMenu.querySelectorAll<HTMLButtonElement>('.menu-row'));
+    const appearanceItem =
+        menuItems.find(item => item.id === SettingsOption.APPEARANCE);
+    const feedbackItem =
+        menuItems.find(item => item.id === SettingsOption.SEND_FEEDBACK);
+    assertTrue(!!appearanceItem);
+    assertTrue(!!feedbackItem);
+
+    // Click appearanceItem to open its submenu.
+    const whenSubmenuOpened =
+        eventToPromise(ToolbarEvent.OPEN_SETTINGS_SUBMENU, settingsMenu);
+    appearanceItem.click();
+    await whenSubmenuOpened;
+    await microtasksFinished();
+
+    const whenFired = eventToPromise<CustomEvent<{previousId: SettingsOption}>>(
+        ToolbarEvent.CLOSE_SUBMENU_REQUESTED, settingsMenu);
+
+    // Now click the Send Feedback action item.
+    feedbackItem.click();
+    const event = await whenFired;
+    assertEquals(SettingsOption.APPEARANCE, event.detail.previousId);
+  });
+
+  test(
+      'send feedback action does not show when sendFeedbackEnabled is false',
+      async () => {
+        contentBrowserProxy.sendFeedbackEnabled = false;
+        settingsMenu.remove();
+        await createSettingsMenu();
+
+        let actionMenu = settingsMenu.$.lazyMenu.get();
+        let menuItems = Array.from(
+            actionMenu.querySelectorAll<HTMLButtonElement>('.menu-row'));
+        assertFalse(
+            menuItems.some(item => item.id === SettingsOption.SEND_FEEDBACK));
+
+        visualBrowserProxy.readAnythingImprovedUiEnabled = true;
+        settingsMenu.remove();
+        await createSettingsMenu();
+
+        actionMenu = settingsMenu.$.lazyMenu.get();
+        menuItems = Array.from(
+            actionMenu.querySelectorAll<HTMLButtonElement>('.menu-row'));
+        assertFalse(
+            menuItems.some(item => item.id === SettingsOption.SEND_FEEDBACK));
+      });
+
+  test(
+      'send feedback action does not show when canShowFeedback is false',
+      async () => {
+        contentBrowserProxy.sendFeedbackEnabled = true;
+        loadTimeData.overrideValues({canShowFeedback: false});
+        settingsMenu.remove();
+        await createSettingsMenu();
+
+        let actionMenu = settingsMenu.$.lazyMenu.get();
+        let menuItems = Array.from(
+            actionMenu.querySelectorAll<HTMLButtonElement>('.menu-row'));
+        assertFalse(
+            menuItems.some(item => item.id === SettingsOption.SEND_FEEDBACK));
+
+        visualBrowserProxy.readAnythingImprovedUiEnabled = true;
+        settingsMenu.remove();
+        await createSettingsMenu();
+
+        actionMenu = settingsMenu.$.lazyMenu.get();
+        menuItems = Array.from(
+            actionMenu.querySelectorAll<HTMLButtonElement>('.menu-row'));
+        assertFalse(
+            menuItems.some(item => item.id === SettingsOption.SEND_FEEDBACK));
+
+        loadTimeData.overrideValues({canShowFeedback: true});
+      });
 });

@@ -9,25 +9,18 @@
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
 #include "components/search_engines/search_engine_choice/search_engine_choice_service.h"
+#include "components/search_engines/search_engine_settings_data_provider.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/search_engines/template_url_service_observer.h"
+#include "third_party/jni_zero/jni_zero.h"
+#include "url/gurl.h"
 
 // Android wrapper of the TemplateUrlService which provides access from the Java
 // layer. Note that on Android, there's only a single profile, and therefore
 // a single instance of this wrapper.
 class TemplateUrlServiceAndroid : public TemplateURLServiceObserver {
  public:
-  // Defines the category of template URLs to be displayed in different UI
-  // sections. The values are shared with
-  // org.chromium.components.search_engines.TemplateUrlService.
-  //
-  // GENERATED_JAVA_ENUM_PACKAGE: org.chromium.components.search_engines
-  enum class TemplateUrlCategory {
-    kDefault = 0,
-    kActiveSiteSearch = 1,
-    kInactiveSiteSearch = 2,
-    kExtension = 3,
-  };
+  using TemplateUrlCategory = search_engines::TemplateUrlCategory;
 
   explicit TemplateUrlServiceAndroid(TemplateURLService* template_url_service);
 
@@ -64,12 +57,17 @@ class TemplateUrlServiceAndroid : public TemplateURLServiceObserver {
   base::android::ScopedJavaLocalRef<jobject> GetComposeplateUrl(
       JNIEnv* env,
       const base::android::JavaRef<jobject>& obj);
+  GURL ExpandUrlTemplate(const std::string& url_template,
+                         const std::u16string& query);
   base::android::ScopedJavaLocalRef<jobject> GetUrlForContextualSearchQuery(
       JNIEnv* env,
       const base::android::JavaRef<jstring>& jquery,
       const base::android::JavaRef<jstring>& jalternate_term,
       bool jshould_prefetch,
       const base::android::JavaRef<jstring>& jprotocol_version);
+  base::android::ScopedJavaLocalRef<jobject> GetTemplateUrlForKeyword(
+      JNIEnv* env,
+      const std::u16string& keyword);
   base::android::ScopedJavaLocalRef<jstring> GetSearchEngineUrlFromTemplateUrl(
       JNIEnv* env,
       const base::android::JavaRef<jstring>& jkeyword);
@@ -111,15 +109,16 @@ class TemplateUrlServiceAndroid : public TemplateURLServiceObserver {
                         const std::u16string& keyword,
                         const std::u16string& short_name,
                         const std::u16string& new_keyword,
-                        const std::string& search_url);
+                        const std::string& display_url);
 
-  // Adds a search engine with the given attributes. Returns true if the search
-  // engine was successfully added, false if the search engine with the given
-  // keyword already exists or failed to add internally.
+  // Adds a search engine with the given attributes. The new search engine is
+  // active by default. Returns true if the search engine was successfully
+  // added, false if the search engine with the given keyword already exists or
+  // failed to add internally.
   bool AddSearchEngine(JNIEnv* env,
                        const std::u16string& short_name,
                        const std::u16string& keyword,
-                       const std::string& search_url);
+                       const std::string& display_url);
 
   // Returns true if the value of |new_name| is a valid search engine name to
   // use.
@@ -165,14 +164,15 @@ class TemplateUrlServiceAndroid : public TemplateURLServiceObserver {
       JNIEnv* env,
       const base::android::JavaRef<jobject>& template_url_list_obj);
 
-  // Get the available search engines filtered by |category|.
-  std::vector<const TemplateURL*> GetTemplateUrlsByCategory(
-      JNIEnv* env,
-      TemplateUrlCategory category);
+  // Creates a SearchEngineSettingsDataProvider owned by the Java caller.
+  jni_zero::JniUniquePtr<search_engines::SearchEngineSettingsDataProvider>
+  CreateSettingsDataProvider(JNIEnv* env);
 
   // Get current default search engine.
   base::android::ScopedJavaLocalRef<jobject> GetDefaultSearchEngine(
       JNIEnv* env);
+
+  std::u16string GetDisplayUrl(JNIEnv* env, int64_t template_url_ptr);
 
   // Get the image search url and the post content.
   base::android::ScopedJavaLocalRef<jobjectArray> GetImageUrlAndPostContent(
@@ -187,8 +187,6 @@ class TemplateUrlServiceAndroid : public TemplateURLServiceObserver {
  private:
   FRIEND_TEST_ALL_PREFIXES(TemplateUrlServiceAndroidUnitTest,
                            FilterUserSelectableTemplateUrls);
-  FRIEND_TEST_ALL_PREFIXES(TemplateUrlServiceAndroidUnitTest,
-                           FilterTemplateUrlsByCategory);
 
   bool IsDefaultSearchEngineGoogle();
 
@@ -201,11 +199,6 @@ class TemplateUrlServiceAndroid : public TemplateURLServiceObserver {
   // that should be selectable by the user as their primary Search Engine.
   static std::vector<raw_ptr<TemplateURL>> FilterUserSelectableTemplateUrls(
       std::vector<raw_ptr<TemplateURL, VectorExperimental>> template_urls);
-
-  std::vector<const TemplateURL*> FilterTemplateUrlsByCategory(
-      const std::vector<raw_ptr<TemplateURL, VectorExperimental>>&
-          template_urls,
-      TemplateUrlCategory category);
 
   base::android::ScopedJavaGlobalRef<jobject> java_ref_;
 

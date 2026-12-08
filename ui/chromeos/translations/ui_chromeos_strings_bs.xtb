@@ -7,7 +7,6 @@
 <translation id="1049926623896334335">Word dokument</translation>
 <translation id="1056775291175587022">Nema mreže</translation>
 <translation id="1056898198331236512">Upozorenje</translation>
-<translation id="1060368002126861100">Da otvorite fajlove pomoću aplikacije <ph name="APP_NAME" />, najprije ih premjestite u folder Windows fajlova.</translation>
 <translation id="1062407476771304334">Zamijeni</translation>
 <translation id="1119383441774809183">Prikaži poruke</translation>
 <translation id="1119447706177454957">Interna greška</translation>
@@ -30,6 +29,7 @@
 <translation id="1209796539517632982">Serveri s automatskim nazivima</translation>
 <translation id="1210831758834677569">laoški</translation>
 <translation id="1221555006497674479">Malo je prostora za pohranu. Preostalo je <ph name="REMAINING_PERCENTAGE" />% od <ph name="TOTAL_SPACE" /> dijeljene pohrane na disku.</translation>
+<translation id="1239594683407221485">Istražite sadržaj uređaja u aplikaciji Fajlovi.</translation>
 <translation id="1243314992276662751">Otpremi</translation>
 <translation id="1249250836236328755">Žanr</translation>
 <translation id="1254593899333212300">Direktna internetska veza</translation>
@@ -41,6 +41,7 @@
 <translation id="1306130176943817227">Nije moguće izbrisati. Stavka se koristi.</translation>
 <translation id="1307931752636661898">Nije moguće prikazati Linux fajlove</translation>
 <translation id="1313405956111467313">Automatsko konfiguriranje proksi servera</translation>
+<translation id="1340527397989195812">Napravite sigurnosnu kopiju medija s uređaja koristeći aplikaciju Files.</translation>
 <translation id="134645005685694099">Na uređaju nema dovoljno prostora za pohranu da sinhronizacija fajlova ostane uključena. Novi fajlovi se više neće automatski sinhronizirati.</translation>
 <translation id="1353686479385938207"><ph name="PROVIDER_NAME" />:<ph name="NETWORK_NAME" /></translation>
 <translation id="1358735829858566124">Fajl ili direktorij se ne može koristiti.</translation>
@@ -53,10 +54,11 @@
 <translation id="1399511500114202393">Nema korisničkog certifikata</translation>
 <translation id="1403008701842173542">Svugdje</translation>
 <translation id="1404323374378969387">norveški</translation>
-<translation id="1433628812591023318">Da ispustite fajlove u Parallels Desktop, fajl se mora premjestiti u fajlove Windowsa.</translation>
-<translation id="1435838927755162558">Dijeljenje foldera pomoću aplikacije Parallels Desktop</translation>
+<translation id="1408504635543854729">Istražite sadržaj uređaja u aplikaciji Files. Administrator ograničava sadržaj i ne možete ga izmijeniti.</translation>
+<translation id="1412476183660741812">Potpisani web paket</translation>
 <translation id="1439919885608649279">Osoba s cvijećem</translation>
 <translation id="1458457385801829801">Izbaci <ph name="TARGET_NAME" /></translation>
+<translation id="1464781208867302907">Da pristupite postavkama uređaja, otvorite Postavke.</translation>
 <translation id="146691674290220697">Kopiranje <ph name="NUMBER_OF_FILES" /> fajl(ov)a nije uspjelo jer su šifrirani.</translation>
 <translation id="1471718551822868769">slovački</translation>
 <translation id="1482884275703521657">finski</translation>
@@ -71,6 +73,7 @@
 <translation id="1577977504532381335">Pregledajte pravila administratora</translation>
 <translation id="158849752021629804">Potrebna je matična mreža</translation>
 <translation id="1589128298353575783"><ph name="NUMBER_OF_PB" /> PB</translation>
+<translation id="1593594475886691512">Formatiranje...</translation>
 <translation id="1601786938618212857">ZIP</translation>
 <translation id="1620510694547887537">Kamera</translation>
 <translation id="162175252992296058">portugalski s međunarodnom SAD tastaturom</translation>
@@ -126,6 +129,7 @@
 <translation id="2001796770603320721">Upravljajte na Disku</translation>
 <translation id="2004942826429452291">Fajlovi će se pohraniti u oblaku i na ovom Chromebooku.</translation>
 <translation id="2009067268969781306">Formatiranjem diska ćete izbrisati sve podatke koji su na njemu pohranjeni. Ova radnja se ne može poništiti.</translation>
+<translation id="2018352199541442911">Žao nam je, vaš eksterni uređaj za pohranu nije trenutno podržan.</translation>
 <translation id="2025955442973426285">tigrinja</translation>
 <translation id="2029385776150020336">američki prošireni</translation>
 <translation id="2037845485764049925">ruski</translation>
@@ -148,6 +152,7 @@
 <translation id="2142680004883808240">ruski s fonetskom tastaturom YaZHert</translation>
 <translation id="2143778271340628265">Ručna konfiguracija proksi servera</translation>
 <translation id="2148716181193084225">Danas</translation>
+<translation id="2148756636027685713">Formatiranje je završeno</translation>
 <translation id="2161573825856688200">Google projekat</translation>
 <translation id="2163152940313951844">Nevažeći znak: <ph name="CHARACTER_NAME" /></translation>
 <translation id="2178056538281447670">Microsoft 365</translation>
@@ -193,6 +198,7 @@
 <translation id="2468402215065996499">Tamagoči</translation>
 <translation id="2468470447085858632">Pristupajte fajlovima s Google Diska offline uz sinhronizaciju fajlova</translation>
 <translation id="2470939964922472929">Pogrešan PIN je unesen previše puta. Da postavite novi PIN, unesite lični kôd za deblokiranje (PUK) od osam cifara koji pruža vaš mobilni operater.</translation>
+<translation id="249113932447298600">Žao nam je, uređaj <ph name="DEVICE_LABEL" /> trenutno nije podržan.</translation>
 <translation id="2500392669976258912">gudžarati fonetski</translation>
 <translation id="2515586267016047495">Alt</translation>
 <translation id="2517472476991765520">Skeniraj</translation>
@@ -215,17 +221,19 @@
 <translation id="2653059201992392941">Broj preostalih pokušaja: <ph name="RETRIES" /></translation>
 <translation id="2663066752008346276">burmanski/mijanmarski s mijansan tastaturom</translation>
 <translation id="2664412712123763093">Lokacija fajla</translation>
+<translation id="2665919335226618153">O, ne! Došlo je do greške prilikom formatiranja.</translation>
 <translation id="2672394942808662069">kanadski višejezični</translation>
 <translation id="2707357721402813583">irski</translation>
 <translation id="2708477391501452176">francuski BÉPO</translation>
 <translation id="2719020180254996569">Mreža <ph name="NETWORK_INDEX" /> od <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="CONNECTION_STATUS" />, detalji</translation>
 <translation id="2724954091494693138">turski s tastaturom F</translation>
+<translation id="2727633948226935816">Ne podsjećaj me ponovo</translation>
 <translation id="2728450421877450246">francuski</translation>
 <translation id="2732288874651063549">Upravljajte dijeljenjem s virtuelnom mašinom <ph name="VM_NAME" /></translation>
 <translation id="2732839045120506979">vijetnamski VNI</translation>
-<translation id="2735623501230989521">Odobrite da Parallels Desktop pristupa fajlovima u folderu <ph name="FOLDER_NAME" /></translation>
 <translation id="2764206540577097904">Iskoristili ste svu individualnu pohranu Google Workspacea.</translation>
 <translation id="2771816809568414714">Sir</translation>
+<translation id="2783909841122647548">Instalacije Debian paketa više nisu podržane. <ph name="BEGIN_LINK" />Saznajte više<ph name="END_LINK" /></translation>
 <translation id="2802583107108007218">Saznajte više o ovim ograničenjima</translation>
 <translation id="2803375539583399270">Unesite PIN</translation>
 <translation id="2817444452774702982">gruzijski</translation>
@@ -255,7 +263,6 @@
 <translation id="303198083543495566">Geografija</translation>
 <translation id="3044404008258011032">Da vratite ove stavke, prevucite ih u novi folder izvan otpada. Izvorni folder "<ph name="PARENT_FOLDER_NAME" />" ovih stavki je izbrisan.</translation>
 <translation id="3047197340186497470">kineski dayi</translation>
-<translation id="3067790092342515856">Windows fajlovi</translation>
 <translation id="3083975830683400843">Uređaji Chromebit</translation>
 <translation id="3085752524577180175">Host računar za SOCKS</translation>
 <translation id="3091469289665833668">rumunski</translation>
@@ -287,9 +294,11 @@
 <translation id="3293023191599135697">WEP mreže nisu podržane</translation>
 <translation id="3295006446256079333">Ovaj obim</translation>
 <translation id="3295357220137379386">Uređaj je zauzet</translation>
+<translation id="3305389145870741612">Postupak formatiranja može potrajati nekoliko sekundi. Pričekajte.</translation>
 <translation id="3307875152560779385">ukrajinski</translation>
 <translation id="3326821416087822643">Kreiranje zip arhive <ph name="FILE_NAME" />…</translation>
 <translation id="3335337277364016868">Godina snimanja</translation>
+<translation id="3348038390189153836">Otkriven je uklonjivi uređaj</translation>
 <translation id="3353984535370177728">Odaberite folder za otpremanje</translation>
 <translation id="3356580349448036450">Završi</translation>
 <translation id="3358452157379365236">Gitara</translation>
@@ -315,7 +324,6 @@
 <translation id="3529424493985988200">Kontaktirajte administratora za detalje.</translation>
 <translation id="3548125359243647069">Previše puta je unet pogrešan PIN.</translation>
 <translation id="3549797760399244642">Idite na drive.google.com...</translation>
-<translation id="3553048479571901246">Da otvorite fajlove pomoću aplikacije <ph name="APP_NAME" />, najprije ih kopirajte u folder Windows fajlova.</translation>
 <translation id="3556731189587832921">engleski (SAD) s međunarodnom tastaturom za PC</translation>
 <translation id="3557414470514932909">Premještanje fajla <ph name="FILE_NAME" /> u otpad</translation>
 <translation id="3560848236447534728">armenski fonetski</translation>
@@ -369,6 +377,7 @@
 <translation id="3971140002794351170">Preuzimanje profila mobilnog uređaja, mreža <ph name="NETWORK_INDEX" /> od <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="NETWORK_PROVIDER_NAME" /></translation>
 <translation id="3973925058222872294">engleski (UK)</translation>
 <translation id="3975895378829046965">bengalski fonetski</translation>
+<translation id="3983764759749072418">Aplikacije iz Play trgovine imaju pristup ovom uređaju.</translation>
 <translation id="3999574733850440202">Nedavno otvoreni Microsoft fajlovi su premješteni na OneDrive</translation>
 <translation id="4002066346123236978">Naslov</translation>
 <translation id="4017788180641807848">engleski (SAD) s Workman tastaturom</translation>
@@ -394,6 +403,7 @@
 <translation id="421017592316736757">Za pristup ovom fajlu morate biti na mreži</translation>
 <translation id="4212740939091998969">Folder s nazivom "<ph name="FOLDER_NAME" />" već postoji. Odaberite drugi naziv fajla.</translation>
 <translation id="4218274196133425560">Uklanjanje izuzetka za <ph name="HOST_NAME" /></translation>
+<translation id="4242533952199664413">Otvori postavke</translation>
 <translation id="4261901459838235729">Google prezentacija</translation>
 <translation id="4277536868133419688">Filter <ph name="FILTER_NAME" /> je uključen.</translation>
 <translation id="4290535918735525311">1 folder se dijeli s Linuxom</translation>
@@ -434,7 +444,6 @@
 <translation id="4477002475007461989">rumunski</translation>
 <translation id="4508265954913339219">Aktivacija nije uspjela</translation>
 <translation id="4509667233588080747">engleski (SAD) s Workman međunarodnom tastaturom</translation>
-<translation id="4527800702232535228">Ovaj folder se dijeli s aplikacijom Parallels Desktop</translation>
 <translation id="4552678318981539154">Kupite dodatni prostor za pohranu</translation>
 <translation id="4552759165874948005">Mreža <ph name="NETWORK_TYPE" />, jačina signala <ph name="SIGNAL_STRENGTH" />%</translation>
 <translation id="4559767610552730302">Boke</translation>
@@ -468,8 +477,8 @@
 <translation id="4779136857077979611">Onigiri</translation>
 <translation id="4784330909746505604">PowerPoint prezentacija</translation>
 <translation id="4788401404269709922"><ph name="NUMBER_OF_KB" /> kB</translation>
-<translation id="4789067489790477934">Odobrite da Parallels Desktop pristupa fajlovima na Google Disku. Promjene će se sinhronizirati na vašim drugim uređajima.</translation>
 <translation id="4790766916287588578">hindi s tastaturom InScript</translation>
+<translation id="4798645114741131062">ChromeOS Flex uređaj će uskoro prestati primati ažuriranja. Razmislite o nadogradnji na ChromeOS uređaj.</translation>
 <translation id="4801956050125744859">Zadrži obje</translation>
 <translation id="4802185962157240723">mađarski</translation>
 <translation id="4804827417948292437">Avokado</translation>
@@ -487,12 +496,10 @@
 <translation id="4880214202172289027">Klizač za jačinu zvuka</translation>
 <translation id="4881695831933465202">Otvori</translation>
 <translation id="4891091358278567964">Da vratite ove stavke, prevucite ih u novi folder izvan otpada. Izvorni folderi ovih stavki su izbrisani.</translation>
-<translation id="4900532980794411603">Dijeli pomoću aplikacije Parallels Desktop</translation>
 <translation id="4902546322522096650">Mreža <ph name="NETWORK_INDEX" /> od <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="SECURITY_STATUS" />, jačina signala <ph name="SIGNAL_STRENGTH" />%, poveži</translation>
 <translation id="4906580650526544301">Mreža <ph name="NETWORK_INDEX" /> od <ph name="NETWORK_COUNT" />, <ph name="PHONE_NAME" />, <ph name="PROVIDER_NAME" />, <ph name="CONNECTION_STATUS" />, jačina signala <ph name="SIGNAL_STRENGTH" />%, baterija telefona <ph name="BATTERY_STATUS" />%, detalji</translation>
 <translation id="4935975195727477204">Cvijet gazanije</translation>
 <translation id="4943368462779413526">Nogomet</translation>
-<translation id="4961158930123534723">1 folder je podijeljen pomoću aplikacije Parallels Desktop</translation>
 <translation id="4965874878399872778">Provjeravamo jesu li fajlovi u skladu sa sigurnosnim pravilima vaše organizacije…</translation>
 <translation id="496656650103537022">Fajl <ph name="FILE_NAME" /> je vraćen</translation>
 <translation id="4969785127455456148">Album</translation>
@@ -507,16 +514,15 @@
 <translation id="5011233892417813670">Chromebook</translation>
 <translation id="5024856940085636730">Radnja traje duže od očekivanog. Želite li je prekinuti?</translation>
 <translation id="5036141350290856713">ruski fonetski</translation>
-<translation id="5036159836254554629">Upravljajte dijeljenjem pomoću aplikacije Parallels Desktop</translation>
 <translation id="5038625366300922036">Pogledajte više…</translation>
 <translation id="5044852990838351217">armenski</translation>
 <translation id="5045550434625856497">Pogrešna lozinka</translation>
 <translation id="5059127710849015030">nepalski (transliteracija)</translation>
 <translation id="5068919226082848014">Pizza</translation>
+<translation id="5075336522277785691">Ekstenzija <ph name="EXTENSION_NAME" /> je postavila pravila o nadjačavanju proksi servera</translation>
 <translation id="5081517858322016911">Broj fajlova koji će se izbrisati: <ph name="TOTAL_FILE_SIZE" /></translation>
 <translation id="508423945471810158">Premještanje stavki (njih <ph name="NUMBER_OF_ITEMS" />) u folder <ph name="FOLDER_NAME" /></translation>
 <translation id="509429900233858213">Došlo je do greške.</translation>
-<translation id="5102922915594634436">Upravljajte sinhroniziranim folderima</translation>
 <translation id="5109254780565519649">Došlo je do greške. Neke stavke možda nisu vraćene.</translation>
 <translation id="5110329002213341433">engleski (Kanada)</translation>
 <translation id="5119780910075847424">Sinhronizacija je pauzirana</translation>
@@ -547,6 +553,7 @@
 <translation id="5275973617553375938">Oporavljeni fajlovi iz Google Diska</translation>
 <translation id="5278111733643988471">Da vratite ovu stavku, prevucite je u novi folder izvan otpada. Izvorni folder "<ph name="PARENT_FOLDER_NAME" />" ove stavke je izbrisan.</translation>
 <translation id="5288441970121584418">Pljeskavica</translation>
+<translation id="529175790091471945">Formatiraj ovaj uređaj</translation>
 <translation id="5293615890992542006">Administratorska pravila blokiraju premještanje fajla</translation>
 <translation id="5305688511332277257">Nema instaliranih</translation>
 <translation id="5317780077021120954">Sačuvaj</translation>
@@ -562,6 +569,7 @@
 <translation id="5411472733320185105">Nemoj koristiti postavke proksija za ove host računare i domene:</translation>
 <translation id="541890217011173530">centralnokurdski s engleskom tastaturom</translation>
 <translation id="5422221874247253874">Pristupna tačka</translation>
+<translation id="5422781158178868512">Žao nam je, nije moguće prepoznati vaš vanjski uređaj za pohranu.</translation>
 <translation id="5438282218546237410">Nema rezultata za <ph name="SEARCH_TERM" />.</translation>
 <translation id="5447680084201416734">Nema dovoljno prostora za pohranu.</translation>
 <translation id="5449551289610225147">Pogrešna lozinka</translation>
@@ -582,6 +590,7 @@
 <translation id="5580591966435005537">virtuelna mašina</translation>
 <translation id="5583640892426849032">Tipka za brisanje</translation>
 <translation id="5583664733673201137">Interpunkcija je u punoj širini</translation>
+<translation id="5585912436068747822">Formatiranje nije uspjelo</translation>
 <translation id="5596627076506792578">Više opcija</translation>
 <translation id="5602622065581044566">bugarski s fonetskom tastaturom</translation>
 <translation id="5604409170937514933">švedski</translation>
@@ -608,10 +617,12 @@
 <translation id="5760252553414789727">Broj odabranih stavki: <ph name="SELECTED_FILES_COUNT" /></translation>
 <translation id="5763377084591234761">njemački (Švicarska)</translation>
 <translation id="5769519078756170258">Host računar ili domena koju treba izuzeti</translation>
+<translation id="5774295353725270860">Otvori aplikaciju Fajlovi</translation>
 <translation id="5775750595919327203">urdu</translation>
 <translation id="5776325638577448643">Izbriši i formatiraj</translation>
 <translation id="57838592816432529">Isključi zvuk</translation>
 <translation id="5788127256798019331">Play fajlovi</translation>
+<translation id="5788367137662787332">Žao nam je, bar jedna particija uređaja <ph name="DEVICE_LABEL" /> ne može biti aktivirana</translation>
 <translation id="5804245609861364054">kanada (transliteracija)</translation>
 <translation id="5814126672212206791">Vrsta veze</translation>
 <translation id="5817397429773072584">Tradicionalna kineska</translation>
@@ -619,6 +630,7 @@
 <translation id="5819442873484330149">Trodijelni hangul (Konačni)</translation>
 <translation id="5832976493438355584">Zaključano</translation>
 <translation id="5833610766403489739">Fajl se zagubio. Provjerite postavku lokacije preuzimanja i pokušajte ponovo.</translation>
+<translation id="5833859326857395309">Posljednje ažuriranje</translation>
 <translation id="5838451609423551646">Svi unosi su uklonjeni iz odabira.</translation>
 <translation id="5845721951356578987">Medicinska sestra</translation>
 <translation id="5858478190805449225">Način rada za uštedu baterije je uključen. Pokušajte ponovo kada način rada za uštedu baterije bude isključen.</translation>
@@ -667,6 +679,7 @@
 <translation id="6220423280121890987">pandžapski</translation>
 <translation id="6224240818060029162">danski</translation>
 <translation id="6224253798271602650">Formatirajte <ph name="DRIVE_NAME" /></translation>
+<translation id="6224481128663248237">Formatiranje je uspješno završeno!</translation>
 <translation id="6241349547798190358">nizozemski (Belgija)</translation>
 <translation id="6267547857941397424">Mreža <ph name="NETWORK_INDEX" /> od <ph name="NETWORK_COUNT" />, <ph name="PHONE_NAME" />, jačina signala <ph name="SIGNAL_STRENGTH" />%, baterija telefona <ph name="BATTERY_STATUS" />%, poveži</translation>
 <translation id="6269630227984243955">malajski</translation>
@@ -712,9 +725,7 @@
 <translation id="656398493051028875">Brisanje fajla "<ph name="FILENAME" />"...</translation>
 <translation id="6581162200855843583">Link za Google Disk</translation>
 <translation id="6588648400954570689">Postavke sinhronizacije fajlova</translation>
-<translation id="6594855146910089723">Ovaj folder se dijeli s Linuxom i aplikacijom Parallels Desktop</translation>
 <translation id="6607272825297743757">Informacije o fajlu</translation>
-<translation id="6609332149380188670">Broj foldera koji su podijeljeni pomoću aplikacije Parallels Desktop: <ph name="NUMBER_OF_ITEMS" /></translation>
 <translation id="6629518321609546825">Unesite najmanje 4 broja</translation>
 <translation id="6643016212128521049">Obriši</translation>
 <translation id="6650726141019353908">Ružičasti leptir</translation>
@@ -802,9 +813,11 @@
 <translation id="7224162581405244205">islandski</translation>
 <translation id="7229570126336867161">Potreban je EVDO</translation>
 <translation id="7230898482850090046">Vaš administrator je zatražio da isključite postavku "Zaključaj SIM"</translation>
+<translation id="7232750842195536390">Promjena naziva nije uspjela</translation>
 <translation id="7238097264433196391">Naziv diska</translation>
 <translation id="7238643356913091553"><ph name="NETWORK_NAME" />, detalji</translation>
 <translation id="7246947237293279874">FTP proksi</translation>
+<translation id="725109152065019550">Vaš administrator je onemogućio vanjsku pohranu na vašem računu.</translation>
 <translation id="7256405249507348194">Neprepoznata greška: <ph name="DESC" /></translation>
 <translation id="7268659760406822741">Dostupne usluge</translation>
 <translation id="7291818353625820805">Želite tipke za ponavljanje? Isključite znakove naglaska u Postavkama tastature</translation>
@@ -827,9 +840,9 @@
 <translation id="7417705661718309329">Google Mapa</translation>
 <translation id="7419668828140929293">Vraćanje fajla "<ph name="FILENAME" />"</translation>
 <translation id="7435577899926900307">američki Dvorak</translation>
+<translation id="7436921188514130341">O, ne! Došlo je do greške prilikom promjene naziva.</translation>
 <translation id="7458955835361612701">Nema nedavnih slika</translation>
 <translation id="7469894403370665791">Automatski se poveži na ovu mrežu</translation>
-<translation id="7486315294984620427">Da ispustite fajlove u Parallels Desktop, fajl se mora kopirati u fajlove Windowsa.</translation>
 <translation id="749452993132003881">Hiragana</translation>
 <translation id="7495372004724182530">malajalamski fonetski</translation>
 <translation id="7505167922889582512">Prikaži skrivene fajlove</translation>
@@ -842,6 +855,7 @@
 <translation id="7551643184018910560">Zakači za policu</translation>
 <translation id="7553492409867692754">Dajte Linux aplikacijama odobrenje da pristupaju fajlovima u folderu <ph name="FOLDER_NAME" /></translation>
 <translation id="7555339735447658365">Trenutno ste offline. Sinhronizacija fajlova će se nastaviti kada se povežete s internetom</translation>
+<translation id="7589461650300748890">Čekajte malo! Oprezno.</translation>
 <translation id="7589661784326793847">Samo trenutak</translation>
 <translation id="7600126690270271294">srpski</translation>
 <translation id="7603724359189955920">Mreže</translation>
@@ -855,7 +869,6 @@
 <translation id="7663224033570512922">hindi</translation>
 <translation id="7665680517722058469">Pretražite nešto drugo</translation>
 <translation id="7689532716264131859">Stavke su premještene u otpad (ukupno <ph name="NUMBER_OF_ITEMS" />)</translation>
-<translation id="7693909743393669729">Formatiranjem diska ćete izbrisati sve podatke koje ste na njega pohranili, a također ćete ukloniti sve postojeće particije, uključujući particije koje možda nisu vidljive. Ovu radnju nije moguće opozvati.</translation>
 <translation id="7695430100978772476">Formatiranje diska <ph name="DRIVE_NAME" /> nije uspjelo</translation>
 <translation id="76959938259365003">Pražnjenje korpe za otpad nije uspjelo.</translation>
 <translation id="7705251383879779343">Fajl <ph name="FILE_NAME" /> je kopiran.</translation>
@@ -887,6 +900,7 @@
 <translation id="7814857791038398352">Microsoft OneDrive</translation>
 <translation id="7827012282502221009"><ph name="NUMBER_OF_TB" /> TB</translation>
 <translation id="7831491651892296503">Greška prilikom konfiguriranja mreže</translation>
+<translation id="7839051173341654115">Prikaži/izradi sigurnosnu kopiju medija</translation>
 <translation id="7839804798877833423">Preuzimanje ovih fajlova potrošit će otprilike <ph name="FILE_SIZE" /> podataka na mobilnoj mreži.</translation>
 <translation id="7846076177841592234">Otkazivanje odabira</translation>
 <translation id="7857117644404132472">Dodaj izuzetak</translation>
@@ -894,9 +908,10 @@
 <translation id="7868774406711971383">poljski</translation>
 <translation id="7874321682039004450">filipino</translation>
 <translation id="78946041517601018">Dijeljeni diskovi</translation>
+<translation id="7897900149154324287">Ubuduće, provjerite jeste li isključili uklonjivi uređaj u aplikaciji Fajlovi prije nego što ga iskopčate. U suprotnom možete izgubiti podatke.</translation>
 <translation id="7901567919203965902">američki Workman, međunarodni</translation>
 <translation id="7903984238293908205">Katakana</translation>
-<translation id="7908793776359722643">Formatiranjem particije ćete izbrisati sve podatke koji su pohranjeni na nju. Ovu radnju nije moguće opozvati.</translation>
+<translation id="7908378463497120834">Nažalost, najmanje jedna particija nije aktivirana na vaš vanjski uređaj za pohranu.</translation>
 <translation id="7911118814695487383">Linux</translation>
 <translation id="7920501309908018401">Fajlovi u opciji Moj disk će se automatski sinhronizirati s Chromebookom tako da im možete pristupiti bez internetske veze.</translation>
 <translation id="7925247922861151263">AAA provjera nije uspjela</translation>
@@ -1029,6 +1044,7 @@
 <translation id="8873014196523807561">Da vratite ove stavke, prevucite ih u novi folder. Izvorni folderi nekih od ovih stavki su izbrisani.</translation>
 <translation id="8874184842967597500">Nije povezano</translation>
 <translation id="8876368061475701452">U redu čekanja</translation>
+<translation id="8893928184421379330">Žao nam je, ali prepoznavanje uređaja <ph name="DEVICE_LABEL" /> nije uspjelo.</translation>
 <translation id="8902208737522818687">američki međunarodni (računar)</translation>
 <translation id="8903931173357132290">Diplomac</translation>
 <translation id="8912078710089354287">Pas maše repom</translation>

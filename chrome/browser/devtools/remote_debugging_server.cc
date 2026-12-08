@@ -25,8 +25,6 @@
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/devtools/features.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_list.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/chrome_paths_internal.h"
 #include "chrome/common/chrome_switches.h"
@@ -232,8 +230,11 @@ void RemoteDebuggingServer::StartHttpServerInApprovalModeWithPort(
     int port) {
   is_http_server_being_started_ = false;
 
-  // Recheck the pref value in case it changed since we posted the task.
-  if (!isRemoteDebuggingEnabledViaPrefs(pref_change_registrar_->prefs())) {
+  // Recheck the policy and pref value in case they changed since the task was
+  // posted.
+  PrefService* local_state = pref_change_registrar_->prefs();
+  if (!local_state->GetBoolean(prefs::kDevToolsRemoteDebuggingAllowed) ||
+      !isRemoteDebuggingEnabledViaPrefs(local_state)) {
     return;
   }
 
@@ -253,17 +254,9 @@ void RemoteDebuggingServer::MaybeStartOrStopServerForPrefChange() {
 
   PrefService* local_state = pref_change_registrar_->prefs();
 
-  // In case the policy is changed after the server was started somehow.
-  if (!local_state->GetBoolean(prefs::kDevToolsRemoteDebuggingAllowed)) {
+  if (!local_state->GetBoolean(prefs::kDevToolsRemoteDebuggingAllowed) ||
+      !isRemoteDebuggingEnabledViaPrefs(local_state)) {
     StopHttpServer();
-    is_http_server_running_ = false;
-    return;
-  }
-
-  // Latest chrome://inspect page preference value.
-  if (!isRemoteDebuggingEnabledViaPrefs(local_state)) {
-    StopHttpServer();
-    is_http_server_running_ = false;
     return;
   }
 
@@ -276,7 +269,7 @@ void RemoteDebuggingServer::MaybeStartOrStopServerForPrefChange() {
   base::FilePath output_dir;
   {
     bool result = base::PathService::Get(chrome::DIR_USER_DATA, &output_dir);
-    DCHECK(result);
+    CHECK(result, base::NotFatalUntil::M161);
   }
 
   is_http_server_being_started_ = true;
@@ -306,7 +299,11 @@ RemoteDebuggingServer::RemoteDebuggingServer() = default;
 RemoteDebuggingServer::~RemoteDebuggingServer() {
   // Ensure Profile is alive, because the whole DevTools subsystem
   // accesses it during shutdown.
-  DCHECK(g_browser_process->profile_manager());
+  CHECK(g_browser_process->profile_manager(), base::NotFatalUntil::M161);
+  StopServer();
+}
+
+void RemoteDebuggingServer::StopServer() {
   StopHttpServer();
   StopPipeHandler();
 }
@@ -322,6 +319,7 @@ void RemoteDebuggingServer::StartHttpServer(
 
 void RemoteDebuggingServer::StopHttpServer() {
   content::DevToolsAgentHost::StopRemoteDebuggingServer();
+  is_http_server_running_ = false;
 }
 
 void RemoteDebuggingServer::StartPipeHandler() {
@@ -371,7 +369,7 @@ RemoteDebuggingServer::GetInstance(PrefService* local_state) {
       // port to a well-known location in the profile directory to
       // bootstrap the connection process.
       bool result = base::PathService::Get(chrome::DIR_USER_DATA, &output_dir);
-      DCHECK(result);
+      CHECK(result, base::NotFatalUntil::M161);
     }
 
     base::FilePath debug_frontend_dir;

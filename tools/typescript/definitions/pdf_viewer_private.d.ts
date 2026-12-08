@@ -41,7 +41,7 @@ declare global {
       // tools/metrics/histograms/metadata/pdf/enums.xml.
       export enum SaveToDriveStatus {
         NOT_STARTED = 'NOT_STARTED',
-        INITIATED = 'INITATED',
+        INITIATED = 'INITIATED',
         ACCOUNT_CHOOSER_SHOWN = 'ACCOUNT_CHOOSER_SHOWN',
         ACCOUNT_SELECTED = 'ACCOUNT_SELECTED',
         ACCOUNT_ADD_SELECTED = 'ACCOUNT_ADD_SELECTED',
@@ -87,6 +87,23 @@ declare global {
         allowJavascript: boolean;
       }
 
+      // <if expr="enable_pdf_ink2">
+      export interface Typeface {
+        uniqueId: number;
+        name: string;
+        serializedTypeface: ArrayBuffer;
+      }
+
+      export interface GetTextInfoResult {
+        typefaces: Typeface[];
+        mojoTextInfo: ArrayBuffer;
+      }
+
+      export function getTextInfo(
+          textarea: HTMLTextAreaElement, knownFontIds: number[]):
+              Promise<GetTextInfoResult>;
+      // </if>
+
       export function getStreamInfo(callback: (info: StreamInfo) => void): void;
       export function isAllowedLocalFileAccess(
           url: string, callback: (isAllowed: boolean) => void): void;
@@ -102,7 +119,8 @@ declare global {
       export const onSaveToDriveProgress:
           ChromeEvent<(url: string, progress: SaveToDriveProgress) => void>;
       // </if>
-      export const onShouldUpdateViewport: ChromeEvent<(url: string) => void>;
+      export const onShouldUpdateViewport:
+          ChromeEvent<(streamUrl: string, url: string) => void>;
     }
   }
 }

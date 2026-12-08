@@ -10,22 +10,21 @@
 #import <IOSurface/IOSurfaceRef.h>
 
 #include "base/apple/bridging.h"
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/compiler_specific.h"
-#include "base/functional/callback_helpers.h"
+#include "base/logging.h"
 #include "base/memory/scoped_refptr.h"
-#include "base/memory/weak_ptr.h"
+#include "base/notreached.h"
 #include "base/types/expected.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
 #include "mojo/public/cpp/base/big_buffer.h"
-#include "services/webnn/coreml/buffer_content_coreml.h"
 #include "services/webnn/coreml/context_impl_coreml.h"
 #include "services/webnn/coreml/utils_coreml.h"
+#include "services/webnn/error.h"
 #include "services/webnn/public/cpp/operand_descriptor.h"
 #include "services/webnn/public/cpp/webnn_trace.h"
 #include "services/webnn/public/mojom/webnn_tensor.mojom.h"
-#include "services/webnn/queueable_resource_state.h"
-#include "services/webnn/resource_task.h"
-#include "services/webnn/scoped_gpu_sequence.h"
 
 namespace webnn::coreml {
 
@@ -67,7 +66,6 @@ NSArray<NSNumber*>* ShapeToNSArray(base::span<const uint32_t> shape) {
 
 // Creates an MLMultiArray given a data type and shape. See documentation here:
 // https://developer.apple.com/documentation/coreml/mlmultiarray/init(shape:datatype:)
-API_AVAILABLE(macos(12.3))
 MLMultiArray* CreateMultiArrayFromDescriptor(OperandDescriptor descriptor) {
   NSArray<NSNumber*>* shape = ShapeToNSArray(descriptor.shape());
 
@@ -102,7 +100,6 @@ MLMultiArray* CreateMultiArrayFromDescriptor(OperandDescriptor descriptor) {
 // Creates an MLMultiArray by wrapping an IOSurface wrapped by a CVPixelBuffer.
 // This is only supported for float16 tensors. See the documentation here:
 // https://developer.apple.com/documentation/coreml/mlmultiarray/init(pixelbuffer:shape:)
-API_AVAILABLE(macos(12.0))
 MLMultiArray* CreateMultiArrayBackedByIOSurface(OperandDescriptor descriptor) {
   CHECK_EQ(descriptor.data_type(), OperandDataType::kFloat16);
 
@@ -123,6 +120,16 @@ MLMultiArray* CreateMultiArrayBackedByIOSurface(OperandDescriptor descriptor) {
 
   IOSurfaceRef surface =
       IOSurfaceCreate(base::apple::NSToCFPtrCast(iosurface_properties));
+
+  if (!surface) {
+    LOG(ERROR) << "[WebNN] Failed to allocate IOSurface.";
+    return nil;
+  }
+
+  // Zero-initialize the IOSurface. Calling IOSurfaceLock/IOSurfaceUnlock
+  // appears to be sufficient. https://crbug.com/40455843#comment18
+  CHECK_EQ(IOSurfaceLock(surface, 0, NULL), KERN_SUCCESS);
+  CHECK_EQ(IOSurfaceUnlock(surface, 0, NULL), KERN_SUCCESS);
 
   CVPixelBufferRef pixel_buffer = nil;
   CVReturn pixel_buffer_result = CVPixelBufferCreateWithIOSurface(
@@ -156,17 +163,17 @@ TensorImplCoreml::Create(
       tensor_info->descriptor.PackedByteLength()));
 
   MLMultiArray* multi_array = nil;
-  if (tensor_info->descriptor.data_type() == OperandDataType::kFloat16) {
-    // TODO(https://crbug.com/333392274): Consider not using IOSurface when
-    // WebGPU interop is not requested.
-    multi_array = CreateMultiArrayBackedByIOSurface(tensor_info->descriptor);
-  } else if (tensor_info->usage.Has(MLTensorUsageFlags::kWebGpuInterop)) {
-    // TODO(https://crbug.com/333392274): Support WebGPU interop with more
-    // than just float16 tensors.
-    return base::unexpected(
-        mojom::Error::New(mojom::Error::Code::kUnknownError,
-                          "Interoperability with WebGPU is only supported "
-                          "when using float16 tensors."));
+  if (tensor_info->usage.Has(MLTensorUsageFlags::kWebGpuInterop)) {
+    if (tensor_info->descriptor.data_type() == OperandDataType::kFloat16) {
+      multi_array = CreateMultiArrayBackedByIOSurface(tensor_info->descriptor);
+    } else {
+      // TODO(https://crbug.com/333392274): Support WebGPU interop with more
+      // than just float16 tensors.
+      return base::unexpected(
+          mojom::Error::New(mojom::Error::Code::kUnknownError,
+                            "Interoperability with WebGPU is only supported "
+                            "when using float16 tensors."));
+    }
   } else {
     multi_array = CreateMultiArrayFromDescriptor(tensor_info->descriptor);
   }
@@ -175,15 +182,11 @@ TensorImplCoreml::Create(
                                               "Failed to allocate tensor."));
   }
 
-  auto buffer_content = std::make_unique<BufferContent>(std::move(multi_array));
-  auto buffer_state =
-      base::MakeRefCounted<QueueableResourceState<BufferContent>>(
-          std::move(buffer_content));
   return base::MakeRefCounted<TensorImplCoreml>(
       std::move(receiver), context, std::move(tensor_info),
-      std::move(buffer_state),
+      std::move(multi_array),
       /*representation=*/
-      RepresentationPtr{nullptr, OnTaskRunnerDeleter(nullptr)},
+      RepresentationPtr{nullptr, OnTaskRunnerDeleterWithWait(nullptr)},
       base::PassKey<TensorImplCoreml>());
 }
 
@@ -245,13 +248,9 @@ TensorImplCoreml::Create(
                                               "Failed to allocate tensor."));
   }
 
-  auto buffer_content = std::make_unique<BufferContent>(std::move(multi_array));
-  auto buffer_state =
-      base::MakeRefCounted<QueueableResourceState<BufferContent>>(
-          std::move(buffer_content));
   return base::MakeRefCounted<TensorImplCoreml>(
       std::move(receiver), context, std::move(tensor_info),
-      std::move(buffer_state), std::move(representation),
+      std::move(multi_array), std::move(representation),
       base::PassKey<TensorImplCoreml>());
 }
 
@@ -259,140 +258,59 @@ TensorImplCoreml::TensorImplCoreml(
     mojo::PendingAssociatedReceiver<mojom::WebNNTensor> receiver,
     WebNNContextImpl& context,
     mojom::TensorInfoPtr tensor_info,
-    scoped_refptr<QueueableResourceState<BufferContent>> buffer_state,
+    MLMultiArray* multi_array,
     RepresentationPtr representation,
     base::PassKey<TensorImplCoreml> /*pass_key*/)
     : WebNNTensorImpl(std::move(receiver),
                       context,
                       std::move(tensor_info),
                       std::move(representation)),
-      buffer_state_(std::move(buffer_state)) {}
+      multi_array_(std::move(multi_array)) {}
 
 TensorImplCoreml::~TensorImplCoreml() {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(gpu_sequence_checker_);
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+}
+
+MLFeatureValue* TensorImplCoreml::AsFeatureValue() const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  return [MLFeatureValue featureValueWithMultiArray:multi_array_];
 }
 
 void TensorImplCoreml::ReadTensorImpl(
     mojom::WebNNTensor::ReadTensorCallback callback) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(gpu_sequence_checker_);
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   ScopedTrace scoped_trace("TensorImplCoreml::ReadTensorImpl");
+  scoped_trace.AddStep("Begin read");
+  mojo_base::BigBuffer output_buffer = ReadFromMLMultiArray(multi_array_);
+  scoped_trace.AddStep("End read");
 
-  // Lock the buffer contents as shared/read-only.
-  std::vector<scoped_refptr<QueueableResourceStateBase>> shared_resources = {
-      buffer_state_};
-
-  scoped_trace.AddStep("Wait for tensor");
-  auto task = base::MakeRefCounted<ResourceTask>(
-      std::move(shared_resources),
-      /*exclusive_resources=*/
-      std::vector<scoped_refptr<QueueableResourceStateBase>>(),
-      base::BindOnce(
-          [](scoped_refptr<QueueableResourceState<BufferContent>> buffer_state,
-             ReadTensorCallback read_tensor_result_callback,
-             ScopedTrace scoped_trace, base::OnceClosure completion_closure) {
-            scoped_trace.AddStep("Begin read");
-
-            // Read from the underlying buffer contents, which are kept alive
-            // until `completion_closure` is run.
-            buffer_state->GetSharedLockedResource().Read(base::BindOnce(
-                [](base::OnceClosure completion_closure,
-                   ReadTensorCallback read_tensor_result_callback,
-                   ScopedTrace scoped_trace,
-                   mojo_base::BigBuffer output_buffer) {
-                  scoped_trace.AddStep("End read");
-                  // Unlock the buffer contents.
-                  std::move(completion_closure).Run();
-
-                  std::move(read_tensor_result_callback)
-                      .Run(mojom::ReadTensorResult::NewBuffer(
-                          std::move(output_buffer)));
-                },
-                std::move(completion_closure),
-                std::move(read_tensor_result_callback),
-                std::move(scoped_trace)));
-          },
-          buffer_state_, std::move(callback), std::move(scoped_trace)));
-  task->Enqueue();
+  std::move(callback).Run(
+      mojom::ReadTensorResult::NewBuffer(std::move(output_buffer)));
 }
 
 void TensorImplCoreml::WriteTensorImpl(mojo_base::BigBuffer src_buffer) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(gpu_sequence_checker_);
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   ScopedTrace scoped_trace("TensorImplCoreml::WriteTensorImpl");
-
-  // Take an exclusive lock to the buffer contents while writing.
-  std::vector<scoped_refptr<QueueableResourceStateBase>> exclusive_resources = {
-      buffer_state_};
-
-  scoped_trace.AddStep("Wait for tensor");
-  auto task = base::MakeRefCounted<ResourceTask>(
-      /*shared_resources=*/
-      std::vector<scoped_refptr<QueueableResourceStateBase>>(),
-      std::move(exclusive_resources),
-      base::BindOnce(
-          [](scoped_refptr<QueueableResourceState<BufferContent>> buffer_state,
-             mojo_base::BigBuffer src_buffer, ScopedTrace scoped_trace,
-             base::OnceClosure completion_closure) {
-            scoped_trace.AddStep("Begin write");
-            // Write to the underlying buffer contents, which are kept alive
-            // until `completion_closure` is run.
-            buffer_state->GetExclusivelyLockedResource()->Write(
-                src_buffer,
-                base::BindOnce(
-                    [](base::OnceClosure completion_closure,
-                       ScopedTrace scoped_trace) {
-                      scoped_trace.AddStep("End write");
-                      std::move(completion_closure).Run();
-                    },
-                    std::move(completion_closure), std::move(scoped_trace)));
-          },
-          buffer_state_, std::move(src_buffer), std::move(scoped_trace)));
-  task->Enqueue();
-}
-
-const scoped_refptr<QueueableResourceState<BufferContent>>&
-TensorImplCoreml::GetBufferState() const {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(gpu_sequence_checker_);
-  return buffer_state_;
+  scoped_trace.AddStep("Begin write");
+  WriteToMLMultiArray(multi_array_, src_buffer);
+  scoped_trace.AddStep("End write");
 }
 
 bool TensorImplCoreml::ImportTensorImpl(ScopedAccessPtr access) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   representation_access_ = std::move(access);
 
   // Always true since CoreML requires no device synchronization.
   return true;
 }
 
-void TensorImplCoreml::ExportTensorImpl(ScopedAccessPtr access,
-                                        ExportTensorCallback callback) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(gpu_sequence_checker_);
-  // Take an exclusive lock to the buffer contents to wait for all existing
-  // operations to finish.
-  std::vector<scoped_refptr<QueueableResourceStateBase>> exclusive_resources = {
-      buffer_state_};
+void TensorImplCoreml::ExportTensorImpl(ScopedAccessPtr access) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  auto task = base::MakeRefCounted<ResourceTask>(
-      /*shared_resources=*/
-      std::vector<scoped_refptr<QueueableResourceStateBase>>(),
-      std::move(exclusive_resources),
-      base::BindOnce(
-          [](base::WeakPtr<WebNNContextImpl> context,
-             ExportTensorCallback callback,
-             base::OnceClosure completion_closure) {
-            std::move(completion_closure).Run();
-            if (!context) {
-              return;
-            }
-
-            // Schedule a task first to ensure export waits until ResourceTask
-            // completes.
-            context->gpu_sequence()->ScheduleGpuTask(base::DoNothing());
-            std::move(callback).Run(
-                context->gpu_sequence()->GenVerifiedSyncToken());
-          },
-          context_->AsWeakPtr(), std::move(callback)));
-  task->Enqueue();
+  // Since we wait for all WebNN operations to complete, we only need to release
+  // the ScopedAccess to end WebNN access.
 }
 
 }  // namespace webnn::coreml

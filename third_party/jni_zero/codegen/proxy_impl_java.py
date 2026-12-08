@@ -20,13 +20,18 @@ class _Context:
     self.proxy_class = java_types.JavaClass(
         f'{self.jni_obj.java_class.full_name_with_slashes}Jni')
     self.type_resolver = java_types.TypeResolver(self.proxy_class)
-    imports = jni_obj.GetClassesToBeImported() + [
+    imports = jni_obj.CollectClassesToBeImported() + [
         java_types.JavaClass('javax/annotation/processing/Generated'),
         java_types.JavaClass('org/jni_zero/CheckDiscard'),
         java_types.JavaClass('org/jni_zero/JniTestInstanceHolder'),
         java_types.JavaClass('org/jni_zero/internal/NullUnmarked'),
         java_types.JavaClass('org/jni_zero/internal/Nullable'),
     ]
+    if any(n.return_type.class_without_prefix == java_types.JNI_RAW_PTR_CLASS
+           or any(
+        p.java_type.is_safe_pointer() for p in n.params)
+           for n in jni_obj.proxy_natives):
+      imports.append(java_types.JNI_ZERO_INTERNAL_CLASS)
     if not is_per_file:
       imports.append(gen_jni_class)
     self.type_resolver.imports = imports
@@ -47,18 +52,32 @@ def _proxy_method(sb, ctx, native, method_fqn):
 public {return_type_str} {native.name}({sig_params})""")
   with sb.block():
     if native.first_param_cpp_type:
-      sb(f'assert {native.params[0].name} != 0;\n')
-    for p in native.params:
+      if native.params[0].java_type.is_safe_pointer():
+        sb(f'assert {native.params[0].name} != null;\n')
+      else:
+        sb(f'assert {native.params[0].name} != 0;\n')
+    for p in native.params[1:] if native.first_param_cpp_type else native.params:
       if not p.java_type.is_primitive() and not p.java_type.nullable:
         sb(f'assert {p.name} != null : "Parameter \\"{p.name}\\" was null. Add @Nullable to it?";\n')
     with sb.statement():
-      if not native.return_type.is_void():
+      is_raw_ptr_ret = (
+          native.return_type.class_without_prefix ==
+              java_types.JNI_RAW_PTR_CLASS)
+      if is_raw_ptr_ret:
+        sb('return JniZeroInternal.createRawPtr(')
+      elif not native.return_type.is_void():
         sb(f'return ({return_type_str}) ')
       sb(method_fqn)
       with sb.param_list() as plist:
-        plist.extend(p.name for p in native.params)
+        for p in native.params:
+          if p.java_type.is_safe_pointer():
+            plist.append(f'JniZeroInternal.getNativePtr({p.name})')
+          else:
+            plist.append(p.name)
         if native.needs_implicit_array_element_class_param:
           plist.append(_implicit_array_class_param(native, ctx.type_resolver))
+      if is_raw_ptr_ret:
+        sb(')')
 
 
 def _native_method(sb, ctx, native, name):
@@ -133,7 +152,7 @@ package {jni_obj.java_class.class_without_prefix.package_with_dots};
   if not ctx.is_per_file:
     sb('@CheckDiscard("crbug.com/993421")\n')
   sb('@Generated("JNI Zero")\n')
-  sb('@SuppressWarnings("rawtypes")\n')
+  sb('@SuppressWarnings({"rawtypes", "unchecked"})\n')
   sb('@NullUnmarked\n')
   sb(f'{visibility}class {class_name} implements {ctx.interface_name}')
   with sb.block():

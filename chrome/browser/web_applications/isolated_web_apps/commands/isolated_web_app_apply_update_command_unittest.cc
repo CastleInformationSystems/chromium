@@ -14,13 +14,14 @@
 #include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/gmock_expected_support.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
+#include "base/threading/thread_restrictions.h"
 #include "base/types/expected.h"
 #include "chrome/browser/ui/web_applications/test/isolated_web_app_test_utils.h"
 #include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_trust_checker.h"
 #include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_url_info.h"
 #include "chrome/browser/web_applications/isolated_web_apps/test/isolated_web_app_builder.h"
-#include "chrome/browser/web_applications/jobs/finalize_install_job.h"
 #include "chrome/browser/web_applications/test/fake_web_app_provider.h"
 #include "chrome/browser/web_applications/test/fake_web_contents_manager.h"
 #include "chrome/browser/web_applications/test/web_app_icon_test_utils.h"
@@ -30,10 +31,10 @@
 #include "chrome/browser/web_applications/web_app.h"
 #include "chrome/browser/web_applications/web_app_command_manager.h"
 #include "chrome/browser/web_applications/web_app_command_scheduler.h"
-#include "chrome/browser/web_applications/web_app_install_finalizer.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_registry_update.h"
 #include "chrome/browser/web_applications/web_app_sync_bridge.h"
+#include "chrome/common/chrome_features.h"
 #include "components/web_package/signed_web_bundles/signed_web_bundle_id.h"
 #include "components/webapps/browser/install_result_code.h"
 #include "components/webapps/browser/web_contents/web_app_url_loader.h"
@@ -43,10 +44,12 @@
 #include "components/webapps/isolated_web_apps/types/source.h"
 #include "components/webapps/isolated_web_apps/types/storage_location.h"
 #include "content/public/browser/web_contents.h"
-#include "services/data_decoder/public/cpp/test_support/in_process_data_decoder.h"
+#include "content/public/common/content_features.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/abseil-cpp/absl/functional/overload.h"
+#include "third_party/blink/public/common/manifest/manifest.h"
+#include "third_party/blink/public/mojom/manifest/display_mode.mojom.h"
 #include "ui/gfx/geometry/size.h"
 #include "url/url_constants.h"
 
@@ -79,27 +82,38 @@ std::vector<base::FilePath> GetDirContents(const base::FilePath& directory) {
   return children;
 }
 
-blink::mojom::ManifestPtr CreateDefaultManifest(const GURL& application_url,
-                                                const IwaVersion& version) {
-  auto manifest = blink::mojom::Manifest::New();
-  manifest->id = application_url.DeprecatedGetOriginAsURL();
-  manifest->scope = application_url.Resolve("/");
-  manifest->start_url = application_url.Resolve("/testing-start-url.html");
-  manifest->display = DisplayMode::kStandalone;
-  manifest->short_name = u"updated app";
-  manifest->version = base::UTF8ToUTF16(version.GetString());
-
+blink::Manifest CreateDefaultManifest(
+    const GURL& application_url,
+    const IwaVersion& version,
+    const std::optional<GURL>& update_manifest_url = std::nullopt) {
   blink::Manifest::ImageResource icon;
   icon.src = application_url.Resolve(kIconPath);
   icon.purpose = {blink::mojom::ManifestImageResource_Purpose::ANY};
   icon.type = u"image/png";
   icon.sizes = {gfx::Size(256, 256)};
-  manifest->icons.push_back(icon);
 
-  return manifest;
+  auto builder = blink::Manifest::Builder(
+      application_url.Resolve("/testing-start-url.html"),
+      application_url.DeprecatedGetOriginAsURL(), application_url.Resolve("/"));
+  builder.SetDisplay(blink::mojom::DisplayMode::kStandalone)
+      .SetShortName(u"updated app")
+      .SetVersion(base::UTF8ToUTF16(version.GetString()))
+      .SetIcons({icon});
+
+  if (update_manifest_url) {
+    builder.SetUpdateManifestUrl(*update_manifest_url);
+  }
+
+  return builder.BuildChecked();
 }
 
 class IsolatedWebAppApplyUpdateCommandTest : public WebAppTest {
+ public:
+  IsolatedWebAppApplyUpdateCommandTest() {
+    scoped_feature_list_.InitWithFeatures(
+        {features::kIsolatedWebApps, features::kIsolatedWebAppDevMode}, {});
+  }
+
  protected:
   void SetUp() override {
     SetTrustedWebBundleIdsForTesting({web_bundle_id_});
@@ -150,13 +164,9 @@ class IsolatedWebAppApplyUpdateCommandTest : public WebAppTest {
           on_before_start = base::DoNothing()) {
     base::test::TestFuture<IsolatedWebAppApplyUpdateCommandResult> future;
     auto command = std::make_unique<IsolatedWebAppApplyUpdateCommand>(
-        url_info_,
-        IsolatedWebAppInstallCommandHelper::CreateIsolatedWebAppWebContents(
-            *profile()),
+        url_info_, *profile(),
         /*optional_keep_alive=*/nullptr,
-        /*optional_profile_keep_alive=*/nullptr, future.GetCallback(),
-        std::make_unique<IsolatedWebAppInstallCommandHelper>(
-            url_info_, fake_web_contents_manager().CreateDataRetriever()));
+        /*optional_profile_keep_alive=*/nullptr, future.GetCallback());
 
     std::move(on_before_start).Run(*command);
 
@@ -170,7 +180,8 @@ class IsolatedWebAppApplyUpdateCommandTest : public WebAppTest {
         fake_provider().web_contents_manager());
   }
 
-  FakeWebContentsManager::FakePageState& CreateDefaultPageState() {
+  FakeWebContentsManager::FakePageState& CreateDefaultPageState(
+      const std::optional<GURL>& update_manifest_url = std::nullopt) {
     GURL url(base::StrCat({webapps::kIsolatedAppScheme,
                            url::kStandardSchemeSeparator,
                            test::GetDefaultEd25519WebBundleId().id(),
@@ -182,8 +193,8 @@ class IsolatedWebAppApplyUpdateCommandTest : public WebAppTest {
     page_state.manifest_url =
         url_info_.origin().GetURL().Resolve("manifest.webmanifest");
     page_state.valid_manifest_for_web_app = true;
-    page_state.manifest_before_default_processing =
-        CreateDefaultManifest(url_info_.origin().GetURL(), update_version_);
+    page_state.opt_manifest = CreateDefaultManifest(
+        url_info_.origin().GetURL(), update_version_, update_manifest_url);
 
     return page_state;
   }
@@ -223,8 +234,6 @@ class IsolatedWebAppApplyUpdateCommandTest : public WebAppTest {
         installed_app_location.variant());
   }
 
-  data_decoder::test::InProcessDataDecoder in_process_data_decoder_;
-
   web_package::SignedWebBundleId web_bundle_id_ =
       test::GetDefaultEd25519WebBundleId();
   IsolatedWebAppUrlInfo url_info_ =
@@ -237,6 +246,9 @@ class IsolatedWebAppApplyUpdateCommandTest : public WebAppTest {
   IwaStorageOwnedBundle update_bundle_location_{"update_folder",
                                                 /*dev_mode=*/false};
   IwaVersion update_version_ = *IwaVersion::Create("2.0.0");
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 TEST_F(IsolatedWebAppApplyUpdateCommandTest, Succeeds) {
@@ -247,7 +259,7 @@ TEST_F(IsolatedWebAppApplyUpdateCommandTest, Succeeds) {
 
   auto& icon_state = fake_web_contents_manager().GetOrCreateIconState(
       url_info_.origin().GetURL().Resolve(kIconPath));
-  icon_state.bitmaps = {web_app::CreateSquareIcon(32, SK_ColorWHITE)};
+  icon_state.bitmaps = {CreateSquareIcon(32, SK_ColorWHITE)};
 
   EXPECT_THAT(ApplyPendingUpdate(), HasValue());
 
@@ -259,6 +271,58 @@ TEST_F(IsolatedWebAppApplyUpdateCommandTest, Succeeds) {
                                                  update_version_)
                               .SetControlledFramePartitions({"some-partition"})
                               .Build()));
+}
+
+TEST_F(IsolatedWebAppApplyUpdateCommandTest,
+       UpdateManifestUrlIgnoredInDevMode) {
+  test::AwaitStartWebAppProviderAndSubsystems(profile());
+
+  installed_location_ =
+      IwaStorageOwnedBundle{"installed_folder", /*dev_mode=*/true};
+  update_bundle_location_ =
+      IwaStorageOwnedBundle{"update_folder", /*dev_mode=*/true};
+
+  InstallIwa(update_info());
+  ASSERT_NO_FATAL_FAILURE(WriteUpdateBundleToDisk());
+
+  const GURL update_manifest_url("https://example.com/update_manifest.json");
+  CreateDefaultPageState(update_manifest_url);
+
+  auto& icon_state = fake_web_contents_manager().GetOrCreateIconState(
+      url_info_.origin().GetURL().Resolve(kIconPath));
+  icon_state.bitmaps = {CreateSquareIcon(32, SK_ColorWHITE)};
+
+  EXPECT_THAT(ApplyPendingUpdate(), HasValue());
+
+  const WebApp* web_app =
+      fake_provider().registrar_unsafe().GetAppById(url_info_.app_id());
+  EXPECT_EQ(web_app->isolation_data()->update_manifest_url(), std::nullopt);
+}
+
+TEST_F(IsolatedWebAppApplyUpdateCommandTest, UpdateManifestUrlSavedInProdMode) {
+  test::AwaitStartWebAppProviderAndSubsystems(profile());
+
+  installed_location_ =
+      IwaStorageOwnedBundle{"installed_folder", /*dev_mode=*/false};
+  update_bundle_location_ =
+      IwaStorageOwnedBundle{"update_folder", /*dev_mode=*/false};
+
+  InstallIwa(update_info());
+  ASSERT_NO_FATAL_FAILURE(WriteUpdateBundleToDisk());
+
+  const GURL update_manifest_url("https://example.com/update_manifest.json");
+  CreateDefaultPageState(update_manifest_url);
+
+  auto& icon_state = fake_web_contents_manager().GetOrCreateIconState(
+      url_info_.origin().GetURL().Resolve(kIconPath));
+  icon_state.bitmaps = {CreateSquareIcon(32, SK_ColorWHITE)};
+
+  EXPECT_THAT(ApplyPendingUpdate(), HasValue());
+
+  const WebApp* web_app =
+      fake_provider().registrar_unsafe().GetAppById(url_info_.app_id());
+  EXPECT_EQ(web_app->isolation_data()->update_manifest_url(),
+            update_manifest_url);
 }
 
 TEST_F(IsolatedWebAppApplyUpdateCommandTest,
@@ -366,8 +430,12 @@ TEST_F(IsolatedWebAppApplyUpdateCommandTest, FailsIfManifestIsInvalid) {
   InstallIwa(update_info());
   ASSERT_NO_FATAL_FAILURE(WriteUpdateBundleToDisk());
   auto& page_state = CreateDefaultPageState();
-  page_state.manifest_before_default_processing->scope =
-      GURL("https://example.com/foo/");
+  page_state.opt_manifest =
+      page_state.opt_manifest->ToBuilder()
+          .SetStartUrl(
+              page_state.opt_manifest->start_url().Resolve("/foo/index.html"))
+          .SetScope(page_state.opt_manifest->start_url().Resolve("/foo/"))
+          .BuildChecked();
 
   auto result = ApplyPendingUpdate();
   EXPECT_THAT(result,
@@ -405,7 +473,7 @@ TEST_F(IsolatedWebAppApplyUpdateCommandTest,
 
   auto& icon_state = fake_web_contents_manager().GetOrCreateIconState(
       url_info_.origin().GetURL().Resolve(kIconPath));
-  icon_state.bitmaps = {web_app::CreateSquareIcon(32, SK_ColorWHITE)};
+  icon_state.bitmaps = {CreateSquareIcon(32, SK_ColorWHITE)};
 
   auto result = ApplyPendingUpdate(base::BindOnce(
       [](const webapps::AppId& app_id,

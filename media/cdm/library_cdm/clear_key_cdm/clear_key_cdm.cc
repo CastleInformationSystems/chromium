@@ -21,6 +21,7 @@
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/notreached.h"
+#include "base/process/process.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
@@ -29,6 +30,7 @@
 #include "media/base/decoder_buffer.h"
 #include "media/base/decrypt_config.h"
 #include "media/base/encryption_pattern.h"
+#include "media/base/media.h"
 #include "media/cdm/api/content_decryption_module_ext.h"
 #include "media/cdm/cdm_type_conversion.h"
 #include "media/cdm/clear_key_cdm_common.h"
@@ -40,50 +42,27 @@
 #include "media/media_buildflags.h"
 
 #if defined(CLEAR_KEY_CDM_USE_FFMPEG_DECODER)
-#include "base/at_exit.h"
-#include "base/files/file_path.h"
-#include "base/path_service.h"
-#include "media/base/media.h"
 #include "media/cdm/library_cdm/clear_key_cdm/ffmpeg_cdm_audio_decoder.h"
+#if !defined(COMPONENT_BUILD)
+#include "base/at_exit.h"
+#include "base/no_destructor.h"
+#endif  // !defined(COMPONENT_BUILD)
+#endif  // defined(CLEAR_KEY_CDM_USE_FFMPEG_DECODER)
 
-#if !defined COMPONENT_BUILD
-static base::AtExitManager g_at_exit_manager;
-#endif
-#endif  // CLEAR_KEY_CDM_USE_FFMPEG_DECODER
-
-const char kClearKeyCdmVersion[] = "0.1.0.1";
+constexpr char kClearKeyCdmVersion[] = "0.1.0.1";
 
 // Variants of External Clear Key key system to test different scenarios.
 
-const int64_t kMaxTimerDelayMs = base::Seconds(5).InMilliseconds();
+constexpr int64_t kMaxTimerDelayMs = base::Seconds(5).InMilliseconds();
 
 // CDM unit test result header. Must be in sync with UNIT_TEST_RESULT_HEADER in
 // media/test/data/eme_player_js/globals.js.
-const char kUnitTestResultHeader[] = "UNIT_TEST_RESULT";
+constexpr char kUnitTestResultHeader[] = "UNIT_TEST_RESULT";
 
-const char kDummyIndividualizationRequest[] = "dummy individualization request";
+constexpr char kDummyIndividualizationRequest[] =
+    "dummy individualization request";
 
 static bool g_is_cdm_module_initialized = false;
-
-namespace {
-
-class CdmInputBufferExternalMemory
-    : public media::DecoderBuffer::ExternalMemory {
- public:
-  explicit CdmInputBufferExternalMemory(base::span<const uint8_t> data)
-      : data_(data) {}
-  CdmInputBufferExternalMemory() = delete;
-  CdmInputBufferExternalMemory(const CdmInputBufferExternalMemory&) = delete;
-  CdmInputBufferExternalMemory& operator=(const CdmInputBufferExternalMemory&) =
-      delete;
-
-  const base::span<const uint8_t> Span() const override { return data_; }
-
- private:
-  base::raw_span<const uint8_t> data_;
-};
-
-}  // namespace
 
 // Creates a DecoderBuffer from |input_buffer|. If the |input_buffer| is empty,
 // an empty (end-of-stream) DecoderBuffer is returned.
@@ -100,7 +79,8 @@ static scoped_refptr<media::DecoderBuffer> DecoderBufferFrom(
   // called synchronously and |input_buffer| and |output_buffer| will get
   // destroyed when Decrypt() goes out of scope.
   auto external_memory =
-      std::make_unique<CdmInputBufferExternalMemory>(input_buffer_span);
+      std::make_unique<media::DecoderBuffer::UnownedExternalMemory>(
+          input_buffer_span);
   scoped_refptr<media::DecoderBuffer> output_buffer =
       media::DecoderBuffer::FromExternalMemory(std::move(external_memory));
   output_buffer->set_timestamp(base::Microseconds(input_buffer.timestamp));
@@ -126,10 +106,14 @@ static scoped_refptr<media::DecoderBuffer> DecoderBufferFrom(
         key_id_string, iv_string, subsamples));
   } else {
     DCHECK_EQ(input_buffer.encryption_scheme, cdm::EncryptionScheme::kCbcs);
+    auto pattern =
+        media::EncryptionPattern::Create(input_buffer.pattern.crypt_byte_block,
+                                         input_buffer.pattern.skip_byte_block);
+    if (!pattern) {
+      return nullptr;
+    }
     output_buffer->set_decrypt_config(media::DecryptConfig::CreateCbcsConfig(
-        key_id_string, iv_string, subsamples,
-        media::EncryptionPattern(input_buffer.pattern.crypt_byte_block,
-                                 input_buffer.pattern.skip_byte_block)));
+        key_id_string, iv_string, subsamples, *pattern));
   }
 
   return output_buffer;
@@ -159,6 +143,12 @@ void ConvertCdmKeysInfo(const media::CdmKeysInfo& keys_info,
 
 void INITIALIZE_CDM_MODULE() {
   DVLOG(1) << __func__;
+#if defined(CLEAR_KEY_CDM_USE_FFMPEG_DECODER) && !defined(COMPONENT_BUILD)
+  // Non-component builds link a private copy of //base into this loadable
+  // module, requiring a module-lifetime AtExitManager for base singletons.
+  static base::NoDestructor<base::AtExitManager> exit_manager;
+#endif  // defined(CLEAR_KEY_CDM_USE_FFMPEG_DECODER) &&
+        // !defined(COMPONENT_BUILD)
   media::InitializeMediaLibrary();
   g_is_cdm_module_initialized = true;
 }
@@ -356,8 +346,7 @@ class CdmVideoFrameAdapter : public cdm::VideoFrame_2 {
 
 template <typename HostInterface>
 ClearKeyCdm::ClearKeyCdm(HostInterface* host, const std::string& key_system)
-    : host_interface_version_(HostInterface::kVersion),
-      cdm_host_proxy_(std::make_unique<CdmHostProxyImpl<HostInterface>>(host)),
+    : cdm_host_proxy_(std::make_unique<CdmHostProxyImpl<HostInterface>>(host)),
       cdm_(base::MakeRefCounted<ClearKeyPersistentSessionCdm>(
           cdm_host_proxy_.get(),
           base::BindRepeating(&ClearKeyCdm::OnSessionMessage,
@@ -440,10 +429,13 @@ void ClearKeyCdm::CreateSessionAndGenerateRequest(
   } else if (key_system_ == kExternalClearKeyStorageIdTestKeySystem) {
     StartStorageIdTest();
   } else if (key_system_ == kExternalClearKeyKeySystem) {
-    // Normally, we would report cdm::kDecoderCheck1SuccessCount after
-    // decoding, but for clear key tests, we only want to verify plumbing of
-    // metrics.
+    // Normally, we would report these metrics after decoding or key system
+    // initialization, but for clear key tests, we only want to verify plumbing.
     cdm_host_proxy_->ReportMetrics(cdm::kDecoderCheck1SuccessCount, 1);
+    cdm_host_proxy_->ReportMetrics(cdm::kKeySystemDataTime1, 111);
+    cdm_host_proxy_->ReportMetrics(cdm::kKeySystemDataTime2, 222);
+    cdm_host_proxy_->ReportMetrics(cdm::kKeySystemDataTime3, 333);
+    cdm_host_proxy_->ReportMetrics(cdm::kKeySystemDataBool1, 1);
   }
 }
 
@@ -505,10 +497,8 @@ void ClearKeyCdm::OnUpdateSuccess(uint32_t promise_id,
       ScheduleNextTimer();
     }
 
-    // Also send an individualization request if never sent before. Only
-    // supported on Host_10 and later.
-    if (host_interface_version_ >= cdm::Host_10::kVersion &&
-        !has_sent_individualization_request_) {
+    // Also send an individualization request if never sent before.
+    if (!has_sent_individualization_request_) {
       has_sent_individualization_request_ = true;
       const std::string request = kDummyIndividualizationRequest;
       cdm_host_proxy_->OnSessionMessage(session_id.data(), session_id.length(),
@@ -661,8 +651,8 @@ cdm::Status ClearKeyCdm::InitializeVideoDecoder(
   }
 
   if (!video_decoder_) {
-    video_decoder_ =
-        CreateVideoDecoder(cdm_host_proxy_.get(), video_decoder_config);
+    video_decoder_ = CreateVideoDecoder(cdm_host_proxy_.get(),
+                                        video_decoder_config, &null_media_log_);
     if (!video_decoder_)
       return cdm::kInitializationError;
   }
@@ -734,10 +724,14 @@ cdm::Status ClearKeyCdm::DecryptAndDecodeSamples(
 
   // Trigger a crash on purpose for testing purpose.
   // Only do this after a session has been created since the test also checks
-  // that the session is properly closed.
+  // that the session is properly closed. Use
+  // TerminateCurrentProcessImmediately() to avoid Crashpad dump stalls and
+  // Windows fatal error dialogs.
   if (!last_session_id_.empty() &&
       key_system_ == kExternalClearKeyCrashKeySystem) {
-    NOTREACHED() << "Crash in decrypt-and-decode with crash key system.";
+    DVLOG(1) << "Terminating process in decrypt-and-decode with crash key "
+                "system.";
+    base::Process::TerminateCurrentProcessImmediately(1);
   }
 
   scoped_refptr<DecoderBuffer> buffer;
@@ -924,12 +918,14 @@ void ClearKeyCdm::OnSessionKeysChange(const std::string& session_id,
                                       CdmKeysInfo keys_info) {
   DVLOG(1) << __func__ << ": size = " << keys_info.size();
 
-  // Crash if the special key ID "crash" is present.
+  // Crash if the special key ID "crash" is present. Use
+  // TerminateCurrentProcessImmediately() to avoid Crashpad dump stalls and
+  // Windows fatal error dialogs.
   const std::vector<uint8_t> kCrashKeyId{'c', 'r', 'a', 's', 'h'};
   for (const auto& key_info : keys_info) {
     if (key_info->key_id == kCrashKeyId) {
-      DVLOG(1) << __func__ << "Crash on special crash key ID.";
-      base::ImmediateCrash();
+      DVLOG(1) << __func__ << ": Terminating process on special crash key ID.";
+      base::Process::TerminateCurrentProcessImmediately(1);
     }
   }
 

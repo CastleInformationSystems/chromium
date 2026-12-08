@@ -54,14 +54,13 @@
 #include "base/win/process_startup_helper.h"
 #include "base/win/win_util.h"
 #include "base/win/windows_version.h"
-#include "ui/base/win/atl_module.h"
 #include "ui/gfx/switches.h"
 #endif
 
 #if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID)
-#include <locale.h>
 #include <signal.h>
 
+#include "content/app/locale_posix.h"
 #include "content/common/shared_file_util.h"
 #endif
 
@@ -124,6 +123,12 @@ bool IsSubprocess() {
 
 void CommonSubprocessInit() {
 #if BUILDFLAG(IS_WIN)
+  // Lower non-browser processes to 0x27F so `csrss` notifies/terminates the
+  // browser process (0x280) first during OS shutdown. The browser's teardown
+  // or job handle cleanup then takes care of child processes before it can
+  // observe them dying unexpectedly.
+  ::SetProcessShutdownParameters(0x280 - 1, SHUTDOWN_NORETRY);
+
   // HACK: Let Windows know that we have started.  This is needed to suppress
   // the IDC_APPSTARTING cursor from being displayed for a prolonged period
   // while a subprocess is starting.
@@ -137,31 +142,8 @@ void CommonSubprocessInit() {
 #if !defined(OFFICIAL_BUILD) && BUILDFLAG(IS_WIN)
   base::RouteStdioToConsole(false);
   LoadLibraryA("dbghelp.dll");
+  LoadLibraryA("msdia140.dll");
 #endif
-}
-
-void InitTimeTicksAtUnixEpoch() {
-  const auto* command_line = base::CommandLine::ForCurrentProcess();
-  if (!command_line->HasSwitch(switches::kTimeTicksAtUnixEpoch)) {
-    return;
-  }
-
-  std::string time_ticks_at_unix_epoch_as_string =
-      command_line->GetSwitchValueASCII(switches::kTimeTicksAtUnixEpoch);
-
-  int64_t time_ticks_at_unix_epoch_delta_micro;
-  if (!base::StringToInt64(time_ticks_at_unix_epoch_as_string,
-                           &time_ticks_at_unix_epoch_delta_micro)) {
-    return;
-  }
-
-  base::TimeDelta time_ticks_at_unix_epoch_delta =
-      base::Microseconds(time_ticks_at_unix_epoch_delta_micro);
-
-  base::TimeTicks time_ticks_at_unix_epoch =
-      base::TimeTicks() + time_ticks_at_unix_epoch_delta;
-
-  base::TimeTicks::SetSharedUnixEpoch(time_ticks_at_unix_epoch);
 }
 
 // Apply metadata to samples collected by the StackSamplingProfiler when tracing
@@ -246,7 +228,6 @@ NO_STACK_PROTECTOR int RunContentProcess(
 
 #if BUILDFLAG(IS_WIN)
     base::win::RegisterInvalidParamHandler();
-    ui::win::CreateATLModuleIfNeeded();
 #endif  // BUILDFLAG(IS_WIN)
 
 #if !BUILDFLAG(IS_ANDROID)
@@ -271,24 +252,10 @@ NO_STACK_PROTECTOR int RunContentProcess(
     base::SetProcessTitleFromCommandLine(argv);
 #endif  // !BUILDFLAG(IS_ANDROID)
 
-    InitTimeTicksAtUnixEpoch();
-
 // On Android setlocale() is not supported, and we don't override the signal
 // handlers so we can get a stack trace when crashing.
 #if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID)
-    // Set C library locale to make sure CommandLine can parse
-    // argument values in the correct encoding and to make sure
-    // generated file names (think downloads) are in the file system's
-    // encoding.
-    setlocale(LC_ALL, "");
-    // For numbers we never want the C library's locale sensitive
-    // conversion from number to string because the only thing it
-    // changes is the decimal separator which is not good enough for
-    // the UI and can be harmful elsewhere. User interface number
-    // conversions need to go through ICU. Other conversions need to
-    // be locale insensitive so we force the number locale back to the
-    // default, "C", locale.
-    setlocale(LC_NUMERIC, "C");
+    InitializeCLibraryLocale();
 
     SetupSignalHandlers();
 #endif
@@ -342,10 +309,12 @@ NO_STACK_PROTECTOR int RunContentProcess(
       // console does not exist we should not create one.
       base::RouteStdioToConsole(/*create_console_if_not_found*/ false);
     } else if (command_line->HasSwitch(switches::kEnableLogging)) {
-      // Route stdio to parent console (if any) or create one, do not create a
-      // console in children if handles are being passed.
-      bool create_console = command_line->GetSwitchValueASCII(
-                                switches::kEnableLogging) != "handle";
+      // Route stdio to parent console (if any) or create one in the browser
+      // process; never create a new console window in subprocesses or if
+      // handles are being passed.
+      bool create_console =
+          !IsSubprocess() && command_line->GetSwitchValueASCII(
+                                 switches::kEnableLogging) != "handle";
       base::RouteStdioToConsole(create_console);
     }
 #endif

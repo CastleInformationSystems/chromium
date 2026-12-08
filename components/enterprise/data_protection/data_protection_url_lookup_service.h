@@ -19,8 +19,6 @@
 
 namespace enterprise_data_protection {
 
-extern const size_t kVerdictCacheMaxSize;
-
 using LookupCallback =
     base::OnceCallback<void(std::unique_ptr<safe_browsing::RTLookupResponse>)>;
 
@@ -65,6 +63,8 @@ class DataProtectionUrlLookupService : public KeyedService {
       std::unique_ptr<safe_browsing::RTLookupResponse> rt_lookup_response);
 
   static size_t GetVerdictCacheMaxSize();
+
+  static bool GetRemoveQueryParams();
 
   static bool IsVerdictExpired(const Verdict& verdict);
 

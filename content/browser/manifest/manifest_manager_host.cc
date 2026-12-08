@@ -6,19 +6,28 @@
 
 #include <stdint.h>
 
+#include <optional>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include "base/check_is_test.h"
 #include "base/functional/bind.h"
-#include "base/strings/strcat.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/types/expected.h"
 #include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/public/common/content_client.h"
+#include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "mojo/public/cpp/bindings/message.h"
 #include "services/service_manager/public/cpp/interface_provider.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
-#include "third_party/blink/public/common/manifest/manifest_util.h"
+#include "third_party/blink/public/common/manifest/manifest.h"
 #include "third_party/blink/public/mojom/manifest/manifest.mojom.h"
 #include "third_party/blink/public/mojom/manifest/manifest_manager.mojom.h"
 #include "url/gurl.h"
+#include "url/origin.h"
+#include "url/url_constants.h"
 
 namespace content {
 
@@ -29,38 +38,8 @@ void DispatchManifestNotFound(
   for (ManifestManagerHost::GetManifestCallback& callback : callbacks) {
     std::move(callback).Run(
         blink::mojom::ManifestRequestResult::kUnexpectedFailure, GURL(),
-        blink::mojom::Manifest::New());
+        std::nullopt);
   }
-}
-
-std::optional<std::string> MaybeGetBadMessageStringForManifest(
-    blink::mojom::ManifestRequestResult result,
-    const blink::mojom::Manifest& manifest) {
-  if (result == blink::mojom::ManifestRequestResult::kSuccess &&
-      blink::IsEmptyManifest(manifest)) {
-    return "RequestManifest reported success but didn't return a manifest";
-  }
-
-  if (!blink::IsEmptyManifest(manifest)) {
-    // `start_url`, `id`, and `scope` MUST be populated if the manifest is not
-    // empty.
-    bool start_url_valid = manifest.start_url.is_valid();
-    bool id_valid = manifest.id.is_valid();
-    bool scope_valid = manifest.scope.is_valid();
-    if (!start_url_valid || !id_valid || !scope_valid) {
-      constexpr auto valid_to_string = [](bool b) -> std::string_view {
-        return b ? "valid" : "invalid";
-      };
-      return base::StrCat(
-          {"RequestManifest's manifest must "
-           "either be empty or populate the "
-           "the start_url (",
-           valid_to_string(start_url_valid), "), id (",
-           valid_to_string(id_valid), "), and scope (",
-           valid_to_string(scope_valid), ")."});
-    }
-  }
-  return std::nullopt;
 }
 
 }  // namespace
@@ -91,7 +70,16 @@ void ManifestManagerHost::BindObserver(
 }
 
 void ManifestManagerHost::GetManifest(GetManifestCallback callback) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  if (page().GetMainDocument().GetLastCommittedURL().SchemeIs(
+          url::kAboutScheme)) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(std::move(callback),
+                       blink::mojom::ManifestRequestResult::kNoManifestAllowed,
+                       GURL(), std::nullopt));
+    return;
+  }
   auto& manifest_manager = GetManifestManager();
   int request_id = callbacks_.Add(
       std::make_unique<GetManifestCallback>(std::move(callback)));
@@ -119,7 +107,7 @@ base::CallbackListSubscription ManifestManagerHost::GetAllSpecifiedManifests(
     AllManifestsCallbackList::CallbackType callback) {
   auto result = all_manifests_callback_list_.Add(callback);
   if (last_manifest_success_result_.has_value()) {
-    callback.Run(base::ok(last_manifest_success_result_->Clone()));
+    callback.Run(base::ok(*last_manifest_success_result_));
   } else {
     MaybeFetchManifestForSubscriptions();
   }
@@ -127,8 +115,17 @@ base::CallbackListSubscription ManifestManagerHost::GetAllSpecifiedManifests(
 }
 
 void ManifestManagerHost::RequestManifestDebugInfo(
-    blink::mojom::ManifestManager::RequestManifestDebugInfoCallback callback) {
-  GetManifestManager().RequestManifestDebugInfo(std::move(callback));
+    RequestManifestDebugInfoCallback callback) {
+  if (page().GetMainDocument().GetLastCommittedURL().SchemeIs(
+          url::kAboutScheme)) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(std::move(callback), GURL(), std::nullopt,
+                                  blink::mojom::ManifestDebugInfo::New()));
+    return;
+  }
+  GetManifestManager().RequestManifestDebugInfo(
+      mojo::WrapCallbackWithDefaultInvokeIfNotRun(std::move(callback), GURL(),
+                                                  std::nullopt, nullptr));
 }
 
 blink::mojom::ManifestManager& ManifestManagerHost::GetManifestManager() {
@@ -141,24 +138,120 @@ blink::mojom::ManifestManager& ManifestManagerHost::GetManifestManager() {
   return *manifest_manager_;
 }
 
-blink::mojom::ManifestPtr ManifestManagerHost::ValidateAndMaybeOverrideManifest(
+base::expected<blink::Manifest, blink::mojom::ManifestRequestResult>
+ManifestManagerHost::ValidateAndMaybeOverrideManifest(
     blink::mojom::ManifestRequestResult result,
-    blink::mojom::ManifestPtr manifest) {
-  // Mojo bindings guarantee that `manifest` isn't null.
-  CHECK(manifest);
-  if (std::optional<std::string> bad_message_error =
-          MaybeGetBadMessageStringForManifest(result, *manifest);
-      bad_message_error.has_value()) {
-    mojo::ReportBadMessage(*bad_message_error);
-    return blink::mojom::Manifest::New();
+    std::optional<blink::Manifest> manifest) {
+  // Intrinsic invariants already hold (enforced in `StructTraits::Read()`).
+  if (!manifest) {
+    if (result == blink::mojom::ManifestRequestResult::kSuccess) {
+      mojo::ReportBadMessage(
+          "RequestManifest reported success but didn't return a manifest");
+      return base::unexpected(
+          blink::mojom::ManifestRequestResult::kUnexpectedFailure);
+    }
+    return base::unexpected(result);
   }
-  if (!blink::IsEmptyManifest(manifest)) {
-    // The manifest overriding infrastructure does not support empty manifests
-    // from errors.
-    GetContentClient()->browser()->MaybeOverrideManifest(
-        &page().GetMainDocument(), manifest);
+  const url::Origin& document_origin =
+      page().GetMainDocument().GetLastCommittedOrigin();
+  // Navigating to an opaque origin can race with the manifest request; do not
+  // report a bad message.
+  if (document_origin.opaque()) {
+    base::UmaHistogramBoolean("WebApp.Manifest.ForOpaqueOrigin", true);
+    return base::unexpected(
+        blink::mojom::ManifestRequestResult::kUnexpectedFailure);
   }
-  return manifest;
+  if (!document_origin.IsSameOriginWith(manifest->GetOrigin())) {
+    mojo::ReportBadMessage("Manifest origin must match the document origin.");
+    return base::unexpected(
+        blink::mojom::ManifestRequestResult::kUnexpectedFailure);
+  }
+
+  if (std::optional<blink::Manifest> overridden =
+          GetContentClient()->browser()->MaybeOverrideManifest(
+              &page().GetMainDocument(), *manifest)) {
+    CHECK(overridden->GetOrigin() == manifest->GetOrigin());
+    return *std::move(overridden);
+  }
+  return *std::move(manifest);
+}
+
+void ManifestManagerHost::
+    ValidateAndMaybeOverrideManifestForTesting(  // IN-TEST
+        blink::mojom::ManifestRequestResult result,
+        std::optional<blink::Manifest> manifest) {
+  CHECK_IS_TEST();
+  std::ignore = ValidateAndMaybeOverrideManifest(result, std::move(manifest));
+}
+
+void ManifestManagerHost::ParseManifestFromString(
+    const GURL& document_url,
+    const GURL& manifest_url,
+    const std::string& manifest_contents,
+    ParseManifestCallback callback) {
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
+  if (!document_url.is_valid() || url::Origin::Create(document_url).opaque()) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(std::move(callback), std::nullopt));
+    return;
+  }
+  GetManifestManager().ParseManifestFromString(
+      document_url, manifest_url, manifest_contents,
+      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+          base::BindOnce(
+              &ManifestManagerHost::OnParseManifestFromStringResponse,
+              weak_factory_.GetWeakPtr(), document_url, manifest_url,
+              std::move(callback)),
+          std::nullopt));
+}
+
+void ManifestManagerHost::OnParseManifestFromStringResponse(
+    const GURL& document_url,
+    const GURL& manifest_url,
+    ParseManifestCallback callback,
+    const std::optional<blink::Manifest>& manifest) {
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
+  std::optional<blink::Manifest> parsed_manifest =
+      ValidateParsedManifestFromString(document_url, manifest_url, manifest);
+  std::move(callback).Run(std::move(parsed_manifest));
+}
+
+std::optional<blink::Manifest>
+ManifestManagerHost::ValidateParsedManifestFromString(
+    const GURL& document_url,
+    const GURL& manifest_url,
+    std::optional<blink::Manifest> manifest) {
+  if (!manifest) {
+    return std::nullopt;
+  }
+
+  // The returned manifest URL must match the requested `manifest_url`.
+  if (manifest->manifest_url() != manifest_url) {
+    mojo::ReportBadMessage("Returned manifest has incorrect manifest URL");
+    return std::nullopt;
+  }
+
+  // `document_url` was verified valid and non-opaque before sending the IPC.
+  url::Origin document_origin = url::Origin::Create(document_url);
+  CHECK(!document_origin.opaque());
+
+  // The manifest origin must match the document origin.
+  if (!document_origin.IsSameOriginWith(manifest->GetOrigin())) {
+    mojo::ReportBadMessage("Manifest origin must match the document origin.");
+    return std::nullopt;
+  }
+
+  return std::move(*manifest);
+}
+
+std::optional<blink::Manifest>
+ManifestManagerHost::ValidateParsedManifestFromStringForTesting(  // IN-TEST
+    const GURL& document_url,
+    const GURL& manifest_url,
+    std::optional<blink::Manifest> manifest) {
+  CHECK_IS_TEST();
+  return ValidateParsedManifestFromString(document_url, manifest_url,
+                                          std::move(manifest));
 }
 
 std::vector<ManifestManagerHost::GetManifestCallback>
@@ -172,45 +265,90 @@ ManifestManagerHost::ExtractPendingCallbacks() {
 }
 
 void ManifestManagerHost::OnConnectionError() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  base::WeakPtr<ManifestManagerHost> weak_this = weak_factory_.GetWeakPtr();
   DispatchManifestNotFound(ExtractPendingCallbacks());
-  if (GetForPage(page())) {
-    DeleteForPage(page());
+  if (!weak_this) {
+    return;
   }
+  ManifestResult error_result =
+      base::unexpected(blink::mojom::RequestManifestError::New(
+          blink::mojom::ManifestRequestResult::kUnexpectedFailure,
+          std::vector<blink::mojom::ManifestErrorPtr>()));
+  developer_manifest_callback_list_.Notify(error_result);
+  if (!weak_this) {
+    return;
+  }
+  all_manifests_callback_list_.Notify(error_result);
+  if (!weak_this) {
+    return;
+  }
+  DeleteForPage(page());
 }
 
 void ManifestManagerHost::OnRequestManifestResponse(
     int request_id,
     blink::mojom::ManifestRequestResult result,
     const GURL& url,
-    blink::mojom::ManifestPtr manifest) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  manifest = ValidateAndMaybeOverrideManifest(result, std::move(manifest));
+    const std::optional<blink::Manifest>& manifest) {
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  base::expected<blink::Manifest, blink::mojom::ManifestRequestResult>
+      validated_manifest = ValidateAndMaybeOverrideManifest(result, manifest);
+
+  std::optional<blink::Manifest> response_manifest;
+  if (validated_manifest.has_value()) {
+    response_manifest = std::move(*validated_manifest);
+  } else {
+    result = validated_manifest.error();
+  }
   auto callback = std::move(*callbacks_.Lookup(request_id));
   callbacks_.Remove(request_id);
 
-  std::move(callback).Run(result, url, std::move(manifest));
+  std::move(callback).Run(result, url, std::move(response_manifest));
 }
 
 void ManifestManagerHost::OnRequestManifestAndErrors(
-    base::expected<blink::mojom::ManifestPtr,
-                   blink::mojom::RequestManifestErrorPtr> result) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  if (result.has_value()) {
-    result = ValidateAndMaybeOverrideManifest(
-        blink::mojom::ManifestRequestResult::kSuccess, std::move(*result));
-    // Handle BadMessage case with an explicit error state instead of an empty
-    // manifest.
-    if (blink::IsEmptyManifest(*result)) {
-      result = base::unexpected(blink::mojom::RequestManifestError::New(
+    const GURL& manifest_url_for_fetch,
+    base::expected<blink::Manifest, blink::mojom::RequestManifestErrorPtr>
+        result) {
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  // Reset the information for the current manifest url being fetched if it
+  // matches the request that was sent to the ManifestManager, and only process
+  // requests for the latest manifest url on the page.
+  // This helps filter out stale manifest fetches if the manifest url on the
+  // page has changed dynamically.
+  if (current_fetching_manifest_url_ != manifest_url_for_fetch) {
+    return;
+  }
+
+  current_fetching_manifest_url_.reset();
+  ManifestResult manifest_result =
+      base::unexpected(blink::mojom::RequestManifestError::New(
           blink::mojom::ManifestRequestResult::kUnexpectedFailure,
           std::vector<blink::mojom::ManifestErrorPtr>()));
-    } else if ((*result)->manifest_url.is_empty()) {
+
+  if (result.has_value()) {
+    base::expected<blink::Manifest, blink::mojom::ManifestRequestResult>
+        validated = ValidateAndMaybeOverrideManifest(
+            blink::mojom::ManifestRequestResult::kSuccess, std::move(*result));
+    if (!validated.has_value()) {
+      manifest_result =
+          base::unexpected(blink::mojom::RequestManifestError::New(
+              blink::mojom::ManifestRequestResult::kUnexpectedFailure,
+              std::vector<blink::mojom::ManifestErrorPtr>()));
+    } else if (validated->manifest_url().is_empty()) {
       // If a manifest URL clearing raced with the request, then a default
       // manifest can be returned. In this case, do not call observers and
       // instead wait for the next manifest URL change to request the manifest
       // again.
       return;
+    } else {
+      // This copy COULD be avoided if we cached the full expected result.
+      // However - that gets really confusing if we also have it be optional.
+      // Since we only care about caching success, it is simpler to copy here,
+      // and just cache the success results as an optional.
+      last_manifest_success_result_ = *validated;
+      manifest_result = base::ok(std::move(*validated));
     }
   } else {
     blink::mojom::ManifestRequestResult error_result = result.error()->error;
@@ -222,16 +360,11 @@ void ManifestManagerHost::OnRequestManifestAndErrors(
       result.error()->error =
           blink::mojom::ManifestRequestResult::kUnexpectedFailure;
     }
+    manifest_result = base::unexpected(std::move(result.error()));
   }
-  if (result.has_value()) {
-    // This Clone COULD be avoided if we cached the full expected result.
-    // However - that gets really confusing if we also have it be optional.
-    // Since we only care about caching success, it is simpler to clone here,
-    // and just cache the success results as an optional.
-    last_manifest_success_result_ = result->Clone();
-  }
-  developer_manifest_callback_list_.Notify(result);
-  all_manifests_callback_list_.Notify(result);
+
+  developer_manifest_callback_list_.Notify(manifest_result);
+  all_manifests_callback_list_.Notify(manifest_result);
 }
 
 void ManifestManagerHost::ManifestUrlChanged(const GURL& manifest_url) {
@@ -243,26 +376,32 @@ void ManifestManagerHost::ManifestUrlChanged(const GURL& manifest_url) {
 }
 
 void ManifestManagerHost::MaybeFetchManifestForSubscriptions() {
-  if (!page().GetManifestUrl().has_value() ||
-      !page().GetManifestUrl()->is_valid()) {
+  if (page().GetMainDocument().GetLastCommittedURL().SchemeIs(
+          url::kAboutScheme)) {
     return;
   }
+  bool is_manifest_fetch_in_progress =
+      current_fetching_manifest_url_.has_value() &&
+      current_fetching_manifest_url_ == page().GetManifestUrl();
+  if (!page().GetManifestUrl().has_value() ||
+      !page().GetManifestUrl()->is_valid() || is_manifest_fetch_in_progress) {
+    return;
+  }
+  current_fetching_manifest_url_ = page().GetManifestUrl();
   auto& manifest_manager = GetManifestManager();
-  manifest_manager.RequestManifestAndErrors(
-      base::BindOnce(&ManifestManagerHost::OnRequestManifestAndErrors,
-                     weak_factory_.GetWeakPtr()));
+  manifest_manager.RequestManifestAndErrors(base::BindOnce(
+      &ManifestManagerHost::OnRequestManifestAndErrors,
+      weak_factory_.GetWeakPtr(), *current_fetching_manifest_url_));
 }
 
 void ManifestManagerHost::NotifyOnceSubscriptionsIfSuccessCached() {
   if (last_manifest_success_result_.has_value()) {
-    // This Clone COULD be avoided if we cached the full expected result.
+    // This copy COULD be avoided if we cached the full expected result.
     // However - that gets really confusing if we also have it be optional.
-    // Since we only care about caching success, it is simpler to clone here,
+    // Since we only care about caching success, it is simpler to copy here,
     // and just cache the success results as an optional.
-    base::expected<blink::mojom::ManifestPtr,
-                   blink::mojom::RequestManifestErrorPtr>
-        result = base::ok(last_manifest_success_result_->Clone());
-    developer_manifest_callback_list_.Notify(result);
+    developer_manifest_callback_list_.Notify(
+        base::ok(*last_manifest_success_result_));
   }
 }
 

@@ -15,9 +15,9 @@
 #include "build/build_config.h"
 #include "chrome/browser/bitmap_fetcher/bitmap_fetcher.h"
 #include "chrome/browser/image_decoder/image_decoder.h"
-#include "chrome/browser/profiles/profile.h"
 #include "components/omnibox/browser/omnibox_field_trial.h"
 #include "components/omnibox/common/omnibox_features.h"
+#include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/storage_partition.h"
@@ -256,7 +256,7 @@ void BitmapFetcherService::RemoveFetcher(const BitmapFetcher* fetcher) {
 void BitmapFetcherService::OnFetchComplete(const GURL& url,
                                            const SkBitmap* bitmap) {
   const BitmapFetcher* fetcher = FindFetcherForUrl(url);
-  DCHECK(fetcher);
+  CHECK(fetcher, base::NotFatalUntil::M161);
 
   // Notify all attached requests of completion.
   auto iter = requests_.begin();

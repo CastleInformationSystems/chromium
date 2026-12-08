@@ -9,9 +9,12 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "chrome/browser/sharing/sharing_service_factory.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/singleton_tabs.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/views/sharing/sharing_window_controller.h"
 #include "chrome/common/url_constants.h"
 #include "chrome/grit/branded_strings.h"
 #include "components/sharing_message/features.h"
@@ -25,15 +28,12 @@
 
 namespace {
 
-BrowserWindow* GetWindowFromWebContents(content::WebContents* web_contents) {
-  Browser* browser = chrome::FindBrowserWithTab(web_contents);
-  return browser ? browser->window() : nullptr;
-}
-
 content::WebContents* GetCurrentWebContents(
     content::WebContents* web_contents) {
-  Browser* browser = chrome::FindBrowserWithTab(web_contents);
-  return browser ? browser->tab_strip_model()->GetActiveWebContents() : nullptr;
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents);
+  return browser ? browser->GetTabStripModel()->GetActiveWebContents()
+                 : nullptr;
 }
 
 SharingDialogType GetSharingDialogType(bool has_devices, bool has_apps) {
@@ -55,7 +55,8 @@ SharingUiController::~SharingUiController() = default;
 
 std::u16string SharingUiController::GetTitle(SharingDialogType dialog_type) {
   // We only handle error messages generically.
-  DCHECK_EQ(SharingDialogType::kErrorDialog, dialog_type);
+  CHECK_EQ(SharingDialogType::kErrorDialog, dialog_type,
+           base::NotFatalUntil::M162);
   switch (send_result()) {
     case SharingSendMessageResult::kDeviceNotFound:
     case SharingSendMessageResult::kNetworkError:
@@ -208,17 +209,20 @@ void SharingUiController::CloseDialog() {
   if (dialog_)
     OnDialogClosed(dialog_);
 
-  DCHECK(!dialog_);
+  CHECK(!dialog_, base::NotFatalUntil::M162);
 }
 
 void SharingUiController::ShowNewDialog(SharingDialogData dialog_data) {
   CloseDialog();
-  BrowserWindow* window = GetWindowFromWebContents(web_contents_);
-  if (!window)
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents_);
+  if (!browser) {
     return;
+  }
   bool has_devices = !dialog_data.devices.empty();
   bool has_apps = !dialog_data.apps.empty();
-  dialog_ = window->ShowSharingDialog(web_contents(), std::move(dialog_data));
+  dialog_ = SharingWindowController::From(browser)->ShowSharingDialog(
+      web_contents(), std::move(dialog_data));
   OnDialogShown(has_devices, has_apps);
 }
 

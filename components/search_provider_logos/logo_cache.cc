@@ -61,6 +61,33 @@ const char kDarkShareButtonOpacity[] = "dark_share_button_opacity";
 const char kDarkShareButtonIcon[] = "dark_share_button_icon";
 const char kDarkShareButtonBg[] = "dark_share_button_bg";
 
+const char kMuralUrl[] = "mural_url";
+const char kDarkMuralUrl[] = "dark_mural_url";
+const char kIsMuralAnimatedGif[] = "is_mural_animated_gif";
+const char kIsDarkMuralAnimatedGif[] = "is_dark_mural_animated_gif";
+const char kMuralWidthPx[] = "mural_width_px";
+const char kMuralHeightPx[] = "mural_height_px";
+const char kDarkMuralWidthPx[] = "dark_mural_width_px";
+const char kDarkMuralHeightPx[] = "dark_mural_height_px";
+const char kMuralCoreContentWidthPx[] = "mural_core_content_width_px";
+const char kMuralCoreContentHeightPx[] = "mural_core_content_height_px";
+const char kMuralCoreContentLeftPx[] = "mural_core_content_left_px";
+const char kMuralCoreContentTopPx[] = "mural_core_content_top_px";
+const char kDarkMuralCoreContentWidthPx[] = "dark_mural_core_content_width_px";
+const char kDarkMuralCoreContentHeightPx[] =
+    "dark_mural_core_content_height_px";
+const char kDarkMuralCoreContentLeftPx[] = "dark_mural_core_content_left_px";
+const char kDarkMuralCoreContentTopPx[] = "dark_mural_core_content_top_px";
+
+const char kSuperGUrlKey[] = "super_g_url";
+const char kDarkSuperGUrlKey[] = "dark_super_g_url";
+const char kSmallUrlKey[] = "small_url";
+const char kSmallWidthPxKey[] = "small_width_px";
+const char kSmallHeightPxKey[] = "small_height_px";
+const char kDarkSmallUrlKey[] = "dark_small_url";
+const char kDarkSmallWidthPxKey[] = "dark_small_width_px";
+const char kDarkSmallHeightPxKey[] = "dark_small_height_px";
+
 const char kLogoType[] = "LOGO";
 const char kSimpleType[] = "SIMPLE";
 const char kAnimatedType[] = "ANIMATED";
@@ -270,6 +297,12 @@ std::unique_ptr<LogoMetadata> LogoCache::LogoMetadataFromString(
   std::string cta_log_url;
   std::string dark_cta_log_url;
   std::string short_link;
+  std::string mural_url;
+  std::string dark_mural_url;
+  std::string super_g_url;
+  std::string dark_super_g_url;
+  std::string small_url;
+  std::string dark_small_url;
   if (!get_string(kSourceUrlKey, &source_url) ||
       !get_string(kFingerprintKey, &metadata->fingerprint) ||
       !get_string(kTypeKey, &type) ||
@@ -300,6 +333,43 @@ std::unique_ptr<LogoMetadata> LogoCache::LogoMetadataFromString(
                   &metadata->dark_share_button_opacity) ||
       !get_string(kDarkShareButtonIcon, &metadata->dark_share_button_icon) ||
       !get_string(kDarkShareButtonBg, &metadata->dark_share_button_bg) ||
+      !get_string(kMuralUrl, &mural_url) ||
+      !get_string(kDarkMuralUrl, &dark_mural_url) ||
+      !get_boolean(kIsMuralAnimatedGif,
+                   &metadata->mural_metadata.is_animated_gif) ||
+      !get_boolean(kIsDarkMuralAnimatedGif,
+                   &metadata->dark_mural_metadata.is_animated_gif) ||
+      !get_integer(kMuralWidthPx, &metadata->mural_metadata.width_px) ||
+      !get_integer(kMuralHeightPx, &metadata->mural_metadata.height_px) ||
+      !get_integer(kDarkMuralWidthPx,
+                   &metadata->dark_mural_metadata.width_px) ||
+      !get_integer(kDarkMuralHeightPx,
+                   &metadata->dark_mural_metadata.height_px) ||
+      !get_integer(kMuralCoreContentWidthPx,
+                   &metadata->mural_metadata.core_content_area.width_px) ||
+      !get_integer(kMuralCoreContentHeightPx,
+                   &metadata->mural_metadata.core_content_area.height_px) ||
+      !get_integer(kMuralCoreContentLeftPx,
+                   &metadata->mural_metadata.core_content_area.left_px) ||
+      !get_integer(kMuralCoreContentTopPx,
+                   &metadata->mural_metadata.core_content_area.top_px) ||
+      !get_integer(kDarkMuralCoreContentWidthPx,
+                   &metadata->dark_mural_metadata.core_content_area.width_px) ||
+      !get_integer(
+          kDarkMuralCoreContentHeightPx,
+          &metadata->dark_mural_metadata.core_content_area.height_px) ||
+      !get_integer(kDarkMuralCoreContentLeftPx,
+                   &metadata->dark_mural_metadata.core_content_area.left_px) ||
+      !get_integer(kDarkMuralCoreContentTopPx,
+                   &metadata->dark_mural_metadata.core_content_area.top_px) ||
+      !get_string(kSuperGUrlKey, &super_g_url) ||
+      !get_string(kDarkSuperGUrlKey, &dark_super_g_url) ||
+      !get_string(kSmallUrlKey, &small_url) ||
+      !get_integer(kSmallWidthPxKey, &metadata->small_width_px) ||
+      !get_integer(kSmallHeightPxKey, &metadata->small_height_px) ||
+      !get_string(kDarkSmallUrlKey, &dark_small_url) ||
+      !get_integer(kDarkSmallWidthPxKey, &metadata->dark_small_width_px) ||
+      !get_integer(kDarkSmallHeightPxKey, &metadata->dark_small_height_px) ||
       !get_integer(kWidthPx, &metadata->width_px) ||
       !get_integer(kHeightPx, &metadata->height_px) ||
       !get_integer(kDarkWidthPx, &metadata->dark_width_px) ||
@@ -321,6 +391,12 @@ std::unique_ptr<LogoMetadata> LogoCache::LogoMetadataFromString(
   metadata->cta_log_url = GURL(cta_log_url);
   metadata->dark_cta_log_url = GURL(dark_cta_log_url);
   metadata->short_link = GURL(short_link);
+  metadata->mural_metadata.mural_url = GURL(mural_url);
+  metadata->dark_mural_metadata.mural_url = GURL(dark_mural_url);
+  metadata->super_g_url = GURL(super_g_url);
+  metadata->dark_super_g_url = GURL(dark_super_g_url);
+  metadata->small_url = GURL(small_url);
+  metadata->dark_small_url = GURL(dark_small_url);
 
   return metadata;
 }
@@ -366,6 +442,39 @@ void LogoCache::LogoMetadataToString(const LogoMetadata& metadata,
   dict.Set(kIframeWidthPx, metadata.iframe_width_px);
   dict.Set(kIframeHeightPx, metadata.iframe_height_px);
   dict.Set(kDarkBackgroundColorKey, metadata.dark_background_color);
+  dict.Set(kMuralUrl, metadata.mural_metadata.mural_url.spec());
+  dict.Set(kDarkMuralUrl, metadata.dark_mural_metadata.mural_url.spec());
+  dict.Set(kIsMuralAnimatedGif, metadata.mural_metadata.is_animated_gif);
+  dict.Set(kIsDarkMuralAnimatedGif,
+           metadata.dark_mural_metadata.is_animated_gif);
+  dict.Set(kMuralWidthPx, metadata.mural_metadata.width_px);
+  dict.Set(kMuralHeightPx, metadata.mural_metadata.height_px);
+  dict.Set(kDarkMuralWidthPx, metadata.dark_mural_metadata.width_px);
+  dict.Set(kDarkMuralHeightPx, metadata.dark_mural_metadata.height_px);
+  dict.Set(kMuralCoreContentWidthPx,
+           metadata.mural_metadata.core_content_area.width_px);
+  dict.Set(kMuralCoreContentHeightPx,
+           metadata.mural_metadata.core_content_area.height_px);
+  dict.Set(kMuralCoreContentLeftPx,
+           metadata.mural_metadata.core_content_area.left_px);
+  dict.Set(kMuralCoreContentTopPx,
+           metadata.mural_metadata.core_content_area.top_px);
+  dict.Set(kDarkMuralCoreContentWidthPx,
+           metadata.dark_mural_metadata.core_content_area.width_px);
+  dict.Set(kDarkMuralCoreContentHeightPx,
+           metadata.dark_mural_metadata.core_content_area.height_px);
+  dict.Set(kDarkMuralCoreContentLeftPx,
+           metadata.dark_mural_metadata.core_content_area.left_px);
+  dict.Set(kDarkMuralCoreContentTopPx,
+           metadata.dark_mural_metadata.core_content_area.top_px);
+  dict.Set(kSuperGUrlKey, metadata.super_g_url.spec());
+  dict.Set(kDarkSuperGUrlKey, metadata.dark_super_g_url.spec());
+  dict.Set(kSmallUrlKey, metadata.small_url.spec());
+  dict.Set(kSmallWidthPxKey, metadata.small_width_px);
+  dict.Set(kSmallHeightPxKey, metadata.small_height_px);
+  dict.Set(kDarkSmallUrlKey, metadata.dark_small_url.spec());
+  dict.Set(kDarkSmallWidthPxKey, metadata.dark_small_width_px);
+  dict.Set(kDarkSmallHeightPxKey, metadata.dark_small_height_px);
   SetTimeValue(dict, kExpirationTimeKey, metadata.expiration_time);
   *str = base::WriteJson(dict).value_or("");
 }

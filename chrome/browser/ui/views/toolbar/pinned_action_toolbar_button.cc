@@ -8,18 +8,23 @@
 #include <type_traits>
 
 #include "base/auto_reset.h"
+#include "base/check_op.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/metrics/user_metrics.h"
 #include "base/notreached.h"
 #include "base/strings/strcat.h"
-#include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/actions/chrome_action_properties.h"
 #include "chrome/browser/ui/browser_actions.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/customize_chrome/side_panel_controller.h"
 #include "chrome/browser/ui/layout_constants.h"
 #include "chrome/browser/ui/side_panel/side_panel_action_callback.h"
 #include "chrome/browser/ui/tabs/public/tab_features.h"
+#include "chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_ids.h"
 #include "chrome/browser/ui/views/event_utils.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/toolbar/pinned_action_toolbar_button_menu_model.h"
@@ -35,6 +40,7 @@
 #include "ui/actions/actions.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/menu_separator_types.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/color/color_id.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/geometry/insets.h"
@@ -60,12 +66,17 @@ DEFINE_UI_CLASS_PROPERTY_KEY(
     std::underlying_type_t<PinnedToolbarActionFlexPriority>(
         PinnedToolbarActionFlexPriority::kLow))
 
+DEFINE_UI_CLASS_PROPERTY_TYPE(CreateCustomPinnedActionToolbarButtonCallback*)
+DEFINE_OWNED_UI_CLASS_PROPERTY_KEY(
+    CreateCustomPinnedActionToolbarButtonCallback,
+    kCustomPinnedActionToolbarButtonFactoryKey)
+
 PinnedActionToolbarButton::PinnedActionToolbarButton(
-    Browser* browser,
+    BrowserWindowInterface* browser,
     actions::ActionId action_id,
     base::WeakPtr<PinnedToolbarActionsContainer> container)
     : ToolbarButton(
-          PressedCallback(),
+          views::Button::PressedCallback(),
           std::make_unique<PinnedActionToolbarButtonMenuModel>(browser,
                                                                action_id),
           nullptr,
@@ -73,9 +84,11 @@ PinnedActionToolbarButton::PinnedActionToolbarButton(
       browser_(browser),
       action_id_(action_id),
       container_(container) {
-  SetProperty(views::kElementIdentifierKey,
-              kPinnedActionToolbarButtonElementId);
-  ConfigureInkDropForToolbar(this);
+  if (auto element_id =
+          pinned_toolbar_actions::GetElementIdentifierForAction(action_id)) {
+    SetProperty(views::kElementIdentifierKey, element_id);
+  }
+  ConfigureInkDrop(this);
   SetHorizontalAlignment(gfx::ALIGN_CENTER);
   // Pinned action toolbar buttons have right margin and no left margin.
   SetProperty(
@@ -124,7 +137,7 @@ PinnedActionToolbarButton::~PinnedActionToolbarButton() {
   action_count_changed_subscription_ = {};
 }
 
-bool PinnedActionToolbarButton::IsActive() {
+bool PinnedActionToolbarButton::IsActive() const {
   return anchor_higlight_.has_value();
 }
 
@@ -142,11 +155,17 @@ void PinnedActionToolbarButton::SetIconVisibility(bool is_visible) {
 void PinnedActionToolbarButton::AddHighlight() {
   anchor_higlight_ = AddAnchorHighlight();
   GetViewAccessibility().SetCheckedState(ax::mojom::CheckedState::kTrue);
+  UpdateStatusIndicator();
 }
 
 void PinnedActionToolbarButton::ResetHighlight() {
   anchor_higlight_.reset();
   GetViewAccessibility().SetCheckedState(ax::mojom::CheckedState::kFalse);
+  UpdateStatusIndicator();
+}
+
+bool PinnedActionToolbarButton::IsHighlighted() const {
+  return IsActive();
 }
 
 void PinnedActionToolbarButton::SetPinned(bool pinned) {
@@ -160,7 +179,8 @@ void PinnedActionToolbarButton::SetPinned(bool pinned) {
 bool PinnedActionToolbarButton::OnKeyPressed(const ui::KeyEvent& event) {
   std::optional<event_utils::ReorderDirection> reorder_direction =
       event_utils::GetReorderCommandForKeyboardEvent(event);
-  if (reorder_direction && pinned_ && browser_->profile()->IsRegularProfile()) {
+  if (reorder_direction && pinned_ &&
+      browser_->GetProfile()->IsRegularProfile()) {
     int move_by = 0;
     switch (*reorder_direction) {
       case event_utils::ReorderDirection::kPrevious:
@@ -203,7 +223,9 @@ void PinnedActionToolbarButton::Layout(PassKey) {
       image_container_view()->GetLocalBounds();
   const int new_x = image_container_bounds.x() +
                     (image_container_bounds.width() - status_rect.width()) / 2;
-  const int new_y = image_container_bounds.bottom() + kStatusIndicatorSpacing;
+  const int new_y =
+      image_container_bounds.bottom() +
+      (features::IsRoundedIconsEnabled() ? 0 : kStatusIndicatorSpacing);
   // Set the new origin for status_rect
   status_rect.set_origin(gfx::Point(new_x, new_y));
   status_indicator_->SetBoundsRect(status_rect);
@@ -223,6 +245,23 @@ void PinnedActionToolbarButton::OnMouseReleased(const ui::MouseEvent& event) {
   skip_execution_ = false;
 }
 
+int PinnedActionToolbarButton::GetIconSize() const {
+  // The icon size delta is read from the action item so that it always
+  // reflects the latest value of `chrome::kActionItemIconSizeDeltaKey`.
+  int icon_size_delta = 0;
+  if (const BrowserActions* const browser_actions =
+          BrowserActions::From(browser_.get())) {
+    if (const actions::ActionItem* const action_item =
+            actions::ActionManager::Get().FindAction(
+                action_id_, browser_actions->root_action_item())) {
+      icon_size_delta =
+          action_item->GetProperty(chrome::kActionItemIconSizeDeltaKey);
+      CHECK_LE(icon_size_delta, 0);
+    }
+  }
+  return ToolbarButton::GetIconSize() + icon_size_delta;
+}
+
 void PinnedActionToolbarButton::UpdateIcon() {
   const std::optional<VectorIcons>& icons = GetVectorIcons();
   // If the button is a cached permanent button the color provider will not be
@@ -235,7 +274,8 @@ void PinnedActionToolbarButton::UpdateIcon() {
                                     ? icons->touch_icon
                                     : icons->icon;
 
-  if (is_icon_visible_ && action_engaged_) {
+  if (is_icon_visible_ && action_engaged_ &&
+      engaged_indicator_style_ == ActionItemEngagedIndicatorStyle::kUnderline) {
     UpdateIconsWithColors(
         icon, GetColorProvider()->GetColor(kColorToolbarActionItemEngaged),
         GetColorProvider()->GetColor(kColorToolbarActionItemEngaged),
@@ -253,20 +293,19 @@ bool PinnedActionToolbarButton::ShouldShowEphemerallyInToolbar() {
   return should_show_in_toolbar_ || has_anchor_;
 }
 
-void PinnedActionToolbarButton::SetActionEngaged(bool action_engaged) {
-  if (!IsActive()) {
-    SetProperty(
-        kToolbarButtonFlexPriorityKey,
-        action_engaged
-            ? static_cast<
-                  std::underlying_type_t<PinnedToolbarActionFlexPriority>>(
-                  PinnedToolbarActionFlexPriority::kMedium)
-            : static_cast<
-                  std::underlying_type_t<PinnedToolbarActionFlexPriority>>(
-                  PinnedToolbarActionFlexPriority::kLow));
-    InvalidateLayout();
+void PinnedActionToolbarButton::SetEngagedIndicatorStyle(
+    ActionItemEngagedIndicatorStyle style) {
+  if (engaged_indicator_style_ == style) {
+    return;
   }
+  engaged_indicator_style_ = style;
+  UpdateStatusIndicator();
+  UpdateIcon();
+}
+
+void PinnedActionToolbarButton::SetActionEngaged(bool action_engaged) {
   action_engaged_ = action_engaged;
+  UpdateFlexPriority();
 }
 
 void PinnedActionToolbarButton::HideStatusIndicator() {
@@ -274,6 +313,20 @@ void PinnedActionToolbarButton::HideStatusIndicator() {
 }
 
 void PinnedActionToolbarButton::UpdateStatusIndicator() {
+  if (engaged_indicator_style_ ==
+      ActionItemEngagedIndicatorStyle::kCircleHighlight) {
+    status_indicator_->Hide();
+    SetDefaultBackgroundColorId(action_engaged_ && is_icon_visible_ &&
+                                        !IsActive()
+                                    ? kColorAvatarButtonHighlightDefault
+                                    : kChromeColorsStart);
+    UpdateColorsAndInsets();
+    return;
+  }
+  if (GetDefaultBackgroundColorId() != kChromeColorsStart) {
+    SetDefaultBackgroundColorId(kChromeColorsStart);
+    UpdateColorsAndInsets();
+  }
   if (action_engaged_ && is_icon_visible_) {
     status_indicator_->Show();
   } else {
@@ -287,26 +340,29 @@ void PinnedActionToolbarButton::OnAnchorCountChanged(size_t anchor_count) {
   // small enough that icons must overflow. Update the
   // kToolbarButtonFlexPriorityKey to make sure icons are forced visible or able
   // to overflow.
-  if (anchor_count > 0) {
+  has_anchor_ = anchor_count > 0;
+  UpdateFlexPriority();
+  if (!has_anchor_) {
+    container_->MaybeRemovePoppedOutButtonFor(GetActionId());
+  }
+}
+
+void PinnedActionToolbarButton::UpdateFlexPriority() {
+  PinnedToolbarActionFlexPriority priority =
+      PinnedToolbarActionFlexPriority::kLow;
+  if (has_anchor_) {
+    priority = PinnedToolbarActionFlexPriority::kHigh;
+  } else if (action_engaged_) {
+    priority = PinnedToolbarActionFlexPriority::kMedium;
+  }
+
+  if (static_cast<PinnedToolbarActionFlexPriority>(
+          GetProperty(kToolbarButtonFlexPriorityKey)) != priority) {
     SetProperty(
         kToolbarButtonFlexPriorityKey,
         static_cast<std::underlying_type_t<PinnedToolbarActionFlexPriority>>(
-            PinnedToolbarActionFlexPriority::kHigh));
+            priority));
     InvalidateLayout();
-    has_anchor_ = true;
-  } else {
-    SetProperty(
-        kToolbarButtonFlexPriorityKey,
-        action_engaged_
-            ? static_cast<
-                  std::underlying_type_t<PinnedToolbarActionFlexPriority>>(
-                  PinnedToolbarActionFlexPriority::kMedium)
-            : static_cast<
-                  std::underlying_type_t<PinnedToolbarActionFlexPriority>>(
-                  PinnedToolbarActionFlexPriority::kLow));
-    InvalidateLayout();
-    has_anchor_ = false;
-    container_->MaybeRemovePoppedOutButtonFor(GetActionId());
   }
 }
 
@@ -326,8 +382,7 @@ void PinnedActionToolbarButtonActionViewInterface::ActionItemChangedImpl(
   ButtonActionViewInterface::ActionItemChangedImpl(action_item);
 
   if (action_view_->IsIconVisible() &&
-      actions::IsActionItemClass<actions::StatefulImageActionItem>(
-          action_item)) {
+      actions::IsActionClass<actions::StatefulImageActionItem>(action_item)) {
     auto* stateful_action_item =
         static_cast<actions::StatefulImageActionItem*>(action_item);
     if (stateful_action_item->GetStatefulImage().IsVectorIcon()) {
@@ -338,6 +393,8 @@ void PinnedActionToolbarButtonActionViewInterface::ActionItemChangedImpl(
   }
 
   // Update whether the action is engaged before updating the view.
+  action_view_->SetEngagedIndicatorStyle(
+      action_item->GetProperty(kActionItemEngagedIndicatorStyleKey));
   action_view_->SetActionEngaged(
       action_item->GetProperty(kActionItemUnderlineIndicatorKey));
 
@@ -366,10 +423,8 @@ void PinnedActionToolbarButtonActionViewInterface::InvokeActionImpl(
       action_view_->SetNeedsDelayedDestruction(true);
   action_item->InvokeAction(
       actions::ActionInvocationContext::Builder()
-          .SetProperty(
-              kSidePanelOpenTriggerKey,
-              static_cast<std::underlying_type_t<SidePanelOpenTrigger>>(
-                  SidePanelOpenTrigger::kPinnedEntryToolbarButton))
+          .SetProperty(kSidePanelOpenTriggerKey,
+                       SidePanelOpenTrigger::kPinnedEntryToolbarButton)
           .Build());
 }
 
@@ -396,8 +451,7 @@ void PinnedActionToolbarButtonActionViewInterface::OnViewChangedImpl(
   // Update the button's icon. If the action item is a stateful image action
   // item, use the stateful image. Otherwise, use the action item's image.
   ui::ImageModel image_model;
-  if (actions::IsActionItemClass<actions::StatefulImageActionItem>(
-          action_item)) {
+  if (actions::IsActionClass<actions::StatefulImageActionItem>(action_item)) {
     image_model = static_cast<actions::StatefulImageActionItem*>(action_item)
                       ->GetStatefulImage();
   } else {

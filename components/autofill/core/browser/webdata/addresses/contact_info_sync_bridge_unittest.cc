@@ -14,9 +14,10 @@
 #include "base/test/protobuf_matchers.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_i18n_api.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile_test_api.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/autofill/core/browser/test_utils/test_autofill_clock.h"
 #include "components/autofill/core/browser/webdata/addresses/address_autofill_table.h"
 #include "components/autofill/core/browser/webdata/addresses/contact_info_sync_util.h"
@@ -269,7 +270,7 @@ TEST_F(ContactInfoSyncBridgeTest,
 
   // Create a profile and advance time. Incoming profiles through Sync shouldn't
   // care about the current time.
-  TestAutofillClock test_clock;
+  TestAutofillClockDeprecated test_clock;
   const AutofillProfile profile = TestProfile(kGUID1);
   test_clock.Advance(base::Minutes(123));
 
@@ -290,8 +291,6 @@ TEST_F(ContactInfoSyncBridgeTest,
 // local storage, if necessary.
 TEST_F(ContactInfoSyncBridgeTest,
        ApplyIncrementalSyncChanges_HomeAndWorkCompleteness) {
-  base::test::ScopedFeatureList feature(
-      features::kAutofillEnableSupportForHomeAndWork);
   AutofillProfile remote = test::GetFullProfile();
   test_api(remote).set_record_type(AutofillProfile::RecordType::kAccountHome);
   base::HistogramTester histogram_tester;

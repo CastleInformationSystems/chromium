@@ -2,6 +2,7 @@
 %define AOM_ARCH_ARM 0
 %define AOM_ARCH_PPC 0
 %define AOM_ARCH_RISCV 0
+%define AOM_ARCH_WASM 0
 %define AOM_ARCH_X86 0
 %define AOM_ARCH_X86_64 1
 %define CONFIG_ACCOUNTING 0
@@ -55,7 +56,6 @@
 %define CONFIG_SHARED 0
 %define CONFIG_SIZE_LIMIT 1
 %define CONFIG_SPEED_STATS 0
-%define CONFIG_SVT_AV1 0
 %define CONFIG_TFLITE 0
 %define CONFIG_THREE_PASS 0
 %define CONFIG_TUNE_BUTTERAUGLI 0
@@ -76,6 +76,7 @@
 %define HAVE_PTHREAD_H 0
 %define HAVE_PTHREAD_SETNAME_NP 1
 %define HAVE_RVV 0
+%define HAVE_SIMD128 0
 %define HAVE_SSE 1
 %define HAVE_SSE2 1
 %define HAVE_SSE3 1
@@ -87,4 +88,5 @@
 %define HAVE_UNISTD_H 0
 %define HAVE_VSX 0
 %define HAVE_WXWIDGETS 0
+%define HAVE_X86_ASM 1
 %define STATIC_LINK_JXL 0

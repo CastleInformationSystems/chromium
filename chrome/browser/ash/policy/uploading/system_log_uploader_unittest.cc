@@ -8,12 +8,19 @@
 #include <map>
 #include <utility>
 
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
+#include "base/task/sequenced_task_runner.h"
+#include "base/task/single_thread_task_executor.h"
+#include "base/task/thread_pool/thread_pool_instance.h"
+#include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_simple_task_runner.h"
+#include "base/test/test_waitable_event.h"
 #include "base/time/time.h"
+#include "chrome/browser/ash/policy/uploading/system_log_uploader_delegate.h"
 #include "chrome/browser/ash/settings/scoped_cros_settings_test_helper.h"
 #include "chrome/browser/prefs/browser_prefs.h"
 #include "chrome/test/base/testing_browser_process.h"
@@ -22,6 +29,7 @@
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_utils.h"
 #include "net/http/http_request_headers.h"
+#include "services/network/test/test_shared_url_loader_factory.h"
 #include "testing/gmock/include/gmock/gmock-matchers.h"
 #include "testing/gmock/include/gmock/gmock.h"
 
@@ -32,6 +40,7 @@ namespace policy {
 namespace {
 
 constexpr char kPolicyDump[] = "{}";
+constexpr char kTestUploadUrl[] = "https://example.com/upload";
 
 // The list of tested system log file names.
 const char* const kTestSystemLogFileNames[] = {"name1.txt", "name32.txt"};
@@ -129,10 +138,12 @@ class MockSystemLogDelegate : public SystemLogUploader::Delegate {
  public:
   MockSystemLogDelegate(bool is_upload_error,
                         const SystemLogUploader::SystemLogs& system_logs,
-                        bool is_immediate_upload)
+                        bool is_immediate_upload,
+                        const GURL& expected_upload_url)
       : is_upload_error_(is_upload_error),
         is_immediate_upload_(is_immediate_upload),
-        system_logs_(system_logs) {}
+        system_logs_(system_logs),
+        expected_upload_url_(expected_upload_url) {}
   ~MockSystemLogDelegate() override = default;
 
   std::string GetPolicyAsJSON() override { return kPolicyDump; }
@@ -146,6 +157,7 @@ class MockSystemLogDelegate : public SystemLogUploader::Delegate {
   std::unique_ptr<UploadJob> CreateUploadJob(
       const GURL& url,
       UploadJob::Delegate* delegate) override {
+    EXPECT_EQ(url.spec(), expected_upload_url_.spec());
     return std::make_unique<MockUploadJob>(delegate, is_upload_error_,
                                            is_immediate_upload_);
   }
@@ -166,14 +178,20 @@ class MockSystemLogDelegate : public SystemLogUploader::Delegate {
   bool is_upload_error_;
   bool is_immediate_upload_;
   SystemLogUploader::SystemLogs system_logs_;
+  const GURL expected_upload_url_;
 };
 
 class MockSystemLogUploader : public SystemLogUploader {
  public:
   MockSystemLogUploader(
+      PrefService* local_state,
       std::unique_ptr<Delegate> syslog_delegate,
-      const scoped_refptr<base::SequencedTaskRunner>& task_runner)
-      : SystemLogUploader(std::move(syslog_delegate), task_runner) {}
+      const scoped_refptr<base::SequencedTaskRunner>& task_runner,
+      const GURL& upload_url)
+      : SystemLogUploader(local_state,
+                          std::move(syslog_delegate),
+                          task_runner,
+                          upload_url) {}
   MOCK_METHOD(void, OnSuccess, (), (override));
 };
 
@@ -216,6 +234,10 @@ class SystemLogUploaderTest : public testing::TestWithParam<bool> {
     EXPECT_GE(next_task, uploader.last_upload_attempt() + expected_delay);
   }
 
+  PrefService* local_state() {
+    return TestingBrowserProcess::GetGlobal()->local_state();
+  }
+
  protected:
   content::BrowserTaskEnvironment task_environment_;
   ash::ScopedCrosSettingsTestHelper settings_helper_;
@@ -231,12 +253,14 @@ TEST_P(SystemLogUploaderTest, LogThrottleTest) {
        upload_num < SystemLogUploader::kLogThrottleCount + 3; upload_num++) {
     EXPECT_FALSE(task_runner_->HasPendingTask());
     auto syslog_delegate = std::make_unique<MockSystemLogDelegate>(
-        false, SystemLogUploader::SystemLogs(), /*is_immediate_upload=*/false);
+        false, SystemLogUploader::SystemLogs(), /*is_immediate_upload=*/false,
+        GURL(kTestUploadUrl));
 
     syslog_delegate->set_upload_allowed(true);
     settings_helper_.SetBoolean(ash::kSystemLogUploadEnabled, true);
 
-    SystemLogUploader uploader(std::move(syslog_delegate), task_runner_);
+    SystemLogUploader uploader(local_state(), std::move(syslog_delegate),
+                               task_runner_, GURL(kTestUploadUrl));
 
     EXPECT_EQ(1U, task_runner_->NumPendingTasks());
 
@@ -255,12 +279,14 @@ TEST_P(SystemLogUploaderTest, LogThrottleTest) {
 TEST_P(SystemLogUploaderTest, ImmediateLogUpload) {
   EXPECT_FALSE(task_runner_->HasPendingTask());
   auto syslog_delegate = std::make_unique<MockSystemLogDelegate>(
-      false, SystemLogUploader::SystemLogs(), /*is_immediate_upload=*/true);
+      false, SystemLogUploader::SystemLogs(), /*is_immediate_upload=*/true,
+      GURL(kTestUploadUrl));
 
   syslog_delegate->set_upload_allowed(true);
   settings_helper_.SetBoolean(ash::kSystemLogUploadEnabled, true);
 
-  SystemLogUploader uploader(std::move(syslog_delegate), task_runner_);
+  SystemLogUploader uploader(local_state(), std::move(syslog_delegate),
+                             task_runner_, GURL(kTestUploadUrl));
   for (int upload_num = 0;
        upload_num < SystemLogUploader::kLogThrottleCount + 3; upload_num++) {
     uploader.ScheduleNextSystemLogUploadImmediately(kCommandId);
@@ -275,11 +301,12 @@ TEST_P(SystemLogUploaderTest, Basic) {
   EXPECT_FALSE(task_runner_->HasPendingTask());
 
   std::unique_ptr<MockSystemLogDelegate> syslog_delegate(
-      new MockSystemLogDelegate(/*is_upload_error=*/false,
-                                SystemLogUploader::SystemLogs(),
-                                /*is_immediate_upload=*/false));
+      new MockSystemLogDelegate(
+          /*is_upload_error=*/false, SystemLogUploader::SystemLogs(),
+          /*is_immediate_upload=*/false, GURL(kTestUploadUrl)));
   syslog_delegate->set_upload_allowed(false);
-  SystemLogUploader uploader(std::move(syslog_delegate), task_runner_);
+  SystemLogUploader uploader(local_state(), std::move(syslog_delegate),
+                             task_runner_, GURL(kTestUploadUrl));
 
   task_runner_->RunPendingTasks();
 }
@@ -289,12 +316,13 @@ TEST_P(SystemLogUploaderTest, SuccessTest) {
   EXPECT_FALSE(task_runner_->HasPendingTask());
 
   std::unique_ptr<MockSystemLogDelegate> syslog_delegate(
-      new MockSystemLogDelegate(/*is_upload_error=*/false,
-                                SystemLogUploader::SystemLogs(),
-                                /*is_immediate_upload=*/false));
+      new MockSystemLogDelegate(
+          /*is_upload_error=*/false, SystemLogUploader::SystemLogs(),
+          /*is_immediate_upload=*/false, GURL(kTestUploadUrl)));
   syslog_delegate->set_upload_allowed(true);
   settings_helper_.SetBoolean(ash::kSystemLogUploadEnabled, true);
-  SystemLogUploader uploader(std::move(syslog_delegate), task_runner_);
+  SystemLogUploader uploader(local_state(), std::move(syslog_delegate),
+                             task_runner_, GURL(kTestUploadUrl));
 
   EXPECT_EQ(1U, task_runner_->NumPendingTasks());
 
@@ -307,12 +335,13 @@ TEST_P(SystemLogUploaderTest, ThreeFailureTest) {
   EXPECT_FALSE(task_runner_->HasPendingTask());
 
   std::unique_ptr<MockSystemLogDelegate> syslog_delegate(
-      new MockSystemLogDelegate(/*is_upload_error=*/true,
-                                SystemLogUploader::SystemLogs(),
-                                /*is_immediate_upload=*/false));
+      new MockSystemLogDelegate(
+          /*is_upload_error=*/true, SystemLogUploader::SystemLogs(),
+          /*is_immediate_upload=*/false, GURL(kTestUploadUrl)));
   syslog_delegate->set_upload_allowed(true);
   settings_helper_.SetBoolean(ash::kSystemLogUploadEnabled, true);
-  SystemLogUploader uploader(std::move(syslog_delegate), task_runner_);
+  SystemLogUploader uploader(local_state(), std::move(syslog_delegate),
+                             task_runner_, GURL(kTestUploadUrl));
 
   EXPECT_EQ(1U, task_runner_->NumPendingTasks());
 
@@ -334,10 +363,12 @@ TEST_P(SystemLogUploaderTest, CheckHeaders) {
   SystemLogUploader::SystemLogs system_logs = GenerateTestSystemLogFiles();
   std::unique_ptr<MockSystemLogDelegate> syslog_delegate(
       new MockSystemLogDelegate(/*is_upload_error=*/false, system_logs,
-                                /*is_immediate_upload=*/false));
+                                /*is_immediate_upload=*/false,
+                                GURL(kTestUploadUrl)));
   syslog_delegate->set_upload_allowed(true);
   settings_helper_.SetBoolean(ash::kSystemLogUploadEnabled, true);
-  SystemLogUploader uploader(std::move(syslog_delegate), task_runner_);
+  SystemLogUploader uploader(local_state(), std::move(syslog_delegate),
+                             task_runner_, GURL(kTestUploadUrl));
 
   EXPECT_EQ(1U, task_runner_->NumPendingTasks());
 
@@ -350,13 +381,14 @@ TEST_P(SystemLogUploaderTest, DisableLogUpload) {
   EXPECT_FALSE(task_runner_->HasPendingTask());
 
   std::unique_ptr<MockSystemLogDelegate> syslog_delegate(
-      new MockSystemLogDelegate(/*is_upload_error=*/true,
-                                SystemLogUploader::SystemLogs(),
-                                /*is_immediate_upload=*/false));
+      new MockSystemLogDelegate(
+          /*is_upload_error=*/true, SystemLogUploader::SystemLogs(),
+          /*is_immediate_upload=*/false, GURL(kTestUploadUrl)));
   MockSystemLogDelegate* mock_delegate = syslog_delegate.get();
   settings_helper_.SetBoolean(ash::kSystemLogUploadEnabled, true);
   mock_delegate->set_upload_allowed(true);
-  SystemLogUploader uploader(std::move(syslog_delegate), task_runner_);
+  SystemLogUploader uploader(local_state(), std::move(syslog_delegate),
+                             task_runner_, GURL(kTestUploadUrl));
 
   EXPECT_EQ(1U, task_runner_->NumPendingTasks());
   RunPendingUploadTaskAndCheckNext(
@@ -380,15 +412,16 @@ TEST_F(SystemLogUploaderTest, DeviceSettingsPendingToTrusted) {
   EXPECT_FALSE(task_runner_->HasPendingTask());
 
   std::unique_ptr<MockSystemLogDelegate> syslog_delegate(
-      new MockSystemLogDelegate(/*is_upload_error=*/false,
-                                SystemLogUploader::SystemLogs(),
-                                /*is_immediate_upload=*/false));
+      new MockSystemLogDelegate(
+          /*is_upload_error=*/false, SystemLogUploader::SystemLogs(),
+          /*is_immediate_upload=*/false, GURL(kTestUploadUrl)));
   MockSystemLogDelegate* mock_delegate = syslog_delegate.get();
   settings_helper_.SetBoolean(ash::kSystemLogUploadEnabled, true);
   settings_helper_.SetTrustedStatus(
       ash::CrosSettingsProvider::TEMPORARILY_UNTRUSTED);
   mock_delegate->set_upload_allowed(true);
-  MockSystemLogUploader uploader(std::move(syslog_delegate), task_runner_);
+  MockSystemLogUploader uploader(local_state(), std::move(syslog_delegate),
+                                 task_runner_, GURL(kTestUploadUrl));
 
   // We should only see one log job success case after running all of the tasks.
   EXPECT_CALL(uploader, OnSuccess()).Times(1);
@@ -411,15 +444,16 @@ TEST_F(SystemLogUploaderTest, DeviceSettingsPendingToUntrusted) {
   EXPECT_FALSE(task_runner_->HasPendingTask());
 
   std::unique_ptr<MockSystemLogDelegate> syslog_delegate(
-      new MockSystemLogDelegate(/*is_upload_error=*/false,
-                                SystemLogUploader::SystemLogs(),
-                                /*is_immediate_upload=*/false));
+      new MockSystemLogDelegate(
+          /*is_upload_error=*/false, SystemLogUploader::SystemLogs(),
+          /*is_immediate_upload=*/false, GURL(kTestUploadUrl)));
   MockSystemLogDelegate* mock_delegate = syslog_delegate.get();
   settings_helper_.SetBoolean(ash::kSystemLogUploadEnabled, true);
   settings_helper_.SetTrustedStatus(
       ash::CrosSettingsProvider::TEMPORARILY_UNTRUSTED);
   mock_delegate->set_upload_allowed(true);
-  MockSystemLogUploader uploader(std::move(syslog_delegate), task_runner_);
+  MockSystemLogUploader uploader(local_state(), std::move(syslog_delegate),
+                                 task_runner_, GURL(kTestUploadUrl));
 
   // We should not see any log job successes after running all of the tasks.
   EXPECT_CALL(uploader, OnSuccess()).Times(0);
@@ -438,5 +472,56 @@ TEST_F(SystemLogUploaderTest, DeviceSettingsPendingToUntrusted) {
 INSTANTIATE_TEST_SUITE_P(SystemLogUploaderTestInstance,
                          SystemLogUploaderTest,
                          testing::Bool());
+
+class SystemLogUploaderDelegateShutdownTest : public testing::Test {
+ protected:
+  void SetUp() override {
+    base::ThreadPoolInstance::CreateAndStartWithDefaultParams(
+        "SystemLogUploaderDelegateShutdownTest");
+  }
+
+  void TearDown() override {
+    if (base::ThreadPoolInstance::Get()) {
+      base::ThreadPoolInstance::Get()->JoinForTesting();
+      base::ThreadPoolInstance::Set(nullptr);
+    }
+  }
+
+  base::SingleThreadTaskExecutor executor_;
+  scoped_refptr<network::SharedURLLoaderFactory> test_url_loader_factory_ =
+      base::MakeRefCounted<network::TestSharedURLLoaderFactory>();
+};
+
+TEST_F(SystemLogUploaderDelegateShutdownTest,
+       ShutdownWithInFlightLogLoadDoesNotHang) {
+  base::TestWaitableEvent task_started;
+  base::TestWaitableEvent task_can_finish;
+  base::TestWaitableEvent task_finished;
+
+  SystemLogUploaderDelegate delegate(
+      test_url_loader_factory_, base::SequencedTaskRunner::GetCurrentDefault());
+  delegate.SetReadFilesCallbackForTesting(base::BindLambdaForTesting([&]() {
+    task_started.Signal();
+    task_can_finish.Wait();
+    task_finished.Signal();
+  }));
+
+  delegate.LoadSystemLogs(base::DoNothing());
+
+  // Wait until ReadFiles() is actively executing on a ThreadPool worker thread.
+  task_started.Wait();
+
+  // Shut down the ThreadPool (simulating browser shutdown). Because
+  // LoadSystemLogs specifies CONTINUE_ON_SHUTDOWN, ThreadPool shutdown
+  // completes immediately without waiting for ReadFiles() to finish.
+  // Under SKIP_ON_SHUTDOWN (or default traits), Shutdown() would block
+  // waiting for task_can_finish, deadlocking the test.
+  base::ThreadPoolInstance::Get()->Shutdown();
+
+  // Unblock the background thread and wait for it to exit before destroying
+  // test events.
+  task_can_finish.Signal();
+  task_finished.Wait();
+}
 
 }  // namespace policy

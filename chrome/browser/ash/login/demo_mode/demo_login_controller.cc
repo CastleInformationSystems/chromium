@@ -11,6 +11,7 @@
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
+#include "base/check_deref.h"
 #include "base/check_is_test.h"
 #include "base/command_line.h"
 #include "base/functional/callback_helpers.h"
@@ -25,9 +26,6 @@
 #include "base/uuid.h"
 #include "base/values.h"
 #include "chrome/browser/ash/login/demo_mode/demo_mode_dimensions.h"
-#include "chrome/browser/ash/policy/core/browser_policy_connector_ash.h"
-#include "chrome/browser/browser_process.h"
-#include "chrome/browser/browser_process_platform_part.h"
 #include "chrome/browser/ui/ash/login/login_display_host.h"
 #include "chrome/browser/ui/webui/ash/login/online_login_utils.h"
 #include "chromeos/ash/components/demo_mode/utils/demo_session_utils.h"
@@ -38,6 +36,7 @@
 #include "chromeos/ash/components/system/statistics_provider.h"
 #include "components/account_id/account_id.h"
 #include "components/prefs/pref_service.h"
+#include "components/signin/public/base/device_id_helper.h"
 #include "components/user_manager/user_manager.h"
 #include "components/user_manager/user_type.h"
 #include "google_apis/gaia/gaia_auth_util.h"
@@ -53,7 +52,6 @@ namespace ash {
 
 namespace {
 
-constexpr char kEphemeralUserDeviceIDPrefix[] = "t_";
 
 // Demo account Json key in set up demo account response.
 constexpr char kDemoAccountEmail[] = "username";
@@ -173,10 +171,6 @@ constexpr net::NetworkTrafficAnnotationTag kCleanUpTrafficAnnotation =
               "Not implemented."
           })");
 
-scoped_refptr<network::SharedURLLoaderFactory> GetUrlLoaderFactory() {
-  return g_browser_process->shared_url_loader_factory();
-}
-
 GURL GetDemoModeServerBaseUrl() {
   base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
   return GURL(
@@ -193,16 +187,6 @@ GURL GetDemoAccountUrl(const std::string& endpoint) {
           ? command_line->GetSwitchValueASCII(switches::kDemoModeServerAPIKey)
           : google_apis::GetAPIKey();
   return net::AppendQueryParameter(setup_url, kApiKeyParam, api_key);
-}
-
-// TODO(crbug.com/372928818): Should use the same function in
-// c/b/signin/chrome_device_id_helper.h for consistent. However there is
-// circular deps issue with /c/b:browser. Temporary use this one before
-// completion of modularization (crbug.com/364667553) of c/b/signin. Remove the
-// prefix if device is not in ephemeral mode configured by policy.
-std::string GenerateSigninScopedDeviceId() {
-  return kEphemeralUserDeviceIDPrefix +
-         base::Uuid::GenerateRandomV4().AsLowercaseString();
 }
 
 // ChromeOS does not allow empty password for non-ephemeral account. Generate a
@@ -253,6 +237,7 @@ std::unique_ptr<network::SimpleURLLoader> CreateDemoAccountURLLoader(
 // Send demo account related http requests to server. i.e. setup request,
 // cleanup request.
 void SendDemoAccountRequest(
+    network::mojom::URLLoaderFactory& url_loader_factory,
     const base::DictValue& post_data,
     network::SimpleURLLoader* url_loader,
     base::OnceCallback<void(std::optional<std::string> response_body)>
@@ -265,7 +250,7 @@ void SendDemoAccountRequest(
   CHECK(base::JSONWriter::Write(post_data, &request_string));
   url_loader->AttachStringForUpload(request_string, kContentTypeJSON);
   url_loader->SetTimeoutDuration(kDemoAccountRequestTimeout);
-  url_loader->DownloadToString(GetUrlLoaderFactory().get(), std::move(callback),
+  url_loader->DownloadToString(&url_loader_factory, std::move(callback),
                                kMaxResponseSize);
 }
 
@@ -343,37 +328,22 @@ void RemoveGaiaUsersOnDevice() {
   }
 }
 
-policy::DeviceCloudPolicyManagerAsh* GetDeviceCloudPolicyManager() {
-  auto* platform_part = g_browser_process->platform_part();
-  if (!platform_part) {
-    LOG(ERROR) << "platform_part is null.";
-    return nullptr;
-  }
-  auto* policy_connector_ash = platform_part->browser_policy_connector_ash();
-  if (!policy_connector_ash) {
-    LOG(ERROR) << "browser_policy_connector_ash is null.";
-    return nullptr;
-  }
-
-  return policy_connector_ash->GetDeviceCloudPolicyManager();
-}
-
-base::DictValue GetDeviceInfo() {
+base::DictValue GetDeviceInfo(PrefService& local_state) {
   // Full ChromeOS version, for example: R127-15919.0.0_stable-channel.
   const std::string version = demo_mode::GetChromeOSVersionString();
 
   // This field "country" is intended to be used to control region specific
   // behaviors, including TOS agreement, focus backend services and etc.
-  const std::string country = demo_mode::Country();
+  const std::string country = demo_mode::Country(local_state);
 
-  const std::string retailer = demo_mode::RetailerName();
-  const std::string store_id = demo_mode::StoreNumber();
+  const std::string retailer = demo_mode::RetailerName(local_state);
+  const std::string store_id = demo_mode::StoreNumber(local_state);
 
   const std::string board = demo_mode::Board();
   const std::string_view model = demo_mode::Model();
 
   // This field "locale" is used to set the language of the demo account.
-  const std::string locale = demo_mode::Locale();
+  const std::string locale = demo_mode::Locale(local_state);
 
   return base::DictValue()
       .Set(kBuildVersion, version)
@@ -388,24 +358,31 @@ base::DictValue GetDeviceInfo() {
 }  // namespace
 
 DemoLoginController::DemoLoginController(
+    PrefService* local_state,
+    scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory,
+    policy::DeviceCloudPolicyManagerAsh* device_cloud_policy_manager_ash,
     base::RepeatingClosure configure_auto_login_callback)
-    : configure_auto_login_callback_(std::move(configure_auto_login_callback)) {
-  state_ = State::kLoadingAvailibility;
-
-  auto* cloud_policy_manager = GetDeviceCloudPolicyManager();
-  if (!cloud_policy_manager) {
+    : local_state_(CHECK_DEREF(local_state)),
+      shared_url_loader_factory_(std::move(shared_url_loader_factory)),
+      device_cloud_policy_manager_ash_(device_cloud_policy_manager_ash),
+      configure_auto_login_callback_(std::move(configure_auto_login_callback)) {
+  CHECK(shared_url_loader_factory_);
+  if (!device_cloud_policy_manager_ash_) {
     CHECK_IS_TEST();
     state_ = State::kReadyForLoginWithDemoAccount;
     return;
   }
 
-  is_policy_manager_connected_ = cloud_policy_manager->IsConnected();
+  state_ = State::kLoadingAvailibility;
+
+  is_policy_manager_connected_ =
+      device_cloud_policy_manager_ash_->IsConnected();
 
   // Sign in experience relies on DM Token for device verification. DM Token is
   // fetched using policy client, so we need to wait for policy manager to be
   // connected.
   if (!is_policy_manager_connected_) {
-    observation_.Observe(cloud_policy_manager);
+    observation_.Observe(device_cloud_policy_manager_ash_.get());
 
     // `DemoLoginController::OnDeviceCloudPolicyManagerConnected` might not be
     // triggered if there is a network issue.
@@ -436,7 +413,8 @@ DemoLoginController::DemoLoginController(
 DemoLoginController::~DemoLoginController() = default;
 
 void DemoLoginController::TriggerDemoAccountLoginFlow() {
-  DCHECK_EQ(State::kReadyForLoginWithDemoAccount, state_);
+  CHECK_EQ(State::kReadyForLoginWithDemoAccount, state_,
+           base::NotFatalUntil::M160);
   // Try demo account login first by disable auto-login to managed guest
   // session.
   state_ = State::kSetupDemoAccountInProgress;
@@ -464,7 +442,10 @@ void DemoLoginController::SetDeviceCloudPolicyManagerForTesting(
 void DemoLoginController::SendSetupDemoAccountRequest() {
   CHECK(!url_loader_);
 
-  const auto sign_in_scoped_device_id = GenerateSigninScopedDeviceId();
+  // Demo sessions are always ephemeral, so this gets the prefixed,
+  // freshly-generated form.
+  const auto sign_in_scoped_device_id =
+      signin::GenerateSigninScopedDeviceId(/*for_ephemeral=*/true);
   std::optional<base::DictValue> device_identifier =
       GetDeviceIdentifier(sign_in_scoped_device_id);
   if (!device_identifier) {
@@ -486,7 +467,7 @@ void DemoLoginController::SendSetupDemoAccountRequest() {
                                          std::move(device_identifier.value()));
 
   if (features::IsSendDeviceInfoToDemoServerEnabled()) {
-    base::DictValue device_info = GetDeviceInfo();
+    base::DictValue device_info = GetDeviceInfo(local_state_.get());
     post_data.Set(kDeviceInfo, std::move(device_info));
   }
 
@@ -495,7 +476,7 @@ void DemoLoginController::SendSetupDemoAccountRequest() {
                                  kSetupAccountTrafficAnnotation);
 
   SendDemoAccountRequest(
-      post_data, url_loader_.get(),
+      *shared_url_loader_factory_.get(), post_data, url_loader_.get(),
       base::BindOnce(&DemoLoginController::OnSetupDemoAccountComplete,
                      weak_ptr_factory_.GetWeakPtr(), sign_in_scoped_device_id));
 }
@@ -562,7 +543,8 @@ void DemoLoginController::HandleSetupDemoAcountResponse(
 
   UserLoginPermissionTracker::Get()->SetDemoUser(
       gaia::CanonicalizeEmail(*email));
-  DCHECK_EQ(State::kSetupDemoAccountInProgress, state_);
+  CHECK_EQ(State::kSetupDemoAccountInProgress, state_,
+           base::NotFatalUntil::M160);
   state_ = State::kLoginDemoAccount;
 
   // Enable 24 hour session by overriding power policy.
@@ -570,10 +552,9 @@ void DemoLoginController::HandleSetupDemoAcountResponse(
   DemoSessionMetricsRecorder::SetCurrentSessionType(
       DemoSessionMetricsRecorder::SessionType::kSignedInDemoSession);
 
-  auto* local_state = g_browser_process->local_state();
-  local_state->SetString(prefs::kDemoAccountGaiaId, *gaia_id);
-  local_state->SetString(prefs::kDemoModeSessionIdentifier,
-                         sign_in_scoped_device_id);
+  local_state_->SetString(prefs::kDemoAccountGaiaId, *gaia_id);
+  local_state_->SetString(prefs::kDemoModeSessionIdentifier,
+                          sign_in_scoped_device_id);
   // TODO(crbug.com/383198613): Wait device local account policy loaded since we
   // applied that policy to demo account.
   LoginDemoAccount(*email, GaiaId(*gaia_id), *auth_code,
@@ -588,7 +569,8 @@ void DemoLoginController::OnSetupDemoAccountError(
   LOG(ERROR) << "Failed to set up demo account. Result code: "
              << static_cast<int>(result_code);
 
-  DCHECK_EQ(State::kSetupDemoAccountInProgress, state_);
+  CHECK_EQ(State::kSetupDemoAccountInProgress, state_,
+           base::NotFatalUntil::M160);
 
   // Report error to the metrics.
   DemoSessionMetricsRecorder::ReportDemoAccountSetupResult(result_code);
@@ -632,11 +614,10 @@ void DemoLoginController::MaybeCleanupPreviousDemoAccount() {
   RemoveGaiaUsersOnDevice();
 
   // Clean up last gaia user on server side.
-  auto* local_state = g_browser_process->local_state();
   const GaiaId gaia_id_to_clean_up =
-      GaiaId(local_state->GetString(prefs::kDemoAccountGaiaId));
+      GaiaId(local_state_->GetString(prefs::kDemoAccountGaiaId));
   const std::string login_scope_device_id =
-      local_state->GetString(prefs::kDemoModeSessionIdentifier);
+      local_state_->GetString(prefs::kDemoModeSessionIdentifier);
   // For the first session of demo account, `gaia_id_to_clean_up and session
   // identifier`could be empty.
   if (gaia_id_to_clean_up.empty() || login_scope_device_id.empty()) {
@@ -677,7 +658,7 @@ void DemoLoginController::MaybeCleanupPreviousDemoAccount() {
                                  kCleanUpTrafficAnnotation);
 
   SendDemoAccountRequest(
-      post_data, url_loader_.get(),
+      *shared_url_loader_factory_.get(), post_data, url_loader_.get(),
       base::BindOnce(&DemoLoginController::OnCleanUpDemoAccountComplete,
                      weak_ptr_factory_.GetWeakPtr()));
 }
@@ -692,9 +673,8 @@ void DemoLoginController::OnCleanUpDemoAccountComplete(
 
     // Clear the the gaia_id and sign_in_scoped_device_id in pref to prevent
     // repeating cleanups.
-    auto* local_state = g_browser_process->local_state();
-    local_state->ClearPref(prefs::kDemoAccountGaiaId);
-    local_state->ClearPref(prefs::kDemoModeSessionIdentifier);
+    local_state_->ClearPref(prefs::kDemoAccountGaiaId);
+    local_state_->ClearPref(prefs::kDemoModeSessionIdentifier);
 
     if (cleanup_request_callback_for_testing_) {
       std::move(cleanup_request_callback_for_testing_).Run();
@@ -728,10 +708,10 @@ std::optional<base::DictValue> DemoLoginController::GetDeviceIdentifier(
     const std::string& login_scope_device_id) {
   // The class member `policy_manager_for_testing_` is set during testing.
   // If it's not set, it means we're not in the testing environment, so we
-  // can get the real policy manager from `policy_connector_ash`.
+  // can get the real policy manager `device_cloud_policy_manager_ash_`.
   policy::CloudPolicyManager* policy_manager =
       policy_manager_for_testing_ ? policy_manager_for_testing_
-                                  : GetDeviceCloudPolicyManager();
+                                  : device_cloud_policy_manager_ash_.get();
 
   if (!policy_manager) {
     LOG(ERROR)

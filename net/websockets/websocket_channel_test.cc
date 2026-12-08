@@ -36,11 +36,15 @@
 #include "net/base/ip_endpoint.h"
 #include "net/base/isolation_info.h"
 #include "net/base/net_errors.h"
+#include "net/base/network_handle.h"
 #include "net/base/test_completion_callback.h"
 #include "net/cookies/site_for_cookies.h"
 #include "net/http/http_request_headers.h"
 #include "net/http/http_response_headers.h"
+#include "net/log/net_log_event_type.h"
+#include "net/log/net_log_source_type.h"
 #include "net/log/net_log_with_source.h"
+#include "net/log/test_net_log.h"
 #include "net/ssl/ssl_info.h"
 #include "net/storage_access_api/status.h"
 #include "net/test/test_with_task_environment.h"
@@ -768,14 +772,18 @@ struct WebSocketStreamCreationCallbackArgumentSaver {
       const HttpRequestHeaders& additional_headers,
       URLRequestContext* new_url_request_context,
       const NetLogWithSource& net_log,
+      WebSocketPriorityHint new_priority_hint,
       NetworkTrafficAnnotationTag traffic_annotation,
-      std::unique_ptr<WebSocketStream::ConnectDelegate> new_connect_delegate) {
+      std::unique_ptr<WebSocketStream::ConnectDelegate> new_connect_delegate,
+      handles::NetworkHandle new_target_network) {
     socket_url = new_socket_url;
     origin = new_origin;
     storage_access_api_status = new_storage_access_api_status;
     isolation_info = new_isolation_info;
     url_request_context = new_url_request_context;
     connect_delegate = std::move(new_connect_delegate);
+    priority_hint = new_priority_hint;
+    target_network = new_target_network;
     return std::make_unique<MockWebSocketStreamRequest>();
   }
 
@@ -785,6 +793,8 @@ struct WebSocketStreamCreationCallbackArgumentSaver {
   IsolationInfo isolation_info;
   raw_ptr<URLRequestContext> url_request_context;
   std::unique_ptr<WebSocketStream::ConnectDelegate> connect_delegate;
+  WebSocketPriorityHint priority_hint = WebSocketPriorityHint::kDefault;
+  handles::NetworkHandle target_network = handles::kInvalidNetworkHandle;
 };
 
 std::vector<char> AsVector(std::string_view s) {
@@ -827,9 +837,10 @@ class WebSocketChannelTest : public TestWithTaskEnvironment {
         connect_data_.socket_url, connect_data_.requested_subprotocols,
         connect_data_.origin, net::StorageAccessApiStatus::kNone,
         connect_data_.isolation_info, HttpRequestHeaders(),
-        TRAFFIC_ANNOTATION_FOR_TESTS,
+        WebSocketPriorityHint::kDefault, TRAFFIC_ANNOTATION_FOR_TESTS,
         base::BindOnce(&WebSocketStreamCreationCallbackArgumentSaver::Create,
-                       base::Unretained(&connect_data_.argument_saver)));
+                       base::Unretained(&connect_data_.argument_saver)),
+        connect_data_.target_network);
   }
 
   // Same as CreateChannelAndConnect(), but calls the on_success callback as
@@ -883,6 +894,8 @@ class WebSocketChannelTest : public TestWithTaskEnvironment {
         StorageAccessApiStatus::kNone;
     // IsolationInfo created from the origin.
     net::IsolationInfo isolation_info;
+    // Target network to connect through.
+    handles::NetworkHandle target_network = handles::kInvalidNetworkHandle;
 
     WebSocketStreamCreationCallbackArgumentSaver argument_saver;
   };
@@ -1000,12 +1013,14 @@ class WebSocketChannelReceiveUtf8Test : public WebSocketChannelStreamTest {
 // Simple test that everything that should be passed to the stream creation
 // callback is passed to the argument saver.
 TEST_F(WebSocketChannelTest, EverythingIsPassedToTheCreatorFunction) {
+  constexpr handles::NetworkHandle kTargetNetwork = 1;
   connect_data_.socket_url = GURL("ws://example.com/test");
   connect_data_.origin = url::Origin::Create(GURL("http://example.com"));
   connect_data_.isolation_info = net::IsolationInfo::Create(
       IsolationInfo::RequestType::kOther, connect_data_.origin,
       connect_data_.origin, SiteForCookies::FromOrigin(connect_data_.origin));
   connect_data_.requested_subprotocols.push_back("Sinbad");
+  connect_data_.target_network = kTargetNetwork;
 
   CreateChannelAndConnect();
 
@@ -1021,6 +1036,7 @@ TEST_F(WebSocketChannelTest, EverythingIsPassedToTheCreatorFunction) {
             actual.storage_access_api_status);
   EXPECT_TRUE(
       connect_data_.isolation_info.IsEqualForTesting(actual.isolation_info));
+  EXPECT_EQ(connect_data_.target_network, actual.target_network);
 }
 
 TEST_F(WebSocketChannelEventInterfaceTest, ConnectSuccessReported) {
@@ -2683,7 +2699,8 @@ TEST_F(WebSocketChannelEventInterfaceTest, OnURLRequestConnected) {
   std::unique_ptr<URLRequestContext> context =
       CreateTestURLRequestContextBuilder()->Build();
   std::unique_ptr<URLRequest> request = context->CreateRequest(
-      wss_url, net::DEFAULT_PRIORITY, nullptr, TRAFFIC_ANNOTATION_FOR_TESTS);
+      wss_url, net::DEFAULT_PRIORITY, nullptr, TRAFFIC_ANNOTATION_FOR_TESTS,
+      net::handles::kInvalidNetworkHandle);
 
   EXPECT_CALL(*event_interface_,
               OnURLRequestConnectedCalled(request.get(), transport_info, _))
@@ -2902,6 +2919,159 @@ TEST_F(WebSocketChannelStreamTimeoutTest, ConnectionCloseTimesOut) {
   *read_frames = CreateFrameVector(frames, &result_frame_data_);
   std::move(read_callback).Run(OK);
   completion.WaitForResult();
+}
+
+// Tests for WebSocket NetLog tracking feature
+TEST_F(WebSocketChannelEventInterfaceTest, CreationTimeIsSetOnConstruction) {
+  // Record time before construction
+  base::TimeTicks before = base::TimeTicks::Now();
+
+  CreateChannelAndConnect();
+
+  // Record time after construction
+  base::TimeTicks after = base::TimeTicks::Now();
+
+  // creation_time() should be between before and after timestamps
+  base::TimeTicks creation_time = channel_->creation_time();
+  EXPECT_GE(creation_time, before);
+  EXPECT_LE(creation_time, after);
+  EXPECT_FALSE(creation_time.is_null());
+}
+
+TEST_F(WebSocketChannelEventInterfaceTest, CreationTimeRemainsConstant) {
+  CreateChannelAndConnect();
+
+  // Get creation time twice
+  base::TimeTicks first_call = channel_->creation_time();
+  base::TimeTicks second_call = channel_->creation_time();
+
+  // Should return the same value (not call Now() each time)
+  EXPECT_EQ(first_call, second_call);
+}
+
+TEST_F(WebSocketChannelEventInterfaceTest, GetURLReturnsCorrectURL) {
+  const GURL expected_url("ws://example.com/test");
+
+  // Update connect_data with our test URL
+  connect_data_.socket_url = expected_url;
+
+  // Create channel using the test fixture's method
+  CreateChannelAndConnect();
+
+  // GetURL() should return the URL we set
+  EXPECT_EQ(channel_->GetURL(), expected_url);
+}
+
+TEST_F(WebSocketChannelEventInterfaceTest, NetLogStateChangedOnConnect) {
+  // Start observing NetLog events before creating the channel.
+  net::RecordingNetLogObserver observer(
+      connect_data_.url_request_context->net_log(),
+      net::NetLogCaptureMode::kIncludeSensitive);
+
+  // OnSuccess triggers OnAddChannelResponse on the StrictMock interface.
+  EXPECT_CALL(*event_interface_, OnAddChannelResponse(_, _, _));
+
+  // CreateChannelAndConnect triggers FRESHLY_CONSTRUCTED -> CONNECTING.
+  CreateChannelAndConnect();
+
+  // Simulate a successful connection, which triggers CONNECTING -> CONNECTED.
+  connect_data_.argument_saver.connect_delegate->OnSuccess(
+      std::move(stream_), std::make_unique<WebSocketHandshakeResponseInfo>(
+                              GURL(), nullptr, IPEndPoint(), base::Time()));
+
+  auto entries = observer.GetEntriesWithType(
+      net::NetLogEventType::WEBSOCKET_STATE_CHANGED);
+  ASSERT_EQ(entries.size(), 2u);
+
+  // First transition: FRESHLY_CONSTRUCTED -> CONNECTING
+  EXPECT_EQ(entries[0].source.type, net::NetLogSourceType::WEBSOCKET_CHANNEL);
+  EXPECT_EQ(entries[0].phase, net::NetLogEventPhase::NONE);
+  const std::string* old_state_0 = entries[0].params.FindString("old_state");
+  const std::string* new_state_0 = entries[0].params.FindString("new_state");
+  ASSERT_TRUE(old_state_0);
+  ASSERT_TRUE(new_state_0);
+  EXPECT_EQ(*old_state_0, "FRESHLY_CONSTRUCTED");
+  EXPECT_EQ(*new_state_0, "CONNECTING");
+
+  // Second transition: CONNECTING -> CONNECTED
+  EXPECT_EQ(entries[1].source.type, net::NetLogSourceType::WEBSOCKET_CHANNEL);
+  EXPECT_EQ(entries[1].phase, net::NetLogEventPhase::NONE);
+  const std::string* old_state_1 = entries[1].params.FindString("old_state");
+  const std::string* new_state_1 = entries[1].params.FindString("new_state");
+  ASSERT_TRUE(old_state_1);
+  ASSERT_TRUE(new_state_1);
+  EXPECT_EQ(*old_state_1, "CONNECTING");
+  EXPECT_EQ(*new_state_1, "CONNECTED");
+}
+
+TEST_F(WebSocketChannelEventInterfaceTest, GetStateAsValueContainsUrlAndState) {
+  const GURL expected_url("ws://example.com/test");
+  connect_data_.socket_url = expected_url;
+
+  CreateChannelAndConnect();
+
+  base::DictValue value =
+      channel_->GetStateAsValue(NetLogCaptureMode::kIncludeSensitive);
+
+  // Must contain "url" key with the correct URL.
+  const std::string* url = value.FindString("url");
+  ASSERT_TRUE(url);
+  EXPECT_EQ(*url, expected_url.spec());
+
+  // Must contain "state" key with a non-empty string.
+  const std::string* state = value.FindString("state");
+  ASSERT_TRUE(state);
+  EXPECT_FALSE(state->empty());
+}
+
+TEST_F(WebSocketChannelEventInterfaceTest,
+       GetStateAsValueSanitizesUrlInDefaultMode) {
+  // Use a URL with embedded credentials to verify sanitization.
+  const GURL url_with_credentials("ws://user:pass@example.com/test");
+  connect_data_.socket_url = url_with_credentials;
+
+  CreateChannelAndConnect();
+
+  // In kDefault mode, credentials should be stripped.
+  base::DictValue default_value =
+      channel_->GetStateAsValue(NetLogCaptureMode::kDefault);
+  const std::string* default_url = default_value.FindString("url");
+  ASSERT_TRUE(default_url);
+  EXPECT_THAT(*default_url, testing::Not(testing::HasSubstr("pass")));
+
+  // In kIncludeSensitive mode, credentials should be preserved.
+  base::DictValue sensitive_value =
+      channel_->GetStateAsValue(NetLogCaptureMode::kIncludeSensitive);
+  const std::string* sensitive_url = sensitive_value.FindString("url");
+  ASSERT_TRUE(sensitive_url);
+  EXPECT_THAT(*sensitive_url, testing::HasSubstr("user"));
+}
+
+TEST_F(WebSocketChannelEventInterfaceTest,
+       StateChangedEventsEmittedOnConnectionFailure) {
+  net::RecordingNetLogObserver observer(
+      connect_data_.url_request_context->net_log(),
+      net::NetLogCaptureMode::kIncludeSensitive);
+
+  EXPECT_CALL(*event_interface_, OnFailChannel(_, _, _));
+
+  CreateChannelAndConnect();
+
+  // Simulate handshake failure
+  connect_data_.argument_saver.connect_delegate->OnFailure(
+      "Connection refused", ERR_CONNECTION_REFUSED, std::nullopt);
+
+  auto entries = observer.GetEntriesWithType(
+      net::NetLogEventType::WEBSOCKET_STATE_CHANGED);
+  ASSERT_EQ(entries.size(), 2u);
+
+  // First transition: FRESHLY_CONSTRUCTED -> CONNECTING
+  EXPECT_EQ(*entries[0].params.FindString("old_state"), "FRESHLY_CONSTRUCTED");
+  EXPECT_EQ(*entries[0].params.FindString("new_state"), "CONNECTING");
+
+  // Second transition: CONNECTING -> CLOSED (failure)
+  EXPECT_EQ(*entries[1].params.FindString("old_state"), "CONNECTING");
+  EXPECT_EQ(*entries[1].params.FindString("new_state"), "CLOSED");
 }
 
 }  // namespace

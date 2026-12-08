@@ -5,6 +5,8 @@
 #include "chrome/browser/actor/ui/actor_ui_tab_controller.h"
 
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "base/functional/callback_helpers.h"
 #include "base/test/bind.h"
@@ -13,17 +15,16 @@
 #include "chrome/browser/actor/actor_keyed_service.h"
 #include "chrome/browser/actor/actor_keyed_service_factory.h"
 #include "chrome/browser/actor/actor_keyed_service_fake.h"
+#include "chrome/browser/actor/actor_surface_registry.h"
 #include "chrome/browser/actor/ui/actor_border_view_controller.h"
 #include "chrome/browser/actor/ui/actor_ui_metrics_types.h"
 #include "chrome/browser/actor/ui/actor_ui_tab_controller_interface.h"
 #include "chrome/browser/actor/ui/actor_ui_window_controller.h"
 #include "chrome/browser/actor/ui/states/actor_overlay_state.h"
 #include "chrome/browser/actor/ui/states/handoff_button_state.h"
-#include "chrome/browser/actor/ui/test_support/mock_actor_ui_state_manager.h"
 #include "chrome/browser/actor/ui/test_support/mock_handoff_button_controller.h"
+#include "chrome/browser/glic/public/features.h"
 #include "chrome/browser/ui/browser_window/test/mock_browser_window_interface.h"
-#include "chrome/browser/ui/tabs/tab_strip_model.h"
-#include "chrome/browser/ui/tabs/test_tab_strip_model_delegate.h"
 #include "chrome/browser/ui/views/frame/contents_container_view.h"
 #include "chrome/browser/ui/views/frame/mock_immersive_mode_controller.h"
 #include "chrome/common/actor/action_result.h"
@@ -43,6 +44,7 @@ namespace actor::ui {
 namespace {
 using ::tabs::MockTabInterface;
 using ::testing::_;
+using ::testing::ElementsAre;
 using ::testing::MockFunction;
 using ::testing::Return;
 using ::testing::ReturnRef;
@@ -87,10 +89,8 @@ class ActorUiTabControllerTest : public ChromeRenderViewHostTestHarness {
                                {{features::kGlicActorUiHandoffButtonName,
                                  "true"},
                                 {features::kGlicActorUiOverlayName, "true"}}},
-                              {features::kGlicActor,
-                               {{features::kGlicActorPolicyControlExemption
-                                     .name,
-                                 "true"}}}},
+                              {features::kGlicActor, {}},
+                              {features::kGlicActorPolicyControlExemption, {}}},
         /*disabled_features=*/{});
   }
   ~ActorUiTabControllerTest() override = default;
@@ -99,26 +99,20 @@ class ActorUiTabControllerTest : public ChromeRenderViewHostTestHarness {
   void SetUp() override {
     ChromeRenderViewHostTestHarness::SetUp();
 
-    tab_strip_model_ = std::make_unique<TabStripModel>(&delegate_, profile());
+    ON_CALL(mock_tab_, GetProfile).WillByDefault(Return(profile()));
     ON_CALL(mock_tab_, GetBrowserWindowInterface())
         .WillByDefault(Return(&mock_browser_window_interface_));
     ON_CALL(mock_tab_, GetUnownedUserDataHost())
         .WillByDefault(::testing::ReturnRef(user_data_host_));
     ON_CALL(mock_browser_window_interface_, GetProfile())
         .WillByDefault(Return(static_cast<TestingProfile*>(browser_context())));
-    ON_CALL(mock_browser_window_interface_, GetTabStripModel())
-        .WillByDefault(Return(tab_strip_model_.get()));
     ON_CALL(mock_browser_window_interface_, GetUnownedUserDataHost)
         .WillByDefault(ReturnRef(user_data_host_));
 
-    immersive_mode_controller_ = std::make_unique<MockImmersiveModeController>(
-        &mock_browser_window_interface_);
+    immersive_mode_controller_ =
+        std::make_unique<MockImmersiveModeController>(user_data_host_);
     ON_CALL(*immersive_mode_controller(), IsEnabled())
         .WillByDefault(Return(false));
-
-    std::unique_ptr<MockActorUiStateManager> ausm =
-        std::make_unique<MockActorUiStateManager>();
-    actor_keyed_service()->SetActorUiStateManagerForTesting(std::move(ausm));
 
     window_controller_ = std::make_unique<ActorUiWindowController>(
         &mock_browser_window_interface_,
@@ -133,6 +127,13 @@ class ActorUiTabControllerTest : public ChromeRenderViewHostTestHarness {
 
     ON_CALL(mock_tab_, GetContents).WillByDefault(Return(mock_web_contents_));
     ON_CALL(mock_tab_, IsSelected).WillByDefault(Return(true));
+    ON_CALL(mock_tab_, CanShowModalUI()).WillByDefault(Return(true));
+    ON_CALL(mock_tab_, RegisterModalUIChanged)
+        .WillByDefault(
+            [this](base::RepeatingCallback<void(tabs::TabInterface*)> cb) {
+              modal_ui_changed_callback_ = cb;
+              return base::CallbackListSubscription();
+            });
     ON_CALL(*mock_web_contents_, IncrementCapturerCount)
         .WillByDefault(ReturnNewScopedClosureRunner());
 
@@ -147,10 +148,12 @@ class ActorUiTabControllerTest : public ChromeRenderViewHostTestHarness {
             mock_handoff_button_controller_.get());
 
     // Creates task for testing.
+    actor_keyed_service()->GetSurfaceRegistry().OnTabCreated(mock_tab_);
     task_id_ = actor_keyed_service()->CreateTaskForTesting();
     base::RunLoop loop;
     actor_keyed_service()->GetTask(task_id_)->AddTab(
         mock_tab_.GetHandle(),
+        /*stop_task_on_detach=*/true,
         base::BindLambdaForTesting([&](::actor::mojom::ActionResultPtr result) {
           EXPECT_TRUE(IsOk(*result));
           loop.Quit();
@@ -201,7 +204,6 @@ class ActorUiTabControllerTest : public ChromeRenderViewHostTestHarness {
     mock_handoff_button_controller_.reset();
     window_controller_.reset();
     immersive_mode_controller_.reset();
-    tab_strip_model_.reset();
 
     testing::Mock::VerifyAndClear(&mock_tab_);
     mock_web_contents_ = nullptr;
@@ -254,14 +256,18 @@ class ActorUiTabControllerTest : public ChromeRenderViewHostTestHarness {
   MockFunction<void(bool, ActorOverlayState, base::OnceClosure)>
       mock_overlay_callback_;
 
+  const base::RepeatingCallback<void(tabs::TabInterface*)>&
+  modal_ui_changed_callback() const {
+    return modal_ui_changed_callback_;
+  }
+
  private:
   ::ui::UnownedUserDataHost user_data_host_;
+  base::RepeatingCallback<void(tabs::TabInterface*)> modal_ui_changed_callback_;
   MockTabInterface mock_tab_;
   MockBrowserWindowInterface mock_browser_window_interface_;
   std::unique_ptr<MockImmersiveModeController> immersive_mode_controller_;
   std::unique_ptr<ActorUiWindowController> window_controller_;
-  TestTabStripModelDelegate delegate_;
-  std::unique_ptr<TabStripModel> tab_strip_model_;
   base::test::ScopedFeatureList scoped_feature_list_;
   raw_ptr<MockWebContents> mock_web_contents_ = nullptr;
   TaskId task_id_;
@@ -296,6 +302,65 @@ TEST_F(ActorUiTabControllerTest,
               UpdateState(handoff_button_state, true, _));
 
   UiTabState ui_tab_state(ActorOverlayState(), handoff_button_state);
+  tab_controller()->OnUiTabStateChange(ui_tab_state, base::DoNothing());
+}
+
+TEST_F(ActorUiTabControllerTest, UpdateButtonVisibility_FalseWhenModalUIShown) {
+  HandoffButtonState handoff_button_state(
+      true, HandoffButtonState::ControlOwnership::kActor);
+  UiTabState ui_tab_state(ActorOverlayState(), handoff_button_state);
+
+  ON_CALL(mock_tab(), CanShowModalUI()).WillByDefault(Return(false));
+  EXPECT_CALL(*handoff_button_controller(),
+              UpdateState(handoff_button_state, /*is_visible=*/false, _));
+
+  tab_controller()->OnUiTabStateChange(ui_tab_state, base::DoNothing());
+}
+
+TEST_F(ActorUiTabControllerTest,
+       UpdateButtonVisibility_RespondsToModalUIChanged) {
+  HandoffButtonState handoff_button_state(
+      true, HandoffButtonState::ControlOwnership::kActor);
+  UiTabState ui_tab_state(ActorOverlayState(), handoff_button_state);
+  tab_controller()->OnUiTabStateChange(ui_tab_state, base::DoNothing());
+
+  ASSERT_TRUE(modal_ui_changed_callback());
+
+  // Modal UI is shown on active tab (CanShowModalUI returns false).
+  ON_CALL(mock_tab(), CanShowModalUI()).WillByDefault(Return(false));
+  EXPECT_CALL(*handoff_button_controller(),
+              UpdateState(handoff_button_state, /*is_visible=*/false, _));
+  modal_ui_changed_callback().Run(&mock_tab());
+
+  // Modal UI closes on active tab (CanShowModalUI returns true).
+  ON_CALL(mock_tab(), CanShowModalUI()).WillByDefault(Return(true));
+  EXPECT_CALL(*handoff_button_controller(),
+              UpdateState(handoff_button_state, /*is_visible=*/true, _));
+  modal_ui_changed_callback().Run(&mock_tab());
+}
+
+class ActorUiTabControllerFeatureDisabledTest
+    : public ActorUiTabControllerTest {
+ public:
+  ActorUiTabControllerFeatureDisabledTest() {
+    scoped_feature_list_.InitAndDisableFeature(
+        features::kGlicHandoffButtonHideWhenModalUIShown);
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+TEST_F(ActorUiTabControllerFeatureDisabledTest,
+       UpdateButtonVisibility_TrueWhenModalUIShown_FlagDisabled) {
+  HandoffButtonState handoff_button_state(
+      true, HandoffButtonState::ControlOwnership::kActor);
+  UiTabState ui_tab_state(ActorOverlayState(), handoff_button_state);
+
+  ON_CALL(mock_tab(), CanShowModalUI()).WillByDefault(Return(false));
+  EXPECT_CALL(*handoff_button_controller(),
+              UpdateState(handoff_button_state, /*is_visible=*/true, _));
+
   tab_controller()->OnUiTabStateChange(ui_tab_state, base::DoNothing());
 }
 
@@ -350,6 +415,37 @@ TEST_F(ActorUiTabControllerTest, BorderGlowChangesOnUiTabStateChange) {
   ON_CALL(mock_tab(), IsSelected).WillByDefault(Return(false));
   EXPECT_CALL(callback, Call(&mock_tab(), false));
   tab_controller()->OnUiTabStateChange(ui_tab_state_glow_on, base::DoNothing());
+}
+
+TEST_F(ActorUiTabControllerTest, TabIndicatorChangesOnUiTabStateChange) {
+  MockFunction<void(TabIndicatorStatus)> callback;
+  auto subscription =
+      tab_controller()->RegisterActorTabIndicatorStateChangedCallback(
+          base::BindRepeating(
+              &testing::MockFunction<void(TabIndicatorStatus)>::Call,
+              base::Unretained(&callback)));
+
+  UiTabState ui_tab_state_dynamic(
+      ActorOverlayState(), HandoffButtonState(),
+      /*tab_indicator=*/TabIndicatorStatus::kDynamic,
+      /*border_glow_visible=*/false);
+  EXPECT_CALL(callback, Call(TabIndicatorStatus::kDynamic));
+  tab_controller()->OnUiTabStateChange(ui_tab_state_dynamic, base::DoNothing());
+  testing::Mock::VerifyAndClearExpectations(&callback);
+
+  UiTabState ui_tab_state_static(ActorOverlayState(), HandoffButtonState(),
+                                 /*tab_indicator=*/TabIndicatorStatus::kStatic,
+                                 /*border_glow_visible=*/false);
+  EXPECT_CALL(callback, Call(TabIndicatorStatus::kStatic));
+  tab_controller()->OnUiTabStateChange(ui_tab_state_static, base::DoNothing());
+  testing::Mock::VerifyAndClearExpectations(&callback);
+
+  UiTabState ui_tab_state_none(ActorOverlayState(), HandoffButtonState(),
+                               /*tab_indicator=*/TabIndicatorStatus::kNone,
+                               /*border_glow_visible=*/false);
+  EXPECT_CALL(callback, Call(TabIndicatorStatus::kNone));
+  tab_controller()->OnUiTabStateChange(ui_tab_state_none, base::DoNothing());
+  testing::Mock::VerifyAndClearExpectations(&callback);
 }
 
 TEST_F(ActorUiTabControllerTest,
@@ -504,7 +600,14 @@ TEST_F(ActorUiTabControllerTest, From_RecordsHistogramWhenTabDoesNotExist) {
       ActorUiTabControllerError::kRequestedForNonExistentTab, 1);
 }
 
-TEST_F(ActorUiTabControllerTest, RegisterNullCallbackDeathTest) {
+// TODO(crbug.com/489697430): Test times out flakily under Asan and UBSan.
+#if defined(ADDRESS_SANITIZER) || defined(UNDEFINED_SANITIZER)
+#define MAYBE_RegisterNullCallbackDeathTest \
+  DISABLED_RegisterNullCallbackDeathTest
+#else
+#define MAYBE_RegisterNullCallbackDeathTest RegisterNullCallbackDeathTest
+#endif
+TEST_F(ActorUiTabControllerTest, MAYBE_RegisterNullCallbackDeathTest) {
   EXPECT_DEATH_IF_SUPPORTED(
       (void)tab_controller()->RegisterActorOverlayStateChange(
           ActorUiTabControllerInterface::ActorOverlayStateChangeCallback()),
@@ -521,7 +624,16 @@ TEST_F(ActorUiTabControllerTest, RegisterNullCallbackDeathTest) {
       "");
 }
 
-TEST_F(ActorUiTabControllerTest, RegisterCallbackWhileRegisteredDeathTest) {
+// TODO(crbug.com/489701578): Test times out flakily under Asan and UBSan.
+#if defined(ADDRESS_SANITIZER) || defined(UNDEFINED_SANITIZER)
+#define MAYBE_RegisterCallbackWhileRegisteredDeathTest \
+  DISABLED_RegisterCallbackWhileRegisteredDeathTest
+#else
+#define MAYBE_RegisterCallbackWhileRegisteredDeathTest \
+  RegisterCallbackWhileRegisteredDeathTest
+#endif
+TEST_F(ActorUiTabControllerTest,
+       MAYBE_RegisterCallbackWhileRegisteredDeathTest) {
   auto valid_overlay_state_cb =
       base::BindRepeating([](bool, ActorOverlayState, base::OnceClosure) {});
   auto valid_overlay_bg_cb = base::BindRepeating([](bool) {});
@@ -570,6 +682,28 @@ TEST_F(ActorUiTabControllerTest, PropagatesMouseTargetToCallback) {
   base::test::TestFuture<bool> future;
   tab_controller()->OnUiTabStateChange(ui_tab_state, future.GetCallback());
   EXPECT_TRUE(future.Wait());
+}
+
+TEST_F(ActorUiTabControllerTest,
+       SetCursorChipTextNotifiesChangesWithoutOverlayStateUpdate) {
+  std::vector<std::string> chip_texts;
+  base::ScopedClosureRunner subscription =
+      tab_controller()->RegisterCursorChipTextChange(
+          base::BindLambdaForTesting([&](const std::string& text) {
+            // The stored text is updated before the callback runs.
+            EXPECT_EQ(tab_controller()->GetCursorChipText(), text);
+            chip_texts.push_back(text);
+          }));
+  // A text change must not replay the stored mouse move or click.
+  EXPECT_CALL(mock_overlay_callback_, Call).Times(0);
+
+  tab_controller()->SetCursorChipText("Searching");
+  tab_controller()->SetCursorChipText("Searching");
+  tab_controller()->SetCursorChipText("");
+
+  EXPECT_THAT(chip_texts, ElementsAre("Searching", ""));
+  EXPECT_EQ(tab_controller()->GetCursorChipText(), "");
+  testing::Mock::VerifyAndClearExpectations(&mock_overlay_callback_);
 }
 
 }  // namespace

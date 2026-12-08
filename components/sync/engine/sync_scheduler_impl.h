@@ -5,13 +5,13 @@
 #ifndef COMPONENTS_SYNC_ENGINE_SYNC_SCHEDULER_IMPL_H_
 #define COMPONENTS_SYNC_ENGINE_SYNC_SCHEDULER_IMPL_H_
 
-#include <map>
 #include <memory>
 #include <optional>
 #include <string>
 
 #include "base/cancelable_callback.h"
 #include "base/compiler_specific.h"
+#include "base/containers/flat_map.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -75,7 +75,7 @@ class SyncSchedulerImpl : public SyncScheduler {
   void OnReceivedPollIntervalUpdate(
       const base::TimeDelta& new_interval) override;
   void OnReceivedCustomNudgeDelays(
-      const std::map<DataType, base::TimeDelta>& nudge_delays) override;
+      const base::flat_map<DataType, base::TimeDelta>& nudge_delays) override;
   void OnSyncProtocolError(
       const SyncProtocolError& sync_protocol_error) override;
   void OnReceivedMigrationRequest(DataTypeSet types) override;
@@ -127,10 +127,11 @@ class SyncSchedulerImpl : public SyncScheduler {
   static const char* GetModeString(Mode mode);
 
   // Invoke the syncer to perform a nudge job.
-  void DoNudgeSyncCycleJob();
+  void DoNudgeSyncCycleJob(signin::AccessTokenInfo access_token_info);
 
   // Invoke the syncer to perform a configuration job.
-  void DoConfigurationSyncCycleJob(RespectGlobalBackoff respect_backoff);
+  void DoConfigurationSyncCycleJob(RespectGlobalBackoff respect_backoff,
+                                   signin::AccessTokenInfo access_token_info);
 
   // Helper function for Do{Nudge,Configuration,Poll}SyncCycleJob.
   void HandleSuccess();
@@ -139,7 +140,7 @@ class SyncSchedulerImpl : public SyncScheduler {
   void HandleFailure(const ModelNeutralState& model_neutral_state);
 
   // Invoke the Syncer to perform a poll job.
-  void DoPollSyncCycleJob();
+  void DoPollSyncCycleJob(signin::AccessTokenInfo access_token_info);
 
   // Helper function to calculate poll interval.
   base::TimeDelta GetPollInterval();
@@ -179,7 +180,9 @@ class SyncSchedulerImpl : public SyncScheduler {
   // Looks for pending work and, if it finds any, runs it. TrySyncCycleJob just
   // posts a call to TrySyncCycleJobImpl on the current sequence.
   void TrySyncCycleJob(RespectGlobalBackoff respect_backoff);
-  void TrySyncCycleJobImpl(RespectGlobalBackoff respect_backoff);
+  void TrySyncCycleJobImpl(RespectGlobalBackoff respect_backoff,
+                           signin::AccessTokenInfo access_token_info);
+  void OnAccessTokenFetched(signin::AccessTokenInfo access_token_info);
 
   // Transitions out of the THROTTLED WaitInterval then triggers a job which
   // ignores global backoff. This is used for global throttling.
@@ -264,6 +267,15 @@ class SyncSchedulerImpl : public SyncScheduler {
 
   // Used to prevent changing nudge delays by the server in integration tests.
   bool force_short_nudge_delay_for_test_ = false;
+
+  // Tracks if an asynchronous access token request is currently in flight,
+  // storing the RespectGlobalBackoff setting.
+  std::optional<RespectGlobalBackoff> pending_access_token_request_backoff_;
+
+  // Set when a sync cycle is skipped because the fetched access token was
+  // empty, so that `OnCredentialsUpdated()` knows to retry once credentials are
+  // available.
+  bool waiting_for_credentials_ = false;
 
   SEQUENCE_CHECKER(sequence_checker_);
 

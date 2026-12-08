@@ -16,9 +16,9 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
+#include "base/logging.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/nix/xdg_util.h"
 #include "base/no_destructor.h"
 #include "base/strings/string_util.h"
@@ -118,8 +118,8 @@ void RefreshMimeInfoCache() {
 bool UpdateMimeInfoDatabase(bool install,
                             base::FilePath filename,
                             std::string file_contents) {
-  DCHECK(!filename.empty());
-  DCHECK_NE(install, file_contents.empty());
+  CHECK(!filename.empty(), base::NotFatalUntil::M162);
+  CHECK_NE(install, file_contents.empty(), base::NotFatalUntil::M162);
 
   base::ScopedTempDir temp_dir;
   if (!temp_dir.CreateUniqueTempDir()) {
@@ -182,17 +182,12 @@ bool ShouldRegisterFileHandlersWithOs() {
   return true;
 }
 
-bool FileHandlingIconsSupportedByOs() {
-  // File type icons are not supported on Linux: see https://crbug.com/1218235
-  return false;
-}
-
 void RegisterFileHandlersWithOs(const webapps::AppId& app_id,
                                 const std::string& app_name,
                                 const base::FilePath& profile_path,
                                 const apps::FileHandlers& file_handlers,
                                 ResultCallback callback) {
-  DCHECK(!file_handlers.empty());
+  CHECK(!file_handlers.empty(), base::NotFatalUntil::M162);
   InstallMimeInfoOnLinux(app_id, profile_path, file_handlers,
                          std::move(callback));
 }
@@ -207,7 +202,7 @@ void InstallMimeInfoOnLinux(const webapps::AppId& app_id,
                             const base::FilePath& profile_path,
                             const apps::FileHandlers& file_handlers,
                             ResultCallback done_callback) {
-  DCHECK(!app_id.empty() && !file_handlers.empty());
+  CHECK(!app_id.empty() && !file_handlers.empty(), base::NotFatalUntil::M162);
 
   base::FilePath filename =
       shell_integration_linux::GetMimeTypesRegistrationFilename(profile_path,

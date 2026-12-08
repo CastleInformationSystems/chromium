@@ -29,9 +29,10 @@ inline constexpr char kPinnedChromeLabsMigrationComplete[] =
 inline constexpr char kPinnedCastMigrationComplete[] =
     "toolbar.pinned_cast_migration_complete";
 
-// Indicates whether tab search has been migrated to the new toolbar container.
-inline constexpr char kTabSearchMigrationComplete[] =
-    "toolbar.tab_search_migration_complete";
+// Indicates whether the TTC toolbar button has been auto-pinned for existing
+// profiles.
+inline constexpr char kTtcAutoPinnedMigration[] =
+    "toolbar.ttc_auto_pinned_migration";
 
 }  // namespace prefs
 

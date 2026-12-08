@@ -44,6 +44,10 @@ namespace remote_cocoa {
 // figure out how to restructure code so callers outside of remote_cocoa can
 // stop existing.
 REMOTE_COCOA_APP_SHIM_EXPORT bool IsNSToolbarFullScreenWindow(NSWindow* window);
+REMOTE_COCOA_APP_SHIM_EXPORT NSWindow*
+OriginalHostingWindowFromFullScreenWindow(NSWindow* full_screen_window);
+REMOTE_COCOA_APP_SHIM_EXPORT NSWindow*
+OriginalBrowserWindowFromFullScreenWindow(NSWindow* full_screen_window);
 
 // Manages a single fullscreen session.
 class REMOTE_COCOA_APP_SHIM_EXPORT ImmersiveModeControllerCocoa
@@ -102,6 +106,11 @@ class REMOTE_COCOA_APP_SHIM_EXPORT ImmersiveModeControllerCocoa
 
   // Called when a child window is removed from the observed windows.
   virtual void OnChildWindowRemoved(NSWindow* child);
+
+  // Called when a child window of the observed windows becomes or resigns key.
+  // Only windows that keep the toolbar revealed while key take or release a
+  // reveal lock here.
+  void OnChildWindowKeyChanged(NSWindow* child);
 
   // Start observing child windows of `window`.
   void ObserveChildWindows(NSWindow* window);
@@ -177,13 +186,6 @@ class REMOTE_COCOA_APP_SHIM_EXPORT ImmersiveModeControllerCocoa
   // display::DisplayObserver:
   void OnPrimaryDisplayChanged() override;
 
-  // See comment for `thin_titlebar_view_controller_`. These helpers abstract
-  // the fact that on macOS < 13, the controller is added and removed as needed,
-  // and on macOS 13+, it is permanent.
-  // TODO(https://crbug.com/373722654): Clean these up when macOS 13 is minimum.
-  void CreateThinControllerIfNecessary();
-  void DisableThinControllerIfNecessary();
-
   bool initialized_ = false;
 
   int reveal_lock_count_ = 0;
@@ -205,14 +207,6 @@ class REMOTE_COCOA_APP_SHIM_EXPORT ImmersiveModeControllerCocoa
   // A controller for top chrome.
   ImmersiveModeTitlebarViewController* __strong
       immersive_mode_titlebar_view_controller_;
-
-  // A controller that keeps a small portion (0.5px) of the fullscreen AppKit
-  // NSWindow on screen.
-  // This controller is used as a workaround for an AppKit bug that displays a
-  // black bar when changing a NSTitlebarAccessoryViewController's
-  // fullScreenMinHeight from zero to non-zero.
-  // TODO(crbug.com/40240734): Remove when fixed by Apple.
-  NSTitlebarAccessoryViewController* __strong thin_titlebar_view_controller_;
 
   ImmersiveModeMapper* __strong immersive_mode_mapper_;
 

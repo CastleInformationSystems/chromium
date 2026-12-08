@@ -15,11 +15,13 @@
 #include "base/strings/string_util.h"
 #include "base/time/time.h"
 #include "base/unguessable_token.h"
+#include "content/browser/preloading/prefetch/pre_prefetch_container.h"
 #include "content/browser/preloading/prefetch/prefetch_status.h"
 #include "content/browser/preloading/prefetch/prefetch_streaming_url_loader_common_types.h"
 #include "content/browser/preloading/preload_pipeline_info_impl.h"
 #include "content/browser/preloading/preload_serving_metrics.h"
 #include "content/common/content_export.h"
+#include "content/public/browser/prefetch_deduplication_utils.h"
 #include "content/public/browser/preloading.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "net/http/http_no_vary_search_data.h"
@@ -41,13 +43,10 @@ class NetworkContext;
 }  // namespace mojom
 }  // namespace network
 
-namespace url {
-class Origin;
-}  // namespace url
-
 namespace content {
 
 class AssertPrefetchContainerObserver;
+class PrefetchContainerObserver;
 class PrefetchIsolatedNetworkContext;
 class PrefetchKey;
 class PrefetchMatchResolverAction;
@@ -55,7 +54,6 @@ class PrefetchRequest;
 class PrefetchResponseReader;
 class PrefetchService;
 class PrefetchServingHandle;
-class PrefetchServingPageMetricsContainer;
 class PrefetchSingleRedirectHop;
 class PrefetchStreamingURLLoader;
 enum class PrefetchPotentialCandidateServingResult;
@@ -103,7 +101,7 @@ enum class PrefetchContainerLoadState {
   // --- Phase 2. The eligibility check for the initial request has completed.
   // Non-redirect `PrefetchContainer::OnEligibilityCheckComplete()` and
   // `PreloadingAttempt::SetEligibility()` have been called.
-  // [Observer] `PrefetchContainer::Observer::OnGotInitialEligibility()`.
+  // [Observer] `PrefetchContainerObserver::OnGotInitialEligibility()`.
 
   kEligible,
   // [Final state]
@@ -124,13 +122,13 @@ enum class PrefetchContainerLoadState {
 
   // --- Phase 4. The non-redirect prefetch response is determined.
   // `PrefetchContainer::OnDeterminedHead()` has been called.
-  // [Observer] `PrefetchContainer::Observer::OnDeterminedHead()`.
+  // [Observer] `PrefetchContainerObserver::OnDeterminedHead()`.
   kDeterminedHead,
   kFailedDeterminedHead,
 
   // --- Phase 5. [Final state] The prefetch completed successfully or failed.
   // `PrefetchContainer::OnPrefetchComplete()` has been called.
-  // [Observer] `PrefetchContainer::Observer::OnPrefetchCompletedOrFailed()`.
+  // [Observer] `PrefetchContainerObserver::OnPrefetchCompletedOrFailed()`.
   kCompleted,
   kFailed,
 };
@@ -171,112 +169,139 @@ enum class PrefetchContainerLoadState {
 // - `PrefetchService::OnGotEligibilityForRedirect()` [redirect].
 // A new `PrefetchStreamingURLLoader` is also created if needed in
 // `PrefetchService::MakePrefetchRequest()`.
-class CONTENT_EXPORT PrefetchContainer {
+//
+// Do not pass `PrefetchContainer` to outside //content using
+// `PrefetchDeduplicationEntry`.
+class CONTENT_EXPORT PrefetchContainer
+    : public content::PrefetchDeduplicationEntry {
  public:
   // In non-test, `PrefetchContainer` should be only created and owned by
   // `PrefetchService`.
   static std::unique_ptr<PrefetchContainer> Create(
       base::PassKey<PrefetchService>,
-      std::unique_ptr<const PrefetchRequest> request);
+      std::unique_ptr<const PrefetchRequest> request,
+      std::unique_ptr<PrePrefetchContainer> pre_prefetch_container);
   static std::unique_ptr<PrefetchContainer> CreateForTesting(
-      std::unique_ptr<const PrefetchRequest> request);
+      std::unique_ptr<const PrefetchRequest> request,
+      std::unique_ptr<PrePrefetchContainer> pre_prefetch_container = nullptr);
+
+  // Called when the response for |prefetch_container| has started. Based on
+  // |head|, returns a status to inform the |PrefetchStreamingURLLoader| whether
+  // the prefetch is servable. If servable, then `std::nullopt` will be
+  // returned, otherwise a failure status is returned.
+  // This is `static` just to handle `WeakPtr` check.
+  static std::optional<PrefetchErrorOnResponseReceived>
+  OnPrefetchResponseStarted(base::WeakPtr<PrefetchContainer> prefetch_container,
+                            network::mojom::URLResponseHead* head);
 
   // Use `Create*()` above.
-  PrefetchContainer(base::PassKey<PrefetchContainer>,
-                    std::unique_ptr<const PrefetchRequest> request);
+  // TODO(crbug.com/452389538): Receiving `PrefetchRequest` and
+  // `PrePrefetchContainer` whose only `PrefetchRequest` is moved out (when
+  // `PrefetchService::AddPrefetchRequestFromPrePrefetch()`) is confusing.
+  // Revisit to find a better interface.
+  PrefetchContainer(
+      base::PassKey<PrefetchContainer>,
+      std::unique_ptr<const PrefetchRequest> request,
+      std::unique_ptr<PrePrefetchContainer> pre_prefetch_container);
 
-  ~PrefetchContainer();
+  ~PrefetchContainer() override;
 
   PrefetchContainer(const PrefetchContainer&) = delete;
   PrefetchContainer& operator=(const PrefetchContainer&) = delete;
 
-  // Observer interface to listen to lifecycle events of `PrefetchContainer`.
-  //
   // ----------------------------------------------------------------
-  // Callback timing: Each callback
-  // - Is called synchronously and immediately AFTER the `PrefetchContainer`
-  //   transitioned to a corresponding state. At the time of the callback, all
-  //   relevant state changes on `PrefetchContainer` should be already done.
-  // - Is called at most once in the lifetime of a `PrefetchContainer`.
-  // - Isn't called during `PrefetchContainer` dtor, except for
-  //   `OnWillBeDestroyed()`.
-  // - Isn't called if the observer is added after reaching the corresponding
-  //   `PrefetchContainerLoadState`, including when added during the `Observer`
-  //   callback to another `Observer`.
-  //
-  // Verified by: `AssertPrefetchContainerObserver` and
-  // `PrefetchContainerTest.ObserverAddedDuringNotification`.
-  //
-  // ----------------------------------------------------------------
-  // Allowed operations during `Observer` calls:
-  // - Accessing/creating `WeakPtr<PrefetchContainer>`. Observers can assume
-  //   `WeakPtr`s are not invalidated yet, even in `OnWillBeDestroyed()`.
-  // - Calling `PrefetchContainer::Add/RemoveObserver()`.
-  //   See the `base::ObserverList` semantics.
-  // - Posting tasks and other simple operations.
-  //
-  // ----------------------------------------------------------------
-  // Disallowed operations during `Observer` calls:
-  // - Don't trigger another `PrefetchContainerLoadState` state transitions,
-  //   because this would complicate the state management due to reentrancy.
-  //   - Don't call `PrefetchService::ResetPrefetchContainer()`.
-  //   - Don't destroy `PrefetchContainer`s.
-  //   - Don't cancel prefetching.
-  //   - Don't start a new prefetch.
-  // - Don't trigger logic that are complicated or not controlled by prefetch
-  //   stack. Namely:
-  //   - Don't unblock navigation.
-  //   - Don't trigger arbitrary external callbacks.
-  //   Because the `Observer` calls can be made during complicated or
-  //   uncontrolled-by-prefetch logic (e.g. navigation commit), we should assume
-  //   calling complicated or uncontrolled-by-prefetch logic from `Observer`s
-  //   can potentially cause reentrancy to prefetch and navigation logic, which
-  //   should be avoided.
-  // Verified by: `PrefetchContainer::during_observer_notification_`.
-  // The remaining known violations are:
-  // - TODO(crbug.com/404416345): `PrefetchMatchResolver` can unblock a
-  //   navigation synchronously.
-  // - TODO(crbug.com/480271813): `PrefetchContainerObserver` notifies callbacks
-  //   that can be set by the content public API.
-  class Observer : public base::CheckedObserver {
-   public:
-    // State: the `PrefetchContainer` is about to be destroyed, called at the
-    // head of dtor.
-    // No other `Observer` calls are made after `OnWillBeDestroyed()`.
-    // TODO(crbug.com/356314759): Call this just before dtor is called.
-    virtual void OnWillBeDestroyed(
-        const PrefetchContainer& prefetch_container) = 0;
+  // Values that never change throughout `PrefetchContainer` lifetime.
 
-    // State: `PrefetchContainerLoadState::kEligible` or
-    // `PrefetchContainerLoadState::kFailedIneligible`.
-    virtual void OnGotInitialEligibility(
-        const PrefetchContainer& prefetch_container,
-        PreloadingEligibility eligibility) = 0;
+  const PrefetchRequest& request() const { return *request_; }
 
-    // State: `PrefetchContainerLoadState::kDeterminedHead` or
-    // `PrefetchContainerLoadState::kFailedDeterminedHead`.
-    virtual void OnDeterminedHead(
-        const PrefetchContainer& prefetch_container) = 0;
-
-    // State: `PrefetchContainerLoadState::kCompleted` or
-    // `PrefetchContainerLoadState::kFailed`.
-    virtual void OnPrefetchCompletedOrFailed(
-        const PrefetchContainer& prefetch_container,
-        const network::URLLoaderCompletionStatus& completion_status) = 0;
-  };
-
-  void OnWillBeDestroyed();
-
+  // Equivalent to `request().key()`.
   const PrefetchKey& key() const;
 
+  // `content::PrefetchDeduplicationEntry` overrides.
   // The initial URL that was requested to be prefetched.
-  const GURL& GetURL() const;
+  // Equivalent to `request().key().url()`.
+  const GURL& GetURL() const override;
+
+  // Returns true if the prefetch URL matches the query parameter configured for
+  // burst (e.g., pf=op).
+  bool MatchesBurstQueryParam() const { return matches_burst_query_param_; }
+
+  // Equivalent to `request().no_vary_search_hint()`.
+  // Exposed for `PrefetchMatchResolver`.
+  const std::optional<net::HttpNoVarySearchData>& GetNoVarySearchHint()
+      const override;
+
+  // ----------------------------------------------------------------
+  // Values that can become non-null upon transitioning to
+  // `PrefetchContainerLoadState::kEligible` or
+  // `PrefetchContainerLoadState::kFailedIneligible`, and never change after
+  // that.
+
+  // Returns non-null if and only if after transitioning to
+  // `PrefetchContainerLoadState::kEligible` or
+  // `PrefetchContainerLoadState::kFailedIneligible`.
+  const std::optional<PreloadingEligibility>& GetInitialEligibility() const {
+    return initial_eligibility_;
+  }
+
+  // ----------------------------------------------------------------
+  // Values that can become non-null upon transitioning to
+  // `PrefetchContainerLoadState::kDeterminedHead` or
+  // `PrefetchContainerLoadState::kFailedDeterminedHead`, and never change after
+  // that.
+
+  // `GetNonRedirect*()` methods return the `PrefetchResponseReader` or
+  // `ResponseHead` of the prefetched non-redirect response, respectively, if
+  // already received its head. Ruturns nullptr otherwise.
+  // Note: These can return non-null even on
+  // `PrefetchContainerLoadState::kFailed`.
+  //
+  // More precisely, returns non-null on:
+  // - `PrefetchContainerLoadState::kDeterminedHead` (always)
+  // - `PrefetchContainerLoadState::kCompleted` (always)
+  // - `PrefetchContainerLoadState::kFailedDeterminedHead` (in some cases)
+  // - `PrefetchContainerLoadState::kFailed` (in some cases)
+  // (See also the comment of `PrefetchResponseReader::GetHead()`)
+  //
+  // Note: When `GetNonRedirect*()` methods return non-null, it always points to
+  // the final `PrefetchResponseReader` and isn't affected by
+  // https://crbug.com/432518638, because when the non-redirect response is
+  // received all redirects are already completed.
+  const PrefetchResponseReader* GetNonRedirectResponseReader() const;
+  const network::mojom::URLResponseHead* GetNonRedirectHead() const;
+
+  // Returns the HTTP response code of the non-redirect response, if received.
+  // Note that this returns the response code even on failures, e.g. when a
+  // non-2xx response is received, or the prefetch is failed after response is
+  // received. This is for the intentional usage of getting the non-2xxx
+  // response code for failed response.
+  std::optional<int> GetResponseCode() const;
+
+  // ----------------------------------------------------------------
+  // Values that can become non-null upon transitioning to
+  // `PrefetchContainerLoadState::kCompleted` or
+  // `PrefetchContainerLoadState::kFailed`, and
+  // never change after that.
+
+  // Returns the completion status. This returns non-null if and only if on
+  // `PrefetchContainerLoadState::kCompleted` or
+  // `PrefetchContainerLoadState::kFailed`.
+  const std::optional<network::URLLoaderCompletionStatus>& GetCompletionStatus()
+      const;
+
+  // ----------------------------------------------------------------
+
+  // Returns `true` if the `prefetch_container` is stale. I.e.
+  // the prefetch either is not or never will be servable to a
+  // navigation.
+  //
+  // Note: This is currently used for WebView initiated prefetches so
+  // consideration should be taken if updating the underlying implementation (or
+  // its dependencies).
+  bool IsPrefetchStale() const override;
 
   // The current URL being fetched.
   GURL GetCurrentURL() const;
-
-  // The previous URL, if this has been redirected. Invalid to call otherwise.
-  GURL GetPreviousURL() const;
 
   // Whether or not an isolated network context is required to the next
   // prefetch.
@@ -288,26 +313,9 @@ class CONTENT_EXPORT PrefetchContainer {
 
   base::WeakPtr<PrefetchResponseReader> GetResponseReaderForCurrentPrefetch();
 
-  // `OnPrefetchStarted()` creates the initial resource request based on
-  // `PrefetchRequest`. `UpdateResourceRequest()`, which will be called on
-  // redirect, may update this resource request later on.
-  // TODO(crbug.com/483079815): Remove and inline
-  // `MakeInitialResourceRequest()`.
-  void MakeInitialResourceRequest();
   const network::ResourceRequest* GetResourceRequest() const {
     return resource_request_.get();
   }
-
-  // Returns the devtools request id that should be set to resource request
-  // during `OnPrefetchStarted()`.
-  // Note that this is also called via
-  // `SetPrefetchStatusWithoutUpdatingTriggeringOutcome()`, where resource
-  // request might not yet created.
-  const std::string& GetDevtoolsRequestId() const;
-
-  // Equivalent to `request().no_vary_search_hint()`.
-  // Exposed for `PrefetchMatchResolver`.
-  const std::optional<net::HttpNoVarySearchData>& GetNoVarySearchHint() const;
 
   base::WeakPtr<PrefetchContainer> GetWeakPtr() {
     return weak_method_factory_.GetWeakPtr();
@@ -315,11 +323,10 @@ class CONTENT_EXPORT PrefetchContainer {
   base::WeakPtr<const PrefetchContainer> GetWeakPtr() const {
     return weak_method_factory_.GetWeakPtr();
   }
-
-  // Sets the time that the latest earlier prefetch unmatch happened that this
-  // prefetch could've been served to. Please see
-  // `time_prefetch_match_missed_` for more details.
-  void SetPrefetchMatchMissedTimeForMetrics(base::TimeTicks time);
+  // Be cautious when using this, as this is like a const cast.
+  base::WeakPtr<PrefetchContainer> GetMutableWeakPtr() const {
+    return weak_method_factory_.GetMutableWeakPtr();
+  }
 
   // The status of the current prefetch. Note that |HasPrefetchStatus| will be
   // initially false until |SetPrefetchStatus| is called. |SetPrefetchStatus|
@@ -334,27 +341,16 @@ class CONTENT_EXPORT PrefetchContainer {
   void SetLoadState(LoadState prefetch_status);
   LoadState GetLoadState() const;
 
-  const PrefetchRequest& request() const { return *request_; }
-
-  // Called when it is added to `PrefetchService::owned_prefetches_`.
-  void OnAddedToPrefetchService();
-
   // Whether or not the prefetch was determined to be eligibile.
   void OnEligibilityCheckComplete(PreloadingEligibility eligibility);
 
   // Adds `url` (the next URL to prefetch) to |redirect_chain_|.
   void AddRedirectHop(const GURL& url);
 
-  // Returns a tuple of `PrefetchUpdateHeadersParams`s that indicates the header
-  // modification upon redirect, to be passed to `UpdateResourceRequest()` and
-  // `URLLoader::FollowRedirect()`, respectively.
-  // TODO(crbug.com/467177773): Ideally these two should be equal, but currently
-  // we are incrementally adding headers to the latter.
-  std::tuple<PrefetchUpdateHeadersParams, PrefetchUpdateHeadersParams>
-  PrepareUpdateHeaders(const GURL& url) const;
   // Performs the actual modification to `resource_request_` upon redirect.
-  void UpdateResourceRequest(const net::RedirectInfo& redirect_info,
-                             PrefetchUpdateHeadersParams params);
+  void UpdateResourceRequest(
+      const net::RedirectInfo& redirect_info,
+      const network::HttpRequestHeadersUpdateParams& headers_update_params);
 
   // Whether this prefetch is a decoy. Decoy prefetches will not store the
   // response, and not serve any prefetched resources.
@@ -371,6 +367,11 @@ class CONTENT_EXPORT PrefetchContainer {
   // `GetCurrentSingleRedirectHopToPrefetch()`.
   void PauseAllCookieListeners();
   void ResumeAllCookieListeners();
+
+  // Determines whether embedder additional headers should be removed on a
+  // redirect to `next_url`. This also updates the internal state so that
+  // headers are only removed once per prefetch.
+  bool ShouldRemoveEmbedderAdditionalHeaders(const GURL& next_url);
 
   // The isolated network context used to make network requests, copy cookies,
   // etc. This is a per-`PrefetchContainer` instance that can be used for all
@@ -400,42 +401,11 @@ class CONTENT_EXPORT PrefetchContainer {
 
   bool IsStreamingURLLoaderDeletionScheduledForTesting() const;
 
-  // `GetNonRedirect*()` methods return the `PrefetchResponseReader` or
-  // `ResponseHead` of the prefetched non-redirect response, respectively, if
-  // already received its head. Ruturns nullptr otherwise.
-  // Note: These can return null even on `PrefetchContainerLoadState::kFailed`.
-  //
-  // More precisely, returns non-null on:
-  // - `PrefetchContainerLoadState::kDeterminedHead` (always)
-  // - `PrefetchContainerLoadState::kCompleted` (always)
-  // - `PrefetchContainerLoadState::kFailedDeterminedHead` (in some cases)
-  // - `PrefetchContainerLoadState::kFailed` (in some cases)
-  // (See also the comment of `PrefetchResponseReader::GetHead()`)
-  //
-  // Note: When `GetNonRedirect*()` methods return non-null, it always points to
-  // the final `PrefetchResponseReader` and isn't affected by
-  // https://crbug.com/432518638, because when the non-redirect response is
-  // received all redirects are already completed.
-  const PrefetchResponseReader* GetNonRedirectResponseReader() const;
-  const network::mojom::URLResponseHead* GetNonRedirectHead() const;
-
-  // Returns the HTTP response code of the non-redirect response, if received.
-  // Note that this returns the response code even on failures, e.g. when a
-  // non-2xx response is received, or the prefetch is failed after response is
-  // received. This is for the intentional usage of getting the non-2xxx
-  // response code for failed response.
-  std::optional<int> GetResponseCode() const;
-
   // Clears |streaming_loader_| and cancels its loading, if any of its
   // corresponding `PrefetchResponseReader` does NOT start serving.
   // This sets/notifies of a failure when called outside `PrefetchContainer`
   // dtor, so always call this asynchronously outside the dtor.
   void CancelStreamingURLLoaderIfNotServing();
-
-  // Returns whether or not this prefetch has been considered to serve for a
-  // navigation in the past. If it has, then it shouldn't be used for any future
-  // navigations.
-  bool HasPrefetchBeenConsideredToServe() const;
 
   // See `OnPrefetchResponseCompletedCallback`.
   void OnPrefetchComplete(
@@ -448,41 +418,17 @@ class CONTENT_EXPORT PrefetchContainer {
   // `PrefetchResponseReader::CreateRequestHandler()`.
   PrefetchMatchResolverAction GetMatchResolverAction() const;
 
-  // Starts blocking `PrefetchMatchResolver` until non-redirect response header
-  // is determined or timeouted. `on_maybe_determined_head_callback` will be
-  // called when
-  //
-  // - `PrefetchStreamingURLLoader` succeeded/failed to fetch non-redirect
-  //   response header.
-  // - The argument `timeout` is positive and timeouted.
-  // - `PrefetchContainer` dtor if `kPrefetchUnblockOnCancel` enabled.
-  void StartBlockUntilHead(base::OnceCallback<void(PrefetchContainer&)>
-                               on_maybe_determined_head_callback,
-                           base::TimeDelta timeout);
   // Called when non-redirect response header is determined, i.e.
   // `GetNonRedirectHead()` becomes immutable.
   //
   // This method must be called at most once in the lifecycle of
   // `PrefetchContainer`.
   void OnDeterminedHead(bool is_successful_determined_head);
-  // Unblocks waiting `PrefetchMatchResolver`.
-  //
-  // This method can be called multiple times.
-  void UnblockPrefetchMatchResolver();
 
   void StartTimeoutTimerIfNeeded(base::OnceClosure on_timeout_callback);
 
-  // Returns the time between the prefetch request was sent and the time the
-  // response headers were received. Not set if the prefetch request hasn't been
-  // sent or the response headers haven't arrived.
-  std::optional<base::TimeDelta> GetPrefetchHeaderLatency() const {
-    return header_latency_;
-  }
-
-  // Allow for the serving page to metrics when changes to the prefetch occur.
-  void SetServingPageMetrics(base::WeakPtr<PrefetchServingPageMetricsContainer>
-                                 serving_page_metrics_container);
-  void UpdateServingPageMetrics();
+  // ----------------------------------------------------------------
+  // Testing:
 
   // Returns the container id used by test utilities.
   const std::string& ContainerIdForTesting() const {
@@ -499,13 +445,11 @@ class CONTENT_EXPORT PrefetchContainer {
   // - `SimulatePrefetchEligibleForTest()`
   // - `SimulatePrefetchStartedForTest()`
   // - `SetStreamingURLLoader()`
-  // - `SimulatePrefetchCompletedForTest()`
   void SimulatePrefetchEligibleForTest();
   void SimulatePrefetchStartedForTest();
   void SimulatePrefetchRedirectedForTest(
       const GURL& redirect_url,
       PreloadingEligibility eligibility = PreloadingEligibility::kEligible);
-  void SimulatePrefetchCompletedForTest();
 
   // Simulates a prefetch container that failed at the eligibility check
   // (`LoadState::FailedIneligible`).
@@ -518,11 +462,12 @@ class CONTENT_EXPORT PrefetchContainer {
   static void SetPrefetchResponseCompletedCallbackForTesting(
       PrefetchResponseCompletedCallbackForTesting callback);
 
-  const std::optional<net::HttpNoVarySearchData>& GetNoVarySearchData() const {
+  const std::optional<net::HttpNoVarySearchData>&
+  GetNoVarySearchDataForTesting() const {
     return no_vary_search_data_;
   }
-  // Sets `no_vary_search_data_` from `GetHead()`. Exposed for tests.
-  void MaybeSetNoVarySearchData();
+
+  // ----------------------------------------------------------------
 
   // Called upon detecting a change to cookies within the redirect chain.
   //
@@ -548,11 +493,27 @@ class CONTENT_EXPORT PrefetchContainer {
   // `HaveDefaultContextCookiesChanged()`.
   std::unique_ptr<const PrefetchServingHandle> CreateConstServingHandle() const;
 
-  void AddObserver(Observer* observer);
-  void RemoveObserver(Observer* observer);
+  void AddObserver(PrefetchContainerObserver* observer);
+  void RemoveObserver(PrefetchContainerObserver* observer);
 
   bool IsExactMatch(const GURL& url) const;
   bool IsNoVarySearchHeaderMatch(const GURL& url) const;
+
+  // Returns true if this `PrefetchContainer` was constructed from a
+  // `PrePrefetchContainer`.
+  bool IsConstructedFromPrePrefetch() const;
+
+  // Returns true if both `pre_prefetch_loader_` and
+  // `pre_prefetch_loader_client_receiver_` are valid, which means the
+  // initial request can be made by `PrePrefetchContainer`.
+  bool ExistsValidPrePrefetch() const;
+
+  // Uses `pre_prefetch_loader_` and `pre_prefetch_loader_client_receiver_` to
+  // create a new `URLLoaderFactory` that returns the pre-prefetch when
+  // `CreateLoaderAndStart()` is called on the first redirect hop.
+  scoped_refptr<network::SharedURLLoaderFactory>
+  CreatePrePrefetchURLLoaderFactory();
+
   // Checks that the URL matches to the NoVarySearch hint with a precondition.
   //
   // The precondition is that a non redirect header is not received, as
@@ -613,10 +574,8 @@ class CONTENT_EXPORT PrefetchContainer {
   // Handles loader related events. Currently used for DevTools and metrics.
   void NotifyPrefetchRequestWillBeSent(
       const network::mojom::URLResponseHeadPtr* redirect_head);
-  void NotifyPrefetchResponseReceived(
-      const network::mojom::URLResponseHead& head);
-  void NotifyPrefetchRequestComplete(
-      const network::URLLoaderCompletionStatus& completion_status);
+  void NotifyPrefetchRedirectResponseReceived(
+      const network::mojom::URLResponseHead& redirect_head);
 
   bool is_in_dtor() const { return is_in_dtor_; }
 
@@ -636,16 +595,24 @@ class CONTENT_EXPORT PrefetchContainer {
       base::PassKey<PrefetchServingHandle>,
       PrefetchStatus prefetch_status);
 
+  // ----------------------------------------------------------------
+  // Metrics:
+
+  // Sets the time that the latest earlier prefetch unmatch happened that this
+  // prefetch could've been served to. Please see
+  // `time_prefetch_match_missed_` for more details.
+  void SetPrefetchMatchMissedTimeForMetrics(base::TimeTicks time);
+
   const PrefetchContainerMetrics& GetPrefetchContainerMetrics() const {
     return prefetch_container_metrics_;
   }
 
   bool HasPreloadPipelineInfoForMetrics(const PreloadPipelineInfo& other) const;
 
- protected:
-  // Updates metrics based on the result of the prefetch request.
-  void UpdatePrefetchRequestMetrics(
-      const network::mojom::URLResponseHead* head);
+  // TODO(crbug.com/532560786): Remove it if `CHECK` is removed.
+  bool during_observer_notification() const {
+    return during_observer_notification_;
+  }
 
  private:
   // Update |prefetch_status_| and report prefetch status to
@@ -667,21 +634,18 @@ class CONTENT_EXPORT PrefetchContainer {
     observers_.Notify(method, *this, args...);
   }
 
-  // Returns if WebContents-level UA overrides should be applied for a prefetch
-  // request for `request_url`. Note that not only the User-Agent header but
-  // also Client-Hints headers are affected by the UA overrides.
-  // The returned value is for an initial guess and shouldn't be used without a
-  // plan for the header validation (crbug.com/444065296).
-  bool ShouldApplyUserAgentOverride(const GURL& request_url) const;
-  // Adds the User-Agent header by UA override from WebContents if applicable.
-  void MaybeApplyOverrideForWebContentsUserAgentHeader(
-      network::ResourceRequest& resource_request);
-  // Adds the User-Agent header by UA override by Devtools if applicable.
-  void MaybeApplyOverrideForDevtoolsUserAgentHeader(
-      net::HttpRequestHeaders* request_headers) const;
-  // Adds client hints headers to a request bound for |origin|.
-  void AddClientHintsHeaders(const url::Origin& origin,
-                             net::HttpRequestHeaders* request_headers) const;
+  // ----------------------------------------------------------------
+  // Prefetching:
+
+  // The previous URL, if this has been redirected. Invalid to call otherwise.
+  GURL GetPreviousURL() const;
+
+  // Returns the devtools request id that should be set to resource request
+  // during `OnPrefetchStarted()`.
+  // Note that this is also called via
+  // `SetPrefetchStatusWithoutUpdatingTriggeringOutcome()`, where resource
+  // request might not yet created.
+  const std::string& GetDevtoolsRequestId() const;
 
   // Returns the `PrefetchSingleRedirectHop` to be prefetched next.
   // This is the last element in `redirect_chain_`, because, during prefetching
@@ -695,10 +659,24 @@ class CONTENT_EXPORT PrefetchContainer {
   const PrefetchSingleRedirectHop& GetPreviousSingleRedirectHopToPrefetch()
       const;
 
-  // Called when a prefetch request could not be started because of eligibility
-  // reasons. Should only be called for the initial prefetch request and not
-  // redirects.
-  void OnInitialPrefetchFailedIneligible(PreloadingEligibility eligibility);
+  std::optional<PrefetchErrorOnResponseReceived>
+  OnPrefetchResponseStartedInternal(network::mojom::URLResponseHead* head);
+
+  // Should be called only from `OnPrefetchComplete()`, so that
+  // `OnPrefetchCompletedOrFailed()` is always called after
+  // `OnPrefetchCompleteInternal()`.
+  void OnPrefetchCompleteInternal();
+
+  void NotifyPrefetchResponseReceived(
+      const network::mojom::URLResponseHead& head);
+  void NotifyPrefetchRequestComplete();
+
+  // Notifies observers when the prefetch becomes stale, if not already
+  // notified.
+  void OnStale();
+
+  // ----------------------------------------------------------------
+  // Metrics:
 
   std::string GetMetricsSuffix() const;
 
@@ -731,12 +709,6 @@ class CONTENT_EXPORT PrefetchContainer {
   void RecordPrefetchPotentialCandidateServingResultHistogram(
       PrefetchPotentialCandidateServingResult matching_result);
 
-  // Should be called only from `OnPrefetchComplete()`, so that
-  // `OnPrefetchCompletedOrFailed()` is always called after
-  // `OnPrefetchCompleteInternal()`.
-  void OnPrefetchCompleteInternal(
-      const network::URLLoaderCompletionStatus& completion_status);
-
   // The prefetch request parameters of the very first initiator/requester of
   // this prefetch at the time of request creation.
   // This should be immutable. If we need to have modified parameters updated
@@ -745,13 +717,31 @@ class CONTENT_EXPORT PrefetchContainer {
   // `PrefetchContainer` members outside `request_`.
   const std::unique_ptr<const PrefetchRequest> request_;
 
+  // True if this `PrefetchContainer` was constructed from a
+  // `PrePrefetchContainer`.
+  const bool is_constructed_from_pre_prefetch_ = false;
+
   PrefetchServiceWorkerState service_worker_state_ =
       PrefetchServiceWorkerState::kAllowed;
 
-  // Information about the current prefetch request. Updated when a redirect is
-  // encountered, whether or not the direct can be processed by the same URL
-  // loader or requires the instantiation of a new loader.
+  // Whether embedder's additional headers are already removed during a
+  // cross-origin redirect.
+  bool is_embedder_additional_headers_removed_ = false;
+
+  // The `ResourceRequest` for the current prefetch request.
+  // This is initially set in `OnPrefetchStarted()`, which is called from
+  // `PrefetchService` when Prefetch is dequeued and its request is actually
+  // started.
+  // - For normal prefetches, this is created from `PrefetchRequest`.
+  // - For PrePrefetch-initiated prefetches, this is passed from ctor.
+  // This is updated upon redirects, regardless of whether the redirect is
+  // handled by the same URL loader or requires a new loader.
   std::unique_ptr<network::ResourceRequest> resource_request_;
+
+  // ResourceRequest that was used for `PrePrefetch`. This should eventually be
+  // moved to `resource_request_` when the initial resource request after the
+  // validation succeeds.
+  std::unique_ptr<network::ResourceRequest> resource_request_for_pre_prefetch_;
 
   // The No-Vary-Search response data, parsed from the actual response header
   // (`GetHead()`).
@@ -780,6 +770,19 @@ class CONTENT_EXPORT PrefetchContainer {
   // The redirect chain resulting from prefetching |GetURL()|.
   std::vector<std::unique_ptr<PrefetchSingleRedirectHop>> redirect_chain_;
 
+  // The eligibility for the initial request. This is not placed in
+  // `redirect_chain_[0]` to avoid the dependencies from
+  // https://crbug.com/432518638.
+  std::optional<PreloadingEligibility> initial_eligibility_;
+
+  // The completion status of prefetch. This is non-null if and only if on
+  // `PrefetchContainerLoadState::kCompleted` or
+  // `PrefetchContainerLoadState::kFailed`.
+  // TODO(crbug.com/432518638): Refer to the last
+  // `PrefetchResponseReader::completion_status_`. Currently failed completion
+  // can happen on non-last `PrefetchResponseReader`.
+  std::optional<network::URLLoaderCompletionStatus> completion_status_;
+
   // The network contexts used for this prefetch.
   scoped_refptr<network::SharedURLLoaderFactory>
       default_network_context_url_loader_factory_;
@@ -794,8 +797,13 @@ class CONTENT_EXPORT PrefetchContainer {
   // `PrefetchStreamingURLLoader` is set here.
   base::WeakPtr<PrefetchStreamingURLLoader> streaming_loader_;
 
-  // The amount of time it took for the headers to be received.
-  std::optional<base::TimeDelta> header_latency_;
+  // The URLLoader and URLLoaderClient created when PrePrefetch.
+  // This should be moved from `PrePrefetchContainer` when `this` ctor, and
+  // connected to PrefetchStreamingURLLoader when starting Prefetch.
+  // It should be consumed after `CreatePrePrefetchURLLoaderFactory()`.
+  mojo::PendingRemote<network::mojom::URLLoader> pre_prefetch_loader_;
+  mojo::PendingReceiver<network::mojom::URLLoaderClient>
+      pre_prefetch_loader_client_receiver_;
 
   // Counts how many times this container has been served to the navigation.
   // Only used for the metrics.
@@ -808,11 +816,6 @@ class CONTENT_EXPORT PrefetchContainer {
   // further processing may need to affect how the response is processed to make
   // inferences about this logic less practical.
   bool is_cross_site_contaminated_ = false;
-
-  // Reference to metrics related to the page that considered using this
-  // prefetch.
-  base::WeakPtr<PrefetchServingPageMetricsContainer>
-      serving_page_metrics_container_;
 
   // Container id used by test utilities.
   const std::string container_id_for_testing_;
@@ -856,17 +859,27 @@ class CONTENT_EXPORT PrefetchContainer {
   // True iff the destructor was called.
   bool is_in_dtor_ = false;
 
+  // True if `OnPrefetchStale()` has already been notified to observers.
+  // Per `PrefetchContainerObserver` at-most-once contract, this latch prevents
+  // duplicate notifications across multiple failure transitions and dtor.
+  // TODO(crbug.com/551306029): Eventually this should be the same as the return
+  // value of `PrefetchContainer::IsPrefetchStale()`. After that, rename this to
+  // `is_stale_` and make `PrefetchContainer::IsPrefetchStale()` refer to
+  // `is_stale_`.
+  bool is_stale_notified_ = false;
+
   // True during notifying `observers_`.
   // This is used to `DUMP_WILL_BE_CHECK()` the disallowed operations during
-  // `Observer` callbacks. Theoretically there can still be violating corner
-  // cases, so `DUMP_WILL_BE_CHECK()` is used, to first monitor if there are
-  // actual violations in the wild.
+  // `PrefetchContainerObserver` callbacks. Theoretically there can still be
+  // violating corner cases, so `DUMP_WILL_BE_CHECK()` is used, to first monitor
+  // if there are actual violations in the wild.
   bool during_observer_notification_ = false;
 
-  base::ObserverList<Observer> observers_{
+  base::ObserverList<PrefetchContainerObserver> observers_{
       base::ObserverListPolicy::EXISTING_ONLY};
 
   bool is_likely_ahead_of_prerender_ = false;
+  const bool matches_burst_query_param_;
 
   // The time that the latest earlier prefetch unmatch happened that this
   // prefetch could've been served to.

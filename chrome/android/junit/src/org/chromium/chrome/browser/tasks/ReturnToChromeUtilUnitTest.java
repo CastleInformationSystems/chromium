@@ -22,7 +22,7 @@ import static org.chromium.chrome.browser.tasks.ReturnToChromeUtil.FAIL_TO_SHOW_
 import static org.chromium.chrome.browser.tasks.ReturnToChromeUtil.HOME_SURFACE_SHOWN_AT_STARTUP_UMA;
 import static org.chromium.chrome.browser.tasks.ReturnToChromeUtil.HOME_SURFACE_SHOWN_UMA;
 import static org.chromium.chrome.browser.url_constants.UrlConstantResolver.getOriginalNativeNtpUrl;
-import static org.chromium.chrome.browser.url_constants.UrlConstantResolver.getOriginalNonNativeNtpGurl;
+import static org.chromium.chrome.browser.url_constants.UrlConstantResolver.getOriginalNtpGurl;
 
 import android.content.Context;
 import android.content.Intent;
@@ -30,8 +30,6 @@ import android.content.res.Resources;
 import android.os.Bundle;
 import android.os.PersistableBundle;
 import android.text.format.DateUtils;
-
-import androidx.test.filters.SmallTest;
 
 import org.junit.Assert;
 import org.junit.Before;
@@ -45,8 +43,8 @@ import org.mockito.Mockito;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.annotation.Config;
 
+import org.chromium.base.ApkInfo;
 import org.chromium.base.BaseSwitches;
 import org.chromium.base.DeviceInfo;
 import org.chromium.base.IntentUtils;
@@ -55,13 +53,11 @@ import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
-import org.chromium.build.BuildConfig;
 import org.chromium.chrome.browser.ChromeInactivityTracker;
 import org.chromium.chrome.browser.app.ChromeActivity;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.homepage.HomepageManager;
 import org.chromium.chrome.browser.homepage.HomepagePolicyManager;
-import org.chromium.chrome.browser.magic_stack.HomeModulesMetricsUtils;
 import org.chromium.chrome.browser.ntp.NewTabPage;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
@@ -76,7 +72,8 @@ import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabmodel.TabModelUtils;
 import org.chromium.chrome.browser.tasks.ReturnToChromeUtil.FailToShowHomeSurfaceReason;
 import org.chromium.chrome.browser.ui.native_page.FrozenNativePage;
-import org.chromium.chrome.browser.util.ChromeAccessibilityUtil;
+import org.chromium.ui.R;
+import org.chromium.ui.accessibility.AccessibilityStateTestHelper;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.url.JUnitTestGURLs;
 
@@ -85,10 +82,8 @@ import java.util.List;
 
 /** Unit tests for {@link ReturnToChromeUtil} class. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 @CommandLineFlags.Add({BaseSwitches.DISABLE_LOW_END_DEVICE_MODE})
 public class ReturnToChromeUtilUnitTest {
-    private static final int ON_RETURN_THRESHOLD_SECOND = 1000;
     private static final int DELTA_MS = 100;
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
     @Mock private Context mContext;
@@ -113,7 +108,7 @@ public class ReturnToChromeUtilUnitTest {
         // HomepageManager:
         HomepageManager.setInstanceForTesting(mHomepageManager);
         doReturn(true).when(mHomepageManager).isHomepageEnabled();
-        doReturn(getOriginalNonNativeNtpGurl())
+        doReturn(getOriginalNtpGurl())
                 .when(mHomepageManager)
                 .getHomepageGurl(/* isIncognito= */ false);
 
@@ -126,18 +121,17 @@ public class ReturnToChromeUtilUnitTest {
         Assert.assertFalse(SysUtils.isLowEndDevice());
 
         // Sets accessibility:
-        ChromeAccessibilityUtil.get().setAccessibilityEnabledForTesting(false);
+        AccessibilityStateTestHelper.setAccessibilityEnabledForTesting(false);
 
         // Sets for phones, i.e., !DeviceFormFactor.isNonMultiDisplayContextOnTablet():
         doReturn(mResources).when(mContext).getResources();
         doReturn(DeviceFormFactor.SCREEN_BUCKET_TABLET - 1)
                 .when(mResources)
-                .getInteger(org.chromium.ui.R.integer.min_screen_width_bucket);
+                .getInteger(R.integer.min_screen_width_bucket);
         Assert.assertFalse(DeviceFormFactor.isNonMultiDisplayContextOnTablet(mContext));
     }
 
     @Test
-    @SmallTest
     public void testShouldShowTabSwitcher() {
         Assert.assertEquals(
                 sStartSurfaceReturnTimeTabletSecs.getDefaultValue(),
@@ -157,7 +151,6 @@ public class ReturnToChromeUtilUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testShouldShowNtpAsHomeSurfaceAtStartup() {
         // Sets main intent from launcher:
         Intent intent = createMainIntentFromLauncher();
@@ -193,7 +186,6 @@ public class ReturnToChromeUtilUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testShowNtpAsHomeSurfaceAtResumeOnTabletWithExistingNtp() {
         doAnswer(inv -> List.of(mTab1, mNtpTab).iterator()).when(mCurrentTabModel).iterator();
         doReturn(2).when(mCurrentTabModel).getCount();
@@ -223,7 +215,7 @@ public class ReturnToChromeUtilUnitTest {
                 mHomeSurfaceTracker);
         verify(mTabCreater, never()).createNewTab(any(), eq(TabLaunchType.FROM_STARTUP), eq(null));
         verify(mCurrentTabModel, never()).setIndex(anyInt(), eq(TabSelectionType.FROM_USER));
-        verify(mNewTabPage, never()).showMagicStack(any());
+        verify(mNewTabPage, never()).showHomeSurfaceUiOnNtp(any());
         verify(mHomeSurfaceTracker).updateHomeSurfaceAndTrackingTabs(eq(mNtpTab), eq(null));
         histogram.assertExpected();
 
@@ -262,13 +254,12 @@ public class ReturnToChromeUtilUnitTest {
                 mHomeSurfaceTracker);
         verify(mTabCreater, never()).createNewTab(any(), eq(TabLaunchType.FROM_STARTUP), eq(null));
         verify(mCurrentTabModel).setIndex(eq(1), eq(TabSelectionType.FROM_USER));
-        verify(mNewTabPage).showMagicStack(eq(mTab1));
+        verify(mNewTabPage).showHomeSurfaceUiOnNtp(eq(mTab1));
         verify(mHomeSurfaceTracker).updateHomeSurfaceAndTrackingTabs(eq(mNtpTab), eq(mTab1));
         histogram.assertExpected();
     }
 
     @Test
-    @SmallTest
     public void testShowNtpAsHomeSurfaceAtResumeOnTabletWithoutAnyExistingNtp() {
         doAnswer(inv -> List.of(mTab1).iterator()).when(mCurrentTabModel).iterator();
         doReturn(1).when(mCurrentTabModel).getCount();
@@ -306,13 +297,12 @@ public class ReturnToChromeUtilUnitTest {
                 mTabCreater,
                 mHomeSurfaceTracker);
         verify(mTabCreater, times(1)).createNewTab(any(), eq(TabLaunchType.FROM_STARTUP), eq(null));
-        verify(mNewTabPage).showMagicStack(eq(mTab1));
+        verify(mNewTabPage).showHomeSurfaceUiOnNtp(eq(mTab1));
         verify(mHomeSurfaceTracker).updateHomeSurfaceAndTrackingTabs(eq(mNtpTab), eq(mTab1));
         histogram.assertExpected();
     }
 
     @Test
-    @SmallTest
     public void testShowNtpAsHomeSurfaceAtResumeOnTabletWithMixedNtps() {
         doReturn(3).when(mCurrentTabModel).getCount();
         doReturn(JUnitTestGURLs.URL_1).when(mTab1).getUrl();
@@ -354,7 +344,7 @@ public class ReturnToChromeUtilUnitTest {
                 mHomeSurfaceTracker);
         histogram.assertExpected();
         verify(mHomeSurfaceTracker, never()).updateHomeSurfaceAndTrackingTabs(eq(mNtpTab), any());
-        verify(mNewTabPage, never()).showMagicStack(any());
+        verify(mNewTabPage, never()).showHomeSurfaceUiOnNtp(any());
 
         // Set the last active NTP doesn't have a tracking Tab.
         doReturn(false).when(mHomeSurfaceTracker).canShowHomeSurface(activeNtpTab);
@@ -373,11 +363,10 @@ public class ReturnToChromeUtilUnitTest {
                 mHomeSurfaceTracker);
         histogram.assertExpected();
         verify(mHomeSurfaceTracker, never()).updateHomeSurfaceAndTrackingTabs(eq(mNtpTab), any());
-        verify(mNewTabPage, never()).showMagicStack(any());
+        verify(mNewTabPage, never()).showHomeSurfaceUiOnNtp(any());
     }
 
     @Test
-    @SmallTest
     public void testNoAnyTabCase() {
         doAnswer(inv -> Collections.emptyList().iterator()).when(mCurrentTabModel).iterator();
         doReturn(0).when(mCurrentTabModel).getCount();
@@ -394,11 +383,7 @@ public class ReturnToChromeUtilUnitTest {
     }
 
     @Test
-    @SmallTest
-    @EnableFeatures({ChromeFeatureList.MAGIC_STACK_ANDROID})
     public void testColdStartupWithOnlyLastActiveTabUrl_MagicStack() {
-        assertTrue(HomeModulesMetricsUtils.useMagicStack());
-
         when(mTab1.getUrl()).thenReturn(JUnitTestGURLs.URL_1);
         when(mNtpTab.isNativePage()).thenReturn(true);
         when(mNtpTab.getNativePage()).thenReturn(mNewTabPage);
@@ -419,12 +404,11 @@ public class ReturnToChromeUtilUnitTest {
 
         // Verifies if the added Tab matches the tracking URL, call showHomeSurfaceUi().
         mTabModelObserverCaptor.getValue().willAddTab(mTab1, TabLaunchType.FROM_RESTORE);
-        verify(mNewTabPage).showMagicStack(eq(mTab1));
+        verify(mNewTabPage).showHomeSurfaceUiOnNtp(eq(mTab1));
         verify(mHomeSurfaceTracker).updateHomeSurfaceAndTrackingTabs(eq(mNtpTab), eq(mTab1));
     }
 
     @Test
-    @SmallTest
     public void testShouldNotShowNtpOnRecreate() {
         // Sets main intent from launcher:
         Intent intent = createMainIntentFromLauncher();
@@ -470,7 +454,6 @@ public class ReturnToChromeUtilUnitTest {
     }
 
     @Test
-    @SmallTest
     @EnableFeatures({ChromeFeatureList.PERSIST_ACROSS_REBOOTS})
     public void testShouldNotShowNtpOnAppUpdate() {
         // Sets main intent from launcher:
@@ -494,24 +477,24 @@ public class ReturnToChromeUtilUnitTest {
         assertTrue(IntentUtils.isMainIntentFromLauncher(intent));
 
         PersistableBundle persistentState = new PersistableBundle();
-        persistentState.putLong(PREVIOUS_VERSION_CODE, BuildConfig.VERSION_CODE);
+        long currentVersionCode = ApkInfo.getPackageVersionCodeAsLong();
+        persistentState.putLong(PREVIOUS_VERSION_CODE, currentVersionCode);
         assertTrue(
                 ReturnToChromeUtil.shouldShowNtpAsHomeSurfaceAtStartup(
                         intent, mSaveInstanceState, persistentState, mInactivityTracker));
 
-        persistentState.putLong(PREVIOUS_VERSION_CODE, BuildConfig.VERSION_CODE - 1);
+        persistentState.putLong(PREVIOUS_VERSION_CODE, currentVersionCode - 1);
         assertFalse(
                 ReturnToChromeUtil.shouldShowNtpAsHomeSurfaceAtStartup(
                         intent, mSaveInstanceState, persistentState, mInactivityTracker));
 
-        persistentState.putLong(PREVIOUS_VERSION_CODE, BuildConfig.VERSION_CODE);
+        persistentState.putLong(PREVIOUS_VERSION_CODE, currentVersionCode);
         assertTrue(
                 ReturnToChromeUtil.shouldShowNtpAsHomeSurfaceAtStartup(
                         intent, mSaveInstanceState, persistentState, mInactivityTracker));
     }
 
     @Test
-    @SmallTest
     public void testLogFailToShowHomeSurfaceUi() {
         HistogramWatcher histogram =
                 HistogramWatcher.newBuilder()

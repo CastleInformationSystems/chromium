@@ -38,7 +38,9 @@
 
 #include "base/auto_reset.h"
 #include "base/containers/fixed_flat_set.h"
+#include "base/containers/span.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/metrics/histogram_macros.h"
 #include "base/numerics/safe_conversions.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/input/web_keyboard_event.h"
@@ -48,6 +50,7 @@
 #include "third_party/blink/renderer/core/accessibility/ax_utilities_generated.h"
 #include "third_party/blink/renderer/core/css/counter_style_map.h"
 #include "third_party/blink/renderer/core/css/css_resolution_units.h"
+#include "third_party/blink/renderer/core/css/parser/css_parser.h"
 #include "third_party/blink/renderer/core/css/properties/longhands.h"
 #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
 #include "third_party/blink/renderer/core/dom/column_pseudo_element.h"
@@ -56,6 +59,7 @@
 #include "third_party/blink/renderer/core/dom/focusgroup_flags.h"
 #include "third_party/blink/renderer/core/dom/layout_tree_builder_traversal.h"
 #include "third_party/blink/renderer/core/dom/node_traversal.h"
+#include "third_party/blink/renderer/core/dom/popover_data.h"
 #include "third_party/blink/renderer/core/dom/pseudo_element.h"
 #include "third_party/blink/renderer/core/dom/qualified_name.h"
 #include "third_party/blink/renderer/core/dom/range.h"
@@ -74,12 +78,11 @@
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
 #include "third_party/blink/renderer/core/frame/settings.h"
 #include "third_party/blink/renderer/core/highlight/highlight.h"
+#include "third_party/blink/renderer/core/html/canvas/html_canvas_accessibility_manager.h"
 #include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
 #include "third_party/blink/renderer/core/html/canvas/image_data.h"
 #include "third_party/blink/renderer/core/html/custom/element_internals.h"
-#include "third_party/blink/renderer/core/html/fenced_frame/html_fenced_frame_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_button_element.h"
-#include "third_party/blink/renderer/core/html/forms/html_data_list_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_field_set_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_form_control_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_form_element.h"
@@ -96,6 +99,7 @@
 #include "third_party/blink/renderer/core/html/forms/text_control_element.h"
 #include "third_party/blink/renderer/core/html/html_anchor_element.h"
 #include "third_party/blink/renderer/core/html/html_body_element.h"
+#include "third_party/blink/renderer/core/html/html_capability_element_base.h"
 #include "third_party/blink/renderer/core/html/html_details_element.h"
 #include "third_party/blink/renderer/core/html/html_dialog_element.h"
 #include "third_party/blink/renderer/core/html/html_directory_element.h"
@@ -108,11 +112,15 @@
 #include "third_party/blink/renderer/core/html/html_hr_element.h"
 #include "third_party/blink/renderer/core/html/html_html_element.h"
 #include "third_party/blink/renderer/core/html/html_image_element.h"
+#include "third_party/blink/renderer/core/html/html_install_element.h"
 #include "third_party/blink/renderer/core/html/html_li_element.h"
 #include "third_party/blink/renderer/core/html/html_map_element.h"
 #include "third_party/blink/renderer/core/html/html_menu_bar_element.h"
 #include "third_party/blink/renderer/core/html/html_menu_element.h"
+#include "third_party/blink/renderer/core/html/html_menu_item_checkbox_element.h"
 #include "third_party/blink/renderer/core/html/html_menu_item_element.h"
+#include "third_party/blink/renderer/core/html/html_menu_item_element_base.h"
+#include "third_party/blink/renderer/core/html/html_menu_item_radio_element.h"
 #include "third_party/blink/renderer/core/html/html_menu_list_element.h"
 #include "third_party/blink/renderer/core/html/html_meter_element.h"
 #include "third_party/blink/renderer/core/html/html_olist_element.h"
@@ -121,6 +129,7 @@
 #include "third_party/blink/renderer/core/html/html_progress_element.h"
 #include "third_party/blink/renderer/core/html/html_slot_element.h"
 #include "third_party/blink/renderer/core/html/html_span_element.h"
+#include "third_party/blink/renderer/core/html/html_sub_menu_element.h"
 #include "third_party/blink/renderer/core/html/html_summary_element.h"
 #include "third_party/blink/renderer/core/html/html_table_caption_element.h"
 #include "third_party/blink/renderer/core/html/html_table_cell_element.h"
@@ -139,10 +148,9 @@
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/imagebitmap/image_bitmap.h"
 #include "third_party/blink/renderer/core/input_type_names.h"
+#include "third_party/blink/renderer/core/keywords.h"
 #include "third_party/blink/renderer/core/layout/hit_test_location.h"
 #include "third_party/blink/renderer/core/layout/hit_test_result.h"
-#include "third_party/blink/renderer/core/layout/inline/abstract_inline_text_box.h"
-#include "third_party/blink/renderer/core/layout/inline/inline_cursor.h"
 #include "third_party/blink/renderer/core/layout/inline/inline_node.h"
 #include "third_party/blink/renderer/core/layout/inline/offset_mapping.h"
 #include "third_party/blink/renderer/core/layout/layout_block_flow.h"
@@ -208,6 +216,10 @@
 
 namespace blink {
 namespace {
+
+// Used as max depth for Blink.Accessibility.RadioGroupAncestorSearchDepth
+// metric
+constexpr int kMaxRadioGroupDepth = 40;
 
 bool IsIgnoredAsInsideInactiveColumnTab(Node* node) {
   if (!node || !RuntimeEnabledFeatures::CSSScrollMarkerGroupModesEnabled() ||
@@ -390,6 +402,25 @@ bool IsNeutralWithinTable(blink::AXObject* obj) {
   return role == ax::mojom::blink::Role::kGroup ||
          role == ax::mojom::blink::Role::kGenericContainer ||
          role == ax::mojom::blink::Role::kRowGroup;
+}
+
+// HTML-AAM excludes captions hidden from the accessibility tree from naming
+// their parent table. Use the first child caption that can provide a name.
+// https://w3c.github.io/aria/html-aam/#el-table
+AXObject* FirstUnhiddenTableCaption(HTMLTableElement& table,
+                                    AXObjectCacheImpl& cache) {
+  for (HTMLTableCaptionElement* caption =
+           Traversal<HTMLTableCaptionElement>::FirstChild(table);
+       caption;
+       caption = Traversal<HTMLTableCaptionElement>::NextSibling(*caption)) {
+    AXObject* caption_ax_object = cache.Get(caption);
+    if (caption_ax_object &&
+        !caption_ax_object->IsHiddenForTextAlternativeCalculation(nullptr)) {
+      return caption_ax_object;
+    }
+  }
+
+  return nullptr;
 }
 
 // Within a table, provide the accessible, semantic parent of |node|,
@@ -894,7 +925,8 @@ bool AXNodeObject::ShouldIncludeCustomElement() const {
   //   kept in tree to pass AutomationApiTest.LocationInWebView).
   //   Custom elements in actual web content always have a hyphenated name,
   //   and therefore <webview> in real web content cannot be a custom element.
-  DEFINE_STATIC_LOCAL(const AtomicString, web_view_tag, ("webview"));
+  DEFINE_STATIC_LOCAL(const AtomicString, web_view_tag,
+                      (AtomicString::FromLiteral<"webview">()));
   if (element->HasLocalName(web_view_tag)) {
     return true;
   }
@@ -1239,9 +1271,9 @@ AXObjectInclusion AXNodeObject::ShouldIncludeBasedOnSemantics(
   // Anything with non empty CSS alt should be included.
   // https://drafts.csswg.org/css-content/#alt
   // Descendants are pruned: IsRelevantPseudoElementDescendant() returns false.
-  std::optional<String> alt_text = GetCSSAltText(GetElement());
-  if (alt_text) {
-    if (alt_text->empty()) {
+  String alt_text = GetCSSAltText(GetElement());
+  if (!alt_text.IsNull()) {
+    if (alt_text.empty()) {
       return kIgnoreObject;
     } else {
       return kIncludeObject;
@@ -1303,6 +1335,23 @@ bool AXNodeObject::ComputeIsIgnoredAsInsideInactiveScrollMarkerTab() const {
   return ParentObject() && ParentObject()->InsideInactiveScrollMarkerTab();
 }
 
+static bool ShouldIgnoreTextUnderContentDrawableCanvas(const Text& text) {
+  if (!text.ContainsOnlyWhitespaceOrEmpty()) {
+    return false;
+  }
+  const Element* element = text.parentElement();
+  if (!element || !element->IsCanvasOrInCanvasSubtree()) {
+    return false;
+  }
+  for (const Node* curr = element; curr;
+       curr = AXObject::GetParentNodeAcrossFrames(curr)) {
+    if (auto* canvas = DynamicTo<HTMLCanvasElement>(curr)) {
+      return canvas->IsContentDrawable();
+    }
+  }
+  return false;
+}
+
 bool AXNodeObject::ComputeIsIgnored(IgnoredReasons* ignored_reasons) const {
   Node* node = GetNode();
 
@@ -1358,7 +1407,13 @@ bool AXNodeObject::ComputeIsIgnored(IgnoredReasons* ignored_reasons) const {
   if (!GetLayoutObject()) {
     // Text without a layout object that has reached this point is not
     // explicitly hidden, e.g. is in a <canvas> fallback or is display locked.
-    if (IsA<Text>(node)) {
+    if (auto* text = DynamicTo<Text>(node)) {
+      if (ShouldIgnoreTextUnderContentDrawableCanvas(*text)) {
+        if (ignored_reasons) {
+          ignored_reasons->push_back(IgnoredReason(kAXUninteresting));
+        }
+        return true;
+      }
       return false;
     }
     // Similarly, elements in <canvas> fallback should not be ignored.
@@ -1428,6 +1483,26 @@ bool AXNodeObject::ComputeIsIgnored(IgnoredReasons* ignored_reasons) const {
           ignored_reasons->push_back(IgnoredReason(kAXProbablyPresentational));
         }
         return true;
+      }
+
+      // When canvas accessibility is enabled, rendered canvases that meet the
+      // minimum size threshold (matching
+      // HTMLCanvasAccessibilityManager::kMinPixelSizeForTextVisibility) are
+      // included in the accessibility tree so automatic text capture and OCR
+      // annotations can run. Smaller unlabeled canvases will not be annotated
+      // and remain ignored.
+      if (base::FeatureList::IsEnabled(::features::kAccessibilityCanvas)) {
+        if (size.width < HTMLCanvasAccessibilityManager::
+                             kMinPixelSizeForTextVisibility ||
+            size.height < HTMLCanvasAccessibilityManager::
+                              kMinPixelSizeForTextVisibility) {
+          if (ignored_reasons) {
+            ignored_reasons->push_back(
+                IgnoredReason(kAXProbablyPresentational));
+          }
+          return true;
+        }
+        return false;
       }
     }
 
@@ -1523,7 +1598,7 @@ bool AXNodeObject::ComputeIsIgnored(IgnoredReasons* ignored_reasons) const {
 }
 
 // static
-std::optional<String> AXNodeObject::GetCSSAltText(const Element* element) {
+String AXNodeObject::GetCSSAltText(const Element* element) {
   // CSS alt text rules allow text to be assigned to ::before/::after content.
   // For example, the following CSS assigns "bullet" text to bullet.png:
   // .something::before {
@@ -1531,11 +1606,11 @@ std::optional<String> AXNodeObject::GetCSSAltText(const Element* element) {
   // }
 
   if (!element) {
-    return std::nullopt;
+    return String();
   }
   const ComputedStyle* style = element->GetComputedStyle();
   if (!style || style->ContentBehavesAsNormal()) {
-    return std::nullopt;
+    return String();
   }
 
   if (auto* pseudo_element = DynamicTo<PseudoElement>(element)) {
@@ -1545,7 +1620,7 @@ std::optional<String> AXNodeObject::GetCSSAltText(const Element* element) {
         return ContentData::ConcatenateAltText(*content_data);
       }
     }
-    return std::nullopt;
+    return String();
   }
 
   // If the content property is used on a non-pseudo-element, match the
@@ -1557,12 +1632,12 @@ std::optional<String> AXNodeObject::GetCSSAltText(const Element* element) {
     return ContentData::ConcatenateAltText(*content_data->Next());
   }
 
-  return std::nullopt;
+  return String();
 }
 
-std::optional<String> AXNodeObject::GetCSSContentText(const Element* element) {
+String AXNodeObject::GetCSSContentText(const Element* element) {
   if (!element || !element->IsPseudoElement() || !element->GetLayoutObject()) {
-    return std::nullopt;
+    return String();
   }
 
   StringBuilder builder;
@@ -1838,7 +1913,7 @@ ax::mojom::blink::SortDirection AXNodeObject::GetSortDirection() const {
   if (const AtomicString& aria_sort =
           AriaTokenAttribute(html_names::kAriaSortAttr)) {
     if (EqualIgnoringAsciiCase(aria_sort, "none")) {
-      return ax::mojom::blink::SortDirection::kNone;
+      return ax::mojom::blink::SortDirection::kUnsorted;
     }
     if (EqualIgnoringAsciiCase(aria_sort, "ascending")) {
       return ax::mojom::blink::SortDirection::kAscending;
@@ -2020,15 +2095,11 @@ bool AXNodeObject::IsDataTable() const {
 
   // Store the background color of the table to check against cell's background
   // colors.
-  const ComputedStyle* table_style = GetLayoutObject()->Style();
-  if (!table_style) {
-    return false;
-  }
-
+  const ComputedStyle& table_style = GetLayoutObject()->Style();
   Color table_bg_color =
-      table_style->VisitedDependentColor(GetCSSPropertyBackgroundColor());
-  bool has_cell_spacing = table_style->HorizontalBorderSpacing() &&
-                          table_style->VerticalBorderSpacing();
+      table_style.VisitedDependentColor(GetCSSPropertyBackgroundColor());
+  bool has_cell_spacing = table_style.HorizontalBorderSpacing() &&
+                          table_style.VerticalBorderSpacing();
 
   // check enough of the cells to find if the table matches our criteria
   // Criteria:
@@ -2083,44 +2154,42 @@ bool AXNodeObject::IsDataTable() const {
 
       valid_cell_count++;
 
-      const ComputedStyle* computed_style = cell_layout_block->Style();
-      if (!computed_style) {
-        continue;
-      }
+      const ComputedStyle& computed_style = cell_layout_block->Style();
 
       // If the empty-cells style is set, we'll call it a data table.
-      if (computed_style->EmptyCells() == EEmptyCells::kHide) {
+      if (computed_style.EmptyCells() == EEmptyCells::kHide) {
         return true;
       }
 
       // If a cell has matching bordered sides, call it a (fully) bordered cell.
-      if ((cell_layout_block->BorderTop() > 0 &&
-           cell_layout_block->BorderBottom() > 0) ||
-          (cell_layout_block->BorderLeft() > 0 &&
-           cell_layout_block->BorderRight() > 0)) {
+      const PhysicalBoxStrut cell_border = cell_layout_block->BorderOutsets();
+      if ((cell_border.top > LayoutUnit() &&
+           cell_border.bottom > LayoutUnit()) ||
+          (cell_border.left > LayoutUnit() &&
+           cell_border.right > LayoutUnit())) {
         bordered_cell_count++;
       }
 
       // Also keep track of each individual border, so we can catch tables where
       // most cells have a bottom border, for example.
-      if (cell_layout_block->BorderTop() > 0) {
+      if (cell_border.top > LayoutUnit()) {
         cells_with_top_border++;
       }
-      if (cell_layout_block->BorderBottom() > 0) {
+      if (cell_border.bottom > LayoutUnit()) {
         cells_with_bottom_border++;
       }
-      if (cell_layout_block->BorderLeft() > 0) {
+      if (cell_border.left > LayoutUnit()) {
         cells_with_left_border++;
       }
-      if (cell_layout_block->BorderRight() > 0) {
+      if (cell_border.right > LayoutUnit()) {
         cells_with_right_border++;
       }
 
       // If the cell has a different color from the table and there is cell
       // spacing, then it is probably a data table cell (spacing and colors take
       // the place of borders).
-      Color cell_color = computed_style->VisitedDependentColor(
-          GetCSSPropertyBackgroundColor());
+      Color cell_color =
+          computed_style.VisitedDependentColor(GetCSSPropertyBackgroundColor());
       if (has_cell_spacing && table_bg_color != cell_color &&
           !cell_color.IsFullyTransparent()) {
         background_difference_cell_count++;
@@ -2139,11 +2208,8 @@ bool AXNodeObject::IsDataTable() const {
             !layout_row->IsTableRow()) {
           continue;
         }
-        const ComputedStyle* row_computed_style = layout_row->Style();
-        if (!row_computed_style) {
-          continue;
-        }
-        Color row_color = row_computed_style->VisitedDependentColor(
+        const ComputedStyle& row_computed_style = layout_row->Style();
+        Color row_color = row_computed_style.VisitedDependentColor(
             GetCSSPropertyBackgroundColor());
         alternating_row_colors[alternating_row_color_count] = row_color;
         alternating_row_color_count++;
@@ -2301,8 +2367,16 @@ ax::mojom::blink::Role AXNodeObject::RoleFromLayoutObjectOrNode() const {
   // TODO(accessibility) if (AXObjectCache().IsInternalUICheckerOn()) assert,
   // because it is a bad code smell and usually points to other problems.
   if (GetElement() && !HasAriaAttribute(html_names::kRoleAttr)) {
-    if (IsPopup() != ax::mojom::blink::IsPopup::kNone ||
-        GetElement()->FastHasAttribute(html_names::kAutofocusAttr) ||
+    if (IsPopup() != ax::mojom::blink::IsPopup::kNone) {
+      const FocusgroupData data = GetElement()->GetFocusgroupData();
+      if (focusgroup::IsActualFocusgroup(data)) {
+        // Preserve native-role-only behavior, such as clickability, by letting
+        // DetermineRoleValue() store the implied role in aria_role_.
+        return ax::mojom::blink::Role::kGenericContainer;
+      }
+      return ax::mojom::blink::Role::kGroup;
+    }
+    if (GetElement()->FastHasAttribute(html_names::kAutofocusAttr) ||
         GetElement()->FastHasAttribute(html_names::kDraggableAttr)) {
       return ax::mojom::blink::Role::kGroup;
     }
@@ -2321,20 +2395,10 @@ ax::mojom::blink::Role AXNodeObject::RoleFromLayoutObjectOrNode() const {
     }
   }
 
-  if (IsA<HTMLUserMediaElement>(node)) {
+  // Capability elements (install, usermedia, geolocation, camera, microphone)
+  // act as buttons.
+  if (IsA<HTMLCapabilityElementBase>(node)) {
     return ax::mojom::blink::Role::kButton;
-  }
-
-  if (IsA<HTMLGeolocationElement>(node)) {
-    return ax::mojom::blink::Role::kButton;
-  }
-
-  if (IsA<HTMLMenuBarElement>(node)) {
-    return ax::mojom::blink::Role::kMenuBar;
-  }
-
-  if (IsA<HTMLMenuListElement>(node)) {
-    return ax::mojom::blink::Role::kMenu;
   }
 
   // Anything that needs to be exposed but doesn't have a more specific role
@@ -2394,7 +2458,7 @@ ax::mojom::blink::Role AXNodeObject::NativeRoleIgnoringAria() const {
       }
     }
 
-    if (GetCSSAltText(GetElement())) {
+    if (!GetCSSAltText(GetElement()).IsNull()) {
       const ContentData* content_data = nullptr;
       if (auto* pseudo = DynamicTo<PseudoElement>(GetElement())) {
         content_data = pseudo->GetContentData();
@@ -2495,6 +2559,10 @@ ax::mojom::blink::Role AXNodeObject::NativeRoleIgnoringAria() const {
       case FormControlType::kInputSubmit:
         return ButtonRoleType();
       case FormControlType::kInputCheckbox:
+        if (input->IsSwitch()) {
+          CHECK(RuntimeEnabledFeatures::HTMLSwitchAttributeEnabled());
+          return ax::mojom::blink::Role::kSwitch;
+        }
         return ax::mojom::blink::Role::kCheckBox;
       case FormControlType::kInputDate:
         return ax::mojom::blink::Role::kDate;
@@ -2547,21 +2615,43 @@ ax::mojom::blink::Role AXNodeObject::NativeRoleIgnoringAria() const {
     }
   }
 
-  if (auto* menu_item = DynamicTo<HTMLMenuItemElement>(*GetNode())) {
-    if (menu_item->IsCheckable()) {
-      DCHECK(menu_item->NearestAncestorFieldSet())
-          << "IsCheckable implies that it has a NearestAncestorFieldSet";
-      // We have to look at the parent <fieldset>'s checkable attribute to see
-      // if this menu item behaves as a radio button or a checkbox.
-      const AtomicString& checkable_type =
-          menu_item->NearestAncestorFieldSet()->FastGetAttribute(
-              html_names::kCheckableAttr);
-      if (EqualIgnoringAsciiCase(checkable_type, keywords::kSingle)) {
-        return ax::mojom::blink::Role::kMenuItemRadio;
-      }
-      return ax::mojom::blink::Role::kMenuItemCheckBox;
+  if (auto* menu_item = DynamicTo<HTMLMenuItemElementBase>(*GetNode())) {
+    // When the content model is violated, the whole menu tree drops its menu
+    // semantics. Checkable items become plain checkboxes and radios rather
+    // than list items, because a list item cannot carry a checked state and
+    // the item's checkability would otherwise be lost entirely.
+    const HTMLMenuOwnerElement* owner = menu_item->OwningMenuElement();
+    const bool is_in_violation_mode = owner && owner->IsInViolationMode();
+
+    if (IsA<HTMLMenuItemRadioElement>(*menu_item)) {
+      return is_in_violation_mode ? ax::mojom::blink::Role::kRadioButton
+                                  : ax::mojom::blink::Role::kMenuItemRadio;
     }
-    return ax::mojom::blink::Role::kMenuItem;
+
+    if (IsA<HTMLMenuItemCheckboxElement>(*menu_item)) {
+      return is_in_violation_mode ? ax::mojom::blink::Role::kCheckBox
+                                  : ax::mojom::blink::Role::kMenuItemCheckBox;
+    }
+
+    if (IsA<HTMLMenuItemElement>(*menu_item)) {
+      return is_in_violation_mode ? ax::mojom::blink::Role::kListItem
+                                  : ax::mojom::blink::Role::kMenuItem;
+    }
+    NOTREACHED();
+  }
+
+  if (auto* menu_bar = DynamicTo<HTMLMenuBarElement>(GetNode())) {
+    if (menu_bar->IsInViolationMode()) {
+      return ax::mojom::blink::Role::kList;
+    }
+    return ax::mojom::blink::Role::kMenuBar;
+  }
+
+  if (auto* menu_list = DynamicTo<HTMLMenuListElement>(GetNode())) {
+    if (menu_list->IsInViolationMode()) {
+      return ax::mojom::blink::Role::kList;
+    }
+    return ax::mojom::blink::Role::kMenu;
   }
 
   if (IsA<HTMLOptGroupElement>(GetNode())) {
@@ -2571,8 +2661,9 @@ ax::mojom::blink::Role AXNodeObject::NativeRoleIgnoringAria() const {
   if (IsA<HTMLTextAreaElement>(*GetNode()))
     return ax::mojom::blink::Role::kTextField;
 
-  if (HeadingLevel())
+  if (GetNode()->GetElementType() == ElementType::kHTMLHeadingElement) {
     return ax::mojom::blink::Role::kHeading;
+  }
 
   if (IsA<HTMLDivElement>(*GetNode()))
     return RoleFromLayoutObjectOrNode();
@@ -2670,6 +2761,19 @@ ax::mojom::blink::Role AXNodeObject::NativeRoleIgnoringAria() const {
         element->HasTagName(mathml_names::kSemanticsTag)) {
       return ax::mojom::blink::Role::kMathMLRow;
     }
+    // We map the MathML a element to link role under certain conditions.
+    // Otherwise we map it the same as mrow
+    // See the discussion in https://github.com/w3c/mathml-aam/issues/39
+    if (RuntimeEnabledFeatures::MathMLAnchorElementEnabled()) {
+      if (element->HasTagName(mathml_names::kATag)) {
+        if (element->IsLink() || element->HasAnyEventListeners(
+                                     event_util::MouseButtonEventTypes())) {
+          return ax::mojom::blink::Role::kLink;
+        } else {
+          return ax::mojom::blink::Role::kMathMLRow;
+        }
+      }
+    }
     if (element->HasTagName(mathml_names::kMprescriptsTag))
       return ax::mojom::blink::Role::kMathMLPrescriptDelimiter;
     if (element->HasTagName(mathml_names::kNoneTag))
@@ -2702,11 +2806,9 @@ ax::mojom::blink::Role AXNodeObject::NativeRoleIgnoringAria() const {
   }
 
   if (IsA<HTMLFormElement>(*GetNode())) {
-    // Only treat <form> as role="form" when it has an accessible name, which
-    // can only occur when the name is assigned by the author via aria-label,
-    // aria-labelledby, or title. Otherwise, treat as a <section>.
-    return IsNameFromAuthorAttribute() ? ax::mojom::blink::Role::kForm
-                                       : ax::mojom::blink::Role::kSection;
+    // Always return kForm for <form> elements. Each platform decides how to
+    // expose named vs unnamed forms per Core AAM and HTML AAM specifications.
+    return ax::mojom::blink::Role::kForm;
   }
 
   if (GetNode()->HasTagName(html_names::kAbbrTag))
@@ -2810,6 +2912,19 @@ ax::mojom::blink::Role AXNodeObject::NativeRoleIgnoringAria() const {
 
   if (IsFieldset())
     return ax::mojom::blink::Role::kGroup;
+
+  // Check for a platform-provided behavior's default role.
+  // See:
+  // https://github.com/MicrosoftEdge/MSEdgeExplainers/blob/main/PlatformProvidedBehaviors/explainer.md.
+  if (RuntimeEnabledFeatures::ElementInternalsBehaviorsEnabled()) {
+    if (auto* internals =
+            GetElement() ? GetElement()->GetElementInternals() : nullptr) {
+      ax::mojom::blink::Role role = internals->BehaviorBasedDefaultRole();
+      if (role != ax::mojom::blink::Role::kUnknown) {
+        return role;
+      }
+    }
+  }
 
   return RoleFromLayoutObjectOrNode();
 }
@@ -3016,7 +3131,7 @@ bool AXNodeObject::IsLineBreakingObject() const {
   // <pre>Line 1
   // Line 2</pre>
   if (const LayoutText* layout_text = DynamicTo<LayoutText>(layout_object)) {
-    const ComputedStyle& style = layout_object->StyleRef();
+    const ComputedStyle& style = layout_object->Style();
     if (layout_text->HasNonCollapsedText() && style.ShouldPreserveBreaks() &&
         layout_text->PlainText().contains('\n')) {
       return true;
@@ -3115,8 +3230,8 @@ bool AXNodeObject::IsLinked() const {
 }
 
 bool AXNodeObject::IsVisited() const {
-  return GetLayoutObject() && GetLayoutObject()->Style()->IsLink() &&
-         GetLayoutObject()->Style()->InsideLink() ==
+  return GetLayoutObject() && GetLayoutObject()->Style().IsLink() &&
+         GetLayoutObject()->Style().InsideLink() ==
              EInsideLink::kInsideVisitedLink;
 }
 
@@ -3309,12 +3424,8 @@ bool AXNodeObject::IsNotUserSelectable() const {
     return true;
   }
 
-  const ComputedStyle* style = GetLayoutObject()->Style();
-  if (!style) {
-    return false;
-  }
-
-  return (style->UsedUserSelect() == EUserSelect::kNone);
+  const ComputedStyle& style = GetLayoutObject()->Style();
+  return style.UsedUserSelect() == EUserSelect::kNone;
 }
 
 bool AXNodeObject::IsTabItemSelected() const {
@@ -3463,6 +3574,23 @@ AccessibilityExpanded AXNodeObject::IsExpanded() const {
     }
   }
 
+  if (auto* menuitem = DynamicTo<HTMLMenuItemElement>(element)) {
+    if (HTMLMenuListElement* submenu = menuitem->GetInvokedSubmenu()) {
+      return submenu->popoverOpen() ? kExpandedExpanded : kExpandedCollapsed;
+    }
+  }
+
+  // An interest invoker is expanded while its rich hint is open. As with
+  // popovertarget, this is not exposed when the invoker is inside the popover.
+  // See
+  // https://open-ui.org/components/interest-invokers.explainer/#rich-hints-aka-hovercards-or-other
+  if (AXObject* rich_hint = GetRichHintTargetPopover()) {
+    auto* popover = To<HTMLElement>(rich_hint->GetElement());
+    if (!element->IsDescendantOrShadowDescendantOf(popover)) {
+      return popover->popoverOpen() ? kExpandedExpanded : kExpandedCollapsed;
+    }
+  }
+
   if (IsA<HTMLSummaryElement>(*element)) {
     if (element->parentNode() &&
         IsA<HTMLDetailsElement>(element->parentNode())) {
@@ -3511,6 +3639,35 @@ bool AXNodeObject::CanvasHasFallbackContent() const {
     return false;
   Node* node = GetNode();
   return IsA<HTMLCanvasElement>(node) && node->hasChildren();
+}
+
+String AXNodeObject::CanvasAnnotation() const {
+  if (IsDetached()) {
+    return String();
+  }
+  if (auto* canvas = DynamicTo<HTMLCanvasElement>(GetNode())) {
+    return canvas->CanvasAnnotation();
+  }
+  return String();
+}
+
+bool AXNodeObject::HasRequestedOCR() const {
+  if (IsDetached()) {
+    return false;
+  }
+  if (auto* canvas = DynamicTo<HTMLCanvasElement>(GetNode())) {
+    return canvas->HasRequestedOCR();
+  }
+  return false;
+}
+
+void AXNodeObject::ClearHasRequestedOCR() {
+  if (IsDetached()) {
+    return;
+  }
+  if (auto* canvas = DynamicTo<HTMLCanvasElement>(GetNode())) {
+    canvas->ClearHasRequestedOCR();
+  }
 }
 
 int AXNodeObject::HeadingLevel() const {
@@ -3637,9 +3794,9 @@ String AXNodeObject::AutoComplete() const {
         AriaTokenAttribute(html_names::kAriaAutocompleteAttr);
     // Illegal values must be passed through, according to CORE-AAM.
     if (aria_auto_complete) {
-      return aria_auto_complete == "none" ? String()
-                                          : aria_auto_complete.LowerASCII();
-      ;
+      return aria_auto_complete == keywords::kNone
+                 ? String()
+                 : aria_auto_complete.ToAsciiLower();
     }
   }
 
@@ -3741,27 +3898,23 @@ ax::mojom::blink::ListStyle AXNodeObject::GetListStyle() const {
     return AXObject::GetListStyle();
   }
 
-  const ComputedStyle* computed_style = layout_object->Style();
-  if (!computed_style) {
-    return AXObject::GetListStyle();
-  }
-
-  const StyleImage* style_image = computed_style->ListStyleImage();
+  const ComputedStyle& computed_style = layout_object->Style();
+  const StyleImage* style_image = computed_style.ListStyleImage();
   if (style_image && !style_image->ErrorOccurred()) {
     return ax::mojom::blink::ListStyle::kImage;
   }
 
   if (RuntimeEnabledFeatures::CSSAtRuleCounterStyleSpeakAsDescriptorEnabled()) {
-    if (!computed_style->ListStyleType()) {
+    if (!computed_style.ListStyleType()) {
       return ax::mojom::blink::ListStyle::kNone;
     }
-    if (computed_style->ListStyleType()->IsString()) {
+    if (computed_style.ListStyleType()->IsString()) {
       return ax::mojom::blink::ListStyle::kOther;
     }
 
-    DCHECK(computed_style->ListStyleType()->IsCounterStyle());
+    DCHECK(computed_style.ListStyleType()->IsCounterStyle());
     const CounterStyle& counter_style =
-        ListMarker::GetCounterStyle(*GetDocument(), *computed_style);
+        ListMarker::GetCounterStyle(*GetDocument(), computed_style);
     switch (counter_style.EffectiveSpeakAs()) {
       case CounterStyleSpeakAs::kBullets: {
         // See |ua_counter_style_map.cc| for predefined symbolic counter styles.
@@ -3787,12 +3940,12 @@ ax::mojom::blink::ListStyle AXNodeObject::GetListStyle() const {
     }
   }
 
-  switch (ListMarker::GetListStyleCategory(*GetDocument(), *computed_style)) {
+  switch (ListMarker::GetListStyleCategory(*GetDocument(), computed_style)) {
     case ListMarker::ListStyleCategory::kNone:
       return ax::mojom::blink::ListStyle::kNone;
     case ListMarker::ListStyleCategory::kSymbol: {
       const AtomicString& counter_style_name =
-          computed_style->ListStyleType()->GetCounterStyleName();
+          computed_style.ListStyleType()->GetCounterStyleName();
       if (counter_style_name == keywords::kDisc) {
         return ax::mojom::blink::ListStyle::kDisc;
       }
@@ -3806,14 +3959,14 @@ ax::mojom::blink::ListStyle AXNodeObject::GetListStyle() const {
     }
     case ListMarker::ListStyleCategory::kLanguage: {
       const AtomicString& counter_style_name =
-          computed_style->ListStyleType()->GetCounterStyleName();
+          computed_style.ListStyleType()->GetCounterStyleName();
       if (counter_style_name == keywords::kDecimal) {
         return ax::mojom::blink::ListStyle::kNumeric;
       }
       if (counter_style_name == "decimal-leading-zero") {
         // 'decimal-leading-zero' may be overridden by custom counter styles. We
         // return kNumeric only when we are using the predefined counter style.
-        if (ListMarker::GetCounterStyle(*GetDocument(), *computed_style)
+        if (ListMarker::GetCounterStyle(*GetDocument(), computed_style)
                 .IsPredefined()) {
           return ax::mojom::blink::ListStyle::kNumeric;
         }
@@ -3973,19 +4126,64 @@ AXObject::AXObjectVector AXNodeObject::RadioButtonsInGroup() const {
     return radio_buttons;
   }
 
-  // If the immediate parent is a radio group, return all its children that are
-  // radio buttons.
-  AXObject* parent = ParentObjectUnignored();
-  if (parent && parent->RoleValue() == ax::mojom::blink::Role::kRadioGroup) {
-    for (AXObject* child : parent->UnignoredChildrenSlow()) {
-      DCHECK(child);
+  // For ARIA radio buttons, find the containing radiogroup and collect all
+  // radio buttons within it, but not in nested radiogroups.
+  AXObject* radiogroup = NearestAriaRadioGroupAncestor(this);
+  if (!radiogroup) {
+    return radio_buttons;
+  }
+
+  return AXObjectCache().GetOrComputeAriaRadioButtonGroupMembers(radiogroup);
+}
+
+// static
+AXObject* AXNodeObject::NearestAriaRadioGroupAncestor(const AXObject* radio) {
+  if (!radio) {
+    return nullptr;
+  }
+
+  bool record_depth =
+      radio->RoleValue() == ax::mojom::blink::Role::kRadioButton;
+  int depth = 0;
+  AXObject* ancestor = radio->ParentObjectUnignored();
+  while (ancestor) {
+    ++depth;
+    if (ancestor->RoleValue() == ax::mojom::blink::Role::kRadioGroup) {
+      if (record_depth) {
+        UMA_HISTOGRAM_EXACT_LINEAR(
+            "Blink.Accessibility.RadioGroupAncestorSearchDepth", depth,
+            kMaxRadioGroupDepth);
+      }
+      return ancestor;
+    }
+    ancestor = ancestor->ParentObjectUnignored();
+  }
+  return nullptr;
+}
+
+// static
+HeapVector<Member<AXObject>> AXNodeObject::CollectAriaRadioButtonsInGroup(
+    AXObject* radiogroup) {
+  HeapVector<Member<AXObject>> radio_buttons;
+  if (!radiogroup) {
+    return radio_buttons;
+  }
+
+  HeapDeque<Member<AXObject>> queue;
+  queue.push_back(radiogroup);
+  while (!queue.empty()) {
+    AXObject* current = queue.front();
+    queue.pop_front();
+    for (const auto& child : current->ChildrenIncludingIgnored()) {
+      CHECK(child);
       if (child->RoleValue() == ax::mojom::blink::Role::kRadioButton &&
-          child->IsIncludedInTree()) {
+          !child->IsIgnored()) {
         radio_buttons.push_back(child);
+      } else if (child->RoleValue() != ax::mojom::blink::Role::kRadioGroup) {
+        queue.push_back(child);
       }
     }
   }
-
   return radio_buttons;
 }
 
@@ -4018,14 +4216,13 @@ AXNodeObject::FindAllRadioButtonsWithSameName(HTMLInputElement* radio_button) {
 }
 
 ax::mojom::blink::WritingDirection AXNodeObject::GetTextDirection() const {
-  if (!GetLayoutObject())
+  LayoutObject* layout_object = GetLayoutObject();
+  if (!layout_object) {
     return AXObject::GetTextDirection();
+  }
 
-  const ComputedStyle* style = GetLayoutObject()->Style();
-  if (!style)
-    return AXObject::GetTextDirection();
-
-  switch (style->GetWritingDirection().InlineEnd()) {
+  const ComputedStyle& style = layout_object->Style();
+  switch (style.GetWritingDirection().InlineEnd()) {
     case PhysicalDirection::kRight:
       return ax::mojom::blink::WritingDirection::kLtr;
     case PhysicalDirection::kLeft:
@@ -4053,8 +4250,10 @@ ax::mojom::blink::TextPosition AXNodeObject::GetTextPositionFromRole() const {
   if (obj->RoleValue() == ax::mojom::blink::Role::kSuperscript)
     return ax::mojom::blink::TextPosition::kSuperscript;
 
-  if (!GetLayoutObject() || !GetLayoutObject()->IsInline())
+  LayoutObject* layout_object = GetLayoutObject();
+  if (!layout_object || !layout_object->IsInline()) {
     return ax::mojom::blink::TextPosition::kNone;
+  }
 
   // We could have an inline element which descends from a subscript or
   // superscript.
@@ -4071,14 +4270,13 @@ ax::mojom::blink::TextPosition AXNodeObject::GetTextPosition() const {
       return text_position;
   }
 
-  if (!GetLayoutObject())
+  LayoutObject* layout_object = GetLayoutObject();
+  if (!layout_object) {
     return AXObject::GetTextPosition();
+  }
 
-  const ComputedStyle* style = GetLayoutObject()->Style();
-  if (!style)
-    return AXObject::GetTextPosition();
-
-  switch (style->VerticalAlign()) {
+  const ComputedStyle& style = layout_object->Style();
+  switch (style.VerticalAlign()) {
     case EVerticalAlign::kBaseline:
     case EVerticalAlign::kMiddle:
     case EVerticalAlign::kTextTop:
@@ -4100,33 +4298,27 @@ void AXNodeObject::GetTextStyleAndTextDecorationStyle(
     ax::mojom::blink::TextDecorationStyle* text_overline_style,
     ax::mojom::blink::TextDecorationStyle* text_strikethrough_style,
     ax::mojom::blink::TextDecorationStyle* text_underline_style) const {
-  if (!GetLayoutObject()) {
+  LayoutObject* layout_object = GetLayoutObject();
+  if (!layout_object) {
     AXObject::GetTextStyleAndTextDecorationStyle(
         text_style, text_overline_style, text_strikethrough_style,
         text_underline_style);
     return;
   }
-  const ComputedStyle* style = GetLayoutObject()->Style();
-  if (!style) {
-    AXObject::GetTextStyleAndTextDecorationStyle(
-        text_style, text_overline_style, text_strikethrough_style,
-        text_underline_style);
-    return;
-  }
-
+  const ComputedStyle& style = layout_object->Style();
   *text_style = 0;
   *text_overline_style = ax::mojom::blink::TextDecorationStyle::kNone;
   *text_strikethrough_style = ax::mojom::blink::TextDecorationStyle::kNone;
   *text_underline_style = ax::mojom::blink::TextDecorationStyle::kNone;
 
-  if (style->GetFontWeight() == kBoldWeightValue) {
+  if (style.GetFontWeight() == kBoldWeightValue) {
     *text_style |= TextStyleFlag(ax::mojom::blink::TextStyle::kBold);
   }
-  if (style->GetFontDescription().Style() == kItalicSlopeValue) {
+  if (style.GetFontDescription().Style() == kItalicSlopeValue) {
     *text_style |= TextStyleFlag(ax::mojom::blink::TextStyle::kItalic);
   }
 
-  for (const auto& decoration : style->AppliedTextDecorations()) {
+  for (const auto& decoration : style.AppliedTextDecorations()) {
     if (EnumHasFlags(decoration.Lines(), TextDecorationLine::kOverline)) {
       *text_style |= TextStyleFlag(ax::mojom::blink::TextStyle::kOverline);
       *text_overline_style =
@@ -4147,14 +4339,16 @@ void AXNodeObject::GetTextStyleAndTextDecorationStyle(
 
 ax::mojom::blink::TextAlign AXNodeObject::GetTextAlign() const {
   // Object attributes are not applied to text objects.
-  if (IsTextObject() || !GetLayoutObject())
+  if (IsTextObject()) {
     return ax::mojom::blink::TextAlign::kNone;
-
-  const ComputedStyle* style = GetLayoutObject()->Style();
-  if (!style)
+  }
+  LayoutObject* layout_object = GetLayoutObject();
+  if (!layout_object) {
     return ax::mojom::blink::TextAlign::kNone;
+  }
 
-  switch (style->GetTextAlign()) {
+  const ComputedStyle& style = layout_object->Style();
+  switch (style.GetTextAlign()) {
     case ETextAlign::kLeft:
     case ETextAlign::kWebkitLeft:
     case ETextAlign::kStart:
@@ -4169,7 +4363,7 @@ ax::mojom::blink::TextAlign AXNodeObject::GetTextAlign() const {
     case ETextAlign::kJustify:
       return ax::mojom::blink::TextAlign::kJustify;
     case ETextAlign::kMatchParent:
-      return style->IsLeftToRightDirection()
+      return style.IsLeftToRightDirection()
                  ? ax::mojom::blink::TextAlign::kLeft
                  : ax::mojom::blink::TextAlign::kRight;
   }
@@ -4177,14 +4371,16 @@ ax::mojom::blink::TextAlign AXNodeObject::GetTextAlign() const {
 
 float AXNodeObject::GetTextIndent() const {
   // Text-indent applies to lines or blocks, but not text.
-  if (IsTextObject() || !GetLayoutObject())
+  if (IsTextObject()) {
     return 0.0f;
-  const ComputedStyle* style = GetLayoutObject()->Style();
-  if (!style)
+  }
+  LayoutObject* layout_object = GetLayoutObject();
+  if (!layout_object) {
     return 0.0f;
+  }
 
-  const blink::LayoutBlock* layout_block =
-      GetLayoutObject()->InclusiveContainingBlock();
+  const auto* layout_block =
+      DynamicTo<LayoutBlock>(layout_object->InclusiveContainingBox());
   if (!layout_block)
     return 0.0f;
   float text_indent = layout_block->TextIndentOffset().ToFloat();
@@ -4286,9 +4482,9 @@ RGBA32 AXNodeObject::ColorValue() const {
     return AXObject::ColorValue();
   }
 
-  // HTMLInputElement::Value always returns a string parseable by Color.
+  // HTMLInputElement::Value always returns a string parseable as a CSS color.
   Color color;
-  bool success = color.SetFromString(input->Value());
+  bool success = CSSParser::ParseColor(color, input->Value());
   DCHECK(success);
   return color.Rgb();
 }
@@ -4306,46 +4502,67 @@ RGBA32 AXNodeObject::BackgroundColor() const {
       return Color::kWhite.Rgb();
   }
 
-  const ComputedStyle* style = layout_object->Style();
-  if (!style || !style->HasBackground())
-    return Color::kTransparent.Rgb();
+  const ComputedStyle& style = layout_object->Style();
+  if (style.HasBackground()) {
+    return style.VisitedDependentColor(GetCSSPropertyBackgroundColor()).Rgb();
+  }
 
-  return style->VisitedDependentColor(GetCSSPropertyBackgroundColor()).Rgb();
+  // Spans that only set a background-color are not in the accessibility tree,
+  // so the browser can't blend their color into descendants. Walk the layout
+  // tree instead to find the nearest inline ancestor's background.
+  // See crbug.com/421462039.
+  if (layout_object->IsText() || layout_object->IsLayoutInline()) {
+    for (const LayoutObject* ancestor = layout_object->Parent();
+         ancestor && ancestor->IsLayoutInline();
+         ancestor = ancestor->Parent()) {
+      // The browser already blends the colors of ancestors in the tree; using
+      // them here too would double-blend translucent backgrounds.
+      if (AXObject* ax_ancestor = AXObjectCache().Get(ancestor);
+          ax_ancestor && ax_ancestor->CachedIsIncludedInTree()) {
+        break;
+      }
+      const ComputedStyle& ancestor_style = ancestor->Style();
+      if (ancestor_style.HasBackground()) {
+        return ancestor_style
+            .VisitedDependentColor(GetCSSPropertyBackgroundColor())
+            .Rgb();
+      }
+    }
+  }
+
+  return Color::kTransparent.Rgb();
 }
 
 RGBA32 AXNodeObject::GetColor() const {
-  if (!GetLayoutObject() || IsColorWell())
+  LayoutObject* layout_object = GetLayoutObject();
+  if (!layout_object || IsColorWell()) {
     return AXObject::GetColor();
+  }
 
-  const ComputedStyle* style = GetLayoutObject()->Style();
-  if (!style)
-    return AXObject::GetColor();
-
-  Color color = style->VisitedDependentColor(GetCSSPropertyColor());
+  const ComputedStyle& style = layout_object->Style();
+  Color color = style.VisitedDependentColor(GetCSSPropertyColor());
   return color.Rgb();
 }
 
 const AtomicString& AXNodeObject::ComputedFontFamily() const {
-  if (!GetLayoutObject())
+  LayoutObject* layout_object = GetLayoutObject();
+  if (!layout_object) {
     return AXObject::ComputedFontFamily();
+  }
 
-  const ComputedStyle* style = GetLayoutObject()->Style();
-  if (!style)
-    return AXObject::ComputedFontFamily();
-
-  const FontDescription& font_description = style->GetFontDescription();
+  const ComputedStyle& style = layout_object->Style();
+  const FontDescription& font_description = style.GetFontDescription();
   return font_description.Family().FamilyName();
 }
 
 String AXNodeObject::FontFamilyForSerialization() const {
-  if (!GetLayoutObject())
+  LayoutObject* layout_object = GetLayoutObject();
+  if (!layout_object) {
     return AXObject::FontFamilyForSerialization();
+  }
 
-  const ComputedStyle* style = GetLayoutObject()->Style();
-  if (!style)
-    return AXObject::FontFamilyForSerialization();
-
-  const SimpleFontData* primary_font = style->GetFont()->PrimaryFont();
+  const ComputedStyle& style = layout_object->Style();
+  const SimpleFontData* primary_font = style.GetFont()->PrimaryFont();
   if (!primary_font)
     return AXObject::FontFamilyForSerialization();
 
@@ -4357,30 +4574,29 @@ String AXNodeObject::FontFamilyForSerialization() const {
 // Blink font size is provided in pixels.
 // Platform APIs may convert to another unit (IA2 converts to points).
 float AXNodeObject::FontSize() const {
-  if (!GetLayoutObject())
+  LayoutObject* layout_object = GetLayoutObject();
+  if (!layout_object) {
     return AXObject::FontSize();
+  }
 
-  const ComputedStyle* style = GetLayoutObject()->Style();
-  if (!style)
-    return AXObject::FontSize();
+  const ComputedStyle& style = layout_object->Style();
 
   // Font size should not be affected by scale transform or page zoom, because
   // users of authoring tools may want to check that their text is formatted
   // with the font size they expected.
   // E.g. use SpecifiedFontSize() instead of ComputedFontSize(), and do not
-  // multiply by style->Scale()->Transform()->Y();
-  return style->SpecifiedFontSize();
+  // multiply by style.Scale()->Transform()->Y();
+  return style.SpecifiedFontSize();
 }
 
 float AXNodeObject::FontWeight() const {
-  if (!GetLayoutObject())
+  LayoutObject* layout_object = GetLayoutObject();
+  if (!layout_object) {
     return AXObject::FontWeight();
+  }
 
-  const ComputedStyle* style = GetLayoutObject()->Style();
-  if (!style)
-    return AXObject::FontWeight();
-
-  return style->GetFontWeight();
+  const ComputedStyle& style = layout_object->Style();
+  return style.GetFontWeight();
 }
 
 ax::mojom::blink::AriaCurrentState AXNodeObject::GetAriaCurrentState() const {
@@ -4813,12 +5029,9 @@ String AXNodeObject::GetValueForControl(AXObjectSet& visited) const {
     if (!GetLayoutObject())
       return inner_text;
 
-    const ComputedStyle* style = GetLayoutObject()->Style();
-    if (!style)
-      return inner_text;
-
+    const ComputedStyle& style = GetLayoutObject()->Style();
     UChar mask_character = 0;
-    switch (style->TextSecurity()) {
+    switch (style.TextSecurity()) {
       case ETextSecurity::kNone:
         break;  // Fall through to the non-password branch.
       case ETextSecurity::kDisc:
@@ -4839,10 +5052,6 @@ String AXNodeObject::GetValueForControl(AXObjectSet& visited) const {
     for (unsigned int i = 0; i < unmasked_text_length; ++i)
       masked_text.Append(mask_character);
     return masked_text.ToString();
-  }
-
-  if (IsRangeValueSupported()) {
-    return AriaAttribute(html_names::kAriaValuetextAttr).GetString();
   }
 
   // Handle other HTML input elements that aren't text controls, like date and
@@ -4913,6 +5122,36 @@ ax::mojom::blink::HasPopup AXNodeObject::HasPopup() const {
   if (AXObjectCache().GetAutofillSuggestionAvailability(AXObjectID()) !=
       WebAXAutofillSuggestionAvailability::kNoSuggestions) {
     return ax::mojom::blink::HasPopup::kMenu;
+  }
+
+  // If this element (typically a button) invokes a menulist via popovertarget
+  // OR commandfor, give it haspopup=menu.
+  if (auto* html_element = DynamicTo<HTMLElement>(GetElement())) {
+    Element* invoked_target = nullptr;
+    if (HTMLElement* command_for_element =
+            DynamicTo<HTMLElement>(html_element->commandForElement())) {
+      CommandEventType command = command_for_element->GetCommandEventType(
+          html_element->command(), html_element->GetExecutionContext());
+      if (command_for_element->IsValidBuiltinPopoverCommand(command)) {
+        invoked_target = command_for_element;
+      }
+    }
+    if (!invoked_target) {
+      if (auto* form_control =
+              DynamicTo<HTMLFormControlElement>(html_element)) {
+        invoked_target = form_control->popoverTargetElement().popover;
+      }
+    }
+    if (invoked_target && IsA<HTMLMenuListElement>(invoked_target)) {
+      return ax::mojom::blink::HasPopup::kMenu;
+    }
+  }
+
+  // Also give haspopup=menu for menuitems associated via DOM structure.
+  if (auto* menuitem = DynamicTo<HTMLMenuItemElement>(GetNode())) {
+    if (menuitem->GetInvokedSubmenu()) {
+      return ax::mojom::blink::HasPopup::kMenu;
+    }
   }
 
   return AXObject::HasPopup();
@@ -5091,25 +5330,31 @@ String AXNodeObject::GetName(ax::mojom::blink::NameFrom& name_from,
 
   // Fields inside a datetime control need to merge the field name with
   // the name of the <input> element.
-  if (RoleValue() == ax::mojom::blink::Role::kSpinButton &&
+  if ((RoleValue() == ax::mojom::blink::Role::kSpinButton ||
+       RoleValue() == ax::mojom::blink::Role::kPopUpButton) &&
       DatetimeAncestor()) {
     if (name_objects) {
       name_objects->clear();
     }
-    String input_name =
-        DatetimeAncestor()->GetName(name_from, name_objects, name_sources);
-    if (!input_name.empty())
+    ax::mojom::blink::NameFrom ancestor_name_from;
+    String input_name = DatetimeAncestor()->GetName(ancestor_name_from,
+                                                    name_objects, name_sources);
+    if (!input_name.empty()) {
+      if (name.empty()) {
+        name_from = ancestor_name_from;
+      }
       return StrCat({name, " ", input_name});
+    }
   }
 
   // Handle ::scroll-button(*) pseudo-element names.
   const Element* element = GetElement();
   if (element && element->IsScrollButtonPseudoElement()) {
     // Prioritize alt text if available.
-    std::optional<String> alt_text = GetCSSAltText(element);
-    if (alt_text && !alt_text->empty()) {
+    String alt_text = GetCSSAltText(element);
+    if (!alt_text.empty()) {
       name_from = ax::mojom::blink::NameFrom::kCssAltText;
-      return *alt_text;
+      return alt_text;
     }
 
     if (!name.empty()) {
@@ -5119,18 +5364,17 @@ String AXNodeObject::GetName(ax::mojom::blink::NameFrom& name_from,
     }
 
     // If the alt text is not available, return a "Scroll [direction]" name,
-    const ComputedStyle* style =
-        GetLayoutObject() ? GetLayoutObject()->Style() : nullptr;
-    if (style) {
+    if (const LayoutObject* layout_object = GetLayoutObject()) {
+      const ComputedStyle& style = layout_object->Style();
       PhysicalDirection physical;
       if (element->IsScrollButtonBlockStartPseudoElement()) {
-        physical = style->GetWritingDirection().BlockStart();
+        physical = style.GetWritingDirection().BlockStart();
       } else if (element->IsScrollButtonBlockEndPseudoElement()) {
-        physical = style->GetWritingDirection().BlockEnd();
+        physical = style.GetWritingDirection().BlockEnd();
       } else if (element->IsScrollButtonInlineStartPseudoElement()) {
-        physical = style->GetWritingDirection().InlineStart();
+        physical = style.GetWritingDirection().InlineStart();
       } else if (element->IsScrollButtonInlineEndPseudoElement()) {
-        physical = style->GetWritingDirection().InlineEnd();
+        physical = style.GetWritingDirection().InlineEnd();
       } else {
         NOTREACHED()
             << "ScrollButtonPseudoElement must be one of known directions";
@@ -5157,16 +5401,16 @@ String AXNodeObject::GetName(ax::mojom::blink::NameFrom& name_from,
   //    non-empty.
   //  - Use scroll target's accessibility name is it has one.
   if (element && element->IsScrollMarkerPseudoElement()) {
-    std::optional<String> alt_text = GetCSSAltText(element);
-    if (alt_text && !alt_text->empty()) {
+    String alt_text = GetCSSAltText(element);
+    if (!alt_text.empty()) {
       name_from = ax::mojom::blink::NameFrom::kCssAltText;
-      return *alt_text;
+      return alt_text;
     }
 
-    std::optional<String> content = GetCSSContentText(element);
-    if (content && !content->empty()) {
+    String content = GetCSSContentText(element);
+    if (!content.empty()) {
       name_from = ax::mojom::blink::NameFrom::kContents;
-      return *content;
+      return content;
     }
 
     const AXObject* scroll_target =
@@ -5206,15 +5450,15 @@ String AXNodeObject::TextAlternative(
   }
 
   if (GetLayoutObject()) {
-    std::optional<String> text_alternative = GetCSSAltText(GetElement());
-    if (text_alternative) {
+    String text_alternative = GetCSSAltText(GetElement());
+    if (!text_alternative.IsNull()) {
       name_from = ax::mojom::blink::NameFrom::kCssAltText;
       if (name_sources) {
         name_sources->push_back(NameSource(false));
         name_sources->back().type = name_from;
-        name_sources->back().text = text_alternative.value();
+        name_sources->back().text = text_alternative;
       }
-      return text_alternative.value();
+      return text_alternative;
     }
     if (GetLayoutObject()->IsBR()) {
       text_alternative = String("\n");
@@ -5253,13 +5497,13 @@ String AXNodeObject::TextAlternative(
       if (name_sources) {
         name_sources->push_back(NameSource(false));
         name_sources->back().type = name_from;
-        name_sources->back().text = text_alternative.value();
+        name_sources->back().text = text_alternative;
       }
       // Ensure that text nodes count toward
       // kMaxDescendantsForTextAlternativeComputation when calculating the name
       // for their direct parent (see AXNodeObject::TextFromDescendants).
       visited.insert(this);
-      return text_alternative.value();
+      return text_alternative;
     }
   }
 
@@ -5379,8 +5623,9 @@ String AXNodeObject::TextAlternative(
     // <img> can be used to indicate that the image is presentational and should
     // be ignored by ATs.
     name_from = ax::mojom::blink::NameFrom::kAttributeExplicitlyEmpty;
+  } else {
+    name_from = ax::mojom::blink::NameFrom::kNone;
   }
-
   return String();
 }
 
@@ -5622,8 +5867,7 @@ bool AXNodeObject::IsRedundantLabel(HTMLLabelElement* label) {
     return false;
 
   if (!input->GetLayoutObject() ||
-      input->GetLayoutObject()->Style()->Visibility() !=
-          EVisibility::kVisible) {
+      input->GetLayoutObject()->Style().Visibility() != EVisibility::kVisible) {
     return false;
   }
 
@@ -5669,6 +5913,10 @@ void AXNodeObject::GetRelativeBounds(AXObject** out_container,
   *out_container = nullptr;
   out_bounds_in_container = gfx::RectF();
   out_container_transform.MakeIdentity();
+
+  if (IsInCanvasSubtreeWithoutCanvasTransform()) {
+    return;
+  }
 
   if (RoleValue() == ax::mojom::blink::Role::kMenuListOption) {
     // When a <select> is collapsed, the bounds of its options are the same as
@@ -5966,11 +6214,7 @@ void AXNodeObject::LoadInlineTextBoxesHelper() {
 
   if (AXObjectCache().lifecycle().StateAllowsImmediateTreeUpdates()) {
     // Can only add new objects while processing deferred events.
-    if (::features::IsAccessibilityBlockFlowIteratorEnabled()) {
-      AddInlineTextBoxChildrenWithBlockFlowIterator();
-    } else {
-      AddInlineTextBoxChildren();
-    }
+    AddInlineTextBoxChildren();
     // Avoid adding these children twice.
     SetNeedsToUpdateChildren(false);
     // If inline text box children were added, mark the node dirty so that the
@@ -5986,7 +6230,7 @@ void AXNodeObject::LoadInlineTextBoxesHelper() {
   }
 }
 
-void AXNodeObject::AddInlineTextBoxChildrenWithBlockFlowIterator() {
+void AXNodeObject::AddInlineTextBoxChildren() {
   CHECK(GetDocument());
   CHECK(ShouldLoadInlineTextBoxes());
   CHECK(GetLayoutObject());
@@ -6004,32 +6248,6 @@ void AXNodeObject::AddInlineTextBoxChildrenWithBlockFlowIterator() {
       return;
     }
     children_.push_back(box);
-  }
-}
-
-void AXNodeObject::AddInlineTextBoxChildren() {
-  CHECK(GetDocument());
-  CHECK(ShouldLoadInlineTextBoxes());
-  CHECK(GetLayoutObject());
-  GetLayoutObject()->CheckIsNotDestroyed();
-  CHECK(GetLayoutObject()->IsText()) << GetLayoutObject() << " " << this;
-  CHECK(!GetLayoutObject()->NeedsLayout());
-  CHECK(AXObjectCache().GetAXMode().has_mode(ui::AXMode::kInlineTextBoxes));
-  CHECK(!AXObjectCache().GetAXMode().HasFilterFlags(
-      ui::AXMode::kFormsAndLabelsOnly))
-      << "Form controls mode should not have inline text boxes turned on.";
-  CHECK(AXObjectCache().lifecycle().StateAllowsImmediateTreeUpdates())
-      << AXObjectCache();
-
-  auto* layout_text = To<LayoutText>(GetLayoutObject());
-  for (auto* box = layout_text->FirstAbstractInlineTextBox(); box;
-       box = box->NextInlineTextBox()) {
-    AXObject* ax_box = AXObjectCache().GetOrCreate(box, this);
-    if (!ax_box) {
-      continue;
-    }
-
-    children_.push_back(ax_box);
   }
 }
 
@@ -6136,18 +6354,43 @@ void AXNodeObject::AddNodeChildren() {
   // reading-flow container, and not for the case where the element is a
   // reading-flow item.
   HeapVector<Member<Node>> reading_flow_children;
-  if (Element* element = GetElement()) {
+  Element* element = GetElement();
+  if (element) {
     reading_flow_children = element->ReadingFlowChildren();
   }
   if (!reading_flow_children.empty()) {
+    CHECK(element);
     HeapHashSet<Member<Node>> ax_children_added;
     // Add reading flow siblings in order.
     for (Node* reading_flow_item : reading_flow_children) {
-      if (IsAddedOnlyViaSpecialTraversal(reading_flow_item)) {
+      // Walk up the flat tree to find the direct child of `element`, since
+      // `reading_flow_item` may be a slotted node whose flat tree parent is
+      // a `<slot>` rather than `element` itself.
+      Node* child_of_element = reading_flow_item;
+      if (RuntimeEnabledFeatures::ReadingFlowWithSlotsEnabled()) {
+        while (true) {
+          Element* parent = FlatTreeTraversal::ParentElement(*child_of_element);
+          // `parent` should never become null here: `ReadingFlowChildren`
+          // only returns flat-tree descendants of `element`, so walking up
+          // flat-tree parents must reach a direct child of `element` before
+          // reaching the root.
+          CHECK(parent);
+          if (parent == element) {
+            break;
+          }
+          child_of_element = parent;
+        }
+      }
+      // `child_of_element` should never become null here: `ReadingFlowChildren`
+      // only returns flat-tree descendants of `element`, so walking up
+      // flat-tree parents must reach a direct child of `element` before
+      // reaching null.
+      DCHECK(child_of_element);
+      if (IsAddedOnlyViaSpecialTraversal(child_of_element)) {
         continue;
       }
-      if (ax_children_added.insert(reading_flow_item).is_new_entry) {
-        AddNodeChild(reading_flow_item);
+      if (ax_children_added.insert(child_of_element).is_new_entry) {
+        AddNodeChild(child_of_element);
       }
     }
 #if DCHECK_IS_ON()
@@ -6211,11 +6454,7 @@ void AXNodeObject::AddChildrenImpl() {
   CHECK(CanHaveChildren());
 
   if (ShouldLoadInlineTextBoxes() && HasLayoutText(this)) {
-    if (::features::IsAccessibilityBlockFlowIteratorEnabled()) {
-      AddInlineTextBoxChildrenWithBlockFlowIterator();
-    } else {
-      AddInlineTextBoxChildren();
-    }
+    AddInlineTextBoxChildren();
     CHECK_ATTACHED();
     return;
   }
@@ -6385,7 +6624,8 @@ void AXNodeObject::AddNodeChildImpl(Node* node) {
       children_.size() && children_[children_.size() - 1] == ax_child;
   if (did_add_child_as_included && ax_cached_parent) {
     CHECK(ax_child->IsIncludedInTree());
-    DUMP_WILL_BE_CHECK(ax_cached_parent->AXObjectID() == AXObjectID())
+    // TODO(crbug.com/500774799): Investigate and convert to CHECK.
+    DCHECK(ax_cached_parent->AXObjectID() == AXObjectID())
         << "Newly added child shouldn't have a different preexisting parent:"
         << "\nChild = " << ax_child << "\nNew parent = " << this
         << "\nPreexisting parent = " << ax_cached_parent;
@@ -6453,7 +6693,17 @@ void AXNodeObject::InsertChild(AXObject* child,
   // Set the parent:
   // - For a new object it will have already been set.
   // - For a reused, older object, it may need to be changed to a new parent.
-  child->SetParent(this);
+  if (child->ParentObjectIfPresent() != this) {
+    child->SetParent(this);
+  } else if (AXObject* ax_included_parent =
+                 CachedIsIncludedInTree() ? this
+                                          : ParentObjectIncludedInTree()) {
+    if (AXObjectCache().IsUpdatingTree()) {
+      ax_included_parent->SetHasDirtyDescendants(true);
+    } else if (!ax_included_parent->HasDirtyDescendants()) {
+      child->SetAncestorsHaveDirtyDescendants();
+    }
+  }
 
   if (ChildrenNeedToUpdateCachedValues()) {
     child->InvalidateCachedValues(TreeUpdateReason::kChildInserted);
@@ -6526,8 +6776,16 @@ bool AXNodeObject::CanHaveChildren() const {
       // model in the HTML spec.
       break;
     case ax::mojom::blink::Role::kCheckBox:
-    case ax::mojom::blink::Role::kProgressIndicator:
     case ax::mojom::blink::Role::kRadioButton:
+      // A checkable menu item maps to checkbox/radio when its menu violates
+      // its content model. Unlike <input type=checkbox>, it holds its label in
+      // DOM children, which must stay exposed so that the name can be computed
+      // from contents.
+      if (IsA<HTMLMenuItemCheckableElementBase>(GetElement())) {
+        break;
+      }
+      [[fallthrough]];
+    case ax::mojom::blink::Role::kProgressIndicator:
     case ax::mojom::blink::Role::kScrollBar:
     case ax::mojom::blink::Role::kSlider:
     case ax::mojom::blink::Role::kSplitter:
@@ -6926,30 +7184,30 @@ String AXNodeObject::TextAlternativeFromTooltip(
     bool* found_text_alternative,
     String* text_alternative,
     AXRelatedObjectVector* related_objects) const {
-  if (!GetElement()) {
+  Element* element = GetElement();
+  if (!element) {
     return String();
   }
   name_from = ax::mojom::blink::NameFrom::kTitle;
-  const AtomicString& title = GetElement()->FastGetAttribute(kTitleAttr);
-  String title_text = TextAlternativeFromTitleAttribute(
-      title, name_from, name_sources, found_text_alternative);
+  String title_text = TextAlternativeFromTitleAttribute(name_from, name_sources,
+                                                        found_text_alternative);
   // Do not use if empty or if redundant with inner text.
   if (!title_text.empty()) {
     *text_alternative = title_text;
     return title_text;
   }
 
-  // First try for interest for, then for hint popover.
+  // First try for {explicit} interestfor relationships, then for hint popover.
   // TODO(accessibility) Consider only using interest for.
-  AXObject* popover_ax_object = nullptr;
-  if (RuntimeEnabledFeatures::HTMLInterestForAttributeEnabled()) {
-    popover_ax_object = AXObjectCache().Get(GetElement()->InterestForElement());
-  }
+  Element* interest_for_element =
+      element->InterestForElement(Element::InterestForType::kExplicitOnly);
+  AXObject* popover_ax_object = interest_for_element
+                                    ? AXObjectCache().Get(interest_for_element)
+                                    : nullptr;
   if (popover_ax_object) {
-    DCHECK(RuntimeEnabledFeatures::HTMLInterestForAttributeEnabled());
     name_from = ax::mojom::blink::NameFrom::kInterestFor;
   } else {
-    auto* form_control = DynamicTo<HTMLFormControlElement>(GetElement());
+    auto* form_control = DynamicTo<HTMLFormControlElement>(element);
     if (!form_control) {
       return String();
     }
@@ -6989,7 +7247,7 @@ String AXNodeObject::TextAlternativeFromTooltip(
       RecursiveTextAlternative(*popover_ax_object, popover_ax_object, visited);
   // Do not use if redundant with inner text.
   if (popover_text.StripWhiteSpace() ==
-      GetElement()->GetInnerTextWithoutUpdate().StripWhiteSpace()) {
+      element->GetInnerTextWithoutUpdate().StripWhiteSpace()) {
     return String();
   }
   *text_alternative = popover_text;
@@ -7009,7 +7267,6 @@ String AXNodeObject::TextAlternativeFromTooltip(
 }
 
 String AXNodeObject::TextAlternativeFromTitleAttribute(
-    const AtomicString& title,
     ax::mojom::blink::NameFrom& name_from,
     NameSources* name_sources,
     bool* found_text_alternative) const {
@@ -7020,13 +7277,14 @@ String AXNodeObject::TextAlternativeFromTitleAttribute(
     name_sources->back().type = name_from;
   }
   name_from = ax::mojom::blink::NameFrom::kTitle;
+  // Copy title as computing inner text can modify the attribute storage.
+  const AtomicString title = GetElement()->FastGetAttribute(kTitleAttr);
   if (!title.IsNull() &&
       String(title).StripWhiteSpace() !=
           GetElement()->GetInnerTextWithoutUpdate().StripWhiteSpace()) {
     text_alternative = title;
     if (name_sources) {
       NameSource& source = name_sources->back();
-      source.attribute_value = title;
       source.attribute_value = title;
       source.text = text_alternative;
       *found_text_alternative = true;
@@ -7043,8 +7301,10 @@ String AXNodeObject::NativeTextAlternative(
     AXRelatedObjectVector* related_objects,
     NameSources* name_sources,
     bool* found_text_alternative) const {
-  if (!GetNode())
+  Node* node = GetNode();
+  if (!node) {
     return String();
+  }
 
   // If nameSources is non-null, relatedObjects is used in filling it in, so it
   // must be non-null as well.
@@ -7054,7 +7314,43 @@ String AXNodeObject::NativeTextAlternative(
   String text_alternative;
   AXRelatedObjectVector local_related_objects;
 
-  if (auto* option_element = DynamicTo<HTMLOptionElement>(GetNode())) {
+  if (auto* menulist = DynamicTo<HTMLMenuListElement>(node)) {
+    Element* invoker = nullptr;
+    if (menulist->GetPopoverData()) {
+      invoker = menulist->GetPopoverData()->invoker();
+    }
+    if (!invoker) {
+      if (auto* submenu =
+              DynamicTo<HTMLSubMenuElement>(menulist->parentNode())) {
+        invoker = submenu->MenuItem();
+      }
+    }
+    if (invoker) {
+      if (AXObject* ax_invoker = AXObjectCache().Get(invoker)) {
+        name_from = ax::mojom::blink::NameFrom::kRelatedElement;
+        text_alternative = RecursiveTextAlternative(
+            *ax_invoker, /*aria_label_or_description_root=*/nullptr, visited);
+        if (!text_alternative.empty()) {
+          if (related_objects) {
+            local_related_objects.push_back(
+                MakeGarbageCollected<NameSourceRelatedObject>(
+                    ax_invoker, text_alternative));
+            *related_objects = local_related_objects;
+          }
+          if (name_sources) {
+            name_sources->push_back(NameSource(*found_text_alternative));
+            name_sources->back().type = name_from;
+            name_sources->back().related_objects = local_related_objects;
+            name_sources->back().text = text_alternative;
+            *found_text_alternative = true;
+          }
+          return text_alternative;
+        }
+      }
+    }
+  }
+
+  if (auto* option_element = DynamicTo<HTMLOptionElement>(node)) {
     if (option_element->HasOneTextChild()) {
       // Use the DisplayLabel() method if there are no interesting children.
       // If there are interesting children, fall through and compute the name
@@ -7073,7 +7369,7 @@ String AXNodeObject::NativeTextAlternative(
     }
   }
 
-  if (auto* opt_group_element = DynamicTo<HTMLOptGroupElement>(GetNode())) {
+  if (auto* opt_group_element = DynamicTo<HTMLOptGroupElement>(node)) {
     name_from = ax::mojom::blink::NameFrom::kAttribute;
     text_alternative = opt_group_element->GroupLabelText();
     if (!text_alternative.empty()) {
@@ -7087,9 +7383,25 @@ String AXNodeObject::NativeTextAlternative(
     }
   }
 
+  if (auto* capability_element = DynamicTo<HTMLCapabilityElementBase>(node)) {
+    if (capability_element->IsIconOnly()) {
+      name_from = ax::mojom::blink::NameFrom::kContents;
+      text_alternative = capability_element->AccessibleLabel();
+      if (!text_alternative.empty()) {
+        if (name_sources) {
+          name_sources->push_back(NameSource(*found_text_alternative));
+          name_sources->back().type = name_from;
+          name_sources->back().text = text_alternative;
+          *found_text_alternative = true;
+        }
+        return text_alternative;
+      }
+    }
+  }
+
   // 5.1/5.5 Text inputs, Other labelable Elements
   // If you change this logic, update AXNodeObject::IsNameFromLabelElement, too.
-  auto* html_element = DynamicTo<HTMLElement>(GetNode());
+  auto* html_element = DynamicTo<HTMLElement>(node);
   if (html_element && html_element->IsLabelable()) {
     name_from = ax::mojom::blink::NameFrom::kRelatedElement;
     if (name_sources) {
@@ -7122,13 +7434,14 @@ String AXNodeObject::NativeTextAlternative(
       text_alternative =
           TextFromElements(false, visited, label_elements, related_objects);
       if (!text_alternative.IsNull()) {
+        text_alternative = text_alternative.StripWhiteSpace(IsHTMLSpace<UChar>);
         *found_text_alternative = true;
         if (name_sources) {
           NameSource& source = name_sources->back();
           source.related_objects = *related_objects;
           source.text = text_alternative;
         } else {
-          return text_alternative.StripWhiteSpace();
+          return text_alternative;
         }
       } else if (name_sources) {
         name_sources->back().invalid = true;
@@ -7137,7 +7450,7 @@ String AXNodeObject::NativeTextAlternative(
   }
 
   // 5.2 input type="button", input type="submit" and input type="reset"
-  const auto* input_element = DynamicTo<HTMLInputElement>(GetNode());
+  const auto* input_element = DynamicTo<HTMLInputElement>(node);
   if (input_element && input_element->IsTextButton()) {
     // value attribute.
     name_from = ax::mojom::blink::NameFrom::kValue;
@@ -7337,9 +7650,9 @@ String AXNodeObject::NativeTextAlternative(
   }
 
   // 5.8 img or area Element
-  if (IsA<HTMLImageElement>(GetNode()) || IsA<HTMLAreaElement>(GetNode())) {
+  if (IsA<HTMLImageElement>(node) || IsA<HTMLAreaElement>(node)) {
     // alt
-    const AtomicString& alt = GetElement()->FastGetAttribute(kAltAttr);
+    const AtomicString& alt = To<Element>(node)->FastGetAttribute(kAltAttr);
     const bool is_empty = alt.empty() && !alt.IsNull();
     name_from = is_empty ? ax::mojom::blink::NameFrom::kAttributeExplicitlyEmpty
                          : ax::mojom::blink::NameFrom::kAttribute;
@@ -7362,7 +7675,7 @@ String AXNodeObject::NativeTextAlternative(
   }
 
   // 5.9 table Element
-  if (auto* table_element = DynamicTo<HTMLTableElement>(GetNode())) {
+  if (auto* table_element = DynamicTo<HTMLTableElement>(node)) {
     // caption
     name_from = ax::mojom::blink::NameFrom::kCaption;
     if (name_sources) {
@@ -7370,28 +7683,26 @@ String AXNodeObject::NativeTextAlternative(
       name_sources->back().type = name_from;
       name_sources->back().native_source = kAXTextFromNativeHTMLTableCaption;
     }
-    HTMLTableCaptionElement* caption = table_element->caption();
-    if (caption) {
-      AXObject* caption_ax_object = AXObjectCache().Get(caption);
-      if (caption_ax_object) {
-        text_alternative =
-            RecursiveTextAlternative(*caption_ax_object, nullptr, visited);
-        if (related_objects) {
-          local_related_objects.push_back(
-              MakeGarbageCollected<NameSourceRelatedObject>(caption_ax_object,
-                                                            text_alternative));
-          *related_objects = local_related_objects;
-          local_related_objects.clear();
-        }
+    AXObject* caption_ax_object =
+        FirstUnhiddenTableCaption(*table_element, AXObjectCache());
+    if (caption_ax_object) {
+      text_alternative =
+          RecursiveTextAlternative(*caption_ax_object, nullptr, visited);
+      if (related_objects) {
+        local_related_objects.push_back(
+            MakeGarbageCollected<NameSourceRelatedObject>(caption_ax_object,
+                                                          text_alternative));
+        *related_objects = local_related_objects;
+        local_related_objects.clear();
+      }
 
-        if (name_sources) {
-          NameSource& source = name_sources->back();
-          source.related_objects = *related_objects;
-          source.text = text_alternative;
-          *found_text_alternative = true;
-        } else {
-          return text_alternative;
-        }
+      if (name_sources) {
+        NameSource& source = name_sources->back();
+        source.related_objects = *related_objects;
+        source.text = text_alternative;
+        *found_text_alternative = true;
+      } else {
+        return text_alternative;
       }
     }
 
@@ -7403,7 +7714,7 @@ String AXNodeObject::NativeTextAlternative(
       name_sources->back().type = name_from;
     }
     const AtomicString& summary =
-        GetElement()->FastGetAttribute(html_names::kSummaryAttr);
+        table_element->FastGetAttribute(html_names::kSummaryAttr);
     if (!summary.IsNull()) {
       text_alternative = summary;
       if (name_sources) {
@@ -7420,16 +7731,15 @@ String AXNodeObject::NativeTextAlternative(
   }
 
   // Per SVG AAM 1.0's modifications to 2D of this algorithm.
-  if (GetNode()->IsSVGElement()) {
+  if (auto* svg_element = DynamicTo<SVGElement>(*node)) {
     name_from = ax::mojom::blink::NameFrom::kRelatedElement;
     if (name_sources) {
       name_sources->push_back(NameSource(*found_text_alternative));
       name_sources->back().type = name_from;
       name_sources->back().native_source = kAXTextFromNativeTitleElement;
     }
-    auto* container_node = To<ContainerNode>(GetNode());
     Element* title = ElementTraversal::FirstChild(
-        *container_node, HasTagName(svg_names::kTitleTag));
+        *svg_element, HasTagName(svg_names::kTitleTag));
 
     if (title) {
       // TODO(accessibility): In most cases <desc> and <title> can
@@ -7457,7 +7767,7 @@ String AXNodeObject::NativeTextAlternative(
     }
     // The SVG-AAM says that the xlink:title participates as a name source
     // for links.
-    if (IsA<SVGAElement>(GetNode())) {
+    if (IsA<SVGAElement>(*svg_element)) {
       name_from = ax::mojom::blink::NameFrom::kAttribute;
       if (name_sources) {
         name_sources->push_back(
@@ -7466,8 +7776,7 @@ String AXNodeObject::NativeTextAlternative(
       }
 
       const AtomicString& title_attr =
-          DynamicTo<Element>(GetNode())->FastGetAttribute(
-              xlink_names::kTitleAttr);
+          svg_element->FastGetAttribute(xlink_names::kTitleAttr);
       if (!title_attr.empty()) {
         text_alternative = title_attr;
         if (name_sources) {
@@ -7483,8 +7792,7 @@ String AXNodeObject::NativeTextAlternative(
   }
 
   // Fieldset / legend.
-  if (auto* html_field_set_element =
-          DynamicTo<HTMLFieldSetElement>(GetNode())) {
+  if (auto* html_field_set_element = DynamicTo<HTMLFieldSetElement>(node)) {
     name_from = ax::mojom::blink::NameFrom::kRelatedElement;
     if (name_sources) {
       name_sources->push_back(NameSource(*found_text_alternative));
@@ -7520,7 +7828,7 @@ String AXNodeObject::NativeTextAlternative(
   }
 
   // Document.
-  if (Document* document = DynamicTo<Document>(GetNode())) {
+  if (Document* document = DynamicTo<Document>(node)) {
     if (document) {
       name_from = ax::mojom::blink::NameFrom::kAttribute;
       if (name_sources) {
@@ -7575,7 +7883,6 @@ String AXNodeObject::GetSavedTextAlternativeFromNameSource(
     ax::mojom::NameFrom& name_from,
     AXRelatedObjectVector* related_objects,
     NameSources* name_sources) {
-  name_from = ax::mojom::blink::NameFrom::kNone;
   if (!name_sources || !found_text_alternative) {
     return String();
   }
@@ -7666,7 +7973,8 @@ String AXNodeObject::Description(
 
   result = result.SimplifyWhiteSpace(IsHTMLSpace<UChar>);
 
-  if (RoleValue() == ax::mojom::blink::Role::kSpinButton &&
+  if ((RoleValue() == ax::mojom::blink::Role::kSpinButton ||
+       RoleValue() == ax::mojom::blink::Role::kPopUpButton) &&
       DatetimeAncestor()) {
     // Fields inside a datetime control need to merge the field description
     // with the description of the <input> element.
@@ -7675,12 +7983,18 @@ String AXNodeObject::Description(
     datetime_ancestor->GetName(datetime_ancestor_name_from, nullptr, nullptr);
     if (description_objects)
       description_objects->clear();
+    ax::mojom::blink::DescriptionFrom ancestor_description_from;
     String ancestor_description = DatetimeAncestor()->Description(
-        datetime_ancestor_name_from, description_from, description_objects);
-    if (!result.empty() && !ancestor_description.empty())
+        datetime_ancestor_name_from, ancestor_description_from,
+        description_objects);
+    if (!result.empty() && !ancestor_description.empty()) {
+      description_from = ancestor_description_from;
       return StrCat({result, " ", ancestor_description});
-    if (!ancestor_description.empty())
+    }
+    if (!ancestor_description.empty()) {
+      description_from = ancestor_description_from;
       return ancestor_description;
+    }
   }
 
   return result;
@@ -7854,27 +8168,25 @@ String AXNodeObject::Description(
       description_sources->back().native_source =
           kAXTextFromNativeHTMLTableCaption;
     }
-    HTMLTableCaptionElement* caption = table_element->caption();
-    if (caption) {
-      AXObject* caption_ax_object = AXObjectCache().Get(caption);
-      if (caption_ax_object) {
-        AXObjectSet visited;
-        description =
-            RecursiveTextAlternative(*caption_ax_object, nullptr, visited);
-        if (related_objects) {
-          related_objects->push_back(
-              MakeGarbageCollected<NameSourceRelatedObject>(caption_ax_object,
-                                                            description));
-        }
+    AXObject* caption_ax_object =
+        FirstUnhiddenTableCaption(*table_element, AXObjectCache());
+    if (caption_ax_object) {
+      AXObjectSet visited;
+      description =
+          RecursiveTextAlternative(*caption_ax_object, nullptr, visited);
+      if (related_objects) {
+        related_objects->push_back(
+            MakeGarbageCollected<NameSourceRelatedObject>(caption_ax_object,
+                                                          description));
+      }
 
-        if (description_sources) {
-          DescriptionSource& source = description_sources->back();
-          source.related_objects = *related_objects;
-          source.text = description;
-          found_description = true;
-        } else {
-          return description;
-        }
+      if (description_sources) {
+        DescriptionSource& source = description_sources->back();
+        source.related_objects = *related_objects;
+        source.text = description;
+        found_description = true;
+      } else {
+        return description;
       }
     }
   }
@@ -7909,7 +8221,8 @@ String AXNodeObject::Description(
           DescriptionSource(found_description, kTitleAttr));
       description_sources->back().type = description_from;
     }
-    const AtomicString& title = element->FastGetAttribute(kTitleAttr);
+    // Copy title as computing inner text can modify the attribute storage.
+    const AtomicString title = element->FastGetAttribute(kTitleAttr);
     if (!title.empty() &&
         String(title).StripWhiteSpace() !=
             element->GetInnerTextWithoutUpdate().StripWhiteSpace()) {
@@ -7925,10 +8238,9 @@ String AXNodeObject::Description(
 
   // For form controls that act as interest for triggering elements, use
   // the target for a description if it only contains plain contents.
-  if (RuntimeEnabledFeatures::HTMLInterestForAttributeEnabled() &&
-      name_from != ax::mojom::blink::NameFrom::kInterestFor) {
-    if (Element* target = element->InterestForElement()) {
-      DCHECK(RuntimeEnabledFeatures::HTMLInterestForAttributeEnabled());
+  if (name_from != ax::mojom::blink::NameFrom::kInterestFor) {
+    if (Element* target = element->InterestForElement(
+            Element::InterestForType::kExplicitOnly)) {
       description_from = ax::mojom::blink::DescriptionFrom::kInterestFor;
       if (description_sources) {
         description_sources->push_back(
@@ -7938,20 +8250,33 @@ String AXNodeObject::Description(
       AXObject* interest_ax_object = AXObjectCache().Get(target);
       if (interest_ax_object && interest_ax_object->IsPlainContent()) {
         AXObjectSet visited;
-        description = RecursiveTextAlternative(*interest_ax_object,
-                                               interest_ax_object, visited);
-        if (related_objects) {
-          related_objects->push_back(
-              MakeGarbageCollected<NameSourceRelatedObject>(interest_ax_object,
-                                                            description));
-        }
-        if (description_sources) {
-          DescriptionSource& source = description_sources->back();
-          source.related_objects = *related_objects;
-          source.text = description;
-          found_description = true;
-        } else {
-          return description;
+        String candidate = RecursiveTextAlternative(
+            *interest_ax_object, interest_ax_object, visited);
+        String simplified_candidate =
+            candidate.SimplifyWhiteSpace(IsHTMLSpace<UChar>);
+        if (!simplified_candidate.empty()) {
+          ax::mojom::blink::NameFrom computed_name_from;
+          AXObjectVector name_objects;
+          String name = GetName(computed_name_from, &name_objects,
+                                /*name_sources=*/nullptr);
+          if (!name_objects.Contains(interest_ax_object) &&
+              simplified_candidate !=
+                  name.StripWhiteSpace(IsHTMLSpace<UChar>)) {
+            description = candidate;
+            if (related_objects) {
+              related_objects->push_back(
+                  MakeGarbageCollected<NameSourceRelatedObject>(
+                      interest_ax_object, description));
+            }
+            if (description_sources) {
+              DescriptionSource& source = description_sources->back();
+              source.related_objects = *related_objects;
+              source.text = description;
+              found_description = true;
+            } else {
+              return description;
+            }
+          }
         }
       }
     }
@@ -8113,12 +8438,11 @@ String AXNodeObject::SVGDescription(
 
   // In the case of an SVG <a>, the last description source is the xlink:title
   // attribute, if it didn't serve as the name source.
-  if (IsA<SVGAElement>(GetNode()) &&
+  if (IsA<SVGAElement>(*element) &&
       name_from != ax::mojom::blink::NameFrom::kAttribute) {
     description_from = ax::mojom::blink::DescriptionFrom::kTitle;
     const AtomicString& title_attr =
-        DynamicTo<Element>(GetNode())->FastGetAttribute(
-            xlink_names::kTitleAttr);
+        element->FastGetAttribute(xlink_names::kTitleAttr);
     if (!title_attr.empty()) {
       description = title_attr;
       if (description_sources) {
@@ -8679,14 +9003,7 @@ void AXNodeObject::GetWordBoundaries(Vector<int>& word_starts,
     return;
   }
 
-  Vector<AbstractInlineTextBox::WordBoundaries> boundaries;
-  AbstractInlineTextBox::GetWordBoundariesForText(boundaries, text_alternative);
-  word_starts.reserve(boundaries.size());
-  word_ends.reserve(boundaries.size());
-  for (const auto& boundary : boundaries) {
-    word_starts.push_back(boundary.start_index);
-    word_ends.push_back(boundary.end_index);
-  }
+  GetWordBoundariesForText(word_starts, word_ends, text_alternative);
 }
 
 void AXNodeObject::Trace(Visitor* visitor) const {

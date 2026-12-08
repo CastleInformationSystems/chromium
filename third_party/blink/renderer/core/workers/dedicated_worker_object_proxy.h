@@ -43,6 +43,7 @@
 namespace blink {
 
 struct BlinkTransferableMessage;
+struct JavaScriptFrameworkDetectionResult;
 class DedicatedWorkerMessagingProxy;
 class ParentExecutionContextTaskRunners;
 class ThreadedMessagingProxyBase;
@@ -76,10 +77,13 @@ class CORE_EXPORT DedicatedWorkerObjectProxy : public ThreadedObjectProxyBase {
   // ThreadedObjectProxyBase overrides.
   void ReportException(const String& error_message,
                        const SourceLocation*,
-                       int exception_id) override;
+                       int exception_id,
+                       SanitizeScriptErrors) override;
   void DidFailToFetchClassicScript() final;
   void DidFailToFetchModuleScript() final;
-  void DidEvaluateTopLevelScript(bool success) override;
+  void DidEvaluateTopLevelScript(
+      bool success,
+      const JavaScriptFrameworkDetectionResult& result) override;
 
   const DedicatedWorkerToken& token() const { return token_; }
 

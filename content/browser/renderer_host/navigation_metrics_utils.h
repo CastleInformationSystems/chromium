@@ -16,7 +16,7 @@ class RenderFrameHostImpl;
 //
 // Precondition: The navigation is targeting the outermost main frame.
 // It's only necessary to call this function for renderer-initiated navigations,
-// as browser-initiated navigations can never be initiated from ad.
+// as browser-initiated navigations can never be initiated from an ad.
 void MaybeRecordAdClickMainFrameNavigationMetrics(
     RenderFrameHostImpl* initiator_frame,
     bool started_with_transient_activation,

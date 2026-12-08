@@ -4,13 +4,24 @@
 
 package org.chromium.chrome.browser.util;
 
+import android.app.UiModeManager;
+import android.content.Context;
+import android.content.res.Configuration;
+import android.os.Build;
 import android.view.KeyEvent;
 
+import androidx.annotation.ChecksSdkIntAtLeast;
 import androidx.annotation.IntDef;
 
+import org.chromium.base.DeviceInfo;
 import org.chromium.base.Log;
+import org.chromium.base.ResettersForTesting;
 import org.chromium.base.metrics.RecordHistogram;
+import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.mojom.WindowOpenDisposition;
 
 /** Deals with multiple parts of browser UI code calls. */
@@ -36,6 +47,8 @@ public class BrowserUiUtils {
         ModuleTypeOnStartAndNtp.COMPOSEPLATE_VIEW_INCOGNITO_BUTTON,
         ModuleTypeOnStartAndNtp.COMPOSEPLATE_VIEW_VOICE_SEARCH_BUTTON,
         ModuleTypeOnStartAndNtp.COMPOSEPLATE_VIEW_LENS_BUTTON,
+        ModuleTypeOnStartAndNtp.COMPOSEPLATE_VIEW_GALLERY_BUTTON,
+        ModuleTypeOnStartAndNtp.COMPOSEPLATE_VIEW_CREATE_IMAGE_BUTTON,
         ModuleTypeOnStartAndNtp.NUM_ENTRIES
     })
     public @interface ModuleTypeOnStartAndNtp {
@@ -53,15 +66,18 @@ public class BrowserUiUtils {
         int COMPOSEPLATE_VIEW_INCOGNITO_BUTTON = 11;
         int COMPOSEPLATE_VIEW_VOICE_SEARCH_BUTTON = 12;
         int COMPOSEPLATE_VIEW_LENS_BUTTON = 13;
+        int COMPOSEPLATE_VIEW_GALLERY_BUTTON = 14;
+        int COMPOSEPLATE_VIEW_CREATE_IMAGE_BUTTON = 15;
 
         // Be sure to also update enums.xml when updating these values.
-        int NUM_ENTRIES = 14;
+        int NUM_ENTRIES = 16;
     }
 
     private static final String TAG = "BrowserUiUtils";
     private static final String STARTUP_UMA_PREFIX = "Startup.Android.";
     private static final String MODULE_CLICK_METRICS_PREFIX = "NewTabPage.Module.Click";
     private static final String MODULE_LONG_CLICK_METRICS_PREFIX = "NewTabPage.Module.LongClick";
+    private static @Nullable Boolean sIsAndroidAutoProjectedForTesting;
 
     /**
      * Records user clicking on different modules in New tab page.
@@ -95,6 +111,23 @@ public class BrowserUiUtils {
     }
 
     /**
+     * Records metrics when the tab switcher button is clicked.
+     *
+     * @param isExit Whether the click is exiting the tab switcher.
+     * @param isCurrentTabRegularNtp Whether the current tab is a regular new tab page.
+     */
+    public static void recordTabSwitcherButtonClicked(
+            boolean isExit, boolean isCurrentTabRegularNtp) {
+        if (isExit) {
+            RecordUserAction.record("MobileHubExitViaButton");
+        } else {
+            if (isCurrentTabRegularNtp) {
+                recordModuleClickHistogram(ModuleTypeOnStartAndNtp.TAB_SWITCHER_BUTTON);
+            }
+        }
+    }
+
+    /**
      * Records histograms of showing the home surface. Nothing will be recorded if timeDurationMs
      * isn't valid.
      */
@@ -123,5 +156,52 @@ public class BrowserUiUtils {
             return WindowOpenDisposition.NEW_WINDOW;
         }
         return WindowOpenDisposition.CURRENT_TAB;
+    }
+
+    /**
+     * @param context The current context (should be the activity context when possible).
+     * @return Whether the page info item should be moved to the app menu.
+     */
+    public static boolean isPageInfoMovedToAppMenu(Context context) {
+        return ChromeFeatureList.sAndroidPageInfoAsAppMenuItem.isEnabled()
+                && !DeviceFormFactor.isNonMultiDisplayContextOnTablet(context);
+    }
+
+    /**
+     * Returns true if the AndroidAutoProjected feature flag is enabled and the given {@link
+     * Context} is currently projected onto an Android Auto car display (AAP).
+     */
+    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.CINNAMON_BUN)
+    public static boolean isAndroidAutoProjected(@Nullable Context context) {
+        // TODO(crbug.com/475611332): Update to the dedicated AndroidX projection API once
+        // available (see comment #29).
+        if (sIsAndroidAutoProjectedForTesting != null) {
+            return sIsAndroidAutoProjectedForTesting;
+        }
+        if (context == null || !ChromeFeatureList.sAndroidAutoProjected.isEnabled()) {
+            return false;
+        }
+
+        // Exclude Android Automotive OS (AAOS), where Chrome runs natively on the car's built-in
+        // computer and DeviceInfo.isAutomotive() is true.
+        if (DeviceInfo.isAutomotive()) {
+            return false;
+        }
+
+        // AAP for Chrome is supported in Android 17+ (CINNAMON_BUN), where AAP sets
+        // UI_MODE_TYPE_CAR on the virtual display.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN) {
+            return false;
+        }
+
+        UiModeManager uiModeManager =
+                (UiModeManager) context.getSystemService(Context.UI_MODE_SERVICE);
+        return uiModeManager != null
+                && uiModeManager.getCurrentModeType() == Configuration.UI_MODE_TYPE_CAR;
+    }
+
+    public static void setIsAndroidAutoProjectedForTesting(@Nullable Boolean isProjected) {
+        sIsAndroidAutoProjectedForTesting = isProjected;
+        ResettersForTesting.register(() -> sIsAndroidAutoProjectedForTesting = null);
     }
 }

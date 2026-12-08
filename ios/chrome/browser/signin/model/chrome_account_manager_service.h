@@ -13,29 +13,31 @@
 #import "base/memory/raw_ptr.h"
 #import "base/memory/weak_ptr.h"
 #import "base/observer_list.h"
-#import "base/scoped_observation.h"
 #import "base/types/pass_key.h"
 #import "components/keyed_service/core/keyed_service.h"
 #import "components/prefs/pref_change_registrar.h"
 #import "ios/chrome/browser/signin/model/account_profile_mapper.h"
-#import "ios/chrome/browser/signin/model/constants.h"
 #import "ios/chrome/browser/signin/model/pattern_account_restriction.h"
 #import "ios/chrome/browser/signin/model/system_identity.h"
 
-struct AccountInfo;
+class AccountInfo;
 class DeviceAccountsProviderImpl;
 class PrefService;
 @protocol RefreshAccessTokenError;
 
-// Service that provides SystemIdentities and avatar caches. Most methods only
-// return the identities belonging to `profile_name_`  according to
-// `AccountProfileMapper`, but this can also be used to access identities on
-// device. This service filters out identities according to the
-// RestrictAccountsToPatterns policy.
+// Service that provides `SystemIdentity` instances. Most methods only return
+// the identities belonging to `profile_name_` according to
+// `AccountProfileMapper`, but `ChromeAccountManagerService` can also be used to
+// access identities on device. Unless stated otherwise, this service filters
+// out identities according to the `kRestrictAccountsToPatterns` policy, and all
+// returned or passed `SystemIdentity` and `AccountInfo` instances correspond to
+// accounts on the device that match `kRestrictAccountsToPatterns`.
 class ChromeAccountManagerService : public KeyedService,
                                     public AccountProfileMapper::Observer {
  public:
   // Observer handling events related to the ChromeAccountManagerService.
+  // Unless stated otherwise, `identity` always corresponds to an account on the
+  // device that matches `kRestrictAccountsToPatterns`.
   class Observer : public base::CheckedObserver {
    public:
     Observer() = default;
@@ -57,6 +59,8 @@ class ChromeAccountManagerService : public KeyedService,
     virtual void OnIdentityInProfileUpdated(id<SystemIdentity> identity) {}
 
     // Called when an identity on this device is updated.
+    // TODO(crbug.com/576575308): Currently `identity` can be an account on the
+    // device that is filtered by `kRestrictAccountsToPatterns`.
     virtual void OnIdentityOnDeviceUpdated(id<SystemIdentity> identity) {}
 
     // Handles refresh token updated events.
@@ -64,7 +68,7 @@ class ChromeAccountManagerService : public KeyedService,
     virtual void OnRefreshTokenUpdated(id<SystemIdentity> identity) {}
 
     // Handles access token refresh failed events.
-    // `identity` is the the identity for which the access token refresh failed.
+    // `identity` is the identity for which the access token refresh failed.
     // `error` is an opaque type containing information about the error.
     virtual void OnAccessTokenRefreshFailed(
         id<SystemIdentity> identity,
@@ -94,15 +98,17 @@ class ChromeAccountManagerService : public KeyedService,
   bool HasIdentities() const;
 
   // Returns whether `gaia_id` is valid and belongs to the profile of this
-  // service.
+  // service. `gaia_id` does not need to correspond to an account on the device.
   bool IsValidIdentity(const GaiaId& gaia_id) const;
 
   // Returns whether `email` is restricted according to the
-  // RestrictAccountsToPatterns policy.
+  // `kRestrictAccountsToPatterns` policy. `email` does not need to correspond
+  // to an account on the device.
   bool IsEmailRestricted(std::string_view email) const;
 
-  // Returns the SystemIdentity with gaia ID equals to `gaia_id` or nil if
-  // no matching identity is found in the profile of this service.
+  // Returns the `SystemIdentity` with Gaia ID equals to `gaia_id` or `nil` if
+  // no matching identity is found in the profile of this service. `gaia_id`
+  // does not need to correspond to an account on the device.
   id<SystemIdentity> GetIdentityWithGaiaID(const GaiaId& gaia_id) const;
 
   // Returns all SystemIdentity objects of the profile of this service, sorted
@@ -136,6 +142,13 @@ class ChromeAccountManagerService : public KeyedService,
   NSArray<id<SystemIdentity>>* GetIdentitiesOnDeviceWithGaiaIDs(
       const std::vector<AccountInfo>& account_infos) const;
 
+  // Returns the SystemIdentity with the given email, or nil if no matching
+  // identity exists on the device. Similar to GetIdentityOnDeviceWithGaiaID().
+  //
+  // Use GetIdentityOnDeviceWithGaiaID() instead of this method if possible.
+  // Emails can change, while gaia ids are fixed.
+  id<SystemIdentity> GetIdentityOnDeviceWithEmail(NSString* email) const;
+
   // For use by DeviceAccountsProviderImpl only, may not be called otherwise!
   // Returns all SystemIdentity objects that are available on the device,
   // including (as opposed to GetAllIdentities()) those that are assigned to
@@ -144,7 +157,9 @@ class ChromeAccountManagerService : public KeyedService,
   NSArray<id<SystemIdentity>>* GetAllIdentitiesOnDevice(
       base::PassKey<DeviceAccountsProviderImpl>) const;
 
-  // AccountProfileMapper::Observer implementation.
+  // `AccountProfileMapper::Observer` implementation. `identity` corresponds to
+  // an account on the device and can be an account filtered by
+  // `kRestrictAccountsToPatterns`.
   void OnIdentitiesInProfileChanged() override;
   void OnIdentitiesOnDeviceChanged() override;
   void OnIdentityInProfileUpdated(id<SystemIdentity> identity) override;
@@ -170,7 +185,12 @@ class ChromeAccountManagerService : public KeyedService,
   // Used to listen pref change.
   PrefChangeRegistrar registrar_;
 
-  base::ObserverList<Observer, true> observer_list_;
+  // TODO(crbug.com/484371187): Investigate if reentrancy can be removed.
+  base::ObserverList<
+      Observer,
+      true,
+      base::ObserverListReentrancyPolicy::kAllowReentrancyUntriaged>
+      observer_list_;
 
   const std::string profile_name_;
 

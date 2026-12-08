@@ -4,80 +4,39 @@
 
 #import "ios/chrome/app/profile/first_run_profile_agent.h"
 
+#import <memory>
+
 #import "base/check.h"
 #import "base/check_op.h"
-#import "base/metrics/histogram_functions.h"
+#import "base/notreached.h"
 #import "components/feature_engagement/public/tracker.h"
-#import "components/metrics/metrics_service.h"
 #import "components/prefs/pref_service.h"
 #import "ios/chrome/app/application_delegate/app_state.h"
 #import "ios/chrome/app/application_delegate/startup_information.h"
 #import "ios/chrome/app/profile/profile_init_stage.h"
 #import "ios/chrome/app/profile/profile_state.h"
-#import "ios/chrome/browser/authentication/ui_bundled/signin/signin_utils.h"
 #import "ios/chrome/browser/device_orientation/ui_bundled/scoped_force_portrait_orientation.h"
 #import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
-#import "ios/chrome/browser/first_run/coordinator/first_run_coordinator.h"
 #import "ios/chrome/browser/first_run/coordinator/first_run_post_action_provider.h"
-#import "ios/chrome/browser/first_run/coordinator/first_run_screen_provider.h"
-#import "ios/chrome/browser/first_run/guided_tour/coordinator/guided_tour_coordinator.h"
-#import "ios/chrome/browser/first_run/guided_tour/coordinator/guided_tour_promo_coordinator.h"
+#import "ios/chrome/browser/first_run/public/features.h"
 #import "ios/chrome/browser/safari_data_import/public/safari_data_import_entry_point.h"
 #import "ios/chrome/browser/safari_data_import/public/safari_data_import_ui_handler.h"
 #import "ios/chrome/browser/scoped_ui_blocker/ui_bundled/scoped_ui_blocker.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state_observer.h"
-#import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
-#import "ios/chrome/browser/shared/model/browser/browser_provider.h"
 #import "ios/chrome/browser/shared/model/browser/browser_provider_interface.h"
+#import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
-#import "ios/chrome/browser/shared/public/commands/guided_tour_commands.h"
+#import "ios/chrome/browser/shared/public/commands/new_tab_page_commands.h"
 #import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/commands/synced_set_up_commands.h"
-#import "ios/chrome/browser/shared/public/commands/tab_grid_commands.h"
-#import "ios/chrome/browser/shared/public/commands/tab_grid_toolbar_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
-#import "ios/chrome/browser/signin/model/signin_util.h"
 #import "ios/chrome/browser/synced_set_up/public/synced_set_up_metrics.h"
-#import "ios/chrome/browser/synced_set_up/utils/utils.h"
+#import "ios/chrome/browser/synced_set_up/public/synced_set_up_utils.h"
 
-namespace first_run {
-
-// Helper class used to access the passkey needed to call
-// MetricsService::StartOutOfBandUploadIfPossible().
-class FirstRunProfileAgentMetricsHelper final {
- public:
-  FirstRunProfileAgentMetricsHelper() {}
-  ~FirstRunProfileAgentMetricsHelper() {}
-
-  // Triggers an UMA metrics log upload.
-  void StartOutOfBandUploadIfPossible() {
-    metrics::MetricsService* metrics_service =
-        GetApplicationContext()->GetMetricsService();
-    // MetricsService can be nil for TestingApplicationContext.
-    if (metrics_service) {
-      metrics_service->StartOutOfBandUploadIfPossible(
-          metrics::MetricsService::OutOfBandUploadPasskey());
-    }
-  }
-};
-
-}  // namespace first_run
-
-namespace {
-
-// Metrics logged for the Guided Tour.
-const char kGuidedTourPromoResultHistogram[] = "IOS.GuidedTour.Promo.DidAccept";
-const char kGuidedTourStepDidFinishHistogram[] = "IOS.GuidedTour.DidFinishStep";
-
-}  // namespace
-
-@interface FirstRunProfileAgent () <FirstRunCoordinatorDelegate,
-                                    GuidedTourCoordinatorDelegate,
-                                    GuidedTourPromoCoordinatorDelegate,
-                                    SafariDataImportUIHandler,
+@interface FirstRunProfileAgent () <SafariDataImportUIHandler,
                                     SceneStateObserver>
 
 @end
@@ -90,23 +49,10 @@ const char kGuidedTourStepDidFinishHistogram[] = "IOS.GuidedTour.DidFinishStep";
   // The scene that is chosen for presenting the FRE on.
   SceneState* _presentingSceneState;
 
-  // Coordinator of the First Run UI.
-  FirstRunCoordinator* _firstRunCoordinator;
-
   // Provider for actions that should be completed after the first run screens.
   // Lazy loaded after the screens complete presentation.
   FirstRunPostActionProvider* _postActionsProvider;
   BOOL _postActionsCompleted;
-
-  // Coordinator for the Guided Tour Promo.
-  GuidedTourPromoCoordinator* _guidedTourPromoCoordinator;
-
-  // Coordinator for the first step of the guided tour.
-  GuidedTourCoordinator* _guidedTourCoordinator;
-
-  // The current step in the guided tour. nullopt if the tour is not in
-  // progress.
-  std::optional<GuidedTourStep> _currentGuidedTourStep;
 
   // Used to force the device orientation in portrait mode on iPhone.
   std::unique_ptr<ScopedForcePortraitOrientation> _scopedForceOrientation;
@@ -117,79 +63,14 @@ const char kGuidedTourStepDidFinishHistogram[] = "IOS.GuidedTour.DidFinishStep";
 
 - (void)dealloc {
   CHECK(!_firstRunUIBlocker, base::NotFatalUntil::M155);
-  CHECK(!_firstRunCoordinator, base::NotFatalUntil::M155);
-  CHECK(!_guidedTourPromoCoordinator, base::NotFatalUntil::M155);
-  CHECK(!_guidedTourCoordinator, base::NotFatalUntil::M155);
   CHECK(!_scopedForceOrientation, base::NotFatalUntil::M155);
   CHECK(!_displayLock, base::NotFatalUntil::M155);
-}
-
-#pragma mark - Public
-
-- (void)tabGridWasPresented {
-  if (_currentGuidedTourStep == GuidedTourStep::kTabGridIncognito) {
-    id<TabGridToolbarCommands> handler =
-        HandlerForProtocol([self commandDispatcher], TabGridToolbarCommands);
-    __weak FirstRunProfileAgent* weakSelf = self;
-    ProceduralBlock completion = ^{
-      [weakSelf showLongPressStep];
-    };
-    [handler showGuidedTourIncognitoStepWithDismissalCompletion:completion];
-  }
-}
-
-- (void)stopGuidedTour {
-  // If guided tour promo is showing, count this as a dismissal.
-  if (_guidedTourPromoCoordinator) {
-    [self dismissGuidedTourPromo];
-    return;
-  }
-  if (!_currentGuidedTourStep) {
-    return;
-  }
-
-  switch (_currentGuidedTourStep.value()) {
-    case GuidedTourStep::kNTP: {
-      id<GuidedTourCommands> handler =
-          HandlerForProtocol([self commandDispatcher], GuidedTourCommands);
-      [handler stepCompleted:GuidedTourStep::kNTP];
-
-      [_guidedTourCoordinator stop];
-      _guidedTourCoordinator = nil;
-      break;
-    }
-    // Both tab grid steps are exited in the same way.
-    case GuidedTourStep::kTabGridIncognito:
-    case GuidedTourStep::kTabGridTabGroup: {
-      id<TabGridToolbarCommands> tabGridToolbarHandler =
-          HandlerForProtocol([self commandDispatcher], TabGridToolbarCommands);
-      [tabGridToolbarHandler hideTabGridToolbarGuidedTour];
-      break;
-    }
-    case GuidedTourStep::kTabGridLongPress: {
-      id<TabGridCommands> tabGridHandler =
-          HandlerForProtocol([self commandDispatcher], TabGridCommands);
-      [tabGridHandler hideTabGridGuidedTour];
-      break;
-    }
-  }
-
-  _currentGuidedTourStep = std::nullopt;
 }
 
 #pragma mark - SceneStateObserver
 
 - (void)sceneStateDidDisableUI:(SceneState*)sceneState {
   [self releaseUILocks];
-
-  [_guidedTourCoordinator stop];
-  _guidedTourCoordinator = nil;
-
-  [_guidedTourPromoCoordinator stopWithCompletion:nil];
-  _guidedTourPromoCoordinator = nil;
-
-  [_firstRunCoordinator stop];
-  _firstRunCoordinator = nil;
 
   [sceneState removeObserver:self];
   _presentingSceneState = nil;
@@ -206,11 +87,12 @@ const char kGuidedTourStepDidFinishHistogram[] = "IOS.GuidedTour.DidFinishStep";
 
   AppState* appState = profileState.appState;
   if (appState.startupInformation.isFirstRun) {
-    _scopedForceOrientation = ForcePortraitOrientationOnIphone(appState);
+    _scopedForceOrientation =
+        std::make_unique<ScopedForcePortraitOrientation>(appState);
+
     if (IsBestOfAppFREEnabled()) {
-      id<BrowserProvider> presentingInterface =
-          _presentingSceneState.browserProviderInterface.currentBrowserProvider;
-      Browser* browser = presentingInterface.browser;
+      Browser* browser =
+          _presentingSceneState.browserProviderInterface.currentBrowser;
       feature_engagement::Tracker* engagementTracker =
           feature_engagement::TrackerFactory::GetForProfile(
               browser->GetProfile()->GetOriginalProfile());
@@ -251,72 +133,6 @@ const char kGuidedTourStepDidFinishHistogram[] = "IOS.GuidedTour.DidFinishStep";
   [self showFirstRunUI];
 }
 
-#pragma mark - GuidedTourCoordinatorDelegate
-
-- (void)stepCompleted:(GuidedTourStep)step {
-  CHECK(_currentGuidedTourStep);
-  CHECK_EQ(step, _currentGuidedTourStep.value());
-  if (step == GuidedTourStep::kNTP) {
-    [_guidedTourCoordinator stop];
-    _guidedTourCoordinator = nil;
-
-    _currentGuidedTourStep = GuidedTourStep::kTabGridIncognito;
-    id<SceneCommands> sceneHandler =
-        HandlerForProtocol([self commandDispatcher], SceneCommands);
-    [sceneHandler displayTabGridInMode:TabGridOpeningMode::kRegular];
-  }
-}
-
-- (void)nextTappedForStep:(GuidedTourStep)step {
-  base::UmaHistogramEnumeration(kGuidedTourStepDidFinishHistogram, step);
-  if (IsManualUploadForBestOfAppEnabled()) {
-    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(^{
-          first_run::FirstRunProfileAgentMetricsHelper metricsHelper;
-          metricsHelper.StartOutOfBandUploadIfPossible();
-        }));
-  }
-  if (step == GuidedTourStep::kNTP) {
-    id<GuidedTourCommands> handler =
-        HandlerForProtocol([self commandDispatcher], GuidedTourCommands);
-    [handler stepCompleted:GuidedTourStep::kNTP];
-  }
-}
-
-#pragma mark - GuidedTourPromoCoordinatorDelegate
-
-- (void)dismissGuidedTourPromo {
-  [_guidedTourPromoCoordinator stopWithCompletion:nil];
-  _guidedTourPromoCoordinator = nil;
-  [self guidedTourCompleted];
-  [self logGuidedTourPromoResult:NO];
-}
-
-- (void)startGuidedTour {
-  _currentGuidedTourStep = GuidedTourStep::kNTP;
-  [_postActionsProvider setGuidedTourStarted:YES];
-  __weak FirstRunProfileAgent* weakSelf = self;
-  ProceduralBlock completion = ^{
-    [weakSelf showNTPStep];
-  };
-  [_guidedTourPromoCoordinator stopWithCompletion:completion];
-  _guidedTourPromoCoordinator = nil;
-  [self logGuidedTourPromoResult:YES];
-}
-
-#pragma mark - FirstRunCoordinatorDelegate
-
-- (void)didFinishFirstRun {
-  DCHECK_EQ(self.profileState.initStage, ProfileInitStage::kFirstRun);
-  __weak FirstRunProfileAgent* weakSelf = self;
-  ProceduralBlock completion = ^{
-    [weakSelf performNextPostFirstRunAction];
-  };
-  [_firstRunCoordinator stopWithCompletion:completion];
-  _firstRunCoordinator = nil;
-  [self.profileState queueTransitionToNextInitStage];
-}
-
 #pragma mark - SafariDataImportUIHandler
 
 - (void)safariDataImportDidDismiss {
@@ -327,22 +143,50 @@ const char kGuidedTourStepDidFinishHistogram[] = "IOS.GuidedTour.DidFinishStep";
 
 // Command dispatcher for the presenting scene state.
 - (CommandDispatcher*)commandDispatcher {
-  id<BrowserProvider> presentingInterface =
-      _presentingSceneState.browserProviderInterface.currentBrowserProvider;
-  Browser* browser = presentingInterface.browser;
-  return browser->GetCommandDispatcher();
+  Browser* browser =
+      _presentingSceneState.browserProviderInterface.currentBrowser;
+  return browser ? browser->GetCommandDispatcher() : nil;
 }
 
 // Returns the original (i.e., not off-the-record) profile associated with the
 // current browser. May return nullptr.
 - (ProfileIOS*)originalProfile {
-  id<BrowserProvider> presentingInterface =
-      _presentingSceneState.browserProviderInterface.currentBrowserProvider;
-  Browser* browser = presentingInterface.browser;
+  Browser* browser =
+      _presentingSceneState.browserProviderInterface.currentBrowser;
   if (!browser || !browser->GetProfile()) {
     return nullptr;
   }
   return browser->GetProfile()->GetOriginalProfile();
+}
+
+// Presents any follow up promos after the first run experience is finished and
+// dismissed.
+- (void)maybePresentPostFREPromos {
+  ProfileIOS* profile = [self originalProfile];
+  if (!profile) {
+    return;
+  }
+
+  if (profile->GetPrefs() &&
+      profile->GetPrefs()->GetBoolean(prefs::kAppStoreGeminiPromoTriggered)) {
+    // If first run started due to app store external action, do not show
+    // any follow up IPH.
+    return;
+  }
+
+  CommandDispatcher* dispatcher = [self commandDispatcher];
+  if (!dispatcher) {
+    return;
+  }
+
+  if (IsBestOfAppLensAnimatedPromoEnabled()) {
+    // Present the Lens entrypoint IPH.
+    [HandlerForProtocol(dispatcher, NewTabPageCommands) presentLensIconBubble];
+  } else {
+    // Present feed swipe IPH.
+    [HandlerForProtocol(dispatcher, NewTabPageCommands)
+        presentFeedSwipeFirstRunBubble];
+  }
 }
 
 // Handles the First Run stage of app startup.
@@ -372,34 +216,30 @@ const char kGuidedTourStepDidFinishHistogram[] = "IOS.GuidedTour.DidFinishStep";
   // UI.
   DCHECK(_presentingSceneState);
 
-  ProfileIOS* profile = [self originalProfile];
-  CHECK(profile);
-
   DCHECK(!_firstRunUIBlocker);
-  _firstRunUIBlocker = std::make_unique<ScopedUIBlocker>(_presentingSceneState);
+  _firstRunUIBlocker = ScopedUIBlocker::ProfileScoped(_presentingSceneState);
 
-  // TODO(crbug.com/343699504): Remove pre-fetching capabilities once these are
-  // loaded in iSL.
-  RunSystemCapabilitiesPrefetch(signin::GetIdentitiesOnDevice(profile));
+  __weak __typeof(self) weakSelf = self;
+  id<SceneCommands> sceneHandler =
+      HandlerForProtocol([self commandDispatcher], SceneCommands);
+  [sceneHandler showFirstRunUIWithCompletion:^{
+    [weakSelf firstRunUIDidFinish];
+  }];
+}
 
-  FirstRunScreenProvider* provider =
-      [[FirstRunScreenProvider alloc] initForProfile:profile];
-  UIViewController* baseViewController =
-      _presentingSceneState.browserProviderInterface.currentBrowserProvider
-          .viewController;
-  Browser* mainBrowser = _presentingSceneState.browserProviderInterface
-                             .mainBrowserProvider.browser;
-  _firstRunCoordinator =
-      [[FirstRunCoordinator alloc] initWithBaseViewController:baseViewController
-                                                      browser:mainBrowser
-                                               screenProvider:provider];
-  _firstRunCoordinator.delegate = self;
-  [_firstRunCoordinator start];
+// Handles the completion of the First Run UI.
+- (void)firstRunUIDidFinish {
+  DCHECK_EQ(self.profileState.initStage, ProfileInitStage::kFirstRun);
+  [self.profileState queueTransitionToNextInitStage];
+  [self performNextPostFirstRunAction];
 }
 
 // Helper method that performs actions sequentially after the FRE screens are
 // finished presenting.
 - (void)performNextPostFirstRunAction {
+  if (_postActionsCompleted || !_presentingSceneState) {
+    return;
+  }
   if (!_postActionsProvider) {
     PrefService* prefService = [self profilePrefs];
     _postActionsProvider =
@@ -417,6 +257,9 @@ const char kGuidedTourStepDidFinishHistogram[] = "IOS.GuidedTour.DidFinishStep";
       break;
     case kStepsCompleted:
       _postActionsCompleted = YES;
+      if (first_run::IsPostFREIphInProfileAgentEnabled()) {
+        [self maybePresentPostFREPromos];
+      }
       [self releaseUILocks];
       if (self.profileState.initStage >= ProfileInitStage::kFirstRun) {
         [self.profileState removeAgent:self];
@@ -426,7 +269,6 @@ const char kGuidedTourStepDidFinishHistogram[] = "IOS.GuidedTour.DidFinishStep";
     case kHistorySync:
     case kDefaultBrowserPromo:
     case kChoice:
-    case kDockingPromo:
     case kBestFeatures:
     case kLensInteractivePromo:
     case kLensAnimatedPromo:
@@ -437,63 +279,17 @@ const char kGuidedTourStepDidFinishHistogram[] = "IOS.GuidedTour.DidFinishStep";
 
 // Shows the initial prompt for the Guided Tour promo.
 - (void)showGuidedTourPrompt {
-  if (_guidedTourPromoCoordinator) {
-    return;
-  }
-  id<BrowserProvider> presentingInterface =
-      _presentingSceneState.browserProviderInterface.currentBrowserProvider;
-  Browser* browser = presentingInterface.browser;
-  _guidedTourPromoCoordinator = [[GuidedTourPromoCoordinator alloc]
-      initWithBaseViewController:presentingInterface.viewController
-                         browser:browser];
-  _guidedTourPromoCoordinator.delegate = self;
-  [_guidedTourPromoCoordinator start];
+  __weak __typeof(self) weakSelf = self;
+  id<SceneCommands> sceneHandler =
+      HandlerForProtocol([self commandDispatcher], SceneCommands);
+  [sceneHandler showGuidedTourWithCompletion:^(BOOL guidedTourStarted) {
+    [weakSelf guidedTourDidFinishWithTourStarted:guidedTourStarted];
+  }];
 }
 
-// Shows the New Tab Page step of the Guided Tour.
-- (void)showNTPStep {
-  _currentGuidedTourStep = GuidedTourStep::kNTP;
-  id<GuidedTourCommands> handler =
-      HandlerForProtocol([self commandDispatcher], GuidedTourCommands);
-  [handler highlightViewInStep:GuidedTourStep::kNTP];
-
-  id<BrowserProvider> presentingInterface =
-      _presentingSceneState.browserProviderInterface.currentBrowserProvider;
-  _guidedTourCoordinator = [[GuidedTourCoordinator alloc]
-            initWithStep:GuidedTourStep::kNTP
-      baseViewController:presentingInterface.viewController
-                 browser:presentingInterface.browser
-                delegate:self];
-  [_guidedTourCoordinator start];
-}
-
-// Shows the Long Press step of the Guided Tour in the tab grid..
-- (void)showLongPressStep {
-  _currentGuidedTourStep = GuidedTourStep::kTabGridLongPress;
-  __weak FirstRunProfileAgent* weakSelf = self;
-  ProceduralBlock completion = ^{
-    [weakSelf showTabGroupStep];
-  };
-  id<TabGridCommands> handler =
-      HandlerForProtocol([self commandDispatcher], TabGridCommands);
-  [handler showGuidedTourLongPressStepWithDismissalCompletion:completion];
-}
-
-// Shows the Tab Group step of the Guided Tour in the tab grid.
-- (void)showTabGroupStep {
-  _currentGuidedTourStep = GuidedTourStep::kTabGridTabGroup;
-  id<TabGridToolbarCommands> handler =
-      HandlerForProtocol([self commandDispatcher], TabGridToolbarCommands);
-  __weak FirstRunProfileAgent* weakSelf = self;
-  ProceduralBlock completion = ^{
-    [weakSelf guidedTourCompleted];
-  };
-  [handler showGuidedTourTabGroupStepWithDismissalCompletion:completion];
-}
-
-// Called when the Guided Tour flow is completed.
-- (void)guidedTourCompleted {
-  _currentGuidedTourStep = std::nullopt;
+// Handles the completion of the Guided Tour flow.
+- (void)guidedTourDidFinishWithTourStarted:(BOOL)guidedTourStarted {
+  [_postActionsProvider setGuidedTourStarted:guidedTourStarted];
   [self releaseUILocks];
   [self performNextPostFirstRunAction];
 }
@@ -507,24 +303,11 @@ const char kGuidedTourStepDidFinishHistogram[] = "IOS.GuidedTour.DidFinishStep";
                                         withUIHandler:self];
 }
 
-// Logs the user decision for the Guided Tour promo.
-- (void)logGuidedTourPromoResult:(BOOL)didAccept {
-  base::UmaHistogramBoolean(kGuidedTourPromoResultHistogram, didAccept);
-  if (IsManualUploadForBestOfAppEnabled()) {
-    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(^{
-          first_run::FirstRunProfileAgentMetricsHelper metricsHelper;
-          metricsHelper.StartOutOfBandUploadIfPossible();
-        }));
-  }
-}
-
 // Release UI locks that prohibits orientation change, more IPHs and overlays.
 - (void)releaseUILocks {
   _displayLock.reset();
   _scopedForceOrientation.reset();
   _firstRunUIBlocker.reset();
-  _scopedForceOrientation.reset();
 }
 
 // Returns the profile pref service for the original (i.e., not off-the-record)

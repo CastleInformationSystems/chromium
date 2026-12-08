@@ -15,8 +15,6 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.ResolveInfo;
 import android.view.View;
 
-import androidx.test.filters.SmallTest;
-
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -39,8 +37,8 @@ import org.chromium.chrome.browser.share.share_sheet.ShareSheetLinkToggleCoordin
 import org.chromium.chrome.browser.share.share_sheet.ShareSheetLinkToggleMetricsHelper.LinkToggleMetricsDetails;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.share.ShareParams;
-import org.chromium.components.dom_distiller.core.DomDistillerUrlUtils;
-import org.chromium.components.dom_distiller.core.DomDistillerUrlUtilsJni;
+import org.chromium.components.web_distiller.core.WebDistillerUrlUtils;
+import org.chromium.components.web_distiller.core.WebDistillerUrlUtilsJni;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.url.GURL;
@@ -59,7 +57,7 @@ public class ShareSheetUsageRankingHelperTest {
     private static final String MOCK_URL = JUnitTestGURLs.EXAMPLE_URL.getSpec();
 
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
-    @Mock private DomDistillerUrlUtils.Natives mDistillerUrlUtilsJniMock;
+    @Mock private WebDistillerUrlUtils.Natives mDistillerUrlUtilsJniMock;
     @Mock private BottomSheetController mBottomSheetController;
     @Mock private ShareSheetBottomSheetContent mBottomSheet;
     @Mock private ShareSheetPropertyModelBuilder mPropertyModelBuilder;
@@ -71,15 +69,15 @@ public class ShareSheetUsageRankingHelperTest {
     private Activity mActivity;
     private ShareParams mParams;
     private ShareSheetUsageRankingHelper mShareSheetUsageRankingHelper;
-    private final @LinkGeneration int mLinkGenerationStatusForMetrics = LinkGeneration.MAX;
+    private final @LinkGeneration int mLinkGenerationStatusForMetrics = LinkGeneration.COUNT;
     private final LinkToggleMetricsDetails mLinkToggleMetricsDetails =
             new LinkToggleMetricsDetails(LinkToggleState.COUNT, DetailedContentType.NOT_SPECIFIED);
 
     @Before
     public void setUp() {
-        DomDistillerUrlUtilsJni.setInstanceForTesting(mDistillerUrlUtilsJniMock);
+        WebDistillerUrlUtilsJni.setInstanceForTesting(mDistillerUrlUtilsJniMock);
 
-        mActivity = Robolectric.setupActivity(Activity.class);
+        mActivity = Robolectric.buildActivity(Activity.class).setup().get();
         when(mWindow.getActivity()).thenReturn(new WeakReference<>(mActivity));
         when(mWindow.getUnownedUserDataHost()).thenReturn(new UnownedUserDataHost());
         when(mDistillerUrlUtilsJniMock.getOriginalUrlFromDistillerUrl(anyString()))
@@ -103,7 +101,6 @@ public class ShareSheetUsageRankingHelperTest {
     }
 
     @Test
-    @SmallTest
     public void testCreateThirdPartyPropertyModelsFromUsageRanking() throws TimeoutException {
         List<String> targets = new ArrayList<>();
         targets.add("$more");
@@ -137,7 +134,6 @@ public class ShareSheetUsageRankingHelperTest {
     }
 
     @Test
-    @SmallTest
     public void testClickMoreRemovesCallback() throws TimeoutException {
         List<String> targets = new ArrayList<>();
         targets.add("$more");
@@ -175,7 +171,6 @@ public class ShareSheetUsageRankingHelperTest {
     }
 
     @Test
-    @SmallTest
     public void testFilteringRemovesCtsShims() {
         List<ResolveInfo> infos =
                 List.of(

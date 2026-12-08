@@ -11,50 +11,54 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "base/base_paths.h"
+#include "base/check.h"
 #include "base/command_line.h"
-#include "base/compiler_specific.h"
+#include "base/containers/flat_set.h"
 #include "base/environment.h"
+#include "base/feature_list.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/safe_base_name.h"
 #include "base/i18n/file_util_icu.h"
 #include "base/logging.h"
-#include "base/memory/ref_counted_memory.h"
 #include "base/nix/xdg_util.h"
+#include "base/no_destructor.h"
 #include "base/notimplemented.h"
 #include "base/path_service.h"
-#include "base/posix/eintr_wrapper.h"
-#include "base/process/kill.h"
 #include "base/process/launch.h"
 #include "base/strings/strcat.h"
-#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/threading/scoped_blocking_call.h"
-#include "base/threading/thread.h"
 #include "base/threading/thread_restrictions.h"
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/browser/shell_integration.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/web_applications/os_integration/web_app_shortcut.h"
 #include "chrome/browser/web_applications/web_app_helpers.h"
 #include "chrome/common/buildflags.h"
 #include "chrome/common/channel_info.h"
 #include "chrome/common/chrome_constants.h"
+#include "chrome/common/chrome_paths_internal.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/grit/branded_strings.h"
-#include "chrome/grit/chrome_unscaled_resources.h"
 #include "components/version_info/version_info.h"
+#include "content/public/browser/browser_thread.h"
+#include "third_party/blink/public/common/manifest/manifest_util.h"
 #include "third_party/libxml/chromium/xml_writer.h"
 #include "third_party/re2/src/re2/re2.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -75,6 +79,22 @@ namespace {
 const char kXdgSettings[] = "xdg-settings";
 const char kXdgSettingsDefaultBrowser[] = "default-web-browser";
 const char kXdgSettingsDefaultSchemeHandler[] = "default-url-scheme-handler";
+const char kWebAppDesktopIdPrefixEnvVar[] = "CHROME_WEB_APP_DESKTOP_ID_PREFIX";
+
+// Paths of profiles for which a desktop entry with the profile's per-profile
+// desktop entry ID is known to be installed. Only accessed on the UI thread.
+base::flat_set<base::FilePath>& ProfilesWithInstalledDesktopEntry() {
+  static base::NoDestructor<base::flat_set<base::FilePath>> profiles;
+  return *profiles;
+}
+
+base::RepeatingCallbackList<void(const base::FilePath&)>&
+PerProfileDesktopEntryChangedCallbacks() {
+  static base::NoDestructor<
+      base::RepeatingCallbackList<void(const base::FilePath&)>>
+      callbacks;
+  return *callbacks;
+}
 
 #if defined(USE_GLIB)
 struct GKeyFileDataDeleter {
@@ -100,47 +120,8 @@ std::string GetFileContents(GKeyFile* key_file) {
 }
 #endif
 
-// Utility function to get the path to the version of a script shipped with
-// Chrome. |script| gives the name of the script. |chrome_version| returns the
-// path to the Chrome version of the script, and the return value of the
-// function is true if the function is successful and the Chrome version is
-// not the script found on the PATH.
-bool GetChromeVersionOfScript(const std::string& script,
-                              std::string* chrome_version) {
-  // Get the path to the Chrome version.
-  base::FilePath chrome_dir;
-  if (!base::PathService::Get(base::DIR_EXE, &chrome_dir))
-    return false;
-
-  base::FilePath chrome_version_path = chrome_dir.Append(script);
-  *chrome_version = chrome_version_path.value();
-
-  // Check if this is different to the one on path.
-  std::vector<std::string> argv;
-  argv.push_back("which");
-  argv.push_back(script);
-  std::string path_version;
-  if (base::GetAppOutput(base::CommandLine(argv), &path_version)) {
-    // Remove trailing newline
-    path_version.erase(path_version.length() - 1, 1);
-    base::FilePath path_version_path(path_version);
-    return (chrome_version_path != path_version_path);
-  }
-  return false;
-}
-
-// Value returned by xdg-settings if it can't understand our request.
-const int EXIT_XDG_SETTINGS_SYNTAX_ERROR = 1;
-
 // We delegate the difficulty of setting the default browser and default url
 // scheme handler in Linux desktop environments to an xdg utility, xdg-settings.
-
-// When calling this script we first try to use the script on PATH. If that
-// fails we then try to use the script that we have included. This gives
-// scripts on the system priority over ours, as distribution vendors may have
-// tweaked the script, but still allows our copy to be used if the script on the
-// system fails, as the system copy may be missing capabilities of the Chrome
-// copy.
 
 // If |scheme| is empty this function sets Chrome as the default browser,
 // otherwise it sets Chrome as the default handler application for |scheme|.
@@ -163,11 +144,6 @@ bool SetDefaultWebClient(const std::string& scheme) {
 
   int exit_code;
   bool ran_ok = LaunchXdgUtility(argv, &exit_code);
-  if (ran_ok && exit_code == EXIT_XDG_SETTINGS_SYNTAX_ERROR) {
-    if (GetChromeVersionOfScript(kXdgSettings, &argv[0])) {
-      ran_ok = LaunchXdgUtility(argv, &exit_code);
-    }
-  }
 
   return ran_ok && exit_code == EXIT_SUCCESS;
 #endif
@@ -201,12 +177,6 @@ shell_integration::DefaultWebClientState GetIsDefaultWebClient(
   int success_code;
   bool ran_ok = base::GetAppOutputWithExitCode(base::CommandLine(argv), &reply,
                                                &success_code);
-  if (ran_ok && success_code == EXIT_XDG_SETTINGS_SYNTAX_ERROR) {
-    if (GetChromeVersionOfScript(kXdgSettings, &argv[0])) {
-      ran_ok = base::GetAppOutputWithExitCode(base::CommandLine(argv), &reply,
-                                              &success_code);
-    }
-  }
 
   if (!ran_ok || success_code != EXIT_SUCCESS) {
     // xdg-settings failed: we can't determine or set the default browser.
@@ -237,15 +207,20 @@ std::string GetDesktopBaseName(const std::string& desktop_file_name) {
 std::string QuoteArgForDesktopFileExec(const std::string& arg) {
   // http://standards.freedesktop.org/desktop-entry-spec/latest/ar01s06.html
 
+  // Literal % characters must be escaped as %%.
+  std::string arg_copy = arg;
+  RE2::GlobalReplace(&arg_copy, "%", "%%");
+
   // Quoting is only necessary if the argument has a reserved character.
-  if (arg.find_first_of(" \t\n\"'\\><~|&;$*?#()`") == std::string::npos)
-    return arg;  // No quoting necessary.
+  if (arg_copy.find_first_of(" \t\n\"'\\><~|&;$*?#()`") == std::string::npos) {
+    return arg_copy;  // No quoting necessary.
+  }
 
   std::string quoted = "\"";
-  for (size_t i = 0; i < arg.size(); ++i) {
+  for (size_t i = 0; i < arg_copy.size(); ++i) {
     // Note that the set of backslashed characters is smaller than the
     // set of reserved characters.
-    switch (arg[i]) {
+    switch (arg_copy[i]) {
       case '"':
       case '`':
       case '$':
@@ -253,7 +228,7 @@ std::string QuoteArgForDesktopFileExec(const std::string& arg) {
         quoted += '\\';
         break;
     }
-    quoted += arg[i];
+    quoted += arg_copy[i];
   }
   quoted += '"';
 
@@ -281,7 +256,6 @@ std::string QuoteCommandLineForDesktopFileExec(
 
 #if defined(USE_GLIB)
 const char kDesktopEntry[] = "Desktop Entry";
-const char kXdgOpenShebang[] = "#!/usr/bin/env xdg-open";
 
 void SetActionsForDesktopApplication(
     const base::CommandLine& command_line,
@@ -305,8 +279,6 @@ void SetActionsForDesktopApplication(
                           info.name.c_str());
 
     std::string launch_url_str = info.exec_launch_url.spec();
-    // Escape % as %%.
-    RE2::GlobalReplace(&launch_url_str, "%", "%%");
     base::CommandLine current_cmd(command_line);
     current_cmd.AppendSwitchASCII(switches::kAppLaunchUrlForShortcutsMenuItem,
                                   launch_url_str);
@@ -423,13 +395,88 @@ std::string GetWMClassFromAppName(std::string app_name) {
 
 std::string GetXdgAppIdForWebApp(std::string app_name,
                                  const base::FilePath& profile_path) {
+  CHECK(!app_name.empty());
+  CHECK(!profile_path.empty());
   auto remainder = base::RemovePrefix(app_name, web_app::kCrxAppPrefix);
   if (remainder) {
     app_name = std::string(*remainder);
   }
-  return GetDesktopBaseName(
+  std::string app_id = GetDesktopBaseName(
       web_app::GetAppDesktopShortcutFilename(profile_path, app_name)
           .AsUTF8Unsafe());
+
+  std::unique_ptr<base::Environment> env = base::Environment::Create();
+  std::optional<std::string> desktop_id_prefix =
+      env->GetVar(kWebAppDesktopIdPrefixEnvVar);
+  if (desktop_id_prefix.has_value()) {
+    app_id.insert(0, desktop_id_prefix.value());
+  }
+
+  return app_id;
+}
+
+std::string GetPerProfileDesktopId(const base::FilePath& profile_path) {
+  base::FilePath default_user_data_dir;
+  if (!chrome::GetDefaultUserDataDirectory(&default_user_data_dir)) {
+    return std::string();
+  }
+  base::Environment env;
+  return internal::GetPerProfileDesktopId(profile_path, default_user_data_dir,
+                                          chrome::GetDesktopName(&env));
+}
+
+std::string GetInstalledPerProfileDesktopId(
+    const base::FilePath& profile_path) {
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M163);
+  if (!base::FeatureList::IsEnabled(features::kLinuxPerProfileAppId) ||
+      !ProfilesWithInstalledDesktopEntry().contains(profile_path)) {
+    return std::string();
+  }
+  return GetPerProfileDesktopId(profile_path);
+}
+
+void SetPerProfileDesktopEntryInstalled(const base::FilePath& profile_path,
+                                        bool installed) {
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M163);
+  const bool changed =
+      installed
+          ? ProfilesWithInstalledDesktopEntry().insert(profile_path).second
+          : ProfilesWithInstalledDesktopEntry().erase(profile_path) > 0;
+  if (changed) {
+    PerProfileDesktopEntryChangedCallbacks().Notify(profile_path);
+  }
+}
+
+base::CallbackListSubscription RegisterPerProfileDesktopEntryChangedCallback(
+    base::RepeatingCallback<void(const base::FilePath&)> callback) {
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M163);
+  return PerProfileDesktopEntryChangedCallbacks().Add(std::move(callback));
+}
+
+void DetectInstalledPerProfileDesktopEntries(
+    const std::vector<base::FilePath>& profile_paths) {
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M163);
+  if (!base::FeatureList::IsEnabled(features::kLinuxPerProfileAppId)) {
+    return;
+  }
+  base::ScopedBlockingCall scoped_blocking_call(FROM_HERE,
+                                                base::BlockingType::MAY_BLOCK);
+  base::Environment env;
+  const std::vector<base::FilePath> search_paths =
+      base::nix::GetXDGDataSearchLocations(&env);
+  for (const base::FilePath& profile_path : profile_paths) {
+    const std::string desktop_id = GetPerProfileDesktopId(profile_path);
+    if (desktop_id.empty()) {
+      continue;
+    }
+    const base::FilePath desktop_file(desktop_id + ".desktop");
+    const bool installed =
+        std::ranges::any_of(search_paths, [&](const base::FilePath& dir) {
+          return base::PathExists(
+              dir.Append("applications").Append(desktop_file));
+        });
+    SetPerProfileDesktopEntryInstalled(profile_path, installed);
+  }
 }
 
 namespace internal {
@@ -498,6 +545,30 @@ std::string GetProgramClassClass(const base::CommandLine& command_line,
   return desktop_base_name;
 }
 
+std::string GetPerProfileDesktopId(const base::FilePath& profile_path,
+                                   const base::FilePath& default_user_data_dir,
+                                   const std::string& desktop_file_name) {
+  // Like the AppUserModelID on Windows, the default profile in the default
+  // user data directory keeps the browser's main identity. This keeps pinned
+  // launchers and user-defined window manager rules working for the common
+  // single-profile case.
+  if (profile_path.empty() || profile_path.DirName() != default_user_data_dir ||
+      profile_path.BaseName().value() == chrome::kInitialProfile) {
+    return std::string();
+  }
+  // The ID is used as a .desktop file name, X11 WM_CLASS res_name (a Latin-1
+  // string) and Wayland app_id. None of these limit the length, but profile
+  // directory names are arbitrary with --profile-directory, so restrict them
+  // to the characters that are valid in D-Bus names, which the desktop entry
+  // spec recommends for desktop entry IDs. Spaces in particular break
+  // xdg-desktop-menu (see https://bugs.freedesktop.org/show_bug.cgi?id=66605).
+  std::string profile_id = profile_path.BaseName().value();
+  std::ranges::replace_if(
+      profile_id,
+      [](char c) { return !base::IsAsciiAlphaNumeric(c) && c != '-'; }, '_');
+  return base::StrCat({GetDesktopBaseName(desktop_file_name), "-", profile_id});
+}
+
 }  // namespace internal
 
 std::string GetProgramClassName() {
@@ -520,6 +591,69 @@ std::string GetIconName() {
 #endif
 }
 
+base::FilePath GetSnapRealHome(base::Environment* env) {
+  CHECK(env);
+  if (base::nix::GetAppSandbox() != base::nix::AppSandbox::kSnap) {
+    return base::FilePath();
+  }
+  base::FilePath real_home(env->GetVar("SNAP_REAL_HOME").value_or(""));
+  if (real_home.empty() || !real_home.IsAbsolute()) {
+    return base::FilePath();
+  }
+  return real_home;
+}
+
+base::FilePath GetHostXDGDataWriteLocation(base::Environment* env) {
+  base::FilePath real_home = GetSnapRealHome(env);
+  if (!real_home.empty()) {
+    return real_home.Append(".local").Append("share");
+  }
+  return base::nix::GetXDGDataWriteLocation(env);
+}
+
+base::FilePath GetHostDesktopDirectory(base::Environment* env) {
+  base::FilePath real_home = GetSnapRealHome(env);
+  if (real_home.empty()) {
+    base::FilePath desktop_path;
+    base::PathService::Get(base::DIR_USER_DESKTOP, &desktop_path);
+    return desktop_path;
+  }
+
+  // Parse XDG_DESKTOP_DIR like xdg_user_dir_lookup() does, but relative to the
+  // real home. Lines look like XDG_DESKTOP_DIR="$HOME/Desktop" or
+  // XDG_DESKTOP_DIR="/absolute/path".
+  std::string contents;
+  if (base::ReadFileToString(
+          real_home.Append(".config").Append("user-dirs.dirs"), &contents)) {
+    for (std::string_view line :
+         base::SplitStringPiece(contents, "\n", base::TRIM_WHITESPACE,
+                                base::SPLIT_WANT_NONEMPTY)) {
+      std::optional<std::string_view> value =
+          base::RemovePrefix(line, "XDG_DESKTOP_DIR=\"");
+      if (!value) {
+        continue;
+      }
+      size_t end = value->find('"');
+      if (end == std::string_view::npos) {
+        continue;
+      }
+      std::string_view path = value->substr(0, end);
+      if (path.starts_with("$HOME")) {
+        std::string_view relative = path.substr(5);
+        if (!relative.empty() && relative[0] != '/') {
+          continue;
+        }
+        relative = base::TrimString(relative, "/", base::TRIM_LEADING);
+        return relative.empty() ? real_home : real_home.Append(relative);
+      }
+      if (path.starts_with('/')) {
+        return base::FilePath(path);
+      }
+    }
+  }
+  return real_home.Append("Desktop");
+}
+
 bool GetExistingShortcutContents(base::Environment* env,
                                  const base::FilePath& desktop_filename,
                                  std::string* output) {
@@ -528,6 +662,13 @@ bool GetExistingShortcutContents(base::Environment* env,
 
   std::vector<base::FilePath> search_paths =
       base::nix::GetXDGDataSearchLocations(env);
+  // In a snap, launchers are installed into the real home, which isn't one of
+  // the XDG data directories. Outside of a snap, this is XDG_DATA_HOME, which
+  // already is the first search path.
+  base::FilePath host_data_dir = GetHostXDGDataWriteLocation(env);
+  if (!std::ranges::contains(search_paths, host_data_dir)) {
+    search_paths.insert(search_paths.begin(), host_data_dir);
+  }
 
   for (std::vector<base::FilePath>::const_iterator i = search_paths.begin();
        i != search_paths.end(); ++i) {
@@ -543,7 +684,8 @@ bool GetExistingShortcutContents(base::Environment* env,
 }
 
 std::optional<base::SafeBaseName> GetUniqueWebShortcutFilename(
-    const std::string& name) {
+    const std::string& name,
+    const base::FilePath& desktop_path) {
   // Use a prefix, because xdg-desktop-menu requires it.
   std::string filename =
       base::StrCat({chrome::kBrowserProcessExecutableName, "-", name});
@@ -556,14 +698,14 @@ std::optional<base::SafeBaseName> GetUniqueWebShortcutFilename(
   CHECK(opt_base_name_no_extension);
   base::FilePath base_name_no_extension = opt_base_name_no_extension->path();
 
-  base::FilePath desktop_path;
-  if (!base::PathService::Get(base::DIR_USER_DESKTOP, &desktop_path)) {
+  if (desktop_path.empty()) {
     return std::nullopt;
   }
 
   // Using DCHECK because this is a slightly expensive check. This should be
   // guaranteed by `ReplaceIllegalCharactersInPath`.
-  DCHECK(base::i18n::IsFilenameLegal(base_name_no_extension.AsUTF16Unsafe()));
+  CHECK(base::i18n::IsFilenameLegal(base_name_no_extension.AsUTF16Unsafe()),
+        base::NotFatalUntil::M162);
 
   base::FilePath filepath =
       desktop_path.Append(base_name_no_extension.AddExtension(".desktop"));
@@ -615,27 +757,33 @@ std::string GetDesktopFileContents(
   base::CommandLine cmd_line = shell_integration::CommandLineArgsForLauncher(
       url, extension_id, profile_path, run_on_os_login_mode);
   cmd_line.SetProgram(chrome_exe_path);
+  const std::string wmclass =
+      extension_id.empty() ? GetWMClassFromAppName(app_name)
+                           : GetXdgAppIdForWebApp(app_name, profile_path);
   return GetDesktopFileContentsForCommand(
-      cmd_line, app_name, url, title, icon_name, categories, mime_type,
+      cmd_line, app_name, url, title, icon_name, wmclass, categories, mime_type,
       no_display, GetDirectLaunchMimeTypeHandler(), std::move(action_info));
 }
 
-std::string GetDesktopFileContentsForCommand(
+namespace {
+
+// Implements GetDesktopFileContentsForCommand(). If `accepts_uris` is true,
+// the Exec key gets a %U placeholder even if there are no MIME types, so that
+// URLs and files dropped onto the launcher are passed to the browser.
+std::string GetDesktopFileContentsForCommandImpl(
     const base::CommandLine& command_line,
     const std::string& app_name,
     const GURL& url,
     const std::u16string& title,
     const std::string& icon_name,
+    const std::string& wmclass,
     const std::string& categories,
     const std::string& mime_type,
     bool no_display,
     std::string_view extra_mime_types,
-    std::set<web_app::DesktopActionInfo> action_info) {
+    std::set<web_app::DesktopActionInfo> action_info,
+    bool accepts_uris) {
 #if defined(USE_GLIB)
-  // Although not required by the spec, Nautilus on Ubuntu Karmic creates its
-  // launchers with an xdg-open shebang. Follow that convention.
-  std::string output_buffer = std::string(kXdgOpenShebang) + "\n";
-
   // See http://standards.freedesktop.org/desktop-entry-spec/latest/
   GKeyFile* key_file = g_key_file_new();
 
@@ -659,6 +807,7 @@ std::string GetDesktopFileContentsForCommand(
   base::CommandLine modified_command_line(command_line);
 
   // Set the "MimeType" key.
+  bool include_U = accepts_uris;
   if (!mime_type.empty() && mime_type.find("\n") == std::string::npos &&
       mime_type.find("\r") == std::string::npos) {
     std::string full_mime_type = mime_type;
@@ -676,12 +825,15 @@ std::string GetDesktopFileContentsForCommand(
     // Note: We only include this parameter if the application is actually able
     // to handle files, to prevent it showing up in the list of all applications
     // which can handle files.
-    modified_command_line.AppendArg("%U");
+    include_U = true;
   }
 
   // Set the "Exec" key.
   std::string final_path =
       QuoteCommandLineForDesktopFileExec(modified_command_line);
+  if (include_U) {
+    final_path += " %U";
+  }
   g_key_file_set_string(key_file, kDesktopEntry, "Exec", final_path.c_str());
 
   // Set the "Icon" key.
@@ -702,14 +854,13 @@ std::string GetDesktopFileContentsForCommand(
   if (no_display)
     g_key_file_set_string(key_file, kDesktopEntry, "NoDisplay", "true");
 
-  std::string wmclass = GetWMClassFromAppName(app_name);
   g_key_file_set_string(key_file, kDesktopEntry, "StartupWMClass",
                         wmclass.c_str());
 
   SetActionsForDesktopApplication(command_line, key_file,
                                   std::move(action_info));
 
-  output_buffer += GetFileContents(key_file);
+  std::string output_buffer = GetFileContents(key_file);
 
   base::ReplaceSubstringsAfterOffset(&output_buffer, 0, "@@URI_SCHEME@@",
                                      shell_integration::GetDirectLaunchUrlScheme());
@@ -720,6 +871,46 @@ std::string GetDesktopFileContentsForCommand(
   NOTIMPLEMENTED();
   return std::string();
 #endif
+}
+
+}  // namespace
+
+std::string GetDesktopFileContentsForCommand(
+    const base::CommandLine& command_line,
+    const std::string& app_name,
+    const GURL& url,
+    const std::u16string& title,
+    const std::string& icon_name,
+    const std::string& wmclass,
+    const std::string& categories,
+    const std::string& mime_type,
+    bool no_display,
+    std::string_view extra_mime_types,
+    std::set<web_app::DesktopActionInfo> action_info) {
+  return GetDesktopFileContentsForCommandImpl(
+      command_line, app_name, url, title, icon_name, wmclass, categories,
+      mime_type, no_display, extra_mime_types, std::move(action_info),
+      /*accepts_uris=*/false);
+}
+
+std::string GetDesktopFileContentsForProfile(const base::FilePath& chrome_exe,
+                                             const base::FilePath& profile_path,
+                                             const std::string& desktop_id,
+                                             const std::u16string& title,
+                                             const base::FilePath& icon_path) {
+  base::CommandLine command_line(chrome_exe);
+  command_line.AppendSwitchPath(switches::kProfileDirectory,
+                                profile_path.BaseName());
+  // StartupWMClass is derived from the app name, which matches the X11
+  // res_name and Wayland app_id of the profile's browser windows. No MIME types
+  // are registered, so the entry doesn't compete with the main browser entry as
+  // a handler, but URLs dropped onto the launcher still open in the profile.
+  return GetDesktopFileContentsForCommandImpl(
+      command_line, /*app_name=*/desktop_id, /*url=*/GURL(), title,
+      icon_path.value(), GetWMClassFromAppName(desktop_id),
+      /*categories=*/"Network;WebBrowser;",
+      /*mime_type=*/"", /*no_display=*/false, /*extra_mime_types=*/"",
+      /*action_info=*/{}, /*accepts_uris=*/true);
 }
 
 std::string GetDesktopFileContentsForUrlShortcut(
@@ -736,10 +927,6 @@ std::string GetDesktopFileContentsForUrlShortcut(
   base::CommandLine command_line =
       shell_integration::CommandLineArgsForUrlShortcut(chrome_exe_path,
                                                        profile_path, url);
-
-  // Although not required by the spec, Nautilus on Ubuntu Karmic creates its
-  // launchers with an xdg-open shebang. Follow that convention.
-  std::string output_buffer = std::string(kXdgOpenShebang) + "\n";
 
   // See http://standards.freedesktop.org/desktop-entry-spec/latest/
   GKeyFile* key_file = g_key_file_new();
@@ -770,7 +957,7 @@ std::string GetDesktopFileContentsForUrlShortcut(
       IDS_DESKTOP_SHORTCUT_COMMENT, base::UTF8ToUTF16(url.spec()));
   g_key_file_set_string(key_file, kDesktopEntry, "Comment", comment.c_str());
 
-  output_buffer += GetFileContents(key_file);
+  std::string output_buffer = GetFileContents(key_file);
 
   g_key_file_free(key_file);
   return output_buffer;
@@ -809,7 +996,7 @@ std::string GetDirectoryFileContents(const std::u16string& title,
 base::FilePath GetMimeTypesRegistrationFilename(
     const base::FilePath& profile_path,
     const webapps::AppId& app_id) {
-  DCHECK(!profile_path.empty() && !app_id.empty());
+  CHECK(!profile_path.empty() && !app_id.empty(), base::NotFatalUntil::M162);
 
   // Use a prefix to clearly group files created by Chrome.
   std::string filename = base::StringPrintf(
@@ -834,6 +1021,14 @@ std::string GetMimeTypesRegistrationFileContents(
 
   for (const auto& file_handler : file_handlers) {
     for (const auto& accept_entry : file_handler.accept) {
+      // Only register valid standard IANA top-level MIME types. FreeDesktop
+      // pseudo-MIME types (such as "x-scheme-handler/*", "x-content/*",
+      // "x-directory/*", and "x-special/*") and other "x-*" top-level types
+      // are skipped here so they are filtered out from shared MIME-info
+      // registration XML files.
+      if (!blink::IsValidFileHandlerMimeType(accept_entry.mime_type)) {
+        continue;
+      }
       writer.StartElement("mime-type");
       writer.AddAttribute("type", accept_entry.mime_type);
 

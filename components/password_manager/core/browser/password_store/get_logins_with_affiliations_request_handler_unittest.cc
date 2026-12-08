@@ -9,17 +9,21 @@
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/test/gmock_callback_support.h"
+#include "base/test/gmock_expected_support.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
+#include "components/affiliations/core/browser/match_type.h"
 #include "components/affiliations/core/browser/mock_affiliation_service.h"
 #include "components/password_manager/core/browser/affiliation/affiliated_match_helper.h"
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_store/fake_password_store_backend.h"
 #include "components/password_manager/core/browser/password_store/mock_password_store_consumer.h"
+#include "components/password_manager/core/browser/password_store/password_form_converters.h"
 #include "components/password_manager/core/browser/password_store/password_store_backend_error.h"
+#include "components/password_manager/core/browser/password_string.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -32,12 +36,25 @@ using ::affiliations::FacetURI;
 using ::affiliations::GroupedFacets;
 using ::affiliations::MockAffiliationService;
 using ::base::test::RunOnceCallback;
+using base::test::ValueIs;
 using ::testing::ElementsAre;
 using ::testing::ElementsAreArray;
 using ::testing::IsEmpty;
 using ::testing::UnorderedElementsAre;
 using ::testing::UnorderedElementsAreArray;
-using ::testing::VariantWith;
+
+MATCHER_P(MatchesForm, expected_form, "") {
+  return ToPasswordForm(arg) == expected_form;
+}
+
+std::vector<testing::Matcher<const StoredCredential&>> MatchesForms(
+    const std::vector<PasswordForm>& forms) {
+  std::vector<testing::Matcher<const StoredCredential&>> matchers;
+  for (const auto& form : forms) {
+    matchers.push_back(MatchesForm(form));
+  }
+  return matchers;
+}
 
 constexpr const char kTestWebURL[] = "https://example.com/";
 constexpr const char kTestPSLURL[] = "https://one.example.com/";
@@ -60,11 +77,17 @@ PasswordForm CreateForm(const std::string& url_string,
                         std::u16string_view password) {
   PasswordForm form;
   form.username_value = std::u16string(username);
-  form.password_value = std::u16string(password);
+  form.password_value = PasswordString(std::u16string(password));
   form.url = GURL(url_string);
   form.signon_realm = url_string;
   form.in_store = PasswordForm::Store::kProfileStore;
   return form;
+}
+
+StoredCredential CreateStoredCredential(const std::string& url_string,
+                                        std::u16string_view username,
+                                        std::u16string_view password) {
+  return FromPasswordForm(CreateForm(url_string, username, password));
 }
 
 }  // namespace
@@ -104,15 +127,17 @@ TEST_F(GetLoginsWithAffiliationsRequestHandlerTest, NoMatchesTest) {
   GetLoginsWithAffiliationsRequestHandler(
       observed_form, backend(), &match_helper(), result_callback.Get());
 
-  EXPECT_CALL(result_callback, Run(VariantWith<LoginsResult>(IsEmpty())));
+  EXPECT_CALL(result_callback, Run(ValueIs(IsEmpty())));
   RunUntilIdle();
 }
 
 TEST_F(GetLoginsWithAffiliationsRequestHandlerTest, ExactAndPslMatchesTest) {
-  backend()->AddLoginAsync(CreateForm(kTestWebURL, u"username1", u"password"),
-                           base::DoNothing());
-  backend()->AddLoginAsync(CreateForm(kTestPSLURL, u"username2", u"password"),
-                           base::DoNothing());
+  backend()->AddLoginAsync(
+      CreateStoredCredential(kTestWebURL, u"username1", u"password"),
+      base::DoNothing());
+  backend()->AddLoginAsync(
+      CreateStoredCredential(kTestPSLURL, u"username2", u"password"),
+      base::DoNothing());
   RunUntilIdle();
 
   EXPECT_CALL(affiliation_service(), GetPSLExtensions)
@@ -131,21 +156,21 @@ TEST_F(GetLoginsWithAffiliationsRequestHandlerTest, ExactAndPslMatchesTest) {
 
   std::vector<PasswordForm> expected_forms;
   expected_forms.push_back(CreateForm(kTestWebURL, u"username1", u"password"));
-  expected_forms.back().match_type = PasswordForm::MatchType::kExact;
+  expected_forms.back().match_type = affiliations::MatchType::kExact;
   expected_forms.push_back(CreateForm(kTestPSLURL, u"username2", u"password"));
-  expected_forms.back().match_type = PasswordForm::MatchType::kPSL;
+  expected_forms.back().match_type = affiliations::MatchType::kPSL;
 
   EXPECT_CALL(result_callback,
-              Run(VariantWith<LoginsResult>(ElementsAreArray(expected_forms))));
+              Run(ValueIs(ElementsAreArray(MatchesForms(expected_forms)))));
   RunUntilIdle();
 }
 
 TEST_F(GetLoginsWithAffiliationsRequestHandlerTest, AffiliatedMatchesOnlyTest) {
   backend()->AddLoginAsync(
-      CreateForm(kAffiliatedWebURL, u"username1", u"password"),
+      CreateStoredCredential(kAffiliatedWebURL, u"username1", u"password"),
       base::DoNothing());
   backend()->AddLoginAsync(
-      CreateForm(kAffiliatedAndroidApp, u"username2", u"password"),
+      CreateStoredCredential(kAffiliatedAndroidApp, u"username2", u"password"),
       base::DoNothing());
   RunUntilIdle();
 
@@ -172,34 +197,37 @@ TEST_F(GetLoginsWithAffiliationsRequestHandlerTest, AffiliatedMatchesOnlyTest) {
 #if !BUILDFLAG(IS_ANDROID)
   expected_forms.push_back(
       CreateForm(kAffiliatedWebURL, u"username1", u"password"));
-  expected_forms.back().match_type = PasswordForm::MatchType::kAffiliated;
+  expected_forms.back().match_type = affiliations::MatchType::kAffiliated;
 #endif
   expected_forms.push_back(
       CreateForm(kAffiliatedAndroidApp, u"username2", u"password"));
   expected_forms.back().affiliated_web_realm = kAffiliatedWebURL;
-  expected_forms.back().match_type = PasswordForm::MatchType::kAffiliated;
+  expected_forms.back().match_type = affiliations::MatchType::kAffiliated;
 
-  EXPECT_CALL(result_callback, Run(VariantWith<LoginsResult>(
-                                   UnorderedElementsAreArray(expected_forms))));
+  EXPECT_CALL(
+      result_callback,
+      Run(ValueIs(UnorderedElementsAreArray(MatchesForms(expected_forms)))));
   RunUntilIdle();
 }
 
 #if !BUILDFLAG(IS_ANDROID)
 TEST_F(GetLoginsWithAffiliationsRequestHandlerTest,
        AffiliatedAndPSLMatchesTest) {
-  backend()->AddLoginAsync(CreateForm(kTestWebURL, u"username1", u"password"),
-                           base::DoNothing());
-  backend()->AddLoginAsync(CreateForm(kTestPSLURL, u"username2", u"password"),
-                           base::DoNothing());
+  backend()->AddLoginAsync(
+      CreateStoredCredential(kTestWebURL, u"username1", u"password"),
+      base::DoNothing());
+  backend()->AddLoginAsync(
+      CreateStoredCredential(kTestPSLURL, u"username2", u"password"),
+      base::DoNothing());
   GroupedFacets group;
   group.facets.emplace_back(FacetURI::FromPotentiallyInvalidSpec(kTestWebURL));
   EXPECT_CALL(affiliation_service(), GetGroupingInfo)
       .WillOnce(RunOnceCallback<1>(std::vector<GroupedFacets>{group}));
   backend()->AddLoginAsync(
-      CreateForm(kAffiliatedWebURL, u"username3", u"password"),
+      CreateStoredCredential(kAffiliatedWebURL, u"username3", u"password"),
       base::DoNothing());
   backend()->AddLoginAsync(
-      CreateForm(kAffiliatedAndroidApp, u"username4", u"password"),
+      CreateStoredCredential(kAffiliatedAndroidApp, u"username4", u"password"),
       base::DoNothing());
   RunUntilIdle();
 
@@ -219,27 +247,30 @@ TEST_F(GetLoginsWithAffiliationsRequestHandlerTest,
 
   std::vector<PasswordForm> expected_forms;
   expected_forms.push_back(CreateForm(kTestWebURL, u"username1", u"password"));
-  expected_forms.back().match_type = PasswordForm::MatchType::kExact;
+  expected_forms.back().match_type = affiliations::MatchType::kExact;
   expected_forms.push_back(CreateForm(kTestPSLURL, u"username2", u"password"));
-  expected_forms.back().match_type = PasswordForm::MatchType::kPSL;
+  expected_forms.back().match_type = affiliations::MatchType::kPSL;
   expected_forms.push_back(
       CreateForm(kAffiliatedWebURL, u"username3", u"password"));
-  expected_forms.back().match_type = PasswordForm::MatchType::kAffiliated;
+  expected_forms.back().match_type = affiliations::MatchType::kAffiliated;
   expected_forms.push_back(
       CreateForm(kAffiliatedAndroidApp, u"username4", u"password"));
   expected_forms.back().affiliated_web_realm = kAffiliatedWebURL;
-  expected_forms.back().match_type = PasswordForm::MatchType::kAffiliated;
+  expected_forms.back().match_type = affiliations::MatchType::kAffiliated;
 
-  EXPECT_CALL(result_callback, Run(VariantWith<LoginsResult>(
-                                   UnorderedElementsAreArray(expected_forms))));
+  EXPECT_CALL(
+      result_callback,
+      Run(ValueIs(UnorderedElementsAreArray(MatchesForms(expected_forms)))));
   RunUntilIdle();
 }
 
 TEST_F(GetLoginsWithAffiliationsRequestHandlerTest, AffiliationsArePSLTest) {
-  backend()->AddLoginAsync(CreateForm(kTestWebURL, u"username1", u"password"),
-                           base::DoNothing());
-  backend()->AddLoginAsync(CreateForm(kTestPSLURL, u"username2", u"password"),
-                           base::DoNothing());
+  backend()->AddLoginAsync(
+      CreateStoredCredential(kTestWebURL, u"username1", u"password"),
+      base::DoNothing());
+  backend()->AddLoginAsync(
+      CreateStoredCredential(kTestPSLURL, u"username2", u"password"),
+      base::DoNothing());
   GroupedFacets group;
   group.facets.emplace_back(FacetURI::FromPotentiallyInvalidSpec(kTestWebURL));
   EXPECT_CALL(affiliation_service(), GetGroupingInfo)
@@ -261,19 +292,20 @@ TEST_F(GetLoginsWithAffiliationsRequestHandlerTest, AffiliationsArePSLTest) {
 
   std::vector<PasswordForm> expected_forms;
   expected_forms.push_back(CreateForm(kTestWebURL, u"username1", u"password"));
-  expected_forms.back().match_type = PasswordForm::MatchType::kExact;
+  expected_forms.back().match_type = affiliations::MatchType::kExact;
   expected_forms.push_back(CreateForm(kTestPSLURL, u"username2", u"password"));
   expected_forms.back().match_type =
-      PasswordForm::MatchType::kAffiliated | PasswordForm::MatchType::kPSL;
+      affiliations::MatchType::kAffiliated | affiliations::MatchType::kPSL;
 
   EXPECT_CALL(result_callback,
-              Run(VariantWith<LoginsResult>(ElementsAreArray(expected_forms))));
+              Run(ValueIs(ElementsAreArray(MatchesForms(expected_forms)))));
   RunUntilIdle();
 }
 
 TEST_F(GetLoginsWithAffiliationsRequestHandlerTest, GroupedMatchesOnlyTest) {
-  backend()->AddLoginAsync(CreateForm(kGroupWebURL, u"username", u"password"),
-                           base::DoNothing());
+  backend()->AddLoginAsync(
+      CreateStoredCredential(kGroupWebURL, u"username", u"password"),
+      base::DoNothing());
   RunUntilIdle();
 
   EXPECT_CALL(affiliation_service(), GetPSLExtensions)
@@ -294,20 +326,21 @@ TEST_F(GetLoginsWithAffiliationsRequestHandlerTest, GroupedMatchesOnlyTest) {
 
   PasswordForm expected_form =
       CreateForm(kGroupWebURL, u"username", u"password");
-  expected_form.match_type = PasswordForm::MatchType::kGrouped;
+  expected_form.match_type = affiliations::MatchType::kGrouped;
 
   EXPECT_CALL(result_callback,
-              Run(VariantWith<LoginsResult>(ElementsAre(expected_form))));
+              Run(ValueIs(ElementsAre(MatchesForm(expected_form)))));
   RunUntilIdle();
 }
 
 TEST_F(GetLoginsWithAffiliationsRequestHandlerTest,
        GroupedAndAffiliatedMatchesIntersectTest) {
   backend()->AddLoginAsync(
-      CreateForm(kAffiliatedAndroidApp, u"username1", u"password"),
+      CreateStoredCredential(kAffiliatedAndroidApp, u"username1", u"password"),
       base::DoNothing());
-  backend()->AddLoginAsync(CreateForm(kGroupWebURL, u"username2", u"password"),
-                           base::DoNothing());
+  backend()->AddLoginAsync(
+      CreateStoredCredential(kGroupWebURL, u"username2", u"password"),
+      base::DoNothing());
   RunUntilIdle();
   EXPECT_CALL(affiliation_service(), GetPSLExtensions)
       .WillOnce(RunOnceCallback<0>(std::vector<std::string>()));
@@ -338,23 +371,26 @@ TEST_F(GetLoginsWithAffiliationsRequestHandlerTest,
       CreateForm(kAffiliatedAndroidApp, u"username1", u"password"));
   expected_forms.back().affiliated_web_realm = kTestWebURL;
   expected_forms.back().match_type =
-      PasswordForm::MatchType::kAffiliated | PasswordForm::MatchType::kGrouped;
+      affiliations::MatchType::kAffiliated | affiliations::MatchType::kGrouped;
   expected_forms.push_back(CreateForm(kGroupWebURL, u"username2", u"password"));
-  expected_forms.back().match_type = PasswordForm::MatchType::kGrouped;
+  expected_forms.back().match_type = affiliations::MatchType::kGrouped;
 
   EXPECT_CALL(result_callback,
-              Run(VariantWith<LoginsResult>(ElementsAreArray(expected_forms))));
+              Run(ValueIs(ElementsAreArray(MatchesForms(expected_forms)))));
   RunUntilIdle();
 }
 
 TEST_F(GetLoginsWithAffiliationsRequestHandlerTest,
        PslMatchInExtensionListButAffiliatedTest) {
-  backend()->AddLoginAsync(CreateForm("https://a.slack.com/", u"test", u"test"),
-                           base::DoNothing());
   backend()->AddLoginAsync(
-      CreateForm("https://b.slack.com/", u"test2", u"test"), base::DoNothing());
+      CreateStoredCredential("https://a.slack.com/", u"test", u"test"),
+      base::DoNothing());
   backend()->AddLoginAsync(
-      CreateForm("https://c.slack.com/", u"test3", u"test"), base::DoNothing());
+      CreateStoredCredential("https://b.slack.com/", u"test2", u"test"),
+      base::DoNothing());
+  backend()->AddLoginAsync(
+      CreateStoredCredential("https://c.slack.com/", u"test3", u"test"),
+      base::DoNothing());
   RunUntilIdle();
 
   EXPECT_CALL(affiliation_service(), GetPSLExtensions)
@@ -380,23 +416,25 @@ TEST_F(GetLoginsWithAffiliationsRequestHandlerTest,
   std::vector<PasswordForm> expected_forms;
   expected_forms.push_back(
       CreateForm("https://a.slack.com/", u"test", u"test"));
-  expected_forms.back().match_type = PasswordForm::MatchType::kExact;
+  expected_forms.back().match_type = affiliations::MatchType::kExact;
   expected_forms.push_back(
       CreateForm("https://b.slack.com/", u"test2", u"test"));
   // The second form is only affiliated not PSL matched.
-  expected_forms.back().match_type = PasswordForm::MatchType::kAffiliated;
+  expected_forms.back().match_type = affiliations::MatchType::kAffiliated;
 
   EXPECT_CALL(result_callback,
-              Run(VariantWith<LoginsResult>(ElementsAreArray(expected_forms))));
+              Run(ValueIs(ElementsAreArray(MatchesForms(expected_forms)))));
   RunUntilIdle();
 }
 
 TEST_F(GetLoginsWithAffiliationsRequestHandlerTest,
        PslMatchesFilteredBecauseOfExtensionListTest) {
-  backend()->AddLoginAsync(CreateForm("https://a.slack.com/", u"test", u"test"),
-                           base::DoNothing());
-  backend()->AddLoginAsync(CreateForm("https://b.slack.com/", u"test", u"test"),
-                           base::DoNothing());
+  backend()->AddLoginAsync(
+      CreateStoredCredential("https://a.slack.com/", u"test", u"test"),
+      base::DoNothing());
+  backend()->AddLoginAsync(
+      CreateStoredCredential("https://b.slack.com/", u"test", u"test"),
+      base::DoNothing());
   RunUntilIdle();
 
   EXPECT_CALL(affiliation_service(), GetPSLExtensions)
@@ -415,10 +453,10 @@ TEST_F(GetLoginsWithAffiliationsRequestHandlerTest,
 
   PasswordForm expected_form =
       CreateForm("https://a.slack.com/", u"test", u"test");
-  expected_form.match_type = PasswordForm::MatchType::kExact;
+  expected_form.match_type = affiliations::MatchType::kExact;
 
   EXPECT_CALL(result_callback,
-              Run(VariantWith<LoginsResult>(ElementsAre(expected_form))));
+              Run(ValueIs(ElementsAre(MatchesForm(expected_form)))));
   RunUntilIdle();
 }
 
@@ -429,9 +467,10 @@ TEST_F(GetLoginsWithAffiliationsRequestHandlerTest, ChangePasswordURLIsSet) {
   PasswordForm grouped_form =
       CreateForm(kGroupWebURL, u"username3", u"password");
 
-  backend()->AddLoginAsync(exact_form, base::DoNothing());
-  backend()->AddLoginAsync(affiliated_form, base::DoNothing());
-  backend()->AddLoginAsync(grouped_form, base::DoNothing());
+  backend()->AddLoginAsync(FromPasswordForm(exact_form), base::DoNothing());
+  backend()->AddLoginAsync(FromPasswordForm(affiliated_form),
+                           base::DoNothing());
+  backend()->AddLoginAsync(FromPasswordForm(grouped_form), base::DoNothing());
   RunUntilIdle();
 
   EXPECT_CALL(affiliation_service(), GetPSLExtensions)
@@ -458,29 +497,32 @@ TEST_F(GetLoginsWithAffiliationsRequestHandlerTest, ChangePasswordURLIsSet) {
   GetLoginsWithAffiliationsRequestHandler(
       observed_form, backend(), &match_helper(), result_callback.Get());
 
-  exact_form.match_type = PasswordForm::MatchType::kExact;
+  exact_form.match_type = affiliations::MatchType::kExact;
   exact_form.change_password_url = change_password_url;
 
-  affiliated_form.match_type = PasswordForm::MatchType::kAffiliated;
+  affiliated_form.match_type = affiliations::MatchType::kAffiliated;
   affiliated_form.affiliated_web_realm = kTestWebURL;
   affiliated_form.change_password_url = change_password_url;
 
-  grouped_form.match_type = PasswordForm::MatchType::kGrouped;
+  grouped_form.match_type = affiliations::MatchType::kGrouped;
   grouped_form.change_password_url = change_password_url;
 
   EXPECT_CALL(result_callback,
-              Run(VariantWith<LoginsResult>(UnorderedElementsAre(
-                  exact_form, affiliated_form, grouped_form))));
+              Run(ValueIs(UnorderedElementsAre(MatchesForm(exact_form),
+                                               MatchesForm(affiliated_form),
+                                               MatchesForm(grouped_form)))));
   RunUntilIdle();
 }
 
 #endif  // !BUILDFLAG(IS_ANDROID)
 
 TEST_F(GetLoginsWithAffiliationsRequestHandlerTest, AffiliatedMatchHelperNull) {
-  backend()->AddLoginAsync(CreateForm(kTestWebURL, u"username1", u"password"),
-                           base::DoNothing());
-  backend()->AddLoginAsync(CreateForm(kTestPSLURL, u"username2", u"password"),
-                           base::DoNothing());
+  backend()->AddLoginAsync(
+      CreateStoredCredential(kTestWebURL, u"username1", u"password"),
+      base::DoNothing());
+  backend()->AddLoginAsync(
+      CreateStoredCredential(kTestPSLURL, u"username2", u"password"),
+      base::DoNothing());
   RunUntilIdle();
 
   EXPECT_CALL(affiliation_service(), GetAffiliationsAndBranding).Times(0);
@@ -493,12 +535,12 @@ TEST_F(GetLoginsWithAffiliationsRequestHandlerTest, AffiliatedMatchHelperNull) {
 
   std::vector<PasswordForm> expected_forms;
   expected_forms.push_back(CreateForm(kTestWebURL, u"username1", u"password"));
-  expected_forms.back().match_type = PasswordForm::MatchType::kExact;
+  expected_forms.back().match_type = affiliations::MatchType::kExact;
   expected_forms.push_back(CreateForm(kTestPSLURL, u"username2", u"password"));
-  expected_forms.back().match_type = PasswordForm::MatchType::kPSL;
+  expected_forms.back().match_type = affiliations::MatchType::kPSL;
 
   EXPECT_CALL(result_callback,
-              Run(VariantWith<LoginsResult>(ElementsAreArray(expected_forms))));
+              Run(ValueIs(ElementsAreArray(MatchesForms(expected_forms)))));
   RunUntilIdle();
 }
 
@@ -519,8 +561,9 @@ TEST_F(GetLoginsWithAffiliationsRequestHandlerTest,
       url::SchemeHostPort(GURL("https://google.com/"));
   federated_credential.skip_zero_click = false;
 
-  backend()->AddLoginAsync(username_only, base::DoNothing());
-  backend()->AddLoginAsync(federated_credential, base::DoNothing());
+  backend()->AddLoginAsync(FromPasswordForm(username_only), base::DoNothing());
+  backend()->AddLoginAsync(FromPasswordForm(federated_credential),
+                           base::DoNothing());
   RunUntilIdle();
 
   EXPECT_CALL(affiliation_service(), GetPSLExtensions)
@@ -543,11 +586,11 @@ TEST_F(GetLoginsWithAffiliationsRequestHandlerTest,
       observed_form, backend(), &match_helper(), result_callback.Get());
 
   PasswordForm expected_form = federated_credential;
-  expected_form.match_type = PasswordForm::MatchType::kAffiliated;
+  expected_form.match_type = affiliations::MatchType::kAffiliated;
   expected_form.skip_zero_click = true;
 
   EXPECT_CALL(result_callback,
-              Run(VariantWith<LoginsResult>(ElementsAre(expected_form))));
+              Run(ValueIs(ElementsAre(MatchesForm(expected_form)))));
   RunUntilIdle();
 }
 

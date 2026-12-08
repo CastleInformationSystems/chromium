@@ -54,6 +54,7 @@ class V8UnionHTMLElementOrLong;
 class V8UnionHTMLOptGroupElementOrHTMLOptionElement;
 class HTMLSelectedContentElement;
 class SelectMutationObserver;
+class UIEvent;
 
 enum class SelectPopupHideBehavior {
   kNormal,
@@ -81,6 +82,10 @@ class CORE_EXPORT HTMLSelectElement final
 
   explicit HTMLSelectElement(Document&);
   ~HTMLSelectElement() override;
+
+  ElementType GetElementType() const final {
+    return ElementType::kHTMLSelectElement;
+  }
 
   int selectedIndex() const;
   void setSelectedIndex(int);
@@ -129,6 +134,8 @@ class CORE_EXPORT HTMLSelectElement final
 
   // It is possible to pass WebAutofillState::kNotFilled here in case we need
   // to simulate a reset of a <select> element.
+  void SetAutofillState(
+      WebAutofillState = WebAutofillState::kAutofilled) override;
   void SetAutofillValue(const String& value, WebAutofillState);
   void SetAutofillOption(HTMLOptionElement* option, WebAutofillState);
 
@@ -178,12 +185,26 @@ class CORE_EXPORT HTMLSelectElement final
     STACK_ALLOCATED();
 
    public:
-    HTMLSelectElement* select;
-    HTMLOptGroupElement* optgroup;
-    HTMLDataListElement* datalist;
+    HTMLSelectElement* select = nullptr;
+    HTMLOptGroupElement* optgroup = nullptr;
+    HTMLDataListElement* datalist = nullptr;
+    ContainerNode* select_child = nullptr;
   };
-  static SelectOptgroupDatalist AssociatedSelectAndOptgroupAndDatalist(
-      const Element&);
+  static SelectOptgroupDatalist WalkAncestorsForRelatedParts(const Element&);
+
+  // InputInserted is called when an input element is inserted as a descendant
+  // of this element element, during HTMLInputElement::InsertedInto.
+  void InputInserted(HTMLInputElement*, Node* nearest_ancestor_select_child);
+  // InputRemoved is called when an input element which was a descendant of this
+  // input element was removed, during HTMLInputElement::RemovedFrom.
+  void InputRemoved(HTMLInputElement*, Node* nearest_ancestor_select_child);
+  // CountedElementInserted is called by OptionInserted and InputInserted to
+  // handle shared logic between those two elements.
+  void CountedElementInserted(HTMLElement*,
+                              Node* nearest_ancestor_select_child);
+  // CountedElementRemoved is called by OptionRemoved and InputRemoved to
+  // handle shared logic between those two elements.
+  void CountedElementRemoved(HTMLElement*, Node* nearest_ancestor_select_child);
 
   void AccessKeyAction(SimulatedClickCreationScope creation_scope) override;
   void SelectOptionByAccessKey(HTMLOptionElement*);
@@ -200,15 +221,21 @@ class CORE_EXPORT HTMLSelectElement final
 
   // For use in the implementation of HTMLOptionElement.
   void OptionSelectionStateChanged(HTMLOptionElement*, bool option_is_selected);
-  void ElementInserted(Node& node);
-  void OptionInserted(HTMLOptionElement&, bool option_is_selected);
-  void OptionRemoved(HTMLOptionElement&);
+  void OptionInserted(HTMLOptionElement&,
+                      Node* nearest_ancestor_select_child,
+                      bool option_is_selected);
+  void OptionRemoved(HTMLOptionElement&, Node* nearest_ancestor_select_child);
   IndexedPropertySetterResult AnonymousIndexedSetter(unsigned,
                                                      HTMLOptionElement*,
                                                      ExceptionState&);
 
+  bool WasOptionInserted() const { return was_option_inserted_; }
+
   void OptGroupInsertedOrRemoved(HTMLOptGroupElement&);
   void HrInsertedOrRemoved(HTMLHRElement&);
+  // ResetSelectedness calls ResetToDefaultSelection, but will also update all
+  // descendant selectedcontent elements if the selected option was changed.
+  void ResetSelectedness();
 
   HTMLOptionElement* SpatialNavigationFocusedOption();
 
@@ -273,7 +300,8 @@ class CORE_EXPORT HTMLSelectElement final
   bool IsValidBuiltinCommand(HTMLElement& invoker,
                              CommandEventType command) override;
   bool HandleCommandInternal(HTMLElement& invoker,
-                             CommandEventType command) override;
+                             CommandEventType command,
+                             UIEvent* activate_event) override;
 
   // SlottedButton returns the first child <button> in the light dom tree. If
   // this select is in a state where the <button> can't be rendered, such as a
@@ -336,12 +364,11 @@ class CORE_EXPORT HTMLSelectElement final
   // This should only be called when UsesMenuList() returns true.
   void SetIsAppearanceBasePickerForDisplayNone(bool);
 
-  void SelectedContentElementInsertedLegacy(
-      HTMLSelectedContentElement* selectedcontent);
   void SelectedContentElementInserted(
       HTMLSelectedContentElement* selectedcontent);
   void SelectedContentElementRemoved(
       HTMLSelectedContentElement* selectedcontent);
+  bool HasDescendantSelectedcontentElements() const;
 
   // This will only return an element if IsAppearanceBase(). The element
   // is a popover inside the UA shadowroot which is used to show the user a
@@ -353,9 +380,26 @@ class CORE_EXPORT HTMLSelectElement final
   void setSelectedContentElement(HTMLSelectedContentElement*);
 
   void DefaultEventHandler(Event&) override;
+  bool HasActivationBehavior() const override;
+  void RunActivationBehavior(Event&, EventDispatchHandlingState*) override;
   void ChildrenChanged(const ChildrenChange&) override;
 
-  void UpdateAllSelectedcontents(HTMLOptionElement* selected_option);
+  // UpdateAllSelectedcontentsSingle and UpdateAllSelectedcontentsMultiple both
+  // clone the selected option(s) into all descendant selectedcontent elements.
+  // the Single method is for single-selects, and the Multiple method is for
+  // multi-selects. These methods are separate because the single-select case
+  // can use the cached currently-selected option element as an optimization.
+  void UpdateAllSelectedcontentsSingle(HTMLOptionElement*);
+  void UpdateAllSelectedcontentsMultiple();
+  // UpdateAllSelectedcontents calls either UpdateAllSelectedcontentsSingle or
+  // UpdateAllSelectedcontentsMultiple based on whether this element IsMultiple
+  // or not. Using the other two UpdateAllSelectedcontents methods is preferred
+  // since they are more optimized.
+  void UpdateAllSelectedcontents();
+  // UpdateSelectedcontent clones the contents of all selected option
+  // elements into the provided selectedcontent element. This is called when the
+  // provided selectedcontent is added to the subtree of this select element.
+  void UpdateIndividualSelectedcontent(HTMLSelectedContentElement&);
 
   // Returns the localized "X selected" text used for MenuList multiple select
   // elements.
@@ -364,7 +408,7 @@ class CORE_EXPORT HTMLSelectElement final
   // Returns true if the provided element's descendants should be skipped during
   // traversals which look for option elements inside of a select, such as <hr>
   // and <datalist> elements.
-  static bool ShouldIgnoreDescendantsForOptionTraversals(Element* element);
+  bool ShouldIgnoreDescendantsForElementTraversals(Element* element) const;
 
   HTMLOptionElement* ActiveOption() { return active_option_; }
   // Called when an input element targeting a select for filtering is focused,
@@ -384,6 +428,17 @@ class CORE_EXPORT HTMLSelectElement final
   // Called when the user presses the enter key in the input element while
   // filtering a select element to toggle the selectedness of the active option.
   void ToggleActiveOption(Event&);
+
+  struct DescendantCounts {
+    unsigned num_inputs = 0;
+    unsigned num_options = 0;
+  };
+  const HeapHashMap<Member<Node>, DescendantCounts>& ChildrenDescendantCounts()
+      const {
+    return children_descendant_counts_map_;
+  }
+  unsigned NumDescendantInputs() const;
+  HTMLElement* ListBoxForFilter() const;
 
  private:
   mojom::blink::FormControlType FormControlType() const override;
@@ -414,20 +469,27 @@ class CORE_EXPORT HTMLSelectElement final
 
   bool ChildrenChangedAllChildrenRemovedNeedsList() const override;
   void ParseAttribute(const AttributeModificationParams&) override;
+  void DisabledAttributeChanged(DisabledChangedReason) override;
   bool IsPresentationAttribute(const QualifiedName&) const override;
 
   LayoutObject* CreateLayoutObject(const ComputedStyle&) override;
   void DidRecalcStyle(const StyleRecalcChange) override;
   void AttachLayoutTree(AttachContext&) override;
   void DetachLayoutTree(bool performing_reattach) override;
+  void RemovedFrom(ContainerNode&) override;
   void AppendToFormData(FormData&) override;
   void DidAddUserAgentShadowRoot(ShadowRoot&) override;
   void ManuallyAssignSlots() override;
 
   void SetRecalcListItems();
   void RecalcListItems() const;
-  enum ResetReason { kResetReasonSelectedOptionRemoved, kResetReasonOthers };
-  void ResetToDefaultSelection(ResetReason = kResetReasonOthers);
+  enum ResetReason {
+    kResetReasonSelectedOptionRemoved,
+    kResetReasonOptionInsertedOrRemoved,
+    kResetReasonOthers
+  };
+  // Returns true if the selectedness of any option was changed.
+  bool ResetToDefaultSelection(ResetReason = kResetReasonOthers);
   void TypeAheadFind(const KeyboardEvent&);
 
   bool IsOptionalFormControl() const override {
@@ -441,6 +503,11 @@ class CORE_EXPORT HTMLSelectElement final
     kDeselectOtherOptionsFlag = 1 << 0,
     kDispatchInputAndChangeEventFlag = 1 << 1,
     kMakeOptionDirtyFlag = 1 << 2,
+    // The kDontUpdateSelectedcontentFlag was added in order to defer the DOM of
+    // selectedcontent elements from being updated in the case that options are
+    // inserted or removed because we shouldn't be updating the DOM during
+    // insertion or removal steps.
+    kDontUpdateSelectedcontentFlag = 1 << 3,
   };
   typedef unsigned SelectOptionFlags;
   void SelectOption(HTMLOptionElement*,
@@ -479,16 +546,35 @@ class CORE_EXPORT HTMLSelectElement final
   // Helper to update the select descendants' mutation observer.
   void UpdateMutationObserver();
 
-  void DidChangeIsCanvasOrInCanvasSubtree() final;
+  void DidChangeIsInCanvasSubtree(CanvasSubtreePropagation) final;
 
   // last_on_change_option_ is the currently selected option. It provides faster
   // access to the currently selected option than iterating through each option
   // element to see which one is selected. When this element has the multiple
   // attribute, last_on_change_option_ is not used.
   Member<HTMLOptionElement> last_on_change_option_;
+
+  // Option to display in the select element without actually changing its
+  // `last_on_change_option_`. This is introduced to be able to display
+  // information on an element without leaking it to JavaScript. Reasons for
+  // that could be previewing a value to be filled before getting explicit user
+  // consent for going ahead and filling.
   Member<HTMLOptionElement> suggested_option_;
+
   Member<SelectType> select_type_;
   Member<SelectMutationObserver> descendants_observer_;
+  Member<HTMLOptionElement> active_option_;
+
+  // children_descendant_counts_map_ is a map from children of this select
+  // element to the number of input and option elements which descend from that
+  // child element. This is used in order to change the structure of the DOM in
+  // the shadow root and to determine which slot each child node is slotted
+  // into. The number of descendant inputs and options is used instead of just a
+  // flag so that we know if there are any descendants of each type or not when
+  // multiple are inserted or removed. As an optimization, children which
+  // themselves are option or input elements are not included in this map.
+  HeapHashMap<Member<Node>, DescendantCounts> children_descendant_counts_map_;
+
   TreeOrderedList<HTMLSelectedContentElement> descendant_selectedcontents_;
   TypeAhead type_ahead_;
   // list_items_ contains HTMLOptionElement, HTMLOptGroupElement, and
@@ -502,12 +588,18 @@ class CORE_EXPORT HTMLSelectElement final
   // a node is removed. It is only used when descendants_observer_ is
   // initialized.
   unsigned content_model_violations_count_ = 0U;
+  // num_descendant_inputs_ is redundant with the sum of num_inputs in each
+  // entry of children_descendant_counts_map_, and provides a way to quickly
+  // determine whether there are any descendant input elements or not.
+  unsigned num_descendant_inputs_ = 0;
   int index_to_select_on_cancel_ = -1;
   bool uses_menu_list_ = true;
   bool is_multiple_ = false;
   mutable bool should_recalc_list_items_ = false;
-
-  Member<HTMLOptionElement> active_option_;
+  // was_option_inserted_ is set to true the first time that OptionInserted is
+  // called, and never gets set back to false again. It is used for parsing
+  // <input> in <select>.
+  bool was_option_inserted_ = false;
 
   friend class ListBoxSelectType;
   friend class MenuListSelectType;

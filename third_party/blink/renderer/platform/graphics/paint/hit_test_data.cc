@@ -4,6 +4,7 @@
 
 #include "third_party/blink/renderer/platform/graphics/paint/hit_test_data.h"
 
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 
@@ -22,7 +23,7 @@ static String RectsAsString(const Vector<T>& rects) {
     sb.Append(")");
   }
   sb.Append("]");
-  return sb.ToString();
+  return sb.ReleaseString();
 }
 
 #if BUILDFLAG(IS_ANDROID)
@@ -40,7 +41,7 @@ static String XrRegionsAsString(const Vector<CompositorElementId>& xr_regions) {
     sb.Append(")");
   }
   sb.Append("]");
-  return sb.ToString();
+  return sb.ReleaseString();
 }
 #endif
 
@@ -85,15 +86,11 @@ String HitTestData::ToString() const {
 
   if (scroll_translation) {
     append_field("scroll_translation: ",
-                 String::Format("%p", scroll_translation.Get()));
-    if (scrolling_contents_cull_rect != InfiniteIntRect()) {
-      append_field("scrolling_contents_cull_rect: ",
-                   String(scrolling_contents_cull_rect.ToString()));
-    }
+                 Format("{}", scroll_translation.Get()));
   }
 
   sb.Append("}");
-  return sb.ToString();
+  return sb.ReleaseString();
 }
 
 std::ostream& operator<<(std::ostream& os, const HitTestData& data) {

@@ -4,106 +4,133 @@ Copyright 2025 The Chromium Authors
 Use of this source code is governed by a BSD-style license that can be
 found in the LICENSE file.
 -->
-<ScrollView
+<org.chromium.chrome.browser.omnibox.fusebox.FuseboxScrollView
     xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
-    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/fusebox_scroll_view"
     android:layout_width="match_parent"
-    android:layout_height="match_parent">
+    android:layout_height="match_parent"
+    android:accessibilityPaneTitle="@string/accessibility_omnibox_context_popup_title">
 
-    <androidx.constraintlayout.widget.ConstraintLayout
+    <LinearLayout
         android:id="@+id/fusebox_view_group"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:paddingStart="8dp"
-        android:paddingEnd="8dp"
+        android:orientation="vertical"
         android:paddingTop="4dp"
         android:paddingBottom="4dp"
-        tools:ignore="MissingConstraints">
-        <!--
-        Horizontal placement constraints supplied by styles for uniformity.
-        -->
-        <org.chromium.ui.widget.ButtonCompat
-            style="@style/Fusebox.PopupMenu.Item"
-            android:id="@+id/fusebox_add_current_tab"
-            android:visibility="gone"
-            android:text="@string/fusebox_add_current_tab"
-            app:layout_constraintTop_toTopOf="parent"
-            app:layout_constraintBottom_toTopOf="@id/fusebox_paste_from_clipboard_button"/>
+        android:importantForAccessibility="no">
 
-        <!--
-        TODO(crbug.com/436888404): either drop clipboard or use proper strings.
-        -->
-        <org.chromium.ui.widget.ButtonCompat
-            style="@style/Fusebox.PopupMenu.Item"
-            android:id="@+id/fusebox_paste_from_clipboard_button"
-            android:visibility="gone"
-            android:drawableStart="@drawable/ic_content_copy"
-            android:text="@string/clipboard_permission_title"
-            app:layout_constraintTop_toBottomOf="@id/fusebox_add_current_tab"
-            app:layout_constraintBottom_toTopOf="@id/fusebox_pick_tabs_button"/>
+        <ImageView
+            android:id="@+id/fusebox_drag_handle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:src="@drawable/drag_handlebar"
+            android:importantForAccessibility="no"
+            android:visibility="gone" />
 
-        <org.chromium.ui.widget.ButtonCompat
-            style="@style/Fusebox.PopupMenu.Item"
-            android:id="@+id/fusebox_pick_tabs_button"
-            android:visibility="gone"
-            android:drawableStart="@drawable/ic_features_24dp"
-            android:text="@string/omnibox_navattach_tabs"
-            android:contentDescription="@string/accessibility_omnibox_add_tabs"
-            app:layout_constraintTop_toBottomOf="@id/fusebox_paste_from_clipboard_button"
-            app:layout_constraintBottom_toTopOf="@id/fusebox_camera_button"/>
-
-        <org.chromium.ui.widget.ButtonCompat
-            style="@style/Fusebox.PopupMenu.Item"
-            android:id="@+id/fusebox_camera_button"
-            android:drawableStart="@drawable/ic_photo_camera"
-            android:text="@string/photo_picker_camera"
-            android:contentDescription="@string/accessibility_omnibox_add_camera_picture"
-            app:layout_constraintTop_toBottomOf="@id/fusebox_pick_tabs_button"
-            app:layout_constraintBottom_toTopOf="@id/fusebox_pick_picture_button"/>
-
-        <org.chromium.ui.widget.ButtonCompat
-            style="@style/Fusebox.PopupMenu.Item"
-            android:id="@+id/fusebox_pick_picture_button"
-            android:drawableStart="@drawable/ic_photo_library_fill_24dp"
-            android:text="@string/omnibox_navattach_gallery"
-            android:contentDescription="@string/accessibility_omnibox_add_images"
-            app:layout_constraintTop_toBottomOf="@id/fusebox_camera_button"
-            app:layout_constraintBottom_toTopOf="@id/fusebox_pick_file_button"/>
-
-        <org.chromium.ui.widget.ButtonCompat
-            style="@style/Fusebox.PopupMenu.Item"
-            android:id="@+id/fusebox_pick_file_button"
-            android:drawableStart="@drawable/ic_attach_file_24dp"
-            android:text="@string/omnibox_navattach_files"
-            android:contentDescription="@string/accessibility_omnibox_add_files"
-            app:layout_constraintTop_toBottomOf="@id/fusebox_pick_picture_button"
-            app:layout_constraintBottom_toTopOf="@id/fusebox_request_type_divider"/>
+        <include
+            layout="@layout/fusebox_list_item"
+            android:id="@+id/fusebox_add_current_tab_top"
+            android:visibility="gone" />
 
         <View
             style="@style/Fusebox.PopupMenu.Divider"
-            android:id="@+id/fusebox_request_type_divider"
-            app:layout_constraintTop_toBottomOf="@id/fusebox_pick_file_button"
-            app:layout_constraintBottom_toTopOf="@id/fusebox_ai_mode_button"/>
+            android:id="@+id/fusebox_current_tab_top_divider"
+            android:visibility="gone" />
 
-        <org.chromium.ui.widget.ButtonCompat
-            style="@style/Fusebox.PopupMenu.Item"
-            android:id="@+id/fusebox_ai_mode_button"
-            android:drawableStart="@drawable/search_spark_black_24dp"
-            android:text="@string/ai_mode_entrypoint_label"
-            android:contentDescription="@string/accessibility_omnibox_enable_ai_mode"
-            app:layout_constraintTop_toBottomOf="@id/fusebox_request_type_divider"
-            app:layout_constraintBottom_toTopOf="@id/fusebox_create_image_button"/>
+        <TextView
+            style="@style/Fusebox.PopupMenu.Header"
+            android:id="@+id/fusebox_attachments_header"
+            android:text="@string/fusebox_add_to_your_search_header"
+            android:visibility="gone" />
 
-        <org.chromium.ui.widget.ButtonCompat
-            style="@style/Fusebox.PopupMenu.Item"
-            android:id="@+id/fusebox_create_image_button"
-            android:drawableStart="@drawable/create_image_24dp"
-            android:text="@string/omnibox_create_image"
-            android:contentDescription="@string/accessibility_omnibox_create_image"
-            app:layout_constraintTop_toBottomOf="@id/fusebox_ai_mode_button"
-            app:layout_constraintBottom_toBottomOf="parent"/>
+        <TextView
+            style="@style/Fusebox.PopupMenu.Header"
+            android:id="@+id/fusebox_recent_tabs_header"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/fusebox_recent_tabs_header"
+            android:visibility="gone"/>
 
-    </androidx.constraintlayout.widget.ConstraintLayout>
+        <LinearLayout
+            android:id="@+id/fusebox_recent_tabs_container"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone"/>
 
-</ScrollView>
+        <View
+            style="@style/Fusebox.PopupMenu.Divider"
+            android:id="@+id/fusebox_recent_tabs_divider"
+            android:visibility="gone"/>
+
+        <ViewStub
+            android:id="@+id/fusebox_attachments_stub"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content" />
+
+        <View
+            style="@style/Fusebox.PopupMenu.Divider"
+            android:id="@+id/fusebox_pinned_section_top_divider"
+            android:visibility="gone" />
+
+        <include
+            layout="@layout/fusebox_list_item"
+            android:id="@+id/fusebox_add_current_tab_pinned"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/fusebox_pinned_tools_container"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone" />
+
+        <View
+            style="@style/Fusebox.PopupMenu.Divider"
+            android:id="@+id/fusebox_pinned_section_bottom_divider"
+            android:visibility="gone" />
+
+        <include
+            layout="@layout/fusebox_list_item"
+            android:id="@+id/fusebox_more_options_button" />
+
+        <LinearLayout
+            android:id="@+id/fusebox_accordion_container"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <include
+                layout="@layout/fusebox_list_item"
+                android:id="@+id/fusebox_pick_file_button_accordion"
+                android:visibility="gone"/>
+
+            <include
+                layout="@layout/fusebox_list_item"
+                android:id="@+id/fusebox_pick_drive_button_accordion"
+                android:visibility="gone"/>
+
+            <View
+                style="@style/Fusebox.PopupMenu.Divider"
+                android:id="@+id/fusebox_tools_divider"/>
+
+            <TextView
+                style="@style/Fusebox.PopupMenu.Header"
+                android:id="@+id/fusebox_tools_header"/>
+
+            <View
+                style="@style/Fusebox.PopupMenu.Divider"
+                android:id="@+id/fusebox_models_divider"/>
+
+            <TextView
+                style="@style/Fusebox.PopupMenu.Header"
+                android:id="@+id/fusebox_models_header"/>
+
+        </LinearLayout>
+
+    </LinearLayout>
+
+</org.chromium.chrome.browser.omnibox.fusebox.FuseboxScrollView>

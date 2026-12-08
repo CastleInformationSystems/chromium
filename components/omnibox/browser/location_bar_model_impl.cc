@@ -14,26 +14,26 @@
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "components/contextual_tasks/public/features.h"
-#include "components/dom_distiller/core/url_constants.h"
-#include "components/dom_distiller/core/url_utils.h"
-#include "components/omnibox/browser/buildflags.h"
 #include "components/omnibox/browser/location_bar_model_delegate.h"
 #include "components/omnibox/browser/location_bar_model_util.h"
 #include "components/omnibox/common/omnibox_features.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/security_state/core/security_state.h"
 #include "components/strings/grit/components_strings.h"
+#include "components/web_distiller/core/url_constants.h"
+#include "components/web_distiller/core/url_utils.h"
 #include "net/cert/cert_status_flags.h"
 #include "net/cert/x509_certificate.h"
 #include "net/ssl/ssl_connection_status_flags.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/gfx/text_elider.h"
 #include "ui/gfx/vector_icon_types.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 #include "url/url_canon.h"
 
-#if (!BUILDFLAG(IS_ANDROID) || BUILDFLAG(ENABLE_VR)) && !BUILDFLAG(IS_IOS)
+#if !BUILDFLAG(IS_IOS)
 #include "components/omnibox/browser/vector_icons.h"  // nogncheck
 #endif
 
@@ -45,34 +45,30 @@ LocationBarModelImpl::LocationBarModelImpl(LocationBarModelDelegate* delegate,
   DCHECK(delegate_);
 }
 
+LocationBarModelImpl::LocationBarModelImpl(ui::UnownedUserDataHost& host,
+                                           LocationBarModelDelegate* delegate,
+                                           size_t max_url_display_chars)
+    : LocationBarModel(host),
+      delegate_(delegate),
+      max_url_display_chars_(max_url_display_chars) {
+  DCHECK(delegate_);
+}
+
 LocationBarModelImpl::~LocationBarModelImpl() = default;
 
 // LocationBarModelImpl Implementation.
 std::u16string LocationBarModelImpl::GetFormattedFullURL() const {
+  if (IsContextualTasksPage()) {
+    return GetContextualTasksDisplayURL();
+  }
   return GetFormattedURL(url_formatter::kFormatUrlOmitDefaults);
 }
 
 std::u16string LocationBarModelImpl::GetURLForDisplay() const {
   // For the contextual tasks page, apply "origin-swapping" logic in order to
   // display the proper URL in the Omnibox.
-  const auto inner_frame_url = delegate_->GetContextualTasksInnerFrameURL();
-  if (inner_frame_url.is_valid()) {
-    GURL::Replacements replacements;
-
-    std::string display_url_scheme =
-        contextual_tasks::GetContextualTasksDisplayUrlScheme();
-    replacements.SetSchemeStr(display_url_scheme);
-
-    std::string display_url_host =
-        contextual_tasks::GetContextualTasksDisplayUrlHost();
-    replacements.SetHostStr(display_url_host);
-
-    std::string display_url_path =
-        contextual_tasks::GetContextualTasksDisplayUrlPath();
-    replacements.SetPathStr(display_url_path);
-
-    const auto display_url = inner_frame_url.ReplaceComponents(replacements);
-    return display_url.is_valid() ? base::UTF8ToUTF16(display_url.spec()) : u"";
+  if (IsContextualTasksPage()) {
+    return GetContextualTasksDisplayURL();
   }
 
   url_formatter::FormatUrlTypes format_types =
@@ -93,7 +89,7 @@ std::u16string LocationBarModelImpl::GetURLForDisplay() const {
   format_types |= url_formatter::kFormatUrlOmitFileScheme;
 #endif
 
-  if (dom_distiller::url_utils::IsDistilledPage(GetURL())) {
+  if (web_distiller::url_utils::IsDistilledPage(GetURL())) {
     // We explicitly elide the scheme here to ensure that HTTPS and HTTP will
     // be removed for display: Reader mode pages should not display a scheme,
     // and should only run on HTTP/HTTPS pages.
@@ -144,8 +140,9 @@ std::u16string LocationBarModelImpl::GetFormattedURL(
   // Reader Mode pages.
   // Note: if the URL begins with dom-distiller:// but is invalid we display it
   // as-is because it cannot be transformed into an article URL.
-  if (dom_distiller::url_utils::IsDistilledPage(url))
-    url = dom_distiller::url_utils::GetOriginalUrlFromDistillerUrl(url);
+  if (web_distiller::url_utils::IsDistilledPage(url)) {
+    url = web_distiller::url_utils::GetOriginalUrlFromDistillerUrl(url);
+  }
 
   // Note that we can't unescape spaces here, because if the user copies this
   // and pastes it into another program, that program may think the URL ends at
@@ -204,16 +201,12 @@ LocationBarModelImpl::GetPageClassification(bool is_prefetch) const {
   if (!delegate_->GetURL(&gurl)) {
     return OmniboxEventProto::OTHER;
   }
-  if (delegate_->IsNewTabPage()) {
+  if (delegate_->IsNewTabPage() || delegate_->IsNewTabPageURL(gurl)) {
     return is_prefetch ? OmniboxEventProto::NTP_ZPS_PREFETCH
                : OmniboxEventProto::INSTANT_NTP_WITH_OMNIBOX_AS_STARTING_FOCUS;
   }
   if (!gurl.is_valid()) {
     return OmniboxEventProto::INVALID_SPEC;
-  }
-  if (delegate_->IsNewTabPageURL(gurl)) {
-    return is_prefetch ? OmniboxEventProto::NTP_ZPS_PREFETCH
-                       : OmniboxEventProto::NTP;
   }
   if (gurl.spec() == url::kAboutBlankURL) {
     return OmniboxEventProto::BLANK;
@@ -263,13 +256,14 @@ LocationBarModelImpl::GetOmniboxComposeboxPageClassification() const {
 }
 
 const gfx::VectorIcon& LocationBarModelImpl::GetVectorIcon() const {
-#if (!BUILDFLAG(IS_ANDROID) || BUILDFLAG(ENABLE_VR)) && !BUILDFLAG(IS_IOS)
+#if !BUILDFLAG(IS_IOS)
   auto* const icon_override = delegate_->GetVectorIconOverride();
   if (icon_override)
     return *icon_override;
 
   if (IsOfflinePage())
-    return omnibox::kOfflinePinIcon;
+    return features::IsRoundedIconsEnabled() ? omnibox::kOfflinePinFilledIcon
+                                             : omnibox::kOfflinePinOldIcon;
 #endif
 
   return location_bar_model::GetSecurityVectorIcon(
@@ -304,6 +298,11 @@ std::u16string LocationBarModelImpl::GetSecureDisplayText() const {
         return std::u16string();
       }
 
+      if (visible_security_state->malicious_content_status ==
+          security_state::MALICIOUS_CONTENT_STATUS_WARNABLE_SUSPICIOUS_SITE) {
+        return l10n_util::GetStringUTF16(IDS_SUSPICIOUS_VERBOSE_STATE);
+      }
+
       bool fails_malware_check =
           visible_security_state->malicious_content_status !=
           security_state::MALICIOUS_CONTENT_STATUS_NONE;
@@ -327,6 +326,13 @@ std::u16string LocationBarModelImpl::GetSecureAccessibilityText() const {
     default:
       return std::u16string();
   }
+}
+
+std::u16string LocationBarModelImpl::GetContextualTasksDisplayURL() const {
+  const auto inner_frame_url = delegate_->GetContextualTasksInnerFrameURL();
+  GURL display_url =
+      location_bar_model::GetContextualTasksDisplayURL(inner_frame_url);
+  return display_url.is_valid() ? base::UTF8ToUTF16(display_url.spec()) : u"";
 }
 
 bool LocationBarModelImpl::ShouldDisplayURL() const {

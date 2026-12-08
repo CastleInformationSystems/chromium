@@ -13,12 +13,6 @@
 namespace webauthn::features {
 
 #if BUILDFLAG(IS_ANDROID)
-
-// Use the passkey cache service parallel to the FIDO2 module to retrieve
-// passkeys from GMSCore. This is for migration.
-COMPONENT_EXPORT(WEBAUTHN)
-BASE_DECLARE_FEATURE(kWebAuthnAndroidPasskeyCacheMigration);
-
 // A development feature flag to control the CredMan mode.
 COMPONENT_EXPORT(WEBAUTHN)
 BASE_DECLARE_FEATURE(kWebAuthnAndroidCredManForDev);
@@ -27,15 +21,21 @@ BASE_DECLARE_FEATURE(kWebAuthnAndroidCredManForDev);
 COMPONENT_EXPORT(WEBAUTHN)
 extern const base::FeatureParam<std::string> kWebAuthnAndroidCredManForDevMode;
 
-// Whether to send a custom bundle values for the CredMan requests. The extras
-// are used by Google Password Manager.
+// Disables sending the smart-card transport in FIDO2 API calls. This is a
+// temporary workaround for crbug.com/555599813.
 COMPONENT_EXPORT(WEBAUTHN)
-BASE_DECLARE_FEATURE(kWebAuthnAndroidCredManRequestExtraBundle);
+BASE_DECLARE_FEATURE(kWebAuthnFilterSmartCardTransport);
 
-// This flag ensures the CredMan UI is suppressed on WebView by returning a
-// `WebAuthnCredManDelegates` only if a `WebAuthnClientAndroid` is available.
+// Controls whether conditional create (automatic passkey upgrades) is
+// disallowed in Incognito mode on Android.
+// Enabled by default in M156. Can be cleaned up in or after M159.
 COMPONENT_EXPORT(WEBAUTHN)
-BASE_DECLARE_FEATURE(kWebAuthnConditionalUiSuppressedOnWebView);
+BASE_DECLARE_FEATURE(kWebAuthnAndroidDisallowIncognitoConditionalCreate);
+
+// Deprecation killswitch for legacy caBLEv2 FCM registration and hardware
+// checks.
+COMPONENT_EXPORT(WEBAUTHN)
+BASE_DECLARE_FEATURE(kWebAuthnRegisterForCloudMessages);
 
 #endif  // BUILDFLAG(IS_ANDROID)
 
@@ -45,6 +45,13 @@ BASE_DECLARE_FEATURE(kWebAuthnConditionalUiSuppressedOnWebView);
 BASE_DECLARE_FEATURE(kDeleteOldHiddenPasskeys);
 
 #endif  // !BUILDFLAG(IS_ANDROID)
+
+// Reject RP IDs inside the caller's public suffix.
+BASE_DECLARE_FEATURE(kRejectRpIdsInsideCallersPublicSuffix);
+
+// Gives GPM passkeys a 5-minute recency tolerance when deduplicating against
+// passwords for the same account.
+BASE_DECLARE_FEATURE(kWebAuthnGpmPasskeyRecencyTolerance);
 
 }  // namespace webauthn::features
 

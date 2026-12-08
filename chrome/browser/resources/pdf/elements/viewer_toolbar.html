@@ -44,7 +44,7 @@ import {AnnotationMode} from '../constants.js';
         aria-label="${this.getFitToButtonTooltip_()}"
         @click="${this.onFitToButtonClick_}">
     </cr-icon-button>
-    <cr-icon-button id="rotate" iron-icon="pdf:rotate-left"
+    <cr-icon-button id="rotate" iron-icon="pdf:rotate-90-degrees-ccw"
         suppress-rtl-flip
         aria-label="$i18n{tooltipRotateCCW}" title="$i18n{tooltipRotateCCW}"
         @click="${this.onRotateClick_}">
@@ -54,7 +54,7 @@ import {AnnotationMode} from '../constants.js';
       <span id="annotate-controls">
         <span class="vertical-separator"></span>
         ${this.pdfTextAnnotationsEnabled_ ? html`
-          <cr-icon-button id="text-annotate" iron-icon="pdf-ink:text-annotate"
+          <cr-icon-button id="text-annotate" iron-icon="pdf-ink:text-fields"
               class="annotate-button ${this.getActive_(AnnotationMode.TEXT)}"
               @click="${this.onTextAnnotationClick_}"
               ?disabled="${!this.annotationAvailable}"
@@ -63,13 +63,23 @@ import {AnnotationMode} from '../constants.js';
               title="$i18n{ink2TextAnnotation}">
           </cr-icon-button>
         ` : ''}
-        <cr-icon-button id="annotate" iron-icon="pdf-ink:annotate"
+        <cr-icon-button id="annotate" iron-icon="pdf-ink:gesture"
             class="annotate-button ${this.getActive_(AnnotationMode.DRAW)}"
             @click="${this.onAnnotationClick_}"
             ?disabled="${!this.annotationAvailable}"
             aria-pressed="${this.getAriaPressed_(AnnotationMode.DRAW)}"
             aria-label="$i18n{ink2Draw}"
             title="$i18n{ink2Draw}"></cr-icon-button>
+        ${this.pdfSignaturesEnabled_ ? html`
+          <cr-icon-button id="signature" iron-icon="pdf-ink:signature"
+              class="annotate-button ${this.getActive_(AnnotationMode.SIGNATURE)}"
+              @click="${this.onSignatureClick_}"
+              ?disabled="${!this.annotationAvailable}"
+              aria-pressed="${this.getAriaPressed_(AnnotationMode.SIGNATURE)}"
+              aria-label="$i18n{ink2Signature}"
+              title="$i18n{ink2Signature}">
+          </cr-icon-button>
+        ` : ''}
         <span class="vertical-separator"></span>
         <cr-icon-button id="undo" ?disabled="${!this.computeEnableUndo_()}"
             iron-icon="pdf:undo"
@@ -87,11 +97,11 @@ import {AnnotationMode} from '../constants.js';
     <span id="glic-controls">
       <span class="vertical-separator"></span>
       <cr-button id="glic-summarize-button"
-          aria-label="$i18n{glicSummarize}"
+          aria-label="${this.getGlicSummarizeButtonLabel_()}"
           title="$i18n{glicSummarizeTooltip}"
           @click="${this.onGlicSummarizeClick_}">
-        <cr-icon slot="prefix-icon" icon="pdf-glic:summarize"></cr-icon>
-        $i18n{glicSummarize}
+        <cr-icon slot="prefix-icon" icon="pdf-glic:summarize-auto-2"></cr-icon>
+        ${this.getGlicSummarizeButtonLabel_()}
       </cr-button>
     </span>` : ''}
   </div>
@@ -100,7 +110,6 @@ import {AnnotationMode} from '../constants.js';
     ${this.pdfSaveToDriveEnabled ? html`
     <viewer-save-to-drive-controls id="save-to-drive"
         .hasEdits="${this.hasEdits}"
-        .hasEnteredAnnotationMode="${this.hasEnteredAnnotationMode}"
 <if expr="enable_pdf_ink2">
         .hasInk2Edits="${this.hasInk2Edits}"
 </if>
@@ -111,7 +120,6 @@ import {AnnotationMode} from '../constants.js';
 </if>
     <viewer-download-controls id="downloads"
         .hasEdits="${this.hasEdits}"
-        .hasEnteredAnnotationMode="${this.hasEnteredAnnotationMode}"
 <if expr="enable_pdf_ink2">
         .hasInk2Edits="${this.hasInk2Edits}"
 </if>
@@ -121,7 +129,7 @@ import {AnnotationMode} from '../constants.js';
         ?hidden="${!this.printingEnabled_}" title="$i18n{tooltipPrint}"
         aria-label="$i18n{tooltipPrint}" @click="${this.onPrintClick_}">
     </cr-icon-button>
-    <cr-icon-button id="more" iron-icon="pdf:more"
+    <cr-icon-button id="more" iron-icon="pdf:more-vert"
         title="$i18n{moreActions}" aria-label="$i18n{moreActions}"
         @click="${this.onMoreClick_}"></cr-icon-button>
   </div>
@@ -135,7 +143,7 @@ import {AnnotationMode} from '../constants.js';
       @click="${this.onTwoPageViewClick_}" role="checkbox"
       aria-checked="${this.getAriaChecked_(this.twoUpViewEnabled)}">
     <span class="check-container">
-      <cr-icon icon="pdf:check"
+      <cr-icon icon="pdf:check-small"
           ?hidden="${!this.twoUpViewEnabled}"></cr-icon>
     </span>
     $i18n{twoUpViewEnable}
@@ -146,7 +154,7 @@ import {AnnotationMode} from '../constants.js';
       role="checkbox"
       aria-checked="${this.getAriaChecked_(this.displayAnnotations_)}">
     <span class="check-container">
-      <cr-icon icon="pdf:check"
+      <cr-icon icon="pdf:check-small"
           ?hidden="${!this.displayAnnotations_}">
       </cr-icon>
     </span>

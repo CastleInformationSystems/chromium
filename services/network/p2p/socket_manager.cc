@@ -6,9 +6,11 @@
 
 #include <stddef.h>
 
+#include <memory>
 #include <optional>
 #include <utility>
 
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/task/single_thread_task_runner.h"
@@ -17,7 +19,9 @@
 #include "net/base/address_list.h"
 #include "net/base/net_errors.h"
 #include "net/base/network_anonymization_key.h"
+#include "net/base/network_handle.h"
 #include "net/base/network_interfaces.h"
+#include "net/base/port_util.h"
 #include "net/base/sys_addrinfo.h"
 #include "net/dns/dns_util.h"
 #include "net/dns/host_resolver.h"
@@ -120,8 +124,13 @@ class P2PSocketManager::DnsRequest {
     if (family.has_value()) {
       parameters.dns_query_type = net::AddressFamilyToDnsQueryType(*family);
     }
-    request_ = resolver_->CreateRequest(host, network_anonymization_key,
-                                        net::NetLogWithSource(), parameters);
+    request_ = resolver_->CreateRequest(
+        host, network_anonymization_key,
+        // There are currently no plans to support multi-network for
+        // network::P2PSocket: always target the default network.
+        // Revisit this decision if a need arises.
+        net::handles::kInvalidNetworkHandle, net::NetLogWithSource(),
+        parameters);
 
     int result = request_->Start(base::BindOnce(
         &P2PSocketManager::DnsRequest::OnDone, base::Unretained(this)));
@@ -185,6 +194,15 @@ P2PSocketManager::~P2PSocketManager() {
   // Reset the P2PSocketManager receiver before dropping pending dns requests.
   socket_manager_receiver_.reset();
 
+  // Destroying a socket or DNS request can synchronously fail its siblings
+  // (e.g. when closing the last active DoH stream on a stalled pool). Make sure
+  // none of them calls back into `this` while they are being destroyed:
+  // invalidate the weak pointers that DNS request callbacks are bound to, and
+  // clear each socket's delegate.
+  weak_factory_.InvalidateWeakPtrs();
+  for (const auto& [socket_ptr, socket] : sockets_) {
+    socket->ClearDelegate();
+  }
   sockets_.clear();
   dns_requests_.clear();
 
@@ -227,7 +245,11 @@ void P2PSocketManager::ResumeNetworkChangeNotifications() {
 void P2PSocketManager::DestroySocket(P2PSocket* socket) {
   auto iter = sockets_.find(socket);
   CHECK(iter != sockets_.end());
+  std::unique_ptr<P2PSocket> owned = std::move(iter->second);
   sockets_.erase(iter);
+  // Delete `owned` after completing .erase() on the `sockets_` container.
+  // `~P2PSocket may trigger callbacks that would re-enter `P2PSocketManager`.
+  // `sockets_` should be in consistenct state if that happens.
 }
 
 void P2PSocketManager::DumpPacket(base::span<const uint8_t> packet,
@@ -310,10 +332,14 @@ void P2PSocketManager::GetDefaultLocalAddress(int family,
                                               GetDefaultCallback callback) {
   DCHECK(family == AF_INET || family == AF_INET6);
 
-  auto socket =
-      url_request_context_->GetNetworkSessionContext()
-          ->client_socket_factory->CreateDatagramClientSocket(
-              net::DatagramSocket::DEFAULT_BIND, nullptr, net::NetLogSource());
+  auto socket = url_request_context_->GetNetworkSessionContext()
+                    ->client_socket_factory->CreateDatagramClientSocket(
+                        net::DatagramSocket::DEFAULT_BIND,
+                        // There are currently no plans to support multi-network
+                        // for network::P2PSocket: always target the default
+                        // network. Revisit this decision if a need arises.
+                        net::handles::kInvalidNetworkHandle,
+                        nullptr /* net_log */, net::NetLogSource());
 
   net::IPAddress ip_address;
   if (family == AF_INET) {
@@ -380,14 +406,19 @@ void P2PSocketManager::GetHostAddress(
     std::optional<net::AddressFamily> address_family,
     bool enable_mdns,
     mojom::P2PSocketManager::GetHostAddressCallback callback) {
+  if (dns_requests_.size() >= kMaxSimultaneousDnsRequests) {
+    LOG(WARNING) << "Too many concurrent DNS requests";
+    std::move(callback).Run(net::IPAddressList());
+    return;
+  }
   auto request = std::make_unique<DnsRequest>(
       url_request_context_->host_resolver(), enable_mdns);
   DnsRequest* request_ptr = request.get();
   dns_requests_.insert(std::move(request));
-  request_ptr->Resolve(
-      host_name, address_family, network_anonymization_key_,
-      base::BindOnce(&P2PSocketManager::OnAddressResolved,
-                     base::Unretained(this), request_ptr, std::move(callback)));
+  request_ptr->Resolve(host_name, address_family, network_anonymization_key_,
+                       base::BindOnce(&P2PSocketManager::OnAddressResolved,
+                                      weak_factory_.GetWeakPtr(), request_ptr,
+                                      std::move(callback)));
 }
 
 void P2PSocketManager::CreateSocket(
@@ -403,6 +434,20 @@ void P2PSocketManager::CreateSocket(
       (port_range.min_port == 0 && port_range.max_port != 0)) {
     trusted_socket_manager_client_->InvalidSocketPortRangeRequested();
     return;
+  }
+
+  if (base::FeatureList::IsEnabled(kEnforceP2PSocketPortRestrictions)) {
+    // When creating UDP sockets, the renderer initially passes port 0.
+    // Port 0 is normally restricted, so we skip validation when type is UDP
+    // and port is 0.
+    bool should_skip_port_validation =
+        type == P2P_SOCKET_UDP && remote_address.ip_address.port() == 0;
+    bool is_restricted_port =
+        !net::IsPortAllowedForIpEndpoint(remote_address.ip_address) ||
+        !net::IsPortAllowedForScheme(remote_address.ip_address.port(), "stun");
+    if (is_restricted_port && !should_skip_port_validation) {
+      return;
+    }
   }
 
   if (!proxy_resolving_socket_factory_) {
@@ -450,9 +495,12 @@ void P2PSocketManager::OnAddressResolved(
     DnsRequest* request,
     mojom::P2PSocketManager::GetHostAddressCallback callback,
     const net::IPAddressList& addresses) {
+  auto iter = dns_requests_.find(request);
+  CHECK(iter != dns_requests_.end());
+  // Unlink before running `callback` or destroying `request` in case teardown
+  // or callback execution re-enters `dns_requests_`.
+  auto owned_request = dns_requests_.extract(iter);
   std::move(callback).Run(addresses);
-
-  dns_requests_.erase(dns_requests_.find(request));
 }
 
 void P2PSocketManager::OnConnectionError() {

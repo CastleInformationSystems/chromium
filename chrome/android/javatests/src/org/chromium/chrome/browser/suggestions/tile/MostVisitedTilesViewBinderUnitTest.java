@@ -4,12 +4,14 @@
 
 package org.chromium.chrome.browser.suggestions.tile;
 
+import static org.chromium.chrome.browser.suggestions.tile.MostVisitedTilesProperties.CONTAINER_WRAPS_TILES;
 import static org.chromium.chrome.browser.suggestions.tile.MostVisitedTilesProperties.HORIZONTAL_EDGE_PADDINGS;
 import static org.chromium.chrome.browser.suggestions.tile.MostVisitedTilesProperties.HORIZONTAL_INTERVAL_PADDINGS;
 import static org.chromium.chrome.browser.suggestions.tile.MostVisitedTilesProperties.IS_VISIBLE;
 
 import android.app.Activity;
 import android.view.View;
+import android.view.ViewGroup.LayoutParams;
 import android.view.ViewGroup.MarginLayoutParams;
 import android.widget.LinearLayout;
 
@@ -26,9 +28,9 @@ import org.junit.runner.RunWith;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.BaseActivityTestRule;
 import org.chromium.base.test.util.Batch;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.suggestions.tile.MostVisitedTilesViewBinder.ViewHolder;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
 import org.chromium.components.browser_ui.widget.tile.TileView;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
@@ -42,7 +44,6 @@ public final class MostVisitedTilesViewBinderUnitTest {
     public static BaseActivityTestRule<BlankUiTestActivity> sActivityTestRule =
             new BaseActivityTestRule<>(BlankUiTestActivity.class);
 
-    private static Activity sActivity;
     private LinearLayout mMvTilesContainerLayout;
     private MostVisitedTilesLayout mMvTilesLayout;
     private TileView mFirstChildView;
@@ -50,34 +51,41 @@ public final class MostVisitedTilesViewBinderUnitTest {
     private TileView mThirdChildView;
 
     private PropertyModel mModel;
+    private ViewHolder mViewHolder;
 
     @BeforeClass
     public static void setupSuite() {
-        sActivity = sActivityTestRule.launchActivity(null);
+        sActivityTestRule.launchActivity(null);
     }
 
     @Before
     public void setUp() {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    mMvTilesLayout = new MostVisitedTilesLayout(sActivity, null);
+                    Activity activity = sActivityTestRule.getActivity();
+                    mMvTilesLayout = new MostVisitedTilesLayout(activity, null);
                     mMvTilesLayout.setId(R.id.mv_tiles_layout);
-                    mFirstChildView = new TileView(sActivity, null);
-                    mSecondChildView = new TileView(sActivity, null);
-                    mThirdChildView = new TileView(sActivity, null);
+                    mFirstChildView = new TileView(activity, null);
+                    mSecondChildView = new TileView(activity, null);
+                    mThirdChildView = new TileView(activity, null);
                     mMvTilesLayout.addView(mFirstChildView);
                     mMvTilesLayout.addView(mSecondChildView);
                     mMvTilesLayout.addView(mThirdChildView);
 
-                    mMvTilesContainerLayout = new LinearLayout(sActivity);
+                    mMvTilesContainerLayout = new LinearLayout(activity);
                     mMvTilesContainerLayout.addView(mMvTilesLayout);
-                    sActivity.setContentView(mMvTilesContainerLayout);
+                    // Mirror the beside-MVT row, where the container fills the leftover width.
+                    LinearLayout row = new LinearLayout(activity);
+                    row.addView(
+                            mMvTilesContainerLayout,
+                            new LinearLayout.LayoutParams(
+                                    /* width= */ 0, LayoutParams.WRAP_CONTENT, /* weight= */ 1f));
+                    activity.setContentView(row);
 
                     mModel = new PropertyModel(MostVisitedTilesProperties.ALL_KEYS);
+                    mViewHolder = new ViewHolder(mMvTilesContainerLayout, mMvTilesLayout);
                     PropertyModelChangeProcessor.create(
-                            mModel,
-                            new ViewHolder(mMvTilesContainerLayout, mMvTilesLayout),
-                            MostVisitedTilesViewBinder::bind);
+                            mModel, mViewHolder, MostVisitedTilesViewBinder::bind);
                 });
     }
 
@@ -112,5 +120,42 @@ public final class MostVisitedTilesViewBinderUnitTest {
         Assert.assertEquals(11, params.leftMargin);
         params = (MarginLayoutParams) mThirdChildView.getLayoutParams();
         Assert.assertEquals(11, params.rightMargin);
+    }
+
+    @Test
+    @UiThreadTest
+    @SmallTest
+    public void testContainerWrapsTiles_True() {
+        mModel.set(CONTAINER_WRAPS_TILES, true);
+
+        LinearLayout.LayoutParams params =
+                (LinearLayout.LayoutParams) mMvTilesContainerLayout.getLayoutParams();
+        Assert.assertEquals(LayoutParams.WRAP_CONTENT, params.width);
+        Assert.assertEquals(0f, params.weight, 0f);
+
+        // The tiles keep the fixed tablet edge padding even with plenty of room to spare.
+        mMvTilesLayout.updateEdgeMarginLff(/* totalWidth= */ 10000);
+        int edgePaddingTablet =
+                sActivityTestRule
+                        .getActivity()
+                        .getResources()
+                        .getDimensionPixelSize(R.dimen.tile_view_padding_edge_tablet);
+        MarginLayoutParams firstChildParams =
+                (MarginLayoutParams) mFirstChildView.getLayoutParams();
+        Assert.assertEquals(edgePaddingTablet, firstChildParams.getMarginStart());
+    }
+
+    @Test
+    @UiThreadTest
+    @SmallTest
+    public void testContainerWrapsTiles_False() {
+        // Bind directly, since setting the default false value doesn't notify the binder.
+        mModel.set(CONTAINER_WRAPS_TILES, false);
+        MostVisitedTilesViewBinder.bind(mModel, mViewHolder, CONTAINER_WRAPS_TILES);
+
+        LinearLayout.LayoutParams params =
+                (LinearLayout.LayoutParams) mMvTilesContainerLayout.getLayoutParams();
+        Assert.assertEquals(0, params.width);
+        Assert.assertEquals(1f, params.weight, 0f);
     }
 }

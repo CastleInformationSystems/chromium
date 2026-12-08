@@ -1,9 +1,9 @@
 Name: sqlite
 URL: https://github.com/sqlite/sqlite
-Revision: 727f7c8991f7b622a8b5c833cff99871a8c2cd8e
+Revision: c1172ac3c91edb02a86ea9ce479ef5b5fe5c6f34
 Update Mechanism: Manual
-Version: 3.51.2
-CPEPrefix: cpe:/a:sqlite:sqlite:3.51.2
+Version: 3.54.1
+CPEPrefix: cpe:/a:sqlite:sqlite:3.54.1
 Security Critical: yes
 Shipped: yes
 License: blessing

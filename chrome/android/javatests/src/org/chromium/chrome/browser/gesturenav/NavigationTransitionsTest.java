@@ -22,6 +22,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import org.hamcrest.Matchers;
 import org.junit.After;
 import org.junit.Assert;
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -42,7 +43,6 @@ import org.chromium.base.test.util.CriteriaNotSatisfiedException;
 import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Features.DisableFeatures;
-import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.MinAndroidSdkLevel;
 import org.chromium.chrome.browser.ViewportTestUtils;
@@ -50,8 +50,6 @@ import org.chromium.chrome.browser.back_press.BackPressManager;
 import org.chromium.chrome.browser.back_press.BackPressMetrics;
 import org.chromium.chrome.browser.bookmarks.BookmarkPage;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.ui.native_page.BasicSmoothTransitionDelegate;
 import org.chromium.chrome.test.ChromeJUnit4RunnerDelegate;
@@ -62,12 +60,14 @@ import org.chromium.chrome.test.util.ChromeTabUtils;
 import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.back_forward_transition.AnimationStage;
+import org.chromium.content_public.browser.test.util.BackForwardTransitionAnimationManagerTestUtils;
 import org.chromium.content_public.browser.test.util.Coordinates;
 import org.chromium.content_public.browser.test.util.JavaScriptUtils;
 import org.chromium.content_public.browser.test.util.TouchCommon;
 import org.chromium.content_public.browser.test.util.UiUtils;
 import org.chromium.content_public.browser.test.util.WebContentsUtils;
 import org.chromium.net.test.EmbeddedTestServer;
+import org.chromium.ui.OverscrollActivationStatus;
 import org.chromium.ui.base.BackGestureEventSwipeEdge;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.modaldialog.ModalDialogManager.ModalDialogType;
@@ -89,7 +89,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 @RunWith(ParameterizedRunner.class)
 @UseRunnerDelegate(ChromeJUnit4RunnerDelegate.class)
 @CommandLineFlags.Add({
-    ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE,
     "force-prefers-no-reduced-motion",
     // Resampling can make scroll offsets non-deterministic so turn it off.
     "disable-features=ResamplingScrollEvents",
@@ -192,12 +191,16 @@ public class NavigationTransitionsTest {
                     utils.enableGestureNavigationForTesting(threeButtonMode);
                 });
         backPressManager.setIsGestureNavEnabledSupplier(() -> !threeButtonMode);
+        // The CI bots run in gesture navigation mode, which disables back-forward transitions on
+        // pre-UDC devices (see GestureNavigationUtils#allowTransition). Force the mode to match the
+        // parameter so the three-button tests can actually start a transition.
+        GestureNavigationUtils.setGestureNavigationModeForTesting(!threeButtonMode);
 
         mScreenshotCallback = new ScreenshotCallback();
         mScreenshotCaptureTestHelper.setNavScreenshotCallbackForTesting(mScreenshotCallback);
         mViewportTestUtils = new ViewportTestUtils(mActivityTestRule);
         mViewportTestUtils.setUpForBrowserControls();
-        GestureNavigationUtils.setMinRequiredPhysicalRamMbForTesting(0);
+        BackForwardTransitionAnimationManagerTestUtils.setMinRequiredPhysicalRamMbForTesting(0);
     }
 
     @After
@@ -338,16 +341,14 @@ public class NavigationTransitionsTest {
     }
 
     private void waitForTransitionFinished() {
-        CriteriaHelper.pollInstrumentationThread(
+        CriteriaHelper.pollUiThread(
                 () -> {
-                    try {
-                        boolean hasTransition =
-                                getWebContents().getCurrentBackForwardTransitionStage()
-                                        != AnimationStage.NONE;
-                        Criteria.checkThat(hasTransition, Matchers.is(false));
-                    } catch (Throwable e) {
-                        throw new CriteriaNotSatisfiedException(e);
-                    }
+                    boolean hasTransition =
+                            getWebContents()
+                                            .getBackForwardTransitionAnimationManager()
+                                            .getCurrentAnimationStage()
+                                    != AnimationStage.NONE;
+                    Criteria.checkThat(hasTransition, Matchers.is(false));
                 },
                 TEST_TIMEOUT,
                 CriteriaHelper.DEFAULT_POLLING_INTERVAL);
@@ -413,6 +414,10 @@ public class NavigationTransitionsTest {
     @Test
     @MediumTest
     public void smokeTest() throws Throwable {
+        // TODO(crbug.com/515000238) Re-enable this test when resolved.
+        Assume.assumeFalse(
+                "Three button mode is Disabled.",
+                mTestNavigationMode == NAVIGATION_MODE_THREE_BUTTON);
         if (mTestNavigationMode == NAVIGATION_MODE_GESTURAL
                 && VERSION.SDK_INT < VERSION_CODES.UPSIDE_DOWN_CAKE) return;
 
@@ -478,110 +483,6 @@ public class NavigationTransitionsTest {
     }
 
     /**
-     * Tests that when the user swipes from the right edge in OS gesture navigation mode, the tab
-     * navigates forward with a preview if there is forward history.
-     */
-    @Test
-    @MediumTest
-    @EnableFeatures(ChromeFeatureList.RIGHT_EDGE_GOES_FORWARD_GESTURE_NAV)
-    @MinAndroidSdkLevel(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-    public void testRightEdgeGoesForwardInGestureNavMode() throws Throwable {
-        // This test is only for gesture nav mode.
-        if (mTestNavigationMode == NAVIGATION_MODE_THREE_BUTTON) return;
-
-        String url1 = mTestServer.getURL("/chrome/test/data/android/blue.html");
-        String url2 = mTestServer.getURL("/chrome/test/data/android/green.html");
-        String url3 = mTestServer.getURL("/chrome/test/data/android/simple.html");
-        mActivityTestRule.loadUrl(url1);
-        mActivityTestRule.loadUrl(url2);
-        mActivityTestRule.loadUrl(url3);
-
-        WebContentsUtils.waitForCopyableViewInWebContents(getWebContents());
-
-        // Swipe from the left edge (back nav) twice. url3 -> url2 -> url1.
-        performNavigationTransition(url2, BackEventCompat.EDGE_LEFT);
-        waitForTransitionFinished();
-        Assert.assertEquals(url2, getCurrentUrl());
-
-        performNavigationTransition(url1, BackEventCompat.EDGE_LEFT);
-        waitForTransitionFinished();
-        Assert.assertEquals(url1, getCurrentUrl());
-
-        // Swipe from the right edge (forward nav) twice. url1 -> url2 -> url3.
-        performNavigationTransition(url2, BackEventCompat.EDGE_RIGHT);
-        waitForTransitionFinished();
-        Assert.assertEquals(url2, getCurrentUrl());
-
-        performNavigationTransition(url3, BackEventCompat.EDGE_RIGHT);
-        waitForTransitionFinished();
-        Assert.assertEquals(url3, getCurrentUrl());
-
-        // Swipe from the left edge (back nav) once and then from the right edge (forward nav) once.
-        // url3 -> url2 -> url3.
-        performNavigationTransition(url2, BackEventCompat.EDGE_LEFT);
-        waitForTransitionFinished();
-        Assert.assertEquals(url2, getCurrentUrl());
-
-        performNavigationTransition(url3, BackEventCompat.EDGE_RIGHT);
-        waitForTransitionFinished();
-        Assert.assertEquals(url3, getCurrentUrl());
-    }
-
-    /**
-     * Test semantic forward and backward swipes when directions are mirrored due to an RTL UI
-     * direction.
-     */
-    @Test
-    @MediumTest
-    @EnableFeatures({
-        ChromeFeatureList.RIGHT_EDGE_GOES_FORWARD_GESTURE_NAV,
-    })
-    @MinAndroidSdkLevel(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-    public void testRightEdgeGoesForwardInGestureNavModeInRTL() throws Throwable {
-        // This test is only for gesture nav mode.
-        if (mTestNavigationMode == NAVIGATION_MODE_THREE_BUTTON) return;
-
-        setRtlForTesting(true);
-
-        String url1 = mTestServer.getURL("/chrome/test/data/android/blue.html");
-        String url2 = mTestServer.getURL("/chrome/test/data/android/green.html");
-        String url3 = mTestServer.getURL("/chrome/test/data/android/simple.html");
-        mActivityTestRule.loadUrl(url1);
-        mActivityTestRule.loadUrl(url2);
-        mActivityTestRule.loadUrl(url3);
-
-        WebContentsUtils.waitForCopyableViewInWebContents(getWebContents());
-
-        // Swipe from the right edge (back nav) twice. url3 -> url2 -> url1.
-        performNavigationTransition(url2, BackEventCompat.EDGE_RIGHT);
-        waitForTransitionFinished();
-        Assert.assertEquals(url2, getCurrentUrl());
-
-        performNavigationTransition(url1, BackEventCompat.EDGE_RIGHT);
-        waitForTransitionFinished();
-        Assert.assertEquals(url1, getCurrentUrl());
-
-        // Swipe from the left edge (forward nav) twice. url1 -> url2 -> url3.
-        performNavigationTransition(url2, BackEventCompat.EDGE_LEFT);
-        waitForTransitionFinished();
-        Assert.assertEquals(url2, getCurrentUrl());
-
-        performNavigationTransition(url3, BackEventCompat.EDGE_LEFT);
-        waitForTransitionFinished();
-        Assert.assertEquals(url3, getCurrentUrl());
-
-        // Swipe from the right edge (back nav) once and then from the left edge (forward nav) once.
-        // url3 -> url2 -> url3.
-        performNavigationTransition(url2, BackEventCompat.EDGE_RIGHT);
-        waitForTransitionFinished();
-        Assert.assertEquals(url2, getCurrentUrl());
-
-        performNavigationTransition(url3, BackEventCompat.EDGE_LEFT);
-        waitForTransitionFinished();
-        Assert.assertEquals(url3, getCurrentUrl());
-    }
-
-    /**
      * Test that input works after performing a back navigation.
      *
      * <p>Input is suppressed during the transition so this test ensures suppression is reset at the
@@ -590,6 +491,8 @@ public class NavigationTransitionsTest {
     @Test
     @MediumTest
     public void testInputAfterBackTransition() throws Throwable {
+        // TODO(crbug.com/515045870): Three button mode is failing, disabling.
+        Assume.assumeFalse(mTestNavigationMode == NAVIGATION_MODE_THREE_BUTTON);
         if (mTestNavigationMode == NAVIGATION_MODE_GESTURAL
                 && VERSION.SDK_INT < VERSION_CODES.UPSIDE_DOWN_CAKE) return;
 
@@ -660,6 +563,8 @@ public class NavigationTransitionsTest {
         performNavigationTransition(url2, BackEventCompat.EDGE_RIGHT);
         waitForTransitionFinished();
         Assert.assertEquals(url2, getCurrentUrl());
+        // Consume the first screenshot callback before starting the second navigation.
+        helper.waitForNext();
 
         // Perform an edge gesture transition from the left edge (semantically
         // forward - since we're in RTL). In three button mode this goes
@@ -711,7 +616,9 @@ public class NavigationTransitionsTest {
                                     // Since in 3-button mode the gesture sequence is two seconds,
                                     // the top control must have started to show during the two
                                     // seconds.
-                                    if (getWebContents().getCurrentBackForwardTransitionStage()
+                                    if (getWebContents()
+                                                    .getBackForwardTransitionAnimationManager()
+                                                    .getCurrentAnimationStage()
                                             == AnimationStage.OTHER) {
                                         topControlOffsetDuringGesture.set(topOffset);
                                     }
@@ -1002,18 +909,24 @@ public class NavigationTransitionsTest {
         Assert.assertEquals(
                 "Back forward transition not invoked yet",
                 AnimationStage.OTHER,
-                tab.getWebContents().getCurrentBackForwardTransitionStage());
+                tab.getWebContents()
+                        .getBackForwardTransitionAnimationManager()
+                        .getCurrentAnimationStage());
 
         release.run();
         CriteriaHelper.pollInstrumentationThread(
                 () ->
                         AnimationStage.INVOKE_ANIMATION
-                                == tab.getWebContents().getCurrentBackForwardTransitionStage(),
+                                == tab.getWebContents()
+                                        .getBackForwardTransitionAnimationManager()
+                                        .getCurrentAnimationStage(),
                 "invoking animation should be started");
         CriteriaHelper.pollInstrumentationThread(
                 () ->
                         AnimationStage.NONE
-                                == tab.getWebContents().getCurrentBackForwardTransitionStage(),
+                                == tab.getWebContents()
+                                        .getBackForwardTransitionAnimationManager()
+                                        .getCurrentAnimationStage(),
                 "should wait for animation to be finished");
         CriteriaHelper.pollInstrumentationThread(
                 () ->
@@ -1062,5 +975,238 @@ public class NavigationTransitionsTest {
         Assert.assertNotNull(
                 "The favicon bitmap in the fallback ux of a native page should not be null.",
                 mBitmap);
+    }
+
+    private NavigationHandler navigationHandler() {
+        return ThreadUtils.runOnUiThreadBlocking(
+                () ->
+                        new GestureNavigationTestUtils(mActivityTestRule::getActivity)
+                                .getNavigationHandler());
+    }
+
+    /**
+     * A swipe that starts before the previous one was released must not inherit the previous
+     * gesture's {@link TabOnBackGestureHandler}. pull() would keep driving it with the new edge,
+     * and the native side used to restart the transition in that direction even when it had no
+     * history entry. See crbug.com/530682179.
+     */
+    @Test
+    @MediumTest
+    public void testUnreleasedGestureDoesNotOutliveItsHandler() throws TimeoutException {
+        Assume.assumeTrue(mTestNavigationMode == NAVIGATION_MODE_THREE_BUTTON);
+        String url = mTestServer.getURL("/chrome/test/data/android/blue.html");
+        mActivityTestRule.loadUrl(url);
+        // Starting a gesture requires a live compositor. Wait until the
+        // WebContents view is ready to be copied.
+        WebContentsUtils.waitForCopyableViewInWebContents(getWebContents());
+        NavigationHandler handler = navigationHandler();
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    // Back swipe from the left edge. The tab has history, so a native
+                    // transition gesture starts.
+                    handler.onDown();
+                    handler.triggerUi(
+                            BackGestureEventSwipeEdge.LEFT,
+                            NavigationHandler.TriggerUiCallSource.ON_SCROLL);
+                    handler.pull(10.f, 0.f);
+                    Assert.assertNotNull(
+                            "A page with history should start a transition",
+                            handler.getTabOnBackGestureHandlerForTesting());
+
+                    // The next swipe arrives without the previous one being released, as
+                    // happens on the web page overscroll path where SwipeRefreshHandler
+                    // calls startGesture() + triggerUi() again. It comes from the right
+                    // edge, i.e. forward, and the tab has no forward history.
+                    handler.onDown();
+                    handler.triggerUi(
+                            BackGestureEventSwipeEdge.RIGHT,
+                            NavigationHandler.TriggerUiCallSource.ON_SCROLL);
+                    Assert.assertNull(
+                            "The unreleased gesture's handler must not outlive it",
+                            handler.getTabOnBackGestureHandlerForTesting());
+
+                    // These used to forward right edge progress to the handler started from
+                    // the left edge, and native restarted the gesture as a forward
+                    // navigation with no destination entry.
+                    handler.pull(-10.f, 0.f);
+                    handler.release(false);
+                });
+
+        // navigate() posts the back action to the UI thread; flush the queue so a
+        // wrongly triggered navigation fails the assertion instead of racing past it.
+        ThreadUtils.runOnUiThreadBlocking(() -> {});
+        Assert.assertEquals(
+                "A forward swipe without forward history must not navigate", url, getCurrentUrl());
+    }
+
+    /**
+     * When a gesture is left unreleased and a new gesture starts from the same edge, onDown() must
+     * cancel the lingering native gesture before triggerUi() starts a new one. Otherwise
+     * BackForwardTransitionAnimationManager#OnGestureStarted() hits its CHECK_EQ on the destination
+     * entry id.
+     */
+    @Test
+    @MediumTest
+    public void testUnreleasedGestureOnSameEdgeRestartsCleanly() throws TimeoutException {
+        Assume.assumeTrue(mTestNavigationMode == NAVIGATION_MODE_THREE_BUTTON);
+        String first = mTestServer.getURL("/chrome/test/data/android/blue.html");
+        String second = mTestServer.getURL("/chrome/test/data/android/green.html");
+        mActivityTestRule.loadUrl(first);
+        mActivityTestRule.loadUrl(second);
+        // Starting a gesture requires a live compositor. Wait until the
+        // WebContents view is ready to be copied.
+        WebContentsUtils.waitForCopyableViewInWebContents(getWebContents());
+        NavigationHandler handler = navigationHandler();
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    // Back swipe from the left edge on a tab with history.
+                    handler.onDown();
+                    handler.triggerUi(
+                            BackGestureEventSwipeEdge.LEFT,
+                            NavigationHandler.TriggerUiCallSource.ON_SCROLL);
+                    handler.pull(10.f, 0.f);
+                    Assert.assertNotNull(
+                            "A page with history should start a transition",
+                            handler.getTabOnBackGestureHandlerForTesting());
+
+                    // The next swipe arrives from the same edge without releasing the previous one.
+                    // onDown() must cancel the old gesture so triggerUi() can start a new one
+                    // without hitting CHECK_EQ(destination_entry_id_, kInvalidId).
+                    handler.onDown();
+                    handler.triggerUi(
+                            BackGestureEventSwipeEdge.LEFT,
+                            NavigationHandler.TriggerUiCallSource.ON_SCROLL);
+                    handler.pull(10.f, 0.f);
+                    Assert.assertNotNull(
+                            "A new gesture on the same edge should start cleanly",
+                            handler.getTabOnBackGestureHandlerForTesting());
+
+                    handler.release(false);
+                });
+
+        ThreadUtils.runOnUiThreadBlocking(() -> {});
+        Assert.assertEquals(
+                "An unreleased gesture restarted on the same edge must not navigate when released"
+                        + " with DISALLOW_ACTIVATION",
+                second,
+                getCurrentUrl());
+    }
+
+    /**
+     * When native reports that it is no longer driving the gesture, the driver has to take it back
+     * and navigate itself. Dropping the events instead loses the navigation entirely, because
+     * onBackCancelled()/onBackInvoked() no-op once native is not in progress. See
+     * crbug.com/530682179.
+     */
+    @Test
+    @MediumTest
+    public void testGestureHandedBackByNativeStillNavigates() throws TimeoutException {
+        Assume.assumeTrue(mTestNavigationMode == NAVIGATION_MODE_THREE_BUTTON);
+        String first = mTestServer.getURL("/chrome/test/data/android/blue.html");
+        String second = mTestServer.getURL("/chrome/test/data/android/green.html");
+        mActivityTestRule.loadUrl(first);
+        mActivityTestRule.loadUrl(second);
+        // Starting a gesture requires a live compositor. Wait until the
+        // WebContents view is ready to be copied.
+        WebContentsUtils.waitForCopyableViewInWebContents(getWebContents());
+        NavigationHandler handler = navigationHandler();
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    handler.onDown();
+                    handler.triggerUi(
+                            BackGestureEventSwipeEdge.LEFT,
+                            NavigationHandler.TriggerUiCallSource.ON_SCROLL);
+                    handler.pull(10.f, 0.f);
+                    TabOnBackGestureHandler nativeHandler =
+                            handler.getTabOnBackGestureHandlerForTesting();
+                    Assert.assertNotNull(
+                            "A page with history should start a transition", nativeHandler);
+
+                    // End the native gesture behind the driver's back. The native handler
+                    // is a per-tab singleton shared with ToolbarManager.OnBackPressHandler,
+                    // so the driver cannot assume it still owns the native state.
+                    nativeHandler.onBackCancelled();
+
+                    // The next progress event has to hand the gesture back.
+                    handler.pull(10.f, 0.f);
+                    Assert.assertNull(
+                            "Native no longer drives the gesture, so the driver must own it"
+                                    + " again",
+                            handler.getTabOnBackGestureHandlerForTesting());
+
+                    handler.release(OverscrollActivationStatus.FORCE_ACTIVATION);
+                });
+
+        // The navigation must still happen: it is the driver's job now.
+        CriteriaHelper.pollUiThread(
+                () ->
+                        Criteria.checkThat(
+                                "The handed back gesture did not navigate",
+                                getCurrentUrl(),
+                                Matchers.is(first)));
+    }
+
+    /**
+     * When native reports that it is no longer driving the gesture due to an edge mismatch (e.g.
+     * another owner restarted the shared handler from the opposite edge), the driver must take it
+     * back and navigate itself.
+     */
+    @Test
+    @MediumTest
+    public void testGestureHandedBackOnEdgeMismatchStillNavigates() throws TimeoutException {
+        Assume.assumeTrue(mTestNavigationMode == NAVIGATION_MODE_THREE_BUTTON);
+        String first = mTestServer.getURL("/chrome/test/data/android/blue.html");
+        String second = mTestServer.getURL("/chrome/test/data/android/green.html");
+        mActivityTestRule.loadUrl(first);
+        mActivityTestRule.loadUrl(second);
+        // Starting a gesture requires a live compositor. Wait until the
+        // WebContents view is ready to be copied.
+        WebContentsUtils.waitForCopyableViewInWebContents(getWebContents());
+        NavigationHandler handler = navigationHandler();
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    handler.onDown();
+                    handler.triggerUi(
+                            BackGestureEventSwipeEdge.LEFT,
+                            NavigationHandler.TriggerUiCallSource.ON_SCROLL);
+                    handler.pull(10.f, 0.f);
+                    TabOnBackGestureHandler nativeHandler =
+                            handler.getTabOnBackGestureHandlerForTesting();
+                    Assert.assertNotNull(
+                            "A page with history should start a transition", nativeHandler);
+
+                    // Simulate another caller restarting the shared singleton from the opposite
+                    // edge. Use a backward gesture so that the restart has a destination
+                    // entry: starting a gesture without one is the very contract violation
+                    // this CL stops committing, and the animation manager CHECKs it once
+                    // crrev.com/c/8166180 restores the CHECKs.
+                    nativeHandler.onBackStarted(0.f, BackGestureEventSwipeEdge.RIGHT, false);
+
+                    // The next progress event from the original LEFT edge has an edge mismatch and
+                    // must be handed back to the driver.
+                    handler.pull(10.f, 0.f);
+                    Assert.assertNull(
+                            "Native no longer drives the LEFT gesture, so the driver must own it"
+                                    + " again",
+                            handler.getTabOnBackGestureHandlerForTesting());
+
+                    // End the other owner's live gesture so that the release below navigates
+                    // on a clean animation-manager state.
+                    nativeHandler.onBackCancelled();
+
+                    handler.release(OverscrollActivationStatus.FORCE_ACTIVATION);
+                });
+
+        // The navigation must still happen: it is the driver's job now.
+        CriteriaHelper.pollUiThread(
+                () ->
+                        Criteria.checkThat(
+                                "The handed back gesture on edge mismatch did not navigate",
+                                getCurrentUrl(),
+                                Matchers.is(first)));
     }
 }

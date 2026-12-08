@@ -12,7 +12,6 @@
 #include "chrome/browser/extensions/extension_service.h"
 #include "chrome/browser/extensions/test_extension_environment.h"
 #include "chrome/browser/extensions/test_extension_system.h"
-#include "chrome/browser/profiles/profile.h"
 #include "chrome/test/base/testing_profile.h"
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/management_policy.h"
@@ -20,7 +19,6 @@
 #include "extensions/browser/unloaded_extension_reason.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_builder.h"
-#include "extensions/common/extension_features.h"
 #include "extensions/common/mojom/manifest.mojom.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -41,16 +39,9 @@ namespace ash::boca {
 namespace {
 
 class OnTaskExtensionsManagerImplTest : public ::testing::Test {
- public:
-  OnTaskExtensionsManagerImplTest() {
-    // Allow unpacked extensions without developer mode for testing.
-    scoped_feature_list_.InitAndDisableFeature(
-        extensions_features::kExtensionDisableUnsupportedDeveloper);
-  }
-
  protected:
   const Extension* AddExtension(
-      ManifestLocation location = ManifestLocation::kUnpacked) {
+      ManifestLocation location = ManifestLocation::kInternal) {
     scoped_refptr<const Extension> extension =
         extensions::ExtensionBuilder("Extension").SetLocation(location).Build();
     extension_environment_.GetExtensionRegistrar()->AddExtension(
@@ -65,7 +56,6 @@ class OnTaskExtensionsManagerImplTest : public ::testing::Test {
 
   TestingProfile* profile() { return extension_environment_.profile(); }
 
-  base::test::ScopedFeatureList scoped_feature_list_;
   TestExtensionEnvironment extension_environment_;
 };
 
@@ -237,6 +227,40 @@ TEST_F(OnTaskExtensionsManagerImplTest,
   // Re-enable extensions and verify the extension is not enabled.
   on_task_extensions_manager.ReEnableExtensions();
   EXPECT_FALSE(extension_registrar->IsExtensionEnabled(extension_id));
+}
+
+TEST_F(OnTaskExtensionsManagerImplTest,
+       ShouldNotClearOtherDisableReasonsOnReEnable) {
+  const Extension* const extension = AddExtension();
+  ExtensionRegistrar* const extension_registrar =
+      ExtensionRegistrar::Get(profile());
+
+  // Allow all extension modifications by policy.
+  TestManagementPolicyProvider provider(
+      TestManagementPolicyProvider::ALLOW_ALL);
+  ManagementPolicy* const policy =
+      extension_environment_.GetExtensionSystem()->management_policy();
+  policy->RegisterProvider(&provider);
+
+  // Disable extensions.
+  OnTaskExtensionsManagerImpl on_task_extensions_manager(profile());
+  on_task_extensions_manager.DisableExtensions();
+  ASSERT_FALSE(extension_registrar->IsExtensionEnabled(extension->id()));
+
+  // Add an additional disable reason to the extension (e.g., permissions
+  // increase).
+  extension_registrar->DisableExtension(
+      extension->id(),
+      {extensions::disable_reason::DISABLE_PERMISSIONS_INCREASE});
+
+  // Re-enable extensions (simulate OnTask session end).
+  on_task_extensions_manager.ReEnableExtensions();
+
+  // Verify the extension remains disabled because of the other reason.
+  EXPECT_FALSE(extension_registrar->IsExtensionEnabled(extension->id()));
+  EXPECT_TRUE(extensions::ExtensionPrefs::Get(profile())->HasDisableReason(
+      extension->id(),
+      extensions::disable_reason::DISABLE_PERMISSIONS_INCREASE));
 }
 
 }  // namespace

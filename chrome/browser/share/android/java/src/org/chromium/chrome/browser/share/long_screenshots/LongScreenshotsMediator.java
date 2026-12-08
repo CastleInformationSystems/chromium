@@ -26,10 +26,12 @@ import android.widget.ScrollView;
 
 import androidx.annotation.VisibleForTesting;
 
+import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.build.annotations.MonotonicNonNull;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
+import org.chromium.chrome.browser.share.long_screenshots.LongScreenshotsUtils.BitmapGeneratorStatus;
 import org.chromium.chrome.browser.share.long_screenshots.bitmap_generation.EntryManager;
 import org.chromium.chrome.browser.share.long_screenshots.bitmap_generation.LongScreenshotsEntry;
 import org.chromium.chrome.browser.share.long_screenshots.bitmap_generation.LongScreenshotsEntry.EntryStatus;
@@ -75,6 +77,9 @@ public class LongScreenshotsMediator
     // Test support
     private boolean mDidScaleForTesting;
 
+    // Scale factor applied when downscaling oversized bitmaps in onEntry(), used for metrics.
+    private double mDownscaleScale = 1.0;
+
     // Amount by which tapping up/down scrolls the viewport.
     private static final int BUTTON_SCROLL_STEP_DP = 100;
     // Minimum selectable screenshot, vertical size.
@@ -95,6 +100,13 @@ public class LongScreenshotsMediator
         mDisplayDensity = activity.getResources().getDisplayMetrics().density;
     }
 
+    private void logBitmapGeneratorStatus(@BitmapGeneratorStatus int status) {
+        RecordHistogram.recordEnumeratedHistogram(
+                "Sharing.ShareSheetLongScreenshots.BitmapGeneratorStatus",
+                status,
+                BitmapGeneratorStatus.COUNT);
+    }
+
     @VisibleForTesting
     void displayInitialScreenshot() {
         mDidScaleForTesting = false;
@@ -105,13 +117,24 @@ public class LongScreenshotsMediator
                         if (status == EntryStatus.CAPTURE_IN_PROGRESS) return;
 
                         if (status != EntryStatus.CAPTURE_COMPLETE) {
+                            // If we got a status other than "in progress" or "complete", it means
+                            // we encountered some kind of failure.
                             mEntryManager.removeBitmapGeneratorObserver(this);
+                            int bitmapGeneratorStatus =
+                                    (status == EntryStatus.INSUFFICIENT_MEMORY)
+                                            ? BitmapGeneratorStatus.INSUFFICIENT_MEMORY
+                                            : BitmapGeneratorStatus.GENERATION_ERROR;
+                            logBitmapGeneratorStatus(bitmapGeneratorStatus);
+                            // We need to call mDoneCallback to return to the normal browsing mode
+                            // instead of getting stuck.
+                            finishCapture();
                         }
                     }
 
                     @Override
                     public void onCompositorReady(Size size, Point offset) {
                         mEntryManager.removeBitmapGeneratorObserver(this);
+                        logBitmapGeneratorStatus(BitmapGeneratorStatus.CAPTURE_COMPLETE);
                         LongScreenshotsEntry entry = mEntryManager.generateFullpageEntry();
                         entry.setListener((status) -> onEntry(entry, status));
                     }
@@ -123,11 +146,7 @@ public class LongScreenshotsMediator
             return;
         }
         if (status != EntryStatus.BITMAP_GENERATED) {
-            Toast.makeText(
-                            mActivity,
-                            R.string.sharing_long_screenshot_unknown_error,
-                            Toast.LENGTH_LONG)
-                    .show();
+            finishCapture();
             return;
         }
         Bitmap entryBitmap = entry.getBitmap();
@@ -135,12 +154,13 @@ public class LongScreenshotsMediator
         // Scale down the bitmap if passing it to
         // ImageView.setImageBitmap() would throw a too-large
         // error due to OOM (out of memory).
-        // TODO(http://crbug.com/1275758): We could include this
+        // TODO(http://crbug.com/40207207): We could include this
         // logic inside the generator and reuse mScaleFactor
         // there.
         if (bitmapByteCount >= DOWNSCALE_AREA_THRESHOLD_BYTES) {
             double oversizeRatio = (1.0 * bitmapByteCount / DOWNSCALE_AREA_THRESHOLD_BYTES);
             double scale = Math.sqrt(oversizeRatio);
+            mDownscaleScale = scale;
             showAreaSelectionDialog(
                     Bitmap.createScaledBitmap(
                             entryBitmap,
@@ -149,10 +169,12 @@ public class LongScreenshotsMediator
                             true));
             mDidScaleForTesting = true;
         } else {
+            mDownscaleScale = 1.0;
             showAreaSelectionDialog(entryBitmap);
         }
     }
 
+    @SuppressWarnings("checkstyle:FullscreenDialogs")
     public void showAreaSelectionDialog(Bitmap bitmap) {
         mFullBitmap = bitmap;
         mDialogView =
@@ -170,6 +192,11 @@ public class LongScreenshotsMediator
         PropertyModelChangeProcessor.create(
                 mModel, mDialogView, LongScreenshotsAreaSelectionDialogViewBinder::bind);
 
+        // Suppress FullscreenDialogs checkstyle warning on this method: the regex check triggers
+        // unconditionally on any reference to R.style.ThemeOverlay_BrowserUI_Fullscreen without
+        // inspecting the dialog type. Here we already use ChromeDialog with
+        // EdgeToEdgeUtils.isEdgeToEdgeEverywhereEnabled(), which properly handles automotive
+        // back-button toolbars and edge-to-edge window insets.
         mDialog =
                 new ChromeDialog(
                         mActivity,
@@ -203,10 +230,10 @@ public class LongScreenshotsMediator
 
     @Override
     public void onShow(DialogInterface dialog) {
+        if (mFullBitmap == null) return;
         // Adjust bottom mask selector.
         assumeNonNull(mBottomAreaMaskView);
         ViewGroup.LayoutParams bottomParams = mBottomAreaMaskView.getLayoutParams();
-        assumeNonNull(mFullBitmap);
         assumeNonNull(mScrollView);
         bottomParams.height = mFullBitmap.getHeight() - mScrollView.getHeight() + getTopMaskY();
         mBottomAreaMaskView.setLayoutParams(bottomParams);
@@ -214,6 +241,10 @@ public class LongScreenshotsMediator
 
     public void areaSelectionDone(View view) {
         assumeNonNull(mDialog).cancel();
+        finishCapture();
+    }
+
+    private void finishCapture() {
         mDone = true;
         if (mDoneCallback != null) {
             mDoneCallback.run();
@@ -303,6 +334,7 @@ public class LongScreenshotsMediator
     // EditorScreenshotSource implementation.
     @Override
     public void capture(@Nullable Runnable callback) {
+        mDone = false;
         mDoneCallback = callback;
         displayInitialScreenshot();
     }
@@ -316,6 +348,10 @@ public class LongScreenshotsMediator
     // Invalidates |mFullBitmap|.
     @Override
     public @Nullable Bitmap getScreenshot() {
+        if (mFullBitmap == null || mTopAreaMaskView == null || mBottomAreaMaskView == null) {
+            return null;
+        }
+
         // Extract bitmap data from the bottom of the top mask to the top of the bottom mask.
         int startY = getTopMaskY();
         int endY = getBottomMaskY();
@@ -331,7 +367,7 @@ public class LongScreenshotsMediator
         assumeNonNull(mFullBitmap);
         int bitmapWidth = mFullBitmap.getWidth();
         int imageViewWidth = mImageView.getWidth();
-        if (bitmapWidth > imageViewWidth) {
+        if (bitmapWidth > imageViewWidth && imageViewWidth > 0) {
             float imageScale = 1.0f * bitmapWidth / imageViewWidth;
             startY = (int) (startY * imageScale);
             endY = (int) (endY * imageScale);
@@ -346,6 +382,16 @@ public class LongScreenshotsMediator
 
         Bitmap cropped =
                 Bitmap.createBitmap(mFullBitmap, 0, startY, mFullBitmap.getWidth(), endY - startY);
+        int displayHeight = mActivity.getResources().getDisplayMetrics().heightPixels;
+        if (displayHeight > 0) {
+            // Linear buckets of 20% (0.2 viewports) from 1% to 1000% (10 viewports).
+            RecordHistogram.recordLinearCountHistogram(
+                    "Sharing.ShareSheetLongScreenshots.CapturedHeightPercentageOfViewport",
+                    (int) Math.round(100.0 * (endY - startY) * mDownscaleScale / displayHeight),
+                    /* min= */ 1,
+                    /* max= */ 1001,
+                    /* numBuckets= */ 52);
+        }
         mFullBitmap = null;
         return cropped;
     }

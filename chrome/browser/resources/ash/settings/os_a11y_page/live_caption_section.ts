@@ -18,7 +18,6 @@ import './live_translate_section.js';
 
 import type {CaptionsBrowserProxy, LiveCaptionLanguage, LiveCaptionLanguageList} from '/shared/settings/a11y_page/captions_browser_proxy.js';
 import {CaptionsBrowserProxyImpl} from '/shared/settings/a11y_page/captions_browser_proxy.js';
-import {PrefsMixin} from '/shared/settings/prefs/prefs_mixin.js';
 import type {CrActionMenuElement} from 'chrome://resources/ash/common/cr_elements/cr_action_menu/cr_action_menu.js';
 import type {CrLazyRenderElement} from 'chrome://resources/ash/common/cr_elements/cr_lazy_render/cr_lazy_render.js';
 import {I18nMixin} from 'chrome://resources/ash/common/cr_elements/i18n_mixin.js';
@@ -33,6 +32,7 @@ import {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bu
 import type {SettingsToggleButtonElement} from '../controls/settings_toggle_button.js';
 import type {Item} from '../os_languages_page/add_items_dialog.js';
 import type {LanguageHelper, LanguagesModel} from '../os_languages_page/languages_types.js';
+import {PrefsMixin} from '../prefs/prefs_mixin.js';
 
 import {getTemplate} from './live_caption_section.html.js';
 
@@ -109,18 +109,18 @@ export class SettingsLiveCaptionElement extends SettingsLiveCaptionElementBase {
     };
   }
 
-  languages: LanguagesModel;
-  languageHelper: LanguageHelper;
+  declare languages: LanguagesModel;
+  declare languageHelper: LanguageHelper;
 
-  private availableLanguagePacks_: LiveCaptionLanguageList;
+  declare private availableLanguagePacks_: LiveCaptionLanguageList;
   private browserProxy_: CaptionsBrowserProxy =
       CaptionsBrowserProxyImpl.getInstance();
-  private enableLiveCaptionSubtitle_: string;
-  private enableLiveCaptionMultiLanguage_: boolean;
-  private enableLiveTranslate_: boolean;
-  private installedLanguagePacks_: LiveCaptionLanguageList;
-  private detailLanguage_?: LiveCaptionLanguage;
-  private showAddLanguagesDialog_: boolean;
+  declare private enableLiveCaptionSubtitle_: string;
+  declare private enableLiveCaptionMultiLanguage_: boolean;
+  declare private enableLiveTranslate_: boolean;
+  declare private installedLanguagePacks_: LiveCaptionLanguageList;
+  declare private detailLanguage_?: LiveCaptionLanguage;
+  declare private showAddLanguagesDialog_: boolean;
 
   override ready(): void {
     super.ready();
@@ -160,7 +160,8 @@ export class SettingsLiveCaptionElement extends SettingsLiveCaptionElementBase {
         'Accessibility.LiveCaption.EnableFromSettings', liveCaptionEnabled);
     if (liveCaptionEnabled && !defaultLanguageInstalled) {
       this.installLanguagePacks_(
-          [this.getPref('accessibility.captions.live_caption_language').value]);
+          [this.getPref<string>('accessibility.captions.live_caption_language')
+               .value]);
     }
   }
 
@@ -188,7 +189,8 @@ export class SettingsLiveCaptionElement extends SettingsLiveCaptionElementBase {
     }
 
     return languageCode ===
-        this.prefs.accessibility.captions.live_caption_language.value;
+        this.getPref<string>('accessibility.captions.live_caption_language')
+            .value;
   }
 
   private onMakeDefaultClick_(): void {
@@ -213,7 +215,8 @@ export class SettingsLiveCaptionElement extends SettingsLiveCaptionElementBase {
     }
 
     const liveCapLanguage =
-        this.getPref('accessibility.captions.live_caption_language').value;
+        this.getPref<string>('accessibility.captions.live_caption_language')
+            .value;
     if (!this.installedLanguagePacks_.some(
             languagePack => languagePack.code === liveCapLanguage)) {
       this.setPrefValue(

@@ -4,117 +4,90 @@
 
 #include "chrome/browser/password_manager/password_change/password_change_from_checkup_delegate.h"
 
-#include <string_view>
+#include <utility>
 
-#include "base/strings/strcat.h"
-#include "base/strings/utf_string_conversions.h"
-#include "chrome/browser/actor/actor_keyed_service.h"
-#include "chrome/browser/glic/public/glic_invoke_options.h"
-#include "chrome/browser/glic/public/glic_keyed_service.h"
-#include "chrome/browser/glic/public/glic_passkeys.h"
+#include "chrome/browser/password_manager/password_change/glic_password_change_actuator.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-#include "components/password_manager/core/browser/ui/credential_ui_entry.h"
-#include "components/sessions/content/session_tab_helper.h"
-#include "components/tabs/public/tab_interface.h"
-#include "content/public/browser/navigation_controller.h"
-#include "content/public/browser/page_navigator.h"
+#include "components/password_manager/core/browser/password_string.h"
 #include "content/public/browser/web_contents.h"
-#include "ui/base/page_transition_types.h"
-#include "ui/base/window_open_disposition.h"
-#include "url/gurl.h"
-
-namespace {
-
-std::string GetPromptToReachForm(std::string_view domain,
-                                 std::string_view username) {
-  return base::StrCat(
-      {"I want to change my password for ", domain,
-       ". Please help me complete the password change flow starting from "
-       "this current page. You can login using ",
-       username,
-       ". The task is finished when the change password form is visible."});
-}
-
-}  // namespace
 
 PasswordChangeFromCheckupDelegate::PasswordChangeFromCheckupDelegate() =
     default;
 
-PasswordChangeFromCheckupDelegate::~PasswordChangeFromCheckupDelegate() =
-    default;
+PasswordChangeFromCheckupDelegate::~PasswordChangeFromCheckupDelegate() {
+  Stop(actor::ActorTask::StoppedReason::kShutdown);
+  actuator_.reset();
+}
 
 void PasswordChangeFromCheckupDelegate::StartPasswordChangeFlow(
-    const password_manager::CredentialUIEntry& credential,
-    base::WeakPtr<content::WebContents> web_contents) {
+    password_manager::StoredCredential credential,
+    base::WeakPtr<content::WebContents> web_contents,
+    StateChangeCallback callback) {
   if (!web_contents) {
     return;
   }
-  originator_ = std::move(web_contents);
+  web_contents_ = web_contents;
+  state_change_callback_ = std::move(callback);
 
-  actor::ActorKeyedService* actor_service = actor::ActorKeyedService::Get(
-      Profile::FromBrowserContext(originator_->GetBrowserContext()));
-  if (actor_service && actor_service->GetActiveTasksCount() > 0) {
-    return;
+  if (!actuator_) {
+    Profile* profile =
+        Profile::FromBrowserContext(web_contents->GetBrowserContext());
+    actuator_ = std::make_unique<GlicPasswordChangeActuator>(
+        std::move(credential), web_contents.get(), profile);
+    actuator_->AddObserver(this);
   }
-
-  tabs::TabInterface* tab_interface =
-      tabs::TabInterface::MaybeGetFromContents(originator_.get());
-  if (!tab_interface) {
-    return;
-  }
-
-  glic::GlicKeyedService* glic_service = GetGlicService();
-  if (!glic_service) {
-    return;
-  }
-
-  // TODO(crbug.com/485620841): Handle non-web URLs for Android passwords.
-  const GURL& credential_url = credential.GetURL();
-  std::string site_domain(credential_url.host());
-
-  // TODO(crbug.com/485620841): Replace with internal prompt.
-  std::string prompt =
-      GetPromptToReachForm(site_domain, base::UTF16ToUTF8(credential.username));
-  content::OpenURLParams open_url_params(
-      credential_url.GetWithEmptyPath(), content::Referrer(),
-      WindowOpenDisposition::NEW_FOREGROUND_TAB,
-      ui::PAGE_TRANSITION_AUTO_TOPLEVEL,
-      /*is_renderer_initiated=*/false);
-
-  content::WebContents* new_contents =
-      originator_->OpenURL(open_url_params, /*navigation_handle_callback=*/{});
-
-  if (!new_contents) {
-    return;
-  }
-
-  glic::GlicInvokeOptions options(glic::mojom::InvocationSource::kSharedTab);
-  options.prompts.push_back(std::move(prompt));
-  options.additional_context = glic::mojom::AdditionalContext::New();
-
-  sessions::SessionTabHelper* session_tab_helper =
-      sessions::SessionTabHelper::FromWebContents(new_contents);
-  if (session_tab_helper) {
-    options.additional_context->tab_id = session_tab_helper->session_id().id();
-  }
-
-  tabs::TabInterface* new_tab_interface =
-      tabs::TabInterface::MaybeGetFromContents(new_contents);
-
-  if (!new_tab_interface) {
-    return;
-  }
-
-  glic_service->InvokeWithAutoSubmit(
-      glic::InvokeWithAutoSubmitPasskeyProvider::GetPassKey(),
-      new_tab_interface, std::move(options));
+  actuator_->Start();
 }
 
-glic::GlicKeyedService* PasswordChangeFromCheckupDelegate::GetGlicService() {
-  if (!originator_) {
-    return nullptr;
+void PasswordChangeFromCheckupDelegate::Stop(
+    actor::ActorTask::StoppedReason stop_reason) {
+  if (actuator_) {
+    actuator_->RemoveObserver(this);
+    actuator_->Cancel();
+    actuator_.reset();
   }
-  return glic::GlicKeyedService::Get(
-      Profile::FromBrowserContext(originator_->GetBrowserContext()));
+
+  if (state_change_callback_) {
+    state_change_callback_.Run(PasswordAutomaticChangeState::kInactive);
+    state_change_callback_.Reset();
+  }
+}
+
+void PasswordChangeFromCheckupDelegate::OnActuationStateChanged(
+    PasswordChangeActuator::State new_state) {
+  if (!state_change_callback_) {
+    return;
+  }
+
+  switch (new_state) {
+    case PasswordChangeActuator::State::kWaitingForChangePasswordForm:
+      state_change_callback_.Run(
+          PasswordAutomaticChangeState::kAttemptingSignIn);
+      break;
+    case PasswordChangeActuator::State::kChangingPassword:
+      state_change_callback_.Run(
+          PasswordAutomaticChangeState::kChangingPassword);
+      break;
+    case PasswordChangeActuator::State::kPasswordSuccessfullyChanged:
+      state_change_callback_.Run(
+          PasswordAutomaticChangeState::kPasswordChangedSuccessfully);
+      break;
+    case PasswordChangeActuator::State::kPasswordChangeFailed:
+    case PasswordChangeActuator::State::kChangePasswordFormNotFound:
+    case PasswordChangeActuator::State::kOtpDetected:
+      state_change_callback_.Run(PasswordAutomaticChangeState::kError);
+      break;
+  }
+}
+
+void PasswordChangeFromCheckupDelegate::OpenActuationTab() {
+  if (actuator_) {
+    actuator_->OpenPasswordChangeTab(web_contents_.get());
+  }
+}
+
+password_manager::PasswordString
+PasswordChangeFromCheckupDelegate::generated_password() const {
+  return actuator_ ? actuator_->GetGeneratedPassword()
+                   : password_manager::PasswordString();
 }

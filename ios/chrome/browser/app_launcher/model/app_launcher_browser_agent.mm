@@ -89,6 +89,11 @@ void RecordAppLaunchRequestMetrics(
                             user_accepted);
       break;
     case app_launcher_overlays::AppLaunchConfirmationRequestCause::
+        kOpenAppStoreFromIncognito:
+      UMA_HISTOGRAM_BOOLEAN(
+          "Tab.ExternalApplicationOpened.AppStoreFromIncognito", user_accepted);
+      break;
+    case app_launcher_overlays::AppLaunchConfirmationRequestCause::
         kNoUserInteraction:
       UMA_HISTOGRAM_BOOLEAN("Tab.ExternalApplicationOpened.NoUserInteraction",
                             user_accepted);
@@ -96,6 +101,11 @@ void RecordAppLaunchRequestMetrics(
     case app_launcher_overlays::AppLaunchConfirmationRequestCause::
         kAppLaunchFailed:
       UMA_HISTOGRAM_BOOLEAN("Tab.ExternalApplicationOpened.Failed",
+                            user_accepted);
+      break;
+    case app_launcher_overlays::AppLaunchConfirmationRequestCause::
+        kShortcutsURL:
+      UMA_HISTOGRAM_BOOLEAN("Tab.ExternalApplicationOpened.ShortcutsURL",
                             user_accepted);
       break;
   }
@@ -147,6 +157,9 @@ RequestCauseFromActionCause(AppLauncherAlertCause cause) {
     case AppLauncherAlertCause::kAppLaunchFailed:
       return app_launcher_overlays::AppLaunchConfirmationRequestCause::
           kAppLaunchFailed;
+    case AppLauncherAlertCause::kShortcutsURL:
+      return app_launcher_overlays::AppLaunchConfirmationRequestCause::
+          kShortcutsURL;
   }
 }
 
@@ -250,8 +263,13 @@ void AppLauncherBrowserAgent::TabHelperDelegate::ShowAppLaunchAlert(
   request->GetCallbackManager()->AddCompletionCallback(
       base::BindOnce(&AppLauncherOverlayCallback, std::move(completion),
                      RequestCauseFromActionCause(cause)));
-  GetQueueForAppLaunchDialog(tab_helper->web_state())
-      ->AddRequest(std::move(request));
+  OverlayRequestQueue* queue =
+      GetQueueForAppLaunchDialog(tab_helper->web_state());
+  if (cause == AppLauncherAlertCause::kAppLaunchFailed) {
+    queue->InsertRequest(0, std::move(request));
+  } else {
+    queue->AddRequest(std::move(request));
+  }
 }
 
 #pragma mark Private

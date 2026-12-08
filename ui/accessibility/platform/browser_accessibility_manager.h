@@ -127,6 +127,9 @@ class COMPONENT_EXPORT(AX_PLATFORM) BrowserAccessibilityManager
       AXPlatformTreeManagerDelegate* delegate);
 
   static BrowserAccessibilityManager* FromID(AXTreeID ax_tree_id);
+  static BrowserAccessibilityManager* FromAXTreeManager(AXTreeManager* manager);
+  static const BrowserAccessibilityManager* FromAXTreeManager(
+      const AXTreeManager* manager);
 
   BrowserAccessibilityManager(const BrowserAccessibilityManager&) = delete;
   BrowserAccessibilityManager& operator=(const BrowserAccessibilityManager&) =
@@ -158,6 +161,9 @@ class COMPONENT_EXPORT(AX_PLATFORM) BrowserAccessibilityManager
                                int action_request_id) {}
 
   // AXPlatformTreeManager overrides.
+  BrowserAccessibilityManager* AsBrowserAccessibilityManager() final;
+  const BrowserAccessibilityManager* AsBrowserAccessibilityManager()
+      const final;
   void FireGeneratedEvent(AXEventGenerator::Event event_type,
                           const AXNode* node) override;
 
@@ -168,6 +174,10 @@ class COMPONENT_EXPORT(AX_PLATFORM) BrowserAccessibilityManager
 
   // Return whether or not we are currently able to fire events.
   bool CanFireEvents() const override;
+
+  // Returns false for generated events that should not be exposed for this
+  // accessibility tree source.
+  bool ShouldFireGeneratedEvent(AXEventGenerator::Event event_type) const;
 
   // Return a pointer to the root of the tree.
   BrowserAccessibility* GetBrowserAccessibilityRoot() const;
@@ -248,7 +258,7 @@ class COMPONENT_EXPORT(AX_PLATFORM) BrowserAccessibilityManager
               ax::mojom::Action scroll_action);
   void ScrollToMakeVisible(
       const BrowserAccessibility& node,
-      gfx::Rect subfocus,
+      std::optional<gfx::Rect> subfocus = std::nullopt,
       ax::mojom::ScrollAlignment horizontal_scroll_alignment =
           ax::mojom::ScrollAlignment::kScrollAlignmentCenter,
       ax::mojom::ScrollAlignment vertical_scroll_alignment =
@@ -266,7 +276,12 @@ class COMPONENT_EXPORT(AX_PLATFORM) BrowserAccessibilityManager
   void SetValue(const BrowserAccessibility& node, const std::string& value);
   void SetSelection(const AXActionData& action_data);
   void SetSelection(const BrowserAccessibility::AXRange& range);
+  void ReplaceRanges(const BrowserAccessibility& node,
+                     const std::vector<BrowserAccessibility::AXRange>& ranges,
+                     const std::vector<std::string>& replacement_strings);
   void ShowContextMenu(const BrowserAccessibility& node);
+  void ShowTooltip(const BrowserAccessibility& node);
+  void HideTooltip(const BrowserAccessibility& node);
   void SignalEndOfTest();
   void StitchChildTree(const BrowserAccessibility& node,
                        const AXTreeID& child_tree_id);
@@ -455,8 +470,16 @@ class COMPONENT_EXPORT(AX_PLATFORM) BrowserAccessibilityManager
   // yet.
   AXPlatformTreeManagerDelegate* GetDelegateFromRootManager() const;
 
-  // Returns whether this is the root frame.
+  // Returns the delegate that owns the native view backing this tree: the root
+  // frame for web content, whose native view is shared by its frames, or this
+  // manager's own delegate for any other source.
+  AXPlatformTreeManagerDelegate* GetDelegateForNativeView() const;
+
+  // Returns whether this is the root frame manager for a web contents tree.
   bool IsRootFrameManager() const;
+
+  // Returns whether this manager's tree was serialized from web content.
+  bool IsWebContentSource() const;
 
   // Get a snapshot of the current tree as an AXTreeUpdate.
   AXTreeUpdate SnapshotAXTreeForTesting();
@@ -620,7 +643,7 @@ class COMPONENT_EXPORT(AX_PLATFORM) BrowserAccessibilityManager
   static bool never_suppress_or_delay_events_for_testing_;
 
   // For debug only: True when handling OnAccessibilityEvents.
-#if DCHECK_IS_ON()
+#if BUILDFLAG(IS_WIN) || DCHECK_IS_ON()
   bool in_on_accessibility_events_ = false;
 #endif  // DCHECK_IS_ON()
 

@@ -5,16 +5,22 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_ANIMATION_FRAME_TIMING_MONITOR_H_
 #define THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_ANIMATION_FRAME_TIMING_MONITOR_H_
 
+#include <optional>
 #include <variant>
 
+#include "base/memory/raw_ref.h"
 #include "base/task/sequence_manager/task_time_observer.h"
 #include "services/metrics/public/cpp/ukm_recorder.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/probe/core_probes.h"
 #include "third_party/blink/renderer/core/timing/animation_frame_timing_info.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
+#include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/wtf/hash_map.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
+#include "third_party/blink/renderer/platform/wtf/vector.h"
 
 namespace base {
 class TimeTicks;
@@ -30,18 +36,24 @@ CORE_EXPORT BASE_DECLARE_FEATURE(kAlwaysLogLOAFURL);
 class LocalFrame;
 
 // Monitors long-animation-frame timing (LoAF).
-// This object is a supplement to a WebFrameWidgetImpl. It handles the state
-// machine related to capturing the timing for long animation frames, and
-// reporting them back to the frames that observe it.
+// On the main thread, this object is owned by a WebFrameWidgetImpl (which also
+// acts as its Client). It handles the state machine related to capturing the
+// timing for long animation frames, and reporting them back to the frames that
+// observe it.
+// In worker mode (owned by WorkerGlobalScope, which also acts as its Client,
+// for a dedicated worker) it has no rendering lifecycle; instead it observes
+// the worker's task loop and reports a long task blocking the event loop as a
+// congested moment via Client::ReportCongestedMoment().
 class CORE_EXPORT AnimationFrameTimingMonitor final
     : public GarbageCollected<AnimationFrameTimingMonitor>,
       public base::sequence_manager::TaskTimeObserver {
  public:
-  class Client {
+  class Client : public GarbageCollectedMixin {
    public:
     virtual void ReportLongTaskTiming(base::TimeTicks start,
                                       base::TimeTicks end,
                                       ExecutionContext* context) = 0;
+    virtual void ReportCongestedMoment(AnimationFrameTimingInfo*) {}
     virtual bool ShouldReportLongAnimationFrameTiming() const = 0;
     virtual bool RequestedMainFramePending() = 0;
     virtual ukm::UkmRecorder* MainFrameUkmRecorder() = 0;
@@ -64,17 +76,20 @@ class CORE_EXPORT AnimationFrameTimingMonitor final
   AnimationFrameTimingInfo* RecordRenderingUpdateEndTime(
       LocalDOMWindow& local_root_window,
       base::TimeTicks);
-  void OnTaskCompleted(base::TimeTicks start_time,
-                       base::TimeTicks end_time,
-                       LocalFrame* frame);
+  void OnMainThreadTaskCompleted(base::TimeTicks start_time,
+                                 base::TimeTicks end_time,
+                                 LocalFrame* frame);
 
   // TaskTimeObserver
   void WillProcessTask(base::TimeTicks start_time) override;
 
+  // `desired_execution_time` is when the task was meant to run (see
+  // TaskMetadata::GetDesiredExecutionTime()); congested-moment detection uses
+  // it to measure queuing delay. It is null when the sequence manager does not
+  // stamp these times.
   void DidProcessTask(base::TimeTicks start_time,
-                      base::TimeTicks end_time) override {
-    OnTaskCompleted(start_time, end_time, /*frame=*/nullptr);
-  }
+                      base::TimeTicks end_time,
+                      base::TimeTicks desired_execution_time) override;
 
   // probes
   void WillHandlePromise(ScriptState*,
@@ -88,10 +103,9 @@ class CORE_EXPORT AnimationFrameTimingMonitor final
   }
   void Will(const probe::ExecuteScript&);
   void Did(const probe::ExecuteScript& probe_data) {
-    v8::Isolate* isolate = probe_data.context->GetIsolate();
-    ScriptState* script_state =
-        ScriptState::From(isolate, probe_data.v8_context);
-    PopScriptEntryPoint(script_state, &probe_data);
+    PopScriptEntryPoint(
+        ScriptState::ForCurrentRealm(probe_data.context->GetIsolate()),
+        &probe_data);
   }
   void Will(const probe::RecalculateStyle&);
   void Did(const probe::RecalculateStyle&);
@@ -112,9 +126,27 @@ class CORE_EXPORT AnimationFrameTimingMonitor final
   void DidFinishSyncXHR(base::TimeDelta);
   void WillHandleInput(LocalFrame*);
 
+  void MarkConditional(const AtomicString& name,
+                       base::TimeTicks start_time,
+                       LocalDOMWindow* window);
+  void MeasureConditional(const AtomicString& name,
+                          const AtomicString& start_mark,
+                          const AtomicString& end_mark,
+                          base::TimeTicks end_time,
+                          LocalDOMWindow* window);
+
  private:
   Member<AnimationFrameTimingInfo> current_frame_timing_info_;
   HeapVector<Member<ScriptTimingInfo>> current_scripts_;
+  HeapVector<Member<ConditionalMarkInfo>> conditional_marks_;
+  HeapVector<Member<ConditionalMeasureInfo>> conditional_measures_;
+  using ConditionalMarkNameToTimestampMap =
+      HashMap<AtomicString, base::TimeTicks>;
+  // Mark timestamps, partitioned by the window that created them, so that a
+  // conditional measure can only resolve its own window's marks. The weak key
+  // drops entries automatically once a window goes away.
+  HeapHashMap<WeakMember<LocalDOMWindow>, ConditionalMarkNameToTimestampMap>
+      window_to_conditional_mark_timestamps_;
   viz::BeginFrameId current_begin_frame_id_;
   struct PendingScriptInfo {
     ScriptTimingInfo::InvokerType invoker_type;
@@ -145,6 +177,22 @@ class CORE_EXPORT AnimationFrameTimingMonitor final
 
   bool PushScriptEntryPoint(ScriptState*);
 
+  void OnWorkerTaskCompleted(base::TimeTicks start_time,
+                             base::TimeTicks end_time,
+                             base::TimeTicks desired_execution_time);
+  // Accumulates the just-completed task's script attribution (scriptCount and
+  // long scripts) into the open congested moment.
+  void AccumulateCurrentTaskScripts();
+  // Closes the open congested moment, reporting it as an entry only if it
+  // stayed saturated for at least the congestion threshold and folded at least
+  // one script entry point; then resets the run state. Also called when the
+  // queue drains and at Shutdown, so shorter or attribution-less moments are
+  // simply discarded.
+  // TODO(crbug.com/534893134): also track internal browser tasks (e.g. GC, IPC)
+  // that carry no JS attribution, so congestion dominated by native work is not
+  // dropped by the scriptCount > 0 guard.
+  void FinalizeCongestedMoment();
+
   void RecordLongAnimationFrameUKMAndTrace(const AnimationFrameTimingInfo&,
                                            LocalDOMWindow& window);
   void RecordLongAnimationFrameTrace(const AnimationFrameTimingInfo& info,
@@ -157,7 +205,8 @@ class CORE_EXPORT AnimationFrameTimingMonitor final
 
   std::optional<PendingScriptInfo> pending_script_info_;
   HashMap<size_t, PendingScriptInfo> user_entry_points_;
-  Client& client_;
+  const Member<Client> client_;
+  Member<CoreProbeSink> probe_sink_;
 
   enum class State {
     // No task running, no pending frames.
@@ -191,7 +240,34 @@ class CORE_EXPORT AnimationFrameTimingMonitor final
   WeakMember<LocalFrame> frame_handling_input_;
   bool multiple_focused_frames_in_same_task_ = false;
 
+  WeakMember<LocalDOMWindow> task_attributed_window_;
+  bool task_has_multiple_attributed_windows_ = false;
+  bool task_longtask_reported_ = false;
+
   unsigned entry_point_depth_ = 0;
+
+  // Top-level script entry points in the current reporting interval, counted
+  // regardless of duration (so it can exceed current_scripts_.size()).
+  uint32_t script_count_ = 0;
+
+  // Actual start and scheduled start of the previous task, used to decide
+  // whether this task was already queued before the previous one began
+  // (backlog depth >= 2 => congestion).
+  base::TimeTicks prev_task_start_;
+  base::TimeTicks prev_scheduled_start_;
+
+  // Open congested moment: the interval during which the task queue stayed
+  // congested — a task was scheduled but not yet handled (queued while an
+  // earlier task was still running). Such moments bind the tasks together into
+  // one potential long animation frame.
+  base::TimeTicks congestion_run_start_;
+  // End of the most recent task folded into the congested moment. Null when no
+  // moment is open.
+  base::TimeTicks congestion_run_end_;
+  // Top-level script entry points accumulated across the congested moment.
+  uint32_t congestion_script_count_ = 0;
+  // Long scripts accumulated across the congested moment.
+  HeapVector<Member<ScriptTimingInfo>> congestion_scripts_;
 
   bool enabled_ = false;
 };

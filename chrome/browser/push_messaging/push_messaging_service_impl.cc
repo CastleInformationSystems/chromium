@@ -39,7 +39,6 @@
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/pref_names.h"
-#include "chrome/grit/generated_resources.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/gcm_driver/gcm_driver.h"
 #include "components/gcm_driver/gcm_profile_service.h"
@@ -84,17 +83,14 @@
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/jni_android.h"
 #include "base/android/jni_string.h"
-#include "chrome/android/chrome_jni_headers/PushMessagingServiceBridge_jni.h"
-#include "chrome/android/chrome_jni_headers/PushMessagingServiceObserver_jni.h"
 #include "chrome/browser/android/shortcut_helper.h"
 #include "chrome/browser/notifications/notification_platform_bridge.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "components/permissions/android/android_permission_util.h"
-#endif
 
-#if BUILDFLAG(IS_ANDROID)
-using base::android::ConvertJavaStringToUTF8;
-using base::android::JavaRef;
+// Must come after headers that provide symbols used by @JniType.
+#include "chrome/android/chrome_jni_headers/PushMessagingServiceBridge_jni.h"
+#include "chrome/android/chrome_jni_headers/PushMessagingServiceObserver_jni.h"
 #endif
 
 using instance_id::InstanceID;
@@ -150,7 +146,7 @@ void RecordUnsubscribeReason(blink::mojom::PushUnregistrationReason reason) {
 void UnregisterCallbackToClosure(
     base::OnceClosure closure,
     blink::mojom::PushUnregistrationStatus status) {
-  DCHECK(closure);
+  CHECK(closure, base::NotFatalUntil::M162);
   std::move(closure).Run();
 }
 
@@ -274,20 +270,27 @@ PushMessagingServiceImpl::PushMessagingServiceImpl(
       pending_push_subscription_count_(0),
       notification_manager_(profile),
       database_manager_(database_manager) {
-  DCHECK(profile);
+  CHECK(profile, base::NotFatalUntil::M162);
   HostContentSettingsMapFactory::GetForProfile(profile_)->AddObserver(this);
 
   on_app_terminating_subscription_ =
       browser_shutdown::AddAppTerminatingCallback(base::BindOnce(
           &PushMessagingServiceImpl::OnAppTerminating, base::Unretained(this)));
   refresh_observation_.Observe(&refresher_);
+
+  for (const auto& identifier : PushMessagingAppIdentifier::GetAll(profile_)) {
+    if (!identifier.user_visible_only()) {
+      origins_requesting_user_visible_requirement_bypass.insert(
+          identifier.origin());
+    }
+  }
 }
 
 PushMessagingServiceImpl::~PushMessagingServiceImpl() = default;
 
 void PushMessagingServiceImpl::IncreasePushSubscriptionCount(int add,
                                                              bool is_pending) {
-  DCHECK_GT(add, 0);
+  CHECK_GT(add, 0, base::NotFatalUntil::M162);
   if (push_subscription_count_ + pending_push_subscription_count_ == 0)
     GetGCMDriver()->AddAppHandler(push_messaging::kAppIdentifierPrefix, this);
 
@@ -299,13 +302,13 @@ void PushMessagingServiceImpl::IncreasePushSubscriptionCount(int add,
 
 void PushMessagingServiceImpl::DecreasePushSubscriptionCount(int subtract,
                                                              bool was_pending) {
-  DCHECK_GT(subtract, 0);
+  CHECK_GT(subtract, 0, base::NotFatalUntil::M162);
   if (was_pending) {
     pending_push_subscription_count_ -= subtract;
-    DCHECK_GE(pending_push_subscription_count_, 0);
+    CHECK_GE(pending_push_subscription_count_, 0, base::NotFatalUntil::M162);
   } else {
     push_subscription_count_ -= subtract;
-    DCHECK_GE(push_subscription_count_, 0);
+    CHECK_GE(push_subscription_count_, 0, base::NotFatalUntil::M162);
   }
 
   if (push_subscription_count_ + pending_push_subscription_count_ == 0)
@@ -742,12 +745,6 @@ void PushMessagingServiceImpl::OnSendError(
   NOTREACHED() << "The Push API shouldn't have sent messages upstream";
 }
 
-void PushMessagingServiceImpl::OnSendAcknowledged(
-    const std::string& app_id,
-    const std::string& message_id) {
-  NOTREACHED() << "The Push API shouldn't have sent messages upstream";
-}
-
 void PushMessagingServiceImpl::OnMessageDecryptionFailed(
     const std::string& app_id,
     const std::string& message_id,
@@ -797,7 +794,7 @@ void PushMessagingServiceImpl::SubscribeFromDocument(
 
   if (!render_frame_host) {
     // It is possible for `render_frame_host` to be nullptr here due to a race
-    // (crbug.com/1057981).
+    // (crbug.com/40677727).
     SubscribeEndWithError(
         std::move(callback),
         blink::mojom::PushRegistrationStatus::RENDERER_SHUTDOWN);
@@ -863,7 +860,8 @@ void PushMessagingServiceImpl::SubscribeFromWorker(
   // generate a new one. This will create a new subscription on the server.
   if (app_identifier.is_null()) {
     app_identifier = push_messaging::AppIdentifier::Generate(
-        requesting_origin, service_worker_registration_id);
+        requesting_origin, service_worker_registration_id,
+        /*expiration_time=*/std::nullopt, options->user_visible_only);
   }
 
   if (push_subscription_count_ + pending_push_subscription_count_ >=
@@ -937,12 +935,11 @@ void PushMessagingServiceImpl::RegisterPrefs(PrefRegistrySimple* registry) {
 
 static void
 JNI_PushMessagingServiceBridge_VerifyAndRevokeNotificationsPermission(
-    JNIEnv* env,
     const std::string& origin,
     const std::string& profile_id,
     bool app_level_notifications_enabled) {
   ProfileManager* profile_manager = g_browser_process->profile_manager();
-  DCHECK(profile_manager);
+  CHECK(profile_manager, base::NotFatalUntil::M162);
 
   profile_manager->LoadProfile(
       NotificationPlatformBridge::GetProfileBaseNameFromProfileId(profile_id),
@@ -1049,7 +1046,7 @@ void PushMessagingServiceImpl::DoSubscribe(
           features::kPushSubscriptionWithExpirationTime)) {
     app_identifier.set_expiration_time(
         base::Time::Now() + kPushSubscriptionExpirationPeriodTimeDelta);
-    DCHECK(app_identifier.expiration_time());
+    CHECK(app_identifier.expiration_time(), base::NotFatalUntil::M162);
     ttl = kPushSubscriptionExpirationPeriodTimeDelta;
   }
 
@@ -1169,21 +1166,25 @@ void PushMessagingServiceImpl::GetSubscriptionInfo(
           profile_, origin, service_worker_registration_id);
 
   if (app_identifier.is_null()) {
-    std::move(callback).Run(false /* is_valid */, GURL() /*endpoint*/,
-                            std::nullopt /* expiration_time */,
-                            std::vector<uint8_t>() /* p256dh */,
-                            std::vector<uint8_t>() /* auth */);
+    std::move(callback).Run(
+        /*is_valid=*/false,
+        /*user_visible_only=*/false,
+        /*endpoint=*/GURL(),
+        /*expiration_time=*/std::nullopt,
+        /*p256dh=*/std::vector<uint8_t>(),
+        /*auth=*/std::vector<uint8_t>());
     return;
   }
 
   const GURL endpoint = CreateEndpointFromChromeChannel(subscription_id);
   const std::string& app_id = app_identifier.app_id();
   std::optional<base::Time> expiration_time = app_identifier.expiration_time();
+  bool user_visible_only = app_identifier.user_visible_only();
 
   base::OnceCallback<void(bool)> validate_cb =
       base::BindOnce(&PushMessagingServiceImpl::DidValidateSubscription,
                      weak_factory_.GetWeakPtr(), app_id, sender_id, endpoint,
-                     expiration_time, std::move(callback));
+                     expiration_time, user_visible_only, std::move(callback));
 
   if (push_messaging::AppIdentifier::UseInstanceID(app_id)) {
     GetInstanceIDDriver()->GetInstanceID(app_id)->ValidateToken(
@@ -1201,13 +1202,17 @@ void PushMessagingServiceImpl::DidValidateSubscription(
     const std::string& sender_id,
     const GURL& endpoint,
     const std::optional<base::Time>& expiration_time,
+    bool user_visible_only,
     SubscriptionInfoCallback callback,
     bool is_valid) {
   if (!is_valid) {
-    std::move(callback).Run(false /* is_valid */, GURL() /* endpoint */,
-                            std::nullopt /* expiration_time */,
-                            std::vector<uint8_t>() /* p256dh */,
-                            std::vector<uint8_t>() /* auth */);
+    std::move(callback).Run(
+        /*is_valid=*/false,
+        /*user_visible_only=*/user_visible_only,
+        /*endpoint=*/GURL(),
+        /*expiration_time=*/std::nullopt,
+        /*p256dh=*/std::vector<uint8_t>(),
+        /*auth=*/std::vector<uint8_t>());
     return;
   }
 
@@ -1215,19 +1220,20 @@ void PushMessagingServiceImpl::DidValidateSubscription(
       app_id, sender_id,
       base::BindOnce(&PushMessagingServiceImpl::DidGetEncryptionInfo,
                      weak_factory_.GetWeakPtr(), endpoint, expiration_time,
-                     std::move(callback)));
+                     user_visible_only, std::move(callback)));
 }
 
 void PushMessagingServiceImpl::DidGetEncryptionInfo(
     const GURL& endpoint,
     const std::optional<base::Time>& expiration_time,
+    bool user_visible_only,
     SubscriptionInfoCallback callback,
     std::string p256dh,
     std::string auth_secret) const {
   // I/O errors might prevent the GCM Driver from retrieving a key-pair.
   bool is_valid = !p256dh.empty();
   std::move(callback).Run(
-      is_valid, endpoint, expiration_time,
+      is_valid, user_visible_only, endpoint, expiration_time,
       std::vector<uint8_t>(p256dh.begin(), p256dh.end()),
       std::vector<uint8_t>(auth_secret.begin(), auth_secret.end()));
 }
@@ -1482,6 +1488,8 @@ void PushMessagingServiceImpl::OnContentSettingChanged(
     const ContentSettingsPattern& primary_pattern,
     const ContentSettingsPattern& secondary_pattern,
     ContentSettingsTypeSet content_type_set) {
+  // TODO(crbug.com/576029581): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(primary_pattern.IsValid());
   if (!content_type_set.Contains(ContentSettingsType::NOTIFICATIONS)) {
     return;
@@ -1626,6 +1634,7 @@ void PushMessagingServiceImpl::GetPushSubscriptionFromAppIdentifierEnd(
     base::OnceCallback<void(blink::mojom::PushSubscriptionPtr)> callback,
     const std::string& sender_id,
     bool is_valid,
+    bool user_visible_only,
     const GURL& endpoint,
     const std::optional<base::Time>& expiration_time,
     const std::vector<uint8_t>& p256dh,
@@ -1637,8 +1646,8 @@ void PushMessagingServiceImpl::GetPushSubscriptionFromAppIdentifierEnd(
   }
 
   std::move(callback).Run(blink::mojom::PushSubscription::New(
-      endpoint, expiration_time, push_messaging::MakeOptions(sender_id), p256dh,
-      auth));
+      endpoint, expiration_time,
+      push_messaging::MakeOptions(sender_id, user_visible_only), p256dh, auth));
 }
 
 void PushMessagingServiceImpl::FirePushSubscriptionChange(
@@ -1762,7 +1771,9 @@ void PushMessagingServiceImpl::StartRefresh(
                      sender_id);
 
   UpdateSubscription(
-      new_app_identifier, push_messaging::MakeOptions(sender_id),
+      new_app_identifier,
+      push_messaging::MakeOptions(sender_id,
+                                  old_app_identifier.user_visible_only()),
       base::BindOnce(&PushMessagingServiceImpl::DidUpdateSubscription,
                      weak_factory_.GetWeakPtr(), new_app_identifier.app_id(),
                      old_app_identifier.app_id(), std::move(old_subscription),
@@ -1853,7 +1864,9 @@ void PushMessagingServiceImpl::DidUpdateSubscription(
   FirePushSubscriptionChangeForAppIdentifier(
       new_app_identifier, std::move(callback),
       blink::mojom::PushSubscription::New(
-          endpoint, expiration_time, push_messaging::MakeOptions(sender_id),
+          endpoint, expiration_time,
+          push_messaging::MakeOptions(sender_id,
+                                      new_app_identifier.user_visible_only()),
           p256dh, auth),
       std::move(old_subscription));
 }

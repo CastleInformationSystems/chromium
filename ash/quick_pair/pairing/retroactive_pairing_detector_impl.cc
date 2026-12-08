@@ -19,12 +19,14 @@
 #include "base/functional/callback_helpers.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
+#include "base/strings/stringprintf.h"
 #include "base/time/time.h"
 #include "components/cross_device/logging/logging.h"
 #include "device/bluetooth/bluetooth_adapter.h"
 #include "device/bluetooth/bluetooth_adapter_factory.h"
 #include "device/bluetooth/bluetooth_device.h"
 #include "device/bluetooth/floss/floss_features.h"
+#include "device/bluetooth/public/cpp/bluetooth_uuid.h"
 
 namespace {
 
@@ -164,8 +166,7 @@ void RetroactivePairingDetectorImpl::OnDevicePaired(
   // With the introduction of BLE Fast Pair devices, some devices could be
   // paired with their BLE address. Check BLE address for false positives as
   // well.
-  if (ash::features::IsFastPairKeyboardsEnabled() &&
-      potential_retroactive_addresses_.contains(device->ble_address())) {
+  if (potential_retroactive_addresses_.contains(device->ble_address())) {
     CD_LOG(VERBOSE, Feature::FP)
         << __func__
         << ": encountered a false positive for a potential retroactive pairing "
@@ -250,7 +251,8 @@ void RetroactivePairingDetectorImpl::AttemptRetroactivePairing(
   if (  // Fast Pair HID only works on Floss.
       floss::features::IsFlossEnabled() &&
       device->GetType() == device::BLUETOOTH_TRANSPORT_LE &&
-      device->GetUUIDs().contains(kFastPairBluetoothUuid)) {
+      device->GetUUIDs().contains(
+          device::BluetoothUUID(kFastPairBluetoothUuid))) {
     CD_LOG(VERBOSE, Feature::FP)
         << __func__
         << ": BLE fast pair device detected, creating GATT connection";
@@ -558,35 +560,8 @@ void RetroactivePairingDetectorImpl::NotifyDeviceFound(
   // to notify a device is found, we can accurately reflect a user's status
   // in the moment. This is flagged on whether the user has the Fast Pair
   // Saved Devices flag enabled.
-  if (features::IsFastPairSavedDevicesEnabled() &&
-      features::IsFastPairSavedDevicesStrictOptInEnabled()) {
-    FastPairRepository::Get()->CheckOptInStatus(
-        base::BindOnce(&RetroactivePairingDetectorImpl::OnCheckOptInStatus,
-                       weak_ptr_factory_.GetWeakPtr(), model_id, ble_address,
-                       classic_address));
-    return;
-  }
-
   // If the SavedDevices flag is not enabled, we don't have to check opt in
   // status and can move forward with verifying the device found.
-  VerifyDeviceFound(model_id, ble_address, classic_address);
-}
-
-void RetroactivePairingDetectorImpl::OnCheckOptInStatus(
-    const std::string& model_id,
-    const std::string& ble_address,
-    const std::string& classic_address,
-    nearby::fastpair::OptInStatus status) {
-  CD_LOG(INFO, Feature::FP) << __func__;
-
-  if (status != nearby::fastpair::OptInStatus::STATUS_OPTED_IN) {
-    CD_LOG(INFO, Feature::FP)
-        << __func__
-        << ": User is not opted in to save devices to their account";
-    RemoveDeviceInformation(classic_address);
-    return;
-  }
-
   VerifyDeviceFound(model_id, ble_address, classic_address);
 }
 

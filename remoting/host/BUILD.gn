@@ -4,6 +4,8 @@
 
 import("//build/config/chrome_build.gni")
 import("//build/config/linux/pkg_config.gni")
+import("//build/config/python.gni")
+import("//build/config/sanitizers/sanitizers.gni")
 import("//build/util/process_version.gni")
 import("//remoting/build/config/remoting_build.gni")
 import("//remoting/build/config/remoting_logging.gni")
@@ -45,6 +47,10 @@ group("all") {
     if (enable_me2me_host && (is_linux || is_win)) {
       deps += [ "//remoting/host/remote_open_url" ]
     }
+
+    if (enable_me2me_host && is_linux) {
+      deps += [ "//remoting/host/linux:remoting_migrate_host" ]
+    }
   }
 }
 
@@ -83,6 +89,9 @@ source_set("host_main_headers") {
     "//remoting/host/crash:crash_uploader_main_headers",
     "//remoting/host/it2me:main_headers",
     "//remoting/host/linux:login_session_reporter_main_headers",
+    "//remoting/host/linux:remote_session_info_main_headers",
+    "//remoting/host/linux:remoting_migrate_host_main_headers",
+    "//remoting/host/linux:remoting_migrate_host_main_impl",
     "//remoting/host/mac:agent_process_broker_main_headers",
     "//remoting/host/mac:host_service_main_headers",
     "//remoting/host/mac:remoting_native_messaging_host",
@@ -92,32 +101,30 @@ source_set("host_main_headers") {
     "//remoting/host/setup:native_messaging_host_main_headers",
     "//remoting/host/setup:start_host_main_headers",
     "//remoting/host/webauthn:remote_webauthn_main_headers",
-    "//remoting/host/win:remoting_console",
     "//remoting/host/win:remoting_core",
+    "//remoting/host/win:remoting_curtain",
     "//remoting/host/win:remoting_desktop",
     "//remoting/host/win:remoting_me2me_host",
+    "//remoting/host/win:remoting_network",
+    "//remoting/host/win:remoting_peer_connection",
   ]
-  sources = [
-    "host_export.h",
-    "host_main.h",
-  ]
+  sources = [ "host_main.h" ]
+  public_deps = [ "//remoting/base:remoting_export" ]
 }
 
 source_set("common_headers") {
   visibility = [ "//remoting/host/*" ]
   sources = [
+    "audio_injector.h",
     "audio_silence_detector.h",
     "audio_volume_filter.h",
     "basic_desktop_environment.h",
     "config_watcher.h",
     "create_desktop_interaction_strategy_factory.h",
-    "daemon_process.h",
     "delegating_desktop_display_info_monitor.h",
-    "desktop_and_cursor_conditional_composer.h",
     "desktop_display_info_monitor.h",
     "desktop_environment.h",
     "desktop_resizer_proxy.h",
-    "desktop_session.h",
     "evaluate_capability.h",
     "host_status_monitor.h",
     "host_status_observer.h",
@@ -127,9 +134,17 @@ source_set("common_headers") {
     "polling_desktop_display_info_monitor.h",
     "sas_injector.h",
     "usage_stats_consent.h",
-    "worker_process_ipc_delegate.h",
-    "worker_process_launcher.h",
   ]
+
+  if (remoting_multi_process) {
+    sources += [
+      "daemon_process.h",
+      "desktop_session.h",
+      "worker_process_ipc_delegate.h",
+      "worker_process_launcher.h",
+    ]
+  }
+
   if (!is_chromeos) {
     sources += [ "me2me_desktop_environment.h" ]
   }
@@ -138,6 +153,7 @@ source_set("common_headers") {
     "//base",
     "//ipc",
     "//remoting/base",
+    "//remoting/base:errors",
     "//remoting/host/base",
     "//remoting/host/mojom",
     "//remoting/protocol",
@@ -159,6 +175,33 @@ source_set("ipc_constants") {
   ]
 }
 
+source_set("elevated_native_messaging_host") {
+  sources = [
+    "elevated_native_messaging_host.cc",
+    "elevated_native_messaging_host.h",
+    "launch_native_messaging_host_process.h",
+  ]
+
+  deps = [
+    "//base",
+    "//extensions/browser/api/messaging:native_messaging",
+    "//remoting/host/base",
+    "//remoting/host/native_messaging",
+  ]
+
+  if (is_win) {
+    sources += [ "launch_native_messaging_host_process_win.cc" ]
+    deps += [
+      "//ipc",
+      "//remoting/host/win:security_descriptor",
+    ]
+  } else if (is_linux) {
+    sources += [ "launch_native_messaging_host_process_linux.cc" ]
+  } else {
+    sources += [ "launch_native_messaging_host_process_failing.cc" ]
+  }
+}
+
 source_set("chromoting_host_services_client") {
   sources = [
     "chromoting_host_services_client.cc",
@@ -170,7 +213,10 @@ source_set("chromoting_host_services_client") {
     "//base",
     "//components/named_mojo_ipc_server",
     "//mojo/public/cpp/platform",
+    "//remoting/base",
+    "//remoting/host/base",
     "//remoting/host/mojom",
+    "//remoting/proto",
   ]
   if (is_win) {
     deps += [ "//remoting/host/win:acl_util" ]
@@ -228,7 +274,10 @@ source_set("clipboard") {
   }
 
   if (is_win) {
-    sources += [ "clipboard_win.cc" ]
+    sources += [
+      "clipboard_win.cc",
+      "clipboard_win.h",
+    ]
   }
 }
 
@@ -267,14 +316,6 @@ source_set("settings") {
     "user_setting_keys.h",
   ]
   public_deps = [ "//remoting/base:settings" ]
-}
-
-source_set("host_extension") {
-  sources = [
-    "client_session_details.h",
-    "host_extension.h",
-    "host_extension_session.h",
-  ]
 }
 
 source_set("resources") {
@@ -320,7 +361,32 @@ source_set("mojo_caller_security_checker") {
     ]
   }
   if (is_win) {
-    deps += [ "//remoting/host/win:trust_util" ]
+    libs = [ "wtsapi32.lib" ]
+  }
+}
+
+if (is_posix) {
+  source_set("pam_authorization") {
+    sources = [
+      "pam_authorization_factory_posix.cc",
+      "pam_authorization_factory_posix.h",
+    ]
+    deps = [
+      ":common_headers",
+      "//base",
+      "//remoting/base",
+      "//remoting/host/base",
+    ]
+    public_deps = [ "//remoting/protocol" ]
+  }
+
+  source_set("signal_handler") {
+    sources = [
+      "posix/signal_handler.cc",
+      "posix/signal_handler.h",
+    ]
+
+    deps = [ "//base" ]
   }
 }
 
@@ -337,7 +403,12 @@ static_library("common") {
     "action_message_handler.cc",
     "action_message_handler.h",
     "active_display_monitor.cc",
+    "agent_integration_configurator.cc",
+    "agent_integration_configurator.h",
+    "agent_integration_control_message_handler.cc",
+    "agent_integration_control_message_handler.h",
     "audio_capturer.cc",
+    "audio_injector.cc",
     "audio_silence_detector.cc",
     "audio_volume_filter.cc",
     "backoff_timer.cc",
@@ -369,18 +440,10 @@ static_library("common") {
     "create_desktop_interaction_strategy_factory.cc",
     "cursor_visibility_notifier.cc",
     "cursor_visibility_notifier.h",
-    "daemon_process.cc",
     "delegating_desktop_display_info_monitor.cc",
-    "desktop_and_cursor_conditional_composer.cc",
-    "desktop_process.cc",
-    "desktop_process.h",
     "desktop_resizer_proxy.cc",
-    "desktop_session.cc",
-    "desktop_session_agent.cc",
-    "desktop_session_agent.h",
-    "desktop_session_connector.h",
-    "desktop_session_proxy.cc",
-    "desktop_session_proxy.h",
+    "disconnect_window_base.cc",
+    "disconnect_window_base.h",
     "evaluate_capability.cc",
     "ftl_echo_message_listener.cc",
     "ftl_echo_message_listener.h",
@@ -400,8 +463,6 @@ static_library("common") {
     "host_event_reporter.h",
     "host_experiment_session_plugin.cc",
     "host_experiment_session_plugin.h",
-    "host_extension_session_manager.cc",
-    "host_extension_session_manager.h",
     "host_power_save_blocker.cc",
     "host_power_save_blocker.h",
     "host_secret.cc",
@@ -411,35 +472,13 @@ static_library("common") {
     "host_window.h",
     "host_window_proxy.cc",
     "host_window_proxy.h",
-    "ipc_action_executor.cc",
-    "ipc_action_executor.h",
-    "ipc_audio_capturer.cc",
-    "ipc_audio_capturer.h",
-    "ipc_desktop_environment.cc",
-    "ipc_desktop_environment.h",
-    "ipc_host_event_logger.cc",
-    "ipc_host_event_logger.h",
-    "ipc_input_injector.cc",
-    "ipc_input_injector.h",
-    "ipc_keyboard_layout_monitor.cc",
-    "ipc_keyboard_layout_monitor.h",
-    "ipc_mouse_cursor_monitor.cc",
-    "ipc_mouse_cursor_monitor.h",
-    "ipc_screen_controls.cc",
-    "ipc_screen_controls.h",
-    "ipc_url_forwarder_configurator.cc",
-    "ipc_url_forwarder_configurator.h",
-    "ipc_video_frame_capturer.cc",
-    "ipc_video_frame_capturer.h",
+    "input_pipeline.cc",
+    "input_pipeline.h",
     "it2me_desktop_environment.cc",
     "it2me_desktop_environment.h",
     "legacy_interaction_strategy.cc",
     "me2me_heartbeat_service_client.cc",
     "me2me_heartbeat_service_client.h",
-    "mojo_video_capturer.cc",
-    "mojo_video_capturer.h",
-    "mojo_video_capturer_list.cc",
-    "mojo_video_capturer_list.h",
     "mouse_cursor_monitor_proxy.cc",
     "mouse_cursor_monitor_proxy.h",
     "mouse_shape_pump.cc",
@@ -448,6 +487,9 @@ static_library("common") {
     "pairing_registry_delegate.h",
     "passthrough_register_support_host_request.cc",
     "passthrough_register_support_host_request.h",
+    "peer_session.h",
+    "peer_session_impl.cc",
+    "peer_session_impl.h",
     "persistent_display_layout_manager.cc",
     "pin_hash.cc",
     "pin_hash.h",
@@ -467,26 +509,73 @@ static_library("common") {
     "session_policies_from_dict.h",
     "shutdown_watchdog.cc",
     "shutdown_watchdog.h",
-    "test_echo_extension.cc",
-    "test_echo_extension.h",
-    "test_echo_extension_session.cc",
-    "test_echo_extension_session.h",
+    "terminal_data_channel_manager.cc",
+    "terminal_data_channel_manager.h",
+    "terminal_error.cc",
+    "terminal_error.h",
+    "terminal_session.h",
+    "terminal_session_manager.cc",
+    "terminal_session_manager.h",
     "video_memory_utils.cc",
     "video_memory_utils.h",
     "webrtc_mouse_cursor_monitor_adaptor.cc",
     "webrtc_mouse_cursor_monitor_adaptor.h",
-    "worker_process_launcher.cc",
     "xsession_chooser_ui.inc",
     "zombie_host_detector.cc",
     "zombie_host_detector.h",
   ]
 
+  if (remoting_multi_process) {
+    sources += [
+      "daemon_process.cc",
+      "desktop_process.cc",
+      "desktop_process.h",
+      "desktop_session.cc",
+      "desktop_session_agent.cc",
+      "desktop_session_agent.h",
+      "desktop_session_connector.h",
+      "desktop_session_proxy.cc",
+      "desktop_session_proxy.h",
+      "ipc_action_executor.cc",
+      "ipc_action_executor.h",
+      "ipc_audio_capturer.cc",
+      "ipc_audio_capturer.h",
+      "ipc_audio_injector.cc",
+      "ipc_audio_injector.h",
+      "ipc_desktop_environment.cc",
+      "ipc_desktop_environment.h",
+      "ipc_host_event_logger.cc",
+      "ipc_host_event_logger.h",
+      "ipc_input_injector.cc",
+      "ipc_input_injector.h",
+      "ipc_keyboard_layout_monitor.cc",
+      "ipc_keyboard_layout_monitor.h",
+      "ipc_mouse_cursor_monitor.cc",
+      "ipc_mouse_cursor_monitor.h",
+      "ipc_peer_session.cc",
+      "ipc_peer_session.h",
+      "ipc_screen_controls.cc",
+      "ipc_screen_controls.h",
+      "ipc_url_forwarder_configurator.cc",
+      "ipc_url_forwarder_configurator.h",
+      "ipc_video_frame_capturer.cc",
+      "ipc_video_frame_capturer.h",
+      "mojo_video_capturer.cc",
+      "mojo_video_capturer.h",
+      "mojo_video_capturer_list.cc",
+      "mojo_video_capturer_list.h",
+      "peer_connection_process.cc",
+      "peer_connection_process.h",
+      "peer_connection_process_handler.cc",
+      "peer_connection_process_handler.h",
+      "peer_connection_process_main.cc",
+      "worker_process_launcher.cc",
+    ]
+  }
+
   libs = []
 
-  configs += [
-    "//build/config/compiler:wexit_time_destructors",
-    "//remoting/build/config:version",
-  ]
+  configs += [ "//remoting/build/config:version" ]
 
   defines = [ "WEBRTC_CHROMIUM_BUILD" ]
 
@@ -543,7 +632,6 @@ static_library("common") {
   public_deps = [
     ":common_headers",
     ":enterprise_params",
-    ":host_extension",
     ":mojo_caller_security_checker",
     "//ipc",
     "//remoting/host/base",
@@ -551,7 +639,7 @@ static_library("common") {
     "//remoting/proto/remoting/v1:directory_proto",
   ]
 
-  if (enable_me2me_host) {
+  if (remoting_multi_process) {
     sources += [ "desktop_process_main.cc" ]
   }
 
@@ -559,11 +647,11 @@ static_library("common") {
     sources += [
       "host_event_logger_posix.cc",
       "pam_utils.cc",
-      "posix/signal_handler.cc",
-      "posix/signal_handler.h",
     ]
 
     libs += [ "pam" ]
+
+    deps += [ ":signal_handler" ]
 
     if (!is_android) {
       deps += [ "//components/policy/core/common:policy_path_constants" ]
@@ -576,14 +664,21 @@ static_library("common") {
 
   if (is_linux) {
     sources += [
+      "agent_integration_configurator_linux.cc",
+      "agent_integration_configurator_linux.h",
       "daemon_process_linux.cc",
       "host_wtmpdb_logger.cc",
       "host_wtmpdb_logger.h",
+      "terminal_process_monitor_linux.cc",
+      "terminal_process_monitor_linux.h",
+      "terminal_session_linux.cc",
     ]
 
     libs += [ "util" ]
 
     deps += [ "//sql" ]
+  } else {
+    sources += [ "terminal_session_null.cc" ]
   }
 
   if (is_linux) {
@@ -603,10 +698,10 @@ static_library("common") {
     assert(use_glib)
     defines += [ "REMOTING_USE_X11" ]
     sources -= [ "active_display_monitor.cc" ]
-    libs += [ "//third_party/libei/cipd/lib64/libei.a" ]
     deps += [
       "//remoting/host/linux:platform_impls",
       "//remoting/host/linux:utils",
+      "//third_party/libei",
       "//ui/base/x",
       "//ui/events/platform/x11",
       "//ui/gfx/x",
@@ -617,7 +712,11 @@ static_library("common") {
 
   if (is_linux) {
     assert(use_glib)
-    deps += [ "//ui/base/glib" ]
+    deps += [
+      "//sandbox/linux:sandbox_services",
+      "//sandbox/linux:seccomp_bpf",
+      "//ui/base/glib",
+    ]
     sources += [
       "continue_window_linux.cc",
       "disconnect_window_linux.cc",
@@ -676,8 +775,11 @@ static_library("common") {
       "disconnect_window_mac.h",
       "disconnect_window_mac.mm",
       "input_injector_mac.cc",
+      "input_injector_mac.h",
       "keyboard_layout_monitor_mac.cc",
       "pairing_registry_delegate_mac.cc",
+      "privacy_overlay_mac.h",
+      "privacy_overlay_mac.mm",
       "usage_stats_consent_mac.cc",
     ]
     frameworks = [
@@ -699,6 +801,8 @@ static_library("common") {
     sources += [
       "audio_capturer_win.cc",
       "audio_capturer_win.h",
+      "certificate_broker_impl.cc",
+      "certificate_broker_impl.h",
       "continue_window_win.cc",
       "curtain_mode_win.cc",
       "daemon_process_win.cc",
@@ -712,6 +816,11 @@ static_library("common") {
       "keyboard_layout_monitor_win.cc",
       "pairing_registry_delegate_win.cc",
       "pairing_registry_delegate_win.h",
+      "privacy_overlay_win.cc",
+      "remote_client_cert_store.cc",
+      "remote_client_cert_store.h",
+      "remote_ssl_private_key.cc",
+      "remote_ssl_private_key.h",
       "sas_injector_win.cc",
       "touch_injector_win.cc",
       "touch_injector_win.h",
@@ -725,7 +834,6 @@ static_library("common") {
       "//remoting/host/win",
       "//remoting/host/win:messages",
       "//remoting/host/win:remoting_lib_idl",
-      "//remoting/host/win:trust_util",
     ]
     public_deps += [ "//remoting/host/win" ]
   }
@@ -742,14 +850,16 @@ static_library("test_support") {
   sources = [
     "fake_active_display_monitor.cc",
     "fake_active_display_monitor.h",
+    "fake_agent_integration_configurator.cc",
+    "fake_agent_integration_configurator.h",
     "fake_desktop_environment.cc",
     "fake_desktop_environment.h",
-    "fake_host_extension.cc",
-    "fake_host_extension.h",
     "fake_keyboard_layout_monitor.cc",
     "fake_keyboard_layout_monitor.h",
     "fake_mouse_cursor_monitor.cc",
     "fake_mouse_cursor_monitor.h",
+    "fake_terminal_session.cc",
+    "fake_terminal_session.h",
     "host_mock_objects.cc",
     "host_mock_objects.h",
   ]
@@ -791,6 +901,7 @@ source_set("unit_tests") {
   testonly = true
 
   sources = [
+    "agent_integration_control_message_handler_unittest.cc",
     "audio_silence_detector_unittest.cc",
     "audio_volume_filter_unittest.cc",
     "backoff_timer_unittest.cc",
@@ -798,13 +909,12 @@ source_set("unit_tests") {
     "chromoting_host_unittest.cc",
     "client_session_unittest.cc",
     "config_file_watcher_unittest.cc",
+    "continue_window_unittest.cc",
     "corp_host_status_logger_unittest.cc",
     "corp_signaling_connector_unittest.cc",
-    "daemon_process_unittest.cc",
     "delegating_desktop_display_info_monitor_unittest.cc",
     "desktop_display_info_unittest.cc",
-    "desktop_process_unittest.cc",
-    "desktop_session_agent_unittest.cc",
+    "disconnect_window_base_unittest.cc",
     "ftl_echo_message_listener_unittest.cc",
     "ftl_host_change_notification_listener_unittest.cc",
     "ftl_signaling_connector_unittest.cc",
@@ -812,18 +922,16 @@ source_set("unit_tests") {
     "host_attributes_unittest.cc",
     "host_config_unittest.cc",
     "host_experiment_session_plugin_unittest.cc",
-    "host_extension_session_manager_unittest.cc",
     "host_power_save_blocker_unittest.cc",
     "input_monitor/local_input_monitor_unittest.cc",
-    "ipc_desktop_environment_unittest.cc",
     "it2me/it2me_confirmation_dialog_proxy_unittest.cc",
     "it2me/it2me_host_unittest.cc",
     "it2me/it2me_native_messaging_host_unittest.cc",
-    "mojo_video_capturer_list_unittest.cc",
     "mouse_cursor_monitor_proxy_unittest.cc",
     "mouse_shape_pump_unittest.cc",
     "native_messaging/native_messaging_reader_unittest.cc",
     "native_messaging/native_messaging_writer_unittest.cc",
+    "peer_session_impl_unittest.cc",
     "pin_hash_unittest.cc",
     "policy_watcher_unittest.cc",
     "register_support_host_request_base_unittest.cc",
@@ -835,12 +943,28 @@ source_set("unit_tests") {
     "setup/host_starter_oauth_helper_unittest.cc",
     "setup/me2me_native_messaging_host_unittest.cc",
     "setup/pin_validator_unittest.cc",
+    "terminal_data_channel_manager_unittest.cc",
+    "terminal_error_unittest.cc",
+    "terminal_session_manager_unittest.cc",
     "webrtc_mouse_cursor_monitor_adaptor_unittest.cc",
-    "worker_process_launcher_unittest.cc",
     "zombie_host_detector_unittest.cc",
   ]
 
-  if (use_ozone || is_chromeos) {
+  if (remoting_multi_process) {
+    sources += [
+      "daemon_process_unittest.cc",
+      "desktop_process_unittest.cc",
+      "desktop_session_agent_unittest.cc",
+      "ipc_desktop_environment_unittest.cc",
+      "ipc_peer_session_unittest.cc",
+      "ipc_video_frame_capturer_unittest.cc",
+      "mojo_video_capturer_list_unittest.cc",
+      "mojom/remoting_mojom_traits_unittest.cc",
+      "worker_process_launcher_unittest.cc",
+    ]
+  }
+
+  if ((use_ozone && !remoting_use_x11) || is_chromeos) {
     sources -= [ "input_monitor/local_input_monitor_unittest.cc" ]
   }
 
@@ -853,6 +977,7 @@ source_set("unit_tests") {
 
   deps = [
     ":client_session_control",
+    ":clipboard",
     ":common",
     ":display_layout",
     ":enterprise_params",
@@ -863,6 +988,7 @@ source_set("unit_tests") {
     "//components/named_mojo_ipc_server",
     "//components/named_mojo_ipc_server:test_support",
     "//ipc",
+    "//mojo/public/cpp/test_support:test_utils",
     "//net:test_support",
     "//remoting/base:errors",
     "//remoting/base:session_policies",
@@ -876,6 +1002,7 @@ source_set("unit_tests") {
     "//remoting/host/native_messaging",
     "//remoting/host/remote_open_url:test_support",
     "//remoting/host/remote_open_url:unit_tests",
+    "//remoting/host/security_key",
     "//remoting/host/security_key:unit_tests",
     "//remoting/host/setup:common",
     "//remoting/host/setup:start_host_common",
@@ -917,24 +1044,53 @@ source_set("unit_tests") {
     sources += [ "setup/host_starter_base_unittest.cc" ]
   }
 
-  if (is_linux) {
+  if (is_win) {
+    sources += [ "setup/daemon_controller_delegate_win_unittest.cc" ]
     deps += [
-      "//components/dbus",
-      "//ui/gtk:gtk_config",
+      "//remoting/host/installer/win/mini_installer:unit_tests",
+      "//remoting/host/installer/win/setup:unit_tests",
     ]
   }
 
   if (is_linux) {
-    sources += [ "pairing_registry_delegate_linux_unittest.cc" ]
-    deps += [ "//remoting/host/linux:unit_tests" ]
+    sources += [
+      "agent_integration_configurator_linux_unittest.cc",
+      "disconnect_window_linux_unittest.cc",
+      "pairing_registry_delegate_linux_unittest.cc",
+      "terminal_process_monitor_linux_unittest.cc",
+    ]
+    data = [ "$root_out_dir/remoting_locales/en-US.pak" ]
+    deps += [
+      "//components/dbus",
+      "//remoting/host/installer/linux:unit_tests",
+      "//remoting/host/linux:unit_tests",
+      "//ui/gtk:gtk_config",
+    ]
   }
 
   if (is_mac) {
-    deps += [ "//remoting/host/mac:unit_tests" ]
+    sources += [
+      "input_injector_mac_unittest.cc",
+      "input_monitor/local_keyboard_input_monitor_mac_unittest.cc",
+      "privacy_overlay_mac_unittest.mm",
+    ]
+    data = [ "$root_out_dir/remoting/resources/en.lproj/locale.pak" ]
+    deps += [
+      "//base/test:test_support",
+      "//remoting/host/mac:unit_tests",
+      "//ui/events:dom_keycode_converter",
+    ]
   }
 
   if (remoting_use_x11) {
-    deps += [ "//remoting/host/linux:platform_impls" ]
+    sources += [
+      "input_monitor/local_hotkey_input_monitor_x11_unittest.cc",
+      "input_monitor/local_mouse_input_monitor_x11_unittest.cc",
+    ]
+    deps += [
+      "//remoting/host/linux:platform_impls",
+      "//ui/gfx/x",
+    ]
   }
 
   if (is_chromeos) {
@@ -942,6 +1098,8 @@ source_set("unit_tests") {
       "audio_capturer_chromeos_unittest.cc",
       "desktop_display_info_loader_chromeos_unittest.cc",
       "input_injector_chromeos_unittest.cc",
+      "input_monitor/local_hotkey_input_monitor_chromeos_unittest.cc",
+      "input_monitor/local_input_monitor_chromeos_unittest.cc",
       "it2me/it2me_confirmation_dialog_chromeos_unittest.cc",
     ]
     deps += [
@@ -959,11 +1117,29 @@ source_set("unit_tests") {
   }
 
   if (is_win) {
+    # `PrivacyOverlayWin` loads localized strings, icons, and the disconnect
+    # dialog template (`IDS_PRODUCT_NAME`, `IDI_CHROME_REMOTE_DESKTOP`,
+    # `IDD_DISCONNECT`) from `CURRENT_MODULE()`, so `core.rc` must be linked
+    # into the unit test binary on Windows.
+    if (!defined(defines)) {
+      defines = []
+    }
+    defines += host_predefines + [ "REMOTING_HOST_BINARY=BINARY_CORE" ]
+
     sources += [
+      "$root_gen_dir/remoting/core.rc",
+      "certificate_broker_impl_unittest.cc",
+      "clipboard_win_unittest.cc",
       "pairing_registry_delegate_win_unittest.cc",
+      "privacy_overlay_win_unittest.cc",
+      "remote_client_cert_store_unittest.cc",
+      "remote_ssl_private_key_unittest.cc",
       "touch_injector_win_unittest.cc",
     ]
-    deps += [ "//remoting/host/win:unit_tests" ]
+    deps += [
+      "//remoting/host/win:remoting_windows_resources",
+      "//remoting/host/win:unit_tests",
+    ]
   }
 
   if (!is_ios) {
@@ -973,6 +1149,14 @@ source_set("unit_tests") {
   if (enable_me2me_host) {
     sources += [ "evaluate_capability_unittest.cc" ]
     data_deps = [ "//remoting/test:capability_test_stub" ]
+  }
+
+  if (is_posix && !is_chromeos && !is_msan) {
+    # PAM tests fail on MSan because libpam is uninstrumented
+    # (crbug.com/504793694). They also don't work on ChromeOS as PAM is not used
+    # there for remoting.
+    sources += [ "pam_authorization_factory_posix_unittest.cc" ]
+    deps += [ ":pam_authorization" ]
   }
 
   # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
@@ -1009,8 +1193,6 @@ if (enable_me2me_host) {
       "//remoting/host/setup:start_host_main_headers",
     ]
 
-    configs += [ "//build/config/compiler:wexit_time_destructors" ]
-
     if (is_win) {
       defines = host_predefines +
                 [ "REMOTING_HOST_BINARY=BINARY_REMOTING_START_HOST" ]
@@ -1024,7 +1206,7 @@ if (enable_me2me_host) {
     }
   }
 
-  action_foreach("remoting_native_messaging_manifests") {
+  action_foreach_with_pydeps("remoting_native_messaging_manifests") {
     if (is_mac) {
       me2me_host_path = "/Library/PrivilegedHelperTools/$me2me_host_bundle_name/Contents/MacOS/$native_messaging_host_bundle_name/Contents/MacOS/native_messaging_host"
       it2me_host_path = "/Library/PrivilegedHelperTools/$me2me_host_bundle_name/Contents/MacOS/$remote_assistance_host_bundle_name/Contents/MacOS/remote_assistance_host"
@@ -1060,7 +1242,9 @@ if (enable_me2me_host) {
       ]
     }
 
-    # LINT.ThenChange(/remoting/host/it2me/it2me_native_messaging_host_allowed_origins.h:it2me_origins, /remoting/host/webauthn/remote_webauthn_extension_notifier.cc:extension_ids, /remoting/tools/register_local_nm_hosts.sh:extension_ids)
+    # LINT.ThenChange(/remoting/host/it2me/it2me_native_messaging_host_allowed_origins.h:it2me_origins,
+    # /remoting/host/webauthn/remote_webauthn_constants.cc:extension_ids,
+    # /remoting/tools/register_local_nm_hosts.sh:extension_ids)
 
     companion_extension_ids_joined = string_join(",", companion_extension_ids)
     security_key_extension_ids_joined =
@@ -1102,13 +1286,18 @@ if (enable_me2me_host) {
   }
 
   if (is_mac) {
-    action_foreach("remoting_infoplist_strings") {
+    action_foreach_with_pydeps("remoting_infoplist_strings") {
       sources = [
         "installer/mac/uninstaller/remoting_uninstaller-InfoPlist.strings.jinja2",
         "it2me/remote_assistance_host-InfoPlist.strings.jinja2",
         "remoting_me2me_host-InfoPlist.strings.jinja2",
         "setup/native_messaging_host-InfoPlist.strings.jinja2",
       ]
+
+      inputs = [ branding_path ]
+      foreach(locale, remoting_locales_with_underscores) {
+        inputs += [ "${resources_locale_dir}/${locale}/messages.json" ]
+      }
 
       script = "//remoting/tools/build/remoting_localize.py"
       args = [
@@ -1179,7 +1368,7 @@ if (enable_me2me_host) {
       defines += [ "REMOTING_USE_X11" ]
       deps += [
         "//remoting/host/linux:platform_impls",
-        "//ui/events/platform/x11",
+        "//remoting/host/linux:x11",
       ]
       if (is_linux) {
         deps += [ "//ui/gtk:gtk_config" ]
@@ -1187,10 +1376,10 @@ if (enable_me2me_host) {
     }
 
     if (is_posix) {
-      sources += [
-        "pam_authorization_factory_posix.cc",
-        "pam_authorization_factory_posix.h",
-      ]
+      deps += [ ":signal_handler" ]
+      if (!is_chromeos) {
+        deps += [ ":pam_authorization" ]
+      }
     }
 
     if (!is_ios) {
@@ -1228,6 +1417,13 @@ if (enable_me2me_host) {
       "//remoting/host/base",
       "//remoting/host/setup:common",
     ]
+    if (!is_chromeos) {
+      deps += [
+        ":chromoting_host_services_client",
+        "//remoting/host/mojom",
+        "//remoting/proto",
+      ]
+    }
   }
 
   # Windows defines its own entry point function.
@@ -1250,6 +1446,9 @@ if (enable_me2me_host) {
       "//remoting/host/setup:start_host_main",
       "//remoting/host/webauthn:main",
     ]
+    if (is_linux) {
+      deps += [ "//remoting/host/linux:remoting_migrate_host_main_impl" ]
+    }
     if (is_mac) {
       deps += [
         "//remoting/host/mac:agent_process_broker_main",
@@ -1273,6 +1472,9 @@ if (enable_me2me_host) {
   } else {
     shared_library("remoting_core") {
       deps = [ ":implementation" ]
+      if (is_posix) {
+        deps += [ "//remoting/base:security_key_socket_name" ]
+      }
 
       if (!is_component_build) {
         if (is_linux) {
@@ -1296,6 +1498,7 @@ if (enable_me2me_host) {
     group("remoting_me2me_host") {
       deps = [ "//remoting/host/win:remoting_me2me_host" ]
     }
+
     group("remoting_native_messaging_host") {
       deps = [ "//remoting/host/win:remoting_native_messaging_host" ]
     }
@@ -1303,6 +1506,7 @@ if (enable_me2me_host) {
     group("remoting_me2me_host") {
       deps = [ "//remoting/host/mac:remoting_me2me_host" ]
     }
+
     group("remoting_native_messaging_host") {
       deps = [ "//remoting/host/mac:remoting_native_messaging_host" ]
     }
@@ -1313,6 +1517,7 @@ if (enable_me2me_host) {
       # https://crbug.com/1198747
       assert_no_deps = [ "//ui/gtk" ]
     }
+
     group("remoting_native_messaging_host") {
       public_deps = [ "//remoting/host/linux:remoting_native_messaging_host" ]
     }

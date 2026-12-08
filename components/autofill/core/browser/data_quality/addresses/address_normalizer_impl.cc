@@ -6,21 +6,28 @@
 
 #include <stddef.h>
 
+#include <memory>
+#include <string>
 #include <utility>
+#include <vector>
 
-#include "base/cancelable_callback.h"
+#include "base/check.h"
 #include "base/check_op.h"
 #include "base/containers/to_vector.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_helpers.h"
 #include "base/location.h"
-#include "base/memory/ptr_util.h"
+#include "base/memory/weak_ptr.h"
+#include "base/sequence_checker.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
+#include "build/buildflag.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
+#include "components/autofill/core/browser/data_quality/addresses/address_normalizer.h"
 #include "components/autofill/core/browser/data_quality/autofill_data_util.h"
+#include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/geo/address_i18n.h"
 #include "components/autofill/core/browser/geo/phone_number_i18n.h"
 #include "third_party/libaddressinput/chromium/chrome_address_validator.h"
@@ -31,6 +38,8 @@
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/jni_android.h"
 #include "base/android/jni_string.h"
+
+// Must come after headers that provide symbols used by @JniType.
 #include "components/autofill/android/main_autofill_jni_headers/AddressNormalizer_jni.h"
 #endif  // BUILDFLAG(IS_ANDROID)
 
@@ -90,17 +99,16 @@ std::unique_ptr<AddressValidator> CreateAddressValidator(
 }
 
 #if BUILDFLAG(IS_ANDROID)
-void OnAddressNormalized(base::android::ScopedJavaGlobalRef<jobject> jdelegate,
-                         const std::string& app_locale,
+void OnAddressNormalized(jni_zero::ScopedJavaGlobalRef<jobject> jdelegate,
                          bool success,
                          const AutofillProfile& profile) {
-  JNIEnv* env = base::android::AttachCurrentThread();
+  JNIEnv* env = jni_zero::AttachCurrentThread();
   if (success) {
     Java_NormalizedAddressRequestDelegate_onAddressNormalized(
-        env, jdelegate, profile.CreateJavaObject(app_locale));
+        env, jdelegate, profile.CreateJavaObject());
   } else {
     Java_NormalizedAddressRequestDelegate_onCouldNotNormalize(
-        env, jdelegate, profile.CreateJavaObject(app_locale));
+        env, jdelegate, profile.CreateJavaObject());
   }
 }
 #endif  // BUILDFLAG(IS_ANDROID)
@@ -265,27 +273,23 @@ bool AddressNormalizerImpl::NormalizeAddressSync(AutofillProfile* profile) {
 }
 
 #if BUILDFLAG(IS_ANDROID)
-base::android::ScopedJavaLocalRef<jobject>
-AddressNormalizerImpl::GetJavaObject() {
+jni_zero::ScopedJavaLocalRef<jobject> AddressNormalizerImpl::GetJavaObject() {
   if (!java_ref_) {
-    java_ref_.Reset(
-        Java_AddressNormalizer_Constructor(base::android::AttachCurrentThread(),
-                                           reinterpret_cast<intptr_t>(this)));
+    java_ref_.Reset(Java_AddressNormalizer_Constructor(
+        jni_zero::AttachCurrentThread(), reinterpret_cast<intptr_t>(this)));
   }
-  return base::android::ScopedJavaLocalRef<jobject>(java_ref_);
+  return jni_zero::ScopedJavaLocalRef<jobject>(java_ref_);
 }
 
 void AddressNormalizerImpl::LoadRulesForAddressNormalization(
-    JNIEnv* env,
-    const base::android::JavaRef<jstring>& jregion_code) {
-  LoadRulesForRegion(base::android::ConvertJavaStringToUTF8(env, jregion_code));
+    const std::string& region_code) {
+  LoadRulesForRegion(region_code);
 }
 
 void AddressNormalizerImpl::StartAddressNormalization(
-    JNIEnv* env,
-    const base::android::JavaRef<jobject>& jprofile,
+    const jni_zero::JavaRef<jobject>& jprofile,
     int32_t jtimeout_seconds,
-    const base::android::JavaRef<jobject>& jdelegate) {
+    const jni_zero::JavaRef<jobject>& jdelegate) {
   // TODO(crbug.com/40282123): Check if existing profile needs to be passed.
   AutofillProfile profile = AutofillProfile::CreateFromJavaObject(
       jprofile, /*existing_profile=*/nullptr, app_locale_);
@@ -294,8 +298,7 @@ void AddressNormalizerImpl::StartAddressNormalization(
   NormalizeAddressAsync(
       profile, jtimeout_seconds,
       base::BindOnce(&OnAddressNormalized,
-                     base::android::ScopedJavaGlobalRef<jobject>(jdelegate),
-                     app_locale_));
+                     jni_zero::ScopedJavaGlobalRef<jobject>(jdelegate)));
 }
 #endif  // BUILDFLAG(IS_ANDROID)
 

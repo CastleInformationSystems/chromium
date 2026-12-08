@@ -17,6 +17,7 @@
 
 #include "base/auto_reset.h"
 #include "base/base64.h"
+#include "base/byte_size.h"
 #include "base/files/file.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
@@ -55,6 +56,7 @@
 #include "mojo/public/cpp/system/wait.h"
 #include "net/base/completion_repeating_callback.h"
 #include "net/base/features.h"
+#include "net/base/host_port_pair.h"
 #include "net/base/io_buffer.h"
 #include "net/base/ip_endpoint.h"
 #include "net/base/isolation_info.h"
@@ -114,6 +116,7 @@
 #include "services/network/public/cpp/ip_address_space_util.h"
 #include "services/network/public/cpp/loading_params.h"
 #include "services/network/public/cpp/resource_request.h"
+#include "services/network/public/cpp/trust_token_http_headers.h"
 #include "services/network/public/mojom/cookie_access_observer.mojom.h"
 #include "services/network/public/mojom/early_hints.mojom.h"
 #include "services/network/public/mojom/http_raw_headers.mojom.h"
@@ -128,10 +131,6 @@
 #include "services/network/public/mojom/url_loader_network_service_observer.mojom-shared.h"
 #include "services/network/resource_scheduler/resource_scheduler_client.h"
 #include "services/network/shared_dictionary/shared_dictionary_access_checker.h"
-#include "services/network/shared_storage/shared_storage_header_utils.h"
-#include "services/network/shared_storage/shared_storage_request_helper.h"
-#include "services/network/shared_storage/shared_storage_test_url_loader_network_observer.h"
-#include "services/network/shared_storage/shared_storage_test_utils.h"
 #include "services/network/test/mock_devtools_observer.h"
 #include "services/network/test/test_data_pipe_getter.h"
 #include "services/network/test/test_network_context_client.h"
@@ -157,6 +156,7 @@ using ::net::test::IsOk;
 using ::testing::Contains;
 using ::testing::ElementsAre;
 using ::testing::Eq;
+using ::testing::Ge;
 using ::testing::Key;
 using ::testing::Not;
 using ::testing::Optional;
@@ -727,8 +727,8 @@ struct URLLoaderOptions {
         ObserverWrapper(std::move(url_loader_network_observer)),
         ObserverWrapper(std::move(devtools_observer)),
         ObserverWrapper(std::move(device_bound_session_observer)),
-        std::move(accept_ch_frame_observer), shared_storage_writable_eligible,
-        *shared_resource_checker, std::move(durable_message_writer),
+        std::move(accept_ch_frame_observer), *shared_resource_checker,
+        std::move(durable_message_writer),
         std::move(provided_response_body_stream));
   }
 
@@ -754,7 +754,6 @@ struct URLLoaderOptions {
       device_bound_session_observer = mojo::NullRemote();
   mojo::PendingRemote<mojom::AcceptCHFrameObserver> accept_ch_frame_observer =
       mojo::NullRemote();
-  bool shared_storage_writable_eligible = false;
   CookieSettings cookie_settings;
   std::unique_ptr<SharedResourceChecker> shared_resource_checker;
   std::unique_ptr<DevtoolsDurableMessageWriter> durable_message_writer;
@@ -820,6 +819,25 @@ class SyntheticResponseFallbackInterceptor : public net::URLRequestInterceptor {
   std::string response_data_;
 };
 
+class URLLoaderTestNetworkDelegate : public net::TestNetworkDelegate {
+ public:
+  int OnBeforeStartTransaction(
+      net::URLRequest* request,
+      const net::HttpRequestHeaders& headers,
+      OnBeforeStartTransactionCallback callback) override {
+    int rv = net::TestNetworkDelegate::OnBeforeStartTransaction(
+        request, headers, base::DoNothing());
+    if (rv != net::OK) {
+      return rv;
+    }
+    URLLoader* url_loader = URLLoader::ForRequest(*request);
+    if (url_loader) {
+      return url_loader->OnBeforeStartTransaction(headers, std::move(callback));
+    }
+    return net::OK;
+  }
+};
+
 class URLLoaderTest : public testing::Test {
  public:
   URLLoaderTest()
@@ -851,7 +869,8 @@ class URLLoaderTest : public testing::Test {
     context_builder.set_quic_context(std::move(quic_context));
     context_builder.set_proxy_resolution_service(
         net::ConfiguredProxyResolutionService::CreateDirect());
-    auto test_network_delegate = std::make_unique<net::TestNetworkDelegate>();
+    auto test_network_delegate =
+        std::make_unique<URLLoaderTestNetworkDelegate>();
     unowned_test_network_delegate_ = test_network_delegate.get();
     context_builder.set_network_delegate(std::move(test_network_delegate));
     context_builder.set_client_socket_factory_for_testing(GetSocketFactory());
@@ -923,8 +942,7 @@ class URLLoaderTest : public testing::Test {
   // the response body before URLLoader is complete, so URLLoader completion
   // won't block on trying to write the body buffer.
   [[nodiscard]] int LoadRequest(const ResourceRequest& request,
-                                std::string* body = nullptr,
-                                bool is_trusted = true) {
+                                std::string* body = nullptr) {
     uint32_t options = mojom::kURLLoadOptionNone;
     if (send_ssl_with_response_) {
       options |= mojom::kURLLoadOptionSendSSLInfoWithResponse;
@@ -950,7 +968,7 @@ class URLLoaderTest : public testing::Test {
     mojo::Remote<mojom::URLLoader> loader;
     std::unique_ptr<URLLoader> url_loader;
 
-    SetUpContext(request.url, is_trusted);
+    SetUpContext(request.url, /*is_trusted=*/true);
 
     URLLoaderOptions url_loader_options;
     url_loader_options.options = options;
@@ -979,7 +997,8 @@ class URLLoaderTest : public testing::Test {
 
     if (expect_redirect_) {
       client_.RunUntilRedirectReceived();
-      loader->FollowRedirect({}, {}, {}, std::nullopt);
+      loader->FollowRedirect(/*headers_update_params=*/{},
+                             /*new_url=*/std::nullopt);
     }
 
     if (body) {
@@ -990,8 +1009,7 @@ class URLLoaderTest : public testing::Test {
     client_.RunUntilComplete();
     if (body) {
       EXPECT_EQ(body->size(),
-                static_cast<size_t>(
-                    client()->completion_status().decoded_body_length));
+                client()->completion_status().decoded_body_length.InBytes());
     }
 
     delete_run_loop.Run();
@@ -1015,17 +1033,14 @@ class URLLoaderTest : public testing::Test {
     EXPECT_EQ(expected, body);
     // The file isn't compressed, so both encoded and decoded body lengths
     // should match the read body length.
-    EXPECT_EQ(
-        expected.size(),
-        static_cast<size_t>(client()->completion_status().decoded_body_length));
-    EXPECT_EQ(
-        expected.size(),
-        static_cast<size_t>(client()->completion_status().encoded_body_length));
+    EXPECT_EQ(expected.size(),
+              client()->completion_status().decoded_body_length.InBytes());
+    EXPECT_EQ(expected.size(),
+              client()->completion_status().encoded_body_length.InBytes());
     // Over the wire length should include headers, so should be longer.
     // TODO(mmenke): Worth adding better tests for encoded_data_length?
-    EXPECT_LT(
-        expected.size(),
-        static_cast<size_t>(client()->completion_status().encoded_data_length));
+    EXPECT_LT(expected.size(),
+              client()->completion_status().encoded_data_length.InBytes());
   }
 
   void SetUpContext(const GURL& url, bool is_trusted) {
@@ -1039,6 +1054,30 @@ class URLLoaderTest : public testing::Test {
     context().mutable_factory_params().is_trusted = is_trusted;
     context().mutable_factory_params().cookie_setting_overrides =
         cookie_setting_overrides_;
+  }
+
+  // Starts `proxy_server` as an HTTP proxy that requires basic auth with
+  // "PROXY_USER" / "PROXY_PASS", and replaces the URLRequestContext with one
+  // that sends all requests through it.
+  void UseAuthenticatingProxy(net::EmbeddedTestServer& proxy_server) {
+    net::test_server::RegisterProxyBasicAuthHandler(proxy_server, "PROXY_USER",
+                                                    "PROXY_PASS");
+    proxy_server.AddDefaultHandlers(
+        base::FilePath(FILE_PATH_LITERAL("services/test/data")));
+    ASSERT_TRUE(proxy_server.Start());
+
+    net::URLRequestContextBuilder context_builder;
+    context_builder.set_proxy_resolution_service(
+        net::ConfiguredProxyResolutionService::CreateFixedFromPacResultForTest(
+            "PROXY " + proxy_server.host_port_pair().ToString(),
+            TRAFFIC_ANNOTATION_FOR_TESTS));
+    auto test_network_delegate = std::make_unique<net::TestNetworkDelegate>();
+    unowned_test_network_delegate_ = test_network_delegate.get();
+    context_builder.set_network_delegate(std::move(test_network_delegate));
+    context_builder.set_client_socket_factory_for_testing(GetSocketFactory());
+    context().set_url_request_context(nullptr);
+    url_request_context_ = context_builder.Build();
+    context().set_url_request_context(url_request_context_.get());
   }
 
   // Adds a MultipleWritesInterceptor for MultipleWritesInterceptor::GetURL()
@@ -3404,7 +3443,6 @@ TEST_F(URLLoaderTest, UploadDataPipeClosedEarly) {
   resource_request_body->AppendDataPipe(std::move(data_pipe_getter_remote));
   set_request_body(std::move(resource_request_body));
 
-  std::string response_body;
   EXPECT_EQ(net::ERR_FAILED, Load(test_server()->GetURL("/echo")));
 }
 
@@ -3479,8 +3517,6 @@ TEST_F(URLLoaderTest, UploadChunkedDataPipeOverHTTP2) {
 }
 
 TEST_F(URLLoaderTest, UploadChunkedDataPipeNotAllowHTTP1) {
-  const std::string kRequestBody = "Request Body";
-
   TestChunkedDataPipeGetter data_pipe_getter;
 
   auto resource_request_body = base::MakeRefCounted<ResourceRequestBody>();
@@ -3655,10 +3691,10 @@ TEST_F(URLLoaderTest, RedirectModifiedHeaders) {
   EXPECT_EQ(request_headers1.end(), request_headers1.find("Header3"));
 
   // Overwrite Header2 and add Header3.
-  net::HttpRequestHeaders redirect_headers;
-  redirect_headers.SetHeader("Header2", "");
-  redirect_headers.SetHeader("Header3", "Value3");
-  loader->FollowRedirect({}, redirect_headers, {}, std::nullopt);
+  network::HttpRequestHeadersUpdateParams headers_update_params;
+  headers_update_params.modified_headers.SetHeader("Header2", "");
+  headers_update_params.modified_headers.SetHeader("Header3", "Value3");
+  loader->FollowRedirect(std::move(headers_update_params), std::nullopt);
 
   client()->RunUntilComplete();
   delete_run_loop.Run();
@@ -3696,9 +3732,9 @@ TEST_F(URLLoaderTest, RedirectFailsOnModifyUnsafeHeader) {
 
     client.RunUntilRedirectReceived();
 
-    net::HttpRequestHeaders redirect_headers;
-    redirect_headers.SetHeader(unsafe_header, "foo");
-    loader->FollowRedirect({}, redirect_headers, {}, std::nullopt);
+    network::HttpRequestHeadersUpdateParams headers_update_params;
+    headers_update_params.modified_headers.SetHeader(unsafe_header, "foo");
+    loader->FollowRedirect(std::move(headers_update_params), std::nullopt);
 
     client.RunUntilComplete();
     delete_run_loop.Run();
@@ -3733,8 +3769,9 @@ TEST_F(URLLoaderTest, RedirectRemoveHeader) {
   EXPECT_EQ("Value2", request_headers1.find("Header2")->second);
 
   // Remove Header1.
-  std::vector<std::string> removed_headers = {"Header1"};
-  loader->FollowRedirect(removed_headers, {}, {}, std::nullopt);
+  network::HttpRequestHeadersUpdateParams headers_update_params;
+  headers_update_params.removed_headers = {"Header1"};
+  loader->FollowRedirect(std::move(headers_update_params), std::nullopt);
 
   client()->RunUntilComplete();
   delete_run_loop.Run();
@@ -3770,10 +3807,10 @@ TEST_F(URLLoaderTest, RedirectRemoveHeaderAndAddItBack) {
   EXPECT_EQ("Value2", request_headers1.find("Header2")->second);
 
   // Remove Header1 and add it back using a different value.
-  std::vector<std::string> removed_headers = {"Header1"};
-  net::HttpRequestHeaders modified_headers;
-  modified_headers.SetHeader("Header1", "NewValue1");
-  loader->FollowRedirect(removed_headers, modified_headers, {}, std::nullopt);
+  network::HttpRequestHeadersUpdateParams headers_update_params;
+  headers_update_params.removed_headers = {"Header1"};
+  headers_update_params.modified_headers.SetHeader("Header1", "NewValue1");
+  loader->FollowRedirect(std::move(headers_update_params), std::nullopt);
 
   client()->RunUntilComplete();
   delete_run_loop.Run();
@@ -3812,7 +3849,8 @@ TEST_F(URLLoaderTest, UpgradeAddsSecHeaders) {
   EXPECT_EQ(request_headers1.end(), request_headers1.find("Sec-Fetch-User"));
 
   // Now follow the redirect to the final destination and validate again.
-  loader->FollowRedirect({}, {}, {}, std::nullopt);
+  loader->FollowRedirect(/*headers_update_params=*/{},
+                         /*new_url=*/std::nullopt);
   client()->RunUntilComplete();
   delete_run_loop.Run();
 
@@ -3861,7 +3899,8 @@ TEST_F(URLLoaderTest, DowngradeRemovesSecHeaders) {
   EXPECT_EQ(request_headers1.end(), request_headers1.find("Sec-Fetch-User"));
 
   // Now follow the redirect to the final destination and validate again.
-  loader->FollowRedirect({}, {}, {}, std::nullopt);
+  loader->FollowRedirect(/*headers_update_params=*/{},
+                         /*new_url=*/std::nullopt);
   client()->RunUntilComplete();
   delete_run_loop.Run();
 
@@ -3915,7 +3954,8 @@ TEST_F(URLLoaderTest, RedirectChainRemovesAndAddsSecHeaders) {
   EXPECT_EQ(request_headers1.end(), request_headers1.find("Sec-Fetch-User"));
 
   // Follow our redirect and then verify again.
-  loader->FollowRedirect({}, {}, {}, std::nullopt);
+  loader->FollowRedirect(/*headers_update_params=*/{},
+                         /*new_url=*/std::nullopt);
   client()->ClearHasReceivedRedirect();
   client()->RunUntilRedirectReceived();
 
@@ -3931,7 +3971,8 @@ TEST_F(URLLoaderTest, RedirectChainRemovesAndAddsSecHeaders) {
 
   // Now follow the final redirect back to a trustworthy destination and
   // re-validate.
-  loader->FollowRedirect({}, {}, {}, std::nullopt);
+  loader->FollowRedirect(/*headers_update_params=*/{},
+                         /*new_url=*/std::nullopt);
   client()->RunUntilComplete();
   delete_run_loop.Run();
 
@@ -4376,6 +4417,7 @@ class ClientCertAndHttpAuthObserver : public TestURLLoaderNetworkObserver {
       int32_t request_id,
       const GURL& url,
       bool first_auth_attempt,
+      bool do_not_prompt_for_login,
       const net::AuthChallengeInfo& auth_info,
       const scoped_refptr<net::HttpResponseHeaders>& head_headers,
       mojo::PendingRemote<mojom::AuthChallengeResponder>
@@ -4402,6 +4444,7 @@ class ClientCertAndHttpAuthObserver : public TestURLLoaderNetworkObserver {
     auth_challenge_responder_remote->OnAuthCredentials(auth_credentials_);
     ++on_auth_required_call_counter_;
     last_seen_response_headers_ = head_headers;
+    last_do_not_prompt_for_login_ = do_not_prompt_for_login;
   }
 
   void OnCertificateRequested(
@@ -4473,12 +4516,18 @@ class ClientCertAndHttpAuthObserver : public TestURLLoaderNetworkObserver {
     return last_seen_response_headers_.get();
   }
 
+  // std::nullopt if OnAuthRequired() was never called.
+  std::optional<bool> last_do_not_prompt_for_login() const {
+    return last_do_not_prompt_for_login_;
+  }
+
  private:
   CredentialsResponse credentials_response_ =
       CredentialsResponse::NO_CREDENTIALS;
   std::optional<net::AuthCredentials> auth_credentials_;
   int on_auth_required_call_counter_ = 0;
   scoped_refptr<net::HttpResponseHeaders> last_seen_response_headers_;
+  std::optional<bool> last_do_not_prompt_for_login_;
   CertificateResponse certificate_response_ = CertificateResponse::INVALID;
   scoped_refptr<net::SSLPrivateKey> ssl_private_key_;
   scoped_refptr<net::X509Certificate> certificate_;
@@ -4744,24 +4793,7 @@ TEST_F(URLLoaderTest, ServerHttpAuthFlagNotSet) {
 // request receives and responds to a proxy authentication challenge.
 TEST_F(URLLoaderTest, ServerHttpAuthFlagNotSetForProxy) {
   net::EmbeddedTestServer proxy_server(net::EmbeddedTestServer::TYPE_HTTP);
-  net::test_server::RegisterProxyBasicAuthHandler(proxy_server, "PROXY_USER",
-                                                  "PROXY_PASS");
-  proxy_server.AddDefaultHandlers(
-      base::FilePath(FILE_PATH_LITERAL("services/test/data")));
-  ASSERT_TRUE(proxy_server.Start());
-
-  net::URLRequestContextBuilder context_builder;
-  context_builder.set_proxy_resolution_service(
-      net::ConfiguredProxyResolutionService::CreateFixedFromPacResultForTest(
-          "PROXY " + proxy_server.host_port_pair().ToString(),
-          TRAFFIC_ANNOTATION_FOR_TESTS));
-  auto test_network_delegate = std::make_unique<net::TestNetworkDelegate>();
-  unowned_test_network_delegate_ = test_network_delegate.get();
-  context_builder.set_network_delegate(std::move(test_network_delegate));
-  context_builder.set_client_socket_factory_for_testing(GetSocketFactory());
-  context().set_url_request_context(nullptr);
-  url_request_context_ = context_builder.Build();
-  context().set_url_request_context(url_request_context_.get());
+  ASSERT_NO_FATAL_FAILURE(UseAuthenticatingProxy(proxy_server));
 
   ClientCertAndHttpAuthObserver client_auth_observer;
   client_auth_observer.set_credentials_response(
@@ -4788,6 +4820,114 @@ TEST_F(URLLoaderTest, ServerHttpAuthFlagNotSetForProxy) {
   ASSERT_FALSE(url_loader);
 }
 
+// Tests that a proxy auth challenge for a request with
+// `do_not_prompt_for_login` is forwarded to the observer, flagged as such, so
+// that credential sources that don't show UI can answer it.
+TEST_F(URLLoaderTest, DoNotPromptForLoginForwardsProxyAuthChallenge) {
+  net::EmbeddedTestServer proxy_server(net::EmbeddedTestServer::TYPE_HTTP);
+  ASSERT_NO_FATAL_FAILURE(UseAuthenticatingProxy(proxy_server));
+
+  ClientCertAndHttpAuthObserver client_auth_observer;
+  client_auth_observer.set_credentials_response(
+      ClientCertAndHttpAuthObserver::CredentialsResponse::
+          CORRECT_PROXY_CREDENTIALS);
+
+  ResourceRequest request = CreateResourceRequest(
+      "GET", test_server()->GetURL(kHostnameWithAliases, "/hello.html"));
+  request.do_not_prompt_for_login = true;
+  base::RunLoop delete_run_loop;
+  mojo::Remote<mojom::URLLoader> loader;
+  context().mutable_factory_params().process_id = kProcessId;
+  context().mutable_factory_params().is_orb_enabled = false;
+  URLLoaderOptions url_loader_options;
+  url_loader_options.url_loader_network_observer = client_auth_observer.Bind();
+  std::unique_ptr<URLLoader> url_loader = url_loader_options.MakeURLLoader(
+      context(), DeleteLoaderCallback(&delete_run_loop, &url_loader),
+      loader.BindNewPipeAndPassReceiver(), request, client()->CreateRemote());
+
+  client()->RunUntilComplete();
+  delete_run_loop.Run();
+
+  EXPECT_EQ(net::OK, client()->completion_status().error_code);
+  ASSERT_TRUE(client()->response_head()->headers);
+  EXPECT_EQ(200, client()->response_head()->headers->response_code());
+  EXPECT_EQ(1, client_auth_observer.on_auth_required_call_counter());
+  EXPECT_THAT(client_auth_observer.last_do_not_prompt_for_login(),
+              Optional(true));
+  ASSERT_FALSE(url_loader);
+}
+
+// Tests that, when the `kForwardProxyAuthWithoutPrompt` kill switch is
+// disabled, a proxy auth challenge for a request with `do_not_prompt_for_login`
+// is cancelled without notifying the observer.
+TEST_F(URLLoaderTest,
+       DoNotPromptForLoginCancelsProxyAuthChallengeWithoutForwarding) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(features::kForwardProxyAuthWithoutPrompt);
+
+  net::EmbeddedTestServer proxy_server(net::EmbeddedTestServer::TYPE_HTTP);
+  ASSERT_NO_FATAL_FAILURE(UseAuthenticatingProxy(proxy_server));
+
+  ClientCertAndHttpAuthObserver client_auth_observer;
+  client_auth_observer.set_credentials_response(
+      ClientCertAndHttpAuthObserver::CredentialsResponse::
+          CORRECT_PROXY_CREDENTIALS);
+
+  ResourceRequest request = CreateResourceRequest(
+      "GET", test_server()->GetURL(kHostnameWithAliases, "/hello.html"));
+  request.do_not_prompt_for_login = true;
+  base::RunLoop delete_run_loop;
+  mojo::Remote<mojom::URLLoader> loader;
+  context().mutable_factory_params().process_id = kProcessId;
+  context().mutable_factory_params().is_orb_enabled = false;
+  URLLoaderOptions url_loader_options;
+  url_loader_options.url_loader_network_observer = client_auth_observer.Bind();
+  std::unique_ptr<URLLoader> url_loader = url_loader_options.MakeURLLoader(
+      context(), DeleteLoaderCallback(&delete_run_loop, &url_loader),
+      loader.BindNewPipeAndPassReceiver(), request, client()->CreateRemote());
+
+  client()->RunUntilComplete();
+  delete_run_loop.Run();
+
+  EXPECT_EQ(net::OK, client()->completion_status().error_code);
+  ASSERT_TRUE(client()->response_head()->headers);
+  EXPECT_EQ(net::HTTP_PROXY_AUTHENTICATION_REQUIRED,
+            client()->response_head()->headers->response_code());
+  EXPECT_EQ(0, client_auth_observer.on_auth_required_call_counter());
+  EXPECT_EQ(std::nullopt, client_auth_observer.last_do_not_prompt_for_login());
+  ASSERT_FALSE(url_loader);
+}
+
+// Tests that a server auth challenge for a request with
+// `do_not_prompt_for_login` is cancelled without notifying the observer.
+TEST_F(URLLoaderTest, DoNotPromptForLoginCancelsServerAuthChallenge) {
+  ClientCertAndHttpAuthObserver client_auth_observer;
+  client_auth_observer.set_credentials_response(
+      ClientCertAndHttpAuthObserver::CredentialsResponse::CORRECT_CREDENTIALS);
+
+  ResourceRequest request =
+      CreateResourceRequest("GET", test_server()->GetURL(kTestAuthURL));
+  request.do_not_prompt_for_login = true;
+  base::RunLoop delete_run_loop;
+  mojo::Remote<mojom::URLLoader> loader;
+  context().mutable_factory_params().process_id = kProcessId;
+  context().mutable_factory_params().is_orb_enabled = false;
+  URLLoaderOptions url_loader_options;
+  url_loader_options.url_loader_network_observer = client_auth_observer.Bind();
+  std::unique_ptr<URLLoader> url_loader = url_loader_options.MakeURLLoader(
+      context(), DeleteLoaderCallback(&delete_run_loop, &url_loader),
+      loader.BindNewPipeAndPassReceiver(), request, client()->CreateRemote());
+
+  client()->RunUntilComplete();
+  delete_run_loop.Run();
+
+  EXPECT_EQ(net::OK, client()->completion_status().error_code);
+  ASSERT_TRUE(client()->response_head()->headers);
+  EXPECT_EQ(401, client()->response_head()->headers->response_code());
+  EXPECT_EQ(0, client_auth_observer.on_auth_required_call_counter());
+  ASSERT_FALSE(url_loader);
+}
+
 // Make sure the client can't call FollowRedirect if there's no pending
 // redirect.
 TEST_F(URLLoaderTest, FollowRedirectTwice) {
@@ -4809,8 +4949,10 @@ TEST_F(URLLoaderTest, FollowRedirectTwice) {
 
   client()->RunUntilRedirectReceived();
 
-  url_loader->FollowRedirect({}, {}, {}, std::nullopt);
-  EXPECT_NOTREACHED_DEATH(url_loader->FollowRedirect({}, {}, {}, std::nullopt));
+  url_loader->FollowRedirect(/*headers_update_params=*/{},
+                             /*new_url=*/std::nullopt);
+  EXPECT_NOTREACHED_DEATH(url_loader->FollowRedirect(
+      /*headers_update_params=*/{}, /*new_url=*/std::nullopt));
 
   client()->RunUntilComplete();
   delete_run_loop.Run();
@@ -4909,7 +5051,8 @@ TEST_F(URLLoaderTest, ClientAuthRespondTwice) {
   EXPECT_EQ(0, private_key->sign_count());
 
   client()->RunUntilRedirectReceived();
-  loader->FollowRedirect({}, {}, {}, std::nullopt);
+  loader->FollowRedirect(/*headers_update_params=*/{},
+                         /*new_url=*/std::nullopt);
   // MockNetworkServiceClient gives away the private key when it invokes
   // ContinueWithCertificate, so we have to give it the key again.
   client_cert_observer.set_private_key(private_key);
@@ -5182,7 +5325,8 @@ TEST_F(URLLoaderTest, BlockAllCookies) {
 
   GURL cookie_url = test_server()->GetURL("/");
   auto cc = net::CanonicalCookie::CreateForTesting(
-      cookie_url, "a=b", base::Time::Now(), std::nullopt /* server_time */,
+      cookie_url, "a=b", base::Time::Now(), net::CookieSourceType::kOther,
+      std::nullopt /* server_time */,
       net::CookiePartitionKey::FromURLForTesting(
           GURL("https://toplevelsite.com")));
 
@@ -5211,7 +5355,8 @@ TEST_F(URLLoaderTest, BlockOnlyThirdPartyCookies) {
 
   GURL cookie_url = test_server()->GetURL("/");
   auto cc = net::CanonicalCookie::CreateForTesting(
-      cookie_url, "a=b", base::Time::Now(), std::nullopt /* server_time */,
+      cookie_url, "a=b", base::Time::Now(), net::CookieSourceType::kOther,
+      std::nullopt /* server_time */,
       net::CookiePartitionKey::FromURLForTesting(
           GURL("https://toplevelsite.com")));
 
@@ -5238,7 +5383,8 @@ TEST_F(URLLoaderTest, AllowAllCookies) {
 
   GURL cookie_url = test_server()->GetURL("/");
   auto cc = net::CanonicalCookie::CreateForTesting(
-      cookie_url, "a=b", base::Time::Now(), std::nullopt /* server_time */,
+      cookie_url, "a=b", base::Time::Now(), net::CookieSourceType::kOther,
+      std::nullopt /* server_time */,
       net::CookiePartitionKey::FromURLForTesting(
           GURL("https://toplevelsite.com")));
 
@@ -5479,7 +5625,8 @@ TEST_F(StorageAccessHeaderURLLoaderTest, RedirectWithLoad) {
       client()->CreateRemote());
 
   client()->RunUntilRedirectReceived();
-  url_loader->FollowRedirect({}, {}, {}, std::nullopt);
+  url_loader->FollowRedirect(/*headers_update_params=*/{},
+                             /*new_url=*/std::nullopt);
 
   client()->RunUntilComplete();
   delete_run_loop.Run();
@@ -5526,7 +5673,8 @@ TEST_F(StorageAccessHeaderURLLoaderTest,
   EXPECT_TRUE(client()->response_head()->load_with_storage_access);
   test_network_delegate()->set_storage_access_status(
       net::cookie_util::StorageAccessStatus::kNone);
-  url_loader->FollowRedirect({}, {}, {}, std::nullopt);
+  url_loader->FollowRedirect(/*headers_update_params=*/{},
+                             /*new_url=*/std::nullopt);
 
   client()->RunUntilComplete();
   delete_run_loop.Run();
@@ -5571,7 +5719,8 @@ TEST_F(StorageAccessHeaderURLLoaderTest,
   EXPECT_FALSE(client()->response_head()->load_with_storage_access);
   test_network_delegate()->set_storage_access_status(
       net::cookie_util::StorageAccessStatus::kActive);
-  url_loader->FollowRedirect({}, {}, {}, std::nullopt);
+  url_loader->FollowRedirect(/*headers_update_params=*/{},
+                             /*new_url=*/std::nullopt);
 
   client()->RunUntilComplete();
   delete_run_loop.Run();
@@ -5582,20 +5731,13 @@ TEST_F(StorageAccessHeaderURLLoaderTest,
 class URLLoaderCookieSettingOverridesTest
     : public URLLoaderTest,
       public ::testing::WithParamInterface<
-          std::tuple<bool, bool, net::StorageAccessApiStatus, std::string>> {
+          std::tuple<net::StorageAccessApiStatus, std::string>> {
  public:
   URLLoaderCookieSettingOverridesTest() = default;
 
   ~URLLoaderCookieSettingOverridesTest() override = default;
 
   void SetUpRequest(ResourceRequest& request) {
-    if (IsCors()) {
-      request.mode = network::mojom::RequestMode::kCors;
-    } else {
-      // Request mode is `no-cors` by default.
-      EXPECT_EQ(request.mode, network::mojom::RequestMode::kNoCors);
-    }
-    request.is_outermost_main_frame = IsOuterMostFrame();
     request.storage_access_api_status = StorageAccessApiStatus();
     request.request_initiator = Initiator();
   }
@@ -5603,10 +5745,6 @@ class URLLoaderCookieSettingOverridesTest
   net::CookieSettingOverrides ExpectedCookieSettingOverrides(
       const ResourceRequest& request) const {
     net::CookieSettingOverrides overrides;
-    if (IsCors() && IsOuterMostFrame()) {
-      overrides.Put(
-          net::CookieSettingOverride::kTopLevelStorageAccessGrantEligible);
-    }
     switch (StorageAccessApiStatus()) {
       case net::StorageAccessApiStatus::kNone:
         break;
@@ -5639,18 +5777,13 @@ class URLLoaderCookieSettingOverridesTest
   }
 
  protected:
-  bool IsCors() const { return std::get<0>(GetParam()); }
-  bool IsOuterMostFrame() const { return std::get<1>(GetParam()); }
   net::StorageAccessApiStatus StorageAccessApiStatus() const {
-    return std::get<2>(GetParam());
+    return std::get<0>(GetParam());
   }
   url::Origin Initiator() const {
     return url::Origin::Create(
-        test_server()->GetURL(std::get<3>(GetParam()), "/"));
+        test_server()->GetURL(std::get<1>(GetParam()), "/"));
   }
-
- private:
-  base::test::ScopedFeatureList features_;
 };
 
 // This test makes a request to an endpoint which does not redirect.
@@ -5802,8 +5935,6 @@ INSTANTIATE_TEST_SUITE_P(
     All,
     URLLoaderCookieSettingOverridesTest,
     testing::Combine(
-        testing::Bool(),
-        testing::Bool(),
         testing::Values(net::StorageAccessApiStatus::kNone,
                         net::StorageAccessApiStatus::kAccessViaAPI),
         testing::Values(
@@ -6114,7 +6245,8 @@ TEST_F(URLLoaderTest, CookieReportingRedirect) {
       loader_client.CreateRemote());
 
   loader_client.RunUntilRedirectReceived();
-  loader->FollowRedirect({}, {}, {}, std::nullopt);
+  loader->FollowRedirect(/*headers_update_params=*/{},
+                         /*new_url=*/std::nullopt);
   loader_client.RunUntilComplete();
   delete_run_loop.Run();
   EXPECT_EQ(net::OK, loader_client.completion_status().error_code);
@@ -6181,11 +6313,11 @@ TEST_F(URLLoaderTest, RawRequestCookies) {
     request.devtools_request_id = "TEST";
 
     GURL cookie_url = test_server()->GetURL("/");
-    auto cookie = net::CanonicalCookie::CreateForTesting(cookie_url, "a=b",
-                                                         base::Time::Now());
+    auto cookie = net::CanonicalCookie::CreateForTesting(
+        cookie_url, "a=b", base::Time::Now(), net::CookieSourceType::kOther);
     url_request_context()->cookie_store()->SetCanonicalCookieAsync(
         std::move(cookie), cookie_url, net::CookieOptions::MakeAllInclusive(),
-        base::DoNothing());
+        base::DoNothing(), /*cookie_access_result=*/std::nullopt);
 
     base::RunLoop delete_run_loop;
     mojo::PendingRemote<mojom::URLLoader> loader;
@@ -6225,10 +6357,11 @@ TEST_F(URLLoaderTest, RawRequestCookiesFlagged) {
     // Set the path to an irrelevant url to block the cookie from sending
     GURL cookie_url = test_server()->GetURL("/");
     auto cookie = net::CanonicalCookie::CreateForTesting(
-        cookie_url, "a=b;Path=/something-else", base::Time::Now());
+        cookie_url, "a=b;Path=/something-else", base::Time::Now(),
+        net::CookieSourceType::kOther);
     url_request_context()->cookie_store()->SetCanonicalCookieAsync(
         std::move(cookie), cookie_url, net::CookieOptions::MakeAllInclusive(),
-        base::DoNothing());
+        base::DoNothing(), /*cookie_access_result=*/std::nullopt);
 
     base::RunLoop delete_run_loop;
     mojo::PendingRemote<mojom::URLLoader> loader;
@@ -6367,7 +6500,8 @@ TEST_F(URLLoaderTest, RawResponseCookiesRedirect) {
                   "Set-Cookie: server-redirect=true"),
               std::string::npos);
 
-    loader->FollowRedirect({}, {}, {}, std::nullopt);
+    loader->FollowRedirect(/*headers_update_params=*/{},
+                           /*new_url=*/std::nullopt);
     loader_client.RunUntilComplete();
     delete_run_loop.Run();
     EXPECT_EQ(net::OK, loader_client.completion_status().error_code);
@@ -6408,7 +6542,8 @@ TEST_F(URLLoaderTest, RawResponseCookiesRedirect) {
         loader_client.CreateRemote());
 
     loader_client.RunUntilRedirectReceived();
-    loader->FollowRedirect({}, {}, {}, std::nullopt);
+    loader->FollowRedirect(/*headers_update_params=*/{},
+                           /*new_url=*/std::nullopt);
     loader_client.RunUntilComplete();
     delete_run_loop.Run();
     EXPECT_EQ(net::OK, loader_client.completion_status().error_code);
@@ -6779,6 +6914,9 @@ class MockTrustTokenRequestHelper : public TrustTokenRequestHelper {
     std::optional<net::HttpRequestHeaders> headers;
     if (result == mojom::TrustTokenOperationStatus::kOk) {
       headers.emplace();
+      headers->SetHeader(kTrustTokensSecTrustTokenHeader, "mock-pst-value");
+      headers->SetHeader(kTrustTokensSecTrustTokenVersionHeader,
+                         "mock-pst-version");
     }
 
     switch (operation_synchrony_) {
@@ -7334,6 +7472,104 @@ TEST_P(URLLoaderSyncOrAsyncTrustTokenOperationTest,
           test_server()->GetOrigin(), test_server()->GetOrigin(), true)));
 }
 
+// Request headers attached by the Trust Tokens helper should not be forwarded
+// to a cross-origin redirect target.
+TEST_P(URLLoaderSyncOrAsyncTrustTokenOperationTest,
+       RemovesTrustTokenHeadersOnCrossOriginRedirect) {
+  GURL url = test_server()->GetURL(
+      "/server-redirect?" +
+      test_server()->GetURL("other.test", "/echo").spec());
+  ResourceRequest request = CreateResourceRequest("GET", url);
+  request.trust_token_params =
+      OptionalTrustTokenParams(mojom::TrustTokenParams::New());
+
+  base::RunLoop delete_run_loop;
+  mojo::Remote<mojom::URLLoader> loader;
+  std::unique_ptr<URLLoader> url_loader;
+  context().mutable_factory_params().process_id =
+      OriginatingProcessId::browser();
+
+  URLLoaderOptions url_loader_options;
+  url_loader_options.trust_token_helper_factory =
+      std::make_unique<MockTrustTokenRequestHelperFactory>(
+          mojom::TrustTokenOperationStatus::kOk /* on_begin */,
+          std::nullopt /* on_finalize */, GetParam(),
+          &outbound_trust_token_operation_was_successful_);
+  url_loader = url_loader_options.MakeURLLoader(
+      context(), DeleteLoaderCallback(&delete_run_loop, &url_loader),
+      loader.BindNewPipeAndPassReceiver(), request, client()->CreateRemote());
+
+  client()->RunUntilRedirectReceived();
+
+  const auto& request_headers1 = sent_request().headers;
+  EXPECT_NE(request_headers1.end(),
+            request_headers1.find(kTrustTokensSecTrustTokenHeader));
+  EXPECT_NE(request_headers1.end(),
+            request_headers1.find(kTrustTokensSecTrustTokenVersionHeader));
+
+  loader->FollowRedirect(/*headers_update_params=*/{},
+                         /*new_url=*/std::nullopt);
+  client()->RunUntilComplete();
+  delete_run_loop.Run();
+
+  const auto& request_headers2 = sent_request().headers;
+  EXPECT_EQ(request_headers2.end(),
+            request_headers2.find(kTrustTokensSecTrustTokenHeader));
+  EXPECT_EQ(request_headers2.end(),
+            request_headers2.find(kTrustTokensSecTrustTokenVersionHeader));
+
+  EXPECT_EQ(client()->completion_status().error_code,
+            net::ERR_TRUST_TOKEN_OPERATION_FAILED);
+  EXPECT_EQ(client()->completion_status().trust_token_operation_status,
+            mojom::TrustTokenOperationStatus::kBadResponse);
+}
+
+// Request headers attached by the Trust Tokens helper should be retained on a
+// same-origin redirect.
+TEST_P(URLLoaderSyncOrAsyncTrustTokenOperationTest,
+       RetainsTrustTokenHeadersOnSameOriginRedirect) {
+  GURL url = test_server()->GetURL("/server-redirect?" +
+                                   test_server()->GetURL("/echo").spec());
+  ResourceRequest request = CreateResourceRequest("GET", url);
+  request.trust_token_params =
+      OptionalTrustTokenParams(mojom::TrustTokenParams::New());
+
+  base::RunLoop delete_run_loop;
+  mojo::Remote<mojom::URLLoader> loader;
+  std::unique_ptr<URLLoader> url_loader;
+  context().mutable_factory_params().process_id =
+      OriginatingProcessId::browser();
+
+  URLLoaderOptions url_loader_options;
+  url_loader_options.trust_token_helper_factory =
+      std::make_unique<MockTrustTokenRequestHelperFactory>(
+          mojom::TrustTokenOperationStatus::kOk /* on_begin */,
+          mojom::TrustTokenOperationStatus::kOk /* on_finalize */, GetParam(),
+          &outbound_trust_token_operation_was_successful_);
+  url_loader = url_loader_options.MakeURLLoader(
+      context(), DeleteLoaderCallback(&delete_run_loop, &url_loader),
+      loader.BindNewPipeAndPassReceiver(), request, client()->CreateRemote());
+
+  client()->RunUntilRedirectReceived();
+
+  const auto& request_headers1 = sent_request().headers;
+  EXPECT_NE(request_headers1.end(),
+            request_headers1.find(kTrustTokensSecTrustTokenHeader));
+  EXPECT_NE(request_headers1.end(),
+            request_headers1.find(kTrustTokensSecTrustTokenVersionHeader));
+
+  loader->FollowRedirect(/*headers_update_params=*/{},
+                         /*new_url=*/std::nullopt);
+  client()->RunUntilComplete();
+  delete_run_loop.Run();
+
+  const auto& request_headers2 = sent_request().headers;
+  EXPECT_NE(request_headers2.end(),
+            request_headers2.find(kTrustTokensSecTrustTokenHeader));
+  EXPECT_NE(request_headers2.end(),
+            request_headers2.find(kTrustTokensSecTrustTokenVersionHeader));
+}
+
 TEST_F(URLLoaderTest, OnRawRequestClientSecurityStateFactory) {
   MockDevToolsObserver devtools_observer;
   ResourceRequest request =
@@ -7629,93 +7865,6 @@ TEST_F(URLLoaderMockSocketTest, CorpClosesSocket) {
   // Socket should have been destroyed, so it will not be reused.
   EXPECT_FALSE(socket_data_reads_writes.socket());
 }
-
-class URLLoaderMockSocketAuctionOnlyTest
-    : public URLLoaderMockSocketTest,
-      public testing::WithParamInterface<std::string> {};
-
-TEST_P(URLLoaderMockSocketAuctionOnlyTest,
-       FetchAuctionOnlySignalsFromRendererClosesSocket) {
-  auto client_security_state = NewSecurityState();
-  client_security_state->local_network_access_request_policy =
-      mojom::LocalNetworkAccessRequestPolicy::kAllow;
-  set_factory_client_security_state(std::move(client_security_state));
-
-  const std::string first_read = base::StringPrintf(
-      "HTTP/1.1 200 OK\r\n"
-      "Connection: keep-alive\r\n"
-      "%s"
-      "Content-Type: text/plain\r\n"
-      "Content-Length: 23\r\n\r\n",
-      GetParam().c_str());
-  const net::MockRead kReads[] = {
-      net::MockRead(net::SYNCHRONOUS, 1, first_read),
-      net::MockRead(net::SYNCHRONOUS, 2, "This should not be read"),
-  };
-
-  net::SequencedSocketData socket_data_connect(kAsyncMockConnect, {}, {});
-  net::SequencedSocketData socket_data_reads_writes(kReads, kOriginTestWrites);
-  socket_factory_.AddSocketDataProvider(&socket_data_connect);
-  socket_factory_.AddSocketDataProvider(&socket_data_reads_writes);
-
-  GURL url("http://origin.test/");
-  url::Origin initiator = url::Origin::Create(url);
-
-  ResourceRequest request = CreateResourceRequest("GET", url);
-  request.mode = mojom::RequestMode::kNoCors;
-  request.request_initiator = initiator;
-
-  EXPECT_EQ(net::ERR_BLOCKED_BY_RESPONSE, LoadRequest(request, /*body=*/nullptr,
-                                                      /*is_trusted=*/false));
-
-  // Socket should have been destroyed, so it will not be reused.
-  EXPECT_FALSE(socket_data_reads_writes.socket());
-}
-
-TEST_P(URLLoaderMockSocketAuctionOnlyTest,
-       FetchAuctionOnlySignalsFromBrowserProcessSucceeds) {
-  auto client_security_state = NewSecurityState();
-  client_security_state->local_network_access_request_policy =
-      mojom::LocalNetworkAccessRequestPolicy::kAllow;
-  set_factory_client_security_state(std::move(client_security_state));
-
-  const std::string first_read = base::StringPrintf(
-      "HTTP/1.1 200 OK\r\n"
-      "Connection: keep-alive\r\n"
-      "%s"
-      "Content-Type: text/plain\r\n"
-      "Content-Length: 23\r\n\r\n",
-      GetParam().c_str());
-  const net::MockRead kReads[] = {
-      net::MockRead(net::SYNCHRONOUS, 1, first_read),
-      net::MockRead(net::SYNCHRONOUS, 2, "This should not be read"),
-  };
-
-  net::SequencedSocketData socket_data_connect(kAsyncMockConnect, {}, {});
-  net::SequencedSocketData socket_data_reads_writes(kReads, kOriginTestWrites);
-  socket_factory_.AddSocketDataProvider(&socket_data_connect);
-  socket_factory_.AddSocketDataProvider(&socket_data_reads_writes);
-
-  GURL url("http://origin.test/");
-  url::Origin initiator = url::Origin::Create(url);
-
-  ResourceRequest request = CreateResourceRequest("GET", url);
-  request.mode = mojom::RequestMode::kNoCors;
-  request.request_initiator = initiator;
-  EXPECT_EQ(net::OK,
-            LoadRequest(request, /*body=*/nullptr, /*is_trusted=*/true));
-  EXPECT_TRUE(socket_data_reads_writes.socket());
-}
-
-// TODO(crbug.com/40269364): Remove old names once API users have migrated to
-// new names.
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    URLLoaderMockSocketAuctionOnlyTest,
-    testing::Values(
-        "Ad-Auction-Only: true\r\n",
-        "X-FLEDGE-Auction-Only: true\r\n",
-        "Ad-Auction-Only: true\r\nX-FLEDGE-Auction-Only: true\r\n"));
 
 TEST_F(URLLoaderMockSocketTest,
        LocalNetworkAccessRequestPolicyDoesNotCloseSocket) {
@@ -8319,6 +8468,96 @@ TEST_F(URLLoaderTest,
   EXPECT_FALSE(devtools_observer.local_network_request_params());
 }
 
+namespace {
+
+// A mock URLRequestJob that simulates the requirement of platform-specific
+// local network access permission.
+class URLRequestPlatformLocalNetworkAccessPermissionJob
+    : public net::URLRequestJob {
+ public:
+  explicit URLRequestPlatformLocalNetworkAccessPermissionJob(
+      net::URLRequest* request)
+      : net::URLRequestJob(request) {}
+
+  void Start() override {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            &URLRequestPlatformLocalNetworkAccessPermissionJob::StartAsync,
+            weak_factory_.GetWeakPtr()));
+  }
+
+  void SetPlatformLocalNetworkAccessGranted() override {
+    NotifyHeadersComplete();
+  }
+
+  void CancelPlatformLocalNetworkAccessRequest() override {
+    NotifyStartError(net::ERR_LOCAL_NETWORK_PERMISSION_MISSING);
+  }
+
+ private:
+  void StartAsync() { NotifyPlatformLocalNetworkAccessPermissionRequired(); }
+
+  base::WeakPtrFactory<URLRequestPlatformLocalNetworkAccessPermissionJob>
+      weak_factory_{this};
+};
+
+// An interceptor that creates
+// URLRequestPlatformLocalNetworkAccessPermissionJob.
+class PlatformLocalNetworkAccessPermissionInterceptor
+    : public net::URLRequestInterceptor {
+ public:
+  std::unique_ptr<net::URLRequestJob> MaybeInterceptRequest(
+      net::URLRequest* request) const override {
+    return std::make_unique<URLRequestPlatformLocalNetworkAccessPermissionJob>(
+        request);
+  }
+};
+
+}  // namespace
+
+TEST_F(URLLoaderTest, PlatformLocalNetworkPermissionWithoutObserver) {
+  // Do not set network observer.
+  GURL url("http://fake-endpoint");
+  net::URLRequestFilter::GetInstance()->AddUrlInterceptor(
+      url, std::make_unique<PlatformLocalNetworkAccessPermissionInterceptor>());
+
+  ResourceRequest request = CreateCrossOriginResourceRequest();
+  request.url = url;
+
+  EXPECT_EQ(net::ERR_LOCAL_NETWORK_PERMISSION_MISSING, LoadRequest(request));
+}
+
+TEST_F(URLLoaderTest, PlatformLocalNetworkPermissionDenied) {
+  TestURLLoaderNetworkObserver observer;
+  observer.set_platform_local_network_permission_response(false);
+  set_network_observer_for_next_request(&observer);
+
+  GURL url("http://fake-endpoint");
+  net::URLRequestFilter::GetInstance()->AddUrlInterceptor(
+      url, std::make_unique<PlatformLocalNetworkAccessPermissionInterceptor>());
+
+  ResourceRequest request = CreateCrossOriginResourceRequest();
+  request.url = url;
+
+  EXPECT_NE(net::OK, LoadRequest(request));
+}
+
+TEST_F(URLLoaderTest, PlatformLocalNetworkPermissionGranted) {
+  TestURLLoaderNetworkObserver observer;
+  observer.set_platform_local_network_permission_response(true);
+  set_network_observer_for_next_request(&observer);
+
+  GURL url("http://fake-endpoint");
+  net::URLRequestFilter::GetInstance()->AddUrlInterceptor(
+      url, std::make_unique<PlatformLocalNetworkAccessPermissionInterceptor>());
+
+  ResourceRequest request = CreateCrossOriginResourceRequest();
+  request.url = url;
+
+  EXPECT_EQ(net::OK, LoadRequest(request));
+}
+
 // An empty ACCEPT_CH frame should skip the client call.
 TEST_F(URLLoaderFakeTransportInfoTest, AcceptCHFrameEmptyString) {
   net::TransportInfo info = net::DefaultTransportInfo();
@@ -8459,8 +8698,8 @@ TEST_F(URLLoaderTest, ReadAndDiscardBody) {
   const std::string file = "simple_page.html";
   const GURL url = test_server()->GetURL("/" + file);
   std::optional<int64_t> file_size = base::GetFileSize(GetTestFilePath(file));
-  ASSERT_TRUE(file_size.has_value());
-  int64_t actual_size = file_size.value();
+  ASSERT_THAT(file_size, Optional(Ge(0)));
+  const base::ByteSize actual_size(base::as_unsigned(file_size.value()));
 
   TestURLLoaderClient loader_client;
   ResourceRequest request = CreateResourceRequest("GET", url);
@@ -8663,302 +8902,6 @@ TEST_F(URLLoaderFakeTransportInfoTest,
             LoadRequest(request));
 }
 
-class SharedStorageRequestHelperURLLoaderTest : public URLLoaderTest {
- public:
-  void RegisterAdditionalHandlers() override {
-    SharedStorageRequestCount::Reset();
-    test_server_.RegisterRequestHandler(
-        base::BindRepeating(&HandleSharedStorageRequestMultiple,
-                            GetSharedStorageWriteHeaderValues()));
-    net::test_server::RegisterDefaultHandlers(&test_server_);
-  }
-
-  std::vector<std::string> GetSharedStorageWriteHeaderValues() const {
-    return {"clear, set;value=v;key=k", "append;value=a;key=b, delete;key=k"};
-  }
-
-  void SetURLLoaderOptionsForSharedStorageRequest(
-      bool shared_storage_writable_eligible) {
-    observer_ = std::make_unique<SharedStorageTestURLLoaderNetworkObserver>();
-    url_loader_options_.url_loader_network_observer = observer_->Bind();
-    url_loader_options_.shared_storage_writable_eligible =
-        shared_storage_writable_eligible;
-  }
-
-  void WaitForHeadersReceived(size_t expected_total) {
-    observer_->FlushReceivers();
-    observer_->WaitForHeadersReceived(expected_total);
-  }
-
- protected:
-  base::RunLoop delete_run_loop_;
-  mojo::PendingRemote<mojom::URLLoader> loader_remote_;
-  std::unique_ptr<URLLoader> url_loader_;
-  URLLoaderOptions url_loader_options_;
-  std::unique_ptr<SharedStorageTestURLLoaderNetworkObserver> observer_;
-};
-
-TEST_F(SharedStorageRequestHelperURLLoaderTest, SimpleRequest) {
-  const char kHostname[] = "a.test";
-  const GURL kRequestUrl =
-      test_server_.GetURL(kHostname, MakeSharedStorageTestPath());
-  const url::Origin kTestOrigin = url::Origin::Create(kRequestUrl);
-  ResourceRequest request = CreateResourceRequest("GET", kRequestUrl);
-
-  SetURLLoaderOptionsForSharedStorageRequest(
-      /*shared_storage_writable_eligible=*/true);
-
-  url_loader_ = url_loader_options_.MakeURLLoader(
-      context(), DeleteLoaderCallback(&delete_run_loop_, &url_loader_),
-      loader_remote_.InitWithNewPipeAndPassReceiver(), request,
-      client()->CreateRemote());
-
-  client()->RunUntilComplete();
-  WaitForHeadersReceived(1);
-
-  EXPECT_EQ(observer_->headers_received().size(), 1u);
-  EXPECT_EQ(observer_->headers_received().front().request_origin, kTestOrigin);
-  EXPECT_THAT(observer_->headers_received().front().methods,
-              ElementsAre(SharedStorageMethodWrapper(MojomClearMethod()),
-                          SharedStorageMethodWrapper(
-                              MojomSetMethod(/*key=*/u"k", /*value=*/u"v",
-                                             /*ignore_if_present=*/false))));
-
-  delete_run_loop_.Run();
-}
-
-TEST_F(SharedStorageRequestHelperURLLoaderTest, SimpleRedirect) {
-  const char kHostname[] = "a.test";
-  const GURL kRequestUrl = test_server_.GetURL(
-      kHostname, "/shared_storage/redirect/write.html?destination.html");
-  const url::Origin kTestOrigin = url::Origin::Create(kRequestUrl);
-  ResourceRequest request = CreateResourceRequest("GET", kRequestUrl);
-
-  SetURLLoaderOptionsForSharedStorageRequest(
-      /*shared_storage_writable_eligible=*/true);
-
-  url_loader_ = url_loader_options_.MakeURLLoader(
-      context(), DeleteLoaderCallback(&delete_run_loop_, &url_loader_),
-      loader_remote_.InitWithNewPipeAndPassReceiver(), request,
-      client()->CreateRemote());
-
-  client()->RunUntilRedirectReceived();
-  ASSERT_TRUE(client()->has_received_redirect());
-  WaitForHeadersReceived(1);
-
-  EXPECT_EQ(observer_->headers_received().size(), 1u);
-  EXPECT_EQ(observer_->headers_received().front().request_origin, kTestOrigin);
-  EXPECT_THAT(observer_->headers_received().front().methods,
-              ElementsAre(SharedStorageMethodWrapper(MojomClearMethod()),
-                          SharedStorageMethodWrapper(
-                              MojomSetMethod(/*key=*/u"k", /*value=*/u"v",
-                                             /*ignore_if_present=*/false))));
-
-  // Follow redirect is called by the client. Even if the shared storage request
-  // helper updates headers, `FollowRedirect()` could still be called by the
-  // client without headers changes.
-  url_loader_->FollowRedirect(/*removed_headers=*/{}, /*modified_headers=*/{},
-                              /*modified_cors_exempt_headers=*/{},
-                              std::nullopt);
-  client()->RunUntilComplete();
-
-  delete_run_loop_.Run();
-}
-
-TEST_F(SharedStorageRequestHelperURLLoaderTest, MultipleRedirects) {
-  const char kHostname[] = "a.test";
-  const GURL kRequestUrl =
-      test_server_.GetURL(kHostname,
-                          "/shared_storage/redirect/write.html?redirect/"
-                          "no_writing.html%3Fdestination/write.html");
-  const url::Origin kTestOrigin = url::Origin::Create(kRequestUrl);
-  ResourceRequest request = CreateResourceRequest("GET", kRequestUrl);
-
-  SetURLLoaderOptionsForSharedStorageRequest(
-      /*shared_storage_writable_eligible=*/true);
-
-  url_loader_ = url_loader_options_.MakeURLLoader(
-      context(), DeleteLoaderCallback(&delete_run_loop_, &url_loader_),
-      loader_remote_.InitWithNewPipeAndPassReceiver(), request,
-      client()->CreateRemote());
-
-  client()->RunUntilRedirectReceived();
-  ASSERT_TRUE(client()->has_received_redirect());
-  WaitForHeadersReceived(1);
-
-  EXPECT_EQ(observer_->headers_received().size(), 1u);
-  EXPECT_EQ(observer_->headers_received().front().request_origin, kTestOrigin);
-  EXPECT_THAT(observer_->headers_received().front().methods,
-              ElementsAre(SharedStorageMethodWrapper(MojomClearMethod()),
-                          SharedStorageMethodWrapper(
-                              MojomSetMethod(/*key=*/u"k", /*value=*/u"v",
-                                             /*ignore_if_present=*/false))));
-
-  client()->ClearHasReceivedRedirect();
-
-  // Follow redirect is called by the client. Even if the shared storage request
-  // helper updates headers, `FollowRedirect()` could still be called by the
-  // client without headers changes.
-  url_loader_->FollowRedirect(/*removed_headers=*/{}, /*modified_headers=*/{},
-                              /*modified_cors_exempt_headers=*/{},
-                              std::nullopt);
-  client()->RunUntilRedirectReceived();
-  ASSERT_TRUE(client()->has_received_redirect());
-
-  // No new shared storage headers are observed.
-  EXPECT_EQ(observer_->headers_received().size(), 1u);
-
-  // Follow redirect is called by the client. Even if the shared storage request
-  // helper updates headers, `FollowRedirect()` could still be called by the
-  // client without headers changes.
-  url_loader_->FollowRedirect(/*removed_headers=*/{}, /*modified_headers=*/{},
-                              /*modified_cors_exempt_headers=*/{},
-                              std::nullopt);
-  client()->RunUntilComplete();
-  WaitForHeadersReceived(2);
-
-  EXPECT_EQ(observer_->headers_received().size(), 2u);
-  EXPECT_EQ(observer_->headers_received().back().request_origin, kTestOrigin);
-  EXPECT_THAT(
-      observer_->headers_received().back().methods,
-      ElementsAre(SharedStorageMethodWrapper(
-                      MojomAppendMethod(/*key=*/u"b", /*value=*/u"a")),
-                  SharedStorageMethodWrapper(MojomDeleteMethod(/*key=*/u"k"))));
-
-  delete_run_loop_.Run();
-}
-
-TEST_F(SharedStorageRequestHelperURLLoaderTest, CrossSiteRedirect) {
-  const char kHostname[] = "a.test";
-  const char kCrossOriginHostname[] = "b.test";
-  const GURL kRequestUrl = test_server_.GetURL(
-      kHostname,
-      base::StrCat({"/cross-site?", std::string(kCrossOriginHostname),
-                    "/shared_storage/destination/write.html"}));
-  const url::Origin kTestOrigin = url::Origin::Create(kRequestUrl);
-  const url::Origin kCrossOrigin =
-      url::Origin::Create(test_server_.GetURL(kCrossOriginHostname, "/"));
-  ResourceRequest request = CreateResourceRequest("GET", kRequestUrl);
-
-  SetURLLoaderOptionsForSharedStorageRequest(
-      /*shared_storage_writable_eligible=*/true);
-
-  url_loader_ = url_loader_options_.MakeURLLoader(
-      context(), DeleteLoaderCallback(&delete_run_loop_, &url_loader_),
-      loader_remote_.InitWithNewPipeAndPassReceiver(), request,
-      client()->CreateRemote());
-
-  client()->RunUntilRedirectReceived();
-  ASSERT_TRUE(client()->has_received_redirect());
-
-  // No shared storage headers are received yet.
-  EXPECT_TRUE(observer_->headers_received().empty());
-
-  // Follow redirect is called by the client. Even if the shared storage request
-  // helper updates headers, `FollowRedirect()` could still be called by the
-  // client without headers changes.
-  url_loader_->FollowRedirect(/*removed_headers=*/{}, /*modified_headers=*/{},
-                              /*modified_cors_exempt_headers=*/{},
-                              std::nullopt);
-  client()->RunUntilComplete();
-  WaitForHeadersReceived(1);
-
-  EXPECT_EQ(observer_->headers_received().size(), 1u);
-  EXPECT_EQ(observer_->headers_received().front().request_origin, kCrossOrigin);
-  EXPECT_THAT(
-      observer_->headers_received().front().methods,
-      ElementsAre(SharedStorageMethodWrapper(MojomClearMethod()),
-                  SharedStorageMethodWrapper(MojomSetMethod(
-                      /*key=*/u"k", u"v", /*ignore_if_present=*/false))));
-
-  delete_run_loop_.Run();
-}
-
-TEST_F(SharedStorageRequestHelperURLLoaderTest, RedirectNoLongerEligible) {
-  const char kHostname[] = "a.test";
-  const GURL kRequestUrl = test_server_.GetURL(
-      kHostname, "/shared_storage/redirect/new?shared_storage/write.html");
-  const url::Origin kTestOrigin = url::Origin::Create(kRequestUrl);
-  ResourceRequest request = CreateResourceRequest("GET", kRequestUrl);
-
-  SetURLLoaderOptionsForSharedStorageRequest(
-      /*shared_storage_writable_eligible=*/true);
-
-  url_loader_ = url_loader_options_.MakeURLLoader(
-      context(), DeleteLoaderCallback(&delete_run_loop_, &url_loader_),
-      loader_remote_.InitWithNewPipeAndPassReceiver(), request,
-      client()->CreateRemote());
-
-  client()->RunUntilRedirectReceived();
-  ASSERT_TRUE(client()->has_received_redirect());
-
-  // Simulate having permission revoked by the client, the effect of which is
-  // the request header is removed.
-  std::vector<std::string> removed_headers(
-      {std::string(kSecSharedStorageWritableHeader.data(),
-                   kSecSharedStorageWritableHeader.size())});
-  url_loader_->FollowRedirect(removed_headers,
-                              /*modified_headers=*/{},
-                              /*modified_cors_exempt_headers=*/{},
-                              std::nullopt);
-
-  // The `SharedStorageRequestHelper` has `shared_storage_writable_eligible_`
-  // now set to false because the request header was removed.
-  EXPECT_FALSE(url_loader_->shared_storage_request_helper()
-                   ->shared_storage_writable_eligible());
-  client()->RunUntilComplete();
-
-  // No shared storage headers are received.
-  EXPECT_TRUE(observer_->headers_received().empty());
-
-  delete_run_loop_.Run();
-}
-
-TEST_F(SharedStorageRequestHelperURLLoaderTest, RedirectBecomesEligible) {
-  const char kHostname[] = "a.test";
-  const GURL kRequestUrl = test_server_.GetURL(
-      kHostname, "/shared_storage/redirect/new?shared_storage/write.html");
-  const url::Origin kTestOrigin = url::Origin::Create(kRequestUrl);
-  ResourceRequest request = CreateResourceRequest("GET", kRequestUrl);
-
-  SetURLLoaderOptionsForSharedStorageRequest(
-      /*shared_storage_writable_eligible=*/false);
-
-  url_loader_ = url_loader_options_.MakeURLLoader(
-      context(), DeleteLoaderCallback(&delete_run_loop_, &url_loader_),
-      loader_remote_.InitWithNewPipeAndPassReceiver(), request,
-      client()->CreateRemote());
-
-  client()->RunUntilRedirectReceived();
-  ASSERT_TRUE(client()->has_received_redirect());
-
-  // Simulate having permission restored by the client, the effect of which is
-  // the request header is added.
-  net::HttpRequestHeaders modified_headers;
-  modified_headers.SetHeader(kSecSharedStorageWritableHeader,
-                             kSecSharedStorageWritableValue);
-  url_loader_->FollowRedirect(/*removed_headers=*/{}, modified_headers,
-                              /*modified_cors_exempt_headers=*/{},
-                              std::nullopt);
-
-  // The `SharedStorageRequestHelper` has `shared_storage_writable_eligible_`
-  // now set to true because the request header was added.
-  EXPECT_TRUE(url_loader_->shared_storage_request_helper()
-                  ->shared_storage_writable_eligible());
-  client()->RunUntilComplete();
-
-  WaitForHeadersReceived(1);
-
-  EXPECT_EQ(observer_->headers_received().size(), 1u);
-  EXPECT_EQ(observer_->headers_received().front().request_origin, kTestOrigin);
-  EXPECT_THAT(observer_->headers_received().front().methods,
-              ElementsAre(SharedStorageMethodWrapper(MojomClearMethod()),
-                          SharedStorageMethodWrapper(
-                              MojomSetMethod(/*key=*/u"k", /*value=*/u"v",
-                                             /*ignore_if_present=*/false))));
-
-  delete_run_loop_.Run();
-}
 
 #if BUILDFLAG(IS_ANDROID)
 TEST_F(URLLoaderTest, SocketTaggingWorks) {
@@ -9107,6 +9050,307 @@ TEST_F(URLLoaderTest, PerformSyntheticResponseFallbackFailure) {
 
   // Load the request and expect it to fail with net::ERR_INSUFFICIENT_RESOURCES.
   EXPECT_EQ(net::ERR_INSUFFICIENT_RESOURCES, LoadRequest(request));
+}
+
+TEST_F(URLLoaderTest, LogsRequestedUrlLengthForLongUrls) {
+  base::HistogramTester histogram_tester;
+  std::string long_path(8200, 'a');
+  GURL long_url = test_server()->GetURL("/" + long_path);
+
+  ResourceRequest request = CreateResourceRequest("GET", long_url);
+  EXPECT_EQ(LoadRequest(request), net::OK);
+
+  histogram_tester.ExpectUniqueSample(
+      "Net.RequestedUrlLength", long_url.GetWithoutRef().spec().length(), 1);
+}
+
+TEST_F(URLLoaderTest, DoesNotLogRequestedUrlLengthForShortUrls) {
+  base::HistogramTester histogram_tester;
+  size_t base_len = test_server()->GetURL("/").spec().length();
+  std::string path(1000 - base_len, 'a');
+  GURL short_url = test_server()->GetURL("/" + path);
+  ASSERT_EQ(1000u, short_url.spec().length());
+
+  ResourceRequest request = CreateResourceRequest("GET", short_url);
+  EXPECT_EQ(LoadRequest(request), net::OK);
+
+  histogram_tester.ExpectTotalCount("Net.RequestedUrlLength", 0);
+}
+
+TEST_F(URLLoaderTest,
+       PrivateVerificationTokens_TokenRemovedWhenCookiesPresent) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      net::features::kEnablePrivateVerificationTokens);
+
+  GURL cookie_url = test_server()->GetURL("/");
+  auto cookie = net::CanonicalCookie::CreateForTesting(
+      cookie_url, "foo=bar", base::Time::Now(), net::CookieSourceType::kOther);
+  base::RunLoop run_loop;
+  url_request_context()->cookie_store()->SetCanonicalCookieAsync(
+      std::move(cookie), cookie_url, net::CookieOptions::MakeAllInclusive(),
+      base::BindLambdaForTesting([&](net::CookieAccessResult result) {
+        EXPECT_TRUE(result.status.IsInclude());
+        run_loop.Quit();
+      }),
+      /*cookie_access_result=*/std::nullopt);
+  run_loop.Run();
+
+  ResourceRequest request = CreateResourceRequest(
+      "GET",
+      test_server()->GetURL("/echoheader?Sec-Private-Verification-Token"));
+  request.headers.SetHeader(
+      net::HttpRequestHeaders::kSecPrivateVerificationToken, "test_token");
+
+  std::string body;
+  EXPECT_EQ(LoadRequest(request, &body), net::OK);
+  EXPECT_EQ("None", body);
+  ASSERT_TRUE(client_.response_head());
+  EXPECT_TRUE(client_.response_head()->pvt_token_removed_due_to_cookies);
+}
+
+TEST_F(URLLoaderTest,
+       PrivateVerificationTokens_TokenRetainedWhenNoCookiesPresent) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      net::features::kEnablePrivateVerificationTokens);
+
+  ResourceRequest request = CreateResourceRequest(
+      "GET",
+      test_server()->GetURL("/echoheader?Sec-Private-Verification-Token"));
+  request.headers.SetHeader(
+      net::HttpRequestHeaders::kSecPrivateVerificationToken, "test_token");
+
+  std::string body;
+  EXPECT_EQ(LoadRequest(request, &body), net::OK);
+  EXPECT_EQ("test_token", body);
+  ASSERT_TRUE(client_.response_head());
+  EXPECT_FALSE(client_.response_head()->pvt_token_removed_due_to_cookies);
+}
+
+TEST_F(URLLoaderTest,
+       PrivateVerificationTokens_FeatureDisabled_TokenNotRemoved) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      net::features::kEnablePrivateVerificationTokens);
+
+  GURL cookie_url = test_server()->GetURL("/");
+  auto cookie = net::CanonicalCookie::CreateForTesting(
+      cookie_url, "foo=bar", base::Time::Now(), net::CookieSourceType::kOther);
+  base::RunLoop run_loop;
+  url_request_context()->cookie_store()->SetCanonicalCookieAsync(
+      std::move(cookie), cookie_url, net::CookieOptions::MakeAllInclusive(),
+      base::BindLambdaForTesting([&](net::CookieAccessResult result) {
+        EXPECT_TRUE(result.status.IsInclude());
+        run_loop.Quit();
+      }),
+      /*cookie_access_result=*/std::nullopt);
+  run_loop.Run();
+
+  ResourceRequest request = CreateResourceRequest(
+      "GET",
+      test_server()->GetURL("/echoheader?Sec-Private-Verification-Token"));
+  request.headers.SetHeader(
+      net::HttpRequestHeaders::kSecPrivateVerificationToken, "test_token");
+
+  std::string body;
+  EXPECT_EQ(LoadRequest(request, &body), net::OK);
+  EXPECT_EQ("test_token", body);
+  ASSERT_TRUE(client_.response_head());
+  EXPECT_FALSE(client_.response_head()->pvt_token_removed_due_to_cookies);
+}
+
+TEST_F(URLLoaderTest,
+       PrivateVerificationTokens_TokenRemovedWhenCookiesFromBrowserPresent) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      net::features::kEnablePrivateVerificationTokens);
+
+  ResourceRequest request = CreateResourceRequest(
+      "GET",
+      test_server()->GetURL("/echoheader?Sec-Private-Verification-Token"));
+  request.trusted_params.emplace();
+  request.trusted_params->allow_cookies_from_browser = true;
+  request.headers.SetHeader(net::HttpRequestHeaders::kCookie,
+                            "browser_cookie=val");
+  request.headers.SetHeader(
+      net::HttpRequestHeaders::kSecPrivateVerificationToken, "test_token");
+
+  std::string body;
+  EXPECT_EQ(LoadRequest(request, &body), net::OK);
+  EXPECT_EQ("None", body);
+  ASSERT_TRUE(client_.response_head());
+  EXPECT_TRUE(client_.response_head()->pvt_token_removed_due_to_cookies);
+}
+
+TEST_F(URLLoaderTest,
+       PrivateVerificationTokens_Redirect_TokenRemovedOnFirstLegOnly) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      net::features::kEnablePrivateVerificationTokens);
+
+  GURL cookie_url = test_server()->GetURL("/server-redirect");
+  auto cookie = net::CanonicalCookie::CreateForTesting(
+      cookie_url, "foo=bar", base::Time::Now(), net::CookieSourceType::kOther);
+  base::RunLoop run_loop;
+  url_request_context()->cookie_store()->SetCanonicalCookieAsync(
+      std::move(cookie), cookie_url, net::CookieOptions::MakeAllInclusive(),
+      base::BindLambdaForTesting([&](net::CookieAccessResult result) {
+        EXPECT_TRUE(result.status.IsInclude());
+        run_loop.Quit();
+      }),
+      /*cookie_access_result=*/std::nullopt);
+  run_loop.Run();
+
+  ResourceRequest request = CreateResourceRequest(
+      "GET",
+      test_server()->GetURL(
+          "/server-redirect?/echoheader?Sec-Private-Verification-Token"));
+  request.headers.SetHeader(
+      net::HttpRequestHeaders::kSecPrivateVerificationToken, "test_token");
+
+  base::RunLoop delete_run_loop;
+  mojo::Remote<mojom::URLLoader> loader;
+  std::unique_ptr<URLLoader> url_loader;
+  context().mutable_factory_params().process_id =
+      OriginatingProcessId::browser();
+  context().mutable_factory_params().is_orb_enabled = false;
+  url_loader = URLLoaderOptions().MakeURLLoader(
+      context(), DeleteLoaderCallback(&delete_run_loop, &url_loader),
+      loader.BindNewPipeAndPassReceiver(), request, client()->CreateRemote());
+
+  client()->RunUntilRedirectReceived();
+  ASSERT_TRUE(client()->response_head());
+  // The token was removed on leg 1 due to cookies being present on
+  // /server-redirect.
+  EXPECT_TRUE(client()->response_head()->pvt_token_removed_due_to_cookies);
+
+  loader->FollowRedirect(/*headers_update_params=*/{},
+                         /*new_url=*/std::nullopt);
+  client()->ClearHasReceivedRedirect();
+  client()->RunUntilResponseBodyArrived();
+  std::string body = ReadBody();
+  client()->RunUntilComplete();
+
+  EXPECT_EQ("None", body);
+  ASSERT_TRUE(client()->response_head());
+  // The redirect hop reset the flag, and leg 2 did not remove the token due to
+  // cookies.
+  EXPECT_FALSE(client()->response_head()->pvt_token_removed_due_to_cookies);
+}
+
+TEST_F(
+    URLLoaderTest,
+    PrivateVerificationTokens_AuthChallenge_TokenRemovedPersistedAcrossRestarts) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      net::features::kEnablePrivateVerificationTokens);
+
+  net::test_server::EmbeddedTestServer auth_server;
+  auth_server.AddDefaultHandlers();
+
+  // Monitor all requests to ensure the token is never sent on the wire.
+  // We expect no token on either the first attempt or the post-auth retry,
+  // because cookies are present on the domain, causing the token to be stripped
+  // proactively.
+  bool auth_request_received = false;
+  auth_server.RegisterRequestMonitor(base::BindLambdaForTesting(
+      [&](const net::test_server::HttpRequest& request) {
+        if (request.relative_url.find("/auth-basic") == 0) {
+          auth_request_received = true;
+          EXPECT_FALSE(request.headers.contains(
+              net::HttpRequestHeaders::kSecPrivateVerificationToken));
+        }
+      }));
+
+  ASSERT_TRUE(auth_server.Start());
+
+  GURL cookie_url = auth_server.GetURL("/");
+  auto cookie = net::CanonicalCookie::CreateForTesting(
+      cookie_url, "foo=bar", base::Time::Now(), net::CookieSourceType::kOther);
+  base::RunLoop run_loop;
+  url_request_context()->cookie_store()->SetCanonicalCookieAsync(
+      std::move(cookie), cookie_url, net::CookieOptions::MakeAllInclusive(),
+      base::BindLambdaForTesting([&](net::CookieAccessResult result) {
+        EXPECT_TRUE(result.status.IsInclude());
+        run_loop.Quit();
+      }),
+      /*cookie_access_result=*/std::nullopt);
+  run_loop.Run();
+
+  ClientCertAndHttpAuthObserver client_auth_observer;
+  client_auth_observer.set_credentials_response(
+      ClientCertAndHttpAuthObserver::CredentialsResponse::CORRECT_CREDENTIALS);
+
+  ResourceRequest request =
+      CreateResourceRequest("GET", auth_server.GetURL(kTestAuthURL));
+  request.headers.SetHeader(
+      net::HttpRequestHeaders::kSecPrivateVerificationToken, "test_token");
+
+  base::RunLoop delete_run_loop;
+  mojo::Remote<mojom::URLLoader> loader;
+  context().mutable_factory_params().process_id = kProcessId;
+  context().mutable_factory_params().is_orb_enabled = false;
+  URLLoaderOptions url_loader_options;
+  url_loader_options.url_loader_network_observer = client_auth_observer.Bind();
+  std::unique_ptr<URLLoader> url_loader = url_loader_options.MakeURLLoader(
+      context(), DeleteLoaderCallback(&delete_run_loop, &url_loader),
+      loader.BindNewPipeAndPassReceiver(), request, client()->CreateRemote());
+
+  client()->RunUntilComplete();
+  EXPECT_TRUE(client()->has_received_completion());
+  // Verify that an authentication challenge was encountered and resolved.
+  EXPECT_TRUE(auth_request_received);
+  EXPECT_EQ(1, client_auth_observer.on_auth_required_call_counter());
+  ASSERT_TRUE(client()->response_head());
+  // The token removal flag persisted across the internal auth retry restart.
+  EXPECT_TRUE(client()->response_head()->pvt_token_removed_due_to_cookies);
+}
+
+TEST_F(URLLoaderTest,
+       PrivateVerificationTokens_Redirect_NoCookies_TokenStrippedOnRedirect) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      net::features::kEnablePrivateVerificationTokens);
+
+  ResourceRequest request = CreateResourceRequest(
+      "GET",
+      test_server()->GetURL(
+          "/server-redirect?/echoheader?Sec-Private-Verification-Token"));
+  request.headers.SetHeader(
+      net::HttpRequestHeaders::kSecPrivateVerificationToken, "test_token");
+
+  base::RunLoop delete_run_loop;
+  mojo::Remote<mojom::URLLoader> loader;
+  std::unique_ptr<URLLoader> url_loader;
+  context().mutable_factory_params().process_id =
+      OriginatingProcessId::browser();
+  context().mutable_factory_params().is_orb_enabled = false;
+  url_loader = URLLoaderOptions().MakeURLLoader(
+      context(), DeleteLoaderCallback(&delete_run_loop, &url_loader),
+      loader.BindNewPipeAndPassReceiver(), request, client()->CreateRemote());
+
+  client()->RunUntilRedirectReceived();
+  ASSERT_TRUE(client()->response_head());
+  // On leg 1, no cookies were present, so the token was not removed due to
+  // cookies.
+  EXPECT_FALSE(client()->response_head()->pvt_token_removed_due_to_cookies);
+
+  // Follow redirect without providing any removed_headers in parameters.
+  loader->FollowRedirect(/*headers_update_params=*/{},
+                         /*new_url=*/std::nullopt);
+  client()->ClearHasReceivedRedirect();
+  client()->RunUntilResponseBodyArrived();
+  std::string body = ReadBody();
+  client()->RunUntilComplete();
+
+  // The server receives no token header on leg 2 because
+  // URLLoader::FollowRedirect() automatically stripped the single-hop
+  // Sec-Private-Verification-Token header.
+  EXPECT_EQ("None", body);
+  ASSERT_TRUE(client()->response_head());
+  // The token was not removed due to cookies on leg 2.
+  EXPECT_FALSE(client()->response_head()->pvt_token_removed_due_to_cookies);
 }
 
 }  // namespace network

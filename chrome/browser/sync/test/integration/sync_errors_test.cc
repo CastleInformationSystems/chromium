@@ -17,11 +17,12 @@
 #include "chrome/browser/sync/user_event_service_factory.h"
 #include "chrome/common/pref_names.h"
 #include "components/bookmarks/browser/bookmark_model.h"
+#include "components/browser_sync/browser_sync_switches.h"
 #include "components/history/core/common/pref_names.h"
 #include "components/prefs/pref_member.h"
 #include "components/prefs/pref_service.h"
+#include "components/signin/public/base/signin_switches.h"
 #include "components/sync/base/data_type.h"
-#include "components/sync/base/features.h"
 #include "components/sync/engine/sync_protocol_error.h"
 #include "components/sync/model/data_type_controller_delegate.h"
 #include "components/sync/model/type_entities_count.h"
@@ -122,8 +123,10 @@ class SyncErrorTest
  public:
   SyncErrorTest() : SyncTest(SINGLE_CLIENT) {
     if (GetSetupSyncMode() == SetupSyncMode::kSyncTransportOnly) {
-      scoped_feature_list_.InitAndEnableFeature(
-          syncer::kReplaceSyncPromosWithSignInPromos);
+      scoped_feature_list_.InitWithFeatures(
+          {switches::kSyncEnableBookmarksInTransportMode,
+           switches::kEnablePreferencesAccountStorage},
+          {});
     }
   }
 
@@ -235,7 +238,7 @@ IN_PROC_BROWSER_TEST_P(SyncErrorTest, UpgradeClientErrorDuringInitialSync) {
 
   // Signing in should start sync-the-transport, which should fail with an
   // error.
-  ASSERT_TRUE(GetClient(0)->SignInPrimaryAccount());
+  ASSERT_TRUE(GetClient(0)->SignInNoWaitForCompletion());
 
   // Wait until an actionable error is encountered.
   EXPECT_TRUE(ActionableProtocolErrorChecker(GetSyncService(0)).Wait());
@@ -295,9 +298,6 @@ IN_PROC_BROWSER_TEST_P(SyncErrorTest, ClientDataObsoleteTest) {
   const BookmarkNode* node1 = AddFolder(0, 0, u"title1", GetStoreType());
   SetTitle(0, node1, u"new_title1");
   ASSERT_TRUE(UpdatedProgressMarkerChecker(GetSyncService(0)).Wait());
-
-  std::string description = "Not My Fault";
-  std::string url = "www.google.com";
 
   // Remember cache_guid before actionable error.
   syncer::SyncStatus status;
@@ -374,7 +374,7 @@ IN_PROC_BROWSER_TEST_P(SyncErrorTest,
 
   GetFakeServer()->TriggerCommitError(sync_pb::SyncEnums::TRANSIENT_ERROR);
   syncer::UserEventService* event_service =
-      browser_sync::UserEventServiceFactory::GetForProfile(GetProfile(0));
+      UserEventServiceFactory::GetForProfile(GetProfile(0));
   const sync_pb::UserEventSpecifics specifics =
       CreateTestEvent(base::Time::FromDeltaSinceWindowsEpoch(
           base::Microseconds(kUserEventTimeUsec)));
@@ -412,7 +412,7 @@ IN_PROC_BROWSER_TEST_P(SyncErrorTest,
                   .Wait())
       << "Non-tombstone entities: "
       << GetTypeNonTombstoneEntitiesCount(
-             browser_sync::UserEventServiceFactory::GetForProfile(GetProfile(0))
+             UserEventServiceFactory::GetForProfile(GetProfile(0))
                  ->GetControllerDelegate()
                  .get());
 }

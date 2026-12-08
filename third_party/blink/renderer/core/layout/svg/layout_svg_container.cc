@@ -23,6 +23,7 @@
 
 #include "third_party/blink/renderer/core/layout/svg/layout_svg_container.h"
 
+#include "third_party/blink/renderer/core/layout/geometry/physical_rect.h"
 #include "third_party/blink/renderer/core/layout/hit_test_location.h"
 #include "third_party/blink/renderer/core/layout/hit_test_result.h"
 #include "third_party/blink/renderer/core/layout/svg/svg_layout_info.h"
@@ -36,11 +37,7 @@
 namespace blink {
 
 LayoutSVGContainer::LayoutSVGContainer(SVGElement* node)
-    : LayoutSVGModelObject(node),
-      needs_transform_update_(true),
-      transform_uses_reference_box_(false),
-      has_non_isolated_blending_descendants_(false),
-      has_non_isolated_blending_descendants_dirty_(false) {}
+    : LayoutSVGModelObject(node) {}
 
 LayoutSVGContainer::~LayoutSVGContainer() = default;
 
@@ -53,14 +50,12 @@ SVGLayoutResult LayoutSVGContainer::UpdateSVGLayout(
     const SVGLayoutInfo& layout_info) {
   NOT_DESTROYED();
   DCHECK(NeedsLayout());
-  // TODO: Inherit `LayoutSVGViewportContainer` from
-  // `LayoutSVGTransformableContainer` so below condition can be simplified.
-  if (layout_info.viewport_changed && HasViewportDependence() &&
-      (IsSVGTransformableContainer() ||
-       (IsSVGViewportContainer() &&
-        RuntimeEnabledFeatures::SvgTransformOnNestedSvgElementEnabled()))) {
-    // TODO: This will be called if any descendant has a viewport dependency,
-    // not just if this container has one.
+  // If this container itself depends on the viewport (as determined during
+  // the previous layout), the local transform needs to be recomputed when
+  // the viewport changes. This covers both transformable containers (i.e
+  // transform-box: view-box) and markers (markerWidth/markerHeight/refX/refY
+  // with relative lengths).
+  if (layout_info.viewport_changed && self_has_viewport_dependence_) {
     SetNeedsTransformUpdate();
   }
 
@@ -86,11 +81,13 @@ SVGLayoutResult LayoutSVGContainer::UpdateSVGLayout(
     bounds_changed = true;
   }
 
-  const bool has_viewport_dependence =
-      content_result.has_viewport_dependence ||
+  self_has_viewport_dependence_ =
       GetElement()->SelfHasRelativeLengths() ||
       (transform_uses_reference_box_ &&
-       StyleRef().TransformBox() == ETransformBox::kViewBox);
+       Style().TransformBox() == ETransformBox::kViewBox);
+
+  const bool has_viewport_dependence =
+      content_result.has_viewport_dependence || self_has_viewport_dependence_;
 
   DCHECK(!needs_transform_update_);
   ClearNeedsLayout();
@@ -103,7 +100,10 @@ bool LayoutSVGContainer::UpdateAfterSVGLayout(
     bool bbox_changed) {
   // Invalidate all resources of this client if our reference box changed.
   if (EverHadLayout() && (SelfNeedsFullLayout() || bbox_changed)) {
-    SVGResourceInvalidator(*this).InvalidateEffects();
+    SVGResourceInvalidator resource_invalidator(*this);
+    resource_invalidator.InvalidateEffects();
+    // A <use> can be a paint-server client for context-fill or context-stroke.
+    resource_invalidator.InvalidatePaints();
   }
   if (!needs_transform_update_ && transform_uses_reference_box_) {
     if (CheckForImplicitTransformChange(layout_info, bbox_changed)) {
@@ -119,19 +119,19 @@ bool LayoutSVGContainer::UpdateAfterSVGLayout(
   }
 
   if (!IsSVGHiddenContainer()) {
-    SetTransformAffectsVectorEffect(false);
+    bool transform_affects_vector_effect = false;
     ClearSVGDescendantMayHaveTransformRelatedOperations();
     for (auto* child = FirstChild(); child; child = child->NextSibling()) {
-      if (child->TransformAffectsVectorEffect())
-        SetTransformAffectsVectorEffect(true);
-      if (child->StyleRef().HasCurrentTransformRelatedAnimation() ||
+      if (child->TransformAffectsVectorEffect()) {
+        transform_affects_vector_effect = true;
+      }
+      if (child->Style().HasCurrentTransformRelatedAnimation() ||
           child->SVGDescendantMayHaveTransformRelatedOperations() ||
-          (RuntimeEnabledFeatures::
-               SvgAvoidCullingElementsWithTransformOperationsEnabled() &&
-           child->StyleRef().HasNonIdentityTransformOperation())) {
+          child->Style().HasNonIdentityTransformOperation()) {
         SetSVGDescendantMayHaveTransformRelatedOperations();
       }
     }
+    SetTransformAffectsVectorEffect(transform_affects_vector_effect);
   }
 
   return transform_change != SVGTransformChange::kNone;
@@ -143,7 +143,7 @@ void LayoutSVGContainer::AddChild(LayoutObject* child,
   LayoutSVGModelObject::AddChild(child, before_child);
 
   bool should_isolate_descendants =
-      (child->IsBlendingAllowed() && child->StyleRef().HasBlendMode()) ||
+      (child->IsBlendingAllowed() && child->Style().HasBlendMode()) ||
       child->HasNonIsolatedBlendingDescendants();
   if (should_isolate_descendants)
     DescendantIsolationRequirementsChanged(kDescendantIsolationRequired);
@@ -156,7 +156,7 @@ void LayoutSVGContainer::RemoveChild(LayoutObject* child) {
   content_.MarkBoundsDirtyFromRemovedChild();
 
   bool had_non_isolated_descendants =
-      (child->IsBlendingAllowed() && child->StyleRef().HasBlendMode()) ||
+      (child->IsBlendingAllowed() && child->Style().HasBlendMode()) ||
       child->HasNonIsolatedBlendingDescendants();
   if (had_non_isolated_descendants)
     DescendantIsolationRequirementsChanged(kDescendantIsolationNeedsUpdate);
@@ -165,9 +165,11 @@ void LayoutSVGContainer::RemoveChild(LayoutObject* child) {
 void LayoutSVGContainer::StyleDidChange(
     StyleDifference diff,
     const ComputedStyle* old_style,
+    const ComputedStyle& new_style,
     const StyleChangeContext& style_change_context) {
   NOT_DESTROYED();
-  LayoutSVGModelObject::StyleDidChange(diff, old_style, style_change_context);
+  LayoutSVGModelObject::StyleDidChange(diff, old_style, new_style,
+                                       style_change_context);
 
   if (IsSVGHiddenContainer()) {
     return;
@@ -177,7 +179,7 @@ void LayoutSVGContainer::StyleDidChange(
       old_style &&
       SVGLayoutSupport::WillIsolateBlendingDescendantsForStyle(*old_style);
   const bool will_isolate_blending_descendants =
-      SVGLayoutSupport::WillIsolateBlendingDescendantsForStyle(StyleRef());
+      SVGLayoutSupport::WillIsolateBlendingDescendantsForStyle(new_style);
   const bool isolation_changed =
       had_isolation != will_isolate_blending_descendants;
 
@@ -217,7 +219,7 @@ void LayoutSVGContainer::DescendantIsolationRequirementsChanged(
       break;
   }
   if (!IsSVGHiddenContainer() &&
-      SVGLayoutSupport::WillIsolateBlendingDescendantsForStyle(StyleRef())) {
+      SVGLayoutSupport::WillIsolateBlendingDescendantsForStyle(Style())) {
     SetNeedsPaintPropertyUpdate();
     return;
   }
@@ -236,8 +238,7 @@ bool LayoutSVGContainer::NodeAtPoint(HitTestResult& result,
                                      HitTestPhase phase) {
   NOT_DESTROYED();
   DCHECK_EQ(accumulated_offset, PhysicalOffset());
-  TransformedHitTestLocation local_location(hit_test_location,
-                                            LocalToSVGParentTransform());
+  TransformedHitTestLocation local_location(hit_test_location, *this);
   if (!local_location)
     return false;
   if (HasClipPath() && !ClipPathClipper::HitTest(*this, *local_location)) {
@@ -248,18 +249,26 @@ bool LayoutSVGContainer::NodeAtPoint(HitTestResult& result,
       content_.HitTest(result, *local_location, phase))
     return true;
 
-  // pointer-events: bounding-box makes it possible for containers to be direct
-  // targets.
-  if (StyleRef().UsedPointerEvents() == EPointerEvents::kBoundingBox) {
-    // Check for a valid bounding box because it will be invalid for empty
-    // containers.
-    if (IsObjectBoundingBoxValid() &&
-        local_location->Intersects(ObjectBoundingBox())) {
+  if (IsObjectBoundingBoxValid()) {
+    bool is_visual_overflow =
+        result.GetHitTestRequest().IsHitTestVisualOverflow();
+    gfx::RectF bounds = is_visual_overflow
+                            ? SVGLayoutSupport::ApplyFiltersToRect(
+                                  *this, DecoratedBoundingBox())
+                            : ObjectBoundingBox();
+
+    // pointer-events: bounding-box makes it possible for containers to be
+    // direct targets.
+    if ((is_visual_overflow ||
+         Style().UsedPointerEvents() == EPointerEvents::kBoundingBox) &&
+        local_location->Intersects(bounds)) {
       UpdateHitTestResult(result, PhysicalOffset::FromPointFRound(
                                       local_location->TransformedPoint()));
-      if (result.AddNodeToListBasedTestResult(GetElement(), *local_location) ==
-          kStopHitTesting)
+      if (result.AddNodeToListBasedTestResult(
+              GetElement(), *local_location,
+              PhysicalRect::EnclosingRect(bounds)) == kStopHitTesting) {
         return true;
+      }
     }
   }
   // 16.4: "If there are no graphics elements whose relevant graphics content is

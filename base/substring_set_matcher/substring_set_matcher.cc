@@ -8,8 +8,13 @@
 
 #include <algorithm>
 #include <queue>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include "base/compiler_specific.h"
+#include "base/containers/span.h"
 
 #ifdef __SSE2__
 #include <immintrin.h>
@@ -19,6 +24,7 @@
 
 #include "base/check_op.h"
 #include "base/containers/queue.h"
+#include "base/debug/leak_annotations.h"
 #include "base/numerics/checked_math.h"
 #include "base/trace_event/memory_usage_estimator.h"  // no-presubmit-check
 
@@ -75,7 +81,7 @@ bool SubstringSetMatcher::Build(
   }
 
   // Compute the total number of tree nodes needed.
-  std::sort(patterns.begin(), patterns.end(), ComparePatterns);
+  std::ranges::sort(patterns, ComparePatterns);
   NodeID tree_size = GetTreeSize(patterns);
   if (tree_size >= kInvalidNodeID) {
     return false;
@@ -95,7 +101,7 @@ SubstringSetMatcher::SubstringSetMatcher() = default;
 SubstringSetMatcher::~SubstringSetMatcher() = default;
 
 bool SubstringSetMatcher::Match(
-    const std::string& text,
+    std::string_view text,
     std::set<MatcherStringPattern::ID>* matches) const {
   const size_t old_number_of_matches = matches->size();
 
@@ -130,7 +136,7 @@ bool SubstringSetMatcher::Match(
   return old_number_of_matches != matches->size();
 }
 
-bool SubstringSetMatcher::AnyMatch(const std::string& text) const {
+bool SubstringSetMatcher::AnyMatch(std::string_view text) const {
   // Handle patterns matching the empty string.
   const AhoCorasickNode* const root = &tree_[kRootID];
   if (root->has_outputs()) {
@@ -176,7 +182,7 @@ constexpr SubstringSetMatcher::NodeID SubstringSetMatcher::kRootID;
 
 SubstringSetMatcher::NodeID SubstringSetMatcher::GetTreeSize(
     const std::vector<const MatcherStringPattern*>& patterns) const {
-  DCHECK(std::is_sorted(patterns.begin(), patterns.end(), ComparePatterns));
+  DCHECK(std::ranges::is_sorted(patterns, ComparePatterns));
 
   base::CheckedNumeric<NodeID> result = 1u;  // 1 for the root node.
   if (patterns.empty()) {
@@ -435,16 +441,15 @@ void SubstringSetMatcher::AhoCorasickNode::SetEdge(uint32_t label,
 
   if (edges_capacity_ == 0 && num_free_edges_ > 0) {
     // Still space in the inline storage, so use that.
-    UNSAFE_TODO(edges_.inline_edges[num_edges()]) =
-        AhoCorasickEdge{label, node};
+    edges_.inline_edges[num_edges()] = AhoCorasickEdge{label, node};
     if (label == kFailureNodeLabel) {
       // Make sure that kFailureNodeLabel is first.
       // NOTE: We don't use std::swap here, because the compiler doesn't
       // understand that inline_edges[] is 4-aligned and can give
       // a warning or error.
       AhoCorasickEdge temp = edges_.inline_edges[0];
-      edges_.inline_edges[0] = UNSAFE_TODO(edges_.inline_edges[num_edges()]);
-      UNSAFE_TODO(edges_.inline_edges[num_edges()]) = temp;
+      edges_.inline_edges[0] = edges_.inline_edges[num_edges()];
+      edges_.inline_edges[num_edges()] = temp;
     }
     --num_free_edges_;
     return;
@@ -460,6 +465,11 @@ void SubstringSetMatcher::AhoCorasickNode::SetEdge(uint32_t label,
     unsigned new_capacity = std::min(old_capacity * 2, kEmptyLabel + 1);
     DCHECK_EQ(0u, new_capacity % 4);
     AhoCorasickEdge* new_edges = new AhoCorasickEdge[new_capacity];
+    // AhoCorasickNode is packed, so the pointer to this array may be stored
+    // at an unaligned address, where LeakSanitizer doesn't look for pointers.
+    // Exclude the array from leak checking to avoid false positives. (A real
+    // leak of the whole matcher is still caught via the `tree_` buffer.)
+    ANNOTATE_LEAKING_OBJECT_PTR(new_edges);
     UNSAFE_TODO(
         memcpy(new_edges, edges(), sizeof(AhoCorasickEdge) * old_capacity));
     for (unsigned edge_idx = old_capacity; edge_idx < new_capacity;

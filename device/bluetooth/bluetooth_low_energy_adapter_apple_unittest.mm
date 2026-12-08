@@ -82,16 +82,18 @@ class BluetoothLowEnergyAdapterAppleTest : public testing::Test {
         : BluetoothLowEnergyDeviceWatcherMac(ui_thread_task_runner, callback),
           weak_ptr_factory_(this) {}
 
+    ~FakeBluetoothLowEnergyDeviceWatcherMac() override = default;
+
     void SimulatePropertyListFileChanged(
         const base::FilePath& path,
         const std::string& changed_file_content) {
       ASSERT_TRUE(base::WriteFile(path, changed_file_content));
-      OnPropertyListFileChangedOnFileThread(path, false /* error */);
+      OnPropertyListFileChangedAndRunCallback(weak_ptr_factory_.GetWeakPtr(),
+                                              ui_thread_task_runner(), path,
+                                              false /* error */);
     }
 
    private:
-    ~FakeBluetoothLowEnergyDeviceWatcherMac() override = default;
-
     void Init() override { ReadBluetoothPropertyListFile(); }
 
     void ReadBluetoothPropertyListFile() override {
@@ -113,7 +115,7 @@ class BluetoothLowEnergyAdapterAppleTest : public testing::Test {
         error_callback_count_(0) {
     adapter_low_energy_->InitForTest(ui_task_runner_);
     fake_low_energy_device_watcher_ =
-        base::MakeRefCounted<FakeBluetoothLowEnergyDeviceWatcherMac>(
+        std::make_unique<FakeBluetoothLowEnergyDeviceWatcherMac>(
             ui_task_runner_,
             base::BindRepeating(
                 &BluetoothLowEnergyAdapterApple::UpdateKnownLowEnergyDevices,
@@ -198,9 +200,25 @@ class BluetoothLowEnergyAdapterAppleTest : public testing::Test {
     return adapter_low_energy_->NumDiscoverySessions();
   }
 
-  void SetFakeLowEnergyDeviceWatcher() {
+  void StartDiscoveryWithFilter(
+      std::unique_ptr<BluetoothDiscoveryFilter> filter) {
+    adapter_low_energy_->StartDiscoverySessionWithFilter(
+        std::move(filter), /*client_name=*/std::string(),
+        base::BindOnce(
+            &BluetoothLowEnergyAdapterAppleTest::OnStartDiscoverySessionSuccess,
+            base::Unretained(this)),
+        base::BindOnce(&BluetoothLowEnergyAdapterAppleTest::ErrorCallback,
+                       base::Unretained(this)));
+    ui_task_runner_->RunPendingTasks();
+  }
+
+  [[nodiscard]]
+  FakeBluetoothLowEnergyDeviceWatcherMac* SetFakeLowEnergyDeviceWatcher() {
+    FakeBluetoothLowEnergyDeviceWatcherMac* fake_low_energy_device_watcher =
+        fake_low_energy_device_watcher_.get();
     adapter_low_energy_->SetLowEnergyDeviceWatcherForTesting(
-        fake_low_energy_device_watcher_);
+        std::move(fake_low_energy_device_watcher_));
+    return fake_low_energy_device_watcher;
   }
 
   // Generic callbacks.
@@ -215,7 +233,7 @@ class BluetoothLowEnergyAdapterAppleTest : public testing::Test {
   scoped_refptr<base::TestSimpleTaskRunner> ui_task_runner_;
   scoped_refptr<BluetoothAdapter> adapter_;
   raw_ptr<BluetoothLowEnergyAdapterApple> adapter_low_energy_;
-  scoped_refptr<FakeBluetoothLowEnergyDeviceWatcherMac>
+  std::unique_ptr<FakeBluetoothLowEnergyDeviceWatcherMac>
       fake_low_energy_device_watcher_;
   TestBluetoothAdapterObserver observer_;
   std::vector<std::unique_ptr<BluetoothDiscoverySession>> active_sessions_;
@@ -257,10 +275,99 @@ TEST_F(BluetoothLowEnergyAdapterAppleTest,
   // Check that adding a discovery session resulted in
   // scanForPeripheralsWithServices being called on the Central Manager.
   EXPECT_EQ(1, [mock_central_manager_ scanForPeripheralsCallCount]);
+  EXPECT_EQ(nil, mock_central_manager_.scanForPeripheralsServiceUUIDs);
 }
 
-// TODO(krstnmnlsn): Test changing the filter when adding the second discovery
-// session (once we have that ability).
+TEST_F(BluetoothLowEnergyAdapterAppleTest, DiscoveryServiceUUIDUnion) {
+  ASSERT_TRUE(SetMockCentralManager(CBManagerStatePoweredOn));
+  auto filter =
+      std::make_unique<BluetoothDiscoveryFilter>(BLUETOOTH_TRANSPORT_LE);
+  BluetoothDiscoveryFilter::DeviceInfoFilter first;
+  first.uuids = {BluetoothUUID("180d"), BluetoothUUID("180f")};
+  first.name = "Heart rate monitor";
+  filter->AddDeviceFilter(first);
+  BluetoothDiscoveryFilter::DeviceInfoFilter second;
+  second.uuids = {BluetoothUUID("180f"),
+                  BluetoothUUID("12345678-1234-5678-1234-567812345678")};
+  filter->AddDeviceFilter(second);
+  StartDiscoveryWithFilter(std::move(filter));
+
+  EXPECT_EQ(1, callback_count_);
+  EXPECT_EQ(0, error_callback_count_);
+  EXPECT_EQ(1, mock_central_manager_.scanForPeripheralsCallCount);
+  NSArray* expected = @[
+    [CBUUID UUIDWithString:@"180d"], [CBUUID UUIDWithString:@"180f"],
+    [CBUUID UUIDWithString:@"12345678-1234-5678-1234-567812345678"]
+  ];
+  EXPECT_TRUE([[NSSet setWithArray:expected]
+      isEqualToSet:[NSSet setWithArray:mock_central_manager_
+                                           .scanForPeripheralsServiceUUIDs]]);
+  EXPECT_EQ(3u, mock_central_manager_.scanForPeripheralsServiceUUIDs.count);
+}
+
+TEST_F(BluetoothLowEnergyAdapterAppleTest,
+       DiscoveryNameOnlyAlternativeDoesNotRestrictServices) {
+  ASSERT_TRUE(SetMockCentralManager(CBManagerStatePoweredOn));
+  auto filter =
+      std::make_unique<BluetoothDiscoveryFilter>(BLUETOOTH_TRANSPORT_LE);
+  BluetoothDiscoveryFilter::DeviceInfoFilter service_filter;
+  service_filter.uuids.insert(BluetoothUUID("180d"));
+  filter->AddDeviceFilter(service_filter);
+  BluetoothDiscoveryFilter::DeviceInfoFilter name_filter;
+  name_filter.name = "Any service";
+  filter->AddDeviceFilter(name_filter);
+  StartDiscoveryWithFilter(std::move(filter));
+
+  EXPECT_EQ(1, callback_count_);
+  EXPECT_EQ(0, error_callback_count_);
+  EXPECT_EQ(1, mock_central_manager_.scanForPeripheralsCallCount);
+  EXPECT_EQ(nil, mock_central_manager_.scanForPeripheralsServiceUUIDs);
+}
+
+TEST_F(BluetoothLowEnergyAdapterAppleTest, DiscoveryRSSIOnlyFilter) {
+  ASSERT_TRUE(SetMockCentralManager(CBManagerStatePoweredOn));
+  auto filter =
+      std::make_unique<BluetoothDiscoveryFilter>(BLUETOOTH_TRANSPORT_LE);
+  filter->SetRSSI(-70);
+  StartDiscoveryWithFilter(std::move(filter));
+  EXPECT_EQ(1, callback_count_);
+  EXPECT_EQ(0, error_callback_count_);
+  EXPECT_EQ(1, mock_central_manager_.scanForPeripheralsCallCount);
+  EXPECT_EQ(nil, mock_central_manager_.scanForPeripheralsServiceUUIDs);
+}
+
+TEST_F(BluetoothLowEnergyAdapterAppleTest,
+       DiscoveryServicesMergeAcrossSessions) {
+  ASSERT_TRUE(SetMockCentralManager(CBManagerStatePoweredOn));
+  for (const char* uuid : {"180d", "180f"}) {
+    auto filter =
+        std::make_unique<BluetoothDiscoveryFilter>(BLUETOOTH_TRANSPORT_LE);
+    BluetoothDiscoveryFilter::DeviceInfoFilter device_filter;
+    device_filter.uuids.insert(BluetoothUUID(uuid));
+    filter->AddDeviceFilter(device_filter);
+    StartDiscoveryWithFilter(std::move(filter));
+  }
+  EXPECT_EQ(2, callback_count_);
+  EXPECT_EQ(0, error_callback_count_);
+  EXPECT_EQ(2, mock_central_manager_.scanForPeripheralsCallCount);
+  NSArray* expected =
+      @[ [CBUUID UUIDWithString:@"180d"], [CBUUID UUIDWithString:@"180f"] ];
+  EXPECT_TRUE([mock_central_manager_.scanForPeripheralsServiceUUIDs
+      isEqualToArray:expected]);
+
+  active_sessions_.back()->Stop(
+      base::BindOnce(&BluetoothLowEnergyAdapterAppleTest::Callback,
+                     base::Unretained(this)),
+      base::BindOnce(&BluetoothLowEnergyAdapterAppleTest::ErrorCallback,
+                     base::Unretained(this)));
+  ui_task_runner_->RunPendingTasks();
+  EXPECT_EQ(3, callback_count_);
+  EXPECT_EQ(0, error_callback_count_);
+  EXPECT_EQ(3, mock_central_manager_.scanForPeripheralsCallCount);
+  EXPECT_TRUE([mock_central_manager_.scanForPeripheralsServiceUUIDs
+      isEqualToArray:@[ [CBUUID UUIDWithString:@"180d"] ]]);
+}
+
 TEST_F(BluetoothLowEnergyAdapterAppleTest,
        AddSecondDiscoverySessionWithLowEnergyFilter) {
   if (!SetMockCentralManager(CBManagerStatePoweredOn)) {
@@ -292,6 +399,8 @@ TEST_F(BluetoothLowEnergyAdapterAppleTest,
   // We replaced the success callback handed to AddDiscoverySession, so
   // |adapter_low_energy_| should remain in a discovering state indefinitely.
   EXPECT_TRUE(adapter_low_energy_->IsDiscovering());
+  EXPECT_TRUE([mock_central_manager_.scanForPeripheralsServiceUUIDs
+      isEqualToArray:@[ [CBUUID UUIDWithString:@"1000"] ]]);
 
   adapter_low_energy_->StartDiscoverySessionWithFilter(
       std::move(discovery_filter2),
@@ -307,6 +416,19 @@ TEST_F(BluetoothLowEnergyAdapterAppleTest,
   EXPECT_EQ(2, callback_count_);
   EXPECT_EQ(0, error_callback_count_);
   EXPECT_EQ(2, NumDiscoverySessions());
+  EXPECT_EQ(nil, mock_central_manager_.scanForPeripheralsServiceUUIDs);
+
+  active_sessions_.back()->Stop(
+      base::BindOnce(&BluetoothLowEnergyAdapterAppleTest::Callback,
+                     base::Unretained(this)),
+      base::BindOnce(&BluetoothLowEnergyAdapterAppleTest::ErrorCallback,
+                     base::Unretained(this)));
+  ui_task_runner_->RunPendingTasks();
+  EXPECT_EQ(3, callback_count_);
+  EXPECT_EQ(0, error_callback_count_);
+  EXPECT_EQ(3, mock_central_manager_.scanForPeripheralsCallCount);
+  EXPECT_TRUE([mock_central_manager_.scanForPeripheralsServiceUUIDs
+      isEqualToArray:@[ [CBUUID UUIDWithString:@"1000"] ]]);
 }
 
 TEST_F(BluetoothLowEnergyAdapterAppleTest,
@@ -376,7 +498,10 @@ TEST_F(BluetoothLowEnergyAdapterAppleTest, LowEnergyDeviceUpdatedNewDevice) {
 }
 
 TEST_F(BluetoothLowEnergyAdapterAppleTest, GetSystemPairedLowEnergyDevice) {
-  SetFakeLowEnergyDeviceWatcher();
+  FakeBluetoothLowEnergyDeviceWatcherMac* fake_low_energy_device_watcher =
+      SetFakeLowEnergyDeviceWatcher();
+  ASSERT_TRUE(fake_low_energy_device_watcher);
+
   ui_task_runner_->RunUntilIdle();
   EXPECT_TRUE(
       adapter_low_energy_->IsBluetoothLowEnergyDeviceSystemPaired(kTestNSUUID));
@@ -442,12 +567,14 @@ TEST_F(BluetoothLowEnergyAdapterAppleTest, GetNewlyPairedLowEnergyDevice) {
   // BluetoothLowEnergyDeviceWatcherMac if the device has been already known to
   // the system(i.e. the changed device is in BluetoothAdapter::devices_). As
   // so, add mock devices prior to setting BluetoothLowEnergyDeviceWatcherMac.
-  SetFakeLowEnergyDeviceWatcher();
+  FakeBluetoothLowEnergyDeviceWatcherMac* fake_low_energy_device_watcher =
+      SetFakeLowEnergyDeviceWatcher();
+  ASSERT_TRUE(fake_low_energy_device_watcher);
 
   EXPECT_EQ(1, observer_.device_changed_count());
   observer_.Reset();
 
-  fake_low_energy_device_watcher_->SimulatePropertyListFileChanged(
+  fake_low_energy_device_watcher->SimulatePropertyListFileChanged(
       test_property_list_file_path_, kPropertyListFileContentWithAddedDevice);
   ui_task_runner_->RunUntilIdle();
   EXPECT_EQ(1, observer_.device_changed_count());
@@ -480,11 +607,14 @@ TEST_F(BluetoothLowEnergyAdapterAppleTest, NotifyObserverWhenDeviceIsUnpaired) {
   LowEnergyDeviceUpdated(mock_peripheral, AdvertisementData(), kTestRssi);
   observer_.Reset();
 
-  SetFakeLowEnergyDeviceWatcher();
+  FakeBluetoothLowEnergyDeviceWatcherMac* fake_low_energy_device_watcher =
+      SetFakeLowEnergyDeviceWatcher();
+  ASSERT_TRUE(fake_low_energy_device_watcher);
+
   EXPECT_EQ(1, observer_.device_changed_count());
   observer_.Reset();
 
-  fake_low_energy_device_watcher_->SimulatePropertyListFileChanged(
+  fake_low_energy_device_watcher->SimulatePropertyListFileChanged(
       test_property_list_file_path_, kPropertyListFileContentWithRemovedDevice);
   ui_task_runner_->RunUntilIdle();
   EXPECT_EQ(1, observer_.device_changed_count());

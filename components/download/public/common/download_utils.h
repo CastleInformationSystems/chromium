@@ -7,8 +7,11 @@
 
 #include <stddef.h>
 
+#include <map>
 #include <memory>
 #include <optional>
+#include <string>
+#include <vector>
 
 #include "components/download/database/download_db_entry.h"
 #include "components/download/database/in_progress/download_entry.h"
@@ -20,6 +23,7 @@
 #include "net/cert/cert_status_flags.h"
 #include "net/http/http_response_headers.h"
 #include "services/network/public/mojom/url_response_head.mojom-forward.h"
+#include "url/gurl.h"
 
 namespace net {
 class HttpRequestHeaders;
@@ -42,12 +46,16 @@ using URLSecurityPolicy =
 
 // Handle the url request completion status and return the interrupt reasons.
 // |cert_status| is ignored if error_code is not net::ERR_ABORTED.
+// |is_served_from_service_worker| reinterprets a net::ERR_ABORTED completion as
+// a resumable network failure rather than a user cancellation (see the function
+// body for rationale).
 COMPONENTS_DOWNLOAD_EXPORT DownloadInterruptReason
 HandleRequestCompletionStatus(net::Error error_code,
                               bool has_strong_validators,
                               net::CertStatus cert_status,
                               bool is_partial_request,
-                              DownloadInterruptReason abort_reason);
+                              DownloadInterruptReason abort_reason,
+                              bool is_served_from_service_worker);
 
 // Parse the HTTP server response code.
 // If |fetch_error_body| is true, most of HTTP response codes will be accepted
@@ -134,6 +142,15 @@ COMPONENTS_DOWNLOAD_EXPORT
 void DetermineSavePackagePath(const GURL& url,
                               const base::FilePath& suggested_path,
                               LocalPathCallback callback);
+
+using DisplayNames = std::unique_ptr<
+    std::map<std::string /*content URI*/, base::FilePath /* display name*/>>;
+using GetDisplayNamesCallback = base::OnceCallback<void(DisplayNames)>;
+
+// Gets the display names for the given `content_uris` and runs `callback`.
+COMPONENTS_DOWNLOAD_EXPORT
+void GetDisplayNamesForDownloads(std::vector<base::FilePath> content_uris,
+                                 GetDisplayNamesCallback callback);
 #endif
 
 // Finch parameter key value for number of bytes used for content validation
@@ -171,6 +188,14 @@ bool IsInterruptedDownloadAutoResumable(download::DownloadItem* download_item,
 COMPONENTS_DOWNLOAD_EXPORT
 bool IsContentDispositionAttachmentInHead(
     const network::mojom::URLResponseHead& response_head);
+
+// Truncates large `data:` URLs in the URL chain to save memory. If the `data:`
+// url is base64 encoded, ensures the truncated URL is a valid
+// (strictly-decodable) URL.
+COMPONENTS_DOWNLOAD_EXPORT bool TruncateDataUrlAtTheEndIfNeeded(GURL& url);
+
+COMPONENTS_DOWNLOAD_EXPORT bool TruncateDataUrlAtTheEndIfNeeded(
+    std::vector<GURL>* url_chain);
 
 }  // namespace download
 

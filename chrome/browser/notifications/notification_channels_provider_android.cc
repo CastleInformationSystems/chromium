@@ -9,10 +9,12 @@
 
 #include "base/android/jni_android.h"
 #include "base/android/jni_string.h"
+#include "base/check.h"
 #include "base/check_op.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/no_destructor.h"
 #include "base/notreached.h"
@@ -40,8 +42,6 @@
 #include "chrome/browser/notifications/jni_headers/NotificationSettingsBridge_jni.h"
 
 using base::android::AttachCurrentThread;
-using base::android::ConvertJavaStringToUTF8;
-using base::android::ConvertUTF8ToJavaString;
 using base::android::JavaRef;
 using base::android::ScopedJavaLocalRef;
 
@@ -79,6 +79,8 @@ NotificationChannel CreatePendingChannel(const std::string& origin_string,
 
 std::string GetOriginStringFromPattern(const ContentSettingsPattern& pattern) {
   url::Origin origin = url::Origin::Create(GURL(pattern.ToString()));
+  // TODO(crbug.com/584778331): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(!origin.opaque());
   return origin.Serialize();
 }
@@ -179,9 +181,10 @@ class ChannelsRuleIterator : public content_settings::RuleIterator {
   bool HasNext() const override { return index_ < channels_.size(); }
 
   std::unique_ptr<content_settings::Rule> Next() override {
-    DCHECK(HasNext());
+    CHECK(HasNext(), base::NotFatalUntil::M161);
     auto& channel = channels_[index_];
-    DCHECK_NE(channels_[index_].status, NotificationChannelStatus::UNAVAILABLE);
+    CHECK_NE(channels_[index_].status, NotificationChannelStatus::UNAVAILABLE,
+             base::NotFatalUntil::M161);
     content_settings::RuleMetaData metadata;
     metadata.set_last_modified(channel.timestamp);
     std::unique_ptr<content_settings::Rule> rule =
@@ -206,7 +209,7 @@ static void JNI_NotificationSettingsBridge_OnGetSiteChannelsDone(
     int64_t callback_id,
     const JavaRef<jobjectArray>& j_channels) {
   std::vector<NotificationChannel> channels;
-  for (auto jchannel : j_channels.ReadElements<jobject>()) {
+  for (auto jchannel : j_channels.CreateView(env)) {
     channels.emplace_back(Java_SiteChannel_getId(env, jchannel),
                           Java_SiteChannel_getOrigin(env, jchannel),
                           base::Time::FromInternalValue(
@@ -224,9 +227,8 @@ static void JNI_NotificationSettingsBridge_OnGetSiteChannelsDone(
 }
 
 static void JNI_NotificationSettingsBridge_OnChannelStateChanged(
-    JNIEnv* env,
-    const JavaRef<jstring>& j_channel_id,
-    const JavaRef<jstring>& j_origin,
+    const std::string& channel_id,
+    const std::string& origin,
     bool blocked) {
   if (GetChannelStateChangedCallback().is_null()) {
     return;
@@ -236,10 +238,8 @@ static void JNI_NotificationSettingsBridge_OnChannelStateChanged(
                                          ? NotificationChannelStatus::BLOCKED
                                          : NotificationChannelStatus::ENABLED;
 
-  GetChannelStateChangedCallback().Run(NotificationChannel(
-      base::android::ConvertJavaStringToUTF8(env, j_channel_id),
-      base::android::ConvertJavaStringToUTF8(env, j_origin), base::Time::Now(),
-      status));
+  GetChannelStateChangedCallback().Run(
+      NotificationChannel(channel_id, origin, base::Time::Now(), status));
 }
 
 // static
@@ -472,7 +472,7 @@ bool NotificationChannelsProviderAndroid::SetWebsiteSetting(
     const ContentSettingsPattern& primary_pattern,
     const ContentSettingsPattern& secondary_pattern,
     ContentSettingsType content_type,
-    base::Value&& value,
+    const base::Value& value,
     const content_settings::ContentSettingConstraints& constraints) {
   if (content_type != ContentSettingsType::NOTIFICATIONS) {
     return false;
@@ -484,10 +484,12 @@ bool NotificationChannelsProviderAndroid::SetWebsiteSetting(
   }
 
   // These constraints are not supported for notifications on Android.
-  DCHECK_EQ(constraints.expiration(), base::Time());
-  DCHECK_EQ(constraints.session_model(),
-            content_settings::mojom::SessionModel::DURABLE);
-  DCHECK_EQ(constraints.track_last_visit_for_autoexpiration(), false);
+  CHECK_EQ(constraints.expiration(), base::Time(), base::NotFatalUntil::M161);
+  CHECK_EQ(constraints.session_model(),
+           content_settings::mojom::SessionModel::DURABLE,
+           base::NotFatalUntil::M161);
+  CHECK_EQ(constraints.track_last_visit_for_autoexpiration(), false,
+           base::NotFatalUntil::M161);
 
   ContentSetting setting = content_settings::ValueToContentSetting(value);
   if (setting != CONTENT_SETTING_DEFAULT && setting != CONTENT_SETTING_ALLOW &&
@@ -513,7 +515,6 @@ bool NotificationChannelsProviderAndroid::SetWebsiteSetting(
   if (setting == CONTENT_SETTING_DEFAULT) {
     return false;
   }
-  value = base::Value();
   return true;
 }
 
@@ -564,7 +565,7 @@ void NotificationChannelsProviderAndroid::UpdateChannelForWebsiteImpl(
   // If this is the last pending update for this origin, we no longer need to
   // keep it in `pending_channels_` and can move it to `cached_channels_`.
   auto iter = pending_channels_.find(pending_channel.origin);
-  DCHECK(iter != pending_channels_.end());
+  CHECK(iter != pending_channels_.end(), base::NotFatalUntil::M161);
   if (iter->second == pending_channel &&
       iter->second.timestamp == pending_channel.timestamp) {
     pending_channels_.erase(pending_channel.origin);
@@ -655,7 +656,7 @@ bool NotificationChannelsProviderAndroid::UpdateLastUsedTime(
   return false;
 }
 
-bool NotificationChannelsProviderAndroid::ResetLastVisitTime(
+bool NotificationChannelsProviderAndroid::UpdateLastVisitTime(
     const ContentSettingsPattern& primary_pattern,
     const ContentSettingsPattern& secondary_pattern,
     ContentSettingsType content_type) {
@@ -663,11 +664,11 @@ bool NotificationChannelsProviderAndroid::ResetLastVisitTime(
   return false;
 }
 
-bool NotificationChannelsProviderAndroid::UpdateLastVisitTime(
+bool NotificationChannelsProviderAndroid::SetAutorevocationBypassedByUser(
     const ContentSettingsPattern& primary_pattern,
     const ContentSettingsPattern& secondary_pattern,
     ContentSettingsType content_type) {
-  // Last visited tracking is not implemented for this type.
+  // Autorevocation does not include this type.
   return false;
 }
 
@@ -814,7 +815,7 @@ void NotificationChannelsProviderAndroid::ProcessPendingOperations() {
 }
 
 void NotificationChannelsProviderAndroid::OnCurrentOperationFinished() {
-  DCHECK(is_processing_pending_operations_);
+  CHECK(is_processing_pending_operations_, base::NotFatalUntil::M161);
   is_processing_pending_operations_ = false;
   ProcessPendingOperations();
 }

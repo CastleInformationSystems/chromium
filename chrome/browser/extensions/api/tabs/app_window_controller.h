@@ -38,13 +38,13 @@ class AppWindowController : public WindowController {
   std::string GetWindowTypeText() const override;
   void SetFullscreenMode(bool is_fullscreen,
                          const GURL& extension_url) const override;
-  Browser* GetBrowser() const override;
+  BrowserWindowInterface* GetBrowser() const override;
   content::WebContents* GetActiveTab() const override;
   int GetTabCount() const override;
   content::WebContents* GetWebContentsAt(int i) const override;
   bool IsVisibleToTabsAPIForExtension(
       const Extension* extension,
-      bool allow_dev_tools_windows) const override;
+      bool include_dev_tools_windows) const override;
   base::DictValue CreateWindowValueForExtension(
       const Extension* extension,
       PopulateTabBehavior populate_tab_behavior,

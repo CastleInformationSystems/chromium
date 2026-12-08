@@ -2,10 +2,21 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import type {FocusedTabData, GlicBrowserHost, GlicWebClient, InvokeOptions, Observable, OpenPanelInfo, PanelOpeningData, PanelState, WebClientInitializeError} from '/glic/glic_api/glic_api.js';
-import {WebClientInitializeErrorReason, WebClientMode} from '/glic/glic_api/glic_api.js';
+import type {AdditionalContext, FocusedTabData, GlicBrowserHost, GlicWebClient, InvokeOptions, Observable, OpenPanelInfo, PanelOpeningData, PanelState, WebClientInitializeError} from '/glic/glic_api/glic_api.js';
+import {InvocationSource, WebClientInitializeErrorReason, WebClientMode} from '/glic/glic_api/glic_api.js';
+import {Subject} from '/glic/observable.js';
 
 import {$} from './page_element_types.js';
+
+const replacer = (_key: string, value: any) => {
+  if (value instanceof ArrayBuffer) {
+    return `ArrayBuffer(${value.byteLength})`;
+  }
+  if (ArrayBuffer.isView(value)) {
+    return `${value.constructor.name}(${value.byteLength})`;
+  }
+  return value;
+};
 
 export function logMessage(message: string) {
   const d = new Date();
@@ -16,6 +27,31 @@ export function logMessage(message: string) {
   const timeStamp = `${hh}:${mm}:${ss}.${ms}: `;
   $.status.append(
       timeStamp, message.slice(0, 100000), document.createElement('br'));
+}
+
+// With `?hold_capture_region_hotkey` in the URL, a CAPTURE_REGION_HOTKEY
+// invoke neither starts a capture nor completes until
+// `releaseHeldCaptureRegionHotkey()` runs (the `#releaseCaptureRegionHotkey`
+// button). Lets a test act between the browser's request and the client's
+// answer.
+const holdCaptureRegionHotkey = new URLSearchParams(window.location.search)
+                                    .has('hold_capture_region_hotkey');
+let heldCaptureRegionHotkeyResolve: (() => void)|null = null;
+let pendingCaptureRegionHandoff = false;
+
+export function consumeCaptureRegionHandoff(): boolean {
+  const handoff = pendingCaptureRegionHandoff;
+  pendingCaptureRegionHandoff = false;
+  return handoff;
+}
+
+// Completes the held invoke. The caller starts the capture first, so the
+// browser sees the capture request before the invoke's completion, as it
+// does with the real client.
+export function releaseHeldCaptureRegionHotkey() {
+  $.releaseCaptureRegionHotkey.disabled = true;
+  heldCaptureRegionHotkeyResolve?.();
+  heldCaptureRegionHotkeyResolve = null;
 }
 
 export function readStream(stream: ReadableStream<Uint8Array>):
@@ -94,6 +130,13 @@ class WebClient implements GlicWebClient {
     const focusedTabStateV2 = await this.browser.getFocusedTabStateV2!();
     const boundFocusedChangedCallback = this.focusedTabChangedV2.bind(this);
     focusedTabStateV2.subscribe(boundFocusedChangedCallback);
+
+    if (this.browser.getZoomLevel) {
+      const zoomLevel = await this.browser.getZoomLevel();
+      zoomLevel.subscribe((factor: number) => {
+        logMessage(`Zoom level changed to: ${factor}`);
+      });
+    }
 
     // Initialize permission switches and subscribe for updates.
     const permissionStates:
@@ -199,7 +242,15 @@ class WebClient implements GlicWebClient {
     // Deleting backwards-compatible members coming from PanelState.
     delete (panelOpeningData as Partial<PanelState>).kind;
     delete (panelOpeningData as Partial<PanelState>).windowId;
-    logMessage(`notifyPanelWillOpen(${JSON.stringify(panelOpeningData)})`);
+    logMessage(
+        `notifyPanelWillOpen(${JSON.stringify(panelOpeningData, replacer)})`);
+
+    const entry = document.createElement('div');
+    entry.style.borderBottom = '1px solid #ccc';
+    entry.style.padding = '4px';
+    entry.textContent =
+        `notifyPanelWillOpen(${JSON.stringify(panelOpeningData, replacer, 2)})`;
+    $.invocationLog.prepend(entry);
     this.browser!.setContextAccessIndicator!($.contextAccessIndicator.checked);
 
     if (panelOpeningData.conversationId) {
@@ -266,12 +317,57 @@ class WebClient implements GlicWebClient {
   }
 
   async invoke(options: InvokeOptions): Promise<void> {
-    logMessage(`invoke(${JSON.stringify(options)})`);
+    logMessage(`invoke(${JSON.stringify(options, replacer)})`);
     const entry = document.createElement('div');
     entry.style.borderBottom = '1px solid #ccc';
     entry.style.padding = '4px';
-    entry.textContent = JSON.stringify(options, null, 2);
+    entry.textContent = `invoke(${JSON.stringify(options, replacer, 2)})`;
     $.invocationLog.prepend(entry);
+
+    if (options.invocationSource === InvocationSource.CAPTURE_REGION_HOTKEY) {
+      pendingCaptureRegionHandoff =
+          options.payload?.captureRegion?.captureRegionHandoff ?? false;
+      if (holdCaptureRegionHotkey) {
+        await new Promise<void>(resolve => {
+          heldCaptureRegionHotkeyResolve = resolve;
+          $.releaseCaptureRegionHotkey.disabled = false;
+        });
+      } else {
+        $.captureRegionBtn.click();
+      }
+    }
+
+    if (options.context) {
+      additionalContextSubject.next(options.context);
+    }
+
+    if (options.prompts && options.prompts.length > 0) {
+      const input = $.skillPromptInput as HTMLInputElement;
+      const prompt = options.prompts[0];
+      if (input && prompt !== undefined) {
+        input.value = prompt;
+      }
+    }
+
+    if (options.payload?.skillsPayload) {
+      const idInput = $.skillIdInput as HTMLInputElement;
+      if (idInput) {
+        idInput.value = options.payload.skillsPayload.skillId;
+      }
+      const nameInput = $.skillNameInput as HTMLInputElement;
+      if (nameInput) {
+        nameInput.value = options.payload.skillsPayload.skillName;
+      }
+      const iconInput = $.skillIconInput as HTMLInputElement;
+      if (iconInput) {
+        iconInput.value = options.payload.skillsPayload.skillIcon;
+      }
+    } else if (options.skillId !== undefined) {
+      const input = $.skillIdInput as HTMLInputElement;
+      if (input) {
+        input.value = options.skillId;
+      }
+    }
   }
 
   getInitialized(): Promise<void> {
@@ -300,6 +396,7 @@ class WebClient implements GlicWebClient {
   }
 }
 
+export const additionalContextSubject = new Subject<AdditionalContext>();
 export const client = new WebClient();
 
 // This allows browser tests using this test client to be able to access and

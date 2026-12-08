@@ -19,6 +19,9 @@ constexpr EventFlags EF_NONE = 0;
 
 // Universally applicable status bits.
 constexpr EventFlags EF_IS_SYNTHESIZED = 1 << 0;
+// Input dispatched through DevTools, including gestures derived from it. Bit 27
+// is outside the event-type-specific flag ranges below.
+constexpr EventFlags EF_FROM_DEBUGGER = 1 << 27;
 
 // Modifier key state.
 constexpr EventFlags EF_SHIFT_DOWN = 1 << 1;
@@ -223,6 +226,16 @@ enum class GestureDeviceType : int {
   DEVICE_UNKNOWN = 0,
   DEVICE_TOUCHPAD,
   DEVICE_TOUCHSCREEN,
+};
+
+// Specifies the axis-locking (railing) mode for a gesture scroll. Gesture
+// scrolls, e.g. touchscreen scrolls or touchpad scrolls, may be locked to an
+// axis if the movement along one axis is significantly more than the other. See
+// SnapScrollController.
+enum class GestureScrollRailsMode {
+  kNone,
+  kHorizontal,
+  kVertical,
 };
 
 }  // namespace ui

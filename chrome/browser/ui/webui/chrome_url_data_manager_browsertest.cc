@@ -12,7 +12,7 @@
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/webui/theme_source.h"
@@ -27,6 +27,8 @@
 #include "content/public/browser/url_data_source.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "net/http/http_response_headers.h"
+#include "net/http/http_version.h"
 
 namespace {
 
@@ -86,8 +88,8 @@ class ChromeURLDataManagerTest : public InProcessBrowserTest {
  protected:
   void SetUpOnMainThread() override {
     content::URLDataSource::Add(
-        browser()->profile(),
-        std::make_unique<ThemeSource>(browser()->profile()));
+        browser()->GetProfile(),
+        std::make_unique<ThemeSource>(browser()->GetProfile()));
   }
 };
 
@@ -103,7 +105,7 @@ IN_PROC_BROWSER_TEST_F(ChromeURLDataManagerTest, MAYBE_200) {
   NavigationObserver observer(
       browser()->tab_strip_model()->GetActiveWebContents());
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(),
-                                           GURL(chrome::kChromeUINewTabURL)));
+                                           chrome::ChromeUINewTabURLAsGURL()));
   EXPECT_TRUE(observer.got_navigation());
   EXPECT_EQ(200, observer.http_status_code());
 }
@@ -150,6 +152,18 @@ IN_PROC_BROWSER_TEST_F(ChromeURLDataManagerTest, LargeResourceScale) {
   EXPECT_NE(net::OK, observer.net_error());
 }
 
+// Makes sure resources registered for chrome: are not serviced under other
+// schemes.
+IN_PROC_BROWSER_TEST_F(ChromeURLDataManagerTest, DifferentSchemeNotServiced) {
+  NavigationObserver observer(
+      browser()->tab_strip_model()->GetActiveWebContents());
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), GURL("devtools://theme/IDR_SETTINGS_FAVICON")));
+  EXPECT_EQ(NavigationObserver::Result::kErrorPage,
+            observer.navigation_result());
+  EXPECT_NE(net::OK, observer.net_error());
+}
+
 #if BUILDFLAG(IS_CHROMEOS)
 class PrefService;
 #endif
@@ -165,11 +179,10 @@ static constexpr const char* const kSlowChromeUrls[] = {
     "",
 #endif
 };
+
 class ChromeURLDataManagerWebUITrustedTypesTest
     : public WebUIAllUrlsBrowserTest {
  public:
-  ChromeURLDataManagerWebUITrustedTypesTest() = default;
-
   void CheckNoTrustedTypesViolation(std::string_view url) {
     std::unique_ptr<base::test::ScopedRunLoopTimeout> timeout;
     if (std::ranges::contains(kSlowChromeUrls, url)) {
@@ -249,5 +262,5 @@ IN_PROC_BROWSER_TEST_P(ChromeURLDataManagerWebUITrustedTypesTest,
 
 INSTANTIATE_TEST_SUITE_P(,
                          ChromeURLDataManagerWebUITrustedTypesTest,
-                         ::testing::ValuesIn(kChromeUrls),
+                         testing::ValuesIn(GetChromeUrlsForTest()),
                          WebUIAllUrlsBrowserTest::ParamInfoToString);

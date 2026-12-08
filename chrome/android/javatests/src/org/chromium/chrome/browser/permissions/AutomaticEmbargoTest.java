@@ -6,16 +6,24 @@ package org.chromium.chrome.browser.permissions;
 
 import androidx.test.filters.LargeTest;
 import androidx.test.platform.app.InstrumentationRegistry;
+
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.RuleChain;
+import org.junit.runner.RunWith;
+
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features.DisableFeatures;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.permissions.PermissionTestRule.PermissionUpdateWaiter;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
+import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
+import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.util.browser.LocationSettingsTestUtil;
 import org.chromium.content_public.common.ContentSwitches;
 import org.chromium.device.geolocation.LocationProviderOverrider;
@@ -23,93 +31,96 @@ import org.chromium.device.geolocation.MockLocationProvider;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.modaldialog.DialogDismissalCause;
 import org.chromium.ui.modaldialog.ModalDialogManager.ModalDialogType;
-import org.junit.Before;
-import org.junit.Rule;
-import org.junit.Test;
-import org.junit.runner.RunWith;
 
 /** Test suite for permissions automatic embargo logic. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 public class AutomaticEmbargoTest {
-  @Rule
-  public PermissionTestRule mPermissionRule = new PermissionTestRule(/* useHttpsServer= */ true);
+    public AutoResetCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.autoResetCtaActivityRule();
+    public PermissionTestRule mPermissionRule =
+            new PermissionTestRule(mActivityTestRule, /* useHttpsServer= */ true);
 
-  private static final String GEOLOCATION_TEST_FILE =
-      "/chrome/test/data/geolocation/geolocation_on_load.html";
-  private static final String NOTIFICATIONS_TEST_FILE =
-      "/chrome/test/data/notifications/notification_tester.html";
-  private static final String MIDI_TEST_FILE = "/content/test/data/android/midi_permissions.html";
-  private static final String MEDIA_TEST_FILE = "/content/test/data/android/media_permissions.html";
+    @Rule
+    public RuleChain mRuleChain = RuleChain.outerRule(mActivityTestRule).around(mPermissionRule);
 
-  private static final int NUMBER_OF_DISMISSALS = 3;
+    private static final String GEOLOCATION_TEST_FILE =
+            "/chrome/test/data/geolocation/geolocation.html";
+    private static final String NOTIFICATIONS_TEST_FILE =
+            "/chrome/test/data/notifications/notification_tester.html";
+    private static final String MIDI_TEST_FILE = "/content/test/data/android/midi_permissions.html";
+    private static final String MEDIA_TEST_FILE =
+            "/content/test/data/android/media_permissions.html";
 
-  @Before
-  public void setUp() throws Exception {
-    mPermissionRule.setUpActivity();
-  }
+    private static final int NUMBER_OF_DISMISSALS = 3;
 
-  private void runTest(
-      final String testFile,
-      final String javascript,
-      final String updaterPrefix,
-      final boolean withGesture)
-      throws Exception {
-    Tab tab = mPermissionRule.getActivityTab();
-    PermissionUpdateWaiter updateWaiter =
-        new PermissionUpdateWaiter(updaterPrefix, mPermissionRule.getActivity());
-    ThreadUtils.runOnUiThreadBlocking(() -> tab.addObserver(updateWaiter));
-
-    for (int i = 0; i < NUMBER_OF_DISMISSALS; ++i) {
-      mPermissionRule.setUpUrl(testFile);
-      if (withGesture) {
-        mPermissionRule.runJavaScriptCodeInCurrentTabWithGesture(javascript);
-      } else {
-        mPermissionRule.runJavaScriptCodeInCurrentTab(javascript);
-      }
-      PermissionTestRule.waitForDialog(mPermissionRule.getActivity());
-      int dialogType = mPermissionRule.getActivity().getModalDialogManager().getCurrentType();
-      ThreadUtils.runOnUiThreadBlocking(
-          () -> {
-            mPermissionRule
-                .getActivity()
-                .getModalDialogManager()
-                .getCurrentPresenterForTest()
-                .dismissCurrentDialog(
-                    dialogType == ModalDialogType.APP
-                        ? DialogDismissalCause.NAVIGATE_BACK_OR_TOUCH_OUTSIDE
-                        : DialogDismissalCause.NAVIGATE_BACK);
-          });
-      InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+    @Before
+    public void setUp() throws Exception {
+        mActivityTestRule.startOnBlankPage();
     }
 
-    mPermissionRule.runNoPromptTest(
-        updateWaiter, testFile, javascript, /* nUpdates= */ 0, withGesture, /* isDialog= */ true);
-    ThreadUtils.runOnUiThreadBlocking(() -> tab.removeObserver(updateWaiter));
-  }
+    private void runTest(
+            final String testFile,
+            final String javascript,
+            final String updaterPrefix,
+            final boolean withGesture)
+            throws Exception {
+        Tab tab = mActivityTestRule.getActivityTab();
+        PermissionUpdateWaiter updateWaiter =
+                new PermissionUpdateWaiter(updaterPrefix, mActivityTestRule.getActivity());
+        ThreadUtils.runOnUiThreadBlocking(() -> tab.addObserver(updateWaiter));
 
-  @Test
-  @LargeTest
-  @Feature({"Location"})
-  @DisabledTest(message = "Flaky test crbug.com/325324593")
-  public void testGeolocationEmbargo() throws Exception {
-    LocationSettingsTestUtil.setSystemLocationSettingEnabled(true);
-    LocationProviderOverrider.setLocationProviderImpl(new MockLocationProvider());
+        for (int i = 0; i < NUMBER_OF_DISMISSALS; ++i) {
+            mPermissionRule.setUpUrl(testFile);
+            if (withGesture) {
+                mActivityTestRule.runJavaScriptCodeWithUserGestureInCurrentTab(javascript);
+            } else {
+                mActivityTestRule.runJavaScriptCodeInCurrentTab(javascript);
+            }
+            PermissionTestRule.waitForDialog(mActivityTestRule.getActivity());
+            int dialogType =
+                    mActivityTestRule.getActivity().getModalDialogManager().getCurrentType();
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        mActivityTestRule
+                                .getActivity()
+                                .getModalDialogManager()
+                                .getCurrentPresenterForTest()
+                                .dismissCurrentDialog(
+                                        dialogType == ModalDialogType.APP
+                                                ? DialogDismissalCause
+                                                        .NAVIGATE_BACK_OR_TOUCH_OUTSIDE
+                                                : DialogDismissalCause.NAVIGATE_BACK);
+                    });
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+        }
 
-    runTest(GEOLOCATION_TEST_FILE, "", "Denied", /* withGesture= */ true);
-  }
+        mPermissionRule.runNoPromptTest(
+                updateWaiter, testFile, javascript, /* nUpdates= */ 0, withGesture);
+        ThreadUtils.runOnUiThreadBlocking(() -> tab.removeObserver(updateWaiter));
+    }
 
-  @Test
-  @LargeTest
-  @Feature({"Notifications"})
-  @DisableFeatures({"PermissionsAndroidClapperLoud", "PermissionsGestureGatedPrompts"})
-  public void testNotificationsEmbargo() throws Exception {
-    runTest(
-        NOTIFICATIONS_TEST_FILE,
-        "requestPermission()",
-        "request-callback-denied",
-        /* withGesture= */ false);
-  }
+    @Test
+    @LargeTest
+    @Feature({"Location"})
+    @DisabledTest(message = "Flaky test crbug.com/325324593")
+    public void testGeolocationEmbargo() throws Exception {
+        LocationSettingsTestUtil.setSystemLocationSettingEnabled(true);
+        LocationProviderOverrider.setLocationProviderImpl(new MockLocationProvider());
+
+        runTest(GEOLOCATION_TEST_FILE, "initiate_geolocation()", "Denied", /* withGesture= */ true);
+    }
+
+    @Test
+    @LargeTest
+    @Feature({"Notifications"})
+    @DisableFeatures({"PermissionsAndroidClapperLoud", "PermissionsGestureGatedPrompts"})
+    public void testNotificationsEmbargo() throws Exception {
+        runTest(
+                NOTIFICATIONS_TEST_FILE,
+                "requestPermission()",
+                "request-callback-denied",
+                /* withGesture= */ false);
+    }
 
   @Test
   @LargeTest
@@ -134,14 +145,14 @@ public class AutomaticEmbargoTest {
   @DisabledTest(message = "Flaky. See crbug.com/380193331")
   public void testMicrophoneEmbargo() throws Exception {
     runTest(MEDIA_TEST_FILE, "initiate_getCamera()", "deny", /* withGesture= */ true);
-  }
+    }
 
-  @Test
-  @LargeTest
-  @Feature({"MediaPermissions"})
-  @CommandLineFlags.Add({ContentSwitches.USE_FAKE_DEVICE_FOR_MEDIA_STREAM})
-  @DisabledTest(message = "https://crbug.com/1378316")
-  public void testMicrophoneAndCameraEmbargo() throws Exception {
-    runTest(MEDIA_TEST_FILE, "initiate_getCombined()", "deny", /* withGesture= */ true);
-  }
+    @Test
+    @LargeTest
+    @Feature({"MediaPermissions"})
+    @CommandLineFlags.Add({ContentSwitches.USE_FAKE_DEVICE_FOR_MEDIA_STREAM})
+    @DisabledTest(message = "https://crbug.com/40874926")
+    public void testMicrophoneAndCameraEmbargo() throws Exception {
+        runTest(MEDIA_TEST_FILE, "initiate_getCombined()", "deny", /* withGesture= */ true);
+    }
 }

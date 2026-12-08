@@ -6,29 +6,46 @@
 
 #include "base/run_loop.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/themes/test/theme_service_changed_waiter.h"
+#include "chrome/browser/themes/theme_service.h"
+#include "chrome/browser/themes/theme_service_factory.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
+#include "chrome/browser/ui/tabs/organizer/organizer_panel_utils.h"
 #include "chrome/browser/ui/test/test_browser_dialog.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/bubble/webui_bubble_manager.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/webui/tab_search/tab_search_prefs.h"
+#include "chrome/browser/ui/webui/top_chrome/webui_contents_preload_manager.h"
+#include "chrome/browser/ui/webui/top_chrome/webui_contents_preload_manager_test_api.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/prefs/pref_service.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/views/bubble/bubble_frame_view.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chromeos/ui/frame/multitask_menu/multitask_menu_nudge_controller.h"
 #endif
 
+#if BUILDFLAG(IS_MAC)
+#include "ui/base/test/scoped_fake_nswindow_fullscreen.h"
+#endif
+
 class TabSearchBubbleHostBrowserTest : public InProcessBrowserTest {
  public:
-  TabSearchBubbleHostBrowserTest() = default;
+  TabSearchBubbleHostBrowserTest() {
+    // TODO(crbug.com/579025166): Fix test failures related to missing tab
+    // search bubble.
+    scoped_feature_list_.InitAndDisableFeature(
+        organizer_panel::kOrganizerPanel);
+  }
 
   BrowserView* browser_view() {
     return BrowserView::GetBrowserViewForBrowser(browser());
@@ -50,6 +67,14 @@ class TabSearchBubbleHostBrowserTest : public InProcessBrowserTest {
     run_loop.Run();
     ASSERT_EQ(nullptr, bubble_manager()->GetBubbleWidget());
   }
+
+ private:
+#if BUILDFLAG(IS_MAC)
+  // Fake the macOS fullscreen transition. browser_tests run in parallel and
+  // real AppKit fullscreen Space transitions are flaky there.
+  ui::test::ScopedFakeNSWindowFullscreen fake_fullscreen_;
+#endif
+  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 IN_PROC_BROWSER_TEST_F(TabSearchBubbleHostBrowserTest,
@@ -89,6 +114,34 @@ IN_PROC_BROWSER_TEST_F(TabSearchBubbleHostBrowserTest,
   RunUntilBubbleWidgetDestroyed();
 }
 
+IN_PROC_BROWSER_TEST_F(TabSearchBubbleHostBrowserTest,
+                       BubbleBackgroundColorMatchesBrowserTheme) {
+  // Set up browser theme
+  ThemeService* theme_service =
+      ThemeServiceFactory::GetForProfile(browser()->GetProfile());
+  test::ThemeServiceChangedWaiter waiter(theme_service);
+  theme_service->SetUserColor(SK_ColorGREEN);
+  waiter.WaitForThemeChanged();
+
+  // Force preload Tab Search immediately using the Test API
+  WebUIContentsPreloadManagerTestAPI test_api;
+  test_api.PreloadUrl(browser()->GetProfile(),
+                      GURL(chrome::kChromeUITabSearchURL));
+
+  auto* preload_manager = WebUIContentsPreloadManager::GetInstance();
+  SkColor expected_color =
+      browser_view()->GetColorProvider()->GetColor(ui::kColorBubbleBackground);
+
+  // Verify that the preloaded WebContents gets the correct theme color
+  // in the background *before* the bubble is shown on screen.
+  content::WebContents* preloaded_contents =
+      preload_manager->preloaded_web_contents();
+  ASSERT_TRUE(preloaded_contents);
+  EXPECT_EQ(preloaded_contents->GetColorProvider().GetColor(
+                ui::kColorBubbleBackground),
+            expected_color);
+}
+
 // On macOS, most accelerators are handled by CommandDispatcher.
 #if !BUILDFLAG(IS_MAC)
 IN_PROC_BROWSER_TEST_F(TabSearchBubbleHostBrowserTest,
@@ -112,6 +165,10 @@ IN_PROC_BROWSER_TEST_F(TabSearchBubbleHostBrowserTest,
 class FullscreenTabSearchBubbleDialogTest : public DialogBrowserTest {
  public:
   FullscreenTabSearchBubbleDialogTest() {
+    // TODO(crbug.com/579025166): Fix test failures related to missing tab
+    // search bubble.
+    scoped_feature_list_.InitAndDisableFeature(
+        organizer_panel::kOrganizerPanel);
 #if BUILDFLAG(IS_CHROMEOS)
     chromeos::MultitaskMenuNudgeController::SetSuppressNudgeForTesting(true);
 #endif
@@ -127,6 +184,14 @@ class FullscreenTabSearchBubbleDialogTest : public DialogBrowserTest {
     BrowserView* view = BrowserView::GetBrowserViewForBrowser(browser());
     view->CreateTabSearchBubble();
   }
+
+ private:
+#if BUILDFLAG(IS_MAC)
+  // Fake the macOS fullscreen transition. browser_tests run in parallel and
+  // real AppKit fullscreen Space transitions are flaky there.
+  ui::test::ScopedFakeNSWindowFullscreen fake_fullscreen_;
+#endif
+  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 IN_PROC_BROWSER_TEST_F(FullscreenTabSearchBubbleDialogTest, InvokeUi_default) {

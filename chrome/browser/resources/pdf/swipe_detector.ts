@@ -16,11 +16,6 @@ const SWIPE_X_DIST_MIN: number = 150;
 /* The maximum travel distance on the y axis for a swipe. */
 const SWIPE_Y_DIST_MAX: number = 100;
 
-export interface SwipeEvent {
-  type: string;
-  detail: SwipeDirection;
-}
-
 /** Enumeration of swipe directions. */
 export enum SwipeDirection {
   RIGHT_TO_LEFT = 0,
@@ -43,11 +38,11 @@ export class SwipeDetector {
     this.element_ = element;
 
     this.element_.addEventListener(
-        'touchstart', (this.onTouchStart_.bind(this) as (p1: Event) => any),
+        'touchstart', this.onTouchStart_.bind(this) as EventListener,
         {passive: true});
 
     this.element_.addEventListener(
-        'touchend', (this.onTouchEnd_.bind(this) as (p1: Event) => any),
+        'touchend', this.onTouchEnd_.bind(this) as EventListener,
         {passive: true});
     this.element_.addEventListener(
         'touchcancel', () => this.onTouchCancel_(), {passive: true});

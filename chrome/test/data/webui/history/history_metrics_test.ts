@@ -5,16 +5,19 @@
 import 'chrome://history/history.js';
 
 import type {HistoryAppElement, HistoryEntry, HistoryItemElement} from 'chrome://history/history.js';
-import {BrowserServiceImpl, HistoryPageViewHistogram, HistorySignInState, SYNCED_TABS_HISTOGRAM_NAME, SyncedTabsHistogram, SyncState, VisitContextMenuAction} from 'chrome://history/history.js';
+import {BrowserProxyImpl, foreignSessionBrowserProxyFactory, HistoryPageViewHistogram, HistorySignInState, SYNCED_TABS_HISTOGRAM_NAME, SyncedTabsHistogram, SyncState, VisitContextMenuAction} from 'chrome://history/history.js';
 import {webUIListenerCallback} from 'chrome://resources/js/cr.js';
+import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {eventToPromise, microtasksFinished} from 'chrome://webui-test/test_util.js';
 
-import {TestBrowserService} from './test_browser_service.js';
+import {FakeForeignSessionPageHandler} from './fake_foreign_session_page_handler.js';
+import {TestHistoryBrowserProxy} from './test_browser_proxy.js';
 import {createHistoryEntry, createHistoryInfo, createSession, createWindow, disableLinkClicks, navigateTo} from './test_util.js';
 
 suite('Metrics', function() {
-  let testService: TestBrowserService;
+  let testProxy: TestHistoryBrowserProxy;
+  let foreignSessionProxy: FakeForeignSessionPageHandler;
   let app: HistoryAppElement;
   let histogramMap: {[key: string]: {[key: string]: number}};
   let actionMap: {[key: string]: number};
@@ -28,13 +31,20 @@ suite('Metrics', function() {
     // Make viewport tall enough to render all items.
     document.body.style.height = '1000px';
 
-    testService = new TestBrowserService();
-    BrowserServiceImpl.setInstance(testService);
+    testProxy = new TestHistoryBrowserProxy();
+    BrowserProxyImpl.setInstance(testProxy);
+    foreignSessionProxy = new FakeForeignSessionPageHandler();
+    const {instance} =
+        foreignSessionBrowserProxyFactory.createForTest(foreignSessionProxy);
+    foreignSessionBrowserProxyFactory.setInstance(instance);
 
-    actionMap = testService.actionMap;
-    histogramMap = testService.histogramMap;
+    actionMap = testProxy.actionMap;
+    histogramMap = testProxy.histogramMap;
+  });
 
-    app = document.createElement('history-app');
+  teardown(() => {
+    document.body.classList.remove('loading');
+    delete (document as {visibilityState?: string}).visibilityState;
   });
 
   /**
@@ -44,11 +54,12 @@ suite('Metrics', function() {
    */
   async function finishSetup(
       queryResults: HistoryEntry[], query?: string): Promise<void> {
-    testService.handler.setResultFor('queryHistory', Promise.resolve({
+    testProxy.handler.setResultFor('queryHistory', Promise.resolve({
       results: {info: createHistoryInfo(query), value: queryResults},
     }));
+    app = document.createElement('history-app');
     document.body.appendChild(app);
-    await testService.handler.whenCalled('queryHistory');
+    await testProxy.handler.whenCalled('queryHistory');
     return microtasksFinished();
   }
 
@@ -79,15 +90,15 @@ suite('Metrics', function() {
     navigateTo('/syncedTabs', app);
     await microtasksFinished();
     assertEquals(1, histogram[HistoryPageViewHistogram.SIGNIN_PROMO]);
-    await testService.whenCalled('otherDevicesInitialized');
+    await testProxy.whenCalled('otherDevicesInitialized');
 
-    testService.resetResolver('recordHistogram');
+    testProxy.resetResolver('recordHistogram');
     webUIListenerCallback('history-identity-state-changed', {
       signIn: HistorySignInState.SIGNED_IN,
       tabsSync: SyncState.TURNED_ON,
       historySync: SyncState.TURNED_OFF,
     });
-    await testService.whenCalled('recordHistogram');
+    await testProxy.whenCalled('recordHistogram');
 
     assertEquals(1, histogram[HistoryPageViewHistogram.SYNCED_TABS]);
     navigateTo('/history', app);
@@ -117,8 +128,8 @@ suite('Metrics', function() {
     items[1].$.link.click();
     assertEquals(1, actionMap['EntryLinkClick']);
 
-    testService.handler.resetResolver('queryHistory');
-    testService.handler.setResultFor('queryHistory', Promise.resolve({
+    testProxy.handler.resetResolver('queryHistory');
+    testProxy.handler.setResultFor('queryHistory', Promise.resolve({
       results: {
         info: createHistoryInfo('goog'),
         value: [
@@ -129,15 +140,13 @@ suite('Metrics', function() {
       },
     }));
 
-    app.dispatchEvent(new CustomEvent(
-        'change-query',
-        {bubbles: true, composed: true, detail: {search: 'goog'}}));
+    app.fire('change-query', {search: 'goog'});
     assertEquals(1, actionMap['Search']);
     const queryManager = app.shadowRoot.querySelector('history-query-manager');
     assertTrue(!!queryManager);
     queryManager.queryState = {...queryManager.queryState, incremental: true};
     await microtasksFinished();
-    await testService.handler.whenCalled('queryHistory'),
+    await testProxy.handler.whenCalled('queryHistory'),
         await eventToPromise('viewport-filled', app.$.history);
     await microtasksFinished();
 
@@ -162,7 +171,7 @@ suite('Metrics', function() {
     // app.$.toolbar.deleteSelectedItems();
     // await microtasksFinished();
 
-    // testService.handler.setResultFor('removeVisits', Promise.resolve());
+    // testProxy.handler.setResultFor('removeVisits', Promise.resolve());
     // app.$.history.shadowRoot.querySelector<HTMLElement>(
     //                             '.action-button')!.click();
     // await microtasksFinished();
@@ -176,7 +185,7 @@ suite('Metrics', function() {
     // app.$.history.shadowRoot.querySelector<HTMLElement>(
     //                             '#menuRemoveButton')!.click();
     // await Promise.all([
-    //   testService.handler.whenCalled('removeVisits'),
+    //   testProxy.handler.whenCalled('removeVisits'),
     //   microtasksFinished(),
     // ]);
   });
@@ -193,7 +202,7 @@ suite('Metrics', function() {
             createWindow(['http://www.gmail.com', 'http://badssl.com']),
           ]),
     ];
-    testService.setForeignSessions(sessionList);
+    foreignSessionProxy.setForeignSessions(sessionList);
     await finishSetup([]);
     await microtasksFinished();
 
@@ -210,7 +219,7 @@ suite('Metrics', function() {
     assertTrue(!!histogram);
     assertEquals(1, histogram[SyncedTabsHistogram.INITIALIZED]);
 
-    await testService.whenCalled('getForeignSessions');
+    await foreignSessionProxy.whenCalled('getForeignSessions');
     await microtasksFinished();
 
     assertEquals(1, histogram[SyncedTabsHistogram.HAS_FOREIGN_DATA]);
@@ -229,6 +238,11 @@ suite('Metrics', function() {
     cards[0].shadowRoot.querySelectorAll<HTMLElement>(
                            '.website-link')[0]!.click();
     assertEquals(1, histogram[SyncedTabsHistogram.LINK_CLICKED]);
+
+    assertTrue(!!cards[1]);
+    cards[1].shadowRoot.querySelector<HTMLElement>(
+                           '.open-window-button')!.click();
+    assertEquals(1, histogram[SyncedTabsHistogram.OPEN_WINDOW]);
 
     const menuButton = cards[0].$.menuButton;
     menuButton.click();
@@ -255,7 +269,7 @@ suite('Metrics', function() {
     navigateTo('/history', app);
     await microtasksFinished();
 
-    const args = await testService.whenCalled('recordLongTime');
+    const args = await testProxy.whenCalled('recordLongTime');
     assertEquals(args[0], 'History.Clusters.WebUISessionDuration');
   });
 
@@ -268,7 +282,7 @@ suite('Metrics', function() {
     await microtasksFinished();
 
     const recordedHistograms1 =
-        await testService.getArgs('recordBooleanHistogram');
+        await testProxy.getArgs('recordBooleanHistogram');
     assertEquals(1, recordedHistograms1.length);
     assertEquals('HistoryPage.ActorItemsShown', recordedHistograms1[0][0]);
     assertFalse(recordedHistograms1[0][1]);
@@ -278,24 +292,22 @@ suite('Metrics', function() {
     historyEntry.isActorVisit = true;
 
     // History page re-loaded with actor-annotated visits.
-    testService.handler.resetResolver('queryHistory');
-    testService.handler.setResultFor(
-        'queryHistoryContinuation', Promise.resolve({
-          results: {
-            info: createHistoryInfo(),
-            value: [
-              historyEntry,
-              historyEntry,
-              createHistoryEntry('2025-08-25 10:00', 'http://www.example.com'),
-            ],
-          },
-        }));
-    app.dispatchEvent(new CustomEvent(
-        'query-history', {detail: true, bubbles: true, composed: true}));
-    await testService.handler.whenCalled('queryHistoryContinuation');
+    testProxy.handler.resetResolver('queryHistory');
+    testProxy.handler.setResultFor('queryHistoryContinuation', Promise.resolve({
+      results: {
+        info: createHistoryInfo(),
+        value: [
+          historyEntry,
+          historyEntry,
+          createHistoryEntry('2025-08-25 10:00', 'http://www.example.com'),
+        ],
+      },
+    }));
+    app.fire('query-history', true);
+    await testProxy.handler.whenCalled('queryHistoryContinuation');
 
     const recordedHistogram2 =
-        await testService.getArgs('recordBooleanHistogram');
+        await testProxy.getArgs('recordBooleanHistogram');
     assertEquals(2, recordedHistogram2.length);
     assertEquals('HistoryPage.ActorItemsShown', recordedHistogram2[1][0]);
     assertTrue(recordedHistogram2[1][1]);
@@ -336,7 +348,7 @@ suite('Metrics', function() {
   test('remove-history-button-clicked-for-actor-visit', async () => {
     // Resolve `removeVisits` call so that the #menuRemoveButton click is
     // handled correctly.
-    testService.handler.setResultFor('removeVisits', Promise.resolve());
+    testProxy.handler.setResultFor('removeVisits', Promise.resolve());
     const historyEntry =
         createHistoryEntry('2025-08-26 10:00', 'http://www.google.com');
     historyEntry.isActorVisit = true;
@@ -356,7 +368,7 @@ suite('Metrics', function() {
   test('remove-history-button-clicked-for-non-actor-visit', async () => {
     // Resolve `removeVisits` call so that the #menuRemoveButton click is
     // handled correctly.
-    testService.handler.setResultFor('removeVisits', Promise.resolve());
+    testProxy.handler.setResultFor('removeVisits', Promise.resolve());
     await finishSetup(
         [createHistoryEntry('2025-08-26 10:00', 'http://www.google.com')]);
     await microtasksFinished();
@@ -402,5 +414,61 @@ suite('Metrics', function() {
     const histogram = histogramMap['HistoryPage.NonActorContextMenuActions'];
     assertTrue(!!histogram);
     assertEquals(1, histogram[VisitContextMenuAction.REMOVE_BOOKMARK_CLICKED]);
+  });
+
+  test('review-gemini-activity-button-clicked-for-actor-visit', async () => {
+    loadTimeData.overrideValues({
+      myActivityGeminiAppsUrl: 'https://myactivity.google.com/product/gemini',
+      isCriticalActionsEnabled: true,
+    });
+    const historyEntry =
+        createHistoryEntry('2025-08-26 10:00', 'http://www.google.com');
+    historyEntry.isActorVisit = true;
+    await finishSetup([historyEntry]);
+    await microtasksFinished();
+
+    const item = app.$.history.shadowRoot.querySelector('history-item');
+    assertTrue(!!item);
+    await contextMenuButtonClick(item, '#menuReviewGeminiActivityButton');
+
+    const histogram = histogramMap['HistoryPage.ActorContextMenuActions'];
+    assertTrue(!!histogram);
+    assertEquals(
+        1, histogram[VisitContextMenuAction.REVIEW_GEMINI_ACTIVITY_CLICKED]);
+    assertEquals(
+        1, testProxy.actionMap['EntryMenuReviewGeminiActivity']);
+  });
+
+  test('HistoryPage.TimeToFirstVisibleContent', async () => {
+    document.body.classList.add('loading');
+    await finishSetup([]);
+
+    const [histogram, value] = await testProxy.whenCalled('recordTime');
+    assertEquals('HistoryPage.TimeToFirstVisibleContent', histogram);
+    assertTrue(value >= 0);
+    assertFalse(document.body.classList.contains('loading'));
+
+    // Subsequent queries should not record the histogram again.
+    testProxy.resetResolver('recordTime');
+    testProxy.handler.resetResolver('queryHistory');
+    testProxy.handler.setResultFor('queryHistory', Promise.resolve({
+      results: {info: createHistoryInfo('search'), value: []},
+    }));
+    app.fire('change-query', {search: 'search'});
+    await testProxy.handler.whenCalled('queryHistory');
+    await microtasksFinished();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    assertEquals(0, testProxy.getCallCount('recordTime'));
+  });
+
+  test('HistoryPage.TimeToFirstVisibleContent_Hidden', async () => {
+    Object.defineProperty(
+        document, 'visibilityState', {value: 'hidden', configurable: true});
+    document.body.classList.add('loading');
+    await finishSetup([]);
+
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    assertEquals(0, testProxy.getCallCount('recordTime'));
+    assertFalse(document.body.classList.contains('loading'));
   });
 });

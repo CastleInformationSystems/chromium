@@ -5,6 +5,8 @@
 #ifndef COMPONENTS_ENTERPRISE_CONNECTORS_CORE_REPORTING_UTILS_H_
 #define COMPONENTS_ENTERPRISE_CONNECTORS_CORE_REPORTING_UTILS_H_
 
+#include <string_view>
+
 #include "components/enterprise/buildflags/buildflags.h"
 #include "components/enterprise/common/proto/synced/browser_events.pb.h"
 #include "components/enterprise/connectors/core/common.h"
@@ -48,12 +50,6 @@ bool IsUrlMatched(url_matcher::URLMatcher* matcher, const GURL& url);
 // Map `threat_type` to `EventResult`.
 EventResult GetEventResultFromThreatType(std::string threat_type);
 
-// Extract triggered rules from `response` and add them to the url filtering
-// events.
-void AddTriggeredRuleInfoToUrlFilteringInterstitialEvent(
-    const safe_browsing::RTLookupResponse& response,
-    base::DictValue& event);
-
 // Create a URLMatcher representing the filters in
 // `settings.enabled_opt_in_events` for `event_type`. This field of the
 // reporting settings connector contains a map where keys are event types and
@@ -81,10 +77,11 @@ GetPasswordReuseEvent(const GURL& url,
                       bool is_phishing_url,
                       bool warning_shown,
                       const std::string& profile_identifier,
-                      const std::string& profile_username);
+                      const std::string& profile_username,
+                      const ReferrerChain& referrer_chain);
 
 chrome::cros::reporting::proto::SafeBrowsingPasswordChangedEvent
-GetPasswordChangedEvent(const std::string& user_name,
+GetPasswordChangedEvent(std::string_view user_name,
                         const std::string& profile_identifier,
                         const std::string& profile_username);
 
@@ -104,7 +101,8 @@ GetInterstitialEvent(const GURL& url,
                      EventResult event_result,
                      const std::string& profile_identifier,
                      const std::string& profile_username,
-                     const ReferrerChain& referrer_chain);
+                     const ReferrerChain& referrer_chain,
+                     const std::string& tab_title);
 
 chrome::cros::reporting::proto::UrlFilteringInterstitialEvent
 GetUrlFilteringInterstitialEvent(
@@ -114,7 +112,8 @@ GetUrlFilteringInterstitialEvent(
     const std::string& profile_identifier,
     const std::string& profile_username,
     const std::string& active_user,
-    const ReferrerChain& referrer_chain);
+    const ReferrerChain& referrer_chain,
+    const std::string& tab_title);
 
 chrome::cros::reporting::proto::UnscannedFileEvent GetUnscannedFileEvent(
     const GURL& url,
@@ -124,12 +123,14 @@ chrome::cros::reporting::proto::UnscannedFileEvent GetUnscannedFileEvent(
     const std::string& file_name,
     const std::string& download_digest_sha256,
     const std::string& mime_type,
-    const std::string& trigger,
+    DataTransferEventTrigger trigger,
+    const std::string& scan_id,
     const std::string& reason,
     const std::string& content_transfer_method,
     const std::string& profile_identifier,
     const std::string& profile_username,
     const int64_t content_size,
+    const ReferrerChain& referrer_chain,
     EventResult event_result);
 
 chrome::cros::reporting::proto::DlpSensitiveDataEvent GetDlpSensitiveDataEvent(
@@ -140,7 +141,7 @@ chrome::cros::reporting::proto::DlpSensitiveDataEvent GetDlpSensitiveDataEvent(
     const std::string& file_name,
     const std::string& download_digest_sha256,
     const std::string& mime_type,
-    const std::string& trigger,
+    DataTransferEventTrigger trigger,
     const std::string& scan_id,
     const std::string& content_transfer_method,
     const std::string& source_active_user_email,
@@ -163,7 +164,7 @@ GetDangerousDownloadEvent(const GURL& url,
                           const std::string& download_digest_sha256,
                           const std::string& threat_type,
                           const std::string& mime_type,
-                          const std::string& trigger,
+                          DataTransferEventTrigger trigger,
                           const std::string& scan_id,
                           const std::string& content_transfer_method,
                           const std::string& profile_identifier,
@@ -187,7 +188,7 @@ GetDataControlsSensitiveDataEvent(
     const std::string& source,
     const std::string& destination,
     const std::string& mime_type,
-    const std::string& trigger,
+    DataTransferEventTrigger trigger,
     const std::string& source_active_user_email,
     const std::string& content_area_account_email,
     const std::string& profile_identifier,
@@ -199,13 +200,6 @@ GetDataControlsSensitiveDataEvent(
 
 // Returns a list of the local IPv4 and IPv6 addresses of the device.
 std::vector<std::string> GetLocalIpAddresses();
-
-void AddReferrerChainToEvent(const ReferrerChain& referrer_chain,
-                             base::DictValue& event);
-
-void AddFrameUrlChainToEvent(
-    const google::protobuf::RepeatedPtrField<std::string>& frame_url_chain,
-    base::DictValue& event);
 
 void MaybeTruncateLongUrls(
     ::chrome::cros::reporting::proto::Event& event_variant);

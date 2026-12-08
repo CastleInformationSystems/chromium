@@ -8,11 +8,13 @@
 
 #include "base/run_loop.h"
 #include "base/scoped_observation.h"
+#include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
+#include "chrome/browser/ui/immersive/immersive_mode_controller.h"
 #include "chrome/browser/ui/interaction/browser_elements.h"
+#include "chrome/browser/ui/tabs/organizer/organizer_panel_utils.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/browser/ui/views/frame/immersive_mode_controller.h"
 #include "chrome/browser/ui/views/frame/layout/browser_view_layout.h"
 #include "chrome/browser/ui/views/tabs/tab_strip.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
@@ -20,10 +22,10 @@
 #include "chrome/browser/ui/web_applications/test/web_app_browsertest_util.h"
 #include "chrome/browser/web_applications/test/os_integration_test_override_impl.h"
 #include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
+#include "chrome/common/chrome_features.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/test/browser_test.h"
-#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/views/test/views_test_utils.h"
@@ -81,10 +83,17 @@ class BrowserViewLayoutDelegateImplBrowsertest
     : public InteractiveBrowserTest,
       public testing::WithParamInterface<WindowState> {
  public:
-  BrowserViewLayoutDelegateImplBrowsertest() = default;
+  BrowserViewLayoutDelegateImplBrowsertest() {
+    // TODO(crbug.com/579025166): Update pixel test baselines for
+    // OrganizerPanel.
+    scoped_feature_list_.InitWithFeatures(
+        /*enabled_features=*/{},
+        /*disabled_features=*/{::features::kWebAppInstallDialog,
+                               organizer_panel::kOrganizerPanel});
+  }
   ~BrowserViewLayoutDelegateImplBrowsertest() override = default;
 
-  void ApplyWindowState(Browser* browser) {
+  void ApplyWindowState(BrowserWindowInterface* browser) {
     switch (GetParam()) {
       case WindowState::kNormal:
         break;
@@ -115,14 +124,15 @@ class BrowserViewLayoutDelegateImplBrowsertest
     InteractiveBrowserTest::TearDownOnMainThread();
   }
 
-  Browser* CreateAppBrowser() {
+  BrowserWindowInterface* CreateAppBrowser() {
     const GURL kAppUrl("https://test.com");
-    const auto app_id = web_app::test::InstallDummyWebApp(browser()->profile(),
-                                                          "App Name", kAppUrl);
-    return web_app::LaunchWebAppBrowser(browser()->profile(), app_id);
+    const auto app_id = web_app::test::InstallDummyWebApp(
+        browser()->GetProfile(), "App Name", kAppUrl);
+    return web_app::LaunchWebAppBrowser(browser()->GetProfile(), app_id);
   }
 
  private:
+  base::test::ScopedFeatureList scoped_feature_list_;
   web_app::OsIntegrationTestOverrideBlockingRegistration faked_os_integration_;
   std::unique_ptr<ImmersiveRevealedLock> immersive_mode_lock_;
 };
@@ -169,7 +179,7 @@ IN_PROC_BROWSER_TEST_P(BrowserViewLayoutDelegateImplBrowsertest,
                  bounds.set_x(0);
                  bounds.set_width(browser_view->width());
                }),
-      Screenshot(kBrowserViewElementId, "tabstrip_region", "6956029",
+      Screenshot(kBrowserViewElementId, "tabstrip_region", "7771971",
                  std::ref(bounds)));
 }
 
@@ -188,20 +198,19 @@ IN_PROC_BROWSER_TEST_P(BrowserViewLayoutDelegateImplBrowsertest,
   ApplyWindowState(app_browser);
 
   gfx::Rect bounds;
-  RunTestSequence(
-      InContext(
-          BrowserElements::From(app_browser)->GetContext(),
-          WaitForShow(kBrowserViewElementId),
-          WithView(kBrowserViewElementId,
-                   [&bounds](BrowserView* browser_view) {
-                     WebAppFrameToolbarView* const toolbar =
-                         browser_view->web_app_frame_toolbar_for_testing();
-                     toolbar->InvalidateLayout();
-                     views::test::RunScheduledLayout(browser_view);
-                     bounds = GetBoundsInWindow(toolbar);
-                     bounds.set_x(0);
-                     bounds.set_width(browser_view->width());
-                   }),
-          Screenshot(kBrowserViewElementId, "tabstrip_region", "6956029",
-                     std::ref(bounds))));
+  RunTestSequence(InContext(
+      BrowserElements::From(app_browser)->GetContext(),
+      WaitForShow(kBrowserViewElementId),
+      WithView(kBrowserViewElementId,
+               [&bounds](BrowserView* browser_view) {
+                 WebAppFrameToolbarView* const toolbar =
+                     browser_view->web_app_frame_toolbar_for_testing();
+                 toolbar->InvalidateLayout();
+                 views::test::RunScheduledLayout(browser_view);
+                 bounds = GetBoundsInWindow(toolbar);
+                 bounds.set_x(0);
+                 bounds.set_width(browser_view->width());
+               }),
+      Screenshot(kBrowserViewElementId, "tabstrip_region", "7771971",
+                 std::ref(bounds))));
 }

@@ -8,6 +8,7 @@
 #include "components/infobars/core/infobar.h"
 #include "components/infobars/core/infobar_manager.h"
 #include "ui/base/models/image_model.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/gfx/vector_icon_types.h"
 
@@ -77,7 +78,8 @@ bool InfoBarDelegate::ShouldExpire(const NavigationDetails& details) const {
          ((nav_entry_id_ != details.entry_id) || details.is_reload);
 }
 
-bool InfoBarDelegate::LinkClicked(WindowOpenDisposition disposition) {
+bool InfoBarDelegate::LinkClicked(
+    ui::mojom::WindowOpenDisposition disposition) {
   infobar()->owner()->OpenURL(GetLinkURL(), disposition);
   return false;
 }
@@ -106,11 +108,6 @@ const ConfirmInfoBarDelegate* InfoBarDelegate::AsConfirmInfoBarDelegate()
   return nullptr;
 }
 
-blocked_content::PopupBlockedInfoBarDelegate*
-InfoBarDelegate::AsPopupBlockedInfoBarDelegate() {
-  return nullptr;
-}
-
 ThemeInstalledInfoBarDelegate*
 InfoBarDelegate::AsThemePreviewInfobarDelegate() {
   return nullptr;
@@ -119,13 +116,6 @@ InfoBarDelegate::AsThemePreviewInfobarDelegate() {
 #if BUILDFLAG(IS_IOS)
 translate::TranslateInfoBarDelegate*
 InfoBarDelegate::AsTranslateInfoBarDelegate() {
-  return nullptr;
-}
-#endif
-
-#if BUILDFLAG(IS_ANDROID)
-offline_pages::OfflinePageInfoBarDelegate*
-InfoBarDelegate::AsOfflinePageInfoBarDelegate() {
   return nullptr;
 }
 #endif

@@ -5,6 +5,7 @@
 #include "chrome/browser/media/router/discovery/mdns/cast_media_sink_service_impl.h"
 
 #include <algorithm>
+#include <string_view>
 
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -56,7 +57,7 @@ MediaSinkInternal CreateCastSinkFromDialSink(
   return MediaSinkInternal(sink, extra_data);
 }
 
-std::string EnumToString(MediaRouterChannelError error) {
+std::string_view EnumToString(MediaRouterChannelError error) {
   switch (error) {
     case MediaRouterChannelError::UNKNOWN:
       return "UNKNOWN";
@@ -72,6 +73,8 @@ std::string EnumToString(MediaRouterChannelError error) {
       return "NETWORK";
     case MediaRouterChannelError::CONNECT_TIMEOUT:
       return "CONNECT_TIMEOUT";
+    case MediaRouterChannelError::PING_TIMEOUT:
+      return "PING_TIMEOUT";
     case MediaRouterChannelError::TOTAL_COUNT:
       NOTREACHED();
   }
@@ -83,7 +86,7 @@ MediaRouterChannelError RecordError(cast_channel::ChannelError channel_error,
 
   switch (channel_error) {
     // TODO(crbug.com/41345758): Add in errors for transient socket and timeout
-    // errors, but only after X number of occurences.
+    // errors, but only after X number of occurrences.
     case cast_channel::ChannelError::UNKNOWN:
       error_code = MediaRouterChannelError::UNKNOWN;
       break;
@@ -95,6 +98,9 @@ MediaRouterChannelError RecordError(cast_channel::ChannelError channel_error,
       break;
     case cast_channel::ChannelError::CONNECT_TIMEOUT:
       error_code = MediaRouterChannelError::CONNECT_TIMEOUT;
+      break;
+    case cast_channel::ChannelError::PING_TIMEOUT:
+      error_code = MediaRouterChannelError::PING_TIMEOUT;
       break;
     default:
       // Do nothing and let the standard launch failure issue surface.
@@ -150,11 +156,12 @@ MediaRouterChannelError RecordError(cast_channel::ChannelError channel_error,
 
 // Max allowed values
 constexpr int kMaxConnectTimeoutInSeconds = 30;
+constexpr int kMaxLivenessTimeoutInSeconds = 60;
 
 // Max failure count allowed for a Cast channel.
 constexpr int kMaxFailureCount = 100;
 
-bool IsNetworkIdUnknownOrDisconnected(const std::string& network_id) {
+bool IsNetworkIdUnknownOrDisconnected(std::string_view network_id) {
   return network_id == DiscoveryNetworkMonitor::kNetworkIdUnknown ||
          network_id == DiscoveryNetworkMonitor::kNetworkIdDisconnected;
 }
@@ -179,18 +186,18 @@ constexpr int CastMediaSinkServiceImpl::kMaxDialSinkFailureCount;
 
 // static
 MediaSink::Id CastMediaSinkServiceImpl::GetCastSinkIdFromDial(
-    const MediaSink::Id& dial_sink_id) {
-  DCHECK_EQ("dial:", dial_sink_id.substr(0, 5));
+    MediaSink::IdView dial_sink_id) {
+  CHECK(dial_sink_id.starts_with("dial:"), base::NotFatalUntil::M161);
   // Replace the "dial:" prefix with "cast:".
-  return "cast:" + dial_sink_id.substr(5);
+  return base::StrCat({"cast:", dial_sink_id.substr(5)});
 }
 
 // static
 MediaSink::Id CastMediaSinkServiceImpl::GetDialSinkIdFromCast(
-    const MediaSink::Id& cast_sink_id) {
-  DCHECK_EQ("cast:", cast_sink_id.substr(0, 5));
+    const MediaSink::IdView cast_sink_id) {
+  CHECK(cast_sink_id.starts_with("cast:"), base::NotFatalUntil::M161);
   // Replace the "cast:" prefix with "dial:".
-  return "dial:" + cast_sink_id.substr(5);
+  return base::StrCat({"dial:", cast_sink_id.substr(5)});
 }
 
 CastMediaSinkServiceImpl::CastMediaSinkServiceImpl(
@@ -207,8 +214,8 @@ CastMediaSinkServiceImpl::CastMediaSinkServiceImpl(
       task_runner_(cast_socket_service_->task_runner()),
       clock_(base::DefaultClock::GetInstance()) {
   DETACH_FROM_SEQUENCE(sequence_checker_);
-  DCHECK(cast_socket_service_);
-  DCHECK(network_monitor_);
+  CHECK(cast_socket_service_, base::NotFatalUntil::M161);
+  CHECK(network_monitor_, base::NotFatalUntil::M161);
 
   backoff_policy_ = {
       // Number of initial errors (in sequence) to ignore before going into
@@ -397,7 +404,7 @@ void CastMediaSinkServiceImpl::OnNetworksChanged(
   if (network_id == current_network_id_) {
     return;
   }
-  std::string last_network_id = current_network_id_;
+  std::string last_network_id = std::move(current_network_id_);
   current_network_id_ = network_id;
   dial_sink_failure_count_.clear();
   if (!IsNetworkIdUnknownOrDisconnected(last_network_id)) {
@@ -441,6 +448,7 @@ cast_channel::CastSocketOpenParams
 CastMediaSinkServiceImpl::CreateCastSocketOpenParams(
     const MediaSinkInternal& sink) {
   int connect_timeout_in_seconds = open_params_.connect_timeout_in_seconds;
+  int liveness_timeout_in_seconds = open_params_.liveness_timeout_in_seconds;
   int delta_in_seconds = open_params_.dynamic_timeout_delta_in_seconds;
 
   auto it = failure_count_map_.find(sink.sink().id());
@@ -449,10 +457,15 @@ CastMediaSinkServiceImpl::CreateCastSocketOpenParams(
     connect_timeout_in_seconds =
         std::min(connect_timeout_in_seconds + failure_count * delta_in_seconds,
                  kMaxConnectTimeoutInSeconds);
+    liveness_timeout_in_seconds =
+        std::min(liveness_timeout_in_seconds + failure_count * delta_in_seconds,
+                 kMaxLivenessTimeoutInSeconds);
   }
 
   return cast_channel::CastSocketOpenParams(
       sink.cast_data().ip_endpoint, base::Seconds(connect_timeout_in_seconds),
+      base::Seconds(liveness_timeout_in_seconds),
+      base::Seconds(open_params_.ping_interval_in_seconds),
       /*CastDeviceCapabilitySet*/ {});
 }
 
@@ -465,14 +478,16 @@ void CastMediaSinkServiceImpl::OpenChannel(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   const net::IPEndPoint& ip_endpoint = cast_sink.cast_data().ip_endpoint;
-  if (!allow_all_ips_ && ip_endpoint.address().IsPubliclyRoutable()) {
+  if (!allow_all_ips_ && (ip_endpoint.address().IsPubliclyRoutable() ||
+                          ip_endpoint.address().IsLoopback())) {
     LoggerList::GetInstance()->Log(
         LoggerImpl::Severity::kWarning, mojom::LogCategory::kDiscovery,
         kLoggerComponent,
         base::StrCat({"Did not open a channel to the IP endpoint: ",
-                      ip_endpoint.ToString(),
-                      " because it is publicly "
-                      "routable."}),
+                      ip_endpoint.ToString(), " because it is ",
+                      ip_endpoint.address().IsPubliclyRoutable()
+                          ? "publicly routable."
+                          : "a loopback address."}),
         cast_sink.sink().id(), "", "");
     if (callback) {
       std::move(callback).Run(false);
@@ -531,7 +546,8 @@ void CastMediaSinkServiceImpl::OpenChannel(
 
   cast_socket_service_->OpenSocket(
       base::BindRepeating([] {
-        DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+        CHECK_CURRENTLY_ON(content::BrowserThread::UI,
+                           base::NotFatalUntil::M161);
         return g_browser_process->system_network_context_manager()
             ->GetContext();
       }),
@@ -550,7 +566,7 @@ void CastMediaSinkServiceImpl::OnChannelOpened(
     cast_channel::CastSocketOpenParams open_params,
     cast_channel::CastSocket* socket) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(socket);
+  CHECK(socket, base::NotFatalUntil::M161);
 
   pending_for_open_ip_endpoints_.erase(cast_sink.cast_data().ip_endpoint);
   bool succeeded = socket->error_state() == cast_channel::ChannelError::NONE;
@@ -612,7 +628,7 @@ void CastMediaSinkServiceImpl::OnChannelOpenSucceeded(
     SinkSource sink_source,
     ChannelOpenedCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(socket);
+  CHECK(socket, base::NotFatalUntil::M161);
   CastAnalytics::RecordCastChannelConnectResult(
       MediaRouterChannelConnectResults::SUCCESS);
   CastSinkExtraData& extra_data = cast_sink.cast_data();

@@ -28,8 +28,8 @@
 #include "cc/metrics/frame_sequence_tracker.h"
 #include "cc/paint/element_id.h"
 #include "cc/trees/layer_tree_host.h"
-#include "cc/trees/layer_tree_host_client.h"
-#include "cc/trees/layer_tree_host_single_thread_client.h"
+#include "cc/trees/layer_tree_host_delegate.h"
+#include "cc/trees/layer_tree_host_single_thread_delegate.h"
 #include "cc/trees/paint_holding_reason.h"
 #include "cc/trees/property_tree.h"
 #include "components/viz/common/frame_sinks/begin_frame_args.h"
@@ -134,6 +134,9 @@ class COMPOSITOR_EXPORT ContextFactory {
 
   // Gets the frame sink manager host instance.
   virtual viz::HostFrameSinkManager* GetHostFrameSinkManager() = 0;
+
+  // Gets the task runner used by a compositor created with this factory.
+  virtual scoped_refptr<base::SingleThreadTaskRunner> GetCompositorTaskRunner();
 };
 
 // Factory object to create a ExternalBeginFrameControllerClient on demand.
@@ -152,18 +155,18 @@ class COMPOSITOR_EXPORT ExternalBeginFrameControllerClientFactory {
 // displayable form of pixels comprising a single widget's contents. It draws an
 // appropriately transformed texture for each transformed view in the widget's
 // view hierarchy.
-class COMPOSITOR_EXPORT Compositor : public base::PowerSuspendObserver,
-                                     public cc::LayerTreeHostClient,
-                                     public cc::LayerTreeHostSingleThreadClient,
-                                     public viz::HostFrameSinkClient,
-                                     public CompositorMetricsTrackerHost {
+class COMPOSITOR_EXPORT Compositor
+    : public base::PowerSuspendObserver,
+      public cc::LayerTreeHostDelegate,
+      public cc::LayerTreeHostSingleThreadDelegate,
+      public viz::HostFrameSinkClient,
+      public CompositorMetricsTrackerHost {
  public:
   Compositor(const viz::FrameSinkId& frame_sink_id,
              ui::ContextFactory* context_factory,
              scoped_refptr<base::SingleThreadTaskRunner> task_runner,
              bool enable_pixel_canvas,
              bool use_external_begin_frame_control = false,
-             bool force_software_compositor = false,
              bool enable_compositing_based_throttling = false,
              size_t memory_limit_when_visible_mb = 0);
 
@@ -230,17 +233,6 @@ class COMPOSITOR_EXPORT Compositor : public base::PowerSuspendObserver,
   // from changes to layer properties.
   void ScheduleRedrawRect(const gfx::Rect& damage_rect);
 
-#if BUILDFLAG(IS_WIN)
-  // Until this is called with |should| true then both DisableSwapUntilResize()
-  // and ReenableSwap() do nothing.
-  void SetShouldDisableSwapUntilResize(bool should);
-
-  // Attempts to immediately swap a frame with the current size if possible,
-  // then disables swapping on this surface until it is resized.
-  void DisableSwapUntilResize();
-  void ReenableSwap();
-#endif
-
   // Sets the compositor's device scale factor and size.
   void SetScaleAndSize(float scale,
                        const gfx::Size& size_in_pixel,
@@ -255,6 +247,8 @@ class COMPOSITOR_EXPORT Compositor : public base::PowerSuspendObserver,
   // Set the current CGDirectDisplayID and update the private client.
   void SetVSyncDisplayID(const int64_t display_id);
   int64_t display_id() const;
+
+  void UpdateRefreshRate(float refresh_rate);
 #endif
 
   const gfx::DisplayColorSpaces& display_color_spaces() const {
@@ -320,14 +314,6 @@ class COMPOSITOR_EXPORT Compositor : public base::PowerSuspendObserver,
   gfx::AcceleratedWidget ReleaseAcceleratedWidget();
   gfx::AcceleratedWidget widget() const;
 
-  // This flag is used to force a compositor into software compositing even tho
-  // in general chrome is using gpu compositing. This allows the compositor to
-  // be created without a gpu context, and does not go through the gpu path at
-  // all. This flag can not be used with a compositor that embeds any external
-  // content via a SurfaceLayer, as they would not agree on what compositing
-  // mode to use for resources, but may be used eg for tooltip windows.
-  bool force_software_compositor() { return force_software_compositor_; }
-
   // Returns the main thread task runner this compositor uses. Users of the
   // compositor generally shouldn't use this.
   scoped_refptr<base::SingleThreadTaskRunner> task_runner() const {
@@ -380,7 +366,6 @@ class COMPOSITOR_EXPORT Compositor : public base::PowerSuspendObserver,
 #else
   void IssueExternalBeginFrame(
       const viz::BeginFrameArgs& args,
-      bool force,
       base::OnceCallback<void(const viz::BeginFrameAck&)> callback);
 #endif
 
@@ -396,15 +381,11 @@ class COMPOSITOR_EXPORT Compositor : public base::PowerSuspendObserver,
   GetScopedEventMetricsMonitor(
       cc::EventsMetricsManager::ScopedMonitor::DoneCallback done_callback);
 
-  // LayerTreeHostClient implementation.
+  // LayerTreeHostDelegate implementation.
   void WillBeginMainFrame() override {}
-  void WillBeginImplCommit() override {}
   void DidBeginMainFrame() override;
   void OnDeferMainFrameUpdatesChanged(bool) override {}
-  void OnDeferCommitsChanged(
-      bool,
-      cc::PaintHoldingReason,
-      std::optional<cc::PaintHoldingCommitTrigger>) override {}
+  void OnDeferCommitsChanged(bool, cc::PaintHoldingReason) override {}
   void OnCommitRequested() override {}
   void WillUpdateLayers() override {}
   void DidUpdateLayers() override;
@@ -415,6 +396,8 @@ class COMPOSITOR_EXPORT Compositor : public base::PowerSuspendObserver,
   void ApplyViewportChanges(const cc::ApplyViewportChangesArgs& args) override {
   }
   void UpdateCompositorScrollState(
+      const cc::CompositorCommitData& commit_data) override {}
+  void UpdateAnimatedImageState(
       const cc::CompositorCommitData& commit_data) override {}
   void RequestNewLayerTreeFrameSink() override;
   void DidInitializeLayerTreeFrameSink() override {}
@@ -442,7 +425,7 @@ class COMPOSITOR_EXPORT Compositor : public base::PowerSuspendObserver,
       base::TimeDelta first_scroll_delay,
       base::TimeTicks first_scroll_timestamp) override {}
 
-  // cc::LayerTreeHostSingleThreadClient implementation.
+  // cc::LayerTreeHostSingleThreadDelegate implementation.
   void DidSubmitCompositorFrame() override;
   void DidLoseLayerTreeFrameSink() override {}
   void FrameIntervalUpdated(base::TimeDelta interval) override;
@@ -553,14 +536,20 @@ class COMPOSITOR_EXPORT Compositor : public base::PowerSuspendObserver,
   const cc::PropertyTrees* property_trees() const;
 
   ExternalBeginFrameControllerClientFactory*
-  external_begin_frame_controler_client_factory() {
-    return external_begin_frame_controler_client_factory_.get();
+  external_begin_frame_controller_client_factory() {
+    return external_begin_frame_controller_client_factory_.get();
   }
 
   void SetExternalBeginFrameControllerClientFactory(
       ExternalBeginFrameControllerClientFactory* factory) {
-    external_begin_frame_controler_client_factory_ = factory;
+    external_begin_frame_controller_client_factory_ = factory;
   }
+
+  // Sets wait_for_all_frame_sinks in RootCompositorFrameSinkParams.
+  void set_wait_for_all_frame_sinks(bool wait) {
+    wait_for_all_frame_sinks_ = wait;
+  }
+  bool wait_for_all_frame_sinks() const { return wait_for_all_frame_sinks_; }
 
   // TODO(crbug.com/389771428) - Right now the local property tree is
   // an incomplete thing that only partially matches the one the LayerTreeHost
@@ -606,8 +595,9 @@ class COMPOSITOR_EXPORT Compositor : public base::PowerSuspendObserver,
   mojo::AssociatedRemote<viz::mojom::DisplayPrivate> display_private_;
   mojo::AssociatedRemote<viz::mojom::ExternalBeginFrameController>
       external_begin_frame_controller_;
-  raw_ptr<ExternalBeginFrameControllerClientFactory, DanglingUntriaged>
-      external_begin_frame_controler_client_factory_;
+  raw_ptr<ExternalBeginFrameControllerClientFactory>
+      external_begin_frame_controller_client_factory_;
+  bool wait_for_all_frame_sinks_ = true;
 
   // Used to hold on to IssueExternalBeginFrame(NoAck) arguments if
   // |external_begin_frame_controller_| isn't ready yet.
@@ -617,12 +607,10 @@ class COMPOSITOR_EXPORT Compositor : public base::PowerSuspendObserver,
   struct PendingBeginFrameArgs {
     PendingBeginFrameArgs(
         const viz::BeginFrameArgs& args,
-        bool force,
         base::OnceCallback<void(const viz::BeginFrameAck&)> callback);
     ~PendingBeginFrameArgs();
 
     const viz::BeginFrameArgs args;
-    const bool force;
     base::OnceCallback<void(const viz::BeginFrameAck&)> callback;
   };
 #endif
@@ -679,7 +667,6 @@ class COMPOSITOR_EXPORT Compositor : public base::PowerSuspendObserver,
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
   const bool use_external_begin_frame_control_;
-  const bool force_software_compositor_;
 
   // The device scale factor of the monitor that this compositor is compositing
   // layers on.
@@ -700,13 +687,6 @@ class COMPOSITOR_EXPORT Compositor : public base::PowerSuspendObserver,
   CompositorLockManager lock_manager_;
 
   std::unique_ptr<ScrollInputHandler> scroll_input_handler_;
-
-#if BUILDFLAG(IS_WIN)
-  bool should_disable_swap_until_resize_ = false;
-#endif
-
-  // Set in DisableSwapUntilResize and reset when a resize happens.
-  bool disabled_swap_until_resize_ = false;
 
   bool animations_are_enabled_ = true;
 

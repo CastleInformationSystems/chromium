@@ -52,7 +52,6 @@
 #include "net/cookies/cookie_inclusion_status.h"
 #include "net/cookies/cookie_monster.h"
 #include "net/cookies/cookie_setting_override.h"
-#include "net/first_party_sets/first_party_set_metadata.h"
 #include "net/http/http_auth_handler_factory.h"
 #include "net/http/transport_security_state.h"
 #include "net/log/file_net_log_observer.h"
@@ -78,6 +77,15 @@ namespace {
 // clashing with previous feature flag that was rolled back in
 // https://crrev.com/c/6458938.
 BASE_FEATURE(kEnableZstd, "EnableZstdV2", base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Converts a network-quality observation TimeTicks into milliseconds since the
+// Unix epoch (the value exposed through the Cronet API) by anchoring both
+// clocks to the current instant.
+int64_t TimeTicksToMillisecondsSinceUnixEpoch(const base::TimeTicks& ticks) {
+  return (base::Time::Now() - (base::TimeTicks::Now() - ticks) -
+          base::Time::UnixEpoch())
+      .InMilliseconds();
+}
 
 // This class wraps a NetLog that also contains network change events.
 class NetLogWithNetworkChangeEvents {
@@ -134,7 +142,6 @@ class BasicNetworkDelegate : public net::NetworkDelegateImpl {
   // net::NetworkDelegate implementation.
   bool OnAnnotateAndMoveUserBlockedCookies(
       const net::URLRequest& request,
-      const net::FirstPartySetMetadata& first_party_set_metadata,
       net::CookieAccessResultList& maybe_included_cookies,
       net::CookieAccessResultList& excluded_cookies) override {
     // Disallow sending cookies by default.
@@ -148,7 +155,6 @@ class BasicNetworkDelegate : public net::NetworkDelegateImpl {
       const net::URLRequest& request,
       const net::CanonicalCookie& cookie,
       net::CookieOptions* options,
-      const net::FirstPartySetMetadata& first_party_set_metadata,
       net::CookieInclusionStatus* inclusion_status) override {
     // Disallow saving cookies by default.
     return false;
@@ -206,6 +212,8 @@ bool IsNetworkNoLongerConnected(net::handles::NetworkHandle network) {
 
 namespace cronet {
 
+BASE_FEATURE(kCronetUseMultiNetworkV2, base::FEATURE_DISABLED_BY_DEFAULT);
+
 CronetContext::CronetContext(
     std::unique_ptr<URLRequestContextConfig> context_config,
     std::unique_ptr<Callback> callback,
@@ -259,8 +267,10 @@ CronetContext::NetworkTasks::~NetworkTasks() {
     network_quality_estimator_->RemoveRTTAndThroughputEstimatesObserver(this);
   }
 
-  if (net::NetworkChangeNotifier::AreNetworkHandlesSupported())
+  if (!CronetContext::use_multi_network_v2() &&
+      net::NetworkChangeNotifier::AreNetworkHandlesSupported()) {
     net::NetworkChangeNotifier::RemoveNetworkObserver(this);
+  }
 }
 
 void CronetContext::InitRequestContextOnInitThread() {
@@ -537,8 +547,10 @@ void CronetContext::NetworkTasks::Initialize(
       BuildDefaultURLRequestContext(std::move(proxy_config_service));
   default_context_ = contexts_[default_network].get();
 
-  if (net::NetworkChangeNotifier::AreNetworkHandlesSupported())
+  if (!CronetContext::use_multi_network_v2() &&
+      net::NetworkChangeNotifier::AreNetworkHandlesSupported()) {
     net::NetworkChangeNotifier::AddNetworkObserver(this);
+  }
 
   callback_->OnInitNetworkThread();
   is_default_context_initialized_ = true;
@@ -563,6 +575,7 @@ net::URLRequestContext* CronetContext::NetworkTasks::GetURLRequestContext(
   if (network == net::handles::kInvalidNetworkHandle)
     return default_context_;
 
+  CHECK(!CronetContext::use_multi_network_v2());
   // Non-default contexts are created on the fly.
   if (contexts_.find(network) == contexts_.end())
     contexts_[network] = BuildNetworkBoundURLRequestContext(network);
@@ -572,6 +585,7 @@ net::URLRequestContext* CronetContext::NetworkTasks::GetURLRequestContext(
 void CronetContext::NetworkTasks::MaybeDestroyURLRequestContext(
     net::handles::NetworkHandle network) {
   DCHECK_CALLED_ON_VALID_THREAD(network_thread_checker_);
+  CHECK(!CronetContext::use_multi_network_v2());
 
   // Default network context is never deleted.
   if (network == net::handles::kInvalidNetworkHandle)
@@ -715,6 +729,8 @@ void CronetContext::FlushWritePropertiesForTesting() {
 void CronetContext::MaybeDestroyURLRequestContext(
     net::handles::NetworkHandle network) {
   DCHECK(IsOnNetworkThread());
+  CHECK(!CronetContext::use_multi_network_v2());
+
   network_tasks_->MaybeDestroyURLRequestContext(network);
 }
 
@@ -762,8 +778,7 @@ void CronetContext::NetworkTasks::OnRTTObservation(
   DCHECK_CALLED_ON_VALID_THREAD(network_thread_checker_);
 
   callback_->OnRTTObservation(
-      rtt_ms, (timestamp - base::TimeTicks::UnixEpoch()).InMilliseconds(),
-      source);
+      rtt_ms, TimeTicksToMillisecondsSinceUnixEpoch(timestamp), source);
 }
 
 void CronetContext::NetworkTasks::OnThroughputObservation(
@@ -773,13 +788,14 @@ void CronetContext::NetworkTasks::OnThroughputObservation(
   DCHECK_CALLED_ON_VALID_THREAD(network_thread_checker_);
 
   callback_->OnThroughputObservation(
-      throughput_kbps,
-      (timestamp - base::TimeTicks::UnixEpoch()).InMilliseconds(), source);
+      throughput_kbps, TimeTicksToMillisecondsSinceUnixEpoch(timestamp),
+      source);
 }
 
 void CronetContext::NetworkTasks::OnNetworkDisconnected(
     net::handles::NetworkHandle network) {
   DCHECK_CALLED_ON_VALID_THREAD(network_thread_checker_);
+  CHECK(!CronetContext::use_multi_network_v2());
 
   auto it = contexts_.find(network);
   if (it == contexts_.end()) {

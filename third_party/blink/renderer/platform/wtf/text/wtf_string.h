@@ -28,6 +28,7 @@
 
 #include <array>
 #include <iosfwd>
+#include <optional>
 #include <string_view>
 #include <type_traits>
 
@@ -36,7 +37,6 @@
 #include "base/strings/string_view_util.h"
 #include "build/build_config.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
-#include "third_party/blink/renderer/platform/wtf/text/integer_to_string_conversion.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_impl.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_view.h"
 #include "third_party/blink/renderer/platform/wtf/wtf_export.h"
@@ -57,10 +57,18 @@ class WTF_EXPORT String {
   USING_FAST_MALLOC(String);
 
  public:
-  using size_type = string_size_t;
+  using size_type = wtf_size_t;
   static constexpr size_type npos = kNotFound;
 
   // Factories ------------------------------------------------------
+
+  // Compile-time ASCII string literal backed directly by a read-only .rodata
+  // StringImpl with precomputed hash and ASCII flags, requiring zero heap
+  // allocation and zero reference counting.
+  template <StaticStringLiteral Str>
+  [[nodiscard]] static constexpr String FromLiteral() {
+    return String(StaticAsciiLiteral<Str>::Impl(), StaticImplTag{});
+  }
 
   // Returns an uninitialized string. The characters needs to be written
   // into the buffer returned in `data` before the returned string is used.
@@ -74,24 +82,31 @@ class WTF_EXPORT String {
     return StringImpl::CreateUninitialized(length, data);
   }
 
+  // Creates an 8-bit string from a 16-bit source by copying characters.
+  // All characters in the source must be Latin-1 (<= 0xFF).
+  // If the source contains characters > 0xFF, it crashes in debug builds,
+  // and yields undefined or platform-dependent results in release builds.
   [[nodiscard]] static String Make8BitFrom16BitSource(base::span<const UChar>);
+  // Creates a 16-bit string from an 8-bit source by copying characters.
   [[nodiscard]] static String Make16BitFrom8BitSource(base::span<const LChar>);
 
-  // String::FromUTF8 will return a null string if
+  // String::FromUtf8 will return a null string if
   // the input data contains invalid UTF-8 sequences.
   // Does not strip BOMs.
-  [[nodiscard]] static String FromUTF8(base::span<const uint8_t>);
-  [[nodiscard]] static String FromUTF8(const char* s);
-  [[nodiscard]] static String FromUTF8(std::string_view s) {
-    return FromUTF8(base::as_byte_span(s));
+  [[nodiscard]] static String FromUtf8(base::span<const uint8_t>);
+  [[nodiscard]] static String FromUtf8(std::string_view s) {
+    // Not `base::as_byte_span(s)`: that is generic and costs several
+    // milliseconds of compile time in every file that includes this header.
+    return FromUtf8(base::as_bytes(base::span<const char>(s)));
   }
 
   // Tries to convert the passed in string to UTF-8, but will fall back to
   // Latin-1 if the string is not valid UTF-8.
-  [[nodiscard]] static String FromUTF8WithLatin1Fallback(
+  [[nodiscard]] static String FromUtf8WithLatin1Fallback(
       base::span<const uint8_t>);
-  [[nodiscard]] static String FromUTF8WithLatin1Fallback(std::string_view s) {
-    return FromUTF8WithLatin1Fallback(base::as_byte_span(s));
+  [[nodiscard]] static String FromUtf8WithLatin1Fallback(std::string_view s) {
+    return FromUtf8WithLatin1Fallback(
+        base::as_bytes(base::span<const char>(s)));
   }
 
   template <typename CharType>
@@ -102,32 +117,39 @@ class WTF_EXPORT String {
     return String(buffer.Release());
   }
 
-  template <typename IntegerType>
-  static String Number(IntegerType number) {
-    IntegerToStringConverter<IntegerType> converter(number);
-    return StringImpl::Create(converter.Span());
-  }
-
-  static String Boolean(bool value) { return String(value ? "true" : "false"); }
-
+  static String Boolean(bool value);
+  // Serialize an integer value.
+  [[nodiscard]] static String Number(int value);
+  // Serialize an integer value.
+  [[nodiscard]] static String Number(unsigned value);
+  // Serialize an integer value.
+  [[nodiscard]] static String Number(long value);
+  // Serialize an integer value.
+  [[nodiscard]] static String Number(unsigned long value);
+  // Serialize an integer value.
+  [[nodiscard]] static String Number(long long value);
+  // Serialize an integer value.
+  [[nodiscard]] static String Number(unsigned long long value);
   [[nodiscard]] static String Number(float);
 
-  [[nodiscard]] static String Number(double, unsigned precision = 6);
+  [[nodiscard]] static String Number(double, wtf_size_t precision = 6);
 
   // Number to String conversion following the ECMAScript definition.
-  [[nodiscard]] static String NumberToStringECMAScript(double);
-  [[nodiscard]] static String NumberToStringFixedWidth(double,
-                                                       unsigned decimal_places);
+  [[nodiscard]] static String NumberToStringEcmaScript(double);
+  [[nodiscard]] static String NumberToStringFixedWidth(
+      double,
+      wtf_size_t decimal_places);
 
-  // Takes a printf format and args and prints into a String.
-  // This function supports Latin-1 characters only.
-  [[nodiscard]] PRINTF_FORMAT(1, 2) static String
-      Format(const char* format, ...);
+  // Serializes an unsigned 64-bit integer in hex. This adds no padding,
+  // uses lowercase letters for a-f, and adds no "0x" prefix.
+  //
+  // For example, 266 becomes "10a", and 0 becomes "0".
+  [[nodiscard]] static String HexNumber(uint64_t value);
 
   // [string.cons] --------------------------------------------------
 
   // Construct a null string, distinguishable from an empty string.
-  String() = default;
+  constexpr String() = default;
 
   // Construct a string with UTF-16 data.
   explicit String(base::span<const UChar> utf16_data);
@@ -149,7 +171,7 @@ class WTF_EXPORT String {
   explicit String(base::span<const LChar> latin1_data);
   explicit String(base::span<const char> latin1_data)
       : String(base::as_bytes(latin1_data)) {}
-  explicit String(const std::string& s) : String(base::as_byte_span(s)) {}
+  explicit String(const std::string& s) : String(base::span<const char>(s)) {}
 
   // Construct a string with latin1 data, from a null-terminated source. The
   // `LChar` constructor is explicit to avoid misinterpreting byte arrays.
@@ -165,6 +187,9 @@ class WTF_EXPORT String {
   // Construct a string referencing an existing StringImpl.
   String(StringImpl* impl) : impl_(impl) {}
   String(scoped_refptr<StringImpl> impl) : impl_(std::move(impl)) {}
+  struct StaticImplTag {};
+  constexpr String(const StringImpl* static_impl, StaticImplTag)
+      : impl_(static_impl, StringImplRef::StaticImplTag{}) {}
 
   // Copying a String is a relatively inexpensive, since the underlying data is
   // immutable and refcounted.
@@ -178,8 +203,17 @@ class WTF_EXPORT String {
 
   // `begin()` and `end()` return iterators for `UChar32`, neither `UChar` nor
   // `LChar`. If you'd like to iterate code units, use `[]` and `length()`.
-  CodePointIterator begin() const;
-  CodePointIterator end() const;
+  // Templated with a trailing return type so SFINAE cleanly excludes `begin()`
+  // (e.g. in `std::begin` / `perfetto::WriteIntoTracedValue`) when
+  // `CodePointIterator` is only forward-declared.
+  template <typename Iterator = CodePointIterator>
+  auto begin() const -> decltype(Iterator(*this)) {
+    return Iterator(*this);
+  }
+  template <typename Iterator = CodePointIterator>
+  auto end() const -> decltype(Iterator::End(*this)) {
+    return Iterator::End(*this);
+  }
 
   // [string.capacity] ----------------------------------------------
 
@@ -192,8 +226,8 @@ class WTF_EXPORT String {
 
   bool empty() const { return !impl_ || !impl_->length(); }
 
-  explicit operator bool() const { return !IsNull(); }
-  bool IsNull() const { return !impl_; }
+  constexpr explicit operator bool() const { return !IsNull(); }
+  constexpr bool IsNull() const { return !impl_; }
 
   size_t CharactersSizeInBytes() const {
     return impl_ ? impl_->CharactersSizeInBytes() : 0;
@@ -207,15 +241,51 @@ class WTF_EXPORT String {
     if (!impl_ || index >= impl_->length()) {
       return 0;
     }
-    return (*impl_)[index];
+    // SAFETY: index checked against length above.
+    return UNSAFE_BUFFERS((*impl_)[index]);
   }
 
   // Returns the Unicode code point starting at the specified offset of this
-  // string. If the offset points an unpaired surrogate, this function returns
-  // 0.
-  UChar32 CharacterStartingAt(size_type) const;
+  // string.
+  //
+  // If the offset points to an unpaired surrogate, this function returns the
+  // surrogate code unit as is. If you'd like to check such surrogates, use
+  // U_IS_SURROGATE() defined in unicode/utf.h.
+  // If `i` is out of bounds, it crashes by CHECK().
+  //
+  // CodePointAt() is slightly faster than CodePointAtOrZero().
+  UChar32 CodePointAt(size_type i) const;
+
+  // Returns the Unicode code point starting at the specified offset of this
+  // string.
+  //
+  // If the offset points to an unpaired surrogate or `i` is out of bounds,
+  // this function returns 0.
+  UChar32 CodePointAtOrZero(size_type i) const;
+
+  // Returns the Unicode code point ending with text[i - 1]. That is to say,
+  //  - Returns a code point computed from text[i - 2] and text[i - 1] if i-1 is
+  //    greater than start_offset and text[i - 2] is a leading surrogate and
+  //    text[i - 1] is a trailing surrogate.
+  //  - Otherwise, text[i - 1] is returned.
+  //
+  // `i` argument is updated to point the first code unit of the read character.
+  // `start_offset` should be smaller than `i`.
+  UChar32 CodePointAtAndPrevious(size_type start_offset, size_type& i) const;
+
+  // Returns the Unicode code point starting at the specified offset of this
+  // string. `i` argument is updated to point the next of the read character.
+  UChar32 CodePointAtAndNext(size_type& i) const;
 
   // [string.modifiers] ---------------------------------------------
+
+  // Removes `len` code units starting at `pos` from this string.
+  // If `pos` is greater than the string length, it crashes.
+  // If `len` exceeds the length from `pos` to the end of the string, the
+  // part from `pos` to the end is removed.
+  //
+  // This function returns a reference to `this` string.
+  String& erase(size_type pos, size_type len = npos);
 
   String& replace(size_type index,
                   size_type length_to_replace,
@@ -261,18 +331,16 @@ class WTF_EXPORT String {
     }
   }
 
-  void Truncate(size_type length);
-  void Remove(size_type start, size_type length = 1);
-
   // [string.operations] --------------------------------------------
 
   bool Is8Bit() const { return impl_->Is8Bit(); }
   void Ensure16Bit();
 
-  StringImpl* Impl() const { return impl_.get(); }
+  constexpr StringImpl* Impl() const { return impl_.get(); }
   scoped_refptr<StringImpl> ReleaseImpl() { return std::move(impl_); }
 
-  // Prefer Span8() and Span16() to Characters8() and Characters16().
+  // Returns an LChar span of the underlying representation of the string.
+  // This function must only be called on 8-bit strings.
   base::span<const LChar> Span8() const {
     if (!impl_)
       return {};
@@ -280,6 +348,8 @@ class WTF_EXPORT String {
     return impl_->Span8();
   }
 
+  // Returns an UChar span of the underlying representation of the string.
+  // This function must only be called on 16-bit strings.
   base::span<const UChar> Span16() const {
     if (!impl_)
       return {};
@@ -287,6 +357,8 @@ class WTF_EXPORT String {
     return impl_->Span16();
   }
 
+  // Returns a uint16_t span of the underlying representation of the string.
+  // This function must only be called on 16-bit strings.
   base::span<const uint16_t> SpanUint16() const {
     if (!impl_) {
       return {};
@@ -305,23 +377,15 @@ class WTF_EXPORT String {
     return impl_->RawByteSpan();
   }
 
-  // Use Span8() instead.
-  UNSAFE_BUFFER_USAGE const LChar* Characters8() const {
-    if (!impl_)
-      return nullptr;
-    DCHECK(impl_->Is8Bit());
-    return impl_->Characters8();
-  }
-
-  // Use Span16() instead.
-  UNSAFE_BUFFER_USAGE const UChar* Characters16() const {
-    if (!impl_)
-      return nullptr;
-    DCHECK(!impl_->Is8Bit());
-    return impl_->Characters16();
-  }
-
+  // Returns a std::string containing the characters of this string.
+  // Printable ASCII characters (0x20 to 0x7F) and the null character (0x00)
+  // are preserved. Characters outside of this range (including control
+  // characters and non-ASCII characters) are converted to '?'.
   [[nodiscard]] std::string Ascii() const;
+
+  // Returns a std::string containing the characters of this string encoded as
+  // Latin-1. Characters in the Latin-1 range (0x00 to 0xFF) are preserved.
+  // Characters outside of this range (U+0100 and above) are converted to '?'.
   [[nodiscard]] std::string Latin1() const;
   [[nodiscard]] std::string Utf8(
       Utf8ConversionMode mode = Utf8ConversionMode::kLenient) const {
@@ -420,13 +484,11 @@ class WTF_EXPORT String {
   // string. If `len` exceeds the length from `pos` to the end of the string,
   // the substring from `pos` to the end is returned.
   //
-  // This method exists for historical reasons. For compatibility with
-  // `std::string::substr`, consider using the `substr()` method.
-  [[nodiscard]] String Substring(size_type pos, size_type len = npos) const;
-  [[nodiscard]] String Left(size_type len) const { return Substring(0, len); }
-  [[nodiscard]] String Right(size_type len) const {
-    return Substring(length() - len, len);
-  }
+  // This method is deprecated. Use `str.substr(pos, len)` if `pos` is
+  // guaranteed to be <= `str.length()`. If `pos` might be greater than
+  // `str.length()`, use `str.substr(std::min(pos, str.length()), len)`.
+  [[nodiscard]] String DeprecatedSubstring(size_type pos,
+                                           size_type len = npos) const;
 
   bool starts_with(const StringView& prefix) const {
     return impl_ ? impl_->StartsWith(prefix) : prefix.empty();
@@ -487,7 +549,7 @@ class WTF_EXPORT String {
     return !impl_ || impl_->ContainsOnlyWhitespaceOrEmpty();
   }
 
-  template <bool isSpecialCharacter(UChar)>
+  template <bool (*is_special_character)(UChar)>
   bool IsAllSpecialCharacters() const;
 
   // Functions creating new string(s) from `this` string ------------
@@ -497,15 +559,15 @@ class WTF_EXPORT String {
   // for U+212A is 'k'.
   // This function is rarely used to implement web platform features. See
   // crbug.com/627682.
-  // This function is deprecated. We should use LowerASCII() or CaseMap.
+  // This function is deprecated. We should use ToAsciiLower() or CaseMap.
   [[nodiscard]] String DeprecatedLower() const;
 
   // Returns a lowercase version of the string.
   // This function converts ASCII characters only.
-  [[nodiscard]] String LowerASCII() const;
+  [[nodiscard]] String ToAsciiLower() const;
   // Returns a uppercase version of the string.
   // This function converts ASCII characters only.
-  [[nodiscard]] String UpperASCII() const;
+  [[nodiscard]] String ToAsciiUpper() const;
 
   // Returns the length of the string after stripping white spaces.
   // This is equivalent (minus the allocation overhead) of doing:
@@ -528,16 +590,34 @@ class WTF_EXPORT String {
   // This function copies the content of the string. Please consider if
   // StringView::Split() is applicable.
   //
-  // `StringView("a, , b").Split(", ")` produces ["a", "", "b"], and
-  // `StringView("").Split(",")` produces [""].
+  // `String("a, , b").Split(", ")` produces ["a", "", "b"], and
+  // `String("").Split(",")` produces [""].
   Vector<String> Split(const StringView& separator) const;
   // Returns a list of substrings of `this`, separated by `separator`.
   // This function copies the content of the string. Please consider if
   // StringView::Split() is applicable.
   //
-  // `StringView("a,,b").Split(',')` produces ["a", "", "b"], and
-  // `StringView("").Split(',')` produces [""].
+  // `String("a,,b").Split(',')` produces ["a", "", "b"], and
+  // `String("").Split(',')` produces [""].
   Vector<String> Split(UChar separator) const;
+
+  // Returns a list of substrings of `this`, separated by the positions where
+  // `finder` returns a length.
+  //
+  // `finder` should be a callable object that takes `StringView` and
+  // `size_type` and returns the length of the separator if the specified offset
+  // points to a separator, or std::nullopt otherwise.
+  template <typename Finder>
+    requires requires(Finder finder, const StringView& s, size_type pos) {
+      requires std::is_same_v<decltype(finder(s, pos)),
+                              std::optional<size_type>>;
+    }
+  Vector<String> Split(Finder finder) const {
+    return internal::SplitByFinder<String, Finder,
+                                   /* allow_empty_entries */ true>(*this,
+                                                                   finder);
+  }
+
   // Returns a list of substrings of `this`, separated by `separator`.
   // This doesn't produce empty substrings.
   // This function copies the content of the string. Please consider if
@@ -546,6 +626,23 @@ class WTF_EXPORT String {
   // `String(" a  b").SplitSkippingEmpty(' ')` produces ["a", "b"], and
   // `String("").SplitSkippingEmpty(',')` produces an empty list.
   Vector<String> SplitSkippingEmpty(UChar separator) const;
+
+  // Returns a list of substrings of `this`, separated by the positions where
+  // `finder` returns a length. This doesn't produce empty substrings.
+  //
+  // `finder` should be a callable object that takes `StringView` and
+  // `size_type` and returns the length of the separator if the specified offset
+  // points to a separator, or std::nullopt otherwise.
+  template <typename Finder>
+    requires requires(Finder finder, const StringView& s, size_type pos) {
+      requires std::is_same_v<decltype(finder(s, pos)),
+                              std::optional<size_type>>;
+    }
+  Vector<String> SplitSkippingEmpty(Finder finder) const {
+    return internal::SplitByFinder<String, Finder,
+                                   /* allow_empty_entries */ false>(*this,
+                                                                    finder);
+  }
 
 #ifdef __OBJC__
   String(NSString*);
@@ -574,7 +671,31 @@ class WTF_EXPORT String {
  private:
   friend struct HashTraits<String>;
 
-  scoped_refptr<StringImpl> impl_;
+  // Wrapper around `scoped_refptr<StringImpl>` that provides `constexpr`
+  // accessors (`get()` and `operator bool()`) via `scoped_refptr`'s protected
+  // `ptr_` member so `String` and `AtomicString` can be used in `constexpr` /
+  // `constinit` contexts.
+  class TRIVIAL_ABI StringImplRef : public scoped_refptr<StringImpl> {
+   public:
+    using scoped_refptr<StringImpl>::scoped_refptr;
+    using scoped_refptr<StringImpl>::operator=;
+    constexpr StringImplRef() = default;
+    StringImplRef(scoped_refptr<StringImpl>&& other) noexcept
+        : scoped_refptr<StringImpl>(std::move(other)) {}
+    StringImplRef(const StringImplRef&) = default;
+    StringImplRef& operator=(const StringImplRef&) = default;
+    StringImplRef(StringImplRef&&) noexcept = default;
+    StringImplRef& operator=(StringImplRef&&) = default;
+
+    struct StaticImplTag {};
+    constexpr StringImplRef(const StringImpl* static_impl, StaticImplTag) {
+      this->ptr_ = const_cast<StringImpl*>(static_impl);
+    }
+    constexpr StringImpl* get() const { return this->ptr_; }
+    constexpr explicit operator bool() const { return this->ptr_ != nullptr; }
+  };
+
+  StringImplRef impl_;
 };
 
 #undef DISPATCH_CASE_OP
@@ -601,28 +722,13 @@ inline void swap(String& a, String& b) {
 
 // Definitions of string operations
 
-template <wtf_size_t inlineCapacity>
-String::String(const Vector<UChar, inlineCapacity>& vector)
+inline String String::Boolean(bool value) {
+  return value ? String::FromLiteral<"true">() : String::FromLiteral<"false">();
+}
+
+template <wtf_size_t kInlineCapacity>
+String::String(const Vector<UChar, kInlineCapacity>& vector)
     : impl_(vector.size() ? StringImpl::Create(vector) : StringImpl::empty_) {}
-
-inline bool String::ContainsOnlyLatin1OrEmpty() const {
-  if (empty())
-    return true;
-
-  if (Is8Bit())
-    return true;
-
-  return std::ranges::all_of(Span16(), [](UChar ch) { return ch < 0x0100; });
-}
-
-#ifdef __OBJC__
-// This is for situations in WebKit where the long standing behavior has been
-// "nil if empty", so we try to maintain longstanding behavior for the sake of
-// entrenched clients
-inline NSString* NsStringNilIfEmpty(const String& str) {
-  return str.empty() ? nil : (NSString*)str;
-}
-#endif
 
 // Compare strings using code units, matching Javascript string ordering.  See
 // https://infra.spec.whatwg.org/#code-unit-less-than.
@@ -632,16 +738,9 @@ inline bool CodeUnitCompareLessThan(const String& a, const String& b) {
   return CodeUnitCompare(a.Impl(), b.Impl()) < 0;
 }
 
-WTF_EXPORT int CodeUnitCompareIgnoringASCIICase(const String&, const char*);
-
-inline bool CodeUnitCompareIgnoringASCIICaseLessThan(const String& a,
-                                                     const String& b) {
-  return CodeUnitCompareIgnoringASCIICase(a.Impl(), b.Impl()) < 0;
-}
-
-template <bool isSpecialCharacter(UChar)>
+template <bool (*is_special_character)(UChar)>
 inline bool String::IsAllSpecialCharacters() const {
-  return StringView(*this).IsAllSpecialCharacters<isSpecialCharacter>();
+  return StringView(*this).IsAllSpecialCharacters<is_special_character>();
 }
 
 template <typename BufferType>
@@ -654,9 +753,9 @@ void String::AppendTo(BufferType& result,
 }
 
 // Shared global empty string.
-WTF_EXPORT extern const String& g_empty_string;
-WTF_EXPORT extern const String& g_empty_string16_bit;
-WTF_EXPORT extern const String& g_xmlns_with_colon;
+WTF_EXPORT extern const String g_empty_string;
+WTF_EXPORT extern const String g_empty_string16_bit;
+WTF_EXPORT extern const String g_xmlns_with_colon;
 
 // Table representing common HTML strings of type '\n<space>*'.
 class WTF_EXPORT NewlineThenWhitespaceStringsTable {
@@ -675,7 +774,7 @@ class WTF_EXPORT NewlineThenWhitespaceStringsTable {
   static bool IsNewlineThenWhitespaces(const StringView& view);
 
  private:
-  static const TableType& g_table_;
+  static const TableType g_table_;
 };
 
 // Pretty printer for gtest and base/logging.*.  It prepends and appends

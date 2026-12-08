@@ -4,10 +4,11 @@
 
 package org.chromium.chrome.browser.keyboard_accessory;
 
+import static org.chromium.build.NullUtil.assertNonNull;
 import static org.chromium.build.NullUtil.assumeNonNull;
 import static org.chromium.chrome.browser.keyboard_accessory.ManualFillingProperties.FIELD_BOUNDS;
-import static org.chromium.chrome.browser.keyboard_accessory.ManualFillingProperties.IS_CREDENTIAL_FIELD_OR_HAS_AUTOFILL_SUGGESTIONS;
 import static org.chromium.chrome.browser.keyboard_accessory.ManualFillingProperties.IS_FULLSCREEN;
+import static org.chromium.chrome.browser.keyboard_accessory.ManualFillingProperties.IS_UNSTRUCTURED_FIELD;
 import static org.chromium.chrome.browser.keyboard_accessory.ManualFillingProperties.KEYBOARD_EXTENSION_STATE;
 import static org.chromium.chrome.browser.keyboard_accessory.ManualFillingProperties.KeyboardExtensionState.EXTENDING_KEYBOARD;
 import static org.chromium.chrome.browser.keyboard_accessory.ManualFillingProperties.KeyboardExtensionState.FLOATING_BAR;
@@ -17,11 +18,13 @@ import static org.chromium.chrome.browser.keyboard_accessory.ManualFillingProper
 import static org.chromium.chrome.browser.keyboard_accessory.ManualFillingProperties.KeyboardExtensionState.WAITING_TO_REPLACE;
 import static org.chromium.chrome.browser.keyboard_accessory.ManualFillingProperties.PORTRAIT_ORIENTATION;
 import static org.chromium.chrome.browser.keyboard_accessory.ManualFillingProperties.SHOULD_EXTEND_KEYBOARD;
+import static org.chromium.chrome.browser.keyboard_accessory.ManualFillingProperties.SHOULD_SHOW_ON_LARGE_FORM_FACTOR;
 import static org.chromium.chrome.browser.keyboard_accessory.ManualFillingProperties.SHOW_WHEN_VISIBLE;
 import static org.chromium.chrome.browser.keyboard_accessory.ManualFillingProperties.SUPPRESSED_BY_BOTTOM_SHEET;
 
 import android.content.res.Resources;
 import android.graphics.RectF;
+import android.net.Uri;
 import android.util.SparseArray;
 import android.view.Surface;
 import android.view.View;
@@ -29,26 +32,35 @@ import android.view.ViewGroup;
 
 import androidx.annotation.Px;
 import androidx.annotation.VisibleForTesting;
+import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.core.view.WindowInsetsCompat;
 
 import org.chromium.base.Callback;
+import org.chromium.base.DeviceInfo;
 import org.chromium.base.TraceEvent;
 import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.base.supplier.NonNullObservableSupplier;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.supplier.SettableNonNullObservableSupplier;
+import org.chromium.base.supplier.SupplierUtils;
+import org.chromium.build.annotations.EnsuresNonNullIf;
+import org.chromium.build.annotations.MonotonicNonNull;
+import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.app.ChromeActivity;
+import org.chromium.chrome.browser.autofill.autofill_ai.AutofillAiSourceAttributionCoordinator;
+import org.chromium.chrome.browser.autofill.settings.SettingsNavigationHelper;
 import org.chromium.chrome.browser.back_press.BackPressManager;
 import org.chromium.chrome.browser.compositor.CompositorViewHolder;
+import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.fullscreen.BrowserControlsManager;
 import org.chromium.chrome.browser.fullscreen.FullscreenManager;
 import org.chromium.chrome.browser.fullscreen.FullscreenOptions;
 import org.chromium.chrome.browser.keyboard_accessory.ManualFillingProperties.KeyboardExtensionState;
 import org.chromium.chrome.browser.keyboard_accessory.ManualFillingProperties.StateProperty;
 import org.chromium.chrome.browser.keyboard_accessory.bar_component.KeyboardAccessoryCoordinator;
+import org.chromium.chrome.browser.keyboard_accessory.bar_component.KeyboardAccessoryIphUtils;
 import org.chromium.chrome.browser.keyboard_accessory.bar_component.KeyboardAccessoryStyle;
 import org.chromium.chrome.browser.keyboard_accessory.bar_component.KeyboardAccessoryStyle.NotchPosition;
 import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData;
@@ -59,9 +71,8 @@ import org.chromium.chrome.browser.keyboard_accessory.sheet_tabs.AccessorySheetT
 import org.chromium.chrome.browser.keyboard_accessory.sheet_tabs.AddressAccessorySheetCoordinator;
 import org.chromium.chrome.browser.keyboard_accessory.sheet_tabs.CreditCardAccessorySheetCoordinator;
 import org.chromium.chrome.browser.keyboard_accessory.sheet_tabs.PasswordAccessorySheetCoordinator;
-import org.chromium.chrome.browser.password_manager.ConfirmationDialogHelper;
+import org.chromium.chrome.browser.keyboard_accessory.utils.ManualFillingMetricsRecorder;
 import org.chromium.chrome.browser.profiles.Profile;
-import org.chromium.chrome.browser.tab.EmptyTabObserver;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabHidingType;
 import org.chromium.chrome.browser.tab.TabObserver;
@@ -73,24 +84,36 @@ import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeController;
 import org.chromium.chrome.browser.util.ChromeAccessibilityUtil;
 import org.chromium.components.autofill.AutofillDelegate;
 import org.chromium.components.autofill.AutofillSuggestion;
+import org.chromium.components.autofill.autofill_ai.AutofillAiSourceAttributionInfo;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetContent;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetContent.ContentPriority;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.SheetState;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetObserver;
-import org.chromium.components.browser_ui.bottomsheet.EmptyBottomSheetObserver;
+import org.chromium.components.browser_ui.widget.ActionConfirmationDialog;
+import org.chromium.components.browser_ui.widget.ActionConfirmationDialog.ConfirmationDialogParams;
+import org.chromium.components.browser_ui.widget.ActionConfirmationDialog.DialogDismissType;
+import org.chromium.components.browser_ui.widget.ActionConfirmationDialog.DialogHandle;
+import org.chromium.components.browser_ui.widget.StrictButtonPressController.ButtonClickResult;
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler;
+import org.chromium.components.feature_engagement.FeatureConstants;
 import org.chromium.content_public.browser.NavigationHandle;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.WebContentsAccessibility;
-import org.chromium.ui.base.DeviceInput;
 import org.chromium.ui.base.ViewUtils;
 import org.chromium.ui.base.ViewportInsets;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.display.DisplayUtil;
+import org.chromium.ui.edge_to_edge.EdgeToEdgeStateProvider;
+import org.chromium.ui.modaldialog.DialogDismissalCause;
 import org.chromium.ui.modelutil.PropertyKey;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyObservable;
 import org.chromium.ui.mojom.VirtualKeyboardMode;
+import org.chromium.ui.text.ChromeClickableSpan;
+import org.chromium.ui.text.SpanApplier;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.function.BooleanSupplier;
@@ -100,6 +123,7 @@ import java.util.function.Supplier;
  * This part of the manual filling component manages the state of the manual filling flow depending
  * on the currently shown tab.
  */
+@NullMarked
 class ManualFillingMediator
         implements KeyboardAccessoryCoordinator.BarVisibilityDelegate,
                 AccessorySheetCoordinator.SheetVisibilityDelegate,
@@ -107,29 +131,40 @@ class ManualFillingMediator
                 BackPressHandler {
     private static final int MINIMAL_AVAILABLE_VERTICAL_SPACE = 128; // in DP.
     private static final int MINIMAL_AVAILABLE_HORIZONTAL_SPACE = 180; // in DP.
-    private static final int MIN_WINDOW_HEIGHT_FOR_UNDOCKED_BAR_DP = 480;
-    private static final int MIN_WINDOW_WIDTH_FOR_UNDOCKED_BAR_DP = 600;
-    private static final int EXPANDED_WINDOW_WIDTH_FOR_UNDOCKED_BAR_DP = 840;
     private static final float MAXIMUM_BAR_WIDTH_PERCENTAGE = 0.7f;
+
+    // LINT.IfChange(SuppressionDialogTags)
+    private static final String SOURCE_LINK_OPEN_TAG = "<src_link>";
+    private static final String SOURCE_LINK_CLOSE_TAG = "</src_link>";
+    private static final String MANAGE_LINK_OPEN_TAG = "<manage_link>";
+    private static final String MANAGE_LINK_CLOSE_TAG = "</manage_link>";
+    // LINT.ThenChange(/components/autofill_strings.grdp:SuppressionDialogTags)
 
     private final SparseArray<AccessorySheetTabCoordinator> mSheets = new SparseArray<>();
     private final PropertyModel mModel = ManualFillingProperties.createFillingModel();
-    private WindowAndroid mWindowAndroid;
-    private NonNullObservableSupplier<ViewportInsets> mApplicationViewportInsetTracker;
+    private @Nullable WindowAndroid mWindowAndroid;
+    private @MonotonicNonNull NonNullObservableSupplier<ViewportInsets>
+            mApplicationViewportInsetTracker;
     private final SettableNonNullObservableSupplier<Integer> mBottomInsetSupplier =
             ObservableSuppliers.createNonNull(0);
+    private final SettableNonNullObservableSupplier<Boolean> mIsAccessoryRequestedSupplier =
+            ObservableSuppliers.createNonNull(false);
     private final ManualFillingStateCache mStateCache = new ManualFillingStateCache();
     private final HashSet<Tab> mObservedTabs = new HashSet<>();
-    private KeyboardAccessoryCoordinator mKeyboardAccessory;
-    private AccessorySheetCoordinator mAccessorySheet;
-    private ChromeActivity mActivity; // Used to control the keyboard.
-    private TabModelSelectorTabModelObserver mTabModelObserver;
-    private BottomSheetController mBottomSheetController;
-    private ManualFillingComponent.SoftKeyboardDelegate mSoftKeyboardDelegate;
-    private ConfirmationDialogHelper mConfirmationHelper;
-    private BackPressManager mBackPressManager;
-    private Supplier<EdgeToEdgeController> mEdgeToEdgeControllerSupplier = () -> null;
-    private BooleanSupplier mIsContextualSearchOpened;
+    private @MonotonicNonNull KeyboardAccessoryCoordinator mKeyboardAccessory;
+    private @MonotonicNonNull AccessorySheetCoordinator mAccessorySheet;
+    private boolean mWaitingForFetch;
+    private @Nullable ChromeActivity mActivity; // Used to control the keyboard.
+    private @MonotonicNonNull TabModelSelectorTabModelObserver mTabModelObserver;
+    private @MonotonicNonNull BottomSheetController mBottomSheetController;
+    private @MonotonicNonNull ManualFillingComponent.SoftKeyboardDelegate mSoftKeyboardDelegate;
+    private @Nullable ActionConfirmationDialog mActionConfirmationDialog;
+    private @Nullable DialogHandle mConfirmationDialogDismissHandler;
+    private @Nullable AutofillAiSourceAttributionCoordinator mSourceAttributionCoordinator;
+    private @Nullable BackPressManager mBackPressManager;
+    private Supplier<@Nullable EdgeToEdgeController> mEdgeToEdgeControllerSupplier =
+            SupplierUtils.ofNull();
+    private @MonotonicNonNull BooleanSupplier mIsContextualSearchOpened;
     private final Callback<ViewportInsets> mViewportInsetsObserver = this::onViewportInsetChanged;
     private final SettableNonNullObservableSupplier<Boolean> mBackPressChangedSupplier =
             ObservableSuppliers.createNonNull(false);
@@ -138,10 +173,9 @@ class ManualFillingMediator
             mKeyboardAccessoryVisualStateSupplier = ObservableSuppliers.createMonotonic();
     private final SettableMonotonicObservableSupplier<AccessorySheetVisualStateProvider>
             mAccessorySheetVisualStateSupplier = ObservableSuppliers.createMonotonic();
-    private @Nullable BrowserControlsManager mControlsManager;
 
     private final TabObserver mTabObserver =
-            new EmptyTabObserver() {
+            new TabObserver() {
                 @Override
                 public void onHidden(Tab tab, @TabHidingType int type) {
                     pause();
@@ -193,10 +227,23 @@ class ManualFillingMediator
             };
 
     private final BottomSheetObserver mBottomSheetObserver =
-            new EmptyBottomSheetObserver() {
+            new BottomSheetObserver() {
                 @Override
                 public void onSheetStateChanged(@SheetState int newState, int reason) {
-                    mModel.set(SUPPRESSED_BY_BOTTOM_SHEET, newState != SheetState.HIDDEN);
+                    assert isInitialized();
+                    @Nullable BottomSheetContent currentContent =
+                            mBottomSheetController.getCurrentSheetContent();
+                    // TODO(crbug.com/505050661): Remove COBROWSE condition once modes is
+                    // implemented.
+                    boolean isCoBrowse =
+                            currentContent != null
+                                    && currentContent.getPriority() == ContentPriority.COBROWSE;
+
+                    // Only suppress the accessory if the sheet is open AND it is not a Co-Browse
+                    // sheet.
+                    mModel.set(
+                            SUPPRESSED_BY_BOTTOM_SHEET,
+                            newState != SheetState.HIDDEN && !isCoBrowse);
                 }
             };
 
@@ -207,27 +254,24 @@ class ManualFillingMediator
             BottomSheetController sheetController,
             BooleanSupplier isContextualSearchOpened,
             BackPressManager backPressManager,
-            Supplier<EdgeToEdgeController> edgeToEdgeControllerSupplier,
-            ManualFillingComponent.SoftKeyboardDelegate keyboardDelegate,
-            ConfirmationDialogHelper confirmationHelper,
-            @Nullable BrowserControlsManager controlsManager) {
-        mActivity = (ChromeActivity) windowAndroid.getActivity().get();
-        assert mActivity != null;
+            Supplier<@Nullable EdgeToEdgeController> edgeToEdgeControllerSupplier,
+            ManualFillingComponent.SoftKeyboardDelegate keyboardDelegate) {
+        mActivity = (ChromeActivity) assertNonNull(windowAndroid.getActivity().get());
         mWindowAndroid = windowAndroid;
         mKeyboardAccessory = keyboardAccessory;
+        mKeyboardAccessory.setAtMemoryCallback(this::onAtMemoryClicked);
         mBottomSheetController = sheetController;
         mIsContextualSearchOpened = isContextualSearchOpened;
         mSoftKeyboardDelegate = keyboardDelegate;
-        mConfirmationHelper = confirmationHelper;
+        mActionConfirmationDialog =
+                new ActionConfirmationDialog(
+                        mActivity, assertNonNull(windowAndroid.getModalDialogManager()));
         mModel.set(PORTRAIT_ORIENTATION, hasPortraitOrientation());
         mModel.addObserver(this::onPropertyChanged);
         mAccessorySheet = accessorySheet;
         mKeyboardAccessoryVisualStateSupplier.set(mKeyboardAccessory);
         mAccessorySheetVisualStateSupplier.set(mAccessorySheet);
-        if (controlsManager != null) {
-            mAccessorySheet.setContentOffsetSupplier(controlsManager::getContentOffset);
-        }
-        mAccessorySheet.setOnPageChangeListener(mKeyboardAccessory.getOnPageChangeListener());
+        mAccessorySheet.setContentOffsetSupplier(() -> Math.round(getVisibleViewport().top));
         mAccessorySheet.setHeight(getIdealSheetHeight());
         mApplicationViewportInsetTracker =
                 mWindowAndroid.getApplicationBottomInsetTracker().getSupplier();
@@ -237,7 +281,6 @@ class ManualFillingMediator
         mBackPressChangedSupplier.set(shouldHideOnBackPress());
         mBackPressManager.addHandler(this, Type.MANUAL_FILLING);
         mEdgeToEdgeControllerSupplier = edgeToEdgeControllerSupplier;
-        mControlsManager = controlsManager;
 
         mTabModelObserver =
                 new TabModelSelectorTabModelObserver(mActivity.getTabModelSelector()) {
@@ -262,21 +305,43 @@ class ManualFillingMediator
         refreshTabs();
     }
 
+    @EnsuresNonNullIf(
+            value = {
+                "mWindowAndroid",
+                "mActivity",
+                "mActionConfirmationDialog",
+                "mBackPressManager",
+                "mApplicationViewportInsetTracker",
+                "mKeyboardAccessory",
+                "mAccessorySheet",
+                "mTabModelObserver",
+                "mBottomSheetController",
+                "mSoftKeyboardDelegate",
+                "mIsContextualSearchOpened"
+            },
+            result = true)
+    @SuppressWarnings("NullAway")
     boolean isInitialized() {
         return mWindowAndroid != null;
     }
 
     boolean isFillingViewShown(View view) {
+        // Check `isSoftKeyboardShowing` last to avoid querying WindowInsets when no filling view
+        // is active.
         return isInitialized()
-                && !isSoftKeyboardShowing(view)
                 && (mKeyboardAccessory.hasActiveTab()
                         || (is(WAITING_TO_REPLACE)
                                 || is(REPLACING_KEYBOARD)
-                                || is(FLOATING_SHEET)));
+                                || is(FLOATING_SHEET)))
+                && !isSoftKeyboardShowing(view);
     }
 
     NonNullObservableSupplier<Integer> getBottomInsetSupplier() {
         return mBottomInsetSupplier;
+    }
+
+    NonNullObservableSupplier<Boolean> getIsAccessoryRequestedSupplier() {
+        return mIsAccessoryRequestedSupplier;
     }
 
     @Override
@@ -327,6 +392,7 @@ class ManualFillingMediator
     }
 
     private boolean hasPortraitOrientation() {
+        assert isInitialized();
         return mWindowAndroid.getDisplay().getRotation() == Surface.ROTATION_0
                 || mWindowAndroid.getDisplay().getRotation() == Surface.ROTATION_180;
     }
@@ -341,7 +407,7 @@ class ManualFillingMediator
     void registerSheetDataProvider(
             WebContents webContents,
             @AccessoryTabType int tabType,
-            Provider<KeyboardAccessoryData.AccessorySheetData> dataProvider) {
+            Provider<KeyboardAccessoryData.@Nullable AccessorySheetData> dataProvider) {
         if (!isInitialized()) return;
         ManualFillingState state = mStateCache.getStateFor(webContents);
 
@@ -350,7 +416,7 @@ class ManualFillingMediator
         if (accessorySheet == null) return; // Not available or initialized yet.
 
         if (state.addAvailableTab(accessorySheet.getTab())) {
-            accessorySheet.registerDataProvider(state.getSheetDataProvider(tabType));
+            accessorySheet.registerDataProvider(assertNonNull(state.getSheetDataProvider(tabType)));
         }
         refreshTabs();
     }
@@ -359,6 +425,27 @@ class ManualFillingMediator
         if (!isInitialized()) return;
         if (mKeyboardAccessory == null) return;
         mKeyboardAccessory.setSuggestions(suggestions, delegate);
+    }
+
+    void setSelectedSuggestion(@Nullable Integer suggestionIndex) {
+        if (!isInitialized() || mKeyboardAccessory == null) {
+            return;
+        }
+        mKeyboardAccessory.setSelectedSuggestion(suggestionIndex);
+    }
+
+    boolean navigate(@NavigationAction int action) {
+        if (!isInitialized() || mKeyboardAccessory == null) {
+            return false;
+        }
+        return mKeyboardAccessory.navigate(action);
+    }
+
+    boolean acceptFallback() {
+        if (!isInitialized() || mKeyboardAccessory == null) {
+            return false;
+        }
+        return mKeyboardAccessory.acceptFallback();
     }
 
     void setFieldBounds(RectF bounds) {
@@ -370,7 +457,7 @@ class ManualFillingMediator
         ManualFillingState state = mStateCache.getStateFor(webContents);
 
         state.wrapActionsProvider(actionProvider, new Action[0]);
-        mKeyboardAccessory.registerActionProvider(state.getActionsProvider());
+        mKeyboardAccessory.registerActionProvider(assertNonNull(state.getActionsProvider()));
     }
 
     void destroy() {
@@ -388,7 +475,18 @@ class ManualFillingMediator
         mBackPressManager.removeHandler(this);
         mBackPressManager = null;
         mWindowAndroid = null;
+        dismissSourceAttributionSheetIfShown();
         mActivity = null;
+        // The dialog holds the Activity as its Context; clear it to avoid leaking the Activity.
+        dismissConfirmationDialogIfShown();
+        mActionConfirmationDialog = null;
+    }
+
+    private void dismissSourceAttributionSheetIfShown() {
+        if (mSourceAttributionCoordinator != null) {
+            mSourceAttributionCoordinator.destroy();
+            mSourceAttributionCoordinator = null;
+        }
     }
 
     boolean onBackPressed() {
@@ -415,10 +513,12 @@ class ManualFillingMediator
         hideSoftKeyboard();
     }
 
-    void show(boolean waitForKeyboard, boolean isCredentialFieldOrHasAutofillSuggestions) {
-        mModel.set(
-                IS_CREDENTIAL_FIELD_OR_HAS_AUTOFILL_SUGGESTIONS,
-                isCredentialFieldOrHasAutofillSuggestions);
+    void show(
+            boolean waitForKeyboard,
+            boolean shouldShowOnLargeFormFactor,
+            boolean isUnstructuredField) {
+        mModel.set(SHOULD_SHOW_ON_LARGE_FORM_FACTOR, shouldShowOnLargeFormFactor);
+        mModel.set(IS_UNSTRUCTURED_FIELD, isUnstructuredField);
         showWithKeyboardExtensionState(waitForKeyboard);
     }
 
@@ -448,11 +548,12 @@ class ManualFillingMediator
 
     void pause() {
         if (!isInitialized()) return;
-        mConfirmationHelper.dismiss();
         // When pause is called, the accessory needs to disappear fast since some UI forced it to
         // close (e.g. a scene changed or the screen was turned off).
         mKeyboardAccessory.skipClosingAnimationOnce();
         mModel.set(KEYBOARD_EXTENSION_STATE, HIDDEN);
+        dismissConfirmationDialogIfShown();
+        dismissSourceAttributionSheetIfShown();
     }
 
     private void onOrientationChange() {
@@ -461,6 +562,42 @@ class ManualFillingMediator
         // Autofill suggestions are invalidated on rotation. Dismissing all filling UI forces
         // the user to interact with the field they want to edit. This refreshes Autofill.
         hideSoftKeyboard();
+    }
+
+    private void onAtMemoryClicked() {
+        assert isInitialized();
+        WebContents webContents = mActivity.getCurrentWebContents();
+        if (webContents != null && !webContents.isDestroyed()) {
+            ManualFillingMetricsRecorder.recordActionSelected(
+                    AccessoryAction.SHOW_AT_MEMORY_BOTTOMSHEET);
+            Profile profile = Profile.fromWebContents(webContents);
+            if (profile != null) {
+                KeyboardAccessoryIphUtils.emitFillingEvent(
+                        TrackerFactory.getTrackerForProfile(profile),
+                        FeatureConstants.KEYBOARD_ACCESSORY_AT_MEMORY_FEATURE);
+            }
+            ManualFillingComponentBridge.onOptionSelectedForWebContents(
+                    webContents, AccessoryAction.SHOW_AT_MEMORY_BOTTOMSHEET);
+        }
+    }
+
+    private void updateAtMemoryEnablement() {
+        assert isInitialized();
+        WebContents webContents = mActivity.getCurrentWebContents();
+        boolean enabled = false;
+        if (webContents != null && !webContents.isDestroyed()) {
+            enabled = ManualFillingComponentBridge.isAtMemoryEnabled(webContents);
+            if (!enabled) {
+                // Hide the AtMemory bottom sheet if not enabled.
+                ManualFillingComponentBridge.hideAtMemoryBottomSheet(webContents);
+            }
+        }
+        mKeyboardAccessory.setAtMemoryEnabled(enabled);
+        // If AtMemory becomes disabled while focused on a contenteditable or textarea
+        // element, hide the accessory to avoid displaying an empty bar.
+        if (mModel.get(IS_UNSTRUCTURED_FIELD) && !enabled) {
+            hide();
+        }
     }
 
     void resume() {
@@ -488,6 +625,7 @@ class ManualFillingMediator
         // shown already. If we have space for a bar, we continue to have it. The sheet is never
         // bigger than an open keyboard — so if an open sheet affects the inset, we can safely
         // ignore it, too.
+        assert isInitialized();
         height +=
                 mApplicationViewportInsetTracker.get().webContentsHeightInset
                         / mWindowAndroid.getDisplay().getDipScale();
@@ -515,6 +653,7 @@ class ManualFillingMediator
                     "ManualFillingMediator$KeyboardExtensionState",
                     getNameForState(mModel.get(KEYBOARD_EXTENSION_STATE)));
             transitionIntoState(mModel.get(KEYBOARD_EXTENSION_STATE));
+            mIsAccessoryRequestedSupplier.set(mModel.get(KEYBOARD_EXTENSION_STATE) != HIDDEN);
             return;
         } else if (property == SUPPRESSED_BY_BOTTOM_SHEET) {
             if (isInitialized() && mModel.get(SUPPRESSED_BY_BOTTOM_SHEET)) {
@@ -527,17 +666,24 @@ class ManualFillingMediator
             // in HIDDEN state.
             assert mModel.get(SHOULD_EXTEND_KEYBOARD) || is(HIDDEN);
             return;
-        } else if (property == IS_CREDENTIAL_FIELD_OR_HAS_AUTOFILL_SUGGESTIONS) {
-            // Do nothing. IS_CREDENTIAL_FIELD_OR_HAS_AUTOFILL_SUGGESTIONS is used with
+        } else if (property == SHOULD_SHOW_ON_LARGE_FORM_FACTOR) {
+            // Do nothing. SHOULD_SHOW_ON_LARGE_FORM_FACTOR is used with
             // KEYBOARD_EXTENSION_STATE.
+            return;
+        } else if (property == IS_UNSTRUCTURED_FIELD) {
+            // Unstructured field state dictates whether fallback tabs should be hidden on the
+            // bar.
+            refreshTabs();
             return;
         } else if (property == FIELD_BOUNDS) {
             // For password fields, the accessory is shown before the FIELD_BOUNDS property is set.
             // Re-triggering the style and space update here ensures that FIELD_BOUNDS are used to
             // adjust the screen position once they become available. Ideally, this call should not
             // be necessary.
-            if (ChromeFeatureList.isEnabled(
-                    ChromeFeatureList.AUTOFILL_ANDROID_KEYBOARD_ACCESSORY_DYNAMIC_POSITIONING)) {
+            if (DeviceInfo.isDesktop()
+                    && ChromeFeatureList.isEnabled(
+                            ChromeFeatureList
+                                    .AUTOFILL_ANDROID_KEYBOARD_ACCESSORY_DYNAMIC_POSITIONING)) {
                 updateStyleAndControlSpaceForState(mModel.get(KEYBOARD_EXTENSION_STATE));
             }
             return;
@@ -572,13 +718,13 @@ class ManualFillingMediator
                     return false;
                 }
                 if (!mModel.get(SHOULD_EXTEND_KEYBOARD)) return true;
-                // Intentional fallthrough.
+            // Intentional fallthrough.
             case EXTENDING_KEYBOARD:
                 if (!canExtendKeyboard() || mModel.get(SUPPRESSED_BY_BOTTOM_SHEET)) {
                     mModel.set(KEYBOARD_EXTENSION_STATE, HIDDEN);
                     return false;
                 }
-                if (shouldHideKeyboardAccessoryForLargeFormFactor()) {
+                if (shouldHideKeyboardAccessoryForDesktop()) {
                     mModel.set(KEYBOARD_EXTENSION_STATE, HIDDEN);
                     return false;
                 }
@@ -588,13 +734,13 @@ class ManualFillingMediator
                     mModel.set(KEYBOARD_EXTENSION_STATE, EXTENDING_KEYBOARD);
                     return false;
                 }
-                // Intentional fallthrough.
+            // Intentional fallthrough.
             case REPLACING_KEYBOARD:
                 if (isSoftKeyboardShowing(getContentView())) {
                     mModel.set(KEYBOARD_EXTENSION_STATE, WAITING_TO_REPLACE);
                     return false; // Wait for the keyboard to disappear before replacing!
                 }
-                // Intentional fallthrough.
+            // Intentional fallthrough.
             case WAITING_TO_REPLACE:
                 if (!hasSufficientSpace() || mModel.get(SUPPRESSED_BY_BOTTOM_SHEET)) {
                     mModel.set(KEYBOARD_EXTENSION_STATE, HIDDEN);
@@ -606,34 +752,33 @@ class ManualFillingMediator
                 "Unhandled transition into state: " + mModel.get(KEYBOARD_EXTENSION_STATE));
     }
 
-    private boolean shouldHideKeyboardAccessoryForLargeFormFactor() {
-        // Hides keyboard accessory if it is large form factor and does not have autofill
-        // suggestions for non credential fields. The check for feature flag needs to happen before
-        // `IS_CREDENTIAL_FIELD_OR_HAS_AUTOFILL_SUGGESTIONS` check to ensure we get the unbiased
-        // metrics.
-        return isLargeFormFactor()
+    private boolean shouldHideKeyboardAccessoryForDesktop() {
+        // Hides keyboard accessory on desktop if the field is not eligible to show the
+        // accessory on large form factor. The check for feature flag needs to happen before
+        // `SHOULD_SHOW_ON_LARGE_FORM_FACTOR` check to ensure we get the unbiased metrics.
+        return DeviceInfo.isDesktop()
                 && ChromeFeatureList.isEnabled(
                         ChromeFeatureList.AUTOFILL_ANDROID_DESKTOP_SUPPRESS_ACCESSORY_ON_EMPTY)
-                && !mModel.get(IS_CREDENTIAL_FIELD_OR_HAS_AUTOFILL_SUGGESTIONS);
+                && !mModel.get(SHOULD_SHOW_ON_LARGE_FORM_FACTOR);
     }
 
     /**
      * @return Whether the last item in the Keyboard Accessory Bar should be sticky (aligned to the
-     *     end of the bar). The last item should not be sticky on large form factor devices as the
-     *     UI for these devices is different.
+     *     end of the bar). The last item should not be sticky on Android desktop devices as the UI
+     *     for these devices is different.
      */
     private boolean shouldHaveStickyLastItem() {
-        return !(isLargeFormFactor()
+        return !(DeviceInfo.isDesktop()
                 && ChromeFeatureList.isEnabled(
                         ChromeFeatureList.AUTOFILL_ANDROID_DESKTOP_KEYBOARD_ACCESSORY_REVAMP));
     }
 
     /**
      * @return Whether suggestions should animate from the top instead of horizontally. This
-     *     vertical animation is specific to the revamped UI on large form factor devices.
+     *     vertical animation is specific to the revamped UI on Android desktop devices.
      */
     private boolean shouldAnimateSuggestionsFromTop() {
-        return isLargeFormFactor()
+        return DeviceInfo.isDesktop()
                 && ChromeFeatureList.isEnabled(
                         ChromeFeatureList.AUTOFILL_ANDROID_DESKTOP_KEYBOARD_ACCESSORY_REVAMP);
     }
@@ -642,30 +787,14 @@ class ManualFillingMediator
      * @return Whether Keyboard Accessory should hide on page scroll.
      */
     private boolean shouldHideOnScroll() {
-        return isLargeFormFactor()
+        return DeviceInfo.isDesktop()
                 && ChromeFeatureList.isEnabled(
                         ChromeFeatureList.AUTOFILL_ANDROID_KEYBOARD_ACCESSORY_DYNAMIC_POSITIONING);
     }
 
-    public boolean isLargeFormFactor() {
-        int windowWidthDp = mActivity.getResources().getConfiguration().screenWidthDp;
-        int windowHeightDp = mActivity.getResources().getConfiguration().screenHeightDp;
-        boolean isPhysicalKeyboardConnected =
-                DeviceInput.supportsAlphabeticKeyboard()
-                        && !isSoftKeyboardShowing(getContentView());
-
-        if (windowWidthDp > EXPANDED_WINDOW_WIDTH_FOR_UNDOCKED_BAR_DP) {
-            return windowHeightDp > MIN_WINDOW_HEIGHT_FOR_UNDOCKED_BAR_DP
-                    || isPhysicalKeyboardConnected;
-        }
-
-        return windowWidthDp > MIN_WINDOW_WIDTH_FOR_UNDOCKED_BAR_DP
-                && windowHeightDp > MIN_WINDOW_HEIGHT_FOR_UNDOCKED_BAR_DP
-                && isPhysicalKeyboardConnected;
-    }
-
     private void enforceStateProperties(@KeyboardExtensionState int extensionState) {
         TraceEvent.begin("ManualFillingMediator#enforceStateProperties");
+        assert isInitialized();
         if (requiresVisibleBar(extensionState)) {
             mKeyboardAccessory.setHasStickyLastItem(shouldHaveStickyLastItem());
             mKeyboardAccessory.setAnimateSuggestionsFromTop(shouldAnimateSuggestionsFromTop());
@@ -702,6 +831,7 @@ class ManualFillingMediator
             // the REPLACING state transitions into FLOATING_SHEET which triggers the keyboard which
             // transitions into the EXTENDING state as soon as the keyboard appeared.
             ViewGroup contentView = getContentView();
+            assert isInitialized();
             if (contentView != null) mSoftKeyboardDelegate.showSoftKeyboard(contentView);
         } else if (extensionState == WAITING_TO_REPLACE) {
             // In order to give the keyboard time to disappear, hide the keyboard and enter the
@@ -716,16 +846,19 @@ class ManualFillingMediator
         if (contentView == null) return; // Apparently the tab was cleaned up already.
         View rootView = contentView.getRootView();
         if (rootView == null) return;
+        assert isInitialized();
         mAccessorySheet.setHeight(calculateAccessorySheetHeight());
         mSoftKeyboardDelegate.hideSoftKeyboardOnly(rootView);
     }
 
     /**
      * Returns whether the accessory bar can be shown.
+     *
      * @return True if the keyboard can (and should) be shown. False otherwise.
      */
     private boolean canExtendKeyboard() {
         if (!mModel.get(SHOW_WHEN_VISIBLE)) return false;
+        assert mIsContextualSearchOpened != null && mAccessorySheet != null;
 
         // Don't open the accessory inside the contextual search panel.
         if (mIsContextualSearchOpened.getAsBoolean()) {
@@ -769,6 +902,7 @@ class ManualFillingMediator
     public int getKeyboardExtensionHeight() {
         if (!canExtendKeyboard()) return 0;
 
+        assert isInitialized();
         return mActivity
                 .getResources()
                 .getDimensionPixelSize(R.dimen.keyboard_accessory_suggestion_height);
@@ -781,31 +915,182 @@ class ManualFillingMediator
         if (isInitialized() && mAccessorySheet.isShown()) onCloseAccessorySheet();
     }
 
+    @VisibleForTesting
+    CharSequence formatDeletionMessage(String body, String bodyLink) {
+        if (mActivity == null) {
+            return body;
+        }
+        if (!bodyLink.isEmpty() && body.contains("<link>") && body.contains("</link>")) {
+            ChromeClickableSpan span =
+                    new ChromeClickableSpan(
+                            mActivity,
+                            view ->
+                                    new CustomTabsIntent.Builder()
+                                            .setShowTitle(true)
+                                            .build()
+                                            .launchUrl(
+                                                    assertNonNull(mActivity), Uri.parse(bodyLink)));
+            try {
+                return SpanApplier.applySpans(
+                        body, new SpanApplier.SpanInfo("<link>", "</link>", span));
+            } catch (IllegalArgumentException e) {
+                return body;
+            }
+        }
+        return body;
+    }
+
+    @VisibleForTesting
+    CharSequence formatAutofillAiSuppressionMessage(
+            String body, List<AutofillAiSourceAttributionInfo> sources, String title) {
+        assert !sources.isEmpty() : "Sources should not be empty for Autofill AI suppression";
+        if (mActivity == null) {
+            return body;
+        }
+        List<SpanApplier.SpanInfo> spanInfos = new ArrayList<>();
+        if (body.contains(SOURCE_LINK_OPEN_TAG) && body.contains(SOURCE_LINK_CLOSE_TAG)) {
+            ChromeClickableSpan attributionSpan =
+                    new ChromeClickableSpan(
+                            mActivity, view -> showAutofillAiSourceAttribution(sources, title));
+            spanInfos.add(
+                    new SpanApplier.SpanInfo(
+                            SOURCE_LINK_OPEN_TAG, SOURCE_LINK_CLOSE_TAG, attributionSpan));
+        }
+        if (body.contains(MANAGE_LINK_OPEN_TAG) && body.contains(MANAGE_LINK_CLOSE_TAG)) {
+            ChromeClickableSpan manageSpan =
+                    new ChromeClickableSpan(
+                            mActivity,
+                            view ->
+                                    SettingsNavigationHelper.showAutofillPersonalContextSettings(
+                                            mActivity));
+            spanInfos.add(
+                    new SpanApplier.SpanInfo(
+                            MANAGE_LINK_OPEN_TAG, MANAGE_LINK_CLOSE_TAG, manageSpan));
+        }
+        if (spanInfos.isEmpty()) {
+            return body;
+        }
+        try {
+            return SpanApplier.applySpans(body, spanInfos.toArray(new SpanApplier.SpanInfo[0]));
+        } catch (IllegalArgumentException e) {
+            return body.replaceAll("</?\\w+_link>", "");
+        }
+    }
+
+    void showAutofillAiSourceAttribution(
+            List<AutofillAiSourceAttributionInfo> sources, String subtitle) {
+        if (mActivity == null
+                || mBottomSheetController == null
+                || mSourceAttributionCoordinator != null) {
+            return;
+        }
+        mSourceAttributionCoordinator =
+                new AutofillAiSourceAttributionCoordinator(
+                        mActivity,
+                        mBottomSheetController,
+                        sources,
+                        subtitle,
+                        () -> {
+                            mSourceAttributionCoordinator = null;
+                        });
+        mSourceAttributionCoordinator.requestShowContent();
+    }
+
     void confirmDeletionOperation(
             String title,
-            CharSequence message,
+            String body,
+            String bodyLink,
             String confirmButtonText,
             Runnable confirmedCallback,
             Runnable declinedCallback) {
-        mConfirmationHelper.showConfirmation(
-                title, message, confirmButtonText, confirmedCallback, declinedCallback);
+        dismissConfirmationDialogIfShown();
+        assert isInitialized();
+        mConfirmationDialogDismissHandler =
+                mActionConfirmationDialog.show(
+                        new ConfirmationDialogParams.Builder(mActivity)
+                                .withTitle(title)
+                                .withDescription(formatDeletionMessage(body, bodyLink))
+                                .withPositiveButton(confirmButtonText)
+                                .withNegativeButton(R.string.cancel)
+                                .withSupportStopShowing(false)
+                                .build(),
+                        (handler, result, stopShowing) ->
+                                onConfirmationDialogInteracted(
+                                        result, confirmedCallback, declinedCallback));
+    }
+
+    void showAutofillAiSuggestionDetails(
+            String title,
+            String body,
+            String confirmButtonText,
+            String primaryButtonText,
+            List<AutofillAiSourceAttributionInfo> sources,
+            Runnable confirmedCallback,
+            Runnable declinedCallback) {
+        assert !sources.isEmpty()
+                : "Sources should not be empty for Autofill AI suggestion details";
+        dismissConfirmationDialogIfShown();
+        assert isInitialized();
+        ConfirmationDialogParams params =
+                new ConfirmationDialogParams.Builder(mActivity)
+                        .withTitle(title)
+                        .withDescription(formatAutofillAiSuppressionMessage(body, sources, title))
+                        .withSupportStopShowing(false)
+                        .withPositiveButton(primaryButtonText)
+                        .withNegativeButton(confirmButtonText)
+                        .build();
+        mConfirmationDialogDismissHandler =
+                mActionConfirmationDialog.show(
+                        params,
+                        (handler, result, stopShowing) -> {
+                            mConfirmationDialogDismissHandler = null;
+                            // The positive button ("Got it") merely dismisses the dialog,
+                            // while the negative button ("Remove from Chrome") triggers
+                            // the suggestion suppression.
+                            if (result == ButtonClickResult.NEGATIVE) {
+                                confirmedCallback.run();
+                            } else {
+                                declinedCallback.run();
+                            }
+                            return DialogDismissType.DISMISS_IMMEDIATELY;
+                        });
+    }
+
+    private @DialogDismissType int onConfirmationDialogInteracted(
+            @ButtonClickResult int buttonClickResult,
+            Runnable confirmedCallback,
+            Runnable declinedCallback) {
+        mConfirmationDialogDismissHandler = null;
+        if (buttonClickResult == ButtonClickResult.POSITIVE) {
+            confirmedCallback.run();
+        } else {
+            declinedCallback.run();
+        }
+        return DialogDismissType.DISMISS_IMMEDIATELY;
+    }
+
+    private void dismissConfirmationDialogIfShown() {
+        if (mConfirmationDialogDismissHandler != null) {
+            mConfirmationDialogDismissHandler.dismiss(DialogDismissalCause.UNKNOWN);
+            mConfirmationDialogDismissHandler = null;
+        }
     }
 
     /**
-     * Gets the keyboard accessory's top offset. Since these are viewport coordinates, the browser
-     * controls height must be added to position it correctly relative to the web content.
+     * Gets the keyboard accessory's top offset. Since these are viewport coordinates, the visible
+     * viewport's top offset must be added to position it correctly relative to the web content.
      */
     private @Px int getTopOffset() {
-        if (mControlsManager == null) {
-            return 0;
-        }
-        @Px int contentOffset = mControlsManager.getContentOffset();
+        @Px int contentOffset = Math.round(getVisibleViewport().top);
 
-        if (ChromeFeatureList.isEnabled(
-                ChromeFeatureList.AUTOFILL_ANDROID_KEYBOARD_ACCESSORY_DYNAMIC_POSITIONING)) {
+        if (DeviceInfo.isDesktop()
+                && ChromeFeatureList.isEnabled(
+                        ChromeFeatureList
+                                .AUTOFILL_ANDROID_KEYBOARD_ACCESSORY_DYNAMIC_POSITIONING)) {
             return getTopOffsetForDynamicPositioning() + contentOffset;
         }
 
+        assert isInitialized();
         int topInsetOverlap =
                 mActivity
                         .getResources()
@@ -814,17 +1099,20 @@ class ManualFillingMediator
     }
 
     private @Px int getFocusedFieldBottomPx() {
+        assert isInitialized();
         return Math.round(
                 mModel.get(FIELD_BOUNDS).bottom * mWindowAndroid.getDisplay().getDipScale());
     }
 
     private @Px int getFocusedFieldTopPx() {
+        assert isInitialized();
         return Math.round(mModel.get(FIELD_BOUNDS).top * mWindowAndroid.getDisplay().getDipScale());
     }
 
     private @Px int getBarWithNotchHeightPx() {
+        assert isInitialized();
         Resources resources = mActivity.getResources();
-        return resources.getDimensionPixelSize(R.dimen.keyboard_accessory_height_redesign)
+        return resources.getDimensionPixelSize(R.dimen.keyboard_accessory_height)
                 + resources.getDimensionPixelSize(R.dimen.keyboard_accessory_notch_height);
     }
 
@@ -835,12 +1123,7 @@ class ManualFillingMediator
     }
 
     private @NotchPosition int getNotchPositionForDynamicPositioning() {
-        CompositorViewHolder compositorViewHolder =
-                assumeNonNull(mActivity.getCompositorViewHolderSupplier().get());
-        RectF viewport = new RectF();
-        compositorViewHolder.getVisibleViewport(viewport);
-
-        @Px int viewportHeight = Math.round(viewport.height());
+        @Px int viewportHeight = Math.round(getVisibleViewport().height());
 
         // Display the notch below the bar.
         if (viewportHeight - getFocusedFieldBottomPx() > getBarWithNotchHeightPx()) {
@@ -855,28 +1138,40 @@ class ManualFillingMediator
      * boundary of the focused field, ensuring the bar is displayed near the field.
      */
     private @Px int getHorizontalOffset() {
-        if (ChromeFeatureList.isEnabled(
-                ChromeFeatureList.AUTOFILL_ANDROID_KEYBOARD_ACCESSORY_DYNAMIC_POSITIONING)) {
+        if (DeviceInfo.isDesktop()
+                && ChromeFeatureList.isEnabled(
+                        ChromeFeatureList
+                                .AUTOFILL_ANDROID_KEYBOARD_ACCESSORY_DYNAMIC_POSITIONING)) {
+            assert isInitialized();
+            @Px int viewportLeft = Math.round(getVisibleViewport().left);
             @Px
             int leftBound =
                     Math.round(
                             mModel.get(FIELD_BOUNDS).left
                                     * mWindowAndroid.getDisplay().getDipScale());
-            @Px
-            int offset =
-                    mActivity
-                            .getResources()
-                            .getDimensionPixelSize(
-                                    R.dimen
-                                            .keyboard_accessory_bar_dynamic_positioning_horizontal_margin);
-            return leftBound + offset;
+            final int marginResId =
+                    R.dimen.keyboard_accessory_bar_dynamic_positioning_horizontal_margin;
+            @Px int offset = mActivity.getResources().getDimensionPixelSize(marginResId);
+            return viewportLeft + leftBound + offset;
         }
         return 0;
     }
 
+    private RectF getVisibleViewport() {
+        assert isInitialized();
+        CompositorViewHolder compositorViewHolder =
+                assumeNonNull(mActivity.getCompositorViewHolderSupplier().get());
+        RectF viewport = new RectF();
+        compositorViewHolder.getVisibleViewport(viewport);
+        return viewport;
+    }
+
     private @Px int getMaxWidth() {
-        if (ChromeFeatureList.isEnabled(
-                ChromeFeatureList.AUTOFILL_ANDROID_KEYBOARD_ACCESSORY_DYNAMIC_POSITIONING)) {
+        assert isInitialized();
+        if (DeviceInfo.isDesktop()
+                && ChromeFeatureList.isEnabled(
+                        ChromeFeatureList
+                                .AUTOFILL_ANDROID_KEYBOARD_ACCESSORY_DYNAMIC_POSITIONING)) {
             return mActivity
                     .getResources()
                     .getDimensionPixelSize(
@@ -887,64 +1182,89 @@ class ManualFillingMediator
         return (int) (MAXIMUM_BAR_WIDTH_PERCENTAGE * screenWidth);
     }
 
-    // TODO(crbug.com/469956054): Make this method more readable.
     private void updateStyleAndControlSpaceForState(int extensionState) {
         if (extensionState == WAITING_TO_REPLACE) return; // Don't change yet.
 
-        int newControlsOffset = 0;
-        if (isLargeFormFactor()
-                && ChromeFeatureList.isEnabled(
-                        ChromeFeatureList.AUTOFILL_ANDROID_DESKTOP_KEYBOARD_ACCESSORY_REVAMP)) {
-            if (requiresVisibleBar(extensionState)) {
-                mKeyboardAccessory.setStyle(
-                        KeyboardAccessoryStyle.createUndockedKeyboardAccessoryStyle(
-                                getHorizontalOffset(),
-                                getTopOffset(),
-                                getMaxWidth(),
-                                getNotchPositionForDynamicPositioning()));
-                mBottomInsetSupplier.set(0);
-                return;
-            }
-            if (requiresVisibleSheet(extensionState)
-                    && ChromeFeatureList.isEnabled(
-                            ChromeFeatureList
-                                    .AUTOFILL_ANDROID_KEYBOARD_ACCESSORY_DYNAMIC_POSITIONING)) {
-                mAccessorySheet.setStyle(/* isDocked= */ false);
-                mBottomInsetSupplier.set(0);
-                return;
+        boolean useUndockedLayout =
+                DeviceInfo.isDesktop()
+                        && ChromeFeatureList.isEnabled(
+                                ChromeFeatureList
+                                        .AUTOFILL_ANDROID_DESKTOP_KEYBOARD_ACCESSORY_REVAMP);
+
+        if (requiresVisibleSheet(extensionState)) {
+            assert isInitialized();
+            boolean isDocked = !useUndockedLayout;
+            if (isDocked
+                    || (DeviceInfo.isDesktop()
+                            && ChromeFeatureList.isEnabled(
+                                    ChromeFeatureList
+                                            .AUTOFILL_ANDROID_KEYBOARD_ACCESSORY_DYNAMIC_POSITIONING))) {
+                mAccessorySheet.setStyle(isDocked);
             }
         }
 
-        int newControlsHeight = 0;
         if (requiresVisibleBar(extensionState)) {
-            boolean isEdgeToEdgeActive = mEdgeToEdgeControllerSupplier.get() != null;
-            // TODO(crbug.com/41483806): Treat VirtualKeyboardMode.OVERLAYS_CONTENT like fullscreen?
-            if (mModel.get(IS_FULLSCREEN) // Hides UI and lets keyboard overlay webContents.
-                    // No need to set the controls height to 0 in edge-to-edge since the content
-                    // view will resize to account for the keyboard.
-                    && !isEdgeToEdgeActive) {
-                newControlsOffset = getKeyboardAndNavigationHeight();
-                // Don't resize the page because the keyboard does not doesn't do that either in
-                // fullscreen mode. It's overlaying the content and the accessory mimics that.
-                newControlsHeight = 0;
-            } else {
-                newControlsHeight = getBarHeightWithoutShadow();
+            assert isInitialized();
+            mKeyboardAccessory.setStyle(getAccessoryStyle(extensionState, useUndockedLayout));
+        }
+
+        mBottomInsetSupplier.set(calculateControlsHeight(extensionState, useUndockedLayout));
+    }
+
+    private KeyboardAccessoryStyle getAccessoryStyle(
+            int extensionState, boolean useUndockedLayout) {
+        if (useUndockedLayout) {
+            return KeyboardAccessoryStyle.createUndockedKeyboardAccessoryStyle(
+                    getHorizontalOffset(),
+                    getTopOffset(),
+                    getMaxWidth(),
+                    getNotchPositionForDynamicPositioning());
+        }
+
+        int offset = 0;
+        if (isKeyboardOverlayingContent()) {
+            offset = getKeyboardAndNavigationHeight();
+        }
+        if (requiresVisibleSheet(extensionState)) {
+            assert isInitialized();
+            offset += mAccessorySheet.getHeight();
+        }
+        return KeyboardAccessoryStyle.createDockedKeyboardAccessoryStyle(offset);
+    }
+
+    private int calculateControlsHeight(int extensionState, boolean useUndockedLayout) {
+        if (useUndockedLayout) {
+            return 0;
+        }
+
+        int inset = 0;
+        if (requiresVisibleBar(extensionState)) {
+            if (!isKeyboardOverlayingContent()) {
+                inset += getBarHeightWithoutShadow();
             }
         }
         if (requiresVisibleSheet(extensionState)) {
-            newControlsHeight +=
-                    mAccessorySheet.getHeight()
-                            - mActivity
-                                    .getResources()
-                                    .getDimensionPixelSize(R.dimen.toolbar_shadow_height);
-            newControlsOffset += mAccessorySheet.getHeight();
-            mAccessorySheet.setStyle(/* isDocked= */ true);
+            assert isInitialized();
+            int shadowHeight =
+                    mActivity.getResources().getDimensionPixelSize(R.dimen.toolbar_shadow_height);
+            inset += (mAccessorySheet.getHeight() - shadowHeight);
         }
-        if (requiresVisibleBar(extensionState)) {
-            mKeyboardAccessory.setStyle(
-                    KeyboardAccessoryStyle.createDockedKeyboardAccessoryStyle(newControlsOffset));
-        }
-        mBottomInsetSupplier.set(newControlsHeight);
+        return inset;
+    }
+
+    // TODO(crbug.com/41483806): Treat VirtualKeyboardMode.OVERLAYS_CONTENT like fullscreen?
+    private boolean isKeyboardOverlayingContent() {
+        // Hides UI and lets keyboard overlay webContents.
+        // No need to set the controls height to 0 in edge-to-edge since the content
+        // view will resize to account for the keyboard.
+        // Don't resize the page because the keyboard doesn't do that either in
+        // fullscreen mode. It's overlaying the content and the accessory mimics that.
+        return mModel.get(IS_FULLSCREEN) && !isEdgeToEdgeActive();
+    }
+
+    private boolean isEdgeToEdgeActive() {
+        return mEdgeToEdgeControllerSupplier.get() != null
+                || EdgeToEdgeStateProvider.isEdgeToEdgeEnabledForWindow(mWindowAndroid);
     }
 
     private void onViewportInsetChanged(ViewportInsets newViewportInsets) {
@@ -970,9 +1290,11 @@ class ManualFillingMediator
 
     /**
      * Shorthand to get the activity tab.
+     *
      * @return The currently visible {@link Tab}, if any.
      */
     private @Nullable Tab getActiveBrowserTab() {
+        assert isInitialized();
         return mActivity.getActivityTabProvider().get();
     }
 
@@ -1004,6 +1326,7 @@ class ManualFillingMediator
     }
 
     private boolean isSoftKeyboardShowing(@Nullable View view) {
+        assert isInitialized();
         return view != null && mSoftKeyboardDelegate.isSoftKeyboardShowing(view);
     }
 
@@ -1015,7 +1338,7 @@ class ManualFillingMediator
      */
     private int calculateAccessorySheetHeight() {
         // When the dynamic positioning the height is adjusted based on the content.
-        if (isLargeFormFactor()
+        if (DeviceInfo.isDesktop()
                 && ChromeFeatureList.isEnabled(
                         ChromeFeatureList
                                 .AUTOFILL_ANDROID_KEYBOARD_ACCESSORY_DYNAMIC_POSITIONING)) {
@@ -1041,6 +1364,7 @@ class ManualFillingMediator
         }
         // If the insets don't work, use the defaults of the KeyboardDelegate. Now, it uses the same
         // WindowInsetsCompat methods so the following line almost certainly means the height is 0.
+        assert isInitialized();
         return mSoftKeyboardDelegate.calculateSoftKeyboardHeight(getContentView());
     }
 
@@ -1050,6 +1374,7 @@ class ManualFillingMediator
         // TODO(bokan): Once mApplicationViewportInsetSupplier includes browser controls, we can use
         // CompositorViewHolder instead of WebContents and simply apply the viewVisibleHeightInset
         // to it, rather than awkwardly undoing the webContentsHeightInset.
+        assert isInitialized();
         WebContents webContents = mActivity.getCurrentWebContents();
         if (webContents == null || webContents.isDestroyed()) return;
         float density = mWindowAndroid.getDisplay().getDipScale();
@@ -1075,7 +1400,7 @@ class ManualFillingMediator
         // Adjust the height such that the new visible height will be exactly
         // MINIMAL_AVAILABLE_VERTICAL_SPACE.
         // When the dynamic positioning the height is adjusted based on the content.
-        if (isLargeFormFactor()
+        if (DeviceInfo.isDesktop()
                 && ChromeFeatureList.isEnabled(
                         ChromeFeatureList
                                 .AUTOFILL_ANDROID_KEYBOARD_ACCESSORY_DYNAMIC_POSITIONING)) {
@@ -1092,7 +1417,13 @@ class ManualFillingMediator
         TraceEvent.begin("ManualFillingMediator#refreshTabs");
         ManualFillingState state = mStateCache.getStateFor(mActivity.getCurrentWebContents());
         state.notifyObservers();
-        KeyboardAccessoryData.Tab[] tabs = state.getTabs();
+        updateAtMemoryEnablement();
+        // For unstructured fields (e.g., contenteditable and textarea), provide empty tabs so that
+        // only the AtMemory button is displayed without clearing cached tabs in ManualFillingState.
+        KeyboardAccessoryData.Tab[] tabs =
+                mModel.get(IS_UNSTRUCTURED_FIELD)
+                        ? new KeyboardAccessoryData.Tab[0]
+                        : state.getTabs();
         mAccessorySheet.setTabs(tabs); // Set the sheet tabs first to invalidate the tabs properly.
         mKeyboardAccessory.setTabs(tabs);
         state.requestRecentSheets();
@@ -1100,7 +1431,7 @@ class ManualFillingMediator
     }
 
     @VisibleForTesting
-    AccessorySheetTabCoordinator getOrCreateSheet(
+    @Nullable AccessorySheetTabCoordinator getOrCreateSheet(
             WebContents webContents, @AccessoryTabType int tabType) {
         if (!canCreateSheet(tabType) || webContents.isDestroyed()) return null;
         AccessorySheetTabCoordinator sheet;
@@ -1110,9 +1441,10 @@ class ManualFillingMediator
         sheet = createNewSheet(Profile.fromWebContents(webContents), tabType);
 
         mSheets.put(tabType, sheet);
-        if (state.getSheetDataProvider(tabType) != null) {
+        var sheetDataProvider = state.getSheetDataProvider(tabType);
+        if (sheetDataProvider != null) {
             if (state.addAvailableTab(sheet.getTab())) {
-                sheet.registerDataProvider(state.getSheetDataProvider(tabType));
+                sheet.registerDataProvider(sheetDataProvider);
             }
         }
         return sheet;
@@ -1137,6 +1469,7 @@ class ManualFillingMediator
 
     private AccessorySheetTabCoordinator createNewSheet(
             Profile profile, @AccessoryTabType int tabType) {
+        assert isInitialized();
         switch (tabType) {
             case AccessoryTabType.CREDIT_CARDS:
                 return new CreditCardAccessorySheetCoordinator(
@@ -1152,7 +1485,7 @@ class ManualFillingMediator
             case AccessoryTabType.COUNT: // Intentional fallthrough.
         }
         assert false : "Cannot create sheet for type " + tabType;
-        return null;
+        return assertNonNull(null);
     }
 
     private boolean isFloating(@KeyboardExtensionState int state) {
@@ -1195,7 +1528,7 @@ class ManualFillingMediator
             case FLOATING_SHEET:
                 return "FLOATING_SHEET";
         }
-        return null;
+        return assertNonNull(null);
     }
 
     private void trySetA11yFocusOnWebContents() {
@@ -1206,28 +1539,19 @@ class ManualFillingMediator
     }
 
     private @Px int getBarHeightWithoutShadow() {
-        if (ChromeFeatureList.isEnabled(
-                ChromeFeatureList.AUTOFILL_ENABLE_KEYBOARD_ACCESSORY_CHIP_REDESIGN)) {
-            return mActivity
-                    .getResources()
-                    .getDimensionPixelSize(R.dimen.keyboard_accessory_height_redesign);
-        }
+        assert isInitialized();
         return mActivity.getResources().getDimensionPixelSize(R.dimen.keyboard_accessory_height);
     }
 
     private @Px int getHeaderHeight() {
-        if (ChromeFeatureList.isEnabled(
-                ChromeFeatureList.AUTOFILL_ENABLE_KEYBOARD_ACCESSORY_CHIP_REDESIGN)) {
-            return mActivity
-                    .getResources()
-                    .getDimensionPixelSize(R.dimen.keyboard_accessory_height_with_shadow_redesign);
-        }
+        assert isInitialized();
         return mActivity
                 .getResources()
                 .getDimensionPixelSize(R.dimen.keyboard_accessory_height_with_shadow);
     }
 
     private @Px int getIdealSheetHeight() {
+        assert isInitialized();
         int idealHeight =
                 3
                         * mActivity
@@ -1256,7 +1580,7 @@ class ManualFillingMediator
     }
 
     TabModelObserver getTabModelObserverForTesting() {
-        return mTabModelObserver;
+        return assertNonNull(mTabModelObserver);
     }
 
     TabObserver getTabObserverForTesting() {
@@ -1271,8 +1595,30 @@ class ManualFillingMediator
         return mModel;
     }
 
-    @VisibleForTesting
-    KeyboardAccessoryCoordinator getKeyboardAccessory() {
-        return mKeyboardAccessory;
+    @Nullable ActionConfirmationDialog getActionConfirmationDialogForTesting() {
+        return mActionConfirmationDialog;
+    }
+
+    void setActionConfirmationDialogForTesting(ActionConfirmationDialog actionConfirmationDialog) {
+        mActionConfirmationDialog = actionConfirmationDialog;
+    }
+
+    @Nullable DialogHandle getConfirmationDialogDismissHandlerForTesting() {
+        return mConfirmationDialogDismissHandler;
+    }
+
+    KeyboardAccessoryCoordinator getKeyboardAccessoryForTesting() {
+        return assertNonNull(mKeyboardAccessory);
+    }
+
+    void setWaitingForFetch(boolean waiting) {
+        mWaitingForFetch = waiting;
+    }
+
+    void dismissIfWaitingForFetch() {
+        if (mWaitingForFetch) {
+            mWaitingForFetch = false;
+            dismiss();
+        }
     }
 }

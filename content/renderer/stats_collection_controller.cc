@@ -6,7 +6,6 @@
 
 #include "base/json/json_writer.h"
 #include "base/metrics/histogram_base.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/metrics/statistics_recorder.h"
 #include "base/strings/string_util.h"
 #include "content/common/renderer_host.mojom.h"
@@ -47,9 +46,9 @@ gin::ObjectTemplateBuilder StatsCollectionController::GetObjectTemplateBuilder(
     v8::Isolate* isolate) {
   return gin::Wrappable<StatsCollectionController>::GetObjectTemplateBuilder(
              isolate)
-      .SetMethod("getHistogram", &StatsCollectionController::GetHistogram)
-      .SetMethod("getBrowserHistogram",
-                 &StatsCollectionController::GetBrowserHistogram);
+      .SetMethod<&StatsCollectionController::GetHistogram>("getHistogram")
+      .SetMethod<&StatsCollectionController::GetBrowserHistogram>(
+          "getBrowserHistogram");
 }
 
 std::string StatsCollectionController::GetHistogram(

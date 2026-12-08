@@ -5,7 +5,10 @@
 #ifndef COMPONENTS_SECURITY_INTERSTITIALS_CONTENT_SSL_ERROR_HANDLER_H_
 #define COMPONENTS_SECURITY_INTERSTITIALS_CONTENT_SSL_ERROR_HANDLER_H_
 
+#include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "base/feature_list.h"
 #include "base/functional/callback_forward.h"
@@ -20,6 +23,7 @@
 #include "components/security_interstitials/content/ssl_error_assistant.pb.h"
 #include "components/ssl_errors/error_classification.h"
 #include "content/public/browser/certificate_request_result_type.h"
+#include "content/public/browser/page_navigator.h"
 #include "content/public/browser/restore_type.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
@@ -67,18 +71,16 @@ BASE_DECLARE_FEATURE(kMITMSoftwareInterstitial);
 class SSLErrorHandler : public content::WebContentsUserData<SSLErrorHandler>,
                         public content::WebContentsObserver {
  public:
-  typedef base::RepeatingCallback<void(content::WebContents*)>
-      TimerStartedCallback;
-  typedef base::OnceCallback<void(
-      std::unique_ptr<security_interstitials::SecurityInterstitialPage>)>
-      BlockingPageReadyCallback;
+  using TimerStartedCallback =
+      base::RepeatingCallback<void(content::WebContents*)>;
+  using BlockingPageReadyCallback = base::OnceCallback<void(
+      std::unique_ptr<security_interstitials::SecurityInterstitialPage>)>;
 
   // Callback that is optionally used to inform the client that a blocking page
   // has been shown in the specified WebContents for the specified URL with the
   // given error string and network error code.
-  typedef base::RepeatingCallback<
-      void(content::WebContents*, const GURL&, const std::string&, int)>
-      OnBlockingPageShownCallback;
+  using OnBlockingPageShownCallback = base::RepeatingCallback<
+      void(content::WebContents*, const GURL&, const std::string&, int)>;
 
   SSLErrorHandler(const SSLErrorHandler&) = delete;
   SSLErrorHandler& operator=(const SSLErrorHandler&) = delete;
@@ -104,6 +106,7 @@ class SSLErrorHandler : public content::WebContentsUserData<SSLErrorHandler>,
     OS_REPORTS_CAPTIVE_PORTAL = 12,
     SHOW_BLOCKED_INTERCEPTION_INTERSTITIAL = 13,
     SHOW_LEGACY_TLS_INTERSTITIAL = 14,  // Deprecated in M98.
+    SHOW_LOCAL_SELF_SIGNED_INTERSTITIAL = 15,
     SSL_ERROR_HANDLER_EVENT_COUNT
   };
 
@@ -129,6 +132,7 @@ class SSLErrorHandler : public content::WebContentsUserData<SSLErrorHandler>,
         const base::Time& now,
         ssl_errors::ClockState clock_state) = 0;
     virtual void ShowBlockedInterceptionInterstitial() = 0;
+    virtual void ShowLocalSelfSignedInterstitial() = 0;
     virtual void ReportNetworkConnectivity(base::OnceClosure callback) = 0;
     virtual bool HasBlockedInterception() const = 0;
   };
@@ -147,16 +151,19 @@ class SSLErrorHandler : public content::WebContentsUserData<SSLErrorHandler>,
   // SSL error interstitials.
   // |blocking_page_factory| will be used to create the interstitial pages
   // shown.
+  // |open_url_params|, if provided, preserves the failed navigation's
+  // parameters when redirecting to a suggested URL.
   static void HandleSSLError(
       content::WebContents* web_contents,
-      int cert_error,
+      net::Error cert_error,
       const net::SSLInfo& ssl_info,
       const GURL& request_url,
       BlockingPageReadyCallback blocking_page_ready_callback,
       network_time::NetworkTimeTracker* network_time_tracker,
       captive_portal::CaptivePortalService* captive_portal_service,
       std::unique_ptr<SecurityBlockingPageFactory> blocking_page_factory,
-      bool user_can_proceed_past_interstitial = true);
+      bool user_can_proceed_past_interstitial = true,
+      std::optional<content::OpenURLParams> open_url_params = std::nullopt);
 
   // Sets the binary proto for SSL error assistant. The binary proto
   // can be downloaded by the component updater, or set by tests.
@@ -191,7 +198,7 @@ class SSLErrorHandler : public content::WebContentsUserData<SSLErrorHandler>,
  protected:
   SSLErrorHandler(std::unique_ptr<Delegate> delegate,
                   content::WebContents* web_contents,
-                  int cert_error,
+                  net::Error cert_error,
                   const net::SSLInfo& ssl_info,
                   network_time::NetworkTimeTracker* network_time_tracker,
                   captive_portal::CaptivePortalService* captive_portal_service,
@@ -207,6 +214,11 @@ class SSLErrorHandler : public content::WebContentsUserData<SSLErrorHandler>,
   FRIEND_TEST_ALL_PREFIXES(SSLErrorHandlerTest, CalculateOptionsMask);
   FRIEND_TEST_ALL_PREFIXES(SSLErrorHandlerTest,
                            NonPrimaryMainframeShouldNotAffectSSLErrorHandler);
+  FRIEND_TEST_ALL_PREFIXES(SSLErrorHandlerTest,
+                           NavigateToSuggestedURLPreservesInitiatorParams);
+  FRIEND_TEST_ALL_PREFIXES(
+      SSLErrorHandlerTest,
+      NavigateToSuggestedURLUsesOpaqueInitiatorAfterCrossSiteRedirect);
   FRIEND_TEST_ALL_PREFIXES(SSLErrorHandlerNameMismatchTest,
                            ShouldShowCustomInterstitialOnCaptivePortalResult);
   FRIEND_TEST_ALL_PREFIXES(SSLErrorHandlerNameMismatchTest,
@@ -219,6 +231,7 @@ class SSLErrorHandler : public content::WebContentsUserData<SSLErrorHandler>,
                                 ssl_errors::ClockState clock_state);
   void ShowDynamicInterstitial(const DynamicInterstitialInfo interstitial);
   void ShowBlockedInterceptionInterstitial();
+  void ShowLocalSelfSignedInterstitial();
 
   // Gets the result of whether the suggested URL is valid. Displays
   // common name mismatch interstitial or ssl interstitial accordingly.
@@ -246,7 +259,7 @@ class SSLErrorHandler : public content::WebContentsUserData<SSLErrorHandler>,
   bool IsOnlyCertError(net::CertStatus only_cert_error_expected) const;
 
   std::unique_ptr<Delegate> delegate_;
-  const int cert_error_;
+  const net::Error cert_error_;
   const net::SSLInfo ssl_info_;
   const GURL request_url_;
   raw_ptr<network_time::NetworkTimeTracker> network_time_tracker_;

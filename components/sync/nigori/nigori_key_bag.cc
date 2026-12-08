@@ -7,38 +7,20 @@
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/logging.h"
-#include "base/notreached.h"
-#include "components/sync/engine/nigori/nigori.h"
+#include "components/sync/model/crypto/nigori.h"
 #include "components/sync/protocol/nigori_local_data.pb.h"
 #include "components/sync/protocol/nigori_specifics.pb.h"
 
 namespace syncer {
 namespace {
 
-// Note that `key_name` is redundant but computing the name from `nigori` can be
-// expensive.
-sync_pb::NigoriKey NigoriToProto(const Nigori& nigori,
-                                 const std::string& key_name) {
-  DCHECK_EQ(key_name, nigori.GetKeyName());
-
+sync_pb::NigoriKey NigoriToProto(const Nigori& nigori) {
   sync_pb::NigoriKey proto;
-  proto.set_deprecated_name(key_name);
-  nigori.ExportKeys(proto.mutable_deprecated_user_key(),
-                    proto.mutable_encryption_key(), proto.mutable_mac_key());
+  nigori.ExportKeys(proto.mutable_encryption_key(), proto.mutable_mac_key());
   return proto;
-}
-
-std::unique_ptr<Nigori> CloneNigori(const Nigori& nigori) {
-  std::string user_key;
-  std::string encryption_key;
-  std::string mac_key;
-  nigori.ExportKeys(&user_key, &encryption_key, &mac_key);
-
-  std::unique_ptr<Nigori> nigori_copy =
-      Nigori::CreateByImport(user_key, encryption_key, mac_key);
-  DCHECK(nigori_copy);
-  return nigori_copy;
 }
 
 }  // namespace
@@ -66,10 +48,12 @@ NigoriKeyBag::NigoriKeyBag(NigoriKeyBag&& other) = default;
 
 NigoriKeyBag::~NigoriKeyBag() = default;
 
+NigoriKeyBag& NigoriKeyBag::operator=(NigoriKeyBag&&) = default;
+
 sync_pb::LocalNigoriKeyBag NigoriKeyBag::ToProto() const {
   sync_pb::LocalNigoriKeyBag output;
   for (const auto& [key_name, nigori] : nigori_map_) {
-    *output.add_key() = NigoriToProto(*nigori, key_name);
+    *output.add_key() = NigoriToProto(*nigori);
   }
 
   return output;
@@ -91,38 +75,29 @@ bool NigoriKeyBag::HasKey(const std::string& key_name) const {
 
 sync_pb::NigoriKey NigoriKeyBag::ExportKey(const std::string& key_name) const {
   DCHECK(HasKey(key_name));
-  sync_pb::NigoriKey key =
-      NigoriToProto(*nigori_map_.find(key_name)->second, key_name);
-  // For exported keys, clients never consumed the key name, so it's safe to
-  // clear the deprecated field.
-  key.clear_deprecated_name();
-  return key;
+  return NigoriToProto(*nigori_map_.find(key_name)->second);
+}
+
+std::string NigoriKeyBag::AddKey(
+    const KeyDerivationParams& key_derivation_params,
+    const std::string& password) {
+  return AddKey(Nigori::CreateByDerivation(NigoriPassKey(),
+                                           key_derivation_params, password));
 }
 
 std::string NigoriKeyBag::AddKey(std::unique_ptr<Nigori> nigori) {
-  DCHECK(nigori);
-  const std::string key_name = nigori->GetKeyName();
-  if (key_name.empty()) {
-    NOTREACHED();
+  if (!nigori) {
+    return std::string();
   }
+  const std::string key_name = nigori->GetKeyName();
+  CHECK(!key_name.empty());
   nigori_map_.emplace(key_name, std::move(nigori));
   return key_name;
 }
 
 std::string NigoriKeyBag::AddKeyFromProto(const sync_pb::NigoriKey& key) {
-  std::unique_ptr<Nigori> nigori = Nigori::CreateByImport(
-      key.deprecated_user_key(), key.encryption_key(), key.mac_key());
-  if (!nigori) {
-    return std::string();
-  }
-
-  const std::string key_name = nigori->GetKeyName();
-  if (key_name.empty()) {
-    return std::string();
-  }
-
-  nigori_map_[key_name] = std::move(nigori);
-  return key_name;
+  return AddKey(Nigori::CreateByImport(NigoriPassKey(), key.encryption_key(),
+                                       key.mac_key()));
 }
 
 void NigoriKeyBag::AddAllUnknownKeysFrom(const NigoriKeyBag& other) {
@@ -130,6 +105,18 @@ void NigoriKeyBag::AddAllUnknownKeysFrom(const NigoriKeyBag& other) {
     // Only use this key if we don't already know about it.
     nigori_map_.emplace(key_name, CloneNigori(*nigori));
   }
+}
+
+// static
+std::unique_ptr<Nigori> NigoriKeyBag::CloneNigori(const Nigori& nigori) {
+  std::string encryption_key;
+  std::string mac_key;
+  nigori.ExportKeys(&encryption_key, &mac_key);
+
+  std::unique_ptr<Nigori> nigori_copy =
+      Nigori::CreateByImport(NigoriPassKey(), encryption_key, mac_key);
+  DCHECK(nigori_copy);
+  return nigori_copy;
 }
 
 sync_pb::EncryptedData NigoriKeyBag::EncryptWithKey(

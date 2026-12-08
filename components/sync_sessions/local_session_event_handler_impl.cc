@@ -9,13 +9,11 @@
 #include <utility>
 #include <vector>
 
-#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/timer/elapsed_timer.h"
-#include "components/sync/base/features.h"
 #include "components/sync/base/time.h"
 #include "components/sync/protocol/session_specifics.pb.h"
 #include "components/sync/protocol/sync_enums.pb.h"
@@ -298,16 +296,8 @@ void LocalSessionEventHandlerImpl::AssociateWindows(ReloadTabsOption option,
   specifics->set_session_tag(current_session_tag_);
   current_session->ToSessionHeaderProto().Swap(specifics->mutable_header());
 
-  // TODO(crbug.com/408182457): Some reports indicate that `specifics` is
-  // occasionally invalid here. In that case, avoid sending it to the sync
-  // machinery to avoid CHECK failures.
-  std::optional<SessionStore::SpecificsInvalidReason> invalid_reason =
-      SessionStore::GetSpecificsInvalidReason(*specifics);
-  if (!invalid_reason.has_value()) {
+  if (SessionStore::AreValidSpecifics(*specifics)) {
     batch->Put(std::move(specifics));
-  } else {
-    base::UmaHistogramEnumeration("Sync.InvalidSessionHeader.AssociateWindows",
-                                  *invalid_reason);
   }
 
   RecordAssociateWindowsTime(timer, is_session_restore);
@@ -435,14 +425,17 @@ sync_pb::SessionTab LocalSessionEventHandlerImpl::GetTabSpecificsFromDelegate(
   bool has_child_account = tab_delegate.ProfileHasChildAccount();
 
   for (int i = min_index; i < max_index; ++i) {
-    if (!tab_delegate.GetVirtualURLAtIndex(i).is_valid()) {
+    const GURL url = tab_delegate.GetVirtualURLAtIndex(i);
+    if (!sessions_client_->ShouldSyncURL(url)) {
       continue;
     }
     sessions::SerializedNavigationEntry serialized_entry;
     tab_delegate.GetSerializedNavigationAtIndex(i, &serialized_entry);
 
     // Set current_navigation_index to the index in navigations.
-    if (i == current_index) {
+    // If the current navigation is filtered out, we'll try to set the index to
+    // the next valid navigation.
+    if (i >= current_index && specifics.current_navigation_index() < 0) {
       specifics.set_current_navigation_index(specifics.navigation_size());
     }
 

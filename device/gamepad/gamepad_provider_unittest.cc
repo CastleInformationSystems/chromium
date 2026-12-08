@@ -17,6 +17,7 @@
 #include "base/threading/thread.h"
 #include "build/build_config.h"
 #include "device/gamepad/gamepad_data_fetcher.h"
+#include "device/gamepad/gamepad_pad_state_provider.h"
 #include "device/gamepad/gamepad_test_helpers.h"
 #include "device/gamepad/public/cpp/gamepad_features.h"
 #include "device/gamepad/public/cpp/gamepad_switches.h"
@@ -157,7 +158,7 @@ class GamepadProviderTest : public testing::Test, public GamepadTestHelper {
     base::ReadOnlySharedMemoryMapping mapping = region.Map();
     EXPECT_TRUE(mapping.IsValid());
     const GamepadHardwareBuffer* buffer =
-        static_cast<const GamepadHardwareBuffer*>(mapping.memory());
+        mapping.GetMemoryAs<GamepadHardwareBuffer>();
 
     // Wait for initial data and verify no input change detected yet.
     WaitForData(buffer);
@@ -234,7 +235,7 @@ TEST_F(GamepadProviderTest, PollingAccess) {
   EXPECT_TRUE(mapping.IsValid());
 
   const GamepadHardwareBuffer* buffer =
-      static_cast<const GamepadHardwareBuffer*>(mapping.memory());
+      mapping.GetMemoryAs<GamepadHardwareBuffer>();
 
   // Wait until the shared memory buffer has been written at least once.
   WaitForData(buffer);
@@ -284,7 +285,7 @@ TEST_F(GamepadProviderTest, ConnectDisconnectMultiple) {
   EXPECT_TRUE(mapping.IsValid());
 
   const GamepadHardwareBuffer* buffer =
-      static_cast<const GamepadHardwareBuffer*>(mapping.memory());
+      mapping.GetMemoryAs<GamepadHardwareBuffer>();
 
   // Wait until the shared memory buffer has been written at least once.
   WaitForData(buffer);
@@ -343,7 +344,7 @@ TEST_F(GamepadProviderTest, UserGesture) {
   EXPECT_TRUE(mapping.IsValid());
 
   const GamepadHardwareBuffer* buffer =
-      static_cast<const GamepadHardwareBuffer*>(mapping.memory());
+      mapping.GetMemoryAs<GamepadHardwareBuffer>();
 
   // Wait until the shared memory buffer has been written at least once.
   WaitForData(buffer);
@@ -397,7 +398,7 @@ TEST_F(GamepadProviderTest, Sanitization) {
   ASSERT_TRUE(mapping.IsValid());
 
   const GamepadHardwareBuffer* buffer =
-      static_cast<const GamepadHardwareBuffer*>(mapping.memory());
+      mapping.GetMemoryAs<GamepadHardwareBuffer>();
 
   // Wait until the shared memory buffer has been written at least once.
   WaitForData(buffer);
@@ -508,6 +509,30 @@ TEST_F(GamepadProviderTest, NoInputChangeDetectedWithUnchangedTimestamp) {
       base::BindOnce([](const Gamepads& output) {
         EXPECT_EQ(0.5f, output.items[0].buttons[0].value);
       }));
+}
+
+TEST_F(GamepadProviderTest, ClaimProductIdentifier) {
+  scoped_feature_list_.InitAndEnableFeature(
+      features::kClaimDuplicateGamepadsProductIdentifier);
+
+  static constexpr char kTestProductIdentifier[] = "Wireless Controller";
+  GamepadProvider* provider = CreateProvider({});
+
+  EXPECT_TRUE(provider->GetPadState(GamepadSource::kTest, /*source_id=*/0,
+                                    /*new_gamepad_recognized=*/true,
+                                    kTestProductIdentifier));
+  EXPECT_TRUE(provider->GetPadState(GamepadSource::kSimulated, /*source_id=*/0,
+                                    /*new_gamepad_recognized=*/true,
+                                    kTestProductIdentifier));
+
+  provider->ClaimProductIdentifierForSource(GamepadSource::kTest,
+                                            kTestProductIdentifier);
+  EXPECT_TRUE(provider->GetPadState(GamepadSource::kTest, /*source_id=*/0,
+                                    /*new_gamepad_recognized=*/true,
+                                    kTestProductIdentifier));
+  EXPECT_FALSE(provider->GetPadState(GamepadSource::kSimulated, /*source_id=*/0,
+                                     /*new_gamepad_recognized=*/true,
+                                     kTestProductIdentifier));
 }
 
 }  // namespace

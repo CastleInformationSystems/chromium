@@ -33,6 +33,7 @@
 #include "net/base/host_port_pair.h"
 #include "net/base/load_flags.h"
 #include "net/base/load_timing_info.h"
+#include "net/base/network_activity_monitor.h"
 #include "net/base/network_interfaces.h"
 #include "net/base/trace_constants.h"
 #include "net/http/http_response_headers.h"
@@ -48,7 +49,7 @@
 namespace net {
 
 BASE_FEATURE(kNetworkQualityEstimatorAsyncNotifyStartTransaction,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kNetworkQualityEstimatorAsyncNotifyHeadersReceived,
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -61,14 +62,14 @@ BASE_FEATURE_PARAM(bool,
                    kDeferUntilNextStep,
                    &kNetworkQualityEstimatorAsyncNotifyStartTransaction,
                    "defer_until_next_step",
-                   false);
+                   true);
 
 // If true, don't call NotifyHeadersReceived asynchronously as a task but defer
 // it until the next step like NotifyBytesRead.
 BASE_FEATURE_PARAM(bool,
                    kDeferHeadersReceivedUntilNextStep,
                    &kNetworkQualityEstimatorAsyncNotifyHeadersReceived,
-                   "defer_until_next_step",
+                   "defer_notify_headers_until_next_step",
                    false);
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -273,7 +274,8 @@ NetworkQualityEstimator::~NetworkQualityEstimator() {
 
 void NetworkQualityEstimator::NotifyStartTransaction(URLRequest& request) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  const base::TimeTicks now = tick_clock_->NowTicks();
+  AsyncNotifyStartTransactionInfo info =
+      throughput_analyzer_->CreateAsyncNotifyStartTransactionInfo();
   if (base::FeatureList::IsEnabled(
           kNetworkQualityEstimatorAsyncNotifyStartTransaction)) {
     if (!kDeferUntilNextStep.Get()) {
@@ -283,9 +285,9 @@ void NetworkQualityEstimator::NotifyStartTransaction(URLRequest& request) {
               &NetworkQualityEstimator::NotifyStartTransactionInternalAsync,
               weak_ptr_factory_.GetWeakPtr(), request.GetWeakPtr()));
     }
-    waiting_async_notify_start_transactions_[&request] = now;
+    waiting_async_notify_start_transactions_[&request] = info;
   } else {
-    NotifyStartTransactionInternal(request, now);
+    NotifyStartTransactionInternal(request, info);
   }
 }
 
@@ -310,14 +312,14 @@ void NetworkQualityEstimator::WaitNotifyStartTransactionDone(
     return;
   }
 
-  base::TimeTicks time = request_it->second;
+  AsyncNotifyStartTransactionInfo info = request_it->second;
   CHECK_EQ(waiting_async_notify_start_transactions_.erase(&request), 1u);
-  NotifyStartTransactionInternal(request, time);
+  NotifyStartTransactionInternal(request, info);
 }
 
 void NetworkQualityEstimator::NotifyStartTransactionInternal(
     const URLRequest& request,
-    const base::TimeTicks& time) {
+    const AsyncNotifyStartTransactionInfo& info) {
   TRACE_EVENT(NetTracingCategory(),
               "NetworkQualityEstimator::NotifyStartTransaction");
   SCOPED_UMA_HISTOGRAM_TIMER("NQE.Duration.NotifyStartTransaction");
@@ -332,7 +334,7 @@ void NetworkQualityEstimator::NotifyStartTransactionInternal(
   } else {
     MaybeComputeEffectiveConnectionType();
   }
-  throughput_analyzer_->NotifyStartTransaction(request, time);
+  throughput_analyzer_->NotifyStartTransaction(request, info);
 }
 
 bool NetworkQualityEstimator::IsHangingRequest(
@@ -510,8 +512,6 @@ void NetworkQualityEstimator::NotifyHeadersReceivedInternal(
                                    NETWORK_QUALITY_OBSERVATION_SOURCE_HTTP);
   AddAndNotifyObserversOfRTT(http_rtt_observation);
   throughput_analyzer_->NotifyBytesRead(request, time);
-  throughput_analyzer_->NotifyExpectedResponseContentSize(
-      request, request.GetExpectedContentSize());
 }
 
 void NetworkQualityEstimator::NotifyBytesRead(const URLRequest& request) {
@@ -633,8 +633,7 @@ bool NetworkQualityEstimator::RequestProvidesRTTObservation(
     const URLRequest& request) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  bool private_network_request =
-      nqe::internal::IsRequestForPrivateHost(request, net_log_);
+  bool private_network_request = IsPrivateHost(request);
 
   return (use_localhost_requests_ || !private_network_request) &&
          // Verify that response headers are received, so it can be ensured that
@@ -662,6 +661,7 @@ void NetworkQualityEstimator::OnConnectionTypeChanged(
                                network_quality_, effective_connection_type_));
 
   // Clear the local state.
+  is_private_host_cache_.Clear();
   last_connection_change_ = tick_clock_->NowTicks();
   http_downstream_throughput_kbps_observations_.Clear();
   for (auto& rtt_ms_observation : rtt_ms_observations_)
@@ -1664,6 +1664,31 @@ void NetworkQualityEstimator::OnPeerToPeerConnectionsCountChange(
 uint32_t NetworkQualityEstimator::GetPeerToPeerConnectionsCountChange() const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   return p2p_connections_count_;
+}
+
+bool NetworkQualityEstimator::IsPrivateHost(const URLRequest& request) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  SCOPED_UMA_HISTOGRAM_TIMER("NQE.IsPrivateHost.Duration");
+  std::string host(request.url().host());
+
+  if (base::FeatureList::IsEnabled(
+          features::kNetworkQualityEstimatorIsPrivateHostCache)) {
+    auto it = is_private_host_cache_.Get(host);
+    if (it != is_private_host_cache_.end()) {
+      base::UmaHistogramBoolean("NQE.IsPrivateHost.CacheHit", true);
+      return it->second;
+    }
+    base::UmaHistogramBoolean("NQE.IsPrivateHost.CacheHit", false);
+  }
+
+  bool is_private = nqe::internal::IsRequestForPrivateHost(request, net_log_);
+
+  if (base::FeatureList::IsEnabled(
+          features::kNetworkQualityEstimatorIsPrivateHostCache)) {
+    is_private_host_cache_.Put(host, is_private);
+  }
+
+  return is_private;
 }
 
 }  // namespace net

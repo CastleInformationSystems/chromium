@@ -48,10 +48,8 @@
 #include "chromeos/ash/experiences/arc/mojom/sharesheet.mojom.h"
 #include "chromeos/ash/experiences/arc/mojom/system_state.mojom.h"
 #include "chromeos/ash/experiences/arc/mojom/system_ui.mojom.h"
-#include "chromeos/ash/experiences/arc/mojom/timer.mojom.h"
 #include "chromeos/ash/experiences/arc/mojom/tracing.mojom.h"
 #include "chromeos/ash/experiences/arc/mojom/tts.mojom.h"
-#include "chromeos/ash/experiences/arc/mojom/usb_host.mojom.h"
 #include "chromeos/ash/experiences/arc/mojom/video.mojom.h"
 #include "chromeos/ash/experiences/arc/mojom/volume_mounter.mojom.h"
 #include "chromeos/ash/experiences/arc/mojom/wake_lock.mojom.h"
@@ -224,17 +222,11 @@ void FakeArcBridgeHost::OnSystemStateInstanceReady(
 void FakeArcBridgeHost::OnSystemUiInstanceReady(
     mojo::PendingRemote<mojom::SystemUiInstance> system_ui_remote) {}
 
-void FakeArcBridgeHost::OnTimerInstanceReady(
-    mojo::PendingRemote<mojom::TimerInstance> timer_remote) {}
-
 void FakeArcBridgeHost::OnTracingInstanceReady(
     mojo::PendingRemote<mojom::TracingInstance> trace_remote) {}
 
 void FakeArcBridgeHost::OnTtsInstanceReady(
     mojo::PendingRemote<mojom::TtsInstance> tts_remote) {}
-
-void FakeArcBridgeHost::OnUsbHostInstanceReady(
-    mojo::PendingRemote<mojom::UsbHostInstance> usb_remote) {}
 
 void FakeArcBridgeHost::OnVideoInstanceReady(
     mojo::PendingRemote<mojom::VideoInstance> video_remote) {}

@@ -10,8 +10,6 @@ static_library("arc") {
     "arc_open_url_delegate_impl.h",
   ]
 
-  public_deps = [ "//chrome/browser:browser_public_dependencies" ]
-
   deps = [
     "//ash",
     "//ash/constants",
@@ -24,25 +22,22 @@ static_library("arc") {
     "//chrome/browser/ash/arc",
     "//chrome/browser/ash/arc:arc_util",
     "//chrome/browser/ash/arc/fileapi",
-    "//chrome/browser/ash/arc/intent_helper",
-    "//chrome/browser/ash/arc/notification",
-    "//chrome/browser/ash/arc/print_spooler",
-    "//chrome/browser/ash/browser_delegate",
     "//chrome/browser/ash/file_manager",
     "//chrome/browser/ash/fileapi",
     "//chrome/browser/ash/profiles",
     "//chrome/browser/profiles:profile",
+    "//chrome/browser/profiles:profile_manager",
     "//chrome/browser/ui/ash/shelf",
     "//chrome/browser/ui/ash/shelf/app_service",
     "//chrome/browser/web_applications",
     "//chrome/browser/webshare:storage",
     "//chromeos/ash/components/browser_context_helper",
+    "//chromeos/ash/components/browser_delegate",
     "//chromeos/ash/experiences/arc:arc_base_utils",
     "//chromeos/ash/experiences/arc:prefs",
     "//chromeos/ash/experiences/arc/intent_helper",
     "//chromeos/ash/experiences/arc/mojom",
     "//chromeos/ash/experiences/arc/vector_icons",
-    "//chromeos/ash/experiences/arc/vm_data_migration",
     "//chromeos/ash/experiences/settings_ui",
     "//components/session_manager/core",
     "//components/user_manager",
@@ -53,31 +48,6 @@ static_library("arc") {
     "//storage/browser",
     "//ui/gfx",
     "//url",
-  ]
-
-  allow_circular_includes_from = [
-    "//chrome/browser/ash/arc/notification",
-    "//chrome/browser/ash/arc/print_spooler",
-  ]
-}
-
-source_set("unit_tests") {
-  testonly = true
-
-  sources = [ "arc_vm_data_migration_confirmation_dialog_unittest.cc" ]
-
-  deps = [
-    ":arc",
-    "//ash:test_support",
-    "//base",
-    "//chrome/browser/ui",
-    "//chrome/test:test_support_unit",
-    "//chromeos/ash/experiences/arc",
-    "//chromeos/ash/experiences/arc/vm_data_migration",
-    "//components/prefs:test_support",
-    "//testing/gtest",
-    "//ui/base/mojom",
-    "//ui/views",
   ]
 }
 
@@ -95,8 +65,8 @@ source_set("browser_tests") {
     "//chrome/browser/apps/link_capturing:test_support",
     "//chrome/browser/ash/system_web_apps",
     "//chrome/browser/chromeos/arc",
-    "//chrome/browser/ui",
     "//chrome/browser/ui/ash/system_web_apps",
+    "//chrome/browser/ui/web_applications/test:test_support_ui",
     "//chrome/browser/web_applications:web_applications_test_support",
     "//chrome/common",
     "//chrome/test:test_support",

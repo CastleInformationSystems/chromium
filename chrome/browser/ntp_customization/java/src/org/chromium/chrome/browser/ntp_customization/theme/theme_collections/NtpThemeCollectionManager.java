@@ -12,11 +12,14 @@ import android.graphics.Bitmap;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.Callback;
+import org.chromium.base.CallbackController;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationConfigManager;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils;
 import org.chromium.chrome.browser.ntp_customization.theme.upload_image.BackgroundImageInfo;
+import org.chromium.chrome.browser.ntp_customization.theme_sync.data.NtpBackgroundDataThemeCollection;
+import org.chromium.chrome.browser.ntp_customization.theme_sync.data.PlatformType;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.components.image_fetcher.ImageFetcher;
 import org.chromium.url.GURL;
@@ -37,9 +40,12 @@ public class NtpThemeCollectionManager {
     private final NtpCustomizationConfigManager mNtpCustomizationConfigManager;
     private final Callback<Bitmap> mOnThemeImageSelectedCallback;
     private final @Nullable ImageFetcher mImageFetcher;
-    private boolean mIsDestroyed;
+    private boolean mHasActiveSelection;
     private @Nullable Runnable mFetchNextImageRunnable;
-    private @Nullable CollectionImage mSelectingThemeCollectionImage;
+    // Cancels the callback of the in-flight download when a newer selection starts, or when the
+    // current selection is canceled or destroyed, so that any stale result is dropped when it
+    // arrives.
+    private @Nullable CallbackController mDownloadCallbackController;
 
     /**
      * Constructs a new NtpThemeCollectionManager.
@@ -58,10 +64,13 @@ public class NtpThemeCollectionManager {
         mNtpCustomizationConfigManager = NtpCustomizationConfigManager.getInstance();
     }
 
-    /** Cleans up the C++ side of {@link NtpThemeCollectionBridge}. */
+    /**
+     * Cleans up the C++ side of {@link NtpThemeCollectionBridge} and cancels any in-flight
+     * download.
+     */
     public void destroy() {
         mNtpThemeCollectionBridge.destroy();
-        mIsDestroyed = true;
+        cancelPendingSelection();
     }
 
     /**
@@ -117,21 +126,16 @@ public class NtpThemeCollectionManager {
      * @param image The {@link CollectionImage} selected by the user.
      */
     public void setThemeCollectionImage(CollectionImage image) {
-        resetSelectionState();
-        mSelectingThemeCollectionImage = image;
+        cancelPendingSelection();
+        mHasActiveSelection = true;
         mNtpThemeCollectionBridge.setThemeCollectionImage(image);
     }
 
-    /** Sets the user-uploaded background image. */
-    public void selectLocalBackgroundImage() {
-        resetSelectionState();
-        mNtpThemeCollectionBridge.selectLocalBackgroundImage();
-    }
-
-    /** Resets the custom background. */
-    public void resetCustomBackground() {
-        resetSelectionState();
-        mNtpThemeCollectionBridge.resetCustomBackground();
+    /** Cancels any in-flight theme collection selection or download. */
+    public void cancelPendingSelection() {
+        mHasActiveSelection = false;
+        mFetchNextImageRunnable = null;
+        resetDownloadCallbackController();
     }
 
     /**
@@ -142,53 +146,59 @@ public class NtpThemeCollectionManager {
      */
     @VisibleForTesting
     public void onCustomBackgroundImageUpdated(@Nullable CustomBackgroundInfo info) {
-        if (mImageFetcher == null
+        if (!mHasActiveSelection
+                || mImageFetcher == null
                 || info == null
                 || !info.backgroundUrl.isValid()
                 || info.backgroundUrl.isEmpty()) {
             return;
         }
 
+        resetDownloadCallbackController();
+        mDownloadCallbackController = new CallbackController();
         NtpCustomizationUtils.fetchThemeCollectionImage(
                 mImageFetcher,
                 info.backgroundUrl,
-                (bitmap) -> {
-                    if (bitmap == null) {
-                        return;
-                    }
+                mDownloadCallbackController.makeCancelable(
+                        (bitmap) -> handleFetchedThemeCollectionImage(info, bitmap)));
+    }
 
-                    BackgroundImageInfo backgroundImageInfo =
-                            NtpCustomizationUtils.getDefaultBackgroundImageInfo(mContext, bitmap);
+    /**
+     * Applies the downloaded theme collection bitmap image. A superseded, canceled, or destroyed
+     * download is canceled via {@link #mDownloadCallbackController} before reaching this method.
+     *
+     * @param info The {@link CustomBackgroundInfo} containing theme collection metadata.
+     * @param bitmap The fetched background image bitmap, or {@code null} if downloading failed.
+     */
+    private void handleFetchedThemeCollectionImage(
+            CustomBackgroundInfo info, @Nullable Bitmap bitmap) {
+        if (bitmap == null) {
+            mFetchNextImageRunnable = null;
+            return;
+        }
 
-                    if (isNextThemeCollectionImage(info)) {
-                        NtpCustomizationUtils.saveDailyRefreshBackgroundInfo(
-                                info, bitmap, backgroundImageInfo);
-                        return;
-                    }
+        BackgroundImageInfo backgroundImageInfo =
+                NtpCustomizationUtils.getDefaultBackgroundImageInfo(mContext, bitmap);
 
-                    // We do not set the theme collection image as the background if the bottom
-                    // sheet is dismissed; this is done to ensure proper theme color handling. Note
-                    // that this does not affect the prepared daily refresh image, as we only save
-                    // the primary color for that case.
-                    if (mIsDestroyed) {
-                        return;
-                    }
+        String fileId = null;
+        if (NtpCustomizationUtils.isNTPCustomizationSyncEnabled()) {
+            fileId = NtpCustomizationUtils.getFileName(info.backgroundUrl.getPath());
+        }
+        NtpBackgroundDataThemeCollection backgroundData =
+                new NtpBackgroundDataThemeCollection(
+                        PlatformType.ANDROID,
+                        info,
+                        backgroundImageInfo,
+                        bitmap,
+                        /* primaryColor= */ null,
+                        fileId);
+        mNtpCustomizationConfigManager.onBackgroundDataChanged(mContext, backgroundData);
+        mOnThemeImageSelectedCallback.onResult(bitmap);
 
-                    if (!shouldProcessThemeUpdate(info)) {
-                        return;
-                    }
-
-                    mNtpCustomizationConfigManager.onThemeCollectionImageSelected(
-                            bitmap, info, backgroundImageInfo);
-                    mOnThemeImageSelectedCallback.onResult(bitmap);
-                    NtpCustomizationUtils.saveBackgroundInfo(
-                            info, bitmap, backgroundImageInfo, /* skipSavingPrimaryColor= */ true);
-
-                    if (mFetchNextImageRunnable != null) {
-                        mFetchNextImageRunnable.run();
-                        mFetchNextImageRunnable = null;
-                    }
-                });
+        if (mFetchNextImageRunnable != null) {
+            mFetchNextImageRunnable.run();
+            mFetchNextImageRunnable = null;
+        }
     }
 
     /**
@@ -197,55 +207,17 @@ public class NtpThemeCollectionManager {
      * @param themeCollectionId The id of the theme collection
      */
     public void setThemeCollectionDailyRefreshed(String themeCollectionId) {
-        resetSelectionState();
-        mFetchNextImageRunnable = this::fetchNextThemeCollectionImage;
+        cancelPendingSelection();
+        mHasActiveSelection = true;
+        mFetchNextImageRunnable = mNtpThemeCollectionBridge::fetchNextThemeCollectionImage;
         mNtpThemeCollectionBridge.setThemeCollectionDailyRefreshed(themeCollectionId);
     }
 
-    /** Fetches the next image for a theme collection with daily refresh enabled. */
-    private void fetchNextThemeCollectionImage() {
-        mNtpThemeCollectionBridge.fetchNextThemeCollectionImage();
-    }
-
-    /**
-     * Determines if the updated background information is for the next daily refresh image.
-     *
-     * <p>This is true if the new image belongs to the same collection as the current one and daily
-     * refresh is enabled for both.
-     *
-     * @param info The incoming {@link CustomBackgroundInfo}.
-     */
-    private boolean isNextThemeCollectionImage(CustomBackgroundInfo info) {
-        if (mNtpCustomizationConfigManager.getBackgroundType() != THEME_COLLECTION) {
-            return false;
+    /** Cancels and clears the {@link CallbackController} for the in-flight download, if any. */
+    private void resetDownloadCallbackController() {
+        if (mDownloadCallbackController != null) {
+            mDownloadCallbackController.destroy();
+            mDownloadCallbackController = null;
         }
-
-        CustomBackgroundInfo currentInfo = mNtpCustomizationConfigManager.getCustomBackgroundInfo();
-        if (currentInfo == null) {
-            return false;
-        }
-
-        return currentInfo.isDailyRefreshEnabled
-                && info.isDailyRefreshEnabled
-                && currentInfo.collectionId.equals(info.collectionId);
-    }
-
-    /** Clears the state related to pending theme selections. */
-    private void resetSelectionState() {
-        mFetchNextImageRunnable = null;
-        mSelectingThemeCollectionImage = null;
-    }
-
-    /**
-     * Determines whether the received theme update should be processed.
-     *
-     * @param info The {@link CustomBackgroundInfo} of the update.
-     */
-    private boolean shouldProcessThemeUpdate(CustomBackgroundInfo info) {
-        if (mSelectingThemeCollectionImage != null) {
-            return mSelectingThemeCollectionImage.imageUrl.equals(info.backgroundUrl);
-        }
-
-        return info.isDailyRefreshEnabled;
     }
 }

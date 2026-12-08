@@ -11,9 +11,9 @@
 #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_bigint_unrestricteddouble.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_ml_operand_data_type.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_typedefs.h"
 #include "third_party/blink/renderer/core/typed_arrays/array_buffer_view_helpers.h"
 #include "third_party/blink/renderer/core/typed_arrays/dom_array_buffer_view.h"
-#include "third_party/blink/renderer/modules/ml/webnn/allow_shared_buffer_source_util.h"
 #include "third_party/blink/renderer/modules/ml/webnn/ml_graph.h"
 #include "third_party/blink/renderer/modules/ml/webnn/ml_operator.h"
 #include "third_party/blink/renderer/modules/modules_export.h"
@@ -21,7 +21,7 @@
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
 #include "third_party/blink/renderer/platform/heap/member.h"
 #include "third_party/blink/renderer/platform/heap/visitor.h"
-#include "third_party/blink/renderer/platform/mojo/heap_mojo_associated_remote.h"
+#include "third_party/blink/renderer/platform/mojo/heap_mojo_remote.h"
 
 namespace blink {
 
@@ -75,7 +75,7 @@ class MODULES_EXPORT MLGraphBuilder final : public ScriptWrappable {
   explicit MLGraphBuilder(
       ExecutionContext* execution_context,
       MLContext* context,
-      mojo::PendingAssociatedRemote<webnn::mojom::blink::WebNNGraphBuilder>
+      mojo::PendingRemote<webnn::mojom::blink::WebNNGraphBuilder>
           pending_remote);
 
   MLGraphBuilder(const MLGraphBuilder&) = delete;
@@ -101,7 +101,7 @@ class MODULES_EXPORT MLGraphBuilder final : public ScriptWrappable {
                    ExceptionState& exception_state);
   MLOperand* constant(ScriptState* script_state,
                       const MLOperandDescriptor* desc,
-                      AllowSharedBufferSource* buffer,
+                      const V8AllowSharedBufferSource* buffer,
                       ExceptionState& exception_state);
   MLOperand* constant(ScriptState* script_state,
                       MLTensor* tensor,
@@ -557,7 +557,7 @@ class MODULES_EXPORT MLGraphBuilder final : public ScriptWrappable {
 
   Member<MLContext> ml_context_;
 
-  HeapMojoAssociatedRemote<webnn::mojom::blink::WebNNGraphBuilder> remote_;
+  HeapMojoRemote<webnn::mojom::blink::WebNNGraphBuilder> remote_;
 
   // Tracks whether `build()` has been called (with valid inputs). If so, `this`
   // is effectively invalid and all methods should reject.

@@ -17,6 +17,7 @@
 #include "third_party/blink/public/mojom/media/fullscreen_video_element.mojom-blink.h"
 #include "third_party/blink/public/mojom/reporting/reporting.mojom-blink.h"
 #include "third_party/blink/public/mojom/timing/resource_timing.mojom-blink-forward.h"
+#include "third_party/blink/renderer/core/frame/csp/outside_context_csp_violation_reporter_base.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/heap/persistent.h"
 #include "third_party/blink/renderer/platform/mojo/heap_mojo_associated_receiver.h"
@@ -55,7 +56,8 @@ class LocalFrameMojoHandler
       public mojom::blink::LocalFrame,
       public mojom::blink::LocalMainFrame,
       public mojom::blink::FullscreenVideoElementHandler,
-      public mojom::blink::DevicePostureClient {
+      public mojom::blink::DevicePostureClient,
+      public OutsideContextCSPViolationReporterBase {
  public:
   explicit LocalFrameMojoHandler(blink::LocalFrame& frame);
   void Trace(Visitor* visitor) const;
@@ -64,6 +66,7 @@ class LocalFrameMojoHandler
   void DidDetachFrame();
 
   void ClosePageForTesting();
+  void FlushLocalFrameHostForTesting();
 
   mojom::blink::LocalFrameHost& LocalFrameHostRemote() {
     return *local_frame_host_remote_.get();
@@ -80,9 +83,6 @@ class LocalFrameMojoHandler
   BackForwardCacheControllerHostRemote();
 
   mojom::blink::DevicePostureType GetDevicePosture();
-  void OverrideDevicePostureForEmulation(
-      mojom::blink::DevicePostureType device_posture_param);
-  void DisableDevicePostureOverrideForEmulation();
 
  private:
   Page* GetPage() const;
@@ -96,6 +96,9 @@ class LocalFrameMojoHandler
   void BindFullscreenVideoElementReceiver(
       mojo::PendingAssociatedReceiver<
           mojom::blink::FullscreenVideoElementHandler> receiver);
+  void BindOutsideContextCSPViolationReporterReceiver(
+      mojo::PendingAssociatedReceiver<
+          mojom::blink::OutsideContextCSPViolationReporter> receiver);
 
   // blink::mojom::LocalFrame overrides:
   void GetTextSurroundingSelection(
@@ -105,6 +108,7 @@ class LocalFrameMojoHandler
       const String& id,
       const String& message,
       const std::optional<FrameToken>& child_frame_token) final;
+  void UpdateChildFrameToVideoAd(const FrameToken& child_frame_token) final;
   void SetFrameOwnerProperties(
       mojom::blink::FrameOwnerPropertiesPtr properties) final;
   void NotifyUserActivation(
@@ -125,7 +129,9 @@ class LocalFrameMojoHandler
   void SaveImageAt(const gfx::Point& window_point) final;
   void ReportBlinkFeatureUsage(const Vector<mojom::blink::WebFeature>&) final;
   void RenderFallbackContent() final;
-  void BeforeUnload(bool is_reload, BeforeUnloadCallback callback) final;
+  void BeforeUnload(bool is_reload,
+                    bool force_to_proceed,
+                    BeforeUnloadCallback callback) final;
   void MediaPlayerActionAt(const gfx::Point& window_point,
                            mojom::blink::MediaPlayerActionPtr action) final;
   void RequestVideoFrameAtWithBoundsHint(
@@ -137,15 +143,12 @@ class LocalFrameMojoHandler
       mojom::blink::FocusType focus_type,
       const std::optional<RemoteFrameToken>& source_frame_token) final;
   void AdvanceFocusForIME(mojom::blink::FocusType focus_type) final;
-  void ReportContentSecurityPolicyViolation(
-      network::mojom::blink::CSPViolationPtr csp_violation) final;
   // Updates the snapshot policy attributes (sandbox flags and permissions
   // policy container policy) in the frame's FrameOwner. This is used when this
   // frame's parent is in another process and it dynamically updates this
   // frame's sandbox flags or container policy. The new policy won't take effect
   // until the next navigation.
   void DidUpdateFramePolicy(const FramePolicy& frame_policy) final;
-  void OnFrameVisibilityChanged(mojom::blink::FrameVisibility visibility) final;
   void PostMessageEvent(
       const std::optional<RemoteFrameToken>& source_frame_token,
       const scoped_refptr<const SecurityOrigin>& source_origin,
@@ -173,6 +176,13 @@ class LocalFrameMojoHandler
       bool wants_result,
       int32_t world_id,
       JavaScriptExecuteRequestInIsolatedWorldCallback callback) final;
+  void InvokeScriptToolForInspector(
+      const ToolInvocationToken& invocation_id,
+      mojom::blink::ScriptToolSelectorPtr tool,
+      const String& input_arguments,
+      InvokeScriptToolForInspectorCallback callback) final;
+  void NotifyInspectorOfCrossDocumentScriptToolResult(
+      const ToolInvocationToken& invocation_id) final;
 #if BUILDFLAG(IS_MAC)
   void GetCharacterIndexAtPoint(const base::UnguessableToken& request_token,
                                 const gfx::Point& point) final;
@@ -233,6 +243,7 @@ class LocalFrameMojoHandler
       base::TimeTicks redirect_time,
       base::TimeTicks request_start,
       base::TimeTicks response_start,
+      base::TimeTicks completion_time,
       uint32_t response_code,
       const String& mime_type,
       network::mojom::blink::LoadTimingInfoPtr load_timing_info,
@@ -241,7 +252,7 @@ class LocalFrameMojoHandler
       bool is_secure_transport,
       bool is_validated,
       const String& normalized_server_timing,
-      const ::network::URLLoaderCompletionStatus& completion_status) final;
+      mojom::blink::SubframeResourceLengthsPtr resource_lengths) final;
   void GetScrollPosition(GetScrollPositionCallback callback) final;
 
   // blink::mojom::LocalMainFrame overrides:
@@ -273,12 +284,22 @@ class LocalFrameMojoHandler
       double randomized_trigger_rate,
       mojom::blink::ConfidenceLevel confidence) final;
   void SetV8CompileHints(base::ReadOnlySharedMemoryRegion data) override;
+  void NotifyRelatedPagesFinalized(bool has_other_related_pages) final;
 
   // mojom::FullscreenVideoElementHandler implementation:
   void RequestFullscreenVideoElement() final;
 
   // DevicePostureClient implementation:
   void OnPostureChanged(mojom::blink::DevicePostureType posture) final;
+
+  // OutsideContextCSPViolationReporterBase overrides, for the violations
+  // checked in the frame host (e.g. form-action, frame-ancestors, and
+  // frame-src):
+  bool IsCSPEffectiveDirectiveAllowedForViolationReporting(
+      network::mojom::blink::CSPDirectiveName effective_type) const final;
+  ContentSecurityPolicy* GetContentSecurityPolicyForViolationReporting() final;
+  blink::LocalFrame* GetContextFrameForCSPViolationReporting(
+      network::mojom::blink::CSPDirectiveName effective_type) final;
 
 #if BUILDFLAG(IS_ANDROID)
   void PerformFullContentSpellCheck() final;
@@ -322,6 +343,10 @@ class LocalFrameMojoHandler
   HeapMojoAssociatedReceiver<mojom::blink::FullscreenVideoElementHandler,
                              LocalFrameMojoHandler>
       fullscreen_video_receiver_{this, nullptr};
+  // LocalFrameMojoHandler can be reused by multiple ExecutionContext.
+  HeapMojoAssociatedReceiver<mojom::blink::OutsideContextCSPViolationReporter,
+                             LocalFrameMojoHandler>
+      outside_context_csp_violation_reporter_receiver_{this, nullptr};
 };
 
 class ActiveURLMessageFilter : public mojo::MessageFilter {

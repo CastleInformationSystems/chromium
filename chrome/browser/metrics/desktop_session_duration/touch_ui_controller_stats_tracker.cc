@@ -4,10 +4,13 @@
 
 #include "chrome/browser/metrics/desktop_session_duration/touch_ui_controller_stats_tracker.h"
 
+#include <algorithm>
+
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/no_destructor.h"
+#include "base/numerics/safe_conversions.h"
 #include "chrome/browser/metrics/desktop_session_duration/desktop_session_duration_tracker.h"
 #include "ui/base/pointer/touch_ui_controller.h"
 
@@ -47,6 +50,8 @@ const char TouchUIControllerStatsTracker::kSessionTouchDurationHistogramName[] =
 const char
     TouchUIControllerStatsTracker::kSessionTabletDurationHistogramName[] =
         "Session.TotalDuration.TabletMode";
+const char TouchUIControllerStatsTracker::kSessionTabletPercentHistogramName[] =
+    "Session.PercentDurationInTabletModeOnWindows";
 #endif  // BUILDFLAG(IS_WIN)
 
 void TouchUIControllerStatsTracker::TouchModeChanged() {
@@ -55,7 +60,8 @@ void TouchUIControllerStatsTracker::TouchModeChanged() {
   }
 
   auto switch_time = base::TimeTicks::Now();
-  DCHECK_GE(switch_time, last_touch_mode_switch_in_session_);
+  CHECK_GE(switch_time, last_touch_mode_switch_in_session_,
+           base::NotFatalUntil::M161);
 
   // If we changed to non-touch mode, we were in touch mode in the span
   // of time from last_touch_mode_switch_in_session_ to switch_time.
@@ -74,7 +80,8 @@ void TouchUIControllerStatsTracker::TabletModeChanged() {
   }
 
   auto switch_time = base::TimeTicks::Now();
-  DCHECK_GE(switch_time, last_tablet_mode_switch_in_session_);
+  CHECK_GE(switch_time, last_tablet_mode_switch_in_session_,
+           base::NotFatalUntil::M161);
 
   // If we changed to desktop mode, we were in tablet mode in the span
   // of time from last_tablet_mode_switch_in_session_ to switch_time.
@@ -108,7 +115,7 @@ void TouchUIControllerStatsTracker::OnSessionEnded(
   // |last_touch_mode_switch_in_session_| because an OnSessionEnded()
   // call may happen slightly after the session end time. Assuming the
   // difference is small, the touch mode time left unaccounted for is small.
-  // Accept this error and ignore this time. See crbug.com/1165462.
+  // Accept this error and ignore this time. See crbug.com/40163874.
   if (touch_ui_controller_->touch_ui() &&
       session_end >= last_touch_mode_switch_in_session_) {
     touch_mode_duration_in_session_ +=
@@ -132,6 +139,18 @@ void TouchUIControllerStatsTracker::OnSessionEnded(
 #if BUILDFLAG(IS_WIN)
   base::UmaHistogramLongTimes(kSessionTabletDurationHistogramName,
                               tablet_mode_duration_in_session_);
+  // The share of this session spent in tablet mode. Summing the duration
+  // histogram over the population gives the aggregate proportion of browsing
+  // time in tablet mode; this says how that time is distributed across
+  // sessions, which distinguishes many users occasionally rotating a
+  // convertible from a segment that browses in tablet mode all the time.
+  if (session_length.is_positive()) {
+    base::UmaHistogramPercentage(
+        kSessionTabletPercentHistogramName,
+        std::clamp(base::ClampRound(100 * tablet_mode_duration_in_session_ /
+                                    session_length),
+                   0, 100));
+  }
   last_tablet_mode_switch_in_session_ = base::TimeTicks();
   tablet_mode_duration_in_session_ = base::TimeDelta();
 #endif  // BUILDFLAG(IS_WIN)

@@ -5,8 +5,6 @@
 #ifndef IOS_CHROME_BROWSER_CRASH_REPORT_MODEL_CRASH_KEYS_HELPER_H_
 #define IOS_CHROME_BROWSER_CRASH_REPORT_MODEL_CRASH_KEYS_HELPER_H_
 
-@class NSString;
-@class NSArray;
 class ProfileIOS;
 
 namespace crash_keys {
@@ -35,6 +33,9 @@ void SetMemoryWarningInProgress(bool value);
 // the key as getting no memory is important information.
 void SetCurrentFreeMemoryInKB(int value);
 
+// Sets a key indicating the current remaining memory limit in KB.
+void SetCurrentMemoryLimitBytesRemainingInKB(int value);
+
 // Increases a key indicating the number of PDF tabs opened. If value is TRUE,
 // the counter is increased. If value is FALSE, the counter is decreased. If
 // counter falls to 0, the entry is removed. This function does not keep
@@ -59,10 +60,10 @@ void SetCurrentHorizontalSizeClass(int horizontalSizeClass);
 // values from 0 to 2).
 void SetCurrentUserInterfaceStyle(int userInterfaceStyle);
 
-// Sets the number of connected scenes. Only reported if not 1.
+// Sets the number of connected scenes.
 void SetConnectedScenesCount(int connectedScenes);
 
-// Sets the number of foreground scenes. Only reported if not 1.
+// Sets the number of foreground scenes.
 void SetForegroundScenesCount(int connectedScenes);
 
 // Sets a key in profile dictionary to store the count of regular tabs.
@@ -81,28 +82,6 @@ void SetDestroyingAndRebuildingIncognitoBrowserState(bool in_progress);
 // Sets a key in profile dictionary to store the count of bookmark nodes in
 // `profile`.
 void SetBookmarkNodesCount(int bookmarks_count, ProfileIOS* profile);
-
-// Sets a key to help debug a crash when animating from grid to visible tab.
-// `to_view_controller` is the view controller about to be presented. The
-// remaining parameters relate to the `to_view_controller`.
-void SetGridToVisibleTabAnimation(NSString* to_view_controller,
-                                  NSString* presenting_view_controller,
-                                  NSString* presented_view_controller,
-                                  NSString* parent_view_controller);
-
-// Removes the key to help debug a crash when animating from grid to visible
-// tab.
-void RemoveGridToVisibleTabAnimation();
-
-// Sets a key in browser to store the playback state of media player (audio or
-// video). This function records a new start. This function is called for each
-// stream in the media (once or twice for audio, two or three times for video).
-void MediaStreamPlaybackDidStart();
-
-// Sets a key in browser to store the playback state of media player (audio or
-// video). This function records a stop or pause. This function must be called
-// the same number of times as MediaStreamPlaybackDidStart.
-void MediaStreamPlaybackDidStop();
 
 // Sets whether VoiceOver is currently running or not.
 void SetVoiceOverRunning(bool running);

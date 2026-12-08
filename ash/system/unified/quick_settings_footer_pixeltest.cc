@@ -30,6 +30,7 @@ class QuickSettingsFooterPixelTest : public AshTestBase {
   }
 
   void TearDown() override {
+    footer_ = nullptr;
     AshTestBase::TearDown();
     chromeos::PowerManagerClient::Shutdown();
   }
@@ -48,30 +49,34 @@ class QuickSettingsFooterPixelTest : public AshTestBase {
         system_tray->bubble()->quick_settings_view()->footer_for_testing();
   }
 
-  void CloseBubble() { GetPrimaryUnifiedSystemTray()->CloseBubble(); }
+  void CloseBubble() {
+    footer_ = nullptr;
+    GetPrimaryUnifiedSystemTray()->CloseBubble();
+  }
 
  protected:
   QuickSettingsFooter* GetFooter() { return footer_; }
 
  private:
   // Owned by view hierarchy.
-  raw_ptr<QuickSettingsFooter, DanglingUntriaged> footer_ = nullptr;
+  raw_ptr<QuickSettingsFooter> footer_ = nullptr;
 };
 
 TEST_F(QuickSettingsFooterPixelTest, FooterShouldBeRenderedCorrectly) {
   InitPowerStatusAndOpenBubble();
   EXPECT_TRUE(GetPixelDiffer()->CompareUiComponentsOnPrimaryScreen(
       "with_no_extra_button",
-      /*revision_number=*/8, GetFooter()));
+      /*revision_number=*/9, GetFooter()));
   CloseBubble();
 
   // Regression test for b/293484037: The settings button is missing when
   // there's no enough space for the battery label.
-  SimulateUserLogin({"test@gmail.com", user_manager::UserType::kPublicAccount});
+  SimulateUserLogin({.account_id = AccountId::FromUserEmail("test@gmail.com"),
+                     .user_type = user_manager::UserType::kPublicAccount});
   InitPowerStatusAndOpenBubble();
   EXPECT_TRUE(GetPixelDiffer()->CompareUiComponentsOnPrimaryScreen(
       "with_exit_button",
-      /*revision_number=*/8, GetFooter()));
+      /*revision_number=*/9, GetFooter()));
   CloseBubble();
 }
 

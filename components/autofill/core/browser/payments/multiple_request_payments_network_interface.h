@@ -5,8 +5,17 @@
 #ifndef COMPONENTS_AUTOFILL_CORE_BROWSER_PAYMENTS_MULTIPLE_REQUEST_PAYMENTS_NETWORK_INTERFACE_H_
 #define COMPONENTS_AUTOFILL_CORE_BROWSER_PAYMENTS_MULTIPLE_REQUEST_PAYMENTS_NETWORK_INTERFACE_H_
 
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "base/functional/callback_forward.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/types/strong_alias.h"
+#include "base/values.h"
 #include "components/autofill/core/browser/payments/multiple_request_payments_network_interface_base.h"
+#include "components/autofill/core/browser/payments/payments_autofill_client.h"
 #include "components/autofill/core/browser/payments/payments_request_details.h"
 
 namespace autofill::payments {
@@ -66,6 +75,28 @@ class MultipleRequestPaymentsNetworkInterface
       const UpdateVirtualCardEnrollmentRequestDetails& request_details,
       base::OnceCallback<void(PaymentsAutofillClient::PaymentsRpcResult)>
           callback);
+
+  // Sends a preflight request to prepare for a card update (e.g. cardholder
+  // name fix flow). Returns a context token to be passed into the subsequent
+  // update call.
+  virtual RequestId GetDetailsForUpdateCard(
+      const GetDetailsForUpdateCardRequestDetails& request_details,
+      base::OnceCallback<void(PaymentsAutofillClient::PaymentsRpcResult,
+                              const std::string&)> callback);
+
+  // Sends a request to update card details (such as cardholder name)
+  // accompanied by CVC.
+  virtual RequestId UpdateCard(
+      const UpdateCardRequestDetails& request_details,
+      base::OnceCallback<void(PaymentsAutofillClient::PaymentsRpcResult)>
+          callback);
+
+  // Retrieves the card credentials that Google Payments associated with the
+  // opaque token in `request_details`.
+  virtual RequestId GetDataForAgent(
+      const GetDataForAgentRequestDetails& request_details,
+      base::OnceCallback<void(PaymentsAutofillClient::PaymentsRpcResult,
+                              const GetDataForAgentResponseDetails&)> callback);
 };
 
 }  // namespace autofill::payments

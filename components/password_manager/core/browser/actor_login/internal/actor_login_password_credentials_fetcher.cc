@@ -11,6 +11,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
+#include "components/affiliations/core/browser/match_type.h"
 #include "components/autofill/core/common/save_password_progress_logger.h"
 #include "components/password_manager/core/browser/actor_login/actor_login_quality_logger_interface.h"
 #include "components/password_manager/core/browser/actor_login/actor_login_types.h"
@@ -23,6 +24,7 @@
 #include "components/password_manager/core/browser/password_manager_client.h"
 #include "components/password_manager/core/browser/password_manager_interface.h"
 #include "components/password_manager/core/browser/password_manager_util.h"
+#include "components/password_manager/core/browser/password_store/password_form_converters.h"
 #include "components/url_formatter/elide_url.h"
 #include "services/metrics/public/cpp/metrics_utils.h"
 #include "url/origin.h"
@@ -97,12 +99,12 @@ Credential PasswordFormToCredential(
     bool immediately_available_to_login,
     const password_manager::PasswordForm& form) {
   CHECK(form.match_type);
-  CHECK_NE(form.match_type.value(),
-           password_manager::PasswordForm::MatchType::kGrouped);
+  CHECK_NE(form.match_type.value(), affiliations::MatchType::kGrouped);
   Credential credential;
   credential.username = form.username_value;
   credential.source_site_or_app =
       actor_login::ActorLoginFormFinder::GetSourceSiteOrAppFromUrl(form.url);
+  credential.signon_realm = form.signon_realm;
   credential.request_origin = request_origin;
   // NOTE: Actor logins are only allowed in secure contexts, so omitting the
   // scheme for display is permissible.
@@ -119,19 +121,19 @@ Credential PasswordFormToCredential(
 // Goes through all matches and either picks the first non-weak match with
 // permission or returns all matches as `Credential`.
 std::vector<Credential> ConstructCredentialsList(
-    base::span<const password_manager::PasswordForm> best_matches,
+    base::span<const password_manager::StoredCredential> best_matches,
     const url::Origin& request_origin,
     bool immediately_available_to_login) {
   std::vector<Credential> result;
-  for (const auto& form : best_matches) {
+  for (const auto& cred : best_matches) {
     // Don't consider weakly affiliated (grouped) credentials because they are
     // low confidence matches and would require additional user confirmation.
-    if (form.match_type.value() ==
-        password_manager::PasswordForm::MatchType::kGrouped) {
+    if (cred.match_type.value() == affiliations::MatchType::kGrouped) {
       continue;
     }
-    result.push_back(PasswordFormToCredential(
-        request_origin, immediately_available_to_login, form));
+    result.push_back(
+        PasswordFormToCredential(request_origin, immediately_available_to_login,
+                                 password_manager::ToPasswordForm(cred)));
   }
 
   return result;
@@ -142,7 +144,7 @@ ActorLoginPasswordCredentialsFetcher::ActorLoginPasswordCredentialsFetcher(
     const url::Origin& origin,
     password_manager::PasswordManagerClient* client,
     password_manager::PasswordManagerInterface* password_manager,
-    base::WeakPtr<ActorLoginQualityLoggerInterface> mqls_logger)
+    scoped_refptr<ActorLoginQualityLoggerInterface> mqls_logger)
     : request_origin_(origin),
       password_manager_(password_manager),
       client_(client),
@@ -166,7 +168,7 @@ void ActorLoginPasswordCredentialsFetcher::Fetch(FetchResultCallback callback) {
 
   // The check is added separately in order to differentiate between having
   // no signin form on the page and filling being disallowed.
-  if (!client_->IsFillingEnabled(request_origin_.GetURL())) {
+  if (!client_->IsFillingEnabled(request_origin_)) {
     LogStatus(logger.get(), Logger::STRING_ACTOR_LOGIN_FILLING_NOT_ALLOWED);
     get_credentials_logs_.set_outcome(
         OutcomeEnumToProtoType(GetCredentialsOutcomeMqls::kFillingNotAllowed));
@@ -181,18 +183,10 @@ void ActorLoginPasswordCredentialsFetcher::Fetch(FetchResultCallback callback) {
     return;
   }
 
-  if (base::FeatureList::IsEnabled(
-          password_manager::features::kActorLoginFieldVisibilityCheck)) {
-    login_form_finder_->GetEligibleLoginFormManagersAsync(
-        request_origin_,
-        base::BindOnce(&ActorLoginPasswordCredentialsFetcher::
-                           OnEligibleLoginFormManagersRetrieved,
-                       weak_ptr_factory_.GetWeakPtr()));
-  } else {
-    FormFinderResult result =
-        login_form_finder_->GetEligibleLoginFormManagers(request_origin_);
-    OnEligibleLoginFormManagersRetrieved(std::move(result));
-  }
+  login_form_finder_->GetEligibleLoginFormManagersAsync(
+      request_origin_, base::BindOnce(&ActorLoginPasswordCredentialsFetcher::
+                                          OnEligibleLoginFormManagersRetrieved,
+                                      weak_ptr_factory_.GetWeakPtr()));
 }
 
 void ActorLoginPasswordCredentialsFetcher::OnEligibleLoginFormManagersRetrieved(

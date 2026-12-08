@@ -22,7 +22,6 @@ import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.annotation.Config;
 
 import org.chromium.base.Token;
 import org.chromium.base.test.BaseRobolectricTestRunner;
@@ -31,8 +30,8 @@ import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.MockTab;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncServiceFactory;
+import org.chromium.chrome.browser.tabmodel.TabClosingSource;
 import org.chromium.chrome.browser.tabmodel.TabClosureParams;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
 import org.chromium.chrome.browser.tabmodel.TabList;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabRemover;
@@ -46,7 +45,6 @@ import java.util.List;
 
 /** Robolectric tests for {@link QuickDeleteTabsFilter}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 public class QuickDeleteTabsFilterTest {
     private static final long INITIAL_TIME_IN_MS = 1000;
     private static final Token TAB_GROUP_ID = new Token(3748L, 3483L);
@@ -57,7 +55,6 @@ public class QuickDeleteTabsFilterTest {
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
-    @Mock private TabGroupModelFilter mTabGroupModelFilterMock;
     @Mock private TabModel mTabModelMock;
     @Mock private TabList mComprehensiveModel;
     @Mock private TabRemover mTabRemoverMock;
@@ -87,17 +84,16 @@ public class QuickDeleteTabsFilterTest {
         TabGroupSyncServiceFactory.setForTesting(mTabGroupSyncService);
 
         doReturn(false).when(mTabModelMock).isIncognito();
-        doReturn(mTabModelMock).when(mTabGroupModelFilterMock).getTabModel();
         when(mTabModelMock.getTabRemover()).thenReturn(mTabRemoverMock);
         when(mTabModelMock.getComprehensiveModel()).thenReturn(mComprehensiveModel);
         when(mTabModelMock.getProfile()).thenReturn(mProfileMock);
-        mQuickDeleteTabsFilter = new QuickDeleteTabsFilter(mTabGroupModelFilterMock);
+        mQuickDeleteTabsFilter = new QuickDeleteTabsFilter(mTabModelMock);
     }
 
     @Test(expected = AssertionError.class)
     public void testIncognitoTabModel_ThrowsAssertionError() {
         doReturn(true).when(mTabModelMock).isIncognito();
-        mQuickDeleteTabsFilter = new QuickDeleteTabsFilter(mTabGroupModelFilterMock);
+        mQuickDeleteTabsFilter = new QuickDeleteTabsFilter(mTabModelMock);
     }
 
     @Test
@@ -187,6 +183,7 @@ public class QuickDeleteTabsFilterTest {
                 TabClosureParams.closeTabs(filteredTabs)
                         .allowUndo(false)
                         .saveToTabRestoreService(false)
+                        .tabClosingSource(TabClosingSource.QUICK_DELETE)
                         .build();
         verify(mTabRemoverMock).closeTabs(params, false);
     }
@@ -224,6 +221,7 @@ public class QuickDeleteTabsFilterTest {
                 TabClosureParams.closeTabs(filteredTabs)
                         .allowUndo(false)
                         .saveToTabRestoreService(false)
+                        .tabClosingSource(TabClosingSource.QUICK_DELETE)
                         .build();
         verify(mTabRemoverMock).closeTabs(params, false);
     }
@@ -257,6 +255,7 @@ public class QuickDeleteTabsFilterTest {
                 TabClosureParams.closeTabs(filteredTabs)
                         .allowUndo(false)
                         .saveToTabRestoreService(false)
+                        .tabClosingSource(TabClosingSource.QUICK_DELETE)
                         .build();
         verify(mTabRemoverMock).closeTabs(params, false);
     }

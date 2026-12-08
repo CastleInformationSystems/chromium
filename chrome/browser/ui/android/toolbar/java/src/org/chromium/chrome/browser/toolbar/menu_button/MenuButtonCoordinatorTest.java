@@ -6,12 +6,14 @@ package org.chromium.chrome.browser.toolbar.menu_button;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.app.Activity;
-import android.content.res.Resources;
+import android.view.LayoutInflater;
+import android.widget.FrameLayout;
 import android.widget.ImageButton;
 
 import org.junit.Before;
@@ -19,12 +21,13 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
-import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
+import org.robolectric.Robolectric;
 
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.OneshotSupplierImpl;
+import org.chromium.base.supplier.SupplierUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.RobolectricUtil;
 import org.chromium.chrome.browser.browser_controls.BrowserStateBrowserControlsVisibilityDelegate;
@@ -45,22 +48,20 @@ import java.lang.ref.WeakReference;
 public class MenuButtonCoordinatorTest {
 
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
-    @Mock private Activity mActivity;
-    @Mock private MenuButtonCoordinator.SetFocusFunction mFocusFunction;
+    @Mock private Runnable mClearOmniboxFocus;
     @Mock private AppMenuCoordinator mAppMenuCoordinator;
     @Mock private AppMenuHandler mAppMenuHandler;
     @Mock private AppMenuButtonHelper mAppMenuButtonHelper;
-    @Mock MenuButton mMenuButton;
-    @Mock ImageButton mImageButton;
     @Mock private AppMenuPropertiesDelegate mAppMenuPropertiesDelegate;
     @Mock private Runnable mRequestRenderRunnable;
     @Mock ThemeColorProvider mThemeColorProvider;
     @Mock IncognitoStateProvider mIncognitoStateProvider;
-    @Mock Resources mResources;
     @Mock private WindowAndroid mWindowAndroid;
     @Mock private KeyboardVisibilityDelegate mKeyboardDelegate;
     @Mock private MenuButtonCoordinator.VisibilityDelegate mVisibilityDelegate;
 
+    private Activity mActivity;
+    private ImageButton mImageButton;
     private BrowserStateBrowserControlsVisibilityDelegate mControlsVisibilityDelegate;
     private MenuUiState mMenuUiState;
     private OneshotSupplierImpl<AppMenuCoordinator> mAppMenuSupplier;
@@ -78,12 +79,13 @@ public class MenuButtonCoordinatorTest {
                 .getAppMenuPropertiesDelegate();
         mAppMenuSupplier = new OneshotSupplierImpl<>();
         mMenuUiState = new MenuUiState();
-        doReturn(mMenuButton).when(mActivity).findViewById(R.id.menu_button_wrapper);
-        doReturn(mImageButton).when(mMenuButton).getImageButton();
-        doReturn(mResources).when(mActivity).getResources();
-        doReturn(10)
-                .when(mResources)
-                .getDimensionPixelSize(R.dimen.toolbar_url_focus_translation_x);
+        mActivity = Robolectric.buildActivity(Activity.class).setup().get();
+        mActivity.setTheme(R.style.Theme_BrowserUI_DayNight);
+        FrameLayout contentView = new FrameLayout(mActivity);
+        mActivity.setContentView(contentView);
+        LayoutInflater.from(mActivity).inflate(R.layout.menu_button, contentView, true);
+        MenuButton menuButton = mActivity.findViewById(R.id.menu_button_wrapper);
+        mImageButton = menuButton.getImageButton();
         doReturn(new WeakReference<>(mActivity)).when(mWindowAndroid).getActivity();
         doReturn(mKeyboardDelegate).when(mWindowAndroid).getKeyboardDelegate();
 
@@ -114,7 +116,7 @@ public class MenuButtonCoordinatorTest {
 
     @Test
     public void testVisibilityDelegate_isVisible() {
-        mVisibilityDelegate = Mockito.mock(MenuButtonCoordinator.VisibilityDelegate.class);
+        mVisibilityDelegate = mock(MenuButtonCoordinator.VisibilityDelegate.class);
         initMenuButtonCoordinator(mVisibilityDelegate);
 
         when(mVisibilityDelegate.isMenuButtonVisible()).thenReturn(true);
@@ -130,7 +132,7 @@ public class MenuButtonCoordinatorTest {
 
     @Test
     public void testVisibilityDelegate_disable() {
-        mVisibilityDelegate = Mockito.mock(MenuButtonCoordinator.VisibilityDelegate.class);
+        mVisibilityDelegate = mock(MenuButtonCoordinator.VisibilityDelegate.class);
         initMenuButtonCoordinator(mVisibilityDelegate);
 
         mMenuButtonCoordinator.disableMenuButton();
@@ -146,13 +148,13 @@ public class MenuButtonCoordinatorTest {
                         mAppMenuSupplier,
                         mControlsVisibilityDelegate,
                         mWindowAndroid,
-                        mFocusFunction,
+                        mClearOmniboxFocus,
                         mRequestRenderRunnable,
                         true,
-                        () -> false,
+                        SupplierUtils.alwaysFalse(),
                         mThemeColorProvider,
                         mIncognitoStateProvider,
-                        () -> null,
+                        SupplierUtils.ofNull(),
                         () -> {},
                         R.id.menu_button_wrapper,
                         visibilityDelegate,

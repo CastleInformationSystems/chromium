@@ -15,8 +15,9 @@
 #include "chrome/browser/extensions/window_controller_list.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
-#include "chrome/browser/ui/browser_navigator_params.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/common/extensions/api/tabs.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/sessions/core/session_id.h"
@@ -28,6 +29,8 @@
 #include "extensions/common/manifest_handlers/options_page_info.h"
 #include "extensions/common/mojom/context_type.mojom.h"
 #include "ui/base/base_window.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/base/page_transition_types.h"
 
 // TODO(http://crbug.com/453008083): Stop including
 // "android/chrome_feature_list.h".
@@ -37,10 +40,16 @@
 
 #if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/platform_util.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"  // nogncheck
+#include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"  // nogncheck
 #include "chrome/browser/ui/scoped_tabbed_browser_displayer.h"
 #include "chrome/browser/ui/singleton_tabs.h"
+#endif
+
+#if BUILDFLAG(IS_CHROMEOS)
+#include "chrome/browser/ui/chromeos/locked_state/locked_state_controller.h"
+#include "chrome/common/chrome_features.h"
 #endif
 
 static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
@@ -62,7 +71,7 @@ constexpr char kShowStateValueNormal[] = "normal";
 constexpr char kShowStateValueMinimized[] = "minimized";
 constexpr char kShowStateValueMaximized[] = "maximized";
 constexpr char kShowStateValueFullscreen[] = "fullscreen";
-#if !BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(IS_CHROMEOS)
 constexpr char kShowStateValueLockedFullscreen[] = "locked-fullscreen";
 #endif
 
@@ -72,10 +81,14 @@ api::tabs::WindowType GetTabsWindowType(const BrowserWindowInterface* browser) {
       return api::tabs::WindowType::kApp;
     // Browser::TYPE_APP_POPUP is considered 'popup' rather than 'app' since
     // chrome.windows.create({type: 'popup'}) uses
-    // Browser::CreateParams::CreateForAppPopup().
+    // BrowserWindowCreateParams::CreateForAppPopup().
     case BrowserWindowInterface::TYPE_APP_POPUP:
     case BrowserWindowInterface::TYPE_POPUP:
       return api::tabs::WindowType::kPopup;
+#if BUILDFLAG(IS_ANDROID)
+    case BrowserWindowInterface::TYPE_CUSTOM_TAB:
+      return api::tabs::WindowType::kCustomTab;
+#endif
 #if !BUILDFLAG(IS_ANDROID)
     case BrowserWindowInterface::TYPE_DEVTOOLS:
       return api::tabs::WindowType::kDevtools;
@@ -88,7 +101,7 @@ api::tabs::WindowType GetTabsWindowType(const BrowserWindowInterface* browser) {
     // reach this point).
     case BrowserWindowInterface::TYPE_NORMAL:
 #if !BUILDFLAG(IS_ANDROID)
-    case BrowserWindowInterface::TYPE_PICTURE_IN_PICTURE:
+    case BrowserWindowInterface::TYPE_FLOATING:
 #endif
       return api::tabs::WindowType::kNormal;
   }
@@ -102,9 +115,6 @@ BrowserExtensionWindowController::BrowserExtensionWindowController(
     BrowserWindowInterface* browser)
     : WindowController(browser->GetWindow(), browser->GetProfile()),
       browser_(CHECK_DEREF(browser)),
-#if !BUILDFLAG(IS_ANDROID)
-      window_(CHECK_DEREF(browser->GetBrowserForMigrationOnly()->window())),
-#endif  // !BUILDFLAG(IS_ANDROID)
       tab_list_(CHECK_DEREF(TabListInterface::From(browser))),
       session_id_(browser->GetSessionID()),
       window_type_(GetTabsWindowType(browser)),
@@ -136,8 +146,10 @@ void BrowserExtensionWindowController::SetFullscreenMode(
 #if BUILDFLAG(IS_ANDROID)
   NOTIMPLEMENTED();
 #else
-  if (window_->IsFullscreen() != is_fullscreen) {
-    GetBrowser()->ToggleFullscreenModeWithExtension(extension_url);
+  if (window()->IsFullscreen() != is_fullscreen) {
+    ExclusiveAccessManager::From(&browser_.get())
+        ->fullscreen_controller()
+        ->ToggleBrowserFullscreenModeWithExtension(extension_url);
   }
 #endif
 }
@@ -148,8 +160,8 @@ BrowserExtensionWindowController::GetBrowserWindowInterface() {
 }
 
 #if !BUILDFLAG(IS_ANDROID)
-Browser* BrowserExtensionWindowController::GetBrowser() const {
-  return browser_->GetBrowserForMigrationOnly();
+BrowserWindowInterface* BrowserExtensionWindowController::GetBrowser() const {
+  return &browser_.get();
 }
 #endif
 
@@ -165,7 +177,10 @@ int BrowserExtensionWindowController::GetTabCount() const {
 
 content::WebContents* BrowserExtensionWindowController::GetWebContentsAt(
     int i) const {
-  return tab_list_->GetTab(i)->GetContents();
+  // On Android a tab slot can be null when the native tab was destroyed while
+  // still referenced by the Java tab model (crbug.com/578128713).
+  tabs::TabInterface* tab = tab_list_->GetTab(i);
+  return tab ? tab->GetContents() : nullptr;
 }
 
 bool BrowserExtensionWindowController::IsVisibleToTabsAPIForExtension(
@@ -200,8 +215,13 @@ base::DictValue BrowserExtensionWindowController::CreateWindowValueForExtension(
     if (window()->IsMinimized()) {
       return kShowStateValueMinimized;
     } else if (window()->IsFullscreen()) {
-#if !BUILDFLAG(IS_ANDROID)
-      if (platform_util::IsBrowserLockedFullscreen(GetBrowser())) {
+#if BUILDFLAG(IS_CHROMEOS)
+      if (features::IsUseUnifiedLockedStateControllerEnabled()) {
+        if (chromeos::LockedStateController::From(GetBrowser())
+                ->IsLockedFullscreen()) {
+          return kShowStateValueLockedFullscreen;
+        }
+      } else if (platform_util::IsBrowserLockedFullscreen(GetBrowser())) {
         return kShowStateValueLockedFullscreen;
       }
 #endif
@@ -235,7 +255,12 @@ base::ListValue BrowserExtensionWindowController::CreateTabList(
   const int tab_count = tab_list_->GetTabCount();
 
   for (int i = 0; i < tab_count; ++i) {
-    content::WebContents* web_contents = tab_list_->GetTab(i)->GetContents();
+    tabs::TabInterface* tab = tab_list_->GetTab(i);
+    // See GetWebContentsAt() for why the tab can be null.
+    if (!tab) {
+      continue;
+    }
+    content::WebContents* web_contents = tab->GetContents();
 
 #if BUILDFLAG(IS_ANDROID)
     // TODO(http://crbug.com/453008083): Remove feature flags
@@ -279,20 +304,27 @@ bool BrowserExtensionWindowController::OpenOptionsPage(
     const Extension* extension,
     const GURL& url,
     bool open_in_tab) {
-  DCHECK(OptionsPageInfo::HasOptionsPage(extension));
+  CHECK(OptionsPageInfo::HasOptionsPage(extension), base::NotFatalUntil::M161);
 
 #if BUILDFLAG(IS_ANDROID)
-  NOTIMPLEMENTED();
+  // On Android, we just open the options page in a new tab.
+  content::OpenURLParams params =
+      content::OpenURLParams::CreateBrowserInitiated(
+          url,
+          open_in_tab ? ui::mojom::WindowOpenDisposition::kNewForegroundTab
+                      : ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PAGE_TRANSITION_LINK);
+  browser_->OpenURL(params, /*navigation_handle_callback=*/{});
 #else
   // Force the options page to open in non-OTR window if the extension is not
   // running in split mode, because it won't be able to save settings from OTR.
   // This version of OpenOptionsPage() can be called from an OTR window via e.g.
   // the action menu, since that's not initiated by the extension.
-  Browser* browser_to_use = GetBrowser();
+  BrowserWindowInterface* browser_to_use = GetBrowser();
   std::optional<chrome::ScopedTabbedBrowserDisplayer> displayer;
   if (profile()->IsOffTheRecord() && !IncognitoInfo::IsSplitMode(extension)) {
     displayer.emplace(profile()->GetOriginalProfile());
-    browser_to_use = displayer->browser();
+    browser_to_use = displayer->browser_window_interface();
   }
 
   // We need to respect path differences because we don't want opening the

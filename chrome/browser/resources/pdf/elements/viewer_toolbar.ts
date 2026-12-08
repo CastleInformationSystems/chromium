@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+// clang-format off
 import 'chrome://resources/cr_elements/cr_action_menu/cr_action_menu.js';
 import 'chrome://resources/cr_elements/cr_button/cr_button.js';
 import 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
@@ -21,6 +22,7 @@ import {AnchorAlignment} from 'chrome://resources/cr_elements/cr_action_menu/cr_
 import {assert} from 'chrome://resources/js/assert.js';
 // </if>
 // <if expr="enable_pdf_ink2">
+import {getInstance as getAnnouncerInstance} from 'chrome://resources/cr_elements/cr_a11y_announcer/cr_a11y_announcer.js';
 import {EventTracker} from 'chrome://resources/js/event_tracker.js';
 // </if>
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
@@ -37,11 +39,14 @@ import {SaveToDriveState} from '../constants.js';
 // </if>
 // <if expr="enable_pdf_ink2">
 import {PluginController, PluginControllerEventType} from '../controller.js';
+import {Ink2Manager} from '../ink2_manager.js';
+import type {UndoRedoStateChangedDetail} from '../undo_redo_stack.js';
 // </if>
 import {record, UserAction} from '../metrics.js';
 
 import {getCss} from './viewer_toolbar.css.js';
 import {getHtml} from './viewer_toolbar.html.js';
+// clang-format on
 
 declare global {
   interface HTMLElementEventMap {
@@ -81,7 +86,6 @@ export class ViewerToolbarElement extends CrLitElement {
       docLength: {type: Number},
       embeddedViewer: {type: Boolean},
       hasEdits: {type: Boolean},
-      hasEnteredAnnotationMode: {type: Boolean},
       formFieldFocus: {type: String},
       loadProgress: {type: Number},
 
@@ -91,8 +95,6 @@ export class ViewerToolbarElement extends CrLitElement {
       },
 
       pageNo: {type: Number},
-
-      rotated: {type: Boolean},
       strings: {type: Object},
       viewportZoom: {type: Number},
       zoomBounds: {type: Object},
@@ -105,11 +107,12 @@ export class ViewerToolbarElement extends CrLitElement {
       },
 
       displayAnnotations_: {type: Boolean},
-      fittingType_: {type: Number},
+      fittingType_: {type: String},
       printingEnabled_: {type: Boolean},
       viewportZoomPercent_: {type: Number},
 
       pdfGlicSummarizeEnabled_: {type: Boolean},
+      pdfGlicSummarizeUseLongButtonText_: {type: Boolean},
 
       // <if expr="enable_pdf_ink2">
       annotationAvailable: {type: Boolean},
@@ -120,8 +123,9 @@ export class ViewerToolbarElement extends CrLitElement {
       enableUndoRedo: {type: Boolean},
       hasInk2Edits: {type: Boolean},
       pdfInk2Enabled: {type: Boolean},
-      canRedoAnnotation_: {type: Boolean},
-      canUndoAnnotation_: {type: Boolean},
+      shouldEnableRedo_: {type: Boolean},
+      shouldEnableUndo_: {type: Boolean},
+      pdfSignaturesEnabled_: {type: Boolean},
       pdfTextAnnotationsEnabled_: {type: Boolean},
       // </if> enable_pdf_ink2
 
@@ -137,11 +141,9 @@ export class ViewerToolbarElement extends CrLitElement {
   accessor docLength: number = 0;
   accessor embeddedViewer: boolean = false;
   accessor hasEdits: boolean = false;
-  accessor hasEnteredAnnotationMode: boolean = false;
   accessor formFieldFocus: FormFieldFocusType = FormFieldFocusType.NONE;
   accessor loadProgress: number = 0;
   accessor pageNo: number = 0;
-  accessor rotated: boolean = false;
   accessor strings: LoadTimeDataRaw|undefined;
   accessor viewportZoom: number = 0;
   accessor zoomBounds: {min: number, max: number} = {min: 0, max: 0};
@@ -155,6 +157,7 @@ export class ViewerToolbarElement extends CrLitElement {
   private accessor viewportZoomPercent_: number = 0;
 
   protected accessor pdfGlicSummarizeEnabled_: boolean = false;
+  private accessor pdfGlicSummarizeUseLongButtonText_: boolean = false;
 
   // <if expr="enable_pdf_save_to_drive">
   accessor pdfSaveToDriveEnabled: boolean = false;
@@ -169,13 +172,14 @@ export class ViewerToolbarElement extends CrLitElement {
   accessor enableUndoRedo: boolean = true;
   accessor hasInk2Edits: boolean = false;
   accessor pdfInk2Enabled: boolean = false;
-  protected accessor canRedoAnnotation_: boolean = false;
-  protected accessor canUndoAnnotation_: boolean = false;
+  private accessor shouldEnableRedo_: boolean = false;
+  private accessor shouldEnableUndo_: boolean = false;
+  protected accessor pdfSignaturesEnabled_: boolean = false;
   protected accessor pdfTextAnnotationsEnabled_: boolean = false;
 
   // Ink2 class members
-  private currentStroke: number = 0;
-  private mostRecentStroke: number = 0;
+  private canUndo_: boolean = false;
+  private canRedo_: boolean = false;
   private pluginController_: PluginController = PluginController.getInstance();
   private strokeInProgress_: boolean = false;
   private tracker_: EventTracker = new EventTracker();
@@ -191,6 +195,9 @@ export class ViewerToolbarElement extends CrLitElement {
         this.pluginController_.getEventTarget(),
         PluginControllerEventType.START_INK_STROKE,
         this.handleStartInkStroke_.bind(this));
+    this.tracker_.add(
+        Ink2Manager.getInstance(), 'undo-redo-state-changed',
+        this.handleUndoRedoStateChanged_.bind(this));
   }
   // </if> enable_pdf_ink2
 
@@ -229,7 +236,11 @@ export class ViewerToolbarElement extends CrLitElement {
     this.printingEnabled_ = loadTimeData.getBoolean('printingEnabled');
     this.pdfGlicSummarizeEnabled_ =
         loadTimeData.getBoolean('pdfGlicSummarizeEnabled');
+    this.pdfGlicSummarizeUseLongButtonText_ =
+        loadTimeData.getBoolean('pdfGlicSummarizeUseLongButtonText');
     // <if expr="enable_pdf_ink2">
+    this.pdfSignaturesEnabled_ =
+        loadTimeData.getBoolean('pdfSignaturesEnabled');
     this.pdfTextAnnotationsEnabled_ =
         loadTimeData.getBoolean('pdfTextAnnotationsEnabled');
     // </if>
@@ -242,8 +253,8 @@ export class ViewerToolbarElement extends CrLitElement {
 
   protected fitToButtonIcon_(): string {
     return 'pdf' +
-        (this.fittingType_ === FittingType.FIT_TO_PAGE ? ':fit-to-height' :
-                                                         ':fit-to-width');
+        (this.fittingType_ === FittingType.FIT_TO_PAGE ? ':fit-page-height' :
+                                                         ':fit-page-width');
   }
 
   /** @return The appropriate tooltip for the current state. */
@@ -254,6 +265,15 @@ export class ViewerToolbarElement extends CrLitElement {
     return loadTimeData.getString(
         this.fittingType_ === FittingType.FIT_TO_PAGE ? 'tooltipFitToPage' :
                                                         'tooltipFitToWidth');
+  }
+
+  protected getGlicSummarizeButtonLabel_(): string {
+    if (!this.strings) {
+      return '';
+    }
+    return loadTimeData.getString(
+        this.pdfGlicSummarizeUseLongButtonText_ ? 'glicSummarizeWithGemini' :
+                                                  'glicSummarize');
   }
 
   protected onGlicSummarizeClick_() {
@@ -438,6 +458,13 @@ export class ViewerToolbarElement extends CrLitElement {
                                                       AnnotationMode.TEXT);
   }
 
+  protected onSignatureClick_() {
+    this.setAnnotationMode(
+        this.annotationMode === AnnotationMode.SIGNATURE ?
+            AnnotationMode.OFF :
+            AnnotationMode.SIGNATURE);
+  }
+
   /**
    * Handles when the user starts a stroke. While the stroke is in progress,
    * disallow undo/redo operations.
@@ -447,33 +474,20 @@ export class ViewerToolbarElement extends CrLitElement {
   }
 
   /**
-   * Handles whether the undo and redo buttons should be enabled or disabled
-   * when a new Ink stroke is added to or erased from the page. This event
-   * fires when stroking finishes, but not all strokes (e.g. eraser strokes)
-   * actually modify the page.
+   * Handles when the user finishes a stroke, so that undo/redo operations can
+   * can be allowed if available. This event also fires for eraser operations.
    */
-  private handleFinishInkStroke_(e: CustomEvent<boolean>) {
-    const modified = e.detail;
-    if (modified) {
-      this.currentStroke++;
-      this.mostRecentStroke = this.currentStroke;
-
-      // When a new stroke modification occurs, it can always be undone. Since
-      // it's the most recent modification, the redo action cannot be performed.
-      this.canUndoAnnotation_ = true;
-      this.canRedoAnnotation_ = false;
-    }
-
+  private handleFinishInkStroke_() {
     this.strokeInProgress_ = false;
   }
 
   protected computeEnableUndo_(): boolean {
-    return this.canUndoAnnotation_ && !this.strokeInProgress_ &&
+    return this.shouldEnableUndo_ && !this.strokeInProgress_ &&
         this.enableUndoRedo;
   }
 
   protected computeEnableRedo_(): boolean {
-    return this.canRedoAnnotation_ && !this.strokeInProgress_ &&
+    return this.shouldEnableRedo_ && !this.strokeInProgress_ &&
         this.enableUndoRedo;
   }
 
@@ -489,14 +503,11 @@ export class ViewerToolbarElement extends CrLitElement {
       return;
     }
 
-    assert(this.currentStroke > 0);
     assert(this.formFieldFocus !== FormFieldFocusType.TEXT);
 
-    this.pluginController_.undo();
-    this.currentStroke--;
-
-    this.updateCanUndoRedo_();
-    this.fire('strokes-updated', this.currentStroke);
+    Ink2Manager.getInstance().undo();
+    getAnnouncerInstance().announce(
+        loadTimeData.getString('ink2AnnotationUndone'));
     record(UserAction.UNDO_INK2);
   }
 
@@ -512,13 +523,11 @@ export class ViewerToolbarElement extends CrLitElement {
       return;
     }
 
-    assert(this.currentStroke < this.mostRecentStroke);
     assert(this.formFieldFocus !== FormFieldFocusType.TEXT);
 
-    this.pluginController_.redo();
-    this.currentStroke++;
-    this.updateCanUndoRedo_();
-    this.fire('strokes-updated', this.currentStroke);
+    Ink2Manager.getInstance().redo();
+    getAnnouncerInstance().announce(
+        loadTimeData.getString('ink2AnnotationRedone'));
     record(UserAction.REDO_INK2);
   }
 
@@ -531,20 +540,15 @@ export class ViewerToolbarElement extends CrLitElement {
   private updateCanUndoRedo_() {
     const isTextFormFieldFocused =
         this.formFieldFocus === FormFieldFocusType.TEXT;
-    this.canUndoAnnotation_ = !isTextFormFieldFocused && this.currentStroke > 0;
-    this.canRedoAnnotation_ =
-        !isTextFormFieldFocused && this.currentStroke < this.mostRecentStroke;
+    this.shouldEnableUndo_ = !isTextFormFieldFocused && this.canUndo_;
+    this.shouldEnableRedo_ = !isTextFormFieldFocused && this.canRedo_;
   }
 
-  /**
-   * Reset the stroke counts for testing. This allows tests to re-use the same
-   * toolbar.
-   */
-  resetStrokesForTesting() {
-    this.currentStroke = 0;
-    this.mostRecentStroke = 0;
+  private handleUndoRedoStateChanged_(
+      e: CustomEvent<UndoRedoStateChangedDetail>) {
+    this.canUndo_ = e.detail.canUndo;
+    this.canRedo_ = e.detail.canRedo;
     this.updateCanUndoRedo_();
-    this.fire('strokes-updated', 0);
   }
   // </if>
 

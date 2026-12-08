@@ -17,10 +17,12 @@ import static org.chromium.ui.test.util.ViewUtils.onViewWaiting;
 import androidx.test.filters.MediumTest;
 import androidx.test.platform.app.InstrumentationRegistry;
 
+import org.hamcrest.Matchers;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.RuleChain;
 import org.junit.runner.RunWith;
 
 import org.chromium.base.ThreadUtils;
@@ -30,17 +32,20 @@ import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.CriteriaNotSatisfiedException;
+import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.RequiresRestart;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.omnibox.LocationBarCoordinator;
 import org.chromium.chrome.browser.tasks.tab_management.TabUiTestHelper;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
+import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
+import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.ChromeTriggers;
 import org.chromium.chrome.test.util.ChromeTabUtils;
 import org.chromium.components.content_settings.ContentSetting;
 import org.chromium.components.content_settings.ContentSettingsType;
@@ -49,20 +54,20 @@ import org.chromium.content_public.common.ContentSwitches;
 
 @RunWith(ChromeJUnit4ClassRunner.class)
 @CommandLineFlags.Add({
-    ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE,
     ChromeSwitches.DISABLE_STARTUP_PROMOS,
     ContentSwitches.HOST_RESOLVER_RULES + "=MAP * 127.0.0.1",
     "ignore-certificate-errors"
 })
-@DisableFeatures({ChromeFeatureList.SETTINGS_MULTI_COLUMN})
-@EnableFeatures({
-    PermissionsAndroidFeatureList.PERMISSIONS_ANDROID_CLAPPER_QUIET,
-    PermissionsAndroidFeatureList.PERMISSIONS_ANDROID_CLAPPER_LOUD
-})
+@EnableFeatures({PermissionsAndroidFeatureList.PERMISSIONS_ANDROID_CLAPPER_LOUD})
 @Batch(Batch.PER_CLASS)
 public class PermissionClapperQuietTest {
 
-    @Rule public PermissionTestRule mPermissionRule = new PermissionTestRule();
+    public AutoResetCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.autoResetCtaActivityRule();
+    public PermissionTestRule mPermissionRule = new PermissionTestRule(mActivityTestRule);
+
+    @Rule
+    public RuleChain mRuleChain = RuleChain.outerRule(mActivityTestRule).around(mPermissionRule);
 
     private static final String PAGE_URL = "/content/test/data/android/permission_navigation.html";
 
@@ -70,11 +75,11 @@ public class PermissionClapperQuietTest {
             @PermissionTestRule.PromptAction int action, int times) {
         return HistogramWatcher.newBuilder()
                 .expectIntRecordTimes(
-                        "Permissions.Prompt.Notifications.LocationBarLeftClapperQuietIcon.Action",
+                        "Permissions.Prompt.Notifications.LocationBarLeftQuietIcon.Action",
                         action,
                         times)
                 .expectIntRecordTimes(
-                        "Permissions.Action.WithDisposition.LocationBarLeftClapperQuietIcon",
+                        "Permissions.Action.WithDisposition.LocationBarLeftQuietIcon",
                         action,
                         times)
                 .build();
@@ -86,16 +91,14 @@ public class PermissionClapperQuietTest {
 
     private HistogramWatcher expectNoClapperQuietRecords() {
         return HistogramWatcher.newBuilder()
-                .expectNoRecords(
-                        "Permissions.Prompt.Notifications.LocationBarLeftClapperQuietIcon.Action")
-                .expectNoRecords(
-                        "Permissions.Action.WithDisposition.LocationBarLeftClapperQuietIcon")
+                .expectNoRecords("Permissions.Prompt.Notifications.LocationBarLeftQuietIcon.Action")
+                .expectNoRecords("Permissions.Action.WithDisposition.LocationBarLeftQuietIcon")
                 .build();
     }
 
     @Before
     public void setUp() throws Exception {
-        mPermissionRule.setUpActivity();
+        mActivityTestRule.startOnBlankPage();
         mPermissionRule.resetNotificationsSettingsForTest(/* enableQuietUi= */ true);
     }
 
@@ -132,7 +135,7 @@ public class PermissionClapperQuietTest {
 
     private void setupPageAndTriggerNotificationPermissionRequest(String url) throws Exception {
         if (url.startsWith("http")) {
-            mPermissionRule.loadUrl(url);
+            mActivityTestRule.loadUrl(url);
         } else {
             mPermissionRule.setUpUrl(url);
         }
@@ -140,17 +143,8 @@ public class PermissionClapperQuietTest {
         // Wait for the security state to stabilize before triggering the permission.
         waitForSecurityIcon();
 
-        // Inject a click handler to satisfy the User Gesture (Transient Activation) requirement.
-        // Notification.requestPermission() must be called from a user interaction.
-        // PermissionTestRule.runJavaScriptCodeInCurrentTabWithGesture() simulates a tap,
-        // but permission_navigation.html is a generic page without an onclick listener.
-        // This injection ensures the tap executes the function stored in 'window.functionToRun'.
-        mPermissionRule.runJavaScriptCodeInCurrentTab(
-                "window.onclick = function() { if (window.functionToRun) {"
-                        + " eval(window.functionToRun); } };");
-
         // Trigger notification permission with a gesture.
-        mPermissionRule.runJavaScriptCodeInCurrentTabWithGesture(
+        mActivityTestRule.runJavaScriptCodeWithUserGestureInCurrentTab(
                 "Notification.requestPermission()");
     }
 
@@ -164,14 +158,14 @@ public class PermissionClapperQuietTest {
                 () -> {
                     LocationBarCoordinator locationBarCoordinator =
                             (LocationBarCoordinator)
-                                    mPermissionRule
+                                    mActivityTestRule
                                             .getActivity()
                                             .getToolbarManager()
                                             .getLocationBar();
                     locationBarCoordinator
                             .getStatusCoordinator()
                             .getMediatorForTesting()
-                            .getPermissionStatusHandler()
+                            .getPermissionStatusHandlerForTesting()
                             .triggerIconTimeoutForTesting();
                 });
     }
@@ -181,7 +175,7 @@ public class PermissionClapperQuietTest {
                 () -> {
                     LocationBarCoordinator locationBarCoordinator =
                             (LocationBarCoordinator)
-                                    mPermissionRule
+                                    mActivityTestRule
                                             .getActivity()
                                             .getToolbarManager()
                                             .getLocationBar();
@@ -189,7 +183,7 @@ public class PermissionClapperQuietTest {
                             locationBarCoordinator
                                     .getStatusCoordinator()
                                     .getMediatorForTesting()
-                                    .getPermissionStatusHandler()
+                                    .getPermissionStatusHandlerForTesting()
                                     .isIconTimeoutRunningForTesting();
                     if (expectedIsRunning) {
 
@@ -208,14 +202,14 @@ public class PermissionClapperQuietTest {
                 () -> {
                     LocationBarCoordinator locationBarCoordinator =
                             (LocationBarCoordinator)
-                                    mPermissionRule
+                                    mActivityTestRule
                                             .getActivity()
                                             .getToolbarManager()
                                             .getLocationBar();
                     locationBarCoordinator
                             .getStatusCoordinator()
                             .getMediatorForTesting()
-                            .getPermissionStatusHandler()
+                            .getPermissionStatusHandlerForTesting()
                             .setOnIconDismissedCallbackForTesting(
                                     onDismissedCallback::notifyCalled);
                 });
@@ -228,14 +222,14 @@ public class PermissionClapperQuietTest {
                 () -> {
                     LocationBarCoordinator locationBarCoordinator =
                             (LocationBarCoordinator)
-                                    mPermissionRule
+                                    mActivityTestRule
                                             .getActivity()
                                             .getToolbarManager()
                                             .getLocationBar();
                     locationBarCoordinator
                             .getStatusCoordinator()
                             .getMediatorForTesting()
-                            .getPermissionStatusHandler()
+                            .getPermissionStatusHandlerForTesting()
                             .setTabSwitchCallbackForTesting(onTabSwitchCallback::notifyCalled);
                 });
         return onTabSwitchCallback;
@@ -248,19 +242,19 @@ public class PermissionClapperQuietTest {
     public void testPromiseLifetimeModulation() throws Exception {
         // Setup page and trigger request.
         if (PAGE_URL.startsWith("http")) {
-            mPermissionRule.loadUrl(PAGE_URL);
+            mActivityTestRule.loadUrl(PAGE_URL);
         } else {
             mPermissionRule.setUpUrl(PAGE_URL);
         }
         waitForSecurityIcon();
 
-        mPermissionRule.runJavaScriptCodeInCurrentTab(
+        mActivityTestRule.runJavaScriptCodeInCurrentTab(
                 "window.promiseResolved = false; window.onclick = function() { if"
                         + " (window.functionToRun) { eval(window.functionToRun); } };");
 
         // We trigger the notification and immediately update window.promiseResolved when it
         // resolves/rejects
-        mPermissionRule.runJavaScriptCodeInCurrentTabWithGesture(
+        mActivityTestRule.runJavaScriptCodeWithUserGestureInCurrentTab(
                 "Notification.requestPermission().then(() => { window.promiseResolved = true;"
                         + " }).catch(() => { window.promiseResolved = true; })");
 
@@ -272,9 +266,9 @@ public class PermissionClapperQuietTest {
                 () -> {
                     try {
                         String result =
-                                mPermissionRule.runJavaScriptCodeInCurrentTab(
+                                mActivityTestRule.runJavaScriptCodeInCurrentTab(
                                         "window.promiseResolved");
-                        Criteria.checkThat(result, org.hamcrest.Matchers.is("true"));
+                        Criteria.checkThat(result, Matchers.is("true"));
                     } catch (Exception e) {
                         throw new CriteriaNotSatisfiedException(e);
                     }
@@ -301,17 +295,6 @@ public class PermissionClapperQuietTest {
                 ContentSettingsType.NOTIFICATIONS, ContentSetting.ASK, PAGE_URL);
     }
 
-    @Test
-    @MediumTest
-    @Feature({"Permissions"})
-    @DisableFeatures({PermissionsAndroidFeatureList.PERMISSIONS_ANDROID_CLAPPER_QUIET})
-    public void testStandardQuietUiShowsMessage() throws Exception {
-
-        mPermissionRule.setupPageAndTriggerNotificationPermissionRequest(PAGE_URL);
-
-        // With Clapper disabled, the standard Quiet UI (Message) should be shown.
-        mPermissionRule.waitForMessageShownState(true);
-    }
 
     @Test
     @MediumTest
@@ -453,7 +436,7 @@ public class PermissionClapperQuietTest {
         waitForQuietIcon();
 
         // Navigate away.
-        mPermissionRule.loadUrl(mPermissionRule.getURL("/content/test/data/android/simple.html"));
+        mActivityTestRule.loadUrl(mPermissionRule.getURL("/content/test/data/android/simple.html"));
 
         waitForQuietIconGone();
         // Navigation acts as an ignore. For clapper quiet, 1 ignore does not block the origin.
@@ -472,7 +455,7 @@ public class PermissionClapperQuietTest {
         waitForQuietIcon();
 
         // Reload the page.
-        mPermissionRule.loadUrl(mPermissionRule.getURL(PAGE_URL));
+        mActivityTestRule.loadUrl(mPermissionRule.getURL(PAGE_URL));
 
         waitForQuietIconGone();
         // Reload acts as an ignore. For clapper quiet, 1 ignore does not block the origin.
@@ -495,19 +478,15 @@ public class PermissionClapperQuietTest {
 
         // Enter Tab Switcher via UI.
 
-        TabUiTestHelper.enterTabSwitcher(
-                (org.chromium.chrome.browser.ChromeTabbedActivity) mPermissionRule.getActivity());
+        TabUiTestHelper.enterTabSwitcher(mActivityTestRule.getActivity());
         ChromeTabUtils.newTabFromMenu(
-                InstrumentationRegistry.getInstrumentation(),
-                (org.chromium.chrome.browser.ChromeTabbedActivity) mPermissionRule.getActivity());
+                InstrumentationRegistry.getInstrumentation(), mActivityTestRule.getActivity());
 
         onTabSwitchCallback.waitForCallback(0);
 
         histogramWatcher.assertExpected();
 
-        ChromeTabUtils.switchTabInCurrentTabModel(
-                (org.chromium.chrome.browser.ChromeTabbedActivity) mPermissionRule.getActivity(),
-                0);
+        ChromeTriggers.selectTabProgrammatically(mActivityTestRule.getActivity(), 0);
 
         // The icon should reappear when switching back.
         waitForQuietIcon();
@@ -532,12 +511,10 @@ public class PermissionClapperQuietTest {
         waitForQuietIcon();
 
         // Enter Tab Switcher via UI.
-        TabUiTestHelper.enterTabSwitcher(
-                (org.chromium.chrome.browser.ChromeTabbedActivity) mPermissionRule.getActivity());
+        TabUiTestHelper.enterTabSwitcher(mActivityTestRule.getActivity());
         onTabSwitchCallback.waitForCallback(0);
 
-        TabUiTestHelper.leaveTabSwitcher(
-                (org.chromium.chrome.browser.ChromeTabbedActivity) mPermissionRule.getActivity());
+        TabUiTestHelper.leaveTabSwitcher(mActivityTestRule.getActivity());
 
         // The icon should reappear when switching back.
         waitForQuietIcon();
@@ -572,7 +549,7 @@ public class PermissionClapperQuietTest {
 
         // Deny the prompt.
         PermissionTestRule.replyToDialog(
-                PermissionTestRule.PromptDecision.DENY, mPermissionRule.getActivity());
+                PermissionTestRule.PromptDecision.DENY, mActivityTestRule.getActivity());
 
         mPermissionRule.waitForPermissionSettingForOrigin(
                 ContentSettingsType.NOTIFICATIONS, ContentSetting.BLOCK, PAGE_URL);
@@ -616,47 +593,12 @@ public class PermissionClapperQuietTest {
     @Test
     @MediumTest
     @Feature({"Permissions"})
-    public void testQuietClapperCookiesControlsInteraction() throws Exception {
-        // This test simulates a Cookie Controls icon event (e.g., highlighting) while the Quiet
-        // Icon is shown. This high-priority icon update should preempt the quiet icon, causing it
-        // to be removed and the request to be Ignored.
-        HistogramWatcher histogramWatcher = expectAction(PermissionTestRule.PromptAction.IGNORED);
-
-        triggerQuietClapper();
-        waitForQuietIcon();
-
-        // Trigger the Cookie Controls icon animation via the StatusMediator.
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    LocationBarCoordinator locationBarCoordinator =
-                            (LocationBarCoordinator)
-                                    mPermissionRule
-                                            .getActivity()
-                                            .getToolbarManager()
-                                            .getLocationBar();
-                    locationBarCoordinator
-                            .getStatusCoordinator()
-                            .getMediatorForTesting()
-                            .onHighlightCookieControl(true);
-                });
-
-        // The quiet icon should be replaced/removed.
-        waitForQuietIconGone();
-
-        histogramWatcher.assertExpected();
-        mPermissionRule.checkPermissionSettingForOrigin(
-                ContentSettingsType.NOTIFICATIONS, ContentSetting.ASK, PAGE_URL);
-    }
-
-    @Test
-    @MediumTest
-    @Feature({"Permissions"})
     public void testQuietClapperTabDestroyed() throws Exception {
         HistogramWatcher histogramWatcher = expectAction(PermissionTestRule.PromptAction.IGNORED);
 
         ChromeTabUtils.fullyLoadUrlInNewTab(
                 InstrumentationRegistry.getInstrumentation(),
-                (org.chromium.chrome.browser.ChromeTabbedActivity) mPermissionRule.getActivity(),
+                mActivityTestRule.getActivity(),
                 mPermissionRule.getURL(PAGE_URL),
                 /* incognito= */ false);
 
@@ -664,7 +606,7 @@ public class PermissionClapperQuietTest {
         waitForQuietIcon();
 
         ChromeTabUtils.closeCurrentTab(
-                InstrumentationRegistry.getInstrumentation(), mPermissionRule.getActivity());
+                InstrumentationRegistry.getInstrumentation(), mActivityTestRule.getActivity());
 
         waitForQuietIconGone();
 
@@ -683,7 +625,7 @@ public class PermissionClapperQuietTest {
         waitForQuietIcon();
 
         // Trigger a high-priority permission request (Microphone) to preempt the quiet one.
-        mPermissionRule.runJavaScriptCodeInCurrentTabWithGesture(
+        mActivityTestRule.runJavaScriptCodeWithUserGestureInCurrentTab(
                 "navigator.mediaDevices.getUserMedia({audio: true})");
 
         // The Microphone prompt (Loud UI) should be shown.
@@ -710,7 +652,7 @@ public class PermissionClapperQuietTest {
         mPermissionRule.waitForPageInfoOpen();
 
         // Trigger a high-priority permission request (Microphone) to preempt the quiet one.
-        mPermissionRule.runJavaScriptCodeInCurrentTabWithGesture(
+        mActivityTestRule.runJavaScriptCodeWithUserGestureInCurrentTab(
                 "navigator.mediaDevices.getUserMedia({audio: true})");
         // The Microphone prompt (Loud UI) should be shown.
         mPermissionRule.waitForDialogShownState(true);
@@ -719,9 +661,9 @@ public class PermissionClapperQuietTest {
         onViewWaiting(withText(PermissionTestRule.CLAPPER_PAGE_INFO_SUBSCRIBE_BUTTON_TEXT_ID))
                 .perform(click());
 
-        // Verify that the permission was NOT granted (because the request was preempted).
+        // Verify that the permission was granted.
         mPermissionRule.checkPermissionSettingForOrigin(
-                ContentSettingsType.NOTIFICATIONS, ContentSetting.ASK, PAGE_URL);
+                ContentSettingsType.NOTIFICATIONS, ContentSetting.ALLOW, PAGE_URL);
 
         // Verify no crash.
         histogramWatcher.assertExpected();
@@ -729,16 +671,18 @@ public class PermissionClapperQuietTest {
         // Cleanup
         pressBack();
         mPermissionRule.waitForPageInfoClose();
+        // Close the microphone permission prompt.
         PermissionTestRule.replyToDialog(
-                PermissionTestRule.PromptDecision.DENY, mPermissionRule.getActivity());
+                PermissionTestRule.PromptDecision.DENY, mActivityTestRule.getActivity());
 
         mPermissionRule.checkPermissionSettingForOrigin(
-                ContentSettingsType.NOTIFICATIONS, ContentSetting.ASK, PAGE_URL);
+                ContentSettingsType.NOTIFICATIONS, ContentSetting.ALLOW, PAGE_URL);
     }
 
     @Test
     @MediumTest
     @Feature({"Permissions"})
+    @DisabledTest(message = "crbug.com/550361665")
     public void testQuietClapperPreemptionWhilePageInfoOpenReset() throws Exception {
         HistogramWatcher histogramWatcher = expectAction(PermissionTestRule.PromptAction.IGNORED);
 
@@ -748,7 +692,7 @@ public class PermissionClapperQuietTest {
         mPermissionRule.waitForPageInfoOpen();
 
         // Trigger preemption.
-        mPermissionRule.runJavaScriptCodeInCurrentTabWithGesture(
+        mActivityTestRule.runJavaScriptCodeWithUserGestureInCurrentTab(
                 "navigator.mediaDevices.getUserMedia({audio: true})");
         mPermissionRule.waitForDialogShownState(true);
 
@@ -768,7 +712,7 @@ public class PermissionClapperQuietTest {
         pressBack();
         mPermissionRule.waitForPageInfoClose();
         PermissionTestRule.replyToDialog(
-                PermissionTestRule.PromptDecision.DENY, mPermissionRule.getActivity());
+                PermissionTestRule.PromptDecision.DENY, mActivityTestRule.getActivity());
 
         mPermissionRule.checkPermissionSettingForOrigin(
                 ContentSettingsType.NOTIFICATIONS, ContentSetting.ASK, PAGE_URL);
@@ -786,7 +730,7 @@ public class PermissionClapperQuietTest {
         mPermissionRule.waitForPageInfoOpen();
 
         // Trigger preemption.
-        mPermissionRule.runJavaScriptCodeInCurrentTabWithGesture(
+        mActivityTestRule.runJavaScriptCodeWithUserGestureInCurrentTab(
                 "navigator.mediaDevices.getUserMedia({audio: true})");
         mPermissionRule.waitForDialogShownState(true);
 
@@ -798,7 +742,7 @@ public class PermissionClapperQuietTest {
 
         // Cleanup
         PermissionTestRule.replyToDialog(
-                PermissionTestRule.PromptDecision.DENY, mPermissionRule.getActivity());
+                PermissionTestRule.PromptDecision.DENY, mActivityTestRule.getActivity());
 
         // Verify permission state remains ASK.
         mPermissionRule.checkPermissionSettingForOrigin(

@@ -2,6 +2,19 @@
 // called LICENSE at the top level of the ICU4X source tree
 // (online at: https://github.com/unicode-org/icu4x/blob/main/LICENSE ).
 
+// https://github.com/unicode-org/icu4x/blob/main/documents/process/boilerplate.md#library-annotations
+#![cfg_attr(not(any(test, doc)), no_std)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+    )
+)]
+#![warn(missing_docs)]
+
 //! Canonicalization of locale identifiers based on [`CLDR`] data.
 //!
 //! This module is published as its own crate ([`icu_locale`](https://docs.rs/icu_locale/latest/icu_locale/))
@@ -35,7 +48,7 @@
 //! ```
 //!
 //! ```
-//! use icu::locale::{locale, LocaleExpander, TransformResult};
+//! use icu::locale::{LocaleExpander, TransformResult, locale};
 //!
 //! let lc = LocaleExpander::new_common();
 //!
@@ -49,7 +62,7 @@
 //! ```
 //!
 //! ```
-//! use icu::locale::{locale, LocaleExpander, TransformResult};
+//! use icu::locale::{LocaleExpander, TransformResult, locale};
 //! use writeable::assert_writeable_eq;
 //!
 //! let lc = LocaleExpander::new_common();
@@ -64,26 +77,9 @@
 //! ```
 //!
 //! [`ICU4X`]: ../icu/index.html
-//! [`CLDR`]: http://cldr.unicode.org/
+//! [`CLDR`]: https://cldr.unicode.org/
 //! [`UTS #35: Unicode LDML 3. Likely Subtags`]: https://www.unicode.org/reports/tr35/#Likely_Subtags.
-//! [`UTS #35: Unicode LDML 3. LocaleId Canonicalization`]: http://unicode.org/reports/tr35/#LocaleId_Canonicalization,
-
-// https://github.com/unicode-org/icu4x/blob/main/documents/process/boilerplate.md#library-annotations
-#![cfg_attr(not(any(test, doc)), no_std)]
-#![cfg_attr(
-    not(test),
-    deny(
-        clippy::indexing_slicing,
-        clippy::unwrap_used,
-        clippy::expect_used,
-        clippy::panic,
-        clippy::exhaustive_structs,
-        clippy::exhaustive_enums,
-        clippy::trivially_copy_pass_by_ref,
-        missing_debug_implementations,
-    )
-)]
-#![warn(missing_docs)]
+//! [`UTS #35: Unicode LDML 3. LocaleId Canonicalization`]: https://unicode.org/reports/tr35/#LocaleId_Canonicalization,
 
 extern crate alloc;
 
@@ -91,15 +87,23 @@ mod canonicalizer;
 mod directionality;
 pub mod exemplar_chars;
 mod expander;
-pub mod fallback;
+/// Locale fallback algorithm re-exports.
+pub mod fallback {
+    #[doc(inline)]
+    pub use icu_locale_fallback::*;
+}
+#[cfg(feature = "unstable")]
+pub mod names;
 pub mod provider;
+#[cfg(feature = "unstable")]
+mod size_test_macro;
 
 pub use icu_locale_core::*;
 
 pub use canonicalizer::LocaleCanonicalizer;
 pub use directionality::{Direction, LocaleDirectionality};
 pub use expander::LocaleExpander;
-#[doc(inline)]
+#[doc(hidden)] // canonical location in module
 pub use fallback::LocaleFallbacker;
 
 /// Used to track the result of a transformation operation that potentially modifies its argument in place.

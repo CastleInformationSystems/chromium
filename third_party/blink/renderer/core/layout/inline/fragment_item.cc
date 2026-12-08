@@ -9,10 +9,12 @@
 #include "third_party/blink/renderer/core/editing/position_with_affinity.h"
 #include "third_party/blink/renderer/core/layout/geometry/writing_mode_converter.h"
 #include "third_party/blink/renderer/core/layout/inline/fragment_items_builder.h"
+#include "third_party/blink/renderer/core/layout/inline/inline_box_state.h"
 #include "third_party/blink/renderer/core/layout/inline/inline_caret_position.h"
 #include "third_party/blink/renderer/core/layout/inline/inline_cursor.h"
 #include "third_party/blink/renderer/core/layout/inline/inline_item.h"
 #include "third_party/blink/renderer/core/layout/inline/inline_item_result.h"
+#include "third_party/blink/renderer/core/layout/inline/used_font.h"
 #include "third_party/blink/renderer/core/layout/layout_text_combine.h"
 #include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
 #include "third_party/blink/renderer/core/layout/svg/layout_svg_inline_text.h"
@@ -46,18 +48,25 @@ FragmentItem::FragmentItem(const InlineItem& inline_item,
                            const ShapeResultView* shape_result,
                            const TextOffsetRange& text_offset,
                            const PhysicalSize& size,
-                           bool is_hidden_for_paint)
+                           bool is_hidden_due_to_layout)
     : text_({shape_result, nullptr, text_offset}),
       rect_({PhysicalOffset(), size}),
       layout_object_(inline_item.GetLayoutObject()),
       const_type_(kText),
       sub_type_(static_cast<unsigned>(inline_item.TextType())),
       style_variant_(static_cast<unsigned>(inline_item.GetStyleVariant())),
-      is_hidden_for_paint_(is_hidden_for_paint),
+      is_hidden_due_to_layout_(is_hidden_due_to_layout),
       text_direction_(static_cast<unsigned>(inline_item.Direction())),
       ink_overflow_type_(static_cast<unsigned>(InkOverflow::Type::kNotSet)),
       is_dirty_(false),
       is_last_for_node_(true) {
+  static_assert(std::to_underlying(ItemType::kMaxValue) <
+                (1 << kConstTypeBits));
+  static_assert(std::to_underlying(TextItemType::kMaxValue) <
+                (1 << kSubTypeBits));
+  static_assert(std::to_underlying(LineBoxType::kMaxValue) <
+                (1 << kSubTypeBits));
+
 #if DCHECK_IS_ON()
   if (text_.shape_result) {
     DCHECK_EQ(text_.shape_result->StartIndex(), StartOffset());
@@ -75,14 +84,14 @@ FragmentItem::FragmentItem(const LayoutObject& layout_object,
                            const ShapeResultView* shape_result,
                            const String& text_content,
                            const PhysicalSize& size,
-                           bool is_hidden_for_paint)
+                           bool is_hidden_due_to_layout)
     : generated_text_({shape_result, nullptr, text_content}),
       rect_({PhysicalOffset(), size}),
       layout_object_(&layout_object),
       const_type_(kGeneratedText),
       sub_type_(static_cast<unsigned>(text_type)),
       style_variant_(static_cast<unsigned>(style_variant)),
-      is_hidden_for_paint_(is_hidden_for_paint),
+      is_hidden_due_to_layout_(is_hidden_due_to_layout),
       text_direction_(static_cast<unsigned>(direction)),
       ink_overflow_type_(static_cast<unsigned>(InkOverflow::Type::kNotSet)),
       is_dirty_(false),
@@ -97,7 +106,7 @@ FragmentItem::FragmentItem(const InlineItem& inline_item,
                            const ShapeResultView* shape_result,
                            const String& text_content,
                            const PhysicalSize& size,
-                           bool is_hidden_for_paint)
+                           bool is_hidden_due_to_layout)
     : FragmentItem(*inline_item.GetLayoutObject(),
                    inline_item.TextType(),
                    inline_item.GetStyleVariant(),
@@ -105,7 +114,7 @@ FragmentItem::FragmentItem(const InlineItem& inline_item,
                    shape_result,
                    text_content,
                    size,
-                   is_hidden_for_paint) {}
+                   is_hidden_due_to_layout) {}
 
 FragmentItem::FragmentItem(const PhysicalLineBoxFragment& line)
     : line_({&line, /* descendants_count */ 1}),
@@ -114,7 +123,7 @@ FragmentItem::FragmentItem(const PhysicalLineBoxFragment& line)
       const_type_(kLine),
       sub_type_(static_cast<unsigned>(line.GetLineBoxType())),
       style_variant_(static_cast<unsigned>(line.GetStyleVariant())),
-      is_hidden_for_paint_(line.IsHiddenForPaint()),
+      is_hidden_due_to_layout_(line.IsHiddenDueToLayout()),
       text_direction_(static_cast<unsigned>(line.BaseDirection())),
       ink_overflow_type_(static_cast<unsigned>(InkOverflow::Type::kNotSet)),
       is_dirty_(false),
@@ -128,10 +137,9 @@ FragmentItem::FragmentItem(const PhysicalSize& size,
       rect_({PhysicalOffset(), size}),
       layout_object_(base_line.ContainerLayoutObject()),
       const_type_(kLine),
-      sub_type_(
-          static_cast<unsigned>(FragmentItem::LineBoxType::kNormalLineBox)),
+      sub_type_(static_cast<unsigned>(FragmentItem::LineBoxType::kRubyLineBox)),
       style_variant_(static_cast<unsigned>(base_line.GetStyleVariant())),
-      is_hidden_for_paint_(false),
+      is_hidden_due_to_layout_(false),
       text_direction_(static_cast<unsigned>(base_line.BaseDirection())),
       ink_overflow_type_(static_cast<unsigned>(InkOverflow::Type::kNotSet)),
       is_dirty_(false),
@@ -146,7 +154,7 @@ FragmentItem::FragmentItem(const PhysicalBoxFragment& box,
       layout_object_(box.GetLayoutObject()),
       const_type_(kBox),
       style_variant_(static_cast<unsigned>(box.GetStyleVariant())),
-      is_hidden_for_paint_(box.IsHiddenForPaint()),
+      is_hidden_due_to_layout_(box.IsHiddenDueToLayout()),
       text_direction_(static_cast<unsigned>(resolved_direction)),
       ink_overflow_type_(static_cast<unsigned>(InkOverflow::Type::kNotSet)),
       is_dirty_(false),
@@ -167,10 +175,10 @@ FragmentItem::FragmentItem(LogicalLineItem&& line_item,
           *line_item.inline_item, std::move(line_item.shape_result),
           line_item.text_content,
           ToPhysicalSize(line_item.MarginSize(), writing_mode),
-          line_item.is_hidden_for_paint);
+          line_item.is_hidden_due_to_layout);
       has_over_annotation_ = line_item.has_over_annotation;
       has_under_annotation_ = line_item.has_under_annotation;
-      SetTextRareData(line_item.fit_text_scale, line_item.annotation_metrics);
+      SetTextRareData(line_item.text_fit_scale, line_item.annotation_metrics);
       return;
     }
 
@@ -178,10 +186,10 @@ FragmentItem::FragmentItem(LogicalLineItem&& line_item,
         FragmentItem(*line_item.inline_item, std::move(line_item.shape_result),
                      line_item.text_offset,
                      ToPhysicalSize(line_item.MarginSize(), writing_mode),
-                     line_item.is_hidden_for_paint);
+                     line_item.is_hidden_due_to_layout);
     has_over_annotation_ = line_item.has_over_annotation;
     has_under_annotation_ = line_item.has_under_annotation;
-    SetTextRareData(line_item.fit_text_scale, line_item.annotation_metrics);
+    SetTextRareData(line_item.text_fit_scale, line_item.annotation_metrics);
     return;
   }
 
@@ -199,8 +207,8 @@ FragmentItem::FragmentItem(LogicalLineItem&& line_item,
                      line_item.style_variant, direction,
                      std::move(line_item.shape_result), line_item.text_content,
                      ToPhysicalSize(line_item.MarginSize(), writing_mode),
-                     line_item.is_hidden_for_paint);
-    SetTextRareData(line_item.fit_text_scale);
+                     line_item.is_hidden_due_to_layout);
+    SetTextRareData(line_item.text_fit_scale);
     return;
   }
 
@@ -217,7 +225,7 @@ FragmentItem::FragmentItem(const FragmentItem& source)
       const_type_(source.const_type_),
       sub_type_(source.sub_type_),
       style_variant_(source.style_variant_),
-      is_hidden_for_paint_(source.is_hidden_for_paint_),
+      is_hidden_due_to_layout_(source.is_hidden_due_to_layout_),
       text_direction_(source.text_direction_),
       has_over_annotation_(source.has_over_annotation_),
       has_under_annotation_(source.has_under_annotation_),
@@ -258,7 +266,7 @@ FragmentItem::FragmentItem(FragmentItem&& source)
       const_type_(source.const_type_),
       sub_type_(source.sub_type_),
       style_variant_(source.style_variant_),
-      is_hidden_for_paint_(source.is_hidden_for_paint_),
+      is_hidden_due_to_layout_(source.is_hidden_due_to_layout_),
       text_direction_(source.text_direction_),
       has_over_annotation_(source.has_over_annotation_),
       has_under_annotation_(source.has_under_annotation_),
@@ -383,7 +391,7 @@ void FragmentItem::SetSvgFragmentData(const TextFragmentRareData* data,
   DCHECK_EQ(Type(), kText);
   text_.rare_data = data;
   rect_ = unscaled_rect;
-  is_hidden_for_paint_ = is_hidden;
+  is_hidden_due_to_layout_ = is_hidden;
 }
 
 void FragmentItem::SetSvgLineLocalRect(const PhysicalRect& unscaled_rect) {
@@ -451,6 +459,10 @@ float FragmentItem::ScaleInlineOffset(LayoutUnit inline_offset) const {
     return inline_offset.ToFloat() * SvgScalingFactor() /
            svg_data->length_adjust_scale;
   }
+  float scale = GetTextFitScale();
+  if (scale != 1.0f) {
+    return inline_offset.ToFloat() / scale;
+  }
   return inline_offset.ToFloat();
 }
 
@@ -517,12 +529,55 @@ const PhysicalOffset FragmentItem::ContentOffsetInContainerFragment() const {
   return offset;
 }
 
-inline LayoutBox* FragmentItem::MutableInkOverflowOwnerBox() {
-  if (Type() == kBox) {
-    return DynamicTo<LayoutBox>(
-        const_cast<LayoutObject*>(layout_object_.Get()));
+const PhysicalOffset
+FragmentItem::ContentOffsetInContainerFragmentIgnoringTextBoxTrim() const {
+  PhysicalOffset offset = ContentOffsetInContainerFragment();
+  if (Type() == kBox && !IsSvgText() &&
+      RuntimeEnabledFeatures::TextBoxTrimOnInlineBoxTextDecorationEnabled()) {
+    const ComputedStyle& style = Style();
+    if (style.TextBoxTrim() != ETextBoxTrim::kNone) [[unlikely]] {
+      const WritingMode writing_mode = style.GetWritingMode();
+      if (!IsFlippedBlocksWritingMode(ToLineWritingMode(writing_mode))) {
+        // `horizontal-tb` (`line-over` is top) and `sideways-lr` (`line-over`
+        // is left).
+        if (style.ShouldTextBoxTrimStart()) {
+          const UsedFont used_font = GetUsedFont();
+          const FontBaseline baseline_type = style.GetFontBaseline();
+          FontHeight metrics;
+          InlineBoxState::AdjustEdges(style, used_font.GetFont(), baseline_type,
+                                      /*should_apply_over=*/true,
+                                      /*should_apply_under=*/false, metrics);
+          metrics.ascent *= used_font.ScalingFactor();
+          const LayoutUnit delta =
+              metrics.ascent - used_font.FixedAscent(baseline_type);
+          if (IsHorizontalWritingMode(writing_mode)) {
+            offset.top += delta;
+          } else {
+            offset.left += delta;
+          }
+        }
+      } else {
+        // `vertical-rl`, `vertical-lr`, and `sideways-rl`, where
+        // `ToLineWritingMode` places `line-under` (`metrics.descent`) on the
+        // left.
+        const bool should_apply_under = IsFlippedLinesWritingMode(writing_mode)
+                                            ? style.ShouldTextBoxTrimStart()
+                                            : style.ShouldTextBoxTrimEnd();
+        if (should_apply_under) {
+          const UsedFont used_font = GetUsedFont();
+          const FontBaseline baseline_type = style.GetFontBaseline();
+          FontHeight metrics;
+          InlineBoxState::AdjustEdges(style, used_font.GetFont(), baseline_type,
+                                      /*should_apply_over=*/false,
+                                      /*should_apply_under=*/true, metrics);
+          metrics.descent *= used_font.ScalingFactor();
+          offset.left +=
+              metrics.descent - used_font.FixedDescent(baseline_type);
+        }
+      }
+    }
   }
-  return nullptr;
+  return offset;
 }
 
 PhysicalRect FragmentItem::SelfInkOverflowRect() const {
@@ -594,13 +649,14 @@ StringView FragmentItem::Text(const FragmentItems& items) const {
 
 TextFragmentPaintInfo FragmentItem::TextPaintInfo(
     const FragmentItems& items) const {
+  const auto text_fit_scale = GetTextFitScale();
   if (Type() == kText) {
     return {items.Text(UsesFirstLineStyle()), text_.text_offset.start,
-            text_.text_offset.end, text_.shape_result.Get()};
+            text_.text_offset.end, text_.shape_result.Get(), text_fit_scale};
   }
   if (Type() == kGeneratedText) {
     return {generated_text_.text, 0, generated_text_.text.length(),
-            generated_text_.shape_result.Get()};
+            generated_text_.shape_result.Get(), text_fit_scale};
   }
   NOTREACHED();
 }
@@ -777,18 +833,17 @@ const Font& FragmentItem::ScaledFont() const {
   return data && data->scaled_font ? *data->scaled_font : *Style().GetFont();
 }
 
-void FragmentItem::SetTextRareData(const FitTextScale* scale,
+void FragmentItem::SetTextRareData(const TextFitScale* scale,
                                    FontHeight annotation_metrics) {
-  bool is_fit_text = scale && (scale->scale != 1.0f || scale->font);
-  if (!is_fit_text && annotation_metrics.ascent == 0 &&
+  bool is_text_fit = scale && (scale->scale != 1.0f || scale->font);
+  if (!is_text_fit && annotation_metrics.ascent == 0 &&
       annotation_metrics.descent == 0) {
     return;
   }
   auto* data = MakeGarbageCollected<TextFragmentRareData>();
   data->annotation_metrics = annotation_metrics;
   data->is_svg = false;
-  if (is_fit_text) {
-    data->is_fit_text_inline = scale->is_scaled_inline_only;
+  if (is_text_fit) {
     data->length_adjust_scale = scale->scale;
     data->scaled_font = scale->font;
     if (Type() == kText) {
@@ -799,29 +854,56 @@ void FragmentItem::SetTextRareData(const FitTextScale* scale,
       // Do not call this function for this Type().
       NOTREACHED();
     }
-    DCHECK_EQ(scale->scale, GetFitTextScale().first);
+    DCHECK_EQ(scale->scale, GetTextFitScale());
   } else {
     DCHECK_EQ(Type(), kText);
-    data->is_fit_text_inline = false;
     data->length_adjust_scale = 1.0f;
     text_.rare_data = data;
   }
 }
 
-std::pair<float, bool> FragmentItem::GetFitTextScale() const {
+const UsedFont FragmentItem::GetUsedFont() const {
+  if (const auto* svg_inline_text =
+          DynamicTo<LayoutSVGInlineText>(GetLayoutObject())) [[unlikely]] {
+    return UsedFont(svg_inline_text->ScaledFont(), 1.0f);
+  }
+  const TextFragmentRareData* data = nullptr;
+  if (Type() == kText) [[likely]] {
+    data = text_.rare_data.Get();
+  } else if (Type() == kGeneratedText) {
+    data = generated_text_.rare_data.Get();
+  } else if (Type() == kLine) {
+    return UsedFont(*Style().GetFont(), line_.text_fit_scale);
+  }
+  if (data) [[unlikely]] {
+    DCHECK(!data->is_svg);
+    return UsedFont(data->scaled_font ? *data->scaled_font : *Style().GetFont(),
+                    data->length_adjust_scale);
+  }
+  return UsedFont(*Style().GetFont(), 1.0f);
+}
+
+float FragmentItem::GetTextFitScale() const {
   if (Type() == kText) {
     if (const auto* data = text_.rare_data.Get()) {
       if (!data->is_svg) {
-        return {data->length_adjust_scale, data->is_fit_text_inline};
+        return data->length_adjust_scale;
       }
     }
   } else if (Type() == kGeneratedText) {
     if (const auto* data = generated_text_.rare_data.Get()) {
       DCHECK(!data->is_svg);
-      return {data->length_adjust_scale, data->is_fit_text_inline};
+      return data->length_adjust_scale;
     }
+  } else if (Type() == kLine) {
+    return line_.text_fit_scale;
   }
-  return {1.0f, false};
+  return 1.0f;
+}
+
+void FragmentItem::SetLineTextFitScale(float scale) {
+  DCHECK_EQ(Type(), kLine);
+  line_.text_fit_scale = scale;
 }
 
 FontHeight FragmentItem::AnnotationMetrics() const {
@@ -835,7 +917,7 @@ FontHeight FragmentItem::AnnotationMetrics() const {
 String FragmentItem::ToString() const {
   StringBuilder name;
   name.Append("FragmentItem");
-  if (IsHiddenForPaint()) {
+  if (IsHiddenDueToLayout()) {
     name.Append(" (hidden)");
   }
   switch (Type()) {
@@ -890,7 +972,7 @@ PhysicalRect FragmentItem::LocalVisualRectFor(
        cursor.MoveToNextForSameLayoutObject()) {
     DCHECK(cursor.Current().Item());
     const FragmentItem& item = *cursor.Current().Item();
-    if (item.IsHiddenForPaint()) [[unlikely]] {
+    if (item.IsHiddenDueToLayout()) [[unlikely]] {
       continue;
     }
     PhysicalRect child_visual_rect = item.SelfInkOverflowRect();
@@ -960,9 +1042,8 @@ void FragmentItem::RecalcInkOverflow(const InlineCursor& cursor,
       if (const TextFragmentRareData* svg_data = GetSvgFragmentData()) {
         ink_overflow_type_ =
             static_cast<unsigned>(ink_overflow_.SetSvgTextInkOverflow(
-                InkOverflowType(), cursor, paint_info, Style(), ScaledFont(),
-                svg_data->rect, SvgScalingFactor(),
-                svg_data->length_adjust_scale,
+                InkOverflowType(), cursor, paint_info, Style(), svg_data->rect,
+                SvgScalingFactor(), svg_data->length_adjust_scale,
                 BuildSvgTransformForBoundingBox(), self_and_contents_rect_out));
         return;
       }
@@ -991,15 +1072,8 @@ void FragmentItem::RecalcInkOverflow(const InlineCursor& cursor,
     }
     if (!box_fragment->IsInlineBox()) {
       DCHECK(!HasChildren());
-      if (box_fragment->CanUseFragmentsForInkOverflow()) {
-        box_fragment->GetMutableForPainting().RecalcInkOverflow();
-        *self_and_contents_rect_out = box_fragment->InkOverflowRect();
-        return;
-      }
-      LayoutBox* owner_box = MutableInkOverflowOwnerBox();
-      DCHECK(owner_box);
-      owner_box->RecalcNormalFlowChildVisualOverflowIfNeeded();
-      *self_and_contents_rect_out = owner_box->VisualOverflowRect();
+      box_fragment->GetMutableForPainting().RecalcInkOverflow();
+      *self_and_contents_rect_out = box_fragment->InkOverflowRect();
       return;
     }
 
@@ -1072,7 +1146,8 @@ LayoutUnit FragmentItem::CaretInlinePositionForOffset(StringView text,
     // Allows for better code separation and avoids the extra copy below.
     return LayoutUnit::FromFloatRound(
         TextShapeResult()->CreateShapeResult()->CaretPositionForOffset(
-            offset, text, AdjustMidCluster::kToEnd));
+            offset, text, AdjustMidCluster::kToEnd) *
+        GetTextFitScale());
   }
 
   // This fragment is a flow control because otherwise ShapeResult exists.
@@ -1107,14 +1182,19 @@ std::pair<LayoutUnit, LayoutUnit> FragmentItem::LineLeftAndRightForOffsets(
   LayoutUnit start_position;
   LayoutUnit end_position;
   if (TextShapeResult()) {
+    float scaling_factor = GetTextFitScale();
     // TODO(layout-dev): Move caret position out of ShapeResult and into a
     // separate support class that can take a ShapeResult or ShapeResultView.
     // Allows for better code separation and avoids the extra copy below.
     const ShapeResult* shape_result = TextShapeResult()->CreateShapeResult();
-    float unrounded_start_position = shape_result->CaretPositionForOffset(
-        start_offset, text, AdjustMidCluster::kToStart);
-    float unrounded_end_position = shape_result->CaretPositionForOffset(
-        end_offset, text, AdjustMidCluster::kToEnd);
+    float unrounded_start_position =
+        shape_result->CaretPositionForOffset(start_offset, text,
+                                             AdjustMidCluster::kToStart) *
+        scaling_factor;
+    float unrounded_end_position =
+        shape_result->CaretPositionForOffset(end_offset, text,
+                                             AdjustMidCluster::kToEnd) *
+        scaling_factor;
     const auto rounded_positions = LayoutUnit::FromFloatEncompassRound(
         unrounded_start_position, unrounded_end_position);
     start_position = rounded_positions.first;

@@ -55,8 +55,8 @@ bool StyleMaskSourceImage::ErrorOccurred() const {
   return image_ && image_->ErrorOccurred();
 }
 
-bool StyleMaskSourceImage::IsAccessAllowed(String& failing_url) const {
-  return !image_ || image_->IsAccessAllowed(failing_url);
+bool StyleMaskSourceImage::IsCorsSameOrigin() const {
+  return !image_ || image_->IsCorsSameOrigin();
 }
 
 NaturalSizingInfo StyleMaskSourceImage::GetNaturalSizingInfo(
@@ -147,7 +147,7 @@ bool StyleMaskSourceImage::HasSVGMask() const {
   }
   CHECK(resource_);
   LayoutSVGResourceContainer* container =
-      resource_->ResourceContainerNoCycleCheck();
+      resource_->ResourceContainerNoCycleCheck(SVGResource::Usage::kElement);
   return IsA<LayoutSVGResourceMasker>(container);
 }
 

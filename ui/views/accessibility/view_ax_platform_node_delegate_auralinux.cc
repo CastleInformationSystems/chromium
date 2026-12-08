@@ -186,7 +186,7 @@ class AuraLinuxApplication : public ui::AXPlatformNodeDelegate,
     data_.role = ax::mojom::Role::kApplication;
     data_.AddState(ax::mojom::State::kFocusable);
     ax_platform_node_ = ui::AXPlatformNode::Create(*this);
-    DCHECK(ax_platform_node_);
+    CHECK(ax_platform_node_, base::NotFatalUntil::M163);
     ui::AXPlatformNodeAuraLinux::SetApplication(ax_platform_node_.get());
     ui::AXPlatformNodeAuraLinux::StaticInitialize();
   }
@@ -241,6 +241,9 @@ gfx::NativeViewAccessible ViewAXPlatformNodeDelegateAuraLinux::GetParent()
   Widget* parent_widget =
       GetWidgetOfParentWindowIncludingTransient(view()->GetWidget());
   if (parent_widget) {
+    if (IsInHiddenWidget()) {
+      return gfx::NativeViewAccessible();
+    }
     return parent_widget->GetRootView()->GetNativeViewAccessible();
   }
 

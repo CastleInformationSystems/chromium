@@ -5,6 +5,7 @@
 import 'chrome://read-later.top-chrome/shared/sp_empty_state.js';
 import 'chrome://read-later.top-chrome/shared/sp_footer.js';
 import 'chrome://read-later.top-chrome/shared/sp_heading.js';
+import 'chrome://read-later.top-chrome/shared/sp_icons.html.js';
 import 'chrome://resources/cr_elements/cr_button/cr_button.js';
 import 'chrome://resources/cr_elements/cr_icon/cr_icon.js';
 import 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
@@ -22,10 +23,8 @@ import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
-import type {ReadLaterEntriesByStatus, ReadLaterEntry} from './reading_list.mojom-webui.js';
-import {CurrentPageActionButtonState} from './reading_list.mojom-webui.js';
-import type {ReadingListApiProxy} from './reading_list_api_proxy.js';
-import {ReadingListApiProxyImpl} from './reading_list_api_proxy.js';
+import type {BrowserProxy, ReadLaterEntriesByStatus, ReadLaterEntry} from './reading_list.mojom-webui.js';
+import {browserProxyFactory, CurrentPageActionButtonState} from './reading_list.mojom-webui.js';
 import {getCss} from './reading_list_app.css.js';
 import {getHtml} from './reading_list_app.html.js';
 import {MARKED_AS_READ_UI_EVENT} from './reading_list_item.js';
@@ -37,7 +36,8 @@ const ReadingListAppElementBase = HelpBubbleMixinLit(CrLitElement);
 export interface ReadingListAppElement {
   $: {
     footer: HTMLElement,
-    readingListList: CrLazyListElement,
+    readingListList: CrLazyListElement<ReadLaterEntry>,
+    scroller: HTMLElement,
   };
 }
 
@@ -69,7 +69,6 @@ export class ReadingListAppElement extends ReadingListAppElementBase {
       buttonRipples: {type: Boolean},
       loadingContent_: {type: Boolean},
       itemSize_: {type: Number},
-      minViewportHeight_: {type: Number},
       scrollTarget_: {type: Object},
       unreadHeader_: {type: String},
       readHeader_: {type: String},
@@ -79,17 +78,16 @@ export class ReadingListAppElement extends ReadingListAppElementBase {
     };
   }
 
-  protected accessor unreadItems_: ReadLaterEntry[] = [];
-  protected accessor readItems_: ReadLaterEntry[] = [];
-  protected accessor focusedIndex_: number = -1;
+  private accessor unreadItems_: ReadLaterEntry[] = [];
+  private accessor readItems_: ReadLaterEntry[] = [];
+  private accessor focusedIndex_: number = -1;
   protected accessor focusedItem_: HTMLElement|null = null;
   private accessor currentPageActionButtonState_: CurrentPageActionButtonState =
       CurrentPageActionButtonState.kDisabled;
   accessor buttonRipples: boolean = loadTimeData.getBoolean('useRipples');
   protected accessor loadingContent_: boolean = true;
   protected accessor itemSize_: number = 48;
-  protected accessor minViewportHeight_: number = 0;
-  protected accessor scrollTarget_: HTMLElement|null = null;
+  protected accessor scrollTarget_: HTMLElement = document.documentElement;
   private accessor unreadHeader_: string =
       loadTimeData.getString('unreadHeader');
   private accessor readHeader_: string = loadTimeData.getString('readHeader');
@@ -97,8 +95,7 @@ export class ReadingListAppElement extends ReadingListAppElementBase {
   private accessor readExpanded_: boolean = false;
   private accessor isWebUIBrowser_: boolean =
       loadTimeData.getBoolean('isWebUIBrowser');
-  private apiProxy_: ReadingListApiProxy =
-      ReadingListApiProxyImpl.getInstance();
+  private apiProxy_: BrowserProxy = browserProxyFactory.getInstance();
   private listenerIds_: number[] = [];
   private visibilityChangedListener_: () => void;
   private readingListEventTracker_: EventTracker = new EventTracker();
@@ -112,7 +109,6 @@ export class ReadingListAppElement extends ReadingListAppElementBase {
       // state.
       if (document.visibilityState === 'visible') {
         this.updateReadLaterEntries_();
-        this.updateViewportHeight_();
       }
     };
   }
@@ -127,7 +123,7 @@ export class ReadingListAppElement extends ReadingListAppElementBase {
     document.addEventListener(
         'visibilitychange', this.visibilityChangedListener_);
 
-    const callbackRouter = this.apiProxy_.getCallbackRouter();
+    const callbackRouter = this.apiProxy_.callbackRouter;
     this.listenerIds_.push(
         callbackRouter.itemsChanged.addListener(
             (entries: ReadLaterEntriesByStatus) =>
@@ -136,10 +132,9 @@ export class ReadingListAppElement extends ReadingListAppElementBase {
             (state: CurrentPageActionButtonState) =>
                 this.updateCurrentPageActionButton_(state)));
 
-    this.scrollTarget_ = this.$.readingListList;
+    this.scrollTarget_ = this.$.scroller;
     this.updateReadLaterEntries_();
-    this.updateViewportHeight_();
-    this.apiProxy_.updateCurrentPageActionButtonState();
+    this.apiProxy_.handler.updateCurrentPageActionButtonState();
 
     this.readingListEventTracker_.add(
         this.shadowRoot, MARKED_AS_READ_UI_EVENT,
@@ -150,7 +145,7 @@ export class ReadingListAppElement extends ReadingListAppElementBase {
     super.disconnectedCallback();
 
     this.listenerIds_.forEach(
-        id => this.apiProxy_.getCallbackRouter().removeListener(id));
+        id => this.apiProxy_.callbackRouter.removeListener(id));
 
     document.removeEventListener(
         'visibilitychange', this.visibilityChangedListener_);
@@ -198,15 +193,6 @@ export class ReadingListAppElement extends ReadingListAppElementBase {
     if (changedPrivateProperties.has('focusedIndex_')) {
       this.updateFocusedItem_();
     }
-  }
-
-  private updateViewportHeight_() {
-    this.apiProxy_.getWindowData().then(({windows}) => {
-      const activeWindow = windows.find((w) => w.active);
-      const windowHeight =
-          activeWindow ? activeWindow.height : windows[0]!.height;
-      this.minViewportHeight_ = windowHeight - this.$.footer.offsetHeight;
-    });
   }
 
   getFocusedIndexForTesting() {
@@ -277,9 +263,11 @@ export class ReadingListAppElement extends ReadingListAppElementBase {
   protected getExpandButtonIcon_(title: string): string {
     switch (title) {
       case this.unreadHeader_:
-        return this.unreadExpanded_ ? 'cr:expand-less' : 'cr:expand-more';
+        return this.unreadExpanded_ ? 'cr:keyboard-arrow-up' :
+                                      'cr:keyboard-arrow-down';
       case this.readHeader_:
-        return this.readExpanded_ ? 'cr:expand-less' : 'cr:expand-more';
+        return this.readExpanded_ ? 'cr:keyboard-arrow-up' :
+                                    'cr:keyboard-arrow-down';
       default:
         assertNotReached();
     }
@@ -305,7 +293,7 @@ export class ReadingListAppElement extends ReadingListAppElementBase {
   private async updateReadLaterEntries_() {
     const getEntriesStartTimestamp = Date.now();
 
-    const {entries} = await this.apiProxy_.getReadLaterEntries();
+    const {entries} = await this.apiProxy_.handler.getReadLaterEntries();
 
     chrome.metricsPrivate.recordTime(
         'ReadingList.WebUI.ReadingListDataReceived',
@@ -313,7 +301,7 @@ export class ReadingListAppElement extends ReadingListAppElementBase {
 
     // Push ShowUI() callback to the event queue to allow deferred rendering
     // to take place.
-    setTimeout(() => this.apiProxy_.showUi(), 0);
+    setTimeout(() => this.apiProxy_.handler.showUI(), 0);
     this.updateReadingListItems_(entries);
   }
 
@@ -352,7 +340,11 @@ export class ReadingListAppElement extends ReadingListAppElementBase {
    * @return The appropriate cr icon for the current page action button
    */
   protected getCurrentPageActionButtonIcon_(): string {
-    return this.getCurrentPageActionButtonMarkAsRead_() ? 'cr:check' : 'cr:add';
+    return this.getCurrentPageActionButtonMarkAsRead_() ?
+        'cr:check' :
+        (loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+             'sp:add-circle' :
+             'sp:add-circle-old');
   }
 
   /**
@@ -378,10 +370,10 @@ export class ReadingListAppElement extends ReadingListAppElementBase {
 
   protected onCurrentPageActionButtonClick_() {
     if (this.getCurrentPageActionButtonMarkAsRead_()) {
-      this.apiProxy_.markCurrentTabAsRead();
+      this.apiProxy_.handler.markCurrentTabAsRead();
       this.sendTutorialCustomEvent();
     } else {
-      this.apiProxy_.addCurrentTab();
+      this.apiProxy_.handler.addCurrentTab();
     }
   }
 

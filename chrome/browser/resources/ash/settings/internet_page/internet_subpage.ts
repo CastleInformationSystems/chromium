@@ -24,8 +24,6 @@ import './cellular_networks_list.js';
 import './network_always_on_vpn.js';
 import './internet_subpage_menu.js';
 
-import type {PrefsMixinInterface} from '/shared/settings/prefs/prefs_mixin.js';
-import {PrefsMixin} from '/shared/settings/prefs/prefs_mixin.js';
 import type {I18nMixinInterface} from 'chrome://resources/ash/common/cr_elements/i18n_mixin.js';
 import {I18nMixin} from 'chrome://resources/ash/common/cr_elements/i18n_mixin.js';
 import type {CrPolicyNetworkBehaviorMojoInterface} from 'chrome://resources/ash/common/network/cr_policy_network_behavior_mojo.js';
@@ -48,7 +46,9 @@ import {DeepLinkingMixin} from '../common/deep_linking_mixin.js';
 import type {RouteOriginMixinInterface} from '../common/route_origin_mixin.js';
 import {RouteOriginMixin} from '../common/route_origin_mixin.js';
 import {Setting} from '../mojom-webui/setting.mojom-webui.js';
-import type {Route} from '../router.js';
+import type {Route} from '../os_settings_routes.js';
+import type {PrefsMixinInterface} from '../prefs/prefs_mixin.js';
+import {PrefsMixin} from '../prefs/prefs_mixin.js';
 import {Router, routes} from '../router.js';
 
 import type {InternetPageBrowserProxy} from './internet_page_browser_proxy.js';
@@ -233,15 +233,15 @@ export class SettingsInternetSubpageElement extends
     ];
   }
 
-  defaultNetwork: OncMojo.NetworkStateProperties|null|undefined;
-  deviceState: OncMojo.DeviceStateProperties|undefined;
-  globalPolicy: GlobalPolicy|undefined;
-  isBuiltInVpnManagementBlocked: boolean;
-  isCellularSetupActive: boolean;
-  isConnectedToNonCellularNetwork: boolean;
-  showSpinner: boolean;
-  tetherDeviceState: OncMojo.DeviceStateProperties|undefined;
-  vpnProviders: VpnProvider[];
+  declare defaultNetwork: OncMojo.NetworkStateProperties|null|undefined;
+  declare deviceState: OncMojo.DeviceStateProperties|undefined;
+  declare globalPolicy: GlobalPolicy|undefined;
+  declare isBuiltInVpnManagementBlocked: boolean;
+  declare isCellularSetupActive: boolean;
+  declare isConnectedToNonCellularNetwork: boolean;
+  declare showSpinner: boolean;
+  declare tetherDeviceState: OncMojo.DeviceStateProperties|undefined;
+  declare vpnProviders: VpnProvider[];
 
   // DeepLinkingMixin override
   override supportedSettingIds = new Set<Setting>([
@@ -252,21 +252,22 @@ export class SettingsInternetSubpageElement extends
     Setting.kAddESimNetwork,
   ]);
 
-  private alwaysOnVpnMode_: AlwaysOnVpnMode|undefined;
-  private alwaysOnVpnService_: string|undefined;
+  declare private alwaysOnVpnMode_: AlwaysOnVpnMode|undefined;
+  declare private alwaysOnVpnService_: string|undefined;
   private browserProxy_: InternetPageBrowserProxy;
-  private hasCompletedScanSinceLastEnabled_: boolean;
-  private isManaged_: boolean;
-  private isShowingTether_: boolean;
-  private isShowingVpn_: boolean;
+  declare private hasCompletedScanSinceLastEnabled_: boolean;
+  declare private isManaged_: boolean;
+  declare private isShowingTether_: boolean;
+  declare private isShowingVpn_: boolean;
   private networkConfig_: CrosNetworkConfigInterface;
-  private networkStateList_: OncMojo.NetworkStateProperties[];
-  private notificationsDisabledDeviceNames_: string[];
-  private pendingSettingId_: Setting|null;
+  declare private networkStateList_: OncMojo.NetworkStateProperties[];
+  declare private notificationsDisabledDeviceNames_: string[];
+  declare private pendingSettingId_: Setting|null;
   private scanIntervalId_: number|null;
-  private showTechnologyBadge_: boolean;
-  private thirdPartyVpns_: Record<string, OncMojo.NetworkStateProperties[]>;
-  private vpnIsEnabled_: boolean;
+  declare private showTechnologyBadge_: boolean;
+  declare private thirdPartyVpns_:
+      Record<string, OncMojo.NetworkStateProperties[]>;
+  declare private vpnIsEnabled_: boolean;
 
   constructor() {
     super();
@@ -419,7 +420,7 @@ export class SettingsInternetSubpageElement extends
       if (this.shouldShowCellularNetworkList_() && this.isDeviceInhibited_()) {
         this.showSpinner = false;
       } else {
-        this.showSpinner = !!this.deviceState.scanning;
+        this.showSpinner = this.deviceState.scanning;
       }
     }
 
@@ -811,12 +812,12 @@ export class SettingsInternetSubpageElement extends
     }
 
     if (state.type === NetworkType.kCellular) {
-      return !!this.globalPolicy.allowOnlyPolicyCellularNetworks;
+      return this.globalPolicy.allowOnlyPolicyCellularNetworks;
     }
 
-    return !!this.globalPolicy.allowOnlyPolicyWifiNetworksToConnect ||
-        (!!this.globalPolicy.allowOnlyPolicyWifiNetworksToConnectIfAvailable &&
-         !!this.deviceState && !!this.deviceState.managedNetworkAvailable) ||
+    return this.globalPolicy.allowOnlyPolicyWifiNetworksToConnect ||
+        (this.globalPolicy.allowOnlyPolicyWifiNetworksToConnectIfAvailable &&
+         !!this.deviceState && this.deviceState.managedNetworkAvailable) ||
         (!!this.globalPolicy.blockedHexSsids &&
          this.globalPolicy.blockedHexSsids.includes(
              state.typeState.wifi!.hexSsid));
@@ -911,8 +912,8 @@ export class SettingsInternetSubpageElement extends
     // display a message stating that scanning is in progress. If a scan has
     // already completed and there are still no networks present, this implies
     // that there has been sufficient time to find a network, so display a
-    // messages stating that there are no networks. See https://crbug.com/974169
-    // for more details.
+    // messages stating that there are no networks. See
+    // https://crbug.com/41464934 for more details.
     return this.hasCompletedScanSinceLastEnabled_ ?
         this.i18n('internetNoNetworks') :
         this.i18n('networkScanningLabel');

@@ -8,7 +8,7 @@
 #include "chrome/browser/sync/test/integration/extensions_helper.h"
 #include "chrome/browser/sync/test/integration/sync_integration_test_util.h"
 #include "chrome/browser/sync/test/integration/sync_test.h"
-#include "components/sync/base/features.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "content/public/test/browser_test.h"
 #include "extensions/browser/extension_registry.h"
 
@@ -37,10 +37,8 @@ class TwoClientExtensionsSyncTest
       public testing::WithParamInterface<SyncTest::SetupSyncMode> {
  public:
   TwoClientExtensionsSyncTest() : SyncTest(TWO_CLIENT) {
-    if (GetSetupSyncMode() == SetupSyncMode::kSyncTransportOnly) {
-      scoped_feature_list_.InitAndEnableFeature(
-          syncer::kReplaceSyncPromosWithSignInPromos);
-    }
+    scoped_feature_list_.InitAndDisableFeature(
+        features::kExtensionsPinnedByDefault);
   }
   ~TwoClientExtensionsSyncTest() override = default;
 

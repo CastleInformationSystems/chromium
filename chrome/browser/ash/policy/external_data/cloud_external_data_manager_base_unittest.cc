@@ -29,6 +29,7 @@
 #include "crypto/sha2.h"
 #include "net/http/http_status_code.h"
 #include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
 #include "services/network/test/test_url_loader_factory.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -56,13 +57,13 @@ const char k10ByteData[] = "10 bytes..";
 const char k20ByteData[] = "20 bytes............";
 
 const PolicyDetails kPolicyDetails[] = {
-    // deprecated  future, scope  id    max_external_data_size
-    {false, false, kProfile, 1, 0},
-    {false, false, kProfile, 2, 10},
-    {false, false, kProfile, 3, 20},
-    {false, false, kProfile, 4, 20},
+    // is_deprecated, is_future, supports_dynamic_refresh, id
+    // max_external_data_size, risk tags
+    {false, false, false, kProfile, kSourceRestrictionNone, 1, 0},
+    {false, false, false, kProfile, kSourceRestrictionNone, 2, 10},
+    {false, false, false, kProfile, kSourceRestrictionNone, 3, 20},
+    {false, false, false, kProfile, kSourceRestrictionNone, 4, 20},
 };
-
 const char kCacheKey[] = "data";
 
 const char k10ByteAppURL[] = "http://localhost/app_10_bytes";

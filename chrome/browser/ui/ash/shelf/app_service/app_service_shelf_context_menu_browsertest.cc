@@ -2,9 +2,11 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "ash/constants/ash_features.h"
 #include "ash/public/cpp/app_menu_constants.h"
 #include "ash/public/cpp/shelf_item_delegate.h"
 #include "ash/public/cpp/shelf_model.h"
+#include "ash/resources/vector_icons/vector_icons.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/stack_allocated.h"
 #include "base/run_loop.h"
@@ -12,9 +14,7 @@
 #include "base/test/bind.h"
 #include "base/test/metrics/user_action_tester.h"
 #include "base/test/scoped_feature_list.h"
-#include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/apps/app_service/app_service_proxy.h"
-#include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
 #include "chrome/browser/ash/bruschetta/bruschetta_service.h"
 #include "chrome/browser/ash/bruschetta/bruschetta_service_factory.h"
 #include "chrome/browser/ash/bruschetta/bruschetta_util.h"
@@ -27,7 +27,7 @@
 #include "chrome/browser/ash/guest_os/guest_os_terminal.h"
 #include "chrome/browser/ash/system_web_apps/system_web_app_manager.h"
 #include "chrome/browser/ui/ash/shelf/chrome_shelf_controller_util.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
 #include "chrome/browser/ui/web_applications/test/web_app_browsertest_util.h"
 #include "chrome/browser/web_applications/model/display_override.h"
@@ -36,13 +36,13 @@
 #include "chrome/browser/web_applications/web_app_command_manager.h"
 #include "chrome/browser/web_applications/web_app_install_info.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
-#include "chrome/common/chrome_features.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chromeos/constants/chromeos_features.h"
 #include "components/webapps/common/web_app_id.h"
 #include "content/public/common/content_features.h"
 #include "content/public/test/browser_test.h"
 #include "third_party/blink/public/common/features.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/display/display.h"
 #include "ui/menus/simple_menu_model.h"
 #include "ui/views/vector_icons.h"
@@ -108,11 +108,14 @@ class AppServiceShelfContextMenuWebAppBrowserTest
 
   const gfx::VectorIcon& GetExpectedLaunchNewIcon(int command_id) {
     if (command_id == ash::USE_LAUNCH_TYPE_REGULAR) {
-      return views::kNewTabIcon;
+      return features::IsRoundedIconsEnabled() ? views::kTabIcon
+                                               : views::kNewTabOldIcon;
     } else if (command_id == ash::USE_LAUNCH_TYPE_WINDOW) {
-      return views::kNewWindowIcon;
+      return features::IsRoundedIconsEnabled() ? views::kNewWindowIcon
+                                               : views::kNewWindowOldIcon;
     } else {
-      return views::kOpenIcon;
+      return features::IsRoundedIconsEnabled() ? views::kArrowOutwardIcon
+                                               : views::kOpenOldIcon;
     }
   }
 
@@ -124,7 +127,7 @@ class AppServiceShelfContextMenuWebAppBrowserTest
 
 IN_PROC_BROWSER_TEST_P(AppServiceShelfContextMenuWebAppBrowserTest,
                        WindowCommandCheckedForMinimalUi) {
-  Profile* profile = browser()->profile();
+  Profile* profile = browser()->GetProfile();
   base::UserActionTester user_action_tester;
 
   auto web_app_install_info =
@@ -169,7 +172,7 @@ IN_PROC_BROWSER_TEST_P(AppServiceShelfContextMenuWebAppBrowserTest,
     GTEST_SKIP();
   }
 
-  Profile* profile = browser()->profile();
+  Profile* profile = browser()->GetProfile();
   base::UserActionTester user_action_tester;
 
   auto web_app_install_info =
@@ -192,8 +195,10 @@ IN_PROC_BROWSER_TEST_P(AppServiceShelfContextMenuWebAppBrowserTest,
             1);
 
   // App window should have tab strip.
-  Browser* app_browser = web_app::LaunchWebAppBrowser(profile, app_id);
-  EXPECT_TRUE(app_browser->app_controller()->has_tab_strip());
+  BrowserWindowInterface* app_browser =
+      web_app::LaunchWebAppBrowser(profile, app_id);
+  EXPECT_TRUE(
+      web_app::AppBrowserController::From(app_browser)->has_tab_strip());
 }
 
 IN_PROC_BROWSER_TEST_P(AppServiceShelfContextMenuWebAppBrowserTest,
@@ -203,7 +208,7 @@ IN_PROC_BROWSER_TEST_P(AppServiceShelfContextMenuWebAppBrowserTest,
   if (IsShortstandEnabled()) {
     GTEST_SKIP();
   }
-  Profile* profile = browser()->profile();
+  Profile* profile = browser()->GetProfile();
   base::UserActionTester user_action_tester;
 
   auto web_app_install_info =
@@ -234,7 +239,7 @@ IN_PROC_BROWSER_TEST_P(AppServiceShelfContextMenuWebAppBrowserTest,
     GTEST_SKIP();
   }
 
-  Profile* profile = browser()->profile();
+  Profile* profile = browser()->GetProfile();
   auto web_app_install_info =
       web_app::WebAppInstallInfo::CreateWithStartUrlForTesting(
           GURL("https://example.org"));
@@ -291,7 +296,7 @@ class AppServiceShelfContextMenuTabbedWebAppBrowserTest
 
 IN_PROC_BROWSER_TEST_F(AppServiceShelfContextMenuTabbedWebAppBrowserTest,
                        SetOpenInWindow) {
-  Profile* profile = browser()->profile();
+  Profile* profile = browser()->GetProfile();
   base::UserActionTester user_action_tester;
 
   auto web_app_install_info =
@@ -317,8 +322,10 @@ IN_PROC_BROWSER_TEST_F(AppServiceShelfContextMenuTabbedWebAppBrowserTest,
             1);
 
   // App window should have tab strip.
-  Browser* app_browser = web_app::LaunchWebAppBrowser(profile, app_id);
-  EXPECT_TRUE(app_browser->app_controller()->has_tab_strip());
+  BrowserWindowInterface* app_browser =
+      web_app::LaunchWebAppBrowser(profile, app_id);
+  EXPECT_TRUE(
+      web_app::AppBrowserController::From(app_browser)->has_tab_strip());
 }
 
 class AppServiceShelfContextMenuNonTabbedWebAppBrowserTest
@@ -337,7 +344,7 @@ class AppServiceShelfContextMenuNonTabbedWebAppBrowserTest
 
 IN_PROC_BROWSER_TEST_F(AppServiceShelfContextMenuNonTabbedWebAppBrowserTest,
                        SetOpenInWindow) {
-  Profile* profile = browser()->profile();
+  Profile* profile = browser()->GetProfile();
   base::UserActionTester user_action_tester;
 
   auto web_app_install_info =
@@ -363,8 +370,10 @@ IN_PROC_BROWSER_TEST_F(AppServiceShelfContextMenuNonTabbedWebAppBrowserTest,
             1);
 
   // App window should not have a tab strip since the flag is disabled.
-  Browser* app_browser = web_app::LaunchWebAppBrowser(profile, app_id);
-  EXPECT_FALSE(app_browser->app_controller()->has_tab_strip());
+  BrowserWindowInterface* app_browser =
+      web_app::LaunchWebAppBrowser(profile, app_id);
+  EXPECT_FALSE(
+      web_app::AppBrowserController::From(app_browser)->has_tab_strip());
 }
 
 class AppServiceShelfContextMenuCrostiniAppBrowserTest
@@ -380,7 +389,8 @@ class AppServiceShelfContextMenuCrostiniAppBrowserTest
     *crostini_list.add_apps() = crostini::CrostiniTestHelper::BasicApp(
         "app-service-context-menu-test-app");
 
-    guest_os::GuestOsRegistryServiceFactory::GetForProfile(browser()->profile())
+    guest_os::GuestOsRegistryServiceFactory::GetForProfile(
+        browser()->GetProfile())
         ->UpdateApplicationList(crostini_list);
 
     return crostini::CrostiniTestHelper::GenerateAppId(
@@ -389,7 +399,7 @@ class AppServiceShelfContextMenuCrostiniAppBrowserTest
   }
 
  private:
-  base::test::ScopedFeatureList scoped_feature_list_{features::kCrostini};
+  base::test::ScopedFeatureList scoped_feature_list_{ash::features::kCrostini};
 };
 
 // Crostini apps have `LAUNCH_NEW` menu item at non-0 position without submenu.
@@ -409,19 +419,20 @@ IN_PROC_BROWSER_TEST_F(AppServiceShelfContextMenuCrostiniAppBrowserTest,
   EXPECT_EQ(menu_section->menu_model->GetIconAt(menu_section->command_index)
                 .GetVectorIcon()
                 .vector_icon(),
-            &views::kOpenIcon);
+            &(features::IsRoundedIconsEnabled() ? views::kArrowOutwardIcon
+                                                : views::kOpenOldIcon));
 }
 
 IN_PROC_BROWSER_TEST_F(AppServiceShelfContextMenuCrostiniAppBrowserTest,
                        ShutDownGuestOs) {
-  ash::SystemWebAppManager::Get(browser()->profile())
+  ash::SystemWebAppManager::Get(browser()->GetProfile())
       ->InstallSystemAppsForTesting();
   auto menu_section = GetContextMenuSectionForAppCommand(
       guest_os::kTerminalSystemAppId, ash::SHUTDOWN_GUEST_OS);
   ASSERT_FALSE(menu_section);
 
   auto* crostini_manager =
-      crostini::CrostiniManager::GetForProfile(browser()->profile());
+      crostini::CrostiniManager::GetForProfile(browser()->GetProfile());
   crostini_manager->AddRunningVmForTesting(crostini::kCrostiniDefaultVmName);
   base::RunLoop run_loop;
   run_loop.RunUntilIdle();
@@ -438,12 +449,12 @@ IN_PROC_BROWSER_TEST_F(AppServiceShelfContextMenuCrostiniAppBrowserTest,
   EXPECT_EQ(menu_section->menu_model->GetIconAt(menu_section->command_index)
                 .GetVectorIcon()
                 .vector_icon(),
-            &kShutdownGuestOsIcon);
+            &ash::kShutdownGuestOsIcon);
 }
 
 IN_PROC_BROWSER_TEST_F(AppServiceShelfContextMenuCrostiniAppBrowserTest,
                        ShutDownBruschettaOs) {
-  ash::SystemWebAppManager::Get(browser()->profile())
+  ash::SystemWebAppManager::Get(browser()->GetProfile())
       ->InstallSystemAppsForTesting();
   auto menu_section = GetContextMenuSectionForAppCommand(
       guest_os::kTerminalSystemAppId, ash::SHUTDOWN_BRUSCHETTA_OS);
@@ -451,11 +462,12 @@ IN_PROC_BROWSER_TEST_F(AppServiceShelfContextMenuCrostiniAppBrowserTest,
 
   guest_os::GuestId id(guest_os::VmType::BRUSCHETTA,
                        bruschetta::kBruschettaVmName, "");
-  guest_os::GuestOsSessionTrackerFactory::GetForProfile(browser()->profile())
+  guest_os::GuestOsSessionTrackerFactory::GetForProfile(browser()->GetProfile())
       ->AddGuestForTesting(id, guest_os::GuestInfo{id, 0, {}, {}, {}, {}});
 
   auto* bruschetta_service =
-      bruschetta::BruschettaServiceFactory::GetForProfile(browser()->profile());
+      bruschetta::BruschettaServiceFactory::GetForProfile(
+          browser()->GetProfile());
   bruschetta_service->RegisterVmLaunch(bruschetta::kBruschettaVmName,
                                        bruschetta::RunningVmPolicy{false});
   base::RunLoop run_loop;
@@ -468,12 +480,11 @@ IN_PROC_BROWSER_TEST_F(AppServiceShelfContextMenuCrostiniAppBrowserTest,
   EXPECT_GT(menu_section->command_index, 0u);
   EXPECT_FALSE(
       menu_section->menu_model->GetSubmenuModelAt(menu_section->command_index));
-  EXPECT_NE(menu_section->menu_model->GetLabelAt(menu_section->command_index)
-                .find(base::ASCIIToUTF16(bruschetta::GetBruschettaDisplayName(
-                    browser()->profile()))),
-            std::string::npos);
+  EXPECT_EQ(menu_section->menu_model->GetLabelAt(menu_section->command_index),
+            u"Shut down Bruschetta");
+
   EXPECT_EQ(menu_section->menu_model->GetIconAt(menu_section->command_index)
                 .GetVectorIcon()
                 .vector_icon(),
-            &kShutdownGuestOsIcon);
+            &ash::kShutdownGuestOsIcon);
 }

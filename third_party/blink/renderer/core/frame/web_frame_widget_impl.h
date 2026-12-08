@@ -31,7 +31,10 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_WEB_FRAME_WIDGET_IMPL_H_
 #define THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_WEB_FRAME_WIDGET_IMPL_H_
 
+#include <optional>
+
 #include "base/functional/function_ref.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
@@ -45,17 +48,21 @@
 #include "cc/trees/layer_tree_host.h"
 #include "cc/trees/paint_holding_reason.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
+#include "services/viz/public/mojom/compositing/compositor_frame_sink.mojom-blink.h"
 #include "services/viz/public/mojom/hit_test/input_target_client.mojom-blink.h"
 #include "third_party/blink/public/common/input/web_coalesced_input_event.h"
 #include "third_party/blink/public/common/input/web_gesture_device.h"
-#include "third_party/blink/public/mojom/device_posture/device_posture_provider.mojom-blink.h"
 #include "third_party/blink/public/mojom/drag/drag.mojom-blink.h"
+#include "third_party/blink/public/mojom/frame/frame.mojom-blink.h"
+#include "third_party/blink/public/mojom/frame_sinks/embedded_frame_sink.mojom-blink.h"
 #include "third_party/blink/public/mojom/input/ime_host.mojom-blink.h"
 #include "third_party/blink/public/mojom/input/input_handler.mojom-blink-forward.h"
 #include "third_party/blink/public/mojom/input/stylus_writing_gesture.mojom-blink.h"
+#include "third_party/blink/public/mojom/manifest/application_context.mojom-blink.h"
 #include "third_party/blink/public/mojom/manifest/display_mode.mojom-blink.h"
 #include "third_party/blink/public/mojom/page/widget.mojom-blink.h"
 #include "third_party/blink/public/mojom/scroll/scroll_into_view_params.mojom-blink-forward.h"
+#include "third_party/blink/public/mojom/unbounded_element/unbounded_element.mojom-blink.h"
 #include "third_party/blink/public/platform/cross_variant_mojo_util.h"
 #include "third_party/blink/public/platform/web_drag_data.h"
 #include "third_party/blink/public/web/web_frame_widget.h"
@@ -63,6 +70,8 @@
 #include "third_party/blink/renderer/core/clipboard/data_object.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/editing/forward.h"
+#include "third_party/blink/renderer/core/execution_context/execution_context_lifecycle_observer.h"
+#include "third_party/blink/renderer/core/exported/web_input_method_controller_impl.h"
 #include "third_party/blink/renderer/core/exported/web_page_popup_impl.h"
 #include "third_party/blink/renderer/core/frame/animation_frame_timing_monitor.h"
 #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
@@ -84,6 +93,7 @@
 #include "third_party/blink/renderer/platform/widget/input/widget_base_input_handler.h"
 #include "third_party/blink/renderer/platform/widget/widget_base_client.h"
 #include "third_party/blink/renderer/platform/wtf/casting.h"
+#include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
 #include "ui/base/dragdrop/mojom/drag_drop_types.mojom-shared.h"
 #include "ui/base/mojom/menu_source_type.mojom-blink-forward.h"
 #include "ui/base/mojom/window_show_state.mojom-blink-forward.h"
@@ -96,7 +106,9 @@ class PointF;
 
 namespace blink {
 class AnimationWorkletMutatorDispatcherImpl;
+class ExecutionContext;
 class HitTestResult;
+class HTMLElement;
 class HTMLPlugInElement;
 class Page;
 class PaintWorkletPaintDispatcher;
@@ -107,6 +119,10 @@ class WebViewImpl;
 class WidgetBase;
 class WidgetEventHandler;
 class ScreenMetricsEmulator;
+
+template <typename IDLType>
+class ScriptPromiseResolver;
+struct IDLUndefined;
 
 // Implements WebFrameWidget for both main frames and child local root frame
 // (OOPIF).
@@ -119,7 +135,8 @@ class CORE_EXPORT WebFrameWidgetImpl
       public mojom::blink::FrameWidgetInputHandler,
       public FrameWidget,
       public AnimationFrameTimingMonitor::Client,
-      public WidgetEventHandler {
+      public WidgetEventHandler,
+      public mojom::blink::UnboundedSurfaceClient {
  public:
   struct PromiseCallbacks {
     base::OnceCallback<void(base::TimeTicks)> swap_time_callback;
@@ -157,7 +174,7 @@ class CORE_EXPORT WebFrameWidgetImpl
       bool is_for_scalable_page);
   ~WebFrameWidgetImpl() override;
 
-  virtual void Trace(Visitor*) const;
+  void Trace(Visitor*) const override;
 
   // Shutdown the widget.
   void Close(DetachReason detach_reason);
@@ -232,7 +249,11 @@ class CORE_EXPORT WebFrameWidgetImpl
   cc::AnimationTimeline* ScrollAnimationTimeline() const final;
   void SetOverscrollBehavior(
       const cc::OverscrollBehavior& overscroll_behavior) final;
+  void SendEarlyFinalBeginMainFrame() override;
   void RequestAnimationAfterDelay(const base::TimeDelta&, bool urgent) final;
+  void RequestAnimationAfterDelay(cc::BeginMainFrameReason,
+                                  const base::TimeDelta&,
+                                  bool urgent) final;
   void SetRootLayer(scoped_refptr<cc::Layer>) override;
   void RequestDecode(const cc::DrawImage&,
                      base::OnceCallback<void(bool)>,
@@ -250,6 +271,7 @@ class CORE_EXPORT WebFrameWidgetImpl
   cc::EventListenerProperties EventListenerProperties(
       cc::EventListenerClass) const final;
   mojom::blink::DisplayMode DisplayMode() const override;
+  mojom::blink::ApplicationContext ApplicationContext() const override;
   ui::mojom::blink::WindowShowState WindowShowState() const override;
   bool Resizable() const override;
   const std::vector<gfx::Rect>& ViewportSegments() const override;
@@ -264,6 +286,10 @@ class CORE_EXPORT WebFrameWidgetImpl
       Vector<gfx::Rect>* bounds_in_dips) override;
   // Return the last calculated cursor anchor info.
   mojom::blink::InputCursorAnchorInfoPtr& GetLastCursorAnchorInfoForTesting();
+  mojom::blink::InputCursorAnchorInfoPtr CalculateCursorAnchorInfoForTesting(
+      bool update_requested) {
+    return CalculateCursorAnchorInfo(update_requested);
+  }
   bool HasImeRenderWidgetHost() const override {
     return !!ime_render_widget_host_;
   }
@@ -290,11 +316,16 @@ class CORE_EXPORT WebFrameWidgetImpl
                       const gfx::Range& replacement_range,
                       int selection_start,
                       int selection_end,
-                      mojom::blink::ImeState ime_state) override;
+                      mojom::blink::ImeState ime_state,
+                      DOMNodeIdType target_dom_node_id,
+                      gfx::Range& composition_range) override;
   void CommitText(const String& text,
                   const Vector<ui::ImeTextSpan>& ime_text_spans,
                   const gfx::Range& replacement_range,
-                  int relative_cursor_pos) override;
+                  int relative_cursor_pos,
+                  DOMNodeIdType target_dom_node_id) override;
+  void PasteIntoNode(const String& text,
+                     DOMNodeIdType target_dom_node_id) override;
   void FinishComposingText(bool keep_selection) override;
   bool IsProvisional() override;
   cc::ElementId GetScrollableContainerIdAt(const gfx::PointF& point) override;
@@ -316,6 +347,7 @@ class CORE_EXPORT WebFrameWidgetImpl
   float DIPsToBlinkSpace(float scalar) override;
   gfx::RectF DIPsToBlinkSpace(const gfx::RectF& rect) override;
   void MouseCaptureLost() override;
+  void SetPointerLocked(bool is_locked) override;
   bool CanComposeInline() override;
   bool ShouldDispatchImeEventsToPlugin() override;
   void ImeSetCompositionForPlugin(const String& text,
@@ -329,6 +361,7 @@ class CORE_EXPORT WebFrameWidgetImpl
                               int relative_cursor_pos) override;
   void ImeFinishComposingTextForPlugin(bool keep_selection) override;
   float GetCompositingScaleFactor() override;
+  float GetExternalPageScaleFactor() const override;
   const cc::LayerTreeDebugState* GetLayerTreeDebugState() override;
   void SetLayerTreeDebugState(const cc::LayerTreeDebugState& state) override;
   void SetMayThrottleIfUndrawnFrames(
@@ -340,6 +373,20 @@ class CORE_EXPORT WebFrameWidgetImpl
   void OnTaskCompletedForFrame(base::TimeTicks start_time,
                                base::TimeTicks end_time,
                                LocalFrame*) override;
+
+  AnimationFrameTimingInfo* RecordRenderingUpdateEndTime(
+      base::TimeTicks) override;
+  void OnFirstContentfulPaint() override;
+  void MarkConditional(const AtomicString& name,
+                       base::TimeTicks start_time,
+                       LocalDOMWindow* window) override;
+  void MeasureConditional(const AtomicString& name,
+                          const AtomicString& start_mark,
+                          const AtomicString& end_mark,
+                          base::TimeTicks end_time,
+                          LocalDOMWindow* window) override;
+  // TODO(https://crbug.com/515098190): Below are not FrameWidget overrides.
+
   void SetVirtualKeyboardResizeHeightForTesting(int);
   bool GetMayThrottleIfUndrawnFramesForTesting();
 
@@ -349,17 +396,14 @@ class CORE_EXPORT WebFrameWidgetImpl
                             base::TimeTicks end,
                             ExecutionContext* task_context) override;
   bool RequestedMainFramePending() override;
-  AnimationFrameTimingInfo* RecordRenderingUpdateEndTime(
-      base::TimeTicks) override;
   ukm::UkmRecorder* MainFrameUkmRecorder() override;
   ukm::SourceId MainFrameUkmSourceId() override;
 
   // WebFrameWidget overrides.
   void InitializeNonCompositing(WebNonCompositedWidgetClient* client) override;
   WebLocalFrame* LocalRoot() const override;
-  void UpdateCompositorScrollState(
-      const cc::CompositorCommitData& commit_data) override;
-  WebInputMethodController* GetActiveWebInputMethodController() const override;
+  WebInputMethodControllerImpl* GetActiveWebInputMethodController()
+      const override;
   void DisableDragAndDrop() override;
   WebLocalFrameImpl* FocusedWebLocalFrameInWidget() const override;
   bool ScrollFocusedEditableElementIntoView() override;
@@ -394,6 +438,9 @@ class CORE_EXPORT WebFrameWidgetImpl
   FrameWidgetTestHelper* GetFrameWidgetTestHelperForTesting() override;
   void PrepareForFinalLifecyclUpdateForTesting() override;
   void ApplyLocalSurfaceIdUpdate(const viz::LocalSurfaceId& id) override;
+  const display::ScreenInfo& GetScreenInfo() override;
+  const display::ScreenInfos& GetScreenInfos() override;
+  float GetOriginalDeviceScaleFactor() override;
 
   // Called when a drag-n-drop operation should begin.
   virtual void StartDragging(LocalFrame* source_frame,
@@ -417,8 +464,18 @@ class CORE_EXPORT WebFrameWidgetImpl
   void ResetMeaningfulLayoutStateForMainFrame();
 
   // WebWidget overrides.
-  void InitializeCompositing(const display::ScreenInfos& screen_infos,
-                             const cc::LayerTreeSettings* settings) override;
+  void InitializeCompositing(
+      const display::ScreenInfos& screen_infos,
+      const cc::LayerTreeSettings* settings,
+      CrossVariantMojoRemote<
+          viz::mojom::blink::CompositorFrameSinkInterfaceBase>
+          initial_frame_sink,
+      CrossVariantMojoReceiver<
+          viz::mojom::blink::CompositorFrameSinkClientInterfaceBase>
+          initial_frame_sink_client,
+      CrossVariantMojoReceiver<
+          mojom::blink::RenderInputRouterClientInterfaceBase>
+          initial_viz_rir_client) override;
   void InitializeCompositingFromPreviousWidget(
       const display::ScreenInfos& screen_infos,
       const cc::LayerTreeSettings* settings,
@@ -447,10 +504,6 @@ class CORE_EXPORT WebFrameWidgetImpl
       const VisualProperties& visual_properties) override;
   bool PinchGestureActiveInMainFrame() override;
   float PageScaleInMainFrame() override;
-  const display::ScreenInfo& GetScreenInfo() override;
-  const display::ScreenInfos& GetScreenInfos() override;
-  const display::ScreenInfo& GetOriginalScreenInfo() override;
-  const display::ScreenInfos& GetOriginalScreenInfos() override;
   gfx::Rect WindowRect() override;
   gfx::Rect ViewRect() override;
   void SetScreenRects(const gfx::Rect& widget_screen_rect,
@@ -462,15 +515,19 @@ class CORE_EXPORT WebFrameWidgetImpl
 
   // WidgetBaseClient overrides:
   void OnCommitRequested() override;
-  void WillBeginImplCommit() override;
   void BeginMainFrame(const viz::BeginFrameArgs& args) override;
   void UpdateLifecycle(WebLifecycleUpdate requested_update,
                        DocumentUpdateReason reason) override;
+  void UpdateCompositorScrollState(
+      const cc::CompositorCommitData& commit_data) override;
+  void UpdateAnimatedImageState(
+      const cc::CompositorCommitData& commit_data) override;
   void ShowContextMenu(ui::mojom::blink::MenuSourceType source_type,
                        const gfx::Point& location) override;
   void BindInputTargetClient(
       mojo::PendingReceiver<viz::mojom::blink::InputTargetClient> receiver)
       override;
+  const display::ScreenInfos& GetOriginalScreenInfos() override;
 
   // mojom::blink::FrameWidget overrides:
   void SetViewportIntersection(
@@ -491,6 +548,33 @@ class CORE_EXPORT WebFrameWidgetImpl
 #endif
   void NotifyClearedDisplayedGraphics() override;
 
+  // mojom::blink::UnboundedSurfaceClient overrides:
+  void OnSurfaceAllocated(const viz::FrameSinkId& frame_sink_id,
+                          const viz::LocalSurfaceId& local_surface_id) override;
+  void OnDismissed() override;
+
+  void RegisterActiveUnboundedElement(
+      HTMLElement* element,
+      mojo::PendingAssociatedReceiver<mojom::blink::UnboundedSurfaceClient>
+          client_receiver,
+      mojo::PendingAssociatedRemote<mojom::blink::UnboundedSurfaceHost>
+          host_remote,
+      ScriptPromiseResolver<IDLUndefined>* resolver);
+  void UpdateUnboundedElementBounds(const gfx::Rect& bounds);
+  enum class UnboundedDismissReason { kTeardown, kProgrammatic, kInteractive };
+  void DismissUnboundedSurfaceState(UnboundedDismissReason reason);
+  void IncrementActiveUnboundedElementCount() {
+    active_unbounded_element_count_++;
+  }
+  void DecrementActiveUnboundedElementCount() {
+    DCHECK_GT(active_unbounded_element_count_, 0u);
+    active_unbounded_element_count_--;
+  }
+  bool HasActiveUnboundedElements() const {
+    return active_unbounded_element_count_ > 0;
+  }
+  HTMLElement* GetActiveUnboundedElement() const;
+
   // mojom::blink::FrameWidgetInputHandler overrides:
   void HandleStylusWritingGestureAction(
       mojom::blink::StylusWritingGestureDataPtr gesture_data,
@@ -499,6 +583,11 @@ class CORE_EXPORT WebFrameWidgetImpl
   // Sets the display mode, which comes from the top-level browsing context and
   // is applied to all widgets.
   void SetDisplayMode(mojom::blink::DisplayMode);
+
+  // Sets how the top-level browsing context is presented to the user (a
+  // standalone web application window vs ordinary browser UI). Comes from the
+  // top-level browsing context and is applied to all widgets.
+  void SetApplicationContext(mojom::blink::ApplicationContext);
 
   // Sets the window show state.
   void SetWindowShowState(ui::mojom::blink::WindowShowState);
@@ -563,9 +652,8 @@ class CORE_EXPORT WebFrameWidgetImpl
   bool StartDeferringCommits(base::TimeDelta timeout,
                              cc::PaintHoldingReason reason);
   // Immediately stop deferring commits.
-  void StopDeferringCommits(cc::PaintHoldingCommitTrigger);
+  void StopDeferringCommits();
 
-  void SetShouldThrottleFrameRate(bool flag);
 
   void RequestMainFrameOnCompositorAnimation(
       cc::PropertyChangeForcesCommitCriteria criteria,
@@ -621,6 +709,8 @@ class CORE_EXPORT WebFrameWidgetImpl
 
   void SetWindowRect(const gfx::Rect& requested_rect,
                      const gfx::Rect& adjusted_rect);
+  void MoveWindowTo(const gfx::Point& origin);
+  void ResizeWindowTo(const gfx::Size& size);
   void SetWindowRectSynchronouslyForTesting(const gfx::Rect& new_window_rect);
 
   void UpdateTooltipUnderCursor(const String& tooltip_text, TextDirection dir);
@@ -703,9 +793,6 @@ class CORE_EXPORT WebFrameWidgetImpl
       const gfx::Rect& compositor_viewport_pixel_rect);
   void UpdateCompositorViewportRect(
       const gfx::Rect& compositor_viewport_pixel_rect);
-  void OverrideDevicePostureForEmulation(
-      mojom::blink::DevicePostureType device_posture_param);
-  void DisableDevicePostureOverrideForEmulation();
   void SetViewportSegments(const std::vector<gfx::Rect>& viewport_segments);
   viz::FrameSinkId GetFrameSinkIdAtPoint(const gfx::PointF& point,
                                          gfx::PointF* local_point);
@@ -735,20 +822,18 @@ class CORE_EXPORT WebFrameWidgetImpl
   // compositor submits a frame.
   void PropagateHistorySequenceNumberToCompositor();
 
-  // Ask compositor to create the shared memory for dropped frames ukm region.
-  base::ReadOnlySharedMemoryRegion CreateSharedMemoryForDroppedFramesUkm();
 #if BUILDFLAG(IS_ANDROID)
   // Calculate and cache the most up to date line bounding boxes in the document
   // coordinate space.
   Vector<gfx::Rect> CalculateVisibleLineBoundsOnScreen();
 #endif  // BUILDFLAG(IS_ANDROID)
-
   // Returns true if this widget corresponds to a frame which is being replaced.
   // The compositor for the widget has been detached and passed to the new
   // widget.
   bool WillBeDestroyed() const;
 
   bool IsScrollGestureActive() const;
+  cc::ElementId ScrollLatchedElementId() const;
 
   // Request the compositor thread to tell the GPU process to generate a
   // screenshot of the current viewport. The screenshot is tagged with `token`.
@@ -761,13 +846,36 @@ class CORE_EXPORT WebFrameWidgetImpl
 
   void OnDevToolsSessionConnectionChanged(bool attached);
 
-  void OnFirstContentfulPaint(const base::TimeTicks& first_paint_time) override;
 
   WidgetBase* widget_base_for_testing() const { return widget_base_.get(); }
 
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+  enum class WindowShowStateChangeType {
+    kMaximize,
+    kMinimize,
+    kRestore,
+  };
+  using WindowingControlsChangeCallback = base::OnceCallback<void(bool)>;
+  bool MaximizeRequested(WindowingControlsChangeCallback callback);
+  bool MinimizeRequested(WindowingControlsChangeCallback callback);
+  bool RestoreRequested(WindowingControlsChangeCallback callback);
+  bool SetResizableRequested(bool resizable,
+                             WindowingControlsChangeCallback callback);
+
+  // Additional Windowing Controls API helpers.
+  void WasMaximized();
+  void WasMinimized();
+  void WasRestored();
+
+  // Resolve promises to window functions above.
+  void OnWindowShowStateChanged(ui::mojom::blink::WindowShowState old_state,
+                                ui::mojom::blink::WindowShowState new_state);
+  void OnResizableChanged(bool new_resizable);
+#endif
+
  protected:
   // WidgetBaseClient overrides:
-  void ScheduleAnimation(bool urgent) override;
+  void ScheduleAnimation(cc::BeginMainFrameReason, bool urgent) override;
   void DidBeginMainFrame() override;
   std::unique_ptr<cc::LayerTreeFrameSink> AllocateNewLayerTreeFrameSink()
       override;
@@ -784,13 +892,17 @@ class CORE_EXPORT WebFrameWidgetImpl
   bool doing_drag_and_drop_ = false;
 
  private:
+  friend class WebFrameWidgetSimTest;
   friend class WebViewImpl;
   friend class ReportTimeSwapPromise;
   friend class WebFrameWidgetScrollContainerHitTest;
 
   void NotifySwapAndPresentationTime(PromiseCallbacks callbacks);
+  gfx::Rect AdjustPendingWindowRectForDisplay(const gfx::Rect& pending_rect,
+                                              int minimum_size);
 
   // WidgetBaseClient overrides.
+  void WillSnapshotCommitState() override;
   void BeginCommitCompositorFrame() override;
   void EndCommitCompositorFrame(base::TimeTicks commit_start_time,
                                 base::TimeTicks commit_finish_time) override;
@@ -821,6 +933,7 @@ class CORE_EXPORT WebFrameWidgetImpl
       bool event_processed) override;
   bool SupportsBufferedTouchEvents() override { return true; }
   void DidHandleKeyEvent() override;
+  void DidHandleGestureEvent(const WebGestureEvent& event) override;
   WebTextInputType GetTextInputType() override;
   void SetCursorVisibilityState(bool is_visible) override;
   blink::FrameWidget* FrameWidget() override { return this; }
@@ -832,7 +945,8 @@ class CORE_EXPORT WebFrameWidgetImpl
                          const gfx::Rect& window_screen_rect) override;
   void OrientationChanged() override;
   void DidUpdateSurfaceAndScreen(
-      const display::ScreenInfos& previous_original_screen_infos) override;
+      const display::ScreenInfos& previous_original_screen_infos,
+      const display::ScreenInfos& previous_effective_screen_infos) override;
   gfx::Rect ViewportVisibleRect() override;
   std::optional<display::mojom::blink::ScreenOrientation>
   ScreenOrientationOverride() override;
@@ -897,6 +1011,7 @@ class CORE_EXPORT WebFrameWidgetImpl
   void ClearImeTextSpansByType(uint32_t start,
                                uint32_t end,
                                ui::ImeTextSpan::Type type) override;
+  void CancelStylusGesturePreview() override;
   void SetCompositionFromExistingText(
       int32_t start,
       int32_t end,
@@ -919,8 +1034,7 @@ class CORE_EXPORT WebFrameWidgetImpl
   void Paste() override;
   void PasteAndMatchStyle() override;
   void PasteFromImageBytes(mojo_base::BigBuffer image_bytes,
-                           const String& media_format,
-                           PasteFromImageBytesCallback callback) override;
+                           const String& media_format) override;
   void Delete() override;
   void SelectAll() override;
   void CollapseSelection() override;
@@ -976,6 +1090,7 @@ class CORE_EXPORT WebFrameWidgetImpl
   void SendEndOfScrollEvents(const cc::CompositorCommitData& commit_data);
   void SendScrollSnapChangingEventIfNeeded(
       const cc::CompositorCommitData& commit_data);
+
   void RecordManipulationTypeCounts(cc::ManipulationInfo info);
 
   enum DragAction { kDragEnter, kDragOver };
@@ -1014,9 +1129,6 @@ class CORE_EXPORT WebFrameWidgetImpl
 
   void ApplyViewportIntersection(
       mojom::blink::ViewportIntersectionStatePtr intersection_state);
-
-  // Called when a gesture event has been processed.
-  void DidHandleGestureEvent(const WebGestureEvent& event);
 
   // Called to update if pointerrawupdate events should be sent.
   void SetHasPointerRawUpdateEventHandlers(bool);
@@ -1060,14 +1172,21 @@ class CORE_EXPORT WebFrameWidgetImpl
   bool DidChangeFullscreenState(
       const VisualProperties& visual_properties) const;
 
-  // Satisfy the render blocking condition for cross-document view transitions.
-  void NotifyViewTransitionRenderingHasBegun();
-
   // True when `this` should ignore input events.
   bool ShouldIgnoreInputEvents();
 
   // Triggers onmove event for window.
   void EnqueueMoveEvent();
+
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+  bool HandleWindowShowStateChangeRequest(
+      WindowShowStateChangeType type,
+      WindowingControlsChangeCallback callback);
+  void PostDelayedRejectionForAWCPromise(uint64_t id);
+  struct MainFrameData;
+  void RejectAWCPromise(uint64_t id);
+  void HandleWindowShowStateChangeCallbackWith(WindowShowStateChangeType type);
+#endif
 
   // Let latched scroller know to unpin its selected scroll-marker.
   void NotifyLatchedScrollMarkerGroup(
@@ -1080,6 +1199,9 @@ class CORE_EXPORT WebFrameWidgetImpl
   ComputeProximateCharacterBounds(
       const PositionWithAffinity& pivot_position) const;
 #endif  // BUILDFLAG(IS_WIN)
+
+  mojom::blink::InputCursorAnchorInfoPtr CalculateCursorAnchorInfo(
+      bool update_requested);
 
   // Stores the last cursor anchor info calculated for the currently focused
   // editable element.
@@ -1116,6 +1238,9 @@ class CORE_EXPORT WebFrameWidgetImpl
   bool is_pinch_gesture_active_in_mainframe_ = false;
 
   bool is_scroll_gesture_active_ = false;
+  // ElementId of the container currently latched for a gesture scroll on the
+  // compositor thread, if any. Otherwise, ElementId().
+  cc::ElementId scroll_latched_element_id_;
 
   // If set, the (plugin) element which has mouse capture.
   Member<HTMLPlugInElement> mouse_capture_element_;
@@ -1138,6 +1263,8 @@ class CORE_EXPORT WebFrameWidgetImpl
   Member<WebLocalFrameImpl> local_root_;
 
   mojom::blink::DisplayMode display_mode_;
+  mojom::blink::ApplicationContext application_context_ =
+      mojom::blink::ApplicationContext::kNone;
   ui::mojom::blink::WindowShowState window_show_state_;
   bool resizable_;
 
@@ -1178,10 +1305,11 @@ class CORE_EXPORT WebFrameWidgetImpl
   Vector<mojom::blink::EditCommandPtr> edit_commands_;
 
   std::optional<gfx::Point> host_context_menu_location_;
-  uint32_t last_capture_sequence_number_ = 0u;
 
-  // Indicates whether tab-initiated fullscreen was granted.
+  // Indicates whether tab-initiated fullscreen was granted, and the browser's
+  // count of how many times fullscreen has been granted.
   bool is_fullscreen_granted_ = false;
+  uint64_t fullscreen_grant_count_ = 0;
 
   // Indicates whether we need to consume scroll gestures to move cursor.
   bool swipe_to_move_cursor_activated_ = false;
@@ -1209,7 +1337,9 @@ class CORE_EXPORT WebFrameWidgetImpl
   bool drag_and_drop_disabled_ = false;
 
   // A callback client for non-composited frame widgets.
-  WebNonCompositedWidgetClient* non_composited_client_ = nullptr;
+  raw_ptr<WebNonCompositedWidgetClient,
+          UnprotectedInRelease | DanglingUntriaged>
+      non_composited_client_ = nullptr;
 
   // This struct contains data that is only valid for child local root widgets.
   // You should use `child_data()` to access it.
@@ -1257,6 +1387,22 @@ class CORE_EXPORT WebFrameWidgetImpl
     // contents") like a <webview>. If false, the widget is the top level
     // widget.
     bool is_for_nested_main_frame = false;
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+    struct WindowShowStateCallbackData {
+      uint64_t id;
+      WindowShowStateChangeType requested_action;
+      WindowingControlsChangeCallback callback;
+    };
+    std::optional<WindowShowStateCallbackData>
+        window_show_state_change_callback;
+
+    struct SetResizableCallbackData {
+      uint64_t id;
+      bool requested_resizable;
+      WindowingControlsChangeCallback callback;
+    };
+    std::optional<SetResizableCallbackData> set_resizable_change_callback;
+#endif
   } main_frame_data_;
 
   MainFrameData& main_data() {
@@ -1294,9 +1440,87 @@ class CORE_EXPORT WebFrameWidgetImpl
   double zoom_level_ = 0;
   double css_zoom_factor_ = 1;
 
+  class UnboundedSurfaceState final
+      : public GarbageCollected<UnboundedSurfaceState>,
+        public ExecutionContextLifecycleObserver,
+        public mojom::blink::UnboundedSurfaceClient {
+   public:
+    UnboundedSurfaceState(WebFrameWidgetImpl* widget, ExecutionContext* context)
+        : ExecutionContextLifecycleObserver(context),
+          widget_(widget),
+          client_receiver_(this, context),
+          host_(context) {}
+
+    void Trace(Visitor* visitor) const override {
+      visitor->Trace(widget_);
+      visitor->Trace(client_receiver_);
+      visitor->Trace(host_);
+      visitor->Trace(active_element_);
+      visitor->Trace(unbounded_element_resolver_);
+      ExecutionContextLifecycleObserver::Trace(visitor);
+    }
+
+    void ContextDestroyed() override { widget_->UnboundedContextDestroyed(); }
+
+    // mojom::blink::UnboundedSurfaceClient overrides:
+    void OnSurfaceAllocated(
+        const viz::FrameSinkId& frame_sink_id,
+        const viz::LocalSurfaceId& local_surface_id) override {
+      if (widget_ && widget_->unbounded_surface_state_.Get() == this) {
+        widget_->OnSurfaceAllocated(frame_sink_id, local_surface_id);
+      }
+    }
+
+    void OnDismissed() override {
+      if (widget_ && widget_->unbounded_surface_state_.Get() == this) {
+        widget_->OnDismissed();
+      }
+    }
+
+    // Called when the browser destroys the native surface window or refuses
+    // `RequestUnboundedSurface()` (e.g. while hidden). Unlike `OnDismissed()`,
+    // the surface is already gone on the browser side, so dismissal must not be
+    // cancelable by `beforetoggle`.
+    void OnClientDisconnected() {
+      if (widget_ && widget_->unbounded_surface_state_.Get() == this) {
+        widget_->DismissUnboundedSurfaceState(
+            UnboundedDismissReason::kProgrammatic);
+      }
+    }
+
+    Member<WebFrameWidgetImpl> widget_;
+    HeapMojoAssociatedReceiver<mojom::blink::UnboundedSurfaceClient,
+                               UnboundedSurfaceState>
+        client_receiver_;
+    HeapMojoAssociatedRemote<mojom::blink::UnboundedSurfaceHost> host_;
+
+    WeakMember<HTMLElement> active_element_;
+
+    // The resolver for the pending showUnboundedElement() promise. It is used
+    // to resolve or reject when unbounded elements are shown or dismissed.
+    Member<ScriptPromiseResolver<IDLUndefined>> unbounded_element_resolver_;
+
+    viz::FrameSinkId frame_sink_id_;
+    viz::LocalSurfaceId local_surface_id_;
+  };
+
+  Member<UnboundedSurfaceState> unbounded_surface_state_;
+
+  UnboundedSurfaceState* GetOrCreateUnboundedSurfaceState(
+      ExecutionContext* execution_context);
+  UnboundedSurfaceState* GetUnboundedSurfaceState() const {
+    return unbounded_surface_state_.Get();
+  }
+  void UnboundedContextDestroyed();
+
+  // Used during unbounded element show/hide to keep track of whether there is
+  // an active unbounded element in this widget.
+  // TODO(crbug.com/508672616): This likely can just be a bool, once checks are
+  // implemented to ensure only one unbounded element is open at a time.
+  uint32_t active_unbounded_element_count_ = 0;
+
   std::optional<float> browser_controls_top_height_override_;
 
-  bool throttling_frame_rate_ = false;
 };
 
 }  // namespace blink

@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include "base/component_export.h"
 #include "base/memory/weak_ptr.h"
 #include "ui/base/clipboard/clipboard.h"
 #include "ui/base/clipboard/clipboard_metrics.h"
@@ -21,15 +22,17 @@ namespace ui {
 // Clipboard implementation for Ozone-based ports. It delegates the platform
 // specifics to the PlatformClipboard instance provided by the Ozone platform.
 // Currently, used on Linux Desktop, i.e: X11 and Wayland platforms.
-class ClipboardOzone : public Clipboard {
+class COMPONENT_EXPORT(UI_BASE_CLIPBOARD) ClipboardOzone : public Clipboard {
  public:
   ClipboardOzone(const ClipboardOzone&) = delete;
   ClipboardOzone& operator=(const ClipboardOzone&) = delete;
 
  private:
   friend class Clipboard;
+  friend class ClipboardOzoneTest;
 
   ClipboardOzone();
+  explicit ClipboardOzone(PlatformClipboard* platform_clipboard);
   ~ClipboardOzone() override;
 
   // Clipboard overrides:
@@ -41,9 +44,11 @@ class ClipboardOzone : public Clipboard {
   void GetStandardFormats(ClipboardBuffer buffer,
                           const std::optional<DataTransferEndpoint>& data_dst,
                           GetStandardFormatsCallback callback) const override;
-  bool IsFormatAvailable(const ClipboardFormatType& format,
-                         ClipboardBuffer buffer,
-                         const DataTransferEndpoint* data_dst) const override;
+  void GetAllAvailableFormats(
+      ClipboardBuffer buffer,
+      const std::optional<DataTransferEndpoint>& data_dst,
+      base::OnceCallback<void(base::flat_set<ClipboardFormatType>)> callback)
+      const override;
   void Clear(ClipboardBuffer buffer) override;
   void ReadAvailableTypes(ClipboardBuffer buffer,
                           const std::optional<DataTransferEndpoint>& data_dst,
@@ -74,15 +79,17 @@ class ClipboardOzone : public Clipboard {
   void ReadFilenames(ClipboardBuffer buffer,
                      const std::optional<DataTransferEndpoint>& data_dst,
                      ReadFilenamesCallback callback) const override;
-  void ReadBookmark(const std::optional<DataTransferEndpoint>& data_dst,
-                    ReadBookmarkCallback callback) const override;
+  void ReadURL(const std::optional<DataTransferEndpoint>& data_dst,
+               ReadUrlCallback callback) const override;
   void ReadData(const ClipboardFormatType& format,
                 const std::optional<DataTransferEndpoint>& data_dst,
                 ReadDataCallback callback) const override;
 
   bool IsSelectionBufferAvailable() const override;
   void WritePortableTextRepresentation(ClipboardBuffer buffer,
-                                       const ObjectMap& objects);
+                                       const ObjectMap& objects,
+                                       PrivacyTypes privacy_types);
+  void WritePrivacyMetadata(PrivacyTypes privacy_types);
   void WritePortableAndPlatformRepresentations(
       ClipboardBuffer buffer,
       const ObjectMap& objects,
@@ -96,7 +103,7 @@ class ClipboardOzone : public Clipboard {
   void WriteSvg(std::string_view markup) override;
   void WriteRTF(std::string_view rtf) override;
   void WriteFilenames(std::vector<ui::FileInfo> filenames) override;
-  void WriteBookmark(std::string_view title, std::string_view url) override;
+  void WriteURL(const ClipboardUrlInfo& url_info) override;
   void WriteWebSmartPaste() override;
   void WriteBitmap(const SkBitmap& bitmap) override;
   void WriteData(const ClipboardFormatType& format,
@@ -114,6 +121,12 @@ class ClipboardOzone : public Clipboard {
   void OnReadCustomData(std::vector<std::u16string> types,
                         ReadAvailableTypesCallback callback,
                         const PlatformClipboard::Data& data) const;
+
+  void OnGetAllAvailableFormats(
+      ClipboardBuffer buffer,
+      const std::optional<DataTransferEndpoint>& data_dst,
+      base::OnceCallback<void(base::flat_set<ClipboardFormatType>)> callback,
+      std::optional<DataTransferEndpoint> data_src) const;
 
   template <typename Callback, typename ProcessCallback>
   void ReadAsync(ClipboardBuffer buffer,

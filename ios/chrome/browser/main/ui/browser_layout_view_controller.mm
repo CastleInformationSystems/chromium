@@ -9,11 +9,13 @@
 #import "base/apple/foundation_util.h"
 #import "base/check_op.h"
 #import "ios/chrome/browser/browser_view/ui_bundled/safe_area_provider.h"
+#import "ios/chrome/browser/fullscreen/model/fullscreen_browser_agent.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_animator.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_controller.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_ui_element.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_ui_updater.h"
 #import "ios/chrome/browser/main/ui/browser_layout_consumer.h"
+#import "ios/chrome/browser/shared/coordinator/scene/state/scene_layout_state.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/util/layout_guide_names.h"
 #import "ios/chrome/browser/shared/ui/util/named_guide.h"
@@ -25,7 +27,14 @@
 #import "ios/chrome/common/ui/util/ui_util.h"
 #import "ui/base/device_form_factor.h"
 
-@interface BrowserLayoutViewController () <FullscreenUIElement>
+namespace {
+constexpr CGFloat kContainedLayoutTabStripTopMargin = 4.0;
+// Minimum top margin between the TabStrip and the top of the screen when there
+// is no safe area top inset (e.g. unfolded Duo on iOS 27.0).
+constexpr CGFloat kNoSafeAreaTabStripTopMargin = 16.0;
+}  // namespace
+
+@interface BrowserLayoutViewController () <SceneLayoutStateObserver>
 @end
 
 @implementation BrowserLayoutViewController {
@@ -51,17 +60,11 @@
   if (IsFullscreenRefactoringEnabled()) {
     self.view.translatesAutoresizingMaskIntoConstraints = NO;
   }
-  // Register for trait changes that affect the tab strip visibility.
-  NSArray<UITrait>* traits = TraitCollectionSetForTraits(@[
-    UITraitHorizontalSizeClass.class, UITraitVerticalSizeClass.class,
-    UITraitUserInterfaceIdiom.class
-  ]);
-  __weak __typeof(self) weakSelf = self;
-  UITraitChangeHandler handler = ^(id<UITraitEnvironment> traitEnvironment,
-                                   UITraitCollection* previousCollection) {
-    [weakSelf updateUIOnTraitChange:previousCollection];
-  };
-  [self registerForTraitChanges:traits withHandler:handler];
+  // Register for size class changes that affect tab strip visibility.
+  [self
+      registerForTraitChanges:
+          @[ UITraitVerticalSizeClass.class, UITraitHorizontalSizeClass.class ]
+                   withAction:@selector(sizeClassDidChange)];
 }
 
 - (UIViewController*)childViewControllerForStatusBarHidden {
@@ -119,23 +122,28 @@
   // `browserViewController`. If this happens during startup, it may be the BVC
   // adding launch screen as a child VC of this VC (BVC's parent).
   // TODO:(crbug.com/472278494): This fires frequently in stable.
-  CHECK_EQ(_browserViewController, browserViewController,
-           base::NotFatalUntil::M150);
+  CHECK_EQ(_browserViewController, browserViewController);
 
   [self updateCurrentBVCLayoutInsets];
 }
 
 - (void)updateCurrentBVCLayoutInsets {
-  CGFloat topInset = 0;
+  // `topInset` is only used when the tab strip can be shown, so avoid querying
+  // `SafeAreaProvider` when the value would be discarded.
+  CGFloat topInset = CanShowTabStrip(self) ? [self topInset] : 0;
+  [self updateCurrentBVCLayoutInsetsWithTopInset:topInset];
+}
+
+- (void)updateCurrentBVCLayoutInsetsWithTopInset:(CGFloat)topInset {
+  CGFloat finalInset = 0;
   if (CanShowTabStrip(self)) {
-    CHECK(self.safeAreaProvider);
-    topInset = self.safeAreaProvider.safeArea.top;
+    finalInset = topInset;
 
     if (self.tabStripViewController) {
-      topInset += TabStripCollectionViewConstants.height;
+      finalInset += TabStripCollectionViewConstants.height;
     }
   }
-  self.browserViewController.topToolbarInset = topInset;
+  self.browserViewController.topToolbarInset = finalInset;
 }
 
 - (void)setUpFullscreenObservation:(FullscreenController*)fullscreenController {
@@ -149,10 +157,11 @@
 
 - (void)viewSafeAreaInsetsDidChange {
   [super viewSafeAreaInsetsDidChange];
-  [self updateCurrentBVCLayoutInsets];
-  if (_tabStripViewController) {
-    [self updateForFullscreenProgress:_fullscreenProgress];
+  if (!_tabStripViewController || !CanShowTabStrip(self)) {
+    [self updateCurrentBVCLayoutInsets];
+    return;
   }
+  [self updateLayoutWithTopInset:[self topInset]];
 }
 
 #pragma mark - FullscreenUIElement
@@ -163,26 +172,31 @@
 }
 
 - (void)updateForFullscreenProgress:(CGFloat)progress {
+  [self updateForFullscreenProgress:progress withTopInset:[self topInset]];
+}
+
+- (void)updateForFullscreenProgress:(CGFloat)progress
+                       withTopInset:(CGFloat)topInset {
   _fullscreenProgress = progress;
   // Calculate offset based on progress (0 = collapsed/hidden, 1 =
   // expanded/visible).
   CGFloat offset =
-      AlignValueToPixel((1.0 - progress) * _fullscreenViewportInsetRange);
+      AlignValueToLowerPixel((1.0 - progress) * _fullscreenViewportInsetRange);
 
   // Update frame directly for synchronous layout.
   // We don't rely on constraints here to avoid fighting with the layout system
   // during safe area transitions.
-  CHECK(self.safeAreaProvider);
-  CGFloat topInset = self.safeAreaProvider.safeArea.top;
   CGRect frame = _tabStripViewController.view.frame;
   frame.origin.y = topInset - offset;
   _tabStripViewController.view.frame = frame;
 
-  // When offset >= topInset, the tab strip is fully hidden (or covered by
+  // When offset >= fadeDistance, the tab strip is fully hidden (or covered by
   // status bar area). When offset == 0, the tab strip is fully visible.
-  // Interpolate alpha from 0 to 1 as offset goes from topInset to 0.
-  CGFloat clampedOffset = std::clamp(offset, 0.0, topInset);
-  CGFloat alpha = 1.0 - (clampedOffset / topInset);
+  // Interpolate alpha from 0 to 1 as offset goes from fadeDistance to 0.
+  CGFloat fadeDistance =
+      topInset > 0 ? topInset : TabStripCollectionViewConstants.height;
+  CGFloat clampedOffset = std::clamp(offset, 0.0, fadeDistance);
+  CGFloat alpha = 1.0 - (clampedOffset / fadeDistance);
   _fadingStatusBarView.alpha = alpha;
   _tabStripViewController.view.alpha = alpha;
 }
@@ -201,32 +215,63 @@
   }];
 }
 
-#pragma mark - Private
+#pragma mark - FullscreenBrowserAgentObserving
 
-// Updates the UI when the trait collection changes.
-- (void)updateUIOnTraitChange:(UITraitCollection*)previousTraitCollection {
-  [self updateStatusBarBackgroundViews];
-  [self updateCurrentBVCLayoutInsets];
-  if (_tabStripViewController) {
-    _tabStripViewController.view.hidden = !CanShowTabStrip(self);
+- (void)fullscreenWillUpdateState:(FullscreenBrowserAgent*)agent {
+  CHECK(IsFullscreenRefactoringEnabled());
+  if (CanShowTabStrip(self)) {
+    CGFloat progress = agent->top_progress();
+    CGFloat height = TabStripCollectionViewConstants.height * progress;
+    agent->AddObscuredInset(UIRectEdgeTop, height);
+    [self updateForFullscreenProgress:progress];
+    if (agent->is_animating()) {
+      [self.view layoutIfNeeded];
+    }
   }
 }
 
-// Updates the status bar background views properties and visibility.
-- (void)updateStatusBarBackgroundViews {
-  DCHECK(self.isViewLoaded);
+- (void)fullscreenWillUpdateObscuredInsetRange:(FullscreenBrowserAgent*)agent {
+  CHECK(IsFullscreenRefactoringEnabled());
+  if (CanShowTabStrip(self)) {
+    agent->AddObscuredInsetRange(UIRectEdgeTop, 0,
+                                 TabStripCollectionViewConstants.height);
+  }
+}
 
-  // Remove views to reset constraints.
-  [_fadingStatusBarView removeFromSuperview];
-  [_staticStatusBarView removeFromSuperview];
+- (void)fullscreenDidUpdateObscuredInsetRange:(FullscreenBrowserAgent*)agent {
+  CHECK(IsFullscreenRefactoringEnabled());
+  _fullscreenViewportInsetRange =
+      agent->max_insets().top - agent->min_insets().top;
+}
 
-  // Only install status bar background when the tab strip is visible.
-  if (!CanShowTabStrip(self) || !_tabStripViewController) {
+#pragma mark - Private
+
+// Updates the UI when the size class changes.
+- (void)sizeClassDidChange {
+  [self updateStatusBarBackgroundViews];
+  if (_tabStripViewController) {
+    bool canShowTabStrip = CanShowTabStrip(self);
+    _tabStripViewController.view.hidden = !canShowTabStrip;
+    if (canShowTabStrip) {
+      [self updateLayoutWithTopInset:[self topInset]];
+      return;
+    }
+  }
+  [self updateCurrentBVCLayoutInsets];
+}
+
+// Ensures the status bar background views are created and installed in the
+// view hierarchy with proper constraints.
+- (void)ensureStatusBarViewsInstalled {
+  DCHECK(self.viewLoaded);
+  if ([self.fadingStatusBarView isDescendantOfView:self.view]) {
     return;
   }
 
-  // Ensure the tab strip is on top.
-  [self.view bringSubviewToFront:_tabStripViewController.view];
+  // Only install status bar background when the tab strip exists.
+  if (!_tabStripViewController) {
+    return;
+  }
 
   // Insert status bars below the tab strip.
   [self.view insertSubview:self.staticStatusBarView
@@ -245,6 +290,29 @@
         constraintEqualToAnchor:self.view.trailingAnchor],
   ]];
   AddSameConstraints(self.staticStatusBarView, self.fadingStatusBarView);
+}
+
+// Updates the status bar background views properties and visibility.
+- (void)updateStatusBarBackgroundViews {
+  DCHECK(self.viewLoaded);
+
+  bool shouldShow = CanShowTabStrip(self) && _tabStripViewController;
+
+  if (!shouldShow) {
+    _fadingStatusBarView.hidden = YES;
+    _staticStatusBarView.hidden = YES;
+    return;
+  }
+
+  // Ensure views are created and added once.
+  [self ensureStatusBarViewsInstalled];
+
+  _fadingStatusBarView.hidden = NO;
+  _staticStatusBarView.hidden = NO;
+
+  // Ensure the tab strip is on top.
+  [self.view bringSubviewToFront:_tabStripViewController.view];
+
   [self updateOverlayContainerOrder];
 }
 
@@ -309,13 +377,37 @@
   [_tabStripViewController didMoveToParentViewController:self];
 
   // Set default frame to ensure valid initial position.
-  CHECK(self.safeAreaProvider);
-  CGFloat topInset = self.safeAreaProvider.safeArea.top;
+  CGFloat topInset = CanShowTabStrip(self) ? [self topInset] : 0;
   CGRect frame = self.view.bounds;
   frame.origin.y = topInset;
   frame.size.height = TabStripCollectionViewConstants.height;
   tabStripView.frame = frame;
   tabStripView.hidden = !CanShowTabStrip(self);
+}
+
+// Returns the top inset based on the layout mode.
+- (CGFloat)topInset {
+  return [self topInsetForContainedLayout:_layoutState.containedLayoutActive];
+}
+
+// Returns the top inset for the specified contained layout state.
+- (CGFloat)topInsetForContainedLayout:(BOOL)containedLayout {
+  CGFloat topInset = containedLayout ? self.view.safeAreaInsets.top
+                                     : self.safeAreaProvider.safeArea.top;
+  if (CanShowTabStrip(self)) {
+    if (containedLayout) {
+      topInset += kContainedLayoutTabStripTopMargin;
+    } else if (topInset == 0) {
+      topInset = kNoSafeAreaTabStripTopMargin;
+    }
+  }
+  return topInset;
+}
+
+// Updates the layout with the given top inset.
+- (void)updateLayoutWithTopInset:(CGFloat)topInset {
+  [self updateForFullscreenProgress:_fullscreenProgress withTopInset:topInset];
+  [self updateCurrentBVCLayoutInsetsWithTopInset:topInset];
 }
 
 #pragma mark - Properties
@@ -333,11 +425,24 @@
   _staticStatusBarView.overrideUserInterfaceStyle = style;
 }
 
+- (void)setLayoutState:(SceneLayoutState*)layoutState {
+  if (_layoutState == layoutState) {
+    return;
+  }
+  [_layoutState removeObserver:self];
+  _layoutState = layoutState;
+  [_layoutState addObserver:self];
+}
+
 // Sets the tab strip view controller and installs it in the view hierarchy.
 - (void)setTabStripViewController:(UIViewController*)tabStripViewController {
   if (_tabStripViewController == tabStripViewController) {
     return;
   }
+
+  // Remove status bar views because constraints depend on the tab strip view.
+  [_fadingStatusBarView removeFromSuperview];
+  [_staticStatusBarView removeFromSuperview];
 
   [self removeTabStripViewController];
 
@@ -347,13 +452,12 @@
   [self updateStatusBarBackgroundViews];
 
   // Notify the BVC about the layout inset changes.
-  [self updateCurrentBVCLayoutInsets];
-
-  if (!_tabStripViewController) {
+  if (!_tabStripViewController || !CanShowTabStrip(self)) {
+    [self updateCurrentBVCLayoutInsets];
     return;
   }
 
-  [self updateForFullscreenProgress:_fullscreenProgress];
+  [self updateLayoutWithTopInset:[self topInset]];
 }
 
 - (void)setInfobarBannerOverlayContainerViewController:
@@ -406,6 +510,26 @@
 - (NamedGuide*)contentAreaGuide {
   return [NamedGuide guideWithName:kContentAreaGuide
                               view:self.browserViewController.view];
+}
+
+#pragma mark - SceneLayoutStateObserver
+
+- (void)layoutState:(SceneLayoutState*)layoutState
+    willChangeContainedLayout:(BOOL)containedLayoutActive
+    withTransitionCoordinator:(id<LayoutTransitionCoordinating>)coordinator {
+  CGFloat targetTopInset =
+      [self topInsetForContainedLayout:containedLayoutActive];
+
+  __weak __typeof(self) weakSelf = self;
+  if (coordinator) {
+    [coordinator
+        animateAlongsideTransition:^{
+          [weakSelf updateLayoutWithTopInset:targetTopInset];
+        }
+                        completion:nil];
+    return;
+  }
+  [self updateLayoutWithTopInset:targetTopInset];
 }
 
 @end

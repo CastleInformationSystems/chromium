@@ -15,6 +15,7 @@
 #include "base/scoped_observation.h"
 #include "base/test/gmock_expected_support.h"
 #include "base/test/test_future.h"
+#include "base/threading/thread_restrictions.h"
 #include "chrome/browser/ash/app_mode/isolated_web_app/kiosk_iwa_data.h"
 #include "chrome/browser/ash/app_mode/isolated_web_app/kiosk_iwa_manager.h"
 #include "chrome/browser/ash/app_mode/kiosk_app_launch_error.h"
@@ -29,7 +30,6 @@
 #include "chrome/browser/web_applications/isolated_web_apps/test/isolated_web_app_builder.h"
 #include "chrome/browser/web_applications/isolated_web_apps/test/isolated_web_app_test_update_server.h"
 #include "chrome/browser/web_applications/isolated_web_apps/update/isolated_web_app_update_apply_task.h"
-#include "chrome/browser/web_applications/isolated_web_apps/update/isolated_web_app_update_discovery_task.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_registrar.h"
 #include "chrome/test/base/mixin_based_in_process_browser_test.h"
@@ -42,6 +42,7 @@
 #include "components/webapps/isolated_web_apps/test_support/signing_keys.h"
 #include "components/webapps/isolated_web_apps/types/iwa_version.h"
 #include "components/webapps/isolated_web_apps/types/update_channel.h"
+#include "components/webapps/isolated_web_apps/types/update_check_and_prepare_result.h"
 #include "content/public/browser/network_service_util.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/test_launcher.h"
@@ -83,18 +84,16 @@ constexpr char kChannelNameUnknown[] = "unknown";
 
 constexpr char kUnsetPolicyValue[] = "";
 
-const web_app::UpdateChannel kChannelBeta =
-    web_app::UpdateChannel::Create(kChannelNameBeta).value();
-const web_app::UpdateChannel kChannelAlpha =
-    web_app::UpdateChannel::Create(kChannelNameAlpha).value();
-
-constexpr std::string_view GetTestAccountId() {
-  return kTestAccountId;
+web_app::UpdateChannel GetChannelBeta() {
+  return web_app::UpdateChannel::Create(kChannelNameBeta).value();
+}
+web_app::UpdateChannel GetChannelAlpha() {
+  return web_app::UpdateChannel::Create(kChannelNameAlpha).value();
 }
 
 AccountId GetTestDeviceLocalAccountId() {
   return CreateDeviceLocalAccountId(
-      GetTestAccountId(), policy::DeviceLocalAccountType::kKioskIsolatedWebApp);
+      kTestAccountId, policy::DeviceLocalAccountType::kKioskIsolatedWebApp);
 }
 
 const KioskIwaData* GetCurrentKioskIwaData() {
@@ -128,10 +127,9 @@ void WaitForKioskProfile() {
   ASSERT_TRUE(CurrentProfile().IsSameOrParent(profile));
 }
 
-web_app::IsolatedWebAppUpdateDiscoveryTask::CompletionStatus
-WaitForTestAppUpdateDiscovery() {
-  using UpdateDiscoveryTaskFuture = base::test::TestFuture<
-      web_app::IsolatedWebAppUpdateDiscoveryTask::CompletionStatus>;
+web_app::IwaUpdateCheckAndPrepareResult WaitForTestAppUpdateDiscovery() {
+  using UpdateDiscoveryTaskFuture =
+      base::test::TestFuture<web_app::IwaUpdateCheckAndPrepareResult>;
 
   UpdateDiscoveryTaskFuture update_discovery_future;
   web_app::UpdateDiscoveryTaskResultWaiter update_discovery_waiter(
@@ -171,43 +169,42 @@ void ExpectTestAppUpdatedToVersion(
 void ExpectAppUpdateSkipped() {
   ASSERT_THAT(
       WaitForTestAppUpdateDiscovery(),
-      ValueIs(
-          web_app::IsolatedWebAppUpdateDiscoveryTask::Success::kNoUpdateFound));
+      ValueIs(web_app::IwaUpdateCheckAndPrepareSuccess::kNoUpdateFound));
 }
 
 void ExpectAppUpdateDiscovered() {
   ASSERT_THAT(WaitForTestAppUpdateDiscovery(),
-              ValueIs(web_app::IsolatedWebAppUpdateDiscoveryTask::Success::
+              ValueIs(web_app::IwaUpdateCheckAndPrepareSuccess::
                           kUpdateFoundAndSavedInDatabase));
 }
 
 void ExpectAppDowngradeDiscovered() {
   ASSERT_THAT(WaitForTestAppUpdateDiscovery(),
-              ValueIs(web_app::IsolatedWebAppUpdateDiscoveryTask::Success::
+              ValueIs(web_app::IwaUpdateCheckAndPrepareSuccess::
                           kDowngradeVersionFoundAndSavedInDatabase));
 }
 
 void ExpectAppPinnedVersionDiscovered() {
   ASSERT_THAT(WaitForTestAppUpdateDiscovery(),
-              ValueIs(web_app::IsolatedWebAppUpdateDiscoveryTask::Success::
+              ValueIs(web_app::IwaUpdateCheckAndPrepareSuccess::
                           kPinnedVersionUpdateFoundAndSavedInDatabase));
 }
 
 void ExpectDowngradeNotAllowed() {
-  ASSERT_THAT(WaitForTestAppUpdateDiscovery(),
-              ErrorIs(web_app::IsolatedWebAppUpdateDiscoveryTask::Error::
-                          kDowngradetNotAllowed));
+  ASSERT_THAT(
+      WaitForTestAppUpdateDiscovery(),
+      ErrorIs(web_app::IwaUpdateCheckAndPrepareError::kDowngradeNotAllowed));
 }
 
 void ExpectNoApplicableVersion() {
   EXPECT_THAT(WaitForTestAppUpdateDiscovery(),
-              ErrorIs(web_app::IsolatedWebAppUpdateDiscoveryTask::Error::
+              ErrorIs(web_app::IwaUpdateCheckAndPrepareError::
                           kUpdateManifestNoApplicableVersion));
 }
 
 void ExpectPinnedVersionNotFoundInUpdateManifest() {
   EXPECT_THAT(WaitForTestAppUpdateDiscovery(),
-              ErrorIs(web_app::IsolatedWebAppUpdateDiscoveryTask::Error::
+              ErrorIs(web_app::IwaUpdateCheckAndPrepareError::
                           kPinnedVersionNotFoundInUpdateManifest));
 }
 
@@ -216,7 +213,7 @@ KioskMixin::Config CreateManualLaunchConfigWithChannel(
     const std::string& update_channel,
     const GURL& update_manifest_url) {
   KioskMixin::IsolatedWebAppOption iwa_option(
-      /*account_id=*/GetTestAccountId(),
+      /*account_id=*/kTestAccountId,
       /*web_bundle_id=*/GetTestWebBundleId(), update_manifest_url,
       update_channel);
 
@@ -230,7 +227,7 @@ KioskMixin::Config CreateManualLaunchConfigWithVersionPinning(
     bool allow_downgrades,
     const GURL& update_manifest_url) {
   KioskMixin::IsolatedWebAppOption iwa_option(
-      /*account_id=*/GetTestAccountId(),
+      /*account_id=*/kTestAccountId,
       /*web_bundle_id=*/GetTestWebBundleId(), update_manifest_url,
       /*update_channel=*/kUnsetPolicyValue, pinned_version, allow_downgrades);
 
@@ -342,9 +339,11 @@ class KioskIwaVersionManagementBaseTest
   void OverrideCacheDir() {
     // `IsolatedWebAppUpdateManager` saves the updated version to cache, if the
     // cache directory is not set, it will result with a failure.
+    base::ScopedAllowBlockingForTesting allow_blocking;
     ProfileManager* profile_manager = g_browser_process->profile_manager();
     ASSERT_TRUE(profile_manager);
-    cache_root_dir_ = profile_manager->user_data_dir();
+    cache_root_dir_ =
+        profile_manager->user_data_dir().AppendASCII("iwa_bundle_cache");
     cache_root_dir_override_ = std::make_unique<base::ScopedPathOverride>(
         ash::DIR_DEVICE_LOCAL_ACCOUNT_IWA_CACHE, cache_root_dir_);
   }
@@ -370,8 +369,8 @@ class KioskIwaUpdateChannelTest
       : KioskIwaVersionManagementBaseTest(
             KioskIwaWithCustomChannel(GetChannelName())) {
     AddTestBundle(kVersionString1);
-    AddTestBundle(kVersionString2, {{kChannelBeta, kChannelAlpha}});
-    AddTestBundle(kVersionString3, {{kChannelAlpha}});
+    AddTestBundle(kVersionString2, {{GetChannelBeta(), GetChannelAlpha()}});
+    AddTestBundle(kVersionString3, {{GetChannelAlpha()}});
   }
 
  protected:
@@ -611,7 +610,7 @@ IN_PROC_BROWSER_TEST_F(KioskIwaSimpleUpdateTest, UpdatesToLatestAtExit) {
   AddTestBundle(kVersionString2);
   EXPECT_EQ(GetWebAppProvider()
                 .isolated_web_app_update_manager()
-                .DiscoverUpdatesNow(),
+                .DiscoverAndPrepareUpdatesNow(),
             1UL);
 
   ExpectAppUpdateDiscovered();
@@ -643,8 +642,8 @@ class KioskIwaUpdateChannelChangeTest
   KioskIwaUpdateChannelChangeTest()
       : KioskIwaVersionManagementBaseTest(KioskIwaWithChannelSwitch()) {
     AddTestBundle(kVersionString1);
-    AddTestBundle(kVersionString2, {{kChannelBeta}});
-    AddTestBundle(kVersionString3, {{kChannelAlpha}});
+    AddTestBundle(kVersionString2, {{GetChannelBeta()}});
+    AddTestBundle(kVersionString3, {{GetChannelAlpha()}});
   }
 
  protected:
@@ -850,7 +849,7 @@ class KioskIwaVersionPinningUpdateTest
       case KioskIwaVersionPinningUpdateTestParams::TestCase::kNoUpdateQueued:
         EXPECT_EQ(GetWebAppProvider()
                       .isolated_web_app_update_manager()
-                      .DiscoverUpdatesNow(),
+                      .DiscoverAndPrepareUpdatesNow(),
                   0UL);
         break;
       case KioskIwaVersionPinningUpdateTestParams::TestCase::kUpdateApplied:

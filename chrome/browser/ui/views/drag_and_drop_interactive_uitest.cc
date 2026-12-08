@@ -27,7 +27,6 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/run_until.h"
 #include "build/build_config.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window.h"
@@ -38,7 +37,8 @@
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
-#include "chrome/test/base/chrome_test_utils.h"
+#include "chrome/test/base/chrome_test_path_utils.h"
+#include "chrome/test/base/drag_and_drop_test_utils.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/interactive_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -70,6 +70,7 @@
 #include "ui/base/dragdrop/drop_target_event.h"
 #include "ui/base/dragdrop/mojom/drag_drop_types.mojom.h"
 #include "ui/base/dragdrop/os_exchange_data.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/compositor/layer_tree_owner.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/point_f.h"
@@ -78,12 +79,14 @@
 #include "url/origin.h"
 
 #if BUILDFLAG(IS_WIN)
+#include "base/containers/span.h"
 #include "ui/base/dragdrop/os_exchange_data_provider_win.h"
 #endif
 
 namespace chrome {
 namespace {
 
+using ::drag_and_drop_test_utils::DragAndDropSimulator;
 using ::ui::mojom::DragOperation;
 
 // TODO(lukasza): Support testing on non-Aura platforms (i.e. Android + Mac?).
@@ -110,243 +113,6 @@ using ::ui::mojom::DragOperation;
 //
 //   - Will this work for WebView and Plugin testing.
 
-// Test helper for simulating drag and drop happening in WebContents.
-class DragAndDropSimulator {
- public:
-  explicit DragAndDropSimulator(content::WebContents* web_contents)
-      : DragAndDropSimulator(web_contents, web_contents) {}
-
-  DragAndDropSimulator(content::WebContents* drag_contents,
-                       content::WebContents* drop_contents)
-      : drag_contents_(drag_contents), drop_contents_(drop_contents) {}
-
-  DragAndDropSimulator(const DragAndDropSimulator&) = delete;
-  DragAndDropSimulator& operator=(const DragAndDropSimulator&) = delete;
-
-  // Simulates notification that |text| was dragged from outside of the browser,
-  // into the specified |location| inside |web_contents|.
-  // |location| is relative to |web_contents|.
-  // Returns true upon success.
-  bool SimulateDragEnter(const gfx::Point& location, const std::string& text) {
-    os_exchange_data_ = std::make_unique<ui::OSExchangeData>();
-    os_exchange_data_->SetString(base::UTF8ToUTF16(text));
-    return SimulateDragEnter(location, *os_exchange_data_);
-  }
-
-  // Simulates notification that |url| was dragged from outside of the browser,
-  // into the specified |location| inside |web_contents|.
-  // |location| is relative to |web_contents|.
-  // Returns true upon success.
-  bool SimulateDragEnter(const gfx::Point& location, const GURL& url) {
-    os_exchange_data_ = std::make_unique<ui::OSExchangeData>();
-    os_exchange_data_->SetURL(url, base::UTF8ToUTF16(url.spec()));
-    return SimulateDragEnter(location, *os_exchange_data_);
-  }
-
-  // Simulates notification that |file| was dragged from outside of the browser,
-  // into the specified |location| inside |web_contents|.
-  // |location| is relative to |web_contents|.
-  // Returns true upon success.
-  bool SimulateDragEnter(const gfx::Point& location,
-                         const base::FilePath& file) {
-    os_exchange_data_ = std::make_unique<ui::OSExchangeData>();
-    os_exchange_data_->SetFilename(file);
-    return SimulateDragEnter(location, *os_exchange_data_);
-  }
-
-  // Simulates notification that multiple files were dragged from outside of the
-  // browser, into the specified `location` inside `web_contents`. `location` is
-  // relative to `web_contents`. Returns true upon success.
-  bool SimulateDragEnter(const gfx::Point& location,
-                         const std::vector<ui::FileInfo>& file_infos) {
-    os_exchange_data_ = std::make_unique<ui::OSExchangeData>();
-    os_exchange_data_->SetFilenames(file_infos);
-    return SimulateDragEnter(location, *os_exchange_data_);
-  }
-
-#if BUILDFLAG(IS_WIN)
-  // Simulates notification that multiple virtual files were dragged from
-  // outside of the browser, into the specified `location` inside
-  // `web_contents`. `location` is relative to `web_contents`. Returns true upon
-  // success.
-  bool SimulateDragEnter(
-      const gfx::Point& location,
-      const std::vector<std::pair<base::FilePath, std::string>>&
-          filenames_and_contents,
-      DWORD tymed) {
-    os_exchange_data_ = std::make_unique<ui::OSExchangeData>();
-    os_exchange_data_->provider().SetVirtualFileContentsForTesting(
-        filenames_and_contents, tymed);
-    return SimulateDragEnter(location, *os_exchange_data_);
-  }
-#endif  // BUILDFLAG(IS_WIN)
-
-  // Simulates notification that |url| was dragged from outside of the browser,
-  // into the specified |location| inside |omnibox|.
-  // |location| is relative to |omnibox|.
-  // Returns true upon success.
-  bool SimulateOmniboxDragEnter(aura::Window* omnibox,
-                                const gfx::Point& location,
-                                const GURL& url) {
-    os_exchange_data_ = std::make_unique<ui::OSExchangeData>();
-    os_exchange_data_->SetURL(url, base::UTF8ToUTF16(url.spec()));
-    if (active_drag_event_) {
-      ADD_FAILURE() << "Cannot start a new drag when old one hasn't ended yet.";
-      return false;
-    }
-
-    aura::client::DragDropDelegate* delegate =
-        GetOmniboxDragDropDelegate(omnibox);
-    if (!delegate) {
-      return false;
-    }
-
-    active_drag_event_ = base::WrapUnique(new ui::DropTargetEvent(
-        *os_exchange_data_, gfx::PointF(location), gfx::PointF(location),
-        kDefaultSourceOperations));
-
-    delegate->OnDragEntered(*active_drag_event_);
-    delegate->OnDragUpdated(*active_drag_event_);
-    return true;
-  }
-
-  // Simulates dropping of the drag-and-dropped item.
-  // SimulateDragEnter needs to be called first.
-  // Returns true upon success.
-  bool SimulateDrop(const gfx::Point& location) {
-    if (!active_drag_event_) {
-      ADD_FAILURE() << "Cannot drop a drag that hasn't started yet.";
-      return false;
-    }
-
-    aura::client::DragDropDelegate* delegate = GetDropDelegate();
-    if (!delegate) {
-      return false;
-    }
-
-    gfx::PointF event_location;
-    gfx::PointF event_root_location;
-    CalculateEventLocations(location, &event_location, &event_root_location,
-                            drop_contents_);
-    active_drag_event_->set_location_f(event_location);
-    active_drag_event_->set_root_location_f(event_root_location);
-
-    delegate->OnDragUpdated(*active_drag_event_);
-    auto drop_cb = delegate->GetDropCallback(*active_drag_event_);
-    // 'drop_cb' should have a value because WebContentsViewAura
-    // (DragDropDelegate) doesn't return NullCallback.
-    DCHECK(drop_cb);
-    ui::mojom::DragOperation output_drag_op = ui::mojom::DragOperation::kNone;
-    std::move(drop_cb).Run(std::move(os_exchange_data_), output_drag_op,
-                           /*drag_image_layer_owner=*/nullptr);
-    return true;
-  }
-
-  // Simulates dropping of the drag-and-dropped item into |omnibox|.
-  // SimulateDragEnter needs to be called first.
-  // Returns true upon success.
-  bool SimulateOmniboxDrop(aura::Window* omnibox, const gfx::Point& location) {
-    if (!active_drag_event_) {
-      ADD_FAILURE() << "Cannot drop a drag that hasn't started yet.";
-      return false;
-    }
-
-    aura::client::DragDropDelegate* delegate =
-        GetOmniboxDragDropDelegate(omnibox);
-    if (!delegate) {
-      return false;
-    }
-
-    active_drag_event_->set_location_f(gfx::PointF(location));
-    active_drag_event_->set_root_location_f(gfx::PointF(location));
-
-    delegate->OnDragUpdated(*active_drag_event_);
-    auto drop_cb = delegate->GetDropCallback(*active_drag_event_);
-    ui::mojom::DragOperation output_drag_op = ui::mojom::DragOperation::kNone;
-    std::move(drop_cb).Run(std::move(os_exchange_data_), output_drag_op,
-                           /*drag_image_layer_owner=*/nullptr);
-    return true;
-  }
-
- private:
-  bool SimulateDragEnter(const gfx::Point& location,
-                         const ui::OSExchangeData& data) {
-    if (active_drag_event_) {
-      ADD_FAILURE() << "Cannot start a new drag when old one hasn't ended yet.";
-      return false;
-    }
-
-    aura::client::DragDropDelegate* delegate = GetDragDelegate();
-    if (!delegate) {
-      return false;
-    }
-
-    gfx::PointF event_location;
-    gfx::PointF event_root_location;
-    CalculateEventLocations(location, &event_location, &event_root_location,
-                            drag_contents_);
-    active_drag_event_ = base::WrapUnique(new ui::DropTargetEvent(
-        data, event_location, event_root_location, kDefaultSourceOperations));
-
-    delegate->OnDragEntered(*active_drag_event_);
-    delegate->OnDragUpdated(*active_drag_event_);
-    return true;
-  }
-
-  aura::client::DragDropDelegate* GetDragDelegate() {
-    gfx::NativeView view = drag_contents_->GetContentNativeView();
-    aura::client::DragDropDelegate* delegate =
-        aura::client::GetDragDropDelegate(view);
-    EXPECT_TRUE(delegate) << "Expecting WebContents to have DragDropDelegate";
-    return delegate;
-  }
-
-  aura::client::DragDropDelegate* GetDropDelegate() {
-    gfx::NativeView view = drop_contents_->GetContentNativeView();
-    aura::client::DragDropDelegate* delegate =
-        aura::client::GetDragDropDelegate(view);
-    EXPECT_TRUE(delegate) << "Expecting WebContents to have DragDropDelegate";
-    return delegate;
-  }
-
-  aura::client::DragDropDelegate* GetOmniboxDragDropDelegate(
-      aura::Window* omnibox) {
-    aura::client::DragDropDelegate* delegate =
-        aura::client::GetDragDropDelegate(omnibox);
-    EXPECT_TRUE(delegate) << "Expecting Omnibox to have DragDropDelegate";
-    return delegate;
-  }
-
-  void CalculateEventLocations(const gfx::Point& web_contents_relative_location,
-                               gfx::PointF* out_event_location,
-                               gfx::PointF* out_event_root_location,
-                               content::WebContents* contents) {
-    gfx::NativeView view = contents->GetNativeView();
-
-    *out_event_location = gfx::PointF(web_contents_relative_location);
-
-    gfx::Point root_location = web_contents_relative_location;
-    aura::Window::ConvertPointToTarget(view, view->GetRootWindow(),
-                                       &root_location);
-    *out_event_root_location = gfx::PointF(root_location);
-  }
-
-  // These are ui::DropTargetEvent::source_operations_ being sent when manually
-  // trying out drag&drop of an image file from Nemo (Ubuntu's file explorer)
-  // into a content_shell.
-  static constexpr int kDefaultSourceOperations = ui::DragDropTypes::DRAG_MOVE |
-                                                  ui::DragDropTypes::DRAG_COPY |
-                                                  ui::DragDropTypes::DRAG_LINK;
-
-  // WebContents for where the drag and drop occurs. These can be the same if
-  // the drag and drop happens within the same WebContents.
-  raw_ptr<content::WebContents> drag_contents_;
-  raw_ptr<content::WebContents> drop_contents_;
-
-  std::unique_ptr<ui::DropTargetEvent> active_drag_event_;
-  std::unique_ptr<ui::OSExchangeData> os_exchange_data_;
-};
-
 // Helper for waiting until a drag-and-drop starts (e.g. in response to a
 // mouse-down + mouse-move simulated by the test).
 class DragStartWaiter : public aura::client::DragDropClient {
@@ -355,7 +121,7 @@ class DragStartWaiter : public aura::client::DragDropClient {
   explicit DragStartWaiter(content::WebContents* web_contents)
       : web_contents_(web_contents),
         message_loop_runner_(new content::MessageLoopRunner) {
-    DCHECK(web_contents_);
+    CHECK(web_contents_, base::NotFatalUntil::M162);
 
     // Intercept calls to the old DragDropClient.
     gfx::NativeWindow root_window =
@@ -396,7 +162,7 @@ class DragStartWaiter : public aura::client::DragDropClient {
     message_loop_runner_->Run();
 
     // message_loop_runner_->Quit is only called from StartDragAndDrop.
-    DCHECK(drag_started_);
+    CHECK(drag_started_, base::NotFatalUntil::M162);
 
     if (source_origin) {
       *source_origin = source_origin_;
@@ -434,7 +200,7 @@ class DragStartWaiter : public aura::client::DragDropClient {
                                  const gfx::Point& screen_location,
                                  int allowed_operations,
                                  ui::mojom::DragEventSource source) override {
-    DCHECK(!drag_started_);
+    CHECK(!drag_started_, base::NotFatalUntil::M162);
     if (!drag_started_) {
       drag_started_ = true;
       message_loop_runner_->Quit();
@@ -777,15 +543,6 @@ class DragAndDropBrowserTest : public InProcessBrowserTest,
         base::NumberToString(std::get<1>(GetParam())));
   }
 
-  void SetUp() override {
-    // Ensure PreserveDropEffect is enabled for DragAndDropBrowserTest.
-    feature_list_.InitWithFeaturesAndParameters(
-        {{blink::features::kPreserveDropEffect, {}},
-         {blink::features::kSetDefaultDropEffect, {}}},
-        {blink::features::kSupportOpeningDraggedLinksInSameTab});
-    InProcessBrowserTest::SetUp();
-  }
-
   void SetUpOnMainThread() override {
     host_resolver()->AddRule("*", "127.0.0.1");
     https_test_server()->AddDefaultHandlers(GetChromeTestDataDir());
@@ -805,6 +562,32 @@ class DragAndDropBrowserTest : public InProcessBrowserTest,
     return std::get<0>(GetParam());
   }
 
+  // Focuses the omnibox and waits until it reports being focused.  Focusing
+  // the WebUI omnibox is asynchronous, as the request round-trips through the
+  // toolbar's renderer, so its focus state cannot be checked synchronously.
+  void FocusOmniboxAndWait() {
+    chrome::FocusLocationBar(browser());
+    ASSERT_NO_FATAL_FAILURE(
+        ui_test_utils::WaitForViewFocus(browser(), VIEW_ID_OMNIBOX, true));
+    EXPECT_FALSE(
+        ui_test_utils::IsViewFocused(browser(), VIEW_ID_TAB_CONTAINER));
+  }
+
+  // Waits until the tab contents has taken the focus away from the omnibox.
+  void WaitForFocusToMoveToTabContents() {
+    ASSERT_NO_FATAL_FAILURE(ui_test_utils::WaitForViewFocus(
+        browser(), VIEW_ID_TAB_CONTAINER, true));
+    // The omnibox's own focus state is only checked with the Views omnibox:
+    // the WebUI omnibox tracks focus in the toolbar's renderer, and a focus
+    // request that is still in flight when the contents takes focus is
+    // reported back afterwards, leaving the WebUI omnibox believing that it is
+    // still focused.
+    if (BrowserView::GetBrowserViewForBrowser(browser())
+            ->GetLocationBarView()) {
+      EXPECT_FALSE(ui_test_utils::IsViewFocused(browser(), VIEW_ID_OMNIBOX));
+    }
+  }
+
   content::RenderFrameHost* GetLeftFrame(
       content::WebContents* contents = nullptr) {
     AssertTestPageIsLoaded();
@@ -818,7 +601,7 @@ class DragAndDropBrowserTest : public InProcessBrowserTest,
   }
 
   content::WebContents* web_contents() {
-    return browser()->tab_strip_model()->GetActiveWebContents();
+    return browser()->GetTabStripModel()->GetActiveWebContents();
   }
 
   //////////////////////
@@ -897,7 +680,7 @@ class DragAndDropBrowserTest : public InProcessBrowserTest,
     // going forward.
     frame = web_contents ? GetFrameByName(frame_name, web_contents)
                          : GetFrameByName(frame_name);
-    DCHECK(frame);
+    CHECK(frame, base::NotFatalUntil::M162);
 
     // Wait until hit testing data is ready.
     WaitForHitTestData(frame);
@@ -912,11 +695,11 @@ class DragAndDropBrowserTest : public InProcessBrowserTest,
     AssertTestPageIsLoaded();
 
     // Waiting until the mousemove and mousedown events reach the right renderer
-    // is needed to avoid flakiness reported in https://crbug.com/671445 (which
-    // has its root cause in https://crbug.com/647378).  Once the latter bug
-    // is fixed, we should no longer need to wait for these events (because
-    // fixing https://crbug.com/647378 should guarantee that events arrive
-    // to the renderer in the right order).
+    // is needed to avoid flakiness reported in https://crbug.com/40496668
+    // (which has its root cause in https://crbug.com/40485104).  Once the
+    // latter bug is fixed, we should no longer need to wait for these events
+    // (because fixing https://crbug.com/40485104 should guarantee that events
+    // arrive to the renderer in the right order).
     DOMDragEventWaiter mouse_move_event_waiter("mousemove", GetLeftFrame());
     DOMDragEventWaiter mouse_down_event_waiter("mousedown", GetLeftFrame());
 
@@ -990,7 +773,8 @@ class DragAndDropBrowserTest : public InProcessBrowserTest,
 
 #if BUILDFLAG(IS_WIN)
   bool SimulateDragEnterToRightFrame(
-      const std::vector<std::pair<base::FilePath, std::string>>& file_infos,
+      const std::vector<std::pair<base::FilePath, base::span<const uint8_t>>>&
+          file_infos,
       DWORD tymed) {
     AssertTestPageIsLoaded();
     return drag_simulator_->SimulateDragEnter(kMiddleOfRightFrame, file_infos,
@@ -1089,7 +873,7 @@ class DragAndDropBrowserTest : public InProcessBrowserTest,
 // Scenario: drag text from outside the browser and drop to the right frame.
 // Test coverage: dragover, drop DOM events.
 IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest, DropTextFromOutside) {
-  // TODO (crbug/1521094): Test fails since 2023 refresh.
+  // TODO (crbug.com/41494066): Test fails since 2023 refresh.
   if (std::get<double>(GetParam()) > 1.5) {
     GTEST_SKIP();
   }
@@ -1153,16 +937,14 @@ IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest, DropValidUrlFromOutside) {
   ASSERT_TRUE(NavigateToTestPage("a.test"));
   ASSERT_TRUE(NavigateRightFrame(frame_site, "title1.html"));
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   content::NavigationController& controller = web_contents->GetController();
   int initial_history_count = controller.GetEntryCount();
   GURL initial_url = web_contents->GetPrimaryMainFrame()->GetLastCommittedURL();
-  ASSERT_EQ(1, browser()->tab_strip_model()->count());
+  ASSERT_EQ(1, browser()->GetTabStripModel()->count());
 
   // Focus the omnibox.
-  chrome::FocusLocationBar(browser());
-  EXPECT_TRUE(ui_test_utils::IsViewFocused(browser(), VIEW_ID_OMNIBOX));
-  EXPECT_FALSE(ui_test_utils::IsViewFocused(browser(), VIEW_ID_TAB_CONTAINER));
+  ASSERT_NO_FATAL_FAILURE(FocusOmniboxAndWait());
 
   // Drag a normal URL from outside the browser into/over the right frame.
   GURL dragged_url = https_test_server()->GetURL("d.test", "/title2.html");
@@ -1176,9 +958,9 @@ IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest, DropValidUrlFromOutside) {
   // Verify that dropping |dragged_url| creates a new tab and navigates it to
   // that URL.
   wait_for_new_tab.Wait();
-  EXPECT_EQ(2, browser()->tab_strip_model()->count());
+  EXPECT_EQ(2, browser()->GetTabStripModel()->count());
   content::WebContents* new_web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   content::TestNavigationObserver(new_web_contents, 1).Wait();
   EXPECT_EQ(dragged_url,
             new_web_contents->GetPrimaryMainFrame()->GetLastCommittedURL());
@@ -1189,54 +971,7 @@ IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest, DropValidUrlFromOutside) {
   EXPECT_EQ(initial_history_count, controller.GetEntryCount());
 
   // Verify that the focus moved from the omnibox to the tab contents.
-  EXPECT_FALSE(ui_test_utils::IsViewFocused(browser(), VIEW_ID_OMNIBOX));
-  EXPECT_TRUE(ui_test_utils::IsViewFocused(browser(), VIEW_ID_TAB_CONTAINER));
-}
-
-class DragAndDropDragLinksInSameTabBrowserTest : public DragAndDropBrowserTest {
- public:
-  void SetUp() override {
-    // Ensure PreserveDropEffect is enabled based on the setting of parent class
-    // DragAndDropBrowserTest.
-    feature_list_.InitWithFeaturesAndParameters(
-        {{blink::features::kPreserveDropEffect, {}},
-         {blink::features::kSupportOpeningDraggedLinksInSameTab, {}}},
-        {});
-    InProcessBrowserTest::SetUp();
-  }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-// Scenario: drag URL from outside the browser and drop to half of a Split View.
-IN_PROC_BROWSER_TEST_P(DragAndDropDragLinksInSameTabBrowserTest,
-                       DropValidUrlFromOutside) {
-  std::string frame_site = use_cross_site_subframe() ? "b.test" : "a.test";
-  ASSERT_TRUE(NavigateToTestPage(frame_site));
-
-  // Create a second tab and create split view.
-  chrome::AddTabAt(browser(), GURL(), -1, true);
-  browser()->tab_strip_model()->ActivateTabAt(1);
-  browser()->tab_strip_model()->AddToNewSplit(
-      {0}, split_tabs::SplitTabVisualData(),
-      split_tabs::SplitTabCreatedSource::kToolbarButton);
-  ASSERT_EQ(2, browser()->tab_strip_model()->count());
-
-  // Drag a normal URL from outside the browser into/over the left side of the
-  // Split View.
-  GURL dragged_url = https_test_server()->GetURL("d.test", "/title2.html");
-  ASSERT_TRUE(
-      drag_simulator()->SimulateDragEnter(gfx::Point(100, 100), dragged_url));
-  ASSERT_TRUE(drag_simulator()->SimulateDrop(gfx::Point(100, 100)));
-
-  // Verify that dropping |dragged_url| navigates the left tab to that URL.
-  EXPECT_EQ(2, browser()->tab_strip_model()->count());
-  content::WebContents* left_web_contents =
-      browser()->tab_strip_model()->GetWebContentsAt(0);
-  content::TestNavigationObserver(left_web_contents, 1).Wait();
-  EXPECT_EQ(dragged_url,
-            left_web_contents->GetPrimaryMainFrame()->GetLastCommittedURL());
+  ASSERT_NO_FATAL_FAILURE(WaitForFocusToMoveToTabContents());
 }
 
 #if BUILDFLAG(IS_WIN)
@@ -1248,10 +983,11 @@ IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest, DragAndDropVirtualFiles) {
   ASSERT_TRUE(NavigateToTestPage("a.test"));
   ASSERT_TRUE(NavigateRightFrame("a.test", "drop_target.html"));
   // Prepare a test file with a known extension and temporary path.
-  std::vector<std::pair<base::FilePath, std::string>> file_infos;
+  std::vector<std::pair<base::FilePath, base::span<const uint8_t>>> file_infos;
   base::FilePath test_file = chrome_test_utils::GetTestFilePath(
       base::FilePath(), base::FilePath().AppendASCII("test_document.pdf"));
-  file_infos.emplace_back(test_file, std::string("just some data"));
+  file_infos.emplace_back(test_file,
+                          base::byte_span_from_cstring("just some data"));
 
   // Set up a script in the right frame to listen for dragenter, dragover, and
   // drop, and record file type for each event.
@@ -1316,7 +1052,7 @@ IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest, DragAndDropVirtualFiles) {
 #endif  // BUILDFLAG(IS_WIN)
 
 // Scenario: drag a URL into the Omnibox.  This is a regression test for
-// https://crbug.com/670123.
+// https://crbug.com/40496018.
 // TODO(crbug.com/344168586): Very flaky on linux-chromeos-rel bots and
 // consistently failing on linux-chromeos-dbg.
 #if BUILDFLAG(IS_CHROMEOS)
@@ -1325,20 +1061,29 @@ IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest, DragAndDropVirtualFiles) {
 #define MAYBE_DropUrlIntoOmnibox DropUrlIntoOmnibox
 #endif
 IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest, MAYBE_DropUrlIntoOmnibox) {
+  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser());
+  if (!browser_view->GetLocationBarView()) {
+    // This test drives OmniboxViewViews directly - its selection state, its
+    // drop cursor and its view coordinates - none of which exists with the
+    // WebUI toolbar, where the omnibox lives in the toolbar's renderer.
+    // Dropping onto the WebUI omnibox is covered by
+    // WebUIReadOnlyOmniboxDragDropBrowserTest instead.
+    GTEST_SKIP() << "Test requires the Views omnibox.";
+  }
+
   std::string frame_site = use_cross_site_subframe() ? "b.test" : "a.test";
   ASSERT_TRUE(NavigateToTestPage("a.test"));
   ASSERT_TRUE(NavigateRightFrame(frame_site, "title1.html"));
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   GURL initial_url = web_contents->GetPrimaryMainFrame()->GetLastCommittedURL();
-  ASSERT_EQ(1, browser()->tab_strip_model()->count());
+  ASSERT_EQ(1, browser()->GetTabStripModel()->count());
 
   // Focus the omnibox.
   chrome::FocusLocationBar(browser());
   EXPECT_TRUE(ui_test_utils::IsViewFocused(browser(), VIEW_ID_OMNIBOX));
   EXPECT_FALSE(ui_test_utils::IsViewFocused(browser(), VIEW_ID_TAB_CONTAINER));
 
-  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser());
   OmniboxViewViews* omnibox_view =
       browser_view->toolbar()->location_bar_view()->omnibox_view();
   EXPECT_TRUE(omnibox_view->IsSelectAll());
@@ -1358,7 +1103,7 @@ IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest, MAYBE_DropUrlIntoOmnibox) {
   // Drop into the Omnibox.
   ASSERT_TRUE(SimulateDropInOmnibox());
   // Verify that no new tab is opened.
-  EXPECT_EQ(1, browser()->tab_strip_model()->count());
+  EXPECT_EQ(1, browser()->GetTabStripModel()->count());
 
   // Verify that the dropped URL is selected.
   EXPECT_TRUE(omnibox_view->IsSelectAll());
@@ -1391,16 +1136,14 @@ IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest, DropFileFromOutside) {
   ASSERT_TRUE(NavigateToTestPage("a.test"));
   ASSERT_TRUE(NavigateRightFrame(frame_site, "title1.html"));
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   content::NavigationController& controller = web_contents->GetController();
   int initial_history_count = controller.GetEntryCount();
   GURL initial_url = web_contents->GetPrimaryMainFrame()->GetLastCommittedURL();
-  ASSERT_EQ(1, browser()->tab_strip_model()->count());
+  ASSERT_EQ(1, browser()->GetTabStripModel()->count());
 
   // Focus the omnibox.
-  chrome::FocusLocationBar(browser());
-  EXPECT_TRUE(ui_test_utils::IsViewFocused(browser(), VIEW_ID_OMNIBOX));
-  EXPECT_FALSE(ui_test_utils::IsViewFocused(browser(), VIEW_ID_TAB_CONTAINER));
+  ASSERT_NO_FATAL_FAILURE(FocusOmniboxAndWait());
 
   // Drag a file from outside the browser into/over the right frame.
   base::FilePath dragged_file = chrome_test_utils::GetTestFilePath(
@@ -1415,9 +1158,9 @@ IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest, DropFileFromOutside) {
   // Verify that dropping |dragged_file| creates a new tab and navigates it to
   // the corresponding file: URL.
   wait_for_new_tab.Wait();
-  EXPECT_EQ(2, browser()->tab_strip_model()->count());
+  EXPECT_EQ(2, browser()->GetTabStripModel()->count());
   content::WebContents* new_web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   content::TestNavigationObserver(new_web_contents, 1).Wait();
   EXPECT_EQ(net::FilePathToFileURL(dragged_file),
             new_web_contents->GetPrimaryMainFrame()->GetLastCommittedURL());
@@ -1428,15 +1171,14 @@ IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest, DropFileFromOutside) {
   EXPECT_EQ(initial_history_count, controller.GetEntryCount());
 
   // Verify that the focus moved from the omnibox to the tab contents.
-  EXPECT_FALSE(ui_test_utils::IsViewFocused(browser(), VIEW_ID_OMNIBOX));
-  EXPECT_TRUE(ui_test_utils::IsViewFocused(browser(), VIEW_ID_TAB_CONTAINER));
+  ASSERT_NO_FATAL_FAILURE(WaitForFocusToMoveToTabContents());
 }
 
 // This test verifies that dropping multiple files from outside the browser
 // opens all files in new tab.
 IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest, DropMultipleFilesFromOutside) {
   ASSERT_TRUE(NavigateToTestPage("a.test"));
-  ASSERT_EQ(1, browser()->tab_strip_model()->count());
+  ASSERT_EQ(1, browser()->GetTabStripModel()->count());
 
   // Drag files from outside the browser into/over the right frame.
   std::vector<ui::FileInfo> file_infos;
@@ -1462,11 +1204,11 @@ IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest, DropMultipleFilesFromOutside) {
     observer->Wait();
   }
 
-  ASSERT_EQ(3, browser()->tab_strip_model()->count());
+  ASSERT_EQ(3, browser()->GetTabStripModel()->count());
   // First file tab should be focused after drop.
   EXPECT_EQ(
       net::FilePathToFileURL(dragged_file_1),
-      browser()->tab_strip_model()->GetActiveWebContents()->GetVisibleURL());
+      browser()->GetTabStripModel()->GetActiveWebContents()->GetVisibleURL());
 }
 
 // Scenario: drag URL from outside the browser and drop to the right frame.
@@ -1483,7 +1225,7 @@ IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest, DropForbiddenUrlFromOutside) {
   // a URL that:
   // 1. Passes RenderWidgetHostImpl::FilterDropData checks.
   // 2. Fails CanDisplay checks in Blink (e.g. in RemoteFrame::Navigate).
-  //    - This condition trigger the crash from https://crbug.com/1003169
+  //    - This condition trigger the crash from https://crbug.com/40647076
   // 3. Passes BeginNavigation checks
   //    - This rules out "chrome-error://blah".
   GURL dragged_url("blob:null/some-guid");
@@ -1495,7 +1237,7 @@ IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest, DropForbiddenUrlFromOutside) {
   ASSERT_TRUE(SimulateDropInRightFrame());
 
   // Verify that the right frame is still responsive (this is a regression test
-  // for https://crbug.com/1003169.
+  // for https://crbug.com/40647076.
   ASSERT_TRUE(GetRightFrame()->GetProcess()->IsInitializedAndNotDead());
   EXPECT_EQ(123, content::EvalJs(GetRightFrame(), "123"));
 
@@ -1581,7 +1323,7 @@ IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest, DragStartInFrame) {
 #define MAYBE_DragSameOriginImageBetweenFrames \
   DISABLED_DragSameOriginImageBetweenFrames
 #elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
-// Failing to receive final drop event on linux crbug.com/1268407.
+// Failing to receive final drop event on linux crbug.com/40803504.
 // TODO(crbug.com/442927728): Fix failing test on ChromeOS
 #define MAYBE_DragSameOriginImageBetweenFrames \
   DISABLED_DragSameOriginImageBetweenFrames
@@ -1605,7 +1347,7 @@ struct DragAndDropBrowserTest::DragImageBetweenFrames_TestState {
 // Test coverage: dragleave, dragenter, dragover, dragend, drop DOM events.
 IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest,
                        MAYBE_DragSameOriginImageBetweenFrames) {
-  // TODO (crbug/1521094): Test fails since 2023 refresh.
+  // TODO (crbug.com/41494066): Test fails since 2023 refresh.
   if (std::get<1>(GetParam()) > 1.5) {
     GTEST_SKIP();
   }
@@ -1627,7 +1369,7 @@ IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest,
 // Test coverage: dragleave, dragenter, dragover, dragend, drop DOM events.
 IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest,
                        MAYBE_DragCorsSameOriginImageBetweenFrames) {
-  // TODO (crbug/1521094): Test fails since 2023 refresh.
+  // TODO (crbug.com/41494066): Test fails since 2023 refresh.
   if (std::get<1>(GetParam()) > 1.5) {
     GTEST_SKIP();
   }
@@ -1646,10 +1388,10 @@ IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest,
 // Scenario: drag a cross-orign image from the left into the right frame. Image
 // should not be accessible to the drag/drop events.
 // Test coverage: dragleave, dragenter, dragover, dragend, drop DOM events.
-// Regression test for https://crbug.com/1264873.
+// Regression test for https://crbug.com/40057769.
 IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest,
                        MAYBE_DragCrossOriginImageBetweenFrames) {
-  // TODO (crbug/1521094): Test fails since 2023 refresh.
+  // TODO (crbug.com/41494066): Test fails since 2023 refresh.
   if (std::get<1>(GetParam()) > 1.5) {
     GTEST_SKIP();
   }
@@ -1662,7 +1404,7 @@ void DragAndDropBrowserTest::DragImageBetweenFrames_Start(
     bool image_crossorigin_attr) {
   // Note that drag and drop will not expose data across cross-site frames on
   // the same page - this is why the same |frame_site| is used below both for
-  // the left and the right frame.  See also https://crbug.com/59081.
+  // the left and the right frame.  See also https://crbug.com/40083787.
   std::string frame_site = use_cross_site_subframe() ? "b.test" : "a.test";
   ASSERT_TRUE(NavigateToTestPage("a.test"));
   ASSERT_TRUE(NavigateLeftFrame(frame_site,
@@ -1850,9 +1592,9 @@ void DragAndDropBrowserTest::DragImageBetweenFrames_Step3(
   // Verify dragend DOM event.
   {
     // Different values of DataTransfer.dropEffect is observed and is
-    // being tracked by https://crbug.com/1470718.
+    // being tracked by https://crbug.com/40068941.
     // Different values of DataTransfer.types is seen due to
-    // https://crbug.com/394955. This causes certain File objects to be
+    // https://crbug.com/41120809. This causes certain File objects to be
     // mapped to text/plain in `DataObject::ToWebDragData()` and thus
     // text/plain is seen in "dragleave", "dragenter", "dragover" and "drop"
     // events. While dragend doesn't use WebDragData object and that is why
@@ -1861,7 +1603,7 @@ void DragAndDropBrowserTest::DragImageBetweenFrames_Step3(
     state->expected_dom_event_data.set_expected_mime_types(
         "Files,text/html,text/uri-list");
 
-    // TODO: https://crbug.com/686136: dragEnd coordinates for non-OOPIF
+    // TODO: https://crbug.com/41297989: dragEnd coordinates for non-OOPIF
     // scenarios are currently broken.
     state->expected_dom_event_data.set_expected_client_position(
         "<no expectation>");
@@ -1895,7 +1637,7 @@ void DragAndDropBrowserTest::DragImageBetweenFrames_Step3(
 
 // There is no known way to execute test-controlled tasks during
 // a drag-and-drop loop run by Windows OS.
-// Also disable the test on Linux due to flaky: crbug.com/1164442
+// Also disable the test on Linux due to flaky: crbug.com/40163536
 // TODO(crbug.com/40876472): Enable on ChromeOS once flakiness is fixed.
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 #define MAYBE_DragImageFromDisappearingFrame \
@@ -1914,11 +1656,11 @@ struct DragAndDropBrowserTest::DragImageFromDisappearingFrame_TestState {
 
 // Scenario: drag an image from the left into the right frame and delete the
 // left frame during the drag.  This is a regression test for
-// https://crbug.com/670123.
+// https://crbug.com/40496018.
 // Test coverage: dragenter, dragover, drop DOM events.
 IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest,
                        MAYBE_DragImageFromDisappearingFrame) {
-  // TODO (crbug/1521094): Test fails since 2023 refresh.
+  // TODO (crbug.com/41494066): Test fails since 2023 refresh.
   if (std::get<1>(GetParam()) > 1.5) {
     GTEST_SKIP();
   }
@@ -1955,7 +1697,7 @@ IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest,
 
 void DragAndDropBrowserTest::DragImageFromDisappearingFrame_Step2(
     DragAndDropBrowserTest::DragImageFromDisappearingFrame_TestState* state) {
-  // Delete the left frame in an attempt to repro https://crbug.com/670123.
+  // Delete the left frame in an attempt to repro https://crbug.com/40496018.
   content::RenderFrameDeletedObserver frame_deleted_observer(GetLeftFrame());
   ASSERT_TRUE(ExecJs(web_contents()->GetPrimaryMainFrame(),
                      "frame = document.getElementById('left');\n"
@@ -2047,7 +1789,7 @@ struct DragAndDropBrowserTest::CrossSiteDrag_TestState {
 
 // Scenario: drag an image from the left into the right frame when the
 // left-vs-right frames are cross-site.  This is a regression test for
-// https://crbug.com/59081.
+// https://crbug.com/40083787.
 //
 // Test coverage: absence of dragenter, dragover, drop DOM events
 // + presence of dragstart, dragleave and dragend.
@@ -2155,7 +1897,7 @@ struct DragAndDropBrowserTest::CrossNavCrossSiteDrag_TestState {
 };
 
 // Scenario: drag from a cross-site frame, navigate the main frame, then drop.
-// This is a regression test for https://crbug.com/1485266.
+// This is a regression test for https://crbug.com/40072936.
 IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest, MAYBE_CrossNavCrossSiteDrag) {
   std::string left_frame_site = "b.test";  // Always cross-site VS main frame.
   ASSERT_TRUE(NavigateToTestPage("a.test"));
@@ -2251,7 +1993,7 @@ void DragAndDropBrowserTest::CrossNavCrossSiteDrag_Step3(
 // a drag-and-drop loop run by Windows OS.
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX)
 // TODO(crbug.com/442927728): Fix failing test on Linux and ChromeOS
-// https://crbug.com/1393605: Flaky at ChromeOS ASAN and Debug builds
+// https://crbug.com/40248270: Flaky at ChromeOS ASAN and Debug builds
 #define MAYBE_CrossTabDrag DISABLED_CrossTabDrag
 #else
 #define MAYBE_CrossTabDrag CrossTabDrag
@@ -2277,7 +2019,7 @@ struct DragAndDropBrowserTest::CrossTabDrag_TestState {
 //
 // Test coverage: dragenter, dragover, dragend, drop DOM events.
 IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest, MAYBE_CrossTabDrag) {
-  // TODO (crbug/1521094): Test fails since 2023 refresh.
+  // TODO (crbug.com/41494066): Test fails since 2023 refresh.
   if (std::get<1>(GetParam()) > 1.5) {
     GTEST_SKIP();
   }
@@ -2289,14 +2031,14 @@ IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest, MAYBE_CrossTabDrag) {
   // Add a new tab navigated to the test page, and navigate the right subframe.
   GURL url = https_test_server()->GetURL("a.test", kTestPagePath);
   ui_test_utils::NavigateToURLWithDisposition(
-      browser(), url, WindowOpenDisposition::NEW_FOREGROUND_TAB,
+      browser(), url, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
-  ASSERT_EQ(browser()->tab_strip_model()->count(), 2);
+  ASSERT_EQ(browser()->GetTabStripModel()->count(), 2);
 
   content::WebContents* first_contents =
-      browser()->tab_strip_model()->GetWebContentsAt(0);
+      browser()->GetTabStripModel()->GetWebContentsAt(0);
   content::WebContents* second_contents =
-      browser()->tab_strip_model()->GetWebContentsAt(1);
+      browser()->GetTabStripModel()->GetWebContentsAt(1);
   ASSERT_TRUE(NavigateNamedFrame("right", right_frame_site, "drop_target.html",
                                  second_contents));
 
@@ -2315,7 +2057,7 @@ IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest, MAYBE_CrossTabDrag) {
   state.expected_dom_event_data.set_expected_page_position("(55, 50)");
 
   // Make the first tab active, then start the drag in the left frame.
-  browser()->tab_strip_model()->ActivateTabAt(0);
+  browser()->GetTabStripModel()->ActivateTabAt(0);
   DragStartWaiter drag_start_waiter(web_contents());
   drag_start_waiter.PostTaskWhenDragStarts(
       base::BindOnce(&DragAndDropBrowserTest::CrossTabDrag_Step2,
@@ -2334,11 +2076,11 @@ IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest, MAYBE_CrossTabDrag) {
 
 void DragAndDropBrowserTest::CrossTabDrag_Step2(
     DragAndDropBrowserTest::CrossTabDrag_TestState* state) {
-  browser()->tab_strip_model()->ActivateTabAt(0);
+  browser()->GetTabStripModel()->ActivateTabAt(0);
   content::WebContents* first_contents =
-      browser()->tab_strip_model()->GetWebContentsAt(0);
+      browser()->GetTabStripModel()->GetWebContentsAt(0);
   content::WebContents* second_contents =
-      browser()->tab_strip_model()->GetWebContentsAt(1);
+      browser()->GetTabStripModel()->GetWebContentsAt(1);
   // Verify dragstart DOM event.
   {
     std::string dragstart_event;
@@ -2370,7 +2112,7 @@ void DragAndDropBrowserTest::CrossTabDrag_Step2(
     // Switch tabs before moving mouse to right frame. This simulates the case
     // where a drag is started, the user pressed alt+tab, then completes the
     // drop.
-    browser()->tab_strip_model()->ActivateTabAt(1);
+    browser()->GetTabStripModel()->ActivateTabAt(1);
     ASSERT_TRUE(SimulateMouseMoveToRightFrame());
 
     {  // Verify dragenter DOM event.
@@ -2456,9 +2198,9 @@ void DragAndDropBrowserTest::CrossTabDrag_Step3(
   // Verify dragend DOM event.
   {
     // Different values of DataTransfer.dropEffect is observed and is
-    // being tracked by https://crbug.com/1470718.
+    // being tracked by https://crbug.com/40068941.
     // Different values of DataTransfer.types is seen due to
-    // https://crbug.com/394955. This causes certain File objects to be
+    // https://crbug.com/41120809. This causes certain File objects to be
     // mapped to text/plain in `DataObject::ToWebDragData()` and thus
     // text/plain is seen in "dragleave", "dragenter", "dragover" and "drop"
     // events. While dragend doesn't use WebDragData object and that is why
@@ -2467,7 +2209,7 @@ void DragAndDropBrowserTest::CrossTabDrag_Step3(
     state->expected_dom_event_data.set_expected_mime_types(
         "Files,text/html,text/uri-list");
 
-    // TODO: https://crbug.com/686136: dragEnd coordinates for non-OOPIF
+    // TODO: https://crbug.com/41297989: dragEnd coordinates for non-OOPIF
     // scenarios are currently broken.
     state->expected_dom_event_data.set_expected_client_position(
         "<no expectation>");
@@ -2498,7 +2240,7 @@ void DragAndDropBrowserTest::CrossTabDrag_Step3(
 }
 
 // Test that screenX/screenY for drag updates are in screen coordinates.
-// See https://crbug.com/600402 where we mistook the root window coordinate
+// See https://crbug.com/40463544 where we mistook the root window coordinate
 // space for the screen coordinate space.
 IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest, DragUpdateScreenCoordinates) {
   // Reposition the window so that the root window coordinate space and the
@@ -2506,9 +2248,9 @@ IN_PROC_BROWSER_TEST_P(DragAndDropBrowserTest, DragUpdateScreenCoordinates) {
   // be inconclusive.
   // In addition to offsetting the window, use a small window size to avoid
   // rejection of the new bounds by the system.
-  browser()->window()->SetBounds(gfx::Rect(200, 100, 700, 500));
+  browser()->GetWindow()->SetBounds(gfx::Rect(200, 100, 700, 500));
   EXPECT_TRUE(base::test::RunUntil([&]() {
-    return browser()->window()->GetBounds().origin() == gfx::Point(200, 100);
+    return browser()->GetWindow()->GetBounds().origin() == gfx::Point(200, 100);
   }));
 
   std::string frame_site = use_cross_site_subframe() ? "b.test" : "a.test";
@@ -2555,18 +2297,6 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Combine(::testing::Values(true),
                        ::testing::ValuesIn(ui_scaling_factors)));
 
-INSTANTIATE_TEST_SUITE_P(
-    SameSiteSubframe,
-    DragAndDropDragLinksInSameTabBrowserTest,
-    ::testing::Combine(::testing::Values(false),
-                       ::testing::ValuesIn(ui_scaling_factors)));
-
-INSTANTIATE_TEST_SUITE_P(
-    CrossSiteSubframe,
-    DragAndDropDragLinksInSameTabBrowserTest,
-    ::testing::Combine(::testing::Values(true),
-                       ::testing::ValuesIn(ui_scaling_factors)));
-
 #if BUILDFLAG(IS_CHROMEOS)
 class DragAndDropBrowserTestNoParam : public InProcessBrowserTest {
  protected:
@@ -2599,14 +2329,14 @@ class DragAndDropBrowserTestNoParam : public InProcessBrowserTest {
     // Simulate mouse move to WebContents.
     // Keep sending mouse move until the current tab is closed.
     // After the current tab is closed, send mouse up to end drag and drop.
-    if (browser()->tab_strip_model()->count() == 1) {
+    if (browser()->GetTabStripModel()->count() == 1) {
       EXPECT_TRUE(ui_controls::SendMouseEventsNotifyWhenDone(
           ui_controls::LEFT, ui_controls::UP, std::move(quit)));
       return;
     }
 
     gfx::Rect bounds = browser()
-                           ->tab_strip_model()
+                           ->GetTabStripModel()
                            ->GetActiveWebContents()
                            ->GetContainerBounds();
     EXPECT_TRUE(ui_controls::SendMouseMoveNotifyWhenDone(
@@ -2616,16 +2346,16 @@ class DragAndDropBrowserTestNoParam : public InProcessBrowserTest {
   }
 };
 
-// https://crbug.com/1312505
+// https://crbug.com/40059276
 // TODO(crbug.com/441134573): Fix and reenable the test.
 IN_PROC_BROWSER_TEST_F(DragAndDropBrowserTestNoParam,
                        DISABLED_CloseTabDuringDrag) {
-  EXPECT_EQ(1, browser()->tab_strip_model()->count());
+  EXPECT_EQ(1, browser()->GetTabStripModel()->count());
   ui_test_utils::TabAddedWaiter wait_for_new_tab(browser());
 
   // Create a new tab that closes itself on dragover event.
   ASSERT_TRUE(ExecJs(browser()
-                         ->tab_strip_model()
+                         ->GetTabStripModel()
                          ->GetActiveWebContents()
                          ->GetPrimaryMainFrame(),
                      "window.open('javascript:document.addEventListener("
@@ -2633,13 +2363,13 @@ IN_PROC_BROWSER_TEST_F(DragAndDropBrowserTestNoParam,
 
   wait_for_new_tab.Wait();
 
-  EXPECT_EQ(2, browser()->tab_strip_model()->count());
+  EXPECT_EQ(2, browser()->GetTabStripModel()->count());
 
   base::RunLoop loop;
   SimulateDragFromOmniboxToWebContents(loop.QuitClosure());
   loop.Run();
 
-  EXPECT_EQ(1, browser()->tab_strip_model()->count());
+  EXPECT_EQ(1, browser()->GetTabStripModel()->count());
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)
 

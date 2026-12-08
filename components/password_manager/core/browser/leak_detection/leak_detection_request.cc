@@ -17,8 +17,8 @@
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/leak_detection/encryption_utils.h"
 #include "components/password_manager/core/browser/leak_detection/leak_detection_api.pb.h"
-#include "components/password_manager/core/browser/leak_detection/leak_detection_delegate_interface.h"
 #include "components/password_manager/core/browser/leak_detection/leak_detection_request_utils.h"
+#include "components/password_manager/core/browser/leak_detection/leak_detection_types.h"
 #include "components/password_manager/core/browser/leak_detection/single_lookup_response.h"
 #include "net/base/load_flags.h"
 #include "net/base/net_errors.h"
@@ -154,6 +154,7 @@ void LeakDetectionRequest::LookupSingleLeak(
             "A hash prefix of the username and the encrypted username and "
             "password. An OAuth2 access token for the user account."
           destination: GOOGLE_OWNED_SERVICE
+          api_service_name: "passwordsleakcheck-pa.googleapis.com"
           internal {
             contacts {
               owners: "//components/password_manager/OWNERS"

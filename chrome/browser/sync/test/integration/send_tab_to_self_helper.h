@@ -9,7 +9,9 @@
 #include <string>
 #include <vector>
 
+#include "base/containers/span.h"
 #include "base/memory/raw_ptr.h"
+#include "base/scoped_observation.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/sync/test/integration/status_change_checker.h"
 #include "components/autofill/core/browser/foundations/autofill_manager.h"
@@ -26,6 +28,7 @@ class WebContents;
 
 namespace send_tab_to_self {
 class SendTabToSelfEntry;
+class SendTabToSelfModel;
 class SendTabToSelfSyncService;
 }  // namespace send_tab_to_self
 
@@ -51,16 +54,18 @@ class SendTabToSelfUrlChecker
   bool IsExitConditionSatisfied(std::ostream* os) override;
 
   // SendTabToSelfModelObserver implementation.
-  void SendTabToSelfModelLoaded() override;
-  void EntriesAddedRemotely(
-      const std::vector<const send_tab_to_self::SendTabToSelfEntry*>&
-          new_entries) override;
-  void EntriesRemovedRemotely(
-      const std::vector<std::string>& guids_removed) override;
+  void OnEntriesAddedRemotely(
+      base::span<const send_tab_to_self::SendTabToSelfEntry* const> new_entries)
+      override;
+  void OnEntriesRemovedRemotely(
+      base::span<const std::string> guids_removed) override;
 
  private:
   const GURL url_;
   const raw_ptr<send_tab_to_self::SendTabToSelfSyncService> service_;
+  base::ScopedObservation<send_tab_to_self::SendTabToSelfModel,
+                          send_tab_to_self::SendTabToSelfModelObserver>
+      observation_{this};
 };
 
 // Class that allows waiting until a particular `url` is marked opened by the
@@ -85,19 +90,21 @@ class SendTabToSelfUrlOpenedChecker
   bool IsExitConditionSatisfied(std::ostream* os) override;
 
   // SendTabToSelfModelObserver implementation.
-  void SendTabToSelfModelLoaded() override;
-  void EntriesAddedRemotely(
-      const std::vector<const send_tab_to_self::SendTabToSelfEntry*>&
-          new_entries) override;
-  void EntriesRemovedRemotely(
-      const std::vector<std::string>& guids_removed) override;
-  void EntriesOpenedRemotely(
-      const std::vector<const send_tab_to_self::SendTabToSelfEntry*>&
+  void OnEntriesAddedRemotely(
+      base::span<const send_tab_to_self::SendTabToSelfEntry* const> new_entries)
+      override;
+  void OnEntriesRemovedRemotely(
+      base::span<const std::string> guids_removed) override;
+  void OnEntriesOpenedRemotely(
+      base::span<const send_tab_to_self::SendTabToSelfEntry* const>
           opened_entries) override;
 
  private:
   const GURL url_;
   const raw_ptr<send_tab_to_self::SendTabToSelfSyncService> service_;
+  base::ScopedObservation<send_tab_to_self::SendTabToSelfModel,
+                          send_tab_to_self::SendTabToSelfModelObserver>
+      observation_{this};
 };
 
 // Class that allows waiting the number of entries in until `service0`
@@ -123,16 +130,21 @@ class SendTabToSelfModelEqualityChecker
   bool IsExitConditionSatisfied(std::ostream* os) override;
 
   // SendTabToSelfModelObserver implementation.
-  void SendTabToSelfModelLoaded() override;
-  void EntriesAddedRemotely(
-      const std::vector<const send_tab_to_self::SendTabToSelfEntry*>&
-          new_entries) override;
-  void EntriesRemovedRemotely(
-      const std::vector<std::string>& guids_removed) override;
+  void OnEntriesAddedRemotely(
+      base::span<const send_tab_to_self::SendTabToSelfEntry* const> new_entries)
+      override;
+  void OnEntriesRemovedRemotely(
+      base::span<const std::string> guids_removed) override;
 
  private:
   const raw_ptr<send_tab_to_self::SendTabToSelfSyncService> service0_;
   const raw_ptr<send_tab_to_self::SendTabToSelfSyncService> service1_;
+  base::ScopedObservation<send_tab_to_self::SendTabToSelfModel,
+                          send_tab_to_self::SendTabToSelfModelObserver>
+      observation0_{this};
+  base::ScopedObservation<send_tab_to_self::SendTabToSelfModel,
+                          send_tab_to_self::SendTabToSelfModelObserver>
+      observation1_{this};
 };
 
 // Class that allows waiting until the bridge is ready.
@@ -155,15 +167,18 @@ class SendTabToSelfActiveChecker
   bool IsExitConditionSatisfied(std::ostream* os) override;
 
   // SendTabToSelfModelObserver implementation.
-  void SendTabToSelfModelLoaded() override;
-  void EntriesAddedRemotely(
-      const std::vector<const send_tab_to_self::SendTabToSelfEntry*>&
-          new_entries) override;
-  void EntriesRemovedRemotely(
-      const std::vector<std::string>& guids_removed) override;
+  void OnModelReady() override;
+  void OnEntriesAddedRemotely(
+      base::span<const send_tab_to_self::SendTabToSelfEntry* const> new_entries)
+      override;
+  void OnEntriesRemovedRemotely(
+      base::span<const std::string> guids_removed) override;
 
  private:
   const raw_ptr<send_tab_to_self::SendTabToSelfSyncService> service_;
+  base::ScopedObservation<send_tab_to_self::SendTabToSelfModel,
+                          send_tab_to_self::SendTabToSelfModelObserver>
+      observation_{this};
 };
 
 // Class that allows waiting until two devices are ready.
@@ -189,26 +204,9 @@ class SendTabToSelfMultiDeviceActiveChecker
 
  private:
   const raw_ptr<syncer::DeviceInfoTracker> tracker_;
-};
-
-// Class that allows waiting until device has send_tab_to_self disabled.
-class SendTabToSelfDeviceDisabledChecker
-    : public StatusChangeChecker,
-      public syncer::DeviceInfoTracker::Observer {
- public:
-  SendTabToSelfDeviceDisabledChecker(syncer::DeviceInfoTracker* tracker,
-                                     const std::string& device_guid);
-  ~SendTabToSelfDeviceDisabledChecker() override;
-
-  // StatusChangeChecker implementation.
-  bool IsExitConditionSatisfied(std::ostream* os) override;
-
-  // DeviceInfoTracker::Observer implementation.
-  void OnDeviceInfoChange() override;
-
- private:
-  const raw_ptr<syncer::DeviceInfoTracker> tracker_;
-  std::string device_guid_;
+  base::ScopedObservation<syncer::DeviceInfoTracker,
+                          syncer::DeviceInfoTracker::Observer>
+      observation_{this};
 };
 
 class SendTabToSelfUrlDeletedChecker
@@ -232,16 +230,32 @@ class SendTabToSelfUrlDeletedChecker
   bool IsExitConditionSatisfied(std::ostream* os) override;
 
   // SendTabToSelfModelObserver implementation.
-  void SendTabToSelfModelLoaded() override;
-  void EntriesAddedRemotely(
-      const std::vector<const send_tab_to_self::SendTabToSelfEntry*>&
-          new_entries) override;
-  void EntriesRemovedRemotely(
-      const std::vector<std::string>& guids_removed) override;
+  void OnEntriesRemovedRemotely(
+      base::span<const std::string> guids_removed) override;
 
  private:
   const GURL url_;
   const raw_ptr<send_tab_to_self::SendTabToSelfSyncService> service_;
+  base::ScopedObservation<send_tab_to_self::SendTabToSelfModel,
+                          send_tab_to_self::SendTabToSelfModelObserver>
+      observation_{this};
+};
+
+// Class that allows waiting until an element with `element_id` is within the
+// viewport of `web_contents`.
+class SendTabToSelfScrollChecker : public StatusChangeChecker {
+ public:
+  SendTabToSelfScrollChecker(content::WebContents* web_contents,
+                             const std::string& element_id);
+  ~SendTabToSelfScrollChecker() override;
+
+  // StatusChangeChecker implementation.
+  bool IsExitConditionSatisfied(std::ostream* os) override;
+
+ private:
+  const raw_ptr<content::WebContents> web_contents_;
+  const std::string element_id_;
+  base::RepeatingTimer timer_;
 };
 
 // Class that allows waiting until Autofill has seen (cached) the expected

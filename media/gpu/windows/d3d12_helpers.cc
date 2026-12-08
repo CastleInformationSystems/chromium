@@ -4,10 +4,13 @@
 
 #include "media/gpu/windows/d3d12_helpers.h"
 
+#include <algorithm>
+
 #include "base/check_is_test.h"
+#include "base/containers/span.h"
 #include "base/logging.h"
 #include "media/base/video_codecs.h"
-#include "media/gpu/windows/d3d11_picture_buffer.h"
+#include "media/gpu/windows/d3d_picture_buffer.h"
 #include "media/gpu/windows/format_utils.h"
 #include "media/gpu/windows/supported_profile_helpers.h"
 #include "third_party/microsoft_dxheaders/src/include/directx/d3dx12_core.h"
@@ -44,7 +47,7 @@ D3D12ReferenceFrameList::D3D12ReferenceFrameList(
     const D3D12ReferenceFrameList& other) = default;
 
 void D3D12ReferenceFrameList::SetPictureBuffers(
-    base::span<scoped_refptr<D3D11PictureBuffer>> picture_buffers) {
+    base::span<scoped_refptr<D3DPictureBuffer>> picture_buffers) {
   for (size_t i = 0; i < picture_buffers.size(); i++) {
     picture_buffers_[i] = picture_buffers[i].get();
   }
@@ -135,6 +138,17 @@ void ScopedD3D12ResourceMap::Commit(const D3D12_RANGE* written_range) {
   }
 }
 
+ScopedD3D12PersistentResourceMap::ScopedD3D12PersistentResourceMap() = default;
+
+ScopedD3D12PersistentResourceMap::~ScopedD3D12PersistentResourceMap() {
+  constexpr size_t kD3D12PersistentMapClearBytes = 16;
+  base::span<uint8_t> data = map_.data();
+  std::ranges::fill(
+      data.first(std::min(kD3D12PersistentMapClearBytes, data.size())),
+      uint8_t{0});
+  // |map_| is destroyed next, which unmaps the buffer.
+}
+
 ComD3D12Device CreateD3D12Device(IDXGIAdapter* adapter) {
   if (!adapter) {
     // We've had at least a couple of scenarios where two calls to EnumAdapters
@@ -183,13 +197,6 @@ GUID GetD3D12VideoDecodeGUID(VideoCodecProfile profile,
     case H264PROFILE_MAIN:
     case H264PROFILE_EXTENDED:
     case H264PROFILE_HIGH:
-    case H264PROFILE_HIGH10PROFILE:
-    case H264PROFILE_HIGH422PROFILE:
-    case H264PROFILE_HIGH444PREDICTIVEPROFILE:
-    case H264PROFILE_SCALABLEBASELINE:
-    case H264PROFILE_SCALABLEHIGH:
-    case H264PROFILE_STEREOHIGH:
-    case H264PROFILE_MULTIVIEWHIGH:
       return D3D12_VIDEO_DECODE_PROFILE_H264;
     case VP9PROFILE_PROFILE0:
       return D3D12_VIDEO_DECODE_PROFILE_VP9;

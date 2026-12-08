@@ -5,6 +5,7 @@
 #ifndef CHROME_BROWSER_PROFILES_BATCH_UPLOAD_BATCH_UPLOAD_SERVICE_TEST_HELPER_H_
 #define CHROME_BROWSER_PROFILES_BATCH_UPLOAD_BATCH_UPLOAD_SERVICE_TEST_HELPER_H_
 
+#include "base/containers/queue.h"
 #include "chrome/browser/profiles/batch_upload/batch_upload_service.h"
 #include "chrome/browser/ui/profiles/batch_upload_ui_delegate.h"
 #include "components/prefs/testing_pref_service.h"
@@ -45,18 +46,32 @@ class BatchUploadServiceTestHelper {
   // services. Even though `BatchUploadService` is not constructed at profile
   // initialization, it is still recommended to follow this pattern for
   // consistency.
-  //  If `identity_manager` is nullptr, then the IdentityManager from the
-  //  `profile` is used.
   // If `delegate` is not set, then the regular `BatchUploadUIDelegate` is used.
   void SetupBatchUploadTestingFactoryInProfile(
       Profile* profile,
-      signin::IdentityManager* identity_manager = nullptr,
       std::unique_ptr<BatchUploadDelegate> delegate =
           std::make_unique<BatchUploadUIDelegate>());
-  // Constructs a `BatchUploadService` instance that is not tied to any profile.
+
+  // Constructs a `BatchUploadService` using the dependencies from `profile`.
+  std::unique_ptr<BatchUploadService> CreateBatchUploadService(
+      Profile* profile,
+      std::unique_ptr<BatchUploadDelegate> delegate =
+          std::make_unique<BatchUploadUIDelegate>());
+
+  // Constructs a `BatchUploadService` with explicit `identity_manager`.
+  // Uses the test helper's internal `pref_service()`.
   std::unique_ptr<BatchUploadService> CreateBatchUploadService(
       signin::IdentityManager* identity_manager,
-      std::unique_ptr<BatchUploadDelegate> delegate);
+      std::unique_ptr<BatchUploadDelegate> delegate =
+          std::make_unique<BatchUploadUIDelegate>());
+
+  // Constructs a `BatchUploadService` with explicit `identity_manager` and
+  // `pref_service`.
+  std::unique_ptr<BatchUploadService> CreateBatchUploadService(
+      signin::IdentityManager* identity_manager,
+      PrefService* pref_service,
+      std::unique_ptr<BatchUploadDelegate> delegate =
+          std::make_unique<BatchUploadUIDelegate>());
 
   // The following methods will affect the constructed BatchUploadService
   // through this class with the above methods.
@@ -75,19 +90,27 @@ class BatchUploadServiceTestHelper {
   // Returns the expected return description for `type`.
   syncer::LocalDataDescription& GetReturnDescription(syncer::DataType type);
 
+  void SetReturnDescriptionOnRequest(bool return_description_on_request);
+  void FireReturnDescriptionRequest();
+
   syncer::MockSyncService* GetSyncServiceMock() { return &mock_sync_service_; }
   TestingPrefServiceSimple* pref_service() { return &pref_service_; }
 
  private:
   std::unique_ptr<KeyedService> CreateBatchUploadServiceInternal(
-      signin::IdentityManager* identity_manager,
       std::unique_ptr<BatchUploadDelegate> delegate,
       content::BrowserContext* browser_context);
 
   testing::NiceMock<syncer::MockSyncService> mock_sync_service_;
   TestingPrefServiceSimple pref_service_;
+
   std::map<syncer::DataType, syncer::LocalDataDescription>
       returned_descriptions_;
+
+  bool return_description_on_request_ = false;
+  base::queue<base::OnceCallback<void(
+      std::map<syncer::DataType, syncer::LocalDataDescription>)>>
+      request_callback_queue_;
 };
 
 #endif  // CHROME_BROWSER_PROFILES_BATCH_UPLOAD_BATCH_UPLOAD_SERVICE_TEST_HELPER_H_

@@ -7,14 +7,58 @@
 
 #import <UIKit/UIKit.h>
 
-// Base horizontal and vertical margins for the morphing container.
+// Morphing sheet layout constants for the sheet presentation.
+
+// Base margins for floating states.
 extern const CGFloat kMorphingBaseMargin;
-// Horizontal margin when the container approaches the Medium detent.
+// Margin for Medium detent.
 extern const CGFloat kMorphingMediumMargin;
-// Default corner radius for standard states.
+// Default top corner radius.
 extern const CGFloat kMorphingBaseCornerRadius;
-// Maximum alpha for the background dimming view.
+// Bottom corner radius for Medium state.
+extern const CGFloat kMorphingMediumBottomCornerRadius;
+// Max opacity of dimming view.
 extern const CGFloat kMaxBackgroundDimmingAlpha;
+
+// Assistant Side Panel constants (iPad).
+
+// Maximum width of the panel.
+extern const CGFloat kAssistantSidePanelMaxWidth;
+// Width as fraction of screen width.
+extern const CGFloat kAssistantSidePanelWidthMultiplier;
+// Margin from screen edges.
+extern const CGFloat kAssistantContainerMargin;
+// Corner radius for all 4 corners.
+extern const CGFloat kAssistantSidePanelCornerRadius;
+
+// Animation constants for sheet and side panel.
+
+// Spring duration for sheet.
+extern const NSTimeInterval kAssistantSheetSpringDuration;
+// Duration for inset changes.
+extern const NSTimeInterval kAssistantSidePanelInsetAnimationDuration;
+// The duration of the assistant container bottom sheet presentation and
+// dismissal animations.
+extern const NSTimeInterval kAssistantBottomSheetAnimationDuration;
+// The duration of the assistant grabber button fade-in and fade-out animations.
+extern const NSTimeInterval kAssistantGrabberVisibilityAnimationDuration;
+// Spring damping ratio.
+extern const CGFloat kAssistantSheetSpringDamping;
+// Momentum projection time.
+extern const CGFloat kAssistantSheetMomentumProjectionSeconds;
+
+// Returns true if the layout traits dictate presenting the Assistant as a side
+// panel. This requires the iPad idiom AND the regular horizontal size class.
+bool IsSidePanelLayout(UITraitCollection* trait_collection);
+
+// Returns true if the layout is currently iPhone landscape.
+bool IsIPhoneLandscapeLayout(UITraitCollection* trait_collection);
+
+// Applies side panel aesthetics (rounded corners on content, shadow on shadow
+// view).
+void ApplyAssistantSidePanelAesthetics(UIView* content_view,
+                                       UIView* shadow_view,
+                                       bool active);
 
 // Encapsulates the dynamically computed styling properties with sub-pixel
 // precision.
@@ -22,8 +66,8 @@ struct ContainerMorphingConstraints {
   CGFloat actual_height;
   CGFloat side_margin;
   CGFloat bottom_margin;
-  CGFloat corner_radius;
-  CACornerMask masked_corners;
+  CGFloat top_corner_radius;
+  CGFloat bottom_corner_radius;
   CGFloat background_dimming_alpha;
 };
 
@@ -39,11 +83,13 @@ CGFloat InterpolateValue(CGFloat start_value,
                          CGFloat end_value,
                          CGFloat progress);
 
-// Calculates dynamic layout dimensions for a given height and detent bounds.
+// Calculates dynamic layout dimensions for a given height, detent heights, and
+// largest undimmed detent height.
 ContainerMorphingConstraints CalculateMorphingConstraints(
     CGFloat height,
     CGFloat minimized_height,
     CGFloat medium_height,
-    CGFloat large_height);
+    CGFloat large_height,
+    CGFloat largest_undimmed_detent_height);
 
 #endif  // IOS_CHROME_BROWSER_ASSISTANT_UI_ASSISTANT_CONTAINER_LAYOUT_UTILS_H_

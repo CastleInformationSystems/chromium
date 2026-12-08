@@ -15,6 +15,8 @@
 #include "components/history/core/test/history_service_test_util.h"
 #include "components/omnibox/browser/in_memory_url_index.h"
 #include "components/omnibox/browser/shortcuts_backend.h"
+#include "components/omnibox/browser/zero_suggest_cache_service.h"
+#include "components/omnibox/browser/zero_suggest_provider.h"
 
 FakeAutocompleteProviderClient::FakeAutocompleteProviderClient() {
   set_template_url_service(
@@ -24,15 +26,19 @@ FakeAutocompleteProviderClient::FakeAutocompleteProviderClient() {
           /*identity_manager=*/nullptr,
           /*url_loader_factory=*/nullptr);
 
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
   on_device_tail_model_service_ =
       std::make_unique<FakeOnDeviceTailModelService>();
   scoring_model_service_ =
       std::make_unique<FakeAutocompleteScoringModelService>();
-#endif  // BUILDFLAG(BUILD_WITH_TFLITE_LIB)
 
   fake_tab_group_sync_service_ =
       std::make_unique<tab_groups::FakeTabGroupSyncService>();
+
+  ZeroSuggestProvider::RegisterProfilePrefs(
+      search_engines_test_enviroment_.pref_service().registry());
+  zero_suggest_cache_service_ = std::make_unique<ZeroSuggestCacheService>(
+      std::make_unique<TestSchemeClassifier>(),
+      &search_engines_test_enviroment_.pref_service());
 
   AimEligibilityService::RegisterProfilePrefs(
       search_engines_test_enviroment_.pref_service().registry());
@@ -40,8 +46,7 @@ FakeAutocompleteProviderClient::FakeAutocompleteProviderClient() {
       search_engines_test_enviroment_.pref_service(),
       search_engines_test_enviroment_.template_url_service(),
       /*url_loader_factory=*/nullptr,
-      /*identity_manager=*/nullptr,
-      AimEligibilityService::Configuration{.is_off_the_record = false});
+      /*identity_manager=*/nullptr, AimEligibilityService::Configuration());
 }
 
 FakeAutocompleteProviderClient::~FakeAutocompleteProviderClient() {
@@ -84,11 +89,6 @@ FakeAutocompleteProviderClient::GetHistoryClustersService() {
   return history_clusters_service_;
 }
 
-history_embeddings::HistoryEmbeddingsSearch*
-FakeAutocompleteProviderClient::GetHistoryEmbeddingsSearch() {
-  return history_embeddings_search_.get();
-}
-
 bookmarks::BookmarkModel* FakeAutocompleteProviderClient::GetBookmarkModel() {
   return bookmark_model_.get();
 }
@@ -100,6 +100,16 @@ InMemoryURLIndex* FakeAutocompleteProviderClient::GetInMemoryURLIndex() {
 DocumentSuggestionsService*
 FakeAutocompleteProviderClient::GetDocumentSuggestionsService() const {
   return document_suggestions_service_.get();
+}
+
+ZeroSuggestCacheService*
+FakeAutocompleteProviderClient::GetZeroSuggestCacheService() {
+  return zero_suggest_cache_service_.get();
+}
+
+const ZeroSuggestCacheService*
+FakeAutocompleteProviderClient::GetZeroSuggestCacheService() const {
+  return zero_suggest_cache_service_.get();
 }
 
 scoped_refptr<ShortcutsBackend>
@@ -125,11 +135,14 @@ scoped_refptr<history::TopSites> FakeAutocompleteProviderClient::GetTopSites() {
   return top_sites_;
 }
 
+bool FakeAutocompleteProviderClient::IsUrlDataCollectionActive() const {
+  return is_url_data_collection_active_;
+}
+
 std::string FakeAutocompleteProviderClient::ProfileUserName() const {
   return "goodEmail@gmail.com";
 }
 
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
 OnDeviceTailModelService*
 FakeAutocompleteProviderClient::GetOnDeviceTailModelService() const {
   return on_device_tail_model_service_.get();
@@ -145,4 +158,8 @@ FakeAutocompleteProviderClient::GetAimEligibilityService() const {
   return mock_aim_eligibility_service_.get();
 }
 
-#endif  // BUILDFLAG(BUILD_WITH_TFLITE_LIB)
+void FakeAutocompleteProviderClient::ResetGeolocationPermissionToAsk(
+    const GURL& url) const {
+  last_reset_geolocation_url_ = url;
+  reset_geolocation_call_count_++;
+}

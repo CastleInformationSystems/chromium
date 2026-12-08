@@ -21,6 +21,7 @@
 #include "base/base64.h"
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
+#include "base/containers/to_vector.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
@@ -45,15 +46,13 @@
 #include "components/subresource_filter/core/common/test_ruleset_creator.h"
 #include "components/subresource_filter/core/common/test_ruleset_utils.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
-#include "content/browser/aggregation_service/aggregation_service.h"
-#include "content/browser/attribution_reporting/attribution_manager.h"
-#include "content/browser/child_process_security_policy_impl.h"
-#include "content/browser/in_memory_federated_permission_context.h"
 #include "content/browser/renderer_host/frame_tree.h"
 #include "content/browser/renderer_host/frame_tree_node.h"
 #include "content/browser/renderer_host/navigation_request.h"
 #include "content/browser/screen_orientation/screen_orientation_provider.h"
+#include "content/browser/security/cpsp/child_process_security_policy_impl.h"
 #include "content/browser/web_contents/web_contents_impl.h"
+#include "content/browser/webid/in_memory_federated_permission_context.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/child_process_termination_info.h"
 #include "content/public/browser/client_hints_controller_delegate.h"
@@ -75,11 +74,13 @@
 #include "content/public/common/content_switches.h"
 #include "content/public/common/url_constants.h"
 #include "content/public/test/blink_test_browser_support.h"
+#include "content/public/test/file_system_chooser_test_helpers.h"
 #include "content/shell/browser/shell.h"
 #include "content/shell/browser/shell_browser_context.h"
 #include "content/shell/browser/shell_content_browser_client.h"
 #include "content/shell/browser/shell_content_index_provider.h"
 #include "content/shell/browser/shell_devtools_frontend.h"
+#include "content/test/mock_clipboard_host.h"
 #include "content/test/mock_platform_notification_service.h"
 #include "content/test/storage_partition_test_helpers.h"
 #include "content/web_test/browser/devtools_protocol_test_bindings.h"
@@ -112,10 +113,6 @@
 #include "third_party/blink/public/common/unique_name/unique_name_helper.h"
 #include "ui/base/ui_base_switches.h"
 #include "ui/gfx/codec/png_codec.h"
-#include "ui/shell_dialogs/select_file_dialog.h"
-#include "ui/shell_dialogs/select_file_dialog_factory.h"
-#include "ui/shell_dialogs/select_file_policy.h"
-#include "ui/shell_dialogs/selected_file_info.h"
 #include "url/gurl.h"
 #include "url/url_constants.h"
 
@@ -753,7 +750,7 @@ void WebTestControlHost::ResetBrowserAfterWebTest() {
 
   ShellBrowserContext* browser_context =
       ShellContentBrowserClient::Get()->browser_context();
-  static_cast<InMemoryFederatedPermissionContext*>(
+  static_cast<webid::InMemoryFederatedPermissionContext*>(
       browser_context->GetFederatedIdentityPermissionContext())
       ->ResetForTesting();
 
@@ -776,33 +773,16 @@ void WebTestControlHost::ResetBrowserAfterWebTest() {
   }
 #endif  // BUILDFLAG(ENABLE_COMPUTE_PRESSURE)
 
-  // Delete all cookies, Attribution Reporting data and Aggregation service data
+  // Delete all cookies.
   {
     StoragePartition* storage_partition =
         browser_context->GetDefaultStoragePartition();
     storage_partition->GetCookieManagerForBrowserProcess()->DeleteCookies(
         network::mojom::CookieDeletionFilter::New(), base::DoNothing());
-
-    if (auto* attribution_manager =
-            AttributionManager::FromBrowserContext(browser_context)) {
-      attribution_manager->ClearData(
-          /*delete_begin=*/base::Time::Min(), /*delete_end=*/base::Time::Max(),
-          /*filter=*/StoragePartition::StorageKeyMatcherFunction(),
-          /*filter_builder=*/nullptr,
-          /*delete_rate_limit_data=*/true,
-          /*done=*/base::DoNothing());
-    }
-
-    if (auto* aggregation_service =
-            AggregationService::GetService(browser_context)) {
-      aggregation_service->ClearData(
-          /*delete_begin=*/base::Time::Min(), /*delete_end=*/base::Time::Max(),
-          /*filter=*/StoragePartition::StorageKeyMatcherFunction(),
-          /*done=*/base::DoNothing());
-    }
   }
 
-  ui::SelectFileDialog::SetFactory(nullptr);
+  select_file_dialog_automation_receivers_.Clear();
+  fake_file_dialog_factory_.reset();
   {
     base::ScopedAllowBlockingForTesting allow_blocking;
     if (writable_directory_for_tests_.IsValid()) {
@@ -869,7 +849,7 @@ void WebTestControlHost::InitiateCaptureDump(
   renderer_dump_result_ = std::move(renderer_dump_result);
 
   if (capture_navigation_history) {
-    for (auto* window : Shell::windows()) {
+    for (Shell* window : Shell::windows()) {
       WebContents* web_contents = window->web_contents();
       // Only dump the main test window, and windows that it opened. This avoids
       // devtools windows specifically.
@@ -1110,7 +1090,8 @@ void WebTestControlHost::WebContentsDestroyed() {
 
 void WebTestControlHost::DidUpdateFaviconURL(
     RenderFrameHost* render_frame_host,
-    const std::vector<blink::mojom::FaviconURLPtr>& candidates) {
+    const std::vector<blink::mojom::FaviconURLPtr>& candidates,
+    blink::mojom::FaviconUpdateReason reason) {
   if (web_test_runtime_flags_.dump_icon_changes()) {
     std::string log = IsMainWindow(web_contents()) ? "main frame " : "frame ";
     printer_->AddMessageRaw(log + "- didChangeIcons\n");
@@ -1132,7 +1113,7 @@ void WebTestControlHost::RenderViewDeleted(RenderViewHost* render_view_host) {
 void WebTestControlHost::DidStartNavigation(
     NavigationHandle* navigation_handle) {
   if (lcpp_hint_) {
-    navigation_handle->SetLCPPNavigationHint(lcpp_hint_.value());
+    navigation_handle->SetLCPPNavigationHint(lcpp_hint_->Clone());
   }
 }
 
@@ -1244,6 +1225,23 @@ void WebTestControlHost::HandleNewRenderFrameHost(RenderFrameHost* frame) {
   RenderProcessHost* process_host = frame->GetProcess();
   RenderViewHost* view_host = frame->GetRenderViewHost();
 
+  // Is this a previously unknown renderer process_host (for this test)?
+  const bool new_process_host =
+      !render_process_host_observations_.IsObservingSource(process_host);
+
+  // A renderer process that is seen for the first time during this test may
+  // still be a process that was reused from a previous test, e.g. a process
+  // that hosted an out-of-process iframe and was kept alive to be reused for
+  // same-site navigations. Only the process hosting the main window's main
+  // frame receives ResetRendererAfterWebTest() between tests, so any other
+  // reused process still carries the TestRunner state of the previous test
+  // (such as |did_notify_done_|), which could end the new test prematurely.
+  // Reset that state now, before configuring the renderer for this test below.
+  // The main frame's process is reset again here, which is harmless.
+  if (new_process_host) {
+    GetWebTestRenderFrameRemote(frame)->ResetTestRunnerForNewWebTest();
+  }
+
   // If this the first time this renderer contains parts of the main test
   // window, we need to make sure that it gets configured correctly (including
   // letting it know that it's part of the main test window).
@@ -1269,13 +1267,9 @@ void WebTestControlHost::HandleNewRenderFrameHost(RenderFrameHost* frame) {
     // with other renderers.
     mojom::WebTestRunTestConfigurationPtr params =
         mojom::WebTestRunTestConfiguration::New();
-    params->allow_external_pages = false;
     params->current_working_directory = current_working_directory_;
     params->temp_path = temp_path_;
     params->test_url = test_url_;
-    params->allow_external_pages =
-        base::CommandLine::ForCurrentProcess()->HasSwitch(
-            switches::kAllowExternalPages);
     params->expected_pixel_hash = expected_pixel_hash_;
     params->wpt_print_mode = wpt_print_mode_;
     params->protocol_mode = protocol_mode_;
@@ -1285,7 +1279,7 @@ void WebTestControlHost::HandleNewRenderFrameHost(RenderFrameHost* frame) {
   }
 
   // Is this a previously unknown renderer process_host?
-  if (!render_process_host_observations_.IsObservingSource(process_host)) {
+  if (new_process_host) {
     render_process_host_observations_.AddObservation(process_host);
     all_observed_render_process_hosts_.insert(process_host);
 
@@ -1326,7 +1320,7 @@ void WebTestControlHost::OnTestFinished() {
       browser_context->GetDefaultStoragePartition();
   storage_partition->GetServiceWorkerContext()->ClearAllServiceWorkersForTest(
       barrier_closure);
-  storage_partition->ClearBluetoothAllowedDevicesMapForTesting();
+  storage_partition->ClearBluetoothAllowedDevicesMap();
 
   // Clear all site-related storage APIs to ensure tests are hermetic.
   // Use an "opt-out" (or "blacklist") approach for future-proofing. This
@@ -1341,9 +1335,6 @@ void WebTestControlHost::OnTestFinished() {
       content::StoragePartition::REMOVE_DATA_MASK_MEDIA_LICENSES |
       // Internal flags manage browser-internal state, not website data, and
       // should not be cleared.
-      content::StoragePartition::
-          REMOVE_DATA_MASK_ATTRIBUTION_REPORTING_INTERNAL |
-      content::StoragePartition::REMOVE_DATA_MASK_PRIVATE_AGGREGATION_INTERNAL |
       content::StoragePartition::REMOVE_DATA_MASK_INTEREST_GROUPS_INTERNAL |
       // These flags are designed for explicit user actions in settings.
       content::StoragePartition::REMOVE_DATA_MASK_INTEREST_GROUPS_USER_CLEAR |
@@ -1601,8 +1592,6 @@ void WebTestControlHost::SetPermission(const std::string& name,
     type = blink::PermissionType::NFC;
   } else if (name == "storage-access") {
     type = blink::PermissionType::STORAGE_ACCESS_GRANT;
-  } else if (name == "top-level-storage-access") {
-    type = blink::PermissionType::TOP_LEVEL_STORAGE_ACCESS;
   } else {
     NOTREACHED();
   }
@@ -1626,63 +1615,9 @@ void WebTestControlHost::GetWritableDirectory(
   std::move(reply).Run(writable_directory_for_tests_.GetPath());
 }
 
-namespace {
-
-// A fake ui::SelectFileDialog, which will select a single pre-determined path.
-class FakeSelectFileDialog : public ui::SelectFileDialog {
- public:
-  FakeSelectFileDialog(base::FilePath result,
-                       Listener* listener,
-                       std::unique_ptr<ui::SelectFilePolicy> policy)
-      : ui::SelectFileDialog(listener, std::move(policy)),
-        result_(std::move(result)) {}
-
- protected:
-  ~FakeSelectFileDialog() override = default;
-
-  void SelectFileImpl(Type type,
-                      const std::u16string& title,
-                      const base::FilePath& default_path,
-                      const FileTypeInfo* file_types,
-                      int file_type_index,
-                      const base::FilePath::StringType& default_extension,
-                      gfx::NativeWindow owning_window,
-                      const GURL* caller) override {
-    listener_->FileSelected(ui::SelectedFileInfo(result_), 0);
-  }
-
-  bool IsRunning(gfx::NativeWindow owning_window) const override {
-    return false;
-  }
-  void ListenerDestroyed() override { listener_ = nullptr; }
-  bool HasMultipleFileTypeChoicesImpl() override { return false; }
-
- private:
-  base::FilePath result_;
-};
-
-class FakeSelectFileDialogFactory : public ui::SelectFileDialogFactory {
- public:
-  explicit FakeSelectFileDialogFactory(base::FilePath result)
-      : result_(std::move(result)) {}
-  ~FakeSelectFileDialogFactory() override = default;
-
-  ui::SelectFileDialog* Create(
-      ui::SelectFileDialog::Listener* listener,
-      std::unique_ptr<ui::SelectFilePolicy> policy) override {
-    return new FakeSelectFileDialog(result_, listener, std::move(policy));
-  }
-
- private:
-  base::FilePath result_;
-};
-
-}  // namespace
-
 void WebTestControlHost::SetFilePathForMockFileDialog(
     const base::FilePath& path) {
-  ui::SelectFileDialog::SetFactory(
-      std::make_unique<FakeSelectFileDialogFactory>(path));
+  fake_file_dialog_factory_.emplace(std::vector<base::FilePath>{path});
 }
 
 void WebTestControlHost::CreateSubresourceFilterRulesetFile(
@@ -1780,25 +1715,26 @@ void WebTestControlHost::WebTestRuntimeFlagsChanged(
   web_test_runtime_flags_.tracked_dictionary().ApplyUntrackedChanges(
       accumulated_web_test_runtime_flags_changes_);
 
-  base::flat_map<int, mojom::WebTestRenderFrame*> process_to_frame_map;
-
-  // Propagate the changes to all the renderer processes, we only
-  // need to send it once per process so we build a list of the first
-  // frame we find per process.
-  for (auto& item : web_test_render_frame_map_) {
-    // TODO(crbug.com/379869738) Remove GetUnsafeValue.
-    if (item.first.child_id.GetUnsafeValue() == render_process_id) {
-      continue;
-    }
-    // TODO(crbug.com/379869738) Remove GetUnsafeValue.
-    process_to_frame_map.emplace(item.first.child_id.GetUnsafeValue(),
-                                 item.second.get());
-  }
-
-  // Then we send the new flags to those frames.
-  for (auto [id, frame] : process_to_frame_map) {
-    frame->ReplicateWebTestRuntimeFlagsChanges(
-        changed_web_test_runtime_flags.Clone());
+  // Propagate the changes to all the other renderer processes. With
+  // RenderDocument, a process can have multiple frames where the previous
+  // frame is already swapped out in the renderer while a speculative frame is
+  // about to commit, so send the new flags to every live frame (including
+  // speculative ones) across all windows.
+  for (Shell* window : Shell::windows()) {
+    static_cast<WebContentsImpl*>(window->web_contents())
+        ->ForEachRenderFrameHostImplIncludingSpeculative(
+            [&](RenderFrameHostImpl* render_frame_host) {
+              if (!render_frame_host->IsRenderFrameLive()) {
+                return;
+              }
+              if (render_frame_host->GetProcess()->GetDeprecatedID() ==
+                  render_process_id) {
+                return;
+              }
+              GetWebTestRenderFrameRemote(render_frame_host)
+                  ->ReplicateWebTestRuntimeFlagsChanges(
+                      changed_web_test_runtime_flags.Clone());
+            });
   }
 }
 
@@ -1890,6 +1826,35 @@ void WebTestControlHost::EnableAutoResize(const gfx::Size& min_size,
 void WebTestControlHost::DisableAutoResize(const gfx::Size& new_size) {
   web_contents()->GetRenderWidgetHostView()->DisableAutoResize(new_size);
   main_window_->ResizeWebContentForTests(new_size);
+}
+
+void WebTestControlHost::GetClipboardReadState(
+    GetClipboardReadStateCallback callback) {
+  MockClipboardHost* mock =
+      WebTestContentBrowserClient::Get()->GetMockClipboardHost();
+  if (mock) {
+    std::move(callback).Run(
+        mock->read_text_called(), mock->read_html_called(),
+        mock->read_unsanitized_custom_format_called(),
+        mock->read_available_custom_and_standard_formats_called());
+  } else {
+    std::move(callback).Run(false, false, false, false);
+  }
+}
+
+void WebTestControlHost::ResetClipboardReadTracking() {
+  MockClipboardHost* mock =
+      WebTestContentBrowserClient::Get()->GetMockClipboardHost();
+  if (mock) {
+    mock->ResetReadTracking();
+  }
+}
+
+void WebTestControlHost::SetIsXrOverlaySetup() {
+  if (main_window_ && main_window_->web_contents()) {
+    main_window_->web_contents()->ForEachRenderFrameHost(
+        [](RenderFrameHost* rfh) { rfh->SetIsXrOverlaySetup(); });
+  }
 }
 
 void WebTestControlHost::SetLCPPNavigationHint(
@@ -2002,7 +1967,7 @@ void WebTestControlHost::PrepareRendererForNextWebTest() {
           /*context=*/"", "disabled"));
 
   // Flush all the back/forward cache to avoid side effects in the next test.
-  for (auto* shell : Shell::windows()) {
+  for (Shell* shell : Shell::windows()) {
     shell->web_contents()->GetController().GetBackForwardCache().Flush();
   }
 
@@ -2125,10 +2090,11 @@ void WebTestControlHost::OnLeakDetectionDone(
 
 void WebTestControlHost::CloseTestOpenedWindows() {
   DevToolsAgentHost::DetachAllClients();
-  std::vector<Shell*> open_windows(Shell::windows());
-  for (auto* shell : open_windows) {
-    if (shell != main_window_)
+  std::vector<Shell*> open_windows(std::from_range, Shell::windows());
+  for (Shell* shell : open_windows) {
+    if (shell != main_window_) {
       shell->Close();
+    }
   }
   secondary_window_ = nullptr;
   base::RunLoop().RunUntilIdle();
@@ -2209,20 +2175,39 @@ void WebTestControlHost::BindNonAssociatedWebTestControlHost(
   non_associated_receiver_bindings_.Add(this, std::move(receiver));
 }
 
+void WebTestControlHost::BindSelectFileDialogAutomation(
+    mojo::PendingReceiver<blink::test::mojom::SelectFileDialogAutomation>
+        receiver) {
+  select_file_dialog_automation_receivers_.Add(this, std::move(receiver));
+}
+
+void WebTestControlHost::SetSelectFileDialogResult(
+    const std::optional<std::vector<base::FilePath>>& paths,
+    SetSelectFileDialogResultCallback callback) {
+  if (paths.has_value() && paths->empty()) {
+    select_file_dialog_automation_receivers_.ReportBadMessage(
+        "paths must not be empty");
+    std::move(callback).Run();
+    return;
+  }
+  fake_file_dialog_factory_.emplace(paths);
+  std::move(callback).Run();
+}
+
 mojo::AssociatedRemote<mojom::WebTestRenderFrame>&
 WebTestControlHost::GetWebTestRenderFrameRemote(RenderFrameHost* frame) {
   GlobalRenderFrameHostId key(frame->GetProcess()->GetDeprecatedID(),
                               frame->GetRoutingID());
-  if (!web_test_render_frame_map_.contains(key)) {
-    mojo::AssociatedRemote<mojom::WebTestRenderFrame>& new_ptr =
-        web_test_render_frame_map_[key];
+  auto [it, inserted] = web_test_render_frame_map_.try_emplace(key);
+  if (inserted) {
+    mojo::AssociatedRemote<mojom::WebTestRenderFrame>& new_ptr = it->second;
     frame->GetRemoteAssociatedInterfaces()->GetInterface(&new_ptr);
     new_ptr.set_disconnect_handler(
         base::BindOnce(&WebTestControlHost::HandleWebTestRenderFrameRemoteError,
                        weak_factory_.GetWeakPtr(), key));
   }
-  DCHECK(web_test_render_frame_map_[key].get());
-  return web_test_render_frame_map_[key];
+  DCHECK(it->second.get());
+  return it->second;
 }
 
 void WebTestControlHost::HandleWebTestRenderFrameRemoteError(

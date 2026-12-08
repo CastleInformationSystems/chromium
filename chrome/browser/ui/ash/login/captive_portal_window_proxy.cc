@@ -6,18 +6,20 @@
 
 #include "base/memory/raw_ptr.h"
 #include "base/task/single_thread_task_runner.h"
-#include "chrome/browser/ash/browser_delegate/browser_controller.h"
 #include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/themes/custom_theme_supplier.h"
 #include "chrome/browser/themes/theme_service.h"
 #include "chrome/browser/ui/ash/login/captive_portal_view.h"
 #include "chrome/browser/ui/webui/ash/internet/internet_detail_dialog.h"
+#include "chromeos/ash/components/browser_delegate/browser_controller.h"
 #include "chromeos/ash/components/network/network_handler.h"
 #include "chromeos/ash/components/network/network_state_handler.h"
 #include "components/constrained_window/constrained_window_views.h"
 #include "components/web_modal/web_contents_modal_dialog_host.h"
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "components/web_modal/web_contents_modal_dialog_manager_delegate.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
 
@@ -58,14 +60,14 @@ CaptivePortalWidget::GetCustomTheme() const {
 
 // The captive portal dialog is system-modal, but uses the web-content-modal
 // dialog manager (odd) and requires this atypical dialog widget initialization.
-views::Widget* CreateWindowAsFramelessChild(
-    std::unique_ptr<views::WidgetDelegate> delegate,
+std::unique_ptr<views::Widget> CreateWindowAsFramelessChild(
+    views::WidgetDelegate* delegate,
     gfx::NativeView parent) {
-  views::Widget* widget = new CaptivePortalWidget();
+  auto widget = std::make_unique<CaptivePortalWidget>();
 
   views::Widget::InitParams params(
-      views::Widget::InitParams::NATIVE_WIDGET_OWNS_WIDGET);
-  params.delegate = delegate.release();
+      views::Widget::InitParams::CLIENT_OWNS_WIDGET);
+  params.delegate = delegate;
   params.child = true;
   params.parent = parent;
   params.opacity = views::Widget::InitParams::WindowOpacity::kTranslucent;
@@ -79,16 +81,13 @@ views::Widget* CreateWindowAsFramelessChild(
 CaptivePortalWindowProxy::CaptivePortalWindowProxy(
     content::WebContents* web_contents)
     : web_contents_(web_contents) {
-  DCHECK_EQ(STATE_IDLE, GetState());
+  CHECK_EQ(STATE_IDLE, GetState(), base::NotFatalUntil::M162);
 }
 
 CaptivePortalWindowProxy::~CaptivePortalWindowProxy() {
   if (widget_) {
-    DCHECK_EQ(STATE_DISPLAYED, GetState());
-    widget_->RemoveObserver(this);
-    widget_->Close();
+    CHECK_EQ(STATE_DISPLAYED, GetState(), base::NotFatalUntil::M162);
   }
-  CHECK(!IsInObserverList());
 }
 
 void CaptivePortalWindowProxy::ShowIfRedirected(
@@ -97,7 +96,8 @@ void CaptivePortalWindowProxy::ShowIfRedirected(
     return;
   }
   InitCaptivePortalView(network_name);
-  DCHECK_EQ(STATE_WAITING_FOR_REDIRECTION, GetState());
+  CHECK_EQ(STATE_WAITING_FOR_REDIRECTION, GetState(),
+           base::NotFatalUntil::M162);
 }
 
 void CaptivePortalWindowProxy::Show(const std::string& network_name) {
@@ -122,18 +122,18 @@ void CaptivePortalWindowProxy::Show(const std::string& network_name) {
 
   InitCaptivePortalView(network_name);
 
-  std::unique_ptr<views::WidgetDelegate> delegate =
-      captive_portal_view_->simple_web_view()->MakeWidgetDelegate();
+  delegate_ = captive_portal_view_->simple_web_view()->MakeWidgetDelegate();
   CaptivePortalView* portal =
-      delegate->SetContentsView(std::move(captive_portal_view_));
+      delegate_->SetContentsView(std::move(captive_portal_view_));
   auto* manager =
       web_modal::WebContentsModalDialogManager::FromWebContents(web_contents_);
   widget_ = CreateWindowAsFramelessChild(
-      std::move(delegate), manager->delegate()
-                               ->GetWebContentsModalDialogHost(web_contents_)
-                               ->GetHostView());
+      delegate_.get(), manager->delegate()
+                           ->GetWebContentsModalDialogHost(web_contents_)
+                           ->GetHostView());
+  widget_->MakeCloseSynchronous(base::BindOnce(
+      &CaptivePortalWindowProxy::CloseWidget, weak_factory_.GetWeakPtr()));
   portal->Init();
-  widget_->AddObserver(this);
   constrained_window::ShowModalDialog(widget_->GetNativeView(), web_contents_);
 }
 
@@ -163,23 +163,10 @@ void CaptivePortalWindowProxy::RemoveObserver(Observer* observer) {
   observers_.RemoveObserver(observer);
 }
 
-void CaptivePortalWindowProxy::OnWidgetDestroyed(views::Widget* widget) {
-  DCHECK_EQ(STATE_DISPLAYED, GetState());
-  DCHECK_EQ(widget, widget_);
-
-  DetachFromWidget(widget);
-
-  DCHECK_EQ(STATE_IDLE, GetState());
-
-  for (auto& observer : observers_) {
-    observer.OnAfterCaptivePortalHidden();
-  }
-}
-
 void CaptivePortalWindowProxy::InitCaptivePortalView(
     const std::string& network_name) {
-  DCHECK(GetState() == STATE_IDLE ||
-         GetState() == STATE_WAITING_FOR_REDIRECTION);
+  CHECK(GetState() == STATE_IDLE || GetState() == STATE_WAITING_FOR_REDIRECTION,
+        base::NotFatalUntil::M162);
   if (!captive_portal_view_.get()) {
     captive_portal_view_ =
         std::make_unique<CaptivePortalView>(this, network_name);
@@ -192,16 +179,22 @@ CaptivePortalWindowProxy::State CaptivePortalWindowProxy::GetState() const {
   if (!widget_) {
     return captive_portal_view_ ? STATE_WAITING_FOR_REDIRECTION : STATE_IDLE;
   }
-  DCHECK(!captive_portal_view_);
+  CHECK(!captive_portal_view_, base::NotFatalUntil::M162);
   return STATE_DISPLAYED;
 }
 
-void CaptivePortalWindowProxy::DetachFromWidget(views::Widget* widget) {
-  if (!widget_ || widget_ != widget) {
-    return;
+void CaptivePortalWindowProxy::CloseWidget(
+    views::Widget::ClosedReason closed_reason) {
+  CHECK_EQ(STATE_DISPLAYED, GetState(), base::NotFatalUntil::M162);
+
+  widget_.reset();
+  delegate_.reset();
+
+  CHECK_EQ(STATE_IDLE, GetState(), base::NotFatalUntil::M162);
+
+  for (auto& observer : observers_) {
+    observer.OnAfterCaptivePortalHidden();
   }
-  widget_->RemoveObserver(this);
-  widget_ = nullptr;
 }
 
 }  // namespace ash

@@ -7,7 +7,9 @@
 
 #include <stdint.h>
 
+#include <array>
 #include <string>
+#include <string_view>
 
 #include "components/policy/policy_export.h"
 
@@ -77,6 +79,8 @@ extern const char kValueRequestCertProvisioningRequest[];
 extern const char kValueRequestChromeProfileReport[];
 extern const char kValueRequestFmRegistrationTokenUpload[];
 extern const char kValueRequestDeterminePromotionEligibility[];
+extern const char kValueRequestGenerateChromeProfileChallenge[];
+extern const char kValueRequestUserManagementStatusAndPolicies[];
 
 // Policy type strings for the policy_type field in PolicyFetchRequest.
 extern const char kChromeDevicePolicyType[];
@@ -129,6 +133,7 @@ extern const char kPolicyVerificationKeyHash[];
 // Hence,
 //   (a) existing enumerated constants should never be deleted or reordered, and
 //   (b) new constants should only be appended at the end of the enumeration.
+// LINT.IfChange(DeviceManagementStatus)
 enum DeviceManagementStatus {
   // All is good.
   DM_STATUS_SUCCESS = 0,
@@ -185,6 +190,7 @@ enum DeviceManagementStatus {
   // Service error: Org Unit enrollment limit has been exceeded.
   DM_STATUS_SERVICE_ORG_UNIT_ENROLLMENT_LIMIT_EXCEEEDED = 910
 };
+// LINT.ThenChange(//tools/metrics/histograms/metadata/enterprise/enums.xml:EnterpriseDeviceManagementStatus)
 
 // List of modes that the device can be locked into. Some IDs are skipped
 // because they have been used in the past but got deprecated and deleted.
@@ -225,6 +231,20 @@ enum ThirdPartyIdentityType {
 
 // Domain that demo mode devices are enrolled into: cros-demo-mode.com
 extern const char kDemoModeDomain[];
+
+// Test domains with pre-computed production key signatures.
+inline constexpr char kTestDomain1[] = "example.com";
+inline constexpr char kTestDomain2[] = "chromepolicytest.com";
+inline constexpr char kTestDomain3[] = "managedchrome.com";
+
+// Domains blocked from loading policies from the policy cache in Google-branded
+// builds.
+inline constexpr auto kPolicyCacheBlockedDomains =
+    std::to_array<std::string_view>({
+        kTestDomain1,
+        kTestDomain2,
+        kTestDomain3,
+    });
 
 // Indicate this device's market segment. go/cros-rlz-segments.
 // This enum should be kept in sync with MarketSegment enum in

@@ -31,7 +31,9 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_key.h"
 #include "chrome/browser/translate/chrome_translate_client.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -39,8 +41,8 @@
 #include "components/content_settings/core/common/features.h"
 #include "components/content_settings/core/common/pref_names.h"
 #include "components/metrics/content/subprocess_metrics_provider.h"
+#include "components/optimization_guide/core/delivery/model_info.h"
 #include "components/optimization_guide/core/delivery/model_util.h"
-#include "components/optimization_guide/core/delivery/test_model_info_builder.h"
 #include "components/optimization_guide/core/delivery/test_optimization_guide_model_provider.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
 #include "components/optimization_guide/proto/models.pb.h"
@@ -69,6 +71,7 @@
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "url/gurl.h"
 
 namespace permissions {
@@ -141,8 +144,6 @@ constexpr char kCpssV3InquiryDurationHistogram[] =
     "Permissions.PredictionService.InquiryDuration";
 constexpr char kPredictionServiceTimeoutHistogram[] =
     "Permissions.PredictionService.Timeout";
-constexpr char kTFLiteLibAvailableHistogram[] =
-    "Permissions.PredictionService.TFLiteLibAvailable";
 constexpr char kMSBBHistogram[] = "Permissions.PredictionService.MSBB";
 
 // AIv4 relevant histograms
@@ -229,15 +230,15 @@ class LanguageDetectionObserverFake : public LanguageDetectionObserver {
         web_contents, std::move(on_english_detected), std::move(on_fallback));
     // Prevent real OnLanguageDetected events from messing with tests.
     LanguageDetectionObserver::RemoveAsObserver();
-    init_run_loop_for_testing_.Quit();
+    init_run_loop_.Quit();
   }
 
   void RemoveAsObserver() override {}
 
-  void RunLoop() { init_run_loop_for_testing_.Run(); }
+  void RunLoop() { init_run_loop_.Run(); }
 
  private:
-  base::RunLoop init_run_loop_for_testing_;
+  base::RunLoop init_run_loop_;
 };
 
 class PredictionServiceMock : public PredictionService {
@@ -342,18 +343,20 @@ class PredictionServiceBrowserTestBase : public InProcessBrowserTest {
     mock_permission_prompt_factory_ =
         std::make_unique<MockPermissionPromptFactory>(manager);
     host_resolver()->AddRule("*", "127.0.0.1");
-    browser()->profile()->GetPrefs()->SetBoolean(prefs::kEnableNotificationCPSS,
-                                                 true);
-    browser()->profile()->GetPrefs()->SetBoolean(prefs::kEnableGeolocationCPSS,
-                                                 true);
+    browser()->GetProfile()->GetPrefs()->SetBoolean(
+        prefs::kEnableNotificationCPSS, true);
+    browser()->GetProfile()->GetPrefs()->SetBoolean(
+        prefs::kEnableGeolocationCPSS, true);
   }
 
   void TearDownOnMainThread() override {
     mock_permission_prompt_factory_.reset();
   }
 
+  void reset_bubble_factory() { mock_permission_prompt_factory_.reset(); }
+
   content::WebContents* web_contents() {
-    return browser()->tab_strip_model()->GetActiveWebContents();
+    return browser()->GetTabStripModel()->GetActiveWebContents();
   }
 
   content::RenderFrameHost* primary_main_frame() {
@@ -362,7 +365,7 @@ class PredictionServiceBrowserTestBase : public InProcessBrowserTest {
 
   PermissionRequestManager* permission_request_manager() {
     return PermissionRequestManager::FromWebContents(
-        browser()->tab_strip_model()->GetActiveWebContents());
+        browser()->GetTabStripModel()->GetActiveWebContents());
   }
 
   MockPermissionPromptFactory* bubble_factory() {
@@ -387,7 +390,7 @@ class PredictionServiceBrowserTestBase : public InProcessBrowserTest {
 
   PredictionModelHandlerProvider* model_handler_provider() {
     return PredictionModelHandlerProviderFactory::GetForBrowserContext(
-        browser()->profile());
+        browser()->GetProfile());
   }
 
   PredictionModelHandler* prediction_model_handler() {
@@ -459,7 +462,7 @@ class PredictionServiceBrowserTestBase : public InProcessBrowserTest {
  protected:
   OptimizationGuideKeyedService* opt_guide() {
     return OptimizationGuideKeyedServiceFactory::GetForProfile(
-        browser()->profile());
+        browser()->GetProfile());
   }
 
   raw_ptr<PermissionsAiv4HandlerFake> aiv4_model_handler_ = nullptr;
@@ -519,7 +522,7 @@ class PredictionServiceHoldbackBrowserTest
   void SetUpOnMainThread() override {
     PredictionServiceBrowserTestBase::SetUpOnMainThread();
 
-    browser()->profile()->GetPrefs()->SetBoolean(
+    browser()->GetProfile()->GetPrefs()->SetBoolean(
         unified_consent::prefs::kUrlKeyedAnonymizedDataCollectionEnabled, true);
   }
 };
@@ -747,10 +750,10 @@ IN_PROC_BROWSER_TEST_P(SignatureModelPredictionServiceBrowserTest,
 
   opt_guide()->OverrideTargetModelForTesting(
       kCpssV1OptTargetNotification,
-      optimization_guide::TestModelInfoBuilder()
-          .SetModelFilePath(ModelFilePath(kZeroDotFiveReturnSignatureModel))
-          .SetModelMetadata(any)
-          .Build());
+      optimization_guide::ModelInfo{
+          .model_file_path = ModelFilePath(kZeroDotFiveReturnSignatureModel),
+          .model_metadata = any,
+      });
 
   prediction_model_handler()->WaitForModelLoadForTesting();
 
@@ -829,7 +832,7 @@ class AivXModelPredictionServiceBrowserTest
     // providing it with the additional AIv4 permission relevance field. Because
     // of this we only provide those workflows to users that agreed to data
     // collection.
-    browser()->profile()->GetPrefs()->SetBoolean(
+    browser()->GetProfile()->GetPrefs()->SetBoolean(
         unified_consent::prefs::kUrlKeyedAnonymizedDataCollectionEnabled, true);
 
     // Only one model_handler can be registered for the same optimization
@@ -853,9 +856,9 @@ class AivXModelPredictionServiceBrowserTest
 
   void PushModelFileToModelExecutor(const base::FilePath& model_file_path) {
     opt_guide()->OverrideTargetModelForTesting(
-        optimization_target(), optimization_guide::TestModelInfoBuilder()
-                                   .SetModelFilePath(model_file_path)
-                                   .Build());
+        optimization_target(), optimization_guide::ModelInfo{
+                                   .model_file_path = model_file_path,
+                               });
     model_handler()->WaitForModelLoadForTesting();
   }
 
@@ -888,6 +891,12 @@ class Aiv4ModelPredictionServiceBrowserTestBase
                                               }, /*disabled_features=*/
                                               {permissions::features::
                                                    kPermissionsAIP92}) {}
+
+  Aiv4ModelPredictionServiceBrowserTestBase(
+      const std::vector<FeatureRefAndParams>& enabled_features,
+      const std::vector<FeatureRef>& disabled_features)
+      : AivXModelPredictionServiceBrowserTest(enabled_features,
+                                              disabled_features) {}
 
   void SetUpOnMainThread() override {
     AivXModelPredictionServiceBrowserTest<
@@ -1088,7 +1097,7 @@ struct Aiv4ModelFailureTestCase {
   std::string inner_text;
   SkBitmap snapshot;
   ComputeEmbeddingsStatus compute_embeddings_status;
-  std::optional<PassageEmbedderMock> passage_embedder;
+  bool has_passage_embedder;
   passage_embeddings::EmbedderMetadata embedder_metadata;
 };
 
@@ -1118,7 +1127,7 @@ INSTANTIATE_TEST_SUITE_P(
             /*snapshot=*/SkBitmap(),
             /*compute_embeddings_status=*/
             ComputeEmbeddingsStatus::kSuccess,
-            /*passage_embedder=*/PassageEmbedderMock(),
+            /*has_passage_embedder=*/true,
             /*embedder_metadata=*/
             EmbedderMetadataProviderFake::GetValidEmbedderMetadata(),
         },
@@ -1129,7 +1138,7 @@ INSTANTIATE_TEST_SUITE_P(
             /*snapshot=*/BuildBitmap(64, 64, kDefaultColor),
             /*compute_embeddings_status=*/
             ComputeEmbeddingsStatus::kSuccess,
-            /*passage_embedder=*/PassageEmbedderMock(),
+            /*has_passage_embedder=*/true,
             /*embedder_metadata=*/
             EmbedderMetadataProviderFake::GetValidEmbedderMetadata(),
         },
@@ -1140,7 +1149,7 @@ INSTANTIATE_TEST_SUITE_P(
             /*snapshot=*/BuildBitmap(64, 64, kDefaultColor),
             /*compute_embeddings_status=*/
             ComputeEmbeddingsStatus::kExecutionFailure,
-            /*passage_embedder=*/PassageEmbedderMock(),
+            /*has_passage_embedder=*/true,
             /*embedder_metadata=*/
             EmbedderMetadataProviderFake::GetValidEmbedderMetadata(),
         },
@@ -1151,7 +1160,7 @@ INSTANTIATE_TEST_SUITE_P(
             /*snapshot=*/BuildBitmap(64, 64, kDefaultColor),
             /*compute_embeddings_status=*/
             ComputeEmbeddingsStatus::kSuccess,
-            /*passage_embedder=*/std::nullopt,
+            /*has_passage_embedder=*/false,
             /*embedder_metadata=*/
             EmbedderMetadataProviderFake::GetValidEmbedderMetadata(),
         },
@@ -1162,7 +1171,7 @@ INSTANTIATE_TEST_SUITE_P(
             /*snapshot=*/BuildBitmap(64, 64, kDefaultColor),
             /*compute_embeddings_status=*/
             ComputeEmbeddingsStatus::kSuccess,
-            /*passage_embedder=*/PassageEmbedderMock(),
+            /*has_passage_embedder=*/true,
             /*embedder_metadata=*/
             EmbedderMetadataProviderFake::GetValidEmbedderMetadata(),
         },
@@ -1173,7 +1182,7 @@ INSTANTIATE_TEST_SUITE_P(
             /*snapshot=*/BuildBitmap(64, 64, kDefaultColor),
             /*compute_embeddings_status=*/
             ComputeEmbeddingsStatus::kSuccess,
-            /*passage_embedder=*/PassageEmbedderMock(),
+            /*has_passage_embedder=*/true,
             /*embedder_metadata=*/
             EmbedderMetadataProviderFake::GetInvalidEmbedderMetadata(),
         },
@@ -1194,9 +1203,8 @@ IN_PROC_BROWSER_TEST_P(Aiv4ModelFailureBrowserTest,
   set_dummy_inner_text_for_testing(GetParam().inner_text);
   std::unique_ptr<PassageEmbedderMock> passage_embedder;
 
-  if (GetParam().passage_embedder.has_value()) {
-    passage_embedder = std::make_unique<PassageEmbedderMock>(
-        GetParam().passage_embedder.value());
+  if (GetParam().has_passage_embedder) {
+    passage_embedder = std::make_unique<PassageEmbedderMock>();
     passage_embedder->set_status(GetParam().compute_embeddings_status);
     model_handler_provider()->set_passage_embedder_for_testing(
         passage_embedder.get());
@@ -1302,6 +1310,145 @@ IN_PROC_BROWSER_TEST_F(Aiv4ModelTimeoutBrowserTest,
 
   histogram_tester().ExpectUniqueSample(kPredictionServiceTimeoutHistogram,
                                         false, 1);
+
+  // Avoid dangling raw_ptr warning:
+  model_handler_provider()->set_passage_embedder_for_testing(nullptr);
+}
+
+// Regression test for dangling RFH/RWHV pointers in the AIv4 prediction
+// pipeline when cross-origin navigation occurs during passage embeddings
+// computation. The test holds the embeddings callback via
+// DelayedPassageEmbedderMock, navigates cross-origin to destroy the
+// original RFH/RWHV, then releases the callback to verify no crash.
+// Test fixture for verifying that cross-origin navigation during the
+// AIv4 async chain does not crash due to dangling pointers or stale
+// callbacks. Extends the standard AIv4 test base but replaces the
+// passage embedder with a DelayedPassageEmbedderMock to hold the
+// async chain at the embeddings step.
+class Aiv4DanglingPtrOnNavigationBrowserTest
+    : public Aiv4ModelPredictionServiceBrowserTestBase {
+ public:
+  Aiv4DanglingPtrOnNavigationBrowserTest() = default;
+
+  void SetUpOnMainThread() override {
+    Aiv4ModelPredictionServiceBrowserTestBase::SetUpOnMainThread();
+
+    delayed_passage_embedder_.set_status(
+        passage_embeddings::ComputeEmbeddingsStatus::kSuccess);
+
+    model_handler_provider()->set_passage_embedder_for_testing(
+        &delayed_passage_embedder_);
+
+    auto language_detection_observer =
+        std::make_unique<LanguageDetectionObserverFake>();
+    language_detection_observer_ = language_detection_observer.get();
+    permissions_ai_ui_selector()->set_language_detection_observer_for_testing(
+        std::move(language_detection_observer));
+
+    set_dummy_inner_text_for_testing();
+    set_dummy_screenshot_for_testing();
+  }
+
+  void TearDownOnMainThread() override {
+    model_handler_provider()->set_passage_embedder_for_testing(nullptr);
+    language_detection_observer_ = nullptr;
+    Aiv4ModelPredictionServiceBrowserTestBase::TearDownOnMainThread();
+  }
+
+  void WaitForModelExecutionIfNecessary() override {
+    // This test will not start any model execution.
+    // Do NOT fast-forward time or wait for model execution.
+    // We want the chain to stay alive (held at embeddings step) so
+    // we can navigate before it completes.
+  }
+
+ protected:
+  DelayedPassageEmbedderMock delayed_passage_embedder_;
+  raw_ptr<LanguageDetectionObserverFake> language_detection_observer_;
+};
+
+IN_PROC_BROWSER_TEST_F(Aiv4DanglingPtrOnNavigationBrowserTest,
+                       CrossOriginNavigationDuringEmbeddingsDoesNotCrash) {
+  ASSERT_TRUE(aiv4_model_handler());
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  PushModelFileToModelExecutor(ModelFilePath(kOneReturnAiv4Model));
+
+  GeneratePredictionsResponse prediction_service_response =
+      BuildPredictionServiceResponse(kLikelihoodVeryUnlikely);
+  EXPECT_CALL(prediction_service(), StartLookup(_, _, _))
+      .WillRepeatedly(WithArg<2>(
+          [&](PredictionService::LookupResponseCallback response_callback) {
+            std::move(response_callback)
+                .Run(/*lookup_successful=*/true,
+                     /*response_from_cache=*/false,
+                     prediction_service_response);
+          }));
+
+  // Step 1: Navigate to origin A and trigger a permission request.
+  GURL url_a = embedded_test_server()->GetURL("origin-a.test", "/title1.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url_a));
+  SetTranslateSourceLanguage("en");
+
+  auto* manager = permission_request_manager();
+  auto req = std::make_unique<MockPermissionRequest>(
+      request_type(), PermissionRequestGestureType::GESTURE);
+  manager->AddRequest(primary_main_frame(), std::move(req));
+
+  // Step 2: Wait for language detection to complete.
+  language_detection_observer_->RunLoop();
+  // Let the chain reach the passage embeddings step (inner text
+  // extraction completes synchronously via test override).
+  delayed_passage_embedder_.WaitForEmbedderToBeTriggered();
+
+  if (language_detection_observer_->WaitingForLanguageDetection()) {
+    translate::LanguageDetectionDetails details;
+    details.adopted_language = "en";
+    language_detection_observer_->OnLanguageDetermined(details);
+  }
+
+  // Step 3: Navigate cross-origin while embeddings are pending.
+  // This destroys origin A's RFH and RWHV, and triggers Cancel()
+  // via PermissionRequestManager.
+  GURL url_b = embedded_test_server()->GetURL("origin-b.test", "/title2.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url_b));
+
+  // Step 4: Release the embeddings callback.
+  // Weak ptrs invalidated by Cancel(), callback is no-op.
+  delayed_passage_embedder_.ReleaseCallback();
+
+  // Avoid dangling raw_ptr warning:
+  model_handler_provider()->set_passage_embedder_for_testing(nullptr);
+}
+
+IN_PROC_BROWSER_TEST_F(Aiv4DanglingPtrOnNavigationBrowserTest,
+                       DanglingPointerOnRendererCrash) {
+  ASSERT_TRUE(aiv4_model_handler());
+  ASSERT_TRUE(embedded_test_server()->Start());
+  PushModelFileToModelExecutor(ModelFilePath(kOneReturnAiv4Model));
+
+  auto* manager = permission_request_manager();
+  GURL url = embedded_test_server()->GetURL("a.com", "/title1.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+  SetTranslateSourceLanguage("en");
+
+  auto req = std::make_unique<MockPermissionRequest>(
+      request_type(), PermissionRequestGestureType::GESTURE);
+  manager->AddRequest(primary_main_frame(), std::move(req));
+
+  delayed_passage_embedder_.WaitForEmbedderToBeTriggered();
+  // The AI UI selector is now waiting on the passage embedder.
+  // Crash the renderer to destroy the RenderWidgetHostView and RenderFrameHost
+  // without notifying the PermissionRequestManager.
+  content::RenderProcessHost* process = primary_main_frame()->GetProcess();
+  content::RenderProcessHostWatcher crash_observer(
+      process, content::RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
+  process->Shutdown(0);
+  crash_observer.Wait();
+
+  // This will finish the stalled passage embeddings task.
+  // It shouldn't crash here, and it will try to call TakeSnapshot.
+  delayed_passage_embedder_.ReleaseCallback();
 
   // Avoid dangling raw_ptr warning:
   model_handler_provider()->set_passage_embedder_for_testing(nullptr);
@@ -1442,8 +1589,6 @@ IN_PROC_BROWSER_TEST_P(Aiv4ModelPredictionServiceBrowserTest,
       /*sample=*/true, /*expected_count=*/
       test_case.success_count_model_execution);
 
-  histogram_tester().ExpectBucketCount(kTFLiteLibAvailableHistogram,
-                                       /*sample=*/true, /*expected_count=*/1);
   histogram_tester().ExpectBucketCount(kMSBBHistogram,
                                        /*sample=*/true, /*expected_count=*/1);
 
@@ -1546,7 +1691,7 @@ class PredictionServiceAIP92BrowserTest
 
   void SetUpOnMainThread() override {
     PredictionServiceBrowserTestBase::SetUpOnMainThread();
-    browser()->profile()->GetPrefs()->SetBoolean(
+    browser()->GetProfile()->GetPrefs()->SetBoolean(
         unified_consent::prefs::kUrlKeyedAnonymizedDataCollectionEnabled, true);
   }
 };
@@ -1605,17 +1750,133 @@ IN_PROC_BROWSER_TEST_P(PredictionServiceAIP92BrowserTest, TestAIP92Workflow) {
                                         false, 1);
 }
 
+// ---------------------------------------------------------------------------
+// --------- Prediction Service AILikelihoodOrRelevance --------------------
+// ---------------------------------------------------------------------------
+struct PredictionServiceAILikelihoodOrRelevanceTestCase {
+  std::string test_name;
+  bool feature_enabled;
+  std::string_view model_name;
+  PermissionRequestRelevance expected_relevance;
+  PermissionUiSelector::PredictionGrantLikelihood prediction_service_likelihood;
+  bool should_expect_quiet_ui;
+};
+
+class PredictionServiceAILikelihoodOrRelevanceBrowserTest
+    : public Aiv4ModelPredictionServiceBrowserTestBase,
+      public testing::WithParamInterface<
+          PredictionServiceAILikelihoodOrRelevanceTestCase> {
+ public:
+  PredictionServiceAILikelihoodOrRelevanceBrowserTest()
+      : Aiv4ModelPredictionServiceBrowserTestBase(
+            /*enabled_features=*/GetParam().feature_enabled
+                ? std::vector<
+                      FeatureRefAndParams>{{permissions::features::
+                                                kPermissionsAIv4,
+                                            {}},
+                                           {permissions::features::
+                                                kPermissionsAILikelihoodOrRelevance,
+                                            {}},
+                                           CONFIGURE_NO_HOLDBACK_CHANCE}
+                : std::vector<
+                      FeatureRefAndParams>{{permissions::features::
+                                                kPermissionsAIv4,
+                                            {}},
+                                           CONFIGURE_NO_HOLDBACK_CHANCE},
+            /*disabled_features=*/GetParam().feature_enabled
+                ? std::vector<
+                      FeatureRef>{permissions::features::kPermissionsAIP92}
+                : std::vector<FeatureRef>{
+                      permissions::features::kPermissionsAIP92,
+                      permissions::features::
+                          kPermissionsAILikelihoodOrRelevance}) {}
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    PredictionServiceAILikelihoodOrRelevanceTest,
+    PredictionServiceAILikelihoodOrRelevanceBrowserTest,
+    ValuesIn<PredictionServiceAILikelihoodOrRelevanceTestCase>({
+        {/*test_name=*/"FeatureEnabled_VeryLowRelevance_LikelyPrediction",
+         /*feature_enabled=*/true,
+         /*model_name=*/kZeroReturnAiv4Model,
+         /*expected_relevance=*/PermissionRequestRelevance::kVeryLow,
+         /*prediction_service_likelihood=*/kLikelihoodLikely,
+         /*should_expect_quiet_ui=*/true},
+        {/*test_name=*/"FeatureEnabled_VeryHighRelevance_LikelyPrediction",
+         /*feature_enabled=*/true,
+         /*model_name=*/kOneReturnAiv4Model,
+         /*expected_relevance=*/PermissionRequestRelevance::kVeryHigh,
+         /*prediction_service_likelihood=*/kLikelihoodLikely,
+         /*should_expect_quiet_ui=*/false},
+        {/*test_name=*/"FeatureEnabled_VeryHighRelevance_UnlikelyPrediction",
+         /*feature_enabled=*/true,
+         /*model_name=*/kOneReturnAiv4Model,
+         /*expected_relevance=*/PermissionRequestRelevance::kVeryHigh,
+         /*prediction_service_likelihood=*/kLikelihoodUnlikely,
+         /*should_expect_quiet_ui=*/true},
+        {/*test_name=*/"FeatureEnabled_VeryHighRelevance_"
+                       "VeryUnlikelyPrediction",
+         /*feature_enabled=*/true,
+         /*model_name=*/kOneReturnAiv4Model,
+         /*expected_relevance=*/PermissionRequestRelevance::kVeryHigh,
+         /*prediction_service_likelihood=*/kLikelihoodVeryUnlikely,
+         /*should_expect_quiet_ui=*/true},
+        {/*test_name=*/"FeatureDisabled_VeryLowRelevance_LikelyPrediction",
+         /*feature_enabled=*/false,
+         /*model_name=*/kZeroReturnAiv4Model,
+         /*expected_relevance=*/PermissionRequestRelevance::kVeryLow,
+         /*prediction_service_likelihood=*/kLikelihoodLikely,
+         /*should_expect_quiet_ui=*/false},
+    }),
+    /*name_generator=*/
+    [](const testing::TestParamInfo<
+        PredictionServiceAILikelihoodOrRelevanceBrowserTest::ParamType>& info) {
+      return info.param.test_name;
+    });
+
+IN_PROC_BROWSER_TEST_P(PredictionServiceAILikelihoodOrRelevanceBrowserTest,
+                       TestAILikelihoodOrRelevanceWorkflow) {
+  ASSERT_TRUE(aiv4_model_handler());
+
+  PushModelFileToModelExecutor(ModelFilePath(GetParam().model_name));
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  set_dummy_screenshot_for_testing();
+  set_dummy_inner_text_for_testing();
+
+  GeneratePredictionsResponse prediction_service_response =
+      BuildPredictionServiceResponse(GetParam().prediction_service_likelihood);
+
+  PredictionRequestFeatures expected_features =
+      BuildRequestFeatures(request_type(), ExperimentId::kAiV4ExperimentId,
+                           GetParam().expected_relevance);
+  EXPECT_CALL(prediction_service(),
+              StartLookup(PredictionRequestFeatureEq(expected_features), _, _))
+      .WillOnce(WithArg<2>(
+          [&](PredictionService::LookupResponseCallback response_callback) {
+            std::move(response_callback)
+                .Run(/*lookup_successful=*/true,
+                     /*response_from_cache=*/true, prediction_service_response);
+          }));
+
+  TriggerPromptAndVerifyUi(/*test_url=*/"test.a", PermissionAction::DISMISSED,
+                           GetParam().should_expect_quiet_ui,
+                           GetParam().expected_relevance,
+                           GetParam().prediction_service_likelihood);
+
+  histogram_tester().ExpectUniqueSample(kPredictionServiceTimeoutHistogram,
+                                        false, 1);
+}
+
 struct PredictionServiceGeolocationAccuracyTestCase {
   PermissionPrediction::GeolocationPrediction::Accuracy response_accuracy;
   GeolocationAccuracy expected_accuracy;
 };
 
-class PredictionServiceGeolocationAccuracyBrowserTest
-    : public PredictionServiceBrowserTestBase,
-      public testing::WithParamInterface<
-          PredictionServiceGeolocationAccuracyTestCase> {
+class PredictionServiceGeolocationAccuracyBrowserTestBase
+    : public PredictionServiceBrowserTestBase {
  public:
-  PredictionServiceGeolocationAccuracyBrowserTest()
+  PredictionServiceGeolocationAccuracyBrowserTestBase()
       : PredictionServiceBrowserTestBase(
             /*enabled_features=*/
             {{permissions::features::kPermissionPredictionsV2, {}},
@@ -1625,7 +1886,7 @@ class PredictionServiceGeolocationAccuracyBrowserTest
 
   void SetUpOnMainThread() override {
     PredictionServiceBrowserTestBase::SetUpOnMainThread();
-    browser()->profile()->GetPrefs()->SetBoolean(
+    browser()->GetProfile()->GetPrefs()->SetBoolean(
         unified_consent::prefs::kUrlKeyedAnonymizedDataCollectionEnabled, true);
   }
 
@@ -1633,6 +1894,11 @@ class PredictionServiceGeolocationAccuracyBrowserTest
     return RequestType::kGeolocation;
   }
 };
+
+class PredictionServiceGeolocationAccuracyBrowserTest
+    : public PredictionServiceGeolocationAccuracyBrowserTestBase,
+      public testing::WithParamInterface<
+          PredictionServiceGeolocationAccuracyTestCase> {};
 
 IN_PROC_BROWSER_TEST_P(PredictionServiceGeolocationAccuracyBrowserTest,
                        UseGeolocationAccuracyFromResponse) {
@@ -1678,6 +1944,55 @@ IN_PROC_BROWSER_TEST_P(PredictionServiceGeolocationAccuracyBrowserTest,
       static_cast<int64_t>(GetParam().expected_accuracy));
 }
 
+// Regression test for crbug.com/548056474.
+IN_PROC_BROWSER_TEST_F(
+    PredictionServiceGeolocationAccuracyBrowserTestBase,
+    WebContentsDestroyedWhilePredictionInFlightDoesNotCrash) {
+  // Reset the mock prompt factory so the test uses the production prompt path
+  // and avoids holding a dangling pointer when tab 0 is closed.
+  reset_bubble_factory();
+  permission_request_manager()->set_view_factory_for_testing(
+      base::BindRepeating(&PermissionPrompt::Create));
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  // Open a new foreground tab before starting so closing the test tab does not
+  // close the last tab and shut down the browser.
+  ui_test_utils::NavigateToURLWithDisposition(
+      browser(), GURL(url::kAboutBlankURL),
+      ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
+
+  // Switch back to the first tab to run the test.
+  browser()->GetTabStripModel()->ActivateTabAt(/*index=*/0);
+
+  PredictionRequestFeatures expected_features = BuildRequestFeatures(
+      RequestType::kGeolocation, ExperimentId::kNoExperimentId,
+      PermissionRequestRelevance::kUnspecified);
+
+  base::RunLoop run_loop;
+  EXPECT_CALL(prediction_service(),
+              StartLookup(PredictionRequestFeatureEq(expected_features), _, _))
+      .WillOnce(WithArg<2>(
+          [&](PredictionService::LookupResponseCallback response_callback) {
+            run_loop.Quit();
+          }));
+
+  GURL url = embedded_test_server()->GetURL("test.a", "/title1.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+
+  auto req = std::make_unique<MockPermissionRequest>(
+      request_type(), PermissionRequestGestureType::GESTURE);
+  permission_request_manager()->AddRequest(primary_main_frame(),
+                                           std::move(req));
+
+  run_loop.Run();
+
+  // Close the tab while the prediction lookup is still in flight.
+  browser()->GetTabStripModel()->CloseWebContentsAt(
+      /*index=*/0, TabCloseTypes::CLOSE_USER_GESTURE);
+}
+
 INSTANTIATE_TEST_SUITE_P(
     GeolocationAccuracy,
     PredictionServiceGeolocationAccuracyBrowserTest,
@@ -1718,10 +2033,10 @@ class Aiv4ModelMultiplePassagesBrowserTest
 
     opt_guide()->OverrideTargetModelForTesting(
         optimization_target(),
-        optimization_guide::TestModelInfoBuilder()
-            .SetModelFilePath(ModelFilePath(kOneReturnAiv4Model))
-            .SetModelMetadata(any)
-            .Build());
+        optimization_guide::ModelInfo{
+            .model_file_path = ModelFilePath(kOneReturnAiv4Model),
+            .model_metadata = any,
+        });
     model_handler()->WaitForModelLoadForTesting();
   }
 

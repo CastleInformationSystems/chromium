@@ -4,25 +4,22 @@
 
 #include "ash/utility/layer_util.h"
 
-#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/memory/scoped_refptr.h"
 #include "components/viz/common/frame_sinks/copy_output_request.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "gpu/command_buffer/client/client_shared_image.h"
-#include "third_party/khronos/GLES2/gl2.h"
-#include "ui/compositor/layer.h"
+#include "third_party/angle/include/GLES2/gl2.h"
+#include "ui/compositor/layer_solid_color.h"
+#include "ui/compositor/layer_with_external_texture.h"
 #include "ui/gfx/geometry/size.h"
 
 namespace ash {
 namespace {
 
-BASE_FEATURE(kAshAlwaysUseColorSpaceFromSharedImage,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
 void CopyCopyOutputResultToLayer(
     std::unique_ptr<viz::CopyOutputResult> copy_result,
-    ui::Layer* target_layer) {
+    ui::LayerWithExternalTexture* target_layer) {
   DCHECK(!copy_result->IsEmpty());
   DCHECK_EQ(copy_result->format(), viz::CopyOutputResult::Format::RGBA);
   DCHECK_EQ(copy_result->destination(),
@@ -30,14 +27,10 @@ void CopyCopyOutputResultToLayer(
 
   scoped_refptr<gpu::ClientSharedImage> shared_image =
       copy_result->GetSharedImage();
-  viz::TransferableResource::MetadataOverride overrides;
-  if (!base::FeatureList::IsEnabled(kAshAlwaysUseColorSpaceFromSharedImage)) {
-    overrides.color_space = gfx::ColorSpace();
-  }
   viz::TransferableResource transferable_resource =
       viz::TransferableResource::Make(
           shared_image, viz::TransferableResource::ResourceSource::kUI,
-          gpu::SyncToken(), overrides);
+          gpu::SyncToken());
   viz::ReleaseCallback release_callback =
       copy_result->TakeSharedImageOwnership();
   DCHECK(release_callback);
@@ -70,7 +63,7 @@ void CopyToLayerOnCopyRequestFinished(
   if (!copy_result || copy_result->IsEmpty())
     return;
 
-  ui::Layer* layer = nullptr;
+  ui::LayerWithExternalTexture* layer = nullptr;
   std::move(get_target_layer_callback).Run(&layer);
   if (!layer)
     return;
@@ -80,10 +73,10 @@ void CopyToLayerOnCopyRequestFinished(
 
 }  // namespace
 
-std::unique_ptr<ui::Layer> CreateLayerFromCopyOutputResult(
+std::unique_ptr<ui::LayerWithExternalTexture> CreateLayerFromCopyOutputResult(
     std::unique_ptr<viz::CopyOutputResult> copy_result,
     const gfx::Size& layer_size) {
-  auto copy_layer = std::make_unique<ui::Layer>(ui::LAYER_SOLID_COLOR);
+  auto copy_layer = std::make_unique<ui::LayerWithExternalTexture>();
   copy_layer->SetBounds(gfx::Rect(layer_size));
   CopyCopyOutputResultToLayer(std::move(copy_result), copy_layer.get());
   return copy_layer;

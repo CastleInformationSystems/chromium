@@ -4,14 +4,15 @@
 
 #include "chrome/browser/ui/webui/signin/ash/inline_login_handler_impl.h"
 
-#include <optional>
+#include <vector>
 
 #include "ash/constants/ash_features.h"
+#include "base/check.h"
 #include "base/functional/bind.h"
 #include "base/run_loop.h"
 #include "base/scoped_observation.h"
-#include "base/test/bind.h"
 #include "base/test/gmock_callback_support.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "base/values.h"
@@ -22,24 +23,28 @@
 #include "chrome/browser/ash/test/regular_logged_in_browser_test_mixin.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part.h"
+#include "chrome/browser/global_features.h"
 #include "chrome/browser/policy/profile_policy_connector.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
 #include "chrome/browser/signin/signin_promo.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/webui/ash/edu_coexistence/edu_coexistence_login_handler.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chromeos/ash/components/account_manager/account_manager_factory.h"
 #include "components/account_manager_core/account_manager_facade.h"
+#include "components/account_manager_core/chromeos/account_manager.h"
 #include "components/account_manager_core/mock_account_manager_facade.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
 #include "components/signin/public/identity_manager/primary_account_mutator.h"
 #include "components/supervised_user/core/common/pref_names.h"
 #include "components/supervised_user/core/common/supervised_user_constants.h"
 #include "components/user_manager/known_user.h"
-#include "components/user_manager/user_manager.h"
 #include "components/user_manager/user_type.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
@@ -58,6 +63,7 @@ using testing::IsEmpty;
 using testing::IsNull;
 using testing::Ne;
 using testing::Not;
+using testing::UnorderedElementsAre;
 
 namespace ash {
 
@@ -68,9 +74,13 @@ constexpr char kPasswordKey[] = "password";
 constexpr char kGaiaIdKey[] = "gaiaId";
 constexpr char kIsAvailableInArcKey[] = "isAvailableInArc";
 constexpr char kSecondaryAccount1Email[] = "secondary1@gmail.com";
+constexpr char kSecondaryAccount2Email[] = "secondary2@gmail.com";
 constexpr char kSecondaryAccountOAuthCode[] = "fake_oauth_code";
 constexpr char kSecondaryAccountRefreshToken[] = "fake_refresh_token";
 constexpr char kCompleteLoginMessage[] = "completeLogin";
+constexpr char kGetAccountsMessage[] = "getAccounts";
+constexpr char kGetAccountsNotAvailableInArcMessage[] =
+    "getAccountsNotAvailableInArc";
 constexpr char kGetDeviceIdMessage[] = "getDeviceId";
 constexpr char kHandleFunctionName[] = "handleFunctionName";
 constexpr char kConsentLoggedCallback[] = "consent-logged-callback";
@@ -121,6 +131,19 @@ base::Value GetCompleteLoginArgs(const std::string& email) {
            base::Value(signin::GetTestGaiaIdForEmail(email).ToString()));
   dict.Set(kIsAvailableInArcKey, base::Value(true));
   return base::Value(std::move(dict));
+}
+
+account_manager::Account CreateGaiaAccount(const AccountInfo& account_info) {
+  return {account_manager::AccountKey::FromGaiaId(account_info.GetGaiaId()),
+          std::string(account_info.GetEmail())};
+}
+
+bool IsAccountAvailableInArc(AccountAppsAvailability* account_apps_availability,
+                             const account_manager::Account& account) {
+  base::test::TestFuture<const base::flat_set<account_manager::Account>&>
+      future;
+  account_apps_availability->GetAccountsAvailableInArc(future.GetCallback());
+  return future.Get().contains(account);
 }
 
 MATCHER_P(AccountEmailEq, expected_email, "") {
@@ -240,8 +263,11 @@ class InlineLoginHandlerTest
       profile()->GetPrefs()->SetString(prefs::kSupervisedUserId,
                                        supervised_user::kChildAccountSUID);
       // This is required for Child users, otherwise an account cannot be added.
-      edu_handler_ =
-          std::make_unique<EduCoexistenceLoginHandler>(base::DoNothing());
+      edu_handler_ = std::make_unique<EduCoexistenceLoginHandler>(
+          g_browser_process->GetFeatures()->application_locale_storage(),
+          identity_test_env_profile_adaptor_->identity_test_env()
+              ->identity_manager(),
+          base::DoNothing());
       edu_handler_->set_web_ui_for_test(web_ui());
       edu_handler_->RegisterMessages();
     }
@@ -254,7 +280,7 @@ class InlineLoginHandlerTest
     auto url = GaiaUrls::GetInstance()->gaia_url();
     auto cookie_obj = net::CanonicalCookie::CreateForTesting(
         url, std::string("oauth_code=") + kSecondaryAccountOAuthCode,
-        base::Time::Now());
+        base::Time::Now(), net::CookieSourceType::kOther);
     content::StoragePartition* partition =
         signin::GetSigninPartition(web_contents()->GetBrowserContext());
     base::test::TestFuture<net::CookieAccessResult> future;
@@ -313,6 +339,49 @@ class InlineLoginHandlerTest
     handler_->SetExtraInitParams(dict);
   }
 
+  bool AccountManagerHasAccount(const std::string& email) {
+    base::test::TestFuture<const std::vector<::account_manager::Account>&>
+        future;
+    account_manager()->GetAccounts(future.GetCallback());
+    const std::vector<::account_manager::Account>& accounts = future.Get();
+    return std::ranges::any_of(
+        accounts, [&email](const account_manager::Account& account) {
+          return gaia::AreEmailsSame(account.raw_email, email);
+        });
+  }
+
+  AccountInfo AddSecondaryAccountToIdentityManagerAndAccountManager(
+      const std::string& email) {
+    AccountInfo account = identity_test_env()->MakeAccountAvailable(email);
+    account_manager()->UpsertAccount(
+        account_manager::AccountKey::FromGaiaId(account.GetGaiaId()),
+        std::string(account.GetEmail()),
+        account_manager::AccountManager::kInvalidToken);
+    CHECK(AccountManagerHasAccount(email));
+    return account;
+  }
+
+  const content::TestWebUI::CallData& SendMessageAndGetResponse(
+      const std::string& message,
+      const std::string& callback_id) {
+    const size_t call_data_count_before_call = web_ui()->call_data().size();
+
+    base::ListValue args;
+    args.Append(callback_id);
+    web_ui()->HandleReceivedMessage(message, args);
+    CHECK(base::test::RunUntil([&]() {
+      return web_ui()->call_data().size() > call_data_count_before_call;
+    }));
+
+    CHECK_EQ(call_data_count_before_call + 1u, web_ui()->call_data().size());
+    const content::TestWebUI::CallData& call_data =
+        *web_ui()->call_data()[call_data_count_before_call];
+    CHECK_EQ("cr.webUIResponse", call_data.function_name());
+    CHECK_EQ(callback_id, call_data.arg1()->GetString());
+    CHECK(call_data.arg2()->GetBool());
+    return call_data;
+  }
+
   std::string GetDeviceIdFromWebview() {
     // Call "getDeviceId".
     base::ListValue args;
@@ -334,19 +403,28 @@ class InlineLoginHandlerTest
   DeviceAccountInfo GetDeviceAccountInfo() const { return GetParam(); }
 
   content::WebContents* web_contents() {
-    return browser()->tab_strip_model()->GetActiveWebContents();
+    return browser()->GetTabStripModel()->GetActiveWebContents();
   }
 
-  Profile* profile() { return browser()->profile(); }
+  Profile* profile() { return browser()->GetProfile(); }
 
   content::TestWebUI* web_ui() { return &web_ui_; }
+
+  account_manager::AccountManager* account_manager() {
+    auto* account_manager = AccountManagerFactory::Get()->GetAccountManager(
+        profile()->GetPath().value());
+    CHECK(account_manager);
+    return account_manager;
+  }
 
   signin::IdentityTestEnvironment* identity_test_env() {
     return identity_test_env_profile_adaptor_->identity_test_env();
   }
 
   const AccountId& primary_account_id() {
-    return user_manager::UserManager::Get()->GetPrimaryUser()->GetAccountId();
+    return session_manager::SessionManager::Get()
+        ->GetPrimarySession()
+        ->account_id();
   }
 
  private:
@@ -408,6 +486,60 @@ IN_PROC_BROWSER_TEST_P(InlineLoginHandlerTest, PrimaryReauthenticationSuccess) {
               OnAccountUpserted(AccountEmailEq(GetDeviceAccountInfo().email)))
       .WillOnce(base::test::RunOnceClosure(future.GetCallback()));
   EXPECT_TRUE(future.Wait());
+}
+
+IN_PROC_BROWSER_TEST_P(InlineLoginHandlerTest,
+                       GetAccountsInSessionReturnsSessionAccounts) {
+  AddSecondaryAccountToIdentityManagerAndAccountManager(
+      kSecondaryAccount1Email);
+
+  const content::TestWebUI::CallData& call_data =
+      SendMessageAndGetResponse(kGetAccountsMessage, kHandleFunctionName);
+
+  std::vector<std::string> actual_emails;
+  for (const base::Value& value : call_data.arg3()->GetList()) {
+    actual_emails.push_back(value.GetString());
+  }
+
+  EXPECT_THAT(actual_emails, UnorderedElementsAre(GetDeviceAccountInfo().email,
+                                                  kSecondaryAccount1Email));
+}
+
+IN_PROC_BROWSER_TEST_P(InlineLoginHandlerTest,
+                       GetAccountsNotAvailableInArcFiltersArcAccounts) {
+  const AccountInfo secondary_account_1 =
+      AddSecondaryAccountToIdentityManagerAndAccountManager(
+          kSecondaryAccount1Email);
+  const AccountInfo secondary_account_2 =
+      AddSecondaryAccountToIdentityManagerAndAccountManager(
+          kSecondaryAccount2Email);
+
+  AccountAppsAvailability* account_apps_availability =
+      AccountAppsAvailabilityFactory::GetForProfile(profile());
+  ASSERT_TRUE(account_apps_availability);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return account_apps_availability->IsInitialized(); }));
+
+  account_apps_availability->SetIsAccountAvailableInArc(
+      CreateGaiaAccount(secondary_account_1), /*is_available=*/false);
+  EXPECT_FALSE(IsAccountAvailableInArc(account_apps_availability,
+                                       CreateGaiaAccount(secondary_account_1)));
+  account_apps_availability->SetIsAccountAvailableInArc(
+      CreateGaiaAccount(secondary_account_2), /*is_available=*/true);
+  EXPECT_TRUE(IsAccountAvailableInArc(account_apps_availability,
+                                      CreateGaiaAccount(secondary_account_2)));
+
+  const content::TestWebUI::CallData& call_data = SendMessageAndGetResponse(
+      kGetAccountsNotAvailableInArcMessage, kHandleFunctionName);
+
+  std::vector<std::string> actual_emails;
+  for (const base::Value& value : call_data.arg3()->GetList()) {
+    const std::string* email = value.GetDict().FindString(kEmailKey);
+    ASSERT_TRUE(email);
+    actual_emails.push_back(*email);
+  }
+
+  EXPECT_THAT(actual_emails, UnorderedElementsAre(kSecondaryAccount1Email));
 }
 
 IN_PROC_BROWSER_TEST_P(InlineLoginHandlerTest,

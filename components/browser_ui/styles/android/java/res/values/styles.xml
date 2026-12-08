@@ -59,11 +59,21 @@ found in the LICENSE file.
         <item name="android:textAppearance">@style/TextAppearance.TextLarge.Primary</item>
     </style>
     <style name="Widget.BrowserUI.SpinnerDropDownItemStyle" parent="Widget.AppCompat.DropDownItem.Spinner">
-        <item name="android:textAppearance">@style/TextAppearance.TextLarge.Primary</item>
+        <item name="android:textAppearance">@style/TextAppearance.DensityAdaptive.TextLarge.Primary</item>
+        <item name="android:minHeight">?attr/listItemHeight</item>
+        <item name="android:paddingStart">@dimen/overflow_menu_item_lateral_padding</item>
+        <item name="android:paddingEnd">@dimen/overflow_menu_item_lateral_padding</item>
+        <item name="android:gravity">center_vertical</item>
+    </style>
+
+    <!-- Theme overlay that hides elevation shadows. -->
+    <style name="ThemeOverlay.BrowserUI.NoElevationShadow" parent="">
+        <item name="android:outlineAmbientShadowColor">@android:color/transparent</item>
+        <item name="android:outlineSpotShadowColor">@android:color/transparent</item>
     </style>
 
     <!-- Basic theme for an overflow menu displayed in Chrome. -->
-    <style name="Base.OverflowMenuThemeOverlay" parent="">
+    <style name="Base.OverflowMenuThemeOverlay" parent="ThemeOverlay.BrowserUI.NoElevationShadow">
         <item name="android:popupMenuStyle">@android:style/Widget.Material.PopupMenu</item>
         <item name="android:popupBackground">@null</item>
         <item name="android:colorControlHighlight">@color/control_highlight_color</item>
@@ -87,12 +97,15 @@ found in the LICENSE file.
 
     <!-- Styled to match BlackHeadline but setup to override values in the app compat parent theme.
          Note that the fontFamily doesn't get applied on older versions of Android.
-         See https://crbug.com/918697.-->
+         See https://crbug.com/918697.
+         Despite the name, this style descends from an AppCompat parent rather than from
+         TextAppearance, so it has to repeat the font feature settings explicitly. -->
     <style name="TextAppearance.AlertDialogTitleStyle"
         parent="RtlOverlay.DialogWindowTitle.AppCompat">
         <item name="android:textColor">@color/default_text_color_list</item>
         <item name="android:textSize">@dimen/headline_size</item>
         <item name="android:fontFamily">@font/accent_font</item>
+        <item name="android:fontFeatureSettings">@string/default_font_feature_settings</item>
         <item name="android:textStyle">normal</item>
     </style>
 
@@ -116,39 +129,19 @@ found in the LICENSE file.
         <item name="android:indeterminateTint">@macro/default_icon_color_accent1</item>
     </style>
 
-    <!-- TODO(crbug.com/419879223): Move closer to the app menu code once we don't need to apply these using themes. -->
-    <!-- App menu styles. -->
-    <!-- Styling for an app menu item row. -->
-    <style name="AppMenuItem">
-        <item name="android:paddingStart">16dp</item>
-        <item name="android:paddingEnd">16dp</item>
+    <!-- Styling for a generic overflow menu item row. -->
+    <style name="OverflowMenuItem">
+        <item name="android:paddingStart">@dimen/overflow_menu_item_lateral_padding</item>
+        <item name="android:paddingEnd">@dimen/overflow_menu_item_lateral_padding</item>
         <item name="android:background">?attr/listChoiceBackgroundIndicator</item>
     </style>
 
-    <!-- Styling for an icon in an app menu icon row. -->
-    <style name="OverflowMenuButton" parent="Widget.Material3Expressive.Button.IconButton.Standard">
-        <!-- Perfect square. -->
-        <item name="android:layout_width">?android:attr/listPreferredItemHeightSmall</item>
-        <item name="android:layout_height">?android:attr/listPreferredItemHeightSmall</item>
-        <!-- Position the button at the center within the wrapper. -->
-        <item name="android:layout_gravity">center</item>
-        <!-- Ensure each button's content block (text + icon) is centered
-        vertically and horizontally within each cell. -->
-        <item name="android:gravity">center</item>
-        <!-- Place each button at the start of its content block (text + icon),
-         which is already centered within its own cell. -->
-        <item name="iconGravity">textStart</item>
-        <item name="rippleColor">?attr/globalTextButtonRippleColor</item>
-        <item name="iconSize">24dp</item>
-        <item name="iconTint">@color/default_icon_color_tint_list</item>
-        <item name="iconPadding">0dp</item>
-    </style>
-
-    <!-- Expressive styling for an icon in an app menu icon row. -->
-    <style name="OverflowMenuButton.Expressive" parent="Widget.Material3Expressive.Button.IconButton.Tonal">
+    <!-- Expressive styling for an icon in an overflow menu icon row. -->
+    <style name="OverflowMenuButton" parent="Widget.Material3Expressive.Button.IconButton.Tonal">
         <item name="materialSizeOverlay">?attr/iconRowButtonSizeOverlay</item>
         <item name="backgroundTint">@color/tonal_button_bg_list</item>
         <item name="iconTint">@color/tonal_button_icon_tint_list</item>
+        <item name="shapeAppearance">@xml/expressive_button_shape_state_list</item>
     </style>
 
     <style name="SizeOverlay.BrowserUI.IconRowButton" parent="SizeOverlay.Material3Expressive.Button.IconButton.Small">
@@ -217,7 +210,15 @@ found in the LICENSE file.
     </style>
 
     <!-- Primary text styles -->
+    <style name="TextAppearance.HeadlineLargeThick.Primary">
+        <item name="android:textColor">@color/default_text_color_list</item>
+    </style>
+
     <style name="TextAppearance.Headline.Primary">
+        <item name="android:textColor">@color/default_text_color_list</item>
+    </style>
+
+    <style name="TextAppearance.Headline2.Primary">
         <item name="android:textColor">@color/default_text_color_list</item>
     </style>
 
@@ -230,6 +231,10 @@ found in the LICENSE file.
     </style>
 
     <style name="TextAppearance.TextAccentMediumThick.Primary">
+        <item name="android:textColor">@color/default_text_color_list</item>
+    </style>
+
+    <style name="TextAppearance.TextLargeThick.Primary">
         <item name="android:textColor">@color/default_text_color_list</item>
     </style>
 
@@ -247,6 +252,10 @@ found in the LICENSE file.
 
     <style name="TextAppearance.TextMedium.OnAccent1Container" parent="TextAppearance.TextMedium" tools:ignore="UnusedResources">
         <item name="android:textColor">@color/default_text_color_on_accent1_container_list</item>
+    </style>
+
+    <style name="TextAppearance.TextSmallThick.Primary">
+        <item name="android:textColor">@color/default_text_color_list</item>
     </style>
 
     <style name="TextAppearance.TextSmall.Primary">
@@ -301,6 +310,9 @@ found in the LICENSE file.
     <!-- Formerly inverse text styles -->
     <!-- Text styles used on dark background on light theme, and light background on dark theme. -->
     <style name="TextAppearance.Headline.OnAccent1" tools:ignore="UnusedResources">
+        <item name="android:textColor">@color/default_text_color_on_accent1_list</item>
+    </style>
+    <style name="TextAppearance.TextLarge.OnAccent1" tools:ignore="UnusedResources">
         <item name="android:textColor">@color/default_text_color_on_accent1_list</item>
     </style>
     <style name="TextAppearance.TextMediumThick.OnAccent1" tools:ignore="UnusedResources">

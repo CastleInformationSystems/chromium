@@ -11,6 +11,7 @@ import android.os.Handler;
 import android.os.PersistableBundle;
 import android.view.View;
 
+import org.chromium.base.IntentUtils;
 import org.chromium.base.Log;
 import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.base.supplier.OneshotSupplier;
@@ -22,10 +23,15 @@ import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.layouts.LayoutManager;
 import org.chromium.chrome.browser.layouts.LayoutStateProvider.LayoutStateObserver;
 import org.chromium.chrome.browser.layouts.LayoutType;
+import org.chromium.chrome.browser.tab_ui.TabSwitcherUtils;
 import org.chromium.chrome.browser.toolbar.ToolbarManager;
 import org.chromium.chrome.browser.ui.ExclusiveAccessManager;
+import org.chromium.components.omnibox.AutocompleteInput;
 import org.chromium.components.omnibox.OmniboxFocusReason;
+import org.chromium.components.omnibox.TextSelection;
 import org.chromium.ui.KeyboardVisibilityDelegate;
+
+import java.util.function.Supplier;
 
 /**
  * A utility class to handle saving and restoring the UI state across fold transitions, density
@@ -44,6 +50,7 @@ public class ActivityRecreationController {
     private final Handler mLayoutStateHandler;
     private @Nullable ActivityRecreationUiState mRetainedUiState;
     private @Nullable final ExclusiveAccessManager mExclusiveAccessManager;
+    private final Supplier<@Nullable View> mSidePanelContentViewSupplier;
 
     /**
      * Construct a {@link ActivityRecreationController} instance.
@@ -53,25 +60,29 @@ public class ActivityRecreationController {
      * @param activityTabProvider The current activity tab provider.
      * @param layoutStateHandler The {@link Handler} to post UI state restoration.
      * @param exclusiveAccessManager The {@link ExclusiveAccessManager} instance.
+     * @param sidePanelContentViewSupplier Supplies the content {@link View} currently shown in the
+     *     side panel, if any.
      */
     public ActivityRecreationController(
             OneshotSupplierImpl<ToolbarManager> toolbarManagerSupplier,
             MonotonicObservableSupplier<LayoutManager> layoutManagerSupplier,
             ActivityTabProvider activityTabProvider,
             Handler layoutStateHandler,
-            @Nullable ExclusiveAccessManager exclusiveAccessManager) {
+            @Nullable ExclusiveAccessManager exclusiveAccessManager,
+            Supplier<@Nullable View> sidePanelContentViewSupplier) {
         mToolbarManagerSupplier = toolbarManagerSupplier;
         mLayoutManagerSupplier = layoutManagerSupplier;
         mActivityTabProvider = activityTabProvider;
         mLayoutStateHandler = layoutStateHandler;
         mExclusiveAccessManager = exclusiveAccessManager;
+        mSidePanelContentViewSupplier = sidePanelContentViewSupplier;
     }
 
     /**
-     * Saves the relevant UI to {@link ActivityRecreationUiState} before the activity is recreated
-     * on a device fold transition, density change or UI mode type change. This preserves the actual
-     * UI state, that could change before {@code Activity#onSaveInstanceState()} is called. For e.g.
-     * url bar focus is cleared before {@code Activity#onSaveInstanceState()}.
+     * Saves the relevant UI state to {@link ActivityRecreationUiState} before the activity is
+     * recreated. This preserves the actual UI state that could change before {@code
+     * Activity#onSaveInstanceState()} is called (e.g. URL bar focus or side panel focus being
+     * cleared before {@code Activity#onSaveInstanceState()}).
      */
     public void prepareUiState() {
         mRetainedUiState = new ActivityRecreationUiState();
@@ -87,7 +98,7 @@ public class ActivityRecreationController {
 
         var layoutManager = mLayoutManagerSupplier.get();
         if (layoutManager != null) {
-            if (layoutManager.isLayoutVisible(LayoutType.TAB_SWITCHER)) {
+            if (layoutManager.isLayoutVisible(LayoutType.HUB)) {
                 mRetainedUiState.mIsTabSwitcherShown = true;
             }
         }
@@ -96,6 +107,10 @@ public class ActivityRecreationController {
             mRetainedUiState.mIsPointerLocked = mExclusiveAccessManager.isPointerLocked();
             mRetainedUiState.mIsKeyboardLocked = mExclusiveAccessManager.isKeyboardLocked();
         }
+
+        View sidePanelContentView = mSidePanelContentViewSupplier.get();
+        mRetainedUiState.mIsSidePanelFocused =
+                sidePanelContentView != null && sidePanelContentView.hasFocus();
     }
 
     /**
@@ -118,14 +133,14 @@ public class ActivityRecreationController {
      *
      * @param savedInstanceState The {@link Bundle} that is used to restore the UI state.
      */
-    public void restoreUiState(Bundle savedInstanceState) {
+    public void restoreUiState(@Nullable Bundle savedInstanceState) {
         LayoutManager layoutManager = mLayoutManagerSupplier.get();
         if (savedInstanceState == null || layoutManager == null) {
             return;
         }
 
         ActivityRecreationUiState uiState =
-                savedInstanceState.getParcelable(ACTIVITY_RECREATION_UI_STATE);
+                IntentUtils.safeGetParcelable(savedInstanceState, ACTIVITY_RECREATION_UI_STATE);
         if (uiState == null) {
             return;
         }
@@ -137,6 +152,10 @@ public class ActivityRecreationController {
         restoreKeyboardState(uiState, mActivityTabProvider, layoutManager, mLayoutStateHandler);
         restoreTabSwitcherState(uiState.mIsTabSwitcherShown, layoutManager);
         restoreExclusiveAccessState(uiState, mExclusiveAccessManager, mActivityTabProvider);
+        if (uiState.mIsSidePanelFocused) {
+            restoreSidePanelFocus(
+                    layoutManager, mLayoutStateHandler, mSidePanelContentViewSupplier);
+        }
     }
 
     /**
@@ -214,14 +233,14 @@ public class ActivityRecreationController {
             return false;
         }
 
-        return KeyboardVisibilityDelegate.getInstance().isKeyboardShowing(containerView);
+        return KeyboardVisibilityDelegate.getInstance().isKeyboardObscuring(containerView);
     }
 
     private static void restoreUiStateOnLayoutDoneShowing(
             LayoutManager layoutManager,
             Handler layoutStateHandler,
             Runnable onLayoutFinishedShowing) {
-        /* TODO (crbug/1395495): Restore the UI state directly if the invocation of {@code
+        /* TODO (crbug.com/40249125): Restore the UI state directly if the invocation of {@code
          * StaticLayout#requestFocus(Tab)} in {@code StaticLayout#doneShowing()} is removed. We
          * should restore the desired UI state after the {@link StaticLayout} is done showing to
          * persist the state. If the layout is visible and done showing, it is safe to execute the
@@ -234,6 +253,9 @@ public class ActivityRecreationController {
                     new LayoutStateObserver() {
                         @Override
                         public void onFinishedShowing(int layoutType) {
+                            if (layoutType != LayoutType.BROWSING) {
+                                return;
+                            }
                             assert layoutManager.isLayoutVisible(LayoutType.BROWSING)
                                     : "LayoutType is "
                                             + layoutManager.getActiveLayoutType()
@@ -277,8 +299,25 @@ public class ActivityRecreationController {
 
     private static void restoreTabSwitcherState(
             boolean isTabSwitcherShown, LayoutManager layoutManager) {
-        if (!isTabSwitcherShown) return;
-        layoutManager.showLayout(LayoutType.TAB_SWITCHER, false);
+        if (!isTabSwitcherShown || TabSwitcherUtils.isGridTabSwitcherDisabled()) return;
+        layoutManager.showLayout(LayoutType.HUB, false);
+    }
+
+    private static void restoreSidePanelFocus(
+            LayoutManager layoutManager,
+            Handler layoutStateHandler,
+            Supplier<@Nullable View> sidePanelContentViewSupplier) {
+        // The browsing layout requests focus for the current tab when it is done showing, so
+        // restore side panel focus afterwards.
+        restoreUiStateOnLayoutDoneShowing(
+                layoutManager,
+                layoutStateHandler,
+                () -> {
+                    View contentView = sidePanelContentViewSupplier.get();
+                    if (contentView != null) {
+                        contentView.requestFocus();
+                    }
+                });
     }
 
     private static void restoreExclusiveAccessState(
@@ -312,8 +351,12 @@ public class ActivityRecreationController {
 
     private static void setUrlBarFocusAndText(
             ToolbarManager toolbarManager, @Nullable String urlBarText) {
-        toolbarManager.setUrlBarFocusAndText(
-                true, OmniboxFocusReason.ACTIVITY_RECREATION_RESTORATION, urlBarText);
+        AutocompleteInput input =
+                new AutocompleteInput(OmniboxFocusReason.ACTIVITY_RECREATION_RESTORATION)
+                        .setUserText(urlBarText)
+                        .setSelection(TextSelection.SELECT_ALL);
+        // TODO(b/509988739): use proper session suspend/resume once we have this available.
+        toolbarManager.beginFuseboxInput(input);
     }
 
     private static void showSoftInput(ActivityTabProvider activityTabProvider) {

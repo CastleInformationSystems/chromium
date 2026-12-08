@@ -7,6 +7,7 @@
 
 #include "base/feature_list.h"
 #include "base/metrics/field_trial_params.h"
+#include "base/time/time.h"
 
 namespace enterprise_connectors {
 
@@ -29,18 +30,68 @@ BASE_DECLARE_FEATURE_PARAM(size_t, kMaxContentAnalysisFileSizeMB);
 
 // The default maximum number of concurrent active requests. This is used to
 // limit the number of requests that are actively being uploaded. This is set to
-// default of 15 because it was determined to be a good value through
-// experiments. See http://crbug.com/329293309.
-inline constexpr int kDefaultMaxParallelActiveRequests = 15;
-
-// Controls enabling and count of concurrent upload limit for content analysis.
-BASE_DECLARE_FEATURE(kEnableNewUploadCountLimit);
-BASE_DECLARE_FEATURE_PARAM(size_t, kParallelContentAnalysisRequestCountMax);
+// default of 30 because it was determined to be a good value through
+// experiments. See http://crbug.com/444472089.
+inline constexpr int kDefaultMaxParallelActiveRequests = 30;
 
 // Controls whether encrypted file upload is enabled.
 BASE_DECLARE_FEATURE(kEnableEncryptedFileUpload);
 
 BASE_DECLARE_FEATURE(kDlpScanPastedImages);
+
+// Controls enabling bulk data entry support in Glic actuation logic.
+BASE_DECLARE_FEATURE(kGlicBulkDataEntrySupport);
+
+#if BUILDFLAG(IS_ANDROID)
+// Controls whether files attached to web pages (file picker, drag-and-drop)
+// are scanned by enterprise content analysis on Clank.
+BASE_DECLARE_FEATURE(kEnableFileAttachedEnterpriseScanOnClank);
+#endif
+
+// Controls whether cancellation of uploads is enabled for content analysis.
+BASE_DECLARE_FEATURE(kEnableCancelUploadOnContentAnalysis);
+
+// Controls whether a user cancelling a content analysis scan immediately stops
+// in-progress file opening and hashing, instead of only stopping it when the
+// request handler is torn down. The teardown path blocks the UI thread inside
+// base::JobHandle::Cancel() until in-progress reads finish; signalling
+// cancellation at click time lets those workers unwind on their own so nothing
+// has to wait.
+BASE_DECLARE_FEATURE(kNonBlockingFileOpeningJobCancel);
+
+// Controls whether the audit-only network request connector policy will be
+// applied if set.
+BASE_DECLARE_FEATURE(kEnableAuditOnlyNetworkRequestConnector);
+
+// Controls whether copy to clipboard is enabled for content analysis.
+BASE_DECLARE_FEATURE(kContentAnalysisClipboardCopy);
+
+// Controls whether enterprise security events carry `Event.initiator`
+// identifying the Chrome extension that actuated the reported action (extension
+// actor attribution). See crbug.com/554183135.
+BASE_DECLARE_FEATURE(kEnterpriseExtensionActorAttribution);
+
+// Controls whether enterprise security events carry `Event.initiator`
+// identifying the local OS process tree of an external Chrome DevTools
+// Protocol (CDP) automation actor. See crbug.com/575478024.
+BASE_DECLARE_FEATURE(kEventReportingCdpAttribution);
+
+// Maximum number of concurrent or recently-detached external CDP actors
+// tracked per tab.
+BASE_DECLARE_FEATURE_PARAM(int, kCdpAttributionMaxActorsPerTab);
+
+// Command-inactivity TTL retention window for external CDP actors on a tab.
+BASE_DECLARE_FEATURE_PARAM(base::TimeDelta, kCdpAttributionActorIdleTtl);
+
+// Maximum number of concurrent pending OS process tree extraction tasks before
+// new attachment extractions are shed.
+BASE_DECLARE_FEATURE_PARAM(int, kCdpAttributionMaxPendingExtractions);
+
+// Controls whether enterprise security events carry `Event.initiator`
+// identifying the in-browser AI agent (Gemini in Chrome) whose task was
+// controlling the tab when the reported action happened (in-browser agent
+// attribution). See crbug.com/570683671.
+BASE_DECLARE_FEATURE(kEnterpriseGlicActorAttribution);
 
 }  // namespace enterprise_connectors
 

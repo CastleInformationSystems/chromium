@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "chrome/browser/webapps/installable/installed_webapp_geolocation_bridge.h"
+#include "mojo/public/cpp/bindings/message.h"
 #include "url/origin.h"
 
 InstalledWebappGeolocationContext::InstalledWebappGeolocationContext() =
@@ -18,21 +19,31 @@ InstalledWebappGeolocationContext::~InstalledWebappGeolocationContext() =
 
 void InstalledWebappGeolocationContext::BindGeolocation(
     mojo::PendingReceiver<device::mojom::Geolocation> receiver,
-    const GURL& requesting_url,
+    const url::Origin& requesting_origin,
     device::mojom::GeolocationClientId client_id,
     bool has_precise_permission) {
   impls_.push_back(std::make_unique<InstalledWebappGeolocationBridge>(
-      std::move(receiver), requesting_url, this));
-  if (geoposition_override_)
+      std::move(receiver), requesting_origin, this));
+  if (geoposition_override_) {
     impls_.back()->SetOverride(geoposition_override_.Clone());
-  else
+  } else {
     impls_.back()->StartListeningForUpdates();
+  }
+}
+
+void InstalledWebappGeolocationContext::QueryCachedPosition(
+    device::mojom::GeolocationContext::QueryCachedPositionCallback callback) {
+  mojo::ReportBadMessage(
+      "InstalledWebappGeolocationContext does not support QueryCachedPosition");
+  std::move(callback).Run(device::mojom::GeopositionResult::NewError(
+      device::mojom::GeopositionError::New(
+          device::mojom::GeopositionErrorCode::kPositionUnavailable, "", "")));
 }
 
 void InstalledWebappGeolocationContext::OnPermissionRevoked(
     const url::Origin& origin) {
   std::erase_if(impls_, [&origin](const auto& impl) {
-    if (!origin.IsSameOriginWith(impl->url())) {
+    if (origin != impl->origin()) {
       return false;
     }
     // Invoke the position callback with kPermissionDenied before removing.

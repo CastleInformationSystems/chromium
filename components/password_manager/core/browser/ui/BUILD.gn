@@ -16,6 +16,7 @@ source_set("credential_ui_entry") {
     "//components/password_manager/core/browser/features:password_features",
     "//components/password_manager/core/browser/form_parsing",
     "//components/password_manager/core/browser/import:csv",
+    "//components/password_manager/core/browser/password_store:password_store_interface",
     "//components/password_manager/core/browser/well_known_change_password",
     "//components/url_formatter",
   ]
@@ -35,7 +36,6 @@ source_set("ui") {
     "password_undo_helper.h",
     "passwords_grouper.cc",
     "passwords_grouper.h",
-    "passwords_provider.h",
     "post_save_compromised_helper.cc",
     "post_save_compromised_helper.h",
     "saved_passwords_presenter.cc",
@@ -115,5 +115,6 @@ source_set("unit_tests") {
     "//components/sync/protocol",
     "//testing/gmock",
     "//testing/gtest",
+    "//third_party/abseil-cpp:test_support",
   ]
 }

@@ -31,6 +31,7 @@
 #include "components/permissions/permission_actions_history.h"
 #include "components/permissions/permission_decision_auto_blocker.h"
 #include "components/permissions/permission_request.h"
+#include "components/permissions/permission_uma_constants.h"
 #include "components/permissions/permission_util.h"
 #include "components/permissions/permissions_client.h"
 #include "components/permissions/prediction_service/prediction_common.h"
@@ -84,13 +85,6 @@ namespace {
 
 const int kPriorCountCap = 10;
 
-// This enum backs the UKM Permission.PromptOptions, so it must be treated as
-// append-only.
-enum class UkmPromptOptions {
-  APPROXIMATE_LOCATION = 1,
-  PRECISE_LOCATION = 2,
-};
-
 struct PermissionActionUkmParams {
   PermissionAction action;
   PermissionRequestGestureType gesture_type;
@@ -115,8 +109,9 @@ struct PermissionActionUkmParams {
   PredictionRequestFeatures::ActionCounts actions_counts_for_request_type;
   PredictionRequestFeatures::ActionCounts actions_counts;
   std::optional<bool> prediction_decision_held_back;
-  std::optional<UkmPromptOptions> prompt_options;
+  std::optional<UkmPermissionPromptOptions> prompt_options;
   std::optional<GeolocationAccuracy> initial_geolocation_accuracy_selection;
+  std::optional<GeolocationPromptType> geolocation_prompt_type;
 };
 
 // LINT.IfChange(GetPermissionRequestString)
@@ -156,8 +151,6 @@ std::string GetPermissionRequestString(RequestTypeForUma type) {
       return "HandTracking";
     case RequestTypeForUma::PERMISSION_STORAGE_ACCESS:
       return "StorageAccess";
-    case RequestTypeForUma::PERMISSION_TOP_LEVEL_STORAGE_ACCESS:
-      return "TopLevelStorageAccess";
     case RequestTypeForUma::PERMISSION_CAMERA_PAN_TILT_ZOOM:
       return "CameraPanTiltZoom";
     case RequestTypeForUma::PERMISSION_WINDOW_MANAGEMENT:
@@ -184,21 +177,27 @@ std::string GetPermissionRequestString(RequestTypeForUma type) {
       return "KeyboardAndPointerLock";
     case RequestTypeForUma::PERMISSION_WEB_APP_INSTALLATION:
       return "WebAppInstallation";
-    case RequestTypeForUma::PERMISSION_LOCAL_NETWORK_ACCESS:
-      return "LocalNetworkAccess";
     case RequestTypeForUma::PERMISSION_LOCAL_NETWORK:
       return "LocalNetwork";
     case RequestTypeForUma::PERMISSION_LOOPBACK_NETWORK:
       return "LoopbackNetwork";
     case RequestTypeForUma::PERMISSION_SENSORS:
       return "Sensors";
+    case RequestTypeForUma::PERMISSION_GEOLOCATION_APPROXIMATE_OR_PRECISE:
+      return "GeolocationApproximateOrPrecise";
+    case RequestTypeForUma::PERMISSION_GEOLOCATION_APPROXIMATE:
+      return "GeolocationApproximate";
+    case RequestTypeForUma::PERMISSION_GEOLOCATION_UPGRADE:
+      return "GeolocationUpgrade";
+    case RequestTypeForUma::PERMISSION_AMBIENT_LOGIN:
+      return "AmbientLogin";
 
     case RequestTypeForUma::UNKNOWN:
     case RequestTypeForUma::NUM:
       NOTREACHED();
   }
 }
-// LINT.ThenChange(//components/permissions/permission_uma_util.h:RequestTypeForUma)
+// LINT.ThenChange(//components/permissions/permission_uma_constants.h:RequestTypeForUma)
 
 // Helper to check if the current render frame host is cross-origin with top
 // level frame. Note: in case of nested frames like A(B(A)), the bottom frame A
@@ -260,24 +259,6 @@ PermissionHeaderPolicyForUMA GetTopLevelPermissionHeaderPolicyForUMA(
                    FEATURE_ALLOWLIST_EXPLICITLY_MATCHES_ORIGIN
              : PermissionHeaderPolicyForUMA::
                    FEATURE_ALLOWLIST_DOES_NOT_MATCH_ORIGIN;
-}
-
-void RecordEngagementMetric(
-    const std::vector<std::unique_ptr<PermissionRequest>>& requests,
-    content::BrowserContext* browser_context,
-    const std::string& action) {
-  CHECK(!requests.empty());
-
-  RequestTypeForUma type = PermissionUtil::GetUmaValueForRequests(requests);
-
-  DCHECK(action == "Accepted" || action == "Denied" || action == "Dismissed" ||
-         action == "Ignored" || action == "AcceptedOnce");
-  std::string name = base::StrCat({"Permissions.Engagement.", action, ".",
-                                   GetPermissionRequestString(type)});
-
-  double engagement_score = PermissionsClient::Get()->GetSiteEngagementScore(
-      browser_context, requests[0]->requesting_origin());
-  base::UmaHistogramPercentageObsoleteDoNotUse(name, engagement_score);
 }
 
 // Records in a UMA histogram whether we should expect to see an event in UKM,
@@ -345,12 +326,13 @@ void RecordPermissionUsageNotificationShownUkm(
   builder.Record(ukm::UkmRecorder::Get());
 }
 
-UkmPromptOptions ToUkmPromptOptions(GeolocationAccuracy accuracy) {
+UkmPermissionPromptOptions ToUkmPermissionPromptOptions(
+    GeolocationAccuracy accuracy) {
   switch (accuracy) {
     case GeolocationAccuracy::kPrecise:
-      return UkmPromptOptions::PRECISE_LOCATION;
+      return UkmPermissionPromptOptions::PRECISE_LOCATION;
     case GeolocationAccuracy::kApproximate:
-      return UkmPromptOptions::APPROXIMATE_LOCATION;
+      return UkmPermissionPromptOptions::APPROXIMATE_LOCATION;
   }
 }
 
@@ -392,6 +374,11 @@ void RecordPermissionActionUkm(
   if (params->initial_geolocation_accuracy_selection) {
     builder.SetInitialGeolocationAccuracySelection(static_cast<int64_t>(
         params->initial_geolocation_accuracy_selection.value()));
+  }
+
+  if (params->geolocation_prompt_type) {
+    builder.SetGeolocationPromptType(
+        static_cast<int64_t>(params->geolocation_prompt_type.value()));
   }
 
   builder
@@ -644,6 +631,7 @@ PermissionChangeInfo GetChangeInfo(bool is_used,
   }
 }
 
+// LINT.IfChange(PermissionTypes)
 std::string GetPermissionStringForUma(
     ContentSettingsType content_setting_type) {
   switch (content_setting_type) {
@@ -685,8 +673,6 @@ std::string GetPermissionStringForUma(
       return "HandTracking";
     case ContentSettingsType::STORAGE_ACCESS:
       return "StorageAccess";
-    case ContentSettingsType::TOP_LEVEL_STORAGE_ACCESS:
-      return "TopLevelStorageAccess";
     case ContentSettingsType::CAMERA_PAN_TILT_ZOOM:
       return "CameraPanTiltZoom";
     case ContentSettingsType::WINDOW_MANAGEMENT:
@@ -722,6 +708,7 @@ std::string GetPermissionStringForUma(
                << PermissionUtil::GetPermissionString(content_setting_type)
                << " not accounted for";
 }
+// LINT.ThenChange(//tools/metrics/histograms/metadata/permissions/histograms.xml:PermissionTypes)
 
 const char* GetPredictionGrantLikelihoodString(
     PermissionUiSelector::PredictionGrantLikelihood likelihood) {
@@ -874,20 +861,10 @@ void PermissionUmaUtil::RecordActivityIndicator(
 }
 
 void PermissionUmaUtil::RecordDismissalType(
-    const std::vector<ContentSettingsType>& content_settings_types,
+    const std::vector<std::unique_ptr<PermissionRequest>>& requests,
     PermissionPromptDisposition ui_disposition,
     DismissalType dismissalType) {
-  std::optional<RequestType> request_type =
-      ContentSettingsTypeToRequestTypeIfExists(content_settings_types[0]);
-  if (!request_type.has_value()) {
-    return;
-  }
-  RequestTypeForUma type =
-      PermissionUtil::GetUmaValueForRequestType(request_type.value());
-
-  if (content_settings_types.size() > 1) {
-    type = RequestTypeForUma::MULTIPLE_AUDIO_AND_VIDEO_CAPTURE;
-  }
+  RequestTypeForUma type = PermissionUtil::GetUmaValueForRequests(requests);
 
   std::string permission_type = GetPermissionRequestString(type);
   std::string permission_disposition =
@@ -945,6 +922,7 @@ void PermissionUmaUtil::PermissionRevoked(
       /*permission_ai_relevance_model=*/std::nullopt,
       /*prediction_decision_held_back=*/std::nullopt, std::monostate(),
       /*initial_geolocation_accuracy_selection=*/std::nullopt,
+      /*geolocation_prompt_type=*/std::nullopt,
       /*source_id=*/std::nullopt);
 }
 
@@ -1105,7 +1083,6 @@ void PermissionUmaUtil::PermissionPromptResolved(
       NOTREACHED();
   }
   std::string action_string = GetPermissionActionString(permission_action);
-  RecordEngagementMetric(requests, browser_context, action_string);
 
   PermissionDecisionAutoBlocker* autoblocker =
       PermissionsClient::Get()->GetPermissionDecisionAutoBlocker(
@@ -1130,7 +1107,7 @@ void PermissionUmaUtil::PermissionPromptResolved(
         predicted_grant_likelihood, permission_request_relevance,
         permission_ai_relevance_model, prediction_decision_held_back,
         prompt_options, initial_geolocation_accuracy_selection,
-        request->get_ukm_source_id());
+        request->GetGeolocationPromptType(), request->get_ukm_source_id());
 
     std::string priorDismissPrefix = base::StrCat(
         {"Permissions.Prompt.", action_string, ".PriorDismissCount2."});
@@ -1147,7 +1124,7 @@ void PermissionUmaUtil::PermissionPromptResolved(
   base::UmaHistogramEnumeration(
       base::StrCat({"Permissions.Action.WithDisposition.",
                     GetPromptDispositionString(ui_disposition)}),
-      permission_action, PermissionAction::NUM);
+      permission_action);
 
   RequestTypeForUma type = PermissionUtil::GetUmaValueForRequests(requests);
 
@@ -1158,7 +1135,7 @@ void PermissionUmaUtil::PermissionPromptResolved(
   base::UmaHistogramEnumeration(
       base::StrCat({"Permissions.Prompt.", permission_type, ".",
                     permission_disposition, ".Action"}),
-      permission_action, PermissionAction::NUM);
+      permission_action);
 
   if (!time_to_action.is_zero()) {
     base::UmaHistogramLongTimes(
@@ -1228,8 +1205,7 @@ void PermissionUmaUtil::PermissionPromptResolved(
         {"Permissions.PredictionService.Action.", permission_type, ".",
          GetPredictionGrantLikelihoodString(predicted_grant_likelihood.value()),
          ".", prominence_string});
-    base::UmaHistogramEnumeration(histogram_name, permission_action,
-                                  PermissionAction::NUM);
+    base::UmaHistogramEnumeration(histogram_name, permission_action);
   }
 
   if (predicted_grant_likelihood.has_value() &&
@@ -1286,8 +1262,7 @@ void PermissionUmaUtil::PermissionPromptResolved(
       std::string histogram_name = base::StrCat(
           {"Permissions.PredictionService.Action.", permission_type,
            gesture_suffix, ".", prominence_string});
-      base::UmaHistogramEnumeration(histogram_name, permission_action,
-                                    PermissionAction::NUM);
+      base::UmaHistogramEnumeration(histogram_name, permission_action);
     }
   }
 }  // namespace permissions
@@ -1339,7 +1314,7 @@ void PermissionUmaUtil::RecordMissingPermissionInfobarAction(
     base::UmaHistogramEnumeration(
         "Permissions.MissingOSLevelPermission.Action." +
             PermissionUtil::GetPermissionString(content_settings_type),
-        action, PermissionAction::NUM);
+        action);
   }
 }
 
@@ -1470,6 +1445,7 @@ void PermissionUmaUtil::RecordPermissionAction(
     std::optional<bool> prediction_decision_held_back,
     const PromptOptions& prompt_options,
     std::optional<GeolocationAccuracy> initial_geolocation_accuracy_selection,
+    std::optional<GeolocationPromptType> geolocation_prompt_type,
     std::optional<ukm::SourceId> source_id) {
   DCHECK(PermissionUtil::IsPermission(permission));
   PermissionDecisionAutoBlocker* autoblocker =
@@ -1519,12 +1495,12 @@ void PermissionUmaUtil::RecordPermissionAction(
     RecordUmaForRevocationSourceUI(permission, source_ui);
   }
 
-  std::optional<UkmPromptOptions> ukm_prompt_options;
+  std::optional<UkmPermissionPromptOptions> ukm_prompt_options;
   if (permission == ContentSettingsType::GEOLOCATION_WITH_OPTIONS) {
     if (const auto* geolocation_options =
             std::get_if<GeolocationPromptOptions>(&prompt_options)) {
       ukm_prompt_options =
-          ToUkmPromptOptions(geolocation_options->selected_accuracy);
+          ToUkmPermissionPromptOptions(geolocation_options->selected_accuracy);
     }
   }
 
@@ -1561,6 +1537,7 @@ void PermissionUmaUtil::RecordPermissionAction(
           .prompt_options = ukm_prompt_options,
           .initial_geolocation_accuracy_selection =
               initial_geolocation_accuracy_selection,
+          .geolocation_prompt_type = geolocation_prompt_type,
       });
 
   if (source_id.has_value() && source_id.value() != ukm::kInvalidSourceId) {
@@ -1579,7 +1556,7 @@ void PermissionUmaUtil::RecordPermissionAction(
   base::UmaHistogramEnumeration(
       base::StrCat(
           {"Permissions.Action.", GetPermissionStringForUma(permission)}),
-      action, PermissionAction::NUM);
+      action);
 }
 
 // static
@@ -1645,9 +1622,6 @@ void PermissionUmaUtil::RecordTimeElapsedBetweenGrantAndUse(
       break;
     case SettingSource::kInstalledWebApp:
       source_suffix = "FromInstalledWebApp";
-      break;
-    case SettingSource::kTpcdGrant:
-      source_suffix = "FromSourceTpcdGrant";
       break;
     case SettingSource::kOsJavascriptOptimizer:
       source_suffix = "FromOsJavascriptOptimizer";
@@ -1726,9 +1700,9 @@ void PermissionUmaUtil::RecordPermissionPredictionConcurrentRequests(
 // static
 void PermissionUmaUtil::RecordPermissionPredictionSource(
     PermissionPredictionSource prediction_source,
-    RequestType request_type) {
+    const PermissionRequest& request) {
   std::string permission_string = GetPermissionRequestString(
-      PermissionUtil::GetUmaValueForRequestType(request_type));
+      PermissionUtil::GetUmaValueForRequest(request));
   base::UmaHistogramEnumeration(
       "Permissions.PredictionServiceSource." + permission_string,
       prediction_source);
@@ -1823,7 +1797,6 @@ void PermissionUmaUtil::RecordPageInfoPermissionChangeWithin1m(
     case PermissionAction::IGNORED:    // ignoring has no effect on content
                                        // settings
     case PermissionAction::REVOKED:  // not a relevant use case for this metric
-    case PermissionAction::NUM:      // placeholder
       break;                         // NOP
   }
 }
@@ -1843,7 +1816,7 @@ void PermissionUmaUtil::RecordPageInfoCameraMicPermissionChange(
       GetPermissionRequestString(PermissionUtil::GetUmaValueForRequestType(
           ContentSettingsTypeToRequestType(type)));
   std::string histogram_name =
-      "Permissions.PageInfo.Changed." + permission_type;
+      "Permissions.PageInfo.OnChanged." + permission_type;
 
   if (is_subscribed_to_permission_change_event) {
     histogram_name = histogram_name + ".ReloadInfobarNotShown";
@@ -1882,8 +1855,8 @@ void PermissionUmaUtil::RecordPageInfoCameraMicPermissionChange(
 // static
 void PermissionUmaUtil::RecordPageInfoPermissionChange(
     ContentSettingsType type,
-    ContentSetting setting_before,
-    ContentSetting setting_after,
+    PermissionSetting setting_before,
+    PermissionSetting setting_after,
     bool is_subscribed_to_permission_change_event) {
   // This method supports only media permissions and permissions that have the
   // quiet UI.
@@ -1955,6 +1928,8 @@ std::string PermissionUmaUtil::GetPromptDispositionString(
       return "LocationBarLeftQuietChip";
     case PermissionPromptDisposition::LOCATION_BAR_LEFT_QUIET_ABUSIVE_CHIP:
       return "LocationBarLeftQuietAbusiveChip";
+    case PermissionPromptDisposition::LOCATION_BAR_LEFT_CHIP:
+      return "LocationBarLeftChip";
     case PermissionPromptDisposition::LOCATION_BAR_LEFT_CHIP_AUTO_BUBBLE:
       return "LocationBarLeftChipAutoBubble";
     case PermissionPromptDisposition::LOCATION_BAR_RIGHT_ANIMATED_ICON:
@@ -1971,12 +1946,10 @@ std::string PermissionUmaUtil::GetPromptDispositionString(
       return "NoneVisible";
     case PermissionPromptDisposition::NOT_APPLICABLE:
       return "NotApplicable";
-    case PermissionPromptDisposition::MAC_OS_PROMPT:
-      return "MacOsPrompt";
     case PermissionPromptDisposition::MESSAGE_UI_LOUD:
       return "MessageUILoud";
-    case PermissionPromptDisposition::LOCATION_BAR_LEFT_CLAPPER_QUIET_ICON:
-      return "LocationBarLeftClapperQuietIcon";
+    case PermissionPromptDisposition::LOCATION_BAR_LEFT_QUIET_ICON:
+      return "LocationBarLeftQuietIcon";
   }
 
   NOTREACHED();
@@ -2012,51 +1985,13 @@ std::string PermissionUmaUtil::GetRequestTypeString(RequestType request_type) {
 // static
 bool PermissionUmaUtil::IsPromptDispositionQuiet(
     PermissionPromptDisposition prompt_disposition) {
-  switch (prompt_disposition) {
-    case PermissionPromptDisposition::LOCATION_BAR_RIGHT_STATIC_ICON:
-    case PermissionPromptDisposition::LOCATION_BAR_RIGHT_ANIMATED_ICON:
-    case PermissionPromptDisposition::LOCATION_BAR_LEFT_QUIET_CHIP:
-    case PermissionPromptDisposition::LOCATION_BAR_LEFT_QUIET_ABUSIVE_CHIP:
-    case PermissionPromptDisposition::MINI_INFOBAR:
-    case PermissionPromptDisposition::MESSAGE_UI:
-    case PermissionPromptDisposition::LOCATION_BAR_LEFT_CLAPPER_QUIET_ICON:
-      return true;
-    case PermissionPromptDisposition::ANCHORED_BUBBLE:
-    case PermissionPromptDisposition::ELEMENT_ANCHORED_BUBBLE:
-    case PermissionPromptDisposition::MODAL_DIALOG:
-    case PermissionPromptDisposition::LOCATION_BAR_LEFT_CHIP_AUTO_BUBBLE:
-    case PermissionPromptDisposition::NONE_VISIBLE:
-    case PermissionPromptDisposition::CUSTOM_MODAL_DIALOG:
-    case PermissionPromptDisposition::NOT_APPLICABLE:
-    case PermissionPromptDisposition::MAC_OS_PROMPT:
-    case PermissionPromptDisposition::MESSAGE_UI_LOUD:
-      return false;
-  }
+  return kQuietPromptDispositions.contains(prompt_disposition);
 }
 
 // static
 bool PermissionUmaUtil::IsPromptDispositionLoud(
     PermissionPromptDisposition prompt_disposition) {
-  switch (prompt_disposition) {
-    case PermissionPromptDisposition::ANCHORED_BUBBLE:
-    case PermissionPromptDisposition::ELEMENT_ANCHORED_BUBBLE:
-    case PermissionPromptDisposition::CUSTOM_MODAL_DIALOG:
-    case PermissionPromptDisposition::MODAL_DIALOG:
-    case PermissionPromptDisposition::MAC_OS_PROMPT:
-    case PermissionPromptDisposition::LOCATION_BAR_LEFT_CHIP_AUTO_BUBBLE:
-    case PermissionPromptDisposition::MESSAGE_UI_LOUD:
-      return true;
-    case PermissionPromptDisposition::LOCATION_BAR_RIGHT_STATIC_ICON:
-    case PermissionPromptDisposition::LOCATION_BAR_RIGHT_ANIMATED_ICON:
-    case PermissionPromptDisposition::LOCATION_BAR_LEFT_QUIET_CHIP:
-    case PermissionPromptDisposition::LOCATION_BAR_LEFT_QUIET_ABUSIVE_CHIP:
-    case PermissionPromptDisposition::MINI_INFOBAR:
-    case PermissionPromptDisposition::MESSAGE_UI:
-    case PermissionPromptDisposition::NONE_VISIBLE:
-    case PermissionPromptDisposition::NOT_APPLICABLE:
-    case PermissionPromptDisposition::LOCATION_BAR_LEFT_CLAPPER_QUIET_ICON:
-      return false;
-  }
+  return kLoudPromptDispositions.contains(prompt_disposition);
 }
 
 // static
@@ -2190,7 +2125,7 @@ void PermissionUmaUtil::RecordCrossOriginFrameActionAndPolicyConfiguration(
       base::StrCat({kPermissionsActionPrefix,
                     PermissionUtil::GetPermissionString(content_settings_type),
                     ".CrossOriginFrame"});
-  base::UmaHistogramEnumeration(histogram, action, PermissionAction::NUM);
+  base::UmaHistogramEnumeration(histogram, action);
   RecordTopLevelPermissionsHeaderPolicy(
       content_settings_type, base::StrCat({histogram, ".TopLevelHeaderPolicy"}),
       render_frame_host);
@@ -2299,26 +2234,23 @@ PermissionUmaUtil::GetDaysSinceUnusedSitePermissionRevocation(
 
 // static
 void PermissionUmaUtil::RecordElementAnchoredPermissionPromptAction(
-    const std::vector<std::unique_ptr<PermissionRequest>>& requests,
-    const std::vector<base::WeakPtr<permissions::PermissionRequest>>&
-        screen_requests,
+    const PermissionRequest& first_request,
+    RequestTypeForUma permission,
+    RequestTypeForUma screen_permission,
     ElementAnchoredBubbleAction action,
     ElementAnchoredBubbleVariant variant,
     int screen_counter,
     const GURL& requesting_origin,
     content::BrowserContext* browser_context) {
-  CHECK(requests.size());
-  CHECK(screen_requests.size());
   auto first_request_type =
-      RequestTypeToContentSettingsType(requests[0]->request_type());
+      RequestTypeToContentSettingsType(first_request.request_type());
   PermissionsClient::Get()->GetUkmSourceId(
       first_request_type.value(), browser_context,
-      content::RenderFrameHost::FromID(requests[0]->get_requesting_frame_id()),
+      content::RenderFrameHost::FromID(first_request.get_requesting_frame_id()),
       requesting_origin,
       base::BindOnce(&RecordElementAnchoredPermissionPromptActionUkm,
-                     PermissionUtil::GetUmaValueForRequests(requests),
-                     PermissionUtil::GetUmaValueForRequests(screen_requests),
-                     action, variant, screen_counter));
+                     permission, screen_permission, action, variant,
+                     screen_counter));
 }
 
 // static
@@ -2428,18 +2360,18 @@ void PermissionUmaUtil::RecordRenderedTextAcquireSuccessForAivX(
 // static
 void PermissionUmaUtil::RecordTryCancelPreviousEmbeddingsModelExecution(
     PredictionModelType model_type,
-    bool cancel_previous_task) {
+    bool cancel_previous_job) {
   // Only the AIv4 model requires the passage embedding model.
   DCHECK_EQ(model_type, PredictionModelType::kOnDeviceAiV4Model);
 
   std::string success_histogram_name =
       base::StrCat({"Permissions.", GetPredictionModelString(model_type),
                     ".TryCancelPreviousEmbeddingsModelExecution"});
-  base::UmaHistogramBoolean(success_histogram_name, cancel_previous_task);
+  base::UmaHistogramBoolean(success_histogram_name, cancel_previous_job);
 }
 
 // static
-void PermissionUmaUtil::RecordFinishedPassageEmbeddingsTaskOutdated(
+void PermissionUmaUtil::RecordFinishedPassageEmbeddingsJobOutdated(
     PredictionModelType model_type,
     bool outdated) {
   // Only the AIv4 model requires the passage embedding model.

@@ -23,6 +23,7 @@
 #include "third_party/blink/renderer/core/layout/min_max_sizes.h"
 #include "third_party/blink/renderer/core/layout/table/table_constraint_space_data.h"
 #include "third_party/blink/renderer/platform/geometry/physical_size.h"
+#include "third_party/blink/renderer/platform/heap/member.h"
 #include "third_party/blink/renderer/platform/text/text_direction.h"
 #include "third_party/blink/renderer/platform/text/writing_mode.h"
 #include "third_party/blink/renderer/platform/wtf/ref_counted.h"
@@ -169,7 +170,13 @@ class CORE_EXPORT ConstraintSpace final {
     return bitfields_.is_orthogonal_writing_mode_root;
   }
 
-  bool IsHiddenForPaint() const { return bitfields_.is_hidden_for_paint; }
+  bool IsHiddenDueToLayout() const {
+    return bitfields_.is_hidden_due_to_layout;
+  }
+
+  bool IsLineClampClippedFloat() const {
+    return bitfields_.is_line_clamp_clipped_float;
+  }
 
   // The available space size.
   // See: https://drafts.csswg.org/css-sizing/#available
@@ -367,6 +374,12 @@ class CORE_EXPORT ConstraintSpace final {
   // repeatable table header / footer.
   bool IsInsideRepeatableContent() const {
     return rare_data_ && rare_data_->is_inside_repeatable_content;
+  }
+
+  // Return true if this is inside of (and affected by) an ancestor with
+  // break-inside:avoid.
+  bool IsInsideBreakAvoid() const {
+    return rare_data_ && rare_data_->is_inside_break_avoid;
   }
 
   // Whether the current constraint space is for the newly established
@@ -619,13 +632,20 @@ class CORE_EXPORT ConstraintSpace final {
   }
 
   // The amount of available space for block-start side annotation.
-  // For the first box, this is the padding-block-start value of the container.
-  // Otherwise, this comes from LayoutResult::BlockEndAnnotationSpace().
-  // If the value is negative, it's block-end annotation overflow of the
-  // previous box.
+  // - For the first line box in an IFC, this is the initial block-start
+  //   annotation space of the container (see
+  //   BlockLayoutAlgorithm::ComputeInitialBlockStartAnnotationSpace()).
+  // - For subsequent line boxes, this comes from the previous line box's
+  //   LayoutResult::BlockEndAnnotationSpace(). If the value is negative, it's
+  //   block-end annotation overflow of the previous line box.
+  // - For a block box, this comes from the previous sibling block box's
+  //   LayoutResult::BlockEndAnnotationSpace().
   LayoutUnit BlockStartAnnotationSpace() const {
     return rare_data_ ? rare_data_->BlockStartAnnotationSpace() : LayoutUnit();
   }
+  // Returns true if the layout object (and its descendants) have any ruby
+  // annotations or text-emphasis marks.
+  bool ContainsAnnotations() const { return bitfields_.contains_annotations; }
 
   MarginStrut GetMarginStrut() const {
     return rare_data_ ? rare_data_->GetMarginStrut() : MarginStrut();
@@ -783,8 +803,10 @@ class CORE_EXPORT ConstraintSpace final {
   }
 
   LogicalBoxSides IgnoreMarginsForStretch() const {
-    return rare_data_ ? rare_data_->ignore_margins_for_stretch
-                      : LogicalBoxSides{false, false, false, false};
+    return LogicalBoxSides(bitfields_.ignore_margins_for_stretch_inline_start,
+                           bitfields_.ignore_margins_for_stretch_inline_end,
+                           bitfields_.ignore_margins_for_stretch_block_start,
+                           bitfields_.ignore_margins_for_stretch_block_end);
   }
 
   const GridLayoutSubtree* GetGridLayoutSubtree() const {
@@ -885,7 +907,6 @@ class CORE_EXPORT ConstraintSpace final {
           fragmentainer_block_size(other.fragmentainer_block_size),
           fragmentainer_offset(other.fragmentainer_offset),
           safe_printable_inset(other.safe_printable_inset),
-          ignore_margins_for_stretch(other.ignore_margins_for_stretch),
           data_union_type(other.data_union_type),
           is_pushed_by_floats(other.is_pushed_by_floats),
           is_restricted_block_size_table_cell(
@@ -912,6 +933,7 @@ class CORE_EXPORT ConstraintSpace final {
           is_at_fragmentainer_start(other.is_at_fragmentainer_start),
           should_repeat(other.should_repeat),
           is_inside_repeatable_content(other.is_inside_repeatable_content),
+          is_inside_break_avoid(other.is_inside_break_avoid),
           should_text_box_trim_node_start(
               other.should_text_box_trim_node_start),
           should_text_box_trim_node_end(other.should_text_box_trim_node_end),
@@ -934,7 +956,7 @@ class CORE_EXPORT ConstraintSpace final {
           is_adjacent_to_paper_edge_block_end(
               other.is_adjacent_to_paper_edge_block_end),
           line_clamp_ancestor_chain_(other.line_clamp_ancestor_chain_),
-          subgrid_data_(other.subgrid_data_) {
+          grid_layout_subtree_(other.grid_layout_subtree_) {
       switch (GetDataUnionType()) {
         case DataUnionType::kNone:
           break;
@@ -990,12 +1012,13 @@ class CORE_EXPORT ConstraintSpace final {
 
     void Trace(Visitor* visitor) const {
       visitor->Trace(line_clamp_ancestor_chain_);
-      visitor->Trace(subgrid_data_);
+      visitor->Trace(grid_layout_subtree_);
     }
 
     bool MaySkipLayout(const RareData& other) const {
       if (replaced_child_percentage_resolution_block_size !=
               other.replaced_child_percentage_resolution_block_size ||
+          block_start_annotation_space != other.block_start_annotation_space ||
           data_union_type != other.data_union_type ||
           is_pushed_by_floats != other.is_pushed_by_floats ||
           is_restricted_block_size_table_cell !=
@@ -1017,6 +1040,7 @@ class CORE_EXPORT ConstraintSpace final {
           propagate_child_break_values != other.propagate_child_break_values ||
           should_repeat != other.should_repeat ||
           is_inside_repeatable_content != other.is_inside_repeatable_content ||
+          is_inside_break_avoid != other.is_inside_break_avoid ||
           should_text_box_trim_node_start !=
               other.should_text_box_trim_node_start ||
           should_text_box_trim_node_end !=
@@ -1041,10 +1065,10 @@ class CORE_EXPORT ConstraintSpace final {
               other.is_adjacent_to_paper_edge_block_start ||
           is_adjacent_to_paper_edge_block_end !=
               other.is_adjacent_to_paper_edge_block_end ||
-          ignore_margins_for_stretch != other.ignore_margins_for_stretch ||
           !base::ValuesEquivalent(line_clamp_ancestor_chain_,
                                   other.line_clamp_ancestor_chain_) ||
-          !base::ValuesEquivalent(subgrid_data_, other.subgrid_data_)) {
+          !base::ValuesEquivalent(grid_layout_subtree_,
+                                  other.grid_layout_subtree_)) {
         return false;
       }
 
@@ -1070,8 +1094,9 @@ class CORE_EXPORT ConstraintSpace final {
     // Must be kept in sync with members checked within |MaySkipLayout|.
     bool IsInitialForMaySkipLayout() const {
       if (replaced_child_percentage_resolution_block_size != kIndefiniteSize ||
-          page_name || fragmentainer_block_size != kIndefiniteSize ||
-          fragmentainer_offset || safe_printable_inset || is_pushed_by_floats ||
+          block_start_annotation_space || page_name ||
+          fragmentainer_block_size != kIndefiniteSize || fragmentainer_offset ||
+          safe_printable_inset || is_pushed_by_floats ||
           is_restricted_block_size_table_cell || hide_table_cell_if_empty ||
           block_direction_fragmentation_type != kFragmentNone ||
           is_block_fragmentation_forced_off ||
@@ -1081,7 +1106,8 @@ class CORE_EXPORT ConstraintSpace final {
           min_break_appeal != kBreakAppealLastResort ||
           propagate_child_break_values || is_at_fragmentainer_start ||
           should_repeat || is_inside_repeatable_content ||
-          should_text_box_trim_node_start || should_text_box_trim_node_end ||
+          is_inside_break_avoid || should_text_box_trim_node_start ||
+          should_text_box_trim_node_end ||
           should_text_box_trim_fragmentainer_start ||
           should_text_box_trim_fragmentainer_end ||
           should_force_text_box_trim_end ||
@@ -1091,9 +1117,8 @@ class CORE_EXPORT ConstraintSpace final {
           is_adjacent_to_paper_edge_inline_start ||
           is_adjacent_to_paper_edge_inline_end ||
           is_adjacent_to_paper_edge_block_start ||
-          is_adjacent_to_paper_edge_block_end ||
-          !ignore_margins_for_stretch.IsEmpty() || line_clamp_ancestor_chain_ ||
-          subgrid_data_) {
+          is_adjacent_to_paper_edge_block_end || line_clamp_ancestor_chain_ ||
+          grid_layout_subtree_) {
         return false;
       }
 
@@ -1306,12 +1331,11 @@ class CORE_EXPORT ConstraintSpace final {
     }
 
     const GridLayoutSubtree* GetGridLayoutSubtree() const {
-      return subgrid_data_ ? &subgrid_data_->layout_subtree : nullptr;
+      return grid_layout_subtree_ ? grid_layout_subtree_.Get() : nullptr;
     }
 
-    void SetGridLayoutSubtree(GridLayoutSubtree&& grid_layout_subtree) {
-      subgrid_data_ =
-          MakeGarbageCollected<SubgridData>(std::move(grid_layout_subtree));
+    void SetGridLayoutSubtree(const GridLayoutSubtree* grid_layout_subtree) {
+      grid_layout_subtree_ = grid_layout_subtree;
     }
 
     DataUnionType GetDataUnionType() const {
@@ -1328,7 +1352,6 @@ class CORE_EXPORT ConstraintSpace final {
     LayoutUnit fragmentainer_block_size = kIndefiniteSize;
     LayoutUnit fragmentainer_offset;
     LayoutUnit safe_printable_inset;
-    LogicalBoxSides ignore_margins_for_stretch = {false, false, false, false};
 
     unsigned data_union_type : 3 = static_cast<unsigned>(DataUnionType::kNone);
 
@@ -1355,6 +1378,7 @@ class CORE_EXPORT ConstraintSpace final {
     unsigned is_at_fragmentainer_start : 1 = false;
     unsigned should_repeat : 1 = false;
     unsigned is_inside_repeatable_content : 1 = false;
+    unsigned is_inside_break_avoid : 1 = false;
     unsigned should_text_box_trim_node_start : 1 = false;
     unsigned should_text_box_trim_node_end : 1 = false;
     unsigned should_text_box_trim_fragmentainer_start : 1 = false;
@@ -1376,7 +1400,7 @@ class CORE_EXPORT ConstraintSpace final {
       }
 
       bool IsInitialForMaySkipLayout() const {
-        return line_clamp_data.state == LineClampData::kDisabled;
+        return line_clamp_data.state == LineClampData::State::kDisabled;
       }
 
       MarginStrut margin_strut;
@@ -1536,19 +1560,7 @@ class CORE_EXPORT ConstraintSpace final {
     };
 
     Member<const LineClampAncestorChain> line_clamp_ancestor_chain_;
-
-    struct SubgridData : public GarbageCollected<SubgridData> {
-      explicit SubgridData(GridLayoutSubtree&& layout_subtree)
-          : layout_subtree(layout_subtree) {}
-
-      void Trace(Visitor*) const {}
-
-      bool operator==(const SubgridData& other) const {
-        return layout_subtree == other.layout_subtree;
-      }
-      const GridLayoutSubtree layout_subtree;
-    };
-    Member<const SubgridData> subgrid_data_;
+    Member<const GridLayoutSubtree> grid_layout_subtree_;
   };
 
   // This struct simply allows us easily copy, compare, and initialize all the
@@ -1575,10 +1587,19 @@ class CORE_EXPORT ConstraintSpace final {
              is_orthogonal_writing_mode_root ==
                  other.is_orthogonal_writing_mode_root &&
              is_painted_atomically == other.is_painted_atomically &&
-             is_hidden_for_paint == other.is_hidden_for_paint &&
+             is_hidden_due_to_layout == other.is_hidden_due_to_layout &&
              use_first_line_style == other.use_first_line_style &&
              ancestor_has_clearance_past_adjoining_floats ==
                  other.ancestor_has_clearance_past_adjoining_floats &&
+             contains_annotations == other.contains_annotations &&
+             ignore_margins_for_stretch_inline_start ==
+                 other.ignore_margins_for_stretch_inline_start &&
+             ignore_margins_for_stretch_inline_end ==
+                 other.ignore_margins_for_stretch_inline_end &&
+             ignore_margins_for_stretch_block_start ==
+                 other.ignore_margins_for_stretch_block_start &&
+             ignore_margins_for_stretch_block_end ==
+                 other.ignore_margins_for_stretch_block_end &&
              baseline_algorithm_type == other.baseline_algorithm_type;
     }
 
@@ -1606,9 +1627,16 @@ class CORE_EXPORT ConstraintSpace final {
     unsigned is_orthogonal_writing_mode_root : 1 = false;
 
     unsigned is_painted_atomically : 1 = false;
-    unsigned is_hidden_for_paint : 1 = false;
+    unsigned is_hidden_due_to_layout : 1 = false;
     unsigned use_first_line_style : 1 = false;
     unsigned ancestor_has_clearance_past_adjoining_floats : 1 = false;
+
+    unsigned contains_annotations : 1 = false;
+
+    unsigned ignore_margins_for_stretch_inline_start : 1 = false;
+    unsigned ignore_margins_for_stretch_inline_end : 1 = false;
+    unsigned ignore_margins_for_stretch_block_start : 1 = false;
+    unsigned ignore_margins_for_stretch_block_end : 1 = false;
 
     unsigned baseline_algorithm_type : 1 =
         static_cast<unsigned>(BaselineAlgorithmType::kDefault);
@@ -1626,6 +1654,8 @@ class CORE_EXPORT ConstraintSpace final {
     unsigned is_initial_block_size_indefinite : 1 = false;
     unsigned is_table_cell_child : 1 = false;
     unsigned is_restricted_block_size_table_cell_child : 1 = false;
+
+    unsigned is_line_clamp_clipped_float : 1 = false;
   };
 
   explicit ConstraintSpace(WritingDirectionMode writing_direction)

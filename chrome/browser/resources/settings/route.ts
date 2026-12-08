@@ -2,12 +2,20 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import {assert} from 'chrome://resources/js/assert.js';
+import {assert, assertNotReachedCase} from 'chrome://resources/js/assert.js';
 
 import {loadTimeData} from './i18n_setup.js';
 import {pageVisibility} from './page_visibility.js';
 import type {SettingsRoutes} from './router.js';
 import {Route, Router} from './router.js';
+
+// LINT.IfChange(AiSettingsSection)
+export enum AiSettingsSection {
+  NONE = '',
+  GEMINI = 'gemini',
+  GEMINI_ENTERPRISE = 'geminiEnterprise',
+}
+// LINT.ThenChange(//chrome/browser/glic/public/glic_provider_spec.h:AiSettingsSection)
 
 /**
  * Add all of the child routes that originate from the privacy route,
@@ -32,25 +40,6 @@ function addPrivacyChildRoutes(r: Partial<SettingsRoutes>) {
 
   r.COOKIES = r.PRIVACY.createChild('/cookies');
 
-  if (!loadTimeData.getBoolean('isPrivacySandboxRestricted')) {
-    r.PRIVACY_SANDBOX = r.PRIVACY.createChild('/adPrivacy');
-    r.PRIVACY_SANDBOX_TOPICS =
-        r.PRIVACY_SANDBOX.createChild('/adPrivacy/interests');
-    r.PRIVACY_SANDBOX_MANAGE_TOPICS =
-        r.PRIVACY_SANDBOX_TOPICS.createChild('/adPrivacy/interests/manage');
-    r.PRIVACY_SANDBOX_FLEDGE =
-        r.PRIVACY_SANDBOX.createChild('/adPrivacy/sites');
-    r.PRIVACY_SANDBOX_AD_MEASUREMENT =
-        r.PRIVACY_SANDBOX.createChild('/adPrivacy/measurement');
-  } else if (loadTimeData.getBoolean(
-                 'isPrivacySandboxRestrictedNoticeEnabled')) {
-    r.PRIVACY_SANDBOX = r.PRIVACY.createChild('/adPrivacy');
-    // When the view is restricted, but the notice is configured to show, allow
-    // measurement settings only.
-    r.PRIVACY_SANDBOX_AD_MEASUREMENT =
-        r.PRIVACY_SANDBOX.createChild('/adPrivacy/measurement');
-  }
-
   if (loadTimeData.getBoolean('enableSecurityKeysSubpage')) {
     r.SECURITY_KEYS = r.SECURITY.createChild('/securityKeys');
   }
@@ -73,11 +62,13 @@ function addPrivacyChildRoutes(r: Partial<SettingsRoutes>) {
     r.SITE_SETTINGS_CAPTURED_SURFACE_CONTROL =
         r.SITE_SETTINGS.createChild('capturedSurfaceControl');
   }
-  // <if expr="is_chromeos">
+  // <if expr="enable_smart_card">
   if (loadTimeData.getBoolean('enableSmartCardReadersContentSetting')) {
     r.SITE_SETTINGS_SMART_CARD_READERS =
         r.SITE_SETTINGS.createChild('smartCardReaders');
   }
+  // </if>
+  // <if expr="is_chromeos">
   if (loadTimeData.getBoolean('enableWebPrintingContentSetting')) {
     r.SITE_SETTINGS_WEB_PRINTING = r.SITE_SETTINGS.createChild('webPrinting');
   }
@@ -144,13 +135,9 @@ function addPrivacyChildRoutes(r: Partial<SettingsRoutes>) {
       r.SITE_SETTINGS.createChild('automaticFullScreen');
   if (loadTimeData.getBoolean('enableWebAppInstallation')) {
     r.SITE_SETTINGS_WEB_APP_INSTALLATION =
-        r.SITE_SETTINGS.createChild('webApplications');
+        r.SITE_SETTINGS.createChild('webAppInstallations');
   }
   if (loadTimeData.getBoolean('enableLocalNetworkAccessSetting')) {
-    r.SITE_SETTINGS_LOCAL_NETWORK_ACCESS =
-        r.SITE_SETTINGS.createChild('localNetworkAccess');
-  }
-  if (loadTimeData.getBoolean('enableLocalNetworkAccessSplitPermissions')) {
     r.SITE_SETTINGS_LOCAL_NETWORK = r.SITE_SETTINGS.createChild('localNetwork');
     r.SITE_SETTINGS_LOOPBACK_NETWORK =
         r.SITE_SETTINGS.createChild('loopbackNetwork');
@@ -158,13 +145,38 @@ function addPrivacyChildRoutes(r: Partial<SettingsRoutes>) {
 }
 
 /**
+ * Add all of the child routes that originate from the people/home route.
+ */
+function addSharedPeopleRoutes(r: Partial<SettingsRoutes>, parent: Route) {
+  if (loadTimeData.getBoolean('replaceSyncPromosWithSignInPromos')) {
+    r.ACCOUNT = parent.createChild('/account');
+    r.GOOGLE_SERVICES = parent.createChild('/googleServices');
+  }
+  // <if expr="not is_chromeos">
+  r.SIGN_OUT = parent.createChild('/signOut');
+  r.SIGN_OUT.isNavigableDialog = true;
+  r.IMPORT_DATA = parent.createChild('/importData');
+  r.IMPORT_DATA.isNavigableDialog = true;
+  r.MANAGE_PROFILE = parent.createChild('/manageProfile');
+  // </if>
+
+  r.SYNC = parent.createChild('/syncSetup');
+  r.SYNC_ADVANCED = r.SYNC.createChild('/syncSetup/advanced');
+}
+
+/**
  * Adds Route objects for each path.
  */
 function createRoutes(): SettingsRoutes {
   const r: Partial<SettingsRoutes> = {};
+  const isSettingsRefresh2026Enabled =
+      loadTimeData.getString('settingsRefresh2026') !== '';
 
   // Root page.
   r.BASIC = new Route('/');
+  if (isSettingsRefresh2026Enabled) {
+    r.BASIC.section = 'home';
+  }
 
   r.ABOUT = r.BASIC.createSection(
       '/help', 'about', loadTimeData.getString('aboutPageTitle'));
@@ -172,44 +184,66 @@ function createRoutes(): SettingsRoutes {
   // Search page.
   r.SEARCH = r.BASIC.createSection(
       '/search', 'search', loadTimeData.getString('searchPageTitle'));
-  r.SEARCH_ENGINES = r.SEARCH.createChild('/searchEngines');
+  if (!loadTimeData.getBoolean('searchSettingsUpdate')) {
+    r.SEARCH_ENGINES = r.SEARCH.createChild('/searchEngines');
+  }
 
   const visibility = pageVisibility || {};
 
-  if (visibility.people !== false) {
+  if (isSettingsRefresh2026Enabled) {
+    if (visibility.home !== false) {
+      addSharedPeopleRoutes(r, r.BASIC);
+    }
+  } else if (visibility.people !== false) {
     r.PEOPLE = r.BASIC.createSection(
         '/people', 'people', loadTimeData.getString('peoplePageTitle'));
-    // <if expr="not is_chromeos">
-    r.SIGN_OUT = r.PEOPLE.createChild('/signOut');
-    r.SIGN_OUT.isNavigableDialog = true;
-    r.IMPORT_DATA = r.PEOPLE.createChild('/importData');
-    r.IMPORT_DATA.isNavigableDialog = true;
-    if (loadTimeData.getBoolean('replaceSyncPromosWithSignInPromos')) {
-      r.ACCOUNT = r.PEOPLE.createChild('/account');
-      r.GOOGLE_SERVICES = r.PEOPLE.createChild('/googleServices');
-    }
-    r.MANAGE_PROFILE = r.PEOPLE.createChild('/manageProfile');
-    // </if>
-
-    r.SYNC = r.PEOPLE.createChild('/syncSetup');
-    r.SYNC_ADVANCED = r.SYNC.createChild('/syncSetup/advanced');
+    addSharedPeopleRoutes(r, r.PEOPLE);
   }
 
   if (visibility.ai !== false && loadTimeData.getBoolean('showAiPage')) {
     r.AI = r.BASIC.createSection(
-        '/ai', 'ai', loadTimeData.getString('aiInnovationsPageTitle'));
-    if (loadTimeData.getBoolean('showTabOrganizationControl')) {
-      r.AI_TAB_ORGANIZATION = r.AI.createChild('/ai/tabOrganizer');
-    }
-    if (loadTimeData.getBoolean('showHistorySearchControl')) {
-      r.HISTORY_SEARCH = r.AI.createChild('/ai/historySearch');
+        '/ai', 'ai', loadTimeData.getString('aiPageTitle'));
+    if (loadTimeData.getBoolean('enableAiModeSearchSetting')) {
+      r.AI_MODE_SEARCH = r.AI.createChild('/ai/aiModeSearch');
     }
     if (loadTimeData.getBoolean('showComposeControl')) {
       r.OFFER_WRITING_HELP = r.AI.createChild('/ai/helpMeWrite');
     }
-    if (loadTimeData.getBoolean('showGlicSettings')) {
-      r.GEMINI = r.AI.createChild('/ai/gemini');
+    const aiSettingsSection = loadTimeData.getString(
+        'aiSettingsSection') as AiSettingsSection;
+    switch (aiSettingsSection) {
+      case AiSettingsSection.NONE:
+        break;
+      case AiSettingsSection.GEMINI:
+        r.GEMINI = r.AI.createChild('/ai/gemini');
+        if (loadTimeData.getBoolean(
+                'actorLoginFederatedLoginSupportEnabled')) {
+          r.GEMINI_LOGIN = r.GEMINI.createChild('/ai/gemini/login');
+        }
+        break;
+      case AiSettingsSection.GEMINI_ENTERPRISE:
+        r.GEMINI_ENTERPRISE = r.AI.createChild('/ai/geminienterprise');
+        break;
+      default:
+        assertNotReachedCase(aiSettingsSection);
     }
+    if (loadTimeData.getBoolean('showAiSuggestionsControl')) {
+      r.AI_SUGGESTIONS = r.AI.createChild('/ai/suggestions');
+    }
+    if (loadTimeData.getBoolean('showInlineCueMenuControl')) {
+      r.INLINE_CUE_MENU = r.AI.createChild('/ai/inlineCueMenu');
+    }
+    if (loadTimeData.getBoolean('showSkillsSettingPage')) {
+      r.SKILLS = r.AI.createChild('/ai/skills');
+    }
+    if (loadTimeData.getBoolean('showDictationControl')) {
+      r.DICTATION = r.AI.createChild('/ai/dictation');
+    }
+    // <if expr="_google_chrome">
+    if (loadTimeData.getBoolean('showOnDeviceAiAdvancedSettings')) {
+      r.ON_DEVICE_AI = r.AI.createChild('/ai/onDeviceAi');
+    }
+    // </if>
   }
 
   if (visibility.appearance !== false) {
@@ -219,33 +253,24 @@ function createRoutes(): SettingsRoutes {
     r.FONTS = r.APPEARANCE.createChild('/fonts');
   }
 
-  if (loadTimeData.getBoolean('enableYourSavedInfoSettingsPage')) {
-    if (visibility.yourSavedInfo !== false) {
-      r.YOUR_SAVED_INFO = r.BASIC.createSection(
-          '/autofill', 'yourSavedInfo',
-          loadTimeData.getString('autofillPageTitle'));
-
-      r.PAYMENTS = r.YOUR_SAVED_INFO.createChild('/payments');
-      r.YOUR_SAVED_INFO_CONTACT_INFO =
-          r.YOUR_SAVED_INFO.createChild('/contactInfo');
-      r.YOUR_SAVED_INFO_IDENTITY_DOCS =
-          r.YOUR_SAVED_INFO.createChild('/identityDocs');
-      r.YOUR_SAVED_INFO_TRAVEL = r.YOUR_SAVED_INFO.createChild('/travel');
-
-      // <if expr="is_win or is_macosx">
-      r.PASSKEYS = r.YOUR_SAVED_INFO.createChild('/passkeys');
-      // </if>
-    }
-  } else if (visibility.autofill !== false) {
+  if (visibility.yourSavedInfo !== false) {
     r.AUTOFILL = r.BASIC.createSection(
-        '/autofill', 'autofill', loadTimeData.getString('autofillPageTitle'));
+        '/autofill', 'yourSavedInfo',
+        loadTimeData.getString('autofillPageTitle'));
+
     r.PAYMENTS = r.AUTOFILL.createChild('/payments');
-    r.ADDRESSES = r.AUTOFILL.createChild('/addresses');
-
-    if (loadTimeData.getBoolean('showAutofillAiControl')) {
-      r.AUTOFILL_AI = r.AUTOFILL.createChild('/enhancedAutofill');
+    r.CONTACT_INFO =
+        r.AUTOFILL.createChild('/contactInfo');
+    r.IDENTITY_DOCS =
+        r.AUTOFILL.createChild('/identityDocs');
+    r.TRAVEL = r.AUTOFILL.createChild('/travel');
+    if (loadTimeData.getBoolean('shoppingIntegrationEnabled')) {
+      r.SHOPPING = r.AUTOFILL.createChild('/shopping');
     }
-
+    if (loadTimeData.getBoolean('showSuggestionsFromGeminiSettings')) {
+      r.SUGGESTIONS_FROM_GEMINI =
+          r.AUTOFILL.createChild('/enhancedAutofill');
+    }
     // <if expr="is_win or is_macosx">
     r.PASSKEYS = r.AUTOFILL.createChild('/passkeys');
     // </if>
@@ -258,14 +283,14 @@ function createRoutes(): SettingsRoutes {
   }
 
   // <if expr="not is_chromeos">
-  if (visibility.defaultBrowser !== false) {
+  if (!isSettingsRefresh2026Enabled && visibility.defaultBrowser !== false) {
     r.DEFAULT_BROWSER = r.BASIC.createSection(
         '/defaultBrowser', 'defaultBrowser',
         loadTimeData.getString('defaultBrowser'));
   }
   // </if>
 
-  if (visibility.onStartup !== false) {
+  if (!isSettingsRefresh2026Enabled && visibility.onStartup !== false) {
     r.ON_STARTUP = r.BASIC.createSection(
         '/onStartup', 'onStartup', loadTimeData.getString('onStartup'));
   }
@@ -277,13 +302,12 @@ function createRoutes(): SettingsRoutes {
     r.LANGUAGES = r.ADVANCED.createSection(
         '/languages', 'languages',
         loadTimeData.getString('languagesPageTitle'));
-    r.SPELL_CHECK = r.LANGUAGES.createSection('/spellCheck', 'languages');
     // <if expr="not is_chromeos and not is_macosx">
-    r.EDIT_DICTIONARY = r.SPELL_CHECK.createChild('/editDictionary');
+    r.EDIT_DICTIONARY = r.LANGUAGES.createChild('/editDictionary');
     // </if>
   }
 
-  if (visibility.downloads !== false) {
+  if (!isSettingsRefresh2026Enabled && visibility.downloads !== false) {
     r.DOWNLOADS = r.ADVANCED.createSection(
         '/downloads', 'downloads',
         loadTimeData.getString('downloadsPageTitle'));
@@ -298,14 +322,24 @@ function createRoutes(): SettingsRoutes {
     // </if>
   }
 
+  if (isSettingsRefresh2026Enabled && visibility.general !== false) {
+    r.GENERAL = r.ADVANCED.createSection(
+        '/general', 'general', loadTimeData.getString('generalPageTitle'));
+    r.RESET_DIALOG = r.GENERAL.createChild('/resetProfileSettings');
+    r.RESET_DIALOG.isNavigableDialog = true;
+    r.TRIGGERED_RESET_DIALOG =
+        r.GENERAL.createChild('/triggeredResetProfileSettings');
+    r.TRIGGERED_RESET_DIALOG.isNavigableDialog = true;
+  }
+
   // <if expr="not is_chromeos">
-  if (visibility.system !== false) {
+  if (!isSettingsRefresh2026Enabled && visibility.system !== false) {
     r.SYSTEM = r.ADVANCED.createSection(
         '/system', 'system', loadTimeData.getString('systemPageTitle'));
   }
   // </if>
 
-  if (visibility.reset !== false) {
+  if (!isSettingsRefresh2026Enabled && visibility.reset !== false) {
     r.RESET = r.ADVANCED.createSection(
         '/reset', 'reset', loadTimeData.getString('resetPageTitle'));
     r.RESET_DIALOG = r.RESET.createChild('/resetProfileSettings');
@@ -354,7 +388,8 @@ export let routes: SettingsRoutes = Router.getInstance().getRoutes();
 // Returns the "effective" route when at chrome://settings/.
 export function getTopLevelRoute(): Route {
   if (!loadTimeData.getBoolean('isGuest')) {
-    return routes.PEOPLE;
+    return loadTimeData.getString('settingsRefresh2026') !== '' ? routes.BASIC :
+                                                                  routes.PEOPLE;
   }
 
   let guestTopLevelRoute = routes.SEARCH;

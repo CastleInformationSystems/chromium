@@ -24,8 +24,8 @@
 #include "chrome/browser/ash/app_list/search/test/test_search_controller.h"
 #include "chrome/browser/ash/file_manager/path_util.h"
 #include "chrome/browser/ui/webui/ash/settings/pages/storage/device_storage_util.h"
-#include "chrome/common/channel_info.h"
 #include "chrome/test/base/testing_profile.h"
+#include "chromeos/ash/components/channel/channel_info.h"
 #include "chromeos/ash/components/dbus/concierge/concierge_client.h"
 #include "chromeos/ash/components/dbus/spaced/spaced_client.h"
 #include "chromeos/ash/components/disks/disk_mount_manager.h"
@@ -81,7 +81,7 @@ void SetProbeTelemetryInfoResponse(healthd_mojom::BatteryInfoPtr battery_info,
   }
 
   ash::cros_healthd::FakeCrosHealthd::Get()
-      ->SetProbeTelemetryInfoResponseForTesting(info);
+      ->SetProbeTelemetryInfoResponseForTesting(std::move(info));
 }
 
 void SetCrosHealthdCpuResponse(
@@ -378,9 +378,7 @@ TEST_F(SystemInfoCardProviderTest, Version) {
   std::u16string version =
       u"Version " +
       base::UTF8ToUTF16(version_info::GetVersionStringWithModifier("")) +
-      u" (" + official + u") " +
-      base::UTF8ToUTF16(
-          chrome::GetChannelName(chrome::WithExtendedStable(true))) +
+      u" (" + official + u") " + base::UTF8ToUTF16(ash::GetChannelName()) +
       size;
 
   ASSERT_FALSE(results().empty());
@@ -518,7 +516,7 @@ TEST_F(SystemInfoCardProviderTest, CpuProbeError) {
       CreateProbeError(healthd_mojom::ErrorType::kFileReadError));
   info->cpu_result = std::move(cpu_result);
   ash::cros_healthd::FakeCrosHealthd::Get()
-      ->SetProbeTelemetryInfoResponseForTesting(info);
+      ->SetProbeTelemetryInfoResponseForTesting(std::move(info));
 
   StartSearch(u"cpu");
   Wait();
@@ -610,7 +608,7 @@ TEST_F(SystemInfoCardProviderTest, MemoryProbeError) {
       CreateProbeError(healthd_mojom::ErrorType::kSystemUtilityError));
   info->memory_result = std::move(memory_result);
   ash::cros_healthd::FakeCrosHealthd::Get()
-      ->SetProbeTelemetryInfoResponseForTesting(info);
+      ->SetProbeTelemetryInfoResponseForTesting(std::move(info));
 
   StartSearch(u"memory");
   Wait();
@@ -747,7 +745,7 @@ TEST_F(SystemInfoCardProviderTest, BatteryProbeError) {
       CreateProbeError(healthd_mojom::ErrorType::kParseError));
   info->battery_result = std::move(battery_result);
   ash::cros_healthd::FakeCrosHealthd::Get()
-      ->SetProbeTelemetryInfoResponseForTesting(info);
+      ->SetProbeTelemetryInfoResponseForTesting(std::move(info));
 
   const auto power_source =
       power_manager::PowerSupplyProperties_ExternalPower_AC;

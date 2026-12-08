@@ -16,6 +16,7 @@
 #include "ash/test/ash_test_base.h"
 #include "ash/wm/window_util.h"
 #include "ash/wm/work_area_insets.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "chromeos/components/mahi/public/cpp/mahi_manager.h"
 #include "chromeos/constants/chromeos_features.h"
@@ -52,8 +53,7 @@ class MahiPanelWidgetTest : public AshTestBase {
   // AshTestBase:
   void SetUp() override {
     scoped_feature_list_.InitWithFeatures(
-        /*enabled_features=*/{chromeos::features::kFeatureManagementMahi,
-                              chromeos::features::kMahiPanelResizable},
+        /*enabled_features=*/{chromeos::features::kFeatureManagementMahi},
         /*disabled_features=*/{});
     AshTestBase::SetUp();
 
@@ -152,7 +152,11 @@ TEST_F(MahiPanelWidgetTest, WidgetPositionAfterWorkAreaBoundsChange) {
       ->keyboard_controller()
       ->virtual_keyboard_controller()
       ->ForceShowKeyboard();
-  base::RunLoop().RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return WorkAreaInsets::ForWindow(widget->GetNativeWindow())
+               ->user_work_area_bounds()
+               .bottom() < default_work_area.bottom();
+  }));
 
   auto current_work_area = WorkAreaInsets::ForWindow(widget->GetNativeWindow())
                                ->user_work_area_bounds();
@@ -257,7 +261,7 @@ TEST_F(MahiPanelWidgetTest, WidgetDoesNotResize) {
 
   // Reduce the screen size such that the panel widget would not entirely fit.
   // It should keep its original size.
-  UpdateDisplay("200x180");
+  UpdateDisplay("320x200");
   EXPECT_EQ(widget->GetSize(), panel_widget_size);
 }
 
@@ -272,7 +276,7 @@ TEST_F(MahiPanelWidgetTest, WidgetDoesNotHideOnFullScreen) {
   EXPECT_TRUE(widget->IsVisible());
 
   // Create a fullscreen window. The panel widget should still be visible.
-  auto window = CreateTestWindow();
+  auto window = CreateWindowWithAppType();
   window->SetProperty(aura::client::kShowStateKey,
                       ui::mojom::WindowShowState::kFullscreen);
   EXPECT_TRUE(widget->IsVisible());

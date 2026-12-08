@@ -14,9 +14,10 @@ import org.chromium.build.annotations.NullMarked;
  */
 @NullMarked
 public abstract class WebauthnFeatures {
-    public static final String WEBAUTHN_ANDROID_PASSKEY_CACHE_MIGRATION =
-            "WebAuthenticationAndroidPasskeyCacheMigration";
     public static final String WEBAUTHN_ANDROID_CRED_MAN_FOR_DEV = "WebAuthnAndroidCredManForDev";
-    public static final String WEBAUTHN_ANDROID_CRED_MAN_REQUEST_EXTRA_BUNDLE =
-            "WebAuthenticationAndroidCredManRequestExtraBundle";
+    public static final String WEBAUTHN_ANDROID_DISALLOW_INCOGNITO_CONDITIONAL_CREATE =
+            "WebAuthnAndroidDisallowIncognitoConditionalCreate";
+    // This is a temporary workaround for crbug.com/555599813.
+    public static final String WEBAUTHN_FILTER_SMART_CARD_TRANSPORT =
+            "WebAuthnFilterSmartCardTransport";
 }

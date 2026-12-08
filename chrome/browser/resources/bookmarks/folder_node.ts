@@ -65,7 +65,7 @@ export class BookmarksFolderNodeElement extends BookmarksFolderNodeElementBase {
   accessor depth: number = -1;
   accessor isOpen: boolean = false;
   accessor itemId: string = '';
-  protected accessor item_: BookmarkNode|undefined;
+  private accessor item_: BookmarkNode|undefined;
   private accessor openState_: boolean|null = null;
   private accessor selectedFolder_: string = '';
   private accessor searchActive_: boolean = false;
@@ -223,8 +223,8 @@ export class BookmarksFolderNodeElement extends BookmarksFolderNodeElementBase {
         this.dispatch(changeFolderOpen(this.item_!.id, false));
       } else {
         const parentFolderNode = this.getParentFolderNode();
-        if (parentFolderNode!.itemId !== ROOT_NODE_ID) {
-          parentFolderNode!.getFocusTarget().focus();
+        if (parentFolderNode && parentFolderNode.itemId !== ROOT_NODE_ID) {
+          parentFolderNode.getFocusTarget().focus();
         }
       }
     }
@@ -256,9 +256,9 @@ export class BookmarksFolderNodeElement extends BookmarksFolderNodeElementBase {
 
     // If there is no newly focused node, allow the parent to handle the change.
     if (!newFocusFolderNode) {
-      if (this.itemId !== ROOT_NODE_ID) {
-        this.getParentFolderNode()!.changeKeyboardSelection_(
-            0, yDirection, this);
+      const parentFolderNode = this.getParentFolderNode();
+      if (parentFolderNode && this.itemId !== ROOT_NODE_ID) {
+        parentFolderNode.changeKeyboardSelection_(0, yDirection, this);
       }
 
       return;
@@ -373,7 +373,9 @@ export class BookmarksFolderNodeElement extends BookmarksFolderNodeElementBase {
       return [];
     }
     return children.filter(itemId => {
-      return !nodes[itemId]?.url;  // safely access .url only if node exists
+      const node = nodes[itemId];
+      // Exclude url nodes.
+      return !node?.url;
     });
   }
 

@@ -5,6 +5,8 @@
 #include "content/browser/file_system_access/file_system_access_change_source.h"
 
 #include "base/functional/callback.h"
+#include "base/not_fatal_until.h"
+#include "storage/browser/file_system/sandbox_file_system_backend_delegate.h"
 
 namespace content {
 
@@ -71,13 +73,14 @@ void FileSystemAccessChangeSource::DidInitialize(
   CHECK(!initialization_result_.has_value());
   CHECK(!initialization_callbacks_.empty());
 
-  initialization_result_ = std::move(result);
+  // The callbacks may cause |this| to be deleted, so we should only use
+  // stack-based objects below.
+  initialization_result_ = result->Clone();
 
-  // Move the callbacks to the stack since they may cause |this| to be deleted.
   auto initialization_callbacks = std::move(initialization_callbacks_);
   initialization_callbacks_.clear();
   for (auto& callback : initialization_callbacks) {
-    std::move(callback).Run(initialization_result_->Clone());
+    std::move(callback).Run(result->Clone());
   }
 }
 
@@ -87,9 +90,32 @@ FileSystemAccessChangeSource::AsWeakPtr() {
   return weak_factory_.GetWeakPtr();
 }
 
+storage::SandboxFileSystemBackendDelegate*
+FileSystemAccessChangeSource::sandbox_delegate() const {
+  base::AutoLock lock(file_system_context_lock_);
+  return file_system_context_ ? file_system_context_->sandbox_delegate()
+                              : nullptr;
+}
+
+void FileSystemAccessChangeSource::reset_file_system_context() {
+  base::AutoLock lock(file_system_context_lock_);
+  file_system_context_.reset();
+}
+
 size_t FileSystemAccessChangeSource::current_usage() const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   return 0;
+}
+
+bool FileSystemAccessChangeSource::CanNotifyOfChanges() const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  // Changes may arrive while initialization is still pending. Once it
+  // completes, only a successfully initialized source may notify observers.
+  return !initialization_callbacks_.empty() ||
+         (initialization_result_.has_value() &&
+          (*initialization_result_)->status ==
+              blink::mojom::FileSystemAccessStatus::kOk);
 }
 
 void FileSystemAccessChangeSource::NotifyOfChange(
@@ -97,6 +123,11 @@ void FileSystemAccessChangeSource::NotifyOfChange(
     bool error,
     const ChangeInfo& change_info) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const bool can_notify = CanNotifyOfChanges();
+  CHECK(can_notify, base::NotFatalUntil::M160);
+  if (!can_notify) {
+    return;
+  }
   CHECK(scope().Contains(changed_url));
   CHECK(changed_url.is_valid());
 
@@ -110,15 +141,29 @@ void FileSystemAccessChangeSource::NotifyOfChange(
     bool error,
     const ChangeInfo& change_info) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const bool can_notify = CanNotifyOfChanges();
+  CHECK(can_notify, base::NotFatalUntil::M160);
+  if (!can_notify) {
+    return;
+  }
   CHECK(!relative_path.IsAbsolute());
   CHECK(!relative_path.ReferencesParent());
 
   const storage::FileSystemURL& root_url = scope().root_url();
   CHECK(root_url.is_valid());
 
+  scoped_refptr<storage::FileSystemContext> file_system_context;
+  {
+    base::AutoLock lock(file_system_context_lock_);
+    if (!file_system_context_) {
+      return;
+    }
+    file_system_context = file_system_context_;
+  }
+
   for (RawChangeObserver& observer : observers_) {
     observer.OnRawChange(
-        ToFileSystemURL(*file_system_context_, root_url, relative_path), error,
+        ToFileSystemURL(*file_system_context, root_url, relative_path), error,
         change_info, scope());
   }
 }
@@ -126,6 +171,11 @@ void FileSystemAccessChangeSource::NotifyOfChange(
 void FileSystemAccessChangeSource::NotifyOfUsageChange(size_t old_usage,
                                                        size_t new_usage) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const bool can_notify = CanNotifyOfChanges();
+  CHECK(can_notify, base::NotFatalUntil::M160);
+  if (!can_notify) {
+    return;
+  }
 
   for (RawChangeObserver& observer : observers_) {
     observer.OnUsageChange(old_usage, new_usage, scope());

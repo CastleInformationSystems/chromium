@@ -14,9 +14,9 @@
 #include "build/buildflag.h"
 #include "chrome/browser/extensions/extension_apitest.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/guest_view/browser/guest_view_base.h"
 #include "components/guest_view/browser/guest_view_manager.h"
 #include "components/guest_view/browser/guest_view_manager_delegate.h"
 #include "components/guest_view/browser/test_guest_view_manager.h"
@@ -24,6 +24,7 @@
 #include "components/javascript_dialogs/app_modal_dialog_view.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/devtools_agent_host.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
@@ -55,7 +56,9 @@
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "printing/buildflags/buildflags.h"
+#include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/view.h"
 #include "url/url_constants.h"
@@ -121,7 +124,7 @@ class ChromeMimeHandlerViewTest : public extensions::ExtensionApiTest,
  protected:
   TestGuestViewManager* GetGuestViewManager() {
     return factory_.GetOrCreateTestGuestViewManager(
-        browser()->profile(),
+        browser()->GetProfile(),
         ExtensionsAPIClient::Get()->CreateGuestViewManagerDelegate());
   }
 
@@ -250,7 +253,7 @@ IN_PROC_BROWSER_TEST_P(ChromeMimeHandlerViewTest,
 // potential race between the cross-origin renderer initiated navigation and
 // the navigation to "about:blank" started from the browser.
 //
-// Disabled on all platforms due to flakiness: https://crbug.com/1182355.
+// Disabled on all platforms due to flakiness: https://crbug.com/40751404.
 IN_PROC_BROWSER_TEST_P(ChromeMimeHandlerViewTest,
                        DISABLED_NavigationRaceFromEmbedder) {
   const std::string kTestName = "test_navigation_race_embedder";
@@ -703,7 +706,7 @@ IN_PROC_BROWSER_TEST_P(ChromeMimeHandlerViewTest, FrameIterationBeforeAttach) {
   base::OnceClosure resume_attach;
   auto* web_contents = browser()->tab_strip_model()->GetActiveWebContents();
   auto* mime_handler_view_helper = extensions::MimeHandlerViewAttachHelper::Get(
-      web_contents->GetPrimaryMainFrame()->GetProcess()->GetDeprecatedID());
+      web_contents->GetPrimaryMainFrame()->GetProcess()->GetID());
   mime_handler_view_helper->set_resume_attach_callback_for_testing(
       base::BindLambdaForTesting([&](base::OnceClosure resume_closure) {
         resume_attach = std::move(resume_closure);
@@ -746,4 +749,234 @@ IN_PROC_BROWSER_TEST_P(ChromeMimeHandlerViewTest, FrameIterationBeforeAttach) {
             guest_main_frame->GetParentOrOuterDocumentOrEmbedder());
   EXPECT_EQ(expected_outermost_rfh,
             guest_main_frame->GetOutermostMainFrameOrEmbedder());
+}
+
+// Regression test for crbug.com/506375731.
+// PostMessageSupport::SetActive() would flush pending messages by iterating
+// over a member vector. Malicious JavaScript execution during this flush could
+// synchronously detach the frame and delete the PostMessageSupport instance,
+// leading to a Use-After-Free during iteration.
+IN_PROC_BROWSER_TEST_P(ChromeMimeHandlerViewTest, SetActiveUAF) {
+  TestGuestViewManager* manager = GetGuestViewManager();
+  TestMimeHandlerViewGuest::RegisterTestGuestViewType(manager);
+  ASSERT_TRUE(LoadTestExtension());
+
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), embedded_test_server()->GetURL("/title1.html")));
+
+  auto* web_contents = GetEmbedderWebContents();
+
+  // 1. Create a "keeper" embed to keep MimeHandlerViewContainerManager alive.
+  // 2. Create a "victim" embed.
+  // 3. Queue messages with a malicious getter that detaches the victim.
+  // 4. When SetActive() flushes the queue, the first message detaches the
+  //    frame, which synchronously deletes the PostMessageSupport instance.
+  //    Subsequent messages would then access freed memory without the fix.
+  // We keep 'e' in window.e to avoid immediate destruction and potential
+  // DCHECKs in ~HTMLPlugInElement during the test, focusing on the UAF in
+  // PostMessageSupport.
+  const char kReproScript[] = R"(
+    (async () => {
+      const keeper = document.createElement('embed');
+      keeper.type = 'text/csv';
+      keeper.src = 'testEmbedded.csv';
+      document.body.appendChild(keeper);
+
+      const e = document.createElement('embed');
+      window.e = e;
+      e.type = 'text/csv';
+      e.src = 'testEmbedded.csv';
+      document.body.appendChild(e);
+
+      while (typeof e.postMessage !== 'function') {
+        await new Promise(r => requestAnimationFrame(r));
+      }
+
+      e.postMessage({
+        get a() {
+          window.e.remove();
+          return 1;
+        }
+      });
+      e.postMessage(1);
+      e.postMessage(2);
+      e.postMessage(3);
+    })();
+  )";
+
+  ASSERT_TRUE(content::ExecJs(web_contents, kReproScript));
+
+  // We expect at least the keeper guest view to be created and loaded.
+  guest_view::GuestViewBase* keeper_guest = manager->WaitForNextGuestViewCreated();
+  ASSERT_TRUE(keeper_guest);
+  ASSERT_TRUE(manager->WaitUntilAttachedAndLoaded(keeper_guest));
+
+  // The victim guest's creation and SetActive() call happen asynchronously.
+  // If the fix for crbug.com/506375731 is missing, the renderer will crash
+  // with a Use-After-Free during the message flush. If fixed, it returns
+  // safely.
+  ASSERT_TRUE(content::ExecJs(web_contents, "true"));
+}
+
+IN_PROC_BROWSER_TEST_P(ChromeMimeHandlerViewTest, PostMessageGetterOverwrite) {
+  TestGuestViewManager* manager = GetGuestViewManager();
+  TestMimeHandlerViewGuest::RegisterTestGuestViewType(manager);
+  ASSERT_TRUE(LoadTestExtension());
+
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), embedded_test_server()->GetURL("/title1.html")));
+
+  auto* web_contents = GetEmbedderWebContents();
+
+  const char kSetupScript[] = R"(
+    (() => {
+      const iframe = document.createElement('iframe');
+      iframe.src = 'testEmbedded.csv';
+      document.body.appendChild(iframe);
+    })();
+  )";
+
+  ASSERT_TRUE(content::ExecJs(web_contents, kSetupScript));
+
+  guest_view::GuestViewBase* guest = manager->WaitForNextGuestViewCreated();
+  ASSERT_TRUE(guest);
+  ASSERT_TRUE(manager->WaitUntilAttachedAndLoaded(guest));
+
+  // This replaces the internal embed element with our own frame of the same
+  // name. The new frame has a custom getter for the postMessage property, which
+  // destroys the parent iframe when accessed. Then we trigger a postMessage.
+  // The implementation should be robust to this manipulation.
+  // See https://crbug.com/516910450
+  const char kReproScript[] = R"(
+    (async () => {
+      const iframe = document.querySelector('iframe');
+      while (typeof iframe.contentDocument.querySelector('embed')?.postMessage
+                 !== 'function') {
+        await new Promise(r => setTimeout(r));
+      }
+      let innerEmbed = iframe.contentDocument.querySelector('embed');
+      let internalid = innerEmbed.getAttribute('internalid');
+      let savedPostMessage = innerEmbed.postMessage;
+
+      innerEmbed.remove();
+      let evilFrame = iframe.contentDocument.createElement('iframe');
+      evilFrame.name = internalid;
+      iframe.contentDocument.body.appendChild(evilFrame);
+
+      Object.defineProperty(evilFrame.contentWindow, 'postMessage', {
+        configurable: true,
+        get() {
+          iframe.remove();
+          return function() {};
+        }
+      });
+
+      savedPostMessage({});
+    })();
+  )";
+
+  ASSERT_TRUE(content::ExecJs(web_contents, kReproScript));
+}
+
+// Verifies that synchronous destruction of `extensions::PostMessageSupport` via
+// JavaScript setters triggered during lazy V8 context initialization inside
+// `blink::WebFrame::GlobalProxy()` in
+// `extensions::PostMessageSupport::PostJavaScriptMessage()`:
+// - does not cause a heap-use-after-free,
+// - does not crash the renderer process.
+// Regression test for https://crbug.com/569674220.
+IN_PROC_BROWSER_TEST_P(ChromeMimeHandlerViewTest,
+                       PostMessageTargetContextCreationDestroysSupport) {
+  // Register the test `extensions::MimeHandlerViewGuest` and navigate to the
+  // test page.
+  TestGuestViewManager* manager = GetGuestViewManager();
+  TestMimeHandlerViewGuest::RegisterTestGuestViewType(manager);
+  ASSERT_TRUE(LoadTestExtension());
+
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), embedded_test_server()->GetURL("/title1.html")));
+
+  auto* web_contents = GetEmbedderWebContents();
+
+  // Create an `<iframe>` that loads a `MimeHandlerView` resource so that the
+  // `<iframe>`'s document is the template page managed by
+  // `extensions::MimeHandlerViewContainerManager`.
+  const char kSetupScript[] = R"(
+    (() => {
+      const iframe = document.createElement('iframe');
+      iframe.src = 'testEmbedded.csv';
+      document.body.appendChild(iframe);
+    })();
+  )";
+  ASSERT_TRUE(content::ExecJs(web_contents, kSetupScript));
+
+  // Wait for the guest view to be created, attached, and loaded so that
+  // `extensions::PostMessageSupport::is_active()` is true.
+  {
+    SCOPED_TRACE("Waiting for guest view to be created and loaded");
+    guest_view::GuestViewBase* guest = manager->WaitForNextGuestViewCreated();
+    ASSERT_TRUE(guest);
+    ASSERT_TRUE(manager->WaitUntilAttachedAndLoaded(guest));
+  }
+
+  // Replace the internal `<embed>` element inside `iframe` with a same-named
+  // sandboxed `<iframe>` in the top document whose V8 context is lazily
+  // initialized during `savedPostMessage({})`.
+  const char kReproScript[] = R"(
+    (async () => {
+      // Wait for the inner `<embed>` to expose its `postMessage` binding, save
+      // a reference to it, and remove the `<embed>` so its frame name
+      // (`internalid`) can be reused.
+      const iframe = document.querySelector('iframe');
+      while (typeof iframe.contentDocument.querySelector('embed')?.postMessage
+                 !== 'function') {
+        await new Promise(r => setTimeout(r));
+      }
+      const innerEmbed = iframe.contentDocument.querySelector('embed');
+      const internalid = innerEmbed.getAttribute('internalid');
+      const savedPostMessage = innerEmbed.postMessage;
+      innerEmbed.remove();
+
+      // Create a replacement frame with `name = internalid` and
+      // `sandbox="allow-same-origin"` so its main-world V8 context is not
+      // initialized until `savedPostMessage({})` accesses its window proxy.
+      const target = document.createElement('iframe');
+      target.name = internalid;
+      target.setAttribute('sandbox', 'allow-same-origin');
+      target.srcdoc = '<iframe srcdoc="<iframe name=below></iframe>"></iframe>';
+      const targetLoaded = new Promise(resolve => {
+        target.onload = resolve;
+      });
+      document.body.appendChild(target);
+      await targetLoaded;
+
+      // Name `target`'s child frame `'chrome'` (reached via its grandchild so
+      // `target.contentWindow` is not accessed early) so `window.chrome` on
+      // `target` resolves to `child` during lazy V8 context creation.
+      const child = window.open('', 'below').parent;
+      child.name = 'chrome';
+
+      // When `LoadTimesBindings::Install()` sets `chrome.loadTimes` during
+      // `target`'s V8 context creation, remove `iframe` to synchronously
+      // destroy `extensions::PostMessageSupport` inside `savedPostMessage({})`.
+      let loadTimesSetterRan = false;
+      Object.defineProperty(child, 'loadTimes', {
+        configurable: true,
+        set() {
+          loadTimesSetterRan = true;
+          iframe.remove();
+        }
+      });
+
+      if (loadTimesSetterRan) {
+        return false;
+      }
+      savedPostMessage({});
+      return loadTimesSetterRan;
+    })();
+  )";
+
+  // Executing `kReproScript` invokes `savedPostMessage({})` and returns true
+  // only if the `loadTimes` setter ran synchronously during that call.
+  EXPECT_EQ(true, content::EvalJs(web_contents, kReproScript));
 }

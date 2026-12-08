@@ -7,7 +7,6 @@
 <translation id="1049926623896334335">Word-dokument</translation>
 <translation id="1056775291175587022">Geen netwerke nie</translation>
 <translation id="1056898198331236512">Waarskuwing</translation>
-<translation id="1060368002126861100">Om lêers met <ph name="APP_NAME" /> oop te maak, moet jy hulle eers na die Windows-lêersvouer toe skuif.</translation>
 <translation id="1062407476771304334">Vervang</translation>
 <translation id="1119383441774809183">Wys teksboodskappe</translation>
 <translation id="1119447706177454957">Interne fout</translation>
@@ -30,6 +29,7 @@
 <translation id="1209796539517632982">Outomatiese naambedieners</translation>
 <translation id="1210831758834677569">Lao</translation>
 <translation id="1221555006497674479">Berging is min; daar is <ph name="REMAINING_PERCENTAGE" />% van jou <ph name="TOTAL_SPACE" /> gedeelde Drive-berging oor.</translation>
+<translation id="1239594683407221485">Verken die toestel se inhoud in die Lêers-app.</translation>
 <translation id="1243314992276662751">Laai op</translation>
 <translation id="1249250836236328755">Genre</translation>
 <translation id="1254593899333212300">Direkte internetverbinding</translation>
@@ -41,6 +41,7 @@
 <translation id="1306130176943817227">Kan nie uitvee nie. Item word tans gebruik.</translation>
 <translation id="1307931752636661898">Kan nie Linux-lêers bekyk nie</translation>
 <translation id="1313405956111467313">Outomatiese instaanbedieneropstelling</translation>
+<translation id="1340527397989195812">Rugsteun media van die toestel af met die lêerprogram.</translation>
 <translation id="134645005685694099">Jou toestel het nie genoeg bergingspasie om lêersinkronisering aangeskakel te hou nie. Nuwe lêers sal nie meer outomaties gesinkroniseer word nie.</translation>
 <translation id="1353686479385938207"><ph name="PROVIDER_NAME" />: <ph name="NETWORK_NAME" /></translation>
 <translation id="1358735829858566124">Die lêer of gids is nie bruikbaar nie.</translation>
@@ -53,10 +54,11 @@
 <translation id="1399511500114202393">Geen gebruikersertifikaat nie</translation>
 <translation id="1403008701842173542">Oral</translation>
 <translation id="1404323374378969387">Noors</translation>
-<translation id="1433628812591023318">Die lêer moet na Windows-lêers geskuif word om in Parallels Desktop gelos te word.</translation>
-<translation id="1435838927755162558">Deel vouer met Parallels Desktop</translation>
+<translation id="1408504635543854729">Verken die toestel se inhoud in die Lêers-app. Die inhoud word deur 'n administrateur beperk en kan nie gewysig word nie.</translation>
+<translation id="1412476183660741812">Ondertekende webbondel</translation>
 <translation id="1439919885608649279">Persoon met blomme</translation>
 <translation id="1458457385801829801">Maak <ph name="TARGET_NAME" /> los</translation>
+<translation id="1464781208867302907">Gaan na Instellings toe vir toestelvoorkeure</translation>
 <translation id="146691674290220697"><ph name="NUMBER_OF_FILES" /> lêers kon nie gekopieer word nie omdat hulle geënkripteer is.</translation>
 <translation id="1471718551822868769">Slowaaks</translation>
 <translation id="1482884275703521657">Fins</translation>
@@ -71,6 +73,7 @@
 <translation id="1577977504532381335">Gaan administrateursbeleid na</translation>
 <translation id="158849752021629804">Benodig tuisnetwerk</translation>
 <translation id="1589128298353575783"><ph name="NUMBER_OF_PB" /> PB</translation>
+<translation id="1593594475886691512">Formateer tans …</translation>
 <translation id="1601786938618212857">Zip</translation>
 <translation id="1620510694547887537">Kamera</translation>
 <translation id="162175252992296058">Portugees met Internasionale VSA-sleutelbord</translation>
@@ -126,6 +129,7 @@
 <translation id="2001796770603320721">Bestuur in Drive</translation>
 <translation id="2004942826429452291">Lêers sal in die wolk en op hierdie Chromebook geberg word.</translation>
 <translation id="2009067268969781306">Alle data wat op 'n skyf geberg is, sal uitgevee word wanneer dit geformateer word. Hierdie handeling kan nie ontdoen word nie.</translation>
+<translation id="2018352199541442911">Jammer, jou eksterne bergingtoestel word nie in hierdie stadium gesteun nie.</translation>
 <translation id="2025955442973426285">Tigrinja</translation>
 <translation id="2029385776150020336">VSA-uitgebreid</translation>
 <translation id="2037845485764049925">Russies</translation>
@@ -148,6 +152,7 @@
 <translation id="2142680004883808240">Russies met fonetiese YaZHert-sleutelbord</translation>
 <translation id="2143778271340628265">Handmatige instaanbedieneropstelling</translation>
 <translation id="2148716181193084225">Vandag</translation>
+<translation id="2148756636027685713">Formatering afgehandel</translation>
 <translation id="2161573825856688200">Google-projek</translation>
 <translation id="2163152940313951844">Ongeldige karakter: <ph name="CHARACTER_NAME" /></translation>
 <translation id="2178056538281447670">Microsoft 365</translation>
@@ -193,6 +198,7 @@
 <translation id="2468402215065996499">Tamagotchi</translation>
 <translation id="2468470447085858632">Kry vanlyn toeagng tot jou Google Drive-lêers met lêersinkronisering</translation>
 <translation id="2470939964922472929">'n Verkeerde PIN is te veel kere ingevoer. Voer die persoonlike deblokkeringsleutel (PUK) van 8 syfers wat deur jou selfoonmaatskappy verskaf is in om 'n nuwe PIN op te stel.</translation>
+<translation id="249113932447298600">Jammer, die toestel <ph name="DEVICE_LABEL" /> word nie op hierdie tydstip gesteun nie.</translation>
 <translation id="2500392669976258912">Goedjarati-foneties</translation>
 <translation id="2515586267016047495">Alt</translation>
 <translation id="2517472476991765520">Skandeer</translation>
@@ -215,17 +221,19 @@
 <translation id="2653059201992392941">Jy het <ph name="RETRIES" /> pogings oor.</translation>
 <translation id="2663066752008346276">Birmaans/Mianmar met Miansan-sleutelbord</translation>
 <translation id="2664412712123763093">Lêerligging</translation>
+<translation id="2665919335226618153">Ai tog! Kon nie formateer nie.</translation>
 <translation id="2672394942808662069">Kanadees veeltalig</translation>
 <translation id="2707357721402813583">Iers</translation>
 <translation id="2708477391501452176">Franse BÉPO</translation>
 <translation id="2719020180254996569">Netwerk <ph name="NETWORK_INDEX" /> van <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="CONNECTION_STATUS" />, besonderhede</translation>
 <translation id="2724954091494693138">Turks met F-sleutelbord</translation>
+<translation id="2727633948226935816">Moet my nie weer herinner nie</translation>
 <translation id="2728450421877450246">Frans</translation>
 <translation id="2732288874651063549">Bestuur <ph name="VM_NAME" />-deling</translation>
 <translation id="2732839045120506979">Viëtnamees-VNI</translation>
-<translation id="2735623501230989521">Gee Parallels Desktop toegang tot lêers in die <ph name="FOLDER_NAME" />-vouer</translation>
 <translation id="2764206540577097904">Jy het al jou individuele Google Workspace-berging gebruik.</translation>
 <translation id="2771816809568414714">Kaas</translation>
+<translation id="2783909841122647548">Debian-pakketinstallasies word nie meer gesteun nie. <ph name="BEGIN_LINK" />Meer inligting<ph name="END_LINK" /></translation>
 <translation id="2802583107108007218">Kom meer te wete oor hierdie beperkings</translation>
 <translation id="2803375539583399270">Voer PIN in</translation>
 <translation id="2817444452774702982">Georgies</translation>
@@ -239,7 +247,7 @@
 <translation id="2888807692577297075">Geen items stem met &lt;b&gt;"<ph name="SEARCH_STRING" />"&lt;/b&gt; ooreen nie</translation>
 <translation id="2894654529758326923">Inligting</translation>
 <translation id="2904378509913846215">’n Vouer met die naam “<ph name="FILENAME" />” bestaan reeds. Wil jy dit vervang met die lêer wat jy tans skuif?</translation>
-<translation id="290843123675549676">Mahratti</translation>
+<translation id="290843123675549676">Marathi</translation>
 <translation id="2939595088421183401">Sloweens</translation>
 <translation id="2943503720238418293">Gebruik 'n korter naam</translation>
 <translation id="2949781154072577687">Formateer tans <ph name="DRIVE_NAME" /> …</translation>
@@ -255,7 +263,6 @@
 <translation id="303198083543495566">Geografie</translation>
 <translation id="3044404008258011032">Sleep hierdie items na ’n nuwe vouer buite asblik om hulle terug te stel. Die oorspronklike vouers "<ph name="PARENT_FOLDER_NAME" />" vir hierdie item is uitgevee.</translation>
 <translation id="3047197340186497470">Chinees-Dayi</translation>
-<translation id="3067790092342515856">Windows-lêers</translation>
 <translation id="3083975830683400843">Chromebits</translation>
 <translation id="3085752524577180175">SOCKS-gasheer</translation>
 <translation id="3091469289665833668">Roemeens</translation>
@@ -287,9 +294,11 @@
 <translation id="3293023191599135697">WEP-netwerke word nie gesteun nie</translation>
 <translation id="3295006446256079333">Hierdie volume</translation>
 <translation id="3295357220137379386">Toestel is besig</translation>
+<translation id="3305389145870741612">Die formateringproses kan 'n paar sekondes neem. Wag asseblief.</translation>
 <translation id="3307875152560779385">Oekraïens</translation>
 <translation id="3326821416087822643">Kompakteer tans <ph name="FILE_NAME" /> …</translation>
 <translation id="3335337277364016868">Jaar opgeneem</translation>
+<translation id="3348038390189153836">Verwyderbare toestel bespeur</translation>
 <translation id="3353984535370177728">Kies 'n vouer om op te laai</translation>
 <translation id="3356580349448036450">Voltooi</translation>
 <translation id="3358452157379365236">Kitaar</translation>
@@ -315,7 +324,6 @@
 <translation id="3529424493985988200">Kontak jou admin vir besonderhede.</translation>
 <translation id="3548125359243647069">’n Verkeerde PIN is te veel kere ingevoer.</translation>
 <translation id="3549797760399244642">Gaan na drive.google.com …</translation>
-<translation id="3553048479571901246">Om lêers met <ph name="APP_NAME" /> oop te maak, moet jy hulle eers na die Windows-lêersvouer toe kopieer.</translation>
 <translation id="3556731189587832921">Engels (VSA) met internasionale rekenaarsleutelbord</translation>
 <translation id="3557414470514932909">Skuif tans <ph name="FILE_NAME" /> na die asblik</translation>
 <translation id="3560848236447534728">Armeens Foneties</translation>
@@ -369,6 +377,7 @@
 <translation id="3971140002794351170">Laai mobiele profiel af, netwerk <ph name="NETWORK_INDEX" /> van <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="NETWORK_PROVIDER_NAME" /></translation>
 <translation id="3973925058222872294">Engels (VK)</translation>
 <translation id="3975895378829046965">Bangla-foneties</translation>
+<translation id="3983764759749072418">Play Winkel-programme het toegang tot hierdie toestel.</translation>
 <translation id="3999574733850440202">Microsoft-lêers wat onlangs oopgemaak is, het na OneDrive toe geskuif</translation>
 <translation id="4002066346123236978">Titel</translation>
 <translation id="4017788180641807848">Engels (VSA) met Workman-sleutelbord</translation>
@@ -394,6 +403,7 @@
 <translation id="421017592316736757">Jy moet aanlyn wees om by hierdie lêer in te gaan.</translation>
 <translation id="4212740939091998969">'n Lêer met die naam "<ph name="FOLDER_NAME" />" bestaan reeds. Kies asseblief 'n ander naam.</translation>
 <translation id="4218274196133425560">Verwyder uitsondering vir <ph name="HOST_NAME" /></translation>
+<translation id="4242533952199664413">Maak instellings oop</translation>
 <translation id="4261901459838235729">Google-aanbieding</translation>
 <translation id="4277536868133419688"><ph name="FILTER_NAME" />-filter is aan.</translation>
 <translation id="4290535918735525311">1 vouer is met Linux gedeel</translation>
@@ -434,7 +444,6 @@
 <translation id="4477002475007461989">Roemeens</translation>
 <translation id="4508265954913339219">Kon nie aktiveer nie</translation>
 <translation id="4509667233588080747">Engels (VSA) met Workman- internasionale sleutelbord</translation>
-<translation id="4527800702232535228">Hierdie vouer is met Parallels Desktop gedeel</translation>
 <translation id="4552678318981539154">Koop meer berging</translation>
 <translation id="4552759165874948005"><ph name="NETWORK_TYPE" />-netwerk, seinsterkte <ph name="SIGNAL_STRENGTH" />%</translation>
 <translation id="4559767610552730302">Bokeh</translation>
@@ -468,8 +477,8 @@
 <translation id="4779136857077979611">Onigiri</translation>
 <translation id="4784330909746505604">PowerPoint-aanbieding</translation>
 <translation id="4788401404269709922"><ph name="NUMBER_OF_KB" /> KB</translation>
-<translation id="4789067489790477934">Gee Parallels Desktop toegang tot lêers in jou Google Drive. Veranderinge sal met jou ander toestelle gesinkroniseer word.</translation>
 <translation id="4790766916287588578">Hindi met InScript-sleutelbord</translation>
+<translation id="4798645114741131062">Jou ChromeOS Flex-toestel sal binnekort ophou om opdaterings te ontvang. Oorweeg dit om na ’n ChromeOS-toestel op te gradeer.</translation>
 <translation id="4801956050125744859">Hou albei</translation>
 <translation id="4802185962157240723">Hongaars</translation>
 <translation id="4804827417948292437">Avokado</translation>
@@ -487,12 +496,10 @@
 <translation id="4880214202172289027">Volumeglyer</translation>
 <translation id="4881695831933465202">Maak oop</translation>
 <translation id="4891091358278567964">Sleep hierdie items na ’n nuwe vouer buite asblik om hulle terug te stel. Die oorspronklike vouers vir hierdie items is uitgevee.</translation>
-<translation id="4900532980794411603">Deel met Parallels Desktop</translation>
 <translation id="4902546322522096650">Netwerk <ph name="NETWORK_INDEX" /> van <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="SECURITY_STATUS" />, seinsterkte <ph name="SIGNAL_STRENGTH" />%, koppel</translation>
 <translation id="4906580650526544301">Netwerk <ph name="NETWORK_INDEX" /> van <ph name="NETWORK_COUNT" />, <ph name="PHONE_NAME" />, <ph name="PROVIDER_NAME" />, <ph name="CONNECTION_STATUS" />, seinsterkte <ph name="SIGNAL_STRENGTH" />%, foonbattery <ph name="BATTERY_STATUS" />%, besonderhede</translation>
 <translation id="4935975195727477204">Botterblom</translation>
 <translation id="4943368462779413526">Voetbal</translation>
-<translation id="4961158930123534723">1 vouer is met Parallels Desktop gedeel</translation>
 <translation id="4965874878399872778">Kontroleer tans lêers teen jou organisasie se sekuriteitsbeleide …</translation>
 <translation id="496656650103537022"><ph name="FILE_NAME" /> teruggestel</translation>
 <translation id="4969785127455456148">Album</translation>
@@ -507,16 +514,15 @@
 <translation id="5011233892417813670">Chromebook</translation>
 <translation id="5024856940085636730">'n Handeling vat langer as verwag. Wil jy dit staak?</translation>
 <translation id="5036141350290856713">Russies foneties</translation>
-<translation id="5036159836254554629">Bestuur Parallels Desktop-deling</translation>
 <translation id="5038625366300922036">Sien nog …</translation>
 <translation id="5044852990838351217">Armeens</translation>
 <translation id="5045550434625856497">Verkeerde wagwoord</translation>
 <translation id="5059127710849015030">Nepalese transliterasie</translation>
 <translation id="5068919226082848014">Pizza</translation>
+<translation id="5075336522277785691"><ph name="EXTENSION_NAME" /> het ignoreerreëls vir instaanbediener gestel</translation>
 <translation id="5081517858322016911"><ph name="TOTAL_FILE_SIZE" /> se lêers sal uitgevee word</translation>
 <translation id="508423945471810158">Skuif <ph name="NUMBER_OF_ITEMS" /> items nou na <ph name="FOLDER_NAME" /> toe</translation>
 <translation id="509429900233858213">'n Fout het voorgekom.</translation>
-<translation id="5102922915594634436">Bestuur gesinkroniseerde vouers</translation>
 <translation id="5109254780565519649">Iets was fout. Sommige items is dalk nie teruggestel nie.</translation>
 <translation id="5110329002213341433">Engels (Kanada)</translation>
 <translation id="5119780910075847424">Sinkronisering is onderbreek</translation>
@@ -547,6 +553,7 @@
 <translation id="5275973617553375938">Het lêers van Google Drive herwin</translation>
 <translation id="5278111733643988471">Sleep hierdie item na ’n nuwe vouer buite asblik om dit terug te stel. Die oorspronklike vouer "<ph name="PARENT_FOLDER_NAME" />" vir hierdie item is uitgevee.</translation>
 <translation id="5288441970121584418">Burger</translation>
+<translation id="529175790091471945">Formateer hierdie toestel</translation>
 <translation id="5293615890992542006">Administrateursbeleid verhoed dat hierdie lêer geskuif kan word</translation>
 <translation id="5305688511332277257">Niks geïnstalleer nie</translation>
 <translation id="5317780077021120954">Berg</translation>
@@ -562,6 +569,7 @@
 <translation id="5411472733320185105">Moenie die instaanbedienerinstellings vir hierdie gashere en domeine gebruik nie:</translation>
 <translation id="541890217011173530">Sorani-Koerdies met sleutelbord wat op Engels gegrond is</translation>
 <translation id="5422221874247253874">Toegangspunt</translation>
+<translation id="5422781158178868512">Jammer, jou eksterne bergingtoestel kon nie herken word nie.</translation>
 <translation id="5438282218546237410">Daar is geen resultate vir <ph name="SEARCH_TERM" /> nie.</translation>
 <translation id="5447680084201416734">Te min bergingspasie.</translation>
 <translation id="5449551289610225147">Ongeldige wagwoord</translation>
@@ -582,6 +590,7 @@
 <translation id="5580591966435005537">virtuele masjien</translation>
 <translation id="5583640892426849032">Backspace</translation>
 <translation id="5583664733673201137">Leestekenbreedte is vol</translation>
+<translation id="5585912436068747822">Kon nie formateer nie</translation>
 <translation id="5596627076506792578">Meer opsies</translation>
 <translation id="5602622065581044566">Bulgaars met fonetiese sleutelbord</translation>
 <translation id="5604409170937514933">Sweeds</translation>
@@ -608,10 +617,12 @@
 <translation id="5760252553414789727"><ph name="SELECTED_FILES_COUNT" /> items is gekies</translation>
 <translation id="5763377084591234761">Duits (Switserland)</translation>
 <translation id="5769519078756170258">Gasheer of domein om uit te sluit</translation>
+<translation id="5774295353725270860">Maak Lêers-app oop</translation>
 <translation id="5775750595919327203">Oerdoe</translation>
 <translation id="5776325638577448643">Vee uit en formateer</translation>
 <translation id="57838592816432529">Demp</translation>
 <translation id="5788127256798019331">Play-lêers</translation>
+<translation id="5788367137662787332">Jammer, ten minste een deel van die toestel <ph name="DEVICE_LABEL" /> kon nie gekoppel word nie.</translation>
 <translation id="5804245609861364054">Kannada-transliterasie</translation>
 <translation id="5814126672212206791">Verbindingtipe</translation>
 <translation id="5817397429773072584">Tradisionele Sjinees</translation>
@@ -619,6 +630,7 @@
 <translation id="5819442873484330149">Hangul 3 Stel (Finaal)</translation>
 <translation id="5832976493438355584">Gesluit</translation>
 <translation id="5833610766403489739">Die lêer het weggedwaal. Gaan asseblief jou aflaailigging na en probeer weer.</translation>
+<translation id="5833859326857395309">Finale opdatering</translation>
 <translation id="5838451609423551646">Het alle inskrywings uit keuse verwyder.</translation>
 <translation id="5845721951356578987">Verpleegster</translation>
 <translation id="5858478190805449225">Batterybespaardermodus is aan. Probeer weer wanneer batterybespaardermodus afgeskakel is.</translation>
@@ -667,6 +679,7 @@
 <translation id="6220423280121890987">Pandjabi</translation>
 <translation id="6224240818060029162">Deens</translation>
 <translation id="6224253798271602650">Formateer <ph name="DRIVE_NAME" /></translation>
+<translation id="6224481128663248237">Formatering is suksesvol afgehandel!</translation>
 <translation id="6241349547798190358">Nederlands (België)</translation>
 <translation id="6267547857941397424">Netwerk <ph name="NETWORK_INDEX" /> van <ph name="NETWORK_COUNT" />, <ph name="PHONE_NAME" />, seinsterkte <ph name="SIGNAL_STRENGTH" />%, foonbattery <ph name="BATTERY_STATUS" />%, koppel</translation>
 <translation id="6269630227984243955">Maleis</translation>
@@ -712,9 +725,7 @@
 <translation id="656398493051028875">Vee tans "<ph name="FILENAME" />" uit …</translation>
 <translation id="6581162200855843583">Google Drive-skakel</translation>
 <translation id="6588648400954570689">Lêersinkroniseringinstellings</translation>
-<translation id="6594855146910089723">Hierdie vouer is met Linux en Parallels Desktop gedeel</translation>
 <translation id="6607272825297743757">Lêerinligting</translation>
-<translation id="6609332149380188670"><ph name="NUMBER_OF_ITEMS" /> vouers is met Parallels Desktop gedeel</translation>
 <translation id="6629518321609546825">Voer minstens 4 syfers in</translation>
 <translation id="6643016212128521049">Vee uit</translation>
 <translation id="6650726141019353908">Pienk skoenlapper</translation>
@@ -802,9 +813,11 @@
 <translation id="7224162581405244205">Yslands</translation>
 <translation id="7229570126336867161">Benodig EVDO</translation>
 <translation id="7230898482850090046">Jou administateur het jou versoek om die "Sluit SIM"-instelling af te skakel</translation>
+<translation id="7232750842195536390">Kon nie hernoem nie</translation>
 <translation id="7238097264433196391">Skyfnaam</translation>
 <translation id="7238643356913091553"><ph name="NETWORK_NAME" />, besonderhede</translation>
 <translation id="7246947237293279874">FTP-instaanbediener</translation>
+<translation id="725109152065019550">Jammer, jou administrateur het eksterne berging op jou rekening gedeaktiveer.</translation>
 <translation id="7256405249507348194">Herken nie fout nie: <ph name="DESC" /></translation>
 <translation id="7268659760406822741">Beskikbare dienste</translation>
 <translation id="7291818353625820805">Wil jy hê dat sleutels herhaal word? Skakel aksenttekens af in Sleutelbordinstellings</translation>
@@ -827,9 +840,9 @@
 <translation id="7417705661718309329">Google-kaart</translation>
 <translation id="7419668828140929293">Stel tans "<ph name="FILENAME" />" terug</translation>
 <translation id="7435577899926900307">VSA-Dvorak</translation>
+<translation id="7436921188514130341">Ai tog! Kon nie hernoem nie.</translation>
 <translation id="7458955835361612701">Geen onlangse prente nie</translation>
 <translation id="7469894403370665791">Koppel outomaties aan hierdie netwerk</translation>
-<translation id="7486315294984620427">Die lêer moet na Windows-lêers gekopieer word om in Parallels Desktop gelos te word.</translation>
 <translation id="749452993132003881">Hiragana</translation>
 <translation id="7495372004724182530">Malabaars-foneties</translation>
 <translation id="7505167922889582512">Wys versteekte lêers</translation>
@@ -842,6 +855,7 @@
 <translation id="7551643184018910560">Speld aan rak vas</translation>
 <translation id="7553492409867692754">Gee Linux-programme toegang tot lêers in die <ph name="FOLDER_NAME" />-vouer</translation>
 <translation id="7555339735447658365">Jy is tans vanlyn. Lêersinkronisering sal hervat word wanneer jy aan die internet gekoppel is</translation>
+<translation id="7589461650300748890">Hokaai daar. Wees versigtig.</translation>
 <translation id="7589661784326793847">Wag net 'n oomblik</translation>
 <translation id="7600126690270271294">Serwies</translation>
 <translation id="7603724359189955920">Roosters</translation>
@@ -855,7 +869,6 @@
 <translation id="7663224033570512922">Hindi</translation>
 <translation id="7665680517722058469">Probeer nog ’n soektog</translation>
 <translation id="7689532716264131859"><ph name="NUMBER_OF_ITEMS" /> items is na die asblik geskuif</translation>
-<translation id="7693909743393669729">Alle data wat op 'n skyf geberg is, sal uitgevee word wanneer dit geformateer word en alle bestaande verdelings sal verwyder word, insluitend die verdelings wat nie sigbaar is nie. Hierdie handeling kan nie ontdoen word nie.</translation>
 <translation id="7695430100978772476">Kon nie <ph name="DRIVE_NAME" /> formateer nie</translation>
 <translation id="76959938259365003">Kon nie asblik leegmaak nie.</translation>
 <translation id="7705251383879779343"><ph name="FILE_NAME" /> is gekopieer.</translation>
@@ -887,6 +900,7 @@
 <translation id="7814857791038398352">Microsoft OneDrive</translation>
 <translation id="7827012282502221009"><ph name="NUMBER_OF_TB" /> TB</translation>
 <translation id="7831491651892296503">Kon nie netwerk opstel nie</translation>
+<translation id="7839051173341654115">Bekyk/rugsteun media</translation>
 <translation id="7839804798877833423">Dit sal ongeveer <ph name="FILE_SIZE" /> mobiele data gebruik om hierdie lêers te gaan haal.</translation>
 <translation id="7846076177841592234">Kanselleer keuse</translation>
 <translation id="7857117644404132472">Voeg uitsondering by</translation>
@@ -894,9 +908,10 @@
 <translation id="7868774406711971383">Pools</translation>
 <translation id="7874321682039004450">Filippyns</translation>
 <translation id="78946041517601018">Gedeelde Drives</translation>
+<translation id="7897900149154324287">In die toekoms moet jy seker maak dat jy jou verwyderbare toestel in die Lêersprogram verwyder voor jy dit uitprop. Anders kan jy dalk data verloor.</translation>
 <translation id="7901567919203965902">Internasionale VSA-Workman</translation>
 <translation id="7903984238293908205">Katakana</translation>
-<translation id="7908793776359722643">Wanneer 'n verdeling geformateer word, sal alle data uitgevee word wat daarop geberg is. Hierdie handeling kan nie ontdoen word nie.</translation>
+<translation id="7908378463497120834">Jammer, minstens een deel van jou eksterne bergingtoestel kon nie gekoppel word nie.</translation>
 <translation id="7911118814695487383">Linux</translation>
 <translation id="7920501309908018401">Jou lêers in My Drive sal outomaties met jou Chromebook gesinkroniseer word sodat jy hulle sonder ’n internetverbinding kan kry.</translation>
 <translation id="7925247922861151263">AAA-kontrolering het misluk</translation>
@@ -1029,6 +1044,7 @@
 <translation id="8873014196523807561">Sleep hierdie items na ’n nuwe vouer om hulle terug te stel. Die oorspronklike vouers vir sommige van hierdie items is uitgevee.</translation>
 <translation id="8874184842967597500">Nie gekoppel nie</translation>
 <translation id="8876368061475701452">Op waglys</translation>
+<translation id="8893928184421379330">Jammer, die toestel <ph name="DEVICE_LABEL" /> kon nie herken word nie.</translation>
 <translation id="8902208737522818687">VSA-internasionaal (rekenaar)</translation>
 <translation id="8903931173357132290">Gegradueerde</translation>
 <translation id="8912078710089354287">Hond waai stert</translation>

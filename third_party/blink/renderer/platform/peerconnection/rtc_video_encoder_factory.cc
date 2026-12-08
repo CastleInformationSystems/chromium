@@ -5,28 +5,48 @@
 #include "third_party/blink/renderer/platform/peerconnection/rtc_video_encoder_factory.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <iterator>
 #include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
 
+#include "base/check_op.h"
+#include "base/feature_list.h"
+#include "base/location.h"
 #include "base/logging.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/strings/string_util.h"
+#include "base/time/time.h"
 #include "build/build_config.h"
 #include "media/base/media_switches.h"
 #include "media/base/supported_types.h"
+#include "media/base/svc_scalability_mode.h"
+#include "media/base/video_codecs.h"
 #include "media/media_buildflags.h"
 #include "media/mojo/clients/mojo_video_encoder_metrics_provider.h"
 #include "media/video/gpu_video_accelerator_factories.h"
+#include "media/video/video_encode_accelerator.h"
 #include "media/webrtc/webrtc_features.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/renderer/platform/allow_discouraged_type.h"
 #include "third_party/blink/renderer/platform/peerconnection/rtc_video_encoder.h"
 #include "third_party/blink/renderer/platform/peerconnection/webrtc_util.h"
+#include "third_party/blink/renderer/platform/wtf/vector.h"
+#include "third_party/webrtc/api/environment/environment.h"
 #include "third_party/webrtc/api/video/resolution.h"
 #include "third_party/webrtc/api/video_codecs/h264_profile_level_id.h"
+#include "third_party/webrtc/api/video_codecs/scalability_mode.h"
 #include "third_party/webrtc/api/video_codecs/sdp_video_format.h"
 #include "third_party/webrtc/api/video_codecs/video_encoder.h"
+#include "third_party/webrtc/api/video_codecs/video_encoder_factory.h"
 #include "third_party/webrtc/api/video_codecs/vp9_profile.h"
 #include "third_party/webrtc/media/base/codec.h"
+#include "third_party/webrtc/media/base/media_constants.h"
 #include "third_party/webrtc/modules/video_coding/svc/scalability_mode_util.h"
+#include "ui/gfx/geometry/size.h"
 
 #if BUILDFLAG(RTC_USE_H265)
 #include "third_party/webrtc/api/video_codecs/h265_profile_tier_level.h"
@@ -200,13 +220,17 @@ std::optional<webrtc::SdpVideoFormat> VEAToWebRTCFormat(
   }
 
   return std::nullopt;
-}  // namespace
+}
 
 struct SupportedFormats {
   bool unknown = true;
   std::vector<media::VideoCodecProfile> profiles
       ALLOW_DISCOURAGED_TYPE("Matches webrtc API");
   std::vector<webrtc::SdpVideoFormat> sdp_formats
+      ALLOW_DISCOURAGED_TYPE("Matches webrtc API");
+  std::vector<gfx::Size> min_resolutions
+      ALLOW_DISCOURAGED_TYPE("Matches webrtc API");
+  std::vector<gfx::Size> max_resolutions
       ALLOW_DISCOURAGED_TYPE("Matches webrtc API");
 };
 
@@ -219,7 +243,9 @@ struct SupportedFormats {
 void InsertOrReplaceWithHigherLevelH265Format(
     SupportedFormats* supported_formats,
     const webrtc::SdpVideoFormat& format,
-    media::VideoCodecProfile profile) {
+    media::VideoCodecProfile profile,
+    const gfx::Size& min_resolution,
+    const gfx::Size& max_resolution) {
   std::optional<webrtc::H265ProfileTierLevel> new_profile_tier_level =
       webrtc::ParseSdpForH265ProfileTierLevel(format.parameters);
   if (!new_profile_tier_level.has_value()) {
@@ -228,6 +254,10 @@ void InsertOrReplaceWithHigherLevelH265Format(
 
   DCHECK_EQ(supported_formats->profiles.size(),
             supported_formats->sdp_formats.size());
+  DCHECK_EQ(supported_formats->profiles.size(),
+            supported_formats->min_resolutions.size());
+  DCHECK_EQ(supported_formats->profiles.size(),
+            supported_formats->max_resolutions.size());
 
   std::optional<webrtc::H265ProfileTierLevel> existing_profile_tier_level;
   auto profile_it = std::find(supported_formats->profiles.begin(),
@@ -241,11 +271,67 @@ void InsertOrReplaceWithHigherLevelH265Format(
     if (existing_profile_tier_level.has_value() &&
         new_profile_tier_level->level > existing_profile_tier_level->level) {
       supported_formats->sdp_formats[index] = format;
+      supported_formats->min_resolutions[index] = min_resolution;
+      supported_formats->max_resolutions[index] = max_resolution;
     }
   } else {
     supported_formats->sdp_formats.push_back(format);
     supported_formats->profiles.push_back(profile);
+    supported_formats->min_resolutions.push_back(min_resolution);
+    supported_formats->max_resolutions.push_back(max_resolution);
   }
+}
+#endif
+
+// Advertise H.264 Constrained Baseline Profile (CBP) support if available.
+// A CBP format is generated for each supported H.264 Baseline profile.
+void AddH264ConstrainedBaselineProfileToSupportedFormats(
+    SupportedFormats* supported_formats) {
+  if (!IsH264ConstrainedBaselineProfileAvailableForAcceleratedEncoder()) {
+    return;
+  }
+  const size_t initial_size = supported_formats->sdp_formats.size();
+  for (size_t i = 0; i < initial_size; ++i) {
+    if (supported_formats->profiles[i] ==
+        media::VideoCodecProfile::H264PROFILE_BASELINE) {
+      std::optional<webrtc::SdpVideoFormat> cbp_format =
+          webrtc::CreateH264ConstrainedBaselineProfile(
+              supported_formats->sdp_formats[i]);
+      if (cbp_format &&
+          !cbp_format->IsCodecInList(supported_formats->sdp_formats)) {
+        const auto min_resolution = supported_formats->min_resolutions[i];
+        const auto max_resolution = supported_formats->max_resolutions[i];
+        supported_formats->sdp_formats.push_back(std::move(*cbp_format));
+        supported_formats->profiles.push_back(
+            media::VideoCodecProfile::H264PROFILE_BASELINE);
+        supported_formats->min_resolutions.push_back(min_resolution);
+        supported_formats->max_resolutions.push_back(max_resolution);
+      }
+    }
+  }
+}
+
+#if BUILDFLAG(IS_APPLE) && BUILDFLAG(RTC_USE_H265)
+bool NoRealtimeH265EncodingOnMac(
+    const media::VideoEncodeAccelerator::SupportedProfile& profile) {
+  // See https://crbug.com/555794214.
+  // Old Mac devices do not support realtime encoding due to very high latency.
+  // Coincidentally these also do not support SVC encoding.
+  // Therefore we use SVC support as a proxy for bad encoders.
+
+  // Should support at least L1T1 and L1T2 to have realtime support.
+  return profile.scalability_modes.size() <= 1;
+}
+
+std::string ProfileToString(
+    const media::VideoEncodeAccelerator::SupportedProfile& profile) {
+  blink::Vector<std::string> scalability_modes;
+  for (const media::SVCScalabilityMode& mode : profile.scalability_modes) {
+    scalability_modes.push_back(media::GetScalabilityModeName(mode));
+  }
+  return media::GetProfileName(profile.profile) + " (" +
+         (profile.is_software_codec ? "software" : "hardware") + ", " +
+         base::JoinString(scalability_modes, "/") + ")";
 }
 #endif
 
@@ -258,6 +344,11 @@ SupportedFormats GetSupportedFormatsInternal(
   auto profiles = gpu_factories->GetVideoEncodeAcceleratorSupportedProfiles();
   if (!profiles)
     return supported_formats;
+
+#if BUILDFLAG(IS_APPLE) && BUILDFLAG(RTC_USE_H265)
+  bool supports_h265 = false;
+  blink::Vector<std::string> skipped_h265_profiles;
+#endif  // BUILDFLAG(IS_APPLE) && BUILDFLAG(RTC_USE_H265)
 
   // |profiles| are either the info at GpuInfo instance or the info got by
   // querying GPU process.
@@ -277,34 +368,87 @@ SupportedFormats GetSupportedFormatsInternal(
 
     std::optional<webrtc::SdpVideoFormat> format = VEAToWebRTCFormat(profile);
     if (format) {
-      if (format->IsCodecInList(supported_formats.sdp_formats)) {
+      auto it = std::find_if(
+          supported_formats.sdp_formats.begin(),
+          supported_formats.sdp_formats.end(),
+          [&format](const auto& f) { return format->IsSameCodec(f); });
+      if (it != supported_formats.sdp_formats.end()) {
+        const size_t index =
+            std::distance(supported_formats.sdp_formats.begin(), it);
+        supported_formats.min_resolutions[index].SetToMin(
+            profile.min_resolution);
+        supported_formats.max_resolutions[index].SetToMax(
+            profile.max_resolution);
+
+        // VEA capability buckets are fragmented (e.g., separate buckets for
+        // 180p, 720p, 1080p). When deduplicating H.264 formats, ensure we
+        // advertise the highest supported level in the SDP parameters.
+        if (format->name == webrtc::kH264CodecName) {
+          auto existing_profile_level = webrtc::ParseSdpForH264ProfileLevelId(
+              supported_formats.sdp_formats[index].parameters);
+          auto new_profile_level =
+              webrtc::ParseSdpForH264ProfileLevelId(format->parameters);
+          if (existing_profile_level && new_profile_level &&
+              new_profile_level->level > existing_profile_level->level) {
+            supported_formats.sdp_formats[index].parameters =
+                format->parameters;
+          }
+        }
         continue;
       }
       // Supported H.265 formats must be added to the end of supported codecs.
 #if BUILDFLAG(RTC_USE_H265)
       if (format->name == webrtc::kH265CodecName) {
+#if BUILDFLAG(IS_APPLE)
+        // See https://crbug.com/555794214
+        // Some older MacOS devices don't support realtime H265 encoding
+        // resulting in unaccaptable encode latency.
+        if (NoRealtimeH265EncodingOnMac(profile)) {
+          std::string profile_str = ProfileToString(profile);
+          if (!skipped_h265_profiles.Contains(profile_str)) {
+            skipped_h265_profiles.push_back(std::move(profile_str));
+          }
+          continue;
+        }
+        supports_h265 = true;
+#endif
+
         // Avoid having duplicated formats reported via GetSupportedFormats().
         // Also ensure only the highest level format is reported for the same
         // H.265 profile.
         InsertOrReplaceWithHigherLevelH265Format(
-            &low_priority_formats, format.value(), profile.profile);
+            &low_priority_formats, format.value(), profile.profile,
+            profile.min_resolution, profile.max_resolution);
         continue;
       }
 #endif  // BUILDFLAG(RTC_USE_H265)
       supported_formats.profiles.push_back(profile.profile);
       supported_formats.sdp_formats.push_back(std::move(*format));
+      supported_formats.min_resolutions.push_back(profile.min_resolution);
+      supported_formats.max_resolutions.push_back(profile.max_resolution);
+    }
+  }
 
-      const bool kShouldAddH264Cbp =
-          IsH264ConstrainedBaselineProfileAvailableForAcceleratedEncoder() &&
-          profile.profile == media::VideoCodecProfile::H264PROFILE_BASELINE;
-
-      if (kShouldAddH264Cbp) {
-        supported_formats.profiles.push_back(profile.profile);
-        webrtc::AddH264ConstrainedBaselineProfileToSupportedFormats(
-            &supported_formats.sdp_formats);
+#if BUILDFLAG(IS_APPLE) && BUILDFLAG(RTC_USE_H265)
+  if (!skipped_h265_profiles.empty()) {
+    static bool logged_once = false;
+    if (!std::exchange(logged_once, true)) {
+      if (supports_h265) {
+        LOG(WARNING) << "H265 is supported, but the following profiles were "
+                     << "skipped due to being known to have high encode "
+                     << "latency: "
+                     << base::JoinString(skipped_h265_profiles, ", ");
+      } else {
+        LOG(WARNING)
+            << "All H265 profiles were skipped due to being known to have high "
+            << "encode latency: "
+            << base::JoinString(skipped_h265_profiles, ", ");
       }
     }
   }
+#endif  // BUILDFLAG(IS_APPLE) && BUILDFLAG(RTC_USE_H265)
+
+  AddH264ConstrainedBaselineProfileToSupportedFormats(&supported_formats);
 
   supported_formats.profiles.insert(supported_formats.profiles.end(),
                                     low_priority_formats.profiles.begin(),
@@ -312,9 +456,21 @@ SupportedFormats GetSupportedFormatsInternal(
   supported_formats.sdp_formats.insert(supported_formats.sdp_formats.end(),
                                        low_priority_formats.sdp_formats.begin(),
                                        low_priority_formats.sdp_formats.end());
+  supported_formats.min_resolutions.insert(
+      supported_formats.min_resolutions.end(),
+      low_priority_formats.min_resolutions.begin(),
+      low_priority_formats.min_resolutions.end());
+  supported_formats.max_resolutions.insert(
+      supported_formats.max_resolutions.end(),
+      low_priority_formats.max_resolutions.begin(),
+      low_priority_formats.max_resolutions.end());
 
   DCHECK_EQ(supported_formats.profiles.size(),
             supported_formats.sdp_formats.size());
+  DCHECK_EQ(supported_formats.profiles.size(),
+            supported_formats.min_resolutions.size());
+  DCHECK_EQ(supported_formats.profiles.size(),
+            supported_formats.max_resolutions.size());
 
   return supported_formats;
 }
@@ -405,6 +561,22 @@ void RTCVideoEncoderFactory::CheckAndWaitEncoderSupportStatusIfNeeded() const {
   }
 }
 
+void RTCVideoEncoderFactory::SetAvailableSoftwareFallbackCodecs(
+    std::vector<webrtc::SdpVideoFormat> codecs) {
+  available_software_fallback_codecs_ =
+      blink::Vector<webrtc::SdpVideoFormat>(codecs);
+}
+
+bool RTCVideoEncoderFactory::IsSoftwareFallbackAvailable(
+    const webrtc::SdpVideoFormat& format) const {
+  for (const auto& fallback_format : available_software_fallback_codecs_) {
+    if (format.IsSameCodec(fallback_format)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 std::unique_ptr<webrtc::VideoEncoder> RTCVideoEncoderFactory::Create(
     const webrtc::Environment& env,
     const webrtc::SdpVideoFormat& format) {
@@ -412,6 +584,7 @@ std::unique_ptr<webrtc::VideoEncoder> RTCVideoEncoderFactory::Create(
 
   std::unique_ptr<webrtc::VideoEncoder> encoder;
   bool is_constrained_h264 = IsConstrainedH264(format);
+  bool is_software_fallback_available = IsSoftwareFallbackAvailable(format);
   auto supported_formats =
       GetSupportedFormatsInternal(gpu_factories_, disabled_profiles_);
   if (!supported_formats.unknown) {
@@ -419,7 +592,7 @@ std::unique_ptr<webrtc::VideoEncoder> RTCVideoEncoderFactory::Create(
       if (format.IsSameCodec(supported_formats.sdp_formats[i])) {
         encoder = std::make_unique<RTCVideoEncoder>(
             supported_formats.profiles[i], is_constrained_h264, gpu_factories_,
-            encoder_metrics_provider_factory_);
+            encoder_metrics_provider_factory_, is_software_fallback_available);
         break;
       }
     }
@@ -428,7 +601,7 @@ std::unique_ptr<webrtc::VideoEncoder> RTCVideoEncoderFactory::Create(
     if (profile) {
       encoder = std::make_unique<RTCVideoEncoder>(
           *profile, is_constrained_h264, gpu_factories_,
-          encoder_metrics_provider_factory_);
+          encoder_metrics_provider_factory_, is_software_fallback_available);
     }
   }
 
@@ -446,7 +619,8 @@ RTCVideoEncoderFactory::GetSupportedFormats() const {
 webrtc::VideoEncoderFactory::CodecSupport
 RTCVideoEncoderFactory::QueryCodecSupport(
     const webrtc::SdpVideoFormat& format,
-    std::optional<std::string> scalability_mode) const {
+    std::optional<std::string> scalability_mode,
+    std::optional<webrtc::Resolution> resolution) const {
   CheckAndWaitEncoderSupportStatusIfNeeded();
   SupportedFormats supported_formats =
       GetSupportedFormatsInternal(gpu_factories_, disabled_profiles_);
@@ -473,6 +647,18 @@ RTCVideoEncoderFactory::QueryCodecSupport(
         }
       }
 #endif  // BUILDFLAG(RTC_USE_H265)
+
+      if (resolution) {
+        if (resolution->width < supported_formats.min_resolutions[i].width() ||
+            resolution->height <
+                supported_formats.min_resolutions[i].height() ||
+            resolution->width > supported_formats.max_resolutions[i].width() ||
+            resolution->height >
+                supported_formats.max_resolutions[i].height()) {
+          return {/*is_supported=*/false, /*is_power_efficient=*/false};
+        }
+      }
+
       std::optional<webrtc::ScalabilityMode> mode =
           scalability_mode.has_value()
               ? webrtc::ScalabilityModeFromString(scalability_mode.value())

@@ -10,16 +10,18 @@
 #include "base/functional/bind.h"
 #include "base/location.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/user_metrics.h"
 #include "base/notimplemented.h"
-#include "base/observer_list.h"
 #include "base/task/single_thread_task_runner.h"
 #include "build/build_config.h"
 #include "chrome/browser/app_mode/app_mode_utils.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/bookmarks/bookmark_bar_controller.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_context.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
 #include "chrome/browser/ui/exclusive_access/fullscreen_tab_params.h"
@@ -49,6 +51,7 @@
 
 #if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/ui/blocked_content/popunder_preventer.h"
+#include "chrome/browser/ui/browser_command_controller.h"
 #endif  // !BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
@@ -68,24 +71,41 @@ bool IsAnotherScreen(const WebContents& web_contents,
   return display_id != FullscreenController::GetDisplayId(web_contents);
 }
 
-}  // namespace
-
-FullscreenController::FullscreenController(ExclusiveAccessManager* manager)
-    : ExclusiveAccessControllerBase(manager) {}
-
-FullscreenController::~FullscreenController() = default;
-
-void FullscreenController::AddObserver(FullscreenObserver* observer) {
-  observer_list_.AddObserver(observer);
+// Returns whether fullscreen is allowed by the `kFullscreenAllowed` pref (set
+// by the FullscreenAllowed enterprise policy). The pref is not registered on
+// Mac, where fullscreen is always allowed.
+bool IsFullscreenAllowedByPref(ExclusiveAccessContext* context) {
+#if BUILDFLAG(IS_MAC)
+  return true;
+#else
+  Profile* profile = context->GetProfile();
+  return profile && profile->GetPrefs()->GetBoolean(prefs::kFullscreenAllowed);
+#endif
 }
 
-void FullscreenController::RemoveObserver(FullscreenObserver* observer) {
-  observer_list_.RemoveObserver(observer);
+}  // namespace
+
+FullscreenController::FullscreenController(
+    ExclusiveAccessManager* manager,
+    chrome::BrowserCommandController* browser_command_controller,
+    BookmarkBarController* bookmark_bar_controller)
+    : ExclusiveAccessControllerBase(manager),
+      browser_command_controller_(browser_command_controller),
+      bookmark_bar_controller_(bookmark_bar_controller) {}
+
+FullscreenController::~FullscreenController() {
+  CHECK(!in_notify_tab_exclusive_access_lost_);
+}
+
+base::CallbackListSubscription
+FullscreenController::RegisterOnFullscreenStateChanged(
+    base::RepeatingClosure callback) {
+  return fullscreen_state_changed_callbacks_.Add(std::move(callback));
 }
 
 int64_t FullscreenController::GetDisplayId(const WebContents& web_contents) {
   if (auto* screen = display::Screen::Get()) {
-    // crbug.com/1347558 WebContents::GetNativeView is const-incorrect.
+    // crbug.com/40233000 WebContents::GetNativeView is const-incorrect.
     // const_cast is used to access GetNativeView(). Also GetDisplayNearestView
     // should accept const gfx::NativeView, but there is other const
     // incorrectness down the call chain in some implementations.
@@ -165,9 +185,9 @@ bool FullscreenController::IsFullscreenCausedByTab() const {
 
 bool FullscreenController::CanEnterFullscreenModeForTab(
     content::RenderFrameHost* requesting_frame) {
-  DCHECK(requesting_frame);
+  CHECK(requesting_frame, base::NotFatalUntil::M162);
   auto* web_contents = WebContents::FromRenderFrameHost(requesting_frame);
-  DCHECK(web_contents);
+  CHECK(web_contents, base::NotFatalUntil::M162);
 
   if (web_contents != exclusive_access_manager()
                           ->context()
@@ -175,21 +195,23 @@ bool FullscreenController::CanEnterFullscreenModeForTab(
     return false;
   }
 
-  return true;
+  return IsFullscreenAllowedByPref(exclusive_access_manager()->context());
 }
 
 void FullscreenController::EnterFullscreenModeForTab(
     content::RenderFrameHost* requesting_frame,
     FullscreenTabParams fullscreen_tab_params) {
-  DCHECK(requesting_frame);
+  CHECK(requesting_frame, base::NotFatalUntil::M162);
   // This function should never fail. Any possible failures must be checked in
   // |CanEnterFullscreenModeForTab()| instead. Silently dropping the request
   // could cause requestFullscreen promises to hang. If we are in this function,
   // the renderer expects a visual property update to call
   // |blink::FullscreenController::DidEnterFullscreen| to resolve promises.
+  // CHECK-exclusion: CanEnterFullscreenModeForTab() can return false when
+  // EnterFullscreenModeForTab() is called on Android (crbug.com/576177579).
   DCHECK(CanEnterFullscreenModeForTab(requesting_frame));
   auto* web_contents = WebContents::FromRenderFrameHost(requesting_frame);
-  DCHECK(web_contents);
+  CHECK(web_contents, base::NotFatalUntil::M162);
 
   if (MaybeToggleFullscreenWithinTab(web_contents, true)) {
     // During tab capture of fullscreen-within-tab views, the browser window
@@ -213,9 +235,9 @@ void FullscreenController::EnterFullscreenModeForTab(
       !requesting_another_screen && IsWindowFullscreenForTabOrPending();
 
   if (exclusive_access_tab() && exclusive_access_tab() != web_contents) {
-    // This unexpected condition may be hit in practice; see crbug.com/1456875.
+    // This unexpected condition may be hit in practice; see crbug.com/40918158.
     // In known circumstances it is safe to just clear the exclusive_access_tab,
-    // but behavior and assumptions should be rectified; see crbug.com/1244121.
+    // but behavior and assumptions should be rectified; see crbug.com/40787691.
     NOTIMPLEMENTED() << "Conflicting exclusive access tab assignment detected";
     SetTabWithExclusiveAccess(nullptr);
   }
@@ -229,17 +251,18 @@ void FullscreenController::EnterFullscreenModeForTab(
     // the element is in a different process, such as OOPIF, because the
     // renderer doesn't know if an element in other renderer process is in
     // fullscreen.
-    DCHECK(tab_fullscreen_);
+    CHECK(tab_fullscreen_, base::NotFatalUntil::M162);
 #if BUILDFLAG(IS_ANDROID)
     // On Android it is allowed to change the fullscreen parameters options when
     // in fullscreen.
-    DCHECK(fullscreen_parameters_.has_value());
+    CHECK(fullscreen_parameters_.has_value(), base::NotFatalUntil::M162);
     if (fullscreen_parameters_.has_value() &&
         fullscreen_tab_params != fullscreen_parameters_) {
       EnterFullscreenModeInternal(FullscreenInternalOption::kTab,
                                   requesting_frame, fullscreen_tab_params);
     }
 #endif
+    exclusive_access_manager()->UpdateBubble(base::NullCallback());
   } else {
     ExclusiveAccessContext* exclusive_access_context =
         exclusive_access_manager()->context();
@@ -300,15 +323,22 @@ void FullscreenController::ExitFullscreenModeForTab(WebContents* web_contents) {
   // fullscreen to browser fullscreen should be handled here.
   const bool was_browser_fullscreen =
       state_prior_to_tab_fullscreen_ == STATE_BROWSER_FULLSCREEN;
+  base::WeakPtr<WebContents> weak_web_contents =
+      web_contents ? web_contents->GetWeakPtr() : nullptr;
 
   NotifyTabExclusiveAccessLost();
   if (was_browser_fullscreen) {
     exclusive_access_context->UpdateUIForTabFullscreen();
   }
+  // Neither `NotifyTabExclusiveAccessLost()` nor `UpdateUIForTabFullscreen()`
+  // transitions the OS window out of fullscreen or spins a nested message loop,
+  // so `web_contents` cannot be destroyed synchronously (e.g. via a pending
+  // `window.close()` IPC) before `GetDisplayId(*web_contents)` below.
+  CHECK(!web_contents || weak_web_contents);
 
   // For Tab Fullscreen -> Browser Fullscreen, enter browser fullscreen on the
   // display that originated the browser fullscreen prior to the tab fullscreen.
-  // crbug.com/1313606.
+  // crbug.com/40832401.
   if (was_browser_fullscreen && web_contents &&
       display_id_prior_to_tab_fullscreen_ != display::kInvalidDisplayId &&
       display_id_prior_to_tab_fullscreen_ != GetDisplayId(*web_contents)) {
@@ -333,17 +363,10 @@ void FullscreenController::FullscreenTabOpeningPopup(
     return;
   }
 
-  DCHECK_EQ(exclusive_access_tab(), opener);
+  CHECK_EQ(exclusive_access_tab(), opener, base::NotFatalUntil::M162);
   popunder_preventer_->AddPotentialPopunder(popup);
 }
 #endif  // !BUILDFLAG(IS_ANDROID)
-
-void FullscreenController::OnTabDeactivated(
-    content::WebContents* web_contents) {
-  base::AutoReset<raw_ptr<content::WebContents>> auto_resetter(
-      &deactivated_contents_, web_contents);
-  ExclusiveAccessControllerBase::OnTabDeactivated(web_contents);
-}
 
 void FullscreenController::OnTabDetachedFromView(WebContents* old_contents) {
   if (!IsFullscreenWithinTab(old_contents)) {
@@ -403,17 +426,15 @@ void FullscreenController::WindowFullscreenStateChanged() {
       fullscreen_start_time_ = base::TimeTicks::Now();
     }
   }
-}
 
-void FullscreenController::FullscreenTransitionCompleted() {
   if (fullscreen_transition_complete_callback_) {
     std::move(fullscreen_transition_complete_callback_).Run();
   }
 #if DCHECK_IS_ON()
   if (started_fullscreen_transition_ && IsTabFullscreen()) {
-    DCHECK(exclusive_access_tab());
-    DCHECK_EQ(tab_fullscreen_target_display_id_,
-              GetDisplayId(*exclusive_access_tab()));
+    CHECK(exclusive_access_tab(), base::NotFatalUntil::M162);
+    CHECK_EQ(tab_fullscreen_target_display_id_,
+             GetDisplayId(*exclusive_access_tab()), base::NotFatalUntil::M162);
   }
 #endif  // DCHECK_IS_ON()
   tab_fullscreen_target_display_id_ = display::kInvalidDisplayId;
@@ -425,6 +446,28 @@ void FullscreenController::FullscreenTransitionCompleted() {
     popunder_preventer_.reset();
   }
 #endif  // !BUILDFLAG(IS_ANDROID)
+
+#if !BUILDFLAG(IS_ANDROID)
+  if (browser_command_controller_) {
+    browser_command_controller_->FullscreenStateChanged();
+  }
+#endif
+  if (bookmark_bar_controller_) {
+    bookmark_bar_controller_->UpdateBookmarkBarState(
+        BookmarkBarController::StateChangeReason::kToggleFullscreen);
+  }
+}
+
+void FullscreenController::FullscreenTopUIStateChanged() {
+#if !BUILDFLAG(IS_ANDROID)
+  if (browser_command_controller_) {
+    browser_command_controller_->FullscreenStateChanged();
+  }
+#endif
+  if (bookmark_bar_controller_) {
+    bookmark_bar_controller_->UpdateBookmarkBarState(
+        BookmarkBarController::StateChangeReason::kToolbarOptionChange);
+  }
 }
 
 void FullscreenController::RunOrDeferUntilTransitionIsComplete(
@@ -504,18 +547,19 @@ void FullscreenController::ExitExclusiveAccessIfNecessary() {
 void FullscreenController::PostFullscreenChangeNotification() {
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, base::BindOnce(&FullscreenController::NotifyFullscreenChange,
-                                ptr_factory_.GetWeakPtr()));
+                                weak_ptr_factory_.GetWeakPtr()));
 }
 
 void FullscreenController::NotifyFullscreenChange() {
-  for (auto& observer : observer_list_) {
-    observer.OnFullscreenStateChanged();
-  }
+  fullscreen_state_changed_callbacks_.Notify();
 }
 
 void FullscreenController::NotifyTabExclusiveAccessLost() {
   if (exclusive_access_tab()) {
+    base::AutoReset<bool> in_notify(&in_notify_tab_exclusive_access_lost_,
+                                    true);
     WebContents* web_contents = exclusive_access_tab();
+    base::WeakPtr<WebContents> weak_web_contents = web_contents->GetWeakPtr();
     SetTabWithExclusiveAccess(nullptr);
     requesting_origin_ = url::Origin();
     bool will_cause_resize = IsFullscreenCausedByTab();
@@ -523,6 +567,7 @@ void FullscreenController::NotifyTabExclusiveAccessLost() {
     tab_fullscreen_ = false;
     web_contents->ExitFullscreen(will_cause_resize);
     exclusive_access_manager()->UpdateBubble(base::NullCallback());
+    CHECK(weak_web_contents);
   }
 }
 
@@ -551,16 +596,14 @@ void FullscreenController::EnterFullscreenModeInternal(
     FullscreenInternalOption option,
     content::RenderFrameHost* requesting_frame,
     FullscreenTabParams fullscreen_tab_params) {
-#if !BUILDFLAG(IS_MAC)
-
-  Profile* profile = exclusive_access_manager()->context()->GetProfile();
   // Do not enter fullscreen mode if disallowed by pref. This prevents the user
   // from manually entering fullscreen mode and also disables kiosk mode on
-  // desktop platforms.
-  if (!profile || !profile->GetPrefs()->GetBoolean(prefs::kFullscreenAllowed)) {
+  // desktop platforms. Tab fullscreen requests are already rejected by
+  // `CanEnterFullscreenModeForTab()`, so this primarily guards the browser
+  // fullscreen path.
+  if (!IsFullscreenAllowedByPref(exclusive_access_manager()->context())) {
     return;
   }
-#endif
   fullscreen_parameters_ = fullscreen_tab_params;
   started_fullscreen_transition_ = true;
   toggled_into_fullscreen_ = true;
@@ -574,7 +617,7 @@ void FullscreenController::EnterFullscreenModeInternal(
         WebContents::FromRenderFrameHost(requesting_frame);
     // Do not enter tab fullscreen if there is no web contents for the
     // requesting frame (This normally shouldn't happen).
-    DCHECK(web_contents);
+    CHECK(web_contents, base::NotFatalUntil::M162);
     if (!web_contents) {
       return;
     }
@@ -593,6 +636,7 @@ void FullscreenController::EnterFullscreenModeInternal(
                       requesting_frame) !=
               blink::mojom::PermissionStatus::GRANTED) {
         display_id = display::kInvalidDisplayId;
+        fullscreen_tab_params.display_id = display::kInvalidDisplayId;
       } else if (entering_tab_fullscreen) {
         display_id_prior_to_tab_fullscreen_ = current_display;
       }
@@ -640,6 +684,7 @@ void FullscreenController::ExitFullscreenModeInternal() {
   fullscreen_parameters_.reset();
   toggled_into_fullscreen_ = false;
   started_fullscreen_transition_ = true;
+  auto weak_ptr = weak_ptr_factory_.GetWeakPtr();
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_ANDROID)
   // Mac windows report a state change instantly, and so we must also clear
   // state_prior_to_tab_fullscreen_ to match them else other logic using
@@ -648,8 +693,14 @@ void FullscreenController::ExitFullscreenModeInternal() {
   // Controller. The change is instant so we notify about access lost to
   // keep the state coherent.
   NotifyTabExclusiveAccessLost();
+  if (!weak_ptr) {
+    return;
+  }
 #endif
   exclusive_access_manager()->context()->ExitFullscreen();
+  if (!weak_ptr) {
+    return;
+  }
   extension_url_.reset();
   exclusive_access_manager()->UpdateBubble(base::NullCallback());
 }
@@ -691,6 +742,8 @@ bool FullscreenController::IsFullscreenWithinTab(
       web_contents ? FullscreenWithinTabHelper::FromWebContents(web_contents)
                    : nullptr;
   if (helper && helper->is_fullscreen_within_tab()) {
+    // TODO(crbug.com/581005180): CHECK-exclusion: Convert to a CHECK once we
+    // are confident it won't be triggered.
     DCHECK_NE(exclusive_access_tab(), web_contents);
     return true;
   }
@@ -698,7 +751,7 @@ bool FullscreenController::IsFullscreenWithinTab(
 }
 
 url::Origin FullscreenController::GetRequestingOrigin() const {
-  DCHECK(exclusive_access_tab());
+  CHECK(exclusive_access_tab(), base::NotFatalUntil::M162);
 
   if (!requesting_origin_.opaque()) {
     return requesting_origin_;
@@ -708,7 +761,7 @@ url::Origin FullscreenController::GetRequestingOrigin() const {
 }
 
 url::Origin FullscreenController::GetEmbeddingOrigin() const {
-  DCHECK(exclusive_access_tab());
+  CHECK(exclusive_access_tab(), base::NotFatalUntil::M162);
 
   return url::Origin::Create(exclusive_access_tab()->GetLastCommittedURL());
 }

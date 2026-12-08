@@ -8,6 +8,7 @@
 #include <sys/eventfd.h>
 #include <xf86drm.h>
 
+#include "base/logging.h"
 #include "base/posix/eintr_wrapper.h"
 #include "base/task/current_thread.h"
 #include "ui/ozone/platform/wayland/host/drm_syncobj_ioctl_wrapper.h"
@@ -102,7 +103,7 @@ WaylandSyncobjAcquireTimeline::Create(const WaylandConnection* connection) {
 
 bool WaylandSyncobjAcquireTimeline::ImportSyncFdAtCurrentSyncPoint(
     int sync_fd) {
-  DCHECK(!current_sync_point_has_fence_);
+  CHECK(!current_sync_point_has_fence_, base::NotFatalUntil::M163);
   // It is illegal to call this before the first sync point.
   CHECK(sync_point_ > 0);
   // Create a binary syncobj wrapping the fence from the sync_fd.

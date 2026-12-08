@@ -60,17 +60,23 @@ const char kContextualSearchQueryModality[] =
 const char kContextualSearchQueryCount[] =
     "ContextualSearch.Session.QueryCount.Unknown";
 const char kContextualSearchFileSizePdf[] =
-    "ContextualSearch.File.Size.Pdf.Unknown";
+    "ContextualSearch.File.Size.V2.Pdf.Unknown";
 const char kContextualSearchFileSizeAll[] =
-    "ContextualSearch.File.Size.Unknown";
+    "ContextualSearch.File.Size.V2.Unknown";
 const char kContextualSearchFileSizeImage[] =
-    "ContextualSearch.File.Size.Image.Unknown";
+    "ContextualSearch.File.Size.V2.Image.Unknown";
+const char kContextualSearchFileSizeTabViewportScreenshot[] =
+    "ContextualSearch.File.Size.V2.Tab.ViewportScreenshot.Unknown";
+const char kContextualSearchFileSizeTabPageContents[] =
+    "ContextualSearch.File.Size.V2.Tab.PageContents.Unknown";
 const char kContextualSearchToolMode[] = "ContextualSearch.Tools.Unknown";
 const char kContextualSearchModelMode[] = "ContextualSearch.Models.Unknown";
 const char kContextualSearchToolModeOnSubmission[] =
     "ContextualSearch.Tools.ModeOnSubmission.Unknown";
 const char kContextualSearchModelModeOnSubmission[] =
     "ContextualSearch.Models.ModeOnSubmission.Unknown";
+const char kContextualSearchInputsTypeOnSubmission[] =
+    "ContextualSearch.Inputs.TypeOnSubmission.Unknown";
 const char kContextualSearchTabContextAdded[] =
     "ContextualSearch.TabContextAdded.V2.Unknown";
 const char kContextualSearchTabContextAddedFromSuggestionChip[] =
@@ -79,6 +85,51 @@ const char kContextualSearchTabContextAddedFromPlusButton[] =
     "ContextualSearch.TabContextAddedFromPlusButton.Unknown";
 const char kContextualSearchTabWithDuplicateTitleClicked[] =
     "ContextualSearch.TabWithDuplicateTitleClicked.V2.Unknown";
+
+const char kContextualSearchFilePickedCountTabPicker[] =
+    "ContextualSearch.File.PickedCount.TabPicker.Unknown";
+const char kContextualSearchQueryAttachmentCountPdf[] =
+    "ContextualSearch.Query.AttachmentCount.Pdf.Unknown";
+const char kContextualSearchToolsSelected[] =
+    "ContextualSearch.Tools.Selected.Unknown";
+const char kContextualSearchModelsSelected[] =
+    "ContextualSearch.Models.Selected.Unknown";
+const char kContextualSearchAttachmentButtonShown[] =
+    "ContextualSearch.AttachmentButtonShown.Unknown";
+const char kContextualSearchAttachmentButtonUsed[] =
+    "ContextualSearch.AttachmentButtonUsed.Unknown";
+const char kContextualSearchAttachmentsMenuToggled[] =
+    "ContextualSearch.AttachmentsMenuToggled.Unknown";
+
+const char kContextualSearchToolModeShown[] =
+    "ContextualSearch.Tools.Shown.Unknown";
+const char kContextualSearchModelModeShown[] =
+    "ContextualSearch.Models.Shown.Unknown";
+const char kContextualSearchSessionEndNavigationResultPdf[] =
+    "ContextualSearch.SessionEnd.NavigationResult.Pdf.Unknown";
+const char kContextualSearchSessionEndNavigatedToolMode[] =
+    "ContextualSearch.SessionEnd.Navigated.ToolMode.Unknown";
+const char kContextualSearchSessionEndAbandonedToolMode[] =
+    "ContextualSearch.SessionEnd.Abandoned.ToolMode.Unknown";
+const char kContextualSearchSessionEndNavigatedModelMode[] =
+    "ContextualSearch.SessionEnd.Navigated.ModelMode.Unknown";
+const char kContextualSearchSessionEndAbandonedModelMode[] =
+    "ContextualSearch.SessionEnd.Abandoned.ModelMode.Unknown";
+const char kContextualSearchEntrypointNavigated[] =
+    "ContextualSearch.Entrypoint.Navigated";
+const char kContextualSearchEntrypointAbandoned[] =
+    "ContextualSearch.Entrypoint.Abandoned";
+
+const char kContextualSearchSubmitQuery[] =
+    "ContextualSearch.UserAction.SubmitQueryV2.Unknown";
+const char kContextualSearchSubmitQueryV2WithoutContext[] =
+    "ContextualSearch.UserAction.SubmitQueryV2.WithoutContext.Unknown";
+const char kContextualSearchSubmitQueryV2WithTabContext[] =
+    "ContextualSearch.UserAction.SubmitQueryV2.WithTabContext.Unknown";
+const char kContextualSearchSubmitQueryV2WithNonTabContext[] =
+    "ContextualSearch.UserAction.SubmitQueryV2.WithNonTabContext.Unknown";
+const char kContextualSearchSubmitQueryV2WithContextNoText[] =
+    "ContextualSearch.UserAction.SubmitQueryV2.WithContextNoText.Unknown";
 
 std::string UploadStatusToString(ContextUploadStatus status) {
   switch (status) {
@@ -131,16 +182,16 @@ TEST_F(ContextualSearchMetricsRecorderTest, SubmitQueryWithoutContext) {
   metrics().NotifySessionStateChanged(SessionState::kSessionStarted);
   metrics().NotifyQuerySubmitted(/*has_tab_context=*/false,
                                  /*has_non_tab_context=*/false,
-                                 /*query_text_length=*/0,
-                                 /*file_count=*/0);
+                                 /*query_text_length=*/10,
+                                 /*file_count=*/0,
+                                 /*has_drive_context=*/false);
 
-  EXPECT_EQ(
-      user_action_tester().GetActionCount(
-          "ContextualSearch.UserAction.SubmitQuery.WithoutContext.Unknown"),
-      1);
+  EXPECT_EQ(user_action_tester().GetActionCount(
+                kContextualSearchSubmitQueryV2WithoutContext),
+            1);
   histogram_tester().ExpectUniqueSample(
-      "ContextualSearch.UserAction.SubmitQuery.WithoutContext.Unknown", true,
-      1);
+      kContextualSearchSubmitQuery,
+      static_cast<int>(ContextualSearchContextState::kWithoutContext), 1);
 }
 
 TEST_F(ContextualSearchMetricsRecorderTest, SubmitQueryWithTabContext) {
@@ -148,52 +199,70 @@ TEST_F(ContextualSearchMetricsRecorderTest, SubmitQueryWithTabContext) {
   metrics().NotifyQuerySubmitted(/*has_tab_context=*/true,
                                  /*has_non_tab_context=*/false,
                                  /*query_text_length=*/0,
-                                 /*file_count=*/1);
+                                 /*file_count=*/1,
+                                 /*has_drive_context=*/false);
 
-  EXPECT_EQ(
-      user_action_tester().GetActionCount(
-          "ContextualSearch.UserAction.SubmitQuery.WithTabContext.Unknown"),
-      1);
-  histogram_tester().ExpectUniqueSample(
-      "ContextualSearch.UserAction.SubmitQuery.WithTabContext.Unknown", true,
-      1);
+  EXPECT_EQ(user_action_tester().GetActionCount(
+                kContextualSearchSubmitQueryV2WithTabContext),
+            1);
+  histogram_tester().ExpectBucketCount(
+      kContextualSearchSubmitQuery,
+      static_cast<int>(ContextualSearchContextState::kWithTabContext), 1);
+  histogram_tester().ExpectBucketCount(
+      kContextualSearchSubmitQuery,
+      static_cast<int>(ContextualSearchContextState::kWithContextNoText), 1);
+}
+
+TEST_F(ContextualSearchMetricsRecorderTest, SubmitQueryWithDriveContext) {
+  metrics().NotifySessionStateChanged(SessionState::kSessionStarted);
+  metrics().NotifyQuerySubmitted(/*has_tab_context=*/false,
+                                 /*has_non_tab_context=*/true,
+                                 /*query_text_length=*/0,
+                                 /*file_count=*/1,
+                                 /*has_drive_context=*/true);
+
+  histogram_tester().ExpectBucketCount(
+      kContextualSearchSubmitQuery,
+      static_cast<int>(ContextualSearchContextState::kWithDriveContext), 1);
+  histogram_tester().ExpectBucketCount(
+      kContextualSearchSubmitQuery,
+      static_cast<int>(ContextualSearchContextState::kWithNonTabContext), 1);
+  histogram_tester().ExpectBucketCount(
+      kContextualSearchSubmitQuery,
+      static_cast<int>(ContextualSearchContextState::kWithContextNoText), 1);
 }
 
 TEST_F(ContextualSearchMetricsRecorderTest, SubmitQueryWithNonTabContext) {
   metrics().NotifySessionStateChanged(SessionState::kSessionStarted);
   metrics().NotifyQuerySubmitted(/*has_tab_context=*/false,
                                  /*has_non_tab_context=*/true,
-                                 /*query_text_length=*/0,
-                                 /*file_count=*/1);
+                                 /*query_text_length=*/10,
+                                 /*file_count=*/1,
+                                 /*has_drive_context=*/false);
 
   EXPECT_EQ(user_action_tester().GetActionCount(
-                "ContextualSearch.UserAction.SubmitQuery.WithNonTabContext."
-                "Unknown"),
+                kContextualSearchSubmitQueryV2WithNonTabContext),
             1);
   histogram_tester().ExpectUniqueSample(
-      "ContextualSearch.UserAction.SubmitQuery.WithNonTabContext.Unknown", true,
-      1);
+      kContextualSearchSubmitQuery,
+      static_cast<int>(ContextualSearchContextState::kWithNonTabContext), 1);
 }
 
 TEST_F(ContextualSearchMetricsRecorderTest, SubmitQueryWithBothContext) {
   metrics().NotifySessionStateChanged(SessionState::kSessionStarted);
   metrics().NotifyQuerySubmitted(/*has_tab_context=*/true,
                                  /*has_non_tab_context=*/true,
-                                 /*query_text_length=*/0,
-                                 /*file_count=*/2);
+                                 /*query_text_length=*/10,
+                                 /*file_count=*/2,
+                                 /*has_drive_context=*/false);
 
   // Tab context should take precedence.
-  EXPECT_EQ(
-      user_action_tester().GetActionCount(
-          "ContextualSearch.UserAction.SubmitQuery.WithTabContext.Unknown"),
-      1);
-  histogram_tester().ExpectUniqueSample(
-      "ContextualSearch.UserAction.SubmitQuery.WithTabContext.Unknown", true,
-      1);
   EXPECT_EQ(user_action_tester().GetActionCount(
-                "ContextualSearch.UserAction.SubmitQuery.WithNonTabContext."
-                "Unknown"),
-            0);
+                kContextualSearchSubmitQueryV2WithTabContext),
+            1);
+  histogram_tester().ExpectUniqueSample(
+      kContextualSearchSubmitQuery,
+      static_cast<int>(ContextualSearchContextState::kWithTabContext), 1);
 }
 
 TEST_F(ContextualSearchMetricsRecorderTest, SessionAbandoned) {
@@ -218,8 +287,9 @@ TEST_F(ContextualSearchMetricsRecorderTest, SessionCompleted) {
   task_environment().FastForwardBy(base::Seconds(10));
   metrics().NotifyQuerySubmitted(/*has_tab_context=*/false,
                                  /*has_non_tab_context=*/false,
-                                 /*query_text_length=*/0,
-                                 /*file_count=*/0);
+                                 /*query_text_length=*/10,
+                                 /*file_count=*/0,
+                                 /*has_drive_context=*/false);
   metrics().NotifySessionStateChanged(SessionState::kNavigationOccurred);
 
   DestructMetricsRecorder();
@@ -244,7 +314,8 @@ TEST_F(ContextualSearchMetricsRecorderTest, MultiQuerySubmissionSession) {
   metrics().NotifyQuerySubmitted(/*has_tab_context=*/false,
                                  /*has_non_tab_context=*/true,
                                  /*query_text_length=*/100,
-                                 /*file_count=*/1);
+                                 /*file_count=*/1,
+                                 /*has_drive_context=*/false);
   metrics().NotifySessionStateChanged(SessionState::kNavigationOccurred);
 
   // Mimic the session remaining open when the AIM page is opened in another
@@ -252,8 +323,9 @@ TEST_F(ContextualSearchMetricsRecorderTest, MultiQuerySubmissionSession) {
   task_environment().FastForwardBy(base::Seconds(60));
   metrics().NotifyQuerySubmitted(/*has_tab_context=*/false,
                                  /*has_non_tab_context=*/false,
-                                 /*query_text_length=*/0,
-                                 /*file_count=*/0);
+                                 /*query_text_length=*/10,
+                                 /*file_count=*/0,
+                                 /*has_drive_context=*/false);
   metrics().NotifySessionStateChanged(SessionState::kNavigationOccurred);
 
   metrics().NotifySessionStateChanged(SessionState::kSessionAbandoned);
@@ -283,7 +355,8 @@ TEST_F(ContextualSearchMetricsRecorderTest, TextOnlyQuerySubmissionSession) {
   metrics().NotifyQuerySubmitted(/*has_tab_context=*/false,
                                  /*has_non_tab_context=*/false,
                                  /*query_text_length=*/text_length,
-                                 /*file_count=*/file_count);
+                                 /*file_count=*/file_count,
+                                 /*has_drive_context=*/false);
 
   histogram_tester().ExpectBucketCount(kContextualSearchQueryTextLength,
                                        text_length, 1);
@@ -302,7 +375,8 @@ TEST_F(ContextualSearchMetricsRecorderTest, FileOnlyQuerySubmissionSession) {
   metrics().NotifyQuerySubmitted(/*has_tab_context=*/true,
                                  /*has_non_tab_context=*/true,
                                  /*query_text_length=*/text_length,
-                                 /*file_count=*/file_count);
+                                 /*file_count=*/file_count,
+                                 /*has_drive_context=*/false);
 
   histogram_tester().ExpectBucketCount(kContextualSearchQueryTextLength,
                                        text_length, 1);
@@ -311,6 +385,19 @@ TEST_F(ContextualSearchMetricsRecorderTest, FileOnlyQuerySubmissionSession) {
       ContextualSearchMultimodalState::kFileOnly, 1);
   histogram_tester().ExpectBucketCount(kContextualSearchQueryFileCount,
                                        file_count, 1);
+
+  EXPECT_EQ(user_action_tester().GetActionCount(
+                kContextualSearchSubmitQueryV2WithTabContext),
+            1);
+  EXPECT_EQ(user_action_tester().GetActionCount(
+                kContextualSearchSubmitQueryV2WithContextNoText),
+            1);
+  histogram_tester().ExpectBucketCount(
+      kContextualSearchSubmitQuery,
+      static_cast<int>(ContextualSearchContextState::kWithTabContext), 1);
+  histogram_tester().ExpectBucketCount(
+      kContextualSearchSubmitQuery,
+      static_cast<int>(ContextualSearchContextState::kWithContextNoText), 1);
 }
 
 TEST_F(ContextualSearchMetricsRecorderTest, MultimodalQuerySubmissionSession) {
@@ -321,7 +408,8 @@ TEST_F(ContextualSearchMetricsRecorderTest, MultimodalQuerySubmissionSession) {
   metrics().NotifyQuerySubmitted(/*has_tab_context=*/true,
                                  /*has_non_tab_context=*/false,
                                  /*query_text_length=*/text_length,
-                                 /*file_count=*/file_count);
+                                 /*file_count=*/file_count,
+                                 /*has_drive_context=*/false);
 
   histogram_tester().ExpectBucketCount(kContextualSearchQueryTextLength,
                                        text_length, 1);
@@ -334,34 +422,91 @@ TEST_F(ContextualSearchMetricsRecorderTest, MultimodalQuerySubmissionSession) {
 
 TEST_F(ContextualSearchMetricsRecorderTest, ToolMode) {
   metrics().NotifySessionStateChanged(SessionState::kSessionStarted);
-  metrics().RecordToolMode(composebox_query::mojom::ToolMode::kImageGen);
+  metrics().RecordToolMode(omnibox::ToolMode::TOOL_MODE_IMAGE_GEN);
   DestructMetricsRecorder();
   histogram_tester().ExpectUniqueSample(
-      kContextualSearchToolMode, composebox_query::mojom::ToolMode::kImageGen,
-      1);
+      kContextualSearchToolMode, omnibox::ToolMode::TOOL_MODE_IMAGE_GEN, 1);
 }
 
 TEST_F(ContextualSearchMetricsRecorderTest, ModelMode) {
   metrics().NotifySessionStateChanged(SessionState::kSessionStarted);
-  metrics().RecordModelMode(composebox_query::mojom::ModelMode::kGeminiPro);
+  metrics().RecordModelMode(omnibox::ModelMode::MODEL_MODE_GEMINI_PRO);
   DestructMetricsRecorder();
   histogram_tester().ExpectUniqueSample(
-      kContextualSearchModelMode,
-      composebox_query::mojom::ModelMode::kGeminiPro, 1);
+      kContextualSearchModelMode, omnibox::ModelMode::MODEL_MODE_GEMINI_PRO, 1);
+}
+
+TEST_F(ContextualSearchMetricsRecorderTest, FilePickedCount) {
+  metrics().RecordFilePickedCount(
+      ContextualSearchAttachmentButtonType::kTabPicker, 5);
+  histogram_tester().ExpectUniqueSample(
+      kContextualSearchFilePickedCountTabPicker, 5, 1);
+}
+
+TEST_F(ContextualSearchMetricsRecorderTest, AttachmentCountAtSubmission) {
+  metrics().RecordAttachmentCountAtSubmission(lens::MimeType::kPdf, 3);
+  histogram_tester().ExpectUniqueSample(
+      kContextualSearchQueryAttachmentCountPdf, 3, 1);
+}
+
+TEST_F(ContextualSearchMetricsRecorderTest, ToolSelected) {
+  metrics().RecordToolSelected(omnibox::ToolMode::TOOL_MODE_IMAGE_GEN);
+  histogram_tester().ExpectUniqueSample(kContextualSearchToolsSelected,
+                                        omnibox::ToolMode::TOOL_MODE_IMAGE_GEN,
+                                        1);
+}
+
+TEST_F(ContextualSearchMetricsRecorderTest, ModelSelected) {
+  metrics().RecordModelSelected(omnibox::ModelMode::MODEL_MODE_GEMINI_PRO);
+  histogram_tester().ExpectUniqueSample(
+      kContextualSearchModelsSelected,
+      omnibox::ModelMode::MODEL_MODE_GEMINI_PRO, 1);
+}
+
+TEST_F(ContextualSearchMetricsRecorderTest, AttachmentButtonShown) {
+  metrics().RecordAttachmentButtonShown(
+      ContextualSearchAttachmentButtonType::kCamera);
+  histogram_tester().ExpectUniqueSample(
+      kContextualSearchAttachmentButtonShown,
+      static_cast<int>(ContextualSearchAttachmentButtonType::kCamera), 1);
+}
+
+TEST_F(ContextualSearchMetricsRecorderTest, AttachmentButtonUsed) {
+  metrics().RecordAttachmentButtonUsed(
+      ContextualSearchAttachmentButtonType::kCamera);
+  histogram_tester().ExpectUniqueSample(
+      kContextualSearchAttachmentButtonUsed,
+      static_cast<int>(ContextualSearchAttachmentButtonType::kCamera), 1);
+}
+
+TEST_F(ContextualSearchMetricsRecorderTest, AttachmentsMenuToggled) {
+  metrics().RecordAttachmentsMenuToggled(true);
+  histogram_tester().ExpectUniqueSample(kContextualSearchAttachmentsMenuToggled,
+                                        true, 1);
 }
 
 TEST_F(ContextualSearchMetricsRecorderTest, ModesOnSubmission) {
   metrics().NotifySessionStateChanged(SessionState::kSessionStarted);
-  metrics().RecordModesOnSubmission(
-      composebox_query::mojom::ToolMode::kImageGen,
-      composebox_query::mojom::ModelMode::kGeminiPro);
+  metrics().RecordModesOnSubmission(omnibox::ToolMode::TOOL_MODE_IMAGE_GEN,
+                                    omnibox::ModelMode::MODEL_MODE_GEMINI_PRO,
+                                    {omnibox::InputType::INPUT_TYPE_LENS_IMAGE,
+                                     omnibox::InputType::INPUT_TYPE_LENS_IMAGE,
+                                     omnibox::InputType::INPUT_TYPE_LENS_FILE});
   DestructMetricsRecorder();
-  histogram_tester().ExpectUniqueSample(
-      kContextualSearchToolModeOnSubmission,
-      composebox_query::mojom::ToolMode::kImageGen, 1);
+  histogram_tester().ExpectUniqueSample(kContextualSearchToolModeOnSubmission,
+                                        omnibox::ToolMode::TOOL_MODE_IMAGE_GEN,
+                                        1);
   histogram_tester().ExpectUniqueSample(
       kContextualSearchModelModeOnSubmission,
-      composebox_query::mojom::ModelMode::kGeminiPro, 1);
+      omnibox::ModelMode::MODEL_MODE_GEMINI_PRO, 1);
+  histogram_tester().ExpectBucketCount(
+      kContextualSearchInputsTypeOnSubmission,
+      omnibox::InputType::INPUT_TYPE_LENS_IMAGE, 1);
+  histogram_tester().ExpectBucketCount(kContextualSearchInputsTypeOnSubmission,
+                                       omnibox::InputType::INPUT_TYPE_LENS_FILE,
+                                       1);
+  histogram_tester().ExpectTotalCount(kContextualSearchInputsTypeOnSubmission,
+                                      2);
 }
 
 TEST_F(ContextualSearchMetricsRecorderTest, TabContextAdded) {
@@ -507,7 +652,6 @@ TEST_F(ContextualSearchMetricsRecorderTest, AggregatedFileValidationError) {
       lens::MimeType::kImage, ContextUploadStatus::kProcessing, std::nullopt);
   metrics().OnContextUploadStatusChanged(
       lens::MimeType::kImage, ContextUploadStatus::kValidationFailed, error);
-  std::string error_string = metrics().FileErrorToString(error);
   DestructMetricsRecorder();
 
   histogram_tester().ExpectUniqueSample(kContextualSearchFileUploadAttemptAll,
@@ -519,16 +663,33 @@ TEST_F(ContextualSearchMetricsRecorderTest, AggregatedFileValidationError) {
 TEST_F(ContextualSearchMetricsRecorderTest, AggregatedFileSizeMetrics) {
   metrics().NotifySessionStateChanged(SessionState::kSessionStarted);
   metrics().RecordFileSizeMetric(lens::MimeType::kPdf, 100);
+  metrics().RecordFileSizeMetric(lens::MimeType::kPdf, 50 * 1024 * 1024);
 
   metrics().RecordFileSizeMetric(lens::MimeType::kImage, 200);
   DestructMetricsRecorder();
 
-  histogram_tester().ExpectUniqueSample(kContextualSearchFileSizePdf, 100, 1);
+  histogram_tester().ExpectBucketCount(kContextualSearchFileSizePdf, 100, 1);
+  histogram_tester().ExpectBucketCount(kContextualSearchFileSizePdf,
+                                       50 * 1024 * 1024, 1);
+  histogram_tester().ExpectTotalCount(kContextualSearchFileSizePdf, 2);
   histogram_tester().ExpectUniqueSample(kContextualSearchFileSizeImage, 200, 1);
 
-  histogram_tester().ExpectTotalCount(kContextualSearchFileSizeAll, 2);
+  histogram_tester().ExpectTotalCount(kContextualSearchFileSizeAll, 3);
   histogram_tester().ExpectBucketCount(kContextualSearchFileSizeAll, 100, 1);
+  histogram_tester().ExpectBucketCount(kContextualSearchFileSizeAll,
+                                       50 * 1024 * 1024, 1);
   histogram_tester().ExpectBucketCount(kContextualSearchFileSizeAll, 200, 1);
+}
+
+TEST_F(ContextualSearchMetricsRecorderTest, RecordTabPartsSizes) {
+  metrics().NotifySessionStateChanged(SessionState::kSessionStarted);
+  metrics().RecordTabPartsSizes(100, 500);
+  DestructMetricsRecorder();
+
+  histogram_tester().ExpectUniqueSample(
+      kContextualSearchFileSizeTabViewportScreenshot, 100, 1);
+  histogram_tester().ExpectUniqueSample(
+      kContextualSearchFileSizeTabPageContents, 500, 1);
 }
 
 TEST_F(ContextualSearchMetricsRecorderTest, MultiFileUpload) {
@@ -734,6 +895,71 @@ INSTANTIATE_TEST_SUITE_P(
                                      ContextUploadStatus::kUploadExpired,
                                      ContextUploadStatus::kUploadReplaced)));
 
+TEST_F(ContextualSearchMetricsRecorderTest, ToolModeShown) {
+  metrics().NotifySessionStateChanged(SessionState::kSessionStarted);
+  metrics().RecordToolModeShown(omnibox::ToolMode::TOOL_MODE_IMAGE_GEN);
+  DestructMetricsRecorder();
+  histogram_tester().ExpectUniqueSample(kContextualSearchToolModeShown,
+                                        omnibox::ToolMode::TOOL_MODE_IMAGE_GEN,
+                                        1);
+}
+
+TEST_F(ContextualSearchMetricsRecorderTest, ModelModeShown) {
+  metrics().NotifySessionStateChanged(SessionState::kSessionStarted);
+  metrics().RecordModelModeShown(omnibox::ModelMode::MODEL_MODE_GEMINI_PRO);
+  DestructMetricsRecorder();
+  histogram_tester().ExpectUniqueSample(
+      kContextualSearchModelModeShown,
+      omnibox::ModelMode::MODEL_MODE_GEMINI_PRO, 1);
+}
+
+TEST_F(ContextualSearchMetricsRecorderTest, FileTypesOnSessionEnd) {
+  metrics().NotifySessionStateChanged(SessionState::kSessionStarted);
+  metrics().RecordFileTypesOnSessionEnd({lens::MimeType::kPdf},
+                                        /*navigated=*/true);
+  DestructMetricsRecorder();
+  histogram_tester().ExpectUniqueSample(
+      kContextualSearchSessionEndNavigationResultPdf, true, 1);
+}
+
+TEST_F(ContextualSearchMetricsRecorderTest, ActiveModesOnSessionEnd) {
+  metrics().NotifySessionStateChanged(SessionState::kSessionStarted);
+  metrics().RecordActiveModesOnSessionEnd(
+      omnibox::ToolMode::TOOL_MODE_IMAGE_GEN,
+      omnibox::ModelMode::MODEL_MODE_GEMINI_PRO,
+      /*navigated=*/true);
+  metrics().RecordActiveModesOnSessionEnd(
+      omnibox::ToolMode::TOOL_MODE_CANVAS,
+      omnibox::ModelMode::MODEL_MODE_GEMINI_REGULAR,
+      /*navigated=*/false);
+  DestructMetricsRecorder();
+  histogram_tester().ExpectUniqueSample(
+      kContextualSearchSessionEndNavigatedToolMode,
+      omnibox::ToolMode::TOOL_MODE_IMAGE_GEN, 1);
+  histogram_tester().ExpectUniqueSample(
+      kContextualSearchSessionEndAbandonedToolMode,
+      omnibox::ToolMode::TOOL_MODE_CANVAS, 1);
+  histogram_tester().ExpectUniqueSample(
+      kContextualSearchSessionEndNavigatedModelMode,
+      omnibox::ModelMode::MODEL_MODE_GEMINI_PRO, 1);
+  histogram_tester().ExpectUniqueSample(
+      kContextualSearchSessionEndAbandonedModelMode,
+      omnibox::ModelMode::MODEL_MODE_GEMINI_REGULAR, 1);
+}
+
+TEST_F(ContextualSearchMetricsRecorderTest, NavigationResult) {
+  metrics().NotifySessionStateChanged(SessionState::kSessionStarted);
+  metrics().RecordNavigationResult(/*navigated=*/true);
+  CreateMetricsRecorder();
+  metrics().NotifySessionStateChanged(SessionState::kSessionStarted);
+  metrics().RecordNavigationResult(/*navigated=*/false);
+  DestructMetricsRecorder();
+  histogram_tester().ExpectUniqueSample(kContextualSearchEntrypointNavigated,
+                                        ContextualSearchSource::kUnknown, 1);
+  histogram_tester().ExpectUniqueSample(kContextualSearchEntrypointAbandoned,
+                                        ContextualSearchSource::kUnknown, 1);
+}
+
 TEST_F(ContextualSearchMetricsRecorderTest, FunnelMetrics) {
   metrics().NotifySessionStateChanged(SessionState::kSessionStarted);
   metrics().ActivateMetricsFunnel("AiMode");
@@ -755,7 +981,8 @@ TEST_F(ContextualSearchMetricsRecorderTest, FunnelMetrics) {
   metrics().NotifyQuerySubmitted(/*has_tab_context=*/true,
                                  /*has_non_tab_context=*/true,
                                  /*query_text_length=*/100,
-                                 /*file_count=*/2);
+                                 /*file_count=*/2,
+                                 /*has_drive_context=*/false);
   metrics().NotifySessionStateChanged(SessionState::kNavigationOccurred);
 
   DestructMetricsRecorder();

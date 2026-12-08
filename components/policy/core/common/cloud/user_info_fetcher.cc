@@ -7,12 +7,15 @@
 #include <optional>
 #include <string>
 
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/stringprintf.h"
 #include "base/values.h"
+#include "components/policy/core/common/features.h"
 #include "components/policy/core/common/policy_logger.h"
+#include "google_apis/credentials_mode.h"
 #include "google_apis/gaia/gaia_urls.h"
 #include "google_apis/gaia/google_service_auth_error.h"
 #include "net/base/load_flags.h"
@@ -67,8 +70,7 @@ UserInfoFetcher::UserInfoFetcher(
   DCHECK(delegate_);
 }
 
-UserInfoFetcher::~UserInfoFetcher() {
-}
+UserInfoFetcher::~UserInfoFetcher() = default;
 
 void UserInfoFetcher::Start(const std::string& access_token) {
   net::NetworkTrafficAnnotationTag traffic_annotation =
@@ -88,9 +90,8 @@ void UserInfoFetcher::Start(const std::string& access_token) {
             "This feature cannot be controlled by Chrome settings, but users "
             "can sign out of Chrome to disable it."
           chrome_policy {
-            SigninAllowed {
-              policy_options {mode: MANDATORY}
-              SigninAllowed: false
+            BrowserSignin {
+              BrowserSignin: 0
             }
           }
         })");
@@ -103,7 +104,11 @@ void UserInfoFetcher::Start(const std::string& access_token) {
       GaiaUrls::GetInstance()->oauth_user_info_url());
   resource_request->headers.SetHeader(net::HttpRequestHeaders::kAuthorization,
                                       MakeAuthorizationHeader(access_token));
-  resource_request->credentials_mode = network::mojom::CredentialsMode::kOmit;
+  resource_request->credentials_mode =
+      base::FeatureList::IsEnabled(
+          features::kPolicyUserInfoFetcherUseOmitBugWorkaround)
+          ? google_apis::GetOmitCredentialsModeForGaiaRequests()
+          : network::mojom::CredentialsMode::kOmit;
 
   url_loader_ = network::SimpleURLLoader::Create(std::move(resource_request),
                                                  traffic_annotation);
@@ -124,7 +129,7 @@ void UserInfoFetcher::OnFetchComplete(
       int response_code = url_loader->ResponseInfo()->headers->response_code();
       DLOG_POLICY(WARNING, POLICY_AUTH)
           << "UserInfo request failed with HTTP code: " << response_code;
-      error = GoogleServiceAuthError(GoogleServiceAuthError::CONNECTION_FAILED);
+      error = GoogleServiceAuthError::FromConnectionError(net::ERR_FAILED);
       RecordHttpErrorCode(response_code);
     } else {
       DLOG_POLICY(WARNING, POLICY_AUTH) << "UserInfo request failed";
@@ -154,8 +159,8 @@ void UserInfoFetcher::OnFetchComplete(
     RecordFetchStatus(status);
     DLOG_POLICY(WARNING, POLICY_AUTH)
         << "Could not parse userinfo response from server: " << *unparsed_data;
-    delegate_->OnGetUserInfoFailure(GoogleServiceAuthError(
-        GoogleServiceAuthError::CONNECTION_FAILED));
+    delegate_->OnGetUserInfoFailure(
+        GoogleServiceAuthError::FromConnectionError(net::ERR_FAILED));
   }
 }
 

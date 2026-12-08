@@ -2,10 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
 
 #include "base/cpu.h"
 #include "base/functional/bind.h"
@@ -19,10 +15,10 @@
 
 namespace media {
 
-static const int kBenchmarkIterations = 50000000;
+static constexpr int kBenchmarkIterations = 50000000;
 
-static const double kSampleRateRatio = 192000.0 / 44100.0;
-static const double kKernelInterpolationFactor = 0.5;
+static constexpr double kSampleRateRatio = 192000.0 / 44100.0;
+static constexpr double kKernelInterpolationFactor = 0.5;
 
 static void RunConvolveBenchmark(
     float (*convolve_fn)(const base::span<const float>&,

@@ -18,7 +18,7 @@
 #include "crypto/sha2.h"
 #include "third_party/boringssl/src/include/openssl/evp.h"
 #include "third_party/boringssl/src/include/openssl/nid.h"
-#include "third_party/private-join-and-compute/src/crypto/ec_commutative_cipher.h"
+#include "third_party/private-join-and-compute/src/private_join_and_compute/crypto/ec_commutative_cipher.h"
 
 namespace password_manager {
 
@@ -116,10 +116,9 @@ std::string ScryptHashUsernameAndPassword(
       {canonicalized_username, base::as_string_view(kPasswordHashSalt)});
 
   std::string result(kHashKeyLength, 0);
-  crypto::kdf::DeriveKeyScrypt(
-      kScryptParams, base::as_byte_span(username_password),
-      base::as_byte_span(salt), base::as_writable_byte_span(result),
-      MakeCryptoPassKey());
+  crypto::kdf::Scrypt(kScryptParams, base::as_byte_span(username_password),
+                      base::as_byte_span(salt),
+                      base::as_writable_byte_span(result), MakeCryptoPassKey());
   return result;
 }
 

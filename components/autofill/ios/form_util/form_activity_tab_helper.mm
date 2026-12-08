@@ -13,6 +13,7 @@
 #import "base/feature_list.h"
 #import "base/functional/bind.h"
 #import "base/logging.h"
+#import "base/memory/weak_ptr.h"
 #import "base/metrics/histogram_functions.h"
 #import "base/metrics/histogram_macros.h"
 #import "base/not_fatal_until.h"
@@ -192,8 +193,7 @@ void RecordFormSubmissionCountMetrics(const base::DictValue& message_body) {
   if (!source) {
     SCOPED_CRASH_KEY_NUMBER("FormSubmissionReport", "invalid-source",
                             static_cast<int>(*source));
-    NOTREACHED(base::NotFatalUntil::M141);
-    return;
+    NOTREACHED();
   }
 
   // Record one histogram for each count and type as we want to see
@@ -350,12 +350,12 @@ void HandleSubmissionError(const base::DictValue& message) {
 void FormActivityTabHelper::OnFormMessageReceived(
     web::WebState* web_state,
     const web::ScriptMessage& message) {
-  if (!message.body() || !message.body()->is_dict()) {
+  if (!message.legacy_body() || !message.legacy_body()->is_dict()) {
     // Ignore invalid message.
     return;
   }
 
-  const auto& message_body = message.body()->GetDict();
+  const auto& message_body = message.legacy_body()->GetDict();
 
   RecordFormActivityMetrics(message_body);
 
@@ -382,6 +382,10 @@ void FormActivityTabHelper::HandleFormActivity(
   if (!FormActivityParams::FromMessage(message, &params)) {
     return;
   }
+  if (force_submitted_by_user_for_testing_ &&
+      params.type == FormActivityParams::ActivityType::kFocus) {
+    params.has_user_gesture = true;
+  }
 
   web::WebFramesManager* frames_manager =
       GetWebFramesManagerForAutofill(web_state);
@@ -390,8 +394,15 @@ void FormActivityTabHelper::HandleFormActivity(
     return;
   }
 
-  for (auto& observer : observers_)
-    observer.FormActivityRegistered(web_state, sender_frame, params);
+  // An observer may spin a nested run loop that destroys `sender_frame`, so
+  // stop notifying once it is gone.
+  base::WeakPtr<web::WebFrame> weak_frame = sender_frame->AsWeakPtr();
+  for (auto& observer : observers_) {
+    if (!weak_frame) {
+      return;
+    }
+    observer.FormActivityRegistered(web_state, weak_frame.get(), params);
+  }
 }
 
 void FormActivityTabHelper::HandleFormRemoval(
@@ -409,20 +420,27 @@ void FormActivityTabHelper::HandleFormRemoval(
     return;
   }
 
-  for (auto& observer : observers_)
-    observer.FormRemoved(web_state, sender_frame, params);
+  // An observer may spin a nested run loop that destroys `sender_frame`, so
+  // stop notifying once it is gone.
+  base::WeakPtr<web::WebFrame> weak_frame = sender_frame->AsWeakPtr();
+  for (auto& observer : observers_) {
+    if (!weak_frame) {
+      return;
+    }
+    observer.FormRemoved(web_state, weak_frame.get(), params);
+  }
 }
 
 void FormActivityTabHelper::FormSubmissionHandler(
     web::WebState* web_state,
     const web::ScriptMessage& message) {
-  if (!message.body() || !message.body()->is_dict()) {
+  if (!message.legacy_body() || !message.legacy_body()->is_dict()) {
     // Ignore invalid message.
     RecordFormSubmissionOutcome(FormSubmissionOutcome::kInvalidMessageBody);
     return;
   }
 
-  const base::DictValue& message_body = message.body()->GetDict();
+  const base::DictValue& message_body = message.legacy_body()->GetDict();
   const std::string* frame_id = message_body.FindString("frameID");
   if (!frame_id) {
     RecordFormSubmissionOutcome(FormSubmissionOutcome::kNoFrameID);
@@ -476,7 +494,8 @@ void FormActivityTabHelper::FormSubmissionHandler(
   // the main page (using logic from the popup blocker), or if the keyboard
   // is visible.
   BOOL submitted_by_user = message.is_user_interacting() ||
-                           web_state->GetWebViewProxy().keyboardVisible;
+                           web_state->GetWebViewProxy().keyboardVisible ||
+                           force_submitted_by_user_for_testing_;
 
   std::string form_name;
   if (maybe_form_name) {
@@ -522,9 +541,15 @@ void FormActivityTabHelper::FormSubmissionHandler(
   // by the user, unless that field was autofilled in the first place.
   const bool perfect_filling = IsFormDataPerfectlyFilled(form);
 
+  // An observer may spin a nested run loop that destroys `sender_frame`, so
+  // stop notifying once it is gone.
+  base::WeakPtr<web::WebFrame> weak_frame = sender_frame->AsWeakPtr();
   for (auto& observer : observers_) {
-    observer.DocumentSubmitted(web_state, sender_frame, form, submitted_by_user,
-                               perfect_filling);
+    if (!weak_frame) {
+      break;
+    }
+    observer.DocumentSubmitted(web_state, weak_frame.get(), form,
+                               submitted_by_user, perfect_filling);
   }
 
   RecordFormSubmissionOutcome(FormSubmissionOutcome::kHandled);

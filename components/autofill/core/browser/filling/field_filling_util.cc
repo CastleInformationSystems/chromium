@@ -4,28 +4,36 @@
 
 #include "components/autofill/core/browser/filling/field_filling_util.h"
 
+#include <stddef.h>
+#include <stdint.h>
+
 #include <algorithm>
+#include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
-#include "base/feature_list.h"
+#include "base/containers/span.h"
 #include "base/i18n/case_conversion.h"
 #include "base/i18n/rtl.h"
-#include "base/i18n/string_search.h"
 #include "base/no_destructor.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "components/autofill/core/browser/country_type.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
 #include "components/autofill/core/browser/data_quality/addresses/address_normalizer.h"
+#include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/geo/alternative_state_name_map.h"
 #include "components/autofill/core/browser/geo/country_names.h"
 #include "components/autofill/core/browser/geo/state_names.h"
 #include "components/autofill/core/browser/proto/states.pb.h"
-#include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/autofill_l10n_util.h"
 #include "components/autofill/core/common/autofill_util.h"
+#include "components/autofill/core/common/form_field_data.h"
 #include "third_party/re2/src/re2/re2.h"
 
 namespace autofill {
@@ -243,60 +251,34 @@ std::optional<SelectOption> GetNumericSelectControlOption(
   return std::nullopt;
 }
 
-std::u16string GetObfuscatedValue(const std::u16string& value,
+std::u16string GetObfuscatedValue(std::u16string_view value,
                                   size_t visible_suffix_length) {
   // Same obfuscation symbol as used for credit cards - see also credit_card.h.
   //  - \u2022 - Bullet.
   //  - \u2006 - SIX-PER-EM SPACE (small space between bullets).
   //  - \u2060 - WORD-JOINER (makes obfuscated string indivisible).
-  static constexpr char16_t kDot[] = u"\u2022\u2060\u2006\u2060";
+  static constexpr std::u16string_view kDot = u"\u2022\u2060\u2006\u2060";
+  static constexpr size_t kTargetLength = 8;
 
-  if (!base::FeatureList::IsEnabled(features::kAutofillAiWalletPrivatePasses)) {
-    // This is only an approximation of the number of the actual unicode
-    // characters - if we want to match the length exactly, we would need to use
-    // `base::CountUnicodeCharacters`.
-    visible_suffix_length = std::min(visible_suffix_length, value.size());
-    size_t obfuscation_length = value.size() - visible_suffix_length;
-
-    std::u16string result;
-    result.reserve(sizeof(kDot) * obfuscation_length + visible_suffix_length);
-
-    for (size_t i = 0; i < obfuscation_length; ++i) {
-      result.append(kDot);
-    }
-    if (visible_suffix_length > 0) {
-      result.append(value.substr(value.size() - visible_suffix_length));
-    }
-
-    // `WrapStringWithLTRFormatting` guarantees that the following passport
-    // number 123456789 won't be rendered as 789** in RTL languaguages. It
-    // forces the browser to use LTR convention.
-    if (base::i18n::IsRTL()) {
-      base::i18n::WrapStringWithLTRFormatting(&result);
-    }
-    return result;
-  }
-
-  bool obfuscate_all = visible_suffix_length == 0;
-
-  size_t target_length = 4 + std::min<size_t>(value.size(), 4);
-  size_t actual_visible_suffix =
-      obfuscate_all ? 0 : std::min<size_t>(value.size(), 4);
-  size_t num_dots = target_length - actual_visible_suffix;
+  // The total length is always fixed to `kTargetLength` (8) to prevent leaking
+  // the true length of sensitive values.
+  const size_t actual_visible_suffix =
+      std::min({visible_suffix_length, value.size(), size_t{4}});
+  const size_t num_dots = kTargetLength - actual_visible_suffix;
 
   std::u16string result;
-  result.reserve(sizeof(kDot) * num_dots + actual_visible_suffix);
+  result.reserve(kDot.size() * num_dots + actual_visible_suffix);
 
   for (size_t i = 0; i < num_dots; ++i) {
     result.append(kDot);
   }
 
-  if (visible_suffix_length > 0) {
-    result.append(value.substr(value.size() - actual_visible_suffix));
+  if (actual_visible_suffix > 0) {
+    result.append(value, value.size() - actual_visible_suffix);
   }
 
   // `WrapStringWithLTRFormatting` guarantees that the following passport
-  // number 123456789 won't be rendered as 789** in RTL languaguages. It
+  // number 123456789 won't be rendered as 789** in RTL languages. It
   // forces the browser to use LTR convention.
   if (base::i18n::IsRTL()) {
     base::i18n::WrapStringWithLTRFormatting(&result);

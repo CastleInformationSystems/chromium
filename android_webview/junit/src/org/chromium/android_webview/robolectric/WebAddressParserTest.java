@@ -4,12 +4,9 @@
 
 package org.chromium.android_webview.robolectric;
 
-import androidx.test.filters.SmallTest;
-
 import org.junit.Assert;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.robolectric.annotation.Config;
 
 import org.chromium.android_webview.WebAddressParser;
 import org.chromium.base.test.BaseRobolectricTestRunner;
@@ -19,10 +16,8 @@ import java.net.URISyntaxException;
 
 /** Unit tests for WebAddressParser. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 public class WebAddressParserTest {
     @Test
-    @SmallTest
     @Feature({"AndroidWebView", "Privacy"})
     public void testGoodInput() throws Throwable {
         Assert.assertEquals("https://www.example.com/", fixupUrl("https://www.example.com"));
@@ -82,40 +77,46 @@ public class WebAddressParserTest {
         Assert.assertEquals("http://google.com./b/c/g", fixupUrl("http://google.com./b/c/g"));
         Assert.assertEquals(
                 "http://www.myspace.com/?si=1", fixupUrl("http://www.myspace.com?si=1"));
+
+        // crbug.com/500311718
+        Assert.assertEquals(
+                "http://foo.com:@example.com/", fixupUrl("http://foo.com:@example.com/"));
+        Assert.assertEquals("http://foo.com:@example.com/", fixupUrl("foo.com:@example.com/"));
     }
 
     @Test
-    @SmallTest
     @Feature({"AndroidWebView", "Privacy"})
     public void testKnownBadInputButWithNoException() throws Throwable {
         // The below two cases are for crbug.com/779887
         Assert.assertEquals("http:///.some.domain", fixupUrl(".some.domain"));
         Assert.assertEquals("http:///.some.domain", fixupUrl("http://.some.domain"));
 
-        Assert.assertEquals("http://www.example.com/-1", fixupUrl("www.example.com:-1"));
-        Assert.assertEquals(
-                "http:///www.example.com@@example.com:80",
-                fixupUrl(":www.example.com@@example.com:80"));
-        Assert.assertEquals(
-                "http://rtsp//www.example.com/media.mp4",
-                fixupUrl("rtsp://www.example.com/media.mp4"));
         Assert.assertEquals("http:///^", fixupUrl("^"));
         Assert.assertEquals("http:///.", fixupUrl("."));
         Assert.assertEquals("http:///", fixupUrl(""));
     }
 
     @Test
-    @SmallTest
     @Feature({"AndroidWebView", "Privacy"})
     public void testInputWithURISyntaxException() {
-        try {
-            fixupUrl("www.example.com:1234567890123");
-            Assert.fail("Bad port should throw an exception");
-        } catch (URISyntaxException e) {
-        }
+        assertBadAddress("www.example.com:1234567890123");
+
+        // A ':' that isn't followed by a port number and isn't preceded by a recognised scheme
+        // is rejected, since it may have been intended as a scheme delimiter and the parser
+        // can't determine the host with confidence.
+        assertBadAddress("www.example.com:-1");
+        assertBadAddress(":www.example.com@@example.com:80");
+        assertBadAddress("rtsp://www.example.com/media.mp4");
+        assertBadAddress("foo.example.com://bar.example.com/");
+        assertBadAddress("foo.example.com://x@bar.example.com/");
+        assertBadAddress("a.example.com://b.example.com/path");
 
         // Because the ANCHOR regex matches everything, WebAddressParser won't throw exception
         // because of no matching.
+    }
+
+    private void assertBadAddress(String url) {
+        Assert.assertThrows(URISyntaxException.class, () -> fixupUrl(url));
     }
 
     private String fixupUrl(String url) throws URISyntaxException {

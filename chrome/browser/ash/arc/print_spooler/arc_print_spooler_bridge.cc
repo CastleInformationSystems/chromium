@@ -9,7 +9,7 @@
 #include "base/files/file_path.h"
 #include "base/location.h"
 #include "base/logging.h"
-#include "base/memory/singleton.h"
+#include "base/no_destructor.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
 #include "chrome/browser/ash/arc/arc_util.h"
@@ -36,11 +36,12 @@ class ArcPrintSpoolerBridgeFactory
   static constexpr const char* kName = "ArcPrintSpoolerBridgeFactory";
 
   static ArcPrintSpoolerBridgeFactory* GetInstance() {
-    return base::Singleton<ArcPrintSpoolerBridgeFactory>::get();
+    static base::NoDestructor<ArcPrintSpoolerBridgeFactory> instance;
+    return instance.get();
   }
 
  private:
-  friend base::DefaultSingletonTraits<ArcPrintSpoolerBridgeFactory>;
+  friend base::NoDestructor<ArcPrintSpoolerBridgeFactory>;
   ArcPrintSpoolerBridgeFactory() = default;
   ~ArcPrintSpoolerBridgeFactory() override = default;
 };
@@ -50,7 +51,7 @@ class ArcPrintSpoolerBridgeFactory
 // static
 ArcPrintSpoolerBridge* ArcPrintSpoolerBridge::GetForBrowserContext(
     content::BrowserContext* context) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
   return ArcPrintSpoolerBridgeFactory::GetForBrowserContext(context);
 }
 
@@ -58,21 +59,21 @@ ArcPrintSpoolerBridge::ArcPrintSpoolerBridge(content::BrowserContext* context,
                                              ArcBridgeService* bridge_service)
     : arc_bridge_service_(bridge_service),
       profile_(Profile::FromBrowserContext(context)) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
   arc_bridge_service_->print_spooler()->SetHost(this);
 }
 
 ArcPrintSpoolerBridge::~ArcPrintSpoolerBridge() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
   arc_bridge_service_->print_spooler()->SetHost(nullptr);
 }
 
 void ArcPrintSpoolerBridge::StartPrintInCustomTab(
-    mojo::ScopedHandle scoped_handle,
+    mojo::PlatformHandle scoped_handle,
     int32_t task_id,
     mojo::PendingRemote<mojom::PrintSessionInstance> instance,
     StartPrintInCustomTabCallback callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, {base::MayBlock()},
       base::BindOnce(&SavePrintDocument, std::move(scoped_handle)),
@@ -86,13 +87,13 @@ void ArcPrintSpoolerBridge::OnPrintDocumentSaved(
     mojo::PendingRemote<mojom::PrintSessionInstance> instance,
     StartPrintInCustomTabCallback callback,
     base::FilePath file_path) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
   if (file_path.empty()) {
     std::move(callback).Run(mojo::NullRemote());
     return;
   }
 
-  DCHECK(file_path.IsAbsolute()) << file_path;
+  CHECK(file_path.IsAbsolute()) << file_path;
   GURL url = net::FilePathToFileURL(file_path);
 
   aura::Window* arc_window = GetArcWindow(task_id);
@@ -103,8 +104,9 @@ void ArcPrintSpoolerBridge::OnPrintDocumentSaved(
   }
 
   auto web_contents = CreateArcCustomTabWebContents(profile_, url);
-  std::move(callback).Run(PrintSessionImpl::Create(
-      std::move(web_contents), arc_window, std::move(instance)));
+  std::move(callback).Run(
+      PrintSessionImpl::Create(std::move(web_contents), arc_window,
+                               std::move(instance), std::move(file_path)));
 }
 
 // static

@@ -54,9 +54,7 @@ import java.util.concurrent.TimeUnit;
 
 /** Unit test for {@link BrandingController} and {@link SharedPreferencesBrandingTimeStorage}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(
-        manifest = Config.NONE,
-        shadows = {ShadowSystemClock.class, ShadowToast.class})
+@Config(shadows = {ShadowSystemClock.class, ShadowToast.class})
 public class BrandingControllerUnitTest {
     @Rule public MockitoRule mTestRule = MockitoJUnit.rule();
     @Rule public FakeTimeTestRule mFakeTimeTestRule = new FakeTimeTestRule();
@@ -214,7 +212,7 @@ public class BrandingControllerUnitTest {
 
     @Test
     public void testDestroy() {
-        // Inspired by https://crbug.com/1362437. Make sure callback are canceled once the branding
+        // Inspired by https://crbug.com/40864262. Make sure callback are canceled once the branding
         // controller is destroyed.
         new BrandingCheckTester()
                 .newBrandingController()
@@ -279,7 +277,7 @@ public class BrandingControllerUnitTest {
                             "appName",
                             context.getPackageName(),
                             R.string.twa_running_in_chrome_template,
-                            () -> mMismatchNotificationChecker,
+                            (appId) -> mMismatchNotificationChecker,
                             null);
 
             // Always initialize a new mock, as some tests were testing multiple branding runs.
@@ -296,7 +294,7 @@ public class BrandingControllerUnitTest {
                             /* appId= */ null,
                             context.getPackageName(),
                             R.string.auth_tab_secured_by_chrome_template,
-                            () -> null,
+                            (appId) -> null,
                             null);
 
             // Always initialize a new mock, as some tests were testing multiple branding runs.

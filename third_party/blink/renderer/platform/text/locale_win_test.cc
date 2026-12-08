@@ -98,28 +98,28 @@ class LocaleWinTest : public testing::Test {
     return locale->FormatDateTime(GetDateComponents(year, month, day));
   }
 
-  unsigned FirstDayOfWeek(LCID lcid) {
+  wtf_size_t FirstDayOfWeek(LCID lcid) {
     std::unique_ptr<LocaleWin> locale =
         LocaleWin::CreateForTesting(lcid, true /* defaultsForLocale */);
     return locale->FirstDayOfWeek();
   }
 
-  String MonthLabel(LCID lcid, unsigned index) {
+  String MonthLabel(LCID lcid, wtf_size_t index) {
     std::unique_ptr<LocaleWin> locale =
         LocaleWin::CreateForTesting(lcid, true /* defaultsForLocale */);
     return locale->MonthLabels()[index];
   }
 
-  String WeekDayShortLabel(LCID lcid, unsigned index) {
+  String WeekDayShortLabel(LCID lcid, wtf_size_t index) {
     std::unique_ptr<LocaleWin> locale =
         LocaleWin::CreateForTesting(lcid, true /* defaultsForLocale */);
     return locale->WeekDayShortLabels()[index];
   }
 
-  bool IsRTL(LCID lcid) {
+  bool IsRtl(LCID lcid) {
     std::unique_ptr<LocaleWin> locale =
         LocaleWin::CreateForTesting(lcid, true /* defaultsForLocale */);
-    return locale->IsRTL();
+    return locale->IsRtl();
   }
 
   String MonthFormat(LCID lcid) {
@@ -140,16 +140,16 @@ class LocaleWinTest : public testing::Test {
     return locale->ShortTimeFormat();
   }
 
-  String ShortMonthLabel(LCID lcid, unsigned index) {
+  String ShortMonthLabel(LCID lcid, wtf_size_t index) {
     std::unique_ptr<LocaleWin> locale =
         LocaleWin::CreateForTesting(lcid, true /* defaultsForLocale */);
     return locale->ShortMonthLabels()[index];
   }
 
-  String TimeAMPMLabel(LCID lcid, unsigned index) {
+  String TimeAmPmLabel(LCID lcid, wtf_size_t index) {
     std::unique_ptr<LocaleWin> locale =
         LocaleWin::CreateForTesting(lcid, true /* defaultsForLocale */);
-    return locale->TimeAMPMLabels()[index];
+    return locale->TimeAmPmLabels()[index];
   }
 
   String DecimalSeparator(LCID lcid) {
@@ -166,9 +166,9 @@ TEST_F(LocaleWinTest, formatDate) {
 }
 
 TEST_F(LocaleWinTest, firstDayOfWeek) {
-  EXPECT_EQ(static_cast<unsigned>(kSunday), FirstDayOfWeek(kEnglishUS));
-  EXPECT_EQ(static_cast<unsigned>(kMonday), FirstDayOfWeek(kFrenchFR));
-  EXPECT_EQ(static_cast<unsigned>(kSunday), FirstDayOfWeek(kJapaneseJP));
+  EXPECT_EQ(static_cast<wtf_size_t>(kSunday), FirstDayOfWeek(kEnglishUS));
+  EXPECT_EQ(static_cast<wtf_size_t>(kMonday), FirstDayOfWeek(kFrenchFR));
+  EXPECT_EQ(static_cast<wtf_size_t>(kSunday), FirstDayOfWeek(kJapaneseJP));
 }
 
 TEST_F(LocaleWinTest, monthLabels) {
@@ -201,9 +201,9 @@ TEST_F(LocaleWinTest, weekDayShortLabels) {
   EXPECT_EQ("\xE5\x9C\x9F", WeekDayShortLabel(kJapaneseJP, kSaturday).Utf8());
 }
 
-TEST_F(LocaleWinTest, isRTL) {
-  EXPECT_TRUE(IsRTL(kArabicEG));
-  EXPECT_FALSE(IsRTL(kEnglishUS));
+TEST_F(LocaleWinTest, IsRtl) {
+  EXPECT_TRUE(IsRtl(kArabicEG));
+  EXPECT_FALSE(IsRtl(kEnglishUS));
 }
 
 TEST_F(LocaleWinTest, dateFormat) {
@@ -214,6 +214,27 @@ TEST_F(LocaleWinTest, dateFormat) {
             LocaleWin::DateFormatForTesting("yyyy-''''-MMM''''-dd"));
   EXPECT_EQ("yyyy'-'''''MMMM-dd",
             LocaleWin::DateFormatForTesting("yyyy-''''MMMM-dd"));
+}
+
+// ddd/dddd (day of week) has no field UI; it is dropped together with the
+// literal text around it. crbug.com/574997087
+TEST_F(LocaleWinTest, dateFormatDayOfWeek) {
+  EXPECT_EQ("yyyy/MM/dd",
+            LocaleWin::DateFormatForTesting("yyyy/MM/dd '('ddd')'"));
+  EXPECT_EQ("yyyy/MM/dd",
+            LocaleWin::DateFormatForTesting("yyyy/MM/dd '('dddd')'"));
+  EXPECT_EQ("yyyy/MM/dd", LocaleWin::DateFormatForTesting("yyyy/MM/dd (ddd)"));
+  // Full-width parentheses.
+  EXPECT_EQ("yyyy/MM/dd", LocaleWin::DateFormatForTesting(
+                              String::FromUtf8("yyyy/MM/dd\xEF\xBC\x88"
+                                               "ddd\xEF\xBC\x89")));
+  EXPECT_EQ("yyyy/MM/dd", LocaleWin::DateFormatForTesting("yyyy/MM/dd ddd"));
+  EXPECT_EQ("dd MMMM yyyy",
+            LocaleWin::DateFormatForTesting("dddd, dd MMMM yyyy"));
+  // A literal between the day of week and a following field is kept as the
+  // separator.
+  EXPECT_EQ("yyyy MM", LocaleWin::DateFormatForTesting("yyyy ddd MM"));
+  EXPECT_EQ("", LocaleWin::DateFormatForTesting("ddd"));
 }
 
 TEST_F(LocaleWinTest, monthFormat) {
@@ -249,15 +270,15 @@ TEST_F(LocaleWinTest, shortMonthLabels) {
   EXPECT_EQ("12", ShortMonthLabel(kJapaneseJP, 11));
 }
 
-TEST_F(LocaleWinTest, timeAMPMLabels) {
-  EXPECT_EQ("AM", TimeAMPMLabel(kEnglishUS, 0));
-  EXPECT_EQ("PM", TimeAMPMLabel(kEnglishUS, 1));
+TEST_F(LocaleWinTest, TimeAmPmLabels) {
+  EXPECT_EQ("AM", TimeAmPmLabel(kEnglishUS, 0));
+  EXPECT_EQ("PM", TimeAmPmLabel(kEnglishUS, 1));
 
-  EXPECT_EQ("", TimeAMPMLabel(kFrenchFR, 0).Utf8());
-  EXPECT_EQ("", TimeAMPMLabel(kFrenchFR, 1).Utf8());
+  EXPECT_EQ("", TimeAmPmLabel(kFrenchFR, 0).Utf8());
+  EXPECT_EQ("", TimeAmPmLabel(kFrenchFR, 1).Utf8());
 
-  EXPECT_EQ("\xE5\x8D\x88\xE5\x89\x8D", TimeAMPMLabel(kJapaneseJP, 0).Utf8());
-  EXPECT_EQ("\xE5\x8D\x88\xE5\xBE\x8C", TimeAMPMLabel(kJapaneseJP, 1).Utf8());
+  EXPECT_EQ("\xE5\x8D\x88\xE5\x89\x8D", TimeAmPmLabel(kJapaneseJP, 0).Utf8());
+  EXPECT_EQ("\xE5\x8D\x88\xE5\xBE\x8C", TimeAmPmLabel(kJapaneseJP, 1).Utf8());
 }
 
 TEST_F(LocaleWinTest, decimalSeparator) {
@@ -305,6 +326,11 @@ TEST_F(LocaleWinTest, localizedNumberRoundTrip) {
   TestNumbers(kChineseCN);
   TestNumbers(kChineseHK);
   TestNumbers(kChineseTW);
+}
+
+TEST_F(LocaleWinTest, CreateWithNullLocale) {
+  std::unique_ptr<Locale> locale = Locale::Create(String());
+  EXPECT_EQ(12u, locale->MonthLabels().size());
 }
 
 }  // namespace blink

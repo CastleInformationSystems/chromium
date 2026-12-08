@@ -4,19 +4,22 @@
 
 package org.chromium.chrome.browser.autofill.iban;
 
-import static org.chromium.build.NullUtil.assumeNonNull;
-
 import android.content.Context;
 
 import androidx.annotation.VisibleForTesting;
 
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniPtr;
+import org.jni_zero.JniRawPtr;
 import org.jni_zero.JniType;
+import org.jni_zero.JniTypeToken;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.autofill.anchored_dialog.AnchoredDialogCoordinator;
+import org.chromium.chrome.browser.autofill.anchored_dialog.AnchoredDialogCoordinatorProvider;
 import org.chromium.chrome.browser.layouts.LayoutManagerProvider;
 import org.chromium.chrome.browser.layouts.LayoutStateProvider;
 import org.chromium.chrome.browser.tabmodel.TabModel;
@@ -30,8 +33,13 @@ import org.chromium.ui.base.WindowAndroid;
 @NullMarked
 public class AutofillSaveIbanBottomSheetBridge
         implements AutofillSaveIbanBottomSheetCoordinator.NativeDelegate {
-    private long mNativeAutofillSaveIbanBottomSheetBridge;
+    @JniType("::autofill::AutofillSaveIbanBottomSheetBridge")
+    interface NativeAutofillSaveIbanBottomSheetBridge extends JniTypeToken {}
+
+    private @Nullable JniRawPtr<NativeAutofillSaveIbanBottomSheetBridge>
+            mNativeAutofillSaveIbanBottomSheetBridge;
     private final @Nullable BottomSheetController mBottomSheetController;
+    private final @Nullable AnchoredDialogCoordinator mAnchoredDialogCoordinator;
     private final @Nullable Context mContext;
     private final @Nullable LayoutStateProvider mLayoutStateProvider;
     private final TabModel mTabModel;
@@ -49,9 +57,13 @@ public class AutofillSaveIbanBottomSheetBridge
     @CalledByNative
     @VisibleForTesting
     /*package*/ AutofillSaveIbanBottomSheetBridge(
-            long nativeAutofillSaveIbanBottomSheetBridge, WindowAndroid window, TabModel tabModel) {
+            JniRawPtr<NativeAutofillSaveIbanBottomSheetBridge>
+                    nativeAutofillSaveIbanBottomSheetBridge,
+            WindowAndroid window,
+            TabModel tabModel) {
         mNativeAutofillSaveIbanBottomSheetBridge = nativeAutofillSaveIbanBottomSheetBridge;
         mBottomSheetController = BottomSheetControllerProvider.from(window);
+        mAnchoredDialogCoordinator = AnchoredDialogCoordinatorProvider.from(window);
         mContext = window.getContext().get();
         mLayoutStateProvider = LayoutManagerProvider.from(window);
         mTabModel = tabModel;
@@ -64,17 +76,19 @@ public class AutofillSaveIbanBottomSheetBridge
      */
     @CalledByNative
     public void requestShowContent(AutofillSaveIbanUiInfo uiInfo) {
-        if (mNativeAutofillSaveIbanBottomSheetBridge == 0) return;
+        if (mNativeAutofillSaveIbanBottomSheetBridge == null
+                || mBottomSheetController == null
+                || mAnchoredDialogCoordinator == null
+                || mContext == null
+                || mLayoutStateProvider == null) return;
 
-        assumeNonNull(mBottomSheetController);
-        assumeNonNull(mContext);
-        assumeNonNull(mLayoutStateProvider);
         mCoordinator =
                 new AutofillSaveIbanBottomSheetCoordinator(
                         this,
                         uiInfo,
                         mContext,
                         mBottomSheetController,
+                        mAnchoredDialogCoordinator,
                         mLayoutStateProvider,
                         mTabModel);
         mCoordinator.requestShowContent();
@@ -83,7 +97,7 @@ public class AutofillSaveIbanBottomSheetBridge
     /** Requests to hide the bottom sheet if showing. */
     @CalledByNative
     public void hide() {
-        if (mNativeAutofillSaveIbanBottomSheetBridge == 0) return;
+        if (mNativeAutofillSaveIbanBottomSheetBridge == null) return;
         if (mCoordinator == null) return;
         mCoordinator.destroy(BottomSheetController.StateChangeReason.INTERACTION_COMPLETE);
     }
@@ -91,7 +105,10 @@ public class AutofillSaveIbanBottomSheetBridge
     @CalledByNative
     @VisibleForTesting
     /*package*/ void destroy() {
-        mNativeAutofillSaveIbanBottomSheetBridge = 0;
+        if (mNativeAutofillSaveIbanBottomSheetBridge != null) {
+            mNativeAutofillSaveIbanBottomSheetBridge.release();
+            mNativeAutofillSaveIbanBottomSheetBridge = null;
+        }
         if (mCoordinator == null) return;
         mCoordinator.destroy(BottomSheetController.StateChangeReason.NONE);
         mCoordinator = null;
@@ -105,7 +122,7 @@ public class AutofillSaveIbanBottomSheetBridge
      */
     @Override
     public void onUiAccepted(String userProvidedNickname) {
-        if (mNativeAutofillSaveIbanBottomSheetBridge != 0) {
+        if (mNativeAutofillSaveIbanBottomSheetBridge != null) {
             AutofillSaveIbanBottomSheetBridgeJni.get()
                     .onUiAccepted(mNativeAutofillSaveIbanBottomSheetBridge, userProvidedNickname);
         }
@@ -114,7 +131,7 @@ public class AutofillSaveIbanBottomSheetBridge
     /** Called when the cancel button is clicked or bottom sheet dismissed (e.g. back press). */
     @Override
     public void onUiCanceled() {
-        if (mNativeAutofillSaveIbanBottomSheetBridge != 0) {
+        if (mNativeAutofillSaveIbanBottomSheetBridge != null) {
             AutofillSaveIbanBottomSheetBridgeJni.get()
                     .onUiCanceled(mNativeAutofillSaveIbanBottomSheetBridge);
         }
@@ -123,7 +140,7 @@ public class AutofillSaveIbanBottomSheetBridge
     /** Called when the the bottom sheet is hidden without interaction with the bottom sheet. */
     @Override
     public void onUiIgnored() {
-        if (mNativeAutofillSaveIbanBottomSheetBridge != 0) {
+        if (mNativeAutofillSaveIbanBottomSheetBridge != null) {
             AutofillSaveIbanBottomSheetBridgeJni.get()
                     .onUiIgnored(mNativeAutofillSaveIbanBottomSheetBridge);
         }
@@ -132,11 +149,11 @@ public class AutofillSaveIbanBottomSheetBridge
     @NativeMethods
     public interface Natives {
         void onUiAccepted(
-                long nativeAutofillSaveIbanBottomSheetBridge,
+                JniPtr<NativeAutofillSaveIbanBottomSheetBridge> self,
                 @JniType("std::u16string") String userProvidedNickname);
 
-        void onUiCanceled(long nativeAutofillSaveIbanBottomSheetBridge);
+        void onUiCanceled(JniPtr<NativeAutofillSaveIbanBottomSheetBridge> self);
 
-        void onUiIgnored(long nativeAutofillSaveIbanBottomSheetBridge);
+        void onUiIgnored(JniPtr<NativeAutofillSaveIbanBottomSheetBridge> self);
     }
 }

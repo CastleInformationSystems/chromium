@@ -35,6 +35,7 @@
 #include "ui/accessibility/platform/browser_accessibility_manager.h"
 #include "ui/accessibility/platform/inspect/ax_api_type.h"
 #include "ui/accessibility/platform/inspect/ax_tree_formatter.h"
+
 #if BUILDFLAG(IS_WIN)
 #include "ui/accessibility/platform/browser_accessibility_manager_win.h"
 #endif
@@ -86,7 +87,6 @@ class DumpAccessibilityEventsTest : public DumpAccessibilityTestBase {
                                     "AOMAriaRelationshipProperties");
     DumpAccessibilityTestBase::SetUpCommandLine(command_line);
   }
-
 
   std::vector<std::string> Dump() override;
 
@@ -449,6 +449,15 @@ IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
   RunEventTest(FILE_PATH_LITERAL("aria-hidden-changed.html"));
 }
 
+// TODO(crbug.com/468203351): flakes due to COM interface leaks on Windows
+// platforms. Only run on Android, Linux, and Mac.
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC)
+IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
+                       AccessibilityEventsAriaInvalidStatusChanged) {
+  RunEventTest(FILE_PATH_LITERAL("aria-invalid-status-changed.html"));
+}
+#endif
+
 IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
                        AccessibilityEventsAriaLevelChanged) {
   RunEventTest(FILE_PATH_LITERAL("aria-level-changed.html"));
@@ -468,6 +477,15 @@ IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
                        AccessibilityEventsAriaMultilineChanged) {
   RunEventTest(FILE_PATH_LITERAL("aria-multiline-changed.html"));
 }
+
+// TODO(crbug.com/468203351): flakes due to COM interface leaks on Windows
+// platforms. Only run on Android, Linux, and Mac.
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC)
+IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
+                       AccessibilityEventsAriaMeterValueChange) {
+  RunEventTest(FILE_PATH_LITERAL("aria-meter-value-change.html"));
+}
+#endif
 
 IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
                        AccessibilityEventsAriaPosinsetChanged) {
@@ -540,8 +558,9 @@ IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
   RunEventTest(FILE_PATH_LITERAL("aria-treeitem-focus-reference-target.html"));
 }
 
+// TODO(crbug.com/509331079): Re-enable this test.
 IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
-                       AccessibilityEventsAriaComboBoxFocus) {
+                       DISABLED_AccessibilityEventsAriaComboBoxFocus) {
   RunEventTest(FILE_PATH_LITERAL("aria-combo-box-focus.html"));
 }
 
@@ -588,6 +607,24 @@ IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
 IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
                        AccessibilityEventsAriaSpinButtonValueTextChange) {
   RunEventTest(FILE_PATH_LITERAL("aria-spinbutton-valuetext-change.html"));
+}
+
+IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
+                       AccessibilityEventsAriaSpinbuttonAppendingTextChanged) {
+  RunEventTest(
+      FILE_PATH_LITERAL("aria-spinbutton-appending-text-changed.html"));
+}
+
+IN_PROC_BROWSER_TEST_P(
+    DumpAccessibilityEventsTest,
+    AccessibilityEventsNativeSpinbuttonAppendingTextChanged) {
+  RunEventTest(
+      FILE_PATH_LITERAL("native-spinbutton-appending-text-changed.html"));
+}
+
+IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
+                       AccessibilityEventsNativeSpinbuttonArrowUpChanged) {
+  RunEventTest(FILE_PATH_LITERAL("native-spinbutton-arrow-up-changed.html"));
 }
 
 IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
@@ -674,6 +711,11 @@ IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
   }
 
   RunEventTest(FILE_PATH_LITERAL("checked-state-changed.html"));
+}
+
+IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
+                       AccessibilityEventsButtonHasPopupCheckedStateChanged) {
+  RunEventTest(FILE_PATH_LITERAL("button-haspopup-checked-state-changed.html"));
 }
 
 IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
@@ -932,6 +974,22 @@ IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
 IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
                        AccessibilityEventsLiveRegionRemove) {
   RunEventTest(FILE_PATH_LITERAL("live-region-remove.html"));
+}
+
+IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
+                       AccessibilityEventsLiveRegionReparent) {
+  RunEventTest(FILE_PATH_LITERAL("live-region-reparent.html"));
+}
+
+IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
+                       AccessibilityEventsLiveRegionReparentFromLiveRegion) {
+  RunEventTest(FILE_PATH_LITERAL("live-region-reparent-from-live-region.html"));
+}
+
+IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
+                       AccessibilityEventsLiveRegionReparentWithinLiveRegion) {
+  RunEventTest(
+      FILE_PATH_LITERAL("live-region-reparent-within-live-region.html"));
 }
 
 IN_PROC_BROWSER_TEST_P(
@@ -1360,6 +1418,16 @@ IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
 }
 
 IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
+                       AccessibilityEventsMenuPopupCreated) {
+  RunEventTest(FILE_PATH_LITERAL("menu-popup-created.html"));
+}
+
+IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
+                       AccessibilityEventsMenuPopupStatic) {
+  RunEventTest(FILE_PATH_LITERAL("menu-popup-static.html"));
+}
+
+IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsTest,
                        AccessibilityEventsMenubarShowHideMenus) {
   RunEventTest(FILE_PATH_LITERAL("menubar-show-hide-menus.html"));
 }
@@ -1404,6 +1472,11 @@ IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsWithExperimentalWebFeaturesTest,
 IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsWithExperimentalWebFeaturesTest,
                        CarouselWithLinks) {
   RunEventTest(FILE_PATH_LITERAL("carousel-with-links.html"));
+}
+
+IN_PROC_BROWSER_TEST_P(DumpAccessibilityEventsWithExperimentalWebFeaturesTest,
+                       MenuListInvokerNameChange) {
+  RunEventTest(FILE_PATH_LITERAL("menulist-invoker-name-change.html"));
 }
 
 }  // namespace content

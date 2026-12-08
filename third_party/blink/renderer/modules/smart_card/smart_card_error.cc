@@ -153,6 +153,11 @@ void SmartCardError::MaybeReject(
           DOMExceptionCode::kInvalidStateError,
           "The smart card resource manager has shut down.");
       break;
+    // "TimeoutError"
+    case device::mojom::blink::SmartCardError::kTimeout:
+      resolver->RejectWithDOMException(DOMExceptionCode::kTimeoutError,
+                                       "The operation timed out.");
+      break;
     // "AbortError"
     case device::mojom::blink::SmartCardError::kShutdown:
       resolver->RejectWithDOMException(
@@ -187,10 +192,10 @@ void SmartCardError::MaybeReject(
           DOMExceptionCode::kUnknownError,
           "An unexpected card error has occurred.");
       break;
-    case device::mojom::blink::SmartCardError::kUnknownError:
+    case device::mojom::blink::SmartCardError::kUnknownCard:
       resolver->RejectWithDOMException(
           DOMExceptionCode::kUnknownError,
-          "An internal error has been detected, but the source is unknown.");
+          "The specified smart card name is not recognized.");
       break;
     case device::mojom::blink::SmartCardError::kUnknown:
       // NB: kUnknownError is an actual PC/SC error code returned from the
@@ -204,7 +209,6 @@ void SmartCardError::MaybeReject(
     // Also, technically nothing stops the PC/SC stack from spilling those
     // unexpectedly (eg, in unrelated requests).
     case device::mojom::blink::SmartCardError::kCancelled:
-    case device::mojom::blink::SmartCardError::kTimeout:
     case device::mojom::blink::SmartCardError::kNoReadersAvailable:
     // Errors that indicate bad usage of the API (ie, a programming
     // error in browser code).

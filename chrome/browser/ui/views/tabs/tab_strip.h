@@ -58,12 +58,6 @@ namespace ui {
 class ListSelectionModel;
 }
 
-#include "chrome/browser/ui/tabs/tab_data.h"
-
-namespace tabs {
-struct TabData;
-}
-
 // A View that represents the TabStripModel. The TabStrip has the
 // following responsibilities:
 //
@@ -101,10 +95,12 @@ class TabStrip : public views::View,
 
   // Returns the size needed for the specified views. This is invoked during
   // drag and drop to calculate offsets and positioning.
-  static int GetSizeNeededForViews(const std::vector<TabSlotView*>& views);
+  static int GetSizeNeededForViews(const std::vector<views::View*>& views);
 
   // Sets the observer to be notified of changes within this TabStrip.
   void SetTabStripObserver(TabStripObserver* observer);
+
+  void SetIsGlassFrame(bool is_glass);
 
   // Returns true if the specified rect (in TabStrip coordinates) intersects
   // the window caption area of the browser window.
@@ -135,12 +131,12 @@ class TabStrip : public views::View,
   struct AddTabData {
     int index;
     tabs::TabHandle handle;
-    tabs::TabData data;
+    bool is_pinned;
   };
-  void AddTabsAt(const std::vector<AddTabData>& tabs_datas);
+  void AddTabsAt(const std::vector<AddTabData>& tabs_data);
 
   // Moves a tab.
-  void MoveTab(int from_model_index, int to_model_index, tabs::TabData data);
+  void MoveTab(int from_model_index, int to_model_index);
 
   // Removes a tab at the specified index. If the tab with `contents` is being
   // dragged then the drag is completed.
@@ -150,8 +146,7 @@ class TabStrip : public views::View,
 
   void OnTabWillBeRemoved(content::WebContents* contents, int model_index);
 
-  // Sets the tab data at the specified model index.
-  void SetTabData(int model_index, tabs::TabData data);
+  void OnTabPinnedStateChanged(int model_index, bool is_pinned);
 
   // Sets the tab group at the specified model index.
   void AddTabToGroup(std::optional<tab_groups::TabGroupId> group,
@@ -163,10 +158,6 @@ class TabStrip : public views::View,
   // Opens the editor bubble for the tab `group` as a result of an explicit user
   // action to create the `group`.
   void OnGroupEditorOpened(const tab_groups::TabGroupId& group);
-
-  // Updates the group's contents and metadata when its tab membership changes.
-  // This should be called when a tab is added to or removed from a group.
-  void OnGroupContentsChanged(const tab_groups::TabGroupId& group);
 
   // Updates the group's tabs and header when its associated TabGroupVisualData
   // changes. This should be called when the result of
@@ -222,6 +213,7 @@ class TabStrip : public views::View,
   int GetModelCount() const;
 
   TabStripController* controller() const { return controller_.get(); }
+  TabContainer* tab_container_for_testing() { return tab_container_; }
 
   TabDragContext* GetDragContext();
 
@@ -255,10 +247,10 @@ class TabStrip : public views::View,
   void UpdateAnimationTarget(
       TabSlotView* tab_slot_view,
       gfx::Rect target_bounds_in_tab_container_coords) override;
+  std::optional<tab_groups::TabGroupId> GetFocusedGroup() const override;
 
   // TabContainerController AND TabSlotController:
   bool IsGroupCollapsed(const tab_groups::TabGroupId& group) const override;
-  std::optional<tab_groups::TabGroupId> GetFocusedGroup() const override;
 
   // TabSlotController:
   ui::ListSelectionModel GetSelectionModel() const override;
@@ -286,8 +278,7 @@ class TabStrip : public views::View,
   int GetTabCount() const override;
   bool IsActiveTab(const TabSlotView* tab) const override;
   bool IsTabSelected(const TabSlotView* tab) const override;
-  bool IsFocusInTabs() const override;
-  bool ShouldCompactLeadingEdge() const override;
+  bool IsFocusInTabStrip() const override;
 
   void MaybeStartDrag(TabSlotView* source,
                       const ui::LocatedEvent& event,
@@ -300,12 +291,15 @@ class TabStrip : public views::View,
   std::vector<Tab*> GetTabsInSplit(const Tab* tab) override;
   void OnMouseEventInTab(views::View* source,
                          const ui::MouseEvent& event) override;
-  void UpdateHoverCard(Tab* tab, HoverCardUpdateType update_type) override;
-  bool HoverCardIsShowingForTab(Tab* tab) override;
+  void OnGroupContentsChanged(const tab_groups::TabGroupId& group) override;
+  void UpdateHoverCard(HoverCardAnchorTarget* anchor_target,
+                       HoverCardUpdateType update_type) override;
+  bool HoverCardIsShowing(HoverCardAnchorTarget* anchor_target) override;
   void ShowHover(Tab* tab, TabStyle::ShowHoverStyle style) override;
   void HideHover(Tab* tab, TabStyle::HideHoverStyle style) override;
   int GetStrokeThickness() const override;
   bool CanPaintThrobberToLayer() const override;
+  bool IsGlassFrame() const override;
   SkColor GetTabSeparatorColor() const override;
   std::u16string GetAccessibleTabName(const Tab* tab) const override;
   float GetHoverOpacityForTab(float range_parameter) const override;
@@ -320,7 +314,8 @@ class TabStrip : public views::View,
       const tab_groups::TabGroupColorId& color_id) const override;
   void ShiftGroupLeft(const tab_groups::TabGroupId& group) override;
   void ShiftGroupRight(const tab_groups::TabGroupId& group) override;
-  Browser* GetBrowser() override;
+  void EnterFocusMode(const tab_groups::TabGroupId& group) override;
+  void ExitFocusMode(std::optional<TabGroupFocusExitReason> reason) override;
   BrowserWindowInterface* GetBrowserWindowInterface() override;
 
   // views::View:
@@ -342,7 +337,7 @@ class TabStrip : public views::View,
   views::View* GetViewForDrop() override;
 
   void DisableTabStripEditingForTesting();
-  TabHoverCardController* hover_card_controller_for_testing() {
+  TabHoverCardController* hover_card_controller() {
     return hover_card_controller_.get();
   }
 
@@ -372,8 +367,6 @@ class TabStrip : public views::View,
 
   std::map<tab_groups::TabGroupId, TabGroupHeader*> GetGroupHeaders();
 
-  void MaybeUpdateGroupOnTabChanged(int model_index);
-
   // Returns whether the close button should be highlighted after a remove.
   bool ShouldHighlightCloseButtonAfterRemove();
 
@@ -385,7 +378,7 @@ class TabStrip : public views::View,
   const Tab* GetLastVisibleTab() const;
 
   // Closes the tab at `model_index`.
-  void CloseTabInternal(int model_index, CloseTabSource source);
+  void CloseTabInternal(CloseTabSource source);
 
   // Computes and stores values derived from contrast ratios.
   void UpdateContrastRatioValues();
@@ -472,6 +465,8 @@ class TabStrip : public views::View,
 
   // If false simulates a non-editable tab strip for testing.
   bool tab_strip_editable_for_testing_ = true;
+
+  bool is_glass_ = false;
 
   base::CallbackListSubscription paint_as_active_subscription_;
 

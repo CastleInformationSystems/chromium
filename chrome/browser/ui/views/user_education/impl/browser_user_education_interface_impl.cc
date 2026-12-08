@@ -6,7 +6,10 @@
 
 #include <optional>
 
+#include "base/check.h"
 #include "base/check_is_test.h"
+#include "base/check_op.h"
+#include "base/logging.h"
 #include "base/notreached.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/types/pass_key.h"
@@ -130,8 +133,13 @@ bool BrowserUserEducationInterfaceImpl::IsFeaturePromoActive(
              iph_feature, user_education::FeaturePromoStatus::kContinued);
 }
 
+bool BrowserUserEducationInterfaceImpl::IsAnyFeaturePromoActive() const {
+  auto* const controller = GetFeaturePromoController();
+  return controller && controller->GetCurrentPromoFeature();
+}
+
 user_education::FeaturePromoResult
-BrowserUserEducationInterfaceImpl::CanShowFeaturePromo(
+BrowserUserEducationInterfaceImpl::WouldShowFeaturePromoImpl(
     const base::Feature& iph_feature) const {
   if (state_ != State::kInitialized) {
     return user_education::FeaturePromoResult::kError;
@@ -146,7 +154,9 @@ BrowserUserEducationInterfaceImpl::CanShowFeaturePromo(
 bool BrowserUserEducationInterfaceImpl::HasFeaturePromoBeenDismissed(
     const base::Feature& iph_feature) const {
   auto* const service = GetUserEducationService();
-  CHECK(service);
+  if (!service) {
+    return false;
+  }
   const std::optional<user_education::FeaturePromoData> result =
       service->user_education_storage_service().ReadPromoData(iph_feature);
 

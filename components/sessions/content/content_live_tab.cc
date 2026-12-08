@@ -8,6 +8,7 @@
 
 #include "base/memory/ptr_util.h"
 #include "components/sessions/content/content_platform_specific_tab_data.h"
+#include "components/sessions/content/session_tab_helper.h"
 #include "content/public/browser/navigation_controller.h"
 #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
 
@@ -17,6 +18,14 @@ ContentLiveTab::ContentLiveTab(content::WebContents* contents)
     : content::WebContentsUserData<ContentLiveTab>(*contents) {}
 
 ContentLiveTab::~ContentLiveTab() = default;
+
+SessionID ContentLiveTab::GetSessionID() const {
+  // Can be null during tests.
+  const sessions::SessionTabHelper* helper =
+      sessions::SessionTabHelper::FromWebContents(&GetWebContents());
+
+  return helper ? helper->session_id() : SessionID::InvalidValue();
+}
 
 bool ContentLiveTab::IsInitialBlankNavigation() {
   return navigation_controller().IsInitialBlankNavigation();
@@ -58,6 +67,10 @@ SerializedUserAgentOverride ContentLiveTab::GetUserAgentOverride() {
   serialized_ua_override.opaque_ua_metadata_override =
       blink::UserAgentMetadata::Marshal(ua_override.ua_metadata_override);
   return serialized_ua_override;
+}
+
+base::WeakPtr<LiveTab> ContentLiveTab::GetWeakPtr() {
+  return weak_ptr_factory_.GetWeakPtr();
 }
 
 WEB_CONTENTS_USER_DATA_KEY_IMPL(ContentLiveTab);

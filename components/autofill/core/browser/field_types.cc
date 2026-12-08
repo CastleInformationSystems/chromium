@@ -4,17 +4,21 @@
 
 #include "components/autofill/core/browser/field_types.h"
 
+#include <array>
+#include <ostream>
+#include <string>
 #include <string_view>
 
+#include "base/check.h"
 #include "base/containers/fixed_flat_map.h"
 #include "base/containers/to_vector.h"
-#include "base/no_destructor.h"
 #include "base/notreached.h"
 #include "base/strings/string_util.h"
 #include "build/build_config.h"
-#include "components/autofill/core/common/autofill_features.h"
+#include "components/autofill/core/common/html_field_types.h"
+#if BUILDFLAG(IS_ANDROID)
 #include "components/autofill/core/common/autofill_payments_features.h"
-#include "components/password_manager/core/browser/features/password_features.h"
+#endif
 
 namespace autofill {
 
@@ -111,8 +115,6 @@ static constexpr auto kTypeNameToFieldType =
          {"ADDRESS_HOME_HOUSE_NUMBER", ADDRESS_HOME_HOUSE_NUMBER},
          {"ADDRESS_HOME_SUBPREMISE", ADDRESS_HOME_SUBPREMISE},
          {"ADDRESS_HOME_OTHER_SUBUNIT", ADDRESS_HOME_OTHER_SUBUNIT},
-         {"NAME_LAST_PREFIX", NAME_LAST_PREFIX},
-         {"NAME_LAST_CORE", NAME_LAST_CORE},
          {"NAME_LAST_FIRST", NAME_LAST_FIRST},
          {"NAME_LAST_CONJUNCTION", NAME_LAST_CONJUNCTION},
          {"NAME_LAST_SECOND", NAME_LAST_SECOND},
@@ -159,10 +161,7 @@ static constexpr auto kTypeNameToFieldType =
          {"ORDER_ID", ORDER_ID},
          {"ORDER_DATE", ORDER_DATE},
          {"ORDER_MERCHANT_NAME", ORDER_MERCHANT_NAME},
-         {"ORDER_MERCHANT_DOMAIN", ORDER_MERCHANT_DOMAIN},
-         {"ORDER_PRODUCT_NAMES", ORDER_PRODUCT_NAMES},
-         {"ORDER_ACCOUNT", ORDER_ACCOUNT},
-         {"ORDER_GRAND_TOTAL", ORDER_GRAND_TOTAL},
+         {"SHIPMENT_TRACKING_NUMBER", SHIPMENT_TRACKING_NUMBER},
          {"LOYALTY_MEMBERSHIP_PROGRAM", LOYALTY_MEMBERSHIP_PROGRAM},
          {"LOYALTY_MEMBERSHIP_PROVIDER", LOYALTY_MEMBERSHIP_PROVIDER},
          {"LOYALTY_MEMBERSHIP_ID", LOYALTY_MEMBERSHIP_ID},
@@ -196,14 +195,14 @@ static constexpr auto kTypeNameToFieldType =
          {"FLIGHT_RESERVATION_DEPARTURE_DATE",
           FLIGHT_RESERVATION_DEPARTURE_DATE}});
 
-bool IsFillableFieldType(FieldType field_type) {
+namespace {
+
+consteval bool IsFillableFieldTypeImpl(FieldType field_type) {
   switch (field_type) {
     case NAME_HONORIFIC_PREFIX:
     case NAME_FIRST:
     case NAME_MIDDLE:
     case NAME_LAST:
-    case NAME_LAST_CORE:
-    case NAME_LAST_PREFIX:
     case NAME_LAST_FIRST:
     case NAME_LAST_CONJUNCTION:
     case NAME_LAST_SECOND:
@@ -303,8 +302,7 @@ bool IsFillableFieldType(FieldType field_type) {
 
     case ONE_TIME_CODE:
 #if BUILDFLAG(IS_ANDROID)
-      return base::FeatureList::IsEnabled(
-          password_manager::features::kAndroidSmsOtpFilling);
+      return true;
 #else
       return false;  // Feature is not applicable on other platforms
 #endif
@@ -339,10 +337,7 @@ bool IsFillableFieldType(FieldType field_type) {
     case ORDER_ID:
     case ORDER_DATE:
     case ORDER_MERCHANT_NAME:
-    case ORDER_MERCHANT_DOMAIN:
-    case ORDER_PRODUCT_NAMES:
-    case ORDER_ACCOUNT:
-    case ORDER_GRAND_TOTAL:
+    case SHIPMENT_TRACKING_NUMBER:
       return true;
 
     // Autofill AI types that are not fillable.
@@ -375,16 +370,37 @@ bool IsFillableFieldType(FieldType field_type) {
   NOTREACHED();
 }
 
-std::string_view FieldTypeToStringView(FieldType type) {
-  static const base::NoDestructor<base::flat_map<FieldType, std::string_view>>
-      kFieldTypeToTypeName(base::MakeFlatMap<FieldType, std::string_view>(
-          kTypeNameToFieldType, {}, [](const auto& item) {
-            return std::make_pair(item.second, item.first);
-          }));
+}  // namespace
 
-  auto it = kFieldTypeToTypeName->find(type);
-  if (it != kFieldTypeToTypeName->end()) {
-    return it->second;
+bool IsFillableFieldType(FieldType field_type) {
+  static constexpr FieldTypeSet kFillableFieldTypes = []() consteval {
+    FieldTypeSet set;
+    for (const FieldType type : FieldTypeSet::all()) {
+      if (IsFillableFieldTypeImpl(type)) {
+        set.insert(type);
+      }
+    }
+    return set;
+  }();
+  return kFillableFieldTypes.contains(field_type);
+}
+
+std::string_view FieldTypeToStringView(FieldType type) {
+  static constexpr auto kFieldTypeToTypeName = [] {
+    std::array<std::string_view, MAX_VALID_FIELD_TYPE> array{};
+    for (const auto& [type_name, field_type] : kTypeNameToFieldType) {
+      // Check against duplicate `FieldType` values in `kTypeNameToFieldType`.
+      CHECK(array[field_type].empty());
+      array[field_type] = type_name;
+    }
+    return array;
+  }();
+
+  if (0 <= type && type < MAX_VALID_FIELD_TYPE) {
+    std::string_view name = kFieldTypeToTypeName[type];
+    if (!name.empty()) {
+      return name;
+    }
   }
   NOTREACHED();
 }
@@ -451,10 +467,7 @@ std::string_view FieldTypeToDeveloperRepresentationString(FieldType type) {
     case ORDER_ID:
     case ORDER_DATE:
     case ORDER_MERCHANT_NAME:
-    case ORDER_MERCHANT_DOMAIN:
-    case ORDER_PRODUCT_NAMES:
-    case ORDER_ACCOUNT:
-    case ORDER_GRAND_TOTAL:
+    case SHIPMENT_TRACKING_NUMBER:
       return "";
     case NUMERIC_QUANTITY:
       return "Numeric quantity";
@@ -490,10 +503,6 @@ std::string_view FieldTypeToDeveloperRepresentationString(FieldType type) {
       return "Middle name";
     case NAME_LAST:
       return "Last name";
-    case NAME_LAST_PREFIX:
-      return "Last name prefix";
-    case NAME_LAST_CORE:
-      return "Last name core";
     case NAME_LAST_FIRST:
       return "First last name";
     case NAME_LAST_CONJUNCTION:

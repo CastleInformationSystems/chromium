@@ -10,13 +10,13 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import android.accounts.Account;
 import android.app.Activity;
 import android.graphics.Bitmap;
 import android.os.Bundle;
@@ -34,7 +34,7 @@ import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.annotation.Config;
+import org.robolectric.Robolectric;
 
 import org.chromium.base.Callback;
 import org.chromium.base.ThreadUtils;
@@ -42,8 +42,11 @@ import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.RobolectricUtil;
 import org.chromium.base.test.util.Feature;
+import org.chromium.base.test.util.Features.DisableFeatures;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
+import org.chromium.components.signin.AccountUtils;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.test.util.TestAccounts;
 
@@ -54,11 +57,12 @@ import java.util.Map;
 
 /** Test for {@link ChromeFeedbackCollector}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 public class ChromeFeedbackCollectorUnitTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
-    @Mock private Activity mActivity;
     @Mock private Profile mProfile;
+    @Mock private FeedbackPolicyManager mFeedbackPolicyManager;
+
+    private Activity mActivity;
 
     // Test constants.
     private static final String CATEGORY_TAG = "category_tag";
@@ -274,12 +278,14 @@ public class ChromeFeedbackCollectorUnitTest {
 
     @Before
     public void setUp() {
+        mActivity = Robolectric.buildActivity(Activity.class).get();
+        FeedbackPolicyManager.setInstanceForTesting(mFeedbackPolicyManager);
+        when(mFeedbackPolicyManager.isUserFeedbackAllowed()).thenReturn(true);
+
         IdentityServicesProvider.setInstanceForTests(mock(IdentityServicesProvider.class));
         when(IdentityServicesProvider.get().getIdentityManager(any()))
                 .thenReturn(mock(IdentityManager.class));
-        when(IdentityServicesProvider.get()
-                        .getIdentityManager(any())
-                        .getPrimaryAccountInfo(anyInt()))
+        when(IdentityServicesProvider.get().getIdentityManager(any()).getPrimaryAccountInfo())
                 .thenReturn(TestAccounts.ACCOUNT1);
     }
 
@@ -379,7 +385,11 @@ public class ChromeFeedbackCollectorUnitTest {
                     assertEquals(CATEGORY_TAG, collector.getCategoryTag());
                     assertEquals(DESCRIPTION, collector.getDescription());
                     assertNull(collector.getScreenshot());
-                    assertEquals(TestAccounts.ACCOUNT1.getEmail(), collector.getAccountInUse());
+                    assertEquals(
+                            TestAccounts.ACCOUNT1.getEmail(), collector.getAccountEmailInUse());
+                    Account expectedAccount =
+                            AccountUtils.createAccountFromEmail(TestAccounts.ACCOUNT1.getEmail());
+                    assertEquals(expectedAccount, collector.getAccountInUse());
                 });
     }
 
@@ -415,7 +425,8 @@ public class ChromeFeedbackCollectorUnitTest {
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    assertEquals(null, collector.getAccountInUse());
+                    assertNull(collector.getAccountEmailInUse());
+                    assertNull(collector.getAccountInUse());
                 });
     }
 
@@ -860,5 +871,48 @@ public class ChromeFeedbackCollectorUnitTest {
         verify(callback, times(1)).onResult(collector);
 
         ThreadUtils.runOnUiThreadBlocking(() -> assertEquals(bitmap, collector.getScreenshot()));
+    }
+
+    @Test
+    @Feature({"Feedback"})
+    @DisableFeatures(ChromeFeatureList.DARKEN_WEBSITES_CHECKBOX_IN_THEMES_SETTING)
+    public void testFeedbackAllowed() {
+        when(mFeedbackPolicyManager.isUserFeedbackAllowed()).thenReturn(true);
+
+        ChromeFeedbackCollector collector = mock(ChromeFeedbackCollector.class);
+        when(collector.buildSynchronousFeedbackSources(any(), any())).thenCallRealMethod();
+        when(collector.buildAsynchronousFeedbackSources(any())).thenCallRealMethod();
+
+        ChromeFeedbackCollector.InitParams initParams =
+                new ChromeFeedbackCollector.InitParams(mProfile, "http://example.com", null);
+
+        List<FeedbackSource> syncSources =
+                collector.buildSynchronousFeedbackSources(mActivity, initParams);
+        assertFalse(syncSources.isEmpty());
+
+        List<AsyncFeedbackSource> asyncSources =
+                collector.buildAsynchronousFeedbackSources(initParams);
+        assertFalse(asyncSources.isEmpty());
+    }
+
+    @Test
+    @Feature({"Feedback"})
+    public void testFeedbackDisallowed() {
+        when(mFeedbackPolicyManager.isUserFeedbackAllowed()).thenReturn(false);
+
+        ChromeFeedbackCollector collector = mock(ChromeFeedbackCollector.class);
+        when(collector.buildSynchronousFeedbackSources(any(), any())).thenCallRealMethod();
+        when(collector.buildAsynchronousFeedbackSources(any())).thenCallRealMethod();
+
+        ChromeFeedbackCollector.InitParams initParams =
+                new ChromeFeedbackCollector.InitParams(mProfile, null, null);
+
+        List<FeedbackSource> syncSources =
+                collector.buildSynchronousFeedbackSources(mActivity, initParams);
+        assertTrue(syncSources.isEmpty());
+
+        List<AsyncFeedbackSource> asyncSources =
+                collector.buildAsynchronousFeedbackSources(initParams);
+        assertTrue(asyncSources.isEmpty());
     }
 }

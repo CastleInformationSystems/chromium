@@ -25,6 +25,7 @@ import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorTabModelObserver;
 
+import java.util.List;
 import java.util.function.Supplier;
 
 /** A class that provides the current {@link Tab} for various states of the browser's activity. */
@@ -102,7 +103,7 @@ public class ActivityTabProvider implements Destroyable, Supplier<@Nullable Tab>
                     public void onStartedHiding(@LayoutType int layout) {
                         if (mTabModelSelector == null) return;
 
-                        if (LayoutType.TAB_SWITCHER == layout) {
+                        if (LayoutType.HUB == layout) {
                             mObservableSupplier.set(mTabModelSelector.getCurrentTab());
                         }
                     }
@@ -146,6 +147,25 @@ public class ActivityTabProvider implements Destroyable, Supplier<@Nullable Tab>
                         // If this is the last tab to close, make sure a signal is sent to the
                         // observers.
                         if (selector.getCurrentModel().getCount() <= 1) {
+                            triggerActivityTabChangeEvent(null);
+                        }
+                    }
+
+                    @Override
+                    public void willCloseTabs(
+                            List<Tab> tabs, boolean isAllTabs, boolean allowUndo) {
+                        // If all remaining tabs are closing, make sure a signal is sent to the
+                        // observers.
+                        if (isAllTabs) {
+                            triggerActivityTabChangeEvent(null);
+                        }
+                    }
+
+                    @Override
+                    public void tabRemoved(Tab tab) {
+                        // If the last tab was removed (e.g. reparented), make sure a signal is sent
+                        // to the observers.
+                        if (selector.getCurrentModel().getCount() == 0) {
                             triggerActivityTabChangeEvent(null);
                         }
                     }

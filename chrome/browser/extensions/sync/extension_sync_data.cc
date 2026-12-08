@@ -17,7 +17,8 @@
 #include "extensions/browser/disable_reason.h"
 #include "extensions/buildflags/buildflags.h"
 #include "extensions/common/extension.h"
-#include "extensions/common/manifest_url_handlers.h"
+#include "extensions/common/extension_urls.h"
+#include "extensions/common/manifest_handlers/manifest_url_handlers.h"
 
 static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
@@ -79,7 +80,8 @@ ExtensionSyncData::ExtensionSyncData(const Extension& extension,
                                      const base::flat_set<int>& disable_reasons,
                                      bool incognito_enabled,
                                      bool remote_install,
-                                     const GURL& update_url)
+                                     const GURL& update_url,
+                                     std::optional<bool> withhold_permissions)
     : ExtensionSyncData(extension,
                         enabled,
                         disable_reasons,
@@ -88,7 +90,8 @@ ExtensionSyncData::ExtensionSyncData(const Extension& extension,
                         update_url,
                         StringOrdinal(),
                         StringOrdinal(),
-                        LaunchType::kInvalid) {}
+                        LaunchType::kInvalid,
+                        withhold_permissions) {}
 
 ExtensionSyncData::ExtensionSyncData(const Extension& extension,
                                      bool enabled,
@@ -98,7 +101,8 @@ ExtensionSyncData::ExtensionSyncData(const Extension& extension,
                                      const GURL& update_url,
                                      const StringOrdinal& app_launch_ordinal,
                                      const StringOrdinal& page_ordinal,
-                                     LaunchType launch_type)
+                                     LaunchType launch_type,
+                                     std::optional<bool> withhold_permissions)
     : is_app_(extension.is_app()),
       id_(extension.id()),
       uninstalled_(false),
@@ -107,6 +111,7 @@ ExtensionSyncData::ExtensionSyncData(const Extension& extension,
       disable_reasons_(disable_reasons),
       incognito_enabled_(incognito_enabled),
       remote_install_(remote_install),
+      withhold_permissions_(withhold_permissions),
       version_(extension.version()),
       update_url_(update_url),
       name_(extension.non_localized_name()),
@@ -161,7 +166,7 @@ syncer::SyncChange ExtensionSyncData::GetSyncChange(
 
 void ExtensionSyncData::ToExtensionSpecifics(
     sync_pb::ExtensionSpecifics* specifics) const {
-  DCHECK(crx_file::id_util::IdIsValid(id_));
+  CHECK(crx_file::id_util::IdIsValid(id_), base::NotFatalUntil::M161);
   specifics->set_id(id_);
   specifics->set_update_url(update_url_.spec());
   specifics->set_version(version_.GetString());
@@ -180,10 +185,13 @@ void ExtensionSyncData::ToExtensionSpecifics(
 
   specifics->set_incognito_enabled(incognito_enabled_);
   specifics->set_remote_install(remote_install_);
+  if (withhold_permissions_.has_value()) {
+    specifics->set_withhold_permissions(*withhold_permissions_);
+  }
 }
 
 void ExtensionSyncData::ToAppSpecifics(sync_pb::AppSpecifics* specifics) const {
-  DCHECK(specifics);
+  CHECK(specifics, base::NotFatalUntil::M161);
   // Only sync the ordinal values and launch type if they are valid.
   if (app_launch_ordinal_.IsValid()) {
     specifics->set_app_launch_ordinal(app_launch_ordinal_.ToInternalValue());
@@ -206,7 +214,7 @@ void ExtensionSyncData::ToAppSpecifics(sync_pb::AppSpecifics* specifics) const {
   for (const auto& linked_icon : linked_icons_) {
     sync_pb::LinkedAppIconInfo* linked_app_icon_info =
         specifics->add_linked_app_icons();
-    DCHECK(linked_icon.url.is_valid());
+    CHECK(linked_icon.url.is_valid(), base::NotFatalUntil::M161);
     linked_app_icon_info->set_url(linked_icon.url.spec());
     linked_app_icon_info->set_size(linked_icon.size);
   }
@@ -231,9 +239,13 @@ bool ExtensionSyncData::PopulateFromExtensionSpecifics(
     return false;
   }
 
-  // The update URL must be either empty or valid.
+  // The update URL must be either empty or the Web Store update URL. Syncable
+  // extensions never have a non-gallery update URL (see
+  // sync_helper::IsSyncable()), so anything else can only come from an outdated
+  // or misbehaving client and should not be fetched by the extension updater.
   GURL specifics_update_url(specifics.update_url());
-  if (!specifics_update_url.is_empty() && !specifics_update_url.is_valid()) {
+  if (!specifics_update_url.is_empty() &&
+      !extension_urls::IsWebstoreUpdateUrl(specifics_update_url)) {
     LOG(ERROR) << "Attempt to sync bad ExtensionSpecifics (bad update URL):\n"
                << GetExtensionSpecificsLogMessage(specifics);
     RecordBadSyncData(BadSyncDataReason::kUpdateUrl);
@@ -247,6 +259,11 @@ bool ExtensionSyncData::PopulateFromExtensionSpecifics(
   supports_disable_reasons_ = specifics.has_disable_reasons();
   incognito_enabled_ = specifics.incognito_enabled();
   remote_install_ = specifics.remote_install();
+  if (specifics.has_withhold_permissions()) {
+    withhold_permissions_ = specifics.withhold_permissions();
+  } else {
+    withhold_permissions_.reset();
+  }
 
   // Deserialize disable reasons. Older clients (< M135) only send the bitflag.
   // Newer clients send the bitflag and the list. Since bitflag will be

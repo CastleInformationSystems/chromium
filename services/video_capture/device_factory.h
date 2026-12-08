@@ -24,13 +24,19 @@ class DeviceFactory {
   using GetDeviceInfosCallback = base::OnceCallback<void(
       const std::vector<media::VideoCaptureDeviceInfo>&)>;
 
-  virtual void GetDeviceInfos(GetDeviceInfosCallback callback) = 0;
+  virtual void GetDeviceInfos(
+      media::mojom::VideoCaptureDeviceEnumerationMode enumeration_mode,
+      GetDeviceInfosCallback callback) = 0;
 
   virtual void CreateDevice(const std::string& device_id,
                             CreateDeviceCallback callback) = 0;
 
   virtual void StopDevice(const std::string device_id) = 0;
 
+  // Note: For all Add*VirtualDevice methods, device_info.descriptor.device_id
+  // must start with media::kVirtualDeviceIdPrefix ("virtual-chromium-") and
+  // device_info.descriptor.display_name() must either be empty or start with
+  // media::kVirtualDeviceDisplayNamePrefix ("Virtual Chromium ").
   virtual void AddSharedMemoryVirtualDevice(
       const media::VideoCaptureDeviceInfo& device_info,
       mojo::PendingRemote<mojom::Producer> producer,

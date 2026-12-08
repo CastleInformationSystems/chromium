@@ -1,18 +1,16 @@
 <?xml version="1.0" ?>
 <!DOCTYPE translationbundle>
 <translationbundle lang="pl">
-<translation id="1028699632127661925">Przesyłam na: <ph name="DEVICE_NAME" />…</translation>
 <translation id="111910763555783249">Ustawienia powiadomień</translation>
 <translation id="1127811143501539442">{DAYS,plural, =1{1 dzień temu}few{# dni temu}many{# dni temu}other{# dnia temu}}</translation>
 <translation id="1156623771253174079">{SECONDS,plural, =1{minutę temu}few{# minuty temu}many{# minut temu}other{# minuty temu}}</translation>
 <translation id="1169783199079129864">{MINUTES,plural, =1{1 min}few{# min}many{# min}other{# min}}</translation>
 <translation id="1178017578188974117">{DAYS,plural, =1{Dzień temu}few{# dni temu}many{# dni temu}other{# dnia temu}}</translation>
-<translation id="1181037720776840403">Usuń</translation>
+<translation id="1181037720776840403">Cofnij</translation>
 <translation id="1243314992276662751">Prześlij</translation>
 <translation id="1253734725326687145">Docelowy element dotykowy został przeniesiony w prawy górny róg. Kliknij tutaj.</translation>
 <translation id="1266864766717917324"><ph name="CONTENT_TYPE" /> – nie udało się udostępnić</translation>
 <translation id="1269641567813814718">Windows</translation>
-<translation id="1291104554099683393">Spróbuj udostępnić jego mniejsze fragmenty.</translation>
 <translation id="1293699935367580298">Esc</translation>
 <translation id="1368832886055348810">Od lewej do prawej</translation>
 <translation id="1383876407941801731">Szukaj</translation>
@@ -39,13 +37,11 @@
 <translation id="1901303067676059328">Zaznacz &amp;wszystko</translation>
 <translation id="19085484004813472">To jest nowa funkcja</translation>
 <translation id="2006524834898217237">Upewnij się, że to urządzenie jest połączone z internetem.</translation>
-<translation id="208586643495776849">Spróbuj ponownie</translation>
 <translation id="2111134541987263231">Włącz opcję <ph name="BEGIN_BOLD" />Zezwalaj w trybie incognito<ph name="END_BOLD" />.</translation>
 <translation id="2141853158323869627">{DAYS,plural, =1{1 dzień}few{# dni}many{# dni}other{# dnia}}</translation>
 <translation id="2148716181193084225">Dzisiaj</translation>
 <translation id="2168039046890040389">Strona do góry</translation>
 <translation id="2190355936436201913">(puste)</translation>
-<translation id="2192232475740621500">Użyj małej gęstości</translation>
 <translation id="2267918077332197517">Blokuj wszystkie powiadomienia z tej strony internetowej</translation>
 <translation id="2283117145434822734">F6</translation>
 <translation id="2289052229480071835">Kliknij docelowe obszary kliknięcia na ekranie.</translation>
@@ -57,7 +53,6 @@
 <translation id="2388990488038464401">Zadzwonić pod ten numer z Twojego telefonu?</translation>
 <translation id="2435457462613246316">Pokaż hasło</translation>
 <translation id="24452542372838207">Rozwiń powiadomienie</translation>
-<translation id="2445449901874883781">Użyj dużej gęstości</translation>
 <translation id="2448407890032181691">Docelowy element dotykowy został przeniesiony w prawy dolny róg. Kliknij tutaj.</translation>
 <translation id="2482878487686419369">Powiadomienia</translation>
 <translation id="2497284189126895209">Wszystkie pliki</translation>
@@ -70,7 +65,6 @@
 <translation id="2586657967955657006">Schowek</translation>
 <translation id="2653844658857826081">NOWE</translation>
 <translation id="2666092431469916601">Do góry</translation>
-<translation id="2701330563083355633">Tę kartę udostępnia <ph name="DEVICE_NAME" /></translation>
 <translation id="2824719307700604149">{YEARS,plural, =1{rok temu}few{# lata temu}many{# lat temu}other{# roku temu}}</translation>
 <translation id="2878511608894704031">Usuń wszystko</translation>
 <translation id="2907671656515444832">{DAYS,plural, =1{za 1 dzień}few{za # dni}many{za # dni}other{za # dnia}}</translation>
@@ -89,7 +83,6 @@
 <translation id="3306688585798492231">Wyświetlacz wbudowany</translation>
 <translation id="335581015389089642">Mowa</translation>
 <translation id="3372635229069101468">Kliknij <ph name="BEGIN_BOLD" />Szczegóły<ph name="END_BOLD" /></translation>
-<translation id="3389286852084373014">Tekst jest za długi</translation>
 <translation id="3406306243914553062">Treść HTML</translation>
 <translation id="3600566671520689681">{DAYS,plural, =1{Pozostał 1 dzień}few{Pozostały # dni}many{Pozostało # dni}other{Pozostało # dnia}}</translation>
 <translation id="3600969208114796418">Plik <ph name="SAVEAS_EXTENSION_TYPE" /></translation>
@@ -110,6 +103,7 @@
 <translation id="4031910098617850788">F5</translation>
 <translation id="40579289237549812">{UNREAD_NOTIFICATIONS,plural, =1{1 nieprzeczytane powiadomienie}few{# nieprzeczytane powiadomienia}many{# nieprzeczytanych powiadomień}other{# nieprzeczytanego powiadomienia}}</translation>
 <translation id="41501027364808384">{COUNT,plural, =1{Włącz to rozszerzenie w trybie incognito:}few{Włącz te rozszerzenia w trybie incognito:}many{Włącz te rozszerzenia w trybie incognito:}other{Włącz te rozszerzenia w trybie incognito:}}</translation>
+<translation id="4230098358142093034">Home</translation>
 <translation id="4266252015790371705">{MONTHS,plural, =1{miesiąc temu}few{# miesiące temu}many{# miesięcy temu}other{# miesiąca temu}}</translation>
 <translation id="4277033906326892359">Kolumna <ph name="COLUMN_NAME" /> została posortowana rosnąco</translation>
 <translation id="4289300219472526559">Zacznij mówić</translation>
@@ -131,7 +125,6 @@
 <translation id="5046499563572181734">Kliknij tutaj</translation>
 <translation id="5076340679995252485">&amp;Wklej</translation>
 <translation id="520299402983819650"><ph name="QUANTITY" /> PB</translation>
-<translation id="5278860589123563674">Nie udało się wysłać</translation>
 <translation id="5283101102242354279">Włączanie rozszerzenia w trybie incognito:</translation>
 <translation id="528468243742722775">Zakończ</translation>
 <translation id="5329858601952122676">&amp;Usuń</translation>
@@ -150,7 +143,6 @@
 <translation id="5768079895599174203">{DAYS,plural, =1{1 dzień i }few{# dni i }many{# dni i }other{# dnia i }}</translation>
 <translation id="5789643057113097023">.</translation>
 <translation id="5843690142429128814">Obraz.</translation>
-<translation id="5860491529813859533">Włącz</translation>
 <translation id="5866104238061687188">{YEARS,plural, =1{za 1 rok}few{za # lata}many{za # lat}other{za # roku}}</translation>
 <translation id="588258955323874662">Pełny ekran</translation>
 <translation id="5906667377645263094">{SECONDS,plural, =1{Pozostała 1 sekunda}few{Pozostały # sekundy}many{Pozostało # sekund}other{Pozostało # sekundy}}</translation>
@@ -191,7 +183,6 @@
 <translation id="6965382102122355670">OK</translation>
 <translation id="6974053822202609517">Od prawej do lewej</translation>
 <translation id="7052633198403197513">F1</translation>
-<translation id="7170202025028120564">Zmiany ustawień wyświetlania aplikacji zostaną wprowadzone po jej ponownym uruchomieniu.</translation>
 <translation id="7222373446505536781">F11</translation>
 <translation id="7238427729722629793">{MINUTES,plural, =1{Pozostała 1 min}few{Pozostały # min}many{Pozostało # min}other{Pozostało # min}}</translation>
 <translation id="7252604552361840748">Znajdź rozszerzenie powyżej</translation>
@@ -201,6 +192,7 @@
 <translation id="7410957453383678442">{MINUTES,plural, =1{Pozostała 1 minuta}few{Pozostały # minuty}many{Pozostało # minut}other{Pozostało # minuty}}</translation>
 <translation id="7437971918971306061">Kolumna <ph name="COLUMN_NAME" /> nie została posortowana.</translation>
 <translation id="7460907917090416791"><ph name="QUANTITY" /> TB</translation>
+<translation id="7485236722522518129">F4</translation>
 <translation id="7507604095951736240">Emotikony</translation>
 <translation id="7620655452534002301">Usunięto.</translation>
 <translation id="7658239707568436148">Anuluj</translation>
@@ -247,7 +239,6 @@
 <translation id="9170848237812810038">&amp;Cofnij</translation>
 <translation id="9195990613383871904">Jutro</translation>
 <translation id="928628199082367701">Super</translation>
-<translation id="932327136139879170">Strona główna</translation>
 <translation id="944069440740578670">Nieprzeczytane powiadomienia</translation>
 <translation id="966963601246348639">{SECONDS,plural, =1{Sekundę temu}few{# sekundy temu}many{# sekund temu}other{# sekundy temu}}</translation>
 </translationbundle>

@@ -131,18 +131,18 @@ MFVideoTransferFunction VideoTransferFunctionToMF(
 }
 
 MT_CUSTOM_VIDEO_PRIMARIES CustomVideoPrimaryToMF(
-    const gfx::HdrMetadataSmpteSt2086& smpte_st_2086) {
+    const skhdr::MasteringDisplayColorVolume& mdcv) {
   // MT_CUSTOM_VIDEO_PRIMARIES stores value in float no scaling factor needed
   // https://docs.microsoft.com/en-us/windows/win32/api/mfapi/ns-mfapi-mt_custom_video_primaries
   MT_CUSTOM_VIDEO_PRIMARIES primaries = {0};
-  primaries.fRx = smpte_st_2086.primaries.fRX;
-  primaries.fRy = smpte_st_2086.primaries.fRY;
-  primaries.fGx = smpte_st_2086.primaries.fGX;
-  primaries.fGy = smpte_st_2086.primaries.fGY;
-  primaries.fBx = smpte_st_2086.primaries.fBX;
-  primaries.fBy = smpte_st_2086.primaries.fBY;
-  primaries.fWx = smpte_st_2086.primaries.fWX;
-  primaries.fWy = smpte_st_2086.primaries.fWY;
+  primaries.fRx = mdcv.fDisplayPrimaries.fRX;
+  primaries.fRy = mdcv.fDisplayPrimaries.fRY;
+  primaries.fGx = mdcv.fDisplayPrimaries.fGX;
+  primaries.fGy = mdcv.fDisplayPrimaries.fGY;
+  primaries.fBx = mdcv.fDisplayPrimaries.fBX;
+  primaries.fBy = mdcv.fDisplayPrimaries.fBY;
+  primaries.fWx = mdcv.fDisplayPrimaries.fWX;
+  primaries.fWy = mdcv.fDisplayPrimaries.fWY;
   return primaries;
 }
 
@@ -208,21 +208,27 @@ HRESULT GetVideoType(const VideoDecoderConfig& config,
   }
   RETURN_IF_FAILED(media_type->SetGUID(MF_MT_SUBTYPE, mf_subtype));
 
-  UINT32 width = config.visible_rect().width();
-  UINT32 height = config.visible_rect().height();
-  RETURN_IF_FAILED(
-      MFSetAttributeSize(media_type.Get(), MF_MT_FRAME_SIZE, width, height));
+  // Frame size is the encoded pixel raster; cropping is described separately
+  // by the geometric aperture below.
+  UINT32 coded_width = config.coded_size().width();
+  UINT32 coded_height = config.coded_size().height();
+  RETURN_IF_FAILED(MFSetAttributeSize(media_type.Get(), MF_MT_FRAME_SIZE,
+                                      coded_width, coded_height));
 
   UINT32 natural_width = config.natural_size().width();
   UINT32 natural_height = config.natural_size().height();
   RETURN_IF_FAILED(
       MFSetAttributeRatio(media_type.Get(), MF_MT_PIXEL_ASPECT_RATIO,
-                          height * natural_width, width * natural_height));
+                          config.visible_rect().height() * natural_width,
+                          config.visible_rect().width() * natural_height));
 
   MFVideoArea area;
   area.OffsetX = MakeOffset(static_cast<float>(config.visible_rect().x()));
   area.OffsetY = MakeOffset(static_cast<float>(config.visible_rect().y()));
-  area.Area = config.natural_size().ToSIZE();
+  // Aperture is in source pixels, not aspect-corrected display pixels. Using
+  // natural_size here applies the pixel aspect ratio twice and can describe
+  // an aperture larger than the frame for anamorphic video.
+  area.Area = config.visible_rect().size().ToSIZE();
   RETURN_IF_FAILED(media_type->SetBlob(MF_MT_GEOMETRIC_APERTURE, (UINT8*)&area,
                                        sizeof(area)));
 
@@ -234,17 +240,17 @@ HRESULT GetVideoType(const VideoDecoderConfig& config,
   }
 
   MFVideoTransferFunction mf_transfer_function =
-      VideoTransferFunctionToMF(config.color_space_info().transfer);
+      VideoTransferFunctionToMF(config.color_space_info().transfer());
   RETURN_IF_FAILED(
       media_type->SetUINT32(MF_MT_TRANSFER_FUNCTION, mf_transfer_function));
 
   MFVideoPrimaries mf_video_primary =
-      VideoPrimariesToMF(config.color_space_info().primaries);
+      VideoPrimariesToMF(config.color_space_info().primaries());
   RETURN_IF_FAILED(
       media_type->SetUINT32(MF_MT_VIDEO_PRIMARIES, mf_video_primary));
 
   UINT32 video_nominal_range =
-      config.color_space_info().range == gfx::ColorSpace::RangeID::FULL
+      config.color_space_info().range() == gfx::ColorSpace::RangeID::FULL
           ? MFNominalRange_0_255
           : MFNominalRange_16_235;
   RETURN_IF_FAILED(
@@ -254,30 +260,30 @@ HRESULT GetVideoType(const VideoDecoderConfig& config,
     const auto hdr_metadata = gfx::HDRMetadata::PopulateUnspecifiedWithDefaults(
         config.hdr_metadata());
     UINT32 max_display_mastering_luminance =
-        hdr_metadata.smpte_st_2086->luminance_max;
+        hdr_metadata.GetMDCV().fMaximumDisplayMasteringLuminance;
     RETURN_IF_FAILED(media_type->SetUINT32(MF_MT_MAX_MASTERING_LUMINANCE,
                                            max_display_mastering_luminance));
 
     UINT32 min_display_mastering_luminance =
-        hdr_metadata.smpte_st_2086->luminance_min *
+        hdr_metadata.GetMDCV().fMinimumDisplayMasteringLuminance *
         kMasteringDispLuminanceScale;
     RETURN_IF_FAILED(media_type->SetUINT32(MF_MT_MIN_MASTERING_LUMINANCE,
                                            min_display_mastering_luminance));
 
     MT_CUSTOM_VIDEO_PRIMARIES primaries =
-        CustomVideoPrimaryToMF(hdr_metadata.smpte_st_2086.value());
+        CustomVideoPrimaryToMF(hdr_metadata.GetMDCV());
     RETURN_IF_FAILED(media_type->SetBlob(MF_MT_CUSTOM_VIDEO_PRIMARIES,
                                          reinterpret_cast<UINT8*>(&primaries),
                                          sizeof(MT_CUSTOM_VIDEO_PRIMARIES)));
 
-    if (hdr_metadata.cta_861_3.has_value()) {
+    if (hdr_metadata.HasCLLI()) {
       UINT32 max_luminance_level =
-          hdr_metadata.cta_861_3->max_content_light_level;
+          static_cast<UINT32>(hdr_metadata.GetCLLI().fMaxCLL);
       RETURN_IF_FAILED(media_type->SetUINT32(MF_MT_MAX_LUMINANCE_LEVEL,
                                              max_luminance_level));
 
       UINT32 max_frame_average_luminance_level =
-          hdr_metadata.cta_861_3->max_frame_average_light_level;
+          static_cast<UINT32>(hdr_metadata.GetCLLI().fMaxFALL);
       RETURN_IF_FAILED(
           media_type->SetUINT32(MF_MT_MAX_FRAME_AVERAGE_LUMINANCE_LEVEL,
                                 max_frame_average_luminance_level));
@@ -350,11 +356,6 @@ HRESULT MediaFoundationVideoStream::Create(
   *stream_out =
       static_cast<MediaFoundationStreamWrapper*>(video_stream.Detach());
   return S_OK;
-}
-
-bool MediaFoundationVideoStream::IsEncrypted() const {
-  VideoDecoderConfig decoder_config = demuxer_stream_->video_decoder_config();
-  return decoder_config.is_encrypted();
 }
 
 HRESULT MediaFoundationVideoStream::GetMediaType(

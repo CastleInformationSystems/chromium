@@ -4,6 +4,8 @@
 
 module action_chips.mojom;
 
+import "components/omnibox/browser/searchbox.mojom";
+import "components/omnibox/browser/suggest_template_info.mojom";
 import "mojo/public/mojom/base/time.mojom";
 import "url/mojom/url.mojom";
 
@@ -15,44 +17,10 @@ struct TabInfo {
   mojo_base.mojom.Time last_active_time;
 };
 
-// This enum must be in sync with IconType in
-// third_party/omnibox_proto/suggest_template_info.proto.
-// In particular, the int values must match so the proto enum values are
-// correctly mapped to the mojom enum values.
-// LINT.IfChange(IconType)
-enum IconType {
-  kIconTypeUnspecified = 0,
-  kHistory = 1,
-  kSearchLoop = 2,
-  kSearchLoopWithSparkle = 3,
-  kTrending = 4,
-  kSubArrowRight = 5,
-  kGlobeWithSearchLoop = 6,
-  kBanana = 7,
-  kFavicon = 8,
-  kNotesSpark = 9,
-  kDraftSpark = 10,
-};
-
-// LINT.ThenChange(//tools/metrics/histograms/metadata/new_tab_page/enums.xml:ActionChipIconType)
-struct FormattedString {
-  string text;
-  string? a11y_text;
-};
-
-// SuggestTemplateInfo contains a subset of the fields of SuggestTemplateInfo in
-// third_party/omnibox_proto/suggest_template_info.proto.
-// The field names must match.
-struct SuggestTemplateInfo {
-  IconType type_icon;
-  FormattedString? primary_text;
-  FormattedString? secondary_text;
-};
-
 // The information representing a single action chip.
 struct ActionChip {
   string suggestion;
-  SuggestTemplateInfo suggest_template_info;
+  suggest_template_info.mojom.SuggestTemplateInfo suggest_template_info;
   // the tab associated with this chip.
   TabInfo? tab;
 };
@@ -69,6 +37,11 @@ interface ActionChipsHandler {
 
   // Changes the visibility of the action chips feature.
   SetActionChipsVisibility(bool is_visible);
+
+  // Navigates to AIM based on the given query_text and click modifiers.
+  NavigateToAim(string query_text,
+                uint8 mouse_button,
+                searchbox.mojom.ActionModifiers modifiers);
 };
 
 // Interface for the page-side handler receiving information from the browser.

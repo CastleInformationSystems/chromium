@@ -4,7 +4,10 @@
 
 #include "chrome/browser/ui/collected_cookies_infobar_delegate.h"
 
+#include <memory>
+
 #include "base/check_op.h"
+#include "base/memory/ptr_util.h"
 #include "build/build_config.h"
 #include "chrome/browser/infobars/confirm_infobar_creator.h"
 #include "chrome/grit/generated_resources.h"
@@ -14,12 +17,14 @@
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/ui_base_features.h"
 
 // static
-void CollectedCookiesInfoBarDelegate::Create(
+infobars::InfoBar* CollectedCookiesInfoBarDelegate::Create(
     infobars::ContentInfoBarManager* infobar_manager) {
-  infobar_manager->AddInfoBar(
-      CreateConfirmInfoBar(std::unique_ptr<ConfirmInfoBarDelegate>(
+  return infobar_manager->AddInfoBar(CreateConfirmInfoBar(
+      ConfirmInfoBarCreationAllowlist::GetPassKeyForMigration(),
+      base::WrapUnique<ConfirmInfoBarDelegate>(
           new CollectedCookiesInfoBarDelegate())));
 }
 
@@ -33,7 +38,9 @@ CollectedCookiesInfoBarDelegate::GetIdentifier() const {
 }
 
 const gfx::VectorIcon& CollectedCookiesInfoBarDelegate::GetVectorIcon() const {
-  return vector_icons::kSettingsChromeRefreshIcon;
+  return features::IsRoundedIconsEnabled()
+             ? vector_icons::kSettingsIcon
+             : vector_icons::kSettingsChromeRefreshOldIcon;
 }
 
 std::u16string CollectedCookiesInfoBarDelegate::GetMessageText() const {
@@ -46,7 +53,7 @@ int CollectedCookiesInfoBarDelegate::GetButtons() const {
 
 std::u16string CollectedCookiesInfoBarDelegate::GetButtonLabel(
     InfoBarButton button) const {
-  DCHECK_EQ(BUTTON_OK, button);
+  CHECK_EQ(BUTTON_OK, button, base::NotFatalUntil::M162);
   return l10n_util::GetStringUTF16(IDS_COLLECTED_COOKIES_INFOBAR_BUTTON);
 }
 

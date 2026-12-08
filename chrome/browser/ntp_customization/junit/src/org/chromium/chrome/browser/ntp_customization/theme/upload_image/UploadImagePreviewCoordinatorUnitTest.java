@@ -12,11 +12,13 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Matrix;
 import android.graphics.Point;
@@ -33,15 +35,16 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
 import org.robolectric.shadows.ShadowDialog;
 
-import org.chromium.base.Callback;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.RobolectricUtil;
+import org.chromium.base.test.util.Features;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.chrome.browser.composeplate.ComposeplateUtils;
 import org.chromium.chrome.browser.composeplate.ComposeplateUtilsJni;
@@ -52,6 +55,9 @@ import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils.NtpBackgroundType;
 import org.chromium.chrome.browser.ntp_customization.R;
 import org.chromium.chrome.browser.ntp_customization.theme.NtpThemeProperty;
+import org.chromium.chrome.browser.ntp_customization.theme_sync.data.NtpBackgroundDataBase;
+import org.chromium.chrome.browser.ntp_customization.theme_sync.data.NtpBackgroundDataUploadImage;
+import org.chromium.chrome.browser.ntp_customization.theme_sync.data.PlatformType;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeUtils;
@@ -59,18 +65,24 @@ import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.ui.modelutil.PropertyModel;
 
 /** Unit tests for {@link UploadImagePreviewCoordinator}. */
+@Features.EnableFeatures(ChromeFeatureList.FEED_CONTAINMENT)
 @RunWith(BaseRobolectricTestRunner.class)
 public class UploadImagePreviewCoordinatorUnitTest {
+    private static final String TEST_FILE_ID_HASH = "test_file_id_hash";
+    private static final Point PORTRAIT_POINT = new Point(1080, 1920);
+    private static final Point LANDSCAPE_POINT = new Point(2000, 1080);
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
-    @Mock private Callback<Boolean> mOnClickedCallback;
-    @Mock private CropImageView mCropImageView;
+    @Mock
+    private UploadImagePreviewCoordinator.UploadImagePreviewClickedCallback mOnClickedCallback;
+
     @Mock private TemplateUrlService mTemplateUrlService;
     @Mock private Profile mProfile;
     @Mock private ComposeplateUtils.Natives mComposeplateUtilsJni;
 
     private Dialog mDialog;
+    private CropImageView mCropImageView;
     private UploadImagePreviewCoordinator mUploadImagePreviewCoordinator;
     private View mSaveButton;
     private View mCancelButton;
@@ -99,11 +111,13 @@ public class UploadImagePreviewCoordinatorUnitTest {
         when(mTemplateUrlService.isDefaultSearchEngineGoogle()).thenReturn(true);
 
         mUploadImagePreviewCoordinator =
-                new UploadImagePreviewCoordinator(mActivity, mProfile, mBitmap, mOnClickedCallback);
+                new UploadImagePreviewCoordinator(
+                        mActivity, mProfile, mBitmap, TEST_FILE_ID_HASH, mOnClickedCallback);
         mDialog = ShadowDialog.getLatestDialog();
         View contentView = mDialog.findViewById(android.R.id.content);
         mSaveButton = contentView.findViewById(R.id.save_button);
         mCancelButton = contentView.findViewById(R.id.cancel_button);
+        mCropImageView = contentView.findViewById(R.id.preview_image);
         mLogoBitmap = Bitmap.createBitmap(5, 5, Bitmap.Config.ARGB_8888);
         mToolbarHeight =
                 mActivity.getResources().getDimensionPixelSize(R.dimen.toolbar_height_no_shadow);
@@ -131,7 +145,8 @@ public class UploadImagePreviewCoordinatorUnitTest {
         HistogramWatcher histogramWatcher =
                 HistogramWatcher.newSingleRecordWatcher(histogramName, true);
         mUploadImagePreviewCoordinator =
-                new UploadImagePreviewCoordinator(mActivity, mProfile, mBitmap, mOnClickedCallback);
+                new UploadImagePreviewCoordinator(
+                        mActivity, mProfile, mBitmap, TEST_FILE_ID_HASH, mOnClickedCallback);
 
         histogramWatcher.assertExpected();
     }
@@ -264,34 +279,36 @@ public class UploadImagePreviewCoordinatorUnitTest {
     }
 
     private void setupCropImageView() {
-        mUploadImagePreviewCoordinator.setCropImageViewForTesting(mCropImageView);
         mPortraitMatrix = new Matrix();
         mPortraitMatrix.setTranslate(100f, 200f); // Translate X=100, Y=200
 
         mLandscapeMatrix = new Matrix();
         mLandscapeMatrix.setScale(2.5f, 3.5f);
 
-        when(mCropImageView.getPortraitMatrix()).thenReturn(mPortraitMatrix);
-        when(mCropImageView.getLandscapeMatrix()).thenReturn(mLandscapeMatrix);
+        mCropImageView.setPortraitMatrixForTesting(mPortraitMatrix);
+        mCropImageView.setIsInitializedPortraitForTesting(true);
+        mCropImageView.setLandscapeMatrixForTesting(mLandscapeMatrix);
+        mCropImageView.setIsInitializedLandscapeForTesting(true);
 
-        when(mCropImageView.getPortraitWindowSize()).thenReturn(new Point(1080, 1920));
-        when(mCropImageView.getLandscapeWindowSize()).thenReturn(new Point(2000, 1080));
+        mCropImageView.setWindowSizeForTesting(Configuration.ORIENTATION_PORTRAIT, PORTRAIT_POINT);
+        mCropImageView.setWindowSizeForTesting(
+                Configuration.ORIENTATION_LANDSCAPE, LANDSCAPE_POINT);
     }
 
     private void setupCropImageView_pinchToResize() {
         setupCropImageView();
-        when(mCropImageView.getIsScaled()).thenReturn(true);
-        when(mCropImageView.getIsScrolled()).thenReturn(true);
+        mCropImageView.setIsScaledForTesting(true);
+        mCropImageView.setIsScrolledForTesting(true);
     }
 
     private void setupCropImageView_rotateScreen() {
         setupCropImageView();
-        when(mCropImageView.getIsScreenRotated()).thenReturn(true);
+        mCropImageView.setIsScreenRotatedForTesting(true);
     }
 
     private void setupCropImageView_rotateScreenAndPinchToResize() {
         setupCropImageView_pinchToResize();
-        when(mCropImageView.getIsScreenRotated()).thenReturn(true);
+        mCropImageView.setIsScreenRotatedForTesting(true);
     }
 
     @Test
@@ -328,10 +345,11 @@ public class UploadImagePreviewCoordinatorUnitTest {
                 mConfigManager.getBackgroundType());
         assertTrue(
                 "The background image file should have been saved.",
-                NtpCustomizationUtils.createBackgroundImageFile().exists());
+                NtpCustomizationUtils.createUploadImageFileInDirForTesting(TEST_FILE_ID_HASH)
+                        .exists());
 
         // Verifies the on clicked callback was invoked.
-        verify(mOnClickedCallback).onResult(eq(true));
+        verify(mOnClickedCallback).onPreviewClicked(eq(true), eq(true));
 
         // Verifies the bitmap is still present and was not set to null.
         assertEquals(
@@ -349,10 +367,11 @@ public class UploadImagePreviewCoordinatorUnitTest {
         mCancelButton.performClick();
 
         // Verifies the on clicked callback was invoked.
-        verify(mOnClickedCallback).onResult(eq(false));
+        verify(mOnClickedCallback).onPreviewClicked(eq(false), eq(false));
         assertFalse(
                 "The background image file should not have been saved.",
-                NtpCustomizationUtils.createBackgroundImageFile().exists());
+                NtpCustomizationUtils.createUploadImageFileInDirForTesting(TEST_FILE_ID_HASH)
+                        .exists());
         assertNull(
                 "The matrices should not have been saved.",
                 NtpCustomizationUtils.readNtpBackgroundImageInfo());
@@ -441,26 +460,24 @@ public class UploadImagePreviewCoordinatorUnitTest {
     }
 
     @Test
-    public void testSearchBoxHeight_ComposeplateV2() {
-        // Forces the ComposeplateV2 state
+    public void testSearchBoxHeight_ComposeplateEnabled() {
+        // Forces the Composeplate enabled state
         when(mComposeplateUtilsJni.isAimEntrypointEligible(any())).thenReturn(true);
-        ChromeFeatureList.sAndroidComposeplateV2Enabled.setForTesting(true);
 
         mUploadImagePreviewCoordinator =
-                new UploadImagePreviewCoordinator(mActivity, mProfile, mBitmap, mOnClickedCallback);
+                new UploadImagePreviewCoordinator(
+                        mActivity, mProfile, mBitmap, TEST_FILE_ID_HASH, mOnClickedCallback);
 
         PropertyModel model = mUploadImagePreviewCoordinator.getPropertyModelForTesting();
 
         int expectedTallHeight =
-                NtpCustomizationUtils.getSearchBoxHeightWithShadows(
-                        mActivity.getResources(),
-                        /* showSearchBoxTall= */ true,
-                        /* hasShadowApplied= */ true);
+                NtpCustomizationUtils.getSearchBoxHeight(
+                        mActivity.getResources(), /* showSearchBoxTall= */ true);
 
         // Verifies the height passed to the model
         assertEquals(
                 "The height passed to the property model should be the one returned by"
-                        + " getSearchBoxHeightWithShadows()",
+                        + " getSearchBoxHeight()",
                 expectedTallHeight,
                 model.get(NtpThemeProperty.SEARCH_BOX_HEIGHT));
 
@@ -468,7 +485,7 @@ public class UploadImagePreviewCoordinatorUnitTest {
         ConstraintLayout.LayoutParams layoutParams = getSearchBoxLayoutParams();
         assertEquals(
                 "The height of the real search box view should be the one returned by"
-                        + " getSearchBoxHeightWithShadows()",
+                        + " getSearchBoxHeight()",
                 expectedTallHeight,
                 layoutParams.height);
     }
@@ -490,9 +507,11 @@ public class UploadImagePreviewCoordinatorUnitTest {
         // 2. Verifies the top margin of the real search box view
         ConstraintLayout.LayoutParams layoutParams = getSearchBoxLayoutParams();
         int expectedGoneMargin =
-                mActivity.getResources().getDimensionPixelSize(R.dimen.mvt_container_top_margin);
+                mActivity
+                        .getResources()
+                        .getDimensionPixelSize(R.dimen.ntp_search_box_top_margin_if_no_logo);
         assertEquals(
-                "The real view should use mvt_container_top_margin for goneTopMargin",
+                "The real view should use ntp_search_box_top_margin_if_no_logo for goneTopMargin",
                 expectedGoneMargin,
                 layoutParams.goneTopMargin);
     }
@@ -525,8 +544,7 @@ public class UploadImagePreviewCoordinatorUnitTest {
         // 3. Verifies the top margin of the real search box view
         ConstraintLayout.LayoutParams layoutParams = getSearchBoxLayoutParams();
         int expectedTopMargin =
-                NtpCustomizationUtils.getLogoViewBottomMarginPx(
-                        mActivity.getResources(), /* applyShadow= */ true);
+                NtpCustomizationUtils.getLogoViewBottomMarginPx(mActivity.getResources());
         assertEquals(
                 "The real view should use logo bottom margin as top margin",
                 expectedTopMargin,
@@ -583,6 +601,26 @@ public class UploadImagePreviewCoordinatorUnitTest {
                 /* navigationBars= */ Insets.of(0, 0, 0, 20),
                 /* tappableElement= */ Insets.of(0, 20, 0, 0),
                 /* expectTappable= */ false);
+    }
+
+    @Test
+    public void testOnSaveButtonClicked_NonNullFileIdHash() {
+        testOnSaveButtonClickedImpl(/* hasFileIdHash= */ true);
+    }
+
+    @Test
+    public void testOnSaveButtonClicked_NullFileIdHash() {
+        testOnSaveButtonClickedImpl(/* hasFileIdHash= */ false);
+    }
+
+    @Test
+    public void testOnSaveButtonClicked_SameUploadImage() {
+        testOnSaveButtonClicked_ExistingUploadImageImpl(/* isSameImage= */ true);
+    }
+
+    @Test
+    public void testOnSaveButtonClicked_DifferentUploadImage() {
+        testOnSaveButtonClicked_ExistingUploadImageImpl(/* isSameImage= */ false);
     }
 
     /** Helper method that centralizes the Arrange/Act/Assert for window insets testing. */
@@ -667,15 +705,15 @@ public class UploadImagePreviewCoordinatorUnitTest {
 
         // Re-create coordinator to run constructor logic
         mUploadImagePreviewCoordinator =
-                new UploadImagePreviewCoordinator(mActivity, mProfile, mBitmap, mOnClickedCallback);
+                new UploadImagePreviewCoordinator(
+                        mActivity, mProfile, mBitmap, TEST_FILE_ID_HASH, mOnClickedCallback);
 
         mPropertyModel = mUploadImagePreviewCoordinator.getPropertyModelForTesting();
 
         // Verifies the value of SEARCH_BOX_TOP_MARGIN which is shared
         // by both visible and hidden logo states.
         int expectedModelMargin =
-                NtpCustomizationUtils.getLogoViewBottomMarginPx(
-                        mActivity.getResources(), /* applyShadow= */ true);
+                NtpCustomizationUtils.getLogoViewBottomMarginPx(mActivity.getResources());
         assertEquals(
                 "The model should hold the shadow-adjusted margin",
                 expectedModelMargin,
@@ -687,5 +725,56 @@ public class UploadImagePreviewCoordinatorUnitTest {
         View searchBoxContainer =
                 ShadowDialog.getLatestDialog().findViewById(R.id.search_box_container);
         return (ConstraintLayout.LayoutParams) searchBoxContainer.getLayoutParams();
+    }
+
+    private void testOnSaveButtonClickedImpl(boolean hasFileIdHash) {
+        String fileIdHash = hasFileIdHash ? TEST_FILE_ID_HASH : null;
+        NtpCustomizationConfigManager configManager = mock(NtpCustomizationConfigManager.class);
+        NtpCustomizationConfigManager.setInstanceForTesting(configManager);
+        try {
+            new UploadImagePreviewCoordinator(
+                    mActivity, mProfile, mBitmap, fileIdHash, mOnClickedCallback);
+
+            Dialog dialog = ShadowDialog.getLatestDialog();
+            View saveButton = dialog.findViewById(R.id.save_button);
+            saveButton.performClick();
+
+            verify(mOnClickedCallback).onPreviewClicked(eq(true), eq(true));
+
+            ArgumentCaptor<NtpBackgroundDataBase> captor =
+                    ArgumentCaptor.forClass(NtpBackgroundDataBase.class);
+            verify(configManager).onBackgroundDataChanged(eq(mActivity), captor.capture());
+            assertTrue(captor.getValue() instanceof NtpBackgroundDataUploadImage);
+            NtpBackgroundDataUploadImage uploadImage =
+                    (NtpBackgroundDataUploadImage) captor.getValue();
+            assertEquals(fileIdHash, uploadImage.getFileIdHash());
+        } finally {
+            NtpCustomizationConfigManager.setInstanceForTesting(null);
+        }
+    }
+
+    private void testOnSaveButtonClicked_ExistingUploadImageImpl(boolean isSameImage) {
+        String currentFileIdHash = isSameImage ? TEST_FILE_ID_HASH : "other_file_id_hash";
+        NtpCustomizationConfigManager configManager = mock(NtpCustomizationConfigManager.class);
+        NtpCustomizationConfigManager.setInstanceForTesting(configManager);
+        setupCropImageView();
+
+        BackgroundImageInfo info =
+                new BackgroundImageInfo(
+                        mPortraitMatrix, mLandscapeMatrix, PORTRAIT_POINT, LANDSCAPE_POINT);
+        NtpBackgroundDataUploadImage currentUploadImage =
+                new NtpBackgroundDataUploadImage(
+                        PlatformType.ANDROID,
+                        info,
+                        mBitmap,
+                        /* primaryColor= */ null,
+                        currentFileIdHash);
+        when(configManager.getNtpBackgroundData()).thenReturn(currentUploadImage);
+
+        mSaveButton.performClick();
+
+        verify(mOnClickedCallback)
+                .onPreviewClicked(
+                        eq(/* isImageSelected= */ true), eq(/* isDifferentColor= */ !isSameImage));
     }
 }

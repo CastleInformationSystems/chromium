@@ -4,16 +4,19 @@
 
 #include "chrome/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/customize_toolbar_handler.h"
 
+#include <algorithm>
+
+#include "base/check_op.h"
 #include "base/feature_list.h"
 #include "base/metrics/user_metrics.h"
 #include "base/strings/strcat.h"
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
+#include "chrome/browser/ui/actions/chrome_action_properties.h"
 #include "chrome/browser/ui/browser_actions.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-#include "chrome/browser/ui/tab_search_feature.h"
-#include "chrome/browser/ui/tabs/features.h"
+#include "chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/customize_toolbar.mojom.h"
@@ -24,19 +27,58 @@
 #include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/contextual_tasks/public/features.h"
+#include "components/feature_engagement/public/feature_constants.h"
 #include "components/prefs/pref_service.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/vector_icons/vector_icons.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "skia/ext/image_operations.h"
+#include "third_party/skia/include/core/SkColor.h"
 #include "ui/actions/actions.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/models/image_model.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/display/screen.h"
+#include "ui/gfx/geometry/size.h"
+#include "ui/gfx/geometry/size_f.h"
+#include "ui/gfx/image/image_skia.h"
+#include "ui/gfx/image/image_skia_operations.h"
 #include "ui/gfx/vector_icon_types.h"
 
 namespace {
+
+constexpr int kToolbarIconSize = 20;
+
+// Draws `icon` at `kToolbarIconSize + icon_size_delta` centered on a
+// transparent canvas of `kToolbarIconSize`. The WebUI scales every icon image
+// to fit the same box, so the padding keeps icons with a size delta at the
+// same relative size as in the toolbar (see
+// PinnedActionToolbarButton::GetIconSize()). `icon_size_delta` must be
+// negative; a larger icon cannot be represented since it would be scaled back
+// down to the same box.
+ui::ImageModel CreatePaddedIcon(const ui::ImageModel& icon,
+                                int icon_size_delta,
+                                ui::ColorId color_id,
+                                const ui::ColorProvider& provider) {
+  CHECK_LT(icon_size_delta, 0);
+  const int icon_size = std::max(1, kToolbarIconSize + icon_size_delta);
+  const gfx::ImageSkia resized_image =
+      icon.IsVectorIcon()
+          ? ui::ImageModel::FromVectorIcon(*icon.GetVectorIcon().vector_icon(),
+                                           color_id, icon_size)
+                .Rasterize(&provider)
+          : gfx::ImageSkiaOperations::CreateResizedImage(
+                icon.GetImage().AsImageSkia(),
+                skia::ImageOperations::RESIZE_BEST,
+                gfx::Size(icon_size, icon_size));
+  return ui::ImageModel::FromImageSkia(
+      gfx::ImageSkiaOperations::CreateImageWithRoundRectBackground(
+          gfx::SizeF(kToolbarIconSize, kToolbarIconSize), /*radius=*/0,
+          SK_ColorTRANSPARENT, resized_image));
+}
+
 std::optional<side_panel::customize_chrome::mojom::ActionId>
 MojoActionForChromeAction(actions::ActionId action_id) {
   switch (action_id) {
@@ -94,6 +136,11 @@ MojoActionForChromeAction(actions::ActionId action_id) {
       return side_panel::customize_chrome::mojom::ActionId::kSplitTab;
     case kActionSidePanelShowContextualTasks:
       return side_panel::customize_chrome::mojom::ActionId::kContextualTasks;
+    case kActionTtcToolbar:
+      return side_panel::customize_chrome::mojom::ActionId::kTtc;
+    case kActionSidePanelShowTabsFromOtherDevices:
+      return side_panel::customize_chrome::mojom::ActionId::
+          kShowTabsFromOtherDevices;
     default:
       return std::nullopt;
   }
@@ -110,6 +157,9 @@ std::optional<actions::ActionId> ChromeActionForMojoAction(
       return kActionSidePanelShowReadAnything;
     case side_panel::customize_chrome::mojom::ActionId::kShowReadingList:
       return kActionSidePanelShowReadingList;
+    case side_panel::customize_chrome::mojom::ActionId::
+        kShowTabsFromOtherDevices:
+      return kActionSidePanelShowTabsFromOtherDevices;
     case side_panel::customize_chrome::mojom::ActionId::kShowLensOverlay:
       return kActionSidePanelShowLensOverlayResults;
     case side_panel::customize_chrome::mojom::ActionId::kShowSearchCompanion:
@@ -154,6 +204,8 @@ std::optional<actions::ActionId> ChromeActionForMojoAction(
       return kActionSplitTab;
     case side_panel::customize_chrome::mojom::ActionId::kContextualTasks:
       return kActionSidePanelShowContextualTasks;
+    case side_panel::customize_chrome::mojom::ActionId::kTtc:
+      return kActionTtcToolbar;
     default:
       return std::nullopt;
   }
@@ -185,12 +237,6 @@ CustomizeToolbarHandler::CustomizeToolbarHandler(
                           base::Unretained(this), kActionForward,
                           prefs::kShowForwardButton));
   pref_change_registrar_.Add(
-      prefs::kPinContextualTaskButton,
-      base::BindRepeating(&CustomizeToolbarHandler::OnActionPinnedChanged,
-                          base::Unretained(this),
-                          kActionSidePanelShowContextualTasks,
-                          prefs::kPinContextualTaskButton));
-  pref_change_registrar_.Add(
       prefs::kPinSplitTabButton,
       base::BindRepeating(&CustomizeToolbarHandler::OnActionPinnedChanged,
                           base::Unretained(this), kActionSplitTab,
@@ -221,8 +267,11 @@ void CustomizeToolbarHandler::ListActions(ListActionsCallback callback) {
       prefs()->GetBoolean(prefs::kShowHomeButton), false,
       side_panel::customize_chrome::mojom::CategoryId::kNavigation,
       GURL(webui::EncodePNGAndMakeDataURI(
-          ui::ImageModel::FromVectorIcon(kNavigateHomeChromeRefreshIcon,
-                                         icon_color_id)
+          ui::ImageModel::FromVectorIcon(
+              features::IsRoundedIconsEnabled()
+                  ? kHomeIcon
+                  : kNavigateHomeChromeRefreshOldIcon,
+              icon_color_id)
               .Rasterize(&provider),
           scale_factor)));
 
@@ -233,7 +282,10 @@ void CustomizeToolbarHandler::ListActions(ListActionsCallback callback) {
       side_panel::customize_chrome::mojom::CategoryId::kNavigation,
       GURL(webui::EncodePNGAndMakeDataURI(
           ui::ImageModel::FromVectorIcon(
-              vector_icons::kForwardArrowChromeRefreshIcon, icon_color_id)
+              features::IsRoundedIconsEnabled()
+                  ? vector_icons::kArrowForwardIcon
+                  : vector_icons::kForwardArrowChromeRefreshOldIcon,
+              icon_color_id)
               .Rasterize(&provider),
           scale_factor)));
 
@@ -246,42 +298,21 @@ void CustomizeToolbarHandler::ListActions(ListActionsCallback callback) {
       prefs()->GetBoolean(prefs::kPinSplitTabButton), false,
       side_panel::customize_chrome::mojom::CategoryId::kNavigation,
       GURL(webui::EncodePNGAndMakeDataURI(
-          ui::ImageModel::FromVectorIcon(kSplitSceneIcon, icon_color_id)
+          ui::ImageModel::FromVectorIcon(features::IsRoundedIconsEnabled()
+                                             ? kSplitSceneIcon
+                                             : kSplitSceneOldIcon,
+                                         icon_color_id)
               .Rasterize(&provider),
           scale_factor)));
 
   actions.push_back(std::move(split_tab_action));
-
-  if (base::FeatureList::IsEnabled(contextual_tasks::kContextualTasks) &&
-      (contextual_tasks::kShowEntryPoint.Get() ==
-       contextual_tasks::EntryPointOption::kToolbarPermanent)) {
-    PrefService* const pref_service = bwi->GetProfile()->GetPrefs();
-    const gfx::VectorIcon& contextual_tasks_icon =
-        pref_service->GetBoolean(prefs::kSidePanelHorizontalAlignment)
-            ? kDockToRightSparkIcon
-            : kDockToLeftSparkIcon;
-    auto contextual_task_action =
-        side_panel::customize_chrome::mojom::Action::New(
-            MojoActionForChromeAction(kActionSidePanelShowContextualTasks)
-                .value(),
-            base::UTF16ToUTF8(l10n_util::GetStringUTF16(
-                IDS_CONTEXTUAL_TASKS_CONTEXTUAL_TASKS_TITLE)),
-            prefs()->GetBoolean(prefs::kPinContextualTaskButton), false,
-            side_panel::customize_chrome::mojom::CategoryId::kNavigation,
-            GURL(webui::EncodePNGAndMakeDataURI(
-                ui::ImageModel::FromVectorIcon(contextual_tasks_icon,
-                                               icon_color_id)
-                    .Rasterize(&provider),
-                scale_factor)));
-    actions.push_back(std::move(contextual_task_action));
-  }
 
   const auto add_action =
       [&actions, this, &provider, scale_factor, bwi](
           actions::ActionId id,
           side_panel::customize_chrome::mojom::CategoryId category) {
         actions::ActionItem* const scope_action =
-            bwi->GetActions()->root_action_item();
+            BrowserActions::From(bwi)->root_action_item();
         actions::ActionItem* const action_item =
             actions::ActionManager::Get().FindAction(id, scope_action);
         if (!action_item || !action_item->GetVisible()) {
@@ -307,16 +338,22 @@ void CustomizeToolbarHandler::ListActions(ListActionsCallback callback) {
         }
 
         // If the icon is a vector icon, recolor it to match the spec.
-        // Non-vector icons cannot be recolored, but there aren't any of those
-        // currently anyways.
+        // Non-vector icons cannot be recolored.
         const ui::ImageModel& original_icon = action_item->GetImage();
-        const ui::ImageModel recolored_icon =
-            original_icon.IsVectorIcon()
-                ? ui::ImageModel::FromVectorIcon(
-                      *(action_item->GetImage().GetVectorIcon().vector_icon()),
-                      icon_color_id,
-                      action_item->GetImage().GetVectorIcon().icon_size())
-                : original_icon;
+        const int icon_size_delta =
+            action_item->GetProperty(chrome::kActionItemIconSizeDeltaKey);
+        ui::ImageModel recolored_icon;
+        if (icon_size_delta < 0 &&
+            (original_icon.IsVectorIcon() || original_icon.IsImage())) {
+          recolored_icon = CreatePaddedIcon(original_icon, icon_size_delta,
+                                            icon_color_id, provider);
+        } else if (original_icon.IsVectorIcon()) {
+          recolored_icon = ui::ImageModel::FromVectorIcon(
+              *original_icon.GetVectorIcon().vector_icon(), icon_color_id,
+              original_icon.GetVectorIcon().icon_size());
+        } else {
+          recolored_icon = original_icon;
+        }
 
         bool has_enterprise_controlled_pinned_state =
             action_item->GetProperty(actions::kActionItemPinnableKey) ==
@@ -344,6 +381,8 @@ void CustomizeToolbarHandler::ListActions(ListActionsCallback callback) {
              side_panel::customize_chrome::mojom::CategoryId::kYourChrome);
   add_action(kActionSidePanelShowReadingList,
              side_panel::customize_chrome::mojom::CategoryId::kYourChrome);
+  add_action(kActionSidePanelShowTabsFromOtherDevices,
+             side_panel::customize_chrome::mojom::CategoryId::kYourChrome);
   add_action(kActionSidePanelShowHistoryCluster,
              side_panel::customize_chrome::mojom::CategoryId::kYourChrome);
   add_action(kActionShowDownloads,
@@ -351,12 +390,14 @@ void CustomizeToolbarHandler::ListActions(ListActionsCallback callback) {
   add_action(kActionClearBrowsingData,
              side_panel::customize_chrome::mojom::CategoryId::kYourChrome);
 
-  if (!base::FeatureList::IsEnabled(tabs::kHorizontalTabStripComboButton) &&
-      features::HasTabSearchToolbarButton()) {
-    add_action(kActionTabSearch,
+  add_action(kActionPrint,
+             side_panel::customize_chrome::mojom::CategoryId::kTools);
+  if (base::FeatureList::IsEnabled(
+          contextual_tasks::kEnableContextualTasksPinButtonInToolbar)) {
+    add_action(kActionSidePanelShowContextualTasks,
                side_panel::customize_chrome::mojom::CategoryId::kTools);
   }
-  add_action(kActionPrint,
+  add_action(kActionTtcToolbar,
              side_panel::customize_chrome::mojom::CategoryId::kTools);
   add_action(kActionSidePanelShowLensOverlayResults,
              side_panel::customize_chrome::mojom::CategoryId::kTools);
@@ -418,9 +459,6 @@ void CustomizeToolbarHandler::PinAction(
       break;
     case kActionForward:
       prefs()->SetBoolean(prefs::kShowForwardButton, pin);
-      break;
-    case kActionSidePanelShowContextualTasks:
-      prefs()->SetBoolean(prefs::kPinContextualTaskButton, pin);
       break;
     case kActionSplitTab:
       prefs()->SetBoolean(prefs::kPinSplitTabButton, pin);

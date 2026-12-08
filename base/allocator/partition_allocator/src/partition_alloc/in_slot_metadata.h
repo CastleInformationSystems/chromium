@@ -6,6 +6,7 @@
 #define PARTITION_ALLOC_IN_SLOT_METADATA_H_
 
 #include <atomic>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -19,10 +20,15 @@
 #include "partition_alloc/partition_alloc_base/immediate_crash.h"
 #include "partition_alloc/partition_alloc_check.h"
 #include "partition_alloc/partition_alloc_config.h"
-#include "partition_alloc/partition_alloc_constants.h"
 #include "partition_alloc/partition_alloc_forward.h"
+#include "partition_alloc/partition_alloc_public_constants.h"
+#include "partition_alloc/slot_address_and_size.h"
 #include "partition_alloc/slot_start.h"
 #include "partition_alloc/tagging.h"
+
+#if PA_BUILDFLAG(IS_APPLE)
+#include "partition_alloc/partition_alloc_base/bits.h"
+#endif
 
 namespace partition_alloc::internal {
 
@@ -82,9 +88,18 @@ class PA_COMPONENT_EXPORT(PARTITION_ALLOC) InSlotMetadata {
   //                                 `ReleaseFromAllocator()`, and if not we
   //                                 have a double-free.
   //
-  // 1-30   ptr_count              Number of raw_ptr<T>.
+  // 1-29   ptr_count              Number of raw_ptr<T>.
   //                               - Increased in Acquire()
   //                               - Decreased in Release()
+  //
+  // 30     has_smuggled_size      Whether or not the allocation size originally
+  //                               requested by caller is available at the end
+  //                               of the slot's usable size. This is "smuggled"
+  //                               in on allocation. Used by Checked Span: see
+  //                               https://crbug.com/484171909.
+  //                               N.b. this is distinct from the
+  //                               `requested_size_` member, used in a different
+  //                               build config.
   //
   // 31     request_quarantine     When set, PA will quarantine the memory in
   //                               Scheduler-Loop quarantine.
@@ -97,8 +112,9 @@ class PA_COMPONENT_EXPORT(PARTITION_ALLOC) InSlotMetadata {
   // bits   name                   description
   // -----  ---------------------  ----------------------------------------
   // 0      is_allocated
-  // 1-31   ptr_count
+  // 1-30   ptr_count
   //
+  // 31     has_smuggled_size
   // 32     dangling_detected      A dangling raw_ptr<> has been detected.
   // 33     request_quarantine
   //
@@ -121,10 +137,11 @@ class PA_COMPONENT_EXPORT(PARTITION_ALLOC) InSlotMetadata {
   using CountType = uint32_t;
   static constexpr CountType kMemoryHeldByAllocatorBit =
       BitField<CountType>::Bit(0);
-  static constexpr CountType kPtrCountMask = BitField<CountType>::Mask(1, 30);
+  static constexpr CountType kPtrCountMask = BitField<CountType>::Mask(1, 29);
   // The most significant bit of the refcount is reserved to prevent races with
   // overflow detection.
-  static constexpr CountType kMaxPtrCount = BitField<CountType>::Mask(1, 29);
+  static constexpr CountType kMaxPtrCount = BitField<CountType>::Mask(1, 28);
+  static constexpr CountType kHasSmuggledSizeBit = BitField<CountType>::Bit(30);
   static constexpr CountType kRequestQuarantineBit =
       BitField<CountType>::Bit(31);
   static constexpr CountType kDanglingRawPtrDetectedBit =
@@ -134,10 +151,11 @@ class PA_COMPONENT_EXPORT(PARTITION_ALLOC) InSlotMetadata {
 #else   // !PA_BUILDFLAG(ENABLE_DANGLING_RAW_PTR_CHECKS)
   using CountType = uint64_t;
   static constexpr auto kMemoryHeldByAllocatorBit = BitField<CountType>::Bit(0);
-  static constexpr auto kPtrCountMask = BitField<CountType>::Mask(1, 31);
+  static constexpr auto kPtrCountMask = BitField<CountType>::Mask(1, 30);
   // The most significant bit of the refcount is reserved to prevent races with
   // overflow detection.
-  static constexpr auto kMaxPtrCount = BitField<CountType>::Mask(1, 30);
+  static constexpr auto kMaxPtrCount = BitField<CountType>::Mask(1, 29);
+  static constexpr CountType kHasSmuggledSizeBit = BitField<CountType>::Bit(31);
   static constexpr auto kDanglingRawPtrDetectedBit =
       BitField<CountType>::Bit(32);
   static constexpr CountType kRequestQuarantineBit =
@@ -152,14 +170,20 @@ class PA_COMPONENT_EXPORT(PARTITION_ALLOC) InSlotMetadata {
 
   // Quick check to assert these masks do not overlap.
   static_assert((kMemoryHeldByAllocatorBit + kPtrCountMask +
-                 kUnprotectedPtrCountMask + kDanglingRawPtrDetectedBit +
-                 kRequestQuarantineBit) ==
+                 kUnprotectedPtrCountMask + kHasSmuggledSizeBit +
+                 kDanglingRawPtrDetectedBit + kRequestQuarantineBit) ==
                 std::numeric_limits<CountType>::max());
 
   static constexpr auto kPtrInc =
-      SafeShift<CountType>(1, base::bits::CountrZero(kPtrCountMask));
+      SafeShift<CountType>(1, std::countr_zero(kPtrCountMask));
   static constexpr auto kUnprotectedPtrInc =
-      SafeShift<CountType>(1, base::bits::CountrZero(kUnprotectedPtrCountMask));
+      SafeShift<CountType>(1, std::countr_zero(kUnprotectedPtrCountMask));
+  // Once 2^12 (4096) raw_ptrs (protected or not) are assigned we start reporting
+  // umas of how many we've seen assigned to a single pointer
+  static constexpr CountType kMinTrackedRefCount = 1u << 12;
+
+  PA_ALWAYS_INLINE static InSlotMetadata* From(
+      SlotAddressAndSize slot_and_size);
 
   PA_ALWAYS_INLINE InSlotMetadata();
 
@@ -175,22 +199,14 @@ class PA_COMPONENT_EXPORT(PARTITION_ALLOC) InSlotMetadata {
   // the uint64_t fetch_add on 32bit CPU.
   // https://docs.google.com/document/d/1cSTVDVEE-8l2dXLPcfyN75r6ihMbeiSp1ncL9ae3RZE
   PA_ALWAYS_INLINE void Acquire() {
-    CheckCookieIfSupported();
-
-    CountType old_count = count_.fetch_add(kPtrInc, std::memory_order_relaxed);
-    // Check overflow.
-    PA_CHECK((old_count & kPtrCountMask) != kMaxPtrCount);
+    AcquireCommon<kPtrCountMask, kMaxPtrCount>();
   }
 
   // Similar to |Acquire()|, but for raw_ptr<T, DisableDanglingPtrDetection>
   // instead of raw_ptr<T>.
   PA_ALWAYS_INLINE void AcquireFromUnprotectedPtr() {
 #if PA_BUILDFLAG(ENABLE_DANGLING_RAW_PTR_CHECKS)
-    CheckCookieIfSupported();
-    CountType old_count =
-        count_.fetch_add(kUnprotectedPtrInc, std::memory_order_relaxed);
-    // Check overflow.
-    PA_CHECK((old_count & kUnprotectedPtrCountMask) != kMaxUnprotectedPtrCount);
+    AcquireCommon<kUnprotectedPtrCountMask, kMaxUnprotectedPtrCount>();
 #else
     Acquire();
 #endif
@@ -202,7 +218,7 @@ class PA_COMPONENT_EXPORT(PARTITION_ALLOC) InSlotMetadata {
 
     CountType old_count = count_.fetch_sub(kPtrInc, std::memory_order_release);
     // Check underflow.
-    PA_DCHECK(old_count & kPtrCountMask);
+    PA_CHECK(old_count & kPtrCountMask);
 
 #if PA_BUILDFLAG(ENABLE_DANGLING_RAW_PTR_CHECKS)
     // If a dangling raw_ptr<> was detected, report it.
@@ -225,7 +241,7 @@ class PA_COMPONENT_EXPORT(PARTITION_ALLOC) InSlotMetadata {
     CountType old_count =
         count_.fetch_sub(kUnprotectedPtrInc, std::memory_order_release);
     // Check underflow.
-    PA_DCHECK(old_count & kUnprotectedPtrCountMask);
+    PA_CHECK(old_count & kUnprotectedPtrCountMask);
 
     return ReleaseCommon(old_count - kUnprotectedPtrInc);
 #else
@@ -295,6 +311,11 @@ class PA_COMPONENT_EXPORT(PARTITION_ALLOC) InSlotMetadata {
     return alive;
   }
 
+  PA_ALWAYS_INLINE bool HasNonZeroRefs() {
+    static constexpr CountType mask = kPtrCountMask | kUnprotectedPtrCountMask;
+    return (count_.load(std::memory_order_acquire) & mask) != 0;
+  }
+
   // Assertion to allocation which ought to be alive.
   PA_ALWAYS_INLINE void EnsureAlive(UntaggedSlotStart slot_start,
                                     SlotSpanMetadata* slot_span) {
@@ -354,12 +375,46 @@ class PA_COMPONENT_EXPORT(PARTITION_ALLOC) InSlotMetadata {
   PA_ALWAYS_INLINE uint32_t requested_size() const { return requested_size_; }
 #endif  // PA_CONFIG(IN_SLOT_METADATA_STORE_REQUESTED_SIZE)
 
+#if PA_BUILDFLAG(CHECKED_SPAN_HAS_METADATA_SUPPORT)
+  // All of these methods can be `memory_order_relaxed`:
+  // `Set...()` and `Clear...()` are only called on (re)allocation,
+  // which is understood to be thread-unsafe.
+  //
+  // `IsSmuggledSizeAvailable()` racing with the other methods would
+  // imply that the caller is minting a Checked Span _while reallocating
+  // the underlying data_. We don't attempt to defend against such
+  // undefined behavior.
+  PA_ALWAYS_INLINE void SetHasSmuggledSizeBit() {
+    count_.fetch_or(kHasSmuggledSizeBit, std::memory_order_relaxed);
+  }
+  PA_ALWAYS_INLINE void ClearHasSmuggledSizeBit() {
+    count_.fetch_and(~kHasSmuggledSizeBit, std::memory_order_relaxed);
+  }
+  PA_ALWAYS_INLINE bool IsSmuggledSizeAvailable() const {
+    return count_.load(std::memory_order_relaxed) & kHasSmuggledSizeBit;
+  }
+#endif  // PA_BUILDFLAG(CHECKED_SPAN_HAS_METADATA_SUPPORT)
+
   // The function here is called right before crashing with
   // `DoubleFreeOrCorruptionDetected()`. We provide an address for the slot
   // start to the function, and it may use that for debugging purpose.
   static void SetCorruptionDetectedFn(void (*fn)(uintptr_t));
 
+  // `memory_order_relaxed` is sufficient because `max_ref_count_` is a
+  // standalone metric counter and no other memory accesses are synchronized
+  // through it.
+  static uint32_t GetMaxRefCountForReporting() {
+    return max_ref_count_.load(std::memory_order_relaxed);
+  }
+  static void ResetMaxRefCountForTesting() {
+    max_ref_count_.store(0, std::memory_order_relaxed);
+  }
+
  private:
+  friend class PartitionAllocTest;
+
+  PA_NOINLINE static void UpdateMaxRefCountSlow(uint32_t ref_count);
+
   // If there are some dangling raw_ptr<>. Turn on the error flag, and
   // emit the `DanglingPtrDetected` once to embedders.
   PA_ALWAYS_INLINE void CheckDanglingPointersOnFree(CountType count) {
@@ -389,6 +444,38 @@ class PA_COMPONENT_EXPORT(PARTITION_ALLOC) InSlotMetadata {
     partition_alloc::internal::DanglingRawPtrDetected(
         reinterpret_cast<uintptr_t>(this));
 #endif  // PA_BUILDFLAG(ENABLE_DANGLING_RAW_PTR_CHECKS)
+  }
+
+  // The common parts shared by Acquire() and AcquireFromUnprotectedPtr().
+  template <CountType kCountMask, CountType kMaxCount>
+  PA_ALWAYS_INLINE void AcquireCommon() {
+    static constexpr auto kCountShift = std::countr_zero(kCountMask);
+    // kInc is a value of 1 shifted up to where the count's bits are.
+    // We need to multiply by kInc to ensure we compare nicely with the
+    // masked read of the ref count.
+    static constexpr auto kInc = SafeShift<CountType>(1, kCountShift);
+
+    CheckCookieIfSupported();
+
+    CountType old_count = count_.fetch_add(kInc, std::memory_order_relaxed);
+    // Should not allow refcount++ once refcount == 0 and
+    // !kMemoryHeldByAllocator.
+    PA_CHECK((old_count & (kMemoryHeldByAllocatorBit | kPtrCountMask |
+                           kUnprotectedPtrCountMask)) != 0);
+    CountType old_masked_count = old_count & kCountMask;
+    if (old_masked_count >= (kMinTrackedRefCount - 1) * kInc) [[unlikely]] {
+      // Check overflow before adding `kInc` (which could wrap around if the
+      // count is at the max).
+      // IMPORTANT: Use `< kMaxCount` (not `!= kMaxCount`) so that concurrent
+      // threads that `fetch_add` past `kMaxCount` also crash immediately
+      // (see crbug.com/577445653).
+      PA_CHECK(old_masked_count < kMaxCount);
+      CountType new_masked_count = old_masked_count + kInc;
+      if (std::has_single_bit(new_masked_count)) [[unlikely]] {
+        UpdateMaxRefCountSlow(
+            static_cast<uint32_t>(new_masked_count >> kCountShift));
+      }
+    }
   }
 
   // The common parts shared by Release() and ReleaseFromUnprotectedPtr().
@@ -448,6 +535,8 @@ class PA_COMPONENT_EXPORT(PARTITION_ALLOC) InSlotMetadata {
       CountType count,
       UntaggedSlotStart slot_start,
       SlotSpanMetadata*);
+
+  static std::atomic<uint32_t> max_ref_count_;
 
   // Note that in free slots, this is overwritten by encoded freelist
   // pointer(s). The way the pointers are encoded on 64-bit little-endian
@@ -521,8 +610,8 @@ GetInSlotMetadataIndexMultiplierShift() {
   return SystemPageShift() * 2 - kSuperPageShift - kInSlotMetadataSizeShift;
 }
 
-PA_ALWAYS_INLINE InSlotMetadata* InSlotMetadataPointer(uintptr_t slot_start,
-                                                       size_t slot_size) {
+PA_ALWAYS_INLINE InSlotMetadata* InSlotMetadata::From(
+    SlotAddressAndSize slot_and_size) {
   // In-slot metadata is typically put at the end of the slot. However, there
   // are a handful of issues that need to be considered:
   // 1. GWP-ASan uses 2-page slots and wants the 2nd page to be inaccissable, so
@@ -538,6 +627,8 @@ PA_ALWAYS_INLINE InSlotMetadata* InSlotMetadataPointer(uintptr_t slot_start,
   // the InSlotMetadata object out-of-line in this case, specifically in a
   // special table after the super page metadata (see InSlotMetadataTable in
   // partition_alloc_constants.h).
+  uintptr_t slot_start = slot_and_size.slot_start.value();
+  size_t slot_size = slot_and_size.size;
   if (slot_start & SystemPageOffsetMask()) [[likely]] {
     uintptr_t refcount_address =
         slot_start + slot_size - sizeof(InSlotMetadata);

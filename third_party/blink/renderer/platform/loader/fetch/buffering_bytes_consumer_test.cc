@@ -4,6 +4,7 @@
 
 #include "third_party/blink/renderer/platform/loader/fetch/buffering_bytes_consumer.h"
 
+#include "base/numerics/safe_conversions.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/task_environment.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -229,7 +230,7 @@ TEST_F(BufferingBytesConsumerTest, DrainAsDataPipeFailsWithoutDelay) {
   auto* bytes_consumer = BufferingBytesConsumer::Create(data_pipe_consumer);
 
   EXPECT_EQ(PublicState::kReadableOrWaiting, bytes_consumer->GetPublicState());
-  auto pipe = bytes_consumer->DrainAsDataPipe();
+  auto pipe = bytes_consumer->DrainAsDataPipe(nullptr);
   EXPECT_FALSE(pipe.is_valid());
 }
 
@@ -245,7 +246,7 @@ TEST_F(BufferingBytesConsumerTest, DrainAsDataPipeSucceedsWithDelay) {
       data_pipe_consumer, scheduler::GetSingleThreadTaskRunnerForTesting());
 
   EXPECT_EQ(PublicState::kReadableOrWaiting, bytes_consumer->GetPublicState());
-  auto drained_consumer_handle = bytes_consumer->DrainAsDataPipe();
+  auto drained_consumer_handle = bytes_consumer->DrainAsDataPipe(nullptr);
   EXPECT_TRUE(drained_consumer_handle.is_valid());
 }
 
@@ -263,7 +264,7 @@ TEST_F(BufferingBytesConsumerTest, DrainAsDataPipeFailsWithExpiredDelay) {
   task_environment_.FastForwardBy(base::Milliseconds(51));
 
   EXPECT_EQ(PublicState::kReadableOrWaiting, bytes_consumer->GetPublicState());
-  auto drained_consumer_handle = bytes_consumer->DrainAsDataPipe();
+  auto drained_consumer_handle = bytes_consumer->DrainAsDataPipe(nullptr);
   EXPECT_FALSE(drained_consumer_handle.is_valid());
 }
 
@@ -291,7 +292,7 @@ class BufferingBytesConsumerMaxBytesTest
   // `ChunkSize()`.
   void FillReplayingBytesConsumer() {
     CHECK_EQ(TotalSize() % ChunkSize(), 0u);
-    Vector<char> chunk(ChunkSize(), 'a');
+    Vector<char> chunk(base::checked_cast<wtf_size_t>(ChunkSize()), 'a');
     for (size_t size = 0; size < TotalSize(); size += ChunkSize()) {
       replaying_bytes_consumer_->Add(Command(Command::kData, chunk));
     }

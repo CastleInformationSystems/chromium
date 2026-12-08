@@ -10,7 +10,6 @@
 <translation id="1022628058306505708">Earth Flow</translation>
 <translation id="102432830749687801">Se till att använda appen Innehållsöverföring från Google för att flytta data från ditt skolkonto till ditt personliga konto innan du förlorar åtkomsten.</translation>
 <translation id="1026212596705997935">Kortkommandot används för <ph name="CONFLICT_ACCEL_NAME" />. Tryck på ett nytt kortkommando. Tryck på det befintliga kortkommandot igen om du vill ersätta det.</translation>
-<translation id="1030856839388844477">Återställ dataanvändning</translation>
 <translation id="1047095725494118091">Nedladdningen misslyckades. Försök igen eller starta om din <ph name="DEVICE_TYPE" />.</translation>
 <translation id="1047458377670401304"><ph name="CPU_NAME" /> (<ph name="THREAD_COUNT" /> trådar, <ph name="CPU_MAX_CLOCK_SPEED" /> GHz)</translation>
 <translation id="1047773237499189053">Det finns en ny funktion. Tryck på uppåtpilen om du vill läsa mer.</translation>
@@ -44,7 +43,6 @@
 <translation id="1155154308031262006">Ange en prompt</translation>
 <translation id="115705039208660697">ananaser</translation>
 <translation id="1164939766849482256">Morgon till kväll-skärmsläckare</translation>
-<translation id="1167755866710282443">Öppna menyn för att anpassa tangenter. Flytta menyn genom att trycka och dra.</translation>
 <translation id="1171349345463658120">sandig lagun</translation>
 <translation id="1174073918202301297">Genvägen har lagts till</translation>
 <translation id="11743817593307477">Flytta kontrollen till önskad spelåtgärd med piltangenterna. Placera kontrollen med returtangenten. Avbryt med Esc-tangenten.</translation>
@@ -82,7 +80,6 @@
 <translation id="1308754910631152188">Uppdaterar (<ph name="PERCENTAGE_VALUE" /> % klart)</translation>
 <translation id="1309341072016605398"><ph name="MINUTES" /> minuter</translation>
 <translation id="1310380015393971138">Det finns inget tillgängligt <ph name="NETWORK_NAME" />-nätverk</translation>
-<translation id="131421566576084655">Inget datum för senaste dataåterställning är tillgängligt</translation>
 <translation id="1314565355471455267">Android VPN</translation>
 <translation id="131461803491198646">Hemnätverk, ingen roaming</translation>
 <translation id="1327977588028644528">Gateway</translation>
@@ -114,10 +111,8 @@
 <translation id="1422912431241997307">Titeln har redigerats</translation>
 <translation id="1423591390236870726"><ph name="KEY_NAME" /> har inte tryckts ned</translation>
 <translation id="1432110487435300883">Om du vill ha ett ungefärligt resultat dividerar du värdet för <ph name="CATEGORY_TEXT" /> med <ph name="CONVERSION_RATE" /></translation>
-<translation id="1435763214710588005">Dataanvändningen återställs automatiskt den angivna dagen i månaden</translation>
 <translation id="1442433966118452622">Bildkälla</translation>
 <translation id="1446954767133808402">safir</translation>
-<translation id="1449035143498573192">Öppna i Google Sök</translation>
 <translation id="1451536289672181509">Enheten är ett tangentbord.</translation>
 <translation id="1452939186874918380">paraplyn</translation>
 <translation id="145402479967797468">Uppspelningskontroller</translation>
@@ -162,7 +157,6 @@
 <translation id="1604959087182679653">Dölj transkription</translation>
 <translation id="160633243685262989">Förhandsgranska bild</translation>
 <translation id="1611649489706141841">framåt</translation>
-<translation id="1615335640928990664">Dataanvändning sedan <ph name="FRIENDLY_DATE" /></translation>
 <translation id="1618566998877964907">Använd ett tema</translation>
 <translation id="1621067168122174824">Kör laddningstest</translation>
 <translation id="1622402072367425417">lysande bubblor</translation>
@@ -181,7 +175,6 @@
 <translation id="1664796644829245314">Förhandsgranska <ph name="PREVIEW_OBJECT" /></translation>
 <translation id="1668469839109562275">Inbyggt VPN</translation>
 <translation id="1669047024429367828">Synlighet</translation>
-<translation id="1670478569471758522">Mer information om det som är markerat</translation>
 <translation id="1672499492233627739">Videoflöde från webbkameran</translation>
 <translation id="1676557873873341166">Spelar in video</translation>
 <translation id="1684279041537802716">Accentfärg</translation>
@@ -207,14 +200,12 @@
 <translation id="175763766237925754">Bra (<ph name="SIGNAL_STRENGTH" />)</translation>
 <translation id="1758018619400202187">EAP-TLS</translation>
 <translation id="1758459542619182298"><ph name="CONTROL_TYPE" /> <ph name="KEY_LIST" /></translation>
-<translation id="1759842336958782510">Chrome</translation>
 <translation id="1762353673362288306">Nu kan du bara använda lektionsverktyg</translation>
 <translation id="1762483337755424125">Transkription</translation>
 <translation id="1765169783255151332">Byt snabbt tangenter</translation>
 <translation id="1768959921651994223">Autentiseringstyp</translation>
 <translation id="1776228893584526149">Bakgrundston</translation>
 <translation id="1777913922912475695">bro</translation>
-<translation id="1782199038061388045">Översätt</translation>
 <translation id="1788485524395674731">Den här appen hanteras av administratören</translation>
 <translation id="1792647875738159689">Skanningen avbryts</translation>
 <translation id="1801418420130173017">Inaktivera mörkt tema</translation>
@@ -273,7 +264,6 @@
 <translation id="200669432486043882">Ersätt fil</translation>
 <translation id="2006864819935886708">Anslutning</translation>
 <translation id="2008685064673031089">Primtalssökning</translation>
-<translation id="2011174342667534258">SDK-version:</translation>
 <translation id="2016697457005847575">Testa felsökningsstegen</translation>
 <translation id="202500043506723828">EID</translation>
 <translation id="2045814230297767491">bestick</translation>
@@ -315,7 +305,6 @@
 <translation id="2203272733515928691">varm källa</translation>
 <translation id="2203642483788377106">en klippa</translation>
 <translation id="2208388655216963643">impressionism</translation>
-<translation id="2209788852729124853">Återställ trafikräknare</translation>
 <translation id="2212733584906323460">Namnmatchning</translation>
 <translation id="2215920961700443347">Inget internet. Anslut till internet och försök igen.</translation>
 <translation id="2217935453350629363">Nuvarande hastighet</translation>
@@ -368,7 +357,6 @@
 <translation id="2448312741937722512">Typ</translation>
 <translation id="2448857983905133469">Lektionsverktyg</translation>
 <translation id="2468124392950503650">Välj en prompt för att skapa eller läs <ph name="BEGIN_LINK_PROMPTING_GUIDE" />promptguiden<ph name="END_LINK_PROMPTING_GUIDE" /></translation>
-<translation id="2472215337771558851">Använd Hjälp mig skriva för att skapa ett utkast eller finjustera befintligt arbete (med hjälp av Google AI)</translation>
 <translation id="2475982808118771221">Det uppstod ett fel</translation>
 <translation id="2480572840229215612">krabbor</translation>
 <translation id="248546197012830854">Enheten är offline. Anslut till ett wifi-nätverk för att se hjälpinnehåll.</translation>
@@ -405,6 +393,7 @@
 <translation id="2618015542787108131">en sanddyn</translation>
 <translation id="2619761439309613843">Daglig uppdatering</translation>
 <translation id="2620436844016719705">System</translation>
+<translation id="2626848494898563581">Det gick inte att nå Googles tjänster</translation>
 <translation id="2637303424821734920">AV – <ph name="BEGIN_LINK" />aktivera systemets platsåtkomst<ph name="END_LINK" /> om du vill visa lokalt väder</translation>
 <translation id="2638662041295312666">Inloggningsbild</translation>
 <translation id="2640549051766135490">Detta album har markerats: <ph name="TITLE" /> <ph name="DESC" /></translation>
@@ -508,7 +497,6 @@
 <translation id="3211671540163313381">Tangentmappning: styrkors</translation>
 <translation id="3217462202230355157">Kontrollera att mikrofonen är ansluten eller försök starta om din <ph name="DEVICE_TYPE" /></translation>
 <translation id="3226405216343213872">Söker efter skannrar</translation>
-<translation id="3226657629376379887">Layoutåtgärdsmeny</translation>
 <translation id="3227186760713762082">Dividera värdet för <ph name="CATEGORY_TEXT" /> med <ph name="CONVERSION_RATE" /></translation>
 <translation id="3242622575335502454">digital konst</translation>
 <translation id="3246869037381808805">Utskriftsjobb som är äldre än 1 dagar tas bort</translation>
@@ -523,7 +511,6 @@
 <translation id="3291996639387199448">Nyckelriktning</translation>
 <translation id="3294437725009624529">Gäst</translation>
 <translation id="3303855915957856445">Inga sökresultat hittades</translation>
-<translation id="3305294846493618482">mer</translation>
 <translation id="3310640316857623290">DNS-latensen är avsevärt högre än det godtagbara tröskelvärdet</translation>
 <translation id="3316495615885967552">Nedladdning av modell för sammanfattning och skapande av titlar har slutförts</translation>
 <translation id="3321030238473337787">Uppspelningshastighet</translation>
@@ -561,11 +548,9 @@
 <translation id="346539236881580388">Ta om</translation>
 <translation id="3479552764303398839">Inte nu</translation>
 <translation id="3484914941826596830">Koppla inte från den externa enheten eller stäng av datorn medan firmware uppdateras. Du kan minimera fönstret. Uppdateringen kan ta en stund och din externa enhet kanske inte fungerar under tiden.</translation>
-<translation id="3486220673238053218">definition</translation>
 <translation id="3487866404496702283">Feedback om mahi-funktionen</translation>
 <translation id="3488065109653206955">Delvis aktiverat</translation>
 <translation id="3492882532495507361">Ett <ph name="OFFICE_STYLE" />-kontor med <ph name="OFFICE_COLOR" /> toner</translation>
-<translation id="3493187369049186498">Data mäts av din Chromebook. Resultatet kan skilja sig från leverantörens data.</translation>
 <translation id="3502426834823382181">visa alla appar</translation>
 <translation id="3510890413042482857">Skicka <ph name="BEGIN_LINK1" />data från resultatspårning<ph name="END_LINK1" /></translation>
 <translation id="3517001332549868749">ChromeOS-uppdatering</translation>
@@ -573,7 +558,6 @@
 <translation id="353214771040290298">Klar med redigeringen</translation>
 <translation id="3532980081107202182">Ungefär <ph name="MIN_REMAINING" /> minuter kvar</translation>
 <translation id="3533790840489634638">pool</translation>
-<translation id="3547264467365135390">Formel</translation>
 <translation id="3552832331940389362">en japansk animeringsillustration av en katt som sitter på en fönsterbräda och tittar på regnet en eftermiddag</translation>
 <translation id="3557205324756024651">Lokal identitet (valfritt)</translation>
 <translation id="3565064564551103223">Tillåtna IP-adresser</translation>
@@ -582,6 +566,7 @@
 <translation id="3577473026931028326">Något gick fel. Försök igen.</translation>
 <translation id="357889014807611375">wifi med datapriser</translation>
 <translation id="3583278742022654445">Svag signalstyrka. Testa att gå närmare källan till wifi-signalen.</translation>
+<translation id="3586931643579894722">Dölj detaljerad information</translation>
 <translation id="3588034708467091142">Kontrollera att enheten är ansluten till internet och försök igen.</translation>
 <translation id="3594280220611906414"><ph name="USER_FRIENDLY_APN_NAME" /> är det användarvänliga namnet på <ph name="APN_NAME" />.</translation>
 <translation id="3595596368722241419">Batteriet är fulladdat</translation>
@@ -600,7 +585,6 @@
 <translation id="3634941468757842845">Välj ett tema</translation>
 <translation id="3644695927181369554">Dåligt förslag</translation>
 <translation id="3651050199673793219">Välj en temperaturenhet</translation>
-<translation id="3661106764436337772">Skriv snabbare och med mer självsäkerhet</translation>
 <translation id="3662461537616691585">vinrött och rödbrunt</translation>
 <translation id="3664755900672940272">Exempelpromptarna har blandats</translation>
 <translation id="3668449597372804501">Bakgrund med moln</translation>
@@ -636,7 +620,6 @@
 <translation id="3848280697030027394">mörkare tangentbord</translation>
 <translation id="385051799172605136">Föregående</translation>
 <translation id="3852931845120288955">Titel (A till Ö)</translation>
-<translation id="3858860766373142691">Namn</translation>
 <translation id="3862598938296403232">Beskrivning krävs</translation>
 <translation id="386280020966669610">Inspirera mig</translation>
 <translation id="3864554910039562428">korallrev</translation>
@@ -645,18 +628,15 @@
 <translation id="3866249974567520381">Beskrivning</translation>
 <translation id="3869314628814282185">tyll</translation>
 <translation id="387301095347517405">Antalet gånger som batteriet har laddats hela sin kapacitet</translation>
-<translation id="3877066159641251281">Lyssna på översättningen</translation>
 <translation id="3880601782712134623">Identifiera automatiskt olika röster och ge varje talare en generisk etikett, till exempel Talare 1 och Talare 2</translation>
 <translation id="38811596981744338">Juridiskt problem</translation>
 <translation id="3885327323343477505">Ändra skärmsläckare</translation>
-<translation id="3889914174935857450">Återställ datum</translation>
 <translation id="3889954687526985291">en futuristisk motorcykel gjord av svart papper med neonljus på en mörk bakgrund</translation>
 <translation id="3897092660631435901">Meny</translation>
 <translation id="3902271751020176019">Transkriptionsspråk</translation>
 <translation id="390890062090528082">stjärnklar himmel</translation>
 <translation id="391412459402535266">Det gick inte att testa enheten. Byt till laptopläge för att testa.</translation>
 <translation id="3916998944874125962">ta skärmbild</translation>
-<translation id="3923184630988645767">Dataanvändning</translation>
 <translation id="392943705803418306">Din session i lektionsverktyg har avslutats</translation>
 <translation id="3932043219784172185">Det finns ingen ansluten enhet</translation>
 <translation id="3934185438132762746"><ph name="CONTROL_TYPE" /> har inte tilldelats</translation>
@@ -702,7 +682,6 @@
 <translation id="4126551873361000548">Spola bakåt 10 sekunder</translation>
 <translation id="4128271910628504223">Skriv en prompt, till exempel ”rita en dimmig skog”</translation>
 <translation id="4130035430755296270">Håll muspekaren över för fler layoutalternativ</translation>
-<translation id="4130750466177569591">Jag godkänner</translation>
 <translation id="4131410914670010031">Svartvitt</translation>
 <translation id="4137700675046373159">på lördag</translation>
 <translation id="4139326893730851150">Firmware-uppdateringar</translation>
@@ -861,7 +840,6 @@
 <translation id="4773299976671772492">Har stoppats</translation>
 <translation id="4777310452073659583">Starta om <ph name="DEVICE_TYPE" /> om du vill få en transkription</translation>
 <translation id="4778082030331381943">ametist</translation>
-<translation id="4782311465517282004">Få definitioner, översättningar eller enhetskonverteringar när du högerklickar eller trycker länge på text</translation>
 <translation id="4791000909649665275"><ph name="NUMBER" /> foto</translation>
 <translation id="4793710386569335688">Besök <ph name="BEGIN_LINK" />hjälpcentret<ph name="END_LINK" /> om du vill ha mer hjälp.</translation>
 <translation id="4793756956024303490">Komprimeringsalgoritm</translation>
@@ -942,14 +920,12 @@
 <translation id="5095761549884461003">Koppla bort USB-kabeln från <ph name="DEVICE_NAME" /> och anslut den sedan igen för att fortsätta uppdateringsprocessen</translation>
 <translation id="5099354524039520280">upp</translation>
 <translation id="5107243100836678918">Ett kortkommando utan <ph name="META_KEY" />tangenten kan hamna i konflikt med ett kortkommando för en viss app. Tryck på kortkommandot igen om du vill fortsätta använda det, eller tryck på ett nytt kortkommando med <ph name="KEY" />tangenten. <ph name="LINK_BEGIN" />Läs mer<ph name="LINK_END" /></translation>
-<translation id="5108781503443873320">Liknande:</translation>
 <translation id="5130848777448318809">ponnyer</translation>
 <translation id="5137451382116112100">Helskärm</translation>
 <translation id="5139813694804168398">stör ej</translation>
 <translation id="5140788690559353412">När du förlorar åtkomsten till skolkontot har du inte längre åtkomst till e-post och filer i Google Drive som Gmail, Dokument, Presentationer med mera.</translation>
 <translation id="5142961317498132443">Autentisering</translation>
 <translation id="5144311987923128508">Knappen Bekräfta är nu inaktiverad</translation>
-<translation id="5144887194300568405">Kopiera översättning</translation>
 <translation id="5145081769226915336">Vill du aktivera mörkt läge automatiskt?</translation>
 <translation id="5145331109270917438">Ändringsdatum</translation>
 <translation id="5154917547274118687">Minne</translation>
@@ -1051,7 +1027,6 @@
 <translation id="5606865426897221650">Tabb</translation>
 <translation id="5612205513582918357">Lektionsverktyg delar din skärm med <ph name="RECEIVER_NAME" /></translation>
 <translation id="5613201299517339763">Du har loggats ut</translation>
-<translation id="5620281292257375798">Endast internt</translation>
 <translation id="5628106863521633649">Tillgängliga språk</translation>
 <translation id="5630438231335788050">bauhaus</translation>
 <translation id="5631759159893697722">abstract</translation>
@@ -1072,7 +1047,6 @@
 <translation id="5703716265115423771">sänk volymen</translation>
 <translation id="5707900041990977207"><ph name="CURRENT_PAGE" /> av <ph name="TOTAL_PAGES" /></translation>
 <translation id="572854785834323605">Redigeringsknapp för <ph name="SHORTCUT_DESCRIPTION" />.</translation>
-<translation id="5736820754189340309">Dataanvändningen har återställts</translation>
 <translation id="574392208103952083">Medelstark</translation>
 <translation id="5744175046705638478">Översätt <ph name="QUERY" /></translation>
 <translation id="5757187557809630523">nästa spår</translation>
@@ -1121,11 +1095,9 @@
 <translation id="5942727615796467094">Administratören för <ph name="MANAGER" /> har angett när denna <ph name="DEVICE_TYPE" /> kan användas</translation>
 <translation id="594552776027197022">Generera slumpmässigt nyckelpar</translation>
 <translation id="5946538341867151940">Du är inte ansluten än. Om din mobiloperatör rekommenderar en anpassad APN anger du APN-uppgifterna genom att välja + Ny APN</translation>
-<translation id="5947266287934282605">Om den sista dagen i månaden infaller före den här dagen återställs data den sista dagen i månaden</translation>
 <translation id="5948460390109837040">hundar</translation>
 <translation id="594989847980441553">Välj Skapa för att skapa en bild med AI.
         Alla skapade bilder visas automatiskt här.</translation>
-<translation id="5972388717451707488">Update Engine</translation>
 <translation id="5972801171078377748">Visa inte igen</translation>
 <translation id="5975130252842127517">korallfärgad</translation>
 <translation id="5982621672636444458">Sorteringsalternativ</translation>
@@ -1134,7 +1106,6 @@
 <translation id="6016750809509395299">Genererade titlar:</translation>
 <translation id="6017514345406065928">Grön</translation>
 <translation id="6019566113895157499">Kortkommandon</translation>
-<translation id="6034694447310538551">Aktivera automatisk månadsåterställning</translation>
 <translation id="6037291330010597344">Skannerns dokumentmatare är tom. Fyll på med dokument och försök igen.</translation>
 <translation id="6040143037577758943">Stäng</translation>
 <translation id="6040852767465482106">Anonym identitet</translation>
@@ -1167,6 +1138,7 @@
 <translation id="6136285399872347291">backsteg</translation>
 <translation id="6137614725462089991">cyberpunk</translation>
 <translation id="6137767437444130246">Användarcertifikat</translation>
+<translation id="6140948187512243695">Visa detaljerad information</translation>
 <translation id="6146993107019042706">Slutför genom att ange det nya lösenordet</translation>
 <translation id="6147514244879357420">PNG</translation>
 <translation id="6149015141270619212">Det går inte att ansluta till internet</translation>
@@ -1187,10 +1159,10 @@
 <translation id="6234024205316847054">Visa grunddrag</translation>
 <translation id="6243280677745499710">Nuvarande</translation>
 <translation id="6250316632541035980">bacon och ägg</translation>
+<translation id="6262413940100821797">en okänd mottagare</translation>
 <translation id="6265268291107409527">Tangenten <ph name="KEYS" /> har valts. <ph name="ASSIGN_INSTRUCTION" /></translation>
 <translation id="6275224645089671689">Högerpiltangenten</translation>
 <translation id="6278428485366576908">Tema</translation>
-<translation id="6280912520669706465">ARC</translation>
 <translation id="6281936070694347328">Definiera <ph name="QUERY" /></translation>
 <translation id="6283581480003247988">blått och lila</translation>
 <translation id="6284632978374966585">Aktivera mörkt tema</translation>
@@ -1392,7 +1364,6 @@
 <translation id="7117228822971127758">Försök igen senare</translation>
 <translation id="7118522231018231199">Välj endast APN:er som tillhandahålls av mobiloperatören eller administratören. När du väljer en APN inaktiveras eventuella anpassade APN:er. Ogiltiga APN:er kan störa mobilanslutningen.</translation>
 <translation id="7119389851461848805">strömbrytare</translation>
-<translation id="7129287270910503851">Dataanvändningen återställs varje månad på denna dag</translation>
 <translation id="7130438335435247835">Åtkomstpunktens namn (APN)</translation>
 <translation id="7134436342991564651">{0,plural, =1{Namnserver}other{Namnservrar}}</translation>
 <translation id="7135814714616751706">Sök efter kortkommando</translation>
@@ -1412,15 +1383,13 @@
 <translation id="7177485034254901881">Denna <ph name="DEVICE_TYPE" /> hanteras av <ph name="MANAGER" />. Administratörer kan fjärrkonfigurera enheten.</translation>
 <translation id="7180611975245234373">Uppdatera</translation>
 <translation id="7180865173735832675">Anpassa</translation>
-<translation id="7184043045742675738">Klicka på valfri tangent för att anpassa knappen. Flytta tangenten med musen eller piltangenterna.</translation>
 <translation id="7187669805838282391">på onsdag</translation>
 <translation id="7205318498545665455">Välj mikrofon</translation>
-<translation id="7206979415662233817">Användarvillkor</translation>
 <translation id="7210635925306941239">cyan</translation>
 <translation id="7212547870105584639">Hantera APN-inställningar för nätverket. APN upprättar en anslutning mellan ett mobilnätverk och internet. <ph name="BEGIN_LINK_LEARN_MORE" />Läs mer<ph name="END_LINK_LEARN_MORE" /></translation>
 <translation id="7212734716605298123">Firmware-uppdateringar för externa enheter</translation>
 <translation id="7216409898977639127">Mobiloperatör</translation>
-<translation id="7221869452894271364">Hämta sidan igen</translation>
+<translation id="7221869452894271364">Läs in sidan igen</translation>
 <translation id="7223952304612664117">Detta gör att systemtjänster kan använda Platsangivelsens exakthet för att fastställa din plats. Platsangivelsens exakthet använder information om trådlösa signaler och sensorer för att beräkna enhetens plats.</translation>
 <translation id="7233782086689993269">Genvägen har återställts</translation>
 <translation id="723419678599947502">Skapa en titel med Google AI</translation>
@@ -1446,11 +1415,6 @@
 <translation id="7319430975418800333">A3</translation>
 <translation id="7321055305895875150">grönt och blågrönt</translation>
 <translation id="7328475450575141167">papegojblomma</translation>
-<translation id="7331297744262591636">Du måste ha fyllt 18 år och godkänna att användningen av AI-bakgrunder omfattas av <ph name="GOOGLE_TERMS_OF_SERVICE_LINK" />Googles användarvillkor<ph name="END_LINK_GOOGLE_TERMS_OF_SERVICE" /> och de <ph name="BEGIN_LINK_GEN_AI_TERMS_OF_SERVICE" />ytterligare användarvillkoren för generativ AI<ph name="END_LINK_GEN_AI_TERMS_OF_SERVICE" />.
-          <ph name="LINE_BREAK" />
-          <ph name="LINE_BREAK" />
-          Du kan bara skapa bakgrunder med AI för personligt och icke-kommersiellt bruk. När du ber om hjälp med bakgrunder skickas text till Googles AI-servrar för att generera bakgrundsförslag i enlighet med <ph name="BEGIN_LINK_GOOGLE_PRIVACY_POLICY" />Googles integritetspolicy<ph name="END_LINK_GOOGLE_PRIVACY_POLICY" />. <ph name="BEGIN_LINK_LEARN_MORE" />Läs mer<ph name="END_LINK_LEARN_MORE" /></translation>
-<translation id="7343581795491695942"><ph name="QUERY_TEXT" />: <ph name="RESULT_TEXT" />. Om du trycker på Sök och blanksteg visas resultatet på Google Sök.</translation>
 <translation id="7343649194310845056">Nätverksenheter</translation>
 <translation id="7344788170842919262">jordiska</translation>
 <translation id="7346768383111016081">Ställ in kontroller i spelåtgärder för att spela med tangentbordet</translation>
@@ -1468,7 +1432,6 @@ Ladda ned transkriptionsmodellen (upp till 100 MB) för att få transkriptioner
 <translation id="7397270852490618635">Inaktivera ljust tema</translation>
 <translation id="7401543881546089382">Ta bort genväg</translation>
 <translation id="7405493795721832710"><ph name="DEVICE_NAME" /> är redo att uppdateras</translation>
-<translation id="741244894080940828">Räkna om</translation>
 <translation id="7415801143053185905">Mycket hög HTTS-latens</translation>
 <translation id="7418738250896500352">Det går inte att förenkla med så många ord</translation>
 <translation id="7425037327577270384">Hjälp mig skriva</translation>
@@ -1507,12 +1470,10 @@ Ladda ned transkriptionsmodellen (upp till 100 MB) för att få transkriptioner
 <translation id="7590883480672980941">Inmatningsinställningar</translation>
 <translation id="7595982850646262331"><ph name="TIME_VALUE" /> återstår</translation>
 <translation id="7600430297804876776">Administratören för <ph name="MANAGER" /> har ställt in när denna <ph name="DEVICE_TYPE" /> får användas.</translation>
-<translation id="7613724632293948900">Flytta med musen eller piltangenterna.</translation>
 <translation id="7618216277886673749">Välj <ph name="LANGUAGE_NAME" /></translation>
 <translation id="7618774594543487847">Neutralt</translation>
 <translation id="7620771111601174153">Läs mer i hjälpcentret</translation>
 <translation id="7623327321610992184">OnTask-widget</translation>
-<translation id="763165478673169849">Återställdes senast</translation>
 <translation id="7633068090678117093">Bakgrundsbild</translation>
 <translation id="763873111564339966">indigo</translation>
 <translation id="7648838807254605802">Hög HTTPS-fördröjning</translation>
@@ -1548,7 +1509,6 @@ Ladda ned transkriptionsmodellen (upp till 100 MB) för att få transkriptioner
 <translation id="7802764839223122985">Tangent saknas. <ph name="REASSIGN_INSTRUCTION" /></translation>
 <translation id="780301667611848630">Nej tack</translation>
 <translation id="7805768142964895445">Status</translation>
-<translation id="7811024689617730980">Välj en dag för automatisk återställning mellan 1 och 31</translation>
 <translation id="7813073042185856802">ett berg</translation>
 <translation id="7819857487979277519">PSK (WPA eller RSN)</translation>
 <translation id="7824219488248240180">postimpressionism</translation>
@@ -1624,7 +1584,6 @@ Ladda ned transkriptionsmodellen (upp till 100 MB) för att få transkriptioner
 <translation id="811820734797650957">(Android) Gateway går att pinga</translation>
 <translation id="8129620843620772246"><ph name="TEMPERATURE_C" /> °C</translation>
 <translation id="8131740175452115882">Bekräfta</translation>
-<translation id="8132480444149501833">Begär trafikräknare</translation>
 <translation id="8135609423982943441">Din Chromebook har återställts till säkra standardinställningar. Du kan anpassa ändringarna när du vill i inställningarna.</translation>
 <translation id="8138405288920084977">LTEAdvanced</translation>
 <translation id="8140591278915222789">Skapa din egen</translation>
@@ -1641,6 +1600,7 @@ Ladda ned transkriptionsmodellen (upp till 100 MB) för att få transkriptioner
 <translation id="819278132617411009">Använd Google AI för att bli mer produktiv</translation>
 <translation id="8200772114523450471">Återuppta</translation>
 <translation id="8206859287963243715">Mobil</translation>
+<translation id="8208043093301544621">Hem</translation>
 <translation id="8208861521865154048">Förmåner</translation>
 <translation id="8226628635270268143">Välj favoritfoton och favoritalbum</translation>
 <translation id="8227119283605456246">Bifoga fil</translation>
@@ -1706,7 +1666,6 @@ Ladda ned transkriptionsmodellen (upp till 100 MB) för att få transkriptioner
 <translation id="8483248364096924578">IP-adress</translation>
 <translation id="8491311378305535241">Det gick inte att ansluta till HTTPS-webbplatser från Android-appar genom brandvägg</translation>
 <translation id="8495070016475833911">filt</translation>
-<translation id="8498220429738806196">Trafikräknare</translation>
 <translation id="8503813439785031346">Användarnamn</translation>
 <translation id="8503836310948963452">Bara några minuter kvar …</translation>
 <translation id="8505011850330200833">Gemini-modellen kräver 2 GB lagringsutrymme för att bearbeta transkriptioner och skapa sammanfattningar</translation>
@@ -1714,7 +1673,6 @@ Ladda ned transkriptionsmodellen (upp till 100 MB) för att få transkriptioner
 <translation id="8506394543220680287">täckt av snö</translation>
 <translation id="8508640263392900755">APN-information</translation>
 <translation id="8522687886059337719">Nu har du åtkomst till nya <ph name="BEGIN_LINK_WALLPAPER_SUBPAGE" />bakgrunder<ph name="END_LINK_WALLPAPER_SUBPAGE" /> och <ph name="BEGIN_LINK_SCREENSAVER_SUBPAGE" />skärmsläckare<ph name="END_LINK_SCREENSAVER_SUBPAGE" /></translation>
-<translation id="8528615187455571738">Crosvm</translation>
 <translation id="852896705346853285">tehus</translation>
 <translation id="8531692079895415839">dimmigt</translation>
 <translation id="8538236298648811558">Drivs av Google AI</translation>
@@ -1778,9 +1736,7 @@ Ladda ned transkriptionsmodellen (upp till 100 MB) för att få transkriptioner
 <translation id="885701979325669005">Lagring</translation>
 <translation id="885704831271383379">mörkare tangentbord</translation>
 <translation id="8863170912498892583">Aktivera mörkt tema</translation>
-<translation id="8863888432376731307">Be om en <ph name="INTENT" /> av <ph name="QUERY" /> och annat</translation>
 <translation id="8864415976656252616">Inga innehållsförslag. Visa populärt hjälpinnehåll.</translation>
-<translation id="8868741746785112895">GUID</translation>
 <translation id="8876270629542503161">Enheten är en surfplatta.</translation>
 <translation id="8881098542468797602">Testet lyckades</translation>
 <translation id="8882789155418924367">ugglor</translation>
@@ -1838,11 +1794,8 @@ Ladda ned transkriptionsmodellen (upp till 100 MB) för att få transkriptioner
 <translation id="9073281213608662541">PAP</translation>
 <translation id="9074739597929991885">Bluetooth</translation>
 <translation id="9082718469794970195">Använd den här videon</translation>
-<translation id="9087578468327036362">Rapportera sökfrågan</translation>
 <translation id="9088306295921699330">Nuvarande användning</translation>
 <translation id="9088994563996376283">Förenkla</translation>
-<translation id="9095775724867566971">Pluginvm</translation>
-<translation id="909856219855259344">Mer information om återställningsdatumet</translation>
 <translation id="9100765901046053179">Avancerade inställningar</translation>
 <translation id="910415269708673980">Uppdatera biljetten för <ph name="PRINCIPAL_NAME" /></translation>
 <translation id="9106415115617144481">Skannar sidan <ph name="PAGE_NUMBER" /></translation>
@@ -1871,7 +1824,6 @@ Ladda ned transkriptionsmodellen (upp till 100 MB) för att få transkriptioner
 <translation id="921080052717160800">Bilden har angetts som kamerabakgrund</translation>
 <translation id="9211490828691860325">Alla skrivbord</translation>
 <translation id="9218016617214286986">Visa kända APN:er</translation>
-<translation id="932327136139879170">Startsida</translation>
 <translation id="939519157834106403">SSID</translation>
 <translation id="945522503751344254">Skicka feedback</translation>
 <translation id="950520315903467048">Tangent saknas för <ph name="DIRECTION" />. <ph name="ASSIGN_INSTRUCTION" /></translation>

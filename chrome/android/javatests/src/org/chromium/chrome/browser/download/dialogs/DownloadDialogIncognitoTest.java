@@ -19,26 +19,25 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.mockito.Mockito;
 
 import org.chromium.base.Callback;
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.test.util.CommandLineFlags;
+import org.chromium.base.test.util.Batch;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.download.DuplicateDownloadDialog;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.profiles.OtrProfileId;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
+import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
-import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.components.browser_ui.modaldialog.AppModalPresenter;
 import org.chromium.components.browser_ui.modaldialog.ModalDialogTestUtils;
 import org.chromium.components.browser_ui.modaldialog.ModalDialogView;
 import org.chromium.ui.modaldialog.ModalDialogManager;
+import org.chromium.ui.test.util.MockitoHelper;
 
 /** Test to verify download dialog scenarios. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
+@Batch(Batch.PER_CLASS)
 public class DownloadDialogIncognitoTest {
     private static final long TOTAL_BYTES = 1024L;
     private static final String DOWNLOAD_PATH = "/android/Download";
@@ -48,12 +47,12 @@ public class DownloadDialogIncognitoTest {
     public static final int ICON_ID = R.drawable.btn_close;
 
     @Rule
-    public FreshCtaTransitTestRule mActivityTestRule =
-            ChromeTransitTestRules.freshChromeTabbedActivityRule();
+    public AutoResetCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.fastAutoResetCtaActivityRule();
 
     private ModalDialogManager mModalDialogManager;
 
-    private final Callback<Boolean> mResultCallback = Mockito.mock(Callback.class);
+    private final Callback<Boolean> mResultCallback = MockitoHelper.mockCallback();
 
     @Before
     public void setUpTest() throws Exception {
@@ -182,7 +181,13 @@ public class DownloadDialogIncognitoTest {
                                     TOTAL_BYTES,
                                     DOWNLOAD_DOMAIN,
                                     ICON_ID,
-                                    mResultCallback);
+                                    (result) ->
+                                            mResultCallback.onResult(
+                                                    result
+                                                            == DangerousDownloadDialog
+                                                                    .DangerousDownloadDialogEvent
+                                                                    .DANGEROUS_DOWNLOAD_DIALOG_CONFIRM),
+                                    true);
                 });
     }
 }

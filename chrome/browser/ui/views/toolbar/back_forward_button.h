@@ -8,9 +8,9 @@
 #include "base/memory/raw_ptr.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_button.h"
 #include "ui/base/metadata/metadata_header_macros.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 
-class Browser;
+class BrowserWindowInterface;
 
 class BackForwardButton : public ToolbarButton {
   METADATA_HEADER(BackForwardButton, ToolbarButton)
@@ -20,7 +20,7 @@ class BackForwardButton : public ToolbarButton {
 
   BackForwardButton(Direction direction,
                     PressedCallback callback,
-                    Browser* browser);
+                    BrowserWindowInterface* browser);
   BackForwardButton(const BackForwardButton&) = delete;
   BackForwardButton& operator=(const BackForwardButton&) = delete;
   ~BackForwardButton() override;
@@ -30,19 +30,19 @@ class BackForwardButton : public ToolbarButton {
   void NotifyClick(const ui::Event& event) override;
   void StateChanged(ButtonState old_state) override;
   void OnMouseEntered(const ui::MouseEvent& event) override;
-  bool ShouldShowInkdropAfterIphInteraction() override;
+  bool OnMousePressed(const ui::MouseEvent& event) override;
 
   const std::u16string GetAccessiblePageLoadingMessage();
 
-  const raw_ptr<Browser> browser_;
+  const raw_ptr<BrowserWindowInterface> browser_;
   const Direction direction_;
 
   // Reflects whether any modifiers are down, which would affect which tab would
   // be navigated, at the time of a mouse enter on the back button. This is only
   // for heuristic purposes. Only the modifiers of the actual click determine
   // which tab is navigated.
-  WindowOpenDisposition last_back_assumed_disposition_ =
-      WindowOpenDisposition::CURRENT_TAB;
+  ui::mojom::WindowOpenDisposition last_back_assumed_disposition_ =
+      ui::mojom::WindowOpenDisposition::kCurrentTab;
 };
 
 #endif  // CHROME_BROWSER_UI_VIEWS_TOOLBAR_BACK_FORWARD_BUTTON_H_

@@ -37,6 +37,11 @@ class SerialDeviceEnumeratorAndroid : public SerialDeviceEnumerator {
 
   ~SerialDeviceEnumeratorAndroid() override;
 
+  // Returns whether the OS supports the serial API. The Java-side
+  // ChromeSerialManager implements android.hardware.serial.SerialPortListener,
+  // and so cannot even be loaded when this returns false.
+  static bool IsSupported();
+
   // Must be called once immediately after the constructor.
   void Initialize();
 
@@ -71,6 +76,14 @@ class SerialDeviceEnumeratorAndroid : public SerialDeviceEnumerator {
       jni_zero::ScopedJavaLocalRef<jobject> j_serial_manager);
 
  private:
+  // Methods executed by the sequenced |task_runner_|
+  void OpenPathInternal(const base::FilePath& path,
+                        OpenPathCallback callback,
+                        ErrorCallback error_callback);
+  void OpenPathCallbackInternal(const std::string& port_name, int32_t fd);
+  void ErrorCallbackInternal(const std::string& port_name,
+                             const std::string& error_name,
+                             const std::string& message);
   void AddPortName(const std::string& name, int vendor_id, int product_id);
   void RemovePortName(const std::string& name);
 

@@ -32,24 +32,18 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
   registry->RegisterBooleanPref(
       kShowSearchTools, true, user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
 
-  registry->RegisterBooleanPref(omnibox::kDismissedGeminiIph, false);
-  registry->RegisterBooleanPref(
-      omnibox::kDismissedEnterpriseSearchAggregatorIphPrefName, false);
-  registry->RegisterBooleanPref(
-      omnibox::kDismissedFeaturedEnterpriseSiteSearchIphPrefName, false);
-  registry->RegisterBooleanPref(
-      omnibox::kDismissedHistoryEmbeddingsSettingsPromo, false);
-  registry->RegisterBooleanPref(omnibox::kDismissedHistoryScopePromo, false);
-  registry->RegisterBooleanPref(omnibox::kDismissedHistoryEmbeddingsScopePromo,
+  registry->RegisterBooleanPref(kDismissedGeminiIph, false);
+  registry->RegisterBooleanPref(kDismissedEnterpriseSearchAggregatorIphPrefName,
                                 false);
+  registry->RegisterBooleanPref(
+      kDismissedFeaturedEnterpriseSiteSearchIphPrefName, false);
+  registry->RegisterBooleanPref(kDismissedHistoryScopePromo, false);
   registry->RegisterBooleanPref(kBottomOmniboxEverUsed, false);
 
   registry->RegisterIntegerPref(kShownCountGeminiIph, 0);
   registry->RegisterIntegerPref(kShownCountEnterpriseSearchAggregatorIph, 0);
   registry->RegisterIntegerPref(kShownCountFeaturedEnterpriseSiteSearchIph, 0);
-  registry->RegisterIntegerPref(kShownCountHistoryEmbeddingsSettingsPromo, 0);
   registry->RegisterIntegerPref(kShownCountHistoryScopePromo, 0);
-  registry->RegisterIntegerPref(kShownCountHistoryEmbeddingsScopePromo, 0);
   registry->RegisterIntegerPref(kFocusedSrpWebCount, 0);
 
   registry->RegisterIntegerPref(kAimHintLastImpressionDay, 0);
@@ -59,13 +53,19 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
 
 void RegisterLocalStatePrefs(PrefRegistrySimple* registry) {
   registry->RegisterBooleanPref(kIsOmniboxInBottomPosition, false);
+  registry->RegisterIntegerPref(kIntranetRedirectBehavior, 0);
 }
 
-void SetUserPreferenceForZeroSuggestCachedResponse(
-    PrefService* prefs,
-    const std::string& page_url,
-    const std::string& response) {
+void SetUserPreferenceForZeroSuggestCachedResponse(PrefService* prefs,
+                                                   const std::string& page_url,
+                                                   const std::string& response,
+                                                   bool is_composebox) {
   DCHECK(prefs);
+
+  if (is_composebox) {
+    prefs->SetString(kZeroSuggestCachedResultsComposebox, response);
+    return;
+  }
 
   if (page_url.empty()) {
     prefs->SetString(kZeroSuggestCachedResults, response);
@@ -79,15 +79,20 @@ void SetUserPreferenceForZeroSuggestCachedResponse(
 
 std::string GetUserPreferenceForZeroSuggestCachedResponse(
     PrefService* prefs,
-    const std::string& page_url) {
+    const std::string& page_url,
+    bool is_composebox) {
   DCHECK(prefs);
 
+  if (is_composebox) {
+    return prefs->GetString(kZeroSuggestCachedResultsComposebox);
+  }
+
   if (page_url.empty()) {
-    return prefs->GetString(omnibox::kZeroSuggestCachedResults);
+    return prefs->GetString(kZeroSuggestCachedResults);
   }
 
   const base::DictValue& dictionary =
-      prefs->GetDict(omnibox::kZeroSuggestCachedResultsWithURL);
+      prefs->GetDict(kZeroSuggestCachedResultsWithURL);
   auto* value_ptr = dictionary.FindString(page_url);
   return value_ptr ? *value_ptr : std::string();
 }

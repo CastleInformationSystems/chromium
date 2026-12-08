@@ -38,8 +38,8 @@
 #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/renderer/bindings/core/v8/capture_source_location.h"
+#include "third_party/blink/renderer/core/ad_tracker/ad_tracker.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
-#include "third_party/blink/renderer/core/frame/ad_tracker.h"
 #include "third_party/blink/renderer/core/frame/intervention.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/inspector/inspector_audits_issue.h"
@@ -107,8 +107,11 @@ void SecurityContext::SetSecurityOrigin(
       execution_context_ &&
       execution_context_->IsWorkerOrWorkletGlobalScope() &&
       IsSandboxed(network::mojom::blink::WebSandboxFlags::kOrigin) &&
-      security_origin->IsOpaque() &&
-      security_origin->GetOriginOrPrecursorOriginIfOpaque() == security_origin_;
+      security_origin->IsOpaque() && security_origin_ &&
+      (security_origin->GetOriginOrPrecursorOriginIfOpaque() ==
+           security_origin_ ||
+       security_origin->ToUrlOrigin().GetTupleOrPrecursorTupleIfOpaque() ==
+           security_origin_->ToUrlOrigin().GetTupleOrPrecursorTupleIfOpaque());
   CHECK(!execution_context_ || !security_origin_ ||
         security_origin_->CanAccess(security_origin.get()) ||
         is_worker_transition_to_opaque);
@@ -208,7 +211,6 @@ SecurityContext::FeatureStatus SecurityContext::IsFeatureEnabled(
 
         if (ad_tracker &&
             ad_tracker->IsAdScriptInStack(
-                AdTracker::StackType::kTopOnly,
                 /*ignore_monkey_patch=*/AdTracker::MonkeyPatchableApi::kNone,
                 &ad_ancestry)) {
           window->CountPermissionsPolicyUsage(
@@ -243,9 +245,9 @@ SecurityContext::FeatureStatus SecurityContext::IsFeatureEnabled(
   String reporting_endpoint;
   if (!permissions_policy_result) {
     reporting_endpoint =
-        String::FromUTF8(permissions_policy_->GetEndpointForFeature(feature));
+        String::FromUtf8(permissions_policy_->GetEndpointForFeature(feature));
   } else if (!report_only_permissions_policy_result) {
-    reporting_endpoint = String::FromUTF8(
+    reporting_endpoint = String::FromUtf8(
         report_only_permissions_policy_->GetEndpointForFeature(feature));
   }
 
@@ -257,6 +259,12 @@ bool SecurityContext::IsFeatureEnabled(
   DCHECK(GetDocumentPolicyFeatureInfoMap().at(feature).default_value.Type() ==
          mojom::blink::PolicyValueType::kBool);
   return IsFeatureEnabled(feature, PolicyValue::CreateBool(true)).enabled;
+}
+
+PolicyValue SecurityContext::GetDocumentPolicyValue(
+    mojom::blink::DocumentPolicyFeature feature) const {
+  CHECK(document_policy_);
+  return document_policy_->GetFeatureValue(feature);
 }
 
 SecurityContext::FeatureStatus SecurityContext::IsFeatureEnabled(

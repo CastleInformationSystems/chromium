@@ -33,7 +33,7 @@ gfx::SizeF ComputeZoomAdjustedSVGBox(ResizeObserverBoxOptions box_option,
     case ResizeObserverBoxOptions::kContentBox:
       return bounding_box_size;
     case ResizeObserverBoxOptions::kDevicePixelContentBox: {
-      const ComputedStyle& style = layout_object.StyleRef();
+      const ComputedStyle& style = layout_object.Style();
       const gfx::SizeF scaled_bounding_box_size(
           gfx::ScaleSize(bounding_box_size, style.EffectiveZoom()));
       return gfx::SizeF(
@@ -51,13 +51,11 @@ constexpr LogicalSize kInitialObservationSize(kIndefiniteSize, kIndefiniteSize);
 
 ResizeObservation::ResizeObservation(Element* target,
                                      ResizeObserver* observer,
-                                     ResizeObserverBoxOptions observed_box,
-                                     bool fire_on_every_paint)
+                                     ResizeObserverBoxOptions observed_box)
     : target_(target),
       observer_(observer),
       observation_size_(kInitialObservationSize),
-      observed_box_(observed_box),
-      fire_on_every_paint_(fire_on_every_paint) {
+      observed_box_(observed_box) {
   DCHECK(target_);
   DCHECK(observer_);
 }
@@ -123,28 +121,10 @@ LogicalSize ResizeObservation::ComputeTargetSize() const {
   }
   if (const auto* layout_box = DynamicTo<LayoutBox>(layout_object)) {
     gfx::SizeF size = ResizeObserverUtilities::ComputeZoomAdjustedBox(
-        observed_box_, *layout_box, layout_box->StyleRef());
+        observed_box_, *layout_box, layout_box->Style());
     return LogicalSize(LayoutUnit(size.width()), LayoutUnit(size.height()));
   }
   return LogicalSize();
-}
-
-bool ResizeObservation::NeedsObservationForRepaint() const {
-  if (!fire_on_every_paint_) {
-    return false;
-  }
-  CHECK(RuntimeEnabledFeatures::CanvasDrawElementEnabled());
-  const Element* target = target_.Get();
-  if (!target) {
-    return false;
-  }
-  const LayoutObject* layout_object = target->GetLayoutObject();
-  if (!layout_object || !layout_object->HasLayer()) {
-    return false;
-  }
-  return To<LayoutBoxModelObject>(layout_object)
-      ->Layer()
-      ->SelfOrDescendantNeedsRepaint();
 }
 
 void ResizeObservation::Trace(Visitor* visitor) const {

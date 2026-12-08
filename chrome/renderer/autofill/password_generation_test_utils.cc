@@ -32,11 +32,10 @@ const char* const kEvents[] = {"focus",  "keydown", "input",
                                "change", "keyup",   "blur"};
 
 // Returns renderer id of WebInput element with id attribute `input_id`.
-autofill::FieldRendererId GetRendererId(WebDocument document,
-                                        const char* input_id) {
-  WebElement element = document.GetElementById(WebString::FromUTF8(input_id));
+FieldRendererId GetRendererId(WebDocument document, const char* input_id) {
+  WebElement element = document.GetElementById(WebString::FromUtf8(input_id));
   blink::WebInputElement input = element.To<blink::WebInputElement>();
-  return autofill::form_util::GetFieldRendererId(input);
+  return form_util::GetFieldRendererId(input);
 }
 
 }  // namespace
@@ -63,7 +62,6 @@ std::string CreateScriptToRegisterListeners(
     const char* const element_name,
     std::vector<std::u16string>* variables_to_check) {
   DCHECK(variables_to_check);
-  std::string element = element_name;
 
   std::string all_scripts = "<script>";
   for (const char* const event : kEvents) {

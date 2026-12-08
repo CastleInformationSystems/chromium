@@ -7,18 +7,27 @@ import '//resources/cr_elements/cr_link_row/cr_link_row.js';
 import '//resources/cr_elements/cr_icon/cr_icon.js';
 import '//resources/cr_elements/cr_toggle/cr_toggle.js';
 import '//resources/cr_elements/cr_lazy_render/cr_lazy_render_lit.js';
+import '//resources/cr_components/help_bubble/new_badge.js';
 
 import type {CrActionMenuElement} from '//resources/cr_elements/cr_action_menu/cr_action_menu.js';
 import type {CrLazyRenderLitElement} from '//resources/cr_elements/cr_lazy_render/cr_lazy_render_lit.js';
 import {WebUiListenerMixinLit} from '//resources/cr_elements/web_ui_listener_mixin_lit.js';
 import {loadTimeData} from '//resources/js/load_time_data.js';
-import {CrLitElement, nothing, type PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
+import {CrLitElement, nothing} from '//resources/lit/v3_0/lit.rollup.js';
+import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
 
-import type {SettingsPrefs} from '../content/read_anything_types.js';
-import {DEFAULT_SETTINGS, SettingsOption, ToolbarEvent} from '../content/read_anything_types.js';
+import type {VisualBrowserProxy} from '../app/visual_browser_proxy.js';
+import {VisualBrowserProxyImpl} from '../app/visual_browser_proxy.js';
+import type {ContentBrowserProxy} from '../content/content_browser_proxy.js';
+import {ContentBrowserProxyImpl} from '../content/content_browser_proxy.js';
+import {SettingsOption, ToolbarEvent} from '../content/read_anything_types.js';
 import {openMenu} from '../shared/common.js';
 import {isActivationKey, isBackwardArrow, isForwardArrow, isVerticalArrow} from '../shared/keyboard_util.js';
+import {ReadAnythingSettingsAction} from '../shared/metrics_browser_proxy.js';
+import {ReadAnythingLogger} from '../shared/read_anything_logger.js';
 
+import {SettingsItemType} from './menu_util.js';
+import type {SettingsItem} from './menu_util.js';
 import {getCss} from './settings_menu.css.js';
 import {getHtml} from './settings_menu.html.js';
 
@@ -30,94 +39,140 @@ export const MENU_SHOW_DELAY_MS = 400;
 // opens of submenus.
 export const SUBMENU_SHOW_DELAY_MS = 800;
 
-export enum SettingsItemType {
-  MENU = 1,
-  TOGGLE = 2,
-}
-
-interface SettingsItem {
-  id: SettingsOption;
-  icon: string;
-  title: string;
-  itemType: SettingsItemType;
-  // Whether the toggle is checked. Only used when itemType is TOGGLE
-  enabled?: boolean;
-  // Needed when the aria label should be different from the title
-  ariaLabel?: string;
-  showSeparator?: boolean;
-}
-
 const MENU_ITEM_DATA: Record<SettingsOption, SettingsItem> = {
+  [SettingsOption.APPEARANCE]: {
+    id: SettingsOption.APPEARANCE,
+    icon: 'read-anything:appearance',
+    title: 'appearanceTitle',
+    itemType: SettingsItemType.MENU,
+  },
+  [SettingsOption.AUDIO]: {
+    id: SettingsOption.AUDIO,
+    icon: 'read-anything:volume-up',
+    title: 'audioTitle',
+    itemType: SettingsItemType.MENU,
+  },
   [SettingsOption.COLOR]: {
     id: SettingsOption.COLOR,
-    icon: 'read-anything:color',
+    icon: loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+        'read-anything:palette' :
+        'read-anything:color-old',
     title: 'themeTitle',
     itemType: SettingsItemType.MENU,
   },
   [SettingsOption.FONT]: {
     id: SettingsOption.FONT,
-    icon: 'read-anything:font',
+    icon: loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+        'read-anything:font-download' :
+        'read-anything:font-old',
     title: 'fontNameTitle',
     itemType: SettingsItemType.MENU,
   },
   [SettingsOption.FONT_SIZE]: {
     id: SettingsOption.FONT_SIZE,
-    icon: 'read-anything:font-size',
+    icon: loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+        'read-anything:format-size' :
+        'read-anything:font-size-old',
     title: 'fontSizeTitle',
     itemType: SettingsItemType.MENU,
   },
   [SettingsOption.IMAGES]: {
     id: SettingsOption.IMAGES,
-    icon: 'read-anything:images-enabled',
+    icon: loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+        'read-anything:image' :
+        'read-anything:images-enabled-old',
     title: 'imagesLabel',
     itemType: SettingsItemType.TOGGLE,
   },
   [SettingsOption.LINKS]: {
     id: SettingsOption.LINKS,
-    icon: 'read-anything:links-enabled',
+    icon: loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+        'read-anything:link' :
+        'read-anything:links-enabled-old',
     title: 'linksLabel',
     itemType: SettingsItemType.TOGGLE,
     showSeparator: true,
   },
+  [SettingsOption.MEDIA]: {
+    id: SettingsOption.MEDIA,
+    icon: 'read-anything:animated-images',
+    title: 'mediaTitle',
+    itemType: SettingsItemType.MENU,
+  },
   [SettingsOption.LINE_SPACING]: {
     id: SettingsOption.LINE_SPACING,
-    icon: 'read-anything:line-spacing',
+    icon: loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+        'read-anything:format-line-spacing' :
+        'read-anything:line-spacing-old',
     title: 'lineSpacingTitle',
     itemType: SettingsItemType.MENU,
   },
   [SettingsOption.LETTER_SPACING]: {
     id: SettingsOption.LETTER_SPACING,
-    icon: 'read-anything:letter-spacing',
+    icon: loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+        'read-anything:format-letter-spacing-2' :
+        'read-anything:letter-spacing-old',
     title: 'letterSpacingTitle',
     itemType: SettingsItemType.MENU,
   },
   [SettingsOption.LINE_FOCUS]: {
     id: SettingsOption.LINE_FOCUS,
-    icon: 'read-anything:line-focus',
+    icon: loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+        'read-anything:wb-incandescent' :
+        'read-anything:line-focus-old',
     title: 'lineFocusLabel',
     itemType: SettingsItemType.MENU,
+    showBadge: false,
   },
   [SettingsOption.PINNED_TO_TOOLBAR]: {
     id: SettingsOption.PINNED_TO_TOOLBAR,
-    icon: 'read-anything:pin',
+    icon: loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+        'read-anything:keep' :
+        'read-anything:pin-old',
     title: 'pinLabel',
     itemType: SettingsItemType.TOGGLE,
   },
   [SettingsOption.PRESENTATION]: {
     id: SettingsOption.PRESENTATION,
-    icon: 'read-anything:view',
+    icon: loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+        'read-anything:fullscreen' :
+        'read-anything:view-old',
     title: 'viewLabel',
     itemType: SettingsItemType.MENU,
   },
+  [SettingsOption.TEXT]: {
+    id: SettingsOption.TEXT,
+    icon: loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+        'read-anything:font-download' :
+        'read-anything:font-old',
+    title: 'textSettingsTitle',
+    itemType: SettingsItemType.MENU,
+  },
+  [SettingsOption.TRANSLATION_REQUESTED]: {
+    id: SettingsOption.TRANSLATION_REQUESTED,
+    icon: 'read-anything:g-translate',
+    title: 'translateLabel',
+    itemType: SettingsItemType.ACTION,
+  },
+  [SettingsOption.SEND_FEEDBACK]: {
+    id: SettingsOption.SEND_FEEDBACK,
+    icon: 'read-anything:feedback',
+    title: 'sendFeedbackLabel',
+    itemType: SettingsItemType.ACTION,
+  },
   [SettingsOption.VOICE_SELECTION]: {
     id: SettingsOption.VOICE_SELECTION,
-    icon: 'read-anything:voice-selection',
+    icon: loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+        'read-anything:voice-selection' :
+        'read-anything:voice-selection-old',
     title: 'voiceSelectionLabel',
     itemType: SettingsItemType.MENU,
   },
   [SettingsOption.VOICE_HIGHLIGHT]: {
     id: SettingsOption.VOICE_HIGHLIGHT,
-    icon: 'read-anything:highlight-on',
+    icon: loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+        'read-anything:ink-highlighter-move' :
+        'read-anything:highlight-on-old',
     title: 'voiceHighlightLabel',
     itemType: SettingsItemType.MENU,
   },
@@ -150,17 +205,28 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
     return {
       isImmersiveMode: {type: Boolean},
       isReadAnythingPinned: {type: Boolean},
-      settingsPrefs: {type: Object},
-      currentOpenId_: {type: String, attribute: false},
+      isSpeechActive: {type: Boolean},
+      showLineFocusNewBadge: {type: Boolean},
+      linksEnabled: {type: Boolean},
+      imagesEnabled: {type: Boolean},
+      currentOpenId_: {
+        state: true,
+        type: String,
+      },
+      options_: {type: Array},
     };
   }
 
   accessor isImmersiveMode: boolean = false;
   accessor isReadAnythingPinned: boolean = false;
-  accessor settingsPrefs: SettingsPrefs = DEFAULT_SETTINGS;
+  accessor isSpeechActive: boolean = false;
+  accessor showLineFocusNewBadge: boolean = false;
+  accessor linksEnabled: boolean = false;
+  accessor imagesEnabled: boolean = false;
 
-  protected options_: SettingsItem[] = [];
-  protected accessor currentOpenId_: string|null = null;
+  protected accessor options_: SettingsItem[] = [];
+  private accessor currentOpenId_: string|null = null;
+
   private interceptedEvents_: string[] =
       ['click', 'pointerdown', 'pointermove'];
   private openTimer_: number|null = null;
@@ -168,8 +234,14 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
   // Used to prevent accidental triggers of other submenus after a submenu
   // has recently been opened.
   private lastMenuOpenTime_: number = 0;
+  private lastPointerPosition_: {x: number, y: number} = {x: -1, y: -1};
   private pointerEventCallback_: (e: Event) => void = () => {};
   private keyDownCallback_: (e: KeyboardEvent) => void = () => {};
+  private logger_: ReadAnythingLogger = ReadAnythingLogger.getInstance();
+  private contentBrowserProxy_: ContentBrowserProxy =
+      ContentBrowserProxyImpl.getInstance();
+  private visualBrowserProxy_: VisualBrowserProxy =
+      VisualBrowserProxyImpl.getInstance();
 
   // Used to check if focus is currently on the PreviewPlayButton of the
   // VOICE_SELECTION submenu.
@@ -181,12 +253,20 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
     this.keyDownCallback_ = this.onKeyDown_.bind(this);
   }
 
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    this.close();
+  }
+
   override willUpdate(changedProperties: PropertyValues<this>) {
     super.willUpdate(changedProperties);
 
-    if (changedProperties.has('settingsPrefs') ||
+    if (changedProperties.has('linksEnabled') ||
+        changedProperties.has('imagesEnabled') ||
         changedProperties.has('isImmersiveMode') ||
-        changedProperties.has('isReadAnythingPinned')) {
+        changedProperties.has('isReadAnythingPinned') ||
+        changedProperties.has('isSpeechActive') ||
+        changedProperties.has('showLineFocusNewBadge')) {
       this.initializeMenuOptions_();
     }
   }
@@ -198,55 +278,104 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
     return this.currentOpenId_ === item.id ? 'true' : 'false';
   }
 
-  private initializeMenuOptions_() {
-    let optionIDs = [
+  // TODO(crbug.com/532659261): Remove initializeMenuOptionsLegacy_() once
+  // the Improved Read Aloud feature flag is defaulted to true and cleaned up.
+  private initializeMenuOptionsLegacy_(): SettingsOption[] {
+    const optionIDs: SettingsOption[] = [
       SettingsOption.COLOR,
       SettingsOption.FONT,
       SettingsOption.LINE_SPACING,
       SettingsOption.LETTER_SPACING,
       SettingsOption.VOICE_SELECTION,
       SettingsOption.VOICE_HIGHLIGHT,
+      SettingsOption.LINE_FOCUS,
     ];
 
-    if (chrome.readingMode.isLineFocusEnabled) {
-      optionIDs.push(SettingsOption.LINE_FOCUS);
-    }
-
     optionIDs.push(SettingsOption.PRESENTATION);
+    if (this.visualBrowserProxy_.isReadAnythingTranslateEntryPointEnabled()) {
+      optionIDs.push(SettingsOption.TRANSLATION_REQUESTED);
+    }
+    optionIDs.push(SettingsOption.LINKS);
+    optionIDs.push(SettingsOption.IMAGES);
 
-    // If Readability is enabled but ReadabilityWithLinks is not enabled,
-    // don't show the links toggle.
-    if (!chrome.readingMode.isReadabilityEnabled ||
-        chrome.readingMode.isReadabilityWithLinksEnabled) {
-      optionIDs = optionIDs.concat([SettingsOption.LINKS]);
+    if (this.isImmersiveMode) {
+      optionIDs.push(SettingsOption.PINNED_TO_TOOLBAR);
     }
 
-    if (chrome.readingMode.imagesFeatureEnabled) {
-      optionIDs.push(SettingsOption.IMAGES);
+    if (this.contentBrowserProxy_.isReadAnythingSendFeedbackEnabled() &&
+        loadTimeData.getBoolean('canShowFeedback')) {
+      optionIDs.push(SettingsOption.SEND_FEEDBACK);
+    }
+
+    return optionIDs;
+  }
+
+  private initializeMenuOptionsForImprovedUi_(): SettingsOption[] {
+    const optionIDs: SettingsOption[] = [
+      SettingsOption.APPEARANCE,
+      SettingsOption.MEDIA,
+      SettingsOption.TEXT,
+      SettingsOption.AUDIO,
+      SettingsOption.LINE_FOCUS,
+    ];
+
+    if (this.visualBrowserProxy_.isReadAnythingTranslateEntryPointEnabled()) {
+      optionIDs.push(SettingsOption.TRANSLATION_REQUESTED);
     }
 
     if (this.isImmersiveMode) {
       optionIDs.push(SettingsOption.PINNED_TO_TOOLBAR);
     }
 
+    if (this.contentBrowserProxy_.isReadAnythingSendFeedbackEnabled() &&
+        loadTimeData.getBoolean('canShowFeedback')) {
+      optionIDs.push(SettingsOption.SEND_FEEDBACK);
+    }
+
+    return optionIDs;
+  }
+
+  private initializeMenuOptions_() {
+    let optionIDs: SettingsOption[];
+    if (this.visualBrowserProxy_.isReadAnythingImprovedUiEnabled()) {
+      optionIDs = this.initializeMenuOptionsForImprovedUi_();
+    } else {
+      optionIDs = this.initializeMenuOptionsLegacy_();
+    }
+
     this.options_ = optionIDs.map(id => {
       const original = MENU_ITEM_DATA[id];
-      const title = loadTimeData.getString(original.title);
+      let title = loadTimeData.getString(original.title);
       let ariaLabel = title;
-      let enabled = false;
+      let checked = false;
+      let disabled = false;
+      let icon = original.icon;
+
+      if (id === SettingsOption.LINE_FOCUS &&
+          this.visualBrowserProxy_.isReadAnythingImprovedUiEnabled()) {
+        icon = 'read-anything:service_toolbox';
+        title = loadTimeData.getString('toolsLabel');
+        ariaLabel = title;
+      }
 
       if (id === SettingsOption.IMAGES) {
-        enabled = chrome.readingMode.imagesEnabled;
+        checked = this.imagesEnabled;
+        disabled = this.isSpeechActive;
         ariaLabel = this.getImageItemLabels();
       }
 
       if (id === SettingsOption.LINKS) {
-        enabled = chrome.readingMode.linksEnabled;
+        checked = this.linksEnabled;
         ariaLabel = this.getLinkItemLabels();
+        // Since links are disabled when read aloud is playing, the links
+        // toggle should also be disabled.
+        disabled = this.isSpeechActive;
       }
 
+      const showBadge =
+          (id === SettingsOption.LINE_FOCUS) && this.showLineFocusNewBadge;
       if (id === SettingsOption.PINNED_TO_TOOLBAR) {
-        enabled = this.isReadAnythingPinned;
+        checked = this.isReadAnythingPinned;
         ariaLabel = this.getPinItemLabels();
       }
 
@@ -254,30 +383,34 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
         ...original,
         id,
         title,
+        icon,
         ariaLabel,
-        enabled,
+        checked,
+        disabled,
+        showBadge,
       };
     });
 
-    // There should be a separator between the menu items and the toggle items.
-    // The base combination is on the Links toggle, but that's not
-    // always the first toggle.
+    // There should be a separator between the menu items and the action/toggle
+    // items. The base combination is on the Translate action or Links toggle.
     this.options_.forEach(option => {
-      if (option.itemType === SettingsItemType.TOGGLE) {
+      if (option.itemType === SettingsItemType.TOGGLE ||
+          option.itemType === SettingsItemType.ACTION) {
         option.showSeparator = false;
       }
     });
 
-    // Add the separator to the first toggle.
-    const firstToggle =
-        this.options_.find(item => item.itemType === SettingsItemType.TOGGLE);
-    if (firstToggle) {
-      firstToggle.showSeparator = true;
+    // Add the separator to the first action or toggle item.
+    const firstActionOrToggle = this.options_.find(
+        item => item.itemType === SettingsItemType.TOGGLE ||
+            item.itemType === SettingsItemType.ACTION);
+    if (firstActionOrToggle) {
+      firstActionOrToggle.showSeparator = true;
     }
   }
 
   private getLinkItemLabels() {
-    if (chrome.readingMode.linksEnabled) {
+    if (this.linksEnabled) {
       return loadTimeData.getString('disableLinksLabel');
     }
 
@@ -285,7 +418,7 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
   }
 
   private getImageItemLabels() {
-    if (chrome.readingMode.imagesEnabled) {
+    if (this.imagesEnabled) {
       return loadTimeData.getString('disableImagesLabel');
     }
 
@@ -305,7 +438,12 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
     const currentTarget = e.currentTarget as HTMLElement;
     const index = Number.parseInt(currentTarget.dataset['index']!);
     const item = this.options_[index];
-    if (!item) {
+    if (!item || item.disabled) {
+      return;
+    }
+
+    if (item.itemType === SettingsItemType.ACTION) {
+      this.onActionMenuItemClick_(item);
       return;
     }
 
@@ -321,42 +459,66 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
       return;
     }
 
-    this.fire(ToolbarEvent.OPEN_SETTINGS_SUBMENU, {
-      id: newMenuId,
-      previousId: this.currentOpenId_,
-      target: currentTarget,
-    });
+    const previousId = this.currentOpenId_;
     this.currentOpenId_ = newMenuId;
     this.lastMenuOpenTime_ = Date.now();
+    this.fire(ToolbarEvent.OPEN_SETTINGS_SUBMENU, {
+      id: newMenuId,
+      previousId,
+      target: currentTarget,
+    });
+  }
+
+  private onActionMenuItemClick_(item: SettingsItem) {
+    if (item.itemType !== SettingsItemType.ACTION || item.disabled) {
+      return;
+    }
+
+    // Close any open submenus before firing the action event.
+    if (this.currentOpenId_) {
+      this.fire(ToolbarEvent.CLOSE_SUBMENU_REQUESTED, {
+        previousId: this.currentOpenId_,
+      });
+      this.currentOpenId_ = null;
+    }
+
+    if (item.id === SettingsOption.TRANSLATION_REQUESTED) {
+      this.logger_.logSettingsAction(
+          ReadAnythingSettingsAction.TRANSLATE_ACTION);
+      this.fire(ToolbarEvent.TRANSLATION_REQUESTED);
+    } else if (item.id === SettingsOption.SEND_FEEDBACK) {
+      this.logger_.logSettingsAction(
+          ReadAnythingSettingsAction.SEND_FEEDBACK_ACTION);
+      this.fire(ToolbarEvent.SEND_FEEDBACK);
+    }
+    this.close();
   }
 
   private onToggleMenuItemClick_(item: SettingsItem) {
-    if (item.itemType !== SettingsItemType.TOGGLE) {
+    if (item.itemType !== SettingsItemType.TOGGLE || item.disabled) {
       return;
     }
 
     if (item.id === SettingsOption.LINKS) {
-      chrome.readingMode.onLinksEnabledToggled();
       this.fire(ToolbarEvent.LINKS);
-      item.ariaLabel = this.getLinkItemLabels();
-      item.enabled = chrome.readingMode.linksEnabled;
     } else if (item.id === SettingsOption.IMAGES) {
-      chrome.readingMode.onImagesEnabledToggled();
       this.fire(ToolbarEvent.IMAGES);
-      item.ariaLabel = this.getImageItemLabels();
-      item.enabled = chrome.readingMode.imagesEnabled;
     } else if (item.id === SettingsOption.PINNED_TO_TOOLBAR) {
-      chrome.readingMode.togglePinState();
-      chrome.readingMode.sendPinStateRequest();
+      this.fire(ToolbarEvent.PIN);
     }
-
-    this.requestUpdate();
   }
 
   protected onPointerenter_(e: PointerEvent) {
+    this.lastPointerPosition_ = {x: e.clientX, y: e.clientY};
+    if (this.$.lazyMenu.get().classList.contains(KEYBOARD_NAV_CLASS)) {
+      return;
+    }
+    this.handlePointerEnter_(e.currentTarget as HTMLElement);
+  }
+
+  private handlePointerEnter_(currentTarget: HTMLElement|null) {
     this.clearTimers_();
 
-    const currentTarget = e.currentTarget as HTMLElement;
     if (!currentTarget) {
       return;
     }
@@ -369,7 +531,15 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
 
     const index = Number.parseInt(currentTarget.dataset['index']!);
     const item = this.options_[index];
-    if (!item || item.itemType === SettingsItemType.TOGGLE) {
+    if (!item || item.itemType === SettingsItemType.TOGGLE ||
+        item.itemType === SettingsItemType.ACTION) {
+      // If there is an open submenu, close it.
+      if (this.currentOpenId_) {
+        this.fire(ToolbarEvent.CLOSE_SUBMENU_REQUESTED, {
+          previousId: this.currentOpenId_,
+        });
+        this.currentOpenId_ = null;
+      }
       return;
     }
 
@@ -385,17 +555,22 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
         MENU_SHOW_DELAY_MS;
 
     this.openTimer_ = window.setTimeout(() => {
-      this.fire(ToolbarEvent.OPEN_SETTINGS_SUBMENU, {
-        id: newMenuId,
-        previousId: this.currentOpenId_,
-        target: currentTarget,
-      });
+      const previousId = this.currentOpenId_;
       this.currentOpenId_ = newMenuId;
       this.lastMenuOpenTime_ = Date.now();
+      this.fire(ToolbarEvent.OPEN_SETTINGS_SUBMENU, {
+        id: newMenuId,
+        previousId,
+        target: currentTarget,
+      });
     }, delay);
   }
 
   protected onPointerleave_(event: PointerEvent) {
+    if (this.$.lazyMenu.get().classList.contains(KEYBOARD_NAV_CLASS)) {
+      return;
+    }
+
     // Clear the open timer so that submenus aren't opened after the cursor
     // stops hovering.
     this.clearOpenTimer_();
@@ -461,7 +636,13 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
   }
 
   open(anchor: HTMLElement) {
-    openMenu(this.$.lazyMenu.get(), anchor);
+    const menu = this.$.lazyMenu.get();
+    // Start in keyboard-nav mode so a stationary cursor resting where the menu
+    // opens does not trigger hover behavior. This does not impact mouse users
+    // because moving the mouse into the menu immediately exits keyboard-nav
+    // mode, and clicking menu items works regardless.
+    menu.classList.add(KEYBOARD_NAV_CLASS);
+    openMenu(menu, anchor);
     window.addEventListener('keydown', this.keyDownCallback_, {capture: true});
     this.interceptedEvents_.forEach(eventType => {
       window.addEventListener(
@@ -487,23 +668,43 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
     this.fire(ToolbarEvent.SETTINGS_CLOSED);
   }
 
+  private handlePointerMove_(e: PointerEvent) {
+    const hasPointerMoved = e.clientX !== this.lastPointerPosition_.x ||
+        e.clientY !== this.lastPointerPosition_.y;
+    this.lastPointerPosition_ = {x: e.clientX, y: e.clientY};
+    if (!hasPointerMoved) {
+      return;
+    }
+
+    this.isOnPreviewPlayButton = false;
+    const menu = this.$.lazyMenu.get();
+    if (!menu.classList.contains(KEYBOARD_NAV_CLASS)) {
+      return;
+    }
+
+    menu.classList.remove(KEYBOARD_NAV_CLASS);
+    const hoveredRow = e.composedPath().find(
+        (el): el is HTMLElement =>
+            el instanceof HTMLElement && el.classList.contains('menu-row'));
+    if (hoveredRow) {
+      this.handlePointerEnter_(hoveredRow);
+    }
+  }
+
   // Immersive design uses non-modal menus to support submenus. Since non-modal
   // menus don't automatically block background interactions, this handler
   // manually intercepts events to:
   // 1. Prevent interactions with elements outside the menu.
   // 2. Close the menu when clicking outside (simulating modal behavior).
   private onPointerEvent_(e: Event) {
-    // Whenever the user moves or clicks the mouse, reset state for
-    // isOnPreviewPlayButton.
-    this.isOnPreviewPlayButton = false;
-    if (e.type === 'pointermove') {
-      const menu = this.$.lazyMenu.get();
-      if (menu.classList.contains(KEYBOARD_NAV_CLASS)) {
-        menu.classList.remove(KEYBOARD_NAV_CLASS);
-      }
+    if (e.type === 'pointermove' && e instanceof PointerEvent) {
+      this.handlePointerMove_(e);
+    } else {
+      // Whenever the user clicks the mouse, reset state for
+      // isOnPreviewPlayButton.
+      this.isOnPreviewPlayButton = false;
     }
 
-    // TODO (crbug.com/470381025): Fix cursor style when settings menu is open
     let isInsideSubmenu = false;
     let isInsideMain = false;
     const path = e.composedPath();
@@ -524,7 +725,8 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
     // closes any opened submenu. If the user moves from an item into a submenu
     // we should cancel the close timer, as the user intentionally moved into
     // the submenu.
-    if (e.type === 'pointermove' && isInsideSubmenu) {
+    if (e.type === 'pointermove' && isInsideSubmenu &&
+        !this.$.lazyMenu.get().classList.contains(KEYBOARD_NAV_CLASS)) {
       if (this.currentOpenId_) {
         const activeItem = this.shadowRoot?.querySelector<HTMLElement>(
             `#${this.currentOpenId_}`);
@@ -557,9 +759,15 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
   }
 
   private onKeyDown_(e: KeyboardEvent) {
+    if (e.composedPath().some(
+            el => el instanceof HTMLElement && el.tagName === 'CR-DIALOG')) {
+      return;
+    }
+
     const key = e.key;
-    if (isVerticalArrow(key) || isForwardArrow(key) || isActivationKey(key)) {
-      this.clearOpenTimer_();
+    if (isVerticalArrow(key) || isForwardArrow(key) || isBackwardArrow(key) ||
+        isActivationKey(key) || key === 'Escape') {
+      this.clearTimers_();
 
       const menu = this.$.lazyMenu.get();
       if (!menu.classList.contains(KEYBOARD_NAV_CLASS)) {
@@ -605,13 +813,16 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
 
       const index = Number.parseInt(focused.dataset['index']!);
       const item = this.options_[index];
-      if (!item || item.itemType === SettingsItemType.TOGGLE) {
+      if (!item || item.itemType === SettingsItemType.TOGGLE ||
+          item.itemType === SettingsItemType.ACTION) {
         return;
       }
 
       focused.click();
     }
   }
+
+
 }
 
 declare global {

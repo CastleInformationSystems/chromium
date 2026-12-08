@@ -6,6 +6,7 @@
 
 #include <memory>
 
+#include "base/numerics/angle_conversions.h"
 #include "third_party/blink/renderer/core/css/css_color.h"
 #include "third_party/blink/renderer/core/css/css_computed_style_declaration.h"
 #include "third_party/blink/renderer/core/css/css_grid_auto_repeat_value.h"
@@ -40,12 +41,17 @@
 #include "third_party/blink/renderer/core/page/chrome_client.h"
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/style/computed_style_constants.h"
+#include "third_party/blink/renderer/core/style/default_anchor_data.h"
+#include "third_party/blink/renderer/core/style/position_area.h"
+#include "third_party/blink/renderer/core/style/scoped_css_name.h"
+#include "third_party/blink/renderer/core/style/style_position_anchor.h"
 #include "third_party/blink/renderer/platform/geometry/layout_unit.h"
 #include "third_party/blink/renderer/platform/geometry/path.h"
 #include "third_party/blink/renderer/platform/geometry/path_builder.h"
 #include "third_party/blink/renderer/platform/geometry/physical_offset.h"
 #include "third_party/blink/renderer/platform/text/writing_mode.h"
 #include "third_party/blink/renderer/platform/web_test_support.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/gfx/geometry/point_f.h"
 #include "ui/gfx/geometry/rect_f.h"
@@ -139,10 +145,12 @@ class ShapePathBuilder : public HighlightPathBuilder {
  public:
   ShapePathBuilder(LocalFrameView& view,
                    LayoutObject& layout_object,
-                   const ShapeOutsideInfo& shape_outside_info)
+                   const ShapeOutsideInfo& shape_outside_info,
+                   float scale)
       : view_(&view),
         layout_object_(&layout_object),
-        shape_outside_info_(shape_outside_info) {}
+        shape_outside_info_(shape_outside_info),
+        scale_(scale) {}
 
   static std::unique_ptr<protocol::ListValue> BuildPath(
       LocalFrameView& view,
@@ -150,8 +158,8 @@ class ShapePathBuilder : public HighlightPathBuilder {
       const ShapeOutsideInfo& shape_outside_info,
       const Path& path,
       float scale) {
-    ShapePathBuilder builder(view, layout_object, shape_outside_info);
-    builder.AppendPath(path, scale);
+    ShapePathBuilder builder(view, layout_object, shape_outside_info, scale);
+    builder.AppendPath(path, 1.f);
     return builder.Release();
   }
 
@@ -160,15 +168,18 @@ class ShapePathBuilder : public HighlightPathBuilder {
     PhysicalOffset layout_object_point = PhysicalOffset::FromPointFRound(
         shape_outside_info_.ShapeToLayoutObjectPoint(point));
     // TODO(pfeldman): Is this kIgnoreTransforms correct?
-    return gfx::PointF(view_->FrameToViewport(
+    gfx::PointF viewport_point(view_->FrameToViewport(
         ToRoundedPoint(layout_object_->LocalToAbsolutePoint(
-            layout_object_point, kIgnoreTransforms))));
+            layout_object_point, {MapCoordinatesMode::kIgnoreTransforms}))));
+    viewport_point.Scale(scale_);
+    return viewport_point;
   }
 
  private:
   LocalFrameView* view_;
   LayoutObject* const layout_object_;
   const ShapeOutsideInfo& shape_outside_info_;
+  float scale_;
 };
 
 std::unique_ptr<protocol::Array<double>> BuildArrayForQuad(
@@ -257,8 +268,8 @@ const ShapeOutsideInfo* ShapeOutsideInfoForNode(Node* node,
 }
 
 String ToHEXA(const Color& color) {
-  return String::Format("#%02X%02X%02X%02X", color.Red(), color.Green(),
-                        color.Blue(), color.AlphaAsInteger());
+  return Format("#{:02X}{:02X}{:02X}{:02X}", color.Red(), color.Green(),
+                color.Blue(), color.AlphaAsInteger());
 }
 
 std::unique_ptr<protocol::ListValue> ToRGBAList(const Color& color) {
@@ -360,7 +371,7 @@ std::unique_ptr<protocol::DictionaryValue> BuildElementInfo(Element* element) {
   Element* real_element = element;
   auto* pseudo_element = DynamicTo<PseudoElement>(element);
   if (pseudo_element) {
-    real_element = element->ParentOrShadowHostElement();
+    real_element = &pseudo_element->UltimateOriginatingElement();
   }
   bool is_xhtml = real_element->GetDocument().IsXHTMLDocument();
   element_info->setString(
@@ -381,34 +392,12 @@ std::unique_ptr<protocol::DictionaryValue> BuildElementInfo(Element* element) {
     }
   }
   if (pseudo_element) {
-    if (pseudo_element->GetPseudoId() == kPseudoIdCheckMark) {
-      class_names.Append("::checkmark");
-    } else if (pseudo_element->GetPseudoId() == kPseudoIdBefore) {
-      class_names.Append("::before");
-    } else if (pseudo_element->GetPseudoId() == kPseudoIdAfter) {
-      class_names.Append("::after");
-    } else if (pseudo_element->GetPseudoId() == kPseudoIdPickerIcon) {
-      class_names.Append("::picker-icon");
-    } else if (pseudo_element->GetPseudoId() == kPseudoIdInterestHint) {
-      class_names.Append("::interest-hint");
-    } else if (pseudo_element->GetPseudoId() == kPseudoIdMarker) {
-      class_names.Append("::marker");
-    } else if (pseudo_element->GetPseudoIdForStyling() ==
-               kPseudoIdScrollMarkerGroup) {
-      class_names.Append("::scroll-marker-group");
-    } else if (pseudo_element->GetPseudoId() == kPseudoIdScrollMarker) {
-      class_names.Append("::scroll-marker");
-    } else if (pseudo_element->GetPseudoId() ==
-               kPseudoIdScrollButtonBlockStart) {
-      class_names.Append("::scroll-button(block-start)");
-    } else if (pseudo_element->GetPseudoId() ==
-               kPseudoIdScrollButtonInlineStart) {
-      class_names.Append("::scroll-button(inline-start)");
-    } else if (pseudo_element->GetPseudoId() ==
-               kPseudoIdScrollButtonInlineEnd) {
-      class_names.Append("::scroll-button(inline-end)");
-    } else if (pseudo_element->GetPseudoId() == kPseudoIdScrollButtonBlockEnd) {
-      class_names.Append("::scroll-button(block-end)");
+    class_names.Append(pseudo_element->nodeName());
+    const AtomicString& pseudo_argument = pseudo_element->GetPseudoArgument();
+    if (!pseudo_argument.IsNull()) {
+      class_names.Append('(');
+      class_names.Append(pseudo_argument);
+      class_names.Append(')');
     }
   }
   if (!class_names.empty())
@@ -438,47 +427,6 @@ std::unique_ptr<protocol::DictionaryValue> BuildElementInfo(Element* element) {
   element_info->setString("layoutObjectName", layout_object->GetName());
 
   return element_info;
-}
-
-std::unique_ptr<protocol::DictionaryValue>
-InspectorGreenDevFloatyAnchorHighlight(
-    Node* node,
-    const InspectorGreenDevFloatyAnchorConfig& config,
-    float scale) {
-  LayoutObject* layout_object = node->GetLayoutObject();
-  if (!layout_object) {
-    LOG(ERROR) << "No layout object";
-    return nullptr;
-  }
-
-  LocalFrameView* containing_view = node->GetDocument().View();
-  if (!containing_view) {
-    LOG(ERROR) << "No containing view";
-    return nullptr;
-  }
-
-  std::unique_ptr<protocol::DictionaryValue> floaty_info =
-      protocol::DictionaryValue::create();
-
-  gfx::QuadF content_quad;
-  gfx::QuadF padding_quad;
-  gfx::QuadF border_quad;
-  gfx::QuadF margin_quad;
-  InspectorHighlightBase::BuildNodeQuads(node, &content_quad, &padding_quad,
-                                         &border_quad, &margin_quad);
-
-  gfx::RectF bounding_box = border_quad.BoundingBox();
-  if (bounding_box.IsEmpty()) {
-    bounding_box = content_quad.BoundingBox();
-  }
-
-  double x = (bounding_box.x() + bounding_box.width() / 2) * scale;
-  double y = (bounding_box.y() + bounding_box.height() / 2) * scale;
-  floaty_info->setDouble("x", x);
-  floaty_info->setDouble("y", y);
-  floaty_info->setInteger("nodeId", config.node_id);
-
-  return floaty_info;
 }
 
 namespace {
@@ -657,6 +605,46 @@ BuildIsolationModeHighlightConfigInfo(
   return config_info;
 }
 
+std::unique_ptr<protocol::DictionaryValue> BuildImcbHighlightConfigInfo(
+    const InspectorImcbHighlightConfig& config) {
+  std::unique_ptr<protocol::DictionaryValue> config_info =
+      protocol::DictionaryValue::create();
+
+  AppendLineStyleConfig(config.imcb_border, config_info, "imcbBorder");
+  if (!config.imcb_background_color.IsFullyTransparent()) {
+    config_info->setString("imcbFillColor",
+                           config.imcb_background_color.SerializeAsCSSColor());
+  }
+  if (!config.insets_background_color.IsFullyTransparent()) {
+    config_info->setString(
+        "insetsFillColor",
+        config.insets_background_color.SerializeAsCSSColor());
+  }
+  if (!config.insets_hatch_color.IsFullyTransparent()) {
+    config_info->setString("insetsHatchColor",
+                           config.insets_hatch_color.SerializeAsCSSColor());
+  }
+
+  AppendLineStyleConfig(config.anchor_border, config_info, "anchorBorder");
+  if (!config.anchor_background_color.IsFullyTransparent()) {
+    config_info->setString(
+        "anchorFillColor",
+        config.anchor_background_color.SerializeAsCSSColor());
+  }
+  if (config.show_position_area_grid) {
+    config_info->setBoolean("showPositionAreaGrid", true);
+  }
+  AppendLineStyleConfig(config.position_area_grid_line_color, config_info,
+                        "positionAreaGridLineColor");
+  if (!config.position_area_active_region_color.IsFullyTransparent()) {
+    config_info->setString(
+        "positionAreaActiveRegionColor",
+        config.position_area_active_region_color.SerializeAsCSSColor());
+  }
+
+  return config_info;
+}
+
 // Swaps |left| and |top| of an offset.
 PhysicalOffset Transpose(PhysicalOffset& offset) {
   return PhysicalOffset(offset.top, offset.left);
@@ -667,7 +655,7 @@ LayoutUnit TranslateRTLCoordinate(const LayoutObject* layout_object,
                                   const Vector<LayoutUnit>& column_positions) {
   // This should only be called on grid or grid-lanes layout objects.
   DCHECK(layout_object->IsLayoutGridOrGridLanes());
-  DCHECK(!layout_object->StyleRef().IsLeftToRightDirection());
+  DCHECK(!layout_object->Style().IsLeftToRightDirection());
 
   LayoutUnit alignment_offset = column_positions.front();
   LayoutUnit right_grid_edge_position = column_positions.back();
@@ -683,7 +671,7 @@ LayoutUnit GetPositionForTrackAt(const LayoutObject* layout_object,
     return positions.at(index);
 
   LayoutUnit position = positions.at(index);
-  return layout_object->StyleRef().IsLeftToRightDirection()
+  return layout_object->Style().IsLeftToRightDirection()
              ? position
              : TranslateRTLCoordinate(layout_object, position, positions);
 }
@@ -741,14 +729,17 @@ void BuildSnapAlignment(const cc::ScrollSnapType& snap_type,
                         const cc::SnapAlignment& alignment_block,
                         const cc::SnapAlignment& alignment_inline,
                         std::unique_ptr<protocol::DictionaryValue>& result) {
+  const bool is_valid_pair = snap_type.axis == cc::SnapAxis::kPair &&
+                             alignment_block != cc::SnapAlignment::kNone &&
+                             alignment_inline != cc::SnapAlignment::kNone;
   if (snap_type.axis == cc::SnapAxis::kBlock ||
       snap_type.axis == cc::SnapAxis::kBoth ||
-      snap_type.axis == cc::SnapAxis::kY) {
+      snap_type.axis == cc::SnapAxis::kY || is_valid_pair) {
     result->setString("alignBlock", SnapAlignToString(alignment_block));
   }
   if (snap_type.axis == cc::SnapAxis::kInline ||
       snap_type.axis == cc::SnapAxis::kBoth ||
-      snap_type.axis == cc::SnapAxis::kX) {
+      snap_type.axis == cc::SnapAxis::kX || is_valid_pair) {
     result->setString("alignInline", SnapAlignToString(alignment_inline));
   }
 }
@@ -781,8 +772,7 @@ std::unique_ptr<protocol::ListValue> BuildGridTrackSizes(
   }
   if (!alt_axis_pos) {
     alt_axis_pos = GetPositionForFirstTrack(
-        layout_box, direction == kForRows ? kForColumns : kForRows,
-        alt_axis_positions);
+        layout_box, OppositeDirection(direction), alt_axis_positions);
   }
   if (rtl_offset && direction == kForRows) {
     *alt_axis_pos += *rtl_offset;
@@ -803,8 +793,8 @@ std::unique_ptr<protocol::ListValue> BuildGridTrackSizes(
     if (rtl_offset && direction == kForColumns) {
       main_axis_pos = *rtl_offset + prev_position - width / 2;
     }
-    auto adjusted_size =
-        AdjustForAbsoluteZoom::AdjustFloat(width * scale, layout_box->StyleRef());
+    auto adjusted_size = AdjustForAbsoluteZoom::AdjustFloat(
+        width.ToFloat(), layout_box->Style());
     PhysicalOffset track_size_pos(main_axis_pos, *alt_axis_pos);
     if (direction == kForRows)
       track_size_pos = Transpose(track_size_pos);
@@ -841,8 +831,7 @@ std::unique_ptr<protocol::ListValue> BuildGridPositiveLineNumberPositions(
 
   if (!alt_axis_pos) {
     alt_axis_pos = GetPositionForFirstTrack(
-        layout_box, direction == kForRows ? kForColumns : kForRows,
-        alt_axis_positions);
+        layout_box, OppositeDirection(direction), alt_axis_positions);
   }
 
   if (rtl_offset && direction == kForRows) {
@@ -905,8 +894,7 @@ std::unique_ptr<protocol::ListValue> BuildGridNegativeLineNumberPositions(
 
   if (!alt_axis_pos) {
     alt_axis_pos = GetPositionForLastTrack(
-        layout_box, direction == kForRows ? kForColumns : kForRows,
-        alt_axis_positions);
+        layout_box, OppositeDirection(direction), alt_axis_positions);
   }
 
   if (rtl_offset && direction == kForRows) {
@@ -966,8 +954,7 @@ std::unique_ptr<protocol::ListValue> BuildGridNegativeLineNumberPositions(
 }
 
 bool IsLayoutNGFlexibleBox(const LayoutObject& layout_object) {
-  return layout_object.StyleRef().IsDisplayFlexibleBox() &&
-         layout_object.IsFlexibleBox();
+  return layout_object.Style().IsDisplayFlex() && layout_object.IsFlexibleBox();
 }
 
 bool IsLayoutNGFlexItem(const LayoutObject& layout_object) {
@@ -980,15 +967,16 @@ std::unique_ptr<protocol::DictionaryValue> BuildAreaNamePaths(
     Node* node,
     float scale,
     const Vector<LayoutUnit>& rows,
-    const Vector<LayoutUnit>& columns) {
+    const Vector<LayoutUnit>& columns,
+    std::optional<LayoutUnit> rtl_offset) {
   const auto* grid = To<LayoutGrid>(ContentLayoutBoxFromNode(node));
   LocalFrameView* containing_view = node->GetDocument().View();
-  bool is_rtl = !grid->StyleRef().IsLeftToRightDirection();
+  bool is_rtl = !grid->Style().IsLeftToRightDirection();
 
   std::unique_ptr<protocol::DictionaryValue> area_paths =
       protocol::DictionaryValue::create();
 
-  if (!grid->StyleRef().GridTemplateAreas()) {
+  if (!grid->Style().GridTemplateAreas()) {
     return area_paths;
   }
 
@@ -1008,10 +996,10 @@ std::unique_ptr<protocol::DictionaryValue> BuildAreaNamePaths(
         continue;
       }
 
-      const auto start_column = GetPositionForTrackAt(
-          grid, area.columns.StartLine(), kForColumns, columns);
-      const auto end_column = GetPositionForTrackAt(
-          grid, area.columns.EndLine(), kForColumns, columns);
+      auto start_column = GetPositionForTrackAt(grid, area.columns.StartLine(),
+                                                kForColumns, columns);
+      auto end_column = GetPositionForTrackAt(grid, area.columns.EndLine(),
+                                              kForColumns, columns);
       const auto start_row =
           GetPositionForTrackAt(grid, area.rows.StartLine(), kForRows, rows);
       const auto end_row =
@@ -1021,17 +1009,25 @@ std::unique_ptr<protocol::DictionaryValue> BuildAreaNamePaths(
       // container.
       const auto row_gap_offset =
           (area.rows.EndLine() == rows.size() - 1) ? LayoutUnit() : row_gap;
-      auto column_gap_offset = (area.columns.EndLine() == columns.size() - 1)
-                                   ? LayoutUnit()
-                                   : column_gap;
+      const auto column_gap_offset =
+          (area.columns.EndLine() == columns.size() - 1) ? LayoutUnit()
+                                                         : column_gap;
+
       if (is_rtl) {
-        column_gap_offset = -column_gap_offset;
+        const LayoutUnit rtl_offset_val = rtl_offset.value_or(LayoutUnit());
+        start_column += rtl_offset_val;
+        end_column += rtl_offset_val + column_gap_offset;
+      } else {
+        end_column -= column_gap_offset;
       }
 
-      PhysicalOffset position(start_column, start_row);
-      PhysicalSize size(end_column - start_column - column_gap_offset,
-                        end_row - start_row - row_gap_offset);
-      gfx::QuadF area_quad = grid->LocalRectToAbsoluteQuad({position, size});
+      gfx::QuadF local_quad(
+          gfx::PointF(start_column, start_row),
+          gfx::PointF(end_column, start_row),
+          gfx::PointF(end_column, end_row - row_gap_offset),
+          gfx::PointF(start_column, end_row - row_gap_offset));
+
+      gfx::QuadF area_quad = grid->LocalToAbsoluteQuad(local_quad);
       FrameQuadToViewport(containing_view, area_quad);
       HighlightPathBuilder area_builder;
       area_builder.AppendPath(QuadToPath(area_quad), scale);
@@ -1047,12 +1043,13 @@ std::unique_ptr<protocol::DictionaryValue> BuildAreaNamePathsForGridLanes(
     float scale,
     GridTrackSizingDirection direction,
     const Vector<LayoutUnit>& grid_lanes_tracks,
-    bool is_for_columns) {
+    bool is_for_columns,
+    std::optional<LayoutUnit> rtl_offset) {
   const auto* grid_lanes = To<LayoutGridLanes>(node->GetLayoutObject());
   std::unique_ptr<protocol::DictionaryValue> area_paths =
       protocol::DictionaryValue::create();
 
-  if (!grid_lanes->StyleRef().GridTemplateAreas()) {
+  if (!grid_lanes->Style().GridTemplateAreas()) {
     return area_paths;
   }
 
@@ -1062,11 +1059,11 @@ std::unique_ptr<protocol::DictionaryValue> BuildAreaNamePathsForGridLanes(
         grid_lanes->GridGap(is_for_columns ? kForColumns : kForRows);
 
     // Get container bounds for the cross-axis (non-stacking direction).
+    const PhysicalRect content_rect = grid_lanes->PhysicalContentBoxRect();
     const LayoutUnit cross_axis_start =
-        is_for_columns ? grid_lanes->ContentTop() : grid_lanes->ContentLeft();
-    const LayoutUnit cross_axis_size = is_for_columns
-                                           ? grid_lanes->ContentHeight()
-                                           : grid_lanes->ContentWidth();
+        is_for_columns ? content_rect.Y() : content_rect.X();
+    const LayoutUnit cross_axis_size =
+        is_for_columns ? content_rect.Height() : content_rect.Width();
     for (const auto& item : *named_area_map) {
       const GridArea& area = item.value;
       const String& name = item.key;
@@ -1079,34 +1076,48 @@ std::unique_ptr<protocol::DictionaryValue> BuildAreaNamePathsForGridLanes(
         continue;
       }
 
-      const LayoutUnit grid_lanes_start_offset = GetPositionForTrackAt(
+      auto grid_lanes_start_offset = GetPositionForTrackAt(
           grid_lanes, grid_lanes_span.StartLine(),
           is_for_columns ? kForColumns : kForRows, grid_lanes_tracks);
-      const LayoutUnit grid_lanes_end_offset = GetPositionForTrackAt(
+      auto grid_lanes_end_offset = GetPositionForTrackAt(
           grid_lanes, grid_lanes_span.EndLine(),
           is_for_columns ? kForColumns : kForRows, grid_lanes_tracks);
-      LayoutUnit gap_offset =
+      const LayoutUnit gap_offset =
           (grid_lanes_span.EndLine() == grid_lanes_tracks.size() - 1)
               ? LayoutUnit()
               : gap;
-      // In RTL layouts, `gap_offset` need to be negated due to the reversed
-      // coordinate system to ensure correct grid-lanes size calculations.
-      if ((direction == kForColumns) &&
-          !grid_lanes->StyleRef().IsLeftToRightDirection()) {
-        gap_offset = -gap_offset;
-      }
-      const LayoutUnit grid_lanes_area_size =
-          grid_lanes_end_offset - grid_lanes_start_offset - gap_offset;
 
-      PhysicalOffset position =
-          is_for_columns
-              ? PhysicalOffset(grid_lanes_start_offset, cross_axis_start)
-              : PhysicalOffset(cross_axis_start, grid_lanes_start_offset);
-      PhysicalSize size =
-          is_for_columns ? PhysicalSize(grid_lanes_area_size, cross_axis_size)
-                         : PhysicalSize(cross_axis_size, grid_lanes_area_size);
-      gfx::QuadF area_quad =
-          grid_lanes->LocalRectToAbsoluteQuad({position, size});
+      if (is_for_columns && !grid_lanes->Style().IsLeftToRightDirection()) {
+        const LayoutUnit rtl_offset_val = rtl_offset.value_or(LayoutUnit());
+        grid_lanes_start_offset += rtl_offset_val;
+        grid_lanes_end_offset += rtl_offset_val + gap_offset;
+      } else {
+        grid_lanes_end_offset -= gap_offset;
+      }
+
+      gfx::QuadF local_quad;
+      if (is_for_columns) {
+        const gfx::PointF p1 =
+            gfx::PointF(grid_lanes_start_offset, cross_axis_start);
+        const gfx::PointF p2 =
+            gfx::PointF(grid_lanes_end_offset, cross_axis_start);
+        const gfx::PointF p3 = gfx::PointF(grid_lanes_end_offset,
+                                           cross_axis_start + cross_axis_size);
+        const gfx::PointF p4 = gfx::PointF(grid_lanes_start_offset,
+                                           cross_axis_start + cross_axis_size);
+        local_quad = gfx::QuadF(p1, p2, p3, p4);
+      } else {
+        const gfx::PointF p1 =
+            gfx::PointF(cross_axis_start, grid_lanes_start_offset);
+        const gfx::PointF p2 = gfx::PointF(cross_axis_start + cross_axis_size,
+                                           grid_lanes_start_offset);
+        const gfx::PointF p3 = gfx::PointF(cross_axis_start + cross_axis_size,
+                                           grid_lanes_end_offset);
+        const gfx::PointF p4 =
+            gfx::PointF(cross_axis_start, grid_lanes_end_offset);
+        local_quad = gfx::QuadF(p1, p2, p3, p4);
+      }
+      gfx::QuadF area_quad = grid_lanes->LocalToAbsoluteQuad(local_quad);
       FrameQuadToViewport(node->GetDocument().View(), area_quad);
       HighlightPathBuilder area_builder;
       area_builder.AppendPath(QuadToPath(area_quad), scale);
@@ -1135,7 +1146,7 @@ std::unique_ptr<protocol::ListValue> BuildGridLineNamesInfo(
       const String& name = item.key;
 
       for (const wtf_size_t index : item.value) {
-        if (index < 0 || index >= positions.size()) {
+        if (index >= positions.size()) {
           continue;
         }
         const LayoutUnit track =
@@ -1176,7 +1187,7 @@ std::unique_ptr<protocol::ListValue> BuildGridLineNamesForGrid(
     const Vector<LayoutUnit>& alt_axis_positions) {
   auto* grid = To<LayoutGrid>(ContentLayoutBoxFromNode(node));
   const bool is_rtl =
-      (direction == kForColumns) && !grid->StyleRef().IsLeftToRightDirection();
+      (direction == kForColumns) && !grid->Style().IsLeftToRightDirection();
 
   if (alt_axis_positions.size() == 0) {
     return protocol::ListValue::create();
@@ -1184,7 +1195,7 @@ std::unique_ptr<protocol::ListValue> BuildGridLineNamesForGrid(
 
   const LayoutUnit gap = grid->GridGap(direction);
   const LayoutUnit alt_axis_pos = GetPositionForFirstTrack(
-      grid, direction == kForRows ? kForColumns : kForRows, alt_axis_positions);
+      grid, OppositeDirection(direction), alt_axis_positions);
 
   const NamedGridLinesMap& explicit_lines_map =
       grid->CachedPlacementData().line_resolver.ExplicitNamedLinesMap(
@@ -1206,7 +1217,7 @@ std::unique_ptr<protocol::ListValue> BuildGridLineNamesForGridLanes(
     LayoutUnit alt_axis_pos) {
   auto* grid_lanes = To<LayoutGridLanes>(ContentLayoutBoxFromNode(node));
   const bool is_rtl = (direction == kForColumns) &&
-                      !grid_lanes->StyleRef().IsLeftToRightDirection();
+                      !grid_lanes->Style().IsLeftToRightDirection();
   const LayoutUnit gap = grid_lanes->GridGap(direction);
 
   const NamedGridLinesMap& explicit_lines_map =
@@ -1222,7 +1233,7 @@ std::unique_ptr<protocol::ListValue> BuildGridLineNamesForGridLanes(
 }
 
 // Gets the rotation angle of the grid layout (clock-wise).
-int GetRotationAngle(LayoutObject* layout_object) {
+int GetRotationAngle(const LayoutObject* layout_object) {
   // Local vector has 135deg bearing to the Y axis.
   int local_vector_bearing = 135;
   gfx::PointF local_a(0, 0);
@@ -1233,7 +1244,7 @@ int GetRotationAngle(LayoutObject* layout_object) {
   double theta = atan2(abs_b.x() - abs_a.x(), abs_a.y() - abs_b.y());
   if (theta < 0.0)
     theta += kTwoPiDouble;
-  int bearing = std::round(Rad2deg(theta));
+  int bearing = std::round(base::RadToDeg(theta));
   return bearing - local_vector_bearing;
 }
 
@@ -1256,8 +1267,8 @@ String GetWritingMode(const ComputedStyle& computed_style) {
 // Gets the list of authored track size values resolving repeat() functions
 // and skipping line names.
 Vector<String> GetAuthoredGridTrackSizes(const CSSValue* value,
-                                         size_t auto_repeat_count,
-                                         size_t track_count) {
+                                         wtf_size_t auto_repeat_count,
+                                         wtf_size_t track_count) {
   Vector<String> result;
 
   if (!value)
@@ -1313,22 +1324,22 @@ Vector<String> GetAuthoredGridTrackSizes(const CSSValue* value,
 }
 
 bool IsHorizontalFlex(LayoutObject* layout_flex) {
-  return layout_flex->StyleRef().IsHorizontalWritingMode() !=
-         layout_flex->StyleRef().ResolvedIsColumnFlexDirection();
+  return layout_flex->Style().IsHorizontalWritingMode() !=
+         layout_flex->Style().ResolvedIsColumnFlexDirection();
 }
 
-DevtoolsFlexInfo GetFlexLinesAndItems(LayoutBox* layout_box,
-                                      bool is_horizontal,
-                                      bool is_reverse) {
+const DevtoolsFlexInfo* GetFlexLinesAndItems(LayoutBox* layout_box,
+                                             bool is_horizontal,
+                                             bool is_reverse) {
   if (auto* layout_ng_flex = DynamicTo<LayoutFlexibleBox>(layout_box)) {
     const DevtoolsFlexInfo* flex_info_from_layout =
         layout_ng_flex->FlexLayoutData();
     if (flex_info_from_layout)
-      return *flex_info_from_layout;
+      return flex_info_from_layout;
   }
 
-  DevtoolsFlexInfo flex_info;
-  Vector<DevtoolsFlexInfo::Line>& flex_lines = flex_info.lines;
+  auto* flex_info = MakeGarbageCollected<DevtoolsFlexInfo>();
+  Vector<DevtoolsFlexInfo::Line>& flex_lines = flex_info->lines;
   // Flex containers can't get fragmented yet, but this may change in the
   // future.
   for (const auto& fragment : layout_box->PhysicalFragments()) {
@@ -1344,20 +1355,19 @@ DevtoolsFlexInfo GetFlexLinesAndItems(LayoutBox* layout_box,
 
       const LayoutObject* object = child_fragment->GetLayoutObject();
       const auto* box = To<LayoutBox>(object);
+      const PhysicalBoxStrut margins = box->MarginOutsets();
 
-      LayoutUnit baseline =
-          LogicalBoxFragment(layout_box->StyleRef().GetWritingDirection(),
+      const LayoutUnit baseline =
+          LogicalBoxFragment(layout_box->Style().GetWritingDirection(),
                              *To<PhysicalBoxFragment>(child_fragment))
-              .FirstBaselineOrSynthesize(
-                  layout_box->StyleRef().GetFontBaseline());
+              .FirstBaselineOrSynthesize(layout_box->Style().GetFontBaseline());
       float adjusted_baseline = AdjustForAbsoluteZoom::AdjustFloat(
-          baseline + box->MarginTop(), box->StyleRef());
+          baseline + margins.top, box->Style());
 
       PhysicalRect item_rect =
-          PhysicalRect(fragment_offset.left - box->MarginLeft(),
-                       fragment_offset.top - box->MarginTop(),
-                       fragment_size.width + box->MarginWidth(),
-                       fragment_size.height + box->MarginHeight());
+          PhysicalRect(fragment_offset.left, fragment_offset.top,
+                       fragment_size.width, fragment_size.height);
+      item_rect.Expand(margins);
 
       LayoutUnit item_start = is_horizontal ? item_rect.X() : item_rect.Y();
       LayoutUnit item_end = is_horizontal ? item_rect.X() + item_rect.Width()
@@ -1388,7 +1398,7 @@ std::unique_ptr<protocol::DictionaryValue> BuildFlexContainerInfo(
   LocalFrameView* containing_view = element->GetDocument().View();
   auto* layout_box = ContentLayoutBoxFromNode(element);
   bool is_horizontal = IsHorizontalFlex(layout_box);
-  bool is_reverse = layout_box->StyleRef().ResolvedIsReverseFlexDirection();
+  bool is_reverse = layout_box->Style().ResolvedIsReverseFlexDirection();
 
   std::unique_ptr<protocol::DictionaryValue> flex_info =
       protocol::DictionaryValue::create();
@@ -1401,14 +1411,14 @@ std::unique_ptr<protocol::DictionaryValue> BuildFlexContainerInfo(
   container_builder.AppendPath(QuadToPath(content_quad), scale);
 
   // Gather all flex items, sorted by flex line.
-  DevtoolsFlexInfo flex_lines =
+  const DevtoolsFlexInfo* flex_lines =
       GetFlexLinesAndItems(layout_box, is_horizontal, is_reverse);
 
   // We send a list of flex lines, each containing a list of flex items, with
   // their baselines, to the frontend.
   std::unique_ptr<protocol::ListValue> lines_info =
       protocol::ListValue::create();
-  for (auto line : flex_lines.lines) {
+  for (auto line : flex_lines->lines) {
     std::unique_ptr<protocol::ListValue> items_info =
         protocol::ListValue::create();
     for (auto item_data : line.items) {
@@ -1473,9 +1483,9 @@ std::unique_ptr<protocol::DictionaryValue> BuildFlexItemInfo(
   bool is_horizontal = IsHorizontalFlex(layout_object->Parent());
   Length base_size = Length::Auto();
 
-  const Length& flex_basis = layout_object->StyleRef().FlexBasis();
-  const Length& size = is_horizontal ? layout_object->StyleRef().Width()
-                                     : layout_object->StyleRef().Height();
+  const Length& flex_basis = layout_object->Style().FlexBasis();
+  const Length& size = is_horizontal ? layout_object->Style().Width()
+                                     : layout_object->Style().Height();
 
   if (flex_basis.IsFixed()) {
     base_size = flex_basis;
@@ -1487,7 +1497,7 @@ std::unique_ptr<protocol::DictionaryValue> BuildFlexItemInfo(
   if (base_size.IsFixed()) {
     flex_info->setDouble("baseSize", base_size.Pixels() * scale);
     flex_info->setBoolean("isHorizontalFlow", is_horizontal);
-    auto box_sizing = layout_object->StyleRef().BoxSizing();
+    auto box_sizing = layout_object->Style().BoxSizing();
     flex_info->setString("boxSizing", box_sizing == EBoxSizing::kBorderBox
                                           ? "border"
                                           : "content");
@@ -1599,29 +1609,36 @@ std::unique_ptr<protocol::DictionaryValue> BuildGridInfoForGridLanes(
     const InspectorGridHighlightConfig& grid_highlight_config,
     float scale) {
   LocalFrameView* containing_view = element->GetDocument().View();
-  auto* grid_lanes = To<LayoutGridLanes>(ContentLayoutBoxFromNode(element));
+  const auto* grid_lanes =
+      To<LayoutGridLanes>(ContentLayoutBoxFromNode(element));
+  const auto& style = grid_lanes->Style();
   std::unique_ptr<protocol::DictionaryValue> grid_info =
       protocol::DictionaryValue::create();
 
   grid_info->setInteger("rotationAngle", GetRotationAngle(grid_lanes));
-  grid_info->setString("writingMode", GetWritingMode(grid_lanes->StyleRef()));
+  grid_info->setString("writingMode", GetWritingMode(style));
   const bool is_for_columns =
-      grid_lanes->StyleRef().GridLanesTrackSizingDirection() == kForColumns;
+      style.GridLanesTrackSizingDirection() == kForColumns;
 
   const Vector<LayoutUnit> grid_lanes_tracks =
       grid_lanes->GridTrackPositions(is_for_columns ? kForColumns : kForRows);
   const LayoutUnit gap =
       grid_lanes->GridGap(is_for_columns ? kForColumns : kForRows) +
       grid_lanes->GridLanesItemOffset(is_for_columns ? kForColumns : kForRows);
+  const PhysicalRect content_rect = grid_lanes->PhysicalContentBoxRect();
   const LayoutUnit span_start =
-      is_for_columns ? grid_lanes->ContentTop() : grid_lanes->ContentLeft();
+      is_for_columns ? content_rect.Y() : content_rect.X();
   const LayoutUnit span_size =
-      is_for_columns ? grid_lanes->ContentHeight() : grid_lanes->ContentWidth();
-  const LayoutUnit rtl_offset =
-      is_for_columns ? grid_lanes->LogicalWidth() - grid_lanes_tracks.back() -
-                           grid_lanes->BorderAndPaddingInlineEnd()
-                     : LayoutUnit();
-  const bool is_rtl = !grid_lanes->StyleRef().IsLeftToRightDirection();
+      is_for_columns ? content_rect.Height() : content_rect.Width();
+  const LayoutUnit border_padding_inline_end =
+      (grid_lanes->BorderOutsets() + grid_lanes->PaddingOutsets())
+          .ConvertToLogical(style.GetWritingDirection())
+          .inline_end;
+  const LayoutUnit rtl_offset = is_for_columns ? grid_lanes->LogicalWidth() -
+                                                     grid_lanes_tracks.back() -
+                                                     border_padding_inline_end
+                                               : LayoutUnit();
+  const bool is_rtl = !style.IsLeftToRightDirection();
   const std::optional<LayoutUnit> optional_rtl_offset =
       is_rtl ? std::optional<LayoutUnit>(rtl_offset) : std::nullopt;
 
@@ -1693,9 +1710,8 @@ std::unique_ptr<protocol::DictionaryValue> BuildGridInfoForGridLanes(
 
   // Negative column/row line positions.
   if (grid_highlight_config.show_negative_line_numbers) {
-    LayoutUnit span_end =
-        is_for_columns ? grid_lanes->ContentTop() + grid_lanes->ContentHeight()
-                       : grid_lanes->ContentLeft() + grid_lanes->ContentWidth();
+    const LayoutUnit span_end =
+        is_for_columns ? content_rect.Bottom() : content_rect.Right();
     grid_info->setValue(
         is_for_columns ? "negativeColumnLineNumberPositions"
                        : "negativeRowLineNumberPositions",
@@ -1709,9 +1725,9 @@ std::unique_ptr<protocol::DictionaryValue> BuildGridInfoForGridLanes(
   if (grid_highlight_config.show_area_names) {
     grid_info->setValue(
         "areaNames",
-        BuildAreaNamePathsForGridLanes(element, scale,
-                                       is_for_columns ? kForColumns : kForRows,
-                                       grid_lanes_tracks, is_for_columns));
+        BuildAreaNamePathsForGridLanes(
+            element, scale, is_for_columns ? kForColumns : kForRows,
+            grid_lanes_tracks, is_for_columns, optional_rtl_offset));
   }
 
   // Line names.
@@ -1740,13 +1756,13 @@ std::unique_ptr<protocol::DictionaryValue> BuildGridInfoForGridLanes(
   if (is_rtl) {
     grid_lanes_container_size = -grid_lanes_container_size;
   }
+
   PhysicalSize grid_lanes_size(
-      is_for_columns ? grid_lanes_container_size : grid_lanes->ContentWidth(),
-      is_for_columns ? grid_lanes->ContentHeight() : grid_lanes_container_size);
+      is_for_columns ? grid_lanes_container_size : content_rect.Width(),
+      is_for_columns ? content_rect.Height() : grid_lanes_container_size);
   PhysicalRect grid_lanes_rect(
-      PhysicalOffset(is_rtl ? grid_lanes->ContentLeft() + rtl_offset
-                            : grid_lanes->ContentLeft(),
-                     grid_lanes->ContentTop()),
+      PhysicalOffset(is_rtl ? content_rect.X() + rtl_offset : content_rect.X(),
+                     content_rect.Y()),
       grid_lanes_size);
   gfx::QuadF grid_lanes_quad =
       grid_lanes->LocalRectToAbsoluteQuad(grid_lanes_rect);
@@ -1767,7 +1783,8 @@ std::unique_ptr<protocol::DictionaryValue> BuildGridInfoForGrid(
   LocalFrameView* containing_view = element->GetDocument().View();
   std::unique_ptr<protocol::DictionaryValue> grid_info =
       protocol::DictionaryValue::create();
-  auto* grid = To<LayoutGrid>(ContentLayoutBoxFromNode(element));
+  const auto* grid = To<LayoutGrid>(ContentLayoutBoxFromNode(element));
+  const auto& style = grid->Style();
   const Vector<LayoutUnit> rows = grid->GridTrackPositions(kForRows);
   const Vector<LayoutUnit> columns = grid->GridTrackPositions(kForColumns);
 
@@ -1777,18 +1794,22 @@ std::unique_ptr<protocol::DictionaryValue> BuildGridInfoForGrid(
   // frontend assumes that the grid layout is in a horizontal-tb writing-mode.
   // It is the responsibility of the frontend to flip the rendering of the grid
   // overlay based on the following writingMode value.
-  grid_info->setString("writingMode", GetWritingMode(grid->StyleRef()));
+  grid_info->setString("writingMode", GetWritingMode(style));
 
   auto row_gap = grid->GridGap(kForRows) + grid->GridItemOffset(kForRows);
   auto column_gap =
       grid->GridGap(kForColumns) + grid->GridItemOffset(kForColumns);
-  const bool is_rtl = !grid->StyleRef().IsLeftToRightDirection();
+  const bool is_rtl = !style.IsLeftToRightDirection();
 
   // The last column in RTL will not go to the extent of the grid if not
   // necessary, and will stop sooner if the tracks don't take up the full size
   // of the grid.
-  LayoutUnit rtl_offset =
-      grid->LogicalWidth() - columns.back() - grid->BorderAndPaddingInlineEnd();
+  const LayoutUnit border_padding_inline_end =
+      (grid->BorderOutsets() + grid->PaddingOutsets())
+          .ConvertToLogical(style.GetWritingDirection())
+          .inline_end;
+  const LayoutUnit rtl_offset =
+      grid->LogicalWidth() - columns.back() - border_padding_inline_end;
   const std::optional<LayoutUnit> optional_rtl_offset =
       is_rtl ? std::optional<LayoutUnit>(rtl_offset) : std::nullopt;
 
@@ -1838,12 +1859,11 @@ std::unique_ptr<protocol::DictionaryValue> BuildGridInfoForGrid(
   LayoutUnit column_top = rows.front();
   LayoutUnit column_height = rows.back() - rows.front();
 
-  if (grid->StyleRef().GetWritingMode() == WritingMode::kVerticalLr) {
+  if (style.GetWritingMode() == WritingMode::kVerticalLr) {
     grid_info->setValue(
         "writingModeRoot",
         BuildPosition(LocalToAbsolutePoint(
-            element, PhysicalOffset(grid->ContentLeft(), grid->ContentTop()),
-            scale)));
+            element, grid->PhysicalContentBoxRect().offset, scale)));
   }
   grid_info->setValue(
       "columns",
@@ -1880,8 +1900,9 @@ std::unique_ptr<protocol::DictionaryValue> BuildGridInfoForGrid(
 
   // Area names
   if (grid_highlight_config.show_area_names) {
-    grid_info->setValue("areaNames",
-                        BuildAreaNamePaths(element, scale, rows, columns));
+    grid_info->setValue(
+        "areaNames",
+        BuildAreaNamePaths(element, scale, rows, columns, optional_rtl_offset));
   }
 
   // line names
@@ -2078,55 +2099,47 @@ bool InspectorHighlightBase::BuildNodeQuads(Node* node,
   PhysicalRect border_box;
   PhysicalRect margin_box;
 
-  if (layout_object->IsText()) {
-    auto* layout_text = To<LayoutText>(layout_object);
+  if (const auto* layout_text = DynamicTo<LayoutText>(layout_object)) {
     PhysicalRect text_rect = layout_text->VisualOverflowRect();
     content_box = text_rect;
     padding_box = text_rect;
     border_box = text_rect;
     margin_box = text_rect;
-  } else if (layout_object->IsBox()) {
-    auto* layout_box = To<LayoutBox>(layout_object);
+  } else if (const auto* layout_box = DynamicTo<LayoutBox>(layout_object)) {
     content_box = layout_box->PhysicalContentBoxRect();
 
     // Include scrollbars and gutters in the padding highlight.
     padding_box = layout_box->PhysicalPaddingBoxRect();
-    PhysicalBoxStrut scrollbars = layout_box->ComputeScrollbars();
-    padding_box.SetX(padding_box.X() - scrollbars.left);
-    padding_box.SetY(padding_box.Y() - scrollbars.top);
-    padding_box.SetWidth(padding_box.Width() + scrollbars.HorizontalSum());
-    padding_box.SetHeight(padding_box.Height() + scrollbars.VerticalSum());
+    padding_box.Expand(layout_box->ComputeScrollbars());
 
     border_box = layout_box->PhysicalBorderBoxRect();
 
-    margin_box = PhysicalRect(border_box.X() - layout_box->MarginLeft(),
-                              border_box.Y() - layout_box->MarginTop(),
-                              border_box.Width() + layout_box->MarginWidth(),
-                              border_box.Height() + layout_box->MarginHeight());
-  } else {
-    auto* layout_inline = To<LayoutInline>(layout_object);
-
-    // LayoutInline's bounding box includes paddings and borders, excludes
-    // margins.
+    margin_box = border_box;
+    margin_box.Expand(layout_box->MarginOutsets());
+    margin_box.size.ClampNegativeToZero();
+  } else if (const auto* layout_inline =
+                 DynamicTo<LayoutInline>(layout_object)) {
     border_box = layout_inline->PhysicalLinesBoundingBox();
-    padding_box =
-        PhysicalRect(border_box.X() + layout_inline->BorderLeft(),
-                     border_box.Y() + layout_inline->BorderTop(),
-                     border_box.Width() - layout_inline->BorderLeft() -
-                         layout_inline->BorderRight(),
-                     border_box.Height() - layout_inline->BorderTop() -
-                         layout_inline->BorderBottom());
-    content_box =
-        PhysicalRect(padding_box.X() + layout_inline->PaddingLeft(),
-                     padding_box.Y() + layout_inline->PaddingTop(),
-                     padding_box.Width() - layout_inline->PaddingLeft() -
-                         layout_inline->PaddingRight(),
-                     padding_box.Height() - layout_inline->PaddingTop() -
-                         layout_inline->PaddingBottom());
-    // Ignore marginTop and marginBottom for inlines.
-    margin_box = PhysicalRect(
-        border_box.X() - layout_inline->MarginLeft(), border_box.Y(),
-        border_box.Width() + layout_inline->MarginWidth(), border_box.Height());
+    if (layout_inline->CanvasForDrawingLayoutObject()) {
+      border_box.offset = PhysicalOffset();
+    }
+
+    padding_box = border_box;
+    padding_box.Contract(layout_inline->BorderOutsets());
+    padding_box.size.ClampNegativeToZero();
+
+    content_box = padding_box;
+    content_box.Contract(layout_inline->PaddingOutsets());
+    content_box.size.ClampNegativeToZero();
+
+    // Ignore top/bottom margins for inlines.
+    const PhysicalBoxStrut margins = layout_inline->MarginOutsets();
+    margin_box = PhysicalRect(border_box.X() - margins.left, border_box.Y(),
+                              border_box.Width() + margins.HorizontalSum(),
+                              border_box.Height());
+    margin_box.size.ClampNegativeToZero();
+  } else {
+    NOTREACHED();
   }
 
   *content = layout_object->LocalRectToAbsoluteQuad(content_box);
@@ -2252,7 +2265,7 @@ void InspectorHighlight::AppendDistanceInfo(Node* node) {
   boxes_ = std::make_unique<protocol::Array<protocol::Array<double>>>();
   computed_style_ = protocol::DictionaryValue::create();
 
-  node->GetDocument().EnsurePaintLocationDataValidForNode(
+  node->GetDocument().UpdateStyleAndLayoutForNode(
       node, DocumentUpdateReason::kInspector);
   LayoutObject* layout_object = node->GetLayoutObject();
   if (!layout_object)
@@ -2298,7 +2311,7 @@ void InspectorHighlight::VisitAndCollectDistanceInfo(Node* node) {
       for (PseudoId pseudo_id :
            {kPseudoIdFirstLetter, kPseudoIdScrollMarkerGroupBefore,
             kPseudoIdCheckMark, kPseudoIdBefore, kPseudoIdAfter,
-            kPseudoIdPickerIcon, kPseudoIdInterestHint,
+            kPseudoIdExpandIcon, kPseudoIdPickerIcon, kPseudoIdInterestButton,
             kPseudoIdScrollMarkerGroupAfter, kPseudoIdScrollMarker,
             kPseudoIdScrollButtonBlockStart, kPseudoIdScrollButtonInlineStart,
             kPseudoIdScrollButtonInlineEnd, kPseudoIdScrollButtonBlockEnd}) {
@@ -2448,6 +2461,16 @@ void InspectorHighlight::AppendNodeHighlight(
         node, *(highlight_config.container_query_container_highlight_config),
         scale_));
   }
+
+  if (highlight_config.imcb_highlight_config &&
+      layout_object->IsOutOfFlowPositioned() && IsA<Element>(node)) {
+    imcb_info_ = protocol::ListValue::create();
+    if (auto info =
+            BuildImcbInfo(To<Element>(node),
+                          *highlight_config.imcb_highlight_config, scale_)) {
+      imcb_info_->pushValue(std::move(info));
+    }
+  }
 }
 
 std::unique_ptr<protocol::DictionaryValue> InspectorHighlight::AsProtocolValue()
@@ -2505,6 +2528,9 @@ std::unique_ptr<protocol::DictionaryValue> InspectorHighlight::AsProtocolValue()
     object->setValue("containerQueryInfo",
                      container_query_container_info_->clone());
   }
+  if (imcb_info_ && imcb_info_->size() > 0) {
+    object->setValue("imcbInfo", imcb_info_->clone());
+  }
   return object;
 }
 
@@ -2513,7 +2539,7 @@ bool InspectorHighlight::GetBoxModel(
     Node* node,
     std::unique_ptr<protocol::DOM::BoxModel>* model,
     bool use_absolute_zoom) {
-  node->GetDocument().EnsurePaintLocationDataValidForNode(
+  node->GetDocument().UpdateStyleAndLayoutForNode(
       node, DocumentUpdateReason::kInspector);
   LayoutObject* layout_object = node->GetLayoutObject();
   LocalFrameView* view = node->GetDocument().View();
@@ -2863,9 +2889,9 @@ std::unique_ptr<protocol::DictionaryValue> BuildIsolatedElementInfo(
 
   auto isolated_element_info = protocol::DictionaryValue::create();
 
-  auto element_box = layout_box->PhysicalContentBoxRect();
+  const PhysicalRect content_rect = layout_box->PhysicalContentBoxRect();
   gfx::QuadF element_box_quad =
-      layout_box->LocalRectToAbsoluteQuad(element_box);
+      layout_box->LocalRectToAbsoluteQuad(content_rect);
   FrameQuadToViewport(containing_view, element_box_quad);
   isolated_element_info->setDouble("currentX", element_box_quad.p1().x());
   isolated_element_info->setDouble("currentY", element_box_quad.p1().y());
@@ -2873,26 +2899,22 @@ std::unique_ptr<protocol::DictionaryValue> BuildIsolatedElementInfo(
   // Isolation mode's resizer size should be consistent with
   // Device Mode's resizer size, which is 20px.
   const LayoutUnit resizer_size(20 / scale);
-  PhysicalRect width_resizer_box(
-      layout_box->ContentLeft() + layout_box->ContentWidth(),
-      layout_box->ContentTop(), resizer_size, layout_box->ContentHeight());
+  PhysicalRect width_resizer_box(content_rect.Right(), content_rect.Y(),
+                                 resizer_size, content_rect.Height());
   isolated_element_info->setValue(
       "widthResizerBorder",
       BuildPathFromQuad(containing_view, layout_box->LocalRectToAbsoluteQuad(
                                              width_resizer_box)));
-  PhysicalRect height_resizer_box(
-      layout_box->ContentLeft(),
-      layout_box->ContentTop() + layout_box->ContentHeight(),
-      layout_box->ContentWidth(), resizer_size);
+
+  PhysicalRect height_resizer_box(content_rect.X(), content_rect.Bottom(),
+                                  content_rect.Width(), resizer_size);
   isolated_element_info->setValue(
       "heightResizerBorder",
       BuildPathFromQuad(containing_view, layout_box->LocalRectToAbsoluteQuad(
                                              height_resizer_box)));
 
   PhysicalRect bidirection_resizer_box(
-      layout_box->ContentLeft() + layout_box->ContentWidth(),
-      layout_box->ContentTop() + layout_box->ContentHeight(), resizer_size,
-      resizer_size);
+      content_rect.Right(), content_rect.Bottom(), resizer_size, resizer_size);
   isolated_element_info->setValue(
       "bidirectionResizerBorder",
       BuildPathFromQuad(containing_view, layout_box->LocalRectToAbsoluteQuad(
@@ -2951,6 +2973,201 @@ std::unique_ptr<protocol::DictionaryValue> InspectorIsolatedElementHighlight(
 
   isolated_element_info->setInteger("highlightIndex", config.highlight_index);
   return isolated_element_info;
+}
+
+std::unique_ptr<protocol::DictionaryValue> BuildImcbInfo(
+    Element* element,
+    const InspectorImcbHighlightConfig& config,
+    float scale) {
+  if (!element) {
+    return nullptr;
+  }
+  LayoutBox* box = element->GetLayoutBox();
+  if (!box || !box->IsOutOfFlowPositioned()) {
+    return nullptr;
+  }
+
+  LocalFrameView* containing_view = element->GetDocument().View();
+  if (!containing_view) {
+    return nullptr;
+  }
+
+  LayoutBox* container = box->ContainingBox();
+  if (!container) {
+    return nullptr;
+  }
+
+  const std::optional<PhysicalRect> imcb_rect =
+      box->InsetModifiedContainingBlockRect();
+  if (!imcb_rect) {
+    return nullptr;
+  }
+
+  std::unique_ptr<protocol::DictionaryValue> imcb_info =
+      protocol::DictionaryValue::create();
+
+  // 1. Inset-Modified Containing Block (IMCB) border.
+  gfx::QuadF imcb_quad = container->LocalRectToAbsoluteQuad(*imcb_rect);
+  FrameQuadToViewport(containing_view, imcb_quad);
+  HighlightPathBuilder imcb_builder;
+  imcb_builder.AppendPath(QuadToPath(imcb_quad), scale);
+  imcb_info->setValue("imcbBorder", imcb_builder.Release());
+
+  // 2. Containing Block border.
+  PhysicalRect cb_rect = container->PhysicalPaddingBoxRect();
+  gfx::QuadF cb_quad = container->LocalRectToAbsoluteQuad(cb_rect);
+  FrameQuadToViewport(containing_view, cb_quad);
+  HighlightPathBuilder cb_builder;
+  cb_builder.AppendPath(QuadToPath(cb_quad), scale);
+  imcb_info->setValue("containingBlockBorder", cb_builder.Release());
+
+  // 3. Referenced target anchor element(s) and 4. Position-area grid
+  // (only when element is anchor positioned).
+  bool is_anchor_positioned = box->Style().GetDefaultAnchorData().GetType() !=
+                                  StylePositionAnchor::Type::kNone ||
+                              !box->Style().GetPositionArea().IsNone() ||
+                              box->Style().HasAnchorFunctions() ||
+                              box->AcceptableImplicitAnchor();
+
+  gfx::QuadF target_quad;
+  gfx::QuadF target_abs_quad;
+  bool has_target_quad = false;
+  if (is_anchor_positioned) {
+    const LayoutObject* target = box->FindDefaultAnchor();
+    String anchor_name;
+    if (target) {
+      const DefaultAnchorData default_anchor =
+          box->Style().GetDefaultAnchorData();
+      if (default_anchor.GetType() == StylePositionAnchor::Type::kName) {
+        anchor_name = default_anchor.GetName().GetName().GetString();
+      }
+      if (anchor_name.empty()) {
+        if (target->Style().AnchorName() &&
+            !target->Style().AnchorName()->GetNames().empty()) {
+          anchor_name = target->Style()
+                            .AnchorName()
+                            ->GetNames()
+                            .front()
+                            ->GetName()
+                            .GetString();
+        } else if (const auto* target_elem =
+                       DynamicTo<Element>(target->GetNode())) {
+          if (target_elem->HasID()) {
+            anchor_name = "#" + target_elem->GetIdAttribute();
+          } else {
+            anchor_name = target_elem->nodeName().DeprecatedLower();
+          }
+        }
+      }
+
+      if (const auto* target_box = DynamicTo<LayoutBox>(target)) {
+        target_quad = target_box->LocalRectToAbsoluteQuad(
+            target_box->PhysicalBorderBoxRect());
+        has_target_quad = true;
+      } else {
+        Vector<gfx::QuadF> quads;
+        target->AbsoluteQuads(quads);
+        if (!quads.empty()) {
+          target_quad = quads[0];
+          has_target_quad = true;
+        }
+      }
+
+      if (has_target_quad) {
+        target_abs_quad = target_quad;
+        FrameQuadToViewport(containing_view, target_quad);
+        HighlightPathBuilder target_builder;
+        target_builder.AppendPath(QuadToPath(target_quad), scale);
+
+        auto target_info = protocol::DictionaryValue::create();
+        target_info->setValue("anchorBorder", target_builder.Release());
+        if (!anchor_name.empty()) {
+          target_info->setString("name", anchor_name);
+        }
+
+        auto anchor_targets = protocol::ListValue::create();
+        anchor_targets->pushValue(std::move(target_info));
+        imcb_info->setArray("anchorTargets", std::move(anchor_targets));
+      }
+    }
+
+    // 4. 9-Cell position-area grid.
+    if (config.show_position_area_grid &&
+        !box->Style().GetPositionArea().IsNone() && has_target_quad) {
+      auto position_area_grid = protocol::DictionaryValue::create();
+
+      // Grid border is the containing block bounds.
+      HighlightPathBuilder grid_border_builder;
+      grid_border_builder.AppendPath(QuadToPath(cb_quad), scale);
+      position_area_grid->setValue("gridBorder", grid_border_builder.Release());
+
+      // Project the anchor element's bounds into the containing block's local
+      // coordinate space so the grid lines align with the container even under
+      // CSS transforms.
+      gfx::QuadF target_local_quad =
+          container->AbsoluteToLocalQuad(target_abs_quad);
+      gfx::RectF target_local_box = target_local_quad.BoundingBox();
+
+      auto grid_lines = protocol::ListValue::create();
+      auto build_line = [&](gfx::PointF p1_local, gfx::PointF p2_local) {
+        gfx::PointF p1_viewport = FramePointToViewport(
+            containing_view, container->LocalToAbsolutePoint(p1_local));
+        gfx::PointF p2_viewport = FramePointToViewport(
+            containing_view, container->LocalToAbsolutePoint(p2_local));
+        PathBuilder line_builder;
+        line_builder.MoveTo(p1_viewport);
+        line_builder.LineTo(p2_viewport);
+        HighlightPathBuilder builder;
+        builder.AppendPath(line_builder.Finalize(), scale);
+        return builder.Release();
+      };
+
+      float cb_left = cb_rect.X().ToFloat();
+      float cb_right = cb_rect.Right().ToFloat();
+      float cb_top = cb_rect.Y().ToFloat();
+      float cb_bottom = cb_rect.Bottom().ToFloat();
+
+      // 2 vertical lines extending anchor's left and right physical edges
+      // across CB in container coordinates.
+      grid_lines->pushValue(
+          build_line(gfx::PointF(target_local_box.x(), cb_top),
+                     gfx::PointF(target_local_box.x(), cb_bottom)));
+      grid_lines->pushValue(
+          build_line(gfx::PointF(target_local_box.right(), cb_top),
+                     gfx::PointF(target_local_box.right(), cb_bottom)));
+
+      // 2 horizontal lines extending anchor's top and bottom physical edges
+      // across CB in container coordinates.
+      grid_lines->pushValue(
+          build_line(gfx::PointF(cb_left, target_local_box.y()),
+                     gfx::PointF(cb_right, target_local_box.y())));
+      grid_lines->pushValue(
+          build_line(gfx::PointF(cb_left, target_local_box.bottom()),
+                     gfx::PointF(cb_right, target_local_box.bottom())));
+
+      position_area_grid->setArray("gridLines", std::move(grid_lines));
+
+      // Active region calculation.
+      if (const auto& offsets = box->Style().PositionAreaOffsets()) {
+        PhysicalRect active_rect = cb_rect;
+        active_rect.Contract(offsets->insets);
+        gfx::QuadF active_quad =
+            container->LocalRectToAbsoluteQuad(active_rect);
+        FrameQuadToViewport(containing_view, active_quad);
+        HighlightPathBuilder active_builder;
+        active_builder.AppendPath(QuadToPath(active_quad), scale);
+        position_area_grid->setValue("activeRegion", active_builder.Release());
+      }
+
+      imcb_info->setValue("positionAreaGrid", std::move(position_area_grid));
+    }
+  }
+
+  // 5. Config info.
+  imcb_info->setValue("imcbHighlightConfig",
+                      BuildImcbHighlightConfigInfo(config));
+
+  return imcb_info;
 }
 
 // static

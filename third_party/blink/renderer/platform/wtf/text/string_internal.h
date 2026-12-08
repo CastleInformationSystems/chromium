@@ -27,6 +27,7 @@
 #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_WTF_TEXT_STRING_INTERNAL_H_
 
 #include "base/containers/span.h"
+#include "base/numerics/safe_conversions.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 #include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
 
@@ -35,7 +36,7 @@
 namespace blink::internal {
 
 // A pair of the start offset and the length.
-using CharacterRange = std::pair<string_size_t, string_size_t>;
+using CharacterRange = std::pair<wtf_size_t, wtf_size_t>;
 
 template <typename CharType, class Predicate>
 inline CharacterRange StrippedMatchedCharactersRange(base::span<CharType> chars,
@@ -62,31 +63,31 @@ inline CharacterRange StrippedMatchedCharactersRange(base::span<CharType> chars,
   while (end && predicate(chars[end])) {
     --end;
   }
-  return {static_cast<string_size_t>(start),
-          static_cast<string_size_t>(end + 1 - start)};
+  return {static_cast<wtf_size_t>(start),
+          static_cast<wtf_size_t>(end + 1 - start)};
 }
 
 template <typename SearchCharacterType, typename MatchCharacterType>
-inline string_size_t FindInternal(base::span<const SearchCharacterType> search,
-                                  base::span<const MatchCharacterType> match,
-                                  string_size_t index) {
+inline wtf_size_t FindInternal(base::span<const SearchCharacterType> search,
+                               base::span<const MatchCharacterType> match,
+                               wtf_size_t index) {
   // Optimization: keep a running hash of the strings,
   // only call equal() if the hashes match.
 
-  auto match_length = base::checked_cast<string_size_t>(match.size());
+  auto match_length = base::checked_cast<wtf_size_t>(match.size());
   // delta is the number of additional times to test; delta == 0 means test only
   // once.
-  auto delta = base::checked_cast<string_size_t>(search.size() - match.size());
+  auto delta = base::checked_cast<wtf_size_t>(search.size() - match.size());
 
-  string_size_t search_hash = 0;
-  string_size_t match_hash = 0;
+  wtf_size_t search_hash = 0;
+  wtf_size_t match_hash = 0;
 
   for (size_t i = 0; i < match_length; ++i) {
     search_hash += search[i];
     match_hash += match[i];
   }
 
-  string_size_t i = 0;
+  wtf_size_t i = 0;
   // Keep looping until we match.
   //
   // We don't use base::span methods for better performance.
@@ -108,9 +109,9 @@ inline string_size_t FindInternal(base::span<const SearchCharacterType> search,
 
 // Optimized for the most common case where `search` and `match` are LChar.
 template <>
-ALWAYS_INLINE string_size_t FindInternal(base::span<const LChar> search,
-                                         base::span<const LChar> match,
-                                         string_size_t index) {
+ALWAYS_INLINE wtf_size_t FindInternal(base::span<const LChar> search,
+                                      base::span<const LChar> match,
+                                      wtf_size_t index) {
   CHECK_LT(1u, match.size());
 
   base::span<const LChar> current = search;
@@ -137,7 +138,7 @@ ALWAYS_INLINE string_size_t FindInternal(base::span<const LChar> search,
     // method.
     if (UNSAFE_BUFFERS(memcmp(current.data(), match.data(),
                               match.size() * sizeof(LChar))) == 0) {
-      return index + (p - search.data());
+      return index + CheckedDistance(search.data(), p);
     }
 
     current = current.subspan(1u);
@@ -146,22 +147,24 @@ ALWAYS_INLINE string_size_t FindInternal(base::span<const LChar> search,
   return kNotFound;
 }
 
-inline string_size_t Find(const StringView& string,
-                          const StringView& match,
-                          string_size_t index) {
-  const string_size_t match_length = match.length();
+inline wtf_size_t Find(const StringView& string,
+                       const StringView& match,
+                       wtf_size_t index) {
+  const wtf_size_t match_length = match.length();
 
   // Optimization: fast case for strings of length 1.
   if (match_length == 1) {
-    return string.Is8Bit() ? blink::Find(string.Span8(), match[0], index)
-                           : blink::Find(string.Span16(), match[0], index);
+    // SAFETY: length of one implies first element valid.
+    return string.Is8Bit()
+               ? blink::Find(string.Span8(), UNSAFE_BUFFERS(match[0]), index)
+               : blink::Find(string.Span16(), UNSAFE_BUFFERS(match[0]), index);
   }
 
   // Check index & matchLength are in range.
   if (index > string.length()) {
     return kNotFound;
   }
-  const string_size_t search_length = string.length() - index;
+  const wtf_size_t search_length = string.length() - index;
   if (match_length > search_length) {
     return kNotFound;
   }
@@ -184,21 +187,21 @@ inline string_size_t Find(const StringView& string,
 }
 
 template <typename SearchCharacterType, typename MatchCharacterType>
-ALWAYS_INLINE string_size_t
+ALWAYS_INLINE wtf_size_t
 ReverseFind(base::span<const SearchCharacterType> search,
             base::span<const MatchCharacterType> match,
-            string_size_t index) {
+            wtf_size_t index) {
   // Optimization: keep a running hash of the strings,
   // only call equal if the hashes match.
 
-  auto match_length = base::checked_cast<string_size_t>(match.size());
+  auto match_length = base::checked_cast<wtf_size_t>(match.size());
   // delta is the number of additional times to test; delta == 0 means test only
   // once.
   auto delta = std::min(
-      index, base::checked_cast<string_size_t>(search.size() - match_length));
+      index, base::checked_cast<wtf_size_t>(search.size() - match_length));
 
-  string_size_t search_hash = 0;
-  string_size_t match_hash = 0;
+  wtf_size_t search_hash = 0;
+  wtf_size_t match_hash = 0;
   for (wtf_size_t i = 0; i < match_length; ++i) {
     search_hash += search[delta + i];
     match_hash += match[i];
@@ -222,6 +225,47 @@ ReverseFind(base::span<const SearchCharacterType> search,
     search_hash += UNSAFE_BUFFERS(search_data[0]);
   }
   return delta;
+}
+
+// Search the `chars` span for `match_character` from the end of the span,
+// and returns the found index or kNotFound.
+//
+// This function searches from chars[min(index, chars.size()-1)] to chars[0].
+template <typename CharType>
+inline wtf_size_t ReverseFind(base::span<const CharType> chars,
+                              CharType match_character,
+                              wtf_size_t index) {
+  const wtf_size_t length = base::checked_cast<wtf_size_t>(chars.size());
+  if (!length) {
+    return kNotFound;
+  }
+  if (index >= length) {
+    index = length - 1;
+  }
+  const CharType* data = chars.data();
+  // We don't use chars[index] for better performance.
+  // SAFETY: The above code ensures `index` is less than characters.size().
+  while (UNSAFE_BUFFERS(data[index]) != match_character) {
+    if (!index--) {
+      return kNotFound;
+    }
+  }
+  return index;
+}
+
+ALWAYS_INLINE wtf_size_t ReverseFind(base::span<const UChar> chars,
+                                     LChar match_character,
+                                     wtf_size_t index) {
+  return ReverseFind(chars, static_cast<UChar>(match_character), index);
+}
+
+inline wtf_size_t ReverseFind(base::span<const LChar> chars,
+                              UChar match_character,
+                              wtf_size_t index) {
+  if (match_character & ~0xFF) {
+    return kNotFound;
+  }
+  return ReverseFind(chars, static_cast<LChar>(match_character), index);
 }
 
 template <typename StringType, typename QueryType>

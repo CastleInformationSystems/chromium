@@ -186,8 +186,7 @@ DrawImage CreateDiscardableDrawImage(gfx::Size size) {
 DrawImage CreateBitmapDrawImage(gfx::Size size) {
   return DrawImage(CreateBitmapImage(size), false,
                    SkIRect::MakeWH(size.width(), size.height()),
-                   PaintFlags::FilterQuality::kNone, SkM44(),
-                   PaintImage::kDefaultFrameIndex);
+                   PaintFlags::FilterQuality::kNone, SkM44());
 }
 
 class ImageControllerTest : public testing::Test {
@@ -326,7 +325,26 @@ TEST_F(ImageControllerTest, QueueImageDecodeTooLarge) {
           /*speculative*/ false);
   RunOrTimeout(&run_loop);
   EXPECT_EQ(expected_id, decode_client.id());
-  EXPECT_EQ(ImageController::ImageDecodeResult::FAILURE,
+  // We succeed even if the image is too large.
+  EXPECT_EQ(ImageController::ImageDecodeResult::SUCCESS,
+            decode_client.result());
+}
+
+TEST_F(ImageControllerTest, QueueImageDecodeTooLargeResolves) {
+  base::RunLoop run_loop;
+  DecodeClient decode_client;
+
+  DrawImage image = CreateDiscardableDrawImage(gfx::Size(2000, 2000));
+  ImageController::ImageDecodeRequestId expected_id =
+      controller()->QueueImageDecode(
+          image,
+          base::BindOnce(&DecodeClient::Callback,
+                         base::Unretained(&decode_client),
+                         run_loop.QuitClosure()),
+          /*speculative*/ false);
+  RunOrTimeout(&run_loop);
+  EXPECT_EQ(expected_id, decode_client.id());
+  EXPECT_EQ(ImageController::ImageDecodeResult::SUCCESS,
             decode_client.result());
 }
 

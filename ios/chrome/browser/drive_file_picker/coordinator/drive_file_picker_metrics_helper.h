@@ -7,6 +7,7 @@
 
 #import <Foundation/Foundation.h>
 
+#import "ios/chrome/browser/authentication/ui_bundled/signin/signin_constants.h"
 #import "ios/chrome/browser/drive_file_picker/ui/drive_file_picker_constants.h"
 #import "ios/chrome/browser/drive_file_picker/ui/drive_file_picker_options.h"
 
@@ -67,6 +68,13 @@ enum class DriveFilePickerSearchState {
 // identity.
 - (void)reportAccountChangeWithSuccess:(BOOL)success
                           isAccountNew:(BOOL)isAccountNew;
+
+// Reports the sign-in status at the start of the flow.
+- (void)reportDriveSignInStatus:(BOOL)signedIn
+             hasAccountOnDevice:(BOOL)hasAccountOnDevice;
+
+// Reports the sign-in result after the sign-in flow completes.
+- (void)reportDriveSignInResult:(SigninCoordinatorResultOrIdentity)result;
 
 @end
 

@@ -72,7 +72,7 @@ class CONTENT_EXPORT PermissionServiceContext
       const blink::mojom::PermissionDescriptorPtr& permission,
       const url::Origin& origin,
       PermissionResult current_result,
-      PermissionResult last_known_result,
+      blink::mojom::PermissionStatusWithDetailsPtr last_known_status,
       bool should_include_device_status,
       mojo::PendingRemote<blink::mojom::PermissionObserver> observer);
 
@@ -101,7 +101,7 @@ class CONTENT_EXPORT PermissionServiceContext
   }
 
  private:
-  class PermissionSubscription;
+  class ObserverSubscription;
   struct DocumentPermissionServiceContextHolder;
   friend class PermissionServiceContextTest;
 
@@ -113,7 +113,7 @@ class CONTENT_EXPORT PermissionServiceContext
   const raw_ptr<RenderProcessHost> render_process_host_;
   mojo::UniqueReceiverSet<blink::mojom::PermissionService> services_;
   std::unordered_map<PermissionController::SubscriptionId,
-                     std::unique_ptr<PermissionSubscription>>
+                     std::unique_ptr<ObserverSubscription>>
       subscriptions_;
 
   std::set<blink::PermissionType> onchange_event_listeners_;

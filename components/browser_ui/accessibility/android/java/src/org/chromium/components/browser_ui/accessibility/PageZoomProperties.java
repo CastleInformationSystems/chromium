@@ -30,6 +30,8 @@ public class PageZoomProperties {
             new WritableObjectPropertyKey<>();
     public static final WritableObjectPropertyKey<String> ZOOM_PERCENT_TEXT =
             new WritableObjectPropertyKey<>();
+    public static final ReadableBooleanPropertyKey IMMERIVE_MODE_ENABLED =
+            new ReadableBooleanPropertyKey();
     public static final WritableObjectPropertyKey<Runnable> IMMERIVE_MODE_CALLBACK =
             new WritableObjectPropertyKey<>();
     static final WritableObjectPropertyKey<Callback<Integer>> BAR_VALUE_CHANGE_CALLBACK =
@@ -38,7 +40,6 @@ public class PageZoomProperties {
             new WritableObjectPropertyKey<>();
     static final WritableIntPropertyKey MAXIMUM_BAR_VALUE = new WritableIntPropertyKey();
     static final WritableIntPropertyKey CURRENT_BAR_VALUE = new WritableIntPropertyKey();
-    static final ReadableBooleanPropertyKey USE_SLIDER = new ReadableBooleanPropertyKey();
 
     public static final PropertyKey[] ALL_KEYS = {
         DECREASE_ZOOM_CALLBACK,
@@ -50,9 +51,10 @@ public class PageZoomProperties {
         INCREASE_ZOOM_ENABLED,
         MAXIMUM_BAR_VALUE,
         CURRENT_BAR_VALUE,
-        USE_SLIDER,
         DEFAULT_ZOOM_FACTOR,
-        ZOOM_PERCENT_TEXT
+        ZOOM_PERCENT_TEXT,
+        IMMERIVE_MODE_ENABLED,
+        IMMERIVE_MODE_CALLBACK
     };
 
     public static final PropertyKey[] ALL_KEYS_FOR_MENU_ITEM = {
@@ -62,6 +64,7 @@ public class PageZoomProperties {
         INCREASE_ZOOM_ENABLED,
         DEFAULT_ZOOM_FACTOR,
         ZOOM_PERCENT_TEXT,
+        IMMERIVE_MODE_ENABLED,
         IMMERIVE_MODE_CALLBACK
     };
 
@@ -70,7 +73,6 @@ public class PageZoomProperties {
         INCREASE_ZOOM_CALLBACK,
         DECREASE_ZOOM_ENABLED,
         INCREASE_ZOOM_ENABLED,
-        DEFAULT_ZOOM_FACTOR,
         ZOOM_PERCENT_TEXT,
         RESET_ZOOM_CALLBACK
     };

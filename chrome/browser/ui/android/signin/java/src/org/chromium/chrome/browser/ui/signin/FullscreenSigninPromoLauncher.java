@@ -4,8 +4,6 @@
 
 package org.chromium.chrome.browser.ui.signin;
 
-import static org.chromium.build.NullUtil.assumeNonNull;
-
 import android.content.Context;
 import android.content.Intent;
 import android.text.TextUtils;
@@ -14,12 +12,16 @@ import org.chromium.base.DeviceInfo;
 import org.chromium.base.TimeUtils;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.chrome.browser.signin.services.SigninManager;
 import org.chromium.chrome.browser.signin.services.SigninPreferencesManager;
-import org.chromium.chrome.browser.ui.signin.fullscreen_signin.FullscreenSigninConfig;
+import org.chromium.components.feature_engagement.FeatureConstants;
+import org.chromium.components.feature_engagement.FeatureProperties;
+import org.chromium.components.feature_engagement.Tracker;
+import org.chromium.components.feature_engagement.UiFormat;
 import org.chromium.components.signin.AccountManagerFacade;
 import org.chromium.components.signin.AccountManagerFacadeProvider;
 import org.chromium.components.signin.AccountUtils;
@@ -57,17 +59,35 @@ public final class FullscreenSigninPromoLauncher {
             return false;
         }
 
-        if (!createAndLaunchActivity(
-                context,
-                profile,
-                signinAndHistorySyncActivityLauncher,
-                SigninAccessPoint.FULLSCREEN_SIGNIN_PROMO)) {
+        // Pass `shouldCallTrackerDismissed` based on whether the interruptive cooldown group is
+        // enabled, because this startup promo flow gates display on
+        // `shouldTriggerFullscreenPromo()`
+        // (which calls `Tracker#shouldTriggerHelpUi` when the flag is enabled), so
+        // `FullscreenSigninAndHistorySyncCoordinator#destroy()` must pair it with a call to
+        // `Tracker#dismissed()`. Other fullscreen flows (e.g. `launchPromoIfForced` and
+        // `launchForcedSigninFlow`) bypass the tracker check and pass `false`.
+        boolean isCooldownGroupEnabled = TrackerFactory.isInterruptiveCooldownGroupEnabled();
+        @Nullable Intent intent =
+                createActivityIntent(
+                        context,
+                        profile,
+                        signinAndHistorySyncActivityLauncher,
+                        SigninAccessPoint.FULLSCREEN_SIGNIN_PROMO,
+                        /* shouldCallTrackerDismissed= */ isCooldownGroupEnabled);
+        if (intent == null) {
             return false;
         }
 
-        prefManager.setSigninPromoNextShowTime(
-                TimeUtils.currentTimeMillis()
-                        + TimeUnit.DAYS.toMillis(getDurationBetweenPromoTriggers()));
+        // Check `shouldTriggerFullscreenPromo` only after `createActivityIntent` returns a
+        // non-null Intent so we don't trigger the FET feature (and start the cooldown) when the
+        // sign-in/history-sync UI cannot be shown.
+        if (isCooldownGroupEnabled && !shouldTriggerFullscreenPromo(profile)) {
+            return false;
+        }
+
+        context.startActivity(intent);
+
+        prefManager.setSigninPromoLastShownTimeWithRandomOffset(getCurrentTimeWithRandomOffset());
         prefManager.setSigninPromoLastShownVersion(currentMajorVersion);
         var accounts =
                 AccountUtils.getAccountsIfFulfilledOrEmpty(
@@ -78,7 +98,7 @@ public final class FullscreenSigninPromoLauncher {
     }
 
     /**
-     * Launches the {@link SigninAndHistorySyncActivity} when forcing the display.
+     * Launches the {@link SigninAndHistorySyncActivity} when forcing the display with a flag.
      *
      * @param context The {@link Context} to launch the {@link SigninAndHistorySyncActivity}.
      * @param profile The active user profile.
@@ -90,23 +110,62 @@ public final class FullscreenSigninPromoLauncher {
             Context context,
             Profile profile,
             SigninAndHistorySyncActivityLauncher signinAndHistorySyncActivityLauncher) {
-        final SigninManager signinManager =
-                assumeNonNull(IdentityServicesProvider.get().getSigninManager(profile));
-        final boolean shouldDisplayForForcedSigninPolicy =
-                SigninFeatureMap.isEnabled(SigninFeatures.SUPPORT_FORCED_SIGNIN_POLICY)
-                        && signinManager.isForceSigninEnabled()
-                        && signinManager.isSigninAllowed();
-        if (!SigninFeatureMap.isEnabled(SigninFeatures.FORCE_STARTUP_SIGNIN_PROMO)
-                && !shouldDisplayForForcedSigninPolicy) {
+        if (!SigninFeatureMap.isEnabled(SigninFeatures.FORCE_STARTUP_SIGNIN_PROMO)) {
             return false;
         }
         return createAndLaunchActivity(
                 context,
                 profile,
                 signinAndHistorySyncActivityLauncher,
-                shouldDisplayForForcedSigninPolicy
-                        ? SigninAccessPoint.FORCED_SIGNIN
-                        : SigninAccessPoint.FULLSCREEN_SIGNIN_PROMO);
+                SigninAccessPoint.FULLSCREEN_SIGNIN_PROMO);
+    }
+
+    /**
+     * Launches the {@link SigninAndHistorySyncActivity} for the forced sign-in flow. Callers are
+     * responsible for checking whether the forced sign-in flow should be displayed, see {@link
+     * ForcedSigninController#showFullscreenSigninPromptIfRequired()}.
+     *
+     * @param context The {@link Context} to launch the {@link SigninAndHistorySyncActivity}.
+     * @param profile The active user profile.
+     * @param signinAndHistorySyncActivityLauncher launcher used to launch the {@link
+     *     SigninAndHistorySyncActivity}.
+     * @return Whether the signin promo is shown.
+     */
+    public static boolean launchForcedSigninFlow(
+            Context context,
+            Profile profile,
+            SigninAndHistorySyncActivityLauncher signinAndHistorySyncActivityLauncher) {
+        return createAndLaunchActivity(
+                context,
+                profile,
+                signinAndHistorySyncActivityLauncher,
+                SigninAccessPoint.FORCED_SIGNIN);
+    }
+
+    /**
+     * Creates an {@link Intent} for launching {@link SigninAndHistorySyncActivity}.
+     *
+     * @param shouldCallTrackerDismissed Whether this flow is gated by the Feature Engagement {@link
+     *     Tracker} and must call {@link Tracker#dismissed} when the fullscreen coordinator is
+     *     destroyed.
+     */
+    private static @Nullable Intent createActivityIntent(
+            Context context,
+            Profile profile,
+            SigninAndHistorySyncActivityLauncher signinAndHistorySyncActivityLauncher,
+            @SigninAccessPoint int accessPoint,
+            boolean shouldCallTrackerDismissed) {
+        FullscreenSigninAndHistorySyncConfig config =
+                FullscreenSigninAndHistorySyncConfig.builder(
+                                context.getString(R.string.signin_fre_title),
+                                context.getString(R.string.signin_fre_subtitle),
+                                context.getString(R.string.signin_fre_stay_signed_out_button),
+                                context.getString(R.string.history_sync_title),
+                                context.getString(R.string.history_sync_subtitle))
+                        .shouldCallTrackerDismissed(shouldCallTrackerDismissed)
+                        .build();
+        return signinAndHistorySyncActivityLauncher.createFullscreenSigninIntent(
+                context, profile, config, accessPoint);
     }
 
     private static boolean createAndLaunchActivity(
@@ -114,17 +173,13 @@ public final class FullscreenSigninPromoLauncher {
             Profile profile,
             SigninAndHistorySyncActivityLauncher signinAndHistorySyncActivityLauncher,
             @SigninAccessPoint int accessPoint) {
-        FullscreenSigninAndHistorySyncConfig config =
-                new FullscreenSigninAndHistorySyncConfig.Builder(
-                                context.getString(R.string.signin_fre_title),
-                                context.getString(R.string.signin_fre_subtitle),
-                                FullscreenSigninConfig.DISMISS_TEXT_NOT_INITIALIZED,
-                                context.getString(R.string.history_sync_title),
-                                context.getString(R.string.history_sync_subtitle))
-                        .build();
         @Nullable Intent intent =
-                signinAndHistorySyncActivityLauncher.createFullscreenSigninIntent(
-                        context, profile, config, accessPoint);
+                createActivityIntent(
+                        context,
+                        profile,
+                        signinAndHistorySyncActivityLauncher,
+                        accessPoint,
+                        /* shouldCallTrackerDismissed= */ false);
         if (intent == null) {
             return false;
         }
@@ -138,20 +193,44 @@ public final class FullscreenSigninPromoLauncher {
             return false;
         }
 
-        final long nextShowTime = prefManager.getSigninPromoNextShowTime();
+        SigninManager signinManager = IdentityServicesProvider.get().getSigninManager(profile);
+        if (signinManager == null
+                || !signinManager.isSigninSupported(/* requireUpdatedPlayServices= */ true)) {
+            return false;
+        }
+
+        final long lastShowTimeWithRandomOffset =
+                prefManager.getSigninPromoLastShownTimeWithRandomOffset();
         boolean useDate =
                 SigninFeatureMap.isEnabled(SigninFeatures.FULLSCREEN_SIGN_IN_PROMO_USE_DATE);
-        if (nextShowTime == 0) {
-            prefManager.setSigninPromoNextShowTime(
-                    TimeUtils.currentTimeMillis()
-                            + TimeUnit.DAYS.toMillis(getDurationBetweenPromoTriggers()));
+
+        // Set the last shown time if it was never set before or if it's in the future (in the case
+        // of device time change).
+        if (lastShowTimeWithRandomOffset < 0
+                || lastShowTimeWithRandomOffset > TimeUtils.currentTimeMillis()) {
+            prefManager.setSigninPromoLastShownTimeWithRandomOffset(
+                    getCurrentTimeWithRandomOffset());
             // Don't show if next show time was never recorded in the past.
             if (useDate) {
                 return false;
             }
         }
-        if (useDate && nextShowTime > TimeUtils.currentTimeMillis()) {
-            return false;
+        if (useDate) {
+            int interval =
+                    SigninFeatureMap.getInstance()
+                            .getFieldTrialParamByFeatureAsInt(
+                                    SigninFeatures.FULLSCREEN_SIGN_IN_PROMO_USE_DATE,
+                                    "interval",
+                                    -1);
+            if (interval == -1) {
+                throw new IllegalStateException(
+                        "interval param should be available with feature enabled");
+            }
+            final long nextShowTime =
+                    TimeUnit.DAYS.toMillis(interval) + lastShowTimeWithRandomOffset;
+            if (nextShowTime > TimeUtils.currentTimeMillis()) {
+                return false;
+            }
         }
 
         final int lastPromoMajorVersion = prefManager.getSigninPromoLastShownVersion();
@@ -188,10 +267,29 @@ public final class FullscreenSigninPromoLauncher {
                 || !previousAccountEmails.containsAll(currentAccountEmails);
     }
 
-    /** Returns the number of days between promo triggers. */
-    private static int getDurationBetweenPromoTriggers() {
-        // The duration between two promo trigger is randomly chosen between [53..67] days.
-        return 53 + new Random().nextInt(15);
+    /**
+     * Queries the Feature Engagement {@link Tracker} to check whether the fullscreen sign-in promo
+     * is allowed to be shown under the enterprise promotion policy and the cross-promo interruptive
+     * IPH cooldown group rules (which rate-limit how frequently interruptive promos can be shown
+     * across Chrome). If this returns {@code true}, {@link Tracker#dismissed} must be called when
+     * the promo UI is dismissed.
+     */
+    private static boolean shouldTriggerFullscreenPromo(Profile profile) {
+        assert TrackerFactory.isInterruptiveCooldownGroupEnabled();
+        Tracker tracker = TrackerFactory.getTrackerForProfile(profile);
+        FeatureProperties featureProperties =
+                new FeatureProperties(
+                        UiFormat.FRE,
+                        /* isBlockedByCooldownGroup= */ true,
+                        /* blocksCooldownGroup= */ true);
+        return tracker.shouldTriggerHelpUi(
+                FeatureConstants.FULLSCREEN_SIGNIN_PROMO_FEATURE, featureProperties);
+    }
+
+    // Returns a random time offset in the past between [0..14) days in milliseconds.
+    private static long getCurrentTimeWithRandomOffset() {
+        int days = new Random().nextInt(14);
+        return TimeUtils.currentTimeMillis() - TimeUnit.DAYS.toMillis(days);
     }
 
     private FullscreenSigninPromoLauncher() {}

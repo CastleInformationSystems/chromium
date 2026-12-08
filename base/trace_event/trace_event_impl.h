@@ -20,11 +20,16 @@
 #include "base/trace_event/common/trace_event_common.h"
 #include "base/trace_event/trace_arguments.h"
 
+namespace perfetto {
+class Platform;
+}  // namespace perfetto
+
 namespace base::trace_event {
 
 void BASE_EXPORT SetPerfettoInitializedForTesting();
 bool BASE_EXPORT IsPerfettoInitializedForTesting();
-void BASE_EXPORT InitializeInProcessPerfettoBackend();
+void BASE_EXPORT
+InitializeInProcessPerfettoBackend(perfetto::Platform* platform = nullptr);
 
 using ArgumentNameFilterPredicate =
     base::RepeatingCallback<bool(const char* arg_name)>;
@@ -54,9 +59,6 @@ class BASE_EXPORT TraceEvent {
   // Allow move operations.
   TraceEvent(TraceEvent&&) noexcept;
   TraceEvent& operator=(TraceEvent&&) noexcept;
-
-  // Reset instance to empty state.
-  void Reset();
 
   TimeTicks timestamp() const { return timestamp_; }
   char phase() const { return phase_; }

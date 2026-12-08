@@ -7,101 +7,98 @@
 
 #include <stddef.h>
 
+#include <functional>
 #include <type_traits>
 #include <utility>
 
 #include "base/check.h"
 #include "base/functional/callback.h"
-#include "base/memory/raw_ptr.h"
-#include "base/observer_list.h"
 #include "base/strings/strcat.h"
 #include "gin/arguments.h"
 #include "gin/converter.h"
 #include "gin/gin_export.h"
-#include "gin/per_isolate_data.h"
-#include "gin/public/gin_embedders.h"
-#include "v8/include/v8-external.h"
+#include "gin/public/wrappable_pointer_tags.h"
+#include "v8/include/cppgc/allocation.h"
+#include "v8/include/cppgc/garbage-collected.h"
+#include "v8/include/cppgc/macros.h"
+#include "v8/include/cppgc/visitor.h"
+#include "v8/include/v8-cpp-heap-external.h"
+#include "v8/include/v8-cppgc.h"
 #include "v8/include/v8-forward.h"
-#include "v8/include/v8-persistent-handle.h"
 #include "v8/include/v8-template.h"
 
 namespace gin {
 
 struct InvokerOptions {
   bool holder_is_first_argument = false;
-  const char* holder_type = nullptr;  // Null if unknown or not applicable.
+  // Null if unknown or not applicable. Templates made by
+  // CreateFunctionTemplate<kTarget>() keep the type name in the template's
+  // data instead; see ThrowConversionError().
+  const char* holder_type = nullptr;
 };
 
 namespace internal {
 
-template<typename T>
+template <typename T>
 struct CallbackParamTraits {
   typedef T LocalType;
 };
-template<typename T>
+template <typename T>
 struct CallbackParamTraits<const T&> {
   typedef T LocalType;
 };
-template<typename T>
+template <typename T>
 struct CallbackParamTraits<const T*> {
   typedef T* LocalType;
 };
 
+// True for the targets that CreateFunctionTemplate<kTarget>() can dispatch to
+// directly: free functions and member functions. ObjectTemplateBuilder uses it
+// to insist that such targets take that path.
+template <typename T>
+inline constexpr bool kIsFunctionOrMethodPointer =
+    std::is_member_function_pointer_v<T> ||
+    (std::is_pointer_v<T> && std::is_function_v<std::remove_pointer_t<T>>);
+
+// kSignatureId provides a unique memory address for each function signature.
+// This identifier is stored in CallbackHolderBase and used for runtime type
+// checks before casting to a specific CallbackHolder in DispatchToCallbackImpl.
+// This allows all gin callbacks to share a single NonWrappablePointerTag tag,
+// avoiding the need to register unique tags for every possible signature.
+template <typename Sig>
+inline constexpr int kSignatureId = 0;
+
 // CallbackHolder and CallbackHolderBase are used to pass a
 // base::RepeatingCallback from CreateFunctionTemplate through v8 (via
 // v8::FunctionTemplate) to DispatchToCallback, where it is invoked.
-
-// CallbackHolder will clean up the callback in two different scenarios:
-// - If the garbage collector finds that it's garbage and collects it. (But note
-//   that even _if_ we become garbage, we might never get collected!)
-// - If the isolate gets disposed.
-//
-// TODO(crbug.com/40210365): When gin::Wrappable gets migrated over to using
-//   cppgc, this class should also be considered for migration.
-
-// This simple base class is used so that we can share a single object template
-// among every CallbackHolder instance.
-class GIN_EXPORT CallbackHolderBase {
+class GIN_EXPORT CallbackHolderBase
+    : public cppgc::GarbageCollected<CallbackHolderBase> {
  public:
   CallbackHolderBase(const CallbackHolderBase&) = delete;
   CallbackHolderBase& operator=(const CallbackHolderBase&) = delete;
-
-  v8::Local<v8::External> GetHandle(v8::Isolate* isolate);
-
- protected:
-  explicit CallbackHolderBase(v8::Isolate* isolate);
   virtual ~CallbackHolderBase();
 
+  v8::Local<v8::CppHeapExternal> GetHandle(v8::Isolate* isolate);
+  static CallbackHolderBase* FromV8(v8::Isolate* isolate,
+                                    v8::Local<v8::Data> data);
+
+  virtual void Trace(cppgc::Visitor* visitor) const {}
+
+  uintptr_t type_identifier() const { return type_identifier_; }
+
+ protected:
+  explicit CallbackHolderBase(const uintptr_t type_identifier);
+
  private:
-  class DisposeObserver : gin::PerIsolateData::DisposeObserver {
-   public:
-    DisposeObserver(gin::PerIsolateData* per_isolate_data,
-                    CallbackHolderBase* holder);
-    ~DisposeObserver() override;
-    void OnBeforeDispose(v8::Isolate* isolate) override;
-    void OnDisposed() override;
-
-   private:
-    const raw_ref<gin::PerIsolateData> per_isolate_data_;
-    const raw_ref<CallbackHolderBase> holder_;
-  };
-
-  static void FirstWeakCallback(
-      const v8::WeakCallbackInfo<CallbackHolderBase>& data);
-  static void SecondWeakCallback(
-      const v8::WeakCallbackInfo<CallbackHolderBase>& data);
-
-  v8::Global<v8::External> v8_ref_;
-  DisposeObserver dispose_observer_;
+  uintptr_t type_identifier_;
 };
 
-template<typename Sig>
+template <typename Sig>
 class CallbackHolder : public CallbackHolderBase {
  public:
-  CallbackHolder(v8::Isolate* isolate,
-                 base::RepeatingCallback<Sig> callback,
+  CallbackHolder(base::RepeatingCallback<Sig> callback,
                  InvokerOptions invoker_options)
-      : CallbackHolderBase(isolate),
+      : CallbackHolderBase(reinterpret_cast<uintptr_t>(&kSignatureId<Sig>)),
         callback(std::move(callback)),
         invoker_options(std::move(invoker_options)) {}
   CallbackHolder(const CallbackHolder&) = delete;
@@ -110,7 +107,6 @@ class CallbackHolder : public CallbackHolderBase {
   base::RepeatingCallback<Sig> callback;
   InvokerOptions invoker_options;
 
- private:
   ~CallbackHolder() override = default;
 };
 
@@ -161,6 +157,9 @@ GIN_EXPORT void ThrowConversionError(Arguments* args,
 // at position |index|.
 template <size_t index, typename ArgType, typename = void>
 struct ArgumentHolder {
+  CPPGC_STACK_ALLOCATED();
+
+ public:
   using ArgLocalType = typename CallbackParamTraits<ArgType>::LocalType;
 
   ArgLocalType value;
@@ -168,8 +167,9 @@ struct ArgumentHolder {
 
   ArgumentHolder(Arguments* args, const InvokerOptions& invoker_options)
       : ok(GetNextArgument(args, invoker_options, index == 0, &value)) {
-    if (!ok)
+    if (!ok) {
       ThrowConversionError(args, invoker_options, index);
+    }
   }
 };
 
@@ -183,6 +183,9 @@ template <size_t index, typename ArgType>
       std::is_constructible_v<typename CallbackParamTraits<ArgType>::LocalType,
                               v8::Isolate*>)
 struct ArgumentHolder<index, ArgType> {
+  CPPGC_STACK_ALLOCATED();
+
+ public:
   using ArgLocalType = typename CallbackParamTraits<ArgType>::LocalType;
 
   ArgLocalType value;
@@ -205,6 +208,8 @@ class Invoker;
 template <size_t... indices, typename... ArgTypes>
 class Invoker<std::index_sequence<indices...>, ArgTypes...>
     : public ArgumentHolder<indices, ArgTypes>... {
+  CPPGC_STACK_ALLOCATED();
+
  public:
   // Invoker<> inherits from ArgumentHolder<> for each argument.
   // C++ has always been strict about the class initialization order,
@@ -214,13 +219,11 @@ class Invoker<std::index_sequence<indices...>, ArgTypes...>
       : ArgumentHolder<indices, ArgTypes>(args, invoker_options)...,
         args_(args) {}
 
-  bool IsOK() {
-    return And(ArgumentHolder<indices, ArgTypes>::ok...);
-  }
+  bool IsOK() { return And(ArgumentHolder<indices, ArgTypes>::ok...); }
 
   template <typename ReturnType>
   void DispatchToCallback(
-      base::RepeatingCallback<ReturnType(ArgTypes...)> callback) {
+      const base::RepeatingCallback<ReturnType(ArgTypes...)>& callback) {
     args_->Return(
         callback.Run(std::move(ArgumentHolder<indices, ArgTypes>::value)...));
   }
@@ -228,8 +231,24 @@ class Invoker<std::index_sequence<indices...>, ArgTypes...>
   // In C++, you can declare the function foo(void), but you can't pass a void
   // expression to foo. As a result, we must specialize the case of Callbacks
   // that have the void return type.
-  void DispatchToCallback(base::RepeatingCallback<void(ArgTypes...)> callback) {
+  void DispatchToCallback(
+      const base::RepeatingCallback<void(ArgTypes...)>& callback) {
     callback.Run(std::move(ArgumentHolder<indices, ArgTypes>::value)...);
+  }
+
+  // Calls a plain function or member function pointer. For a member function
+  // the first converted argument is the receiver.
+  template <typename Target>
+  void DispatchToTarget(Target target) {
+    using ReturnType = decltype(std::invoke(
+        target, std::move(ArgumentHolder<indices, ArgTypes>::value)...));
+    if constexpr (std::is_void_v<ReturnType>) {
+      std::invoke(target,
+                  std::move(ArgumentHolder<indices, ArgTypes>::value)...);
+    } else {
+      args_->Return(std::invoke(
+          target, std::move(ArgumentHolder<indices, ArgTypes>::value)...));
+    }
   }
 
  private:
@@ -239,7 +258,7 @@ class Invoker<std::index_sequence<indices...>, ArgTypes...>
     return arg1 && And(args...);
   }
 
-  raw_ptr<Arguments> args_;
+  Arguments* args_;
 };
 
 // DispatchToCallback converts all the JavaScript arguments to C++ types and
@@ -250,18 +269,21 @@ struct Dispatcher {};
 template <typename ReturnType, typename... ArgTypes>
 struct Dispatcher<ReturnType(ArgTypes...)> {
   static void DispatchToCallbackImpl(Arguments* args) {
-    v8::Local<v8::External> v8_holder;
-    CHECK(args->GetData(&v8_holder));
-    CallbackHolderBase* holder_base = reinterpret_cast<CallbackHolderBase*>(
-        v8_holder->Value(kGinInternalCallbackHolderBaseTag));
+    CallbackHolderBase* holder_base =
+        CallbackHolderBase::FromV8(args->isolate(), args->GetData());
+    CHECK(holder_base);
 
     typedef CallbackHolder<ReturnType(ArgTypes...)> HolderT;
+    CHECK_EQ(
+        holder_base->type_identifier(),
+        reinterpret_cast<uintptr_t>(&kSignatureId<ReturnType(ArgTypes...)>));
     HolderT* holder = static_cast<HolderT*>(holder_base);
 
     using Indices = std::index_sequence_for<ArgTypes...>;
     Invoker<Indices, ArgTypes...> invoker(args, holder->invoker_options);
-    if (invoker.IsOK())
+    if (invoker.IsOK()) {
       invoker.DispatchToCallback(holder->callback);
+    }
   }
 
   static void DispatchToCallback(
@@ -277,6 +299,120 @@ struct Dispatcher<ReturnType(ArgTypes...)> {
     DispatchToCallbackImpl(&args);
   }
 };
+
+// Where SignatureDispatcherImpl takes the first of its RunArgs from.
+enum class Receiver {
+  // A free function: every RunArg is converted from a JavaScript argument.
+  kNone,
+  // A member function: the first RunArg is the receiver, converted from the
+  // JavaScript `this`.
+  kFromThis,
+};
+
+// DirectDispatcher is the counterpart of Dispatcher for a target that is named
+// at compile time. There is no CallbackHolder to find and no callback to run:
+// the V8 callback converts the arguments and calls the target.
+//
+// The work is split in two so that targets with the same signature share
+// code: SignatureDispatcher<Target> converts the arguments and calls through
+// a Target passed at run time, and DirectDispatcher<kTarget> is the V8
+// callback, a thunk that hands it kTarget. Where a signature has a single
+// target the compiler folds the two together.
+template <typename Target,
+          Receiver receiver,
+          typename IndicesType,
+          typename... RunArgs>
+struct SignatureDispatcherImpl;
+
+template <typename Target,
+          Receiver receiver,
+          size_t... indices,
+          typename... RunArgs>
+struct SignatureDispatcherImpl<Target,
+                               receiver,
+                               std::index_sequence<indices...>,
+                               RunArgs...> {
+  static void Run(Arguments* args, Target target) {
+    static constexpr InvokerOptions kOptions = {
+        .holder_is_first_argument = receiver == Receiver::kFromThis};
+    Invoker<std::index_sequence<indices...>, RunArgs...> invoker(args,
+                                                                 kOptions);
+    if (invoker.IsOK()) {
+      invoker.DispatchToTarget(target);
+    }
+  }
+
+  static void Run(const v8::FunctionCallbackInfo<v8::Value>& info,
+                  Target target) {
+    Arguments args(info);
+    Run(&args, target);
+  }
+
+  static void RunForProperty(const v8::PropertyCallbackInfo<v8::Value>& info,
+                             Target target) {
+    Arguments args(info);
+    Run(&args, target);
+  }
+};
+
+template <typename Target>
+struct SignatureDispatcher;
+
+template <typename R, typename... Args>
+struct SignatureDispatcher<R (*)(Args...)>
+    : SignatureDispatcherImpl<R (*)(Args...),
+                              Receiver::kNone,
+                              std::index_sequence_for<Args...>,
+                              Args...> {};
+
+template <typename R, typename... Args>
+struct SignatureDispatcher<R (*)(Args...) noexcept>
+    : SignatureDispatcher<R (*)(Args...)> {};
+
+// For member functions the receiver is converted from the JavaScript `this`,
+// as ObjectTemplateBuilder has always done for member function pointers.
+template <typename C, typename R, typename... Args>
+struct SignatureDispatcher<R (C::*)(Args...)>
+    : SignatureDispatcherImpl<R (C::*)(Args...),
+                              Receiver::kFromThis,
+                              std::index_sequence_for<C*, Args...>,
+                              C*,
+                              Args...> {};
+
+template <typename C, typename R, typename... Args>
+struct SignatureDispatcher<R (C::*)(Args...) const>
+    : SignatureDispatcherImpl<R (C::*)(Args...) const,
+                              Receiver::kFromThis,
+                              std::index_sequence_for<const C*, Args...>,
+                              const C*,
+                              Args...> {};
+
+template <typename C, typename R, typename... Args>
+struct SignatureDispatcher<R (C::*)(Args...) noexcept>
+    : SignatureDispatcher<R (C::*)(Args...)> {};
+
+template <typename C, typename R, typename... Args>
+struct SignatureDispatcher<R (C::*)(Args...) const noexcept>
+    : SignatureDispatcher<R (C::*)(Args...) const> {};
+
+template <auto kTarget>
+struct DirectDispatcher {
+  static void DispatchToTarget(
+      const v8::FunctionCallbackInfo<v8::Value>& info) {
+    SignatureDispatcher<decltype(kTarget)>::Run(info, kTarget);
+  }
+
+  static void DispatchToTargetForProperty(
+      v8::Local<v8::Name>,
+      const v8::PropertyCallbackInfo<v8::Value>& info) {
+    SignatureDispatcher<decltype(kTarget)>::RunForProperty(info, kTarget);
+  }
+};
+
+// The data of a template made by CreateFunctionTemplate<kTarget>(): the name
+// of the receiver type for error messages, or nothing.
+GIN_EXPORT v8::Local<v8::Value> HolderTypeData(v8::Isolate* isolate,
+                                               const char* holder_type);
 
 }  // namespace internal
 
@@ -305,14 +441,14 @@ v8::Local<v8::FunctionTemplate> CreateFunctionTemplate(
     base::RepeatingCallback<Sig> callback,
     InvokerOptions invoker_options = {}) {
   typedef internal::CallbackHolder<Sig> HolderT;
-  HolderT* holder =
-      new HolderT(isolate, std::move(callback), std::move(invoker_options));
+  HolderT* holder = cppgc::MakeGarbageCollected<HolderT>(
+      isolate->GetCppHeap()->GetAllocationHandle(), std::move(callback),
+      std::move(invoker_options));
 
-  v8::Local<v8::FunctionTemplate> tmpl = v8::FunctionTemplate::New(
+  return v8::FunctionTemplate::New(
       isolate, &internal::Dispatcher<Sig>::DispatchToCallback,
-      ConvertToV8<v8::Local<v8::External>>(isolate, holder->GetHandle(isolate)),
-      v8::Local<v8::Signature>(), 0, v8::ConstructorBehavior::kThrow);
-  return tmpl;
+      holder->GetHandle(isolate), v8::Local<v8::Signature>(), 0,
+      v8::ConstructorBehavior::kThrow);
 }
 
 // CreateDataPropertyCallback creates a v8::AccessorNameGetterCallback and
@@ -323,16 +459,50 @@ v8::Local<v8::FunctionTemplate> CreateFunctionTemplate(
 // It is expected that these will be passed to v8::Template::SetLazyDataProperty
 // or another similar function.
 template <typename Sig>
-std::pair<v8::AccessorNameGetterCallback, v8::Local<v8::Value>>
+std::pair<v8::AccessorNameGetterCallback, v8::Local<v8::Data>>
 CreateDataPropertyCallback(v8::Isolate* isolate,
                            base::RepeatingCallback<Sig> callback,
                            InvokerOptions invoker_options = {}) {
   typedef internal::CallbackHolder<Sig> HolderT;
-  HolderT* holder =
-      new HolderT(isolate, std::move(callback), std::move(invoker_options));
+  HolderT* holder = cppgc::MakeGarbageCollected<HolderT>(
+      isolate->GetCppHeap()->GetAllocationHandle(), std::move(callback),
+      std::move(invoker_options));
   return {&internal::Dispatcher<Sig>::DispatchToCallbackForProperty,
-          ConvertToV8<v8::Local<v8::External>>(isolate,
-                                               holder->GetHandle(isolate))};
+          holder->GetHandle(isolate)};
+}
+
+// The same as above for a function or member function that is known at
+// compile time:
+//
+//   gin::CreateFunctionTemplate<&MyClass::Method>(isolate, "MyClass");
+//
+// No CallbackHolder is allocated and each call goes from V8 to the target
+// without unwrapping a holder or running a callback, so prefer this form
+// whenever the target is not a bound base::RepeatingCallback. Note that a
+// member function always takes its receiver from the JavaScript `this` here,
+// whereas the callback form only does so if |invoker_options| says so.
+// |holder_type|, if given, names the receiver type in the error thrown when a
+// member function is called on the wrong kind of object.
+template <auto kTarget>
+  requires(internal::kIsFunctionOrMethodPointer<decltype(kTarget)>)
+v8::Local<v8::FunctionTemplate> CreateFunctionTemplate(
+    v8::Isolate* isolate,
+    const char* holder_type = nullptr) {
+  return v8::FunctionTemplate::New(
+      isolate, &internal::DirectDispatcher<kTarget>::DispatchToTarget,
+      internal::HolderTypeData(isolate, holder_type),
+      v8::Local<v8::Signature>(), 0, v8::ConstructorBehavior::kThrow);
+}
+
+// CreateDataPropertyCallback for a target known at compile time. See
+// CreateFunctionTemplate<kTarget>() above.
+template <auto kTarget>
+  requires(internal::kIsFunctionOrMethodPointer<decltype(kTarget)>)
+std::pair<v8::AccessorNameGetterCallback, v8::Local<v8::Data>>
+CreateDataPropertyCallback(v8::Isolate* isolate,
+                           const char* holder_type = nullptr) {
+  return {&internal::DirectDispatcher<kTarget>::DispatchToTargetForProperty,
+          internal::HolderTypeData(isolate, holder_type)};
 }
 
 }  // namespace gin

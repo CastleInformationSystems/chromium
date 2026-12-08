@@ -52,7 +52,7 @@ class RulesRegistryService : public BrowserContextKeyedAPI,
     virtual void OnUpdateRules() = 0;
 
    protected:
-    virtual ~Observer() {}
+    virtual ~Observer() = default;
   };
 
   explicit RulesRegistryService(content::BrowserContext* context);
@@ -79,7 +79,10 @@ class RulesRegistryService : public BrowserContextKeyedAPI,
   // exist for `context`, nullptr is returned.
   static RulesRegistryService* GetIfExists(content::BrowserContext* context);
 
-  int GetNextRulesRegistryID();
+  // Returns a process-wide unique rules registry ID (strictly greater than
+  // `rules_registry_ids::kDefaultRulesRegistryID`) for non-default rules
+  // registries (e.g., `<webview>` instances). Must be called on the UI thread.
+  static int GetNextRulesRegistryID();
 
   // Registers a RulesRegistry and wraps it in an InitializingRulesRegistry.
   void RegisterRulesRegistry(scoped_refptr<RulesRegistry> rule_registry);
@@ -93,9 +96,9 @@ class RulesRegistryService : public BrowserContextKeyedAPI,
   // Remove all rules registries of the given rules_registry_id.
   void RemoveRulesRegistriesByID(int rules_registry_id);
 
-  // Accessors for each type of rules registry.
+  // Returns the ContentRulesRegistry, or null if declarative content is
+  // unavailable or Shutdown() has already released the registries.
   ContentRulesRegistry* content_rules_registry() const {
-    CHECK(content_rules_registry_);
     return content_rules_registry_;
   }
 
@@ -126,8 +129,8 @@ class RulesRegistryService : public BrowserContextKeyedAPI,
 
   // Maps <event name, rules registry ID> to RuleRegistries that handle these
   // events.
-  typedef std::map<RulesRegistryKey, scoped_refptr<RulesRegistry> >
-      RulesRegistryMap;
+  using RulesRegistryMap =
+      std::map<RulesRegistryKey, scoped_refptr<RulesRegistry>>;
 
   // ExtensionRegistryObserver implementation.
   void OnExtensionLoaded(content::BrowserContext* browser_context,
@@ -157,17 +160,15 @@ class RulesRegistryService : public BrowserContextKeyedAPI,
   static const bool kServiceHasOwnInstanceInIncognito = true;
   static const bool kServiceIsNULLWhileTesting = true;
 
-  int current_rules_registry_id_ = rules_registry_ids::kDefaultRulesRegistryID;
-
   RulesRegistryMap rule_registries_;
 
   // We own the parts of the registries which need to run on the UI thread.
   std::vector<std::unique_ptr<RulesCacheDelegate>> cache_delegates_;
 
-  // Weak pointer into rule_registries_ to make it easier to handle content rule
-  // conditions.
-  raw_ptr<ContentRulesRegistry, AcrossTasksDanglingUntriaged>
-      content_rules_registry_ = nullptr;
+  // Non-owning pointer into rule_registries_ to make it easier to handle
+  // content rule conditions. Reset in Shutdown() before the registries are
+  // released.
+  raw_ptr<ContentRulesRegistry> content_rules_registry_ = nullptr;
 
   // Listen to extension load, unloaded notification.
   base::ScopedObservation<ExtensionRegistry, ExtensionRegistryObserver>

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <vector>
 
+#include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
@@ -26,9 +27,6 @@
 #include "url/origin.h"
 
 namespace favicon {
-
-BASE_FEATURE(kUseLastVisitedFallbackURLFavicon,
-             base::FEATURE_DISABLED_BY_DEFAULT);
 
 using RedirectList = std::vector<GURL>;
 
@@ -53,8 +51,7 @@ bool AreIconTypesEquivalent(favicon_base::IconType type_a,
       favicon_base::IconType::kTouchPrecomposedIcon,
       favicon_base::IconType::kWebManifestIcon};
 
-  if (equivalent_types.count(type_a) != 0 &&
-      equivalent_types.count(type_b) != 0) {
+  if (equivalent_types.Has(type_a) && equivalent_types.Has(type_b)) {
     return true;
   }
   return false;
@@ -88,33 +85,35 @@ FaviconBackend::~FaviconBackend() {
 
 void FaviconBackend::Commit() {
   db_->CommitTransaction();
-  DCHECK_EQ(db_->transaction_nesting(), 0)
-      << "Somebody left a transaction open";
+  DCHECK(!db_->HasActiveTransactions()) << "Somebody left a transaction open";
   db_->BeginTransaction();
 }
 
 favicon_base::FaviconRawBitmapResult FaviconBackend::GetLargestFaviconForUrl(
     const GURL& page_url,
-    const std::vector<favicon_base::IconTypeSet>& icon_types_list,
+    base::span<const favicon_base::IconTypeSet> icon_types_list,
     int minimum_size_in_pixels) {
   base::TimeTicks beginning_time = base::TimeTicks::Now();
 
   std::vector<IconMapping> icon_mappings;
   if (!db_->GetIconMappingsForPageURL(page_url, &icon_mappings) ||
-      icon_mappings.empty())
+      icon_mappings.empty()) {
     return {};
+  }
 
   favicon_base::IconTypeSet required_icon_types;
-  for (const favicon_base::IconTypeSet& icon_types : icon_types_list)
-    required_icon_types.insert(icon_types.begin(), icon_types.end());
+  for (const favicon_base::IconTypeSet& icon_types : icon_types_list) {
+    required_icon_types.PutAll(icon_types);
+  }
 
   // Find the largest bitmap for each IconType placing in
   // `largest_favicon_bitmaps`.
   std::map<favicon_base::IconType, FaviconBitmap> largest_favicon_bitmaps;
   for (std::vector<IconMapping>::const_iterator i = icon_mappings.begin();
        i != icon_mappings.end(); ++i) {
-    if (required_icon_types.count(i->icon_type) == 0)
+    if (!required_icon_types.Has(i->icon_type)) {
       continue;
+    }
     std::vector<FaviconBitmapIDSize> bitmap_id_sizes;
     db_->GetFaviconBitmapIDSizes(i->icon_id, &bitmap_id_sizes);
     FaviconBitmap& largest = largest_favicon_bitmaps[i->icon_type];
@@ -130,8 +129,9 @@ favicon_base::FaviconRawBitmapResult FaviconBackend::GetLargestFaviconForUrl(
       }
     }
   }
-  if (largest_favicon_bitmaps.empty())
+  if (largest_favicon_bitmaps.empty()) {
     return {};
+  }
 
   // Find an icon which is larger than minimum_size_in_pixels in the order of
   // icon_types.
@@ -140,7 +140,7 @@ favicon_base::FaviconRawBitmapResult FaviconBackend::GetLargestFaviconForUrl(
     for (std::map<favicon_base::IconType, FaviconBitmap>::const_iterator f =
              largest_favicon_bitmaps.begin();
          f != largest_favicon_bitmaps.end(); ++f) {
-      if (icon_types.count(f->first) != 0 &&
+      if (icon_types.Has(f->first) &&
           (largest_icon.bitmap_id == 0 ||
            (largest_icon.pixel_size.height() < f->second.pixel_size.height() &&
             largest_icon.pixel_size.width() < f->second.pixel_size.width()))) {
@@ -148,8 +148,9 @@ favicon_base::FaviconRawBitmapResult FaviconBackend::GetLargestFaviconForUrl(
       }
     }
     if (largest_icon.pixel_size.width() > minimum_size_in_pixels &&
-        largest_icon.pixel_size.height() > minimum_size_in_pixels)
+        largest_icon.pixel_size.height() > minimum_size_in_pixels) {
       break;
+    }
   }
 
   GURL icon_url;
@@ -195,24 +196,6 @@ FaviconBackend::GetFaviconsForUrl(const GURL& page_url,
                                  desired_sizes[0], bitmap_results));
   }
 
-  for (auto size : desired_sizes) {
-    // Only record histograms for sizes that are on the |icon_sizes| allowlist.
-    if (std::find(icon_sizes.begin(), icon_sizes.end(), size) ==
-        icon_sizes.end()) {
-      continue;
-    }
-    bool size_found = false;
-    for (auto result : bitmap_results) {
-      if (result.pixel_size.width() == size &&
-          result.pixel_size.height() == size) {
-        size_found = true;
-        break;
-      }
-    }
-    base::UmaHistogramBoolean(
-        "Favicons.IconSuccess." + base::NumberToString(size) + "px",
-        size_found);
-  }
   return bitmap_results;
 }
 
@@ -700,8 +683,7 @@ FaviconBackend::GetFaviconsFromDB(const GURL& page_url,
       // FindBestPageURLForHost() prioritizes page URLs that are not redirects.
       // Therefore, if the fallback it returns is a redirect, then all page
       // visits to the host are redirects.
-      if (fallback_for_host->second == PageUrlType::kRedirect &&
-          base::FeatureList::IsEnabled(kUseLastVisitedFallbackURLFavicon)) {
+      if (fallback_for_host->second == PageUrlType::kRedirect) {
         url::Origin page_origin = url::Origin::Create(page_url);
         fallback_page_url =
             delegate_->GetMostRecentlyVisitedURLForOrigin(page_origin);
@@ -906,8 +888,8 @@ bool FaviconBackend::ClearAllExcept(const std::vector<GURL>& kept_page_urls) {
   // Vacuum to remove all the pages associated with the dropped tables. There
   // must be no transaction open on the table when we do this. We assume that
   // our long-running transaction is open, so we complete it and start it again.
-  DCHECK_EQ(db_->transaction_nesting(), 1);
   db_->CommitTransaction();
+  DCHECK(!db_->HasActiveTransactions());
   db_->Vacuum();
   db_->BeginTransaction();
   return true;

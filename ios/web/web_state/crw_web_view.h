@@ -7,14 +7,14 @@
 
 #import <WebKit/WebKit.h>
 
-#import "ios/web/common/crw_obscured_insets_controller.h"
+#import "ios/web/common/crw_viewport_controller.h"
 
 @protocol CRWEditMenuBuilder;
 @protocol CRWInputViewProvider;
 @protocol CRWDataControlsDelegate;
 
 // Subclass of WKWebView which supports custom input views.
-@interface CRWWebView : WKWebView <CRWObscuredInsetsController>
+@interface CRWWebView : WKWebView <CRWViewportController>
 
 // Provider for custom input views and their respective view controllers.
 @property(nonatomic, weak) id<CRWInputViewProvider> inputViewProvider;
@@ -24,6 +24,10 @@
 
 // Delegate for controlling clipboard user interactions.
 @property(nonatomic, weak) id<CRWDataControlsDelegate> dataControlsDelegate;
+
+// Whether input views (the software keyboard, input accessory views, and
+// tablet shortcut bar) should be suppressed. Defaults to `NO`.
+@property(nonatomic, assign) BOOL shouldSuppressInputViews;
 
 @end
 

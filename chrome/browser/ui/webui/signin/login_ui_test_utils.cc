@@ -4,6 +4,11 @@
 
 #include "chrome/browser/ui/webui/signin/login_ui_test_utils.h"
 
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/notreached.h"
 #include "base/run_loop.h"
@@ -21,21 +26,20 @@
 #include "chrome/browser/signin/account_consistency_mode_manager.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/signin/signin_promo.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/signin/signin_modal_dialog.h"
 #include "chrome/browser/ui/signin/signin_view_controller.h"
 #include "chrome/browser/ui/signin/signin_view_controller_delegate.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/webui/signin/history_sync_optin_service.h"
 #include "chrome/browser/ui/webui/signin/history_sync_optin_service_factory.h"
-#include "chrome/browser/ui/webui/signin/login_ui_service.h"
-#include "chrome/browser/ui/webui/signin/login_ui_service_factory.h"
 #include "chrome/browser/ui/webui/signin/signin_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/signin/public/base/consent_level.h"
 #include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/test_navigation_observer.h"
@@ -92,15 +96,12 @@ class SignInObserver : public signin::IdentityManager::Observer {
 
   void OnPrimaryAccountChanged(
       const signin::PrimaryAccountChangeEvent& event) override {
-    // Note that `kSignin` is used here regardless of the ConsentLevel passed to
-    // `SignInWithUI()`, because ConsentLevel::kSync requires closing the sync
-    // confirmation dialog.
     if (event.GetEventTypeFor(signin::ConsentLevel::kSignin) !=
         signin::PrimaryAccountChangeEvent::Type::kSet) {
       return;
     }
 
-    DVLOG(1) << "Sign in finished: Sync primary account was set.";
+    DVLOG(1) << "Sign in finished: Primary account was set.";
     signed_in_ = true;
     QuitLoopRunner();
   }
@@ -123,39 +124,6 @@ class SignInObserver : public signin::IdentityManager::Observer {
   // True if a GoogleSigninSucceeded event has been observed.
   bool signed_in_ = false;
   scoped_refptr<MessageLoopRunner> message_loop_runner_;
-};
-
-// Synchronously waits for the Sync confirmation to be closed.
-class SyncConfirmationClosedObserver : public LoginUIService::Observer {
- public:
-  explicit SyncConfirmationClosedObserver(Browser* browser) {
-    login_ui_service_observation_.Observe(
-        LoginUIServiceFactory::GetForProfile(browser->profile()));
-  }
-
-  void WaitForConfirmationClosed() {
-    if (sync_confirmation_closed_) {
-      return;
-    }
-
-    base::RunLoop run_loop;
-    quit_closure_ = run_loop.QuitClosure();
-    run_loop.Run();
-  }
-
- private:
-  void OnSyncConfirmationUIClosed(
-      LoginUIService::SyncConfirmationUIClosedResult result) override {
-    sync_confirmation_closed_ = true;
-    if (quit_closure_) {
-      std::move(quit_closure_).Run();
-    }
-  }
-
-  bool sync_confirmation_closed_ = false;
-  base::OnceClosure quit_closure_;
-  base::ScopedObservation<LoginUIService, LoginUIService::Observer>
-      login_ui_service_observation_{this};
 };
 
 void RunLoopFor(base::TimeDelta duration) {
@@ -213,22 +181,9 @@ bool ElementExistsByIdInSigninFrame(content::WebContents* web_contents,
   });
 }
 
-enum class SyncConfirmationDialogAction { kConfirm, kCancel, kSettings };
 enum class HistorySyncOptinDialogAction { kConfirm, kReject };
 
 #if !BUILDFLAG(IS_CHROMEOS)
-std::string GetButtonIdForSyncConfirmationDialogAction(
-    SyncConfirmationDialogAction action) {
-  switch (action) {
-    case SyncConfirmationDialogAction::kConfirm:
-      return "confirmButton";
-    case SyncConfirmationDialogAction::kCancel:
-      return "notNowButton";
-    case SyncConfirmationDialogAction::kSettings:
-      return "settingsButton";
-  }
-}
-
 std::string GetRadioButtonIdForSigninEmailConfirmationDialogAction(
     SigninEmailConfirmationDialog::Action action) {
   switch (action) {
@@ -281,20 +236,8 @@ bool IsElementReady(content::WebContents* web_contents,
 namespace login_ui_test_utils {
 class SigninViewControllerTestUtil {
  public:
-  static bool TryDismissSyncConfirmationDialog(
-      Browser* browser,
-      SyncConfirmationDialogAction action) {
-#if BUILDFLAG(IS_CHROMEOS)
-    NOTREACHED();
-#else
-    return TryDismissModalDialog(
-        browser, "sync-confirmation-app",
-        GetButtonIdForSyncConfirmationDialogAction(action));
-#endif
-  }
-
   static bool TryDismissHistorySyncOptinDialog(
-      Browser* browser,
+      BrowserWindowInterface* browser,
       HistorySyncOptinDialogAction action) {
 #if BUILDFLAG(IS_CHROMEOS)
     NOTREACHED();
@@ -308,18 +251,24 @@ class SigninViewControllerTestUtil {
         button_id = "rejectButton";
         break;
     }
-    return TryDismissModalDialog(browser, "history-sync-optin-app", button_id);
+    return TryDismissModalDialog(
+        browser,
+        /*app=*/
+        base::FeatureList::IsEnabled(switches::kFirstRunDesktopRefresh)
+            ? "history-sync-optin-app-refresh"
+            : "history-sync-optin-app",
+        button_id);
 #endif
   }
 
   static bool TryCompleteSigninEmailConfirmationDialog(
-      Browser* browser,
+      BrowserWindowInterface* browser,
       SigninEmailConfirmationDialog::Action action) {
 #if BUILDFLAG(IS_CHROMEOS)
     NOTREACHED();
 #else
     SigninViewController* signin_view_controller =
-        browser->GetFeatures().signin_view_controller();
+        SigninViewController::From(browser);
     DCHECK(signin_view_controller);
     if (!signin_view_controller->ShowsModalDialog()) {
       return false;
@@ -347,12 +296,13 @@ class SigninViewControllerTestUtil {
 #endif
   }
 
-  static bool TryCompleteProfileCustomizationDialog(Browser* browser) {
+  static bool TryCompleteProfileCustomizationDialog(
+      BrowserWindowInterface* browser) {
 #if BUILDFLAG(IS_CHROMEOS)
     NOTREACHED();
 #else
     SigninViewController* signin_view_controller =
-        browser->GetFeatures().signin_view_controller();
+        SigninViewController::From(browser);
     DCHECK(signin_view_controller);
     if (!signin_view_controller->ShowsModalDialog()) {
       return false;
@@ -374,21 +324,21 @@ class SigninViewControllerTestUtil {
 #endif
   }
 
-  static bool ShowsModalDialog(Browser* browser) {
+  static bool ShowsModalDialog(BrowserWindowInterface* browser) {
 #if BUILDFLAG(IS_CHROMEOS)
     NOTREACHED();
 #else
-    return browser->GetFeatures().signin_view_controller()->ShowsModalDialog();
+    return SigninViewController::From(browser)->ShowsModalDialog();
 #endif
   }
 
  private:
 #if !BUILDFLAG(IS_CHROMEOS)
-  static bool TryDismissModalDialog(Browser* browser,
+  static bool TryDismissModalDialog(BrowserWindowInterface* browser,
                                     const std::string& app,
                                     const std::string& button_id) {
     SigninViewController* signin_view_controller =
-        browser->GetFeatures().signin_view_controller();
+        SigninViewController::From(browser);
     DCHECK(signin_view_controller);
     if (!signin_view_controller->ShowsModalDialog()) {
       return false;
@@ -409,10 +359,10 @@ class SigninViewControllerTestUtil {
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 };
 
-void WaitUntilUIReady(Browser* browser) {
+void WaitUntilUIReady(BrowserWindowInterface* browser) {
   ASSERT_EQ("ready",
             content::EvalJs(
-                browser->tab_strip_model()->GetActiveWebContents(),
+                browser->GetTabStripModel()->GetActiveWebContents(),
                 "new Promise(resolve => {"
                 "  var handler = function() {"
                 "    resolve('ready');"
@@ -425,6 +375,25 @@ void WaitUntilUIReady(Browser* browser) {
                 "});"));
 }
 
+void EnterPasswordInNewGaiaFlow(content::WebContents* web_contents,
+                                const std::string& password) {
+  // Fill the password input field once the visible challenge step is ready
+  // (ignoring hidden password inputs on intermediate pages such as
+  // `/v3/signin/proceedtochallenge`).
+  std::string password_script = kGetPasswordFieldFromDiceSigninPage;
+  ASSERT_TRUE(RunUntil([web_contents, &password_script]() -> bool {
+    return EvaluateBooleanScriptInSigninFrame(
+        web_contents, "(() => { const input = " + password_script +
+                          "; const next = "
+                          "document.getElementById('passwordNext');"
+                          " return input != null && input.checkVisibility() && "
+                          "next != null && next.checkVisibility(); })()");
+  })) << "Could not find visible Dice password field";
+  std::string js = password_script + ".value = '" + password + "';";
+  js += "document.getElementById('passwordNext').click();";
+  ASSERT_TRUE(content::ExecJs(GetSigninFrame(web_contents), js));
+}
+
 void SigninInNewGaiaFlow(content::WebContents* web_contents,
                          const std::string& email,
                          const std::string& password) {
@@ -434,16 +403,7 @@ void SigninInNewGaiaFlow(content::WebContents* web_contents,
                    "'; document.getElementById('identifierNext').click();";
   ASSERT_TRUE(content::ExecJs(GetSigninFrame(web_contents), js));
 
-  // Fill the password input field.
-  std::string password_script = kGetPasswordFieldFromDiceSigninPage;
-  // Wait until the password field exists.
-  ASSERT_TRUE(RunUntil([web_contents, &password_script]() -> bool {
-    return EvaluateBooleanScriptInSigninFrame(web_contents,
-                                              password_script + " != null");
-  })) << "Could not find Dice password field";
-  js = password_script + ".value = '" + password + "';";
-  js += "document.getElementById('passwordNext').click();";
-  ASSERT_TRUE(content::ExecJs(GetSigninFrame(web_contents), js));
+  EnterPasswordInNewGaiaFlow(web_contents, password);
 }
 
 void SigninInOldGaiaFlow(content::WebContents* web_contents,
@@ -472,10 +432,9 @@ void ExecuteJsToSigninInSigninFrame(content::WebContents* web_contents,
   }
 }
 
-bool SignInWithUI(Browser* browser,
+bool SignInWithUI(BrowserWindowInterface* browser,
                   const std::string& username,
-                  const std::string& password,
-                  signin::ConsentLevel consent_level) {
+                  const std::string& password) {
 #if BUILDFLAG(IS_CHROMEOS)
   NOTREACHED();
 #else
@@ -484,33 +443,18 @@ bool SignInWithUI(Browser* browser,
                           signin::IdentityManager::Observer>
       scoped_signin_observation(&signin_observer);
   scoped_signin_observation.Observe(
-      IdentityManagerFactory::GetForProfile(browser->profile()));
+      IdentityManagerFactory::GetForProfile(browser->GetProfile()));
 
-  const signin_metrics::AccessPoint access_point =
-      signin_metrics::AccessPoint::kAvatarBubbleSignIn;
-
-  switch (consent_level) {
-    case signin::ConsentLevel::kSignin:
-      browser->GetFeatures().signin_view_controller()->ShowDiceAddAccountTab(
-          access_point,
-          /*email_hint=*/std::string());
-      break;
-    case signin::ConsentLevel::kSync:
-      browser->GetFeatures().signin_view_controller()->ShowDiceEnableSyncTab(
-          access_point,
-          signin_metrics::PromoAction::PROMO_ACTION_NO_SIGNIN_PROMO,
-          /*email_hint=*/std::string());
-      break;
-  }
+  // Use an access point that does not automatically show a modal dialog after
+  // signing in.
+  SigninViewController::From(browser)->ShowDiceAddAccountTab(
+      signin_metrics::AccessPoint::kBookmarkBubble,
+      /*email_hint=*/std::string());
   content::WebContents* active_contents =
-      browser->tab_strip_model()->GetActiveWebContents();
+      browser->GetActiveTabInterface()->GetContents();
   DCHECK(active_contents);
   content::TestNavigationObserver observer(
       active_contents, 1, content::MessageLoopRunner::QuitMode::DEFERRED);
-  // Note that SignInObserver always uses `ConsentLevel::kSignin` regardless of
-  // the consent level passed to this function. This is because granting
-  // `ConsentLevel::kSync` requires closing the sync confirmation dialog, e.g.
-  // by invoking `ConfirmSyncConfirmationDialog()`.
   observer.Wait();
   DVLOG(1) << "Sign in user: " << username;
   ExecuteJsToSigninInSigninFrame(active_contents, username, password);
@@ -531,30 +475,11 @@ bool TryUntilSuccessWithTimeout(base::RepeatingCallback<bool()> try_callback,
   return false;
 }
 
-bool DismissSyncConfirmationDialog(Browser* browser,
-                                   base::TimeDelta timeout,
-                                   SyncConfirmationDialogAction action) {
-  SyncConfirmationClosedObserver confirmation_closed_observer(browser);
-
-  const base::Time expire_time = base::Time::Now() + timeout;
-  while (base::Time::Now() <= expire_time) {
-    if (SigninViewControllerTestUtil::TryDismissSyncConfirmationDialog(
-            browser, action)) {
-      confirmation_closed_observer.WaitForConfirmationClosed();
-      EXPECT_FALSE(SigninViewControllerTestUtil::ShowsModalDialog(browser));
-      return true;
-    }
-    RunLoopFor(base::Milliseconds(1000));
-  }
-  return false;
-}
-
 class SiginInModalDialogObserver : public SigninViewController::Observer {
  public:
-  explicit SiginInModalDialogObserver(Browser* browser) {
-    CHECK(SigninViewControllerTestUtil::ShowsModalDialog(browser));
+  explicit SiginInModalDialogObserver(BrowserWindowInterface* browser) {
     signin_view_controller_observation_.Observe(
-        browser->GetFeatures().signin_view_controller());
+        SigninViewController::From(browser));
   }
 
   void WaitForModalDialogClosed() {
@@ -608,14 +533,14 @@ class HistorySyncServiceObserverImpl
 };
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 
-bool DismissHistorySyncOptinDialog(Browser* browser,
+bool DismissHistorySyncOptinDialog(BrowserWindowInterface* browser,
                                    base::TimeDelta timeout,
                                    HistorySyncOptinDialogAction action,
                                    bool wait_for_dismiss = true) {
   SiginInModalDialogObserver modal_dialog_observer(browser);
 #if !BUILDFLAG(IS_CHROMEOS)
   HistorySyncServiceObserverImpl history_sync_service_observation_(
-      browser->profile());
+      browser->GetProfile());
 #endif  //! BUILDFLAG(IS_CHROMEOS)
 
   const base::Time expire_time = base::Time::Now() + timeout;
@@ -630,7 +555,7 @@ bool DismissHistorySyncOptinDialog(Browser* browser,
 #if !BUILDFLAG(IS_CHROMEOS)
         history_sync_service_observation_.WaitForReset();
         EXPECT_FALSE(
-            HistorySyncOptinServiceFactory::GetForProfile(browser->profile())
+            HistorySyncOptinServiceFactory::GetForProfile(browser->GetProfile())
                 ->GetHistorySyncOptinHelperForTesting());
         return true;
 #else
@@ -643,12 +568,7 @@ bool DismissHistorySyncOptinDialog(Browser* browser,
   return false;
 }
 
-bool ConfirmSyncConfirmationDialog(Browser* browser, base::TimeDelta timeout) {
-  return DismissSyncConfirmationDialog(browser, timeout,
-                                       SyncConfirmationDialogAction::kConfirm);
-}
-
-bool ConfirmHistorySyncOptinDialog(Browser* browser,
+bool ConfirmHistorySyncOptinDialog(BrowserWindowInterface* browser,
                                    base::TimeDelta timeout,
                                    bool wait_for_dismiss) {
   return DismissHistorySyncOptinDialog(browser, timeout,
@@ -656,7 +576,7 @@ bool ConfirmHistorySyncOptinDialog(Browser* browser,
                                        wait_for_dismiss);
 }
 
-bool RejectHistorySyncOptinDialog(Browser* browser,
+bool RejectHistorySyncOptinDialog(BrowserWindowInterface* browser,
                                   base::TimeDelta timeout,
                                   bool wait_for_dismiss) {
   return DismissHistorySyncOptinDialog(browser, timeout,
@@ -664,19 +584,8 @@ bool RejectHistorySyncOptinDialog(Browser* browser,
                                        wait_for_dismiss);
 }
 
-bool GoToSettingsSyncConfirmationDialog(Browser* browser,
-                                        base::TimeDelta timeout) {
-  return DismissSyncConfirmationDialog(browser, timeout,
-                                       SyncConfirmationDialogAction::kSettings);
-}
-
-bool CancelSyncConfirmationDialog(Browser* browser, base::TimeDelta timeout) {
-  return DismissSyncConfirmationDialog(browser, timeout,
-                                       SyncConfirmationDialogAction::kCancel);
-}
-
 bool CompleteSigninEmailConfirmationDialog(
-    Browser* browser,
+    BrowserWindowInterface* browser,
     base::TimeDelta timeout,
     SigninEmailConfirmationDialog::Action action) {
   return TryUntilSuccessWithTimeout(
@@ -686,7 +595,7 @@ bool CompleteSigninEmailConfirmationDialog(
       timeout);
 }
 
-bool CompleteProfileCustomizationDialog(Browser* browser,
+bool CompleteProfileCustomizationDialog(BrowserWindowInterface* browser,
                                         base::TimeDelta timeout) {
   return TryUntilSuccessWithTimeout(
       base::BindRepeating(

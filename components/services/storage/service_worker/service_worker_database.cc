@@ -5,6 +5,7 @@
 #include "components/services/storage/service_worker/service_worker_database.h"
 
 #include <optional>
+#include <string_view>
 
 #include "base/byte_size.h"
 #include "base/command_line.h"
@@ -28,6 +29,7 @@
 #include "services/network/public/mojom/referrer_policy.mojom.h"
 #include "services/network/public/mojom/service_worker_router_info.mojom-shared.h"
 #include "services/network/public/mojom/web_sandbox_flags.mojom-shared.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/service_worker/service_worker_router_rule.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/blink/public/mojom/service_worker/service_worker_ancestor_frame_type.mojom.h"
@@ -166,7 +168,7 @@ using RouterSourceType = network::mojom::ServiceWorkerRouterSourceType;
 
 class ServiceWorkerEnv : public leveldb_env::ChromiumEnv {
  public:
-  ServiceWorkerEnv() : ChromiumEnv(storage::CreateFilesystemProxy()) {}
+  ServiceWorkerEnv() : ChromiumEnv(CreateFilesystemProxy()) {}
 
   // Returns a shared instance of ServiceWorkerEnv. This is thread-safe.
   static ServiceWorkerEnv* GetInstance() {
@@ -226,8 +228,9 @@ std::string CreateUserDataKeyPrefix(int64_t registration_id) {
 }
 
 std::string CreateUserDataKey(int64_t registration_id,
-                              const std::string& user_data_name) {
-  return CreateUserDataKeyPrefix(registration_id).append(user_data_name);
+                              std::string_view user_data_name) {
+  return base::StrCat(
+      {CreateUserDataKeyPrefix(registration_id), user_data_name});
 }
 
 std::string CreateHasUserDataKeyPrefix(const std::string& user_data_name) {
@@ -263,7 +266,7 @@ void PutPurgeableResourceIdToBatch(int64_t resource_id,
       "");
 }
 
-ServiceWorkerDatabase::Status ParseId(const std::string& serialized,
+ServiceWorkerDatabase::Status ParseId(std::string_view serialized,
                                       int64_t* out) {
   DCHECK(out);
   int64_t id;
@@ -302,7 +305,7 @@ base::ByteSize AccumulateResourceSizeInBytes(
 
 std::optional<std::vector<liburlpattern::Part>> ConvertToBlinkParts(
     const google::protobuf::RepeatedPtrField<
-        storage::ServiceWorkerRegistrationData::RouterRules::RuleV1::Condition::
+        ServiceWorkerRegistrationData::RouterRules::RuleV1::Condition::
             URLPattern::Part>& parts) {
   std::vector<liburlpattern::Part> ret;
   for (const auto& input_part : parts) {
@@ -362,7 +365,7 @@ std::optional<std::vector<liburlpattern::Part>> ConvertToBlinkParts(
 void ConvertToProtoParts(
     const std::vector<liburlpattern::Part> parts,
     google::protobuf::RepeatedPtrField<
-        storage::ServiceWorkerRegistrationData::RouterRules::RuleV1::Condition::
+        ServiceWorkerRegistrationData::RouterRules::RuleV1::Condition::
             URLPattern::Part>* out_parts) {
   for (const auto& p : parts) {
     ServiceWorkerRegistrationData::RouterRules::RuleV1::Condition::URLPattern::
@@ -685,7 +688,7 @@ bool WriteToBlinkCondition(
           case ServiceWorkerRegistrationData::RouterRules::RuleV1::Condition::
               Request::kDictionaryDestination:
             request.destination =
-                network::mojom::RequestDestination::kDictionary;
+                network::mojom::RequestDestination::kCompressionDictionary;
             break;
           case ServiceWorkerRegistrationData::RouterRules::RuleV1::Condition::
               Request::kSpeculationRulesDestination:
@@ -697,9 +700,8 @@ bool WriteToBlinkCondition(
             request.destination = network::mojom::RequestDestination::kJson;
             break;
           case ServiceWorkerRegistrationData::RouterRules::RuleV1::Condition::
-              Request::kSharedStorageWorkletDestination:
-            request.destination =
-                network::mojom::RequestDestination::kSharedStorageWorklet;
+              Request::kTextDestination:
+            request.destination = network::mojom::RequestDestination::kText;
             break;
         }
       }
@@ -1045,7 +1047,7 @@ void WriteConditionToProtoWithHelper(
               ServiceWorkerRegistrationData::RouterRules::RuleV1::Condition::
                   Request::kEmailVerificationDestination);
           break;
-        case network::mojom::RequestDestination::kDictionary:
+        case network::mojom::RequestDestination::kCompressionDictionary:
           mutable_request->set_destination(
               ServiceWorkerRegistrationData::RouterRules::RuleV1::Condition::
                   Request::kDictionaryDestination);
@@ -1060,10 +1062,10 @@ void WriteConditionToProtoWithHelper(
               ServiceWorkerRegistrationData::RouterRules::RuleV1::Condition::
                   Request::kJsonDestination);
           break;
-        case network::mojom::RequestDestination::kSharedStorageWorklet:
+        case network::mojom::RequestDestination::kText:
           mutable_request->set_destination(
               ServiceWorkerRegistrationData::RouterRules::RuleV1::Condition::
-                  Request::kSharedStorageWorkletDestination);
+                  Request::kTextDestination);
           break;
       }
     }
@@ -1187,6 +1189,35 @@ ServiceWorkerDatabase::Status ServiceWorkerDatabase::GetNextAvailableIds(
                                &next_avail_resource_id_);
   if (status != Status::kOk)
     return status;
+
+  if (base::FeatureList::IsEnabled(
+          blink::features::kServiceWorkerDatabaseDoomOnMissingNextId) &&
+      (next_avail_registration_id_ == 0 || next_avail_version_id_ == 0 ||
+       next_avail_resource_id_ == 0)) {
+    // If any next available ID metadata is 0 while pre-existing registrations
+    // exist on disk, the database ID metadata was lost or corrupted.
+    // Treat this as database corruption to allow ServiceWorkerStorage to doom
+    // the database and recover cleanly.
+    {
+      std::unique_ptr<leveldb::Iterator> itr(
+          db_->NewIterator(leveldb::ReadOptions()));
+      itr->Seek(service_worker_internals::kRegKeyPrefix);
+      status = LevelDBStatusToServiceWorkerDBStatus(itr->status());
+      if (status == Status::kOk && itr->Valid()) {
+        std::string_view key_str(itr->key().data(), itr->key().size());
+        if (base::StartsWith(key_str, service_worker_internals::kRegKeyPrefix,
+                             base::CompareCase::SENSITIVE)) {
+          DLOG(ERROR) << "Registrations exist on disk but next available ID "
+                         "metadata is missing.";
+          status = Status::kErrorCorrupted;
+        }
+      }
+    }
+    if (status != Status::kOk) {
+      HandleReadResult(FROM_HERE, status);
+      return status;
+    }
+  }
 
   *next_avail_registration_id = next_avail_registration_id_;
   *next_avail_version_id = next_avail_version_id_;
@@ -2167,9 +2198,9 @@ ServiceWorkerDatabase::ReadUserDataForAllRegistrationsByKeyPrefix(
         break;
       }
 
-      std::vector<std::string> parts = base::SplitString(
+      std::vector<std::string_view> parts = base::SplitStringPiece(
           user_data_name_with_id,
-          std::string(1, service_worker_internals::kKeySeparator),
+          std::string_view(&service_worker_internals::kKeySeparator, 1),
           base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
       if (parts.size() != 2) {
         status = Status::kErrorCorrupted;
@@ -2192,8 +2223,8 @@ ServiceWorkerDatabase::ReadUserDataForAllRegistrationsByKeyPrefix(
         user_data->clear();
         break;
       }
-      user_data->push_back(
-          mojom::ServiceWorkerUserData::New(registration_id, parts[0], value));
+      user_data->push_back(mojom::ServiceWorkerUserData::New(
+          registration_id, std::string(parts[0]), value));
     }
   }
 
@@ -2235,9 +2266,9 @@ ServiceWorkerDatabase::DeleteUserDataForAllRegistrationsByKeyPrefix(
                      &user_data_name_with_id);
     DCHECK(did_remove_prefix);
 
-    std::vector<std::string> parts = base::SplitString(
+    std::vector<std::string_view> parts = base::SplitStringPiece(
         user_data_name_with_id,
-        std::string(1, service_worker_internals::kKeySeparator),
+        std::string_view(&service_worker_internals::kKeySeparator, 1),
         base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
     if (parts.size() != 2)
       return Status::kErrorCorrupted;

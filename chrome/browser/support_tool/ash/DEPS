@@ -10,16 +10,21 @@ include_rules = [
   # Existing dependencies within //chrome. There is an active effort to
   # refactor //chrome/browser/ash to break these dependencies; see b/332804822.
   # Whenever possible, avoid adding new //chrome dependencies to this list.
-  "+chrome/browser/ash/profiles",
   "+chrome/browser/ash/system_logs",
   "+chrome/browser/profiles",
   "+chrome/browser/support_tool",
-  "+chrome/browser/ui/browser.h",
+  "+chrome/browser/ui/browser_window/public/browser_window_interface.h",
   "+chrome/test",
 ]
 
 specific_include_rules = {
-  "shill_data_collector\.cc": [
+  "chrome_user_logs_data_collector_unittest\\.cc": [
+    "+chrome/browser/ash/login/test/chrome_user_session_test_environment_delegate.h",
+  ],
+  "shill_data_collector\\.cc": [
     "+dbus/object_path.h",
+  ],
+  "ui_hierarchy_data_collector_browsertest\\.cc": [
+    "+chrome/browser/ui/window_metadata/window_metadata_controller.h",
   ],
 }

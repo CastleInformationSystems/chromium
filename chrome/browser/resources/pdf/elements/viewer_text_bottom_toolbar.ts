@@ -53,7 +53,7 @@ export class ViewerTextBottomToolbarElement extends
     };
   }
 
-  protected accessor currentAlignment_: TextAlignment = TextAlignment.LEFT;
+  private accessor currentAlignment_: TextAlignment = TextAlignment.LEFT;
 
   override updated(changedProperties: PropertyValues<this>) {
     super.updated(changedProperties);
@@ -67,18 +67,18 @@ export class ViewerTextBottomToolbarElement extends
     this.onTypefaceSelected(e);
   }
 
-  protected onSizeChange_(e: CustomEvent<{value: number}>) {
+  protected onSizeChange_(e: Event) {
     this.onSizeSelected(e);
   }
 
   protected getAlignmentIcon_(): string {
     switch (this.currentAlignment_) {
       case TextAlignment.LEFT:
-        return 'pdf-ink:text-align-left';
+        return 'pdf-ink:format-align-left';
       case TextAlignment.CENTER:
-        return 'pdf-ink:text-align-center';
+        return 'pdf-ink:format-align-center';
       case TextAlignment.RIGHT:
-        return 'pdf-ink:text-align-right';
+        return 'pdf-ink:format-align-right';
       default:
         assertNotReached();
     }

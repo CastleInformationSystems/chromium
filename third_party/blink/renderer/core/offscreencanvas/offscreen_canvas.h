@@ -19,14 +19,20 @@
 #include "third_party/blink/renderer/platform/bindings/script_wrappable.h"
 #include "third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.h"
 #include "third_party/blink/renderer/platform/graphics/dom_node_id.h"
+#include "third_party/blink/renderer/platform/graphics/paint/float_clip_rect.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/heap/prefinalizer.h"
 #include "third_party/blink/renderer/platform/text/layout_locale.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/size.h"
+#include "ui/gfx/geometry/transform.h"
 
 namespace blink {
 
 class CanvasContextCreationAttributesCore;
+class ElementImageDefaultSize;
+class UpdateElementGeometryOptions;
 class ImageBitmap;
 class ImageEncodeOptions;
 class
@@ -34,6 +40,7 @@ class
 typedef OffscreenCanvasRenderingContext2DOrWebGLRenderingContextOrWebGL2RenderingContextOrImageBitmapRenderingContextOrGPUCanvasContext
     OffscreenRenderingContext;
 class ScriptState;
+class V8UnionElementOrElementImage;
 
 class CORE_EXPORT OffscreenCanvas final
     : public EventTarget,
@@ -43,9 +50,19 @@ class CORE_EXPORT OffscreenCanvas final
   USING_PRE_FINALIZER(OffscreenCanvas, Dispose);
 
  public:
-  static OffscreenCanvas* Create(ScriptState*, unsigned width, unsigned height);
+  static OffscreenCanvas* Create(ScriptState*,
+                                 unsigned width,
+                                 unsigned height,
+                                 uint32_t client_id = 0,
+                                 uint32_t sink_id = 0,
+                                 DOMNodeId canvas_id = kInvalidDOMNodeId);
 
-  OffscreenCanvas(ExecutionContext*, gfx::Size);
+  OffscreenCanvas(ExecutionContext*,
+                  gfx::Size,
+                  uint32_t client_id,
+                  uint32_t sink_id,
+                  DOMNodeId canvas_id);
+
   void Dispose();
 
   bool IsOffscreenCanvas() const override { return true; }
@@ -67,13 +84,26 @@ class CORE_EXPORT OffscreenCanvas final
                                     const ImageEncodeOptions* options,
                                     ExceptionState& exception_state);
 
+  ElementImageDefaultSize* getElementImageDefaultSize(
+      const V8UnionElementOrElementImage* element,
+      ExceptionState&) const;
+  void updateElementGeometry(const V8UnionElementOrElementImage*,
+                             const UpdateElementGeometryOptions*,
+                             ExceptionState&);
+  void clearElementGeometry(const V8UnionElementOrElementImage*,
+                            ExceptionState&);
+
   void SetSize(gfx::Size);
   void RecordTransfer();
 
-  void SetPlaceholderCanvasId(DOMNodeId canvas_id);
+  static OffscreenCanvas* FromPlaceholderId(ExecutionContext* context,
+                                            DOMNodeId canvas_id);
+
   void DeregisterFromAnimationFrameProvider();
   DOMNodeId PlaceholderCanvasId() const { return placeholder_canvas_id_; }
   bool HasPlaceholderCanvas() const;
+  bool IsPendingFrame() const { return needs_push_frame_; }
+
   bool IsNeutered() const override { return is_neutered_; }
   void SetNeutered();
   CanvasRenderingContext* GetCanvasRenderingContext(
@@ -91,10 +121,11 @@ class CORE_EXPORT OffscreenCanvas final
     disable_reading_from_canvas_ = true;
   }
 
-  void SetFrameSinkId(uint32_t client_id, uint32_t sink_id) {
+  void SetFrameSinkIdForTesting(uint32_t client_id, uint32_t sink_id) {
     client_id_ = client_id;
     sink_id_ = sink_id;
   }
+
   uint32_t ClientId() const { return client_id_; }
   uint32_t SinkId() const { return sink_id_; }
 
@@ -111,33 +142,57 @@ class CORE_EXPORT OffscreenCanvas final
   CanvasRenderingContext* RenderingContext() const override {
     return context_.Get();
   }
-  // Because OffscreenCanvas is not tied to a DOM, it's visibility cannot be
-  // determined synchronously.
-  // TODO(junov): Propagate changes in visibility from the placeholder canvas.
-  bool IsPageVisible() const override { return true; }
-  void SetTransferToGPUTextureWasInvoked() override {
-    transfer_to_gpu_texture_was_invoked_ = true;
-  }
+  bool IsPageVisible() const override;
+  void SetParentVisibility(bool visible) override;
   void DiscardResources() override;
+  void RecordRenderedText(const String& text,
+                          const gfx::RectF& bounds,
+                          float font_height) override;
+  void ClearRenderedText(const gfx::RectF& rect) override;
+  void ClearRenderedText() override;
+  bool ShouldCaptureRenderedText() override {
+    return should_capture_rendered_text_ && HasPlaceholderCanvas();
+  }
+  void UpdateDrawnElementGeometry(Element&,
+                                  const gfx::Transform*,
+                                  const FloatClipRect*,
+                                  bool update_hit_test_order) override;
+  void UpdateDrawnElementGeometry(ElementImage&,
+                                  const gfx::Transform*,
+                                  const FloatClipRect*,
+                                  bool update_hit_test_order) override;
+  void ClearDrawnElementGeometry(Element&) override;
+  void ClearDrawnElementGeometry(ElementImage&) override;
+
+  // A pending update created by a call to either updateElementGeometry or
+  // clearElementGeometry.
+  struct ElementGeometryUpdate {
+    DOMNodeId element_id;
+
+    // Fields populated by updateElementGeometry.
+    std::optional<gfx::Transform> transform;
+    std::optional<FloatClipRect> clip;
+    bool update_hit_test_order = false;
+
+    // Set to `true` by clearElementGeometry.
+    bool clear_element_geometry = false;
+  };
 
   bool PushFrameIfNeeded();
-  bool PushFrame(scoped_refptr<CanvasResource>&& frame,
-                 const SkIRect& damage_rect) override;
-  void DidDraw(const SkIRect&) override;
+  bool PushFrame(scoped_refptr<ExportedCanvasResource>&& frame);
+  void DidDraw(const gfx::Rect&) override;
   using CanvasRenderingContextHost::DidDraw;
   bool ShouldAccelerate2dContext() const override;
   CanvasResourceDispatcher* GetOrCreateResourceDispatcher() override;
-  void DiscardResourceDispatcher() override { frame_dispatcher_ = nullptr; }
+  void DiscardResourceDispatcher() override {
+    placeholder_client_ = nullptr;
+    frame_dispatcher_ = nullptr;
+  }
   UkmParameters GetUkmParameters() override;
   bool IsWebGL1Enabled() const override { return true; }
   bool IsWebGL2Enabled() const override { return true; }
   bool IsWebGLBlocked() const override { return false; }
-
-  // CanvasResourceProvider::Delegate implementation
   void NotifyGpuContextLost() override;
-  bool TransferToGPUTextureWasInvoked() override {
-    return transfer_to_gpu_texture_was_invoked_;
-  }
   void SetNeedsCompositingUpdate() override {}
 
   // EventTarget implementation
@@ -240,10 +295,19 @@ class CORE_EXPORT OffscreenCanvas final
   static ContextFactoryVector& RenderingContextFactories();
   static CanvasRenderingContextFactory* GetRenderingContextFactory(int);
 
+  void QueueUpdate(ElementGeometryUpdate update);
+  void QueueElementGeometryUpdate(DOMNodeId element_id,
+                                  const gfx::Transform* transform,
+                                  const FloatClipRect* clip,
+                                  bool update_hit_test_order);
+  void QueueClearElementGeometry(DOMNodeId element_id);
+  void ProcessPendingElementGeometryUpdates();
+
   Member<CanvasRenderingContext> context_;
   WeakMember<ExecutionContext> execution_context_;
 
-  DOMNodeId placeholder_canvas_id_ = kInvalidDOMNodeId;
+  const DOMNodeId placeholder_canvas_id_;
+  bool is_parent_visible_ = true;
   std::optional<TextDirection> text_direction_;
 
   // Required for the TextStyle lang attribute, only non-null if control
@@ -256,8 +320,11 @@ class CORE_EXPORT OffscreenCanvas final
   bool disable_reading_from_canvas_ = false;
 
   std::unique_ptr<CanvasResourceDispatcher> frame_dispatcher_;
+  std::unique_ptr<OffscreenCanvasPlaceholder::Client> placeholder_client_;
 
-  SkIRect current_frame_damage_rect_;
+  // Rect is in a canvas's space (i.e Size() is a full rect and not in a
+  // CanvasResource space).
+  gfx::Rect current_frame_damage_rect_;
 
   bool needs_push_frame_ = false;
   bool inside_worker_raf_ = false;
@@ -275,7 +342,9 @@ class CORE_EXPORT OffscreenCanvas final
   uint32_t client_id_ = 0;
   uint32_t sink_id_ = 0;
 
-  bool transfer_to_gpu_texture_was_invoked_ = false;
+  bool should_capture_rendered_text_ = false;
+
+  Vector<ElementGeometryUpdate> pending_element_geometry_updates_;
 };
 
 }  // namespace blink

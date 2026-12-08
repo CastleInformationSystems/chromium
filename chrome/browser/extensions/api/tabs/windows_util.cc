@@ -15,8 +15,8 @@
 #include "chrome/browser/extensions/window_controller_list.h"
 #include "chrome/browser/prefs/incognito_mode_prefs.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser_navigator.h"
 #include "chrome/browser/ui/incognito_allowed_url.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "components/policy/core/common/policy_pref_names.h"
 #include "extensions/browser/extension_function.h"
 #include "extensions/browser/extension_function_dispatcher.h"
@@ -35,8 +35,8 @@ bool GetControllerFromWindowID(ExtensionFunction* function,
                                extensions::WindowController::TypeFilter filter,
                                extensions::WindowController** out_controller,
                                std::string* error) {
-  DCHECK(out_controller);
-  DCHECK(error);
+  CHECK(out_controller, base::NotFatalUntil::M161);
+  CHECK(error, base::NotFatalUntil::M161);
 
   *out_controller = nullptr;
   if (window_id == extension_misc::kCurrentWindowId) {
@@ -107,7 +107,7 @@ IncognitoResult ShouldOpenIncognitoWindow(Profile* profile,
                                           std::vector<GURL>* urls,
                                           std::string* error) {
   const policy::IncognitoModeAvailability incognito_availability =
-      IncognitoModePrefs::GetAvailability(profile->GetPrefs());
+      IncognitoModePrefs::GetAvailability(profile);
   bool incognito_result = false;
   if (incognito.has_value()) {
     incognito_result = incognito.value();

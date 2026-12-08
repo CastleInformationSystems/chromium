@@ -24,6 +24,8 @@ import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowSystemClock;
 
 import org.chromium.base.Callback;
 import org.chromium.base.ContextUtils;
@@ -32,15 +34,26 @@ import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRule;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.RobolectricUtil;
+import org.chromium.base.test.util.Features.DisableFeatures;
+import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.components.browser_ui.widget.textbubble.TextBubble;
+import org.chromium.components.feature_engagement.FeatureConstants;
+import org.chromium.components.feature_engagement.FeatureProperties;
 import org.chromium.components.feature_engagement.SnoozeAction;
 import org.chromium.components.feature_engagement.Tracker;
+import org.chromium.components.feature_engagement.UiFormat;
+import org.chromium.components.user_education.FeaturePromoClosedReason;
 import org.chromium.ui.base.TestActivity;
+
+import java.util.concurrent.TimeUnit;
 
 /** Tests for {@link UserEducationHelper}. */
 @RunWith(BaseRobolectricTestRunner.class)
+@Config(shadows = {ShadowSystemClock.class})
 public class UserEducationHelperUnitTest {
     public @Rule MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -173,5 +186,202 @@ public class UserEducationHelperUnitTest {
         RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
 
         Mockito.verify(mTracker).dismissedWithSnooze(featureName, SnoozeAction.DISMISSED);
+    }
+
+    @Test
+    public void testDismissHistogram_Dismiss() {
+        TrackerFactory.setTrackerForTests(mTracker);
+        TextBubble.setSkipShowCheckForTesting(true);
+        UserEducationHelper educationHelper =
+                new UserEducationHelper(mActivity, mProfile, new Handler());
+        doReturn(true).when(mTracker).shouldTriggerHelpUi("TEST");
+        final String featureName = "TEST";
+
+        IphCommand testIphCommand =
+                new IphCommandBuilder(
+                                ContextUtils.getApplicationContext().getResources(),
+                                featureName,
+                                "test",
+                                "test")
+                        .setShowTextBubble(true)
+                        .setAnchorView(new FrameLayout(mActivity))
+                        .build();
+
+        educationHelper.requestShowIph(testIphCommand);
+        Mockito.verify(mTracker).addOnInitializedCallback(mInitCallbackCaptor.capture());
+
+        mInitCallbackCaptor.getValue().onResult(true);
+        TextBubble textBubble = educationHelper.getTextBubbleForTesting();
+
+        HistogramWatcher watcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                "UserEducation.MessageAction." + featureName,
+                                FeaturePromoClosedReason.DISMISS)
+                        .build();
+
+        textBubble.onDismissForTesting(/* byInsideTouch= */ true);
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
+
+        watcher.assertExpected();
+    }
+
+    @Test
+    public void testDismissHistogram_Timeout() {
+        TrackerFactory.setTrackerForTests(mTracker);
+        TextBubble.setSkipShowCheckForTesting(true);
+        UserEducationHelper educationHelper =
+                new UserEducationHelper(mActivity, mProfile, new Handler());
+        doReturn(true).when(mTracker).shouldTriggerHelpUi("TEST");
+        final String featureName = "TEST";
+
+        IphCommand testIphCommand =
+                new IphCommandBuilder(
+                                ContextUtils.getApplicationContext().getResources(),
+                                featureName,
+                                "test",
+                                "test")
+                        .setShowTextBubble(true)
+                        .setAnchorView(new FrameLayout(mActivity))
+                        .setAutoDismissTimeout(5000)
+                        .build();
+
+        educationHelper.requestShowIph(testIphCommand);
+        Mockito.verify(mTracker).addOnInitializedCallback(mInitCallbackCaptor.capture());
+
+        mInitCallbackCaptor.getValue().onResult(true);
+        TextBubble textBubble = educationHelper.getTextBubbleForTesting();
+
+        // Advance the system clock by more than the 5 second timeout.
+        ShadowSystemClock.advanceBy(6000, TimeUnit.MILLISECONDS);
+
+        HistogramWatcher watcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                "UserEducation.MessageAction." + featureName,
+                                FeaturePromoClosedReason.TIMEOUT)
+                        .build();
+
+        textBubble.onDismissForTesting(/* byInsideTouch= */ false);
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
+
+        watcher.assertExpected();
+    }
+
+    @Test
+    @EnableFeatures({
+        ChromeFeatureList.USER_EDUCATION_FRAMEWORK,
+        ChromeFeatureList.USER_EDUCATION_BLUE_BUBBLE_COOLDOWN_GROUP
+    })
+    public void testFeatureProperties_CooldownEnabled() {
+        TrackerFactory.setTrackerForTests(mTracker);
+        UserEducationHelper educationHelper =
+                new UserEducationHelper(mActivity, mProfile, new Handler());
+        IphCommand testIphCommand =
+                new IphCommandBuilder(
+                                ContextUtils.getApplicationContext().getResources(),
+                                FeatureConstants.TAB_SWITCHER_BUTTON_FEATURE,
+                                "test",
+                                "test")
+                        .setShowTextBubble(false)
+                        .setAnchorView(new FrameLayout(mActivity))
+                        .build();
+
+        educationHelper.requestShowIph(testIphCommand);
+        Mockito.verify(mTracker).addOnInitializedCallback(mInitCallbackCaptor.capture());
+        mInitCallbackCaptor.getValue().onResult(true);
+
+        FeatureProperties expectedProps =
+                new FeatureProperties(
+                        UiFormat.BLUE_BUBBLE,
+                        /* isBlockedByCooldownGroup= */ true,
+                        /* blocksCooldownGroup= */ true);
+        Mockito.verify(mTracker)
+                .shouldTriggerHelpUi(FeatureConstants.TAB_SWITCHER_BUTTON_FEATURE, expectedProps);
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.USER_EDUCATION_BLUE_BUBBLE_COOLDOWN_GROUP)
+    public void testFeatureProperties_CooldownDisabled() {
+        TrackerFactory.setTrackerForTests(mTracker);
+        UserEducationHelper educationHelper =
+                new UserEducationHelper(mActivity, mProfile, new Handler());
+        IphCommand testIphCommand =
+                new IphCommandBuilder(
+                                ContextUtils.getApplicationContext().getResources(),
+                                FeatureConstants.TAB_SWITCHER_BUTTON_FEATURE,
+                                "test",
+                                "test")
+                        .setShowTextBubble(false)
+                        .setAnchorView(new FrameLayout(mActivity))
+                        .build();
+
+        educationHelper.requestShowIph(testIphCommand);
+        Mockito.verify(mTracker).addOnInitializedCallback(mInitCallbackCaptor.capture());
+        mInitCallbackCaptor.getValue().onResult(true);
+
+        FeatureProperties expectedProps =
+                new FeatureProperties(
+                        UiFormat.BLUE_BUBBLE,
+                        /* isBlockedByCooldownGroup= */ false,
+                        /* blocksCooldownGroup= */ false);
+        Mockito.verify(mTracker)
+                .shouldTriggerHelpUi(FeatureConstants.TAB_SWITCHER_BUTTON_FEATURE, expectedProps);
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.USER_EDUCATION_BLUE_BUBBLE_COOLDOWN_GROUP)
+    @DisableFeatures(ChromeFeatureList.USER_EDUCATION_FRAMEWORK)
+    public void testFeatureProperties_FrameworkDisabled_CooldownDisabled() {
+        TrackerFactory.setTrackerForTests(mTracker);
+        UserEducationHelper educationHelper =
+                new UserEducationHelper(mActivity, mProfile, new Handler());
+        IphCommand testIphCommand =
+                new IphCommandBuilder(
+                                ContextUtils.getApplicationContext().getResources(),
+                                FeatureConstants.TAB_SWITCHER_BUTTON_FEATURE,
+                                "test",
+                                "test")
+                        .setShowTextBubble(false)
+                        .setAnchorView(new FrameLayout(mActivity))
+                        .build();
+
+        educationHelper.requestShowIph(testIphCommand);
+        Mockito.verify(mTracker).addOnInitializedCallback(mInitCallbackCaptor.capture());
+        mInitCallbackCaptor.getValue().onResult(true);
+
+        FeatureProperties expectedProps =
+                new FeatureProperties(
+                        UiFormat.BLUE_BUBBLE,
+                        /* isBlockedByCooldownGroup= */ false,
+                        /* blocksCooldownGroup= */ false);
+        Mockito.verify(mTracker)
+                .shouldTriggerHelpUi(FeatureConstants.TAB_SWITCHER_BUTTON_FEATURE, expectedProps);
+    }
+
+    @Test
+    @EnableFeatures({
+        ChromeFeatureList.USER_EDUCATION_FRAMEWORK,
+        ChromeFeatureList.USER_EDUCATION_BLUE_BUBBLE_COOLDOWN_GROUP
+    })
+    public void testNonOnboardedFeature_UsesLegacyShouldTriggerHelpUi() {
+        TrackerFactory.setTrackerForTests(mTracker);
+        UserEducationHelper educationHelper =
+                new UserEducationHelper(mActivity, mProfile, new Handler());
+        IphCommand testIphCommand =
+                new IphCommandBuilder(
+                                ContextUtils.getApplicationContext().getResources(),
+                                "TEST",
+                                "test",
+                                "test")
+                        .setShowTextBubble(false)
+                        .setAnchorView(new FrameLayout(mActivity))
+                        .build();
+
+        educationHelper.requestShowIph(testIphCommand);
+        Mockito.verify(mTracker).addOnInitializedCallback(mInitCallbackCaptor.capture());
+        mInitCallbackCaptor.getValue().onResult(true);
+
+        Mockito.verify(mTracker).shouldTriggerHelpUi("TEST");
     }
 }

@@ -5,10 +5,8 @@
 package org.chromium.chrome.browser.tab_ui;
 
 import android.content.Context;
-import android.content.res.Resources;
 
 import androidx.annotation.StringRes;
-import androidx.core.util.Function;
 
 import org.chromium.base.Callback;
 import org.chromium.base.metrics.RecordUserAction;
@@ -20,13 +18,13 @@ import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.chrome.browser.sync.SyncServiceFactory;
 import org.chromium.components.browser_ui.widget.ActionConfirmationDialog;
 import org.chromium.components.browser_ui.widget.ActionConfirmationDialog.ConfirmationDialogHandler;
+import org.chromium.components.browser_ui.widget.ActionConfirmationDialog.ConfirmationDialogParams;
 import org.chromium.components.browser_ui.widget.ActionConfirmationDialog.DialogDismissType;
 import org.chromium.components.browser_ui.widget.ActionConfirmationDialog.DismissHandler;
 import org.chromium.components.browser_ui.widget.ActionConfirmationResult;
 import org.chromium.components.browser_ui.widget.StrictButtonPressController.ButtonClickResult;
 import org.chromium.components.prefs.PrefService;
-import org.chromium.components.signin.base.CoreAccountInfo;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
+import org.chromium.components.signin.base.AccountInfo;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.sync.DataType;
 import org.chromium.components.sync.SyncService;
@@ -98,7 +96,7 @@ public class ActionConfirmationManager {
 
     /**
      * Process a close tab group operation that would delete the group. This does not include
-     * per-tab operations, for that {@see processCloseTabAttempt}.
+     * per-tab operations, for that {@link #processCloseTabAttempt}.
      */
     public void processDeleteGroupAttempt(Callback<@ActionConfirmationResult Integer> onResult) {
         processMaybeSyncAndPrefAction(
@@ -217,10 +215,6 @@ public class ActionConfirmationManager {
      */
     public void processActorTaskDeletionAttempt(
             Callback<@ActionConfirmationResult Integer> onResult) {
-        final Function<Resources, String> titleResolver =
-                (res) -> res.getString(R.string.stop_actor_task_dialog_title);
-        final Function<Resources, String> descriptionResolver =
-                (res) -> res.getString(R.string.stop_actor_task_dialog_description);
 
         ConfirmationDialogHandler onDialogInteracted =
                 (dismissHandler, buttonClickResult, resultStopShowing) -> {
@@ -230,11 +224,13 @@ public class ActionConfirmationManager {
         ActionConfirmationDialog dialog =
                 new ActionConfirmationDialog(mContext, mModalDialogManager);
         dialog.show(
-                titleResolver,
-                descriptionResolver,
-                R.string.leave_tab_group_menu_item,
-                R.string.cancel,
-                /* supportStopShowing= */ false,
+                new ConfirmationDialogParams.Builder(mContext)
+                        .withTitle(R.string.actor_leave_site_dialog_title)
+                        .withDescription(R.string.actor_leave_site_dialog_description)
+                        .withPositiveButton(R.string.actor_leave_site_dialog_leave_site)
+                        .withNegativeButton(R.string.cancel)
+                        .withSupportStopShowing(false)
+                        .build(),
                 onDialogInteracted);
     }
 
@@ -253,16 +249,11 @@ public class ActionConfirmationManager {
             syncingTabGroups = syncService.getActiveDataTypes().contains(DataType.SAVED_TAB_GROUP);
         }
 
-        @Nullable CoreAccountInfo coreAccountInfo = getCoreAccountInfo();
-        final Function<Resources, String> titleResolver = (res) -> res.getString(titleRes);
-        final Function<Resources, String> descriptionResolver;
-        if (syncingTabGroups && coreAccountInfo != null) {
-            descriptionResolver =
-                    resources ->
-                            resources.getString(withSyncDescriptionRes, coreAccountInfo.getEmail());
-        } else {
-            descriptionResolver = resources -> resources.getString(noSyncDescriptionRes);
-        }
+        @Nullable AccountInfo accountInfo = getPrimaryAccountInfo();
+        String description =
+                syncingTabGroups && accountInfo != null
+                        ? mContext.getString(withSyncDescriptionRes, accountInfo.getEmail())
+                        : mContext.getString(noSyncDescriptionRes);
 
         if (shouldSkipDialog(stopShowingPref)) {
             onResult.onResult(ActionConfirmationResult.IMMEDIATE_CONTINUE);
@@ -282,20 +273,22 @@ public class ActionConfirmationManager {
         ActionConfirmationDialog dialog =
                 new ActionConfirmationDialog(mContext, mModalDialogManager);
         dialog.show(
-                titleResolver,
-                descriptionResolver,
-                actionRes,
-                R.string.cancel,
-                /* supportStopShowing= */ true,
+                new ConfirmationDialogParams.Builder(mContext)
+                        .withTitle(titleRes)
+                        .withDescription(description)
+                        .withPositiveButton(actionRes)
+                        .withNegativeButton(R.string.cancel)
+                        .withSupportStopShowing(true)
+                        .build(),
                 onDialogInteracted);
     }
 
-    private @Nullable CoreAccountInfo getCoreAccountInfo() {
+    private @Nullable AccountInfo getPrimaryAccountInfo() {
         IdentityServicesProvider identityServicesProvider = IdentityServicesProvider.get();
-        @Nullable
-        IdentityManager identityManager = identityServicesProvider.getIdentityManager(mProfile);
+        @Nullable IdentityManager identityManager =
+                identityServicesProvider.getIdentityManager(mProfile);
         if (identityManager != null) {
-            return identityManager.getPrimaryAccountInfo(ConsentLevel.SIGNIN);
+            return identityManager.getPrimaryAccountInfo();
         } else {
             return null;
         }
@@ -308,9 +301,7 @@ public class ActionConfirmationManager {
             String formatArg,
             @StringRes int actionRes,
             Callback<MaybeBlockingResult> onResult) {
-        final Function<Resources, String> titleResolver = (res) -> res.getString(titleRes);
-        final Function<Resources, String> descriptionResolver =
-                resources -> resources.getString(descriptionRes, formatArg);
+        String desription = mContext.getString(descriptionRes, formatArg);
         ConfirmationDialogHandler onDialogInteracted =
                 (dismissHandler, buttonClickResult, resultStopShowing) -> {
                     boolean takePositiveAction = buttonClickResult == ButtonClickResult.POSITIVE;
@@ -325,11 +316,13 @@ public class ActionConfirmationManager {
         ActionConfirmationDialog dialog =
                 new ActionConfirmationDialog(mContext, mModalDialogManager);
         dialog.show(
-                titleResolver,
-                descriptionResolver,
-                actionRes,
-                R.string.cancel,
-                /* supportStopShowing= */ false,
+                new ConfirmationDialogParams.Builder(mContext)
+                        .withTitle(titleRes)
+                        .withDescription(desription)
+                        .withPositiveButton(actionRes)
+                        .withNegativeButton(R.string.cancel)
+                        .withSupportStopShowing(false)
+                        .build(),
                 onDialogInteracted);
     }
 
@@ -381,9 +374,7 @@ public class ActionConfirmationManager {
             @StringRes int positiveButtonRes,
             @StringRes int negativeButtonRes,
             Callback<MaybeBlockingResult> onResult) {
-        final Function<Resources, String> titleResolver = (res) -> res.getString(titleRes);
-        final Function<Resources, String> descriptionResolver =
-                resources -> resources.getString(descriptionRes, formatArg);
+        String desription = mContext.getString(descriptionRes, formatArg);
         ConfirmationDialogHandler onDialogInteracted =
                 (dismissHandler, buttonClickResult, resultStopShowing) -> {
                     boolean takePositiveAction =
@@ -402,11 +393,13 @@ public class ActionConfirmationManager {
         ActionConfirmationDialog dialog =
                 new ActionConfirmationDialog(mContext, mModalDialogManager);
         dialog.show(
-                titleResolver,
-                descriptionResolver,
-                positiveButtonRes,
-                negativeButtonRes,
-                /* supportStopShowing= */ false,
+                new ConfirmationDialogParams.Builder(mContext)
+                        .withTitle(titleRes)
+                        .withDescription(desription)
+                        .withPositiveButton(positiveButtonRes)
+                        .withNegativeButton(negativeButtonRes)
+                        .withSupportStopShowing(false)
+                        .build(),
                 onDialogInteracted);
     }
 

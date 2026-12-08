@@ -18,9 +18,9 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
+import android.provider.MediaStore;
 
 import org.junit.Before;
-import org.junit.Ignore;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -31,6 +31,7 @@ import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.util.DisabledTest;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -54,9 +55,7 @@ import java.util.function.Function;
 
 /** Unit tests for {@link Log}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(
-        manifest = Config.NONE,
-        shadows = {FileUtilsTest.FakeShadowBitmapFactory.class})
+@Config(shadows = {FileUtilsTest.FakeShadowBitmapFactory.class})
 public class FileUtilsTest {
     @Rule public final TemporaryFolder temporaryFolder = new TemporaryFolder();
 
@@ -204,9 +203,9 @@ public class FileUtilsTest {
         }
     }
 
-    // Enable or delete once https://crbug.com/1066733 is fixed.
-    @Ignore
+    // Enable or delete once https://crbug.com/40124663 is fixed.
     @Test
+    @DisabledTest(message = "https://crbug.com/40124663")
     public void testRecursivelyDeleteFileWithCanDelete() throws IOException {
         Function<String, Boolean> canDeleteIfEndsWith1 =
                 (String filepath) -> {
@@ -438,9 +437,19 @@ public class FileUtilsTest {
 
     private static class TestContentProvider extends ContentProvider {
         private final HashMap<String, String> mUriToFilename;
+        private File mInsertedFile;
+        private ContentValues mInsertedValues;
 
         public TestContentProvider() {
             mUriToFilename = new HashMap<String, String>();
+        }
+
+        public void setInsertedFileForTest(File file) {
+            mInsertedFile = file;
+        }
+
+        public ContentValues getInsertedValues() {
+            return mInsertedValues;
         }
 
         public void insertForTest(String uriString, String filename) {
@@ -452,9 +461,14 @@ public class FileUtilsTest {
             String uriString = uri.toString();
             if (mUriToFilename.containsKey(uriString)) {
                 String filename = mUriToFilename.get(uriString);
-                // Throws FileNotFoundException if |filename| is bogus.
-                return ParcelFileDescriptor.open(
-                        new File(filename), ParcelFileDescriptor.MODE_READ_ONLY);
+                int fileMode = ParcelFileDescriptor.MODE_READ_ONLY;
+                if (mode.contains("w")) {
+                    fileMode =
+                            ParcelFileDescriptor.MODE_WRITE_ONLY
+                                    | ParcelFileDescriptor.MODE_CREATE
+                                    | ParcelFileDescriptor.MODE_TRUNCATE;
+                }
+                return ParcelFileDescriptor.open(new File(filename), fileMode);
             }
             return null;
         }
@@ -479,18 +493,32 @@ public class FileUtilsTest {
             return null;
         }
 
+        // This function is currently only used for copyFileToDownloadsCollection, hence the
+        // Downloads restriction.
         @Override
         public Uri insert(Uri uri, ContentValues values) {
+            if (uri.equals(MediaStore.Downloads.EXTERNAL_CONTENT_URI) && mInsertedFile != null) {
+                mInsertedValues = values;
+                Uri itemUri = Uri.parse("content://media/external/downloads/12345");
+                mUriToFilename.put(itemUri.toString(), mInsertedFile.getAbsolutePath());
+                return itemUri;
+            }
             return null;
         }
 
         @Override
         public int delete(Uri uri, String selection, String[] selectionArgs) {
+            if (mUriToFilename.remove(uri.toString()) != null) {
+                return 1;
+            }
             return 0;
         }
 
         @Override
         public int update(Uri uri, ContentValues values, String selection, String[] selectionArgs) {
+            if (mUriToFilename.containsKey(uri.toString())) {
+                return 1;
+            }
             return 0;
         }
     }
@@ -501,8 +529,6 @@ public class FileUtilsTest {
         }
     }
 
-    // This test fails on SDK 36 due to a CloseGuard warning in Robolectric.
-    @Config(sdk = {29, 35})
     @Test
     public void testQueryBitmapFromContentProvider() throws IOException {
         // Set up "org.chromium.test" provider.
@@ -535,5 +561,36 @@ public class FileUtilsTest {
             assertNull(FileUtils.queryBitmapFromContentProvider(mContext, bogusFileUri));
             assertNull(FileUtils.queryBitmapFromContentProvider(mContext, nonExistentUri));
         }
+    }
+
+    @Test
+    public void testCopyFileToDownloadsCollection() throws IOException {
+        ProviderInfo info = new ProviderInfo();
+        info.authority = MediaStore.AUTHORITY;
+        TestContentProvider contentProvider =
+                Robolectric.buildContentProvider(TestContentProvider.class).create(info).get();
+
+        File sourceFile = temporaryFolder.newFile("source.log");
+        byte[] testData = "{\"data\": \"test net log content\"}".getBytes();
+        FileUtils.copyStreamToFile(new ByteArrayInputStream(testData), sourceFile);
+
+        File destFile = temporaryFolder.newFile("dest.log");
+        contentProvider.setInsertedFileForTest(destFile);
+
+        String resultUri =
+                FileUtils.copyFileToDownloadsCollection(
+                        sourceFile.getAbsolutePath(), "application/json");
+        assertEquals("content://media/external/downloads/12345", resultUri);
+        assertEquals(
+                "application/json",
+                contentProvider.getInsertedValues().getAsString(MediaStore.MediaColumns.MIME_TYPE));
+        assertEquals(
+                "source.log",
+                contentProvider
+                        .getInsertedValues()
+                        .getAsString(MediaStore.MediaColumns.DISPLAY_NAME));
+
+        byte[] copiedData = FileUtils.readStream(new FileInputStream(destFile));
+        assertTrue(Arrays.equals(testData, copiedData));
     }
 }

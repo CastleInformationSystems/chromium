@@ -51,7 +51,7 @@ class Switches {
   void SetFromSwitches(const Switches& switches);
 
   // Sets a switch from the capabilities, of the form [--]name[=value].
-  void SetUnparsedSwitch(const std::string& unparsed_switch);
+  void SetUnparsedSwitch(std::string_view unparsed_switch);
 
   void RemoveSwitch(const std::string& name);
 
@@ -152,6 +152,11 @@ struct Capabilities {
   bool android_use_running_app;
 
   bool android_keep_app_data_dir = false;
+
+  // Runtime permissions to grant to |android_package| before launch. When
+  // unset, ChromeDriver grants a default set (POST_NOTIFICATIONS) and ignores
+  // failures; when set, it replaces the default and any failure is an error.
+  std::optional<std::vector<std::string>> android_grant_permissions;
 
   int android_devtools_port = 0;
 

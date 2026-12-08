@@ -36,12 +36,13 @@ import android.widget.RelativeLayout.LayoutParams;
 import android.widget.Spinner;
 import android.widget.TextView;
 
+import androidx.annotation.LayoutRes;
 import androidx.annotation.StringRes;
 import androidx.core.view.MarginLayoutParamsCompat;
+import androidx.fragment.app.FragmentManager;
 
 import org.chromium.base.Callback;
 import org.chromium.base.ResettersForTesting;
-import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.autofill.R;
@@ -60,15 +61,16 @@ import org.chromium.components.browser_ui.settings.SettingsUtils;
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
 import org.chromium.components.browser_ui.widget.ActionConfirmationDialog;
 import org.chromium.components.browser_ui.widget.ActionConfirmationDialog.ConfirmationDialogHandler;
+import org.chromium.components.browser_ui.widget.ActionConfirmationDialog.ConfirmationDialogParams;
 import org.chromium.components.browser_ui.widget.ActionConfirmationDialog.DialogDismissType;
 import org.chromium.components.browser_ui.widget.AlwaysDismissedDialog;
 import org.chromium.components.browser_ui.widget.FadingEdgeScrollView;
 import org.chromium.components.browser_ui.widget.FadingEdgeScrollView.EdgeType;
 import org.chromium.components.browser_ui.widget.StrictButtonPressController.ButtonClickResult;
-import org.chromium.components.browser_ui.widget.TintedDrawable;
 import org.chromium.components.browser_ui.widget.displaystyle.UiConfig;
 import org.chromium.components.browser_ui.widget.displaystyle.ViewResizer;
 import org.chromium.ui.KeyboardVisibilityDelegate;
+import org.chromium.ui.UiUtils;
 import org.chromium.ui.interpolators.Interpolators;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.modaldialog.ModalDialogManagerHolder;
@@ -92,13 +94,11 @@ public abstract class EditorViewBase extends AlwaysDismissedDialog
     /** Duration of the animation to hide the UI. */
     private static final int DIALOG_EXIT_ANIMATION_MS = 195;
 
-    private static final String DELETION_CONFIRMATION_DIALOG_SHOWN_HISTOGRAM =
-            "Autofill.Deletion.Settings.ConfirmationDialogShown";
-
     protected @Nullable static EditorObserverForTest sObserverForTest;
 
     private final Activity mActivity;
     private final Context mContext;
+    private final @Nullable FragmentManager mFragmentManager;
 
     private final View mContainerView;
     private final ViewGroup mContentView;
@@ -135,7 +135,14 @@ public abstract class EditorViewBase extends AlwaysDismissedDialog
 
     private @Nullable UiConfig mUiConfig;
 
-    public EditorViewBase(Activity activity) {
+    /**
+     * Constructs the {@code EditorViewBase}.
+     *
+     * @param activity The current activity to show the editor for.
+     * @param fragmentManager The fragment manager associated with the activity. This can be {@code
+     *     null} if the editor is not going to show any date fields.
+     */
+    public EditorViewBase(Activity activity, @Nullable FragmentManager fragmentManager) {
         super(
                 activity,
                 R.style.ThemeOverlay_BrowserUI_Fullscreen,
@@ -143,17 +150,19 @@ public abstract class EditorViewBase extends AlwaysDismissedDialog
         // Sets transparent background for animating content view.
         assumeNonNull(getWindow()).setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         mActivity = activity;
-        if (ChromeFeatureList.sAndroidSettingsContainment.isEnabled()) {
-            // TODO(crbug.com/439911511): Set the style directly in the layout instead.
-            mContext =
-                    new ContextThemeWrapper(
-                            activity, R.style.ThemeOverlay_Chromium_Settings_InputFields);
-        } else {
-            mContext = activity;
-        }
+        mFragmentManager = fragmentManager;
+        // TODO(crbug.com/439911511): Set the style directly in the layout instead.
+        mContext =
+                new ContextThemeWrapper(
+                        activity, R.style.ThemeOverlay_Chromium_Settings_InputFields);
 
         mContainerView =
                 LayoutInflater.from(mContext).inflate(R.layout.autofill_editor_dialog, null);
+        if (ChromeFeatureList.isEnabled(ChromeFeatureList.AUTOFILL_AI_WITH_DATA_SCHEMA)) {
+            // TODO: crbug.com/501305415 - Move to xml.
+            mContainerView.setBackgroundColor(
+                    SemanticColorUtils.getSettingsBackgroundColor(mContext));
+        }
         setContentView(mContainerView);
 
         mContentView = mContainerView.findViewById(R.id.contents);
@@ -161,6 +170,10 @@ public abstract class EditorViewBase extends AlwaysDismissedDialog
         prepareToolbar();
 
         mButtonBar = mContainerView.findViewById(R.id.button_bar);
+        if (ChromeFeatureList.isEnabled(ChromeFeatureList.AUTOFILL_AI_WITH_DATA_SCHEMA)) {
+            // TODO: crbug.com/501305415 - Move to xml.
+            mButtonBar.setBackgroundColor(SemanticColorUtils.getSettingsBackgroundColor(mContext));
+        }
         mButtonBar.findViewById(R.id.button_primary).setId(R.id.editor_dialog_done_button);
         mButtonBar.findViewById(R.id.button_secondary).setId(R.id.payments_edit_cancel_button);
 
@@ -256,6 +269,12 @@ public abstract class EditorViewBase extends AlwaysDismissedDialog
         mDeleteCallback = deleteCallback;
     }
 
+    public void setBrandingIcon(@LayoutRes int toolbarBrandingIconId) {
+        EditorDialogToolbar toolbar =
+                (EditorDialogToolbar) mContainerView.findViewById(R.id.action_bar);
+        toolbar.setBrandingIcon(toolbarBrandingIconId);
+    }
+
     public void setDoneRunnable(Runnable doneRunnable) {
         mDoneRunnable = doneRunnable;
         setDoneRunnableToFields();
@@ -263,16 +282,15 @@ public abstract class EditorViewBase extends AlwaysDismissedDialog
 
     private void setDoneRunnableToFields() {
         for (FieldView view : mFieldViews) {
-            if (view instanceof TextFieldView) {
-                ((TextFieldView) view).setDoneRunnable(assumeNonNull(mDoneRunnable));
+            if (view instanceof TextFieldView textFieldView) {
+                textFieldView.setDoneRunnable(assumeNonNull(mDoneRunnable));
             }
         }
     }
 
     private void removeTextChangedListeners() {
         for (FieldView view : mFieldViews) {
-            if (view instanceof TextFieldView) {
-                TextFieldView textView = (TextFieldView) view;
+            if (view instanceof TextFieldView textView) {
                 textView.removeTextChangedListeners();
             }
         }
@@ -400,7 +418,11 @@ public abstract class EditorViewBase extends AlwaysDismissedDialog
     private void prepareToolbar() {
         EditorDialogToolbar toolbar =
                 (EditorDialogToolbar) mContainerView.findViewById(R.id.action_bar);
-        toolbar.setBackgroundColor(SemanticColorUtils.getDefaultBgColor(toolbar.getContext()));
+        if (ChromeFeatureList.isEnabled(ChromeFeatureList.AUTOFILL_AI_WITH_DATA_SCHEMA)) {
+            toolbar.setBackgroundColor(SemanticColorUtils.getSettingsBackgroundColor(mContext));
+        } else {
+            toolbar.setBackgroundColor(SemanticColorUtils.getDefaultBgColor(mContext));
+        }
         toolbar.setTitleTextAppearance(
                 toolbar.getContext(), R.style.TextAppearance_Headline_Primary);
 
@@ -428,7 +450,7 @@ public abstract class EditorViewBase extends AlwaysDismissedDialog
                 });
 
         // Cancel editing when the user hits the back arrow.
-        toolbar.setNavigationContentDescription(R.string.cancel);
+        toolbar.setNavigationContentDescription(R.string.abc_action_bar_up_description);
         toolbar.setNavigationIcon(getTintedBackIcon());
         toolbar.setNavigationOnClickListener(view -> assumeNonNull(mCancelRunnable).run());
 
@@ -449,10 +471,8 @@ public abstract class EditorViewBase extends AlwaysDismissedDialog
     }
 
     private Drawable getTintedBackIcon() {
-        return TintedDrawable.constructTintedDrawable(
-                getContext(),
-                R.drawable.ic_arrow_back_white_24dp,
-                R.color.default_icon_color_tint_list);
+        return UiUtils.getTintedDrawable(
+                getContext(), R.drawable.ic_arrow_back_24dp, R.color.default_icon_color_tint_list);
     }
 
     /**
@@ -597,8 +617,11 @@ public abstract class EditorViewBase extends AlwaysDismissedDialog
                 }
             case DATE:
                 {
+                    assert mFragmentManager != null
+                            : "Fragment manager must be set for editors that show date fields";
                     DateFieldView dateField =
-                            new DateFieldView(getStyledContext(), editorItem.model);
+                            new DateFieldView(
+                                    getStyledContext(), mFragmentManager, editorItem.model);
                     mDateFieldMCPs.add(
                             PropertyModelChangeProcessor.create(
                                     editorItem.model,
@@ -628,13 +651,12 @@ public abstract class EditorViewBase extends AlwaysDismissedDialog
 
     private void handleDeleteWithConfirmation(
             String confirmationTitle, CharSequence confirmationText, int primaryButtonText) {
-        boolean canShowConfirmation = mActivity instanceof ModalDialogManagerHolder;
-        RecordHistogram.recordBooleanHistogram(
-                DELETION_CONFIRMATION_DIALOG_SHOWN_HISTOGRAM, canShowConfirmation);
-        if (!canShowConfirmation) return;
+        assert mActivity instanceof ModalDialogManagerHolder
+                : "Activity hosting EditorViewBase must implement ModalDialogManagerHolder to show"
+                        + " confirmation dialogs.";
+        if (!(mActivity instanceof ModalDialogManagerHolder holder)) return;
 
-        ModalDialogManager modalDialogManager =
-                ((ModalDialogManagerHolder) mActivity).getModalDialogManager();
+        ModalDialogManager modalDialogManager = holder.getModalDialogManager();
         var confirmationDialog = new ActionConfirmationDialog(mContext, modalDialogManager);
         ConfirmationDialogHandler confirmationDialogHandler =
                 (dismissHandler, buttonClickResult, stopShowing) -> {
@@ -651,11 +673,13 @@ public abstract class EditorViewBase extends AlwaysDismissedDialog
                 };
 
         confirmationDialog.show(
-                res -> confirmationTitle,
-                res -> confirmationText,
-                primaryButtonText,
-                R.string.cancel,
-                /* supportStopShowing= */ false,
+                new ConfirmationDialogParams.Builder(mContext)
+                        .withTitle(confirmationTitle)
+                        .withDescription(confirmationText)
+                        .withPositiveButton(primaryButtonText)
+                        .withNegativeButton(R.string.cancel)
+                        .withSupportStopShowing(false)
+                        .build(),
                 confirmationDialogHandler);
 
         if (sObserverForTest != null) {
@@ -698,8 +722,7 @@ public abstract class EditorViewBase extends AlwaysDismissedDialog
                                 KeyboardVisibilityDelegate.getInstance()
                                         .showKeyboard(getCurrentFocus());
                                 // Put the cursor to the end of the text.
-                                if (getCurrentFocus() instanceof EditText) {
-                                    EditText focusedEditText = (EditText) getCurrentFocus();
+                                if (getCurrentFocus() instanceof EditText focusedEditText) {
                                     focusedEditText.setSelection(
                                             focusedEditText.getText().length());
                                 }

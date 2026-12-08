@@ -2,6 +2,7 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import("//components/enterprise/buildflags/buildflags.gni")
 import("//extensions/buildflags/buildflags.gni")
 
 assert(enable_extensions_core,
@@ -11,11 +12,7 @@ source_set("debugger") {
   sources = [
     "debugger_api.cc",
     "debugger_api.h",
-    "extension_dev_tools_infobar_delegate.cc",
-    "extension_dev_tools_infobar_delegate.h",
   ]
-
-  configs += [ "//build/config/compiler:wexit_time_destructors" ]
 
   public_deps = [
     "//base",
@@ -27,15 +24,19 @@ source_set("debugger") {
   ]
 
   deps = [
+    "//base:i18n",
     "//chrome/app:generated_resources",
     "//chrome/app:generated_resources_grit",
+    "//chrome/browser:browser_process",
     "//chrome/browser/devtools",
     "//chrome/browser/extensions",
+    "//chrome/browser/infobars",
     "//chrome/browser/lifetime:termination_notification",
     "//chrome/browser/profiles:profile",
-    "//chrome/browser/ui",
     "//chrome/common:constants",
     "//chrome/common:non_code_constants",
+    "//chrome/common/extensions",
+    "//components/enterprise/buildflags",
     "//components/pdf/common:util",
     "//components/security_interstitials/content:security_interstitial_page",
     "//content/public/common",
@@ -45,6 +46,27 @@ source_set("debugger") {
     "//pdf:features",
     "//ui/base",
     "//ui/gfx",
+    "//ui/strings:ui_strings",
     "//url",
   ]
+
+  if (enterprise_cloud_content_analysis) {
+    deps += [ "//chrome/browser/enterprise/connectors/reporting" ]
+  }
+
+  if (is_android) {
+    sources += [
+      "extension_dev_tools_message_delegate.cc",
+      "extension_dev_tools_message_delegate.h",
+    ]
+    deps += [
+      "//chrome/browser/android:resource_mapper",
+      "//components/messages/android",
+    ]
+  } else {
+    sources += [
+      "extension_dev_tools_infobar_delegate.cc",
+      "extension_dev_tools_infobar_delegate.h",
+    ]
+  }
 }

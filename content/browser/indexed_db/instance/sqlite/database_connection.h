@@ -44,6 +44,10 @@ class Statement;
 class Transaction;
 }  // namespace sql
 
+namespace base::trace_event {
+class ProcessMemoryDump;
+}
+
 namespace content::indexed_db {
 struct IndexedDBValue;
 
@@ -61,20 +65,16 @@ class CONTENT_EXPORT DatabaseConnection {
   // Opens a connection to the specified database. When `name` is present, it
   // will create a new DB if one does not exist. When `name` is null and a DB
   // does not exist or is not already initialized, returns an error. When `path`
-  // is empty, the database will be opened in-memory. If `erase_if_zygotic` is
-  // true, then the database will be wiped from disk if opening it reveals it to
-  // be in a zygotic state, which could be the result of a previous problem; no
-  // `DatabaseConnection` object will be returned. This is not true when opening
-  // a database connection for normal use because in that case it will simply be
-  // reused.
+  // is empty, the database will be opened in-memory.
   static StatusOr<std::unique_ptr<DatabaseConnection>> Open(
       std::optional<std::u16string_view> name,
       base::FilePath path,
-      BackingStoreImpl& backing_store,
-      bool erase_if_zygotic = false);
+      BackingStoreImpl& backing_store);
 
-  // Destroys the DatabaseConnection pointed to by `db`, if appropriate, i.e. if
-  // `db` is the last weak pointer.
+  // Called by the `BackingStoreDatabaseImpl` to release its reference. This may
+  // allow `this` to close ("self-destruct") if there are no active blobs. Note
+  // that the actual self-destruction is delayed as a performance optimization,
+  // as the page may re-open the DB soon.
   static void Release(base::WeakPtr<DatabaseConnection> db);
 
   DatabaseConnection(const DatabaseConnection&) = delete;
@@ -91,11 +91,11 @@ class CONTENT_EXPORT DatabaseConnection {
   }
 
   // Prepares the connection for destruction by moving out the `sql::Database`.
-  // Returns a closure that performs cleanup (close, vacuum, recovery, etc.).
-  // Callers are free to run the closure synchronously or on a background
+  // Returns a callback that performs cleanup (close, vacuum, recovery, etc.).
+  // Callers are free to run the callback synchronously or on a background
   // thread as appropriate. Some "optional" cleanup steps are skipped if the
-  // backing store is `force_closing`.
-  base::OnceClosure GetCleanupTask(bool force_closing) &&;
+  // backing store is `force_closing` when the callback is run.
+  base::OnceCallback<void(bool force_closing)> GetCleanupTask() &&;
 
   // Gets the version of the database that is actually committed. This can be
   // different from the version in `metadata_` during a version change
@@ -110,14 +110,21 @@ class CONTENT_EXPORT DatabaseConnection {
   bool IsZygotic() const;
 
   // Get the size of the database, calculated as the number of pages in use
-  // (i.e., excluding free pages) multiplied by the page size.
+  // (i.e., excluding free pages) multiplied by the page size plus the size of
+  // legacy blob files.
   uint64_t GetSize() const;
 
-  // Called when the BucketContext is not currently serving requests. Relatively
-  // low-cost maintenance such as WAL checkpointing and memory trimming are
-  // performed here but NOT vacuuming since the "idle time" is shared by all
-  // open `DatabaseConnection` instances.
-  void PerformIdleMaintenance();
+  // Creates a memory dump for this connection at `dump_name`, suballocated to
+  // the canonical `sqlite/IndexedDB_connection/0x?` dump owned by the
+  // underlying `sql::Database`. Returns whether the dump was created.
+  bool ReportMemoryUsage(base::trace_event::ProcessMemoryDump* pmd,
+                         const std::string& dump_name);
+
+  // Called when `BucketContext` is not currently serving requests. `long_idle`
+  // is true if the `BucketContext` has been idle for a relatively long time,
+  // in which case more expensive maintenance such as vacuuming is performed.
+  // Note that "idle time" is shared by all open `DatabaseConnection` instances.
+  void PerformIdleMaintenance(bool long_idle);
 
   std::unique_ptr<BackingStoreDatabaseImpl> CreateDatabaseWrapper();
 
@@ -285,9 +292,22 @@ class CONTENT_EXPORT DatabaseConnection {
   // Overrides the VFS used for databases.
   static void OverrideVfsNameForTesting(const char* vfs_name);
 
+  // Returns the delay before a released `DatabaseConnection` destructs.
+  static base::TimeDelta GetDestructionGracePeriodForTesting();
+
+  // Gets the absolute file path for the directory containing legacy blob files.
+  static base::FilePath GetLegacyBlobDirectory(const base::FilePath& db_path);
+
  private:
   friend class BackingStoreSqliteTest;
+  friend class DatabaseConnectionOpenCorruptionTest;
   FRIEND_TEST_ALL_PREFIXES(DatabaseConnectionTest, TooNew);
+
+  // Destroys the DatabaseConnection pointed to by `db`, if appropriate, i.e. if
+  // `db` is the last weak pointer. `was_delayed` indicates whether this was
+  // invoked after the destruction grace period elapsed.
+  static void MaybeSelfDestruct(base::WeakPtr<DatabaseConnection> db,
+                                bool was_delayed);
 
   static void CloseDatabase(
       std::unique_ptr<sql::Database> db,
@@ -296,16 +316,17 @@ class CONTENT_EXPORT DatabaseConnection {
       bool should_delete,
       bool should_attempt_recovery,
       bool should_vacuum,
-      std::optional<std::set<int64_t>> known_legacy_blob_ids);
+      std::optional<std::set<int64_t>> known_legacy_blob_ids,
+      bool force_closing);
 
   DatabaseConnection(base::FilePath path, BackingStoreImpl& backing_store);
 
   bool in_memory() const { return path_.empty(); }
 
   // All startup/initialization tasks that can error are performed here. Will
-  // return Status::OK() on success. `name` must be provided if the database is
-  // new. If the database is pre-existing, `name` may not be provided, but if it
-  // is, it must match the database's stored name.
+  // return Status::OK() on success. A new database is created only if `name` is
+  // provided. If the database is pre-existing, `name` may not be provided, but
+  // if it is, it must match the database's stored name.
   Status Init(std::optional<std::u16string_view> name);
 
   bool HasActiveVersionChangeTransaction() const {
@@ -356,6 +377,23 @@ class CONTENT_EXPORT DatabaseConnection {
   // `metadata_`).
   StatusOr<blink::IndexedDBDatabaseMetadata> GenerateIndexedDbMetadata();
 
+  // `sql::Database` error callback. Records the error in `sql_error_` so it
+  // survives a later successful op (e.g. an aborted transaction's rollback)
+  // that would otherwise reset the last-error code.
+  void OnSqlError(int error, sql::Statement* statement);
+
+  // Serves as the checkpoint callback. This is static because it may be
+  // called on a different thread, and it's not possible to check the validity
+  // of a WeakPtr-bound callback on a different sequence.
+  static void OnWalFileWritten(base::WeakPtr<DatabaseConnection> db,
+                               int wal_file_page_count);
+
+  // Executes a checkpoint. This needs to first drop resources that would block
+  // a complete checkpoint. Returns true if the checkpoint finished
+  // successfully, i.e. all frames in the WAL file were written to the main DB
+  // file.
+  bool Checkpoint(bool truncate);
+
   // This enum is used to track various events of interest, mostly errors.
   //
   // LINT.IfChange(SpecificEvent)
@@ -393,7 +431,16 @@ class CONTENT_EXPORT DatabaseConnection {
     // Other errors.
     kLegacyBlobFileDeletionFailed = 18,
 
-    kMaxValue = kLegacyBlobFileDeletionFailed,
+    // Another mode of fatal corruption where the `sql::MetaTable` is missing in
+    // a file that looks like a valid database.
+    kMissingMetaTable = 19,
+
+    kDatabaseIdbVersionInvalid = 20,
+
+    // Failure to delete a SQLite database file.
+    kDatabaseDeletionFailed = 21,
+
+    kMaxValue = kDatabaseDeletionFailed,
   };
   // LINT.ThenChange(//tools/metrics/histograms/metadata/storage/enums.xml:IndexedDbSqliteSpecificEvent)
 
@@ -414,6 +461,9 @@ class CONTENT_EXPORT DatabaseConnection {
   // Makes sure the given IDs exist in `metadata_`.
   void ValidateInputs(int64_t object_store_id, int64_t index_id);
 
+  // Returns true if there's a row in the `blobs` table with the given row id.
+  bool RowExistsInBlobTable(int64_t blob_row_id) const;
+
   // Creates a snapshot of the current legacy blob files stored in the database.
   std::set<int64_t> SnapshotLegacyBlobFiles();
 
@@ -427,6 +477,11 @@ class CONTENT_EXPORT DatabaseConnection {
   const base::FilePath path_;
 
   std::unique_ptr<sql::Database> db_;
+
+  // Stores the error code reported by `db_`. See `OnSqlError()` for specifics
+  // on when this is updated.
+  std::optional<int> sql_error_;
+
   std::unique_ptr<sql::MetaTable> meta_table_;
   blink::IndexedDBDatabaseMetadata metadata_;
   raw_ref<BackingStoreImpl> backing_store_;
@@ -459,15 +514,25 @@ class CONTENT_EXPORT DatabaseConnection {
   // Only set while a version change transaction is active.
   std::optional<blink::IndexedDBDatabaseMetadata> metadata_snapshot_;
 
-  // blob_row_id to blob metadata. These are collected over the lifetime of a
-  // single transaction as records with associated blobs are inserted into the
-  // database. The contents of the blobs are not written until commit time. The
-  // objects in this map are also used to vend bytes (via their connected mojo
-  // remote) if the client reads a value after writing but before committing.
-  // ("Pending" blobs.) Note that some of these blobs may be associated with
-  // records that were added and later deleted (or replaced) in the same commit.
-  // A check to verify the blobs are still needed is performed at commit time.
+  // blob_row_id to blob metadata. For normal, persisted databases, these are
+  // collected over the lifetime of a single transaction as records with
+  // associated blobs are inserted into the database. The contents of the blobs
+  // are not written until commit time. The objects in this map are also used to
+  // vend bytes (via their connected mojo remote) if the client reads a value
+  // after writing but before committing. ("Pending" blobs.) Note that some of
+  // these blobs may be associated with records that were added and later
+  // deleted (or replaced) in the same commit. A check to verify the blobs are
+  // still needed is performed at commit time.
   std::map<int64_t, IndexedDBExternalObject> blobs_staged_for_commit_;
+
+  // For in-memory databases, `blobs_staged_for_commit_` are moved to this map
+  // instead of being copied into the database. In this way, the blob doesn't
+  // need to be stored in memory twice (once in the database, and once in Blob
+  // storage). They will be deleted from this map if they are obsolete following
+  // any successful write commit, which is controlled by
+  // `sweep_unused_in_memory_blobs_`.
+  std::map<int64_t, IndexedDBExternalObject> in_memory_blob_references_;
+  bool sweep_unused_in_memory_blobs_ = false;
 
   // This map will be empty until `CommitTransactionPhaseOne()` is called, at
   // which point it will be populated with helper objects that feed the blob
@@ -500,6 +565,9 @@ class CONTENT_EXPORT DatabaseConnection {
   // transaction is ultimately committed or rolled back.
   bool sync_active_blobs_after_transaction_ = false;
 
+  // Set from `OnWalFileWritten()`; used to avoid no-op checkpointing on idle.
+  bool is_wal_dirty_ = false;
+
   // A snapshot of the set of legacy blobs that are stored as standalone files
   // on disk. This is used to track which standalone files need to be deleted
   // from disk. This is lazily initialized the first time a r/w txn is created.
@@ -525,8 +593,6 @@ class CONTENT_EXPORT DatabaseConnection {
   // attempting to open this database.
   IndexedDBDataLossInfo data_loss_info_;
 
-  // TODO(crbug.com/419203257): this should invalidate its weak pointers when
-  // `db_` is closed.
   base::WeakPtrFactory<DatabaseConnection> cursor_weak_factory_{this};
 
   // Only used for the callbacks passed to `blob_writers_`.
@@ -535,6 +601,8 @@ class CONTENT_EXPORT DatabaseConnection {
   // Used to vend pointers to the interfaces within `BackingStore`.
   base::WeakPtrFactory<DatabaseConnection> interface_wrapper_weak_factory_{
       this};
+
+  base::WeakPtrFactory<DatabaseConnection> wal_checkpoint_weak_factory_{this};
 };
 
 }  // namespace sqlite

@@ -96,8 +96,8 @@ enum PermissionsPolicyFeature {
   // Trust Token API redemption and request signing operations
   kTrustTokenRedemption = 72,
 
-  // Controls use of Attribution Reporting API
-  kAttributionReporting = 73,
+  // [Deprecated]
+  // kAttributionReporting = 73,
 
   // Client Hint for UA platform version.
   kClientHintUAPlatformVersion = 74,
@@ -152,17 +152,8 @@ enum PermissionsPolicyFeature {
   // https://wicg.github.io/keyboard-map/
   kKeyboardMap = 90,
 
-  // Controls FLEDGE's runAdAuction API.
-  //
-  // See https://github.com/WICG/turtledove/blob/main/FLEDGE.md#21-initiating-an-on-device-auction
-  // for the API.
-  kRunAdAuction = 91,
-
-  // Controls FLEDGE's joinAdInterestGroup and updateAdInterestGroups APIs.
-  //
-  // See https://github.com/WICG/turtledove/blob/main/FLEDGE.md#11-joining-interest-groups
-  // for the API.
-  kJoinAdInterestGroup = 92,
+  // kRunAdAuction = 91, Removed in M153.
+  // kJoinAdInterestGroup = 92, Removed in M153.
 
   // Client Hint for the full version for each brand.
   kClientHintUAFullVersionList = 93,
@@ -172,13 +163,8 @@ enum PermissionsPolicyFeature {
   // Client Hint for Sec-CH-UA-WoW64.
   kClientHintUAWoW64 = 95,
 
-  // "browsing-topics" permissions policy that controls the use of Topics API.
-  // https://github.com/jkarlin/topics
-  kBrowsingTopics = 97,
-
-  // "interest-cohort" permissions policy that controls the use of Topics API.
-  // https://github.com/jkarlin/topics
-  kBrowsingTopicsBackwardCompatible = 98,
+  // kBrowsingTopics = 97, Removed in M159.
+  // kBrowsingTopicsBackwardCompatible = 98, Removed in M159.
 
   // Client Hint for Save-Data.
   kClientHintSaveData = 99,
@@ -193,9 +179,7 @@ enum PermissionsPolicyFeature {
   // Controls use of FedCM API.
   kIdentityCredentialsGet = 102,
 
-  // "shared-storage" permissions policy that controls the use of Shared Storage
-  // API.
-  kSharedStorage = 103,
+  // kSharedStorage = 103, Removed in M157.
 
   // Controls use of unload handlers.
   kUnload = 104,
@@ -210,13 +194,10 @@ enum PermissionsPolicyFeature {
   // Web Smart Card API
   kSmartCard = 107,
 
-  // "shared-storage-select-url" permissions policy that controls the use of
-  // sharedStorage.selectURL().
-  kSharedStorageSelectUrl = 108,
+  // kSharedStorageSelectUrl = 108, Removed in M157.
 
-  // "private-aggregation" permissions policy that controls the use of
-  // privateAggregation within the shared storage worklet.
-  kPrivateAggregation = 109,
+  // [Deprecated]
+  // kPrivateAggregation = 109,
 
   // Private State Tokens API issuance operation
   kPrivateStateTokenIssuance = 110,
@@ -268,14 +249,7 @@ enum PermissionsPolicyFeature {
   // See https://github.com/WICG/controlled-frame.
   kControlledFrame = 125,
 
-  // Controls private network access in the context of Direct Sockets.
-  // See https://github.com/WICG/direct-sockets.
-  kDirectSocketsPrivate = 126,
-
-  // Allow fenced frames to access unpartitioned data after giving up network
-  // access.
-  // See https://github.com/WICG/fenced-frame/blob/master/explainer/fenced_frames_with_local_unpartitioned_data_access.md
-  kFencedUnpartitionedStorageRead = 127,
+  // kDirectSocketsPrivate = 126, Removed in M151. https://crrev.com/c/7845254
 
   // Allow a site to issue fetchLater requests with minimal quota.
   // This is different from kDeferredFetch, which allows full quota and is
@@ -322,10 +296,7 @@ enum PermissionsPolicyFeature {
   // kLocalNetwork and kLoopbackNetwork later in this file)
   kLocalNetworkAccess = 136,
 
-  // Controls Protected Audience API's view and click functionality.
-  //
-  // See https://github.com/WICG/turtledove/blob/main/FLEDGE.md#37-view-and-click-data
-  kRecordAdAuctionEvents = 137,
+  // kRecordAdAuctionEvents = 137, Removed in M153
 
   // Allows sites to delegate access to install on-device speech via the Web
   // Speech API to cross-origin iframes.
@@ -358,6 +329,30 @@ enum PermissionsPolicyFeature {
   // This replaces kLocalNetworkAccess
   kLocalNetwork= 144,
   kLoopbackNetwork = 145,
+
+  // Controls whether WebMCP tools can be registered by the site, and exposed to
+  // the built-in agent and other origins.
+  kTools = 146,
+
+  // Controls access to the Web Neural Network (WebNN) API.
+  // See https://www.w3.org/TR/webnn/#permissions-policy-integration
+  kWebNN = 147,
+
+  // Controls access to the Web Haptics API (navigator.playHaptics).
+  // See https://github.com/WICG/web-haptics/blob/main/readme.md.
+  kHaptics = 148,
+
+  // Controls the WebAuthn remoteClientDataJSON extension.
+  // https://w3c.github.io/webauthn/#sctn-remote-client-data-json-extension
+  kPublicKeyCredentialsRemoteClientDataJson = 149,
+
+  // Controls whether an unbounded element inside an iframe is allowed to
+  // escape the iframe's bounds.
+  kUnboundedElement = 150,
+
+  // Allows sites to delegate Semantic Embedder API access to iframes.
+  // See https://github.com/explainers-by-googlers/semantic-embedder-api
+  kSemanticEmbedder = 151,
 
   // Don't change assigned numbers of any item, and don't reuse removed slots.
   // Add new features at the end of the enum.

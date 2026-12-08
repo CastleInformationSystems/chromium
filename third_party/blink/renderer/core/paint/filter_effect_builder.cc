@@ -27,6 +27,7 @@
 #include "third_party/blink/renderer/core/paint/filter_effect_builder.h"
 
 #include <algorithm>
+
 #include "third_party/blink/renderer/core/layout/svg/layout_svg_resource_container.h"
 #include "third_party/blink/renderer/core/style/filter_operations.h"
 #include "third_party/blink/renderer/core/svg/graphics/filters/svg_filter_builder.h"
@@ -46,6 +47,7 @@
 #include "third_party/blink/renderer/platform/graphics/filters/source_graphic.h"
 #include "third_party/blink/renderer/platform/graphics/interpolation_space.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/wtf/math_extras.h"
 #include "ui/gfx/geometry/point_conversions.h"
 #include "ui/gfx/geometry/vector2d_conversions.h"
@@ -128,6 +130,7 @@ FilterEffectBuilder::FilterEffectBuilder(const gfx::RectF& reference_box,
                                          float zoom,
                                          Color current_color,
                                          mojom::blink::ColorScheme color_scheme,
+                                         bool is_in_canvas_subtree,
                                          const cc::PaintFlags* fill_flags,
                                          const cc::PaintFlags* stroke_flags)
     : reference_box_(reference_box),
@@ -136,6 +139,7 @@ FilterEffectBuilder::FilterEffectBuilder(const gfx::RectF& reference_box,
       shorthand_scale_(1),
       current_color_(current_color),
       color_scheme_(color_scheme),
+      is_in_canvas_subtree_(is_in_canvas_subtree),
       fill_flags_(fill_flags),
       stroke_flags_(stroke_flags) {}
 
@@ -300,7 +304,7 @@ FilterEffect* FilterEffectBuilder::BuildFilterEffect(
             parent_filter, blur.width(), blur.height(), offset.x(), offset.y(),
             shadow.GetColor().Resolve(current_color_, color_scheme_),
             shadow.Opacity());
-        if (shadow.GetColor().IsCurrentColor()) {
+        if (filter_operation->UsesCurrentColor()) {
           effect->SetOriginTainted();
         }
         break;
@@ -362,6 +366,9 @@ FilterEffect* FilterEffectBuilder::BuildFilterEffect(
       }
       if (previous_effect->OriginTainted())
         effect->SetOriginTainted();
+      if (previous_effect->ContainsBackdrop()) {
+        effect->SetContainsBackdrop();
+      }
       previous_effect = effect;
     }
   }
@@ -369,16 +376,21 @@ FilterEffect* FilterEffectBuilder::BuildFilterEffect(
 }
 
 CompositorFilterOperations FilterEffectBuilder::BuildFilterOperations(
-    const FilterOperations& operations) const {
+    const FilterOperations& operations,
+    bool contains_backdrop) const {
   InterpolationSpace current_interpolation_space = kInterpolationSpaceSRGB;
 
   CompositorFilterOperations filters;
+  if (contains_backdrop) {
+    filters.SetContainsBackdrop();
+  }
   for (FilterOperation* op : operations.Operations()) {
     switch (op->GetType()) {
       case FilterOperation::OperationType::kReference: {
         auto& reference_operation = To<ReferenceFilterOperation>(*op);
-        Filter* reference_filter =
-            BuildReferenceFilter(reference_operation, nullptr);
+        Filter* reference_filter = BuildReferenceFilter(
+            reference_operation, nullptr, nullptr, filters.OriginTainted(),
+            filters.ContainsBackdrop());
         if (reference_filter && reference_filter->LastEffect()) {
           // Set the interpolation space for the source of the (sub)filter to
           // match that of the previous primitive (or input).
@@ -476,6 +488,9 @@ CompositorFilterOperations FilterEffectBuilder::BuildFilterOperations(
         filters.AppendDropShadowFilter(
             floored_offset, radius,
             shadow.GetColor().Resolve(current_color_, color_scheme_));
+        if (op->UsesCurrentColor()) {
+          filters.SetOriginTainted();
+        }
         break;
       }
       case FilterOperation::OperationType::kBoxReflect: {
@@ -509,14 +524,22 @@ CompositorFilterOperations FilterEffectBuilder::BuildFilterOperations(
 Filter* FilterEffectBuilder::BuildReferenceFilter(
     const ReferenceFilterOperation& reference_operation,
     FilterEffect* previous_effect,
-    SVGFilterGraphNodeMap* node_map) const {
+    SVGFilterGraphNodeMap* node_map,
+    bool input_tainted,
+    bool input_contains_backdrop) const {
   SVGResource* resource = reference_operation.Resource();
-  auto* filter_element =
-      DynamicTo<SVGFilterElement>(resource ? resource->Target() : nullptr);
-  if (!filter_element)
+  auto* filter_element = DynamicTo<SVGFilterElement>(
+      resource ? resource->Target(SVGResource::Usage::kContent) : nullptr);
+  if (!filter_element) {
     return nullptr;
-  if (auto* resource_container = resource->ResourceContainerNoCycleCheck())
+  }
+  if (is_in_canvas_subtree_ && !filter_element->IsInCanvasSubtree()) {
+    return nullptr;
+  }
+  if (auto* resource_container = resource->ResourceContainerNoCycleCheck(
+          SVGResource::Usage::kElement)) {
     resource_container->ClearInvalidationMask();
+  }
 
   std::optional<gfx::SizeF> unzoomed_viewport;
   if (viewport_) {
@@ -543,11 +566,23 @@ Filter* FilterEffectBuilder::BuildReferenceFilter(
     return result;
   }
 
+  if (input_tainted || (previous_effect && previous_effect->OriginTainted())) {
+    result->GetSourceGraphic()->SetOriginTainted();
+  }
+  if (input_contains_backdrop ||
+      (previous_effect && previous_effect->ContainsBackdrop())) {
+    result->GetSourceGraphic()->SetContainsBackdrop();
+  }
+
   if (!previous_effect)
     previous_effect = result->GetSourceGraphic();
   SVGFilterBuilder builder(previous_effect, node_map, fill_flags_,
                            stroke_flags_);
-  builder.BuildGraph(result, *filter_element, reference_box_);
+  builder.BuildGraph(
+      result, *filter_element, reference_box_,
+      RuntimeEnabledFeatures::SvgFilterUserSpaceViewportForSvgEnabled()
+          ? unzoomed_viewport
+          : std::nullopt);
   result->SetLastEffect(builder.LastEffect());
   return result;
 }

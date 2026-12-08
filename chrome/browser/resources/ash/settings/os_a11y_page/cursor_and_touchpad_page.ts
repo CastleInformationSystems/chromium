@@ -19,7 +19,6 @@ import '../controls/settings_toggle_button.js';
 import '../settings_shared.css.js';
 import 'chrome://resources/ash/common/cr_elements/localized_link/localized_link.js';
 
-import {PrefsMixin} from '/shared/settings/prefs/prefs_mixin.js';
 import type {CrLinkRowElement} from 'chrome://resources/ash/common/cr_elements/cr_link_row/cr_link_row.js';
 import type {CrToggleElement} from 'chrome://resources/ash/common/cr_elements/cr_toggle/cr_toggle.js';
 import {I18nMixin} from 'chrome://resources/ash/common/cr_elements/i18n_mixin.js';
@@ -29,18 +28,17 @@ import {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bu
 
 import {DeepLinkingMixin} from '../common/deep_linking_mixin.js';
 import {RouteOriginMixin} from '../common/route_origin_mixin.js';
-import type {DevicePageBrowserProxy} from '../device_page/device_page_browser_proxy.js';
 import {DevicePageBrowserProxyImpl} from '../device_page/device_page_browser_proxy.js';
 import {Setting} from '../mojom-webui/setting.mojom-webui.js';
-import type {Route} from '../router.js';
+import type {Route} from '../os_settings_routes.js';
+import {PrefsMixin} from '../prefs/prefs_mixin.js';
 import {Router, routes} from '../router.js';
 
 import {getTemplate} from './cursor_and_touchpad_page.html.js';
-import type {CursorAndTouchpadPageBrowserProxy} from './cursor_and_touchpad_page_browser_proxy.js';
-import {CursorAndTouchpadPageBrowserProxyImpl} from './cursor_and_touchpad_page_browser_proxy.js';
 import {DisableTouchpadMode} from './disable_touchpad_constants.js';
 
 const DEFAULT_BLACK_CURSOR_COLOR = 0;
+const INVERTED_CURSOR_COLOR = 1;
 interface Option {
   name: string;
   value: number;
@@ -171,7 +169,10 @@ export class SettingsCursorAndTouchpadPageElement extends
               value: 0xf50057,  // Pink A400
               name: loadTimeData.getString('cursorColorPink'),
             },
-
+            {
+              value: INVERTED_CURSOR_COLOR,
+              name: loadTimeData.getString('cursorColorInverted'),
+            },
           ];
         },
       },
@@ -198,6 +199,13 @@ export class SettingsCursorAndTouchpadPageElement extends
         type: Boolean,
         value() {
           return loadTimeData.getBoolean('isKioskModeActive');
+        },
+      },
+
+      isAccessibilityShakeToLocateEnabled_: {
+        type: Boolean,
+        value() {
+          return loadTimeData.getBoolean('isAccessibilityShakeToLocateEnabled');
         },
       },
 
@@ -244,29 +252,6 @@ export class SettingsCursorAndTouchpadPageElement extends
       },
 
       /**
-       * Whether the controlling the mouse cursor with the keyboard feature is
-       * enabled.
-       */
-      isAccessibilityDisableTouchpadEnabled_: {
-        type: Boolean,
-        value() {
-          return loadTimeData.getBoolean(
-              'isAccessibilityDisableTouchpadEnabled');
-        },
-      },
-
-      /**
-       * Whether the controlling the mouse cursor with the keyboard feature is
-       * enabled.
-       */
-      isAccessibilityMouseKeysEnabled_: {
-        type: Boolean,
-        value() {
-          return loadTimeData.getBoolean('isAccessibilityMouseKeysEnabled');
-        },
-      },
-
-      /**
        * Check if at least one mouse is connected.
        */
       hasMouse_: {
@@ -305,39 +290,28 @@ export class SettingsCursorAndTouchpadPageElement extends
     Setting.kLargeCursor,
     Setting.kMouseKeysEnabled,
     Setting.kOverscrollEnabled,
+    Setting.kShakeToLocateCursor,
     Setting.kTabletNavigationButtons,
   ]);
 
-  private autoClickDelayOptions_: Option[];
-  private autoClickMovementThresholdOptions_: Option[];
-  private cursorAndTouchpadBrowserProxy_: CursorAndTouchpadPageBrowserProxy;
-  private cursorColorOptions_: Option[];
-  private deviceBrowserProxy_: DevicePageBrowserProxy;
-  private disableTouchpadOptions_: Option[];
-  private readonly isKioskModeActive_: boolean;
-  private shelfNavigationButtonsImplicitlyEnabled_: boolean;
-  private shelfNavigationButtonsPref_:
+  declare private autoClickDelayOptions_: Option[];
+  declare private autoClickMovementThresholdOptions_: Option[];
+  declare private cursorColorOptions_: Option[];
+  private deviceBrowserProxy_ = DevicePageBrowserProxyImpl.getInstance();
+  declare private disableTouchpadOptions_: Option[];
+  declare private readonly isAccessibilityShakeToLocateEnabled_: boolean;
+  declare private readonly isKioskModeActive_: boolean;
+  declare private shelfNavigationButtonsImplicitlyEnabled_: boolean;
+  declare private shelfNavigationButtonsPref_:
       chrome.settingsPrivate.PrefObject<boolean>;
-  private showFaceGazeRow_: boolean;
-  private showShelfNavigationButtonsSettings_: boolean;
-  private readonly isAccessibilityDisableTouchpadEnabled_: boolean;
-  private readonly isAccessibilityMouseKeysEnabled_: boolean;
-  private readonly largeCursorMaxSize_: number;
-  private hasMouse_: boolean;
-  private hasTouchpad_: boolean;
-  private hasPointingStick_: boolean;
+  declare private showFaceGazeRow_: boolean;
+  declare private showShelfNavigationButtonsSettings_: boolean;
+  declare private hasMouse_: boolean;
+  declare private hasTouchpad_: boolean;
+  declare private hasPointingStick_: boolean;
 
-  constructor() {
-    super();
-
-    /** RouteOriginMixin override */
-    this.route = routes.A11Y_CURSOR_AND_TOUCHPAD;
-
-    this.cursorAndTouchpadBrowserProxy_ =
-        CursorAndTouchpadPageBrowserProxyImpl.getInstance();
-
-    this.deviceBrowserProxy_ = DevicePageBrowserProxyImpl.getInstance();
-  }
+  // RouteOriginMixin override
+  override route = routes.A11Y_CURSOR_AND_TOUCHPAD;
 
   override connectedCallback(): void {
     super.connectedCallback();
@@ -488,17 +462,17 @@ export class SettingsCursorAndTouchpadPageElement extends
                             '#shelfNavigationButtonsEnabledControl')!.checked;
     this.setPrefValue(
         'settings.a11y.tablet_mode_shelf_nav_buttons_enabled', enabled);
-    this.cursorAndTouchpadBrowserProxy_
-        .recordSelectedShowShelfNavigationButtonValue(enabled);
   }
 
   private onA11yCursorColorChange_(): void {
     // Custom cursor color is enabled when the color is not set to black.
-    const a11yCursorColorOn =
-        this.getPref<number>('settings.a11y.cursor_color').value !==
-        DEFAULT_BLACK_CURSOR_COLOR;
+    const color = this.getPref<number>('settings.a11y.cursor_color').value;
+    const a11yCursorColorOn = color !== DEFAULT_BLACK_CURSOR_COLOR;
     this.set(
         'prefs.settings.a11y.cursor_color_enabled.value', a11yCursorColorOn);
+
+    chrome.metricsPrivate.recordSparseValue(
+        'ChromeOS.Settings.Accessibility.CursorColor.Value', color);
   }
 
   private showTouchpadEnableMessage_(trackpadMode: number): boolean {

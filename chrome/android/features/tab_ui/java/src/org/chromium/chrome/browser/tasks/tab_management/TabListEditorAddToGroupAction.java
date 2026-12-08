@@ -19,17 +19,21 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter.MergeNotificationType;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilterObserver;
+import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncServiceFactory;
+import org.chromium.chrome.browser.tabmodel.TabGroupMergeNotificationType;
+import org.chromium.chrome.browser.tabmodel.TabGroupObserver;
+import org.chromium.chrome.browser.tabmodel.TabGroupUtils;
 import org.chromium.chrome.browser.tabmodel.TabGroupUtils.TabGroupCreationCallback;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelObserver;
 import org.chromium.chrome.browser.tabmodel.TabModelUtils;
+import org.chromium.chrome.browser.tasks.tab_management.TabListMediator.TabListLayoutType;
 import org.chromium.chrome.tab_ui.R;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.util.motion.MotionEventInfo;
 import org.chromium.components.browser_ui.widget.selectable_list.SelectionDelegate;
+import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.components.tab_group_sync.TabGroupUiActionHandler;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -41,15 +45,16 @@ public class TabListEditorAddToGroupAction extends TabListEditorAction {
     private final Activity mActivity;
     private final TabGroupCreationDialogManager mTabGroupCreationDialogManager;
     private final TabGroupListBottomSheetCoordinatorFactory mFactory;
-    private final TabGroupModelFilterObserver mFilterObserver =
-            new TabGroupModelFilterObserver() {
+    private final Supplier<@Nullable TabGroupUiActionHandler> mTabGroupUiActionHandlerSupplier;
+    private final TabGroupObserver mFilterObserver =
+            new TabGroupObserver() {
                 @Override
                 public void willCloseTabGroup(Token tabGroupId, boolean isHiding) {
                     updateText();
                 }
 
                 @Override
-                public void didCreateNewGroup(Tab destinationTab, TabGroupModelFilter filter) {
+                public void onTabGroupCreated(Token tabGroupId) {
                     updateText();
                 }
             };
@@ -74,13 +79,15 @@ public class TabListEditorAddToGroupAction extends TabListEditorAction {
      * @param showMode Whether to show an action view.
      * @param buttonType The type of the action view.
      * @param iconPosition The position of the icon in the action view.
+     * @param uiActionHandlerSupplier Supplier for the tab group UI action handler.
      */
     public static TabListEditorAction createAction(
             Activity activity,
             TabGroupCreationDialogManager tabGroupCreationDialogManager,
             @ShowMode int showMode,
             @ButtonType int buttonType,
-            @IconPosition int iconPosition) {
+            @IconPosition int iconPosition,
+            Supplier<@Nullable TabGroupUiActionHandler> uiActionHandlerSupplier) {
         Drawable drawable = AppCompatResources.getDrawable(activity, R.drawable.ic_widgets);
         return new TabListEditorAddToGroupAction(
                 activity,
@@ -89,7 +96,8 @@ public class TabListEditorAddToGroupAction extends TabListEditorAction {
                 buttonType,
                 iconPosition,
                 drawable,
-                TabGroupListBottomSheetCoordinator::new);
+                TabGroupListBottomSheetCoordinator::new,
+                uiActionHandlerSupplier);
     }
 
     @VisibleForTesting
@@ -100,7 +108,8 @@ public class TabListEditorAddToGroupAction extends TabListEditorAction {
             @ButtonType int buttonType,
             @IconPosition int iconPosition,
             Drawable drawable,
-            TabGroupListBottomSheetCoordinatorFactory factory) {
+            TabGroupListBottomSheetCoordinatorFactory factory,
+            Supplier<@Nullable TabGroupUiActionHandler> uiActionHandlerSupplier) {
         super(
                 R.id.tab_list_editor_add_tab_to_group_menu_item,
                 showMode,
@@ -112,13 +121,13 @@ public class TabListEditorAddToGroupAction extends TabListEditorAction {
         mActivity = activity;
         mTabGroupCreationDialogManager = tabGroupCreationDialogManager;
         mFactory = factory;
+        mTabGroupUiActionHandlerSupplier = uiActionHandlerSupplier;
         setDestroyable(this::destroy);
     }
 
     @Override
     public void onSelectionStateChange(List<TabListEditorItemSelectionId> itemIds) {
-        TabGroupModelFilter filter = getTabGroupModelFilter();
-        TabModel tabModel = filter.getTabModel();
+        TabModel tabModel = getTabModel();
         List<Integer> tabIds = new ArrayList<>();
         for (TabListEditorItemSelectionId itemId : itemIds) {
             assert !itemId.isTabGroupSyncId();
@@ -127,13 +136,11 @@ public class TabListEditorAddToGroupAction extends TabListEditorAction {
             }
         }
         List<Tab> tabs = TabModelUtils.getTabsById(tabIds, tabModel, false);
-        int numTabs =
-                editorSupportsActionOnRelatedTabs()
-                        ? getTabCountIncludingRelatedTabs(filter, itemIds)
-                        : itemIds.size();
+        int numTabs = getSelectedTabCount(itemIds);
 
         setEnabledAndItemCount(
                 !areAnyTabsPartOfSharedGroup(tabModel, tabs, null) && !itemIds.isEmpty(), numTabs);
+        updateText(tabs);
     }
 
     @Override
@@ -144,14 +151,14 @@ public class TabListEditorAddToGroupAction extends TabListEditorAction {
         assert !tabs.isEmpty() : "Add tab to group action should not be enabled for no tabs.";
         BottomSheetController controller = getActionDelegate().getBottomSheetController();
         assumeNonNull(controller);
-        TabGroupModelFilter filter = getTabGroupModelFilter();
+        TabModel tabModel = getTabModel();
 
         Tab destinationTab = tabs.get(0);
-        if (hasTabGroups()) {
-            showBottomSheet(tabs, filter, destinationTab.getProfile(), controller);
+        if (hasTabGroups(tabs)) {
+            showBottomSheet(tabs, tabModel, destinationTab.getProfile(), controller);
             RecordUserAction.record("TabGroupParity.TabListEditorMenuActions.GroupsExist");
         } else {
-            createNewTabGroup(tabs, filter, destinationTab);
+            createNewTabGroup(tabs, tabModel, destinationTab);
             RecordUserAction.record("TabGroupParity.TabListEditorMenuActions.NoGroupsExist");
         }
 
@@ -165,29 +172,23 @@ public class TabListEditorAddToGroupAction extends TabListEditorAction {
 
     @Override
     void configure(
-            Supplier<@Nullable TabGroupModelFilter> currentTabGroupModelFilterSupplier,
+            Supplier<@Nullable TabModel> currentTabModelSupplier,
             SelectionDelegate<TabListEditorItemSelectionId> selectionDelegate,
             ActionDelegate actionDelegate,
-            boolean editorSupportsActionOnRelatedTabs) {
-        super.configure(
-                currentTabGroupModelFilterSupplier,
-                selectionDelegate,
-                actionDelegate,
-                editorSupportsActionOnRelatedTabs);
-        TabGroupModelFilter filter = getTabGroupModelFilter();
-        assumeNonNull(filter);
-        filter.addTabGroupObserver(mFilterObserver);
-        filter.getTabModel().addObserver(mTabModelObserver);
+            @TabListLayoutType int layoutType) {
+        super.configure(currentTabModelSupplier, selectionDelegate, actionDelegate, layoutType);
+        TabModel tabModel = getTabModel();
+        assumeNonNull(tabModel);
+        tabModel.addTabGroupObserver(mFilterObserver);
+        tabModel.addObserver(mTabModelObserver);
         updateText();
     }
 
     private void showBottomSheet(
-            List<Tab> tabs,
-            TabGroupModelFilter filter,
-            Profile profile,
-            BottomSheetController controller) {
+            List<Tab> tabs, TabModel tabModel, Profile profile, BottomSheetController controller) {
+        assert !tabs.isEmpty();
         TabGroupCreationCallback groupCreationCallback =
-                tabGroupId -> mTabGroupCreationDialogManager.showDialog(tabGroupId, filter);
+                tabGroupId -> mTabGroupCreationDialogManager.showDialog(tabGroupId, tabModel);
 
         mTabGroupListBottomSheetCoordinator =
                 mFactory.create(
@@ -195,38 +196,52 @@ public class TabListEditorAddToGroupAction extends TabListEditorAction {
                         profile,
                         groupCreationCallback,
                         /* tabMovedCallback= */ null,
-                        filter,
+                        tabModel,
                         controller,
-                        true,
-                        true);
+                        /* supportsShowNewGroup= */ true,
+                        /* destroyOnHide= */ true,
+                        tabs.get(0).getWindowAndroid(),
+                        mTabGroupUiActionHandlerSupplier.get());
         mTabGroupListBottomSheetCoordinator.showBottomSheet(tabs);
     }
 
-    private void createNewTabGroup(List<Tab> tabs, TabGroupModelFilter filter, Tab destinationTab) {
+    private void createNewTabGroup(List<Tab> tabs, TabModel tabModel, Tab destinationTab) {
         if (tabs.size() == 1) {
-            filter.createSingleTabGroup(destinationTab);
+            tabModel.createSingleTabGroup(destinationTab);
         } else {
-            filter.mergeListOfTabsToGroup(
+            tabModel.mergeListOfTabsToGroup(
                     tabs,
                     destinationTab,
-                    /* notify= */ MergeNotificationType.NOTIFY_IF_NOT_NEW_GROUP);
+                    /* notify= */ TabGroupMergeNotificationType.NOTIFY_IF_NOT_NEW_GROUP);
         }
         mTabGroupCreationDialogManager.showDialog(
-                assumeNonNull(destinationTab.getTabGroupId()), filter);
+                assumeNonNull(destinationTab.getTabGroupId()), tabModel);
     }
 
     private void destroy() {
-        TabGroupModelFilter filter = getTabGroupModelFilter();
-        filter.removeTabGroupObserver(mFilterObserver);
-        filter.getTabModel().removeObserver(mTabModelObserver);
+        TabModel tabModel = getTabModel();
+        tabModel.removeTabGroupObserver(mFilterObserver);
+        tabModel.removeObserver(mTabModelObserver);
     }
 
-    private boolean hasTabGroups() {
-        return getTabGroupModelFilter().getTabGroupCount() != 0;
+    private boolean hasTabGroups(List<Tab> tabs) {
+        TabModel tabModel = getTabModel();
+        Profile profile = tabModel.getProfile();
+        TabGroupSyncService syncService =
+                profile != null && !profile.isOffTheRecord()
+                        ? TabGroupSyncServiceFactory.getForProfile(profile)
+                        : null;
+        GroupWindowChecker checker = new GroupWindowChecker(mActivity, syncService, tabModel);
+        Token commonGroupId = TabGroupUtils.findSingleTabGroupIfPresent(tabs);
+        return checker.hasOtherGroups(commonGroupId);
     }
 
     private void updateText() {
-        if (hasTabGroups()) {
+        updateText(getTabsOrTabsAndRelatedTabsFromSelection());
+    }
+
+    private void updateText(List<Tab> tabs) {
+        if (hasTabGroups(tabs)) {
             setActionText(
                     R.plurals.add_tab_to_group_menu_item,
                     R.plurals.accessibility_add_tab_to_group_menu_item);

@@ -5,6 +5,7 @@
 #ifndef COMPONENTS_FEATURE_ENGAGEMENT_PUBLIC_TRACKER_H_
 #define COMPONENTS_FEATURE_ENGAGEMENT_PUBLIC_TRACKER_H_
 
+#include <concepts>
 #include <memory>
 #include <optional>
 #include <string>
@@ -16,6 +17,7 @@
 #include "base/supports_user_data.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
+#include "base/types/pass_key.h"
 #include "build/build_config.h"
 #include "components/feature_engagement/public/configuration.h"
 #include "components/feature_engagement/public/configuration_provider.h"
@@ -37,10 +39,18 @@ class ProtoDatabaseProvider;
 
 class PrefService;
 
+namespace user_education {
+class FeaturePromoControllerImpl;
+class FeaturePromoLifecycle;
+}  // namespace user_education
+
+class UserEducationInternalsPageHandlerImpl;
+
 namespace feature_engagement {
 
 class Configuration;
 class FeatureActivation;
+class NonIphPromo;
 class Tracker;
 class SessionController;
 
@@ -101,17 +111,6 @@ class TrackerEventExporter {
 // appropriate to show it or not.
 class Tracker : public KeyedService, public base::SupportsUserData {
  public:
-  // Describes the state of whether in-product helps has already been displayed
-  // enough times or not within the bounds of the configuration for a
-  // base::Feature. NOT_READY is returned if the Tracker has not been
-  // initialized yet before the call to GetTriggerState(...).
-  // GENERATED_JAVA_ENUM_PACKAGE: org.chromium.components.feature_engagement
-  enum class TriggerState : int {
-    HAS_BEEN_DISPLAYED = 0,
-    HAS_NOT_BEEN_DISPLAYED = 1,
-    NOT_READY = 2
-  };
-
   // Represents the action taken by the user on the snooze UI.
   // These enums are persisted as histogram entries, so this enum should be
   // treated as append-only and kept in sync with InProductHelpSnoozeAction in
@@ -192,13 +191,72 @@ class Tracker : public KeyedService, public base::SupportsUserData {
   // but not limited to - trigger and used event data.
   //
   // This method is used by specific internals and test code.
-  virtual void ClearEventData(const base::Feature& feature) = 0;
+  template <typename T>
+    requires std::same_as<T, UserEducationInternalsPageHandlerImpl>
+  void ClearEventData(const base::Feature& feature, base::PassKey<T>) {
+    ClearEventData(feature);
+  }
+
+  // Retrieves the configuration.
+  template <typename T>
+    requires std::same_as<T, UserEducationInternalsPageHandlerImpl>
+  const Configuration* GetConfiguration(base::PassKey<T>) const {
+    return GetConfiguration();
+  }
 
   // Retrieves information about each event condition and event count associated
   // with a feature. The count will reflect the time window in EventConfig.
   using EventList = std::vector<std::pair<EventConfig, int>>;
   virtual EventList ListEvents(const base::Feature& feature) const = 0;
 #endif
+
+  // DESKTOP AND SHARED DESKTOP/MOBILE API
+
+  // These methods are only used by a limited number of classes in and around
+  // `components/user_education`.
+  //
+  // If you want to interact with the feature engagement system directly on
+  // desktop, use `NonIphPromo`, which allows you to create and configure custom
+  // promos in a way that is safe and compatible with IPH.
+
+  // See `ShouldTriggerHelpUI(const base::Feature& feature)` below for
+  // documentation.
+  template <typename T>
+    requires std::same_as<T, user_education::FeaturePromoControllerImpl> ||
+             std::same_as<T, NonIphPromo>
+  [[nodiscard]] inline bool ShouldTriggerHelpUI(const base::Feature& feature,
+                                                base::PassKey<T>) {
+    return ShouldTriggerHelpUI(feature);
+  }
+
+  // See `WouldTriggerHelpUI(const base::Feature& feature)` below for
+  // documentation.
+  template <typename T>
+    requires std::same_as<T, user_education::FeaturePromoControllerImpl> ||
+             std::same_as<T, UserEducationInternalsPageHandlerImpl> ||
+             std::same_as<T, NonIphPromo>
+  inline bool WouldTriggerHelpUI(const base::Feature& feature,
+                                 base::PassKey<T>) const {
+    return WouldTriggerHelpUI(feature);
+  }
+
+  // See `Dismissed(const base::Feature& feature)` below for documentation.
+  template <typename T>
+    requires std::same_as<T, user_education::FeaturePromoControllerImpl> ||
+             std::same_as<T, user_education::FeaturePromoLifecycle> ||
+             std::same_as<T, NonIphPromo>
+  inline void Dismissed(const base::Feature& feature, base::PassKey<T>) {
+    Dismissed(feature);
+  }
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+  // TODO(https://crbug.com/511194274): For now, allow calling the base API in
+  // chromeos-only code; remove the exception for ChromeOS when we've migrated
+  // those calls.
+ protected:
+#endif
+
+  // BEGIN MOBILE-ONLY API
 
   // This function must be called whenever the triggering condition for a
   // specific feature happens. Returns true iff the display of the in-product
@@ -226,6 +284,10 @@ class Tracker : public KeyedService, public base::SupportsUserData {
   // after this would yield the same result. The state might change
   // in-between the calls because time has passed, other events might have been
   // triggered, and other state might have changed.
+  //
+  // NOTE: For a tracking_only experiment, this will return the same result as
+  // for a non-tracking experiment so that the comparison of groups can be
+  // properly handled when ShouldTriggerHelpUI(...) is invoked.
   virtual bool WouldTriggerHelpUI(const base::Feature& feature) const = 0;
 
   // This function can be called to query if a particular |feature| has ever
@@ -240,17 +302,6 @@ class Tracker : public KeyedService, public base::SupportsUserData {
   virtual bool HasEverTriggered(const base::Feature& feature,
                                 bool from_window) const = 0;
 
-  // This function can be called to query if a particular |feature| meets its
-  // particular precondition for triggering within the bounds of the current
-  // feature configuration.
-  // Calling this method requires the Tracker to already have been initialized.
-  // See IsInitialized() and AddOnInitializedCallback(...) for how to ensure
-  // the call to this is delayed.
-  // This function can typically be used to ensure that expensive operations
-  // for tracking other state related to in-product help do not happen if
-  // in-product help has already been displayed for the given |feature|.
-  virtual TriggerState GetTriggerState(const base::Feature& feature) const = 0;
-
   // Must be called after display of feature enlightenment finishes for a
   // particular |feature|.
   virtual void Dismissed(const base::Feature& feature) = 0;
@@ -260,6 +311,16 @@ class Tracker : public KeyedService, public base::SupportsUserData {
   virtual void DismissedWithSnooze(
       const base::Feature& feature,
       std::optional<SnoozeAction> snooze_action) = 0;
+
+#if !BUILDFLAG(IS_ANDROID)
+
+  // Erases all event data associated with a particular `feature`, including -
+  // but not limited to - trigger and used event data.
+  //
+  // This method is used by specific internals and test code.
+  virtual void ClearEventData(const base::Feature& feature) = 0;
+
+#endif  // !BUILDFLAG(IS_ANDROID)
 
   // Acquiring a display lock means that no in-product help can be displayed
   // while it is held. To release the lock, delete the handle.
@@ -293,6 +354,9 @@ class Tracker : public KeyedService, public base::SupportsUserData {
   virtual void UnregisterPriorityNotificationHandler(
       const base::Feature& feature) = 0;
 
+  // END OF MOBILE-ONLY API
+
+ public:
   // Returns whether the tracker has been successfully initialized. During
   // startup, this will be false until the internal models have been loaded at
   // which point it is set to true if the initialization was successful. The
@@ -319,7 +383,9 @@ class Tracker : public KeyedService, public base::SupportsUserData {
 #endif
 
   // Returns the configuration associated with the tracker for testing purposes.
-  virtual const Configuration* GetConfigurationForTesting() const = 0;
+  const Configuration* GetConfigurationForTesting() const {
+    return GetConfiguration();
+  }
 
   // Set a testing clock for the tracker. It's recommended to use a
   // SimpleTestClock, so we can advance the clock in test.
@@ -332,7 +398,22 @@ class Tracker : public KeyedService, public base::SupportsUserData {
   // Returns the default set of configuration providers.
   static ConfigurationProviderList GetDefaultConfigurationProviders();
 
+  // The following are provided for compatibility on desktop.
+
+  [[nodiscard]] inline bool ShouldTriggerHelpUIForTesting(
+      const base::Feature& feature) {
+    return ShouldTriggerHelpUI(feature);
+  }
+  inline bool WouldTriggerHelpUIForTesting(const base::Feature& feature) const {
+    return WouldTriggerHelpUI(feature);
+  }
+  inline void DismissedForTesting(const base::Feature& feature) {
+    Dismissed(feature);
+  }
+
  protected:
+  virtual const Configuration* GetConfiguration() const = 0;
+
   Tracker() = default;
 };
 

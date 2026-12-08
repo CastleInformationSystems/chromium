@@ -8,7 +8,6 @@
 #include <cstddef>
 #include <deque>
 #include <queue>
-#include <string>
 
 #include "base/memory/raw_ref.h"
 #include "components/safe_search_api/fake_url_checker_client.h"
@@ -17,10 +16,6 @@
 #include "components/supervised_user/core/browser/supervised_user_service.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
-
-namespace version_info {
-enum class Channel;
-}
 
 namespace supervised_user {
 
@@ -31,8 +26,6 @@ class FakeURLFilterDelegate : public FamilyLinkUrlFilter::Delegate {
 
 class FakePlatformDelegate : public SupervisedUserService::PlatformDelegate {
  public:
-  std::string GetCountryCode() const override;
-  version_info::Channel GetChannel() const override;
   bool ShouldCloseIncognitoTabs() const override;
   void CloseIncognitoTabs() override;
 };
@@ -53,8 +46,12 @@ class MockUrlCheckerClient : public safe_search_api::URLCheckerClient {
               (const GURL& url, ClientCheckCallback callback),
               (override));
 
-  void RunFirstCallack(safe_search_api::ClientClassification classification);
-  void RunLastCallack(safe_search_api::ClientClassification classification);
+  // Run the first/last pending callback count times with the given
+  // classification.
+  void RunFrontCallback(safe_search_api::ClientClassification classification,
+                        std::size_t count = 1);
+  void RunBackCallback(safe_search_api::ClientClassification classification,
+                       std::size_t count = 1);
 
   // Next CheckURL will use scheduled resolutions synchronously, until
   // exhausted.
@@ -70,6 +67,8 @@ class MockUrlCheckerClient : public safe_search_api::URLCheckerClient {
     PendingCheck(const GURL& url, ClientCheckCallback callback);
     PendingCheck(const PendingCheck& other) = delete;
     PendingCheck& operator=(const PendingCheck& other) = delete;
+    PendingCheck(PendingCheck&& other) noexcept;
+    PendingCheck& operator=(PendingCheck&& other) noexcept;
     ~PendingCheck();
   };
   std::deque<PendingCheck> pending_checks_;

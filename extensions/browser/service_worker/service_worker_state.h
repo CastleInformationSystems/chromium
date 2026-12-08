@@ -14,6 +14,7 @@
 #include "base/scoped_observation.h"
 #include "base/time/time.h"
 #include "content/public/browser/service_worker_context.h"
+#include "content/public/common/child_process_id.h"
 #include "extensions/browser/service_worker/sequenced_context_id.h"
 #include "extensions/browser/service_worker/worker_id.h"
 #include "third_party/blink/public/common/service_worker/service_worker_status_code.h"
@@ -40,9 +41,26 @@ class ServiceWorkerState
     // Worker thread has been initialized, but has not executed all its
     // JavaScript and registered all its listeners.
     kInitialized,
-    // Worker thread has started, has executed all its JavaScript, registered
-    // all listeners, and it's running.
+    // Worker thread has started and completed a synchronous first pass of
+    // its JavaScript. In classic listener registration, all listeners must
+    // be registered at this point; with async listener registration,
+    // listeners can continue to be registered until calling
+    // `runtime.markListenerRegistrationComplete()`.
     kActive,
+  };
+
+  // Registration state of the worker in the //content layer. The worker must be
+  // registered to be started.
+  enum class RegistrationState {
+    // The worker isn't registered, and isn't being registered, e.g. because
+    // its registration failed.
+    kNotRegistered,
+    // The worker is being registered, including while a failed registration
+    // waits to be retried.
+    kRegistering,
+    // The worker is registered. A registration stored in a previous session
+    // counts as registered while the task queue verifies that it still exists.
+    kRegistered,
   };
 
   ServiceWorkerState(content::ServiceWorkerContext* service_worker_context,
@@ -67,7 +85,10 @@ class ServiceWorkerState
     // TODO(crbug.com/485056792): observers should be aware that there's
     // currently no guarantee that the `version_id` matches the one this class
     // is currently tracking.
-    virtual void OnWorkerStop(int64_t version_id, const GURL& scope) {}
+    virtual void OnWorkerStop(
+        int64_t version_id,
+        const blink::ServiceWorkerToken& service_worker_token,
+        const GURL& scope) {}
   };
 
   void AddObserver(Observer* observer);
@@ -75,7 +96,13 @@ class ServiceWorkerState
 
   void SetBrowserState(BrowserState browser_state);
   void SetRendererState(RendererState renderer_state);
+  void SetRegistrationState(RegistrationState registration_state);
   void Reset();
+
+  // Resets the state after service worker storage is wiped. Unlike `Reset()`,
+  // this also drops any in-flight start request, and marks the worker as not
+  // registered.
+  void ResetForStorageWipe();
 
   // Returns true if a request to start the worker has been made but the worker
   // is not ready yet.
@@ -84,23 +111,29 @@ class ServiceWorkerState
   // Returns true if the worker is running and is ready to execute tasks.
   bool IsReady() const;
 
+  // Returns true if the worker is registered, which is required to start it.
+  bool IsRegistered() const;
+
   // Starts the extension service worker. This method should only be called
   // if the service worker hasn't started yet. If this method is called while
   // the service worker is in the process of starting, it's a no-op.
   void StartWorker(const SequencedContextId& context_id);
 
   // Called once an extension service worker context was initialized, but has
-  // not necessarily started executing its JavaScript.
-  void RendererDidInitializeServiceWorkerContext(
+  // not necessarily started executing its JavaScript. Returns true if the
+  // worker was accepted and tracked, false if it was stale.
+  bool RendererDidInitializeServiceWorkerContext(
       const SequencedContextId& context_id,
       const WorkerId& worker_id);
 
   // Called when a service worker renderer process is running, has executed its
-  // global JavaScript scope, and all its global event listeners have been
-  // registered with the //extensions layer. It is considered the
+  // global JavaScript scope, and its global event listeners have been
+  // registered with the //extensions layer. In classic listener registration,
+  // all listeners must be registered at this point; with async listener
+  // registration, listeners can continue to be registered until calling
+  // `runtime.markListenerRegistrationComplete()`. It is considered the
   // "renderer-side" signal that the worker is ready.
-  // NOTE: this can be called before or after `DidStartWorkerForScope` and
-  // before or after `RendererDidInitializeServiceWorkerContext`.
+  // NOTE: this can be called before or after `DidStartWorkerForScope`.
   void RendererDidStartServiceWorkerContext(
       const SequencedContextId& context_id,
       const WorkerId& worker_id);
@@ -120,7 +153,7 @@ class ServiceWorkerState
   void DidStartWorkerForScope(const SequencedContextId& context_id,
                               base::Time start_time,
                               int64_t version_id,
-                              int process_id,
+                              content::ChildProcessId process_id,
                               int thread_id,
                               const blink::ServiceWorkerToken& token);
   // Called when the worker was requested to start, but failed.
@@ -130,6 +163,7 @@ class ServiceWorkerState
 
   BrowserState browser_state() const { return browser_state_; }
   RendererState renderer_state() const { return renderer_state_; }
+  RegistrationState registration_state() const { return registration_state_; }
   const std::optional<WorkerId>& worker_id() const { return worker_id_; }
 
   static base::AutoReset<bool> AllowMultipleWorkersPerExtensionForTesting();
@@ -141,21 +175,32 @@ class ServiceWorkerState
   // It is considered the "browser-side" signal that the worker is stopping.
   // NOTE: this can be called before or after
   // `RendererDidStopServiceWorkerContext`.
-  void OnStoppingSync(int64_t version_id, const GURL& scope) override;
+  void OnStoppingSync(
+      int64_t version_id,
+      const GURL& scope,
+      const blink::ServiceWorkerToken& service_worker_token) override;
 
   // Called when an extension service worker has stopped.
   // It is considered the "browser-side" signal that the worker has stopped.
   // NOTE: this can be called before or after
   // `RendererDidStopServiceWorkerContext`.
-  void OnStoppedSync(int64_t version_id, const GURL& scope) override;
+  void OnStoppedSync(
+      int64_t version_id,
+      const GURL& scope,
+      const blink::ServiceWorkerToken& service_worker_token) override;
 
  private:
   void SetWorkerId(const WorkerId& worker_id);
   void NotifyObserversIfReady(const SequencedContextId& context_id);
-  void HandleStop(int64_t version_id, const GURL& scope);
+  void HandleStop(int64_t version_id,
+                  const GURL& scope,
+                  const blink::ServiceWorkerToken& service_worker_token);
 
   BrowserState browser_state_ = BrowserState::kNotActive;
   RendererState renderer_state_ = RendererState::kNotActive;
+
+  // Not cleared by `Reset()`, since stopping the worker doesn't unregister it.
+  RegistrationState registration_state_ = RegistrationState::kNotRegistered;
 
   // Whether the service worker is in the process of starting.
   bool worker_starting_ = false;

@@ -8,8 +8,9 @@
 #include <utility>
 #include <vector>
 
-#include "base/byte_count.h"
+#include "base/byte_size.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
@@ -41,6 +42,7 @@
 #include "components/split_tabs/split_tab_visual_data.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/test/mock_render_process_host.h"
 #include "content/public/test/mock_web_contents_observer.h"
 #include "content/public/test/navigation_simulator.h"
 #include "content/public/test/web_contents_tester.h"
@@ -136,6 +138,7 @@ class TabLifecycleUnitSourceTest : public ChromeRenderViewHostTestHarness {
     // Don't observe OnLifecycleUnitDestroyed notifications after the test.
     source_->RemoveLifecycleObserver(&tab_observer_);
 
+    focused_tab_strip_model_override_.RunAndReset();
     tab_strip_model_->CloseAllTabs();
     tab_strip_model_.reset();
 
@@ -150,8 +153,10 @@ class TabLifecycleUnitSourceTest : public ChromeRenderViewHostTestHarness {
   void CreateTwoTabs(bool focus_tab_strip,
                      LifecycleUnit** first_lifecycle_unit,
                      LifecycleUnit** second_lifecycle_unit) {
-    if (focus_tab_strip)
-      source_->SetFocusedTabStripModelForTesting(tab_strip_model_.get());
+    if (focus_tab_strip) {
+      focused_tab_strip_model_override_ =
+          source_->SetFocusedTabStripModelForTesting(tab_strip_model_.get());
+    }
 
     // Add a foreground tab to the tab strip.
     task_environment()->FastForwardBy(kShortDelay);
@@ -334,7 +339,7 @@ class TabLifecycleUnitSourceTest : public ChromeRenderViewHostTestHarness {
     EXPECT_EQ(kDummyLastActiveTime,
               tab_strip_model_->GetWebContentsAt(0)->GetLastActiveTimeTicks());
 
-    source_->SetFocusedTabStripModelForTesting(nullptr);
+    focused_tab_strip_model_override_.RunAndReset();
   }
 
   void DiscardAndActivateTest(LifecycleUnitDiscardReason reason) {
@@ -507,6 +512,7 @@ class TabLifecycleUnitSourceTest : public ChromeRenderViewHostTestHarness {
   ::testing::StrictMock<MockLifecycleUnitSourceObserver> source_observer_;
   ::testing::StrictMock<MockLifecycleUnitObserver> tab_observer_;
   std::unique_ptr<TabStripModel> tab_strip_model_;
+  base::ScopedClosureRunner focused_tab_strip_model_override_;
   scoped_refptr<base::SingleThreadTaskRunner> task_runner_;
 
   std::unique_ptr<content::WebContents> CreateAndNavigateWebContents() {
@@ -592,7 +598,8 @@ TEST_F(TabLifecycleUnitSourceTest, DiscardWebContents) {
       CreateTestWebContents();
   content::WebContents* raw_new_web_contents = new_web_contents.get();
   std::unique_ptr<content::WebContents> original_web_contents_deleter =
-      tab_strip_model_->DiscardWebContentsAt(1, std::move(new_web_contents));
+      tab_strip_model_->DiscardWebContents(original_web_contents,
+                                           std::move(new_web_contents));
   EXPECT_EQ(original_web_contents, original_web_contents_deleter.get());
   EXPECT_FALSE(source_->GetTabLifecycleUnitExternal(original_web_contents));
   EXPECT_EQ(tab_lifecycle_unit_external,
@@ -674,7 +681,7 @@ TEST_F(TabLifecycleUnitSourceTest, UpdateMemorySavingsOnMultipleDiscards) {
           tab_strip_model_->GetWebContentsAt(1));
   EXPECT_NE(pre_discard_resource_usage, nullptr);
   EXPECT_EQ(pre_discard_resource_usage->memory_footprint_estimate(),
-            base::KiBU(100));
+            base::KiB(100));
 
   // Navigate the tab so that it is no longer discarded.
   EXPECT_CALL(tab_observer_, MockOnLifecycleUnitStateChanged(
@@ -699,7 +706,7 @@ TEST_F(TabLifecycleUnitSourceTest, UpdateMemorySavingsOnMultipleDiscards) {
       tab_strip_model_->GetWebContentsAt(1));
   EXPECT_NE(pre_discard_resource_usage, nullptr);
   EXPECT_EQ(pre_discard_resource_usage->memory_footprint_estimate(),
-            base::KiBU(500));
+            base::KiB(500));
   ::testing::Mock::VerifyAndClear(&tab_observer_);
 
   // Expect notifications when tabs are closed.
@@ -776,6 +783,9 @@ TEST_F(TabLifecycleUnitSourceTest, Freeze) {
   LifecycleUnit* second_lifecycle_unit = nullptr;
   CreateTwoTabs(/*focus_tab_strip=*/true, &first_lifecycle_unit,
                 &second_lifecycle_unit);
+  content::WebContents* second_web_contents =
+      second_lifecycle_unit->AsTabLifecycleUnitExternal()->GetWebContents();
+  EXPECT_FALSE(ResourceCoordinatorTabHelper::IsFrozen(second_web_contents));
 
   // Pretend that the tab is frozen. The observer should be notified and the
   // `LifecyleState` should become `FROZEN`.
@@ -783,10 +793,83 @@ TEST_F(TabLifecycleUnitSourceTest, Freeze) {
                                  _, ::mojom::LifecycleUnitState::ACTIVE,
                                  ::mojom::LifecycleUnitState::FROZEN, _));
   TabLifecycleUnitSource::OnLifecycleStateChanged(
-      second_lifecycle_unit->AsTabLifecycleUnitExternal()->GetWebContents(),
-      performance_manager::mojom::LifecycleState::kFrozen);
+      second_web_contents, performance_manager::mojom::LifecycleState::kFrozen);
   EXPECT_EQ(second_lifecycle_unit->GetState(),
             ::mojom::LifecycleUnitState::FROZEN);
+  EXPECT_TRUE(ResourceCoordinatorTabHelper::IsFrozen(second_web_contents));
 }
 
+TEST_F(TabLifecycleUnitSourceTest, DiscardSharedProcessFastShutdown) {
+  scoped_refptr<content::SiteInstance> site_instance =
+      content::SiteInstance::Create(profile());
+
+  // Create two WebContents that share the same SiteInstance (and thus process).
+  std::unique_ptr<content::WebContents> first_web_contents =
+      content::WebContentsTester::CreateTestWebContents(profile(),
+                                                        site_instance);
+  ResourceCoordinatorTabHelper::CreateForWebContents(first_web_contents.get());
+  content::WebContents* raw_first_web_contents = first_web_contents.get();
+
+  std::unique_ptr<content::WebContents> second_web_contents =
+      content::WebContentsTester::CreateTestWebContents(profile(),
+                                                        site_instance);
+  ResourceCoordinatorTabHelper::CreateForWebContents(second_web_contents.get());
+  content::WebContents* raw_second_web_contents = second_web_contents.get();
+
+  // Append both tabs to the TabStripModel.
+  LifecycleUnit* first_lifecycle_unit = nullptr;
+  EXPECT_CALL(source_observer_, OnLifecycleUnitCreated(_))
+      .WillOnce([&](LifecycleUnit* lifecycle_unit) {
+        first_lifecycle_unit = lifecycle_unit;
+      });
+  tab_strip_model_->AppendWebContents(std::move(first_web_contents), true);
+  ::testing::Mock::VerifyAndClear(&source_observer_);
+
+  LifecycleUnit* second_lifecycle_unit = nullptr;
+  EXPECT_CALL(source_observer_, OnLifecycleUnitCreated(_))
+      .WillOnce([&](LifecycleUnit* lifecycle_unit) {
+        second_lifecycle_unit = lifecycle_unit;
+      });
+  tab_strip_model_->AppendWebContents(std::move(second_web_contents), false);
+  ::testing::Mock::VerifyAndClear(&source_observer_);
+
+  // Verify they share a process.
+  EXPECT_EQ(raw_first_web_contents->GetPrimaryMainFrame()->GetProcess(),
+            raw_second_web_contents->GetPrimaryMainFrame()->GetProcess());
+
+  content::MockRenderProcessHost* process =
+      static_cast<content::MockRenderProcessHost*>(
+          raw_first_web_contents->GetPrimaryMainFrame()->GetProcess());
+
+  // Discard the background tab. Fast shutdown shouldn't start because another
+  // tab is sharing the process.
+  EXPECT_CALL(tab_observer_,
+              MockOnLifecycleUnitStateChanged(
+                  second_lifecycle_unit, ::mojom::LifecycleUnitState::ACTIVE,
+                  ::mojom::LifecycleUnitState::DISCARDED,
+                  LifecycleUnitDiscardReason::PROACTIVE));
+  EXPECT_TRUE(
+      second_lifecycle_unit->Discard(LifecycleUnitDiscardReason::PROACTIVE));
+  EXPECT_FALSE(process->FastShutdownStarted());
+
+  // Hide the first tab so it can be discarded.
+  raw_first_web_contents->WasHidden();
+
+  // Discard the first tab. Now the process only has discarded tabs, so fast
+  // shutdown should start.
+  EXPECT_CALL(tab_observer_,
+              MockOnLifecycleUnitStateChanged(
+                  first_lifecycle_unit, ::mojom::LifecycleUnitState::ACTIVE,
+                  ::mojom::LifecycleUnitState::DISCARDED,
+                  LifecycleUnitDiscardReason::PROACTIVE));
+  EXPECT_TRUE(
+      first_lifecycle_unit->Discard(LifecycleUnitDiscardReason::PROACTIVE));
+  EXPECT_TRUE(process->FastShutdownStarted());
+
+  ::testing::Mock::VerifyAndClear(&tab_observer_);
+
+  // Expect notifications when tabs are closed.
+  CloseTabsAndExpectNotifications(
+      tab_strip_model_.get(), {first_lifecycle_unit, second_lifecycle_unit});
+}
 }  // namespace resource_coordinator

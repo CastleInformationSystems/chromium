@@ -28,16 +28,18 @@ suite('SeaPenImagesElementTest', function() {
   let seaPenImagesElement: SeaPenImagesElement|null;
 
   function getWallpaperGridItems(): WallpaperGridItemElement[] {
-    return Array.from(seaPenImagesElement!.shadowRoot!
-                          .querySelectorAll<WallpaperGridItemElement>(
-                              `div:not([hidden]).thumbnail-item-container ` +
-                              `wallpaper-grid-item:not([hidden])`));
+    return Array.from(
+        seaPenImagesElement!.shadowRoot!
+            .querySelectorAll<WallpaperGridItemElement>(
+                'div:not([hidden]).thumbnail-item-container ' +
+                'wallpaper-grid-item:not([hidden])'));
   }
 
   function getThumbnailLoadingElements(): SeaPenImageLoadingElement[] {
-    return Array.from(seaPenImagesElement!.shadowRoot!.querySelectorAll<
-                      SeaPenImageLoadingElement>(
-        `div:not([hidden]).thumbnail-item-container sea-pen-image-loading`));
+    return Array.from(
+        seaPenImagesElement!.shadowRoot!.querySelectorAll<
+            SeaPenImageLoadingElement>(
+            'div:not([hidden]).thumbnail-item-container sea-pen-image-loading'));
   }
 
   setup(() => {
@@ -92,7 +94,7 @@ suite('SeaPenImagesElementTest', function() {
         'should be at least 4 loading placeholders available.');
     assertTrue(
         Array.from(loadingThumbnailPlaceholders)
-            .every(placeholder => !!placeholder.active),
+            .every(placeholder => placeholder.active),
         'all placeholders should be active.');
   });
 
@@ -114,7 +116,7 @@ suite('SeaPenImagesElementTest', function() {
         4, loadingThumbnailPlaceholders.length,
         'should be 4 loading placeholders available.');
     assertTrue(Array.from(loadingThumbnailPlaceholders)
-                   .every(placeholder => !!placeholder.active));
+                   .every(placeholder => placeholder.active));
   });
 
   test('thumbnail placeholders not active when hidden', async () => {
@@ -373,7 +375,7 @@ suite('SeaPenImagesElementTest', function() {
 
     const feedbackButtons: CrIconButtonElement[] = Array.from(
         seaPenImagesElement.shadowRoot!.querySelectorAll<CrIconButtonElement>(
-            `div:not([hidden]).thumbnail-item-container sea-pen-feedback`));
+            'div:not([hidden]).thumbnail-item-container sea-pen-feedback'));
     assertTrue(feedbackButtons.length > 0);
   });
 
@@ -388,7 +390,7 @@ suite('SeaPenImagesElementTest', function() {
 
     assertFalse(
         !!seaPenImagesElement.shadowRoot!.querySelector<CrIconButtonElement>(
-            `div:not([hidden]).thumbnail-item-container sea-pen-feedback`));
+            'div:not([hidden]).thumbnail-item-container sea-pen-feedback'));
   });
 
   test('hide error state on success', async () => {
@@ -436,7 +438,7 @@ suite('SeaPenImagesElementTest', function() {
         'should be at least 4 loading placeholders available.');
     assertTrue(
         Array.from(loadingThumbnailPlaceholders)
-            .every(placeholder => !!placeholder.active),
+            .every(placeholder => placeholder.active),
         'all placeholders should be active.');
 
     SeaPenRouterElement.instance().selectSeaPenTemplate(

@@ -8,28 +8,40 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.os.Build;
 
+import org.jni_zero.CalledByNative;
 import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
+import org.chromium.base.CommandLine;
 import org.chromium.base.DeviceInfo;
+import org.chromium.base.FeatureList;
+import org.chromium.base.FeatureOverrides;
 import org.chromium.base.ResettersForTesting;
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.TriState;
+import org.chromium.base.TriStateUtils;
 import org.chromium.build.BuildConfig;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.profiles.OtrProfileId;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileKey;
 import org.chromium.chrome.browser.profiles.ProfileKeyUtil;
 import org.chromium.chrome.browser.profiles.ProfileManager;
+import org.chromium.chrome.browser.util.MultiInstanceUtils;
 import org.chromium.ui.display.DisplayUtil;
 
 /** Utilities for working with incognito tabs spread across multiple activities. */
 @NullMarked
 public class IncognitoUtils {
     private static final double LARGE_DIAGONAL_DISPLAY_THRESHOLD_INCHES = 8.0;
-    private static @Nullable Boolean sIsEnabledForTesting;
+    private static final double RESTRICTED_LARGE_DIAGONAL_DISPLAY_THRESHOLD_INCHES = 10.0;
+    // Test emulators run as ~8" or ~9" tablets. We need a lower threshold of 8.0" to allow tests to
+    // execute incognito multi-window flows without being blocked by the 10.0" production limit.
+    private static final double LARGE_DIAGONAL_DISPLAY_THRESHOLD_INCHES_FOR_TEST = 8.0;
+    private static @TriState int sIsEnabledForTesting;
     private static @Nullable Boolean sShouldOpenIncognitoAsWindowForTesting;
 
     private IncognitoUtils() {}
@@ -39,10 +51,27 @@ public class IncognitoUtils {
      * @return Whether incognito mode is enabled.
      */
     public static boolean isIncognitoModeEnabled(Profile profile) {
-        if (sIsEnabledForTesting != null) {
-            return sIsEnabledForTesting;
+        if (sIsEnabledForTesting != TriState.NOT_SET) {
+            return sIsEnabledForTesting == TriState.TRUE;
         }
         return IncognitoUtilsJni.get().getIncognitoModeEnabled(profile);
+    }
+
+    /**
+     * @param profile The {@link Profile} used to determine incognito status.
+     * @return Whether incognito mode is forced by policy.
+     */
+    public static boolean isIncognitoModeForced(Profile profile) {
+        // TODO(b/509871328): Remove feature flag and combine with isIncognitoModeEnabled.
+        if (!FeatureList.isNativeInitialized()
+                && !FeatureOverrides.hasTestFeature(
+                        ChromeFeatureList.INCOGNITO_MODE_FORCED_ANDROID)) {
+            return false;
+        }
+        if (!ChromeFeatureList.isEnabled(ChromeFeatureList.INCOGNITO_MODE_FORCED_ANDROID)) {
+            return false;
+        }
+        return IncognitoUtilsJni.get().getIncognitoModeForced(profile);
     }
 
     /**
@@ -71,14 +100,15 @@ public class IncognitoUtils {
         return profile.getProfileKey();
     }
 
-    public static void setEnabledForTesting(Boolean enabled) {
-        sIsEnabledForTesting = enabled;
-        ResettersForTesting.register(() -> sIsEnabledForTesting = null);
+    public static void setEnabledForTesting(boolean enabled) {
+        sIsEnabledForTesting = TriStateUtils.from(enabled);
+        ResettersForTesting.register(() -> sIsEnabledForTesting = TriState.NOT_SET);
     }
 
     /**
      * @return Whether incognito tabs should open in a separate window.
      */
+    @CalledByNative
     public static boolean shouldOpenIncognitoAsWindow() {
         if (!ChromeFeatureList.sAndroidOpenIncognitoAsWindow.isEnabled()) {
             return false;
@@ -87,6 +117,9 @@ public class IncognitoUtils {
         if (sShouldOpenIncognitoAsWindowForTesting != null) {
             return sShouldOpenIncognitoAsWindowForTesting;
         }
+        if (CommandLine.getInstance().hasSwitch(ChromeSwitches.OPEN_INCOGNITO_AS_WINDOW)) {
+            return true;
+        }
         // Automotive is currently restricted to a single window.
         // The form factor check must happen before the display size check; because Automotive and
         // Foldable could also be tablet-sized.
@@ -94,14 +127,12 @@ public class IncognitoUtils {
             return false;
         }
         if (BuildConfig.IS_FOR_TEST) {
-            // The feature should be ON for Android Desktop.
-            // The screen size check is not reliable on Android Desktop emulator.
+            // This helper method is called from non-UI thread from tests.
             sShouldOpenIncognitoAsWindowForTesting =
-                    DeviceInfo.isDesktop()
-                            || ThreadUtils.runOnUiThreadBlocking(
-                                    () ->
-                                            DisplayUtil.isGlobalDefaultDisplayWithMinDiagonal(
-                                                    LARGE_DIAGONAL_DISPLAY_THRESHOLD_INCHES));
+                    ThreadUtils.runOnUiThreadBlocking(
+                            () ->
+                                    DisplayUtil.isGlobalDefaultDisplayWithMinDiagonal(
+                                            LARGE_DIAGONAL_DISPLAY_THRESHOLD_INCHES_FOR_TEST));
             return sShouldOpenIncognitoAsWindowForTesting;
         }
 
@@ -110,8 +141,21 @@ public class IncognitoUtils {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S_V2) {
             return false;
         }
+        if (ChromeFeatureList.sAndroidOpenIncognitoAsWindowRestrictions.isEnabled()) {
+            return !MultiInstanceUtils.isLowMemoryDevice()
+                    && DisplayUtil.isGlobalDefaultDisplayWithMinDiagonal(
+                            RESTRICTED_LARGE_DIAGONAL_DISPLAY_THRESHOLD_INCHES);
+        }
         return DisplayUtil.isGlobalDefaultDisplayWithMinDiagonal(
                 LARGE_DIAGONAL_DISPLAY_THRESHOLD_INCHES);
+    }
+
+    /**
+     * @return Whether different model windows should open in full-screen.
+     */
+    public static boolean isIncognitoAsWindowFullScreenEnabled() {
+        return ChromeFeatureList.isEnabled(ChromeFeatureList.INCOGNITO_AS_WINDOW_FULL_SCREEN)
+                && shouldOpenIncognitoAsWindow();
     }
 
     /**
@@ -124,16 +168,11 @@ public class IncognitoUtils {
         ResettersForTesting.register(() -> sShouldOpenIncognitoAsWindowForTesting = null);
     }
 
-    /**
-     * @return Whether incognito theme overlay is enabled for testing on current window.
-     */
-    public static boolean isIncognitoThemeOverlayEnabledForTesting() {
-        return ChromeFeatureList.sIncognitoThemeOverlayTesting.isEnabled();
-    }
-
     @NativeMethods
     public interface Natives {
         boolean getIncognitoModeEnabled(@JniType("Profile*") Profile profile);
+
+        boolean getIncognitoModeForced(@JniType("Profile*") Profile profile);
 
         boolean getIncognitoModeManaged(@JniType("Profile*") Profile profile);
     }

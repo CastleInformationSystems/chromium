@@ -11,7 +11,6 @@
 #include <utility>
 
 #include "base/test/bind.h"
-#include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "chrome/browser/web_applications/proto/web_app_install_state.pb.h"
 #include "chrome/browser/web_applications/test/fake_web_app_origin_association_manager.h"
@@ -26,8 +25,7 @@
 #include "components/webapps/browser/install_result_code.h"
 #include "content/public/browser/web_contents.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "third_party/blink/public/common/features.h"
-#include "third_party/blink/public/mojom/manifest/manifest.mojom.h"
+#include "third_party/blink/public/common/manifest/manifest.h"
 
 namespace web_app {
 namespace {
@@ -35,13 +33,11 @@ namespace {
 class WebAppInstallFromMigrateFromFieldCommandTest : public WebAppTest {
  public:
   void SetUp() override {
-    scoped_feature_list_.InitAndEnableFeature(
-        blink::features::kWebAppMigrationApi);
     WebAppTest::SetUp();
 
     auto* provider = FakeWebAppProvider::Get(profile());
     auto association_manager =
-        std::make_unique<FakeWebAppOriginAssociationManager>();
+        std::make_unique<FakeWebAppOriginAssociationManager>(*profile());
     association_manager->set_pass_through(true);
     provider->SetOriginAssociationManager(std::move(association_manager));
 
@@ -52,23 +48,20 @@ class WebAppInstallFromMigrateFromFieldCommandTest : public WebAppTest {
   WebAppCommandManager& command_manager() {
     return provider().command_manager();
   }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 TEST_F(WebAppInstallFromMigrateFromFieldCommandTest, NoSourceAppInstalled) {
-  GURL target_url("https://target.com");
-  auto manifest = blink::mojom::Manifest::New();
-  manifest->id = target_url;
-  manifest->start_url = target_url;
-  manifest->scope = target_url;
+  GURL target_url("https://app.com/target");
+  blink::Manifest::MigrateFrom migrate_from;
+  migrate_from.id = GURL("https://app.com/source");
 
-  auto migrate_from = blink::mojom::ManifestMigrateFrom::New();
-  migrate_from->id = GURL("https://source.com");
-  manifest->migrate_from.push_back(std::move(migrate_from));
+  blink::Manifest manifest =
+      blink::Manifest::Builder(target_url, target_url, target_url)
+          .SetManifestUrl(target_url)
+          .SetMigrateFrom({std::move(migrate_from)})
+          .BuildChecked();
 
-  webapps::AppId target_app_id = GenerateAppIdFromManifest(*manifest);
+  webapps::AppId target_app_id = GenerateAppIdFromManifest(manifest);
 
   base::test::TestFuture<WebAppInstallFromMigrateFromFieldResult> future;
   provider().scheduler().ScheduleWebAppInstallFromMigrateFromField(
@@ -80,21 +73,21 @@ TEST_F(WebAppInstallFromMigrateFromFieldCommandTest, NoSourceAppInstalled) {
 }
 
 TEST_F(WebAppInstallFromMigrateFromFieldCommandTest, SuccessInstalled) {
-  GURL source_url("https://source.com");
+  GURL source_url("https://app.com/source");
   test::InstallDummyWebApp(profile(), "Source App", source_url);
 
-  GURL target_url("https://target.com");
-  auto manifest = blink::mojom::Manifest::New();
-  manifest->id = target_url;
-  manifest->start_url = target_url;
-  manifest->scope = target_url;
-  manifest->name = u"Target App";
+  GURL target_url("https://app.com/target");
+  blink::Manifest::MigrateFrom migrate_from;
+  migrate_from.id = source_url;
 
-  auto migrate_from = blink::mojom::ManifestMigrateFrom::New();
-  migrate_from->id = source_url;
-  manifest->migrate_from.push_back(std::move(migrate_from));
+  blink::Manifest manifest =
+      blink::Manifest::Builder(target_url, target_url, target_url)
+          .SetManifestUrl(target_url)
+          .SetName(u"Target App")
+          .SetMigrateFrom({std::move(migrate_from)})
+          .BuildChecked();
 
-  webapps::AppId target_app_id = GenerateAppIdFromManifest(*manifest);
+  webapps::AppId target_app_id = GenerateAppIdFromManifest(manifest);
 
   base::test::TestFuture<WebAppInstallFromMigrateFromFieldResult> future;
   provider().scheduler().ScheduleWebAppInstallFromMigrateFromField(

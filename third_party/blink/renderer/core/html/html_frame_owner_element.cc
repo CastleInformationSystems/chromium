@@ -39,6 +39,7 @@
 #include "third_party/blink/renderer/core/css/style_change_reason.h"
 #include "third_party/blink/renderer/core/css/style_engine.h"
 #include "third_party/blink/renderer/core/dom/events/event.h"
+#include "third_party/blink/renderer/core/dom/shadow_root.h"
 #include "third_party/blink/renderer/core/events/current_input_event.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/exported/web_plugin_container_impl.h"
@@ -51,19 +52,22 @@
 #include "third_party/blink/renderer/core/frame/remote_frame.h"
 #include "third_party/blink/renderer/core/frame/remote_frame_view.h"
 #include "third_party/blink/renderer/core/frame/settings.h"
+#include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
 #include "third_party/blink/renderer/core/html/fenced_frame/html_fenced_frame_element.h"
 #include "third_party/blink/renderer/core/html/lazy_load_frame_observer.h"
 #include "third_party/blink/renderer/core/html/loading_attribute.h"
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/layout/layout_embedded_content.h"
+#include "third_party/blink/renderer/core/layout/layout_view.h"
 #include "third_party/blink/renderer/core/loader/document_loader.h"
 #include "third_party/blink/renderer/core/loader/frame_load_request.h"
 #include "third_party/blink/renderer/core/loader/frame_loader.h"
 #include "third_party/blink/renderer/core/loader/resource_initiator_helper.h"
-#include "third_party/blink/renderer/core/loader/url_matcher.h"
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/page/scrolling/root_scroller_controller.h"
+#include "third_party/blink/renderer/core/paint/object_paint_invalidator.h"
 #include "third_party/blink/renderer/core/paint/paint_layer.h"
+#include "third_party/blink/renderer/core/style/computed_style.h"
 #include "third_party/blink/renderer/core/timing/dom_window_performance.h"
 #include "third_party/blink/renderer/core/timing/resource_timing_context.h"
 #include "third_party/blink/renderer/core/timing/window_performance.h"
@@ -84,14 +88,6 @@
 namespace blink {
 
 namespace {
-
-using PluginSet = HeapHashSet<Member<WebPluginContainerImpl>>;
-PluginSet& PluginsPendingDispose() {
-  using PluginSetHolder = DisallowNewWrapper<PluginSet>;
-  DEFINE_STATIC_LOCAL(Persistent<PluginSetHolder>, holder,
-                      (MakeGarbageCollected<PluginSetHolder>()));
-  return holder->Value();
-}
 
 bool DoesParentAllowLazyLoadingChildren(Document& document) {
   LocalFrame* containing_frame = document.GetFrame();
@@ -164,28 +160,11 @@ SubframeLoadingDisabler::DisabledSubtreeRoots() {
   return nodes;
 }
 
-// static
-int HTMLFrameOwnerElement::PluginDisposeSuspendScope::suspend_count_ = 0;
-
-void HTMLFrameOwnerElement::PluginDisposeSuspendScope::
-    PerformDeferredPluginDispose() {
-  DCHECK_EQ(suspend_count_, 1);
-  suspend_count_ = 0;
-
-  PluginSet dispose_set;
-  PluginsPendingDispose().swap(dispose_set);
-  for (const auto& plugin : dispose_set) {
-    plugin->Dispose();
-  }
-}
-
 HTMLFrameOwnerElement::HTMLFrameOwnerElement(const QualifiedName& tag_name,
                                              Document& document)
     : HTMLElement(tag_name, document),
-      should_lazy_load_children_(DoesParentAllowLazyLoadingChildren(document)),
-      preferred_color_scheme_(mojom::blink::PreferredColorScheme::kLight) {
+      should_lazy_load_children_(DoesParentAllowLazyLoadingChildren(document)) {
   SetHasCustomStyleCallbacks();
-  document.IncrementImmediateChildFrameCreationCount();
 }
 
 const QualifiedName& HTMLFrameOwnerElement::SubResourceAttributeName() const {
@@ -206,12 +185,13 @@ LayoutEmbeddedContent* HTMLFrameOwnerElement::GetLayoutEmbeddedContent() const {
 
 Node::InsertionNotificationRequest HTMLFrameOwnerElement::InsertedInto(
     ContainerNode& insertion_point) {
+  // Except for when state-preserving atomic moves are enabled, we should never
+  // have a content frame at the point where we got inserted into a tree.
+  SECURITY_CHECK(!ContentFrame() ||
+                 GetDocument().StatePreservingAtomicMoveInProgress());
+
   InsertionNotificationRequest result =
       HTMLElement::InsertedInto(insertion_point);
-
-  if (display_ad_element_monitor_) {
-    display_ad_element_monitor_->EnsureStarted();
-  }
 
   // If a state-preserving atomic move is in progress, then we have to manually
   // perform some bookkeeping that ordinarily would only be done deeper in the
@@ -219,12 +199,15 @@ Node::InsertionNotificationRequest HTMLFrameOwnerElement::InsertedInto(
   // move flow.
   if (GetDocument().StatePreservingAtomicMoveInProgress() && ContentFrame()) {
     // During a state-preserving atomic move, we must specifically inform all of
-    // `this`'s ancestor nodes of the new connected frame they are adopting.
+    // `this`'s new ancestor nodes, starting from `insertion_point`, of the new
+    // connected frame they are adopting. We also re-increment `this` to match
+    // the decrement performed in `RemovedFrom()` below.
     //
     // For the non-state-preserving atomic move case (i.e., when we're setting
     // up a full frame due to real insertion), this is done in
     // `HTMLFrameOwnerElement::SetContentFrame()` below.
-    for (ContainerNode* node = this; node;
+    IncrementConnectedSubframeCount();
+    for (ContainerNode* node = &insertion_point; node;
          node = node->ParentOrShadowHostNode()) {
       node->IncrementConnectedSubframeCount();
     }
@@ -233,11 +216,21 @@ Node::InsertionNotificationRequest HTMLFrameOwnerElement::InsertedInto(
   return result;
 }
 
-void HTMLFrameOwnerElement::RemovedFrom(ContainerNode& insertion_point) {
-  if (display_ad_element_monitor_) {
-    display_ad_element_monitor_->OnElementRemovedOrUntagged();
+void HTMLFrameOwnerElement::DidChangeIsInCanvasSubtree(
+    CanvasSubtreePropagation propagation_behavior) {
+  HTMLElement::DidChangeIsInCanvasSubtree(propagation_behavior);
+  if (Document* inner_document = contentDocument()) {
+    if (Element* root = inner_document->documentElement()) {
+      root->SetIsInCanvasSubtree(IsInCanvasSubtree(), propagation_behavior);
+      if (auto* layout_view = inner_document->GetLayoutView()) {
+        layout_view->SetNeedsPaintPropertyUpdate();
+        layout_view->SetSubtreeShouldDoFullPaintInvalidation();
+      }
+    }
   }
+}
 
+void HTMLFrameOwnerElement::RemovedFrom(ContainerNode& insertion_point) {
   // See documentation in `InsertedInto()` above. In the state-preserving atomic
   // move case, we don't invoke `ClearContentFrame()`, which would normally do
   // at least two things:
@@ -398,12 +391,22 @@ FocusgroupFlags HTMLFrameOwnerElement::NativeArrowKeyAxes() const {
   return FocusgroupFlags::kInline | FocusgroupFlags::kBlock;
 }
 
-void HTMLFrameOwnerElement::DisposePluginSoon(WebPluginContainerImpl* plugin) {
-  if (PluginDisposeSuspendScope::suspend_count_) {
-    PluginsPendingDispose().insert(plugin);
-    PluginDisposeSuspendScope::suspend_count_ |= 1;
-  } else
-    plugin->Dispose();
+void HTMLFrameOwnerElement::NaturalSizingInfoChanged() {
+  if (auto* frame_view = DynamicTo<FrameView>(OwnedEmbeddedContentView())) {
+    last_natural_sizing_info_ = frame_view->GetNaturalDimensions();
+  }
+}
+
+void HTMLFrameOwnerElement::ClearLastNaturalSizingInfo() {
+  last_natural_sizing_info_.reset();
+}
+
+void HTMLFrameOwnerElement::ClearAllNaturalSizingInfo() {
+  last_natural_sizing_info_.reset();
+  if (auto* frame_view = DynamicTo<FrameView>(OwnedEmbeddedContentView())) {
+    frame_view->ClearNaturalDimensions();
+  }
+  NaturalSizingInfoChanged();
 }
 
 void HTMLFrameOwnerElement::UpdateContainerPolicy() {
@@ -499,6 +502,7 @@ void HTMLFrameOwnerElement::FrameOwnerPropertiesChanged() {
   properties->is_display_none = IsDisplayNone();
   properties->color_scheme = GetColorScheme();
   properties->preferred_color_scheme = GetPreferredColorScheme();
+  properties->responsive_sizing = GetResponsiveSizing();
 
   GetDocument()
       .GetFrame()
@@ -517,17 +521,12 @@ void HTMLFrameOwnerElement::AddResourceTiming(
     return;
   }
 
-  // This would only happen in rare cases, where the frame is navigated from the
-  // outside, e.g. by a web extension or window.open() with target, and that
-  // navigation would cancel the container-initiated navigation. This safeguard
-  // would make this type of race harmless.
-  // TODO(crbug.com/1410705): fix this properly by moving IFrame reporting to
-  // the browser side.
-  if (fallback_timing_info_->name != info->name) {
-    return;
-  }
-
   info->initiator_url = fallback_timing_info_->initiator_url;
+
+  // When the kSanitizeOriginalUrlDuringNavigation feature is enabled, the
+  // original URL will be sanitized in the child frame's commit parameters.
+  // Restore it from the fallback info.
+  info->name = fallback_timing_info_->name;
 
   DOMWindowPerformance::performance(*GetDocument().domWindow())
       ->AddResourceTiming(std::move(info), localName());
@@ -590,13 +589,13 @@ void HTMLFrameOwnerElement::SetEmbeddedContentView(
 
   EmbeddedContentView* old_view = embedded_content_view_.Get();
   embedded_content_view_ = embedded_content_view;
-  if (old_view) {
-    if (old_view->IsAttached()) {
-      old_view->DetachFromLayout();
-      if (old_view->IsPluginView())
-        DisposePluginSoon(To<WebPluginContainerImpl>(old_view));
-      else
-        old_view->Dispose();
+  if (old_view && old_view->IsAttached()) {
+    old_view->DetachFromLayout();
+    // Dispose a plugin but not a FrameView here. FrameViews are owned and
+    // disposed by their Frame, and an <iframe> that becomes display:none keeps
+    // an active FrameView which could be reattached later.
+    if (auto* plugin = DynamicTo<WebPluginContainerImpl>(old_view)) {
+      plugin->Dispose();
     }
   }
 
@@ -707,7 +706,7 @@ bool HTMLFrameOwnerElement::LoadOrRedirectSubframe(
 
     if (RuntimeEnabledFeatures::ResourceTimingInitiatorEnabled()) {
       v8::Isolate* isolate =
-          ResourceInitiatorHelper::GetIsolateIfRunningScriptOnMainThread();
+          ResourceInitiatorHelper::GetIsolateIfRunningScript();
       fallback_timing_info_->initiator_url =
           isolate ? ResourceInitiatorHelper::GetScriptInitiatorUrl(*isolate)
                   : GetDocument().Url();
@@ -730,8 +729,6 @@ bool HTMLFrameOwnerElement::LoadOrRedirectSubframe(
   KURL url_to_request = url.IsNull() ? BlankUrl() : url;
   ResourceRequestHead request(url_to_request);
   request.SetReferrerPolicy(ReferrerPolicyAttribute());
-  request.SetHasUserGesture(
-      LocalFrame::HasTransientUserActivation(GetDocument().GetFrame()));
 
   network::mojom::blink::TrustTokenParamsPtr trust_token_params =
       ConstructTrustTokenParams();
@@ -804,7 +801,8 @@ bool HTMLFrameOwnerElement::LoadOrRedirectSubframe(
   frame_load_request.SetIsContainerInitiated(true);
   frame_load_request.SetClientNavigationReason(
       ClientNavigationReason::kInitialFrameNavigation);
-  if (!child_frame->Loader().AllowRequestForThisFrame(frame_load_request)) {
+  if (!child_frame->Loader().AllowRequestForThisFrame(
+          frame_load_request, /*is_same_document_navigation=*/false)) {
     return false;
   }
   child_frame->Loader().StartNavigation(frame_load_request, child_load_type);
@@ -852,33 +850,6 @@ void HTMLFrameOwnerElement::ParseAttribute(
   }
 }
 
-void HTMLFrameOwnerElement::DidSetAdStatus() {
-  if (display_ad_element_monitor_) {
-    if (!IsAdRelated()) {
-      display_ad_element_monitor_->OnElementRemovedOrUntagged();
-      display_ad_element_monitor_.Clear();
-    }
-    return;
-  }
-
-  if (IsAdRelated()) {
-    display_ad_element_monitor_ =
-        MakeGarbageCollected<DisplayAdElementMonitor>(this);
-  }
-}
-
-bool HTMLFrameOwnerElement::IsAdRelated() const {
-  if (!content_frame_)
-    return false;
-
-  return content_frame_->IsAdFrame();
-}
-
-bool HTMLFrameOwnerElement::ShouldHighlightAd() const {
-  return display_ad_element_monitor_ &&
-         display_ad_element_monitor_->ShouldHighlight();
-}
-
 mojom::blink::ColorScheme HTMLFrameOwnerElement::GetColorScheme() const {
   if (const auto* style = GetComputedStyle())
     return style->UsedColorScheme();
@@ -920,7 +891,6 @@ void HTMLFrameOwnerElement::Trace(Visitor* visitor) const {
   visitor->Trace(content_frame_);
   visitor->Trace(embedded_content_view_);
   visitor->Trace(lazy_load_frame_observer_);
-  visitor->Trace(display_ad_element_monitor_);
   HTMLElement::Trace(visitor);
   FrameOwner::Trace(visitor);
 }
@@ -959,6 +929,36 @@ void HTMLFrameOwnerElement::DidRecalcStyle(
   SetPreferredColorScheme(
       GetDocument().GetStyleEngine().ResolveColorSchemeForEmbedding(
           GetComputedStyle()));
+
+  mojom::blink::FrameResponsiveSizing new_responsive_sizing =
+      GetResponsiveSizing();
+  if (new_responsive_sizing != responsive_sizing_) {
+    responsive_sizing_ = new_responsive_sizing;
+    FrameOwnerPropertiesChanged();
+  }
+}
+
+mojom::blink::FrameResponsiveSizing HTMLFrameOwnerElement::GetResponsiveSizing()
+    const {
+  if (const ComputedStyle* style = GetComputedStyle()) {
+    switch (style->FrameSizing()) {
+      case EFrameSizing::kAuto:
+        return mojom::blink::FrameResponsiveSizing::kNone;
+      case EFrameSizing::kContentWidth:
+        return mojom::blink::FrameResponsiveSizing::kWidth;
+      case EFrameSizing::kContentHeight:
+        return mojom::blink::FrameResponsiveSizing::kHeight;
+      case EFrameSizing::kContentInlineSize:
+        return style->IsHorizontalWritingMode()
+                   ? mojom::blink::FrameResponsiveSizing::kWidth
+                   : mojom::blink::FrameResponsiveSizing::kHeight;
+      case EFrameSizing::kContentBlockSize:
+        return style->IsHorizontalWritingMode()
+                   ? mojom::blink::FrameResponsiveSizing::kHeight
+                   : mojom::blink::FrameResponsiveSizing::kWidth;
+    }
+  }
+  return mojom::blink::FrameResponsiveSizing::kNone;
 }
 
 }  // namespace blink

@@ -6,7 +6,7 @@
 
 #include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/glic/public/glic_invoke_options.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -15,6 +15,7 @@
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 
 namespace skills {
 
@@ -41,7 +42,7 @@ IN_PROC_BROWSER_TEST_F(SkillsDialogLauncherBrowserTest, LaunchOnLoadedTab) {
 
   skills::Skill test_skill("id", "skill_name", "icon", "Test Prompt");
   SkillsDialogLauncher::CreateForTab(
-      tab, std::move(test_skill), mojom::SkillsDialogType::kEdit,
+      tab, std::move(test_skill), mojom::SkillsDialogType::kEdit, nullptr,
       base::BindLambdaForTesting([&](bool success) {
         callback_success = success;
         run_loop.Quit();
@@ -58,7 +59,7 @@ IN_PROC_BROWSER_TEST_F(SkillsDialogLauncherBrowserTest,
                        LaunchWaitsForNavigation) {
   GURL url("chrome://newtab");
   ui_test_utils::NavigateToURLWithDisposition(
-      browser(), url, WindowOpenDisposition::CURRENT_TAB,
+      browser(), url, ui::mojom::WindowOpenDisposition::kCurrentTab,
       ui_test_utils::BROWSER_TEST_NO_WAIT);
 
   tabs::TabInterface* tab = browser()->tab_strip_model()->GetActiveTab();
@@ -69,7 +70,7 @@ IN_PROC_BROWSER_TEST_F(SkillsDialogLauncherBrowserTest,
 
   skills::Skill test_skill("id", "skill_name", "icon", "Test Prompt");
   SkillsDialogLauncher::CreateForTab(
-      tab, std::move(test_skill), mojom::SkillsDialogType::kEdit,
+      tab, std::move(test_skill), mojom::SkillsDialogType::kEdit, nullptr,
       base::BindLambdaForTesting([&](bool success) {
         callback_success = success;
         run_loop.Quit();
@@ -89,7 +90,7 @@ IN_PROC_BROWSER_TEST_F(SkillsDialogLauncherBrowserTest,
                        TabDestroyedDuringLoad) {
   GURL url("chrome://newtab");
   ui_test_utils::NavigateToURLWithDisposition(
-      browser(), url, WindowOpenDisposition::CURRENT_TAB,
+      browser(), url, ui::mojom::WindowOpenDisposition::kCurrentTab,
       ui_test_utils::BROWSER_TEST_NO_WAIT);
 
   tabs::TabInterface* tab = browser()->tab_strip_model()->GetActiveTab();
@@ -110,7 +111,7 @@ IN_PROC_BROWSER_TEST_F(SkillsDialogLauncherBrowserTest,
   // Launch the dialog.
   skills::Skill test_skill("id", "skill_name", "icon", "Test Prompt");
   SkillsDialogLauncher::CreateForTab(tab, std::move(test_skill),
-                                     mojom::SkillsDialogType::kEdit,
+                                     mojom::SkillsDialogType::kEdit, nullptr,
                                      std::move(wrapped_callback));
 
   // Close the tab immediately.

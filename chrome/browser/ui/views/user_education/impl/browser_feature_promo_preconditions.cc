@@ -6,8 +6,6 @@
 
 #include "base/time/default_clock.h"
 #include "chrome/browser/actor/actor_keyed_service.h"
-#include "chrome/browser/privacy_sandbox/privacy_sandbox_service.h"
-#include "chrome/browser/privacy_sandbox/privacy_sandbox_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engine_choice/search_engine_choice_dialog_service.h"
 #include "chrome/browser/search_engine_choice/search_engine_choice_dialog_service_factory.h"
@@ -17,6 +15,7 @@
 #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
 #include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
+#include "chrome/browser/ui/interaction/browser_elements.h"
 #include "chrome/browser/ui/location_bar/location_bar.h"
 #include "chrome/browser/ui/omnibox/omnibox_controller.h"
 #include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
@@ -31,13 +30,16 @@
 #include "components/user_education/common/feature_promo/impl/common_preconditions.h"
 #include "components/user_education/common/feature_promo/impl/feature_promo_controller_impl.h"
 #include "components/user_education/common/user_education_features.h"
-#include "components/user_education/views/view_subregion_anchor.h"
 #include "components/user_education/webui/help_bubble_handler.h"
-#include "components/user_education/webui/tracked_element_help_bubble_webui_anchor.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/events/types/event_type.h"
+#include "ui/views/event_monitor.h"
 #include "ui/views/interaction/element_tracker_views.h"
+#include "ui/views/interaction/view_subregion_anchor.h"
+#include "ui/views/view.h"
 #include "ui/views/widget/widget.h"
+#include "ui/webui/tracked_element/tracked_element_handler.h"
+#include "ui/webui/tracked_element/tracked_element_web_ui.h"
 
 DEFINE_FEATURE_PROMO_PRECONDITION_IDENTIFIER_VALUE(kWindowActivePrecondition);
 DEFINE_FEATURE_PROMO_PRECONDITION_IDENTIFIER_VALUE(
@@ -72,12 +74,10 @@ user_education::FeaturePromoResult WindowActivePrecondition::CheckPrecondition(
   if (auto* const view_el = element_ref.get_as<views::TrackedElementViews>()) {
     widget = view_el->view()->GetWidget();
   } else if (auto* const subregion_el =
-                 element_ref.get_as<user_education::ViewSubregionAnchor>()) {
+                 element_ref.get_as<views::ViewSubregionAnchor>()) {
     widget = subregion_el->view().GetWidget();
-  } else if (auto* web_el =
-                 element_ref.get_as<
-                     user_education::TrackedElementHelpBubbleWebUIAnchor>()) {
-    auto* const contents = web_el->handler()->GetWebContents();
+  } else if (auto* web_el = element_ref.get_as<ui::TrackedElementWebUI>()) {
+    auto* const contents = web_el->handler()->web_contents();
     widget = views::Widget::GetWidgetForNativeWindow(
         contents->GetTopLevelNativeWindow());
   }
@@ -94,7 +94,7 @@ user_education::FeaturePromoResult WindowActivePrecondition::CheckPrecondition(
 }
 
 ContentNotFullscreenPrecondition::ContentNotFullscreenPrecondition(
-    Browser& browser)
+    BrowserWindowInterface& browser)
     : FeaturePromoPreconditionBase(kContentNotFullscreenPrecondition,
                                    "Content is not fullscreen"),
       browser_(browser) {}
@@ -103,9 +103,8 @@ ContentNotFullscreenPrecondition::~ContentNotFullscreenPrecondition() = default;
 user_education::FeaturePromoResult
 ContentNotFullscreenPrecondition::CheckPrecondition(
     user_education::UnownedTypedDataCollection& data) const {
-  auto* const fullscreen_controller = browser_->GetFeatures()
-                                          .exclusive_access_manager()
-                                          ->fullscreen_controller();
+  auto* const fullscreen_controller =
+      ExclusiveAccessManager::From(&browser_.get())->fullscreen_controller();
   if (fullscreen_controller->IsWindowFullscreenForTabOrPending() ||
       fullscreen_controller->IsExtensionFullscreenOrPending()) {
     return user_education::FeaturePromoResult::kBlockedByUi;
@@ -138,13 +137,25 @@ ToolbarNotCollapsedPrecondition::~ToolbarNotCollapsedPrecondition() = default;
 user_education::FeaturePromoResult
 ToolbarNotCollapsedPrecondition::CheckPrecondition(
     user_education::UnownedTypedDataCollection&) const {
-  if (const auto* const controller =
-          browser_view_->toolbar()->toolbar_controller()) {
-    if (controller->InOverflowMode()) {
-      return user_education::FeaturePromoResult::kWindowTooSmall;
-    }
+  return BrowserElements::From(browser_view_->browser())
+                 ->GetElement(kToolbarOverflowButtonElementId)
+             ? user_education::FeaturePromoResult::kWindowTooSmall
+             : user_education::FeaturePromoResult::Success();
+}
+
+// static
+bool ToolbarNotCollapsedPrecondition::IsOverflowedForTesting(
+    const ToolbarController* controller,
+    const views::View* container_view) {
+  if (controller) {
+    return controller->IsElementOverflowedForTesting(
+        kToolbarForwardButtonElementId);
   }
-  return user_education::FeaturePromoResult::Success();
+  // With the WebUI toolbar managing all controls (no ToolbarController), the
+  // WebUI toolbar view uses kScaleToMinimum; once the toolbar's minimum width
+  // exceeds its actual width, the WebUI toolbar has been squeezed past its
+  // minimum and shows its overflow button asynchronously.
+  return container_view->GetMinimumSize().width() > container_view->width();
 }
 
 BrowserNotClosingPrecondition::BrowserNotClosingPrecondition(
@@ -175,16 +186,6 @@ NoCriticalNoticeShowingPrecondition::~NoCriticalNoticeShowingPrecondition() =
 user_education::FeaturePromoResult
 NoCriticalNoticeShowingPrecondition::CheckPrecondition(
     user_education::UnownedTypedDataCollection&) const {
-  // Turn off IPH while a required privacy interstitial is visible or pending.
-  auto* const privacy_sandbox_service =
-      PrivacySandboxServiceFactory::GetForProfile(browser_view_->GetProfile());
-  if (privacy_sandbox_service &&
-      privacy_sandbox_service->GetRequiredPromptType(
-          PrivacySandboxService::SurfaceType::kDesktop) !=
-          PrivacySandboxService::PromptType::kNone) {
-    return user_education::FeaturePromoResult::kBlockedByUi;
-  }
-
   // Turn off IPH while a required search engine choice dialog is visible or
   // pending.
   SearchEngineChoiceDialogService* const search_engine_choice_dialog_service =

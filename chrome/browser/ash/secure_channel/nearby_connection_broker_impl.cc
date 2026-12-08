@@ -7,7 +7,6 @@
 #include <memory>
 #include <utility>
 
-#include "ash/constants/ash_features.h"
 #include "base/containers/flat_map.h"
 #include "base/files/file.h"
 #include "base/functional/bind.h"
@@ -311,12 +310,13 @@ void NearbyConnectionBrokerImpl::TransitionToDisconnectedAndInvokeCallback() {
 void NearbyConnectionBrokerImpl::OnEndpointDiscovered(
     const std::string& endpoint_id,
     DiscoveredEndpointInfoPtr info) {
-  DCHECK_EQ(ConnectionStatus::kDiscoveringEndpoint, connection_status_);
+  CHECK_EQ(ConnectionStatus::kDiscoveringEndpoint, connection_status_,
+           base::NotFatalUntil::M160);
   NotifyConnectionStateChanged(
       mojom::NearbyConnectionStep::kDiscoveringEndpointEnded,
       mojom::NearbyConnectionStepResult::kSuccess);
 
-  DCHECK(!endpoint_id.empty());
+  CHECK(!endpoint_id.empty(), base::NotFatalUntil::M160);
   remote_endpoint_id_ = endpoint_id;
   TransitionToStatus(ConnectionStatus::kRequestingConnection);
   NotifyConnectionStateChanged(
@@ -339,7 +339,8 @@ void NearbyConnectionBrokerImpl::OnEndpointDiscovered(
 }
 
 void NearbyConnectionBrokerImpl::OnDiscoveryFailure(Status status) {
-  DCHECK_EQ(ConnectionStatus::kDiscoveringEndpoint, connection_status_);
+  CHECK_EQ(ConnectionStatus::kDiscoveringEndpoint, connection_status_,
+           base::NotFatalUntil::M160);
   NotifyConnectionStateChanged(
       mojom::NearbyConnectionStep::kDiscoveringEndpointEnded,
       ConvertStatusToStepResult(status));
@@ -379,7 +380,7 @@ void NearbyConnectionBrokerImpl::OnAcceptConnectionResult(Status status) {
     // was already accepted). To ensure we don't accidentally disconnect from a
     // valid connection, only transition to
     // kWaitingForConnectionToBeAcceptedByRemoteDevice if we are still accepting
-    // the connection. See https://crbug.com/1175489 for details.
+    // the connection. See https://crbug.com/40747380 for details.
     if (connection_status_ == ConnectionStatus::kAcceptingConnection) {
       NotifyConnectionStateChanged(
           mojom::NearbyConnectionStep::kAcceptingConnectionFinished,
@@ -497,7 +498,8 @@ void NearbyConnectionBrokerImpl::OnMojoDisconnection() {
 
 void NearbyConnectionBrokerImpl::SendMessage(const std::string& message,
                                              SendMessageCallback callback) {
-  DCHECK_EQ(ConnectionStatus::kConnected, connection_status_);
+  CHECK_EQ(ConnectionStatus::kConnected, connection_status_,
+           base::NotFatalUntil::M160);
 
   std::vector<uint8_t> message_as_bytes(message.begin(), message.end());
 
@@ -588,7 +590,8 @@ void NearbyConnectionBrokerImpl::OnConnectionInitiated(
     return;
   }
 
-  DCHECK_EQ(ConnectionStatus::kRequestingConnection, connection_status_);
+  CHECK_EQ(ConnectionStatus::kRequestingConnection, connection_status_,
+           base::NotFatalUntil::M160);
   TransitionToStatus(ConnectionStatus::kAcceptingConnection);
   NotifyConnectionStateChanged(
       mojom::NearbyConnectionStep::kAcceptingConnectionStarted,
@@ -610,6 +613,8 @@ void NearbyConnectionBrokerImpl::OnConnectionAccepted(
     return;
   }
 
+  // TODO(crbug.com/571548786): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(connection_status_ == ConnectionStatus::kAcceptingConnection ||
          connection_status_ ==
              ConnectionStatus::kWaitingForConnectionToBeAcceptedByRemoteDevice);
@@ -709,7 +714,7 @@ void NearbyConnectionBrokerImpl::OnBandwidthChanged(
     RecordConnectionMediumMetric(ConnectionMedium::kUpgradedToWebRtc);
     NotifyConnectionStateChanged(mojom::NearbyConnectionStep::kUpgradedToWebRtc,
                                  mojom::NearbyConnectionStepResult::kSuccess);
-    DCHECK(!time_when_connection_accepted_.is_null());
+    CHECK(!time_when_connection_accepted_.is_null(), base::NotFatalUntil::M160);
     base::TimeDelta webrtc_upgrade_duration =
         base::Time::Now() - time_when_connection_accepted_;
     RecordWebRtcUpgradeDuration(webrtc_upgrade_duration);
@@ -734,8 +739,7 @@ void NearbyConnectionBrokerImpl::OnPayloadReceived(
         std::string(message_as_bytes.begin(), message_as_bytes.end()));
 
     util::LogMessageAction(util::MessageAction::kMessageReceived);
-  } else if (ash::features::IsPhoneHubCameraRollEnabled() &&
-             payload->content->is_file()) {
+  } else if (payload->content->is_file()) {
     if (!file_payload_listeners_.contains(payload->id)) {
       PA_LOG(WARNING)
           << "OnPayloadReceived(): Received unregistered file payload with ID "
@@ -779,10 +783,6 @@ mojom::FileTransferStatus ConvertFileTransferStatus(PayloadStatus status) {
 void NearbyConnectionBrokerImpl::OnPayloadTransferUpdate(
     const std::string& endpoint_id,
     ::nearby::connections::mojom::PayloadTransferUpdatePtr update) {
-  if (!ash::features::IsPhoneHubCameraRollEnabled()) {
-    return;
-  }
-
   if (remote_endpoint_id_ != endpoint_id) {
     PA_LOG(WARNING) << "OnPayloadTransferUpdate(): unexpected endpoint ID; "
                     << "expected=" << endpoint_id

@@ -12,14 +12,14 @@
 #include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
-#include "content/browser/child_process_security_policy_impl.h"
+#include "content/browser/back_forward_cache/back_forward_cache_impl.h"
 #include "content/browser/process_internals/process_internals.mojom.h"
 #include "content/browser/process_lock.h"
 #include "content/browser/renderer_host/agent_scheduling_group_host.h"
-#include "content/browser/renderer_host/back_forward_cache_impl.h"
 #include "content/browser/renderer_host/navigation_controller_impl.h"
 #include "content/browser/renderer_host/navigation_entry_impl.h"
 #include "content/browser/renderer_host/render_process_host_impl.h"
+#include "content/browser/security/cpsp/child_process_security_policy_impl.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/site_isolation_policy.h"
@@ -137,7 +137,7 @@ using IsolatedOriginSource = ChildProcessSecurityPolicy::IsolatedOriginSource;
             RenderFrameHostToFrameInfoNoTraverse(rfh, type);
         all_frame_info[rfh] = frame_info.get();
         RenderFrameHostImpl* parent = rfh->GetParentOrOuterDocumentOrEmbedder();
-        DCHECK(all_frame_info.contains(parent));
+        CHECK(all_frame_info.contains(parent), base::NotFatalUntil::M159);
         all_frame_info[parent]->subframes.push_back(std::move(frame_info));
         return RenderFrameHost::FrameIterationAction::kContinue;
       });
@@ -310,7 +310,7 @@ void ProcessInternalsHandlerImpl::GetGloballyIsolatedOrigins(
 void ProcessInternalsHandlerImpl::GetAllWebContentsInfo(
     GetAllWebContentsInfoCallback callback) {
   std::vector<::mojom::WebContentsInfoPtr> infos;
-  std::vector<WebContentsImpl*> all_contents =
+  std::vector<raw_ptr<WebContentsImpl>> all_contents =
       WebContentsImpl::GetAllWebContents();
 
   for (WebContentsImpl* web_contents : all_contents) {
@@ -335,10 +335,10 @@ void ProcessInternalsHandlerImpl::GetAllWebContentsInfo(
     }
 
     // Retrieve prerendering root frames.
-    web_contents->ForEachRenderFrameHostImpl(
+    web_contents->ForEachRenderFrameHostImplWithAction(
         [web_contents, &prerender_root_frames = info->prerender_root_frames](
             RenderFrameHostImpl* rfh) {
-          CollectPrerenders(web_contents, rfh, prerender_root_frames);
+          return CollectPrerenders(web_contents, rfh, prerender_root_frames);
         });
 
     infos.push_back(std::move(info));

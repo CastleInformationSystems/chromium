@@ -23,7 +23,6 @@
 #import "ios/chrome/common/ui/util/pointer_interaction_util.h"
 #import "ios/chrome/common/ui/util/ui_util.h"
 #import "ios/chrome/grit/ios_strings.h"
-#import "ui/base/device_form_factor.h"
 #import "ui/base/l10n/l10n_util.h"
 
 namespace {
@@ -101,9 +100,10 @@ const CGFloat kOmniboxPopupCellMinimumHeight = 58;
 
   // Secondary Text.
   _secondaryText = _suggestion.detailText;
+  const BOOL allowsMultilineSecondary = _suggestion.wrapSecondaryText;
   _secondaryTextNumberOfLines =
-      _suggestion.hasAnswer ? _suggestion.numberOfLines : 1;
-  _secondaryTextFading = !_suggestion.hasAnswer;
+      allowsMultilineSecondary ? _suggestion.numberOfLines : 1;
+  _secondaryTextFading = !allowsMultilineSecondary;
   _secondaryTextDisplayAsURL = _suggestion.isURL;
 
   // Trailing Button.
@@ -113,14 +113,20 @@ const CGFloat kOmniboxPopupCellMinimumHeight = 58;
     self.trailingIconType = TrailingIconType::kOpenExistingTab;
     trailingButtonActionName =
         l10n_util::GetNSString(IDS_IOS_OMNIBOX_POPUP_SWITCH_TO_OPEN_TAB);
-  } else if (_suggestion.isAppendable) {
-    self.trailingIconType = TrailingIconType::kRefineQuery;
-    trailingButtonActionName =
-        l10n_util::GetNSString(IDS_IOS_OMNIBOX_POPUP_APPEND);
-  } else if (_suggestion.isShareable) {
-    self.trailingIconType = TrailingIconType::kShare;
-    trailingButtonActionName =
-        l10n_util::GetNSString(IDS_IOS_TOOLS_MENU_SHARE_THIS_PAGE);
+  } else {
+    switch (_suggestion.actionIcon) {
+      case omnibox::SuggestTemplateInfo::BLUE_DOT:
+        // The dot is only an indicator and has no action of its own.
+        self.trailingIconType = TrailingIconType::kBlueDot;
+        break;
+      default:
+        if (_suggestion.isAppendable) {
+          self.trailingIconType = TrailingIconType::kRefineQuery;
+          trailingButtonActionName =
+              l10n_util::GetNSString(IDS_IOS_OMNIBOX_POPUP_APPEND);
+        }
+        break;
+    }
   }
 
   // Accessibility actions.
@@ -193,8 +199,7 @@ const CGFloat kOmniboxPopupCellMinimumHeight = 58;
   // Update margins for popout omnibox. Popout omnibox is only available on
   // regular size class.
   configuration.isPopoutOmnibox =
-      ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET &&
-      IsRegularXRegularSizeClass(state.traitCollection);
+      ShouldApplyOmniboxPopoutLayout(state.traitCollection);
 
   return configuration;
 }

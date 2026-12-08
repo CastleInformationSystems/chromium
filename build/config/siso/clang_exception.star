@@ -41,6 +41,8 @@ def __step_config(ctx, step_config, use_windows_worker = None):
                 "./obj/chrome/test/fuzzing/webidl_fuzzing/webidlfuzzer_proto_gen/webidlfuzzer_sub7.pb.o",
                 "./obj/chrome/test/fuzzing/webidl_fuzzing/webidlfuzzer_proto_gen/webidlfuzzer_sub8.pb.o",
                 "./obj/chrome/test/fuzzing/webidl_fuzzing/webidlfuzzer_proto_gen/webidlfuzzer_sub9.pb.o",
+                "./obj/services/webnn/webnn_graph_impl_fuzzer/webnn_graph_impl_fuzzer.o",
+                "./obj/services/webnn/webnn_graph_impl_fuzzer__library/webnn_graph_impl_fuzzer.o",
                 # keep-sorted end
             ],
             "timeout": "15m",
@@ -124,8 +126,6 @@ def __step_config(ctx, step_config, use_windows_worker = None):
                             r["platform_ref"] = r["platform_ref"] + "_large"
                         else:
                             r["platform_ref"] = "large"
-                if r.get("handler") == "rewrite_rewrapper":
-                    r["handler"] = "rewrite_rewrapper_large"
                 new_rules.append(r)
         new_rules.append(rule)
     step_config["rules"] = new_rules

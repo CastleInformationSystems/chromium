@@ -4,9 +4,15 @@
 
 #include "third_party/blink/renderer/platform/loader/fetch/script_cached_metadata_handler.h"
 
+#include <stdint.h>
+
 #include "base/compiler_specific.h"
 #include "base/metrics/histogram_macros.h"
+#include "third_party/blink/public/mojom/loader/code_cache.mojom-blink.h"
+#include "third_party/blink/renderer/platform/bindings/parkable_string.h"
 #include "third_party/blink/renderer/platform/crypto.h"
+#include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/loader/fetch/code_cache_host.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource.h"
 #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 
@@ -58,6 +64,13 @@ void ScriptCachedMetadataHandler::ClearCachedMetadata(
 scoped_refptr<CachedMetadata> ScriptCachedMetadataHandler::GetCachedMetadata(
     uint32_t data_type_id,
     GetCachedMetadataBehavior behavior) const {
+  // If a hash is required or a hashed entry was deserialized, the caller must
+  // have called Check() before reading the cached metadata (unless
+  // kAllowUnchecked is specified).
+  if (behavior == kCrashIfUnchecked &&
+      (HashRequired() || hash_state_ == kDeserialized)) {
+    CHECK_EQ(hash_state_, kChecked);
+  }
   if (!cached_metadata_ || cached_metadata_->DataTypeID() != data_type_id) {
     return nullptr;
   }
@@ -70,93 +83,26 @@ void ScriptCachedMetadataHandler::SetSerializedCachedMetadata(
   // triggers, it indicates an efficiency problem which is most likely
   // unexpected in code designed to improve performance.
   DCHECK(!cached_metadata_);
+  DCHECK_EQ(hash_state_, kUninitialized);
   cached_metadata_ = CachedMetadata::CreateFromSerializedData(data);
-}
-
-String ScriptCachedMetadataHandler::Encoding() const {
-  return encoding_.GetName();
-}
-
-CachedMetadataHandler::ServingSource
-ScriptCachedMetadataHandler::GetServingSource() const {
-  return sender_->IsServedFromCacheStorage() ? ServingSource::kCacheStorage
-                                             : ServingSource::kOther;
-}
-
-void ScriptCachedMetadataHandler::OnMemoryDump(
-    WebProcessMemoryDump* pmd,
-    const String& dump_prefix) const {
-  if (!cached_metadata_)
-    return;
-  const String dump_name = StrCat({dump_prefix, "/script"});
-  auto* dump = pmd->CreateMemoryAllocatorDump(dump_name);
-  dump->AddScalar("size", "bytes", GetCodeCacheSize());
-  pmd->AddSuballocation(dump->Guid(),
-                        String(Partitions::kAllocatedObjectPoolName));
-}
-
-size_t ScriptCachedMetadataHandler::GetCodeCacheSize() const {
-  return (cached_metadata_) ? cached_metadata_->SerializedData().size() : 0;
-}
-
-void ScriptCachedMetadataHandler::CommitToPersistentStorage(
-    CodeCacheHost* code_cache_host) {
-  if (cached_metadata_) {
-    sender_->Send(code_cache_host, cached_metadata_->SerializedData());
-  } else {
-    sender_->Send(code_cache_host, base::span<const uint8_t>());
+  if (!cached_metadata_) {
+    // A pass-through Service Worker request (`fetch(e.request)`) writes
+    // `CachedMetadataHeaderWithHash` (`kSingleEntryWithHashAndPadding`) into
+    // the site-isolated HTTP code cache (`GeneratedCodeCache`) via
+    // `CachedMetadataSenderImpl`. If a subsequent non-Service-Worker request
+    // loads that same URL, deserialize both the outer hash header and inner
+    // `CachedMetadata` so `Check()` still verifies the SHA-256 hash against the
+    // script text (and evicts persistent storage on mismatch).
+    SetSerializedCachedMetadataWithHash(std::move(data));
   }
 }
 
-ScriptCachedMetadataHandlerWithHashing::ScriptCachedMetadataHandlerWithHashing(
-    const TextEncoding& encoding,
-    std::unique_ptr<CachedMetadataSender> sender)
-    : ScriptCachedMetadataHandler(encoding, std::move(sender)) {}
-
-void ScriptCachedMetadataHandlerWithHashing::Check(
-    CodeCacheHost* code_cache_host,
-    const ParkableString& source_text) {
-  std::unique_ptr<ParkableStringImpl::SecureDigest> digest_holder;
-  const ParkableStringImpl::SecureDigest* digest;
-  // ParkableStrings have usually already computed the digest unless they're
-  // quite short (see ParkableStringManager::ShouldPark), so usually we can just
-  // use the pre-existing digest.
-  ParkableStringImpl* impl = source_text.Impl();
-  if (impl && impl->may_be_parked()) {
-    digest = impl->digest();
-  } else {
-    const String& unparked = source_text.ToString();
-    digest_holder = ParkableStringImpl::HashString(unparked.Impl());
-    digest = digest_holder.get();
-  }
-
-  CHECK_EQ(digest->size(), kSha256Bytes);
-
-  if (hash_state_ != kUninitialized) {
-    // Compare the hash of the new source text with the one previously loaded.
-    if (base::span(*digest) != hash_) {
-      // If this handler was previously checked and is now being checked again
-      // with a different hash value, then something bad happened. We expect the
-      // handler to only be used with one script source text.
-      CHECK_NE(hash_state_, kChecked);
-
-      // The cached metadata is invalid because the source file has changed.
-      ClearCachedMetadata(code_cache_host, kClearPersistentStorage);
-    }
-  }
-
-  // Remember the computed hash so that it can be used when saving data to
-  // persistent storage.
-  base::span(hash_).copy_from(*digest);
-  hash_state_ = kChecked;
-}
-
-void ScriptCachedMetadataHandlerWithHashing::SetSerializedCachedMetadata(
+void ScriptCachedMetadataHandler::SetSerializedCachedMetadataWithHash(
     mojo_base::BigBuffer data) {
   // We only expect to receive cached metadata from the platform once. If this
   // triggers, it indicates an efficiency problem which is most likely
   // unexpected in code designed to improve performance.
-  DCHECK(!cached_metadata());
+  DCHECK(!cached_metadata_);
   DCHECK_EQ(hash_state_, kUninitialized);
 
   // The kChecked state guarantees that hash_ will never be updated again.
@@ -180,57 +126,202 @@ void ScriptCachedMetadataHandlerWithHashing::SetSerializedCachedMetadata(
   // Split out the data into the hash and the CachedMetadata that follows.
   base::span(hash_).copy_from(header->hash);
   hash_state_ = kDeserialized;
-  set_cached_metadata(CachedMetadata::CreateFromSerializedData(
-      data, sizeof(CachedMetadataHeaderWithHash)));
+  cached_metadata_ = CachedMetadata::CreateFromSerializedData(
+      data, sizeof(CachedMetadataHeaderWithHash));
 }
 
-scoped_refptr<CachedMetadata>
-ScriptCachedMetadataHandlerWithHashing::GetCachedMetadata(
-    uint32_t data_type_id,
-    GetCachedMetadataBehavior behavior) const {
-  // The caller should have called Check before attempting to read the cached
-  // metadata. If you just want to know whether cached metadata exists, and it's
-  // okay for that metadata to possibly mismatch with the loaded script content,
-  // then you can pass kAllowUnchecked as the second parameter.
-  if (behavior == kCrashIfUnchecked) {
-    CHECK(hash_state_ == kChecked);
+void ScriptCachedMetadataHandler::Check(CodeCacheHost* code_cache_host,
+                                        const ParkableString& source_text) {
+  if (!HashRequired() && hash_state_ == kUninitialized) {
+    return;
   }
 
-  scoped_refptr<CachedMetadata> result =
-      ScriptCachedMetadataHandler::GetCachedMetadata(data_type_id, behavior);
+  const ParkableString::DigestHolder digest_holder = source_text.Digest();
+  const SecureStringDigest& digest = digest_holder.Get();
 
-  return result;
+  if (hash_state_ != kUninitialized) {
+    // Compare the hash of the new source text with the one previously loaded.
+    // Also evict persistent storage if `BackgroundJSStreamManager` already
+    // detected a hash mismatch and stripped the inner `CachedMetadata` payload
+    // (`hash_state_ == kDeserialized && !cached_metadata_`).
+    if (base::span(digest) != hash_ ||
+        (hash_state_ == kDeserialized && !cached_metadata_)) {
+      // If this handler was previously checked and is now being checked again
+      // with a different hash value, then something bad happened. We expect the
+      // handler to only be used with one script source text.
+      CHECK_NE(hash_state_, kChecked);
+
+      // The cached metadata is invalid because the source file has changed.
+      ClearCachedMetadata(code_cache_host, kClearPersistentStorage);
+    }
+  }
+
+  // Remember the computed hash so that it can be used when saving data to
+  // persistent storage.
+  base::span(hash_).copy_from(digest);
+  hash_state_ = kChecked;
+}
+
+String ScriptCachedMetadataHandler::Encoding() const {
+  return encoding_.GetName();
+}
+
+CachedMetadataHandler::ServingSource
+ScriptCachedMetadataHandler::GetServingSource() const {
+  CHECK(sender_);
+  return sender_->IsServedFromCacheStorage() ? ServingSource::kCacheStorage
+                                             : ServingSource::kOther;
+}
+
+void ScriptCachedMetadataHandler::OnMemoryDump(
+    WebProcessMemoryDump* pmd,
+    const String& dump_prefix) const {
+  if (!cached_metadata_)
+    return;
+  const String dump_name = StrCat({dump_prefix, "/script"});
+  auto* dump = pmd->CreateMemoryAllocatorDump(dump_name);
+  dump->AddScalar("size", "bytes", GetCodeCacheSize());
+  pmd->AddSuballocation(dump->Guid(),
+                        String(Partitions::kAllocatedObjectPoolName));
+}
+
+size_t ScriptCachedMetadataHandler::GetCodeCacheSize() const {
+  return (cached_metadata_) ? cached_metadata_->SerializedData().size() : 0;
+}
+
+void ScriptCachedMetadataHandler::CommitToPersistentStorage(
+    CodeCacheHost* code_cache_host) {
+  CHECK(sender_);
+  if (cached_metadata_) {
+    sender_->Send(code_cache_host,
+                  mojo_base::BigBuffer(cached_metadata_->SerializedData()));
+  } else {
+    sender_->Send(code_cache_host, mojo_base::BigBuffer());
+  }
+}
+
+ScriptCachedMetadataHandlerWithHashing::ScriptCachedMetadataHandlerWithHashing(
+    const TextEncoding& encoding,
+    std::unique_ptr<CachedMetadataSender> sender)
+    : ScriptCachedMetadataHandler(encoding, std::move(sender)) {}
+
+void ScriptCachedMetadataHandlerWithHashing::SetSerializedCachedMetadata(
+    mojo_base::BigBuffer data) {
+  SetSerializedCachedMetadataWithHash(std::move(data));
 }
 
 void ScriptCachedMetadataHandlerWithHashing::CommitToPersistentStorage(
     CodeCacheHost* code_cache_host) {
+  CHECK(sender());
   sender()->Send(code_cache_host, GetSerializedCachedMetadata());
 }
 
-Vector<uint8_t>
-ScriptCachedMetadataHandlerWithHashing::GetSerializedCachedMetadata() const {
-  Vector<uint8_t> serialized_data;
-  if (cached_metadata() && hash_state_ == kChecked) {
-    uint32_t marker = CachedMetadataHandler::kSingleEntryWithHashAndPadding;
-    CHECK_EQ(serialized_data.size(),
-             offsetof(CachedMetadataHeaderWithHash, marker));
-    serialized_data.append_range(base::byte_span_from_ref(marker));
-    uint32_t padding = 0;
-    CHECK_EQ(serialized_data.size(),
-             offsetof(CachedMetadataHeaderWithHash, padding));
-    serialized_data.append_range(base::byte_span_from_ref(padding));
-    CHECK_EQ(serialized_data.size(),
-             offsetof(CachedMetadataHeaderWithHash, hash));
-    serialized_data.append_range(hash_);
-    CHECK_EQ(serialized_data.size(), sizeof(CachedMetadataHeaderWithHash));
-    serialized_data.append_range(cached_metadata()->SerializedData());
-  }
+// static
+mojo_base::BigBuffer ScriptCachedMetadataHandlerWithHashing::AddHashHeader(
+    base::span<const uint8_t> hash,
+    base::span<const uint8_t> serialized_metadata) {
+  CachedMetadataHeaderWithHash hash_header{
+      .marker = CachedMetadataHandler::kSingleEntryWithHashAndPadding,
+      .padding = 0,
+  };
+  base::span(hash_header.hash).copy_from_nonoverlapping(hash);
+
+  mojo_base::BigBuffer serialized_data(sizeof(CachedMetadataHeaderWithHash) +
+                                       serialized_metadata.size());
+  base::span<uint8_t> serialized_data_span(serialized_data);
+  serialized_data_span.take_first(sizeof(CachedMetadataHeaderWithHash))
+      .copy_from_nonoverlapping(base::byte_span_from_ref(hash_header));
+  serialized_data_span.copy_from_nonoverlapping(serialized_metadata);
   return serialized_data;
+}
+
+mojo_base::BigBuffer
+ScriptCachedMetadataHandlerWithHashing::GetSerializedCachedMetadata() const {
+  if (cached_metadata() && hash_state_ == kChecked) {
+    return AddHashHeader(hash_, cached_metadata()->SerializedData());
+  }
+  return mojo_base::BigBuffer();
 }
 
 void ScriptCachedMetadataHandlerWithHashing::ResetForTesting() {
   if (hash_state_ == kChecked)
     hash_state_ = kDeserialized;
+}
+
+SourceKeyedCachedMetadataHandler::SourceKeyedCachedMetadataHandler(
+    const TextEncoding& encoding,
+    const ParkableString& source_text)
+    : encoding_(encoding), source_hash_(source_text.Digest().Get()) {}
+
+SourceKeyedCachedMetadataHandler::~SourceKeyedCachedMetadataHandler() = default;
+
+void SourceKeyedCachedMetadataHandler::Trace(Visitor* visitor) const {
+  CachedMetadataHandler::Trace(visitor);
+}
+
+void SourceKeyedCachedMetadataHandler::SetCachedMetadata(
+    CodeCacheHost* code_cache_host,
+    uint32_t data_type_id,
+    base::span<const uint8_t> data) {
+  CHECK(!cached_metadata_);
+  if (!code_cache_host) {
+    return;
+  }
+
+  cached_metadata_ = CachedMetadata::Create(data_type_id, data);
+  code_cache_host->get()->DidGenerateSourceKeyedCacheableMetadata(
+      blink::Vector<uint8_t>(source_hash_), cached_metadata_->SerializedData());
+}
+
+void SourceKeyedCachedMetadataHandler::SetSerializedCachedMetadata(
+    mojo_base::BigBuffer data) {
+  // We only expect to receive cached metadata from the platform once. If this
+  // triggers, it indicates an efficiency problem which is most likely
+  // unexpected in code designed to improve performance.
+  DCHECK(!cached_metadata_);
+  cached_metadata_ = CachedMetadata::CreateFromSerializedData(data);
+}
+
+void SourceKeyedCachedMetadataHandler::ClearCachedMetadata(
+    CodeCacheHost* code_cache_host,
+    ClearCacheType cache_type) {
+  cached_metadata_ = nullptr;
+}
+
+scoped_refptr<CachedMetadata>
+SourceKeyedCachedMetadataHandler::GetCachedMetadata(
+    uint32_t data_type_id,
+    GetCachedMetadataBehavior behavior) const {
+  if (!cached_metadata_ || cached_metadata_->DataTypeID() != data_type_id) {
+    return nullptr;
+  }
+  return cached_metadata_;
+}
+
+String SourceKeyedCachedMetadataHandler::Encoding() const {
+  return encoding_.GetName();
+}
+
+CachedMetadataHandler::ServingSource
+SourceKeyedCachedMetadataHandler::GetServingSource() const {
+  return ServingSource::kOther;
+}
+
+void SourceKeyedCachedMetadataHandler::OnMemoryDump(
+    WebProcessMemoryDump* pmd,
+    const String& dump_prefix) const {
+  if (!cached_metadata_) {
+    return;
+  }
+  const String dump_name = StrCat({dump_prefix, "/inline_script"});
+  auto* dump = pmd->CreateMemoryAllocatorDump(dump_name);
+  dump->AddScalar("size", "bytes", GetCodeCacheSize());
+  pmd->AddSuballocation(dump->Guid(),
+                        String(Partitions::kAllocatedObjectPoolName));
+}
+
+size_t SourceKeyedCachedMetadataHandler::GetCodeCacheSize() const {
+  return cached_metadata_ ? cached_metadata_->SerializedData().size() : 0;
 }
 
 }  // namespace blink

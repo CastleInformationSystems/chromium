@@ -6,6 +6,7 @@
 
 #import "base/apple/foundation_util.h"
 #import "base/functional/callback_helpers.h"
+#import "base/notimplemented.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
 #import "components/embedder_support/ios/delegate/color_chooser/color_chooser_ios.h"
@@ -21,6 +22,7 @@
 #import "ios/web/content/web_state/content_web_state_builder.h"
 #import "ios/web/content/web_state/crc_web_view_proxy_impl.h"
 #import "ios/web/content/web_state/crc_web_viewport_container_view.h"
+#import "ios/web/public/content_type_util.h"
 #import "ios/web/public/favicon/favicon_url.h"
 #import "ios/web/public/navigation/navigation_item.h"
 #import "ios/web/public/navigation/navigation_util.h"
@@ -30,15 +32,14 @@
 #import "ios/web/public/session/proto/storage.pb.h"
 #import "ios/web/public/web_state_delegate.h"
 #import "ios/web/public/web_state_observer.h"
-#import "ios/web/util/content_type_util.h"
 #import "net/cert/x509_util.h"
 #import "net/cert/x509_util_apple.h"
 #import "services/network/public/mojom/referrer_policy.mojom-shared.h"
 #import "skia/ext/skia_utils_ios.h"
+#import "third_party/blink/public/common/user_agent/user_agent_metadata.h"
 #import "third_party/blink/public/mojom/favicon/favicon_url.mojom.h"
 #import "third_party/blink/public/mojom/page/page_visibility_state.mojom.h"
-#import "ui/display/display.h"
-#import "ui/display/screen.h"
+#import "ui/base/mojom/window_open_disposition.mojom-shared.h"
 
 namespace web {
 
@@ -365,6 +366,24 @@ void ContentWebState::Stop() {
   web_contents_->Stop();
 }
 
+std::optional<std::string> ContentWebState::GetUserAgentOverride() const {
+  DCHECK(web_contents_);
+  const std::string& ua_override =
+      web_contents_->GetUserAgentOverride().ua_string_override;
+  // `web_contents_` uses empty string to indicate "no override". The
+  // distinction between `std::nullopt` and `std::optional("")` is lost.
+  return ua_override.empty() ? std::nullopt : std::make_optional(ua_override);
+}
+
+void ContentWebState::SetUserAgentOverride(
+    std::optional<std::string> ua_override) {
+  DCHECK(web_contents_);
+  // `web_contents_` expects an empty string when there is no override.
+  web_contents_->SetUserAgentOverride(
+      blink::UserAgentOverride::UserAgentOnly(ua_override.value_or("")),
+      /*override_in_new_tabs=*/false);
+}
+
 const NavigationManager* ContentWebState::GetNavigationManager() const {
   return navigation_manager_.get();
 }
@@ -550,6 +569,15 @@ id ContentWebState::GetActivityItem() {
   return nil;
 }
 
+bool ContentWebState::IsCustomOpenPanelSupported() const {
+  NOTIMPLEMENTED();
+  return false;
+}
+
+void ContentWebState::SetCustomOpenPanelSupported(bool supports) {
+  NOTIMPLEMENTED();
+}
+
 UIColor* ContentWebState::GetThemeColor() {
   auto color = web_contents_->GetThemeColor();
   if (color) {
@@ -595,7 +623,10 @@ bool ContentWebState::CanTakeSnapshot() const {
 void ContentWebState::TakeSnapshot(const CGRect rect,
                                    SnapshotCallback callback) {}
 
-void ContentWebState::CreateFullPagePdf(base::OnceCallback<void(NSData*)>) {}
+void ContentWebState::CreatePdf(const CreatePdfParams& params,
+                                base::OnceCallback<void(NSData*)> callback) {
+  std::move(callback).Run(nil);
+}
 
 void ContentWebState::CloseMediaPresentations() {}
 
@@ -695,7 +726,8 @@ void ContentWebState::TitleWasSet(content::NavigationEntry* entry) {
 
 void ContentWebState::DidUpdateFaviconURL(
     content::RenderFrameHost* render_frame_host,
-    const std::vector<blink::mojom::FaviconURLPtr>& candidates) {
+    const std::vector<blink::mojom::FaviconURLPtr>& candidates,
+    blink::mojom::FaviconUpdateReason reason) {
   if (!render_frame_host->IsInPrimaryMainFrame()) {
     return;
   }
@@ -744,7 +776,7 @@ content::WebContents* ContentWebState::AddNewContents(
     content::WebContents* source,
     std::unique_ptr<content::WebContents> new_contents,
     const GURL& target_url,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     const blink::mojom::WindowFeatures& window_features,
     bool user_gesture,
     bool* was_blocked) {
@@ -760,64 +792,9 @@ void ContentWebState::CloseContents(content::WebContents* source) {
   CloseWebState();
 }
 
-int ContentWebState::GetTopControlsHeight() {
-  return ([web_view_ maxViewportInsets].top -
-          [web_view_ minViewportInsets].top) *
-         display::Screen::Get()
-             ->GetDisplayNearestWindow(web_contents_->GetTopLevelNativeWindow())
-             .device_scale_factor();
-}
-
-int ContentWebState::GetTopControlsMinHeight() {
-  return 0;
-}
-
-int ContentWebState::GetBottomControlsHeight() {
-  return ([web_view_ maxViewportInsets].bottom -
-          [web_view_ minViewportInsets].bottom) *
-         display::Screen::Get()
-             ->GetDisplayNearestWindow(web_contents_->GetTopLevelNativeWindow())
-             .device_scale_factor();
-}
-
-int ContentWebState::GetBottomControlsMinHeight() {
-  return 0;
-}
-
-bool ContentWebState::ShouldAnimateBrowserControlsHeightChanges() {
-  return true;
-}
-
-bool ContentWebState::DoBrowserControlsShrinkRendererSize(
-    content::WebContents* web_contents) {
-  // We want to remain consistent while scroll is in progress because
-  // we only resize the WebContents at the end of a gesture.
-  if (top_control_scroll_in_progress_) {
-    return cached_shrink_controls_;
-  }
-  UIScrollView* web_contents_view = base::apple::ObjCCastStrict<UIScrollView>(
-      web_contents->GetNativeView().Get());
-  if (web_contents_view.contentInset.top > [web_view_ minViewportInsets].top) {
-    return true;
-  }
-  return false;
-}
-
 int ContentWebState::GetVirtualKeyboardHeight(
     content::WebContents* web_contents) {
   return keyboard_height_;
-}
-
-bool ContentWebState::OnlyExpandTopControlsAtPageTop() {
-  return false;
-}
-
-void ContentWebState::SetTopControlsGestureScrollInProgress(bool in_progress) {
-  if (in_progress) {
-    cached_shrink_controls_ =
-        DoBrowserControlsShrinkRendererSize(web_contents_.get());
-  }
-  top_control_scroll_in_progress_ = in_progress;
 }
 
 // TODO(crbug.com/333624335): Consider moving notification observers to a

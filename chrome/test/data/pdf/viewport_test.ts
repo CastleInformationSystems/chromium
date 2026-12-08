@@ -4,7 +4,6 @@
 
 import type {Point, Rect, Viewport} from 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/pdf_viewer_wrapper.js';
 import {FittingType, PAGE_SHADOW, SwipeDirection} from 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/pdf_viewer_wrapper.js';
-import {isMac} from 'chrome://resources/js/platform.js';
 
 import type {MockPdfPluginElement} from './test_util.js';
 import {createMockPdfPluginForTest, getZoomableViewport, MockDocumentDimensions, MockElement, MockSizer, MockViewportChangedCallback} from './test_util.js';
@@ -26,7 +25,8 @@ function ackAllScrollToRemoteMessages(
     viewport: Viewport, plugin: MockPdfPluginElement) {
   for (const message of plugin.messages) {
     if (message.type === 'syncScrollToRemote') {
-      viewport.ackScrollToRemote(message);
+      const msg = message as unknown as {x: number, y: number};
+      viewport.ackScrollToRemote({x: msg.x, y: msg.y});
     }
   }
 }
@@ -52,7 +52,8 @@ function whenRequestAnimationFrame(): Promise<void> {
 const tests = [
   function testScrollbarWidth() {
     const viewport = getZoomableViewport(
-        new MockElement(100, 100, null), new MockSizer(), 43, 1);
+        new MockElement(100, 100, null), new MockSizer(),
+        /*scrollbarWidth=*/ 43, 1);
 
     chrome.test.assertEq(43, viewport.scrollbarWidth);
     chrome.test.succeed();
@@ -60,18 +61,20 @@ const tests = [
 
   function testOverlayScrollbarWidthLocal() {
     const viewport = getZoomableViewport(
-        new MockElement(100, 100, null), new MockSizer(), 43, 1);
+        new MockElement(100, 100, null), new MockSizer(),
+        /*scrollbarWidth=*/ 43, 1);
 
-    chrome.test.assertEq(16, viewport.overlayScrollbarWidth);
+    chrome.test.assertEq(43, viewport.overlayScrollbarWidth);
     chrome.test.succeed();
   },
 
   function testOverlayScrollbarWidthRemote() {
     const viewport = getZoomableViewport(
-        new MockElement(100, 100, null), new MockSizer(), 43, 1);
+        new MockElement(100, 100, null), new MockSizer(),
+        /*scrollbarWidth=*/ 43, 1);
     viewport.setRemoteContent(createMockPdfPluginForTest());
 
-    chrome.test.assertEq(isMac ? 16 : 43, viewport.overlayScrollbarWidth);
+    chrome.test.assertEq(43, viewport.overlayScrollbarWidth);
     chrome.test.succeed();
   },
 
@@ -224,7 +227,7 @@ const tests = [
     chrome.test.succeed();
   },
 
-  // Regression test for https://crbug.com/1202725.
+  // Regression test for https://crbug.com/40763077.
   function testGetMostVisiblePageZeroSize() {
     // This happens when the PDF is in a hidden iframe.
     const mockWindow = new MockElement(0, 0, null);
@@ -359,7 +362,7 @@ const tests = [
     viewport.setDocumentDimensions(documentDimensions);
 
     const params = {
-      page: 0,
+      pageIndex: 0,
       boundingBox: {x: 0, y: 0, width: 1, height: 1},
       fitToWidth: true,
     };
@@ -421,10 +424,10 @@ const tests = [
 
     function testForPosition(
         expectedX: number, expectedY: number, expectedZoom: number,
-        page?: number, viewPosition?: number) {
+        pageIndex?: number, viewPosition?: number) {
       viewport.setZoom(0.1);
       mockCallback.reset();
-      viewport.fitToWidth({page, viewPosition});
+      viewport.fitToWidth({pageIndex, viewPosition});
       assertPositionAndZoom({x: expectedX, y: expectedY}, expectedZoom);
     }
 
@@ -543,10 +546,10 @@ const tests = [
 
     function testForPosition(
         expectedX: number, expectedY: number, expectedZoom: number,
-        page?: number, scrollToTop?: boolean) {
+        pageIndex?: number, scrollToTop?: boolean) {
       viewport.setZoom(0.1);
       mockCallback.reset();
-      viewport.fitToPage({page, scrollToTop});
+      viewport.fitToPage({pageIndex, scrollToTop});
       assertPositionAndZoom({x: expectedX, y: expectedY}, expectedZoom);
     }
 
@@ -673,7 +676,7 @@ const tests = [
       viewport.setDocumentDimensions(documentDimensions);
       viewport.setZoom(0.1);
       mockCallback.reset();
-      viewport.fitToHeight({page: viewport.getMostVisiblePage()});
+      viewport.fitToHeight({pageIndex: viewport.getMostVisiblePage()});
       assertZoomed(expectedMockWidth, expectedMockHeight, expectedZoom);
     }
 
@@ -687,10 +690,10 @@ const tests = [
 
     function testForPosition(
         expectedX: number, expectedY: number, expectedZoom: number,
-        page?: number, viewPosition?: number) {
+        pageIndex?: number, viewPosition?: number) {
       viewport.setZoom(0.1);
       mockCallback.reset();
-      viewport.fitToHeight({page, viewPosition});
+      viewport.fitToHeight({pageIndex, viewPosition});
       assertPositionAndZoom({x: expectedX, y: expectedY}, expectedZoom);
     }
 
@@ -756,14 +759,14 @@ const tests = [
     mockWindow.scrollTo(0, 0);
     chrome.test.assertEq(0, viewport.getMostVisiblePage());
     mockCallback.reset();
-    viewport.fitToHeight({page: viewport.getMostVisiblePage()});
+    viewport.fitToHeight({pageIndex: viewport.getMostVisiblePage()});
     assertZoomed(200, 500, 1);
 
     viewport.setZoom(1);
     mockWindow.scrollTo(0, 100);
     chrome.test.assertEq(1, viewport.getMostVisiblePage());
     mockCallback.reset();
-    viewport.fitToHeight({page: viewport.getMostVisiblePage()});
+    viewport.fitToHeight({pageIndex: viewport.getMostVisiblePage()});
     assertZoomed(50, 125, 0.25);
 
     // Test that the top of the most visible page is scrolled to.
@@ -774,7 +777,7 @@ const tests = [
     viewport.setZoom(1);
     mockWindow.scrollTo(0, 0);
     chrome.test.assertEq(0, viewport.getMostVisiblePage());
-    viewport.fitToHeight({page: viewport.getMostVisiblePage()});
+    viewport.fitToHeight({pageIndex: viewport.getMostVisiblePage()});
     chrome.test.assertEq(0, viewport.getMostVisiblePage());
     chrome.test.assertEq(FittingType.FIT_TO_HEIGHT, viewport.fittingType);
     chrome.test.assertEq(0.5, viewport.getZoom());
@@ -783,7 +786,7 @@ const tests = [
     viewport.setZoom(1);
     mockWindow.scrollTo(0, 175);
     chrome.test.assertEq(1, viewport.getMostVisiblePage());
-    viewport.fitToHeight({page: viewport.getMostVisiblePage()});
+    viewport.fitToHeight({pageIndex: viewport.getMostVisiblePage()});
     chrome.test.assertEq(1, viewport.getMostVisiblePage());
     chrome.test.assertEq(0.25, viewport.getZoom());
     chrome.test.assertEq(0, viewport.position.x);
@@ -793,7 +796,7 @@ const tests = [
     // scroll to the top of the page (it should stay at the scaled scroll
     // position).
     mockWindow.scrollTo(0, 0);
-    viewport.fitToHeight({page: viewport.getMostVisiblePage()});
+    viewport.fitToHeight({pageIndex: viewport.getMostVisiblePage()});
     chrome.test.assertEq(FittingType.FIT_TO_HEIGHT, viewport.fittingType);
     chrome.test.assertEq(0.5, viewport.getZoom());
     mockWindow.scrollTo(0, 10);
@@ -829,11 +832,11 @@ const tests = [
     }
 
     function testForVisibleBoundingBox(
-        page: number, boundingBox: Rect, expectedX: number, expectedY: number,
-        expectedZoom: number) {
+        pageIndex: number, boundingBox: Rect, expectedX: number,
+        expectedY: number, expectedZoom: number) {
       viewport.setZoom(0.1);
       mockCallback.reset();
-      viewport.fitToBoundingBox({boundingBox, page});
+      viewport.fitToBoundingBox({boundingBox, pageIndex});
       assertPositionAndZoom({x: expectedX, y: expectedY}, expectedZoom);
     }
 
@@ -891,7 +894,7 @@ const tests = [
     }
 
     function testForVisibleBoundingBoxWidth(
-        boundingBox: Rect, page: number, viewPosition: number|undefined,
+        boundingBox: Rect, pageIndex: number, viewPosition: number|undefined,
         expectedX: number, expectedY: number, expectedZoom: number) {
       viewport.setZoom(0.1);
       viewport.setPosition({
@@ -900,7 +903,7 @@ const tests = [
       });
       mockCallback.reset();
       viewport.fitToBoundingBoxDimension(
-          {boundingBox, page, viewPosition, fitToWidth: true});
+          {boundingBox, pageIndex, viewPosition, fitToWidth: true});
       assertPositionAndZoom({x: expectedX, y: expectedY}, expectedZoom);
     }
 
@@ -985,7 +988,7 @@ const tests = [
     }
 
     function testForVisibleBoundingBoxHeight(
-        boundingBox: Rect, page: number, viewPosition: number|undefined,
+        boundingBox: Rect, pageIndex: number, viewPosition: number|undefined,
         expectedX: number, expectedY: number, expectedZoom: number) {
       viewport.setZoom(0.1);
       viewport.setPosition({
@@ -994,7 +997,7 @@ const tests = [
       });
       mockCallback.reset();
       viewport.fitToBoundingBoxDimension(
-          {boundingBox, page, viewPosition, fitToWidth: false});
+          {boundingBox, pageIndex, viewPosition, fitToWidth: false});
       assertPositionAndZoom({x: expectedX, y: expectedY}, expectedZoom);
     }
 
@@ -1208,7 +1211,7 @@ const tests = [
     chrome.test.succeed();
   },
 
-  // Regression test for https://crbug.com/1123976
+  // Regression test for https://crbug.com/40147191
   async function testPinchZoomingUnsetsPageFitting() {
     const mockWindow = new MockElement(100, 100, null);
     const viewport = getZoomableViewport(mockWindow, new MockSizer(), 0, 1);
@@ -1976,7 +1979,8 @@ const tests = [
     const mockPlugin = createMockPdfPluginForTest();
     viewport.setRemoteContent(mockPlugin);
 
-    const {width, height} = mockPlugin.findMessage('updateSize');
+    const {width, height} =
+        mockPlugin.findMessage<{width: number, height: number}>('updateSize')!;
     chrome.test.assertEq(20, width);
     chrome.test.assertEq(30, height);
     chrome.test.succeed();
@@ -1992,7 +1996,8 @@ const tests = [
     const mockPlugin = createMockPdfPluginForTest();
     viewport.setRemoteContent(mockPlugin);
 
-    const {x, y} = mockPlugin.findMessage('syncScrollToRemote');
+    const {x, y} =
+        mockPlugin.findMessage<{x: number, y: number}>('syncScrollToRemote')!;
     chrome.test.assertEq(20, x);
     chrome.test.assertEq(30, y);
     chrome.test.succeed();
@@ -2007,7 +2012,8 @@ const tests = [
 
     viewport.setDocumentDimensions(new MockDocumentDimensions(20, 30));
 
-    const {width, height} = mockPlugin.findMessage('updateSize');
+    const {width, height} =
+        mockPlugin.findMessage<{width: number, height: number}>('updateSize')!;
     chrome.test.assertEq(20, width);
     chrome.test.assertEq(20, viewport.contentSize.width);
     chrome.test.assertEq(30, height);
@@ -2026,7 +2032,8 @@ const tests = [
 
     viewport.setPosition({x: 20, y: 30});
 
-    const {x, y} = mockPlugin.findMessage('syncScrollToRemote');
+    const {x, y} =
+        mockPlugin.findMessage<{x: number, y: number}>('syncScrollToRemote')!;
     chrome.test.assertEq(20, x);
     chrome.test.assertEq(20, viewport.position.x);
     chrome.test.assertEq(30, y);

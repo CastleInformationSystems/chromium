@@ -7,9 +7,13 @@ import {html} from '//resources/lit/v3_0/lit.rollup.js';
 import type {EnterprisePolicyTableElement} from './enterprise_policy_table.js';
 
 export function getHtml(this: EnterprisePolicyTableElement) {
-  // clang-format off
   return html`
 <!--_html_template_start_-->
+<a href="chrome://policy" target="_blank" rel="noopener noreferrer">
+  <cr-button id="view-policies-button">
+    $i18n{viewAllChromePolicies}
+  </cr-button>
+</a>
 ${this.hasOnlyDefaultValues ? html`
   <div class="no-policies">$i18n{noPolicies}</div>
 ` : html`
@@ -29,5 +33,4 @@ ${this.hasOnlyDefaultValues ? html`
   `)}
 `}
 <!--_html_template_end_-->`;
-  // clang-format on
 }

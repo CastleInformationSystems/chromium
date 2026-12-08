@@ -14,33 +14,34 @@
 #include "base/android/device_info.h"
 #include "base/containers/flat_map.h"
 #include "base/functional/bind.h"
-#include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/strings/stringprintf.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
-#include "base/test/test_timeouts.h"
 #include "base/time/time.h"
-#include "base/timer/elapsed_timer.h"
+#include "base/timer/timer.h"
 #include "components/optimization_guide/content/browser/mock_media_transcript_provider.h"
 #include "components/optimization_guide/content/browser/no_response_ai_page_content_agent.h"
+#include "components/optimization_guide/content/browser/page_content_test_utils.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
 #include "components/optimization_guide/proto/features/common_quality_data.pb.h"
 #include "components/ukm/test_ukm_recorder.h"
 #include "content/public/browser/media_session.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_switches.h"
+#include "content/public/test/back_forward_cache_util.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/content_browser_test.h"
 #include "content/public/test/content_browser_test_utils.h"
-#include "content/public/test/fenced_frame_test_util.h"
 #include "content/public/test/media_start_stop_observer.h"
+#include "content/public/test/popup_test_utils.h"
 #include "content/shell/browser/shell.h"
 #include "content/shell/common/shell_switches.h"
-#include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/request_handler_util.h"
 #include "services/media_session/public/cpp/test/mock_media_session.h"
@@ -56,6 +57,8 @@
 namespace optimization_guide {
 
 namespace {
+
+using ::testing::IsEmpty;
 
 // Allow 1px differences from rounding.
 #define EXPECT_ALMOST_EQ(a, b) EXPECT_LE(abs(a - b), 1);
@@ -79,24 +82,6 @@ void AssertHasText(const optimization_guide::proto::ContentNode& node,
   AssertIsTextNode(text_node, text);
 }
 
-const optimization_guide::proto::ContentNode* FindFirstNodeWithAttributeType(
-    const optimization_guide::proto::ContentNode& root,
-    optimization_guide::proto::ContentAttributeType attribute_type) {
-  std::vector<const optimization_guide::proto::ContentNode*> nodes_to_visit;
-  nodes_to_visit.push_back(&root);
-  while (!nodes_to_visit.empty()) {
-    const auto* current = nodes_to_visit.back();
-    nodes_to_visit.pop_back();
-    if (current->content_attributes().attribute_type() == attribute_type) {
-      return current;
-    }
-    for (const auto& child : current->children_nodes()) {
-      nodes_to_visit.push_back(&child);
-    }
-  }
-  return nullptr;
-}
-
 const optimization_guide::proto::ContentNode* FindFirstInteractiveNode(
     const optimization_guide::proto::ContentNode& root) {
   std::vector<const optimization_guide::proto::ContentNode*> stack;
@@ -105,6 +90,48 @@ const optimization_guide::proto::ContentNode* FindFirstInteractiveNode(
     const auto* current = stack.back();
     stack.pop_back();
     if (current->content_attributes().has_interaction_info()) {
+      return current;
+    }
+    for (const auto& child : current->children_nodes()) {
+      stack.push_back(&child);
+    }
+  }
+  return nullptr;
+}
+
+bool SubtreeContainsTextSubstring(
+    const optimization_guide::proto::ContentNode& node,
+    const std::string& substring) {
+  // Match against serialized text nodes so callers can find the owning APC
+  // node without depending on the exact child layout.
+  if (node.content_attributes().has_text_data() &&
+      node.content_attributes().text_data().text_content().find(substring) !=
+          std::string::npos) {
+    return true;
+  }
+
+  for (const auto& child : node.children_nodes()) {
+    if (SubtreeContainsTextSubstring(child, substring)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const optimization_guide::proto::ContentNode*
+FindFirstNodeWithAttributeTypeAndTextSubstring(
+    const optimization_guide::proto::ContentNode& root,
+    optimization_guide::proto::ContentAttributeType attribute_type,
+    const std::string& substring) {
+  std::vector<const optimization_guide::proto::ContentNode*> stack;
+  stack.push_back(&root);
+  while (!stack.empty()) {
+    const auto* current = stack.back();
+    stack.pop_back();
+    // Match the APC node by role first, then use descendant text to identify
+    // the specific control under test.
+    if (current->content_attributes().attribute_type() == attribute_type &&
+        SubtreeContainsTextSubstring(*current, substring)) {
       return current;
     }
     for (const auto& child : current->children_nodes()) {
@@ -288,6 +315,7 @@ class PageContentProtoProviderBrowserTest : public content::ContentBrowserTest {
     page_content_ = std::move(page_content);
     std::move(quit_closure).Run();
   }
+  bool has_page_content() const { return page_content_->has_value(); }
 
   const proto::AnnotatedPageContent& page_content() {
     return page_content_->value().proto;
@@ -373,8 +401,7 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest, BasicActionable) {
            GetActionableAIPageContentOptions());
 
   EXPECT_EQ(page_content().version(),
-            optimization_guide::proto::
-                ANNOTATED_PAGE_CONTENT_VERSION_ONLY_ACTIONABLE_ELEMENTS_1_0);
+            optimization_guide::proto::ANNOTATED_PAGE_CONTENT_VERSION_1_0);
   EXPECT_EQ(page_content().mode(),
             optimization_guide::proto::
                 ANNOTATED_PAGE_CONTENT_MODE_ACTIONABLE_ELEMENTS);
@@ -559,8 +586,7 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTestActionableElements,
                        AIPageContent) {
   LoadPage(https_server()->GetURL("/actionable_elements.html"));
   EXPECT_EQ(page_content().version(),
-            optimization_guide::proto::
-                ANNOTATED_PAGE_CONTENT_VERSION_ONLY_ACTIONABLE_ELEMENTS_1_0);
+            optimization_guide::proto::ANNOTATED_PAGE_CONTENT_VERSION_1_0);
   EXPECT_EQ(page_content().root_node().children_nodes().size(), 1);
   const auto& child = page_content().root_node().children_nodes().at(0);
   EXPECT_TRUE(child.content_attributes().has_interaction_info());
@@ -571,8 +597,7 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest, ForLabel) {
   LoadPage(https_server()->GetURL("/for_label.html"),
            GetActionableAIPageContentOptions());
   EXPECT_EQ(page_content().version(),
-            optimization_guide::proto::
-                ANNOTATED_PAGE_CONTENT_VERSION_ONLY_ACTIONABLE_ELEMENTS_1_0);
+            optimization_guide::proto::ANNOTATED_PAGE_CONTENT_VERSION_1_0);
 
   EXPECT_EQ(ActionableContentRootNode().children_nodes().size(), 2);
 
@@ -594,12 +619,49 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest, ForLabel) {
 }
 
 IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
+                       GeometryIncludesCssPosition) {
+  ASSERT_TRUE(content::NavigateToURL(web_contents(),
+                                     https_server()->GetURL("/simple.html")));
+  ASSERT_TRUE(content::ExecJs(
+      web_contents()->GetPrimaryMainFrame(),
+      "document.body.innerHTML = "
+      "'<button id=\"fixed\" "
+      "style=\"position: fixed; top: 0; left: 0\">Action</button>';"));
+
+  // Actionable mode populates geometry for interactive elements.
+  LoadData(GetActionableAIPageContentOptions());
+
+  const auto* button = FindFirstNodeWithAttributeType(
+      page_content().root_node(), proto::CONTENT_ATTRIBUTE_FORM_CONTROL);
+  ASSERT_TRUE(button);
+  ASSERT_TRUE(button->content_attributes().has_geometry());
+  // The browser-visible proto should preserve the renderer's computed value.
+  EXPECT_EQ(button->content_attributes().geometry().css_position(),
+            proto::CSS_POSITION_FIXED);
+}
+
+IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
+                       FrameDefaultLineHeight) {
+  ASSERT_TRUE(content::NavigateToURL(web_contents(),
+                                     https_server()->GetURL("/simple.html")));
+  ASSERT_TRUE(content::ExecJs(web_contents()->GetPrimaryMainFrame(),
+                              "document.documentElement.style.cssText = "
+                              "'font-size: 10px; line-height: 26px';"));
+
+  // Load through the browser provider so the test covers renderer extraction,
+  // Mojo transport, and Mojo-to-proto conversion together.
+  LoadData();
+
+  // This exact CSS value should survive the full frame-data provider path.
+  EXPECT_EQ(page_content().main_frame_data().default_line_height_px(), 26);
+}
+
+IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
                        ClickabilityReason) {
   LoadPage(https_server()->GetURL("/clickability_reason.html"),
            GetActionableAIPageContentOptions());
   EXPECT_EQ(page_content().version(),
-            optimization_guide::proto::
-                ANNOTATED_PAGE_CONTENT_VERSION_ONLY_ACTIONABLE_ELEMENTS_1_0);
+            optimization_guide::proto::ANNOTATED_PAGE_CONTENT_VERSION_1_0);
 
   const auto& button_node = ActionableContentRootNode().children_nodes()[0];
   ASSERT_TRUE(button_node.content_attributes().has_interaction_info());
@@ -610,7 +672,7 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
       testing::UnorderedElementsAre(
           optimization_guide::proto::CLICKABILITY_REASON_CLICKABLE_CONTROL,
           optimization_guide::proto::CLICKABILITY_REASON_CLICK_HANDLER,
-          optimization_guide::proto::CLICKABILITY_REASON_MOUSE_HOVER,
+          optimization_guide::proto::CLICKABILITY_REASON_MOUSE_OVER,
           optimization_guide::proto::CLICKABILITY_REASON_MOUSE_CLICK,
           optimization_guide::proto::CLICKABILITY_REASON_KEY_EVENTS,
           optimization_guide::proto::CLICKABILITY_REASON_EDITABLE,
@@ -633,6 +695,61 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
       collapsed.content_attributes().interaction_info().clickability_reasons(),
       testing::UnorderedElementsAre(
           optimization_guide::proto::CLICKABILITY_REASON_ARIA_EXPANDED_FALSE));
+
+  const auto& toggled = ActionableContentRootNode().children_nodes()[3];
+  ASSERT_TRUE(toggled.content_attributes().has_interaction_info());
+  EXPECT_THAT(
+      toggled.content_attributes().interaction_info().clickability_reasons(),
+      testing::Contains(
+          optimization_guide::proto::CLICKABILITY_REASON_ARIA_TOGGLE));
+
+  const auto& selectable = ActionableContentRootNode().children_nodes()[4];
+  ASSERT_TRUE(selectable.content_attributes().has_interaction_info());
+  EXPECT_THAT(
+      selectable.content_attributes().interaction_info().clickability_reasons(),
+      testing::Contains(
+          optimization_guide::proto::CLICKABILITY_REASON_ARIA_SELECTABLE));
+
+  // aria-checked should also be treated as a toggle signal so we cover both
+  // toggle-related ARIA attributes.
+  ASSERT_EQ(ActionableContentRootNode().children_nodes().size(), 10u);
+  const auto& aria_checked = ActionableContentRootNode().children_nodes()[5];
+  ASSERT_TRUE(aria_checked.content_attributes().has_interaction_info());
+  EXPECT_THAT(aria_checked.content_attributes()
+                  .interaction_info()
+                  .clickability_reasons(),
+              testing::Contains(
+                  optimization_guide::proto::CLICKABILITY_REASON_ARIA_TOGGLE));
+  const auto& focusable_only = ActionableContentRootNode().children_nodes()[6];
+  ASSERT_TRUE(focusable_only.content_attributes().has_interaction_info());
+  EXPECT_TRUE(
+      focusable_only.content_attributes().interaction_info().is_focusable());
+  EXPECT_FALSE(
+      focusable_only.content_attributes().interaction_info().is_tabbable());
+
+  const auto& tabbable = ActionableContentRootNode().children_nodes()[7];
+  ASSERT_TRUE(tabbable.content_attributes().has_interaction_info());
+  EXPECT_TRUE(tabbable.content_attributes().interaction_info().is_focusable());
+  EXPECT_TRUE(tabbable.content_attributes().interaction_info().is_tabbable());
+
+  const auto& activedescendant =
+      ActionableContentRootNode().children_nodes()[8];
+  ASSERT_TRUE(activedescendant.content_attributes().has_interaction_info());
+  EXPECT_TRUE(activedescendant.content_attributes()
+                  .interaction_info()
+                  .has_aria_activedescendant());
+
+  const auto& split_action = ActionableContentRootNode().children_nodes()[9];
+  ASSERT_TRUE(split_action.content_attributes().has_interaction_info());
+  ASSERT_EQ(split_action.content_attributes()
+                .interaction_info()
+                .aria_action_target_node_ids_size(),
+            1);
+  const auto& close_action = split_action.children_nodes()[1];
+  EXPECT_EQ(split_action.content_attributes()
+                .interaction_info()
+                .aria_action_target_node_ids(0),
+            close_action.content_attributes().common_ancestor_dom_node_id());
 }
 
 IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
@@ -640,8 +757,7 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
   LoadPage(https_server()->GetURL("/label_not_actionable.html"),
            GetActionableAIPageContentOptions());
   EXPECT_EQ(page_content().version(),
-            optimization_guide::proto::
-                ANNOTATED_PAGE_CONTENT_VERSION_ONLY_ACTIONABLE_ELEMENTS_1_0);
+            optimization_guide::proto::ANNOTATED_PAGE_CONTENT_VERSION_1_0);
 
   EXPECT_EQ(ActionableContentRootNode().children_nodes().size(), 2);
 
@@ -653,7 +769,14 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
           optimization_guide::proto::CLICKABILITY_REASON_CLICKABLE_CONTROL));
 
   const auto& label = ActionableContentRootNode().children_nodes()[1];
-  EXPECT_FALSE(label.content_attributes().has_interaction_info());
+  ASSERT_TRUE(label.content_attributes().has_interaction_info());
+  const auto& label_interaction = label.content_attributes().interaction_info();
+  EXPECT_TRUE(label_interaction.clickability_reasons().empty());
+  EXPECT_FALSE(label_interaction.is_disabled());
+  EXPECT_THAT(label_interaction.interaction_disabled_reasons(),
+              testing::UnorderedElementsAre(
+                  optimization_guide::proto::
+                      INTERACTION_DISABLED_REASON_POINTER_EVENTS_NONE));
   EXPECT_EQ(label.content_attributes().label_for_dom_node_id(),
             input.content_attributes().common_ancestor_dom_node_id());
 }
@@ -662,8 +785,7 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest, AriaRole) {
   LoadPage(https_server()->GetURL("/aria_role.html"),
            GetActionableAIPageContentOptions());
   EXPECT_EQ(page_content().version(),
-            optimization_guide::proto::
-                ANNOTATED_PAGE_CONTENT_VERSION_ONLY_ACTIONABLE_ELEMENTS_1_0);
+            optimization_guide::proto::ANNOTATED_PAGE_CONTENT_VERSION_1_0);
 
   EXPECT_EQ(ActionableContentRootNode().children_nodes().size(), 1);
   const auto& button = ActionableContentRootNode().children_nodes()[0];
@@ -686,6 +808,79 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest, ZOrder) {
                 .interaction_info()
                 .document_scoped_z_order(),
             1);
+}
+
+IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
+                       AnchoredOffscreenFixedPopupLosesInteractionInfo) {
+  // The page models a fixed bottom popup that stays rendered below the
+  // viewport until another control changes state.
+  LoadPage(https_server()->GetURL("/anchored_offscreen_fixed_popup.html"),
+           nullptr);
+
+  LoadData(GetActionableAIPageContentOptions());
+
+  const auto& root = ActionableContentRootNode();
+  const auto* trigger = FindFirstNodeWithAttributeTypeAndTextSubstring(
+      root, optimization_guide::proto::CONTENT_ATTRIBUTE_FORM_CONTROL,
+      "Choose size");
+  ASSERT_TRUE(trigger);
+  ASSERT_TRUE(trigger->content_attributes().has_interaction_info());
+
+  const auto* size_option = FindFirstNodeWithAttributeTypeAndTextSubstring(
+      root, optimization_guide::proto::CONTENT_ATTRIBUTE_FORM_CONTROL,
+      "Size 6.5");
+  ASSERT_TRUE(size_option);
+
+  // The hidden option still exists in the DOM, but APC should stop presenting
+  // it as directly actionable because scrolling cannot bring it on screen.
+  const auto& option_geometry = size_option->content_attributes().geometry();
+  // The popup can start exactly at the bottom edge of the viewport and still
+  // be offscreen because there is no overlap with the viewport rect.
+  EXPECT_GE(option_geometry.outer_bounding_box().y(),
+            page_content().viewport_geometry().height());
+  ASSERT_TRUE(size_option->content_attributes().has_interaction_info());
+  const auto& option_interaction =
+      size_option->content_attributes().interaction_info();
+  EXPECT_TRUE(option_interaction.clickability_reasons().empty());
+  EXPECT_THAT(option_interaction.interaction_disabled_reasons(),
+              testing::UnorderedElementsAre(
+                  optimization_guide::proto::
+                      INTERACTION_DISABLED_REASON_VISUALLY_UNREACHABLE));
+}
+
+IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
+                       AnchoredOffscreenAbsolutePopupLosesInteractionInfo) {
+  // The page models an absolute popup parked at left: -9999px where it cannot
+  // be reached by scrolling.
+  LoadPage(https_server()->GetURL("/anchored_offscreen_absolute_popup.html"),
+           nullptr);
+
+  LoadData(GetActionableAIPageContentOptions());
+
+  const auto& root = ActionableContentRootNode();
+  const auto* trigger = FindFirstNodeWithAttributeTypeAndTextSubstring(
+      root, optimization_guide::proto::CONTENT_ATTRIBUTE_FORM_CONTROL,
+      "Choose size");
+  ASSERT_TRUE(trigger);
+  ASSERT_TRUE(trigger->content_attributes().has_interaction_info());
+
+  const auto* size_option = FindFirstNodeWithAttributeTypeAndTextSubstring(
+      root, optimization_guide::proto::CONTENT_ATTRIBUTE_FORM_CONTROL,
+      "Size 6.5");
+  ASSERT_TRUE(size_option);
+
+  // The hidden option still exists in the DOM, but APC should stop presenting
+  // it as directly actionable because scrolling cannot bring it on screen.
+  const auto& option_geometry = size_option->content_attributes().geometry();
+  EXPECT_LT(option_geometry.outer_bounding_box().x(), 0);
+  ASSERT_TRUE(size_option->content_attributes().has_interaction_info());
+  const auto& option_interaction =
+      size_option->content_attributes().interaction_info();
+  EXPECT_TRUE(option_interaction.clickability_reasons().empty());
+  EXPECT_THAT(option_interaction.interaction_disabled_reasons(),
+              testing::UnorderedElementsAre(
+                  optimization_guide::proto::
+                      INTERACTION_DISABLED_REASON_VISUALLY_UNREACHABLE));
 }
 
 IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
@@ -722,9 +917,9 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
 
   ASSERT_TRUE(image_node.content_attributes().has_image_data());
   const auto& image_data = image_node.content_attributes().image_data();
-  // TODO(crbug.com/382558422): Propagate image source URLs, this should be
-  // a.com.
-  EXPECT_TRUE(image_data.security_origin().value().empty());
+  EXPECT_TRUE(image_data.security_origin().opaque());
+  EXPECT_FALSE(image_data.security_origin().value().empty());
+  EXPECT_TRUE(image_data.url().empty());
 }
 
 IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest, SVG) {
@@ -758,8 +953,120 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest, Video) {
   ASSERT_TRUE(video_node.content_attributes().has_video_data());
   EXPECT_EQ(video_node.content_attributes().attribute_type(),
             optimization_guide::proto::CONTENT_ATTRIBUTE_VIDEO);
+
+  GURL video_url = https_server()->GetURL("/video.mp4");
   EXPECT_EQ(video_node.content_attributes().video_data().url(),
-            https_server()->GetURL("/video.mp4").spec());
+            video_url.spec());
+  AssertValidOrigin(
+      video_node.content_attributes().video_data().security_origin(),
+      url::Origin::Create(video_url));
+}
+
+IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest, MathML) {
+  LoadPage(https_server()->GetURL("/mathml.html"));
+
+  // The visibility:hidden formula in mathml.html is omitted.
+  ASSERT_EQ(page_content().root_node().children_nodes_size(), 3);
+
+  // 1. MathML formula (fraction)
+  const auto& math_node = page_content().root_node().children_nodes(0);
+  ASSERT_TRUE(math_node.content_attributes().has_math_data());
+  EXPECT_EQ(math_node.content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_MATH);
+  EXPECT_EQ(math_node.content_attributes().math_data().stripped_mathml(),
+            "<math><mfrac><mrow><mi>x</mi></mrow><mrow><mi>y</mi><mo>+</mo><mn>"
+            "1</mn></mrow></mfrac></math>");
+  EXPECT_TRUE(math_node.content_attributes().math_data().is_block());
+
+  // Descendant text nodes are still emitted as children for backward
+  // compatibility.
+  ASSERT_EQ(math_node.children_nodes_size(), 4);
+  const auto& frac_child0 = math_node.children_nodes(0);
+  EXPECT_EQ(frac_child0.content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_TEXT);
+  EXPECT_EQ(frac_child0.content_attributes().text_data().text_content(),
+            "\xf0\x9d\x91\xa5");  // Mathematical italic small x (U+1D465)
+
+  const auto& frac_child1 = math_node.children_nodes(1);
+  EXPECT_EQ(frac_child1.content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_TEXT);
+  EXPECT_EQ(frac_child1.content_attributes().text_data().text_content(),
+            "\xf0\x9d\x91\xa6");  // Mathematical italic small y (U+1D466)
+
+  const auto& frac_child2 = math_node.children_nodes(2);
+  EXPECT_EQ(frac_child2.content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_TEXT);
+  EXPECT_EQ(frac_child2.content_attributes().text_data().text_content(), "+");
+
+  const auto& frac_child3 = math_node.children_nodes(3);
+  EXPECT_EQ(frac_child3.content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_TEXT);
+  EXPECT_EQ(frac_child3.content_attributes().text_data().text_content(), "1");
+
+  // 2. Standalone MathML Matrix
+  const auto& matrix_math = page_content().root_node().children_nodes(1);
+  ASSERT_TRUE(matrix_math.content_attributes().has_math_data());
+  EXPECT_EQ(matrix_math.content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_MATH);
+  EXPECT_EQ(matrix_math.content_attributes().math_data().stripped_mathml(),
+            "<math><mtable><mtr><mtd><mn>1</mn></mtd></mtr></mtable></math>");
+  EXPECT_FALSE(matrix_math.content_attributes().math_data().is_block());
+
+  // Descendant <mtable>/<mtr>/<mtd> elements also extract as standard table
+  // nodes.
+  ASSERT_EQ(matrix_math.children_nodes_size(), 1);
+  const auto& matrix_table = matrix_math.children_nodes(0);
+  EXPECT_EQ(matrix_table.content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_TABLE);
+  ASSERT_EQ(matrix_table.children_nodes_size(), 1);
+
+  const auto& matrix_row = matrix_table.children_nodes(0);
+  EXPECT_EQ(matrix_row.content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_TABLE_ROW);
+  ASSERT_EQ(matrix_row.children_nodes_size(), 1);
+
+  const auto& matrix_cell = matrix_row.children_nodes(0);
+  EXPECT_EQ(matrix_cell.content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_TABLE_CELL);
+  ASSERT_EQ(matrix_cell.children_nodes_size(), 1);
+
+  const auto& matrix_text = matrix_cell.children_nodes(0);
+  EXPECT_EQ(matrix_text.content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_TEXT);
+  EXPECT_EQ(matrix_text.content_attributes().text_data().text_content(), "1");
+
+  // 3. Formula wrapped in an anchor
+  const auto& anchor_node = page_content().root_node().children_nodes(2);
+  EXPECT_EQ(anchor_node.content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_ANCHOR);
+  EXPECT_EQ(anchor_node.content_attributes().anchor_data().url(),
+            "https://example.com/equation");
+  ASSERT_EQ(anchor_node.children_nodes_size(), 1);
+
+  const auto& linked_math = anchor_node.children_nodes(0);
+  ASSERT_TRUE(linked_math.content_attributes().has_math_data());
+  EXPECT_EQ(linked_math.content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_MATH);
+  EXPECT_EQ(linked_math.content_attributes().math_data().stripped_mathml(),
+            "<math><mrow><mi>z</mi><mo>=</mo><mn>0</mn></mrow></math>");
+  EXPECT_FALSE(linked_math.content_attributes().math_data().is_block());
+
+  ASSERT_EQ(linked_math.children_nodes_size(), 3);
+  const auto& linked_child0 = linked_math.children_nodes(0);
+  EXPECT_EQ(linked_child0.content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_TEXT);
+  EXPECT_EQ(linked_child0.content_attributes().text_data().text_content(),
+            "\xf0\x9d\x91\xa7");  // Mathematical italic small z (U+1D467)
+
+  const auto& linked_child1 = linked_math.children_nodes(1);
+  EXPECT_EQ(linked_child1.content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_TEXT);
+  EXPECT_EQ(linked_child1.content_attributes().text_data().text_content(), "=");
+
+  const auto& linked_child2 = linked_math.children_nodes(2);
+  EXPECT_EQ(linked_child2.content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_TEXT);
+  EXPECT_EQ(linked_child2.content_attributes().text_data().text_content(), "0");
 }
 
 namespace {
@@ -778,10 +1085,11 @@ std::string GetFilePathWithHostAndPortReplacement(
 
 IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
                        AIPageContentCrossOriginImage) {
+  GURL cross_origin_url = https_server()->GetURL("b.com", "/");
   // Add a "replace_text=" query param that the test server will use to replace
   // the string "REPLACE_WITH_HOST_AND_PORT" in the destination page.
   net::HostPortPair host_port_pair =
-      net::HostPortPair::FromURL(https_server()->GetURL("b.com", "/"));
+      net::HostPortPair::FromURL(cross_origin_url);
   std::string replacement_path = GetFilePathWithHostAndPortReplacement(
       "/cross_origin_image.html", host_port_pair);
 
@@ -792,9 +1100,71 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
 
   ASSERT_TRUE(image_node.content_attributes().has_image_data());
   const auto& image_data = image_node.content_attributes().image_data();
-  // TODO(crbug.com/382558422): Propagate image source URLs, this should be
-  // b.com.
-  EXPECT_TRUE(image_data.security_origin().value().empty());
+  AssertValidOrigin(image_data.security_origin(),
+                    url::Origin::Create(cross_origin_url));
+  EXPECT_EQ(image_data.url(),
+            https_server()->GetURL("b.com", "/image.gif").spec());
+}
+
+IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
+                       AIPageContentImageWithAboutBlank) {
+  ASSERT_TRUE(content::NavigateToURL(
+      web_contents(),
+      https_server()->GetURL("a.com", "/cross_origin_image.html")));
+
+  ASSERT_TRUE(content::ExecJs(web_contents(),
+                              "const img = document.getElementById('image');"
+                              "img.src = 'about:blank';"));
+
+  {
+    base::test::TestFuture<bool> future;
+    web_contents()
+        ->GetPrimaryMainFrame()
+        ->GetRenderWidgetHost()
+        ->InsertVisualStateCallback(future.GetCallback());
+    ASSERT_TRUE(future.Wait()) << "Timeout waiting for syncing with renderer";
+  }
+
+  LoadData();
+
+  ASSERT_EQ(page_content().root_node().children_nodes().size(), 1);
+  const auto& image_node = page_content().root_node().children_nodes().at(0);
+
+  ASSERT_TRUE(image_node.content_attributes().has_image_data());
+  const auto& image_data = image_node.content_attributes().image_data();
+  AssertValidOrigin(image_data.security_origin(),
+                    url::Origin::Create(https_server()->GetURL("a.com", "/")));
+  EXPECT_EQ(image_data.url(), "about:blank");
+}
+
+IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
+                       AIPageContentVideoWithAboutBlank) {
+  ASSERT_TRUE(content::NavigateToURL(
+      web_contents(), https_server()->GetURL("a.com", "/video.html")));
+
+  ASSERT_TRUE(content::ExecJs(web_contents(),
+                              "const video = document.querySelector('video');"
+                              "video.src = 'about:blank';"));
+
+  {
+    base::test::TestFuture<bool> future;
+    web_contents()
+        ->GetPrimaryMainFrame()
+        ->GetRenderWidgetHost()
+        ->InsertVisualStateCallback(future.GetCallback());
+    ASSERT_TRUE(future.Wait()) << "Timeout waiting for syncing with renderer";
+  }
+
+  LoadData();
+
+  ASSERT_EQ(page_content().root_node().children_nodes().size(), 1);
+  const auto& video_node = page_content().root_node().children_nodes().at(0);
+
+  ASSERT_TRUE(video_node.content_attributes().has_video_data());
+  const auto& video_data = video_node.content_attributes().video_data();
+  EXPECT_EQ(video_data.url(), "about:blank");
+  AssertValidOrigin(video_data.security_origin(),
+                    url::Origin::Create(https_server()->GetURL("a.com", "/")));
 }
 
 IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
@@ -840,6 +1210,31 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
   EXPECT_TRUE(iframe.content_attributes().is_ad_related());
 
   EXPECT_EQ(iframe.children_nodes().size(), 1);
+}
+
+// TODO(crbug.com/447642858): An end-to-end ad tagging test that uses the
+// subresource filter should be added.
+IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
+                       AIPageContentAdIframeExcluded) {
+  LoadPage(https_server()->GetURL("a.com", "/iframe_ad.html"));
+
+  // Mark the iframe as an ad frame.
+  ASSERT_TRUE(content::ExecJs(web_contents(), R"(
+                          const iframe = document.getElementById('iframe1');
+                          window.internals.setIsAdFrame(iframe.contentDocument);
+                        )"));
+
+  // Pre-check: Verify that without exclusion, the iframe content is included.
+  LoadData(GetAIPageContentOptions());
+  EXPECT_EQ(page_content().root_node().children_nodes().size(), 1u);
+
+  auto options = GetAIPageContentOptions();
+  options->non_salient_content_config =
+      blink::mojom::NonSalientContentConfig::New();
+  options->non_salient_content_config->exclude_ad_related = true;
+
+  LoadData(std::move(options));
+  EXPECT_THAT(page_content().root_node().children_nodes(), IsEmpty());
 }
 
 IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
@@ -1123,18 +1518,26 @@ class PageContentProtoProviderBrowserTestMultiProcess
     }
   }
 
- protected:
-  content::test::FencedFrameTestHelper fenced_frame_helper_;
-
  private:
   base::test::ScopedFeatureList feature_list_;
 };
 
-// TODO(crbug.com/438250758): Test is flaky.
 IN_PROC_BROWSER_TEST_P(PageContentProtoProviderBrowserTestMultiProcess,
-                       DISABLED_AIPageContentMultipleCrossSiteFrames) {
-  LoadPage(https_server()->GetURL("a.com", "/iframe_cross_site.html"),
-           GetActionableAIPageContentOptions());
+                       AIPageContentMultipleCrossSiteFrames) {
+  LoadPage(https_server()->GetURL("a.com", "/iframe_cross_site.html"), nullptr);
+
+  for (size_t i = 0; i < 2; ++i) {
+    auto* sub_frame = ChildFrameAt(web_contents()->GetPrimaryMainFrame(), i);
+    ASSERT_TRUE(sub_frame);
+
+    base::test::TestFuture<bool> future;
+    sub_frame->GetRenderWidgetHost()->InsertVisualStateCallback(
+        future.GetCallback());
+    ASSERT_TRUE(future.Wait())
+        << "Timeout waiting for subframe syncing with renderer";
+  }
+
+  LoadData(GetActionableAIPageContentOptions());
 
   const auto& root_node = ActionableContentRootNode();
   EXPECT_EQ(root_node.children_nodes().size(), 2);
@@ -1246,42 +1649,113 @@ IN_PROC_BROWSER_TEST_P(PageContentProtoProviderBrowserTestMultiProcess,
             cross_site_frame_geometry.outer_bounding_box().x());
 }
 
+IN_PROC_BROWSER_TEST_P(PageContentProtoProviderBrowserTestMultiProcess,
+                       AIPageContentAdIframeExcluded) {
+  LoadPage(https_server()->GetURL(
+      "a.com",
+      "/paragraph_iframe_partially_offscreen.html?domain=/cross-site/b.com/"));
+
+  content::RenderFrameHost* child_rfh =
+      ChildFrameAt(web_contents()->GetPrimaryMainFrame(), 0);
+
+  // Mark the iframe as an ad frame from its own process.
+  ASSERT_TRUE(
+      content::ExecJs(child_rfh, "window.internals.setIsAdFrame(document);"));
+
+  // Pre-check: Verify that without exclusion, the iframe content is included.
+  LoadData(GetAIPageContentOptions());
+  ASSERT_EQ(page_content().root_node().children_nodes().size(), 1u);
+  EXPECT_EQ(
+      page_content().root_node().children_nodes()[0].children_nodes().size(),
+      1u);
+
+  auto options = GetAIPageContentOptions();
+  options->non_salient_content_config =
+      blink::mojom::NonSalientContentConfig::New();
+  options->non_salient_content_config->exclude_ad_related = true;
+
+  LoadData(std::move(options));
+
+  // The iframe element itself is in the main frame, and it's not marked as
+  // ad-related in the main frame's process. Thus it's included.
+  // However, its content (the sub-document) is in its own process and is marked
+  // as an ad frame. It should be skipped by AIPageContentAgent in that process.
+  ASSERT_EQ(page_content().root_node().children_nodes().size(), 1u);
+  // The iframe should have no children because its content was skipped.
+  EXPECT_THAT(page_content().root_node().children_nodes()[0].children_nodes(),
+              IsEmpty());
+}
+
+IN_PROC_BROWSER_TEST_P(PageContentProtoProviderBrowserTestMultiProcess,
+                       CrossOriginIframeRootGeometry) {
+  LoadPage(https_server()->GetURL(
+      "a.com", "/open_popup_iframe.html?domain=/cross-site/b.com/"));
+
+  {
+    auto* sub_frame = ChildFrameAt(web_contents()->GetPrimaryMainFrame(), 0);
+    ASSERT_TRUE(sub_frame);
+
+    base::test::TestFuture<bool> future;
+    sub_frame->GetRenderWidgetHost()->InsertVisualStateCallback(
+        future.GetCallback());
+    ASSERT_TRUE(future.Wait())
+        << "Timeout waiting for subframe syncing with renderer";
+  }
+
+  LoadData(GetActionableAIPageContentOptions());
+
+  const auto& iframe_node = ActionableContentRootNode().children_nodes()[0];
+  const auto& geometry =
+      iframe_node.children_nodes()[0].content_attributes().geometry();
+  AssertRectsEqual(geometry.visible_bounding_box(),
+                   gfx::Rect(100, 100, 200, 300));
+  AssertRectsEqual(geometry.outer_bounding_box(),
+                   gfx::Rect(100, 100, 200, 300));
+}
+
 INSTANTIATE_TEST_SUITE_P(All,
                          PageContentProtoProviderBrowserTestMultiProcess,
                          testing::Bool());
 
-class PageContentProtoProviderBrowserTestFencedFrame
-    : public PageContentProtoProviderBrowserTest {
- protected:
-  content::test::FencedFrameTestHelper fenced_frame_helper_;
-};
+IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
+                       AIPageContentInnerWebContents) {
+  LoadPage(https_server()->GetURL("a.com", "/iframe.html"), nullptr);
 
-IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTestFencedFrame,
-                       AIPageContentFencedFrame) {
-  LoadPage(https_server()->GetURL("a.com", "/fenced_frame/basic.html"),
-           nullptr);
+  content::WebContents::CreateParams inner_params(
+      web_contents()->GetBrowserContext());
+  std::unique_ptr<content::WebContents> inner_wc =
+      content::WebContents::Create(inner_params);
 
-  const GURL fenced_frame_url =
-      https_server()->GetURL("b.com", "/fenced_frame/simple.html");
-  auto* fenced_frame_rfh = fenced_frame_helper_.CreateFencedFrame(
-      web_contents()->GetPrimaryMainFrame(), fenced_frame_url);
-  ASSERT_NE(nullptr, fenced_frame_rfh);
-  LoadData();
+  const GURL inner_url = https_server()->GetURL("b.com", "/simple.html");
+  content::NavigationController::LoadURLParams load_params(inner_url);
+  inner_wc->GetController().LoadURLWithParams(load_params);
+  EXPECT_TRUE(content::WaitForLoadStop(inner_wc.get()));
 
-  EXPECT_EQ(page_content().root_node().children_nodes().size(), 1);
+  content::WebContents* inner_wc_ptr = inner_wc.get();
 
-  const auto& b_frame = page_content().root_node().children_nodes()[0];
-  EXPECT_EQ(b_frame.content_attributes().attribute_type(),
-            optimization_guide::proto::CONTENT_ATTRIBUTE_IFRAME);
-  const auto& b_frame_data = b_frame.content_attributes().iframe_data();
-  AssertValidOrigin(b_frame_data.frame_data().security_origin(),
-                    fenced_frame_rfh->GetLastCommittedOrigin());
-  EXPECT_FALSE(b_frame.content_attributes().is_ad_related());
-  EXPECT_EQ(b_frame.children_nodes().size(), 1);
-  AssertHasText(b_frame.children_nodes()[0], "Non empty simple page\n\n");
-  const auto& b_geometry = b_frame.content_attributes().geometry();
-  AssertRectsEqual(b_geometry.outer_bounding_box(),
-                   b_geometry.visible_bounding_box());
+  content::RenderFrameHost* iframe_rfh =
+      content::ChildFrameAt(web_contents(), 0);
+  ASSERT_TRUE(iframe_rfh);
+
+  base::test::TestFuture<content::RenderFrameHost*> future;
+  iframe_rfh->PrepareForInnerWebContentsAttach(future.GetCallback());
+
+  content::RenderFrameHost* frame_to_attach_to = future.Get();
+  ASSERT_TRUE(frame_to_attach_to);
+
+  web_contents()->AttachInnerWebContents(std::move(inner_wc),
+                                         frame_to_attach_to,
+                                         /*is_full_page=*/false);
+
+  base::RunLoop run_loop2;
+  GetAIPageContent(
+      inner_wc_ptr, GetAIPageContentOptions(),
+      base::BindOnce(&PageContentProtoProviderBrowserTest::SetPageContent,
+                     base::Unretained(this), run_loop2.QuitClosure()));
+  run_loop2.Run();
+
+  EXPECT_TRUE(has_page_content());
+  AssertHasText(page_content().root_node(), "Non empty simple page\n\n");
 }
 
 IN_PROC_BROWSER_TEST_P(PageContentProtoProviderBrowserTestMultiProcess,
@@ -1317,20 +1791,14 @@ IN_PROC_BROWSER_TEST_P(PageContentProtoProviderBrowserTestMultiProcess,
 
 IN_PROC_BROWSER_TEST_P(PageContentProtoProviderBrowserTestMultiProcess,
                        AIPageContentFrameIdentifiersTheSame) {
-  LoadPage(https_server()->GetURL("a.com", "/fenced_frame/basic.html"),
-           nullptr);
+  LoadPage(https_server()->GetURL("a.com", "/iframe_same_site.html"), nullptr);
 
-  const GURL fenced_frame_url =
-      https_server()->GetURL("b.com", "/fenced_frame/simple.html");
-  auto* fenced_frame_rfh = fenced_frame_helper_.CreateFencedFrame(
-      web_contents()->GetPrimaryMainFrame(), fenced_frame_url);
-  ASSERT_NE(nullptr, fenced_frame_rfh);
   LoadData();
   auto document_identifiers_1 = document_identifiers();
   LoadData();
   auto document_identifiers_2 = document_identifiers();
-  EXPECT_EQ(2u, document_identifiers_1.size());
-  EXPECT_EQ(2u, document_identifiers_2.size());
+  EXPECT_EQ(3u, document_identifiers_1.size());
+  EXPECT_EQ(3u, document_identifiers_2.size());
   for (const auto& [document_identifier_key, doc_ptr] :
        document_identifiers_1) {
     EXPECT_NE(document_identifiers_2.end(),
@@ -1649,6 +2117,7 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTestScriptTools, Basic) {
   EXPECT_EQ(tool.input_schema(),
             "{\"type\":\"object\",\"properties\":{\"text\":{\"description\":"
             "\"Value to echo\",\"type\":\"string\"}},\"required\":[\"text\"]}");
+  EXPECT_FALSE(tool.has_output_schema());
   EXPECT_TRUE(tool.annotations().read_only());
 }
 
@@ -1682,6 +2151,24 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTestScriptTools,
   EXPECT_FALSE(tool.annotations().read_only());
 }
 
+IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTestScriptTools,
+                       OutputSchema) {
+  LoadPage(https_server()->GetURL("/script_tool_output_schema.html"));
+
+  const auto& frame_data = page_content().main_frame_data();
+  ASSERT_EQ(frame_data.script_tools().size(), 1u);
+
+  const auto& tool = frame_data.script_tools().at(0);
+  EXPECT_EQ(tool.name(), "echo");
+  EXPECT_EQ(tool.description(), "echo input");
+  EXPECT_EQ(tool.input_schema(),
+            "{\"type\":\"object\",\"properties\":{\"text\":{\"description\":"
+            "\"Value to echo\",\"type\":\"string\"}},\"required\":[\"text\"]}");
+  EXPECT_EQ(tool.output_schema(),
+            "{\"type\":\"object\",\"properties\":{\"text\":{\"description\":"
+            "\"Echoed value\",\"type\":\"string\"}},\"required\":[\"text\"]}");
+}
+
 class PageContentProtoProviderBrowserTestMediaData
     : public PageContentProtoProviderBrowserTest {
  public:
@@ -1708,8 +2195,7 @@ class PageContentProtoProviderBrowserTestMediaData
     metadata.artist = u"test artist";
     metadata.album = u"test album";
     metadata.source_title = base::ASCIIToUTF16(base::StringPrintf(
-        "%s:%u", https_server()->GetIPLiteralString().c_str(),
-        https_server()->port()));
+        "%s:%u", https_server()->GetIPLiteralString(), https_server()->port()));
     return metadata;
   }
 
@@ -1959,8 +2445,7 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
   // <body>
 
   EXPECT_EQ(page_content().version(),
-            optimization_guide::proto::
-                ANNOTATED_PAGE_CONTENT_VERSION_ONLY_ACTIONABLE_ELEMENTS_1_0);
+            optimization_guide::proto::ANNOTATED_PAGE_CONTENT_VERSION_1_0);
 
   EXPECT_EQ(ActionableContentRootNode().children_nodes().size(), 1);
   const auto& section = ActionableContentRootNode().children_nodes()[0];
@@ -2120,8 +2605,7 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest, DisabledButton) {
   LoadPage(https_server()->GetURL("/disabled_button.html"),
            GetActionableAIPageContentOptions());
   EXPECT_EQ(page_content().version(),
-            optimization_guide::proto::
-                ANNOTATED_PAGE_CONTENT_VERSION_ONLY_ACTIONABLE_ELEMENTS_1_0);
+            optimization_guide::proto::ANNOTATED_PAGE_CONTENT_VERSION_1_0);
 
   EXPECT_EQ(ActionableContentRootNode().children_nodes().size(), 1);
   const auto& button = ActionableContentRootNode().children_nodes()[0];
@@ -2140,15 +2624,17 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
   LoadPage(https_server()->GetURL("/aria_disabled_button.html"),
            GetActionableAIPageContentOptions());
   EXPECT_EQ(page_content().version(),
-            optimization_guide::proto::
-                ANNOTATED_PAGE_CONTENT_VERSION_ONLY_ACTIONABLE_ELEMENTS_1_0);
+            optimization_guide::proto::ANNOTATED_PAGE_CONTENT_VERSION_1_0);
 
   EXPECT_EQ(ActionableContentRootNode().children_nodes().size(), 1);
   const auto& button = ActionableContentRootNode().children_nodes()[0];
   ASSERT_TRUE(button.content_attributes().has_interaction_info());
   const auto& interaction_info = button.content_attributes().interaction_info();
-  EXPECT_TRUE(interaction_info.clickability_reasons().empty());
-  EXPECT_TRUE(interaction_info.is_disabled());
+  EXPECT_THAT(
+      interaction_info.clickability_reasons(),
+      testing::UnorderedElementsAre(
+          optimization_guide::proto::CLICKABILITY_REASON_CLICKABLE_CONTROL));
+  EXPECT_FALSE(interaction_info.is_disabled());
   EXPECT_THAT(interaction_info.interaction_disabled_reasons(),
               testing::UnorderedElementsAre(
                   optimization_guide::proto::
@@ -2160,8 +2646,7 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
   LoadPage(https_server()->GetURL("/cursor_not_allowed_button.html"),
            GetActionableAIPageContentOptions());
   EXPECT_EQ(page_content().version(),
-            optimization_guide::proto::
-                ANNOTATED_PAGE_CONTENT_VERSION_ONLY_ACTIONABLE_ELEMENTS_1_0);
+            optimization_guide::proto::ANNOTATED_PAGE_CONTENT_VERSION_1_0);
 
   EXPECT_EQ(ActionableContentRootNode().children_nodes().size(), 1);
   const auto& button = ActionableContentRootNode().children_nodes()[0];
@@ -2667,6 +3152,8 @@ IN_PROC_BROWSER_TEST_P(PageContentProtoProviderMainFrameTimeoutBrowserTest,
   LoadPage(https_server()->GetURL("a.com", "/simple.html"),
            /*options=*/nullptr);
 
+  base::HistogramTester histogram_tester;
+
   // Make the main frame non-responsive.
   NoResponseAIPageContentAgent no_response_agent(
       web_contents()->GetPrimaryMainFrame());
@@ -2683,7 +3170,384 @@ IN_PROC_BROWSER_TEST_P(PageContentProtoProviderMainFrameTimeoutBrowserTest,
 
   // The APC should have timed out.
   EXPECT_TRUE(loading_run_loop.AnyQuitCalled());
+  histogram_tester.ExpectUniqueSample(
+      kAIPageContentExtractionStatusHistogram,
+      AIPageContentExtractionStatus::kMainFrameTimeout, 1);
 }
+
+// Regression test for crbug.com/497815610.
+IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
+                       AIPageContentDisplayLockedIframe) {
+  ASSERT_TRUE(content::NavigateToURL(web_contents(),
+                                     https_server()->GetURL("/simple.html")));
+  ASSERT_TRUE(content::ExecJs(
+      web_contents()->GetPrimaryMainFrame(),
+      "document.body.innerHTML = '<iframe style=\"content-visibility: hidden\" "
+      "srcdoc=\"<div>hidden iframe text</div>\"></iframe>';"));
+
+  // Ensure visuals are updated.
+  {
+    base::test::TestFuture<bool> future;
+    web_contents()
+        ->GetPrimaryMainFrame()
+        ->GetRenderWidgetHost()
+        ->InsertVisualStateCallback(future.GetCallback());
+    ASSERT_TRUE(future.Wait());
+  }
+
+  LoadData(GetActionableAIPageContentOptions());
+
+  const auto& root_node = ActionableContentRootNode();
+  ASSERT_EQ(root_node.children_nodes().size(), 1u);
+
+  const auto& iframe = root_node.children_nodes()[0];
+  EXPECT_EQ(iframe.content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_IFRAME);
+
+  const auto& iframe_data = iframe.content_attributes().iframe_data();
+  EXPECT_TRUE(iframe_data.has_frame_data());
+  // The renderer still sends minimal frame data when display lock blocks the
+  // iframe subtree, and browser conversion requires a positive line height.
+  EXPECT_GT(iframe_data.frame_data().default_line_height_px(), 0);
+
+  // Children should be empty due to display lock blocking traversal.
+  EXPECT_EQ(iframe.children_nodes().size(), 0);
+}
+
+// Tests that iframes inside a display-locked ancestor are omitted.
+IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
+                       AIPageContentDisplayLockedAncestorOfIframe) {
+  ASSERT_TRUE(content::NavigateToURL(web_contents(),
+                                     https_server()->GetURL("/simple.html")));
+  ASSERT_TRUE(content::ExecJs(
+      web_contents()->GetPrimaryMainFrame(),
+      "document.body.innerHTML = '<div style=\"content-visibility: hidden\">"
+      "<iframe srcdoc=\"<div>hidden iframe text</div>\"></iframe></div>';"));
+
+  // Ensure visuals are updated.
+  {
+    base::test::TestFuture<bool> future;
+    web_contents()
+        ->GetPrimaryMainFrame()
+        ->GetRenderWidgetHost()
+        ->InsertVisualStateCallback(future.GetCallback());
+    ASSERT_TRUE(future.Wait());
+  }
+
+  LoadData(GetActionableAIPageContentOptions());
+
+  const auto& root_node = ActionableContentRootNode();
+  // The div itself is included because visibility is visible.
+  ASSERT_EQ(root_node.children_nodes().size(), 1u);
+
+  const auto& div = root_node.children_nodes()[0];
+  EXPECT_EQ(div.content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_CONTAINER);
+  // The div should have no children because it is display-locked and returns
+  // early in WalkChildren.
+  EXPECT_EQ(div.children_nodes().size(), 0);
+}
+
+IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
+                       LocalIframeRootGeometry) {
+  LoadPage(https_server()->GetURL("a.com", "/open_popup_iframe.html"),
+           GetActionableAIPageContentOptions());
+
+  const auto& iframe_node = ActionableContentRootNode().children_nodes()[0];
+  const auto& geometry =
+      iframe_node.children_nodes()[0].content_attributes().geometry();
+  AssertRectsEqual(geometry.visible_bounding_box(),
+                   gfx::Rect(100, 100, 200, 300));
+  AssertRectsEqual(geometry.outer_bounding_box(),
+                   gfx::Rect(100, 100, 200, 300));
+}
+
+class PageContentProtoProviderBrowserTestNoTimeouts
+    : public PageContentProtoProviderBrowserTest {
+ public:
+  PageContentProtoProviderBrowserTestNoTimeouts() {
+    // Disable timeouts so these tests only pass when APC handles the lost
+    // renderer response. A timeout would mask the fallback path under test.
+    feature_list_.InitWithFeatures(
+        /* enabled_features= */ {},
+        /* disabled_features= */ {
+            features::kGetAIPageContentMainFrameTimeoutEnabled,
+            features::kGetAIPageContentSubframeTimeoutEnabled});
+  }
+
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    PageContentProtoProviderBrowserTest::SetUpCommandLine(command_line);
+    content::IsolateAllSitesForTesting(command_line);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTestNoTimeouts,
+                       MainFrameMojoDisconnect) {
+  LoadPage(https_server()->GetURL("/simple.html"), /*options=*/nullptr);
+
+  base::HistogramTester histogram_tester;
+
+  // Hold the main-frame APC response so the request is still pending when the
+  // pipe closes.
+  NoResponseAIPageContentAgent no_response_agent(
+      web_contents()->GetPrimaryMainFrame());
+
+  base::RunLoop loading_run_loop;
+  LoadData(GetActionableAIPageContentOptions(), loading_run_loop.QuitClosure());
+
+  // Drop the response after the browser has installed its default callback.
+  no_response_agent.WaitForRequest();
+  no_response_agent.Disconnect();
+
+  // Closing the pipe runs the wrapped Mojo callback with nullptr, then the
+  // browser-side GetAIPageContent callback reports main-frame failure.
+  loading_run_loop.Run();
+
+  // A missing main-frame APC response makes the whole extraction fail.
+  EXPECT_FALSE(has_page_content());
+  histogram_tester.ExpectUniqueSample(
+      kAIPageContentExtractionStatusHistogram,
+      AIPageContentExtractionStatus::
+          kMainFrameEmptyOrDisconnectedRendererResponse,
+      1);
+}
+
+IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
+                       ExtractionStatusSuccessAndMainFrameNotLive) {
+  base::HistogramTester histogram_tester;
+  LoadPage(https_server()->GetURL("/simple.html"));
+  histogram_tester.ExpectUniqueSample(
+      kAIPageContentExtractionStatusHistogram,
+      AIPageContentExtractionStatus::kSuccess, 1);
+
+  content::RenderProcessHost* child_process =
+      web_contents()->GetPrimaryMainFrame()->GetProcess();
+  content::RenderProcessHostWatcher crash_observer(
+      child_process, content::RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
+  ASSERT_TRUE(child_process->Shutdown(0));
+  crash_observer.Wait();
+
+  base::test::TestFuture<AIPageContentResultOrError> future;
+  GetAIPageContent(web_contents(), GetAIPageContentOptions(),
+                   future.GetCallback());
+  ASSERT_TRUE(future.Wait());
+  ASSERT_FALSE(future.Get().has_value());
+  EXPECT_EQ(future.Get().error().status,
+            AIPageContentExtractionStatus::kMainFrameNotLive);
+  histogram_tester.ExpectBucketCount(
+      kAIPageContentExtractionStatusHistogram,
+      AIPageContentExtractionStatus::kMainFrameNotLive, 1);
+  histogram_tester.ExpectTotalCount(kAIPageContentExtractionStatusHistogram, 2);
+}
+
+IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTestNoTimeouts,
+                       MainFrameRendererCrashWithPendingRequest) {
+  LoadPage(https_server()->GetURL("/simple.html"), /*options=*/nullptr);
+
+  content::RenderFrameHost* main_frame = web_contents()->GetPrimaryMainFrame();
+  content::RenderProcessHost* child_process = main_frame->GetProcess();
+
+  // The title is the browser-side signal that the renderer's spin task started.
+  content::TitleWatcher title_watcher(web_contents(), u"BLOCKED");
+  content::ExecuteScriptAsync(main_frame, R"JS(
+    setTimeout(() => {
+      document.title = 'BLOCKED';
+
+      // Keep the renderer from reading the APC Mojo request. This makes the
+      // browser observe renderer shutdown, not a real APC response.
+      while (true) {}
+    }, 0);
+  )JS");
+  EXPECT_EQ(u"BLOCKED", title_watcher.WaitAndGetTitle());
+
+  base::RunLoop loading_run_loop;
+  LoadData(GetActionableAIPageContentOptions(), loading_run_loop.QuitClosure());
+
+  // The request has been posted to the renderer. Forcing the blocked process to
+  // exit should close the Mojo pipe and invoke APC's default failure callback.
+  content::RenderProcessHostWatcher crash_observer(
+      child_process, content::RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
+  ASSERT_TRUE(child_process->Shutdown(0));
+  crash_observer.Wait();
+
+  // Renderer exit closes the pipe. The wrapped Mojo callback runs with nullptr,
+  // then the browser-side GetAIPageContent callback reports main-frame failure.
+  loading_run_loop.Run();
+
+  // A crashed main renderer makes the whole extraction fail.
+  EXPECT_FALSE(has_page_content());
+}
+
+IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTestNoTimeouts,
+                       SubframeMojoDisconnect) {
+  LoadPage(https_server()->GetURL("/iframe_cross_site.html"),
+           /*options=*/nullptr);
+
+  // Hold the second child frame so the first child can still return content.
+  content::RenderFrameHost* child_frame_2 =
+      ChildFrameAt(web_contents()->GetPrimaryMainFrame(), 1);
+  ASSERT_TRUE(child_frame_2);
+  NoResponseAIPageContentAgent no_response_agent(child_frame_2);
+
+  base::RunLoop loading_run_loop;
+  LoadData(GetActionableAIPageContentOptions(), loading_run_loop.QuitClosure());
+
+  // Drop only the second child response, matching an OOPIF pipe disconnect.
+  no_response_agent.WaitForRequest();
+  no_response_agent.Disconnect();
+  loading_run_loop.Run();
+
+  // The main frame still returns content; only the lost child frame is
+  // represented with default iframe data.
+  EXPECT_TRUE(has_page_content());
+
+  const auto& root_node = ActionableContentRootNode();
+  EXPECT_EQ(root_node.children_nodes().size(), 2);
+
+  const auto& b_frame = root_node.children_nodes()[0];
+  EXPECT_EQ(b_frame.content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_IFRAME);
+  const auto& b_frame_data = b_frame.content_attributes().iframe_data();
+  AssertValidOrigin(b_frame_data.frame_data().security_origin(),
+                    ChildFrameAt(web_contents()->GetPrimaryMainFrame(), 0)
+                        ->GetLastCommittedOrigin());
+  EXPECT_FALSE(b_frame.content_attributes().is_ad_related());
+
+  const auto& c_frame = root_node.children_nodes()[1];
+  EXPECT_EQ(c_frame.content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_IFRAME);
+
+  // We didn't wait for the frame to respond, so the iframe data is defaulted.
+  const auto& c_frame_data = c_frame.content_attributes().iframe_data();
+  EXPECT_FALSE(c_frame_data.frame_data().has_security_origin());
+  EXPECT_EQ(c_frame.children_nodes_size(), 0);
+  EXPECT_FALSE(c_frame.content_attributes().is_ad_related());
+}
+
+IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
+                       DuplicationMetrics) {
+  base::HistogramTester tester;
+
+  LoadPage(https_server()->GetURL("a.com", "/simple.html"), nullptr);
+
+  constexpr char kConcurrencyMetric[] =
+      "OptimizationGuide.AIPageContent.ExtractionConcurrency";
+  constexpr char kActiveCountMetric[] =
+      "OptimizationGuide.AIPageContent.ActiveRequestCount";
+  constexpr char kTimeSinceLastMetric[] =
+      "OptimizationGuide.AIPageContent.TimeSinceLastExtraction";
+
+  // 1. Verify kNoActiveExtraction and 0 active count on first request
+  {
+    base::test::TestFuture<AIPageContentResultOrError> future;
+    GetAIPageContent(web_contents(), GetAIPageContentOptions(),
+                     future.GetCallback());
+    EXPECT_TRUE(future.Wait());
+    tester.ExpectUniqueSample(kConcurrencyMetric, 0,
+                              1);  // kNoActiveExtraction = 0
+    tester.ExpectUniqueSample(kActiveCountMetric, 0, 1);
+  }
+
+  // 2. Verify TimeSinceLastExtraction on subsequent request
+  {
+    base::test::TestFuture<AIPageContentResultOrError> future;
+    GetAIPageContent(web_contents(), GetAIPageContentOptions(),
+                     future.GetCallback());
+    EXPECT_TRUE(future.Wait());
+    tester.ExpectTotalCount(kTimeSinceLastMetric, 1);
+  }
+
+  // 3. Verify concurrency detection on simultaneous requests
+  {
+    base::test::TestFuture<AIPageContentResultOrError> future1;
+    base::test::TestFuture<AIPageContentResultOrError> future2;
+    GetAIPageContent(web_contents(), GetAIPageContentOptions(),
+                     future1.GetCallback());
+    GetAIPageContent(web_contents(), GetAIPageContentOptions(),
+                     future2.GetCallback());
+    EXPECT_TRUE(future1.Wait());
+    EXPECT_TRUE(future2.Wait());
+
+    // Expect overall 4 extractions:
+    // - 1st: kNoActiveExtraction (Active count = 0)
+    // - 2nd: kNoActiveExtraction (Active count = 0)
+    // - 3rd (from parallel): kNoActiveExtraction (Active count = 0)
+    // - 4th (from parallel): kActiveExtractionWithMatchingOptions (Active count
+    // = 1)
+    tester.ExpectBucketCount(kConcurrencyMetric, 0,
+                             3);  // kNoActiveExtraction = 0
+    tester.ExpectBucketCount(kConcurrencyMetric, 1,
+                             1);  // kActiveExtractionWithMatchingOptions = 1
+    tester.ExpectBucketCount(kActiveCountMetric, 0, 3);
+    tester.ExpectBucketCount(kActiveCountMetric, 1, 1);
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest, NavigationMetrics) {
+  base::HistogramTester tester;
+  // Disable BackForwardCache so that the Page object is destroyed when
+  // navigating away, which immediately flushes destructor-based metrics
+  // like `ExtractionsPerPage`.
+  content::DisableBackForwardCacheForTesting(
+      web_contents(), content::BackForwardCache::TEST_REQUIRES_NO_CACHING);
+
+  constexpr char kBetweenNavsMetric[] =
+      "OptimizationGuide.AIPageContent.ExtractionsBetweenNavigations";
+  constexpr char kPerPageMetric[] =
+      "OptimizationGuide.AIPageContent.ExtractionsPerPage";
+
+  // LoadPage automatically triggers 1 extraction.
+  LoadPage(https_server()->GetURL("a.com", "/simple.html"));
+
+  // Same-document navigation flushes the first segment (1 extraction).
+  GURL same_doc_url = https_server()->GetURL("a.com", "/simple.html#hash");
+  content::NavigateToURLBlockUntilNavigationsComplete(web_contents(),
+                                                      same_doc_url, 1);
+  tester.ExpectUniqueSample(kBetweenNavsMetric, 1, 1);
+
+  // Run 2 more extractions in this new same-doc segment.
+  LoadData();
+  LoadData();
+
+  // Cross-document navigation destroys the Page, flushing:
+  // 1. The remaining segment metric (2 extractions).
+  // 2. The total cumulative page extractions (3 extractions).
+  LoadPage(https_server()->GetURL("a.com", "/relative_path.html"), nullptr);
+
+  tester.ExpectBucketCount(kBetweenNavsMetric, 1, 1);
+  tester.ExpectBucketCount(kBetweenNavsMetric, 2, 1);
+  tester.ExpectTotalCount(kBetweenNavsMetric, 2);
+
+  tester.ExpectUniqueSample(kPerPageMetric, 3, 1);
+}
+
+// Popups may be rendered as native OS-level widgets on Android and Apple OSs.
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_APPLE)
+IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
+                       HiddenPopupsIgnored) {
+  LoadPage(https_server()->GetURL("/open_popup.html"));
+
+  content::ShowPopupWidgetWaiter new_popup_waiter(
+      web_contents(), web_contents()->GetPrimaryMainFrame());
+  ASSERT_TRUE(content::ExecJs(
+      web_contents(), "document.getElementById('select_input').showPicker();"));
+  new_popup_waiter.Wait();
+
+  // Verify initially that the popup is detected since it's showing.
+  LoadData(GetActionableAIPageContentOptions());
+  ASSERT_TRUE(page_content().has_popup_window());
+
+  // Hide the web contents to simulate hiding the popup and verify it is no
+  // longer verified/allowed as a popup.
+  web_contents()->WasHidden();
+
+  LoadData(GetActionableAIPageContentOptions());
+  EXPECT_FALSE(page_content().has_popup_window());
+}
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_APPLE)
 
 }  // namespace
 

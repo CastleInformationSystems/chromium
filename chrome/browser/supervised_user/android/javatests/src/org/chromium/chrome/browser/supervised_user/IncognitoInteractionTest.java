@@ -18,11 +18,9 @@ import org.junit.runner.RunWith;
 
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.CallbackHelper;
-import org.chromium.base.test.util.CommandLineFlags;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.profiles.Profile;
-import org.chromium.chrome.browser.tab.EmptyTabObserver;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.tab.TabObserver;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
@@ -35,7 +33,6 @@ import org.chromium.content_public.browser.LoadUrlParams;
 
 /** Verifies incognito tab related journeys for various types of supervised profiles. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 public class IncognitoInteractionTest {
     public FreshCtaTransitTestRule mActivityTestRule =
             ChromeTransitTestRules.freshChromeTabbedActivityRule();
@@ -49,7 +46,7 @@ public class IncognitoInteractionTest {
     private RegularNewTabPageStation mNtp;
 
     /** Waits until the Incognito Tab is closed. */
-    private static class TabClosedWaiter extends EmptyTabObserver {
+    private static class TabClosedWaiter implements TabObserver {
         private final CallbackHelper mCallbackHelper;
 
         public TabClosedWaiter() {

@@ -7,7 +7,7 @@ package org.chromium.chrome.browser.gesturenav;
 import static org.chromium.build.NullUtil.assertNonNull;
 import static org.chromium.build.NullUtil.assumeNonNull;
 import static org.chromium.chrome.browser.gesturenav.GestureNavigationProperties.ACTION;
-import static org.chromium.chrome.browser.gesturenav.GestureNavigationProperties.ALLOW_NAV;
+import static org.chromium.chrome.browser.gesturenav.GestureNavigationProperties.ACTIVATION_STATUS;
 import static org.chromium.chrome.browser.gesturenav.GestureNavigationProperties.BUBBLE_OFFSET;
 import static org.chromium.chrome.browser.gesturenav.GestureNavigationProperties.CLOSE_INDICATOR;
 import static org.chromium.chrome.browser.gesturenav.GestureNavigationProperties.DIRECTION;
@@ -34,12 +34,13 @@ import org.chromium.cc.input.BrowserControlsState;
 import org.chromium.chrome.browser.back_press.BackPressMetrics;
 import org.chromium.chrome.browser.gesturenav.BackActionDelegate.ActionType;
 import org.chromium.chrome.browser.gesturenav.NavigationBubble.CloseTarget;
-import org.chromium.chrome.browser.tab.EmptyTabObserver;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabBrowserControlsConstraintsHelper;
 import org.chromium.chrome.browser.tab.TabObserver;
 import org.chromium.components.browser_ui.widget.TouchEventObserver;
+import org.chromium.content_public.browser.BackForwardTransitionAnimationManager;
 import org.chromium.content_public.browser.NavigationHandle;
+import org.chromium.ui.OverscrollActivationStatus;
 import org.chromium.ui.base.BackGestureEventSwipeEdge;
 import org.chromium.ui.base.LocalizationUtils;
 import org.chromium.ui.modelutil.PropertyModel;
@@ -83,14 +84,6 @@ class NavigationHandler implements TouchEventObserver {
         int RESET_BUBBLE = 3;
     }
 
-    @IntDef({GestureEndState.INVOKE, GestureEndState.CANCEL, GestureEndState.RESET})
-    @Retention(RetentionPolicy.SOURCE)
-    @interface GestureEndState {
-        int INVOKE = 1;
-        int CANCEL = 2;
-        int RESET = 3;
-    }
-
     @IntDef({
         TriggerUiCallSource.NO_TRIGGER,
         TriggerUiCallSource.ON_SCROLL,
@@ -104,15 +97,23 @@ class NavigationHandler implements TouchEventObserver {
     }
 
     private final ViewGroup mParentView;
-    private final Context mContext;
     private final Handler mHandler = new Handler();
 
     private GestureDetector mDetector;
     private final View.OnAttachStateChangeListener mAttachStateListener;
+    private final View.OnLayoutChangeListener mLayoutChangeListener;
     private final BackActionDelegate mBackActionDelegate;
     private @Nullable TabOnBackGestureHandler mTabOnBackGestureHandler;
     private @Nullable Tab mTab;
     private final Supplier<Boolean> mWillNavigateSupplier;
+
+    // The width/height of the parent view when gesture navigation gets started (onDown).
+    // These values are used to cancel the navigation if the view size changes.
+    private int mDownWidth;
+    private int mDownHeight;
+
+    private int mLeftSideUiWidth;
+    private int mRightSideUiWidth;
 
     private @GestureState int mState;
 
@@ -129,7 +130,7 @@ class NavigationHandler implements TouchEventObserver {
     private boolean mBackGestureForTabHistoryInProgress;
     private boolean mStartNavDuringOngoingGesture;
     private final TabObserver mTabObserver =
-            new EmptyTabObserver() {
+            new TabObserver() {
                 @Override
                 public void onDidStartNavigationInPrimaryMainFrame(
                         Tab tab, NavigationHandle navigationHandle) {
@@ -161,7 +162,7 @@ class NavigationHandler implements TouchEventObserver {
             Supplier<Boolean> supplier) {
         mModel = model;
         mParentView = parentView;
-        mContext = parentView.getContext();
+        Context context = parentView.getContext();
         mBackActionDelegate = backActionDelegate;
         mWillNavigateSupplier = supplier;
         mState = GestureState.NONE;
@@ -169,7 +170,7 @@ class NavigationHandler implements TouchEventObserver {
         mTriggerUiCallSource = TriggerUiCallSource.NO_TRIGGER;
 
         mEdgeWidthPx = EDGE_WIDTH_DP * parentView.getResources().getDisplayMetrics().density;
-        mDetector = new GestureDetector(mContext, new SideNavGestureListener());
+        mDetector = new GestureDetector(context, new SideNavGestureListener());
         mAttachStateListener =
                 new View.OnAttachStateChangeListener() {
                     @Override
@@ -181,14 +182,29 @@ class NavigationHandler implements TouchEventObserver {
                     }
                 };
         parentView.addOnAttachStateChangeListener(mAttachStateListener);
+        mLayoutChangeListener =
+                (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                    if ((right - left) != (oldRight - oldLeft)
+                            || (bottom - top) != (oldBottom - oldTop)) {
+                        if (mState != GestureState.NONE) {
+                            if (isActive()) reset();
+                            mState = GestureState.NONE;
+                        }
+                    }
+                };
+        parentView.addOnLayoutChangeListener(mLayoutChangeListener);
         mIncorrectEdgeSwipeCount = 0;
     }
 
     void setTab(@Nullable Tab tab) {
         if (mTab != null) mTab.removeObserver(mTabObserver);
-        if (GestureNavigationUtils.shouldAnimateBackForwardTransitions()) {
-            onGestureEnd(GestureEndState.RESET);
+        if (BackForwardTransitionAnimationManager.shouldAnimateBackForwardTransitions()) {
+            onGestureEnd(OverscrollActivationStatus.RESET);
         } else {
+            // No mTabOnBackGestureHandler to cancel here: it is only created under
+            // GestureNavigationUtils#allowTransition, whose first condition is
+            // shouldAnimateBackForwardTransitions(), and that value is constant for
+            // the lifetime of the process.
             mBackGestureForTabHistoryInProgress = false;
         }
         mTab = tab;
@@ -208,7 +224,9 @@ class NavigationHandler implements TouchEventObserver {
         assert e != null : "The motion event in NavigationHandler shouldn't be null!";
         if (e == null || !shouldProcessTouchEvents()) return false;
         mDetector.onTouchEvent(e);
-        if (e.getAction() == MotionEvent.ACTION_UP) release(true);
+        if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) {
+            release(e.getAction() == MotionEvent.ACTION_UP);
+        }
         return false;
     }
 
@@ -220,6 +238,22 @@ class NavigationHandler implements TouchEventObserver {
      * @see GestureDetector#SimpleOnGestureListener#onDown(MotionEvent)
      */
     public boolean onDown() {
+        if (!isStopped()) {
+            // The previous gesture was never released. This happens on the web page
+            // overscroll path, where SwipeRefreshHandler#start calls startGesture()
+            // (i.e. this method) and triggerUi() again for the next swipe without a
+            // release() in between, e.g. when the RenderWidgetHostView that owns
+            // OverscrollRefresh is replaced mid-gesture. End the previous gesture
+            // here, so that the state triggerUi() is about to overwrite
+            // (mInitiatingEdge, mPullOffsetX and mTabOnBackGestureHandler) does not
+            // outlive it: pull() would otherwise keep driving the previous native
+            // gesture with the new edge, which is crbug.com/530682179.
+            onGestureEnd(OverscrollActivationStatus.RESET);
+        }
+        mDownWidth = mParentView.getWidth();
+        mDownHeight = mParentView.getHeight();
+        mTriggerUiCallSource = TriggerUiCallSource.NO_TRIGGER;
+        mPullOffsetX = 0.f;
         mState = GestureState.STARTED;
         return true;
     }
@@ -237,6 +271,11 @@ class NavigationHandler implements TouchEventObserver {
     boolean onScroll(float startX, float distanceX, float distanceY, float endX, float endY) {
         // onScroll needs handling only after the state moves away from |NONE|.
         if (mState == GestureState.NONE || !isValidState()) return true;
+        if (isResizing()) {
+            if (isActive()) reset();
+            mState = GestureState.NONE;
+            return true;
+        }
 
         if (mState == GestureState.STARTED) {
             if (shouldTriggerUi(startX, distanceX, distanceY)) {
@@ -252,14 +291,27 @@ class NavigationHandler implements TouchEventObserver {
         return true;
     }
 
+    private boolean isResizing() {
+        return mDownWidth != 0
+                && mDownHeight != 0
+                && (mParentView.getWidth() != mDownWidth || mParentView.getHeight() != mDownHeight);
+    }
+
     private boolean isValidState() {
         // We are in a valid state for UI process if the underlying tab is alive.
         return mTab != null && !mTab.isDestroyed();
     }
 
+    void setSideUiWidths(int leftWidth, int rightWidth) {
+        mLeftSideUiWidth = leftWidth;
+        mRightSideUiWidth = rightWidth;
+    }
+
     private boolean shouldTriggerUi(float sX, float dX, float dY) {
+        boolean isLeftEdge = sX < (mLeftSideUiWidth + mEdgeWidthPx);
+        boolean isRightEdge = (mParentView.getWidth() - mRightSideUiWidth - mEdgeWidthPx) < sX;
         return Math.abs(dX) > Math.abs(dY) * WEIGTHED_TRIGGER_THRESHOLD
-                && (sX < mEdgeWidthPx || (mParentView.getWidth() - mEdgeWidthPx) < sX);
+                && (isLeftEdge || isRightEdge);
     }
 
     /**
@@ -274,13 +326,13 @@ class NavigationHandler implements TouchEventObserver {
             StringBuilder assertMsgBuilder = new StringBuilder(256);
             assertMsgBuilder
                     .append("triggerUi has been already called. mInitiatingEdge: ")
-                    .append(String.valueOf(mInitiatingEdge))
+                    .append(mInitiatingEdge)
                     .append(". initiatingEdge passed to the function: ")
-                    .append(String.valueOf(initiatingEdge))
+                    .append(initiatingEdge)
                     .append(". Previous triggerUi call source: ")
-                    .append(String.valueOf(mTriggerUiCallSource))
+                    .append(mTriggerUiCallSource)
                     .append(". Current triggerUi call source: ")
-                    .append(String.valueOf(triggerUiCallSource));
+                    .append(triggerUiCallSource);
 
             assert false : assertMsgBuilder.toString();
             Log.i(NavigationHandler.class.getSimpleName(), assertMsgBuilder.toString());
@@ -309,15 +361,14 @@ class NavigationHandler implements TouchEventObserver {
             if (willUpdateTabHistory(forward)) {
                 assert mTab != null;
                 if (GestureNavigationUtils.allowTransition(mTab, forward)) {
-                    if (TabOnBackGestureHandler.shouldAnimateNavigationTransition(
+                    if (BackForwardTransitionAnimationManager.shouldAnimateNavigationTransition(
                             forward, initiatingEdge)) {
                         // Always force to show the top control at the start of the gesture.
                         TabBrowserControlsConstraintsHelper.update(
                                 mTab, BrowserControlsState.SHOWN, /* animate= */ true);
                     }
                     mTabOnBackGestureHandler = TabOnBackGestureHandler.from(mTab);
-                    mTabOnBackGestureHandler.onBackStarted(
-                            getProgress(), mInitiatingEdge, forward, false);
+                    mTabOnBackGestureHandler.onBackStarted(getProgress(), mInitiatingEdge, forward);
                 }
                 BackPressMetrics.recordNavStatusOnGestureStart(
                         assumeNonNull(mTab.getWebContents())
@@ -348,9 +399,9 @@ class NavigationHandler implements TouchEventObserver {
     }
 
     private boolean canNavigate(boolean forward) {
-        // Navigating back is considered always possible (actual navigation, closing
-        // tab, or exiting app).
-        return !forward || (mTab != null && mTab.canGoForward());
+        if (mTab == null) return false;
+        if (forward) return mTab.canGoForward();
+        return mBackActionDelegate.getBackActionType(mTab) != ActionType.NONE;
     }
 
     /**
@@ -391,7 +442,7 @@ class NavigationHandler implements TouchEventObserver {
         @ActionType int type = mBackActionDelegate.getBackActionType(mTab);
         if (type == ActionType.CLOSE_TAB) {
             return CloseTarget.TAB;
-        } else if (type == ActionType.EXIT_APP) {
+        } else if (type == ActionType.EXIT_APP_AND_CLOSE_TAB || type == ActionType.EXIT_APP_ONLY) {
             return CloseTarget.APP;
         } else {
             return CloseTarget.NONE;
@@ -402,16 +453,32 @@ class NavigationHandler implements TouchEventObserver {
      * @see {@link HistoryNavigationCoordinator#release(boolean)}
      */
     void release(boolean allowNav) {
-        onGestureEnd(allowNav ? GestureEndState.INVOKE : GestureEndState.CANCEL);
+        release(
+                allowNav
+                        ? OverscrollActivationStatus.ALLOW_ACTIVATION
+                        : OverscrollActivationStatus.DISALLOW_ACTIVATION);
+    }
+
+    /**
+     * Release gesture and possibly trigger navigation.
+     *
+     * @param status The activation status of the release gesture.
+     */
+    void release(@OverscrollActivationStatus int status) {
+        onGestureEnd(status);
     }
 
     /**
      * @see {@link HistoryNavigationCoordinator#reset()}
      */
     void reset() {
-        if (GestureNavigationUtils.shouldAnimateBackForwardTransitions()) {
-            onGestureEnd(GestureEndState.RESET);
+        mDownWidth = 0;
+        mDownHeight = 0;
+        if (BackForwardTransitionAnimationManager.shouldAnimateBackForwardTransitions()) {
+            onGestureEnd(OverscrollActivationStatus.RESET);
         } else {
+            // See setTab() for why there is no mTabOnBackGestureHandler to cancel on
+            // this branch.
             if (mState == GestureState.DRAGGED) {
                 mModel.set(ACTION, GestureAction.RESET_BUBBLE);
             }
@@ -421,8 +488,12 @@ class NavigationHandler implements TouchEventObserver {
         }
     }
 
-    private void onGestureEnd(@GestureEndState int endState) {
-        boolean allowNav = endState == GestureEndState.INVOKE;
+    private void onGestureEnd(@OverscrollActivationStatus int status) {
+        mDownWidth = 0;
+        mDownHeight = 0;
+        boolean allowNav =
+                status == OverscrollActivationStatus.ALLOW_ACTIVATION
+                        || status == OverscrollActivationStatus.FORCE_ACTIVATION;
         // If the back gesture will update history, record the metrics.
         if (mBackGestureForTabHistoryInProgress) {
             assumeNonNull(mTab);
@@ -431,9 +502,9 @@ class NavigationHandler implements TouchEventObserver {
         }
         mBackGestureForTabHistoryInProgress = false;
         mStartNavDuringOngoingGesture = false;
-        mModel.set(ALLOW_NAV, allowNav);
+        mModel.set(ACTIVATION_STATUS, status);
         if (mState == GestureState.DRAGGED) {
-            if (endState == GestureEndState.RESET) {
+            if (status == OverscrollActivationStatus.RESET) {
                 mModel.set(ACTION, GestureAction.RESET_BUBBLE);
             } else {
                 mModel.set(ACTION, GestureAction.RELEASE_BUBBLE);
@@ -443,9 +514,9 @@ class NavigationHandler implements TouchEventObserver {
         mState = GestureState.NONE;
         if (mTabOnBackGestureHandler != null) {
             if (allowNav && mWillNavigateSupplier.get()) {
-                mTabOnBackGestureHandler.onBackInvoked(false);
+                mTabOnBackGestureHandler.onBackInvoked();
             } else {
-                mTabOnBackGestureHandler.onBackCancelled(false);
+                mTabOnBackGestureHandler.onBackCancelled();
             }
             mTabOnBackGestureHandler = null;
         }
@@ -460,9 +531,11 @@ class NavigationHandler implements TouchEventObserver {
         if (mState == GestureState.DRAGGED) {
             mModel.set(BUBBLE_OFFSET, mPullOffsetX);
         }
-        if (mTabOnBackGestureHandler != null) {
-            mTabOnBackGestureHandler.onBackProgressed(
-                    getProgress(), mInitiatingEdge, isForward(), false);
+        if (mTabOnBackGestureHandler != null
+                && !mTabOnBackGestureHandler.onBackProgressed(
+                        getProgress(), mInitiatingEdge, isForward())) {
+            // The gesture is ours again, so navigate() must stop deferring to native.
+            mTabOnBackGestureHandler = null;
         }
     }
 
@@ -521,6 +594,7 @@ class NavigationHandler implements TouchEventObserver {
             mTab.removeObserver(mTabObserver);
         }
         mParentView.removeOnAttachStateChangeListener(mAttachStateListener);
+        mParentView.removeOnLayoutChangeListener(mLayoutChangeListener);
         mDetector = null;
     }
 

@@ -18,6 +18,9 @@ features:
 supported_on:
 - android:144-
 - chrome.*:137-
+- ios:158-
+future_on:
+- chrome_os
 owners:
 - seblalancette@chromium.org
 - cbe-device-trust-eng@google.com

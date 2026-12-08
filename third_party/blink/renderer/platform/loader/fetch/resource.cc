@@ -33,11 +33,14 @@
 #include <variant>
 
 #include "base/feature_list.h"
+#include "base/memory_coordinator/traits.h"
+#include "base/memory_coordinator/utils.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/default_clock.h"
 #include "build/build_config.h"
 #include "services/network/public/mojom/fetch_api.mojom-blink.h"
 #include "third_party/blink/public/common/features.h"
+#include "third_party/blink/public/common/scheme_registry.h"
 #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-shared.h"
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/public/platform/web_security_origin.h"
@@ -59,17 +62,70 @@
 #include "third_party/blink/renderer/platform/loader/fetch/resource_loader.h"
 #include "third_party/blink/renderer/platform/loader/fetch/url_loader/background_response_processor.h"
 #include "third_party/blink/renderer/platform/network/http_parsers.h"
-#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/scheduler/public/thread_scheduler.h"
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "third_party/blink/renderer/platform/wtf/math_extras.h"
 #include "third_party/blink/renderer/platform/wtf/shared_buffer.h"
 #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 
 namespace blink {
+
+// TODO(crbug.com/563000235, crbug.com/507483993): Enable these behaviors by
+// default and remove the feature flags after monitoring for regressions.
+
+// Feature that prevents an extension resource (chrome-extension://...) from
+// being fetched across isolated worlds.
+BASE_FEATURE(kPreventExtensionResourceFetchAcrossIsolatedWorlds,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Feature that prevents resources fetched via a Service Worker from being
+// reused across different script worlds.
+BASE_FEATURE(kPreventCrossWorldServiceWorkerResourceReuse,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Feature that prevents all other remaining `WorldForCsp()` mismatch cases.
+BASE_FEATURE(kPreventAllCrossWorldForCspReuse,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Feature that prevents all `TargetWorld()` mismatch cases.
+BASE_FEATURE(kPreventAllCrossTargetWorldReuse,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Feature that prevents resources from being reused if the Service Worker skip
+// policy differs between the existing and new requests.
+BASE_FEATURE(kPreventDifferentSkipServiceWorkerResourceReuse,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+String GetAsAttributeFromResourceType(ResourceType type) {
+  switch (type) {
+    case ResourceType::kImage:
+      return "image";
+    case ResourceType::kScript:
+      return "script";
+    case ResourceType::kCSSStyleSheet:
+      return "style";
+    case ResourceType::kTextTrack:
+      return "track";
+    case ResourceType::kFont:
+      return "font";
+    case ResourceType::kRaw:
+    case ResourceType::kMock:
+      return "fetch";
+    case ResourceType::kAudio:
+    case ResourceType::kVideo:
+    case ResourceType::kManifest:
+    case ResourceType::kSpeculationRules:
+    case ResourceType::kDictionary:
+    case ResourceType::kSVGDocument:
+    case ResourceType::kXSLStyleSheet:
+    case ResourceType::kLinkPrefetch:
+      NOTREACHED();
+  }
+}
 
 namespace {
 
@@ -136,6 +192,22 @@ inline bool ShouldUpdateHeaderAfterRevalidation(const AtomicString& header) {
 
 const base::Clock* g_clock_for_testing = nullptr;
 
+constexpr base::MemoryConsumerTraits kResourceTraits(
+    // Encoded and decoded data size varies widely, can reach tens of MBs.
+    base::MemoryConsumerTraits::EstimatedMemoryUsage::kMedium,
+    // Pruning frees the decoded data buffers without reading them.
+    base::MemoryConsumerTraits::ReleaseMemoryDataAccess::kNone,
+    // Data can be re-decoded from the encoded payload.
+    base::MemoryConsumerTraits::InformationRetention::kLossless,
+    // Pruning runs synchronously on the renderer thread.
+    base::MemoryConsumerTraits::ExecutionType::kSynchronous,
+    // Holds references managed by Blink Oilpan GC.
+    base::MemoryConsumerTraits::ReleaseGCReferences::kYes,
+    // Does not maintain a lasting memory limit; performs one-time eviction.
+    base::MemoryConsumerTraits::IsStateful::kNo,
+    // Re-decoding from the encoded payload is computationally expensive.
+    base::MemoryConsumerTraits::RecreateMemoryCost::kExpensive);
+
 }  // namespace
 
 static inline base::Time Now() {
@@ -154,10 +226,11 @@ Resource::Resource(const ResourceRequestHead& request,
       response_timestamp_(Now()),
       resource_request_(request),
       overhead_size_(CalculateOverheadSize()),
-      memory_pressure_listener_registration_(
-          FROM_HERE,
-          base::MemoryPressureListenerTag::kResource,
-          this) {
+      memory_consumer_registration_(
+          "Resource",
+          kResourceTraits,
+          this,
+          MemoryConsumerRegistration::CheckUnregister::kDisabled) {
   InstanceCounters::IncrementCounter(InstanceCounters::kResourceCounter);
 }
 
@@ -175,7 +248,7 @@ void Resource::Trace(Visitor* visitor) const {
 }
 
 void Resource::Dispose() {
-  memory_pressure_listener_registration_.Dispose();
+  memory_consumer_registration_.Dispose();
 }
 
 void Resource::SetLoader(ResourceLoader* loader) {
@@ -201,10 +274,7 @@ void Resource::CheckResourceIntegrity() {
 
   // Check `Unencoded-Digest` headers. If the digest doesn't match, fail.
   // Otherwise, fall through to validating SRI.
-  const FeatureContext* feature_context =
-      loader_ ? loader_->GetFeatureContext() : nullptr;
-  if (RuntimeEnabledFeatures::UnencodedDigestEnabled(feature_context) &&
-      !SubresourceIntegrity::CheckUnencodedDigests(
+  if (!SubresourceIntegrity::CheckUnencodedDigests(
           GetResponse().GetUnencodedDigests(), Data())) {
     integrity_disposition_ =
         ResourceIntegrityDisposition::kFailedUnencodedDigest;
@@ -217,27 +287,27 @@ void Resource::CheckResourceIntegrity() {
 
   HashMap<HashAlgorithm, String> integrity_hashes;
   bool is_cors_same_origin = response_.IsCorsSameOrigin();
-  HashSet<HashAlgorithm> csp_hash_reports_needed;
+  HashAlgorithmSet csp_hash_reports_needed;
   if ((type_ == ResourceType::kScript) && loader_) {
     csp_hash_reports_needed = loader_->Fetcher()->Context().CSPHashesToReport();
   }
-  if (IntegrityMetadata().empty()) {
+  if (GetIntegrityMetadata().empty()) {
     // No integrity attributes to check? Then we're passing.
     integrity_disposition_ = ResourceIntegrityDisposition::kPassed;
   } else {
     if (SubresourceIntegrity::CheckSubresourceIntegrity(
-            IntegrityMetadata(), Data(), Url(), *this, feature_context,
-            integrity_report_, &integrity_hashes)) {
+            GetIntegrityMetadata(), Data(), Url(), *this, integrity_report_,
+            &integrity_hashes)) {
       integrity_disposition_ = ResourceIntegrityDisposition::kPassed;
     } else {
       integrity_disposition_ =
           ResourceIntegrityDisposition::kFailedIntegrityMetadata;
       // The resource was blocked so there's nothing to report.
-      csp_hash_reports_needed = HashSet<HashAlgorithm>();
+      csp_hash_reports_needed.Clear();
     }
   }
 
-  if (csp_hash_reports_needed.size()) {
+  if (!csp_hash_reports_needed.empty()) {
     if (is_cors_same_origin) {
       for (HashAlgorithm algorithm : csp_hash_reports_needed) {
         if (integrity_hashes.Contains(algorithm)) {
@@ -328,6 +398,29 @@ void Resource::SetResourceBuffer(scoped_refptr<SharedBuffer> resource_buffer) {
 
 void Resource::ClearData() {
   data_ = nullptr;
+  if (!base::FeatureList::IsEnabled(
+          features::kResourceEncodedMemoryAccounting)) {
+    return;
+  }
+  // ImageResource hands its buffer to ImageResourceContent before calling
+  // ClearData(), so only stop counting once no encoded buffer is reachable.
+  if (encoded_data_released_ || encoded_size_ == 0 || HasResourceBuffer()) {
+    return;
+  }
+  // FontResource only reports its decoded size with
+  // kFontResourceDecodedMemoryAccounting. Without it, a decoded font would
+  // count as almost nothing.
+  if (GetType() == ResourceType::kFont &&
+      !base::FeatureList::IsEnabled(
+          features::kFontResourceDecodedMemoryAccounting)) {
+    return;
+  }
+
+  size_t old_size = size();
+  encoded_data_released_ = true;
+  if (IsMainThread()) {
+    MemoryCache::Get()->Update(this, old_size, size());
+  }
 }
 
 void Resource::TriggerNotificationForFinishObservers(
@@ -434,10 +527,11 @@ bool Resource::ForceIntegrityChecks() const {
 
 bool Resource::MustRefetchDueToIntegrityMetadata(
     const FetchParameters& params) const {
-  if (params.IntegrityMetadata().empty())
+  if (params.GetIntegrityMetadata().empty()) {
     return false;
+  }
 
-  return IntegrityMetadata() != params.IntegrityMetadata();
+  return GetIntegrityMetadata() != params.GetIntegrityMetadata();
 }
 
 const scoped_refptr<const SecurityOrigin>& Resource::GetOrigin() const {
@@ -617,7 +711,7 @@ String Resource::ReasonNotDeletable() const {
       builder.Append(' ');
     builder.Append("in_memory_cache");
   }
-  return builder.ToString();
+  return builder.ReleaseString();
 }
 
 void Resource::DidAddClient(ResourceClient* client) {
@@ -744,13 +838,16 @@ void Resource::SetDecodedSize(size_t decoded_size) {
 }
 
 void Resource::SetEncodedSize(size_t encoded_size) {
-  if (encoded_size == encoded_size_) {
+  // New encoded data counts again, even if it has the same size.
+  if (encoded_size == encoded_size_ && !encoded_data_released_) {
     return;
   }
   size_t old_size = size();
   encoded_size_ = encoded_size;
-  if (IsMainThread())
+  encoded_data_released_ = false;
+  if (IsMainThread() && old_size != size()) {
     MemoryCache::Get()->Update(this, old_size, size());
+  }
 }
 
 void Resource::FinishPendingClients() {
@@ -814,7 +911,59 @@ Resource::MatchStatus Resource::CanReuse(const FetchParameters& params) const {
   // Use GetResourceRequest to get the const resource_request_.
   const ResourceRequestHead& current_request = GetResourceRequest();
 
-  // If credentials mode is defferent from the the previous request, re-fetch
+  // MemoryCache/preloads isolation by `WorldForCsp()`.
+  if (options_.WorldForCsp() != new_options.WorldForCsp()) {
+    // We first check some subset of mismatch cases, governed by individual kill
+    // switches.
+
+    // 1. The extension-specific check prevents sharing of extension
+    //    resources (chrome-extension://...) across different script worlds,
+    //    even for standard network loads.
+    //    For example, if a main world page preloads a web-accessible extension
+    //    resource, reusing that cached resource in the extension's isolated
+    //    world could bypass world-specific loader checks.
+    //    This behavior is tested in
+    //    `ResourceFetcherTest.CrossWorldExtensionResourceMismatch`.
+    if (base::FeatureList::IsEnabled(
+            kPreventExtensionResourceFetchAcrossIsolatedWorlds) &&
+        CommonSchemeRegistry::IsExtensionScheme(
+            current_request.Url().Protocol().Ascii())) {
+      return MatchStatus::kCrossWorldExtensionResourceMismatch;
+    }
+
+    // 2. The Service Worker check prevents sharing of any resource that was
+    //    fetched via a Service Worker across different script worlds. This is
+    //    necessary because a Service Worker in one world (e.g., the main world)
+    //    could modify the response of a resource that is later loaded by an
+    //    isolated world (e.g., an extension, DevTools, or a userscript),
+    //    leading to unexpected code execution in that world. This behavior is
+    //    tested in `ResourceTest.CanReuseServiceWorkerResource`.
+    if (base::FeatureList::IsEnabled(
+            kPreventCrossWorldServiceWorkerResourceReuse) &&
+        GetResponse().WasFetchedViaServiceWorker()) {
+      return MatchStatus::kCrossWorldServiceWorkerResourceMismatch;
+    }
+
+    // Catch-all rejection of cross-`WorldForCsp()` reuse for comprehensive fix.
+    if (base::FeatureList::IsEnabled(kPreventAllCrossWorldForCspReuse)) {
+      return MatchStatus::kPreventAllCrossWorldForCspReuse;
+    }
+  }
+
+  // Catch-all rejection for sharing across different target worlds.
+  if (options_.TargetWorld() != new_options.TargetWorld() &&
+      base::FeatureList::IsEnabled(kPreventAllCrossTargetWorldReuse)) {
+    return MatchStatus::kPreventAllCrossTargetWorldReuse;
+  }
+
+  if (base::FeatureList::IsEnabled(
+          kPreventDifferentSkipServiceWorkerResourceReuse) &&
+      current_request.GetSkipServiceWorker() !=
+          new_request.GetSkipServiceWorker()) {
+    return MatchStatus::kSkipServiceWorkerDoesNotMatch;
+  }
+
+  // If credentials mode is different from the the previous request, re-fetch
   // the resource.
   //
   // This helps with the case where the server sends back
@@ -823,21 +972,6 @@ Resource::MatchStatus Resource::CanReuse(const FetchParameters& params) const {
   if (current_request.GetCredentialsMode() !=
       new_request.GetCredentialsMode()) {
     return MatchStatus::kRequestCredentialsModeDoesNotMatch;
-  }
-
-  // Certain requests (e.g., XHRs) might have manually set headers that require
-  // revalidation. In theory, this should be a Revalidate case. In practice, the
-  // MemoryCache revalidation path assumes a whole bunch of things about how
-  // revalidation works that manual headers violate, so punt to Reload instead.
-  //
-  // Similarly, a request with manually added revalidation headers can lead to a
-  // 304 response for a request that wasn't flagged as a revalidation attempt.
-  // Normally, successful revalidation will maintain the original response's
-  // status code, but for a manual revalidation the response code remains 304.
-  // In this case, the Resource likely has insufficient context to provide a
-  // useful cache hit or revalidation. See http://crbug.com/643659
-  if (new_request.IsConditional() || response_.HttpStatusCode() == 304) {
-    return MatchStatus::kUnknownFailure;
   }
 
   // Answers the question "can a separate request with different options be
@@ -882,16 +1016,32 @@ Resource::MatchStatus Resource::CanReuse(const FetchParameters& params) const {
   if (!existing_origin->IsSameOriginWith(new_origin.get()))
     return MatchStatus::kUnknownFailure;
 
-  if (new_request.GetCredentialsMode() !=
-      current_request.GetCredentialsMode()) {
-    return MatchStatus::kRequestCredentialsModeDoesNotMatch;
-  }
-
   const auto new_mode = new_request.GetMode();
   const auto existing_mode = current_request.GetMode();
 
   if (new_mode != existing_mode)
     return MatchStatus::kRequestModeDoesNotMatch;
+
+  // Certain requests (e.g., XHRs) might have manually set headers that require
+  // revalidation. In theory, this should be a Revalidate case. In practice, the
+  // MemoryCache revalidation path assumes a whole bunch of things about how
+  // revalidation works that manual headers violate, so punt to Reload instead.
+  if (new_request.IsConditional()) {
+    return MatchStatus::kUnknownFailure;
+  }
+
+  // Similarly, a request with manually added revalidation headers can lead to a
+  // 304 response for a request that wasn't flagged as a revalidation attempt.
+  // Normally, successful revalidation will maintain the original response's
+  // status code, but for a manual revalidation the response code remains 304.
+  // In this case, the Resource likely has insufficient context to provide a
+  // useful cache hit or revalidation. See http://crbug.com/643659
+  // If all request invariants matched, return k304NotModified so that callers
+  // can handle preload matching appropriately without treating it as an
+  // unknown mismatch.
+  if (response_.HttpStatusCode() == 304) {
+    return MatchStatus::k304NotModified;
+  }
 
   return MatchStatus::kOk;
 }
@@ -900,14 +1050,15 @@ void Resource::Prune() {
   DestroyDecodedDataIfPossible();
 }
 
-void Resource::OnMemoryPressure(
-    base::MemoryPressureLevel memory_pressure_level) {
-  if (memory_pressure_level == base::MEMORY_PRESSURE_LEVEL_CRITICAL &&
+void Resource::OnReleaseMemory() {
+  if (memory_limit() <= base::kCriticalMemoryPressureThreshold &&
       base::FeatureList::IsEnabled(
           features::kReleaseResourceDecodedDataOnMemoryPressure)) {
     Prune();
   }
 }
+
+void Resource::OnUpdateMemoryLimit() {}
 
 void Resource::OnMemoryDump(WebMemoryDumpLevelOfDetail level_of_detail,
                             WebProcessMemoryDump* memory_dump) const {
@@ -970,17 +1121,9 @@ void Resource::OnMemoryDump(WebMemoryDumpLevelOfDetail level_of_detail,
 }
 
 String Resource::GetMemoryDumpName() const {
-  return StrCat({"web_cache/",
-                 ResourceTypeToString(GetType(), Options().initiator_info.name),
-                 "_resources/", String::Number(InspectorId())});
-}
-
-void Resource::SetCachePolicyBypassingCache() {
-  resource_request_.SetCacheMode(mojom::FetchCacheMode::kBypassCache);
-}
-
-void Resource::ClearRangeRequestHeader() {
-  resource_request_.ClearHttpHeaderField(http_names::kLowerRange);
+  return Format("web_cache/{}_resources/{}",
+                ResourceTypeToString(GetType(), Options().initiator_info.name),
+                InspectorId());
 }
 
 void Resource::RevalidationSucceeded(
@@ -1010,10 +1153,10 @@ void Resource::RevalidationSucceeded(
 
 void Resource::RevalidationFailed() {
   SECURITY_CHECK(redirect_chain_.empty());
-  ClearData();
   integrity_disposition_ = ResourceIntegrityDisposition::kNotChecked;
   integrity_report_.Clear();
   DestroyDecodedDataForFailedRevalidation();
+  ClearData();
   revalidation_status_ = RevalidationStatus::kNoRevalidatingOrFailed;
   memory_cache_hit_count_ = 0;
 }
@@ -1162,9 +1305,6 @@ static const char* InitiatorTypeNameToString(
   if (initiator_type_name == fetch_initiator_type_names::kAudio) {
     return "Audio";
   }
-  if (initiator_type_name == fetch_initiator_type_names::kAttributionsrc) {
-    return "Attribution resource";
-  }
   if (initiator_type_name == fetch_initiator_type_names::kCSS) {
     return "CSS resource";
   }
@@ -1179,6 +1319,9 @@ static const char* InitiatorTypeNameToString(
   }
   if (initiator_type_name == fetch_initiator_type_names::kFetch) {
     return "Fetch";
+  }
+  if (initiator_type_name == fetch_initiator_type_names::kFont) {
+    return "Font";
   }
   if (initiator_type_name == fetch_initiator_type_names::kLink) {
     return "Link element resource";
@@ -1292,7 +1435,16 @@ void Resource::SetIsAdResource(AdProvenance ad_provenance) {
 }
 
 void Resource::UpdateMemoryCacheLastAccessedTime() {
-  memory_cache_last_accessed_ = base::TimeTicks::Now();
+  base::TimeTicks now = base::TimeTicks::Now();
+  double decay_rate = features::kMemoryCacheDecayRate.Get();
+  if (memory_cache_last_accessed_.is_null()) {
+    decayed_hit_score_ = 1.0;
+  } else {
+    double elapsed_seconds = (now - memory_cache_last_accessed_).InSecondsF();
+    double decay = std::exp(-decay_rate * elapsed_seconds);
+    decayed_hit_score_ = decayed_hit_score_ * decay + 1.0;
+  }
+  memory_cache_last_accessed_ = now;
   IncrementMemoryCacheHitCount();
 }
 

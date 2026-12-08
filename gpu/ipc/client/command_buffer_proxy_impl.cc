@@ -10,6 +10,7 @@
 #include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/memory/ref_counted_delete_on_sequence.h"
@@ -73,7 +74,6 @@ class CommandBufferClientMessageFilter
 
   // mojom::CommandBufferClient:
   void OnConsoleMessage(const std::string& message) override;
-  void OnGpuSwitched() override;
   void OnDestroyed(gpu::error::ContextLostReason reason,
                    gpu::error::Error error) override;
   void OnReturnData(const std::vector<uint8_t>& data) override;
@@ -143,13 +143,6 @@ void CommandBufferClientMessageFilter::OnConsoleMessage(
   }
 }
 
-void CommandBufferClientMessageFilter::OnGpuSwitched() {
-  base::AutoLock auto_lock(proxy_lock_);
-  if (proxy_) {
-    proxy_->OnGpuSwitched();
-  }
-}
-
 void CommandBufferClientMessageFilter::OnDestroyed(
     gpu::error::ContextLostReason reason,
     gpu::error::Error error) {
@@ -207,9 +200,7 @@ CommandBufferProxyImpl::CommandBufferProxyImpl(
 CommandBufferProxyImpl::~CommandBufferProxyImpl() {
   for (auto& observer : deletion_observers_)
     observer.OnWillDeleteImpl();
-  if (client_filter_) {
-    client_filter_->Destroy();
-  }
+  ShutdownClientMessageFilter();
   DisconnectChannel();
   CancelAllQueries();
 }
@@ -301,7 +292,7 @@ ContextResult CommandBufferProxyImpl::Initialize(
 
 void CommandBufferProxyImpl::OnDisconnect() {
   base::AutoLockMaybe lock(lock_.get());
-  base::AutoLock last_state_lock(last_state_lock_);
+  base::AutoLock shared_state_lock(shared_state_lock_);
 
   gpu::error::ContextLostReason context_lost_reason =
       gpu::error::kGpuChannelLost;
@@ -316,21 +307,23 @@ void CommandBufferProxyImpl::OnDisconnect() {
   OnGpuAsyncMessageError(context_lost_reason, gpu::error::kLostContext);
 }
 
+void CommandBufferProxyImpl::ShutdownClientMessageFilter() {
+  if (client_filter_) {
+    client_filter_->Destroy();
+  }
+}
+
 void CommandBufferProxyImpl::OnDestroyed(gpu::error::ContextLostReason reason,
                                          gpu::error::Error error) {
   base::AutoLockMaybe lock(lock_.get());
-  base::AutoLock last_state_lock(last_state_lock_);
+  base::AutoLock shared_state_lock(shared_state_lock_);
   OnGpuAsyncMessageError(reason, error);
 }
 
 void CommandBufferProxyImpl::OnConsoleMessage(const std::string& message) {
+  base::AutoLock gpu_control_client_lock(gpu_control_client_lock_);
   if (gpu_control_client_)
     gpu_control_client_->OnGpuControlErrorMessage(message.c_str(), /*id=*/0);
-}
-
-void CommandBufferProxyImpl::OnGpuSwitched() {
-  if (gpu_control_client_)
-    gpu_control_client_->OnGpuSwitched();
 }
 
 void CommandBufferProxyImpl::AddDeletionObserver(DeletionObserver* observer) {
@@ -355,7 +348,7 @@ void CommandBufferProxyImpl::OnSignalAck(uint32_t id,
                                          const CommandBuffer::State& state) {
   base::AutoLockMaybe lock(lock_.get());
   {
-    base::AutoLock last_state_lock(last_state_lock_);
+    base::AutoLock shared_state_lock(shared_state_lock_);
     SetStateFromMessageReply(state);
     if (last_state_.error != gpu::error::kNoError)
       return;
@@ -363,7 +356,7 @@ void CommandBufferProxyImpl::OnSignalAck(uint32_t id,
   SignalTaskMap::iterator it = signal_tasks_.find(id);
   if (it == signal_tasks_.end()) {
     LOG(ERROR) << "Gpu process sent invalid SignalAck.";
-    base::AutoLock last_state_lock(last_state_lock_);
+    base::AutoLock shared_state_lock(shared_state_lock_);
     OnGpuAsyncMessageError(gpu::error::kInvalidGpuMessage,
                            gpu::error::kLostContext);
     return;
@@ -374,14 +367,14 @@ void CommandBufferProxyImpl::OnSignalAck(uint32_t id,
 }
 
 CommandBuffer::State CommandBufferProxyImpl::GetLastState() {
-  base::AutoLock lock(last_state_lock_);
+  base::AutoLock lock(shared_state_lock_);
   TryUpdateState();
   return last_state_;
 }
 
 void CommandBufferProxyImpl::Flush(int32_t put_offset) {
   CheckLock();
-  base::AutoLock lock(last_state_lock_);
+  base::AutoLock lock(shared_state_lock_);
   if (last_state_.error != gpu::error::kNoError)
     return;
 
@@ -397,7 +390,7 @@ void CommandBufferProxyImpl::Flush(int32_t put_offset) {
 
 void CommandBufferProxyImpl::OrderingBarrier(int32_t put_offset) {
   CheckLock();
-  base::AutoLock lock(last_state_lock_);
+  base::AutoLock lock(shared_state_lock_);
   if (last_state_.error != gpu::error::kNoError)
     return;
 
@@ -422,7 +415,7 @@ gpu::CommandBuffer::State CommandBufferProxyImpl::WaitForTokenInRange(
     int32_t start,
     int32_t end) {
   CheckLock();
-  base::AutoLock lock(last_state_lock_);
+  base::AutoLock lock(shared_state_lock_);
   TRACE_EVENT2("gpu", "CommandBufferProxyImpl::WaitForToken", "start", start,
                "end", end);
   // Error needs to be checked in case the state was updated on another thread.
@@ -456,7 +449,7 @@ gpu::CommandBuffer::State CommandBufferProxyImpl::WaitForGetOffsetInRange(
     int32_t start,
     int32_t end) {
   CheckLock();
-  base::AutoLock lock(last_state_lock_);
+  base::AutoLock lock(shared_state_lock_);
   TRACE_EVENT2("gpu", "CommandBufferProxyImpl::WaitForGetOffset", "start",
                start, "end", end);
   // Error needs to be checked in case the state was updated on another thread.
@@ -489,7 +482,7 @@ gpu::CommandBuffer::State CommandBufferProxyImpl::WaitForGetOffsetInRange(
 
 void CommandBufferProxyImpl::SetGetBuffer(int32_t shm_id) {
   CheckLock();
-  base::AutoLock lock(last_state_lock_);
+  base::AutoLock lock(shared_state_lock_);
   if (last_state_.error != gpu::error::kNoError)
     return;
 
@@ -504,7 +497,7 @@ scoped_refptr<gpu::Buffer> CommandBufferProxyImpl::CreateTransferBuffer(
     uint32_t alignment,
     TransferBufferAllocationOption option) {
   CheckLock();
-  base::AutoLock lock(last_state_lock_);
+  base::AutoLock lock(shared_state_lock_);
   *id = -1;
 
   int32_t new_id = GetNextBufferId();
@@ -539,7 +532,7 @@ scoped_refptr<gpu::Buffer> CommandBufferProxyImpl::CreateTransferBuffer(
 
 void CommandBufferProxyImpl::DestroyTransferBuffer(int32_t id) {
   CheckLock();
-  base::AutoLock lock(last_state_lock_);
+  base::AutoLock lock(shared_state_lock_);
   if (last_state_.error != gpu::error::kNoError)
     return;
 
@@ -553,7 +546,7 @@ void CommandBufferProxyImpl::DestroyTransferBuffer(int32_t id) {
 
 void CommandBufferProxyImpl::ForceLostContext(error::ContextLostReason reason) {
   CheckLock();
-  base::AutoLock lock(last_state_lock_);
+  base::AutoLock lock(shared_state_lock_);
   if (last_state_.error == gpu::error::kLostContext) {
     // Per specification, do nothing if the context is already lost.
     return;
@@ -569,6 +562,7 @@ void CommandBufferProxyImpl::ForceLostContext(error::ContextLostReason reason) {
 
 void CommandBufferProxyImpl::SetGpuControlClient(GpuControlClient* client) {
   CheckLock();
+  base::AutoLock gpu_control_client_lock(gpu_control_client_lock_);
   gpu_control_client_ = client;
 }
 
@@ -633,7 +627,7 @@ uint64_t CommandBufferProxyImpl::GenerateFenceSyncRelease() {
 // This can be called from any thread without holding |lock_|. Use a thread-safe
 // non-error throwing variant of TryUpdateState for this.
 bool CommandBufferProxyImpl::IsFenceSyncReleased(uint64_t release) {
-  base::AutoLock lock(last_state_lock_);
+  base::AutoLock lock(shared_state_lock_);
   TryUpdateStateThreadSafe();
   return release <= last_state_.release_count;
 }
@@ -641,7 +635,7 @@ bool CommandBufferProxyImpl::IsFenceSyncReleased(uint64_t release) {
 void CommandBufferProxyImpl::SignalSyncToken(const gpu::SyncToken& sync_token,
                                              base::OnceClosure callback) {
   CheckLock();
-  base::AutoLock lock(last_state_lock_);
+  base::AutoLock lock(shared_state_lock_);
   if (last_state_.error != gpu::error::kNoError)
     return;
 
@@ -652,7 +646,7 @@ void CommandBufferProxyImpl::SignalSyncToken(const gpu::SyncToken& sync_token,
 
 void CommandBufferProxyImpl::WaitSyncToken(const gpu::SyncToken& sync_token) {
   CheckLock();
-  base::AutoLock lock(last_state_lock_);
+  base::AutoLock lock(shared_state_lock_);
   if (last_state_.error != gpu::error::kNoError)
     return;
 
@@ -674,7 +668,7 @@ bool CommandBufferProxyImpl::CanWaitUnverifiedSyncToken(
 void CommandBufferProxyImpl::SignalQuery(uint32_t query,
                                          base::OnceClosure callback) {
   CheckLock();
-  base::AutoLock lock(last_state_lock_);
+  base::AutoLock lock(shared_state_lock_);
   if (last_state_.error != gpu::error::kNoError)
     return;
 
@@ -699,13 +693,16 @@ void CommandBufferProxyImpl::CancelAllQueries() {
 void CommandBufferProxyImpl::CreateGpuFence(uint32_t gpu_fence_id,
                                             ClientGpuFence source) {
   CheckLock();
-  base::AutoLock lock(last_state_lock_);
+  base::AutoLock lock(shared_state_lock_);
   if (last_state_.error != gpu::error::kNoError) {
     DLOG(ERROR) << "got error=" << last_state_.error;
     return;
   }
 
   gfx::GpuFence* gpu_fence = gfx::GpuFence::FromClientGpuFence(source);
+  if (!gpu_fence) {
+    return;
+  }
   command_buffer_->CreateGpuFenceFromHandle(
       gpu_fence_id, gpu_fence->GetGpuFenceHandle().Clone());
 }
@@ -714,7 +711,7 @@ void CommandBufferProxyImpl::GetGpuFence(
     uint32_t gpu_fence_id,
     base::OnceCallback<void(std::unique_ptr<gfx::GpuFence>)> callback) {
   CheckLock();
-  base::AutoLock lock(last_state_lock_);
+  base::AutoLock lock(shared_state_lock_);
   if (last_state_.error != gpu::error::kNoError) {
     DLOG(ERROR) << "got error=" << last_state_.error;
     return;
@@ -737,6 +734,7 @@ void CommandBufferProxyImpl::OnGetGpuFenceHandleComplete(
 }
 
 void CommandBufferProxyImpl::OnReturnData(const std::vector<uint8_t>& data) {
+  base::AutoLock gpu_control_client_lock(gpu_control_client_lock_);
   if (gpu_control_client_) {
     gpu_control_client_->OnGpuControlReturnData(data);
   }
@@ -803,8 +801,7 @@ void CommandBufferProxyImpl::TryUpdateStateDontReportError() {
 
 const gpu::CommandBufferSharedState* CommandBufferProxyImpl::shared_state()
     const {
-  return reinterpret_cast<const gpu::CommandBufferSharedState*>(
-      shared_state_mapping_.memory());
+  return shared_state_mapping_.GetMemoryAs<gpu::CommandBufferSharedState>();
 }
 
 base::HistogramBase*
@@ -886,7 +883,7 @@ void CommandBufferProxyImpl::OnGpuAsyncMessageError(
   // This method only occurs when receiving IPC messages, so we know it's not in
   // a callstack from the GpuControlClient. Unlock the state lock to prevent
   // a deadlock when calling the context loss callback.
-  base::AutoUnlock unlock(last_state_lock_);
+  base::AutoUnlock unlock(shared_state_lock_);
   DisconnectChannel();
 }
 
@@ -936,13 +933,24 @@ void CommandBufferProxyImpl::DisconnectChannel() {
   if (!channel_ || disconnected_)
     return;
   disconnected_ = true;
-  channel_->VerifyFlush(UINT32_MAX);
+  // Flush any pending deferred requests on the channel before sending
+  // DestroyCommandBuffer (which is synchronous unless the channel is shutting
+  // down).
+  channel_->EnsureFlush(UINT32_MAX);
 
-  mojo::SyncCallRestrictions::ScopedAllowSyncCall allow_sync;
-  channel_->GetGpuChannel().DestroyCommandBuffer(route_id_);
+  if (is_channel_shutting_down_.load(std::memory_order_relaxed)) {
+    channel_->GetGpuChannel().DestroyCommandBuffer(route_id_,
+                                                   base::DoNothing());
+  } else {
+    mojo::SyncCallRestrictions::ScopedAllowSyncCall allow_sync;
+    channel_->GetGpuChannel().DestroyCommandBuffer(route_id_);
+  }
 
-  if (gpu_control_client_)
+  // `shared_state_lock_` must not be held here: the WebGPU context loss
+  // callback calls Finish(), which re-acquires it in WaitForGetOffsetInRange().
+  if (gpu_control_client_) {
     gpu_control_client_->OnGpuControlLostContext();
+  }
 }
 
 }  // namespace gpu

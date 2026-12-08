@@ -6,6 +6,8 @@
 
 #include <stddef.h>
 
+#include <cmath>
+#include <limits>
 #include <memory>
 #include <tuple>
 #include <utility>
@@ -17,6 +19,7 @@
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
+#include "base/strings/string_split.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
@@ -41,8 +44,11 @@
 #include "content/common/input/synthetic_tap_gesture.h"
 #include "content/common/input/synthetic_tap_gesture_params.h"
 #include "content/public/common/content_features.h"
+#include "content/public/common/url_constants.h"
+#include "third_party/blink/public/common/dom/dom_node_id.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
+#include "ui/base/clipboard/clipboard_constants.h"
 #include "ui/base/dragdrop/mojom/drag_drop_types.mojom-shared.h"
 #include "ui/events/base_event_utils.h"
 #include "ui/events/blink/web_input_event_traits.h"
@@ -125,10 +131,14 @@ int GetEventModifiers(int modifiers,
 
 base::TimeTicks GetEventTimeTicks(const std::optional<double>& timestamp) {
   // Convert timestamp, in seconds since unix epoch, to an event timestamp
-  // which is time ticks since platform start time.
-  return timestamp.has_value()
-             ? base::Seconds(timestamp.value()) + base::TimeTicks::UnixEpoch()
-             : base::TimeTicks::Now();
+  // which is time ticks since platform start time. Anchor both clocks to the
+  // current instant to map the wall-clock time onto the TimeTicks timeline.
+  if (!timestamp.has_value()) {
+    return base::TimeTicks::Now();
+  }
+  const base::Time event_time =
+      base::Time::UnixEpoch() + base::Seconds(timestamp.value());
+  return base::TimeTicks::Now() - (base::Time::Now() - event_time);
 }
 
 bool SetKeyboardEventText(
@@ -349,6 +359,41 @@ void DispatchPointerActionsResponse(
   }
 }
 
+bool HasFileRelatedItem(Input::DragData* data) {
+  if (data->HasFiles()) {
+    return true;
+  }
+  if (!data->GetItems()) {
+    return false;
+  }
+  for (const auto& item : *data->GetItems()) {
+    if (item->GetMimeType() == ui::kMimeTypeUriList) {
+      std::vector<std::string> lines =
+          base::SplitString(item->GetData(), "\r\n", base::KEEP_WHITESPACE,
+                            base::SPLIT_WANT_NONEMPTY);
+      for (const std::string& line : lines) {
+        if (line.starts_with('#')) {
+          continue;
+        }
+        GURL url(line);
+        GURL inner_url = url;
+        while (inner_url.SchemeIs(content::kViewSourceScheme)) {
+          inner_url = GURL(inner_url.GetContent());
+        }
+        bool is_file = inner_url.SchemeIsFile();
+#if BUILDFLAG(IS_CHROMEOS)
+        // The "externalfile" scheme is ChromeOS-specific.
+        is_file |= inner_url.SchemeIs(content::kExternalFileScheme);
+#endif
+        if (is_file) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 DropData ProtocolDragDataToDropData(std::unique_ptr<Input::DragData> data) {
   std::vector<blink::mojom::DragItemPtr> items;
 
@@ -364,9 +409,11 @@ DropData ProtocolDragDataToDropData(std::unique_ptr<Input::DragData> data) {
     items.push_back(blink::mojom::DragItem::NewString(std::move(mojo_item)));
   }
 
-  blink::mojom::DragDataPtr mojo_data = blink::mojom::DragData::New(
-      std::move(items), std::nullopt,
-      /*force_default_action=*/false, network::mojom::ReferrerPolicy::kDefault);
+  blink::mojom::DragDataPtr mojo_data =
+      blink::mojom::DragData::New(std::move(items), std::nullopt,
+                                  /*force_default_action=*/false,
+                                  /*source_effect_allowed=*/std::nullopt,
+                                  network::mojom::ReferrerPolicy::kDefault);
   DropData drop_data = DragDataToDropData(*mojo_data);
 
   protocol::Array<protocol::String> default_value;
@@ -425,8 +472,16 @@ CreateWebMouseEvent(const std::string& event_type,
       return base::unexpected(Response::InvalidParams(
           "'deltaX' and 'deltaY' are expected for mouseWheel event"));
     }
-    wheel_event->delta_x = static_cast<float>(-delta_x.value());
-    wheel_event->delta_y = static_cast<float>(-delta_y.value());
+    const double scaled_delta_x = -delta_x.value() * scale_factor;
+    const double scaled_delta_y = -delta_y.value() * scale_factor;
+    if (!std::isfinite(scaled_delta_x) || !std::isfinite(scaled_delta_y) ||
+        std::abs(scaled_delta_x) > std::numeric_limits<float>::max() ||
+        std::abs(scaled_delta_y) > std::numeric_limits<float>::max()) {
+      return base::unexpected(
+          Response::InvalidParams("Wheel deltas exceed the supported range"));
+    }
+    wheel_event->delta_x = static_cast<float>(scaled_delta_x);
+    wheel_event->delta_y = static_cast<float>(scaled_delta_y);
     if (wheel_event->delta_x != 0.0f) {
       wheel_event->wheel_ticks_x = wheel_event->delta_x > 0.0f ? 1.0f : -1.0f;
     }
@@ -506,6 +561,10 @@ CreateWebTouchEvents(
     int id = point->GetId(i);  // index |i| is default for the id.
     if (point->HasId()) {
       with_id++;
+    }
+    if (id < 0 || id >= std::numeric_limits<int>::max() - 1) {
+      return base::unexpected(Response::InvalidParams(
+          base::StringPrintf("TouchPoint id '%d' is out of valid range.", id)));
     }
     std::string message = ValidatePointerEventProperties(
         point->GetForce(1.0f), point->GetTangentialPressure(0.0f),
@@ -1255,7 +1314,7 @@ void InputHandler::InsertText(const std::string& text,
   widget_host->Focus();
   widget_host->GetWidgetInputHandler()->ImeCommitText(
       text16, std::vector<ui::ImeTextSpan>(), gfx::Range::InvalidRange(), 0,
-      std::move(closure));
+      /*target_dom_node_id=*/blink::DOMNodeIdType(), std::move(closure));
 }
 
 void InputHandler::ImeSetComposition(
@@ -1302,15 +1361,15 @@ void InputHandler::ImeSetComposition(
     }
   }
 
-  base::OnceClosure closure = base::BindOnce(
-      &ImeSetCompositionCallback::sendSuccess, std::move(callback));
+  auto on_complete = base::IgnoreArgs<const gfx::Range&>(base::BindOnce(
+      &ImeSetCompositionCallback::sendSuccess, std::move(callback)));
 
   widget_host->Focus();
 
   widget_host->GetWidgetInputHandler()->ImeSetComposition(
       text16, std::vector<ui::ImeTextSpan>(), replacement_range,
       selection_start, selection_end, blink::mojom::ImeState::kNone,
-      std::move(closure));
+      /*target_dom_node_id=*/blink::DOMNodeIdType(), std::move(on_complete));
 }
 
 void InputHandler::DispatchMouseEvent(
@@ -1356,8 +1415,7 @@ void InputHandler::HandleMouseEvent(
   RenderWidgetHostImpl* widget_host =
       host_ ? host_->GetRenderWidgetHost() : nullptr;
   if (!widget_host || !widget_host->delegate() ||
-      !widget_host->delegate()->GetInputEventRouter() ||
-      !widget_host->GetView()) {
+      !widget_host->GetInputEventRouter() || !widget_host->GetView()) {
     callback->sendFailure(Response::InternalError());
     return;
   }
@@ -1396,7 +1454,7 @@ void InputHandler::DispatchDragEvent(
     std::unique_ptr<Input::DragData> data,
     std::optional<int> modifiers,
     std::unique_ptr<DispatchDragEventCallback> callback) {
-  if (!allow_file_access_ && data->HasFiles()) {
+  if (HasFileRelatedItem(data.get()) && !allow_file_access_) {
     callback->sendFailure(Response::InvalidParams("Not allowed"));
     return;
   }
@@ -1404,8 +1462,7 @@ void InputHandler::DispatchDragEvent(
   RenderWidgetHostImpl* widget_host =
       host_ ? host_->GetRenderWidgetHost() : nullptr;
   if (!widget_host || !widget_host->delegate() ||
-      !widget_host->delegate()->GetInputEventRouter() ||
-      !widget_host->GetView()) {
+      !widget_host->GetInputEventRouter() || !widget_host->GetView()) {
     callback->sendFailure(Response::InternalError());
     return;
   }
@@ -1439,7 +1496,7 @@ void InputHandler::OnWidgetForDispatchDragEvent(
       static_cast<blink::DragOperationsMask>(data->GetDragOperationsMask());
   std::unique_ptr<DropData> drop_data =
       std::make_unique<DropData>(ProtocolDragDataToDropData(std::move(data)));
-  drop_data->view_id = widget_host->GetRoutingID();
+  widget_host->FilterDropData(drop_data.get());
   int event_modifiers =
       GetEventModifiers(modifiers.value_or(blink::WebInputEvent::kNoModifiers),
                         false, false, 0, 0);
@@ -1506,7 +1563,7 @@ void InputHandler::OnWidgetForDispatchDragEvent(
 }
 
 float InputHandler::ScaleFactor() {
-  DCHECK(web_contents_);
+  CHECK(web_contents_, base::NotFatalUntil::M159);
   // Browser zoom
   RenderWidgetHostImpl* widget_host_for_zoom_level =
       (host_ && host_->GetRenderWidgetHost())
@@ -1660,8 +1717,7 @@ void InputHandler::DispatchWebTouchEvent(
   RenderWidgetHostImpl* widget_host =
       host_ ? host_->GetRenderWidgetHost() : nullptr;
   if (!widget_host || !widget_host->delegate() ||
-      !widget_host->delegate()->GetInputEventRouter() ||
-      !widget_host->GetView()) {
+      !widget_host->GetInputEventRouter() || !widget_host->GetView()) {
     callback->sendFailure(Response::InternalError());
     return;
   }
@@ -1700,8 +1756,20 @@ void InputHandler::OnWidgetForDispatchWebTouchEvent(
   RenderWidgetHostImpl* widget_host =
       RenderWidgetHostImpl::From(target->GetRenderWidgetHost());
 
+  RenderWidgetHostViewBase* root_view = target->GetRootView();
+  if (!root_view) {
+    root_view = target.get();
+  }
+  // Keep injected touches in root coordinates for the touch emulator. The
+  // input event router converts them to target coordinates for the renderer.
+  // In WebUI Browser, `target` is a RenderWidgetHostViewChildFrame, so
+  // transform the touch points to root view coordinates. This code is no-op for
+  // regular browser (i.e., delta_to_root is zero).
+  CHECK(events.size() > 0);
   gfx::PointF original(events[0].touches[0].PositionInWidget());
-  gfx::Vector2dF delta = *transformed - original;
+  gfx::PointF transformed_in_root =
+      target->TransformPointToRootCoordSpaceF(*transformed);
+  gfx::Vector2dF delta_to_root = transformed_in_root - original;
   for (auto& event : events) {
     event.dispatch_type =
         event.GetType() == blink::WebInputEvent::Type::kTouchCancel
@@ -1710,12 +1778,10 @@ void InputHandler::OnWidgetForDispatchWebTouchEvent(
     event.moved_beyond_slop_region = true;
     event.unique_touch_event_id = ui::GetNextTouchEventId();
     for (unsigned j = 0; j < event.touches_length; j++) {
-      gfx::PointF point = event.touches[j].PositionInWidget();
-      gfx::PointF position_in_widget(point.x() + delta.x(),
-                                     point.y() + delta.y());
-      event.touches[j].SetPositionInWidget(position_in_widget);
+      event.touches[j].SetPositionInWidget(
+          event.touches[j].PositionInWidget() + delta_to_root);
       event.touches[j].SetPositionInScreen(ConvertWidgetPointToScreenPoint(
-          CHECK_DEREF(target.get()), position_in_widget));
+          CHECK_DEREF(root_view), event.touches[j].PositionInWidget()));
     }
   }
   EnsureInjector(widget_host)->InjectTouchEvents(events, std::move(callback));
@@ -1804,6 +1870,11 @@ void InputHandler::DispatchSyntheticPointerActionTouch(
     int id = point->GetId(i);  // index |i| is default for the id.
     if (point->HasId())
       with_id++;
+    if (id < 0 || id >= std::numeric_limits<int>::max() - 1) {
+      callback->sendFailure(Response::InvalidParams(
+          base::StringPrintf("TouchPoint id '%d' is out of valid range.", id)));
+      return;
+    }
 
     SyntheticPointerActionParams::PointerActionType action_type =
         SyntheticPointerActionParams::PointerActionType::MOVE;

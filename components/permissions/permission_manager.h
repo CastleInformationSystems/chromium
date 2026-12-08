@@ -97,11 +97,6 @@ class PermissionManager : public KeyedService,
   PermissionContextBase* GetPermissionContext(ContentSettingsType type);
 
   // content::PermissionControllerDelegate implementation.
-  void RequestPermissions(
-      content::RenderFrameHost* render_frame_host,
-      const content::PermissionRequestDescription& request_description,
-      base::OnceCallback<void(const std::vector<content::PermissionResult>&)>
-          callback) override;
   void RequestPermissionsInternal(
       content::RenderFrameHost* render_frame_host,
       const content::PermissionRequestDescription& request_description,
@@ -131,10 +126,6 @@ class PermissionManager : public KeyedService,
       const blink::mojom::PermissionDescriptorPtr& permission_descriptor,
       content::RenderProcessHost* render_process_host,
       const GURL& worker_origin) override;
-  content::PermissionResult GetPermissionResultForEmbeddedRequester(
-      const blink::mojom::PermissionDescriptorPtr& permission_descriptor,
-      content::RenderFrameHost* render_frame_host,
-      const url::Origin& requesting_origin) override;
   bool IsPermissionOverridable(
       blink::PermissionType permission,
       base::optional_ref<const url::Origin> requesting_origin,
@@ -142,6 +133,15 @@ class PermissionManager : public KeyedService,
   void OnPermissionStatusChangeSubscriptionAdded(
       content::PermissionController::SubscriptionId subscription_id) override;
   void UnsubscribeFromPermissionResultChange(
+      content::PermissionController::SubscriptionId subscription_id) override;
+  content::PermissionController::SubscriptionId
+  SubscribeToContentSettingsTypeChange(
+      ContentSettingsType content_settings_type,
+      const GURL& requesting_origin,
+      const GURL& embedding_origin,
+      base::RepeatingCallback<void(const PermissionSetting&)> callback)
+      override;
+  void UnsubscribeFromContentSettingsTypeChange(
       content::PermissionController::SubscriptionId subscription_id) override;
   std::optional<gfx::Rect> GetExclusionAreaBoundsInScreen(
       content::WebContents* web_contents) const override;
@@ -172,6 +172,10 @@ class PermissionManager : public KeyedService,
       const GURL& embedding_origin,
       bool should_include_device_status);
 
+  base::OnceCallback<void(content::PermissionResult)> CreatePermissionCallback(
+      ContentSettingsType permission,
+      std::unique_ptr<PermissionResponseCallback> response_callback);
+
   raw_ptr<content::BrowserContext> browser_context_;
 
   PendingRequestsMap pending_requests_;
@@ -187,6 +191,30 @@ class PermissionManager : public KeyedService,
   PermissionContextMap permission_contexts_;
 
   bool is_shutting_down_ = false;
+
+  struct ContentSettingsTypeSubscription {
+    ContentSettingsTypeSubscription();
+    ~ContentSettingsTypeSubscription();
+
+    ContentSettingsType content_settings_type;
+    GURL requesting_origin;
+    GURL embedding_origin;
+    base::RepeatingCallback<void(const PermissionSetting&)> callback;
+    PermissionSetting last_setting;
+
+    base::WeakPtr<ContentSettingsTypeSubscription> GetWeakPtr() {
+      return weak_factory_.GetWeakPtr();
+    }
+
+   private:
+    base::WeakPtrFactory<ContentSettingsTypeSubscription> weak_factory_{this};
+  };
+
+  base::IDMap<std::unique_ptr<ContentSettingsTypeSubscription>,
+              content::PermissionController::SubscriptionId>
+      content_settings_subscriptions_;
+  content::PermissionController::SubscriptionId::Generator
+      subscription_id_generator_;
 
   base::WeakPtrFactory<PermissionManager> weak_factory_{this};
 };

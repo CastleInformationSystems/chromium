@@ -28,7 +28,7 @@ void GraphicsDelegateWin::Initialize(base::OnceClosure on_initialized) {
 
   context_provider_ = viz::ContextProviderCommandBuffer::CreateForGL(
       gpu_channel_host_, content::kGpuStreamIdDefault,
-      content::kGpuStreamPriorityUI, GURL(std::string("chrome://gpu/VrUiWin")),
+      content::kGpuStreamPriorityUI, GURL("chrome://gpu/VrUiWin"),
       viz::command_buffer_metrics::ContextType::XR_COMPOSITING);
 
   if (context_provider_->BindToCurrentSequence() ==
@@ -113,12 +113,8 @@ void GraphicsDelegateWin::PostRender() {
   ClearContext();
 }
 
-gfx::GpuMemoryBufferHandle GraphicsDelegateWin::GetTexture() {
-  if (!client_shared_image_) {
-    return gfx::GpuMemoryBufferHandle();
-  }
-
-  return client_shared_image_->CloneGpuMemoryBufferHandle();
+scoped_refptr<gpu::ClientSharedImage> GraphicsDelegateWin::GetTexture() {
+  return client_shared_image_;
 }
 
 gpu::SyncToken GraphicsDelegateWin::GetSyncToken() {

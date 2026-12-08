@@ -152,6 +152,7 @@ class ASH_EXPORT ScrollableShelfView : public views::AccessiblePaneView,
   bool IsPageFlipTimerBusyForTest() const;
 
   ShelfView* shelf_view() { return shelf_view_; }
+  const ShelfView* shelf_view() const { return shelf_view_; }
   ShelfContainerView* shelf_container_view() { return shelf_container_view_; }
   const ShelfContainerView* shelf_container_view() const {
     return shelf_container_view_;
@@ -287,8 +288,9 @@ class ASH_EXPORT ScrollableShelfView : public views::AccessiblePaneView,
   bool ShouldShowTooltipForView(const views::View* view) const override;
   bool ShouldHideTooltip(const gfx::Point& cursor_location,
                          views::View* delegate_view) const override;
-  const std::vector<aura::Window*> GetOpenWindowsForView(
-      views::View* view) override;
+  base::expected<aura::Window*, NoPreviewReason> GetPreviewWindowOrShowAppMenu(
+      views::View* view,
+      bool show_app_menu) override;
   std::u16string GetTitleForView(const views::View* view) const override;
   views::View* GetViewForEvent(const ui::Event& event) override;
 
@@ -522,8 +524,6 @@ class ASH_EXPORT ScrollableShelfView : public views::AccessiblePaneView,
   gfx::Vector2dF scroll_offset_before_main_axis_scrolling_;
   LayoutStrategy layout_strategy_before_main_axis_scrolling_ =
       kNotShowArrowButtons;
-
-  std::unique_ptr<views::FocusSearch> focus_search_;
 
   // The index of the first/last tappable app index.
   std::optional<size_t> first_tappable_app_index_ = std::nullopt;

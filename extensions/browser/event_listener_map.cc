@@ -6,11 +6,15 @@
 
 #include <stddef.h>
 
+#include <algorithm>
 #include <utility>
 
+#include "base/check.h"
 #include "base/memory/ptr_util.h"
+#include "base/no_destructor.h"
 #include "content/public/browser/render_process_host.h"
 #include "extensions/browser/event_router.h"
+#include "extensions/browser/process_map.h"
 #include "extensions/browser/service_worker/worker_id.h"
 #include "extensions/common/constants.h"
 #include "extensions/common/extension_id.h"
@@ -84,7 +88,7 @@ std::unique_ptr<EventListener> EventListener::CreateLazyListener(
 
 EventListener::~EventListener() = default;
 
-bool EventListener::Equals(const EventListener* other) const {
+bool EventListener::EqualsIgnoringFilter(const EventListener* other) const {
   // TODO(richardzh): compare browser_context_. We are making a change with two
   // steps here. The first step is simply add the browser_context_ member. The
   // next step is to compare this member and create separate lazy listeners for
@@ -98,8 +102,11 @@ bool EventListener::Equals(const EventListener* other) const {
          listener_url_ == other->listener_url_ && process_ == other->process_ &&
          is_for_service_worker_ == other->is_for_service_worker_ &&
          service_worker_version_id_ == other->service_worker_version_id_ &&
-         worker_thread_id_ == other->worker_thread_id_ &&
-         filter_ == other->filter_;
+         worker_thread_id_ == other->worker_thread_id_;
+}
+
+bool EventListener::Equals(const EventListener* other) const {
+  return EqualsIgnoringFilter(other) && filter_ == other->filter_;
 }
 
 std::unique_ptr<EventListener> EventListener::Copy() const {
@@ -156,6 +163,16 @@ EventListenerMap::EventListenerMap(Delegate* delegate) : delegate_(delegate) {}
 
 EventListenerMap::~EventListenerMap() = default;
 
+const EventListenerMap::ListenerList& EventListenerMap::GetEventListenersByName(
+    const std::string& event_name) const {
+  auto it = listeners_.find(event_name);
+  if (it != listeners_.end()) {
+    return it->second;
+  }
+  static const base::NoDestructor<ListenerList> empty_list;
+  return *empty_list;
+}
+
 bool EventListenerMap::AddListener(std::unique_ptr<EventListener> listener) {
   if (HasListener(listener.get())) {
     return false;
@@ -165,6 +182,9 @@ bool EventListenerMap::AddListener(std::unique_ptr<EventListener> listener) {
         ParseEventMatcher(*listener->filter()));
     MatcherID id = event_filter_.AddEventMatcher(listener->event_name(),
                                                  std::move(matcher));
+    if (id == -1) {
+      return false;
+    }
     listener->set_matcher_id(id);
     listeners_by_matcher_id_[id] = listener.get();
     filtered_events_.insert(listener->event_name());
@@ -179,9 +199,8 @@ bool EventListenerMap::AddListener(std::unique_ptr<EventListener> listener) {
 
 std::unique_ptr<EventMatcher> EventListenerMap::ParseEventMatcher(
     const base::DictValue& filter_dict) {
-  return std::make_unique<EventMatcher>(
-      std::make_unique<base::DictValue>(filter_dict.Clone()),
-      IPC::mojom::kRoutingIdNone);
+  return std::make_unique<EventMatcher>(filter_dict.Clone(),
+                                        IPC::mojom::kRoutingIdNone);
 }
 
 bool EventListenerMap::RemoveListener(const EventListener* listener) {
@@ -192,17 +211,90 @@ bool EventListenerMap::RemoveListener(const EventListener* listener) {
   ListenerList& listeners = listener_itr->second;
   for (auto& it : listeners) {
     if (it->Equals(listener)) {
+      std::vector<MatcherID> matcher_ids_to_remove;
+      if (it->matcher_id() != -1) {
+        matcher_ids_to_remove.push_back(it->matcher_id());
+      }
+      event_filter_.RemoveEventMatchers(matcher_ids_to_remove);
       CleanupListener(it.get());
-      // Popping from the back should be cheaper than erase(it).
+      // Keep the listener alive until after OnListenerRemoved has completed.
+      std::unique_ptr<EventListener> listener_removed = std::move(it);
       std::swap(it, listeners.back());
       listeners.pop_back();
       if (listeners.empty()) {
         listeners_.erase(listener_itr);
       }
-      delegate_->OnListenerRemoved(listener);
+      delegate_->OnListenerRemoved(listener_removed.get());
       return true;
     }
   }
+  return false;
+}
+
+bool EventListenerMap::UpdateFilter(const EventListener& listener) {
+  // Only lazy listeners are updated in place.
+  CHECK(listener.IsLazy());
+  // With the current logic, a filterless replacement would leave
+  // `filtered_events_` stale. Handling that correctly needs bookkeeping similar
+  // to `CleanupListener()`. But in practice, this method is only reached via
+  // `AddFilteredEventListener()` which always provides a filter object, even if
+  // it's empty, so we simply CHECK here.
+  CHECK(listener.filter());
+
+  auto listener_it = listeners_.find(listener.event_name());
+  if (listener_it == listeners_.end()) {
+    return false;
+  }
+
+  // The prefs-side overwrite for sub-events (crrev.com/c/7859497) keeps each
+  // sub-event key to a single filter, so at most one listener can match
+  // (ignoring filter).
+  CHECK_LE(std::ranges::count_if(listener_it->second,
+                                 [&](const auto& e) {
+                                   return e->EqualsIgnoringFilter(&listener);
+                                 }),
+           1);
+
+  for (std::unique_ptr<EventListener>& existing : listener_it->second) {
+    if (!existing->EqualsIgnoringFilter(&listener)) {
+      continue;
+    }
+    CHECK(existing->IsLazy());
+    if (existing->Equals(&listener)) {
+      // Same registration, same filter: nothing to update.
+      return true;
+    }
+
+    // Tear down the old event matcher, if any. Unlike `RemoveListener()`, the
+    // entry stays in the list (with the same event name and a filter), so
+    // `filtered_events_` membership is unchanged and `CleanupListener()` is not
+    // used here.
+    if (existing->matcher_id() != -1) {
+      event_filter_.RemoveEventMatchers({existing->matcher_id()});
+      CHECK_EQ(1u, listeners_by_matcher_id_.erase(existing->matcher_id()));
+    }
+
+    // Replace the stored listener with a copy carrying the new filter,
+    // preserving its position in the list.
+    existing = listener.Copy();
+    EventListener* listener_ptr = existing.get();
+    // Set up the new event matcher, if any.
+    if (listener_ptr->filter()) {
+      MatcherID id = event_filter_.AddEventMatcher(
+          listener_ptr->event_name(),
+          ParseEventMatcher(*listener_ptr->filter()));
+      if (id == -1) {
+        return false;
+      }
+      listener_ptr->set_matcher_id(id);
+      listeners_by_matcher_id_[id] = listener_ptr;
+      filtered_events_.insert(listener_ptr->event_name());
+    }
+
+    delegate_->OnListenerUpdated(listener_ptr);
+    return true;
+  }
+
   return false;
 }
 
@@ -210,6 +302,49 @@ bool EventListenerMap::HasListenerForEvent(
     const std::string& event_name) const {
   auto it = listeners_.find(event_name);
   return it != listeners_.end() && !it->second.empty();
+}
+
+bool EventListenerMap::HasListenerForEventOutsideProcess(
+    content::BrowserContext* browser_context,
+    const std::string& event_name,
+    content::ChildProcessId process_id) const {
+  // Ensure the caller provided a valid process ID to compare against.
+  CHECK(!process_id.is_null());
+
+  // Early return `false` if there are no registered listeners for `event_name`.
+  auto listener_event_iter = listeners_.find(event_name);
+  if (listener_event_iter == listeners_.end()) {
+    return false;
+  }
+
+  ProcessMap* process_map =
+      browser_context ? ProcessMap::Get(browser_context) : nullptr;
+
+  // Iterate through all listeners registered for `event_name` to determine if
+  // any listener belongs to a process other than `process_id`.
+  for (const auto& listener_to_search : listener_event_iter->second) {
+    // For lazy listeners, check whether they are not running in `process_id`.
+    // If so, this listener is outside the given `process_id`.
+    if (listener_to_search->IsLazy()) {
+      // Unit tests may have null `process_map`.
+      if (process_map && !process_map->Contains(
+                             listener_to_search->extension_id(), process_id)) {
+        return true;
+      }
+      continue;
+    }
+
+    // For active listeners, check whether the listener process ID differs from
+    // `process_id`. If so, the listener is outside the given `process_id`.
+    // `!listener_to_search->IsLazy()` implies non-null
+    // `listener_to_search->process()`.
+    if (listener_to_search->process()->GetID() != process_id) {
+      return true;
+    }
+  }
+
+  // All existing matching listeners belong to `process_id`.
+  return false;
 }
 
 bool EventListenerMap::HasListenerForExtension(
@@ -293,24 +428,20 @@ bool EventListenerMap::HasProcessListenerForEvent(
 
 void EventListenerMap::RemoveListenersForExtension(
     const ExtensionId& extension_id) {
-  RemoveListenersForExtensionImpl(
-      extension_id, /*removal_predicate=*/base::BindRepeating(
-          [](const ExtensionId& extension_id, EventListener* listener) {
-            return listener->extension_id() == extension_id;
-          }));
+  RemoveListenersIf([&](const EventListener& listener) {
+    return listener.extension_id() == extension_id;
+  });
 }
 
 void EventListenerMap::RemoveActiveServiceWorkerListenersForExtension(
     const WorkerId& worker_id) {
-  RemoveListenersForExtensionImpl(
-      worker_id.extension_id, /*removal_predicate=*/base::BindRepeating(
-          [](const WorkerId& worker_id, const ExtensionId& extension_id,
-             EventListener* listener) {
-            return listener->extension_id() == worker_id.extension_id &&
-                   listener->is_for_service_worker() && !listener->IsLazy() &&
-                   listener->process()->GetID() == worker_id.render_process_id;
-          },
-          worker_id));
+  RemoveListenersIf([&](const EventListener& listener) {
+    return listener.extension_id() == worker_id.extension_id &&
+           listener.is_for_service_worker() && !listener.IsLazy() &&
+           listener.service_worker_version_id() == worker_id.version_id &&
+           listener.process()->GetID() == worker_id.render_process_id &&
+           listener.worker_thread_id() == worker_id.thread_id;
+  });
 }
 
 void EventListenerMap::LoadUnfilteredLazyListeners(
@@ -353,6 +484,34 @@ void EventListenerMap::LoadFilteredLazyListeners(
   }
 }
 
+void EventListenerMap::ReplaceLazyServiceWorkerListeners(
+    content::BrowserContext* browser_context,
+    const ExtensionId& extension_id,
+    const std::set<std::string>& event_names,
+    const base::DictValue& filtered) {
+  // Remove lazy service worker listeners for `extension_id` that are no longer
+  // in `event_names` (if unfiltered) or `filtered` (if filtered).
+  RemoveListenersIf([&](const EventListener& listener) {
+    if (listener.extension_id() != extension_id ||
+        !listener.is_for_service_worker() || !listener.IsLazy()) {
+      return false;
+    }
+    const base::DictValue* filter = listener.filter();
+    if (!filter) {
+      return !event_names.contains(listener.event_name());
+    }
+    const base::ListValue* filters = filtered.FindList(listener.event_name());
+    return !filters || !filters->contains(*filter);
+  });
+
+  // `Load*LazyListeners()` calls `AddListener()`, which skips listeners that
+  // are already present.
+  LoadUnfilteredLazyListeners(browser_context, extension_id,
+                              /*is_for_service_worker=*/true, event_names);
+  LoadFilteredLazyListeners(browser_context, extension_id,
+                            /*is_for_service_worker=*/true, filtered);
+}
+
 std::set<const EventListener*> EventListenerMap::GetEventListeners(
     const Event& event) {
   std::set<const EventListener*> interested_listeners;
@@ -361,12 +520,13 @@ std::set<const EventListener*> EventListenerMap::GetEventListeners(
     std::set<MatcherID> ids = event_filter_.MatchEvent(
         event.event_name, *event.filter_info, IPC::mojom::kRoutingIdNone);
     for (const MatcherID& id : ids) {
-      EventListener* listener = listeners_by_matcher_id_[id];
-      CHECK(listener);
-      interested_listeners.insert(listener);
+      auto it = listeners_by_matcher_id_.find(id);
+      if (it != listeners_by_matcher_id_.end()) {
+        interested_listeners.insert(it->second);
+      }
     }
   } else {
-    for (const auto& listener : listeners_[event.event_name]) {
+    for (const auto& listener : GetEventListenersByName(event.event_name)) {
       interested_listeners.insert(listener.get());
     }
   }
@@ -377,36 +537,27 @@ std::set<const EventListener*> EventListenerMap::GetEventListeners(
 void EventListenerMap::RemoveListenersForProcess(
     const content::RenderProcessHost* process) {
   CHECK(process);
-  for (auto it = listeners_.begin(); it != listeners_.end();) {
-    auto& listener_list = it->second;
-    for (auto it2 = listener_list.begin(); it2 != listener_list.end();) {
-      if ((*it2)->process() == process) {
-        std::unique_ptr<EventListener> listener_removed = std::move(*it2);
-        CleanupListener(listener_removed.get());
-        it2 = listener_list.erase(it2);
-        delegate_->OnListenerRemoved(listener_removed.get());
-      } else {
-        ++it2;
-      }
-    }
-    // Check if we removed all the listeners from the list. If so,
-    // remove the list entry entirely.
-    if (listener_list.empty()) {
-      it = listeners_.erase(it);
-    } else {
-      ++it;
-    }
-  }
+  RemoveListenersIf([process](const EventListener& listener) {
+    return listener.process() == process;
+  });
 }
 
-void EventListenerMap::RemoveListenersForExtensionImpl(
-    const ExtensionId& extension_id,
-    base::RepeatingCallback<bool(const ExtensionId&, EventListener*)>
-        removal_predicate) {
+void EventListenerMap::RemoveListenersIf(
+    base::FunctionRef<bool(const EventListener&)> removal_predicate) {
+  std::vector<MatcherID> matcher_ids_to_remove;
+  for (const auto& [event_name, listener_list] : listeners_) {
+    for (const auto& listener : listener_list) {
+      if (removal_predicate(*listener) && listener->matcher_id() != -1) {
+        matcher_ids_to_remove.push_back(listener->matcher_id());
+      }
+    }
+  }
+  event_filter_.RemoveEventMatchers(matcher_ids_to_remove);
+
   for (auto it = listeners_.begin(); it != listeners_.end();) {
     auto& listener_list = it->second;
     for (auto it2 = listener_list.begin(); it2 != listener_list.end();) {
-      if (removal_predicate.Run(extension_id, it2->get())) {
+      if (removal_predicate(**it2)) {
         std::unique_ptr<EventListener> listener_removed = std::move(*it2);
         CleanupListener(listener_removed.get());
         it2 = listener_list.erase(it2);
@@ -430,13 +581,22 @@ void EventListenerMap::CleanupListener(EventListener* listener) {
   if (listener->matcher_id() == -1) {
     return;
   }
-  // If we're removing the final listener for an event, we can remove the
-  // entry from |filtered_events_|, as well.
+  // If we're removing the final filtered listener for an event, remove the
+  // entry from `filtered_events_` so that any remaining unfiltered listeners
+  // are still reached via `GetEventListeners()`. `listener` may still be in the
+  // list at this point, so it is excluded from the check.
   auto iter = listeners_.find(listener->event_name());
-  if (iter->second.size() == 1) {
-    filtered_events_.erase(iter->first);
+  if (iter != listeners_.end()) {
+    const bool has_other_filtered_listener =
+        std::ranges::any_of(iter->second, [listener](const auto& other) {
+          // `other` can be null if it was moved from during batch removal
+          // (e.g. RemoveListenersForProcess()).
+          return other && other.get() != listener && other->matcher_id() != -1;
+        });
+    if (!has_other_filtered_listener) {
+      filtered_events_.erase(iter->first);
+    }
   }
-  event_filter_.RemoveEventMatcher(listener->matcher_id());
   CHECK_EQ(1u, listeners_by_matcher_id_.erase(listener->matcher_id()));
 }
 

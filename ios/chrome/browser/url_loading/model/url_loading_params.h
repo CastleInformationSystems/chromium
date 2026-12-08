@@ -8,7 +8,7 @@
 #import "ios/chrome/browser/shared/model/web_state_list/tab_group.h"
 #import "ios/chrome/browser/shared/public/commands/open_new_tab_command.h"
 #import "ios/web/public/navigation/navigation_manager.h"
-#include "ui/base/window_open_disposition.h"
+#import "ui/base/mojom/window_open_disposition.mojom-shared.h"
 
 // Enum of ways of changing loading behavior, that can be passed around
 // opaquely, and set by using `UrlLoadParams::LoadStrategy`.
@@ -19,7 +19,7 @@ enum class UrlLoadStrategy {
 };
 
 // UrlLoadingService wrapper around web::NavigationManager::WebLoadParams,
-// WindowOpenDisposition and parameters from OpenNewTabCommand.
+// `ui::mojom::WindowOpenDisposition` and parameters from OpenNewTabCommand.
 // This is used when a URL is opened.
 struct UrlLoadParams {
  public:
@@ -35,6 +35,9 @@ struct UrlLoadParams {
   static UrlLoadParams InNewTab(const GURL& url);
   static UrlLoadParams InNewTab(const GURL& url, const GURL& virtual_url);
   static UrlLoadParams InNewTab(const GURL& url, int insertion_index);
+
+  // Initializes a UrlLoadParams from an OpenNewTabCommand.
+  static UrlLoadParams FromOpenNewTabCommand(OpenNewTabCommand* command);
 
   // Initializes a UrlLoadParams intended to switch to tab.
   static UrlLoadParams SwitchToTab(
@@ -52,8 +55,9 @@ struct UrlLoadParams {
       web::NavigationManager::WebLoadParams(GURL());
 
   // The disposition of the URL being opened. Defaults to
-  // `WindowOpenDisposition::NEW_FOREGROUND_TAB`.
-  WindowOpenDisposition disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  // `ui::mojom::WindowOpenDisposition::kNewForegroundTab`.
+  ui::mojom::WindowOpenDisposition disposition =
+      ui::mojom::WindowOpenDisposition::kNewForegroundTab;
 
   // Whether this requests opening in incognito or not. Defaults to `false`.
   bool in_incognito = false;
@@ -77,6 +81,10 @@ struct UrlLoadParams {
   // Whether or not this URL command comes from an external source (e.g. a
   // widget).
   bool from_external = false;
+
+  // Whether the request to open the URL originated from a widget or a Siri
+  // shortcut.
+  bool from_widget_or_siri = false;
 
   // Whether the new tab command was initiated by the user (e.g. by tapping the
   // new tab button in the tools menu) or not (e.g. opening a new tab via a
@@ -116,8 +124,16 @@ struct UrlLoadParams {
   // the URL is loaded in a new tab group).
   base::WeakPtr<const TabGroup> tab_group;
 
+  // The GUID of the Send Tab to Self entry that triggered this navigation.
+  std::string send_tab_to_self_entry_guid;
+
+  // Whether this navigation comes from Send Tab to Self.
+  bool is_from_send_tab_to_self() const {
+    return !send_tab_to_self_entry_guid.empty();
+  }
+
   bool in_background() const {
-    return disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB;
+    return disposition == ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
   }
 
   // Public for testing only.

@@ -38,12 +38,10 @@ class NamedMojoIpcServerBase : public IpcServer {
   void StopServer() override;
   void Close(mojo::ReceiverId id) override;
 
-  // Sets a callback to be run when an invitation is sent. Used by unit tests
-  // only.
-  void set_on_server_endpoint_created_callback_for_testing(
+  // Sets a callback to be run each time a server endpoint is created.
+  void set_on_server_endpoint_created_callback(
       const base::RepeatingClosure& callback) {
-    message_pipe_server_.set_on_server_endpoint_created_callback_for_testing(
-        callback);
+    message_pipe_server_.set_on_server_endpoint_created_callback(callback);
   }
 
  protected:
@@ -107,7 +105,12 @@ class NamedMojoIpcServer final : public NamedMojoIpcServerBase {
         &NamedMojoIpcServer::OnIpcDisconnected, base::Unretained(this)));
   }
 
-  ~NamedMojoIpcServer() override = default;
+  ~NamedMojoIpcServer() override {
+    // StopServer() calls the virtual method UntrackAllMessagePipes(), so it
+    // must be called in the derived class destructor to avoid pure virtual
+    // function calls during destruction.
+    StopServer();
+  }
 
   NamedMojoIpcServer(const NamedMojoIpcServer&) = delete;
   NamedMojoIpcServer& operator=(const NamedMojoIpcServer&) = delete;

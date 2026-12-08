@@ -6,12 +6,14 @@
 
 #include <stddef.h>
 
+#include <tuple>
 #include <utility>
 
 #include "base/check_op.h"
 #include "base/functional/bind.h"
 #include "base/observer_list.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
 #include "cc/metrics/custom_metrics_recorder.h"
@@ -26,7 +28,6 @@
 #include "ui/aura/env_input_state_controller.h"
 #include "ui/aura/window_delegate.h"
 #include "ui/aura/window_targeter.h"
-#include "ui/aura/window_tracker.h"
 #include "ui/aura/window_tree_host.h"
 #include "ui/base/hit_test.h"
 #include "ui/base/ime/input_method.h"
@@ -56,6 +57,21 @@ bool IsNonClientLocation(Window* target, const gfx::Point& location) {
 
 Window* ConsumerToWindow(ui::GestureConsumer* consumer) {
   return consumer ? static_cast<Window*>(consumer) : nullptr;
+}
+
+// Returns the window in the subtree rooted at `window` that is `consumer`, or
+// null if `consumer` is not in that subtree.
+Window* FindWindowForGestureConsumer(Window* window,
+                                     const ui::GestureConsumer* consumer) {
+  if (static_cast<const ui::GestureConsumer*>(window) == consumer) {
+    return window;
+  }
+  for (Window* child : window->children()) {
+    if (Window* found = FindWindowForGestureConsumer(child, consumer)) {
+      return found;
+    }
+  }
+  return nullptr;
 }
 
 bool IsEventCandidateForHold(const ui::Event& event) {
@@ -102,9 +118,10 @@ ui::EventTargeter* WindowEventDispatcher::GetDefaultEventTargeter() {
 }
 
 void WindowEventDispatcher::RepostEvent(const ui::LocatedEvent* event) {
-  DCHECK(event->type() == ui::EventType::kMousePressed ||
-         event->type() == ui::EventType::kGestureTapDown ||
-         event->type() == ui::EventType::kTouchPressed);
+  CHECK(event->type() == ui::EventType::kMousePressed ||
+            event->type() == ui::EventType::kGestureTapDown ||
+            event->type() == ui::EventType::kTouchPressed,
+        base::NotFatalUntil::M163);
   // We allow for only one outstanding repostable event. This is used
   // in exiting context menus.  A dropped repost request is allowed.
   if (event->type() == ui::EventType::kMousePressed) {
@@ -115,7 +132,8 @@ void WindowEventDispatcher::RepostEvent(const ui::LocatedEvent* event) {
     held_repostable_event_ =
         std::make_unique<ui::TouchEvent>(*event->AsTouchEvent());
   } else {
-    DCHECK(event->type() == ui::EventType::kGestureTapDown);
+    CHECK(event->type() == ui::EventType::kGestureTapDown,
+          base::NotFatalUntil::M163);
     held_repostable_event_.reset();
     // TODO(rbyers): Reposing of gestures is tricky to get
     // right, so it's not yet supported.  crbug.com/170987.
@@ -151,16 +169,17 @@ void WindowEventDispatcher::DispatchCancelModeEvent() {
 void WindowEventDispatcher::DispatchGestureEvent(
     ui::GestureConsumer* raw_input_consumer,
     ui::GestureEvent* event) {
+  base::WeakPtr<ui::GestureConsumer> consumer_weak_ptr =
+      raw_input_consumer ? raw_input_consumer->GetWeakPtr() : nullptr;
+
   DispatchDetails details = DispatchHeldEvents();
-  if (details.dispatcher_destroyed)
+  if (details.dispatcher_destroyed || !consumer_weak_ptr) {
     return;
-  Window* target = ConsumerToWindow(raw_input_consumer);
-  if (target) {
-    event->ConvertLocationToTarget(window(), target);
-    details = DispatchEvent(target, event);
-    if (details.dispatcher_destroyed)
-      return;
   }
+
+  Window* target = ConsumerToWindow(consumer_weak_ptr.get());
+  event->ConvertLocationToTarget(window(), target);
+  details = DispatchEvent(target, event);
 }
 
 DispatchDetails WindowEventDispatcher::DispatchMouseExitAtPoint(
@@ -192,13 +211,14 @@ void WindowEventDispatcher::HoldPointerMoves() {
     held_event_factory_.InvalidateWeakPtrs();
   }
   ++move_hold_count_;
-  TRACE_EVENT_BEGIN("ui", "WindowEventDispatcher::HoldPointerMoves",
-                    perfetto::Track::FromPointer(this));
+  TRACE_EVENT_BEGIN(
+      "ui", "WindowEventDispatcher::HoldPointerMoves",
+      perfetto::NamedTrack::FromPointer("aura::WindowEventDispatcher", this));
 }
 
 void WindowEventDispatcher::ReleasePointerMoves() {
   --move_hold_count_;
-  DCHECK_GE(move_hold_count_, 0);
+  CHECK_GE(move_hold_count_, 0, base::NotFatalUntil::M163);
   if (!move_hold_count_) {
     // HoldPointerMoves cancels the pending synthesized mouse move if any.
     // So ReleasePointerMoves should ensure that |synthesize_mouse_move_|
@@ -226,8 +246,9 @@ void WindowEventDispatcher::ReleasePointerMoves() {
       }
     }
   }
-  TRACE_EVENT_END("ui", /*"WindowEventDispatcher::HoldPointerMoves"*/
-                  perfetto::Track::FromPointer(this));
+  TRACE_EVENT_END(
+      "ui", /*"WindowEventDispatcher::HoldPointerMoves"*/ perfetto::NamedTrack::
+          FromPointer("aura::WindowEventDispatcher", this));
 }
 
 gfx::Point WindowEventDispatcher::GetLastMouseLocationInRoot() const {
@@ -320,7 +341,7 @@ ui::EventDispatchDetails WindowEventDispatcher::DispatchMouseEnterOrExit(
     const ui::MouseEvent& event,
     ui::EventType type) {
   Env::GetInstance()->env_controller()->UpdateStateForMouseEvent(window(),
-                                                                 event);
+                                                                 target, event);
   if (!mouse_moved_handler_ || !mouse_moved_handler_->HasTargetHandler() ||
       !window()->Contains(mouse_moved_handler_))
     return DispatchDetails();
@@ -376,9 +397,12 @@ void WindowEventDispatcher::OnWindowHidden(Window* invisible,
   if (invisible->Contains(old_dispatch_target_))
     old_dispatch_target_ = nullptr;
 
+  // Block the deletion of the root window, its host thus this dispatcher.
+  aura::Window::ScopedDeleteBlocker blocker(host_->window());
+
   // Cleaning up gesture state may end up destroying the hidden window. We use a
-  // tracker to detect this.
-  WindowTracker invisible_tracker({invisible});
+  // weak pointer to detect this.
+  base::WeakPtr<aura::Window> invisible_weak = invisible->GetWeakPtrAsWindow();
   invisible->CleanupGestureState();
 
   // Do not clear the capture, and the |event_dispatch_target_| if the
@@ -394,16 +418,15 @@ void WindowEventDispatcher::OnWindowHidden(Window* invisible,
     Window* capture_window =
         capture_client ? capture_client->GetCaptureWindow() : nullptr;
 
-    if (!invisible_tracker.Contains(invisible) ||
-        invisible->Contains(event_dispatch_target_)) {
+    if (!invisible_weak || invisible->Contains(event_dispatch_target_)) {
       event_dispatch_target_ = nullptr;
     }
 
     // If the ancestor of the capture window is hidden, release the capture.
     // Note that this may delete the window so do not use capture_window
     // after this.
-    if (invisible_tracker.Contains(invisible) &&
-        invisible->Contains(capture_window) && invisible != window()) {
+    if (invisible_weak && invisible->Contains(capture_window) &&
+        invisible != window()) {
       capture_window->ReleaseCapture();
     }
   }
@@ -424,6 +447,15 @@ void WindowEventDispatcher::UpdateCapture(Window* old_capture,
   // Window.
   if (mouse_moved_handler_ && !window()->Contains(mouse_moved_handler_))
     mouse_moved_handler_ = nullptr;
+
+  // Block the deletion of the root window, its host thus this dispatcher.
+  Window::ScopedDeleteBlocker root_window_blocker(window());
+
+  std::unique_ptr<Window::ScopedDeleteBlocker> new_capture_blocker;
+  if (new_capture) {
+    new_capture_blocker =
+        std::make_unique<Window::ScopedDeleteBlocker>(new_capture);
+  }
 
   if (old_capture && old_capture->GetRootWindow() == window() &&
       old_capture->delegate()) {
@@ -508,6 +540,57 @@ void WindowEventDispatcher::OnEventProcessingStarted(ui::Event* event) {
   }
 }
 
+void WindowEventDispatcher::OnEventTargetNotFound(ui::Event* event) {
+  // Aura's input state, gesture lock, and pressed handler are normally updated
+  // in PreDispatchEvent(), which an event without a target never reaches (e.g.
+  // while a NullWindowTargeter is installed for a modal dialog). Events that
+  // end a touch or a mouse button press must still clear that state so Aura
+  // does not keep reporting the touch or button as held, its press as available
+  // to start a drag, or the previous target as locked to subsequent input.
+  Env* env = Env::GetInstance();
+  if (event->type() == ui::EventType::kTouchReleased ||
+      event->type() == ui::EventType::kTouchCancelled) {
+    const ui::TouchEvent& touch_event = *event->AsTouchEvent();
+    env->env_controller()->UpdateStateForTouchEvent(window(), touch_event);
+    if (touch_cancel_window_ &&
+        event->type() == ui::EventType::kTouchCancelled) {
+      // A cancel synthesized by CancelActiveTouches() below, which found no
+      // target either. It is dispatched to the window directly.
+      Window* target = touch_cancel_window_.get();
+      ui::TouchEvent cancel(touch_event);
+      cancel.ConvertLocationToTarget(window(), target);
+      std::ignore = DispatchEvent(target, &cancel);
+      return;
+    }
+    // The gesture recognizer is shared by all hosts, so only a touch locked to
+    // a window under this host's root window is ended here.
+    ui::GestureConsumer* consumer =
+        env->gesture_recognizer()->GetTouchLockedTarget(touch_event);
+    Window* locked_window =
+        consumer ? FindWindowForGestureConsumer(window(), consumer) : nullptr;
+    if (locked_window) {
+      // Cancel every active touch on the window the touch is locked to,
+      // including this one, so the window sees each of its touches and its
+      // gesture end. A cancel is used rather than the release so the touch
+      // cannot activate anything. All touches are cancelled since any cancel
+      // ends the window's gesture, after which its remaining touches would
+      // never be delivered. The cancels are dispatched to the window directly
+      // if the targeter finds no target for them either.
+      base::WeakPtr<Window> previous_touch_cancel_window = std::exchange(
+          touch_cancel_window_, locked_window->GetWeakPtrAsWindow());
+      auto weak_this = weak_ptr_factory_.GetWeakPtr();
+      env->gesture_recognizer()->CancelActiveTouches(locked_window);
+      if (weak_this) {
+        touch_cancel_window_ = std::move(previous_touch_cancel_window);
+      }
+    }
+  } else if (event->type() == ui::EventType::kMouseReleased) {
+    env->env_controller()->UpdateStateForMouseEvent(
+        window(), /*target=*/nullptr, *event->AsMouseEvent());
+    mouse_pressed_handler_ = nullptr;
+  }
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 // WindowEventDispatcher, ui::EventDispatcherDelegate implementation:
 
@@ -528,8 +611,7 @@ ui::EventDispatchDetails WindowEventDispatcher::PreDispatchEvent(
   Window* target_window = static_cast<Window*>(target);
   CHECK(window()->Contains(target_window));
 
-  WindowTracker target_window_tracker;
-  target_window_tracker.Add(target_window);
+  auto target_window_weak = target_window->GetWeakPtrAsWindow();
   if (!dispatching_held_event_) {
     bool can_be_held = IsEventCandidateForHold(*event);
     if (!move_hold_count_ || !can_be_held) {
@@ -540,7 +622,7 @@ ui::EventDispatchDetails WindowEventDispatcher::PreDispatchEvent(
         return details;
     }
   }
-  if (target_window_tracker.windows().empty()) {
+  if (!target_window_weak) {
     // The event target is destroyed while processing the held event.
     DispatchDetails details;
     details.target_destroyed = true;
@@ -576,7 +658,8 @@ ui::EventDispatchDetails WindowEventDispatcher::PostDispatchEvent(
   event_dispatch_target_ = old_dispatch_target_;
   old_dispatch_target_ = nullptr;
 #ifndef NDEBUG
-  DCHECK(!event_dispatch_target_ || window()->Contains(event_dispatch_target_));
+  CHECK(!event_dispatch_target_ || window()->Contains(event_dispatch_target_),
+        base::NotFatalUntil::M163);
 #endif
 
   if (event.IsTouchEvent() && !details.target_destroyed) {
@@ -614,6 +697,10 @@ ui::EventDispatchDetails WindowEventDispatcher::PostDispatchEvent(
 ////////////////////////////////////////////////////////////////////////////////
 // WindowEventDispatcher, ui::GestureEventHelper implementation:
 
+base::WeakPtr<ui::GestureEventHelper> WindowEventDispatcher::GetWeakPtr() {
+  return weak_ptr_factory_.GetWeakPtr();
+}
+
 bool WindowEventDispatcher::CanDispatchToConsumer(
     ui::GestureConsumer* consumer) {
   Window* consumer_window = ConsumerToWindow(consumer);
@@ -624,8 +711,9 @@ void WindowEventDispatcher::DispatchSyntheticTouchEvent(ui::TouchEvent* event) {
   // The synthetic event's location is based on the last known location of
   // the pointer, in dips. OnEventFromSource expects events with co-ordinates
   // in raw pixels, so we convert back to raw pixels here.
-  DCHECK(event->type() == ui::EventType::kTouchCancelled ||
-         event->type() == ui::EventType::kTouchPressed);
+  CHECK(event->type() == ui::EventType::kTouchCancelled ||
+            event->type() == ui::EventType::kTouchPressed,
+        base::NotFatalUntil::M163);
   event->UpdateForRootTransform(
       host_->GetRootTransform(),
       host_->GetRootTransformForLocalEventCoordinates());
@@ -671,7 +759,8 @@ void WindowEventDispatcher::OnWindowRemovingFromRootWindow(Window* detached,
   if (!host_->window()->Contains(detached))
     return;
 
-  DCHECK(client::GetCaptureWindow(window()) != window());
+  CHECK(client::GetCaptureWindow(window()) != window(),
+        base::NotFatalUntil::M163);
 
   DispatchMouseExitToHidingWindow(detached);
   SynthesizeMouseMoveAfterChangeToWindow(detached);
@@ -934,8 +1023,8 @@ DispatchDetails WindowEventDispatcher::PreDispatchMouseEvent(
     return DispatchDetails();
   }
 
-  Env::GetInstance()->env_controller()->UpdateStateForMouseEvent(window(),
-                                                                 *event);
+  Env::GetInstance()->env_controller()->UpdateStateForMouseEvent(
+      window(), target, *event);
 
   if (IsEventCandidateForHold(*event) && !dispatching_held_event_) {
     if (move_hold_count_) {
@@ -970,15 +1059,14 @@ DispatchDetails WindowEventDispatcher::PreDispatchMouseEvent(
       // dispatch.
       if (target != mouse_moved_handler_) {
         aura::Window* old_mouse_moved_handler = mouse_moved_handler_;
-        WindowTracker live_window;
-        live_window.Add(target);
+        base::WeakPtr<ui::GestureConsumer> live_window = target->GetWeakPtr();
         DispatchDetails details = DispatchMouseEnterOrExit(
             target, *event, ui::EventType::kMouseExited);
         // |details| contains information about |mouse_moved_handler_| being
         // destroyed which is not our |target|. Return value of this function
         // should be about our |target|.
         DispatchDetails target_details = details;
-        target_details.target_destroyed = !live_window.Contains(target);
+        target_details.target_destroyed = !live_window;
         if (details.dispatcher_destroyed) {
           event->SetHandled();
           return target_details;
@@ -994,7 +1082,6 @@ DispatchDetails WindowEventDispatcher::PreDispatchMouseEvent(
           event->SetHandled();
           return target_details;
         }
-        live_window.Remove(target);
 
         mouse_moved_handler_ = target;
         details = DispatchMouseEnterOrExit(target, *event,
@@ -1114,22 +1201,26 @@ WindowEventDispatcher::CreateScropedMetricsMonitorForEvent(
       metrics = cc::ScrollUpdateEventMetrics::CreateForBrowser(
           ui::EventType::kGestureScrollUpdate, input_type,
           /*is_inertial=*/false,
-          has_seen_gesture_scroll_update_after_begin_
+          scroll_tracker_.has_seen_scroll_update_after_begin()
               ? cc::ScrollUpdateEventMetrics::ScrollUpdateType::kContinued
               : cc::ScrollUpdateEventMetrics::ScrollUpdateType::kStarted,
           gesture->details().scroll_y(), gesture->time_stamp(),
-          base::IdType64<class ui::LatencyInfo>(event.latency()->trace_id()));
-      has_seen_gesture_scroll_update_after_begin_ = true;
+          base::IdType64<class ui::LatencyInfo>(event.latency()->trace_id()),
+          scroll_tracker_.scroll_begin_generated_timestamp(),
+          scroll_tracker_.scroll_begin_arrival_timestamp());
+      scroll_tracker_.OnScrollUpdate();
     } else if (gesture->IsScrollGestureEvent()) {
       metrics = cc::ScrollEventMetrics::CreateForBrowser(
           gesture->type(), input_type,
           /*is_inertial=*/false, gesture->time_stamp(),
-          base::IdType64<class ui::LatencyInfo>(event.latency()->trace_id()));
+          base::IdType64<class ui::LatencyInfo>(event.latency()->trace_id()),
+          scroll_tracker_.scroll_begin_generated_timestamp(),
+          scroll_tracker_.scroll_begin_arrival_timestamp());
       if (gesture->type() == ui::EventType::kGestureScrollBegin) {
-        has_seen_gesture_scroll_update_after_begin_ = false;
+        scroll_tracker_.OnScrollBegin(metrics.get());
       }
     } else {
-      DCHECK(gesture->IsPinchEvent());
+      CHECK(gesture->IsPinchEvent(), base::NotFatalUntil::M163);
       metrics = cc::PinchEventMetrics::Create(
           gesture->type(), input_type, gesture->time_stamp(),
           base::IdType64<class ui::LatencyInfo>(event.latency()->trace_id()));

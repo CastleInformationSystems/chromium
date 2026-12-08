@@ -4,23 +4,25 @@
 
 #include "chrome/browser/ash/customization/customization_document.h"
 
-#include <algorithm>
 #include <memory>
 #include <optional>
 #include <string_view>
 #include <utility>
 
 #include "ash/constants/ash_paths.h"
+#include "ash/constants/ash_pref_names.h"
+#include "base/check_deref.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
-#include "base/i18n/rtl.h"
+#include "base/i18n/language_tag.h"
+#include "base/i18n/tag_converters.h"
 #include "base/json/json_reader.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/singleton.h"
 #include "base/memory/weak_ptr.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/path_service.h"
 #include "base/strings/pattern.h"
 #include "base/strings/string_split.h"
@@ -29,6 +31,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/thread_pool.h"
 #include "base/threading/scoped_blocking_call.h"
+#include "base/threading/thread_restrictions.h"
 #include "base/time/time.h"
 #include "chrome/browser/ash/app_list/app_list_syncable_service.h"
 #include "chrome/browser/ash/app_list/app_list_syncable_service_factory.h"
@@ -37,12 +40,11 @@
 #include "chrome/browser/ash/extensions/default_app_order.h"
 #include "chrome/browser/ash/login/wizard_controller.h"
 #include "chrome/browser/ash/net/delay_network_call.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/extensions/external_loader.h"
 #include "chrome/browser/extensions/external_provider_impl.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/common/pref_names.h"
 #include "chromeos/ash/components/system/statistics_provider.h"
+#include "components/application_locale_storage/application_locale_storage.h"
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
@@ -60,7 +62,9 @@
 namespace ash {
 namespace {
 
-  // Manifest attributes names.
+using ::extensions::ExternalProviderImpl;
+
+// Manifest attributes names.
 const char kVersionAttr[] = "version";
 const char kDefaultAttr[] = "default";
 const char kInitialLocaleAttr[] = "initial_locale";
@@ -126,14 +130,7 @@ constexpr net::NetworkTrafficAnnotationTag kCustomizationDocumentNetworkTag =
            "send/store any sensitive data."
         })");
 
-struct CustomizationDocumentTestOverride {
-  raw_ptr<ServicesCustomizationDocument, DanglingUntriaged>
-      customization_document = nullptr;
-  scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory;
-};
-
-// Global overrider for ServicesCustomizationDocument for tests.
-CustomizationDocumentTestOverride* g_test_overrides = nullptr;
+ServicesCustomizationDocument* g_services_customization_document = nullptr;
 
 std::string GetLocaleSpecificStringImpl(const base::DictValue& root,
                                         const std::string& locale,
@@ -163,7 +160,7 @@ std::string GetLocaleSpecificStringImpl(const base::DictValue& root,
 }
 
 void CheckWallpaperCacheExists(const base::FilePath& path, bool* exists) {
-  DCHECK(exists);
+  CHECK(exists, base::NotFatalUntil::M160);
   *exists = base::PathExists(path);
 }
 
@@ -179,6 +176,17 @@ std::string ReadFileInBackground(const base::FilePath& file) {
   }
 
   return manifest;
+}
+
+// Return true if the customization was applied. Customization is applied only
+// once per machine.
+bool WasOOBECustomizationApplied(const PrefService& local_state) {
+  return local_state.GetBoolean(kServicesCustomizationAppliedPref);
+}
+
+// Save applied state in machine settings.
+void SetApplied(PrefService& local_state, bool val) {
+  local_state.SetBoolean(kServicesCustomizationAppliedPref, val);
 }
 
 }  // anonymous namespace
@@ -207,7 +215,7 @@ class ServicesCustomizationExternalLoader : public extensions::ExternalLoader {
   // Implementation of extensions::ExternalLoader:
   void StartLoading() override {
     if (!is_apps_set_) {
-      ServicesCustomizationDocument::GetInstance()->StartFetching();
+      ServicesCustomizationDocument::GetInstance().StartFetching();
       // In case of missing customization ID, SetCurrentApps will be called
       // synchronously from StartFetching and this function will be called
       // recursively so we need to return to avoid calling LoadFinished twice.
@@ -395,25 +403,34 @@ void StartupCustomizationDocument::Init(
               system::kKeyboardLayoutKey)) {
     keyboard_layout_ = std::string(keyboard_statistic.value());
   }
-  configured_locales_ = base::SplitString(
-      initial_locale_, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_ALL);
 
-  // Convert ICU locale to chrome ("en_US" to "en-US", etc.).
-  std::ranges::for_each(configured_locales_, base::i18n::GetCanonicalLocale);
-
-  // Let's always have configured_locales_.front() a valid entry.
-  if (configured_locales_.size() == 0)
-    configured_locales_.push_back(std::string());
+  // Parse the configured locales as language tags, which also converts legacy
+  // ICU locales to BCP47 ("en_US" to "en-US", etc.). Invalid locales are
+  // dropped.
+  configured_locales_.clear();
+  for (std::string_view locale :
+       base::SplitStringPiece(initial_locale_, ",", base::TRIM_WHITESPACE,
+                              base::SPLIT_WANT_NONEMPTY)) {
+    std::optional<base::i18n::LanguageTag> tag =
+        base::i18n::GetLanguageTagFromString(locale);
+    if (!tag) {
+      LOG(WARNING) << "Ignoring invalid initial locale: " << locale;
+      continue;
+    }
+    configured_locales_.push_back(*std::move(tag));
+  }
 }
 
-const std::vector<std::string>&
+const std::vector<base::i18n::LanguageTag>&
 StartupCustomizationDocument::configured_locales() const {
   return configured_locales_;
 }
 
-const std::string& StartupCustomizationDocument::initial_locale_default()
-    const {
-  DCHECK_GT(configured_locales_.size(), 0UL);
+std::optional<base::i18n::LanguageTag>
+StartupCustomizationDocument::initial_locale_default() const {
+  if (configured_locales_.empty()) {
+    return std::nullopt;
+  }
   return configured_locales_.front();
 }
 
@@ -450,51 +467,50 @@ ServicesCustomizationDocument::ApplyingTask::ApplyingTask(
 }
 
 ServicesCustomizationDocument::ApplyingTask::~ApplyingTask() {
-  DCHECK(!engaged_);
+  CHECK(!engaged_, base::NotFatalUntil::M160);
 }
 
 void ServicesCustomizationDocument::ApplyingTask::Finished(bool success) {
-  DCHECK(engaged_);
+  CHECK(engaged_, base::NotFatalUntil::M160);
   if (engaged_) {
     engaged_ = false;
     document_->ApplyingTaskFinished(success);
   }
 }
 
-ServicesCustomizationDocument::ServicesCustomizationDocument()
+ServicesCustomizationDocument::ServicesCustomizationDocument(
+    PrefService* local_state,
+    const ApplicationLocaleStorage* application_locale_storage,
+    scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory)
     : CustomizationDocument(kAcceptedManifestVersion),
+      local_state_(CHECK_DEREF(local_state)),
+      application_locale_storage_(CHECK_DEREF(application_locale_storage)),
+      url_loader_factory_(std::move(url_loader_factory)),
       num_retries_(0),
       load_started_(false),
       apply_tasks_started_(0),
       apply_tasks_finished_(0),
-      apply_tasks_success_(0) {}
-
-ServicesCustomizationDocument::ServicesCustomizationDocument(
-    const std::string& manifest)
-    : CustomizationDocument(kAcceptedManifestVersion),
-      apply_tasks_started_(0),
-      apply_tasks_finished_(0),
       apply_tasks_success_(0) {
-  LoadManifestFromString(manifest);
+  CHECK(url_loader_factory_);
+  CHECK(!g_services_customization_document);
+  g_services_customization_document = this;
 }
 
-ServicesCustomizationDocument::~ServicesCustomizationDocument() = default;
+ServicesCustomizationDocument::~ServicesCustomizationDocument() {
+  CHECK_EQ(g_services_customization_document, this);
+  g_services_customization_document = nullptr;
+}
 
 // static
-ServicesCustomizationDocument* ServicesCustomizationDocument::GetInstance() {
-  if (g_test_overrides)
-    return g_test_overrides->customization_document;
-
-  return base::Singleton<
-      ServicesCustomizationDocument,
-      base::DefaultSingletonTraits<ServicesCustomizationDocument>>::get();
+ServicesCustomizationDocument& ServicesCustomizationDocument::GetInstance() {
+  return CHECK_DEREF(g_services_customization_document);
 }
 
 // static
 void ServicesCustomizationDocument::RegisterPrefs(
     PrefRegistrySimple* registry) {
   registry->RegisterBooleanPref(kServicesCustomizationAppliedPref, false);
-  registry->RegisterStringPref(prefs::kCustomizationDefaultWallpaperURL,
+  registry->RegisterStringPref(ash::prefs::kCustomizationDefaultWallpaperURL,
                                std::string());
 }
 
@@ -502,24 +518,6 @@ void ServicesCustomizationDocument::RegisterPrefs(
 void ServicesCustomizationDocument::RegisterProfilePrefs(
     user_prefs::PrefRegistrySyncable* registry) {
   registry->RegisterDictionaryPref(kServicesCustomizationKey);
-}
-
-// static
-bool ServicesCustomizationDocument::WasOOBECustomizationApplied() {
-  PrefService* prefs = g_browser_process->local_state();
-  // prefs can be NULL in some tests.
-  if (prefs)
-    return prefs->GetBoolean(kServicesCustomizationAppliedPref);
-  else
-    return false;
-}
-
-// static
-void ServicesCustomizationDocument::SetApplied(bool val) {
-  PrefService* prefs = g_browser_process->local_state();
-  // prefs can be NULL in some tests.
-  if (prefs)
-    prefs->SetBoolean(kServicesCustomizationAppliedPref, val);
 }
 
 // static
@@ -544,8 +542,9 @@ ServicesCustomizationDocument::GetCustomizedWallpaperDownloadedFileName() {
 }
 
 void ServicesCustomizationDocument::EnsureCustomizationApplied() {
-  if (WasOOBECustomizationApplied())
+  if (WasOOBECustomizationApplied(local_state_.get())) {
     return;
+  }
 
   // When customization manifest is fetched, applying will start automatically.
   if (IsReady())
@@ -603,16 +602,9 @@ void ServicesCustomizationDocument::OnManifestRead(
 }
 
 void ServicesCustomizationDocument::StartFileFetch() {
-  if (custom_network_delay_) {
-    DelayNetworkCallWithCustomDelay(
-        base::BindOnce(&ServicesCustomizationDocument::DoStartFileFetch,
-                       weak_ptr_factory_.GetWeakPtr()),
-        custom_network_delay_.value());
-  } else {
-    DelayNetworkCall(
-        base::BindOnce(&ServicesCustomizationDocument::DoStartFileFetch,
-                       weak_ptr_factory_.GetWeakPtr()));
-  }
+  DelayNetworkCall(
+      base::BindOnce(&ServicesCustomizationDocument::DoStartFileFetch,
+                     weak_ptr_factory_.GetWeakPtr()));
 }
 
 void ServicesCustomizationDocument::DoStartFileFetch() {
@@ -626,8 +618,7 @@ void ServicesCustomizationDocument::DoStartFileFetch() {
       std::move(request), kCustomizationDocumentNetworkTag);
 
   url_loader_->DownloadToStringOfUnboundedSizeUntilCrashAndDie(
-      g_test_overrides ? g_test_overrides->url_loader_factory.get()
-                       : g_browser_process->shared_url_loader_factory().get(),
+      url_loader_factory_.get(),
       base::BindOnce(&ServicesCustomizationDocument::OnSimpleLoaderComplete,
                      base::Unretained(this)));
 }
@@ -643,8 +634,9 @@ bool ServicesCustomizationDocument::LoadManifestFromString(
 }
 
 void ServicesCustomizationDocument::OnManifestLoaded() {
-  if (!WasOOBECustomizationApplied())
+  if (!WasOOBECustomizationApplied(local_state_.get())) {
     ApplyOOBECustomization();
+  }
 
   auto prefs = GetDefaultAppsInProviderFormat(*root_);
   for (auto& external_loader : external_loaders_) {
@@ -753,8 +745,22 @@ base::DictValue ServicesCustomizationDocument::GetDefaultAppsInProviderFormat(
         prefs.clear();
         break;
       }
-      if (!entry.Find(extensions::ExternalProviderImpl::kExternalUpdateUrl)) {
-        entry.Set(extensions::ExternalProviderImpl::kExternalUpdateUrl,
+      base::Value* update_url_value =
+          entry.Find(ExternalProviderImpl::kExternalUpdateUrl);
+      // Fix for crbug.com/502771678. OEM apps must update from the webstore.
+      // Providing a non-webstore update URL is a fatal error.
+      if (update_url_value) {
+        CHECK(update_url_value->is_string());
+        GURL update_url(update_url_value->GetString());
+        CHECK(update_url.is_valid());
+        if (!extension_urls::IsWebstoreUpdateUrl(update_url)) {
+          // Use log because official builds strip the stream passed to CHECK.
+          LOG(FATAL) << "Invalid update URL: " << update_url;
+        }
+        // If we get here, an extension provided a valid update URL.
+      } else {
+        // Provide the default update URL.
+        entry.Set(ExternalProviderImpl::kExternalUpdateUrl,
                   extension_urls::GetWebstoreUpdateUrl().spec());
       }
       prefs.SetByDottedPath(app_id, std::move(entry));
@@ -802,8 +808,8 @@ void ServicesCustomizationDocument::OnCustomizationNotFound() {
 void ServicesCustomizationDocument::SetOemFolderName(
     Profile* profile,
     const base::DictValue& root) {
-  std::string locale = g_browser_process->GetApplicationLocale();
-  std::string name = GetOemAppsFolderNameImpl(locale, root);
+  std::string name = GetOemAppsFolderNameImpl(
+      std::string(application_locale_storage_->GetTag().tag_string()), root);
   if (name.empty())
     name = chromeos::default_app_order::GetOemAppsFolderName();
   if (!name.empty()) {
@@ -825,29 +831,10 @@ std::string ServicesCustomizationDocument::GetOemAppsFolderNameImpl(
                                      kDefaultAppsFolderName);
 }
 
-// static
-void ServicesCustomizationDocument::InitializeForTesting(
-    scoped_refptr<network::SharedURLLoaderFactory> factory) {
-  g_test_overrides = new CustomizationDocumentTestOverride;
-  g_test_overrides->customization_document = new ServicesCustomizationDocument;
-  // `base::TimeDelta()` means zero time delta - i.e. the request will be
-  // started immediately.
-  g_test_overrides->customization_document->custom_network_delay_ =
-      std::make_optional(base::TimeDelta());
-  g_test_overrides->url_loader_factory = std::move(factory);
-}
-
-// static
-void ServicesCustomizationDocument::ShutdownForTesting() {
-  delete g_test_overrides->customization_document;
-  delete g_test_overrides;
-  g_test_overrides = nullptr;
-}
-
 void ServicesCustomizationDocument::StartOEMWallpaperDownload(
     const GURL& wallpaper_url,
     std::unique_ptr<ServicesCustomizationDocument::ApplyingTask> applying) {
-  DCHECK(wallpaper_url.is_valid());
+  CHECK(wallpaper_url.is_valid(), base::NotFatalUntil::M160);
 
   const base::FilePath dir = GetCustomizedWallpaperCacheDir();
   const base::FilePath file = GetCustomizedWallpaperDownloadedFileName();
@@ -855,12 +842,8 @@ void ServicesCustomizationDocument::StartOEMWallpaperDownload(
     NOTREACHED();
   }
 
-  // TODO(crbug.com/404131632): Avoid g_browser_process usage.
-  auto shared_url_loader_factory =
-      g_browser_process->shared_url_loader_factory();
-
   wallpaper_downloader_ = std::make_unique<CustomizationWallpaperDownloader>(
-      shared_url_loader_factory, wallpaper_url, dir, file,
+      url_loader_factory_, wallpaper_url, dir, file,
       base::BindOnce(&ServicesCustomizationDocument::OnOEMWallpaperDownloaded,
                      weak_ptr_factory_.GetWeakPtr(), std::move(applying)));
 
@@ -877,9 +860,8 @@ void ServicesCustomizationDocument::CheckAndApplyWallpaper() {
 
   GURL wallpaper_url;
   if (!GetDefaultWallpaperUrl(&wallpaper_url)) {
-    PrefService* pref_service = g_browser_process->local_state();
     std::string current_url =
-        pref_service->GetString(prefs::kCustomizationDefaultWallpaperURL);
+        local_state_->GetString(ash::prefs::kCustomizationDefaultWallpaperURL);
     if (!current_url.empty()) {
       VLOG(1) << "ServicesCustomizationDocument::CheckAndApplyWallpaper() : "
               << "No wallpaper URL attribute in customization document, "
@@ -891,7 +873,7 @@ void ServicesCustomizationDocument::CheckAndApplyWallpaper() {
   }
 
   // Should fail if this ever happens in tests.
-  DCHECK(wallpaper_url.is_valid());
+  CHECK(wallpaper_url.is_valid(), base::NotFatalUntil::M160);
   if (!wallpaper_url.is_valid()) {
     if (!wallpaper_url.is_empty()) {
       LOG(WARNING) << "Invalid Customized Wallpaper URL '"
@@ -917,9 +899,9 @@ void ServicesCustomizationDocument::CheckAndApplyWallpaper() {
 void ServicesCustomizationDocument::OnCheckedWallpaperCacheExists(
     std::unique_ptr<bool> exists,
     std::unique_ptr<ServicesCustomizationDocument::ApplyingTask> applying) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  DCHECK(exists);
-  DCHECK(applying);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
+  CHECK(exists, base::NotFatalUntil::M160);
+  CHECK(applying, base::NotFatalUntil::M160);
 
   ApplyWallpaper(*exists, std::move(applying));
 }
@@ -930,10 +912,8 @@ void ServicesCustomizationDocument::ApplyWallpaper(
   GURL wallpaper_url;
   const bool wallpaper_url_present = GetDefaultWallpaperUrl(&wallpaper_url);
 
-  PrefService* pref_service = g_browser_process->local_state();
-
   std::string current_url =
-      pref_service->GetString(prefs::kCustomizationDefaultWallpaperURL);
+      local_state_->GetString(ash::prefs::kCustomizationDefaultWallpaperURL);
   if (current_url != wallpaper_url.spec()) {
     if (wallpaper_url_present) {
       VLOG(1) << "ServicesCustomizationDocument::ApplyWallpaper() : "
@@ -955,7 +935,7 @@ void ServicesCustomizationDocument::ApplyWallpaper(
     return;
   }
 
-  DCHECK(wallpaper_url.is_valid());
+  CHECK(wallpaper_url.is_valid(), base::NotFatalUntil::M160);
 
   // Never update system-wide wallpaper (i.e. do not check
   // current_url == wallpaper_url.spec() )
@@ -975,17 +955,15 @@ void ServicesCustomizationDocument::OnOEMWallpaperDownloaded(
     bool success,
     const GURL& wallpaper_url) {
   if (success) {
-    DCHECK(wallpaper_url.is_valid());
+    CHECK(wallpaper_url.is_valid(), base::NotFatalUntil::M160);
 
     VLOG(1) << "Setting default wallpaper to '"
             << GetCustomizedWallpaperDownloadedFileName().value() << "' ('"
             << wallpaper_url.spec() << "')";
 
-    // TODO(crbug.com/404131632): Avoid g_browser_process usage.
-    PrefService* local_state = g_browser_process->local_state();
-
     customization_wallpaper_util::StartSettingCustomizedDefaultWallpaper(
-        local_state, wallpaper_url, GetCustomizedWallpaperDownloadedFileName());
+        &local_state_.get(), wallpaper_url,
+        GetCustomizedWallpaperDownloadedFileName());
   }
   wallpaper_downloader_.reset();
   applying->Finished(success);
@@ -996,7 +974,8 @@ void ServicesCustomizationDocument::ApplyingTaskStarted() {
 }
 
 void ServicesCustomizationDocument::ApplyingTaskFinished(bool success) {
-  DCHECK_GT(apply_tasks_started_, apply_tasks_finished_);
+  CHECK_GT(apply_tasks_started_, apply_tasks_finished_,
+           base::NotFatalUntil::M160);
   ++apply_tasks_finished_;
 
   apply_tasks_success_ += success;
@@ -1004,8 +983,9 @@ void ServicesCustomizationDocument::ApplyingTaskFinished(bool success) {
   if (apply_tasks_started_ != apply_tasks_finished_)
     return;
 
-  if (apply_tasks_success_ == apply_tasks_finished_)
-    SetApplied(true);
+  if (apply_tasks_success_ == apply_tasks_finished_) {
+    SetApplied(local_state_.get(), true);
+  }
 }
 
 }  // namespace ash

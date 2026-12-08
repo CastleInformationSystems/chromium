@@ -6,7 +6,12 @@ package org.chromium.chrome.browser;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import static org.chromium.chrome.browser.url_constants.UrlConstantResolver.getOriginalNativeNtpUrl;
 
@@ -24,15 +29,13 @@ import android.view.Display;
 
 import androidx.browser.customtabs.CustomTabsSessionToken;
 import androidx.test.core.app.ApplicationProvider;
-import androidx.test.filters.SmallTest;
 
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.mockito.ArgumentCaptor;
-import org.mockito.Captor;
+import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
@@ -40,40 +43,50 @@ import org.mockito.quality.Strictness;
 import org.robolectric.Robolectric;
 import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
-import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowDisplayManager;
 import org.robolectric.shadows.ShadowKeyguardManager;
 import org.robolectric.shadows.ShadowPowerManager;
 
 import org.chromium.base.ContextUtils;
 import org.chromium.base.IntentUtils;
-import org.chromium.base.library_loader.LibraryLoader;
+import org.chromium.base.Token;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features.EnableFeatures;
-import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.chrome.browser.IntentHandler.ExternalAppId;
+import org.chromium.chrome.browser.actor.ActorKeyedService;
+import org.chromium.chrome.browser.actor.ActorKeyedServiceFactory;
+import org.chromium.chrome.browser.actor.ActorTask;
+import org.chromium.chrome.browser.actor.notifications.ActorNotificationFactory;
 import org.chromium.chrome.browser.app.tabmodel.AsyncTabParamsManagerSingleton;
 import org.chromium.chrome.browser.customtabs.CustomTabsConnection;
 import org.chromium.chrome.browser.customtabs.CustomTabsIntentTestUtils;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.glic.GlicIntentConstants;
+import org.chromium.chrome.browser.notifications.NotificationConstants;
+import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.AsyncTabCreationParams;
+import org.chromium.chrome.browser.tabmodel.MultiTabMetadata;
+import org.chromium.chrome.browser.tabmodel.TabGroupMetadata;
 import org.chromium.chrome.browser.webapps.WebappLauncherActivity;
 import org.chromium.chrome.test.util.browser.webapps.WebappTestHelper;
 import org.chromium.components.external_intents.ExternalNavigationHandler;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.content_public.common.Referrer;
+import org.chromium.url.GURL;
 
+import java.util.AbstractMap.SimpleImmutableEntry;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Robolectric tests for IntentHandler. These tests do not require use of the native library (other
  * than GURL/Origin).
  */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 public class IntentHandlerRobolectricTest {
     private static final String[] ACCEPTED_NON_HTTP_AND_HTTPS_URLS = {
         "chrome://newtab",
@@ -153,8 +166,12 @@ public class IntentHandlerRobolectricTest {
         {"file://foo.mht", "application/octet-stream"},
         {"file://foo", "multipart/related"},
         {"file://foo", "message/rfc822"},
+        {"file://foo", "Multipart/Related"},
+        {"file://foo", "Message/RFC822"},
         {"content://example.com/1", "multipart/related"},
         {"content://example.com/1", "message/rfc822"},
+        {"content://example.com/1", "Multipart/Related"},
+        {"content://example.com/1", "Message/RFC822"},
     };
 
     private static final String[][] INTENT_URLS_AND_TYPES_NOT_FOR_MHTML = {
@@ -190,7 +207,8 @@ public class IntentHandlerRobolectricTest {
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule().strictness(Strictness.STRICT_STUBS);
 
-    @Captor ArgumentCaptor<LoadUrlParams> mLoadUrlParamsCaptor;
+    @Mock IntentHandler.Natives mNativeMock;
+    @Mock ExternalIntentUrlChecker.Natives mExternalIntentUrlCheckerNativeMock;
 
     private ShadowPowerManager mShadowPowerManager;
     private ShadowKeyguardManager mShadowKeyguardManager;
@@ -200,7 +218,7 @@ public class IntentHandlerRobolectricTest {
 
         for (String url : urls) {
             mIntent.setData(Uri.parse(url));
-            if (IntentHandler.isValidUrl(url) != isValid) {
+            if (IntentHandler.isSchemeValid(url) != isValid) {
                 failedTests.add(url);
             }
         }
@@ -213,7 +231,7 @@ public class IntentHandlerRobolectricTest {
         for (String[] urlAndType : urlsAndTypes) {
             Uri url = Uri.parse(urlAndType[0]);
             String type = urlAndType[1];
-            if (type.equals("")) {
+            if (type.isEmpty()) {
                 mIntent.setData(url);
             } else {
                 mIntent.setDataAndType(url, type);
@@ -229,8 +247,17 @@ public class IntentHandlerRobolectricTest {
 
     @Before
     public void setUp() {
-        // To allow use of Origin.
-        LibraryLoader.getInstance().ensureMainDexInitialized();
+        IntentHandlerJni.setInstanceForTesting(mNativeMock);
+
+        ExternalIntentUrlCheckerJni.setInstanceForTesting(mExternalIntentUrlCheckerNativeMock);
+        lenient()
+                .when(mExternalIntentUrlCheckerNativeMock.validateUrl(any()))
+                .thenAnswer(
+                        invocation -> {
+                            GURL url = invocation.getArgument(0);
+                            return url.getSpec().startsWith(GOOGLE_URL);
+                        });
+
         IntentHandler.setTestIntentsEnabled(false);
         mIntent = new Intent();
         Context appContext = ApplicationProvider.getApplicationContext();
@@ -241,8 +268,11 @@ public class IntentHandlerRobolectricTest {
                         (KeyguardManager) appContext.getSystemService(Context.KEYGUARD_SERVICE));
     }
 
+    /**
+     * Verifies that `createLoadUrlParamsForIntent` sets an opaque initiator origin for untrusted
+     * intents and a null initiator origin for trusted intents from Chrome.
+     */
     @Test
-    @SmallTest
     public void testNewIntentInitiator() throws Exception {
         Intent intent = new Intent(Intent.ACTION_VIEW);
         intent.setData(Uri.parse(GOOGLE_URL));
@@ -257,7 +287,18 @@ public class IntentHandlerRobolectricTest {
     }
 
     @Test
-    @SmallTest
+    @Feature({"Android-AppBase"})
+    public void testGoogleChromeScheme() {
+        processUrls(new String[] {"googlechrome://navigate?url=https://www.google.com"}, true);
+    }
+
+    @Test
+    @Feature({"Android-AppBase"})
+    public void testGoogleChromeScheme_Invalid() {
+        processUrls(new String[] {"googlechrome://navigate?url=javascript:alert(1)"}, false);
+    }
+
+    @Test
     @Feature({"Android-AppBase"})
     public void testAcceptedUrls() {
         processUrls(ACCEPTED_NON_HTTP_AND_HTTPS_URLS, true);
@@ -265,14 +306,12 @@ public class IntentHandlerRobolectricTest {
     }
 
     @Test
-    @SmallTest
     @Feature({"Android-AppBase"})
     public void testRejectedUrls() {
         processUrls(REJECTED_INTENT_URLS, false);
     }
 
     @Test
-    @SmallTest
     @Feature({"Android-AppBase"})
     public void testAcceptedGoogleChromeSchemeNavigateUrls() {
         String[] expectedAccepts = new String[VALID_HTTP_AND_HTTPS_URLS.length];
@@ -286,7 +325,6 @@ public class IntentHandlerRobolectricTest {
     }
 
     @Test
-    @SmallTest
     @Feature({"Android-AppBase"})
     public void testRejectedGoogleChromeSchemeNavigateUrls() {
         // Test all of the rejected URLs after prepending googlechrome://navigate?url.
@@ -301,7 +339,6 @@ public class IntentHandlerRobolectricTest {
     }
 
     @Test
-    @SmallTest
     @Feature({"Android-AppBase"})
     public void testRejectedGoogleChromeSchemeUrls() {
         List<String> failedTests = new ArrayList<>();
@@ -316,7 +353,6 @@ public class IntentHandlerRobolectricTest {
     }
 
     @Test
-    @SmallTest
     @Feature({"Android-Appbase"})
     public void testUrlFromIntent_WebappUrl() {
         Intent webappLauncherActivityIntent =
@@ -334,16 +370,15 @@ public class IntentHandlerRobolectricTest {
     }
 
     @Test
-    @SmallTest
     @Feature({"Android-AppBase"})
     public void testNullUrlIntent() {
         mIntent.setData(null);
         String url = IntentHandler.getUrlFromIntent(mIntent);
-        Assert.assertTrue("Intent with null data should be valid", IntentHandler.isValidUrl(url));
+        Assert.assertTrue(
+                "Intent with null data should be valid", IntentHandler.isSchemeValid(url));
     }
 
     @Test
-    @SmallTest
     @Feature({"Android-AppBase"})
     public void testReferrerUrl_customTabIntentWithSession() {
         Context context = ApplicationProvider.getApplicationContext();
@@ -359,7 +394,6 @@ public class IntentHandlerRobolectricTest {
     }
 
     @Test
-    @SmallTest
     @Feature({"Android-AppBase"})
     public void testGeneratedReferrer() {
         Context context = ApplicationProvider.getApplicationContext();
@@ -369,7 +403,6 @@ public class IntentHandlerRobolectricTest {
     }
 
     @Test
-    @SmallTest
     @Feature({"Android-AppBase"})
     public void testmaybeAddAdditionalContentHeaders() {
         String contentUrl = "content://com.example.org/document/1";
@@ -413,10 +446,20 @@ public class IntentHandlerRobolectricTest {
         Assert.assertEquals(
                 "Foo: bar\nX-Chrome-intent-type: message/rfc822",
                 IntentHandler.maybeAddAdditionalContentHeaders(intent, contentUrl, "Foo: bar"));
+
+        // Mixed-case MHTML types.
+        intent.setType("Multipart/Related");
+        Assert.assertEquals(
+                "X-Chrome-intent-type: Multipart/Related",
+                IntentHandler.maybeAddAdditionalContentHeaders(intent, contentUrl, null));
+
+        intent.setType("Message/RFC822");
+        Assert.assertEquals(
+                "X-Chrome-intent-type: Message/RFC822",
+                IntentHandler.maybeAddAdditionalContentHeaders(intent, contentUrl, null));
     }
 
     @Test
-    @SmallTest
     @Feature({"Android-AppBase"})
     public void testIsIntentForMhtmlFileOrContent() {
         checkIntentForMhtmlFileOrContent(INTENT_URLS_AND_TYPES_FOR_MHTML, true);
@@ -424,7 +467,6 @@ public class IntentHandlerRobolectricTest {
     }
 
     @Test
-    @SmallTest
     @Feature({"Android-AppBase"})
     public void testCreateTrustedOpenNewTabIntent() {
         Context context = ApplicationProvider.getApplicationContext();
@@ -441,7 +483,6 @@ public class IntentHandlerRobolectricTest {
     }
 
     @Test
-    @SmallTest
     @Feature({"Android-AppBase"})
     public void testCreateTrustedOpenNewWindowIntent() {
         Context context = ApplicationProvider.getApplicationContext();
@@ -460,7 +501,6 @@ public class IntentHandlerRobolectricTest {
 
     /** Test that IntentHandler#shouldIgnoreIntent() returns false for Webapp launch intents. */
     @Test
-    @SmallTest
     @Feature({"Android-AppBase"})
     public void testShouldIgnoreIntentWebapp() {
         Intent webappLauncherActivityIntent =
@@ -483,7 +523,6 @@ public class IntentHandlerRobolectricTest {
      * Intents.
      */
     @Test
-    @SmallTest
     @Feature({"Android-AppBase"})
     public void testShouldIgnoreIncognitoIntent() {
         Intent intent = new Intent(GOOGLE_URL);
@@ -496,7 +535,6 @@ public class IntentHandlerRobolectricTest {
      * Intents if they come from Chrome.
      */
     @Test
-    @SmallTest
     @Feature({"Android-AppBase"})
     public void testShouldIgnoreIncognitoIntent_trusted() {
         Context context = ApplicationProvider.getApplicationContext();
@@ -506,9 +544,10 @@ public class IntentHandlerRobolectricTest {
         assertFalse(IntentHandler.shouldIgnoreIntent(intent, null));
     }
 
-    /** Test that IntentHandler#shouldIgnoreIntent() returns false for Incognito Custom Tab Intents. */
+    /**
+     * Test that IntentHandler#shouldIgnoreIntent() returns false for Incognito Custom Tab Intents.
+     */
     @Test
-    @SmallTest
     @Feature({"Android-AppBase"})
     public void testShouldIgnoreIncognitoIntent_customTab() {
         Intent intent = new Intent(GOOGLE_URL);
@@ -517,7 +556,6 @@ public class IntentHandlerRobolectricTest {
     }
 
     @Test
-    @SmallTest
     public void testIgnoreUnauthenticatedBringToFront() {
         int tabId = 1;
         Intent intent =
@@ -530,7 +568,6 @@ public class IntentHandlerRobolectricTest {
     }
 
     @Test
-    @SmallTest
     public void testRewriteFromHistoryIntent() {
         Intent intent = new Intent(Intent.ACTION_VIEW);
         intent.setData(Uri.parse("about:blank"));
@@ -558,23 +595,32 @@ public class IntentHandlerRobolectricTest {
     }
 
     @Test
-    @SmallTest
     public void testGetUrlFromShareIntent() {
         Intent intent = new Intent(Intent.ACTION_SEND);
         intent.setType("text/plain");
         Assert.assertNull(IntentHandler.getUrlFromShareIntent(intent));
         for (Object[] shareCase : SHARE_INTENT_CASES) {
             intent.putExtra(Intent.EXTRA_TEXT, (String) shareCase[0]);
-            var histogramWatcher =
-                    HistogramWatcher.newSingleRecordWatcher(
-                            IntentHandler.SHARE_INTENT_HISTOGRAM, (int) shareCase[2]);
             Assert.assertEquals((String) shareCase[1], IntentHandler.getUrlFromShareIntent(intent));
-            histogramWatcher.assertExpected((String) shareCase[0]);
         }
     }
 
     @Test
-    @SmallTest
+    public void testGetAllUrlsFromShareIntent() {
+        Intent intent = new Intent(Intent.ACTION_SEND);
+        intent.setType("text/plain");
+        Assert.assertTrue(IntentHandler.getAllUrlsFromShareIntent(intent).isEmpty());
+        for (Object[] shareCase : SHARE_INTENT_CASES) {
+            intent.putExtra(Intent.EXTRA_TEXT, (String) shareCase[0]);
+            List<String> urls = IntentHandler.getAllUrlsFromShareIntent(intent);
+            Assert.assertEquals((int) shareCase[2], urls.size());
+            if ((int) shareCase[2] > 0) {
+                Assert.assertEquals((String) shareCase[1], urls.get(urls.size() - 1));
+            }
+        }
+    }
+
+    @Test
     public void testNewIntentInitiatorFromNewTabUrl() {
         int tabId = 1;
         Intent intent = new Intent(Intent.ACTION_VIEW);
@@ -596,15 +642,14 @@ public class IntentHandlerRobolectricTest {
     }
 
     @Test
-    @SmallTest
     public void testScreenOffNoContext() {
         Intent intent = new Intent(Intent.ACTION_VIEW);
         intent.setData(Uri.parse(GOOGLE_URL));
-        mShadowPowerManager.setIsInteractive(false);
+        mShadowPowerManager.turnScreenOn(false);
         Assert.assertTrue(IntentHandler.shouldIgnoreIntent(intent, null));
-        mShadowPowerManager.setIsInteractive(true);
+        mShadowPowerManager.turnScreenOn(true);
         Assert.assertFalse(IntentHandler.shouldIgnoreIntent(intent, null));
-        mShadowPowerManager.setIsInteractive(false);
+        mShadowPowerManager.turnScreenOn(false);
         intent = new Intent(Intent.ACTION_MAIN);
         Assert.assertFalse(IntentHandler.shouldIgnoreIntent(intent, null));
         intent.setData(Uri.parse(GOOGLE_URL));
@@ -612,7 +657,6 @@ public class IntentHandlerRobolectricTest {
     }
 
     @Test
-    @SmallTest
     public void testScreenOffOneDisplay() {
         ActivityController<Activity> controller =
                 Robolectric.buildActivity(
@@ -625,11 +669,11 @@ public class IntentHandlerRobolectricTest {
 
         Intent intent = new Intent(Intent.ACTION_VIEW);
         intent.setData(Uri.parse(GOOGLE_URL));
-        mShadowPowerManager.setIsInteractive(false);
+        mShadowPowerManager.turnScreenOn(false);
         Assert.assertTrue(IntentHandler.shouldIgnoreIntent(intent, activity));
-        mShadowPowerManager.setIsInteractive(true);
+        mShadowPowerManager.turnScreenOn(true);
         Assert.assertFalse(IntentHandler.shouldIgnoreIntent(intent, activity));
-        mShadowPowerManager.setIsInteractive(false);
+        mShadowPowerManager.turnScreenOn(false);
         intent = new Intent(Intent.ACTION_MAIN);
         Assert.assertFalse(IntentHandler.shouldIgnoreIntent(intent, activity));
         intent.setData(Uri.parse(GOOGLE_URL));
@@ -637,7 +681,6 @@ public class IntentHandlerRobolectricTest {
     }
 
     @Test
-    @SmallTest
     public void testScreenOffTwoDisplays() {
         int extDisplayId = ShadowDisplayManager.addDisplay("");
         ActivityController<Activity> controller =
@@ -652,21 +695,20 @@ public class IntentHandlerRobolectricTest {
         Intent intent = new Intent(Intent.ACTION_VIEW);
         intent.setData(Uri.parse(GOOGLE_URL));
         // Test with main screen on
-        mShadowPowerManager.setIsInteractive(true);
-        shadowPowerManagerAct.setIsInteractive(false);
+        mShadowPowerManager.turnScreenOn(true);
+        shadowPowerManagerAct.turnScreenOn(false);
         Assert.assertTrue(IntentHandler.shouldIgnoreIntent(intent, activity));
-        shadowPowerManagerAct.setIsInteractive(true);
+        shadowPowerManagerAct.turnScreenOn(true);
         Assert.assertFalse(IntentHandler.shouldIgnoreIntent(intent, activity));
         // Test with main screen off
-        mShadowPowerManager.setIsInteractive(false);
-        shadowPowerManagerAct.setIsInteractive(false);
+        mShadowPowerManager.turnScreenOn(false);
+        shadowPowerManagerAct.turnScreenOn(false);
         Assert.assertTrue(IntentHandler.shouldIgnoreIntent(intent, activity));
-        shadowPowerManagerAct.setIsInteractive(true);
+        shadowPowerManagerAct.turnScreenOn(true);
         Assert.assertFalse(IntentHandler.shouldIgnoreIntent(intent, activity));
     }
 
     @Test
-    @SmallTest
     @EnableFeatures(ChromeFeatureList.BLOCK_INTENTS_WHILE_LOCKED)
     public void testPhoneLocked() {
         Intent intent = new Intent(Intent.ACTION_VIEW);
@@ -683,7 +725,6 @@ public class IntentHandlerRobolectricTest {
     }
 
     @Test
-    @SmallTest
     @Feature({"Android-AppBase"})
     public void testChromeInternalUrlsAllowedFromSelf() {
         Context context = ApplicationProvider.getApplicationContext();
@@ -699,10 +740,13 @@ public class IntentHandlerRobolectricTest {
 
         trustedIntent.setData(Uri.parse("chrome-native://newtab"));
         Assert.assertFalse(IntentHandler.shouldIgnoreIntent(trustedIntent, null));
+
+        trustedIntent.setData(
+                Uri.parse("chrome-native://pdf/link?url=content%3A%2F%2Ftest.provider%2Ftest.pdf"));
+        Assert.assertFalse(IntentHandler.shouldIgnoreIntent(trustedIntent, null));
     }
 
     @Test
-    @SmallTest
     @Feature({"Android-AppBase"})
     public void testChromeInternalUrlsBlockedForUntrustedSources() {
         Intent untrustedIntent = new Intent(Intent.ACTION_VIEW);
@@ -713,10 +757,40 @@ public class IntentHandlerRobolectricTest {
 
         untrustedIntent.setData(Uri.parse("chrome-native://newtab"));
         Assert.assertTrue(IntentHandler.shouldIgnoreIntent(untrustedIntent, null));
+
+        untrustedIntent.setData(
+                Uri.parse("chrome-native://pdf/link?url=content%3A%2F%2Ftest.provider%2Ftest.pdf"));
+        Assert.assertTrue(IntentHandler.shouldIgnoreIntent(untrustedIntent, null));
+
+        untrustedIntent.addCategory("com.fake.category");
+        Assert.assertTrue(IntentHandler.shouldIgnoreIntent(untrustedIntent, null));
     }
 
     @Test
-    @SmallTest
+    @Feature({"Android-AppBase"})
+    public void testContentPdfUrlAllowedForExternalSources() {
+        Mockito.doReturn(true).when(mExternalIntentUrlCheckerNativeMock).validateUrl(any());
+        Intent externalIntent = new Intent(Intent.ACTION_VIEW);
+        externalIntent.setData(Uri.parse("content://test.provider/document.pdf"));
+        Assert.assertFalse(IntentHandler.shouldIgnoreIntent(externalIntent, null));
+    }
+
+    @Test
+    @Feature({"Android-AppBase"})
+    public void testChromeFileProviderBlockedForUntrustedIntent() {
+        Intent untrustedIntent = new Intent(Intent.ACTION_VIEW);
+        String packageName = ContextUtils.getApplicationContext().getPackageName();
+        untrustedIntent.setData(
+                Uri.parse("content://" + packageName + ".FileProvider/document.pdf"));
+        Assert.assertTrue(IntentHandler.shouldIgnoreIntent(untrustedIntent, null));
+
+        String encodedPackageName = packageName.replace(".", "%2E");
+        untrustedIntent.setData(
+                Uri.parse("content://" + encodedPackageName + ".FileProvider/downloads/doc.pdf"));
+        Assert.assertTrue(IntentHandler.shouldIgnoreIntent(untrustedIntent, null));
+    }
+
+    @Test
     @Feature({"Android-AppBase"})
     public void testChromeInternalUrlsAllowedForWhitelistedUrls() {
         Intent untrustedIntent = new Intent(Intent.ACTION_VIEW);
@@ -730,7 +804,6 @@ public class IntentHandlerRobolectricTest {
     }
 
     @Test
-    @SmallTest
     @Feature({"Android-AppBase"})
     public void testRefererUrl_signedExtraReferrer() {
         Context context = ApplicationProvider.getApplicationContext();
@@ -748,10 +821,9 @@ public class IntentHandlerRobolectricTest {
     }
 
     @Test
-    @SmallTest
     @Feature({"Android-AppBase"})
     public void testDetermineExternalIntentSource() {
-        Activity activity = Mockito.mock(Activity.class);
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
         Intent intent = new Intent(Intent.ACTION_VIEW);
         intent.putExtra(
                 IntentHandler.EXTRA_ACTIVITY_REFERRER,
@@ -766,5 +838,214 @@ public class IntentHandlerRobolectricTest {
         assertEquals(
                 ExternalAppId.SAMSUNG_LAUNCHER,
                 IntentHandler.determineExternalIntentSource(intent, activity));
+    }
+
+    @Test
+    public void testScrollToTextFragment_Trusted() {
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setData(Uri.parse(GOOGLE_URL));
+        intent.putExtra(IntentHandler.EXTRA_SCROLL_TO_TEXT_FRAGMENT, "selector");
+        intent.setPackage(ContextUtils.getApplicationContext().getPackageName());
+        IntentUtils.addTrustedIntentExtras(intent);
+
+        LoadUrlParams params = IntentHandler.createLoadUrlParamsForIntent(GOOGLE_URL, intent, 0);
+        assertEquals("selector", params.getInternalScrollToTextFragment());
+    }
+
+    @Test
+    public void testScrollToTextFragment_Untrusted() {
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setData(Uri.parse(GOOGLE_URL));
+        intent.putExtra(IntentHandler.EXTRA_SCROLL_TO_TEXT_FRAGMENT, "selector");
+
+        LoadUrlParams params = IntentHandler.createLoadUrlParamsForIntent(GOOGLE_URL, intent, 0);
+        Assert.assertNull(params.getInternalScrollToTextFragment());
+    }
+
+    @Test
+    public void testShouldIgnoreIntent_TabGroupMetadata() {
+        // Trusted source should be allowed.
+        Intent trustedIntent =
+                createTabGroupIntent(/* isIncognito= */ false, /* isTrusted= */ true);
+        Assert.assertFalse(IntentHandler.shouldIgnoreIntent(trustedIntent, null));
+
+        // Untrusted source should be ignored.
+        Intent untrustedIntent =
+                createTabGroupIntent(/* isIncognito= */ false, /* isTrusted= */ false);
+        Assert.assertTrue(IntentHandler.shouldIgnoreIntent(untrustedIntent, null));
+
+        // Untrusted incognito should also be ignored.
+        Intent untrustedIncognito =
+                createTabGroupIntent(/* isIncognito= */ true, /* isTrusted= */ false);
+        Assert.assertTrue(IntentHandler.shouldIgnoreIntent(untrustedIncognito, null));
+
+        // Untrusted Custom Tab should also be ignored.
+        Assert.assertTrue(
+                IntentHandler.shouldIgnoreIntent(untrustedIntent, /* isCustomTab= */ true));
+    }
+
+    @Test
+    public void testShouldIgnoreIntent_MultiTabMetadata() {
+        // Trusted source should be allowed.
+        Intent trustedIntent =
+                createMultiTabIntent(/* isIncognito= */ false, /* isTrusted= */ true);
+        Assert.assertFalse(IntentHandler.shouldIgnoreIntent(trustedIntent, null));
+
+        // Untrusted source should be ignored.
+        Intent untrustedIntent =
+                createMultiTabIntent(/* isIncognito= */ false, /* isTrusted= */ false);
+        Assert.assertTrue(IntentHandler.shouldIgnoreIntent(untrustedIntent, null));
+
+        // Untrusted incognito should also be ignored.
+        Intent untrustedIncognito =
+                createMultiTabIntent(/* isIncognito= */ true, /* isTrusted= */ false);
+        Assert.assertTrue(IntentHandler.shouldIgnoreIntent(untrustedIncognito, null));
+
+        // Untrusted Custom Tab should also be ignored.
+        Assert.assertTrue(
+                IntentHandler.shouldIgnoreIntent(untrustedIntent, /* isCustomTab= */ true));
+    }
+
+    @Test
+    public void testGetGlicConversationId() {
+        Context context = ContextUtils.getApplicationContext();
+
+        assertNull(IntentHandler.getGlicConversationId(null));
+        assertNull(IntentHandler.getGlicConversationId(new Intent(Intent.ACTION_VIEW)));
+
+        // Untrusted intent with EXTRA_CONVERSATION_ID and non-Chrome appId should return null.
+        Intent untrustedIntent = new Intent(Intent.ACTION_VIEW);
+        untrustedIntent.putExtra(GlicIntentConstants.EXTRA_CONVERSATION_ID, "conv_123");
+        untrustedIntent.putExtra(Browser.EXTRA_APPLICATION_ID, "com.example.otherapp");
+        assertNull(IntentHandler.getGlicConversationId(untrustedIntent));
+
+        // Untrusted intent with EXTRA_CONVERSATION_ID and Chrome's appId
+        // (wasIntentSenderChrome
+        // is false because it lacks trusted extras) should return null.
+        Intent chromeAppIdIntent = new Intent(Intent.ACTION_VIEW);
+        chromeAppIdIntent.putExtra(GlicIntentConstants.EXTRA_CONVERSATION_ID, "conv_123");
+        chromeAppIdIntent.putExtra(Browser.EXTRA_APPLICATION_ID, context.getPackageName());
+        assertNull(IntentHandler.getGlicConversationId(chromeAppIdIntent));
+
+        // Trusted intent from Chrome with EXTRA_CONVERSATION_ID should return the conversation
+        // ID.
+        try {
+            IntentUtils.setForceIsTrustedIntentForTesting(true);
+            Intent trustedIntent = new Intent(Intent.ACTION_VIEW);
+            trustedIntent.putExtra(GlicIntentConstants.EXTRA_CONVERSATION_ID, "conv_123");
+            trustedIntent.setPackage(context.getPackageName());
+            assertEquals("conv_123", IntentHandler.getGlicConversationId(trustedIntent));
+        } finally {
+            IntentUtils.setForceIsTrustedIntentForTesting(false);
+        }
+    }
+
+    private Intent createTabGroupIntent(boolean isIncognito, boolean isTrusted) {
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        ArrayList<Map.Entry<Integer, String>> tabIdsToUrls = new ArrayList<>();
+        tabIdsToUrls.add(new SimpleImmutableEntry<>(1, "http://google.com"));
+        TabGroupMetadata metadata =
+                new TabGroupMetadata(
+                        /* selectedTabId= */ 1,
+                        /* sourceWindowId= */ 0,
+                        /* tabGroupId= */ new Token(1L, 2L),
+                        tabIdsToUrls,
+                        /* tabGroupColor= */ 0,
+                        /* tabGroupTitle= */ "Title",
+                        /* mhtmlTabTitle= */ null,
+                        /* tabGroupCollapsed= */ false,
+                        isIncognito);
+        IntentHandler.setTabGroupMetadata(intent, metadata);
+        if (isTrusted) {
+            intent.setPackage(ContextUtils.getApplicationContext().getPackageName());
+            IntentUtils.addTrustedIntentExtras(intent);
+        }
+        return intent;
+    }
+
+    private Intent createMultiTabIntent(boolean isIncognito, boolean isTrusted) {
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        ArrayList<Integer> tabIds = new ArrayList<>();
+        tabIds.add(1);
+        ArrayList<String> urls = new ArrayList<>();
+        urls.add("http://google.com");
+        MultiTabMetadata metadata =
+                MultiTabMetadata.createForTesting(tabIds, urls, new boolean[] {false}, isIncognito);
+        IntentHandler.setMultiTabMetadata(intent, metadata);
+        if (isTrusted) {
+            intent.setPackage(ContextUtils.getApplicationContext().getPackageName());
+            IntentUtils.addTrustedIntentExtras(intent);
+        }
+        return intent;
+    }
+
+    @Test
+    public void testIsActorNotificationIntent() {
+        Context context = ContextUtils.getApplicationContext();
+
+        assertFalse(IntentHandler.isActorNotificationIntent(null));
+
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        assertFalse(IntentHandler.isActorNotificationIntent(intent));
+
+        // Untrusted intents with Actor extras should be rejected.
+        intent.putExtra(ActorNotificationFactory.EXTRA_SHOW_ACTOR_CONTROL, true);
+        assertFalse(IntentHandler.isActorNotificationIntent(intent));
+        intent.setPackage(context.getPackageName());
+        assertFalse(IntentHandler.isActorNotificationIntent(intent));
+
+        IntentUtils.addTrustedIntentExtras(intent);
+        assertTrue(IntentHandler.isActorNotificationIntent(intent));
+
+        intent = new Intent(Intent.ACTION_VIEW);
+        intent.putExtra(NotificationConstants.EXTRA_ACTOR_TASK_ID, 123);
+        assertFalse(IntentHandler.isActorNotificationIntent(intent));
+        intent.setPackage(context.getPackageName());
+        assertFalse(IntentHandler.isActorNotificationIntent(intent));
+
+        IntentUtils.addTrustedIntentExtras(intent);
+        assertTrue(IntentHandler.isActorNotificationIntent(intent));
+    }
+
+    @Test
+    public void testGetBringTabToFrontId_ActorNotification() {
+        Intent actorIntent = new Intent(Intent.ACTION_VIEW);
+        actorIntent.putExtra(ActorNotificationFactory.EXTRA_SHOW_ACTOR_CONTROL, true);
+        actorIntent.putExtra(NotificationConstants.EXTRA_ACTOR_TASK_ID, 123);
+
+        // Untrusted intent should return INVALID_TAB_ID.
+        assertEquals(
+                "Untrusted intent should return INVALID_TAB_ID.",
+                Tab.INVALID_TAB_ID,
+                IntentHandler.getBringTabToFrontId(actorIntent));
+
+        actorIntent.setPackage(ContextUtils.getApplicationContext().getPackageName());
+
+        // Trusted intent should resolve dynamically when explicit tab ID is invalid.
+        IntentUtils.addTrustedIntentExtras(actorIntent);
+
+        Profile profile = mock(Profile.class);
+        ProfileManager.setLastUsedProfileForTesting(profile);
+        ActorKeyedService actorKeyedService = mock(ActorKeyedService.class);
+        ActorKeyedServiceFactory.setForTesting(actorKeyedService);
+
+        ActorTask task = mock(ActorTask.class);
+        when(actorKeyedService.getTask(123)).thenReturn(task);
+        when(task.getTargetTabId()).thenReturn(789);
+
+        assertEquals(
+                "Should resolve tab ID dynamically for trusted actor notification intent.",
+                789,
+                IntentHandler.getBringTabToFrontId(actorIntent));
+
+        // Explicit valid tab ID should take precedence.
+        actorIntent.putExtra(IntentHandler.BRING_TAB_TO_FRONT_EXTRA, 42);
+        IntentUtils.addTrustedIntentExtras(actorIntent);
+        assertEquals(
+                "Explicit tab ID should take precedence.",
+                42,
+                IntentHandler.getBringTabToFrontId(actorIntent));
+
+        ActorKeyedServiceFactory.setForTesting(null);
     }
 }

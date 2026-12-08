@@ -6,7 +6,6 @@
 
 #include "build/build_config.h"
 #include "chrome/browser/ui/blocked_content/popunder_preventer.h"
-#include "chrome/browser/ui/javascript_dialogs/chrome_app_modal_dialog_manager_delegate.h"
 #include "chrome/browser/ui/javascript_dialogs/chrome_javascript_app_modal_dialog_view_factory.h"
 #include "chrome/browser/ui/views/javascript_app_modal_event_blocker.h"
 #include "components/constrained_window/constrained_window_views.h"
@@ -44,9 +43,11 @@ class ChromeJavaScriptAppModalDialogViews
     : public javascript_dialogs::AppModalDialogViewViews {
  public:
   explicit ChromeJavaScriptAppModalDialogViews(
-      javascript_dialogs::AppModalDialogController* parent)
-      : javascript_dialogs::AppModalDialogViewViews(parent),
-        popunder_preventer_(parent->web_contents()) {}
+      std::unique_ptr<javascript_dialogs::AppModalDialogController> controller)
+      : javascript_dialogs::AppModalDialogViewViews(std::move(controller)) {
+    popunder_preventer_ =
+        std::make_unique<PopunderPreventer>(this->controller()->web_contents());
+  }
   ChromeJavaScriptAppModalDialogViews(
       const ChromeJavaScriptAppModalDialogViews&) = delete;
   ChromeJavaScriptAppModalDialogViews& operator=(
@@ -74,10 +75,19 @@ class ChromeJavaScriptAppModalDialogViews
   // Blocks events to other browser windows while the dialog is open.
   std::unique_ptr<JavascriptAppModalEventBlocker> event_blocker_;
 
-  PopunderPreventer popunder_preventer_;
+  std::unique_ptr<PopunderPreventer> popunder_preventer_;
 };
 
 void AdjustWidgetBoundsIfOffscreen(views::Widget* widget) {
+  // Without global screen coordinates (e.g. Wayland), the screen origin of
+  // the browser window is unknown, so the dialog bounds cannot be compared
+  // with a display's work area. Moving the dialog into that work area can
+  // place it outside its parent window, where it stays invisible while it
+  // blocks input to every browser window.
+  if (!constrained_window::SupportsGlobalScreenCoordinates()) {
+    return;
+  }
+
   gfx::Rect widget_bounds = widget->GetWindowBoundsInScreen();
   gfx::Rect screen_rect =
       display::Screen::Get()
@@ -91,13 +101,12 @@ void AdjustWidgetBoundsIfOffscreen(views::Widget* widget) {
 }
 
 javascript_dialogs::AppModalDialogView* CreateViewsJavaScriptDialog(
-    javascript_dialogs::AppModalDialogController* controller) {
+    std::unique_ptr<javascript_dialogs::AppModalDialogController> controller) {
+  content::WebContents* web_contents = controller->web_contents();
   javascript_dialogs::AppModalDialogViewViews* dialog =
-      new ChromeJavaScriptAppModalDialogViews(controller);
-  controller->web_contents()->GetDelegate()->ActivateContents(
-      controller->web_contents());
-  gfx::NativeWindow parent_window =
-      controller->web_contents()->GetTopLevelNativeWindow();
+      new ChromeJavaScriptAppModalDialogViews(std::move(controller));
+  web_contents->GetDelegate()->ActivateContents(web_contents);
+  gfx::NativeWindow parent_window = web_contents->GetTopLevelNativeWindow();
 #if defined(USE_AURA)
   if (!parent_window->GetRootWindow()) {
     // When we are part of a WebContents that isn't actually being displayed
@@ -117,9 +126,4 @@ void InstallChromeJavaScriptAppModalDialogViewFactory() {
   javascript_dialogs::AppModalDialogManager::GetInstance()
       ->SetNativeDialogFactory(
           base::BindRepeating(&CreateViewsJavaScriptDialog));
-}
-
-void SetChromeAppModalDialogManagerDelegate() {
-  javascript_dialogs::AppModalDialogManager::GetInstance()->SetDelegate(
-      std::make_unique<ChromeAppModalDialogManagerDelegate>());
 }

@@ -14,7 +14,7 @@
 #include "cc/animation/animation_host.h"
 #include "cc/animation/keyframe_model.h"
 #include "cc/paint/filter_operations.h"
-#include "cc/trees/mutator_host_client.h"
+#include "cc/trees/mutator_host_delegate.h"
 #include "cc/trees/property_tree.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/gfx/animation/keyframe/target_property.h"
@@ -108,10 +108,10 @@ class TestLayer {
   float maximum_animation_scale_ = kInvalidScale;
 };
 
-class TestHostClient : public MutatorHostClient {
+class TestHostDelegate : public MutatorHostDelegate {
  public:
-  explicit TestHostClient(ThreadInstance thread_instance);
-  ~TestHostClient() override;
+  explicit TestHostDelegate(ThreadInstance thread_instance);
+  ~TestHostDelegate() override;
 
   void ClearMutatedProperties();
 
@@ -168,6 +168,9 @@ class TestHostClient : public MutatorHostClient {
   bool IsOwnerThread() const override;
   bool InProtectedSequence() const override;
   void WaitForProtectedSequenceCompletion() const override;
+  void set_in_protected_sequence(bool in_protected_sequence) {
+    in_protected_sequence_ = in_protected_sequence;
+  }
 
   bool mutators_need_commit() const { return mutators_need_commit_; }
   void set_mutators_need_commit(bool need) { mutators_need_commit_ = need; }
@@ -236,6 +239,7 @@ class TestHostClient : public MutatorHostClient {
   ElementIdToTestLayer layers_in_pending_tree_;
 
   bool mutators_need_commit_;
+  mutable bool in_protected_sequence_ = false;
   PropertyTrees property_trees_;
 };
 
@@ -311,8 +315,8 @@ class AnimationTimelinesTest : public testing::Test {
 
   void PushProperties();
 
-  TestHostClient client_;
-  TestHostClient client_impl_;
+  TestHostDelegate delegate_;
+  TestHostDelegate delegate_impl_;
 
   raw_ptr<AnimationHost> host_;
   raw_ptr<AnimationHost> host_impl_;

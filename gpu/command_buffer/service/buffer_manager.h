@@ -36,20 +36,6 @@ class TestHelper;
 // Info about Buffers currently in the system.
 class GPU_GLES2_EXPORT Buffer : public base::RefCounted<Buffer> {
  public:
-  struct MappedRange {
-    GLintptr offset;
-    GLsizeiptr size;
-    GLenum access;
-    raw_ptr<void, DanglingUntriaged> pointer;  // Pointer returned by driver.
-    scoped_refptr<gpu::Buffer> shm;  // Client side mem buffer.
-    unsigned int shm_offset;  // Client side mem buffer offset.
-
-    MappedRange(GLintptr offset, GLsizeiptr size, GLenum access, void* pointer,
-                scoped_refptr<gpu::Buffer> shm, unsigned int shm_offset);
-    ~MappedRange();
-    void* GetShmPointer() const;
-  };
-
   Buffer(BufferManager* manager, GLuint service_id);
 
   GLenum initial_target() const { return initial_target_; }
@@ -94,17 +80,7 @@ class GPU_GLES2_EXPORT Buffer : public base::RefCounted<Buffer> {
     return initial_target() && !IsDeleted();
   }
 
-  bool IsClientSideArray() const {
-    return is_client_side_array_;
-  }
-
-  void SetMappedRange(GLintptr offset, GLsizeiptr size, GLenum access,
-                      void* pointer, scoped_refptr<gpu::Buffer> shm,
-                      unsigned int shm_offset);
-  void RemoveMappedRange();
-  const MappedRange* GetMappedRange() const {
-    return mapped_range_.get();
-  }
+  void ClearMapping();
 
   // These maintain the reference counts for checking whether a buffer is
   // double-bound to transform feedback and non-transform-feedback binding
@@ -189,10 +165,7 @@ class GPU_GLES2_EXPORT Buffer : public base::RefCounted<Buffer> {
 
   // Sets the size, usage and initial data of a buffer.
   // If shadow is true then if data is NULL buffer will be initialized to 0.
-  void SetInfo(GLsizeiptr size,
-               GLenum usage,
-               bool use_shadow,
-               bool is_client_side_array);
+  void SetInfo(GLsizeiptr size, GLenum usage, bool use_shadow);
 
   // Clears any cache of index ranges.
   void ClearCache();
@@ -210,10 +183,6 @@ class GPU_GLES2_EXPORT Buffer : public base::RefCounted<Buffer> {
   // True if deleted.
   bool deleted_;
 
-  // Whether or not this Buffer is not uploaded to the GPU but just
-  // sitting in local memory.
-  bool is_client_side_array_;
-
   // Keeps track of whether this buffer is currently bound for transform
   // feedback in a WebGL context. Used as an optimization when validating WebGL
   // draw calls for compliance with binding restrictions.
@@ -230,9 +199,6 @@ class GPU_GLES2_EXPORT Buffer : public base::RefCounted<Buffer> {
 
   // Usage of buffer.
   GLenum usage_;
-
-  // Data cached from last glMapBufferRange call.
-  std::unique_ptr<MappedRange> mapped_range_;
 
   // A map of ranges to the highest value in that range of a certain type.
   typedef std::map<Range, GLuint, Range::Less> RangeToMaxValueMap;
@@ -326,24 +292,9 @@ class GPU_GLES2_EXPORT BufferManager
     max_buffer_size_ = max_buffer_size;
   }
 
-  void set_allow_buffers_on_multiple_targets(bool allow) {
-    allow_buffers_on_multiple_targets_ = allow;
-  }
-
-  void set_allow_fixed_attribs(bool allow) {
-    allow_fixed_attribs_ = allow;
-  }
-
   size_t mem_represented() const {
     return memory_type_tracker_->GetMemRepresented();
   }
-
-  // Tells for a given usage if this would be a client side array.
-  bool IsUsageClientSideArray(GLenum usage);
-
-  // Tells whether a buffer that is emulated using client-side arrays should be
-  // set to a non-zero size.
-  bool UseNonZeroSizeForClientSideArrayBuffer();
 
   void SetPrimitiveRestartFixedIndexIfNecessary(GLenum type);
 
@@ -433,7 +384,7 @@ class GPU_GLES2_EXPORT BufferManager
       GLsizeiptr size);
 
   // Tests whether a shadow buffer needs to be used.
-  bool UseShadowBuffer(GLenum target, GLenum usage);
+  bool UseShadowBuffer(GLenum target);
 
   // Sets the size, usage and initial data of a buffer.
   // If data is NULL buffer will be initialized to 0 if shadowed.
@@ -461,12 +412,6 @@ class GPU_GLES2_EXPORT BufferManager
   // The maximum size of buffers.
   GLsizeiptr max_buffer_size_;
 
-  // Whether or not buffers can be bound to multiple targets.
-  bool allow_buffers_on_multiple_targets_;
-
-  // Whether or not allow using GL_FIXED type for vertex attribs.
-  bool allow_fixed_attribs_;
-
   // Counts the number of Buffer allocated with 'this' as its manager.
   // Allows to check no Buffer will outlive this.
   unsigned int buffer_count_;
@@ -474,7 +419,6 @@ class GPU_GLES2_EXPORT BufferManager
   GLuint primitive_restart_fixed_index_;
 
   bool lost_context_;
-  bool use_client_side_arrays_for_stream_buffers_;
 };
 
 }  // namespace gles2

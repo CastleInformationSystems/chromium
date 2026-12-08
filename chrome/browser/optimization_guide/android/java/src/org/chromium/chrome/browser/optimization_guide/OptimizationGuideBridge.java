@@ -6,6 +6,8 @@ package org.chromium.chrome.browser.optimization_guide;
 
 import androidx.annotation.VisibleForTesting;
 
+import com.google.protobuf.InvalidProtocolBufferException;
+
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
 import org.jni_zero.JniType;
@@ -147,8 +149,6 @@ public class OptimizationGuideBridge {
             return;
         }
 
-        GURL[] gurlsArray = new GURL[urls.size()];
-        urls.toArray(gurlsArray);
         int[] intOptimizationTypes = new int[optimizationTypes.size()];
         for (int i = 0; i < optimizationTypes.size(); i++) {
             intOptimizationTypes[i] = optimizationTypes.get(i).getNumber();
@@ -159,7 +159,7 @@ public class OptimizationGuideBridge {
         OptimizationGuideBridgeJni.get()
                 .canApplyOptimizationOnDemand(
                         mNativeOptimizationGuideBridge,
-                        gurlsArray,
+                        urls,
                         intOptimizationTypes,
                         requestContext.getNumber(),
                         callback,
@@ -236,7 +236,7 @@ public class OptimizationGuideBridge {
 
     /** Returns an array of all the optimization types that have cached push notifications. */
     @CalledByNative
-    private static int[] getOptTypesWithPushNotifications() {
+    private static @JniType("std::vector<int32_t>") int[] getOptTypesWithPushNotifications() {
         List<OptimizationType> cachedTypes =
                 OptimizationGuidePushNotificationManager.getOptTypesWithPushNotifications();
         int[] intCachedTypes = new int[cachedTypes.size()];
@@ -251,7 +251,8 @@ public class OptimizationGuideBridge {
      * notifications.
      */
     @CalledByNative
-    private static int[] getOptTypesThatOverflowedPushNotifications() {
+    private static @JniType("std::vector<int32_t>") int[]
+            getOptTypesThatOverflowedPushNotifications() {
         List<OptimizationType> overflows =
                 OptimizationGuidePushNotificationManager
                         .getOptTypesThatOverflowedPushNotifications();
@@ -273,12 +274,12 @@ public class OptimizationGuideBridge {
                         optimizationType);
         if (notifications == null) return null;
 
-        byte[][] encoded_notifications = new byte[notifications.length][];
+        byte[][] encodedNotifications = new byte[notifications.length][];
         for (int i = 0; i < notifications.length; i++) {
-            encoded_notifications[i] = notifications[i].toByteArray();
+            encodedNotifications[i] = notifications[i].toByteArray();
         }
 
-        return encoded_notifications;
+        return encodedNotifications;
     }
 
     /**
@@ -290,7 +291,7 @@ public class OptimizationGuideBridge {
         HintNotificationPayload notification;
         try {
             notification = HintNotificationPayload.parseFrom(encodedNotification);
-        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+        } catch (InvalidProtocolBufferException e) {
             return;
         }
         OptimizationGuidePushNotificationManager.onPushNotificationNotHandledByNative(notification);
@@ -312,7 +313,7 @@ public class OptimizationGuideBridge {
         Any anyMetadata;
         try {
             anyMetadata = Any.parseFrom(serializedAnyMetadata);
-        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+        } catch (InvalidProtocolBufferException e) {
             return null;
         }
         return anyMetadata;
@@ -321,7 +322,9 @@ public class OptimizationGuideBridge {
     @VisibleForTesting(otherwise = VisibleForTesting.PACKAGE_PRIVATE)
     @NativeMethods
     public interface Natives {
-        void registerOptimizationTypes(long nativeOptimizationGuideBridge, int[] optimizationTypes);
+        void registerOptimizationTypes(
+                long nativeOptimizationGuideBridge,
+                @JniType("std::vector<int32_t>") int[] optimizationTypes);
 
         void canApplyOptimization(
                 long nativeOptimizationGuideBridge,
@@ -336,11 +339,11 @@ public class OptimizationGuideBridge {
 
         void canApplyOptimizationOnDemand(
                 long nativeOptimizationGuideBridge,
-                @JniType("std::vector<GURL>") GURL[] urls,
-                int[] optimizationTypes,
+                @JniType("std::vector<GURL>") List<GURL> urls,
+                @JniType("std::vector<int32_t>") int[] optimizationTypes,
                 int requestContext,
                 OnDemandOptimizationGuideCallback callback,
-                @JniType("jni_zero::ByteArrayView") byte[] requestContextMetadata);
+                byte[] requestContextMetadata);
 
         void onNewPushNotification(long nativeOptimizationGuideBridge, byte[] encodedNotification);
 

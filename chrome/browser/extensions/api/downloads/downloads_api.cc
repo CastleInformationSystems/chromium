@@ -39,10 +39,12 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/download/download_core_service.h"
 #include "chrome/browser/download/download_core_service_factory.h"
+#include "chrome/browser/download/download_danger_prompt.h"
 #include "chrome/browser/download/download_file_icon_extractor.h"
 #include "chrome/browser/download/download_prefs.h"
 #include "chrome/browser/download/download_query.h"
 #include "chrome/browser/download/download_stats.h"
+#include "chrome/browser/download/download_ui_safe_browsing_util.h"
 #include "chrome/browser/extensions/api/downloads/download_extension_errors.h"
 #include "chrome/browser/extensions/chrome_extension_function_details.h"
 #include "chrome/browser/extensions/window_controller.h"
@@ -51,12 +53,14 @@
 #include "chrome/browser/icon_manager.h"
 #include "chrome/browser/platform_util.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/extensions/extensions_dialogs.h"
+#include "chrome/browser/ui/extensions/download_danger_dialog.h"
+#include "chrome/browser/ui/extensions/download_open_dialog.h"
 #include "chrome/common/extensions/api/downloads.h"
 #include "components/download/public/common/download_danger_type.h"
 #include "components/download/public/common/download_interrupt_reasons.h"
 #include "components/download/public/common/download_item.h"
 #include "components/download/public/common/download_url_parameters.h"
+#include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/render_frame_host.h"
@@ -82,14 +86,20 @@
 #include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/image/image_skia_rep.h"
 
+#if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/download/download_item_warning_data.h"
+#include "chrome/browser/ui/hats/trust_safety_sentiment_service.h"
+#include "chrome/browser/ui/hats/trust_safety_sentiment_service_factory.h"
+#endif
+
 #if !BUILDFLAG(IS_CHROMEOS) && BUILDFLAG(ENABLE_EXTENSIONS)
 #include "chrome/browser/download/bubble/download_bubble_ui_controller.h"
 #endif
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
-#include "chrome/browser/download/download_danger_prompt.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "components/safe_browsing/core/common/features.h"
 #endif
 
 static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
@@ -138,8 +148,11 @@ const char kUrlRegexKey[] = "urlRegex";
 const char kFinalUrlKey[] = "finalUrl";
 const char kFinalUrlRegexKey[] = "finalUrlRegex";
 
-// Whether the dialog should be accepted without showing it on tests.
+// Whether the "open" dialog should be accepted without showing it on tests.
 bool g_accept_open_dialog_for_testing = false;
+
+// Action to trigger for the "danger" dialog without showing it on tests.
+std::optional<DownloadDangerPrompt::Action> g_danger_prompt_action_for_testing;
 
 extensions::api::downloads::DangerType ConvertDangerType(
     download::DownloadDangerType danger) {
@@ -249,7 +262,7 @@ extensions::api::downloads::InterruptReason ConvertInterruptReason(
   // Note: Any new entries to this switch, as a result of a new keys to
   // DownloadInterruptReason must be follow with a corresponding entry in
   // api::downloads::InterruptReason, at
-  // chrome/common/extensions/api/downloads.idl.
+  // chrome/common/extensions/api/downloads.webidl.
   switch (reason) {
     case download::DOWNLOAD_INTERRUPT_REASON_NONE:
       return extensions::api::downloads::InterruptReason::kNone;
@@ -413,7 +426,7 @@ bool DownloadFileIconExtractorImpl::ExtractIconURLForPath(
 void DownloadFileIconExtractorImpl::OnIconLoadComplete(float scale,
                                                        IconURLCallback callback,
                                                        gfx::Image icon) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   std::move(callback).Run(
       icon.IsEmpty()
           ? std::string()
@@ -557,6 +570,15 @@ void MaybeSetUiEnabled(DownloadCoreService* service,
   }
 }
 
+void InitializeDownloadHistory(content::BrowserContext* context) {
+  DownloadCoreService* service =
+      DownloadCoreServiceFactory::GetForBrowserContext(context);
+  if (service) {
+    service->InitializeHistory(
+        DownloadCoreService::DownloadHistoryLoadTrigger::kExtensionApi);
+  }
+}
+
 DownloadItem* GetDownload(content::BrowserContext* context,
                           bool include_incognito,
                           int id) {
@@ -566,6 +588,9 @@ DownloadItem* GetDownload(content::BrowserContext* context,
   DownloadItem* download_item = manager->GetDownload(id);
   if (!download_item && incognito_manager) {
     download_item = incognito_manager->GetDownload(id);
+  }
+  if (download_item && !ShouldExport(*download_item)) {
+    return nullptr;
   }
   return download_item;
 }
@@ -753,7 +778,7 @@ class ExtensionDownloadsEventRouterData : public base::SupportsUserData::Data {
                                DownloadItem::COMPLETE),
         is_completed_download_deleted_(
             download_item->GetFileExternallyRemoved()) {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
     download_item->SetUserData(kKey, base::WrapUnique(this));
   }
 
@@ -786,7 +811,7 @@ class ExtensionDownloadsEventRouterData : public base::SupportsUserData::Data {
 
   void BeginFilenameDetermination(
       ExtensionDownloadsEventRouter::FilenameChangedCallback filename_changed) {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
     ClearPendingDeterminers();
     filename_changed_ = std::move(filename_changed);
     determined_filename_ = creator_suggested_filename_;
@@ -818,7 +843,7 @@ class ExtensionDownloadsEventRouterData : public base::SupportsUserData::Data {
   }
 
   void ClearPendingDeterminers() {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
     determined_filename_.clear();
     determined_conflict_action_ = downloads::FilenameConflictAction::kUniquify;
     determiner_ = DeterminerInfo();
@@ -828,7 +853,7 @@ class ExtensionDownloadsEventRouterData : public base::SupportsUserData::Data {
   }
 
   void DeterminerRemoved(const ExtensionId& extension_id) {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
     for (auto iter = determiners_.begin(); iter != determiners_.end();) {
       if (iter->extension_id == extension_id) {
         iter = determiners_.erase(iter);
@@ -843,7 +868,7 @@ class ExtensionDownloadsEventRouterData : public base::SupportsUserData::Data {
 
   void AddPendingDeterminer(const ExtensionId& extension_id,
                             const base::Time& installed) {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
     for (auto& determiner : determiners_) {
       if (determiner.extension_id == extension_id) {
         DCHECK(false) << extension_id;
@@ -854,7 +879,7 @@ class ExtensionDownloadsEventRouterData : public base::SupportsUserData::Data {
   }
 
   bool DeterminerAlreadyReported(const ExtensionId& extension_id) {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
     for (auto& determiner : determiners_) {
       if (determiner.extension_id == extension_id) {
         return determiner.reported;
@@ -866,7 +891,7 @@ class ExtensionDownloadsEventRouterData : public base::SupportsUserData::Data {
   void CreatorSuggestedFilename(
       const base::FilePath& filename,
       downloads::FilenameConflictAction conflict_action) {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
     creator_suggested_filename_ = filename;
     creator_conflict_action_ = conflict_action;
   }
@@ -880,7 +905,7 @@ class ExtensionDownloadsEventRouterData : public base::SupportsUserData::Data {
   }
 
   void ResetCreatorSuggestion() {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
     creator_suggested_filename_.clear();
     creator_conflict_action_ = downloads::FilenameConflictAction::kUniquify;
   }
@@ -892,7 +917,7 @@ class ExtensionDownloadsEventRouterData : public base::SupportsUserData::Data {
                           const ExtensionId& extension_id,
                           const base::FilePath& filename,
                           downloads::FilenameConflictAction conflict_action) {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
     bool found_info = false;
     for (auto& determiner : determiners_) {
       if (determiner.extension_id == extension_id) {
@@ -1053,6 +1078,28 @@ bool IsDownloadDeltaField(const std::string& field) {
           (field == kFileSizeKey) || (field == kExistsKey));
 }
 
+// Maybe triggers a trust-and-safety survey on the new tab page. `profile` is
+// the current profile. `accept` is whether the user chose to keep a
+// dangerous download.
+// NOTE: Android does not support the TrustSafetySentimentService.
+void MaybeTriggerTrustSafetySentimentSurvey(Profile* profile, bool accept) {
+#if !BUILDFLAG(IS_ANDROID)
+  // Survey triggered on ACCEPT action, since this is where the user
+  // confirms their choice to keep a dangerous download, rather than
+  // triggering a survey after selecting to KEEP in the downloads page UI.
+  if (safe_browsing::IsSafeBrowsingSurveysEnabled(*profile->GetPrefs()) &&
+      accept) {
+    TrustSafetySentimentService* trust_safety_sentiment_service =
+        TrustSafetySentimentServiceFactory::GetForProfile(profile);
+    if (trust_safety_sentiment_service) {
+      trust_safety_sentiment_service->InteractedWithDownloadWarningUI(
+          DownloadItemWarningData::WarningSurface::DOWNLOAD_PROMPT,
+          DownloadItemWarningData::WarningAction::PROCEED);
+    }
+  }
+#endif  // !BUILDFLAG(IS_ANDROID)
+}
+
 }  // namespace
 
 const char DownloadedByExtension::kKey[] = "DownloadItem DownloadedByExtension";
@@ -1071,11 +1118,42 @@ DownloadedByExtension::DownloadedByExtension(download::DownloadItem* item,
   item->SetUserData(kKey, base::WrapUnique(this));
 }
 
+DownloadsFunction::DownloadsFunction() = default;
+
+DownloadsFunction::~DownloadsFunction() = default;
+
+ExtensionFunction::ResponseAction DownloadsFunction::Run() {
+  Profile* profile = Profile::FromBrowserContext(browser_context());
+  content::DownloadManager* manager =
+      profile->GetOriginalProfile()->GetDownloadManager();
+  if (!manager->IsManagerInitialized()) {
+    InitializeDownloadHistory(manager->GetBrowserContext());
+    DownloadCoreService* service =
+        DownloadCoreServiceFactory::GetForBrowserContext(
+            manager->GetBrowserContext());
+    if (service) {
+      service->GetExtensionEventRouter()->QueuePendingFunction(this);
+      return RespondLater();
+    }
+  }
+
+  return RunInternal();
+}
+
+void DownloadsFunction::ExecuteFromQueue() {
+  ResponseAction action = RunInternal();
+  action.Execute();
+}
+
+void DownloadsFunction::OnManagerGoingDown() {
+  Respond(Error("Download manager is shutting down."));
+}
+
 DownloadsDownloadFunction::DownloadsDownloadFunction() = default;
 
 DownloadsDownloadFunction::~DownloadsDownloadFunction() = default;
 
-ExtensionFunction::ResponseAction DownloadsDownloadFunction::Run() {
+ExtensionFunction::ResponseAction DownloadsDownloadFunction::RunInternal() {
   std::optional<downloads::Download::Params> params =
       downloads::Download::Params::Create(args());
   EXTENSION_FUNCTION_VALIDATE(params);
@@ -1186,10 +1264,11 @@ void DownloadsDownloadFunction::OnStarted(
     downloads::FilenameConflictAction creator_conflict_action,
     DownloadItem* item,
     download::DownloadInterruptReason interrupt_reason) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   VLOG(1) << __func__ << " " << item << " " << interrupt_reason;
   if (item) {
-    DCHECK_EQ(download::DOWNLOAD_INTERRUPT_REASON_NONE, interrupt_reason);
+    CHECK_EQ(download::DOWNLOAD_INTERRUPT_REASON_NONE, interrupt_reason,
+             base::NotFatalUntil::M161);
     Respond(WithArguments(static_cast<int>(item->GetId())));
     if (!creator_suggested_filename.empty() ||
         (creator_conflict_action !=
@@ -1205,7 +1284,8 @@ void DownloadsDownloadFunction::OnStarted(
     new DownloadedByExtension(item, extension()->id(), extension()->name());
     item->UpdateObservers();
   } else {
-    DCHECK_NE(download::DOWNLOAD_INTERRUPT_REASON_NONE, interrupt_reason);
+    CHECK_NE(download::DOWNLOAD_INTERRUPT_REASON_NONE, interrupt_reason,
+             base::NotFatalUntil::M161);
     Respond(Error(download::DownloadInterruptReasonToString(interrupt_reason)));
   }
 }
@@ -1214,7 +1294,7 @@ DownloadsSearchFunction::DownloadsSearchFunction() = default;
 
 DownloadsSearchFunction::~DownloadsSearchFunction() = default;
 
-ExtensionFunction::ResponseAction DownloadsSearchFunction::Run() {
+ExtensionFunction::ResponseAction DownloadsSearchFunction::RunInternal() {
   std::optional<downloads::Search::Params> params =
       downloads::Search::Params::Create(args());
   EXTENSION_FUNCTION_VALIDATE(params);
@@ -1244,18 +1324,16 @@ ExtensionFunction::ResponseAction DownloadsSearchFunction::Run() {
   }
 
   base::ListValue json_results;
-  for (DownloadManager::DownloadVector::const_iterator it = results.begin();
-       it != results.end(); ++it) {
-    DownloadItem* download_item = *it;
-    uint32_t download_id = download_item->GetId();
+  for (const auto& result : results) {
+    uint32_t download_id = result->GetId();
     bool off_record =
         ((incognito_manager != nullptr) &&
          (incognito_manager->GetDownload(download_id) != nullptr));
     Profile* profile = Profile::FromBrowserContext(browser_context());
     base::DictValue json_item = DownloadItemToJSON(
-        *it, off_record
-                 ? profile->GetPrimaryOTRProfile(/*create_if_needed=*/true)
-                 : profile->GetOriginalProfile());
+        result, off_record
+                    ? profile->GetPrimaryOTRProfile(/*create_if_needed=*/true)
+                    : profile->GetOriginalProfile());
     json_results.Append(std::move(json_item));
   }
   RecordApiFunctions(DownloadsFunctionName::kDownloadsFunctionSearch);
@@ -1266,7 +1344,7 @@ DownloadsPauseFunction::DownloadsPauseFunction() = default;
 
 DownloadsPauseFunction::~DownloadsPauseFunction() = default;
 
-ExtensionFunction::ResponseAction DownloadsPauseFunction::Run() {
+ExtensionFunction::ResponseAction DownloadsPauseFunction::RunInternal() {
   std::optional<downloads::Pause::Params> params =
       downloads::Pause::Params::Create(args());
   EXTENSION_FUNCTION_VALIDATE(params);
@@ -1289,7 +1367,7 @@ DownloadsResumeFunction::DownloadsResumeFunction() = default;
 
 DownloadsResumeFunction::~DownloadsResumeFunction() = default;
 
-ExtensionFunction::ResponseAction DownloadsResumeFunction::Run() {
+ExtensionFunction::ResponseAction DownloadsResumeFunction::RunInternal() {
   std::optional<downloads::Resume::Params> params =
       downloads::Resume::Params::Create(args());
   EXTENSION_FUNCTION_VALIDATE(params);
@@ -1314,7 +1392,7 @@ DownloadsCancelFunction::DownloadsCancelFunction() = default;
 
 DownloadsCancelFunction::~DownloadsCancelFunction() = default;
 
-ExtensionFunction::ResponseAction DownloadsCancelFunction::Run() {
+ExtensionFunction::ResponseAction DownloadsCancelFunction::RunInternal() {
   std::optional<downloads::Resume::Params> params =
       downloads::Resume::Params::Create(args());
   EXTENSION_FUNCTION_VALIDATE(params);
@@ -1334,7 +1412,7 @@ DownloadsEraseFunction::DownloadsEraseFunction() = default;
 
 DownloadsEraseFunction::~DownloadsEraseFunction() = default;
 
-ExtensionFunction::ResponseAction DownloadsEraseFunction::Run() {
+ExtensionFunction::ResponseAction DownloadsEraseFunction::RunInternal() {
   std::optional<downloads::Erase::Params> params =
       downloads::Erase::Params::Create(args());
   EXTENSION_FUNCTION_VALIDATE(params);
@@ -1361,7 +1439,7 @@ DownloadsRemoveFileFunction::DownloadsRemoveFileFunction() = default;
 
 DownloadsRemoveFileFunction::~DownloadsRemoveFileFunction() = default;
 
-ExtensionFunction::ResponseAction DownloadsRemoveFileFunction::Run() {
+ExtensionFunction::ResponseAction DownloadsRemoveFileFunction::RunInternal() {
   std::optional<downloads::RemoveFile::Params> params =
       downloads::RemoveFile::Params::Create(args());
   EXTENSION_FUNCTION_VALIDATE(params);
@@ -1381,7 +1459,7 @@ ExtensionFunction::ResponseAction DownloadsRemoveFileFunction::Run() {
 }
 
 void DownloadsRemoveFileFunction::Done(bool success) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   if (!success) {
     Respond(Error(download_extension_errors::kFileNotRemoved));
   } else {
@@ -1393,15 +1471,21 @@ DownloadsAcceptDangerFunction::DownloadsAcceptDangerFunction() = default;
 
 DownloadsAcceptDangerFunction::~DownloadsAcceptDangerFunction() = default;
 
-DownloadsAcceptDangerFunction::OnPromptCreatedCallback*
-    DownloadsAcceptDangerFunction::on_prompt_created_ = nullptr;
-
-ExtensionFunction::ResponseAction DownloadsAcceptDangerFunction::Run() {
+ExtensionFunction::ResponseAction DownloadsAcceptDangerFunction::RunInternal() {
   std::optional<downloads::AcceptDanger::Params> params =
       downloads::AcceptDanger::Params::Create(args());
   EXTENSION_FUNCTION_VALIDATE(params);
   PromptOrWait(params->download_id, 10);
   return RespondLater();
+}
+
+// static
+base::AutoReset<std::optional<DownloadDangerPrompt::Action>>
+DownloadsAcceptDangerFunction::TriggerDangerPromptActionForTesting(
+    DownloadDangerPrompt::Action action) {
+  CHECK_IS_TEST();
+  return base::AutoReset<std::optional<DownloadDangerPrompt::Action>>(
+      &g_danger_prompt_action_for_testing, action);
 }
 
 void DownloadsAcceptDangerFunction::PromptOrWait(int download_id, int retries) {
@@ -1442,29 +1526,26 @@ void DownloadsAcceptDangerFunction::PromptOrWait(int download_id, int retries) {
     return;
   }
   RecordApiFunctions(DownloadsFunctionName::kDownloadsFunctionAcceptDanger);
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-  // DownloadDangerPrompt displays a modal dialog using native widgets that the
-  // user must either accept or cancel. It cannot be scripted.
-  DownloadDangerPrompt* prompt = DownloadDangerPrompt::Create(
+
+  // For testing, callers can use TriggerDangerPromptActionForTesting() to
+  // pre-determine the dialog's result. This bypasses showing the dialog.
+  if (g_danger_prompt_action_for_testing.has_value()) {
+    CHECK_IS_TEST();
+    DangerPromptCallback(download_id, *g_danger_prompt_action_for_testing);
+    return;
+  }
+
+  ShowDownloadDangerDialog(
       download_item, web_contents,
       base::BindOnce(&DownloadsAcceptDangerFunction::DangerPromptCallback, this,
                      download_id));
-  // DownloadDangerPrompt deletes itself
-  if (on_prompt_created_ && !on_prompt_created_->is_null()) {
-    std::move(*on_prompt_created_).Run(prompt);
-    on_prompt_created_ = nullptr;
-  }
   // Function finishes in DangerPromptCallback().
-#else
-  NOTIMPLEMENTED();
-  Respond(Error("DownloadDangerPrompt not implemented"));
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 }
 
 void DownloadsAcceptDangerFunction::DangerPromptCallback(
     int download_id,
     DownloadDangerPrompt::Action action) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   DownloadItem* download_item = GetDownload(
       browser_context(), include_incognito_information(), download_id);
   std::string error;
@@ -1474,6 +1555,32 @@ void DownloadsAcceptDangerFunction::DangerPromptCallback(
     Respond(Error(std::move(error)));
     return;
   }
+
+  const bool accept = action == DownloadDangerPrompt::ACCEPT;
+  Profile* profile = Profile::FromBrowserContext(browser_context());
+  // If this download is no longer dangerous, is already canceled or
+  // completed, don't send any report.
+  if (download_item->IsDangerous() && !download_item->IsDone()) {
+    MaybeTriggerTrustSafetySentimentSurvey(profile, accept);
+    // Log here for "Shown" unconditionally, and for "Proceed" iff the dialog
+    // was accepted. This assumes the dialog cannot be dismissed once it is
+    // shown without taking some action on it.
+    RecordDownloadDangerPromptHistogram("Shown", *download_item);
+    if (accept) {
+      RecordDownloadDangerPromptHistogram("Proceed", *download_item);
+    }
+    DownloadDangerPrompt::RecordDownloadWarningEvent(action, download_item);
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+    // Do not send cancel report since it's not a terminal action.
+    if (accept) {
+      SendSafeBrowsingDownloadReport(
+          safe_browsing::ClientSafeBrowsingReportRequest::
+              DANGEROUS_DOWNLOAD_BY_API,
+          accept, download_item);
+    }
+#endif
+  }
+
   switch (action) {
     case DownloadDangerPrompt::ACCEPT:
       download_item->ValidateDangerousDownload();
@@ -1491,7 +1598,7 @@ DownloadsShowFunction::DownloadsShowFunction() = default;
 
 DownloadsShowFunction::~DownloadsShowFunction() = default;
 
-ExtensionFunction::ResponseAction DownloadsShowFunction::Run() {
+ExtensionFunction::ResponseAction DownloadsShowFunction::RunInternal() {
   std::optional<downloads::Show::Params> params =
       downloads::Show::Params::Create(args());
   EXTENSION_FUNCTION_VALIDATE(params);
@@ -1530,7 +1637,7 @@ DownloadsOpenFunction::DownloadsOpenFunction() = default;
 
 DownloadsOpenFunction::~DownloadsOpenFunction() = default;
 
-ExtensionFunction::ResponseAction DownloadsOpenFunction::Run() {
+ExtensionFunction::ResponseAction DownloadsOpenFunction::RunInternal() {
   std::optional<downloads::Open::Params> params =
       downloads::Open::Params::Create(args());
   EXTENSION_FUNCTION_VALIDATE(params);
@@ -1596,7 +1703,7 @@ base::AutoReset<bool> DownloadsOpenFunction::AcceptDialogForTesting() {
 }
 
 void DownloadsOpenFunction::OpenPromptDone(int download_id, bool accept) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   std::string error;
   if (Fault(!accept, download_extension_errors::kOpenPermission, &error)) {
     Respond(Error(std::move(error)));
@@ -1650,9 +1757,10 @@ ExtensionFunction::ResponseAction DownloadsSetShelfEnabledFunction::Run() {
     // using this API is still compatible with the new download bubble. This
     // API will eventually be deprecated (replaced by the SetUiOptions API
     // below).
-    Browser* browser = window->GetBrowser();
-    if (browser->window()->GetDownloadBubbleUIController()) {
-      browser->window()->GetDownloadBubbleUIController()->HideDownloadUi();
+    BrowserWindowInterface* browser = window->GetBrowser();
+    BrowserWindow* browser_window = BrowserWindow::FromBrowser(browser);
+    if (browser_window && browser_window->GetDownloadBubbleUIController()) {
+      browser_window->GetDownloadBubbleUIController()->HideDownloadUi();
     }
 #endif
   }
@@ -1700,9 +1808,10 @@ ExtensionFunction::ResponseAction DownloadsSetUiOptionsFunction::Run() {
     }
 
 #if !BUILDFLAG(IS_CHROMEOS) && BUILDFLAG(ENABLE_EXTENSIONS)
-    Browser* browser = window->GetBrowser();
-    if (browser->window()->GetDownloadBubbleUIController()) {
-      browser->window()->GetDownloadBubbleUIController()->HideDownloadUi();
+    BrowserWindowInterface* browser = window->GetBrowser();
+    BrowserWindow* browser_window = BrowserWindow::FromBrowser(browser);
+    if (browser_window && browser_window->GetDownloadBubbleUIController()) {
+      browser_window->GetDownloadBubbleUIController()->HideDownloadUi();
     }
 #endif
   }
@@ -1723,11 +1832,11 @@ DownloadsGetFileIconFunction::~DownloadsGetFileIconFunction() = default;
 
 void DownloadsGetFileIconFunction::SetIconExtractorForTesting(
     DownloadFileIconExtractor* extractor) {
-  DCHECK(extractor);
+  CHECK(extractor, base::NotFatalUntil::M161);
   icon_extractor_.reset(extractor);
 }
 
-ExtensionFunction::ResponseAction DownloadsGetFileIconFunction::Run() {
+ExtensionFunction::ResponseAction DownloadsGetFileIconFunction::RunInternal() {
   std::optional<downloads::GetFileIcon::Params> params =
       downloads::GetFileIcon::Params::Create(args());
   EXTENSION_FUNCTION_VALIDATE(params);
@@ -1751,8 +1860,8 @@ ExtensionFunction::ResponseAction DownloadsGetFileIconFunction::Run() {
   // In-progress downloads return the intermediate filename for GetFullPath()
   // which doesn't have the final extension. Therefore a good file icon can't be
   // found, so use GetTargetFilePath() instead.
-  DCHECK(icon_extractor_.get());
-  DCHECK(icon_size == 16 || icon_size == 32);
+  CHECK(icon_extractor_.get(), base::NotFatalUntil::M161);
+  CHECK(icon_size == 16 || icon_size == 32, base::NotFatalUntil::M161);
   float scale = 1.0;
   content::WebContents* web_contents = GetSenderWebContents();
   if (web_contents && web_contents->GetRenderWidgetHostView()) {
@@ -1766,7 +1875,7 @@ ExtensionFunction::ResponseAction DownloadsGetFileIconFunction::Run() {
 }
 
 void DownloadsGetFileIconFunction::OnIconURLExtracted(const std::string& url) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   std::string error;
   if (Fault(url.empty(), download_extension_errors::kIconNotFound, &error)) {
     Respond(Error(std::move(error)));
@@ -1780,8 +1889,8 @@ ExtensionDownloadsEventRouter::ExtensionDownloadsEventRouter(
     Profile* profile,
     DownloadManager* manager)
     : profile_(profile), notifier_(manager, this) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK(profile_);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+  CHECK(profile_, base::NotFatalUntil::M161);
   extension_registry_observation_.Observe(ExtensionRegistry::Get(profile_));
   EventRouter* router = EventRouter::Get(profile_);
   if (router)
@@ -1790,10 +1899,34 @@ ExtensionDownloadsEventRouter::ExtensionDownloadsEventRouter(
 }
 
 ExtensionDownloadsEventRouter::~ExtensionDownloadsEventRouter() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   EventRouter* router = EventRouter::Get(profile_);
   if (router) {
     router->UnregisterObserver(this);
+  }
+  OnManagerGoingDown(nullptr);
+}
+
+void ExtensionDownloadsEventRouter::QueuePendingFunction(
+    scoped_refptr<DownloadsFunction> function) {
+  pending_functions_.push_back(std::move(function));
+}
+
+void ExtensionDownloadsEventRouter::OnManagerInitialized(
+    content::DownloadManager* manager) {
+  while (!pending_functions_.empty()) {
+    scoped_refptr<DownloadsFunction> function = pending_functions_.front();
+    pending_functions_.pop_front();
+    function->ExecuteFromQueue();
+  }
+}
+
+void ExtensionDownloadsEventRouter::OnManagerGoingDown(
+    content::DownloadManager* manager) {
+  while (!pending_functions_.empty()) {
+    scoped_refptr<DownloadsFunction> function = pending_functions_.front();
+    pending_functions_.pop_front();
+    function->OnManagerGoingDown();
   }
 }
 
@@ -1847,7 +1980,7 @@ void ExtensionDownloadsEventRouter::OnDeterminingFilename(
     DownloadItem* item,
     const base::FilePath& suggested_path,
     FilenameChangedCallback filename_changed_callback) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   ExtensionDownloadsEventRouterData* data =
       ExtensionDownloadsEventRouterData::Get(item);
   if (!data) {
@@ -1882,9 +2015,10 @@ void ExtensionDownloadsEventRouter::DetermineFilenameInternal(
     base::FilePath* determined_filename,
     downloads::FilenameConflictAction* determined_conflict_action,
     WarningSet* warnings) {
-  DCHECK(!filename.empty() ||
-         (conflict_action != downloads::FilenameConflictAction::kUniquify));
-  DCHECK(!suggesting_extension_id.empty());
+  CHECK(!filename.empty() ||
+            (conflict_action != downloads::FilenameConflictAction::kUniquify),
+        base::NotFatalUntil::M161);
+  CHECK(!suggesting_extension_id.empty(), base::NotFatalUntil::M161);
 
   if (incumbent_extension_id.empty()) {
     *winner_extension_id = suggesting_extension_id;
@@ -1917,14 +2051,14 @@ bool ExtensionDownloadsEventRouter::DetermineFilename(
     const base::FilePath& const_filename,
     downloads::FilenameConflictAction conflict_action,
     std::string* error) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   RecordApiFunctions(
       DownloadsFunctionName::kDownloadsFunctionDetermineFilename);
   DownloadItem* item =
       GetDownload(browser_context, include_incognito, download_id);
   ExtensionDownloadsEventRouterData* data =
       item ? ExtensionDownloadsEventRouterData::Get(item) : nullptr;
-  // maxListeners=1 in downloads.idl and suggestCallback in
+  // maxListeners=1 in downloads.webidl and suggestCallback in
   // downloads_custom_bindings.js should prevent duplicate DeterminerCallback
   // calls from the same renderer, but an extension may have more than one
   // renderer, so don't DCHECK(!reported).
@@ -1956,7 +2090,7 @@ bool ExtensionDownloadsEventRouter::DetermineFilename(
 
 void ExtensionDownloadsEventRouter::OnListenerRemoved(
     const EventListenerInfo& details) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   DownloadManager* manager = notifier_.GetManager();
   if (!manager) {
     return;
@@ -1999,7 +2133,7 @@ void ExtensionDownloadsEventRouter::OnListenerRemoved(
 void ExtensionDownloadsEventRouter::OnDownloadCreated(
     DownloadManager* manager,
     DownloadItem* download_item) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   if (!ShouldExport(*download_item)) {
     return;
   }
@@ -2034,7 +2168,7 @@ void ExtensionDownloadsEventRouter::OnDownloadCreated(
 void ExtensionDownloadsEventRouter::OnDownloadUpdated(
     DownloadManager* manager,
     DownloadItem* download_item) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   EventRouter* router = EventRouter::Get(profile_);
   ExtensionDownloadsEventRouterData* data =
       ExtensionDownloadsEventRouterData::Get(download_item);
@@ -2056,8 +2190,9 @@ void ExtensionDownloadsEventRouter::OnDownloadUpdated(
   if (data->is_download_completed()) {
     if (data->is_completed_download_deleted() !=
         download_item->GetFileExternallyRemoved()) {
-      DCHECK(!data->is_completed_download_deleted());
-      DCHECK(download_item->GetFileExternallyRemoved());
+      CHECK(!data->is_completed_download_deleted(), base::NotFatalUntil::M161);
+      CHECK(download_item->GetFileExternallyRemoved(),
+            base::NotFatalUntil::M161);
       std::string exists = kExistsKey;
       delta.SetByDottedPath(exists + ".current", false);
       delta.SetByDottedPath(exists + ".previous", true);
@@ -2119,7 +2254,7 @@ void ExtensionDownloadsEventRouter::OnDownloadUpdated(
 void ExtensionDownloadsEventRouter::OnDownloadRemoved(
     DownloadManager* manager,
     DownloadItem* download_item) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   if (!ShouldExport(*download_item)) {
     return;
   }
@@ -2134,12 +2269,12 @@ void ExtensionDownloadsEventRouter::DispatchEvent(
     bool include_incognito,
     Event::WillDispatchCallback will_dispatch_callback,
     base::Value arg) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   if (!EventRouter::Get(profile_)) {
     return;
   }
-  base::ListValue args;
-  args.Append(std::move(arg));
+  auto args = base::MakeRefCounted<EventArgs>();
+  args->data.Append(std::move(arg));
   // The downloads system wants to share on-record events with off-record
   // extension renderers even in incognito_split_mode because that's how
   // chrome://downloads works. The "restrict_to_profile" mechanism does not
@@ -2163,7 +2298,7 @@ void ExtensionDownloadsEventRouter::OnExtensionUnloaded(
     content::BrowserContext* browser_context,
     const Extension* extension,
     UnloadedExtensionReason reason) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   auto iter = ui_disabling_extensions_.find(extension);
   if (iter != ui_disabling_extensions_.end()) {
     ui_disabling_extensions_.erase(iter);

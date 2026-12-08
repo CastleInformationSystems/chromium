@@ -23,6 +23,14 @@ namespace content {
 class WebContents;
 }
 
+namespace optimization_guide::proto {
+class PasswordChangeSubmissionLoggingData;
+}
+
+namespace password_manager {
+class PasswordManagerClient;
+}
+
 // Helper class which verifies whether password change was successful or not.
 class PasswordChangeSubmissionVerifier {
  public:
@@ -64,6 +72,7 @@ class PasswordChangeSubmissionVerifier {
 
   PasswordChangeSubmissionVerifier(
       content::WebContents* web_contents,
+      password_manager::PasswordManagerClient* client,
       ModelQualityLogsUploader* logs_uploader,
       FormSubmissionVerificationResultCallback callback);
   ~PasswordChangeSubmissionVerifier();
@@ -85,6 +94,7 @@ class PasswordChangeSubmissionVerifier {
 
   const base::Time creation_time_;
   const raw_ptr<content::WebContents> web_contents_;
+  const raw_ptr<password_manager::PasswordManagerClient> client_;
   std::unique_ptr<AnnotatedPageContentCapturer> capturer_;
   raw_ptr<ModelQualityLogsUploader> logs_uploader_ = nullptr;
   FormSubmissionVerificationResultCallback callback_;

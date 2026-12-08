@@ -8,14 +8,18 @@
 #include <memory>
 #include <utility>
 
+#include "base/functional/callback_helpers.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "media/base/media_permission.h"
+#include "media/base/media_switches.h"
 #include "media/base/output_device_info.h"
 #include "media/base/video_types.h"
 #include "media/capture/mojom/video_capture_types.mojom.h"
 #include "media/capture/video/video_capture_device_descriptor.h"
 #include "media/capture/video_capture_types.h"
+#include "media/media_buildflags.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -30,11 +34,13 @@
 #include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise_tester.h"
 #include "third_party/blink/renderer/bindings/core/v8/to_v8_traits.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_testing.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_dom_exception.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_boolean_string.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_audio_output_options.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_capture_handle_config.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_capture_start_focus_behavior.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_crop_target.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_double_range.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_long_range.h"
@@ -49,15 +55,28 @@
 #include "third_party/blink/renderer/core/dom/events/native_event_listener.h"
 #include "third_party/blink/renderer/core/event_type_names.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+#include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/html/html_element.h"
+#include "third_party/blink/renderer/core/html/html_iframe_element.h"
 #include "third_party/blink/renderer/core/testing/page_test_base.h"
+#include "third_party/blink/renderer/core/testing/sim/sim_request.h"
+#include "third_party/blink/renderer/core/testing/sim/sim_test.h"
+#include "third_party/blink/renderer/modules/mediastream/capture_controller.h"
 #include "third_party/blink/renderer/modules/mediastream/crop_target.h"
 #include "third_party/blink/renderer/modules/mediastream/input_device_info.h"
 #include "third_party/blink/renderer/modules/mediastream/media_device_info.h"
 #include "third_party/blink/renderer/modules/mediastream/media_permission_testing_platform.h"
+#include "third_party/blink/renderer/modules/mediastream/media_stream_constraints_util_audio.h"
+#include "third_party/blink/renderer/modules/mediastream/media_stream_track_impl.h"
+#include "third_party/blink/renderer/modules/mediastream/media_stream_video_track.h"
+#include "third_party/blink/renderer/modules/mediastream/mock_media_stream_video_source.h"
+#include "third_party/blink/renderer/modules/mediastream/mock_mojo_media_stream_dispatcher_host.h"
 #include "third_party/blink/renderer/modules/mediastream/restriction_target.h"
+#include "third_party/blink/renderer/modules/mediastream/user_media_client.h"
+#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/mediastream/media_stream_component_impl.h"
 #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/testing_platform_support.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
@@ -76,6 +95,53 @@ namespace {
 
 constexpr char kInvalidSinkId[] = "invalid_sink_id";
 constexpr char kValidSinkId[] = "valid_sink_id";
+
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+class FocusTestUserMediaClient : public UserMediaClient {
+ public:
+  FocusTestUserMediaClient(LocalFrame* frame, UserMediaProcessor* processor)
+      : UserMediaClient(frame,
+                        processor,
+                        processor,
+                        frame->GetTaskRunner(TaskType::kInternalMedia)) {}
+};
+
+UserMediaProcessor* SetUpFocusClient(
+    V8TestingScope& scope,
+    MockMojoMediaStreamDispatcherHost& dispatcher) {
+  auto* processor = MakeGarbageCollected<UserMediaProcessor>(
+      &scope.GetFrame(), UserMediaProcessor::MediaDevicesDispatcherCallback(),
+      scope.GetFrame().GetTaskRunner(TaskType::kInternalMedia));
+  processor->set_media_stream_dispatcher_host_for_testing(
+      dispatcher.CreatePendingRemoteAndBind());
+  Supplement<LocalDOMWindow>::ProvideTo(
+      scope.GetWindow(), MakeGarbageCollected<FocusTestUserMediaClient>(
+                             &scope.GetFrame(), processor));
+  return processor;
+}
+
+MediaStreamTrack* MakeFocusTrack(V8TestingScope& scope) {
+  auto video_source =
+      std::make_unique<testing::NiceMock<MockMediaStreamVideoSource>>();
+  MediaStreamDevice device = video_source->device();
+  device.display_media_info = media::mojom::DisplayMediaInformation::New(
+      media::mojom::DisplayCaptureSurfaceType::BROWSER,
+      /*logical_surface=*/true, media::mojom::CursorCaptureType::NEVER, nullptr,
+      100);
+  video_source->SetDevice(device);
+  auto video_track = std::make_unique<MediaStreamVideoTrack>(
+      video_source.get(),
+      WebPlatformMediaStreamSource::ConstraintsOnceCallback(),
+      /*enabled=*/true);
+  auto* source = MakeGarbageCollected<MediaStreamSource>(
+      "source", MediaStreamSource::StreamType::kTypeVideo, "name",
+      /*remote=*/false, std::move(video_source));
+  auto* component = MakeGarbageCollected<MediaStreamComponentImpl>(
+      "component", source, std::move(video_track));
+  return MakeGarbageCollected<MediaStreamTrackImpl>(
+      scope.GetExecutionContext(), component, base::DoNothing());
+}
+#endif
 
 String MaxLengthCaptureHandle() {
   String maxHandle = "0123456789abcdef";  // 16 characters.
@@ -166,6 +232,8 @@ class MockMediaDevicesDispatcherHost final
     audio_capabilities->group_id = String(enumeration_[0][1].group_id);
     audio_capabilities->parameters =
         media::AudioParameters::UnavailableDeviceParams();
+    audio_capabilities->parameters.set_effects(
+        media::AudioParameters::PlatformEffectsMask::VOICE_ISOLATION_SUPPORTED);
     audio_capabilities->is_valid = true;
     audio_input_capabilities_.push_back(std::move(audio_capabilities));
 
@@ -316,7 +384,13 @@ class MockMediaDevicesDispatcherHost final
     }
   }
 
-  void CloseFocusWindowOfOpportunity(const String& label) override {}
+  void CloseFocusWindowOfOpportunity(const String& label) override {
+    closed_focus_windows_.push_back(label);
+  }
+
+  const Vector<String>& ClosedFocusWindows() const {
+    return closed_focus_windows_;
+  }
 
   void ProduceSubCaptureTargetId(
       SubCaptureTarget::Type type,
@@ -406,6 +480,7 @@ class MockMediaDevicesDispatcherHost final
  private:
   mojo::Remote<mojom::blink::MediaDevicesListener> listener_;
   mojo::Receiver<mojom::blink::MediaDevicesDispatcherHost> receiver_{this};
+  Vector<String> closed_focus_windows_;
   mojom::blink::CaptureHandleConfigPtr expected_capture_handle_config_;
   std::map<SubCaptureTarget::Type, std::vector<String>> next_ids_;
   media::OutputDeviceStatus output_device_status_ =
@@ -561,6 +636,16 @@ void VerifyAudioInputCapabilities(
       EXPECT_TRUE(
           std::ranges::contains(echo_cancellation, EchoCancellationMode::kAll));
     }
+    EXPECT_TRUE(capabilities->hasVoiceIsolation());
+    Vector<bool> voice_isolation = capabilities->voiceIsolation();
+    if (IsVoiceIsolationSupported() &&
+        (effects & media::AudioParameters::VOICE_ISOLATION_SUPPORTED)) {
+      EXPECT_TRUE(std::ranges::contains(voice_isolation, true));
+      EXPECT_TRUE(std::ranges::contains(voice_isolation, false));
+    } else {
+      EXPECT_FALSE(std::ranges::contains(voice_isolation, true));
+      EXPECT_TRUE(std::ranges::contains(voice_isolation, false));
+    }
   }
 }
 
@@ -709,6 +794,8 @@ class MediaDevicesTest : public PageTestBase {
     platform()->RunUntilIdle();
   }
 
+  void RunEnumerateDevicesTest();
+
   void ExpectEnumerateDevicesHistogramReport(
       EnumerateDevicesResult expected_result) {
     histogram_tester_.ExpectTotalCount(
@@ -779,7 +866,7 @@ TEST_F(MediaDevicesTest, GetUserMediaCanBeCalled) {
   VLOG(1) << "Exception message is" << scope.GetExceptionState().Message();
 }
 
-TEST_F(MediaDevicesTest, EnumerateDevices) {
+void MediaDevicesTest::RunEnumerateDevicesTest() {
   V8TestingScope scope;
   auto* media_devices = GetMediaDevices(*GetDocument().domWindow());
   ScriptPromiseTester tester(
@@ -826,6 +913,23 @@ TEST_F(MediaDevicesTest, EnumerateDevices) {
     }
   }
 }
+
+TEST_F(MediaDevicesTest, EnumerateDevices) {
+  RunEnumerateDevicesTest();
+}
+
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+// Verifies that when voice isolation is supported by the browser (via
+// `kWebRtcVoiceIsolationDenoiser`), `VerifyAudioInputCapabilities()` checks
+// that audio input devices reporting `VOICE_ISOLATION_SUPPORTED` in their
+// platform effects expose `capabilities.voiceIsolation = {true, false}`, while
+// devices without the effect only expose `{false}`.
+TEST_F(MediaDevicesTest, EnumerateDevicesWithVoiceIsolation) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kWebRtcVoiceIsolationDenoiser);
+  RunEnumerateDevicesTest();
+}
+#endif
 
 TEST_F(MediaDevicesTest, EnumerateDevicesAfterConnectionError) {
   V8TestingScope scope;
@@ -1436,6 +1540,107 @@ TEST_F(MediaDevicesTest, MetricsGetUserMediaOnly) {
       "Media.MediaDevices.EnumerateDevices.FirstStateOnContextDestroyed", 0);
 }
 
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+TEST_F(MediaDevicesTest, CloseFocusWindowWithoutExplicitBehavior) {
+  V8TestingScope scope;
+  auto* media_devices = GetMediaDevices(scope.GetWindow());
+  StrictMock<MockMojoMediaStreamDispatcherHost> stream_dispatcher;
+  auto* processor = SetUpFocusClient(scope, stream_dispatcher);
+
+  auto* controller = CaptureController::Create(scope.GetExecutionContext());
+  controller->SetVideoTrack(MakeFocusTrack(scope), "capture");
+  EXPECT_CALL(stream_dispatcher, FocusCapturedSurface(_, _)).Times(0);
+  media_devices->CloseFocusWindowOfOpportunity("capture", controller);
+  media_devices->dispatcher_host_.FlushForTesting();
+  processor->FlushMediaStreamDispatcherHostForTesting();
+  EXPECT_THAT(dispatcher_host().ClosedFocusWindows(), ElementsAre("capture"));
+
+  controller->setFocusBehavior(
+      V8CaptureStartFocusBehavior(
+          V8CaptureStartFocusBehavior::Enum::kFocusCapturedSurface),
+      scope.GetExceptionState());
+  ASSERT_TRUE(scope.GetExceptionState().HadException());
+  EXPECT_EQ(scope.GetExceptionState().CodeAs<DOMExceptionCode>(),
+            DOMExceptionCode::kInvalidStateError);
+  processor->FlushMediaStreamDispatcherHostForTesting();
+}
+
+TEST_F(MediaDevicesTest, CloseFocusWindowWithoutController) {
+  V8TestingScope scope;
+  auto* media_devices = GetMediaDevices(scope.GetWindow());
+  media_devices->CloseFocusWindowOfOpportunity("capture", nullptr);
+  media_devices->dispatcher_host_.FlushForTesting();
+  EXPECT_THAT(dispatcher_host().ClosedFocusWindows(), ElementsAre("capture"));
+}
+
+class MediaDevicesFocusTest
+    : public MediaDevicesTest,
+      public testing::WithParamInterface<V8CaptureStartFocusBehavior::Enum> {};
+
+INSTANTIATE_TEST_SUITE_P(
+    AllFocusBehaviors,
+    MediaDevicesFocusTest,
+    testing::Values(
+        V8CaptureStartFocusBehavior::Enum::kFocusCapturingApplication,
+        V8CaptureStartFocusBehavior::Enum::kNoFocusChange,
+        V8CaptureStartFocusBehavior::Enum::kFocusCapturedSurface));
+
+TEST_P(MediaDevicesFocusTest, CloseFocusWindowWithExplicitBehavior) {
+  V8TestingScope scope;
+  auto* media_devices = GetMediaDevices(scope.GetWindow());
+  StrictMock<MockMojoMediaStreamDispatcherHost> stream_dispatcher;
+  auto* processor = SetUpFocusClient(scope, stream_dispatcher);
+
+  auto* controller = CaptureController::Create(scope.GetExecutionContext());
+  controller->setFocusBehavior(V8CaptureStartFocusBehavior(GetParam()),
+                               scope.GetExceptionState());
+  ASSERT_FALSE(scope.GetExceptionState().HadException());
+  controller->SetVideoTrack(MakeFocusTrack(scope), "capture");
+
+  EXPECT_CALL(stream_dispatcher,
+              FocusCapturedSurface(
+                  String("capture"),
+                  GetParam() ==
+                      V8CaptureStartFocusBehavior::Enum::kFocusCapturedSurface))
+      .Times(1);
+  media_devices->CloseFocusWindowOfOpportunity("capture", controller);
+  processor->FlushMediaStreamDispatcherHostForTesting();
+  media_devices->dispatcher_host_.FlushForTesting();
+  EXPECT_TRUE(dispatcher_host().ClosedFocusWindows().empty());
+}
+
+TEST_P(MediaDevicesFocusTest, CloseFocusWindowWithFinalizedExplicitBehavior) {
+  V8TestingScope scope;
+  auto* media_devices = GetMediaDevices(scope.GetWindow());
+  StrictMock<MockMojoMediaStreamDispatcherHost> stream_dispatcher;
+  auto* processor = SetUpFocusClient(scope, stream_dispatcher);
+
+  auto* controller = CaptureController::Create(scope.GetExecutionContext());
+  controller->SetVideoTrack(MakeFocusTrack(scope), "capture");
+  EXPECT_CALL(stream_dispatcher,
+              FocusCapturedSurface(
+                  String("capture"),
+                  GetParam() ==
+                      V8CaptureStartFocusBehavior::Enum::kFocusCapturedSurface))
+      .Times(1);
+  controller->setFocusBehavior(V8CaptureStartFocusBehavior(GetParam()),
+                               scope.GetExceptionState());
+  ASSERT_FALSE(scope.GetExceptionState().HadException());
+
+  // Ensure the focus behavior has been finalized and cannot be changed.
+  controller->setFocusBehavior(V8CaptureStartFocusBehavior(GetParam()),
+                               scope.GetExceptionState());
+  ASSERT_TRUE(scope.GetExceptionState().HadException());
+  EXPECT_EQ(scope.GetExceptionState().CodeAs<DOMExceptionCode>(),
+            DOMExceptionCode::kInvalidStateError);
+
+  media_devices->CloseFocusWindowOfOpportunity("capture", controller);
+  processor->FlushMediaStreamDispatcherHostForTesting();
+  media_devices->dispatcher_host_.FlushForTesting();
+  EXPECT_TRUE(dispatcher_host().ClosedFocusWindows().empty());
+}
+#endif
+
 class ProduceSubCaptureTargetTest
     : public MediaDevicesTest,
       public testing::WithParamInterface<
@@ -1576,6 +1781,153 @@ TEST_P(ProduceSubCaptureTargetTest, DuplicateId) {
   EXPECT_EQ(first_result, second_result);
 }
 
+TEST_P(ProduceSubCaptureTargetTest,
+       DuplicateCallBeforePromiseResolutionSameWorld) {
+  V8TestingScope scope;
+  auto* media_devices = GetMediaDevices(*GetDocument().domWindow());
+  ASSERT_TRUE(media_devices);
+
+  dispatcher_host().SetNextId(type_,
+                              String("983bf2ff-7410-416c-808a-78421cbd8fdc"));
+
+  SetBodyContent(R"HTML(
+    <div id='test-div'></div>
+  )HTML");
+
+  Document& document = GetDocument();
+  Element* const div = document.getElementById(AtomicString("test-div"));
+
+  v8::Local<v8::Promise> first_v8_promise;
+  v8::Local<v8::Promise> second_v8_promise;
+  std::optional<ScriptPromiseTester> first_tester;
+  std::optional<ScriptPromiseTester> second_tester;
+
+  if (type_ == SubCaptureTarget::Type::kCropTarget) {
+    auto p1 = media_devices->ProduceCropTarget(scope.GetScriptState(), div,
+                                               scope.GetExceptionState());
+    first_v8_promise = p1.V8Promise();
+    first_tester.emplace(scope.GetScriptState(), p1);
+
+    auto p2 = media_devices->ProduceCropTarget(scope.GetScriptState(), div,
+                                               scope.GetExceptionState());
+    second_v8_promise = p2.V8Promise();
+    second_tester.emplace(scope.GetScriptState(), p2);
+  } else {
+    auto p1 = media_devices->ProduceRestrictionTarget(
+        scope.GetScriptState(), div, scope.GetExceptionState());
+    first_v8_promise = p1.V8Promise();
+    first_tester.emplace(scope.GetScriptState(), p1);
+
+    auto p2 = media_devices->ProduceRestrictionTarget(
+        scope.GetScriptState(), div, scope.GetExceptionState());
+    second_v8_promise = p2.V8Promise();
+    second_tester.emplace(scope.GetScriptState(), p2);
+  }
+
+  // The two promises must be distinct objects.
+  EXPECT_FALSE(first_v8_promise.IsEmpty());
+  EXPECT_FALSE(second_v8_promise.IsEmpty());
+  EXPECT_NE(first_v8_promise, second_v8_promise);
+
+  first_tester->WaitUntilSettled();
+  second_tester->WaitUntilSettled();
+
+  EXPECT_TRUE(first_tester->IsFulfilled());
+  EXPECT_TRUE(second_tester->IsFulfilled());
+  EXPECT_FALSE(scope.GetExceptionState().HadException());
+
+  const String first_result =
+      ToSubCaptureTarget(first_tester->Value())->GetId();
+  const String second_result =
+      ToSubCaptureTarget(second_tester->Value())->GetId();
+
+  EXPECT_EQ(first_result, "983bf2ff-7410-416c-808a-78421cbd8fdc");
+  EXPECT_EQ(first_result, second_result);
+}
+
+TEST_P(ProduceSubCaptureTargetTest,
+       DuplicateCallBeforePromiseResolutionDifferentWorlds) {
+  V8TestingScope scope;
+  auto* media_devices = GetMediaDevices(*GetDocument().domWindow());
+  ASSERT_TRUE(media_devices);
+
+  dispatcher_host().SetNextId(type_,
+                              String("983bf2ff-7410-416c-808a-78421cbd8fdc"));
+
+  SetBodyContent(R"HTML(
+    <div id='test-div'></div>
+  )HTML");
+
+  Document& document = GetDocument();
+  Element* const div = document.getElementById(AtomicString("test-div"));
+
+  constexpr int32_t kIsolatedWorldId = 1;
+  DOMWrapperWorld* isolated_world = DOMWrapperWorld::EnsureIsolatedWorld(
+      scope.GetIsolate(), kIsolatedWorldId);
+  scope.GetFrame().GetWindowProxy(*isolated_world);  // Force initialization.
+  ScriptState* isolated_script_state =
+      ToScriptState(&scope.GetFrame(), *isolated_world);
+  ASSERT_TRUE(isolated_script_state);
+
+  // First call from the isolated world.
+  std::optional<ScriptPromiseTester> isolated_tester;
+  {
+    ScriptState::Scope isolated_scope(isolated_script_state);
+    DummyExceptionStateForTesting exception_state;
+    if (type_ == SubCaptureTarget::Type::kCropTarget) {
+      auto p = media_devices->ProduceCropTarget(isolated_script_state, div,
+                                                exception_state);
+      EXPECT_FALSE(p.IsEmpty());
+      EXPECT_EQ(p.V8Promise()->GetCreationContextChecked(),
+                isolated_script_state->GetContext());
+      isolated_tester.emplace(isolated_script_state, p);
+    } else {
+      auto p = media_devices->ProduceRestrictionTarget(isolated_script_state,
+                                                       div, exception_state);
+      EXPECT_FALSE(p.IsEmpty());
+      EXPECT_EQ(p.V8Promise()->GetCreationContextChecked(),
+                isolated_script_state->GetContext());
+      isolated_tester.emplace(isolated_script_state, p);
+    }
+    EXPECT_FALSE(exception_state.HadException());
+  }
+  ASSERT_TRUE(isolated_tester);
+
+  // Second call from the main world before the first promise is resolved.
+  std::optional<ScriptPromiseTester> main_tester;
+  if (type_ == SubCaptureTarget::Type::kCropTarget) {
+    auto p = media_devices->ProduceCropTarget(scope.GetScriptState(), div,
+                                              scope.GetExceptionState());
+    EXPECT_FALSE(p.IsEmpty());
+    EXPECT_EQ(p.V8Promise()->GetCreationContextChecked(), scope.GetContext());
+    main_tester.emplace(scope.GetScriptState(), p);
+  } else {
+    auto p = media_devices->ProduceRestrictionTarget(
+        scope.GetScriptState(), div, scope.GetExceptionState());
+    EXPECT_FALSE(p.IsEmpty());
+    EXPECT_EQ(p.V8Promise()->GetCreationContextChecked(), scope.GetContext());
+    main_tester.emplace(scope.GetScriptState(), p);
+  }
+  ASSERT_TRUE(main_tester);
+
+  isolated_tester->WaitUntilSettled();
+  main_tester->WaitUntilSettled();
+
+  EXPECT_TRUE(isolated_tester->IsFulfilled());
+  EXPECT_TRUE(main_tester->IsFulfilled());
+  String isolated_result;
+  {
+    ScriptState::Scope isolated_scope(isolated_script_state);
+    isolated_result = ToSubCaptureTarget(isolated_tester->Value())->GetId();
+  }
+  const String main_result = ToSubCaptureTarget(main_tester->Value())->GetId();
+
+  EXPECT_EQ(isolated_result, "983bf2ff-7410-416c-808a-78421cbd8fdc");
+  EXPECT_EQ(isolated_result, main_result);
+
+  isolated_world->Dispose();
+}
+
 TEST_P(ProduceSubCaptureTargetTest, CorrectTokenClassInstantiated) {
   V8TestingScope scope;
   auto* media_devices = GetMediaDevices(*GetDocument().domWindow());
@@ -1630,6 +1982,41 @@ TEST_P(ProduceSubCaptureTargetTest, IdStringFormat) {
   const String& id = target->GetId();
   EXPECT_TRUE(id.ContainsOnlyAsciiOrEmpty());
   EXPECT_TRUE(base::Uuid::ParseLowercase(id.Ascii()).is_valid());
+}
+
+class MediaDevicesSimTest : public SimTest {};
+
+TEST_F(MediaDevicesSimTest, SetPreferredSinkIdRejectsInIframe) {
+  SimRequest main_resource("https://example.com", "text/html");
+  LoadURL("https://example.com");
+  main_resource.Complete(R"(
+    <iframe id="test-iframe" src="about:blank"></iframe>
+  )");
+
+  auto* iframe = To<HTMLIFrameElement>(GetElementById("test-iframe"));
+  ASSERT_TRUE(iframe);
+  auto* child_frame = To<LocalFrame>(iframe->ContentFrame());
+  ASSERT_TRUE(child_frame);
+
+  LocalDOMWindow* child_window = child_frame->DomWindow();
+  ASSERT_TRUE(child_window);
+  ASSERT_FALSE(child_frame->IsOutermostMainFrame());
+
+  ScriptState* child_script_state = ToScriptStateForMainWorld(child_frame);
+  ScriptState::Scope child_scope(child_script_state);
+
+  MediaDevices* child_media_devices =
+      MakeGarbageCollected<MediaDevices>(*child_window->navigator());
+
+  DummyExceptionStateForTesting exception_state;
+  child_media_devices->setPreferredSinkId(child_script_state, kValidSinkId,
+                                          exception_state);
+
+  EXPECT_TRUE(exception_state.HadException());
+  EXPECT_EQ(exception_state.Code(),
+            ToExceptionCode(DOMExceptionCode::kInvalidStateError));
+  EXPECT_EQ(exception_state.Message(),
+            "Can only be called from the top-level document.");
 }
 
 // TODO(crbug.com/1418194): Add tests after MediaDevicesDispatcherHost

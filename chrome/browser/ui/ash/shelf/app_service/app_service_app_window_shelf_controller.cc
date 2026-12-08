@@ -22,12 +22,9 @@
 #include "chrome/browser/ash/borealis/borealis_service.h"
 #include "chrome/browser/ash/borealis/borealis_service_factory.h"
 #include "chrome/browser/ash/borealis/borealis_window_manager.h"
-#include "chrome/browser/ash/browser_delegate/browser_controller.h"
-#include "chrome/browser/ash/browser_delegate/browser_delegate.h"
 #include "chrome/browser/ash/crostini/crostini_features.h"
 #include "chrome/browser/ash/crostini/crostini_util.h"
 #include "chrome/browser/ash/guest_os/guest_os_shelf_utils.h"
-#include "chrome/browser/ash/plugin_vm/plugin_vm_util.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/ash/multi_user/multi_user_util.h"
 #include "chrome/browser/ui/ash/shelf/app_service/app_service_app_window_arc_tracker.h"
@@ -38,9 +35,10 @@
 #include "chrome/browser/ui/ash/shelf/arc_app_window.h"
 #include "chrome/browser/ui/ash/shelf/chrome_shelf_controller.h"
 #include "chrome/browser/ui/ash/shelf/crostini_app_window.h"
-#include "chrome/browser/web_applications/web_app_utils.h"
 #include "chrome/grit/chrome_unscaled_resources.h"
 #include "chromeos/ash/components/borealis/borealis_util.h"
+#include "chromeos/ash/components/browser_delegate/browser_controller.h"
+#include "chromeos/ash/components/browser_delegate/browser_delegate.h"
 #include "chromeos/ash/experiences/arc/app/arc_app_constants.h"
 #include "chromeos/ui/base/app_types.h"
 #include "chromeos/ui/base/window_properties.h"
@@ -128,7 +126,7 @@ AppServiceAppWindowShelfController::ControllerForWindow(aura::Window* window) {
   }
 
   AppWindowBase* const app_window = it->second.get();
-  DCHECK(app_window);
+  CHECK(app_window, base::NotFatalUntil::M162);
   return app_window->controller();
 }
 
@@ -138,7 +136,8 @@ void AppServiceAppWindowShelfController::ActiveUserChanged(
   // Deactivates the running app windows in InstanceRegistry for the inactive
   // user, and activates the app windows for the active user.
   for (aura::Window* window : window_list_) {
-    ash::ShelfID shelf_id = proxy_->InstanceRegistry().GetShelfId(window);
+    ash::ShelfID shelf_id =
+        app_service_instance_helper_->GetShelfId(owner()->profile(), window);
     if (!shelf_id.IsNull()) {
       RegisterWindow(window, shelf_id);
     } else {
@@ -238,18 +237,11 @@ void AppServiceAppWindowShelfController::OnWindowVisibilityChanged(
 
   RegisterWindow(window, shelf_id);
 
-  // This will match both the Plugin VM App window and installer.
-  if (shelf_id.app_id == plugin_vm::kPluginVmShelfAppId) {
-    // Plugin VM can only be used on the primary profile.
-    ash::Shell::Get()->multi_user_window_manager()->SetWindowOwner(
-        window,
-        user_manager::UserManager::Get()->GetPrimaryUser()->GetAccountId());
-  }
 }
 
 void AppServiceAppWindowShelfController::OnWindowDestroying(
     aura::Window* window) {
-  DCHECK(observed_windows_.IsObservingSource(window));
+  CHECK(observed_windows_.IsObservingSource(window), base::NotFatalUntil::M162);
   observed_windows_.RemoveObservation(window);
 
   if (arc_tracker_) {
@@ -323,12 +315,6 @@ void AppServiceAppWindowShelfController::OnWindowActivated(
 
 void AppServiceAppWindowShelfController::OnInstanceUpdate(
     const apps::InstanceUpdate& update) {
-  if (app_service_instance_helper_->IsOpenedInBrowser(update.AppId(),
-                                                      update.Window())) {
-    // Only deal with window based app instances past here.
-    return;
-  }
-
   if (update.IsDestruction()) {
     // For Chrome apps edge case, it could be added for the inactive users, and
     // then removed. Since it is not registered we don't need to do anything
@@ -338,6 +324,12 @@ void AppServiceAppWindowShelfController::OnInstanceUpdate(
     if (it != window_list_.end()) {
       window_list_.erase(it);
     }
+    return;
+  }
+
+  if (app_service_instance_helper_->IsOpenedInBrowser(update.AppId(),
+                                                      update.Window())) {
+    // Only deal with window based app instances past here.
     return;
   }
 
@@ -527,15 +519,6 @@ void AppServiceAppWindowShelfController::RegisterWindow(
         arc_tracker_) {
       OnItemDelegateDiscarded(item_controller);
     }
-  } else if (plugin_vm::IsPluginVmAppWindow(window)) {
-    // Set an icon for the Plugin VM app window.
-    static_cast<exo::ShellSurfaceBase*>(
-        views::Widget::GetWidgetForNativeWindow(window)->widget_delegate())
-        ->SetIcon(*ui::ResourceBundle::GetSharedInstance().GetImageSkiaNamed(
-            IDR_LOGO_PLUGIN_VM_DEFAULT_192));
-    // Set fullscreen properties.
-    exo::SetShellUseImmersiveForFullscreen(window, false);
-    window->SetProperty(chromeos::kEscHoldToExitFullscreen, true);
   } else if (ash::borealis::IsBorealisWindow(window)) {
     window->SetProperty(chromeos::kUseOverviewToExitFullscreen, true);
     window->SetProperty(chromeos::kNoExitFullscreenOnLock, true);
@@ -661,10 +644,6 @@ ash::ShelfID AppServiceAppWindowShelfController::GetShelfId(
     }
   }
 
-  if (plugin_vm::IsPluginVmAppWindow(window)) {
-    return ash::ShelfID(plugin_vm::kPluginVmShelfAppId);
-  }
-
   ash::ShelfID shelf_id;
   if (arc_tracker_) {
     shelf_id = arc_tracker_->GetShelfId(window);
@@ -677,8 +656,7 @@ ash::ShelfID AppServiceAppWindowShelfController::GetShelfId(
   // If the window exists in InstanceRegistry, get the shelf id from
   // InstanceRegistry.
   for (Profile* profile : profile_list_) {
-    auto* proxy = apps::AppServiceProxyFactory::GetForProfile(profile);
-    shelf_id = proxy->InstanceRegistry().GetShelfId(window);
+    shelf_id = app_service_instance_helper_->GetShelfId(profile, window);
     if (!shelf_id.IsNull()) {
       break;
     }
@@ -709,7 +687,7 @@ void AppServiceAppWindowShelfController::UserHasAppOnActiveDesktop(
     aura::Window* window,
     const ash::ShelfID& shelf_id,
     content::BrowserContext* browser_context) {
-  DCHECK(browser_context);
+  CHECK(browser_context, base::NotFatalUntil::M162);
   // If the window was created for the active user, register it to show an item
   // on the shelf.
   if (proxy_->InstanceRegistry().Exists(window)) {

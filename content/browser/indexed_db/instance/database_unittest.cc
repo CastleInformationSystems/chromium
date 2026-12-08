@@ -12,34 +12,29 @@
 #include <string>
 #include <utility>
 
-#include "base/auto_reset.h"
 #include "base/containers/span.h"
-#include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory/scoped_refptr.h"
 #include "base/run_loop.h"
 #include "base/task/sequenced_task_runner.h"
-#include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/gmock_callback_support.h"
 #include "base/test/mock_callback.h"
 #include "base/test/run_until.h"
-#include "base/test/task_environment.h"
+#include "components/services/storage/privileged/cpp/bucket_client_info.h"
+#include "content/browser/indexed_db/indexed_db_test_base.h"
 #include "content/browser/indexed_db/instance/bucket_context.h"
 #include "content/browser/indexed_db/instance/connection.h"
 #include "content/browser/indexed_db/instance/database_callbacks.h"
-#include "content/browser/indexed_db/instance/mock_blob_storage_context.h"
-#include "content/browser/indexed_db/instance/mock_file_system_access_context.h"
+#include "content/browser/indexed_db/instance/pending_connection.h"
 #include "content/browser/indexed_db/instance/transaction.h"
 #include "content/browser/indexed_db/mock_mojo_indexed_db_database_callbacks.h"
 #include "content/browser/indexed_db/mock_mojo_indexed_db_factory_client.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "mojo/public/cpp/test_support/fake_message_dispatch_context.h"
 #include "mojo/public/cpp/test_support/test_utils.h"
-#include "storage/browser/test/mock_quota_manager.h"
-#include "storage/browser/test/mock_quota_manager_proxy.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/common/tokens/tokens.h"
 
 using blink::IndexedDBDatabaseMetadata;
 using blink::IndexedDBIndexKeys;
@@ -47,8 +42,6 @@ using blink::IndexedDBIndexKeys;
 namespace content::indexed_db {
 
 namespace {
-constexpr char kTestForceCloseMessage[] =
-    "The database's connection is force-closed.";
 
 ACTION_TEMPLATE(MoveArgPointee,
                 HAS_1_TEMPLATE_PARAMS(int, k),
@@ -58,84 +51,109 @@ ACTION_TEMPLATE(MoveArgPointee,
 
 }  // namespace
 
-class DatabaseTest : public ::testing::Test,
+class DatabaseTest : public IndexedDBTestBase,
                      public testing::WithParamInterface<bool> {
  public:
   DatabaseTest()
-      : sqlite_override_(BucketContext::OverrideShouldUseSqliteForTesting(
-            IsSqliteBackingStoreEnabled())) {}
-
-  bool IsSqliteBackingStoreEnabled() { return GetParam(); }
+      : IndexedDBTestBase(/*use_default_buckets=*/true,
+                          /*use_sqlite=*/GetParam()) {}
 
   void SetUp() override {
-    ASSERT_TRUE(temp_dir_.CreateUniqueTempDir());
-    quota_manager_ = base::MakeRefCounted<storage::MockQuotaManager>(
-        /*is_incognito=*/false, temp_dir_.GetPath(),
-        base::SingleThreadTaskRunner::GetCurrentDefault(),
-        /*special_storage_policy=*/nullptr);
+    IndexedDBTestBase::SetUp();
 
-    quota_manager_proxy_ = base::MakeRefCounted<storage::MockQuotaManagerProxy>(
-        quota_manager_.get(),
-        base::SingleThreadTaskRunner::GetCurrentDefault().get());
-
-    BucketContext::Delegate delegate;
-    delegate.on_ready_for_destruction =
-        base::BindOnce(&DatabaseTest::OnBucketContextReadyForDestruction,
-                       weak_factory_.GetWeakPtr());
-
-    mojo::PendingRemote<storage::mojom::BlobStorageContext>
-        blob_storage_context;
-    blob_storage_context_.Clone(
-        blob_storage_context.InitWithNewPipeAndPassReceiver());
-    mojo::PendingRemote<storage::mojom::FileSystemAccessContext> fsa_context;
-    file_system_access_context_ =
-        std::make_unique<test::MockFileSystemAccessContext>();
-    file_system_access_context_->Clone(
-        fsa_context.InitWithNewPipeAndPassReceiver());
-
-    bucket_context_ = std::make_unique<BucketContext>(
-        storage::BucketInfo(), temp_dir_.GetPath(), std::move(delegate),
-        quota_manager_proxy_,
-        /*blob_storage_context=*/std::move(blob_storage_context),
-        /*file_system_access_context=*/std::move(fsa_context));
-
-    bucket_context_->InitBackingStore(true);
+    bucket_context_ = InitBucketContext();
     db_ = bucket_context_->CreateAndAddDatabase(u"db");
   }
 
-  void TearDown() override { db_ = nullptr; }
-
-  void OnBucketContextReadyForDestruction() { bucket_context_.reset(); }
-
-  void RunPostedTasks() {
-    base::RunLoop run_loop;
-    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, run_loop.QuitClosure());
-    run_loop.Run();
+  void TearDown() override {
+    db_ = nullptr;
+    IndexedDBTestBase::TearDown();
   }
 
  protected:
-  base::AutoReset<std::optional<bool>> sqlite_override_;
-  base::test::TaskEnvironment task_environment_;
+  void ScheduleOpen(
+      MockMojoFactoryClient& factory_client,
+      const storage::BucketClientInfo& client_info,
+      int64_t transaction_id,
+      int64_t version,
+      std::optional<int64_t> shared_connection_id = std::nullopt,
+      mojo::PendingAssociatedReceiver<blink::mojom::IDBTransaction>
+          transaction_receiver = mojo::NullAssociatedReceiver()) {
+    auto factory_client_remote = factory_client.CreateInterfacePtrAndBind();
+    factory_client_remote.EnableUnassociatedUsage();
+    auto connection = std::make_unique<PendingConnection>(
+        mojo::AssociatedRemote<blink::mojom::IDBFactoryClient>(
+            std::move(factory_client_remote)),
+        std::make_unique<DatabaseCallbacks>(mojo::NullAssociatedRemote()),
+        transaction_id, version, std::move(transaction_receiver));
+    connection->client_info = client_info;
+    connection->shared_connection_id = shared_connection_id;
+    db_->ScheduleOpenConnection(std::move(connection),
+                                /*synchronous_duration=*/{});
+  }
 
-  base::ScopedTempDir temp_dir_;
-  MockBlobStorageContext blob_storage_context_;
-  std::unique_ptr<test::MockFileSystemAccessContext>
-      file_system_access_context_;
-  scoped_refptr<storage::MockQuotaManager> quota_manager_;
-  scoped_refptr<storage::MockQuotaManagerProxy> quota_manager_proxy_;
-  std::unique_ptr<BucketContext> bucket_context_;
+  mojo::AssociatedRemote<blink::mojom::IDBDatabase> OpenWithUpgrade(
+      const storage::BucketClientInfo& client_info,
+      int64_t transaction_id,
+      int64_t version,
+      bool commit = true) {
+    MockMojoFactoryClient factory_client;
+    mojo::AssociatedRemote<blink::mojom::IDBTransaction> transaction;
+    mojo::PendingAssociatedRemote<blink::mojom::IDBDatabase> pending_database;
+    base::RunLoop upgrade_loop;
+    EXPECT_CALL(factory_client, MockedUpgradeNeeded)
+        .WillOnce(
+            testing::DoAll(MoveArgPointee<0>(&pending_database),
+                           base::test::RunClosure(upgrade_loop.QuitClosure())));
+    ScheduleOpen(factory_client, client_info, transaction_id, version,
+                 /*shared_connection_id=*/std::nullopt,
+                 transaction.BindNewEndpointAndPassDedicatedReceiver());
+    upgrade_loop.Run();
+    mojo::AssociatedRemote<blink::mojom::IDBDatabase> database(
+        std::move(pending_database));
 
-  // As this is owned by `bucket_context_`, tests that cause the database to
-  // be destroyed must manually reset this to null to avoid triggering dangling
-  // pointer warnings.
+    base::RunLoop finish_loop;
+    if (commit) {
+      EXPECT_CALL(factory_client, MockedOpenSuccess)
+          .WillOnce(base::test::RunClosure(finish_loop.QuitClosure()));
+      transaction->Commit(0);
+    } else {
+      EXPECT_CALL(factory_client,
+                  Error(blink::mojom::IDBException::kAbortError, testing::_))
+          .WillOnce(base::test::RunClosure(finish_loop.QuitClosure()));
+      database->Abort(transaction_id);
+    }
+    finish_loop.Run();
+    return database;
+  }
+
+  mojo::PendingAssociatedRemote<blink::mojom::IDBDatabase> OpenShared(
+      const storage::BucketClientInfo& client_info,
+      int64_t transaction_id,
+      int64_t shared_connection_id) {
+    MockMojoFactoryClient factory_client;
+    mojo::PendingAssociatedRemote<blink::mojom::IDBDatabase> pending_database;
+    base::RunLoop run_loop;
+    EXPECT_CALL(factory_client, MockedOpenSuccess)
+        .WillOnce(
+            testing::DoAll(MoveArgPointee<0>(&pending_database),
+                           base::test::RunClosure(run_loop.QuitClosure())));
+    ScheduleOpen(factory_client, client_info, transaction_id,
+                 IndexedDBDatabaseMetadata::NO_VERSION, shared_connection_id);
+    run_loop.Run();
+    return pending_database;
+  }
+
+  base::WeakPtr<BucketContext> bucket_context_;
+
+  // As this is owned by the BucketContext, tests that cause the database
+  // to be destroyed must manually reset this to null to avoid triggering
+  // dangling pointer warnings.
   raw_ptr<Database> db_ = nullptr;
-
-  base::WeakPtrFactory<DatabaseTest> weak_factory_{this};
 };
 
 INSTANTIATE_TEST_SUITE_P(
-    /* no prefix */,
+    IndexedDB,
     DatabaseTest,
     /*use SQLite backing store*/ testing::Bool(),
     [](const testing::TestParamInfo<DatabaseTest::ParamType>& info) {
@@ -170,8 +188,7 @@ TEST_P(DatabaseTest, ConnectionLifecycle) {
 
   pending_connection.reset();
 
-  ASSERT_TRUE(base::test::RunUntil(
-      [&]() { return bucket_context_->GetDatabasesForTesting().empty(); }));
+  ASSERT_TRUE(base::test::RunUntil([&]() { return !bucket_context_; }));
 }
 
 TEST_P(DatabaseTest, ForcedClose) {
@@ -196,7 +213,7 @@ TEST_P(DatabaseTest, ForcedClose) {
   EXPECT_CALL(request, Error);
   EXPECT_CALL(database_callbacks, ForcedClose)
       .WillOnce(base::test::RunClosure(run_loop.QuitClosure()));
-  bucket_context_->ForceClose(false, kTestForceCloseMessage);
+  bucket_context_->ForceClose(false);
   run_loop.Run();
 }
 
@@ -265,7 +282,7 @@ TEST_P(DatabaseTest, ForceCloseWithConnectionsInVariousStates) {
   EXPECT_EQ(db_->PendingOpenDeleteCount(), 1UL);
   db_ = nullptr;
 
-  bucket_context_->ForceClose(false, kTestForceCloseMessage);
+  bucket_context_->ForceClose(false);
   delete_loop.Run();
 
   // Wait for various mock expectations.
@@ -325,6 +342,92 @@ TEST_P(DatabaseTest, MojomWithInvalidParameter) {
   // timeout during destruction.
   //
   // (The SQLite backing store does not have crazy reference counting issues.)
+}
+
+TEST_P(DatabaseTest, SharedConnectionRequiresMatchingClient) {
+  const blink::DocumentToken document_token;
+  const storage::BucketClientInfo client1 = {1, blink::LocalFrameToken(),
+                                             document_token};
+  const storage::BucketClientInfo client2 = {1, blink::LocalFrameToken(),
+                                             blink::DocumentToken()};
+  // A dedicated worker of client 1's document shares the document token, but
+  // has its own `IDBFactory` and cannot share client 1's connections.
+  const storage::BucketClientInfo worker_client = {
+      1, blink::DedicatedWorkerToken(), document_token};
+
+  auto database1 =
+      OpenWithUpgrade(client1, /*transaction_id=*/1, /*version=*/1);
+  auto database2 = OpenShared(client2, /*transaction_id=*/2,
+                              /*shared_connection_id=*/1);
+  EXPECT_TRUE(database2.is_valid());
+  auto database3 = OpenShared(worker_client, /*transaction_id=*/3,
+                              /*shared_connection_id=*/1);
+  EXPECT_TRUE(database3.is_valid());
+  EXPECT_FALSE(OpenShared(client1, /*transaction_id=*/4,
+                          /*shared_connection_id=*/1)
+                   .is_valid());
+  EXPECT_EQ(db_->ConnectionCount(), 3UL);
+}
+
+// Regression test for crbug.com/576189987: the connection of an open request
+// whose upgrade was aborted must not be shared, even if it is still open.
+TEST_P(DatabaseTest, SharedConnectionNotReturnedForAbortedUpgrade) {
+  const storage::BucketClientInfo client = {1, blink::DedicatedWorkerToken()};
+
+  // 1. Create the database at version 1, then close the connection (processed
+  // once the next request is scheduled so `db_` is not released).
+  OpenWithUpgrade(client, /*transaction_id=*/1, /*version=*/1).reset();
+
+  // 2. Start an upgrade to version 2 and abort it while keeping its connection
+  // open.
+  auto database2 = OpenWithUpgrade(client, /*transaction_id=*/2, /*version=*/2,
+                                   /*commit=*/false);
+  EXPECT_EQ(db_->version(), 1);
+  EXPECT_EQ(db_->ConnectionCount(), 1UL);
+
+  // 3. A request that asks to share the aborted upgrade's connection is given a
+  // new connection.
+  auto database3 =
+      OpenShared(client, /*transaction_id=*/3, /*shared_connection_id=*/2);
+  EXPECT_TRUE(database3.is_valid());
+  EXPECT_EQ(db_->ConnectionCount(), 2UL);
+}
+
+// Regression test for crbug.com/576189987: a request may only share the
+// connection created by the request it names, and only if that request
+// succeeded, regardless of other connections that the client has.
+TEST_P(DatabaseTest, SharedConnectionRequiresSuccessfulOpenRequest) {
+  const storage::BucketClientInfo client = {1, blink::LocalFrameToken(),
+                                            blink::DocumentToken()};
+
+  // 1. Create the database at version 2 and keep the connection.
+  auto database1 = OpenWithUpgrade(client, /*transaction_id=*/1, /*version=*/2);
+
+  // 2. A request for version 1 fails with a VersionError.
+  MockMojoFactoryClient factory_client2;
+  base::RunLoop error_loop;
+  EXPECT_CALL(factory_client2,
+              Error(blink::mojom::IDBException::kVersionError, testing::_))
+      .WillOnce(base::test::RunClosure(error_loop.QuitClosure()));
+  ScheduleOpen(factory_client2, client, /*transaction_id=*/2, /*version=*/1);
+  error_loop.Run();
+
+  // 3. A request that asks to share the failed request's connection is given a
+  // new connection, even though the client holds `database1`.
+  auto database3 =
+      OpenShared(client, /*transaction_id=*/3, /*shared_connection_id=*/2);
+  EXPECT_TRUE(database3.is_valid());
+  EXPECT_EQ(db_->ConnectionCount(), 2UL);
+
+  // 4. Requests that ask to share the connections of the successful third and
+  // first requests share them.
+  EXPECT_FALSE(OpenShared(client, /*transaction_id=*/4,
+                          /*shared_connection_id=*/3)
+                   .is_valid());
+  EXPECT_FALSE(OpenShared(client, /*transaction_id=*/5,
+                          /*shared_connection_id=*/1)
+                   .is_valid());
+  EXPECT_EQ(db_->ConnectionCount(), 2UL);
 }
 
 }  // namespace content::indexed_db

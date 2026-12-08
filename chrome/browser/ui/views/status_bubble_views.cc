@@ -438,24 +438,16 @@ void StatusView::StartShowing() {
 void StatusView::StartDestroyTimer() {
   CancelDestroyTimer();
 
-  if (base::FeatureList::IsEnabled(base::features::kReducePPMs)) {
-    // The widget resources can be destroyed on a best-effort basis, but must be
-    // sequenced with the UI code. So schedule the time of destruction with a
-    // best-effort task, and post an immediate task to the correct sequence at
-    // that time.
-    status_bubble_->best_effort_task_runner_->PostDelayedTask(
-        FROM_HERE,
-        base::BindPostTask(status_bubble_->task_runner_,
-                           base::BindOnce(&StatusView::OnDestroyTimer,
-                                          destroy_timer_factory_.GetWeakPtr())),
-        kDestroyPopupDelay);
-  } else {
-    status_bubble_->task_runner_->PostDelayedTask(
-        FROM_HERE,
-        base::BindOnce(&StatusView::OnDestroyTimer,
-                       destroy_timer_factory_.GetWeakPtr()),
-        kDestroyPopupDelay);
-  }
+  // The widget resources can be destroyed on a best-effort basis, but must be
+  // sequenced with the UI code. So schedule the time of destruction with a
+  // best-effort task, and post an immediate task to the correct sequence at
+  // that time.
+  status_bubble_->best_effort_task_runner_->PostDelayedTask(
+      FROM_HERE,
+      base::BindPostTask(status_bubble_->task_runner_,
+                         base::BindOnce(&StatusView::OnDestroyTimer,
+                                        destroy_timer_factory_.GetWeakPtr())),
+      kDestroyPopupDelay);
 }
 
 void StatusView::OnDestroyTimer() {
@@ -608,7 +600,7 @@ DEFINE_ENUM_CONVERTERS(StatusView::BubbleStyle,
                         u"kStandardRight"})
 
 BEGIN_METADATA(StatusView)
-ADD_PROPERTY_METADATA(std::u16string_view, Text)
+ADD_PROPERTY_METADATA(std::u16string, Text)
 ADD_READONLY_PROPERTY_METADATA(StatusView::BubbleState, State)
 ADD_PROPERTY_METADATA(StatusView::BubbleStyle, Style)
 END_METADATA
@@ -745,8 +737,8 @@ StatusBubbleViews::~StatusBubbleViews() {
 
 void StatusBubbleViews::InitPopup() {
   if (!popup_) {
-    DCHECK(!view_);
-    DCHECK(!expand_view_);
+    CHECK(!view_, base::NotFatalUntil::M162);
+    CHECK(!expand_view_, base::NotFatalUntil::M162);
     popup_ = std::make_unique<views::Widget>();
 
     views::Widget::InitParams params(
@@ -757,14 +749,9 @@ void StatusBubbleViews::InitPopup() {
         views::Widget::InitParams::TYPE_POPUP);
 #endif
 
-#if BUILDFLAG(IS_WIN)
-    // On Windows use the software compositor to ensure that we don't block
-    // the UI thread blocking issue during command buffer creation. We can
-    // revert this change once http://crbug.com/125248 is fixed.
-    params.force_software_compositing = true;
-#endif
     params.opacity = views::Widget::InitParams::WindowOpacity::kTranslucent;
     params.accept_events = false;
+    params.accept_drag_drop = false;
     views::Widget* widget = base_view_->GetWidget();
     params.parent = widget->GetNativeView();
     params.context = widget->GetNativeWindow();
@@ -978,7 +965,7 @@ void StatusBubbleViews::MouseMovedAt(const gfx::Point& location,
 }
 
 void StatusBubbleViews::AvoidMouse(const gfx::Point& location) {
-  DCHECK(view_);
+  CHECK(view_, base::NotFatalUntil::M162);
   // Get the position of the frame.
   gfx::Point top_left;
   views::View::ConvertPointToScreen(base_view_, &top_left);

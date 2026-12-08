@@ -100,6 +100,10 @@ void ResetTickClockToDefaultForAllLiveServiceWorkerVersions(
 // whether the service worker is still running.
 bool TriggerTimeoutAndCheckRunningState(ServiceWorkerContext* context,
                                         int64_t service_worker_version_id);
+bool TriggerTimeoutAndCheckRunningStateWithSequenceNumber(
+    ServiceWorkerContext* context,
+    int64_t service_worker_version_id,
+    uint64_t observed_keepalive_sequence_number);
 
 // Returns whether the worker appears to be in each blink::EmbeddedWorkerStatus.
 bool CheckServiceWorkerIsRunning(ServiceWorkerContext* context,
@@ -114,6 +118,11 @@ bool CheckServiceWorkerIsStopped(ServiceWorkerContext* context,
 void SetServiceWorkerIdleDelay(ServiceWorkerContext* context,
                                int64_t service_worker_version_id,
                                base::TimeDelta delay);
+
+// Simulates recovery from service worker storage corruption by deleting all
+// stored data in `context` and starting over. Blocks until recovery completes
+// and `OnStorageWipedSync()` has been called. Must be called on the UI thread.
+void DeleteAndStartOverServiceWorkerStorage(ServiceWorkerContext* context);
 
 }  // namespace content
 

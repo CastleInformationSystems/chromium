@@ -8,10 +8,11 @@
 #include <deque>
 
 #include "base/memory/weak_ptr.h"
+#include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "chromeos/services/chromebox_for_meetings/public/mojom/meet_devices_data_aggregator.mojom.h"
 #include "chromeos/services/chromebox_for_meetings/public/proto/logs_payload.pb.h"
 #include "components/feedback/redaction_tool/redaction_tool.h"
-#include "mojo/public/cpp/bindings/remote.h"
 #include "mojo/public/cpp/bindings/remote_set.h"
 #include "third_party/re2/src/re2/re2.h"
 
@@ -80,8 +81,8 @@ class LocalDataSource : public mojom::DataSource {
  private:
   bool IsDataBufferOverMaxLimit();
   void RedactDataBuffer(std::vector<std::string>& buffer);
-  const std::string GetUniqueInsertId(const std::string& log_msg);
-  proto::LogSeverity SeverityStringToEnum(const std::string& severity);
+  const std::string GetUniqueInsertId(std::string_view log_msg);
+  proto::LogSeverity SeverityStringToEnum(std::string_view severity);
   bool IsWatchDogFilterValid(mojom::DataFilterPtr& filter);
   void FireChangeWatchdogCallbacks(const std::string& data);
   void CheckRegexWatchdogsAndFireCallbacks(const std::string& data);

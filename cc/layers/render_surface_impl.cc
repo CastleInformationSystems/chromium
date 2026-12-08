@@ -7,8 +7,12 @@
 #include <stddef.h>
 
 #include <algorithm>
+#include <limits>
 
 #include "base/check_op.h"
+#include "base/feature_list.h"
+#include "base/logging.h"
+#include "cc/base/features.h"
 #include "cc/base/math_util.h"
 #include "cc/debug/debug_colors.h"
 #include "cc/layers/append_quads_context.h"
@@ -51,21 +55,23 @@ RenderSurfaceImpl::~RenderSurfaceImpl() = default;
 RenderSurfaceImpl* RenderSurfaceImpl::render_target() {
   EffectTree& effect_tree =
       layer_tree_impl_->property_trees()->effect_tree_mutable();
-  EffectNode* node = effect_tree.Node(EffectTreeIndex());
-  if (node->target_id != kRootPropertyNodeId)
-    return effect_tree.GetRenderSurface(node->target_id);
-  else
+  const EffectNode& node = effect_tree.Node(EffectTreeIndex());
+  if (node.target_id != kRootPropertyNodeId) {
+    return effect_tree.GetRenderSurface(node.target_id);
+  } else {
     return this;
+  }
 }
 
 const RenderSurfaceImpl* RenderSurfaceImpl::render_target() const {
   const EffectTree& effect_tree =
       layer_tree_impl_->property_trees()->effect_tree();
-  const EffectNode* node = effect_tree.Node(EffectTreeIndex());
-  if (node->target_id != kRootPropertyNodeId)
-    return effect_tree.GetRenderSurface(node->target_id);
-  else
+  const EffectNode& node = effect_tree.Node(EffectTreeIndex());
+  if (node.target_id != kRootPropertyNodeId) {
+    return effect_tree.GetRenderSurface(node.target_id);
+  } else {
     return this;
+  }
 }
 
 RenderSurfaceImpl::DrawProperties::DrawProperties() = default;
@@ -143,10 +149,6 @@ std::optional<SkPath> RenderSurfaceImpl::BackdropFilterBounds() const {
   return OwningEffectNode()->backdrop_filter_bounds;
 }
 
-bool RenderSurfaceImpl::TrilinearFiltering() const {
-  return OwningEffectNode()->trilinear_filtering;
-}
-
 bool RenderSurfaceImpl::HasCopyRequest() const {
   return OwningEffectNode()->has_copy_request;
 }
@@ -172,6 +174,14 @@ bool RenderSurfaceImpl::IsViewTransitionElement() const {
   return ViewTransitionElementResourceId().IsValid();
 }
 
+// Returns true if this render surface is for an unbounded element.
+bool RenderSurfaceImpl::IsUnbounded() const {
+  return layer_tree_impl_->settings().enable_unbounded_element &&
+         OwningEffectNode() &&
+         OwningEffectNode()->render_surface_reason ==
+             RenderSurfaceReason::kUnboundedElement;
+}
+
 const viz::ViewTransitionElementResourceId&
 RenderSurfaceImpl::ViewTransitionElementResourceId() const {
   return OwningEffectNode()->view_transition_element_resource_id;
@@ -189,13 +199,20 @@ int RenderSurfaceImpl::EffectTreeIndex() const {
   return effect_tree_index_;
 }
 
+const EffectTree* RenderSurfaceImpl::effect_tree() const {
+  return &layer_tree_impl_->property_trees()->effect_tree();
+}
+
 const EffectNode* RenderSurfaceImpl::OwningEffectNode() const {
-  return layer_tree_impl_->property_trees()->effect_tree().Node(
+  if (EffectTreeIndex() == kInvalidPropertyNodeId) {
+    return nullptr;
+  }
+  return &layer_tree_impl_->property_trees()->effect_tree().Node(
       EffectTreeIndex());
 }
 
 EffectNode* RenderSurfaceImpl::OwningEffectNodeMutableForTest() const {
-  return layer_tree_impl_->property_trees()->effect_tree_mutable().Node(
+  return &layer_tree_impl_->property_trees()->effect_tree_mutable().MutableNode(
       EffectTreeIndex());
 }
 
@@ -269,8 +286,9 @@ gfx::Rect RenderSurfaceImpl::CalculateClippedAccumulatedContentRect() {
     return gfx::Rect();
 
   gfx::Rect clipped_accumulated_rect_in_local_space =
-      MathUtil::ProjectEnclosingClippedRect(
-          target_to_surface, clipped_accumulated_rect_in_target_space);
+      MathUtil::ProjectEnclosingClippedRectIgnoringError(
+          target_to_surface, clipped_accumulated_rect_in_target_space,
+          std::numeric_limits<float>::epsilon());
   // Bringing clipped accumulated rect back to local space may result
   // in inflation due to axis-alignment.
   clipped_accumulated_rect_in_local_space.Intersect(accumulated_content_rect());
@@ -368,6 +386,9 @@ void RenderSurfaceImpl::AccumulateContentRectFromContributingLayer(
       deferred_contributing_layers_.push_back(layer);
     }
   } else {
+    // TODO(508672616): Consider eliding contributions from unbounded surfaces
+    // to save memory, since the bounded render surface that would have
+    // contained the RPDQ can potentially be smaller.
     accumulated_content_rect_.Union(layer->visible_drawable_content_rect());
     view_transition_capture_content_rect_.Union(
         layer->visible_drawable_content_rect());
@@ -398,8 +419,9 @@ void RenderSurfaceImpl::AccumulateContentRectFromContributingRenderSurface(
   // The content rect of contributing surface is in its own space. Instead, we
   // will use contributing surface's DrawableContentRect which is in target
   // space (local space for this render surface) as required.
-  accumulated_content_rect_.Union(
-      gfx::ToEnclosedRect(contributing_surface->DrawableContentRect()));
+  accumulated_content_rect_.Union(gfx::ToEnclosingRectIgnoringError(
+      contributing_surface->DrawableContentRect(),
+      std::numeric_limits<float>::epsilon()));
 
   // Now if contributing surface is a *matching* view transition element,
   // meaning that we're doing a capture, then above we ensure that we can use
@@ -428,8 +450,8 @@ bool RenderSurfaceImpl::AncestorPropertyChanged() const {
   return ancestor_property_changed_ || property_trees->full_tree_damaged() ||
          property_trees->transform_tree()
              .Node(TransformTreeIndex())
-             ->transform_changed() ||
-         property_trees->effect_tree().Node(EffectTreeIndex())->effect_changed;
+             .transform_changed() ||
+         property_trees->effect_tree().Node(EffectTreeIndex()).effect_changed();
 }
 
 void RenderSurfaceImpl::NoteAncestorPropertyChanged() {
@@ -475,10 +497,12 @@ std::unique_ptr<viz::CompositorRenderPass> RenderSurfaceImpl::CreateRenderPass(
   // We never cache the capture render pass, so it's only specified here.
   pass->cache_render_pass = ShouldCacheRenderSurface();
 
-  // We only set the view transition tokens on a regular pass that don't match
-  // the capture phase tokens. The capture phase tokens will only be set on the
-  // view transition render pass.
-  if (!ViewTransitionElementResourceId().MatchesToken(
+  // We set the view transition resource id on a regular pass if we're not
+  // creating a separate capture render pass for it (either because its token
+  // doesn't match the capture phase tokens, or because it has no nested
+  // capture contributions to exclude).
+  if (!has_view_transition_capture_contributions() ||
+      !ViewTransitionElementResourceId().MatchesToken(
           capture_view_transition_tokens)) {
     pass->view_transition_element_resource_id =
         ViewTransitionElementResourceId();
@@ -493,9 +517,14 @@ RenderSurfaceImpl::CreateViewTransitionCaptureRenderPass(
   auto pass = CreateRenderPassCommon(view_transition_capture_render_pass_id(),
                                      view_transition_capture_content_rect_);
 
-  DCHECK(IsViewTransitionElement() ||
-         has_view_transition_capture_contributions());
-  pass->view_transition_element_resource_id = ViewTransitionElementResourceId();
+  DCHECK(has_view_transition_capture_contributions());
+  if (!base::FeatureList::IsEnabled(
+          features::kViewTransitionsAvoidDuplicateCaptureRenderPass) ||
+      ViewTransitionElementResourceId().MatchesToken(
+          capture_view_transition_tokens)) {
+    pass->view_transition_element_resource_id =
+        ViewTransitionElementResourceId();
+  }
   return pass;
 }
 
@@ -508,10 +537,6 @@ RenderSurfaceImpl::CreateRenderPassCommon(viz::CompositorRenderPassId id,
   damage_rect.Intersect(output_rect);
   pass->SetNew(id, output_rect, damage_rect,
                draw_properties_.screen_space_transform);
-  pass->filters = Filters();
-  pass->backdrop_filters = BackdropFilters();
-  pass->backdrop_filter_bounds = BackdropFilterBounds();
-  pass->generate_mipmap = TrilinearFiltering();
   // The subtree size may be slightly larger than our content rect during
   // some animations, so we clamp it here.
   pass->subtree_size = SubtreeSize();
@@ -566,7 +591,7 @@ void RenderSurfaceImpl::AppendQuads(const AppendQuadsContext& context,
   const PropertyTrees* property_trees = layer_tree_impl_->property_trees();
   int sorting_context_id = property_trees->transform_tree()
                                .Node(TransformTreeIndex())
-                               ->sorting_context_id;
+                               .sorting_context_id;
   bool contents_opaque = false;
   viz::SharedQuadState* shared_quad_state =
       render_pass->CreateAndAppendSharedQuadState();
@@ -627,7 +652,6 @@ void RenderSurfaceImpl::AppendQuads(const AppendQuadsContext& context,
         mask_uv_size.height() / unclipped_mask_target_size.height());
   }
 
-  gfx::RectF tex_coord_rect(gfx::Rect(output_rect.size()));
   auto* quad =
       render_pass->CreateAndAppendDrawQuad<viz::CompositorRenderPassDrawQuad>();
   const auto& append_render_pass_id =
@@ -639,13 +663,14 @@ void RenderSurfaceImpl::AppendQuads(const AppendQuadsContext& context,
       shared_quad_state, output_rect, unoccluded_output_rect,
       /*needs_blending=*/true, append_render_pass_id, mask_resource_id,
       mask_uv_rect, mask_texture_size, surface_contents_scale, gfx::PointF(),
-      tex_coord_rect, !layer_tree_impl_->settings().enable_edge_anti_aliasing,
-      OwningEffectNode()->backdrop_filter_quality, intersects_damage_under_);
+      !layer_tree_impl_->settings().enable_edge_anti_aliasing,
+      OwningEffectNode()->backdrop_filter_quality, intersects_damage_under_,
+      Filters(), BackdropFilters(), BackdropFilterBounds());
 }
 
 bool RenderSurfaceImpl::ShouldClip() const {
   return !HasCopyRequest() && !ShouldCacheRenderSurface() &&
-         !IsViewTransitionElement();
+         !IsViewTransitionElement() && !IsUnbounded();
 }
 
 }  // namespace cc

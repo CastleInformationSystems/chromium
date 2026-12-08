@@ -2,8 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/config/chromeos/ui_mode.gni")
-
 assert(is_chromeos)
 
 static_library("enrollment") {
@@ -37,6 +35,7 @@ static_library("enrollment") {
   public_deps = [
     "//chrome/browser/ash/policy/server_backed_state",
     "//chrome/browser/ash/settings",
+    "//chrome/browser/policy",
     "//chromeos/ash/components/attestation",
     "//chromeos/ash/components/dbus/attestation:attestation_proto",
     "//chromeos/ash/components/dbus/constants",
@@ -49,22 +48,25 @@ static_library("enrollment") {
   ]
 
   deps = [
+    "//ash/constants",
+    "//build/config/chromebox_for_meetings:buildflags",
     "//build/config/cuttlefish:buildflags",
     "//build/config/squid:buildflags",
     "//chrome/browser:browser_process",
-    "//chrome/browser:browser_public_dependencies",
-    "//chrome/browser/ash/policy/dev_mode",
+    "//chrome/browser:browser_process_platform_part",
     "//chrome/browser/ash/policy/enrollment/psm",
     "//chrome/browser/ash/tpm",
-    "//chrome/browser/profiles:profile",
     "//chromeos/ash/components/cryptohome",
     "//chromeos/ash/components/dbus",
     "//chromeos/ash/components/dbus/attestation",
     "//chromeos/ash/components/dbus/cryptohome:attestation_proto",
     "//chromeos/ash/components/dbus/cryptohome:cryptohome_proto",
     "//chromeos/ash/components/dbus/device_management",
+    "//chromeos/ash/components/dbus/session_manager",
     "//chromeos/ash/components/dbus/upstart",
+    "//chromeos/ash/components/policy/dev_mode",
     "//chromeos/ash/components/system",
+    "//components/signin/public/identity_manager",
   ]
 
   allow_circular_includes_from = [
@@ -121,6 +123,7 @@ source_set("unit_tests") {
     "//build:branding_buildflags",
     "//chrome/browser",
     "//chrome/browser:browser_process",
+    "//chrome/browser:browser_process_platform_part",
     "//chrome/browser/ash/policy/core",
     "//chrome/browser/ash/policy/enrollment/psm",
     "//chrome/browser/ash/policy/enrollment/psm:test_support",
@@ -130,6 +133,7 @@ source_set("unit_tests") {
     "//chrome/browser/ui/ash/login:test_support",
     "//chrome/common:constants",
     "//chrome/test:test_support",
+    "//chrome/test/base:testing_browser_process",
     "//chromeos/ash/components/dbus/attestation",
     "//chromeos/ash/components/dbus/constants",
     "//chromeos/ash/components/dbus/cryptohome:attestation_proto",
@@ -139,6 +143,7 @@ source_set("unit_tests") {
     "//chromeos/ash/components/install_attributes:test_support",
     "//chromeos/ash/components/network",
     "//chromeos/ash/components/network:test_support",
+    "//chromeos/ash/components/policy/device_policy:test_support",
     "//chromeos/ash/components/system",
     "//components/policy/core/common",
     "//components/policy/core/common:common_constants",

@@ -9,16 +9,7 @@
 
 enum class AssistantContainerDetent : NSInteger;
 @class AssistantContainerViewController;
-
-// Describes the presentation context of the Assistant Container.
-enum class AssistantPresentationContext {
-  // Standard compact-width presentation (e.g., iPhone portrait).
-  // The container behaves as a traditional bottom sheet.
-  kSheet,
-  // Regular-width presentation (e.g., iPad full screen).
-  // The container is presented as a side panel.
-  kPanel,
-};
+enum class AssistantPresentationContext;
 
 // Delegate for the Assistant Container to notify embedders of state changes.
 @protocol AssistantContainerDelegate <NSObject>
@@ -43,6 +34,10 @@ enum class AssistantPresentationContext {
       didDisappearAnimated:(BOOL)animated;
 
 #pragma mark - Sizing and Detents
+
+// Called when the container updates its detent heights.
+- (void)assistantContainerDidUpdateDetentHeights:
+    (AssistantContainerViewController*)container;
 
 // Called when the container successfully settles on a new detent.
 - (void)assistantContainer:(AssistantContainerViewController*)container
@@ -70,11 +65,22 @@ enum class AssistantPresentationContext {
 
 #pragma mark - Gesture Handling
 
+// Asks the delegate if the container should pause the scroll view for this
+// gesture. Return YES to pause the scroll view and allow the container to move.
+- (BOOL)assistantContainer:(AssistantContainerViewController*)container
+     shouldPauseScrollView:(UIScrollView*)scrollView
+                forGesture:(UIGestureRecognizer*)otherGesture;
+
 // Asks the delegate if it should intercept the container's resizing pan
 // gesture. This is mainly used to avoid gesture conflicts with the embedder. If
 // this returns YES, the container will ignore the gesture. Defaults to NO.
 - (BOOL)assistantContainer:(AssistantContainerViewController*)container
     shouldInterceptPanGesture:(UIPanGestureRecognizer*)gesture;
+
+// Called when the container receives an accessibility escape gesture while
+// already in the minimized detent.
+- (void)assistantContainerDidRequestDismissal:
+    (AssistantContainerViewController*)container;
 
 @end
 

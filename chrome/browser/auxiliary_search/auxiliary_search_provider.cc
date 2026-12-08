@@ -14,7 +14,7 @@
 #include "base/functional/bind.h"
 #include "base/hash/hash.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory/singleton.h"
+#include "base/no_destructor.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/android/persisted_tab_data/sensitivity_persisted_tab_data_android.h"
 #include "chrome/browser/android/tab_android.h"
@@ -59,7 +59,8 @@ class AuxiliarySearchProviderFactory : public ProfileKeyedServiceFactory {
   }
 
   static AuxiliarySearchProviderFactory* GetInstance() {
-    return base::Singleton<AuxiliarySearchProviderFactory>::get();
+    static base::NoDestructor<AuxiliarySearchProviderFactory> instance;
+    return instance.get();
   }
 
   AuxiliarySearchProviderFactory()
@@ -76,11 +77,13 @@ class AuxiliarySearchProviderFactory : public ProfileKeyedServiceFactory {
   }
 
  private:
+  friend base::NoDestructor<AuxiliarySearchProviderFactory>;
+
   // ProfileKeyedServiceFactory overrides
   std::unique_ptr<KeyedService> BuildServiceInstanceForBrowserContext(
       content::BrowserContext* context) const override {
     Profile* profile = Profile::FromBrowserContext(context);
-    DCHECK(!profile->IsOffTheRecord());
+    CHECK(!profile->IsOffTheRecord(), base::NotFatalUntil::M161);
 
     if (base::FeatureList::IsEnabled(
             chrome::android::kAndroidAppIntegrationMultiDataSource)) {
@@ -95,8 +98,9 @@ void CallJavaCallbackWithTabList(
     JNIEnv* env,
     const base::android::ScopedJavaGlobalRef<jobject>& j_callback_obj,
     std::vector<base::WeakPtr<TabAndroid>> non_sensitive_tabs) {
-  DCHECK_LE(non_sensitive_tabs.size(),
-            chrome::android::kAuxiliarySearchMaxTabsCountParam.Get());
+  CHECK_LE(non_sensitive_tabs.size(),
+           chrome::android::kAuxiliarySearchMaxTabsCountParam.Get(),
+           base::NotFatalUntil::M161);
   std::vector<base::android::ScopedJavaLocalRef<jobject>> j_tabs_list;
   std::ranges::transform(non_sensitive_tabs, std::back_inserter(j_tabs_list),
                          [](const auto& tab) { return tab->GetJavaObject(); });
@@ -227,7 +231,7 @@ void AuxiliarySearchProvider::GetNonSensitiveTabsInternal(
 // static
 static int64_t JNI_AuxiliarySearchBridge_GetForProfile(JNIEnv* env,
                                                        Profile* profile) {
-  DCHECK(profile);
+  CHECK(profile, base::NotFatalUntil::M161);
 
   return reinterpret_cast<intptr_t>(
       AuxiliarySearchProviderFactory::GetForProfile(profile));

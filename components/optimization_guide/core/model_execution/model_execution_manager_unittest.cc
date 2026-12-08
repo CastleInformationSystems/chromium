@@ -5,9 +5,14 @@
 #include "components/optimization_guide/core/model_execution/model_execution_manager.h"
 
 #include <memory>
+#include <optional>
+#include <string>
 
-#include "base/files/file_path.h"
-#include "base/functional/callback_helpers.h"
+#include "base/check.h"
+#include "base/functional/bind.h"
+#include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/strings/strcat.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/protobuf_matchers.h"
@@ -15,29 +20,31 @@
 #include "base/test/task_environment.h"
 #include "base/test/test.pb.h"
 #include "base/test/test_future.h"
-#include "components/optimization_guide/core/delivery/test_model_info_builder.h"
-#include "components/optimization_guide/core/delivery/test_optimization_guide_model_provider.h"
+#include "base/time/time.h"
+#include "components/optimization_guide/core/model_execution/model_execution_features.h"
 #include "components/optimization_guide/core/model_execution/model_execution_fetcher.h"
-#include "components/optimization_guide/core/model_execution/on_device_model_access_controller.h"
-#include "components/optimization_guide/core/model_execution/on_device_model_service_controller.h"
+#include "components/optimization_guide/core/model_execution/remote_model_execution_common.h"
 #include "components/optimization_guide/core/model_execution/remote_model_executor.h"
-#include "components/optimization_guide/core/model_execution/test/fake_model_broker.h"
-#include "components/optimization_guide/core/model_execution/test/request_builder.h"
-#include "components/optimization_guide/core/model_execution/test/response_holder.h"
-#include "components/optimization_guide/core/optimization_guide_constants.h"
+#include "components/optimization_guide/core/model_quality/model_quality_log_entry.h"
 #include "components/optimization_guide/core/optimization_guide_logger.h"
 #include "components/optimization_guide/core/optimization_guide_util.h"
+#include "components/optimization_guide/proto/features/compose.pb.h"
 #include "components/optimization_guide/proto/features/forms_classifications.pb.h"
-#include "components/prefs/pref_service.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
-#include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "components/variations/scoped_variations_ids_provider.h"
+#include "net/base/network_anonymization_key.h"
+#include "net/base/schemeful_site.h"
+#include "net/http/http_status_code.h"
+#include "services/network/public/cpp/constants.h"
+#include "services/network/public/cpp/data_element.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
+#include "services/network/test/test_network_context.h"
 #include "services/network/test/test_url_loader_factory.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "url/gurl.h"
 
 namespace optimization_guide {
 
@@ -45,7 +52,46 @@ namespace {
 
 using ::base::test::EqualsProto;
 using ::base::test::TestMessage;
+using ::testing::ByMove;
 using ::testing::HasSubstr;
+using ::testing::Return;
+using ::testing::StrictMock;
+
+class TestPreconnectNetworkContext : public network::TestNetworkContext {
+ public:
+  struct PreconnectArgs {
+    uint32_t num_streams;
+    GURL url;
+    network::mojom::CredentialsMode credentials_mode;
+    net::NetworkAnonymizationKey network_anonymization_key;
+    base::UnguessableToken network_restrictions_id;
+    net::MutableNetworkTrafficAnnotationTag traffic_annotation;
+  };
+
+  void PreconnectSockets(
+      uint32_t num_streams,
+      const GURL& url,
+      network::mojom::CredentialsMode credentials_mode,
+      const net::NetworkAnonymizationKey& network_anonymization_key,
+      const base::UnguessableToken& network_restrictions_id,
+      const net::MutableNetworkTrafficAnnotationTag& traffic_annotation,
+      const std::optional<net::ConnectionKeepAliveConfig>& keepalive_config,
+      mojo::PendingRemote<network::mojom::ConnectionChangeObserverClient>
+          observer_client) override {
+    preconnect_calls_.push_back(PreconnectArgs{
+        num_streams, url, credentials_mode, network_anonymization_key,
+        network_restrictions_id, traffic_annotation});
+  }
+
+  const std::vector<PreconnectArgs>& preconnect_calls() const {
+    return preconnect_calls_;
+  }
+
+  void ClearPreconnectCalls() { preconnect_calls_.clear(); }
+
+ private:
+  std::vector<PreconnectArgs> preconnect_calls_;
+};
 
 class MockModelExecutionFetcher : public ModelExecutionFetcher {
  public:
@@ -66,6 +112,50 @@ class MockDelegate : public ModelExecutionManager::Delegate {
               (),
               (override));
 };
+
+class RemoteResponseHolder {
+ public:
+  RemoteResponseHolder() = default;
+  ~RemoteResponseHolder() = default;
+
+  OptimizationGuideModelExecutionResultCallback GetCallback() {
+    CHECK(!weak_ptr_factory_.HasWeakPtrs());  // Shouldn't be reused.
+    return base::BindRepeating(&RemoteResponseHolder::OnResponse,
+                               weak_ptr_factory_.GetWeakPtr());
+  }
+
+  bool GetFinalStatus() { return future_.Get(); }
+
+  template <typename T>
+  T GetOutput() const {
+    return *ParsedAnyMetadata<T>(result_->response.value());
+  }
+
+  OptimizationGuideModelExecutionError::ModelExecutionError error() const {
+    return result_->response.error().error();
+  }
+
+  ModelQualityLogEntry* log_entry() { return log_entry_.get(); }
+
+ private:
+  void OnResponse(OptimizationGuideModelExecutionResult result,
+                  std::unique_ptr<ModelQualityLogEntry> log_entry) {
+    log_entry_ = std::move(log_entry);
+    result_.emplace(std::move(result));
+    future_.SetValue(result_->response.has_value());
+  }
+
+  base::test::TestFuture<bool> future_;
+  std::optional<OptimizationGuideModelExecutionResult> result_;
+  std::unique_ptr<ModelQualityLogEntry> log_entry_;
+  base::WeakPtrFactory<RemoteResponseHolder> weak_ptr_factory_{this};
+};
+
+proto::ComposeRequest UserInputRequest(const std::string& input) {
+  proto::ComposeRequest req;
+  req.mutable_generate_params()->set_user_input(input);
+  return req;
+}
 
 proto::ExecuteResponse BuildComposeResponse(const std::string& output) {
   proto::ComposeResponse compose_response;
@@ -91,14 +181,19 @@ class ModelExecutionManagerTest : public testing::Test {
         base::MakeRefCounted<network::WeakWrapperSharedURLLoaderFactory>(
             &test_url_loader_factory_);
     model_execution_manager_ = std::make_unique<ModelExecutionManager>(
-        url_loader_factory_, identity_test_env_.identity_manager(),
+        url_loader_factory_,
+        base::BindRepeating(
+            [](TestPreconnectNetworkContext* ctx)
+                -> network::mojom::NetworkContext* { return ctx; },
+            &test_network_context_),
+        identity_test_env_.identity_manager(),
         /*delegate=*/nullptr, &optimization_guide_logger_, nullptr);
   }
 
   bool SimulateResponse(const std::string& content,
                         net::HttpStatusCode http_status) {
     return test_url_loader_factory_.SimulateResponseForPendingRequest(
-        kOptimizationGuideServiceModelExecutionDefaultURL, content, http_status,
+        GetModelExecutionServiceBaseURL().spec(), content, http_status,
         network::TestURLLoaderFactory::kUrlMatchPrefix);
   }
 
@@ -147,6 +242,7 @@ class ModelExecutionManagerTest : public testing::Test {
   scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory_;
   network::TestURLLoaderFactory test_url_loader_factory_;
   OptimizationGuideLogger optimization_guide_logger_;
+  TestPreconnectNetworkContext test_network_context_;
   std::unique_ptr<ModelExecutionManager> model_execution_manager_;
 };
 
@@ -192,6 +288,98 @@ TEST_F(ModelExecutionManagerTest, ExecuteModelWithUserSignIn) {
       "OptimizationGuide.ModelExecution.Result.Compose", true, 1);
   histogram_tester.ExpectTotalCount(
       "OptimizationGuide.ModelExecution.FetchLatency2.Compose", 1);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.ModelExecution.AccessTokenLatency.Compose", 1);
+}
+
+TEST_F(ModelExecutionManagerTest, PrewarmModelExecutionWithoutSignIn) {
+  base::HistogramTester histogram_tester;
+  model_execution_manager()->PrewarmModelExecution(
+      ModelBasedCapabilityKey::kCompose);
+  task_environment_.RunUntilIdle();
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.ModelExecution.AccessTokenPrewarmLatency.Compose", 0);
+}
+
+TEST_F(ModelExecutionManagerTest, PrewarmModelExecutionWithUserSignIn) {
+  base::HistogramTester histogram_tester;
+  identity_test_env()->MakePrimaryAccountAvailable(
+      "test_email", signin::ConsentLevel::kSignin);
+  model_execution_manager()->PrewarmModelExecution(
+      ModelBasedCapabilityKey::kCompose);
+  identity_test_env()->WaitForAccessTokenRequestIfNecessaryAndRespondWithToken(
+      "access_token", base::Time::Max());
+  task_environment_.RunUntilIdle();
+
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.ModelExecution.AccessTokenPrewarmLatency.Compose", 1);
+}
+
+// Tests that prewarming model execution initiates socket preconnection.
+TEST_F(ModelExecutionManagerTest, PrewarmModelExecutionPreconnectsSockets) {
+  model_execution_manager()->PrewarmModelExecution(
+      ModelBasedCapabilityKey::kSmartSelectionSuggestions);
+
+  ASSERT_EQ(test_network_context_.preconnect_calls().size(), 1u);
+  const TestPreconnectNetworkContext::PreconnectArgs& call =
+      test_network_context_.preconnect_calls()[0];
+  EXPECT_EQ(call.num_streams, 1u);
+  EXPECT_EQ(call.url, GetModelExecutionServiceBaseURL());
+  EXPECT_EQ(call.credentials_mode, network::mojom::CredentialsMode::kOmit);
+  EXPECT_EQ(call.network_anonymization_key,
+            net::NetworkAnonymizationKey::CreateSameSite(
+                net::SchemefulSite(GetModelExecutionServiceBaseURL())));
+  EXPECT_EQ(call.network_restrictions_id,
+            network::GetNoOpNetworkRestrictionsId());
+  EXPECT_EQ(call.traffic_annotation,
+            net::MutableNetworkTrafficAnnotationTag(GetNetworkTrafficAnnotation(
+                ModelBasedCapabilityKey::kSmartSelectionSuggestions)));
+}
+
+// Tests that executing a model does not preconnect sockets when the feature is
+// disabled.
+TEST_F(ModelExecutionManagerTest,
+       ExecuteModelDoesNotPreconnectSocketsWhenFeatureDisabled) {
+  SetAutomaticIssueOfAccessTokens();
+  RemoteResponseHolder response_holder;
+  model_execution_manager()->ExecuteModel(
+      ModelBasedCapabilityKey::kCompose, UserInputRequest("a user typed this"),
+      /*timeout=*/std::nullopt,
+      /*log_ai_data_request=*/nullptr, ModelExecutionServiceType::kDefault,
+      response_holder.GetCallback());
+
+  EXPECT_TRUE(test_network_context_.preconnect_calls().empty());
+}
+
+// Tests that executing a model preconnects sockets when the feature is enabled.
+TEST_F(ModelExecutionManagerTest,
+       ExecuteModelPreconnectsSocketsWhenFeatureEnabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      features::internal::kPreconnectSocketsOnExecuteModel);
+
+  SetAutomaticIssueOfAccessTokens();
+  RemoteResponseHolder response_holder;
+  model_execution_manager()->ExecuteModel(
+      ModelBasedCapabilityKey::kCompose, UserInputRequest("a user typed this"),
+      /*timeout=*/std::nullopt,
+      /*log_ai_data_request=*/nullptr, ModelExecutionServiceType::kDefault,
+      response_holder.GetCallback());
+
+  ASSERT_EQ(test_network_context_.preconnect_calls().size(), 1u);
+  const TestPreconnectNetworkContext::PreconnectArgs& call =
+      test_network_context_.preconnect_calls()[0];
+  EXPECT_EQ(call.num_streams, 1u);
+  EXPECT_EQ(call.url, GetModelExecutionServiceBaseURL());
+  EXPECT_EQ(call.credentials_mode, network::mojom::CredentialsMode::kOmit);
+  EXPECT_EQ(call.network_anonymization_key,
+            net::NetworkAnonymizationKey::CreateSameSite(
+                net::SchemefulSite(GetModelExecutionServiceBaseURL())));
+  EXPECT_EQ(call.network_restrictions_id,
+            network::GetNoOpNetworkRestrictionsId());
+  EXPECT_EQ(call.traffic_annotation,
+            net::MutableNetworkTrafficAnnotationTag(GetNetworkTrafficAnnotation(
+                ModelBasedCapabilityKey::kCompose)));
 }
 
 // Tests that when a new request is issued and the total number of active
@@ -216,8 +404,7 @@ TEST_F(ModelExecutionManagerTest, MultipleParallelRequestsLimit) {
       /*log_ai_data_request=*/nullptr, ModelExecutionServiceType::kDefault,
       response_holder2.GetCallback());
 
-  test_url_loader_factory()->EraseResponse(
-      GURL(kOptimizationGuideServiceModelExecutionDefaultURL));
+  test_url_loader_factory()->EraseResponse(GetModelExecutionServiceBaseURL());
   EXPECT_TRUE(SimulateSuccessfulResponse());
 
   EXPECT_TRUE(response_holder2.GetFinalStatus());
@@ -290,11 +477,16 @@ class ModelExecutionManagerDelegateTest : public ModelExecutionManagerTest {
  public:
   void SetUp() override {
     ModelExecutionManagerTest::SetUp();
-    auto delegate = std::make_unique<testing::StrictMock<MockDelegate>>();
+    auto delegate = std::make_unique<StrictMock<MockDelegate>>();
     delegate_ = delegate.get();
     model_execution_manager_ = std::make_unique<ModelExecutionManager>(
-        url_loader_factory_, identity_test_env_.identity_manager(),
-        std::move(delegate), &optimization_guide_logger_, nullptr);
+        url_loader_factory_,
+        base::BindRepeating(
+            [](TestPreconnectNetworkContext* ctx)
+                -> network::mojom::NetworkContext* { return ctx; },
+            &test_network_context_),
+        identity_test_env_.identity_manager(), std::move(delegate),
+        &optimization_guide_logger_, nullptr);
   }
 
   MockDelegate* delegate() { return delegate_; }
@@ -309,7 +501,7 @@ TEST_F(ModelExecutionManagerDelegateTest, UsesDelegateToCreateFetcher) {
   auto fetcher = std::make_unique<MockModelExecutionFetcher>();
   EXPECT_CALL(*fetcher, ExecuteModel);
   EXPECT_CALL(*delegate(), CreatePrivateAiFetcher)
-      .WillOnce(testing::Return(testing::ByMove(std::move(fetcher))));
+      .WillOnce(Return(ByMove(std::move(fetcher))));
 
   model_execution_manager()->ExecuteModel(
       ModelBasedCapabilityKey::kZeroStateSuggestions, TestMessage(),
@@ -328,6 +520,58 @@ TEST_F(ModelExecutionManagerDelegateTest, CreatesDefaultFetcher) {
       /*timeout=*/std::nullopt,
       /*log_ai_data_request=*/nullptr, ModelExecutionServiceType::kDefault,
       response_holder.GetCallback());
+}
+
+TEST_F(ModelExecutionManagerDelegateTest, HandlesNullFetcher) {
+  RemoteResponseHolder response_holder;
+  SetAutomaticIssueOfAccessTokens();
+  EXPECT_CALL(*delegate(), CreatePrivateAiFetcher)
+      .WillOnce(Return(ByMove(nullptr)));
+
+  model_execution_manager()->ExecuteModel(
+      ModelBasedCapabilityKey::kZeroStateSuggestions, TestMessage(),
+      /*timeout=*/std::nullopt,
+      /*log_ai_data_request=*/nullptr, ModelExecutionServiceType::kPrivateAi,
+      response_holder.GetCallback());
+
+  EXPECT_FALSE(response_holder.GetFinalStatus());
+  EXPECT_EQ(OptimizationGuideModelExecutionError::ModelExecutionError::
+                kGenericFailure,
+            response_holder.error());
+}
+
+// Tests that socket preconnection is skipped for Private AI features during
+// ExecuteModel.
+TEST_F(ModelExecutionManagerDelegateTest,
+       DoesNotPreconnectSocketsForPrivateAIFeature) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      features::internal::kPreconnectSocketsOnExecuteModel);
+
+  SetAutomaticIssueOfAccessTokens();
+  auto fetcher = std::make_unique<MockModelExecutionFetcher>();
+  EXPECT_CALL(*fetcher, ExecuteModel);
+  EXPECT_CALL(*delegate(), CreatePrivateAiFetcher)
+      .WillOnce(Return(ByMove(std::move(fetcher))));
+
+  RemoteResponseHolder response_holder;
+  model_execution_manager()->ExecuteModel(
+      ModelBasedCapabilityKey::kFormsClassifications, TestMessage(),
+      /*timeout=*/std::nullopt,
+      /*log_ai_data_request=*/nullptr, ModelExecutionServiceType::kPrivateAi,
+      response_holder.GetCallback());
+
+  EXPECT_TRUE(test_network_context_.preconnect_calls().empty());
+}
+
+// Tests that socket preconnection is skipped for Private AI features during
+// PrewarmModelExecution.
+TEST_F(ModelExecutionManagerDelegateTest,
+       DoesNotPreconnectSocketsForPrivateAIFeatureOnPrewarm) {
+  model_execution_manager()->PrewarmModelExecution(
+      ModelBasedCapabilityKey::kFormsClassifications);
+
+  EXPECT_TRUE(test_network_context_.preconnect_calls().empty());
 }
 
 }  // namespace

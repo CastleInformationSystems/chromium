@@ -9,23 +9,22 @@
 #include <algorithm>
 #include <map>
 #include <memory>
+#include <ranges>
 #include <utility>
 
-#include "base/auto_reset.h"
 #include "base/check_deref.h"
-#include "base/containers/adapters.h"
+#include "base/containers/span.h"
 #include "base/logging.h"
 #include "base/memory/safety_checks.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/metrics/user_metrics.h"
-#include "base/no_destructor.h"
 #include "base/notreached.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
+#include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
 #include "ui/accessibility/accessibility_features.h"
 #include "ui/accessibility/ax_common.h"
-#include "ui/accessibility/ax_language_detection.h"
 #include "ui/accessibility/ax_tree_data.h"
 #include "ui/accessibility/ax_tree_id.h"
 #include "ui/accessibility/ax_tree_serializer.h"
@@ -35,6 +34,23 @@
 #include "ui/base/buildflags.h"
 
 namespace ui {
+
+namespace {
+
+bool CanFireGeneratedEventOnTarget(AXEventGenerator::Event event_type,
+                                   BrowserAccessibility* event_target) {
+  if (event_target->CanFireEvents()) {
+    return true;
+  }
+
+  // MENU_POPUP_END can be fired as a menu changes to ignored. Keep that close
+  // event even though the target can no longer fire normal events.
+  return event_type == AXEventGenerator::Event::MENU_POPUP_END &&
+         event_target->GetRole() == ax::mojom::Role::kMenu &&
+         event_target->node()->IsIgnored();
+}
+
+}  // namespace
 
 AXTreeUpdate MakeAXTreeUpdateForTesting(
     const AXNodeData& node1,
@@ -51,9 +67,6 @@ AXTreeUpdate MakeAXTreeUpdateForTesting(
     const AXNodeData& node12 /* = AXNodeData() */,
     const AXNodeData& node13 /* = AXNodeData() */,
     const AXNodeData& node14 /* = AXNodeData() */) {
-  static base::NoDestructor<AXNodeData> empty_data;
-  int32_t no_id = empty_data->id;
-
   AXTreeUpdate update;
   AXTreeData tree_data;
   tree_data.tree_id = AXTreeID::CreateNewAXTreeID();
@@ -63,32 +76,45 @@ AXTreeUpdate MakeAXTreeUpdateForTesting(
   update.has_tree_data = true;
   update.root_id = node1.id;
   update.nodes.push_back(node1);
-  if (node2.id != no_id)
+  if (node2.id != kInvalidAXNodeID) {
     update.nodes.push_back(node2);
-  if (node3.id != no_id)
+  }
+  if (node3.id != kInvalidAXNodeID) {
     update.nodes.push_back(node3);
-  if (node4.id != no_id)
+  }
+  if (node4.id != kInvalidAXNodeID) {
     update.nodes.push_back(node4);
-  if (node5.id != no_id)
+  }
+  if (node5.id != kInvalidAXNodeID) {
     update.nodes.push_back(node5);
-  if (node6.id != no_id)
+  }
+  if (node6.id != kInvalidAXNodeID) {
     update.nodes.push_back(node6);
-  if (node7.id != no_id)
+  }
+  if (node7.id != kInvalidAXNodeID) {
     update.nodes.push_back(node7);
-  if (node8.id != no_id)
+  }
+  if (node8.id != kInvalidAXNodeID) {
     update.nodes.push_back(node8);
-  if (node9.id != no_id)
+  }
+  if (node9.id != kInvalidAXNodeID) {
     update.nodes.push_back(node9);
-  if (node10.id != no_id)
+  }
+  if (node10.id != kInvalidAXNodeID) {
     update.nodes.push_back(node10);
-  if (node11.id != no_id)
+  }
+  if (node11.id != kInvalidAXNodeID) {
     update.nodes.push_back(node11);
-  if (node12.id != no_id)
+  }
+  if (node12.id != kInvalidAXNodeID) {
     update.nodes.push_back(node12);
-  if (node13.id != no_id)
+  }
+  if (node13.id != kInvalidAXNodeID) {
     update.nodes.push_back(node13);
-  if (node14.id != no_id)
+  }
+  if (node14.id != kInvalidAXNodeID) {
     update.nodes.push_back(node14);
+  }
   return update;
 }
 
@@ -127,16 +153,38 @@ BrowserAccessibilityManager* BrowserAccessibilityManager::Create(
 // static
 BrowserAccessibilityManager* BrowserAccessibilityManager::FromID(
     AXTreeID ax_tree_id) {
-  DCHECK(ax_tree_id != AXTreeIDUnknown());
-  auto* manager = AXTreeManager::FromID(ax_tree_id);
-  // If `manager` does not maintain a list of platform objects (such as
-  // `BrowserAccessibility`) corresponding to each `AXNode` in its managed tree,
-  // then we can't cast it to one that does, in this case a
-  // `BrowserAccessibilityManager`.
+  CHECK(ax_tree_id != AXTreeIDUnknown(), base::NotFatalUntil::M163);
+  return FromAXTreeManager(AXTreeManager::FromID(ax_tree_id));
+}
+
+// static
+BrowserAccessibilityManager* BrowserAccessibilityManager::FromAXTreeManager(
+    AXTreeManager* manager) {
   if (!manager || !manager->is_platform_tree_manager()) {
     return nullptr;
   }
-  return static_cast<BrowserAccessibilityManager*>(manager);
+  return static_cast<AXPlatformTreeManager*>(manager)
+      ->AsBrowserAccessibilityManager();
+}
+
+// static
+const BrowserAccessibilityManager*
+BrowserAccessibilityManager::FromAXTreeManager(const AXTreeManager* manager) {
+  if (!manager || !manager->is_platform_tree_manager()) {
+    return nullptr;
+  }
+  return static_cast<const AXPlatformTreeManager*>(manager)
+      ->AsBrowserAccessibilityManager();
+}
+
+BrowserAccessibilityManager*
+BrowserAccessibilityManager::AsBrowserAccessibilityManager() {
+  return this;
+}
+
+const BrowserAccessibilityManager*
+BrowserAccessibilityManager::AsBrowserAccessibilityManager() const {
+  return this;
 }
 
 BrowserAccessibilityManager::BrowserAccessibilityManager(
@@ -256,6 +304,15 @@ bool BrowserAccessibilityManager::CanFireEvents() const {
   return delegate_->CanFireAccessibilityEvents();
 }
 
+bool BrowserAccessibilityManager::ShouldFireGeneratedEvent(
+    AXEventGenerator::Event event_type) const {
+  if (delegate_ && !delegate_->AccessibilityIsWebContentSource() &&
+      event_type == AXEventGenerator::Event::DOCUMENT_SELECTION_CHANGED) {
+    return false;
+  }
+  return true;
+}
+
 void BrowserAccessibilityManager::FireGeneratedEvent(
     AXEventGenerator::Event event_type,
     const AXNode* node) {
@@ -268,24 +325,30 @@ void BrowserAccessibilityManager::FireGeneratedEvent(
     return;
   }
 
-  auto* wrapper = GetFromAXNode(node);
-  DCHECK(wrapper);
+  // Mitigation for b/498205735. Using raw_ptr on the stack as defense-in-depth
+  // to ensure memory is quarantined if freed during the loop below.
+  raw_ptr<BrowserAccessibility> wrapper = GetFromAXNode(node);
+  CHECK(wrapper, base::NotFatalUntil::M163);
 
   const auto& node_data = wrapper->GetData();
 
-  const auto& announcements = node_data.GetStringListAttribute(
-      ax::mojom::StringListAttribute::kAriaNotificationAnnouncements);
-  const auto& priority_properties = node_data.GetIntListAttribute(
-      ax::mojom::IntListAttribute::kAriaNotificationPriorityProperties);
-  const std::vector<std::int32_t> interrupt_properties =
+  base::span<const std::string> announcements =
+      node_data.GetStringListAttribute(
+          ax::mojom::StringListAttribute::kAriaNotificationAnnouncements);
+  base::span<const std::int32_t> priority_properties =
+      node_data.GetIntListAttribute(
+          ax::mojom::IntListAttribute::kAriaNotificationPriorityProperties);
+  base::span<const std::int32_t> interrupt_properties =
       node_data.GetIntListAttribute(
           ax::mojom::IntListAttribute::kAriaNotificationInterruptProperties);
-  const std::vector<std::string> types = node_data.GetStringListAttribute(
+  base::span<const std::string> types = node_data.GetStringListAttribute(
       ax::mojom::StringListAttribute::kAriaNotificationTypes);
 
-  DCHECK_EQ(announcements.size(), priority_properties.size());
-  DCHECK_EQ(announcements.size(), interrupt_properties.size());
-  DCHECK_EQ(announcements.size(), types.size());
+  CHECK_EQ(announcements.size(), priority_properties.size(),
+           base::NotFatalUntil::M163);
+  CHECK_EQ(announcements.size(), interrupt_properties.size(),
+           base::NotFatalUntil::M163);
+  CHECK_EQ(announcements.size(), types.size(), base::NotFatalUntil::M163);
 
   for (std::size_t i = 0; i < announcements.size(); ++i) {
     FireAriaNotificationEvent(wrapper, announcements[i],
@@ -305,7 +368,7 @@ BrowserAccessibility* BrowserAccessibilityManager::GetBrowserAccessibilityRoot()
 
 BrowserAccessibility* BrowserAccessibilityManager::GetFromAXNode(
     const AXNode* node) const {
-  // TODO(benjamin.beaudry): Consider moving `GetFromId` to
+  // TODO(crbug.com/581462583): Consider moving `GetFromId` to
   // `AXPlatformTreeManager`.
   if (!node)
     return nullptr;
@@ -313,15 +376,8 @@ BrowserAccessibility* BrowserAccessibilityManager::GetFromAXNode(
   // TODO(aleventhal) Should we just use |this| as the manager in most cases? It
   // looks like node->GetManager() may be slow because of AXTreeID usage.
   if (const AXTreeManager* manager = node->GetManager()) {
-    // If `manager` does not maintain a list of platform objects (such as
-    // `BrowserAccessibility`) corresponding to each `AXNode` in its managed
-    // tree, then we can't cast it to one that does, in this case a
-    // `BrowserAccessibilityManager`.
-    if (manager->is_platform_tree_manager()) {
-      return static_cast<const BrowserAccessibilityManager*>(manager)
-          ->GetFromID(node->id());
-    }
-    return nullptr;
+    const BrowserAccessibilityManager* bam = FromAXTreeManager(manager);
+    return bam ? bam->GetFromID(node->id()) : nullptr;
   }
   return GetFromID(node->id());
 }
@@ -332,7 +388,7 @@ BrowserAccessibility* BrowserAccessibilityManager::GetFromID(int32_t id) const {
   }
   const auto iter = id_wrapper_map_.find(id);
   if (iter != id_wrapper_map_.end()) {
-    DCHECK(iter->second);
+    CHECK(iter->second, base::NotFatalUntil::M163);
     return iter->second.get();
   }
 
@@ -352,14 +408,6 @@ BrowserAccessibilityManager::GetParentNodeFromParentTreeAsBrowserAccessibility()
   DCHECK(parent_manager) << "Impossible to have null parent_manager if we "
                             "already have a parent AXNode.";
 
-  // There is a chance that the parent manager is not a
-  // `BrowserAccessibilityManager`, like when the manager owns an
-  // `AXTree` with generated content, which is currently not a platform
-  // tree manager.
-  if (!is_platform_tree_manager()) {
-    return nullptr;
-  }
-
   // Return early when on the root frame if we're not yet supporting
   // accessibility tree for views (from the ViewsAX project). When the flag is
   // enabled, the manager on the root frame will be a
@@ -369,11 +417,15 @@ BrowserAccessibilityManager::GetParentNodeFromParentTreeAsBrowserAccessibility()
   }
 
   BrowserAccessibilityManager* parent_manager_wrapper =
-      static_cast<BrowserAccessibilityManager*>(parent_manager);
+      FromAXTreeManager(parent_manager);
+  if (!parent_manager_wrapper) {
+    return nullptr;
+  }
   BrowserAccessibility* parent_node =
       parent_manager_wrapper->GetFromAXNode(parent);
-  DCHECK_EQ(parent_node->manager(), parent_manager_wrapper);
-  DCHECK_NE(parent_node->manager(), this);
+  CHECK_EQ(parent_node->manager(), parent_manager_wrapper,
+           base::NotFatalUntil::M163);
+  CHECK_NE(parent_node->manager(), this, base::NotFatalUntil::M163);
   return parent_node;
 }
 
@@ -386,11 +438,12 @@ void BrowserAccessibilityManager::UpdateAttributesOnParent(AXNode* parent) {
 }
 
 BrowserAccessibility* BrowserAccessibilityManager::GetPopupRoot() const {
-  DCHECK_LE(popup_root_ids_.size(), 1u);
+  CHECK_LE(popup_root_ids_.size(), 1u, base::NotFatalUntil::M163);
   if (popup_root_ids_.size() == 1) {
     BrowserAccessibility* node = GetFromID(*popup_root_ids_.begin());
     if (node) {
-      DCHECK(node->GetRole() == ax::mojom::Role::kGroup);
+      CHECK(node->GetRole() == ax::mojom::Role::kGroup,
+            base::NotFatalUntil::M163);
       return node;
     }
   }
@@ -470,9 +523,20 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
   // remove this exclusion.
   base::ScopedSafetyChecksExclusion scoped_unsafe;
 
-#if DCHECK_IS_ON()
-  base::AutoReset<bool> auto_reset(&in_on_accessibility_events_, true);
-#endif  // DCHECK_IS_ON()
+  base::WeakPtr<AXTreeManager> alive = GetWeakPtr();
+
+#if BUILDFLAG(IS_WIN)
+  CHECK(!in_on_accessibility_events_)
+      << "Should not re-enter OnAccessiblityEvents()";
+#endif  // BUILDFLAG(IS_WIN)
+#if BUILDFLAG(IS_WIN) || DCHECK_IS_ON()
+  in_on_accessibility_events_ = true;
+  absl::Cleanup reset_in_on_accessibility_events = [this, &alive] {
+    if (alive) {
+      in_on_accessibility_events_ = false;
+    }
+  };
+#endif  // BUILDFLAG(IS_WIN) || DCHECK_IS_ON()
 
   // Update the cached device scale factor.
   if (!use_custom_device_scale_factor_for_testing_)
@@ -497,21 +561,29 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
       CHECK(delegate_) << ax_tree()->error();
       return false;
     }
+    if (!alive) {
+      return true;
+    }
 
     // It's a bug if we got an update containing more nodes than
     // the size of the resulting tree. If Unserialize succeeded that
     // means a node just got repeated or something harmless like that,
     // but it should still be investigated and could be the sign of a
     // performance issue.
-    DCHECK_LE(static_cast<int>(tree_update.nodes.size()), ax_tree()->size());
+    CHECK_LE(static_cast<int>(tree_update.nodes.size()), ax_tree()->size(),
+             base::NotFatalUntil::M163);
     // Every node in the AXTree must also be in BAM's map. However, the BAM map
     // can have extra nodes, specifically extra mac nodes from AXTableInfo.
-    DCHECK_GE(static_cast<int>(id_wrapper_map_.size()), ax_tree()->size());
+    CHECK_GE(static_cast<int>(id_wrapper_map_.size()), ax_tree()->size(),
+             base::NotFatalUntil::M163);
   }
 
-  DCHECK(ax_tree()->root());
+  CHECK(ax_tree()->root(), base::NotFatalUntil::M163);
 
   EnsureParentConnectionIfNotRootManager();
+  if (!alive) {
+    return true;
+  }
 
   if (!CanFireEvents()) {
     // TODO(accessibility) Change AXEventGenerator() to avoid doing any work
@@ -543,18 +615,14 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
     BrowserAccessibilityManager* parent_manager =
         has_parent_id ? BrowserAccessibilityManager::FromID(parent_id)
                       : nullptr;
-    if (IsRootFrameManager()) {
-      CHECK(!has_parent_id)
-          << "The root frame must be parentless, root url = "
-          << GetTreeData().url << "\nSupposed parent = "
-          << (parent_manager ? parent_manager->GetTreeData().url
-                             : "[not in map for parent_tree_id]");
+    if (IsRootFrameManager() && !has_parent_id) {
       CHECK(!connected_to_parent_tree_node_)
-          << "Root manager must not be connected to a parent tree node.";
+          << "A root tree with no parent must not be connected to a parent "
+             "tree node.";
     } else {
       CHECK(parent_manager)
-          << "Non-root trees must have a parent manager to "
-             "reach this code, otherwise CanFireEvents() "
+          << "A tree below the root of the full platform tree must have a "
+             "parent manager to reach this code, otherwise CanFireEvents() "
              "should have returned false, has_parent_id = "
           << has_parent_id << "\nCurrent url = " << GetTreeData().url;
       CHECK(connected_to_parent_tree_node_)
@@ -575,6 +643,9 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
     defer_load_complete_event_ = false;
     FireSourceEvent(ax::mojom::Event::kLoadComplete,
                     GetBrowserAccessibilityRoot(), -1);
+    if (!alive) {
+      return true;
+    }
   }
 
   // Fire any events related to changes to the tree that come from ancestors of
@@ -582,25 +653,43 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
   // aware of changes in the tree which might be relevant to subsequent events
   // on the focused node, such as the focused node being a descendant of a
   // reparented node or a newly-shown dialog box.
-  BrowserAccessibility* focus = GetFocus();
   std::vector<AXEventGenerator::TargetedEvent> deferred_events;
-  for (const auto& targeted_event : event_generator()) {
-    BrowserAccessibility* event_target = GetFromID(targeted_event.node_id);
-    DCHECK(event_target) << "No event target for " << targeted_event.node_id;
+  {
+    // `raw_ptr` mitigates crbug.com/549740754.
+    raw_ptr<BrowserAccessibility> focus = GetFocus();
+    for (const auto& targeted_event : event_generator()) {
+      if (!ShouldFireGeneratedEvent(targeted_event.event_params->event)) {
+        continue;
+      }
 
-    event_target = RetargetBrowserAccessibilityForEvents(
-        event_target, RetargetEventType::RetargetEventTypeGenerated);
-    if (!event_target)
-      continue;  // Drop the event if RetargetForEvents() returns nullptr.
-    if (!event_target->CanFireEvents())
-      continue;
+      BrowserAccessibility* event_target = GetFromID(targeted_event.node_id);
+      DCHECK(event_target) << "No event target for " << targeted_event.node_id;
 
-    // IsDescendantOf() also returns true in the case of equality.
-    if (focus && focus != event_target && focus->IsDescendantOf(event_target)) {
-      FireGeneratedEvent(targeted_event.event_params->event,
-                         event_target->node());
-    } else {
-      deferred_events.push_back(targeted_event);
+      event_target = RetargetBrowserAccessibilityForEvents(
+          event_target, RetargetEventType::RetargetEventTypeGenerated);
+      if (!event_target) {
+        continue;  // Drop the event if RetargetForEvents() returns nullptr.
+      }
+      if (!CanFireGeneratedEventOnTarget(targeted_event.event_params->event,
+                                         event_target)) {
+        continue;
+      }
+
+      // IsDescendantOf() also returns true in the case of equality.
+      if (focus && focus != event_target &&
+          focus->IsDescendantOf(event_target)) {
+        // Clear `focus` before synchronous event dispatch, which may destroy
+        // `this` or the focused node's manager.
+        focus = nullptr;
+        FireGeneratedEvent(targeted_event.event_params->event,
+                           event_target->node());
+        if (!alive) {
+          return true;
+        }
+        focus = GetFocus();
+      } else {
+        deferred_events.push_back(targeted_event);
+      }
     }
   }
 
@@ -609,19 +698,26 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
   // before firing any other events on that node. No focus event will be fired
   // if the window itself isn't focused or if focus hasn't changed.
   //
-  // We need to fire focus events specifically from the root frame manager,
-  // since we need the top document's delegate to check if its view has focus.
-  //
-  // If this manager is disconnected from the top document, then
-  // root_frame_manager will be a null pointer and this code will not be
-  // reached. It's also possible for this manager to be null if it is not
-  // sourced from web content.
-  if (root_frame_manager) {
-    root_frame_manager->FireFocusEventsIfNeeded();
+  // Web content fires focus events from the root frame manager, since the top
+  // document's delegate checks whether the view has focus. Views-sourced
+  // managers are not frame managers, so they fire from this manager.
+  BrowserAccessibilityManager* focus_manager = root_frame_manager;
+  if (delegate_ && !delegate_->AccessibilityIsWebContentSource()) {
+    focus_manager = this;
+  }
+  if (focus_manager) {
+    focus_manager->FireFocusEventsIfNeeded();
+    if (!alive) {
+      return true;
+    }
   }
 
   // Now fire all of the rest of the generated events we previously deferred.
   for (const auto& targeted_event : deferred_events) {
+    if (!ShouldFireGeneratedEvent(targeted_event.event_params->event)) {
+      continue;
+    }
+
     BrowserAccessibility* event_target = GetFromID(targeted_event.node_id);
     DCHECK(event_target) << "No event target for " << targeted_event.node_id;
 
@@ -629,11 +725,16 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
         event_target, RetargetEventType::RetargetEventTypeGenerated);
     if (!event_target)
       continue;  // Drop the event if RetargetForEvents() returns nullptr.
-    if (!event_target->CanFireEvents())
+    if (!CanFireGeneratedEventOnTarget(targeted_event.event_params->event,
+                                       event_target)) {
       continue;
+    }
 
     FireGeneratedEvent(targeted_event.event_params->event,
                        event_target->node());
+    if (!alive) {
+      return true;
+    }
   }
   event_generator().ClearEvents();
 
@@ -661,8 +762,9 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
     }
 
     if (event.event_type == ax::mojom::Event::kLoadComplete) {
-      DCHECK_EQ(event_target, GetBrowserAccessibilityRoot());
-      DCHECK(event_target->IsPlatformDocument());
+      CHECK_EQ(event_target, GetBrowserAccessibilityRoot(),
+               base::NotFatalUntil::M163);
+      CHECK(event_target->IsPlatformDocument(), base::NotFatalUntil::M163);
 
       // Don't fire multiple load-complete events. One may have been added by
       // RenderAccessibilityImpl::SendPendingAccessibilityEvents, and firing
@@ -675,8 +777,9 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
     }
 
     if (event.event_type == ax::mojom::Event::kLoadStart) {
-      DCHECK_EQ(event_target, GetBrowserAccessibilityRoot());
-      DCHECK(event_target->IsPlatformDocument());
+      CHECK_EQ(event_target, GetBrowserAccessibilityRoot(),
+               base::NotFatalUntil::M163);
+      CHECK(event_target->IsPlatformDocument(), base::NotFatalUntil::M163);
       // If we already have a load-complete event, the load-start event is no
       // longer relevant. In addition, some code checks for the presence of
       // the "busy" state when firing a platform load-start event. If the page
@@ -687,6 +790,9 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
     }
 
     FireSourceEvent(event.event_type, retargeted, event.action_request_id);
+    if (!alive) {
+      return true;
+    }
   }
 
   if (received_load_complete_event) {
@@ -694,21 +800,18 @@ bool BrowserAccessibilityManager::OnAccessibilityEvents(
     // the platform independent events have already fired.
     // Some screen readers need a focus event in order to work properly.
     FireFocusEventsIfNeeded();
-
-    // Perform the initial run of language detection.
-    ax_tree()->language_detection_manager->DetectLanguages();
-    ax_tree()->language_detection_manager->LabelLanguages();
-
-    // After initial language detection, enable language detection for future
-    // content updates in order to support dynamic content changes.
-    //
-    // If the LanguageDetectionDynamic feature flag is not enabled then this
-    // is a no-op.
-    ax_tree()->language_detection_manager->RegisterLanguageDetectionObserver();
+    if (!alive) {
+      return true;
+    }
   }
 
-  // Allow derived classes to do event post-processing.
+  // Allow derived classes to do event post-processing. This must run after
+  // all generated and source events so that finalized UIA events (e.g.
+  // Text_TextChanged, TestComplete) are raised in the correct order.
   FinalizeAccessibilityEvents();
+  if (!alive) {
+    return true;
+  }
 
   if (!is_post_load_) {
     for (const AXEvent& event : details.events) {
@@ -840,7 +943,7 @@ void BrowserAccessibilityManager::ActivateFindInPageResult(int request_id) {
   // If an ancestor of this node is a leaf node, or if this node is ignored,
   // fire the notification on that.
   node = node->PlatformGetLowestPlatformAncestor();
-  DCHECK(node);
+  CHECK(node, base::NotFatalUntil::M163);
 
   // The "scrolled to anchor" notification is a great way to get a
   // screen reader to jump directly to a specific location in a document.
@@ -908,8 +1011,10 @@ bool BrowserAccessibilityManager::NativeViewHasFocus() {
 }
 
 BrowserAccessibility* BrowserAccessibilityManager::GetFocus() const {
-  // TODO(crbug.com/40672441): Adjust to make it work with views-sourced
-  // managers as well.
+  if (delegate_ && !delegate_->AccessibilityIsWebContentSource()) {
+    return GetFocusFromThisOrDescendantFrame();
+  }
+
   BrowserAccessibilityManager* root_manager = GetManagerForRootFrame();
   if (!root_manager) {
     // We can't retrieved the globally focused object since we don't have access
@@ -941,9 +1046,13 @@ BrowserAccessibility*
 BrowserAccessibilityManager::GetFocusFromThisOrDescendantFrame() const {
   AXNodeID focus_id = GetTreeData().focus_id;
   BrowserAccessibility* obj = GetFromID(focus_id);
-  // If nothing is focused, then the top document has the focus.
-  if (!obj)
+  // In web content, if nothing is focused, then the top document has the focus.
+  if (!obj) {
+    if (delegate_ && !delegate_->AccessibilityIsWebContentSource()) {
+      return nullptr;
+    }
     return GetBrowserAccessibilityRoot();
+  }
 
   if (obj->HasStringAttribute(ax::mojom::StringAttribute::kChildTreeId)) {
     AXTreeID child_tree_id = AXTreeID::FromString(
@@ -1125,6 +1234,32 @@ void BrowserAccessibilityManager::ShowContextMenu(
   AXPlatform::GetInstance().OnActionFromAssistiveTech();
 }
 
+void BrowserAccessibilityManager::ShowTooltip(
+    const BrowserAccessibility& node) {
+  if (!delegate_) {
+    return;
+  }
+
+  AXActionData action_data;
+  action_data.action = ax::mojom::Action::kShowTooltip;
+  action_data.target_node_id = node.GetId();
+  delegate_->AccessibilityPerformAction(action_data);
+  AXPlatform::GetInstance().OnActionFromAssistiveTech();
+}
+
+void BrowserAccessibilityManager::HideTooltip(
+    const BrowserAccessibility& node) {
+  if (!delegate_) {
+    return;
+  }
+
+  AXActionData action_data;
+  action_data.action = ax::mojom::Action::kHideTooltip;
+  action_data.target_node_id = node.GetId();
+  delegate_->AccessibilityPerformAction(action_data);
+  AXPlatform::GetInstance().OnActionFromAssistiveTech();
+}
+
 void BrowserAccessibilityManager::SignalEndOfTest() {
   if (!delegate_)
     return;
@@ -1159,7 +1294,7 @@ void BrowserAccessibilityManager::Scroll(const BrowserAccessibility& node,
 
 void BrowserAccessibilityManager::ScrollToMakeVisible(
     const BrowserAccessibility& node,
-    gfx::Rect subfocus,
+    std::optional<gfx::Rect> subfocus,
     ax::mojom::ScrollAlignment horizontal_scroll_alignment,
     ax::mojom::ScrollAlignment vertical_scroll_alignment,
     ax::mojom::ScrollBehavior scroll_behavior) {
@@ -1247,12 +1382,80 @@ void BrowserAccessibilityManager::SetSelection(
   if (!delegate_ || range.IsNull())
     return;
 
+  // TODO(crbug.com/527726308): Add position types and affinity to AXActionData
+  // and pass them to blink to avoid ambiguity.
   AXActionData action_data;
   action_data.anchor_node_id = range.anchor()->anchor_id();
-  action_data.anchor_offset = range.anchor()->text_offset();
+  action_data.anchor_offset = range.anchor()->IsTextPosition()
+                                  ? range.anchor()->text_offset()
+                                  : range.anchor()->child_index();
   action_data.focus_node_id = range.focus()->anchor_id();
-  action_data.focus_offset = range.focus()->text_offset();
+  action_data.focus_offset = range.focus()->IsTextPosition()
+                                 ? range.focus()->text_offset()
+                                 : range.focus()->child_index();
   action_data.action = ax::mojom::Action::kSetSelection;
+  delegate_->AccessibilityPerformAction(action_data);
+  AXPlatform::GetInstance().OnActionFromAssistiveTech();
+}
+
+void BrowserAccessibilityManager::ReplaceRanges(
+    const BrowserAccessibility& node,
+    const std::vector<BrowserAccessibility::AXRange>& ranges,
+    const std::vector<std::string>& replacement_strings) {
+  if (!delegate_) {
+    return;
+  }
+
+  size_t size = ranges.size();
+  if (!size || size != replacement_strings.size()) {
+    return;
+  }
+
+  std::vector<std::string> filtered_replacement_strings;
+  std::vector<int32_t> start_anchor_ids;
+  std::vector<int32_t> start_offsets;
+  std::vector<int32_t> end_anchor_ids;
+  std::vector<int32_t> end_offsets;
+
+  filtered_replacement_strings.reserve(size);
+  start_anchor_ids.reserve(size);
+  start_offsets.reserve(size);
+  end_anchor_ids.reserve(size);
+  end_offsets.reserve(size);
+
+  for (size_t i = 0; i < ranges.size(); ++i) {
+    if (!ranges[i].anchor() || !ranges[i].focus()) {
+      continue;
+    }
+
+    auto anchor = ranges[i].anchor()->AsLeafTextPosition();
+    auto focus = ranges[i].focus()->AsLeafTextPosition();
+    if (!anchor->IsValid() || !focus->IsValid()) {
+      continue;
+    }
+
+    filtered_replacement_strings.push_back(replacement_strings[i]);
+    start_anchor_ids.push_back(anchor->anchor_id());
+    start_offsets.push_back(anchor->text_offset());
+    end_anchor_ids.push_back(focus->anchor_id());
+    end_offsets.push_back(focus->text_offset());
+  }
+
+  AXActionData action_data;
+  action_data.target_node_id = node.GetId();
+  action_data.AddStringListAttribute(
+      ax::mojom::StringListAttribute::kTextOperationReplacementStrings,
+      filtered_replacement_strings);
+  action_data.AddIntListAttribute(
+      ax::mojom::IntListAttribute::kTextOperationStartAnchorIds,
+      start_anchor_ids);
+  action_data.AddIntListAttribute(
+      ax::mojom::IntListAttribute::kTextOperationStartOffsets, start_offsets);
+  action_data.AddIntListAttribute(
+      ax::mojom::IntListAttribute::kTextOperationEndAnchorIds, end_anchor_ids);
+  action_data.AddIntListAttribute(
+      ax::mojom::IntListAttribute::kTextOperationEndOffsets, end_offsets);
+  action_data.action = ax::mojom::Action::kReplaceRanges;
   delegate_->AccessibilityPerformAction(action_data);
   AXPlatform::GetInstance().OnActionFromAssistiveTech();
 }
@@ -1327,7 +1530,7 @@ void BrowserAccessibilityManager::HitTest(const gfx::Point& frame_point,
 
 gfx::Rect BrowserAccessibilityManager::GetViewBoundsInScreenCoordinates()
     const {
-  AXPlatformTreeManagerDelegate* delegate = GetDelegateFromRootManager();
+  AXPlatformTreeManagerDelegate* delegate = GetDelegateForNativeView();
   if (delegate) {
     gfx::Rect bounds = delegate->AccessibilityGetViewBounds();
 
@@ -1441,7 +1644,8 @@ bool BrowserAccessibilityManager::FindIndicesInCommonParent(
     BrowserAccessibility** common_parent,
     size_t* child_index1,
     size_t* child_index2) {
-  DCHECK(common_parent && child_index1 && child_index2);
+  CHECK(common_parent && child_index1 && child_index2,
+        base::NotFatalUntil::M163);
   auto* ancestor1 = const_cast<BrowserAccessibility*>(&object1);
   auto* ancestor2 = const_cast<BrowserAccessibility*>(&object2);
   do {
@@ -1504,11 +1708,12 @@ BrowserAccessibilityManager::FindTextOnlyObjectsInRange(
       return text_only_objects;
     }
 
-    DCHECK(common_parent);
+    CHECK(common_parent, base::NotFatalUntil::M163);
     // If the child indices are equal, one object is a descendant of the other.
-    DCHECK(child_index1 != child_index2 ||
-           start_object.IsDescendantOf(&end_object) ||
-           end_object.IsDescendantOf(&start_object));
+    CHECK(child_index1 != child_index2 ||
+              start_object.IsDescendantOf(&end_object) ||
+              end_object.IsDescendantOf(&start_object),
+          base::NotFatalUntil::M163);
   }
 
   const BrowserAccessibility* start_text_object = nullptr;
@@ -1566,17 +1771,15 @@ std::u16string BrowserAccessibilityManager::GetTextForRange(
     int start_offset,
     const BrowserAccessibility& end_object,
     int end_offset) {
-  DCHECK_GE(start_offset, 0);
-  DCHECK_GE(end_offset, 0);
+  CHECK_GE(start_offset, 0, base::NotFatalUntil::M163);
+  CHECK_GE(end_offset, 0, base::NotFatalUntil::M163);
 
   if (&start_object == &end_object && start_object.IsAtomicTextField()) {
     if (start_offset > end_offset)
       std::swap(start_offset, end_offset);
 
-    if (start_offset >=
-            static_cast<int>(start_object.GetTextContentLengthUTF16()) ||
-        end_offset >
-            static_cast<int>(start_object.GetTextContentLengthUTF16())) {
+    const int start_text_length = start_object.GetTextContentLengthUTF16();
+    if (start_offset >= start_text_length || end_offset > start_text_length) {
       return std::u16string();
     }
 
@@ -1595,14 +1798,12 @@ std::u16string BrowserAccessibilityManager::GetTextForRange(
       std::swap(start_offset, end_offset);
 
     const BrowserAccessibility* text_object = text_only_objects[0];
-    if (start_offset <
-            static_cast<int>(text_object->GetTextContentLengthUTF16()) &&
-        end_offset <=
-            static_cast<int>(text_object->GetTextContentLengthUTF16())) {
-      return text_object->GetTextContentUTF16().substr(
-          start_offset, end_offset - start_offset);
+    const std::u16string text = text_object->GetTextContentUTF16();
+    const int text_length = static_cast<int>(text.length());
+    if (start_offset < text_length && end_offset <= text_length) {
+      return text.substr(start_offset, end_offset - start_offset);
     }
-    return text_object->GetTextContentUTF16();
+    return text;
   }
 
   std::u16string text;
@@ -1614,11 +1815,11 @@ std::u16string BrowserAccessibilityManager::GetTextForRange(
   if (!first_object || first_object != start_text_object)
     std::swap(start_offset, end_offset);
 
-  if (start_offset <
-      static_cast<int>(start_text_object->GetTextContentUTF16().length())) {
-    text += start_text_object->GetTextContentUTF16().substr(start_offset);
+  const std::u16string start_text = start_text_object->GetTextContentUTF16();
+  if (start_offset < static_cast<int>(start_text.length())) {
+    text += start_text.substr(start_offset);
   } else {
-    text += start_text_object->GetTextContentUTF16();
+    text += start_text;
   }
 
   for (size_t i = 1; i < text_only_objects.size() - 1; ++i) {
@@ -1626,11 +1827,11 @@ std::u16string BrowserAccessibilityManager::GetTextForRange(
   }
 
   const BrowserAccessibility* end_text_object = text_only_objects.back();
-  if (end_offset <=
-      static_cast<int>(end_text_object->GetTextContentLengthUTF16())) {
-    text += end_text_object->GetTextContentUTF16().substr(0, end_offset);
+  const std::u16string end_text = end_text_object->GetTextContentUTF16();
+  if (end_offset <= static_cast<int>(end_text.length())) {
+    text += end_text.substr(0, end_offset);
   } else {
-    text += end_text_object->GetTextContentUTF16();
+    text += end_text;
   }
 
   return text;
@@ -1642,17 +1843,15 @@ gfx::Rect BrowserAccessibilityManager::GetRootFrameInnerTextRangeBoundsRect(
     int start_offset,
     const BrowserAccessibility& end_object,
     int end_offset) {
-  DCHECK_GE(start_offset, 0);
-  DCHECK_GE(end_offset, 0);
+  CHECK_GE(start_offset, 0, base::NotFatalUntil::M163);
+  CHECK_GE(end_offset, 0, base::NotFatalUntil::M163);
 
   if (&start_object == &end_object && start_object.IsAtomicTextField()) {
     if (start_offset > end_offset)
       std::swap(start_offset, end_offset);
 
-    if (start_offset >=
-            static_cast<int>(start_object.GetTextContentLengthUTF16()) ||
-        end_offset >
-            static_cast<int>(start_object.GetTextContentLengthUTF16())) {
+    const int start_text_length = start_object.GetTextContentLengthUTF16();
+    if (start_offset >= start_text_length || end_offset > start_text_length) {
       return gfx::Rect();
     }
 
@@ -1702,12 +1901,15 @@ gfx::Rect BrowserAccessibilityManager::GetRootFrameInnerTextRangeBoundsRect(
 }
 
 void BrowserAccessibilityManager::OnNodeCreated(AXTree* tree, AXNode* node) {
-  DCHECK(node);
-  DCHECK(node->IsDataValid());
+  CHECK(node, base::NotFatalUntil::M163);
+  CHECK(node->IsDataValid(), base::NotFatalUntil::M163);
   DCHECK(tree->GetFromId(node->id()) || node->IsGenerated())
       << "Node must be in AXTree's map, unless it's an ExtraMacNode.";
 
-  id_wrapper_map_[node->id()] = CreateBrowserAccessibility(node);
+  auto [iter, inserted] = id_wrapper_map_.try_emplace(node->id(), nullptr);
+  CHECK(inserted) << "Attempted to overwrite existing wrapper for node ID: "
+                  << node->id();
+  iter->second = CreateBrowserAccessibility(node);
 
   if (node->HasIntAttribute(ax::mojom::IntAttribute::kPopupForId)) {
     popup_root_ids_.insert(node->id());
@@ -1791,7 +1993,7 @@ BrowserAccessibilityManager::GetManagerForRootFrame() const {
     return const_cast<BrowserAccessibilityManager*>(this);
 
   BrowserAccessibilityManager* parent_manager =
-      static_cast<BrowserAccessibilityManager*>(GetParentManager());
+      FromAXTreeManager(GetParentManager());
   if (!parent_manager) {
     // This can occur when the child frame has an embedding token, but the
     // parent element (e.g. <iframe>) does not yet know about the child.
@@ -1815,8 +2017,12 @@ AXTreeManager* BrowserAccessibilityManager::GetParentManager() const {
   if (!parent)
     return nullptr;
 
-  if (delegate_ && delegate_->AccessibilityIsWebContentSource()) {
-    DCHECK(!IsRootFrameManager());
+  BrowserAccessibilityManager* parent_platform_manager =
+      BrowserAccessibilityManager::FromID(parent->GetTreeID());
+  if (delegate_ && delegate_->AccessibilityIsWebContentSource() &&
+      parent_platform_manager &&
+      parent_platform_manager->IsWebContentSource()) {
+    CHECK(!IsRootFrameManager(), base::NotFatalUntil::M163);
   }
 
   // TODO(crbug.com/40672441): Investigate whether a child WidgetAXManager can
@@ -1832,15 +2038,40 @@ BrowserAccessibilityManager::GetDelegateFromRootManager() const {
   return nullptr;
 }
 
+AXPlatformTreeManagerDelegate*
+BrowserAccessibilityManager::GetDelegateForNativeView() const {
+  if (delegate_ && !delegate_->AccessibilityIsWebContentSource()) {
+    return delegate_.get();
+  }
+  return GetDelegateFromRootManager();
+}
+
 bool BrowserAccessibilityManager::IsRootFrameManager() const {
   // delegate_ can be null in unit tests.
-  if (!delegate_)
+  if (!delegate_) {
     return GetTreeData().parent_tree_id == AXTreeIDUnknown();
+  }
+
+  if (!delegate_->AccessibilityIsWebContentSource()) {
+    return false;
+  }
 
   bool is_root_tree = delegate_->AccessibilityIsRootFrame();
-  DCHECK(!is_root_tree || GetParentTreeID() == AXTreeIDUnknown())
-      << "Root tree has parent tree id of: " << GetParentTreeID();
+
+  if (is_root_tree && GetParentTreeID() != AXTreeIDUnknown()) {
+    BrowserAccessibilityManager* parent_manager =
+        BrowserAccessibilityManager::FromID(GetParentTreeID());
+    CHECK(parent_manager, base::NotFatalUntil::M163);
+    // TODO(crbug.com/585393827): CHECK-exclusion: Convert to a CHECK once we
+    // are confident it won't be triggered.
+    DCHECK(!parent_manager->IsWebContentSource());
+  }
   return is_root_tree;
+}
+
+bool BrowserAccessibilityManager::IsWebContentSource() const {
+  // delegate_ can be null in unit tests.
+  return !delegate_ || delegate_->AccessibilityIsWebContentSource();
 }
 
 AXTreeUpdate BrowserAccessibilityManager::SnapshotAXTreeForTesting() {
@@ -1922,7 +2153,14 @@ BrowserAccessibility* BrowserAccessibilityManager::ApproximateHitTest(
 }
 
 void BrowserAccessibilityManager::DetachFromParentManager() {
-  connected_to_parent_tree_node_ = false;
+  if (!std::exchange(connected_to_parent_tree_node_, false)) {
+    return;
+  }
+  // Notify the parent to invalidate its hypertext cache before disconnecting,
+  // otherwise stale hyperlink IDs can cause type confusion after reassignment.
+  if (AXNode* parent = GetParentNodeFromParentTree()) {
+    UpdateAttributesOnParent(parent);
+  }
 }
 
 void BrowserAccessibilityManager::BuildAXTreeHitTestCache() {
@@ -1950,7 +2188,7 @@ void BrowserAccessibilityManager::BuildAXTreeHitTestCacheInternal(
   // assume the object that occurs later in the tree is on top of one that comes
   // before it.
   auto range = node->PlatformChildren();
-  for (const auto& child : base::Reversed(range)) {
+  for (const auto& child : std::views::reverse(range)) {
     // Skip table columns because cells are only contained in rows,
     // not columns.
     if (child.GetRole() == ax::mojom::Role::kColumn)
@@ -1966,7 +2204,7 @@ BrowserAccessibility* BrowserAccessibilityManager::AXTreeHitTest(
     const gfx::Point& blink_screen_point) const {
   // TODO(crbug.com/40211255): assert that this gets called on a valid node.
   // This should usually be the root node except for Paint Preview.
-  DCHECK(cached_node_rtree_);
+  CHECK(cached_node_rtree_, base::NotFatalUntil::M163);
 
   std::vector<AXNodeID> results;
   std::vector<gfx::Rect> rects;
@@ -2014,11 +2252,11 @@ void BrowserAccessibilityManager::CollectChangedNodesAndParentsForAtomicUpdate(
   // plus some parents.
   for (const auto& change : changes) {
     const AXNode* changed_node = change.node;
-    DCHECK(changed_node);
+    CHECK(changed_node, base::NotFatalUntil::M163);
 
     if (!changed_node->IsIgnored()) {
       BrowserAccessibility* obj = GetFromAXNode(changed_node);
-      if (obj) {
+      if (obj && obj->GetAXPlatformNode()) {
         nodes_needing_update->insert(obj->GetAXPlatformNode());
       }
     }
@@ -2034,7 +2272,7 @@ void BrowserAccessibilityManager::CollectChangedNodesAndParentsForAtomicUpdate(
     // each embedded object character offset.
     if (changed_node->data().role != ax::mojom::Role::kInlineTextBox) {
       BrowserAccessibility* parent_obj = GetFromAXNode(parent);
-      if (parent_obj) {
+      if (parent_obj && parent_obj->GetAXPlatformNode()) {
         nodes_needing_update->insert(parent_obj->GetAXPlatformNode());
       }
     }
@@ -2049,8 +2287,9 @@ void BrowserAccessibilityManager::CollectChangedNodesAndParentsForAtomicUpdate(
     }
 
     BrowserAccessibility* editable_root_obj = GetFromAXNode(editable_root);
-    if (editable_root_obj)
+    if (editable_root_obj && editable_root_obj->GetAXPlatformNode()) {
       nodes_needing_update->insert(editable_root_obj->GetAXPlatformNode());
+    }
   }
 }
 

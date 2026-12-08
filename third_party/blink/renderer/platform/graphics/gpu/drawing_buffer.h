@@ -39,15 +39,18 @@
 #include "base/containers/span.h"
 #include "base/functional/function_ref.h"
 #include "base/memory/raw_ptr.h"
+#include "base/trace_event/memory_dump_provider.h"
 #include "cc/layers/texture_layer_client.h"
 #include "components/viz/common/resources/shared_image_format.h"
 #include "gpu/GLES2/gl2extchromium.h"
 #include "gpu/command_buffer/client/client_shared_image.h"
 #include "gpu/command_buffer/client/gles2_interface.h"
 #include "gpu/command_buffer/client/raster_interface.h"
+#include "gpu/command_buffer/client/shared_image_pool.h"
 #include "gpu/command_buffer/common/mailbox.h"
 #include "gpu/command_buffer/common/sync_token.h"
 #include "gpu/config/gpu_feature_info.h"
+#include "third_party/angle/include/GLES2/gl2.h"
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/public/platform/web_graphics_context_3d_provider.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/webgl_image_conversion.h"
@@ -60,7 +63,6 @@
 #include "third_party/blink/renderer/platform/wtf/ref_counted.h"
 #include "third_party/blink/renderer/platform/wtf/thread_safe_ref_counted.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
-#include "third_party/khronos/GLES2/gl2.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/gfx/color_space.h"
 #include "ui/gfx/geometry/size.h"
@@ -69,7 +71,7 @@
 namespace cc {
 class Layer;
 class TextureLayer;
-}
+}  // namespace cc
 
 namespace gpu {
 namespace gles2 {
@@ -78,8 +80,7 @@ class GLES2Interface;
 }  // namespace gpu
 
 namespace blink {
-class CanvasResource;
-class ExternalCanvasResource;
+class ExportedCanvasResource;
 class Extensions3DUtil;
 class StaticBitmapImage;
 class WebGraphicsContext3DProvider;
@@ -96,6 +97,7 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
     // Returns true if the DrawingBuffer is currently bound for draw.
     virtual bool DrawingBufferClientIsBoundForDraw() = 0;
     virtual void DrawingBufferClientRestoreScissorTest() = 0;
+    virtual void DrawingBufferClientRestoreRasterizerDiscard() = 0;
     // Interrupt and restore pixel local storage, if it was active.
     virtual void DrawingBufferClientInterruptPixelLocalStorage() = 0;
     virtual void DrawingBufferClientRestorePixelLocalStorage() = 0;
@@ -126,11 +128,6 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
     kDiscard,
   };
 
-  enum ChromiumImageUsage {
-    kAllowChromiumImage,
-    kDisallowChromiumImage,
-  };
-
   static scoped_refptr<DrawingBuffer> Create(
       std::unique_ptr<WebGraphicsContext3DProvider>,
       const Platform::WebGLContextInfo&,
@@ -144,8 +141,8 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
       bool desynchronized,
       PreserveDrawingBuffer,
       Platform::WebGLContextType,
-      ChromiumImageUsage,
       PredefinedColorSpace,
+      gfx::HDRMetadata,
       gl::GpuPreference);
 
   DrawingBuffer(const DrawingBuffer&) = delete;
@@ -156,7 +153,8 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
   void BeginDestruction();
 
   // Issues a glClear() on all framebuffers associated with this DrawingBuffer.
-  void ClearFramebuffers(GLbitfield clear_mask);
+  // Returns false for failure (context loss).
+  [[nodiscard]] bool ClearFramebuffers(GLbitfield clear_mask);
 
   // Indicates whether the DrawingBuffer internally allocated a packed
   // depth-stencil renderbuffer in the situation where the end user only asked
@@ -191,10 +189,16 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
   // Set the color space of the default draw buffer. This will destroy the
   // contents of the drawing buffer.
   void SetColorSpace(PredefinedColorSpace color_space);
+  void SetHdrMetadata(const gfx::HDRMetadata& hdr_metadata);
 
-  // Bind the default framebuffer to |target|. |target| must be
+  // Bind the default framebuffer to `target`. `target` must be
   // GL_FRAMEBUFFER, GL_READ_FRAMEBUFFER, or GL_DRAW_FRAMEBUFFER.
-  void Bind(GLenum target);
+  // Returns false if discarded buffers could not be reallocated (in which case
+  // context loss is forced).
+  bool Bind(GLenum target);
+  // Restore the default framebuffer binding to `target` in the GL context
+  // without ensuring/reallocating discarded buffers.
+  void RestoreDefaultFramebufferBinding(GLenum target = GL_FRAMEBUFFER);
   gfx::Size Size() const { return size_; }
   GLenum StorageFormat() const;
 
@@ -216,12 +220,15 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
   // Returns false if the contents had previously been marked as changed and
   // have not yet been resolved.
   bool MarkContentsChanged();
+  // Restore buffers if they have been discarded. Returns false if reallocation
+  // failed (in which case context loss is forced).
+  [[nodiscard]] bool EnsureBuffers();
 
   void SetBufferClearNeeded(bool);
+  void RequireExplicitBufferClear();
   bool BufferClearNeeded() const;
 
   void SetIsInHiddenPage(bool);
-  void SetHdrMetadata(const gfx::HDRMetadata& hdr_metadata);
 
   // Whether the target for draw operations has format GL_RGBA, but is
   // emulating format GL_RGB. When the target's storage is first
@@ -238,6 +245,8 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
   // operations.
   void SetDrawBuffer(GLenum draw_buffer);
 
+  // Returns the compositing layer for this buffer, or nullptr once
+  // BeginDestruction() has started.
   cc::Layer* CcLayer();
 
   gpu::gles2::GLES2Interface* ContextGL();
@@ -289,8 +298,6 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
       gpu::raster::RasterInterface*,
       const scoped_refptr<gpu::ClientSharedImage>& dst_shared_image,
       const gpu::SyncToken& dst_sync_token,
-      const gfx::Point& dst_texture_offset,
-      const gfx::Rect& src_sub_rectangle,
       SourceDrawingBuffer src_buffer);
 
   bool CopyToVideoFrame(
@@ -300,6 +307,9 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
       WebGraphicsContext3DVideoFramePool::FrameReadyCallback callback);
 
   base::ByteSize EstimatedSizeInBytes() const;
+  void OnMemoryDump(base::trace_event::ProcessMemoryDump* pmd,
+                    const std::string& dump_base_name,
+                    const base::trace_event::MemoryDumpArgs& args) const;
   int SampleCount() const { return sample_count_; }
   bool ExplicitResolveOfMultisampleData() const {
     return anti_aliasing_mode_ == kAntialiasingModeMSAAExplicitResolve;
@@ -315,15 +325,14 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
   // latency (e.g., to the display compositor).
   bool SupportsNoCopyExportForLowLatency();
 
-  // Keep track of low latency buffer status.
-  bool low_latency_enabled() const { return low_latency_enabled_; }
-  void set_low_latency_enabled(bool low_latency_enabled) {
-    low_latency_enabled_ = low_latency_enabled;
+  scoped_refptr<ExportedCanvasResource> ExportCanvasResource();
+
+  scoped_refptr<ExportedCanvasResource> ExportLowLatencyCanvasResource();
+  scoped_refptr<StaticBitmapImage> ExportLowLatencyBitmap();
+
+  bool IsWebGL2() const {
+    return webgl_version_ == Platform::WebGLContextType::kWebGL2ContextType;
   }
-
-  scoped_refptr<CanvasResource> ExportCanvasResource();
-
-  scoped_refptr<ExternalCanvasResource> ExportLowLatencyCanvasResource();
 
   static const size_t kDefaultColorBufferCacheLimit;
 
@@ -341,42 +350,34 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
                 Platform::WebGLContextType,
                 bool wants_depth,
                 bool wants_stencil,
-                ChromiumImageUsage,
                 PredefinedColorSpace,
+                gfx::HDRMetadata,
                 gl::GpuPreference);
 
   bool Initialize(const gfx::Size&, bool use_multisampling);
 
   void SetSharedImageInterfaceProviderForSoftwareRenderingTest(
       std::unique_ptr<WebGraphicsSharedImageInterfaceProvider> sii_provider);
+  bool HasBackColorBufferForTesting() const { return !!back_color_buffer_; }
+  bool HasMultisampleRenderbufferForTesting() const {
+    return !!multisample_renderbuffer_;
+  }
+  bool HasDepthStencilBufferForTesting() const {
+    return !!depth_stencil_buffer_;
+  }
 
-  struct SoftwareResource {
-    SoftwareResource(
-        scoped_refptr<gpu::ClientSharedImage> shared_image,
-        gpu::SyncToken sync_token,
-        base::WeakPtr<blink::WebGraphicsSharedImageInterfaceProvider>
-            sii_provider)
-        : shared_image(std::move(shared_image)),
-          sync_token(std::move(sync_token)),
-          sii_provider(sii_provider) {}
-    SoftwareResource() = default;
-
-    // Explicitly move-only.
-    SoftwareResource(SoftwareResource&&) = default;
-    SoftwareResource& operator=(SoftwareResource&&) = default;
-
-    scoped_refptr<gpu::ClientSharedImage> shared_image;
-    gpu::SyncToken sync_token;
-    base::WeakPtr<blink::WebGraphicsSharedImageInterfaceProvider> sii_provider;
-  };
-  // Resources that were released by the compositor and can be used again by
-  // this DrawingBuffer.
-  Vector<SoftwareResource> recycled_software_resources_;
+  int RecycledSoftwareResourceCountForTesting() const {
+    return software_resource_pool_
+               ? static_cast<int>(
+                     software_resource_pool_->GetPoolSizeForTesting())
+               : 0;
+  }
 
  private:
-  friend class ScopedRGBEmulationForBlitFramebuffer;
   friend class ScopedStateRestorer;
   friend class ColorBuffer;
+
+  gpu::ImageInfo CreateImageInfo(const gfx::Size& size);
 
   // This structure should wrap all public entrypoints that may modify GL state.
   // It will restore all state when it drops out of scope.
@@ -413,13 +414,15 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
     bool pixel_pack_buffer_binding_dirty_ = false;
   };
 
-  struct ColorBuffer : public ThreadSafeRefCounted<ColorBuffer> {
-    ColorBuffer(base::WeakPtr<DrawingBuffer> drawing_buffer,
-                scoped_refptr<gpu::ClientSharedImage> shared_image,
-                std::unique_ptr<gpu::SharedImageTexture> shared_image_texture);
+  struct ColorBuffer : public gpu::ClientImage {
+    explicit ColorBuffer(scoped_refptr<gpu::ClientSharedImage> shared_image);
     ColorBuffer(const ColorBuffer&) = delete;
     ColorBuffer& operator=(const ColorBuffer&) = delete;
 
+    void Initialize(base::WeakPtr<DrawingBuffer> owner,
+                    gpu::gles2::GLES2Interface* gl);
+
+    bool IsInitialized() const { return is_initialized_; }
     GLuint texture_id() { return scoped_shared_image_access_->texture_id(); }
     void BeginAccess(const gpu::SyncToken& sync_token, bool readonly);
     gpu::SyncToken EndAccess();
@@ -441,13 +444,10 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
     // The sync token for when this buffer was sent to the compositor.
     gpu::SyncToken produce_sync_token;
 
-    // The sync token for when this buffer was received back from the
-    // compositor.
-    gpu::SyncToken receive_sync_token;
-
    private:
-    friend class ThreadSafeRefCounted<ColorBuffer>;
-    ~ColorBuffer();
+    ~ColorBuffer() override;
+
+    bool is_initialized_ = false;
 
     std::unique_ptr<gpu::SharedImageTexture> shared_image_texture_;
     std::unique_ptr<gpu::SharedImageTexture::ScopedAccess>
@@ -469,9 +469,17 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
   // Clears out newly-allocated framebuffers (really, renderbuffers / textures).
   void ClearNewlyAllocatedFramebuffers(ClearOption clear_option);
 
+  // These two functions are meant to discard buffers when possible upon
+  // entering the background.
+  void DiscardBackBuffer();
+  void DiscardMSAADepthStencilBuffers();
+
+  [[nodiscard]] bool EnsureBackColorBuffer();
+  [[nodiscard]] bool EnsureMSAADepthStencilBuffers();
+
   // The same as clearFramebuffers(), but leaves GL state dirty.
-  void ClearFramebuffersInternal(GLbitfield clear_mask,
-                                 ClearOption clear_option);
+  [[nodiscard]] bool ClearFramebuffersInternal(GLbitfield clear_mask,
+                                               ClearOption clear_option);
 
   // The same as reset(), but leaves GL state dirty.
   bool ResizeFramebufferInternal(GLenum requested_format,
@@ -493,7 +501,7 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
   };
 
   // Resolves m_multisampleFBO into m_fbo, if multisampling.
-  void ResolveIfNeeded(DiscardBehavior discardBehavior);
+  void ResolveIfNeeded(DiscardBehavior discard_behavior);
 
   enum CheckForDestructionResult {
     kDestroyedOrLost,
@@ -508,7 +516,7 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
   // If all of the above checks pass, resolves the multisampled
   // renderbuffer if needed.
   CheckForDestructionResult CheckForDestructionAndChangeAndResolveIfNeeded(
-      DiscardBehavior discardBehavior);
+      DiscardBehavior discard_behavior);
 
   // Exports a SharedImage holding the backbuffer's contents for external
   // usage:
@@ -534,7 +542,8 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
                                        const gpu::SyncToken&,
                                        bool lost_resource);
   void MailboxReleasedGpu(scoped_refptr<ColorBuffer>, bool lost_resource);
-  void MailboxReleasedSoftware(SoftwareResource,
+  void MailboxReleasedSoftware(base::WeakPtr<gpu::SharedImagePool<>>,
+                               scoped_refptr<gpu::ClientImage>,
                                const gpu::SyncToken&,
                                bool lost_resource);
 
@@ -547,14 +556,11 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
 
   void ClearCcLayer();
 
-  SoftwareResource CreateOrRecycleSoftwareResource();
+  scoped_refptr<gpu::ClientImage> CreateOrRecycleSoftwareResource();
 
   // Updates the current size of the buffer, ensuring that
   // s_currentResourceUsePixels is updated.
   void SetSize(const gfx::Size&);
-
-  // Read the content of the FrameBuffer into the bitmap.
-  void ReadFramebufferIntoBitmapPixels(uint8_t* pixels);
 
   // Helper function which does a readback from the currently-bound
   // framebuffer into a buffer of a certain size with 4-byte pixels.
@@ -563,11 +569,6 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
                            SkAlphaType destination_alpha_type,
                            GrSurfaceOrigin destination_origin,
                            SourceDrawingBuffer source_buffer);
-
-  // If RGB emulation is required, then the CHROMIUM image's alpha channel
-  // must be immediately cleared after it is bound to a texture. Nothing
-  // should be allowed to change the alpha channel after this.
-  void ClearChromiumImageAlpha(const ColorBuffer&);
 
   // Tries to create a CHROMIUM_image backed texture if
   // SharedGpuContext::WebGLImageChromiumEnabled() is true. On failure,
@@ -590,14 +591,10 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
   // Whether the WebGL client wants a depth or stencil buffer.
   bool WantDepthOrStencil();
 
-  // Helpers to ensure correct behavior of BlitFramebuffer when using
-  // an emulated RGB CHROMIUM_image back buffer.
-  bool SetupRGBEmulationForBlitFramebuffer(bool is_user_draw_framebuffer_bound);
-  void CleanupRGBEmulationForBlitFramebuffer();
-
   // Reallocate Multisampled renderbuffer, used by explicit resolve when resize
   // and GPU switch
   bool ReallocateMultisampleRenderbuffer(const gfx::Size&);
+  void ReallocateDepthStencilRenderbuffer(const gfx::Size&);
 
   WebGraphicsSharedImageInterfaceProvider*
   GetSharedImageInterfaceProviderForBitmap();
@@ -627,8 +624,7 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
       viz::SinglePlaneFormat::kRGBA_8888;
 
   Platform::WebGLContextInfo context_info_;
-  const bool using_swap_chain_;
-  bool low_latency_enabled_ = false;
+  bool can_use_low_latency_ = false;
   bool has_implicit_stencil_buffer_ = false;
 
   // The current state restorer, which is used to track state dirtying. It is an
@@ -668,6 +664,10 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
   // buffer.
   bool contents_changed_ = true;
 
+  // Whether the back buffer has been discarded. Used to make sure that it's
+  // been properly recreated.
+  bool back_buffer_discarded_ = false;
+
   // True if resolveIfNeeded() has been called since the last time
   // markContentsChanged() had been called.
   bool contents_change_resolved_ = false;
@@ -680,6 +680,7 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
 
   // The color space of this buffer.
   gfx::ColorSpace color_space_;
+  gfx::HDRMetadata hdr_metadata_;
 
   AntialiasingMode anti_aliasing_mode_ = kAntialiasingModeNone;
 
@@ -687,10 +688,11 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
   int sample_count_ = 0;
   int eqaa_storage_sample_count_ = 0;
   bool destruction_in_progress_ = false;
+  // Context loss is asynchronous, this is true when the context is lost, but
+  // its async task hasn't executed yet.
+  bool context_loss_pending_ = false;
   bool is_hidden_ = false;
   bool has_eqaa_support = false;
-
-  gfx::HDRMetadata hdr_metadata_;
 
   GLenum draw_buffer_ = GL_COLOR_ATTACHMENT0;
 
@@ -698,20 +700,20 @@ class PLATFORM_EXPORT DrawingBuffer : public cc::TextureLayerClient,
 
   // Mailboxes that were released by the compositor can be used again by this
   // DrawingBuffer.
-  Deque<scoped_refptr<ColorBuffer>> recycled_color_buffer_queue_;
+  std::unique_ptr<gpu::SharedImagePool<ColorBuffer>> color_buffer_pool_;
   base::flat_set<scoped_refptr<ColorBuffer>> exported_color_buffers_;
 
-  // Allows the client to override the WebGLImageChromiumEnabled() codepath
-  // being taken.
-  ChromiumImageUsage chromium_image_usage_;
+  // Software resources that were released by the compositor and can be used
+  // again by this DrawingBuffer.
+  std::unique_ptr<gpu::SharedImagePool<>> software_resource_pool_;
 
   bool opengl_flip_y_extension_;
 
-  const gl::GpuPreference initial_gpu_;
-  gl::GpuPreference current_active_gpu_;
+  const gl::GpuPreference requested_gpu_;
 
   std::unique_ptr<WebGraphicsSharedImageInterfaceProvider>
       shared_image_interface_provider_for_bitmap_test_;
+  base::WeakPtr<WebGraphicsSharedImageInterfaceProvider> software_sii_provider_;
 
   base::WeakPtrFactory<DrawingBuffer> weak_factory_;
 };

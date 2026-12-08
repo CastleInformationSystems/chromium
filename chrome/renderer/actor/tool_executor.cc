@@ -16,10 +16,11 @@
 #include "base/time/time.h"
 #include "chrome/common/actor.mojom.h"
 #include "chrome/common/actor/action_result.h"
-#include "chrome/common/actor/journal_details_builder.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/renderer/actor/click_tool.h"
 #include "chrome/renderer/actor/drag_and_release_tool.h"
+#include "chrome/renderer/actor/execute_js_tool.h"
+#include "chrome/renderer/actor/execute_js_v8_utils.h"
 #include "chrome/renderer/actor/journal.h"
 #include "chrome/renderer/actor/mouse_move_tool.h"
 #include "chrome/renderer/actor/no_op_tool.h"
@@ -28,7 +29,10 @@
 #include "chrome/renderer/actor/select_tool.h"
 #include "chrome/renderer/actor/tool_utils.h"
 #include "chrome/renderer/actor/type_tool.h"
+#include "components/actor/core/journal_details_builder.h"
+#include "components/actor/public/mojom/actor_types.mojom.h"
 #include "content/public/renderer/render_frame.h"
+#include "third_party/blink/public/platform/scheduler/web_agent_group_scheduler.h"
 #include "third_party/blink/public/web/web_local_frame.h"
 #include "third_party/blink/public/web/web_node.h"
 #include "ui/gfx/geometry/point_conversions.h"
@@ -37,6 +41,26 @@ using blink::WebLocalFrame;
 using content::RenderFrame;
 
 namespace actor {
+
+namespace {
+
+// Returns whether script that a `ScopedTimeoutWatchdog` watches is still on the
+// stack, e.g. an ExecuteJs script that spun a nested run loop, even if its tool
+// was cancelled. The script can be in any frame that shares `web_frame`'s
+// isolate, e.g. in another tab. Its termination can be pending, and would hit
+// the script that a tool runs or triggers instead.
+bool IsWatchedScriptRunning(WebLocalFrame& web_frame) {
+  return ScopedTimeoutWatchdog::HasActiveWatchdog(
+      web_frame.GetAgentGroupScheduler()->Isolate());
+}
+
+mojom::ActionResultPtr MakeWatchedScriptRunningResult() {
+  return MakeResult(mojom::ActionResultCode::kExecutorBusy,
+                    /*requires_page_stabilization=*/false,
+                    "A script from an earlier action is still running.");
+}
+
+}  // namespace
 
 ToolExecutor::ToolExecutor(RenderFrame* frame, Journal& journal)
     : frame_(*frame), journal_(journal) {
@@ -77,14 +101,15 @@ mojom::InitializeToolResultPtr ToolExecutor::InitializeToolImpl(
       << "InitializeTool called from invalid phase.";
 
   WebLocalFrame* web_frame = frame_->GetWebFrame();
-
-  // Tool calls should only be routed to local root frames.
-  CHECK(!web_frame || web_frame->LocalRoot() == web_frame);
-
-  // Check LocalRoot in case the frame is a subframe.
-  if (!web_frame || !web_frame->FrameWidget()) {
+  if (!web_frame || !web_frame->LocalRoot() ||
+      !web_frame->LocalRoot()->FrameWidget()) {
     return mojom::InitializeToolResult::NewErrorResult(
         MakeResult(mojom::ActionResultCode::kFrameWentAway));
+  }
+
+  if (IsWatchedScriptRunning(*web_frame)) {
+    return mojom::InitializeToolResult::NewErrorResult(
+        MakeWatchedScriptRunningResult());
   }
 
   switch (invocation->action->which()) {
@@ -141,9 +166,17 @@ mojom::InitializeToolResultPtr ToolExecutor::InitializeToolImpl(
       // explicit async hook to know when the tool is done. Or having the
       // stabilization only delay until a new frame is produced.
       tool_ = std::make_unique<ScriptTool>(
-          frame_.get(), invocation->task_id, journal_.get(),
-          std::move(invocation->target), std::move(invocation->observed_target),
+          frame_.get(), invocation->task_id, invocation->execution_id.value(),
+          journal_.get(), std::move(invocation->target),
+          std::move(invocation->observed_target),
           std::move(invocation->action->get_script_tool()));
+      break;
+    }
+    case actor::mojom::ToolAction::Tag::kExecuteJs: {
+      tool_ = std::make_unique<ExecuteJsTool>(
+          frame_.get(), invocation->task_id, *journal_,
+          std::move(invocation->target), std::move(invocation->observed_target),
+          std::move(invocation->action->get_execute_js()));
       break;
     }
     case actor::mojom::ToolAction::Tag::kScrollTo: {
@@ -158,7 +191,16 @@ mojom::InitializeToolResultPtr ToolExecutor::InitializeToolImpl(
       NOTREACHED();
   }
 
-  if (tool_->EnsureTargetInView()) {
+  // EnsureTargetInView() may synchronously dispatch DOM events (`beforematch`)
+  // that can run page script that detaches the owning frame and destroys
+  // this executor.
+  base::WeakPtr<ToolExecutor> weak_this = weak_ptr_factory_.GetWeakPtr();
+  const bool performed_scroll = tool_->EnsureTargetInView();
+  if (!weak_this) {
+    return mojom::InitializeToolResult::NewErrorResult(
+        MakeResult(mojom::ActionResultCode::kFrameWentAway));
+  }
+  if (performed_scroll) {
     performed_scroll_into_view_ = true;
   }
 
@@ -200,6 +242,13 @@ void ToolExecutor::ExecuteTool(const actor::TaskId& task_id,
   CHECK_EQ(tool_->task_id(), task_id);
   CHECK(!completion_callback_);
   completion_callback_ = std::move(callback);
+  // In split execution, watched script can also start after `InitializeTool()`,
+  // e.g. in another frame that shares the isolate, and spin the nested run loop
+  // in which this runs.
+  if (IsWatchedScriptRunning(*frame_->GetWebFrame())) {
+    ToolFinished(MakeWatchedScriptRunningResult());
+    return;
+  }
   if (is_split_execution_) {
     tool_->MarkAsRevalidation();
     ValidationResult revalidation = tool_->Validate();
@@ -222,8 +271,14 @@ void ToolExecutor::InvokeTool(mojom::ToolInvocationPtr invocation,
   // helps when debugging unresponsive renderers.
   journal_->SendLogBuffer();
   actor::TaskId task_id = invocation->task_id;
+  // InitializeToolImpl() may synchronously dispatch DOM events which can
+  // destroy the owning frame and this executor.
+  base::WeakPtr<ToolExecutor> weak_this = weak_ptr_factory_.GetWeakPtr();
   mojom::InitializeToolResultPtr result =
       InitializeToolImpl(std::move(invocation));
+  if (!weak_this) {
+    return;
+  }
   if (result->is_error_result()) {
     // The tool failed to initialize because another tool is active. Abort this
     // invocation immediately without disturbing the running tool.
@@ -268,11 +323,17 @@ void ToolExecutor::CancelTool(const actor::TaskId& task_id) {
   // The browser and renderer should agree on the active tool.
   CHECK_EQ(tool_->task_id(), task_id);
 
+  // tool_->Cancel() synchronously dispatches DOM events that might destroy the
+  // owning frame and this executor. Use a weak pointer to detect if `this` is
+  // still valid.
+  base::WeakPtr<ToolExecutor> weak_this = weak_ptr_factory_.GetWeakPtr();
   tool_->Cancel();
 
-  // The result code doesn't matter as it will be ignored by the browser
-  // process.
-  ToolFinished(MakeResult(mojom::ActionResultCode::kInvokeCanceled));
+  if (weak_this) {
+    // The result code doesn't matter as it will be ignored by the browser
+    // process.
+    ToolFinished(MakeResult(mojom::ActionResultCode::kInvokeCanceled));
+  }
 }
 
 void ToolExecutor::ToolFinished(mojom::ActionResultPtr result) {

@@ -4,21 +4,21 @@
 
 #include "chrome/browser/password_manager/password_change/change_password_form_waiter.h"
 
+#include <utility>
+
 #include "base/functional/bind.h"
 #include "base/test/gmock_callback_support.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
-#include "chrome/browser/optimization_guide/mock_optimization_guide_keyed_service.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
 #include "components/autofill/content/browser/test_autofill_client_injector.h"
 #include "components/autofill/content/browser/test_content_autofill_client.h"
 #include "components/autofill/core/browser/ml_model/field_classification_model_handler.h"
-#include "components/autofill/core/common/autofill_test_utils.h"
-#include "components/keyed_service/core/keyed_service.h"
+#include "components/autofill/core/common/autofill_test_util.h"
+#include "components/autofill/core/common/unique_ids.h"
 #include "components/optimization_guide/core/delivery/test_optimization_guide_model_provider.h"
-#include "components/os_crypt/sync/os_crypt_mocker.h"
 #include "components/password_manager/core/browser/fake_form_fetcher.h"
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/mock_password_form_cache.h"
@@ -41,8 +41,17 @@
 
 namespace {
 
-using autofill::test::CreateTestFormField;
+using password_change::DiscardedForm;
+using password_change::FormDiscardReason;
+using testing::ElementsAre;
 using testing::Return;
+
+template <typename... Args>
+autofill::FormFieldData CreateTestFormField(Args&&... args) {
+  auto field = autofill::test::CreateTestFormField(std::forward<Args>(args)...);
+  field.set_is_enabled(true);
+  return field;
+}
 
 class MockChromePasswordManagerClient
     : public password_manager::StubPasswordManagerClient {
@@ -60,10 +69,14 @@ class MockChromePasswordManagerClient
 class MockPasswordManagerDriver
     : public password_manager::StubPasswordManagerDriver {
  public:
+  MockPasswordManagerDriver() {
+    ON_CALL(*this, IsInPrimaryMainFrame).WillByDefault(Return(true));
+  }
   MOCK_METHOD(void,
               CheckViewAreaVisible,
               (autofill::FieldRendererId, base::OnceCallback<void(bool)>),
               (override));
+  MOCK_METHOD(bool, IsInPrimaryMainFrame, (), (const, override));
 };
 
 class FakeFieldClassificationModelHandler
@@ -103,6 +116,16 @@ autofill::FormFieldData CreateNonFocusableTestFormField(
   return field;
 }
 
+autofill::FormFieldData CreateDisabledTestFormField(
+    std::string label,
+    std::string name,
+    std::string value,
+    autofill::FormControlType type) {
+  auto field = CreateTestFormField(label, name, value, type);
+  field.set_is_enabled(false);
+  return field;
+}
+
 }  // namespace
 
 class ChangePasswordFormWaiterTest : public ChromeRenderViewHostTestHarness {
@@ -114,7 +137,6 @@ class ChangePasswordFormWaiterTest : public ChromeRenderViewHostTestHarness {
 
   void SetUp() override {
     ChromeRenderViewHostTestHarness::SetUp();
-    OSCryptMocker::SetUp();
 
     model_provider_ = std::make_unique<
         optimization_guide::TestOptimizationGuideModelProvider>();
@@ -128,6 +150,7 @@ class ChangePasswordFormWaiterTest : public ChromeRenderViewHostTestHarness {
     ON_CALL(client_, GetPasswordManager).WillByDefault(Return(&mock_manager_));
     ON_CALL(mock_manager_, GetPasswordFormCache)
         .WillByDefault(Return(&mock_cache_));
+    model_handler()->SetModelAvailability(true);
   }
 
   std::unique_ptr<password_manager::PasswordFormManager> CreateFormManager(
@@ -179,54 +202,52 @@ class ChangePasswordFormWaiterTest : public ChromeRenderViewHostTestHarness {
 };
 
 TEST_F(ChangePasswordFormWaiterTest, PasswordChangeFormNotFound) {
-  base::MockOnceCallback<void(password_manager::PasswordFormManager*)>
+  base::MockOnceCallback<void(ChangePasswordFormWaiter::Result)>
       completion_callback;
-  base::MockOnceClosure timeout_callback;
 
   auto waiter = ChangePasswordFormWaiter::Builder(web_contents(), client(),
                                                   completion_callback.Get())
-                    .SetTimeoutCallback(timeout_callback.Get())
+                    .EnableTimeout()
                     .Build();
 
   static_cast<content::WebContentsObserver*>(waiter.get())->DidStopLoading();
-  EXPECT_CALL(completion_callback, Run).Times(0);
-  EXPECT_CALL(timeout_callback, Run());
+  EXPECT_CALL(completion_callback, Run(ChangePasswordFormWaiter::Result()));
   task_environment()->FastForwardBy(
       ChangePasswordFormWaiter::kChangePasswordFormWaitingTimeout);
 }
 
 TEST_F(ChangePasswordFormWaiterTest,
        NotFoundCallbackInvokedOnlyAfterPageLoaded) {
-  base::MockOnceCallback<void(password_manager::PasswordFormManager*)>
+  base::MockOnceCallback<void(ChangePasswordFormWaiter::Result)>
       completion_callback;
 
   auto waiter = ChangePasswordFormWaiter::Builder(web_contents(), client(),
                                                   completion_callback.Get())
-                    .SetTimeoutCallback(base::DoNothing())
+                    .EnableTimeout()
                     .Build();
+  static_cast<content::WebContentsObserver*>(waiter.get())->DidStartLoading();
   EXPECT_CALL(completion_callback, Run).Times(0);
   task_environment()->FastForwardBy(
       ChangePasswordFormWaiter::kChangePasswordFormWaitingTimeout * 2);
 
   static_cast<content::WebContentsObserver*>(waiter.get())->DidStopLoading();
-  EXPECT_CALL(completion_callback, Run).Times(0);
+  EXPECT_CALL(completion_callback, Run(ChangePasswordFormWaiter::Result()));
   // Now the timeout starts.
   task_environment()->FastForwardBy(
       ChangePasswordFormWaiter::kChangePasswordFormWaitingTimeout);
 }
 
 TEST_F(ChangePasswordFormWaiterTest, NotFoundTimeoutResetOnLoadingEvent) {
-  base::MockOnceCallback<void(password_manager::PasswordFormManager*)>
+  base::MockOnceCallback<void(ChangePasswordFormWaiter::Result)>
       completion_callback;
-  base::MockOnceClosure timeout_callback;
 
   auto waiter = ChangePasswordFormWaiter::Builder(web_contents(), client(),
                                                   completion_callback.Get())
-                    .SetTimeoutCallback(timeout_callback.Get())
+                    .EnableTimeout()
                     .Build();
   static_cast<content::WebContentsObserver*>(waiter.get())->DidStopLoading();
 
-  EXPECT_CALL(timeout_callback, Run).Times(0);
+  EXPECT_CALL(completion_callback, Run).Times(0);
   task_environment()->FastForwardBy(
       ChangePasswordFormWaiter::kChangePasswordFormWaitingTimeout / 2);
 
@@ -237,7 +258,7 @@ TEST_F(ChangePasswordFormWaiterTest, NotFoundTimeoutResetOnLoadingEvent) {
   task_environment()->FastForwardBy(
       ChangePasswordFormWaiter::kChangePasswordFormWaitingTimeout / 2);
 
-  EXPECT_CALL(timeout_callback, Run());
+  EXPECT_CALL(completion_callback, Run(ChangePasswordFormWaiter::Result()));
   // Now finally after waiting 1.5 * kChangePasswordFormWaitingTimeout callback
   // is triggered.
   task_environment()->FastForwardBy(
@@ -245,17 +266,16 @@ TEST_F(ChangePasswordFormWaiterTest, NotFoundTimeoutResetOnLoadingEvent) {
 }
 
 TEST_F(ChangePasswordFormWaiterTest, NewLoadingStopsTheCurrentTimer) {
-  base::MockOnceCallback<void(password_manager::PasswordFormManager*)>
+  base::MockOnceCallback<void(ChangePasswordFormWaiter::Result)>
       completion_callback;
-  base::MockOnceClosure timeout_callback;
 
   auto waiter = ChangePasswordFormWaiter::Builder(web_contents(), client(),
                                                   completion_callback.Get())
-                    .SetTimeoutCallback(timeout_callback.Get())
+                    .EnableTimeout()
                     .Build();
   static_cast<content::WebContentsObserver*>(waiter.get())->DidStopLoading();
 
-  EXPECT_CALL(timeout_callback, Run).Times(0);
+  EXPECT_CALL(completion_callback, Run).Times(0);
   task_environment()->FastForwardBy(
       ChangePasswordFormWaiter::kChangePasswordFormWaitingTimeout / 2);
 
@@ -268,9 +288,6 @@ TEST_F(ChangePasswordFormWaiterTest, NewLoadingStopsTheCurrentTimer) {
 }
 
 TEST_F(ChangePasswordFormWaiterTest, PasswordChangeFormIdentified) {
-  base::MockOnceCallback<void(password_manager::PasswordFormManager*)>
-      completion_callback;
-
   std::vector<autofill::FormFieldData> fields;
   fields.push_back(CreateTestFormField(
       /*label=*/"Password:", /*name=*/"password",
@@ -291,6 +308,8 @@ TEST_F(ChangePasswordFormWaiterTest, PasswordChangeFormIdentified) {
       form_managers;
   form_managers.push_back(CreateFormManager(form));
 
+  base::MockOnceCallback<void(ChangePasswordFormWaiter::Result)>
+      completion_callback;
   auto waiter = ChangePasswordFormWaiter::Builder(web_contents(), client(),
                                                   completion_callback.Get())
                     .Build();
@@ -300,14 +319,16 @@ TEST_F(ChangePasswordFormWaiterTest, PasswordChangeFormIdentified) {
               CheckViewAreaVisible(autofill::FieldRendererId(2), testing::_))
       .WillOnce(base::test::RunOnceCallback<1>(true));
 
-  EXPECT_CALL(completion_callback, Run(form_managers.back().get()));
+  EXPECT_CALL(
+      completion_callback,
+      Run(ChangePasswordFormWaiter::Result(form_managers.back().get())));
   static_cast<password_manager::PasswordFormManagerObserver*>(waiter.get())
       ->OnPasswordFormParsed(form_managers.back().get());
 }
 
 TEST_F(ChangePasswordFormWaiterTest,
        PasswordChangeFormIdentified_HiddenFormIgnored) {
-  base::MockOnceCallback<void(password_manager::PasswordFormManager*)>
+  base::MockOnceCallback<void(ChangePasswordFormWaiter::Result)>
       completion_callback;
 
   std::vector<autofill::FormFieldData> fields;
@@ -345,8 +366,47 @@ TEST_F(ChangePasswordFormWaiterTest,
 }
 
 TEST_F(ChangePasswordFormWaiterTest,
+       PasswordChangeFormIdentified_NotInPrimaryMainFrameIgnored) {
+  base::MockOnceCallback<void(ChangePasswordFormWaiter::Result)>
+      completion_callback;
+
+  std::vector<autofill::FormFieldData> fields;
+  fields.push_back(CreateTestFormField(
+      /*label=*/"Password:", /*name=*/"password",
+      /*value=*/"", autofill::FormControlType::kInputPassword));
+  fields.back().set_renderer_id(autofill::FieldRendererId(1));
+  fields.push_back(CreateTestFormField(
+      /*label=*/"New password:", /*name=*/"new_password_1",
+      /*value=*/"", autofill::FormControlType::kInputPassword));
+  fields.back().set_renderer_id(autofill::FieldRendererId(2));
+  fields.push_back(CreateTestFormField(
+      /*label=*/"Password confirmation:", /*name=*/"new_password_2",
+      /*value=*/"", autofill::FormControlType::kInputPassword));
+  fields.back().set_renderer_id(autofill::FieldRendererId(3));
+  autofill::FormData form;
+  form.set_url(GURL("https://www.foo.com"));
+  form.set_fields(std::move(fields));
+  std::vector<std::unique_ptr<password_manager::PasswordFormManager>>
+      form_managers;
+  form_managers.push_back(CreateFormManager(form));
+
+  auto waiter = ChangePasswordFormWaiter::Builder(web_contents(), client(),
+                                                  completion_callback.Get())
+                    .Build();
+
+  EXPECT_CALL(driver(), IsInPrimaryMainFrame).WillRepeatedly(Return(false));
+  EXPECT_CALL(driver(),
+              CheckViewAreaVisible(autofill::FieldRendererId(2), testing::_))
+      .Times(0);
+
+  EXPECT_CALL(completion_callback, Run).Times(0);
+  static_cast<password_manager::PasswordFormManagerObserver*>(waiter.get())
+      ->OnPasswordFormParsed(form_managers.back().get());
+}
+
+TEST_F(ChangePasswordFormWaiterTest,
        PasswordChangeFormIdentified_HiddenFormNotIgnored) {
-  base::MockOnceCallback<void(password_manager::PasswordFormManager*)>
+  base::MockOnceCallback<void(ChangePasswordFormWaiter::Result)>
       completion_callback;
 
   std::vector<autofill::FormFieldData> fields;
@@ -385,9 +445,8 @@ TEST_F(ChangePasswordFormWaiterTest,
 }
 
 TEST_F(ChangePasswordFormWaiterTest, IgnoredChangePasswordForm) {
-  base::MockOnceCallback<void(password_manager::PasswordFormManager*)>
+  base::MockOnceCallback<void(ChangePasswordFormWaiter::Result)>
       completion_callback;
-  base::MockOnceClosure timeout_callback;
 
   std::vector<autofill::FormFieldData> fields;
   fields.push_back(CreateTestFormField(
@@ -413,10 +472,13 @@ TEST_F(ChangePasswordFormWaiterTest, IgnoredChangePasswordForm) {
       parsed_form->new_password_element_renderer_id;
   ASSERT_EQ(new_password_renderer_id, autofill::FieldRendererId(2));
 
+  autofill::FieldGlobalId field_global_id = {
+      parsed_form->form_data.host_frame(),
+      parsed_form->new_password_element_renderer_id};
   auto waiter = ChangePasswordFormWaiter::Builder(web_contents(), client(),
                                                   completion_callback.Get())
-                    .SetFieldsToIgnore({new_password_renderer_id})
-                    .SetTimeoutCallback(timeout_callback.Get())
+                    .SetFieldsToIgnore({field_global_id})
+                    .EnableTimeout()
                     .Build();
 
   EXPECT_CALL(driver(), CheckViewAreaVisible).Times(0);
@@ -429,7 +491,11 @@ TEST_F(ChangePasswordFormWaiterTest, IgnoredChangePasswordForm) {
   testing::Mock::VerifyAndClearExpectations(&completion_callback);
 
   static_cast<content::WebContentsObserver*>(waiter.get())->DidStopLoading();
-  EXPECT_CALL(timeout_callback, Run());
+  EXPECT_CALL(
+      completion_callback,
+      Run(ChangePasswordFormWaiter::Result(
+          nullptr,
+          {DiscardedForm(*parsed_form, FormDiscardReason::kFieldToIgnore)})));
   task_environment()->FastForwardBy(
       ChangePasswordFormWaiter::kChangePasswordFormWaitingTimeout);
 }
@@ -457,7 +523,7 @@ TEST_F(ChangePasswordFormWaiterTest, FormlessSettingsPage) {
       form_managers;
   form_managers.push_back(CreateFormManager(form));
 
-  base::MockOnceCallback<void(password_manager::PasswordFormManager*)>
+  base::MockOnceCallback<void(ChangePasswordFormWaiter::Result)>
       completion_callback;
   auto waiter = ChangePasswordFormWaiter::Builder(web_contents(), client(),
                                                   completion_callback.Get())
@@ -469,7 +535,9 @@ TEST_F(ChangePasswordFormWaiterTest, FormlessSettingsPage) {
               CheckViewAreaVisible(autofill::FieldRendererId(3), testing::_))
       .WillOnce(base::test::RunOnceCallback<1>(true));
 
-  EXPECT_CALL(completion_callback, Run(form_managers.back().get()));
+  EXPECT_CALL(
+      completion_callback,
+      Run(ChangePasswordFormWaiter::Result(form_managers.back().get())));
   static_cast<password_manager::PasswordFormManagerObserver*>(waiter.get())
       ->OnPasswordFormParsed(form_managers.back().get());
 }
@@ -499,7 +567,7 @@ TEST_F(ChangePasswordFormWaiterTest, ChangePasswordFormWithHiddenUsername) {
       form_managers;
   form_managers.push_back(CreateFormManager(form));
 
-  base::MockOnceCallback<void(password_manager::PasswordFormManager*)>
+  base::MockOnceCallback<void(ChangePasswordFormWaiter::Result)>
       completion_callback;
   auto waiter = ChangePasswordFormWaiter::Builder(web_contents(), client(),
                                                   completion_callback.Get())
@@ -511,7 +579,9 @@ TEST_F(ChangePasswordFormWaiterTest, ChangePasswordFormWithHiddenUsername) {
               CheckViewAreaVisible(autofill::FieldRendererId(3), testing::_))
       .WillOnce(base::test::RunOnceCallback<1>(true));
 
-  EXPECT_CALL(completion_callback, Run(form_managers.back().get()));
+  EXPECT_CALL(
+      completion_callback,
+      Run(ChangePasswordFormWaiter::Result(form_managers.back().get())));
   static_cast<password_manager::PasswordFormManagerObserver*>(waiter.get())
       ->OnPasswordFormParsed(form_managers.back().get());
 }
@@ -532,7 +602,7 @@ TEST_F(ChangePasswordFormWaiterTest, SignUpForm) {
   form.set_fields(std::move(fields));
   auto form_manager = CreateFormManager(form);
 
-  base::MockOnceCallback<void(password_manager::PasswordFormManager*)>
+  base::MockOnceCallback<void(ChangePasswordFormWaiter::Result)>
       completion_callback;
   auto waiter = ChangePasswordFormWaiter::Builder(web_contents(), client(),
                                                   completion_callback.Get())
@@ -556,7 +626,7 @@ TEST_F(ChangePasswordFormWaiterTest, NewPasswordFieldAlone) {
       form_managers;
   form_managers.push_back(CreateFormManager(form));
 
-  base::MockOnceCallback<void(password_manager::PasswordFormManager*)>
+  base::MockOnceCallback<void(ChangePasswordFormWaiter::Result)>
       completion_callback;
   auto waiter = ChangePasswordFormWaiter::Builder(web_contents(), client(),
                                                   completion_callback.Get())
@@ -568,15 +638,14 @@ TEST_F(ChangePasswordFormWaiterTest, NewPasswordFieldAlone) {
               CheckViewAreaVisible(autofill::FieldRendererId(1), testing::_))
       .WillOnce(base::test::RunOnceCallback<1>(true));
 
-  EXPECT_CALL(completion_callback, Run(form_managers.back().get()));
+  EXPECT_CALL(
+      completion_callback,
+      Run(ChangePasswordFormWaiter::Result(form_managers.back().get())));
   static_cast<password_manager::PasswordFormManagerObserver*>(waiter.get())
       ->OnPasswordFormParsed(form_managers.back().get());
 }
 
 TEST_F(ChangePasswordFormWaiterTest, ChangePasswordFormWithoutConfirmation) {
-  base::MockOnceCallback<void(password_manager::PasswordFormManager*)>
-      completion_callback;
-
   std::vector<autofill::FormFieldData> fields;
   fields.push_back(CreateTestFormField(
       /*label=*/"Old password:", /*name=*/"password",
@@ -593,6 +662,8 @@ TEST_F(ChangePasswordFormWaiterTest, ChangePasswordFormWithoutConfirmation) {
       form_managers;
   form_managers.push_back(CreateFormManager(form));
 
+  base::MockOnceCallback<void(ChangePasswordFormWaiter::Result)>
+      completion_callback;
   auto waiter = ChangePasswordFormWaiter::Builder(web_contents(), client(),
                                                   completion_callback.Get())
                     .Build();
@@ -603,15 +674,14 @@ TEST_F(ChangePasswordFormWaiterTest, ChangePasswordFormWithoutConfirmation) {
               CheckViewAreaVisible(autofill::FieldRendererId(2), testing::_))
       .WillOnce(base::test::RunOnceCallback<1>(true));
 
-  EXPECT_CALL(completion_callback, Run(form_managers.back().get()));
+  EXPECT_CALL(
+      completion_callback,
+      Run(ChangePasswordFormWaiter::Result(form_managers.back().get())));
   static_cast<password_manager::PasswordFormManagerObserver*>(waiter.get())
       ->OnPasswordFormParsed(form_managers.back().get());
 }
 
 TEST_F(ChangePasswordFormWaiterTest, ChangePasswordFormWithoutOldPassword) {
-  base::MockOnceCallback<void(password_manager::PasswordFormManager*)>
-      completion_callback;
-
   std::vector<autofill::FormFieldData> fields;
   fields.push_back(CreateTestFormField(
       /*label=*/"New password:", /*name=*/"new_password",
@@ -628,6 +698,8 @@ TEST_F(ChangePasswordFormWaiterTest, ChangePasswordFormWithoutOldPassword) {
       form_managers;
   form_managers.push_back(CreateFormManager(form));
 
+  base::MockOnceCallback<void(ChangePasswordFormWaiter::Result)>
+      completion_callback;
   auto waiter = ChangePasswordFormWaiter::Builder(web_contents(), client(),
                                                   completion_callback.Get())
                     .Build();
@@ -638,14 +710,14 @@ TEST_F(ChangePasswordFormWaiterTest, ChangePasswordFormWithoutOldPassword) {
               CheckViewAreaVisible(autofill::FieldRendererId(2), testing::_))
       .WillOnce(base::test::RunOnceCallback<1>(true));
 
-  EXPECT_CALL(completion_callback, Run(form_managers.back().get()));
+  EXPECT_CALL(
+      completion_callback,
+      Run(ChangePasswordFormWaiter::Result(form_managers.back().get())));
   static_cast<password_manager::PasswordFormManagerObserver*>(waiter.get())
       ->OnPasswordFormParsed(form_managers.back().get());
 }
 
 TEST_F(ChangePasswordFormWaiterTest, PasswordChangeFormAlreadyParsed) {
-  base::test::TestFuture<password_manager::PasswordFormManager*> result_future;
-
   std::vector<autofill::FormFieldData> fields;
   fields.push_back(CreateTestFormField(
       /*label=*/"Password:", /*name=*/"password",
@@ -669,6 +741,7 @@ TEST_F(ChangePasswordFormWaiterTest, PasswordChangeFormAlreadyParsed) {
 
   EXPECT_CALL(cache(), GetFormManagers)
       .WillRepeatedly(testing::Return(base::span(form_managers)));
+  base::test::TestFuture<ChangePasswordFormWaiter::Result> result_future;
   auto waiter = ChangePasswordFormWaiter::Builder(web_contents(), client(),
                                                   result_future.GetCallback())
                     .Build();
@@ -676,59 +749,17 @@ TEST_F(ChangePasswordFormWaiterTest, PasswordChangeFormAlreadyParsed) {
               CheckViewAreaVisible(autofill::FieldRendererId(2), testing::_))
       .WillOnce(base::test::RunOnceCallback<1>(true));
 
-  EXPECT_EQ(result_future.Get(), form_managers.back().get());
+  EXPECT_EQ(result_future.Get(),
+            ChangePasswordFormWaiter::Result(form_managers.back().get()));
 }
 
-TEST_F(ChangePasswordFormWaiterTest, FeatureDisabled) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {password_manager::features::kPasswordFormClientsideClassifier},
-      {password_manager::features::kProactivelyDownloadModelForPasswordChange});
-
-  base::MockOnceCallback<void(password_manager::PasswordFormManager*)>
-      completion_callback;
-  auto waiter = ChangePasswordFormWaiter::Builder(web_contents(), client(),
-                                                  completion_callback.Get())
-                    .Build();
-
-  // The rest of the test is similar to PasswordChangeFormIdentified.
-  std::vector<autofill::FormFieldData> fields;
-  fields.push_back(CreateTestFormField(
-      /*label=*/"Password:", /*name=*/"password",
-      /*value=*/"", autofill::FormControlType::kInputPassword));
-  fields.back().set_renderer_id(autofill::FieldRendererId(1));
-  fields.push_back(CreateTestFormField(
-      /*label=*/"New password:", /*name=*/"new_password_1",
-      /*value=*/"", autofill::FormControlType::kInputPassword));
-  fields.back().set_renderer_id(autofill::FieldRendererId(2));
-  autofill::FormData form;
-  form.set_url(GURL("https://www.foo.com"));
-  form.set_fields(std::move(fields));
-  std::vector<std::unique_ptr<password_manager::PasswordFormManager>>
-      form_managers;
-  form_managers.push_back(CreateFormManager(form));
-
-  EXPECT_CALL(cache(), GetFormManagers)
-      .WillOnce(testing::Return(base::span(form_managers)));
-  EXPECT_CALL(driver(),
-              CheckViewAreaVisible(autofill::FieldRendererId(2), testing::_))
-      .WillOnce(base::test::RunOnceCallback<1>(true));
-
-  EXPECT_CALL(completion_callback, Run(form_managers.back().get()));
-  static_cast<password_manager::PasswordFormManagerObserver*>(waiter.get())
-      ->OnPasswordFormParsed(form_managers.back().get());
-}
-
-TEST_F(ChangePasswordFormWaiterTest, FeatureEnabled_ModelAvailable) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {password_manager::features::kPasswordFormClientsideClassifier,
-       password_manager::features::kProactivelyDownloadModelForPasswordChange},
-      {});
+TEST_F(ChangePasswordFormWaiterTest, ModelAvailable) {
+  base::test::ScopedFeatureList feature_list(
+      password_manager::features::kPasswordFormClientsideClassifier);
 
   model_handler()->SetModelAvailability(/*available=*/true);
 
-  base::MockOnceCallback<void(password_manager::PasswordFormManager*)>
+  base::MockOnceCallback<void(ChangePasswordFormWaiter::Result)>
       completion_callback;
   auto waiter = ChangePasswordFormWaiter::Builder(web_contents(), client(),
                                                   completion_callback.Get())
@@ -757,17 +788,20 @@ TEST_F(ChangePasswordFormWaiterTest, FeatureEnabled_ModelAvailable) {
               CheckViewAreaVisible(autofill::FieldRendererId(2), testing::_))
       .WillOnce(base::test::RunOnceCallback<1>(true));
 
-  EXPECT_CALL(completion_callback, Run(form_managers.back().get()));
+  EXPECT_CALL(
+      completion_callback,
+      Run(ChangePasswordFormWaiter::Result(form_managers.back().get())));
   static_cast<password_manager::PasswordFormManagerObserver*>(waiter.get())
       ->OnPasswordFormParsed(form_managers.back().get());
+  // Clear expectations before `form_managers` goes out of scope so the matcher
+  // holding `Result(form_managers.back().get())` does not leave a dangling
+  // `raw_ptr` when `completion_callback` is destroyed afterward.
+  testing::Mock::VerifyAndClearExpectations(&completion_callback);
 }
 
-TEST_F(ChangePasswordFormWaiterTest, FeatureEnabled_ModelBecomesAvailable) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {password_manager::features::kPasswordFormClientsideClassifier,
-       password_manager::features::kProactivelyDownloadModelForPasswordChange},
-      {});
+TEST_F(ChangePasswordFormWaiterTest, ModelBecomesAvailable) {
+  base::test::ScopedFeatureList feature_list(
+      password_manager::features::kPasswordFormClientsideClassifier);
   model_handler()->SetModelAvailability(/*available=*/false);
 
   std::vector<autofill::FormFieldData> fields;
@@ -789,7 +823,7 @@ TEST_F(ChangePasswordFormWaiterTest, FeatureEnabled_ModelBecomesAvailable) {
   EXPECT_CALL(cache(), GetFormManagers)
       .WillRepeatedly(testing::Return(base::span(form_managers)));
 
-  base::test::TestFuture<password_manager::PasswordFormManager*> result_future;
+  base::test::TestFuture<ChangePasswordFormWaiter::Result> result_future;
   auto waiter = ChangePasswordFormWaiter::Builder(web_contents(), client(),
                                                   result_future.GetCallback())
                     .Build();
@@ -803,40 +837,220 @@ TEST_F(ChangePasswordFormWaiterTest, FeatureEnabled_ModelBecomesAvailable) {
   // Simulate the model becoming available.
   model_handler()->NotifyAboutModelChange();
 
-  EXPECT_EQ(result_future.Get(), form_managers.back().get());
+  EXPECT_EQ(result_future.Get(),
+            ChangePasswordFormWaiter::Result(form_managers.back().get()));
 }
 
-TEST_F(ChangePasswordFormWaiterTest, FeatureEnabled_ModelNotAvailable_Timeout) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {password_manager::features::kPasswordFormClientsideClassifier,
-       password_manager::features::kProactivelyDownloadModelForPasswordChange},
-      {});
+TEST_F(ChangePasswordFormWaiterTest, ModelNotAvailable_Timeout) {
+  base::test::ScopedFeatureList feature_list(
+      password_manager::features::kPasswordFormClientsideClassifier);
 
   model_handler()->SetModelAvailability(/*available=*/false);
 
-  base::MockOnceCallback<void(password_manager::PasswordFormManager*)>
+  base::MockOnceCallback<void(ChangePasswordFormWaiter::Result)>
       completion_callback;
-  base::MockOnceClosure timeout_callback;
   auto waiter = ChangePasswordFormWaiter::Builder(web_contents(), client(),
                                                   completion_callback.Get())
-                    .SetTimeoutCallback(timeout_callback.Get())
+                    .EnableTimeout()
                     .Build();
 
-  // Model is not available yet, so the callback should not be called.
+  static_cast<content::WebContentsObserver*>(waiter.get())->DidStopLoading();
+
+  // Fast forward less than model download timeout. Timeout should not be
+  // triggered.
   EXPECT_CALL(completion_callback, Run).Times(0);
-  EXPECT_CALL(timeout_callback, Run).Times(0);
-
-  // Timeout should not be triggered even if the model is not available.
-  static_cast<content::WebContentsObserver*>(waiter.get())->DidStopLoading();
   task_environment()->FastForwardBy(
-      ChangePasswordFormWaiter::kChangePasswordFormWaitingTimeout * 2);
+      ChangePasswordFormWaiter::kLocalMLModelDownloadTimeout / 2);
 
-  // Simulate the model becoming available.
-  model_handler()->NotifyAboutModelChange();
+  // Fast forward past model download timeout. The model waiter falls back to
+  // Init(), which starts form waiting timeout.
+  EXPECT_CALL(completion_callback, Run).Times(0);
+  task_environment()->FastForwardBy(
+      ChangePasswordFormWaiter::kLocalMLModelDownloadTimeout / 2);
 
-  static_cast<content::WebContentsObserver*>(waiter.get())->DidStopLoading();
-  EXPECT_CALL(timeout_callback, Run());
+  EXPECT_CALL(completion_callback, Run(ChangePasswordFormWaiter::Result()));
   task_environment()->FastForwardBy(
       ChangePasswordFormWaiter::kChangePasswordFormWaitingTimeout);
+}
+
+TEST_F(ChangePasswordFormWaiterTest, DisabledFieldIgnored) {
+  base::MockOnceCallback<void(ChangePasswordFormWaiter::Result)>
+      completion_callback;
+
+  std::vector<autofill::FormFieldData> fields;
+  fields.push_back(CreateTestFormField(
+      /*label=*/"Password:", /*name=*/"password",
+      /*value=*/"", autofill::FormControlType::kInputPassword));
+  fields.back().set_renderer_id(autofill::FieldRendererId(1));
+  fields.push_back(CreateDisabledTestFormField(
+      /*label=*/"New password:", /*name=*/"new_password_1",
+      /*value=*/"", autofill::FormControlType::kInputPassword));
+  fields.back().set_renderer_id(autofill::FieldRendererId(2));
+  fields.push_back(CreateTestFormField(
+      /*label=*/"Password confirmation:", /*name=*/"new_password_2",
+      /*value=*/"", autofill::FormControlType::kInputPassword));
+  fields.back().set_renderer_id(autofill::FieldRendererId(3));
+  autofill::FormData form;
+  form.set_url(GURL("https://www.foo.com"));
+  form.set_fields(std::move(fields));
+  std::vector<std::unique_ptr<password_manager::PasswordFormManager>>
+      form_managers;
+  form_managers.push_back(CreateFormManager(form));
+
+  auto waiter = ChangePasswordFormWaiter::Builder(web_contents(), client(),
+                                                  completion_callback.Get())
+                    .Build();
+
+  EXPECT_CALL(driver(), CheckViewAreaVisible).Times(0);
+  EXPECT_CALL(completion_callback, Run).Times(0);
+
+  static_cast<password_manager::PasswordFormManagerObserver*>(waiter.get())
+      ->OnPasswordFormParsed(form_managers.back().get());
+}
+
+TEST_F(ChangePasswordFormWaiterTest, DiscardedFormRecorded) {
+  std::vector<autofill::FormFieldData> fields;
+  fields.push_back(CreateTestFormField(
+      /*label=*/"Username:", /*name=*/"username",
+      /*value=*/"", autofill::FormControlType::kInputEmail));
+  fields.back().set_renderer_id(autofill::FieldRendererId(1));
+  fields.push_back(CreateTestFormField(
+      /*label=*/"New password:", /*name=*/"new_password",
+      /*value=*/"", autofill::FormControlType::kInputPassword, "new-password"));
+  fields.back().set_renderer_id(autofill::FieldRendererId(2));
+  autofill::FormData form;
+  form.set_renderer_id(autofill::test::MakeFormRendererId());
+  form.set_url(GURL("https://www.foo.com"));
+  form.set_fields(std::move(fields));
+  auto form_manager = CreateFormManager(form);
+
+  base::MockOnceCallback<void(ChangePasswordFormWaiter::Result)>
+      completion_callback;
+  auto waiter = ChangePasswordFormWaiter::Builder(web_contents(), client(),
+                                                  completion_callback.Get())
+                    .Build();
+
+  EXPECT_CALL(completion_callback, Run).Times(0);
+  static_cast<password_manager::PasswordFormManagerObserver*>(waiter.get())
+      ->OnPasswordFormParsed(form_manager.get());
+
+  EXPECT_THAT(waiter->GetDiscardedForms(),
+              ElementsAre(DiscardedForm(
+                  *form_manager->GetParsedObservedForm(),
+                  FormDiscardReason::kUsernameFieldEmptyAndFocusable)));
+}
+
+TEST_F(ChangePasswordFormWaiterTest, RecheckFormsWithExponentialBackoff) {
+  std::vector<autofill::FormFieldData> fields;
+  fields.push_back(CreateTestFormField(
+      /*label=*/"Password:", /*name=*/"password",
+      /*value=*/"", autofill::FormControlType::kInputPassword));
+  fields.back().set_renderer_id(autofill::FieldRendererId(1));
+  fields.push_back(CreateTestFormField(
+      /*label=*/"New password:", /*name=*/"new_password_1",
+      /*value=*/"", autofill::FormControlType::kInputPassword));
+  fields.back().set_renderer_id(autofill::FieldRendererId(2));
+  fields.push_back(CreateTestFormField(
+      /*label=*/"Password confirmation:", /*name=*/"new_password_2",
+      /*value=*/"", autofill::FormControlType::kInputPassword));
+  fields.back().set_renderer_id(autofill::FieldRendererId(3));
+  autofill::FormData form;
+  form.set_url(GURL("https://www.foo.com"));
+  form.set_fields(std::move(fields));
+  std::vector<std::unique_ptr<password_manager::PasswordFormManager>>
+      form_managers;
+  form_managers.push_back(CreateFormManager(form));
+
+  EXPECT_CALL(cache(), GetFormManagers)
+      .WillRepeatedly(testing::Return(base::span(form_managers)));
+
+  // On initial check at t=0s, form is not visible yet.
+  EXPECT_CALL(driver(),
+              CheckViewAreaVisible(autofill::FieldRendererId(2), testing::_))
+      .WillOnce(base::test::RunOnceCallback<1>(false));
+
+  base::MockOnceCallback<void(ChangePasswordFormWaiter::Result)>
+      completion_callback;
+  EXPECT_CALL(completion_callback, Run).Times(0);
+
+  auto waiter = ChangePasswordFormWaiter::Builder(web_contents(), client(),
+                                                  completion_callback.Get())
+                    .Build();
+
+  // Run tasks posted during Build() at t=0s.
+  task_environment()->FastForwardBy(base::Milliseconds(0));
+
+  // At t=0.5s (before 1st recheck at 1s), recheck has not fired yet.
+  task_environment()->FastForwardBy(base::Milliseconds(500));
+
+  // On second check (at t=1s), form becomes visible.
+  EXPECT_CALL(driver(),
+              CheckViewAreaVisible(autofill::FieldRendererId(2), testing::_))
+      .WillOnce(base::test::RunOnceCallback<1>(true));
+  EXPECT_CALL(completion_callback,
+              Run(ChangePasswordFormWaiter::Result(
+                  form_managers.back().get(),
+                  {DiscardedForm(*form_managers.back()->GetParsedObservedForm(),
+                                 FormDiscardReason::kFormNotVisible)})));
+
+  // Fast forward past 1s backoff interval to trigger recheck.
+  task_environment()->FastForwardBy(base::Milliseconds(500));
+}
+
+TEST_F(ChangePasswordFormWaiterTest, RecheckFormsExponentialBackoffTiming) {
+  std::vector<autofill::FormFieldData> fields;
+  fields.push_back(CreateTestFormField(
+      /*label=*/"Password:", /*name=*/"password",
+      /*value=*/"", autofill::FormControlType::kInputPassword));
+  fields.back().set_renderer_id(autofill::FieldRendererId(1));
+  fields.push_back(CreateTestFormField(
+      /*label=*/"New password:", /*name=*/"new_password_1",
+      /*value=*/"", autofill::FormControlType::kInputPassword));
+  fields.back().set_renderer_id(autofill::FieldRendererId(2));
+  fields.push_back(CreateTestFormField(
+      /*label=*/"Password confirmation:", /*name=*/"new_password_2",
+      /*value=*/"", autofill::FormControlType::kInputPassword));
+  fields.back().set_renderer_id(autofill::FieldRendererId(3));
+  autofill::FormData form;
+  form.set_url(GURL("https://www.foo.com"));
+  form.set_fields(std::move(fields));
+  std::vector<std::unique_ptr<password_manager::PasswordFormManager>>
+      form_managers;
+  form_managers.push_back(CreateFormManager(form));
+
+  EXPECT_CALL(cache(), GetFormManagers)
+      .WillRepeatedly(testing::Return(base::span(form_managers)));
+
+  // Initial check at t=0s: returns false (next retry at t=1s).
+  // 1st retry at t=1s: returns false (next retry at t=3s = 1s + 2s).
+  // 2nd retry at t=3s: returns false (next retry at t=7s = 3s + 4s).
+  // 3rd retry at t=7s: returns true!
+  EXPECT_CALL(driver(),
+              CheckViewAreaVisible(autofill::FieldRendererId(2), testing::_))
+      .WillOnce(base::test::RunOnceCallback<1>(false))
+      .WillOnce(base::test::RunOnceCallback<1>(false))
+      .WillOnce(base::test::RunOnceCallback<1>(false))
+      .WillOnce(base::test::RunOnceCallback<1>(true));
+
+  base::MockOnceCallback<void(ChangePasswordFormWaiter::Result)>
+      completion_callback;
+  auto waiter = ChangePasswordFormWaiter::Builder(web_contents(), client(),
+                                                  completion_callback.Get())
+                    .Build();
+
+  // Run initial posted tasks at t=0.
+  task_environment()->FastForwardBy(base::Milliseconds(0));
+
+  // t=5.0s (after 2nd retry at 3s, before 3rd retry at 7s): callback not run.
+  EXPECT_CALL(completion_callback, Run).Times(0);
+  task_environment()->FastForwardBy(base::Seconds(5));
+
+  // t=7.0s: 3rd retry fires, callback runs!
+  const auto& parsed_form = *form_managers.back()->GetParsedObservedForm();
+  EXPECT_CALL(
+      completion_callback,
+      Run(ChangePasswordFormWaiter::Result(
+          form_managers.back().get(),
+          {DiscardedForm(parsed_form, FormDiscardReason::kFormNotVisible)})));
+  task_environment()->FastForwardBy(base::Seconds(2));
 }

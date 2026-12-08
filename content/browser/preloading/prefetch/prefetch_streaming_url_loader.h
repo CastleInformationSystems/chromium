@@ -11,6 +11,7 @@
 #include "content/common/content_export.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "services/network/public/cpp/http_request_headers_update_params.h"
 #include "services/network/public/mojom/url_loader.mojom.h"
 #include "services/network/public/mojom/url_response_head.mojom-forward.h"
 #include "third_party/perfetto/include/perfetto/tracing/track_event_args.h"
@@ -45,6 +46,11 @@ class CONTENT_EXPORT PrefetchStreamingURLLoader
   //   prefetching.
   //   `browser_context_for_service_worker` should be non-null for successful
   //   prefetch.
+  //
+  // Completion (including failure) is never notified to `response_reader`
+  // synchronously inside this method, because `PrefetchService` expects to be
+  // notified only after `PrefetchScheduler` marks the prefetch as active,
+  // which happens after `PrefetchService::StartSinglePrefetch()` returns.
   static base::WeakPtr<PrefetchStreamingURLLoader> CreateAndStart(
       scoped_refptr<network::SharedURLLoaderFactory> network_url_loader_factory,
       const network::ResourceRequest& request,
@@ -57,7 +63,8 @@ class CONTENT_EXPORT PrefetchStreamingURLLoader
       BrowserContext* browser_context_for_service_worker,
       OnServiceWorkerStateDeterminedCallback
           on_service_worker_state_determined_callback,
-      perfetto::Flow flow);
+      perfetto::Flow flow,
+      bool is_constructed_from_pre_prefetch);
 
   // Must be called only from `CreateAndStart()`.
   PrefetchStreamingURLLoader(
@@ -79,14 +86,15 @@ class CONTENT_EXPORT PrefetchStreamingURLLoader
   // should only be called after `on_prefetch_redirect_callback_` is called. The
   // value of `redirect_status` should be:
   // - `kFollow`, if the redirect should be followed by `this`.
-  //   `update_headers_params` must be provided.
+  //   `headers_update_params` must be provided.
   // - `kSwitchNetworkContext`, if the redirect will be followed by a different
   //   `PrefetchStreamingURLLoader` due to a change in network context.
   // - `kFail`, if the redirect should not be followed by `this`.
-  void HandleRedirect(PrefetchRedirectStatus redirect_status,
-                      const net::RedirectInfo& redirect_info,
-                      network::mojom::URLResponseHeadPtr redirect_head,
-                      PrefetchUpdateHeadersParams update_headers_params);
+  void HandleRedirect(
+      PrefetchRedirectStatus redirect_status,
+      const net::RedirectInfo& redirect_info,
+      network::mojom::URLResponseHeadPtr redirect_head,
+      network::HttpRequestHeadersUpdateParams headers_update_params);
 
   // Called from PrefetchResponseReader.
   void SetPriority(net::RequestPriority priority, int32_t intra_priority_value);
@@ -114,12 +122,14 @@ class CONTENT_EXPORT PrefetchStreamingURLLoader
       scoped_refptr<network::SharedURLLoaderFactory> network_url_loader_factory,
       const network::ResourceRequest& request,
       const net::NetworkTrafficAnnotationTag& network_traffic_annotation,
-      base::TimeDelta timeout_duration);
+      base::TimeDelta timeout_duration,
+      bool is_constructed_from_pre_prefetch);
   void ServiceWorkerInterceptorLoaderCallback(
       scoped_refptr<network::SharedURLLoaderFactory> network_url_loader_factory,
       const network::ResourceRequest& request,
       const net::NetworkTrafficAnnotationTag& network_traffic_annotation,
       base::TimeDelta timeout_duration,
+      bool is_constructed_from_pre_prefetch,
       std::optional<NavigationLoaderInterceptor::Result> interceptor_result);
   void Start(PrefetchServiceWorkerState final_service_worker_state,
              scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
@@ -175,9 +185,11 @@ class CONTENT_EXPORT PrefetchStreamingURLLoader
   // deletion.
   base::OnceClosure on_deletion_scheduled_for_tests_;
 
-  // Called just before URLLoaderFactory is started. At that time, ServiceWorker
-  // interceptor (if any) is already done, and it's known whether there is a
-  // ServiceWorker controller, indicated by `ServiceWorkerState`.
+  // Called just before URLLoaderFactory is started, or just before scheduling
+  // the failure of a prefetch constructed from a PrePrefetch that found a
+  // ServiceWorker controller. At that time, ServiceWorker interceptor (if any)
+  // is already done, and it's known whether there is a ServiceWorker
+  // controller, indicated by `PrefetchServiceWorkerState`.
   OnServiceWorkerStateDeterminedCallback
       on_service_worker_state_determined_callback_;
 

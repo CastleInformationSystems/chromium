@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "base/containers/heap_array.h"
+#include "base/containers/queue.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
@@ -60,13 +61,13 @@ class WebRtcLoggingController
   // Argument #1: Indicate success/failure.
   // Argument #2: If success, the log's ID. Otherwise, empty.
   // Argument #3: If failure, the error message. Otherwise, empty.
-  typedef base::RepeatingCallback<
-      void(bool, const std::string&, const std::string&)>
+  typedef base::OnceCallback<void(bool, const std::string&, const std::string&)>
       StartEventLoggingCallback;
 
   struct WebApiSettings {
     bool should_upload_on_stop = false;
     url::Origin origin;
+    std::string uuid;
   };
 
   static void AttachToRenderProcessHost(content::RenderProcessHost* host);
@@ -82,21 +83,32 @@ class WebRtcLoggingController
   void SetMetaData(std::unique_ptr<WebRtcLogMetaDataMap> meta_data,
                    GenericDoneCallback callback);
 
-  // Opens a log and starts logging. Must be called on the IO thread.
+  // Opens a log and starts logging. Must be called on the UI thread.
   void StartLogging(
       GenericDoneCallback callback,
       std::optional<WebApiSettings> web_api_settings = std::nullopt);
 
   // Stops logging. Log will remain open until UploadLog or DiscardLog is
-  // called. Must be called on the IO thread.
+  // called. Must be called on the UI thread.
   void StopLogging(GenericDoneCallback callback);
 
   // Uploads the text log and the RTP dumps. Discards the local copy. May only
-  // be called after text logging has stopped. Must be called on the IO thread.
-  void UploadLog(UploadDoneCallback callback);
+  // be called after text logging has stopped. Must be called on the UI thread.
+  // If `log_released_callback` is provided, it is invoked on the UI thread as
+  // soon as the log buffer has been released (closing the text log handler so
+  // new logs can be started) without waiting for the network upload to finish.
+  void UploadLog(
+      UploadDoneCallback callback,
+      base::OnceClosure log_released_callback = base::NullCallback());
+
+  // Enqueues an asynchronous Web API logging operation to ensure operations
+  // from the same renderer process are executed sequentially.
+  void EnqueueWebApiOperation(
+      base::OnceCallback<void(base::OnceClosure)> operation,
+      base::OnceClosure callback);
 
   // Discards the log and the RTP dumps. May only be called after logging has
-  // stopped. Must be called on the IO thread.
+  // stopped. Must be called on the UI thread.
   void DiscardLog(GenericDoneCallback callback);
 
   // Stores the log locally using a hash of log_id + security origin.
@@ -139,11 +151,12 @@ class WebRtcLoggingController
   // arguments will be set to the log-ID. Otherwise, the second of the string
   // arguments will contain the error message.
   // This function must be called on the UI thread.
-  void StartEventLogging(const std::string& session_id,
+  void StartEventLogging(webrtc_logging::ApiType api_type,
+                         const std::string& session_id,
                          size_t max_log_size_bytes,
                          int output_period_ms,
                          size_t web_app_id,
-                         const StartEventLoggingCallback& callback);
+                         StartEventLoggingCallback callback);
 
   base::RepeatingCallback<void(const std::string&)> GetLogMessageCallback();
 
@@ -188,6 +201,7 @@ class WebRtcLoggingController
   void LogToCircularBuffer(const std::string& message);
 
   void TriggerUpload(UploadDoneCallback callback,
+                     base::OnceClosure log_released_callback,
                      const base::FilePath& log_directory);
 
   void StoreLogInDirectory(const std::string& log_id,
@@ -196,7 +210,10 @@ class WebRtcLoggingController
                            const base::FilePath& directory);
   // A helper for TriggerUpload to do the real work.
   void DoUploadLogAndRtpDumps(const base::FilePath& log_directory,
-                              UploadDoneCallback callback);
+                              UploadDoneCallback callback,
+                              base::OnceClosure log_released_callback);
+
+  void OnWebApiOperationComplete(base::OnceClosure callback);
 
   // Create the RTP dump handler and start dumping. Must be called after making
   // sure the log directory exists.
@@ -218,7 +235,8 @@ class WebRtcLoggingController
   content::BrowserContext* GetBrowserContext() const;
 
   webrtc_logging::ApiType GetApiType() const;
-  std::string GetContentName() const;
+  bool IsWebApiDiagnosticLoggingStarted() const;
+  WebRtcLogUploadSite GetUploadSite() const;
   bool CanOperationProceedInWebApiMode() const;
 
   // Returns true if the operation can proceed in Web API mode. If not, it
@@ -267,6 +285,9 @@ class WebRtcLoggingController
   content::RenderProcessHost::WebRtcStopRtpDumpCallback stop_rtp_dump_callback_;
 
   std::optional<WebApiSettings> web_api_settings_;
+
+  base::queue<base::OnceClosure> web_api_operation_queue_;
+  bool is_web_api_operation_running_ = false;
 
   // Web app id used for statistics. Created as the hash of the value of a
   // "client" meta data key, if exists. 0 means undefined, and is the hash of

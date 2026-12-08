@@ -10,20 +10,36 @@
 
 #include "base/callback_list.h"
 #include "base/containers/flat_map.h"
+#include "base/containers/flat_set.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ref.h"
+#include "base/memory/weak_ptr.h"
+#include "base/time/time.h"
+#include "chrome/browser/glic/glic_enums.h"
 #include "chrome/browser/glic/host/glic.mojom.h"
+#include "chrome/browser/glic/host/glic_webui.mojom.h"
+#include "chrome/browser/glic/public/glic_cui_tracker.h"
 #include "chrome/browser/glic/public/glic_instance_metrics_backwards_compatibility.h"
+#include "chrome/browser/glic/public/glic_provider_metrics.h"
 #include "chrome/browser/glic/service/glic_state_tracker.h"
 #include "chrome/browser/glic/service/glic_ui_types.h"
 #include "chrome/browser/glic/service/metrics/glic_metrics_session_manager.h"
 #include "chrome/browser/glic/service/metrics/metrics_types.h"
 
-namespace content {
-class WebContents;
+class PrefService;
+class Profile;
+
+namespace metrics {
+
+class ProfileMetricsService;
 }
 
 namespace tabs {
 class TabInterface;
+}
+
+namespace enterprise_reporting {
+class SaasUsageReportingController;
 }
 
 namespace base {
@@ -33,133 +49,56 @@ class TimeDelta;
 
 namespace glic {
 
-class GlicSharingManager;
+class GlicSharingManagerInternal;
 struct ShowOptions;
 
-// This enumerates a set of possible lifecycle errors which are logged when the
-// sequence of received events was not expected.
-// LINT.IfChange(GlicInstanceMetricsError)
-enum class GlicInstanceMetricsError {
-  kResponseStartWithoutInput = 0,
-  kResponseStopWithoutInput = 1,
-  kResponseStartWhileHidingOrHidden = 2,
-  kInputSubmittedWhileResponseInProgress = 3,
-  kSidePanelOpenedWhileAlreadyOpen = 4,
-  kFloatyOpenedWhileAlreadyOpen = 5,
-  kInputSubmittedWhileHidden = 6,
-  kTabUnbindWithoutOpen = 7,
-  kSidePanelClosedWithoutOpen = 8,
-  kFloatyClosedWithoutOpen = 9,
-  kMaxValue = kFloatyClosedWithoutOpen,
-};
-// LINT.ThenChange(//tools/metrics/histograms/metadata/glic/enums.xml:GlicInstanceMetricsError)
-
-// These values are persisted to logs. Entries should not be renumbered and
-// numeric values should never be reused.
-// This enum should be kept in sync with GlicInstanceEvent in enums.xml. Each
-// value is recorded at most once per instance.
-
-// LINT.IfChange(GlicInstanceEvent)
-enum class GlicInstanceEvent {
-  kInstanceCreated = 0,
-  kWarmedInstanceCreated = 1,
-  kInstanceCreatedWithoutWarming = 2,
-  kInstancePromoted = 3,
-  kSidePanelShown = 4,
-  kFloatyShown = 5,
-  kDetachedToFloaty = 6,
-  kTabBound = 7,
-  kTabBoundViaDaisyChain = 8,
-  kDaisyChainFailed = 9,
-  kConversationSwitchedFromFloaty = 10,
-  kConversationSwitchedFromSidePanel = 11,
-  kConversationSwitchedToFloaty = 12,
-  kConversationSwitchedToSidePanel = 13,
-  kRegisterConversation = 14,
-  kInstanceHidden = 15,
-  kClose = 16,
-  kToggle = 17,
-  kBoundTabDestroyed = 18,
-  kCreateTab = 19,
-  kCreateTask = 20,
-  kPerformActions = 21,
-  kStopActorTask = 22,
-  kPauseActorTask = 23,
-  kResumeActorTask = 24,
-  kInterruptActorTask = 25,
-  kUninterruptActorTask = 26,
-  kWebUiStateUninitialized = 27,
-  kWebUiStateBeginLoad = 28,
-  kWebUiStateShowLoading = 29,
-  kWebUiStateHoldLoading = 30,
-  kWebUiStateFinishLoading = 31,
-  kWebUiStateError = 32,
-  kWebUiStateOffline = 33,
-  kWebUiStateUnavailable = 34,
-  kWebUiStateReady = 35,
-  kWebUiStateUnresponsive = 36,
-  kWebUiStateSignIn = 37,
-  kWebUiStateGuestError = 38,
-  kWebUiStateDisabledByAdmin = 39,
-  kUnbindEmbedder = 40,
-  kUserInputSubmitted = 41,
-  kContextRequested = 42,
-  kResponseStarted = 43,
-  kResponseStopped = 44,
-  kTurnCompleted = 45,
-  kReaction = 46,
-  kShown = 47,
-  kMaxValue = kShown,
-};
-// LINT.ThenChange(//tools/metrics/histograms/metadata/glic/enums.xml:GlicInstanceEvent)
-
-// These values are persisted to logs. Entries should not be renumbered and
-// numeric values should never be reused.
-// LINT.IfChange(SkillsInvokeFunnel)
-enum class SkillsInvokeFunnel {
-  kOpenedMenu = 0,
-  kInvokedSkill = 1,
-  kMaxValue = kInvokedSkill,
-};
-// LINT.ThenChange(//tools/metrics/histograms/metadata/glic/enums.xml:SkillsInvokeFunnel)
-
-// These values are persisted to logs. Entries should not be renumbered and
-// numeric values should never be reused.
-// LINT.IfChange(SkillBuilderEvent)
-enum class SkillBuilderEvent {
-  kClickedPromoChip = 0,
-  kPromptGenerated = 1,
-  kClickedSaveAsSkill = 2,
-  kMaxValue = kClickedSaveAsSkill,
-};
-// LINT.ThenChange(//tools/metrics/histograms/metadata/glic/enums.xml:SkillBuilderEvent)
+using SafeEmbedderKey = std::variant<tabs::TabHandle, FloatingEmbedderKey>;
 
 // Tracks and logs lifecycle events for a single GlicInstance.
 class GlicInstanceMetrics : public GlicInstanceMetricsBackwardsCompatibility {
  public:
-  enum class EmbedderType {
-    kUnknown,
-    kSidePanel,
-    kFloaty,
-  };
-
-  GlicInstanceMetrics();
-  explicit GlicInstanceMetrics(GlicSharingManager* sharing_manager);
+  explicit GlicInstanceMetrics(
+      const metrics::ProfileMetricsService* profile_metrics_service,
+      Profile* profile);
+  GlicInstanceMetrics(
+      const metrics::ProfileMetricsService* profile_metrics_service,
+      GlicSharingManagerInternal* sharing_manager,
+      enterprise_reporting::SaasUsageReportingController*
+          saas_usage_reporting_controller,
+      Profile* profile);
   ~GlicInstanceMetrics() override;
 
   GlicInstanceMetrics(const GlicInstanceMetrics&) = delete;
   GlicInstanceMetrics& operator=(const GlicInstanceMetrics&) = delete;
 
   // `GlicInstanceMetricsBackwardsCompatibility`:
-  void OnUserInputSubmitted(mojom::WebClientMode mode) override;
-  void DidRequestContextFromTab(tabs::TabInterface& tab) override;
-  void OnResponseStarted() override;
-  void OnResponseStopped(mojom::ResponseStopCause cause) override;
-  void OnTurnCompleted(mojom::WebClientModel model,
-                       base::TimeDelta duration) override;
-  void OnReaction(mojom::MetricUserInputReactionType reaction_type) override;
-  void OnGlicScrollAttempt() override;
-  void OnGlicScrollComplete(bool success) override;
+  void OnUserInputSubmitted(mojom::WebClientMode mode,
+                            mojom::PromptType prompt_type) override;
+
+  void OnResponseStarted();
+  void OnResponseStopped(mojom::ResponseStopCause cause);
+  void DidRequestContextFromFocusedTab();
+  void DidRequestContextFromTab();
+  void OnTurnCompleted(mojom::WebClientModel model, base::TimeDelta duration);
+  void OnReaction(mojom::MetricUserInputReactionType reaction_type);
+  void OnInputFocused();
+  void OnGlicScrollAttempt();
+  void OnGlicScrollComplete(bool success);
+
+  // Called when the opt-in CTA is shown.
+  void OnOptinImpression();
+
+  // Multi-tab tooltip metrics.
+  void OnTooltipImpression(mojom::TooltipImpressionType impression);
+  void OnTooltipHidden();
+
+  // TODO(crbug.com/545714879): Remove OptInShownCallback once
+  // OnFreOptInShown is logged directly or via direct profile helpers instead of
+  // bubbling up to GlicOnboardingTracker.
+  using OptInShownCallback = base::RepeatingCallback<void(ukm::SourceId)>;
+  void SetOptInShownCallback(OptInShownCallback callback) {
+    opt_in_shown_callback_ = std::move(callback);
+  }
 
   // Called when GlicInstanceImpl is destroyed.
   void OnInstanceDestroyed();
@@ -196,7 +135,7 @@ class GlicInstanceMetrics : public GlicInstanceMetricsBackwardsCompatibility {
   // Called when GlicInstanceImpl::SwitchConversation is called from this
   // instance (usually via 'start new chat' or re etn chats selection).
   void OnSwitchFromConversation(const ShowOptions& show_options,
-                                const std::optional<EmbedderKey>& key);
+                                std::optional<EmbedderKey> active_key);
 
   // Called when GlicInstanceImpl::SwitchConversation is called to activate this
   // instance (usually via 'start new chat' or recent chats selection).
@@ -228,11 +167,28 @@ class GlicInstanceMetrics : public GlicInstanceMetricsBackwardsCompatibility {
 
   // Called when Toggle is called on the instance.
   void OnToggle(glic::mojom::InvocationSource source,
-                const ShowOptions& options,
+                const EmbedderKey& embedder_key,
                 bool is_showing);
 
+  // Sets `initial_invocation_source_` if it has not been set yet.
+  void MaybeSetInitialInvocationSource(mojom::InvocationSource source);
+
+  // Called before showing the instance to resolve any unseen completed response
+  // and record return source if the instance has conversation history.
+  void OnWillShow(const ShowOptions& options, bool has_conversation_id);
+
+  // Called when the UI is shown and it was not already showing for this
+  // instance.
+  void OnOpen(glic::mojom::InvocationSource source, const ShowOptions& options);
+
+  bool MarkShownAndCheckIfFirstTime(EmbedderKey key);
+
+  // Clears the shown state for `key` and returns true if `key` was previously
+  // marked as shown.
+  bool ResetShownState(EmbedderKey key);
+
   // Called when a tab that was bound to this instance is destroyed.
-  void OnBoundTabDestroyed();
+  void OnBoundTabDestroyed(tabs::TabInterface* tab, bool is_active_embedder);
 
   // Called when GlicInstanceImpl::CreateTab is called.
   void OnCreateTab();
@@ -261,11 +217,50 @@ class GlicInstanceMetrics : public GlicInstanceMetricsBackwardsCompatibility {
   // Called when GlicInstanceImpl::WebUiStateChanged is called.
   void OnWebUiStateChanged(mojom::WebUiState state);
 
+  // Called when the client failed to become usable. Records the
+  // Glic.ClientError structured metrics event, joined to the in-flight
+  // invocation if there is one.
+  void OnClientLoadError(ClientLoadErrorReason reason);
+
   // Called when the client is ready to show.
-  void OnClientReady(EmbedderType type);
+  void OnClientReady();
+
+  // Called when the web client is cleared (reload, crash, navigation, or
+  // hibernation).
+  void OnWebClientCleared();
+
+  // Updates metrics state when the user accepts the native FRE.
+  void OnNativeFreAccepted();
+
+  // Updates metrics state when the user accepts the WebUI FRE.
+  void OnWebFreAccepted();
+
+  // Guest actionability milestones for Glic.Instance.TimeToActionable, reported
+  // by GlicWebClientManager.
+
+  // Called when the guest web client records its actionability performance
+  // mark.
+  void OnGuestActionableMarkObserved(base::TimeTicks mark_time);
+
+  // Called when a mounted, actionable guest has submitted a compositor frame
+  // reflecting its actionable state. If the panel is hidden at that point (e.g.
+  // during the hide debounce), the sample is recorded when the panel becomes
+  // visible again within the same invocation.
+  void OnGuestFrameSubmitted();
+
+  // Called when a guest is attached to the Host, or when the attached guest
+  // crashes or commits a new primary main-frame navigation.
+  void OnGuestReset();
+
+  // Returns whether the current guest document still needs an actionable
+  // compositor frame callback (for Glic.Instance.TimeToActionable or
+  // Glic.Fre.AcceptToChatActionable).
+  bool IsWaitingForActionable() const;
 
   void OnUserResizeStarted(const gfx::Size& start_size);
   void OnUserResizeEnded(const gfx::Size& end_size);
+
+  void OnZoomLevelChange();
 
   // Records the number of tabs attached as context for a Glic response.
   void RecordAttachedContextTabCount(int tab_count);
@@ -273,9 +268,17 @@ class GlicInstanceMetrics : public GlicInstanceMetricsBackwardsCompatibility {
   void RecordTabPinningStatusEvent(tabs::TabInterface* tab,
                                    GlicPinningStatusEvent event);
 
+  enum class PendingImpression {
+    kOptIn = 0,
+  };
+
   // Routes skills WebUI actions from the frontend to their respective
   // metrics funnels.
   void RecordSkillsWebClientEvent(mojom::SkillsWebClientEvent action);
+
+  // Called when the web client sends a browser actuation result over the
+  // network.
+  void OnActionSubmitted(bool is_retry);
 
   int GetPinnedTabCount() const;
 
@@ -285,8 +288,14 @@ class GlicInstanceMetrics : public GlicInstanceMetricsBackwardsCompatibility {
 
   GlicMetricsSessionManager& session_manager() { return session_manager_; }
 
-  std::optional<GlicEntrypoint> initial_entrypoint_for_testing() const {
-    return initial_entrypoint_;
+  void SetActiveInvocationId(std::optional<uint64_t> invocation_id);
+
+  std::optional<mojom::InvocationSource> initial_invocation_source() const {
+    return initial_invocation_source_;
+  }
+
+  base::WeakPtr<GlicInstanceMetrics> GetWeakPtr() {
+    return weak_ptr_factory_.GetWeakPtr();
   }
 
  private:
@@ -296,14 +305,16 @@ class GlicInstanceMetrics : public GlicInstanceMetricsBackwardsCompatibility {
   // Stores info scoped to the current turn. These members are cleared in
   // OnResponseStopped.
   struct TurnInfo {
+    TurnInfo();
+    ~TurnInfo();
+
     base::TimeTicks input_submitted_time_;
+    base::TimeTicks action_result_submitted_time_;
     // Set to true in OnResponseStarted() and set to false in
     // OnResponseStopped(). This is a workaround copied from GlicMetrics and
     // should be removed, see crbug.com/399151164.
     bool response_started_ = false;
     bool did_request_context_ = false;
-    bool reported_reaction_time_canned_ = false;
-    bool reported_reaction_time_modelled_ = false;
     EmbedderType ui_mode_ = EmbedderType::kUnknown;
     mojom::WebClientMode input_mode_ = mojom::WebClientMode::kUnknown;
     bool pending_scroll_complete_ = false;
@@ -319,17 +330,70 @@ class GlicInstanceMetrics : public GlicInstanceMetricsBackwardsCompatibility {
   void OnSessionStarted();
   void OnSessionFinished();
 
-  // Called when the instance is opened from a closed state.
-  void OnOpen(glic::mojom::InvocationSource source, const ShowOptions& options);
-
   void OnPinnedTabsChanged(
-      const std::vector<content::WebContents*>& pinned_contents);
+      const std::vector<raw_ptr<tabs::TabInterface>>& pinned_tabs);
 
   // Records the response latency (from user input submitted to response stop)
   // by the number of attached tabs.
   void RecordResponseLatencyByAttachedTabCount(base::TimeDelta latency);
 
+  // Records whether a multi-tab prompt was submitted after a tooltip
+  // impression.
+  void OnTooltipMultiTabPromptSubmitted();
+
+  // Records ClosedWhileShown and PanelCloseWithin10s if a multi-tab tooltip was
+  // shown since the last close or web-client load, then clears tooltip close
+  // state so each episode counts at most once.
+  void RecordTooltipClosedMetrics();
+
   void RecordSkillsInvokeFunnelStep(SkillsInvokeFunnel invoke_funnel);
+  void RecordAndResetAutoOpenPdfMetric();
+  void RecordOptInImpression();
+  void MaybeRecordOptInImpression();
+
+  // Records the duration and prompt count for the first time the side panel is
+  // closed or the tab is switched.
+  void MaybeRecordFirstSidePanelOpenMetrics(base::TimeDelta duration);
+
+  // Records the duration the user waited before closing/dismissing the panel
+  // while the client was still loading.
+  void MaybeRecordTimeToDismissWhileLoading();
+
+  void RecordPanelPresentationTime(base::TimeTicks end_time);
+  void RecordTimeToActionable(base::TimeTicks end_time);
+  void UpdateNativeFreStateForShow(const ShowOptions& options);
+  void MaybeRecordAcceptToChatActionable(base::TimeTicks now);
+  void CancelNativeFreWait();
+  bool CanRecordOptInImpression() const;
+
+  bool IsVisible() const;
+
+  // Tracks a response that has finished streaming while the panel was
+  // hidden or in an inactive window, pending resolution when the panel
+  // becomes showing or active (or finalization if the instance is
+  // destroyed first).
+  struct PendingCompletedResponse {
+    base::TimeTicks completion_time;
+    bool is_actor = false;
+    bool was_showing = false;
+    std::optional<mojom::InvocationSource> return_source;
+  };
+
+  void RecordTurnShowingOutcome(bool is_actor, GlicTurnShowingOutcome outcome);
+  void RecordCompletedWhileHiddenShown(bool is_actor,
+                                       mojom::InvocationSource return_source,
+                                       base::TimeDelta time_to_show);
+  void RecordCompletedWhileHiddenDestroyed(
+      bool is_actor,
+      base::TimeDelta time_until_destroyed);
+  void MaybeResolvePendingResponse();
+  void FinalizePendingResponse(base::TimeTicks now);
+
+  enum class NativeFreState {
+    kNone,
+    kWaitingForAccept,
+    kAccepted,
+  };
 
   base::flat_map<GlicInstanceEvent, int> event_counts_;
   EmbedderType current_ui_mode_ = EmbedderType::kUnknown;
@@ -343,30 +407,68 @@ class GlicInstanceMetrics : public GlicInstanceMetricsBackwardsCompatibility {
   TurnInfo turn_;
   TurnInfo last_turn_;
   mojom::WebClientMode input_mode_ = mojom::WebClientMode::kUnknown;
-  base::EnumSet<mojom::WebClientMode,
-                mojom::WebClientMode::kMinValue,
-                mojom::WebClientMode::kMaxValue>
-      inputs_modes_used_;
+  base::EnumSet<mojom::WebClientMode> inputs_modes_used_;
+
+  // Stores info scoped to the current invocation loading phase.
+  struct InvocationLoadState {
+    base::TimeTicks start_time;
+    EmbedderType embedder_type = EmbedderType::kUnknown;
+    bool has_logged_dismiss_while_loading = false;
+  };
+
+  // Stores actionability state for the currently loaded guest document. Reset
+  // on guest replacement, navigation commit, crash, or hibernate.
+  struct GuestActionableState {
+    // Whether TimeToActionable has been recorded for this guest document.
+    // Reloads while the panel is open aren't timed, but still set this so that
+    // reopening the reloaded guest doesn't log a bogus sample.
+    // TODO(b/571994634): Track reload presentation time.
+    bool recorded = false;
+    // Whether a frame was submitted while an invocation was being timed but the
+    // panel was hidden. Recorded when the panel is shown again.
+    bool frame_submitted_while_hidden = false;
+    // Whether this guest document has submitted an actionable compositor frame.
+    bool guest_frame_submitted = false;
+    std::optional<base::TimeTicks> actionable_mark_time;
+  };
 
   // The last web ui state received.
   mojom::WebUiState last_web_ui_state_ = mojom::WebUiState::kUninitialized;
   // The last invocation source that was used to show the panel.
   mojom::InvocationSource last_invocation_source_ =
       mojom::InvocationSource::kUnsupported;
-  std::optional<GlicEntrypoint> initial_entrypoint_ = std::nullopt;
-  // Timestamp of last show start.
-  base::TimeTicks invocation_start_time_;
+  std::optional<PendingCompletedResponse> pending_completed_response_;
+  std::optional<uint64_t> active_invocation_id_ = std::nullopt;
+  // When `active_invocation_id_` was set. Null when there is no invocation in
+  // flight. Used to report how far into an invocation a failure happened.
+  base::TimeTicks active_invocation_start_time_;
+  std::optional<mojom::InvocationSource> initial_invocation_source_ =
+      std::nullopt;
+  bool did_open_ = false;
+  InvocationLoadState invocation_load_state_;
+  InvocationLoadState actionable_invocation_state_;
   base::TimeTicks web_ui_load_start_time_;
+  base::TimeTicks client_ready_time_;
+  base::TimeTicks open_start_time_;
+  bool was_client_ready_on_open_ = false;
+  bool input_focused_for_current_open_ = false;
+  bool input_focused_for_current_invocation_ = false;
+  bool input_focused_after_client_ready_ = false;
 
   base::TimeTicks last_active_time_;
   bool is_active_ = false;
   base::TimeTicks creation_time_;
   base::TimeTicks floaty_open_time_;
   std::map<tabs::TabHandle, base::TimeTicks> side_panel_open_times_;
+  std::vector<tabs::TabHandle> tabs_with_side_panel_;
+  ukm::SourceId auto_open_pdf_source_id_ = ukm::kInvalidSourceId;
+  base::TimeTicks auto_open_pdf_start_time_;
 
   std::unique_ptr<GlicStateTracker> activity_tracker_;
   std::unique_ptr<GlicStateTracker> visibility_tracker_;
 
+  // Must be declared before `session_manager_`, which copies it.
+  GlicMetricReporter metric_reporter_;
   GlicMetricsSessionManager session_manager_;
   base::TimeTicks last_session_end_time_;
   int session_count_ = 0;
@@ -374,17 +476,58 @@ class GlicInstanceMetrics : public GlicInstanceMetricsBackwardsCompatibility {
 
   std::map<tabs::TabHandle, int> tab_depths_;
 
+  bool is_client_ready_ = false;
+  GuestActionableState guest_actionable_;
+  bool is_opt_in_pending_ = false;
+  bool opt_in_impression_recorded_for_current_open_ = false;
+  NativeFreState native_fre_state_ = NativeFreState::kNone;
+  base::TimeTicks fre_accept_to_actionable_start_time_;
+  bool has_consented_ = false;
+  OptInShownCallback opt_in_shown_callback_;
+
   base::CallbackListSubscription pinned_tabs_changed_subscription_;
   base::CallbackListSubscription tab_pinning_status_subscription_;
-  raw_ptr<GlicSharingManager> sharing_manager_ = nullptr;
+  const raw_ref<const metrics::ProfileMetricsService> profile_metrics_service_;
+  raw_ptr<GlicSharingManagerInternal> sharing_manager_ = nullptr;
+  raw_ptr<enterprise_reporting::SaasUsageReportingController>
+      saas_usage_reporting_controller_ = nullptr;
+  raw_ptr<Profile> profile_ = nullptr;
+  raw_ptr<PrefService> pref_service_ = nullptr;
 
   bool first_side_panel_close_recorded_ = false;
+  bool first_floaty_close_recorded_ = false;
+  bool saas_usage_recorded_ = false;
 
   // The following variables are used for recording scroll related metrics.
   //
   // The number of scroll attempts (tracked per session and reset when the
   // session ends).
   int scroll_attempt_count_ = 0;
+
+  // The number of zoom change attempts (tracked per instance and reset when
+  // the instance is destroyed).
+  int zoom_change_count_ = 0;
+
+  base::flat_set<SafeEmbedderKey> seen_embedders_;
+
+  std::vector<std::unique_ptr<GlicCuiTracker>> cui_trackers_;
+
+  // Number of user prompts submitted while the instance is in side panel mode.
+  // Incremented on user input when current_ui_mode_ is kSidePanel, and logged
+  // when the side panel is closed or tab is switched for the first time.
+  size_t side_panel_prompt_count_ = 0;
+
+  // Timestamp of the last tooltip impression, used to check whether the panel
+  // closes within 10s of a tooltip showing.
+  base::TimeTicks last_tooltip_impression_time_;
+
+  // Tracks if a tooltip was shown during the current session.
+  bool tooltip_shown_in_session_ = false;
+
+  // Tracks whether a multi-tab tooltip is currently displayed to the user.
+  bool tooltip_currently_visible_ = false;
+
+  base::WeakPtrFactory<GlicInstanceMetrics> weak_ptr_factory_{this};
 };
 
 }  // namespace glic

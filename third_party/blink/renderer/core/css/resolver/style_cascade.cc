@@ -6,8 +6,8 @@
 
 #include <bit>
 #include <optional>
+#include <ranges>
 
-#include "base/containers/adapters.h"
 #include "base/notreached.h"
 #include "third_party/blink/renderer/core/animation/css/css_animations.h"
 #include "third_party/blink/renderer/core/animation/css_interpolation_environment.h"
@@ -67,6 +67,7 @@
 #include "third_party/blink/renderer/core/frame/web_feature.h"
 #include "third_party/blink/renderer/core/html/forms/html_select_element.h"
 #include "third_party/blink/renderer/core/html/html_element.h"
+#include "third_party/blink/renderer/core/html/shadow/shadow_element_names.h"
 #include "third_party/blink/renderer/core/layout/layout_view.h"
 #include "third_party/blink/renderer/core/style/computed_style.h"
 #include "third_party/blink/renderer/core/style_property_shorthand.h"
@@ -87,6 +88,14 @@ AtomicString ConsumeVariableName(CSSParserTokenStream& stream) {
   CSSParserToken ident_token = stream.ConsumeIncludingWhitespaceRaw();
   CHECK_EQ(ident_token.GetType(), kIdentToken);
   return ident_token.Value().ToAtomicString();
+}
+
+AtomicString ConsumeIfVariableName(CSSParserTokenStream& stream) {
+  stream.ConsumeWhitespace();
+  if (stream.Peek().GetType() != kIdentToken) {
+    return g_null_atom;
+  }
+  return stream.ConsumeIncludingWhitespace().Value().ToAtomicString();
 }
 
 AtomicString ConsumeAndComputeVariableName(CSSParserTokenStream& stream,
@@ -218,38 +227,41 @@ const CSSSyntaxDefinition* FindOrNull(
   return it->value;
 }
 
-// The `container_tree_scope` is the tree scope holding the @container
-// rule being evaluated. For @container rules within @function, this is
-// the same tree scope as the enclosing @function is defined in.
-bool EvaluateContainerQuery(Element& element,
-                            PseudoId pseudo_id,
-                            const ContainerQuery& query,
-                            const TreeScope* container_tree_scope,
-                            Element* nearest_size_container,
-                            MatchResult& match_result) {
-  const ContainerSelector& selector = query.Selector();
-  if (!selector.SelectsAnyContainer()) {
-    return false;
-  }
-  // TODO(crbug.com/394500600): Calling SetDependencyFlags here works,
-  // but it's arguably a bit late when considering that MatchResult
-  // is supposed to be the output of ElementRuleCollector.
-  // Consider refactoring.
-  ContainerQueryEvaluator::SetDependencyFlags(query, match_result);
+bool EvaluateContainerQueries(Element& element,
+                              PseudoId pseudo_id,
+                              const ContainerQuerySet& queries,
+                              Element* nearest_size_container,
+                              MatchResult& match_result) {
+  for (const ContainerQuery* query : queries.Queries()) {
+    const ContainerSelector& selector = query->Selector();
+    if (!selector.SelectsAnyContainer()) {
+      continue;
+    }
+    // TODO(crbug.com/394500600): Calling SetDependencyFlags here works,
+    // but it's arguably a bit late when considering that MatchResult
+    // is supposed to be the output of ElementRuleCollector.
+    // Consider refactoring.
+    ContainerQueryEvaluator::SetDependencyFlags(*query, match_result);
 
-  Element* starting_element = ContainerQueryEvaluator::DetermineStartingElement(
-      element, pseudo_id, selector, nearest_size_container);
-  Element* container = ContainerQueryEvaluator::FindContainer(
-      starting_element, selector, container_tree_scope);
-  if (!container) {
-    return false;
+    Element* starting_element =
+        ContainerQueryEvaluator::DetermineStartingElement(
+            element, pseudo_id, selector, nearest_size_container);
+    Element* container =
+        ContainerQueryEvaluator::FindContainer(starting_element, selector);
+    if (!container) {
+      continue;
+    }
+    ContainerQueryEvaluator& evaluator =
+        container->EnsureContainerQueryEvaluator();
+    using Change = ContainerQueryEvaluator::Change;
+    Change change = starting_element == container
+                        ? Change::kNearestContainer
+                        : Change::kDescendantContainers;
+    if (evaluator.EvalAndAdd(*query, change, match_result)) {
+      return true;
+    }
   }
-  ContainerQueryEvaluator& evaluator =
-      container->EnsureContainerQueryEvaluator();
-  using Change = ContainerQueryEvaluator::Change;
-  Change change = starting_element == container ? Change::kNearestContainer
-                                                : Change::kDescendantContainers;
-  return evaluator.EvalAndAdd(query, change, match_result);
+  return false;
 }
 
 bool IsVariableNameOnly(StringView str) {
@@ -318,6 +330,35 @@ void StyleCascade::Apply(CascadeFilter filter) {
   ApplyUnresolvedEnv(resolver);
 }
 
+void StyleCascade::ApplyPrecomputedHover() {
+  SetApplyPrecomputeHoverRules(true);
+  ResetAndCollectAgain();
+
+  CascadeFilter filter;
+  // For performance avoid stack initialization on this large object.
+  STACK_UNINITIALIZED CascadeResolver resolver(filter);
+
+  // TODO: If the property value depends on the parent style, we cannot do the
+  // precomputation without also precomputing the ancestor chain :hover styles.
+  // That includes 'unset', color functions with currentcolor, etc.
+  if (map_.NativeBitset().Has(CSSPropertyID::kColor)) {
+    LookupAndApply(GetCSSPropertyColor(), resolver);
+  }
+  if (map_.NativeBitset().Has(CSSPropertyID::kTextDecorationColor)) {
+    LookupAndApply(GetCSSPropertyTextDecorationColor(), resolver);
+  }
+  if (map_.NativeBitset().Has(CSSPropertyID::kTextDecorationLine)) {
+    LookupAndApply(GetCSSPropertyTextDecorationLine(), resolver);
+  }
+  if (map_.NativeBitset().Has(CSSPropertyID::kTextDecorationStyle)) {
+    LookupAndApply(GetCSSPropertyTextDecorationStyle(), resolver);
+  }
+  if (map_.NativeBitset().Has(CSSPropertyID::kTextDecorationThickness)) {
+    LookupAndApply(GetCSSPropertyTextDecorationThickness(), resolver);
+  }
+  state_.StyleBuilder().SetStyleType(kPseudoIdPrecomputedHover);
+}
+
 std::unique_ptr<CSSBitset> StyleCascade::ReleaseImportantSet() {
   CollectDeclarationsIfNeeded();
   return map_.ReleaseImportantSet();
@@ -338,7 +379,7 @@ const CSSValue* StyleCascade::Resolve(
     const MixinParameterBindings* mixin_parameter_bindings,
     CascadeOrigin origin,
     CascadeResolver& resolver) {
-  CSSPropertyRef ref(name, state_.GetDocument());
+  CSSPropertyRef ref(&name, state_.GetDocument());
 
   const CSSValue* resolved = Resolve(ResolveSurrogate(ref.GetProperty()), value,
                                      tree_scope, mixin_parameter_bindings,
@@ -460,6 +501,10 @@ void StyleCascade::CollectFromMatchResult() {
   int index = 0;
   for (const MatchedProperties& properties :
        match_result_.GetMatchedProperties()) {
+    if (properties.data_.precompute_hover && !apply_precompute_hover_rules_) {
+      index++;
+      continue;
+    }
     ExpandCascade(
         properties, GetDocument(), index++,
         [this](CascadePriority cascade_priority,
@@ -494,7 +539,7 @@ void StyleCascade::CollectFromInterpolations() {
                                /* layer_order */ 0,
                                static_cast<uint16_t>(name.Id()), i);
 
-      CSSPropertyRef ref(name, GetDocument());
+      CSSPropertyRef ref(&name, GetDocument());
       DCHECK(ref.IsValid());
 
       if (name.IsCustomProperty()) {
@@ -515,18 +560,36 @@ void StyleCascade::CollectFromInterpolations() {
   }
 }
 
-// The implicit defaulting behavior of inherited properties is to take
-// the value of the parent style [1]. However, we never reach
-// Longhand::ApplyInherit for implicit defaults, which is needed to adjust
-// Lengths with premultiplied zoom. Therefore, all inherited properties
-// are instead explicitly defaulted [2] when the effective zoom has changed
-// versus the parent zoom.
+// StyleCascade collects declarations before all cascade-affecting properties
+// have necessarily reached their final values. If CSS zoom changes the
+// effective zoom during cascade, implicit defaults [1] with premultiplied
+// lengths need to be explicitly defaulted [2] so their
+// ApplyInitial/ApplyInherit paths run with the element's new zoom.
 //
 // [1] https://drafts.csswg.org/css-cascade/#defaulting
 // [2] https://drafts.csswg.org/css-cascade/#defaulting-keywords
 void StyleCascade::AddExplicitDefaults() {
-  if (state_.GetDocument().StandardizedBrowserZoomEnabled() &&
-      effective_zoom_changed_) {
+  if (!effective_zoom_changed_) {
+    return;
+  }
+
+  // These non-inherited initial values are stored zoomed in `ComputedStyle`.
+  // The document initial style only accounts for `InitialZoom`, so recompute
+  // them when CSS zoom changes this element's effective zoom during cascade.
+  map_.Add(CSSPropertyID::kBorderTopWidth,
+           CascadePriority(CascadeOrigin::kNone));
+  map_.Add(CSSPropertyID::kBorderRightWidth,
+           CascadePriority(CascadeOrigin::kNone));
+  map_.Add(CSSPropertyID::kBorderBottomWidth,
+           CascadePriority(CascadeOrigin::kNone));
+  map_.Add(CSSPropertyID::kBorderLeftWidth,
+           CascadePriority(CascadeOrigin::kNone));
+  map_.Add(CSSPropertyID::kOutlineWidth, CascadePriority(CascadeOrigin::kNone));
+  map_.Add(CSSPropertyID::kColumnRuleWidth,
+           CascadePriority(CascadeOrigin::kNone));
+  map_.Add(CSSPropertyID::kRowRuleWidth, CascadePriority(CascadeOrigin::kNone));
+
+  if (state_.GetDocument().StandardizedBrowserZoomEnabled()) {
     // These inherited properties can contain lengths:
     //
     //   -webkit-border-horizontal-spacing
@@ -755,6 +818,19 @@ void StyleCascade::ApplyWideOverlapping(CascadeResolver& resolver) {
       maybe_skip(GetCSSPropertyBoxDecorationBreak(), *priority);
     }
   }
+
+  if (RuntimeEnabledFeatures::CSSLineClampEnabled() &&
+      !RuntimeEnabledFeatures::CSSLineClampAsShorthandEnabled()) {
+    const CSSProperty& line_clamp = GetCSSPropertyLineClamp();
+    if (resolver.filter_.Accepts(line_clamp)) {
+      if (const CascadePriority* priority =
+              map_.Find(line_clamp.GetCSSPropertyName())) {
+        LookupAndApply(line_clamp, resolver);
+        maybe_skip(GetCSSPropertyAlternativeWebkitLineClampLonghand(),
+                   *priority);
+      }
+    }
+  }
 }
 
 // Go through all properties that were found during the "collect" phase
@@ -797,7 +873,7 @@ void StyleCascade::ApplyMatchResult(CascadeResolver& resolver) {
       continue;
     }
 
-    CustomProperty property(name, GetDocument());
+    CustomProperty property(&name, GetDocument());
     if (resolver.Rejects(property)) {
       continue;
     }
@@ -831,7 +907,7 @@ void StyleCascade::ApplyInterpolationMap(const ActiveInterpolationsMap& map,
                              static_cast<uint16_t>(name.Id()), index);
     priority = CascadePriority(priority, /*already_applied=*/true);
 
-    CSSPropertyRef ref(name, GetDocument());
+    CSSPropertyRef ref(&name, GetDocument());
     if (resolver.Rejects(ref.GetProperty())) {
       continue;
     }
@@ -857,7 +933,8 @@ void StyleCascade::ApplyInterpolation(
 
   InterpolationTypesMap map(state_.GetDocument().GetPropertyRegistry(),
                             state_.GetDocument());
-  CSSInterpolationEnvironment environment(map, state_, this, &resolver);
+  CSSInterpolationEnvironment environment(ToPropertyHandle(property, priority),
+                                          map, state_, this, &resolver);
 
   const Interpolation& interpolation = *interpolations.front();
   if (IsA<InvalidatableInterpolation>(interpolation)) {
@@ -866,7 +943,7 @@ void StyleCascade::ApplyInterpolation(
     To<TransitionInterpolation>(interpolation).Apply(environment);
   }
 
-  // Applying a color property interpolation will also unconditionally apply
+  // Applying a color property interpolation inside a link will also apply
   // the -internal-visited- counterpart (see CSSColorInterpolationType::
   // ApplyStandardPropertyValue). To make sure !important rules in :visited
   // selectors win over animations, we re-apply the -internal-visited property
@@ -889,7 +966,7 @@ void StyleCascade::ApplyInterpolation(
 
 void StyleCascade::LookupAndApply(const CSSPropertyName& name,
                                   CascadeResolver& resolver) {
-  CSSPropertyRef ref(name, state_.GetDocument());
+  CSSPropertyRef ref(&name, state_.GetDocument());
   DCHECK(ref.IsValid());
   LookupAndApply(ref.GetProperty(), resolver);
 }
@@ -986,10 +1063,9 @@ bool StyleCascade::IsRootElement() const {
 
 StyleCascade::TokenSequence::TokenSequence(const CSSVariableData* data)
     : is_animation_tainted_(data->IsAnimationTainted()),
-      has_font_units_(data->HasFontUnits()),
-      has_root_font_units_(data->HasRootFontUnits()),
-      has_line_height_units_(data->HasLineHeightUnits()),
-      has_dashed_functions_(data->HasDashedFunctions()) {}
+      features_(data->GetVariableDataFeatures() &
+                ~static_cast<VariableDataFeatures>(
+                    VariableDataFeature::kHasReferences)) {}
 
 bool StyleCascade::TokenSequence::AppendFallback(const TokenSequence& sequence,
                                                  bool is_attr_tainted,
@@ -1020,10 +1096,7 @@ bool StyleCascade::TokenSequence::AppendFallback(const TokenSequence& sequence,
       sequence.last_non_whitespace_token_;
 
   is_animation_tainted_ |= sequence.is_animation_tainted_;
-  has_font_units_ |= sequence.has_font_units_;
-  has_root_font_units_ |= sequence.has_root_font_units_;
-  has_line_height_units_ |= sequence.has_line_height_units_;
-  has_dashed_functions_ |= sequence.has_dashed_functions_;
+  features_ |= sequence.features_;
 
   size_t end = original_text_.length();
   if (is_attr_tainted) {
@@ -1048,9 +1121,7 @@ bool StyleCascade::TokenSequence::Append(StringView str,
   CSSTokenizer tokenizer(str);
   const CSSParserToken first_token = tokenizer.TokenizeSingleWithComments();
   if (first_token.GetType() != kEOFToken) {
-    CSSVariableData::ExtractFeatures(
-        first_token, has_font_units_, has_root_font_units_,
-        has_line_height_units_, has_dashed_functions_);
+    features_ |= CSSVariableData::ExtractFeatures(first_token);
     if (NeedsInsertedComment(last_token_, first_token)) {
       original_text_.Append("/**/");
     }
@@ -1063,9 +1134,7 @@ bool StyleCascade::TokenSequence::Append(StringView str,
       if (token.GetType() == kEOFToken) {
         break;
       } else {
-        CSSVariableData::ExtractFeatures(
-            token, has_font_units_, has_root_font_units_,
-            has_line_height_units_, has_dashed_functions_);
+        features_ |= CSSVariableData::ExtractFeatures(token);
         last_token_ = token.CopyWithoutValue();
         if (IsNonWhitespaceToken(token)) {
           last_non_whitespace_token_ = token;
@@ -1101,9 +1170,7 @@ bool StyleCascade::TokenSequence::Append(CSSVariableData* data,
 void StyleCascade::TokenSequence::Append(const CSSParserToken& token,
                                          bool is_attr_tainted,
                                          StringView original_text) {
-  CSSVariableData::ExtractFeatures(token, has_font_units_, has_root_font_units_,
-                                   has_line_height_units_,
-                                   has_dashed_functions_);
+  features_ |= CSSVariableData::ExtractFeatures(token);
   size_t start = original_text_.length();
   if (NeedsInsertedComment(last_token_, token)) {
     original_text_.Append("/**/");
@@ -1132,10 +1199,10 @@ bool StyleCascade::TokenSequence::Append(TokenSequence& sequence,
 }
 
 CSSVariableData* StyleCascade::TokenSequence::BuildVariableData() {
-  return CSSVariableData::Create(
-      original_text_, is_animation_tainted_, !attr_taint_ranges_.empty(),
-      /*needs_variable_resolution=*/false, has_font_units_,
-      has_root_font_units_, has_line_height_units_, has_dashed_functions_);
+  CHECK(!(features_ & static_cast<VariableDataFeatures>(
+                          VariableDataFeature::kHasReferences)));
+  return CSSVariableData::Create(original_text_, is_animation_tainted_,
+                                 !attr_taint_ranges_.empty(), features_);
 }
 
 const CSSValue* StyleCascade::Resolve(
@@ -1153,7 +1220,8 @@ const CSSValue* StyleCascade::Resolve(
   DCHECK(result);
 
   if (result->IsRevertValue()) {
-    return ResolveRevert(property, *result, tree_scope, origin, resolver);
+    return ResolveRevert(property, *result, tree_scope, priority, origin,
+                         resolver);
   }
   if (result->IsRevertLayerValue() || TreatAsRevertLayer(priority)) {
     return ResolveRevertLayer(property, tree_scope, priority, origin, resolver);
@@ -1186,7 +1254,7 @@ StyleCascade::MakeFunctionContextFromMixinAndResolveSubstitutions(
     // We have all the mixin context that we need, so we can now do the actual
     // resolution.
     if (const auto* v = DynamicTo<CSSUnparsedDeclarationValue>(value)) {
-      if (property.GetCSSPropertyName().IsCustomProperty()) {
+      if (IsA<CustomProperty>(property)) {
         return ResolveCustomProperty(property, *v, tree_scope, function_context,
                                      resolver);
       } else {
@@ -1234,36 +1302,44 @@ StyleCascade::MakeFunctionContextFromMixinAndResolveSubstitutions(
     return nullptr;
   }
 
-  // TODO(sesse): Can we avoid taking a copy here if there are no CQ-dependent
-  // locals?
-  HeapHashMap<String, Member<CSSVariableData>> locals_after_cq =
-      mixin_parameter_bindings->GetBaseLocals();
-  for (const auto& [name, candidates] :
-       mixin_parameter_bindings->GetConditionalOverrideLocals()) {
-    // Mark this as uncacheable in the MPC.
-    // TODO(sesse): Loosen this restriction, by including the CQ evaluation
-    // results in the MPC key (and also update operator== and GetHash() to
-    // include CQ-dependent locals).
-    state_.StyleBuilder().SetHasContainerRelativeValue();
+  const auto& conditional_override_locals =
+      mixin_parameter_bindings->GetConditionalOverrideLocals();
 
-    // Find the last-declared value with a matching container query (if any),
-    // and apply it.
-    for (const MixinParameterBindings::CQDependentValue& candidate :
-         base::Reversed(candidates)) {
-      if (EvaluateContainerQuery(state_.GetElement(), state_.GetPseudoId(),
-                                 *candidate.container_query, tree_scope,
-                                 state_.NearestSizeContainer(),
-                                 match_result_)) {
-        locals_after_cq.Set(name, candidate.data);
-        break;
+  // Avoid copying the base locals when there's nothing to override: point
+  // `unresolved_locals` straight at GetBaseLocals() in that case, since it
+  // outlives this call.
+  HeapHashMap<String, Member<CSSVariableData>> locals_after_cq;
+  const HeapHashMap<String, Member<CSSVariableData>>* unresolved_locals =
+      &mixin_parameter_bindings->GetBaseLocals();
+  if (!conditional_override_locals.empty()) {
+    locals_after_cq = mixin_parameter_bindings->GetBaseLocals();
+    for (const auto& [name, candidates] : conditional_override_locals) {
+      // Mark this as uncacheable in the MPC.
+      // TODO(sesse): Loosen this restriction, by including the CQ evaluation
+      // results in the MPC key (and also update operator== and GetHash() to
+      // include CQ-dependent locals).
+      state_.StyleBuilder().SetHasContainerRelativeValue();
+
+      // Find the last-declared value with a matching container query (if
+      // any), and apply it.
+      for (const MixinParameterBindings::CQDependentValue& candidate :
+           std::views::reverse(candidates)) {
+        if (EvaluateContainerQueries(state_.GetElement(), state_.GetPseudoId(),
+                                     *candidate.container_queries,
+                                     state_.NearestSizeContainer(),
+                                     match_result_)) {
+          locals_after_cq.Set(name, candidate.data);
+          break;
+        }
       }
     }
+    unresolved_locals = &locals_after_cq;
   }
 
   FunctionContext ctx = {
       .arguments = function_arguments,
       .locals = {},  // Populated by ApplyLocalVariables.
-      .unresolved_locals = std::move(locals_after_cq),
+      .unresolved_locals = *unresolved_locals,
       .local_types = local_types,
       .parent = function_context,
   };
@@ -1445,7 +1521,8 @@ const CSSValue* StyleCascade::ResolvePendingSubstitution(
 
     // NOTE: We don't actually need the original text to be comment-stripped,
     // since we're not storing it in a custom property anywhere.
-    CSSParserTokenStream stream2(sequence.OriginalText());
+    CSSParserTokenStream stream2(sequence.OriginalText(),
+                                 sequence.GetAttrTaintedRanges());
     if (!CSSPropertyParser::ParseValue(
             shorthand_property_id, /*allow_important_annotation=*/false,
             stream2, shorthand_value->ParserContext(), parsed_properties,
@@ -1490,6 +1567,7 @@ const CSSValue* StyleCascade::ResolvePendingSubstitution(
 const CSSValue* StyleCascade::ResolveRevert(const CSSProperty& property,
                                             const CSSValue& value,
                                             const TreeScope* tree_scope,
+                                            CascadePriority priority,
                                             CascadeOrigin& origin,
                                             CascadeResolver& resolver) {
   MaybeUseCountRevert(value);
@@ -1507,16 +1585,7 @@ const CSSValue* StyleCascade::ResolveRevert(const CSSProperty& property,
     case CascadeOrigin::kAnimation: {
       const CascadePriority* p =
           map_.Find(property.GetCSSPropertyName(), target_origin);
-      if (!p || !p->HasOrigin()) {
-        origin = CascadeOrigin::kNone;
-        return cssvalue::CSSUnsetValue::Create();
-      }
-      origin = p->GetOrigin();
-      return Resolve(
-          property,
-          *ValueAt(match_result_, p->GetRuleIndex(), p->GetDeclarationIndex()),
-          GetTreeScope(*p), GetMixinParameterBindings(*p), *p, origin,
-          resolver);
+      return ResolveRevertTo(p, property, priority, origin, resolver);
     }
   }
 }
@@ -1528,15 +1597,7 @@ const CSSValue* StyleCascade::ResolveRevertLayer(const CSSProperty& property,
                                                  CascadeResolver& resolver) {
   const CascadePriority* p = map_.FindRevertLayer(
       property.GetCSSPropertyName(), priority.ForLayerComparison());
-  if (!p || !p->HasOrigin()) {
-    origin = CascadeOrigin::kNone;
-    return cssvalue::CSSUnsetValue::Create();
-  }
-  origin = p->GetOrigin();
-  return Resolve(
-      property,
-      *ValueAt(match_result_, p->GetRuleIndex(), p->GetDeclarationIndex()),
-      GetTreeScope(*p), GetMixinParameterBindings(*p), *p, origin, resolver);
+  return ResolveRevertTo(p, property, priority, origin, resolver);
 }
 
 const CSSValue* StyleCascade::ResolveRevertRule(const CSSProperty& property,
@@ -1546,7 +1607,18 @@ const CSSValue* StyleCascade::ResolveRevertRule(const CSSProperty& property,
                                                 CascadeResolver& resolver) {
   const CascadePriority* p =
       map_.FindRevertRule(property.GetCSSPropertyName(), priority);
-  if (!p || !p->HasOrigin()) {
+  return ResolveRevertTo(p, property, priority, origin, resolver);
+}
+
+const CSSValue* StyleCascade::ResolveRevertTo(const CascadePriority* p,
+                                              const CSSProperty& property,
+                                              CascadePriority priority,
+                                              CascadeOrigin& origin,
+                                              CascadeResolver& resolver) {
+  // TODO Returning unset for (*p >= priority) is not specified and we should
+  // change it if necessary after a resolution is made here:
+  // https://github.com/w3c/csswg-drafts/issues/13916
+  if (!p || !p->HasOrigin() || (*p >= priority)) {
     origin = CascadeOrigin::kNone;
     return cssvalue::CSSUnsetValue::Create();
   }
@@ -1656,7 +1728,7 @@ bool StyleCascade::ResolveTokensInto(CSSParserTokenStream& stream,
       success &= ResolveEnvInto(stream, tree_scope, resolver, context, out);
     } else if (token.FunctionId() == CSSValueID::kAttr) {
       CSSParserTokenStream::BlockGuard guard(stream);
-      state_.StyleBuilder().SetHasAttrFunction();
+      state_.SetHasAttrFunction();
       success &= ResolveAttrInto(stream, tree_scope, resolver, context,
                                  function_context, out);
     } else if (token.FunctionId() == CSSValueID::kInternalAutoBase) {
@@ -1749,7 +1821,7 @@ bool StyleCascade::ResolveVarInto(CSSParserTokenStream& stream,
     }
   }
 
-  CustomProperty property(var_name, state_.GetDocument());
+  CustomProperty property(&var_name, state_.GetDocument());
 
   // Any custom property referenced (by anything, even just once) in the
   // document can currently not be animated on the compositor. Hence we mark
@@ -1807,7 +1879,7 @@ bool StyleCascade::ResolveInheritInto(CSSParserTokenStream& stream,
   if (!stream.AtEnd()) {
     DCHECK_EQ(stream.Peek().GetType(), kCommaToken);
   }
-  CustomProperty property(var_name, state_.GetDocument());
+  CustomProperty property(&var_name, state_.GetDocument());
   if (!property.IsInherited()) {
     state_.StyleBuilder().SetHasExplicitInheritance();
     state_.ParentStyle()->SetChildHasExplicitInheritance();
@@ -1890,7 +1962,7 @@ bool StyleCascade::ResolveFunctionInto(StringView function_name,
       CSSVariableData* argument_data = CSSVariableData::Create(
           arguments[parameter_idx],
           /*is_animation_tainted=*/false, /*is_attr_tainted=*/false,
-          /*needs_variable_resolution=*/true);
+          CSSVariableData::HasReferences(true));
 
       ResolveFunctionParameter(parameter.name, argument_data,
                                parameter.default_value, parameter.type,
@@ -1904,6 +1976,8 @@ bool StyleCascade::ResolveFunctionInto(StringView function_name,
     }
     ++parameter_idx;
   }
+
+  wtf_size_t invocation_count = resolver.NextFunctionInvocationCount();
 
   if (!ResolveUnresolvedFunctionDefaults(
           unresolved_defaults, local_types, function, function_tree_scope,
@@ -1931,7 +2005,8 @@ bool StyleCascade::ResolveFunctionInto(StringView function_name,
       .locals = {},  // Populated by ApplyLocalVariables.
       .unresolved_locals = unresolved_locals,
       .local_types = local_types,
-      .parent = function_context};
+      .parent = function_context,
+      .invocation_count = invocation_count};
 
   ApplyLocalVariables(resolver, context, local_function_context);
 
@@ -1942,9 +2017,11 @@ bool StyleCascade::ResolveFunctionInto(StringView function_name,
 
   CSSPropertyName context_property_name =
       GetCSSPropertyResult().GetCSSPropertyName();
+  CSSParserLocalContext local_context =
+      GetCSSParserLocalContext(&local_function_context, &context_property_name);
   CSSVariableData* ret_data = ResolveTypedExpression(
       *unresolved_result, function_tree_scope, &function->GetReturnType(),
-      resolver, context, &local_function_context, &context_property_name);
+      resolver, context, &local_function_context, local_context);
   if (ret_data == nullptr) {
     return false;
   }
@@ -1978,9 +2055,11 @@ void StyleCascade::ResolveFunctionParameter(
     // same data twice. This is wasteful, and it's possible that we
     // should do something about it if it proves to be a common case.
     CSSPropertyName context_property_name((AtomicString(name)));
-    argument_data = ResolveTypedExpression(*argument_data, tree_scope, &type,
-                                           resolver, context, function_context,
-                                           &context_property_name);
+    CSSParserLocalContext local_context =
+        GetCSSParserLocalContext(function_context, &context_property_name);
+    argument_data =
+        ResolveTypedExpression(*argument_data, tree_scope, &type, resolver,
+                               context, function_context, local_context);
   }
 
   // An argument generally "captures" a failed resolution, without
@@ -2024,7 +2103,8 @@ bool StyleCascade::ResolveUnresolvedFunctionDefaults(
         .locals = {},  // Populated by ApplyLocalVariables.
         .unresolved_locals = unresolved_defaults,
         .local_types = local_types,
-        .parent = function_context};
+        .parent = function_context,
+        .invocation_count = resolver.FunctionInvocationCount()};
 
     ApplyLocalVariables(resolver, *context, default_context);
 
@@ -2085,12 +2165,13 @@ CSSParserLocalContext StyleCascade::GetCSSParserLocalContext(
   // TODO(crbug.com/489688671): We might have the same function name between
   // different tree scopes, then we need to make CSSParserLocalContext aware of
   // tree scope name.
-  const AtomicString& function_name =
-      function_context && function_context->function
-          ? function_context->function->Name()
-          : g_null_atom;
+  if (function_context && function_context->function) {
+    return CSSParserLocalContext(*property_name, CSSPropertyID::kInvalid,
+                                 function_context->function->Name(),
+                                 function_context->invocation_count);
+  }
   return CSSParserLocalContext(*property_name, CSSPropertyID::kInvalid,
-                               function_name);
+                               g_null_atom);
 }
 
 // Resolves a typed expression; in practice, either a function
@@ -2108,7 +2189,7 @@ CSSVariableData* StyleCascade::ResolveTypedExpression(
     CascadeResolver& resolver,
     const CSSParserContext& context,
     FunctionContext* function_context,
-    const CSSPropertyName* property_name) {
+    CSSParserLocalContext& local_context) {
   CSSVariableData* data = &unresolved;
   if (data->NeedsVariableResolution()) {
     data = ResolveVariableData(data, tree_scope, context, function_context,
@@ -2123,14 +2204,14 @@ CSSVariableData* StyleCascade::ResolveTypedExpression(
   if (!type || type->IsUniversal()) {
     return data;
   }
-  CSSParserLocalContext parser_local_context =
-      GetCSSParserLocalContext(function_context, property_name);
+  local_context.SetRandomValueCount(resolver.RandomValueCount());
   const CSSValue* value =
-      type->Parse(data->OriginalText(), context, parser_local_context,
+      type->Parse(data->OriginalText(), context, local_context,
                   /*is_animation_tainted=*/false);
   if (!value) {
     return nullptr;
   }
+  resolver.SetRandomValueCount(local_context.RandomValueCount());
   // Resolve the value as if it were a registered property, to get rid of
   // extraneous calc(), resolve lengths and so on.
   value = &StyleBuilderConverter::ConvertRegisteredPropertyValue(state_, *value,
@@ -2217,10 +2298,12 @@ CSSVariableData* StyleCascade::ResolveLocalVariable(
   }
   CascadeResolver::AutoLock lock(cycle_node, resolver);
   CSSPropertyName context_property_name((AtomicString(name)));
+  CSSParserLocalContext local_context =
+      GetCSSParserLocalContext(&function_context, &context_property_name);
   // See comment about mixin_parameter_bindings in ResolveFunctionInto().
   CSSVariableData* resolved = ResolveTypedExpression(
       unresolved, function_context.tree_scope, type, resolver, context,
-      &function_context, &context_property_name);
+      &function_context, local_context);
 
   if (!resolved) {
     return nullptr;
@@ -2278,18 +2361,20 @@ void StyleCascade::FlattenFunctionBody(
     } else if (auto* container_rule =
                    DynamicTo<StyleRuleContainer>(child.Get())) {
       state_.StyleBuilder().SetHasContainerRelativeValue();
-      if (EvaluateContainerQuery(
-              state_.GetElement(), state_.GetPseudoId(),
-              container_rule->GetContainerQuery(), function_tree_scope,
-              state_.NearestSizeContainer(), match_result_)) {
+      if (EvaluateContainerQueries(state_.GetElement(), state_.GetPseudoId(),
+                                   container_rule->GetContainerQuerySet(),
+                                   state_.NearestSizeContainer(),
+                                   match_result_)) {
         FlattenFunctionBody(*container_rule, function_tree_scope, result,
                             locals);
       }
     } else if (auto* navigation_rule =
                    DynamicTo<StyleRuleNavigation>(child.Get())) {
-      // TODO(crbug.com/431374376): Implement
-      (void)navigation_rule;
-      NOTREACHED() << "Not yet implemented.";
+      state_.StyleBuilder().SetAffectedByFunctionalNavigation();
+      if (navigation_rule->GetNavigationQuery().Evaluate(&GetDocument())) {
+        FlattenFunctionBody(*navigation_rule, function_tree_scope, result,
+                            locals);
+      }
     }
   }
 }
@@ -2327,17 +2412,12 @@ bool StyleCascade::ResolveEnvInto(CSSParserTokenStream& stream,
 
   CSSVariableData* data =
       GetEnvironmentVariable(variable_name, std::move(indices));
-  if (data) {
-    return out.Append(data, data->IsAttrTainted());
-  }
 
-  // Fallback.
-  if (ConsumeComma(stream)) {
-    return ResolveTokensInto(stream, tree_scope, resolver, context,
-                             /* function_context */ nullptr,
-                             /* stop_type */ kEOFToken, out);
-  }
-  return false;
+  // Appending the fallback (if any) through the same path as var() gives it
+  // the same treatment: the whitespace and comments surrounding it are not
+  // part of the substitution value.
+  return AppendDataWithFallback(data, stream, tree_scope, resolver, context,
+                                /*function_context=*/nullptr, out);
 }
 
 bool StyleCascade::ResolveAttrInto(CSSParserTokenStream& stream,
@@ -2346,20 +2426,46 @@ bool StyleCascade::ResolveAttrInto(CSSParserTokenStream& stream,
                                    const CSSParserContext& context,
                                    FunctionContext* function_context,
                                    TokenSequence& out) {
-  AtomicString local_name = ConsumeVariableName(stream);
+  AtomicString local_name;
+  std::optional<CSSAttrType> attr_type;
+  bool missing_attr_type = false;
+  if (RuntimeEnabledFeatures::CSSArgumentGrammarEnabled()) {
+    TokenSequence first_arg_token_sequence;
+    if (!ResolveTokensInto(
+            stream, tree_scope, resolver, context, function_context,
+            /*stop_type=*/kCommaToken, first_arg_token_sequence)) {
+      return false;
+    }
+    CSSParserTokenStream first_arg_stream(
+        first_arg_token_sequence.OriginalText());
+
+    local_name = ConsumeIfVariableName(first_arg_stream);
+    attr_type = CSSAttrType::Consume(first_arg_stream);
+    if (!attr_type.has_value()) {
+      missing_attr_type = true;
+      attr_type = CSSAttrType::GetDefaultValue();
+    }
+
+    if (local_name.IsNull() || !first_arg_stream.AtEnd()) {
+      return false;
+    }
+  } else {
+    local_name = ConsumeVariableName(stream);
+    attr_type = CSSAttrType::Consume(stream);
+    if (!attr_type.has_value()) {
+      missing_attr_type = true;
+      attr_type = CSSAttrType::GetDefaultValue();
+    }
+  }
+
+  DCHECK(stream.AtEnd() || stream.Peek().GetType() == kCommaToken);
+
   CascadeResolver::CycleNode cycle_node = {
       .type = CascadeResolver::CycleNode::Type::kAttribute, .name = local_name};
   if (resolver.DetectCycle(cycle_node)) {
     return false;
   }
   CascadeResolver::AutoLock lock(cycle_node, resolver);
-  std::optional<CSSAttrType> attr_type = CSSAttrType::Consume(stream);
-  bool missing_attr_type = false;
-  if (!attr_type.has_value()) {
-    missing_attr_type = true;
-    attr_type = CSSAttrType::GetDefaultValue();
-  }
-  DCHECK(stream.AtEnd() || stream.Peek().GetType() == kCommaToken);
 
   Element& element = state_.GetUltimateOriginatingElementOrSelf();
   // TODO(crbug.com/387281256): Support namespaces.
@@ -2405,6 +2511,8 @@ bool StyleCascade::ResolveAttrInto(CSSParserTokenStream& stream,
   // random() values, not during parsing.
   CSSParserLocalContext local_context =
       CSSParserLocalContext::CreateWithoutPropertyForSyntaxParsing();
+  CSSParserLocalContext::FunctionLocalContext parser_function_context(
+      CSSValueID::kAttr, local_context);
   // Parse value according to the attribute type.
   // https://drafts.csswg.org/css-values-5/#typedef-attr-type
   const CSSValue* substitution_value =
@@ -2465,11 +2573,13 @@ bool StyleCascade::ResolveAutoBaseInto(CSSParserTokenStream& stream,
     has_base_appearance = true;
   } else if (state_.StyleBuilder().InBaseAppearance()) {
     // Don't allow base appearance to be inherited to elements which actually
-    // support the appearance property.
+    // support the appearance property, other than for file selector buttons.
     bool could_support_base_appearance =
         element.SupportsBaseAppearance(AppearanceValue::kBase) ||
         element.SupportsBaseAppearance(AppearanceValue::kBaseSelect);
-    has_base_appearance = !could_support_base_appearance;
+    has_base_appearance = !could_support_base_appearance ||
+                          element.ShadowPseudoId() ==
+                              shadow_element_names::kPseudoFileUploadButton;
   }
 
   if (has_base_appearance) {
@@ -2520,7 +2630,7 @@ CSSVariableData* StyleCascade::GetKeywordVariableData(
     }
     // "All other CSS-wide keywords resolve to the guaranteed-invalid value."
   } else {
-    CustomProperty property(name, GetDocument());
+    CustomProperty property(&name, GetDocument());
     if (keyword_value.IsInitialValue()) {
       return GetInitialVariableData(property);
     }
@@ -2546,10 +2656,12 @@ const CSSValue* StyleCascade::CoerceIntoNumericValue(
     const CSSParserContext& context) {
   STACK_UNINITIALIZED StyleCascade cascade(state);
   CascadeResolver resolver{CascadeFilter()};
-  bool is_attr_tainted_unused;
-  return cascade.CoerceIntoNumericValueInternal(unparsed_value, tree_scope,
-                                                resolver, context, nullptr,
-                                                is_attr_tainted_unused);
+  bool is_attr_tainted_unused = false;
+  CSSParserLocalContext local_context =
+      CSSParserLocalContext::CreateWithoutPropertyForAtRules();
+  return cascade.CoerceIntoNumericValueInternal(
+      unparsed_value, tree_scope, resolver, context, nullptr, local_context,
+      is_attr_tainted_unused);
 }
 
 const CSSValue* StyleCascade::CoerceIntoNumericValueInternal(
@@ -2558,6 +2670,7 @@ const CSSValue* StyleCascade::CoerceIntoNumericValueInternal(
     CascadeResolver& resolver,
     const CSSParserContext& context,
     FunctionContext* function_context,
+    CSSParserLocalContext& local_context,
     bool& is_attr_tainted) {
   StringView unparsed_value_str(
       unparsed_value.VariableDataValue()->OriginalText());
@@ -2583,22 +2696,25 @@ const CSSValue* StyleCascade::CoerceIntoNumericValueInternal(
 
   CSSSyntaxDefinition syntax_definition =
       CSSSyntaxDefinition::CreateNumericSyntax();
-  // TODO(crbug.com/475808971): We call this function only for evaluating
-  // style() inside @container query or if() function. Since random() is
-  // disallowed outside of an element context (including all at-rules), we use
-  // CSSParserLocalContext without a property name for now. Ideally, this
-  // constructor should be removed once random() is supported within style()
-  // queries.
-  CSSParserLocalContext local_context =
-      CSSParserLocalContext::CreateWithoutPropertyForAtRules();
+  local_context.SetRandomValueCount(resolver.RandomValueCount());
   const CSSValue* parsed_value = syntax_definition.Parse(
       data->OriginalText(), context, local_context,
       /* is_animation_tainted= */ data->IsAnimationTainted(),
       /* is_attr_tainted= */ data->IsAttrTainted());
 
-  // TODO(crbug.com/475808971): We use this function only when evaluating
-  // style() query in @container or if(). We disallow random() there for now.
-  if (!parsed_value || parsed_value->HasRandomFunctions()) {
+  if (!parsed_value) {
+    return nullptr;
+  }
+
+  resolver.SetRandomValueCount(local_context.RandomValueCount());
+
+  // If resolver.CurrentProperty() is null it means that we don't have proper
+  // property context for random(), for example container style() queries, so
+  // we disallow random() values there for now.
+  // TODO(crbug.com/475808971): Instead if checking
+  // parsed_value->HasRandomFunctions(), we should propagate HasRandomFunctions
+  // to CSSVariableData data value.
+  if (!resolver.CurrentProperty() && parsed_value->HasRandomFunctions()) {
     return nullptr;
   }
 
@@ -2654,6 +2770,18 @@ KleeneValue StyleCascade::EvalIfStyleFeature(
     const CSSParserContext& context,
     FunctionContext* function_context,
     bool& is_attr_tainted) {
+  const CSSProperty* current_property = resolver.CurrentProperty();
+  std::optional<CSSPropertyName> current_property_name;
+  if (current_property) {
+    current_property_name = current_property->GetCSSPropertyName();
+  }
+  CSSParserLocalContext local_context = GetCSSParserLocalContext(
+      function_context, current_property_name.has_value()
+                            ? &current_property_name.value()
+                            : nullptr);
+  CSSParserLocalContext::FunctionLocalContext parser_function_context(
+      CSSValueID::kIf, local_context);
+
   const MediaQueryExpBounds& bounds = feature.Bounds();
 
   if (bounds.IsRange()) {
@@ -2662,16 +2790,16 @@ KleeneValue StyleCascade::EvalIfStyleFeature(
     KleeneValue result = KleeneValue::kTrue;
     const CSSValue* reference = CoerceIntoNumericValueInternal(
         feature.ReferenceValue(), tree_scope, resolver, context,
-        function_context, is_attr_tainted);
+        function_context, local_context, is_attr_tainted);
     if (!reference) {
       return KleeneValue::kFalse;
     }
     if (bounds.left.IsValid()) {
       const auto& left =
           To<CSSUnparsedDeclarationValue>(bounds.left.value.GetCSSValue());
-      const CSSValue* left_resolved =
-          CoerceIntoNumericValueInternal(left, tree_scope, resolver, context,
-                                         function_context, is_attr_tainted);
+      const CSSValue* left_resolved = CoerceIntoNumericValueInternal(
+          left, tree_scope, resolver, context, function_context, local_context,
+          is_attr_tainted);
       if (!left_resolved) {
         return KleeneValue::kFalse;
       }
@@ -2682,9 +2810,9 @@ KleeneValue StyleCascade::EvalIfStyleFeature(
     if (bounds.right.IsValid()) {
       const auto& right =
           To<CSSUnparsedDeclarationValue>(bounds.right.value.GetCSSValue());
-      const CSSValue* right_resolved =
-          CoerceIntoNumericValueInternal(right, tree_scope, resolver, context,
-                                         function_context, is_attr_tainted);
+      const CSSValue* right_resolved = CoerceIntoNumericValueInternal(
+          right, tree_scope, resolver, context, function_context, local_context,
+          is_attr_tainted);
       if (!right_resolved) {
         return KleeneValue::kFalse;
       }
@@ -2736,11 +2864,9 @@ KleeneValue StyleCascade::EvalIfStyleFeature(
     const auto& decl_value = To<CSSUnparsedDeclarationValue>(query_specified);
     const CSSSyntaxDefinition* type =
         FindVariableType(property_name, function_context);
-    // TODO(crbug.com/475808971): We don't allow random() in if() condition for
-    // now, so we don't need property_name to resolve values in the condition.
     computed_query_data = ResolveTypedExpression(
         *decl_value.VariableDataValue(), tree_scope, type, resolver, context,
-        function_context, /*property_name=*/nullptr);
+        function_context, local_context);
   }
 
   if (!computed_data || !computed_query_data) {
@@ -2786,8 +2912,12 @@ bool StyleCascade::EvalIfCondition(CSSParserTokenStream& stream,
     KleeneValue EvaluateNavigationExpNode(
         const NavigationExpNode& node) override {
       // Evaluate navigation() function
+      resolver_state_.StyleBuilder().SetAffectedByFunctionalNavigation();
+      StyleEngine& style_engine =
+          resolver_state_.GetDocument().GetStyleEngine();
+      style_engine.SetNeedsStyleUpdateOnNavigation();
       bool result =
-          node.NavigationTest().Matches(resolver_state_.GetDocument());
+          style_engine.EvaluateFunctionalNavigationQuery(node.NavigationTest());
       return result ? KleeneValue::kTrue : KleeneValue::kFalse;
     }
 
@@ -2911,7 +3041,7 @@ const CSSParserContext* StyleCascade::GetParserContext(
 
 bool StyleCascade::HasFontSizeDependency(const CustomProperty& property,
                                          CSSVariableData* data) const {
-  if (!property.IsRegistered() || !data) {
+  if (!property.IsRegistered() || property.HasUniversalSyntax() || !data) {
     return false;
   }
   if (data->HasFontUnits() || data->HasLineHeightUnits()) {
@@ -3006,7 +3136,7 @@ bool StyleCascade::TreatAsRevertLayer(CascadePriority priority) const {
                                       state_.StyleBuilder().GetPosition());
 }
 
-const Document& StyleCascade::GetDocument() const {
+Document& StyleCascade::GetDocument() const {
   return state_.GetDocument();
 }
 

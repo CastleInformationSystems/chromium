@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <sys/types.h>
 
+#include <array>
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
@@ -43,6 +44,11 @@ class TouchDispositionGestureFilterTest
   void SetUp() override {
     queue_ = std::make_unique<TouchDispositionGestureFilter>(this);
     touch_event_.set_flags(kDefaultEventFlags);
+    // Set the reference timestamp to 12 hours ago to prevent any compensation
+    // from being applied.
+    timestamp_override_ =
+        TouchDispositionGestureFilter::OverrideReferenceTimestampForTesting(
+            base::TimeTicks::Now() - base::Hours(12));
   }
 
   void TearDown() override { queue_.reset(); }
@@ -141,8 +147,13 @@ class TouchDispositionGestureFilterTest
 
   TouchDispositionGestureFilter::PacketResult
   SendTimeoutGesture(EventType type) {
+    return SendTimeoutGesture(CreateGesture(type));
+  }
+
+  TouchDispositionGestureFilter::PacketResult SendTimeoutGesture(
+      GestureEventData gesture) {
     return queue_->OnGesturePacket(
-        GestureEventDataPacket::FromTouchTimeout(CreateGesture(type)));
+        GestureEventDataPacket::FromTouchTimeout(gesture));
   }
 
   TouchDispositionGestureFilter::PacketResult
@@ -201,10 +212,17 @@ class TouchDispositionGestureFilterTest
   }
 
   const MockMotionEvent& MoveTouchPoint(
+      float x,
+      float y,
       base::TimeTicks event_time = base::TimeTicks::Now()) {
-    touch_event_.MovePoint(0, 0, 0);
+    touch_event_.MovePoint(0, x, y);
     touch_event_.set_event_time(event_time);
     return touch_event_;
+  }
+
+  const MockMotionEvent& MoveTouchPoint(
+      base::TimeTicks event_time = base::TimeTicks::Now()) {
+    return MoveTouchPoint(0, 0, event_time);
   }
 
   const MockMotionEvent& ReleaseTouchPoint() {
@@ -228,6 +246,20 @@ class TouchDispositionGestureFilterTest
     EXPECT_EQ(TouchDispositionGestureFilter::SUCCESS,
               SendTouchGesturesWithResult(touch_event, gesture_packet));
     return touch_event.GetUniqueEventId();
+  }
+
+  uint32_t SendPacketWithFlags(const MockMotionEvent& touch,
+                               GestureList gestures,
+                               int flags) {
+    MockMotionEvent event(touch);
+    event.set_flags(flags);
+    GestureEventDataPacket packet;
+    for (EventType type : gestures) {
+      GestureEventData gesture = CreateGesture(type);
+      gesture.flags = flags;
+      packet.Push(gesture);
+    }
+    return SendTouchGestures(event, packet);
   }
 
   void SetRawTouchOffset(const gfx::Vector2dF& raw_offset) {
@@ -291,6 +323,11 @@ class TouchDispositionGestureFilterTest
                                  float y,
                                  float diameter) {
     GestureEventDetails details(type);
+    if (type == EventType::kGestureScrollUpdate) {
+      // Ensure that the scroll update is not empty since TDGF might filter
+      // out empty scroll updates.
+      details = GestureEventDetails(type, 1.0f, 1.0f);
+    }
     details.set_device_type(GestureDeviceType::DEVICE_TOUCHSCREEN);
     return GestureEventData(
         details, 0, MotionEvent::ToolType::FINGER, base::TimeTicks(), x, y, 0,
@@ -310,6 +347,8 @@ class TouchDispositionGestureFilterTest
   std::unique_ptr<GestureEventData> last_sent_gesture_;
   gfx::Rect show_press_bounding_box_;
   uint32_t last_sent_touch_event_id_;
+  std::optional<TouchDispositionGestureFilter::AckTimestampOverride>
+      timestamp_override_;
 };
 
 TEST_F(TouchDispositionGestureFilterTest, BasicNoGestures) {
@@ -941,7 +980,9 @@ TEST_F(TouchDispositionGestureFilterTest, TimeoutEventAfterRelease) {
       Gestures(EventType::kGestureTapDown, EventType::kGestureTapUnconfirmed),
       GetAndResetSentGestures()));
 
-  SendTimeoutGesture(EventType::kGestureTap);
+  GestureEventData gesture = CreateGesture(EventType::kGestureTap);
+  gesture.details.set_tap_count(1);
+  SendTimeoutGesture(gesture);
   EXPECT_TRUE(GesturesMatch(
       Gestures(EventType::kGestureShowPress, EventType::kGestureTap),
       GetAndResetSentGestures()));
@@ -1185,6 +1226,87 @@ TEST_F(TouchDispositionGestureFilterTest, EventFlagPropagation) {
   EXPECT_EQ(0, LastSentGestureFlags());
 }
 
+TEST_F(TouchDispositionGestureFilterTest,
+       SynthesizedEndEventsRetainOriginAcrossQueuedSequences) {
+  const std::array starts = {EventType::kGestureTapDown,
+                             EventType::kGestureScrollBegin,
+                             EventType::kScrollFlingStart};
+  const std::array ends = {EventType::kGestureTapCancel,
+                           EventType::kGestureScrollEnd,
+                           EventType::kScrollFlingCancel};
+  for (int origin : {EF_NONE, EF_FROM_DEBUGGER}) {
+    SCOPED_TRACE(origin);
+    for (size_t i = 0; i < std::size(starts); ++i) {
+      SCOPED_TRACE(i);
+      ResetTouchPoints();
+      GestureList begin = starts[i] == EventType::kScrollFlingStart
+                              ? Gestures(EventType::kGestureScrollBegin,
+                                         EventType::kScrollFlingStart)
+                              : Gestures(starts[i]);
+      const uint32_t begin_id = SendPacketWithFlags(
+          PressTouchPoint(), begin, kDefaultEventFlags | origin);
+
+      // The next sequence has a different origin and is acknowledged first.
+      // Its repair event must retain the origin of the gesture being ended.
+      ResetTouchPoints();
+      const uint32_t next_id =
+          SendPacketWithFlags(PressTouchPoint(), NoGestures(),
+                              kDefaultEventFlags | (origin ^ EF_FROM_DEBUGGER));
+      SendTouchNotConsumedAck(next_id);
+      EXPECT_FALSE(GesturesSent());
+      SendTouchNotConsumedAck(begin_id);
+      begin.push_back(ends[i]);
+      EXPECT_TRUE(GesturesMatch(begin, GetAndResetSentGestures()));
+      EXPECT_EQ(origin, LastSentGestureFlags());
+    }
+  }
+}
+
+TEST_F(TouchDispositionGestureFilterTest,
+       SynthesizedTouchCancelRetainsDebuggerOrigin) {
+  for (int origin : {EF_NONE, EF_FROM_DEBUGGER}) {
+    for (EventType start :
+         {EventType::kGestureTapDown, EventType::kGestureScrollBegin}) {
+      SCOPED_TRACE(origin);
+      SCOPED_TRACE(std::to_underlying(start));
+      ResetTouchPoints();
+      SendPacketWithFlags(PressTouchPoint(), Gestures(start),
+                          kDefaultEventFlags | origin);
+      SendTouchNotConsumedAckForLastTouch();
+      GetAndResetSentGestures();
+      SendPacketWithFlags(CancelTouchPoint(), NoGestures(),
+                          kDefaultEventFlags | (origin ^ EF_FROM_DEBUGGER));
+      SendTouchConsumedAckForLastTouch();
+      const EventType end = start == EventType::kGestureTapDown
+                                ? EventType::kGestureTapCancel
+                                : EventType::kGestureScrollEnd;
+      EXPECT_TRUE(GesturesMatch(Gestures(end), GetAndResetSentGestures()));
+      EXPECT_EQ(origin, LastSentGestureFlags());
+    }
+  }
+}
+
+TEST_F(TouchDispositionGestureFilterTest,
+       EmptyGestureScrollUpdateRetainsTouchOrigin) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(features::kSendEmptyGestureScrollUpdate);
+  SendPacket(PressTouchPoint(), Gestures(EventType::kGestureScrollBegin));
+  SendTouchNotConsumedAckForLastTouch();
+  SendPacket(MoveTouchPoint(), Gestures(EventType::kGestureScrollUpdate));
+  SendTouchNotConsumedAckForLastTouch();
+  GetAndResetSentGestures();
+
+  for (int origin : {EF_FROM_DEBUGGER, EF_NONE}) {
+    SCOPED_TRACE(origin);
+    SendPacketWithFlags(MoveTouchPoint(), NoGestures(),
+                        kDefaultEventFlags | origin);
+    SendTouchNotConsumedAckForLastTouch();
+    EXPECT_TRUE(GesturesMatch(Gestures(EventType::kGestureScrollUpdate),
+                              GetAndResetSentGestures()));
+    EXPECT_EQ(origin, LastSentGestureFlags());
+  }
+}
+
 TEST_F(TouchDispositionGestureFilterTest, SendEmptyGestureScrollUpdate) {
   base::test::ScopedFeatureList feature_list;
   feature_list.InitAndEnableFeature(features::kSendEmptyGestureScrollUpdate);
@@ -1232,6 +1354,10 @@ TEST_F(TouchDispositionGestureFilterTest, PreviousScrollPrevented) {
   SendTouchNotConsumedAckForLastTouch();
   EXPECT_TRUE(GesturesMatch(Gestures(EventType::kGestureBegin),
                             GetAndResetSentGestures()));
+
+  SendPacket(MoveTouchPoint(), Gestures(EventType::kGestureScrollBegin));
+  SendTouchNotConsumedAckForLastTouch();
+  GetAndResetSentGestures();
 
   // The sent scroll update should always reflect whether any preceding scroll
   // update has been dropped.
@@ -1347,6 +1473,9 @@ TEST_F(TouchDispositionGestureFilterTest,
   uint32_t touch_press_event_id =
       SendPacket(PressTouchPoint(), Gestures(EventType::kGestureBegin));
 
+  SendPacket(MoveTouchPoint(), Gestures(EventType::kGestureScrollBegin));
+  SendTouchNotConsumedAckForLastTouch();
+
   // Send and synchronously ack two touch moves.
   SendPacket(MoveTouchPoint(), Gestures(EventType::kGestureScrollUpdate));
   SendTouchNotConsumedAckForLastTouch();
@@ -1363,14 +1492,16 @@ TEST_F(TouchDispositionGestureFilterTest,
   // Ack the touch press. All events but the release should be acked.
   SendTouchNotConsumedAck(touch_press_event_id);
   EXPECT_TRUE(GesturesMatch(
-      Gestures(EventType::kGestureBegin, EventType::kGestureScrollUpdate,
+      Gestures(EventType::kGestureBegin, EventType::kGestureScrollBegin,
+               EventType::kGestureScrollUpdate,
                EventType::kGestureScrollUpdate),
       GetAndResetSentGestures()));
 
   // The touch release still requires an ack.
   SendTouchNotConsumedAck(touch_release_event_id);
-  EXPECT_TRUE(GesturesMatch(Gestures(EventType::kGestureEnd),
-                            GetAndResetSentGestures()));
+  EXPECT_TRUE(GesturesMatch(
+      Gestures(EventType::kGestureScrollEnd, EventType::kGestureEnd),
+      GetAndResetSentGestures()));
 }
 
 TEST_F(TouchDispositionGestureFilterTest,
@@ -1473,6 +1604,35 @@ class GestureScrollUpdatesCompensatedTest
   base::test::ScopedFeatureList scoped_feature_list;
 };
 
+TEST_F(GestureScrollUpdatesCompensatedTest, ScrollEndRetainsDebuggerOrigin) {
+  for (int origin : {EF_NONE, EF_FROM_DEBUGGER}) {
+    for (bool synthesized : {false, true}) {
+      SCOPED_TRACE(origin);
+      SCOPED_TRACE(synthesized);
+      ResetTouchPoints();
+      SendPacketWithFlags(PressTouchPoint(),
+                          Gestures(EventType::kGestureScrollBegin),
+                          kDefaultEventFlags | origin);
+      SendTouchNotConsumedAckForLastTouch();
+      GetAndResetSentGestures();
+
+      MockMotionEvent release(ReleaseTouchPoint());
+      release.set_flags(kDefaultEventFlags | (origin ^ EF_FROM_DEBUGGER));
+      GestureEventDataPacket packet;
+      if (!synthesized) {
+        GestureEventData end = CreateGesture(EventType::kGestureScrollEnd);
+        end.flags = kDefaultEventFlags | origin;
+        packet.Push(end);
+      }
+      SendTouchGestures(release, packet);
+      SendTouchNotConsumedAckForLastTouch();
+      EXPECT_TRUE(GesturesMatch(Gestures(EventType::kGestureScrollEnd),
+                                GetAndResetSentGestures()));
+      EXPECT_EQ(origin, LastSentGestureFlags());
+    }
+  }
+}
+
 TEST_F(GestureScrollUpdatesCompensatedTest, GestureScrollUpdatesCompensated) {
   const base::TimeDelta acceptable_latency =
       base::Milliseconds(features::kCompensationAcceptableLatencyMs.Get());
@@ -1482,7 +1642,7 @@ TEST_F(GestureScrollUpdatesCompensatedTest, GestureScrollUpdatesCompensated) {
   base::TimeTicks ack = base::TimeTicks::Now();
   auto timestamp_override = SetAckTimestamp(ack);
 
-  const std::array<uint32_t, 4> touch_event_id = {
+  const std::array<uint32_t, 5> touch_event_id = {
       SendPacket(PressTouchPoint(), Gestures(EventType::kGestureBegin)),
       // The first touch move is created more than the acceptable latency from
       // when it is acknowledged.
@@ -1498,7 +1658,11 @@ TEST_F(GestureScrollUpdatesCompensatedTest, GestureScrollUpdatesCompensated) {
       // The third touch move is created less than expected latency from when
       // the first touch move is acknowledged.
       SendTouchGestures(MoveTouchPoint(ack - expected_latency / 2),
-                        CreatePacket({CreateGestureScrollUpdate(20.f, 20.f)}))};
+                        CreatePacket({CreateGestureScrollUpdate(20.f, 20.f)})),
+      // Intentionally skip kGestureEnd to test contents of kGestureScrollEnd.
+      SendTouchGestures(
+          ReleaseTouchPoint(),
+          CreatePacket({CreateGesture(EventType::kGestureScrollEnd)}))};
 
   SendTouchNotConsumedAck(touch_event_id[0]);
   EXPECT_TRUE(GesturesMatch(Gestures(EventType::kGestureBegin),
@@ -1528,6 +1692,15 @@ TEST_F(GestureScrollUpdatesCompensatedTest, GestureScrollUpdatesCompensated) {
   EXPECT_EQ(last_sent_gesture().details.scroll_x(), 20.f);
   EXPECT_EQ(last_sent_gesture().details.scroll_y(), 20.f);
   EXPECT_TRUE(GesturesMatch(Gestures(EventType::kGestureScrollUpdate),
+                            GetAndResetSentGestures()));
+
+  // The gesture scroll end should contain the total compensated scroll delta.
+  SendTouchNotConsumedAck(touch_event_id[4]);
+  EXPECT_GT(last_sent_gesture().details.scroll_x_compensated(), 0.f);
+  EXPECT_LT(last_sent_gesture().details.scroll_x_compensated(), 40.f);
+  EXPECT_GT(last_sent_gesture().details.scroll_y_compensated(), 0.f);
+  EXPECT_LT(last_sent_gesture().details.scroll_y_compensated(), 40.f);
+  EXPECT_TRUE(GesturesMatch(Gestures(EventType::kGestureScrollEnd),
                             GetAndResetSentGestures()));
 }
 

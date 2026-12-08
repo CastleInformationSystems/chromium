@@ -17,6 +17,8 @@
 #include "ui/accelerated_widget_mac/ca_layer_frame_sink_provider.h"
 #include "ui/gfx/geometry/vector2d_f.h"
 
+inline constexpr CGFloat kInputAccessoryToolbarBottomMargin = 8;
+
 @interface RenderWidgetUIView
     : CALayerFrameSinkProvider <BETextInput, UITextInput> {
   base::WeakPtr<content::RenderWidgetHostViewIOS> _view;
@@ -24,9 +26,16 @@
   id<BETextInputDelegate> be_text_input_delegate_;
   BETextInteraction* text_interaction_;
   BOOL _isEditable;
+  UIView* _emptyInputView;
+  UIView* _inputAccessoryContainerView;
+  UIBarButtonItem* _previousAccessoryButton;
+  UIBarButtonItem* _nextAccessoryButton;
+  NSArray<UIBarButtonItemGroup*>* _defaultLeadingBarButtonGroups;
+  NSArray<UIBarButtonItemGroup*>* _navigationTrailingBarButtonGroups;
   std::u16string _markedText;
   std::optional<input::NativeWebKeyboardEvent> _currentKeyDownEvent;
   std::optional<gfx::Vector2dF> _viewOffsetDuringTouchSequence;
+  CGFloat _keyboardHeight;
 }
 
 - (instancetype)initWithWidget:
@@ -35,7 +44,7 @@
 - (void)onUpdateTextInputState:(const ui::mojom::TextInputState&)state
                     withBounds:(CGRect)bounds;
 - (void)showKeyboard:(bool)has_text withBounds:(CGRect)bounds;
-- (void)hideKeyboard;
+- (CGFloat)keyboardHeight;
 
 - (BETextInteraction*)textInteraction;
 - (void)updateView:(UIScrollView*)view;

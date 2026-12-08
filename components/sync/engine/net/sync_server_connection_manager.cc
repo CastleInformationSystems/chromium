@@ -8,8 +8,10 @@
 
 #include <utility>
 
+#include "base/feature_list.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
+#include "components/sync/base/features.h"
 #include "components/sync/engine/cancelation_signal.h"
 #include "components/sync/engine/net/http_post_provider.h"
 #include "components/sync/engine/net/http_post_provider_factory.h"
@@ -132,15 +134,13 @@ SyncServerConnectionManager::~SyncServerConnectionManager() = default;
 
 HttpResponse SyncServerConnectionManager::PostBuffer(
     const std::string& buffer_in,
-    std::string* buffer_out) {
-  base::UmaHistogramBoolean("Sync.URLFetchAccessToken",
-                            !HasInvalidAccessToken());
+    std::string* buffer_out,
+    const signin::AccessTokenInfo& access_token_info) {
+  const bool is_access_token_valid = IsAccessTokenInfoValid(access_token_info);
+  base::UmaHistogramBoolean("Sync.URLFetchAccessToken", is_access_token_valid);
 
-  if (HasInvalidAccessToken()) {
-    ClearAccessToken();
-
-    // Return an auth error in case the access token is invalid (e.g. expired),
-    // so the access token will be renewed.
+  if (!is_access_token_valid) {
+    ClearCachedAccessToken();
     return HttpResponse::ForHttpStatusCode(net::HTTP_UNAUTHORIZED);
   }
 
@@ -154,10 +154,10 @@ HttpResponse SyncServerConnectionManager::PostBuffer(
   // Note that the post may be aborted by now, which will just cause Init to
   // fail with CONNECTION_UNAVAILABLE.
   HttpResponse http_response = connection->PostRequestAndDownloadResponse(
-      sync_request_url_, GetAccessToken(), buffer_in, buffer_out);
+      sync_request_url_, access_token_info.token, buffer_in, buffer_out);
 
   if (http_response.server_status == HttpResponse::SYNC_AUTH_ERROR) {
-    ClearAccessToken();
+    ClearCachedAccessToken();
   }
 
   return http_response;

@@ -2,18 +2,25 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-
 #include <drm_fourcc.h>
+#include <errno.h>
 #include <overlay-prioritizer-client-protocol.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
+#include <utility>
 
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/posix/eintr_wrapper.h"
 #include "base/run_loop.h"
+#include "base/test/bind.h"
 #include "base/test/mock_callback.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -34,9 +41,12 @@
 #include "ui/ozone/platform/wayland/host/wayland_connection.h"
 #include "ui/ozone/platform/wayland/host/wayland_frame_manager.h"
 #include "ui/ozone/platform/wayland/host/wayland_subsurface.h"
+#include "ui/ozone/platform/wayland/host/wayland_window_manager.h"
 #include "ui/ozone/platform/wayland/host/wayland_zwp_linux_dmabuf.h"
+#include "ui/ozone/platform/wayland/test/mock_drm_syncobj_ioctl_wrapper.h"
 #include "ui/ozone/platform/wayland/test/mock_surface.h"
 #include "ui/ozone/platform/wayland/test/mock_zwp_linux_dmabuf.h"
+#include "ui/ozone/platform/wayland/test/test_buffer.h"
 #include "ui/ozone/platform/wayland/test/test_overlay_prioritized_surface.h"
 #include "ui/ozone/platform/wayland/test/test_zwp_linux_buffer_params.h"
 #include "ui/ozone/platform/wayland/test/wayland_test.h"
@@ -121,12 +131,14 @@ class WaylandBufferManagerTest : public WaylandTest {
     // callback and bind the interface again if the manager failed.
     manager_host_->SetTerminateGpuCallback(callback_.Get());
     auto interface_ptr = manager_host_->BindInterface();
-    buffer_manager_gpu_->Initialize(std::move(interface_ptr), {},
-                                    /*supports_dma_buf=*/false,
-                                    /*supports_viewporter=*/true,
-                                    /*supports_acquire_fence=*/false,
-                                    /*supports_overlays=*/true,
-                                    /*supports_single_pixel_buffer=*/true);
+    buffer_manager_gpu_->Initialize(
+        std::move(interface_ptr), {},
+        ozone::mojom::WaylandBufferManagerCapabilities::New(
+            /*supports_dma_buf=*/false, /*supports_viewporter=*/true,
+            /*supports_acquire_fence=*/false, /*supports_overlays=*/true,
+            /*supports_single_pixel_buffer=*/true,
+            /*compositor_tone_maps_using_clli=*/false,
+            /*compositor_tone_maps_using_mdcv=*/false));
     surface_id_ = window_->root_surface()->get_surface_id();
   }
 
@@ -204,11 +216,14 @@ class WaylandBufferManagerTest : public WaylandTest {
                     std::make_unique<WaylandBufferManagerGpu>();
                 buffer_manager_gpu_->Initialize(
                     std::move(interface_ptr), {},
-                    /*supports_dma_buf=*/false,
-                    /*supports_viewporter=*/true,
-                    /*supports_acquire_fence=*/false,
-                    /*supports_overlays=*/true,
-                    /*supports_single_pixel_buffer=*/true);
+                    ozone::mojom::WaylandBufferManagerCapabilities::New(
+                        /*supports_dma_buf=*/false,
+                        /*supports_viewporter=*/true,
+                        /*supports_acquire_fence=*/false,
+                        /*supports_overlays=*/true,
+                        /*supports_single_pixel_buffer=*/true,
+                        /*compositor_tone_maps_using_clli=*/false,
+                        /*compositor_tone_maps_using_mdcv=*/false));
                 surface_factory_->SetBufferManagerForTesting(
                     buffer_manager_gpu_.get());
               });
@@ -218,19 +233,23 @@ class WaylandBufferManagerTest : public WaylandTest {
   void CreateDmabufBasedBufferAndSetTerminateExpectation(
       bool fail,
       uint32_t buffer_id,
-      base::ScopedFD fd = base::ScopedFD(),
+      std::optional<std::vector<base::ScopedFD>> fds = std::nullopt,
       const gfx::Size& size = kDefaultSize,
       const std::vector<uint32_t>& strides = {1},
       const std::vector<uint32_t>& offsets = {2},
       const std::vector<uint64_t>& modifiers = {3},
-      uint32_t format = DRM_FORMAT_R8,
+      uint32_t format = DRM_FORMAT_ABGR8888,
       uint32_t planes_count = 1) {
-    if (!fd.is_valid())
-      fd = MakeFD();
+    if (!fds) {
+      fds.emplace();
+      for (uint32_t i = 0; i < std::max(planes_count, 1u); ++i) {
+        fds->push_back(MakeFD());
+      }
+    }
 
     SetTerminateCallbackExpectationAndDestroyChannel(&callback_, fail);
     buffer_manager_gpu_->CreateDmabufBasedBuffer(
-        std::move(fd), kDefaultSize, strides, offsets, modifiers, format,
+        std::move(*fds), kDefaultSize, strides, offsets, modifiers, format,
         planes_count, gfx::ColorSpace(), gfx::HDRMetadata(), buffer_id);
 
     base::RunLoop().RunUntilIdle();
@@ -325,8 +344,8 @@ class WaylandBufferManagerTest : public WaylandTest {
                     float surface_scale_factor,
                     const gfx::Rect& damage_region) {
     buffer_manager_gpu_->CommitBuffer(
-        widget, frame_id, buffer_id, data, bounds_rect, /*enable_blend=*/false,
-        corners, surface_scale_factor, damage_region);
+        widget, frame_id, buffer_id, std::move(data), bounds_rect,
+        /*enable_blend=*/false, corners, surface_scale_factor, damage_region);
     // Let the mojo message to be processed.
     base::RunLoop().RunUntilIdle();
   }
@@ -337,6 +356,162 @@ class WaylandBufferManagerTest : public WaylandTest {
   std::string channel_destroyed_error_message_;
 
   uint32_t surface_id_ = 0u;
+};
+
+class WaylandBufferManagerDrmSyncobjTest : public WaylandBufferManagerTest {
+ protected:
+  void SetUp() override {
+    WaylandBufferManagerTest::SetUp();
+    auto drm =
+        std::make_unique<testing::NiceMock<MockDrmSyncobjIoctlWrapper>>();
+    drm_ = drm.get();
+    manager_host_->SetDrmSyncobjWrapper(std::move(drm));
+
+    ASSERT_TRUE(connection_->SupportsExplicitSync());
+
+    ON_CALL(*drm_, SyncobjImportSyncFile(_, _))
+        .WillByDefault(testing::Return(0));
+    ON_CALL(*drm_, SyncobjTransfer(_, _, _, _, _))
+        .WillByDefault(testing::Return(0));
+    ON_CALL(*drm_, SyncobjEventfd(_, _, _, _))
+        .WillByDefault([](uint32_t, uint64_t, int ev_fd, uint32_t) {
+          uint64_t value = 1;
+          return HANDLE_EINTR(write(ev_fd, &value, sizeof(value))) >= 0 ? 0
+                                                                        : errno;
+        });
+    ON_CALL(*drm_, SyncobjExportSyncFile(_, _))
+        .WillByDefault([this](uint32_t, int* sync_file_fd) {
+          constexpr int kSuccess = 0;
+          auto sync_file = MakeFD();
+          *sync_file_fd = HANDLE_EINTR(dup(sync_file.get()));
+          if (*sync_file_fd < 0) {
+            const int error = errno;
+            return error;
+          }
+          struct stat statbuf;
+          if (fstat(sync_file.get(), &statbuf) != 0) {
+            const int error = errno;
+            return error;
+          }
+          exported_sync_file_stats_.emplace_back(statbuf.st_dev,
+                                                 statbuf.st_ino);
+          return kSuccess;
+        });
+  }
+
+  void CommitBufferWithAcquireFence(gfx::AcceleratedWidget widget,
+                                    uint32_t frame_id,
+                                    uint32_t buffer_id,
+                                    const gfx::Rect& bounds_rect) {
+    gfx::GpuFenceHandle fence;
+    fence.Adopt(MakeFD());
+    auto overlay_config =
+        CreateBasicWaylandOverlayConfig(INT32_MIN, buffer_id, bounds_rect);
+    overlay_config.access_fence_handle = std::move(fence);
+
+    std::vector<wl::WaylandOverlayConfig> overlay_configs;
+    overlay_configs.emplace_back(std::move(overlay_config));
+    buffer_manager_gpu_->CommitOverlays(widget, frame_id,
+                                        gfx::FrameData(delegate_.viz_seq()),
+                                        std::move(overlay_configs));
+    base::RunLoop().RunUntilIdle();
+  }
+
+  MockDrmSyncobjIoctlWrapper& drm() { return *drm_; }
+
+  bool IsMatchingExportedSyncFile(const gfx::GpuFenceHandle& fence) const {
+    if (fence.is_null() || exported_sync_file_stats_.empty()) {
+      return false;
+    }
+    struct stat fence_stat;
+    if (fstat(fence.Peek(), &fence_stat) != 0) {
+      return false;
+    }
+    return std::any_of(
+        exported_sync_file_stats_.begin(), exported_sync_file_stats_.end(),
+        [&fence_stat](const auto& exported_sync_file_stat) {
+          return fence_stat.st_dev == exported_sync_file_stat.first &&
+                 fence_stat.st_ino == exported_sync_file_stat.second;
+        });
+  }
+
+  void RunFencedReleaseScenario(bool expect_exported_release_fence) {
+    constexpr uint32_t kBufferId1 = 1;
+    constexpr uint32_t kBufferId2 = 2;
+    constexpr size_t kExpectedBufferParamsSize = 2u;
+
+    const gfx::AcceleratedWidget widget = window_->GetWidget();
+    const gfx::Rect bounds = window_->GetBoundsInPixels();
+
+    MockSurfaceGpu mock_surface_gpu(buffer_manager_gpu_.get(), widget);
+
+    EXPECT_CALL(drm(), SyncobjImportSyncFile(_, _)).Times(testing::AtLeast(1));
+    EXPECT_CALL(drm(), SyncobjTransfer(_, _, _, _, _))
+        .Times(testing::AtLeast(1));
+    EXPECT_CALL(drm(), SyncobjEventfd(_, _, _, _)).Times(testing::AtLeast(1));
+    EXPECT_CALL(drm(), SyncobjExportSyncFile(_, _)).Times(testing::AtLeast(1));
+
+    PostToServerAndWait([](wl::TestWaylandServerThread* server) {
+      EXPECT_CALL(*server->zwp_linux_dmabuf_v1(), CreateParams(_, _, _))
+          .Times(2);
+    });
+    CreateDmabufBasedBufferAndSetTerminateExpectation(/*fail=*/false,
+                                                      kBufferId1);
+    CreateDmabufBasedBufferAndSetTerminateExpectation(/*fail=*/false,
+                                                      kBufferId2);
+    ProcessCreatedBufferResourcesWithExpectation(kExpectedBufferParamsSize,
+                                                 /*fail=*/false);
+
+    PostToServerAndWait(
+        [id = surface_id_](wl::TestWaylandServerThread* server) {
+          auto* mock_surface = server->GetObject<wl::MockSurface>(id);
+          constexpr uint32_t kNumberOfCommits = 2;
+          EXPECT_CALL(*mock_surface, Attach(_, _, _)).Times(kNumberOfCommits);
+          EXPECT_CALL(*mock_surface, Frame(_)).Times(kNumberOfCommits);
+          EXPECT_CALL(*mock_surface, Commit()).Times(kNumberOfCommits);
+        });
+
+    {
+      testing::InSequence s;
+      EXPECT_CALL(mock_surface_gpu,
+                  OnSubmission(
+                      kBufferId1, gfx::SwapResult::SWAP_ACK,
+                      Truly([](const auto& fence) { return fence.is_null(); })))
+          .Times(1);
+      if (expect_exported_release_fence) {
+        EXPECT_CALL(mock_surface_gpu,
+                    OnSubmission(kBufferId2, gfx::SwapResult::SWAP_ACK,
+                                 Truly([this](const auto& fence) {
+                                   return IsMatchingExportedSyncFile(fence);
+                                 })))
+            .Times(1);
+      } else {
+        EXPECT_CALL(mock_surface_gpu,
+                    OnSubmission(kBufferId2, gfx::SwapResult::SWAP_ACK,
+                                 Truly([](const auto& fence) {
+                                   return fence.is_null();
+                                 })))
+            .Times(1);
+      }
+    }
+    EXPECT_CALL(mock_surface_gpu, OnPresentation(kBufferId1, _)).Times(1);
+    EXPECT_CALL(mock_surface_gpu, OnPresentation(kBufferId2, _)).Times(1);
+
+    CommitBufferWithAcquireFence(widget, kBufferId1, kBufferId1, bounds);
+    SendFrameCallbackForSurface(surface_id_);
+    base::RunLoop().RunUntilIdle();
+
+    CommitBufferWithAcquireFence(widget, kBufferId2, kBufferId2, bounds);
+    SendFrameCallbackForSurface(surface_id_);
+    base::RunLoop().RunUntilIdle();
+
+    DestroyBufferAndSetTerminateExpectation(kBufferId1, /*fail=*/false);
+    DestroyBufferAndSetTerminateExpectation(kBufferId2, /*fail=*/false);
+  }
+
+ private:
+  raw_ptr<MockDrmSyncobjIoctlWrapper> drm_ = nullptr;
+  std::vector<std::pair<dev_t, ino_t>> exported_sync_file_stats_;
 };
 
 TEST_P(WaylandBufferManagerTest, CreateDmabufBasedBuffers) {
@@ -353,7 +528,7 @@ TEST_P(WaylandBufferManagerTest, CreateDmabufBasedBuffers) {
 
 TEST_P(WaylandBufferManagerTest, VerifyModifiers) {
   constexpr uint32_t kDmabufBufferId = 1;
-  constexpr uint32_t kFourccFormatR8 = DRM_FORMAT_R8;
+  constexpr uint32_t kFourccFormatRGBA8888 = DRM_FORMAT_ABGR8888;
   constexpr uint64_t kFormatModiferLinear = DRM_FORMAT_MOD_LINEAR;
 
   const std::vector<uint64_t> kFormatModifiers{DRM_FORMAT_MOD_INVALID,
@@ -365,7 +540,7 @@ TEST_P(WaylandBufferManagerTest, VerifyModifiers) {
       uint32_t modifier_hi = modifier >> 32;
       uint32_t modifier_lo = modifier & UINT32_MAX;
       zwp_linux_dmabuf_v1_send_modifier(
-          server->zwp_linux_dmabuf_v1()->resource(), kFourccFormatR8,
+          server->zwp_linux_dmabuf_v1()->resource(), kFourccFormatRGBA8888,
           modifier_hi, modifier_lo);
     });
   }
@@ -374,7 +549,7 @@ TEST_P(WaylandBufferManagerTest, VerifyModifiers) {
       connection_->buffer_factory()->GetSupportedSharedImageFormats();
   ASSERT_EQ(shared_image_formats.size(), 1u);
   ASSERT_EQ(shared_image_formats.begin()->first,
-            GetSharedImageFormatFromFourCCFormat(kFourccFormatR8));
+            GetSharedImageFormatFromFourCCFormat(kFourccFormatRGBA8888));
   auto modifiers = shared_image_formats.begin()->second;
   ASSERT_EQ(modifiers.size(), 2u);
   for (size_t i = 0; i < kFormatModifiers.size(); ++i) {
@@ -386,8 +561,8 @@ TEST_P(WaylandBufferManagerTest, VerifyModifiers) {
   });
 
   CreateDmabufBasedBufferAndSetTerminateExpectation(
-      false /*fail*/, kDmabufBufferId, base::ScopedFD(), kDefaultSize, {1}, {2},
-      {kFormatModiferLinear}, kFourccFormatR8, 1);
+      false /*fail*/, kDmabufBufferId, std::nullopt, kDefaultSize, {1}, {2},
+      {kFormatModiferLinear}, kFourccFormatRGBA8888, 1);
 
   PostToServerAndWait([](wl::TestWaylandServerThread* server) {
     auto params_vector = server->zwp_linux_dmabuf_v1()->buffer_params();
@@ -398,6 +573,49 @@ TEST_P(WaylandBufferManagerTest, VerifyModifiers) {
   });
 
   // Clean up.
+  DestroyBufferAndSetTerminateExpectation(kDmabufBufferId, false /*fail*/);
+}
+
+// Verifies that every plane of a multi-planar buffer is sent with its own fd,
+// as the planes may live in separate dmabuf objects.
+TEST_P(WaylandBufferManagerTest, MultiPlanarBufferUsesPerPlaneFds) {
+  constexpr uint32_t kDmabufBufferId = 1;
+  static constexpr uint32_t kPlaneCount = 2;
+
+  PostToServerAndWait([](wl::TestWaylandServerThread* server) {
+    EXPECT_CALL(*server->zwp_linux_dmabuf_v1(), CreateParams(_, _, _)).Times(1);
+  });
+
+  std::vector<base::ScopedFD> fds;
+  std::vector<std::pair<dev_t, ino_t>> fd_stats;
+  for (uint32_t i = 0; i < kPlaneCount; ++i) {
+    fds.push_back(MakeFD());
+    struct stat st;
+    ASSERT_EQ(fstat(fds.back().get(), &st), 0);
+    fd_stats.emplace_back(st.st_dev, st.st_ino);
+  }
+  ASSERT_NE(fd_stats[0], fd_stats[1]);
+
+  CreateDmabufBasedBufferAndSetTerminateExpectation(
+      false /*fail*/, kDmabufBufferId, std::move(fds), kDefaultSize, {64, 64},
+      {0, 0}, {DRM_FORMAT_MOD_LINEAR, DRM_FORMAT_MOD_LINEAR}, DRM_FORMAT_NV12,
+      kPlaneCount);
+
+  PostToServerAndWait([&fd_stats](wl::TestWaylandServerThread* server) {
+    auto params_vector = server->zwp_linux_dmabuf_v1()->buffer_params();
+    ASSERT_EQ(params_vector.size(), 1u);
+    ASSERT_TRUE(params_vector[0]->buffer_resource());
+    auto* buffer =
+        wl::GetUserDataAs<wl::TestBuffer>(params_vector[0]->buffer_resource());
+    ASSERT_EQ(buffer->fds().size(), kPlaneCount);
+    for (uint32_t i = 0; i < kPlaneCount; ++i) {
+      struct stat st;
+      ASSERT_EQ(fstat(buffer->fds()[i].get(), &st), 0);
+      EXPECT_EQ(std::make_pair(st.st_dev, st.st_ino), fd_stats[i])
+          << "Plane " << i << " was sent with the wrong fd";
+    }
+  });
+
   DestroyBufferAndSetTerminateExpectation(kDmabufBufferId, false /*fail*/);
 }
 
@@ -427,15 +645,21 @@ TEST_P(WaylandBufferManagerTest, ValidateDataFromGpu) {
       // Vectors are valid but buffer format is not.
       {true, kDefaultSize, 1, {1}, {2}, {6}},
       // Everything is correct but the buffer ID is zero.
-      {true, kDefaultSize, 1, {1}, {2}, {6}, DRM_FORMAT_R8},
+      {true, kDefaultSize, 1, {1}, {2}, {6}, DRM_FORMAT_ABGR8888},
+      // Two planes but only one fd.
+      {true, kDefaultSize, 2, {1, 1}, {0, 0}, {0, 0}, DRM_FORMAT_NV12, 1},
   };
 
   for (const auto& bad : kBadInputs) {
     EXPECT_CALL(*server_.zwp_linux_dmabuf_v1(), CreateParams(_, _, _)).Times(0);
-    base::ScopedFD dummy;
+    // Without a file, no fds are sent: mojo does not allow sending invalid
+    // handles.
+    std::vector<base::ScopedFD> fds;
+    if (bad.has_file) {
+      fds.push_back(MakeFD());
+    }
     CreateDmabufBasedBufferAndSetTerminateExpectation(
-        true /*fail*/, bad.buffer_id,
-        bad.has_file ? MakeFD() : std::move(dummy), bad.size, bad.strides,
+        true /*fail*/, bad.buffer_id, std::move(fds), bad.size, bad.strides,
         bad.offsets, bad.modifiers, bad.format, bad.planes_count);
   }
 }
@@ -553,6 +777,61 @@ TEST_P(WaylandBufferManagerTest, CreateAndDestroyBuffer) {
     DestroyBufferAndSetTerminateExpectation(kBufferId2, false /*fail*/);
     DestroyBufferAndSetTerminateExpectation(kBufferId2, true /*fail*/);
   }
+}
+
+// Verifies that requesting a new dmabuf-based wl_buffer from within the
+// callback of a previous request (i.e. re-entrantly) is handled safely. This
+// only applies to the non-immediate creation path.
+TEST_P(WaylandBufferManagerTest, ReentrantDmabufBufferCreation) {
+  auto* buffer_factory = connection_->buffer_factory();
+  ASSERT_FALSE(buffer_factory->CanCreateDmabufImmed());
+
+  PostToServerAndWait([](wl::TestWaylandServerThread* server) {
+    EXPECT_CALL(*server->zwp_linux_dmabuf_v1(), CreateParams(_, _, _)).Times(3);
+  });
+
+  std::vector<wl::Object<wl_buffer>> created_buffers;
+  bool reentered = false;
+  auto create_buffer = [&](wl::OnRequestBufferCallback callback) {
+    std::vector<base::ScopedFD> fds;
+    fds.push_back(MakeFD());
+    buffer_factory->CreateDmabufBuffer(fds, kDefaultSize, {1}, {2}, {3},
+                                       DRM_FORMAT_ABGR8888, 1,
+                                       std::move(callback));
+  };
+  auto on_created = [&](wl::Object<wl_buffer> buffer) {
+    EXPECT_TRUE(buffer);
+    created_buffers.push_back(std::move(buffer));
+  };
+  auto on_created_reentrant = [&](wl::Object<wl_buffer> buffer) {
+    on_created(std::move(buffer));
+    if (!reentered) {
+      reentered = true;
+      // Issue another request while the pending requests container is at
+      // capacity, so that it would need to reallocate.
+      create_buffer(base::BindLambdaForTesting(on_created));
+    }
+  };
+
+  create_buffer(base::BindLambdaForTesting(on_created_reentrant));
+  create_buffer(base::BindLambdaForTesting(on_created_reentrant));
+  base::RunLoop().RunUntilIdle();
+
+  // Complete the first two requests. One of them re-enters and issues a third.
+  ProcessCreatedBufferResourcesWithExpectation(/*expected_size=*/2u,
+                                               /*fail=*/false);
+  base::RunLoop().RunUntilIdle();
+  EXPECT_TRUE(reentered);
+  EXPECT_EQ(created_buffers.size(), 2u);
+
+  // Complete the re-entrant request.
+  ProcessCreatedBufferResourcesWithExpectation(/*expected_size=*/1u,
+                                               /*fail=*/false);
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(created_buffers.size(), 3u);
+
+  created_buffers.clear();
+  base::RunLoop().RunUntilIdle();
 }
 
 TEST_P(WaylandBufferManagerTest, CommitBufferNonExistingBufferId) {
@@ -674,154 +953,6 @@ TEST_P(WaylandBufferManagerTest, CommitBufferNullWidget) {
 
   // Let the mojo call to go through.
   base::RunLoop().RunUntilIdle();
-}
-
-// Tests that committing overlays with bounds_rect containing NaN or infinity
-// values is illegal - the host terminates the gpu process.
-TEST_P(WaylandBufferManagerTest, CommitOverlaysNonsensicalBoundsRect) {
-  if (!connection_->ShouldUseOverlayDelegation()) {
-    GTEST_SKIP();
-  }
-
-  const std::vector<gfx::RectF> bounds_rect_test_data = {
-      gfx::RectF(std::numeric_limits<float>::quiet_NaN(),
-                 window_->GetBoundsInPixels().y(),
-                 std::numeric_limits<float>::quiet_NaN(),
-                 window_->GetBoundsInPixels().height()),
-      gfx::RectF(window_->GetBoundsInPixels().x(),
-                 std::numeric_limits<float>::infinity(),
-                 window_->GetBoundsInPixels().width(),
-                 std::numeric_limits<float>::infinity())};
-
-  constexpr bool config[2] = {/*root_has_nan_bounds=*/true,
-                              /*non_root_overlay_has_nan_bounds=*/false};
-  constexpr uint32_t kBufferId1 = 1;
-  constexpr uint32_t kBufferId2 = 2;
-  constexpr uint32_t kBufferId3 = 3;
-
-  for (bool should_root_have_nan_bounds : config) {
-    for (const auto& faulty_bounds_rect : bounds_rect_test_data) {
-      CreateDmabufBasedBufferAndSetTerminateExpectation(false /*fail*/,
-                                                        kBufferId1);
-      CreateDmabufBasedBufferAndSetTerminateExpectation(false /*fail*/,
-                                                        kBufferId2);
-      CreateDmabufBasedBufferAndSetTerminateExpectation(false /*fail*/,
-                                                        kBufferId3);
-      ProcessCreatedBufferResourcesWithExpectation(3u /* expected size */,
-                                                   false /* fail */);
-
-      // Can't commit for bounds rect containing NaN
-      SetTerminateCallbackExpectationAndDestroyChannel(&callback_,
-                                                       true /*fail*/);
-
-      size_t z_order = 0;
-      std::vector<wl::WaylandOverlayConfig> overlay_configs;
-      if (should_root_have_nan_bounds) {
-        // The root surface has nan bounds.
-        overlay_configs.emplace_back(CreateBasicWaylandOverlayConfig(
-            INT32_MIN, kBufferId1, faulty_bounds_rect));
-        overlay_configs.emplace_back(CreateBasicWaylandOverlayConfig(
-            z_order++, kBufferId2, window_->GetBoundsInPixels()));
-        overlay_configs.emplace_back(CreateBasicWaylandOverlayConfig(
-            z_order++, kBufferId3, window_->GetBoundsInPixels()));
-      } else {
-        // Overlays have nan bounds. Given playback starts with the biggest
-        // z-order number, add two more overlays around the faulty overlay
-        // config so that the test ensures no further playback happens and it
-        // doesn't crash.
-        overlay_configs.emplace_back(CreateBasicWaylandOverlayConfig(
-            INT32_MIN, kBufferId1, window_->GetBoundsInPixels()));
-        overlay_configs.emplace_back(CreateBasicWaylandOverlayConfig(
-            z_order++, kBufferId2, window_->GetBoundsInPixels()));
-        overlay_configs.emplace_back(CreateBasicWaylandOverlayConfig(
-            z_order++, kBufferId3, faulty_bounds_rect));
-        overlay_configs.emplace_back(CreateBasicWaylandOverlayConfig(
-            z_order++, kBufferId2, window_->GetBoundsInPixels()));
-      }
-      buffer_manager_gpu_->CommitOverlays(window_->GetWidget(), 1u,
-                                          gfx::FrameData(delegate_.viz_seq()),
-                                          std::move(overlay_configs));
-
-      base::RunLoop().RunUntilIdle();
-
-      if (!should_root_have_nan_bounds) {
-        // This case submits kBufferId2 twice. So, a second handle is requested
-        // during a frame playback if explicit sync is unavailable.
-        ProcessCreatedBufferResourcesWithExpectation(1u /* expected size */,
-                                                     false /* fail */);
-      }
-
-      EXPECT_EQ("Overlay bounds_rect is invalid (NaN or infinity).",
-                channel_destroyed_error_message_);
-
-      std::vector<uint32_t> ids_of_subsurfaces;
-      ids_of_subsurfaces.reserve(window_->wayland_subsurfaces_.size());
-      for (auto& subsurface : window_->wayland_subsurfaces_) {
-        ids_of_subsurfaces.emplace_back(
-            subsurface->wayland_surface()->get_surface_id());
-      }
-
-      PostToServerAndWait([id = surface_id_, ids_of_subsurfaces](
-                              wl::TestWaylandServerThread* server) {
-        // Clear all the possible frame and release callbacks.
-        auto* mock_surface = server->GetObject<wl::MockSurface>(id);
-        for (auto subsurface_id : ids_of_subsurfaces) {
-          auto* mock_surface_of_subsurface =
-              server->GetObject<wl::MockSurface>(subsurface_id);
-          EXPECT_TRUE(mock_surface_of_subsurface);
-          mock_surface_of_subsurface->SendFrameCallback();
-        }
-
-        mock_surface->SendFrameCallback();
-      });
-    }
-  }
-}
-
-// A similar test to the above with the only difference that a background
-// dummy buffer is not used as delegation is disabled.
-TEST_P(WaylandBufferManagerTest,
-       CommitOverlaysNonsensicalBoundsRectSingleOverlay) {
-  if (connection_->ShouldUseOverlayDelegation()) {
-    GTEST_SKIP();
-  }
-
-  const std::vector<gfx::RectF> bounds_rect_test_data = {
-      gfx::RectF(std::numeric_limits<float>::quiet_NaN(),
-                 window_->GetBoundsInPixels().y(),
-                 std::numeric_limits<float>::quiet_NaN(),
-                 window_->GetBoundsInPixels().height()),
-      gfx::RectF(window_->GetBoundsInPixels().x(),
-                 std::numeric_limits<float>::infinity(),
-                 window_->GetBoundsInPixels().width(),
-                 std::numeric_limits<float>::infinity())};
-
-  for (const auto& faulty_bounds_rect : bounds_rect_test_data) {
-    constexpr uint32_t kBufferId1 = 1;
-
-    CreateDmabufBasedBufferAndSetTerminateExpectation(false /*fail*/,
-                                                      kBufferId1);
-    ProcessCreatedBufferResourcesWithExpectation(1u /* expected size */,
-                                                 false /* fail */);
-
-    // Can't commit for bounds rect containing NaN
-    SetTerminateCallbackExpectationAndDestroyChannel(&callback_, true /*fail*/);
-
-    size_t z_order = 0;
-    std::vector<wl::WaylandOverlayConfig> overlay_configs;
-
-    overlay_configs.emplace_back(CreateBasicWaylandOverlayConfig(
-        z_order, kBufferId1, faulty_bounds_rect));
-
-    buffer_manager_gpu_->CommitOverlays(window_->GetWidget(), 1u,
-                                        gfx::FrameData(delegate_.viz_seq()),
-                                        std::move(overlay_configs));
-
-    base::RunLoop().RunUntilIdle();
-
-    EXPECT_EQ("Overlay bounds_rect is invalid (NaN or infinity).",
-              channel_destroyed_error_message_);
-  }
 }
 
 TEST_P(WaylandBufferManagerTest, EnsureCorrectOrderOfCallbacks) {
@@ -2374,8 +2505,25 @@ TEST_P(WaylandBufferManagerTest, RootSurfaceIsCommittedLast) {
   });
 }
 
-// TODO(crbug.com/367623923): add FencedRelease test coverage for the new
-// linux-drm-syncobj protocol.
+// Tests fenced release on syncobj path returns an exported release fence.
+TEST_P(WaylandBufferManagerDrmSyncobjTest, FencedRelease) {
+  RunFencedReleaseScenario(/*expect_exported_release_fence=*/true);
+}
+
+// Tests SyncobjEventfd failure submission proceeds without release fence.
+TEST_P(WaylandBufferManagerDrmSyncobjTest, FencedReleaseSyncobjEventfdFails) {
+  ON_CALL(drm(), SyncobjEventfd(_, _, _, _))
+      .WillByDefault(testing::Return(EIO));
+  RunFencedReleaseScenario(/*expect_exported_release_fence=*/false);
+}
+
+// Tests SyncobjExportSyncFile failure submission has no release fence.
+TEST_P(WaylandBufferManagerDrmSyncobjTest,
+       FencedReleaseSyncobjExportSyncFileFails) {
+  ON_CALL(drm(), SyncobjExportSyncFile(_, _))
+      .WillByDefault(testing::Return(EIO));
+  RunFencedReleaseScenario(/*expect_exported_release_fence=*/false);
+}
 
 // Tests that destroying a channel doesn't result in resetting surface state
 // and buffers can be attached after the channel has been reinitialized.
@@ -2437,12 +2585,14 @@ TEST_P(WaylandBufferManagerTest,
   base::RunLoop().RunUntilIdle();
 
   auto interface_ptr = manager_host_->BindInterface();
-  buffer_manager_gpu_->Initialize(std::move(interface_ptr), {},
-                                  /*supports_dma_buf=*/false,
-                                  /*supports_viewporter=*/true,
-                                  /*supports_acquire_fence=*/false,
-                                  /*supports_overlays=*/true,
-                                  /*supports_single_pixel_buffer=*/true);
+  buffer_manager_gpu_->Initialize(
+      std::move(interface_ptr), {},
+      ozone::mojom::WaylandBufferManagerCapabilities::New(
+          /*supports_dma_buf=*/false, /*supports_viewporter=*/true,
+          /*supports_acquire_fence=*/false, /*supports_overlays=*/true,
+          /*supports_single_pixel_buffer=*/true,
+          /*compositor_tone_maps_using_clli=*/false,
+          /*compositor_tone_maps_using_mdcv=*/false));
 
   PostToServerAndWait([](wl::TestWaylandServerThread* server) {
     EXPECT_CALL(*server->zwp_linux_dmabuf_v1(), CreateParams(_, _, _)).Times(1);
@@ -2561,12 +2711,14 @@ TEST_P(WaylandBufferManagerTest, HidesSubsurfacesOnChannelDestroyed) {
   });
 
   auto interface_ptr = manager_host_->BindInterface();
-  buffer_manager_gpu_->Initialize(std::move(interface_ptr), {},
-                                  /*supports_dma_buf=*/false,
-                                  /*supports_viewporter=*/true,
-                                  /*supports_acquire_fence=*/false,
-                                  /*supports_overlays=*/true,
-                                  /*supports_single_pixel_buffer=*/true);
+  buffer_manager_gpu_->Initialize(
+      std::move(interface_ptr), {},
+      ozone::mojom::WaylandBufferManagerCapabilities::New(
+          /*supports_dma_buf=*/false, /*supports_viewporter=*/true,
+          /*supports_acquire_fence=*/false, /*supports_overlays=*/true,
+          /*supports_single_pixel_buffer=*/true,
+          /*compositor_tone_maps_using_clli=*/false,
+          /*compositor_tone_maps_using_mdcv=*/false));
 
   PostToServerAndWait([](wl::TestWaylandServerThread* server) {
     // Now, create only one buffer and attach that to the root surface. The
@@ -2808,12 +2960,14 @@ TEST_P(WaylandBufferManagerTest, ExecutesTasksAfterInitialization) {
   EXPECT_EQ(3u, buffer_manager_gpu_->pending_tasks_.size());
 
   auto interface_ptr = manager_host_->BindInterface();
-  buffer_manager_gpu_->Initialize(std::move(interface_ptr), {},
-                                  /*supports_dma_buf=*/false,
-                                  /*supports_viewporter=*/true,
-                                  /*supports_acquire_fence=*/false,
-                                  /*supports_overlays=*/true,
-                                  /*supports_single_pixel_buffer=*/true);
+  buffer_manager_gpu_->Initialize(
+      std::move(interface_ptr), {},
+      ozone::mojom::WaylandBufferManagerCapabilities::New(
+          /*supports_dma_buf=*/false, /*supports_viewporter=*/true,
+          /*supports_acquire_fence=*/false, /*supports_overlays=*/true,
+          /*supports_single_pixel_buffer=*/true,
+          /*compositor_tone_maps_using_clli=*/false,
+          /*compositor_tone_maps_using_mdcv=*/false));
 
   base::RunLoop().RunUntilIdle();
 
@@ -2939,6 +3093,71 @@ TEST_P(WaylandBufferManagerViewportTest, ViewportDestinationInteger) {
   }
 }
 
+// Regression test: WaylandBufferManagerHost::OnChannelDestroyed iterates a
+// bare-pointer snapshot of all WaylandWindows and calls OnChannelDestroyed()
+// on each. If processing one window synchronously destroys another (via the
+// OnStateUpdate delegate callout, reachable when should_ack_swap_without_commit
+// is set on a suspended window under video capture), the next iteration
+// dereferences a freed WaylandWindow pointer.
+TEST_P(WaylandBufferManagerTest,
+       OnChannelDestroyedSnapshotSurvivesWindowDeletion) {
+  // Create a second toplevel that will be destroyed synchronously from within
+  // the first window's OnChannelDestroyed() -> ... -> delegate()->OnStateUpdate
+  // call chain.
+  testing::NiceMock<MockWaylandPlatformWindowDelegate> victim_delegate(
+      connection_.get());
+  std::unique_ptr<WaylandWindow> victim = CreateWaylandWindowWithParams(
+      PlatformWindowType::kWindow, gfx::Rect(0, 0, 100, 100), &victim_delegate);
+  ASSERT_TRUE(victim);
+  // Both windows must be tracked by the manager.
+  ASSERT_EQ(2u, connection_->window_manager()->GetAllWindows().size());
+  // Iteration order in the flat_map is by widget id; window_ was created first.
+  ASSERT_LT(window_->GetWidget(), victim->GetWidget());
+
+  // Put |window_| into the state where WaylandWindow::OnChannelDestroyed ->
+  // WaylandFrameManager::MaybeProcessPendingFrame takes the
+  // should_ack_swap_without_commit_ branch and reaches delegate->OnStateUpdate.
+  //
+  // 1) Queue enough server-side configures to hit MAX_IN_FLIGHT_REQUESTS so
+  //    the last one remains unapplied for MaybeApplyLatestStateRequest to pick
+  //    up when OnSequencePoint(-1) runs.
+  WaylandWindow::WindowStates states;
+  states.is_activated = true;
+  for (int i = 1; i <= 4; ++i) {
+    window_->HandleToplevelConfigure(200 + i * 10, 200 + i * 10, states);
+    window_->HandleSurfaceConfigure(10 + i);
+  }
+  // 2) Video capture + suspended -> should_ack_swap_without_commit_ = true.
+  window_->SetVideoCapture();
+  states.is_suspended = true;
+  window_->HandleToplevelConfigure(250, 250, states);
+
+  // 3) Hook OnStateUpdate on |window_|'s delegate so that when it fires from
+  //    inside the OnChannelDestroyed loop, it synchronously destroys the other
+  //    window that is still referenced by the snapshot vector.
+  bool destroyed_from_callback = false;
+  delegate_.set_on_state_update_callback(
+      base::BindLambdaForTesting([&]() -> bool {
+        if (victim) {
+          victim.reset();
+          destroyed_from_callback = true;
+        }
+        return false;
+      }));
+
+  // Simulate GPU-process channel loss. The dangling snapshot loop will call
+  // OnChannelDestroyed() on the freed |victim| pointer without a per-iteration
+  // liveness check.
+  manager_host_->OnChannelDestroyed();
+
+  EXPECT_TRUE(destroyed_from_callback);
+  EXPECT_EQ(1u, connection_->window_manager()->GetAllWindows().size());
+
+  delegate_.set_on_state_update_callback({});
+  manager_host_ = connection_->buffer_manager_host();
+  DisableSyncOnTearDown();
+}
+
 INSTANTIATE_TEST_SUITE_P(XdgVersionStableTest,
                          WaylandBufferManagerTest,
                          Values(wl::ServerConfig{}));
@@ -2946,6 +3165,12 @@ INSTANTIATE_TEST_SUITE_P(XdgVersionStableTest,
 INSTANTIATE_TEST_SUITE_P(XdgVersionStableTest,
                          WaylandBufferManagerViewportTest,
                          Values(wl::ServerConfig{}));
+
+INSTANTIATE_TEST_SUITE_P(
+    XdgVersionStableTestWithLinuxDrmSyncobj,
+    WaylandBufferManagerDrmSyncobjTest,
+    Values(wl::ServerConfig{
+        .use_linux_drm_syncobj = wl::ShouldUseLinuxDrmSyncobjProtocol::kUse}));
 
 INSTANTIATE_TEST_SUITE_P(
     XdgVersionStableTestWithViewporterSurfaceScalingDisabled,

@@ -65,8 +65,10 @@ AX_TEST_F(
       await mockFeedback.replay();
     });
 
+// Flaky: https://crbug.com/543295316
 AX_TEST_F(
-    'ChromeVoxLiveRegionsTest', 'LiveRegionChangeAtomic', async function() {
+    'ChromeVoxLiveRegionsTest', 'DISABLED_LiveRegionChangeAtomic',
+    async function() {
       LiveRegions.LIVE_REGION_QUEUE_TIME_MS = 0;
       const mockFeedback = this.createMockFeedback();
       const rootNode = await this.runWithLoadedTree(`
@@ -285,7 +287,7 @@ AX_TEST_F('ChromeVoxLiveRegionsTest', 'SimulateTreeChanges', async function() {
   await mockFeedback.replay();
 });
 
-// Flaky: https://crbug.com/945199
+// Flaky: https://crbug.com/40619839
 AX_TEST_F(
     'ChromeVoxLiveRegionsTest', 'DISABLED_LiveStatusOff', async function() {
       const mockFeedback = this.createMockFeedback();

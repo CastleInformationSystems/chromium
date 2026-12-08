@@ -23,7 +23,12 @@ class ConfigFilter extends Filter {
     public ConfigFilter(JSONObject configJson) throws JSONException {
         Map<String, Set<String>> testsByClass = new HashMap<>();
         JSONObject configsObj = configJson.getJSONObject("configs");
-        JSONObject classesObj = configsObj.getJSONObject(configsObj.keys().next());
+        if (configsObj.length() != 1) {
+            throw new RuntimeException(
+                    "JSON Config had " + configsObj.length() + " entries: " + configsObj.keySet());
+        }
+        JSONObject classesObj =
+                configsObj.getJSONObject(configsObj.keys().next()).getJSONObject("methods");
         Iterator<String> classNames = classesObj.keys();
         while (classNames.hasNext()) {
             String className = classNames.next();
@@ -41,10 +46,11 @@ class ConfigFilter extends Filter {
             throws JSONException, ClassNotFoundException {
         JSONObject configsObj = configJson.getJSONObject("configs");
         if (configsObj.length() != 1) {
-            throw new IllegalArgumentException(
-                    "JSON Config had " + configsObj.length() + " entries");
+            throw new RuntimeException(
+                    "JSON Config had " + configsObj.length() + " entries: " + configsObj.keySet());
         }
-        JSONObject classesObj = configsObj.getJSONObject(configsObj.keys().next());
+        JSONObject classesObj =
+                configsObj.getJSONObject(configsObj.keys().next()).getJSONObject("methods");
         Class[] ret = new Class[classesObj.length()];
         int i = 0;
         Iterator<String> classNames = classesObj.keys();

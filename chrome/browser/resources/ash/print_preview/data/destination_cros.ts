@@ -5,12 +5,13 @@
 import '/strings.m.js';
 
 import {assert} from 'chrome://resources/js/assert.js';
+import {stripDiacritics} from 'chrome://resources/js/search_highlight_utils.js';
 
 import {NativeLayerCrosImpl} from '../native_layer_cros.js';
 
 import type {Cdd, ColorCapability, ColorOption, CopiesCapability, DpiOption, DuplexType, MediaSizeOption, MediaTypeOption} from './cdd.js';
 import type {ManagedPrintOptions} from './managed_print_options_cros.js';
-import {IPP_PRINT_QUALITY, managedPrintOptionsDuplexToCdd, managedPrintOptionsQualityToIpp} from './managed_print_options_cros.js';
+import {IPP_PRINT_QUALITY, managedPrintOptionsDuplexToCdd, managedPrintOptionsLayoutToCdd, managedPrintOptionsQualityToIpp} from './managed_print_options_cros.js';
 import {getStatusReasonFromPrinterStatus, PrinterStatusReason} from './printer_status_cros.js';
 
 /**
@@ -138,6 +139,7 @@ export interface AllowedManagedPrintOptionsApplied {
   dpi: boolean;
   quality: boolean;
   printAsImage: boolean;
+  layout: boolean;
 }
 
 function createDefaultAllowedManagedPrintOptionsApplied() {
@@ -149,6 +151,7 @@ function createDefaultAllowedManagedPrintOptionsApplied() {
     dpi: false,
     quality: false,
     printAsImage: false,
+    layout: false,
   };
 }
 
@@ -161,6 +164,12 @@ const COLOR_TYPES: string[] = ['STANDARD_COLOR', 'CUSTOM_COLOR'];
  * List of capability types considered monochrome.
  */
 const MONOCHROME_TYPES: string[] = ['STANDARD_MONOCHROME', 'CUSTOM_MONOCHROME'];
+
+
+function matchWithDiacritics(candidate: string, query: RegExp): boolean {
+  const strippedCandidate = stripDiacritics(candidate);
+  return !!strippedCandidate.match(query);
+}
 
 
 /**
@@ -491,7 +500,8 @@ export class Destination {
         this.allowedManagedPrintOptionsApplied.color ||
         this.allowedManagedPrintOptionsApplied.dpi ||
         this.allowedManagedPrintOptionsApplied.quality ||
-        this.allowedManagedPrintOptionsApplied.printAsImage;
+        this.allowedManagedPrintOptionsApplied.printAsImage ||
+        this.allowedManagedPrintOptionsApplied.layout;
   }
 
   /**
@@ -647,6 +657,35 @@ export class Destination {
         }
       }
     }
+
+    if (this.capabilities_.printer.page_orientation &&
+        this.managedPrintOptions_.layout?.allowedValues &&
+        this.managedPrintOptions_.layout.allowedValues.length > 0) {
+      const allowedLayoutValues =
+          this.managedPrintOptions_.layout.allowedValues;
+      // Filter out 'AUTO' because Print Preview and the per-printer policy only
+      // support 'PORTRAIT' and 'LANDSCAPE'. Keeping 'AUTO' would cause
+      // `allowedSupportedValues.length < supportedPageOrientations.length`
+      // below to be true even when both 'PORTRAIT' and 'LANDSCAPE' are allowed.
+      const supportedPageOrientations =
+          this.capabilities_.printer.page_orientation.option.filter(
+              o => o.type !== 'AUTO');
+
+      const allowedSupportedValues =
+          supportedPageOrientations.filter((supportedValue) => {
+            return allowedLayoutValues.some((allowedValue) => {
+              return supportedValue.type ===
+                  managedPrintOptionsLayoutToCdd(allowedValue);
+            });
+          });
+
+      if (allowedSupportedValues.length > 0 &&
+          allowedSupportedValues.length < supportedPageOrientations.length) {
+        this.capabilities_.printer.page_orientation.option =
+            allowedSupportedValues;
+        this.allowedManagedPrintOptionsApplied.layout = true;
+      }
+    }
   }
 
   /** @return Path to the SVG for the destination's icon. */
@@ -676,9 +715,10 @@ export class Destination {
    * @return Whether the query matches this destination.
    */
   matches(query: RegExp): boolean {
-    return !!this.displayName_.match(query) ||
-        !!this.extensionName_.match(query) || !!this.location_.match(query) ||
-        !!this.description_.match(query);
+    return matchWithDiacritics(this.displayName_, query) ||
+        matchWithDiacritics(this.extensionName_, query) ||
+        matchWithDiacritics(this.location_, query) ||
+        matchWithDiacritics(this.description_, query);
   }
 
   /**
@@ -827,6 +867,22 @@ export class Destination {
 
     return availableDuplexOptions.some(o => {
       return o.type === duplex;
+    });
+  }
+
+  /**
+   * @return Returns true if the current printing destination supports the given
+   * page orientation value. Returns false in all other cases.
+   */
+  supportsPageOrientation(pageOrientation: string): boolean {
+    const availablePageOrientationOptions =
+        this.capabilities?.printer.page_orientation?.option;
+    if (!availablePageOrientationOptions) {
+      return false;
+    }
+
+    return availablePageOrientationOptions.some(o => {
+      return o.type === pageOrientation;
     });
   }
 

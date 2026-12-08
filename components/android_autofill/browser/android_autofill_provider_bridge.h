@@ -41,6 +41,7 @@ class AndroidAutofillProviderBridge {
                                    const gfx::RectF& bounds) = 0;
     virtual void OnShowBottomSheetResult(bool is_shown,
                                          bool provided_autofill_structure) = 0;
+    virtual void OnDidShowSuggestions() = 0;
 
     // Asks whether passkeys options are available that should be triggered when
     // `OnTriggerPasskeyRequest` is called.
@@ -76,9 +77,8 @@ class AndroidAutofillProviderBridge {
   virtual void OnServerPredictionsAvailable() = 0;
 
   // Shows a Datalist popup.
-  virtual void ShowDatalistPopup(
-      base::span<const autofill::SelectOption> options,
-      bool is_rtl) = 0;
+  virtual void ShowDatalistPopup(base::span<const SelectOption> options,
+                                 bool is_rtl) = 0;
 
   // Hides the Datalist popup, if any is showing.
   virtual void HideDatalistPopup() = 0;
@@ -111,6 +111,10 @@ class AndroidAutofillProviderBridge {
 
   // Resets the Java instance.
   virtual void Reset() = 0;
+
+  // Returns whether Android Autofill is known to be disabled (e.g., in OS
+  // settings). Returns true if there is no Java counterpart.
+  virtual bool IsAutofillDisabled() const = 0;
 };
 
 }  // namespace autofill

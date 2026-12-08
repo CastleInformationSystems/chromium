@@ -31,6 +31,7 @@
 #include <algorithm>
 
 #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
+#include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/dom/frame_request_callback_collection.h"
 #include "third_party/blink/renderer/core/dom/node.h"
 #include "third_party/blink/renderer/core/dom/node_traversal.h"
@@ -47,6 +48,8 @@
 #include "third_party/blink/renderer/core/editing/markers/glic_marker_list_impl.h"
 #include "third_party/blink/renderer/core/editing/markers/grammar_marker.h"
 #include "third_party/blink/renderer/core/editing/markers/grammar_marker_list_impl.h"
+#include "third_party/blink/renderer/core/editing/markers/preview_stylus_gesture_marker.h"
+#include "third_party/blink/renderer/core/editing/markers/preview_stylus_gesture_marker_list_impl.h"
 #include "third_party/blink/renderer/core/editing/markers/sorted_document_marker_list_editor.h"
 #include "third_party/blink/renderer/core/editing/markers/spelling_marker.h"
 #include "third_party/blink/renderer/core/editing/markers/spelling_marker_list_impl.h"
@@ -66,6 +69,7 @@
 #include "third_party/blink/renderer/core/layout/layout_text_fragment.h"
 #include "third_party/blink/renderer/core/layout/layout_view.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 
 namespace blink {
 
@@ -92,6 +96,8 @@ DocumentMarker::MarkerTypeIndex MarkerTypeToMarkerIndex(
       return DocumentMarker::kCustomHighlightMarkerIndex;
     case DocumentMarker::kGlic:
       return DocumentMarker::kGlicMarkerIndex;
+    case DocumentMarker::kPreviewStylusGesture:
+      return DocumentMarker::kPreviewStylusGestureMarkerIndex;
   }
 
   NOTREACHED();
@@ -117,28 +123,21 @@ DocumentMarkerList* CreateListForType(DocumentMarker::MarkerType type) {
       return MakeGarbageCollected<CustomHighlightMarkerListImpl>();
     case DocumentMarker::kGlic:
       return MakeGarbageCollected<GlicMarkerListImpl>();
+    case DocumentMarker::kPreviewStylusGesture:
+      return MakeGarbageCollected<PreviewStylusGestureMarkerListImpl>();
   }
 
   NOTREACHED();
 }
 
-void InvalidateVisualOverflowForNode(const Node& node,
-                                     DocumentMarker::MarkerType type) {
-  LayoutObject* layout_object = node.GetLayoutObject();
-  if (!layout_object ||
-      !DocumentMarker::MarkerTypes::HighlightPseudos().Intersects(
-          DocumentMarker::MarkerTypes(type))) {
-    return;
-  }
-  if (HighlightStyleUtils::ShouldInvalidateVisualOverflow(*layout_object,
-                                                          type)) {
-    layout_object->InvalidateVisualOverflow();
-  }
-}
-
-void InvalidatePaintForNode(const Node& node) {
+void InvalidatePaintForNode(const Node& node, DocumentMarker::MarkerType type) {
   LayoutObject* layout_object = node.GetLayoutObject();
   if (!layout_object) {
+    return;
+  }
+
+  if (layout_object->IsInCanvasSubtree() &&
+      (type == DocumentMarker::kSpelling || type == DocumentMarker::kGrammar)) {
     return;
   }
 
@@ -153,6 +152,13 @@ void InvalidatePaintForNode(const Node& node) {
     CHECK(first_letter_layout);
     first_letter_layout->SetShouldDoFullPaintInvalidation(
         PaintInvalidationReason::kDocumentMarker);
+  }
+
+  if (DocumentMarker::MarkerTypes::HighlightPseudos().Intersects(
+          DocumentMarker::MarkerTypes(type)) &&
+      HighlightStyleUtils::ShouldInvalidateVisualOverflow(*layout_object,
+                                                          type)) {
+    layout_object->InvalidateVisualOverflow();
   }
 
   // Tell accessibility about the new marker.
@@ -209,7 +215,7 @@ bool DocumentMarkerController::PossiblyHasMarkers(
   return PossiblyHasMarkers(DocumentMarker::MarkerTypes(type));
 }
 
-inline bool DocumentMarkerController::PossiblyHasMarkers(
+bool DocumentMarkerController::PossiblyHasMarkers(
     DocumentMarker::MarkerTypes types) const {
   DCHECK(!markers_.empty() ||
          possibly_existing_marker_types_ == DocumentMarker::MarkerTypes(0));
@@ -287,6 +293,17 @@ void DocumentMarkerController::AddCompositionMarker(
                     });
 }
 
+void DocumentMarkerController::AddPreviewStylusGestureMarker(
+    const EphemeralRange& range,
+    Color background_color) {
+  DCHECK(!document_->NeedsLayoutTreeUpdate());
+  AddMarkerInternal(range,
+                    [background_color](int start_offset, int end_offset) {
+                      return MakeGarbageCollected<PreviewStylusGestureMarker>(
+                          start_offset, end_offset, background_color);
+                    });
+}
+
 void DocumentMarkerController::AddActiveSuggestionMarker(
     const EphemeralRange& range,
     Color underline_color,
@@ -325,13 +342,25 @@ void DocumentMarkerController::AddTextFragmentMarker(
 void DocumentMarkerController::AddCustomHighlightMarker(
     const EphemeralRange& range,
     const String& highlight_name,
-    const Member<Highlight> highlight) {
+    const Member<Highlight> highlight,
+    base::FunctionRef<void(const Element&)>* on_element_node) {
   DCHECK(!document_->NeedsLayoutTreeUpdate());
+  // When the caller wants to observe non-Text nodes the range crosses (e.g.
+  // to track replaced elements like <img>), emit an object replacement
+  // character for each replaced element so this single TextIterator pass
+  // surfaces them.
+  const TextIteratorBehavior behavior =
+      on_element_node ? TextIteratorBehavior::Builder()
+                            .SetEmitsObjectReplacementCharacter(true)
+                            .Build()
+                      : TextIteratorBehavior();
   AddMarkerInternal(
-      range, [highlight_name, highlight](int start_offset, int end_offset) {
+      range,
+      [highlight_name, highlight](int start_offset, int end_offset) {
         return MakeGarbageCollected<CustomHighlightMarker>(
             start_offset, end_offset, highlight_name, highlight);
-      });
+      },
+      behavior, on_element_node);
 }
 
 void DocumentMarkerController::AddGlicMarker(const EphemeralRange& range) {
@@ -381,7 +410,8 @@ void DocumentMarkerController::RemoveMarkersInRange(
 void DocumentMarkerController::AddMarkerInternal(
     const EphemeralRange& range,
     base::FunctionRef<DocumentMarker*(int, int)> create_marker_from_offsets,
-    const TextIteratorBehavior& iterator_behavior) {
+    const TextIteratorBehavior& iterator_behavior,
+    base::FunctionRef<void(const Element&)>* on_element_node) {
   DocumentMarkerGroup* new_marker_group =
       MakeGarbageCollected<DocumentMarkerGroup>();
   for (TextIterator marked_text(range.StartPosition(), range.EndPosition(),
@@ -406,6 +436,17 @@ void DocumentMarkerController::AddMarkerInternal(
     // newlines)
     const auto* text_node = DynamicTo<Text>(marked_text.CurrentContainer());
     if (!text_node) {
+      // With object replacement characters enabled, the iterator surfaces
+      // replaced elements here: the current container is the parent (so it is
+      // not a Text), while GetNode() resolves to the child at the current
+      // offset (the replaced element itself, e.g. an <img>). Report that
+      // element so callers (e.g. the highlight registry) can track replaced
+      // elements covered by the range without a second tree walk.
+      if (on_element_node) {
+        if (const auto* element = DynamicTo<Element>(marked_text.GetNode())) {
+          (*on_element_node)(*element);
+        }
+      }
       continue;
     }
 
@@ -438,8 +479,7 @@ void DocumentMarkerController::AddMarkerToNode(const Text& text,
   }
   markers->Add(new_marker);
 
-  InvalidatePaintForNode(text);
-  InvalidateVisualOverflowForNode(text, new_marker->GetType());
+  InvalidatePaintForNode(text, new_marker_type);
 }
 
 // Moves markers from src_node to dst_node. Markers are moved if their start
@@ -455,7 +495,6 @@ void DocumentMarkerController::MoveMarkers(const Text& src_node,
     return;
   }
 
-  bool doc_dirty = false;
   for (auto& marker_map : markers_) {
     if (!marker_map) {
       continue;
@@ -477,8 +516,7 @@ void DocumentMarkerController::MoveMarkers(const Text& src_node,
     DCHECK(src_markers != dst_markers);
 
     if (src_markers->MoveMarkers(length, dst_markers)) {
-      doc_dirty = true;
-      InvalidateVisualOverflowForNode(dst_node, type);
+      InvalidatePaintForNode(dst_node, type);
       for (const auto& marker : dst_markers->GetMarkers()) {
         auto it = marker_groups_.find(marker);
         if (it != marker_groups_.end())
@@ -489,7 +527,7 @@ void DocumentMarkerController::MoveMarkers(const Text& src_node,
     // the src and dst, in which case both lists may be empty despite
     // MoveMarkers returning false.
     if (src_markers->IsEmpty()) {
-      InvalidateVisualOverflowForNode(src_node, type);
+      InvalidatePaintForNode(src_node, type);
       marker_map->erase(&src_node);
       DidRemoveNodeFromMap(type);
     }
@@ -498,12 +536,6 @@ void DocumentMarkerController::MoveMarkers(const Text& src_node,
       DidRemoveNodeFromMap(type);
     }
   }
-
-  if (!doc_dirty) {
-    return;
-  }
-
-  InvalidatePaintForNode(dst_node);
 }
 
 void DocumentMarkerController::DidRemoveNodeFromMap(
@@ -521,10 +553,10 @@ void DocumentMarkerController::DidRemoveNodeFromMap(
 
 void DocumentMarkerController::RemoveMarkersInternal(
     const Text& text,
-    unsigned start_offset,
-    int length,
+    wtf_size_t start_offset,
+    wtf_size_t length,
     DocumentMarker::MarkerType marker_type) {
-  if (length <= 0) {
+  if (length == 0) {
     return;
   }
 
@@ -540,7 +572,7 @@ void DocumentMarkerController::RemoveMarkersInternal(
     return;
   }
 
-  const unsigned end_offset = start_offset + length;
+  const wtf_size_t end_offset = start_offset + length;
   for (const Member<DocumentMarker>& marker : list->GetMarkers()) {
     if (marker->EndOffset() > start_offset &&
         marker->StartOffset() < end_offset) {
@@ -552,8 +584,7 @@ void DocumentMarkerController::RemoveMarkersInternal(
     }
   }
   if (list->RemoveMarkers(start_offset, length)) {
-    InvalidateVisualOverflowForNode(text, marker_type);
-    InvalidatePaintForNode(text);
+    InvalidatePaintForNode(text, marker_type);
   }
   if (list->IsEmpty()) {
     marker_map->erase(&text);
@@ -597,9 +628,9 @@ DocumentMarker* DocumentMarkerController::FirstMarkerAroundPosition(
   }
 
   const Node* const start_node = start.ComputeContainerNode();
-  const unsigned start_offset = start.ComputeOffsetInContainerNode();
+  const wtf_size_t start_offset = start.ComputeOffsetInContainerNode();
   const Node* const end_node = end.ComputeContainerNode();
-  const unsigned end_offset = end.ComputeOffsetInContainerNode();
+  const wtf_size_t end_offset = end.ComputeOffsetInContainerNode();
 
   for (const Node& node : EphemeralRangeInFlatTree(start, end).Nodes()) {
     auto* text_node = DynamicTo<Text>(node);
@@ -607,8 +638,8 @@ DocumentMarker* DocumentMarkerController::FirstMarkerAroundPosition(
       continue;
     }
 
-    const unsigned start_range_offset = node == start_node ? start_offset : 0;
-    const unsigned end_range_offset =
+    const wtf_size_t start_range_offset = node == start_node ? start_offset : 0;
+    const wtf_size_t end_range_offset =
         node == end_node ? end_offset : text_node->length();
 
     DocumentMarker* const found_marker = FirstMarkerIntersectingOffsetRange(
@@ -642,9 +673,9 @@ DocumentMarker* DocumentMarkerController::FirstMarkerIntersectingEphemeralRange(
     return nullptr;
   }
 
-  const unsigned start_offset =
+  const wtf_size_t start_offset =
       range.StartPosition().ComputeOffsetInContainerNode();
-  const unsigned end_offset =
+  const wtf_size_t end_offset =
       start_container == end_container
           ? range.EndPosition().ComputeOffsetInContainerNode()
           : text_node->length();
@@ -655,8 +686,8 @@ DocumentMarker* DocumentMarkerController::FirstMarkerIntersectingEphemeralRange(
 
 DocumentMarker* DocumentMarkerController::FirstMarkerIntersectingOffsetRange(
     const Text& node,
-    unsigned start_offset,
-    unsigned end_offset,
+    wtf_size_t start_offset,
+    wtf_size_t end_offset,
     DocumentMarker::MarkerTypes types) {
   if (!PossiblyHasMarkers(types)) {
     return nullptr;
@@ -667,7 +698,7 @@ DocumentMarker* DocumentMarkerController::FirstMarkerIntersectingOffsetRange(
   if (start_offset == 0 && end_offset == 0) {
     return nullptr;
   }
-  const unsigned node_length = node.length();
+  const wtf_size_t node_length = node.length();
   if (start_offset == node_length && end_offset == node_length) {
     return nullptr;
   }
@@ -737,9 +768,9 @@ DocumentMarkerController::MarkersAroundPosition(
   }
 
   const Node* const start_node = start.ComputeContainerNode();
-  const unsigned start_offset = start.ComputeOffsetInContainerNode();
+  const wtf_size_t start_offset = start.ComputeOffsetInContainerNode();
   const Node* const end_node = end.ComputeContainerNode();
-  const unsigned end_offset = end.ComputeOffsetInContainerNode();
+  const wtf_size_t end_offset = end.ComputeOffsetInContainerNode();
 
   for (const Node& node : EphemeralRangeInFlatTree(start, end).Nodes()) {
     auto* text_node = DynamicTo<Text>(node);
@@ -747,15 +778,15 @@ DocumentMarkerController::MarkersAroundPosition(
       continue;
     }
 
-    const unsigned start_range_offset = node == start_node ? start_offset : 0;
-    const unsigned end_range_offset =
+    const wtf_size_t start_range_offset = node == start_node ? start_offset : 0;
+    const wtf_size_t end_range_offset =
         node == end_node ? end_offset : text_node->length();
 
     // Minor optimization: if we have an empty range at a node boundary, it
     // doesn't fall in the interior of any marker.
     if (start_range_offset == 0 && end_range_offset == 0)
       continue;
-    const unsigned node_length = To<CharacterData>(node).length();
+    const wtf_size_t node_length = To<CharacterData>(node).length();
     if (start_range_offset == node_length && end_range_offset == node_length)
       continue;
 
@@ -787,11 +818,11 @@ DocumentMarkerController::MarkersIntersectingRange(
 
   const Node* const range_start_container =
       range.StartPosition().ComputeContainerNode();
-  const unsigned range_start_offset =
+  const wtf_size_t range_start_offset =
       range.StartPosition().ComputeOffsetInContainerNode();
   const Node* const range_end_container =
       range.EndPosition().ComputeContainerNode();
-  const unsigned range_end_offset =
+  const wtf_size_t range_end_offset =
       range.EndPosition().ComputeOffsetInContainerNode();
 
   for (Node& node : range.Nodes()) {
@@ -799,10 +830,10 @@ DocumentMarkerController::MarkersIntersectingRange(
     if (!text_node)
       continue;
 
-    const unsigned start_offset =
+    const wtf_size_t start_offset =
         node == range_start_container ? range_start_offset : 0;
-    const unsigned max_character_offset = To<CharacterData>(node).length();
-    const unsigned end_offset =
+    const wtf_size_t max_character_offset = To<CharacterData>(node).length();
+    const wtf_size_t end_offset =
         node == range_end_container ? range_end_offset : max_character_offset;
 
     // Minor optimization: if we have an empty offset range at the boundary
@@ -867,8 +898,8 @@ DocumentMarkerVector DocumentMarkerController::MarkersFor(
 DocumentMarkerVector DocumentMarkerController::MarkersFor(
     const Text& text,
     DocumentMarker::MarkerType marker_type,
-    unsigned start_offset,
-    unsigned end_offset) const {
+    wtf_size_t start_offset,
+    wtf_size_t end_offset) const {
   DocumentMarkerVector result;
   DocumentMarkerList* const list = FindMarkersForType(marker_type, &text);
   return list ? list->MarkersIntersectingRange(start_offset, end_offset)
@@ -948,12 +979,13 @@ DocumentMarkerVector DocumentMarkerController::ComputeMarkersToPaint(
 
   const DocumentMarkerVector& markers_overridden_by_suggestion_markers =
       MarkersFor(text,
-                 DocumentMarker::MarkerTypes(DocumentMarker::kComposition |
-                                             DocumentMarker::kSpelling)
+                 DocumentMarker::MarkerTypes(
+                     DocumentMarker::kComposition | DocumentMarker::kSpelling |
+                     DocumentMarker::kPreviewStylusGesture)
                      .Subtract(excluded_highlight_pseudos));
 
-  Vector<unsigned> suggestion_starts;
-  Vector<unsigned> suggestion_ends;
+  Vector<wtf_size_t> suggestion_starts;
+  Vector<wtf_size_t> suggestion_ends;
   for (const DocumentMarker* suggestion_marker : suggestion_markers) {
     suggestion_starts.push_back(suggestion_marker->StartOffset());
     suggestion_ends.push_back(suggestion_marker->EndOffset());
@@ -962,9 +994,9 @@ DocumentMarkerVector DocumentMarkerController::ComputeMarkersToPaint(
   // StartOffsets are already sorted.
   std::sort(suggestion_ends.begin(), suggestion_ends.end());
 
-  unsigned suggestion_starts_index = 0;
-  unsigned suggestion_ends_index = 0;
-  unsigned number_suggestions_currently_inside = 0;
+  wtf_size_t suggestion_starts_index = 0;
+  wtf_size_t suggestion_ends_index = 0;
+  wtf_size_t number_suggestions_currently_inside = 0;
 
   for (DocumentMarker* marker : markers_overridden_by_suggestion_markers) {
     while (suggestion_starts_index < suggestion_starts.size() &&
@@ -1004,7 +1036,8 @@ DocumentMarkerVector DocumentMarkerController::ComputeMarkersToPaint(
       DocumentMarker::MarkerTypes::AllBut(
           DocumentMarker::MarkerTypes(
               DocumentMarker::kComposition | DocumentMarker::kSpelling |
-              DocumentMarker::kSuggestion | DocumentMarker::kCustomHighlight))
+              DocumentMarker::kSuggestion | DocumentMarker::kCustomHighlight |
+              DocumentMarker::kPreviewStylusGesture))
           .Subtract(excluded_highlight_pseudos)));
 
   return markers_to_paint;
@@ -1124,8 +1157,7 @@ void DocumentMarkerController::RemoveSpellingMarkersUnderWords(
       DocumentMarkerList* const list = node_markers.value;
       if (To<SpellCheckMarkerListImpl>(list)->RemoveMarkersUnderWords(
               text.data(), words)) {
-        InvalidateVisualOverflowForNode(text, type);
-        InvalidatePaintForNode(text);
+        InvalidatePaintForNode(text, type);
         if (list->IsEmpty()) {
           nodes_to_remove.insert(node_markers.key);
         }
@@ -1160,7 +1192,7 @@ void DocumentMarkerController::RemoveSuggestionMarkerInRangeOnFinish(
       // one suggestion marker needs to be removed.
       To<SuggestionMarkerListImpl>(list)->RemoveMarkerByTag(
           suggestion_marker->Tag());
-      InvalidatePaintForNode(text);
+      InvalidatePaintForNode(text, DocumentMarker::kSuggestion);
       if (list->IsEmpty()) {
         marker_map->erase(&text);
         DidRemoveNodeFromMap(DocumentMarker::kSuggestion);
@@ -1185,7 +1217,7 @@ void DocumentMarkerController::RemoveSuggestionMarkerByType(
     // RemoveMarkerByType() might be expensive. In practice, we have at most
     // one suggestion marker needs to be removed.
     To<SuggestionMarkerListImpl>(list)->RemoveMarkerByType(type);
-    InvalidatePaintForNode(text);
+    InvalidatePaintForNode(text, DocumentMarker::kSuggestion);
     if (list->IsEmpty()) {
       marker_map->erase(node_marker_pair.first);
       DidRemoveNodeFromMap(DocumentMarker::kSuggestion);
@@ -1204,7 +1236,7 @@ void DocumentMarkerController::RemoveSuggestionMarkerByType(
   for (const auto& node_markers : *marker_map) {
     DocumentMarkerList* const list = node_markers.value;
     if (To<SuggestionMarkerListImpl>(list)->RemoveMarkerByType(type)) {
-      InvalidatePaintForNode(*node_markers.key);
+      InvalidatePaintForNode(*node_markers.key, DocumentMarker::kSuggestion);
       if (list->IsEmpty()) {
         marker_map->erase(node_markers.key);
         DidRemoveNodeFromMap(DocumentMarker::kSuggestion);
@@ -1232,7 +1264,7 @@ void DocumentMarkerController::RemoveSuggestionMarkerByTag(const Text& text,
     marker_map->erase(&text);
     DidRemoveNodeFromMap(DocumentMarker::kSuggestion);
   }
-  InvalidatePaintForNode(text);
+  InvalidatePaintForNode(text, DocumentMarker::kSuggestion);
 }
 
 void DocumentMarkerController::RemoveMarkersOfTypes(
@@ -1264,8 +1296,7 @@ void DocumentMarkerController::RemoveMarkersFromList(
   list->Clear();
 
   const Text& node = *iterator->key;
-  InvalidateVisualOverflowForNode(node, marker_type);
-  InvalidatePaintForNode(node);
+  InvalidatePaintForNode(node, marker_type);
   InvalidatePaintForTickmarks(node);
 
   MarkerMap* marker_map = markers_[MarkerTypeToMarkerIndex(marker_type)];
@@ -1288,9 +1319,9 @@ bool DocumentMarkerController::SetTextMatchMarkersActive(
   const Node* const end_container = range.EndPosition().ComputeContainerNode();
   DCHECK(end_container);
 
-  const unsigned container_start_offset =
+  const wtf_size_t container_start_offset =
       range.StartPosition().ComputeOffsetInContainerNode();
-  const unsigned container_end_offset =
+  const wtf_size_t container_end_offset =
       range.EndPosition().ComputeOffsetInContainerNode();
 
   bool marker_found = false;
@@ -1299,18 +1330,21 @@ bool DocumentMarkerController::SetTextMatchMarkersActive(
     if (!text_node) {
       continue;
     }
-    int start_offset = node == start_container ? container_start_offset : 0;
-    int end_offset = node == end_container ? container_end_offset : INT_MAX;
+    wtf_size_t start_offset =
+        node == start_container ? container_start_offset : 0;
+    wtf_size_t end_offset =
+        node == end_container ? container_end_offset : INT_MAX;
     marker_found |=
         SetTextMatchMarkersActive(*text_node, start_offset, end_offset, active);
   }
   return marker_found;
 }
 
-bool DocumentMarkerController::SetTextMatchMarkersActive(const Text& text,
-                                                         unsigned start_offset,
-                                                         unsigned end_offset,
-                                                         bool active) {
+bool DocumentMarkerController::SetTextMatchMarkersActive(
+    const Text& text,
+    wtf_size_t start_offset,
+    wtf_size_t end_offset,
+    bool active) {
   DocumentMarkerList* const list =
       FindMarkersForType(DocumentMarker::kTextMatch, &text);
   if (!list) {
@@ -1323,7 +1357,7 @@ bool DocumentMarkerController::SetTextMatchMarkersActive(const Text& text,
   if (!doc_dirty) {
     return false;
   }
-  InvalidatePaintForNode(text);
+  InvalidatePaintForNode(text, DocumentMarker::kTextMatch);
   return true;
 }
 
@@ -1337,7 +1371,7 @@ void DocumentMarkerController::ShowMarkers() const {
     }
     for (auto& node_iterator : *marker_map) {
       const Text* node = node_iterator.key;
-      builder.AppendFormat("%p", node);
+      FormatTo(builder, "{}", node);
       DocumentMarkerList* const list = node_iterator.value;
       const HeapVector<Member<DocumentMarker>>& markers_in_list =
           list->GetMarkers();
@@ -1347,21 +1381,21 @@ void DocumentMarkerController::ShowMarkers() const {
           is_active_match = text_match->IsActiveMatch();
         }
 
-        builder.AppendFormat(
-            " %u:[%u:%u](%d)", static_cast<uint32_t>(marker->GetType()),
-            marker->StartOffset(), marker->EndOffset(), is_active_match);
+        FormatTo(builder, " {}:[{}:{}]({})",
+                 static_cast<uint32_t>(marker->GetType()),
+                 marker->StartOffset(), marker->EndOffset(), is_active_match);
       }
     }
     builder.Append("\n");
   }
-  LOG(INFO) << builder.ToString().Utf8();
+  LOG(INFO) << builder.Utf8();
 }
 #endif
 
 void DocumentMarkerController::DidUpdateCharacterData(CharacterData* node,
-                                                      unsigned offset,
-                                                      unsigned old_length,
-                                                      unsigned new_length) {
+                                                      wtf_size_t offset,
+                                                      wtf_size_t old_length,
+                                                      wtf_size_t new_length) {
   if (!PossiblyHasMarkers(DocumentMarker::MarkerTypes::All()))
     return;
 
@@ -1369,7 +1403,6 @@ void DocumentMarkerController::DidUpdateCharacterData(CharacterData* node,
   if (!text_node)
     return;
 
-  bool did_shift_marker = false;
   for (auto& marker_map : markers_) {
     if (!marker_map) {
       continue;
@@ -1380,22 +1413,19 @@ void DocumentMarkerController::DidUpdateCharacterData(CharacterData* node,
     }
     DCHECK(!list->IsEmpty());
     DocumentMarker::MarkerType type = list->GetMarkers()[0]->GetType();
-    if (list->ShiftMarkers(node->data(), offset, old_length, new_length)) {
-      did_shift_marker = true;
+    if (list->ShiftMarkers(node->data(), offset, old_length, new_length) ||
+        list->IsEmpty()) {
+      InvalidatePaintForNode(*node, type);
     }
     if (list->IsEmpty()) {
-      InvalidateVisualOverflowForNode(*node, type);
       marker_map->erase(text_node);
       DidRemoveNodeFromMap(type);
     }
   }
 
-  if (!did_shift_marker)
-    return;
   if (!node->GetLayoutObject())
     return;
   InvalidateRectsForTextMatchMarkersInNode(*text_node);
-  InvalidatePaintForNode(*node);
 }
 
 void DocumentMarkerController::StartGlicMarkerAnimationIfNeeded() {
@@ -1417,7 +1447,7 @@ void DocumentMarkerController::StartGlicMarkerAnimationIfNeeded() {
   glic_marker_animation_start_ = std::nullopt;
   glic_animation_state_ = GlicAnimationState::kRunning;
   auto* callback = MakeGarbageCollected<RequestAnimationFrameCallback>(this);
-  document_->RequestAnimationFrame(callback);
+  document_->RequestAnimationFrame(callback, FrameCallbackType::kInternal);
 }
 
 void DocumentMarkerController::ContinueGlicMarkerAnimation(
@@ -1448,7 +1478,7 @@ void DocumentMarkerController::ContinueGlicMarkerAnimation(
   }
 
   auto* callback = MakeGarbageCollected<RequestAnimationFrameCallback>(this);
-  document_->RequestAnimationFrame(callback);
+  document_->RequestAnimationFrame(callback, FrameCallbackType::kInternal);
 }
 
 bool DocumentMarkerController::UpdateGlicMarkerOpacity(
@@ -1477,8 +1507,8 @@ void DocumentMarkerController::InvalidatePaintForGlicMarkers() {
       markers_[MarkerTypeToMarkerIndex(DocumentMarker::kGlic)];
   CHECK(marker_map);
   for (auto& [text_node, marker_list] : *marker_map) {
-    CHECK_EQ(marker_list->MarkerType(), DocumentMarker::MarkerType::kGlic);
-    InvalidatePaintForNode(*text_node);
+    CHECK_EQ(marker_list->MarkerType(), DocumentMarker::kGlic);
+    InvalidatePaintForNode(*text_node, DocumentMarker::kGlic);
   }
 }
 

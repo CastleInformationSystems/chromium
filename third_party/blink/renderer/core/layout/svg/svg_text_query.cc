@@ -6,6 +6,8 @@
 
 #include <unicode/utf16.h>
 
+#include <algorithm>
+
 #include "third_party/blink/renderer/core/layout/geometry/writing_mode_converter.h"
 #include "third_party/blink/renderer/core/layout/inline/fragment_item.h"
 #include "third_party/blink/renderer/core/layout/inline/inline_cursor.h"
@@ -19,18 +21,23 @@ namespace blink {
 
 namespace {
 
+// Returns true if `offset` points into the middle of a surrogate pair, i.e.
+// between a leading and a trailing surrogate. Surrogate pairs only exist in
+// 16-bit strings, so 8-bit text is never split.
+bool IsInsideSurrogatePair(StringView string, unsigned offset) {
+  if (string.Is8Bit() || offset == 0 || offset >= string.length()) {
+    return false;
+  }
+  auto code_units = string.Span16();
+  return U16_IS_TRAIL(code_units[offset]) && U16_IS_LEAD(code_units[offset - 1]);
+}
+
 unsigned AdjustCodeUnitStartOffset(StringView string, unsigned offset) {
-  return (U16_IS_TRAIL(string[offset]) && offset > 0 &&
-          U16_IS_LEAD(string[offset - 1]))
-             ? offset - 1
-             : offset;
+  return IsInsideSurrogatePair(string, offset) ? offset - 1 : offset;
 }
 
 unsigned AdjustCodeUnitEndOffset(StringView string, unsigned offset) {
-  return (offset < string.length() && U16_IS_TRAIL(string[offset]) &&
-          offset > 0 && U16_IS_LEAD(string[offset - 1]))
-             ? offset + 1
-             : offset;
+  return IsInsideSurrogatePair(string, offset) ? offset + 1 : offset;
 }
 
 std::tuple<Vector<const FragmentItem*>, const FragmentItems*>
@@ -76,10 +83,10 @@ FragmentItemsInLogicalOrder(const LayoutObject& query_root) {
   auto items_tuple = FragmentItemsInVisualOrder(query_root);
   auto& item_list = std::get<0>(items_tuple);
   // Sort |item_list| in the logical order.
-  std::sort(item_list.begin(), item_list.end(),
-            [](const FragmentItem* a, const FragmentItem* b) {
-              return a->StartOffset() < b->StartOffset();
-            });
+  std::ranges::sort(item_list,
+                    [](const FragmentItem* a, const FragmentItem* b) {
+                      return a->StartOffset() < b->StartOffset();
+                    });
   return items_tuple;
 }
 
@@ -141,7 +148,7 @@ std::tuple<const FragmentItem*, gfx::RectF> ScaledCharacterRectInContainer(
       FindFragmentItemForAddressableCodeUnitIndex(query_root, code_unit_index);
   DCHECK(item);
   DCHECK(item->IsSvgText());
-  if (item->IsHiddenForPaint()) {
+  if (item->IsHiddenDueToLayout()) {
     return {item, gfx::RectF()};
   }
   auto char_rect =
@@ -156,7 +163,7 @@ gfx::PointF StartOrEndPosition(const LayoutObject& query_root,
                                QueryPosition pos) {
   auto [item, char_rect] = ScaledCharacterRectInContainer(query_root, index);
   DCHECK(item->IsSvgText());
-  if (item->IsHiddenForPaint()) {
+  if (item->IsHiddenDueToLayout()) {
     return gfx::PointF();
   }
   const auto& inline_text = *To<LayoutSVGInlineText>(item->GetLayoutObject());
@@ -245,7 +252,7 @@ gfx::PointF SvgTextQuery::EndPositionOfCharacter(unsigned index) const {
 gfx::RectF SvgTextQuery::ExtentOfCharacter(unsigned index) const {
   auto [item, char_rect] = ScaledCharacterRectInContainer(query_root_, index);
   DCHECK(item->IsSvgText());
-  if (item->IsHiddenForPaint()) {
+  if (item->IsHiddenDueToLayout()) {
     return gfx::RectF();
   }
   if (item->HasSvgTransformForPaint()) {
@@ -260,7 +267,7 @@ float SvgTextQuery::RotationOfCharacter(unsigned index) const {
       FindFragmentItemForAddressableCodeUnitIndex(query_root_, index);
   DCHECK(item);
   DCHECK(item->IsSvgText());
-  if (item->IsHiddenForPaint()) {
+  if (item->IsHiddenDueToLayout()) {
     return 0.0f;
   }
   float rotation = item->GetSvgFragmentData()->angle;
@@ -303,7 +310,7 @@ int SvgTextQuery::CharacterNumberAtPosition(const gfx::PointF& position) const {
 
   const FragmentItem* hit_item = nullptr;
   for (const auto* item : item_list) {
-    if (!item->IsHiddenForPaint() && item->InclusiveContains(position)) {
+    if (!item->IsHiddenDueToLayout() && item->InclusiveContains(position)) {
       hit_item = item;
       break;
     }
@@ -313,10 +320,10 @@ int SvgTextQuery::CharacterNumberAtPosition(const gfx::PointF& position) const {
   }
 
   // Count code units before |hit_item|.
-  std::sort(item_list.begin(), item_list.end(),
-            [](const FragmentItem* a, const FragmentItem* b) {
-              return a->StartOffset() < b->StartOffset();
-            });
+  std::ranges::sort(item_list,
+                    [](const FragmentItem* a, const FragmentItem* b) {
+                      return a->StartOffset() < b->StartOffset();
+                    });
   unsigned addressable_code_unit_count = 0;
   for (const auto* item : item_list) {
     if (item == hit_item) {

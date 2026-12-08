@@ -56,7 +56,7 @@ class LayoutTreeBuilder {
  protected:
   LayoutTreeBuilder(NodeType& node,
                     Node::AttachContext& context,
-                    const ComputedStyle* style)
+                    const ComputedStyle& style)
       : node_(&node), context_(context), style_(style) {
     DCHECK(!node.GetLayoutObject());
     DCHECK(node.GetDocument().InStyleRecalc() ||
@@ -71,46 +71,19 @@ class LayoutTreeBuilder {
           LayoutTreeBuilderTraversal::NextSiblingLayoutObject(*node_);
       context_.next_sibling_valid = true;
     }
-    LayoutObject* next = context_.next_sibling;
-    // If a text node is wrapped in an anonymous inline for display:contents
-    // (see CreateInlineWrapperForDisplayContents()), use the wrapper as the
-    // next layout object. Otherwise we would need to add code to various
-    // AddChild() implementations to walk up the tree to find the correct
-    // layout tree parent/siblings.
-    if (!next || !next->IsText())
-      return next;
-    auto* const parent = next->Parent();
-    if (!IsAnonymousInline(parent))
-      return next;
-    // Should return a normal result for display:ruby though it can be
-    // an anonymous inline.
-    if (parent->IsInlineRuby()) [[unlikely]] {
-      return next;
-    }
-    if (!parent->IsLayoutTextCombine()) [[unlikely]] {
-      return parent;
-    }
-    auto* const text_combine_parent = parent->Parent();
-    if (IsAnonymousInline(text_combine_parent))
-      return text_combine_parent;
-    return parent;
-  }
-
-  static bool IsAnonymousInline(const LayoutObject* layout_object) {
-    return layout_object && layout_object->IsAnonymous() &&
-           layout_object->IsInline();
+    return context_.next_sibling;
   }
 
   NodeType* node_;
   Node::AttachContext& context_;
-  const ComputedStyle* style_;
+  const ComputedStyle& style_;
 };
 
 class LayoutTreeBuilderForElement : public LayoutTreeBuilder<Element> {
  public:
   LayoutTreeBuilderForElement(Element&,
                               Node::AttachContext&,
-                              const ComputedStyle*);
+                              const ComputedStyle&);
 
   void CreateLayoutObject();
 
@@ -123,7 +96,7 @@ class LayoutTreeBuilderForText : public LayoutTreeBuilder<Text> {
  public:
   LayoutTreeBuilderForText(Text& text,
                            Node::AttachContext& context,
-                           const ComputedStyle* style_from_parent)
+                           const ComputedStyle& style_from_parent)
       : LayoutTreeBuilder(text, context, style_from_parent) {}
 
   void CreateLayoutObject();

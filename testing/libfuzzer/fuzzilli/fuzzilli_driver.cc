@@ -2,12 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
+#include <sys/stat.h>
 
 #include <algorithm>
+#include <array>
 #include <string_view>
 
 #include "base/containers/span.h"
@@ -15,7 +13,6 @@
 #include "base/logging.h"
 #include "base/strings/string_view_util.h"
 #include "base/threading/thread_restrictions.h"
-#include "v8/src/fuzzilli/cov.h"
 
 #define WEAK_SANCOV_DEF(return_type, name, ...)                           \
   extern "C" __attribute__((visibility("default"))) __attribute__((weak)) \
@@ -53,11 +50,44 @@ constexpr base::PlatformFile kControlReadFd = 100;
 constexpr base::PlatformFile kControlWriteFd = 101;
 constexpr base::PlatformFile kDataReadFd = 102;
 
+// Forward-declare from //v8:fuzzilli_cov.
+void fuzzilli_cov_enable();
+
 int LLVMFuzzerRunDriverImpl(int* argc,
                             char*** argv,
                             int (*UserCb)(const uint8_t* Data, size_t Size)) {
   // Allow blocking for the whole fuzzing session.
   base::ScopedAllowBlockingForTesting allow_blocking;
+
+  // Verify that the FDs used by Fuzzilli match what we expect i.e.
+  // kControlReadFd and kControlWriteFd should be pipes, and kDataReadFd should
+  // be a memfd which appears as a regular file.
+  //
+  // During startup tests, Fuzzilli will launch js_in_process_fuzzer without the
+  // required FDs. In that case, we just print a warning and exit.
+  struct stat st_ctrl_read, st_ctrl_write, st_data_read;
+
+  // Ensure all three expected file descriptors are open.
+  if (fstat(kControlReadFd, &st_ctrl_read) != 0 ||
+      fstat(kControlWriteFd, &st_ctrl_write) != 0 ||
+      fstat(kDataReadFd, &st_data_read) != 0) {
+    LOG(WARNING)
+        << "Unexpected FD: REPRL file descriptors are not open. Exiting.";
+    return 0;
+  }
+
+  // Verify Control FDs are pipes (FIFOs).
+  if (!S_ISFIFO(st_ctrl_read.st_mode) || !S_ISFIFO(st_ctrl_write.st_mode)) {
+    LOG(WARNING) << "Unexpected FD: REPRL Control FDs are not pipes. Exiting.";
+    return 0;
+  }
+
+  // Verify Data FD is a regular file.
+  if (!S_ISREG(st_data_read.st_mode)) {
+    LOG(WARNING)
+        << "Unexpected FD: REPRL Data FD is not a regular file. Exiting.";
+    return 0;
+  }
 
   // Explicitly pull in the Fuzzilli coverage instrumentation. Otherwise the
   // linker might decide not to link in `cov.o`, causing us to not record
@@ -75,7 +105,7 @@ int LLVMFuzzerRunDriverImpl(int* argc,
   static_assert(kExpectedSize == 4);
 
   ctrl_write_file.WriteAtCurrentPosAndCheck(base::as_bytes(kHelloMessage));
-  char actual_magic[kExpectedSize] = {};
+  std::array<char, kExpectedSize> actual_magic = {};
   ctrl_read_file.ReadAtCurrentPosAndCheck(
       base::as_writable_byte_span(actual_magic));
 
@@ -84,7 +114,7 @@ int LLVMFuzzerRunDriverImpl(int* argc,
   while (true) {
     // Read the action message ("exec") from Fuzzilli.
     constexpr auto kExpectedAction = base::span_from_cstring("exec");
-    uint8_t read_buffer[kExpectedAction.size()];
+    std::array<uint8_t, kExpectedAction.size()> read_buffer;
     std::optional<size_t> bytes_read =
         ctrl_read_file.ReadAtCurrentPos(base::span(read_buffer));
 
@@ -115,7 +145,7 @@ int LLVMFuzzerRunDriverImpl(int* argc,
     // Read the JavaScript script from Fuzzilli.
     std::vector<uint8_t> buffer(script_size + 1);
     data_read_file.ReadAtCurrentPosAndCheck(
-        base::span(buffer.data(), script_size));
+        base::span(buffer).first(script_size));
     buffer[script_size] = 0;
 
     // Run the script:

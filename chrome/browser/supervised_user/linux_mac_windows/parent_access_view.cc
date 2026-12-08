@@ -9,13 +9,13 @@
 
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/memory/weak_ptr.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "components/constrained_window/constrained_window_views.h"
-#include "components/input/native_web_keyboard_event.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/supervised_user/core/browser/supervised_user_utils.h"
 #include "components/supervised_user/core/common/features.h"
@@ -25,6 +25,7 @@
 #include "third_party/blink/public/common/page/page_zoom.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/color/color_id.h"
 #include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/gfx/geometry/size.h"
@@ -33,6 +34,7 @@
 #include "ui/views/controls/button/md_text_button.h"
 #include "ui/views/controls/image_view.h"
 #include "ui/views/controls/label.h"
+#include "ui/views/controls/webview/web_contents_delegate_views.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/layout/box_layout_view.h"
@@ -74,11 +76,6 @@ void OverrideZoomFactor(content::WebContents* web_contents,
       content::HostZoomMap::GetForWebContents(web_contents);
   zoom_map->SetZoomLevelForHost(pacp_url.GetHost(),
                                 blink::ZoomFactorToZoomLevel(zoom_factor));
-}
-
-bool IsEscapeEvent(const input::NativeWebKeyboardEvent& event) {
-  return event.GetType() == input::NativeWebKeyboardEvent::Type::kRawKeyDown &&
-         event.windows_key_code == ui::VKEY_ESCAPE;
 }
 
 }  // namespace
@@ -247,19 +244,6 @@ void ParentAccessView::ChildPreferredSizeChanged(View* child) {
   widget->SetSize(widget->non_client_view()->GetPreferredSize());
 }
 
-bool ParentAccessView::HandleKeyboardEvent(
-    content::WebContents* source,
-    const input::NativeWebKeyboardEvent& event) {
-  views::Widget* widget = GetWidget();
-  CHECK(widget);
-  if (IsEscapeEvent(event)) {
-    widget->CloseWithReason(views::Widget::ClosedReason::kEscKeyPressed);
-    return true;
-  }
-  return unhandled_keyboard_event_handler_.HandleKeyboardEvent(
-      event, GetFocusManager());
-}
-
 void ParentAccessView::ResizeDueToAutoResize(content::WebContents* web_contents,
                                              const gfx::Size& new_size) {
   if (!web_view_) {
@@ -268,15 +252,9 @@ void ParentAccessView::ResizeDueToAutoResize(content::WebContents* web_contents,
   web_view_->ResizeDueToAutoResize(web_contents, new_size);
 }
 
-void ParentAccessView::DisplayErrorMessage(content::WebContents* web_contents) {
+void ParentAccessView::DisplayErrorMessage() {
   if (!dialog_result_reset_callback_.is_null()) {
     std::move(dialog_result_reset_callback_).Run();
-  }
-
-  if (!base::FeatureList::IsEnabled(
-          supervised_user::kEnableLocalWebApprovalErrorDialog)) {
-    CloseView();
-    return;
   }
 
   // Remove the web view that displays the PACP widget content, and replace it
@@ -312,8 +290,14 @@ void ParentAccessView::DisplayErrorMessage(content::WebContents* web_contents) {
   // Add error icon.
   auto error_icon_view =
       std::make_unique<views::ImageView>(ui::ImageModel::FromVectorIcon(
-          vector_icons::kErrorOutlineIcon, ui::kColorAlertHighSeverity,
-          gfx::GetDefaultSizeOfVectorIcon(vector_icons::kErrorOutlineIcon)));
+          features::IsRoundedIconsEnabled()
+              ? vector_icons::kErrorIcon
+              : vector_icons::kErrorOutlineOldIcon,
+          ui::kColorAlertHighSeverity,
+          gfx::GetDefaultSizeOfVectorIcon(
+              features::IsRoundedIconsEnabled()
+                  ? vector_icons::kErrorIcon
+                  : vector_icons::kErrorOutlineOldIcon)));
   // Spec required the margin to be 60 px from the the top, from which we
   // subtract the additional space taken by the dialog border displaying the "X"
   // button.
@@ -412,6 +396,9 @@ void ParentAccessView::Initialize(const GURL& pacp_url, int corner_radius) {
   // Delegate handles accelerators when the webview is focused. Also handles
   // resizing events.
   web_view_->web_contents()->SetDelegate(this);
+  SetAcceleratorHandling(views::WebContentsAcceleratorHandling::kEnabled);
+  SetOnEscCloseWidget();
+
   web_view_->SetProperty(views::kElementIdentifierKey,
                          kLocalWebParentApprovalDialogId);
 
@@ -434,7 +421,8 @@ void ParentAccessView::ShowNativeView() {
   }
   CHECK(is_initialized_);
   // Applies the round corners to the inner web_view.
-  web_view_->holder()->SetCornerRadii(gfx::RoundedCornersF(corner_radius_));
+  web_view_->holder()->SetNativeViewCornerRadii(
+      gfx::RoundedCornersF(corner_radius_));
   // Needed to avoid flashing in dark mode while the content is loaded.
   web_view_->SetVisible(false);
   widget->Show();
@@ -454,7 +442,7 @@ void ParentAccessView::UpdateDialogBorderAndChildrenBackgroundColors() {
     // The background color of the view needs to match the fixed webview's
     // content background.
     auto background_color = kColorParentAccessViewLocalWebApprovalBackground;
-    border->SetColor(background_color);
+    border->set_background_color(background_color);
     SetBackground(
         views::CreateRoundedRectBackground(background_color, corner_radius_));
     web_view_->SetBackground(

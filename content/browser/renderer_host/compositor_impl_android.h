@@ -19,9 +19,7 @@
 #include "cc/paint/element_id.h"
 #include "cc/slim/layer_tree.h"
 #include "cc/slim/layer_tree_client.h"
-#include "cc/trees/layer_tree_host_client.h"
-#include "cc/trees/layer_tree_host_single_thread_client.h"
-#include "cc/trees/paint_holding_commit_trigger.h"
+#include "cc/trees/layer_tree_host_single_thread_delegate.h"
 #include "cc/trees/paint_holding_reason.h"
 #include "components/viz/common/frame_sinks/begin_frame_source.h"
 #include "components/viz/common/surfaces/frame_sink_id.h"
@@ -36,7 +34,7 @@
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "services/viz/privileged/mojom/compositing/begin_frame_observer.mojom.h"
 #include "services/viz/privileged/mojom/compositing/display_private.mojom.h"
-#include "third_party/khronos/GLES2/gl2.h"
+#include "third_party/angle/include/GLES2/gl2.h"
 #include "ui/android/resources/resource_manager_impl.h"
 #include "ui/android/resources/ui_resource_provider.h"
 #include "ui/android/window_android.h"
@@ -74,7 +72,9 @@ class CONTENT_EXPORT CompositorImpl : public Compositor,
                                       public viz::HostFrameSinkClient,
                                       public display::DisplayObserver {
  public:
-  CompositorImpl(CompositorClient* client, gfx::NativeWindow root_window);
+  CompositorImpl(CompositorClient* client,
+                 gfx::NativeWindow root_window,
+                 bool is_offscreen_rendering);
 
   CompositorImpl(const CompositorImpl&) = delete;
   CompositorImpl& operator=(const CompositorImpl&) = delete;
@@ -82,6 +82,10 @@ class CONTENT_EXPORT CompositorImpl : public Compositor,
   ~CompositorImpl() override;
 
   static bool IsInitialized();
+
+  // Returns the display visibility state for Viz, combining client visibility,
+  // draw paused state, and window occlusion state.
+  viz::mojom::DisplayVisibility GetDisplayVisibility() const;
 
   void MaybeCompositeNow();
 
@@ -126,6 +130,7 @@ class CONTENT_EXPORT CompositorImpl : public Compositor,
   const gfx::Size& GetWindowBounds() override;
   void SetRequiresAlphaChannel(bool flag) override;
   void SetNeedsComposite() override;
+  void SetDrawPaused(bool paused) override;
   base::WeakPtr<ui::UIResourceProvider> GetUIResourceProvider() override;
   ui::ResourceManager& GetResourceManager() override;
   void CacheBackBufferForCurrentSurface() override;
@@ -166,6 +171,7 @@ class CONTENT_EXPORT CompositorImpl : public Compositor,
       base::TimeDelta timeout) override;
   void PostRequestSuccessfulPresentationTimeForNextFrame(
       SuccessfulPresentationTimeCallback callback) override;
+  void SetWindowOccluded(bool occluded) override;
 
   // viz::HostFrameSinkClient implementation.
   void OnFirstSurfaceActivation(const viz::SurfaceInfo& surface_info) override;
@@ -218,8 +224,10 @@ class CONTENT_EXPORT CompositorImpl : public Compositor,
       base::StrongAlias<struct PendingSurfaceCopyIdTag, uint32_t>;
   void RemoveScopedKeepSurfaceAlive(
       const PendingSurfaceCopyId& scoped_keep_surface_alive_id);
+  void UpdateDisplayVisibility();
 
   viz::FrameSinkId frame_sink_id_;
+  const bool is_offscreen_rendering_;
 
   // root_layer_ is the persistent internal root layer, while subroot_layer_
   // is the one attached by the compositor client.
@@ -245,6 +253,10 @@ class CONTENT_EXPORT CompositorImpl : public Compositor,
 
   // Whether we need to update animations on the next composite.
   bool needs_animate_;
+
+  bool draw_paused_ = false;
+  bool window_occluded_ = false;
+  base::ScopedClosureRunner defer_begin_frame_;
 
   // The number of SubmitFrame calls that have not returned and ACK'd from
   // the GPU thread.

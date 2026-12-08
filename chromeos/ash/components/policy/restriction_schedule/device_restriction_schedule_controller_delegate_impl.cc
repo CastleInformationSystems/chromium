@@ -16,12 +16,12 @@
 #include "components/user_manager/user_manager.h"
 #include "components/vector_icons/vector_icons.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/chromeos/devicetype_utils.h"
 #include "ui/message_center/message_center.h"
 #include "ui/message_center/public/cpp/notification.h"
 #include "ui/message_center/public/cpp/notification_types.h"
 #include "ui/message_center/public/cpp/notifier_id.h"
-#include "url/gurl.h"
 
 namespace policy {
 
@@ -63,9 +63,10 @@ void DeviceRestrictionScheduleControllerDelegateImpl::
       ash::CreateSystemNotificationPtr(
           message_center::NOTIFICATION_TYPE_SIMPLE,
           kUpcomingLogoutNotificationId, title, body,
-          std::u16string() /* display_source */, GURL() /* origin_url */,
-          notifier_id, data, nullptr /* delegate */,
-          vector_icons::kBusinessIcon,
+          std::u16string() /* display_source */, notifier_id, data,
+          nullptr /* delegate */,
+          features::IsRoundedIconsEnabled() ? vector_icons::kDomainIcon
+                                            : vector_icons::kBusinessOldIcon,
           message_center::SystemNotificationWarningLevel::WARNING));
 }
 
@@ -93,9 +94,10 @@ void DeviceRestrictionScheduleControllerDelegateImpl::
   message_center::MessageCenter::Get()->AddNotification(
       ash::CreateSystemNotificationPtr(
           message_center::NOTIFICATION_TYPE_SIMPLE, kPostLogoutNotificationId,
-          title, body, std::u16string() /* display_source */,
-          GURL() /* origin_url */, notifier_id, data, nullptr /* delegate */,
-          vector_icons::kBusinessIcon,
+          title, body, std::u16string() /* display_source */, notifier_id, data,
+          nullptr /* delegate */,
+          features::IsRoundedIconsEnabled() ? vector_icons::kDomainIcon
+                                            : vector_icons::kBusinessOldIcon,
           message_center::SystemNotificationWarningLevel::WARNING));
 }
 

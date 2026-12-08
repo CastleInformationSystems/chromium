@@ -23,6 +23,7 @@
 #include "net/base/features.h"
 #include "net/base/ip_address.h"
 #include "net/base/ip_endpoint.h"
+#include "net/base/load_timing_internal_info.h"
 #include "net/base/mock_network_change_notifier.h"
 #include "net/base/network_anonymization_key.h"
 #include "net/base/network_change_notifier.h"
@@ -31,6 +32,7 @@
 #include "net/dns/dns_config.h"
 #include "net/dns/dns_server_iterator.h"
 #include "net/dns/dns_session.h"
+#include "net/dns/dns_transaction.h"
 #include "net/dns/dns_util.h"
 #include "net/dns/host_cache.h"
 #include "net/dns/host_resolver_cache.h"
@@ -41,7 +43,10 @@
 #include "net/dns/public/dns_query_type.h"
 #include "net/dns/public/host_resolver_source.h"
 #include "net/dns/public/secure_dns_mode.h"
+#include "net/http/http_response_info.h"
 #include "net/socket/socket_test_util.h"
+#include "net/ssl/test_ssl_config_service.h"
+#include "net/ssl/test_static_ech_mode_getter.h"
 #include "net/test/test_with_task_environment.h"
 #include "net/url_request/url_request_context.h"
 #include "net/url_request/url_request_context_builder.h"
@@ -124,7 +129,8 @@ TEST_F(ResolveContextTest, ReusedSessionPointer) {
                                             false /* network_change */);
 
   // Mark probe success for the "original" (pre-invalidation) session.
-  context.RecordServerSuccess(1u /* server_index */, true /* is_doh_server */,
+  context.RecordServerSuccess(1u /* server_index */,
+                              DnsTransactionFactory::AttemptMode::kHttp,
                               session.get());
   ASSERT_TRUE(context.GetDohServerAvailability(1u, session.get()));
 
@@ -137,7 +143,8 @@ TEST_F(ResolveContextTest, ReusedSessionPointer) {
   // the "new" session has not yet been marked as "current" through
   // InvalidateCaches().
   EXPECT_FALSE(context.GetDohServerAvailability(1u, session.get()));
-  context.RecordServerSuccess(1u /* server_index */, true /* is_doh_server */,
+  context.RecordServerSuccess(1u /* server_index */,
+                              DnsTransactionFactory::AttemptMode::kHttp,
                               session.get());
   EXPECT_FALSE(context.GetDohServerAvailability(1u, session.get()));
 }
@@ -181,7 +188,8 @@ TEST_F(ResolveContextTest, DohServerAvailability_RecordedSuccess) {
 
   ASSERT_EQ(context.NumAvailableDohServers(session.get()), 0u);
 
-  context.RecordServerSuccess(1u /* server_index */, true /* is_doh_server */,
+  context.RecordServerSuccess(1u /* server_index */,
+                              DnsTransactionFactory::AttemptMode::kHttp,
                               session.get());
   EXPECT_EQ(context.NumAvailableDohServers(session.get()), 1u);
   std::unique_ptr<DnsServerIterator> doh_itr = context.GetDohIterator(
@@ -212,7 +220,8 @@ TEST_F(ResolveContextTest, DohServerAvailability_NoCurrentSession) {
   auto request_context = CreateTestURLRequestContextBuilder()->Build();
   ResolveContext context(request_context.get(), true /* enable_caching */);
 
-  context.RecordServerSuccess(1u /* server_index */, true /* is_doh_server */,
+  context.RecordServerSuccess(1u /* server_index */,
+                              DnsTransactionFactory::AttemptMode::kHttp,
                               session.get());
 
   std::unique_ptr<DnsServerIterator> doh_itr = context.GetDohIterator(
@@ -238,7 +247,8 @@ TEST_F(ResolveContextTest, DohServerAvailability_DifferentSession) {
                                             true /* network_change */);
 
   // Use current session to set a probe result.
-  context.RecordServerSuccess(1u /* server_index */, true /* is_doh_server */,
+  context.RecordServerSuccess(1u /* server_index */,
+                              DnsTransactionFactory::AttemptMode::kHttp,
                               session2.get());
 
   std::unique_ptr<DnsServerIterator> doh_itr = context.GetDohIterator(
@@ -251,7 +261,8 @@ TEST_F(ResolveContextTest, DohServerAvailability_DifferentSession) {
   // Different session for RecordServerFailure() should have no effect.
   ASSERT_TRUE(context.GetDohServerAvailability(1u, session2.get()));
   for (int i = 0; i < ResolveContext::kAutomaticModeFailureLimit; ++i) {
-    context.RecordServerFailure(1u /* server_index */, true /* is_doh_server */,
+    context.RecordServerFailure(1u /* server_index */,
+                                DnsTransactionFactory::AttemptMode::kHttp,
                                 ERR_FAILED, session1.get());
   }
   EXPECT_TRUE(context.GetDohServerAvailability(1u, session2.get()));
@@ -267,7 +278,8 @@ TEST_F(ResolveContextTest, DohServerIndexToUse) {
   context.InvalidateCachesAndPerSessionData(session.get(),
                                             false /* network_change */);
 
-  context.RecordServerSuccess(0u /* server_index */, true /* is_doh_server */,
+  context.RecordServerSuccess(0u /* server_index */,
+                              DnsTransactionFactory::AttemptMode::kHttp,
                               session.get());
   EXPECT_EQ(context.NumAvailableDohServers(session.get()), 1u);
   std::unique_ptr<DnsServerIterator> doh_itr = context.GetDohIterator(
@@ -368,20 +380,23 @@ TEST_F(ResolveContextTest, DohServerAvailabilityNotification) {
 
   // Expect notification on first available DoH server.
   ASSERT_EQ(0u, context.NumAvailableDohServers(session.get()));
-  context.RecordServerSuccess(0u /* server_index */, true /* is_doh_server */,
+  context.RecordServerSuccess(0u /* server_index */,
+                              DnsTransactionFactory::AttemptMode::kHttp,
                               session.get());
   ASSERT_EQ(1u, context.NumAvailableDohServers(session.get()));
   base::RunLoop().RunUntilIdle();  // Notifications are async.
   EXPECT_EQ(1, config_observer.dns_changed_calls());
 
   // No notifications as additional servers are available or unavailable.
-  context.RecordServerSuccess(1u /* server_index */, true /* is_doh_server */,
+  context.RecordServerSuccess(1u /* server_index */,
+                              DnsTransactionFactory::AttemptMode::kHttp,
                               session.get());
   base::RunLoop().RunUntilIdle();  // Notifications are async.
   EXPECT_EQ(1, config_observer.dns_changed_calls());
   for (int i = 0; i < ResolveContext::kAutomaticModeFailureLimit; ++i) {
     ASSERT_EQ(2u, context.NumAvailableDohServers(session.get()));
-    context.RecordServerFailure(0u /* server_index */, true /* is_doh_server */,
+    context.RecordServerFailure(0u /* server_index */,
+                                DnsTransactionFactory::AttemptMode::kHttp,
                                 ERR_FAILED, session.get());
     base::RunLoop().RunUntilIdle();  // Notifications are async.
     EXPECT_EQ(1, config_observer.dns_changed_calls());
@@ -394,7 +409,8 @@ TEST_F(ResolveContextTest, DohServerAvailabilityNotification) {
     base::RunLoop().RunUntilIdle();  // Notifications are async.
     EXPECT_EQ(1, config_observer.dns_changed_calls());
 
-    context.RecordServerFailure(1u /* server_index */, true /* is_doh_server */,
+    context.RecordServerFailure(1u /* server_index */,
+                                DnsTransactionFactory::AttemptMode::kHttp,
                                 ERR_FAILED, session.get());
   }
   ASSERT_EQ(0u, context.NumAvailableDohServers(session.get()));
@@ -413,7 +429,8 @@ TEST_F(ResolveContextTest, InvalidateCachesAndPerSessionData) {
   NetworkAnonymizationKey anonymization_key;
 
   HostCache::Key key("example.com", DnsQueryType::UNSPECIFIED, 0,
-                     HostResolverSource::ANY, anonymization_key);
+                     HostResolverSource::ANY, anonymization_key,
+                     handles::kInvalidNetworkHandle);
   context.host_cache()->Set(
       key,
       HostCache::Entry(OK, /*ip_endpoints=*/{}, /*aliases=*/{},
@@ -427,9 +444,10 @@ TEST_F(ResolveContextTest, InvalidateCachesAndPerSessionData) {
           tick_clock.NowTicks() + base::Seconds(10),
           clock.Now() + base::Seconds(10),
           HostResolverInternalResult::Source::kDns, ERR_NAME_NOT_RESOLVED),
-      anonymization_key, HostResolverSource::DNS, /*secure=*/false);
-  ASSERT_TRUE(
-      context.host_resolver_cache()->Lookup("domain.test", anonymization_key));
+      anonymization_key, handles::kInvalidNetworkHandle,
+      HostResolverSource::DNS, /*secure=*/false);
+  ASSERT_TRUE(context.host_resolver_cache()->Lookup(
+      "domain.test", anonymization_key, handles::kInvalidNetworkHandle));
 
   DnsConfig config = CreateDnsConfig(/*num_servers=*/2, /*num_doh_servers=*/2);
   scoped_refptr<DnsSession> session = CreateDnsSession(config);
@@ -437,8 +455,8 @@ TEST_F(ResolveContextTest, InvalidateCachesAndPerSessionData) {
                                             /*network_change=*/false);
 
   EXPECT_FALSE(context.host_cache()->Lookup(key, tick_clock.NowTicks()));
-  EXPECT_FALSE(
-      context.host_resolver_cache()->Lookup("domain.test", anonymization_key));
+  EXPECT_FALSE(context.host_resolver_cache()->Lookup(
+      "domain.test", anonymization_key, handles::kInvalidNetworkHandle));
 
   // Re-add to the caches and now add some DoH server status.
   context.host_cache()->Set(
@@ -452,12 +470,14 @@ TEST_F(ResolveContextTest, InvalidateCachesAndPerSessionData) {
           tick_clock.NowTicks() + base::Seconds(10),
           clock.Now() + base::Seconds(10),
           HostResolverInternalResult::Source::kDns, ERR_NAME_NOT_RESOLVED),
-      anonymization_key, HostResolverSource::DNS, /*secure=*/false);
-  context.RecordServerSuccess(/*server_index=*/0u, /*is_doh_server=*/true,
+      anonymization_key, handles::kInvalidNetworkHandle,
+      HostResolverSource::DNS, /*secure=*/false);
+  context.RecordServerSuccess(/*server_index=*/0u,
+                              DnsTransactionFactory::AttemptMode::kHttp,
                               session.get());
   ASSERT_TRUE(context.host_cache()->Lookup(key, tick_clock.NowTicks()));
-  ASSERT_TRUE(
-      context.host_resolver_cache()->Lookup("domain2.test", anonymization_key));
+  ASSERT_TRUE(context.host_resolver_cache()->Lookup(
+      "domain2.test", anonymization_key, handles::kInvalidNetworkHandle));
   ASSERT_TRUE(context.GetDohServerAvailability(0u, session.get()));
 
   // Invalidate again.
@@ -467,8 +487,8 @@ TEST_F(ResolveContextTest, InvalidateCachesAndPerSessionData) {
                                             /*network_change=*/true);
 
   EXPECT_FALSE(context.host_cache()->Lookup(key, tick_clock.NowTicks()));
-  EXPECT_FALSE(
-      context.host_resolver_cache()->Lookup("domain2.test", anonymization_key));
+  EXPECT_FALSE(context.host_resolver_cache()->Lookup(
+      "domain2.test", anonymization_key, handles::kInvalidNetworkHandle));
   EXPECT_FALSE(context.GetDohServerAvailability(0u, session.get()));
   EXPECT_FALSE(context.GetDohServerAvailability(0u, session2.get()));
 }
@@ -488,7 +508,8 @@ TEST_F(ResolveContextTest, InvalidateCachesAndPerSessionDataSameSession) {
   // Add to the caches and add some DoH server status.
   NetworkAnonymizationKey anonymization_key;
   HostCache::Key key("example.com", DnsQueryType::UNSPECIFIED, 0,
-                     HostResolverSource::ANY, anonymization_key);
+                     HostResolverSource::ANY, anonymization_key,
+                     handles::kInvalidNetworkHandle);
   context.host_cache()->Set(
       key,
       HostCache::Entry(OK, /*ip_endpoints=*/{}, /*aliases=*/{"example.com"},
@@ -500,12 +521,14 @@ TEST_F(ResolveContextTest, InvalidateCachesAndPerSessionDataSameSession) {
           tick_clock.NowTicks() + base::Seconds(10),
           clock.Now() + base::Seconds(10),
           HostResolverInternalResult::Source::kDns, ERR_NAME_NOT_RESOLVED),
-      anonymization_key, HostResolverSource::DNS, /*secure=*/false);
-  context.RecordServerSuccess(/*server_index=*/0u, /*is_doh_server=*/true,
+      anonymization_key, handles::kInvalidNetworkHandle,
+      HostResolverSource::DNS, /*secure=*/false);
+  context.RecordServerSuccess(/*server_index=*/0u,
+                              DnsTransactionFactory::AttemptMode::kHttp,
                               session.get());
   ASSERT_TRUE(context.host_cache()->Lookup(key, tick_clock.NowTicks()));
-  ASSERT_TRUE(
-      context.host_resolver_cache()->Lookup("domain.test", anonymization_key));
+  ASSERT_TRUE(context.host_resolver_cache()->Lookup(
+      "domain.test", anonymization_key, handles::kInvalidNetworkHandle));
   ASSERT_TRUE(context.GetDohServerAvailability(0u, session.get()));
 
   // Invalidate again with the same session.
@@ -514,8 +537,8 @@ TEST_F(ResolveContextTest, InvalidateCachesAndPerSessionDataSameSession) {
 
   // Expect host cache to be invalidated but not the per-session data.
   EXPECT_FALSE(context.host_cache()->Lookup(key, tick_clock.NowTicks()));
-  EXPECT_FALSE(
-      context.host_resolver_cache()->Lookup("domain.test", anonymization_key));
+  EXPECT_FALSE(context.host_resolver_cache()->Lookup(
+      "domain.test", anonymization_key, handles::kInvalidNetworkHandle));
   EXPECT_TRUE(context.GetDohServerAvailability(0u, session.get()));
 }
 
@@ -539,8 +562,8 @@ TEST_F(ResolveContextTest, Failures_Consecutive) {
     EXPECT_EQ(classic_itr->GetNextAttemptIndex(), 1u);
 
     context.RecordServerFailure(1u /* server_index */,
-                                false /* is_doh_server */, ERR_FAILED,
-                                session.get());
+                                DnsTransactionFactory::AttemptMode::kClassic,
+                                ERR_FAILED, session.get());
   }
 
   {
@@ -554,7 +577,8 @@ TEST_F(ResolveContextTest, Failures_Consecutive) {
   }
 
   // Expect failures to be reset on successful request.
-  context.RecordServerSuccess(1u /* server_index */, false /* is_doh_server */,
+  context.RecordServerSuccess(1u /* server_index */,
+                              DnsTransactionFactory::AttemptMode::kClassic,
                               session.get());
   {
     std::unique_ptr<DnsServerIterator> classic_itr =
@@ -586,8 +610,8 @@ TEST_F(ResolveContextTest, Failures_NonConsecutive) {
     EXPECT_EQ(classic_itr->GetNextAttemptIndex(), 1u);
 
     context.RecordServerFailure(1u /* server_index */,
-                                false /* is_doh_server */, ERR_FAILED,
-                                session.get());
+                                DnsTransactionFactory::AttemptMode::kClassic,
+                                ERR_FAILED, session.get());
   }
 
   {
@@ -600,7 +624,8 @@ TEST_F(ResolveContextTest, Failures_NonConsecutive) {
     EXPECT_EQ(classic_itr->GetNextAttemptIndex(), 1u);
   }
 
-  context.RecordServerSuccess(1u /* server_index */, false /* is_doh_server */,
+  context.RecordServerSuccess(1u /* server_index */,
+                              DnsTransactionFactory::AttemptMode::kClassic,
                               session.get());
   {
     std::unique_ptr<DnsServerIterator> classic_itr =
@@ -613,7 +638,8 @@ TEST_F(ResolveContextTest, Failures_NonConsecutive) {
   }
 
   // Expect server stay preferred through non-consecutive failures.
-  context.RecordServerFailure(1u /* server_index */, false /* is_doh_server */,
+  context.RecordServerFailure(1u /* server_index */,
+                              DnsTransactionFactory::AttemptMode::kClassic,
                               ERR_FAILED, session.get());
   {
     std::unique_ptr<DnsServerIterator> classic_itr =
@@ -641,8 +667,8 @@ TEST_F(ResolveContextTest, Failures_NoSession) {
     EXPECT_FALSE(classic_itr->AttemptAvailable());
 
     context.RecordServerFailure(1u /* server_index */,
-                                false /* is_doh_server */, ERR_FAILED,
-                                session.get());
+                                DnsTransactionFactory::AttemptMode::kClassic,
+                                ERR_FAILED, session.get());
   }
   std::unique_ptr<DnsServerIterator> classic_itr =
       context.GetClassicDnsIterator(session->config(), session.get());
@@ -675,8 +701,8 @@ TEST_F(ResolveContextTest, Failures_DifferentSession) {
     EXPECT_EQ(classic_itr->GetNextAttemptIndex(), 1u);
 
     context.RecordServerFailure(1u /* server_index */,
-                                false /* is_doh_server */, ERR_FAILED,
-                                session1.get());
+                                DnsTransactionFactory::AttemptMode::kClassic,
+                                ERR_FAILED, session1.get());
   }
   std::unique_ptr<DnsServerIterator> classic_itr =
       context.GetClassicDnsIterator(session2->config(), session2.get());
@@ -711,11 +737,11 @@ TEST_F(ResolveContextTest, TwoFailures) {
     EXPECT_EQ(classic_itr->GetNextAttemptIndex(), 2u);
 
     context.RecordServerFailure(0u /* server_index */,
-                                false /* is_doh_server */, ERR_FAILED,
-                                session.get());
+                                DnsTransactionFactory::AttemptMode::kClassic,
+                                ERR_FAILED, session.get());
     context.RecordServerFailure(1u /* server_index */,
-                                false /* is_doh_server */, ERR_FAILED,
-                                session.get());
+                                DnsTransactionFactory::AttemptMode::kClassic,
+                                ERR_FAILED, session.get());
   }
   {
     std::unique_ptr<DnsServerIterator> classic_itr =
@@ -730,9 +756,11 @@ TEST_F(ResolveContextTest, TwoFailures) {
   }
 
   // Expect failures to be reset on successful request.
-  context.RecordServerSuccess(0u /* server_index */, false /* is_doh_server */,
+  context.RecordServerSuccess(0u /* server_index */,
+                              DnsTransactionFactory::AttemptMode::kClassic,
                               session.get());
-  context.RecordServerSuccess(1u /* server_index */, false /* is_doh_server */,
+  context.RecordServerSuccess(1u /* server_index */,
+                              DnsTransactionFactory::AttemptMode::kClassic,
                               session.get());
   {
     std::unique_ptr<DnsServerIterator> classic_itr =
@@ -776,7 +804,8 @@ TEST_F(ResolveContextTest, DohFailures_Consecutive) {
   TestDohStatusObserver observer;
   context.RegisterDohStatusObserver(&observer);
 
-  context.RecordServerSuccess(1u /* server_index */, true /* is_doh_server */,
+  context.RecordServerSuccess(1u /* server_index */,
+                              DnsTransactionFactory::AttemptMode::kHttp,
                               session.get());
 
   for (size_t i = 0; i < ResolveContext::kAutomaticModeFailureLimit; i++) {
@@ -787,7 +816,8 @@ TEST_F(ResolveContextTest, DohFailures_Consecutive) {
     EXPECT_EQ(doh_itr->GetNextAttemptIndex(), 1u);
     EXPECT_EQ(1u, context.NumAvailableDohServers(session.get()));
     EXPECT_EQ(0, observer.server_unavailable_notifications());
-    context.RecordServerFailure(1u /* server_index */, true /* is_doh_server */,
+    context.RecordServerFailure(1u /* server_index */,
+                                DnsTransactionFactory::AttemptMode::kHttp,
                                 ERR_FAILED, session.get());
   }
   std::unique_ptr<DnsServerIterator> doh_itr = context.GetDohIterator(
@@ -827,7 +857,8 @@ TEST_F(ResolveContextTest, DohFailures_NonConsecutive) {
   TestDohStatusObserver observer;
   context.RegisterDohStatusObserver(&observer);
 
-  context.RecordServerSuccess(1u /* server_index */, true /* is_doh_server */,
+  context.RecordServerSuccess(1u /* server_index */,
+                              DnsTransactionFactory::AttemptMode::kHttp,
                               session.get());
 
   for (size_t i = 0; i < ResolveContext::kAutomaticModeFailureLimit - 1; i++) {
@@ -837,7 +868,8 @@ TEST_F(ResolveContextTest, DohFailures_NonConsecutive) {
     ASSERT_TRUE(doh_itr->AttemptAvailable());
     EXPECT_EQ(doh_itr->GetNextAttemptIndex(), 1u);
     EXPECT_EQ(1u, context.NumAvailableDohServers(session.get()));
-    context.RecordServerFailure(1u /* server_index */, true /* is_doh_server */,
+    context.RecordServerFailure(1u /* server_index */,
+                                DnsTransactionFactory::AttemptMode::kHttp,
                                 ERR_FAILED, session.get());
   }
   {
@@ -849,7 +881,8 @@ TEST_F(ResolveContextTest, DohFailures_NonConsecutive) {
   }
   EXPECT_EQ(1u, context.NumAvailableDohServers(session.get()));
 
-  context.RecordServerSuccess(1u /* server_index */, true /* is_doh_server */,
+  context.RecordServerSuccess(1u /* server_index */,
+                              DnsTransactionFactory::AttemptMode::kHttp,
                               session.get());
   {
     std::unique_ptr<DnsServerIterator> doh_itr = context.GetDohIterator(
@@ -862,7 +895,8 @@ TEST_F(ResolveContextTest, DohFailures_NonConsecutive) {
 
   // Expect a single additional failure should not make a DoH server unavailable
   // because the success resets failure tracking.
-  context.RecordServerFailure(1u /* server_index */, true /* is_doh_server */,
+  context.RecordServerFailure(1u /* server_index */,
+                              DnsTransactionFactory::AttemptMode::kHttp,
                               ERR_FAILED, session.get());
   {
     std::unique_ptr<DnsServerIterator> doh_itr = context.GetDohIterator(
@@ -905,18 +939,21 @@ TEST_F(ResolveContextTest, DohFailures_SuccessAfterFailures) {
   TestDohStatusObserver observer;
   context.RegisterDohStatusObserver(&observer);
 
-  context.RecordServerSuccess(1u /* server_index */, true /* is_doh_server */,
+  context.RecordServerSuccess(1u /* server_index */,
+                              DnsTransactionFactory::AttemptMode::kHttp,
                               session.get());
 
   for (size_t i = 0; i < ResolveContext::kAutomaticModeFailureLimit; i++) {
-    context.RecordServerFailure(1u /* server_index */, true /* is_doh_server */,
+    context.RecordServerFailure(1u /* server_index */,
+                                DnsTransactionFactory::AttemptMode::kHttp,
                                 ERR_FAILED, session.get());
   }
   ASSERT_EQ(0u, context.NumAvailableDohServers(session.get()));
   EXPECT_EQ(1, observer.server_unavailable_notifications());
 
   // Expect a single success to make an unavailable DoH server available again.
-  context.RecordServerSuccess(1u /* server_index */, true /* is_doh_server */,
+  context.RecordServerSuccess(1u /* server_index */,
+                              DnsTransactionFactory::AttemptMode::kHttp,
                               session.get());
   {
     std::unique_ptr<DnsServerIterator> doh_itr = context.GetDohIterator(
@@ -954,13 +991,15 @@ TEST_F(ResolveContextTest, DohFailures_NoSession) {
       CreateDnsConfig(2 /* num_servers */, 2 /* num_doh_servers */);
   scoped_refptr<DnsSession> session = CreateDnsSession(config);
 
-  context.RecordServerSuccess(1u /* server_index */, true /* is_doh_server */,
+  context.RecordServerSuccess(1u /* server_index */,
+                              DnsTransactionFactory::AttemptMode::kHttp,
                               session.get());
 
   // No expected change from recording failures.
   for (size_t i = 0; i < ResolveContext::kAutomaticModeFailureLimit; i++) {
     EXPECT_EQ(0u, context.NumAvailableDohServers(session.get()));
-    context.RecordServerFailure(1u /* server_index */, true /* is_doh_server */,
+    context.RecordServerFailure(1u /* server_index */,
+                                DnsTransactionFactory::AttemptMode::kHttp,
                                 ERR_FAILED, session.get());
   }
   EXPECT_EQ(0u, context.NumAvailableDohServers(session.get()));
@@ -980,14 +1019,16 @@ TEST_F(ResolveContextTest, DohFailures_DifferentSession) {
   context.InvalidateCachesAndPerSessionData(session2.get(),
                                             true /* network_change */);
 
-  context.RecordServerSuccess(1u /* server_index */, true /* is_doh_server */,
+  context.RecordServerSuccess(1u /* server_index */,
+                              DnsTransactionFactory::AttemptMode::kHttp,
                               session2.get());
   ASSERT_EQ(1u, context.NumAvailableDohServers(session2.get()));
 
   // No change from recording failures to wrong session.
   for (size_t i = 0; i < ResolveContext::kAutomaticModeFailureLimit; i++) {
     EXPECT_EQ(1u, context.NumAvailableDohServers(session2.get()));
-    context.RecordServerFailure(1u /* server_index */, true /* is_doh_server */,
+    context.RecordServerFailure(1u /* server_index */,
+                                DnsTransactionFactory::AttemptMode::kHttp,
                                 ERR_FAILED, session1.get());
   }
   EXPECT_EQ(1u, context.NumAvailableDohServers(session2.get()));
@@ -1001,7 +1042,8 @@ TEST_F(ResolveContextTest, DohFailures_NeverSuccessful) {
   context.InvalidateCachesAndPerSessionData(session.get(),
                                             /*network_change=*/false);
 
-  context.RecordServerFailure(/*server_index=*/0u, /*is_doh_server=*/true,
+  context.RecordServerFailure(/*server_index=*/0u,
+                              DnsTransactionFactory::AttemptMode::kHttp,
                               ERR_FAILED, session.get());
 
   base::HistogramTester histogram_tester;
@@ -1031,7 +1073,8 @@ TEST_F(ResolveContextTest, DohFailures_NeverSuccessfulKnownProviderConfig) {
   context.InvalidateCachesAndPerSessionData(session.get(),
                                             /*network_change=*/false);
 
-  context.RecordServerFailure(/*server_index=*/0u, /*is_doh_server=*/true,
+  context.RecordServerFailure(/*server_index=*/0u,
+                              DnsTransactionFactory::AttemptMode::kHttp,
                               ERR_FAILED, session.get());
 
   base::HistogramTester histogram_tester;
@@ -1060,11 +1103,14 @@ TEST_F(ResolveContextTest, TwoDohFailures) {
   context.InvalidateCachesAndPerSessionData(session.get(),
                                             false /* network_change */);
 
-  context.RecordServerSuccess(0u /* server_index */, true /* is_doh_server */,
+  context.RecordServerSuccess(0u /* server_index */,
+                              DnsTransactionFactory::AttemptMode::kHttp,
                               session.get());
-  context.RecordServerSuccess(1u /* server_index */, true /* is_doh_server */,
+  context.RecordServerSuccess(1u /* server_index */,
+                              DnsTransactionFactory::AttemptMode::kHttp,
                               session.get());
-  context.RecordServerSuccess(2u /* server_index */, true /* is_doh_server */,
+  context.RecordServerSuccess(2u /* server_index */,
+                              DnsTransactionFactory::AttemptMode::kHttp,
                               session.get());
 
   // Expect server preference to change after |config.attempts| failures.
@@ -1079,9 +1125,11 @@ TEST_F(ResolveContextTest, TwoDohFailures) {
     ASSERT_TRUE(doh_itr->AttemptAvailable());
     EXPECT_EQ(doh_itr->GetNextAttemptIndex(), 2u);
 
-    context.RecordServerFailure(0u /* server_index */, true /* is_doh_server */,
+    context.RecordServerFailure(0u /* server_index */,
+                                DnsTransactionFactory::AttemptMode::kHttp,
                                 ERR_FAILED, session.get());
-    context.RecordServerFailure(1u /* server_index */, true /* is_doh_server */,
+    context.RecordServerFailure(1u /* server_index */,
+                                DnsTransactionFactory::AttemptMode::kHttp,
                                 ERR_FAILED, session.get());
   }
 
@@ -1189,9 +1237,11 @@ TEST_F(ResolveContextTest, FallbackPeriod_LongRtt) {
                                             false /* network_change */);
 
   for (int i = 0; i < 50; ++i) {
-    context.RecordRtt(0u /* server_index */, false /* is_doh_server */,
+    context.RecordRtt(0u /* server_index */,
+                      DnsTransactionFactory::AttemptMode::kClassic,
                       base::Minutes(10), OK, session.get());
-    context.RecordRtt(1u /* server_index */, true /* is_doh_server */,
+    context.RecordRtt(1u /* server_index */,
+                      DnsTransactionFactory::AttemptMode::kHttp,
                       base::Minutes(10), OK, session.get());
   }
 
@@ -1227,9 +1277,11 @@ TEST_F(ResolveContextTest, FallbackPeriod_NoSession) {
   scoped_refptr<DnsSession> session = CreateDnsSession(config);
 
   for (int i = 0; i < 50; ++i) {
-    context.RecordRtt(0u /* server_index */, false /* is_doh_server */,
+    context.RecordRtt(0u /* server_index */,
+                      DnsTransactionFactory::AttemptMode::kClassic,
                       base::Minutes(10), OK, session.get());
-    context.RecordRtt(1u /* server_index */, true /* is_doh_server */,
+    context.RecordRtt(1u /* server_index */,
+                      DnsTransactionFactory::AttemptMode::kHttp,
                       base::Minutes(10), OK, session.get());
   }
 
@@ -1262,9 +1314,11 @@ TEST_F(ResolveContextTest, FallbackPeriod_DifferentSession) {
 
   // Record RTT's to increase fallback periods for current session.
   for (int i = 0; i < 50; ++i) {
-    context.RecordRtt(0u /* server_index */, false /* is_doh_server */,
+    context.RecordRtt(0u /* server_index */,
+                      DnsTransactionFactory::AttemptMode::kClassic,
                       base::Minutes(10), OK, session2.get());
-    context.RecordRtt(1u /* server_index */, true /* is_doh_server */,
+    context.RecordRtt(1u /* server_index */,
+                      DnsTransactionFactory::AttemptMode::kHttp,
                       base::Minutes(10), OK, session2.get());
   }
 
@@ -1284,7 +1338,8 @@ TEST_F(ResolveContextTest, FallbackPeriod_DifferentSession) {
   base::TimeDelta fallback_period = context.NextClassicFallbackPeriod(
       0u /* server_index */, 0 /* attempt */, session2.get());
   for (int i = 0; i < 50; ++i) {
-    context.RecordRtt(0u /* server_index */, false /* is_doh_server */,
+    context.RecordRtt(0u /* server_index */,
+                      DnsTransactionFactory::AttemptMode::kClassic,
                       base::Milliseconds(1), OK, session1.get());
   }
   EXPECT_EQ(fallback_period,
@@ -1342,7 +1397,8 @@ TEST_F(ResolveContextTest, SecureTransactionTimeout_LongRtt) {
 
   // Record long RTTs for only 1 server.
   for (int i = 0; i < 50; ++i) {
-    context.RecordRtt(1u /* server_index */, true /* is_doh_server */,
+    context.RecordRtt(1u /* server_index */,
+                      DnsTransactionFactory::AttemptMode::kHttp,
                       base::Minutes(10), OK, session.get());
   }
 
@@ -1354,7 +1410,8 @@ TEST_F(ResolveContextTest, SecureTransactionTimeout_LongRtt) {
 
   // Record long RTTs for remaining server.
   for (int i = 0; i < 50; ++i) {
-    context.RecordRtt(0u /* server_index */, true /* is_doh_server */,
+    context.RecordRtt(0u /* server_index */,
+                      DnsTransactionFactory::AttemptMode::kHttp,
                       base::Minutes(10), OK, session.get());
   }
 
@@ -1439,7 +1496,8 @@ TEST_F(ResolveContextTest, ClassicTransactionTimeout_LongRtt) {
 
   // Record long RTTs for only 1 server.
   for (int i = 0; i < 50; ++i) {
-    context.RecordRtt(1u /* server_index */, false /* is_doh_server */,
+    context.RecordRtt(1u /* server_index */,
+                      DnsTransactionFactory::AttemptMode::kClassic,
                       base::Minutes(10), OK, session.get());
   }
 
@@ -1450,7 +1508,8 @@ TEST_F(ResolveContextTest, ClassicTransactionTimeout_LongRtt) {
 
   // Record long RTTs for remaining server.
   for (int i = 0; i < 50; ++i) {
-    context.RecordRtt(0u /* server_index */, false /* is_doh_server */,
+    context.RecordRtt(0u /* server_index */,
+                      DnsTransactionFactory::AttemptMode::kClassic,
                       base::Minutes(10), OK, session.get());
   }
 
@@ -1500,9 +1559,11 @@ TEST_F(ResolveContextTest, NegativeRtt) {
   context.InvalidateCachesAndPerSessionData(session.get(),
                                             false /* network_change */);
 
-  context.RecordRtt(0 /* server_index */, false /* is_doh_server */,
+  context.RecordRtt(0 /* server_index */,
+                    DnsTransactionFactory::AttemptMode::kClassic,
                     base::Milliseconds(-1), OK /* rv */, session.get());
-  context.RecordRtt(0 /* server_index */, true /* is_doh_server */,
+  context.RecordRtt(0 /* server_index */,
+                    DnsTransactionFactory::AttemptMode::kHttp,
                     base::Milliseconds(-1), OK /* rv */, session.get());
 }
 
@@ -1616,12 +1677,18 @@ TEST_F(ResolveContextTest, RecordDohSessionStatus) {
 
   base::HistogramTester histogram_tester;
 
-  DnsHTTPAttempt::DnsHttpAttemptInfo info;
-  info.session_source = SessionSource::kNew;
-  info.connection_info = HttpConnectionInfoCoarse::kHTTP2;
+  HttpResponseInfo response_info;
+  response_info.connection_info = HttpConnectionInfo::kHTTP2;
+  response_info.network_accessed = true;
+  response_info.ssl_info.early_data_accepted = true;
 
-  context.RecordDohSessionStatus(/*server_index=*/0u, info,
-                                 base::Milliseconds(100), OK, session.get());
+  LoadTimingInternalInfo load_timing;
+  load_timing.session_source = SessionSource::kNew;
+  load_timing.max_stream_limit_pending_delay = base::Milliseconds(10);
+
+  context.RecordDohSessionStatus(/*server_index=*/0u, response_info,
+                                 load_timing, base::Milliseconds(100), OK,
+                                 session.get());
 
   histogram_tester.ExpectBucketCount(
       "Net.DNS.DnsTransaction.Other.Http2.SessionSource", SessionSource::kNew,
@@ -1629,12 +1696,20 @@ TEST_F(ResolveContextTest, RecordDohSessionStatus) {
   histogram_tester.ExpectUniqueTimeSample(
       "Net.DNS.DnsTransaction.Other.Http2.New.SuccessTime",
       base::Milliseconds(100), 1);
+  histogram_tester.ExpectUniqueTimeSample(
+      "Net.DNS.DnsTransaction.Other.Http2.New.MaxStreamLimitPendingDelay",
+      base::Milliseconds(10), 1);
+  histogram_tester.ExpectBucketCount(
+      "Net.DNS.DnsTransaction.Other.Http2.New.EarlyDataAccepted", true, 1);
+  histogram_tester.ExpectUniqueTimeSample(
+      "Net.DNS.DnsTransaction.Other.Http2.New.0RTT.Time",
+      base::Milliseconds(100), 1);
 
-  info.session_source = SessionSource::kExisting;
-  info.connection_info = HttpConnectionInfoCoarse::kQUIC;
-  context.RecordDohSessionStatus(/*server_index=*/0u, info,
-                                 base::Milliseconds(50), ERR_FAILED,
-                                 session.get());
+  response_info.connection_info = HttpConnectionInfo::kQUIC_RFC_V1;
+  load_timing.session_source = SessionSource::kExisting;
+  context.RecordDohSessionStatus(/*server_index=*/0u, response_info,
+                                 load_timing, base::Milliseconds(50),
+                                 ERR_FAILED, session.get());
 
   histogram_tester.ExpectBucketCount(
       "Net.DNS.DnsTransaction.Other.Http3.SessionSource",
@@ -1643,6 +1718,98 @@ TEST_F(ResolveContextTest, RecordDohSessionStatus) {
       "Net.DNS.DnsTransaction.Other.Http3.Existing."
       "FailureTime",
       base::Milliseconds(50), 1);
+}
+
+TEST_F(ResolveContextTest, PlatformServerStats) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(features::kDnsPlatformFailFastAndRetry);
+
+  ResolveContext context(/*url_request_context=*/nullptr,
+                         /*enable_caching=*/false);
+  DnsConfig config = CreateDnsConfig(/*num_servers=*/1, /*num_doh_servers=*/0);
+  scoped_refptr<DnsSession> session = CreateDnsSession(config);
+  context.InvalidateCachesAndPerSessionData(session.get(),
+                                            /*network_change=*/false);
+
+  base::HistogramTester histogram_tester;
+
+  EXPECT_EQ(context.platform_last_failure_count_for_testing(), 0);
+  EXPECT_FALSE(context.platform_current_connection_success_for_testing());
+
+  base::TimeDelta initial_fallback = context.NextPlatformFallbackPeriod(
+      /*server_index=*/0u, /*attempt=*/0, session.get());
+  base::TimeDelta initial_timeout =
+      context.PlatformTransactionTimeout(session.get());
+
+  // Record failures and verify failure count increases.
+  context.RecordServerFailure(/*server_index=*/0u,
+                              DnsTransactionFactory::AttemptMode::kPlatform,
+                              ERR_FAILED, session.get());
+  EXPECT_EQ(context.platform_last_failure_count_for_testing(), 1);
+
+  // Record high RTTs to update histogram.
+  for (int i = 0; i < 50; ++i) {
+    context.RecordRtt(/*server_index=*/0u,
+                      DnsTransactionFactory::AttemptMode::kPlatform,
+                      base::Minutes(10), OK, session.get());
+  }
+
+  // Increased fallback period and timeout expected after recording high RTT.
+  base::TimeDelta updated_fallback = context.NextPlatformFallbackPeriod(
+      /*server_index=*/0u, /*attempt=*/0, session.get());
+  base::TimeDelta updated_timeout =
+      context.PlatformTransactionTimeout(session.get());
+
+  EXPECT_GT(updated_fallback, initial_fallback);
+  EXPECT_GT(updated_timeout, initial_timeout);
+
+  // Record success and verify failure count resets to 0 and
+  // current_connection_success becomes true.
+  context.RecordServerSuccess(/*server_index=*/0u,
+                              DnsTransactionFactory::AttemptMode::kPlatform,
+                              session.get());
+  EXPECT_EQ(context.platform_last_failure_count_for_testing(), 0);
+  EXPECT_TRUE(context.platform_current_connection_success_for_testing());
+
+  histogram_tester.ExpectTotalCount(
+      "Net.DNS.DnsTransaction.Insecure.Other.SuccessTime", 50);
+}
+
+TEST_F(ResolveContextTest, GetEchMode) {
+  // When url_request_context is null, returns kOpportunistic.
+  ResolveContext null_context(nullptr, false /* enable_caching */);
+  EXPECT_EQ(null_context.GetEchMode("example.com"), EchMode::kOpportunistic);
+
+  // When url_request_context has SSLConfigService, returns the configured
+  // EchMode.
+  auto test_ssl_config_service =
+      std::make_unique<TestSSLConfigService>(SSLContextConfig());
+  test_ssl_config_service->SetEchModeGetter(
+      std::make_unique<TestStaticEchModeGetter>(EchMode::kStrict,
+                                                "strict.example.com"));
+  auto builder = CreateTestURLRequestContextBuilder();
+  builder->set_ssl_config_service(std::move(test_ssl_config_service));
+  auto request_context = builder->Build();
+  ResolveContext resolve_context(request_context.get(),
+                                 false /* enable_caching */);
+
+  EXPECT_EQ(resolve_context.GetEchMode("strict.example.com"), EchMode::kStrict);
+
+  // When SSLConfigService is configured with EchMode::kDisabled.
+  auto test_ssl_config_service_disabled =
+      std::make_unique<TestSSLConfigService>(SSLContextConfig());
+  test_ssl_config_service_disabled->SetEchModeGetter(
+      std::make_unique<TestStaticEchModeGetter>(EchMode::kDisabled,
+                                                "disabled.example.com"));
+  auto builder_disabled = CreateTestURLRequestContextBuilder();
+  builder_disabled->set_ssl_config_service(
+      std::move(test_ssl_config_service_disabled));
+  auto request_context_disabled = builder_disabled->Build();
+  ResolveContext resolve_context_disabled(request_context_disabled.get(),
+                                          false /* enable_caching */);
+
+  EXPECT_EQ(resolve_context_disabled.GetEchMode("disabled.example.com"),
+            EchMode::kDisabled);
 }
 
 }  // namespace

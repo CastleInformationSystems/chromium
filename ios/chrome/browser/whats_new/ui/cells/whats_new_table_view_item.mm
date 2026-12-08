@@ -4,8 +4,6 @@
 
 #import "ios/chrome/browser/whats_new/ui/cells/whats_new_table_view_item.h"
 
-#import "base/check.h"
-#import "ios/chrome/browser/shared/ui/symbols/symbols.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
 #import "ios/chrome/common/ui/colors/semantic_color_names.h"
 #import "ios/chrome/common/ui/table_view/table_view_cells_constants.h"
@@ -44,9 +42,8 @@ const CGFloat trailingMargin = -24.0;
 
 #pragma mark TableViewItem
 
-- (void)configureCell:(WhatsNewTableViewCell*)cell
-           withStyler:(ChromeTableViewStyler*)styler {
-  [super configureCell:cell withStyler:styler];
+- (void)configureCell:(WhatsNewTableViewCell*)cell {
+  [super configureCell:cell];
 
   self.accessibilityTraits |= UIAccessibilityTraitButton;
 
@@ -126,7 +123,7 @@ const CGFloat trailingMargin = -24.0;
     _textLabel = [[UILabel alloc] init];
     _textLabel.translatesAutoresizingMaskIntoConstraints = NO;
     _textLabel.font =
-        CreateDynamicFont(UIFontTextStyleBody, UIFontWeightSemibold);
+        PreferredFontForTextStyle(UIFontTextStyleBody, UIFontWeightSemibold);
     _textLabel.adjustsFontForContentSizeCategory = YES;
     _textLabel.textColor = [UIColor colorNamed:kTextPrimaryColor];
     _textLabel.backgroundColor = UIColor.clearColor;
@@ -136,11 +133,11 @@ const CGFloat trailingMargin = -24.0;
     _detailTextLabel = [[UILabel alloc] init];
     _detailTextLabel.translatesAutoresizingMaskIntoConstraints = NO;
     _detailTextLabel.font =
-        CreateDynamicFont(UIFontTextStyleFootnote, UIFontWeightRegular);
+        PreferredFontForTextStyle(UIFontTextStyleFootnote, UIFontWeightRegular);
     _detailTextLabel.adjustsFontForContentSizeCategory = YES;
     _detailTextLabel.textColor = [UIColor colorNamed:kTextSecondaryColor];
     _detailTextLabel.backgroundColor = UIColor.clearColor;
-    _detailTextLabel.numberOfLines = 3;
+    _detailTextLabel.numberOfLines = 4;
 
     // Stack View containing two UILabels.
     _textStackView = [[UIStackView alloc]

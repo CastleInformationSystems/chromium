@@ -12,15 +12,15 @@
  * #css_wrapper_metadata_end */
 
 :host {
-    --cr-tooltip-icon-fill-color: var(--cr-fallback-color-on-surface-subtle);
+  --cr-tooltip-icon-fill-color: var(--cr-fallback-color-on-surface-subtle);
   --icon-button-color-active: var(--google-grey-700);
   --icon-button-color: var(--google-grey-600);
-  --icon-size: 48px;
-    --managed-tile-background-color: var(--cr-fallback-color-neutral-container);
+  --icon-size: var(--most-visited-icon-size, 48px);
+  --managed-tile-background-color: var(--cr-fallback-color-neutral-container);
   --tile-background-color: rgb(229, 231, 232);
   --tile-hover-color: rgba(var(--google-grey-900-rgb), .1);
-  --tile-size: 112px;
-  --title-height: 32px;
+  --tile-size: var(--most-visited-tile-size, 112px);
+  --title-height: var(--most-visited-title-height, 32px);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -35,11 +35,18 @@
   --tile-hover-color: rgba(255, 255, 255, .1);
 }
 
+:host([is-dark_]) .drag-pan-icon {
+  background-color: white;
+}
+
 #container {
-  --content-width: calc(var(--column-count) * var(--tile-size)
-    /* We add an extra pixel because rounding errors on different zooms can
-      * make the width shorter than it should be. */
-    + 1px);
+  --content-width: calc(
+      var(--column-count) * var(--tile-size) +
+      max(0, var(--column-count) - 1) * var(--most-visited-gap, 0px)
+      /* We add an extra pixel because rounding errors on different zooms can
+       * make the width shorter than it should be. */
+      + 1px);
+  column-gap: var(--most-visited-gap, 0);
   display: flex;
   flex-wrap: wrap;
   height: calc(var(--row-count) * var(--tile-size));
@@ -74,19 +81,19 @@
 }
 
 #addShortcutIcon {
-  -webkit-mask-image: url(chrome://resources/images/add.svg);
+  -webkit-mask-image: url(chrome://resources/images/add_old.svg);
   background-color:
       var(--add-shortcut-foreground-color, var(--google-grey-900));
 }
 
 #showMoreIcon {
-  -webkit-mask-image: url(chrome://resources/cr_components/most_visited/expand_content.svg);
+  -webkit-mask-image: url(chrome://resources/cr_components/most_visited/expand_content_old.svg);
   background-color:
       var(--add-shortcut-foreground-color, var(--google-grey-900));
 }
 
 #showLessIcon {
-  -webkit-mask-image: url(chrome://resources/cr_components/most_visited/collapse_content.svg);
+  -webkit-mask-image: url(chrome://resources/cr_components/most_visited/collapse_content_old.svg);
   background-color:
       var(--add-shortcut-foreground-color, var(--google-grey-900));
 }
@@ -96,13 +103,16 @@
   background-color: var(--google-grey-700);
 }
 
-@media (forced-colors: active) {
-  #addShortcutIcon,
-  #showMoreIcon,
-  #showLessIcon,
-  .query-tile-icon {
-    background-color: ButtonText;
-  }
+.sr-only {
+  border: 0;
+  clip: rect(0, 0, 0, 0);
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  padding: 0;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
 }
 
 :host([use-white-tile-icon_]) #addShortcutIcon,
@@ -119,6 +129,7 @@
 #addShortcut,
 #showMore,
 #showLess {
+  -webkit-app-region: no-drag;
   -webkit-tap-highlight-color: transparent;
   align-items: center;
   border-radius: 4px;
@@ -148,27 +159,22 @@
   width: 100%;
 }
 
-:host-context(.focus-outline-visible) .tile a:focus,
+:host-context(.focus-outline-visible):host(
+    :not([hide-title]):not([non-editable])) .tile a:focus,
+:host-context(.focus-outline-visible):host([hide-title])
+    .tile a:focus ~ .tile-icon,
+:host-context(.focus-outline-visible):host([non-editable])
+    .tile a:focus ~ .tile-icon,
 :host-context(.focus-outline-visible) #addShortcut:focus,
 :host-context(.focus-outline-visible) #showMore:focus,
 :host-context(.focus-outline-visible) #showLess:focus {
   box-shadow: var(--most-visited-focus-shadow);
 }
 
-@media (forced-colors: active) {
-  :host-context(.focus-outline-visible) .tile a:focus,
-  :host-context(.focus-outline-visible) #addShortcut:focus,
-  :host-context(.focus-outline-visible) #showMore:focus,
-  :host-context(.focus-outline-visible) #showLess:focus {
-    /* Use outline instead of box-shadow (which does not work) in Windows
-        HCM. */
-    outline: var(--cr-focus-outline-hcm);
-  }
-}
-
 #addShortcut,
 #showMore,
 #showLess {
+  --cr-hover-background-color: transparent;
   background-color: transparent;
   border: none;
   box-shadow: none;
@@ -184,6 +190,75 @@
   background-color: var(--tile-hover-color);
 }
 
+@media (forced-colors: active) {
+  #addShortcutIcon,
+  #showMoreIcon,
+  #showLessIcon,
+  :host([use-white-tile-icon_]) #addShortcutIcon,
+  :host([use-white-tile-icon_]) #showMoreIcon,
+  :host([use-white-tile-icon_]) #showLessIcon,
+  .query-tile-icon,
+  .drag-pan-icon {
+    background-color: ButtonText;
+  }
+
+  :host-context(.focus-outline-visible):host(
+      :not([hide-title]):not([non-editable])) .tile a:focus,
+  :host-context(.focus-outline-visible):host([hide-title])
+      .tile a:focus ~ .tile-icon,
+  :host-context(.focus-outline-visible):host([non-editable])
+      .tile a:focus ~ .tile-icon,
+  :host-context(.focus-outline-visible) #addShortcut:focus,
+  :host-context(.focus-outline-visible) #showMore:focus,
+  :host-context(.focus-outline-visible) #showLess:focus {
+    /* Use outline instead of box-shadow (which does not work) in Windows
+        HCM. */
+    outline: var(--cr-focus-outline-hcm);
+  }
+
+  :host(:not([reordering_])) .tile:hover,
+  :host(:not([reordering_])) #addShortcut:hover,
+  :host(:not([reordering_])) #showMore:hover,
+  :host(:not([reordering_])) #showLess:hover,
+  .force-hover {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+
+  .tile-icon {
+    background-color: Canvas;
+    border: 1px solid CanvasText;
+    box-sizing: border-box;
+  }
+
+  .tile-icon-container {
+    background-color: ButtonFace;
+    border-color: ButtonText;
+  }
+
+  #addShortcut:hover .tile-icon-container,
+  #showMore:hover .tile-icon-container,
+  #showLess:hover .tile-icon-container {
+    background-color: Highlight;
+    border-color: Highlight;
+  }
+
+  #addShortcut:hover #addShortcutIcon,
+  #showMore:hover #showMoreIcon,
+  #showLess:hover #showLessIcon {
+    background-color: HighlightText;
+  }
+
+  .tile-title {
+    color: CanvasText;
+  }
+
+  :host(:not([reordering_])) cr-icon-button:hover {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+}
+
 .tile-icon {
   align-items: center;
   background-color: var(--tile-background-color);
@@ -192,7 +267,7 @@
   flex-shrink: 0;
   height: var(--icon-size);
   justify-content: center;
-  margin-top: 16px;
+  margin-top: var(--most-visited-icon-margin-top, 16px);
   width: var(--icon-size);
 }
 
@@ -209,9 +284,9 @@
   flex-shrink: 0;
   height: 24px;
   justify-content: center;
-  left: 68px;
+  left: var(--most-visited-managed-icon-left, 68px);
   position: absolute;
-  top: 40px;
+  top: var(--most-visited-managed-icon-top, 40px);
   width: 24px;
 }
 
@@ -224,11 +299,12 @@ cr-policy-indicator {
   border-radius: calc(var(--title-height) / 2 + 2px);
   color: var(--most-visited-text-color);
   display: flex;
+  font-size: var(--most-visited-title-font-size, inherit);
   height: var(--title-height);
-  line-height: calc(var(--title-height) / 2);
-  margin-top: 6px;
+  line-height: var(--most-visited-title-line-height, calc(var(--title-height) / 2));
+  margin-top: var(--most-visited-title-margin-top, 6px);
+  max-width: calc(var(--tile-size) - 10px);
   padding: 2px 8px;
-  max-width: 102px;
 }
 
 .tile-title span {
@@ -256,10 +332,61 @@ cr-policy-indicator {
   direction: ltr;
 }
 
+:host([hide-title]) #container,
+:host([non-editable]) #container {
+  margin-bottom: 0;
+  padding: 0;
+  width: var(--content-width);
+}
+
+:host([hide-title]) .tile-title {
+  display: none;
+}
+
+:host([hide-title]) .tile,
+:host([hide-title]) #addShortcut,
+:host([hide-title]) #showMore,
+:host([hide-title]) #showLess {
+  justify-content: center;
+}
+
+:host([hide-title]) .tile-icon {
+  margin: 0;
+}
+
 .tile.dragging {
   background-color: var(--tile-hover-color);
   transition-property: none;
   z-index: 2;
+}
+
+.drag-pan-icon {
+  -webkit-mask-image: url(chrome://resources/cr_components/most_visited/drag_pan.svg);
+  -webkit-mask-position: center;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-size: 100%;
+  background-color: var(
+      --color-sys-on-surface-subtle,
+      var(--cr-fallback-color-on-surface-subtle));
+  height: 24px;
+  inset-inline-start: 0;
+  margin: 4px 2px;
+  opacity: 0;
+  position: absolute;
+  top: 0;
+  width: 24px;
+}
+
+:host-context(:not(.focus-outline-visible))
+    #container:not(:has(.force-hover))
+    .tile:hover
+    .drag-pan-icon,
+.force-hover .drag-pan-icon {
+  opacity: 1;
+}
+
+:host-context(.focus-outline-visible) .tile:focus-within .drag-pan-icon {
+  opacity: 1;
 }
 
 cr-icon-button {
@@ -316,3 +443,25 @@ cr-icon-button {
 cr-toast-manager {
   --cr-toast-white-space: normal;
 }
+
+:host-context([webui-rounded-icons]) #addShortcutIcon {
+  -webkit-mask-image: url(chrome://resources/images/add.svg);
+}
+
+:host-context([webui-rounded-icons]) #showMoreIcon {
+  -webkit-mask-image: url(chrome://resources/cr_components/most_visited/expand_content.svg);
+}
+
+:host-context([webui-rounded-icons]) #showLessIcon {
+  -webkit-mask-image: url(chrome://resources/cr_components/most_visited/collapse_content.svg);
+}
+
+<if expr="is_android">
+/* AL has a narrower minimum window width than desktop Chrome, so the
+ * "Add / Edit shortcut" dialog uses min() to cap at 380px while
+ * shrinking with 16px margins on each side for narrow viewports. */
+#dialog {
+  --cr-dialog-border-radius: 24px;
+  --cr-dialog-width: min(380px, calc(100vw - 32px));
+}
+</if>

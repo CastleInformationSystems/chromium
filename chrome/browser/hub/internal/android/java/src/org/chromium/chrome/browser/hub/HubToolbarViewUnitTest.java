@@ -7,16 +7,21 @@ package org.chromium.chrome.browser.hub;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyFloat;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import static org.chromium.chrome.browser.hub.HubColorMixer.COLOR_MIXER;
+import static org.chromium.chrome.browser.hub.HubToolbarProperties.APPLY_DELAY_FOR_SEARCH_BOX_ANIMATION;
+import static org.chromium.chrome.browser.hub.HubToolbarProperties.CLOSE_BUTTON_VISIBLE;
 import static org.chromium.chrome.browser.hub.HubToolbarProperties.HAIRLINE_VISIBILITY;
 import static org.chromium.chrome.browser.hub.HubToolbarProperties.HUB_SEARCH_ENABLED_STATE;
 import static org.chromium.chrome.browser.hub.HubToolbarProperties.IS_INCOGNITO;
@@ -25,6 +30,9 @@ import static org.chromium.chrome.browser.hub.HubToolbarProperties.MENU_BUTTON_V
 import static org.chromium.chrome.browser.hub.HubToolbarProperties.PANE_BUTTON_LOOKUP_CALLBACK;
 import static org.chromium.chrome.browser.hub.HubToolbarProperties.PANE_SWITCHER_BUTTON_DATA;
 import static org.chromium.chrome.browser.hub.HubToolbarProperties.PANE_SWITCHER_INDEX;
+import static org.chromium.chrome.browser.hub.HubToolbarProperties.SEARCH_BOX_TRANSITION_IS_INCOGNITO;
+import static org.chromium.chrome.browser.hub.HubToolbarProperties.SEARCH_BOX_TRANSITION_OFFSET;
+import static org.chromium.chrome.browser.hub.HubToolbarProperties.SEARCH_BOX_VISIBILITY_FRACTION;
 import static org.chromium.chrome.browser.hub.HubToolbarProperties.SEARCH_BOX_VISIBLE;
 import static org.chromium.chrome.browser.hub.HubToolbarProperties.SEARCH_LISTENER;
 import static org.chromium.chrome.browser.hub.HubToolbarProperties.SEARCH_LOUPE_VISIBLE;
@@ -34,9 +42,12 @@ import android.animation.AnimatorSet;
 import android.animation.ObjectAnimator;
 import android.app.Activity;
 import android.content.res.ColorStateList;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.view.LayoutInflater;
 import android.view.View;
+import android.view.View.MeasureSpec;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -44,11 +55,11 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 
 import androidx.core.content.ContextCompat;
-import androidx.test.ext.junit.rules.ActivityScenarioRule;
 
 import com.google.android.material.color.MaterialColors;
 import com.google.android.material.tabs.TabLayout;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -61,22 +72,24 @@ import org.mockito.junit.MockitoRule;
 import org.robolectric.ParameterizedRobolectricTestRunner;
 import org.robolectric.ParameterizedRobolectricTestRunner.Parameter;
 import org.robolectric.ParameterizedRobolectricTestRunner.Parameters;
+import org.robolectric.Robolectric;
+import org.robolectric.android.controller.ActivityController;
 
 import org.chromium.base.Callback;
 import org.chromium.base.DeviceInfo;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRule;
+import org.chromium.base.test.RobolectricUtil;
 import org.chromium.base.test.util.CallbackHelper;
-import org.chromium.base.test.util.Features.DisableFeatures;
-import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.chrome.R;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.hub.HubToolbarProperties.PaneButtonLookup;
 import org.chromium.chrome.browser.toolbar.menu_button.MenuButton;
+import org.chromium.chrome.browser.ui.actions.button.DelegateButtonData;
+import org.chromium.chrome.browser.ui.actions.button.DisplayButtonData;
+import org.chromium.chrome.browser.ui.actions.button.FullButtonData;
+import org.chromium.chrome.browser.ui.actions.button.ResourceButtonData;
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
-import org.chromium.components.omnibox.OmniboxFeatureList;
-import org.chromium.components.omnibox.OmniboxFeatures;
 import org.chromium.ui.base.TestActivity;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
@@ -89,6 +102,9 @@ import java.util.List;
 /** Unit tests for {@link HubPaneHostView}. */
 @RunWith(ParameterizedRobolectricTestRunner.class)
 public class HubToolbarViewUnitTest {
+    private static final int TOOLBAR_WIDTH_PX = 1000;
+    private static final int TOOLBAR_HEIGHT_PX = 200;
+
     // All the tests in this file will run twice, once for isXrDevice=true and once for
     // isXrDevice=false. Expect all the tests with the same results on XR devices too.
     // The setup ensures the correct environment is configured for each run.
@@ -102,19 +118,17 @@ public class HubToolbarViewUnitTest {
 
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
 
-    @Rule
-    public ActivityScenarioRule<TestActivity> mActivityScenarioRule =
-            new ActivityScenarioRule<>(TestActivity.class);
-
     @Rule public BaseRobolectricTestRule mBaseRule = new BaseRobolectricTestRule();
 
-    @Mock Runnable mOnButton;
+    private final CallbackHelper mOnButtonHelper = new CallbackHelper();
     @Mock Callback<PaneButtonLookup> mPaneButtonLookupCallback;
     @Mock private Pane mPane;
+    @Mock private Canvas mCanvas;
 
     @Captor ArgumentCaptor<PaneButtonLookup> mPaneButtonLookupCaptor;
 
     private SettableMonotonicObservableSupplier<Pane> mFocusedPaneSupplier;
+    private ActivityController<TestActivity> mActivityController;
     private Activity mActivity;
     private FrameLayout mToolbarContainer;
     private Button mActionButton;
@@ -132,7 +146,13 @@ public class HubToolbarViewUnitTest {
     public void setUp() throws Exception {
         DeviceInfo.setIsXrForTesting(mIsXrDevice);
 
-        mActivityScenarioRule.getScenario().onActivity(this::onActivity);
+        mActivityController = Robolectric.buildActivity(TestActivity.class).setup();
+        onActivity(mActivityController.get());
+    }
+
+    @After
+    public void tearDown() {
+        mActivityController.close();
     }
 
     private void onActivity(TestActivity activity) {
@@ -156,7 +176,10 @@ public class HubToolbarViewUnitTest {
         mColorMixer =
                 spy(
                         new HubColorMixerImpl(
-                                mActivity, ObservableSuppliers.alwaysTrue(), mFocusedPaneSupplier));
+                                mActivity,
+                                ObservableSuppliers.alwaysTrue(),
+                                mFocusedPaneSupplier,
+                                ObservableSuppliers.alwaysNull()));
         mPropertyModel =
                 new PropertyModel.Builder(HubToolbarProperties.ALL_KEYS)
                         .with(COLOR_MIXER, mColorMixer)
@@ -170,7 +193,6 @@ public class HubToolbarViewUnitTest {
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS + ":search_box_squish_animation/true")
     public void testGetHubSearchBoxTransitionAnimation_pinnedTabsEnabled_SquishAnimationEnabled() {
         HubToolbarView hubToolbarView = mToolbarContainer.findViewById(R.id.hub_toolbar);
         AnimatorSet animatorSet = hubToolbarView.getHubSearchBoxTransitionAnimation(true);
@@ -187,30 +209,13 @@ public class HubToolbarViewUnitTest {
         assertTrue(hasScaleY);
     }
 
-    @Test
-    @DisableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS)
-    public void testGetHubSearchBoxTransitionAnimation_pinnedTabsDisabled() {
-        HubToolbarView hubToolbarView = mToolbarContainer.findViewById(R.id.hub_toolbar);
-        AnimatorSet animatorSet = hubToolbarView.getHubSearchBoxTransitionAnimation(true);
-        ArrayList<Animator> animators = animatorSet.getChildAnimations();
-        assertEquals(2, animators.size());
-        boolean hasTranslateY = false;
-        for (Animator animator : animators) {
-            if (animator instanceof ObjectAnimator) {
-                ObjectAnimator objectAnimator = (ObjectAnimator) animator;
-                if (objectAnimator.getPropertyName().equals("translationY")) {
-                    hasTranslateY = true;
-                }
-            }
-        }
-        assertTrue(hasTranslateY);
-    }
-
     private FullButtonData makeTestButtonData() {
         DisplayButtonData displayButtonData =
                 new ResourceButtonData(
                         R.string.button_new_tab, R.string.button_new_tab, R.drawable.ic_add_24dp);
-        return new DelegateButtonData(displayButtonData, mOnButton);
+        return new DelegateButtonData.Builder(displayButtonData)
+                .setOnPress(view -> mOnButtonHelper.notifyCalled())
+                .build();
     }
 
     @Test
@@ -232,22 +237,48 @@ public class HubToolbarViewUnitTest {
         FullButtonData fullButtonData = makeTestButtonData();
         mPropertyModel.set(
                 PANE_SWITCHER_BUTTON_DATA, Arrays.asList(fullButtonData, fullButtonData));
-        verifyNoInteractions(mOnButton);
+        assertEquals(0, mOnButtonHelper.getCallCount());
 
         mPropertyModel.set(PANE_SWITCHER_INDEX, 1);
-        verifyNoInteractions(mOnButton);
+        assertEquals(0, mOnButtonHelper.getCallCount());
 
         mPaneSwitcher.getTabAt(1).select();
-        verifyNoInteractions(mOnButton);
+        assertEquals(0, mOnButtonHelper.getCallCount());
 
         mPaneSwitcher.getTabAt(0).select();
-        verify(mOnButton).run();
+        assertEquals(1, mOnButtonHelper.getCallCount());
 
         mPaneSwitcher.getTabAt(0).select();
-        verify(mOnButton).run();
+        assertEquals(1, mOnButtonHelper.getCallCount());
 
         mPaneSwitcher.getTabAt(1).select();
-        verify(mOnButton, times(2)).run();
+        assertEquals(2, mOnButtonHelper.getCallCount());
+    }
+
+    @Test
+    public void testPaneSwitcherScrollPosition() {
+        HubToolbarView hubToolbarView = mToolbarContainer.findViewById(R.id.hub_toolbar);
+        // Verify setPaneSwitcherScrollPosition executes cleanly without crash.
+        hubToolbarView.setPaneSwitcherScrollPosition(0, 0.5f);
+    }
+
+    @Test
+    public void testPaneSwitcherBlockTabSelectionCallback() {
+        FullButtonData fullButtonData = makeTestButtonData();
+        mPropertyModel.set(
+                PANE_SWITCHER_BUTTON_DATA, Arrays.asList(fullButtonData, fullButtonData));
+        HubToolbarView hubToolbarView = mToolbarContainer.findViewById(R.id.hub_toolbar);
+
+        // When tab selection callback is blocked, tab.select() on an unselected tab should not
+        // trigger onPress.
+        hubToolbarView.setBlockTabSelectionCallback(true);
+        mPaneSwitcher.getTabAt(0).select();
+        assertEquals(0, mOnButtonHelper.getCallCount());
+
+        // When unblocked, selecting tab triggers onPress normally.
+        hubToolbarView.setBlockTabSelectionCallback(false);
+        mPaneSwitcher.getTabAt(1).select();
+        assertEquals(1, mOnButtonHelper.getCallCount());
     }
 
     @Test
@@ -296,7 +327,10 @@ public class HubToolbarViewUnitTest {
                         R.string.button_new_incognito_tab,
                         R.string.button_new_incognito_tab,
                         R.drawable.ic_incognito);
-        FullButtonData newButtonData1 = new DelegateButtonData(newDisplayButtonData, mOnButton);
+        FullButtonData newButtonData1 =
+                new DelegateButtonData.Builder(newDisplayButtonData)
+                        .setOnPress(view -> mOnButtonHelper.notifyCalled())
+                        .build();
         FullButtonData newButtonData2 = makeTestButtonData();
         List<FullButtonData> updatedButtonData = Arrays.asList(newButtonData1, newButtonData2);
 
@@ -327,25 +361,29 @@ public class HubToolbarViewUnitTest {
     }
 
     @Test
-    @DisableFeatures(OmniboxFeatureList.ANDROID_HUB_SEARCH_TAB_GROUPS)
-    public void testMenuButtonContainerVisibility() {
-        mPropertyModel.set(MENU_BUTTON_VISIBLE, false);
-        assertEquals(View.INVISIBLE, mMenuButtonContainer.getVisibility());
-
-        mPropertyModel.set(MENU_BUTTON_VISIBLE, true);
-        assertEquals(View.VISIBLE, mMenuButtonContainer.getVisibility());
-    }
-
-    @Test
-    @EnableFeatures({
-        OmniboxFeatureList.ANDROID_HUB_SEARCH_TAB_GROUPS + ":enable_hub_search_tab_groups_pane/true"
-    })
     public void testMenuButtonWrapperVisibility() {
         mPropertyModel.set(MENU_BUTTON_VISIBLE, false);
-        assertEquals(View.INVISIBLE, mMenuButtonWrapper.getVisibility());
+        assertEquals(View.GONE, mMenuButtonWrapper.getVisibility());
 
         mPropertyModel.set(MENU_BUTTON_VISIBLE, true);
         assertEquals(View.VISIBLE, mMenuButtonWrapper.getVisibility());
+    }
+
+    @Test
+    public void testCloseButtonVisibility() {
+        View closeButton = mToolbarContainer.findViewById(R.id.toolbar_close_button);
+        if (mIsXrDevice) {
+            assertNull(closeButton);
+            return;
+        }
+
+        assertEquals(View.GONE, closeButton.getVisibility());
+
+        mPropertyModel.set(CLOSE_BUTTON_VISIBLE, true);
+        assertEquals(View.VISIBLE, closeButton.getVisibility());
+
+        mPropertyModel.set(CLOSE_BUTTON_VISIBLE, false);
+        assertEquals(View.GONE, closeButton.getVisibility());
     }
 
     @Test
@@ -402,7 +440,6 @@ public class HubToolbarViewUnitTest {
     }
 
     @Test
-    @DisableFeatures({OmniboxFeatureList.ANDROID_HUB_SEARCH_TAB_GROUPS})
     public void testUpdateIncognitoElements() {
         mPropertyModel.set(IS_INCOGNITO, true);
         assertEquals(
@@ -414,25 +451,18 @@ public class HubToolbarViewUnitTest {
     }
 
     @Test
-    @EnableFeatures({OmniboxFeatureList.ANDROID_HUB_SEARCH_TAB_GROUPS})
-    public void testUpdateIncognitoElementsWithTabGroups() {
-        OmniboxFeatures.sAndroidHubSearchEnableTabGroupStrings.setForTesting(true);
-
+    public void testUpdateIncognitoElements_delayedHintUsesLatestState() {
+        mPropertyModel.set(APPLY_DELAY_FOR_SEARCH_BOX_ANIMATION, true);
         mPropertyModel.set(IS_INCOGNITO, true);
-        assertEquals(
-                mActivity.getString(R.string.hub_search_empty_hint_incognito),
-                mSearchBoxText.getHint());
-
+        mPropertyModel.set(APPLY_DELAY_FOR_SEARCH_BOX_ANIMATION, false);
         mPropertyModel.set(IS_INCOGNITO, false);
-        assertEquals(
-                mActivity.getString(R.string.hub_search_empty_hint_with_tab_groups),
-                mSearchBoxText.getHint());
+
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
+
+        assertEquals(mActivity.getString(R.string.hub_search_empty_hint), mSearchBoxText.getHint());
     }
 
     @Test
-    @DisableFeatures({
-        ChromeFeatureList.GRID_TAB_SWITCHER_SURFACE_COLOR_UPDATE,
-    })
     public void testUpdateSearchBoxColorScheme() {
         forceSetColorScheme(HubColorScheme.INCOGNITO);
         assertEquals(
@@ -453,6 +483,23 @@ public class HubToolbarViewUnitTest {
         assertEquals(
                 ColorStateList.valueOf(SemanticColorUtils.getColorSurfaceContainerHigh(mActivity)),
                 backgroundDrawable.getColor());
+    }
+
+    @Test
+    public void testUpdateCloseButtonColorScheme() {
+        if (mIsXrDevice) return;
+
+        ImageView closeButton = mToolbarContainer.findViewById(R.id.toolbar_close_button);
+
+        forceSetColorScheme(HubColorScheme.INCOGNITO);
+        assertEquals(
+                ColorStateList.valueOf(mActivity.getColor(R.color.default_icon_color_light)),
+                closeButton.getImageTintList());
+
+        forceSetColorScheme(HubColorScheme.DEFAULT);
+        assertEquals(
+                ColorStateList.valueOf(SemanticColorUtils.getDefaultIconColor(mActivity)),
+                closeButton.getImageTintList());
     }
 
     @Test
@@ -477,19 +524,6 @@ public class HubToolbarViewUnitTest {
     }
 
     @Test
-    @DisableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS)
-    public void testSearchBoxVisibilityFraction_Slide() {
-        HubToolbarView hubToolbarView = mToolbarContainer.findViewById(R.id.hub_toolbar);
-        mPropertyModel.set(MANUAL_SEARCH_BOX_ANIMATION, true);
-        hubToolbarView.setSearchBoxVisibilityFraction(0.5f);
-
-        assertEquals(0.5f, mSearchBox.getAlpha(), 0.01f);
-        assertTrue(mSearchBox.getTranslationY() < 0);
-        assertEquals(1.0f, mSearchBox.getScaleY(), 0.01f);
-    }
-
-    @Test
-    @EnableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS + ":search_box_squish_animation/true")
     public void testSearchBoxVisibilityFraction_Squish() {
         HubToolbarView hubToolbarView = mToolbarContainer.findViewById(R.id.hub_toolbar);
         mPropertyModel.set(MANUAL_SEARCH_BOX_ANIMATION, true);
@@ -509,6 +543,257 @@ public class HubToolbarViewUnitTest {
 
         mPropertyModel.set(SEARCH_BOX_VISIBLE, false);
         assertEquals(View.GONE, mSearchBox.getVisibility());
+    }
+
+    @Test
+    public void testSearchBoxTransitionOffset_movesSearchBoxWithPane() {
+        layoutToolbar();
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, -0.25f);
+
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, -0.5f);
+
+        assertEquals(-0.5f * TOOLBAR_WIDTH_PX, mSearchBox.getTranslationX(), 0.01f);
+    }
+
+    @Test
+    public void testSearchBoxTransitionOffset_movesHairlineWithSearchBox() {
+        layoutToolbar();
+
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, -0.25f);
+
+        assertEquals(-0.25f * TOOLBAR_WIDTH_PX, mHairline.getTranslationX(), 0.01f);
+    }
+
+    @Test
+    public void testSearchBoxTransitionOffset_showsHiddenSearchBox() {
+        layoutToolbar();
+
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, 0.75f);
+
+        assertEquals(View.VISIBLE, mSearchBox.getVisibility());
+        assertEquals(0.75f * TOOLBAR_WIDTH_PX, mSearchBox.getTranslationX(), 0.01f);
+    }
+
+    @Test
+    public void testSearchBoxTransitionIsIncognito_overridesPaneHint() {
+        mPropertyModel.set(IS_INCOGNITO, false);
+
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_IS_INCOGNITO, true);
+
+        assertEquals(
+                mActivity.getString(R.string.hub_search_empty_hint_incognito),
+                mSearchBoxText.getHint());
+    }
+
+    @Test
+    public void testSearchBoxTransitionIsIncognito_winsOverPaneChange() {
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_IS_INCOGNITO, false);
+
+        mPropertyModel.set(IS_INCOGNITO, true);
+
+        assertEquals(mActivity.getString(R.string.hub_search_empty_hint), mSearchBoxText.getHint());
+    }
+
+    @Test
+    public void testSearchBoxTransitionIsIncognito_cleared_restoresPaneHint() {
+        mPropertyModel.set(IS_INCOGNITO, true);
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_IS_INCOGNITO, false);
+
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_IS_INCOGNITO, null);
+
+        assertEquals(
+                mActivity.getString(R.string.hub_search_empty_hint_incognito),
+                mSearchBoxText.getHint());
+    }
+
+    @Test
+    public void testSearchBoxTransition_defersVisibilityChange() {
+        mPropertyModel.set(SEARCH_BOX_VISIBLE, true);
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, -1.0f);
+
+        mPropertyModel.set(SEARCH_BOX_VISIBLE, false);
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        assertEquals(View.VISIBLE, mSearchBox.getVisibility());
+        assertEquals(1.0f, mSearchBox.getScaleY(), 0.01f);
+    }
+
+    @Test
+    public void testSearchBoxTransition_start_endsRunningHideAnimation() {
+        mPropertyModel.set(SEARCH_BOX_VISIBLE, true);
+        mPropertyModel.set(SEARCH_BOX_VISIBLE, false);
+
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, 0.5f);
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        assertEquals(View.VISIBLE, mSearchBox.getVisibility());
+        assertEquals(1.0f, mSearchBox.getScaleY(), 0.01f);
+    }
+
+    @Test
+    public void testSearchBoxTransition_defersVisibilityFraction() {
+        mPropertyModel.set(MANUAL_SEARCH_BOX_ANIMATION, true);
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, 0.5f);
+
+        mPropertyModel.set(SEARCH_BOX_VISIBILITY_FRACTION, 0.3f);
+
+        assertEquals(1.0f, mSearchBox.getScaleY(), 0.01f);
+    }
+
+    @Test
+    public void testSearchBoxTransition_finish_appliesDeferredVisibility() {
+        layoutToolbar();
+        mPropertyModel.set(SEARCH_BOX_VISIBLE, true);
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, -1.0f);
+        mPropertyModel.set(SEARCH_BOX_VISIBLE, false);
+
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, null);
+
+        assertEquals(View.GONE, mSearchBox.getVisibility());
+        assertEquals(0.0f, mSearchBox.getTranslationX(), 0.01f);
+    }
+
+    @Test
+    public void testSearchBoxTransition_finish_keepsVisibleSearchBoxOpen() {
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, -0.5f);
+        mPropertyModel.set(SEARCH_BOX_VISIBLE, true);
+
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, null);
+
+        assertEquals(View.VISIBLE, mSearchBox.getVisibility());
+        assertEquals(1.0f, mSearchBox.getScaleY(), 0.01f);
+    }
+
+    @Test
+    public void testSearchBoxTransition_finish_resetsHairline() {
+        layoutToolbar();
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, -0.25f);
+
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, null);
+
+        assertEquals(0.0f, mHairline.getTranslationX(), 0.01f);
+    }
+
+    @Test
+    public void testSearchBoxTransition_snapsCollapsedSearchBoxOpen() {
+        mPropertyModel.set(MANUAL_SEARCH_BOX_ANIMATION, true);
+        mPropertyModel.set(SEARCH_BOX_VISIBILITY_FRACTION, 0.3f);
+
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, 0.0f);
+
+        assertEquals(
+                mActivity.getResources().getDimensionPixelSize(R.dimen.hub_search_box_height),
+                mSearchBox.getLayoutParams().height);
+        assertEquals(1.0f, mSearchBox.getScaleY(), 0.01f);
+        assertEquals(1.0f, mSearchBox.getAlpha(), 0.01f);
+    }
+
+    @Test
+    public void testSearchBoxTransition_start_keepsDisabledAlpha() {
+        mPropertyModel.set(HUB_SEARCH_ENABLED_STATE, false);
+        float disabledAlpha = mSearchBox.getAlpha();
+        mPropertyModel.set(MANUAL_SEARCH_BOX_ANIMATION, true);
+        mPropertyModel.set(SEARCH_BOX_VISIBILITY_FRACTION, 0.3f);
+
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, 0.0f);
+
+        assertNotEquals(1.0f, disabledAlpha, 0.01f);
+        assertEquals(disabledAlpha, mSearchBox.getAlpha(), 0.01f);
+    }
+
+    @Test
+    public void testSearchBoxTransition_finish_restoresCollapsedFraction() {
+        mPropertyModel.set(MANUAL_SEARCH_BOX_ANIMATION, true);
+        mPropertyModel.set(SEARCH_BOX_VISIBLE, true);
+        mPropertyModel.set(SEARCH_BOX_VISIBILITY_FRACTION, 0.3f);
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, 0.0f);
+
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, null);
+
+        assertEquals(0.3f, mSearchBox.getScaleY(), 0.01f);
+    }
+
+    @Test
+    public void testSearchBoxTransition_finish_appliesDeferredFraction() {
+        mPropertyModel.set(MANUAL_SEARCH_BOX_ANIMATION, true);
+        mPropertyModel.set(SEARCH_BOX_VISIBLE, true);
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, 0.5f);
+        mPropertyModel.set(SEARCH_BOX_VISIBILITY_FRACTION, 0.3f);
+
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, null);
+
+        assertEquals(0.3f, mSearchBox.getScaleY(), 0.01f);
+    }
+
+    @Test
+    public void testSearchBoxTransition_finish_keepsDisabledAlpha() {
+        mPropertyModel.set(HUB_SEARCH_ENABLED_STATE, false);
+        float disabledAlpha = mSearchBox.getAlpha();
+        mPropertyModel.set(MANUAL_SEARCH_BOX_ANIMATION, true);
+        mPropertyModel.set(SEARCH_BOX_VISIBLE, true);
+        mPropertyModel.set(SEARCH_BOX_VISIBILITY_FRACTION, 1.0f);
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, 0.5f);
+
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, null);
+
+        assertEquals(disabledAlpha, mSearchBox.getAlpha(), 0.01f);
+    }
+
+    @Test
+    public void testSearchBoxTransition_finish_collapsesHiddenSearchBox() {
+        // Pinned tabs collapsed and hid the search box, then ended their animation.
+        mPropertyModel.set(MANUAL_SEARCH_BOX_ANIMATION, true);
+        mPropertyModel.set(SEARCH_BOX_VISIBILITY_FRACTION, 0.2f);
+        mPropertyModel.set(MANUAL_SEARCH_BOX_ANIMATION, false);
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, 0.75f);
+
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, null);
+
+        assertEquals(0.2f, mSearchBox.getScaleY(), 0.01f);
+        assertEquals(0.2f, mSearchBox.getAlpha(), 0.01f);
+    }
+
+    @Test
+    public void testSearchBoxTransition_paintsSearchRowBehindOwningPaneOnly() {
+        layoutToolbar();
+        int searchRowTop =
+                mToolbarContainer.findViewById(R.id.toolbar_action_container).getBottom();
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, 0.75f);
+
+        drawToolbarBackground();
+
+        verify(mCanvas).clipRect(0, 0, TOOLBAR_WIDTH_PX, searchRowTop);
+        verify(mCanvas)
+                .clipRect(
+                        0.75f * TOOLBAR_WIDTH_PX,
+                        (float) searchRowTop,
+                        1.75f * TOOLBAR_WIDTH_PX,
+                        (float) TOOLBAR_HEIGHT_PX);
+    }
+
+    @Test
+    public void testSearchBoxTransition_finish_paintsWholeBackground() {
+        layoutToolbar();
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, 0.75f);
+
+        mPropertyModel.set(SEARCH_BOX_TRANSITION_OFFSET, null);
+        drawToolbarBackground();
+
+        verify(mCanvas, never()).clipRect(anyInt(), anyInt(), anyInt(), anyInt());
+        verify(mCanvas, never()).clipRect(anyFloat(), anyFloat(), anyFloat(), anyFloat());
+    }
+
+    private void drawToolbarBackground() {
+        Drawable background = mToolbarContainer.findViewById(R.id.hub_toolbar).getBackground();
+        background.setBounds(0, 0, TOOLBAR_WIDTH_PX, TOOLBAR_HEIGHT_PX);
+        background.draw(mCanvas);
+    }
+
+    private void layoutToolbar() {
+        mToolbarContainer.measure(
+                MeasureSpec.makeMeasureSpec(TOOLBAR_WIDTH_PX, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(TOOLBAR_HEIGHT_PX, MeasureSpec.EXACTLY));
+        mToolbarContainer.layout(0, 0, TOOLBAR_WIDTH_PX, TOOLBAR_HEIGHT_PX);
     }
 
     /**

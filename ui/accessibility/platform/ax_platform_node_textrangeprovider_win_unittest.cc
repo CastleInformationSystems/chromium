@@ -2,18 +2,13 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "ui/accessibility/platform/ax_platform_node_textrangeprovider_win.h"
 
 #include <memory>
 #include <utility>
 
+#include "base/compiler_specific.h"
 #include "base/test/scoped_feature_list.h"
-#include "base/win/atl.h"
 #include "base/win/scoped_bstr.h"
 #include "base/win/scoped_safearray.h"
 #include "base/win/scoped_variant.h"
@@ -21,7 +16,6 @@
 #include "ui/accessibility/ax_selection.h"
 #include "ui/accessibility/platform/ax_fragment_root_win.h"
 #include "ui/accessibility/platform/ax_platform_node_win_unittest.h"
-#include "ui/accessibility/platform/sequence_affine_com_object_root_win.h"
 
 #include <UIAutomationClient.h>
 #include <UIAutomationCoreApi.h>
@@ -62,54 +56,54 @@ namespace ui {
     EXPECT_STREQ(expectedVariant.ptr()->bstrVal, actual.ptr()->bstrVal); \
   }
 
-#define EXPECT_UIA_ELEMENT_ARRAY_BSTR_EQ(array, element_test_property_id,     \
-                                         expected_property_values)            \
-  {                                                                           \
-    ASSERT_EQ(1u, SafeArrayGetDim(array));                                    \
-    LONG array_lower_bound;                                                   \
-    ASSERT_HRESULT_SUCCEEDED(                                                 \
-        SafeArrayGetLBound(array, 1, &array_lower_bound));                    \
-    LONG array_upper_bound;                                                   \
-    ASSERT_HRESULT_SUCCEEDED(                                                 \
-        SafeArrayGetUBound(array, 1, &array_upper_bound));                    \
-    IUnknown** array_data;                                                    \
-    ASSERT_HRESULT_SUCCEEDED(                                                 \
-        ::SafeArrayAccessData(array, reinterpret_cast<void**>(&array_data))); \
-    size_t count = array_upper_bound - array_lower_bound + 1;                 \
-    ASSERT_EQ(expected_property_values.size(), count);                        \
-    for (size_t i = 0; i < count; ++i) {                                      \
-      ComPtr<IRawElementProviderSimple> element;                              \
-      ASSERT_HRESULT_SUCCEEDED(                                               \
-          array_data[i]->QueryInterface(IID_PPV_ARGS(&element)));             \
-      EXPECT_UIA_GETPROPERTYVALUE_EQ(element, element_test_property_id,       \
-                                     expected_property_values[i].c_str());    \
-    }                                                                         \
-    ASSERT_HRESULT_SUCCEEDED(::SafeArrayUnaccessData(array));                 \
+#define EXPECT_UIA_ELEMENT_ARRAY_BSTR_EQ(array, element_test_property_id,      \
+                                         expected_property_values)             \
+  {                                                                            \
+    ASSERT_EQ(1u, SafeArrayGetDim(array));                                     \
+    LONG array_lower_bound;                                                    \
+    ASSERT_HRESULT_SUCCEEDED(                                                  \
+        SafeArrayGetLBound(array, 1, &array_lower_bound));                     \
+    LONG array_upper_bound;                                                    \
+    ASSERT_HRESULT_SUCCEEDED(                                                  \
+        SafeArrayGetUBound(array, 1, &array_upper_bound));                     \
+    IUnknown** array_data;                                                     \
+    ASSERT_HRESULT_SUCCEEDED(                                                  \
+        ::SafeArrayAccessData(array, reinterpret_cast<void**>(&array_data)));  \
+    size_t count = array_upper_bound - array_lower_bound + 1;                  \
+    ASSERT_EQ(expected_property_values.size(), count);                         \
+    for (size_t i = 0; i < count; ++i) {                                       \
+      ComPtr<IRawElementProviderSimple> element;                               \
+      ASSERT_HRESULT_SUCCEEDED(                                                \
+          UNSAFE_TODO(array_data[i])->QueryInterface(IID_PPV_ARGS(&element))); \
+      EXPECT_UIA_GETPROPERTYVALUE_EQ(element, element_test_property_id,        \
+                                     expected_property_values[i].c_str());     \
+    }                                                                          \
+    ASSERT_HRESULT_SUCCEEDED(::SafeArrayUnaccessData(array));                  \
   }
 
-#define EXPECT_UIA_SAFEARRAY_EQ(safearray, expected_property_values)   \
-  {                                                                    \
-    using T = typename decltype(expected_property_values)::value_type; \
-    EXPECT_EQ(sizeof(T), ::SafeArrayGetElemsize(safearray));           \
-    EXPECT_EQ(1u, SafeArrayGetDim(safearray));                         \
-    LONG array_lower_bound;                                            \
-    EXPECT_HRESULT_SUCCEEDED(                                          \
-        SafeArrayGetLBound(safearray, 1, &array_lower_bound));         \
-    LONG array_upper_bound;                                            \
-    EXPECT_HRESULT_SUCCEEDED(                                          \
-        SafeArrayGetUBound(safearray, 1, &array_upper_bound));         \
-    const size_t count = array_upper_bound - array_lower_bound + 1;    \
-    EXPECT_EQ(expected_property_values.size(), count);                 \
-    if (sizeof(T) == ::SafeArrayGetElemsize(safearray) &&              \
-        count == expected_property_values.size()) {                    \
-      T* array_data;                                                   \
-      EXPECT_HRESULT_SUCCEEDED(::SafeArrayAccessData(                  \
-          safearray, reinterpret_cast<void**>(&array_data)));          \
-      for (size_t i = 0; i < count; ++i) {                             \
-        EXPECT_EQ(array_data[i], expected_property_values[i]);         \
-      }                                                                \
-      EXPECT_HRESULT_SUCCEEDED(::SafeArrayUnaccessData(safearray));    \
-    }                                                                  \
+#define EXPECT_UIA_SAFEARRAY_EQ(safearray, expected_property_values)        \
+  {                                                                         \
+    using T = typename decltype(expected_property_values)::value_type;      \
+    EXPECT_EQ(sizeof(T), ::SafeArrayGetElemsize(safearray));                \
+    EXPECT_EQ(1u, SafeArrayGetDim(safearray));                              \
+    LONG array_lower_bound;                                                 \
+    EXPECT_HRESULT_SUCCEEDED(                                               \
+        SafeArrayGetLBound(safearray, 1, &array_lower_bound));              \
+    LONG array_upper_bound;                                                 \
+    EXPECT_HRESULT_SUCCEEDED(                                               \
+        SafeArrayGetUBound(safearray, 1, &array_upper_bound));              \
+    const size_t count = array_upper_bound - array_lower_bound + 1;         \
+    EXPECT_EQ(expected_property_values.size(), count);                      \
+    if (sizeof(T) == ::SafeArrayGetElemsize(safearray) &&                   \
+        count == expected_property_values.size()) {                         \
+      T* array_data;                                                        \
+      EXPECT_HRESULT_SUCCEEDED(::SafeArrayAccessData(                       \
+          safearray, reinterpret_cast<void**>(&array_data)));               \
+      for (size_t i = 0; i < count; ++i) {                                  \
+        EXPECT_EQ(UNSAFE_TODO(array_data[i]), expected_property_values[i]); \
+      }                                                                     \
+      EXPECT_HRESULT_SUCCEEDED(::SafeArrayUnaccessData(safearray));         \
+    }                                                                       \
   }
 
 #define EXPECT_UIA_TEXTATTRIBUTE_EQ(provider, attribute, variant)          \
@@ -152,21 +146,22 @@ namespace ui {
     EXPECT_STREQ(expected_content, provider_content.Get()); \
   }
 
-#define EXPECT_UIA_FIND_TEXT(text_range_provider, search_term, ignore_case,  \
-                             owner)                                          \
-  {                                                                          \
-    base::win::ScopedBstr find_string(search_term);                          \
-    ComPtr<ITextRangeProvider> text_range_provider_found;                    \
-    EXPECT_HRESULT_SUCCEEDED(text_range_provider->FindText(                  \
-        find_string.Get(), false, ignore_case, &text_range_provider_found)); \
-    SetOwner(owner, text_range_provider_found.Get());                        \
-    base::win::ScopedBstr found_content;                                     \
-    EXPECT_HRESULT_SUCCEEDED(                                                \
-        text_range_provider_found->GetText(-1, found_content.Receive()));    \
-    if (ignore_case)                                                         \
-      EXPECT_EQ(0, _wcsicmp(found_content.Get(), find_string.Get()));        \
-    else                                                                     \
-      EXPECT_EQ(0, wcscmp(found_content.Get(), find_string.Get()));          \
+#define EXPECT_UIA_FIND_TEXT(text_range_provider, search_term, ignore_case,   \
+                             owner)                                           \
+  {                                                                           \
+    base::win::ScopedBstr find_string(search_term);                           \
+    ComPtr<ITextRangeProvider> text_range_provider_found;                     \
+    EXPECT_HRESULT_SUCCEEDED(text_range_provider->FindText(                   \
+        find_string.Get(), false, ignore_case, &text_range_provider_found));  \
+    SetOwner(owner, text_range_provider_found.Get());                         \
+    base::win::ScopedBstr found_content;                                      \
+    EXPECT_HRESULT_SUCCEEDED(                                                 \
+        text_range_provider_found->GetText(-1, found_content.Receive()));     \
+    if (ignore_case)                                                          \
+      EXPECT_EQ(0, _wcsicmp(found_content.Get(), find_string.Get()));         \
+    else                                                                      \
+      EXPECT_EQ(0,                                                            \
+                UNSAFE_TODO(wcscmp(found_content.Get(), find_string.Get()))); \
   }
 
 #define EXPECT_UIA_FIND_TEXT_NO_MATCH(text_range_provider, search_term,      \
@@ -213,51 +208,43 @@ namespace ui {
 
 class AXPlatformNodeTextRangeProviderTest : public AXPlatformNodeWinTest {
  public:
+  static AXPlatformNodeTextRangeProviderWin* AsRangeProvider(
+      ITextRangeProvider* provider) {
+    return static_cast<AXPlatformNodeTextRangeProviderWin*>(provider);
+  }
+
   const AXNodePosition::AXPositionInstance& GetStart(
-      const AXPlatformNodeTextRangeProviderWin* text_range) {
-    return text_range->start();
+      ITextRangeProvider* text_range) {
+    return AsRangeProvider(text_range)->start();
   }
 
   const AXNodePosition::AXPositionInstance& GetEnd(
-      const AXPlatformNodeTextRangeProviderWin* text_range) {
-    return text_range->end();
+      ITextRangeProvider* text_range) {
+    return AsRangeProvider(text_range)->end();
   }
 
-  AXPlatformNodeWin* GetOwner(
-      const AXPlatformNodeTextRangeProviderWin* text_range) {
-    return text_range->GetOwner();
+  AXPlatformNodeWin* GetOwner(ITextRangeProvider* text_range) {
+    return AsRangeProvider(text_range)->GetOwner();
   }
 
   void CopyOwnerToClone(ITextRangeProvider* source_range,
                         ITextRangeProvider* destination_range) {
-    ComPtr<ITextRangeProvider> source_provider = source_range;
-    ComPtr<ITextRangeProvider> destination_provider = destination_range;
-
-    ComPtr<AXPlatformNodeTextRangeProviderWin> source_provider_internal;
-    ComPtr<AXPlatformNodeTextRangeProviderWin> destination_provider_internal;
-
-    source_provider->QueryInterface(IID_PPV_ARGS(&source_provider_internal));
-    destination_provider->QueryInterface(
-        IID_PPV_ARGS(&destination_provider_internal));
-    destination_provider_internal->SetOwnerForTesting(
-        source_provider_internal->GetOwner());
+    AsRangeProvider(destination_range)
+        ->SetOwnerForTesting(AsRangeProvider(source_range)->GetOwner());
   }
 
   void SetOwner(AXPlatformNodeWin* owner,
                 ITextRangeProvider* destination_range) {
-    ComPtr<AXPlatformNodeTextRangeProviderWin> destination_provider_internal;
-
-    destination_range->QueryInterface(
-        IID_PPV_ARGS(&destination_provider_internal));
-    destination_provider_internal->SetOwnerForTesting(owner);
+    AsRangeProvider(destination_range)->SetOwnerForTesting(owner);
   }
 
-  void NormalizeTextRange(AXPlatformNodeTextRangeProviderWin* text_range,
+  void NormalizeTextRange(ITextRangeProvider* text_range,
                           AXNodePosition::AXPositionInstance& start,
                           AXNodePosition::AXPositionInstance& end) {
+    auto* provider = AsRangeProvider(text_range);
     DCHECK_EQ(*GetStart(text_range), *start);
     DCHECK_EQ(*GetEnd(text_range), *end);
-    text_range->NormalizeTextRange(start, end);
+    provider->NormalizeTextRange(start, end);
   }
 
   void GetTextRangeProviderFromTextNode(
@@ -276,17 +263,14 @@ class AXPlatformNodeTextRangeProviderTest : public AXPlatformNodeWinTest {
         text_provider->get_DocumentRange(&text_range_provider));
     ASSERT_NE(nullptr, text_range_provider.Get());
 
-    ComPtr<AXPlatformNodeTextRangeProviderWin> text_range_provider_interal;
-    EXPECT_HRESULT_SUCCEEDED(text_range_provider->QueryInterface(
-        IID_PPV_ARGS(&text_range_provider_interal)));
     AXPlatformNode* ax_platform_node = AXPlatformNodeFromNode(text_node);
     ASSERT_NE(ax_platform_node, nullptr);
-    text_range_provider_interal->SetOwnerForTesting(
-        static_cast<AXPlatformNodeWin*>(ax_platform_node));
+    AsRangeProvider(text_range_provider.Get())
+        ->SetOwnerForTesting(static_cast<AXPlatformNodeWin*>(ax_platform_node));
   }
 
   void CreateTextRangeProviderWin(
-      ComPtr<AXPlatformNodeTextRangeProviderWin>& text_range_provider_win,
+      ComPtr<ITextRangeProvider>& text_range_provider_win,
       AXPlatformNodeWin* owner,
       const AXNode* start_anchor,
       int start_offset,
@@ -299,12 +283,9 @@ class AXPlatformNodeTextRangeProviderTest : public AXPlatformNodeWinTest {
     AXNodePosition::AXPositionInstance range_end =
         CreateTextPosition(*end_anchor, end_offset, end_affinity);
 
-    ComPtr<ITextRangeProvider> text_range_provider;
     AXPlatformNodeTextRangeProviderWin::CreateTextRangeProviderForTesting(
         owner, std::move(range_start), std::move(range_end),
-        &text_range_provider);
-
-    EXPECT_HRESULT_SUCCEEDED(text_range_provider.As(&text_range_provider_win));
+        &text_range_provider_win);
   }
 
   void ComputeWordBoundariesOffsets(const std::string& text,
@@ -811,10 +792,10 @@ class AXPlatformNodeTextRangeProviderTest : public AXPlatformNodeWinTest {
     // Marking `Paraaagraph` as a misspelled word modeled as a CSS highlight.
     paragraph4_data.AddIntListAttribute(
         ax::mojom::IntListAttribute::kMarkerTypes,
-        {(int)ax::mojom::MarkerType::kHighlight});
+        {static_cast<int>(ax::mojom::MarkerType::kHighlight)});
     paragraph4_data.AddIntListAttribute(
         ax::mojom::IntListAttribute::kHighlightTypes,
-        {(int)ax::mojom::HighlightType::kSpellingError});
+        {static_cast<int>(ax::mojom::HighlightType::kSpellingError)});
     paragraph4_data.AddIntListAttribute(
         ax::mojom::IntListAttribute::kMarkerStarts, {0});
     paragraph4_data.AddIntListAttribute(
@@ -920,27 +901,18 @@ class AXPlatformNodeTextRangeProviderTest : public AXPlatformNodeWinTest {
 };
 
 class MockAXPlatformNodeTextRangeProviderWin
-    : public SequenceAffineComObjectRoot,
-      public ITextRangeProvider {
+    : public Microsoft::WRL::RuntimeClass<
+          Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+          ITextRangeProvider> {
  public:
-  BEGIN_COM_MAP(MockAXPlatformNodeTextRangeProviderWin)
-  COM_INTERFACE_ENTRY(ITextRangeProvider)
-  END_COM_MAP()
-
   MockAXPlatformNodeTextRangeProviderWin() {}
-  ~MockAXPlatformNodeTextRangeProviderWin() {}
+  ~MockAXPlatformNodeTextRangeProviderWin() override {}
 
   static HRESULT CreateMockTextRangeProvider(ITextRangeProvider** provider) {
-    CComObject<MockAXPlatformNodeTextRangeProviderWin>* text_range_provider =
-        nullptr;
-    HRESULT hr =
-        CComObject<MockAXPlatformNodeTextRangeProviderWin>::CreateInstance(
-            &text_range_provider);
-    if (SUCCEEDED(hr)) {
-      *provider = text_range_provider;
-    }
-
-    return hr;
+    auto text_range_provider =
+        Microsoft::WRL::Make<MockAXPlatformNodeTextRangeProviderWin>();
+    *provider = text_range_provider.Detach();
+    return S_OK;
   }
 
   //
@@ -1041,8 +1013,8 @@ TEST_F(AXPlatformNodeTextRangeProviderTest, TestITextRangeProviderClone) {
   ComPtr<ITextRangeProvider> text_range_provider_clone;
   text_range_provider->Clone(&text_range_provider_clone);
   CopyOwnerToClone(text_range_provider.Get(), text_range_provider_clone.Get());
-  ComPtr<AXPlatformNodeTextRangeProviderWin> original_range;
-  ComPtr<AXPlatformNodeTextRangeProviderWin> clone_range;
+  ComPtr<ITextRangeProvider> original_range;
+  ComPtr<ITextRangeProvider> clone_range;
 
   text_range_provider->QueryInterface(IID_PPV_ARGS(&original_range));
   text_range_provider_clone->QueryInterface(IID_PPV_ARGS(&clone_range));
@@ -1246,6 +1218,123 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
       TextPatternRangeEndpoint_End, document_text_range_provider.Get(),
       TextPatternRangeEndpoint_End, &result));
   EXPECT_EQ(0, result);
+}
+
+TEST_F(AXPlatformNodeTextRangeProviderTest,
+       TestITextRangeProviderCompareEndpointsAcrossHyperlinkBoundary) {
+  // RootWebArea
+  // ├── StaticText "I am "
+  // │   └── InlineTextBox "I am "
+  // ├── Link
+  // │   └── StaticText "ironman"
+  // │       └── InlineTextBox "ironman"
+  // └── StaticText " two"
+  //     └── InlineTextBox " two"
+  AXNodeData root_data;
+  root_data.id = 1;
+  root_data.role = ax::mojom::Role::kRootWebArea;
+  root_data.child_ids = {2, 4, 7};
+
+  AXNodeData before_link_data;
+  before_link_data.id = 2;
+  before_link_data.role = ax::mojom::Role::kStaticText;
+  before_link_data.SetName("I am ");
+  before_link_data.child_ids = {3};
+
+  AXNodeData before_link_inline_data;
+  before_link_inline_data.id = 3;
+  before_link_inline_data.role = ax::mojom::Role::kInlineTextBox;
+  before_link_inline_data.SetName("I am ");
+
+  AXNodeData link_data;
+  link_data.id = 4;
+  link_data.role = ax::mojom::Role::kLink;
+  link_data.child_ids = {5};
+
+  AXNodeData link_text_data;
+  link_text_data.id = 5;
+  link_text_data.role = ax::mojom::Role::kStaticText;
+  link_text_data.SetName("ironman");
+  link_text_data.child_ids = {6};
+
+  AXNodeData link_inline_data;
+  link_inline_data.id = 6;
+  link_inline_data.role = ax::mojom::Role::kInlineTextBox;
+  link_inline_data.SetName("ironman");
+
+  AXNodeData after_link_data;
+  after_link_data.id = 7;
+  after_link_data.role = ax::mojom::Role::kStaticText;
+  after_link_data.SetName(" two");
+  after_link_data.child_ids = {8};
+
+  AXNodeData after_link_inline_data;
+  after_link_inline_data.id = 8;
+  after_link_inline_data.role = ax::mojom::Role::kInlineTextBox;
+  after_link_inline_data.SetName(" two");
+
+  AXTreeUpdate update;
+  update.root_id = root_data.id;
+  update.has_tree_data = true;
+  update.tree_data.tree_id = AXTreeID::CreateNewAXTreeID();
+  update.nodes = {
+      root_data,       before_link_data,      before_link_inline_data,
+      link_data,       link_text_data,        link_inline_data,
+      after_link_data, after_link_inline_data};
+  Init(update);
+
+  AXNode* root_node = GetRoot();
+  AXNode* before_link_text_node = root_node->children()[0];
+  AXNode* link_text_node = root_node->children()[1]->children()[0];
+
+  auto* before_link_owner = static_cast<AXPlatformNodeWin*>(
+      AXPlatformNodeFromNode(before_link_text_node));
+  auto* link_text_owner =
+      static_cast<AXPlatformNodeWin*>(AXPlatformNodeFromNode(link_text_node));
+
+  ComPtr<ITextRangeProvider> before_link_range;
+  CreateTextRangeProviderWin(
+      before_link_range, before_link_owner, before_link_text_node,
+      /*start_offset=*/5, ax::mojom::TextAffinity::kDownstream,
+      before_link_text_node, /*end_offset=*/5,
+      ax::mojom::TextAffinity::kDownstream);
+
+  ComPtr<ITextRangeProvider> link_start_range;
+  CreateTextRangeProviderWin(
+      link_start_range, link_text_owner, link_text_node,
+      /*start_offset=*/0, ax::mojom::TextAffinity::kDownstream, link_text_node,
+      /*end_offset=*/0, ax::mojom::TextAffinity::kDownstream);
+
+  ComPtr<ITextRangeProvider> link_after_first_character_range;
+  CreateTextRangeProviderWin(
+      link_after_first_character_range, link_text_owner, link_text_node,
+      /*start_offset=*/1, ax::mojom::TextAffinity::kDownstream, link_text_node,
+      /*end_offset=*/1, ax::mojom::TextAffinity::kDownstream);
+
+  ComPtr<ITextRangeProvider> link_after_second_character_range;
+  CreateTextRangeProviderWin(
+      link_after_second_character_range, link_text_owner, link_text_node,
+      /*start_offset=*/2, ax::mojom::TextAffinity::kDownstream, link_text_node,
+      /*end_offset=*/2, ax::mojom::TextAffinity::kDownstream);
+
+  auto compare_starts = [](ITextRangeProvider* left,
+                           ITextRangeProvider* right) {
+    int result = 0;
+    EXPECT_HRESULT_SUCCEEDED(
+        left->CompareEndpoints(TextPatternRangeEndpoint_Start, right,
+                               TextPatternRangeEndpoint_Start, &result));
+    return result;
+  };
+
+  // Cross-boundary: "I am " end (flat offset 5) vs after first char of
+  // "ironman" (flat offset 6) — must be strictly before. Without the
+  // embedded-object behavior override this incorrectly returned 0.
+  EXPECT_EQ(-1, compare_starts(before_link_range.Get(),
+                               link_after_first_character_range.Get()));
+
+  // Same-anchor: offsets 1 vs 2 inside "ironman".
+  EXPECT_EQ(-1, compare_starts(link_after_first_character_range.Get(),
+                               link_after_second_character_range.Get()));
 }
 
 TEST_F(AXPlatformNodeTextRangeProviderTest,
@@ -1492,7 +1581,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   AXNode* root_node = GetRoot();
   ComPtr<ITextRangeProvider> text_range_provider;
   GetTextRangeProviderFromTextNode(text_range_provider, root_node);
-  ComPtr<AXPlatformNodeTextRangeProviderWin> text_range_provider_internal;
+  ComPtr<ITextRangeProvider> text_range_provider_internal;
   ASSERT_HRESULT_SUCCEEDED(text_range_provider->QueryInterface(
       IID_PPV_ARGS(&text_range_provider_internal)));
 
@@ -2381,6 +2470,266 @@ TEST_F(AXPlatformNodeTextRangeProviderTest, TestITextRangeProviderMoveWord) {
                   /*count*/ -2,
                   /*expected_text*/ L"",
                   /*expected_count*/ -2);
+}
+
+TEST_F(AXPlatformNodeTextRangeProviderTest, WordBoundariesAcrossTextNodes) {
+  AXTreeUpdate update = BuildTextDocument({"This h", "a", "as style"});
+  update.nodes[2].AddIntListAttribute(ax::mojom::IntListAttribute::kWordStarts,
+                                      {0, 5});
+  update.nodes[2].AddIntListAttribute(ax::mojom::IntListAttribute::kWordEnds,
+                                      {4});
+  update.nodes[4].AddIntListAttribute(ax::mojom::IntListAttribute::kWordStarts,
+                                      {});
+  update.nodes[4].AddIntListAttribute(ax::mojom::IntListAttribute::kWordEnds,
+                                      {});
+  update.nodes[6].AddIntListAttribute(ax::mojom::IntListAttribute::kWordStarts,
+                                      {3});
+  update.nodes[6].AddIntListAttribute(ax::mojom::IntListAttribute::kWordEnds,
+                                      {2, 8});
+  Init(update);
+
+  auto word_start = CreateTextPosition(*GetRoot()->children()[0]->children()[0],
+                                       5, ax::mojom::TextAffinity::kDownstream);
+  auto next_word = word_start->CreateNextWordStartPosition(
+      {AXBoundaryBehavior::kCrossBoundary,
+       AXBoundaryDetection::kDontCheckInitialPosition});
+  EXPECT_EQ(update.nodes[6].id, next_word->anchor_id());
+  EXPECT_EQ(3, next_word->text_offset());
+
+  auto word_end = word_start->CreateNextWordEndPosition(
+      {AXBoundaryBehavior::kCrossBoundary,
+       AXBoundaryDetection::kDontCheckInitialPosition});
+  EXPECT_EQ(update.nodes[6].id, word_end->anchor_id());
+  EXPECT_EQ(2, word_end->text_offset());
+
+  auto previous_word = next_word->CreatePreviousWordStartPosition(
+      {AXBoundaryBehavior::kCrossBoundary,
+       AXBoundaryDetection::kDontCheckInitialPosition});
+  EXPECT_EQ(update.nodes[2].id, previous_word->anchor_id());
+  EXPECT_EQ(5, previous_word->text_offset());
+
+  ComPtr<ITextRangeProvider> text_range_provider;
+  GetTextRangeProviderFromTextNode(text_range_provider, GetRoot());
+  EXPECT_UIA_TEXTRANGE_EQ(text_range_provider, L"This haas style");
+
+  EXPECT_UIA_MOVE(text_range_provider, TextUnit_Word, /*count*/ 1,
+                  /*expected_text*/ L"haas ", /*expected_count*/ 1);
+  EXPECT_UIA_MOVE(text_range_provider, TextUnit_Word, /*count*/ 1,
+                  /*expected_text*/ L"style", /*expected_count*/ 1);
+  EXPECT_UIA_MOVE(text_range_provider, TextUnit_Word, /*count*/ -1,
+                  /*expected_text*/ L"haas ", /*expected_count*/ -1);
+
+  EXPECT_UIA_MOVE_ENDPOINT_BY_UNIT(
+      text_range_provider, TextPatternRangeEndpoint_Start, TextUnit_Character,
+      /*count*/ 2, /*expected_text*/ L"as ", /*expected_count*/ 2);
+  ASSERT_HRESULT_SUCCEEDED(
+      text_range_provider->ExpandToEnclosingUnit(TextUnit_Word));
+  EXPECT_UIA_TEXTRANGE_EQ(text_range_provider, L"haas ");
+}
+
+TEST_F(AXPlatformNodeTextRangeProviderTest,
+       WordBoundariesAcrossTextNodesAtDocumentEnd) {
+  AXTreeUpdate update = BuildTextDocument({"This h", "a", "as"});
+  update.nodes[2].AddIntListAttribute(ax::mojom::IntListAttribute::kWordStarts,
+                                      {0, 5});
+  update.nodes[2].AddIntListAttribute(ax::mojom::IntListAttribute::kWordEnds,
+                                      {4});
+  update.nodes[4].AddIntListAttribute(ax::mojom::IntListAttribute::kWordStarts,
+                                      {});
+  update.nodes[4].AddIntListAttribute(ax::mojom::IntListAttribute::kWordEnds,
+                                      {});
+  update.nodes[6].AddIntListAttribute(ax::mojom::IntListAttribute::kWordStarts,
+                                      {});
+  update.nodes[6].AddIntListAttribute(ax::mojom::IntListAttribute::kWordEnds,
+                                      {2});
+  Init(update);
+
+  ComPtr<ITextRangeProvider> text_range_provider;
+  GetTextRangeProviderFromTextNode(text_range_provider, GetRoot());
+  EXPECT_UIA_MOVE(text_range_provider, TextUnit_Word, /*count*/ 1,
+                  /*expected_text*/ L"haas", /*expected_count*/ 1);
+  EXPECT_UIA_MOVE(text_range_provider, TextUnit_Word, /*count*/ 1,
+                  /*expected_text*/ L"haas", /*expected_count*/ 0);
+  ASSERT_HRESULT_SUCCEEDED(text_range_provider->MoveEndpointByRange(
+      TextPatternRangeEndpoint_Start, text_range_provider.Get(),
+      TextPatternRangeEndpoint_End));
+  ASSERT_HRESULT_SUCCEEDED(
+      text_range_provider->ExpandToEnclosingUnit(TextUnit_Word));
+  EXPECT_UIA_TEXTRANGE_EQ(text_range_provider, L"haas");
+  EXPECT_UIA_MOVE(text_range_provider, TextUnit_Word, /*count*/ -1,
+                  /*expected_text*/ L"This ", /*expected_count*/ -1);
+}
+
+TEST_F(AXPlatformNodeTextRangeProviderTest,
+       WordBoundariesAcrossTextNodesAtParagraphEnd) {
+  for (bool cross_node_word : {false, true}) {
+    SCOPED_TRACE(cross_node_word);
+    AXTreeUpdate update = BuildTextDocument({"This h", "aas", "next"});
+    update.nodes[2].AddIntListAttribute(
+        ax::mojom::IntListAttribute::kWordStarts, {0, 5});
+    update.nodes[2].AddIntListAttribute(
+        ax::mojom::IntListAttribute::kWordEnds,
+        cross_node_word ? std::vector<int32_t>{4} : std::vector<int32_t>{4, 6});
+    update.nodes[4].AddIntListAttribute(
+        ax::mojom::IntListAttribute::kWordStarts,
+        cross_node_word ? std::vector<int32_t>{} : std::vector<int32_t>{0});
+    update.nodes[4].AddIntListAttribute(ax::mojom::IntListAttribute::kWordEnds,
+                                        {3});
+    update.nodes[6].AddIntListAttribute(
+        ax::mojom::IntListAttribute::kWordStarts, {0});
+    update.nodes[6].AddIntListAttribute(ax::mojom::IntListAttribute::kWordEnds,
+                                        {4});
+
+    AXNodeData first_paragraph;
+    first_paragraph.id = 8;
+    first_paragraph.role = ax::mojom::Role::kParagraph;
+    first_paragraph.AddBoolAttribute(
+        ax::mojom::BoolAttribute::kIsLineBreakingObject, true);
+    first_paragraph.child_ids = {update.nodes[1].id, update.nodes[3].id};
+    AXNodeData next_paragraph;
+    next_paragraph.id = 9;
+    next_paragraph.role = ax::mojom::Role::kParagraph;
+    next_paragraph.AddBoolAttribute(
+        ax::mojom::BoolAttribute::kIsLineBreakingObject, true);
+    next_paragraph.child_ids = {update.nodes[5].id};
+    update.nodes[0].child_ids = {first_paragraph.id, next_paragraph.id};
+    update.nodes = {update.nodes[0], first_paragraph, update.nodes[1],
+                    update.nodes[2], update.nodes[3], update.nodes[4],
+                    next_paragraph,  update.nodes[5], update.nodes[6]};
+    Init(update);
+
+    ComPtr<ITextRangeProvider> text_range_provider;
+    GetTextRangeProviderFromTextNode(text_range_provider,
+                                     GetRoot()->children()[0]->children()[1]);
+    ASSERT_HRESULT_SUCCEEDED(text_range_provider->MoveEndpointByRange(
+        TextPatternRangeEndpoint_Start, text_range_provider.Get(),
+        TextPatternRangeEndpoint_End));
+    auto original_start = GetStart(text_range_provider.Get())->Clone();
+    ASSERT_TRUE(original_start->AtEndOfParagraph());
+    ASSERT_FALSE(original_start->AtEndOfContent());
+    ASSERT_HRESULT_SUCCEEDED(
+        text_range_provider->ExpandToEnclosingUnit(TextUnit_Word));
+    EXPECT_UIA_TEXTRANGE_EQ(text_range_provider,
+                            cross_node_word ? L"haas" : L"aas");
+    EXPECT_LE(*GetStart(text_range_provider.Get()), *original_start);
+    EXPECT_GE(*GetEnd(text_range_provider.Get()), *original_start);
+  }
+}
+
+TEST_F(AXPlatformNodeTextRangeProviderTest,
+       ExpandWordInLeadingWhitespaceAcrossAnchors) {
+  Init(BuildTextDocument({"one", "  two"},
+                         /*build_word_boundaries_offsets=*/true));
+  for (int offset : {0, 1}) {
+    SCOPED_TRACE(offset);
+    ComPtr<ITextRangeProvider> text_range_provider;
+    GetTextRangeProviderFromTextNode(text_range_provider,
+                                     GetRoot()->children()[1]);
+    int moved;
+    ASSERT_HRESULT_SUCCEEDED(text_range_provider->MoveEndpointByUnit(
+        TextPatternRangeEndpoint_Start, TextUnit_Character, offset, &moved));
+    ASSERT_EQ(offset, moved);
+    ASSERT_HRESULT_SUCCEEDED(text_range_provider->MoveEndpointByRange(
+        TextPatternRangeEndpoint_End, text_range_provider.Get(),
+        TextPatternRangeEndpoint_Start));
+    auto original_start = GetStart(text_range_provider.Get())->Clone();
+
+    ASSERT_HRESULT_SUCCEEDED(
+        text_range_provider->ExpandToEnclosingUnit(TextUnit_Word));
+    EXPECT_UIA_TEXTRANGE_EQ(text_range_provider, L"  ");
+    EXPECT_LE(*GetStart(text_range_provider.Get()), *original_start);
+    EXPECT_GE(*GetEnd(text_range_provider.Get()), *original_start);
+  }
+}
+
+TEST_F(AXPlatformNodeTextRangeProviderTest,
+       ExpandWordInDocumentLeadingWhitespace) {
+  for (bool separate_word : {false, true}) {
+    SCOPED_TRACE(separate_word);
+    const std::vector<std::string> text_nodes =
+        separate_word ? std::vector<std::string>{"  ", "two"}
+                      : std::vector<std::string>{"  two"};
+    Init(BuildTextDocument(text_nodes,
+                           /*build_word_boundaries_offsets=*/true));
+    for (int offset : {0, 1}) {
+      SCOPED_TRACE(offset);
+      ComPtr<ITextRangeProvider> text_range_provider;
+      GetTextRangeProviderFromTextNode(text_range_provider,
+                                       GetRoot()->children()[0]);
+      int moved;
+      ASSERT_HRESULT_SUCCEEDED(text_range_provider->MoveEndpointByUnit(
+          TextPatternRangeEndpoint_Start, TextUnit_Character, offset, &moved));
+      ASSERT_EQ(offset, moved);
+      ASSERT_HRESULT_SUCCEEDED(text_range_provider->MoveEndpointByRange(
+          TextPatternRangeEndpoint_End, text_range_provider.Get(),
+          TextPatternRangeEndpoint_Start));
+      auto original_start = GetStart(text_range_provider.Get())->Clone();
+
+      ASSERT_HRESULT_SUCCEEDED(
+          text_range_provider->ExpandToEnclosingUnit(TextUnit_Word));
+      EXPECT_UIA_TEXTRANGE_EQ(text_range_provider, L"  ");
+      EXPECT_LE(*GetStart(text_range_provider.Get()), *original_start);
+      EXPECT_GE(*GetEnd(text_range_provider.Get()), *original_start);
+    }
+  }
+}
+
+TEST_F(AXPlatformNodeTextRangeProviderTest,
+       ExpandWordAtDocumentEndWithComputedPunctuationBoundaries) {
+  Init(BuildTextDocument({"one", "++"}));
+  ComPtr<ITextRangeProvider> text_range_provider;
+  GetTextRangeProviderFromTextNode(text_range_provider,
+                                   GetRoot()->children()[1]);
+  ASSERT_HRESULT_SUCCEEDED(text_range_provider->MoveEndpointByRange(
+      TextPatternRangeEndpoint_Start, text_range_provider.Get(),
+      TextPatternRangeEndpoint_End));
+  auto original_start = GetStart(text_range_provider.Get())->Clone();
+  ASSERT_HRESULT_SUCCEEDED(
+      text_range_provider->ExpandToEnclosingUnit(TextUnit_Word));
+  EXPECT_UIA_TEXTRANGE_EQ(text_range_provider, L"++");
+  EXPECT_GE(*GetEnd(text_range_provider.Get()), *original_start);
+}
+
+TEST_F(AXPlatformNodeTextRangeProviderTest, WordBoundariesStayWithinDialog) {
+  ScopedAXEmbeddedObjectBehaviorSetter behavior(
+      AXEmbeddedObjectBehavior::kUIAExposeCharacterForTextContent);
+  AXTreeUpdate update = BuildTextDocument(
+      {"one ", "h", "aas style"}, /*build_word_boundaries_offsets=*/true);
+  AXNodeData inside_text = update.nodes[3];
+  inside_text.id = 8;
+  update.nodes[3].role = ax::mojom::Role::kDialog;
+  update.nodes[3].SetName("d");
+  update.nodes[3].child_ids = {inside_text.id};
+  update.nodes.insert(update.nodes.begin() + 4, inside_text);
+  Init(update);
+
+  auto inside = CreateTextPosition(
+      *GetRoot()->children()[1]->children()[0]->children()[0], 0,
+      ax::mojom::TextAffinity::kDownstream);
+  auto inside_end = inside->CreateNextWordEndPosition(
+      {AXBoundaryBehavior::kCrossBoundary,
+       AXBoundaryDetection::kDontCheckInitialPosition});
+  EXPECT_EQ(inside->anchor_id(), inside_end->anchor_id());
+  EXPECT_EQ(1, inside_end->text_offset());
+
+  ComPtr<ITextRangeProvider> inside_range;
+  GetTextRangeProviderFromTextNode(inside_range,
+                                   GetRoot()->children()[1]->children()[0]);
+  ASSERT_HRESULT_SUCCEEDED(inside_range->ExpandToEnclosingUnit(TextUnit_Word));
+  EXPECT_UIA_TEXTRANGE_EQ(inside_range, L"h");
+
+  auto outside = CreateTextPosition(*GetRoot()->children()[2]->children()[0], 1,
+                                    ax::mojom::TextAffinity::kDownstream);
+  auto word_start = outside->CreatePreviousWordStartPosition(
+      {AXBoundaryBehavior::kCrossBoundary,
+       AXBoundaryDetection::kCheckInitialPosition});
+  EXPECT_EQ(outside->anchor_id(), word_start->anchor_id());
+  EXPECT_EQ(0, word_start->text_offset());
+  auto word_end = word_start->CreateNextWordEndPosition(
+      {AXBoundaryBehavior::kCrossBoundary,
+       AXBoundaryDetection::kDontCheckInitialPosition});
+  EXPECT_EQ(outside->anchor_id(), word_end->anchor_id());
+  EXPECT_EQ(3, word_end->text_offset());
 }
 
 TEST_F(AXPlatformNodeTextRangeProviderTest, TestITextRangeProviderMoveLine) {
@@ -3817,7 +4166,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   EXPECT_HRESULT_SUCCEEDED(
       root_node_raw->GetPatternProvider(UIA_TextPatternId, &document_provider));
   ComPtr<ITextRangeProvider> document_text_range_provider;
-  ComPtr<AXPlatformNodeTextRangeProviderWin> document_text_range;
+  ComPtr<ITextRangeProvider> document_text_range;
 
   // Text range related to "some text".
   ComPtr<IRawElementProviderSimple> text_node_raw =
@@ -3826,7 +4175,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   EXPECT_HRESULT_SUCCEEDED(
       text_node_raw->GetPatternProvider(UIA_TextPatternId, &text_provider));
   ComPtr<ITextRangeProvider> text_range_provider;
-  ComPtr<AXPlatformNodeTextRangeProviderWin> text_range;
+  ComPtr<ITextRangeProvider> text_range;
 
   // Text range related to "more text".
   ComPtr<IRawElementProviderSimple> more_text_node_raw =
@@ -3835,7 +4184,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   EXPECT_HRESULT_SUCCEEDED(more_text_node_raw->GetPatternProvider(
       UIA_TextPatternId, &more_text_provider));
   ComPtr<ITextRangeProvider> more_text_range_provider;
-  ComPtr<AXPlatformNodeTextRangeProviderWin> more_text_range;
+  ComPtr<ITextRangeProvider> more_text_range;
 
   // Move the start of document text range "some textmore text" to the end of
   // itself.
@@ -4039,18 +4388,20 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   text_data.SetTextPosition(ax::mojom::TextPosition::kSubscript);
   text_data.SetRestriction(ax::mojom::Restriction::kReadOnly);
   text_data.SetTextAlign(ax::mojom::TextAlign::kCenter);
-  text_data.AddIntListAttribute(ax::mojom::IntListAttribute::kMarkerTypes,
-                                {(int)ax::mojom::MarkerType::kGrammar,
-                                 (int)ax::mojom::MarkerType::kSpelling,
-                                 (int)ax::mojom::MarkerType::kHighlight,
-                                 (int)ax::mojom::MarkerType::kHighlight,
-                                 (int)ax::mojom::MarkerType::kHighlight});
-  text_data.AddIntListAttribute(ax::mojom::IntListAttribute::kHighlightTypes,
-                                {(int)ax::mojom::HighlightType::kNone,
-                                 (int)ax::mojom::HighlightType::kNone,
-                                 (int)ax::mojom::HighlightType::kHighlight,
-                                 (int)ax::mojom::HighlightType::kSpellingError,
-                                 (int)ax::mojom::HighlightType::kGrammarError});
+  text_data.AddIntListAttribute(
+      ax::mojom::IntListAttribute::kMarkerTypes,
+      {static_cast<int>(ax::mojom::MarkerType::kGrammar),
+       static_cast<int>(ax::mojom::MarkerType::kSpelling),
+       static_cast<int>(ax::mojom::MarkerType::kHighlight),
+       static_cast<int>(ax::mojom::MarkerType::kHighlight),
+       static_cast<int>(ax::mojom::MarkerType::kHighlight)});
+  text_data.AddIntListAttribute(
+      ax::mojom::IntListAttribute::kHighlightTypes,
+      {static_cast<int>(ax::mojom::HighlightType::kNone),
+       static_cast<int>(ax::mojom::HighlightType::kNone),
+       static_cast<int>(ax::mojom::HighlightType::kHighlight),
+       static_cast<int>(ax::mojom::HighlightType::kSpellingError),
+       static_cast<int>(ax::mojom::HighlightType::kGrammarError)});
   text_data.AddIntListAttribute(ax::mojom::IntListAttribute::kMarkerStarts,
                                 {0, 5, 0, 14, 19});
   text_data.AddIntListAttribute(ax::mojom::IntListAttribute::kMarkerEnds,
@@ -4083,7 +4434,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   heading_text_data.SetTextAlign(ax::mojom::TextAlign::kJustify);
   heading_text_data.AddIntListAttribute(
       ax::mojom::IntListAttribute::kMarkerTypes,
-      {(int)ax::mojom::MarkerType::kSpelling});
+      {static_cast<int>(ax::mojom::MarkerType::kSpelling)});
   heading_text_data.AddIntListAttribute(
       ax::mojom::IntListAttribute::kMarkerStarts, {5});
   heading_text_data.AddIntListAttribute(
@@ -4539,7 +4890,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
     //        annotated_text=some text<> and some other text
     AXPlatformNodeWin* owner =
         static_cast<AXPlatformNodeWin*>(AXPlatformNodeFromNode(text_node));
-    ComPtr<AXPlatformNodeTextRangeProviderWin> range_with_annotations;
+    ComPtr<ITextRangeProvider> range_with_annotations;
     CreateTextRangeProviderWin(
         range_with_annotations, owner,
         /*start_anchor=*/text_node, /*start_offset=*/5,
@@ -4566,7 +4917,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
     //        annotated_text=some<> text and some other text
     AXPlatformNodeWin* owner =
         static_cast<AXPlatformNodeWin*>(AXPlatformNodeFromNode(text_node));
-    ComPtr<AXPlatformNodeTextRangeProviderWin> range_with_annotations;
+    ComPtr<ITextRangeProvider> range_with_annotations;
     CreateTextRangeProviderWin(
         range_with_annotations, owner,
         /*start_anchor=*/text_node, /*start_offset=*/0,
@@ -4593,7 +4944,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
     //        annotated_text=some text and some<> other text
     AXPlatformNodeWin* owner =
         static_cast<AXPlatformNodeWin*>(AXPlatformNodeFromNode(text_node));
-    ComPtr<AXPlatformNodeTextRangeProviderWin> range_with_annotations;
+    ComPtr<ITextRangeProvider> range_with_annotations;
     CreateTextRangeProviderWin(
         range_with_annotations, owner,
         /*start_anchor=*/text_node, /*start_offset=*/14,
@@ -4619,7 +4970,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
     //        annotated_text=some text and some other<> text
     AXPlatformNodeWin* owner =
         static_cast<AXPlatformNodeWin*>(AXPlatformNodeFromNode(text_node));
-    ComPtr<AXPlatformNodeTextRangeProviderWin> range_with_annotations;
+    ComPtr<ITextRangeProvider> range_with_annotations;
     CreateTextRangeProviderWin(
         range_with_annotations, owner,
         /*start_anchor=*/text_node, /*start_offset=*/19,
@@ -4657,7 +5008,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
     //        annotated_text=more text<>
     AXPlatformNodeWin* owner = static_cast<AXPlatformNodeWin*>(
         AXPlatformNodeFromNode(heading_text_node));
-    ComPtr<AXPlatformNodeTextRangeProviderWin> range_with_annotations;
+    ComPtr<ITextRangeProvider> range_with_annotations;
     CreateTextRangeProviderWin(
         range_with_annotations, owner,
         /*start_anchor=*/heading_text_node, /*start_offset=*/5,
@@ -4688,7 +5039,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
     //        annotated_text=more text m<a>rked text
     AXPlatformNodeWin* owner = static_cast<AXPlatformNodeWin*>(
         AXPlatformNodeFromNode(heading_text_node));
-    ComPtr<AXPlatformNodeTextRangeProviderWin> mixed_text_range_provider;
+    ComPtr<ITextRangeProvider> mixed_text_range_provider;
     CreateTextRangeProviderWin(
         mixed_text_range_provider, owner,
         /*start_anchor=*/heading_text_node, /*start_offset=*/5,
@@ -4706,6 +5057,267 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
     EXPECT_UIA_TEXTATTRIBUTE_EQ(mark_text_range_provider,
                                 UIA_AnnotationTypesAttributeId, empty_variant);
   }
+}
+
+TEST_F(AXPlatformNodeTextRangeProviderTest, GetAttributeValueAcrossInlineRuns) {
+  AXNodeData root;
+  root.id = 1;
+  root.role = ax::mojom::Role::kRootWebArea;
+  root.child_ids = {2, 7};
+
+  AXNodeData text;
+  text.id = 2;
+  text.role = ax::mojom::Role::kStaticText;
+  text.SetName("abcdefghijklmnopqrst");
+  text.child_ids = {3, 4, 5, 6};
+  text.AddIntListAttribute(
+      ax::mojom::IntListAttribute::kMarkerTypes,
+      {static_cast<int>(ax::mojom::MarkerType::kSpelling),
+       static_cast<int>(ax::mojom::MarkerType::kSpelling),
+       static_cast<int>(ax::mojom::MarkerType::kSpelling)});
+  text.AddIntListAttribute(ax::mojom::IntListAttribute::kMarkerStarts,
+                           {1, 5, 10});
+  text.AddIntListAttribute(ax::mojom::IntListAttribute::kMarkerEnds,
+                           {5, 10, 20});
+
+  AXNodeData next_text;
+  next_text.id = 7;
+  next_text.role = ax::mojom::Role::kStaticText;
+  next_text.SetName("uvwxy");
+  next_text.child_ids = {8, 9};
+  next_text.AddIntListAttribute(
+      ax::mojom::IntListAttribute::kMarkerTypes,
+      {static_cast<int>(ax::mojom::MarkerType::kSpelling),
+       static_cast<int>(ax::mojom::MarkerType::kSpelling)});
+  next_text.AddIntListAttribute(ax::mojom::IntListAttribute::kMarkerStarts,
+                                {0, 2});
+  next_text.AddIntListAttribute(ax::mojom::IntListAttribute::kMarkerEnds,
+                                {2, 5});
+
+  AXTreeUpdate update;
+  update.has_tree_data = true;
+  update.tree_data.tree_id = AXTreeID::CreateNewAXTreeID();
+  update.root_id = root.id;
+  update.nodes = {root, text, next_text};
+  for (const auto& [id, name] : {std::pair{3, "abcde"},
+                                 {4, "fghij"},
+                                 {5, "klmno"},
+                                 {6, "pqrst"},
+                                 {8, "uv"},
+                                 {9, "wxy"}}) {
+    AXNodeData box;
+    box.id = id;
+    box.role = ax::mojom::Role::kInlineTextBox;
+    box.SetName(name);
+    update.nodes.push_back(box);
+  }
+  const AXTree* tree = Init(update);
+  // Use AXNode's platform-leaf semantics for static text with inline children.
+  for (const AXNodeData& data : update.nodes) {
+    AXNode* node = tree->GetFromId(data.id);
+    AXPlatformNodeFromNode(node)->GetDelegate()->SetNode(*node);
+  }
+  auto* owner =
+      static_cast<AXPlatformNodeWin*>(AXPlatformNodeFromNode(GetRoot()));
+
+  struct {
+    int start_id;
+    int start_offset;
+    int end_id;
+    int end_offset;
+    bool mixed;
+  } cases[] = {
+      {3, 1, 5, 3, false},
+      {4, 1, 5, 3, false},
+      {4, 1, 4, 4, false},
+      {4, 2, 4, 2, false},
+      {3, 0, 5, 3, true},
+      {3, 1, 6, 1, false},
+      // Preserve the intervening parent's preorder query, which is mixed even
+      // though each of its inline boxes independently returns spelling.
+      {5, 1, 8, 2, true},
+  };
+  for (const auto& test : cases) {
+    SCOPED_TRACE(testing::Message()
+                 << test.start_id << ":" << test.start_offset << " to "
+                 << test.end_id << ":" << test.end_offset);
+    ComPtr<ITextRangeProvider> range;
+    CreateTextRangeProviderWin(
+        range, owner, tree->GetFromId(test.start_id), test.start_offset,
+        ax::mojom::TextAffinity::kDownstream, tree->GetFromId(test.end_id),
+        test.end_offset, ax::mojom::TextAffinity::kDownstream);
+    ComPtr<ITextRangeProvider> original;
+    ASSERT_HRESULT_SUCCEEDED(range->Clone(&original));
+    if (test.mixed) {
+      EXPECT_UIA_TEXTATTRIBUTE_MIXED(range, UIA_AnnotationTypesAttributeId);
+    } else {
+      base::win::ScopedVariant value;
+      ASSERT_HRESULT_SUCCEEDED(range->GetAttributeValue(
+          UIA_AnnotationTypesAttributeId, value.Receive()));
+      ASSERT_EQ(VT_ARRAY | VT_I4, value.type());
+      EXPECT_UIA_SAFEARRAY_EQ(V_ARRAY(value.ptr()),
+                              std::vector<int>{AnnotationType_SpellingError});
+    }
+    BOOL equal = FALSE;
+    ASSERT_HRESULT_SUCCEEDED(range->Compare(original.Get(), &equal));
+    EXPECT_TRUE(equal);
+  }
+}
+
+TEST_F(AXPlatformNodeTextRangeProviderTest,
+       GetAttributeValueAcrossInlineRunBreaks) {
+  const struct {
+    const char* name;
+    bool ignored;
+    bool nested;
+    bool mixed;
+  } cases[] = {
+      {"empty inline box", false, false, false},
+      {"ignored inline box", true, false, false},
+      {"nested text", false, true, false},
+      {"empty inline box, mixed suffix", false, false, true},
+      {"ignored inline box, mixed suffix", true, false, true},
+      {"nested text, mixed suffix", false, true, true},
+  };
+  for (const auto& test : cases) {
+    SCOPED_TRACE(test.name);
+    AXNodeData root;
+    root.id = 1;
+    root.role = ax::mojom::Role::kRootWebArea;
+    root.child_ids = {2};
+    AXNodeData text;
+    text.id = 2;
+    text.role = ax::mojom::Role::kStaticText;
+    text.SetName("abcdefghi");
+    text.child_ids = {3, 4, 5, 6};
+    text.AddIntListAttribute(
+        ax::mojom::IntListAttribute::kMarkerTypes,
+        {static_cast<int>(ax::mojom::MarkerType::kSpelling)});
+    text.AddIntListAttribute(ax::mojom::IntListAttribute::kMarkerStarts, {1});
+    text.AddIntListAttribute(ax::mojom::IntListAttribute::kMarkerEnds,
+                             {test.mixed ? 7 : 8});
+    AXNodeData gap;
+    gap.id = 4;
+    gap.role = test.nested ? ax::mojom::Role::kStaticText
+                           : ax::mojom::Role::kInlineTextBox;
+    gap.SetName("");
+    if (test.ignored) {
+      gap.AddState(ax::mojom::State::kIgnored);
+    }
+    if (test.nested) {
+      gap.child_ids = {7};
+    }
+
+    AXTreeUpdate update;
+    update.has_tree_data = true;
+    update.tree_data.tree_id = AXTreeID::CreateNewAXTreeID();
+    update.root_id = root.id;
+    update.nodes = {root, text, gap};
+    for (const auto& [id, name] :
+         {std::pair{3, "abc"}, {5, "def"}, {6, "ghi"}, {7, ""}}) {
+      if (id == 7 && !test.nested) {
+        continue;
+      }
+      AXNodeData box;
+      box.id = id;
+      box.role = ax::mojom::Role::kInlineTextBox;
+      box.SetName(name);
+      update.nodes.push_back(box);
+    }
+    const AXTree* tree = Init(update);
+    for (const AXNodeData& data : update.nodes) {
+      AXNode* node = tree->GetFromId(data.id);
+      AXPlatformNodeFromNode(node)->GetDelegate()->SetNode(*node);
+    }
+    auto* owner =
+        static_cast<AXPlatformNodeWin*>(AXPlatformNodeFromNode(GetRoot()));
+    ComPtr<ITextRangeProvider> range;
+    CreateTextRangeProviderWin(range, owner, tree->GetFromId(3), 1,
+                               ax::mojom::TextAffinity::kDownstream,
+                               tree->GetFromId(6), 2,
+                               ax::mojom::TextAffinity::kDownstream);
+    ComPtr<ITextRangeProvider> original;
+    ASSERT_HRESULT_SUCCEEDED(range->Clone(&original));
+    if (test.mixed) {
+      EXPECT_UIA_TEXTATTRIBUTE_MIXED(range, UIA_AnnotationTypesAttributeId);
+    } else {
+      base::win::ScopedVariant value;
+      ASSERT_HRESULT_SUCCEEDED(range->GetAttributeValue(
+          UIA_AnnotationTypesAttributeId, value.Receive()));
+      ASSERT_EQ(VT_ARRAY | VT_I4, value.type());
+      EXPECT_UIA_SAFEARRAY_EQ(V_ARRAY(value.ptr()),
+                              std::vector<int>{AnnotationType_SpellingError});
+    }
+    BOOL equal = FALSE;
+    ASSERT_HRESULT_SUCCEEDED(range->Compare(original.Get(), &equal));
+    EXPECT_TRUE(equal);
+  }
+}
+
+TEST_F(AXPlatformNodeTextRangeProviderTest,
+       GetAttributeValueAcrossIgnoredContainers) {
+  AXNodeData root;
+  root.id = 1;
+  root.role = ax::mojom::Role::kRootWebArea;
+  root.child_ids = {2, 4};
+
+  AXNodeData marked_text;
+  marked_text.id = 2;
+  marked_text.role = ax::mojom::Role::kStaticText;
+  marked_text.SetName("abc");
+  marked_text.child_ids = {3};
+  marked_text.AddIntListAttribute(
+      ax::mojom::IntListAttribute::kMarkerTypes,
+      {static_cast<int>(ax::mojom::MarkerType::kSpelling)});
+  marked_text.AddIntListAttribute(ax::mojom::IntListAttribute::kMarkerStarts,
+                                  {0});
+  marked_text.AddIntListAttribute(ax::mojom::IntListAttribute::kMarkerEnds,
+                                  {3});
+
+  AXNodeData container;
+  container.id = 4;
+  container.role = ax::mojom::Role::kGenericContainer;
+  container.AddState(ax::mojom::State::kIgnored);
+  container.child_ids = {5};
+
+  AXNodeData next_text = marked_text;
+  next_text.id = 5;
+  next_text.SetName("def");
+  next_text.child_ids = {6};
+
+  AXTreeUpdate update;
+  update.has_tree_data = true;
+  update.tree_data.tree_id = AXTreeID::CreateNewAXTreeID();
+  update.root_id = root.id;
+  update.nodes = {root, marked_text, container, next_text};
+  for (const auto& [id, name] : {std::pair{3, "abc"}, {6, "def"}}) {
+    AXNodeData box;
+    box.id = id;
+    box.role = ax::mojom::Role::kInlineTextBox;
+    box.SetName(name);
+    update.nodes.push_back(box);
+  }
+  const AXTree* tree = Init(update);
+  for (const AXNodeData& data : update.nodes) {
+    AXNode* node = tree->GetFromId(data.id);
+    AXPlatformNodeFromNode(node)->GetDelegate()->SetNode(*node);
+  }
+  auto* owner =
+      static_cast<AXPlatformNodeWin*>(AXPlatformNodeFromNode(GetRoot()));
+  ASSERT_EQ(owner->GetNativeViewAccessible(),
+            AXPlatformNodeFromNode(tree->GetFromId(4))
+                ->GetDelegate()
+                ->GetLowestPlatformAncestor());
+
+  ComPtr<ITextRangeProvider> range;
+  CreateTextRangeProviderWin(
+      range, owner, tree->GetFromId(3), 1, ax::mojom::TextAffinity::kDownstream,
+      tree->GetFromId(6), 2, ax::mojom::TextAffinity::kDownstream);
+  auto original_start = GetStart(range.Get())->Clone();
+  auto original_end = GetEnd(range.Get())->Clone();
+  EXPECT_UIA_TEXTATTRIBUTE_MIXED(range, UIA_AnnotationTypesAttributeId);
+  ExpectPositionsEqual(original_start, GetStart(range.Get()));
+  ExpectPositionsEqual(original_end, GetEnd(range.Get()));
 }
 
 TEST_F(AXPlatformNodeTextRangeProviderTest,
@@ -4775,7 +5387,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   ASSERT_NE(owner, nullptr);
 
   // Text range inside math should expose AnnotationType_Mathematics.
-  ComPtr<AXPlatformNodeTextRangeProviderWin> math_text_range_provider;
+  ComPtr<ITextRangeProvider> math_text_range_provider;
   CreateTextRangeProviderWin(
       math_text_range_provider, owner,
       /*start_anchor=*/math_text_node,
@@ -4798,7 +5410,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
 
   // Text range outside math should not expose AnnotationType_Mathematics and
   // instead return an empty variant for AnnotationTypes.
-  ComPtr<AXPlatformNodeTextRangeProviderWin> outside_text_range_provider;
+  ComPtr<ITextRangeProvider> outside_text_range_provider;
   CreateTextRangeProviderWin(
       outside_text_range_provider, owner,
       /*start_anchor=*/outside_text_node,
@@ -4898,7 +5510,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   AXNode* comment2_node = root_node->children()[2];
   AXNode* highlighted_node = root_node->children()[3];
 
-  ComPtr<AXPlatformNodeTextRangeProviderWin> some_text_range_provider;
+  ComPtr<ITextRangeProvider> some_text_range_provider;
 
   // Create a text range encapsulates |annotation_target_node| with content
   // "some text".
@@ -5032,7 +5644,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   // "some text".
   // start: TextPosition, anchor_id=2, text_offset=0, annotated_text=<s>ome text
   // end  : TextPosition, anchor_id=2, text_offset=9, annotated_text=some text<>
-  ComPtr<AXPlatformNodeTextRangeProviderWin> some_text_range_provider;
+  ComPtr<ITextRangeProvider> some_text_range_provider;
   AXPlatformNodeWin* owner =
       static_cast<AXPlatformNodeWin*>(AXPlatformNodeFromNode(highlighted_node));
   CreateTextRangeProviderWin(
@@ -5086,7 +5698,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   // Validate text range "some textread only" returns mixed attribute.
   // start: TextPosition, anchor_id=2, text_offset=0, annotated_text=<s>ome text
   // end  : TextPosition, anchor_id=3, text_offset=9, annotated_text=read only<>
-  ComPtr<AXPlatformNodeTextRangeProviderWin> mixed_text_range_provider;
+  ComPtr<ITextRangeProvider> mixed_text_range_provider;
   CreateTextRangeProviderWin(
       mixed_text_range_provider, owner,
       /*start_anchor=*/some_text_node, /*start_offset=*/0,
@@ -5218,7 +5830,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   // start: TextPosition, anchor_id=4, text_offset=0, annotated_text=<s>ome text
   // end  : TextPosition, anchor_id=5, text_offset=8,
   //        annotated_text=more tex<t>
-  ComPtr<AXPlatformNodeTextRangeProviderWin> text_range_provider_win;
+  ComPtr<ITextRangeProvider> text_range_provider_win;
   CreateTextRangeProviderWin(
       text_range_provider_win, owner,
       /*start_anchor=*/some_text_node, /*start_offset=*/0,
@@ -5249,7 +5861,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest, TestITextRangeProviderSelect) {
       QueryInterfaceFromNode<IRawElementProviderSimple>(root_node);
   ComPtr<ITextProvider> document_provider;
   ComPtr<ITextRangeProvider> document_text_range_provider;
-  ComPtr<AXPlatformNodeTextRangeProviderWin> document_text_range;
+  ComPtr<ITextRangeProvider> document_text_range;
   EXPECT_HRESULT_SUCCEEDED(
       root_node_raw->GetPatternProvider(UIA_TextPatternId, &document_provider));
   EXPECT_HRESULT_SUCCEEDED(
@@ -5265,7 +5877,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest, TestITextRangeProviderSelect) {
   ComPtr<ITextRangeProvider> text_range_provider;
   GetTextRangeProviderFromTextNode(text_range_provider,
                                    root_node->children()[0]);
-  ComPtr<AXPlatformNodeTextRangeProviderWin> text_range;
+  ComPtr<ITextRangeProvider> text_range;
   EXPECT_HRESULT_SUCCEEDED(
       text_range_provider->QueryInterface(IID_PPV_ARGS(&text_range)));
 
@@ -5274,7 +5886,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest, TestITextRangeProviderSelect) {
   GetTextRangeProviderFromTextNode(more_text_range_provider,
                                    root_node->children()[1]);
   SetOwner(owner_platform, more_text_range_provider.Get());
-  ComPtr<AXPlatformNodeTextRangeProviderWin> more_text_range;
+  ComPtr<ITextRangeProvider> more_text_range;
   more_text_range_provider->QueryInterface(IID_PPV_ARGS(&more_text_range));
 
   AXPlatformNodeDelegate* delegate =
@@ -5434,7 +6046,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
 
   AXPlatformNodeWin* owner =
       static_cast<AXPlatformNodeWin*>(AXPlatformNodeFromNode(text_field));
-  ComPtr<AXPlatformNodeTextRangeProviderWin> range;
+  ComPtr<ITextRangeProvider> range;
   CreateTextRangeProviderWin(
       range, owner,
       /*start_anchor=*/text_field, /*start_offset=*/start_offset,
@@ -5650,8 +6262,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest, TestITextRangeProviderFindText) {
   Microsoft::WRL::ComPtr<ITextRangeProvider> text_range_provider_found;
   EXPECT_HRESULT_SUCCEEDED(range->FindText(find_string.Get(), false, false,
                                            &text_range_provider_found));
-  Microsoft::WRL::ComPtr<AXPlatformNodeTextRangeProviderWin>
-      text_range_provider_win;
+  Microsoft::WRL::ComPtr<ITextRangeProvider> text_range_provider_win;
   text_range_provider_found->QueryInterface(
       IID_PPV_ARGS(&text_range_provider_win));
   ASSERT_TRUE(GetStart(text_range_provider_win.Get())->IsTextPosition());
@@ -5686,8 +6297,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   EXPECT_HRESULT_SUCCEEDED(text_range_provider->FindText(find_string.Get(),
                            false, false, &text_range_provider_found));
   ASSERT_TRUE(text_range_provider_found.Get());
-  Microsoft::WRL::ComPtr<AXPlatformNodeTextRangeProviderWin>
-      text_range_provider_win;
+  Microsoft::WRL::ComPtr<ITextRangeProvider> text_range_provider_win;
   text_range_provider_found->QueryInterface(
       IID_PPV_ARGS(&text_range_provider_win));
   ASSERT_TRUE(GetStart(text_range_provider_win.Get())->IsTextPosition());
@@ -5726,7 +6336,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   // start: TextPosition, anchor_id=2, text_offset=0, annotated_text=<h>ello
   // world end  : TextPosition, anchor_id=2, text_offset=0,
   // annotated_text=<h>ello world
-  ComPtr<AXPlatformNodeTextRangeProviderWin> text_range_provider;
+  ComPtr<ITextRangeProvider> text_range_provider;
   CreateTextRangeProviderWin(
       text_range_provider, input_platform_node,
       /*start_anchor=*/input_node, /*start_offset=*/0,
@@ -5829,7 +6439,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
 
   // start: TextPosition, anchor_id=3, text_offset=0, annotated_text=<f>oo
   // end  : TextPosition, anchor_id=3, text_offset=3, annotated_text=foo<>
-  ComPtr<AXPlatformNodeTextRangeProviderWin> text_range_provider;
+  ComPtr<ITextRangeProvider> text_range_provider;
   {
     ScopedAXEmbeddedObjectBehaviorSetter ax_embedded_object_behavior(
         AXEmbeddedObjectBehavior::kSuppressCharacter);
@@ -6502,7 +7112,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
       /*expected_text*/ L"a",
       /*expected_count*/ 2);
 
-  ComPtr<AXPlatformNodeTextRangeProviderWin> text_range_provider_win;
+  ComPtr<ITextRangeProvider> text_range_provider_win;
   text_range_provider->QueryInterface(IID_PPV_ARGS(&text_range_provider_win));
 
   const AXNodePosition::AXPositionInstance start_after_move =
@@ -6573,7 +7183,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
       /*expected_text*/ L"a",
       /*expected_count*/ 2);
 
-  ComPtr<AXPlatformNodeTextRangeProviderWin> text_range_provider_win;
+  ComPtr<ITextRangeProvider> text_range_provider_win;
   text_range_provider->QueryInterface(IID_PPV_ARGS(&text_range_provider_win));
 
   const AXNodePosition::AXPositionInstance start_after_move =
@@ -6641,7 +7251,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
 
   // start: TextPosition, anchor_id=3, text_offset=1, annotated_text=i<g>nored
   // end  : TextPosition, anchor_id=3, text_offset=6, annotated_text=ignore<d>
-  ComPtr<AXPlatformNodeTextRangeProviderWin> ignored_range_win;
+  ComPtr<ITextRangeProvider> ignored_range_win;
   CreateTextRangeProviderWin(
       ignored_range_win, owner,
       /*start_anchor=*/ignored_node, /*start_offset=*/0,
@@ -6717,7 +7327,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   //         |-----------------------|
   // start: TextPosition, anchor_id=2, text_offset=6, annotated_text=before<>
   // end  : TextPosition, anchor_id=5, text_offset=0, annotated_text=<a>fter
-  ComPtr<AXPlatformNodeTextRangeProviderWin> range_span_ignored_nodes;
+  ComPtr<ITextRangeProvider> range_span_ignored_nodes;
   CreateTextRangeProviderWin(
       range_span_ignored_nodes, owner,
       /*start_anchor=*/before_text_node, /*start_offset=*/6,
@@ -6756,6 +7366,35 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
 }
 
 TEST_F(AXPlatformNodeTextRangeProviderTest,
+       TestNormalizeTextRangeEquivalentBoundaryAnchors) {
+  TestAXTreeUpdate update(std::string(R"HTML(
+    ++1 kRootWebArea
+    ++++2 kStaticText name="before" intAttribute=kNextOnLineId,3
+    ++++3 kStaticText name="after" intAttribute=kPreviousOnLineId,2
+  )HTML"));
+  const AXTree* tree = Init(update);
+  AXPlatformNodeWin* owner = static_cast<AXPlatformNodeWin*>(
+      AXPlatformNodeFromNode(tree->GetFromId(1)));
+
+  // Equivalent endpoints may have anchors in reverse tree order.
+  ComPtr<ITextRangeProvider> range;
+  CreateTextRangeProviderWin(
+      range, owner, /*start_anchor=*/tree->GetFromId(3), /*start_offset=*/0,
+      ax::mojom::TextAffinity::kDownstream,
+      /*end_anchor=*/tree->GetFromId(2), /*end_offset=*/6,
+      ax::mojom::TextAffinity::kDownstream);
+  auto normalized_start = GetStart(range.Get())->Clone();
+  auto normalized_end = GetEnd(range.Get())->Clone();
+  ASSERT_EQ(*normalized_start, *normalized_end);
+
+  NormalizeTextRange(range.Get(), normalized_start, normalized_end);
+  EXPECT_EQ(3, normalized_start->anchor_id());
+  EXPECT_EQ(0, normalized_start->text_offset());
+  EXPECT_EQ(3, normalized_end->anchor_id());
+  EXPECT_EQ(0, normalized_end->text_offset());
+}
+
+TEST_F(AXPlatformNodeTextRangeProviderTest,
        TestNormalizeTextRangeForceSameAnchorOnDegenerateRange) {
   TestAXTreeUpdate update(std::string(R"HTML(
     ++1 kRootWebArea
@@ -6779,7 +7418,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
 
   // start: TextPosition, anchor_id=3, text_offset=1, annotated_text=/xFFFC<>
   // end  : TextPosition, anchor_id=7, text_offset=0, annotated_text=<p>i
-  ComPtr<AXPlatformNodeTextRangeProviderWin> range;
+  ComPtr<ITextRangeProvider> range;
   CreateTextRangeProviderWin(
       range, owner,
       /*start_anchor=*/line_break_3_node, /*start_offset=*/1,
@@ -6849,7 +7488,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest, TestValidateStartAndEnd) {
 
   // start: TextPosition, anchor_id=1, text_offset=0, annotated_text=<s>ome text
   // end  : TextPosition, anchor_id=3, text_offset=9, annotated_text=more text<>
-  ComPtr<AXPlatformNodeTextRangeProviderWin> text_range_provider;
+  ComPtr<ITextRangeProvider> text_range_provider;
   CreateTextRangeProviderWin(
       text_range_provider, owner,
       /*start_anchor=*/root_node, /*start_offset=*/0,
@@ -7003,7 +7642,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
 
   // start: TextPosition, anchor_id=3, text_offset=0, annotated_text=<s>ome text
   // end  : TextPosition, anchor_id=5, text_offset=9, annotated_text=more text<>
-  ComPtr<AXPlatformNodeTextRangeProviderWin> range;
+  ComPtr<ITextRangeProvider> range;
   CreateTextRangeProviderWin(
       range, owner,
       /*start_anchor*/ text_3_node, /*start_offset*/ 0,
@@ -7063,7 +7702,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
     // start: TextPosition, anchor_id=4, text_offset=0, annotated_text=<s>ome
     // end  : TextPosition, anchor_id=4, text_offset=4, annotated_text=some<>
     const AXNode* text_4_node = tree->GetFromId(text_4.id);
-    ComPtr<AXPlatformNodeTextRangeProviderWin> range_2;
+    ComPtr<ITextRangeProvider> range_2;
     CreateTextRangeProviderWin(
         range_2, owner,
         /*start_anchor*/ text_4_node, /*start_offset*/ 0,
@@ -7165,7 +7804,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
 
   // start: TextPosition, anchor_id=5, text_offset=0
   // end  : TextPosition, anchor_id=7, text_offset=6
-  ComPtr<AXPlatformNodeTextRangeProviderWin> range;
+  ComPtr<ITextRangeProvider> range;
   CreateTextRangeProviderWin(
       range, owner,
       /*start_anchor*/ text_5_node, /*start_offset*/ 0,
@@ -7297,7 +7936,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
 
   // start: TextPosition, anchor_id=5, text_offset=0
   // end  : TextPosition, anchor_id=7, text_offset=6
-  ComPtr<AXPlatformNodeTextRangeProviderWin> range;
+  ComPtr<ITextRangeProvider> range;
   CreateTextRangeProviderWin(
       range, owner,
       /*start_anchor*/ text_6_node, /*start_offset*/ 2,
@@ -7425,7 +8064,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
 
   // start: TextPosition, anchor_id=5, text_offset=0
   // end  : TextPosition, anchor_id=7, text_offset=6
-  ComPtr<AXPlatformNodeTextRangeProviderWin> range;
+  ComPtr<ITextRangeProvider> range;
   CreateTextRangeProviderWin(
       range, owner,
       /*start_anchor*/ text_6_node, /*start_offset*/ 2,
@@ -7594,7 +8233,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   AXPlatformNodeWin* owner = static_cast<AXPlatformNodeWin*>(
       AXPlatformNodeFromNode(tree->GetFromId(1)));
 
-  ComPtr<AXPlatformNodeTextRangeProviderWin> range;
+  ComPtr<ITextRangeProvider> range;
   CreateTextRangeProviderWin(
       range, owner,
       /*start_anchor*/ text_2_node, /*start_offset*/ 0,
@@ -7669,7 +8308,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest, CaretAtEndOfTextFieldReadOnly) {
   AXPlatformNodeWin* owner = static_cast<AXPlatformNodeWin*>(
       AXPlatformNodeFromNode(tree->GetFromId(1)));
 
-  ComPtr<AXPlatformNodeTextRangeProviderWin> range;
+  ComPtr<ITextRangeProvider> range;
   base::win::ScopedVariant expected_variant;
 
   CreateTextRangeProviderWin(
@@ -7748,7 +8387,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
 
   base::win::ScopedVariant expected_variant;
 
-  ComPtr<AXPlatformNodeTextRangeProviderWin> range_1;
+  ComPtr<ITextRangeProvider> range_1;
   CreateTextRangeProviderWin(
       range_1, owner,
       /*start_anchor*/ image_3_node, /*start_offset*/ 1,
@@ -7763,7 +8402,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
                               expected_variant);
   expected_variant.Reset();
 
-  ComPtr<AXPlatformNodeTextRangeProviderWin> range_2;
+  ComPtr<ITextRangeProvider> range_2;
   CreateTextRangeProviderWin(
       range_2, owner,
       /*start_anchor*/ image_6_node, /*start_offset*/ 1,
@@ -7782,7 +8421,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   // separated by a paragraph boundary. This case used to not work because we
   // were relying on NormalizeTextRange to handle generated newlines and
   // normalization doesn't work when the range spans text fields.
-  ComPtr<AXPlatformNodeTextRangeProviderWin> range_3;
+  ComPtr<ITextRangeProvider> range_3;
   CreateTextRangeProviderWin(
       range_3, owner,
       /*start_anchor*/ text_field_9_node, /*start_offset*/ 1,
@@ -7820,7 +8459,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   AXPlatformNodeWin* owner = static_cast<AXPlatformNodeWin*>(
       AXPlatformNodeFromNode(tree->GetFromId(1)));
 
-  ComPtr<AXPlatformNodeTextRangeProviderWin> range;
+  ComPtr<ITextRangeProvider> range;
   base::win::ScopedVariant expected_variant;
 
   CreateTextRangeProviderWin(
@@ -7865,7 +8504,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   AXPlatformNodeWin* owner =
       static_cast<AXPlatformNodeWin*>(AXPlatformNodeFromNode(text_field));
 
-  ComPtr<AXPlatformNodeTextRangeProviderWin> original;
+  ComPtr<ITextRangeProvider> original;
   CreateTextRangeProviderWin(
       original, owner,
       /*start_anchor*/ st_node, /*start_offset*/ 14,
@@ -7893,7 +8532,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
 
   // We should expect the TextRangeProvider's offset to decrease by 9 on both
   // the start and end.
-  ComPtr<AXPlatformNodeTextRangeProviderWin> after_deletion_expected;
+  ComPtr<ITextRangeProvider> after_deletion_expected;
   CreateTextRangeProviderWin(
       after_deletion_expected, owner,
       /*start_anchor*/ st_node, /*start_offset*/ 9,
@@ -7933,7 +8572,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   AXPlatformNodeWin* owner =
       static_cast<AXPlatformNodeWin*>(AXPlatformNodeFromNode(text_field));
 
-  ComPtr<AXPlatformNodeTextRangeProviderWin> original;
+  ComPtr<ITextRangeProvider> original;
   CreateTextRangeProviderWin(
       original, owner,
       /*start_anchor*/ st_node, /*start_offset*/ 14,
@@ -7960,7 +8599,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   ASSERT_TRUE(GetTree()->Unserialize(update));
 
   // We should expect the TextRangeProvider's offset to be unaffected
-  ComPtr<AXPlatformNodeTextRangeProviderWin> after_deletion_expected;
+  ComPtr<ITextRangeProvider> after_deletion_expected;
   CreateTextRangeProviderWin(
       after_deletion_expected, owner,
       /*start_anchor*/ st_node, /*start_offset*/ 14,
@@ -8003,7 +8642,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   AXPlatformNodeWin* owner =
       static_cast<AXPlatformNodeWin*>(AXPlatformNodeFromNode(text_field));
 
-  ComPtr<AXPlatformNodeTextRangeProviderWin> original;
+  ComPtr<ITextRangeProvider> original;
   CreateTextRangeProviderWin(
       original, owner,
       /*start_anchor*/ st_node, /*start_offset*/ 20,
@@ -8031,7 +8670,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
 
   // We should expect the TextRangeProvider's offset to decrease by 3
   // units since from the deleted range, only "red" affects the offset.
-  ComPtr<AXPlatformNodeTextRangeProviderWin> after_deletion_expected;
+  ComPtr<ITextRangeProvider> after_deletion_expected;
   CreateTextRangeProviderWin(
       after_deletion_expected, owner,
       /*start_anchor*/ st_node, /*start_offset*/ 17,
@@ -8075,7 +8714,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   AXPlatformNodeWin* owner =
       static_cast<AXPlatformNodeWin*>(AXPlatformNodeFromNode(text_field));
 
-  ComPtr<AXPlatformNodeTextRangeProviderWin> original;
+  ComPtr<ITextRangeProvider> original;
   CreateTextRangeProviderWin(
       original, owner,
       /*start_anchor*/ span_node, /*start_offset*/ 3,
@@ -8104,7 +8743,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   // We should expect the TextRangeProvider's end offset to decrease by 3
   // units since from the deleted range, since "red" affects the offset, but we
   // should expect the start offset to remain unaffected.
-  ComPtr<AXPlatformNodeTextRangeProviderWin> after_deletion_expected;
+  ComPtr<ITextRangeProvider> after_deletion_expected;
   CreateTextRangeProviderWin(
       after_deletion_expected, owner,
       /*start_anchor*/ span_node, /*start_offset*/ 3,
@@ -8150,7 +8789,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   AXPlatformNodeWin* owner =
       static_cast<AXPlatformNodeWin*>(AXPlatformNodeFromNode(text_field));
 
-  ComPtr<AXPlatformNodeTextRangeProviderWin> original;
+  ComPtr<ITextRangeProvider> original;
   CreateTextRangeProviderWin(
       original, owner,
       /*start_anchor*/ st_node, /*start_offset*/ 0,
@@ -8186,7 +8825,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   // units since there were 5 deletions and 2 insertions relevant to it but we
   // should expect the start offset to remain unaffected, since none of these
   // were relevant to it.
-  ComPtr<AXPlatformNodeTextRangeProviderWin> after_deletion_expected;
+  ComPtr<ITextRangeProvider> after_deletion_expected;
   CreateTextRangeProviderWin(
       after_deletion_expected, owner,
       /*start_anchor*/ st_node, /*start_offset*/ 0,
@@ -8610,7 +9249,8 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   GetTextRangeProviderFromTextNode(text_range_provider, root_node);
 
   // Verify the full document text first (move by 0 has no effect but shows
-  // current range)
+  // current range). The <br> elements between block containers produce both
+  // a <br> newline and a paragraph-boundary newline.
   EXPECT_UIA_MOVE(text_range_provider, TextUnit_Format,
                   /*count*/ 0,
                   /*expected_text*/
@@ -9155,7 +9795,7 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
       root_node->children()[0]->children()[0]->children()[0];
 
   // Create a degenerate range at the start of inline_box1.
-  ComPtr<AXPlatformNodeTextRangeProviderWin> text_range_provider_win;
+  ComPtr<ITextRangeProvider> text_range_provider_win;
   CreateTextRangeProviderWin(
       text_range_provider_win,
       static_cast<AXPlatformNodeWin*>(AXPlatformNodeFromNode(root_node)),
@@ -9307,8 +9947,6 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
   GetTextRangeProviderFromTextNode(text_range_provider, root_node);
 
   // The full text should be: "Paragraph one.\nParagraph two.\nParagraph three."
-  // Since all paragraphs have the same text attributes and NO misspellings,
-  // the entire document should be ONE format unit.
   EXPECT_UIA_MOVE(text_range_provider, TextUnit_Format,
                   /*count*/ 0,
                   /*expected_text*/
@@ -9328,6 +9966,508 @@ TEST_F(AXPlatformNodeTextRangeProviderTest,
                   /*expected_text*/
                   L"Paragraph one.\nParagraph two.\nParagraph three.",
                   /*expected_count*/ 0);
+}
+
+TEST_F(AXPlatformNodeTextRangeProviderTest,
+       GetTextPreservesBackwardMovementInNamedEmptyTextField) {
+  ScopedAXEmbeddedObjectBehaviorSetter ax_embedded_object_behavior(
+      AXEmbeddedObjectBehavior::kUIAExposeCharacterForTextContent);
+
+  // ++1 RootWebArea
+  // ++++2 GenericContainer "ab" (editable, non-atomic field, empty content)
+  // UIA exposes the name as text: 0 a 1 b 2.
+  AXNodeData root;
+  root.id = 1;
+  root.role = ax::mojom::Role::kRootWebArea;
+  root.child_ids = {2};
+
+  AXNodeData field_data;
+  field_data.id = 2;
+  field_data.role = ax::mojom::Role::kGenericContainer;
+  field_data.AddState(ax::mojom::State::kEditable);
+  field_data.AddBoolAttribute(ax::mojom::BoolAttribute::kNonAtomicTextFieldRoot,
+                              true);
+  field_data.SetName("ab");
+  field_data.SetNameFrom(ax::mojom::NameFrom::kAttribute);
+
+  AXTreeUpdate update;
+  update.has_tree_data = true;
+  update.tree_data.tree_id = AXTreeID::CreateNewAXTreeID();
+  update.root_id = root.id;
+  update.nodes = {root, field_data};
+  AXNode* field = Init(update)->GetFromId(field_data.id);
+  auto* owner = static_cast<AXPlatformNodeWin*>(AXPlatformNodeFromNode(field));
+  ComPtr<ITextRangeProvider> range;
+  CreateTextRangeProviderWin(range, owner, field, 2,
+                             ax::mojom::TextAffinity::kDownstream, field, 2,
+                             ax::mojom::TextAffinity::kDownstream);
+  ComPtr<ITextRangeProvider> full_field_range;
+  CreateTextRangeProviderWin(full_field_range, owner, field, 0,
+                             ax::mojom::TextAffinity::kDownstream, field, 2,
+                             ax::mojom::TextAffinity::kDownstream);
+
+  // Move the start back one character: [2,2] -> [1,2].
+  int moved = 0;
+  ASSERT_HRESULT_SUCCEEDED(range->MoveEndpointByUnit(
+      TextPatternRangeEndpoint_Start, TextUnit_Character, -1, &moved));
+  ASSERT_EQ(-1, moved);
+  ASSERT_EQ(1, GetStart(range.Get())->text_offset());
+  ASSERT_EQ(2, GetEnd(range.Get())->text_offset());
+
+  // GetText must return "b" without undoing the move.
+  base::win::ScopedBstr text;
+  ASSERT_HRESULT_SUCCEEDED(range->GetText(-1, text.Receive()));
+  EXPECT_STREQ(L"b", text.Get());
+  ASSERT_EQ(field->id(), GetStart(range.Get())->anchor_id());
+  ASSERT_EQ(1, GetStart(range.Get())->text_offset());
+  ASSERT_EQ(2, GetEnd(range.Get())->text_offset());
+
+  int comparison = 0;
+  ASSERT_HRESULT_SUCCEEDED(range->CompareEndpoints(
+      TextPatternRangeEndpoint_Start, full_field_range.Get(),
+      TextPatternRangeEndpoint_Start, &comparison));
+  EXPECT_GT(comparison, 0);
+  ASSERT_EQ(1, GetStart(range.Get())->text_offset());
+
+  // The next move reaches [0,2], rather than revisiting [1,2].
+  ASSERT_HRESULT_SUCCEEDED(range->MoveEndpointByUnit(
+      TextPatternRangeEndpoint_Start, TextUnit_Character, -1, &moved));
+  ASSERT_EQ(-1, moved);
+  ASSERT_EQ(0, GetStart(range.Get())->text_offset());
+  text.Reset();
+  ASSERT_HRESULT_SUCCEEDED(range->GetText(-1, text.Receive()));
+  EXPECT_STREQ(L"ab", text.Get());
+  ASSERT_EQ(0, GetStart(range.Get())->text_offset());
+  ASSERT_EQ(2, GetEnd(range.Get())->text_offset());
+  ASSERT_HRESULT_SUCCEEDED(range->CompareEndpoints(
+      TextPatternRangeEndpoint_Start, full_field_range.Get(),
+      TextPatternRangeEndpoint_Start, &comparison));
+  EXPECT_EQ(0, comparison);
+  ASSERT_EQ(0, GetStart(range.Get())->text_offset());
+
+  // At the start, further backward movement returns zero.
+  ASSERT_HRESULT_SUCCEEDED(range->MoveEndpointByUnit(
+      TextPatternRangeEndpoint_Start, TextUnit_Character, -1, &moved));
+  EXPECT_EQ(0, moved);
+  EXPECT_EQ(0, GetStart(range.Get())->text_offset());
+  EXPECT_EQ(2, GetEnd(range.Get())->text_offset());
+}
+
+// Moving by character should land on generated paragraph-break newlines,
+// and `GetText()` should return "\n" for those positions.
+TEST_F(AXPlatformNodeTextRangeProviderTest,
+       TestMoveCharacterLandsOnGeneratedNewline) {
+  // Build a simple tree with two paragraphs separated by a generated newline.
+  // Full text: "Hello\nWorld"
+  //   1 kRootWebArea
+  //   ++2 kParagraph (kIsLineBreakingObject)
+  //   ++++3 kStaticText "Hello"
+  //   ++4 kParagraph (kIsLineBreakingObject)
+  //   ++++5 kStaticText "World"
+  AXNodeData root_data;
+  root_data.id = 1;
+  root_data.role = ax::mojom::Role::kRootWebArea;
+
+  AXNodeData para1_data;
+  para1_data.id = 2;
+  para1_data.role = ax::mojom::Role::kParagraph;
+  para1_data.AddBoolAttribute(ax::mojom::BoolAttribute::kIsLineBreakingObject,
+                              true);
+
+  AXNodeData text1_data;
+  text1_data.id = 3;
+  text1_data.role = ax::mojom::Role::kStaticText;
+  text1_data.SetName("Hello");
+
+  AXNodeData para2_data;
+  para2_data.id = 4;
+  para2_data.role = ax::mojom::Role::kParagraph;
+  para2_data.AddBoolAttribute(ax::mojom::BoolAttribute::kIsLineBreakingObject,
+                              true);
+
+  AXNodeData text2_data;
+  text2_data.id = 5;
+  text2_data.role = ax::mojom::Role::kStaticText;
+  text2_data.SetName("World");
+
+  root_data.child_ids = {para1_data.id, para2_data.id};
+  para1_data.child_ids = {text1_data.id};
+  para2_data.child_ids = {text2_data.id};
+
+  AXTreeUpdate update;
+  update.has_tree_data = true;
+  update.root_id = root_data.id;
+  update.nodes = {root_data, para1_data, text1_data, para2_data, text2_data};
+  update.tree_data.tree_id = AXTreeID::CreateNewAXTreeID();
+
+  Init(update);
+  AXNode* root_node = GetRoot();
+
+  ComPtr<ITextRangeProvider> text_range_provider;
+  GetTextRangeProviderFromTextNode(text_range_provider, root_node);
+
+  // Verify full text includes the generated newline.
+  EXPECT_UIA_TEXTRANGE_EQ(text_range_provider, L"Hello\nWorld");
+
+  // Move forward by character through the text.
+  // After moving 5 characters, we should be at "o" (the last char of "Hello").
+  EXPECT_UIA_MOVE(text_range_provider, TextUnit_Character,
+                  /*count*/ 5,
+                  /*expected_text*/ L"\n",
+                  /*expected_count*/ 5);
+
+  // The next character after "Hello" should be the generated newline "\n".
+  // This is the core of the bug: the generated newline must be navigable
+  // and `GetText()` must return "\n" for it.
+  EXPECT_UIA_MOVE(text_range_provider, TextUnit_Character,
+                  /*count*/ 1,
+                  /*expected_text*/ L"W",
+                  /*expected_count*/ 1);
+
+  // Moving backward from "W" should land back on the "\n".
+  EXPECT_UIA_MOVE(text_range_provider, TextUnit_Character,
+                  /*count*/ -1,
+                  /*expected_text*/ L"\n",
+                  /*expected_count*/ -1);
+
+  // And moving backward again from "\n" should land on "o".
+  EXPECT_UIA_MOVE(text_range_provider, TextUnit_Character,
+                  /*count*/ -1,
+                  /*expected_text*/ L"o",
+                  /*expected_count*/ -1);
+}
+
+// Regression test for https://crbug.com/469120959.
+// Tests that MoveEndpointByUnit correctly handles generated newlines when
+// expanding from a degenerate range positioned at a paragraph boundary.
+TEST_F(AXPlatformNodeTextRangeProviderTest,
+       TestMoveEndpointByCharacterAtGeneratedNewline) {
+  // Build a tree with three paragraphs to test multiple boundaries.
+  // Full text: "First\nSecond\nThird"
+  AXNodeData root_data;
+  root_data.id = 1;
+  root_data.role = ax::mojom::Role::kRootWebArea;
+
+  AXNodeData para1_data;
+  para1_data.id = 2;
+  para1_data.role = ax::mojom::Role::kParagraph;
+  para1_data.AddBoolAttribute(ax::mojom::BoolAttribute::kIsLineBreakingObject,
+                              true);
+
+  AXNodeData text1_data;
+  text1_data.id = 3;
+  text1_data.role = ax::mojom::Role::kStaticText;
+  text1_data.SetName("First");
+
+  AXNodeData para2_data;
+  para2_data.id = 4;
+  para2_data.role = ax::mojom::Role::kParagraph;
+  para2_data.AddBoolAttribute(ax::mojom::BoolAttribute::kIsLineBreakingObject,
+                              true);
+
+  AXNodeData text2_data;
+  text2_data.id = 5;
+  text2_data.role = ax::mojom::Role::kStaticText;
+  text2_data.SetName("Second");
+
+  AXNodeData para3_data;
+  para3_data.id = 6;
+  para3_data.role = ax::mojom::Role::kParagraph;
+  para3_data.AddBoolAttribute(ax::mojom::BoolAttribute::kIsLineBreakingObject,
+                              true);
+
+  AXNodeData text3_data;
+  text3_data.id = 7;
+  text3_data.role = ax::mojom::Role::kStaticText;
+  text3_data.SetName("Third");
+
+  root_data.child_ids = {para1_data.id, para2_data.id, para3_data.id};
+  para1_data.child_ids = {text1_data.id};
+  para2_data.child_ids = {text2_data.id};
+  para3_data.child_ids = {text3_data.id};
+
+  AXTreeUpdate update;
+  update.has_tree_data = true;
+  update.root_id = root_data.id;
+  update.nodes = {root_data,  para1_data, text1_data, para2_data,
+                  text2_data, para3_data, text3_data};
+  update.tree_data.tree_id = AXTreeID::CreateNewAXTreeID();
+
+  Init(update);
+
+  const AXTree* tree = GetTree();
+  AXPlatformNodeWin* owner = static_cast<AXPlatformNodeWin*>(
+      AXPlatformNodeFromNode(tree->GetFromId(1)));
+
+  // Create a degenerate range at the boundary between "First" and "Second"
+  // (end of text1, start of text2). This is where the generated \n lives.
+  const AXNode* text1_node = tree->GetFromId(3);
+  const AXNode* text2_node = tree->GetFromId(5);
+
+  ComPtr<ITextRangeProvider> range;
+  CreateTextRangeProviderWin(
+      range, owner,
+      /*start_anchor*/ text1_node, /*start_offset*/ 5,
+      /*start_affinity*/ ax::mojom::TextAffinity::kDownstream,
+      /*end_anchor*/ text2_node, /*end_offset*/ 0,
+      /*end_affinity*/ ax::mojom::TextAffinity::kDownstream);
+
+  // This range spans the generated newline between paragraphs.
+  EXPECT_UIA_TEXTRANGE_EQ(range.Get(), L"\n");
+
+  // Expand backward by one character from the degenerate position at text2:0
+  // to verify we correctly pick up the generated newline.
+  ComPtr<ITextRangeProvider> range2;
+  CreateTextRangeProviderWin(
+      range2, owner,
+      /*start_anchor*/ text2_node, /*start_offset*/ 0,
+      /*start_affinity*/ ax::mojom::TextAffinity::kDownstream,
+      /*end_anchor*/ text2_node, /*end_offset*/ 0,
+      /*end_affinity*/ ax::mojom::TextAffinity::kDownstream);
+
+  // `MoveEndpointByUnit()` backward should find the generated newline.
+  EXPECT_UIA_MOVE_ENDPOINT_BY_UNIT(range2.Get(), TextPatternRangeEndpoint_Start,
+                                   TextUnit_Character,
+                                   /*count*/ -1,
+                                   /*expected_text*/ L"\n",
+                                   /*expected_count*/ -1);
+}
+
+TEST_F(AXPlatformNodeTextRangeProviderTest, CreateNextNonLineBreakPosition) {
+  // Tree:
+  // RootWebArea(1) [kIsLineBreaking]
+  // ├── GenericContainer(2) [kIsLineBreaking]  // div
+  // │   └── StaticText(3) "hello"
+  // │       └── InlineTextBox(4) "hello"
+  // ├── LineBreak(5) [kIsLineBreaking]  // br
+  // │   └── InlineTextBox(6) "\n" [kIsLineBreaking]
+  // └── GenericContainer(7) [kIsLineBreaking]  // div
+  //     └── StaticText(8) "world"
+  //         └── InlineTextBox(9) "world"
+
+  AXNodeData root;
+  root.id = 1;
+  root.role = ax::mojom::Role::kRootWebArea;
+  root.AddBoolAttribute(ax::mojom::BoolAttribute::kIsLineBreakingObject, true);
+  root.child_ids = {2, 5, 7};
+
+  AXNodeData div1;
+  div1.id = 2;
+  div1.role = ax::mojom::Role::kGenericContainer;
+  div1.AddBoolAttribute(ax::mojom::BoolAttribute::kIsLineBreakingObject, true);
+  div1.child_ids = {3};
+
+  AXNodeData text_hello;
+  text_hello.id = 3;
+  text_hello.role = ax::mojom::Role::kStaticText;
+  text_hello.SetName("hello");
+  text_hello.child_ids = {4};
+
+  AXNodeData inline_hello;
+  inline_hello.id = 4;
+  inline_hello.role = ax::mojom::Role::kInlineTextBox;
+  inline_hello.SetName("hello");
+
+  AXNodeData line_break;
+  line_break.id = 5;
+  line_break.role = ax::mojom::Role::kLineBreak;
+  line_break.AddBoolAttribute(ax::mojom::BoolAttribute::kIsLineBreakingObject,
+                              true);
+  line_break.SetName("\n");
+  line_break.child_ids = {6};
+
+  AXNodeData inline_newline;
+  inline_newline.id = 6;
+  inline_newline.role = ax::mojom::Role::kInlineTextBox;
+  inline_newline.AddBoolAttribute(
+      ax::mojom::BoolAttribute::kIsLineBreakingObject, true);
+  inline_newline.SetName("\n");
+
+  AXNodeData div2;
+  div2.id = 7;
+  div2.role = ax::mojom::Role::kGenericContainer;
+  div2.AddBoolAttribute(ax::mojom::BoolAttribute::kIsLineBreakingObject, true);
+  div2.child_ids = {8};
+
+  AXNodeData text_world;
+  text_world.id = 8;
+  text_world.role = ax::mojom::Role::kStaticText;
+  text_world.SetName("world");
+  text_world.child_ids = {9};
+
+  AXNodeData inline_world;
+  inline_world.id = 9;
+  inline_world.role = ax::mojom::Role::kInlineTextBox;
+  inline_world.SetName("world");
+
+  AXTreeUpdate update;
+  update.root_id = root.id;
+  update.nodes = {root,           div1, text_hello, inline_hello, line_break,
+                  inline_newline, div2, text_world, inline_world};
+  update.has_tree_data = true;
+  update.tree_data.tree_id = AXTreeID::CreateNewAXTreeID();
+  Init(update);
+
+  // CreateNextNonLineBreakPosition from LineBreak(5) → "world" text.
+  {
+    AXNode* br_node = GetRoot()->children()[1];
+    ASSERT_EQ(br_node->GetRole(), ax::mojom::Role::kLineBreak);
+
+    AXNodePosition::AXPositionInstance pos = CreateTextPosition(
+        *br_node, /*text_offset=*/0, ax::mojom::TextAffinity::kDownstream);
+    AXNodePosition::AXPositionInstance result =
+        pos->CreateNextNonLineBreakPosition();
+
+    ASSERT_FALSE(result->IsNullPosition());
+    EXPECT_FALSE(result->GetAnchor()->IsLineBreak());
+    // Should land on the "world" inline text box.
+    EXPECT_EQ(result->GetAnchor()->GetRole(), ax::mojom::Role::kInlineTextBox);
+    EXPECT_EQ(result->GetAnchor()->GetStringAttribute(
+                  ax::mojom::StringAttribute::kName),
+              "world");
+  }
+
+  // CreateNextNonLineBreakPosition from StaticText(3) → stays on same leaf
+  // (already non-linebreak, returns self).
+  {
+    AXNode* hello_node = GetRoot()->children()[0]->children()[0];
+    ASSERT_EQ(hello_node->GetRole(), ax::mojom::Role::kStaticText);
+
+    AXNodePosition::AXPositionInstance pos = CreateTextPosition(
+        *hello_node, /*text_offset=*/0, ax::mojom::TextAffinity::kDownstream);
+    AXNodePosition::AXPositionInstance result =
+        pos->CreateNextNonLineBreakPosition();
+
+    ASSERT_FALSE(result->IsNullPosition());
+    // The position is cloned and returned as-is since the anchor is not a line
+    // break.
+    EXPECT_EQ(result->GetAnchor()->id(), hello_node->id());
+  }
+
+  // CreatePreviousNonLineBreakPosition from LineBreak(5) → "hello" text.
+  {
+    AXNode* br_node = GetRoot()->children()[1];
+    AXNodePosition::AXPositionInstance pos = CreateTextPosition(
+        *br_node, /*text_offset=*/0, ax::mojom::TextAffinity::kDownstream);
+    AXNodePosition::AXPositionInstance result =
+        pos->CreatePreviousNonLineBreakPosition();
+
+    ASSERT_FALSE(result->IsNullPosition());
+    EXPECT_FALSE(result->GetAnchor()->IsLineBreak());
+    EXPECT_EQ(result->GetAnchor()->GetRole(), ax::mojom::Role::kInlineTextBox);
+    EXPECT_EQ(result->GetAnchor()->GetStringAttribute(
+                  ax::mojom::StringAttribute::kName),
+              "hello");
+  }
+
+  // Test with multiple consecutive <br> elements.
+  // Tree:
+  // RootWebArea(1) [kIsLineBreaking]
+  // ├── StaticText(2) "A"
+  // │   └── InlineTextBox(3) "A"
+  // ├── LineBreak(4) [kIsLineBreaking]
+  // │   └── InlineTextBox(5) "\n" [kIsLineBreaking]
+  // ├── LineBreak(6) [kIsLineBreaking]
+  // │   └── InlineTextBox(7) "\n" [kIsLineBreaking]
+  // ├── LineBreak(8) [kIsLineBreaking]
+  // │   └── InlineTextBox(9) "\n" [kIsLineBreaking]
+  // └── StaticText(10) "B"
+  //     └── InlineTextBox(11) "B"
+  {
+    AXNodeData root2;
+    root2.id = 1;
+    root2.role = ax::mojom::Role::kRootWebArea;
+    root2.AddBoolAttribute(ax::mojom::BoolAttribute::kIsLineBreakingObject,
+                           true);
+    root2.child_ids = {2, 4, 6, 8, 10};
+
+    AXNodeData st_a;
+    st_a.id = 2;
+    st_a.role = ax::mojom::Role::kStaticText;
+    st_a.SetName("A");
+    st_a.child_ids = {3};
+
+    AXNodeData itb_a;
+    itb_a.id = 3;
+    itb_a.role = ax::mojom::Role::kInlineTextBox;
+    itb_a.SetName("A");
+
+    AXNodeData br1;
+    br1.id = 4;
+    br1.role = ax::mojom::Role::kLineBreak;
+    br1.AddBoolAttribute(ax::mojom::BoolAttribute::kIsLineBreakingObject, true);
+    br1.SetName("\n");
+    br1.child_ids = {5};
+
+    AXNodeData itb_br1;
+    itb_br1.id = 5;
+    itb_br1.role = ax::mojom::Role::kInlineTextBox;
+    itb_br1.AddBoolAttribute(ax::mojom::BoolAttribute::kIsLineBreakingObject,
+                             true);
+    itb_br1.SetName("\n");
+
+    AXNodeData br2;
+    br2.id = 6;
+    br2.role = ax::mojom::Role::kLineBreak;
+    br2.AddBoolAttribute(ax::mojom::BoolAttribute::kIsLineBreakingObject, true);
+    br2.SetName("\n");
+    br2.child_ids = {7};
+
+    AXNodeData itb_br2;
+    itb_br2.id = 7;
+    itb_br2.role = ax::mojom::Role::kInlineTextBox;
+    itb_br2.AddBoolAttribute(ax::mojom::BoolAttribute::kIsLineBreakingObject,
+                             true);
+    itb_br2.SetName("\n");
+
+    AXNodeData br3;
+    br3.id = 8;
+    br3.role = ax::mojom::Role::kLineBreak;
+    br3.AddBoolAttribute(ax::mojom::BoolAttribute::kIsLineBreakingObject, true);
+    br3.SetName("\n");
+    br3.child_ids = {9};
+
+    AXNodeData itb_br3;
+    itb_br3.id = 9;
+    itb_br3.role = ax::mojom::Role::kInlineTextBox;
+    itb_br3.AddBoolAttribute(ax::mojom::BoolAttribute::kIsLineBreakingObject,
+                             true);
+    itb_br3.SetName("\n");
+
+    AXNodeData st_b;
+    st_b.id = 10;
+    st_b.role = ax::mojom::Role::kStaticText;
+    st_b.SetName("B");
+    st_b.child_ids = {11};
+
+    AXNodeData itb_b;
+    itb_b.id = 11;
+    itb_b.role = ax::mojom::Role::kInlineTextBox;
+    itb_b.SetName("B");
+
+    AXTreeUpdate update2;
+    update2.root_id = root2.id;
+    update2.nodes = {root2,   st_a, itb_a,   br1,  itb_br1, br2,
+                     itb_br2, br3,  itb_br3, st_b, itb_b};
+    update2.has_tree_data = true;
+    update2.tree_data.tree_id = AXTreeID::CreateNewAXTreeID();
+    Init(update2);
+
+    // CreateNextNonLineBreakPosition from br1(4) skips ALL three <br>s → "B".
+    AXNode* br1_node = GetRoot()->children()[1];
+    ASSERT_EQ(br1_node->GetRole(), ax::mojom::Role::kLineBreak);
+
+    AXNodePosition::AXPositionInstance pos = CreateTextPosition(
+        *br1_node, /*text_offset=*/0, ax::mojom::TextAffinity::kDownstream);
+    AXNodePosition::AXPositionInstance result =
+        pos->CreateNextNonLineBreakPosition();
+
+    ASSERT_FALSE(result->IsNullPosition());
+    EXPECT_FALSE(result->GetAnchor()->IsLineBreak());
+    EXPECT_EQ(result->GetAnchor()->GetStringAttribute(
+                  ax::mojom::StringAttribute::kName),
+              "B");
+  }
 }
 
 }  // namespace ui

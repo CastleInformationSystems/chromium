@@ -6,31 +6,31 @@
 
 #include <algorithm>
 
+#include "ash/constants/ash_features.h"
 #include "ash/system/diagnostics/diagnostics_log_controller.h"
-#include "ash/system/diagnostics/fake_diagnostics_browser_delegate.h"
 #include "ash/system/diagnostics/routine_log.h"
 #include "ash/test/ash_test_base.h"
+#include "ash/webui/diagnostics_ui/backend/system/fake_system_routine_controller_delegate.h"
 #include "ash/webui/diagnostics_ui/mojom/system_routine_controller.mojom.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
-#include "base/files/scoped_file.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/json/json_writer.h"
+#include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/strings/string_split.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "chromeos/ash/components/mojo_service_manager/fake_mojo_service_manager.h"
-#include "chromeos/ash/components/test/ash_test_suite.h"
 #include "chromeos/ash/services/cros_healthd/public/cpp/fake_cros_healthd.h"
 #include "chromeos/ash/services/cros_healthd/public/mojom/cros_healthd.mojom.h"
 #include "chromeos/ash/services/cros_healthd/public/mojom/cros_healthd_diagnostics.mojom.h"
 #include "content/public/test/browser_task_environment.h"
-#include "mojo/public/cpp/system/platform_handle.h"
+#include "mojo/public/cpp/platform/platform_handle.h"
 #include "services/device/public/cpp/test/test_wake_lock_provider.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "ui/base/resource/resource_bundle.h"
 
 namespace ash::diagnostics {
 
@@ -41,28 +41,29 @@ namespace healthd = cros_healthd::mojom;
 constexpr char kChargePercentKey[] = "chargePercent";
 constexpr char kDischargePercentKey[] = "dischargePercent";
 constexpr char kResultDetailsKey[] = "resultDetails";
+constexpr char kTestHostname[] = "clients1.google.com";
+constexpr char kTestErrorMessage[] = "Connection refused";
 
-void SetCrosHealthdRunRoutineResponse(
-    healthd::RunRoutineResponsePtr& response) {
+void SetCrosHealthdRunRoutineResponse(healthd::RunRoutineResponsePtr response) {
   cros_healthd::FakeCrosHealthd::Get()->SetRunRoutineResponseForTesting(
-      response);
+      std::move(response));
 }
 
 void SetRunRoutineResponse(int32_t id,
                            healthd::DiagnosticRoutineStatusEnum status) {
-  auto routine_response = healthd::RunRoutineResponse::New(id, status);
-  SetCrosHealthdRunRoutineResponse(routine_response);
+  SetCrosHealthdRunRoutineResponse(
+      healthd::RunRoutineResponse::New(id, status));
 }
 
-void SetCrosHealthdRoutineUpdateResponse(healthd::RoutineUpdatePtr& response) {
+void SetCrosHealthdRoutineUpdateResponse(healthd::RoutineUpdatePtr response) {
   cros_healthd::FakeCrosHealthd::Get()->SetGetRoutineUpdateResponseForTesting(
-      response);
+      std::move(response));
 }
 
 void SetNonInteractiveRoutineUpdateResponse(
     uint32_t percent_complete,
     healthd::DiagnosticRoutineStatusEnum status,
-    mojo::ScopedHandle output_handle) {
+    mojo::PlatformHandle output_handle) {
   DCHECK_GE(percent_complete, 0u);
   DCHECK_LE(percent_complete, 100u);
 
@@ -76,7 +77,7 @@ void SetNonInteractiveRoutineUpdateResponse(
   routine_update->output = std::move(output_handle);
   routine_update->routine_update_union = std::move(routine_update_union);
 
-  SetCrosHealthdRoutineUpdateResponse(routine_update);
+  SetCrosHealthdRoutineUpdateResponse(std::move(routine_update));
 }
 
 void VerifyRoutineResult(const mojom::RoutineResultInfo& result_info,
@@ -149,6 +150,54 @@ std::vector<std::string> GetLogLineContents(const std::string& log_line) {
   return result;
 }
 
+chromeos::network_diagnostics::mojom::RoutineResultPtr
+MakeGoogleServicesConnectivityResult(
+    chromeos::network_diagnostics::mojom::RoutineVerdict verdict,
+    std::vector<chromeos::network_diagnostics::mojom::
+                    GoogleServicesConnectivityProblemPtr> problems) {
+  auto result = chromeos::network_diagnostics::mojom::RoutineResult::New();
+  result->verdict = verdict;
+  result->problems = chromeos::network_diagnostics::mojom::RoutineProblems::
+      NewGoogleServicesConnectivityProblems(std::move(problems));
+  result->timestamp = base::Time::Now();
+  result->source =
+      chromeos::network_diagnostics::mojom::RoutineCallSource::kUnknown;
+  return result;
+}
+
+// Builds a single-element problems vector with a connection failure for the
+// given `hostname` and `error_message`.
+std::vector<
+    chromeos::network_diagnostics::mojom::GoogleServicesConnectivityProblemPtr>
+MakeSingleConnectionProblem(const std::string& hostname,
+                            const std::string& error_message) {
+  using Problem =
+      chromeos::network_diagnostics::mojom::GoogleServicesConnectivityProblem;
+  using ConnectionError = chromeos::network_diagnostics::mojom::
+      GoogleServicesConnectivityConnectionError;
+  using ConnectionInfo = chromeos::network_diagnostics::mojom::
+      GoogleServicesConnectivityConnectionErrorInfo;
+  using ErrorDetails = chromeos::network_diagnostics::mojom::
+      GoogleServicesConnectivityErrorDetails;
+
+  auto error_details = ErrorDetails::New(/*error_message=*/error_message,
+                                         /*resolution_message=*/std::nullopt);
+  auto connection_info =
+      ConnectionInfo::New(/*hostname=*/hostname, std::move(error_details),
+                          /*timestamp_start=*/std::nullopt,
+                          /*timestamp_end=*/std::nullopt);
+  auto connection_error = ConnectionError::New(
+      chromeos::network_diagnostics::mojom::
+          GoogleServicesConnectivityProblemType::kConnectionFailure,
+      /*proxy=*/std::nullopt, std::move(connection_info));
+
+  std::vector<chromeos::network_diagnostics::mojom::
+                  GoogleServicesConnectivityProblemPtr>
+      problems;
+  problems.push_back(Problem::NewConnectionError(std::move(connection_error)));
+  return problems;
+}
+
 }  // namespace
 
 struct FakeRoutineRunner : public mojom::RoutineRunner {
@@ -176,13 +225,13 @@ class SystemRoutineControllerTest : public AshTestBase {
   ~SystemRoutineControllerTest() override = default;
 
   void SetUp() override {
-    ui::ResourceBundle::CleanupSharedInstance();
-    AshTestSuite::LoadTestResources();
     AshTestBase::SetUp();
     cros_healthd::FakeCrosHealthd::Initialize();
-    system_routine_controller_ = std::make_unique<SystemRoutineController>();
-    DiagnosticsLogController::Initialize(
-        std::make_unique<FakeDiagnosticsBrowserDelegate>());
+    auto delegate = std::make_unique<FakeSystemRoutineControllerDelegate>();
+    fake_delegate_ = delegate.get();
+    system_routine_controller_ =
+        std::make_unique<SystemRoutineController>(std::move(delegate));
+    DiagnosticsLogController::Initialize();
 
     wake_lock_provider_ = std::make_unique<device::TestWakeLockProvider>();
 
@@ -194,6 +243,9 @@ class SystemRoutineControllerTest : public AshTestBase {
   }
 
   void TearDown() override {
+    // Clear raw_ptr before destroying controller (which owns the delegate)
+    // to avoid dangling pointer detection.
+    fake_delegate_ = nullptr;
     system_routine_controller_.reset();
     cros_healthd::FakeCrosHealthd::Shutdown();
     base::RunLoop().RunUntilIdle();
@@ -201,8 +253,8 @@ class SystemRoutineControllerTest : public AshTestBase {
   }
 
  protected:
-  mojo::ScopedHandle CreateMojoHandleForPowerRoutine(double charge_percent,
-                                                     bool charge) {
+  mojo::PlatformHandle CreateMojoHandleForPowerRoutine(double charge_percent,
+                                                       bool charge) {
     return CreateMojoHandle(
         ConstructPowerRoutineResultJson(charge_percent, charge));
   }
@@ -229,21 +281,36 @@ class SystemRoutineControllerTest : public AshTestBase {
     task_environment()->RunUntilIdle();
   }
 
+  // Sets up inflight state and calls OnDirectNetworkRoutineResult directly.
+  // Used to test the null result path without running the full routine.
+  void CallOnDirectNetworkRoutineResult(
+      mojom::RoutineType type,
+      chromeos::network_diagnostics::mojom::RoutineResultPtr result,
+      mojo::PendingRemote<mojom::RoutineRunner> runner) {
+    system_routine_controller_->inflight_routine_runner_.Bind(
+        std::move(runner));
+    system_routine_controller_->inflight_routine_type_ = type;
+    system_routine_controller_->OnDirectNetworkRoutineResult(type,
+                                                             std::move(result));
+    task_environment()->RunUntilIdle();
+  }
+
   ::ash::mojo_service_manager::FakeMojoServiceManager fake_service_manager_;
+  raw_ptr<FakeSystemRoutineControllerDelegate> fake_delegate_ = nullptr;
   std::unique_ptr<SystemRoutineController> system_routine_controller_;
 
  private:
-  mojo::ScopedHandle CreateMojoHandle(const std::string& contents) {
+  mojo::PlatformHandle CreateMojoHandle(const std::string& contents) {
     const bool temp_success = temp_dir_.CreateUniqueTempDir();
     DCHECK(temp_success);
 
     base::FilePath path;
-    base::ScopedFD fd =
-        base::CreateAndOpenFdForTemporaryFileInDir(temp_dir_.GetPath(), &path);
+    base::ScopedFD fd = base::CreateAndOpenFdForTemporaryFileInDir(
+        temp_dir_.GetPath(), /*name_prefix=*/{}, &path);
     DCHECK(fd.is_valid());
     const bool write_success = base::WriteFileDescriptor(fd.get(), contents);
     DCHECK(write_success);
-    return mojo::WrapPlatformFile(std::move(fd));
+    return mojo::PlatformHandle(std::move(fd));
   }
 
   base::ScopedTempDir temp_dir_;
@@ -307,7 +374,7 @@ TEST_F(SystemRoutineControllerTest, CpuStressSuccess) {
   // Update the status on cros_healthd.
   SetNonInteractiveRoutineUpdateResponse(
       /*percent_complete=*/100, healthd::DiagnosticRoutineStatusEnum::kPassed,
-      mojo::ScopedHandle());
+      mojo::PlatformHandle());
 
   // Before the update interval, the routine status is not processed.
   task_environment()->FastForwardBy(base::Seconds(59));
@@ -336,7 +403,7 @@ TEST_F(SystemRoutineControllerTest, CpuStressFailure) {
   // Update the status on cros_healthd.
   SetNonInteractiveRoutineUpdateResponse(
       /*percent_complete=*/100, healthd::DiagnosticRoutineStatusEnum::kFailed,
-      mojo::ScopedHandle());
+      mojo::PlatformHandle());
 
   // Before the update interval, the routine status is not processed.
   task_environment()->FastForwardBy(base::Seconds(59));
@@ -365,7 +432,7 @@ TEST_F(SystemRoutineControllerTest, CpuStressStillRunning) {
   // Update the status on cros_healthd to signify the routine is still running.
   SetNonInteractiveRoutineUpdateResponse(
       /*percent_complete=*/100, healthd::DiagnosticRoutineStatusEnum::kRunning,
-      mojo::ScopedHandle());
+      mojo::PlatformHandle());
 
   // Before the update interval, the routine status is not processed.
   task_environment()->FastForwardBy(base::Seconds(59));
@@ -379,7 +446,7 @@ TEST_F(SystemRoutineControllerTest, CpuStressStillRunning) {
   // Update the status on cros_healthd to signify the routine is completed
   SetNonInteractiveRoutineUpdateResponse(
       /*percent_complete=*/100, healthd::DiagnosticRoutineStatusEnum::kPassed,
-      mojo::ScopedHandle());
+      mojo::PlatformHandle());
 
   // Fast forward by the refresh interval.
   task_environment()->FastForwardBy(base::Seconds(1));
@@ -404,7 +471,7 @@ TEST_F(SystemRoutineControllerTest, CpuStressStillRunningMultipleIntervals) {
   // Update the status on cros_healthd to signify the routine is still running.
   SetNonInteractiveRoutineUpdateResponse(
       /*percent_complete=*/100, healthd::DiagnosticRoutineStatusEnum::kRunning,
-      mojo::ScopedHandle());
+      mojo::PlatformHandle());
 
   // Before the update interval, the routine status is not processed.
   task_environment()->FastForwardBy(base::Seconds(59));
@@ -417,7 +484,7 @@ TEST_F(SystemRoutineControllerTest, CpuStressStillRunningMultipleIntervals) {
 
   SetNonInteractiveRoutineUpdateResponse(
       /*percent_complete=*/100, healthd::DiagnosticRoutineStatusEnum::kRunning,
-      mojo::ScopedHandle());
+      mojo::PlatformHandle());
 
   // After another refresh interval, the routine is still running.
   task_environment()->FastForwardBy(base::Seconds(1));
@@ -426,7 +493,7 @@ TEST_F(SystemRoutineControllerTest, CpuStressStillRunningMultipleIntervals) {
   // Update the status on cros_healthd to signify the routine is completed
   SetNonInteractiveRoutineUpdateResponse(
       /*percent_complete=*/100, healthd::DiagnosticRoutineStatusEnum::kPassed,
-      mojo::ScopedHandle());
+      mojo::PlatformHandle());
 
   // After a second refresh interval, the routine is completed.
   task_environment()->FastForwardBy(base::Seconds(1));
@@ -451,7 +518,7 @@ TEST_F(SystemRoutineControllerTest, TwoConsecutiveRoutines) {
   // Update the status on cros_healthd.
   SetNonInteractiveRoutineUpdateResponse(
       /*percent_complete=*/100, healthd::DiagnosticRoutineStatusEnum::kPassed,
-      mojo::ScopedHandle());
+      mojo::PlatformHandle());
   task_environment()->FastForwardBy(base::Seconds(60));
   EXPECT_FALSE(routine_runner_1.result.is_null());
   VerifyRoutineResult(*routine_runner_1.result, mojom::RoutineType::kCpuStress,
@@ -473,7 +540,7 @@ TEST_F(SystemRoutineControllerTest, TwoConsecutiveRoutines) {
   // Update the status on cros_healthd.
   SetNonInteractiveRoutineUpdateResponse(
       /*percent_complete=*/100, healthd::DiagnosticRoutineStatusEnum::kFailed,
-      mojo::ScopedHandle());
+      mojo::PlatformHandle());
   task_environment()->FastForwardBy(base::Seconds(60));
   EXPECT_FALSE(routine_runner_2.result.is_null());
   VerifyRoutineResult(*routine_runner_2.result, mojom::RoutineType::kCpuStress,
@@ -485,7 +552,7 @@ TEST_F(SystemRoutineControllerTest, PowerRoutineSuccess) {
                         healthd::DiagnosticRoutineStatusEnum::kWaiting);
   SetNonInteractiveRoutineUpdateResponse(
       /*percent_complete=*/10, healthd::DiagnosticRoutineStatusEnum::kRunning,
-      mojo::ScopedHandle());
+      mojo::PlatformHandle());
 
   FakeRoutineRunner routine_runner;
   system_routine_controller_->RunRoutine(
@@ -518,7 +585,7 @@ TEST_F(SystemRoutineControllerTest, DischargeRoutineSuccess) {
                         healthd::DiagnosticRoutineStatusEnum::kWaiting);
   SetNonInteractiveRoutineUpdateResponse(
       /*percent_complete=*/10, healthd::DiagnosticRoutineStatusEnum::kRunning,
-      mojo::ScopedHandle());
+      mojo::PlatformHandle());
 
   FakeRoutineRunner routine_runner;
   system_routine_controller_->RunRoutine(
@@ -547,6 +614,10 @@ TEST_F(SystemRoutineControllerTest, DischargeRoutineSuccess) {
 }
 
 TEST_F(SystemRoutineControllerTest, AvailableRoutines) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      ash::features::kGoogleServicesConnectivityRoutine);
+
   SetAvailableRoutines(
       {healthd::DiagnosticRoutineEnum::kFloatingPointAccuracy,
        healthd::DiagnosticRoutineEnum::kMemory,
@@ -572,7 +643,7 @@ TEST_F(SystemRoutineControllerTest, AvailableRoutines) {
   base::RunLoop run_loop;
   system_routine_controller_->GetSupportedRoutines(base::BindLambdaForTesting(
       [&](const std::vector<mojom::RoutineType>& supported_routines) {
-        EXPECT_EQ(17u, supported_routines.size());
+        EXPECT_EQ(18u, supported_routines.size());
         EXPECT_FALSE(std::ranges::contains(supported_routines,
                                            mojom::RoutineType::kBatteryCharge));
         EXPECT_FALSE(std::ranges::contains(
@@ -615,6 +686,49 @@ TEST_F(SystemRoutineControllerTest, AvailableRoutines) {
                                           mojom::RoutineType::kArcPing));
         EXPECT_TRUE(std::ranges::contains(
             supported_routines, mojom::RoutineType::kArcDnsResolution));
+        EXPECT_TRUE(std::ranges::contains(
+            supported_routines,
+            mojom::RoutineType::kGoogleServicesConnectivity));
+        run_loop.Quit();
+      }));
+  run_loop.Run();
+}
+
+TEST_F(SystemRoutineControllerTest, AvailableRoutines_FeatureDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      ash::features::kGoogleServicesConnectivityRoutine);
+
+  // Same healthd set, but GSC feature flag is disabled.
+  SetAvailableRoutines(
+      {healthd::DiagnosticRoutineEnum::kFloatingPointAccuracy,
+       healthd::DiagnosticRoutineEnum::kMemory,
+       healthd::DiagnosticRoutineEnum::kPrimeSearch,
+       healthd::DiagnosticRoutineEnum::kAcPower,
+       healthd::DiagnosticRoutineEnum::kBatteryCapacity,
+       healthd::DiagnosticRoutineEnum::kBatteryHealth,
+       healthd::DiagnosticRoutineEnum::kCaptivePortal,
+       healthd::DiagnosticRoutineEnum::kDnsLatency,
+       healthd::DiagnosticRoutineEnum::kDnsResolution,
+       healthd::DiagnosticRoutineEnum::kDnsResolverPresent,
+       healthd::DiagnosticRoutineEnum::kGatewayCanBePinged,
+       healthd::DiagnosticRoutineEnum::kHasSecureWiFiConnection,
+       healthd::DiagnosticRoutineEnum::kHttpFirewall,
+       healthd::DiagnosticRoutineEnum::kHttpsFirewall,
+       healthd::DiagnosticRoutineEnum::kHttpsLatency,
+       healthd::DiagnosticRoutineEnum::kLanConnectivity,
+       healthd::DiagnosticRoutineEnum::kSignalStrength,
+       healthd::DiagnosticRoutineEnum::kArcHttp,
+       healthd::DiagnosticRoutineEnum::kArcPing,
+       healthd::DiagnosticRoutineEnum::kArcDnsResolution});
+
+  base::RunLoop run_loop;
+  system_routine_controller_->GetSupportedRoutines(base::BindLambdaForTesting(
+      [&](const std::vector<mojom::RoutineType>& supported_routines) {
+        EXPECT_EQ(17u, supported_routines.size());
+        EXPECT_FALSE(std::ranges::contains(
+            supported_routines,
+            mojom::RoutineType::kGoogleServicesConnectivity));
         run_loop.Quit();
       }));
   run_loop.Run();
@@ -638,7 +752,7 @@ TEST_F(SystemRoutineControllerTest, CancelRoutine) {
   // Update the status on cros_healthd.
   SetNonInteractiveRoutineUpdateResponse(
       /*percent_complete=*/0, healthd::DiagnosticRoutineStatusEnum::kCancelled,
-      mojo::ScopedHandle());
+      mojo::PlatformHandle());
 
   // Close the routine_runner
   routine_runner.reset();
@@ -673,9 +787,11 @@ TEST_F(SystemRoutineControllerTest, CancelRoutineDtor) {
   // Update the status on cros_healthd.
   SetNonInteractiveRoutineUpdateResponse(
       /*percent_complete=*/0, healthd::DiagnosticRoutineStatusEnum::kCancelled,
-      mojo::ScopedHandle());
+      mojo::PlatformHandle());
 
-  // Destroy the SystemRoutineController
+  // Destroy the SystemRoutineController.
+  // Clear raw_ptr before destroying controller to avoid dangling detection.
+  fake_delegate_ = nullptr;
   system_routine_controller_.reset();
   base::RunLoop().RunUntilIdle();
 
@@ -690,9 +806,39 @@ TEST_F(SystemRoutineControllerTest, CancelRoutineDtor) {
             update_params->command);
 }
 
+TEST_F(SystemRoutineControllerTest, CancelRoutineDtor_DirectPath) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      ash::features::kGoogleServicesConnectivityRoutine);
+
+  fake_delegate_->set_hold_callback(true);
+
+  auto routine_runner = std::make_unique<FakeRoutineRunner>();
+  system_routine_controller_->RunRoutine(
+      mojom::RoutineType::kGoogleServicesConnectivity,
+      routine_runner->receiver.BindNewPipeAndPassRemote());
+  base::RunLoop().RunUntilIdle();
+
+  ASSERT_TRUE(routine_runner->result.is_null());
+
+  // Destroy the controller while GSC routine is inflight.
+  // Destructor does NOT call cros_healthd cancel for direct-path routines.
+  // Clear raw_ptr before destroying controller to avoid dangling detection.
+  fake_delegate_ = nullptr;
+  system_routine_controller_.reset();
+  base::RunLoop().RunUntilIdle();
+
+  // Verify cros_healthd was NOT called with kCancel.
+  std::optional<cros_healthd::FakeCrosHealthd::RoutineUpdateParams>
+      update_params =
+          cros_healthd::FakeCrosHealthd::Get()->GetRoutineUpdateParams();
+  EXPECT_FALSE(update_params.has_value());
+}
+
 TEST_F(SystemRoutineControllerTest, RunRoutineCount0) {
   base::HistogramTester histogram_tester;
 
+  fake_delegate_ = nullptr;
   system_routine_controller_.reset();
 
   histogram_tester.ExpectBucketCount("ChromeOS.DiagnosticsUi.RoutineCount", 0,
@@ -716,7 +862,7 @@ TEST_F(SystemRoutineControllerTest, RunRoutineCount1) {
   // Update the status on cros_healthd.
   SetNonInteractiveRoutineUpdateResponse(
       /*percent_complete=*/100, healthd::DiagnosticRoutineStatusEnum::kPassed,
-      mojo::ScopedHandle());
+      mojo::PlatformHandle());
 
   // Before the update interval, the routine status is not processed.
   task_environment()->FastForwardBy(base::Seconds(59));
@@ -731,6 +877,7 @@ TEST_F(SystemRoutineControllerTest, RunRoutineCount1) {
   // Destroy the SystemRoutineController and check the emitted result.
   base::HistogramTester histogram_tester;
 
+  fake_delegate_ = nullptr;
   system_routine_controller_.reset();
 
   histogram_tester.ExpectBucketCount("ChromeOS.DiagnosticsUi.RoutineCount", 1,
@@ -773,7 +920,7 @@ TEST_F(SystemRoutineControllerTest, RoutineLog) {
   // Update the status on cros_healthd.
   SetNonInteractiveRoutineUpdateResponse(
       /*percent_complete=*/100, healthd::DiagnosticRoutineStatusEnum::kPassed,
-      mojo::ScopedHandle());
+      mojo::PlatformHandle());
 
   // After the update interval, the update is fetched and processed.
   task_environment()->FastForwardBy(base::Seconds(60));
@@ -802,7 +949,7 @@ TEST_F(SystemRoutineControllerTest, RoutineLog) {
 
   SetNonInteractiveRoutineUpdateResponse(
       /*percent_complete=*/0, healthd::DiagnosticRoutineStatusEnum::kCancelled,
-      mojo::ScopedHandle());
+      mojo::PlatformHandle());
 
   // Close the routine_runner
   routine_runner_2.reset();
@@ -837,7 +984,7 @@ TEST_F(SystemRoutineControllerTest, RoutineResultEmitted) {
   // Update the status on cros_healthd.
   SetNonInteractiveRoutineUpdateResponse(
       /*percent_complete=*/100, healthd::DiagnosticRoutineStatusEnum::kPassed,
-      mojo::ScopedHandle());
+      mojo::PlatformHandle());
 
   // After the update interval, the update is fetched and processed.
   task_environment()->FastForwardBy(base::Seconds(60));
@@ -890,7 +1037,7 @@ TEST_F(SystemRoutineControllerTest, MemoryRuntimeEmitted) {
   // Update the status on cros_healthd.
   SetNonInteractiveRoutineUpdateResponse(
       /*percent_complete=*/100, healthd::DiagnosticRoutineStatusEnum::kPassed,
-      mojo::ScopedHandle());
+      mojo::PlatformHandle());
 
   // After the update interval, the update is fetched and processed.
   task_environment()->FastForwardBy(base::Seconds(1000));
@@ -920,7 +1067,7 @@ TEST_F(SystemRoutineControllerTest, CancelThenStartRoutine) {
   // Update the status on cros_healthd.
   SetNonInteractiveRoutineUpdateResponse(
       /*percent_complete=*/0, healthd::DiagnosticRoutineStatusEnum::kCancelled,
-      mojo::ScopedHandle());
+      mojo::PlatformHandle());
 
   // Close the routine_runner
   routine_runner.reset();
@@ -941,7 +1088,7 @@ TEST_F(SystemRoutineControllerTest, CancelThenStartRoutine) {
   // Update the status on cros_healthd.
   SetNonInteractiveRoutineUpdateResponse(
       /*percent_complete=*/100, healthd::DiagnosticRoutineStatusEnum::kPassed,
-      mojo::ScopedHandle());
+      mojo::PlatformHandle());
 
   // After the update interval, the update is fetched and processed.
   task_environment()->FastForwardBy(base::Seconds(60));
@@ -969,7 +1116,7 @@ TEST_F(SystemRoutineControllerTest, MemoryAcquiresWakeLock) {
   // Update the status on cros_healthd.
   SetNonInteractiveRoutineUpdateResponse(
       /*percent_complete=*/100, healthd::DiagnosticRoutineStatusEnum::kPassed,
-      mojo::ScopedHandle());
+      mojo::PlatformHandle());
 
   // After the update interval, the update is fetched and processed.
   task_environment()->FastForwardBy(base::Seconds(1000));
@@ -1000,7 +1147,7 @@ TEST_F(SystemRoutineControllerTest, CancelMemoryReleasesWakeLock) {
   // Update the status on cros_healthd.
   SetNonInteractiveRoutineUpdateResponse(
       /*percent_complete=*/0, healthd::DiagnosticRoutineStatusEnum::kCancelled,
-      mojo::ScopedHandle());
+      mojo::PlatformHandle());
 
   // Close the routine_runner
   routine_runner.reset();
@@ -1071,7 +1218,255 @@ TEST_F(SystemRoutineControllerTest,
   EXPECT_NO_FATAL_FAILURE(CallSendRoutineResult(mojom::RoutineResultInfo::New(
       mojom::RoutineType::kCpuStress,
       mojom::RoutineResult::NewSimpleResult(
-          mojom::StandardRoutineResult::kTestPassed))));
+          mojom::StandardRoutineResult::kTestPassed),
+      /*details=*/std::nullopt)));
+}
+
+// Covers all verdict branches (kNoProblem, kNotRun, kProblem).
+TEST_F(SystemRoutineControllerTest, GoogleServicesConnectivity_VerdictMapping) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      ash::features::kGoogleServicesConnectivityRoutine);
+
+  // Helper: run a GSC routine with the given verdict and empty problems,
+  // then assert the result is a simple_result matching `expected`.
+  auto run_and_expect_simple =
+      [&](chromeos::network_diagnostics::mojom::RoutineVerdict verdict,
+          mojom::StandardRoutineResult expected) {
+        SCOPED_TRACE(testing::PrintToString(verdict));
+        fake_delegate_->SetGoogleServicesConnectivityResult(
+            MakeGoogleServicesConnectivityResult(verdict, {}));
+
+        FakeRoutineRunner runner;
+        system_routine_controller_->RunRoutine(
+            mojom::RoutineType::kGoogleServicesConnectivity,
+            runner.receiver.BindNewPipeAndPassRemote());
+        base::RunLoop().RunUntilIdle();
+
+        ASSERT_FALSE(runner.result.is_null());
+        ASSERT_TRUE(runner.result->result->is_simple_result());
+        EXPECT_EQ(expected, runner.result->result->get_simple_result());
+      };
+
+  run_and_expect_simple(
+      chromeos::network_diagnostics::mojom::RoutineVerdict::kNoProblem,
+      mojom::StandardRoutineResult::kTestPassed);
+  run_and_expect_simple(
+      chromeos::network_diagnostics::mojom::RoutineVerdict::kNotRun,
+      mojom::StandardRoutineResult::kUnableToRun);
+  run_and_expect_simple(
+      chromeos::network_diagnostics::mojom::RoutineVerdict::kProblem,
+      mojom::StandardRoutineResult::kTestFailed);
+}
+
+// Covers null result, network pipe disconnect, and runner disconnect.
+TEST_F(SystemRoutineControllerTest, GoogleServicesConnectivity_ErrorHandling) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      ash::features::kGoogleServicesConnectivityRoutine);
+
+  {
+    SCOPED_TRACE("Null result from delegate");
+
+    FakeRoutineRunner runner;
+    CallOnDirectNetworkRoutineResult(
+        mojom::RoutineType::kGoogleServicesConnectivity,
+        /*result=*/nullptr, runner.receiver.BindNewPipeAndPassRemote());
+
+    ASSERT_FALSE(runner.result.is_null());
+    ASSERT_TRUE(runner.result->result->is_simple_result());
+    EXPECT_EQ(mojom::StandardRoutineResult::kExecutionError,
+              runner.result->result->get_simple_result());
+  }
+
+  {
+    SCOPED_TRACE("Runner disconnect while inflight");
+
+    fake_delegate_->set_hold_callback(true);
+
+    auto routine_runner = std::make_unique<FakeRoutineRunner>();
+    system_routine_controller_->RunRoutine(
+        mojom::RoutineType::kGoogleServicesConnectivity,
+        routine_runner->receiver.BindNewPipeAndPassRemote());
+    base::RunLoop().RunUntilIdle();
+
+    ASSERT_TRUE(routine_runner->result.is_null());
+
+    // Disconnect the RoutineRunner (simulates UI navigating away).
+    routine_runner.reset();
+    base::RunLoop().RunUntilIdle();
+
+    // Fire the held delegate callback after runner disconnect.
+    // Must not crash (early-return guard in
+    // OnGoogleServicesConnectivityRoutineResult handles this).
+    fake_delegate_->RunHeldCallback();
+    base::RunLoop().RunUntilIdle();
+
+    // Verify no crash. Verify cros_healthd was NOT called with kCancel.
+    std::optional<cros_healthd::FakeCrosHealthd::RoutineUpdateParams>
+        update_params =
+            cros_healthd::FakeCrosHealthd::Get()->GetRoutineUpdateParams();
+    EXPECT_FALSE(update_params.has_value());
+
+    fake_delegate_->set_hold_callback(false);
+  }
+}
+
+TEST_F(SystemRoutineControllerTest,
+       GoogleServicesConnectivity_DisabledFlagReturnsUnableToRun) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      ash::features::kGoogleServicesConnectivityRoutine);
+  base::HistogramTester histogram_tester;
+
+  // Feature flag is OFF. The feature gate should prevent the delegate
+  // call and emit metrics via OnDirectNetworkRoutineResult.
+  FakeRoutineRunner runner;
+  system_routine_controller_->RunRoutine(
+      mojom::RoutineType::kGoogleServicesConnectivity,
+      runner.receiver.BindNewPipeAndPassRemote());
+  base::RunLoop().RunUntilIdle();
+
+  ASSERT_FALSE(runner.result.is_null());
+  ASSERT_TRUE(runner.result->result->is_simple_result());
+  EXPECT_EQ(mojom::StandardRoutineResult::kUnableToRun,
+            runner.result->result->get_simple_result());
+
+  histogram_tester.ExpectBucketCount(
+      "ChromeOS.DiagnosticsUi.GoogleServicesConnectivityResult",
+      mojom::StandardRoutineResult::kUnableToRun, 1);
+}
+
+TEST_F(SystemRoutineControllerTest,
+       GoogleServicesConnectivity_AvailableWithoutCrosHealthd) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      ash::features::kGoogleServicesConnectivityRoutine);
+
+  // cros_healthd reports CPU and Memory only -- NOT
+  // kGoogleServicesConnectivity.
+  SetAvailableRoutines({healthd::DiagnosticRoutineEnum::kCpuStress,
+                        healthd::DiagnosticRoutineEnum::kMemory});
+
+  base::RunLoop run_loop;
+  system_routine_controller_->GetSupportedRoutines(base::BindLambdaForTesting(
+      [&](const std::vector<mojom::RoutineType>& supported_routines) {
+        // GoogleServicesConnectivity should be available based
+        // on the feature flag alone, regardless of cros_healthd.
+        // Exactly once -- not duplicated.
+        EXPECT_EQ(1, std::ranges::count(
+                         supported_routines,
+                         mojom::RoutineType::kGoogleServicesConnectivity));
+        run_loop.Quit();
+      }));
+  run_loop.Run();
+}
+
+TEST_F(SystemRoutineControllerTest,
+       GoogleServicesConnectivity_ProblemsPopulateDetails) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      ash::features::kGoogleServicesConnectivityRoutine);
+
+  fake_delegate_->SetGoogleServicesConnectivityResult(
+      MakeGoogleServicesConnectivityResult(
+          chromeos::network_diagnostics::mojom::RoutineVerdict::kProblem,
+          MakeSingleConnectionProblem(kTestHostname, kTestErrorMessage)));
+
+  FakeRoutineRunner runner;
+  system_routine_controller_->RunRoutine(
+      mojom::RoutineType::kGoogleServicesConnectivity,
+      runner.receiver.BindNewPipeAndPassRemote());
+  base::RunLoop().RunUntilIdle();
+
+  ASSERT_FALSE(runner.result.is_null());
+  ASSERT_TRUE(runner.result->result->is_simple_result());
+  EXPECT_EQ(mojom::StandardRoutineResult::kTestFailed,
+            runner.result->result->get_simple_result());
+
+  // The details field should contain the formatted problem text.
+  ASSERT_TRUE(runner.result->details.has_value());
+  const std::string& details = runner.result->details.value();
+  EXPECT_NE(std::string::npos, details.find(kTestHostname));
+  EXPECT_NE(std::string::npos, details.find("ConnectionFailure"));
+  EXPECT_NE(std::string::npos, details.find(kTestErrorMessage));
+}
+
+// Verifies that LogRoutineStarted is called before
+// OnDirectNetworkRoutineResult even on sync error paths
+// (feature-disabled completes the routine synchronously).
+TEST_F(SystemRoutineControllerTest,
+       GoogleServicesConnectivity_LogStartedBeforeCompleted) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      ash::features::kGoogleServicesConnectivityRoutine);
+
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  base::FilePath log_path = temp_dir.GetPath().AppendASCII("routine_log");
+  DiagnosticsLogController::Get()->SetRoutineLogForTesting(
+      std::make_unique<RoutineLog>(log_path));
+
+  // Feature flag is OFF. The feature-disabled path in
+  // ExecuteNetworkRoutineDirect completes the routine synchronously,
+  // which exposes the logging-order bug.
+  FakeRoutineRunner runner;
+  system_routine_controller_->RunRoutine(
+      mojom::RoutineType::kGoogleServicesConnectivity,
+      runner.receiver.BindNewPipeAndPassRemote());
+  task_environment()->RunUntilIdle();
+
+  const std::string log =
+      DiagnosticsLogController::Get()->GetRoutineLog().GetContentsForCategory(
+          RoutineLog::RoutineCategory::kNetwork);
+  const std::vector<std::string> lines = GetLogLines(log);
+  ASSERT_EQ(2u, lines.size());
+
+  std::vector<std::string> first = GetLogLineContents(lines[0]);
+  EXPECT_EQ("GoogleServicesConnectivity", first[1]);
+  EXPECT_EQ("Started", first[2]);
+
+  std::vector<std::string> second = GetLogLineContents(lines[1]);
+  EXPECT_EQ("GoogleServicesConnectivity", second[1]);
+  // kNotRun maps to kUnableToRun which logs "Unable to run".
+  EXPECT_EQ("Unable to run", second[2]);
+}
+
+// Verifies that routine detail text reaches the session log when problems
+// are present in the GoogleServicesConnectivity result.
+TEST_F(SystemRoutineControllerTest,
+       GoogleServicesConnectivity_DetailsReachSessionLog) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      ash::features::kGoogleServicesConnectivityRoutine);
+
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  base::FilePath log_path = temp_dir.GetPath().AppendASCII("routine_log");
+  DiagnosticsLogController::Get()->SetRoutineLogForTesting(
+      std::make_unique<RoutineLog>(log_path));
+
+  fake_delegate_->SetGoogleServicesConnectivityResult(
+      MakeGoogleServicesConnectivityResult(
+          chromeos::network_diagnostics::mojom::RoutineVerdict::kProblem,
+          MakeSingleConnectionProblem(kTestHostname, kTestErrorMessage)));
+
+  FakeRoutineRunner runner;
+  system_routine_controller_->RunRoutine(
+      mojom::RoutineType::kGoogleServicesConnectivity,
+      runner.receiver.BindNewPipeAndPassRemote());
+  task_environment()->RunUntilIdle();
+
+  ASSERT_FALSE(runner.result.is_null());
+
+  const std::string log =
+      DiagnosticsLogController::Get()->GetRoutineLog().GetContentsForCategory(
+          RoutineLog::RoutineCategory::kNetwork);
+
+  // The log should contain the detail text with the hostname and error.
+  EXPECT_NE(std::string::npos, log.find("Details:"));
+  EXPECT_NE(std::string::npos, log.find(kTestHostname));
+  EXPECT_NE(std::string::npos, log.find(kTestErrorMessage));
 }
 
 }  // namespace ash::diagnostics

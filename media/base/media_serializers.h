@@ -21,6 +21,7 @@
 #include "media/base/renderer.h"
 #include "media/base/status.h"
 #include "media/base/video_decoder_config.h"
+#include "third_party/skia/include/core/SkString.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/hdr_metadata.h"
 
@@ -296,10 +297,10 @@ template <>
 struct MediaSerializer<VideoColorSpace> {
   static inline base::Value Serialize(const VideoColorSpace& value) {
     base::DictValue result;
-    FIELD_SERIALIZE("primaries", value.primaries);
-    FIELD_SERIALIZE("transfer", value.transfer);
-    FIELD_SERIALIZE("matrix", value.matrix);
-    FIELD_SERIALIZE("range", value.range);
+    FIELD_SERIALIZE("primaries", value.primaries());
+    FIELD_SERIALIZE("transfer", value.transfer());
+    FIELD_SERIALIZE("matrix", value.matrix());
+    FIELD_SERIALIZE("range", value.range());
     return base::Value(std::move(result));
   }
 };
@@ -309,17 +310,14 @@ template <>
 struct MediaSerializer<gfx::HDRMetadata> {
   static base::Value Serialize(const gfx::HDRMetadata& value) {
     base::DictValue result;
-    if (value.smpte_st_2086.has_value()) {
-      FIELD_SERIALIZE("smpte_st_2086", value.smpte_st_2086->ToString());
+    if (value.HasMDCV()) {
+      FIELD_SERIALIZE("mdcv", value.GetMDCV().toString().c_str());
     }
-    if (value.cta_861_3.has_value()) {
-      FIELD_SERIALIZE("cta_861_3", value.cta_861_3->ToString());
+    if (value.HasCLLI()) {
+      FIELD_SERIALIZE("clli", value.GetCLLI().toString().c_str());
     }
-    if (value.ndwl.has_value()) {
-      FIELD_SERIALIZE("ndwl", value.ndwl->ToString());
-    }
-    if (value.extended_range.has_value()) {
-      FIELD_SERIALIZE("extended_range", value.extended_range->ToString());
+    if (value.HasAgtm()) {
+      FIELD_SERIALIZE("agtm", value.GetAgtm().toString().c_str());
     }
     return base::Value(std::move(result));
   }
@@ -444,8 +442,11 @@ struct MediaSerializerDebug<TypedStatus<T>> {
   static base::Value Serialize(const TypedStatus<T>& status) {
     // TODO: replace this with some kind of static "description"
     // of the default type, instead of "Ok".
-    if (status.is_ok())
-      return base::Value("Ok");
+    if constexpr (requires(TypedStatus<T>& t) { t.is_ok(); }) {
+      if (status.is_ok()) {
+        return base::Value("Ok");
+      }
+    }
     return MediaSerialize(status.data_);
   }
 };

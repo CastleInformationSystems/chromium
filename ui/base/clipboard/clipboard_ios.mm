@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "ui/base/clipboard/clipboard_ios.h"
 
 #import <UIKit/UIKit.h>
@@ -15,6 +10,7 @@
 
 #include "base/apple/foundation_util.h"
 #include "base/containers/span.h"
+#include "base/strings/string_util.h"
 #include "base/strings/string_view_util.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/strings/utf_string_conversions.h"
@@ -37,7 +33,7 @@ UIPasteboard* GetPasteboard() {
 
 NSData* GetDataWithTypeFromPasteboard(UIPasteboard* pasteboard,
                                       NSString* type) {
-  DCHECK(pasteboard);
+  CHECK(pasteboard, base::NotFatalUntil::M163);
   auto items = [pasteboard dataForPasteboardType:type inItemSet:nil];
   if (!items) {
     return nullptr;
@@ -53,11 +49,11 @@ Clipboard* Clipboard::Create() {
 
 // ClipboardIOS implementation.
 ClipboardIOS::ClipboardIOS() {
-  DCHECK(CalledOnValidThread());
+  CHECK(CalledOnValidThread(), base::NotFatalUntil::M163);
 }
 
 ClipboardIOS::~ClipboardIOS() {
-  DCHECK(CalledOnValidThread());
+  CHECK(CalledOnValidThread(), base::NotFatalUntil::M163);
 }
 
 void ClipboardIOS::OnPreShutdown() {}
@@ -65,15 +61,15 @@ void ClipboardIOS::OnPreShutdown() {}
 // DataTransferEndpoint is not used on this platform.
 void ClipboardIOS::GetSource(ClipboardBuffer buffer,
                              GetSourceCallback callback) const {
-  DCHECK(CalledOnValidThread());
-  DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
+  CHECK(CalledOnValidThread(), base::NotFatalUntil::M163);
+  CHECK_EQ(buffer, ClipboardBuffer::kCopyPaste, base::NotFatalUntil::M163);
   std::move(callback).Run(std::nullopt);
 }
 
 const ClipboardSequenceNumberToken& ClipboardIOS::GetSequenceNumber(
     ClipboardBuffer buffer) const {
-  DCHECK(CalledOnValidThread());
-  DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
+  CHECK(CalledOnValidThread(), base::NotFatalUntil::M163);
+  CHECK_EQ(buffer, ClipboardBuffer::kCopyPaste, base::NotFatalUntil::M163);
 
   NSInteger sequence_number = [GetPasteboard() changeCount];
   if (sequence_number != clipboard_sequence_.sequence_number) {
@@ -83,52 +79,70 @@ const ClipboardSequenceNumberToken& ClipboardIOS::GetSequenceNumber(
   return clipboard_sequence_.token;
 }
 
+void ClipboardIOS::GetAllAvailableFormats(
+    ClipboardBuffer buffer,
+    const std::optional<DataTransferEndpoint>& data_dst,
+    base::OnceCallback<void(base::flat_set<ClipboardFormatType>)> callback)
+    const {
+  CHECK(CalledOnValidThread(), base::NotFatalUntil::M163);
+  CHECK_EQ(buffer, ClipboardBuffer::kCopyPaste, base::NotFatalUntil::M163);
+
+  NSArray<NSDictionary<NSString*, id>*>* items = GetPasteboard().items;
+  base::flat_set<ClipboardFormatType> formats;
+  for (NSDictionary<NSString*, id>* item in items) {
+    for (NSString* type in item) {
+      std::string type_utf8 = base::SysNSStringToUTF8(type);
+      if (base::IsStringASCII(type_utf8)) {
+        formats.insert(ClipboardFormatType::Deserialize(type_utf8));
+      }
+    }
+  }
+
+  if (formats.contains(ClipboardFormatType::PngType()) ||
+      formats.contains(ClipboardFormatType::BitmapType())) {
+    formats.insert(ClipboardFormatType::PngType());
+    formats.insert(ClipboardFormatType::BitmapType());
+  }
+
+  std::move(callback).Run(std::move(formats));
+}
+
 // |data_dst| is not used. It's only passed to be consistent with other
 // platforms.
 void ClipboardIOS::GetStandardFormats(
     ClipboardBuffer buffer,
     const std::optional<DataTransferEndpoint>& data_dst,
     GetStandardFormatsCallback callback) const {
-  std::vector<std::u16string> types;
-  if (IsFormatAvailable(ClipboardFormatType::PlainTextType(), buffer,
-                        base::OptionalToPtr(data_dst))) {
-    types.push_back(kMimeTypePlainText16);
-  }
-  if (IsFormatAvailable(ClipboardFormatType::HtmlType(), buffer,
-                        base::OptionalToPtr(data_dst))) {
-    types.push_back(kMimeTypeHtml16);
-  }
-  if (IsFormatAvailable(ClipboardFormatType::SvgType(), buffer,
-                        base::OptionalToPtr(data_dst))) {
-    types.push_back(kMimeTypeSvg16);
-  }
-  if (IsFormatAvailable(ClipboardFormatType::RtfType(), buffer,
-                        base::OptionalToPtr(data_dst))) {
-    types.push_back(kMimeTypeRtf16);
-  }
-  if (IsFormatAvailable(ClipboardFormatType::FilenamesType(), buffer,
-                        base::OptionalToPtr(data_dst))) {
-    types.push_back(kMimeTypeUriList16);
-  }
-  std::move(callback).Run(std::move(types));
-}
+  auto get_standard_formats =
+      [](GetStandardFormatsCallback callback,
+         base::flat_set<ClipboardFormatType> available_formats) {
+        std::vector<std::u16string> types;
+        if (available_formats.contains(ClipboardFormatType::PlainTextType())) {
+          types.push_back(kMimeTypePlainText16);
+        }
+        if (available_formats.contains(ClipboardFormatType::HtmlType())) {
+          types.push_back(kMimeTypeHtml16);
+        }
+        if (available_formats.contains(ClipboardFormatType::SvgType())) {
+          types.push_back(kMimeTypeSvg16);
+        }
+        if (available_formats.contains(ClipboardFormatType::RtfType())) {
+          types.push_back(kMimeTypeRtf16);
+        }
+        if (available_formats.contains(ClipboardFormatType::FilenamesType())) {
+          types.push_back(kMimeTypeUriList16);
+        }
+        std::move(callback).Run(std::move(types));
+      };
 
-// |data_dst| is not used. It's only passed to be consistent with other
-// platforms.
-bool ClipboardIOS::IsFormatAvailable(
-    const ClipboardFormatType& format,
-    ClipboardBuffer buffer,
-    const DataTransferEndpoint* data_dst) const {
-  DCHECK(CalledOnValidThread());
-  DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
-
-  return [GetPasteboard() containsPasteboardTypes:@[ format.ToNSString() ]
-                                        inItemSet:nil];
+  GetAllAvailableFormats(
+      buffer, data_dst,
+      base::BindOnce(get_standard_formats, std::move(callback)));
 }
 
 void ClipboardIOS::Clear(ClipboardBuffer buffer) {
-  DCHECK(CalledOnValidThread());
-  DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
+  CHECK(CalledOnValidThread(), base::NotFatalUntil::M163);
+  CHECK_EQ(buffer, ClipboardBuffer::kCopyPaste, base::NotFatalUntil::M163);
 
   [GetPasteboard() setItems:@[]];
 }
@@ -139,7 +153,7 @@ void ClipboardIOS::ReadAvailableTypes(
     ClipboardBuffer buffer,
     const std::optional<DataTransferEndpoint>& data_dst,
     ReadAvailableTypesCallback callback) const {
-  DCHECK(CalledOnValidThread());
+  CHECK(CalledOnValidThread(), base::NotFatalUntil::M163);
   GetStandardFormats(
       buffer, data_dst,
       base::BindOnce(
@@ -161,8 +175,8 @@ void ClipboardIOS::ReadAvailableTypes(
 void ClipboardIOS::ReadText(ClipboardBuffer buffer,
                             const std::optional<DataTransferEndpoint>& data_dst,
                             ReadTextCallback callback) const {
-  DCHECK(CalledOnValidThread());
-  DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
+  CHECK(CalledOnValidThread(), base::NotFatalUntil::M163);
+  CHECK_EQ(buffer, ClipboardBuffer::kCopyPaste, base::NotFatalUntil::M163);
   RecordRead(ClipboardFormatMetric::kText);
 
   std::u16string result;
@@ -182,8 +196,8 @@ void ClipboardIOS::ReadAsciiText(
     ClipboardBuffer buffer,
     const std::optional<DataTransferEndpoint>& data_dst,
     ReadAsciiTextCallback callback) const {
-  DCHECK(CalledOnValidThread());
-  DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
+  CHECK(CalledOnValidThread(), base::NotFatalUntil::M163);
+  CHECK_EQ(buffer, ClipboardBuffer::kCopyPaste, base::NotFatalUntil::M163);
   RecordRead(ClipboardFormatMetric::kText);
 
   std::string result;
@@ -202,8 +216,8 @@ void ClipboardIOS::ReadAsciiText(
 void ClipboardIOS::ReadHTML(ClipboardBuffer buffer,
                             const std::optional<DataTransferEndpoint>& data_dst,
                             ReadHtmlCallback callback) const {
-  DCHECK(CalledOnValidThread());
-  DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
+  CHECK(CalledOnValidThread(), base::NotFatalUntil::M163);
+  CHECK_EQ(buffer, ClipboardBuffer::kCopyPaste, base::NotFatalUntil::M163);
   RecordRead(ClipboardFormatMetric::kHtml);
 
   std::u16string markup;
@@ -227,7 +241,8 @@ void ClipboardIOS::ReadHTML(ClipboardBuffer buffer,
   }
 
   uint32_t fragment_start = 0;
-  DCHECK_LE(markup.length(), std::numeric_limits<uint32_t>::max());
+  CHECK_LE(markup.length(), std::numeric_limits<uint32_t>::max(),
+           base::NotFatalUntil::M163);
   uint32_t fragment_end = static_cast<uint32_t>(markup.length());
 
   // TODO: src_url
@@ -240,8 +255,8 @@ void ClipboardIOS::ReadHTML(ClipboardBuffer buffer,
 void ClipboardIOS::ReadSvg(ClipboardBuffer buffer,
                            const std::optional<DataTransferEndpoint>& data_dst,
                            ReadSvgCallback callback) const {
-  DCHECK(CalledOnValidThread());
-  DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
+  CHECK(CalledOnValidThread(), base::NotFatalUntil::M163);
+  CHECK_EQ(buffer, ClipboardBuffer::kCopyPaste, base::NotFatalUntil::M163);
   RecordRead(ClipboardFormatMetric::kSvg);
 
   std::u16string result;
@@ -260,8 +275,8 @@ void ClipboardIOS::ReadSvg(ClipboardBuffer buffer,
 void ClipboardIOS::ReadRTF(ClipboardBuffer buffer,
                            const std::optional<DataTransferEndpoint>& data_dst,
                            ReadRTFCallback callback) const {
-  DCHECK(CalledOnValidThread());
-  DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
+  CHECK(CalledOnValidThread(), base::NotFatalUntil::M163);
+  CHECK_EQ(buffer, ClipboardBuffer::kCopyPaste, base::NotFatalUntil::M163);
   RecordRead(ClipboardFormatMetric::kRtf);
 
   ReadData(ClipboardFormatType::RtfType(), data_dst, std::move(callback));
@@ -272,8 +287,8 @@ void ClipboardIOS::ReadRTF(ClipboardBuffer buffer,
 void ClipboardIOS::ReadPng(ClipboardBuffer buffer,
                            const std::optional<DataTransferEndpoint>& data_dst,
                            ReadPngCallback callback) const {
-  DCHECK(CalledOnValidThread());
-  DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
+  CHECK(CalledOnValidThread(), base::NotFatalUntil::M163);
+  CHECK_EQ(buffer, ClipboardBuffer::kCopyPaste, base::NotFatalUntil::M163);
   RecordRead(ClipboardFormatMetric::kPng);
 
   std::move(callback).Run(ReadPngInternal(buffer, GetPasteboard()));
@@ -286,8 +301,8 @@ void ClipboardIOS::ReadDataTransferCustomData(
     const std::u16string& type,
     const std::optional<DataTransferEndpoint>& data_dst,
     ReadDataTransferCustomDataCallback callback) const {
-  DCHECK(CalledOnValidThread());
-  DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
+  CHECK(CalledOnValidThread(), base::NotFatalUntil::M163);
+  CHECK_EQ(buffer, ClipboardBuffer::kCopyPaste, base::NotFatalUntil::M163);
   RecordRead(ClipboardFormatMetric::kCustomData);
 
   std::u16string result;
@@ -309,8 +324,8 @@ void ClipboardIOS::ReadFilenames(
     ClipboardBuffer buffer,
     const std::optional<DataTransferEndpoint>& data_dst,
     ReadFilenamesCallback callback) const {
-  DCHECK(CalledOnValidThread());
-  DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
+  CHECK(CalledOnValidThread(), base::NotFatalUntil::M163);
+  CHECK_EQ(buffer, ClipboardBuffer::kCopyPaste, base::NotFatalUntil::M163);
   RecordRead(ClipboardFormatMetric::kFilenames);
 
   auto items = [GetPasteboard()
@@ -337,11 +352,10 @@ void ClipboardIOS::ReadFilenames(
 
 // |data_dst| is not used. It's only passed to be consistent with other
 // platforms.
-void ClipboardIOS::ReadBookmark(
-    const std::optional<DataTransferEndpoint>& data_dst,
-    ReadBookmarkCallback callback) const {
-  DCHECK(CalledOnValidThread());
-  RecordRead(ClipboardFormatMetric::kBookmark);
+void ClipboardIOS::ReadURL(const std::optional<DataTransferEndpoint>& data_dst,
+                           ReadUrlCallback callback) const {
+  CHECK(CalledOnValidThread(), base::NotFatalUntil::M163);
+  RecordRead(ClipboardFormatMetric::kUrl);
 
   std::string url;
   NSData* url_data = GetDataWithTypeFromPasteboard(
@@ -360,7 +374,10 @@ void ClipboardIOS::ReadBookmark(
                                                encoding:NSUTF8StringEncoding];
     title.assign(base::SysNSStringToUTF16(contents));
   }
-  std::move(callback).Run(std::move(title), GURL(url));
+  ClipboardUrlInfo url_info;
+  url_info.url = GURL(url);
+  url_info.title = std::move(title);
+  std::move(callback).Run(std::move(url_info));
 }
 
 // |data_dst| is not used. It's only passed to be consistent with other
@@ -368,7 +385,7 @@ void ClipboardIOS::ReadBookmark(
 void ClipboardIOS::ReadData(const ClipboardFormatType& format,
                             const std::optional<DataTransferEndpoint>& data_dst,
                             ReadDataCallback callback) const {
-  DCHECK(CalledOnValidThread());
+  CHECK(CalledOnValidThread(), base::NotFatalUntil::M163);
   RecordRead(ClipboardFormatMetric::kData);
 
   std::string result;
@@ -389,8 +406,8 @@ void ClipboardIOS::WritePortableAndPlatformRepresentations(
     std::vector<Clipboard::PlatformRepresentation> platform_representations,
     std::unique_ptr<DataTransferEndpoint> data_src,
     uint32_t privacy_types) {
-  DCHECK(CalledOnValidThread());
-  DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
+  CHECK(CalledOnValidThread(), base::NotFatalUntil::M163);
+  CHECK_EQ(buffer, ClipboardBuffer::kCopyPaste, base::NotFatalUntil::M163);
 
   [GetPasteboard() setItems:@[]];
 
@@ -452,10 +469,11 @@ void ClipboardIOS::WriteFilenames(std::vector<ui::FileInfo> filenames) {
   [GetPasteboard() addItems:items];
 }
 
-void ClipboardIOS::WriteBookmark(std::string_view title, std::string_view url) {
+void ClipboardIOS::WriteURL(const ClipboardUrlInfo& url_info) {
   NSDictionary<NSString*, id>* bookmarkItem = @{
-    ClipboardFormatType::UrlType().ToNSString() : base::SysUTF8ToNSString(url),
-    kUTTypeUrlName : base::SysUTF8ToNSString(title),
+    ClipboardFormatType::UrlType().ToNSString() :
+        base::SysUTF8ToNSString(url_info.url.spec()),
+    kUTTypeUrlName : base::SysUTF16ToNSString(url_info.title),
   };
 
   [GetPasteboard() addItems:@[ bookmarkItem ]];
@@ -474,7 +492,7 @@ void ClipboardIOS::WriteBitmap(const SkBitmap& bitmap) {
   // The bitmap type is sanitized to be N32 before we get here. The conversion
   // to a UIImage would not explode if we got this wrong, so this is not a
   // security CHECK.
-  DCHECK_EQ(bitmap.colorType(), kN32_SkColorType);
+  CHECK_EQ(bitmap.colorType(), kN32_SkColorType, base::NotFatalUntil::M163);
 
   base::apple::ScopedCFTypeRef<CGColorSpaceRef> color_space(
       CGColorSpaceCreateDeviceRGB());
@@ -496,9 +514,9 @@ void ClipboardIOS::WriteData(const ClipboardFormatType& format,
 std::vector<uint8_t> ClipboardIOS::ReadPngInternal(
     ClipboardBuffer buffer,
     UIPasteboard* pasteboard) const {
-  DCHECK(CalledOnValidThread());
-  DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
-  DCHECK(pasteboard);
+  CHECK(CalledOnValidThread(), base::NotFatalUntil::M163);
+  CHECK_EQ(buffer, ClipboardBuffer::kCopyPaste, base::NotFatalUntil::M163);
+  CHECK(pasteboard, base::NotFatalUntil::M163);
 
   UIImage* image = pasteboard.image;
   if (!image) {

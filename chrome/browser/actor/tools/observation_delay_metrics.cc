@@ -16,8 +16,19 @@ const char kActorObservationDelayStateDurationWaitForPageStabilityMetricName[] =
     "Actor.ObservationDelay.StateDuration.WaitForPageStability";
 
 const char
+    kActorObservationDelayStateDurationWaitForFederatedLoginMetricName[] =
+        "Actor.ObservationDelay.StateDuration.WaitForFederatedLogin";
+
+const char
     kActorObservationDelayStateDurationWaitForLoadCompletionMetricName[] =
         "Actor.ObservationDelay.StateDuration.WaitForLoadCompletion";
+
+const char kActorObservationDelayStateDurationWaitForScriptToolsMetricName[] =
+    "Actor.ObservationDelay.StateDuration.WaitForScriptTools";
+
+const char
+    kActorObservationDelayStateDurationWaitForPdfLoadCompletionMetricName[] =
+        "Actor.ObservationDelay.StateDuration.WaitForPdfLoadCompletion";
 
 const char
     kActorObservationDelayStateDurationWaitForVisualStateUpdateMetricName[] =
@@ -59,8 +70,17 @@ void ObservationDelayMetrics::WillMoveToState(
       break;
     case ObservationDelayController::State::kPageStabilityMonitorDisconnected:
       break;
+    case ObservationDelayController::State::kWaitForFederatedLogin:
+      wait_for_federated_login_.start_time = now;
+      break;
     case ObservationDelayController::State::kWaitForLoadCompletion:
       wait_for_load_completion_.start_time = now;
+      break;
+    case ObservationDelayController::State::kWaitForScriptTools:
+      wait_for_script_tools_.start_time = now;
+      break;
+    case ObservationDelayController::State::kWaitForPdfLoadCompletion:
+      wait_for_pdf_load_completion_.start_time = now;
       break;
     case ObservationDelayController::State::kWaitForVisualStateUpdate:
       wait_for_visual_state_update_.start_time = now;
@@ -98,11 +118,29 @@ void ObservationDelayMetrics::WillMoveToState(
               wait_for_page_stability_.end_time -
                   wait_for_page_stability_.start_time);
         }
+        if (wait_for_federated_login_.IsValid()) {
+          base::UmaHistogramTimes(
+              kActorObservationDelayStateDurationWaitForFederatedLoginMetricName,
+              wait_for_federated_login_.end_time -
+                  wait_for_federated_login_.start_time);
+        }
         if (wait_for_load_completion_.IsValid()) {
           base::UmaHistogramTimes(
               kActorObservationDelayStateDurationWaitForLoadCompletionMetricName,
               wait_for_load_completion_.end_time -
                   wait_for_load_completion_.start_time);
+        }
+        if (wait_for_script_tools_.IsValid()) {
+          base::UmaHistogramTimes(
+              kActorObservationDelayStateDurationWaitForScriptToolsMetricName,
+              wait_for_script_tools_.end_time -
+                  wait_for_script_tools_.start_time);
+        }
+        if (wait_for_pdf_load_completion_.IsValid()) {
+          base::UmaHistogramTimes(
+              kActorObservationDelayStateDurationWaitForPdfLoadCompletionMetricName,
+              wait_for_pdf_load_completion_.end_time -
+                  wait_for_pdf_load_completion_.start_time);
         }
         if (wait_for_visual_state_update_.IsValid()) {
           base::UmaHistogramTimes(
@@ -130,9 +168,24 @@ void ObservationDelayMetrics::OnPageStable() {
   CHECK(wait_for_page_stability_.IsValid());
 }
 
+void ObservationDelayMetrics::OnFederatedLoginRequestComplete() {
+  wait_for_federated_login_.end_time = base::TimeTicks::Now();
+  CHECK(wait_for_federated_login_.IsValid());
+}
+
 void ObservationDelayMetrics::OnLoadCompleted() {
   wait_for_load_completion_.end_time = base::TimeTicks::Now();
   CHECK(wait_for_load_completion_.IsValid());
+}
+
+void ObservationDelayMetrics::OnScriptToolsReady() {
+  wait_for_script_tools_.end_time = base::TimeTicks::Now();
+  CHECK(wait_for_script_tools_.IsValid());
+}
+
+void ObservationDelayMetrics::OnPdfLoadCompleted() {
+  wait_for_pdf_load_completion_.end_time = base::TimeTicks::Now();
+  CHECK(wait_for_pdf_load_completion_.IsValid());
 }
 
 void ObservationDelayMetrics::OnVisualStateUpdated() {

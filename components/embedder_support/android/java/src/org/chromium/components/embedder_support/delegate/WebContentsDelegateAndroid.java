@@ -6,8 +6,6 @@ package org.chromium.components.embedder_support.delegate;
 
 import static android.view.Display.INVALID_DISPLAY;
 
-import static org.chromium.build.NullUtil.assumeNonNull;
-
 import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.view.KeyEvent;
@@ -15,16 +13,22 @@ import android.view.KeyEvent;
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
 import org.jni_zero.JniType;
+import org.jni_zero.NativeMethods;
 
 import org.chromium.base.Callback;
 import org.chromium.base.JniOnceCallback;
 import org.chromium.blink.mojom.DisplayMode;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.content_public.browser.ImmersivePlaybackConfirmationStatus;
+import org.chromium.content_public.browser.ImmersiveProjectionType;
+import org.chromium.content_public.browser.ImmersiveStereoMode;
 import org.chromium.content_public.browser.RenderFrameHost;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.navigation_controller.UserAgentOverrideOption;
 import org.chromium.content_public.common.ResourceRequestBody;
+import org.chromium.ui.base.WindowAndroid;
+import org.chromium.ui.base.WindowAndroid.KeyboardShortcutsDelegate;
 import org.chromium.ui.resources.dynamics.CaptureResult;
 import org.chromium.url.GURL;
 
@@ -67,6 +71,9 @@ public class WebContentsDelegateAndroid {
             int disposition,
             boolean isRendererInitiated) {}
 
+    /** Opens a file chooser dialog. */
+    public void openFile() {}
+
     @CalledByNative
     public void activateContents() {}
 
@@ -96,6 +103,11 @@ public class WebContentsDelegateAndroid {
     }
 
     @CalledByNative
+    public boolean canDownload(GURL url, String requestMethod) {
+        return true;
+    }
+
+    @CalledByNative
     public void onUpdateTargetUrl(GURL url) {}
 
     @CalledByNative
@@ -107,6 +119,26 @@ public class WebContentsDelegateAndroid {
     public void handleKeyboardEvent(KeyEvent event) {
         // TODO(bulach): we probably want to re-inject the KeyEvent back into
         // the system. Investigate if this is at all possible.
+    }
+
+    @CalledByNative
+    public static boolean preHandleKeyboardEvent(WindowAndroid window, KeyEvent event) {
+        if (window == null) return false;
+        KeyboardShortcutsDelegate delegate = window.getKeyboardShortcutsDelegate();
+        if (delegate != null) {
+            return delegate.preHandleKeyboardEvent(event);
+        }
+        return false;
+    }
+
+    @CalledByNative
+    public static boolean handleKeyboardEventFallback(WindowAndroid window, KeyEvent event) {
+        if (window == null) return false;
+        KeyboardShortcutsDelegate delegate = window.getKeyboardShortcutsDelegate();
+        if (delegate != null) {
+            return delegate.handleKeyboardEvent(event);
+        }
+        return false;
     }
 
     /**
@@ -129,6 +161,61 @@ public class WebContentsDelegateAndroid {
      */
     @CalledByNative
     public void showRepostFormWarningDialog() {}
+
+    /** Callback for immersive playback confirmation flow. */
+    public static class ImmersivePlaybackConfirmationCallback {
+        private int mCallbackId;
+
+        public ImmersivePlaybackConfirmationCallback(int callbackId) {
+            mCallbackId = callbackId;
+        }
+
+        public void onResult(
+                @ImmersivePlaybackConfirmationStatus int status,
+                @ImmersiveStereoMode int stereoMode,
+                @ImmersiveProjectionType int projectionType,
+                boolean isRecommended) {
+            if (mCallbackId != 0) {
+                WebContentsDelegateAndroidJni.get()
+                        .onImmersivePlaybackConfirmation(
+                                mCallbackId, status, stereoMode, projectionType, isRecommended);
+                mCallbackId = 0;
+            }
+        }
+
+        public void onResult(@ImmersivePlaybackConfirmationStatus int status) {
+            onResult(status, ImmersiveStereoMode.MONO, ImmersiveProjectionType.QUAD, false);
+        }
+    }
+
+    /**
+     * Called when the page wants to start immersive Picture-in-Picture playback session.
+     *
+     * @param stereoMode The default stereo mode to use, defined in {@link ImmersiveStereoMode}.
+     * @param projectionType The default projection type to use, defined in {@link
+     *     ImmersiveProjectionType}.
+     * @param callbackId The ID of the native callback.
+     */
+    @CalledByNative
+    public final void requestImmersivePlaybackConfirmation(
+            @ImmersiveStereoMode int stereoMode,
+            @ImmersiveProjectionType int projectionType,
+            int callbackId) {
+        requestImmersivePlaybackConfirmation(
+                stereoMode, projectionType, new ImmersivePlaybackConfirmationCallback(callbackId));
+    }
+
+    public void requestImmersivePlaybackConfirmation(
+            @ImmersiveStereoMode int stereoMode,
+            @ImmersiveProjectionType int projectionType,
+            ImmersivePlaybackConfirmationCallback callback) {
+        callback.onResult(ImmersivePlaybackConfirmationStatus.FAILED);
+    }
+
+    @CalledByNative
+    public boolean canEnterFullscreenModeForTab(RenderFrameHost renderFrameHost) {
+        return true;
+    }
 
     @CalledByNative
     public void enterFullscreenModeForTab(
@@ -429,7 +516,16 @@ public class WebContentsDelegateAndroid {
             long nativeWebContentsDelegateAndroid) {
         WeakReference<WebContentsDelegateAndroid> reference =
                 sRefMap.get(nativeWebContentsDelegateAndroid);
-        assumeNonNull(reference);
-        return reference.get();
+        return reference == null ? null : reference.get();
+    }
+
+    @NativeMethods
+    interface Natives {
+        void onImmersivePlaybackConfirmation(
+                int callbackId,
+                @ImmersivePlaybackConfirmationStatus int status,
+                @ImmersiveStereoMode int stereoMode,
+                @ImmersiveProjectionType int projectionType,
+                boolean isRecommended);
     }
 }

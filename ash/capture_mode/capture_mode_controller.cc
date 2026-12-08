@@ -4,6 +4,7 @@
 
 #include "ash/capture_mode/capture_mode_controller.h"
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -59,7 +60,6 @@
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
-#include "base/i18n/time_formatting.h"
 #include "base/location.h"
 #include "base/memory/ref_counted_memory.h"
 #include "base/memory/scoped_refptr.h"
@@ -76,6 +76,8 @@
 #include "capture_mode_util.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
 #include "components/user_manager/user_type.h"
 #include "components/vector_icons/vector_icons.h"
 #include "components/viz/host/host_frame_sink_manager.h"
@@ -89,6 +91,7 @@
 #include "ui/base/clipboard/clipboard_buffer.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/compositor/compositor.h"
 #include "ui/compositor/layer.h"
 #include "ui/display/screen.h"
@@ -296,7 +299,6 @@ void ShowNotification(
       CreateSystemNotificationPtr(
           type, notification_id, l10n_util::GetStringUTF16(title_id), message,
           l10n_util::GetStringUTF16(IDS_ASH_SCREEN_CAPTURE_DISPLAY_SOURCE),
-          GURL(),
           message_center::NotifierId(
               message_center::NotifierType::SYSTEM_COMPONENT,
               kScreenCaptureNotifierId,
@@ -330,7 +332,7 @@ void ShowGifProgressNotification() {
       message_center::NOTIFICATION_TYPE_PROGRESS, kScreenCaptureNotificationId,
       l10n_util::GetStringUTF16(IDS_ASH_SCREEN_CAPTURE_GIF_PROGRESS_TITLE),
       l10n_util::GetStringUTF16(IDS_ASH_SCREEN_CAPTURE_GIF_PROGRESS_MESSAGE),
-      l10n_util::GetStringUTF16(IDS_ASH_SCREEN_CAPTURE_DISPLAY_SOURCE), GURL(),
+      l10n_util::GetStringUTF16(IDS_ASH_SCREEN_CAPTURE_DISPLAY_SOURCE),
       message_center::NotifierId(message_center::NotifierType::SYSTEM_COMPONENT,
                                  kScreenCaptureNotifierId,
                                  NotificationCatalogName::kScreenCapture),
@@ -365,9 +367,9 @@ void ShowDisabledNotification(CaptureAllowance allowance) {
       GetDisabledNotificationMessageId(allowance, /*for_title=*/false),
       /*optional_fields=*/{}, /*delegate=*/nullptr,
       message_center::SystemNotificationWarningLevel::CRITICAL_WARNING,
-      allowance == CaptureAllowance::kDisallowedByHdcp
-          ? kCaptureModeIcon
-          : vector_icons::kBusinessIcon);
+      allowance == CaptureAllowance::kDisallowedByHdcp ? kCaptureModeIcon
+      : ::features::IsRoundedIconsEnabled() ? vector_icons::kDomainIcon
+                                            : vector_icons::kBusinessOldIcon);
 }
 
 // Shows a notification informing the user that video recording was stopped due
@@ -1140,7 +1142,8 @@ CaptureModeController::GetCurrentCaptureFolder() const {
             /*is_default_downloads_folder=*/policy_path.path ==
                 default_downloads_folder};
   }
-  // Otherwise use user chosen custom one, if present.
+  // Otherwise use user chosen custom one, if present, or the one recommended
+  // by admin.
   if (pref_service &&
       !pref_service->GetBoolean(kUsesDefaultCapturePathPrefName)) {
     const auto custom_path =
@@ -1150,13 +1153,12 @@ CaptureModeController::GetCurrentCaptureFolder() const {
               /*is_default_downloads_folder=*/custom_path ==
                   default_downloads_folder};
     }
-  }
-  // Otherwise use the recommended by admin.
-  if (policy_path.enforcement ==
-      CaptureModeDelegate::CapturePathEnforcement::kRecommended) {
-    return {policy_path.path,
-            /*is_default_downloads_folder=*/policy_path.path ==
-                default_downloads_folder};
+    if (policy_path.enforcement ==
+        CaptureModeDelegate::CapturePathEnforcement::kRecommended) {
+      return {policy_path.path,
+              /*is_default_downloads_folder=*/policy_path.path ==
+                  default_downloads_folder};
+    }
   }
 
   // By default - downloads folder.
@@ -1502,16 +1504,15 @@ VideoConferenceManagerClient::MediaApps CaptureModeController::GetMediaApps() {
   MediaApps apps;
 
   if (is_recording_in_progress()) {
-    apps.push_back(crosapi::mojom::VideoConferenceMediaAppInfo::New(
-        /*id=*/capture_mode_media_app_id_,
-        /*last_activity_time=*/base::Time::Now(),
-        /*is_capturing_camera=*/IsShowingCameraPreview(),
-        /*is_capturing_microphone=*/IsAudioRecordingInProgress(),
-        /*is_capturing_screen=*/false,
-        /*title=*/
-        l10n_util::GetStringUTF16(IDS_ASH_SCREEN_CAPTURE_DISPLAY_SOURCE),
-        /*url=*/std::nullopt,
-        /*app_type=*/crosapi::mojom::VideoConferenceAppType::kAshCaptureMode));
+    VideoConferenceMediaAppInfo app;
+    app.id = capture_mode_media_app_id_;
+    app.last_activity_time = base::Time::Now();
+    app.is_capturing_camera = IsShowingCameraPreview();
+    app.is_capturing_microphone = IsAudioRecordingInProgress();
+    app.title =
+        l10n_util::GetStringUTF16(IDS_ASH_SCREEN_CAPTURE_DISPLAY_SOURCE);
+    app.app_type = VideoConferenceAppType::kAshCaptureMode;
+    apps.push_back(std::move(app));
   }
 
   return apps;
@@ -2056,9 +2057,28 @@ void CaptureModeController::OnImageCapturedForSearch(
     VLOG(1) << "Image search token invalid after capturing image.";
     return;
   }
-  capture_mode_session_->OnPerformCaptureForSearchEnded(capture_type);
+
+  // Handle capture failure where snapshotting returned a null or empty buffer.
+  // We must notify the session to restore UI widgets without starting the glow
+  // animation or proceeding to decode and dispatch search requests.
+  if (!jpeg_bytes || !jpeg_bytes->size()) {
+    LOG(ERROR) << "Failed to capture image for search: empty buffer.";
+    image_search_token->OnPerformCaptureForSearchEnded(
+        capture_type, /*capture_succeeded=*/false);
+    return;
+  }
 
   const SkBitmap bitmap = gfx::JPEGCodec::Decode(*jpeg_bytes);
+  // Handle corrupted or un-decodable JPEG bytes.
+  if (bitmap.drawsNothing()) {
+    LOG(ERROR) << "Failed to decode captured image for search.";
+    image_search_token->OnPerformCaptureForSearchEnded(
+        capture_type, /*capture_succeeded=*/false);
+    return;
+  }
+
+  image_search_token->OnPerformCaptureForSearchEnded(
+      capture_type, /*capture_succeeded=*/true);
   if (ShouldPerformTextDetection(capture_type)) {
     delegate_->DetectTextInImage(
         bitmap, base::BindOnce(&CaptureModeController::OnTextDetectionComplete,
@@ -2104,12 +2124,23 @@ void CaptureModeController::OnImageCapturedForSearch(
     return;
   }
 
+  // TODO(crbug.com/546860700): Thread the desk/session owner's account
+  // instead of assuming the active session, once available.
+  const session_manager::Session* active_session =
+      session_manager::SessionManager::Get()->GetActiveSession();
+  if (!active_session) {
+    OnLensWebError(image_search_token,
+                   CaptureModeImageSearchResult::kFailureIdentityManager,
+                   CaptureModeTextDetectionResult::kUnreached);
+    return;
+  }
+
     const gfx::Image image = gfx::Image::CreateFrom1xBitmap(bitmap);
     const bool is_standalone_session =
         capture_mode_session_->active_behavior()->behavior_type() ==
         BehaviorType::kSunfish;
     delegate_->SendLensWebRegionSearch(
-        image, is_standalone_session,
+        image, is_standalone_session, active_session->account_id(),
         base::BindRepeating(&CaptureModeController::OnSearchUrlFetched,
                             weak_ptr_factory_.GetWeakPtr(),
                             user_capture_region_, gfx::ImageSkia()),
@@ -2181,7 +2212,9 @@ void CaptureModeController::AddCopyTextButton(std::string_view detected_text) {
                      weak_ptr_factory_.GetWeakPtr(),
                      base::UTF8ToUTF16(detected_text)),
       l10n_util::GetStringUTF16(IDS_ASH_SCREEN_CAPTURE_COPY_TEXT_BUTTON_LABEL),
-      &vector_icons::kContentCopyIcon,
+      &(::features::IsRoundedIconsEnabled()
+            ? vector_icons::kContentCopyIcon
+            : vector_icons::kContentCopyOldIcon),
       ActionButtonRank{ActionButtonType::kCopyText, /*weight=*/0},
       ActionButtonViewID::kCopyTextButton);
 }
@@ -2497,11 +2530,27 @@ base::FilePath CaptureModeController::BuildImagePathForDisplay(
 base::FilePath CaptureModeController::BuildPathNoExtension(
     std::string_view base_name,
     base::Time timestamp) const {
-  return GetCurrentCaptureFolder().path.AppendASCII(base::StrCat(
-      {base_name, base::UnlocalizedTimeFormatWithPattern(timestamp, " y-MM-dd"),
-       base::UnlocalizedTimeFormatWithPattern(
-           timestamp,
-           delegate_->Uses24HourFormat() ? " HH.mm.ss" : " h.mm.ss a")}));
+  base::Time::Exploded exploded;
+  timestamp.LocalExplode(&exploded);
+
+  std::string time_str;
+  if (delegate_->Uses24HourFormat()) {
+    time_str = base::StringPrintf(
+        "%04d-%02d-%02d %02d.%02d.%02d", exploded.year, exploded.month,
+        exploded.day_of_month, exploded.hour, exploded.minute, exploded.second);
+  } else {
+    int hour = exploded.hour % 12;
+    if (hour == 0) {
+      hour = 12;
+    }
+    const char* am_pm = exploded.hour >= 12 ? "PM" : "AM";
+    time_str = base::StringPrintf(
+        "%04d-%02d-%02d %d.%02d.%02d %s", exploded.year, exploded.month,
+        exploded.day_of_month, hour, exploded.minute, exploded.second, am_pm);
+  }
+
+  return GetCurrentCaptureFolder().path.AppendASCII(
+      base::StrCat({base_name, " ", time_str}));
 }
 
 base::FilePath CaptureModeController::GetFallbackFilePathFromFile(
@@ -2972,8 +3021,7 @@ void CaptureModeController::OnDlpRestrictionCheckedAtCaptureScreenshot(
 void CaptureModeController::PerformScreenshotsOfAllDisplays(
     BehaviorType behavior_type) {
   // Get a vector of RootWindowControllers with primary root window at first.
-  const std::vector<RootWindowController*> controllers =
-      RootWindowController::root_window_controllers();
+  const auto controllers = RootWindowController::root_window_controllers();
   // Capture screenshot for each individual display.
   int display_index = 1;
   for (RootWindowController* controller : controllers) {

@@ -5,9 +5,10 @@
 #include "chrome/browser/ui/webui/whats_new/whats_new_ui.h"
 
 #include "base/feature_list.h"
+#include "base/memory/ref_counted_memory.h"
 #include "base/version.h"
-#include "chrome/browser/browser_features.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/glic/public/glic_whats_new_invoke.h"
 #include "chrome/browser/global_features.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/ui_features.h"
@@ -38,9 +39,8 @@ void CreateAndAddWhatsNewUIHtmlSource(Profile* profile, bool enable_staging) {
   content::WebUIDataSource* source = content::WebUIDataSource::CreateAndAdd(
       profile, chrome::kChromeUIWhatsNewHost);
 
-  webui::SetupWebUIDataSource(
-      source, base::span<const webui::ResourcePath>(kWhatsNewResources),
-      IDR_WHATS_NEW_WHATS_NEW_HTML);
+  webui::SetupWebUIDataSource(source, kWhatsNewResources,
+                              IDR_WHATS_NEW_WHATS_NEW_HTML);
 
   static constexpr webui::LocalizedString kStrings[] = {
       {"title", IDS_WHATS_NEW_TITLE},
@@ -50,7 +50,7 @@ void CreateAndAddWhatsNewUIHtmlSource(Profile* profile, bool enable_staging) {
 
   // Allow embedding of iframe from chrome.com
   source->OverrideContentSecurityPolicy(
-      network::mojom::CSPDirectiveName::ChildSrc,
+      network::mojom::CSPDirectiveName::FrameSrc,
       enable_staging
           ? "frame-src chrome://webui-test https://www.google.com/ "
             "https://chrome-staging.corp.google.com/;"
@@ -89,11 +89,10 @@ WhatsNewUI::WhatsNewUI(content::WebUI* web_ui)
 }
 
 // static
-base::RefCountedMemory* WhatsNewUI::GetFaviconResourceBytes(
+scoped_refptr<base::RefCountedMemory> WhatsNewUI::GetFaviconResourceBytes(
     ui::ResourceScaleFactor scale_factor) {
-  return static_cast<base::RefCountedMemory*>(
-      ui::ResourceBundle::GetSharedInstance().LoadDataResourceBytesForScale(
-          IDR_NTP_FAVICON, scale_factor));
+  return ui::ResourceBundle::GetSharedInstance().LoadDataResourceBytesForScale(
+      IDR_NTP_FAVICON, scale_factor);
 }
 
 WEB_UI_CONTROLLER_TYPE_IMPL(WhatsNewUI)
@@ -105,12 +104,10 @@ void WhatsNewUI::BindInterface(
 }
 
 void WhatsNewUI::CreatePageHandler(
-    mojo::PendingRemote<whats_new::mojom::Page> page,
     mojo::PendingReceiver<whats_new::mojom::PageHandler> receiver) {
-  DCHECK(page);
   page_handler_ = std::make_unique<WhatsNewHandler>(
-      std::move(receiver), std::move(page), profile_,
-      web_ui()->GetWebContents(), navigation_start_time_,
+      std::move(receiver), profile_, web_ui()->GetWebContents(),
+      navigation_start_time_,
       g_browser_process->GetFeatures()->whats_new_registry());
 }
 
@@ -150,7 +147,8 @@ void WhatsNewUI::CreateBrowserCommandHandler(
       });
   command_handler_ = std::make_unique<BrowserCommandHandler>(
       std::move(pending_handler), profile_, supported_commands,
-      web_ui()->GetWebContents());
+      web_ui()->GetWebContents(),
+      glic::InvokeFromWhatsNewPasskeyProvider::GetPassKey());
 }
 
 WhatsNewUI::~WhatsNewUI() = default;

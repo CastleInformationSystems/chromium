@@ -6,6 +6,8 @@
 
 #include <jni.h>
 
+#include <memory>
+
 #include "base/android/jni_android.h"
 #include "base/android/scoped_java_ref.h"
 #include "base/check_deref.h"
@@ -15,22 +17,18 @@
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/blocked_content/chrome_popup_navigation_delegate.h"
-#include "chrome/browser/ui/browser_navigator.h"
-#include "chrome/browser/ui/browser_navigator_params.h"
 #include "chrome/browser/ui/browser_window/internal/jni/AndroidBrowserWindow_jni.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "components/blocked_content/popup_blocker.h"
 #include "components/sessions/core/session_id.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
-#include "extensions/buildflags/buildflags.h"
 #include "third_party/blink/public/mojom/window_features/window_features.mojom.h"
+#include "third_party/jni_zero/jni_zero.h"
 #include "ui/base/unowned_user_data/unowned_user_data_host.h"
-
-#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
-#include "chrome/browser/extensions/extension_browser_window_helper.h"
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 
 namespace {
 using base::android::AttachCurrentThread;
@@ -39,13 +37,31 @@ using base::android::JavaRef;
 }  // namespace
 
 // Implements Java |AndroidBrowserWindow.Natives#create|.
-static int64_t JNI_AndroidBrowserWindow_Create(JNIEnv* env,
-                                               const JavaRef<jobject>& caller,
-                                               int32_t browser_window_type,
-                                               Profile* profile) {
-  return reinterpret_cast<intptr_t>(new AndroidBrowserWindow(
-      env, caller,
-      static_cast<BrowserWindowInterface::Type>(browser_window_type), profile));
+static jni_zero::JniUniquePtr<BrowserWindowInterface>
+JNI_AndroidBrowserWindow_Create(JNIEnv* env,
+                                const JavaRef<jobject>& caller,
+                                int32_t browser_window_type,
+                                Profile* profile) {
+  std::unique_ptr<BrowserWindowInterface> browser_window =
+      std::make_unique<AndroidBrowserWindow>(
+          env, caller,
+          static_cast<BrowserWindowInterface::Type>(browser_window_type),
+          profile);
+  return jni_zero::MakeUnique(std::move(browser_window));
+}
+
+// Implements Java |AndroidBrowserWindow.Natives#getLegacyNativePtr|.
+static int64_t JNI_AndroidBrowserWindow_GetLegacyNativePtr(
+    JNIEnv* env,
+    BrowserWindowInterface* browser_window) {
+  return reinterpret_cast<intptr_t>(browser_window);
+}
+
+// Implements Java |AndroidBrowserWindow.Natives#getSessionIdForTesting|.
+static int32_t JNI_AndroidBrowserWindow_GetSessionIdForTesting(
+    JNIEnv* env,
+    BrowserWindowInterface* browser_window) {
+  return browser_window->GetSessionID().id();
 }
 
 AndroidBrowserWindow::AndroidBrowserWindow(
@@ -57,24 +73,10 @@ AndroidBrowserWindow::AndroidBrowserWindow(
       profile_(CHECK_DEREF(profile)),
       session_id_(SessionID::NewUnique()) {
   java_android_browser_window_.Reset(env, java_android_browser_window);
-
-#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
-  extension_browser_window_helper_ =
-      std::make_unique<extensions::ExtensionBrowserWindowHelper>(this, profile);
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 }
 
 AndroidBrowserWindow::~AndroidBrowserWindow() {
-  Java_AndroidBrowserWindow_clearNativePtr(AttachCurrentThread(),
-                                           java_android_browser_window_);
-}
-
-void AndroidBrowserWindow::Destroy(JNIEnv* env) {
-  delete this;
-}
-
-int32_t AndroidBrowserWindow::GetSessionIdForTesting(JNIEnv* env) const {
-  return GetSessionID().id();
+  browser_did_close_callback_list_.Notify(this);
 }
 
 ui::UnownedUserDataHost& AndroidBrowserWindow::GetUnownedUserDataHost() {
@@ -191,11 +193,6 @@ content::WebContents* AndroidBrowserWindow::OpenURL(
           std::move(popup_delegate), std::move(navigation_handle_callback)));
 
   return nullptr;
-}
-
-base::android::ScopedJavaLocalRef<jobject> AndroidBrowserWindow::GetActivity() {
-  return Java_AndroidBrowserWindow_getActivity(AttachCurrentThread(),
-                                               java_android_browser_window_);
 }
 
 DEFINE_JNI(AndroidBrowserWindow)

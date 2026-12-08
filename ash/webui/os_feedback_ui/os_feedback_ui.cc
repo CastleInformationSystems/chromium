@@ -2,7 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-
 #include "ash/webui/os_feedback_ui/os_feedback_ui.h"
 
 #include <memory>
@@ -17,7 +16,10 @@
 #include "ash/webui/os_feedback_ui/backend/os_feedback_delegate.h"
 #include "ash/webui/os_feedback_ui/mojom/os_feedback_ui.mojom.h"
 #include "ash/webui/os_feedback_ui/url_constants.h"
+#include "base/containers/span.h"
 #include "chromeos/strings/grit/chromeos_strings.h"
+#include "content/public/browser/browser_context.h"
+#include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
 #include "content/public/browser/web_ui_data_source.h"
@@ -120,26 +122,20 @@ void AddLocalizedStrings(content::WebUIDataSource* source) {
       {"wifiDebugLogsInfo", IDS_FEEDBACK_TOOL_WIFI_DEBUG_LOGS_CHECKBOX},
       {"wifiDebugLogsMessage", IDS_FEEDBACK_TOOL_WIFI_DEBUG_LOGS_MESSAGE},
       {"wifiDebugLogsTitle", IDS_FEEDBACK_TOOL_WIFI_DEBUG_LOGS_TITLE},
-      {"linkCrossDeviceDogfoodFeedbackInfo",
-       IDS_FEEDBACK_TOOL_LINK_CROSS_DEVICE_DOGFOOD_FEEDBACK_INFO},
-      {"linkCrossDeviceDogfoodFeedbackMessage",
-       IDS_FEEDBACK_TOOL_LINK_CROSS_DEVICE_DOGFOOD_FEEDBACK_MESSAGE},
       {"includeAutofillCheckboxLabel",
        IDS_FEEDBACK_TOOL_AUTOFILL_LOGS_CHECKBOX},
   };
 
   source->AddLocalizedStrings(kLocalizedStrings);
   source->UseStringsJs();
-
-  source->AddBoolean("enableLinkCrossDeviceDogfoodFeedbackFlag",
-                     features::IsLinkCrossDeviceDogfoodFeedbackEnabled());
 }
 
 }  // namespace
 
 OSFeedbackUI::OSFeedbackUI(
     content::WebUI* web_ui,
-    std::unique_ptr<OsFeedbackDelegate> feedback_delegate)
+    std::unique_ptr<OsFeedbackDelegate> feedback_delegate,
+    std::string application_locale)
     : ui::MojoWebDialogUI(web_ui) {
   auto* browser_context = web_ui->GetWebContents()->GetBrowserContext();
   content::WebUIDataSource* source = content::WebUIDataSource::CreateAndAdd(
@@ -171,9 +167,11 @@ OSFeedbackUI::OSFeedbackUI(
   webui_allowlist->RegisterAutoGrantedPermission(
       untrusted_origin, ContentSettingsType::JAVASCRIPT);
 
+  const bool is_child_account = feedback_delegate->IsChildAccount();
   help_content_provider_ = std::make_unique<feedback::HelpContentProvider>(
-      feedback_delegate->GetApplicationLocale(),
-      feedback_delegate->IsChildAccount(), browser_context);
+      std::move(application_locale), is_child_account,
+      browser_context->GetDefaultStoragePartition()
+          ->GetURLLoaderFactoryForBrowserProcess());
   feedback_service_provider_ =
       std::make_unique<feedback::FeedbackServiceProvider>(
           std::move(feedback_delegate));

@@ -89,22 +89,22 @@ class AudioManagerAndroid {
             mSampleRates = sampleRates;
         }
 
-        @CalledByNative("AudioDevice")
+        @CalledByNative
         private int id() {
             return mId;
         }
 
-        @CalledByNative("AudioDevice")
+        @CalledByNative
         private @JniType("std::optional<std::string>") @Nullable String name() {
             return mName;
         }
 
-        @CalledByNative("AudioDevice")
+        @CalledByNative
         private int type() {
             return mType;
         }
 
-        @CalledByNative("AudioDevice")
+        @CalledByNative
         private @JniType("std::vector<int>") int[] sampleRates() {
             return mSampleRates;
         }
@@ -136,6 +136,8 @@ class AudioManagerAndroid {
     private @Nullable AudioDeviceListener mDeviceListener;
 
     private @Nullable ScoStateListener mScoStateListener;
+
+    private @Nullable MicrophoneMuteStateListener mMicrophoneMuteStateListener;
 
     private final CommunicationDeviceSelector mCommunicationDeviceSelector;
 
@@ -184,9 +186,10 @@ class AudioManagerAndroid {
         }
 
         // Set the audio capture policy based on the device class.
-        // For non-desktop devices, allow capture only by the system.
-        // For desktop devices, use the default behavior to allow capture by all apps.
-        if (!DeviceInfo.isDesktop()) {
+        // For non-desktop devices, restrict capture to the system apps, unless the
+        // feature is enabled to allow capture for all apps on all form factors.
+        if (!DeviceInfo.isDesktop()
+                && !AudioManagerAndroidJni.get().isAudioPlaybackCaptureAllowedFeatureEnabled()) {
             mAudioManager.setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_SYSTEM);
         }
 
@@ -220,6 +223,20 @@ class AudioManagerAndroid {
                         });
     }
 
+    /** Initializes the listener for system microphone mute state changes. */
+    @CalledByNative
+    private boolean initMicrophoneMuteStateListener() {
+        mThreadChecker.assertOnValidThread();
+        mMicrophoneMuteStateListener =
+                new MicrophoneMuteStateListener(
+                        mAudioManager,
+                        muted ->
+                                AudioManagerAndroidJni.get()
+                                        .onMicrophoneMuteStateChanged(
+                                                mNativeAudioManagerAndroid, muted));
+        return mAudioManager.isMicrophoneMute();
+    }
+
     /**
      * Unregister all previously registered intent receivers and restore the stored state (stored in
      * {@link #init()}).
@@ -238,6 +255,10 @@ class AudioManagerAndroid {
 
         if (mScoStateListener != null) {
             mScoStateListener.destroy();
+        }
+
+        if (mMicrophoneMuteStateListener != null) {
+            mMicrophoneMuteStateListener.destroy();
         }
 
         mCommunicationDeviceSelector.close();
@@ -495,7 +516,6 @@ class AudioManagerAndroid {
 
     // Used for reflection of hidden method getOutputLatency.  Will be `null` before reflection, and
     // a (possibly empty) Optional after.
-    @SuppressWarnings("NullableOptional")
     private static @Nullable Optional<Method> sGetOutputLatency;
 
     // Reflect |methodName(int)|, and return it.
@@ -792,5 +812,9 @@ class AudioManagerAndroid {
         void setMute(long nativeAudioManagerAndroid, boolean muted);
 
         void onScoStateChanged(long nativeAudioManagerAndroid, boolean state);
+
+        void onMicrophoneMuteStateChanged(long nativeAudioManagerAndroid, boolean muted);
+
+        boolean isAudioPlaybackCaptureAllowedFeatureEnabled();
     }
 }

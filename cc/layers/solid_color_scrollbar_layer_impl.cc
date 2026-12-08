@@ -54,9 +54,17 @@ SolidColorScrollbarLayerImpl::SolidColorScrollbarLayerImpl(
       thumb_thickness_(thumb_thickness),
       track_start_(track_start) {}
 
-void SolidColorScrollbarLayerImpl::PushPropertiesTo(LayerImpl* layer) {
-  ScrollbarLayerImplBase::PushPropertiesTo(layer);
+void SolidColorScrollbarLayerImpl::CopyPropertiesTo(LayerImpl* layer) const {
+  ScrollbarLayerImplBase::CopyPropertiesTo(layer);
   static_cast<SolidColorScrollbarLayerImpl*>(layer)->set_color(color_);
+}
+
+void SolidColorScrollbarLayerImpl::set_color(SkColor4f color) {
+  if (color_ == color) {
+    return;
+  }
+  color_ = color;
+  NoteLayerPropertyChanged();
 }
 
 int SolidColorScrollbarLayerImpl::ThumbThickness() const {

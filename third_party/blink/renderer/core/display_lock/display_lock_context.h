@@ -10,8 +10,9 @@
 
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/css/style_recalc_change.h"
-#include "third_party/blink/renderer/core/dom/element_rare_data_field.h"
+#include "third_party/blink/renderer/core/dom/node_rare_data_field.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+#include "third_party/blink/renderer/core/paint/pre_paint_subtree_walk_reasons.h"
 #include "third_party/blink/renderer/core/scroll/scroll_types.h"
 #include "third_party/blink/renderer/core/style/computed_style_base_constants.h"
 #include "third_party/blink/renderer/platform/scheduler/public/post_cancellable_task.h"
@@ -69,7 +70,7 @@ static_assert(static_cast<uint32_t>(DisplayLockActivationReason::kAny) <
 class CORE_EXPORT DisplayLockContext final
     : public GarbageCollected<DisplayLockContext>,
       public LocalFrameView::LifecycleNotificationObserver,
-      public ElementRareDataField {
+      public NodeRareDataField {
  public:
   // Note the order of the phases matters. Each phase implies all previous ones
   // as well.
@@ -93,7 +94,8 @@ class CORE_EXPORT DisplayLockContext final
     // Any of the following allows style:
     // - This isn't locked.
     // - Style and layout tree are forced for this lock.
-    // - This is an activatable lock and all activatable locks are forced.
+    // - This is an activatable lock and activatable locks of this type are
+    //   forced.
     // - This is content-visibility: auto within an element with a non-none
     //   scroll-marker-group property.
     // - This is an activatable for a11y lock and a11y is enabled.
@@ -112,7 +114,8 @@ class CORE_EXPORT DisplayLockContext final
     // Any of the following allows layout:
     // - This isn't locked.
     // - Layout is forced for this lock.
-    // - This is an activatable lock and all activatable locks are forced.
+    // - This is an activatable lock and activatable locks of this type are
+    //   forced.
     // - We're doing a container query, and one of the following is true:
     //   - This is content-visibility: auto within an element with a non-none
     //     scroll-marker-group property.
@@ -221,24 +224,18 @@ class CORE_EXPORT DisplayLockContext final
   void NotifySubtreeLostSelection();
   void NotifySubtreeGainedSelection();
 
-  void SetNeedsPrePaintSubtreeWalk(
-      bool needs_effective_allowed_touch_action_update,
-      bool needs_blocking_wheel_event_handler_update,
-      bool needs_soft_navigation_context_update) {
-    needs_effective_allowed_touch_action_update_ =
-        needs_effective_allowed_touch_action_update;
-    needs_blocking_wheel_event_handler_update_ =
-        needs_blocking_wheel_event_handler_update;
-    needs_soft_navigation_context_update_ =
-        needs_soft_navigation_context_update;
-    needs_prepaint_subtree_walk_ = true;
+  void SetNeedsPrePaintSubtreeWalk(PrePaintSubtreeWalkReasons reasons) {
+    pre_paint_subtree_walk_reasons_ = reasons;
+    // TODO(crbug.com/547894783): Clear this after update.
+    needs_pre_paint_subtree_walk_ = true;
   }
 
   void DidForceActivatableDisplayLocks() {
-    if (IsLocked() && IsActivatable(DisplayLockActivationReason::kAny)) {
+    if (IsLocked() && IsActivatable(DisplayLockActivationReason::kAny) &&
+        ActivatableDisplayLocksForced()) {
       MarkForStyleRecalcIfNeeded();
       MarkForLayoutIfNeeded();
-      MarkAncestorsForPrePaintIfNeeded();
+      MarkForPrePaintIfNeeded();
     }
   }
 
@@ -339,7 +336,8 @@ class CORE_EXPORT DisplayLockContext final
   // Clear the activated flag.
   void ResetActivation();
 
-  // Returns true if activatable display locks are being currently forced.
+  // Returns true if activatable display locks of this context's type are
+  // currently forced.
   bool ActivatableDisplayLocksForced() const;
 
   // The following functions propagate dirty bits from the locked element up to
@@ -348,7 +346,7 @@ class CORE_EXPORT DisplayLockContext final
   // dirty, and false otherwise.
   bool MarkForStyleRecalcIfNeeded();
   bool MarkForLayoutIfNeeded();
-  bool MarkAncestorsForPrePaintIfNeeded();
+  bool MarkForPrePaintIfNeeded();
   bool MarkNeedsRepaintAndPaintArtifactCompositorUpdate();
   bool MarkNeedsCullRectUpdate();
   bool MarkForCompositingUpdatesIfNeeded();
@@ -356,7 +354,9 @@ class CORE_EXPORT DisplayLockContext final
 
   bool IsElementDirtyForStyleRecalc() const;
   bool IsElementDirtyForLayout() const;
+
   bool IsElementDirtyForPrePaint() const;
+  bool IsContextDirtyForPrePaint() const;
 
   // Helper to schedule an animation to delay lifecycle updates for the next
   // frame.
@@ -448,7 +448,7 @@ class CORE_EXPORT DisplayLockContext final
 
   bool IsScreenReaderActive() const;
 
-  WeakMember<Element> element_;
+  Member<Element> element_;
   WeakMember<Document> document_;
   EContentVisibility state_ = EContentVisibility::kVisible;
 
@@ -514,10 +514,12 @@ class CORE_EXPORT DisplayLockContext final
 
   StyleRecalcChange blocked_child_recalc_change_;
 
-  bool needs_effective_allowed_touch_action_update_ = false;
-  bool needs_blocking_wheel_event_handler_update_ = false;
-  bool needs_soft_navigation_context_update_ = false;
-  bool needs_prepaint_subtree_walk_ = false;
+  PrePaintSubtreeWalkReasons pre_paint_subtree_walk_reasons_;
+  // This can be true even if `pre_paint_subtree_walk_reasons_` is empty,
+  // in cases where we need to walk the subtree for reasons other than the
+  // specific reasons in `pre_paint_subtree_walk_reasons_`.
+  bool needs_pre_paint_subtree_walk_ = false;
+
   bool needs_compositing_dependent_flag_update_ = false;
   bool needs_visual_overflow_recalc_update_ = false;
 

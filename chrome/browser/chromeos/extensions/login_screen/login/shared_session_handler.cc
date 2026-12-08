@@ -226,8 +226,9 @@ void SharedSessionHandler::EndSharedSession(
 
   session_manager::SessionState session_state =
       session_manager::SessionManager::Get()->session_state();
-  DCHECK(session_state == session_manager::SessionState::LOCKED ||
-         session_state == session_manager::SessionState::ACTIVE);
+  CHECK(session_state == session_manager::SessionState::LOCKED ||
+            session_state == session_manager::SessionState::ACTIVE,
+        base::NotFatalUntil::M161);
 
   user_secret_hash_.clear();
   user_secret_salt_.clear();
@@ -268,9 +269,9 @@ std::string SharedSessionHandler::GetHashFromScrypt(const std::string& password,
       .max_memory_bytes = 1024 * 1024 * 32,
   };
   std::array<uint8_t, kHashKeyLength> result;
-  crypto::kdf::DeriveKeyScrypt(kScryptParams, base::as_byte_span(password),
-                               base::as_byte_span(salt), result,
-                               MakeCryptoPassKeyForSharedSessionHandler());
+  crypto::kdf::Scrypt(kScryptParams, base::as_byte_span(password),
+                      base::as_byte_span(salt), result,
+                      MakeCryptoPassKeyForSharedSessionHandler());
   return std::string(base::as_string_view(result));
 }
 

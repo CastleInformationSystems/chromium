@@ -14,19 +14,18 @@
 #include "cc/animation/animation_host.h"
 #include "cc/base/completion_event.h"
 #include "cc/base/features.h"
-#include "cc/input/browser_controls_offset_manager.h"
+#include "cc/input/browser_controls_offset_manager_interface.h"
 #include "cc/input/main_thread_scrolling_reason.h"
 #include "cc/input/scroll_elasticity_helper.h"
 #include "cc/layers/layer.h"
 #include "cc/layers/layer_impl.h"
 #include "cc/layers/picture_layer.h"
 #include "cc/test/fake_content_layer_client.h"
-#include "cc/test/fake_layer_tree_host_client.h"
+#include "cc/test/fake_layer_tree_host_delegate.h"
 #include "cc/test/fake_picture_layer.h"
 #include "cc/test/fake_picture_layer_impl.h"
 #include "cc/test/layer_tree_test.h"
 #include "cc/test/test_task_graph_runner.h"
-#include "cc/test/test_ukm_recorder_factory.h"
 #include "cc/trees/clip_node.h"
 #include "cc/trees/effect_node.h"
 #include "cc/trees/layer_tree_host.h"
@@ -116,7 +115,7 @@ class LayerTreeHostScrollTest : public LayerTreeTest, public ScrollCallbacks {
       ScrollNode* scroller_node = layer_tree_host()
                                       ->property_trees()
                                       ->scroll_tree_mutable()
-                                      .FindNodeFromElementId(element_id);
+                                      .MutableFindNodeFromElementId(element_id);
       scroller_node->snap_container_data.value().SetTargetSnapAreaElementIds(
           snap_target_ids.value());
     }
@@ -571,18 +570,9 @@ class LayerTreeHostScrollTestScrollSnapping : public LayerTreeHostScrollTest {
 
 MULTI_THREAD_TEST_F(LayerTreeHostScrollTestScrollSnapping);
 
-// TODO(crbug.com/440535492): Flaky on Win dbg.
-#if BUILDFLAG(IS_WIN) && !defined(NDEBUG)
-#define MAYBE_LayerTreeHostScrollTestCaseWithChild \
-  DISABLED_LayerTreeHostScrollTestCaseWithChild
-#else
-#define MAYBE_LayerTreeHostScrollTestCaseWithChild \
-  LayerTreeHostScrollTestCaseWithChild
-#endif
-class MAYBE_LayerTreeHostScrollTestCaseWithChild
-    : public LayerTreeHostScrollTest {
+class LayerTreeHostScrollTestCaseWithChild : public LayerTreeHostScrollTest {
  public:
-  MAYBE_LayerTreeHostScrollTestCaseWithChild()
+  LayerTreeHostScrollTestCaseWithChild()
       : initial_offset_(10, 20),
         javascript_scroll_(40, 5),
         scroll_amount_(2, -1) {}
@@ -635,14 +625,6 @@ class MAYBE_LayerTreeHostScrollTestCaseWithChild
   }
 
   void BeginTest() override { PostSetNeedsCommitToMainThread(); }
-
-  void WillCommit(const CommitState& commit_state) override {
-    // Keep the test committing (otherwise the early out for no update
-    // will stall the test).
-    if (commit_state.source_frame_number < 2) {
-      layer_tree_host()->SetNeedsCommit();
-    }
-  }
 
   void DidCompositorScroll(
       ElementId element_id,
@@ -722,7 +704,7 @@ class MAYBE_LayerTreeHostScrollTestCaseWithChild
             UpdateState(gfx::Point(), scroll_amount_));
         auto* scrolling_node = impl->CurrentlyScrollingNode();
         CHECK(scrolling_node);
-        impl->GetInputHandler().ScrollEnd();
+        impl->GetInputHandler().ScrollEnd(/*should_snap=*/false, std::nullopt);
         CHECK(!impl->CurrentlyScrollingNode());
 
         // Check the scroll is applied as a delta.
@@ -743,17 +725,17 @@ class MAYBE_LayerTreeHostScrollTestCaseWithChild
         EXPECT_EQ(ScrollThread::kScrollOnImplThread, status.thread);
         impl->GetInputHandler().ScrollUpdate(
             UpdateState(gfx::Point(), scroll_amount_));
-        impl->GetInputHandler().ScrollEnd();
+        impl->GetInputHandler().ScrollEnd(/*should_snap=*/false, std::nullopt);
 
         // Check the scroll is applied as a delta.
         EXPECT_POINTF_EQ(javascript_scroll_,
                          ScrollOffsetBase(expected_scroll_layer_impl));
         EXPECT_VECTOR2DF_EQ(scroll_amount_,
                             ScrollDelta(expected_scroll_layer_impl));
+        PostSetNeedsCommitToMainThread();
         break;
       }
       case 2:
-
         EXPECT_POINTF_EQ(javascript_scroll_ + scroll_amount_,
                          ScrollOffsetBase(expected_scroll_layer_impl));
         EXPECT_VECTOR2DF_EQ(gfx::Vector2d(),
@@ -787,98 +769,40 @@ class MAYBE_LayerTreeHostScrollTestCaseWithChild
   raw_ptr<Layer> expected_no_scroll_layer_;
 };
 
-// TODO(crbug.com/41490731): Test is flaky on asan on multiple platforms.
-// TODO(crbug.com/345499781): Test is flaky on Linux.
-#if defined(ADDRESS_SANITIZER) || defined(IS_LINUX)
-#define MAYBE_DeviceScaleFactor1_ScrollChild \
-  DISABLED_DeviceScaleFactor1_ScrollChild
-#else
-#define MAYBE_DeviceScaleFactor1_ScrollChild DeviceScaleFactor1_ScrollChild
-#endif
-TEST_F(MAYBE_LayerTreeHostScrollTestCaseWithChild,
-       MAYBE_DeviceScaleFactor1_ScrollChild) {
+TEST_F(LayerTreeHostScrollTestCaseWithChild, DeviceScaleFactor1_ScrollChild) {
   device_scale_factor_ = 1.f;
   scroll_child_layer_ = true;
   RunTest(CompositorMode::THREADED);
 }
 
-// TODO(crbug.com/41490731): Test is flaky on (at least) Mac and Linux asan.
-// TODO(crbug.com/345499781): Test is flaky on Linux.
-// TODO(crbug.com/364628836): Test is flaky on Android.
-#if defined(ADDRESS_SANITIZER) || defined(IS_LINUX) || BUILDFLAG(IS_ANDROID)
-#define MAYBE_DeviceScaleFactor15_ScrollChild \
-  DISABLED_DeviceScaleFactor15_ScrollChild
-#else
-#define MAYBE_DeviceScaleFactor15_ScrollChild DeviceScaleFactor15_ScrollChild
-#endif
-TEST_F(MAYBE_LayerTreeHostScrollTestCaseWithChild,
-       MAYBE_DeviceScaleFactor15_ScrollChild) {
+TEST_F(LayerTreeHostScrollTestCaseWithChild, DeviceScaleFactor15_ScrollChild) {
   device_scale_factor_ = 1.5f;
   scroll_child_layer_ = true;
   RunTest(CompositorMode::THREADED);
 }
 
-// TODO(crbug.com/41494888): Test is flaky on asan on multiple platforms.
-// TODO(crbug.com/345499781): Test is flaky on Linux.
-#if defined(ADDRESS_SANITIZER) || defined(IS_LINUX)
-#define MAYBE_DeviceScaleFactor2_ScrollChild \
-  DISABLED_DeviceScaleFactor2_ScrollChild
-#else
-#define MAYBE_DeviceScaleFactor2_ScrollChild DeviceScaleFactor2_ScrollChild
-#endif
-TEST_F(MAYBE_LayerTreeHostScrollTestCaseWithChild,
-       MAYBE_DeviceScaleFactor2_ScrollChild) {
+TEST_F(LayerTreeHostScrollTestCaseWithChild, DeviceScaleFactor2_ScrollChild) {
   device_scale_factor_ = 2.f;
   scroll_child_layer_ = true;
   RunTest(CompositorMode::THREADED);
 }
 
-// TODO(crbug.com/41494364): Test is flaky on asan on multiple platforms.
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_MAC) || \
-    defined(ADDRESS_SANITIZER)
-#define MAYBE_DeviceScaleFactor1_ScrollRootScrollLayer \
-  DISABLED_DeviceScaleFactor1_ScrollRootScrollLayer
-#else
-#define MAYBE_DeviceScaleFactor1_ScrollRootScrollLayer \
-  DeviceScaleFactor1_ScrollRootScrollLayer
-#endif
-TEST_F(MAYBE_LayerTreeHostScrollTestCaseWithChild,
-       MAYBE_DeviceScaleFactor1_ScrollRootScrollLayer) {
+TEST_F(LayerTreeHostScrollTestCaseWithChild,
+       DeviceScaleFactor1_ScrollRootScrollLayer) {
   device_scale_factor_ = 1.f;
   scroll_child_layer_ = false;
   RunTest(CompositorMode::THREADED);
 }
 
-// TODO(crbug.com/41494893): Test is flaky on Win asan.
-// TODO(crbug.com/41490731): Test is flaky on Mac asan.
-// TODO(crbug.com/345499781): Test is flaky on Linux.
-// Test is flaky on asan on multiple platforms.
-#if defined(ADDRESS_SANITIZER) || defined(IS_LINUX)
-#define MAYBE_DeviceScaleFactor15_ScrollRootScrollLayer \
-  DISABLED_DeviceScaleFactor15_ScrollRootScrollLayer
-#else
-#define MAYBE_DeviceScaleFactor15_ScrollRootScrollLayer \
-  DeviceScaleFactor15_ScrollRootScrollLayer
-#endif
-TEST_F(MAYBE_LayerTreeHostScrollTestCaseWithChild,
-       MAYBE_DeviceScaleFactor15_ScrollRootScrollLayer) {
+TEST_F(LayerTreeHostScrollTestCaseWithChild,
+       DeviceScaleFactor15_ScrollRootScrollLayer) {
   device_scale_factor_ = 1.5f;
   scroll_child_layer_ = false;
   RunTest(CompositorMode::THREADED);
 }
 
-// TODO(crbug.com/41494746): Fix the flakiness on Mac ASan and re-enable.
-// TODO(crbug.com/345499781): Test is flaky on Linux.
-// Test is flaky on asan on multiple platforms.
-#if defined(ADDRESS_SANITIZER) || defined(IS_LINUX)
-#define MAYBE_DeviceScaleFactor2_ScrollRootScrollLayer \
-  DISABLED_DeviceScaleFactor2_ScrollRootScrollLayer
-#else
-#define MAYBE_DeviceScaleFactor2_ScrollRootScrollLayer \
-  DeviceScaleFactor2_ScrollRootScrollLayer
-#endif
-TEST_F(MAYBE_LayerTreeHostScrollTestCaseWithChild,
-       MAYBE_DeviceScaleFactor2_ScrollRootScrollLayer) {
+TEST_F(LayerTreeHostScrollTestCaseWithChild,
+       DeviceScaleFactor2_ScrollRootScrollLayer) {
   device_scale_factor_ = 2.f;
   scroll_child_layer_ = false;
   RunTest(CompositorMode::THREADED);
@@ -1020,15 +944,16 @@ class LayerTreeHostScrollTestImplOnlyScroll : public LayerTreeHostScrollTest {
         layer_tree_host()->OuterViewportScrollLayerForTesting();
     switch (commit_state.source_frame_number) {
       case 0:
-        EXPECT_TRUE(commit_state.layers_that_should_push_properties.contains(
-            scroll_layer));
+        EXPECT_TRUE(commit_state.layer_ids_that_should_push_properties.contains(
+            scroll_layer->id()));
         break;
       case 1:
         // Even if this layer doesn't need push properties, it should
         // still pick up scrolls that happen on the active layer during
         // commit.
-        EXPECT_FALSE(commit_state.layers_that_should_push_properties.contains(
-            scroll_layer));
+        EXPECT_FALSE(
+            commit_state.layer_ids_that_should_push_properties.contains(
+                scroll_layer->id()));
         break;
     }
   }
@@ -1101,7 +1026,7 @@ class LayerTreeHostScrollTestImplOnlyScroll : public LayerTreeHostScrollTest {
                                                    ->property_trees()
                                                    ->transform_tree()
                                                    .Node(transform_index)
-                                                   ->scroll_offset();
+                                                   .scroll_offset();
     EXPECT_EQ(scroll_offset, transform_tree_scroll_offset);
   }
 
@@ -1151,20 +1076,9 @@ MULTI_THREAD_TEST_F(LayerTreeHostScrollTestImplOnlyScroll);
 // This test simulates scrolling on the impl thread such that it starts a scroll
 // animation. It ensures that RequestScrollAnimationEndNotification() correctly
 // notifies the callback after the animation ends.
-// TODO(crbug.com/40451005): Mac currently doesn't support smooth scrolling
-// wheel events.
-// TODO(crbug.com/440535492): Flaky on Win dbg.
-#if BUILDFLAG(IS_MAC) || (BUILDFLAG(IS_WIN) && !defined(NDEBUG))
-#define MAYBE_SmoothScrollAnimationEndNotification \
-  DISABLED_SmoothScrollAnimationEndNotification
-#else
-#define MAYBE_SmoothScrollAnimationEndNotification \
-  SmoothScrollAnimationEndNotification
-#endif
-class MAYBE_SmoothScrollAnimationEndNotification
-    : public LayerTreeHostScrollTest {
+class SmoothScrollAnimationEndNotification : public LayerTreeHostScrollTest {
  public:
-  MAYBE_SmoothScrollAnimationEndNotification() = default;
+  SmoothScrollAnimationEndNotification() = default;
 
   void InitializeSettings(LayerTreeSettings* settings) override {
     LayerTreeHostScrollTest::InitializeSettings(settings);
@@ -1230,7 +1144,8 @@ class MAYBE_SmoothScrollAnimationEndNotification
             host_impl->mutator_host()->HasImplOnlyScrollAnimatingElement());
       }
     } else if (!scroll_end_requested_) {
-      host_impl->GetInputHandler().ScrollEnd(false);
+      host_impl->GetInputHandler().ScrollEnd(/*should_snap=*/false,
+                                             std::nullopt);
       scroll_end_requested_ = true;
     }
     PostSetNeedsCommitToMainThread();
@@ -1242,9 +1157,9 @@ class MAYBE_SmoothScrollAnimationEndNotification
 
     if (layer_tree_host()->HasCompositorDrivenScrollAnimationForTesting()) {
       scroll_animation_started_ = true;
-      layer_tree_host()->RequestScrollAnimationEndNotification(base::BindOnce(
-          &MAYBE_SmoothScrollAnimationEndNotification::OnScrollEnd,
-          base::Unretained(this)));
+      layer_tree_host()->RequestScrollAnimationEndNotification(
+          base::BindOnce(&SmoothScrollAnimationEndNotification::OnScrollEnd,
+                         base::Unretained(this)));
     }
   }
 
@@ -1267,7 +1182,7 @@ class MAYBE_SmoothScrollAnimationEndNotification
   bool scroll_animation_ended_ = false;
 };
 
-MULTI_THREAD_TEST_F(MAYBE_SmoothScrollAnimationEndNotification);
+MULTI_THREAD_TEST_F(SmoothScrollAnimationEndNotification);
 
 void DoGestureScroll(LayerTreeHostImpl* host_impl,
                      gfx::Vector2dF offset,
@@ -1295,27 +1210,16 @@ void DoGestureScroll(LayerTreeHostImpl* host_impl,
   host_impl->GetInputHandler().ScrollUpdate(
       ScrollState(update_scroll_state_data));
 
-  host_impl->GetInputHandler().ScrollEnd(true /* should_snap */);
+  host_impl->GetInputHandler().ScrollEnd(/*should_snap=*/true, std::nullopt);
 }
 
 // This test simulates scrolling on the impl thread such that snapping occurs
 // and ensures that the target snap area element ids are sent back to the main
 // thread.
-// TODO(crbug.com/40762489): Flaky on Fuchsia, ChromeOS, and Linux.
-// TODO(crbug.com/41495136): Flaky on Windows
-// TODO(crbug.com/342502558): Flaky on Mac
-#if BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || \
-    BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
-#define MAYBE_LayerTreeHostScrollTestImplOnlyScrollSnap \
-  DISABLED_LayerTreeHostScrollTestImplOnlyScrollSnap
-#else
-#define MAYBE_LayerTreeHostScrollTestImplOnlyScrollSnap \
-  LayerTreeHostScrollTestImplOnlyScrollSnap
-#endif
-class MAYBE_LayerTreeHostScrollTestImplOnlyScrollSnap
+class LayerTreeHostScrollTestImplOnlyScrollSnap
     : public LayerTreeHostScrollTest {
  public:
-  MAYBE_LayerTreeHostScrollTestImplOnlyScrollSnap()
+  LayerTreeHostScrollTestImplOnlyScrollSnap()
       : initial_scroll_(100, 100),
         impl_thread_scroll_(350, 350),
         snap_area_id_(ElementId(10)) {}
@@ -1344,8 +1248,8 @@ class MAYBE_LayerTreeHostScrollTestImplOnlyScrollSnap
     CopyProperties(scroller_.get(), snap_area_.get());
     scroller_->AddChild(snap_area_);
     SnapAreaData snap_area_data(ScrollSnapAlign(SnapAlignment::kStart),
-                                gfx::RectF(500, 500, 100, 100), false, false,
-                                snap_area_id_);
+                                gfx::RectF(500, 500, 100, 100),
+                                SnapStop::kNormal, false, snap_area_id_);
 
     // Set up snap container data.
     SnapContainerData snap_container_data(
@@ -1370,7 +1274,8 @@ class MAYBE_LayerTreeHostScrollTestImplOnlyScrollSnap
 
     // Perform a scroll such that a snap target is found. This will get pushed
     // to the main thread on the next BeginMainFrame.
-    if (host_impl->active_tree()->source_frame_number() == 0) {
+    if (!scrolled_) {
+      scrolled_ = true;
       LayerImpl* scroller_impl =
           host_impl->active_tree()->LayerById(scroller_->id());
 
@@ -1387,11 +1292,11 @@ class MAYBE_LayerTreeHostScrollTestImplOnlyScrollSnap
   }
 
   void UpdateLayerTreeHost() override {
-    const ScrollNode* scroller_node =
+    const ScrollNode& scroller_node =
         layer_tree_host()->property_trees()->scroll_tree().Node(
             scroller_->scroll_tree_index());
-    auto snap_target_ids = scroller_node->snap_container_data.value()
-                               .GetTargetSnapAreaElementIds();
+    auto snap_target_ids =
+        scroller_node.snap_container_data.value().GetTargetSnapAreaElementIds();
     if (layer_tree_host()->SourceFrameNumber() == 0) {
       // On the first BeginMainFrame scrolling has not happened yet.
       // Check that the scroll offset and scroll snap targets are at the initial
@@ -1403,14 +1308,22 @@ class MAYBE_LayerTreeHostScrollTestImplOnlyScrollSnap
       // be pushed to the main thread.
       EXPECT_EQ(snap_target_ids,
                 TargetSnapAreaElementIds(snap_area_id_, snap_area_id_));
-      EndTest();
+      ready_to_end_ = true;
     } else {
       EXPECT_EQ(snap_target_ids, TargetSnapAreaElementIds());
     }
   }
 
+  void DidCommitAndDrawFrame() override {
+    if (ready_to_end_) {
+      EndTest();
+    }
+  }
+
   void DidActivateTreeOnThread(LayerTreeHostImpl* host_impl) override {
-    PostSetNeedsCommitToMainThread();
+    if (!snap_animation_finished_) {
+      PostSetNeedsCommitToMainThread();
+    }
   }
 
  private:
@@ -1424,10 +1337,12 @@ class MAYBE_LayerTreeHostScrollTestImplOnlyScrollSnap
   ElementId scroller_element_id_;
   ElementId snap_area_id_;
 
+  bool scrolled_ = false;
   bool snap_animation_finished_ = false;
+  bool ready_to_end_ = false;
 };
 
-MULTI_THREAD_TEST_F(MAYBE_LayerTreeHostScrollTestImplOnlyScrollSnap);
+MULTI_THREAD_TEST_F(LayerTreeHostScrollTestImplOnlyScrollSnap);
 
 // This test simulates scrolling on the impl thread such that 2 impl-only
 // scrolls occur between main frames. It ensures that the snap target ids will
@@ -1474,8 +1389,8 @@ class LayerTreeHostScrollTestImplOnlyMultipleScrollSnap
     CopyProperties(scroller_a_.get(), snap_area_a_.get());
     scroller_a_->AddChild(snap_area_a_);
     SnapAreaData snap_area_data_a(ScrollSnapAlign(SnapAlignment::kStart),
-                                  gfx::RectF(500, 500, 100, 100), false, false,
-                                  snap_area_a_id_);
+                                  gfx::RectF(500, 500, 100, 100),
+                                  SnapStop::kNormal, false, snap_area_a_id_);
 
     snap_area_b_ = Layer::Create();
     snap_area_b_->SetBounds(gfx::Size(50, 50));
@@ -1483,8 +1398,8 @@ class LayerTreeHostScrollTestImplOnlyMultipleScrollSnap
     CopyProperties(scroller_b_.get(), snap_area_b_.get());
     scroller_b_->AddChild(snap_area_b_);
     SnapAreaData snap_area_data_b(ScrollSnapAlign(SnapAlignment::kStart),
-                                  gfx::RectF(500, 500, 100, 100), false, false,
-                                  snap_area_b_id_);
+                                  gfx::RectF(500, 500, 100, 100),
+                                  SnapStop::kNormal, false, snap_area_b_id_);
 
     // Set up snap container data.
     SnapContainerData snap_container_data_a(
@@ -1514,10 +1429,10 @@ class LayerTreeHostScrollTestImplOnlyMultipleScrollSnap
 
   void UpdateLayerTreeHost() override {
     const ScrollNode* scroller_node_a =
-        layer_tree_host()->property_trees()->scroll_tree().Node(
+        &layer_tree_host()->property_trees()->scroll_tree().Node(
             scroller_a_->scroll_tree_index());
     const ScrollNode* scroller_node_b =
-        layer_tree_host()->property_trees()->scroll_tree().Node(
+        &layer_tree_host()->property_trees()->scroll_tree().Node(
             scroller_b_->scroll_tree_index());
     auto snap_target_ids_a = scroller_node_a->snap_container_data.value()
                                  .GetTargetSnapAreaElementIds();
@@ -1617,20 +1532,20 @@ class LayerTreeHostScrollTestScrollZeroMaxScrollOffset
 
     ScrollTree& scroll_tree =
         layer_tree_host()->property_trees()->scroll_tree_mutable();
-    ScrollNode* scroll_node = scroll_tree.Node(scroll_tree_index_);
+    ScrollNode& scroll_node = scroll_tree.MutableNode(scroll_tree_index_);
     switch (cur_step_) {
       case 1:
         // Set max_scroll_offset = (100, 100).
-        scroll_node->bounds = scroll_node->container_bounds;
-        scroll_node->bounds.Enlarge(100, 100);
+        scroll_node.bounds = scroll_node.container_bounds;
+        scroll_node.bounds.Enlarge(100, 100);
         break;
       case 2:
         // Set max_scroll_offset = (0, 0).
-        scroll_node->bounds = scroll_node->container_bounds;
+        scroll_node.bounds = scroll_node.container_bounds;
         break;
       case 3:
         // Set max_scroll_offset = (-1, -1).
-        scroll_node->bounds = gfx::Size();
+        scroll_node.bounds = gfx::Size();
         break;
     }
 
@@ -1643,7 +1558,7 @@ class LayerTreeHostScrollTestScrollZeroMaxScrollOffset
 
     const ScrollTree& scroll_tree =
         impl->active_tree()->property_trees()->scroll_tree();
-    const ScrollNode* scroll_node = scroll_tree.Node(scroll_tree_index_);
+    const ScrollNode& scroll_node = scroll_tree.Node(scroll_tree_index_);
 
     ScrollStateData scroll_state_data;
     scroll_state_data.is_beginning = true;
@@ -1665,7 +1580,8 @@ class LayerTreeHostScrollTestScrollZeroMaxScrollOffset
       case 1:
         // Since the scroller has scroll extend and is scrollable, we should
         // have targeted it.
-        EXPECT_EQ(scroll_node, impl->CurrentlyScrollingNode()) << "In Frame 0";
+        EXPECT_EQ(scroll_node.id, impl->CurrentlyScrollingNode()->id)
+            << "In Frame 0";
         break;
       case 2:
         // Since the max_scroll_offset is (0, 0) - we shouldn't target it and
@@ -1683,7 +1599,7 @@ class LayerTreeHostScrollTestScrollZeroMaxScrollOffset
         EndTest();
         break;
     }
-    impl->GetInputHandler().ScrollEnd();
+    impl->GetInputHandler().ScrollEnd(/*should_snap=*/false, std::nullopt);
     MainThreadTaskRunner()->PostTask(
         FROM_HERE,
         base::BindOnce(
@@ -1726,16 +1642,17 @@ class LayerTreeHostScrollTestScrollNonDrawnLayer
         BeginState(gfx::Point(0, 0), gfx::Vector2dF(0, 1)).get(),
         ui::ScrollInputType::kTouchscreen);
     EXPECT_EQ(ScrollThread::kScrollOnImplThread, status.thread);
-    EXPECT_EQ(MainThreadScrollingReason::kMainThreadScrollHitTestRegion,
-              status.main_thread_hit_test_reasons);
-    impl->GetInputHandler().ScrollEnd();
+    EXPECT_EQ(
+        MainThreadHitTestReasons{
+            MainThreadHitTestReason::kMainThreadScrollHitTestRegion},
+        status.main_thread_hit_test_reasons);
+    impl->GetInputHandler().ScrollEnd(/*should_snap=*/false, std::nullopt);
 
     status = impl->GetInputHandler().ScrollBegin(
         BeginState(gfx::Point(21, 21), gfx::Vector2dF(0, 1)).get(),
         ui::ScrollInputType::kTouchscreen);
     EXPECT_EQ(ScrollThread::kScrollOnImplThread, status.thread);
-    EXPECT_EQ(MainThreadScrollingReason::kNotScrollingOnMain,
-              status.main_thread_hit_test_reasons);
+    EXPECT_TRUE(status.main_thread_hit_test_reasons.empty());
 
     EndTest();
   }
@@ -1755,8 +1672,8 @@ class LayerTreeHostScrollTestImplScrollUnderMainThreadScrollingParent
   void SetupTree() override {
     LayerTreeHostScrollTest::SetupTree();
     GetScrollNode(layer_tree_host()->OuterViewportScrollLayerForTesting())
-        ->main_thread_repaint_reasons =
-        MainThreadScrollingReason::kPreferNonCompositedScrolling;
+        ->main_thread_repaint_reasons = {
+        MainThreadRepaintReason::kPreferNonCompositedScrolling};
 
     scroller_ = Layer::Create();
     scroller_->SetIsDrawable(true);
@@ -1776,7 +1693,7 @@ class LayerTreeHostScrollTestImplScrollUnderMainThreadScrollingParent
     const ScrollTree& scroll_tree =
         impl->active_tree()->property_trees()->scroll_tree();
     const ScrollNode* scroller_scroll_node =
-        scroll_tree.Node(scroll_tree_index_);
+        &scroll_tree.Node(scroll_tree_index_);
 
     ScrollStateData scroll_state_data;
     scroll_state_data.is_beginning = true;
@@ -1794,9 +1711,8 @@ class LayerTreeHostScrollTestImplScrollUnderMainThreadScrollingParent
       InputHandler::ScrollStatus status = impl->GetInputHandler().ScrollBegin(
           &scroll_state, ui::ScrollInputType::kTouchscreen);
       EXPECT_EQ(impl->CurrentlyScrollingNode(), scroller_scroll_node);
-      EXPECT_EQ(MainThreadScrollingReason::kNotScrollingOnMain,
-                status.main_thread_hit_test_reasons);
-      impl->GetInputHandler().ScrollEnd();
+      EXPECT_TRUE(status.main_thread_hit_test_reasons.empty());
+      impl->GetInputHandler().ScrollEnd(/*should_snap=*/false, std::nullopt);
     }
 
     // Scroll hitting the viewport layer.
@@ -1808,11 +1724,10 @@ class LayerTreeHostScrollTestImplScrollUnderMainThreadScrollingParent
       InputHandler::ScrollStatus status = impl->GetInputHandler().ScrollBegin(
           &scroll_state, ui::ScrollInputType::kTouchscreen);
       EXPECT_EQ(ScrollThread::kScrollOnImplThread, status.thread);
-      EXPECT_EQ(MainThreadScrollingReason::kNotScrollingOnMain,
-                status.main_thread_hit_test_reasons);
+      EXPECT_TRUE(status.main_thread_hit_test_reasons.empty());
       EXPECT_EQ(impl->CurrentlyScrollingNode(),
                 impl->OuterViewportScrollNode());
-      impl->GetInputHandler().ScrollEnd();
+      impl->GetInputHandler().ScrollEnd(/*should_snap=*/false, std::nullopt);
     }
 
     EndTest();
@@ -2553,17 +2468,16 @@ class LayerTreeHostScrollTestSnapAfterElasticOverscroll
     scroller_element_id_ = scroller_->element_id();
 
     SnapAreaData snap_area_data(ScrollSnapAlign(SnapAlignment::kStart),
-                                gfx::RectF(0, 100, 1000, 1000), false, false,
-                                snap_area_id_);
+                                gfx::RectF(0, 100, 1000, 1000),
+                                SnapStop::kNormal, false, snap_area_id_);
     SnapContainerData snap_container_data(
         ScrollSnapType(false, SnapAxis::kBoth, SnapStrictness::kMandatory),
         gfx::RectF(0, 0, 1000, 1000), gfx::PointF(0, 100));
     snap_container_data.AddSnapAreaData(snap_area_data);
-    const ScrollNode* scroller_node =
-        layer_tree_host()->property_trees()->scroll_tree().Node(
+    ScrollNode& scroller_node =
+        layer_tree_host()->property_trees()->scroll_tree_mutable().MutableNode(
             scroller_->scroll_tree_index());
-    const_cast<ScrollNode*>(scroller_node)->snap_container_data =
-        snap_container_data;
+    scroller_node.snap_container_data = snap_container_data;
   }
 
   void BeginTest() override {
@@ -2710,7 +2624,7 @@ class LayerTreeHostScrollTestSnapWhileOtherScrollerOverscrolls
         gfx::RectF(0, 0, 200, 200), gfx::PointF(0, 400));
     snap_data.AddSnapAreaData(SnapAreaData(
         ScrollSnapAlign(SnapAlignment::kStart), gfx::RectF(0, 100, 200, 100),
-        false, false, ElementId(101)));
+        SnapStop::kNormal, false, ElementId(101)));
 
     CopyProperties(layer_tree_host()->root_layer(), child_scroller_.get());
     CreateTransformNode(child_scroller_.get());
@@ -2904,7 +2818,7 @@ class LayerTreeHostScrollTestElasticOverscrollDeferredCleanup
   }
 
   void DoGestureScrollEnd(InputHandler& handler) {
-    handler.ScrollEnd(/*should_snap=*/true);
+    handler.ScrollEnd(/*should_snap=*/true, std::nullopt);
   }
 
  public:
@@ -3096,7 +3010,7 @@ class LayerTreeHostScrollTestImplSideInvalidation
                                                    ->property_trees()
                                                    ->transform_tree()
                                                    .Node(transform_index)
-                                                   ->scroll_offset();
+                                                   .scroll_offset();
     EXPECT_EQ(scroll_offset, transform_tree_scroll_offset);
   }
 
@@ -3226,14 +3140,13 @@ class LayerTreeHostRasterPriorityTest : public LayerTreeHostScrollTest {
  public:
   void SetupTree() override {
     LayerTreeHostScrollTest::SetupTree();
-    GetViewportScrollNode()->main_thread_repaint_reasons =
-        MainThreadScrollingReason::kHasBackgroundAttachmentFixedObjects;
+    GetViewportScrollNode()->main_thread_repaint_reasons = {
+        MainThreadRepaintReason::kHasBackgroundAttachmentFixedObjects};
   }
 
   void UpdateLayerTreeHost() override {
     if (layer_tree_host()->SourceFrameNumber() == 1)
-      GetViewportScrollNode()->main_thread_repaint_reasons =
-          MainThreadScrollingReason::kNotScrollingOnMain;
+      GetViewportScrollNode()->main_thread_repaint_reasons = {};
   }
 
   void BeginTest() override { PostSetNeedsCommitToMainThread(); }
@@ -3242,7 +3155,7 @@ class LayerTreeHostRasterPriorityTest : public LayerTreeHostScrollTest {
     int frame_number = host_impl->active_tree()->source_frame_number();
     InputHandler& input_handler = host_impl->GetInputHandler();
     auto* proxy_impl =
-        static_cast<const ProxyImpl*>(host_impl->client_for_testing());
+        static_cast<const ProxyImpl*>(host_impl->delegate_for_testing());
 
     if (frame_number == 0) {
       EXPECT_EQ(SAME_PRIORITY_FOR_BOTH_TREES, host_impl->GetTreePriority());
@@ -3252,7 +3165,7 @@ class LayerTreeHostRasterPriorityTest : public LayerTreeHostScrollTest {
       // new content and not smoothness, since we need to repaint on the main
       // thread for the user to see the scroll.
       EXPECT_EQ(NEW_CONTENT_TAKES_PRIORITY, host_impl->GetTreePriority());
-      input_handler.ScrollEnd();
+      input_handler.ScrollEnd(/*should_snap=*/false, std::nullopt);
       PostSetNeedsCommitToMainThread();
     }
 
@@ -3263,7 +3176,7 @@ class LayerTreeHostRasterPriorityTest : public LayerTreeHostScrollTest {
       // In frame 1, we have cleared the main_thread_scrolling_reasons.
       // Prioritize smoothness.
       EXPECT_EQ(SMOOTHNESS_TAKES_PRIORITY, host_impl->GetTreePriority());
-      input_handler.ScrollEnd();
+      input_handler.ScrollEnd(/*should_snap=*/false, std::nullopt);
       PostSetNeedsCommitToMainThread();
     }
 
@@ -3295,7 +3208,7 @@ class LayerTreeHostRasterPriorityTest : public LayerTreeHostScrollTest {
     LayerTreeHost* host = layer_tree_host();
     ElementId viewport_element_id = host->OuterViewportScrollElementId();
     ScrollTree& scroll_tree = host->property_trees()->scroll_tree_mutable();
-    return scroll_tree.FindNodeFromElementId(viewport_element_id);
+    return scroll_tree.MutableFindNodeFromElementId(viewport_element_id);
   }
 
   void DoScrollBeginAndUpdate(InputHandler& input_handler) {
@@ -3366,7 +3279,7 @@ class NonScrollingMainThreadScrollHitTestRegion
     if (TestEnded())
       return;
 
-    const ScrollNode* scroll_node =
+    const ScrollNode& scroll_node =
         impl->active_tree()->property_trees()->scroll_tree().Node(
             middle_scrollable_scroll_tree_index_);
 
@@ -3378,9 +3291,11 @@ class NonScrollingMainThreadScrollHitTestRegion
       // Hitting a non fast region should request a hit test from the main
       // thread.
       EXPECT_EQ(ScrollThread::kScrollOnImplThread, status.thread);
-      EXPECT_EQ(MainThreadScrollingReason::kMainThreadScrollHitTestRegion,
-                status.main_thread_hit_test_reasons);
-      impl->GetInputHandler().ScrollEnd();
+      EXPECT_EQ(
+          MainThreadHitTestReasons{
+              MainThreadHitTestReason::kMainThreadScrollHitTestRegion},
+          status.main_thread_hit_test_reasons);
+      impl->GetInputHandler().ScrollEnd(/*should_snap=*/false, std::nullopt);
     }
 
     // The top-right hit should hit the top layer but not the non-fast region
@@ -3390,10 +3305,9 @@ class NonScrollingMainThreadScrollHitTestRegion
           BeginState(gfx::Point(80, 20), gfx::Vector2dF(0, 1)).get(),
           ui::ScrollInputType::kTouchscreen);
       EXPECT_EQ(ScrollThread::kScrollOnImplThread, status.thread);
-      EXPECT_EQ(MainThreadScrollingReason::kNotScrollingOnMain,
-                status.main_thread_hit_test_reasons);
-      EXPECT_EQ(scroll_node, impl->CurrentlyScrollingNode());
-      impl->GetInputHandler().ScrollEnd();
+      EXPECT_TRUE(status.main_thread_hit_test_reasons.empty());
+      EXPECT_EQ(scroll_node.id, impl->CurrentlyScrollingNode()->id);
+      impl->GetInputHandler().ScrollEnd(/*should_snap=*/false, std::nullopt);
     }
 
     // The bottom-right should hit the bottom layer's non-fast region.
@@ -3405,10 +3319,9 @@ class NonScrollingMainThreadScrollHitTestRegion
       // layer is scrollable from the compositor thread so no need to involve
       // the main thread.
       EXPECT_EQ(ScrollThread::kScrollOnImplThread, status.thread);
-      EXPECT_EQ(MainThreadScrollingReason::kNotScrollingOnMain,
-                status.main_thread_hit_test_reasons);
-      EXPECT_EQ(scroll_node, impl->CurrentlyScrollingNode());
-      impl->GetInputHandler().ScrollEnd();
+      EXPECT_TRUE(status.main_thread_hit_test_reasons.empty());
+      EXPECT_EQ(scroll_node.id, impl->CurrentlyScrollingNode()->id);
+      impl->GetInputHandler().ScrollEnd(/*should_snap=*/false, std::nullopt);
     }
 
     EndTest();
@@ -3470,7 +3383,7 @@ class UnifiedScrollingRepaintOnScroll : public LayerTreeTest {
 
       impl->GetInputHandler().ScrollUpdate(
           UpdateState(gfx::Point(), gfx::Vector2dF(0, 10)));
-      impl->GetInputHandler().ScrollEnd();
+      impl->GetInputHandler().ScrollEnd(/*should_snap=*/false, std::nullopt);
     }
 
     // All scrolling in non-layer-list mode (i.e. UI compositor) should be
@@ -3618,7 +3531,7 @@ class PreventRecreatingTilingDuringScroll : public LayerTreeHostScrollTest {
 
   void BeginTest() override { PostSetNeedsCommitToMainThread(); }
 
-  void WillCommit(const CommitState&) override {
+  void DidUpdateLayers() override {
     TransformTree& transform_tree =
         layer_tree_host()->property_trees()->transform_tree_mutable();
 
@@ -3651,7 +3564,8 @@ class PreventRecreatingTilingDuringScroll : public LayerTreeHostScrollTest {
 
         // stop scroll to check if recreating tiling happen in active tree
         scroll_check_pending_ = false;
-        host_impl->GetInputHandler().ScrollEnd();
+        host_impl->GetInputHandler().ScrollEnd(/*should_snap=*/false,
+                                               std::nullopt);
         // make sure redraw happen
         host_impl->active_tree()->set_needs_update_draw_properties();
         host_impl->SetNeedsRedraw(/*animation_only=*/false,
@@ -3725,8 +3639,7 @@ class CommitWithoutSynchronizingScrollOffsets : public LayerTreeHostScrollTest {
         ASSERT_TRUE(layer_tree_host()->IsDeferringCommits());
         EXPECT_POINTF_EQ(gfx::PointF(0, 0), CurrentScrollOffset(scroll_layer));
         layer_tree_host()->SetNeedsCommit();
-        layer_tree_host()->StopDeferringCommits(
-            PaintHoldingCommitTrigger::kTimeoutFCP);
+        layer_tree_host()->StopDeferringCommits();
         break;
       case 2:
         EXPECT_POINTF_EQ(gfx::PointF(10, 10),
@@ -3890,7 +3803,7 @@ class LayerTreeHostScrollTestOverscroll : public LayerTreeHostScrollTest {
     EXPECT_EQ(result.unused_scroll_delta, state_.expected_unused_scroll_delta);
     EXPECT_EQ(result.did_overscroll_root, state_.expected_did_overscroll_root);
 
-    input_handler.ScrollEnd();
+    input_handler.ScrollEnd(/*should_snap=*/false, std::nullopt);
     EndTest();
   }
 

@@ -5,8 +5,11 @@
 #ifndef CHROME_BROWSER_UI_EXTENSIONS_EXTENSION_ACTION_VIEW_MODEL_H_
 #define CHROME_BROWSER_UI_EXTENSIONS_EXTENSION_ACTION_VIEW_MODEL_H_
 
+#include <memory>
+
 #include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "chrome/browser/extensions/commands/command_service.h"
 #include "chrome/browser/extensions/extension_context_menu_model.h"
@@ -14,9 +17,7 @@
 #include "chrome/browser/ui/toolbar/toolbar_action_hover_card_types.h"
 #include "chrome/browser/ui/toolbar/toolbar_action_view_model.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
-#include "content/public/browser/web_contents_observer.h"
 #include "extensions/browser/extension_action_icon_factory.h"
-#include "extensions/browser/extension_host.h"
 #include "extensions/browser/extension_host_observer.h"
 #include "extensions/browser/permissions/site_permissions_helper.h"
 #include "extensions/buildflags/buildflags.h"
@@ -81,12 +82,15 @@ class ExtensionActionViewModel
   std::u16string GetTooltip(content::WebContents* web_contents) const override;
   ToolbarActionViewModel::HoverCardState GetHoverCardState(
       content::WebContents* web_contents) const override;
+  ToolbarActionViewModel::HoverCardUiState GetHoverCardUiState(
+      const ToolbarActionViewModel::HoverCardState& state,
+      content::WebContents* web_contents) const override;
   extensions::SitePermissionsHelper::SiteInteraction GetSiteInteraction(
       content::WebContents* web_contents) const override;
   bool IsEnabled(content::WebContents* web_contents) const override;
   bool IsShowingPopup() const override;
   void HidePopup() override;
-  gfx::NativeView GetPopupNativeView() override;
+  gfx::NativeView GetPopupNativeViewForTesting() override;
   ui::MenuModel* GetContextMenu(
       extensions::ExtensionContextMenuModel::ContextMenuSource
           context_menu_source) override;
@@ -94,6 +98,8 @@ class ExtensionActionViewModel
   void TriggerPopupForAPI(ShowPopupCallback callback) override;
   void RegisterCommand() override;
   void UnregisterCommand() override;
+  bool CanHandleAccelerators() const override;
+  bool TryHandleAcceleratorPress() override;
 
   // extensions::CommandService::Observer:
   void OnExtensionCommandAdded(const std::string& extension_id,
@@ -104,6 +110,7 @@ class ExtensionActionViewModel
 
   // ExtensionContextMenuModel::PopupDelegate:
   void InspectPopup() override;
+  content::WebContents* GetCurrentWebContents() const override;
 
   // Returns the extension associated with this model.
   const extensions::Extension* GetExtension() const;
@@ -111,13 +118,6 @@ class ExtensionActionViewModel
   // Populates |command| with the command associated with |extension|, if one
   // exists. Returns true if |command| was populated.
   bool GetExtensionCommand(extensions::Command* command) const;
-
-  // Returns true if this controller can handle accelerators (i.e., keyboard
-  // commands) on the currently-active WebContents.
-  // This must only be called if the extension has an associated command.
-  // TODO(devlin): Move accelerator logic out of the platform delegate and into
-  // this class.
-  bool CanHandleAccelerators() const;
 
   ExtensionActionDelegate* delegate() { return delegate_.get(); }
 
@@ -132,9 +132,6 @@ class ExtensionActionViewModel
                            extensions::ExtensionAction* extension_action,
                            extensions::ExtensionRegistry* extension_registry,
                            std::unique_ptr<ExtensionActionDelegate> delegate);
-
-  // Returns the current web contents.
-  content::WebContents* GetCurrentWebContents() const;
 
   // Notifies observers that icon has been updated.
   void NotifyIconObservers();
@@ -156,6 +153,9 @@ class ExtensionActionViewModel
   void TriggerPopup(PopupShowAction show_action,
                     bool by_user,
                     ShowPopupCallback callback);
+
+  // Closes the extensions menu via the `delegate_`.
+  void CloseMenuTask();
 
   // Returns the image source for the icon.
   std::unique_ptr<IconWithBadgeImageSource> GetIconImageSource(
@@ -200,6 +200,8 @@ class ExtensionActionViewModel
   base::ScopedObservation<extensions::CommandService,
                           extensions::CommandService::Observer>
       command_service_observation_{this};
+
+  base::WeakPtrFactory<ExtensionActionViewModel> weak_ptr_factory_{this};
 };
 
 #endif  // CHROME_BROWSER_UI_EXTENSIONS_EXTENSION_ACTION_VIEW_MODEL_H_

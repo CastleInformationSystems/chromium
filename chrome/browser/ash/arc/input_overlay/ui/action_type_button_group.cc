@@ -6,6 +6,7 @@
 
 #include <utility>
 
+#include "ash/resources/vector_icons/vector_icons.h"
 #include "base/notreached.h"
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/ash/arc/input_overlay/actions/action.h"
@@ -15,6 +16,7 @@
 #include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/view_utils.h"
@@ -42,7 +44,7 @@ ActionTypeButtonGroup::~ActionTypeButtonGroup() = default;
 
 bool ActionTypeButtonGroup::HandleArrowKeyPressed(ActionTypeButton* button,
                                                   const ui::KeyEvent& event) {
-  DCHECK(event.type() == ui::EventType::kKeyPressed);
+  CHECK(event.type() == ui::EventType::kKeyPressed, base::NotFatalUntil::M160);
 
   const size_t selected_index = std::distance(
       buttons_.begin(), std::find(buttons_.begin(), buttons_.end(), button));
@@ -80,13 +82,13 @@ void ActionTypeButtonGroup::Init() {
                           base::Unretained(this)),
       l10n_util::GetStringUTF16(
           IDS_INPUT_OVERLAY_BUTTON_TYPE_SINGLE_BUTTON_LABEL),
-      kGameControlsSingleButtonIcon);
+      ash::kGameControlsSingleButtonIcon);
   auto* move_button = AddActionTypeButton(
       base::BindRepeating(&ActionTypeButtonGroup::OnActionMoveButtonPressed,
                           base::Unretained(this)),
       l10n_util::GetStringUTF16(
           IDS_INPUT_OVERLAY_BUTTON_TYPE_JOYSTICK_BUTTON_LABEL),
-      kGameControlsDpadKeyboardIcon);
+      ash::kGameControlsDpadKeyboardIcon);
 
   selected_action_type_ = action_->GetType();
   switch (selected_action_type_) {
@@ -111,7 +113,8 @@ ActionTypeButton* ActionTypeButtonGroup::AddActionTypeButton(
     const gfx::VectorIcon& icon) {
   auto* button = AddChildView(
       std::make_unique<ActionTypeButton>(std::move(callback), label, icon));
-  button->set_delegate(this);
+  button->set_button_selected_callback(base::BindRepeating(
+      &ActionTypeButtonGroup::OnButtonSelected, base::Unretained(this)));
   buttons_.push_back(button);
   return button;
 }
@@ -119,7 +122,9 @@ ActionTypeButton* ActionTypeButtonGroup::AddActionTypeButton(
 ActionTypeButton* ActionTypeButtonGroup::AddButton(
     ActionTypeButton::PressedCallback callback,
     const std::u16string& label) {
-  return AddActionTypeButton(std::move(callback), label, kGlobeIcon);
+  return AddActionTypeButton(
+      std::move(callback), label,
+      features::IsRoundedIconsEnabled() ? kGlobeIcon : kGlobeOldIcon);
 }
 
 void ActionTypeButtonGroup::OnButtonSelected(ash::OptionButtonBase* button) {
@@ -140,10 +145,6 @@ void ActionTypeButtonGroup::OnButtonSelected(ash::OptionButtonBase* button) {
       action_type_button->RefreshColors();
     }
   }
-}
-
-void ActionTypeButtonGroup::OnButtonClicked(ash::OptionButtonBase* button) {
-  button->SetSelected(true);
 }
 
 void ActionTypeButtonGroup::OnActionTapButtonPressed() {

@@ -12,12 +12,14 @@ import androidx.annotation.VisibleForTesting;
 
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniType;
 
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
+import java.util.List;
 
 /** The wrap class of native autofill::FormFieldDataAndroid. */
 @JNINamespace("autofill")
@@ -45,13 +47,11 @@ public class FormFieldData {
     public final String mPlaceholder;
     public final String mType;
     public final String mId;
-    public final String[] mOptionValues;
-    public final String[] mOptionContents;
+    public final List<SelectOption> mOptions;
     public final @ControlType int mControlType;
     public final int mMaxLength;
     public final String mHeuristicType;
-    public final String[] mDatalistValues;
-    public final String[] mDatalistLabels;
+    public final List<SelectOption> mDatalistOptions;
     public final String mOrigin;
 
     // The bounds in the viewport's coordinates
@@ -59,7 +59,6 @@ public class FormFieldData {
     // The bounds in the container view's coordinates.
     private @Nullable RectF mBoundsInContainerViewCoordinates;
 
-    private boolean mIsChecked;
     private String mValue;
     private boolean mFocusable;
     private final boolean mVisible;
@@ -84,10 +83,7 @@ public class FormFieldData {
             String placeholder,
             String type,
             String id,
-            String[] optionValues,
-            String[] optionContents,
-            boolean isCheckField,
-            boolean isChecked,
+            List<SelectOption> options,
             int maxLength,
             String heuristicType,
             String serverType,
@@ -97,8 +93,7 @@ public class FormFieldData {
             float top,
             float right,
             float bottom,
-            String[] datalistValues,
-            String[] datalistLabels,
+            List<SelectOption> datalistOptions,
             boolean focusable,
             boolean visible,
             boolean isAutofilled,
@@ -111,18 +106,13 @@ public class FormFieldData {
         mPlaceholder = placeholder;
         mType = type;
         mId = id;
-        mOptionValues = optionValues;
-        mOptionContents = optionContents;
-        mIsChecked = isChecked;
-        mDatalistLabels = datalistLabels;
-        mDatalistValues = datalistValues;
+        mOptions = options;
+        mDatalistOptions = datalistOptions;
         mOrigin = origin;
-        if (mOptionValues != null && mOptionValues.length != 0) {
+        if (!mOptions.isEmpty()) {
             mControlType = ControlType.LIST;
-        } else if (mDatalistValues != null && mDatalistValues.length != 0) {
+        } else if (!mDatalistOptions.isEmpty()) {
             mControlType = ControlType.DATALIST;
-        } else if (isCheckField) {
-            mControlType = ControlType.TOGGLE;
         } else {
             mControlType = ControlType.TEXT;
         }
@@ -168,11 +158,6 @@ public class FormFieldData {
 
     public void setAutofillValue(String value) {
         mValue = value;
-        updateAutofillState(true);
-    }
-
-    public void setChecked(boolean checked) {
-        mIsChecked = checked;
         updateAutofillState(true);
     }
 
@@ -227,11 +212,6 @@ public class FormFieldData {
         return "NO_SERVER_DATA";
     }
 
-    @CalledByNative
-    public boolean isChecked() {
-        return mIsChecked;
-    }
-
     public boolean hasPreviouslyAutofilled() {
         return mPreviouslyAutofilled;
     }
@@ -265,10 +245,7 @@ public class FormFieldData {
             String placeholder,
             String type,
             String id,
-            String[] optionValues,
-            String[] optionContents,
-            boolean isCheckField,
-            boolean isChecked,
+            @JniType("std::vector<autofill::SelectOption>") List<SelectOption> options,
             int maxLength,
             String heuristicType,
             String serverType,
@@ -278,8 +255,7 @@ public class FormFieldData {
             float top,
             float right,
             float bottom,
-            String[] datalistValues,
-            String[] datalistLabels,
+            @JniType("std::vector<autofill::SelectOption>") List<SelectOption> datalistOptions,
             boolean focusable,
             boolean visible,
             boolean isAutofilled,
@@ -293,10 +269,7 @@ public class FormFieldData {
                 placeholder,
                 type,
                 id,
-                optionValues,
-                optionContents,
-                isCheckField,
-                isChecked,
+                options,
                 maxLength,
                 heuristicType,
                 serverType,
@@ -306,8 +279,7 @@ public class FormFieldData {
                 top,
                 right,
                 bottom,
-                datalistValues,
-                datalistLabels,
+                datalistOptions,
                 focusable,
                 visible,
                 isAutofilled,

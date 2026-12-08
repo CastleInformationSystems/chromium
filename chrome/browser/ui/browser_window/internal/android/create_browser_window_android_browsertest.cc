@@ -6,6 +6,7 @@
 
 #include <utility>
 
+#include "base/android/jni_android.h"
 #include "base/base_switches.h"
 #include "base/command_line.h"
 #include "base/test/scoped_feature_list.h"
@@ -20,11 +21,33 @@
 #include "components/feed/feed_feature_list.h"
 #include "components/policy/core/common/policy_pref_names.h"
 #include "components/prefs/pref_service.h"
+#include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "content/public/test/browser_test.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
 
+// Must come after all headers that specialize FromJniType() / ToJniType().
+#include "chrome/test/test_support_jni_headers/PopupCreatorImpl_jni.h"
+
 namespace {
+class NavigationStartedObserver : public content::WebContentsObserver {
+ public:
+  explicit NavigationStartedObserver(content::WebContents* web_contents)
+      : content::WebContentsObserver(web_contents) {}
+
+  void DidStartNavigation(
+      content::NavigationHandle* navigation_handle) override {
+    navigation_started_ = true;
+  }
+
+  bool navigation_started() const { return navigation_started_; }
+
+ private:
+  bool navigation_started_ = false;
+};
+
 BrowserWindowInterface* CreateBrowserWindowSync(
     BrowserWindowInterface::Type type,
     Profile* profile,
@@ -280,4 +303,130 @@ IN_PROC_BROWSER_TEST_F(
 
   // 3. Verify the newly created window is the last active window.
   EXPECT_EQ(new_browser_window, last_active_browser_window);
+}
+
+IN_PROC_BROWSER_TEST_F(
+    CreateBrowserWindowAndroidBrowserTest,
+    CreateBrowserWindowAsync_WithWebContents_TabHasWebContents) {
+  auto type = BrowserWindowInterface::Type::TYPE_NORMAL;
+  Profile* profile = GetProfile();
+
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContents::Create(content::WebContents::CreateParams(profile));
+  content::WebContents* expected_web_contents = web_contents.get();
+
+  BrowserWindowCreateParams create_params(type, *profile, false);
+  create_params.web_contents = std::move(web_contents);
+
+  base::test::TestFuture<BrowserWindowInterface*> future;
+  CreateBrowserWindow(std::move(create_params), future.GetCallback());
+  BrowserWindowInterface* new_browser_window = future.Get();
+
+  EXPECT_EQ(create_params.web_contents, nullptr);
+  AssertBrowserWindow(new_browser_window, type, profile,
+                      /*expect_fully_initialized=*/true);
+
+  auto* tab_list_interface = TabListInterface::From(new_browser_window);
+  ASSERT_NE(tab_list_interface, nullptr);
+  auto* tab = tab_list_interface->GetActiveTab();
+  EXPECT_EQ(tab_list_interface->GetTabCount(), 1);
+  ASSERT_NE(tab, nullptr);
+  EXPECT_EQ(tab->GetContents(), expected_web_contents);
+}
+
+IN_PROC_BROWSER_TEST_F(
+    CreateBrowserWindowAndroidBrowserTest,
+    CreateBrowserWindowAsync_PopupWithWebContents_TabHasWebContents) {
+  auto type = BrowserWindowInterface::Type::TYPE_POPUP;
+  Profile* profile = GetProfile();
+
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContents::Create(content::WebContents::CreateParams(profile));
+  content::WebContents* expected_web_contents = web_contents.get();
+
+  NavigationStartedObserver observer(expected_web_contents);
+
+  BrowserWindowCreateParams create_params(type, *profile, false);
+  create_params.web_contents = std::move(web_contents);
+
+  base::test::TestFuture<BrowserWindowInterface*> future;
+  CreateBrowserWindow(std::move(create_params), future.GetCallback());
+  BrowserWindowInterface* new_browser_window = future.Get();
+
+  EXPECT_EQ(create_params.web_contents, nullptr);
+  AssertBrowserWindow(new_browser_window, type, profile,
+                      /*expect_fully_initialized=*/true);
+
+  auto* tab_list_interface = TabListInterface::From(new_browser_window);
+  ASSERT_NE(tab_list_interface, nullptr);
+  auto* tab = tab_list_interface->GetActiveTab();
+  ASSERT_NE(tab, nullptr);
+  EXPECT_EQ(tab->GetContents(), expected_web_contents);
+  EXPECT_FALSE(observer.navigation_started());
+}
+
+IN_PROC_BROWSER_TEST_F(
+    CreateBrowserWindowAndroidBrowserTest,
+    CreateBrowserWindowAsync_WithWebContents_UnsupportedWindowType_ReturnsNull) {
+  auto type =
+      BrowserWindowInterface::Type::TYPE_APP;  // not supported on Android
+  Profile* profile = GetProfile();
+
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContents::Create(content::WebContents::CreateParams(profile));
+
+  BrowserWindowCreateParams create_params(type, *profile, false);
+  create_params.web_contents = std::move(web_contents);
+
+  base::test::TestFuture<BrowserWindowInterface*> future;
+  CreateBrowserWindow(std::move(create_params), future.GetCallback());
+  BrowserWindowInterface* new_browser_window = future.Get();
+
+  EXPECT_EQ(new_browser_window, nullptr);
+  EXPECT_EQ(create_params.web_contents, nullptr);
+}
+
+IN_PROC_BROWSER_TEST_F(
+    CreateBrowserWindowAndroidBrowserTest,
+    CreateBrowserWindowAsync_PopupWithWebContents_CreationFails_DoesNotDoubleFree) {
+  JNIEnv* env = base::android::AttachCurrentThread();
+  Java_PopupCreatorImpl_setTryStartActivityResultForTesting(env, false);
+
+  auto type = BrowserWindowInterface::Type::TYPE_POPUP;
+  Profile* profile = GetProfile();
+
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContents::Create(content::WebContents::CreateParams(profile));
+
+  BrowserWindowCreateParams create_params(type, *profile, false);
+  create_params.web_contents = std::move(web_contents);
+
+  base::test::TestFuture<BrowserWindowInterface*> future;
+  CreateBrowserWindow(std::move(create_params), future.GetCallback());
+  BrowserWindowInterface* new_browser_window = future.Get();
+
+  EXPECT_EQ(new_browser_window, nullptr);
+  EXPECT_EQ(create_params.web_contents, nullptr);
+}
+
+IN_PROC_BROWSER_TEST_F(
+    CreateBrowserWindowAndroidBrowserTest,
+    CreateBrowserWindowSync_PopupWithWebContents_CreationFails_DoesNotDoubleFree) {
+  JNIEnv* env = base::android::AttachCurrentThread();
+  Java_PopupCreatorImpl_setTryStartActivityResultForTesting(env, false);
+
+  auto type = BrowserWindowInterface::Type::TYPE_POPUP;
+  Profile* profile = GetProfile();
+
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContents::Create(content::WebContents::CreateParams(profile));
+
+  BrowserWindowCreateParams create_params(type, *profile, false);
+  create_params.web_contents = std::move(web_contents);
+
+  BrowserWindowInterface* new_browser_window =
+      CreateBrowserWindow(std::move(create_params));
+
+  EXPECT_EQ(new_browser_window, nullptr);
+  EXPECT_EQ(create_params.web_contents, nullptr);
 }

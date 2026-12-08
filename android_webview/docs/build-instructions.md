@@ -16,7 +16,7 @@ instructions][1] to get a checkout including closed-source code, which is
 necessary if:
 
 * You work on features depending on this closed-source code
-* You want to use the "downstream" targets (ex. `trichrome_webview_google_apk`),
+* You want to use the "downstream" targets (ex. `system_webview_google_apk`),
   **or**
 * You need to install on a preview Android release
 
@@ -63,41 +63,11 @@ instructions](/docs/android_build_instructions.md#Figuring-out-target_cpu).
 
 ## Building WebView
 
-[Similarly to
-Chrome](/docs/android_build_instructions.md#Multiple-Chrome-APK-Targets),
-WebView can be compiled with a variety of build targets.
-
-_TODO(crbug.com/41454956): document the differences between each target._
-
-First, you should figure out your device's integer API level, which determines
-which build targets will be compatible with the version of the OS on your
-device:
+You can build WebView with:
 
 ```shell
-adb shell getprop ro.build.version.sdk
+autoninja -C out/Default system_webview_apk
 ```
-
-*** promo
-**Tip:** you can convert the API level integer to the release's dessert
-codename with [this
-table](https://developer.android.com/guide/topics/manifest/uses-sdk-element.html#ApiLevels).
-This developer guide uses API integers and release letters interchangeably.
-***
-
-Then you can build one of the following targets:
-
-```shell
-autoninja -C out/Default trichrome_webview_apk
-```
-
-<!--
-  TODO(crbug.com/41454956): merge this and the other "Tip" when we
-  document the Trichrome target in detail.
--->
-*** promo
-**Tip:** building `trichrome_webview_apk` will automatically build its
-dependencies (i.e., `trichrome_library_apk`).
-***
 
 ### Changing package name
 
@@ -113,22 +83,14 @@ target, you may need to change the package name to match one of the following:
 | >= Q                 | AOSP    | `com.android.webview` **(default, preinstalled)** |
 | >= Q                 | Has GMS | `com.google.android.webview` **(default, preinstalled)**<br>`com.google.android.webview.beta`<br>`com.google.android.webview.dev`<br>`com.google.android.webview.canary`<br>`com.google.android.webview.debug` **(only userdebug/eng)**<br>`com.android.webview` **(only userdebug/eng)** |
 
-`trichrome_webview_apk` uses `com.android.webview` as the package name by
+`system_webview_apk` uses `com.android.webview` as the package name by
 default. If your device allows this package name, continue to the [next
 section](#removing-preinstalled-webview). Otherwise, you can change the package
-name for either target by setting the `system_webview_package_name` GN arg (ex.
+name by setting the `system_webview_package_name` GN arg (ex.
 `system_webview_package_name = "com.google.android.webview"`).
 
 See [internal instructions][1] for the Google-internal build targets
-(`trichrome_webview_google_apk`).
-
-*** note
-**Note:** TV/car devices have a bug where the release key signed WebView is
-preinstalled on all Android images, even those signed with dev-keys. Because
-humans cannot access release keys (`use_signing_keys = true` provides "developer
-test keys," not release keys), you must remove the preinstalled WebView (see
-below).
-***
+(`system_webview_google_apk`).
 
 ### Removing preinstalled WebView
 
@@ -161,21 +123,11 @@ You can install a locally compiled APK like so:
 
 ```shell
 # Install the APK
-out/Default/bin/trichrome_webview_apk install
+out/Default/bin/system_webview_apk install
 
 # Tell Android platform to load a WebView implementation from this APK
-out/Default/bin/trichrome_webview_apk set-webview-provider
+out/Default/bin/system_webview_apk set-webview-provider
 ```
-
-<!--
-  TODO(crbug.com/41454956): merge this and the other "Tip" when we
-  document the Trichrome target in detail.
--->
-*** promo
-**Tip:** `out/Default/bin/trichrome_webview_apk install` will handle installing
-all its dependencies (i.e., `trichrome_library_apk`), so you can interact with
-this target the same as you would interact with any other WebView build target.
-***
 
 ## Start running an app
 
@@ -186,9 +138,6 @@ start.
 
 Please see the [Troubleshooting](quick-start.md#troubleshooting) section in the
 quick start.
-
-_TODO(ntfschr): document cases here which could arise generally, but wouldn't
-for the quick start._
 
 [1]: http://go/clank-webview/build_instructions.md
 [2]: https://groups.google.com/a/chromium.org/forum/#!forum/android-webview-dev

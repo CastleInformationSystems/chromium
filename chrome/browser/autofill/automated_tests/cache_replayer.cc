@@ -130,7 +130,7 @@ ErrorOr<std::string> GetQueryParameter(const GURL& url) {
   }
   size_t slash = value.find('/', strlen(kApiServerQueryPath));
   if (slash != std::string::npos) {
-    return base::ok(value.substr(slash + 1));
+    return base::ok(std::move(value).substr(slash + 1));
   } else {
     return base::unexpected(
         "could not get any value from query path in Query GET URL: " +
@@ -140,12 +140,14 @@ ErrorOr<std::string> GetQueryParameter(const GURL& url) {
 
 // Returns whether the |url| points to a GET or POST query, or neither.
 RequestType GetRequestTypeFromURL(const GURL& url) {
+  std::string url_path = url.GetPath();
   if (url.GetHost() != kApiServerDomain ||
-      url.GetPath().find(kApiServerQueryPath) != 0) {
+      url_path.find(kApiServerQueryPath) != 0) {
     return RequestType::kNone;
   }
 
-  std::string path = url.GetPath().substr(strlen(kApiServerQueryPath));
+  std::string_view path =
+      std::string_view(url_path).substr(strlen(kApiServerQueryPath));
   return path == ":get" || path == ":get/" ? RequestType::kQueryProtoPOST
                                            : RequestType::kQueryProtoGET;
 }
@@ -176,7 +178,8 @@ std::string GetStringFromDataElements(
     const std::vector<network::DataElement>* data_elements) {
   std::string result;
   for (const network::DataElement& element : *data_elements) {
-    DCHECK_EQ(element.type(), network::DataElement::Tag::kBytes);
+    CHECK_EQ(element.type(), network::DataElement::Tag::kBytes,
+             base::NotFatalUntil::M161);
     // Provide the length of the bytes explicitly, not to rely on the null
     // termination.
     const auto piece = element.As<network::DataElementBytes>().AsStringPiece();
@@ -254,7 +257,7 @@ ErrorOr<AutofillPageQueryRequest> GetAutofillQueryFromRequestNode(
     return base::unexpected(
         "Unable to retrieve serialized request from WPR request_node");
   }
-  std::string http_text = SplitHTTP(decoded_request_text).second;
+  std::string http_text = std::move(SplitHTTP(decoded_request_text).second);
   return PeelAutofillPageResourceQueryRequestWrapper(http_text).and_then(
       ParseProtoContents<AutofillPageQueryRequest>);
 }
@@ -278,7 +281,7 @@ ErrorOr<AutofillQueryResponse> GetAutofillResponseFromRequestNode(
   }
 
   // Eventual response needs header information, so lift that as well.
-  *response_header_text = http_pair.first;
+  *response_header_text = std::move(http_pair.first);
 
   // The Api Environment expects the response to be base64 encoded.
   std::string tmp;
@@ -388,7 +391,7 @@ ServerCacheReplayer::Status PopulateCacheFromQueryNode(
         if (RetrieveValueFromRequestNode(request.GetDict(),
                                          "SerializedResponse",
                                          &compressed_response_text)) {
-          (*cache_to_fill)[key] = compressed_response_text;
+          (*cache_to_fill)[key] = std::move(compressed_response_text);
           VLOG(2) << "Cached response content for key: " << key;
           continue;
         }
@@ -596,22 +599,22 @@ AutofillServerBehaviorType ParseAutofillServerBehaviorType() {
 
 // Gives a pair that contains the HTTP text split in 2, where the first
 // element is the HTTP head and the second element is the HTTP body.
-std::pair<std::string, std::string> SplitHTTP(const std::string& http_text) {
+std::pair<std::string, std::string> SplitHTTP(std::string_view http_text) {
   const size_t split_index = http_text.find(kHTTPBodySep);
   if (split_index != std::string::npos) {
-    const size_t sep_length = std::string(kHTTPBodySep).size();
-    std::string head = http_text.substr(0, split_index);
-    std::string body =
+    const size_t sep_length = std::string_view(kHTTPBodySep).size();
+    std::string_view head = http_text.substr(0, split_index);
+    std::string_view body =
         http_text.substr(split_index + sep_length, std::string::npos);
-    return std::make_pair(std::move(head), std::move(body));
+    return std::pair<std::string, std::string>(head, body);
   }
-  return std::make_pair("", "");
+  return {std::string(), std::string()};
 }
 
 // Streams in text format. For consistency, taken from anonymous namespace in
 // components/autofill/core/browser/crowdsourcing/autofill_crowdsourcing_manager.cc
 std::ostream& operator<<(std::ostream& out,
-                         const autofill::AutofillPageQueryRequest& query) {
+                         const AutofillPageQueryRequest& query) {
   for (const auto& form : query.forms()) {
     out << "\nForm signature: " << form.signature();
     for (const auto& field : form.fields()) {
@@ -624,7 +627,7 @@ std::ostream& operator<<(std::ostream& out,
 // Streams in text format. For consistency, taken from anonymous namespace in
 // components/autofill/core/browser/form_structure.cc
 std::ostream& operator<<(std::ostream& out,
-                         const autofill::AutofillQueryResponse& response) {
+                         const AutofillQueryResponse& response) {
   for (const auto& form : response.form_suggestions()) {
     out << "\nForm";
     for (const auto& field : form.field_suggestions()) {

@@ -108,6 +108,11 @@ class ExtensionBrowserTest : public PlatformBrowserTest,
   void TearDown() override;
   void TearDownOnMainThread() override;
 
+#if BUILDFLAG(IS_ANDROID)
+  // AndroidBrowserTest:
+  void PostRunTestOnMainThread() override;
+#endif
+
   // ExtensionRegistryObserver:
   void OnExtensionLoaded(content::BrowserContext* browser_context,
                          const Extension* extension) override;
@@ -241,13 +246,6 @@ class ExtensionBrowserTest : public PlatformBrowserTest,
   // Navigates `web_contents` to a `url` in and waits until the load stops.
   // Returns true on success.
   [[nodiscard]] bool NavigateToURL(content::WebContents* web_contents,
-                                   const GURL& url);
-
-  // Navigates the active tab in `browser_window` to a `url` in and waits until
-  // the load stops. Returns true on success.
-  // NOTE: Only supported on Win/Mac/Linux/ChromeOS. Intentionally fails on
-  // Android.
-  [[nodiscard]] bool NavigateToURL(BrowserWindowInterface* browser_window,
                                    const GURL& url);
 
   // Puts the current tab title in |title|. Returns true on success.
@@ -412,7 +410,8 @@ class ExtensionBrowserTest : public PlatformBrowserTest,
         const_cast<const ExtensionBrowserTest&>(*this).embedded_test_server());
   }
 
-  // Set to "chrome/test/data/extensions". Derived classes may override.
+  // Set to "chrome/test/data/extensions". Derived classes may override. For
+  // example, ExtensionApiTest uses "chrome/test/data/extensions/api_test".
   base::FilePath test_data_dir_;
 
   const ContextType context_type_;

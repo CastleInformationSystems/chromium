@@ -12,7 +12,6 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.Description;
 import org.junit.runner.RunWith;
-import org.robolectric.annotation.Config;
 
 import org.chromium.base.test.params.ParameterizedCommandLineFlags;
 import org.chromium.base.test.params.ParameterizedCommandLineFlags.Switches;
@@ -24,7 +23,6 @@ import org.chromium.testing.TestListInstrumentationRunListener;
  * Robolectric test to ensure static methods in TestListInstrumentationRunListener works properly.
  */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 @SuppressWarnings("UnusedMethod")
 public class TestListInstrumentationRunListenerTest {
 
@@ -86,6 +84,20 @@ public class TestListInstrumentationRunListenerTest {
         expected.remove("class");
         expected.remove("class_annotations");
         Assert.assertEquals(expected.toString(), mLastBundle.toString());
+    }
+
+    @Test
+    public void testIgnoredTestIsMarked() throws Throwable {
+        Description desc =
+                Description.createTestDescription(
+                        ParentClass.class,
+                        "testA",
+                        ParentClass.class.getMethod("testA").getAnnotations());
+        mListener.testIgnored(desc);
+        mListener.testFinished(desc);
+        Assert.assertEquals("true", mLastBundle.getString("ignored"));
+        mListener.testFinished(desc);
+        Assert.assertNull(mLastBundle.getString("ignored"));
     }
 
     @Test

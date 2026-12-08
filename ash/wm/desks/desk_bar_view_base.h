@@ -31,7 +31,8 @@ namespace ash {
 
 class DeskBarHoverObserver;
 class OverviewGrid;
-class WindowOcclusionCalculator;
+class DesksWindowOcclusionCalculator;
+class SystemDecoration;
 
 // Base class for desk bar views, including desk bar view within overview and
 // desk bar view for the desk button.
@@ -100,6 +101,7 @@ class ASH_EXPORT DeskBarViewBase : public views::View,
   }
 
   views::View* background_view() { return background_view_; }
+  SystemDecoration* decoration_for_testing() { return decoration_.get(); }
 
   DefaultDeskButton* default_desk_button() { return default_desk_button_; }
   const DefaultDeskButton* default_desk_button() const {
@@ -134,6 +136,8 @@ class ASH_EXPORT DeskBarViewBase : public views::View,
   }
 
   // views::View:
+  void AddedToWidget() override;
+  void RemovedFromWidget() override;
   void Layout(PassKey) override;
   bool OnMousePressed(const ui::MouseEvent& event) override;
   void OnGestureEvent(ui::GestureEvent* event) override;
@@ -313,11 +317,13 @@ class ASH_EXPORT DeskBarViewBase : public views::View,
   class ReorderDeskAnimation;
   class ScrollForActiveMiniView;
 
-  DeskBarViewBase(
-      aura::Window* root,
-      Type type,
-      base::WeakPtr<WindowOcclusionCalculator> window_occlusion_calculator);
+  DeskBarViewBase(aura::Window* root,
+                  Type type,
+                  base::WeakPtr<DesksWindowOcclusionCalculator>
+                      window_occlusion_calculator);
   ~DeskBarViewBase() override;
+
+  void MaybeSetupBackgroundView();
 
   // Return the X offset of the first mini_view on the left (if there's one),
   // or the X offset of this view's center point when there are no mini_views.
@@ -432,6 +438,9 @@ class ASH_EXPORT DeskBarViewBase : public views::View,
   // animation.
   raw_ptr<views::View> background_view_ = nullptr;
 
+  // System decoration for `background_view_` (nine-patch highlight border).
+  std::unique_ptr<SystemDecoration> decoration_;
+
   // Put the contents in a `ScrollView` to support scrollable desks. Due to
   // `ScrollView`'s added latency even when scrolling is a non-factor, this is
   // only initialized if `IsScrollingRequired()` is true. If that's not the
@@ -478,7 +487,8 @@ class ASH_EXPORT DeskBarViewBase : public views::View,
   // Test closure that runs after the UI has been updated asynchronously.
   base::OnceClosure on_update_ui_closure_for_testing_;
 
-  const base::WeakPtr<WindowOcclusionCalculator> window_occlusion_calculator_;
+  const base::WeakPtr<DesksWindowOcclusionCalculator>
+      window_occlusion_calculator_;
 
   const base::RepeatingClosure desk_icon_button_state_changed_cb_;
 

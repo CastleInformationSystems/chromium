@@ -339,40 +339,6 @@ aura::Window* GetWindowForDragToHomeOrOverview(
   return window && window->IsVisible() ? window : nullptr;
 }
 
-// Calculates the type of hotseat gesture which should be recorded in histogram.
-// Returns the null value if no gesture should be recorded.
-std::optional<InAppShelfGestures> CalculateHotseatGestureToRecord(
-    std::optional<ShelfWindowDragResult> window_drag_result,
-    bool transitioned_from_overview_to_home,
-    HotseatState old_state,
-    HotseatState current_state) {
-  if (window_drag_result.has_value() &&
-      (window_drag_result == ShelfWindowDragResult::kGoToOverviewMode ||
-       window_drag_result == ShelfWindowDragResult::kGoToSplitviewMode) &&
-      old_state == HotseatState::kHidden) {
-    return InAppShelfGestures::kSwipeUpToShow;
-  }
-
-  if (window_drag_result.has_value() &&
-      window_drag_result == ShelfWindowDragResult::kGoToHomeScreen) {
-    return InAppShelfGestures::kFlingUpToShowHomeScreen;
-  }
-
-  if (transitioned_from_overview_to_home)
-    return InAppShelfGestures::kFlingUpToShowHomeScreen;
-
-  if (old_state == current_state)
-    return std::nullopt;
-
-  if (current_state == HotseatState::kHidden)
-    return InAppShelfGestures::kSwipeDownToHide;
-
-  if (current_state == HotseatState::kExtended)
-    return InAppShelfGestures::kSwipeUpToShow;
-
-  return std::nullopt;
-}
-
 bool IsInImmersiveFullscreen() {
   WindowState* active_window = WindowState::ForActiveWindow();
   return active_window && active_window->IsInImmersiveFullscreen();
@@ -926,21 +892,6 @@ void ShelfLayoutManager::ProcessGestureEventOfInAppHotseat(
 
   base::AutoReset<bool> hide_hotseat(&should_hide_hotseat_, true);
 
-  // In overview mode, only the gesture tap event is able to make the hotseat
-  // exit the extended mode.
-  const bool in_overview =
-      Shell::Get()->overview_controller() &&
-      Shell::Get()->overview_controller()->InOverviewSession();
-  ui::EventType interesting_type =
-      in_overview ? ui::EventType::kGestureTap : ui::EventType::kGestureBegin;
-
-  // Record gesture metrics only for `interesting_type` to avoid over counting.
-  if (event->type() == interesting_type) {
-    UMA_HISTOGRAM_ENUMERATION(
-        kHotseatGestureHistogramName,
-        InAppShelfGestures::kHotseatHiddenDueToInteractionOutsideOfShelf);
-  }
-
   UpdateVisibilityState(/*force_layout=*/false);
 }
 
@@ -1411,6 +1362,16 @@ void ShelfLayoutManager::OnOverviewModeEndingAnimationComplete(bool canceled) {
 
 void ShelfLayoutManager::OnOverviewModeEnded() {
   UpdateVisibilityState(/*force_layout=*/false);
+  // Do not update the background in the cases where `UpdateVisibilityState()`
+  // bails out, as the shelf state used to compute it may be stale.
+  if (in_shutdown_ || !shelf_widget_->GetNativeWindow() ||
+      suspend_visibility_update_) {
+    return;
+  }
+  // `UpdateVisibilityState()` does not update the background if the shelf
+  // state did not change. Update it now so that the shelf background does not
+  // keep the overview style during the exit animation.
+  MaybeUpdateShelfBackground(AnimationChangeType::IMMEDIATE);
 }
 
 void ShelfLayoutManager::OnAppListVisibilityWillChange(bool shown,
@@ -1646,10 +1607,13 @@ void ShelfLayoutManager::SetState(ShelfVisibilityState visibility_state,
   //   tablet mode.
   // - Doing so would result in animating the opacity of the shelf while it is
   //   showing blur.
-  if (state.window_state == WorkspaceWindowState::kMaximized &&
-      ((state.visibility_state == SHELF_VISIBLE &&
-        old_state.visibility_state != SHELF_VISIBLE) ||
-       is_background_blur_enabled_)) {
+  // - Leaving overview. The shelf background is hidden in overview (except in
+  //   tablet split view), so there is nothing to animate from.
+  if (shelf_background_type_ == ShelfBackgroundType::kOverview ||
+      (state.window_state == WorkspaceWindowState::kMaximized &&
+       ((state.visibility_state == SHELF_VISIBLE &&
+         old_state.visibility_state != SHELF_VISIBLE) ||
+        is_background_blur_enabled_))) {
     change_type = AnimationChangeType::IMMEDIATE;
   } else {
     // Delay the animation when the shelf was hidden, and has just been made
@@ -1713,13 +1677,13 @@ void ShelfLayoutManager::SetState(ShelfVisibilityState visibility_state,
 HotseatState ShelfLayoutManager::CalculateHotseatState(
     ShelfVisibilityState visibility_state,
     ShelfAutoHideState auto_hide_state) const {
-  // Hide hotseat when in locked fullscreen mode to prevent users from exiting
+  // Hide hotseat when in trusted pinned mode to prevent users from exiting
   // this mode.
   auto* const screen_pinning_controller =
       Shell::Get()->screen_pinning_controller();
   if (screen_pinning_controller && screen_pinning_controller->IsPinned() &&
       (GetWindowPinType(screen_pinning_controller->pinned_window()) ==
-       chromeos::WindowPinType::kLockedFullscreen)) {
+       chromeos::WindowPinType::kTrustedPinned)) {
     return HotseatState::kHidden;
   }
 
@@ -2859,7 +2823,6 @@ void ShelfLayoutManager::CompleteDrag(const ui::LocatedEvent& event_in_screen) {
   // End the possible window drag before checking the shelf visibility.
   std::optional<ShelfWindowDragResult> window_drag_result =
       MaybeEndWindowDrag(event_in_screen);
-  HotseatState old_hotseat_state = hotseat_state();
 
   const bool transitioned_from_overview_to_home =
       MaybeEndDragFromOverviewToHome(event_in_screen);
@@ -2881,18 +2844,6 @@ void ShelfLayoutManager::CompleteDrag(const ui::LocatedEvent& event_in_screen) {
     CompleteDragWithChangedVisibility();
   else
     CancelDrag(window_drag_result);
-
-  // Hotseat gestures are only meaningful in tablet mode.
-  if (display::Screen::Get()->InTabletMode()) {
-    std::optional<InAppShelfGestures> gesture_to_record =
-        CalculateHotseatGestureToRecord(window_drag_result,
-                                        transitioned_from_overview_to_home,
-                                        old_hotseat_state, hotseat_state());
-    if (gesture_to_record.has_value()) {
-      UMA_HISTOGRAM_ENUMERATION(kHotseatGestureHistogramName,
-                                gesture_to_record.value());
-    }
-  }
 }
 
 void ShelfLayoutManager::CompleteShelfFling(

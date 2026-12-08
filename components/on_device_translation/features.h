@@ -33,9 +33,6 @@ extern const base::FeatureParam<base::TimeDelta>
 // created per browser context.
 extern const base::FeatureParam<size_t> kTranslationAPIMaxServiceCount;
 
-// Enables the translateStreaming API by splitting the input into sentences.
-BASE_DECLARE_FEATURE(kTranslateStreamingBySentence);
-
 // Enables automatic download of language packs for on-device translation.
 BASE_DECLARE_FEATURE(kAutoDownloadTranslateLanguagePacks);
 
@@ -44,6 +41,9 @@ BASE_DECLARE_FEATURE(kAutoDownloadTranslateLanguagePacks);
 // "en-es,en-fr".
 extern const base::FeatureParam<std::string>
     kAutoDownloadTranslateLanguagePacksLanguagePairs;
+
+// Enables loading and using V3 TranslateKit language packs.
+BASE_DECLARE_FEATURE(kTranslateKitV3Models);
 
 const char kTranslateKitBinaryPath[] = "translate-kit-binary-path";
 

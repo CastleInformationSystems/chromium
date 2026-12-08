@@ -14,7 +14,7 @@
 #include "chrome/browser/ui/interaction/browser_elements.h"
 #include "ui/base/identifier/typed_identifier.h"
 #include "ui/base/interaction/element_identifier.h"
-#include "ui/base/interaction/framework_specific_implementation.h"
+#include "ui/base/interaction/safe_castable.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/interaction/element_tracker_views.h"
 #include "ui/views/view.h"
@@ -23,11 +23,17 @@ DECLARE_TYPED_IDENTIFIER_VALUE(ui::ElementIdentifier,
                                views::WebView,
                                kActiveContentsWebViewRetrievalId);
 
+// Retrieves the vertical tab strip region view. May be null if the browser
+// has none.
+DECLARE_TYPED_IDENTIFIER_VALUE(ui::ElementIdentifier,
+                               views::View,
+                               kVerticalTabStripRegionRetrievalId);
+
 // Provides Views-specific extensions to `BrowserElements` so it can
 // provide a context, elements, and Views.
 class BrowserElementsViews : public BrowserElements {
  public:
-  DECLARE_FRAMEWORK_SPECIFIC_METADATA()
+  DECLARE_SAFE_CAST_TARGET()
 
   explicit BrowserElementsViews(BrowserWindowInterface& browser);
   ~BrowserElementsViews() override;
@@ -37,16 +43,22 @@ class BrowserElementsViews : public BrowserElements {
   // Desktop Chrome and Webium builds.
   static BrowserElementsViews* From(BrowserWindowInterface* browser);
 
+  // Retrieves the `BrowserElementsViews` associated with the window containing
+  // `view`, or null if none. This is somewhat less efficient than using
+  // `From(BrowserWindowInterface*)` and should only be used if the current
+  // browser is not known.
+  static BrowserElementsViews* From(views::View* view);
+
   // These provide convenience access to ElementTrackerViews without having to
   // specify context:
 
   using ViewList = views::ElementTrackerViews::ViewList;
-  views::View* GetView(ui::ElementIdentifier id);
-  ViewList GetAllViews(ui::ElementIdentifier id);
+  views::View* GetView(ui::ElementIdentifier id, bool require_visible = false);
+  ViewList GetAllViews(ui::ElementIdentifier id, bool require_visible = false);
 
   template <typename T>
     requires std::derived_from<T, views::View>
-  T* GetViewAs(ui::ElementIdentifier id);
+  T* GetViewAs(ui::ElementIdentifier id, bool require_visible = false);
 
   // Returns the widget of the primary window. Default implementation uses
   // context and `ElementTrackerViews`.
@@ -99,9 +111,10 @@ class BrowserElementsViews : public BrowserElements {
 
 template <typename T>
   requires std::derived_from<T, views::View>
-T* BrowserElementsViews::GetViewAs(ui::ElementIdentifier id) {
+T* BrowserElementsViews::GetViewAs(ui::ElementIdentifier id,
+                                   bool require_visible) {
   return views::ElementTrackerViews::GetInstance()->GetFirstMatchingViewAs<T>(
-      id, GetContext());
+      id, GetContext(), require_visible);
 }
 
 template <typename T>

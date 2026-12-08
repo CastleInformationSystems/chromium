@@ -7,6 +7,7 @@
 #include <string>
 #include <utility>
 
+#include "ash/constants/ash_login_pref_names.h"
 #include "base/check.h"
 #include "base/check_deref.h"
 #include "base/files/file_util.h"
@@ -21,11 +22,9 @@
 #include "chrome/browser/ash/login/wizard_controller.h"
 #include "chrome/browser/ash/policy/core/browser_policy_connector_ash.h"
 #include "chrome/browser/enterprise/util/managed_browser_utils.h"
-#include "chrome/browser/net/system_network_context_manager.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/webui/ash/login/terms_of_service_screen_handler.h"
-#include "chrome/common/pref_names.h"
 #include "chromeos/ash/components/install_attributes/install_attributes.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/storage_partition.h"
@@ -94,7 +93,7 @@ TermsOfServiceScreen::TermsOfServiceScreen(
       view_(std::move(view)),
       exit_callback_(exit_callback) {
   CHECK(shared_url_loader_factory_);
-  DCHECK(view_);
+  CHECK(view_, base::NotFatalUntil::M161);
 }
 
 TermsOfServiceScreen::~TermsOfServiceScreen() = default;
@@ -133,7 +132,7 @@ bool TermsOfServiceScreen::MaybeSkip(WizardContext& context) {
   // immediately.
   if (context.skip_post_login_screens_for_tests ||
       !ProfileManager::GetActiveUserProfile()->GetPrefs()->IsManagedPreference(
-          prefs::kTermsOfServiceURL)) {
+          ash::prefs::kTermsOfServiceURL)) {
     exit_callback_.Run(Result::NOT_APPLICABLE);
     return true;
   }
@@ -179,7 +178,7 @@ void TermsOfServiceScreen::StartDownload() {
   // If an URL from which the Terms of Service can be downloaded has not been
   // set, show an error message to the user.
   std::string terms_of_service_url =
-      prefs->GetString(prefs::kTermsOfServiceURL);
+      prefs->GetString(ash::prefs::kTermsOfServiceURL);
   if (terms_of_service_url.empty()) {
     if (view_)
       view_->OnLoadError();

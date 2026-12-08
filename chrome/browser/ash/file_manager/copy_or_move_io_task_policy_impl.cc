@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "ash/constants/ash_features.h"
 #include "base/check_op.h"
 #include "base/files/file.h"
 #include "base/files/file_path.h"
@@ -27,7 +28,6 @@
 #include "chrome/browser/ash/policy/dlp/files_policy_notification_manager_factory.h"
 #include "chrome/browser/enterprise/connectors/analysis/file_transfer_analysis_delegate.h"
 #include "chrome/browser/enterprise/connectors/common.h"
-#include "chrome/common/chrome_features.h"
 #include "content/public/browser/browser_thread.h"
 #include "google_apis/common/task_util.h"
 #include "storage/browser/file_system/copy_or_move_hook_delegate_composite.h"
@@ -134,7 +134,7 @@ void MaybeSendConnectorsBlockedFilesNotification(
   // Blocked files are only added if kFileTransferEnterpriseConnectorUI is
   // enabled.
   CHECK(base::FeatureList::IsEnabled(
-      features::kFileTransferEnterpriseConnectorUI));
+      ash::features::kFileTransferEnterpriseConnectorUI));
 
   auto* files_policy_manager =
       policy::FilesPolicyNotificationManagerFactory::GetForBrowserContext(
@@ -233,7 +233,7 @@ void CopyOrMoveIOTaskPolicyImpl::Complete(State state) {
   bool has_dlp_errors = !dlp_blocked_files_.empty();
   bool has_connector_errors = !connectors_blocked_files_.empty();
   if ((has_dlp_errors || has_connector_errors) &&
-      base::FeatureList::IsEnabled(features::kNewFilesPolicyUX)) {
+      base::FeatureList::IsEnabled(ash::features::kNewFilesPolicyUX)) {
     // TODO(b/293425493): Support combined error type (if both dlp and connector
     // errors exist).
     PolicyErrorType error_type = has_dlp_errors
@@ -284,7 +284,7 @@ void CopyOrMoveIOTaskPolicyImpl::VerifyTransfer() {
 
   if (auto* files_controller =
           policy::DlpFilesControllerAsh::GetForPrimaryProfile();
-      base::FeatureList::IsEnabled(features::kNewFilesPolicyUX) &&
+      base::FeatureList::IsEnabled(ash::features::kNewFilesPolicyUX) &&
       files_controller) {
     std::vector<storage::FileSystemURL> transferred_urls;
     for (const auto& entry : progress_->sources) {
@@ -329,7 +329,8 @@ CopyOrMoveIOTaskPolicyImpl::GetHookDelegate(size_t idx) {
     return defaultHook;
   }
 
-  DCHECK_LT(idx, file_transfer_analysis_delegates_.size());
+  CHECK_LT(idx, file_transfer_analysis_delegates_.size(),
+           base::NotFatalUntil::M161);
   if (!file_transfer_analysis_delegates_[idx]) {
     // If scanning is disabled, use the normal delegate.
     // Scanning can be disabled if some source_urls lie on a file system for
@@ -350,12 +351,12 @@ CopyOrMoveIOTaskPolicyImpl::GetHookDelegate(size_t idx) {
 }
 
 void CopyOrMoveIOTaskPolicyImpl::MaybeScanForDisallowedFiles(size_t idx) {
-  DCHECK_LE(idx, progress_->sources.size());
+  CHECK_LE(idx, progress_->sources.size(), base::NotFatalUntil::M161);
   if (idx == progress_->sources.size()) {
     ScanningCompleted();
     return;
   }
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 
   if (!settings_[idx].has_value()) {
     // Skip checking if connectors aren't enabled.
@@ -369,8 +370,8 @@ void CopyOrMoveIOTaskPolicyImpl::MaybeScanForDisallowedFiles(size_t idx) {
   // value to the js side to show the proper singular/plural scanning label.
   progress_callback_.Run(*progress_);
 
-  DCHECK_EQ(file_transfer_analysis_delegates_.size(),
-            progress_->sources.size());
+  CHECK_EQ(file_transfer_analysis_delegates_.size(), progress_->sources.size(),
+           base::NotFatalUntil::M161);
 
   file_transfer_analysis_delegates_[idx] =
       enterprise_connectors::FileTransferAnalysisDelegate::Create(
@@ -395,7 +396,7 @@ void CopyOrMoveIOTaskPolicyImpl::ScanningCompleted() {
 
 bool CopyOrMoveIOTaskPolicyImpl::MaybeShowConnectorsWarning() {
   bool connectors_new_ui_enabled = base::FeatureList::IsEnabled(
-      features::kFileTransferEnterpriseConnectorUI);
+      ash::features::kFileTransferEnterpriseConnectorUI);
   if (!connectors_new_ui_enabled) {
     return false;
   }
@@ -491,9 +492,9 @@ void CopyOrMoveIOTaskPolicyImpl::IsTransferAllowed(
     const storage::FileSystemURL& source_url,
     const storage::FileSystemURL& destination_url,
     IsTransferAllowedCallback callback) {
-  DCHECK(!report_only_scans_);
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  DCHECK(file_transfer_analysis_delegates_[idx]);
+  CHECK(!report_only_scans_, base::NotFatalUntil::M161);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
+  CHECK(file_transfer_analysis_delegates_[idx], base::NotFatalUntil::M161);
   auto result =
       file_transfer_analysis_delegates_[idx]->GetAnalysisResultAfterScan(
           source_url);
@@ -504,10 +505,10 @@ void CopyOrMoveIOTaskPolicyImpl::IsTransferAllowed(
     std::move(callback).Run(base::File::FILE_OK);
     return;
   }
-  DCHECK(result.IsUnknown() || result.IsBlocked());
+  CHECK(result.IsUnknown() || result.IsBlocked(), base::NotFatalUntil::M161);
 
   if (base::FeatureList::IsEnabled(
-          features::kFileTransferEnterpriseConnectorUI)) {
+          ash::features::kFileTransferEnterpriseConnectorUI)) {
     auto& paths = connectors_blocked_files_
         [policy::files_dialog_utils::GetEnterpriseConnectorsBlockReason(
             result)];

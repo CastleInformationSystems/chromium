@@ -4,9 +4,12 @@
 
 #include "services/network/shared_dictionary/shared_dictionary_manager_on_disk.h"
 
+#include "base/byte_size.h"
 #include "base/command_line.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory_coordinator/traits.h"
+#include "base/memory_coordinator/utils.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/notreached.h"
 #include "base/strings/string_util.h"
@@ -18,11 +21,13 @@
 #include "components/url_pattern/simple_url_pattern_matcher.h"
 #include "net/base/net_errors.h"
 #include "net/disk_cache/disk_cache.h"
+#include "net/shared_dictionary/shared_dictionary_isolation_key.h"
 #include "services/network/public/cpp/network_switches.h"
 #include "services/network/public/cpp/request_destination.h"
 #include "services/network/shared_dictionary/shared_dictionary_cache.h"
 #include "services/network/shared_dictionary/shared_dictionary_storage_on_disk.h"
 #include "services/network/shared_dictionary/shared_dictionary_storage_result.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 
 namespace network {
 namespace {
@@ -46,6 +51,13 @@ std::string ToCommaSeparatedString(
   }
   return base::JoinString(destinations, ",");
 }
+
+constexpr base::MemoryConsumerTraits kOnDiskTraits(
+    base::MemoryConsumerTraits::EstimatedMemoryUsage::kMedium,
+    base::MemoryConsumerTraits::ReleaseMemoryDataAccess::kReads,
+    base::MemoryConsumerTraits::InformationRetention::kLossless,
+    base::MemoryConsumerTraits::ExecutionType::kAsynchronous,
+    base::MemoryConsumerTraits::IsStateful::kYes);
 
 }  // namespace
 
@@ -315,8 +327,8 @@ class SharedDictionaryManagerOnDisk::MismatchingEntryDeletionTask
 
   raw_ptr<SharedDictionaryManagerOnDisk> manager_;
   base::OnceCallback<void(int)> callback_;
-  std::set<base::UnguessableToken> disk_cache_key_tokens_;
-  std::set<base::UnguessableToken> writing_disk_cache_key_tokens_;
+  absl::flat_hash_set<base::UnguessableToken> disk_cache_key_tokens_;
+  absl::flat_hash_set<base::UnguessableToken> writing_disk_cache_key_tokens_;
   std::unique_ptr<disk_cache::Backend::Iterator> disk_cache_iterator_;
   uint32_t invalid_disk_cache_entry_count_ = 0;
   uint32_t metadata_missing_dictionary_count_ = 0;
@@ -342,7 +354,7 @@ class SharedDictionaryManagerOnDisk::CacheEvictionTask
     : public SharedDictionaryManagerOnDisk::SerializedTask {
  public:
   CacheEvictionTask(raw_ptr<SharedDictionaryManagerOnDisk> manager,
-                    uint64_t cache_max_size,
+                    std::optional<base::ByteSize> cache_max_size,
                     uint64_t cache_max_count)
       : manager_(manager),
         cache_max_size_(cache_max_size),
@@ -354,8 +366,10 @@ class SharedDictionaryManagerOnDisk::CacheEvictionTask
 
   void Start() override {
     manager_->metadata_store().ProcessEviction(
-        cache_max_size_, cache_max_size_ * 0.9, cache_max_count_,
-        cache_max_count_ * 0.9,
+        cache_max_size_, cache_max_size_.transform([](base::ByteSize size) {
+          return size * 0.9;
+        }),
+        cache_max_count_, cache_max_count_ * 0.9,
         base::BindOnce(&CacheEvictionTask::OnProcessEvictionFinished,
                        weak_factory_.GetWeakPtr()));
   }
@@ -389,7 +403,7 @@ class SharedDictionaryManagerOnDisk::CacheEvictionTask
   }
 
   raw_ptr<SharedDictionaryManagerOnDisk> manager_;
-  const uint64_t cache_max_size_;
+  const std::optional<base::ByteSize> cache_max_size_;
   const uint64_t cache_max_count_;
   base::WeakPtrFactory<CacheEvictionTask> weak_factory_{this};
 };
@@ -474,14 +488,15 @@ class SharedDictionaryManagerOnDisk::ExpiredDictionaryDeletionTaskInfo
 SharedDictionaryManagerOnDisk::SharedDictionaryManagerOnDisk(
     const base::FilePath& database_path,
     const base::FilePath& cache_directory_path,
-    uint64_t cache_max_size,
+    std::optional<base::ByteSize> cache_max_size,
     uint64_t cache_max_count,
 #if BUILDFLAG(IS_ANDROID)
     disk_cache::ApplicationStatusListenerGetter app_status_listener_getter,
 #endif  // BUILDFLAG(IS_ANDROID)
     scoped_refptr<disk_cache::BackendFileOperationsFactory>
         file_operations_factory)
-    : cache_max_size_(cache_max_size),
+    : SharedDictionaryManager("SharedDictionaryManagerOnDisk", kOnDiskTraits),
+      cache_max_size_(cache_max_size),
       cache_max_count_(cache_max_count),
       metadata_store_(database_path,
                       /*client_task_runner=*/
@@ -500,10 +515,12 @@ SharedDictionaryManagerOnDisk::SharedDictionaryManagerOnDisk(
 #endif  // BUILDFLAG(IS_ANDROID)
                          std::move(file_operations_factory));
   MaybePostExpiredDictionaryDeletionTask();
-  if (cache_max_size_ != 0u) {
+  if (cache_max_size_.has_value()) {
+    // Convert to decimal MB to maintain historical metric continuity with
+    // existing dashboards (rather than binary MiB via base::ByteSize).
     base::UmaHistogramMemoryMB(
         "Net.SharedDictionaryManagerOnDisk.PolicySpecifiedCacheMaxSize",
-        cache_max_size_ / (1000 * 1000));
+        static_cast<int>(cache_max_size_->InBytes() / (1000 * 1000)));
     MaybePostCacheEvictionTask();
   }
 }
@@ -522,9 +539,15 @@ SharedDictionaryManagerOnDisk::CreateStorage(
       dictionary_cache_, previous_eviction_reason);
 }
 
-void SharedDictionaryManagerOnDisk::SetCacheMaxSize(uint64_t cache_max_size) {
-  base::UmaHistogramMemoryMB("Net.SharedDictionaryManagerOnDisk.CacheMaxSize2",
-                             cache_max_size / (1000 * 1000));
+void SharedDictionaryManagerOnDisk::SetCacheMaxSize(
+    std::optional<base::ByteSize> cache_max_size) {
+  if (cache_max_size.has_value()) {
+    // Convert to decimal MB to maintain historical metric continuity with
+    // existing dashboards (rather than binary MiB via base::ByteSize).
+    base::UmaHistogramMemoryMB(
+        "Net.SharedDictionaryManagerOnDisk.CacheMaxSize2",
+        static_cast<int>(cache_max_size->InBytes() / (1000 * 1000)));
+  }
   cache_max_size_ = cache_max_size;
   MaybePostExpiredDictionaryDeletionTask();
   MaybePostCacheEvictionTask();
@@ -538,7 +561,16 @@ void SharedDictionaryManagerOnDisk::GetUsageInfo(
              const std::vector<net::SharedDictionaryUsageInfo>&)> callback,
          net::SQLitePersistentSharedDictionaryStore::UsageInfoOrError result) {
         if (result.has_value()) {
-          std::move(callback).Run(std::move(result.value()));
+          const net::SharedDictionaryIsolationKey& pervasive_key =
+              net::SharedDictionaryIsolationKey::GetPervasiveIsolationKey();
+          std::vector<net::SharedDictionaryUsageInfo> filtered;
+          for (auto& info : result.value()) {
+            // Skip reporting on the shared pervasive dictionary partition
+            if (info.isolation_key != pervasive_key) {
+              filtered.push_back(std::move(info));
+            }
+          }
+          std::move(callback).Run(std::move(filtered));
         } else {
           std::move(callback).Run({});
         }
@@ -583,17 +615,21 @@ void SharedDictionaryManagerOnDisk::GetOriginsBetween(
           [](base::OnceCallback<void(const std::vector<url::Origin>&)> callback,
              net::SQLitePersistentSharedDictionaryStore::OriginListOrError
                  result) {
-            std::move(callback).Run(
-                result.value_or(std::vector<url::Origin>()));
+            std::vector<url::Origin> origins;
+            if (result.has_value()) {
+              const url::Origin& pervasive_origin =
+                  net::SharedDictionaryIsolationKey::GetPervasiveIsolationKey()
+                      .frame_origin();
+              for (auto& origin : result.value()) {
+                // Skip reporting on the shared pervasive dictionary partition
+                if (origin != pervasive_origin) {
+                  origins.push_back(std::move(origin));
+                }
+              }
+            }
+            std::move(callback).Run(std::move(origins));
           },
           std::move(callback)));
-}
-
-void SharedDictionaryManagerOnDisk::HandleMemoryPressure(
-    base::MemoryPressureLevel level) {
-  if (level != base::MEMORY_PRESSURE_LEVEL_NONE) {
-    dictionary_cache_->Clear();
-  }
 }
 
 scoped_refptr<SharedDictionaryWriter>
@@ -653,8 +689,8 @@ void SharedDictionaryManagerOnDisk::OnDictionaryWrittenInDiskCache(
       /*primary_key_in_database=*/std::nullopt);
   metadata_store_.RegisterDictionary(
       isolation_key, info,
-      /*max_size_per_site*/ cache_max_size_ / 2,
-      /*max_count_per_site*/ cache_max_count_ / 2,
+      /*max_size_per_site=*/cache_max_size_per_site(),
+      /*max_count_per_site=*/cache_max_count_per_site(),
       base::BindOnce(
           &SharedDictionaryManagerOnDisk::OnDictionaryWrittenInDatabase,
           weak_factory_.GetWeakPtr(), info, std::move(callback)));
@@ -677,6 +713,8 @@ void SharedDictionaryManagerOnDisk::OnDictionaryWrittenInDatabase(
 
   base::UmaHistogramEnumeration("Net.SharedDictionaryOnDisk.StorageResult",
                                 SharedDictionaryStorageResult::kSuccess);
+  // Historical note: `info.size()` is in bytes, but `UmaHistogramMemoryKB`
+  // expects KB (or `base::ByteSize`).
   base::UmaHistogramMemoryKB("Net.SharedDictionaryManagerOnDisk.DictionarySize",
                              info.size());
   base::UmaHistogramMemoryMB(
@@ -700,8 +738,9 @@ void SharedDictionaryManagerOnDisk::OnDictionaryWrittenInDatabase(
 
   MaybePostExpiredDictionaryDeletionTask();
 
-  if ((cache_max_size_ == 0 ||
-       result.value().total_dictionary_size() <= cache_max_size_) &&
+  if ((!cache_max_size_.has_value() ||
+       base::ByteSize(result.value().total_dictionary_size()) <=
+           *cache_max_size_) &&
       result.value().total_dictionary_count() <= cache_max_count_) {
     return;
   }
@@ -785,8 +824,11 @@ void SharedDictionaryManagerOnDisk::MaybeStartSerializedTask() {
 }
 
 void SharedDictionaryManagerOnDisk::OnDictionaryDeleted(
-    const std::set<base::UnguessableToken>& disk_cache_key_tokens,
+    const absl::flat_hash_set<base::UnguessableToken>& disk_cache_key_tokens,
     bool need_to_doom_disk_cache_entries) {
+  if (disk_cache_key_tokens.empty()) {
+    return;
+  }
   if (need_to_doom_disk_cache_entries) {
     for (const base::UnguessableToken& token : disk_cache_key_tokens) {
       disk_cache().DoomEntry(token.ToString(), base::DoNothing());
@@ -794,6 +836,10 @@ void SharedDictionaryManagerOnDisk::OnDictionaryDeleted(
   }
   for (auto& it : storages()) {
     reinterpret_cast<SharedDictionaryStorageOnDisk*>(it.second.get())
+        ->OnDictionaryDeleted(disk_cache_key_tokens);
+  }
+  if (pervasive_storage()) {
+    reinterpret_cast<SharedDictionaryStorageOnDisk*>(pervasive_storage())
         ->OnDictionaryDeleted(disk_cache_key_tokens);
   }
 }
@@ -839,6 +885,13 @@ void SharedDictionaryManagerOnDisk::MaybePostExpiredDictionaryDeletionTask() {
             }
           },
           weak_factory_.GetWeakPtr())));
+}
+
+void SharedDictionaryManagerOnDisk::OnReleaseMemory() {
+  SharedDictionaryManager::OnReleaseMemory();
+  if (memory_limit() <= base::kModerateMemoryPressureThreshold) {
+    dictionary_cache_->Clear();
+  }
 }
 
 }  // namespace network

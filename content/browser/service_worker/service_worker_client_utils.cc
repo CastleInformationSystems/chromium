@@ -18,9 +18,11 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
+#include "content/browser/connection_allowlist_utils.h"
 #include "content/browser/renderer_host/frame_tree_node.h"
 #include "content/browser/renderer_host/navigation_request.h"
 #include "content/browser/renderer_host/navigator.h"
+#include "content/browser/renderer_host/policy_container_host.h"
 #include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/browser/service_worker/service_worker_client.h"
 #include "content/browser/service_worker/service_worker_context_core.h"
@@ -43,9 +45,12 @@
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/page_visibility_state.h"
+#include "services/network/public/cpp/connection_allowlist.h"
+#include "services/network/public/cpp/features.h"
+#include "services/network/public/mojom/network_context.mojom.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/blink/public/mojom/loader/request_context_frame_type.mojom.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
@@ -109,8 +114,8 @@ class OpenURLObserver : public WebContentsObserver {
     // After running the callback, |this| will stop observing, thus
     // web_contents() should return nullptr and |RunCallback| should no longer
     // be called. Then, |this| will self destroy.
-    DCHECK(web_contents());
-    DCHECK(callback_);
+    CHECK(web_contents(), base::NotFatalUntil::M159);
+    CHECK(callback_, base::NotFatalUntil::M159);
 
     scoped_refptr<base::SequencedTaskRunner> task_runner =
         base::SequencedTaskRunner::GetCurrentDefault();
@@ -130,7 +135,7 @@ blink::mojom::ServiceWorkerClientInfoPtr GetWindowClientInfo(
     const GlobalRenderFrameHostId& rfh_id,
     base::TimeTicks create_time,
     const std::string& client_uuid) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   auto* render_frame_host = RenderFrameHostImpl::FromID(rfh_id);
   if (!render_frame_host)
     return nullptr;
@@ -164,7 +169,7 @@ blink::mojom::ServiceWorkerClientInfoPtr GetWindowClientInfo(
 
 // This is only called for main frame navigations in OpenWindow().
 void DidOpenURL(OpenURLCallback callback, WebContents* web_contents) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
   if (!web_contents) {
     std::move(callback).Run(GlobalRenderFrameHostId());
@@ -189,7 +194,14 @@ void AddWindowClient(
     const ServiceWorkerClient& service_worker_client,
     const base::WeakPtr<ServiceWorkerVersion>& controller,
     std::vector<blink::mojom::ServiceWorkerClientInfoPtr>* clients) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  // A client in a privileged WebContents (see //chrome's PrivilegedWebContents)
+  // that forbids service worker control is invisible to service workers: it
+  // cannot be controlled and is not enumerable via Clients.matchAll(), even
+  // with includeUncontrolled.
+  if (service_worker_client.disallows_service_worker_control()) {
+    return;
+  }
   if (!service_worker_client.IsContainerForWindowClient()) {
     return;
   }
@@ -209,7 +221,7 @@ void AddWindowClient(
   if (!info) {
     return;
   }
-  DCHECK(!info->client_uuid.empty());
+  CHECK(!info->client_uuid.empty(), base::NotFatalUntil::M159);
 
   auto* rfh =
       RenderFrameHostImpl::FromID(service_worker_client.GetRenderFrameHostId());
@@ -254,7 +266,12 @@ void AddNonWindowClient(
     const ServiceWorkerClient& service_worker_client,
     blink::mojom::ServiceWorkerClientType client_type,
     std::vector<blink::mojom::ServiceWorkerClientInfoPtr>* out_clients) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  // A worker client that inherited ineligibility from a privileged WebContents
+  // (see AddWindowClient) is likewise invisible to service workers.
+  if (service_worker_client.disallows_service_worker_control()) {
+    return;
+  }
   if (service_worker_client.GetClientType() ==
       blink::mojom::ServiceWorkerClientType::kWindow) {
     return;
@@ -318,7 +335,7 @@ struct ServiceWorkerClientInfoSort {
 void DidGetClients(
     blink::mojom::ServiceWorkerHost::GetClientsCallback callback,
     std::vector<blink::mojom::ServiceWorkerClientInfoPtr> clients) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
   std::sort(clients.begin(), clients.end(), ServiceWorkerClientInfoSort());
 
@@ -330,7 +347,7 @@ void GetNonWindowClients(
     blink::mojom::ServiceWorkerClientQueryOptionsPtr options,
     blink::mojom::ServiceWorkerHost::GetClientsCallback callback,
     std::vector<blink::mojom::ServiceWorkerClientInfoPtr> clients) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   if (options->include_uncontrolled) {
     if (controller->context()) {
       for (auto it =
@@ -361,7 +378,7 @@ void DidGetWindowClients(
     blink::mojom::ServiceWorkerClientQueryOptionsPtr options,
     blink::mojom::ServiceWorkerHost::GetClientsCallback callback,
     std::vector<blink::mojom::ServiceWorkerClientInfoPtr> clients) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   if (options->client_type == blink::mojom::ServiceWorkerClientType::kAll) {
     GetNonWindowClients(controller, std::move(options), std::move(callback),
                         std::move(clients));
@@ -380,10 +397,11 @@ void GetWindowClients(
     blink::mojom::ServiceWorkerClientQueryOptionsPtr options,
     blink::mojom::ServiceWorkerHost::GetClientsCallback callback,
     std::vector<blink::mojom::ServiceWorkerClientInfoPtr> clients) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK(options->client_type ==
-             blink::mojom::ServiceWorkerClientType::kWindow ||
-         options->client_type == blink::mojom::ServiceWorkerClientType::kAll);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  CHECK(
+      options->client_type == blink::mojom::ServiceWorkerClientType::kWindow ||
+          options->client_type == blink::mojom::ServiceWorkerClientType::kAll,
+      base::NotFatalUntil::M159);
 
   if (options->include_uncontrolled) {
     if (controller->context()) {
@@ -413,7 +431,7 @@ void DidGetExecutionReadyClient(
     const GURL& script_url,
     const blink::StorageKey& key,
     NavigationCallback callback) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
   if (!context) {
     std::move(callback).Run(blink::ServiceWorkerStatusCode::kErrorAbort,
@@ -452,8 +470,9 @@ void DidGetExecutionReadyClient(
 void FocusWindowClient(
     ServiceWorkerClient* service_worker_client,
     blink::mojom::ServiceWorkerHost::FocusClientCallback callback) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK(service_worker_client->IsContainerForWindowClient());
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  CHECK(service_worker_client->IsContainerForWindowClient(),
+        base::NotFatalUntil::M159);
 
   GlobalRenderFrameHostId rfh_id =
       service_worker_client->GetRenderFrameHostId();
@@ -495,15 +514,42 @@ void FocusWindowClient(
   std::move(callback).Run(std::move(result));
 }
 
-void OpenWindow(const GURL& url,
-                const GURL& script_url,
-                const blink::StorageKey& key,
-                int worker_id,
-                int worker_process_id,
-                const base::WeakPtr<ServiceWorkerContextCore>& context,
-                WindowType type,
-                NavigationCallback callback) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+void OpenWindow(
+    const GURL& url,
+    const GURL& script_url,
+    const blink::StorageKey& key,
+    int worker_id,
+    int worker_process_id,
+    scoped_refptr<PolicyContainerHost> service_worker_policy_container_host,
+    const base::WeakPtr<ServiceWorkerContextCore>& context,
+    WindowType type,
+    NavigationCallback callback) {
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+
+  net::NetworkAnonymizationKey network_anonymization_key;
+  std::optional<base::UnguessableToken> reporting_source;
+  network::mojom::NetworkContext* network_context = nullptr;
+  if (context) {
+    if (ServiceWorkerVersion* version = context->GetLiveVersion(worker_id)) {
+      network_anonymization_key = version->key()
+                                      .ToPartialNetIsolationInfo()
+                                      .network_anonymization_key();
+      reporting_source = version->reporting_source();
+    }
+    if (context->wrapper() && context->wrapper()->storage_partition()) {
+      network_context =
+          context->wrapper()->storage_partition()->GetNetworkContext();
+    }
+  }
+
+  if (service_worker_policy_container_host &&
+      !ConnectionAllowlistAllowsUrlAndReportIfNeeded(
+          service_worker_policy_container_host->policies(), url,
+          network_context, network_anonymization_key, reporting_source)) {
+    DidNavigate(context, script_url, key, std::move(callback),
+                GlobalRenderFrameHostId());
+    return;
+  }
 
   RenderProcessHost* render_process_host =
       RenderProcessHost::FromID(worker_process_id);
@@ -533,13 +579,14 @@ void OpenWindow(const GURL& url,
       Referrer::SanitizeForRequest(
           url, Referrer(script_url, network::mojom::ReferrerPolicy::kDefault)),
       type == WindowType::PAYMENT_HANDLER_WINDOW
-          ? WindowOpenDisposition::NEW_POPUP
-          : WindowOpenDisposition::NEW_FOREGROUND_TAB,
+          ? ui::mojom::WindowOpenDisposition::kNewPopup
+          : ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui::PAGE_TRANSITION_AUTO_TOPLEVEL, true /* is_renderer_initiated */);
 
-  // Technically this field is equivalent to (disposition == NEW_FOREGROUND_TAB)
-  // && (transition == AUTO_TOPLEVEL) && is_renderer_initiated; this
-  // constellation of params is unique to just service worker navigations.
+  // Technically this field is equivalent to
+  // (disposition == `kNewForegroundTab`) && (transition == AUTO_TOPLEVEL) &&
+  // is_renderer_initiated; this constellation of params is unique to just
+  // service worker navigations.
   params.is_service_worker_open_window = type == WindowType::NEW_TAB_WINDOW;
   params.initiator_origin =
       url::Origin::Create(script_url.DeprecatedGetOriginAsURL());
@@ -559,9 +606,10 @@ void NavigateClient(
     const blink::StorageKey& key,
     const GlobalRenderFrameHostId& rfh_id,
     const network::mojom::ClientSecurityStatePtr worker_client_security_state,
+    scoped_refptr<PolicyContainerHost> service_worker_policy_container_host,
     const base::WeakPtr<ServiceWorkerContextCore>& context,
     NavigationCallback callback) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
   RenderFrameHostImpl* rfhi = RenderFrameHostImpl::FromID(rfh_id);
   WebContents* web_contents = WebContents::FromRenderFrameHost(rfhi);
@@ -600,38 +648,59 @@ void NavigateClient(
       rfhi->BuildClientSecurityState()->ip_address_space !=
           worker_client_security_state->ip_address_space);
 
-  bool set_initiator = base::FeatureList::IsEnabled(
-      features::kServiceWorkerWindowClientInitiator);
+  net::NetworkAnonymizationKey network_anonymization_key =
+      key.ToPartialNetIsolationInfo().network_anonymization_key();
+  std::optional<base::UnguessableToken> reporting_source;
+  if (service_worker_policy_container_host) {
+    reporting_source = service_worker_policy_container_host->policies()
+                           .connection_allowlists.reporting_source;
+  }
+  network::mojom::NetworkContext* network_context = nullptr;
+  if (context && context->wrapper() &&
+      context->wrapper()->storage_partition()) {
+    network_context =
+        context->wrapper()->storage_partition()->GetNetworkContext();
+  }
+
+  if (service_worker_policy_container_host &&
+      !ConnectionAllowlistAllowsUrlAndReportIfNeeded(
+          service_worker_policy_container_host->policies(), url,
+          network_context, network_anonymization_key, reporting_source)) {
+    DidNavigate(context, script_url, key, std::move(callback),
+                GlobalRenderFrameHostId());
+    return;
+  }
 
   FrameTreeNodeId frame_tree_node_id =
       rfhi->frame_tree_node()->frame_tree_node_id();
   Navigator& navigator = rfhi->frame_tree_node()->navigator();
-  // Service workers don't have documents, so it's ok to use nullopt for
-  // `initiator_base_url` in the following call.
-  navigator.RequestOpenURL(
-      rfhi, url,
-      set_initiator ? &(rfhi->GetFrameToken())
-                    : nullptr /* initiator_frame_token */,
-      set_initiator
-          ? rfhi->GetProcess()->GetDeprecatedID()
-          : ChildProcessHost::kInvalidUniqueID /* initiator_process_id */,
-      url::Origin::Create(script_url), /* initiator_base_url= */ std::nullopt,
-      nullptr /* post_body */, std::string() /* extra_headers */,
-      Referrer::SanitizeForRequest(
-          url, Referrer(script_url, network::mojom::ReferrerPolicy::kDefault)),
-      WindowOpenDisposition::CURRENT_TAB,
-      false /* should_replace_current_entry */, false /* user_gesture */,
-      blink::mojom::TriggeringEventInfo::kUnknown,
-      std::string() /* href_translate */, nullptr /* blob_url_loader_factory */,
-      std::nullopt, false /* has_rel_opener */);
+
+  // Create the observer before RequestOpenURL to avoid missing synchronous
+  // DidFinishNavigation events (e.g. if blocked by Connection Allowlist).
   new OpenURLObserver(web_contents, frame_tree_node_id,
                       base::BindOnce(&DidNavigate, context, script_url, key,
                                      std::move(callback)));
+
+  // Service workers don't have documents, so it's ok to use nullopt for
+  // `initiator_base_url` in the following call.
+  navigator.RequestOpenURL(
+      rfhi, url, &(rfhi->GetFrameToken()) /* initiator_frame_token */,
+      rfhi->GetProcess()->GetDeprecatedID() /* initiator_process_id */,
+      url::Origin::Create(script_url), /* initiator_base_url= */ std::nullopt,
+      rfhi->GetCurrentInitiatorNavigationState(), nullptr /* post_body */,
+      std::string() /* extra_headers */,
+      Referrer::SanitizeForRequest(
+          url, Referrer(script_url, network::mojom::ReferrerPolicy::kDefault)),
+      ui::mojom::WindowOpenDisposition::kCurrentTab,
+      false /* should_replace_current_entry */, false /* user_gesture */,
+      blink::mojom::TriggeringEventInfo::kUnknown,
+      std::string() /* href_translate */, nullptr /* blob_url_loader_factory */,
+      false /* has_rel_opener */, false /* started_by_ad */);
 }
 
 void GetClient(ServiceWorkerClient* service_worker_client,
                ClientCallback callback) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
   if (service_worker_client->GetClientType() ==
       blink::mojom::ServiceWorkerClientType::kWindow) {
@@ -675,7 +744,7 @@ void GetClient(ServiceWorkerClient* service_worker_client,
 void GetClients(const base::WeakPtr<ServiceWorkerVersion>& controller,
                 blink::mojom::ServiceWorkerClientQueryOptionsPtr options,
                 blink::mojom::ServiceWorkerHost::GetClientsCallback callback) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
   auto clients = std::vector<blink::mojom::ServiceWorkerClientInfoPtr>();
   if (!controller->HasControllee() && !options->include_uncontrolled) {
@@ -700,7 +769,7 @@ void DidNavigate(const base::WeakPtr<ServiceWorkerContextCore>& context,
                  const blink::StorageKey& key,
                  NavigationCallback callback,
                  GlobalRenderFrameHostId rfh_id) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
   if (!context) {
     std::move(callback).Run(blink::ServiceWorkerStatusCode::kErrorAbort,
@@ -729,7 +798,7 @@ void DidNavigate(const base::WeakPtr<ServiceWorkerContextCore>& context,
     // DidNavigate must be called with a preparation complete client (the
     // navigation was committed), but the client might not be execution ready
     // yet (Blink hasn't yet created the Document).
-    DCHECK(it->is_response_committed());
+    CHECK(it->is_response_committed(), base::NotFatalUntil::M159);
     if (!it->is_execution_ready()) {
       it->AddExecutionReadyCallback(base::BindOnce(
           &DidGetExecutionReadyClient, context, it->client_uuid(), script_url,

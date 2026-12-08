@@ -29,8 +29,7 @@ struct StructTraits<test::NestedStructWithTraitsDataView,
 template <>
 struct EnumTraits<test::EnumWithTraits, test::EnumWithTraitsImpl> {
   static test::EnumWithTraits ToMojom(test::EnumWithTraitsImpl input);
-  static bool FromMojom(test::EnumWithTraits input,
-                        test::EnumWithTraitsImpl* output);
+  static test::EnumWithTraitsImpl FromMojom(test::EnumWithTraits input);
 };
 
 template <>
@@ -197,41 +196,6 @@ struct UnionTraits<test::UnionWithTraitsDataView,
     }
 
     NOTREACHED();
-  }
-};
-
-template <>
-struct StructTraits<test::StructForceSerializeDataView,
-                    test::StructForceSerializeImpl> {
-  static int32_t value(const test::StructForceSerializeImpl& impl) {
-    impl.set_was_serialized();
-    return impl.value();
-  }
-
-  static bool Read(test::StructForceSerializeDataView data,
-                   test::StructForceSerializeImpl* out) {
-    out->set_value(data.value());
-    out->set_was_deserialized();
-    return true;
-  }
-};
-
-template <>
-struct StructTraits<test::StructNestedForceSerializeDataView,
-                    test::StructNestedForceSerializeImpl> {
-  static const test::StructForceSerializeImpl& force(
-      const test::StructNestedForceSerializeImpl& impl) {
-    impl.set_was_serialized();
-    return impl.force();
-  }
-
-  static bool Read(test::StructNestedForceSerializeDataView data,
-                   test::StructNestedForceSerializeImpl* out) {
-    if (!data.ReadForce(&out->force())) {
-      return false;
-    }
-    out->set_was_deserialized();
-    return true;
   }
 };
 

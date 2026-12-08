@@ -8,6 +8,9 @@
 
 #include <map>
 #include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "base/command_line.h"
@@ -15,12 +18,14 @@
 #include "base/metrics/field_trial.h"
 #include "base/metrics/field_trial_params.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/rand_util.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/types/optional_ref.h"
 #include "components/variations/client_filterable_state.h"
 #include "components/variations/entropy_provider.h"
+#include "components/variations/experiment_group_ids.h"
 #include "components/variations/processed_study.h"
 #include "components/variations/study_filtering.h"
 #include "components/variations/variations_associated_data.h"
@@ -35,6 +40,14 @@ const char kGoogleGroupFeatureParamName[] = "__GGIDS";
 const char kGoogleGroupFeatureParamSeparator[] = ",";
 
 }  // namespace internal
+
+bool StudyIsLowAnonymity(const Study& study) {
+  // Studies which are set based on Google group membership are potentially
+  // low anonymity (as the groups could in theory have a small number of
+  // members).
+  return study.filter().google_group_size() > 0 ||
+         study.filter().enterprise_group_size() > 0;
+}
 
 namespace {
 
@@ -92,7 +105,8 @@ void RegisterExperimentParams(const Study& study,
         SerializeGoogleGroupsFilter(study.filter());
   }
   if (!params.empty()) {
-    base::AssociateFieldTrialParams(study.name(), experiment.name(), params);
+    base::AssociateFieldTrialParams(study.name(), experiment.name(),
+                                    std::move(params));
   }
 }
 
@@ -101,7 +115,7 @@ void RegisterExperimentParams(const Study& study,
 // trigger experiment ID.
 std::optional<IDCollectionKey> GetKeyForWebExperiment(
     const Study::Experiment& experiment) {
-  if (!VariationsSeedProcessor::HasGoogleWebExperimentId(experiment)) {
+  if (!HasGoogleWebExperimentId(experiment)) {
     return std::nullopt;
   }
   bool has_web_experiment_id = experiment.has_google_web_experiment_id();
@@ -152,7 +166,7 @@ void RegisterVariationIds(base::PassKey<VariationsSeedProcessor> pass_key,
     return;
   }
 
-  CHECK(VariationsSeedProcessor::HasGoogleWebExperimentId(experiment));
+  CHECK(HasGoogleWebExperimentId(experiment));
   // An experiment cannot have both |google_web_experiment_id| and
   // |google_trigger_web_experiment_id|. See GetKeyForWebExperiment() for more
   // details.
@@ -168,9 +182,10 @@ void RegisterVariationIds(base::PassKey<VariationsSeedProcessor> pass_key,
 }
 
 // Whether the given study should be activated on startup.
-bool ShouldActivate(const Study& study,
-                    const std::string group_name,
-                    StickyActivationManager& sticky_activation_manager) {
+bool ShouldActivateOnStartup(
+    const Study& study,
+    const std::string group_name,
+    StickyActivationManager& sticky_activation_manager) {
   switch (study.activation_type()) {
     case Study::ACTIVATE_ON_STARTUP:
       return true;
@@ -178,6 +193,8 @@ bool ShouldActivate(const Study& study,
       return false;
     case Study::STICKY_AFTER_QUERY:
       return sticky_activation_manager.ShouldActivate(study.name(), group_name);
+    case Study::ACTIVATE_ON_QUERY_RUNTIME_INHERIT:
+      return false;
     case Study_ActivationType_Study_ActivationType_INT_MIN_SENTINEL_DO_NOT_USE_:
     case Study_ActivationType_Study_ActivationType_INT_MAX_SENTINEL_DO_NOT_USE_:
       // Part of the enum but won't be seen in practice. See processed_study.cc.
@@ -194,51 +211,24 @@ void ForceExperimentState(
     base::FieldTrial& trial) {
   RegisterExperimentParams(study, experiment);
   RegisterVariationIds(pass_key, experiment, study, trial.IsOverridden());
-
-  if (ShouldActivate(study, experiment.name(), sticky_activation_manager)) {
-    // This call must happen after all params have been registered for the
-    // trial. Otherwise, since we look up params by trial and group name, the
-    // params won't be registered under the correct key.
-    trial.Activate();
-  }
 }
 
 // Associates features for groups that do not specify them manually.
 void AssociateDefaultFeatures(const Study& study,
                               base::FieldTrial* trial,
                               base::FeatureList* feature_list) {
-  // Note: We only compute feature associations for ACTIVATE_ON_QUERY studies,
-  // since these associations are only used to determine that the trial has
-  // been queried when the feature is queried.
-  // Note: We only compute feature associations for ACTIVATE_ON_QUERY and
-  // STICKY_AFTER_QUERY studies, since these associations are only used to
-  // ensure that the trial is activated when the feature is queried
-  switch (study.activation_type()) {
-    case Study::ACTIVATE_ON_STARTUP:
-      return;
-    case Study::ACTIVATE_ON_QUERY:
-      // fall-through:
-    case Study::STICKY_AFTER_QUERY:
-      break;
-    case Study_ActivationType_Study_ActivationType_INT_MIN_SENTINEL_DO_NOT_USE_:
-    case Study_ActivationType_Study_ActivationType_INT_MAX_SENTINEL_DO_NOT_USE_:
-      // Part of the enum but won't be seen in practice. See processed_study.cc.
-      return;
-  }
-
-  std::set<std::string> features_to_associate;
-  for (const auto& experiment : study.experiment()) {
-    const auto& features = experiment.feature_association();
-    for (const auto& feature : features.enable_feature()) {
-      features_to_associate.insert(feature);
-    }
-    for (const auto& feature : features.disable_feature()) {
-      features_to_associate.insert(feature);
-    }
-  }
-  for (const auto& feature_name : features_to_associate) {
+  // Note: We compute feature associations for all studies (including
+  // ACTIVATE_ON_STARTUP) so that:
+  // 1. For ACTIVATE_ON_QUERY, ACTIVATE_ON_QUERY_RUNTIME_INHERIT, and
+  //    STICKY_AFTER_QUERY studies, the trial is activated when any of the
+  //    study's features are queried.
+  // 2. FeatureList tracks that those features are controlled by `trial` (which
+  //    is needed, for example, for runtime mutability to know which startup
+  //    trial to override when a client started in a Default group).
+  for (std::string_view feature_name : GetStudyFeatureNames(study)) {
     feature_list->RegisterFieldTrialOverride(
-        feature_name, base::FeatureList::OVERRIDE_USE_DEFAULT, trial);
+        std::string(feature_name), base::FeatureList::OVERRIDE_USE_DEFAULT,
+        trial);
   }
 }
 
@@ -292,13 +282,6 @@ bool ShouldForceExperiment(const Study::Experiment& experiment,
   return false;
 }
 
-bool StudyIsLowAnonymity(const Study& study) {
-  // Studies which are set based on Google group membership are potentially
-  // low anonymity (as the groups could in theory have a small number of
-  // members).
-  return study.filter().google_group_size() > 0;
-}
-
 // Creates a placeholder trial that indicates the feature conflict.
 //
 // This forcibly associates |trial_name| with the |kFeatureConflictGroupName|
@@ -308,22 +291,32 @@ bool StudyIsLowAnonymity(const Study& study) {
 // Trials may be associated with this group due to toggling flags in
 // chrome://flags that are associated with the trial's features, or if there
 // are different trials associated with the same feature.
-void CreateTrialWithFeatureConflictGroup(const Study& study) {
+base::FieldTrial* CreateTrialWithFeatureConflictGroup(const Study& study) {
   base::FieldTrial* trial = base::FieldTrialList::CreateFieldTrial(
       study.name(), internal::kFeatureConflictGroupName,
       StudyIsLowAnonymity(study));
   DCHECK(trial);
   // Activate immediately to make the conflict obvious in metrics logs.
   trial->Activate();
+  return trial;
 }
 
 }  // namespace
 
-// static
-bool VariationsSeedProcessor::HasGoogleWebExperimentId(
-    const Study::Experiment& experiment) {
-  return experiment.has_google_web_experiment_id() ||
-         experiment.has_google_web_trigger_experiment_id();
+base::flat_set<std::string_view> GetStudyFeatureNames(const Study& study) {
+  // Collect into a vector first and construct the flat_set at once, which sorts
+  // and dedupes in O(N log N), rather than inserting into the flat_set one at a
+  // time, which is O(N^2).
+  std::vector<std::string_view> feature_names;
+  for (const auto& experiment : study.experiment()) {
+    const auto& features = experiment.feature_association();
+    feature_names.insert(feature_names.end(), features.enable_feature().begin(),
+                         features.enable_feature().end());
+    feature_names.insert(feature_names.end(),
+                         features.disable_feature().begin(),
+                         features.disable_feature().end());
+  }
+  return base::flat_set<std::string_view>(std::move(feature_names));
 }
 
 VariationsSeedProcessor::VariationsSeedProcessor(
@@ -344,15 +337,55 @@ void VariationsSeedProcessor::CreateTrialsFromSeed(
       FilterAndValidateStudies(seed, client_state, layers);
 
   for (const ProcessedStudy& study : filtered_studies) {
-    CreateTrialFromStudy(study, entropy_providers, layers, feature_list);
+    bool run_simulation = base::ShouldRecordSubsampledMetric(0.01) &&
+                          !base::FieldTrialList::Find(study.study()->name());
+
+    scoped_refptr<base::FieldTrial> actual_trial = CreateTrialFromStudyImpl(
+        study, entropy_providers, layers, feature_list, /*simulated=*/false);
+
+    if (run_simulation) {
+      scoped_refptr<base::FieldTrial> simulated_trial =
+          CreateTrialFromStudyImpl(study, entropy_providers, layers,
+                                   feature_list, /*simulated=*/true);
+
+      // Validate that the simulation returns the same result as the actual
+      // trial. Note that `CreateTrialFromStudyImpl()` (`simulated = false`) can
+      // return a trial with the group `kFeatureConflictGroupName` when a
+      // feature conflict occurs. `CreateTrialFromStudyImpl()` (`simulated =
+      // true`) skips this check (`if (!simulated)`) and simulates the group
+      // assignment from scratch. We only validate when no feature conflict
+      // occurs.
+      if (!actual_trial || actual_trial->GetGroupNameWithoutActivation() !=
+                               internal::kFeatureConflictGroupName) {
+        bool matches = (simulated_trial && actual_trial &&
+                        simulated_trial->GetGroupNameWithoutActivation() ==
+                            actual_trial->GetGroupNameWithoutActivation()) ||
+                       (!simulated_trial && !actual_trial);
+        base::UmaHistogramBoolean("Variations.CreateTrial.SimulationMatches",
+                                  matches);
+      }
+    }
   }
 }
 
-void VariationsSeedProcessor::CreateTrialFromStudy(
+scoped_refptr<base::FieldTrial> VariationsSeedProcessor::CreateTrialFromStudy(
+    base::PassKey<VariationsService>,
     const ProcessedStudy& processed_study,
     const EntropyProviders& entropy_providers,
     const VariationsLayers& layers,
-    base::FeatureList* feature_list) {
+    base::FeatureList* feature_list,
+    bool simulated) {
+  return CreateTrialFromStudyImpl(processed_study, entropy_providers, layers,
+                                  feature_list, simulated);
+}
+
+scoped_refptr<base::FieldTrial>
+VariationsSeedProcessor::CreateTrialFromStudyImpl(
+    const ProcessedStudy& processed_study,
+    const EntropyProviders& entropy_providers,
+    const VariationsLayers& layers,
+    base::FeatureList* feature_list,
+    bool simulated) {
   // Since trials and features can come from many different sources (variations
   // seed, about://flags, and command line), there are special cases for when
   // they conflict with each other. See the following doc:
@@ -360,85 +393,130 @@ void VariationsSeedProcessor::CreateTrialFromStudy(
 
   const Study& study = *processed_study.study();
 
-  // If the trial already exists, check if the selected group exists in the
-  // |processed_study|. If not, there is nothing to do here.
+  // If the trial already exists (e.g. was forced via a command line flag),
+  // check if the selected group exists in the `processed_study`, and if so,
+  // pick up its params, features, etc. If not, there is nothing to do here.
+  // If the trial does not exist yet (most common case), then verify that it
+  // does not specify features that have already been overridden (otherwise it's
+  // a conflict).
+  // Note: If this is a simulation, ignore these checks -- we don't want the
+  // currently selected group to affect the simulation, as we may be trying to
+  // simulate a new seed with groups that may differ.
   base::FieldTrial* existing_trial = base::FieldTrialList::Find(study.name());
-  if (existing_trial) {
-    int experiment_index = processed_study.GetExperimentIndexByName(
-        existing_trial->GetGroupNameWithoutActivation());
-    if (experiment_index == -1) {
-      return;
-    }
-
-    // If the selected group exists in |processed_study|, then there may be some
-    // variation ids, params, and features to pick up, so do not return early.
-    // For example, if a user specifies the command line flag
-    // "--force-fieldtrials=Study/Enabled" and the variations seed includes
-    // a "Study" trial with an "Enabled" group that specifies features or other
-    // details, then use those details, even though they were not directly
-    // specified on the command line.
-  } else {
-    // If an experiment group in the study specifies a feature that is already
-    // associated with another trial, forcibly select the
-    // |kFeatureConflictGroupName| group to indicate a conflict. Usually, the
-    // server-side enforces that no two studies enable/disable the same feature,
-    // but this might happen from the client-side, such as through flags or
-    // through the command line.
-    //
-    // Only check for this if the trial does not already exist. If it already
-    // exists, then we cannot create the |kFeatureConflictGroupName| group for
-    // it.
-    for (const Study::Experiment& experiment : study.experiment()) {
-      const auto& features = experiment.feature_association();
-      for (const std::string& feature_name : features.enable_feature()) {
-        if (feature_list->HasAssociatedFieldTrialByFeatureName(feature_name)) {
-          CreateTrialWithFeatureConflictGroup(study);
-          return;
-        }
+  if (!simulated) {
+    if (existing_trial) {
+      int experiment_index = processed_study.GetExperimentIndexByName(
+          existing_trial->GetGroupNameWithoutActivation());
+      if (experiment_index == -1) {
+        return nullptr;
       }
-      for (const std::string& feature_name : features.disable_feature()) {
-        if (feature_list->HasAssociatedFieldTrialByFeatureName(feature_name)) {
-          CreateTrialWithFeatureConflictGroup(study);
-          return;
+
+      // If the selected group exists in |processed_study|, then there may be
+      // some variation ids, params, and features to pick up, so do not return
+      // early. For example, if a user specifies the command line flag
+      // "--force-fieldtrials=Study/Enabled" and the variations seed includes
+      // a "Study" trial with an "Enabled" group that specifies features or
+      // other details, then use those details, even though they were not
+      // directly specified on the command line.
+    } else {
+      // If an experiment group in the study specifies a feature that is already
+      // associated with another trial, forcibly select the
+      // |kFeatureConflictGroupName| group to indicate a conflict. Usually, the
+      // server-side enforces that no two studies enable/disable the same
+      // feature, but this might happen from the client-side, such as through
+      // flags or through the command line.
+      //
+      // Only check for this if the trial does not already exist. If it already
+      // exists, then we cannot create the |kFeatureConflictGroupName| group for
+      // it.
+      for (const Study::Experiment& experiment : study.experiment()) {
+        const auto& features = experiment.feature_association();
+        for (const std::string& feature_name : features.enable_feature()) {
+          if (feature_list->HasAssociatedFieldTrialByFeatureName(
+                  feature_name)) {
+            return CreateTrialWithFeatureConflictGroup(study);
+          }
+        }
+        for (const std::string& feature_name : features.disable_feature()) {
+          if (feature_list->HasAssociatedFieldTrialByFeatureName(
+                  feature_name)) {
+            return CreateTrialWithFeatureConflictGroup(study);
+          }
         }
       }
     }
   }
 
-  // Check if any experiments need to be forced due to a command line
-  // flag. Force the first experiment with an existing flag.
+  // Check if any experiments need to be forced due to a command line flag.
+  // Force the first experiment with an existing flag.
+  // For example, if the user disabled FeatureA via the command line, and
+  // this study controls FeatureA, we should forcibly choose the group that
+  // sets `forcing_feature_off`.
   base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
   for (const auto& experiment : study.experiment()) {
     if (ShouldForceExperiment(experiment, *command_line, *feature_list)) {
-      base::FieldTrial* trial = base::FieldTrialList::CreateFieldTrial(
-          study.name(), experiment.name(), StudyIsLowAnonymity(study));
-      // If |trial| is null, then there might already be a trial forced to a
-      // different group (e.g. via --force-fieldtrials). Break out of the loop,
-      // but don't return, so that variation ids and params for the selected
-      // group will still be picked up.
-      if (!trial) {
-        break;
+      base::FieldTrial* trial;
+      if (!simulated) {
+        // CreateFieldTrial() registers the trial it creates.
+        trial = base::FieldTrialList::CreateFieldTrial(
+            study.name(), experiment.name(), StudyIsLowAnonymity(study));
+
+        // If `trial` is null, then a trial already exists and was already
+        // forced to a different group (e.g. via --force-fieldtrials). In this
+        // scenario, we can't set the forcing group. Break out of the loop, but
+        // don't return, so that variation ids and params for the selected group
+        // will still be picked up.
+        if (!trial) {
+          break;
+        }
+
+        if (experiment.feature_association().has_forcing_feature_on()) {
+          feature_list->AssociateReportingFieldTrial(
+              experiment.feature_association().forcing_feature_on(),
+              base::FeatureList::OVERRIDE_ENABLE_FEATURE, trial);
+        } else if (experiment.feature_association().has_forcing_feature_off()) {
+          feature_list->AssociateReportingFieldTrial(
+              experiment.feature_association().forcing_feature_off(),
+              base::FeatureList::OVERRIDE_DISABLE_FEATURE, trial);
+        }
+        // Apply params and variation IDs from this forcing group (if any). Note
+        // that we do not need to apply any feature state overrides, since
+        // forcing groups are only forced when the feature state was already
+        // overridden by e.g. the command line.
+        ForceExperimentState(base::PassKey<VariationsSeedProcessor>(), study,
+                             experiment, *sticky_activation_manager_, *trial);
+      } else {
+        // CreateSimulatedFieldTrial() does not register the trial it creates.
+        // Note that we pass a total probability of 100 and an entropy value of
+        // 0 (similarly to base::FieldTrialList::CreateFieldTrial()) because
+        // we are not randomizing the group selection but rather forcing a
+        // specific one.
+        trial = base::FieldTrial::CreateSimulatedFieldTrial(
+            study.name(), /*total_probability=*/100, experiment.name(),
+            /*entropy_value=*/0);
       }
 
-      if (experiment.feature_association().has_forcing_feature_on()) {
-        feature_list->AssociateReportingFieldTrial(
-            experiment.feature_association().forcing_feature_on(),
-            base::FeatureList::OVERRIDE_ENABLE_FEATURE, trial);
-      } else if (experiment.feature_association().has_forcing_feature_off()) {
-        feature_list->AssociateReportingFieldTrial(
-            experiment.feature_association().forcing_feature_off(),
-            base::FeatureList::OVERRIDE_DISABLE_FEATURE, trial);
+      // Note: Do not activate simulated trials. Activation is a no-op for them
+      // (they are not registered and their group choice is already finalized),
+      // but ShouldActivateOnStartup() has side effects for STICKY_AFTER_QUERY
+      // studies: it mutates StickyActivationManager's state and CHECK-fails
+      // once monitoring has started (i.e. after startup). A simulation must not
+      // affect the real activation state.
+      if (!simulated && ShouldActivateOnStartup(study, experiment.name(),
+                                                *sticky_activation_manager_)) {
+        // This call must happen after all params have been registered for the
+        // trial. Otherwise, since we look up params by trial and group name,
+        // the params won't be registered under the correct key.
+        trial->Activate();
       }
-      ForceExperimentState(base::PassKey<VariationsSeedProcessor>(), study,
-                           experiment, *sticky_activation_manager_, *trial);
-      return;
+      return trial;
     }
   }
 
   // This study has no randomized experiments and none of its experiments were
   // forced by flags so don't create a field trial.
   if (processed_study.total_probability() <= 0) {
-    return;
+    return nullptr;
   }
 
   base::optional_ref<const base::FieldTrial::EntropyProvider> entropy_provider =
@@ -446,16 +524,27 @@ void VariationsSeedProcessor::CreateTrialFromStudy(
   if (!entropy_provider.has_value()) {
     // Do not randomize because no suitable entropy provider can be applied to
     // the study.
-    return;
+    return nullptr;
   }
 
-  scoped_refptr<base::FieldTrial> trial(
-      base::FieldTrialList::FactoryGetFieldTrial(
-          study.name(), processed_study.total_probability(),
-          processed_study.GetDefaultExperimentName(), entropy_provider.value(),
-          study.randomization_seed(), StudyIsLowAnonymity(study)));
+  scoped_refptr<base::FieldTrial> trial;
+  if (!simulated) {
+    // FactoryGetFieldTrial() registers the trial it creates.
+    trial = base::FieldTrialList::FactoryGetFieldTrial(
+        study.name(), processed_study.total_probability(),
+        processed_study.GetDefaultExperimentName(), entropy_provider.value(),
+        study.randomization_seed(), StudyIsLowAnonymity(study));
+  } else {
+    const double entropy_value = entropy_provider.value().GetEntropyForTrial(
+        study.name(), study.randomization_seed());
+    // CreateSimulatedFieldTrial() does not register the trial it creates.
+    trial = base::FieldTrial::CreateSimulatedFieldTrial(
+        study.name(), processed_study.total_probability(),
+        processed_study.GetDefaultExperimentName(), entropy_value);
+  }
 
   bool enables_or_disables_features = false;
+  // Append the various experiment groups to the trial.
   for (const auto& experiment : study.experiment()) {
     // Groups with forcing flags have probability 0 and will never be selected.
     // Therefore, there's no need to add them to the field trial.
@@ -469,39 +558,46 @@ void VariationsSeedProcessor::CreateTrialFromStudy(
       trial->AppendGroup(experiment.name(), experiment.probability_weight());
     }
 
-    bool is_trial_overridden = existing_trial && existing_trial->IsOverridden();
-    RegisterVariationIds(base::PassKey<VariationsSeedProcessor>(), experiment,
-                         study, is_trial_overridden);
+    // Register the variation IDs if this is not a simulation.
+    if (!simulated) {
+      bool is_trial_overridden =
+          existing_trial && existing_trial->IsOverridden();
+      RegisterVariationIds(base::PassKey<VariationsSeedProcessor>(), experiment,
+                           study, is_trial_overridden);
+    }
 
     if (experiment.feature_association().enable_feature_size() != 0 ||
         experiment.feature_association().disable_feature_size() != 0) {
       enables_or_disables_features = true;
     }
   }
-
+  // Finalize the group choice.
   trial->SetForced();
 
   const std::string& group_name = trial->GetGroupNameWithoutActivation();
-  std::optional<Study::Experiment> experiment;
-  {
+  // If this is not a simulation, then register params and feature overrides.
+  if (!simulated) {
     int experiment_index = processed_study.GetExperimentIndexByName(group_name);
     // If the trial was forced on the command line, we may not be able to find
     // the experiment.
     if (experiment_index != -1) {
-      experiment = study.experiment(experiment_index);
-      RegisterExperimentParams(study, *experiment);
+      const Study::Experiment& experiment = study.experiment(experiment_index);
+      RegisterExperimentParams(study, experiment);
       if (enables_or_disables_features) {
-        RegisterFeatureOverrides(study, *experiment, trial.get(), feature_list);
+        RegisterFeatureOverrides(study, experiment, trial.get(), feature_list);
       }
     }
   }
 
-  if (ShouldActivate(study, group_name, *sticky_activation_manager_)) {
+  // Note: Do not activate simulated trials. See the note above.
+  if (!simulated &&
+      ShouldActivateOnStartup(study, group_name, *sticky_activation_manager_)) {
     // This call must happen after all params have been registered for the
     // trial. Otherwise, since we look up params by trial and group name, the
     // params won't be registered under the correct key.
     trial->Activate();
   }
+  return trial;
 }
 
 }  // namespace variations

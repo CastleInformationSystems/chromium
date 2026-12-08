@@ -4,15 +4,12 @@
 
 package org.chromium.components.minidump_uploader;
 
-import androidx.test.filters.SmallTest;
-
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.robolectric.annotation.Config;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Feature;
@@ -25,10 +22,10 @@ import java.net.URL;
 
 /** Unittests for {@link MinidumpUploader}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 public class MinidumpUploaderTest {
     @Rule public CrashTestRule mTestRule = new CrashTestRule();
     private File mUploadTestFile;
+    private String mOriginalCrashUrl;
 
     /* package */ static class ErrorCodeHttpURLConnectionFactory
             implements HttpURLConnectionFactory {
@@ -63,6 +60,8 @@ public class MinidumpUploaderTest {
 
     @Before
     public void setUp() throws IOException {
+        mOriginalCrashUrl = MinidumpUploader.sCrashUrlString;
+        MinidumpUploader.setCrashUrlStringForTesting("https://clients2.google.com/cr/report");
         mUploadTestFile = new File(mTestRule.getCrashDir(), "crashFile");
         CrashTestRule.setUpMinidumpFile(mUploadTestFile, MinidumpUploaderTestConstants.BOUNDARY);
     }
@@ -70,11 +69,21 @@ public class MinidumpUploaderTest {
     @After
     public void tearDown() throws IOException {
         mUploadTestFile.delete();
+        MinidumpUploader.setCrashUrlStringForTesting(mOriginalCrashUrl);
+    }
+
+    @Test
+    @Feature({"Android-AppBase"})
+    public void testCrashUrlMatchesBranding() {
+        String expectedUrl =
+                org.chromium.build.BuildConfig.IS_CHROME_BRANDED
+                        ? "https://clients2.google.com/cr/report"
+                        : null;
+        Assert.assertEquals(expectedUrl, mOriginalCrashUrl);
     }
 
     // This is a regression test for http://crbug.com/712420
     @Test
-    @SmallTest
     @Feature({"Android-AppBase"})
     public void testCallWithInvalidMinidumpBoundary() throws Exception {
         // Include an invalid character, '[', in the test string.
@@ -82,12 +91,8 @@ public class MinidumpUploaderTest {
 
         CrashTestRule.setUpMinidumpFile(mUploadTestFile, boundary);
 
-        HttpURLConnectionFactory httpURLConnectionFactory =
-                new TestHttpURLConnectionFactory() {
-                    {
-                        mContentType = "";
-                    }
-                };
+        TestHttpURLConnectionFactory httpURLConnectionFactory = new TestHttpURLConnectionFactory();
+        httpURLConnectionFactory.mContentType = "";
 
         MinidumpUploader minidumpUploader = new MinidumpUploader(httpURLConnectionFactory);
         MinidumpUploader.Result result = minidumpUploader.upload(mUploadTestFile);
@@ -95,7 +100,6 @@ public class MinidumpUploaderTest {
     }
 
     @Test
-    @SmallTest
     @Feature({"Android-AppBase"})
     public void testCallWithValidMinidumpBoundary() throws Exception {
         // Include all valid characters in the test string.
@@ -105,12 +109,8 @@ public class MinidumpUploaderTest {
 
         CrashTestRule.setUpMinidumpFile(mUploadTestFile, boundary);
 
-        HttpURLConnectionFactory httpURLConnectionFactory =
-                new TestHttpURLConnectionFactory() {
-                    {
-                        mContentType = expectedContentType;
-                    }
-                };
+        TestHttpURLConnectionFactory httpURLConnectionFactory = new TestHttpURLConnectionFactory();
+        httpURLConnectionFactory.mContentType = expectedContentType;
 
         MinidumpUploader minidumpUploader = new MinidumpUploader(httpURLConnectionFactory);
         MinidumpUploader.Result result = minidumpUploader.upload(mUploadTestFile);
@@ -118,7 +118,6 @@ public class MinidumpUploaderTest {
     }
 
     @Test
-    @SmallTest
     @Feature({"Android-AppBase"})
     public void testReceivingErrorCodes() {
         final int[] errorCodes = {400, 401, 403, 404, 500};

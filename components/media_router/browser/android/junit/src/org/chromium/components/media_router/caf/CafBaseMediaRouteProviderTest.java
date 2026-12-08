@@ -24,7 +24,6 @@ import static org.chromium.components.media_router.caf.CafBaseMediaRouteProvider
 
 import android.content.Context;
 
-import androidx.annotation.NonNull;
 import androidx.mediarouter.media.MediaRouteSelector;
 import androidx.mediarouter.media.MediaRouter;
 
@@ -33,12 +32,14 @@ import com.google.android.gms.cast.framework.CastSession;
 import com.google.android.gms.cast.framework.SessionManager;
 
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
@@ -58,11 +59,11 @@ import java.util.List;
 /** Robolectric tests for CafBaseMediaRouteProvider. */
 @RunWith(BaseRobolectricTestRunner.class)
 @Config(
-        manifest = Config.NONE,
         shadows = {ShadowMediaRouter.class, ShadowCastContext.class, ShadowLooper.class},
         // Required to mock final.
         instrumentedPackages = {"androidx.mediarouter.media.MediaRouteSelector"})
 public class CafBaseMediaRouteProviderTest {
+    @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
     private Context mContext;
     private TestMRP mProvider;
     private MediaRouterTestHelper mMediaRouterHelper;
@@ -75,8 +76,7 @@ public class CafBaseMediaRouteProviderTest {
 
     @Before
     public void setUp() {
-        MockitoAnnotations.initMocks(this);
-        mContext = RuntimeEnvironment.application;
+        mContext = RuntimeEnvironment.getApplication();
         mMediaRouterHelper = new MediaRouterTestHelper();
         MediaRouterClient.setInstance(new TestMediaRouterClient());
         ShadowCastContext.setInstance(mCastContext);
@@ -113,7 +113,7 @@ public class CafBaseMediaRouteProviderTest {
     public void testStartObservingMediaSinks_unsupportedSource() {
         doReturn(null).when(mProvider).getSourceFromId(any(String.class));
 
-        mProvider.startObservingMediaSinks("source-id");
+        mProvider.startObservingMediaSinks("source-id", "origin");
         RobolectricUtil.runAllBackgroundAndUi();
 
         verify(mManager).onSinksReceived("source-id", mProvider, NO_SINKS);
@@ -129,7 +129,7 @@ public class CafBaseMediaRouteProviderTest {
         doReturn(mockSource).when(mProvider).getSourceFromId(any(String.class));
         doReturn(null).when(mockSource).buildRouteSelector();
 
-        mProvider.startObservingMediaSinks("source-id");
+        mProvider.startObservingMediaSinks("source-id", "origin");
         RobolectricUtil.runAllBackgroundAndUi();
 
         verify(mManager).onSinksReceived("source-id", mProvider, NO_SINKS);
@@ -149,8 +149,8 @@ public class CafBaseMediaRouteProviderTest {
         prepareMediaSource(mockSource1, mockSelector1, "source-id-1", "app-id-1");
         prepareMediaSource(mockSource2, mockSelector2, "source-id-2", "app-id-2");
 
-        mProvider.startObservingMediaSinks("source-id-1");
-        mProvider.startObservingMediaSinks("source-id-2");
+        mProvider.startObservingMediaSinks("source-id-1", "origin");
+        mProvider.startObservingMediaSinks("source-id-2", "origin");
         RobolectricUtil.runAllBackgroundAndUi();
         RobolectricUtil.runAllBackgroundAndUi();
 
@@ -195,8 +195,8 @@ public class CafBaseMediaRouteProviderTest {
         prepareMediaSource(mockSource1, mockSelector1, "source-id-1", "app-id-1");
         prepareMediaSource(mockSource2, mockSelector2, "source-id-2", "app-id-1");
 
-        mProvider.startObservingMediaSinks("source-id-1");
-        mProvider.startObservingMediaSinks("source-id-2");
+        mProvider.startObservingMediaSinks("source-id-1", "origin");
+        mProvider.startObservingMediaSinks("source-id-2", "origin");
         RobolectricUtil.runAllBackgroundAndUi();
         RobolectricUtil.runAllBackgroundAndUi();
 
@@ -241,7 +241,7 @@ public class CafBaseMediaRouteProviderTest {
         MediaRouteSelector mockSelector = mock(MediaRouteSelector.class);
         prepareMediaSource(mockSource, mockSelector, "source-id", "app-id");
 
-        mProvider.startObservingMediaSinks("source-id");
+        mProvider.startObservingMediaSinks("source-id", "origin");
         RobolectricUtil.runAllBackgroundAndUi();
 
         // Existing devices that match the selector should be published upon start observing.
@@ -259,8 +259,8 @@ public class CafBaseMediaRouteProviderTest {
         prepareMediaSource(mockSource1, mockSelector1, "source-id-1", "app-id-1");
         prepareMediaSource(mockSource2, mockSelector2, "source-id-2", "app-id-1");
 
-        mProvider.startObservingMediaSinks("source-id-1");
-        mProvider.startObservingMediaSinks("source-id-2");
+        mProvider.startObservingMediaSinks("source-id-1", "origin");
+        mProvider.startObservingMediaSinks("source-id-2", "origin");
         mProvider.stopObservingMediaSinks("source-id-1");
 
         verify(mMediaRouterHelper.getShadowImpl(), never())
@@ -271,6 +271,25 @@ public class CafBaseMediaRouteProviderTest {
 
         verify(mMediaRouterHelper.getShadowImpl()).removeCallback(any(MediaRouter.Callback.class));
         assertTrue(mProvider.mDiscoveryCallbacks.isEmpty());
+    }
+
+    @Test
+    public void testOnLocalNetworkPermissionGranted_reRegistersWithRequestDiscoveryFlag() {
+        MediaSource mockSource = mock(MediaSource.class);
+        MediaRouteSelector mockSelector = mock(MediaRouteSelector.class);
+        prepareMediaSource(mockSource, mockSelector, "source-id-1", "app-id-1");
+
+        mProvider.startObservingMediaSinks("source-id-1", "origin");
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        mProvider.onLocalNetworkPermissionGranted();
+
+        verify(mMediaRouterHelper.getShadowImpl()).removeCallback(any(MediaRouter.Callback.class));
+        verify(mMediaRouterHelper.getShadowImpl(), times(2))
+                .addCallback(
+                        eq(mockSelector),
+                        any(MediaRouter.Callback.class),
+                        eq(MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY));
     }
 
     @Test
@@ -685,7 +704,7 @@ public class CafBaseMediaRouteProviderTest {
         }
 
         @Override
-        public MediaSource getSourceFromId(@NonNull String sourceId) {
+        public MediaSource getSourceFromId(String sourceId) {
             return null;
         }
 

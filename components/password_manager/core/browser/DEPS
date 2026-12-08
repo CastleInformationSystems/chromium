@@ -6,6 +6,7 @@ include_rules = [
   "+components/favicon/core",
   "+components/favicon_base",
   "+components/keyed_service/core",
+  "+components/metrics",
   "+components/profile_metrics",
   "+components/pref_registry",
   "+components/security_state",
@@ -20,6 +21,7 @@ include_rules = [
   "+components/sync/service",
   "+components/sync/test",
   "+components/sync_preferences",
+  "+components/trusted_vault",
   "+components/ukm",
   "+components/undo",
   "+components/url_formatter",
@@ -44,18 +46,18 @@ include_rules = [
 ]
 
 specific_include_rules = {
-  "hsts_query_unittest\.cc": [
+  "hsts_query_unittest\\.cc": [
     "+services/network",
   ],
-  "http_credentials_cleaner_unittest\.cc": [
+  "http_credentials_cleaner_unittest\\.cc": [
     "+services/network",
   ],
-  "password_manager_blocklist_policy\.(cc|h)": [
+  "password_csv_reader_fuzzer\\.cc": [
+    "+third_party/fuzztest",
+  ],
+  "password_manager_blocklist_policy\\.(cc|h)": [
     "+components/keyed_service/content",
     "+components/policy/core/browser",
     "+components/user_prefs",
-  ],
-  ".*unit_test\.cc": [
-    "+components/autofill/core/browser/test_utils",
   ],
 }

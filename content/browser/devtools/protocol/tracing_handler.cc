@@ -51,6 +51,7 @@
 #include "services/resource_coordinator/public/cpp/memory_instrumentation/memory_instrumentation.h"
 #include "services/resource_coordinator/public/mojom/memory_instrumentation/memory_instrumentation.mojom-shared.h"
 #include "services/tracing/public/cpp/perfetto/perfetto_config.h"
+#include "services/tracing/public/cpp/perfetto/perfetto_data_source_names.h"
 #include "services/tracing/public/cpp/perfetto/perfetto_session.h"
 #include "services/tracing/public/cpp/perfetto/trace_packet_tokenizer.h"
 #include "services/tracing/public/cpp/trace_startup_config.h"
@@ -59,6 +60,10 @@
 #include "third_party/abseil-cpp/absl/strings/ascii.h"
 #include "third_party/inspector_protocol/crdtp/json.h"
 
+#if BUILDFLAG(IS_WIN)
+#include "components/tracing/common/etw_stack_sampling_win.h"
+#endif
+
 #if BUILDFLAG(IS_ANDROID)
 #include "content/browser/renderer_host/compositor_impl_android.h"
 #endif
@@ -66,6 +71,8 @@
 namespace content::protocol {
 
 namespace {
+
+bool g_did_adopt_startup_session = false;
 
 const double kMinimumReportingInterval = 250.0;
 
@@ -77,8 +84,24 @@ const char kTrackEventDataSourceName[] = "track_event";
 // Frames need to be at least 1x1, otherwise nothing would be captured.
 constexpr gfx::Size kMinFrameSize = gfx::Size(1, 1);
 
-// Frames do not need to be greater than 500x500 for tracing.
-constexpr gfx::Size kMaxFrameSize = gfx::Size(500, 500);
+// Default maximum width and height (in pixels) of each captured screenshot.
+// Callers can override this via the `screenshotMaxSize` parameter on
+// `Tracing.start` (subject to clamping in ResolveScreenshotParams).
+constexpr gfx::Size kDefaultMaxFrameSize = gfx::Size(500, 500);
+
+// Upper sanity bound on each screenshot dimension to reject pathological
+// values from the protocol surface.
+constexpr int kMaxScreenshotDimension = 4096;
+
+// Upper sanity bound on the total number of screenshots per session.
+constexpr int kMaxScreenshotCount = 100000;
+
+// Per-session memory budget for screenshot capture, in bytes. Matches the
+// pre-existing implicit budget of `500 * 500 * 4 * 450` = ~450 MB.
+constexpr int64_t kScreenshotMemoryBudgetBytes =
+    static_cast<int64_t>(kDefaultMaxFrameSize.width()) *
+    kDefaultMaxFrameSize.height() * 4 *
+    DevToolsTraceableScreenshot::kDefaultMaximumNumberOfScreenshots;
 
 // Convert from camel case to separator + lowercase.
 std::string ConvertFromCamelCase(const std::string& in_str, char separator) {
@@ -176,19 +199,14 @@ class DevToolsStreamEndpoint : public TracingController::TraceDataEndpoint {
   base::WeakPtr<TracingHandler> tracing_handler_;
 };
 
-std::string GetProcessHostHex(RenderProcessHost* host) {
-  return base::StringPrintf("0x%" PRIxPTR, reinterpret_cast<uintptr_t>(host));
-}
 
 void SendProcessReadyInBrowserEvent(const base::UnguessableToken& frame_token,
                                     RenderProcessHost* host) {
   auto data = std::make_unique<base::trace_event::TracedValue>();
   data->SetString("frame", frame_token.ToString());
-  data->SetString("processPseudoId", GetProcessHostHex(host));
   data->SetInteger("processId", static_cast<int>(host->GetProcess().Pid()));
-  TRACE_EVENT_INSTANT1(TRACE_DISABLED_BY_DEFAULT("devtools.timeline"),
-                       "ProcessReadyInBrowser", TRACE_EVENT_SCOPE_THREAD,
-                       "data", std::move(data));
+  TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("devtools.timeline"),
+                      "ProcessReadyInBrowser", "data", std::move(data));
 }
 
 void FillFrameData(base::trace_event::TracedValue* data,
@@ -215,7 +233,6 @@ void FillFrameData(base::trace_event::TracedValue* data,
   RenderProcessHost* process_host = frame_host->GetProcess();
   const base::Process& process_handle = process_host->GetProcess();
   if (!process_handle.IsValid()) {
-    data->SetString("processPseudoId", GetProcessHostHex(process_host));
     frame_host->GetProcess()->PostTaskWhenProcessIsReady(
         base::BindOnce(&SendProcessReadyInBrowserEvent,
                        frame_host->devtools_frame_token(), process_host));
@@ -236,22 +253,7 @@ StringToMemoryDumpLevelOfDetail(const std::string& str) {
   return {};
 }
 
-void AddPidsToProcessFilter(
-    const std::unordered_set<base::ProcessId>& included_process_ids,
-    perfetto::TraceConfig& trace_config) {
-  const std::string kDataSourceName = kTrackEventDataSourceName;
-  for (auto& data_source : *(trace_config.mutable_data_sources())) {
-    auto* source_config = data_source.mutable_config();
-    if (source_config->name() == kDataSourceName) {
-      for (auto& enabled_pid : included_process_ids) {
-        *data_source.add_producer_name_filter() = base::StrCat(
-            {tracing::mojom::kPerfettoProducerNamePrefix,
-             base::NumberToString(static_cast<uint32_t>(enabled_pid))});
-      }
-      break;
-    }
-  }
-}
+const char kNeverMatchingProducerName[] = "org.chromium-0";
 
 bool IsChromeDataSource(const std::string& data_source_name) {
   return base::StartsWith(data_source_name, "org.chromium.") ||
@@ -289,8 +291,7 @@ void ConvertToTrackEventConfigIfNeeded(perfetto::TraceConfig& trace_config) {
     }
   }
   for (auto& data_source : *trace_config.mutable_data_sources()) {
-    if (data_source.config().name() ==
-            tracing::mojom::kTraceEventDataSourceName &&
+    if (data_source.config().name() == tracing::kTraceEventDataSourceName &&
         data_source.config().has_chrome_config()) {
       data_source.mutable_config()->set_name(kTrackEventDataSourceName);
       base::trace_event::TraceConfig base_config(
@@ -323,8 +324,8 @@ class TracingHandler::PerfettoTracingSession {
   void EnableTracing(const perfetto::TraceConfig& perfetto_config,
                      base::OnceCallback<void(const std::string& /*error_msg*/)>
                          start_callback) {
-    DCHECK(!tracing_session_);
-    DCHECK(!tracing_active_);
+    CHECK(!tracing_session_, base::NotFatalUntil::M159);
+    CHECK(!tracing_active_, base::NotFatalUntil::M159);
 
     g_any_agent_tracing = true;
     tracing_active_ = true;
@@ -363,7 +364,8 @@ class TracingHandler::PerfettoTracingSession {
   void AdoptStartupTracingSession(
       const perfetto::TraceConfig& perfetto_config) {
     // Start a perfetto tracing session, which will claim startup tracing data.
-    DCHECK(!TracingController::GetInstance()->IsTracing());
+    CHECK(!TracingController::GetInstance()->IsTracing(),
+          base::NotFatalUntil::M159);
     waiting_for_startup_tracing_enabled_ = true;
     EnableTracing(
         perfetto_config,
@@ -382,7 +384,8 @@ class TracingHandler::PerfettoTracingSession {
     for (auto& data_source : *(config_without_filters.mutable_data_sources())) {
       data_source.clear_producer_name_filter();
     }
-    DCHECK(config_without_filters == last_perfetto_config_);
+    CHECK(config_without_filters == last_perfetto_config_,
+          base::NotFatalUntil::M159);
     last_perfetto_config_ = std::move(config_without_filters);
 #endif
 
@@ -391,7 +394,7 @@ class TracingHandler::PerfettoTracingSession {
 
   void DisableTracing(
       scoped_refptr<TracingController::TraceDataEndpoint> endpoint) {
-    DCHECK(endpoint);
+    CHECK(endpoint, base::NotFatalUntil::M159);
     if (waiting_for_startup_tracing_enabled_) {
       pending_disable_tracing_task_ =
           base::BindOnce(&PerfettoTracingSession::DisableTracing,
@@ -422,7 +425,7 @@ class TracingHandler::PerfettoTracingSession {
                                               float percent_full,
                                               size_t approximate_event_count)>
                           on_buffer_usage_callback) {
-    DCHECK(on_buffer_usage_callback);
+    CHECK(on_buffer_usage_callback, base::NotFatalUntil::M159);
     if (!tracing_session_) {
       std::move(on_buffer_usage_callback).Run(false, 0.0f, 0);
       return;
@@ -452,7 +455,7 @@ class TracingHandler::PerfettoTracingSession {
 
  private:
   void OnStartupTracingEnabled(const std::string& error_msg) {
-    DCHECK(error_msg.empty());
+    CHECK(error_msg.empty(), base::NotFatalUntil::M159);
     waiting_for_startup_tracing_enabled_ = false;
     if (pending_disable_tracing_task_)
       std::move(pending_disable_tracing_task_).Run();
@@ -479,7 +482,7 @@ class TracingHandler::PerfettoTracingSession {
   }
 
   void OnTracingSessionStopped() {
-    DCHECK(tracing_session_);
+    CHECK(tracing_session_, base::NotFatalUntil::M159);
 
     auto weak_ptr = weak_factory_.GetWeakPtr();
 
@@ -559,15 +562,18 @@ class TracingHandler::PerfettoTracingSession {
 
 TracingHandler::TracingHandler(DevToolsAgentHostImpl* host,
                                DevToolsIOContext* io_context,
-                               DevToolsSession* root_session)
+                               DevToolsSession* root_session,
+                               bool is_trusted)
     : DevToolsDomainHandler(Tracing::Metainfo::domainName),
       io_context_(io_context),
       host_(host),
       session_for_process_filter_(root_session),
+      is_trusted_(is_trusted),
       did_initiate_recording_(false),
       return_as_stream_(false),
       gzip_compression_(false),
       buffer_usage_reporting_interval_(0) {
+  CHECK(is_trusted_ || session_for_process_filter_);
   video_consumer_ = std::make_unique<DevToolsVideoConsumer>(base::BindRepeating(
       &TracingHandler::OnFrameFromVideoConsumer, base::Unretained(this)));
 }
@@ -632,6 +638,8 @@ void TracingHandler::OnTraceComplete() {
   if (!trace_data_buffer_state_.data.empty())
     OnTraceDataCollected(std::make_unique<std::string>(""));
 
+  // TODO(crbug.com/575410219): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(trace_data_buffer_state_.data.empty());
   DCHECK_EQ(0u, trace_data_buffer_state_.pos);
   DCHECK_EQ(0, trace_data_buffer_state_.open_braces);
@@ -668,6 +676,8 @@ std::string TracingHandler::UpdateTraceDataBuffer(
         break;
       case '}':
         if (!state.in_string && !state.slashed) {
+          // TODO(crbug.com/573976460): CHECK-exclusion: Convert to a CHECK once
+          // we are confident it won't be triggered.
           DCHECK_GT(state.open_braces, 0);
           state.open_braces--;
           if (state.open_braces == 0)
@@ -725,6 +735,8 @@ void TracingHandler::Start(
     std::unique_ptr<Tracing::TraceConfig> config,
     std::optional<Binary> perfetto_config,
     std::optional<std::string> tracing_backend,
+    std::optional<int> screenshot_max_size,
+    std::optional<int> screenshot_max_count,
     std::unique_ptr<StartCallback> callback) {
   bool return_as_stream = transfer_mode.value_or("") ==
                           Tracing::Start::TransferModeEnum::ReturnAsStream;
@@ -761,6 +773,13 @@ void TracingHandler::Start(
     }
 
     ConvertToTrackEventConfigIfNeeded(trace_config);
+#if BUILDFLAG(IS_WIN)
+    // TODO(jessemckenna): replace this with
+    // `tracing::AdaptPerfettoConfigForChrome()`, to make sure all
+    // Chrome-specific config adaptations are applied.
+    tracing::AddEtwStackSamplingDebugIds(trace_config);
+#endif
+
   } else {
     base::trace_event::TraceConfig browser_config =
         base::trace_event::TraceConfig();
@@ -777,6 +796,16 @@ void TracingHandler::Start(
                                                proto_format);
   }
 
+  if (!is_trusted_) {
+    FilterUntrustedDataSources(trace_config);
+    if (!trace_config.data_sources_size()) {
+      callback->sendFailure(Response::InvalidParams(
+          "Supplied perfettoConfig doesn't have any allowed data sources "
+          "specified"));
+      return;
+    }
+  }
+
   std::optional<perfetto::BackendType> backend = GetBackendTypeFromParameters(
       tracing_backend.value_or(Tracing::TracingBackendEnum::Auto),
       trace_config);
@@ -784,6 +813,22 @@ void TracingHandler::Start(
   if (!backend) {
     callback->sendFailure(Response::InvalidParams(
         "Unsupported value for tracing_backend parameter."));
+    return;
+  }
+
+  if (*backend == perfetto::BackendType::kSystemBackend && !is_trusted_) {
+    callback->sendFailure(Response::ServerError(
+        "System backend is not allowed for the current client"));
+    return;
+  }
+
+  gfx::Size resolved_screenshot_max_frame_size;
+  int resolved_screenshot_max_count = 0;
+  Response screenshot_params_response = ResolveScreenshotParams(
+      screenshot_max_size, screenshot_max_count,
+      &resolved_screenshot_max_frame_size, &resolved_screenshot_max_count);
+  if (!screenshot_params_response.IsSuccess()) {
+    callback->sendFailure(std::move(screenshot_params_response));
     return;
   }
 
@@ -825,23 +870,38 @@ void TracingHandler::Start(
       buffer_usage_reporting_interval.value_or(0);
   did_initiate_recording_ = true;
   trace_config_ = std::move(trace_config);
+  screenshot_max_frame_size_ = resolved_screenshot_max_frame_size;
+  screenshot_max_count_ = resolved_screenshot_max_count;
 
   if (session_for_process_filter_) {
+    std::erase_if(*trace_config_.mutable_data_sources(),
+                  [](const perfetto::TraceConfig::DataSource& data_source) {
+                    return !IsChromeDataSource(data_source.config().name());
+                  });
     process_set_monitor_ = TracingProcessSetMonitor::Start(
         *session_for_process_filter_,
         base::BindRepeating(&TracingHandler::AddProcessToFilter,
                             base::Unretained(this)));
     std::unordered_set<base::ProcessId> pids = process_set_monitor_->GetPids();
 
-    base::ProcessId browser_pid = base::Process::Current().Pid();
-    pids.insert(browser_pid);
-    if (auto* gpu_process_host =
-            GpuProcessHost::Get(GPU_PROCESS_KIND_SANDBOXED,
-                                /* force_create */ false)) {
-      base::ProcessId gpu_pid = gpu_process_host->process_id();
-      if (gpu_pid != base::kNullProcessId) {
-        pids.insert(gpu_pid);
+    if (is_trusted_) {
+      base::ProcessId browser_pid = base::Process::Current().Pid();
+      pids.insert(browser_pid);
+      if (auto* gpu_process_host =
+              GpuProcessHost::Get(GPU_PROCESS_KIND_SANDBOXED,
+                                  /* force_create */ false)) {
+        base::ProcessId gpu_pid = gpu_process_host->process_id();
+        if (gpu_pid != base::kNullProcessId) {
+          pids.insert(gpu_pid);
+        }
       }
+    } else {
+      pids.erase(base::Process::Current().Pid());
+    }
+
+    for (auto& data_source : *trace_config_.mutable_data_sources()) {
+      data_source.clear_producer_name_regex_filter();
+      data_source.clear_producer_name_filter();
     }
     AddPidsToProcessFilter(pids, trace_config_);
   }
@@ -870,6 +930,9 @@ perfetto::TraceConfig TracingHandler::CreatePerfettoConfiguration(
 void TracingHandler::AddProcessToFilter(base::ProcessId pid) {
   CHECK(did_initiate_recording_);
   CHECK(session_);
+  if (!is_trusted_ && pid == base::Process::Current().Pid()) {
+    return;
+  }
   AddPidsToProcessFilter({pid}, trace_config_);
   session_->ChangeTraceConfig(trace_config_);
 }
@@ -883,11 +946,15 @@ void TracingHandler::AttemptAdoptStartupSession(
   if (session_for_process_filter_) {
     return;
   }
-  auto& startup_config = tracing::TraceStartupConfig::GetInstance();
-  if (!startup_config.AttemptAdoptBySessionOwner(
+  if (g_did_adopt_startup_session) {
+    return;
+  }
+  const auto& startup_config = tracing::TraceStartupConfig::GetInstance();
+  if (!startup_config.ShouldAdoptBySessionOwner(
           tracing::TraceStartupConfig::SessionOwner::kDevToolsTracingHandler)) {
     return;
   }
+  g_did_adopt_startup_session = true;
 
   return_as_stream_ = return_as_stream;
   gzip_compression_ = gzip_compression;
@@ -939,10 +1006,14 @@ void TracingHandler::GetCategories(
                      weak_factory_.GetWeakPtr(), std::move(callback)));
 }
 
-Response TracingHandler::GetTrackEventDescriptor(Binary* out_descriptor) {
-  *out_descriptor = Binary::fromVector(
-      TracingController::GetInstance()->GetTrackEventDescriptor());
-  return Response::Success();
+void TracingHandler::GetTrackEventDescriptor(
+    std::unique_ptr<GetTrackEventDescriptorCallback> callback) {
+  TracingController::GetInstance()->GetTrackEventDescriptor(base::BindOnce(
+      [](std::unique_ptr<GetTrackEventDescriptorCallback> callback,
+         std::vector<uint8_t> descriptor) {
+        callback->sendSuccess(Binary::fromVector(std::move(descriptor)));
+      },
+      std::move(callback)));
 }
 
 void TracingHandler::OnRecordingEnabled(std::unique_ptr<StartCallback> callback,
@@ -975,7 +1046,8 @@ void TracingHandler::OnRecordingEnabled(std::unique_ptr<StartCallback> callback,
       video_consumer_->SetFrameSinkId(
           frame_host->GetRenderWidgetHost()->GetFrameSinkId());
     }
-    video_consumer_->SetMinAndMaxFrameSize(kMinFrameSize, kMaxFrameSize);
+    video_consumer_->SetMinAndMaxFrameSize(kMinFrameSize,
+                                           screenshot_max_frame_size_);
     video_consumer_->StartCapture();
   }
 }
@@ -1006,6 +1078,10 @@ void TracingHandler::RequestMemoryDump(
     std::optional<bool> deterministic,
     std::optional<std::string> level_of_detail,
     std::unique_ptr<RequestMemoryDumpCallback> callback) {
+  if (!is_trusted_) {
+    callback->sendFailure(Response::ServerError("Not allowed"));
+    return;
+  }
   if (!IsTracing()) {
     callback->sendFailure(Response::ServerError("Tracing is not started"));
     return;
@@ -1065,9 +1141,8 @@ void TracingHandler::OnFrameFromVideoConsumer(
                       std::make_unique<DevToolsTraceableScreenshot>(skbitmap));
 
   ++number_of_screenshots_from_video_consumer_;
-  DCHECK(video_consumer_);
-  if (number_of_screenshots_from_video_consumer_ >=
-      DevToolsTraceableScreenshot::kMaximumNumberOfScreenshots) {
+  CHECK(video_consumer_, base::NotFatalUntil::M159);
+  if (number_of_screenshots_from_video_consumer_ >= screenshot_max_count_) {
     video_consumer_->StopCapture();
   }
 }
@@ -1102,7 +1177,7 @@ void TracingHandler::UpdateBufferUsage() {
 
 void TracingHandler::StopTracing(
     const scoped_refptr<TracingController::TraceDataEndpoint>& endpoint) {
-  DCHECK(session_);
+  CHECK(session_, base::NotFatalUntil::M159);
   buffer_usage_poll_timer_.reset();
   process_set_monitor_.reset();
   if (endpoint) {
@@ -1138,9 +1213,8 @@ void TracingHandler::EmitFrameTree() {
     });
     data->EndArray();
   }
-  TRACE_EVENT_INSTANT1(TRACE_DISABLED_BY_DEFAULT("devtools.timeline"),
-                       "TracingStartedInBrowser", TRACE_EVENT_SCOPE_THREAD,
-                       "data", std::move(data));
+  TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("devtools.timeline"),
+                      "TracingStartedInBrowser", "data", std::move(data));
 }
 
 void TracingHandler::WillInitiatePrerender(FrameTreeNode* frame_tree_node) {
@@ -1150,21 +1224,20 @@ void TracingHandler::WillInitiatePrerender(FrameTreeNode* frame_tree_node) {
   auto data = std::make_unique<base::trace_event::TracedValue>();
   FillFrameData(data.get(), frame_tree_node->current_frame_host(),
                 frame_tree_node->current_url());
-  TRACE_EVENT_INSTANT1(TRACE_DISABLED_BY_DEFAULT("devtools.timeline"),
-                       "FrameCommittedInBrowser", TRACE_EVENT_SCOPE_THREAD,
-                       "data", std::move(data));
+  TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("devtools.timeline"),
+                      "FrameCommittedInBrowser", "data", std::move(data));
 }
 
 void TracingHandler::ReadyToCommitNavigation(
     NavigationRequest* navigation_request) {
-  if (!did_initiate_recording_)
+  if (!did_initiate_recording_) {
     return;
+  }
   auto data = std::make_unique<base::trace_event::TracedValue>();
   RenderFrameHostImpl* frame_host = navigation_request->GetRenderFrameHost();
   FillFrameData(data.get(), frame_host, navigation_request->GetURL());
-  TRACE_EVENT_INSTANT1(TRACE_DISABLED_BY_DEFAULT("devtools.timeline"),
-                       "FrameCommittedInBrowser", TRACE_EVENT_SCOPE_THREAD,
-                       "data", std::move(data));
+  TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("devtools.timeline"),
+                      "FrameCommittedInBrowser", "data", std::move(data));
   if (frame_host->IsOutermostMainFrame()) {
     video_consumer_->SetFrameSinkId(navigation_request->GetRenderFrameHost()
                                         ->GetRenderWidgetHost()
@@ -1173,8 +1246,9 @@ void TracingHandler::ReadyToCommitNavigation(
 }
 
 void TracingHandler::FrameDeleted(FrameTreeNodeId frame_tree_node_id) {
-  if (!did_initiate_recording_)
+  if (!did_initiate_recording_) {
     return;
+  }
   FrameTreeNode* node = FrameTreeNode::GloballyFindByID(frame_tree_node_id);
 
   if (!node->current_frame_host()) {
@@ -1185,14 +1259,85 @@ void TracingHandler::FrameDeleted(FrameTreeNodeId frame_tree_node_id) {
   auto data = std::make_unique<base::trace_event::TracedValue>();
   data->SetString(
       "frame", node->current_frame_host()->devtools_frame_token().ToString());
-  TRACE_EVENT_INSTANT1(TRACE_DISABLED_BY_DEFAULT("devtools.timeline"),
-                       "FrameDeletedInBrowser", TRACE_EVENT_SCOPE_THREAD,
-                       "data", std::move(data));
+  TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("devtools.timeline"),
+                      "FrameDeletedInBrowser", "data", std::move(data));
+}
+
+// static
+void TracingHandler::FilterUntrustedDataSources(
+    perfetto::TraceConfig& trace_config) {
+  std::erase_if(
+      *trace_config.mutable_data_sources(),
+      [](const perfetto::TraceConfig::DataSource& data_source) {
+        return data_source.config().name() != tracing::kMetaData2SourceName &&
+               data_source.config().name() != kTrackEventDataSourceName;
+      });
+}
+
+// static
+void TracingHandler::AddPidsToProcessFilter(
+    const std::unordered_set<base::ProcessId>& included_process_ids,
+    perfetto::TraceConfig& trace_config) {
+  for (auto& data_source : *(trace_config.mutable_data_sources())) {
+      std::unordered_set<std::string> existing_filters(
+          data_source.producer_name_filter().begin(),
+          data_source.producer_name_filter().end());
+      for (auto& enabled_pid : included_process_ids) {
+        std::string new_filter = base::StrCat(
+            {tracing::kPerfettoProducerNamePrefix,
+             base::NumberToString(static_cast<uint32_t>(enabled_pid))});
+        if (existing_filters.find(new_filter) == existing_filters.end()) {
+          *data_source.add_producer_name_filter() = std::move(new_filter);
+        }
+      }
+
+      if (data_source.producer_name_filter_size() == 0) {
+        // An empty `producer_name_filter` in Perfetto matches all
+        // producers. Insert a never-matching producer name so the filter
+        // remains non-empty and matches no processes until a valid process
+        // is added.
+        *data_source.add_producer_name_filter() = kNeverMatchingProducerName;
+      }
+  }
 }
 
 // static
 bool TracingHandler::IsStartupTracingActive() {
   return ::tracing::TraceStartupConfig::GetInstance().IsEnabled();
+}
+
+// static
+Response TracingHandler::ResolveScreenshotParams(
+    std::optional<int> requested_max_size,
+    std::optional<int> requested_max_count,
+    gfx::Size* resolved_max_frame_size,
+    int* resolved_max_count) {
+  const int max_size =
+      requested_max_size.value_or(kDefaultMaxFrameSize.width());
+  const int max_count = requested_max_count.value_or(
+      DevToolsTraceableScreenshot::kDefaultMaximumNumberOfScreenshots);
+
+  if (max_size <= 0 || max_size > kMaxScreenshotDimension) {
+    return Response::InvalidParams(base::StringPrintf(
+        "screenshotMaxSize must be in [1, %d].", kMaxScreenshotDimension));
+  }
+  if (max_count <= 0 || max_count > kMaxScreenshotCount) {
+    return Response::InvalidParams(base::StringPrintf(
+        "screenshotMaxCount must be in [1, %d].", kMaxScreenshotCount));
+  }
+
+  const int64_t budget =
+      static_cast<int64_t>(max_size) * max_size * 4 * max_count;
+  if (budget > kScreenshotMemoryBudgetBytes) {
+    return Response::InvalidParams(base::StringPrintf(
+        "screenshotMaxSize^2 * 4 * screenshotMaxCount (%" PRId64
+        ") exceeds the per-session screenshot memory budget (%" PRId64 ").",
+        budget, kScreenshotMemoryBudgetBytes));
+  }
+
+  *resolved_max_frame_size = gfx::Size(max_size, max_size);
+  *resolved_max_count = max_count;
+  return Response::Success();
 }
 
 // static

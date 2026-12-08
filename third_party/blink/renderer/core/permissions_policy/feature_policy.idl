@@ -2,13 +2,17 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// https://wicg.github.io/feature-policy/#the-policy-object
+// https://w3c.github.io/webappsec-permissions-policy/#the-policy-object
 [
   Exposed=Window,
-  ImplementedAs=DOMFeaturePolicy
-] interface FeaturePolicy {
-  [MeasureAs=FeaturePolicyJSAPI, CallWith=ScriptState] boolean allowsFeature(DOMString feature, optional DOMString origin);
+  ImplementedAs=DOMFeaturePolicy,
+  LegacyWindowAlias=FeaturePolicy
+] interface PermissionsPolicy {
+  // The FeaturePolicyJSAPI use counter is recorded in DOMFeaturePolicy for
+  // methods that take a feature name so that queries for some features can be
+  // excluded.
+  [CallWith=ScriptState] boolean allowsFeature(DOMString feature, optional DOMString origin);
   [MeasureAs=FeaturePolicyJSAPI, CallWith=ScriptState] sequence<DOMString> features();
   [MeasureAs=FeaturePolicyJSAPI, CallWith=ScriptState] sequence<DOMString> allowedFeatures();
-  [MeasureAs=FeaturePolicyJSAPI, CallWith=ScriptState] sequence<DOMString> getAllowlistForFeature(DOMString feature);
+  [CallWith=ScriptState] sequence<DOMString> getAllowlistForFeature(DOMString feature);
 };

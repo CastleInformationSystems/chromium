@@ -9,9 +9,13 @@
 #include "chrome/browser/ui/omnibox/omnibox_controller.h"
 
 OmniboxPopupView::OmniboxPopupView(OmniboxController* controller)
-    : controller_(controller) {}
+    : controller_(controller), construction_time_(base::TimeTicks::Now()) {}
 
 OmniboxPopupView::~OmniboxPopupView() = default;
+
+OmniboxPopupHost* OmniboxPopupView::popup_host() const {
+  return nullptr;
+}
 
 OmniboxController* OmniboxPopupView::controller() {
   return const_cast<OmniboxController*>(
@@ -25,4 +29,24 @@ const OmniboxController* OmniboxPopupView::controller() const {
 std::u16string_view OmniboxPopupView::GetAccessibleButtonTextForResult(
     size_t line) const {
   return {};
+}
+
+OmniboxPopupViewBrowserView* OmniboxPopupView::AsOmniboxPopupViewBrowserView() {
+  return nullptr;
+}
+
+bool OmniboxPopupView::IsPopupHandlerReady() const {
+  return false;
+}
+
+bool OmniboxPopupView::IsReverting() const {
+  return false;
+}
+
+void OmniboxPopupView::SetIsReverting(bool reverting) {}
+
+bool OmniboxPopupView::RequestWebUIContextMenu(
+    const gfx::Point& screen_point,
+    ui::mojom::MenuSourceType source_type) {
+  return false;
 }

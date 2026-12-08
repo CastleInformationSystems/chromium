@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <functional>
 #include <iterator>
-#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -19,7 +18,6 @@
 #include "base/base64.h"
 #include "base/check.h"
 #include "base/check_op.h"
-#include "base/containers/enum_set.h"
 #include "base/containers/extend.h"
 #include "base/containers/map_util.h"
 #include "base/containers/to_value_list.h"
@@ -37,11 +35,11 @@
 #include "build/buildflag.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/web_applications/model/web_app_icon_types.h"
 #include "chrome/browser/web_applications/policy/web_app_policy_manager.h"
 #include "chrome/browser/web_applications/proto/web_app_install_state.pb.h"
 #include "chrome/browser/web_applications/web_app_constants.h"
 #include "chrome/browser/web_applications/web_app_icon_manager.h"
-#include "chrome/browser/web_applications/web_app_install_info.h"
 #include "chrome/browser/web_applications/web_app_management_type.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_registrar.h"
@@ -59,6 +57,7 @@
 #include "components/services/app_service/public/cpp/run_on_os_login_types.h"
 #include "components/site_engagement/content/site_engagement_service.h"
 #include "components/webapps/browser/web_app_error_page_constants.h"
+#include "components/webapps/common/constants.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
@@ -70,6 +69,8 @@
 #include "third_party/blink/public/common/safe_url_pattern.h"
 #include "third_party/blink/public/mojom/manifest/display_mode.mojom-shared.h"
 #include "third_party/blink/public/mojom/manifest/manifest.mojom-shared.h"
+#include "third_party/icu/source/common/unicode/uchar.h"
+#include "third_party/icu/source/common/unicode/utf16.h"
 #include "third_party/liburlpattern/options.h"
 #include "third_party/liburlpattern/part.h"
 #include "third_party/liburlpattern/pattern.h"
@@ -79,10 +80,10 @@
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
-#include "ash/webui/system_apps/public/system_web_app_type.h"
 #include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_types.h"
 #include "chromeos/ash/components/file_manager/app_id.h"
+#include "chromeos/ash/components/system_web_apps/system_web_app_type.h"
 #include "components/user_manager/user_manager.h"
 #endif  // BUILDFLAG(IS_CHROMEOS)
 namespace web_app {
@@ -128,7 +129,7 @@ class AppIconFetcherTask : public content::WebContentsObserver {
                      WebAppProvider* web_app_provider,
                      const webapps::AppId& app_id)
       : WebContentsObserver(web_contents) {
-    DCHECK(web_contents);
+    CHECK(web_contents, base::NotFatalUntil::M162);
     // For best results, this should be of equal (or slightly higher) value than
     // the width and height of the presented icon on the default offline error
     // page (see webapp_default_offline.[html|css] for icon details).
@@ -157,14 +158,14 @@ class AppIconFetcherTask : public content::WebContentsObserver {
     MaybeSendImageAndSelfDestruct();
   }
 
-  void OnIconFetched(int fetched_size,
-                     std::map<SquareSizePx, SkBitmap> icon_bitmaps) {
-    DCHECK_EQ(icon_bitmaps.size(), 1ul);
-    DCHECK_EQ(icon_bitmaps.begin()->first, fetched_size);
-    if (icon_bitmaps.size() == 0) {
+  void OnIconFetched(int fetched_size, OrderedSizeToBitmap icon_bitmaps) {
+    if (icon_bitmaps.empty()) {
       delete this;
       return;
     }
+    CHECK_EQ(icon_bitmaps.size(), 1ul, base::NotFatalUntil::M162);
+    CHECK_EQ(icon_bitmaps.begin()->first, fetched_size,
+             base::NotFatalUntil::M162);
     icon_url_ = EncodeIconAsUrl(icon_bitmaps.begin()->second);
     MaybeSendImageAndSelfDestruct();
   }
@@ -179,8 +180,8 @@ class AppIconFetcherTask : public content::WebContentsObserver {
     if (!document_ready_ || icon_url_.is_empty()) {
       return;
     }
-    DCHECK(web_contents());
-    DCHECK(icon_url_.is_valid());
+    CHECK(web_contents(), base::NotFatalUntil::M162);
+    CHECK(icon_url_.is_valid(), base::NotFatalUntil::M162);
 
     std::u16string app_icon_inline =
         std::u16string(u"var icon = document.getElementById('icon');") +
@@ -188,7 +189,7 @@ class AppIconFetcherTask : public content::WebContentsObserver {
 
     content::RenderFrameHost* host = web_contents()->GetPrimaryMainFrame();
     host->ExecuteJavaScriptInIsolatedWorld(app_icon_inline, base::DoNothing(),
-                                           ISOLATED_WORLD_ID_EXTENSIONS);
+                                           ISOLATED_WORLD_ID_CHROME_INTERNAL);
 
     delete this;
   }
@@ -429,7 +430,33 @@ std::vector<std::u16string> TransformFileExtensionsForDisplay(
   std::ranges::transform(
       extensions, std::back_inserter(extensions_for_display),
       [](const std::string& extension) {
-        return base::UTF8ToUTF16(base::ToUpperASCII(extension.substr(1)));
+        if (extension.empty()) {
+          return std::u16string();
+        }
+        std::u16string ext_u16 =
+            base::UTF8ToUTF16(base::ToUpperASCII(extension.substr(1)));
+        std::u16string sanitized;
+        sanitized.reserve(ext_u16.size());
+        for (size_t i = 0; i < ext_u16.length();) {
+          UChar32 c;
+          U16_NEXT(ext_u16, i, ext_u16.length(), c);
+          // TODO(crbug.com/530303003): This check for control and format
+          // characters is duplicated across manifest parsing, IPC validation,
+          // and PWA display. Consider consolidating it into a shared helper in
+          // //base/strings/string_util.h.
+          if (!base::IsUnicodeControl(c) && u_charType(c) != U_FORMAT_CHAR) {
+            if (c <= 0xFFFF) {
+              // Safe to cast UChar32 to char16_t here because the guard ensures
+              // c is within the BMP (<= 0xFFFF), and Unicode code points are
+              // non-negative.
+              sanitized.push_back(static_cast<char16_t>(c));
+            } else {
+              sanitized.push_back(U16_LEAD(c));
+              sanitized.push_back(U16_TRAIL(c));
+            }
+          }
+        }
+        return sanitized;
       });
   return extensions_for_display;
 }
@@ -572,34 +599,6 @@ bool IsValidScopeForLinkCapturing(const GURL& scope) {
   return scope.is_valid() && scope.has_scheme() && scope.SchemeIsHTTPOrHTTPS();
 }
 
-void ResetAllContentSettingsForWebApp(Profile* profile, const GURL& app_scope) {
-  HostContentSettingsMap* host_content_settings_map =
-      HostContentSettingsMapFactory::GetForProfile(profile);
-  for (int i = static_cast<int>(ContentSettingsType::kMinValue);
-       i <= static_cast<int>(ContentSettingsType::kMaxValue); ++i) {
-    ContentSettingsType content_type = static_cast<ContentSettingsType>(i);
-
-    if (content_type == ContentSettingsType::MIXEDSCRIPT ||
-        content_type == ContentSettingsType::PROTOCOL_HANDLERS) {
-      // These types are excluded because one can't call
-      // GetDefaultContentSetting() for them.
-      continue;
-    }
-
-    // ContentSettingsType enum values may include deprecated types or other
-    // that are not registered in the PermissionSettingsRegistry.
-    // `Get()` returns nullptr for unregistered types. Skip these, as they
-    // cannot be managed or reset via HostContentSettingsMap.
-    if (!content_settings::PermissionSettingsRegistry::GetInstance()->Get(
-            content_type)) {
-      continue;
-    }
-
-    host_content_settings_map->SetPermissionSettingDefaultScope(
-        app_scope, app_scope, content_type, CONTENT_SETTING_DEFAULT);
-  }
-}
-
 // TODO(crbug.com/331208955): Remove after migration.
 bool WillBeSystemWebApp(const webapps::AppId& app_id,
                         WebAppManagementTypes sources) {
@@ -610,5 +609,24 @@ bool WillBeSystemWebApp(const webapps::AppId& app_id,
   return false;
 #endif
 }
+
+// LINT.IfChange(WebAppPrefs)
+void ClearWebAppProfilePrefs(PrefService* profile_prefs) {
+  profile_prefs->ClearPref(prefs::kWebAppsPreferences);
+  profile_prefs->ClearPref(prefs::kWebAppsDailyMetrics);
+  profile_prefs->ClearPref(prefs::kWebAppsAppAgnosticIphState);
+  profile_prefs->ClearPref(prefs::kWebAppsAppAgnosticMlState);
+  profile_prefs->ClearPref(prefs::kWebAppsAppAgnosticIPHLinkCapturingState);
+  profile_prefs->ClearPref(prefs::kWebAppsLastPreinstallSynchronizeVersion);
+  profile_prefs->ClearPref(webapps::kWebAppsMigratedPreinstalledApps);
+  profile_prefs->ClearPref(prefs::kWebAppsDidMigrateDefaultChromeApps);
+  profile_prefs->ClearPref(prefs::kWebAppsUninstalledDefaultChromeApps);
+  profile_prefs->ClearPref(prefs::kAppShortcutsVersion);
+  profile_prefs->ClearPref(prefs::kAppShortcutsArch);
+  profile_prefs->ClearPref(prefs::kAppShortcutsOsVersion);
+  profile_prefs->ClearPref(prefs::kIsolatedWebAppPendingInitializationCount);
+  profile_prefs->ClearPref(prefs::kIsolatedWebAppUserInstallationEnabled);
+}
+// LINT.ThenChange()
 
 }  // namespace web_app

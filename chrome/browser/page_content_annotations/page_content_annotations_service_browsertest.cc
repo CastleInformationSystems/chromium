@@ -4,10 +4,21 @@
 
 #include "components/page_content_annotations/core/page_content_annotations_service.h"
 
+#include <cstddef>
+#include <memory>
 #include <optional>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <variant>
+#include <vector>
 
 #include "base/functional/callback.h"
 #include "base/path_service.h"
+#include "base/scoped_observation.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/run_until.h"
@@ -22,25 +33,27 @@
 #include "chrome/browser/page_content_annotations/page_content_annotations_service_factory.h"
 #include "chrome/browser/page_content_annotations/page_content_extraction_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
-#include "components/history/core/browser/features.h"
 #include "components/history/core/browser/history_database.h"
 #include "components/history/core/browser/history_db_task.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/test/history_service_test_util.h"
 #include "components/network_session_configurator/common/network_switches.h"
-#include "components/optimization_guide/core/delivery/test_model_info_builder.h"
+#include "components/optimization_guide/core/delivery/model_info.h"
 #include "components/optimization_guide/core/inference/execution_status.h"
-#include "components/optimization_guide/core/optimization_guide_enums.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
 #include "components/optimization_guide/core/optimization_guide_proto_util.h"
-#include "components/optimization_guide/machine_learning_tflite_buildflags.h"
 #include "components/optimization_guide/proto/page_entities_metadata.pb.h"
+#include "components/page_content_annotations/content/annotate_page_content_request.h"
+#include "components/page_content_annotations/content/annotate_page_content_request_metrics.h"
 #include "components/page_content_annotations/content/page_content_annotations_web_contents_observer.h"
 #include "components/page_content_annotations/content/page_content_extraction_service.h"
+#include "components/page_content_annotations/content/page_context_fetcher_metrics.h"
 #include "components/page_content_annotations/core/page_content_annotations_enums.h"
 #include "components/page_content_annotations/core/page_content_annotations_features.h"
 #include "components/page_content_annotations/core/page_content_annotations_switches.h"
@@ -49,15 +62,29 @@
 #include "components/page_content_annotations/core/test_page_content_annotator.h"
 #include "components/passage_embeddings/core/passage_embeddings_test_util.h"
 #include "components/ukm/test_ukm_recorder.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/test_navigation_observer.h"
+#include "mojo/public/cpp/bindings/receiver.h"
 #include "net/dns/mock_host_resolver.h"
+#include "net/test/embedded_test_server/embedded_test_server.h"
+#include "pdf/buildflags.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "services/metrics/public/cpp/ukm_source.h"
 #include "services/metrics/public/mojom/ukm_interface.mojom-forward.h"
+#include "testing/gmock/include/gmock/gmock-matchers.h"
 #include "testing/gmock/include/gmock/gmock.h"
+#include "testing/gtest/include/gtest/gtest-param-test.h"
+#include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
+
+#if BUILDFLAG(ENABLE_PDF)
+#include "chrome/browser/pdf/pdf_extension_test_util.h"
+#include "components/pdf/browser/pdf_document_helper.h"
+#include "mojo/public/cpp/bindings/pending_remote.h"
+#include "pdf/mojom/pdf.mojom.h"
+#endif  // BUILDFLAG(ENABLE_PDF)
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/ash/login/test/device_state_mixin.h"
@@ -69,12 +96,15 @@ namespace page_content_annotations {
 
 namespace {
 
+using ::testing::HasSubstr;
+using ::testing::Not;
 using ::testing::UnorderedElementsAre;
 
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
 // Different platforms may execute float models slightly differently, and this
-// results in a noticeable difference in the scores. See crbug.com/1307251.
+// results in a noticeable difference in the scores. See crbug.com/40828310.
 const double kMaxScoreErrorBetweenPlatforms = 0.1;
+
+constexpr size_t kPDFMaxTextExtractionSize = 100;
 
 class TestPageContentAnnotationsObserver
     : public PageContentAnnotationsService::PageContentAnnotationsObserver {
@@ -95,16 +125,93 @@ class TestPageContentAnnotationsObserver
       last_page_content_annotations_result_;
 };
 
+#if BUILDFLAG(ENABLE_PDF)
+// This class is used for simulating PDF text and bytes extraction hangs.
+class HangingPdfListener : public pdf::mojom::PdfListener {
+ public:
+  HangingPdfListener() = default;
+  ~HangingPdfListener() override {
+    // Must close `receiver_` before dropping any unrun Mojo response callbacks,
+    // otherwise Mojo will DCHECK that callbacks were destroyed while the IPC
+    // pipe is still open.
+    Disconnect();
+  }
+
+  mojo::PendingRemote<pdf::mojom::PdfListener> BindNewPipeAndPassRemote() {
+    return receiver_.BindNewPipeAndPassRemote();
+  }
+
+  void Disconnect() {
+    receiver_.reset();
+    pending_get_page_text_callbacks_.clear();
+    pending_get_pdf_bytes_callbacks_.clear();
+  }
+
+  bool HasPendingRequest() const {
+    return !pending_get_page_text_callbacks_.empty() ||
+           !pending_get_pdf_bytes_callbacks_.empty();
+  }
+
+  void RespondToPendingRequests() {
+    for (auto& callback : pending_get_page_text_callbacks_) {
+      if (callback) {
+        std::move(callback).Run(u"late pdf text");
+      }
+    }
+    pending_get_page_text_callbacks_.clear();
+
+    for (auto& callback : pending_get_pdf_bytes_callbacks_) {
+      if (callback) {
+        std::move(callback).Run(
+            pdf::mojom::PdfListener::GetPdfBytesStatus::kSuccess, {1, 2, 3}, 1);
+      }
+    }
+    pending_get_pdf_bytes_callbacks_.clear();
+
+    // Flush the receiver so the late responses are delivered to
+    // `PageContextFetcher`.
+    receiver_.FlushForTesting();
+  }
+
+  // pdf::mojom::PdfListener:
+  void GetPageText(int32_t page_index, GetPageTextCallback callback) override {
+    pending_get_page_text_callbacks_.push_back(std::move(callback));
+  }
+
+  void GetPdfBytes(uint32_t size_limit, GetPdfBytesCallback callback) override {
+    pending_get_pdf_bytes_callbacks_.push_back(std::move(callback));
+  }
+
+  void SetCaretPosition(const gfx::PointF& position) override {}
+  void MoveRangeSelectionExtent(const gfx::PointF& extent) override {}
+  void SetSelectionBase(const gfx::PointF& base) override {}
+  void GetMostVisiblePageIndex(
+      GetMostVisiblePageIndexCallback callback) override {
+    std::move(callback).Run(std::nullopt);
+  }
+  void HasMeaningfulText(HasMeaningfulTextCallback callback) override {
+    std::move(callback).Run(true);
+  }
+  void HasJavaScript(HasJavaScriptCallback callback) override {
+    std::move(callback).Run(false);
+  }
+  void IsPasswordProtected(IsPasswordProtectedCallback callback) override {
+    std::move(callback).Run(false);
+  }
+#if BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
+  void GetSaveDataBufferHandlerForDrive(
+      pdf::mojom::SaveRequestType request_type,
+      GetSaveDataBufferHandlerForDriveCallback callback) override {
+    std::move(callback).Run(nullptr);
+  }
 #endif
 
-// Generates a unique id for tab's WebContents that's sufficient for test
-// purposes.
-// TODO(crbug.com/440643544): Update if/when a usable tab ID is implemented in
-// production for all platforms.
-
-std::optional<int64_t> MakeTabId(content::WebContents* web_contents) {
-  return reinterpret_cast<int64_t>(web_contents);
-}
+ private:
+  std::vector<GetPageTextCallback> pending_get_page_text_callbacks_;
+  std::vector<GetPdfBytesCallback> pending_get_pdf_bytes_callbacks_;
+  mojo::Receiver<pdf::mojom::PdfListener> receiver_{this};
+};
+#endif  // BUILDFLAG(ENABLE_PDF)
 
 }  // namespace
 
@@ -156,56 +263,27 @@ class GetContentAnnotationsTask : public history::HistoryDBTask {
   std::optional<history::VisitContentAnnotations> stored_content_annotations_;
 };
 
-class PageContentAnnotationsServiceDisabledBrowserTest
-    : public InProcessBrowserTest {
- public:
-  PageContentAnnotationsServiceDisabledBrowserTest() {
-    scoped_feature_list_.InitWithFeatures(
-        /*enabled_features=*/{},
-        {optimization_guide::features::kOptimizationHints,
-         features::kPageContentAnnotations});
-  }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceDisabledBrowserTest,
-                       KeyedServiceEnabledButFeaturesDisabled) {
-  EXPECT_EQ(nullptr, PageContentAnnotationsServiceFactory::GetForProfile(
-                         browser()->profile()));
-}
-
 class PageContentAnnotationsServiceKioskModeBrowserTest
     : public InProcessBrowserTest {
  public:
-  PageContentAnnotationsServiceKioskModeBrowserTest() {
-    scoped_feature_list_.InitWithFeatures({features::kPageContentAnnotations},
-                                          /*disabled_features=*/{});
-  }
+  PageContentAnnotationsServiceKioskModeBrowserTest() = default;
 
   void SetUpCommandLine(base::CommandLine* command_line) override {
     command_line->AppendSwitch(::switches::kKioskMode);
   }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceKioskModeBrowserTest,
                        DisabledInKioskMode) {
   EXPECT_EQ(nullptr, PageContentAnnotationsServiceFactory::GetForProfile(
-                         browser()->profile()));
+                         browser()->GetProfile()));
 }
 
 #if BUILDFLAG(IS_CHROMEOS)
 class PageContentAnnotationsServiceEphemeralProfileBrowserTest
     : public MixinBasedInProcessBrowserTest {
  public:
-  PageContentAnnotationsServiceEphemeralProfileBrowserTest() {
-    scoped_feature_list_.InitWithFeatures({features::kPageContentAnnotations},
-                                          /*disabled_features=*/{});
-  }
+  PageContentAnnotationsServiceEphemeralProfileBrowserTest() = default;
 
   ~PageContentAnnotationsServiceEphemeralProfileBrowserTest() override =
       default;
@@ -217,48 +295,20 @@ class PageContentAnnotationsServiceEphemeralProfileBrowserTest
 
  private:
   ash::GuestSessionMixin guest_session_{&mixin_host_};
-
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceEphemeralProfileBrowserTest,
                        EphemeralProfileDoesNotInstantiateService) {
   EXPECT_EQ(nullptr, PageContentAnnotationsServiceFactory::GetForProfile(
-                         browser()->profile()));
+                         browser()->GetProfile()));
 }
 #endif
-
-class PageContentAnnotationsServiceValidationBrowserTest
-    : public InProcessBrowserTest {
- public:
-  PageContentAnnotationsServiceValidationBrowserTest() {
-    scoped_feature_list_.InitWithFeatures(
-        {features::kPageContentAnnotationsValidation},
-        {features::kPageContentAnnotations});
-  }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceValidationBrowserTest,
-                       ValidationEnablesService) {
-  EXPECT_NE(nullptr, PageContentAnnotationsServiceFactory::GetForProfile(
-                         browser()->profile()));
-}
 
 class PageContentAnnotationsServiceBrowserTest : public InProcessBrowserTest {
  public:
   PageContentAnnotationsServiceBrowserTest() {
-    scoped_feature_list_.InitWithFeaturesAndParameters(
-        {{features::kPageContentAnnotations,
-          {
-              {"write_to_history_service", "true"},
-          }},
-         {features::kPageVisibilityPageContentAnnotations, {}},
-         {history::kVisitedLinksOn404, {}}},
-        /*disabled_features=*/{
-            optimization_guide::features::kPreventLongRunningPredictionModels});
+    scoped_feature_list_.InitAndDisableFeature(
+        optimization_guide::features::kPreventLongRunningPredictionModels);
   }
   ~PageContentAnnotationsServiceBrowserTest() override = default;
 
@@ -268,7 +318,7 @@ class PageContentAnnotationsServiceBrowserTest : public InProcessBrowserTest {
 
   PageContentAnnotationsService* service() {
     return PageContentAnnotationsServiceFactory::GetForProfile(
-        browser()->profile());
+        browser()->GetProfile());
   }
 
   void SetUpOnMainThread() override {
@@ -297,27 +347,23 @@ class PageContentAnnotationsServiceBrowserTest : public InProcessBrowserTest {
 
     base::HistogramTester histogram_tester;
 
-    OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->profile())
+    OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->GetProfile())
         ->OverrideTargetModelForTesting(
             optimization_guide::proto::OPTIMIZATION_TARGET_PAGE_VISIBILITY,
-            optimization_guide::TestModelInfoBuilder()
-                .SetModelFilePath(model_file_path)
-                .Build());
+            optimization_guide::ModelInfo{
+                .model_file_path = model_file_path,
+            });
 
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
     optimization_guide::RetryForHistogramUntilCountReached(
         &histogram_tester,
         "OptimizationGuide.ModelExecutor.ModelFileUpdated.PageVisibility", 1);
-#else
-    base::RunLoop().RunUntilIdle();
-#endif
   }
 
   std::optional<history::VisitContentAnnotations> GetContentAnnotationsForURL(
       const GURL& url) {
     history::HistoryService* history_service =
         HistoryServiceFactory::GetForProfile(
-            browser()->profile(), ServiceAccessType::IMPLICIT_ACCESS);
+            browser()->GetProfile(), ServiceAccessType::IMPLICIT_ACCESS);
     if (!history_service) {
       return std::nullopt;
     }
@@ -366,7 +412,7 @@ class PageContentAnnotationsServiceBrowserTest : public InProcessBrowserTest {
   void Annotate(const HistoryVisit& visit) {
     PageContentAnnotationsService* service =
         PageContentAnnotationsServiceFactory::GetForProfile(
-            browser()->profile());
+            browser()->GetProfile());
     service->Annotate(visit);
   }
 
@@ -374,7 +420,7 @@ class PageContentAnnotationsServiceBrowserTest : public InProcessBrowserTest {
     base::RunLoop().RunUntilIdle();
     history::HistoryService* history_service =
         HistoryServiceFactory::GetForProfile(
-            browser()->profile(), ServiceAccessType::IMPLICIT_ACCESS);
+            browser()->GetProfile(), ServiceAccessType::IMPLICIT_ACCESS);
     if (!history_service) {
       return;
     }
@@ -400,43 +446,29 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBrowserTest,
   // but the url stays the same.
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
 
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
   int expected_count = 2;
-#else
-  int expected_count = 0;
-#endif
 
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester,
       "OptimizationGuide.PageContentAnnotationsService.ContentAnnotated",
       expected_count);
 
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
   std::optional<history::VisitContentAnnotations> got_content_annotations =
       GetContentAnnotationsForURL(url);
   ASSERT_TRUE(got_content_annotations.has_value());
   EXPECT_TRUE(got_content_annotations->model_annotations.categories.empty());
-#endif
 
   histogram_tester.ExpectTotalCount(
       "OptimizationGuide.PageContentAnnotationsService.ContentAnnotated",
       expected_count);
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
   histogram_tester.ExpectUniqueSample(
       "OptimizationGuide.PageContentAnnotationsService.ContentAnnotated", true,
       2);
-#else
-  histogram_tester.ExpectUniqueSample(
-      "OptimizationGuide.PageContentAnnotationsService.ContentAnnotated", false,
-      2);
-#endif
 
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
   WaitForHistoryServiceToFinish();
   auto entries = ukm_recorder.GetEntriesByName(
       ukm::builders::PageContentAnnotations2::kEntryName);
   EXPECT_EQ(2u, entries.size());
-#endif  // BUILDFLAG(BUILD_WITH_TFLITE_LIB)
 }
 
 IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBrowserTest,
@@ -444,20 +476,14 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBrowserTest,
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
 
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
   TestPageContentAnnotator test_annotator;
   test_annotator.UseVisibilityScores(std::nullopt, {{"Test Page", 0.5}});
   service()->OverridePageContentAnnotatorForTesting(&test_annotator);
-#endif
 
   GURL url(embedded_test_server()->GetURL("a.test", "/hello.html"));
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
 
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
   int expected_count = 1;
-#else
-  int expected_count = 0;
-#endif
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester,
       "OptimizationGuide.PageContentAnnotationsService.ContentAnnotated",
@@ -466,17 +492,10 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBrowserTest,
   histogram_tester.ExpectTotalCount(
       "OptimizationGuide.PageContentAnnotationsService.ContentAnnotated",
       expected_count);
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
   histogram_tester.ExpectUniqueSample(
       "OptimizationGuide.PageContentAnnotationsService.ContentAnnotated", true,
       1);
-#else
-  histogram_tester.ExpectUniqueSample(
-      "OptimizationGuide.PageContentAnnotationsService.ContentAnnotated", false,
-      1);
-#endif
 
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
   WaitForHistoryServiceToFinish();
   std::optional<history::VisitContentAnnotations> got_content_annotations =
       GetContentAnnotationsForURL(url);
@@ -487,7 +506,6 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBrowserTest,
   auto entries = ukm_recorder.GetEntriesByName(
       ukm::builders::PageContentAnnotations2::kEntryName);
   EXPECT_EQ(1u, entries.size());
-#endif  // BUILDFLAG(BUILD_WITH_TFLITE_LIB)
 }
 
 IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBrowserTest,
@@ -495,11 +513,9 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBrowserTest,
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
 
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
   TestPageContentAnnotator test_annotator;
   test_annotator.UseVisibilityScores(std::nullopt, {{std::string(), 0.5}});
   service()->OverridePageContentAnnotatorForTesting(&test_annotator);
-#endif
 
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GURL("data:,")));
   base::RunLoop().RunUntilIdle();
@@ -513,11 +529,9 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBrowserTest,
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
 
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
   TestPageContentAnnotator test_annotator;
   test_annotator.UseVisibilityScores(std::nullopt, {{std::string(), 0.5}});
   service()->OverridePageContentAnnotatorForTesting(&test_annotator);
-#endif
 
   GURL url(embedded_test_server()->GetURL("a.test", "/page404.html"));
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
@@ -527,13 +541,12 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBrowserTest,
       "OptimizationGuide.PageContentAnnotationsService.ContentAnnotated", 0);
 }
 
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
 IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBrowserTest,
                        ENPageVisibilityModel_GoldenData) {
   LoadAndWaitForModel();
 
   PageContentAnnotationsService* service =
-      PageContentAnnotationsServiceFactory::GetForProfile(browser()->profile());
+      PageContentAnnotationsServiceFactory::GetForProfile(browser()->GetProfile());
 
   // Important: Consumers of the visibility score should query the HistoryDB
   // instead of hitting the PCAService directly. We only do this in tests
@@ -575,7 +588,7 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBrowserTest,
   LoadAndWaitForModel(model_file_path);
 
   PageContentAnnotationsService* service =
-      PageContentAnnotationsServiceFactory::GetForProfile(browser()->profile());
+      PageContentAnnotationsServiceFactory::GetForProfile(browser()->GetProfile());
 
   // Important: Consumers of the visibility score should query the HistoryDB
   // instead of hitting the PCAService directly. We only do this in tests
@@ -680,37 +693,19 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBrowserTest,
             observer.last_page_content_annotations_result()->GetType());
   EXPECT_NE(-1.0, observer.last_page_content_annotations_result()
                       ->GetContentVisibilityScore());
-  EXPECT_TRUE(
-      PageContentAnnotationsWebContentsObserver::GetOrCreateForWebContents(
-          browser()->tab_strip_model()->GetActiveWebContents(),
-          *PageContentAnnotationsServiceFactory::GetForProfile(
-              browser()->profile()),
-          PageContentExtractionServiceFactory::GetForProfile(
-              browser()->profile()),
-          base::BindRepeating(&page_content_annotations::FetchPageContext),
-          base::BindRepeating(&MakeTabId))
-          ->content_visibility_score()
-          .has_value());
+  EXPECT_TRUE(PageContentAnnotationsWebContentsObserver::FromWebContents(
+                  browser()->GetTabStripModel()->GetActiveWebContents())
+                  ->content_visibility_score()
+                  .has_value());
 }
 
 class PageContentAnnotationsServiceRemoteMetadataBrowserTest
     : public PageContentAnnotationsServiceBrowserTest {
  public:
   PageContentAnnotationsServiceRemoteMetadataBrowserTest() {
-    // Make sure remote page metadata works without page content annotations
-    // enabled.
-    scoped_feature_list_.InitWithFeaturesAndParameters(
-        {{page_content_annotations::features::kRemotePageMetadata,
-          {{"min_page_category_score", "80"},
-           {"supported_countries", "*"},
-           {"supported_locales", "*"}}}},
-        /*disabled_features=*/{{features::kPageContentAnnotations}});
     set_load_model_on_startup(false);
   }
   ~PageContentAnnotationsServiceRemoteMetadataBrowserTest() override = default;
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceRemoteMetadataBrowserTest,
@@ -736,7 +731,7 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceRemoteMetadataBrowserTest,
   optimization_guide::OptimizationMetadata metadata;
   metadata.set_any_metadata(
       optimization_guide::AnyWrapProto(page_entities_metadata));
-  OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->profile())
+  OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->GetProfile())
       ->AddHintForTesting(url, optimization_guide::proto::PAGE_ENTITIES,
                           metadata);
 
@@ -779,7 +774,7 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceRemoteMetadataBrowserTest,
   optimization_guide::OptimizationMetadata metadata;
   metadata.set_any_metadata(
       optimization_guide::AnyWrapProto(page_entities_metadata));
-  OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->profile())
+  OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->GetProfile())
       ->AddHintForTesting(url, optimization_guide::proto::PAGE_ENTITIES,
                           metadata);
 
@@ -810,7 +805,7 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceRemoteMetadataBrowserTest,
   optimization_guide::OptimizationMetadata metadata;
   metadata.set_any_metadata(
       optimization_guide::AnyWrapProto(page_entities_metadata));
-  OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->profile())
+  OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->GetProfile())
       ->AddHintForTesting(url, optimization_guide::proto::PAGE_ENTITIES,
                           metadata);
 
@@ -833,7 +828,7 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceRemoteMetadataBrowserTest,
   optimization_guide::OptimizationMetadata metadata;
   metadata.set_any_metadata(
       optimization_guide::AnyWrapProto(page_entities_metadata));
-  OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->profile())
+  OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->GetProfile())
       ->AddHintForTesting(url, optimization_guide::proto::PAGE_ENTITIES,
                           metadata);
 
@@ -850,16 +845,10 @@ class PageContentAnnotationsServiceSalientImageMetadataBrowserTest
     : public PageContentAnnotationsServiceBrowserTest {
  public:
   PageContentAnnotationsServiceSalientImageMetadataBrowserTest() {
-    scoped_feature_list_.InitWithFeaturesAndParameters(
-        {{features::kPageContentAnnotations, {}}},
-        /*disabled_features=*/{});
     set_load_model_on_startup(false);
   }
   ~PageContentAnnotationsServiceSalientImageMetadataBrowserTest() override =
       default;
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 IN_PROC_BROWSER_TEST_F(
@@ -873,7 +862,7 @@ IN_PROC_BROWSER_TEST_F(
   optimization_guide::OptimizationMetadata metadata;
   metadata.set_any_metadata(
       optimization_guide::AnyWrapProto(salient_image_metadata));
-  OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->profile())
+  OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->GetProfile())
       ->AddHintForTesting(url, optimization_guide::proto::SALIENT_IMAGE,
                           metadata);
 
@@ -899,7 +888,7 @@ IN_PROC_BROWSER_TEST_F(
   optimization_guide::OptimizationMetadata metadata;
   metadata.set_any_metadata(
       optimization_guide::AnyWrapProto(salient_image_metadata));
-  OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->profile())
+  OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->GetProfile())
       ->AddHintForTesting(url, optimization_guide::proto::SALIENT_IMAGE,
                           metadata);
 
@@ -926,7 +915,7 @@ IN_PROC_BROWSER_TEST_F(
   optimization_guide::OptimizationMetadata metadata;
   metadata.set_any_metadata(
       optimization_guide::AnyWrapProto(salient_image_metadata));
-  OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->profile())
+  OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->GetProfile())
       ->AddHintForTesting(url, optimization_guide::proto::SALIENT_IMAGE,
                           metadata);
 
@@ -939,56 +928,6 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_TRUE(got_content_annotations->has_url_keyed_image);
 }
 
-class PageContentAnnotationsServiceNoHistoryTest
-    : public PageContentAnnotationsServiceBrowserTest {
- public:
-  PageContentAnnotationsServiceNoHistoryTest() {
-    scoped_feature_list_.InitWithFeaturesAndParameters(
-        {{features::kPageContentAnnotations,
-          {
-              {"write_to_history_service", "false"},
-          }},
-         {features::kPageVisibilityPageContentAnnotations, {}}},
-        /*disabled_features=*/{});
-  }
-  ~PageContentAnnotationsServiceNoHistoryTest() override = default;
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceNoHistoryTest,
-                       ModelExecutesButDoesntWriteToHistory) {
-  TestPageContentAnnotator test_annotator;
-  test_annotator.UseVisibilityScores(std::nullopt, {{"Test Page", 0.5}});
-  service()->OverridePageContentAnnotatorForTesting(&test_annotator);
-
-  base::HistogramTester histogram_tester;
-
-  GURL url(embedded_test_server()->GetURL("a.test", "/hello.html"));
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
-
-  optimization_guide::RetryForHistogramUntilCountReached(
-      &histogram_tester,
-      "OptimizationGuide.PageContentAnnotationsService.ContentAnnotated", 1);
-
-  histogram_tester.ExpectUniqueSample(
-      "OptimizationGuide.PageContentAnnotationsService.ContentAnnotated", true,
-      1);
-
-  base::RunLoop().RunUntilIdle();
-
-  histogram_tester.ExpectTotalCount(
-      "OptimizationGuide.PageContentAnnotationsService."
-      "ContentAnnotationsStorageStatus",
-      0);
-
-  // The ContentAnnotations should either not exist at all, or if they do
-  // (because some other code added some annotations), the model-related fields
-  // should be empty/unset.
-  EXPECT_FALSE(ModelAnnotationsFieldsAreSetForURL(url));
-}
-
 // TODO(crbug.com/451682393): Disabled on Linux dbg due to flakiness.
 #if BUILDFLAG(IS_LINUX) && !defined(NDEBUG)
 #define MAYBE_ModelExecutesAndUsesCachedResult \
@@ -996,7 +935,7 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceNoHistoryTest,
 #else
 #define MAYBE_ModelExecutesAndUsesCachedResult ModelExecutesAndUsesCachedResult
 #endif
-IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceNoHistoryTest,
+IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBrowserTest,
                        MAYBE_ModelExecutesAndUsesCachedResult) {
   TestPageContentAnnotator test_annotator;
   test_annotator.UseVisibilityScores(std::nullopt, {{"Test Page", 0.5}});
@@ -1038,24 +977,17 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceNoHistoryTest,
 }
 
 class PageContentAnnotationsServiceBatchVisitTest
-    : public PageContentAnnotationsServiceNoHistoryTest {
+    : public PageContentAnnotationsServiceBrowserTest {
  public:
-  PageContentAnnotationsServiceBatchVisitTest() {
-    scoped_feature_list_.InitWithFeaturesAndParameters(
-        {{features::kPageContentAnnotations,
-          {{"write_to_history_service", "false"},
-           {"annotate_visit_batch_size", "2"}}},
-         {features::kPageVisibilityPageContentAnnotations, {}}},
-        /*disabled_features=*/{});
-  }
+  PageContentAnnotationsServiceBatchVisitTest() = default;
   ~PageContentAnnotationsServiceBatchVisitTest() override = default;
 
   void SetUpOnMainThread() override {
-    PageContentAnnotationsServiceNoHistoryTest::SetUpOnMainThread();
+    PageContentAnnotationsServiceBrowserTest::SetUpOnMainThread();
 
     PageContentAnnotationsService* service =
         PageContentAnnotationsServiceFactory::GetForProfile(
-            browser()->profile());
+            browser()->GetProfile());
 
     annotator_.UseVisibilityScores(
         /*model_info=*/std::nullopt, {
@@ -1072,12 +1004,12 @@ class PageContentAnnotationsServiceBatchVisitTest
   }
 
  private:
-  base::test::ScopedFeatureList scoped_feature_list_;
   TestPageContentAnnotator annotator_;
 };
 
+// TODO(crbug.com/512459314): Re-enable once the test is fixed.
 IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBatchVisitTest,
-                       ModelExecutesWithFullBatch) {
+                       DISABLED_ModelExecutesWithFullBatch) {
   base::HistogramTester histogram_tester;
 
   GURL url(embedded_test_server()->GetURL("a.test", "/hello.html"));
@@ -1122,18 +1054,8 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBatchVisitTest,
 class PageContentAnnotationsServiceBatchVisitNoAnnotateTest
     : public PageContentAnnotationsServiceBatchVisitTest {
  public:
-  PageContentAnnotationsServiceBatchVisitNoAnnotateTest() {
-    scoped_feature_list_.InitWithFeaturesAndParameters(
-        {{features::kPageContentAnnotations,
-          {{"write_to_history_service", "false"},
-           {"annotate_visit_batch_size", "1"}}},
-         {features::kPageVisibilityPageContentAnnotations, {}}},
-        /*disabled_features=*/{});
-  }
+  PageContentAnnotationsServiceBatchVisitNoAnnotateTest() = default;
   ~PageContentAnnotationsServiceBatchVisitNoAnnotateTest() override = default;
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBatchVisitNoAnnotateTest,
@@ -1143,19 +1065,15 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBatchVisitNoAnnotateTest,
   service()->OverridePageContentAnnotatorForTesting(&test_annotator);
 
   base::HistogramTester histogram_tester;
-  HistoryVisit history_visit1(base::Time::Now(),
-                              GURL("https://probablynotarealurl1.com/"));
-  HistoryVisit history_visit2(base::Time::Now(),
-                              GURL("https://probablynotarealurl2.com/"));
-  HistoryVisit history_visit3(base::Time::Now(),
-                              GURL("https://probablynotarealurl3.com/"));
-  history_visit1.text_to_annotate = "sometext1";
-  history_visit2.text_to_annotate = "sometext2";
-  history_visit3.text_to_annotate = "sometext3";
-
-  Annotate(history_visit1);
-  Annotate(history_visit2);
-  Annotate(history_visit3);
+  for (int i = 1; i <= 11; ++i) {
+    HistoryVisit history_visit(
+        base::Time::Now(),
+        GURL(base::StrCat({"https://probablynotarealurl",
+                           base::NumberToString(i), ".com/"})));
+    history_visit.text_to_annotate =
+        base::StrCat({"sometext", base::NumberToString(i)});
+    Annotate(history_visit);
+  }
 
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester,
@@ -1168,7 +1086,7 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBatchVisitNoAnnotateTest,
 
   histogram_tester.ExpectUniqueSample(
       "OptimizationGuide.PageContentAnnotations.AnnotateVisitResultCached",
-      false, 3);
+      false, 11);
 
   histogram_tester.ExpectTotalCount(
       "OptimizationGuide.PageContentAnnotationsService."
@@ -1176,8 +1094,15 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBatchVisitNoAnnotateTest,
       0);
 }
 
+// TODO(crbug.com/512459314): Disabled on Windows due to flakiness.
+#if BUILDFLAG(IS_WIN)
+#define MAYBE_NoModelExecutionWithoutFullBatch \
+  DISABLED_NoModelExecutionWithoutFullBatch
+#else
+#define MAYBE_NoModelExecutionWithoutFullBatch NoModelExecutionWithoutFullBatch
+#endif
 IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBatchVisitTest,
-                       NoModelExecutionWithoutFullBatch) {
+                       MAYBE_NoModelExecutionWithoutFullBatch) {
   base::HistogramTester histogram_tester;
 
   GURL url(embedded_test_server()->GetURL("a.test", "/hello.html"));
@@ -1202,8 +1127,6 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBatchVisitTest,
   // should be empty/unset.
   EXPECT_FALSE(ModelAnnotationsFieldsAreSetForURL(url));
 }
-
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
 
 class FakeEmbedderMetadataProvider
     : public passage_embeddings::EmbedderMetadataProvider {
@@ -1238,18 +1161,17 @@ class FakeEmbedder : public passage_embeddings::TestEmbedder {
   ~FakeEmbedder() override = default;
 
   // passage_embeddings::TestEmbedder:
-  passage_embeddings::Embedder::TaskId ComputePassagesEmbeddings(
+  passage_embeddings::Embedder::Job ComputePassagesEmbeddings(
       passage_embeddings::PassagePriority priority,
       std::vector<std::string> passages,
       ComputePassagesEmbeddingsCallback callback) override {
     if (status_ == passage_embeddings::ComputeEmbeddingsStatus::kSuccess) {
-      passage_embeddings::TestEmbedder::ComputePassagesEmbeddings(
+      return passage_embeddings::TestEmbedder::ComputePassagesEmbeddings(
           priority, passages, std::move(callback));
-      return 0;
     }
 
-    std::move(callback).Run(passages, {}, 0, status_);
-    return 0;
+    std::move(callback).Run(passages, {}, 1, status_);
+    return passage_embeddings::Embedder::Job(GetWeakPtr(), 1);
   }
 
   void set_status(passage_embeddings::ComputeEmbeddingsStatus status) {
@@ -1266,8 +1188,7 @@ class PageContentAnnotationsServiceOnDeviceCategoryClassifierTest
  public:
   void SetUp() override {
     scoped_feature_list_.InitWithFeatures(
-        {features::kPageContentAnnotations,
-         features::kOnDeviceCategoryClassifier},
+        {features::kOnDeviceCategoryClassifier},
         /*disabled_features=*/{});
     InProcessBrowserTest::SetUp();
   }
@@ -1303,21 +1224,21 @@ class PageContentAnnotationsServiceOnDeviceCategoryClassifierTest
 
   PageContentAnnotationsService* service() {
     return PageContentAnnotationsServiceFactory::GetForProfile(
-        browser()->profile());
+        browser()->GetProfile());
   }
 
   void PushClassifierModel(
       optimization_guide::proto::OptimizationTarget optimization_target) {
     base::FilePath test_data_dir;
     base::PathService::Get(base::DIR_SRC_TEST_DATA_ROOT, &test_data_dir);
-    OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->profile())
+    OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->GetProfile())
         ->OverrideTargetModelForTesting(
             optimization_target,
-            optimization_guide::TestModelInfoBuilder()
-                .SetModelFilePath(test_data_dir.AppendASCII(
+            optimization_guide::ModelInfo{
+                .model_file_path = test_data_dir.AppendASCII(
                     "components/test/data/page_content_annotations/"
-                    "edu_classifier.tflite"))
-                .Build());
+                    "edu_classifier.tflite"),
+            });
   }
 
   void NotifyEmbedderMetadata() {
@@ -1373,16 +1294,15 @@ IN_PROC_BROWSER_TEST_F(
   service()->RemoveObserver(AnnotationType::kCategoryClassifier, &observer);
 }
 
-#endif  // BUILDFLAG(BUILD_WITH_TFLITE_LIB)
-
-class PageContentAnnotationsServiceContentExtractionTest
+class PageContentAnnotationsServiceContentExtractionTestBase
     : public InProcessBrowserTest {
  public:
-  virtual void InitializeFeatureList() {
-    scoped_feature_list_.InitAndEnableFeatureWithParameters(
-        features::kAnnotatedPageContentExtraction,
-        {{"capture_delay", "0s"}, {"include_inner_text", "true"}});
+  static std::string GetPageSettledMonitorParamName(bool is_enabled) {
+    return is_enabled ? "PageSettledMonitorEnabled"
+                      : "PageSettledMonitorDisabled";
   }
+
+  virtual void InitializeFeatureList() {}
 
   void SetUp() override {
     InitializeFeatureList();
@@ -1399,10 +1319,54 @@ class PageContentAnnotationsServiceContentExtractionTest
   }
 
  protected:
+  void AddPageSettledMonitorFeatureState(
+      bool is_enabled,
+      std::vector<base::test::FeatureRefAndParams>& enabled_features,
+      std::vector<base::test::FeatureRef>& disabled_features,
+      const std::string& capture_delay = "0s") {
+    if (is_enabled) {
+      enabled_features.push_back(
+          {features::kPageContentExtractionUsingPageSettledMonitor,
+           {{"capture_delay", capture_delay}}});
+      enabled_features.push_back(
+          {features::kPageSettledMonitor,
+           {// Effectively disable the timeout to prevent flakes.
+            {features::kPageStabilityTimeout.name, "30000ms"},
+            {features::kObservationDelayTimeout.name, "30000ms"}}});
+    } else {
+      disabled_features.push_back(
+          features::kPageContentExtractionUsingPageSettledMonitor);
+    }
+  }
+
   base::test::ScopedFeatureList scoped_feature_list_;
 };
 
-IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceContentExtractionTest,
+class PageContentAnnotationsServiceContentExtractionTest
+    : public PageContentAnnotationsServiceContentExtractionTestBase,
+      public testing::WithParamInterface<bool> {
+ public:
+  static std::string DescribeParams(const testing::TestParamInfo<bool>& info) {
+    return GetPageSettledMonitorParamName(info.param);
+  }
+
+  virtual bool IsPageSettledMonitorEnabled() const { return GetParam(); }
+
+  void InitializeFeatureList() override {
+    std::vector<base::test::FeatureRefAndParams> enabled_features = {
+        {features::kAnnotatedPageContentExtraction,
+         {{"capture_delay", "0s"}, {"include_inner_text", "true"}}}};
+    std::vector<base::test::FeatureRef> disabled_features;
+
+    AddPageSettledMonitorFeatureState(IsPageSettledMonitorEnabled(),
+                                      enabled_features, disabled_features);
+
+    scoped_feature_list_.InitWithFeaturesAndParameters(enabled_features,
+                                                       disabled_features);
+  }
+};
+
+IN_PROC_BROWSER_TEST_P(PageContentAnnotationsServiceContentExtractionTest,
                        Basic) {
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
@@ -1412,7 +1376,7 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceContentExtractionTest,
       future.GetRepeatingCallback());
 
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   GURL url(embedded_test_server()->GetURL("a.test",
                                           "/optimization_guide/hello.html"));
   content::NavigateToURLBlockUntilNavigationsComplete(web_contents, url, 1);
@@ -1436,7 +1400,7 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceContentExtractionTest,
   EXPECT_TRUE(future.Wait());
   auto entries = ukm_recorder.GetEntriesByName(
       ukm::builders::OptimizationGuide_AnnotatedPageContent::kEntryName);
-  EXPECT_EQ(1u, entries.size());
+  ASSERT_EQ(1u, entries.size());
   auto* entry = entries[0].get();
   EXPECT_EQ(1,
             *ukm_recorder.GetEntryMetric(
@@ -1455,11 +1419,11 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceContentExtractionTest,
                  kExtractionLatencyName));
 }
 
-IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceContentExtractionTest,
+IN_PROC_BROWSER_TEST_P(PageContentAnnotationsServiceContentExtractionTest,
                        Subframe) {
   base::HistogramTester histogram_tester;
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   GURL url(embedded_test_server()->GetURL("/optimization_guide/iframe.html"));
   content::NavigateToURLBlockUntilNavigationsComplete(web_contents, url, 1);
   optimization_guide::RetryForHistogramUntilCountReached(
@@ -1486,21 +1450,20 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceContentExtractionTest,
 }
 
 class PageContentAnnotationsServiceContentExtractionResponseCodeTest
-    : public PageContentAnnotationsServiceContentExtractionTest,
+    : public PageContentAnnotationsServiceContentExtractionTestBase,
       public testing::WithParamInterface<bool> {
  public:
+  bool IsPageSettledMonitorEnabled() const { return GetParam(); }
+
   void InitializeFeatureList() override {
     std::vector<base::test::FeatureRefAndParams> enabled_features_with_params =
         {{features::kAnnotatedPageContentExtraction,
           {{"capture_delay", "0s"}, {"include_inner_text", "true"}}}};
     std::vector<base::test::FeatureRef> disabled_features;
 
-    bool are_404_navigations_saved_to_history = GetParam();
-    if (are_404_navigations_saved_to_history) {
-      enabled_features_with_params.push_back({history::kVisitedLinksOn404, {}});
-    } else {
-      disabled_features.push_back(history::kVisitedLinksOn404);
-    }
+    AddPageSettledMonitorFeatureState(IsPageSettledMonitorEnabled(),
+                                      enabled_features_with_params,
+                                      disabled_features);
 
     scoped_feature_list_.InitWithFeaturesAndParameters(
         enabled_features_with_params, disabled_features);
@@ -1518,7 +1481,7 @@ IN_PROC_BROWSER_TEST_P(
       future.GetRepeatingCallback());
 
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   GURL initial_url(embedded_test_server()->GetURL("a.test", "/links.html"));
   content::NavigateToURLBlockUntilNavigationsComplete(web_contents, initial_url,
                                                       1);
@@ -1536,7 +1499,7 @@ IN_PROC_BROWSER_TEST_P(
   EXPECT_TRUE(future.Wait());
   auto entries = ukm_recorder.GetEntriesByName(
       ukm::builders::OptimizationGuide_AnnotatedPageContent::kEntryName);
-  EXPECT_EQ(1u, entries.size());
+  ASSERT_EQ(1u, entries.size());
   auto* entry = entries[0].get();
   EXPECT_EQ(11,
             *ukm_recorder.GetEntryMetric(
@@ -1558,14 +1521,36 @@ IN_PROC_BROWSER_TEST_P(
 IN_PROC_BROWSER_TEST_P(
     PageContentAnnotationsServiceContentExtractionResponseCodeTest,
     SameDocument404Navigation) {
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  GURL initial_url(embedded_test_server()->GetURL("a.test", "/page404.html"));
+  if (IsPageSettledMonitorEnabled()) {
+    // `/page404.html` has no body content, so the legacy FCP-based path never
+    // extracts the initial cross-document load, whereas `PageSettledMonitor`
+    // settles after its minimum wait and extracts it. Wait for the initial
+    // cross-document extraction to finish before recording metrics for the
+    // subsequent same-document navigation.
+    base::HistogramTester initial_histogram_tester;
+    ukm::TestAutoSetUkmRecorder initial_ukm_recorder;
+    base::test::TestFuture<void> initial_future;
+    initial_ukm_recorder.SetOnAddEntryCallback(
+        ukm::builders::OptimizationGuide_AnnotatedPageContent::kEntryName,
+        initial_future.GetRepeatingCallback());
+    content::NavigateToURLBlockUntilNavigationsComplete(web_contents,
+                                                        initial_url, 1);
+    ASSERT_TRUE(initial_future.Wait());
+    optimization_guide::RetryForHistogramUntilCountReached(
+        &initial_histogram_tester,
+        "OptimizationGuide.AnnotatedPageContent.ComputeMetricsLatency", 1);
+    optimization_guide::RetryForHistogramUntilCountReached(
+        &initial_histogram_tester, "OptimizationGuide.InnerText.TotalSize2", 1);
+  } else {
+    content::NavigateToURLBlockUntilNavigationsComplete(web_contents,
+                                                        initial_url, 1);
+  }
+
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
-
-  content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
-  GURL initial_url(embedded_test_server()->GetURL("a.test", "/page404.html"));
-  content::NavigateToURLBlockUntilNavigationsComplete(web_contents, initial_url,
-                                                      1);
   GURL same_doc_url(
       embedded_test_server()->GetURL("a.test", "/page404.html#fragment"));
   content::NavigationHandleCommitObserver handle_observer(web_contents,
@@ -1612,113 +1597,70 @@ IN_PROC_BROWSER_TEST_P(
 INSTANTIATE_TEST_SUITE_P(
     All,
     PageContentAnnotationsServiceContentExtractionResponseCodeTest,
-    ::testing::Bool());
-
-class PageContentAnnotationsServiceContentExtractionPdfTest
-    : public PageContentAnnotationsServiceContentExtractionTest {
- public:
-  void InitializeFeatureList() override {
-    const char* capture_delay = "5s";
-#if defined(MEMORY_SANITIZER) || defined(ADDRESS_SANITIZER) || !defined(NDEBUG)
-    capture_delay = "10s";
-#endif  // defined(MEMORY_SANITIZER) || defined(ADDRESS_SANITIZER) ||
-        // !defined(NDEBUG)
-    scoped_feature_list_.InitAndEnableFeatureWithParameters(
-        features::kAnnotatedPageContentExtraction,
-        {{"capture_delay", capture_delay}});
-  }
-};
-
-IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceContentExtractionPdfTest,
-                       PdfPageCount) {
-  ukm::TestAutoSetUkmRecorder ukm_recorder;
-  base::test::TestFuture<void> future;
-  ukm_recorder.SetOnAddEntryCallback(
-      ukm::builders::OptimizationGuide_AnnotatedPdfContent::kEntryName,
-      future.GetRepeatingCallback());
-
-  ui_test_utils::NavigateToURLBlockUntilNavigationsComplete(
-      browser(), embedded_test_server()->GetURL("/pdf/test.pdf"), 1);
-
-  EXPECT_TRUE(future.Wait());
-  auto entries = ukm_recorder.GetEntriesByName(
-      ukm::builders::OptimizationGuide_AnnotatedPdfContent::kEntryName);
-  EXPECT_EQ(1u, entries.size());
-  auto* entry = entries[0].get();
-  EXPECT_EQ(1, *ukm_recorder.GetEntryMetric(
-                   entry, ukm::builders::OptimizationGuide_AnnotatedPdfContent::
-                              kPdfPageCountName));
-}
-
-IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceContentExtractionPdfTest,
-                       TwoPdfPageLoads) {
-  ukm::TestAutoSetUkmRecorder ukm_recorder;
-  base::test::TestFuture<void> future;
-  ukm_recorder.SetOnAddEntryCallback(
-      ukm::builders::OptimizationGuide_AnnotatedPdfContent::kEntryName,
-      future.GetRepeatingCallback());
-
-  ui_test_utils::NavigateToURLBlockUntilNavigationsComplete(
-      browser(), embedded_test_server()->GetURL("/pdf/test.pdf"), 1);
-  EXPECT_TRUE(future.WaitAndClear());
-
-  ui_test_utils::NavigateToURLBlockUntilNavigationsComplete(
-      browser(), embedded_test_server()->GetURL("/pdf/test.pdf"), 1);
-  EXPECT_TRUE(future.WaitAndClear());
-
-  auto entries = ukm_recorder.GetEntriesByName(
-      ukm::builders::OptimizationGuide_AnnotatedPdfContent::kEntryName);
-  EXPECT_EQ(2u, entries.size());
-  EXPECT_EQ(1, *ukm_recorder.GetEntryMetric(
-                   entries[0].get(),
-                   ukm::builders::OptimizationGuide_AnnotatedPdfContent::
-                       kPdfPageCountName));
-  EXPECT_EQ(1, *ukm_recorder.GetEntryMetric(
-                   entries[1].get(),
-                   ukm::builders::OptimizationGuide_AnnotatedPdfContent::
-                       kPdfPageCountName));
-}
-
-#endif  // BUILDFLAG(BUILD_WITH_TFLITE_LIB)
+    ::testing::Bool(),
+    &PageContentAnnotationsServiceContentExtractionTest::DescribeParams);
 
 class PageContentAnnotationsServiceContentExtractionTestNoFeatureFlag
     : public PageContentAnnotationsServiceContentExtractionTest {
  public:
-  void InitializeFeatureList() override {}
+  void InitializeFeatureList() override {
+    if (IsPageSettledMonitorEnabled()) {
+      scoped_feature_list_.InitAndEnableFeature(
+          features::kPageContentExtractionUsingPageSettledMonitor);
+    } else {
+      scoped_feature_list_.InitAndDisableFeature(
+          features::kPageContentExtractionUsingPageSettledMonitor);
+    }
+  }
 };
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    PageContentAnnotationsServiceContentExtractionTestNoFeatureFlag,
+    ::testing::Bool(),
+    &PageContentAnnotationsServiceContentExtractionTest::DescribeParams);
 
 class FakeExtractionServiceObserver
     : public PageContentExtractionService::Observer {
  public:
-  void OnPageContentExtracted(
-      content::Page& page,
-      scoped_refptr<
-          const page_content_annotations::RefCountedAnnotatedPageContent>
-          page_content) override {
-    page_content_future_.SetValue(page_content->data);
+  void OnPageContentExtracted(content::Page& page,
+                              PageContent page_content) override {
+    page_content_future_.SetValue(page_content);
   }
   void Wait() { EXPECT_TRUE(page_content_future_.Wait()); }
-  base::test::TestFuture<optimization_guide::proto::AnnotatedPageContent>
-      page_content_future_;
+  base::test::TestFuture<PageContent> page_content_future_;
+
+  void Observe(PageContentExtractionService* service) {
+    scoped_observation_.Observe(service);
+  }
+  void Reset() { scoped_observation_.Reset(); }
+
+ private:
+  base::ScopedObservation<PageContentExtractionService,
+                          PageContentExtractionService::Observer>
+      scoped_observation_{this};
 };
 
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
     PageContentAnnotationsServiceContentExtractionTestNoFeatureFlag,
     ObserverAddedAfterWebContentsInit) {
   FakeExtractionServiceObserver observer;
   auto* service =
-      PageContentExtractionServiceFactory::GetForProfile(browser()->profile());
-  service->AddObserver(&observer);
+      PageContentExtractionServiceFactory::GetForProfile(browser()->GetProfile());
+  observer.Observe(service);
 
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   GURL url(embedded_test_server()->GetURL("a.test",
                                           "/optimization_guide/hello.html"));
   content::NavigateToURLBlockUntilNavigationsComplete(web_contents, url, 1);
 
   observer.Wait();
-  auto& page_content = observer.page_content_future_.Get();
-  EXPECT_TRUE(page_content.IsInitialized());
+  const PageContent& page_content = observer.page_content_future_.Get();
+  RefCountedAnnotatedPageContentPtr annotated_page_content_ptr =
+      GetAnnotatedPageContentPtrFromPageContent(page_content);
+  ASSERT_TRUE(annotated_page_content_ptr);
+  EXPECT_TRUE(annotated_page_content_ptr->data.IsInitialized());
 
   // Should have cached data for page since there was an observer registered.
   ASSERT_TRUE(service->GetExtractedPageContentAndEligibilityForPage(
@@ -1726,6 +1668,13 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_TRUE(service->GetServerUploadEligibilityForPage(
       web_contents->GetPrimaryPage()));
 
+  observer.Reset();
+
+  // TODO(b/490161242): Add checks here to verify that cached results persist
+  // even after removing the observer, once non-observer usage is supported.
+
+  // Confirm that removing the observer prevents future navigations from
+  // triggering an extraction, but does not prevent the cache from being reset.
   service->RemoveObserver(&observer);
 
   GURL new_url(embedded_test_server()->GetURL(
@@ -1739,53 +1688,1440 @@ IN_PROC_BROWSER_TEST_F(
       web_contents->GetPrimaryPage()));
 }
 
+IN_PROC_BROWSER_TEST_P(
+    PageContentAnnotationsServiceContentExtractionTestNoFeatureFlag,
+    AsyncGettersWaitUntilExtracted) {
+  FakeExtractionServiceObserver observer;
+  auto* service =
+      PageContentExtractionServiceFactory::GetForProfile(browser()->GetProfile());
+  service->AddObserver(&observer);
+
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  GURL url(embedded_test_server()->GetURL("a.test",
+                                          "/optimization_guide/hello.html"));
+  content::NavigateToURLBlockUntilNavigationsComplete(web_contents, url, 1);
+
+  base::test::TestFuture<std::optional<ExtractedPageContentResult>>
+      content_future;
+  service->GetExtractedPageContentAndEligibilityForPageAsync(
+      web_contents->GetPrimaryPage(), content_future.GetCallback());
+
+  base::test::TestFuture<std::optional<bool>> eligibility_future;
+  service->GetServerUploadEligibilityForPageAsync(
+      web_contents->GetPrimaryPage(), eligibility_future.GetCallback());
+
+  EXPECT_FALSE(content_future.IsReady());
+  EXPECT_FALSE(eligibility_future.IsReady());
+
+  observer.Wait();
+
+  EXPECT_TRUE(content_future.Get().has_value());
+  EXPECT_TRUE(eligibility_future.Get().has_value());
+}
+
+IN_PROC_BROWSER_TEST_P(
+    PageContentAnnotationsServiceContentExtractionTestNoFeatureFlag,
+    AsyncGettersInvalidateOnNavigation) {
+  FakeExtractionServiceObserver observer;
+  auto* service =
+      PageContentExtractionServiceFactory::GetForProfile(browser()->GetProfile());
+  service->AddObserver(&observer);
+
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  GURL url(embedded_test_server()->GetURL("a.test",
+                                          "/optimization_guide/hello.html"));
+  content::NavigateToURLBlockUntilNavigationsComplete(web_contents, url, 1);
+
+  base::test::TestFuture<std::optional<ExtractedPageContentResult>>
+      content_future;
+  service->GetExtractedPageContentAndEligibilityForPageAsync(
+      web_contents->GetPrimaryPage(), content_future.GetCallback());
+
+  EXPECT_FALSE(content_future.IsReady());
+
+  // Navigate to a new URL before extraction finishes.
+  GURL url2(embedded_test_server()->GetURL("b.test",
+                                           "/optimization_guide/hello.html"));
+  content::NavigateToURLBlockUntilNavigationsComplete(web_contents, url2, 1);
+
+  ASSERT_TRUE(content_future.Wait());
+  EXPECT_FALSE(content_future.Get().has_value());
+}
+
 class PageContentAnnotationsServiceContentExtractionTestActionable
-    : public InProcessBrowserTest {
+    : public PageContentAnnotationsServiceContentExtractionTest {
  public:
-  virtual void InitializeFeatureList() {
-    scoped_feature_list_.InitAndEnableFeatureWithParameters(
-        features::kAnnotatedPageContentExtraction,
-        {{"capture_delay", "0s"}, {"mode", "actionable"}});
+  void InitializeFeatureList() override {
+    std::vector<base::test::FeatureRefAndParams> enabled_features = {
+        {features::kAnnotatedPageContentExtraction,
+         {{"capture_delay", "0s"}, {"mode", "actionable"}}}};
+    std::vector<base::test::FeatureRef> disabled_features;
+
+    AddPageSettledMonitorFeatureState(IsPageSettledMonitorEnabled(),
+                                      enabled_features, disabled_features);
+
+    scoped_feature_list_.InitWithFeaturesAndParameters(enabled_features,
+                                                       disabled_features);
   }
-
-  void SetUp() override {
-    InitializeFeatureList();
-    InProcessBrowserTest::SetUp();
-  }
-
-  void SetUpOnMainThread() override {
-    host_resolver()->AddRule("*", "127.0.0.1");
-    InProcessBrowserTest::SetUpOnMainThread();
-
-    embedded_test_server()->ServeFilesFromSourceDirectory(
-        GetChromeTestDataDir());
-    ASSERT_TRUE(embedded_test_server()->Start());
-  }
-
- protected:
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
     PageContentAnnotationsServiceContentExtractionTestActionable,
     Basic) {
   FakeExtractionServiceObserver observer;
   auto* service =
-      PageContentExtractionServiceFactory::GetForProfile(browser()->profile());
-  service->AddObserver(&observer);
+      PageContentExtractionServiceFactory::GetForProfile(browser()->GetProfile());
+  observer.Observe(service);
 
   content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   GURL url(embedded_test_server()->GetURL("a.test",
                                           "/optimization_guide/hello.html"));
   content::NavigateToURLBlockUntilNavigationsComplete(web_contents, url, 1);
 
   observer.Wait();
-  auto& page_content = observer.page_content_future_.Get();
-  EXPECT_TRUE(page_content.IsInitialized());
-  EXPECT_EQ(page_content.mode(),
+  const PageContent& page_content = observer.page_content_future_.Get();
+  RefCountedAnnotatedPageContentPtr annotated_page_content_ptr =
+      GetAnnotatedPageContentPtrFromPageContent(page_content);
+  ASSERT_TRUE(annotated_page_content_ptr);
+  EXPECT_TRUE(annotated_page_content_ptr->data.IsInitialized());
+  EXPECT_EQ(annotated_page_content_ptr->data.mode(),
             optimization_guide::proto::
                 ANNOTATED_PAGE_CONTENT_MODE_ACTIONABLE_ELEMENTS);
 }
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    PageContentAnnotationsServiceContentExtractionTestActionable,
+    ::testing::Bool(),
+    &PageContentAnnotationsServiceContentExtractionTest::DescribeParams);
+
+IN_PROC_BROWSER_TEST_P(PageContentAnnotationsServiceContentExtractionTest,
+                       RefreshAPC) {
+  FakeExtractionServiceObserver observer;
+  auto* service =
+      PageContentExtractionServiceFactory::GetForProfile(browser()->GetProfile());
+  observer.Observe(service);
+
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  GURL url(embedded_test_server()->GetURL("a.test",
+                                          "/optimization_guide/hello.html"));
+  content::NavigateToURLBlockUntilNavigationsComplete(web_contents, url, 1);
+
+  observer.Wait();
+  const PageContent& page_content = observer.page_content_future_.Get();
+  RefCountedAnnotatedPageContentPtr annotated_page_content_ptr =
+      GetAnnotatedPageContentPtrFromPageContent(page_content);
+  ASSERT_TRUE(annotated_page_content_ptr);
+  const optimization_guide::proto::AnnotatedPageContent&
+      annotated_page_content = annotated_page_content_ptr->data;
+
+  EXPECT_TRUE(annotated_page_content.IsInitialized());
+  EXPECT_TRUE(annotated_page_content.has_main_frame_data());
+  std::string initial_content =
+      annotated_page_content.main_frame_data().title();
+
+  observer.page_content_future_.Clear();
+
+  // Modify the page content via JS to verify the on-demand extraction fetches
+  // the new content.
+  ASSERT_TRUE(content::ExecJs(web_contents, "document.title = 'New Title';"));
+
+  base::test::TestFuture<
+      std::optional<page_content_annotations::ExtractedPageContentResult>>
+      refresh_future;
+  service->RefreshExtractedPageContentAndEligibilityForPage(
+      web_contents->GetPrimaryPage(), refresh_future.GetCallback());
+
+  std::optional<page_content_annotations::ExtractedPageContentResult> result =
+      refresh_future.Get();
+  EXPECT_TRUE(result.has_value());
+  EXPECT_TRUE(result->page_content->data.has_main_frame_data());
+  EXPECT_NE(initial_content,
+            result->page_content->data.main_frame_data().title());
+  EXPECT_EQ("New Title", result->page_content->data.main_frame_data().title());
+}
+
+IN_PROC_BROWSER_TEST_P(PageContentAnnotationsServiceContentExtractionTest,
+                       RefreshAPC_QueuedCallbacks) {
+  FakeExtractionServiceObserver observer;
+  auto* service =
+      PageContentExtractionServiceFactory::GetForProfile(browser()->GetProfile());
+  observer.Observe(service);
+
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  GURL url(embedded_test_server()->GetURL("a.test",
+                                          "/optimization_guide/hello.html"));
+  content::NavigateToURLBlockUntilNavigationsComplete(web_contents, url, 1);
+
+  observer.Wait();
+  observer.page_content_future_.Clear();
+
+  ASSERT_TRUE(content::ExecJs(web_contents, "document.title = 'New Title';"));
+
+  base::test::TestFuture<
+      std::optional<page_content_annotations::ExtractedPageContentResult>>
+      refresh_future_1;
+  base::test::TestFuture<
+      std::optional<page_content_annotations::ExtractedPageContentResult>>
+      refresh_future_2;
+
+  // Queue two requests concurrently before either finishes.
+  service->RefreshExtractedPageContentAndEligibilityForPage(
+      web_contents->GetPrimaryPage(), refresh_future_1.GetCallback());
+  service->RefreshExtractedPageContentAndEligibilityForPage(
+      web_contents->GetPrimaryPage(), refresh_future_2.GetCallback());
+
+  std::optional<page_content_annotations::ExtractedPageContentResult> result_1 =
+      refresh_future_1.Get();
+  EXPECT_TRUE(result_1.has_value());
+  EXPECT_EQ("New Title",
+            result_1->page_content->data.main_frame_data().title());
+
+  std::optional<page_content_annotations::ExtractedPageContentResult> result_2 =
+      refresh_future_2.Get();
+  EXPECT_TRUE(result_2.has_value());
+  EXPECT_EQ("New Title",
+            result_2->page_content->data.main_frame_data().title());
+}
+
+IN_PROC_BROWSER_TEST_P(PageContentAnnotationsServiceContentExtractionTest,
+                       RefreshAPC_WebContentsClosed) {
+  FakeExtractionServiceObserver observer;
+  auto* service =
+      PageContentExtractionServiceFactory::GetForProfile(browser()->GetProfile());
+  observer.Observe(service);
+
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  GURL url(embedded_test_server()->GetURL("a.test",
+                                          "/optimization_guide/hello.html"));
+  content::NavigateToURLBlockUntilNavigationsComplete(web_contents, url, 1);
+
+  observer.Wait();
+  observer.page_content_future_.Clear();
+
+  base::test::TestFuture<
+      std::optional<page_content_annotations::ExtractedPageContentResult>>
+      refresh_future;
+  service->RefreshExtractedPageContentAndEligibilityForPage(
+      web_contents->GetPrimaryPage(), refresh_future.GetCallback());
+
+  // Destroy the WebContents, which should cancel pending extractions and
+  // resolve the callback with nullopt.
+  browser()->GetTabStripModel()->CloseWebContentsAt(0,
+                                                    TabCloseTypes::CLOSE_NONE);
+
+  std::optional<page_content_annotations::ExtractedPageContentResult> result =
+      refresh_future.Get();
+  EXPECT_FALSE(result.has_value());
+}
+
+IN_PROC_BROWSER_TEST_P(PageContentAnnotationsServiceContentExtractionTest,
+                       RefreshAPC_WhileInitialExtractionPending) {
+  FakeExtractionServiceObserver observer;
+  auto* service =
+      PageContentExtractionServiceFactory::GetForProfile(browser()->GetProfile());
+  observer.Observe(service);
+
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  GURL url(embedded_test_server()->GetURL("a.test",
+                                          "/optimization_guide/hello.html"));
+  ASSERT_TRUE(content::NavigateToURL(web_contents, url));
+
+  base::test::TestFuture<
+      std::optional<page_content_annotations::ExtractedPageContentResult>>
+      refresh_future;
+  service->RefreshExtractedPageContentAndEligibilityForPage(
+      web_contents->GetPrimaryPage(), refresh_future.GetCallback());
+
+  observer.Wait();
+
+  std::optional<page_content_annotations::ExtractedPageContentResult> result =
+      refresh_future.Get();
+  EXPECT_TRUE(result.has_value());
+  EXPECT_TRUE(result->page_content->data.has_main_frame_data());
+  const PageContent& page_content = observer.page_content_future_.Get();
+  RefCountedAnnotatedPageContentPtr annotated_page_content_ptr =
+      GetAnnotatedPageContentPtrFromPageContent(page_content);
+  ASSERT_TRUE(annotated_page_content_ptr);
+  EXPECT_EQ(annotated_page_content_ptr->data.main_frame_data().title(),
+            result->page_content->data.main_frame_data().title());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    PageContentAnnotationsServiceContentExtractionTest,
+    ::testing::Bool(),
+    &PageContentAnnotationsServiceContentExtractionTest::DescribeParams);
+
+class PageContentAnnotationsServiceContentExtractionTestLongCaptureDelay
+    : public PageContentAnnotationsServiceContentExtractionTest {
+ public:
+  void InitializeFeatureList() override {
+    std::vector<base::test::FeatureRefAndParams> enabled_features = {
+        {features::kAnnotatedPageContentExtraction,
+         {{"capture_delay", "120s"}}}};
+    std::vector<base::test::FeatureRef> disabled_features;
+
+    AddPageSettledMonitorFeatureState(IsPageSettledMonitorEnabled(),
+                                      enabled_features, disabled_features);
+
+    scoped_feature_list_.InitWithFeaturesAndParameters(enabled_features,
+                                                       disabled_features);
+  }
+};
+
+IN_PROC_BROWSER_TEST_P(
+    PageContentAnnotationsServiceContentExtractionTestLongCaptureDelay,
+    RefreshAPC_MultipleNavigations_PendingCallbackResolvedWithNullopt) {
+  FakeExtractionServiceObserver observer;
+  auto* service =
+      PageContentExtractionServiceFactory::GetForProfile(browser()->GetProfile());
+  observer.Observe(service);
+
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  GURL url1(embedded_test_server()->GetURL("a.test",
+                                           "/optimization_guide/hello.html"));
+  content::NavigateToURLBlockUntilNavigationsComplete(web_contents, url1, 1);
+
+  base::test::TestFuture<
+      std::optional<page_content_annotations::ExtractedPageContentResult>>
+      refresh_future;
+  service->RefreshExtractedPageContentAndEligibilityForPage(
+      web_contents->GetPrimaryPage(), refresh_future.GetCallback());
+
+  // Due to the long capture delay, the second navigation should finish before
+  // the first extraction occurs, resulting in a failure.
+  GURL url2(embedded_test_server()->GetURL("b.test",
+                                           "/optimization_guide/hello.html"));
+  ASSERT_TRUE(content::NavigateToURL(web_contents, url2));
+
+  std::optional<page_content_annotations::ExtractedPageContentResult> result =
+      refresh_future.Get();
+  EXPECT_FALSE(result.has_value());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    PageContentAnnotationsServiceContentExtractionTestLongCaptureDelay,
+    ::testing::Bool(),
+    &PageContentAnnotationsServiceContentExtractionTest::DescribeParams);
+
+class PageContentAnnotationsServiceContentExtractionTestHidden
+    : public PageContentAnnotationsServiceContentExtractionTest {
+ public:
+  void InitializeFeatureList() override {
+    std::vector<base::test::FeatureRefAndParams> enabled_features = {
+        {features::kAnnotatedPageContentExtraction,
+         {{"capture_delay", "0s"}, {"triggering_mode", "on_hidden"}}}};
+    std::vector<base::test::FeatureRef> disabled_features;
+
+    AddPageSettledMonitorFeatureState(IsPageSettledMonitorEnabled(),
+                                      enabled_features, disabled_features);
+
+    scoped_feature_list_.InitWithFeaturesAndParameters(enabled_features,
+                                                       disabled_features);
+  }
+};
+
+IN_PROC_BROWSER_TEST_P(PageContentAnnotationsServiceContentExtractionTestHidden,
+                       RefreshAPC_WithOnHiddenTrigger) {
+  FakeExtractionServiceObserver observer;
+  auto* service =
+      PageContentExtractionServiceFactory::GetForProfile(browser()->GetProfile());
+  observer.Observe(service);
+
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  GURL url(embedded_test_server()->GetURL("a.test",
+                                          "/optimization_guide/hello.html"));
+  content::NavigateToURLBlockUntilNavigationsComplete(web_contents, url, 1);
+
+  // The extraction won't happen automatically since we haven't hidden the tab.
+  base::test::TestFuture<
+      std::optional<page_content_annotations::ExtractedPageContentResult>>
+      refresh_future;
+
+  // This should force the extraction to be scheduled immediately despite the
+  // tab being visible.
+  service->RefreshExtractedPageContentAndEligibilityForPage(
+      web_contents->GetPrimaryPage(), refresh_future.GetCallback());
+
+  std::optional<page_content_annotations::ExtractedPageContentResult> result =
+      refresh_future.Get();
+  EXPECT_TRUE(result.has_value());
+  EXPECT_TRUE(result->page_content->data.has_main_frame_data());
+  EXPECT_EQ("Test Page", result->page_content->data.main_frame_data().title());
+}
+
+IN_PROC_BROWSER_TEST_P(PageContentAnnotationsServiceContentExtractionTestHidden,
+                       AsyncGettersReturnNulloptWhenVisibleInOnHiddenMode) {
+  FakeExtractionServiceObserver observer;
+  auto* service =
+      PageContentExtractionServiceFactory::GetForProfile(browser()->GetProfile());
+  observer.Observe(service);
+
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  GURL url(embedded_test_server()->GetURL("a.test",
+                                          "/optimization_guide/simple.html"));
+  content::NavigateToURLBlockUntilNavigationsComplete(web_contents, url, 1);
+
+  base::test::TestFuture<std::optional<ExtractedPageContentResult>>
+      content_future;
+  service->GetExtractedPageContentAndEligibilityForPageAsync(
+      web_contents->GetPrimaryPage(), content_future.GetCallback(),
+      /*trigger_if_not_cached=*/false);
+
+  // Return nullopt as no extraction is scheduled (so the wait is indefinite)
+  EXPECT_TRUE(content_future.IsReady());
+  EXPECT_FALSE(content_future.Get().has_value());
+}
+
+IN_PROC_BROWSER_TEST_P(PageContentAnnotationsServiceContentExtractionTestHidden,
+                       AsyncGetterTriggersExtractionWhenNotCached) {
+  FakeExtractionServiceObserver observer;
+  auto* service =
+      PageContentExtractionServiceFactory::GetForProfile(browser()->GetProfile());
+  observer.Observe(service);
+
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  GURL url(embedded_test_server()->GetURL("a.test",
+                                          "/optimization_guide/hello.html"));
+  content::NavigateToURLBlockUntilNavigationsComplete(web_contents, url, 1);
+
+  // Verify it is not cached initially (since triggering mode is on_hidden and
+  // tab is visible).
+  ASSERT_FALSE(service->GetExtractedPageContentAndEligibilityForPage(
+      web_contents->GetPrimaryPage()));
+
+  base::test::TestFuture<std::optional<ExtractedPageContentResult>>
+      content_future;
+  // Call the public async getter without arguments. It should trigger
+  // extraction (trigger_if_not_cached defaults to true).
+  service->GetExtractedPageContentAndEligibilityForPageAsync(
+      web_contents->GetPrimaryPage(), content_future.GetCallback());
+
+  // Extraction is async.
+  EXPECT_FALSE(content_future.IsReady());
+
+  // Wait for it.
+  std::optional<ExtractedPageContentResult> result = content_future.Get();
+  EXPECT_TRUE(result.has_value());
+  EXPECT_TRUE(result->page_content->data.has_main_frame_data());
+  EXPECT_EQ("Test Page", result->page_content->data.main_frame_data().title());
+
+  // Now it should be cached.
+  EXPECT_TRUE(service->GetExtractedPageContentAndEligibilityForPage(
+      web_contents->GetPrimaryPage()));
+
+  // Call again, should be ready immediately (cached).
+  base::test::TestFuture<std::optional<ExtractedPageContentResult>>
+      content_future2;
+  service->GetExtractedPageContentAndEligibilityForPageAsync(
+      web_contents->GetPrimaryPage(), content_future2.GetCallback());
+
+  EXPECT_TRUE(content_future2.IsReady());
+  EXPECT_TRUE(content_future2.Get().has_value());
+  EXPECT_EQ(
+      "Test Page",
+      content_future2.Get()->page_content->data.main_frame_data().title());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    PageContentAnnotationsServiceContentExtractionTestHidden,
+    ::testing::Bool(),
+    &PageContentAnnotationsServiceContentExtractionTest::DescribeParams);
+
+// Tests PDF extraction behavior based on feature
+// `kAnnotatedPageContentExtraction`:
+// - Enabled: PDF text is extracted; UKM is not recorded.
+// - Disabled: PDF text is not extracted; PDF page count is recorded to UKM.
+class PageContentAnnotationsServiceContentExtractionPdfTest
+    : public PageContentAnnotationsServiceContentExtractionTestBase,
+      public testing::WithParamInterface<std::tuple<bool, bool>> {
+ public:
+  static std::string DescribeParams(
+      const testing::TestParamInfo<std::tuple<bool, bool>>& info) {
+    return base::StrCat(
+        {std::get<0>(info.param) ? "PDFTextExtractionEnabled"
+                                 : "PDFTextExtractionDisabled",
+         "_", GetPageSettledMonitorParamName(std::get<1>(info.param))});
+  }
+
+  bool IsPDFTextExtractionEnabled() const { return std::get<0>(GetParam()); }
+  bool IsPageSettledMonitorEnabled() const { return std::get<1>(GetParam()); }
+
+  void InitializeFeatureList() override {
+#if defined(MEMORY_SANITIZER) || defined(ADDRESS_SANITIZER) || !defined(NDEBUG)
+    constexpr char capture_delay[] = "10s";
+#else
+    constexpr char capture_delay[] = "5s";
+#endif  // defined(MEMORY_SANITIZER) || defined(ADDRESS_SANITIZER) ||
+        // !defined(NDEBUG)
+
+    std::vector<base::test::FeatureRefAndParams> enabled_features{
+        {features::kAnnotatedPageContentExtraction,
+         {{"capture_delay", capture_delay}}}};
+    std::vector<base::test::FeatureRef> disabled_features;
+
+    if (IsPDFTextExtractionEnabled()) {
+      enabled_features.push_back(
+          {features::kAnnotatedPageContentPDFTextExtraction,
+           {{"max_text_byte_size",
+             base::NumberToString(kPDFMaxTextExtractionSize)}}});
+    } else {
+      disabled_features.push_back(
+          features::kAnnotatedPageContentPDFTextExtraction);
+    }
+
+    AddPageSettledMonitorFeatureState(IsPageSettledMonitorEnabled(),
+                                      enabled_features, disabled_features);
+
+    scoped_feature_list_.InitWithFeaturesAndParameters(enabled_features,
+                                                       disabled_features);
+  }
+};
+
+IN_PROC_BROWSER_TEST_P(PageContentAnnotationsServiceContentExtractionPdfTest,
+                       PDFTextExtractionBasic) {
+  base::HistogramTester histogram_tester;
+
+  // Set up the observer for page content extraction.
+  FakeExtractionServiceObserver observer;
+  auto* service =
+      PageContentExtractionServiceFactory::GetForProfile(browser()->GetProfile());
+  observer.Observe(service);
+
+  // Set up the UKM metrics recorder for PDF page count.
+  ukm::TestAutoSetUkmRecorder ukm_recorder;
+  base::test::TestFuture<void> ukm_future;
+  ukm_recorder.SetOnAddEntryCallback(
+      ukm::builders::OptimizationGuide_AnnotatedPdfContent::kEntryName,
+      ukm_future.GetRepeatingCallback());
+
+  // Navigate to a PDF document.
+  ui_test_utils::NavigateToURLBlockUntilNavigationsComplete(
+      browser(), embedded_test_server()->GetURL("/pdf/test.pdf"),
+      /*number_of_navigations=*/1);
+
+  if (IsPDFTextExtractionEnabled()) {
+    // Observer receives the PDF text extraction result.
+    observer.Wait();
+    const PageContent& page_content = observer.page_content_future_.Get();
+    RefCountedPDFTextPtr pdf_text_ptr =
+        GetPDFTextPtrFromPageContent(page_content);
+    ASSERT_TRUE(pdf_text_ptr);
+
+    const std::string& pdf_text = pdf_text_ptr->data;
+    EXPECT_THAT(pdf_text, HasSubstr("this is some text"));
+    EXPECT_THAT(pdf_text, HasSubstr("some more text"));
+
+    // No data is recorded to UKM metrics.
+    ASSERT_FALSE(ukm_future.IsReady());
+    EXPECT_TRUE(ukm_recorder
+                    .GetEntriesByName(
+                        ukm::builders::OptimizationGuide_AnnotatedPdfContent::
+                            kEntryName)
+                    .empty());
+
+    histogram_tester.ExpectUniqueSample(
+        kPageContentExtractionRequestTypeHistogram,
+        ExtractionRequestType::kPDFText, 1);
+    histogram_tester.ExpectUniqueSample(kPdfTextExtractionStatusHistogram,
+                                        PdfTextExtractionStatus::kSuccess, 1);
+    histogram_tester.ExpectTotalCount(kPdfTextTopLevelLatencyHistogram, 1);
+    histogram_tester.ExpectTotalCount(kPdfTextTopLevelSizeHistogram, 1);
+    histogram_tester.ExpectUniqueSample(
+        kPdfTextTopLevelSizeLimitExceededHistogram, false, 1);
+  } else {
+    // Neither APC nor PDF text extraction is requested when feature is
+    // disabled. Only the PDF page count is requested and recorded to UKM
+    // metrics.
+    ASSERT_FALSE(observer.page_content_future_.IsReady());
+
+    // PDF page count is recorded to UKM metrics.
+    EXPECT_TRUE(ukm_future.Wait());
+    auto entries = ukm_recorder.GetEntriesByName(
+        ukm::builders::OptimizationGuide_AnnotatedPdfContent::kEntryName);
+    ASSERT_EQ(1u, entries.size());
+    EXPECT_EQ(1, *ukm_recorder.GetEntryMetric(
+                     entries[0].get(),
+                     ukm::builders::OptimizationGuide_AnnotatedPdfContent::
+                         kPdfPageCountName));
+
+    histogram_tester.ExpectUniqueSample(
+        kPageContentExtractionRequestTypeHistogram,
+        ExtractionRequestType::kPDFPageCount, 1);
+    histogram_tester.ExpectTotalCount(kPdfTextExtractionStatusHistogram, 0);
+    histogram_tester.ExpectTotalCount(kPdfTextTopLevelLatencyHistogram, 0);
+    histogram_tester.ExpectTotalCount(kPdfTextTopLevelSizeHistogram, 0);
+    histogram_tester.ExpectTotalCount(
+        kPdfTextTopLevelSizeLimitExceededHistogram, 0);
+  }
+}
+
+// Test extraction on a PDF that has empty content.
+IN_PROC_BROWSER_TEST_P(PageContentAnnotationsServiceContentExtractionPdfTest,
+                       PDFTextExtractionEmptyContent) {
+  base::HistogramTester histogram_tester;
+
+  // Set up the observer for page content extraction.
+  FakeExtractionServiceObserver observer;
+  auto* service =
+      PageContentExtractionServiceFactory::GetForProfile(browser()->GetProfile());
+  observer.Observe(service);
+
+  // Set up the UKM metrics recorder for PDF page count.
+  ukm::TestAutoSetUkmRecorder ukm_recorder;
+  base::test::TestFuture<void> ukm_future;
+  ukm_recorder.SetOnAddEntryCallback(
+      ukm::builders::OptimizationGuide_AnnotatedPdfContent::kEntryName,
+      ukm_future.GetRepeatingCallback());
+
+  // Navigate to a PDF document that has empty content.
+  ui_test_utils::NavigateToURLBlockUntilNavigationsComplete(
+      browser(),
+      embedded_test_server()->GetURL("/pdf/accessibility/blank_image.pdf"),
+      /*number_of_navigations=*/1);
+
+  if (IsPDFTextExtractionEnabled()) {
+    // Observer receives the PDF text extraction result.
+    observer.Wait();
+    const PageContent& page_content = observer.page_content_future_.Get();
+    RefCountedPDFTextPtr pdf_text_ptr =
+        GetPDFTextPtrFromPageContent(page_content);
+    ASSERT_TRUE(pdf_text_ptr);
+
+    const std::string& pdf_text = pdf_text_ptr->data;
+    EXPECT_TRUE(pdf_text.empty());
+
+    // No data is recorded to UKM metrics.
+    ASSERT_FALSE(ukm_future.IsReady());
+    EXPECT_TRUE(ukm_recorder
+                    .GetEntriesByName(
+                        ukm::builders::OptimizationGuide_AnnotatedPdfContent::
+                            kEntryName)
+                    .empty());
+
+    histogram_tester.ExpectUniqueSample(
+        kPageContentExtractionRequestTypeHistogram,
+        ExtractionRequestType::kPDFText, 1);
+    histogram_tester.ExpectUniqueSample(kPdfTextExtractionStatusHistogram,
+                                        PdfTextExtractionStatus::kEmptyText, 1);
+    histogram_tester.ExpectTotalCount(kPdfTextTopLevelLatencyHistogram, 1);
+    histogram_tester.ExpectTotalCount(kPdfTextTopLevelSizeHistogram, 1);
+    histogram_tester.ExpectUniqueSample(
+        kPdfTextTopLevelSizeLimitExceededHistogram, false, 1);
+  } else {
+    // Neither APC nor PDF text extraction is requested when feature is
+    // disabled. Only the PDF page count is requested and recorded to UKM
+    // metrics.
+    ASSERT_FALSE(observer.page_content_future_.IsReady());
+
+    // PDF page count is recorded to UKM metrics.
+    EXPECT_TRUE(ukm_future.Wait());
+    auto entries = ukm_recorder.GetEntriesByName(
+        ukm::builders::OptimizationGuide_AnnotatedPdfContent::kEntryName);
+    ASSERT_EQ(1u, entries.size());
+    EXPECT_EQ(1, *ukm_recorder.GetEntryMetric(
+                     entries[0].get(),
+                     ukm::builders::OptimizationGuide_AnnotatedPdfContent::
+                         kPdfPageCountName));
+
+    histogram_tester.ExpectUniqueSample(
+        kPageContentExtractionRequestTypeHistogram,
+        ExtractionRequestType::kPDFPageCount, 1);
+    histogram_tester.ExpectTotalCount(kPdfTextExtractionStatusHistogram, 0);
+    histogram_tester.ExpectTotalCount(kPdfTextTopLevelLatencyHistogram, 0);
+    histogram_tester.ExpectTotalCount(kPdfTextTopLevelSizeHistogram, 0);
+    histogram_tester.ExpectTotalCount(
+        kPdfTextTopLevelSizeLimitExceededHistogram, 0);
+  }
+}
+
+// Verify PDF text extraction is restricted to first page.
+IN_PROC_BROWSER_TEST_P(PageContentAnnotationsServiceContentExtractionPdfTest,
+                       PDFTextExtractionRestrictedToFirstPage) {
+  base::HistogramTester histogram_tester;
+
+  // Set up the observer for page content extraction.
+  FakeExtractionServiceObserver observer;
+  auto* service =
+      PageContentExtractionServiceFactory::GetForProfile(browser()->GetProfile());
+  observer.Observe(service);
+
+  // Set up the UKM metrics recorder for PDF page count.
+  ukm::TestAutoSetUkmRecorder ukm_recorder;
+  base::test::TestFuture<void> ukm_future;
+  ukm_recorder.SetOnAddEntryCallback(
+      ukm::builders::OptimizationGuide_AnnotatedPdfContent::kEntryName,
+      ukm_future.GetRepeatingCallback());
+
+  // Navigate to a multi-page PDF document.
+  ui_test_utils::NavigateToURLBlockUntilNavigationsComplete(
+      browser(),
+      embedded_test_server()->GetURL("/pdf/accessibility/multi-page.pdf"),
+      /*number_of_navigations=*/1);
+
+  if (IsPDFTextExtractionEnabled()) {
+    // Observer receives the PDF text extraction result.
+    observer.Wait();
+    const PageContent& page_content = observer.page_content_future_.Get();
+    RefCountedPDFTextPtr pdf_text_ptr =
+        GetPDFTextPtrFromPageContent(page_content);
+    ASSERT_TRUE(pdf_text_ptr);
+
+    const std::string& pdf_text = pdf_text_ptr->data;
+
+    // Only text from the first page is extracted.
+    EXPECT_THAT(pdf_text, HasSubstr("Page 1"));
+    EXPECT_THAT(pdf_text, Not(testing::HasSubstr("Page 2")));
+
+    // No data is recorded to UKM metrics.
+    ASSERT_FALSE(ukm_future.IsReady());
+    EXPECT_TRUE(ukm_recorder
+                    .GetEntriesByName(
+                        ukm::builders::OptimizationGuide_AnnotatedPdfContent::
+                            kEntryName)
+                    .empty());
+
+    histogram_tester.ExpectUniqueSample(
+        kPageContentExtractionRequestTypeHistogram,
+        ExtractionRequestType::kPDFText, 1);
+    histogram_tester.ExpectUniqueSample(kPdfTextExtractionStatusHistogram,
+                                        PdfTextExtractionStatus::kSuccess, 1);
+    histogram_tester.ExpectTotalCount(kPdfTextTopLevelLatencyHistogram, 1);
+    histogram_tester.ExpectTotalCount(kPdfTextTopLevelSizeHistogram, 1);
+    histogram_tester.ExpectUniqueSample(
+        kPdfTextTopLevelSizeLimitExceededHistogram, false, 1);
+  } else {
+    // Neither APC nor PDF text extraction is requested when feature is
+    // disabled. Only the PDF page count is requested and recorded to UKM
+    // metrics.
+    ASSERT_FALSE(observer.page_content_future_.IsReady());
+
+    // PDF page count is recorded to UKM metrics.
+    EXPECT_TRUE(ukm_future.Wait());
+    auto entries = ukm_recorder.GetEntriesByName(
+        ukm::builders::OptimizationGuide_AnnotatedPdfContent::kEntryName);
+    ASSERT_EQ(1u, entries.size());
+    EXPECT_EQ(2, *ukm_recorder.GetEntryMetric(
+                     entries[0].get(),
+                     ukm::builders::OptimizationGuide_AnnotatedPdfContent::
+                         kPdfPageCountName));
+
+    histogram_tester.ExpectUniqueSample(
+        kPageContentExtractionRequestTypeHistogram,
+        ExtractionRequestType::kPDFPageCount, 1);
+    histogram_tester.ExpectTotalCount(kPdfTextExtractionStatusHistogram, 0);
+    histogram_tester.ExpectTotalCount(kPdfTextTopLevelLatencyHistogram, 0);
+    histogram_tester.ExpectTotalCount(kPdfTextTopLevelSizeHistogram, 0);
+    histogram_tester.ExpectTotalCount(
+        kPdfTextTopLevelSizeLimitExceededHistogram, 0);
+  }
+}
+
+// Verify the pdf text extraction result is capped at the limit set by parameter
+// "max_text_byte_size". Note for these tests, this parameter is set at 100
+// characters instead of its default value 1048576 (1MB). Otherwise a huge PDF
+// is required to test this limit.
+IN_PROC_BROWSER_TEST_P(PageContentAnnotationsServiceContentExtractionPdfTest,
+                       PDFTextExtractionSizeLimit) {
+  base::HistogramTester histogram_tester;
+
+  // Set up the observer for page content extraction.
+  FakeExtractionServiceObserver observer;
+  auto* service =
+      PageContentExtractionServiceFactory::GetForProfile(browser()->GetProfile());
+  observer.Observe(service);
+
+  // Set up the UKM metrics recorder for PDF page count.
+  ukm::TestAutoSetUkmRecorder ukm_recorder;
+  base::test::TestFuture<void> ukm_future;
+  ukm_recorder.SetOnAddEntryCallback(
+      ukm::builders::OptimizationGuide_AnnotatedPdfContent::kEntryName,
+      ukm_future.GetRepeatingCallback());
+
+  // Navigate to a PDF document that has more than 100 chars on the first page.
+  ui_test_utils::NavigateToURLBlockUntilNavigationsComplete(
+      browser(),
+      embedded_test_server()->GetURL(
+          "/pdf/accessibility/paragraphs-and-heading-untagged.pdf"),
+      /*number_of_navigations=*/1);
+
+  if (IsPDFTextExtractionEnabled()) {
+    // Observer receives the PDF text extraction result.
+    observer.Wait();
+    const PageContent& page_content = observer.page_content_future_.Get();
+    RefCountedPDFTextPtr pdf_text_ptr =
+        GetPDFTextPtrFromPageContent(page_content);
+    ASSERT_TRUE(pdf_text_ptr);
+
+    const std::string& pdf_text = pdf_text_ptr->data;
+
+    // Text within the size limit can be found in the extraction result.
+    // Otherwise, it gets truncated.
+    EXPECT_THAT(pdf_text, HasSubstr("Heading"));
+    EXPECT_THAT(pdf_text, Not(testing::HasSubstr("45 BC")));
+
+    // The number of bytes of the result text is capped exactly at the limit.
+    EXPECT_EQ(pdf_text.size(), kPDFMaxTextExtractionSize);
+
+    histogram_tester.ExpectUniqueSample(
+        kPageContentExtractionRequestTypeHistogram,
+        ExtractionRequestType::kPDFText, 1);
+    histogram_tester.ExpectUniqueSample(kPdfTextExtractionStatusHistogram,
+                                        PdfTextExtractionStatus::kSuccess, 1);
+    histogram_tester.ExpectTotalCount(kPdfTextTopLevelLatencyHistogram, 1);
+    histogram_tester.ExpectTotalCount(kPdfTextTopLevelSizeHistogram, 1);
+    histogram_tester.ExpectUniqueSample(
+        kPdfTextTopLevelSizeLimitExceededHistogram, true, 1);
+  } else {
+    // Neither APC nor PDF text extraction is requested when feature is
+    // disabled. Only the PDF page count is requested and recorded to UKM
+    // metrics.
+    ASSERT_FALSE(observer.page_content_future_.IsReady());
+
+    // PDF page count is recorded to UKM metrics.
+    EXPECT_TRUE(ukm_future.Wait());
+    auto entries = ukm_recorder.GetEntriesByName(
+        ukm::builders::OptimizationGuide_AnnotatedPdfContent::kEntryName);
+    ASSERT_EQ(1u, entries.size());
+    EXPECT_EQ(1, *ukm_recorder.GetEntryMetric(
+                     entries[0].get(),
+                     ukm::builders::OptimizationGuide_AnnotatedPdfContent::
+                         kPdfPageCountName));
+
+    histogram_tester.ExpectUniqueSample(
+        kPageContentExtractionRequestTypeHistogram,
+        ExtractionRequestType::kPDFPageCount, 1);
+    histogram_tester.ExpectTotalCount(kPdfTextExtractionStatusHistogram, 0);
+    histogram_tester.ExpectTotalCount(kPdfTextTopLevelLatencyHistogram, 0);
+    histogram_tester.ExpectTotalCount(kPdfTextTopLevelSizeHistogram, 0);
+    histogram_tester.ExpectTotalCount(
+        kPdfTextTopLevelSizeLimitExceededHistogram, 0);
+  }
+}
+
+// Verify that the truncation according to a byte limit does not produce invalid
+// chars when the initial extracted text, which is a UTF-16 string, happened to
+// have a multi-byte char at the point of truncation.
+IN_PROC_BROWSER_TEST_P(PageContentAnnotationsServiceContentExtractionPdfTest,
+                       PDFTextExtractionSizeLimitMultiByteChar) {
+  base::HistogramTester histogram_tester;
+
+  // Set up the observer for page content extraction.
+  FakeExtractionServiceObserver observer;
+  auto* service =
+      PageContentExtractionServiceFactory::GetForProfile(browser()->GetProfile());
+  observer.Observe(service);
+
+  // Set up the UKM metrics recorder for PDF page count.
+  ukm::TestAutoSetUkmRecorder ukm_recorder;
+  base::test::TestFuture<void> ukm_future;
+  ukm_recorder.SetOnAddEntryCallback(
+      ukm::builders::OptimizationGuide_AnnotatedPdfContent::kEntryName,
+      ukm_future.GetRepeatingCallback());
+
+  // Navigate to a PDF document contains repeating "€". The Euro sign is
+  // represented by 3 bytes.
+  ui_test_utils::NavigateToURLBlockUntilNavigationsComplete(
+      browser(), embedded_test_server()->GetURL("/pdf/euro_sign.pdf"),
+      /*number_of_navigations=*/1);
+
+  if (IsPDFTextExtractionEnabled()) {
+    // Observer receives the PDF text extraction result.
+    observer.Wait();
+    const PageContent& page_content = observer.page_content_future_.Get();
+    RefCountedPDFTextPtr pdf_text_ptr =
+        GetPDFTextPtrFromPageContent(page_content);
+    ASSERT_TRUE(pdf_text_ptr);
+
+    const std::string& pdf_text = pdf_text_ptr->data;
+
+    // There should not be any invalid char after the truncation. The byte size
+    // limit is 100, which means the truncation point is among the bytes
+    // representing the Euro sign.
+    EXPECT_TRUE(base::IsStringUTF8(pdf_text));
+    EXPECT_THAT(pdf_text, HasSubstr("€€€€€"));
+
+    // The string is truncated to the nearest UTF-8 char. The number of bytes
+    // is less than the limit.
+    EXPECT_LT(pdf_text.size(), kPDFMaxTextExtractionSize);
+
+    histogram_tester.ExpectUniqueSample(
+        kPageContentExtractionRequestTypeHistogram,
+        ExtractionRequestType::kPDFText, 1);
+    histogram_tester.ExpectUniqueSample(kPdfTextExtractionStatusHistogram,
+                                        PdfTextExtractionStatus::kSuccess, 1);
+    histogram_tester.ExpectTotalCount(kPdfTextTopLevelLatencyHistogram, 1);
+    histogram_tester.ExpectTotalCount(kPdfTextTopLevelSizeHistogram, 1);
+    histogram_tester.ExpectUniqueSample(
+        kPdfTextTopLevelSizeLimitExceededHistogram, true, 1);
+  } else {
+    // Neither APC nor PDF text extraction is requested when feature is
+    // disabled. Only the PDF page count is requested and recorded to UKM
+    // metrics.
+    ASSERT_FALSE(observer.page_content_future_.IsReady());
+
+    // PDF page count is recorded to UKM metrics.
+    EXPECT_TRUE(ukm_future.Wait());
+    auto entries = ukm_recorder.GetEntriesByName(
+        ukm::builders::OptimizationGuide_AnnotatedPdfContent::kEntryName);
+    ASSERT_EQ(1u, entries.size());
+    EXPECT_EQ(1, *ukm_recorder.GetEntryMetric(
+                     entries[0].get(),
+                     ukm::builders::OptimizationGuide_AnnotatedPdfContent::
+                         kPdfPageCountName));
+
+    histogram_tester.ExpectUniqueSample(
+        kPageContentExtractionRequestTypeHistogram,
+        ExtractionRequestType::kPDFPageCount, 1);
+    histogram_tester.ExpectTotalCount(kPdfTextExtractionStatusHistogram, 0);
+    histogram_tester.ExpectTotalCount(kPdfTextTopLevelLatencyHistogram, 0);
+    histogram_tester.ExpectTotalCount(kPdfTextTopLevelSizeHistogram, 0);
+    histogram_tester.ExpectTotalCount(
+        kPdfTextTopLevelSizeLimitExceededHistogram, 0);
+  }
+}
+
+// TODO(crbug.com/517335503): Re-enable this test on ChromeOS.
+#if BUILDFLAG(IS_CHROMEOS)
+#define MAYBE_TwoPDFPageLoads DISABLED_TwoPDFPageLoads
+#else
+#define MAYBE_TwoPDFPageLoads TwoPDFPageLoads
+#endif
+IN_PROC_BROWSER_TEST_P(PageContentAnnotationsServiceContentExtractionPdfTest,
+                       MAYBE_TwoPDFPageLoads) {
+  base::HistogramTester histogram_tester;
+
+  // Set up the observer for page content and PDF text extraction.
+  FakeExtractionServiceObserver observer;
+  auto* service =
+      PageContentExtractionServiceFactory::GetForProfile(browser()->GetProfile());
+  observer.Observe(service);
+
+  // Set up the UKM metrics recorder for PDF page count.
+  ukm::TestAutoSetUkmRecorder ukm_recorder;
+  base::test::TestFuture<void> ukm_future;
+  ukm_recorder.SetOnAddEntryCallback(
+      ukm::builders::OptimizationGuide_AnnotatedPdfContent::kEntryName,
+      ukm_future.GetRepeatingCallback());
+
+  auto VerifyPDFExtractionResult = [&observer, &ukm_future, &histogram_tester,
+                                    this]() {
+    if (IsPDFTextExtractionEnabled()) {
+      // Observer receives the PDF text extraction result.
+      observer.Wait();
+      const PageContent& page_content = observer.page_content_future_.Get();
+      RefCountedPDFTextPtr pdf_text_ptr =
+          GetPDFTextPtrFromPageContent(page_content);
+      ASSERT_TRUE(pdf_text_ptr);
+
+      const std::string& pdf_text = pdf_text_ptr->data;
+      EXPECT_THAT(pdf_text, HasSubstr("this is some text"));
+      EXPECT_THAT(pdf_text, HasSubstr("some more text"));
+
+      observer.page_content_future_.Clear();
+
+      // No data is recorded to UKM metrics.
+      ASSERT_FALSE(ukm_future.IsReady());
+    } else {
+      // Neither APC nor PDF text extraction is requested when feature is
+      // disabled. Only the PDF page count is requested and recorded to UKM
+      // metrics. The UKM metrics are verified after the two loads of PDF.
+      ASSERT_FALSE(observer.page_content_future_.IsReady());
+      EXPECT_TRUE(ukm_future.WaitAndClear());
+
+      histogram_tester.ExpectTotalCount(kPdfTextExtractionStatusHistogram, 0);
+      histogram_tester.ExpectTotalCount(kPdfTextTopLevelLatencyHistogram, 0);
+      histogram_tester.ExpectTotalCount(kPdfTextTopLevelSizeHistogram, 0);
+      histogram_tester.ExpectTotalCount(
+          kPdfTextTopLevelSizeLimitExceededHistogram, 0);
+    }
+  };
+
+  // First load of PDF.
+  ui_test_utils::NavigateToURLBlockUntilNavigationsComplete(
+      browser(), embedded_test_server()->GetURL("/pdf/test.pdf"),
+      /*number_of_navigations=*/1);
+  VerifyPDFExtractionResult();
+  if (IsPDFTextExtractionEnabled()) {
+    histogram_tester.ExpectUniqueSample(
+        kPageContentExtractionRequestTypeHistogram,
+        ExtractionRequestType::kPDFText, 1);
+    histogram_tester.ExpectUniqueSample(kPdfTextExtractionStatusHistogram,
+                                        PdfTextExtractionStatus::kSuccess, 1);
+    histogram_tester.ExpectTotalCount(kPdfTextTopLevelLatencyHistogram, 1);
+    histogram_tester.ExpectTotalCount(kPdfTextTopLevelSizeHistogram, 1);
+    histogram_tester.ExpectUniqueSample(
+        kPdfTextTopLevelSizeLimitExceededHistogram, false, 1);
+  } else {
+    histogram_tester.ExpectUniqueSample(
+        kPageContentExtractionRequestTypeHistogram,
+        ExtractionRequestType::kPDFPageCount, 1);
+  }
+
+  // Second load of PDF.
+  ui_test_utils::NavigateToURLBlockUntilNavigationsComplete(
+      browser(), embedded_test_server()->GetURL("/pdf/test.pdf"),
+      /*number_of_navigations=*/1);
+  VerifyPDFExtractionResult();
+  if (IsPDFTextExtractionEnabled()) {
+    histogram_tester.ExpectUniqueSample(
+        kPageContentExtractionRequestTypeHistogram,
+        ExtractionRequestType::kPDFText, 2);
+    histogram_tester.ExpectUniqueSample(kPdfTextExtractionStatusHistogram,
+                                        PdfTextExtractionStatus::kSuccess, 2);
+    histogram_tester.ExpectTotalCount(kPdfTextTopLevelLatencyHistogram, 2);
+    histogram_tester.ExpectTotalCount(kPdfTextTopLevelSizeHistogram, 2);
+    histogram_tester.ExpectUniqueSample(
+        kPdfTextTopLevelSizeLimitExceededHistogram, false, 2);
+  } else {
+    histogram_tester.ExpectUniqueSample(
+        kPageContentExtractionRequestTypeHistogram,
+        ExtractionRequestType::kPDFPageCount, 2);
+  }
+
+  // Check the UKM metrics in the end.
+  if (IsPDFTextExtractionEnabled()) {
+    // No data is recorded to UKM metrics.
+    ASSERT_FALSE(ukm_future.IsReady());
+    EXPECT_TRUE(ukm_recorder
+                    .GetEntriesByName(
+                        ukm::builders::OptimizationGuide_AnnotatedPdfContent::
+                            kEntryName)
+                    .empty());
+  } else {
+    // Two entries are recorded to UKM metrics, one for each PDF load.
+    auto entries = ukm_recorder.GetEntriesByName(
+        ukm::builders::OptimizationGuide_AnnotatedPdfContent::kEntryName);
+    EXPECT_EQ(2u, entries.size());
+    EXPECT_EQ(1, *ukm_recorder.GetEntryMetric(
+                     entries[0].get(),
+                     ukm::builders::OptimizationGuide_AnnotatedPdfContent::
+                         kPdfPageCountName));
+    EXPECT_EQ(1, *ukm_recorder.GetEntryMetric(
+                     entries[1].get(),
+                     ukm::builders::OptimizationGuide_AnnotatedPdfContent::
+                         kPdfPageCountName));
+  }
+}
+
+// On-demand extraction does not support PDF documents, regardless of whether
+// PDF text extraction is enabled or not.
+// TODO(b/487632737): Support on-demand PDF text extraction.
+IN_PROC_BROWSER_TEST_P(PageContentAnnotationsServiceContentExtractionPdfTest,
+                       OnDemandExtractionDoesNotSupportPDF) {
+  base::HistogramTester histogram_tester;
+
+  // Set up the observer for page content and PDF text extraction.
+  FakeExtractionServiceObserver observer;
+  auto* service =
+      PageContentExtractionServiceFactory::GetForProfile(browser()->GetProfile());
+  observer.Observe(service);
+
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  GURL url(embedded_test_server()->GetURL("a.test", "/pdf/test.pdf"));
+  content::NavigateToURLBlockUntilNavigationsComplete(
+      web_contents, url, /*number_of_navigations=*/1);
+
+  // Attempt to initiate an on-demand extraction.
+  base::test::TestFuture<
+      std::optional<page_content_annotations::ExtractedPageContentResult>>
+      refresh_future;
+  service->RefreshExtractedPageContentAndEligibilityForPage(
+      web_contents->GetPrimaryPage(), refresh_future.GetCallback());
+
+  // For PDF documents, the on-demand extraction returns a null result.
+  std::optional<page_content_annotations::ExtractedPageContentResult> result =
+      refresh_future.Get();
+  EXPECT_FALSE(result.has_value());
+
+  // Neither page context nor PDF text extraction takes place.
+  histogram_tester.ExpectTotalCount(kPageContentExtractionRequestTypeHistogram,
+                                    0);
+  histogram_tester.ExpectTotalCount(kPdfTextExtractionStatusHistogram, 0);
+  histogram_tester.ExpectTotalCount(kPdfTextTopLevelLatencyHistogram, 0);
+  histogram_tester.ExpectTotalCount(kPdfTextTopLevelSizeHistogram, 0);
+  histogram_tester.ExpectTotalCount(kPdfTextTopLevelSizeLimitExceededHistogram,
+                                    0);
+}
+
+// Async getter does not support PDF documents, regardless of whether PDF text
+// extraction is enabled or not.
+IN_PROC_BROWSER_TEST_P(PageContentAnnotationsServiceContentExtractionPdfTest,
+                       AsyncGettersDoesNotSupportPDF) {
+  base::HistogramTester histogram_tester;
+
+  // Set up the observer for page content and PDF text extraction.
+  FakeExtractionServiceObserver observer;
+  auto* service =
+      PageContentExtractionServiceFactory::GetForProfile(browser()->GetProfile());
+  observer.Observe(service);
+
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  GURL url(embedded_test_server()->GetURL("a.test", "/pdf/test.pdf"));
+  content::NavigateToURLBlockUntilNavigationsComplete(
+      web_contents, url, /*number_of_navigations=*/1);
+
+  base::test::TestFuture<
+      std::optional<page_content_annotations::ExtractedPageContentResult>>
+      async_future;
+  service->GetExtractedPageContentAndEligibilityForPageAsync(
+      web_contents->GetPrimaryPage(), async_future.GetCallback());
+
+  std::optional<page_content_annotations::ExtractedPageContentResult> result =
+      async_future.Get();
+  EXPECT_FALSE(result.has_value());
+
+  // Neither page context nor PDF text extraction takes place.
+  histogram_tester.ExpectTotalCount(kPageContentExtractionRequestTypeHistogram,
+                                    0);
+  histogram_tester.ExpectTotalCount(kPdfTextExtractionStatusHistogram, 0);
+  histogram_tester.ExpectTotalCount(kPdfTextTopLevelLatencyHistogram, 0);
+  histogram_tester.ExpectTotalCount(kPdfTextTopLevelSizeHistogram, 0);
+  histogram_tester.ExpectTotalCount(kPdfTextTopLevelSizeLimitExceededHistogram,
+                                    0);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    PageContentAnnotationsServiceContentExtractionPdfTest,
+    ::testing::Combine(::testing::Bool(), ::testing::Bool()),
+    &PageContentAnnotationsServiceContentExtractionPdfTest::DescribeParams);
+
+class PageContentAnnotationsServiceContentExtractionPdfHangingTest
+    : public PageContentAnnotationsServiceContentExtractionPdfTest {
+ public:
+  PageContentAnnotationsServiceContentExtractionPdfHangingTest() = default;
+  ~PageContentAnnotationsServiceContentExtractionPdfHangingTest() override =
+      default;
+
+  // Use a very long timeout to prevent slow-running tests to trigger the time
+  // out callback.
+  virtual std::string GetPdfExtractionTimeout() const { return "100s"; }
+
+  void InitializeFeatureList() override {
+    // Setting a delay so that the extraction does not get triggered by
+    // `AnnotatedPageContentRequest`. The extraction is triggered by directly
+    // calling `FetchPageContext` after the required setup completes.
+    std::vector<base::test::FeatureRefAndParams> enabled_features{
+        {features::kAnnotatedPageContentExtraction,
+         {{"capture_delay", "10000s"}}},
+        {kPageContextFetcherPdfExtraction,
+         {{"timeout", GetPdfExtractionTimeout()}}},
+        {kGlicEmbeddedPdfBytesExtraction, {}}};
+    std::vector<base::test::FeatureRef> disabled_features;
+
+    if (IsPDFTextExtractionEnabled()) {
+      enabled_features.push_back(
+          {features::kAnnotatedPageContentPDFTextExtraction,
+           {{"max_text_byte_size",
+             base::NumberToString(kPDFMaxTextExtractionSize)}}});
+    } else {
+      disabled_features.push_back(
+          features::kAnnotatedPageContentPDFTextExtraction);
+    }
+
+    AddPageSettledMonitorFeatureState(IsPageSettledMonitorEnabled(),
+                                      enabled_features, disabled_features,
+                                      /*capture_delay=*/"10000s");
+
+    scoped_feature_list_.InitWithFeaturesAndParameters(enabled_features,
+                                                       disabled_features);
+  }
+
+  void SetUpTopLevelPdfWithHangingListener(
+      content::WebContents* web_contents,
+      HangingPdfListener& hanging_listener) {
+    ui_test_utils::NavigateToURLBlockUntilNavigationsComplete(
+        browser(), embedded_test_server()->GetURL("/pdf/test.pdf"),
+        /*number_of_navigations=*/1);
+    ASSERT_TRUE(pdf_extension_test_util::EnsurePDFHasLoaded(web_contents));
+
+    pdf::PDFDocumentHelper* pdf_helper =
+        pdf::PDFDocumentHelper::MaybeGetForWebContents(*web_contents);
+    ASSERT_TRUE(pdf_helper);
+
+    pdf_helper->SetListener(hanging_listener.BindNewPipeAndPassRemote());
+    pdf_helper->OnDocumentLoadComplete();
+  }
+};
+
+// Simulate that a PDF extraction hangs and the WebContents goes away. When
+// the WebContents is destroyed during a hanging PDF extraction, frame tree
+// teardown disconnects the Mojo pipe to PDFium and `PageContextFetcher`
+// resolves `FetchPageContextResultCallback` with
+// `FetchPageContextError::kWebContentsWentAway`.
+IN_PROC_BROWSER_TEST_P(
+    PageContentAnnotationsServiceContentExtractionPdfHangingTest,
+    PDFExtractionNotCompleteWebContentsWentAway) {
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+
+  HangingPdfListener hanging_listener;
+  ASSERT_NO_FATAL_FAILURE(
+      SetUpTopLevelPdfWithHangingListener(web_contents, hanging_listener));
+
+  // Manually trigger FetchPageContext.
+  FetchPageContextOptions options;
+  options.pdf_options.emplace(IsPDFTextExtractionEnabled()
+                                  ? PdfOptions::Format::kText
+                                  : PdfOptions::Format::kBytes,
+                              /*size_limit=*/1024);
+  base::test::TestFuture<FetchPageContextResultCallbackArg> future;
+  FetchPageContext(*web_contents, options, /*progress_listener=*/nullptr,
+                   future.GetCallback());
+
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return hanging_listener.HasPendingRequest(); }));
+
+  // Close the tab to simulate the web content going away.
+  browser()->GetTabStripModel()->CloseWebContentsAt(0,
+                                                    TabCloseTypes::CLOSE_NONE);
+
+  // Verify the callback is resolved with
+  // `FetchPageContextError::kWebContentsWentAway`.
+  FetchPageContextResultCallbackArg result = future.Take();
+  EXPECT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().error_code,
+            FetchPageContextError::kWebContentsWentAway);
+}
+
+// Simulate that the IPC pipe to PDFium disconnects should conclude the
+// extraction with a null PDF result.
+IN_PROC_BROWSER_TEST_P(
+    PageContentAnnotationsServiceContentExtractionPdfHangingTest,
+    PDFExtractionDisconnect) {
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+
+  HangingPdfListener hanging_listener;
+  ASSERT_NO_FATAL_FAILURE(
+      SetUpTopLevelPdfWithHangingListener(web_contents, hanging_listener));
+
+  FetchPageContextOptions options;
+  options.annotated_page_content_options =
+      blink::mojom::AIPageContentOptions::New();
+  options.pdf_options.emplace(IsPDFTextExtractionEnabled()
+                                  ? PdfOptions::Format::kText
+                                  : PdfOptions::Format::kBytes,
+                              /*size_limit=*/1024);
+  base::test::TestFuture<FetchPageContextResultCallbackArg> future;
+  FetchPageContext(*web_contents, options, /*progress_listener=*/nullptr,
+                   future.GetCallback());
+
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return hanging_listener.HasPendingRequest(); }));
+
+  // Disconnect the Mojo receiver to simulate PDFium IPC pipe disconnection.
+  hanging_listener.Disconnect();
+
+  FetchPageContextResultCallbackArg result = future.Take();
+  ASSERT_TRUE(result.has_value());
+  EXPECT_FALSE((*result)->pdf_result.has_value());
+  EXPECT_TRUE((*result)->annotated_page_content_result.has_value());
+}
+
+// Simulate that an embedded PDF navigating away in the middle of the extraction
+// should conclude the extraction with a null PDF result.
+IN_PROC_BROWSER_TEST_P(
+    PageContentAnnotationsServiceContentExtractionPdfHangingTest,
+    EmbeddedPDFExtractionIframeNavigates) {
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+
+  ui_test_utils::NavigateToURLBlockUntilNavigationsComplete(
+      browser(), embedded_test_server()->GetURL("/iframe.html"),
+      /*number_of_navigations=*/1);
+  ASSERT_TRUE(content::NavigateIframeToURL(
+      web_contents, /*iframe_id=*/"test",
+      embedded_test_server()->GetURL("/pdf/test.pdf")));
+
+  content::RenderFrameHost* pdf_frame =
+      content::ChildFrameAt(web_contents->GetPrimaryMainFrame(), 0);
+  ASSERT_TRUE(pdf_frame);
+  ASSERT_TRUE(pdf_extension_test_util::EnsurePDFHasLoaded(pdf_frame));
+
+  pdf::PDFDocumentHelper* pdf_helper =
+      pdf::PDFDocumentHelper::MaybeGetForWebContents(*web_contents);
+  ASSERT_TRUE(pdf_helper);
+
+  HangingPdfListener hanging_listener;
+  pdf_helper->SetListener(hanging_listener.BindNewPipeAndPassRemote());
+  pdf_helper->OnDocumentLoadComplete();
+
+  FetchPageContextOptions options;
+  options.inner_text_bytes_limit = 1024;
+  options.pdf_options.emplace(PdfOptions::Format::kBytes, /*size_limit=*/1024);
+  base::test::TestFuture<FetchPageContextResultCallbackArg> future;
+  FetchPageContext(*web_contents, options, /*progress_listener=*/nullptr,
+                   future.GetCallback());
+
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return hanging_listener.HasPendingRequest(); }));
+
+  // Navigate the iframe hosting the embedded PDF away while extraction hangs.
+  ASSERT_TRUE(content::NavigateIframeToURL(
+      web_contents, /*iframe_id=*/"test",
+      embedded_test_server()->GetURL("/title1.html")));
+
+  // The extraction result is valid with a null PDF result.
+  FetchPageContextResultCallbackArg result = future.Take();
+  ASSERT_TRUE(result.has_value());
+  EXPECT_FALSE((*result)->pdf_result.has_value());
+  EXPECT_TRUE((*result)->inner_text_result.has_value());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    PageContentAnnotationsServiceContentExtractionPdfHangingTest,
+    ::testing::Combine(::testing::Bool(), ::testing::Bool()),
+    &PageContentAnnotationsServiceContentExtractionPdfHangingTest::
+        DescribeParams);
+
+class PageContentAnnotationsServiceContentExtractionPdfTimeoutTest
+    : public PageContentAnnotationsServiceContentExtractionPdfHangingTest {
+ public:
+  PageContentAnnotationsServiceContentExtractionPdfTimeoutTest() = default;
+  ~PageContentAnnotationsServiceContentExtractionPdfTimeoutTest() override =
+      default;
+
+  // Use a small timeout to trigger the timeout behavior.
+  std::string GetPdfExtractionTimeout() const override { return "100ms"; }
+};
+
+// Simulate that a PDF extraction hits the timeout should conclude the
+// extraction with a null PDF result.
+IN_PROC_BROWSER_TEST_P(
+    PageContentAnnotationsServiceContentExtractionPdfTimeoutTest,
+    PDFExtractionTimeout) {
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+
+  HangingPdfListener hanging_listener;
+  ASSERT_NO_FATAL_FAILURE(
+      SetUpTopLevelPdfWithHangingListener(web_contents, hanging_listener));
+
+  base::HistogramTester histogram_tester;
+  FetchPageContextOptions options;
+  options.pdf_options.emplace(IsPDFTextExtractionEnabled()
+                                  ? PdfOptions::Format::kText
+                                  : PdfOptions::Format::kBytes,
+                              /*size_limit=*/1024);
+  base::test::TestFuture<FetchPageContextResultCallbackArg> future;
+  FetchPageContext(*web_contents, options, /*progress_listener=*/nullptr,
+                   future.GetCallback());
+
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return hanging_listener.HasPendingRequest(); }));
+
+  // Wait for the PDF extraction timeout to fire.
+  FetchPageContextResultCallbackArg result = future.Take();
+  ASSERT_TRUE(result.has_value());
+  EXPECT_FALSE((*result)->pdf_result.has_value());
+
+  // Late responses arriving after timeout should be ignored.
+  // Note: The late responses are ignored because `PageContextFetcher` is
+  // destroyed by `PageContextFetcherManager` immediately after the fetch
+  // completes. In `page_context_fetcher_unittest.cc`, there are tests that
+  // exercise that the late responses actually arrive, and the `pdf_done_` check
+  // at the beginning of the response callback handles this correctly.
+  hanging_listener.RespondToPendingRequests();
+
+  histogram_tester.ExpectTotalCount(kPdfBytesTopLevelLatencyHistogram, 0);
+  histogram_tester.ExpectTotalCount(kPdfBytesTopLevelSizeHistogram, 0);
+  histogram_tester.ExpectTotalCount(kPdfBytesTopLevelSizeLimitExceededHistogram,
+                                    0);
+  histogram_tester.ExpectTotalCount(kPdfTextTopLevelLatencyHistogram, 0);
+  histogram_tester.ExpectTotalCount(kPdfTextExtractionStatusHistogram, 0);
+  histogram_tester.ExpectTotalCount(kPdfTextTopLevelSizeHistogram, 0);
+  histogram_tester.ExpectTotalCount(kPdfTextTopLevelSizeLimitExceededHistogram,
+                                    0);
+  histogram_tester.ExpectTotalCount("Glic.PageContextFetcher.Total", 1);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    PageContentAnnotationsServiceContentExtractionPdfTimeoutTest,
+    ::testing::Combine(::testing::Bool(), ::testing::Bool()),
+    &PageContentAnnotationsServiceContentExtractionPdfTimeoutTest::
+        DescribeParams);
+
+class PageContentAnnotationsServiceContentExtractionEmbeddedPdfTest
+    : public PageContentAnnotationsServiceContentExtractionPdfTest {
+ public:
+  PageContentAnnotationsServiceContentExtractionEmbeddedPdfTest() = default;
+  ~PageContentAnnotationsServiceContentExtractionEmbeddedPdfTest() override =
+      default;
+
+  void InitializeFeatureList() override {
+    PageContentAnnotationsServiceContentExtractionPdfTest::
+        InitializeFeatureList();
+    embedded_pdf_bytes_extraction_.InitAndEnableFeature(
+        kGlicEmbeddedPdfBytesExtraction);
+  }
+
+ private:
+  base::test::ScopedFeatureList embedded_pdf_bytes_extraction_;
+};
+
+// Feature `kGlicEmbeddedPdfBytesExtraction` does not affect PDF text
+// extraction. PDF text extraction is still restricted to top-level PDF only,
+// even if the feature is enabled.
+IN_PROC_BROWSER_TEST_P(
+    PageContentAnnotationsServiceContentExtractionEmbeddedPdfTest,
+    PDFTextExtractionDoesNotSupportEmbeddedPDF) {
+  base::HistogramTester histogram_tester;
+
+  // Set up the observer for page content extraction.
+  FakeExtractionServiceObserver observer;
+  auto* service = PageContentExtractionServiceFactory::GetForProfile(
+      browser()->GetProfile());
+  observer.Observe(service);
+
+  // Navigate to a page that embeds a PDF.
+  ui_test_utils::NavigateToURLBlockUntilNavigationsComplete(
+      browser(), embedded_test_server()->GetURL("/pdf/two_embedded_pdfs.html"),
+      /*number_of_navigations=*/1);
+
+  // Text extraction does not support embedded PDF. The PDF text extraction is
+  // never attempted. The request for PDF text is not created because the page
+  // fails the MIME type being `application/pdf` check. Instead, a request for
+  // `AnnotatedPageContent` is made.
+  observer.Wait();
+  const PageContent& page_content = observer.page_content_future_.Get();
+  RefCountedAnnotatedPageContentPtr annotated_page_content_ptr =
+      GetAnnotatedPageContentPtrFromPageContent(page_content);
+  ASSERT_TRUE(annotated_page_content_ptr);
+
+  histogram_tester.ExpectUniqueSample(
+      kPageContentExtractionRequestTypeHistogram,
+      ExtractionRequestType::kAnnotatedPageContent, 1);
+  histogram_tester.ExpectTotalCount(kPdfTextExtractionStatusHistogram, 0);
+  histogram_tester.ExpectTotalCount(kPdfTextTopLevelLatencyHistogram, 0);
+  histogram_tester.ExpectTotalCount(kPdfTextTopLevelSizeHistogram, 0);
+  histogram_tester.ExpectTotalCount(kPdfTextTopLevelSizeLimitExceededHistogram,
+                                    0);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    PageContentAnnotationsServiceContentExtractionEmbeddedPdfTest,
+    ::testing::Combine(::testing::Bool(), ::testing::Bool()),
+    &PageContentAnnotationsServiceContentExtractionPdfTest::DescribeParams);
 
 }  // namespace page_content_annotations

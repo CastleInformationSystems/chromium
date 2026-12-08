@@ -294,7 +294,6 @@
       <part file="compose_strings.grdp" />
       <part file="crash_strings.grdp" />
       <part file="dialog_strings.grdp" />
-      <part file="dom_distiller_strings.grdp" />
       <part file="enterprise_strings.grdp" />
       <part file="error_page_strings.grdp" />
       <part file="find_in_page_strings.grdp" />
@@ -317,10 +316,10 @@
       <part file="payments_strings.grdp" />
       <part file="pdf_strings.grdp" />
       <part file="permissions_strings.grdp" />
+      <part file="personal_context_strings.grdp" />
       <part file="policy_strings.grdp" />
       <part file="print_media_strings.grdp" />
       <part file="printing_component_strings.grdp" />
-      <part file="privacy_sandbox_chrome_strings.grdp" />
       <part file="protocol_handler_strings.grdp" />
       <part file="reset_password_strings.grdp" />
       <part file="saved_tab_groups_strings.grdp" />
@@ -329,7 +328,6 @@
       <part file="send_tab_to_self_strings.grdp" />
       <part file="site_settings_strings.grdp" />
       <part file="smart_tab_sharing.grdp" />
-      <part file="sms_strings.grdp" />
       <part file="ssl_errors_strings.grdp" />
       <part file="subresource_filter_strings.grdp" />
       <part file="supervised_user_strings.grdp" />
@@ -341,9 +339,11 @@
       <part file="user_data_importer_strings.grdp" />
       <part file="user_education_strings.grdp" />
       <part file="version_ui_strings.grdp" />
+      <part file="web_distiller_strings.grdp" />
       <part file="webapps_strings.grdp" />
       <part file="wallet_strings.grdp" />
       <part file="collaboration_strings.grdp" />
+      <part file="contextual_cueing_strings.grdp" />
       <part file="contextual_tasks_strings.grdp" />
       <if expr="is_android">
         <part file="android_system_error_page_strings.grdp" />
@@ -470,28 +470,22 @@
           </message>
         </if>
       </if>
+      <message name="IDS_RECENT_TABS" desc="The section header for the Recent Tabs section of the Recent Tabs menu.">
+        Recent tabs
+      </message>
       <if expr="not use_titlecase">
-        <message name="IDS_RECENT_TABS" desc="The section header for the Recent Tabs section of the Recent Tabs menu.">
-          Recent tabs
-        </message>
         <message name="IDS_RECENTLY_CLOSED" desc="The section header for the Recently Closed section of the Recent Tabs menu.">
           Recently closed
         </message>
-        <message name="IDS_YOUR_DEVICES" desc="The section header for the Your Devices section of the Recent Tabs menu.">
-          Your devices
-        </message>
       </if>
       <if expr="use_titlecase">
-        <message name="IDS_RECENT_TABS" desc="The section header for the Recent Tabs section of the Recent Tabs menu.">
-          Recent Tabs
-        </message>
         <message name="IDS_RECENTLY_CLOSED" desc="In Title Case: The section header for the Recently Closed section of the Recent Tabs menu.">
           Recently Closed
         </message>
-        <message name="IDS_YOUR_DEVICES" desc="In Title Case: The section header for the Your Devices section of the Recent Tabs menu.">
-          Your Devices
-        </message>
       </if>
+      <message name="IDS_YOUR_DEVICES" desc="The section header for the Your Devices section of the Recent Tabs menu.">
+        Your devices
+      </message>
       <message name="IDS_CHOOSE" desc="Label for a button to choose something, like a shipping address for a payment request. [CHAR_LIMIT=20]" formatter_data="android_java">
         Choose
       </message>
@@ -541,6 +535,10 @@
         JSON Parser
       </message>
 
+      <message name="IDS_UTILITY_PROCESS_MEDIA_GALLERY_UTILITY_NAME" desc="The name of the utility process used for checking media files.">
+        Media File Checker
+      </message>
+
       <message name="IDS_SESSION_CRASHED_VIEW_RESTORE_BUTTON" desc="Title of the restore button in the session crashed view.">
         Restore
       </message>
@@ -575,49 +573,44 @@
       <message name="IDS_INTERNAL_DEBUG_PAGES_DISABLED_HEADING" desc="This is the heading for the page that appears when a user attempts to load an internal developer debugging page when such pages are disabled by a pref.">
         Internal debugging pages are currently disabled.
       </message>
-      <!-- Clear browsing data strings. -->
-      <message name="IDS_SETTINGS_MANAGE_IN_GOOGLE_PASSWORD_MANAGER" desc="Description for the 'Passwords and Passkeys' linkout in the 'Other Google Data' subpage inside the 'Delete browsing data' dialog. This lets users know that passwords and passkeys can be managed and deleted in Google password manager.">
-        Manage in Google Password Manager
+      <!-- Send Tab To Self strings -->
+      <message name="IDS_SEND_TAB_TO_SELF_DEVICE_LAST_UPDATE_DAYS" desc="The label of valid device button inside omnibox bubble or the Send Tab To Self dialog, which shows the last activated time of a valid device.">
+        {DAYS, plural, =0 {Active today} =1 {Active 1 day ago} other {Active # days ago}}
       </message>
-      <message name="IDS_SETTINGS_MANAGE_IN_YOUR_GOOGLE_ACCOUNT" desc="Description for the MyActivity and Search History linkouts in the 'Other Google Data' subpage inside the 'Delete browsing data' dialog. This lets users know that this data can be managed and deleted in their Google account.">
-        Manage in your Google Account
+      <message name="IDS_SEND_TAB_TO_SELF_DEVICE_ACTIVE_NOW" desc="The label of valid device button inside omnibox bubble, which shows the last activated time of a valid device.">
+        Active now
       </message>
-      <message name="IDS_SETTINGS_MANAGE_OTHER_DATA_LABEL" desc="Label for the 'Manage other data' subpage entry-point in the 'Delete Browsing Data' dialog where the user can find link-outs to manage their data outside of Chrome. This is the label shown when the user does not have Google as their default search engine.">
-        Manage other data
+      <message name="IDS_SEND_TAB_TO_SELF_DEVICE_ACTIVE_MINUTES" desc="The label of valid device button inside omnibox bubble, which shows the last activated time of a valid device.">
+        {MINUTES, plural, =1 {Active 1 minute ago} other {Active # minutes ago}}
       </message>
-      <message name="IDS_SETTINGS_MANAGE_OTHER_GOOGLE_DATA_LABEL" desc="Label for the 'Manage other Google data' subpage entry-point in the 'Delete Browsing Data' dialog where the user can find link-outs to manage their data outside of Chrome. This is the label shown when the user has Google as their default search engine.">
-        Manage other Google data
+      <message name="IDS_SEND_TAB_TO_SELF_DEVICE_ACTIVE_HOURS" desc="The label of valid device button inside omnibox bubble, which shows the last activated time of a valid device.">
+        {HOURS, plural, =1 {Active 1 hour ago} other {Active # hours ago}}
       </message>
-      <message name="IDS_SETTINGS_MY_ACTIVITY" desc="Label for the 'My Activity' linkout in the 'Other Google Data' subpage inside the 'Delete browsing data' dialog, where the user can see and manage data that is stored outside of Chrome. This linkout is specifically for activity data stored in the user's Google account.">
-        My Activity
-      </message>
-       <message name="IDS_SETTINGS_OTHER_DATA_TITLE" desc="Title for the 'Other Data' subpage inside the 'Delete browsing data' dialog, where the user can see and manage data that is stored outside of Chrome. This is the title shown when the user did not set Google as their default search engine, indicating that they may have data stored outside of Google.">
-         Other data
-       </message>
-       <message name="IDS_SETTINGS_OTHER_GOOGLE_DATA_TITLE" desc="Title for the 'Other Google Data' subpage inside the 'Delete browsing data' dialog, where the user can see and manage data that is stored outside of Chrome. This is the title shown when the user set Google as their default search engine, indicating that all data linked in this subpage is stored within Google.">
-         Other Google data
-       </message>
-       <message name="IDS_SETTINGS_PASSWORDS_AND_PASSKEYS" desc="Label for the 'Passwords and Passkeys' linkout in the 'Other Google Data' subpage inside the 'Delete browsing data' dialog, where the user can see and manage data that is stored outside of Chrome. This linkout is specifically for passwords and passkeys stored in Google password manager.">
-         Passwords and passkeys
-       </message>
-       <message name="IDS_SETTINGS_MANAGE_PASSWORDS_SUB_LABEL" desc="Sub-label for the 'Manage other Data' subpage entrypoint in the 'Delete Browsing Data' dialog, explaining to the user that passwords can only be deleted in their management settings.">
-        Passwords can be deleted in their management settings
-      </message>
-       <message name="IDS_SETTINGS_SEARCH_HISTORY" desc="Label for the 'Search history' linkout in the 'Other Google Data' subpage inside the 'Delete browsing data' dialog, where the user can see and manage data that is stored outside of Chrome. This linkout is specifically for search history stored in the user's default search engine account.">
-         Search history
-       </message>
-       <message name="IDS_SETTINGS_MANAGE_OTHER_DATA_SUB_LABEL" desc="Sub-label for the 'Manage other Google Data' option in the 'Delete Browsing Data' dialog, explaining to the user that search history and passwords can be deleted outside of Chrome in their respective management settings.">
-         Search history and passwords can be deleted in their management settings
-       </message>
-       <message name="IDS_SETTINGS_OTHER_DATA_DESCRIPTION" desc="Description text at the top of the 'Other Google data' subpage in the 'Delete browsing data' settings dialog. It informs users that data linked in this page are not managed or deleted in Chrome.">
-         To delete this data, go to its management settings
-       </message>
-       <message name="IDS_SETTINGS_CLEAR_NON_GOOGLE_SEARCH_HISTORY_NON_PREPOPULATED_DSE" desc="A description informing the user about the way to clear their search history when their Default Search Engine is not Google.">
-         See your search engine's instructions for deleting your search history, if applicable
-       </message>
-       <message name="IDS_SETTINGS_CLEAR_NON_GOOGLE_SEARCH_HISTORY_PREPOPULATED_DSE" desc="A description informing the user about the way to clear their search history when their Default Search Engine is not Google.">
-         Your search engine is <ph name="DSE">$1<ex>Bing</ex></ph>. See their instructions for deleting your search history, if applicable.
-       </message>
+
+      <!-- Desktop-to-Mobile Promo Notifications (Unbranded) -->
+      <if expr="not is_android">
+        <message name="IDS_IOS_DESKTOP_PRICE_TRACKING_PROMO_NOTIFICATION_TITLE" desc="The title for the iOS desktop Price Tracking promo notification.">
+          Enable price tracking alerts
+        </message>
+        <message name="IDS_IOS_DESKTOP_TAB_GROUPS_PROMO_NOTIFICATION_TITLE" desc="The title for the iOS desktop Tab Groups promo notification.">
+          Reminder: Your tab groups
+        </message>
+        <message name="IDS_IOS_DESKTOP_PASSWORD_PROMO_NOTIFICATION_BODY" desc="The body for the iOS desktop Password promo notification.">
+          Save and autofill your passwords to easily sign in to sites and apps
+        </message>
+        <message name="IDS_IOS_DESKTOP_SAFE_BROWSING_PROMO_NOTIFICATION_BODY" desc="The body for the iOS desktop Enhanced Safe Browsing promo notification.">
+          Add an extra layer of protection against online threats
+        </message>
+        <message name="IDS_IOS_DESKTOP_LENS_PROMO_NOTIFICATION_BODY" desc="The body for the iOS desktop Lens promo notification.">
+          Shop, translate, and identify what you see with your camera.
+        </message>
+        <message name="IDS_IOS_DESKTOP_PRICE_TRACKING_PROMO_NOTIFICATION_BODY" desc="The body for the iOS desktop Price Tracking promo notification.">
+          Keep up with all your price drops on the go
+        </message>
+        <message name="IDS_IOS_DESKTOP_TAB_GROUPS_PROMO_NOTIFICATION_BODY" desc="The body for the iOS desktop Tab Groups promo notification.">
+          You can pick up where you left off or create new tab groups on the go
+        </message>
+      </if>
     </messages>
   </release>
 </grit>

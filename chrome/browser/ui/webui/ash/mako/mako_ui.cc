@@ -10,9 +10,11 @@
 #include "ash/constants/ash_switches.h"
 #include "ash/lobster/lobster_controller.h"
 #include "base/check.h"
+#include "base/check_deref.h"
 #include "base/command_line.h"
+#include "base/containers/span.h"
 #include "base/feature_list.h"
-#include "chrome/browser/ash/input_method/editor_helpers.h"
+#include "chrome/browser/ash/file_manager/path_util.h"
 #include "chrome/browser/ash/input_method/editor_mediator_factory.h"
 #include "chrome/browser/ash/lobster/lobster_service.h"
 #include "chrome/browser/ash/lobster/lobster_service_provider.h"
@@ -21,8 +23,10 @@
 #include "chrome/browser/ui/webui/top_chrome/untrusted_top_chrome_web_ui_controller.h"
 #include "chrome/grit/orca_resources.h"
 #include "chrome/grit/orca_resources_map.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/services/orca/public/mojom/orca_service.mojom.h"
 #include "chromeos/constants/chromeos_features.h"
+#include "components/user_manager/user.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
@@ -32,10 +36,6 @@
 
 namespace ash {
 namespace {
-
-constexpr int kEnUSResourceIds[] = {
-    IDR_MAKO_ORCA_HTML, IDR_MAKO_PRIVACY_HTML, IDR_MAKO_LOBSTER_HTML,
-    IDR_MAKO_ORCA_JS,   IDR_MAKO_LOBSTER_JS,   IDR_MAKO_ORCA_TRANSLATION_EN_JS};
 
 constexpr int kLobsterResourceIds[] = {
     IDR_MAKO_LOBSTER_HTML,
@@ -72,14 +72,10 @@ MakoUntrustedUI::MakoUntrustedUI(content::WebUI* web_ui)
   content::WebUIDataSource* source = content::WebUIDataSource::CreateAndAdd(
       web_ui->GetWebContents()->GetBrowserContext(), kChromeUIMakoURL);
 
-  base::span<const webui::ResourcePath> orca_resources = kOrcaResources;
-
   LobsterService* lobster_service =
       ash::features::IsLobsterEnabled()
           ? LobsterServiceProvider::GetForProfile(Profile::FromWebUI(web_ui))
           : nullptr;
-  const bool should_use_l10n_strings = input_method::ShouldUseL10nStrings();
-
   auto should_use_resource =
       [&](const webui::ResourcePath& resource_path) -> bool {
     // when lobster access is not granted, lobster resources are not allowed.
@@ -87,22 +83,15 @@ MakoUntrustedUI::MakoUntrustedUI(content::WebUI* web_ui)
         std::ranges::contains(kLobsterResourceIds, resource_path.id)) {
       return false;
     }
-    // when l10n is disabled, only EN-US resources are allowed.
-    if (!should_use_l10n_strings &&
-        !std::ranges::contains(kEnUSResourceIds, resource_path.id)) {
-      return false;
-    }
     return true;
   };
 
   // TODO: b:333625296 - Add tests for this conditional behavior
   {
-    std::vector<webui::ResourcePath> orca_en_us_resources;
-    std::ranges::copy_if(orca_resources,
-                         std::back_inserter(orca_en_us_resources),
+    std::vector<webui::ResourcePath> allowed_resources;
+    std::ranges::copy_if(kOrcaResources, std::back_inserter(allowed_resources),
                          should_use_resource);
-    webui::SetupWebUIDataSource(source, orca_en_us_resources,
-                                IDR_MAKO_ORCA_HTML);
+    webui::SetupWebUIDataSource(source, allowed_resources, IDR_MAKO_ORCA_HTML);
   }
 
   source->SetDefaultResource(IDR_MAKO_ORCA_HTML);
@@ -154,8 +143,12 @@ void MakoUntrustedUI::BindInterface(
     return;
   }
 
-  lobster_page_handler_ =
-      std::make_unique<LobsterPageHandler>(active_session, profile);
+  // The WebUI only runs in a user session, so the user's home directory is
+  // mounted and the Downloads folder resolves.
+  const user_manager::User& user = CHECK_DEREF(
+      BrowserContextHelper::Get()->GetUserByBrowserContext(profile));
+  lobster_page_handler_ = std::make_unique<LobsterPageHandler>(
+      active_session, file_manager::util::GetDownloadsFolder(user));
 
   lobster_page_handler_->BindInterface(std::move(pending_receiver));
 }

@@ -10,7 +10,7 @@
 #include "chrome/common/safe_browsing/archive_analyzer_results.h"
 #include "chrome/utility/safe_browsing/seven_zip_analyzer.h"
 #include "chrome/utility/safe_browsing/zip_analyzer.h"
-#include "components/safe_browsing/content/common/proto/download_file_types.pb.h"
+#include "components/safe_browsing/content/common/file_type_policies/proto/download_file_types.pb.h"
 #include "components/safe_browsing/core/common/features.h"
 
 #if BUILDFLAG(IS_MAC)
@@ -76,6 +76,11 @@ void ArchiveAnalyzer::SetFinishedCallbackForTesting(
   finished_analysis_callback_ = std::move(callback);
 }
 
+void ArchiveAnalyzer::SetGetTempFileCallbackForTesting(
+    GetTempFileCallback callback) {
+  get_temp_file_callback_ = std::move(callback);
+}
+
 void ArchiveAnalyzer::SetAnalysisDelegate(
     std::unique_ptr<ArchiveAnalysisDelegate> analysis_delegate) {
   CHECK(analysis_delegate);
@@ -99,7 +104,7 @@ bool ArchiveAnalyzer::UpdateResultsForEntry(base::File entry,
                                             bool is_encrypted,
                                             bool is_directory,
                                             bool contents_valid) {
-  if (!is_encrypted) {
+  if (!is_encrypted && !is_directory) {
     nested_analyzer_ = ArchiveAnalyzer::CreateForArchiveType(GetFileType(path));
     if (nested_analyzer_) {
       // Archive analyzers expect to start at the beginning of the

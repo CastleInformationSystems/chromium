@@ -63,8 +63,6 @@
 
 namespace blink {
 
-WebFontPrewarmer* FontCache::prewarmer_ = nullptr;
-
 // Cached system font metrics.
 AtomicString* FontCache::menu_font_family_name_ = nullptr;
 int32_t FontCache::menu_font_height_ = 0;
@@ -97,8 +95,7 @@ const LayoutLocale* FallbackLocaleForCharacter(
     const UChar32 codepoint) {
   if (IsEmojiPresentationEmoji(fallback_priority)) {
     return LayoutLocale::Get(AtomicString(kColorEmojiLocale));
-  } else if (RuntimeEnabledFeatures::SystemFallbackEmojiVSSupportEnabled() &&
-             IsTextPresentationEmoji(fallback_priority)) {
+  } else if (IsTextPresentationEmoji(fallback_priority)) {
     return LayoutLocale::Get(AtomicString(kMonoEmojiLocale));
   }
 
@@ -121,21 +118,6 @@ const LayoutLocale* FallbackLocaleForCharacter(
 }
 
 }  // namespace
-
-// static
-void FontCache::PrewarmFamily(const AtomicString& family_name) {
-  DCHECK(IsMainThread());
-
-  if (!prewarmer_)
-    return;
-
-  DEFINE_STATIC_LOCAL(HashSet<AtomicString>, prewarmed_families, ());
-  const auto result = prewarmed_families.insert(family_name);
-  if (!result.is_new_entry)
-    return;
-
-  prewarmer_->PrewarmFamily(family_name);
-}
 
 //static
 void FontCache::SetSystemFontFamily(const AtomicString&) {
@@ -294,9 +276,8 @@ const SimpleFontData* FontCache::PlatformFallbackFontForCharacter(
   }
 
   FontFallbackPriority fallback_priority_with_emoji_text = fallback_priority;
-  if (RuntimeEnabledFeatures::SystemFallbackEmojiVSSupportEnabled() &&
-      fallback_priority == FontFallbackPriority::kText &&
-      Character::IsEmoji(character)) {
+  if (fallback_priority == FontFallbackPriority::kText &&
+      unicode::IsEmoji(character)) {
     fallback_priority_with_emoji_text = FontFallbackPriority::kEmojiText;
   }
 
@@ -429,13 +410,12 @@ const FontPlatformData* FontCache::CreateFontPlatformData(
     AlternateFontName alternate_font_name) {
   TRACE_EVENT0("ui", "FontCache::CreateFontPlatformData");
 
-  DCHECK_EQ(creation_params.CreationType(), kCreateFontByFamily);
+  DCHECK_EQ(creation_params.CreationType(), FontFaceCreationType::kFamily);
   sk_sp<SkTypeface> typeface;
 
   std::string name;
 
-  if (alternate_font_name == AlternateFontName::kLocalUniqueFace &&
-      RuntimeEnabledFeatures::FontSrcLocalMatchingEnabled()) {
+  if (alternate_font_name == AlternateFontName::kLocalUniqueFace) {
     typeface = CreateTypefaceFromUniqueName(creation_params);
 
     // We do not need to try any heuristic around the font name, as below, for
@@ -518,7 +498,7 @@ const FontPlatformData* FontCache::CreateFontPlatformData(
       font_description.Orientation());
 
   result->SetAvoidEmbeddedBitmaps(
-      BitmapGlyphsBlockList::ShouldAvoidEmbeddedBitmapsForTypeface(*typeface));
+      ShouldAvoidEmbeddedBitmapsForTypeface(*typeface));
 
   return result;
 }

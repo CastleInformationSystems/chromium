@@ -26,9 +26,6 @@ extern const char kDisableThirdPartyKeyboardWorkaround[];
 // other Apple devices.
 extern const char kEnableIOSHandoffToOtherDevices[];
 
-// Enables the Spotlight actions.
-extern const char kEnableSpotlightActions[];
-
 // Enables the 3rd party keyboard omnibox workaround.
 extern const char kEnableThirdPartyKeyboardWorkaround[];
 
@@ -55,6 +52,9 @@ extern const char kForceFeedSigninPromo[];
 // Forces any Reading Mode activation on a web page to immediately timeout
 // due to distillation delay.
 extern const char kForceReaderModeDistillationTimeout[];
+
+// Enables AI summarization external URL testing for App Switcher.
+extern const char kEnableAppSwitcherAISummarizationTestingExternalURL[];
 
 }  // namespace switches
 

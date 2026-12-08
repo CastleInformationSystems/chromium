@@ -6,6 +6,8 @@
 
 #include "base/containers/fixed_flat_set.h"
 #include "base/functional/bind.h"
+#include "base/i18n/language_tag.h"
+#include "base/i18n/tag_converters.h"
 #include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/ai/ai_context_bound_object.h"
@@ -94,11 +96,38 @@ AIWriter::ToProtoOptions(
   proto_options->set_output_length(ToProtoLength(options->length));
   if (options->output_language && !options->output_language->code.empty()) {
     // Writer expects the language's display name to use within English prose.
-    std::u16string name = l10n_util::GetDisplayNameForLocaleWithoutCountry(
-        options->output_language->code, "en", /*is_for_ui=*/false);
-    proto_options->set_output_language(base::UTF16ToUTF8(name));
+    if (std::optional<base::i18n::LanguageTag> locale_tag =
+            base::i18n::GetLanguageTagFromString(
+                options->output_language->code)) {
+      std::u16string name = l10n_util::GetDisplayNameForLocale(
+          locale_tag->WithLanguageSubtagOnly(),
+          base::i18n::GetKnownLanguageTag("en"),
+          /*is_for_ui=*/false);
+      proto_options->set_output_language(base::UTF16ToUTF8(name));
+    }
   }
   return proto_options;
+}
+
+// static
+optimization_guide::MultimodalMessage AIWriter::ToInitialRequest(
+    const blink::mojom::AIWriterCreateOptionsPtr& options) {
+  optimization_guide::proto::WritingAssistanceApiRequest request;
+  request.set_allocated_options(AIWriter::ToProtoOptions(options).release());
+  if (options->shared_context.has_value() &&
+      !options->shared_context.value().empty()) {
+    request.set_shared_context(options->shared_context.value());
+  }
+  auto initial_request = optimization_guide::MultimodalMessage(request);
+  // Mark dynamic execution fields as pending so the template stops before them
+  // during SetInput() and avoids pre-populating with empty execution strings.
+  initial_request.edit().MarkPending(
+      optimization_guide::proto::WritingAssistanceApiRequest::
+          kInstructionsFieldNumber);
+  initial_request.edit().MarkPending(
+      optimization_guide::proto::WritingAssistanceApiRequest::
+          kContextFieldNumber);
+  return initial_request;
 }
 
 // static
@@ -106,7 +135,8 @@ std::optional<base::flat_set<std::string>>
 AIWriter::GetEnabledLanguageBaseCodes() {
   // Comma-separated language codes to enable; or "*" enables all supported.
   const base::FeatureParam<std::string> kAIWriterAPILanguagesEnabled{
-      &blink::features::kAIWriterAPI, "langs", /*default=*/"en,es,ja"};
+      &blink::features::kAIWriterAPI, "langs",
+      /*default_value=*/"en,es,ja,de,fr"};
   return on_device_ai::GetEnabledLanguagesForFeature(
       GetDefaultSupportedLanguageBaseCodes(), kAIWriterAPILanguagesEnabled);
 }
@@ -115,7 +145,7 @@ AIWriter::GetEnabledLanguageBaseCodes() {
 base::flat_set<std::string> AIWriter::GetDefaultSupportedLanguageBaseCodes() {
   // TODO(crbug.com/394841624): Get supported languages from the model config.
   auto kSupportedBaseLanguages =
-      base::MakeFixedFlatSet<std::string_view>({"en", "ja", "es"});
+      base::MakeFixedFlatSet<std::string_view>({"en", "ja", "es", "de", "fr"});
   return base::flat_set<std::string>(kSupportedBaseLanguages.begin(),
                                      kSupportedBaseLanguages.end());
 }
@@ -128,13 +158,13 @@ void AIWriter::Write(const std::string& input,
   mojo::RemoteSetElementId responder_id =
       responder_set_.Add(std::move(pending_responder));
 
-  session_wrapper_.session()->GetExecutionInputSizeInTokens(
+  session_wrapper_.GetInputSizeInTokens(
       optimization_guide::MultimodalMessageReadView(request),
-      base::BindOnce(&AIWriter::DidGetExecutionInputSizeForWrite,
+      base::BindOnce(&AIWriter::DidGetInputSizeForWrite,
                      weak_ptr_factory_.GetWeakPtr(), responder_id, request));
 }
 
-void AIWriter::DidGetExecutionInputSizeForWrite(
+void AIWriter::DidGetInputSizeForWrite(
     mojo::RemoteSetElementId responder_id,
     const optimization_guide::proto::WritingAssistanceApiRequest& request,
     std::optional<uint32_t> result) {
@@ -146,6 +176,7 @@ void AIWriter::DidGetExecutionInputSizeForWrite(
     return;
   }
 
+  // TODO(crbug.com/494980521): Catch real crash disconnects to surface errors.
   if (!session_wrapper_.session()) {
     on_device_ai::SendStreamingStatus(
         responder,
@@ -156,16 +187,17 @@ void AIWriter::DidGetExecutionInputSizeForWrite(
   if (!result.has_value()) {
     on_device_ai::SendStreamingStatus(
         responder,
-        blink::mojom::ModelStreamingResponseStatus::kErrorGenericFailure);
+        blink::mojom::ModelStreamingResponseStatus::kErrorFailedToCountTokens);
     return;
   }
 
-  uint32_t quota = blink::mojom::kWritingAssistanceMaxInputTokenSize;
-  if (result.value() > quota) {
+  uint32_t context_window_size = session_wrapper_.GetInputContextLimit(
+      blink::mojom::kWritingAssistanceMaxInputTokenSize);
+  if (result.value() > context_window_size) {
     on_device_ai::SendStreamingStatus(
         responder,
         blink::mojom::ModelStreamingResponseStatus::kErrorInputTooLarge,
-        blink::mojom::QuotaErrorInfo::New(result.value(), quota));
+        blink::mojom::QuotaErrorInfo::New(result.value(), context_window_size));
     return;
   }
 
@@ -204,17 +236,11 @@ void AIWriter::ModelExecutionCallback(
 void AIWriter::MeasureUsage(const std::string& input,
                             const std::string& context,
                             MeasureUsageCallback callback) {
-  auto* session = session_wrapper_.session();
-  if (!session) {
-    std::move(callback).Run(std::nullopt);
-    return;
-  }
-
-  auto request = BuildRequest(input, context);
-  session->GetExecutionInputSizeInTokens(
+  // GetInputSizeInTokens() runs `callback` with nullopt if the session is gone.
+  const auto request = BuildRequest(input, context);
+  session_wrapper_.GetInputSizeInTokens(
       optimization_guide::MultimodalMessageReadView(request),
-      base::BindOnce(&AIWriter::DidGetExecutionInputSizeInTokensForMeasure,
-                     weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
+      std::move(callback));
 }
 
 void AIWriter::SetPriority(on_device_model::mojom::Priority priority) {
@@ -224,16 +250,6 @@ void AIWriter::SetPriority(on_device_model::mojom::Priority priority) {
   }
 }
 
-void AIWriter::DidGetExecutionInputSizeInTokensForMeasure(
-    MeasureUsageCallback callback,
-    std::optional<uint32_t> result) {
-  if (!result.has_value()) {
-    std::move(callback).Run(std::nullopt);
-    return;
-  }
-  std::move(callback).Run(result.value());
-}
-
 optimization_guide::proto::WritingAssistanceApiRequest AIWriter::BuildRequest(
     const std::string& input,
     const std::string& context) {
@@ -241,7 +257,6 @@ optimization_guide::proto::WritingAssistanceApiRequest AIWriter::BuildRequest(
   request.set_context(context);
   request.set_allocated_options(ToProtoOptions(options_).release());
   request.set_instructions(input);
-  // TODO(crbug.com/390006887): Pass shared context with session creation.
   request.set_shared_context(options_->shared_context.value_or(std::string()));
   return request;
 }

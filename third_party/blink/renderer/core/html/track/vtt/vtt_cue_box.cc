@@ -38,6 +38,7 @@
 #include "third_party/blink/renderer/core/resize_observer/resize_observer.h"
 #include "third_party/blink/renderer/core/resize_observer/resize_observer_entry.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 
 namespace blink {
 
@@ -48,7 +49,15 @@ class VttCueBoxResizeDelegate final : public ResizeObserver::Delegate {
   void OnResize(
       const HeapVector<Member<ResizeObserverEntry>>& entries) override {
     DCHECK_EQ(entries.size(), 1u);
-    VttCueLayoutAlgorithm(*To<VTTCueBox>(entries[0]->target())).Layout();
+    auto& cue_box = *To<VTTCueBox>(entries[0]->target());
+    if (RuntimeEnabledFeatures::WebVTTCueTightLineBoxEnabled()) {
+      // The adjustment was computed from the box geometry before this
+      // resize (e.g., a line box height measured before a web font
+      // finished loading). Recompute it from the new geometry; otherwise,
+      // the stale position persists until the container is reset.
+      cue_box.RevertAdjustment();
+    }
+    VttCueLayoutAlgorithm(cue_box).Layout();
   }
 };
 
@@ -118,23 +127,23 @@ void VTTCueBox::ApplyCSSProperties(
   SetInlineStyleProperty(CSSPropertyID::kTextAlign,
                          display_parameters.text_align);
 
-  // TODO(foolip): The position adjustment for non-snap-to-lines cues has
-  // been removed from the spec:
+  if (RuntimeEnabledFeatures::WebVTTCueTightLineBoxEnabled()) {
+    // With a zero strut, the height of each line box comes from the cue
+    // text itself, so the box hugs the text regardless of the container
+    // font. The UA stylesheet gives video::cue an explicit normal
+    // line-height so the zero value does not inherit into the cue text.
+    SetInlineStyleProperty(CSSPropertyID::kLineHeight, 0,
+                           CSSPrimitiveValue::UnitType::kNumber);
+  }
+
+  // For non-snap-to-lines cues, the top/left CSS properties already position
+  // the cue box's alignment edge at the computed line/position percentage
+  // (see CalculateDisplayParameters). No transform is needed; the old
+  // translate(-x%, -y%) adjustment was removed from the spec:
   // https://www.w3.org/Bugs/Public/show_bug.cgi?id=19178
   if (std::isnan(display_parameters.snap_to_lines_position)) {
-    // 10.13.1 Set up x and y:
-    // Note: x and y are set through the CSS left and top above.
-    // 10.13.2 Position the boxes in boxes such that the point x% along the
-    // width of the bounding box of the boxes in boxes is x% of the way
-    // across the width of the video's rendering area, and the point y%
-    // along the height of the bounding box of the boxes in boxes is y%
-    // of the way across the height of the video's rendering area, while
-    // maintaining the relative positions of the boxes in boxes to each
-    // other.
-    SetInlineStyleProperty(CSSPropertyID::kTransform,
-                           String::Format("translate(-%.2f%%, -%.2f%%)",
-                                          position.x(), position.y()));
-    // Longhands of `white-space: pre`.
+    // Longhands of `white-space: pre` (prevents unwanted wrapping for
+    // percentage-positioned cues).
     SetInlineStyleProperty(CSSPropertyID::kWhiteSpaceCollapse,
                            CSSValueID::kPreserve);
     SetInlineStyleProperty(CSSPropertyID::kTextWrapMode, CSSValueID::kNowrap);
@@ -142,6 +151,7 @@ void VTTCueBox::ApplyCSSProperties(
 
   // The snap-to-lines position is propagated to VttCueLayoutAlgorithm.
   snap_to_lines_position_ = display_parameters.snap_to_lines_position;
+  line_align_ = display_parameters.line_align;
 }
 
 LayoutObject* VTTCueBox::CreateLayoutObject(const ComputedStyle& style) {
@@ -186,20 +196,24 @@ bool VTTCueBox::IsInRegion() const {
 LayoutUnit& VTTCueBox::StartAdjustment(LayoutUnit new_value,
                                        base::PassKey<VttCueLayoutAlgorithm>) {
   adjusted_position_ = new_value;
-  DCHECK(IsAdjusted()) << new_value;
-  return adjusted_position_;
+  return *adjusted_position_;
+}
+
+void VTTCueBox::StartInlineAdjustment(LayoutUnit new_value,
+                                      base::PassKey<VttCueLayoutAlgorithm>) {
+  adjusted_inline_position_ = new_value;
 }
 
 void VTTCueBox::RevertAdjustment() {
-  adjusted_position_ = LayoutUnit::Min();
+  adjusted_position_.reset();
+  adjusted_inline_position_.reset();
 }
 
 LayoutUnit VTTCueBox::AdjustedPosition(
     LayoutUnit full_dimention,
     base::PassKey<VttCueLayoutAlgorithm>) const {
-  return IsAdjusted()
-             ? adjusted_position_
-             : LayoutUnit(full_dimention * original_percent_position_ / 100);
+  return adjusted_position_.value_or(
+      LayoutUnit(full_dimention * original_percent_position_ / 100));
 }
 
 }  // namespace blink

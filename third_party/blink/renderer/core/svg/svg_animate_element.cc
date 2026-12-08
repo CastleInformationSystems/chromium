@@ -22,6 +22,7 @@
 
 #include "third_party/blink/renderer/core/svg/svg_animate_element.h"
 
+#include "base/memory/raw_ptr_exclusion.h"
 #include "third_party/blink/renderer/core/css/css_property_value_set.h"
 #include "third_party/blink/renderer/core/css/css_style_sheet.h"
 #include "third_party/blink/renderer/core/css/style_change_reason.h"
@@ -85,7 +86,8 @@ AnimatedPropertyType AnimatedPropertyTypeForCSSAttribute(
   if (css_property_map.empty()) {
     // Fill the map for the first use.
     struct AttrToTypeEntry {
-      const QualifiedName& attr = g_null_name;
+      // RAW_PTR_EXCLUSION: Stack-scoped.
+      RAW_PTR_EXCLUSION const QualifiedName& attr = g_null_name;
       const AnimatedPropertyType prop_type;
     };
     const auto attr_to_types = std::to_array<const AttrToTypeEntry>({
@@ -156,7 +158,8 @@ AnimatedPropertyType AnimatedPropertyTypeForCSSAttribute(
 
 AnimatedPropertyValueType PropertyValueType(bool is_css_property,
                                             const String& value) {
-  DEFINE_STATIC_LOCAL(const AtomicString, inherit, ("inherit"));
+  DEFINE_STATIC_LOCAL(const AtomicString, inherit,
+                      (AtomicString::FromLiteral<"inherit">()));
   if (!is_css_property || value.empty() || value != inherit) {
     return kRegularPropertyValue;
   }
@@ -708,11 +711,19 @@ bool SVGAnimateElement::CalculateFromAndByValues(const String& from_string,
     return false;
   }
 
+  // from-by with empty from: assumes that nothing additive will have a
+  // "usable" empty value, so we can't compute to (from + by).
+  if (GetAnimationMode() == kFromByAnimation && from_string.empty()) {
+    return false;
+  }
+
   from_property_ = from_parsed_value.property;
   from_property_value_type_ = from_parsed_value.property_value_type;
   to_property_ = to_parsed_value.property;
   to_property_value_type_ = to_parsed_value.property_value_type;
-  to_property_->Add(from_property_, targetElement());
+  if (!to_property_->Add(from_property_, targetElement())) {
+    return false;
+  }
   return true;
 }
 

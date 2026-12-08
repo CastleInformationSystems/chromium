@@ -7,14 +7,13 @@ package org.chromium.chrome.browser.logo;
 import static org.chromium.build.NullUtil.assumeNonNull;
 import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils.doesDefaultSearchEngineHaveLogo;
 
+import android.content.Context;
 import android.graphics.ImageDecoder;
 import android.graphics.drawable.AnimatedImageDrawable;
 import android.graphics.drawable.Drawable;
 
 import androidx.annotation.IntDef;
 import androidx.annotation.VisibleForTesting;
-
-import jp.tomorrowkey.android.gifplayer.BaseGifImage;
 
 import org.chromium.base.Callback;
 import org.chromium.base.Log;
@@ -24,7 +23,6 @@ import org.chromium.base.task.AsyncTask;
 import org.chromium.base.task.TaskTraits;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.logo.LogoBridge.Logo;
 import org.chromium.chrome.browser.logo.LogoBridge.LogoObserver;
 import org.chromium.chrome.browser.logo.LogoCoordinator.VisibilityObserver;
@@ -41,6 +39,7 @@ import org.chromium.components.search_engines.TemplateUrlService.TemplateUrlServ
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.ui.base.PageTransition;
 import org.chromium.ui.modelutil.PropertyModel;
+import org.chromium.ui.util.ColorUtils;
 
 import java.io.IOException;
 import java.lang.annotation.Retention;
@@ -57,17 +56,26 @@ public class LogoMediator implements TemplateUrlServiceObserver {
 
     private static final String TAG = "Logo";
 
+    // This enum must match the numbering for NewTabPageLogoShown in enums.xml and
+    // LogoImpressionType in ntp_user_data_logger.h, which records the same histograms
+    // from the Android WebUI NTP and must therefore use an identical bucket layout.
+    // LINT.IfChange(LogoShownId)
     @IntDef({
         LogoShownId.STATIC_LOGO_SHOWN,
         LogoShownId.CTA_IMAGE_SHOWN,
+        LogoShownId.ANIMATED_LOGO_SHOWN,
         LogoShownId.LOGO_SHOWN_COUNT
     })
     @Retention(RetentionPolicy.SOURCE)
     private @interface LogoShownId {
         int STATIC_LOGO_SHOWN = 0;
         int CTA_IMAGE_SHOWN = 1;
-        int LOGO_SHOWN_COUNT = 2;
+        int ANIMATED_LOGO_SHOWN = 2;
+        int LOGO_SHOWN_COUNT = 3;
     }
+
+    // LINT.ThenChange(//chrome/browser/ui/search/ntp_user_data_logger.h:LogoImpressionType,
+    // //tools/metrics/histograms/metadata/new_tab_page/enums.xml:NewTabPageLogoShown)
 
     private static final String LOGO_SHOWN_TIME_UMA_NAME = "NewTabPage.LogoShownTime2";
 
@@ -85,6 +93,7 @@ public class LogoMediator implements TemplateUrlServiceObserver {
         int ANIMATED_LOGO_CLICKED = 2;
     }
 
+    private final boolean mIsNightMode;
     private final PropertyModel mLogoModel;
     private @Nullable Profile mProfile;
     private @Nullable LogoBridge mLogoBridge;
@@ -96,10 +105,12 @@ public class LogoMediator implements TemplateUrlServiceObserver {
     private boolean mShouldShowLogo;
     private boolean mIsDefaultSearchEngineGoogle;
     private boolean mIsLoadPending;
+    private boolean mIsDestroyed;
     private @Nullable String mOnLogoClickUrl;
     private @Nullable String mAnimatedLogoUrl;
     private boolean mShouldRecordLoadTime = true;
     private @Nullable String mSearchEngineKeyword;
+    private @Nullable String mRecordedImpressionUrl;
 
     private final ObserverList<LogoCoordinator.VisibilityObserver> mVisibilityObservers =
             new ObserverList<>();
@@ -107,6 +118,7 @@ public class LogoMediator implements TemplateUrlServiceObserver {
     /**
      * Creates a LogoMediator object.
      *
+     * @param context Used to check night mode.
      * @param logoClickedCallback Supplies the StartSurface's parent tab.
      * @param logoModel The model that is required to build the logo on start surface or ntp.
      * @param onLogoAvailableCallback The callback for when logo is available.
@@ -115,11 +127,13 @@ public class LogoMediator implements TemplateUrlServiceObserver {
      *     is the default search engine.
      */
     LogoMediator(
+            Context context,
             Callback<LoadUrlParams> logoClickedCallback,
             PropertyModel logoModel,
             Callback<Logo> onLogoAvailableCallback,
             @Nullable VisibilityObserver visibilityObserver,
             @Nullable Drawable defaultGoogleLogoDrawable) {
+        mIsNightMode = ColorUtils.inNightMode(context);
         mLogoModel = logoModel;
         mLogoClickedCallback = logoClickedCallback;
         mVisibilityObserver = visibilityObserver;
@@ -205,8 +219,11 @@ public class LogoMediator implements TemplateUrlServiceObserver {
         }
     }
 
-    /** Cleans up any code as necessary.*/
+    /** Cleans up any code as necessary. */
     void destroy() {
+        if (mIsDestroyed) return;
+
+        mIsDestroyed = true;
         cleanUp();
 
         if (mProfile != null) {
@@ -238,7 +255,8 @@ public class LogoMediator implements TemplateUrlServiceObserver {
     boolean isDefaultGoogleLogoShown() {
         return mIsDefaultSearchEngineGoogle
                 && mShouldShowLogo
-                && mLogoModel.get(LogoProperties.VISIBILITY);
+                && mLogoModel.get(LogoProperties.VISIBILITY)
+                && mLogoModel.get(LogoProperties.LOGO) == null;
     }
 
     /**
@@ -251,8 +269,12 @@ public class LogoMediator implements TemplateUrlServiceObserver {
         // record, don't bother loading the logo image.
         if (mHasLogoLoadedForCurrentSearchEngine || mProfile == null || !mShouldShowLogo) return;
 
+        if (mLogoBridge == null) {
+            mLogoBridge = new LogoBridge(mProfile);
+        }
+
         @Nullable Logo cachedDoodle =
-                DoodleCache.getInstance().getCachedDoodle(mSearchEngineKeyword);
+                DoodleCache.getForProfile(mProfile).getCachedDoodle(mSearchEngineKeyword);
         boolean isCacheHit = cachedDoodle != null;
 
         mHasLogoLoadedForCurrentSearchEngine = true;
@@ -260,24 +282,23 @@ public class LogoMediator implements TemplateUrlServiceObserver {
         mLogoModel.set(LogoProperties.ANIMATION_ENABLED, animationEnabled && !isCacheHit);
 
         if (isCacheHit) {
+            mOnLogoClickUrl = assumeNonNull(cachedDoodle).onClickUrl;
+            mAnimatedLogoUrl = getAnimatedLogoUrl(cachedDoodle);
             updateModelWithLogo(cachedDoodle);
-            RecordHistogram.recordEnumeratedHistogram(
-                    LOGO_SHOWN_FROM_CACHE_UMA_NAME,
-                    assumeNonNull(cachedDoodle).animatedLogoUrl == null
+            int logoType =
+                    mAnimatedLogoUrl == null
                             ? LogoShownId.STATIC_LOGO_SHOWN
-                            : LogoShownId.CTA_IMAGE_SHOWN,
-                    LogoShownId.LOGO_SHOWN_COUNT);
+                            : LogoShownId.CTA_IMAGE_SHOWN;
+            RecordHistogram.recordEnumeratedHistogram(
+                    LOGO_SHOWN_UMA_NAME, logoType, LogoShownId.LOGO_SHOWN_COUNT);
+            RecordHistogram.recordEnumeratedHistogram(
+                    LOGO_SHOWN_FROM_CACHE_UMA_NAME, logoType, LogoShownId.LOGO_SHOWN_COUNT);
+
+            recordImpression(cachedDoodle);
             return;
         }
 
         showSearchProviderInitialView();
-
-        if (mLogoBridge == null) {
-            mLogoBridge = new LogoBridge(mProfile);
-            mImageFetcher =
-                    ImageFetcherFactory.createImageFetcher(
-                            ImageFetcherConfig.DISK_CACHE_ONLY, mProfile.getProfileKey());
-        }
 
         getSearchProviderLogo(
                 new LogoBridge.LogoObserver() {
@@ -300,7 +321,8 @@ public class LogoMediator implements TemplateUrlServiceObserver {
                                     getDefaultGoogleLogoDrawable());
                         }
                         updateModelWithLogo(logo);
-                        DoodleCache.getInstance().updateCachedDoodle(logo, mSearchEngineKeyword);
+                        DoodleCache.getForProfile(assumeNonNull(mProfile))
+                                .updateCachedDoodle(logo, mSearchEngineKeyword);
                     }
                 });
     }
@@ -312,12 +334,13 @@ public class LogoMediator implements TemplateUrlServiceObserver {
      */
     private void updateModelWithLogo(@Nullable Logo logo) {
         mLogoModel.set(LogoProperties.LOGO_CLICK_HANDLER, LogoMediator.this::onLogoClicked);
+        mLogoModel.set(LogoProperties.IS_NIGHT_MODE, mIsNightMode);
         mLogoModel.set(LogoProperties.LOGO, logo);
     }
 
     private void showSearchProviderInitialView() {
         mLogoModel.set(LogoProperties.DEFAULT_GOOGLE_LOGO_DRAWABLE, getDefaultGoogleLogoDrawable());
-
+        mLogoModel.set(LogoProperties.LOGO, null);
         mLogoModel.set(LogoProperties.SHOW_SEARCH_PROVIDER_INITIAL_VIEW, true);
     }
 
@@ -351,16 +374,17 @@ public class LogoMediator implements TemplateUrlServiceObserver {
      * @param drawable The updated drawable for default Google logo.
      */
     void updateDefaultGoogleLogo(Drawable drawable) {
-        mDefaultGoogleLogoDrawable = drawable;
+        assert mLogoModel.get(LogoProperties.LOGO) == null;
 
+        mDefaultGoogleLogoDrawable = drawable;
         mLogoModel.set(LogoProperties.DEFAULT_GOOGLE_LOGO_DRAWABLE, mDefaultGoogleLogoDrawable);
         mLogoModel.set(LogoProperties.SHOW_DEFAULT_GOOGLE_LOGO, true);
     }
 
     public void onLogoClicked(boolean isAnimatedLogoShowing) {
-        if (mLogoBridge == null) return;
+        if (mIsDestroyed) return;
 
-        if (!isAnimatedLogoShowing && mAnimatedLogoUrl != null && mImageFetcher != null) {
+        if (!isAnimatedLogoShowing && mAnimatedLogoUrl != null) {
             RecordHistogram.recordSparseHistogram(
                     LOGO_CLICK_UMA_NAME, LogoClickId.CTA_IMAGE_CLICKED);
             mLogoModel.set(LogoProperties.SHOW_LOADING_VIEW, true);
@@ -377,49 +401,50 @@ public class LogoMediator implements TemplateUrlServiceObserver {
     }
 
     private void fetchAnimatedLogo() {
-        if (mImageFetcher == null || mAnimatedLogoUrl == null) return;
+        if (mAnimatedLogoUrl == null) return;
+
+        if (mImageFetcher == null) {
+            mImageFetcher =
+                    ImageFetcherFactory.createImageFetcher(
+                            ImageFetcherConfig.DISK_CACHE_ONLY,
+                            assumeNonNull(mProfile).getProfileKey());
+        }
 
         mImageFetcher.fetchGif(
-                ImageFetcher.Params.create(
+                ImageFetcher.Params.createFromTrustedSource(
                         mAnimatedLogoUrl, ImageFetcher.NTP_ANIMATED_LOGO_UMA_CLIENT_NAME),
                 (ImageDataFetchResult animatedLogoImageFetchResult) -> {
                     if (mLogoBridge == null || animatedLogoImageFetchResult.imageData == null) {
                         return;
                     }
 
-                    if (ChromeFeatureList.isEnabled(ChromeFeatureList.ANIMATED_GIF_REFACTOR)) {
-                        new AsyncTask<@Nullable Drawable>() {
-                            @Override
-                            protected @Nullable Drawable doInBackground() {
-                                try {
-                                    Drawable drawable =
-                                            ImageDecoder.decodeDrawable(
-                                                    ImageDecoder.createSource(
-                                                            ByteBuffer.wrap(
-                                                                    animatedLogoImageFetchResult
-                                                                            .imageData)));
-                                    if (!(drawable instanceof AnimatedImageDrawable)) {
-                                        Log.e(TAG, "Drawable is not animated.", drawable);
-                                        return null;
-                                    }
-                                    return drawable;
-                                } catch (IOException ex) {
-                                    Log.e(TAG, "Failed to parse logo", ex);
+                    new AsyncTask<@Nullable AnimatedImageDrawable>() {
+                        @Override
+                        protected @Nullable AnimatedImageDrawable doInBackground() {
+                            try {
+                                Drawable drawable =
+                                        ImageDecoder.decodeDrawable(
+                                                ImageDecoder.createSource(
+                                                        ByteBuffer.wrap(
+                                                                animatedLogoImageFetchResult
+                                                                        .imageData)));
+                                if (!(drawable instanceof AnimatedImageDrawable)) {
+                                    Log.e(TAG, "Drawable is not animated.", drawable);
                                     return null;
                                 }
+                                return (AnimatedImageDrawable) drawable;
+                            } catch (IOException ex) {
+                                Log.e(TAG, "Failed to parse logo", ex);
+                                return null;
                             }
+                        }
 
-                            @Override
-                            protected void onPostExecute(@Nullable Drawable result) {
-                                if (result == null) return;
-                                mLogoModel.set(LogoProperties.ANIMATED_LOGO, result);
-                            }
-                        }.executeWithTaskTraits(TaskTraits.USER_VISIBLE);
-                    } else {
-                        mLogoModel.set(
-                                LogoProperties.ANIMATED_LOGO,
-                                new BaseGifImage(animatedLogoImageFetchResult.imageData));
-                    }
+                        @Override
+                        protected void onPostExecute(@Nullable AnimatedImageDrawable result) {
+                            if (result == null) return;
+                            mLogoModel.set(LogoProperties.ANIMATED_LOGO, result);
+                        }
+                    }.executeWithTaskTraits(TaskTraits.USER_VISIBLE);
                 });
     }
 
@@ -467,13 +492,66 @@ public class LogoMediator implements TemplateUrlServiceObserver {
                         }
 
                         mOnLogoClickUrl = logo != null ? logo.onClickUrl : null;
-                        mAnimatedLogoUrl = logo != null ? logo.animatedLogoUrl : null;
+                        mAnimatedLogoUrl = getAnimatedLogoUrl(logo);
+
+                        recordImpression(logo);
 
                         logoObserver.onLogoAvailable(logo, fromCache);
                     }
                 };
 
         mLogoBridge.getCurrentLogo(wrapperCallback);
+    }
+
+    /**
+     * Resolves the impression log URL corresponding to the current visual state of the doodle logo.
+     *
+     * <p>In night mode, dark mode URLs are preferred ({@code darkCtaLogUrl}, then {@code
+     * darkLogUrl}). If no dark mode URLs are provided, or if in light mode, it falls back to light
+     * mode URLs ({@code ctaLogUrl}, then {@code logUrl}).
+     *
+     * @param logo The doodle logo containing impression URLs, or null.
+     * @return The impression URL string to ping, or null if unpopulated.
+     */
+    @VisibleForTesting
+    @Nullable
+    String getImpressionLogUrl(@Nullable Logo logo) {
+        if (logo == null) return null;
+
+        if (mIsNightMode) {
+            if (logo.darkCtaLogUrl != null) return logo.darkCtaLogUrl;
+            if (logo.darkLogUrl != null) return logo.darkLogUrl;
+        }
+
+        if (logo.ctaLogUrl != null) return logo.ctaLogUrl;
+        return logo.logUrl;
+    }
+
+    /**
+     * Records an impression for the given doodle logo if an impression URL is available and has not
+     * already been recorded in the current session.
+     *
+     * <p>Deduplicates impression pings across in-memory cache hits, C++ disk cache callbacks, and
+     * network fetch callbacks to ensure we record at most one impression per NTP session.
+     *
+     * @param logo The doodle logo struct containing impression URLs, or null.
+     */
+    private void recordImpression(@Nullable Logo logo) {
+        if (mLogoBridge == null || logo == null) return;
+
+        String impressionLogUrl = getImpressionLogUrl(logo);
+        if (impressionLogUrl != null && !impressionLogUrl.equals(mRecordedImpressionUrl)) {
+            mLogoBridge.recordImpression(impressionLogUrl);
+            mRecordedImpressionUrl = impressionLogUrl;
+        }
+    }
+
+    private @Nullable String getAnimatedLogoUrl(@Nullable Logo logo) {
+        if (logo == null) return null;
+
+        return mIsNightMode && logo.darkAnimatedLogoUrl != null
+                ? logo.darkAnimatedLogoUrl
+                : logo.animatedLogoUrl;
     }
 
     // TODO(crbug.com/40881870): Remove the following ForTesting methods if possible.
@@ -490,8 +568,16 @@ public class LogoMediator implements TemplateUrlServiceObserver {
         mImageFetcher = imageFetcher;
     }
 
+    @Nullable ImageFetcher getImageFetcherForTesting() {
+        return mImageFetcher;
+    }
+
     void setAnimatedLogoUrlForTesting(String animatedLogoUrl) {
         mAnimatedLogoUrl = animatedLogoUrl;
+    }
+
+    @Nullable String getAnimatedLogoUrlForTesting() {
+        return mAnimatedLogoUrl;
     }
 
     void setOnLogoClickUrlForTesting(String onLogoClickUrl) {

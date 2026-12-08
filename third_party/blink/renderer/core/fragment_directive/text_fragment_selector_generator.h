@@ -59,7 +59,7 @@ class CORE_EXPORT TextFragmentSelectorGenerator final
     pending_generate_selector_callback_ = std::move(callback);
   }
 
-  void Trace(Visitor*) const;
+  void Trace(Visitor*) const override;
 
   // Temporary diagnostic metric recorded to help explain discrepancies in
   // other metrics.
@@ -205,7 +205,6 @@ class CORE_EXPORT TextFragmentSelectorGenerator final
 
   int num_range_words_ = 0;
 
-  int iteration_ = 0;
   base::TimeTicks generation_start_time_;
 
   Member<TextFragmentFinder> finder_;

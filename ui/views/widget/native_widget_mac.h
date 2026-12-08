@@ -13,8 +13,8 @@
 #include "base/scoped_observation.h"
 #include "ui/base/ime/ime_key_event_dispatcher.h"
 #include "ui/base/mojom/ui_base_types.mojom-shared.h"
+#include "ui/base/mojom/window_open_disposition.mojom-forward.h"
 #include "ui/base/mojom/window_show_state.mojom-forward.h"
-#include "ui/base/window_open_disposition.h"
 #include "ui/color/color_provider_key.h"
 #include "ui/gfx/native_ui_types.h"
 #include "ui/views/widget/native_widget_private.h"
@@ -69,11 +69,17 @@ class VIEWS_EXPORT NativeWidgetMac : public internal::NativeWidgetPrivate,
   // Called when the backing NSWindow gains or loses key status.
   void OnWindowKeyStatusChanged(bool is_key, bool is_content_first_responder);
 
+  // Called when the window is about to move.
+  void OnWindowWillMove();
+
+  // Called when the window has moved.
+  void OnWindowDidEndMove();
+
   // Called when the user will start resizing the window.
-  void OnWindowWillStartLiveResize();
+  virtual void OnWindowWillStartLiveResize();
 
   // Called when the user ends resizing the window.
-  void OnWindowDidEndLiveResize();
+  virtual void OnWindowDidEndLiveResize();
 
   // The vertical position from which sheets should be anchored, from the top
   // of the content view.
@@ -105,18 +111,20 @@ class VIEWS_EXPORT NativeWidgetMac : public internal::NativeWidgetPrivate,
   // Returns in |will_execute| whether or not ExecuteCommand() will execute
   // the chrome command |command| with |window_open_disposition| and
   // |is_before_first_responder|.
-  virtual bool WillExecuteCommand(int32_t command,
-                                  WindowOpenDisposition window_open_disposition,
-                                  bool is_before_first_responder);
+  virtual bool WillExecuteCommand(
+      int32_t command,
+      ui::mojom::WindowOpenDisposition window_open_disposition,
+      bool is_before_first_responder);
 
   // Execute the chrome command |command| with |window_open_disposition|. If
   // |is_before_first_responder| then only call ExecuteCommand if the command
   // is reserved and extension shortcut handling is not suspended. Returns in
   // |was_executed| whether or not ExecuteCommand was called (regardless of what
   // the return value for ExecuteCommand was).
-  virtual bool ExecuteCommand(int32_t command,
-                              WindowOpenDisposition window_open_disposition,
-                              bool is_before_first_responder);
+  virtual bool ExecuteCommand(
+      int32_t command,
+      ui::mojom::WindowOpenDisposition window_open_disposition,
+      bool is_before_first_responder);
 
   ui::Compositor* GetCompositor() {
     return const_cast<ui::Compositor*>(
@@ -183,6 +191,7 @@ class VIEWS_EXPORT NativeWidgetMac : public internal::NativeWidgetPrivate,
   void Activate() override;
   void Deactivate() override;
   bool IsActive() const override;
+  bool ShouldActivateOnFocusRequest() const override;
   void SetZOrderLevel(ui::ZOrderLevel order) override;
   ui::ZOrderLevel GetZOrderLevel() const override;
   void SetActivationIndependence(bool independence) override;
@@ -202,11 +211,11 @@ class VIEWS_EXPORT NativeWidgetMac : public internal::NativeWidgetPrivate,
   void SetAspectRatio(const gfx::SizeF& aspect_ratio,
                       const gfx::Size& excluded_margin) override;
   void FlashFrame(bool flash_frame) override;
-  void RunShellDrag(std::unique_ptr<ui::OSExchangeData> data,
-                    const gfx::Point& location,
-                    int operation,
-                    ui::mojom::DragEventSource source) override;
-  void CancelShellDrag(View* view) override;
+  void RunDragDropLoop(std::unique_ptr<ui::OSExchangeData> data,
+                       const gfx::Point& location,
+                       int operation,
+                       ui::mojom::DragEventSource source) override;
+  void CancelDragDropLoop(View* view) override;
   void SchedulePaintInRect(const gfx::Rect& rect) override;
   void ScheduleLayout() override;
   void SetCursor(const ui::Cursor& cursor) override;

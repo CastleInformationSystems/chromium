@@ -73,10 +73,16 @@ bool HeadlessWindow::HasCapture() const {
 }
 
 void HeadlessWindow::SetFullscreen(bool fullscreen, int64_t target_display_id) {
-  DCHECK_EQ(target_display_id, display::kInvalidDisplayId);
+  CHECK_EQ(target_display_id, display::kInvalidDisplayId,
+           base::NotFatalUntil::M163);
   if (!delegate_->CanFullscreen()) {
     return;
   }
+
+  // PlatformWindowDelegate callbacks can destroy the window, invalidating
+  // `this`. Keep a weak pointer and check it after each callback, here and
+  // below.
+  auto weak_ptr = GetWeakPtr();
 
   if (fullscreen) {
     if (window_state_ != PlatformWindowState::kMaximized &&
@@ -84,12 +90,20 @@ void HeadlessWindow::SetFullscreen(bool fullscreen, int64_t target_display_id) {
       restored_bounds_ = bounds_;
     }
     ZoomWindowBounds();
+    if (!weak_ptr) {
+      return;
+    }
+
     UpdateWindowState(PlatformWindowState::kFullScreen);
   } else {
     if (window_state_ != PlatformWindowState::kFullScreen) {
       return;
     }
     RestoreWindowBounds();
+    if (!weak_ptr) {
+      return;
+    }
+
     UpdateWindowState(PlatformWindowState::kNormal);
   }
 }
@@ -101,21 +115,37 @@ void HeadlessWindow::Maximize() {
 
   if (window_state_ != PlatformWindowState::kMaximized &&
       window_state_ != PlatformWindowState::kFullScreen) {
+    auto weak_ptr = GetWeakPtr();
+
     restored_bounds_ = bounds_;
     ZoomWindowBounds();
+    if (!weak_ptr) {
+      return;
+    }
+
     UpdateWindowState(PlatformWindowState::kMaximized);
   }
 }
 
 void HeadlessWindow::Minimize() {
   if (window_state_ != PlatformWindowState::kMinimized) {
+    auto weak_ptr = GetWeakPtr();
+
     // Minimized window retains its size and position, however, it's made
     // hidden by Aura.
     if (window_state_ == PlatformWindowState::kMaximized ||
         window_state_ == PlatformWindowState::kFullScreen) {
       RestoreWindowBounds();
+      if (!weak_ptr) {
+        return;
+      }
     }
+
     UpdateWindowState(PlatformWindowState::kMinimized);
+    if (!weak_ptr) {
+      return;
+    }
+
     // Minimized windows are inactive. Aura activates minimized windows
     // when restoring. If we don't deactivate the window here, the subsequent
     // activation will be optimized away, causing https://crbug.com/358998544.
@@ -125,7 +155,13 @@ void HeadlessWindow::Minimize() {
 
 void HeadlessWindow::Restore() {
   if (window_state_ != PlatformWindowState::kNormal) {
+    auto weak_ptr = GetWeakPtr();
+
     RestoreWindowBounds();
+    if (!weak_ptr) {
+      return;
+    }
+
     UpdateWindowState(PlatformWindowState::kNormal);
   }
 }
@@ -200,7 +236,7 @@ void HeadlessWindow::UpdateBounds(const gfx::Rect& bounds) {
 }
 
 void HeadlessWindow::UpdateWindowState(PlatformWindowState new_window_state) {
-  DCHECK_NE(window_state_, new_window_state);
+  CHECK_NE(window_state_, new_window_state, base::NotFatalUntil::M163);
 
   auto old_window_state = window_state_;
   window_state_ = new_window_state;

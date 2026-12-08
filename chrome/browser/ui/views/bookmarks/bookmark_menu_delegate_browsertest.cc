@@ -6,6 +6,7 @@
 
 #include <memory>
 
+#include "base/check.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/strings/utf_string_conversions.h"
@@ -19,9 +20,10 @@
 #include "chrome/browser/bookmarks/managed_bookmark_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/bookmarks/bookmark_stats.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/toolbar/app_menu_model.h"
 #include "chrome/browser/ui/ui_features.h"
+#include "chrome/browser/ui/views/bookmarks/app_menu_bookmark_delegate.h"
+#include "chrome/browser/ui/views/bookmarks/bookmark_bar_menu_delegate.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/bookmarks/browser/bookmark_model.h"
@@ -53,24 +55,14 @@ const char kBasePath[] = "file:///c:/tmp/";
 
 MATCHER_P(BookmarkVariantMatcher, node, "") {
   if (node->is_url()) {
-    return std::holds_alternative<const BookmarkNode*>(arg) &&
-           std::get<const BookmarkNode*>(arg) == node;
+    return std::holds_alternative<raw_ptr<const BookmarkNode>>(arg) &&
+           std::get<raw_ptr<const BookmarkNode>>(arg) == node;
   } else {
     return std::get<BookmarkParentFolder>(arg) ==
            BookmarkParentFolder::FromFolderNode(node);
   }
 }
 
-// Returns number of menu items in |folder| assuming it is
-// a root folder (no other bookmark folder contains it). This is
-// because we add two new menu items to such folders, see
-// BookmarkMenuDelegate::CreateMenu for more details.
-int RootFolderSizeOffset() {
-  if (base::FeatureList::IsEnabled(features::kTabGroupMenuImprovements)) {
-    return 2;
-  }
-  return 0;
-}
 
 }  // namespace
 
@@ -84,7 +76,7 @@ class BookmarkMenuDelegateTest : public InProcessBrowserTest {
     InProcessBrowserTest::SetUpOnMainThread();
 
     // Set managed bookmarks.
-    PrefService* prefs = browser()->profile()->GetPrefs();
+    PrefService* prefs = browser()->GetProfile()->GetPrefs();
     ASSERT_FALSE(prefs->HasPrefPath(bookmarks::prefs::kManagedBookmarks));
     prefs->SetList(bookmarks::prefs::kManagedBookmarks,
                    base::ListValue().Append(
@@ -102,66 +94,86 @@ class BookmarkMenuDelegateTest : public InProcessBrowserTest {
   void TearDownOnMainThread() override {
     DestroyDelegate();
 
-    root_menu_.reset();
-    bookmark_menu_delegate_.reset();
-
     InProcessBrowserTest::TearDownOnMainThread();
   }
 
  protected:
+  // Returns the delegate under test. Exactly one of the two delegates is alive
+  // at a time; which one depends on whether the test used NewDelegate() or one
+  // of the NewAndBuildFullMenu*() helpers.
+  BookmarkMenuDelegate* active_delegate() const {
+    CHECK(app_menu_delegate_ || bookmark_menu_delegate_)
+        << "Call NewDelegate() or NewAndBuildFullMenu*() first.";
+    if (app_menu_delegate_) {
+      return app_menu_delegate_.get();
+    }
+    return bookmark_menu_delegate_.get();
+  }
+
   bool ShouldCloseOnRemove(const bookmarks::BookmarkNode* node) const {
-    return bookmark_menu_delegate_->ShouldCloseOnRemove(
+    return active_delegate()->ShouldCloseOnRemove(
         BookmarkMenuDelegate::BookmarkFolderOrURL(node));
   }
 
-  // Destroys the delegate. Do this rather than directly deleting
-  // |bookmark_menu_delegate_| as otherwise the menu is leaked.
+  // Destroys the active delegate. Do this rather than directly deleting the
+  // delegate as otherwise the bookmark bar menu is leaked.
   void DestroyDelegate() {
-    if (!bookmark_menu_delegate_.get()) {
-      return;
+    if (bookmark_menu_delegate_) {
+      views::MenuItemView* menu = bookmark_menu_delegate_->menu();
+      bookmark_menu_delegate_.reset();
+      // Since we never show the menu we need to pass the MenuItemView to
+      // MenuRunner so that the MenuItemView is destroyed.
+      if (menu) {
+        views::MenuRunner menu_runner(base::WrapUnique(menu), 0);
+      }
     }
-
-    views::MenuItemView* menu = bookmark_menu_delegate_->menu();
-    bookmark_menu_delegate_.reset();
-    // Since we never show the menu we need to pass the MenuItemView to
-    // MenuRunner so that the MenuItemView is destroyed.
-    if (menu) {
-      views::MenuRunner menu_runner(base::WrapUnique(menu), 0);
-    }
+    // The app menu delegate holds raw_ptrs into `root_menu_`, so it has to be
+    // destroyed before the menu it points into.
+    app_menu_delegate_.reset();
+    root_menu_.reset();
   }
 
   void NewDelegate() {
     DestroyDelegate();
 
-    bookmark_menu_delegate_ = std::make_unique<BookmarkMenuDelegate>(
+    bookmark_menu_delegate_ = std::make_unique<BookmarkBarMenuDelegate>(
         browser(), nullptr, &test_delegate_, BookmarkLaunchLocation::kNone);
   }
 
+  // Builds the app-menu style menu. This path embeds the bookmarks into a
+  // caller-owned parent menu, which is what AppMenu does, so it uses
+  // BookmarkMenuDelegate directly rather than the bookmark bar subclass.
   void NewAndBuildFullMenu() {
+    DestroyDelegate();
+
     root_menu_ = std::make_unique<views::MenuItemView>();
     // Add a placeholder here because in practice the full menu is never
     // empty.
     root_menu_->AppendTitle(std::u16string());
     root_menu_->CreateSubmenu();
-    NewDelegate();
-    bookmark_menu_delegate_->BuildFullMenu(root_menu_.get());
+    app_menu_delegate_ = std::make_unique<AppMenuBookmarkDelegate>(
+        browser(), nullptr, &test_delegate_, BookmarkLaunchLocation::kNone);
+    app_menu_delegate_->BuildFullMenu(root_menu_.get());
   }
 
   void NewAndBuildFullMenuWithBookmarksTitle() {
     // Remove the managed bookmarks node.
-    browser()->profile()->GetPrefs()->SetList(
+    browser()->GetProfile()->GetPrefs()->SetList(
         bookmarks::prefs::kManagedBookmarks, base::ListValue());
+    DestroyDelegate();
+
     root_menu_ = std::make_unique<views::MenuItemView>();
     root_menu_->CreateSubmenu();
     // Add a placeholder to ensure the bookmarks title is added.
     root_menu_->AppendTitle(std::u16string());
-    NewDelegate();
-    bookmark_menu_delegate_->BuildFullMenu(root_menu_.get());
+    app_menu_delegate_ = std::make_unique<AppMenuBookmarkDelegate>(
+        browser(), nullptr, &test_delegate_, BookmarkLaunchLocation::kNone);
+    app_menu_delegate_->BuildFullMenu(root_menu_.get());
   }
 
-  std::variant<const BookmarkNode*, BookmarkParentFolder> GetNodeForMenuItem(
-      views::MenuItemView* menu) {
-    const auto& node_map = bookmark_menu_delegate_->menu_id_to_node_map_;
+  std::variant<raw_ptr<const BookmarkNode>, BookmarkParentFolder>
+  GetNodeForMenuItem(views::MenuItemView* menu) {
+    const auto& node_map = active_delegate()->menu_id_to_node_map_;
     auto iter = node_map.find(menu->GetCommand());
     if (iter == node_map.end()) {
       return nullptr;
@@ -175,7 +187,7 @@ class BookmarkMenuDelegateTest : public InProcessBrowserTest {
     return iter->second.GetIfBookmarkURL();
   }
 
-  int next_menu_id() { return bookmark_menu_delegate_->next_menu_id_; }
+  int next_menu_id() { return active_delegate()->next_menu_id_; }
 
   // Forces all the menus to load by way of invoking WillShowMenu() on all menu
   // items of tyep SUBMENU.
@@ -184,33 +196,38 @@ class BookmarkMenuDelegateTest : public InProcessBrowserTest {
 
     for (views::MenuItemView* item : menu->GetSubmenu()->GetMenuItems()) {
       if (item->GetType() == views::MenuItemView::Type::kSubMenu) {
-        bookmark_menu_delegate_->WillShowMenu(item);
+        active_delegate()->WillShowMenu(item);
         LoadAllMenus(item);
       }
     }
   }
 
   BookmarkModel* model() {
-    return BookmarkModelFactory::GetForBrowserContext(browser()->profile());
+    return BookmarkModelFactory::GetForBrowserContext(browser()->GetProfile());
   }
 
   BookmarkMergedSurfaceService* bookmark_service() {
     return BookmarkMergedSurfaceServiceFactory::GetForProfile(
-        browser()->profile());
+        browser()->GetProfile());
   }
 
   const BookmarkNode* managed_node() {
-    return ManagedBookmarkServiceFactory::GetForProfile(browser()->profile())
+    return ManagedBookmarkServiceFactory::GetForProfile(browser()->GetProfile())
         ->managed_node();
   }
 
-  // Returns the menu being used for the test.
+  // Returns the menu being used for the test. This is the root menu owned by
+  // the fixture for the app menu path, and the bookmark bar delegate's own root
+  // menu otherwise.
   views::MenuItemView* menu() {
-    return root_menu_.get() ? root_menu_.get()
-                            : bookmark_menu_delegate_->menu();
+    if (root_menu_) {
+      return root_menu_.get();
+    }
+    return bookmark_menu_delegate_ ? bookmark_menu_delegate_->menu() : nullptr;
   }
 
-  std::unique_ptr<BookmarkMenuDelegate> bookmark_menu_delegate_;
+  std::unique_ptr<BookmarkBarMenuDelegate> bookmark_menu_delegate_;
+  std::unique_ptr<AppMenuBookmarkDelegate> app_menu_delegate_;
 
   std::unique_ptr<views::MenuItemView> root_menu_;
 
@@ -293,7 +310,7 @@ IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateTest, VerifyLazyLoad) {
   EXPECT_EQ(0u, f1_item->GetSubmenu()->GetMenuItems().size());
   // Will show triggers a load.
   int next_id_before_load = next_menu_id();
-  bookmark_menu_delegate_->WillShowMenu(f1_item);
+  active_delegate()->WillShowMenu(f1_item);
   // f1 should have loaded its children.
   EXPECT_EQ(next_id_before_load + 2 * AppMenuModel::kNumUnboundedMenuTypes,
             next_menu_id());
@@ -311,10 +328,10 @@ IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateTest, VerifyLazyLoad) {
   EXPECT_EQ(0u, f11_item->GetSubmenu()->GetMenuItems().size());
 
   next_id_before_load = next_menu_id();
-  bookmark_menu_delegate_->WillShowMenu(f11_item);
+  active_delegate()->WillShowMenu(f11_item);
   // Invoke WillShowMenu() twice to make sure the second call doesn't cause
   // problems.
-  bookmark_menu_delegate_->WillShowMenu(f11_item);
+  active_delegate()->WillShowMenu(f11_item);
   // F11 should have loaded its single child (f11a).
   EXPECT_EQ(next_id_before_load + AppMenuModel::kNumUnboundedMenuTypes,
             next_menu_id());
@@ -338,9 +355,9 @@ IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateTest, RemoveBookmarks) {
       {
           f1->children()[1].get(),
       };
-  bookmark_menu_delegate_->WillRemoveBookmarks(nodes_to_remove);
+  active_delegate()->WillRemoveBookmarks(nodes_to_remove);
   nodes_to_remove.clear();
-  bookmark_menu_delegate_->DidRemoveBookmarks();
+  active_delegate()->DidRemoveBookmarks();
 }
 
 // Verifies ShouldCloseOnRemove() for account bookmark bar, bookmark bar
@@ -440,13 +457,13 @@ IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateTest,
   for (const BookmarkNode* node : bookmark_bar_has_children) {
     nodes_to_remove.push_back(node);
   }
-  bookmark_menu_delegate_->WillRemoveBookmarks(nodes_to_remove);
+  active_delegate()->WillRemoveBookmarks(nodes_to_remove);
   nodes_to_remove.clear();
   while (bookmark_bar_has_children.size()) {
     model()->Remove(bookmark_bar_has_children[0],
                     bookmarks::metrics::BookmarkEditSource::kOther, FROM_HERE);
   }
-  bookmark_menu_delegate_->DidRemoveBookmarks();
+  active_delegate()->DidRemoveBookmarks();
 
   // The placeholder, "other" and mobile bookmark folders, and their separator
   // remain.
@@ -475,13 +492,13 @@ IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateTest,
   for (const BookmarkNode* node : other_folder_children) {
     nodes_to_remove.push_back(node);
   }
-  bookmark_menu_delegate_->WillRemoveBookmarks(nodes_to_remove);
+  active_delegate()->WillRemoveBookmarks(nodes_to_remove);
   nodes_to_remove.clear();
   while (other_folder_children.size()) {
     model()->Remove(other_folder_children[0],
                     bookmarks::metrics::BookmarkEditSource::kOther, FROM_HERE);
   }
-  bookmark_menu_delegate_->DidRemoveBookmarks();
+  active_delegate()->DidRemoveBookmarks();
 
   EXPECT_EQ(1u, other_node_menu->GetSubmenu()->children().size());
 }
@@ -502,19 +519,18 @@ IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateTest, DragAndDropAfterNode) {
   ui::DropTargetEvent target_event(drop_data, gfx::PointF(menu_loc),
                                    gfx::PointF(menu_loc),
                                    ui::DragDropTypes::DRAG_COPY);
-  auto* f1a_item =
-      root_item->GetSubmenu()->GetMenuItemAt(0 + RootFolderSizeOffset());
-  EXPECT_TRUE(bookmark_menu_delegate_->CanDrop(f1a_item, drop_data));
+  auto* f1a_item = root_item->GetSubmenu()->GetMenuItemAt(0);
+  EXPECT_TRUE(active_delegate()->CanDrop(f1a_item, drop_data));
   EXPECT_EQ(f1->children().size(), 2u);
 
   views::MenuDelegate::DropPosition drop_position =
       views::MenuDelegate::DropPosition::kAfter;
-  EXPECT_EQ(bookmark_menu_delegate_->GetDropOperation(f1a_item, target_event,
-                                                      &drop_position),
+  EXPECT_EQ(active_delegate()->GetDropOperation(f1a_item, target_event,
+                                                &drop_position),
             ui::mojom::DragOperation::kCopy);
 
-  auto drop_cb = bookmark_menu_delegate_->GetDropCallback(
-      f1a_item, drop_position, target_event);
+  auto drop_cb =
+      active_delegate()->GetDropCallback(f1a_item, drop_position, target_event);
   ui::mojom::DragOperation output_drag_op = ui::mojom::DragOperation::kNone;
   std::move(drop_cb).Run(target_event, output_drag_op,
                          /*drag_image_layer_owner=*/nullptr);
@@ -541,20 +557,19 @@ IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateTest, DragAndDropOnNode) {
   ui::DropTargetEvent target_event(drop_data, gfx::PointF(menu_loc),
                                    gfx::PointF(menu_loc),
                                    ui::DragDropTypes::DRAG_COPY);
-  auto* f11_item =
-      root_item->GetSubmenu()->GetMenuItemAt(1 + RootFolderSizeOffset());
+  auto* f11_item = root_item->GetSubmenu()->GetMenuItemAt(1);
   const BookmarkNode* f11_node = f1->children()[1].get();
-  EXPECT_TRUE(bookmark_menu_delegate_->CanDrop(f11_item, drop_data));
+  EXPECT_TRUE(active_delegate()->CanDrop(f11_item, drop_data));
   EXPECT_EQ(f11_node->children().size(), 1u);
 
   views::MenuDelegate::DropPosition drop_position =
       views::MenuDelegate::DropPosition::kOn;
-  EXPECT_EQ(bookmark_menu_delegate_->GetDropOperation(f11_item, target_event,
-                                                      &drop_position),
+  EXPECT_EQ(active_delegate()->GetDropOperation(f11_item, target_event,
+                                                &drop_position),
             ui::mojom::DragOperation::kCopy);
 
-  auto drop_cb = bookmark_menu_delegate_->GetDropCallback(
-      f11_item, drop_position, target_event);
+  auto drop_cb =
+      active_delegate()->GetDropCallback(f11_item, drop_position, target_event);
   ui::mojom::DragOperation output_drag_op = ui::mojom::DragOperation::kNone;
   std::move(drop_cb).Run(target_event, output_drag_op,
                          /*drag_image_layer_owner=*/nullptr);
@@ -581,19 +596,18 @@ IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateTest, DragAndDropBeforeNode) {
   ui::DropTargetEvent target_event(drop_data, gfx::PointF(menu_loc),
                                    gfx::PointF(menu_loc),
                                    ui::DragDropTypes::DRAG_COPY);
-  auto* f11_item =
-      root_item->GetSubmenu()->GetMenuItemAt(1 + RootFolderSizeOffset());
-  EXPECT_TRUE(bookmark_menu_delegate_->CanDrop(f11_item, drop_data));
+  auto* f11_item = root_item->GetSubmenu()->GetMenuItemAt(1);
+  EXPECT_TRUE(active_delegate()->CanDrop(f11_item, drop_data));
   EXPECT_EQ(f1->children().size(), 2u);
 
   views::MenuDelegate::DropPosition drop_position =
       views::MenuDelegate::DropPosition::kBefore;
-  EXPECT_EQ(bookmark_menu_delegate_->GetDropOperation(f11_item, target_event,
-                                                      &drop_position),
+  EXPECT_EQ(active_delegate()->GetDropOperation(f11_item, target_event,
+                                                &drop_position),
             ui::mojom::DragOperation::kCopy);
 
-  auto drop_cb = bookmark_menu_delegate_->GetDropCallback(
-      f11_item, drop_position, target_event);
+  auto drop_cb =
+      active_delegate()->GetDropCallback(f11_item, drop_position, target_event);
   ui::mojom::DragOperation output_drag_op = ui::mojom::DragOperation::kNone;
   std::move(drop_cb).Run(target_event, output_drag_op,
                          /*drag_image_layer_owner=*/nullptr);
@@ -621,10 +635,10 @@ IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateTest, DropCallbackModelChanged) {
                                    gfx::PointF(menu_loc),
                                    ui::DragDropTypes::DRAG_COPY);
   auto* f1_item = root_item->GetSubmenu()->GetMenuItemAt(1);
-  EXPECT_TRUE(bookmark_menu_delegate_->CanDrop(f1_item, drop_data));
+  EXPECT_TRUE(active_delegate()->CanDrop(f1_item, drop_data));
   EXPECT_EQ(f1->children().size(), 2u);
 
-  auto drop_cb = bookmark_menu_delegate_->GetDropCallback(
+  auto drop_cb = active_delegate()->GetDropCallback(
       f1_item, views::MenuDelegate::DropPosition::kAfter, target_event);
   model()->AddURL(model()->bookmark_bar_node(), 2, u"z1",
                   GURL(std::string(kBasePath) + "z1"));
@@ -651,12 +665,12 @@ IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateTest, DragAndDropInvalid) {
   auto* managed_folder_menu = root_item->GetSubmenu()->GetMenuItemAt(2);
   ASSERT_EQ(managed_folder_menu->title(), managed_node()->GetTitle());
   // Calling `CanDrop()` is required as it sets `drop_data_`.
-  ASSERT_TRUE(bookmark_menu_delegate_->CanDrop(managed_folder_menu, drop_data));
+  ASSERT_TRUE(active_delegate()->CanDrop(managed_folder_menu, drop_data));
 
   views::MenuDelegate::DropPosition drop_position =
       views::MenuDelegate::DropPosition::kBefore;
-  EXPECT_EQ(bookmark_menu_delegate_->GetDropOperation(
-                managed_folder_menu, target_event, &drop_position),
+  EXPECT_EQ(active_delegate()->GetDropOperation(managed_folder_menu,
+                                                target_event, &drop_position),
             ui::mojom::DragOperation::kNone);
 
   // Drop before mobile node.
@@ -670,20 +684,20 @@ IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateTest, DragAndDropInvalid) {
   auto* mobile_folder_menu =
       root_item->GetSubmenu()->GetMenuItemAt(mobile_folder_menu_index);
   ASSERT_EQ(mobile_folder_menu->title(), model()->mobile_node()->GetTitle());
-  ASSERT_TRUE(bookmark_menu_delegate_->CanDrop(mobile_folder_menu, drop_data));
+  ASSERT_TRUE(active_delegate()->CanDrop(mobile_folder_menu, drop_data));
 
   drop_position = views::MenuDelegate::DropPosition::kBefore;
-  EXPECT_EQ(bookmark_menu_delegate_->GetDropOperation(
-                mobile_folder_menu, target_event, &drop_position),
+  EXPECT_EQ(active_delegate()->GetDropOperation(mobile_folder_menu,
+                                                target_event, &drop_position),
             ui::mojom::DragOperation::kNone);
 
   // Drop after mobile node.
 
-  ASSERT_TRUE(bookmark_menu_delegate_->CanDrop(mobile_folder_menu, drop_data));
+  ASSERT_TRUE(active_delegate()->CanDrop(mobile_folder_menu, drop_data));
 
   drop_position = views::MenuDelegate::DropPosition::kAfter;
-  EXPECT_EQ(bookmark_menu_delegate_->GetDropOperation(
-                mobile_folder_menu, target_event, &drop_position),
+  EXPECT_EQ(active_delegate()->GetDropOperation(mobile_folder_menu,
+                                                target_event, &drop_position),
             ui::mojom::DragOperation::kNone);
 
   // Drop after other node.
@@ -691,11 +705,11 @@ IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateTest, DragAndDropInvalid) {
   auto* other_folder_menu =
       root_item->GetSubmenu()->GetMenuItemAt(mobile_folder_menu_index - 1);
   ASSERT_EQ(other_folder_menu->title(), model()->other_node()->GetTitle());
-  ASSERT_TRUE(bookmark_menu_delegate_->CanDrop(other_folder_menu, drop_data));
+  ASSERT_TRUE(active_delegate()->CanDrop(other_folder_menu, drop_data));
 
   drop_position = views::MenuDelegate::DropPosition::kAfter;
-  EXPECT_EQ(bookmark_menu_delegate_->GetDropOperation(
-                other_folder_menu, target_event, &drop_position),
+  EXPECT_EQ(active_delegate()->GetDropOperation(other_folder_menu, target_event,
+                                                &drop_position),
             ui::mojom::DragOperation::kNone);
 
   // Drop on url.
@@ -704,11 +718,11 @@ IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateTest, DragAndDropInvalid) {
   ASSERT_EQ(
       url_item->title(),
       bookmark_service()->GetNodeAtIndex(bookmark_bar_folder, 0)->GetTitle());
-  ASSERT_TRUE(bookmark_menu_delegate_->CanDrop(url_item, drop_data));
+  ASSERT_TRUE(active_delegate()->CanDrop(url_item, drop_data));
 
   drop_position = views::MenuDelegate::DropPosition::kOn;
-  EXPECT_EQ(bookmark_menu_delegate_->GetDropOperation(url_item, target_event,
-                                                      &drop_position),
+  EXPECT_EQ(active_delegate()->GetDropOperation(url_item, target_event,
+                                                &drop_position),
             ui::mojom::DragOperation::kNone);
 }
 
@@ -725,7 +739,7 @@ IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateTest, DragAndDropAfterManagedNode) {
   ui::DropTargetEvent target_event(drop_data, gfx::PointF(), gfx::PointF(),
                                    ui::DragDropTypes::DRAG_LINK);
   // Calling `CanDrop()` is required as it sets `drop_data_`.
-  ASSERT_TRUE(bookmark_menu_delegate_->CanDrop(managed_folder_menu, drop_data));
+  ASSERT_TRUE(active_delegate()->CanDrop(managed_folder_menu, drop_data));
   BookmarkParentFolder bookmark_bar_folder(
       BookmarkParentFolder::BookmarkBarFolder());
   size_t bookmark_bar_nodes_size =
@@ -735,11 +749,11 @@ IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateTest, DragAndDropAfterManagedNode) {
   // Drop after managed node.
   views::MenuDelegate::DropPosition drop_position =
       views::MenuDelegate::DropPosition::kAfter;
-  EXPECT_EQ(bookmark_menu_delegate_->GetDropOperation(
-                managed_folder_menu, target_event, &drop_position),
+  EXPECT_EQ(active_delegate()->GetDropOperation(managed_folder_menu,
+                                                target_event, &drop_position),
             ui::mojom::DragOperation::kLink);
 
-  auto drop_cb = bookmark_menu_delegate_->GetDropCallback(
+  auto drop_cb = active_delegate()->GetDropCallback(
       managed_folder_menu, drop_position, target_event);
   ui::mojom::DragOperation output_drag_op = ui::mojom::DragOperation::kNone;
   std::move(drop_cb).Run(target_event, output_drag_op,
@@ -777,16 +791,16 @@ IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateTest, DragAndDropBeforeOtherNode) {
   ui::DropTargetEvent target_event(drop_data, gfx::PointF(), gfx::PointF(),
                                    ui::DragDropTypes::DRAG_LINK);
   // Calling `CanDrop()` is required as it sets `drop_data_`.
-  ASSERT_TRUE(bookmark_menu_delegate_->CanDrop(other_folder_menu, drop_data));
+  ASSERT_TRUE(active_delegate()->CanDrop(other_folder_menu, drop_data));
 
   // Drop before other node.
   views::MenuDelegate::DropPosition drop_position =
       views::MenuDelegate::DropPosition::kBefore;
-  EXPECT_EQ(bookmark_menu_delegate_->GetDropOperation(
-                other_folder_menu, target_event, &drop_position),
+  EXPECT_EQ(active_delegate()->GetDropOperation(other_folder_menu, target_event,
+                                                &drop_position),
             ui::mojom::DragOperation::kLink);
 
-  auto drop_cb = bookmark_menu_delegate_->GetDropCallback(
+  auto drop_cb = active_delegate()->GetDropCallback(
       other_folder_menu, drop_position, target_event);
   ui::mojom::DragOperation output_drag_op = ui::mojom::DragOperation::kNone;
   std::move(drop_cb).Run(target_event, output_drag_op,
@@ -838,8 +852,8 @@ IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateTest,
   EXPECT_TRUE(f2_item->GetSubmenu()->GetMenuItems().empty());
 
   // Load the two menus. The move should now be reflected.
-  bookmark_menu_delegate_->WillShowMenu(f1_item);
-  bookmark_menu_delegate_->WillShowMenu(f2_item);
+  active_delegate()->WillShowMenu(f1_item);
+  active_delegate()->WillShowMenu(f2_item);
   EXPECT_EQ(1u, f1_item->GetSubmenu()->GetMenuItems().size());
   EXPECT_EQ(1u, f2_item->GetSubmenu()->GetMenuItems().size());
 
@@ -864,7 +878,8 @@ IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateTest,
       BookmarkParentFolder::FromFolderNode(f1_node), 0);
   // In practice, additional menus created by `SetActiveMenu` are registered as
   // siblings of the menu runner, which handles deletion.
-  const std::unique_ptr<views::MenuItemView> f1_menu(menu());
+  const std::unique_ptr<views::MenuItemView> f1_menu(
+      bookmark_menu_delegate_->menu());
   ASSERT_NE(f1_menu, nullptr);
   EXPECT_EQ(f1_menu->GetParentMenuItem(), nullptr);
 
@@ -935,7 +950,7 @@ IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateTest,
   views::MenuItemView* root_item = menu();
   views::MenuItemView* other_node_menu =
       root_item->GetSubmenu()->GetMenuItemAt(7);
-  bookmark_menu_delegate_->WillShowMenu(other_node_menu);
+  active_delegate()->WillShowMenu(other_node_menu);
 
   EXPECT_EQ(other_node_menu->GetSubmenu()->GetMenuItems().size(), 4u);
   EXPECT_EQ(other_node_menu->GetSubmenu()->children().size(), 5u);
@@ -1113,217 +1128,4 @@ IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateTest,
   // Nothing should happen if the menu wasn't built yet.
   bookmark_menu_delegate_->SetMenuStartIndex(bookmark_bar_folder, 2u);
   EXPECT_EQ(menu(), nullptr);
-}
-
-class BookmarkMenuDelegateOpenAllTest : public BookmarkMenuDelegateTest {
- public:
-  BookmarkMenuDelegateOpenAllTest() {
-    features_.InitAndEnableFeature(features::kTabGroupMenuImprovements);
-  }
-
- protected:
-  views::MenuItemView* GetDirectChildByCommandId(views::MenuItemView* menu,
-                                                 int command_id) {
-    if (!menu->HasSubmenu()) {
-      return nullptr;
-    }
-    for (views::MenuItemView* child : menu->GetSubmenu()->GetMenuItems()) {
-      if (child->GetCommand() == command_id) {
-        return child;
-      }
-    }
-    return nullptr;
-  }
-
-  bool HasOpenAllItems(views::MenuItemView* menu) {
-    return GetDirectChildByCommandId(menu, IDC_BOOKMARK_BAR_OPEN_ALL) !=
-           nullptr;
-  }
-
-  std::u16string GetExpectedOpenAllTitle(int count) {
-    return l10n_util::GetPluralStringFUTF16(IDS_BOOKMARK_BAR_OPEN_ALL_COUNT,
-                                            count);
-  }
-
-  const BookmarkNode* GetF1() {
-    return bookmark_service()->GetNodeAtIndex(
-        BookmarkParentFolder::BookmarkBarFolder(), 1u);
-  }
-
-  void AddExtraUrlToF1() {
-    const BookmarkNode* f1 = GetF1();
-    model()->AddURL(f1, f1->children().size(), u"f1b",
-                    GURL("file:///c:/tmp/f1b"));
-  }
-
- private:
-  base::test::ScopedFeatureList features_;
-};
-
-IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateOpenAllTest,
-                       OpenAllOnlyForDirectBookmarkBarChildren) {
-  const BookmarkNode* f1 = GetF1();
-  NewDelegate();
-  bookmark_menu_delegate_->SetActiveMenu(
-      BookmarkParentFolder::FromFolderNode(f1), 0);
-  views::MenuItemView* f1_menu = menu();
-  LoadAllMenus(f1_menu);
-
-  EXPECT_TRUE(HasOpenAllItems(f1_menu));
-
-  // F11 is a nested subfolder inside F1 (at index 1, after f1a).
-  views::MenuItemView* f11_item = f1_menu->GetSubmenu()->GetMenuItemAt(3);
-  ASSERT_TRUE(f11_item->HasSubmenu());
-  bookmark_menu_delegate_->WillShowMenu(f11_item);
-
-  EXPECT_FALSE(HasOpenAllItems(f11_item));
-}
-
-IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateOpenAllTest,
-                       OpenAllCountUpdatedAfterRemove) {
-  AddExtraUrlToF1();
-  const BookmarkNode* f1 = GetF1();
-
-  NewDelegate();
-  bookmark_menu_delegate_->SetActiveMenu(
-      BookmarkParentFolder::FromFolderNode(f1), 0);
-  views::MenuItemView* f1_menu = menu();
-  LoadAllMenus(f1_menu);
-
-  views::MenuItemView* open_all_item =
-      GetDirectChildByCommandId(f1_menu, IDC_BOOKMARK_BAR_OPEN_ALL);
-  ASSERT_NE(open_all_item, nullptr);
-  EXPECT_EQ(open_all_item->title(), GetExpectedOpenAllTitle(2));
-
-  const BookmarkNode* f1a = f1->children()[0].get();
-  std::vector<raw_ptr<const BookmarkNode, VectorExperimental>> nodes_to_remove =
-      {f1a};
-  bookmark_menu_delegate_->WillRemoveBookmarks(nodes_to_remove);
-  model()->Remove(f1a, bookmarks::metrics::BookmarkEditSource::kOther,
-                  FROM_HERE);
-  bookmark_menu_delegate_->DidRemoveBookmarks();
-
-  open_all_item = GetDirectChildByCommandId(f1_menu, IDC_BOOKMARK_BAR_OPEN_ALL);
-  ASSERT_NE(open_all_item, nullptr);
-  EXPECT_EQ(open_all_item->title(), GetExpectedOpenAllTitle(1));
-}
-
-IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateOpenAllTest,
-                       OpenAllDisabledWhenAllBookmarksDeleted) {
-  const BookmarkNode* f1 = GetF1();
-
-  NewDelegate();
-  bookmark_menu_delegate_->SetActiveMenu(
-      BookmarkParentFolder::FromFolderNode(f1), 0);
-  views::MenuItemView* f1_menu = menu();
-  LoadAllMenus(f1_menu);
-
-  views::MenuItemView* open_all_item =
-      GetDirectChildByCommandId(f1_menu, IDC_BOOKMARK_BAR_OPEN_ALL);
-  ASSERT_NE(open_all_item, nullptr);
-  EXPECT_TRUE(open_all_item->GetEnabled());
-
-  std::vector<raw_ptr<const BookmarkNode, VectorExperimental>> nodes_to_remove;
-  for (const auto& child : f1->children()) {
-    nodes_to_remove.push_back(child.get());
-  }
-  bookmark_menu_delegate_->WillRemoveBookmarks(nodes_to_remove);
-  for (const BookmarkNode* node : nodes_to_remove) {
-    model()->Remove(node, bookmarks::metrics::BookmarkEditSource::kOther,
-                    FROM_HERE);
-  }
-  bookmark_menu_delegate_->DidRemoveBookmarks();
-
-  // The "Open all" item should still exist but be disabled.
-  open_all_item = GetDirectChildByCommandId(f1_menu, IDC_BOOKMARK_BAR_OPEN_ALL);
-  ASSERT_NE(open_all_item, nullptr);
-  EXPECT_FALSE(open_all_item->GetEnabled());
-}
-
-IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateOpenAllTest,
-                       OpenAllCountUpdatedAfterMoveOut) {
-  AddExtraUrlToF1();
-  const BookmarkNode* f1 = GetF1();
-
-  NewDelegate();
-  bookmark_menu_delegate_->SetActiveMenu(
-      BookmarkParentFolder::FromFolderNode(f1), 0);
-  views::MenuItemView* f1_menu = menu();
-  LoadAllMenus(f1_menu);
-
-  views::MenuItemView* open_all_item =
-      GetDirectChildByCommandId(f1_menu, IDC_BOOKMARK_BAR_OPEN_ALL);
-  ASSERT_NE(open_all_item, nullptr);
-  EXPECT_EQ(open_all_item->title(), GetExpectedOpenAllTitle(2));
-
-  const BookmarkNode* f1a = f1->children()[0].get();
-  bookmark_service()->Move(f1a, BookmarkParentFolder::OtherFolder(), 0,
-                           /*browser=*/nullptr);
-
-  open_all_item = GetDirectChildByCommandId(f1_menu, IDC_BOOKMARK_BAR_OPEN_ALL);
-  ASSERT_NE(open_all_item, nullptr);
-  EXPECT_EQ(open_all_item->title(), GetExpectedOpenAllTitle(1));
-}
-
-IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateOpenAllTest,
-                       OpenAllCountUpdatedAfterMoveIn) {
-  const BookmarkNode* f1 = GetF1();
-
-  NewDelegate();
-  bookmark_menu_delegate_->SetActiveMenu(
-      BookmarkParentFolder::FromFolderNode(f1), 0);
-  views::MenuItemView* f1_menu = menu();
-  LoadAllMenus(f1_menu);
-
-  views::MenuItemView* open_all_item =
-      GetDirectChildByCommandId(f1_menu, IDC_BOOKMARK_BAR_OPEN_ALL);
-  ASSERT_NE(open_all_item, nullptr);
-  EXPECT_EQ(open_all_item->title(), GetExpectedOpenAllTitle(1));
-
-  BookmarkParentFolderChildren other_children =
-      bookmark_service()->GetChildren(BookmarkParentFolder::OtherFolder());
-  ASSERT_GT(other_children.size(), 0u);
-  const BookmarkNode* oa = other_children[0];
-  bookmark_service()->Move(oa, BookmarkParentFolder::FromFolderNode(f1), 0,
-                           /*browser=*/nullptr);
-
-  open_all_item = GetDirectChildByCommandId(f1_menu, IDC_BOOKMARK_BAR_OPEN_ALL);
-  ASSERT_NE(open_all_item, nullptr);
-  EXPECT_EQ(open_all_item->title(), GetExpectedOpenAllTitle(2));
-}
-
-// Tests that "Open all" commands are created when a URL is moved into a folder
-// that previously had no direct URL children (only subfolders).
-IN_PROC_BROWSER_TEST_F(BookmarkMenuDelegateOpenAllTest,
-                       OpenAllCreatedWhenUrlMovedIntoFolderWithOnlySubfolders) {
-  // Create a folder F3 on the bookmark bar that contains only a subfolder.
-  const BookmarkNode* bb_node = model()->bookmark_bar_node();
-  const BookmarkNode* f3 = model()->AddFolder(bb_node, 0, u"F3");
-  model()->AddFolder(f3, 0, u"F3Sub");
-
-  // Create a URL in other folder to move later (same storage type as F3).
-  const BookmarkNode* url_to_move =
-      model()->AddURL(model()->other_node(), 0, u"url_to_move",
-                      GURL("file:///c:/tmp/url_to_move"));
-
-  NewDelegate();
-  bookmark_menu_delegate_->SetActiveMenu(
-      BookmarkParentFolder::FromFolderNode(f3), 0);
-  views::MenuItemView* f3_menu = menu();
-  LoadAllMenus(f3_menu);
-
-  // Initially, F3 has no direct URL children, so "Open all" should not exist.
-  EXPECT_FALSE(HasOpenAllItems(f3_menu));
-
-  // Move the URL into F3.
-  bookmark_service()->Move(url_to_move,
-                           BookmarkParentFolder::FromFolderNode(f3), 0,
-                           /*browser=*/nullptr);
-
-  // Now F3 has a direct URL child, so "Open all" should be created.
-  views::MenuItemView* open_all_item =
-      GetDirectChildByCommandId(f3_menu, IDC_BOOKMARK_BAR_OPEN_ALL);
-  ASSERT_NE(open_all_item, nullptr);
-  EXPECT_TRUE(open_all_item->GetEnabled());
-  EXPECT_EQ(open_all_item->title(), GetExpectedOpenAllTitle(1));
 }

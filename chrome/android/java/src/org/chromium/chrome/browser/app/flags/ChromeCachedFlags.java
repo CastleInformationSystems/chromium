@@ -12,23 +12,32 @@ import androidx.annotation.VisibleForTesting;
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JniType;
 
-import org.chromium.base.ApplicationStatus;
+import org.chromium.base.FeatureMap;
 import org.chromium.build.BuildConfig;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.chrome.browser.firstrun.FirstRunUtils;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.flags.ChromeFeatureMap;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+import org.chromium.components.browser_ui.media.MediaFeatureList;
+import org.chromium.components.browser_ui.media.MediaFeatureMap;
 import org.chromium.components.browser_ui.modaldialog.ModalDialogFeatureMap;
+import org.chromium.components.browser_ui.notifications.NotificationFeatureMap;
 import org.chromium.components.cached_flags.CachedFeatureParam;
 import org.chromium.components.cached_flags.CachedFlag;
 import org.chromium.components.cached_flags.CachedFlagUtils;
 import org.chromium.components.cached_flags.CachedFlagsSafeMode;
+import org.chromium.components.omnibox.OmniboxFeatureMap;
 import org.chromium.components.omnibox.OmniboxFeatures;
 import org.chromium.components.permissions.PermissionsAndroidFeatureList;
+import org.chromium.components.permissions.PermissionsAndroidFeatureMap;
 import org.chromium.components.signin.SigninFeatureMap;
+import org.chromium.content_public.browser.ContentFeatureList;
+import org.chromium.content_public.browser.ContentFeatureMap;
 import org.chromium.content_public.browser.JavalessRenderersFeatureList;
 import org.chromium.ui.base.UiAndroidFeatureList;
+import org.chromium.ui.base.UiAndroidFeatureMap;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -38,14 +47,32 @@ import java.util.Set;
 @NullMarked
 public class ChromeCachedFlags {
     private static final ChromeCachedFlags INSTANCE = new ChromeCachedFlags();
+
+    @VisibleForTesting
+    static final List<FeatureMap> LIST_OF_FEATURE_MAPS =
+            List.of(
+                    ChromeFeatureMap.getInstance(),
+                    ContentFeatureMap.getInstance(),
+                    OmniboxFeatureMap.getInstance(),
+                    ModalDialogFeatureMap.getInstance(),
+                    UiAndroidFeatureMap.getInstance(),
+                    SigninFeatureMap.getInstance(),
+                    MediaFeatureMap.getInstance(),
+                    PermissionsAndroidFeatureMap.getInstance(),
+                    NotificationFeatureMap.getInstance());
+
+    // The list of cached flags should be derived from the list of feature maps above.
     static final List<List<CachedFlag>> LISTS_OF_CACHED_FLAGS_FULL_BROWSER =
             List.of(
                     ChromeFeatureList.sFlagsCachedFullBrowser,
                     JavalessRenderersFeatureList.sCachedFlags,
+                    ContentFeatureList.sCachedFlags,
                     OmniboxFeatures.getFlagsToCache(),
                     ModalDialogFeatureMap.sCachedFlags,
                     UiAndroidFeatureList.sFlagsCachedUiAndroid,
-                    SigninFeatureMap.sCachedFlags);
+                    SigninFeatureMap.sCachedFlags,
+                    MediaFeatureList.getAllCachedFlags(),
+                    NotificationFeatureMap.sCachedFlags);
     static final List<List<CachedFlag>> LISTS_OF_CACHED_FLAGS_MINIMAL_BROWSER =
             List.of(ChromeFeatureList.sFlagsCachedInMinimalBrowser);
 
@@ -53,17 +80,21 @@ public class ChromeCachedFlags {
             List.of(
                     ChromeFeatureList.sFlagsCachedFullBrowser,
                     JavalessRenderersFeatureList.sCachedFlags,
+                    ContentFeatureList.sCachedFlags,
                     OmniboxFeatures.getFlagsToCache(),
                     ModalDialogFeatureMap.sCachedFlags,
                     ChromeFeatureList.sFlagsCachedInMinimalBrowser,
-                    UiAndroidFeatureList.sFlagsCachedUiAndroid);
+                    UiAndroidFeatureList.sFlagsCachedUiAndroid,
+                    MediaFeatureList.getAllCachedFlags(),
+                    NotificationFeatureMap.sCachedFlags);
 
+    // The list of feature params should be derived from the list of feature maps above.
     static final List<List<CachedFeatureParam<?>>> LISTS_OF_FEATURE_PARAMS_FULL_BROWSER =
             List.of(
                     ChromeFeatureList.sParamsCached,
-                    JavalessRenderersFeatureList.sParamsCached,
                     OmniboxFeatures.getFeatureParamsToCache(),
-                    PermissionsAndroidFeatureList.getFeatureParamsToCache());
+                    PermissionsAndroidFeatureList.getFeatureParamsToCache(),
+                    UiAndroidFeatureList.sParamsCached);
 
     /**
      * A list of feature parameters that will be cached when starting minimal browser mode. See
@@ -75,9 +106,9 @@ public class ChromeCachedFlags {
     static final List<List<CachedFeatureParam<?>>> LISTS_OF_FEATURE_PARAMS =
             List.of(
                     ChromeFeatureList.sParamsCached,
-                    JavalessRenderersFeatureList.sParamsCached,
                     OmniboxFeatures.getFeatureParamsToCache(),
-                    PermissionsAndroidFeatureList.getFeatureParamsToCache());
+                    PermissionsAndroidFeatureList.getFeatureParamsToCache(),
+                    UiAndroidFeatureList.sParamsCached);
 
     private boolean mIsFinishedCachingNativeFlags;
 
@@ -109,7 +140,6 @@ public class ChromeCachedFlags {
         FirstRunUtils.cacheFirstRunPrefs();
 
         CachedFlagUtils.cacheNativeFlags(LISTS_OF_CACHED_FLAGS_FULL_BROWSER);
-        cacheAdditionalNativeFlags();
 
         tryToCatchMissingParameters();
         CachedFlagUtils.cacheFeatureParams(LISTS_OF_FEATURE_PARAMS_FULL_BROWSER);
@@ -157,18 +187,6 @@ public class ChromeCachedFlags {
         cacheMinimalBrowserFlagsTimeFromNativeTime();
         CachedFlagUtils.cacheNativeFlags(LISTS_OF_CACHED_FLAGS_MINIMAL_BROWSER);
         CachedFlagUtils.cacheFeatureParams(LISTS_OF_FEATURE_PARAMS_MINIMAL_BROWSER);
-    }
-
-    /**
-     * Caches a predetermined list of flags that must take effect on startup but are set via native
-     * code.
-     *
-     * <p>Do not add new simple boolean flags here, add them to {@link #cacheNativeFlags} instead.
-     */
-    public static void cacheAdditionalNativeFlags() {
-        // Propagate the CACHE_ACTIVITY_TASKID feature value to ApplicationStatus.
-        ApplicationStatus.setCachingEnabled(
-                ChromeFeatureList.isEnabled(ChromeFeatureList.CACHE_ACTIVITY_TASKID));
     }
 
     @VisibleForTesting

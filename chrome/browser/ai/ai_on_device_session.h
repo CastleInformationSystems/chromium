@@ -6,7 +6,10 @@
 #define CHROME_BROWSER_AI_AI_ON_DEVICE_SESSION_H_
 
 #include "base/containers/queue.h"
+#include "components/optimization_guide/core/model_execution/multimodal_message.h"
 #include "components/optimization_guide/core/model_execution/on_device_capability.h"
+#include "components/optimization_guide/proto/on_device_model_execution_config.pb.h"
+#include "services/on_device_model/public/mojom/on_device_model.mojom.h"
 
 // Execution set for Optimization Guide sessions. It handles queueing requests
 // for `ExecuteModel()` since multiple executions are not supported currently.
@@ -30,9 +33,25 @@ class AIOnDeviceSession {
   void ExecuteModelOrQueue(
       optimization_guide::MultimodalMessage request,
       optimization_guide::OptimizationGuideModelExecutionResultStreamingCallback
-          callback);
+          callback,
+      on_device_model::mojom::ResponseConstraintPtr constraint = nullptr);
 
   optimization_guide::OnDeviceSession* session() { return session_.get(); }
+
+  // Gets the total number of input tokens that executing `request` uses: the
+  // input context prefilled via SetInput() (rendered from
+  // `input_context_substitutions`) plus the per-execution input (rendered from
+  // `execute_substitutions`). Runs `callback` with nullopt on failure.
+  void GetInputSizeInTokens(
+      optimization_guide::MultimodalMessageReadView request,
+      optimization_guide::OptimizationGuideModelSizeInTokenCallback callback);
+
+  uint32_t GetInputContextLimit(uint32_t default_limit) const {
+    if (session_ && session_->GetTokenLimits().max_execute_tokens > 0) {
+      return session_->GetTokenLimits().max_execute_tokens;
+    }
+    return default_limit;
+  }
 
  private:
   // Takes the next pending request, if there is no execution in flight.
@@ -49,11 +68,21 @@ class AIOnDeviceSession {
   std::unique_ptr<optimization_guide::OnDeviceSession> session_;
 
   // Queue holding execution requests.
-  base::queue<
-      std::pair<optimization_guide::MultimodalMessage,
-                optimization_guide::
-                    OptimizationGuideModelExecutionResultStreamingCallback>>
-      requests_;
+  struct ExecutionRequest {
+    ExecutionRequest(
+        optimization_guide::MultimodalMessage message,
+        optimization_guide::
+            OptimizationGuideModelExecutionResultStreamingCallback callback,
+        on_device_model::mojom::ResponseConstraintPtr constraint);
+    ExecutionRequest(ExecutionRequest&&);
+    ~ExecutionRequest();
+
+    optimization_guide::MultimodalMessage message;
+    optimization_guide::OptimizationGuideModelExecutionResultStreamingCallback
+        callback;
+    on_device_model::mojom::ResponseConstraintPtr constraint;
+  };
+  base::queue<ExecutionRequest> requests_;
 
   bool is_execution_in_progress_ = false;
 

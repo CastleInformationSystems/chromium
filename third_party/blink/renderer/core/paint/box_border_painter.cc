@@ -614,32 +614,23 @@ bool DarkenBoxSide(BoxSide side, EBorderStyle style) {
 }
 
 Color CalculateInsetOutsetColor(bool is_darken, const Color& color) {
-  const Color dark_color = color.Dark();
-  // Inset, outset, ridge, and groove paint a darkened or "shadow" edge:
-  // https://w3c.github.io/csswg-drafts/css-backgrounds/#border-style. By
-  // default, darken |color| for the darker edge and use |color| for the lighter
-  // edge.
-  if (is_darken) {
-    return dark_color;
-  }
+  // This algorithm is chosen to match WebKit's behavior for softening
+  // inset/outset colors.
+  constexpr float kBaseDarkColorLuminance =
+      0.014443844f;  // Luminance of rgb(32, 32, 32)
+  constexpr float kBaseLightColorLuminance =
+      0.83077f;  // Luminance of rgb(235, 235, 235)
+  float luminance = color_utils::GetRelativeLuminance4f(color.toSkColor4f());
 
-  const SkColor4f sk_color = color.toSkColor4f();
-  auto should_lighten_color = [sk_color, dark_color]() -> bool {
-    // This constant is used to determine if there is enough contrast between
-    // the darkened edge and |color|. If not, also lighten |color| for the
-    // lighter edge.
-    constexpr float kMinimumBorderEdgeContrastRatio = 1.75f;
-    return color_utils::GetContrastRatio(sk_color, dark_color.toSkColor4f()) <
-           kMinimumBorderEdgeContrastRatio;
-  };
-  // The following condition skips should_lighten_color() when the result is
-  // know to be false. The values came from a brute force search of r, g, b
-  // values, see https://crrev.com/c/4200827/3.
-  if (sk_color.fR >= (150 / 255.0f) || sk_color.fG >= (92 / 255.0f)) {
-    DCHECK(!should_lighten_color());
-    return color;
+  // Special case very dark colors to give them extra contrast.
+  if (luminance <= kBaseDarkColorLuminance) {
+    return is_darken ? color.Light() : color.Light().Light();
   }
-  return should_lighten_color() ? color.Light() : color;
+  if (is_darken) {
+    return color.Dark();
+  }
+  // For very light colors, return the color as-is. Otherwise, lighten it.
+  return luminance > kBaseLightColorLuminance ? color : color.Light();
 }
 
 void DrawDoubleBoxSide(GraphicsContext& context,
@@ -1114,7 +1105,12 @@ void ClipBorderSidePolygonFromCorners(GraphicsContext& context,
                          .GetSkPath(),
                      kAntiAliased);
   } else {
-    context.ClipOut(opposite_edge_bounding_box);
+    // Clip out the opposite side, all the way to its outer edge, so that this
+    // side doesn't paint over it.
+    gfx::RectF opposite_side_rect = opposite_edge_bounding_box;
+    opposite_side_rect.UnionEvenIfEmpty(
+        gfx::BoundingRect(corners[2].outer.Outer(), corners[3].outer.Outer()));
+    context.ClipOut(opposite_side_rect);
   }
 
   if (!needs_miters) {
@@ -1228,7 +1224,7 @@ void BoxBorderPainter::DrawDoubleBorder() const {
   AutoDarkMode auto_dark_mode(PaintAutoDarkMode(style_, element_role_));
 
   // outer stripe
-  const PhysicalBoxStrut outer_third_outsets =
+  const gfx::Outsets outer_third_outsets =
       DoubleStripeOutsets(BorderEdge::kDoubleBorderStripeOuter);
   FloatRoundedRect outer_third_rect =
       ContouredBorderGeometry::PixelSnappedContouredBorderWithOutsets(
@@ -1240,7 +1236,7 @@ void BoxBorderPainter::DrawDoubleBorder() const {
                           outer_third_rect, color, auto_dark_mode);
 
   // inner stripe
-  const PhysicalBoxStrut inner_third_outsets =
+  const gfx::Outsets inner_third_outsets =
       DoubleStripeOutsets(BorderEdge::kDoubleBorderStripeInner);
   FloatRoundedRect inner_third_rect =
       ContouredBorderGeometry::PixelSnappedContouredBorderWithOutsets(
@@ -1321,16 +1317,12 @@ BoxBorderPainter::BoxBorderPainter(GraphicsContext& context,
       border_rect_(border_rect),
       style_(style),
       bleed_avoidance_(bleed_avoidance),
-      sides_to_include_(sides_to_include),
-      visible_edge_count_(0),
-      first_visible_edge_(0),
-      visible_edge_set_(0),
-      is_uniform_style_(true),
-      is_uniform_width_(true),
-      is_uniform_color_(true),
-      is_rounded_(false),
-      has_transparency_(false) {
+      sides_to_include_(sides_to_include) {
   style.GetBorderEdgeInfo(edges_, sides_to_include);
+  InitFromEdges(border_rect);
+}
+
+void BoxBorderPainter::InitFromEdges(const PhysicalRect& border_rect) {
   ComputeBorderProperties();
 
   // No need to compute the rrects if we don't have any borders to draw.
@@ -1338,9 +1330,9 @@ BoxBorderPainter::BoxBorderPainter(GraphicsContext& context,
     return;
 
   outer_ = ContouredBorderGeometry::PixelSnappedContouredBorder(
-      style_, border_rect, sides_to_include);
+      style_, border_rect, sides_to_include_);
   inner_ = ContouredBorderGeometry::PixelSnappedContouredInnerBorder(
-      style_, border_rect, sides_to_include);
+      style_, border_rect, sides_to_include_);
 
   // Make sure that the border width isn't larger than the border box, which
   // can pixel snap smaller.
@@ -1352,29 +1344,46 @@ BoxBorderPainter::BoxBorderPainter(GraphicsContext& context,
   Edge(BoxSide::kLeft).ClampWidth(max_width);
 
   is_rounded_ = outer_.IsRounded();
+}
 
-  element_role_ = DarkModeFilter::ElementRole::kBorder;
+BoxBorderPainter::BoxBorderPainter(GraphicsContext& context,
+                                   const PhysicalRect& border_rect,
+                                   const ComputedStyle& style,
+                                   BackgroundBleedAvoidance bleed_avoidance,
+                                   PhysicalBoxSides sides_to_include,
+                                   BorderAreaMaskTag)
+    : context_(context),
+      border_rect_(border_rect),
+      style_(style),
+      bleed_avoidance_(bleed_avoidance),
+      sides_to_include_(sides_to_include) {
+  // Get the border edges, then override all colors to opaque black for use
+  // as a DstIn mask. This makes transparent borders visible in the mask and
+  // ignores the original border-color values. Per spec, border-area clips to
+  // the area where the border would paint based on style/width, regardless of
+  // color.
+  style.GetBorderEdgeInfo(edges_, sides_to_include);
+  for (auto& edge : edges_) {
+    edge = BorderEdge(edge.Width(), Color::kBlack, edge.BorderStyle(),
+                      edge.UsedWidth() > 0);
+  }
+  InitFromEdges(border_rect);
+  // Dark mode color inversion is harmless here because the result is used as
+  // a DstIn mask where only the alpha channel matters, not the RGB values.
 }
 
 BoxBorderPainter::BoxBorderPainter(GraphicsContext& context,
                                    const ComputedStyle& style,
                                    const PhysicalRect& border_rect,
                                    int width,
-                                   const PhysicalBoxStrut& inner_outsets)
+                                   const gfx::Outsets& inner_outsets)
     : context_(context),
       border_rect_(border_rect),
-      outer_outsets_(inner_outsets + PhysicalBoxStrut(LayoutUnit(width))),
+      outer_outsets_(inner_outsets + gfx::Outsets(width)),
       style_(style),
       bleed_avoidance_(kBackgroundBleedNone),
       sides_to_include_(PhysicalBoxSides()),
-      visible_edge_count_(0),
-      first_visible_edge_(0),
-      visible_edge_set_(0),
-      is_uniform_style_(true),
-      is_uniform_width_(true),
-      is_uniform_color_(true),
-      is_rounded_(false),
-      has_transparency_(false) {
+      element_role_(DarkModeFilter::ElementRole::kBackground) {
   DCHECK(style.HasOutline());
 
   BorderEdge edge(width,
@@ -1390,8 +1399,6 @@ BoxBorderPainter::BoxBorderPainter(GraphicsContext& context,
 
   inner_ = ContouredBorderGeometry::PixelSnappedContouredBorderWithOutsets(
       style, border_rect, inner_outsets);
-
-  element_role_ = DarkModeFilter::ElementRole::kBackground;
 }
 
 void BoxBorderPainter::ComputeBorderProperties() {
@@ -1835,7 +1842,7 @@ void BoxBorderPainter::DrawCurvedDoubleBoxSide(Color color) const {
   // Draw inner border line
   {
     GraphicsContextStateSaver state_saver(context_);
-    const PhysicalBoxStrut inner_outsets =
+    const gfx::Outsets inner_outsets =
         DoubleStripeOutsets(BorderEdge::kDoubleBorderStripeInner);
     ContouredRect inner_clip =
         ContouredBorderGeometry::PixelSnappedContouredBorderWithOutsets(
@@ -1849,12 +1856,12 @@ void BoxBorderPainter::DrawCurvedDoubleBoxSide(Color color) const {
   {
     GraphicsContextStateSaver state_saver(context_);
     PhysicalRect used_border_rect = border_rect_;
-    PhysicalBoxStrut outer_outsets =
+    gfx::Outsets outer_outsets =
         DoubleStripeOutsets(BorderEdge::kDoubleBorderStripeOuter);
 
     if (BleedAvoidanceIsClipping(bleed_avoidance_)) {
       used_border_rect.Inflate(LayoutUnit(1));
-      outer_outsets.Inflate(LayoutUnit(-1));
+      outer_outsets += gfx::Outsets(-1);
     }
 
     ContouredRect outer_clip =
@@ -1894,33 +1901,6 @@ void BoxBorderPainter::DrawCurvedRidgeGrooveBoxSide(
   ClipContouredRect(clip_rect);
   context_.SetFillColor(CalculateInsetOutsetColor(!darken_s1, color));
   context_.FillRect(rect, auto_dark_mode);
-}
-
-gfx::Rect BoxBorderPainter::CalculateSideRectIncludingInner(
-    BoxSide side) const {
-  gfx::Rect side_rect = gfx::ToRoundedRect(outer_.Rect());
-  int width;
-
-  switch (side) {
-    case BoxSide::kTop:
-      width = side_rect.height() - Edge(BoxSide::kBottom).Width();
-      side_rect.set_height(width);
-      break;
-    case BoxSide::kBottom:
-      width = side_rect.height() - Edge(BoxSide::kTop).Width();
-      SetToBottomSideRect(side_rect, width);
-      break;
-    case BoxSide::kLeft:
-      width = side_rect.width() - Edge(BoxSide::kRight).Width();
-      side_rect.set_width(width);
-      break;
-    case BoxSide::kRight:
-      width = side_rect.width() - Edge(BoxSide::kLeft).Width();
-      SetToRightSideRect(side_rect, width);
-      break;
-  }
-
-  return side_rect;
 }
 
 // This algorithm clips as follows:
@@ -2432,22 +2412,25 @@ void BoxBorderPainter::ClipBorderSidePolygon(BoxSide side,
   }
 }
 
-PhysicalBoxStrut BoxBorderPainter::DoubleStripeOutsets(
+gfx::Outsets BoxBorderPainter::DoubleStripeOutsets(
     BorderEdge::DoubleBorderStripe stripe) const {
   return outer_outsets_ -
-         PhysicalBoxStrut::FromInts(
-             Edge(BoxSide::kTop).GetDoubleBorderStripeWidth(stripe),
-             Edge(BoxSide::kRight).GetDoubleBorderStripeWidth(stripe),
-             Edge(BoxSide::kBottom).GetDoubleBorderStripeWidth(stripe),
-             Edge(BoxSide::kLeft).GetDoubleBorderStripeWidth(stripe));
+         gfx::Outsets()
+             .set_top(Edge(BoxSide::kTop).GetDoubleBorderStripeWidth(stripe))
+             .set_right(
+                 Edge(BoxSide::kRight).GetDoubleBorderStripeWidth(stripe))
+             .set_bottom(
+                 Edge(BoxSide::kBottom).GetDoubleBorderStripeWidth(stripe))
+             .set_left(Edge(BoxSide::kLeft).GetDoubleBorderStripeWidth(stripe));
 }
 
-PhysicalBoxStrut BoxBorderPainter::CenterOutsets() const {
+gfx::Outsets BoxBorderPainter::CenterOutsets() const {
   return outer_outsets_ -
-         PhysicalBoxStrut::FromInts(Edge(BoxSide::kTop).UsedWidth() * 0.5,
-                                    Edge(BoxSide::kRight).UsedWidth() * 0.5,
-                                    Edge(BoxSide::kBottom).UsedWidth() * 0.5,
-                                    Edge(BoxSide::kLeft).UsedWidth() * 0.5);
+         gfx::Outsets()
+             .set_top(Edge(BoxSide::kTop).UsedWidth() * 0.5)
+             .set_right(Edge(BoxSide::kRight).UsedWidth() * 0.5)
+             .set_bottom(Edge(BoxSide::kBottom).UsedWidth() * 0.5)
+             .set_left(Edge(BoxSide::kLeft).UsedWidth() * 0.5);
 }
 
 bool BoxBorderPainter::ColorsMatchAtCorner(BoxSide side,

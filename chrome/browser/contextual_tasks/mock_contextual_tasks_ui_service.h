@@ -5,18 +5,41 @@
 #ifndef CHROME_BROWSER_CONTEXTUAL_TASKS_MOCK_CONTEXTUAL_TASKS_UI_SERVICE_H_
 #define CHROME_BROWSER_CONTEXTUAL_TASKS_MOCK_CONTEXTUAL_TASKS_UI_SERVICE_H_
 
+#include "chrome/browser/contextual_tasks/contextual_tasks_cookie_synchronizer.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_ui_service.h"
+#include "components/contextual_search/contextual_search_session_handle.h"
 #include "testing/gmock/include/gmock/gmock.h"
 
 namespace contextual_tasks {
 
 class MockContextualTasksUiService : public ContextualTasksUiService {
  public:
-  MockContextualTasksUiService();
-  MockContextualTasksUiService(Profile* profile,
-                               ContextualTasksService* service);
+  MockContextualTasksUiService(
+      Profile* profile,
+      ContextualTasksService* service,
+      signin::IdentityManager* identity_manager,
+      AimEligibilityService* aim_eligibility_service,
+      std::unique_ptr<ContextualTasksEligibilityManager> eligibility_manager,
+      std::unique_ptr<ContextualTasksCookieSynchronizer> cookie_synchronizer);
   ~MockContextualTasksUiService() override;
 
+  MOCK_METHOD(void,
+              OnTaskChanged,
+              (BrowserWindowInterface * browser_window_interface,
+               content::WebContents* web_contents,
+               const std::optional<base::Uuid>& old_task_id,
+               const std::optional<base::Uuid>& new_task_id,
+               bool is_shown_in_tab),
+              (override));
+  MOCK_METHOD(
+      void,
+      StartTaskUiInSidePanelImpl,
+      (BrowserWindowInterface*,
+       tabs::TabInterface*,
+       const GURL&,
+       std::unique_ptr<contextual_search::ContextualSearchSessionHandle>,
+       StartTaskUiOptions),
+      (override));
   MOCK_METHOD(GURL, GetDefaultAiPageUrl, (), (override));
   MOCK_METHOD(GURL,
               GetDefaultAiPageUrlForTask,
@@ -28,6 +51,14 @@ class MockContextualTasksUiService : public ContextualTasksUiService {
               (override));
   MOCK_METHOD(std::optional<GURL>,
               GetInitialUrlForTask,
+              (const base::Uuid&),
+              (override));
+  MOCK_METHOD(void,
+              SetInitialUrlForTask,
+              (const base::Uuid&, const GURL&),
+              (override));
+  MOCK_METHOD(std::optional<GURL>,
+              GetCreationUrlForTask,
               (const base::Uuid&),
               (override));
   MOCK_METHOD(void,
@@ -51,7 +82,22 @@ class MockContextualTasksUiService : public ContextualTasksUiService {
               (const GURL&, BrowserWindowInterface*),
               (override));
   MOCK_METHOD(bool, IsAiUrl, (const GURL&), (override));
+  MOCK_METHOD(bool, IsSearchResultsUrl, (const GURL&), (override));
+  MOCK_METHOD(bool, IsGoogleCaptchaUrl, (const GURL&), (override));
+  MOCK_METHOD(bool, IsUrlForPrimaryAccount, (const GURL&), (override));
   MOCK_METHOD(bool, IsPendingErrorPage, (const base::Uuid&), (override));
+  MOCK_METHOD(void,
+              OpenFeedbackUi,
+              (BrowserWindowInterface*, const GURL&),
+              (override));
+  MOCK_METHOD(void,
+              OpenDogfoodFeedbackUi,
+              (BrowserWindowInterface*, const GURL&),
+              (override));
+  MOCK_METHOD(ContextualTasksEligibilityManager*,
+              GetEligibilityManager,
+              (),
+              (const, override));
 };
 
 }  // namespace contextual_tasks

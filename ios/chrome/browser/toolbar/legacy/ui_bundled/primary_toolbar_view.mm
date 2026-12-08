@@ -9,7 +9,6 @@
 #import "ios/chrome/browser/content_suggestions/ui/content_suggestions_collection_utils.h"
 #import "ios/chrome/browser/omnibox/public/omnibox_ui_features.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
-#import "ios/chrome/browser/shared/ui/util/dynamic_type_util.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
 #import "ios/chrome/browser/toolbar/legacy/ui_bundled/banner_promo_view.h"
 #import "ios/chrome/browser/toolbar/legacy/ui_bundled/buttons/legacy_toolbar_button.h"
@@ -25,7 +24,6 @@
 #import "ios/chrome/common/ui/colors/semantic_color_names.h"
 #import "ios/chrome/common/ui/util/constraints_ui_util.h"
 #import "ios/chrome/common/ui/util/ui_util.h"
-#import "ui/gfx/ios/uikit_util.h"
 
 namespace {
 // Extra vertical spacing when the banner promo is active.
@@ -415,9 +413,12 @@ const CGFloat kBannerPromoVerticalSpacing = 8;
       height -= kTopToolbarUnsplitMargin;
     }
   }
-  // TODO(crbug.com/40279063): Find out why primary toolbar height cannot be
-  // zero. This is a temporary fix for the pdf bug.
-  return CGSizeMake(UIViewNoIntrinsicMetric, height > 0 ? height : 1);
+  if (!IsFullscreenRefactoringEnabled()) {
+    // TODO(crbug.com/40279063): Find out why primary toolbar height cannot be
+    // zero. This is a temporary fix for the pdf bug.
+    height = height > 0 ? height : 1;
+  }
+  return CGSizeMake(UIViewNoIntrinsicMetric, height);
 }
 
 - (void)didMoveToSuperview {
@@ -560,7 +561,7 @@ const CGFloat kBannerPromoVerticalSpacing = 8;
     [self.separator.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
     [self.separator.topAnchor constraintEqualToAnchor:self.bottomAnchor],
     [self.separator.heightAnchor
-        constraintEqualToConstant:ui::AlignValueToUpperPixel(
+        constraintEqualToConstant:AlignValueToUpperPixel(
                                       kToolbarSeparatorHeight)],
   ]];
 

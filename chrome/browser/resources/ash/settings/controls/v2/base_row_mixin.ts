@@ -9,7 +9,8 @@
  * duplicated code among the row components.
  */
 
-import {dedupingMixin, type PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
+import {dedupingMixin} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
+import type {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 
 import type {Constructor} from '../../common/types.js';
 
@@ -68,12 +69,12 @@ export const BaseRowMixin = dedupingMixin(
           };
         }
 
-        override ariaDescription: string;
-        override ariaLabel: string;
-        label?: string;
-        sublabel?: string;
-        icon?: string;
-        learnMoreUrl?: string;
+        declare ariaDescription: string;
+        declare ariaLabel: string;
+        declare label?: string;
+        declare sublabel?: string;
+        declare icon?: string;
+        declare learnMoreUrl?: string;
 
         /**
          * Return an a11y label for the associated control element. `ariaLabel`

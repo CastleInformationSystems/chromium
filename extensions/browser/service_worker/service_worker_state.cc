@@ -6,6 +6,7 @@
 
 #include "base/debug/alias.h"
 #include "base/debug/dump_without_crashing.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/common/child_process_id.h"
@@ -20,6 +21,29 @@ namespace {
 
 // Prevent check on multiple workers per extension for testing purposes.
 bool g_allow_multiple_workers_per_extension = false;
+
+// NOTE: These values are persisted to logs. Entries should not be renumbered
+// and numeric values should never be reused.
+enum class WorkerVersionIdState {
+  kNewVersionIsOlder = 0,  // The newly received `version_id` is older.
+  kNewVersionIsEqual = 1,  // The newly received `version_id` is equal.
+  kNewVersionIsNewer = 2,  // The newly received `version_id` is newer.
+  kMaxValue = kNewVersionIsNewer,
+};
+
+void RecordWorkerVersionIdStateHistogram(int64_t new_version_id,
+                                         int64_t preexisting_version_id) {
+  WorkerVersionIdState state = WorkerVersionIdState::kNewVersionIsEqual;
+  if (new_version_id < preexisting_version_id) {
+    state = WorkerVersionIdState::kNewVersionIsOlder;
+  } else if (new_version_id > preexisting_version_id) {
+    state = WorkerVersionIdState::kNewVersionIsNewer;
+  }
+  base::UmaHistogramEnumeration(
+      "Extensions.ServiceWorkerBackground.WorkerVersionIdState_OnInitialized_"
+      "NotActive",
+      state);
+}
 
 }  // namespace
 
@@ -49,12 +73,20 @@ void ServiceWorkerState::SetRendererState(RendererState renderer_state) {
   renderer_state_ = renderer_state;
 }
 
+void ServiceWorkerState::SetRegistrationState(
+    RegistrationState registration_state) {
+  registration_state_ = registration_state;
+}
+
 void ServiceWorkerState::Reset() {
+  const bool did_start_worker = browser_state_ == BrowserState::kActive;
+
   worker_id_.reset();
   browser_state_ = BrowserState::kNotActive;
   renderer_state_ = RendererState::kNotActive;
 
-  // NOTE: `worker_starting_` is intentionally NOT reset here.
+  // NOTE: `worker_starting_` is intentionally NOT reset here when the content
+  // layer may restart the worker.
   //
   // `Reset()` can be called when a worker stops, including when it stops in the
   // middle of a start attempt. In that case, `content::ServiceWorkerVersion`
@@ -69,6 +101,39 @@ void ServiceWorkerState::Reset() {
   //
   // The flag is correctly cleared only upon success (in
   // `NotifyObserversIfReady`) or failure (in `DidStartWorkerFail`).
+  //
+  // However, a worker can reach `kActive` on the browser side (the content
+  // start resolved as success) yet never become `IsReady()` when the
+  // renderer's `RendererDidStartServiceWorkerContext` is never called, hence
+  // never setting `renderer_state_` to `kActive`. Such a worker hits neither
+  // path: the success path is gated on `IsReady()`, and the failure path can no
+  // longer fire because the start already resolved as success. Nothing would
+  // clear `worker_starting_`, leaving the worker permanently non-startable by
+  // `ServiceWorkerTaskQueue::MaybeStartWorker` because `IsStarting()` stays
+  // true (see crbug.com/530077398), so clear it here.
+  //
+  // This does not reintroduce crbug.com/452178846:
+  // `browser_state_ == kActive` is only set from `DidStartWorkerForScope`, the
+  // extension's own `StartWorkerForScope` success callback. So once we observe
+  // `kActive`, that callback has already run and is no longer pending in the
+  // content layer's start requests.
+  if (did_start_worker) {
+    worker_starting_ = false;
+  }
+}
+
+void ServiceWorkerState::ResetForStorageWipe() {
+  // The wipe deleted the worker's registration.
+  registration_state_ = RegistrationState::kNotRegistered;
+
+  // A start request sent before the wipe is not aborted by
+  // `DeleteAndStartOver()` and can finish after `OnStorageWipedSync()`. Drop
+  // its callbacks so that its result can't fail tasks queued for the new
+  // registration. No result will arrive anymore, so also clear
+  // `worker_starting_` to allow starting the worker from the new registration.
+  weak_factory_.InvalidateWeakPtrs();
+  worker_starting_ = false;
+  Reset();
 }
 
 bool ServiceWorkerState::IsStarting() const {
@@ -78,6 +143,10 @@ bool ServiceWorkerState::IsStarting() const {
 bool ServiceWorkerState::IsReady() const {
   return browser_state_ == BrowserState::kActive &&
          renderer_state_ == RendererState::kActive && worker_id_.has_value();
+}
+
+bool ServiceWorkerState::IsRegistered() const {
+  return registration_state_ == RegistrationState::kRegistered;
 }
 
 void ServiceWorkerState::SetWorkerId(const WorkerId& worker_id) {
@@ -121,7 +190,7 @@ void ServiceWorkerState::DidStartWorkerForScope(
     const SequencedContextId& context_id,
     base::Time start_time,
     int64_t version_id,
-    int process_id,
+    content::ChildProcessId process_id,
     int thread_id,
     const blink::ServiceWorkerToken& token) {
   UMA_HISTOGRAM_BOOLEAN("Extensions.ServiceWorkerBackground.StartWorkerStatus",
@@ -133,9 +202,14 @@ void ServiceWorkerState::DidStartWorkerForScope(
       << "Worker was already loaded";
 
   const ExtensionId& extension_id = context_id.extension_id;
-  const WorkerId worker_id = {
-      extension_id, content::ChildProcessId::FromUnsafeValue(process_id),
-      version_id, thread_id, token};
+  const WorkerId worker_id = {extension_id, process_id, version_id, thread_id,
+                              token};
+
+  if (!service_worker_context_->IsLiveServiceWorkerWithToken(version_id,
+                                                             token)) {
+    // Drop the IPC message. It is from a stale worker instance.
+    return;
+  }
 
   // HACK: The service worker layer might invoke this callback with an ID for a
   // RenderProcessHost that has already terminated. This isn't the right fix for
@@ -146,9 +220,9 @@ void ServiceWorkerState::DidStartWorkerForScope(
   // this callback with stale processes.
   // https://crbug.com/1335821.
   if (!content::RenderProcessHost::FromID(worker_id.render_process_id)) {
-    // This is definitely hit, and often enough that we can't NOTREACHED(),
-    // CHECK(), or DumpWithoutCrashing(). Instead, log an error and gracefully
-    // return.
+    // The IsLiveServiceWorkerWithToken() check above *should* have caught
+    // this instance.
+    base::debug::DumpWithoutCrashing();
     // TODO(crbug.com/40913640): Investigate and fix.
     LOG(ERROR) << "Received bad DidStartWorkerForScope() message. "
                   "No corresponding RenderProcessHost.";
@@ -170,36 +244,53 @@ void ServiceWorkerState::DidStartWorkerFail(
   }
 }
 
-void ServiceWorkerState::RendererDidInitializeServiceWorkerContext(
+bool ServiceWorkerState::RendererDidInitializeServiceWorkerContext(
     const SequencedContextId& context_id,
     const WorkerId& worker_id) {
   CHECK(worker_id.start_token);
   if (!service_worker_context_->IsLiveServiceWorkerWithToken(
           worker_id.version_id, *worker_id.start_token)) {
     // Drop the IPC message. It is from a stale worker instance.
-    return;
+    return false;
   }
 
   if (renderer_state() != RendererState::kNotActive) {
     // Must be set because the renderer state must have gone through
     // `kInitialized`, and set the `worker_id`.
     CHECK(worker_id_.has_value());
+
+    // For a given service worker instance, we can only see one
+    // `RendererDidInitializeServiceWorkerContext` and it will always come
+    // before the associated `RendererDidStartServiceWorkerContext`. So we
+    // can't see the same token twice here.
+    auto preexisting_token = *worker_id_->start_token;
+    auto new_token = *worker_id.start_token;
+    CHECK_NE(preexisting_token, new_token);
+
     auto preexisting_version_id = worker_id_->version_id;
     auto new_version_id = worker_id.version_id;
+    RecordWorkerVersionIdStateHistogram(new_version_id, preexisting_version_id);
+
+    // We don't expect to see this method being called twice for the same
+    // service worker version, and histograms confirm it, so let's assert it.
+    CHECK_NE(preexisting_version_id, new_version_id);
     if (new_version_id < preexisting_version_id) {
       // Drop the IPC message. It is from a stale worker version.
-      // TODO(andreaorru): we can also see a stale service worker instance with
-      // the same `version_id` and an "older" service worker token. However, we
-      // do not currently have a way to order service worker tokens. We should
-      // introduce a sequence id.
-      return;
+      return false;
     }
-    // TODO(andreaorru): if the preexisting `version_id` / service worker token
-    // is not valid anymore, should we untrack it from `ProcessManager` here?
+
+    // We received a message from a newer worker than the one we're tracking.
+    // This means a newer worker started up and we just haven't received the
+    // stop notification for the old one yet. Proactively stop tracking the
+    // old worker; it's now considered stale.
+    GURL scope = Extension::GetServiceWorkerScopeFromExtensionId(
+        context_id.extension_id);
+    HandleStop(worker_id_->version_id, scope, *worker_id_->start_token);
   }
 
   SetWorkerId(worker_id);
   SetRendererState(RendererState::kInitialized);
+  return true;
 }
 
 void ServiceWorkerState::RendererDidStartServiceWorkerContext(
@@ -248,32 +339,30 @@ void ServiceWorkerState::RendererDidStopServiceWorkerContext(
     const WorkerId& worker_id,
     const GURL& scope) {
   CHECK(worker_id.start_token);
-  if (!worker_id_ || worker_id.start_token != worker_id_->start_token) {
-    // Drop the IPC message. It is from a different worker instance than the one
-    // we're tracking (or we aren't tracking any).
-    return;
-  }
-
-  HandleStop(worker_id.version_id, scope);
+  HandleStop(worker_id.version_id, scope, *worker_id.start_token);
 }
 
-void ServiceWorkerState::OnStoppingSync(int64_t version_id, const GURL& scope) {
-  // NOTE: we are not tracking the `start_token` here as we do for
-  // `RendererDidStopServiceWorkerContext`, but we are not as concerned because
-  // this method is called synchronously when the worker is stopping/stops,
-  // so it should be carrying up to date info.
+void ServiceWorkerState::OnStoppingSync(
+    int64_t version_id,
+    const GURL& scope,
+    const blink::ServiceWorkerToken& service_worker_token) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  HandleStop(version_id, scope);
+  HandleStop(version_id, scope, service_worker_token);
 }
 
-void ServiceWorkerState::OnStoppedSync(int64_t version_id, const GURL& scope) {
-  // If `OnStoppingSync` was not called for some reason, try again here.
-  OnStoppingSync(version_id, scope);
+void ServiceWorkerState::OnStoppedSync(
+    int64_t version_id,
+    const GURL& scope,
+    const blink::ServiceWorkerToken& service_worker_token) {
+  HandleStop(version_id, scope, service_worker_token);
 }
 
-void ServiceWorkerState::HandleStop(int64_t version_id, const GURL& scope) {
+void ServiceWorkerState::HandleStop(
+    int64_t version_id,
+    const GURL& scope,
+    const blink::ServiceWorkerToken& service_worker_token) {
   // NOTE: this method may be called multiple times for the same service worker,
-  // or even for service workers whose `version_id` is not tracked by this class
+  // or even for service workers whose token is not tracked by this class
   // anymore. It needs to handle those cases gracefully.
 
   // Service workers registered for subscopes via
@@ -284,9 +373,9 @@ void ServiceWorkerState::HandleStop(int64_t version_id, const GURL& scope) {
     return;
   }
 
-  // Check that the version ID of the worker that is stopping refers to an
-  // extension service worker that is tracked by this class.
-  if (worker_id_ && worker_id_->version_id == version_id) {
+  // Check that the worker that is stopping refers to an extension service
+  // worker that is tracked by this class.
+  if (worker_id_ && worker_id_->start_token == service_worker_token) {
     // Untrack all the worker state because once a worker begin stopping or
     // stops, a new instance must start before the worker can be considered
     // ready to receive tasks/events again and the renderer stop notifications
@@ -300,7 +389,7 @@ void ServiceWorkerState::HandleStop(int64_t version_id, const GURL& scope) {
   // testing purposes. Importantly, ServiceWorkerTaskQueue needs this to untrack
   // old service worker versions from ProcessManager. See crbug.com/40936639.
   for (auto& observer : observers_) {
-    observer.OnWorkerStop(version_id, scope);
+    observer.OnWorkerStop(version_id, service_worker_token, scope);
   }
 }
 

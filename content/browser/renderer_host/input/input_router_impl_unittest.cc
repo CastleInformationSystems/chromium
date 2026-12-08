@@ -108,6 +108,16 @@ class InputRouterImplTestBase : public testing::Test {
 
   ~InputRouterImplTestBase() override {}
 
+  void DestroyInputRouter() {
+    if (client_) {
+      client_->set_input_router(nullptr);
+    }
+    if (disposition_handler_) {
+      disposition_handler_->set_input_router(nullptr);
+    }
+    input_router_.reset();
+  }
+
  protected:
   using DispatchedMessages = MockWidgetInputHandler::MessageVector;
 
@@ -152,10 +162,12 @@ class InputRouterImplTestBase : public testing::Test {
     // Process all pending tasks to avoid leaks.
     base::RunLoop().RunUntilIdle();
 
-    input_router_.reset();
+    DestroyInputRouter();
     client_.reset();
-    if (mock_view_)
-      delete mock_view_;
+    disposition_handler_.reset();
+    MockRenderWidgetHostViewForStylusWriting* view = mock_view_;
+    mock_view_ = nullptr;
+    delete view;
     widget_host_ = nullptr;
     process_host_->Cleanup();
     site_instance_group_.reset();
@@ -491,8 +503,7 @@ class InputRouterImplTestBase : public testing::Test {
   std::unique_ptr<MockInputRouterClient> client_;
   std::unique_ptr<input::InputRouterImpl> input_router_;
   std::unique_ptr<MockInputDispositionHandler> disposition_handler_;
-  raw_ptr<MockRenderWidgetHostViewForStylusWriting, DanglingUntriaged>
-      mock_view_;
+  raw_ptr<MockRenderWidgetHostViewForStylusWriting> mock_view_ = nullptr;
 
  private:
   content::BrowserTaskEnvironment task_environment_;
@@ -2237,13 +2248,8 @@ class InputRouterImplPaintHoldingStateTest : public InputRouterImplTestBase {
 
   // testing::Test
   void SetUp() override {
-    scoped_feature_list_.InitAndEnableFeature(
-        blink::features::kDropInputEventsWhilePaintHolding);
     SetUpWithInputRouterActiveState(false);
   }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 }  // namespace
@@ -2940,6 +2946,211 @@ TEST_F(InputRouterImplScaleGestureEventTest, GestureTwoFingerTap) {
   SendGestureSequence({WebInputEvent::Type::kGestureTapDown,
                        WebInputEvent::Type::kGestureTapCancel,
                        WebInputEvent::Type::kGestureTwoFingerTap});
+}
+
+TEST_F(InputRouterImplTest, SynchronousDestructionDuringAck) {
+  blink::SyntheticWebTouchEvent touch;
+  touch.PressPoint(1, 1);
+
+  // Set the disposition handler to destroy the input router during ACK.
+  disposition_handler_->set_on_touch_event_ack_closure(base::BindOnce(
+      &InputRouterImplTestBase::DestroyInputRouter, base::Unretained(this)));
+
+  // Trigger an ACK.
+  input::TouchEventWithLatencyInfo touch_event(touch);
+  // OnTouchEventAck is private in InputRouterImpl but public in the interface.
+  static_cast<input::PassthroughTouchEventQueueClient*>(input_router_.get())
+      ->OnTouchEventAck(touch_event,
+                        blink::mojom::InputEventResultSource::kMainThread,
+                        blink::mojom::InputEventResultState::kConsumed);
+
+  EXPECT_EQ(nullptr, input_router_);
+}
+
+TEST_F(InputRouterImplTest, SynchronousDestructionDuringGestureAck) {
+  blink::WebGestureEvent gesture =
+      blink::SyntheticWebGestureEventBuilder::Build(
+          WebInputEvent::Type::kGestureTapDown,
+          blink::WebGestureDevice::kTouchscreen);
+
+  // Set the disposition handler to destroy the input router during ACK.
+  disposition_handler_->set_on_gesture_event_ack_closure(base::BindOnce(
+      &InputRouterImplTestBase::DestroyInputRouter, base::Unretained(this)));
+
+  // Trigger an ACK.
+  input::GestureEventWithLatencyInfo gesture_event(gesture);
+  static_cast<input::GestureEventQueueClient*>(input_router_.get())
+      ->OnGestureEventAck(gesture_event,
+                          blink::mojom::InputEventResultSource::kMainThread,
+                          blink::mojom::InputEventResultState::kConsumed);
+
+  EXPECT_EQ(nullptr, input_router_);
+}
+
+TEST_F(InputRouterImplTest, SynchronousDestructionDuringWheelAck) {
+  blink::WebMouseWheelEvent wheel =
+      blink::SyntheticWebMouseWheelEventBuilder::Build(
+          10, 10, 50, 50, 1, 1, 0,
+          ui::ScrollGranularity::kScrollByPrecisePixel);
+
+  // Set the disposition handler to destroy the input router during ACK.
+  disposition_handler_->set_on_wheel_event_ack_closure(base::BindOnce(
+      &InputRouterImplTestBase::DestroyInputRouter, base::Unretained(this)));
+
+  // Trigger an ACK.
+  input::MouseWheelEventWithLatencyInfo wheel_event(wheel);
+  static_cast<input::MouseWheelEventQueueClient*>(input_router_.get())
+      ->OnMouseWheelEventAck(wheel_event,
+                             blink::mojom::InputEventResultSource::kMainThread,
+                             blink::mojom::InputEventResultState::kConsumed);
+
+  EXPECT_EQ(nullptr, input_router_);
+}
+
+TEST_F(InputRouterImplTest, SynchronousDestructionDuringDispatchCallback) {
+  blink::WebMouseEvent mouse_event =
+      blink::SyntheticWebMouseEventBuilder::Build(
+          WebInputEvent::Type::kMouseDown, 10, 10, 0);
+  mouse_event.button = blink::WebPointerProperties::Button::kBack;
+
+  input::ScopedDispatchToRendererCallback dispatch_callback(base::BindOnce(
+      [](InputRouterImplTest* test, const blink::WebInputEvent&,
+         input::DispatchToRendererResult result) {
+        EXPECT_EQ(input::DispatchToRendererResult::kDispatched, result);
+        test->DestroyInputRouter();
+      },
+      base::Unretained(this)));
+  input_router_->SendMouseEvent(
+      input::MouseEventWithLatencyInfo(mouse_event),
+      disposition_handler_->CreateMouseEventCallback(),
+      dispatch_callback.callback);
+
+  EXPECT_EQ(nullptr, input_router_);
+  EXPECT_EQ(0, client_->in_flight_event_count());
+  EXPECT_TRUE(GetAndResetDispatchedMessages().empty());
+}
+
+TEST_F(InputRouterImplTest,
+       SynchronousDestructionDuringFilteredDispatchCallback) {
+  client_->set_filter_state(blink::mojom::InputEventResultState::kConsumed);
+  blink::WebMouseEvent mouse_event =
+      blink::SyntheticWebMouseEventBuilder::Build(
+          WebInputEvent::Type::kMouseDown, 10, 10, 0);
+
+  input::ScopedDispatchToRendererCallback dispatch_callback(base::BindOnce(
+      [](InputRouterImplTest* test, const blink::WebInputEvent&,
+         input::DispatchToRendererResult result) {
+        EXPECT_EQ(input::DispatchToRendererResult::kNotDispatched, result);
+        test->DestroyInputRouter();
+      },
+      base::Unretained(this)));
+  input_router_->SendMouseEvent(
+      input::MouseEventWithLatencyInfo(mouse_event),
+      disposition_handler_->CreateMouseEventCallback(),
+      dispatch_callback.callback);
+
+  EXPECT_EQ(nullptr, input_router_);
+  EXPECT_EQ(0U, disposition_handler_->GetAndResetAckCount());
+}
+
+TEST_F(InputRouterImplTest,
+       SynchronousDestructionDuringGestureFlingDispatchCallback) {
+  blink::WebGestureEvent fling_cancel =
+      blink::SyntheticWebGestureEventBuilder::Build(
+          WebInputEvent::Type::kGestureFlingCancel,
+          blink::WebGestureDevice::kTouchscreen);
+
+  input::ScopedDispatchToRendererCallback dispatch_callback(base::BindOnce(
+      [](InputRouterImplTest* test, const blink::WebInputEvent&,
+         input::DispatchToRendererResult result) {
+        EXPECT_EQ(input::DispatchToRendererResult::kNotDispatched, result);
+        test->DestroyInputRouter();
+      },
+      base::Unretained(this)));
+  input_router_->SendGestureEvent(
+      input::GestureEventWithLatencyInfo(fling_cancel),
+      dispatch_callback.callback);
+
+  EXPECT_EQ(nullptr, input_router_);
+  EXPECT_EQ(0U, disposition_handler_->GetAndResetAckCount());
+}
+
+TEST_F(InputRouterImplTest,
+       SynchronousDestructionDuringDeferredGestureQueueFlush) {
+  // Queue a TouchStart with a touch-event handler so that gestures wait for the
+  // main thread allowed touch action (`FilterGestureEventResult::kDelayed`).
+  auto touch_event_consumers = blink::mojom::TouchEventConsumers::New(
+      HasTouchEventHandlers(true), HasHitTestableScrollbar(false));
+  OnHasTouchEventConsumers(std::move(touch_event_consumers));
+  PressTouchPoint(1, 1);
+  SendTouchEvent();
+  DispatchedMessages dispatched_messages = GetAndResetDispatchedMessages();
+  ASSERT_EQ(1U, dispatched_messages.size());
+  dispatched_messages[0]->ToEvent()->CallCallback(
+      blink::mojom::InputEventResultSource::kCompositorThread,
+      ui::LatencyInfo(), blink::mojom::InputEventResultState::kNotConsumed,
+      nullptr, blink::mojom::TouchActionOptional::New(cc::TouchAction::kPan));
+  ASSERT_EQ(1U, disposition_handler_->GetAndResetAckCount());
+
+  blink::WebGestureEvent scroll_begin =
+      blink::SyntheticWebGestureEventBuilder::BuildScrollBegin(
+          2.f, 2.f, blink::WebGestureDevice::kTouchscreen,
+          /*pointer_count=*/1);
+  scroll_begin.primary_pointer_type =
+      blink::WebPointerProperties::PointerType::kPen;
+  input::ScopedDispatchToRendererCallback first_dispatch(base::BindOnce(
+      [](InputRouterImplTest* test, const blink::WebInputEvent&,
+         input::DispatchToRendererResult) { test->DestroyInputRouter(); },
+      base::Unretained(this)));
+  input_router_->SendGestureEvent(
+      input::GestureEventWithLatencyInfo(scroll_begin),
+      first_dispatch.callback);
+  ASSERT_NE(nullptr, input_router_);
+
+  bool second_called = false;
+  blink::WebGestureEvent scroll_update =
+      blink::SyntheticWebGestureEventBuilder::BuildScrollUpdate(
+          0, 10, 0, blink::WebGestureDevice::kTouchscreen);
+  scroll_update.primary_pointer_type =
+      blink::WebPointerProperties::PointerType::kPen;
+  input::ScopedDispatchToRendererCallback second_dispatch(
+      base::BindOnce([](bool* called, const blink::WebInputEvent&,
+                        input::DispatchToRendererResult) { *called = true; },
+                     base::Unretained(&second_called)));
+  input_router_->SendGestureEvent(
+      input::GestureEventWithLatencyInfo(scroll_update),
+      second_dispatch.callback);
+  ASSERT_NE(nullptr, input_router_);
+
+  input_router_->SetTouchActionFromMain(cc::TouchAction::kAuto);
+
+  EXPECT_EQ(nullptr, input_router_);
+  EXPECT_FALSE(second_called);
+}
+
+TEST_F(InputRouterImplTest,
+       SynchronousDestructionDuringPinchWheelDispatchCallback) {
+  blink::WebGestureEvent pinch_event =
+      blink::SyntheticWebGestureEventBuilder::BuildPinchUpdate(
+          1.2f, 10, 10, 0, blink::WebGestureDevice::kTouchpad);
+  blink::WebMouseWheelEvent wheel_event =
+      blink::SyntheticWebMouseWheelEventBuilder::Build(
+          10, 10, 10, 10, 0, 1, WebInputEvent::kControlKey,
+          ui::ScrollGranularity::kScrollByPrecisePixel);
+
+  input::ScopedDispatchToRendererCallback dispatch_callback(base::BindOnce(
+      [](InputRouterImplTest* test, const blink::WebInputEvent&,
+         input::DispatchToRendererResult result) {
+        EXPECT_EQ(input::DispatchToRendererResult::kNotDispatched, result);
+        test->DestroyInputRouter();
+      },
+      base::Unretained(this)));
+  static_cast<input::TouchpadPinchEventQueueClient*>(input_router_.get())
+      ->SendMouseWheelEventForPinchImmediately(
+          pinch_event, input::MouseWheelEventWithLatencyInfo(wheel_event),
+          base::DoNothing(), dispatch_callback.callback);
+
+  EXPECT_EQ(nullptr, input_router_);
 }
 
 }  // namespace content

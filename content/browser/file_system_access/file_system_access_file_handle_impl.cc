@@ -44,8 +44,10 @@
 #include "third_party/blink/public/mojom/file_system_access/file_system_access_transfer_token.mojom.h"
 
 #if BUILDFLAG(IS_ANDROID)
+#include "base/strings/string_view_util.h"
+#include "crypto/obsolete/sha1.h"
 #include "base/path_service.h"
-#include "base/strings/escape.h"
+#include "base/strings/string_number_conversions.h"
 #include "content/public/common/content_paths.h"
 #endif
 
@@ -66,6 +68,17 @@ using storage::FileSystemOperation;
 using storage::FileSystemOperationRunner;
 
 namespace content {
+
+#if BUILDFLAG(IS_ANDROID)
+// Computes a SHA-1 hash of |url_path_value| and returns it as a hex string.
+// This function is intentionally declared in a separate header file
+// "crypto/obsolete/sha1.h", so as to easily monitor current usage of SHA-1 in
+// Chrome, since SHA-1 is now discouraged for new code.
+std::string GetHashedUrlPath(std::string_view url_path_value) {
+  return base::HexEncode(
+            base::as_string_view(crypto::obsolete::Sha1::Hash(url_path_value)));
+}
+#endif
 
 namespace {
 
@@ -120,6 +133,18 @@ bool HasWritePermission(const base::FilePath& path) {
 // already exists. Must be called on a sequence which allows blocking.
 base::File::Error CreateCowSwapFile(const storage::FileSystemURL& source_url,
                                     const storage::FileSystemURL& swap_url) {
+  // `clonefile()` operates directly on raw paths and follows symlinks when
+  // `flags` is 0, whereas `LocalFileUtil` hides symlinks by mapping them to
+  // `FILE_ERROR_NOT_FOUND`. Reject symlinks on `source_url` as not found, and
+  // treat a symlink (including a dangling symlink) at `swap_url` as an
+  // existing file so swap creation advances to the next candidate swap name
+  // instead of creating the clone at the symlink's target.
+  if (base::IsLink(source_url.path())) {
+    return base::File::Error::FILE_ERROR_NOT_FOUND;
+  }
+  if (base::IsLink(swap_url.path())) {
+    return base::File::Error::FILE_ERROR_EXISTS;
+  }
   return clonefile(source_url.path().value().c_str(),
                    swap_url.path().value().c_str(),
                    /*flags=*/0) == 0
@@ -164,12 +189,51 @@ void FileSystemAccessFileHandleImpl::RequestPermission(
 void FileSystemAccessFileHandleImpl::AsBlob(AsBlobCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  if (GetReadPermissionStatus() != PermissionStatus::GRANTED) {
-    std::move(callback).Run(file_system_access_error::FromStatus(
-                                FileSystemAccessStatus::kPermissionDenied),
-                            base::File::Info(), nullptr);
+  if (auto read_access = CheckReadAccess(); !read_access.has_value()) {
+    std::move(callback).Run(std::move(read_access.error()), base::File::Info(),
+                            nullptr);
     return;
   }
+
+  if (base::FeatureList::IsEnabled(
+          features::kFileSystemAccessAsBlobBlocklistCheck)) {
+    const bool is_non_absolute_local_path =
+        url().type() == storage::FileSystemType::kFileSystemTypeLocal &&
+        !url().path().IsAbsolute()
+#if BUILDFLAG(IS_ANDROID)
+        && !url().path().IsContentUri()
+#endif
+        ;
+    const bool is_exempt_from_read_blocklist =
+        handle_state().read_blocklist_exempt_path.has_value() &&
+        *handle_state().read_blocklist_exempt_path == url().path() &&
+        !is_non_absolute_local_path
+#if BUILDFLAG(IS_ANDROID)
+        && !url().path().IsContentUri()
+#endif
+        ;
+
+    if (!is_exempt_from_read_blocklist) {
+      RunWithSensitiveEntryAccess(
+          url(), display_name(), HandleType::kFile,
+          AccessTrigger::kProgrammaticRead,
+          base::BindOnce(&FileSystemAccessFileHandleImpl::DoAsBlob,
+                         weak_factory_.GetWeakPtr()),
+          base::BindOnce([](AsBlobCallback callback) {
+            std::move(callback).Run(file_system_access_error::FromStatus(
+                                        FileSystemAccessStatus::kSecurityError),
+                                    base::File::Info(), nullptr);
+          }),
+          std::move(callback));
+      return;
+    }
+  }
+
+  DoAsBlob(std::move(callback));
+}
+
+void FileSystemAccessFileHandleImpl::DoAsBlob(AsBlobCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   // TODO(mek): Check backend::SupportsStreaming and create snapshot file if
   // streaming is not supported.
@@ -192,7 +256,9 @@ void FileSystemAccessFileHandleImpl::CreateFileWriter(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   RunWithPermission(
-      FileSystemAccessManagerImpl::GetEffectiveWritePermissionMode(),
+      keep_existing_data
+          ? blink::mojom::FileSystemAccessPermissionMode::kReadWrite
+          : FileSystemAccessManagerImpl::GetEffectiveWritePermissionMode(),
       base::BindOnce(&FileSystemAccessFileHandleImpl::CreateFileWriterImpl,
                      weak_factory_.GetWeakPtr(), keep_existing_data, auto_close,
                      mode),
@@ -335,8 +401,8 @@ void FileSystemAccessFileHandleImpl::DoOpenIncognitoFile(
     OpenAccessHandleCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   // TODO(crbug.com/40276567): Update if this only needs write-only permission
-  DCHECK_EQ(GetReadWritePermissionStatus(),
-            blink::mojom::PermissionStatus::GRANTED);
+  CHECK_EQ(GetReadWritePermissionStatus(),
+           blink::mojom::PermissionStatus::GRANTED, base::NotFatalUntil::M159);
 
   mojo::PendingRemote<blink::mojom::FileSystemAccessFileDelegateHost>
       file_delegate_host_remote;
@@ -358,8 +424,8 @@ void FileSystemAccessFileHandleImpl::DoOpenFile(
     OpenAccessHandleCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   // TODO(crbug.com/40276567): Update if this only needs write-only permission
-  DCHECK_EQ(GetReadWritePermissionStatus(),
-            blink::mojom::PermissionStatus::GRANTED);
+  CHECK_EQ(GetReadWritePermissionStatus(),
+           blink::mojom::PermissionStatus::GRANTED, base::NotFatalUntil::M159);
 
   manager()->DoFileSystemOperation(
       FROM_HERE, &FileSystemOperationRunner::OpenFile,
@@ -424,7 +490,7 @@ void FileSystemAccessFileHandleImpl::DidOpenFileAndGetLength(
         mojo::NullRemote());
     return;
   }
-  DCHECK_GE(length_or_error.value(), 0);
+  CHECK_GE(length_or_error.value(), 0, base::NotFatalUntil::M159);
 
   mojo::PendingRemote<blink::mojom::FileSystemAccessFileModificationHost>
       file_modification_host_remote;
@@ -459,7 +525,7 @@ void FileSystemAccessFileHandleImpl::IsSameEntryImpl(
     IsSameEntryCallback callback,
     FileSystemAccessTransferTokenImpl* other) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!other) {
+  if (!other || other->origin() != context().storage_key.origin()) {
     std::move(callback).Run(
         file_system_access_error::FromStatus(
             blink::mojom::FileSystemAccessStatus::kOperationFailed),
@@ -467,11 +533,16 @@ void FileSystemAccessFileHandleImpl::IsSameEntryImpl(
     return;
   }
 
+  if (other->cross_origin_storage_data().has_value()) {
+    std::move(callback).Run(file_system_access_error::Ok(), false);
+    return;
+  }
+
   // The two handles are the same if they serialize to the same value.
-  auto serialization = manager()->SerializeURL(
+  std::string serialization = manager()->SerializeURLForEqualityComparison(
       url(), FileSystemAccessPermissionContext::HandleType::kFile);
-  auto other_serialization =
-      manager()->SerializeURL(other->url(), other->type());
+  std::string other_serialization =
+      manager()->SerializeURLForEqualityComparison(other->url(), other->type());
   std::move(callback).Run(file_system_access_error::Ok(),
                           serialization == other_serialization);
 }
@@ -495,19 +566,44 @@ void FileSystemAccessFileHandleImpl::DidGetMetaDataForBlob(
     return;
   }
 
-  std::string uuid = base::Uuid::GenerateRandomV4().AsLowercaseString();
-  std::string content_type;
-
-  // TODO(crbug.com/41458368): Using GetMimeTypeFromExtension and including
-  // platform defined mime type mappings might be nice/make sense, however that
-  // method can potentially block and thus can't be called from the IO thread.
-  std::string mime_type;
-  if (net::GetWellKnownMimeTypeFromFile(
-          base::FilePath::FromUTF8Unsafe(display_name_), &mime_type)) {
-    content_type = std::move(mime_type);
+  base::FilePath display_name = base::FilePath::FromUTF8Unsafe(display_name_);
+  if (url().type() == storage::kFileSystemTypeTemporary) {
+    // Skip platform MIME type lookup for OPFS. OPFS names are chosen by the
+    // site, and platform MIME associations could expose which applications
+    // the user has installed.
+    std::string content_type;
+    std::string mime_type;
+    if (net::GetWellKnownMimeTypeFromFile(display_name, &mime_type)) {
+      content_type = std::move(mime_type);
+    }
+    DidResolveMimeTypeForBlob(std::move(callback), info,
+                              std::move(content_type));
+    return;
   }
-  // TODO(crbug.com/41458368): Consider some kind of fallback type when
-  // the above mime type detection fails.
+
+  // Platform MIME lookup can block while consulting the OS MIME database.
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+      base::BindOnce(
+          [](const base::FilePath& name) {
+            std::string content_type;
+            if (!net::GetMimeTypeFromFile(name, &content_type)) {
+              return std::string();
+            }
+            return content_type;
+          },
+          std::move(display_name)),
+      base::BindOnce(&FileSystemAccessFileHandleImpl::DidResolveMimeTypeForBlob,
+                     weak_factory_.GetWeakPtr(), std::move(callback), info));
+}
+
+void FileSystemAccessFileHandleImpl::DidResolveMimeTypeForBlob(
+    AsBlobCallback callback,
+    const base::File::Info& info,
+    std::string content_type) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  std::string uuid = base::Uuid::GenerateRandomV4().AsLowercaseString();
 
   mojo::PendingRemote<blink::mojom::Blob> blob_remote;
   mojo::PendingReceiver<blink::mojom::Blob> blob_receiver =
@@ -534,8 +630,37 @@ void FileSystemAccessFileHandleImpl::CreateFileWriterImpl(
     blink::mojom::FileSystemAccessWritableFileStreamLockMode mode,
     CreateFileWriterCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK_EQ(GetEffectiveWritePermissionStatus(),
-            blink::mojom::PermissionStatus::GRANTED);
+  CHECK_EQ(keep_existing_data ? GetReadWritePermissionStatus()
+                              : GetEffectiveWritePermissionStatus(),
+           blink::mojom::PermissionStatus::GRANTED, base::NotFatalUntil::M159);
+
+  if (base::FeatureList::IsEnabled(
+          features::kFileSystemAccessWriteBlocklistCheck)) {
+    RunWithSensitiveEntryAccess(
+        url(), display_name(), HandleType::kFile,
+        AccessTrigger::kProgrammaticWrite,
+        base::BindOnce(
+            &FileSystemAccessFileHandleImpl::DidVerifySensitiveEntryAccess,
+            weak_factory_.GetWeakPtr(), keep_existing_data, auto_close, mode),
+        base::BindOnce([](CreateFileWriterCallback callback) {
+          std::move(callback).Run(file_system_access_error::FromStatus(
+                                      FileSystemAccessStatus::kSecurityError),
+                                  mojo::NullRemote());
+        }),
+        std::move(callback));
+    return;
+  }
+
+  DidVerifySensitiveEntryAccess(keep_existing_data, auto_close, mode,
+                                std::move(callback));
+}
+
+void FileSystemAccessFileHandleImpl::DidVerifySensitiveEntryAccess(
+    bool keep_existing_data,
+    bool auto_close,
+    blink::mojom::FileSystemAccessWritableFileStreamLockMode mode,
+    CreateFileWriterCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   // TODO(crbug.com/40194651): Expand this check to all backends.
   if (url().type() == storage::kFileSystemTypeLocal) {
@@ -597,7 +722,7 @@ void FileSystemAccessFileHandleImpl::StartCreateSwapFile(
     scoped_refptr<FileSystemAccessLockManager::LockHandle> lock) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(start_count >= 0);
-  DCHECK(max_swap_files_ >= 0);
+  CHECK(max_swap_files_ >= 0, base::NotFatalUntil::M159);
 
   // We should not have gotten any farther than zero without a lock on the file.
   CHECK(start_count == 0 || lock);
@@ -610,7 +735,9 @@ void FileSystemAccessFileHandleImpl::StartCreateSwapFile(
     return;
   }
 
-  if (GetEffectiveWritePermissionStatus() != PermissionStatus::GRANTED) {
+  if ((keep_existing_data ? GetReadWritePermissionStatus()
+                          : GetEffectiveWritePermissionStatus()) !=
+      PermissionStatus::GRANTED) {
     std::move(callback).Run(file_system_access_error::FromStatus(
                                 FileSystemAccessStatus::kPermissionDenied),
                             mojo::NullRemote());
@@ -638,11 +765,14 @@ void FileSystemAccessFileHandleImpl::StartCreateSwapFile(
     //  copy back to the original content-URI when done.
     storage::FileSystemURL swap_url;
     if (url().path().IsContentUri()) {
-      // We must escape 'content://com.android...' to use it as the file name.
-      std::string file_name = base::EscapeAllExceptUnreserved(
-          url().path().DirName().Append(*opt_swap_name).value());
+      // Use SHA1 hash instead of escape to avoid exceeding filename length
+      // limits.
+      std::string file_name = GetHashedUrlPath(url().path().value());
+      if (count > 0) {
+        file_name += base::StringPrintf(".%d", count);
+      }
       swap_url = manager()->CreateFileSystemURLFromPath(
-          PathInfo(swap_dir_.Append(file_name)));
+          PathInfo(swap_dir_.Append(file_name).AddExtension(".crswap")));
     } else {
       swap_url = url().CreateSibling(*opt_swap_name);
     }
@@ -728,8 +858,8 @@ void FileSystemAccessFileHandleImpl::DidCheckSwapFileExists(
     CreateFileWriterCallback callback,
     base::File::Error result) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(count >= 0);
-  DCHECK(max_swap_files_ >= 0);
+  CHECK(count >= 0, base::NotFatalUntil::M159);
+  CHECK(max_swap_files_ >= 0, base::NotFatalUntil::M159);
 
   if (result != base::File::FILE_ERROR_NOT_FOUND) {
     // File already exists. We need to find an unused filename.
@@ -760,8 +890,8 @@ void FileSystemAccessFileHandleImpl::CreateSwapFileFromCopy(
     scoped_refptr<FileSystemAccessLockManager::LockHandle> swap_lock,
     CreateFileWriterCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(count >= 0);
-  DCHECK(max_swap_files_ >= 0);
+  CHECK(count >= 0, base::NotFatalUntil::M159);
+  CHECK(max_swap_files_ >= 0, base::NotFatalUntil::M159);
 
   manager()->DoFileSystemOperation(
       FROM_HERE, &FileSystemOperationRunner::Copy,
@@ -786,9 +916,9 @@ void FileSystemAccessFileHandleImpl::CreateClonedSwapFile(
     scoped_refptr<FileSystemAccessLockManager::LockHandle> swap_lock,
     CreateFileWriterCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(count >= 0);
-  DCHECK(max_swap_files_ >= 0);
-  DCHECK(CanUseCowSwapFile());
+  CHECK(count >= 0, base::NotFatalUntil::M159);
+  CHECK(max_swap_files_ >= 0, base::NotFatalUntil::M159);
+  CHECK(CanUseCowSwapFile(), base::NotFatalUntil::M159);
 
   auto after_clone_callback = base::BindOnce(
       &FileSystemAccessFileHandleImpl::DidCloneSwapFile,
@@ -815,7 +945,7 @@ void FileSystemAccessFileHandleImpl::DidCloneSwapFile(
     CreateFileWriterCallback callback,
     base::File::Error result) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(CanUseCowSwapFile());
+  CHECK(CanUseCowSwapFile(), base::NotFatalUntil::M159);
 
   swap_file_clone_result_for_testing_ = result;
 
@@ -888,7 +1018,7 @@ void FileSystemAccessFileHandleImpl::GetUniqueId(GetUniqueIdCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   auto id = manager()->GetUniqueId(*this);
-  DCHECK(id.is_valid());
+  CHECK(id.is_valid(), base::NotFatalUntil::M159);
   std::move(callback).Run(file_system_access_error::Ok(),
                           id.AsLowercaseString());
 }
@@ -910,6 +1040,11 @@ base::WeakPtr<FileSystemAccessHandleBase>
 FileSystemAccessFileHandleImpl::AsWeakPtr() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   return weak_factory_.GetWeakPtr();
+}
+
+FileSystemAccessHandleBase::HandleType
+FileSystemAccessFileHandleImpl::GetHandleType() const {
+  return HandleType::kFile;
 }
 
 }  // namespace content

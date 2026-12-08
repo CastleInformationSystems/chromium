@@ -18,9 +18,6 @@
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_window.h"
 #include "chrome/browser/profiles/profiles_state.h"
-#include "chrome/browser/supervised_user/supervised_user_service_factory.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
@@ -30,9 +27,7 @@
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/webui_url_constants.h"
-#include "chrome/grit/generated_resources.h"
 #include "components/prefs/pref_service.h"
-#include "components/supervised_user/core/browser/supervised_user_service.h"
 #include "content/public/browser/browser_thread.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/resource/resource_bundle.h"
@@ -80,33 +75,23 @@ bool CanOpenBrowserForProfile(const AvatarMenu::Item& profile_item) {
 
 AvatarMenu::AvatarMenu(ProfileAttributesStorage* profile_storage,
                        AvatarMenuObserver* observer,
-                       Browser* browser)
+                       BrowserWindowInterface* browser)
     : profile_list_(std::make_unique<ProfileListDesktop>(profile_storage)),
       profile_storage_(profile_storage->AsWeakPtr()),
       observer_(observer),
       browser_(browser) {
-  DCHECK(profile_storage_);
+  CHECK(profile_storage_, base::NotFatalUntil::M162);
   // Don't DCHECK(browser_) so that unit tests can reuse this ctor.
 
   ActiveBrowserChanged(browser_);
 
   // Register this as an observer of the info cache.
   profile_storage_->AddObserver(this);
-
-  // Register this as an observer of the SupervisedUserService to be notified
-  // of changes to the custodian info.
-  if (browser_) {
-    auto* supervised_user_service =
-        SupervisedUserServiceFactory::GetForProfile(browser_->GetProfile());
-    if (supervised_user_service) {
-      supervised_user_observation_.Observe(supervised_user_service);
-    }
-  }
 }
 
 AvatarMenu::~AvatarMenu() {
   // Note that |profile_storage_| may be destroyed before |this|.
-  // https://crbug.com/1008947
+  // https://crbug.com/40050259
   if (profile_storage_) {
     profile_storage_->RemoveObserver(this);
   }
@@ -126,8 +111,9 @@ AvatarMenu::Item::Item(const Item& other) = default;
 AvatarMenu::Item::~Item() = default;
 
 void AvatarMenu::SwitchToProfile(size_t index, bool always_create) {
-  DCHECK(profiles::IsMultipleProfilesEnabled() ||
-         index == GetActiveProfileIndex());
+  CHECK(
+      profiles::IsMultipleProfilesEnabled() || index == GetActiveProfileIndex(),
+      base::NotFatalUntil::M162);
   const Item& item = GetItemAt(index);
 
   if (item.signin_required) {
@@ -156,7 +142,7 @@ void AvatarMenu::EditProfile(size_t index) {
 
   Profile* profile =
       g_browser_process->profile_manager()->GetProfileByPath(item.profile_path);
-  DCHECK(profile);
+  CHECK(profile, base::NotFatalUntil::M162);
 
   chrome::ShowSettingsSubPageForProfile(profile, chrome::kManageProfileSubPage);
 }
@@ -176,7 +162,7 @@ const AvatarMenu::Item& AvatarMenu::GetItemAt(size_t index) const {
 size_t AvatarMenu::GetIndexOfItemWithProfilePathForTesting(
     const base::FilePath& path) const {
   std::optional<size_t> index = profile_list_->MenuIndexFromProfilePath(path);
-  DCHECK(index.has_value());
+  CHECK(index.has_value(), base::NotFatalUntil::M162);
   return index.value();
 }
 
@@ -209,8 +195,8 @@ std::optional<size_t> AvatarMenu::GetActiveProfileIndex() const {
   std::optional<size_t> index =
       profile_list_->MenuIndexFromProfilePath(active_profile->GetPath());
 
-  DCHECK(!index.has_value() ||
-         index.value() < profile_list_->GetNumberOfItems());
+  CHECK(!index.has_value() || index.value() < profile_list_->GetNumberOfItems(),
+        base::NotFatalUntil::M162);
   return index;
 }
 
@@ -228,7 +214,7 @@ void AvatarMenu::ActiveBrowserChanged(BrowserWindowInterface* browser) {
 
 bool AvatarMenu::ShouldShowAddNewProfileLink() const {
   PrefService* service = g_browser_process->local_state();
-  DCHECK(service);
+  CHECK(service, base::NotFatalUntil::M162);
   return service->GetBoolean(prefs::kBrowserAddPersonEnabled);
 }
 
@@ -277,7 +263,7 @@ void AvatarMenu::OnProfileIsOmittedChanged(const base::FilePath& profile_path) {
   Update();
 }
 
-void AvatarMenu::OnCustodianInfoChanged() {
+void AvatarMenu::OnProfilesOrderChanged() {
   Update();
 }
 

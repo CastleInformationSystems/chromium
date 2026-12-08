@@ -17,19 +17,20 @@ component("shared_mojom_traits") {
     "//mojo/public/cpp/base:shared_typemap_traits",
     "//ui/gfx/geometry/mojom:mojom_traits",
   ]
+  deps = [ "//services/viz/public/mojom" ]
 }
 
 mojom("mojom") {
-  generate_java = true
+  generate_blink = true
   sources = [
     "browser_controls_state.mojom",
     "overscroll_behavior.mojom",
     "render_frame_metadata.mojom",
     "touch_action.mojom",
-    "tracked_element_bounds.mojom",
   ]
 
   public_deps = [
+    ":android_mojo_bindings",
     ":mojom_browser_controls",
     "//mojo/public/mojom/base",
     "//services/viz/public/mojom",
@@ -49,31 +50,42 @@ mojom("mojom") {
           cpp = "::cc::BrowserControlsState"
         },
       ]
-      traits_headers = [ "//cc/ipc/cc_param_traits_macros.h" ]
-      traits_public_deps = [ "//cc/ipc" ]
+      traits_headers = [ "browser_controls_state_mojom_traits.h" ]
     },
     {
       types = [
         {
           mojom = "cc.mojom.TouchAction"
           cpp = "::cc::TouchAction"
+          copyable_pass_by_value = true
         },
       ]
-      traits_headers = [ "//cc/ipc/cc_param_traits_macros.h" ]
-      traits_public_deps = [ "//cc/ipc" ]
+      traits_headers = [ "touch_action_mojom_traits.h" ]
     },
     {
       types = [
+        {
+          mojom = "cc.mojom.OverscrollBehaviorType"
+          cpp = "::cc::OverscrollBehavior::Type"
+        },
         {
           mojom = "cc.mojom.OverscrollBehavior"
           cpp = "::cc::OverscrollBehavior"
         },
       ]
-      traits_headers = [ "//cc/ipc/cc_param_traits_macros.h" ]
-      traits_public_deps = [ "//cc/ipc" ]
+      traits_headers = [ "overscroll_behavior_mojom_traits.h" ]
     },
+
     {
       types = [
+        {
+          mojom = "cc.mojom.BrowserControlsMetadata"
+          cpp = "::cc::BrowserControlsMetadata"
+        },
+        {
+          mojom = "cc.mojom.DelegatedInkBrowserMetadata"
+          cpp = "::cc::DelegatedInkBrowserMetadata"
+        },
         {
           mojom = "cc.mojom.RenderFrameMetadata"
           cpp = "::cc::RenderFrameMetadata"
@@ -81,16 +93,6 @@ mojom("mojom") {
       ]
       traits_headers = [ "//cc/mojom/render_frame_metadata_mojom_traits.h" ]
       traits_public_deps = [ ":shared_mojom_traits" ]
-    },
-    {
-      types = [
-        {
-          mojom = "cc.mojom.TrackedElementBounds"
-          cpp = "::cc::TrackedElementBounds"
-        },
-      ]
-      traits_headers = [ "//cc/mojom/tracked_element_bounds_mojom_traits.h" ]
-      traits_public_deps = [ "//cc/ipc" ]
     },
   ]
 
@@ -101,7 +103,7 @@ mojom("mojom") {
 }
 
 mojom("mojom_browser_controls") {
-  generate_java = true
+  generate_blink = true
   sources = [
     "browser_controls_offset_tag_modifications.mojom",
     "browser_controls_offset_tags.mojom",
@@ -145,8 +147,18 @@ mojom("mojom_browser_controls") {
   deps = [ "//services/viz/public/mojom:surfaces" ]
 }
 
-mojom("mojom_layer_trees") {
+mojom("android_mojo_bindings") {
+  generate_blink = true
   generate_java = true
+  sources = [ "root_scroll_offset_update_frequency.mojom" ]
+
+  export_class_attribute_blink = "BLINK_PLATFORM_EXPORT"
+  export_define_blink = "BLINK_PLATFORM_IMPLEMENTATION=1"
+  export_header_blink = "third_party/blink/public/platform/web_common.h"
+}
+
+mojom("mojom_layer_trees") {
+  generate_blink = true
   sources = [
     "element_id.mojom",
     "hit_test_opaqueness.mojom",

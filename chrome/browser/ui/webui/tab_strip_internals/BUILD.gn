@@ -18,7 +18,7 @@ source_set("tab_strip_internals") {
   deps = [
     ":mojo_bindings",
     "//chrome/browser/sessions",
-    "//chrome/browser/ui:browser_list",
+    "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/tabs:tab_strip_model_observer",
     "//chrome/common",
     "//components/sessions",
@@ -34,8 +34,6 @@ source_set("impl") {
     "tab_strip_internals_ui.cc",
     "tab_strip_internals_util.cc",
   ]
-
-  public_deps = [ "//chrome/browser:browser_public_dependencies" ]
 
   deps = [
     ":tab_strip_internals",
@@ -59,8 +57,8 @@ mojom("mojo_bindings") {
   public_deps = [ "//mojo/public/mojom/base" ]
 
   deps = [
-    "//chrome/browser/ui/webui/tabs:mojo_bindings",
-    "//components/tab_groups/public/mojom:mojo_bindings",
+    "//components/browser_apis/tab_strip:mojom",
+    "//components/tabs/public/mojom",
     "//url/mojom:url_mojom_gurl",
   ]
   webui_module_path = "/"
@@ -81,12 +79,13 @@ source_set("browser_tests") {
     "//chrome/browser/prefs:util",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/profiles/keep_alive",
-    "//chrome/browser/ui",
+    "//chrome/browser/ui:browser_commands",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/tabs",
     "//chrome/browser/ui/tabs:tab_group",
     "//chrome/browser/ui/tabs:tab_strip",
-    "//chrome/test:test_support_ui",
+    "//chrome/test/base:in_process_browser_test",
+    "//chrome/test/base:ui_test_utils",
     "//components/keep_alive_registry",
     "//components/tabs:public",
     "//content/test:test_support",

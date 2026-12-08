@@ -7,15 +7,18 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
+#include "base/byte_size.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/memory/self_deleting.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
 #include "base/scoped_observation.h"
@@ -38,6 +41,7 @@
 #include "components/webapps/isolated_web_apps/types/source.h"
 #include "components/webapps/isolated_web_apps/types/storage_location.h"
 #include "components/webapps/isolated_web_apps/types/url_loading_types.h"
+#include "components/webapps/isolated_web_apps/url_loading/header_utils.h"
 #include "components/webapps/isolated_web_apps/url_loading/url_loader.h"
 #include "components/webapps/isolated_web_apps/url_loading/utils.h"
 #include "content/public/browser/browser_context.h"
@@ -62,6 +66,7 @@
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/url_loader_completion_status.h"
 #include "services/network/public/mojom/early_hints.mojom.h"
+#include "services/network/public/mojom/fetch_api.mojom-shared.h"
 #include "services/network/public/mojom/network_service.mojom.h"
 #include "services/network/public/mojom/url_loader.mojom.h"
 #include "services/network/public/mojom/url_loader_factory.mojom.h"
@@ -75,40 +80,20 @@ namespace web_app {
 
 namespace {
 
-constexpr char kIsolatedAppCspTemplate[] =
-    "base-uri 'none';"
-    "default-src 'self';"
-    "object-src 'none';"
-    "frame-src 'self' https: blob: data:;"
-    "connect-src 'self' https: wss: blob: data:%s;"
-    "script-src 'self' 'wasm-unsafe-eval';"
-    "img-src 'self' https: blob: data:;"
-    "media-src 'self' https: blob: data:;"
-    "font-src 'self' blob: data:;"
-    "style-src 'self' 'unsafe-inline';"
-    "require-trusted-types-for 'script';"
-    "frame-ancestors 'self';";
-
 bool IsSupportedHttpMethod(const std::string& method) {
   return method == net::HttpRequestHeaders::kGetMethod ||
          method == net::HttpRequestHeaders::kHeadMethod;
 }
 
-const std::string& GetDefaultCsp() {
-  static const base::NoDestructor<std::string> default_csp(
-      [] { return base::StringPrintf(kIsolatedAppCspTemplate, ""); }());
-  return *default_csp;
-}
-
-std::optional<std::string> ComputeCspOverride(const IwaSourceWithMode& source) {
-  auto* proxy_source = std::get_if<IwaSourceProxy>(&source.variant());
-  if (proxy_source && proxy_source->proxy_url().scheme() == "http") {
-    url::Origin origin = proxy_source->proxy_url();
-    std::string proxy_ws_url =
-        base::StringPrintf(" ws://%s:%i", origin.host().c_str(), origin.port());
-    return base::StringPrintf(kIsolatedAppCspTemplate, proxy_ws_url.c_str());
+bool IsWorkerScriptRequest(const network::ResourceRequest& resource_request) {
+  switch (resource_request.destination) {
+    case network::mojom::RequestDestination::kWorker:
+    case network::mojom::RequestDestination::kSharedWorker:
+    case network::mojom::RequestDestination::kServiceWorker:
+      return true;
+    default:
+      return false;
   }
-  return std::nullopt;
 }
 
 class ForwardingURLLoaderClient : public network::mojom::URLLoaderClient {
@@ -154,9 +139,10 @@ class ForwardingURLLoaderClient : public network::mojom::URLLoaderClient {
 };
 
 // This URL loader client parses the headers propagated from the underlying
-// layer. This is necessary for service worker loading (which relies on
-// `response_head->parsed_headers` for deducing cross-origin isolation
-// correctly) and implies an additional hop via the network service.
+// layer. This is necessary for worker script loading (which relies on
+// `response_head->parsed_headers` for deducing cross-origin isolation and
+// enforcing connection allowlists before throttles run) and implies an
+// additional hop via the network service.
 class HeaderParsingURLLoaderClient : public ForwardingURLLoaderClient {
  public:
   HeaderParsingURLLoaderClient(
@@ -233,10 +219,11 @@ class HeaderInjectionURLLoaderClient : public ForwardingURLLoaderClient {
       mojo::ScopedDataPipeConsumerHandle body,
       std::optional<mojo_base::BigBuffer> cached_metadata) override {
     scoped_refptr<net::HttpResponseHeaders> headers = response_head->headers;
-    size_t original_size = headers->raw_headers().size();
+    const base::ByteSize original_size(headers->raw_headers().size());
 
-    std::string csp_header =
-        csp_override_.has_value() ? csp_override_.value() : GetDefaultCsp();
+    std::string_view csp_header = csp_override_.has_value()
+                                      ? std::string_view(*csp_override_)
+                                      : iwa::GetDefaultContentSecurityPolicy();
 
     // Apps could specify a more restrictive CSP than what we enforce, which
     // we don't want to overwrite. We add our CSP here so that existing CSPs
@@ -246,7 +233,8 @@ class HeaderInjectionURLLoaderClient : public ForwardingURLLoaderClient {
     headers->SetHeader("Cross-Origin-Embedder-Policy", "require-corp");
     headers->SetHeader("Cross-Origin-Resource-Policy", "same-origin");
 
-    header_size_delta_ = headers->raw_headers().size() - original_size;
+    header_size_delta_ = base::ByteSize(headers->raw_headers().size());
+    header_size_delta_ -= original_size;
 
     // The Network Service will have already parsed the headers for
     // proxy-based IWAs, and navigation code will try to reuse the already
@@ -266,7 +254,9 @@ class HeaderInjectionURLLoaderClient : public ForwardingURLLoaderClient {
   }
 
   std::optional<std::string> csp_override_ = std::nullopt;
-  int header_size_delta_ = 0;
+
+  // The length of added headers.
+  base::ByteSize header_size_delta_;
 
   base::WeakPtrFactory<HeaderInjectionURLLoaderClient> weak_factory_{this};
 };
@@ -305,13 +295,16 @@ class IsolatedWebAppURLLoaderFactoryImpl
       content::BrowserContext* browser_context,
       std::optional<url::Origin> app_origin,
       std::optional<content::FrameTreeNodeId> frame_tree_node_id,
-      mojo::PendingReceiver<network::mojom::URLLoaderFactory> factory_receiver)
-      : network::SelfDeletingURLLoaderFactory(std::move(factory_receiver)),
+      bool enforce_same_origin,
+      mojo::PendingReceiver<network::mojom::URLLoaderFactory> factory_receiver,
+      base::SelfDeletingPassKey key)
+      : network::SelfDeletingURLLoaderFactory(std::move(factory_receiver), key),
         browser_context_(content::AreIsolatedWebAppsEnabled(browser_context)
                              ? browser_context
                              : nullptr),
         app_origin_(std::move(app_origin)),
-        frame_tree_node_id_(frame_tree_node_id) {
+        frame_tree_node_id_(frame_tree_node_id),
+        enforce_same_origin_(enforce_same_origin) {
     CHECK(!app_origin_.has_value() ||
           app_origin_->scheme() == webapps::kIsolatedAppScheme);
     // TODO(crbug.com/432676258): Do not create the factory for inelibigle
@@ -356,12 +349,15 @@ class IsolatedWebAppURLLoaderFactoryImpl
     CHECK(resource_request.url.SchemeIs(webapps::kIsolatedAppScheme));
     DCHECK(resource_request.url.IsStandard());
 
-    if (resource_request.headers.GetHeader("Service-Worker") == "script") {
-      // Service worker script loading expects parsed headers in the response,
-      // whereas `HeaderInjectionURLLoaderClient` explicitly sets them to
-      // nullptr. This is fine for navigation requests which re-parse them at a
-      // higher layer, but for SW having `response_head->parsed_headers` be
-      // present is a must to deduce cross-origin isolation correctly.
+    if (IsWorkerScriptRequest(resource_request)) {
+      // Worker script loading and its throttles (such as
+      // `NetworkRestrictionsWorkerThrottle`) expect parsed headers in the
+      // response, whereas `HeaderInjectionURLLoaderClient` explicitly sets them
+      // to nullptr. This is fine for navigation requests which re-parse them at
+      // a higher layer, but for worker scripts having
+      // `response_head->parsed_headers` present before throttles run is
+      // necessary to deduce cross-origin isolation and enforce connection
+      // allowlists correctly.
       mojo::PendingRemote<network::mojom::URLLoaderClient>
           forwarding_loader_client;
 
@@ -455,7 +451,9 @@ class IsolatedWebAppURLLoaderFactoryImpl
             },
             [&](const IwaSourceWithMode& source) {
               if (weak_header_injection_client) {
-                if (auto csp_override = ComputeCspOverride(source)) {
+                if (auto csp_override =
+                        iwa::GetContentSecurityPolicyWithWebSocketOverride(
+                            source)) {
                   weak_header_injection_client->set_csp_override(*csp_override);
                 }
               }
@@ -493,9 +491,14 @@ class IsolatedWebAppURLLoaderFactoryImpl
   }
 
   bool CanRequestUrl(const GURL& url) const {
-    // If no origin was specified we should allow the request. This will be the
-    // case for navigations and worker script/update loads.
-    if (!app_origin_) {
+    // If no origin was specified, we allow the request (typical for
+    // navigations).
+    //
+    // If `enforce_same_origin_` is false, we allow cross-origin requests
+    // because this factory is being used for subresources or other contexts
+    // where CORS/CSP should handle security instead of strict same-origin
+    // enforcement at the factory level.
+    if (!app_origin_ || !enforce_same_origin_) {
       return true;
     }
     return app_origin_->IsSameOriginWith(url);
@@ -508,13 +511,15 @@ class IsolatedWebAppURLLoaderFactoryImpl
 
   const std::optional<url::Origin> app_origin_;
   const std::optional<content::FrameTreeNodeId> frame_tree_node_id_;
+  const bool enforce_same_origin_;
   base::WeakPtrFactory<IsolatedWebAppURLLoaderFactoryImpl> weak_factory_{this};
 };
 
 mojo::PendingRemote<network::mojom::URLLoaderFactory> CreateInternal(
     content::BrowserContext* browser_context,
     std::optional<url::Origin> app_origin,
-    std::optional<content::FrameTreeNodeId> frame_tree_node_id) {
+    std::optional<content::FrameTreeNodeId> frame_tree_node_id,
+    bool enforce_same_origin) {
   DCHECK(browser_context);
   DCHECK(!browser_context->ShutdownStarted());
 
@@ -523,9 +528,9 @@ mojo::PendingRemote<network::mojom::URLLoaderFactory> CreateInternal(
   // The IsolatedWebAppURLLoaderFactoryImpl will delete itself when there are no
   // more receivers - see the
   // network::SelfDeletingURLLoaderFactory::OnDisconnect method.
-  new IsolatedWebAppURLLoaderFactoryImpl(
+  base::MakeSelfDeleting<IsolatedWebAppURLLoaderFactoryImpl>(
       browser_context, std::move(app_origin), frame_tree_node_id,
-      pending_remote.InitWithNewPipeAndPassReceiver());
+      enforce_same_origin, pending_remote.InitWithNewPipeAndPassReceiver());
 
   return pending_remote;
 }
@@ -537,17 +542,20 @@ mojo::PendingRemote<network::mojom::URLLoaderFactory>
 IsolatedWebAppURLLoaderFactory::CreateForFrame(
     content::BrowserContext* browser_context,
     std::optional<url::Origin> app_origin,
-    content::FrameTreeNodeId frame_tree_node_id) {
+    content::FrameTreeNodeId frame_tree_node_id,
+    bool enforce_same_origin) {
   return CreateInternal(browser_context, std::move(app_origin),
-                        frame_tree_node_id);
+                        frame_tree_node_id, enforce_same_origin);
 }
 
 // static
 mojo::PendingRemote<network::mojom::URLLoaderFactory>
 IsolatedWebAppURLLoaderFactory::Create(content::BrowserContext* browser_context,
-                                       std::optional<url::Origin> app_origin) {
+                                       std::optional<url::Origin> app_origin,
+                                       bool enforce_same_origin) {
   return CreateInternal(browser_context, std::move(app_origin),
-                        /*frame_tree_node_id=*/std::nullopt);
+                        /*frame_tree_node_id=*/std::nullopt,
+                        enforce_same_origin);
 }
 
 // static

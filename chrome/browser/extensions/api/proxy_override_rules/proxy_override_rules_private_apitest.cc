@@ -19,15 +19,11 @@
 #include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
 #include "chrome/common/extensions/api/enterprise_reporting_private.h"
 #include "chrome/test/base/in_process_browser_test.h"
-#include "components/enterprise/browser/controller/fake_browser_dm_token_storage.h"
-#include "components/policy/core/common/cloud/cloud_policy_core.h"
-#include "components/policy/core/common/cloud/cloud_policy_store.h"
-#include "components/policy/core/common/cloud/machine_level_user_cloud_policy_manager.h"
-#include "components/policy/core/common/cloud/user_cloud_policy_manager.h"
 #include "components/policy/core/common/management/management_service.h"
+#include "components/policy/core/common/management/platform_management_service.h"
+#include "components/policy/core/common/management/scoped_management_service_override_for_testing.h"
 #include "components/policy/core/common/mock_configuration_policy_provider.h"
 #include "components/policy/policy_constants.h"
-#include "components/policy/proto/device_management_backend.pb.h"
 #include "components/prefs/pref_service.h"
 #include "components/proxy_config/proxy_config_pref_names.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
@@ -38,6 +34,14 @@
 #include "extensions/test/result_catcher.h"
 #include "extensions/test/test_extension_dir.h"
 #include "services/network/test/test_url_loader_factory.h"
+
+#if !BUILDFLAG(IS_CHROMEOS)
+#include "components/enterprise/browser/controller/fake_browser_dm_token_storage.h"
+#include "components/policy/core/common/cloud/cloud_policy_core.h"
+#include "components/policy/core/common/cloud/cloud_policy_store.h"
+#include "components/policy/core/common/cloud/machine_level_user_cloud_policy_manager.h"
+#include "components/policy/proto/device_management_backend.pb.h"
+#endif  // !BUILDFLAG(IS_CHROMEOS)
 
 namespace extensions {
 namespace {
@@ -76,15 +80,48 @@ constexpr char kManifestTemplate[] = R"(
       "background": { "service_worker": "background.js" }
     })";
 
+constexpr char kVerifyControllableAndSetRuleJs[] = R"(
+    chrome.test.runTests([
+      function canSetAndControl() {
+        chrome.proxyOverrideRulesPrivate.rules.get({}, (details) => {
+          chrome.test.assertNoLastError();
+          chrome.test.assertEq(0, details.value.length);
+          chrome.test.assertEq("controllable_by_this_extension",
+                               details.levelOfControl);
+
+          const rule = {
+            DestinationMatchers: ["google.com"],
+            ProxyList: ["https://proxy.example.com"]
+          };
+
+          chrome.proxyOverrideRulesPrivate.rules.set({value: [rule]}, () => {
+            chrome.test.assertNoLastError();
+            chrome.proxyOverrideRulesPrivate.rules.get({}, (details) => {
+              chrome.test.assertNoLastError();
+              chrome.test.assertEq(1, details.value.length);
+              chrome.test.assertEq("google.com",
+                                   details.value[0].DestinationMatchers[0]);
+              chrome.test.assertEq("controlled_by_this_extension",
+                                   details.levelOfControl);
+              chrome.test.succeed();
+            });
+          });
+        });
+      }
+    ]);
+  )";
+
 }  // namespace
 
 class ProxyOverrideRulesPrivateApiTest : public extensions::ExtensionApiTest {
  public:
   ProxyOverrideRulesPrivateApiTest() {
+#if !BUILDFLAG(IS_CHROMEOS)
     browser_dm_token_storage_.SetClientId("client_id");
     browser_dm_token_storage_.SetEnrollmentToken("enrollment_token");
     browser_dm_token_storage_.SetDMToken("dm_token");
     policy::BrowserDMTokenStorage::SetForTesting(&browser_dm_token_storage_);
+#endif  // !BUILDFLAG(IS_CHROMEOS)
   }
 
   ~ProxyOverrideRulesPrivateApiTest() override = default;
@@ -119,11 +156,50 @@ class ProxyOverrideRulesPrivateApiTest : public extensions::ExtensionApiTest {
                  policy::POLICY_LEVEL_MANDATORY, policy::POLICY_SCOPE_USER,
                  policy::POLICY_SOURCE_CLOUD, base::Value(rules.Clone()),
                  nullptr);
+    policies.SetDeviceAffiliationIds({kAffiliationId});
     policies.SetUserAffiliationIds({kAffiliationId});
     provider_.UpdateChromePolicy(policies);
     ASSERT_TRUE(base::test::RunUntil([&]() {
       return profile()->GetPrefs()->GetList(
                  proxy_config::prefs::kProxyOverrideRules) == rules;
+    }));
+  }
+
+  void SetPolicyState(bool affiliated,
+                      std::optional<int> enable_for_all_users = std::nullopt) {
+    policy::PolicyMap policies;
+    policies.SetDeviceAffiliationIds({kAffiliationId});
+    if (affiliated) {
+      policies.SetUserAffiliationIds({kAffiliationId});
+    } else {
+      policies.SetUserAffiliationIds({"unaffiliated-id"});
+    }
+#if !BUILDFLAG(IS_CHROMEOS)
+    if (enable_for_all_users.has_value()) {
+      policies.Set(policy::key::kEnableProxyOverrideRulesForAllUsers,
+                   policy::POLICY_LEVEL_MANDATORY, policy::POLICY_SCOPE_MACHINE,
+                   policy::POLICY_SOURCE_CLOUD,
+                   base::Value(*enable_for_all_users), nullptr);
+    }
+#endif  // !BUILDFLAG(IS_CHROMEOS)
+    provider_.UpdateChromePolicy(policies);
+    ASSERT_TRUE(base::test::RunUntil([&]() {
+      const policy::PolicyMap& active_policies =
+          profile_policy_connector()->policy_service()->GetPolicies(
+              policy::PolicyNamespace(policy::POLICY_DOMAIN_CHROME,
+                                      std::string()));
+      if (active_policies.GetDeviceAffiliationIds().empty() ||
+          active_policies.IsUserAffiliated() != affiliated) {
+        return false;
+      }
+#if !BUILDFLAG(IS_CHROMEOS)
+      if (profile()->GetPrefs()->GetInteger(
+              proxy_config::prefs::kEnableProxyOverrideRulesForAllUsers) !=
+          enable_for_all_users.value_or(0)) {
+        return false;
+      }
+#endif  // !BUILDFLAG(IS_CHROMEOS)
+      return true;
     }));
   }
 
@@ -145,6 +221,7 @@ class ProxyOverrideRulesPrivateApiTest : public extensions::ExtensionApiTest {
 
     identity_test_env()->SetTestURLLoaderFactory(&test_url_loader_factory_);
 
+#if !BUILDFLAG(IS_CHROMEOS)
     // Set device org's affiliated IDs.
     auto* browser_policy_manager =
         g_browser_process->browser_policy_connector()
@@ -154,6 +231,7 @@ class ProxyOverrideRulesPrivateApiTest : public extensions::ExtensionApiTest {
     browser_policy_data->add_device_affiliation_ids(kAffiliationId);
     browser_policy_manager->core()->store()->set_policy_data_for_testing(
         std::move(browser_policy_data));
+#endif  // !BUILDFLAG(IS_CHROMEOS)
   }
 
   void TearDownOnMainThread() override {
@@ -175,7 +253,14 @@ class ProxyOverrideRulesPrivateApiTest : public extensions::ExtensionApiTest {
 
   network::TestURLLoaderFactory test_url_loader_factory_;
 
+#if !BUILDFLAG(IS_CHROMEOS)
   policy::FakeBrowserDMTokenStorage browser_dm_token_storage_;
+#endif  // !BUILDFLAG(IS_CHROMEOS)
+
+  policy::ScopedManagementServiceOverrideForTesting
+      scoped_management_service_override_{
+          policy::PlatformManagementService::GetInstance(),
+          policy::EnterpriseManagementAuthority::NONE};
 
   testing::NiceMock<policy::MockConfigurationPolicyProvider> provider_;
 };
@@ -448,5 +533,68 @@ IN_PROC_BROWSER_TEST_F(ProxyOverrideRulesPrivateApiTest,
   )";
   RunTest(kTest);
 }
+
+IN_PROC_BROWSER_TEST_F(ProxyOverrideRulesPrivateApiTest,
+                       ProxyOverrideRules_Unaffiliated) {
+  SetPolicyState(/*affiliated=*/false);
+
+#if BUILDFLAG(IS_CHROMEOS)
+  // On ChromeOS, extensions can always set and control ProxyOverrideRules
+  // regardless of user affiliation.
+  RunTest(kVerifyControllableAndSetRuleJs);
+  EXPECT_EQ(profile()
+                ->GetPrefs()
+                ->GetList(proxy_config::prefs::kProxyOverrideRules)
+                .size(),
+            1u);
+#else
+  constexpr char kTest[] = R"(
+    chrome.test.runTests([
+      function unaffiliatedCannotSetOrControl() {
+        chrome.proxyOverrideRulesPrivate.rules.get({}, (details) => {
+          chrome.test.assertNoLastError();
+          chrome.test.assertEq(0, details.value.length);
+          chrome.test.assertEq("not_controllable", details.levelOfControl);
+
+          const rule = {
+            DestinationMatchers: ["google.com"],
+            ProxyList: ["https://proxy.example.com"]
+          };
+
+          chrome.proxyOverrideRulesPrivate.rules.set({value: [rule]}, () => {
+            chrome.test.assertLastError(
+                "Cannot set the 'proxyOverrideRulesPrivate' preference " +
+                "because it is not controllable by extensions.");
+            chrome.proxyOverrideRulesPrivate.rules.get({}, (details) => {
+              chrome.test.assertNoLastError();
+              chrome.test.assertEq(0, details.value.length);
+              chrome.test.assertEq("not_controllable", details.levelOfControl);
+              chrome.test.succeed();
+            });
+          });
+        });
+      }
+    ]);
+  )";
+  RunTest(kTest);
+  EXPECT_TRUE(profile()
+                  ->GetPrefs()
+                  ->GetList(proxy_config::prefs::kProxyOverrideRules)
+                  .empty());
+#endif  // BUILDFLAG(IS_CHROMEOS)
+}
+
+#if !BUILDFLAG(IS_CHROMEOS)
+IN_PROC_BROWSER_TEST_F(ProxyOverrideRulesPrivateApiTest,
+                       ProxyOverrideRules_UnaffiliatedEnabledForAllUsers) {
+  SetPolicyState(/*affiliated=*/false, /*enable_for_all_users=*/1);
+  RunTest(kVerifyControllableAndSetRuleJs);
+  EXPECT_EQ(profile()
+                ->GetPrefs()
+                ->GetList(proxy_config::prefs::kProxyOverrideRules)
+                .size(),
+            1u);
+}
+#endif  // !BUILDFLAG(IS_CHROMEOS)
 
 }  // namespace extensions

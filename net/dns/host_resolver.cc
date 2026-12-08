@@ -14,11 +14,14 @@
 #include <vector>
 
 #include "base/check.h"
+#include "base/containers/flat_set.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/no_destructor.h"
 #include "base/notimplemented.h"
 #include "base/notreached.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/task/single_thread_task_runner.h"
 #include "base/time/time_delta_from_string.h"
 #include "base/values.h"
 #include "mapped_host_resolver.h"
@@ -27,8 +30,9 @@
 #include "net/base/host_port_pair.h"
 #include "net/base/net_errors.h"
 #include "net/base/network_change_notifier.h"
-#include "net/dns/canary_domain_service.h"
+#include "net/base/task/task_runner.h"
 #include "net/dns/context_host_resolver.h"
+#include "net/dns/dns_alias_utility.h"
 #include "net/dns/dns_client.h"
 #include "net/dns/dns_util.h"
 #include "net/dns/host_cache.h"
@@ -91,9 +95,8 @@ class FailingRequestImpl : public HostResolver::ResolveHostRequest,
     return {};
   }
 
-  const std::set<std::string>& GetDnsAliasResults() const override {
-    static const base::NoDestructor<std::set<std::string>> kEmptyResult;
-    return *kEmptyResult;
+  const base::flat_set<std::string>& GetDnsAliasResults() const override {
+    return dns_alias_utility::EmptyDnsAliases();
   }
 
   ResolveErrorInfo GetResolveErrorInfo() const override {
@@ -104,6 +107,10 @@ class FailingRequestImpl : public HostResolver::ResolveHostRequest,
       const override {
     static const std::optional<HostCache::EntryStaleness> nullopt_result;
     return nullopt_result;
+  }
+
+  std::optional<ResolutionDetails> GetResolutionDetails() const override {
+    return std::nullopt;
   }
 
  private:
@@ -127,9 +134,8 @@ class FailingServiceEndpointRequestImpl
 
   base::span<const ServiceEndpoint> GetEndpointResults() override { return {}; }
 
-  const std::set<std::string>& GetDnsAliasResults() override {
-    static const base::NoDestructor<std::set<std::string>> kEmptyResult;
-    return *kEmptyResult.get();
+  const base::flat_set<std::string>& GetDnsAliasResults() override {
+    return dns_alias_utility::EmptyDnsAliases();
   }
 
   bool EndpointsCryptoReady() override { return false; }
@@ -142,9 +148,32 @@ class FailingServiceEndpointRequestImpl
     return nullptr;
   }
 
-  bool IsStaleWhileRefresing() const override { return false; }
+  bool IsStaleWhileRefreshing() const override { return false; }
+
+  std::optional<ResolutionDetails> GetResolutionDetails() const override {
+    return std::nullopt;
+  }
 
   void ChangeRequestPriority(RequestPriority priority) override {}
+
+ private:
+  const int error_;
+};
+
+// Similar to FailingRequestImpl, but for MdnsListener.
+class FailingMdnsListenerImpl : public HostResolver::MdnsListener {
+ public:
+  explicit FailingMdnsListenerImpl(int error) : error_(error) {}
+
+  FailingMdnsListenerImpl(const FailingMdnsListenerImpl&) = delete;
+  FailingMdnsListenerImpl& operator=(const FailingMdnsListenerImpl&) = delete;
+
+  ~FailingMdnsListenerImpl() override = default;
+
+  int Start(Delegate* delegate) override {
+    DCHECK(delegate);
+    return error_;
+  }
 
  private:
   const int error_;
@@ -386,12 +415,6 @@ handles::NetworkHandle HostResolver::GetTargetNetworkForTesting() const {
   return handles::kInvalidNetworkHandle;
 }
 
-std::unique_ptr<CanaryDomainService> HostResolver::CreateCanaryDomainService() {
-  // Should be overridden in any HostResolver implementation where this method
-  // may be called.
-  NOTREACHED();
-}
-
 // static
 std::unique_ptr<HostResolver> HostResolver::CreateResolver(
     HostResolverManager* manager,
@@ -494,7 +517,7 @@ HostResolver::CreateStandaloneNetworkBoundResolver(
   auto manager_options = std::move(options).value_or(ManagerOptions());
   // Support the use of the built-in resolver when possible.
   bool is_builtin_resolver_supported =
-      manager_options.insecure_dns_client_enabled &&
+      manager_options.insecure_dns_mode != InsecureDnsMode::kDisabled &&
       base::android::android_info::sdk_int() >=
           base::android::android_info::SDK_VERSION_P;
   if (is_builtin_resolver_supported) {
@@ -529,11 +552,23 @@ HostResolver::CreateStandaloneNetworkBoundResolver(
     }
   }
 
-  manager_options.insecure_dns_client_enabled = is_builtin_resolver_supported;
-  return std::make_unique<ContextHostResolver>(
-      HostResolverManager::CreateNetworkBoundHostResolverManager(
-          manager_options, target_network, net_log),
-      std::move(resolve_context));
+  if (!is_builtin_resolver_supported) {
+    manager_options.insecure_dns_mode = InsecureDnsMode::kDisabled;
+  }
+  std::unique_ptr<HostResolver> resolver =
+      std::make_unique<ContextHostResolver>(
+          HostResolverManager::CreateNetworkBoundHostResolverManager(
+              manager_options, target_network, net_log),
+          std::move(resolve_context));
+
+  if (!host_mapping_rules.empty()) {
+    auto remapped_resolver =
+        std::make_unique<MappedHostResolver>(std::move(resolver));
+    remapped_resolver->SetRulesFromString(host_mapping_rules);
+    resolver = std::move(remapped_resolver);
+  }
+
+  return resolver;
 #else   // !BUILDFLAG(IS_ANDROID)
   NOTIMPLEMENTED();
   return nullptr;
@@ -582,7 +617,7 @@ int HostResolver::SquashErrorCode(int error) {
 // static
 AddressList HostResolver::EndpointResultToAddressList(
     base::span<const HostResolverEndpointResult> endpoints,
-    const std::set<std::string>& aliases) {
+    const base::flat_set<std::string>& aliases) {
   AddressList list;
 
   auto authority_endpoint = std::ranges::find_if_not(
@@ -606,7 +641,16 @@ bool HostResolver::MayUseNAT64ForIPv4Literal(HostResolverFlags flags,
                                              const IPAddress& ip_address) {
   return !(flags & HOST_RESOLVER_DEFAULT_FAMILY_SET_DUE_TO_NO_IPV6) &&
          ip_address.IsValid() && ip_address.IsIPv4() &&
-         (source != HostResolverSource::LOCAL_ONLY);
+         !ip_address.IsLoopback() && (source != HostResolverSource::LOCAL_ONLY);
+}
+
+// static
+const scoped_refptr<base::SingleThreadTaskRunner>& HostResolver::GetTaskRunner(
+    RequestPriority priority) {
+  if (base::FeatureList::IsEnabled(features::kNetTaskSchedulerHostResolver)) {
+    return net::GetTaskRunner(priority);
+  }
+  return base::SingleThreadTaskRunner::GetCurrentDefault();
 }
 
 HostResolver::HostResolver() = default;
@@ -627,6 +671,12 @@ HostResolver::CreateFailingProbeRequest(int error) {
 std::unique_ptr<HostResolver::ServiceEndpointRequest>
 HostResolver::CreateFailingServiceEndpointRequest(int error) {
   return std::make_unique<FailingServiceEndpointRequestImpl>(error);
+}
+
+// static
+std::unique_ptr<HostResolver::MdnsListener>
+HostResolver::CreateFailingMdnsListener(int error) {
+  return std::make_unique<FailingMdnsListenerImpl>(error);
 }
 
 }  // namespace net

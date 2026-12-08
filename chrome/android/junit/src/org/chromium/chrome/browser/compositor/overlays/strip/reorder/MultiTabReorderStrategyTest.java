@@ -17,7 +17,6 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -29,18 +28,17 @@ import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.robolectric.annotation.Config;
 
+import org.chromium.base.Token;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutGroupTitle;
 import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutTab;
 import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutUtils;
 import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutView;
 import org.chromium.chrome.browser.compositor.overlays.strip.reorder.ReorderDelegate.ReorderType;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.tab.Tab;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter.MergeNotificationType;
+import org.chromium.chrome.browser.tabmodel.TabGroupMergeNotificationType;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -61,6 +59,8 @@ public class MultiTabReorderStrategyTest extends ReorderStrategyTestBase {
     // collapsed group reorder threshold = width(50) * constant(0.53) = 26.5
     private static final float DRAG_PAST_COLLAPSED_GROUP_FAIL = 20.f;
     private static final float DRAG_PAST_COLLAPSED_GROUP_SUCCESS = 30.f;
+    // expanded group reorder threshold = (bottomIndicatorWidth(100) + offset(27)) * 0.53 = 67.31
+    private static final float DRAG_PAST_EXPANDED_GROUP_SUCCESS = 70.f;
     // drag-in threshold = (width(50) - overlap(28) / 2) * constant(0.53) = 5.83
     private static final float DRAG_INTO_GROUP_FAIL = 5.f;
     private static final float DRAG_INTO_GROUP_SUCCESS = 6.f;
@@ -115,14 +115,13 @@ public class MultiTabReorderStrategyTest extends ReorderStrategyTestBase {
                         mAnimationHost,
                         mScrollDelegate,
                         mModel,
-                        mTabGroupModelFilter,
                         mContainerView,
                         mGroupIdToHideSupplier,
                         mTabWidthSupplier,
                         mPinnedTabsBoundarySupplier,
                         mLastReorderScrollTimeSupplier,
                         mInReorderModeSupplier);
-        when(mTabGroupModelFilter.getTabUngrouper()).thenReturn(mTabUnGrouper);
+        when(mModel.getTabUngrouper()).thenReturn(mTabUnGrouper);
     }
 
     @After
@@ -184,7 +183,7 @@ public class MultiTabReorderStrategyTest extends ReorderStrategyTestBase {
         // Verify tabs were gathered. UngroupedTab3 (at model index 5) should move to index 1.
         verify(mModel).moveTab(mUngroupedTab3.getTabId(), 1);
         // Verify ungroup is not called.
-        verify(mTabGroupModelFilter.getTabUngrouper(), times(1))
+        verify(mModel.getTabUngrouper(), times(1))
                 .ungroupTabs(eq(Collections.emptyList()), anyBoolean(), anyBoolean(), any());
         // Verify tabs are foregrounded
         assertTrue("Selected tab should be foregrounded.", mUngroupedTab1.isForegrounded());
@@ -204,15 +203,17 @@ public class MultiTabReorderStrategyTest extends ReorderStrategyTestBase {
         verify(mModel).setIndex(eq(2), anyInt());
 
         // Verify the ungrouped tab is merged into the primary tab's group.
-        Tab expectedPrimaryTab = mModel.getTabById(mGroupedTab2.getTabId());
-        verify(mTabGroupModelFilter)
-                .mergeListOfTabsToGroup(
-                        mTabListCaptor.capture(), eq(expectedPrimaryTab), anyInt(), anyInt());
+        verify(mModel)
+                .mergeListOfTabsToExistingGroup(
+                        mTabListCaptor.capture(),
+                        eq(GROUP_ID1),
+                        /* indexInGroup= */ eq(1),
+                        eq(TabGroupMergeNotificationType.DONT_NOTIFY));
         assertEquals("Should merge 2 tabs.", 2, mTabListCaptor.getValue().size());
 
         // Verify no reorder operations took place.
         verify(mModel, never()).moveTab(anyInt(), anyInt());
-        verify(mTabGroupModelFilter.getTabUngrouper(), never())
+        verify(mModel.getTabUngrouper(), never())
                 .ungroupTabs(anyList(), anyBoolean(), anyBoolean(), any());
         // Verify tabs are foregrounded.
         assertTrue("Selected tab should be foregrounded.", mGroupedTab2.isForegrounded());
@@ -222,16 +223,16 @@ public class MultiTabReorderStrategyTest extends ReorderStrategyTestBase {
     @Test
     @SuppressWarnings("DirectInvocationOnMock")
     public void testStartReorder_ungroupAndGather_ungroupedPrimaryTab() {
-        // Select a grouped tab and an ungrouped tab
-        selectTabs(mGroupedTab1, mUngroupedTab2);
+        // Select an ungrouped tab, a grouped tab, and a later ungrouped primary tab.
+        selectTabs(mUngroupedTab1, mGroupedTab1, mUngroupedTab2);
 
-        // Start reorder on the grouped tab
+        // Start reorder on the later ungrouped tab.
         startReorder(mUngroupedTab2);
 
         verify(mModel).setIndex(eq(4), anyInt());
 
-        // Verify ungroup is called for the selected tabs
-        verify(mTabGroupModelFilter.getTabUngrouper())
+        // Verify ungroup is called only for the grouped tab.
+        verify(mModel.getTabUngrouper())
                 .ungroupTabs(mTabListCaptor.capture(), anyBoolean(), anyBoolean(), any());
         assertEquals("Should ungroup 1 tabs.", 1, mTabListCaptor.getValue().size());
         assertEquals(
@@ -239,13 +240,94 @@ public class MultiTabReorderStrategyTest extends ReorderStrategyTestBase {
                 mGroupedTab1.getTabId(),
                 mTabListCaptor.getValue().get(0).getId());
 
-        // Verify tabs are gathered. After ungrouping, mGroupedTab1 (model index 1) should move
-        // next to mUngroupedTab2 (model index 4), so to index 4.
-        verify(mModel).moveTab(mUngroupedTab2.getTabId(), 4);
+        // Verify tabs before the primary tab are gathered right-to-left adjacent to mUngroupedTab2
+        // (model index 4): mGroupedTab1 (index 1) moves to index 3, then mUngroupedTab1 (index 0)
+        // moves to index 2, and the primary tab itself is not moved.
+        verify(mModel).moveTab(mGroupedTab1.getTabId(), 3);
+        verify(mModel).moveTab(mUngroupedTab1.getTabId(), 2);
+        verify(mModel, never()).moveTab(eq(mUngroupedTab2.getTabId()), anyInt());
     }
 
     @Test
-    @EnableFeatures({ChromeFeatureList.ANDROID_PINNED_TABS_TABLET_TAB_STRIP})
+    public void testStartReorder_retainGroup_groupedPrimaryTab() {
+        // Select all tabs in GROUP_ID1 and an ungrouped tab.
+        selectTabs(mGroupedTab1, mGroupedTab2, mUngroupedTab2);
+
+        // Start reorder on a tab in the fully-selected group.
+        startReorder(mGroupedTab1);
+
+        verify(mModel).setIndex(eq(1), anyInt());
+
+        // Verify the fully-selected group is not ungrouped.
+        verify(mTabUnGrouper)
+                .ungroupTabs(eq(Collections.emptyList()), anyBoolean(), anyBoolean(), any());
+        verify(mModel, never()).moveGroupToIndex(eq(GROUP_ID1), anyInt());
+
+        // Verify mUngroupedTab2 (at model index 4) is gathered adjacent to GROUP_ID1 (to index 3).
+        verify(mModel).moveTab(mUngroupedTab2.getTabId(), 3);
+
+        // Verify tabs and the retained group title are foregrounded.
+        assertTrue("Group title should be foregrounded.", mExpandedGroupTitle.isForegrounded());
+        for (StripLayoutTab tab : mSelectedTabs) {
+            assertTrue("Selected tab should be foregrounded.", tab.isForegrounded());
+        }
+    }
+
+    @Test
+    public void testStartReorder_retainGroup_ungroupedPrimaryTab() {
+        // Select mUngroupedTab1 (index 0), all tabs in GROUP_ID1 (indices 1..2), and
+        // mUngroupedTab3 (index 5).
+        selectTabs(mUngroupedTab1, mGroupedTab1, mGroupedTab2, mUngroupedTab3);
+
+        // Start reorder on mUngroupedTab3 (at model index 5).
+        startReorder(mUngroupedTab3);
+
+        verify(mModel).setIndex(eq(5), anyInt());
+
+        // Verify the fully-selected group is not ungrouped, and items before the primary tab are
+        // gathered outward: GROUP_ID1 moves to index 4 (occupying 3..4) and mUngroupedTab1 moves
+        // to index 2.
+        verify(mTabUnGrouper)
+                .ungroupTabs(eq(Collections.emptyList()), anyBoolean(), anyBoolean(), any());
+        verify(mModel).moveGroupToIndex(GROUP_ID1, 4);
+        verify(mModel).moveTab(mUngroupedTab1.getTabId(), 2);
+
+        // Verify tabs and the retained group title are foregrounded.
+        assertTrue("Group title should be foregrounded.", mExpandedGroupTitle.isForegrounded());
+        for (StripLayoutTab tab : mSelectedTabs) {
+            assertTrue("Selected tab should be foregrounded.", tab.isForegrounded());
+        }
+    }
+
+    @Test
+    public void testStartReorder_retainFullySelectedGroupAndUngroupPartiallySelectedPrimaryGroup() {
+        // Select 1 of 2 tabs in GROUP_ID1, and all tabs in GROUP_ID2 (mCollapsedGroupTab).
+        selectTabs(mGroupedTab1, mCollapsedGroupTab);
+
+        // Start reorder on the partially-selected group's tab.
+        startReorder(mGroupedTab1);
+
+        // Verify only mGroupedTab1 is ungrouped while GROUP_ID2 is retained, and merge is not
+        // called.
+        verify(mModel, never()).mergeListOfTabsToExistingGroup(anyList(), any(), any(), anyInt());
+        verify(mTabUnGrouper)
+                .ungroupTabs(mTabListCaptor.capture(), anyBoolean(), anyBoolean(), any());
+        assertEquals("Should ungroup 1 tab.", 1, mTabListCaptor.getValue().size());
+        assertEquals(
+                "Incorrect tab ungrouped.",
+                mGroupedTab1.getTabId(),
+                mTabListCaptor.getValue().get(0).getId());
+        verify(mModel).moveGroupToIndex(GROUP_ID2, 2);
+
+        assertFalse(
+                "Partially-selected group title should not be foregrounded.",
+                mExpandedGroupTitle.isForegrounded());
+        assertTrue(
+                "Fully-selected group title should be foregrounded.",
+                mCollapsedGroupTitle.isForegrounded());
+    }
+
+    @Test
     @SuppressWarnings("DirectInvocationOnMock")
     public void testStartReorder_nonPinnedPrimaryTab_pinnedTabMoveToLastPinnedPosition() {
         // Pin first two tabs.
@@ -268,8 +350,8 @@ public class MultiTabReorderStrategyTest extends ReorderStrategyTestBase {
         // Verify the pinned tab is moved to the last pinned position and offsetX is toward end.
         verify(mModel).moveTab(eq(mUngroupedTab1.getTabId()), eq(firstNonPinnedTabIndex - 1));
         // 250f(firstUnpinnedTab IdealX) + 0f(firstUnpinnedTab OffsetX) - 0f(lastPinnedTab idealX) -
-        // 48f(lastPinnedTab width) = 202f.
-        float expectedOffsetX = 202f;
+        // 40f(lastPinnedTab width) = 210f.
+        float expectedOffsetX = 210f;
         assertEquals(
                 "The pinned tab should have positive offsetX.",
                 expectedOffsetX,
@@ -279,7 +361,6 @@ public class MultiTabReorderStrategyTest extends ReorderStrategyTestBase {
 
     @Test
     @SuppressWarnings("DirectInvocationOnMock")
-    @EnableFeatures({ChromeFeatureList.ANDROID_PINNED_TABS_TABLET_TAB_STRIP})
     public void testStartReorder_pinnedPrimaryTab_unpinnedTabMovedToFirstNonPinnedPosition() {
         // Pin first two tabs.
         mUngroupedTab1.setIsPinned(true);
@@ -301,11 +382,11 @@ public class MultiTabReorderStrategyTest extends ReorderStrategyTestBase {
         // Verify the unpinned tab is moved to the first non-pinned position and offsetX is toward
         // start.
         verify(mModel).moveTab(eq(mUngroupedTab2.getTabId()), eq(firstNonPinnedTabIndex));
-        // 0f(lastPinnedTab IdealX) + 0f(lastPinnedTab OffsetX) + 48f(lastPinnedTab width) -
-        // 250f(lastUnpinnedTab idealX) = -202f.
-        float expectedOffsetX = -202f;
+        // 0f(lastPinnedTab IdealX) + 0f(lastPinnedTab OffsetX) + 40f(lastPinnedTab width) -
+        // 250f(lastUnpinnedTab idealX) = -210f.
+        float expectedOffsetX = -210f;
         assertEquals(
-                "THe unpinned tab should have negative offsetX.",
+                "The unpinned tab should have negative offsetX.",
                 expectedOffsetX,
                 mUngroupedTab2.getOffsetX(),
                 DELTA);
@@ -324,14 +405,51 @@ public class MultiTabReorderStrategyTest extends ReorderStrategyTestBase {
     }
 
     @Test
+    public void testUpdateReorder_success_retainedGroupPastUngroupedTab() {
+        // Select all tabs in GROUP_ID1 (Tab2, Tab3) and Tab4(CollapsedGroup), drag left past Tab1.
+        selectTabs(mGroupedTab1, mGroupedTab2, mCollapsedGroupTab);
+        float rebuildDeltaX = -TAB_WIDTH;
+        float dragDeltaX = -DRAG_PAST_TAB_SUCCESS;
+        startReorder(mGroupedTab1);
+        testUpdateReorder_success(mGroupedTab1, rebuildDeltaX, dragDeltaX, mUngroupedTab1, 3);
+        float expectedOffset = dragDeltaX - rebuildDeltaX;
+        assertEquals(
+                "Retained group title should have updated offset.",
+                expectedOffset,
+                mExpandedGroupTitle.getOffsetX(),
+                DELTA);
+        assertEquals(
+                "Retained collapsed group title should have updated offset.",
+                expectedOffset,
+                mCollapsedGroupTitle.getOffsetX(),
+                DELTA);
+    }
+
+    @Test
+    public void testUpdateReorder_success_retainedGroupSwapsPastExpandedGroup() {
+        // Select all tabs in GROUP_ID2 (mCollapsedGroupTab) and mUngroupedTab2, drag left past
+        // expanded GROUP_ID1.
+        selectTabs(mCollapsedGroupTab, mUngroupedTab2);
+        float rebuildDeltaX = -2 * TAB_WIDTH;
+        float dragDeltaX = -DRAG_PAST_EXPANDED_GROUP_SUCCESS;
+        startReorder(mCollapsedGroupTab);
+        testUpdateReorder_success(
+                mCollapsedGroupTab, rebuildDeltaX, dragDeltaX, mExpandedGroupTitle, 4);
+        verify(mModel, never()).mergeListOfTabsToExistingGroup(anyList(), any(), any(), anyInt());
+    }
+
+    @Test
     public void testUpdateReorder_success_mergeIntoGroup() {
         selectTabs(mUngroupedTab1);
         startReorder(mUngroupedTab1);
         drag(DRAG_INTO_GROUP_SUCCESS);
 
-        verify(mTabGroupModelFilter)
-                .mergeListOfTabsToGroup(
-                        anyList(), any(Tab.class), eq(0), eq(MergeNotificationType.DONT_NOTIFY));
+        verify(mModel)
+                .mergeListOfTabsToExistingGroup(
+                        anyList(),
+                        eq(GROUP_ID1),
+                        /* indexInGroup= */ eq(0),
+                        eq(TabGroupMergeNotificationType.DONT_NOTIFY));
         verify(mAnimationHost, times(2)).startAnimations(anyList(), isNull());
     }
 
@@ -339,28 +457,24 @@ public class MultiTabReorderStrategyTest extends ReorderStrategyTestBase {
     @SuppressWarnings("DirectInvocationOnMock")
     public void testUpdateReorder_success_dragOutOfGroup() {
         // Setup a group with 3 tabs, select 2 of them to drag out.
-        reset(mTabGroupModelFilter);
-        when(mTabGroupModelFilter.getTabUngrouper()).thenReturn(mTabUnGrouper);
         mockTabGroup(
                 GROUP_ID1,
                 mModel.getTabById(TAB_ID2),
                 mModel.getTabById(TAB_ID3),
                 mModel.getTabById(TAB_ID1));
         selectTabs(mGroupedTab1, mGroupedTab2); // Tab2, Tab3
-        when(mTabGroupModelFilter.isTabInTabGroup(mModel.getTabById(TAB_ID2))).thenReturn(true);
-        when(mTabGroupModelFilter.isTabInTabGroup(mModel.getTabById(TAB_ID3))).thenReturn(true);
+        when(mModel.isTabInTabGroup(mModel.getTabById(TAB_ID2))).thenReturn(true);
+        when(mModel.isTabInTabGroup(mModel.getTabById(TAB_ID3))).thenReturn(true);
 
         startReorder(mGroupedTab1);
         // Drag right, out of the group.
         drag(DRAG_OUT_OF_GROUP_SUCCESS);
 
-        verify(mTabGroupModelFilter.getTabUngrouper())
-                .ungroupTabs(anyList(), anyBoolean(), anyBoolean(), any());
+        verify(mModel.getTabUngrouper()).ungroupTabs(anyList(), anyBoolean(), anyBoolean(), any());
     }
 
     @Test
     @SuppressWarnings("DirectInvocationOnMock")
-    @EnableFeatures({ChromeFeatureList.ANDROID_PINNED_TABS_TABLET_TAB_STRIP})
     public void testUpdateReorder_success_dragPinnedTabPastPinnedTab() {
         mUngroupedTab2.setIsPinned(true);
         mUngroupedTab3.setIsPinned(true);
@@ -371,7 +485,6 @@ public class MultiTabReorderStrategyTest extends ReorderStrategyTestBase {
 
     @Test
     @SuppressWarnings("DirectInvocationOnMock")
-    @EnableFeatures({ChromeFeatureList.ANDROID_PINNED_TABS_TABLET_TAB_STRIP})
     public void testUpdateReorder_unpinnedReorderSuccess_dragMixedPinnedUnpinnedPastUnpinnedTab() {
         // Pin first two tabs.
         mUngroupedTab1.setIsPinned(true);
@@ -408,8 +521,8 @@ public class MultiTabReorderStrategyTest extends ReorderStrategyTestBase {
                 /* expectedModelIndex= */ 4);
 
         // 350f(firstUnpinnedTab IdealX) + -35f(firstUnpinnedTab OffsetX) - 100f(lastPinnedTab
-        // idealX) - 48f(lastPinnedTab width) = 167f.
-        float expectedOffsetX = 167f;
+        // idealX) - 40f(lastPinnedTab width) = 175f.
+        float expectedOffsetX = 175f;
         assertEquals(
                 "The offsetX of the pinned tab is incorrect",
                 expectedOffsetX,
@@ -419,7 +532,6 @@ public class MultiTabReorderStrategyTest extends ReorderStrategyTestBase {
 
     @Test
     @SuppressWarnings("DirectInvocationOnMock")
-    @EnableFeatures({ChromeFeatureList.ANDROID_PINNED_TABS_TABLET_TAB_STRIP})
     public void testUpdateReorder_unpinnedReorderSuccess_dragMixedPinnedUnpinnedPastPinnedTab() {
         // Pin first two tabs.
         mUngroupedTab1.setIsPinned(true);
@@ -428,7 +540,7 @@ public class MultiTabReorderStrategyTest extends ReorderStrategyTestBase {
         Tab secondPinnedTab = mModel.getTabById(mGroupedTab1.getTabId());
         firstPinnedTab.setIsPinned(true);
         secondPinnedTab.setIsPinned(true);
-        when(mTabGroupModelFilter.isTabInTabGroup(secondPinnedTab)).thenReturn(false);
+        when(mModel.isTabInTabGroup(secondPinnedTab)).thenReturn(false);
 
         // Select an unpinned tab and a pinned tab.
         selectTabs(mUngroupedTab1, mUngroupedTab2);
@@ -451,9 +563,9 @@ public class MultiTabReorderStrategyTest extends ReorderStrategyTestBase {
                 mGroupedTab1,
                 /* expectedModelIndex= */ 0);
 
-        // 50f(lastPinnedTab IdealX) + -5f(firstUnpinnedTab OffsetX) + 48f(lastPinnedTab width) -
-        // 94f(lastUnpinnedTab idealX) = -1f.
-        float expectedOffsetX = -1f;
+        // 50f(lastPinnedTab IdealX) + -5f(firstUnpinnedTab OffsetX) + 40f(lastPinnedTab width) -
+        // 94f(lastUnpinnedTab idealX) = -9f.
+        float expectedOffsetX = -9f;
         assertEquals(
                 "The offsetX of the unpinned tab is incorrect",
                 expectedOffsetX,
@@ -464,7 +576,6 @@ public class MultiTabReorderStrategyTest extends ReorderStrategyTestBase {
     // updateReorderPosition failure tests
     @Test
     @SuppressWarnings("DirectInvocationOnMock")
-    @EnableFeatures({ChromeFeatureList.ANDROID_PINNED_TABS_TABLET_TAB_STRIP})
     public void testUpdateReorder_fail_dragPinnedTabPastUnpinnedTab() {
         mUngroupedTab2.setIsPinned(true);
         selectTabs(mUngroupedTab2);
@@ -502,24 +613,27 @@ public class MultiTabReorderStrategyTest extends ReorderStrategyTestBase {
         selectTabs(mGroupedTab1, mGroupedTab2);
         startReorder(mGroupedTab1);
 
-        when(mTabGroupModelFilter.isTabInTabGroup(mModel.getTabById(TAB_ID2))).thenReturn(true);
-        when(mTabGroupModelFilter.isTabInTabGroup(mModel.getTabById(TAB_ID3))).thenReturn(true);
+        when(mModel.isTabInTabGroup(mModel.getTabById(TAB_ID2))).thenReturn(true);
+        when(mModel.isTabInTabGroup(mModel.getTabById(TAB_ID3))).thenReturn(true);
         testUpdateReorder_fail(mGroupedTab1, DRAG_OUT_OF_GROUP_FAIL);
     }
 
     // stopReorderMode tests
     @Test
     public void testStopReorder() {
-        // Start reorder
-        selectTabs(mUngroupedTab1, mUngroupedTab2);
+        // Start reorder with a retained group and an ungrouped tab
+        selectTabs(mUngroupedTab1, mGroupedTab1, mGroupedTab2);
         startReorder(mUngroupedTab1);
         assertTrue(mUngroupedTab1.isForegrounded());
+        assertTrue(mExpandedGroupTitle.isForegrounded());
         assertNotNull(mStrategy.getInteractingView());
 
         // Stop reorder
         mStrategy.stopReorderMode(mStripViews, mGroupTitles);
 
         // Verify state is reset. The cleanup runs in an onAnimationEnd runnable.
+        assertFalse(mUngroupedTab1.isForegrounded());
+        assertFalse(mExpandedGroupTitle.isForegrounded());
         assertNull("Interacting view should be null after stop", mStrategy.getInteractingView());
         // Verify animation is started to settle tabs.
         verify(mAnimationHost, times(2)).startAnimations(anyList(), any());
@@ -582,7 +696,10 @@ public class MultiTabReorderStrategyTest extends ReorderStrategyTestBase {
             verify(mModel)
                     .moveTab(eq(((StripLayoutTab) viewToMove).getTabId()), eq(expectedModelIndex));
         } else if (viewToMove instanceof StripLayoutGroupTitle) {
-            verify(mTabGroupModelFilter).moveRelatedTabs(anyInt(), eq(expectedModelIndex));
+            verify(mModel)
+                    .moveGroupToIndex(
+                            eq(((StripLayoutGroupTitle) viewToMove).getTabGroupId()),
+                            eq(expectedModelIndex));
         }
     }
 
@@ -613,26 +730,27 @@ public class MultiTabReorderStrategyTest extends ReorderStrategyTestBase {
                                 for (StripLayoutTab tab : mSelectedTabs) {
                                     tab.setIdealX(tab.getIdealX() + deltaX);
                                 }
-                                int id = invocation.getArgument(0);
+                                Token tabGroupId = invocation.getArgument(0);
+                                int id = mModel.getTabsInGroup(tabGroupId).get(0).getId();
                                 int index =
                                         Math.min(mStripTabs.length - 1, invocation.getArgument(1));
                                 mStripTabs[index] = StripLayoutUtils.findTabById(mStripTabs, id);
                                 return null;
                             })
-                    .when(mTabGroupModelFilter)
-                    .moveRelatedTabs(anyInt(), anyInt());
+                    .when(mModel)
+                    .moveGroupToIndex(any(), anyInt());
         }
     }
 
     // Verification Helpers
     private void verifyBlockMovedPastGroup() {
-        verify(mTabGroupModelFilter, times(1)).moveRelatedTabs(anyInt(), anyInt());
+        verify(mModel, times(1)).moveGroupToIndex(any(), anyInt());
     }
 
     @SuppressWarnings("DirectInvocationOnMock")
     private void verifyFailedDrag(float expectedOffset) {
-        verify(mTabGroupModelFilter, never()).moveRelatedTabs(anyInt(), anyInt());
-        verify(mTabGroupModelFilter.getTabUngrouper(), times(1))
+        verify(mModel, never()).moveGroupToIndex(any(), anyInt());
+        verify(mModel.getTabUngrouper(), times(1))
                 .ungroupTabs(anyList(), anyBoolean(), anyBoolean(), any());
 
         verify(mAnimationHost, times(1)).startAnimations(anyList(), isNull());

@@ -27,8 +27,6 @@
 #include "chrome/browser/extensions/extension_api_unittest.h"
 #include "chrome/browser/global_features.h"
 #include "chrome/browser/ui/ash/login/mock_login_display_host.h"
-#include "chrome/common/extensions/api/login.h"
-#include "chrome/common/pref_names.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/testing_profile_manager.h"
@@ -36,8 +34,11 @@
 #include "chromeos/ash/components/login/auth/public/key.h"
 #include "chromeos/ash/components/login/auth/public/user_context.h"
 #include "chromeos/ash/components/settings/cros_settings_names.h"
+#include "chromeos/ash/experiences/extensions/common/api/login.h"
 #include "components/account_id/account_id.h"
 #include "components/prefs/pref_service.h"
+#include "components/session_manager/core/fake_session_manager_delegate.h"
+#include "components/session_manager/core/session_manager.h"
 #include "components/session_manager/session_manager_types.h"
 #include "components/user_manager/scoped_user_manager.h"
 #include "content/public/browser/browser_context.h"
@@ -49,6 +50,9 @@
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_builder.h"
 #include "google_apis/gaia/gaia_id.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
+#include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
+#include "services/network/test/test_url_loader_factory.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/user_activity/user_activity_detector.h"
@@ -57,6 +61,7 @@ using testing::_;
 using testing::Return;
 using testing::SaveArg;
 using testing::StrictMock;
+using testing::WithArg;
 
 namespace {
 
@@ -73,12 +78,18 @@ const char kLaunchSamlUserSessionArguments[] =
 
 class MockExistingUserController : public ash::ExistingUserController {
  public:
-  // `local_state` and `application_locale_storage` must be non-null and must
-  // outlive `this`.
+  // `local_state`, `application_locale_storage` and
+  // `browser_policy_connector_ash` must be non-null and must outlive `this`.
+  // `shared_url_loader_factory` must be non-null.
   MockExistingUserController(
       PrefService* local_state,
-      const ApplicationLocaleStorage* application_locale_storage)
-      : ash::ExistingUserController(local_state, application_locale_storage) {}
+      const ApplicationLocaleStorage* application_locale_storage,
+      scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory,
+      policy::BrowserPolicyConnectorAsh* browser_policy_connector_ash)
+      : ash::ExistingUserController(local_state,
+                                    application_locale_storage,
+                                    std::move(shared_url_loader_factory),
+                                    browser_policy_connector_ash) {}
 
   MockExistingUserController(const MockExistingUserController&) = delete;
 
@@ -118,12 +129,11 @@ class ScopedTestingProfile {
  public:
   ScopedTestingProfile(TestingProfile* profile,
                        TestingProfileManager* profile_manager,
-                       ash::TestPrefServiceProvider* pref_service_provider,
                        const AccountId& account_id)
       : profile_(profile),
         profile_manager_(profile_manager),
-        pref_service_provider_(pref_service_provider),
         account_id_(account_id) {
+    // TODO(crbug.com/40225390): Use ProfileUserManagerController.
     user_manager::UserManager::Get()->OnUserProfileCreated(account_id,
                                                            profile->GetPrefs());
   }
@@ -135,8 +145,6 @@ class ScopedTestingProfile {
   ~ScopedTestingProfile() {
     user_manager::UserManager::Get()->OnUserProfileWillBeDestroyed(account_id_);
     std::string user_name = profile_->GetProfileUserName();
-    pref_service_provider_->ClearUnownedUserPrefs(
-        AccountId::FromUserEmail(user_name));
     profile_ = nullptr;
     profile_manager_->DeleteTestingProfile(user_name);
   }
@@ -146,7 +154,6 @@ class ScopedTestingProfile {
  private:
   raw_ptr<TestingProfile> profile_;
   const raw_ptr<TestingProfileManager> profile_manager_;
-  const raw_ptr<ash::TestPrefServiceProvider> pref_service_provider_;
   const AccountId account_id_;
 };
 
@@ -177,19 +184,29 @@ class LoginApiUnittest : public ExtensionApiUnittest {
 
  protected:
   void SetUp() override {
+    session_manager_ = std::make_unique<session_manager::SessionManager>(
+        std::make_unique<session_manager::FakeSessionManagerDelegate>());
+
     ExtensionApiUnittest::SetUp();
 
     auth_events_recorder_ = ash::AuthEventsRecorder::CreateForTesting();
     fake_chrome_user_manager_ = new ash::FakeChromeUserManager();
     scoped_user_manager_ = std::make_unique<user_manager::ScopedUserManager>(
         std::unique_ptr<ash::FakeChromeUserManager>(fake_chrome_user_manager_));
+    session_manager_->OnUserManagerCreated(fake_chrome_user_manager_);
+    TestingBrowserProcess::GetGlobal()->SetSharedURLLoaderFactory(
+        test_url_loader_factory_.GetSafeWeakWrapper());
     mock_login_display_host_ = std::make_unique<ash::MockLoginDisplayHost>();
     mock_existing_user_controller_ =
         std::make_unique<MockExistingUserController>(
             TestingBrowserProcess::GetGlobal()->local_state(),
             TestingBrowserProcess::GetGlobal()
                 ->GetFeatures()
-                ->application_locale_storage());
+                ->application_locale_storage(),
+            TestingBrowserProcess::GetGlobal()->shared_url_loader_factory(),
+            TestingBrowserProcess::GetGlobal()
+                ->platform_part()
+                ->browser_policy_connector_ash());
     mock_lock_handler_ = std::make_unique<MockLoginApiLockHandler>();
     // Set `LOGIN_PRIMARY` as the default state.
 
@@ -210,30 +227,36 @@ class LoginApiUnittest : public ExtensionApiUnittest {
     mock_lock_handler_.reset();
     mock_existing_user_controller_.reset();
     mock_login_display_host_.reset();
-    scoped_user_manager_.reset();
+    TestingBrowserProcess::GetGlobal()->SetSharedURLLoaderFactory(nullptr);
     auth_events_recorder_.reset();
 
     ExtensionApiUnittest::TearDown();
+
+    session_manager_.reset();
+    fake_chrome_user_manager_ = nullptr;
+    scoped_user_manager_.reset();
   }
 
   std::unique_ptr<ScopedTestingProfile> AddPublicAccountUser(
       const std::string& email) {
     user_manager::User* user = fake_chrome_user_manager_->AddPublicAccountUser(
         AccountId::FromUserEmail(email));
-    TestingProfile* profile = profile_manager()->CreateTestingProfile(email);
+    TestingProfile* profile =
+        testing_profile_manager()->CreateTestingProfile(email);
 
     return std::make_unique<ScopedTestingProfile>(
-        profile, profile_manager(), ash_test_helper()->prefs_provider(),
-        user->GetAccountId());
+        profile, testing_profile_manager(), user->GetAccountId());
   }
 
   raw_ptr<ash::FakeChromeUserManager, DanglingUntriaged>
       fake_chrome_user_manager_;
   std::unique_ptr<user_manager::ScopedUserManager> scoped_user_manager_;
+  network::TestURLLoaderFactory test_url_loader_factory_;
   std::unique_ptr<ash::MockLoginDisplayHost> mock_login_display_host_;
   std::unique_ptr<MockExistingUserController> mock_existing_user_controller_;
   std::unique_ptr<MockLoginApiLockHandler> mock_lock_handler_;
   std::unique_ptr<ash::AuthEventsRecorder> auth_events_recorder_;
+  std::unique_ptr<session_manager::SessionManager> session_manager_;
 };
 
 MATCHER_P(MatchSigninSpecifics, expected, "") {
@@ -324,22 +347,22 @@ TEST_F(LoginApiUnittest, ExitCurrentSessionWithData) {
       base::StringPrintf(R"(["%s"])", data_for_next_login_attempt.c_str()));
 
   PrefService* local_state = TestingBrowserProcess::GetGlobal()->local_state();
-  ASSERT_EQ(
-      data_for_next_login_attempt,
-      local_state->GetString(prefs::kLoginExtensionApiDataForNextLoginAttempt));
+  ASSERT_EQ(data_for_next_login_attempt,
+            local_state->GetString(
+                ash::prefs::kLoginExtensionApiDataForNextLoginAttempt));
 }
 
 // Test that calling `login.exitCurrentSession()` with no data clears the
 // `kLoginExtensionApiDataForNextLoginAttempt` pref.
 TEST_F(LoginApiUnittest, ExitCurrentSessionWithNoData) {
   PrefService* local_state = TestingBrowserProcess::GetGlobal()->local_state();
-  local_state->SetString(prefs::kLoginExtensionApiDataForNextLoginAttempt,
+  local_state->SetString(ash::prefs::kLoginExtensionApiDataForNextLoginAttempt,
                          "hello world");
 
   RunFunction(base::MakeRefCounted<LoginExitCurrentSessionFunction>(), "[]");
 
   ASSERT_EQ("", local_state->GetString(
-                    prefs::kLoginExtensionApiDataForNextLoginAttempt));
+                    ash::prefs::kLoginExtensionApiDataForNextLoginAttempt));
 }
 
 // Test that calling `login.fetchDataForNextLoginAttempt()` returns the value
@@ -349,7 +372,7 @@ TEST_F(LoginApiUnittest, FetchDataForNextLoginAttemptClearsPref) {
   const std::string data_for_next_login_attempt = "hello world";
 
   PrefService* local_state = TestingBrowserProcess::GetGlobal()->local_state();
-  local_state->SetString(prefs::kLoginExtensionApiDataForNextLoginAttempt,
+  local_state->SetString(ash::prefs::kLoginExtensionApiDataForNextLoginAttempt,
                          data_for_next_login_attempt);
 
   std::optional<base::Value> value = RunFunctionAndReturnValue(
@@ -357,7 +380,7 @@ TEST_F(LoginApiUnittest, FetchDataForNextLoginAttemptClearsPref) {
   ASSERT_EQ(data_for_next_login_attempt, value->GetString());
 
   ASSERT_EQ("", local_state->GetString(
-                    prefs::kLoginExtensionApiDataForNextLoginAttempt));
+                    ash::prefs::kLoginExtensionApiDataForNextLoginAttempt));
 }
 
 // Test that calling `login.setDataForNextLoginAttempt()` sets the
@@ -370,9 +393,9 @@ TEST_F(LoginApiUnittest, SetDataForNextLoginAttempt) {
       "[\"" + data_for_next_login_attempt + "\"]");
 
   PrefService* local_state = TestingBrowserProcess::GetGlobal()->local_state();
-  ASSERT_EQ(
-      data_for_next_login_attempt,
-      local_state->GetString(prefs::kLoginExtensionApiDataForNextLoginAttempt));
+  ASSERT_EQ(data_for_next_login_attempt,
+            local_state->GetString(
+                ash::prefs::kLoginExtensionApiDataForNextLoginAttempt));
 }
 
 TEST_F(LoginApiUnittest, LockManagedGuestSession) {
@@ -647,11 +670,11 @@ class LoginApiUserSessionUnittest : public LoginApiUnittest {
     auto* user = fake_chrome_user_manager_->AddUserWithAffiliation(
         AccountId::FromUserEmailGaiaId(email, kGaiaId),
         /* is_affiliated= */ true);
-    TestingProfile* profile = profile_manager()->CreateTestingProfile(email);
+    TestingProfile* profile =
+        testing_profile_manager()->CreateTestingProfile(email);
 
     return std::make_unique<ScopedTestingProfile>(
-        profile, profile_manager(), ash_test_helper()->prefs_provider(),
-        user->GetAccountId());
+        profile, testing_profile_manager(), user->GetAccountId());
   }
 };
 
@@ -868,8 +891,8 @@ class LoginApiSharedSessionUnittest : public LoginApiUnittest {
 
  protected:
   void SetUp() override {
-    GetCrosSettingsHelper()->ReplaceDeviceSettingsProviderWithStub();
-    GetCrosSettingsHelper()->SetBoolean(
+    cros_settings_test_helper().ReplaceDeviceSettingsProviderWithStub();
+    cros_settings_test_helper().SetBoolean(
         ash::kDeviceRestrictedManagedGuestSessionEnabled, true);
     // Remove cleanup handlers.
     chromeos::CleanupManagerAsh::Get()->SetCleanupHandlersForTesting({});
@@ -878,7 +901,7 @@ class LoginApiSharedSessionUnittest : public LoginApiUnittest {
   }
 
   void TearDown() override {
-    GetCrosSettingsHelper()->RestoreRealDeviceSettingsProvider();
+    cros_settings_test_helper().RestoreRealDeviceSettingsProvider();
     chromeos::SharedSessionHandler::Get()->ResetStateForTesting();
     chromeos::CleanupManagerAsh::Get()->ResetCleanupHandlersForTesting();
     testing_profile_.reset();
@@ -889,22 +912,23 @@ class LoginApiSharedSessionUnittest : public LoginApiUnittest {
   void SetUpCleanupHandlerMocks(
       std::optional<std::string> error1 = std::nullopt,
       std::optional<std::string> error2 = std::nullopt) {
+    const AccountId expected_account_id = AccountId::FromUserEmail(kEmail);
     std::unique_ptr<chromeos::MockCleanupHandler> mock_cleanup_handler1 =
         std::make_unique<StrictMock<chromeos::MockCleanupHandler>>();
-    EXPECT_CALL(*mock_cleanup_handler1, Cleanup(_))
-        .WillOnce(
+    EXPECT_CALL(*mock_cleanup_handler1, Cleanup(expected_account_id, _))
+        .WillOnce(WithArg<1>(
             [error1](
                 chromeos::CleanupHandler::CleanupHandlerCallback callback) {
               std::move(callback).Run(error1);
-            });
+            }));
     std::unique_ptr<chromeos::MockCleanupHandler> mock_cleanup_handler2 =
         std::make_unique<StrictMock<chromeos::MockCleanupHandler>>();
-    EXPECT_CALL(*mock_cleanup_handler2, Cleanup(_))
-        .WillOnce(
+    EXPECT_CALL(*mock_cleanup_handler2, Cleanup(expected_account_id, _))
+        .WillOnce(WithArg<1>(
             [error2](
                 chromeos::CleanupHandler::CleanupHandlerCallback callback) {
               std::move(callback).Run(error2);
-            });
+            }));
 
     std::map<std::string, std::unique_ptr<chromeos::CleanupHandler>>
         cleanup_handlers;
@@ -917,7 +941,7 @@ class LoginApiSharedSessionUnittest : public LoginApiUnittest {
   void SetUpCleanupHandlerMockNotCalled() {
     std::unique_ptr<chromeos::MockCleanupHandler> mock_cleanup_handler =
         std::make_unique<chromeos::MockCleanupHandler>();
-    EXPECT_CALL(*mock_cleanup_handler, Cleanup(_)).Times(0);
+    EXPECT_CALL(*mock_cleanup_handler, Cleanup(_, _)).Times(0);
     std::map<std::string, std::unique_ptr<chromeos::CleanupHandler>>
         cleanup_handlers;
     cleanup_handlers.insert({"Handler", std::move(mock_cleanup_handler)});
@@ -941,8 +965,10 @@ class LoginApiSharedSessionUnittest : public LoginApiUnittest {
     testing_profile_->profile()->GetPrefs()->SetBoolean(
         ash::prefs::kAllowScreenLock, true);
 
-    fake_chrome_user_manager_->SwitchActiveUser(
-        AccountId::FromUserEmail(kEmail));
+    const AccountId account_id = AccountId::FromUserEmail(kEmail);
+    session_manager_->CreateSession(account_id, "test_hash",
+                                    /*new_user=*/false,
+                                    /*has_active_session=*/false);
 
     session_manager::SessionManager::Get()->SetSessionState(
         session_manager::SessionState::ACTIVE);
@@ -996,7 +1022,7 @@ TEST_F(LoginApiSharedSessionUnittest, LaunchSharedManagedGuestSession) {
 // when the DeviceRestrictedManagedGuestSessionEnabled policy is set to false.
 TEST_F(LoginApiSharedSessionUnittest,
        LaunchSharedManagedGuestSessionRestrictedMGSNotEnabled) {
-  GetCrosSettingsHelper()->SetBoolean(
+  cros_settings_test_helper().SetBoolean(
       ash::kDeviceRestrictedManagedGuestSessionEnabled, false);
 
   ASSERT_EQ(
@@ -1282,7 +1308,7 @@ TEST_F(LoginApiSharedSessionUnittest, EnterSharedSession) {
 // DeviceRestrictedManagedGuestSessionEnabled policy is set to false.
 TEST_F(LoginApiSharedSessionUnittest,
        EnterSharedSessionRestrictedMGSNotEnabled) {
-  GetCrosSettingsHelper()->SetBoolean(
+  cros_settings_test_helper().SetBoolean(
       ash::kDeviceRestrictedManagedGuestSessionEnabled, false);
 
   ASSERT_EQ(login_api_errors::kDeviceRestrictedManagedGuestSessionNotEnabled,
@@ -1401,13 +1427,14 @@ TEST_F(LoginApiSharedSessionUnittest, SharedSessionFlow) {
 }
 
 TEST_F(LoginApiUnittest, CallsOnRequestExternalLogout) {
-  // Register second profile. Not necessary to be a User profile.
-  profile_manager()->CreateTestingProfile("other@test");
+  // Register two more profiles to test event routing.
+  testing_profile_manager()->CreateTestingProfile("other1@test");
+  testing_profile_manager()->CreateTestingProfile("other2@test");
 
   std::vector<std::unique_ptr<extensions::TestEventRouterObserver>> observers;
   {
     auto loaded_profiles =
-        profile_manager()->profile_manager()->GetLoadedProfiles();
+        testing_profile_manager()->profile_manager()->GetLoadedProfiles();
     ASSERT_GE(loaded_profiles.size(), 2u);
     for (auto* profile : loaded_profiles) {
       observers.push_back(std::make_unique<TestEventRouterObserver>(
@@ -1432,13 +1459,14 @@ TEST_F(LoginApiUnittest, CallsOnRequestExternalLogout) {
 }
 
 TEST_F(LoginApiUnittest, CallsOnExternalLogoutDone) {
-  // Register second profile. Not necessary to be a User profile.
-  profile_manager()->CreateTestingProfile("other@test");
+  // Register two more profiles to test event routing.
+  testing_profile_manager()->CreateTestingProfile("other1@test");
+  testing_profile_manager()->CreateTestingProfile("other2@test");
 
   std::vector<std::unique_ptr<extensions::TestEventRouterObserver>> observers;
   {
     auto loaded_profiles =
-        profile_manager()->profile_manager()->GetLoadedProfiles();
+        testing_profile_manager()->profile_manager()->GetLoadedProfiles();
     ASSERT_GE(loaded_profiles.size(), 2u);
     for (auto* profile : loaded_profiles) {
       observers.push_back(std::make_unique<TestEventRouterObserver>(

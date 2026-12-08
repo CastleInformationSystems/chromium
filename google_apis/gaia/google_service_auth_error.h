@@ -117,6 +117,14 @@ class COMPONENT_EXPORT(GOOGLE_APIS) GoogleServiceAuthError {
     CREDENTIALS_REJECTED_BY_CLIENT,
     // Credentials are missing (e.g. could not be loaded from disk).
     CREDENTIALS_MISSING,
+    // The two reasons below are only reported when the server rejects a
+    // request sent with a bound refresh token. The server doesn't say why,
+    // so the cause is inferred from what the request carried.
+    //
+    // Failed to generate a token binding assertion locally.
+    TOKEN_BINDING_ASSERTION_GENERATION_FAILED,
+    // Server rejected the credentials after a token binding assertion was sent.
+    TOKEN_BINDING_ASSERTION_REJECTED_BY_SERVER,
 
     NUM_REASONS
   };
@@ -142,11 +150,7 @@ class COMPONENT_EXPORT(GOOGLE_APIS) GoogleServiceAuthError {
   friend bool operator==(const GoogleServiceAuthError&,
                          const GoogleServiceAuthError&);
 
-  // Construct a GoogleServiceAuthError from a State with no additional data.
-  explicit GoogleServiceAuthError(State s);
-
-  // Equivalent to calling GoogleServiceAuthError(NONE). Needs to exist and be
-  // public for Mojo bindings code.
+  // Equivalent to calling GoogleServiceAuthError::AuthErrorNone().
   GoogleServiceAuthError();
 
   GoogleServiceAuthError(const GoogleServiceAuthError& other);
@@ -185,12 +189,19 @@ class COMPONENT_EXPORT(GOOGLE_APIS) GoogleServiceAuthError {
   // Provided for convenience for clients needing to reset an instance to NONE.
   // (avoids err_ = GoogleServiceAuthError(GoogleServiceAuthError::NONE), due
   // to explicit class and State enum relation. Note: shouldn't be inlined!
+  // TODO(crbug.com/7633106): Rename to CreateNone().
   static GoogleServiceAuthError AuthErrorNone();
 
   // Create a GoogleServiceAuthError for DEVICE_MANAGEMENT_ERROR with the given
   // details
   static GoogleServiceAuthError FromDeviceManagementError(
-      std::unique_ptr<DeviceManagementErrorDetails> details);
+      std::unique_ptr<gaia::DeviceManagementErrorDetails> details);
+
+  // Construct an ACCOUNT_NOT_FOUND error.
+  static GoogleServiceAuthError CreateAccountNotFound();
+
+  // Construct a REQUEST_CANCELED error.
+  static GoogleServiceAuthError CreateRequestCanceled();
 
   static bool IsValid(State state);
 
@@ -236,6 +247,12 @@ class COMPONENT_EXPORT(GOOGLE_APIS) GoogleServiceAuthError {
   // Check if a mobile device management (mdm) error requires user interaction
   // to resolve
   bool IsDeviceManagementErrorUserActionable() const;
+
+  // Returns the details for a device management error. The returned reference
+  // is valid as long as the GoogleServiceAuthError object is alive.
+  // Should only be used when the error state is DEVICE_MANAGEMENT_ERROR.
+  const gaia::DeviceManagementErrorDetails& GetDeviceManagementErrorDetails()
+      const;
 
 #if BUILDFLAG(IS_ANDROID)
   static GoogleServiceAuthError FromJavaObject(
@@ -295,14 +312,14 @@ class COMPONENT_EXPORT(GOOGLE_APIS) GoogleServiceAuthError {
 
   struct DeviceManagementError {
     explicit DeviceManagementError(
-        std::unique_ptr<DeviceManagementErrorDetails> detail);
+        std::unique_ptr<gaia::DeviceManagementErrorDetails> detail);
     ~DeviceManagementError();
     DeviceManagementError(const DeviceManagementError& other);
     DeviceManagementError& operator=(const DeviceManagementError& other);
     DeviceManagementError(DeviceManagementError&& other) noexcept;
     DeviceManagementError& operator=(DeviceManagementError&& other) noexcept;
 
-    std::unique_ptr<DeviceManagementErrorDetails> details;
+    std::unique_ptr<gaia::DeviceManagementErrorDetails> details;
 
     bool operator==(const DeviceManagementError& other) const;
   };

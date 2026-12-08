@@ -1,48 +1,114 @@
 # Copyright 2025 The Chromium Authors
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
+"""A common module for media performance tests.
 
-"""A common module for media performance tests."""
+The implementation lives in smaller modules:
+  perf_config       Paths, ports, and output directories.
+  remote_transport  Running commands on the sender (SSH or local) and the
+                    sender connectivity preflight.
+  senders           Per-OS sender behavior; use make_sender(args).
+  cros_setup        Starting Chrome on ChromeOS through Crossbench.
+  media_metrics     PSNR/SSIM, resource monitoring metrics, result upload.
+
+This module re-exports what the test scripts use and keeps thin
+args-based wrappers for the teardown and monitoring helpers.
+"""
 
 import logging
 import multiprocessing
-import os
 import subprocess
-import sys
 import time
-import json
-import urllib.request
 
 from contextlib import AbstractContextManager
 
-# pylint: disable=import-error, wrong-import-position
-REPO_ROOT = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), '..', '..', '..', '..'))
-MEASURES_ROOT = os.path.join(REPO_ROOT, 'build', 'util', 'lib', 'proto')
-sys.path.append(MEASURES_ROOT)
-import measures  # pylint: disable=unused-import
+from selenium import webdriver
+from selenium.common.exceptions import WebDriverException
+import urllib3
 
-CHROME_FUCHSIA_ROOT = os.path.join(REPO_ROOT, 'fuchsia_web', 'av_testing')
-sys.path.append(CHROME_FUCHSIA_ROOT)
-import server  # pylint: disable=unused-import
-import video_analyzer  # pylint: disable=unused-import
+# Imported first: puts build/util, fuchsia_web/av_testing, and
+# build/fuchsia/test on sys.path for the imports below.
+from perf_config import (
+    BUILD_UTIL_ROOT,
+    CHROME_FUCHSIA_ROOT,
+    CFT_JSON_URL,
+    CHROMEDRIVER_PORT,
+    LOCAL_HOST_IP,
+    RECORDINGS_DIR,
+    REMOTE_URL,
+    REPO_ROOT,
+    SERVER_PORT,
+    TEST_SCRIPTS_ROOT,
+    TRACES_DIR,
+)
+from lib.proto import measures
+import server
+import video_analyzer
+import camera
+from repeating_log import RepeatingLog
 
-TEST_SCRIPTS_ROOT = os.path.join(REPO_ROOT, 'build', 'fuchsia', 'test')
-sys.path.append(TEST_SCRIPTS_ROOT)
-from repeating_log import RepeatingLog  # pylint: disable=unused-import
-# pylint: enable=import-error, wrong-import-position
+from cros_setup import setup_cros_environment
+from media_metrics import (
+    calculate_psnr_ssim,
+    finalize_results,
+    parse_glances_csv_and_record,
+)
+from remote_transport import (
+    ReceiverAdbError,
+    ReceiverUnreachableError,
+    RemoteDeviceError,
+    SenderNotFoundError,
+    SenderSshError,
+    SenderUnreachableError,
+    verify_receiver_connectivity,
+)
+from senders import WIN_REMOTE_TMP_DIR, make_sender
 
-# --- Chrome for Testing Constants ---
-CFT_JSON_URL = ("https://googlechromelabs.github.io/chrome-for-testing/"
-                "known-good-versions-with-downloads.json")
-
-CHROMEDRIVER_PORT = int(os.environ.get('CHROMEDRIVER_PORT', '49573'))
-SERVER_PORT = int(os.environ.get('SERVER_PORT', '8000'))
-
-RECORDINGS_DIR = os.path.join(os.environ.get('ISOLATED_OUTDIR', '/tmp'),
-                              'recordings')
-LOCAL_HOST_IP = '127.0.0.1'
-REMOTE_URL = f'http://{LOCAL_HOST_IP}:{CHROMEDRIVER_PORT}'
+__all__ = [
+    # Re-exported for the test scripts.
+    'BUILD_UTIL_ROOT',
+    'CFT_JSON_URL',
+    'CHROMEDRIVER_PORT',
+    'CHROME_FUCHSIA_ROOT',
+    'LOCAL_HOST_IP',
+    'RECORDINGS_DIR',
+    'REMOTE_URL',
+    'REPO_ROOT',
+    'SERVER_PORT',
+    'TEST_SCRIPTS_ROOT',
+    'TRACES_DIR',
+    'ReceiverAdbError',
+    'ReceiverUnreachableError',
+    'RemoteDeviceError',
+    'RepeatingLog',
+    'SenderNotFoundError',
+    'SenderSshError',
+    'SenderUnreachableError',
+    'WIN_REMOTE_TMP_DIR',
+    'calculate_psnr_ssim',
+    'camera',
+    'finalize_results',
+    'make_sender',
+    'measures',
+    'parse_glances_csv_and_record',
+    'server',
+    'setup_cros_environment',
+    'verify_receiver_connectivity',
+    'video_analyzer',
+    # Defined here.
+    'FAIL_CODE',
+    'METRICS',
+    'VIDEOS',
+    'StartProcess',
+    'WEBDRIVER_ERRORS',
+    'cleanup_binaries',
+    'connect_to_remote_driver',
+    'dump_remote_logs',
+    'start_glances_monitoring',
+    'stop_glances_monitoring',
+    'teardown_recording_process',
+    'teardown_test_environment',
+]
 
 # This code is used as the default failure value for recordings in the case that
 # `results.get()` throws an unexpected error. -128 is chosen as a clear fail
@@ -54,69 +120,23 @@ METRICS = [
     'freezing',
     'dropped_frame_count',
     'total_frame_count',
-    'dropped_frame_percentage'
+    'dropped_frame_percentage',
 ]
+
+# What a WebDriver call raises when it fails: a WebDriver protocol error, or
+# an HTTP/socket error when chromedriver or the tunnel is down.
+WEBDRIVER_ERRORS = (WebDriverException, urllib3.exceptions.HTTPError, OSError)
+
+_CONNECT_ATTEMPTS = 20
 
 # Framerate is now legacy data, but until our results are standardized we'll
 # maintain the data in case it's necessary to pass later.
 VIDEOS = [
-    {
-        'name': '1080p30fpsAV1_foodmarket_sync.mp4',
-        'fps': 30
-    },
-    {
-        'name': '1080p30fpsH264_foodmarket_yt_sync.mp4',
-        'fps': 30
-    },
-    {
-        'name': '1080p60fpsHEVC_boat_sync.mp4',
-        'fps': 60
-    },
-    {
-        'name': '1080p60fpsVP9_boat_yt_sync.webm',
-        'fps': 60
-    }
+    {'name': '1080p30fpsAV1_foodmarket_sync.mp4', 'fps': 30},
+    {'name': '1080p30fpsH264_foodmarket_yt_sync.mp4', 'fps': 30},
+    {'name': '1080p60fpsHEVC_boat_yt_sync.mp4', 'fps': 60},
+    {'name': '1080p60fpsVP9_boat_yt_sync.webm', 'fps': 60},
 ]
-
-
-SENDER_CHROMEDRIVER_CHECK_CMD = {
-    'mac': (
-        'ps aux | grep chromedriver | grep -v grep'
-    ),
-    'win': (
-        'powershell -Command "Get-Process -Name chromedriver -ErrorAction '
-        'SilentlyContinue"'
-    ),
-}
-
-SENDER_STATUS_CMD = {
-    'mac': (
-        f'curl '
-        f'-s '
-        f'-o /dev/null '
-        f"-w '%{{http_code}}' "
-        f'http://{LOCAL_HOST_IP}:{CHROMEDRIVER_PORT}/status'
-    ),
-    'win': (
-        f'powershell -Command "(Invoke-WebRequest -Uri '
-        f'http://{LOCAL_HOST_IP}:{CHROMEDRIVER_PORT}/status -UseBasicParsing '
-        f'-ErrorAction SilentlyContinue).StatusCode"'
-    ),
-}
-
-SENDER_TERMINATE_DRIVER_CMD = {
-    'mac': (
-        'killall chromedriver && killall "Google Chrome for Testing"'
-    ),
-    'win': (
-        'powershell -Command "Stop-Process -Name chromedriver -Force '
-        '-ErrorAction SilentlyContinue; Stop-Process -Name chrome -Force '
-        '-ErrorAction SilentlyContinue; taskkill /F /IM chromedriver.exe /t; '
-        'taskkill /F /IM chrome.exe /t"'
-    ),
-}
-
-WIN_REMOTE_TMP_DIR = 'C:\\cft_temp'
 
 
 class StartProcess(AbstractContextManager):
@@ -137,247 +157,51 @@ class StartProcess(AbstractContextManager):
             assert self._proc.exitcode == 0
 
 
-def send_ssh_command(hostname, username, command, blocking=False):
+def connect_to_remote_driver(chrome_options):
+    """Starts a WebDriver session through the tunnel.
+
+    Retries while chromedriver and the tunnel come up.
+
+    Raises:
+        RuntimeError: No session could be started.
     """
-    Sends a command to a remote host via SSH.
-
-    Args:
-        hostname (str): The remote host to connect to.
-        username (str): The username for the SSH connection.
-        command (str): The command to execute on the remote host.
-        blocking (bool): If True, waits for the command to complete.
-                         If False, runs the command in a non-blocking way.
-
-    Returns:
-        subprocess.CompletedProcess or subprocess.Popen: The process object.
-    """
-    key_path = os.path.expanduser('~/.ssh/id_ed25519')
-    ssh_command = ['ssh', '-i', key_path, f'{username}@{hostname}', command]
-    logging.debug('Executing SSH command: %s', ' '.join(ssh_command))
-
-    if blocking:
-        process = subprocess.run(ssh_command,
-                                 capture_output=True,
-                                 text=True,
-                                 timeout=60,
-                                 check=False)
-    else:
-        process = subprocess.Popen(  # pylint: disable=consider-using-with
-            ssh_command,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True)
-
-    return process
-
-
-def terminate_old_chromedriver(args):
-    """Tries to terminate any existing chromedriver processes."""
-    logging.info("Attempting to terminate old chromedriver processes...")
-    send_ssh_command(args.sender, args.username,
-                     SENDER_TERMINATE_DRIVER_CMD[args.sender_os])
-
-    for _ in range(5):
-        result = send_ssh_command(args.sender,
-                                  args.username,
-                                  SENDER_CHROMEDRIVER_CHECK_CMD[args.sender_os],
-                                  blocking=True)
-        if not result.stdout.strip():
-            logging.info("Old chromedriver processes confirmed gone.")
-            return
-        logging.info("Old chromedriver processes still present, waiting...")
-        time.sleep(1)
-    raise RuntimeError("Chromedriver processes lingered after kill attempts.")
-
-
-def download_cft_urls(sender_os, version=None):
-    """
-    Downloads the CfT JSON and finds the URLs for a specific version.
-    """
-    logging.info("Downloading Chrome for Testing JSON data...")
-    with urllib.request.urlopen(CFT_JSON_URL) as url:
-        data = json.loads(url.read().decode())
-
-    platform = {
-        'mac': (
-            'mac-arm64'
-        ),
-        'win': (
-            'win64'
-        ),
-    }
-
-    for v in reversed(data['versions']):
-        if not version or v['version'] == version:
-            chrome_url = None
-            driver_url = None
-            for download in v['downloads']['chrome']:
-                if download['platform'] == platform[sender_os]:
-                    chrome_url = download['url']
-            for download in v['downloads']['chromedriver']:
-                if download['platform'] == platform[sender_os]:
-                    driver_url = download['url']
-            if chrome_url and driver_url:
-                logging.info("Found URLs for version %s", v['version'])
-                return chrome_url, driver_url
-
-    raise RuntimeError(f"Could not find downloads for version {version}")
-
-
-def install_and_setup_chrome(args, chrome_version):
-    """
-    Downloads and sets up a specific version of Chrome for Testing and its
-    matching chromedriver.
-    """
-    chrome_url, driver_url = download_cft_urls(args.sender_os, chrome_version)
-    remote_app_path = None
-
-    # --- Download and Unzip on Remote ---
-    logging.info("Downloading Chrome and Chromedriver on remote machine.")
-    if args.sender_os == 'mac':
-        remote_tmp_dir = '/tmp'
-        chrome_zip = chrome_url.split('/')[-1]
-        driver_zip = driver_url.split('/')[-1]
-
-        send_ssh_command(
-            args.sender, args.username,
-            (f"curl -L {chrome_url} -o {remote_tmp_dir}/{chrome_zip} && "
-             f"curl -L {driver_url} -o {remote_tmp_dir}/{driver_zip} && "
-             f"unzip -o {remote_tmp_dir}/{chrome_zip} -d {remote_tmp_dir} && "
-             f"unzip -o {remote_tmp_dir}/{driver_zip} -d {remote_tmp_dir}"),
-            blocking=True)
-
-        remote_app_path = (
-            f"{remote_tmp_dir}/{chrome_zip.replace('.zip', '')}/Google "
-            "Chrome for Testing.app")
-        remote_chromedriver_path = (
-            f"{remote_tmp_dir}/{driver_zip.replace('.zip', '')}/chromedriver")
-
-        send_ssh_command(args.sender, args.username,
-                         f'chmod +x {remote_chromedriver_path}', blocking=True)
-        send_ssh_command(
-            args.sender, args.username,
-            (f'nohup {remote_chromedriver_path} --port={CHROMEDRIVER_PORT} '
-             f'--allowed-origins=\"*\" --verbose '
-             f'--log-path=/tmp/chromedriver_verbose.log '
-             '--enable-chrome-logs '
-             f'> /dev/null 2>&1 &'))
-
-    elif args.sender_os == 'win':
-        remote_tmp_dir = WIN_REMOTE_TMP_DIR
-        send_ssh_command(
-            args.sender, args.username,
-            f'if not exist {remote_tmp_dir} mkdir {remote_tmp_dir}',
-            blocking=True)
-
-        chrome_zip_path = f"{remote_tmp_dir}\\{chrome_url.split('/')[-1]}"
-        driver_zip_path = f"{remote_tmp_dir}\\{driver_url.split('/')[-1]}"
-
-        # Download and Unzip files
-        send_ssh_command(
-            args.sender, args.username,
-            (f"powershell -Command \"Start-BitsTransfer -Source '{chrome_url}' "
-             f"-Destination '{chrome_zip_path}'; "
-             f"Start-BitsTransfer -Source '{driver_url}' "
-             f"-Destination '{driver_zip_path}'; "
-             f"Expand-Archive -Path '{chrome_zip_path}' "
-             f"-DestinationPath '{remote_tmp_dir}' -Force; "
-             f"Expand-Archive -Path '{driver_zip_path}' "
-             f"-DestinationPath '{remote_tmp_dir}' -Force\""),
-            blocking=True)
-
-        remote_app_path = f'{remote_tmp_dir}\\chrome-win64\\chrome.exe'
-
-        # Create and run the batch script
-        batch_script_content = (
-            f'set PATH=%PATH%;{remote_tmp_dir}\\chromedriver-win64\n'
-            f'cd /d "{remote_tmp_dir}\\chromedriver-win64"\n'
-            f'"{remote_tmp_dir}\\chromedriver-win64\\chromedriver.exe" '
-            f'--port={CHROMEDRIVER_PORT} '
-            '--disable-ipv6 --allowed-origins=* --allowed-ips= --verbose '
-            f'--log-path="{remote_tmp_dir}\\chromedriver-win64\\'
-            'chromedriver_verbose.log" '
-            '--enable-chrome-logs > '
-            f'"{remote_tmp_dir}\\chromedriver-win64\\chromedriver_console.log" '
-            '2>&1\n'
-        )
-
-        batch_script_path = f'{remote_tmp_dir}\\start_chromedriver.bat'
-        send_ssh_command(
-            args.sender, args.username,
-            (f"powershell -Command \"'{batch_script_content}' | "
-             f"Out-File -FilePath '{batch_script_path}' "
-             '-Encoding ascii"'),
-            blocking=True)
-
-        # Schedule and run task
-        send_ssh_command(args.sender, args.username,
-                         'schtasks /delete /tn StartChromeDriverTask /f',
-                         blocking=True)
-        send_ssh_command(
-            args.sender, args.username,
-            (f'schtasks /create /tn StartChromeDriverTask /tr '
-             f'"{batch_script_path}" /sc ONCE /st 23:59 /f'),
-            blocking=True)
-        send_ssh_command(args.sender, args.username,
-                         'schtasks /run /tn StartChromeDriverTask',
-                         blocking=True)
-    else:
-        raise NotImplementedError(
-            f"Unsupported sender_os for install: {args.sender_os}")
-
-    logging.info("Finished chromedriver setup attempt.")
-    return remote_app_path
-
-
-def wait_for_chromedriver(args):
-    """Waits for the new chromedriver to be ready by checking its status URL."""
-    logging.info("Starting Chromedriver status check...")
-    for i in range(10):
+    logging.info("Attempting connection to %s.", REMOTE_URL)
+    last_error = None
+    for _ in range(_CONNECT_ATTEMPTS):
         try:
-            result = send_ssh_command(args.sender,
-                                      args.username,
-                                      SENDER_STATUS_CMD[args.sender_os],
-                                      blocking=True)
-            stdout = result.stdout.strip()
-            if result.returncode == 0 and stdout == '200':
-                logging.info("Chromedriver is ready.")
-                return
-            logging.warning("Attempt %d failed. Chromedriver not "
-                            "ready. "
-                            "Return code: %d, stdout: '%s', stderr: '%s'",
-                            i + 1, result.returncode, stdout,
-                            result.stderr.strip())
-        except subprocess.TimeoutExpired:
-            logging.warning("Status check timed out. Retrying...")
-        except Exception as e:  # pylint: disable=broad-exception-caught
-            logging.warning("A script-level error occurred: %s. Retrying...", e)
-        time.sleep(2)
+            driver = webdriver.Remote(
+                command_executor=REMOTE_URL, options=chrome_options
+            )
+        except WEBDRIVER_ERRORS as e:
+            last_error = e
+            logging.info("Tunnel not yet up. Sleeping ... Error: %s", e)
+            time.sleep(2)
+            continue
+        logging.info("Successfully connected!")
+        return driver
+    raise RuntimeError(
+        "Could not connect to the remote chromedriver."
+    ) from last_error
 
-    raise RuntimeError("Chromedriver still not ready after multiple attempts.")
 
-def start_ssh_tunnel(args):
-    # pylint: disable=consider-using-with
-    """Starts the SSH tunnel process."""
-    host_tunnel_cmd = [
-        'ssh',
-        '-i',
-        '~/.ssh/id_ed25519',
-        # Send a keep-alive message every 60 seconds to prevent the tunnel from
-        # closing due to inactivity.
-        '-o',
-        'ServerAliveInterval=60',
-        '-L',
-        f'{CHROMEDRIVER_PORT}:{LOCAL_HOST_IP}:{CHROMEDRIVER_PORT}',
-        '-R',
-        f'{SERVER_PORT}:{LOCAL_HOST_IP}:{SERVER_PORT}',
-        f'{args.username}@{args.sender}',
-        '-N'
-    ]
-    tunnel_proc = subprocess.Popen(host_tunnel_cmd)
-    logging.info("Started tunnel.")
-    return tunnel_proc
+def _sender_for_cleanup(args):
+    """Returns the Sender for `args`, or None if there is none to clean up."""
+    try:
+        return make_sender(args)
+    except NotImplementedError as e:
+        logging.warning('Skipping remote cleanup: %s', e)
+        return None
+
+
+def dump_remote_logs(args, chrome_version=None, codec_name=None):
+    """Logs the sender's chromedriver console output.
+
+    `chrome_version` and `codec_name` are unused and kept for existing callers;
+    every console log in the sender's temp directory is dumped.
+    """
+    del chrome_version, codec_name
+    make_sender(args).dump_console_logs()
+
 
 def teardown_recording_process(rec_proc):
     """
@@ -395,46 +219,76 @@ def teardown_recording_process(rec_proc):
             rec_proc.communicate(timeout=20)
             logging.info("Recording finished.")
         except subprocess.TimeoutExpired as e:
-            logging.warning("WARNING: Recording process timed out after 20 "
-                            "seconds. Terminating it now.")
+            logging.warning(
+                "WARNING: Recording process timed out after 20 "
+                "seconds. Terminating it now."
+            )
             rec_proc.terminate()
             rec_proc.wait()
-            raise RuntimeError("Recording process timed out and was "
-                               "forcefully terminated.") from e
+            raise RuntimeError(
+                "Recording process timed out and was forcefully terminated."
+            ) from e
+
 
 def teardown_test_environment(driver, tunnel_proc, args):
     """
     Tears down the test environment, ensuring the driver and tunnel are safely
     terminated.
 
-    This function safely terminates the the Selenium WebDriver, and the SSH
-    tunnel. It handles timeouts gracefully and ensures resources are released
-    properly.
+    This function safely terminates the Selenium WebDriver, and the SSH
+    tunnel, then removes downloaded zips from the sender. The sender cleanup
+    never raises.
 
     Args:
         driver (webdriver.Remote): The Selenium WebDriver instance.
-        tunnel_proc (subprocess.Popen): The SSH tunnel process.
+        tunnel_proc: The SSH tunnel process, or the Crossbench platform on
+            ChromeOS.
         args: The parsed command-line arguments.
     """
     if driver:
-        driver.quit()
-        logging.info("Terminated chromedriver.")
+        try:
+            driver.quit()
+            logging.info("Terminated chromedriver.")
+        except WEBDRIVER_ERRORS as e:
+            logging.warning("Failed to quit the WebDriver session: %s", e)
 
-    if tunnel_proc and tunnel_proc.poll() is None:
-        tunnel_proc.terminate()
-        logging.info("Terminated tunnel.")
+    if tunnel_proc:
+        if hasattr(tunnel_proc, 'poll'):
+            if tunnel_proc.poll() is None:
+                tunnel_proc.terminate()
+                logging.info("Terminated tunnel.")
+        elif hasattr(tunnel_proc, 'ports'):
+            # Handle Crossbench platform objects.
+            try:
+                tunnel_proc.ports.stop_reverse_forward(SERVER_PORT)
+                logging.info("Stopped Crossbench port forwarding.")
+            # Crossbench does not document what this raises, and teardown
+            # must not raise.
+            except Exception as e:
+                logging.warning("Failed to stop Crossbench forwarding: %s", e)
 
-    cleanup_command = {
-        'mac': (
-            "rm -rf /tmp/chrome-mac-arm64 /tmp/chromedriver-mac-arm64 "
-            "/tmp/*.zip"
-        ),
-        'win': (
-            f'powershell -Command "Remove-Item -Path {WIN_REMOTE_TMP_DIR} '
-            '-Recurse -Force -ErrorAction SilentlyContinue"'
-        ),
-    }
+    sender = _sender_for_cleanup(args)
+    if sender:
+        sender.cleanup_downloads()
 
-    send_ssh_command(args.sender, args.username,
-                     cleanup_command[args.sender_os])
-    logging.info("Cleaned up tmp files on remote machine.")
+
+def cleanup_binaries(args, chrome_version=None):
+    """Removes Chrome/chromedriver from the sender. Never raises."""
+    del chrome_version
+    sender = _sender_for_cleanup(args)
+    if sender:
+        sender.cleanup_binaries()
+
+
+def start_glances_monitoring(args, csv_remote_path):
+    """Starts glances (or ChromeOS power logging) on the sender."""
+    return make_sender(args).start_monitoring(csv_remote_path)
+
+
+def stop_glances_monitoring(
+    args, glances_proc, csv_remote_path, csv_local_path
+):
+    """Stops monitoring, copies its output here, and cleans up the sender."""
+    make_sender(args).stop_monitoring(
+        glances_proc, csv_remote_path, csv_local_path
+    )

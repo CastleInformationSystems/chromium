@@ -246,9 +246,7 @@ class PLATFORM_EXPORT RuntimeCallStats {
   V(ProcessStyleSheet)    \
   V(UpdateStyle)
 
-#define LAYOUT_COUNTERS(V) \
-  V(UpdateLayout)          \
-  V(UpdateLayerPositionsAfterLayout)
+#define LAYOUT_COUNTERS(V) V(UpdateLayout)
 
 #define CALLBACK_COUNTERS(V)                       \
   BINDINGS_METHOD(V, ElementGetBoundingClientRect) \
@@ -366,9 +364,9 @@ class PLATFORM_EXPORT RuntimeCallTimerScope {
     call_stats_->Enter(&timer_, counter);
   }
 #if BUILDFLAG(RCS_COUNT_EVERYTHING)
-  RuntimeCallTimerScope(RuntimeCallStats* stats, const char* counterName)
+  RuntimeCallTimerScope(RuntimeCallStats* stats, const char* counter_name)
       : call_stats_(stats), timer_(stats->clock()) {
-    call_stats_->Enter(&timer_, counterName);
+    call_stats_->Enter(&timer_, counter_name);
   }
 #endif
   ~RuntimeCallTimerScope() { call_stats_->Leave(&timer_); }

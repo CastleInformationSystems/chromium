@@ -10,140 +10,57 @@
 
 #include "base/containers/to_vector.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/no_destructor.h"
 #include "base/notimplemented.h"
-#include "chrome/browser/actor/actor_keyed_service.h"
-#include "chrome/browser/actor/ui/actor_ui_state_manager_interface.h"
-#include "chrome/browser/glic/fre/glic_fre_controller.h"
+#include "base/trace_event/trace_event.h"
+#include "chrome/browser/glic/glic_pref_names.h"
 #include "chrome/browser/glic/glic_profile_manager.h"
-#include "chrome/browser/glic/host/context/glic_screenshot_capturer.h"
+#include "chrome/browser/glic/host/context/glic_pin_candidate_provider.h"
 #include "chrome/browser/glic/host/context/glic_sharing_manager_provider.h"
 #include "chrome/browser/glic/host/glic.mojom.h"
 #include "chrome/browser/glic/host/glic_page_handler.h"
-#include "chrome/browser/glic/host/glic_skills_manager_impl.h"
+#include "chrome/browser/glic/host/glic_skills_manager.h"
+#include "chrome/browser/glic/host/glic_ui.h"
+#include "chrome/browser/glic/host/glic_web_client_access.h"
+#include "chrome/browser/glic/host/glic_web_client_handler.h"
+#include "chrome/browser/glic/host/glic_web_client_manager.h"
+#include "chrome/browser/glic/host/glic_web_contents_manager.h"
 #include "chrome/browser/glic/host/glic_web_contents_warming_pool.h"
-#include "chrome/browser/glic/host/host.h"
-#include "chrome/browser/glic/host/host_metrics.h"
-#include "chrome/browser/glic/host/webui_contents_container.h"
+#include "chrome/browser/glic/public/features.h"
+#include "chrome/browser/glic/public/glic_enabling.h"
 #include "chrome/browser/glic/public/glic_instance_metrics_backwards_compatibility.h"
 #include "chrome/browser/glic/public/glic_keyed_service.h"
 #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
-#include "chrome/browser/glic/widget/glic_window_controller.h"
+#include "chrome/browser/glic/public/glic_provider_spec.h"
+#include "chrome/browser/glic/public/service/glic_instance_coordinator.h"
+#include "chrome/browser/glic/service/glic_instance_coordinator_impl.h"
 #include "chrome/common/actor_webui.mojom.h"
 #include "chrome/common/chrome_features.h"
-#include "components/autofill/core/browser/integrators/actor/actor_form_filling_types.h"
+#include "components/guest_view/browser/guest_view_base.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/web_contents.h"
+#include "extensions/buildflags/buildflags.h"
 #include "mojo/public/cpp/base/proto_wrapper.h"
-#include "third_party/blink/public/common/web_preferences/web_preferences.h"
 
-#if !BUILDFLAG(IS_ANDROID)  // NEEDS_ANDROID_IMPL
-#include "components/guest_view/browser/guest_view_base.h"
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 #include "extensions/browser/guest_view/web_view/web_view_guest.h"
+#else
+#include "components/guest_view/browser/slim_web_view/slim_web_view_guest.h"  // nogncheck
 #endif
 
 namespace glic {
-BASE_FEATURE(kGlicReloadUsesFreshWebContents, base::FEATURE_ENABLED_BY_DEFAULT);
 
-class EmptyInstanceDelegate : public Host::InstanceDelegate {
- public:
-  EmptyInstanceDelegate() = default;
-  ~EmptyInstanceDelegate() override = default;
+void Host::EmbedderDelegate::Resize(const gfx::Size& size,
+                                    base::TimeDelta duration,
+                                    base::OnceClosure callback) {
+  std::move(callback).Run();
+}
 
-  tabs::TabInterface* CreateTab(
-      const ::GURL& url,
-      bool open_in_background,
-      const std::optional<int32_t>& window_id,
-      glic::mojom::WebClientHandler::CreateTabCallback callback) override {
-    std::move(callback).Run(nullptr);
-    return nullptr;
-  }
-  void CreateTask(
-      base::WeakPtr<actor::ActorTaskDelegate> delegate,
-      actor::webui::mojom::TaskOptionsPtr options,
-      mojom::WebClientHandler::CreateTaskCallback callback) override {
-    std::move(callback).Run(
-        base::unexpected(mojom::CreateTaskErrorReason::kUnknown));
-  }
-  void PerformActions(
-      const std::vector<uint8_t>& actions_proto,
-      mojom::WebClientHandler::PerformActionsCallback callback) override {
-    std::move(callback).Run(
-        base::unexpected(mojom::PerformActionsErrorReason::kUnknown));
-  }
-  void CancelActions(
-      actor::TaskId task_id,
-      mojom::WebClientHandler::CancelActionsCallback callback) override {
-    std::move(callback).Run(mojom::CancelActionsResult::kFailed);
-  }
-  void StopActorTask(actor::TaskId task_id,
-                     mojom::ActorTaskStopReason stop_reason) override {}
-  void PauseActorTask(actor::TaskId task_id,
-                      mojom::ActorTaskPauseReason pause_reason,
-                      tabs::TabInterface::Handle tab_handle) override {}
-  void ResumeActorTask(actor::TaskId task_id,
-                       const mojom::GetTabContextOptions& context_options,
-                       glic::mojom::WebClientHandler::ResumeActorTaskCallback
-                           callback) override {
-    std::move(callback).Run(mojom::GetContextResultWithActionResultCode::New());
-  }
-  void InterruptActorTask(actor::TaskId task_id) override {}
-  void UninterruptActorTask(actor::TaskId task_id) override {}
-  void CreateActorTab(
-      actor::TaskId task_id,
-      bool open_in_background,
-      const std::optional<int32_t>& initiator_tab_id,
-      const std::optional<int32_t>& initiator_window_id,
-      glic::mojom::WebClientHandler::CreateActorTabCallback callback) override {
-    std::move(callback).Run(nullptr);
-  }
-  void FetchZeroStateSuggestions(
-      bool is_first_run,
-      std::optional<std::vector<std::string>> supported_tools,
-      glic::mojom::WebClientHandler::
-          GetZeroStateSuggestionsForFocusedTabCallback callback) override {
-    std::move(callback).Run(nullptr);
-  }
-  void GetZeroStateSuggestionsAndSubscribe(
-      bool has_active_subscription,
-      const mojom::ZeroStateSuggestionsOptions& options,
-      mojom::WebClientHandler::GetZeroStateSuggestionsAndSubscribeCallback
-          callback) override {
-    std::move(callback).Run(nullptr);
-  }
-  void RegisterConversation(
-      glic::mojom::ConversationInfoPtr info,
-      mojom::WebClientHandler::RegisterConversationCallback callback) override {
-    std::move(callback).Run(mojom::RegisterConversationErrorReason::kUnknown);
-  }
-  void OnWebClientCleared() override {}
-  void PrepareForOpen() override {}
-  void OnInteractionModeChange(mojom::WebClientMode new_mode) override {}
-  GlicInstanceMetrics* instance_metrics() override { return nullptr; }
-  GlicInstanceMetricsBackwardsCompatibility&
-  instance_metrics_backwards_compatibility() override {
-    return metrics_backwards_compatibility_stub_;
-  }
-  bool IsActive() override { return true; }
+void Host::EmbedderDelegate::SetDragResizeEnabled(bool enabled) {}
 
- private:
-  class MetricsBackwardsCompatibilityStub
-      : public GlicInstanceMetricsBackwardsCompatibility {
-   public:
-    void OnUserInputSubmitted(mojom::WebClientMode mode) override {}
-    void DidRequestContextFromTab(tabs::TabInterface& tab) override {}
-    void OnResponseStarted() override {}
-    void OnResponseStopped(mojom::ResponseStopCause cause) override {}
-    void OnTurnCompleted(mojom::WebClientModel model,
-                         base::TimeDelta duration) override {}
-    void OnReaction(mojom::MetricUserInputReactionType reaction_type) override {
-    }
-    void OnGlicScrollAttempt() override {}
-    void OnGlicScrollComplete(bool success) override {}
-  };
-  MetricsBackwardsCompatibilityStub metrics_backwards_compatibility_stub_;
-};
+void Host::EmbedderDelegate::SetMinimumWidgetSize(const gfx::Size& size) {}
 
 bool EmptyEmbedderDelegate::IsShowing() const {
   return true;
@@ -160,78 +77,100 @@ void EmptyEmbedderDelegate::SwitchConversation(
     mojom::WebClientHandler::SwitchConversationCallback callback) {
   std::move(callback).Run(std::nullopt);
 }
-
-void EmptyEmbedderDelegate::CaptureScreenshot(
-    glic::mojom::WebClientHandler::CaptureScreenshotCallback callback) {
-  std::move(callback).Run(nullptr);
+void Host::Metrics::OnContentsCreated() {
+  contents_creation_time_ = base::TimeTicks::Now();
 }
 
-Host::PageHandlerInfo::PageHandlerInfo() = default;
-Host::PageHandlerInfo::~PageHandlerInfo() = default;
-Host::PageHandlerInfo::PageHandlerInfo(PageHandlerInfo&&) = default;
-Host::PageHandlerInfo& Host::PageHandlerInfo::operator=(PageHandlerInfo&&) =
-    default;
+void Host::Metrics::OnContentsDestroyed() {
+  if (!contents_creation_time_.is_null()) {
+    base::TimeDelta lifetime = base::TimeTicks::Now() - contents_creation_time_;
+    base::UmaHistogramCustomTimes("Glic.Host.AwakeDuration", lifetime,
+                                  base::Milliseconds(1), base::Days(7), 50);
+    contents_creation_time_ = base::TimeTicks();
+  }
+}
 
 Host::Host(Profile* profile,
            GlicSharingManagerProvider* sharing_manager_provider,
            GlicInstance* glic_instance,
            InstanceDelegate* instance_delegate)
     : profile_(profile),
+      pending_provider_change_(GlicEnabling::GetPendingProviderChange(profile)),
       instance_delegate_(instance_delegate),
       glic_instance_(glic_instance),
-      sharing_manager_provider_(sharing_manager_provider),
-      metrics_(this) {}
+      sharing_manager_provider_(sharing_manager_provider) {
+  VLOG(1) << "Glic [Host] Constructor";
+}
 
 Host::~Host() {
-  // Destroying the web contents results in calls back to the host, so do that
-  // first.
-  Shutdown();
+  VLOG(1) << "Glic [Host] Destructor";
+  HibernateImpl(/*is_destroying=*/true);
 }
 
 void Host::SetDelegate(EmbedderDelegate* new_delegate) {
   CHECK(new_delegate);
   delegate_ = new_delegate;
+  delegate_->SetDragResizeEnabled(drag_resize_enabled_);
 }
 
-void Host::Shutdown() {
-  metrics_.Shutdown();
+void Host::HibernateImpl(bool is_destroying) {
+  TRACE_EVENT("glic", "Host::Hibernate");
+  VLOG(1) << "Glic [Host] Hibernate";
 
-  handler_info_.reset();
+  if (is_destroying) {
+    weak_ptr_factory_.InvalidateWeakPtrsAndDoom();
+  }
+  client_state_ = {};
+  page_handler_ = nullptr;
+  login_page_committed_ = false;
+  contents_changed_subscription_ = {};
+  native_loading_changed_subscription_ = {};
+  // The web client is about to go away, so any previous verdict about it is
+  // stale. Clear it before `contents_` is destroyed, since tearing the client
+  // down recomputes the load state, and that recompute must not see the old
+  // failure. This also keeps `Reload()` (Hibernate() then Awaken()) from
+  // carrying a failure from the old load into the new one.
+  client_load_failed_ = false;
+  client_load_error_reason_.reset();
+  if (contents_) {
+    metrics_.OnContentsDestroyed();
+  }
   contents_.reset();
+  web_contents_visibility_ = content::Visibility::HIDDEN;
+  if (!is_destroying) {
+    // Covers hibernating with no web client to tear down.
+    UpdateClientLoadState();
+    UpdateNativeLoadingState();
+  } else {
+    is_showing_native_loading_ = false;
+  }
+}
+
+void Host::Hibernate() {
+  HibernateImpl(/*is_destroying=*/false);
+}
+
+bool Host::IsAwake() const {
+  return contents_ != nullptr;
 }
 
 bool Host::IsWebContentPresentAndMatches(
     content::RenderFrameHost* render_frame_host) {
-  auto* contents = webui_contents();
-  if (contents && contents->GetPrimaryMainFrame() == render_frame_host) {
-    return true;
+  if (!render_frame_host) {
+    return false;
   }
-  auto* handler = page_handler();
-  if (handler) {
-    if (handler->GetGuestMainFrame() == render_frame_host) {
-      return true;
-    }
+  content::WebContents* rfh_contents =
+      content::WebContents::FromRenderFrameHost(render_frame_host);
+  if (!rfh_contents) {
+    return false;
   }
-  return false;
+  return rfh_contents == webui_contents() ||
+         rfh_contents == web_client_contents();
 }
 
 void Host::NotifyActorTaskListRowClicked(int32_t task_id) {
   if (auto* client = GetPrimaryWebClient()) {
     client->NotifyActorTaskListRowClicked(task_id);
-  }
-}
-
-void Host::NotifySkillToInvokeChanged(mojom::SkillPtr skill) {
-  if (auto* client = GetPrimaryWebClient()) {
-    client->NotifySkillToInvokeChanged(std::move(skill));
-  }
-}
-
-void Host::NotifyContextualSkillsChanged(
-    std::vector<mojom::SkillPreviewPtr> contextual_skill_previews) {
-  if (auto* client = GetPrimaryWebClient()) {
-    client->NotifyContextualSkillPreviewsChanged(
-        std::move(contextual_skill_previews));
   }
 }
 
@@ -260,48 +199,41 @@ void Host::Close() {
 }
 
 void Host::Reload() {
-  auto* contents = webui_contents();
-  if (!contents) {
+  if (!contents_) {
     return;
   }
 
-  if (GlicEnabling::IsMultiInstanceEnabled() &&
-      base::FeatureList::IsEnabled(kGlicReloadUsesFreshWebContents)) {
-    if (handler_info_ && handler_info_->web_client) {
-      UnsetWebClient(handler_info_->web_client);
-    }
-    Shutdown();
-    CreateContents(/*initially_hidden=*/false);
-    delegate_->OnReload();
-  } else {
-    contents->GetController().Reload(content::ReloadType::BYPASSING_CACHE,
-                                     /*check_for_repost=*/false);
-  }
+  UnsetWebClient();
+  Hibernate();
+  Awaken();
 }
 
-void Host::OnWebContentsNavigated() {
-  if (delegate_) {
-    delegate_->OnReload();
-  }
-}
-
-void Host::CreateContents(bool initially_hidden) {
+void Host::Awaken() {
   if (contents_) {
     return;
   }
+  TRACE_EVENT("glic", "Host::CreateContents");
+  VLOG(1) << "Glic [Host] CreateContents";
 
-  glic_service().fre_controller().RecordFrameworkStartTime();
-  if (base::FeatureList::IsEnabled(features::kGlicWebContentsWarming)) {
-    contents_ = glic_service().web_contents_warming_pool().TakeContainer();
-  } else {
-    contents_ =
-        std::make_unique<WebUIContentsContainer>(profile_, initially_hidden);
-  }
+  login_page_committed_ = false;
+  contents_ = instance_delegate_->CreateWebContentsManager();
+  metrics_.OnContentsCreated();
+  contents_changed_subscription_ =
+      contents_->RegisterWebContentsChangedCallback(base::BindRepeating(
+          &Host::OnActiveWebContentsChanged, base::Unretained(this)));
+  native_loading_changed_subscription_ =
+      contents_->RegisterNativeLoadingChangedCallback(base::BindRepeating(
+          &Host::OnNativeLoadingChanged, base::Unretained(this)));
   contents_->AttachToHost(this);
-  glic::GlicProfileManager::GetInstance()->OnLoadingClientForService(
-      &glic_service());
+  UpdateVisibility();
+  UpdateNativeLoadingState();
+  observers_.Notify(&Observer::ContentsCreated);
+}
 
-  metrics_.StartRecording();
+void Host::OnActiveWebContentsChanged(content::WebContents* new_contents) {
+  for (auto& observer : observers_) {
+    observer.ActiveWebContentsChanged(new_contents);
+  }
 }
 
 Host::PanelWillOpenOptions::PanelWillOpenOptions() = default;
@@ -311,34 +243,41 @@ Host::PanelWillOpenOptions::PanelWillOpenOptions(PanelWillOpenOptions&&) =
 Host::PanelWillOpenOptions& Host::PanelWillOpenOptions::operator=(
     PanelWillOpenOptions&&) = default;
 
+void Host::SetDebouncedVisibility(bool is_visible) {
+  debounced_visibility_ = is_visible;
+  UpdateVisibility();
+}
+
 void Host::PanelWillOpen(mojom::InvocationSource invocation_source,
                          PanelWillOpenOptions options) {
+  VLOG(1) << "Glic [Host] PanelWillOpen";
   CHECK(delegate_);
+  panel_open_ = true;
+  client_state_.open_complete = false;
   invocation_source_ = invocation_source;
-  if (handler_info_ && handler_info_->web_client) {
-    handler_info_->web_client->PanelWillOpen(
+  if (auto* client = GetPrimaryWebClient()) {
+    client->PanelWillOpen(
         glic_instance_
             ? mojom::PanelOpeningData::New(
-                  glic_instance_->GetPanelState().Clone(), invocation_source,
+                  glic_instance_->GetPanelState()->Clone(), invocation_source,
                   std::move(options.prompt_suggestion), options.auto_send,
                   /*skill_to_invoke=*/nullptr,
                   std::move(options.recently_active_conversations),
-                  std::move(options.conversation_info))
+                  std::move(options.conversation_info), options.fre_override)
             : mojom::PanelOpeningData::New(),
-        base::BindOnce(
-            &Host::PanelWillOpenComplete,
-            // Unretained is safe because web client is owned by `contents_`.
-            base::Unretained(this), handler_info_->web_client.get()));
+        base::BindOnce(&Host::PanelWillOpenComplete, GetWeakPtr(), client));
   } else {
     pending_panel_open_options_ = std::move(options);
   }
 }
 
 void Host::PanelWasClosed() {
-  invocation_source_ = std::nullopt;
-  if (handler_info_ && handler_info_->web_client) {
-    handler_info_->web_client->PanelWasClosed(base::DoNothing());
-    handler_info_->open_complete = false;
+  VLOG(1) << "Glic [Host] PanelWasClosed";
+  panel_open_ = false;
+  client_state_.open_complete = false;
+  pending_additional_contexts_.clear();
+  if (auto* client = GetPrimaryWebClient()) {
+    client->PanelWasClosed(base::DoNothing());
   }
 }
 
@@ -356,13 +295,6 @@ void Host::SwitchConversation(
   delegate_->SwitchConversation(std::move(info), std::move(callback));
 }
 
-void Host::RegisterConversation(
-    glic::mojom::ConversationInfoPtr info,
-    mojom::WebClientHandler::RegisterConversationCallback callback) {
-  instance_delegate().RegisterConversation(std::move(info),
-                                           std::move(callback));
-}
-
 void Host::AddObserver(Observer* observer) {
   observers_.AddObserver(observer);
 }
@@ -371,44 +303,47 @@ void Host::RemoveObserver(Observer* observer) {
   observers_.RemoveObserver(observer);
 }
 
-void Host::AddPanelStateObserver(PanelStateObserver* observer) {
-  if (glic_instance_) {
-    glic_instance_->AddStateObserver(observer);
-  }
-}
-
-void Host::RemovePanelStateObserver(PanelStateObserver* observer) {
-  if (glic_instance_) {
-    glic_instance_->RemoveStateObserver(observer);
-  }
-}
-
 void Host::WebUIPageHandlerAdded(GlicPageHandler* page_handler) {
   CHECK(!contents_ ||
-        contents_->web_contents() == page_handler->webui_contents());
-  if (handler_info_) {
+        contents_->active_web_contents() == page_handler->webui_contents());
+  if (page_handler_) {
     // The glic window supports right-click->Reload. When this happens, there
     // is momentarily two page handlers for the same web contents. Since this
     // can affect real users, it needs to be handled specially here.
-    WebUiStateChanged(handler_info_->page_handler,
-                      mojom::WebUiState::kUninitialized);
-    if (handler_info_->web_client) {
-      UnsetWebClient(handler_info_->web_client);
+    WebUiStateChanged(page_handler_, mojom::WebUiState::kUninitialized);
+    ClearClientLoadFailed();
+    // TODO(harringtond): Web client liveness needs detangled from the page
+    // handler. This is currently needed because, on reload, the web client
+    // isn't cleared soon enough otherwise.
+    if (GetPrimaryWebClient()) {
+      UnsetWebClient();
     }
   }
-  handler_info_ = PageHandlerInfo();
-  handler_info_->page_handler = page_handler;
+  page_handler_ = page_handler;
+  login_page_committed_ = false;
+  UpdateNativeLoadingState();
 }
 
 void Host::WebUIPageHandlerRemoved(GlicPageHandler* page_handler) {
-  if (!handler_info_ || handler_info_->page_handler != page_handler) {
+  if (page_handler_ != page_handler) {
     return;
   }
-  handler_info_ = std::nullopt;
+  page_handler_ = nullptr;
+  login_page_committed_ = false;
   WebUiStateChanged(page_handler, mojom::WebUiState::kUninitialized);
+  ClearClientLoadFailed();
+  // TODO(harringtond): Web client liveness needs detangled from the page
+  // handler. This is currently needed because, on reload, the web client
+  // isn't cleared soon enough otherwise.
+  if (GetPrimaryWebClient()) {
+    UnsetWebClient();
+  }
+  UpdateNativeLoadingState();
 }
 
 void Host::LoginPageCommitted(GlicPageHandler* page_handler) {
+  login_page_committed_ = true;
+  UpdateNativeLoadingState();
   observers_.Notify(&Observer::LoginPageCommitted);
 }
 
@@ -416,106 +351,100 @@ GlicKeyedService& Host::glic_service() {
   return *GlicKeyedService::Get(profile_);
 }
 
-GlicSharingManager& Host::sharing_manager() {
-  return sharing_manager_provider_
-             ? sharing_manager_provider_->sharing_manager()
-             : glic_service().sharing_manager();
+GlicSharingManagerInternal& Host::GetSharingManagerInternal() {
+  return sharing_manager_provider_->GetSharingManagerInternal();
 }
 
-GlicSkillsManager& Host::skills_manager() {
-  if (!skills_manager_) {
-    skills_manager_ = std::make_unique<GlicSkillsManagerImpl>(this);
-  }
-  return *skills_manager_;
+GlicPinCandidateProvider& Host::pin_candidate_provider() {
+  return sharing_manager_provider_->pin_candidate_provider();
 }
 
 Host::InstanceDelegate& Host::instance_delegate() {
-#if !BUILDFLAG(IS_ANDROID)
-  return instance_delegate_ ? *instance_delegate_ : glic_service();
-#else
-  // Multi-instance always uses instance_delegate_.
+  CHECK(instance_delegate_);
   return *instance_delegate_;
-#endif
 }
 
 GlicPageHandler* Host::page_handler() const {
-  return handler_info_ ? handler_info_->page_handler : nullptr;
-}
-
-Host::PageHandlerInfo* Host::FindInfo(GlicPageHandler* handler) {
-  if (handler_info_) {
-    if (handler_info_->page_handler == handler) {
-      return &*handler_info_;
-    }
-  }
-  return nullptr;
-}
-
-Host::PageHandlerInfo* Host::FindInfoForClient(GlicWebClientAccess* client) {
-  if (handler_info_) {
-    if (handler_info_->web_client == client) {
-      return &handler_info_.value();
-    }
-  }
-  return nullptr;
-}
-
-Host::PageHandlerInfo* Host::FindInfoForWebUiContents(
-    content::WebContents* web_contents) {
-  if (handler_info_) {
-    if (handler_info_->page_handler->webui_contents() == web_contents) {
-      return &handler_info_.value();
-    }
-  }
-  return nullptr;
+  return page_handler_;
 }
 
 GlicPageHandler* Host::FindPageHandlerForWebUiContents(
     const content::WebContents* webui_contents) {
-  if (handler_info_) {
-    if (handler_info_->page_handler->webui_contents() == webui_contents) {
-      return handler_info_->page_handler;
-    }
+  if (page_handler_ && page_handler_->webui_contents() == webui_contents) {
+    return page_handler_;
   }
   return nullptr;
 }
 
 void Host::NotifyWindowIntentToShow() {
-  if (handler_info_) {
-    handler_info_->page_handler->NotifyWindowIntentToShow();
+  if (glic_service().IsNoWebviewEnabled()) {
+    if (contents_ && contents_->ShouldReloadOnShow()) {
+      Reload();
+      return;
+    }
+  }
+  if (page_handler_) {
+    page_handler_->NotifyWindowIntentToShow();
   }
 }
 
-void Host::Zoom(mojom::ZoomAction zoom_action) {
-  if (GlicPageHandler* handler = page_handler()) {
-    handler->Zoom(zoom_action);
-  }
-}
-
-void Host::UnsetWebClient(GlicWebClientAccess* web_client) {
-  if (!handler_info_ || handler_info_->web_client != web_client) {
+void Host::WaitForLoad(base::OnceCallback<void(bool failed)> callback) {
+  if (!contents_) {
+    std::move(callback).Run(/*failed=*/true);
     return;
   }
-
-  // Revert any observed state from the web client.
-  if (handler_info_->context_access_indicator_enabled) {
-    observers_.Notify(&Observer::ContextAccessIndicatorChanged, false);
-  }
-  handler_info_->web_client = nullptr;
-  instance_delegate().OnWebClientCleared();
+  contents_->WaitForLoad(std::move(callback));
 }
 
-void Host::SetWebClient(GlicWebClientAccess* web_client) {
-  CHECK(handler_info_);
-  CHECK(web_client);
-  handler_info_->web_client = web_client;
-  if (invocation_source_ && web_client) {
+void Host::Zoom(mojom::ZoomAction zoom_action, ZoomSource source) {
+  if (glic_service().IsNoWebviewEnabled()) {
+    if (contents_) {
+      contents_->Zoom(zoom_action, source);
+    }
+    return;
+  }
+  if (GlicPageHandler* handler = page_handler()) {
+    handler->Zoom(zoom_action, source);
+  }
+}
+
+GlicWebClientAccess* Host::GetPrimaryWebClient() const {
+  auto* manager = web_client_manager();
+  return manager ? manager->web_client_access() : nullptr;
+}
+
+void Host::UnsetWebClient() {
+  client_state_.open_complete = false;
+  if (auto* manager = web_client_manager()) {
+    manager->UnsetWebClient();
+  }
+}
+
+void Host::CreateWebClient(
+    mojo::PendingReceiver<glic::mojom::WebClientHandler> web_client_receiver) {
+  if (auto* manager = web_client_manager()) {
+    manager->CreateWebClient(std::move(web_client_receiver));
+  }
+}
+
+void Host::WebClientInitialized() {
+  if (auto* manager = web_client_manager()) {
+    manager->WebClientInitialized();
+  }
+  auto* client = GetPrimaryWebClient();
+  CHECK(client);
+
+  if (is_manually_resizing_) {
+    client->ManualResizeChanged(true);
+  }
+  if (invocation_source_) {
     std::optional<std::string> prompt_suggestion;
     std::optional<std::vector<mojom::ConversationInfoPtr>>
         recently_active_conversations;
     auto conversation_info = mojom::ConversationInfo::New();
 
     bool auto_send = false;
+    mojom::FreOverride fre_override = mojom::FreOverride::kUnspecified;
     if (pending_panel_open_options_) {
       prompt_suggestion =
           std::move(pending_panel_open_options_->prompt_suggestion);
@@ -524,165 +453,407 @@ void Host::SetWebClient(GlicWebClientAccess* web_client) {
       conversation_info =
           std::move(pending_panel_open_options_->conversation_info);
       auto_send = pending_panel_open_options_->auto_send;
+      fre_override = pending_panel_open_options_->fre_override;
       pending_panel_open_options_.reset();
     }
 
-    web_client->PanelWillOpen(
+    client->PanelWillOpen(
         mojom::PanelOpeningData::New(
-            glic_instance_ ? glic_instance_->GetPanelState().Clone()
+            glic_instance_ ? glic_instance_->GetPanelState()->Clone()
                            : mojom::PanelState::New(),
             *invocation_source_, std::move(prompt_suggestion), auto_send,
             /*skill_to_invoke=*/nullptr,
             std::move(recently_active_conversations),
-            std::move(conversation_info)),
-        base::BindOnce(
-            &Host::PanelWillOpenComplete,
-            // Unretained is safe because web client is owned by `contents_`.
-            base::Unretained(this),
-            // Unretained is safe because web_client is calling us.
-            base::Unretained(web_client)));
+            std::move(conversation_info), fre_override),
+        base::BindOnce(&Host::PanelWillOpenComplete, GetWeakPtr(), client));
+    if (!panel_open_) {
+      client->PanelWasClosed(base::DoNothing());
+    }
   }
-#if !BUILDFLAG(IS_ANDROID)  // NEEDS_ANDROID_IMPL
-  skills_manager().UpdateSkillPreviews(std::nullopt);
-#endif
+  instance_delegate().skills_manager().UpdateSkillPreviews(std::nullopt);
+
+  observers_.Notify(&Observer::WebClientConnected);
 }
 
-void Host::WebClientInitializeFailed(GlicWebClientAccess* web_client) {
-  if (handler_info_ && handler_info_->web_client == web_client) {
-    observers_.Notify(&Observer::WebClientInitializeFailed);
-  }
+void Host::WebClientInitializeFailed() {
+  SetClientLoadFailed(
+      client_load_error_reason_.value_or(ClientLoadErrorReason::kClientError));
+  observers_.Notify(&Observer::WebClientInitializeFailed);
 }
 
-void Host::SetContextAccessIndicator(GlicPageHandler* page_handler,
-                                     bool enabled) {
-  CHECK(handler_info_);
-  if (handler_info_->context_access_indicator_enabled == enabled) {
+void Host::SetContextAccessIndicator(bool enabled) {
+  if (client_state_.context_access_indicator_enabled == enabled) {
     return;
   }
-  handler_info_->context_access_indicator_enabled = enabled;
+  client_state_.context_access_indicator_enabled = enabled;
   observers_.Notify(&Observer::ContextAccessIndicatorChanged, enabled);
 }
 
 bool Host::IsContextAccessIndicatorEnabled() const {
-  return handler_info_ ? handler_info_->context_access_indicator_enabled
-                       : false;
+  return client_state_.context_access_indicator_enabled;
 }
 
-GlicWebClientAccess* Host::GetPrimaryWebClient() {
-  return handler_info_ ? handler_info_->web_client : nullptr;
+void Host::ManualResizeChanged(bool resizing) {
+  is_manually_resizing_ = resizing;
+  if (auto* client = GetPrimaryWebClient()) {
+    client->ManualResizeChanged(resizing);
+  }
 }
 
-bool Host::IsPrimaryClientOpen() {
-  return handler_info_ ? handler_info_->open_complete : false;
+bool Host::IsPrimaryClientOpen() const {
+  return panel_open_ && client_state_.open_complete &&
+         GetPrimaryWebClient() != nullptr;
+}
+
+InstanceId Host::GetInstanceId() const {
+  return glic_instance_ ? glic_instance_->id() : InstanceId::CreateNullId();
 }
 
 content::WebContents* Host::webui_contents() const {
+  return contents_ ? contents_->active_web_contents() : nullptr;
+}
+
+void Host::AttachModalDialogManagerDelegate(
+    ScopedModalDialogManagerDelegate& delegate) {
   if (contents_) {
-    return contents_->web_contents();
+    contents_->AttachModalDialogManagerDelegate(delegate);
   }
-  if (page_handler()) {
-    return page_handler()->webui_contents();
+}
+
+void Host::SetWebContentsVisibilityOverride(
+    std::optional<content::Visibility> visibility_override) {
+  visibility_override_ = visibility_override;
+  UpdateVisibility();
+}
+
+void Host::UpdateVisibility() {
+  content::Visibility visibility = GetExpectedVisibility();
+  if (web_contents_visibility_ == visibility) {
+    return;
   }
-  return nullptr;
+  web_contents_visibility_ = visibility;
+  UpdateNativeLoadingState();
+  if (contents_) {
+    contents_->SetVisibility(visibility);
+  }
+  if (content::WebContents* client_contents = web_client_contents()) {
+    client_contents->UpdateWebContentsVisibility(visibility);
+  }
+}
+
+content::Visibility Host::GetExpectedVisibility() const {
+  if (visibility_override_.has_value()) {
+    return visibility_override_.value();
+  }
+  if (!contents_) {
+    return content::Visibility::HIDDEN;
+  }
+  if (debounced_visibility_) {
+    return content::Visibility::VISIBLE;
+  }
+  return content::Visibility::HIDDEN;
 }
 
 content::WebContents* Host::web_client_contents() const {
-  return web_client_contents_.get();
+  auto* manager = web_client_manager();
+  return manager ? manager->web_client_contents() : nullptr;
+}
+
+void Host::OnGuestWebClientCleared(bool had_web_client) {
+  if (had_web_client) {
+    if (IsContextAccessIndicatorEnabled()) {
+      observers_.Notify(&Observer::ContextAccessIndicatorChanged, false);
+    }
+    instance_delegate().OnWebClientCleared();
+  }
+  client_state_ = {};
+  UpdateClientLoadState();
+  observers_.Notify(&Observer::WebClientDisconnected);
 }
 
 bool Host::IsGlicWebUiHost(content::RenderProcessHost* host) const {
-  if (handler_info_) {
-    if (handler_info_->page_handler->webui_contents()
-            ->GetPrimaryMainFrame()
-            ->GetProcess() == host) {
-      return true;
-    }
+  if (page_handler_ &&
+      page_handler_->webui_contents()->GetPrimaryMainFrame()->GetProcess() ==
+          host) {
+    return true;
   }
   return false;
 }
 
 content::RenderFrameHost* Host::GetGuestMainFrame() const {
-  if (page_handler()) {
-    return page_handler()->GetGuestMainFrame();
+  auto* manager = web_client_manager();
+  return manager ? manager->GetGuestMainFrame() : nullptr;
+}
+
+GlicWebClientManager* Host::web_client_manager() {
+  if (contents_) {
+    return &contents_->web_client_manager();
   }
   return nullptr;
 }
 
+const GlicWebClientManager* Host::web_client_manager() const {
+  if (contents_) {
+    return &contents_->web_client_manager();
+  }
+  return nullptr;
+}
+
+GlicWebClientManager* Host::GetWebClientManagerForTesting() {
+  return web_client_manager();
+}
+
+mojom::WebClientState Host::web_client_state() const {
+  auto* manager = web_client_manager();
+  return manager && manager->web_client_access()
+             ? manager->web_client_access()->web_client_state()
+             : mojom::WebClientState::kUninitialized;
+}
+
 bool Host::IsGlicWebUi(content::WebContents* contents) const {
-  return FindInfoForWebUiContents(contents) != nullptr;
+  return page_handler_ && page_handler_->webui_contents() == contents;
 }
 
 std::vector<GlicPageHandler*> Host::GetPageHandlersForTesting() {
-  if (!handler_info_) {
+  if (!page_handler_) {
     return {};
   }
-  return {handler_info_->page_handler};
+  return {page_handler_};
 }
 
 GlicPageHandler* Host::GetPrimaryPageHandlerForTesting() {
-  return handler_info_ ? handler_info_->page_handler : nullptr;
+  return page_handler_;
+}
+
+void Host::OnWebClientStateChanged(mojom::WebClientState state) {
+  // The web client state machine is what readiness is derived from, so this is
+  // the one place the load state needs recomputing as the client comes and
+  // goes.
+  UpdateClientLoadState();
+  UpdateNativeLoadingState();
+  observers_.Notify(&Observer::WebClientStateChanged, state);
 }
 
 void Host::PanelWillOpenComplete(GlicWebClientAccess* client,
                                  mojom::OpenPanelInfoPtr open_info) {
   CHECK(client);
-  // If the panel was closed before opening finished, return early.
-  if (!invocation_source_) {
-    return;
-  }
-  if (handler_info_ && handler_info_->web_client == client) {
-    handler_info_->open_complete = true;
+  if (GetPrimaryWebClient() == client) {
+    if (panel_open_) {
+      client_state_.open_complete = true;
+      for (auto& [source, context] : pending_additional_contexts_) {
+        client->NotifyAdditionalContext(std::move(context));
+      }
+    }
+    pending_additional_contexts_.clear();
+    SetDragResizeEnabled(open_info->can_user_resize);
+    // Notify observers that the client is ready even if `panel_open_` is false
+    // (e.g. if the user backgrounded or closed the panel during load) so that
+    // metrics can record load completion and clear any pending timers.
     observers_.Notify(&Observer::ClientReadyToShow, *open_info);
   }
 }
 
-bool Host::IsReady() const {
-  if (handler_info_) {
-    return handler_info_->web_client != nullptr;
-  }
-  return false;
+bool Host::IsWebClientConnected() const {
+  return GetPrimaryWebClient() != nullptr;
 }
 
 void Host::WebUiStateChanged(GlicPageHandler* page_handler,
                              mojom::WebUiState new_state) {
+  if (primary_webui_state_ == new_state) {
+    return;
+  }
   base::UmaHistogramEnumeration("Glic.PanelWebUiState", new_state);
+  if (!GlicEnabling::HasConsentedForProfile(profile_)) {
+    base::UmaHistogramEnumeration("Glic.Fre.PanelWebUiState", new_state);
+  }
   // UI State has changed
   primary_webui_state_ = new_state;
+  UpdateNativeLoadingState();
   observers_.Notify(&Observer::WebUiStateChanged, primary_webui_state_);
 }
 
-void Host::NotifyZeroStateSuggestion(
-    mojom::ZeroStateSuggestionsV2Ptr suggestions,
-    mojom::ZeroStateSuggestionsOptions options) {
-  if (handler_info_) {
-    handler_info_->page_handler->ZeroStateSuggestionChanged(
-        std::move(suggestions), std::move(options));
+void Host::ClientLoadErrorOccurred(ClientLoadErrorReason reason) {
+  client_load_error_reason_ = reason;
+  observers_.Notify(&Observer::ClientLoadErrorOccurred, reason);
+}
+
+void Host::SetClientLoadFailed(ClientLoadErrorReason error_reason) {
+  client_load_failed_ = true;
+  client_load_error_reason_ = error_reason;
+  UpdateClientLoadState();
+}
+
+void Host::ClearClientLoadFailed() {
+  // The failure is withdrawn (reload, retry on show), and with it its cause.
+  // A host that fails again reports the new cause before or with the new
+  // failure.
+  client_load_failed_ = false;
+  client_load_error_reason_.reset();
+  UpdateClientLoadState();
+}
+
+void Host::SetClientLoadFailed(GlicPageHandler* page_handler,
+                               ClientLoadErrorReason error_reason) {
+  if (page_handler != page_handler_) {
+    // A page handler that is no longer current is on its way out; its report
+    // describes the load being replaced, not the one in progress.
+    return;
+  }
+  SetClientLoadFailed(error_reason);
+}
+
+void Host::ClearClientLoadFailed(GlicPageHandler* page_handler) {
+  if (page_handler != page_handler_) {
+    return;
+  }
+  ClearClientLoadFailed();
+}
+
+void Host::UpdateClientLoadState() {
+  // Readiness is decided here, not reported: a client that reached
+  // `kResponsive` is usable by definition, and one that never got there is
+  // not, whatever its host believes. The host supplies only the failure bit,
+  // which tells "still loading" apart from "gave up".
+  //
+  // `kUnresponsive` still counts as ready: the client is up and can become
+  // responsive again on its own, without being reloaded.
+  const mojom::WebClientState web_state = web_client_state();
+  ClientLoadState state;
+  if (web_state == mojom::WebClientState::kResponsive ||
+      web_state == mojom::WebClientState::kUnresponsive) {
+    state = ClientLoadState::kReady;
+    client_load_error_reason_.reset();
+  } else if (client_load_failed_) {
+    state = ClientLoadState::kError;
+  } else {
+    state = ClientLoadState::kLoading;
+  }
+  if (client_load_state_ == state) {
+    return;
+  }
+  client_load_state_ = state;
+  UpdateNativeLoadingState();
+  observers_.Notify(&Observer::ClientLoadStateChanged, client_load_state_);
+}
+
+void Host::OnNativeLoadingChanged(bool is_showing) {
+  UpdateNativeLoadingState();
+}
+
+bool Host::IsShowingNativeLoading() const {
+  return is_showing_native_loading_;
+}
+
+void Host::OnGuestNavigationStarted() {
+  login_page_committed_ = false;
+  UpdateNativeLoadingState();
+}
+
+void Host::UpdateNativeLoadingState() {
+  const bool should_show = ComputeIsShowingNativeLoading();
+  if (is_showing_native_loading_ == should_show) {
+    return;
+  }
+  is_showing_native_loading_ = should_show;
+  observers_.Notify(&Observer::NativeLoadingStateChanged,
+                    is_showing_native_loading_);
+  if (contents_) {
+    contents_->OnHostNativeLoadingChanged(is_showing_native_loading_);
+  }
+}
+
+bool Host::ComputeIsShowingNativeLoading() const {
+  if (!features::IsGlicNativeLoadingPlaceholderEnabled() || !contents_) {
+    return false;
+  }
+  if (auto* service = GlicKeyedService::Get(profile_);
+      service && service->IsNoWebviewEnabled()) {
+    return contents_->IsShowingNativeLoading();
+  }
+  if (GetExpectedVisibility() != content::Visibility::VISIBLE) {
+    return false;
+  }
+  if (client_load_state_ != ClientLoadState::kLoading) {
+    return false;
+  }
+  const GlicWebClientManager* client_manager = web_client_manager();
+  if (GetGlicProviderSpec(profile_).SupportsSsr() &&
+      (!features::kGlicShowLoaderUntilMainPageOnload.Get() ||
+       (client_manager && client_manager->guest_main_page_loaded()))) {
+    return false;
+  }
+  if (login_page_committed_) {
+    return false;
+  }
+  if (client_manager &&
+      client_manager->last_committed_page_type().has_value() &&
+      *client_manager->last_committed_page_type() !=
+          mojom::GuestPageType::kRegular) {
+    return false;
+  }
+  switch (primary_webui_state_) {
+    case mojom::WebUiState::kUninitialized:
+    case mojom::WebUiState::kBeginLoad:
+    case mojom::WebUiState::kShowLoading:
+    case mojom::WebUiState::kHoldLoading:
+    case mojom::WebUiState::kFinishLoading:
+      return true;
+    case mojom::WebUiState::kWarmed:
+      // `GlicAppController` enters `kWarmed` once the web client reports
+      // itself warmed, so the client is normally connected by now. Keep the
+      // native placeholder visible defensively until a client connects.
+      return web_client_state() == mojom::WebClientState::kUninitialized;
+    case mojom::WebUiState::kError:
+    case mojom::WebUiState::kOffline:
+    case mojom::WebUiState::kUnavailable:
+    case mojom::WebUiState::kReady:
+    case mojom::WebUiState::kUnresponsive:
+    case mojom::WebUiState::kSignIn:
+    case mojom::WebUiState::kGuestError:
+    case mojom::WebUiState::kDisabledByAdmin:
+    case mojom::WebUiState::kLocationMismatch:
+    case mojom::WebUiState::kIneligibleAccount:
+    case mojom::WebUiState::kGuestLoaded:
+    case mojom::WebUiState::kPendingProviderChangeGeminiToGeic:
+      return false;
   }
 }
 
 void Host::NotifyInstanceActivationChanged(bool is_active) {
-  if (handler_info_ && handler_info_->web_client) {
-    handler_info_->web_client->NotifyInstanceActivationChanged(is_active);
+  if (auto* client = GetPrimaryWebClient()) {
+    client->NotifyInstanceActivationChanged(is_active);
+  }
+}
+
+void Host::OnActuatingChanged(bool actuating) {
+  if (contents_) {
+    contents_->OnActuatingChanged(actuating);
+  }
+}
+
+void Host::OnTaskTabsVisibilityChanged(bool has_visible_tab) {
+  if (contents_) {
+    contents_->OnTaskTabsVisibilityChanged(has_visible_tab);
   }
 }
 
 void Host::NotifyAdditionalContext(mojom::AdditionalContextPtr context) {
-  if (auto* client = GetPrimaryWebClient()) {
-    client->NotifyAdditionalContext(std::move(context));
+  if (IsPrimaryClientOpen()) {
+    GetPrimaryWebClient()->NotifyAdditionalContext(std::move(context));
+    return;
   }
+  pending_additional_contexts_[context->source] = std::move(context);
 }
 
 content::RenderProcessHost* Host::GetWebClientRenderProcessHost() const {
-  if (content::WebContents* contents = web_client_contents()) {
-    if (content::RenderFrameHost* rfh = contents->GetPrimaryMainFrame()) {
-      return rfh->GetProcess();
-    }
+  auto* guest_frame = GetGuestMainFrame();
+  if (guest_frame) {
+    return guest_frame->GetProcess();
   }
   return nullptr;
 }
 
-void Host::OnInteractionModeChange(GlicPageHandler* page_handler,
-                                   mojom::WebClientMode new_mode) {
+void Host::OnInteractionModeChange(mojom::WebClientMode new_mode) {
   instance_delegate_->OnInteractionModeChange(new_mode);
 }
 
@@ -691,273 +862,41 @@ void Host::OnMicrophoneStatusChanged(mojom::MicrophoneStatus status) {
   delegate_->OnMicrophoneStatusChanged(status);
 }
 
-void Host::ResizePanel(GlicPageHandler* page_handler,
-                       const gfx::Size& size,
+void Host::ResizePanel(const gfx::Size& size,
                        base::TimeDelta duration,
                        base::OnceClosure callback) {
   delegate_->Resize(size, duration, std::move(callback));
 }
 
-void Host::EnableDragResize(GlicPageHandler* page_handler, bool enabled) {
-  if (handler_info_ && handler_info_->page_handler == page_handler) {
-    delegate_->EnableDragResize(enabled);
-  }
+void Host::SetDragResizeEnabled(bool enabled) {
+  drag_resize_enabled_ = enabled;
+  delegate_->SetDragResizeEnabled(enabled);
 }
 
-void Host::AttachPanel(GlicPageHandler* page_handler) {
-  if (handler_info_ && handler_info_->page_handler == page_handler) {
-    delegate_->Attach();
-  }
+void Host::AttachPanel() {
+  delegate_->Attach();
 }
 
-void Host::DetachPanel(GlicPageHandler* page_handler) {
-  if (handler_info_ && handler_info_->page_handler == page_handler) {
-    delegate_->Detach();
-  }
+void Host::DetachPanel() {
+  delegate_->Detach();
 }
 
-void Host::ClosePanel(GlicPageHandler* page_handler) {
+void Host::ClosePanel() {
   delegate_->ClosePanel();
 }
 
-void Host::SetPanelDraggableAreas(
-    GlicPageHandler* page_handler,
-    const std::vector<gfx::Rect>& draggable_areas) {
-  // TODO(b:469211337): Remove it from glic api.
-}
-
-void Host::SetMinimumWidgetSize(GlicPageHandler* page_handler,
-                                const gfx::Size& size) {
-  if (handler_info_ && handler_info_->page_handler == page_handler) {
-    delegate_->SetMinimumWidgetSize(size);
-  }
-}
-
-void Host::CaptureScreenshot(
-    glic::mojom::WebClientHandler::CaptureScreenshotCallback callback) {
-  delegate_->CaptureScreenshot(std::move(callback));
+void Host::SetMinimumWidgetSize(const gfx::Size& size) {
+  delegate_->SetMinimumWidgetSize(size);
 }
 
 bool Host::IsWidgetShowing(GlicWebClientAccess* client) const {
   return delegate_->IsShowing();
 }
 
-mojom::PanelState Host::GetPanelState(GlicWebClientAccess* client) const {
-  return glic_instance_ ? glic_instance_->GetPanelState() : mojom::PanelState();
-}
-
-void Host::RequestToShowCredentialSelectionDialog(
-    actor::TaskId task_id,
-    const base::flat_map<std::string, gfx::Image>& icons,
-    const std::vector<actor_login::Credential>& credentials,
-    actor::ActorTaskDelegate::CredentialSelectedCallback callback) {
-  if (!IsReady()) {
-    std::move(callback).Run(
-        actor::webui::mojom::SelectCredentialDialogResponse::New());
-    return;
-  }
-  handler_info_->web_client->RequestToShowCredentialSelectionDialog(
-      task_id, icons, credentials, std::move(callback));
-}
-
-void Host::RequestToShowUserConfirmationDialog(
-    actor::TaskId task_id,
-    const url::Origin& navigation_origin,
-    bool for_blocklisted_origin,
-    actor::ActorTaskDelegate::UserConfirmationDialogCallback callback) {
-  if (!IsReady()) {
-    std::move(callback).Run(
-        actor::webui::mojom::UserConfirmationDialogResponse::New(
-            actor::webui::mojom::ConfirmationRequestResult::
-                NewPermissionGranted(/*value=*/false)));
-    return;
-  }
-  handler_info_->web_client->RequestToShowUserConfirmationDialog(
-      task_id, navigation_origin, for_blocklisted_origin, std::move(callback));
-}
-
-void Host::RequestToConfirmNavigation(
-    actor::TaskId task_id,
-    const url::Origin& navigation_origin,
-    actor::ActorTaskDelegate::NavigationConfirmationCallback callback) {
-  if (!IsReady()) {
-    std::move(callback).Run(
-        actor::webui::mojom::NavigationConfirmationResponse::New(
-            actor::webui::mojom::ConfirmationRequestResult::
-                NewPermissionGranted(/*value=*/false)));
-    return;
-  }
-  handler_info_->web_client->RequestToConfirmNavigation(
-      task_id, navigation_origin, std::move(callback));
-}
-
-void Host::RequestToShowAutofillSuggestionsDialog(
-    actor::TaskId task_id,
-    std::vector<autofill::ActorFormFillingRequest> requests,
-    base::WeakPtr<actor::AutofillSelectionDialogEventHandler> event_handler,
-    actor::ActorTaskDelegate::AutofillSuggestionSelectedCallback callback) {
-  if (!IsReady()) {
-    std::move(callback).Run(
-        actor::webui::mojom::SelectAutofillSuggestionsDialogResponse::New(
-            task_id.value(),
-            actor::webui::mojom::SelectAutofillSuggestionsDialogResult::
-                NewErrorReason(actor::webui::mojom::
-                                   SelectAutofillSuggestionsDialogErrorReason::
-                                       kDialogPromiseNoSubscriber)));
-    return;
-  }
-  handler_info_->web_client->RequestToShowAutofillSuggestionsDialog(
-      task_id, std::move(requests), std::move(event_handler),
-      std::move(callback));
-}
-
 void Host::FloatingPanelCanAttachChanged(bool can_attach) {
-  if (!IsReady()) {
-    return;
+  if (auto* client = GetPrimaryWebClient()) {
+    client->FloatingPanelCanAttachChanged(can_attach);
   }
-  handler_info_->web_client->FloatingPanelCanAttachChanged(can_attach);
-}
-
-void Host::GuestAdded(content::WebContents* guest_contents) {
-  web_client_contents_ = guest_contents->GetWeakPtr();
-}
-
-HostManager::HostManager(Profile* profile,
-                         base::WeakPtr<GlicWindowController> window_controller)
-    : profile_(profile),
-      window_controller_(window_controller),
-      empty_embedder_delegate_(std::make_unique<EmptyEmbedderDelegate>()),
-      instance_delegate_stub_(std::make_unique<EmptyInstanceDelegate>()) {}
-
-HostManager::~HostManager() = default;
-
-void HostManager::Shutdown() {
-  for (Host* host : GetAllHosts()) {
-    host->Shutdown();
-  }
-}
-
-void HostManager::GuestAdded(content::WebContents* guest_contents) {
-#if !BUILDFLAG(IS_ANDROID)  // NEEDS_ANDROID_IMPL
-  content::WebContents* top =
-      guest_view::GuestViewBase::GetTopLevelWebContents(guest_contents);
-#endif
-
-  for (Host* host : GetPrimaryHosts()) {
-    if (!host->webui_contents()) {
-      continue;
-    }
-
-    host->GuestAdded(guest_contents);
-
-#if !BUILDFLAG(IS_ANDROID)
-    // TODO(harringtond): This looks wrong, either fix or document this.
-    blink::web_pref::WebPreferences prefs(top->GetOrCreateWebPreferences());
-    prefs.default_font_size =
-        host->webui_contents()->GetOrCreateWebPreferences().default_font_size;
-    top->SetWebPreferences(prefs);
-#else
-    // TODO(b/470059315): What do we do for Android?
-#endif
-    return;
-  }
-}
-
-std::vector<Host*> HostManager::GetAllHosts() {
-  std::vector<Host*> hosts = GetPrimaryHosts();
-  for (std::unique_ptr<Host>& host : tab_hosts_) {
-    hosts.push_back(host.get());
-  }
-  return hosts;
-}
-
-Host* HostManager::GetOrCreateHostForTab(content::WebContents* web_contents) {
-  for (const auto& host : tab_hosts_) {
-    if (host->webui_contents() == web_contents) {
-      return host.get();
-    }
-  }
-
-  if (!tabs::TabInterface::MaybeGetFromContents(web_contents)) {
-    return nullptr;
-  }
-
-  // For backwards compatibility, tab hosts are tied to the window controller.
-  // In multi-instance mode, no instance is used for now. We should consider
-  // just creating new instances for these hosts.
-  GlicInstance* glic_instance = nullptr;
-#if !BUILDFLAG(IS_ANDROID)
-  if (!GlicEnabling::IsMultiInstanceEnabled()) {
-    glic_instance =
-        static_cast<GlicWindowControllerInterface*>(window_controller_.get());
-  }
-#endif
-  tab_hosts_.push_back(std::make_unique<Host>(profile_, nullptr, glic_instance,
-                                              instance_delegate_stub_.get()));
-  Host* new_host = tab_hosts_.back().get();
-  new_host->SetDelegate(empty_embedder_delegate_.get());
-  new_host->PanelWillOpen(mojom::InvocationSource::kOsButton, {});
-  return new_host;
-}
-
-bool HostManager::IsGlicWebUi(content::WebContents* contents) {
-  for (const Host* host : GetAllHosts()) {
-    if (host->IsGlicWebUi(contents)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-bool HostManager::IsGlicWebUiHost(content::RenderProcessHost* process_host) {
-  for (const Host* host : GetAllHosts()) {
-    if (host->IsGlicWebUiHost(process_host)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-void HostManager::WebUIPageHandlerAdded(GlicPageHandler* page_handler,
-                                        Host* host) {
-  CHECK(host);
-  host->WebUIPageHandlerAdded(page_handler);
-}
-
-void HostManager::WebUIPageHandlerRemoved(GlicPageHandler* page_handler) {
-  std::vector<Host*> instance_hosts = GetPrimaryHosts();
-  for (Host* host : GetAllHosts()) {
-    if (host->page_handler() == page_handler) {
-      host->WebUIPageHandlerRemoved(page_handler);
-      if (std::ranges::contains(instance_hosts, host)) {
-        std::erase_if(tab_hosts_, [host](std::unique_ptr<Host>& h) {
-          return h.get() == host;
-        });
-      }
-      break;
-    }
-  }
-}
-
-Host* HostManager::FindHostForTabForTesting(tabs::TabInterface& tab) {
-  for (auto& host : tab_hosts_) {
-    if (host->webui_contents() == tab.GetContents()) {
-      return host.get();
-    }
-  }
-
-  return nullptr;
-}
-
-std::vector<Host*> HostManager::GetPrimaryHosts() {
-  if (!window_controller_) {
-    return {};
-  }
-  std::vector<Host*> hosts;
-  for (GlicInstance* instance : window_controller_->GetInstances()) {
-    hosts.push_back(&instance->host());
-  }
-  return hosts;
 }
 
 }  // namespace glic

@@ -14,6 +14,7 @@
 #include "components/content_settings/core/browser/cookie_settings.h"
 #include "components/no_state_prefetch/browser/no_state_prefetch_manager_delegate.h"
 #include "content/public/browser/browser_thread.h"
+#include "services/network/public/cpp/constants.h"
 
 namespace prerender {
 
@@ -23,13 +24,13 @@ ChromeNoStatePrefetchManagerDelegate::ChromeNoStatePrefetchManagerDelegate(
 
 scoped_refptr<content_settings::CookieSettings>
 ChromeNoStatePrefetchManagerDelegate::GetCookieSettings() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M163);
 
   return CookieSettingsFactory::GetForProfile(profile_);
 }
 
 void ChromeNoStatePrefetchManagerDelegate::MaybePreconnect(const GURL& url) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M163);
 
   if (!base::FeatureList::IsEnabled(features::kPrerenderFallbackToPreconnect)) {
     return;
@@ -44,7 +45,8 @@ void ChromeNoStatePrefetchManagerDelegate::MaybePreconnect(const GURL& url) {
   if (loading_predictor) {
     loading_predictor->PrepareForPageLoad(
         /*initiator_origin=*/std::nullopt, url,
-        predictors::HintOrigin::OMNIBOX_PRERENDER_FALLBACK, true);
+        predictors::HintOrigin::OMNIBOX_PRERENDER_FALLBACK,
+        network::GetNoOpNetworkRestrictionsId(), true);
   }
 }
 

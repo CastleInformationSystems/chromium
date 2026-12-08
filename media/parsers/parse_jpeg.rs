@@ -3,7 +3,8 @@
 // found in the LICENSE file.
 
 const K_JPEG_MAX_HUFFMAN_CODE_LENGTHS: usize = 16;
-const K_JPEG_MAX_HUFFMAN_SYMBOLS: usize = 162;
+const K_JPEG_MAX_HUFFMAN_DC_SYMBOLS: usize = 12;
+const K_JPEG_MAX_HUFFMAN_AC_SYMBOLS: usize = 162;
 const K_JPEG_MAX_HUFFMAN_TABLE_NUM_BASELINE: usize = 2;
 const K_JPEG_MAX_COMPONENTS: usize = 4;
 const K_JPEG_MAX_QUANTIZATION_TABLE_NUM: usize = 4;
@@ -83,6 +84,7 @@ mod ffi {
         ExpectedMarkerPrefix = 25,
         OnlySof0Supported = 26,
         DqtMarkerNotFound = 27,
+        InvalidQuantizationTableSelector = 28,
     }
 
     struct JpegParseResult {
@@ -194,8 +196,9 @@ fn parse_sof(data: &[u8], frame_header: &mut JpegFrameHeader) -> Result<(), Jpeg
             return Err(JpegParserError::InvalidComponentId);
         }
         let hv = read_u8(&mut cursor)?;
-        // The sampling factor is a single byte: the high 4 bits (nibble) are the
-        // horizontal factor, and the low 4 bits are the vertical factor.
+        // The sampling factor is a single byte: the high 4 bits (nibble) are
+        // the horizontal factor, and the low 4 bits are the vertical
+        // factor.
         let horizontal_sampling_factor = hv >> 4;
         let vertical_sampling_factor = hv & 0x0f;
 
@@ -214,6 +217,9 @@ fn parse_sof(data: &[u8], frame_header: &mut JpegFrameHeader) -> Result<(), Jpeg
         }
 
         let quantization_table_selector = read_u8(&mut cursor)?;
+        if quantization_table_selector as usize >= K_JPEG_MAX_QUANTIZATION_TABLE_NUM {
+            return Err(JpegParserError::InvalidQuantizationTableSelector);
+        }
 
         frame_header.components.push(JpegComponent {
             id,
@@ -285,7 +291,12 @@ fn parse_dht(
         let code_length = read_slice(&mut cursor, K_JPEG_MAX_HUFFMAN_CODE_LENGTHS)?;
         let count = code_length.iter().copied().map(usize::from).sum::<usize>();
 
-        if count > K_JPEG_MAX_HUFFMAN_SYMBOLS {
+        let max_symbols = if table_class == 0 {
+            K_JPEG_MAX_HUFFMAN_DC_SYMBOLS
+        } else {
+            K_JPEG_MAX_HUFFMAN_AC_SYMBOLS
+        };
+        if count > max_symbols {
             return Err(JpegParserError::TooManyHuffmanCodes);
         }
 
@@ -325,14 +336,14 @@ fn parse_sos(
         return Err(JpegParserError::ScanComponentCountMismatch);
     }
 
-    for i in 0..scan.num_components as usize {
+    for component in frame_header.components.iter().take(scan.num_components as usize) {
         let component_selector = read_u8(&mut cursor)?;
         let dc_and_ac_selector = read_u8(&mut cursor)?;
         // DC selector is the upper nibble, AC selector is the lower nibble.
         let dc_selector = dc_and_ac_selector >> 4;
         let ac_selector = dc_and_ac_selector & 0x0f;
 
-        if component_selector != frame_header.components[i].id {
+        if component_selector != component.id {
             return Err(JpegParserError::ComponentSelectorMismatch);
         }
         if dc_selector >= K_JPEG_MAX_HUFFMAN_TABLE_NUM_BASELINE as u8 {
@@ -424,7 +435,7 @@ impl Default for JpegHuffmanTable {
         Self {
             valid: false,
             code_length: [0; K_JPEG_MAX_HUFFMAN_CODE_LENGTHS],
-            code_value: [0; K_JPEG_MAX_HUFFMAN_SYMBOLS],
+            code_value: [0; K_JPEG_MAX_HUFFMAN_AC_SYMBOLS],
         }
     }
 }

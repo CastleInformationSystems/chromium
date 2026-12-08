@@ -61,8 +61,7 @@ class CORE_EXPORT LayoutReplaced : public LayoutBox {
   // or underflow the final content box by 1px.
   static PhysicalRect PreSnappedRectForPersistentSizing(const PhysicalRect&);
 
-  void AddVisualEffectOverflow();
-  void RecalcVisualOverflow() override;
+  void RecalcVisualOverflow() final;
 
   // These values are specified to be 300 and 150 pixels in the CSS 2.1 spec.
   // http://www.w3.org/TR/CSS2/visudet.html#inline-replaced-width
@@ -82,12 +81,6 @@ class CORE_EXPORT LayoutReplaced : public LayoutBox {
   }
 
   PhysicalRect LocalSelectionVisualRect() const final;
-
-  bool HasObjectFit() const {
-    NOT_DESTROYED();
-    return StyleRef().GetObjectFit() !=
-           ComputedStyleInitialValues::InitialObjectFit();
-  }
 
   bool NodeAtPoint(HitTestResult&,
                    const HitTestLocation&,
@@ -123,6 +116,8 @@ class CORE_EXPORT LayoutReplaced : public LayoutBox {
   // content box.
   bool ClipsToContentBox() const;
 
+  virtual PhysicalRect ComputeContentsVisualOverflow() const;
+
  protected:
   virtual bool ShouldApplyObjectViewBox() const {
     NOT_DESTROYED();
@@ -133,6 +128,9 @@ class CORE_EXPORT LayoutReplaced : public LayoutBox {
                                const HitTestLocation&,
                                const PhysicalOffset& accumulated_offset,
                                HitTestPhase) const;
+  bool HitTestClippedOutByBorder(
+      const HitTestLocation&,
+      const PhysicalOffset& border_box_location) const;
 
   bool IsInSelfHitTestingPhase(HitTestPhase phase) const override {
     NOT_DESTROYED();
@@ -153,6 +151,7 @@ class CORE_EXPORT LayoutReplaced : public LayoutBox {
 
   void StyleDidChange(StyleDifference,
                       const ComputedStyle* old_style,
+                      const ComputedStyle& new_style,
                       const StyleChangeContext&) override;
 
   PositionWithAffinity PositionForPoint(const PhysicalOffset&) const override;

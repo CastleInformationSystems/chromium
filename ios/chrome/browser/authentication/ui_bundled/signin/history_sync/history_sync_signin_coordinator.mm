@@ -4,6 +4,9 @@
 
 #import "ios/chrome/browser/authentication/ui_bundled/signin/history_sync/history_sync_signin_coordinator.h"
 
+#import <utility>
+
+#import "components/signin/public/base/consent_level.h"
 #import "components/signin/public/identity_manager/identity_manager.h"
 #import "components/sync/base/user_selectable_type.h"
 #import "components/sync/service/sync_service.h"
@@ -93,18 +96,19 @@
       AuthenticationServiceFactory::GetForProfile(
           self.profile->GetOriginalProfile());
   id<SystemIdentity> primaryIdentity =
-      authenticationService->GetPrimaryIdentity(signin::ConsentLevel::kSignin);
-  SigninCoordinatorResult signinResult;
+      authenticationService->GetPrimaryIdentity();
+  SigninCoordinatorResultOrIdentity signinResult =
+      base::unexpected(SigninCoordinatorResultInterrupted);
   switch (result) {
     case HistorySyncResult::kSuccess:
     case HistorySyncResult::kUserCanceled:
     case HistorySyncResult::kSkipped:
-      signinResult = SigninCoordinatorResultSuccess;
-      CHECK(primaryIdentity, base::NotFatalUntil::M145);
+      CHECK(primaryIdentity);
+      signinResult = primaryIdentity;
       break;
     case HistorySyncResult::kPrimaryIdentityRemoved:
-      signinResult = SigninCoordinatorResultInterrupted;
-      CHECK(!primaryIdentity, base::NotFatalUntil::M145);
+      CHECK(!primaryIdentity);
+      signinResult = base::unexpected(SigninCoordinatorResultInterrupted);
       break;
   }
   if (primaryIdentity && _showSnackbar) {
@@ -112,8 +116,7 @@
     // of whether the history sync was displayed and/or accepted.
     TriggerAccountSwitchSnackbarWithIdentity(primaryIdentity, self.browser);
   }
-  [self runCompletionWithSigninResult:signinResult
-                   completionIdentity:primaryIdentity];
+  [self runCompletionWithSigninResult:std::move(signinResult)];
 }
 
 @end

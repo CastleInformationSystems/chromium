@@ -16,7 +16,6 @@ import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.CriteriaHelper;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabClosureParams;
 import org.chromium.chrome.browser.tabmodel.TabModel;
@@ -25,13 +24,10 @@ import org.chromium.chrome.browser.tabmodel.TabModelUtils;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
-import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.net.NetworkChangeNotifier;
-import org.chromium.net.test.EmbeddedTestServer;
 
 /** Integration tests for the Last 1 feature of Offline Pages. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 @Batch(Batch.PER_CLASS)
 public class RecentTabsTest {
     @Rule
@@ -40,10 +36,7 @@ public class RecentTabsTest {
 
     private static final String TEST_PAGE = "/chrome/test/data/android/about.html";
 
-    private OfflinePageBridge mOfflinePageBridge;
-    private EmbeddedTestServer mTestServer;
     private String mTestPage;
-    private WebPageStation mStartingPage;
 
     @Before
     public void setUp() throws Exception {
@@ -56,9 +49,8 @@ public class RecentTabsTest {
                     }
                 });
 
-        mOfflinePageBridge = OfflineTestUtil.getOfflinePageBridge();
         mTestPage = mActivityTestRule.getTestServer().getURL(TEST_PAGE);
-        mStartingPage = mActivityTestRule.startOnBlankPage();
+        mActivityTestRule.startOnBlankPage();
     }
 
     @Test
@@ -131,8 +123,7 @@ public class RecentTabsTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     tabModel.cancelTabClosure(tab.getId());
-                    int tabIndex = TabModelUtils.getTabIndexById(tabModel, tab.getId());
-                    TabModelUtils.setIndex(tabModel, tabIndex);
+                    TabModelUtils.setIndex(tabModel, tabModel.indexOf(tab));
                 });
         Assert.assertFalse(tab.isHidden());
         Assert.assertFalse(tab.isClosing());

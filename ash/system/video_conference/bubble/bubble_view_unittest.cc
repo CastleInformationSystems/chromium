@@ -31,7 +31,7 @@
 #include "base/command_line.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/unguessable_token.h"
-#include "chromeos/crosapi/mojom/video_conference.mojom.h"
+#include "url/gurl.h"
 
 namespace ash::video_conference {
 
@@ -109,14 +109,17 @@ class SnackNationForever : public VcEffectsDelegate {
                                 std::optional<int> state) override {}
 };
 
-crosapi::mojom::VideoConferenceMediaAppInfoPtr CreateFakeMediaApp(
-    const crosapi::mojom::VideoConferenceAppType app_type) {
-  return crosapi::mojom::VideoConferenceMediaAppInfo::New(
-      base::UnguessableToken::Create(),
-      /*last_activity_time=*/base::Time::Now(), /*is_capturing_camera=*/true,
-      /*is_capturing_microphone=*/true, /*is_capturing_screen=*/false,
-      u"Test App Name",
-      /*url=*/GURL(), app_type);
+VideoConferenceMediaAppInfo CreateFakeMediaApp(
+    const VideoConferenceAppType app_type) {
+  VideoConferenceMediaAppInfo app;
+  app.id = base::UnguessableToken::Create();
+  app.last_activity_time = base::Time::Now();
+  app.is_capturing_camera = true;
+  app.is_capturing_microphone = true;
+  app.title = u"Test App Name";
+  app.url = GURL();
+  app.app_type = app_type;
+  return app;
 }
 
 }  // namespace
@@ -433,7 +436,7 @@ TEST_F(BubbleViewTest, InvalidEffectState) {
 TEST_F(BubbleViewTest, LinuxAppWarningView) {
   controller()->ClearMediaApps();
   controller()->AddMediaApp(CreateFakeMediaApp(
-      /*app_type=*/crosapi::mojom::VideoConferenceAppType::kChromeApp));
+      /*app_type=*/VideoConferenceAppType::kChromeApp));
 
   // Click to open the bubble, the linux app warning view is NOT present.
   LeftClickOn(toggle_bubble_button());
@@ -443,7 +446,7 @@ TEST_F(BubbleViewTest, LinuxAppWarningView) {
   LeftClickOn(toggle_bubble_button());
 
   controller()->AddMediaApp(CreateFakeMediaApp(
-      /*app_type=*/crosapi::mojom::VideoConferenceAppType::kCrostiniVm));
+      /*app_type=*/VideoConferenceAppType::kCrostiniVm));
 
   // When there's a linux app alongside a non-linux app, the linux app warning
   // view is present only when there's effect(s) available.
@@ -466,22 +469,12 @@ class DLCBubbleViewTest : public BubbleViewTest {
   ~DLCBubbleViewTest() override = default;
 
   // AshTestBase:
-  void SetUp() override {
-    scoped_feature_list_ = std::make_unique<base::test::ScopedFeatureList>();
-    scoped_feature_list_->InitAndEnableFeature(features::kVcDlcUi);
-    BubbleViewTest::SetUp();
-  }
-
   void TearDown() override {
     // Unregister toggle effects that were registered to ensure the
     // `VcTileUiControllers` are reset like they are in the production version.
     controller()->GetEffectsManager().UnregisterDelegate(office_bunny());
     BubbleViewTest::TearDown();
-    scoped_feature_list_.reset();
   }
-
- private:
-  std::unique_ptr<base::test::ScopedFeatureList> scoped_feature_list_;
 };
 
 // Tests that an initialized BubbleView with no errors shows no warning label.
@@ -625,6 +618,11 @@ class ResourceDependencyTest
   ~ResourceDependencyTest() override = default;
 
   // AshTestBase:
+  void SetUpInitParams(AshTestHelper::InitParams& init_params) override {
+    AshTestBase::SetUpInitParams(init_params);
+    init_params.create_global_cras_audio_handler = false;
+  }
+
   void SetUp() override {
     scoped_feature_list_.InitAndEnableFeature(
         features::kFeatureManagementVideoConference);
@@ -640,7 +638,6 @@ class ResourceDependencyTest
     // ash unit tests).
     controller_ = std::make_unique<FakeVideoConferenceTrayController>();
 
-    set_create_global_cras_audio_handler(false);
     AshTestBase::SetUp();
 
     // Make the video conference tray visible for testing.

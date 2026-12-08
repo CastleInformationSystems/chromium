@@ -7,10 +7,10 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ash/system/diagnostics/diagnostics_log_controller.h"
-#include "ash/system/diagnostics/fake_diagnostics_browser_delegate.h"
 #include "ash/system/diagnostics/telemetry_log.h"
 #include "ash/test/ash_test_base.h"
 #include "ash/webui/diagnostics_ui/backend/common/histogram_util.h"
@@ -29,14 +29,12 @@
 #include "base/time/time.h"
 #include "base/timer/mock_timer.h"
 #include "chromeos/ash/components/mojo_service_manager/fake_mojo_service_manager.h"
-#include "chromeos/ash/components/test/ash_test_suite.h"
 #include "chromeos/ash/services/cros_healthd/public/cpp/fake_cros_healthd.h"
 #include "chromeos/ash/services/cros_healthd/public/mojom/cros_healthd.mojom.h"
 #include "chromeos/ash/services/cros_healthd/public/mojom/cros_healthd_probe.mojom.h"
 #include "chromeos/dbus/power/fake_power_manager_client.h"
 #include "chromeos/dbus/power_manager/power_supply_properties.pb.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "ui/base/resource/resource_bundle.h"
 
 namespace ash::diagnostics {
 
@@ -79,7 +77,7 @@ void SetProbeTelemetryInfoResponse(healthd_mojom::BatteryInfoPtr battery_info,
   }
 
   cros_healthd::FakeCrosHealthd::Get()->SetProbeTelemetryInfoResponseForTesting(
-      info);
+      std::move(info));
 }
 
 void SetCrosHealthdSystemInfoResponse(const std::string& board_name,
@@ -585,15 +583,12 @@ class SystemDataProviderTest : public AshTestBase {
   ~SystemDataProviderTest() override = default;
 
   void SetUp() override {
-    ui::ResourceBundle::CleanupSharedInstance();
-    AshTestSuite::LoadTestResources();
     AshTestBase::SetUp();
     base::RunLoop().RunUntilIdle();
 
     cros_healthd::FakeCrosHealthd::Initialize();
     system_data_provider_ = std::make_unique<SystemDataProvider>();
-    DiagnosticsLogController::Initialize(
-        std::make_unique<FakeDiagnosticsBrowserDelegate>());
+    DiagnosticsLogController::Initialize();
   }
 
   void TearDown() override {
@@ -1455,7 +1450,7 @@ TEST_F(SystemDataProviderTest, RecordProbeError_BatteryInfo) {
       CreateProbeError(healthd_mojom::ErrorType::kParseError));
   info->battery_result = std::move(battery_result);
   cros_healthd::FakeCrosHealthd::Get()->SetProbeTelemetryInfoResponseForTesting(
-      info);
+      std::move(info));
   base::RunLoop run_loop;
 
   system_data_provider_->GetBatteryInfo(
@@ -1517,9 +1512,8 @@ TEST_F(SystemDataProviderTest, RecordProbeError_CpuInfo) {
                                /*expected_service_unavailable=*/0,
                                /*expected_system_utility_error=*/0,
                                /*expected_file_read_error=*/0);
-  auto info = healthd_mojom::TelemetryInfo::New();
   cros_healthd::FakeCrosHealthd::Get()->SetProbeTelemetryInfoResponseForTesting(
-      info);
+      healthd_mojom::TelemetryInfo::New());
   timer_ptr->Fire();
   base::RunLoop().RunUntilIdle();
 
@@ -1530,9 +1524,10 @@ TEST_F(SystemDataProviderTest, RecordProbeError_CpuInfo) {
 
   auto cpu_result = healthd_mojom::CpuResult::NewError(
       CreateProbeError(healthd_mojom::ErrorType::kFileReadError));
+  auto info = healthd_mojom::TelemetryInfo::New();
   info->cpu_result = std::move(cpu_result);
   cros_healthd::FakeCrosHealthd::Get()->SetProbeTelemetryInfoResponseForTesting(
-      info);
+      std::move(info));
   timer_ptr->Fire();
   base::RunLoop().RunUntilIdle();
 
@@ -1575,7 +1570,7 @@ TEST_F(SystemDataProviderTest, RecordProbeError_MemoryInfo) {
       CreateProbeError(healthd_mojom::ErrorType::kSystemUtilityError));
   info->memory_result = std::move(memory_result);
   cros_healthd::FakeCrosHealthd::Get()->SetProbeTelemetryInfoResponseForTesting(
-      info);
+      std::move(info));
 
   timer_ptr->Fire();
   base::RunLoop().RunUntilIdle();
@@ -1602,7 +1597,7 @@ TEST_F(SystemDataProviderTest, RecordProbeError_SystemInfo) {
   auto info = healthd_mojom::TelemetryInfo::New();
   info->system_result = std::move(system_result);
   cros_healthd::FakeCrosHealthd::Get()->SetProbeTelemetryInfoResponseForTesting(
-      info);
+      std::move(info));
 
   base::RunLoop run_loop;
   system_data_provider_->GetSystemInfo(

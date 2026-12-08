@@ -7,9 +7,9 @@ package org.chromium.chrome.browser.sync.ui.batch_upload_card;
 import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.app.Activity;
-import android.content.Context;
 
 import androidx.lifecycle.DefaultLifecycleObserver;
+import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleObserver;
 import androidx.lifecycle.LifecycleOwner;
 
@@ -19,8 +19,10 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.build.annotations.RequiresNonNull;
 import org.chromium.chrome.browser.device_reauth.BiometricStatus;
+import org.chromium.chrome.browser.device_reauth.DeviceAuthAvailabilityCheckerBridge;
 import org.chromium.chrome.browser.device_reauth.DeviceAuthSource;
 import org.chromium.chrome.browser.device_reauth.ReauthenticatorBridge;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.chrome.browser.signin.services.ProfileDataCache;
@@ -30,8 +32,7 @@ import org.chromium.chrome.browser.sync.ui.BatchUploadDialogCoordinator;
 import org.chromium.chrome.browser.sync.ui.batch_upload_card.BatchUploadCardCoordinator.EntryPoint;
 import org.chromium.chrome.browser.ui.messages.snackbar.Snackbar;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
-import org.chromium.components.signin.base.CoreAccountInfo;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
+import org.chromium.components.signin.base.AccountInfo;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.sync.DataType;
 import org.chromium.components.sync.LocalDataDescription;
@@ -59,12 +60,13 @@ class BatchUploadCardMediator
                 }
             };
 
-    private final Context mContext;
+    private final Lifecycle mLifecycle;
+    private final Activity mActivity;
     private final Profile mProfile;
     private final PropertyModel mModel;
     private final ModalDialogManager mDialogManager;
     private final OneshotSupplier<SnackbarManager> mSnackbarManagerSupplier;
-    private final ReauthenticatorBridge mReauthenticatorBridge;
+    private @Nullable ReauthenticatorBridge mReauthenticatorBridge;
     private final Runnable mBatchUploadCardChangeAction;
     private final @EntryPoint int mEntryPoint;
     private final IdentityManager mIdentityManager;
@@ -93,7 +95,7 @@ class BatchUploadCardMediator
             OneshotSupplier<SnackbarManager> snackbarManagerSupplier,
             Runnable batchUploadCardChangeAction,
             @EntryPoint int entryPoint) {
-        mContext = activity;
+        mActivity = activity;
         mProfile = profile;
         mModel = model;
         mSnackbarManagerSupplier = snackbarManagerSupplier;
@@ -102,33 +104,42 @@ class BatchUploadCardMediator
         mIdentityManager =
                 assumeNonNull(IdentityServicesProvider.get().getIdentityManager(mProfile));
         mProfileDataCache =
-                ProfileDataCache.createWithDefaultImageSizeAndNoBadge(mContext, mIdentityManager);
+                ProfileDataCache.createWithDefaultImageSize(mActivity, mIdentityManager);
         mSyncService = SyncServiceFactory.getForProfile(mProfile);
         if (mSyncService != null) {
             mSyncService.addSyncStateChangedListener(this);
         }
 
-        mReauthenticatorBridge =
-                ReauthenticatorBridge.create(
-                        activity,
-                        mProfile,
-                        entryPoint == EntryPoint.BOOKMARK_MANAGER
-                                ? DeviceAuthSource.BOOKMARK_BATCH_UPLOAD
-                                : DeviceAuthSource.SETTINGS_BATCH_UPLOAD);
         mDialogManager = modalDialogManager;
 
-        lifecycleOwner.getLifecycle().addObserver(mLifeCycleObserver);
+        mLifecycle = lifecycleOwner.getLifecycle();
+        mLifecycle.addObserver(mLifeCycleObserver);
 
         updateBatchUploadCard();
     }
 
     public void destroy() {
+        mLifecycle.removeObserver(mLifeCycleObserver);
         if (mSyncService != null) {
             mSyncService.removeSyncStateChangedListener(this);
         }
         if (mReauthenticatorBridge != null) {
             mReauthenticatorBridge.destroy();
+            mReauthenticatorBridge = null;
         }
+    }
+
+    private ReauthenticatorBridge getReauthenticatorBridge() {
+        if (mReauthenticatorBridge == null) {
+            mReauthenticatorBridge =
+                    ReauthenticatorBridge.create(
+                            mActivity,
+                            mProfile,
+                            mEntryPoint == EntryPoint.BOOKMARK_MANAGER
+                                    ? DeviceAuthSource.BOOKMARK_BATCH_UPLOAD
+                                    : DeviceAuthSource.SETTINGS_BATCH_UPLOAD);
+        }
+        return assumeNonNull(mReauthenticatorBridge);
     }
 
     /** Returns whether the batch upload card should be visible. */
@@ -160,28 +171,29 @@ class BatchUploadCardMediator
             return;
         }
         // Uploading passwords requires a reauthentication.
-        mReauthenticatorBridge.reauthenticate(
-                success -> {
-                    if (success) {
-                        uploadLocalDataAndShowSnackbar(types, itemsCount);
-                    }
-                });
+        getReauthenticatorBridge()
+                .reauthenticate(
+                        success -> {
+                            if (success) {
+                                uploadLocalDataAndShowSnackbar(types, itemsCount);
+                            }
+                        });
     }
 
     private void uploadLocalDataAndShowSnackbar(Set<Integer> types, int itemsCount) {
         SyncService syncService = SyncServiceFactory.getForProfile(mProfile);
         assumeNonNull(syncService);
         syncService.triggerLocalDataMigration(types);
-        CoreAccountInfo coreAccountInfo =
-                mIdentityManager.getPrimaryAccountInfo(ConsentLevel.SIGNIN);
-        assumeNonNull(coreAccountInfo);
+        @Nullable AccountInfo accountInfo = mIdentityManager.getPrimaryAccountInfo();
+        assumeNonNull(accountInfo);
         // TODO(crbug.com/354922852): Handle accounts with non-displayable email address.
         String snackbarMessage =
-                mContext.getResources()
+                mActivity
+                        .getResources()
                         .getQuantityString(
                                 R.plurals.batch_upload_saved_snackbar_message,
                                 itemsCount,
-                                coreAccountInfo.getEmail());
+                                accountInfo.getEmail());
         SnackbarManager snackbarManager = assumeNonNull(mSnackbarManagerSupplier.get());
         snackbarManager.showSnackbar(
                 Snackbar.make(
@@ -205,9 +217,12 @@ class BatchUploadCardMediator
             return;
         }
 
+        int biometricStatus =
+                ChromeFeatureList.isEnabled(ChromeFeatureList.DEVICE_REAUTH_REFACTOR)
+                        ? DeviceAuthAvailabilityCheckerBridge.getBiometricAvailabilityStatus()
+                        : getReauthenticatorBridge().getBiometricAvailabilityStatus();
         mSyncService.getLocalDataDescriptions(
-                mReauthenticatorBridge.getBiometricAvailabilityStatus()
-                                == BiometricStatus.UNAVAILABLE
+                biometricStatus == BiometricStatus.UNAVAILABLE
                         ? Set.of(DataType.BOOKMARKS, DataType.READING_LIST)
                         : Set.of(DataType.BOOKMARKS, DataType.READING_LIST, DataType.PASSWORDS),
                 localDataDescriptionsMap -> {
@@ -239,7 +254,7 @@ class BatchUploadCardMediator
     }
 
     private void setupBatchUploadCardPropertyModel() {
-        CoreAccountInfo accountInfo = mIdentityManager.getPrimaryAccountInfo(ConsentLevel.SIGNIN);
+        @Nullable AccountInfo accountInfo = mIdentityManager.getPrimaryAccountInfo();
         // setupBatchUploadCardView() is called asynchronously through updateBatchUploadCard(), so
         // it could be called while there is no primary account.
         if (accountInfo == null) {
@@ -251,11 +266,11 @@ class BatchUploadCardMediator
                 BatchUploadCardProperties.ON_CLICK_LISTENER,
                 v -> {
                     BatchUploadDialogCoordinator.show(
-                            mContext,
+                            mActivity,
                             mLocalDataDescriptionsMap,
                             mDialogManager,
-                            /* displayableProfileData= */ mProfileDataCache.getProfileDataOrDefault(
-                                    accountInfo.getEmail()),
+                            /* displayableProfileData= */ mProfileDataCache.getById(
+                                    accountInfo.getId()),
                             this);
                 });
 
@@ -276,7 +291,8 @@ class BatchUploadCardMediator
         if (localItemsCountExcludingEntryPointDataType == 0) {
             mModel.set(
                     BatchUploadCardProperties.DESCRIPTION_TEXT,
-                    mContext.getResources()
+                    mActivity
+                            .getResources()
                             .getQuantityString(
                                     mEntryPoint == EntryPoint.BOOKMARK_MANAGER
                                             ? R.plurals.batch_upload_card_description_bookmark
@@ -286,7 +302,8 @@ class BatchUploadCardMediator
         } else if (localDataTypeItemsCount == 0) {
             mModel.set(
                     BatchUploadCardProperties.DESCRIPTION_TEXT,
-                    mContext.getResources()
+                    mActivity
+                            .getResources()
                             .getQuantityString(
                                     R.plurals.batch_upload_card_description_other,
                                     localItemsCountExcludingEntryPointDataType,
@@ -294,7 +311,8 @@ class BatchUploadCardMediator
         } else {
             mModel.set(
                     BatchUploadCardProperties.DESCRIPTION_TEXT,
-                    mContext.getResources()
+                    mActivity
+                            .getResources()
                             .getQuantityString(
                                     mEntryPoint == EntryPoint.BOOKMARK_MANAGER
                                             ? R.plurals

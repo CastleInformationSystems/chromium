@@ -45,24 +45,27 @@ import 'chrome://resources/cr_elements/cr_checkbox/cr_checkbox.js';
 import 'chrome://resources/cr_elements/cr_dialog/cr_dialog.js';
 import 'chrome://resources/cr_elements/cr_icon/cr_icon.js';
 import 'chrome://resources/cr_elements/cr_link_row/cr_link_row.js';
-import 'chrome://resources/cr_elements/cr_spinner_style.css.js';
-import 'chrome://resources/cr_elements/md_select.css.js';
 import './site_favicon.js';
 import './dialogs/password_preview_item.js';
 
 import type {CrButtonElement} from 'chrome://resources/cr_elements/cr_button/cr_button.js';
 import type {CrCheckboxElement} from 'chrome://resources/cr_elements/cr_checkbox/cr_checkbox.js';
 import type {CrLinkRowElement} from 'chrome://resources/cr_elements/cr_link_row/cr_link_row.js';
-import {I18nMixin} from 'chrome://resources/cr_elements/i18n_mixin.js';
+import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
 import {assert, assertNotReached} from 'chrome://resources/js/assert.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {PluralStringProxyImpl} from 'chrome://resources/js/plural_string_proxy.js';
-import {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
+import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
+import type {ImportEntry, ImportResults} from './password_manager.mojom-webui.js';
+import {ImportEntryStatus, ImportResultsStatus} from './password_manager.mojom-webui.js';
 import type {PasswordManagerProxy} from './password_manager_proxy.js';
 import {PasswordManagerImpl} from './password_manager_proxy.js';
-import {getTemplate} from './passwords_importer.html.js';
+import {getCss} from './passwords_importer.css.js';
+import {getHtml} from './passwords_importer.html.js';
 import {Page, Router} from './router.js';
+import {UserUtilMixinLit} from './user_utils_mixin_lit.js';
 
 export interface PasswordsImporterElement {
   $: {
@@ -103,7 +106,7 @@ export interface PasswordsImporterElement {
  *                 |    NO_DIALOG     |
  *                 +------------------+
  */
-enum DialogState {
+export enum DialogState {
   NO_DIALOG,
   IN_PROGRESS,
   STORE_PICKER,
@@ -113,137 +116,92 @@ enum DialogState {
   CONFLICTS,
 }
 
-const PasswordsImporterElementBase = I18nMixin(PolymerElement);
+const PasswordsImporterElementBase =
+    UserUtilMixinLit(I18nMixinLit(CrLitElement));
 
 export class PasswordsImporterElement extends PasswordsImporterElementBase {
   static get is() {
     return 'passwords-importer';
   }
 
-  static get template() {
-    return getTemplate();
+  static override get styles() {
+    return getCss();
   }
 
-  static get properties() {
+  override render() {
+    return getHtml.bind(this)();
+  }
+
+  static override get properties() {
     return {
-      isUserSyncingPasswords: {
-        type: Boolean,
-        value: false,
-      },
-
-      isAccountStoreUser: {
-        type: Boolean,
-        value: false,
-      },
-
-      accountEmail: String,
-
-      dialogState_: {
-        type: Number,
-        value: DialogState.NO_DIALOG,
-      },
-
-      dialogStateEnum_: {
-        type: Object,
-        value: DialogState,
-        readOnly: true,
-      },
-
-      storeOptionEnum_: {
-        type: Object,
-        value: chrome.passwordsPrivate.PasswordStoreSet,
-        readOnly: true,
-      },
-
-      selectedStoreOption_: String,
-
-      results_: {
-        type: Object,
-        value: null,
-      },
-
-      successDescription_: String,
-      failedImportsSummary_: String,
-      rowsWithUnknownErrorsSummary_: String,
-
-      conflictsDialogTitle_: String,
-
-      conflicts_: {
-        type: Array,
-        value: [],
-      },
-
-      conflictsSelectedForReplace_: {
-        type: Array,
-        value: [],
-      },
-
-      showRowsWithUnknownErrorsSummary_: {
-        type: Boolean,
-        value: false,
-      },
-
-      bannerDescription_: {
-        type: String,
-        computed: 'computeBannerDescription_(isUserSyncingPasswords,' +
-            'isAccountStoreUser, accountEmail)',
-      },
+      dialogState_: {type: Number},
+      selectedStoreOption_: {type: String},
+      results_: {type: Object},
+      successDescription_: {type: String},
+      failedImportsSummary_: {type: String},
+      rowsWithUnknownErrorsSummary_: {type: String},
+      conflictsDialogTitle_: {type: String},
+      conflicts_: {type: Array},
+      conflictsSelectedForReplace_: {type: Array},
+      showRowsWithUnknownErrorsSummary_: {type: Boolean},
+      bannerDescription_: {type: String},
     };
   }
 
-  static get observers() {
-    return [
-      'updateDefaultStore_(isAccountStoreUser)',
-      'updatePasswordsSavedToAccount_(isUserSyncingPasswords)',
-    ];
-  }
+  private accessor dialogState_: DialogState = DialogState.NO_DIALOG;
+  protected accessor selectedStoreOption_:
+      chrome.passwordsPrivate.PasswordStoreSet =
+      chrome.passwordsPrivate.PasswordStoreSet.DEVICE;
+  protected accessor bannerDescription_: string = '';
+  private accessor results_: ImportResults|null = null;
+  protected accessor conflicts_: ImportEntry[] = [];
+  private accessor conflictsSelectedForReplace_: number[] = [];
+  protected accessor successDescription_: string = '';
+  protected accessor conflictsDialogTitle_: string = '';
+  protected accessor failedImportsSummary_: string = '';
+  protected accessor rowsWithUnknownErrorsSummary_: string = '';
+  protected accessor showRowsWithUnknownErrorsSummary_: boolean = false;
 
-  declare isUserSyncingPasswords: boolean;
-  declare isAccountStoreUser: boolean;
-  declare accountEmail: string;
-
-  declare private dialogState_: DialogState;
   // Refers both to syncing users with sync enabled for passwords and account
   // store users who choose to import passwords to their account.
-  private passwordsSavedToAccount_: boolean;
-  declare private selectedStoreOption_: string;
-  declare private bannerDescription_: string;
-  declare private results_: chrome.passwordsPrivate.ImportResults|null;
-  declare private conflicts_: chrome.passwordsPrivate.ImportEntry[];
-  declare private conflictsSelectedForReplace_: number[];
-  declare private successDescription_: string;
-  declare private conflictsDialogTitle_: string;
-  declare private failedImportsSummary_: string;
-  declare private rowsWithUnknownErrorsSummary_: string;
-  declare private showRowsWithUnknownErrorsSummary_: boolean;
+  private passwordsSavedToAccount_: boolean = false;
   private passwordManager_: PasswordManagerProxy =
       PasswordManagerImpl.getInstance();
 
-  launchImport() {
-    this.dialogState_ = DialogState.IN_PROGRESS;
-    // Timeout is needed to allow Polymer to render the Settings page before the
-    // system file picker has been opened.
-    setTimeout(() => {
-      if (this.isAccountStoreUser) {
-        this.dialogState_ = DialogState.STORE_PICKER;
-      } else {
-        this.selectFileHelper_();
-      }
-    }, 200);
-  }
+  override willUpdate(changedProperties: PropertyValues<this>) {
+    super.willUpdate(changedProperties);
 
-  private updateDefaultStore_() {
-    if (this.isAccountStoreUser) {
+    if (changedProperties.has('isAccountStoreUser') &&
+        this.isAccountStoreUser) {
       this.selectedStoreOption_ =
           chrome.passwordsPrivate.PasswordStoreSet.ACCOUNT;
     }
+    if (changedProperties.has('isSyncingPasswords')) {
+      this.passwordsSavedToAccount_ = this.isSyncingPasswords;
+    }
+    if (changedProperties.has('isSyncingPasswords') ||
+        changedProperties.has('isAccountStoreUser') ||
+        changedProperties.has('accountEmail')) {
+      this.bannerDescription_ = this.computeBannerDescription_();
+    }
   }
 
-  private updatePasswordsSavedToAccount_() {
-    this.passwordsSavedToAccount_ = this.isUserSyncingPasswords;
+  launchImport() {
+    this.executeIfTrustedVaultUnlocked(() => {
+      this.dialogState_ = DialogState.IN_PROGRESS;
+      // Timeout is needed to allow Polymer to render the Settings page before
+      // the system file picker has been opened.
+      setTimeout(() => {
+        if (this.isAccountStoreUser) {
+          this.dialogState_ = DialogState.STORE_PICKER;
+        } else {
+          this.selectFileHelper_();
+        }
+      }, 200);
+    });
   }
 
-  private isState_(state: DialogState): boolean {
+  protected isState_(state: DialogState): boolean {
     return this.dialogState_ === state;
   }
 
@@ -251,7 +209,7 @@ export class PasswordsImporterElement extends PasswordsImporterElementBase {
     if (this.isAccountStoreUser) {
       return this.i18n('importPasswordsGenericDescription');
     }
-    if (this.isUserSyncingPasswords) {
+    if (this.isSyncingPasswords) {
       return this.i18n(
           'importPasswordsDescriptionAccount',
           this.i18n('localPasswordManager'), this.accountEmail);
@@ -259,17 +217,19 @@ export class PasswordsImporterElement extends PasswordsImporterElementBase {
     return this.i18n('importPasswordsDescriptionDevice');
   }
 
-  private getAriaDescription_(bannerDescription: string): string {
+  protected getAriaDescription_(): string {
     return [
       this.i18n('importPasswords'),
-      bannerDescription,
+      this.bannerDescription_,
     ].join('. ');
   }
 
-  private onBannerClick_() {
-    if (this.isAccountStoreUser && this.isState_(DialogState.NO_DIALOG)) {
-      this.dialogState_ = DialogState.STORE_PICKER;
-    }
+  protected onBannerClick_() {
+    this.executeIfTrustedVaultUnlocked(() => {
+      if (this.isAccountStoreUser && this.isState_(DialogState.NO_DIALOG)) {
+        this.dialogState_ = DialogState.STORE_PICKER;
+      }
+    });
   }
 
   private closeDialog_() {
@@ -294,20 +254,19 @@ export class PasswordsImporterElement extends PasswordsImporterElementBase {
       // Trigger the file deletion if checkbox is ticked in SUCCESS (with no
       // errors) state.
       const deleteFileOption =
-          this.shadowRoot!.querySelector<CrCheckboxElement>(
-              '#deleteFileOption');
+          this.shadowRoot.querySelector<CrCheckboxElement>('#deleteFileOption');
       assert(deleteFileOption);
       deleteFile = deleteFileOption.checked;
     }
     await this.passwordManager_.resetImporter(deleteFile);
   }
 
-  private async onCloseClick_() {
+  protected async onCloseClick_() {
     await this.resetImporter();
     this.closeDialog_();
   }
 
-  private async onViewPasswordsClick_() {
+  protected async onViewPasswordsClick_() {
     await this.resetImporter();
     this.closeDialog_();
     Router.getInstance().navigateTo(Page.PASSWORDS);
@@ -323,9 +282,10 @@ export class PasswordsImporterElement extends PasswordsImporterElementBase {
     let destinationStore = chrome.passwordsPrivate.PasswordStoreSet.DEVICE;
     if (this.isAccountStoreUser) {
       const storePicker =
-          this.shadowRoot!.querySelector<HTMLSelectElement>('#storePicker');
+          this.shadowRoot.querySelector<HTMLSelectElement>('#storePicker');
       assert(storePicker);
-      this.selectedStoreOption_ = storePicker.value;
+      this.selectedStoreOption_ =
+          storePicker.value as chrome.passwordsPrivate.PasswordStoreSet;
       this.passwordsSavedToAccount_ = this.selectedStoreOption_ ===
           chrome.passwordsPrivate.PasswordStoreSet.ACCOUNT;
       if (this.passwordsSavedToAccount_) {
@@ -338,16 +298,17 @@ export class PasswordsImporterElement extends PasswordsImporterElementBase {
     await this.processResults_();
   }
 
-  private async onSelectFileClick_() {
-    await this.selectFileHelper_();
+  protected onSelectFileClick_() {
+    this.executeIfTrustedVaultUnlocked(() => {
+      this.selectFileHelper_();
+    });
   }
 
   private async continueImportHelper_(selectedIds: number[]) {
     this.dialogState_ = DialogState.IN_PROGRESS;
     // Close the dialog while import is in progress.
     this.results_ = await this.passwordManager_.continueImport(selectedIds);
-    if (this.results_.status ===
-        chrome.passwordsPrivate.ImportResultsStatus.DISMISSED) {
+    if (this.results_.status === ImportResultsStatus.kDismissed) {
       // When re-auth fails, restore the conflicts dialog.
       this.dialogState_ = DialogState.CONFLICTS;
       return;
@@ -355,46 +316,46 @@ export class PasswordsImporterElement extends PasswordsImporterElementBase {
     await this.processResults_();
   }
 
-  private async onSkipClick_() {
+  protected async onSkipClick_() {
     await this.continueImportHelper_(/*selectedIds=*/[]);
   }
 
-  private async onReplaceClick_() {
+  protected async onReplaceClick_() {
     await this.continueImportHelper_(this.conflictsSelectedForReplace_);
   }
 
-  private isPreviewItemChecked_(id: number): boolean {
+  protected isPreviewItemChecked_(id: number): boolean {
     return this.conflictsSelectedForReplace_.includes(id);
   }
 
   /**
    * Handler for ticking conflicting password checkbox.
    */
-  private onPasswordSelectedChange_(): void {
+  protected onPasswordSelectedChange_(): void {
     this.conflictsSelectedForReplace_ =
-        Array.from(this.shadowRoot!.querySelectorAll('password-preview-item'))
+        Array.from(this.shadowRoot.querySelectorAll('password-preview-item'))
             .filter(item => item.checked)
             .map(item => item.passwordId);
   }
 
-  private shouldDisableReplace_(): boolean {
+  protected shouldDisableReplace_(): boolean {
     return !this.conflictsSelectedForReplace_.length;
   }
 
   private async processResults_() {
     assert(this.results_);
     switch (this.results_.status) {
-      case chrome.passwordsPrivate.ImportResultsStatus.SUCCESS:
+      case ImportResultsStatus.kSuccess:
         await this.handleSuccess_();
         return;
-      case chrome.passwordsPrivate.ImportResultsStatus.MAX_FILE_SIZE:
-      case chrome.passwordsPrivate.ImportResultsStatus.IO_ERROR:
-      case chrome.passwordsPrivate.ImportResultsStatus.UNKNOWN_ERROR:
-      case chrome.passwordsPrivate.ImportResultsStatus.NUM_PASSWORDS_EXCEEDED:
-      case chrome.passwordsPrivate.ImportResultsStatus.BAD_FORMAT:
+      case ImportResultsStatus.kMaxFileSize:
+      case ImportResultsStatus.kIoError:
+      case ImportResultsStatus.kUnknownError:
+      case ImportResultsStatus.kNumPasswordsExceeded:
+      case ImportResultsStatus.kBadFormat:
         this.dialogState_ = DialogState.ERROR;
         break;
-      case chrome.passwordsPrivate.ImportResultsStatus.CONFLICTS:
+      case ImportResultsStatus.kConflicts:
         this.conflictsDialogTitle_ =
             await PluralStringProxyImpl.getInstance().getPluralString(
                 'importPasswordsConflictsTitle',
@@ -402,10 +363,10 @@ export class PasswordsImporterElement extends PasswordsImporterElementBase {
         this.conflicts_ = this.results_.displayedEntries;
         this.dialogState_ = DialogState.CONFLICTS;
         break;
-      case chrome.passwordsPrivate.ImportResultsStatus.IMPORT_ALREADY_ACTIVE:
+      case ImportResultsStatus.kImportAlreadyActive:
         this.dialogState_ = DialogState.ALREADY_ACTIVE;
         break;
-      case chrome.passwordsPrivate.ImportResultsStatus.DISMISSED:
+      case ImportResultsStatus.kDismissed:
         this.dialogState_ = DialogState.NO_DIALOG;
         break;
       default:
@@ -413,12 +374,10 @@ export class PasswordsImporterElement extends PasswordsImporterElementBase {
     }
   }
 
-  private getFailedImportsWithKnownErrors_():
-      chrome.passwordsPrivate.ImportEntry[] {
+  protected getFailedImportsWithKnownErrors_(): ImportEntry[] {
     assert(this.results_);
     return this.results_.displayedEntries.filter(
-        (entry) => entry.status !==
-            chrome.passwordsPrivate.ImportEntryStatus.UNKNOWN_ERROR);
+        (entry) => entry.status !== ImportEntryStatus.kUnknownError);
   }
 
   private async handleSuccess_() {
@@ -427,8 +386,7 @@ export class PasswordsImporterElement extends PasswordsImporterElementBase {
       const rowsWithUnknownErrorCount =
           this.results_.displayedEntries
               .filter(
-                  (entry) => entry.status ===
-                      chrome.passwordsPrivate.ImportEntryStatus.UNKNOWN_ERROR)
+                  (entry) => entry.status === ImportEntryStatus.kUnknownError)
               .length;
       this.failedImportsSummary_ =
           await PluralStringProxyImpl.getInstance().getPluralString(
@@ -462,24 +420,24 @@ export class PasswordsImporterElement extends PasswordsImporterElementBase {
     this.dialogState_ = DialogState.SUCCESS;
   }
 
-  private getSuccessDialogTitle_(): string {
+  protected getSuccessDialogTitle_(): string {
     assert(this.results_);
     return this.results_.displayedEntries.length ?
         this.i18n('importPasswordsCompleteTitle') :
         this.i18n('importPasswordsSuccessTitle');
   }
 
-  private getErrorDialogDescription_(): TrustedHTML {
+  protected getErrorDialogDescription_(): TrustedHTML {
     assert(this.results_);
     switch (this.results_.status) {
-      case chrome.passwordsPrivate.ImportResultsStatus.MAX_FILE_SIZE:
+      case ImportResultsStatus.kMaxFileSize:
         return this.i18nAdvanced('importPasswordsFileSizeExceeded');
-      case chrome.passwordsPrivate.ImportResultsStatus.IO_ERROR:
-      case chrome.passwordsPrivate.ImportResultsStatus.UNKNOWN_ERROR:
+      case ImportResultsStatus.kIoError:
+      case ImportResultsStatus.kUnknownError:
         return this.i18nAdvanced('importPasswordsUnknownError');
-      case chrome.passwordsPrivate.ImportResultsStatus.NUM_PASSWORDS_EXCEEDED:
+      case ImportResultsStatus.kNumPasswordsExceeded:
         return this.i18nAdvanced('importPasswordsLimitExceeded');
-      case chrome.passwordsPrivate.ImportResultsStatus.BAD_FORMAT:
+      case ImportResultsStatus.kBadFormat:
         return this.i18nAdvanced('importPasswordsBadFormatError', {
           attrs: ['class'],
           substitutions: [
@@ -499,72 +457,71 @@ export class PasswordsImporterElement extends PasswordsImporterElementBase {
         {attrs: ['class'], substitutions: [this.results_.fileName]});
   }
 
-  private getCheckboxLabelHtml_(): TrustedHTML {
+  protected getCheckboxLabelHtml_(): TrustedHTML {
     assert(this.results_);
     return this.i18nAdvanced(
         'importPasswordsDeleteFileOption',
         {attrs: ['class'], substitutions: [this.results_.fileName]});
   }
 
-  private shouldHideLinkRowIcon_(): boolean {
+  protected shouldHideLinkRowIcon_(): boolean {
     return !this.isAccountStoreUser || this.isState_(DialogState.IN_PROGRESS);
   }
 
-  private shouldHideSelectFileButton_(): boolean {
+  protected shouldHideSelectFileButton_(): boolean {
     return this.isAccountStoreUser || this.isState_(DialogState.IN_PROGRESS);
   }
 
-  private shouldHideDeleteFileOption_(): boolean {
+  protected shouldHideDeleteFileOption_(): boolean {
     // "Delete file" checkbox is only shown in "success" state if all passwords
     // were imported.
     assert(this.results_);
     return !!this.results_.displayedEntries.length;
   }
 
-  private shouldHideFailuresSummary_(): boolean {
+  protected shouldHideFailuresSummary_(): boolean {
     assert(this.results_);
     return !this.results_.displayedEntries.length;
   }
 
-  private getStoreOptionAccountText_(): string {
+  protected getStoreOptionAccountText_(): string {
     assert(this.accountEmail);
     return this.i18n(
         'passwordsStoreOptionAccount', this.i18n('localPasswordManager'),
         this.accountEmail);
   }
 
-  private getFailedEntryErrorMessage_(
-      status: chrome.passwordsPrivate.ImportEntryStatus): string {
+  protected getFailedEntryErrorMessage_(status: ImportEntryStatus): string {
     // TODO(crbug.com/40264637): Use constants for length limits.
     switch (status) {
-      case chrome.passwordsPrivate.ImportEntryStatus.MISSING_PASSWORD:
+      case ImportEntryStatus.kMissingPassword:
         return this.i18n('importPasswordsMissingPassword');
-      case chrome.passwordsPrivate.ImportEntryStatus.MISSING_URL:
+      case ImportEntryStatus.kMissingUrl:
         return this.i18n('importPasswordsMissingURL');
-      case chrome.passwordsPrivate.ImportEntryStatus.INVALID_URL:
+      case ImportEntryStatus.kInvalidUrl:
         return this.i18n('importPasswordsInvalidURL');
-      case chrome.passwordsPrivate.ImportEntryStatus.LONG_URL:
+      case ImportEntryStatus.kLongUrl:
         return this.i18n('importPasswordsLongURL');
-      case chrome.passwordsPrivate.ImportEntryStatus.LONG_PASSWORD:
+      case ImportEntryStatus.kLongPassword:
         return this.i18n('importPasswordsLongPassword');
-      case chrome.passwordsPrivate.ImportEntryStatus.LONG_USERNAME:
+      case ImportEntryStatus.kLongUsername:
         return this.i18n('importPasswordsLongUsername');
-      case chrome.passwordsPrivate.ImportEntryStatus.CONFLICT_PROFILE:
-        if (this.isUserSyncingPasswords) {
+      case ImportEntryStatus.kConflictProfile:
+        if (this.isSyncingPasswords) {
           return this.i18n(
               'importPasswordsConflictAccount',
               this.i18n('localPasswordManager'), this.accountEmail);
         }
         return this.i18n('importPasswordsConflictDevice');
-      case chrome.passwordsPrivate.ImportEntryStatus.CONFLICT_ACCOUNT:
+      case ImportEntryStatus.kConflictAccount:
         return this.i18n(
             'importPasswordsConflictAccount', this.i18n('localPasswordManager'),
             this.accountEmail);
-      case chrome.passwordsPrivate.ImportEntryStatus.LONG_NOTE:
-      case chrome.passwordsPrivate.ImportEntryStatus.LONG_CONCATENATED_NOTE:
+      case ImportEntryStatus.kLongNote:
+      case ImportEntryStatus.kLongConcatenatedNote:
         return this.i18n('importPasswordsLongNote');
-      case chrome.passwordsPrivate.ImportEntryStatus.UNKNOWN_ERROR:
-      case chrome.passwordsPrivate.ImportEntryStatus.NON_ASCII_URL:
+      case ImportEntryStatus.kUnknownError:
+      case ImportEntryStatus.kNonAsciiUrl:
       default:
         assertNotReached();
     }

@@ -4,35 +4,28 @@
 
 #include "chrome/browser/optimization_guide/model_validator_keyed_service.h"
 
+#include <optional>
+
 #include "base/command_line.h"
 #include "base/files/file_util.h"
 #include "base/metrics/histogram_macros_local.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
-#include "build/build_config.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
-#include "components/optimization_guide/core/model_execution/feature_keys.h"
+#include "components/optimization_guide/core/feature_registry/feature_keys.h"
+#include "components/optimization_guide/core/inference/model_validator.h"
 #include "components/optimization_guide/core/model_execution/on_device_features.h"
-#include "components/optimization_guide/core/model_execution/on_device_model_component.h"
 #include "components/optimization_guide/core/model_execution/on_device_model_execution_proto_descriptors.h"
 #include "components/optimization_guide/core/model_execution/remote_model_executor.h"
-#include "components/optimization_guide/core/optimization_guide_constants.h"
+#include "components/optimization_guide/core/model_quality/model_quality_log_entry.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
-#include "components/optimization_guide/core/optimization_guide_switches.h"
-#include "components/optimization_guide/core/optimization_guide_util.h"
-#include "components/optimization_guide/machine_learning_tflite_buildflags.h"
-#include "components/optimization_guide/proto/features/compose.pb.h"
 #include "components/optimization_guide/proto/model_execution.pb.h"
 #include "components/optimization_guide/proto/model_validation.pb.h"
 #include "components/optimization_guide/proto/string_value.pb.h"
-
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
-#include "components/optimization_guide/core/inference/model_validator.h"
-#endif  // BUILD_WITH_TFLITE_LIB
 
 namespace {
 
@@ -58,7 +51,38 @@ void WriteResponseToFile(
     return;
   }
   bool write_file_success = base::WriteFile(path, serialized_output);
-  DCHECK(write_file_success);
+  CHECK(write_file_success, base::NotFatalUntil::M161);
+}
+
+bool ShouldValidateModel() {
+  base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+  return command_line->HasSwitch(optimization_guide::kModelValidateSwitch);
+}
+
+bool ShouldValidateModelExecution() {
+  base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+  return command_line->HasSwitch(
+      optimization_guide::kModelExecutionValidateSwitch);
+}
+
+std::optional<base::FilePath> GetOnDeviceValidationRequestOverride() {
+  base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+  if (!command_line->HasSwitch(
+          optimization_guide::kOnDeviceValidationRequestOverrideSwitch)) {
+    return std::nullopt;
+  }
+  return command_line->GetSwitchValuePath(
+      optimization_guide::kOnDeviceValidationRequestOverrideSwitch);
+}
+
+std::optional<base::FilePath> GetOnDeviceValidationWriteToFile() {
+  base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+  if (!command_line->HasSwitch(
+          optimization_guide::kOnDeviceValidationWriteToFileSwitch)) {
+    return std::nullopt;
+  }
+  return command_line->GetSwitchValuePath(
+      optimization_guide::kOnDeviceValidationWriteToFileSwitch);
 }
 
 }  // namespace
@@ -68,14 +92,13 @@ namespace optimization_guide {
 ModelValidatorKeyedService::ModelValidatorKeyedService(Profile* profile)
     : profile_(profile) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(ShouldStartModelValidator());
+  CHECK(ShouldStartModelValidator(), base::NotFatalUntil::M161);
   auto* opt_guide_service =
       OptimizationGuideKeyedServiceFactory::GetForProfile(profile);
   if (!opt_guide_service) {
     return;
   }
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
-  if (switches::ShouldValidateModel()) {
+  if (ShouldValidateModel()) {
     // Create the validator object which will get destroyed when the model
     // load is complete.
     new ModelValidatorHandler(
@@ -83,8 +106,7 @@ ModelValidatorKeyedService::ModelValidatorKeyedService(Profile* profile)
         base::ThreadPool::CreateSequencedTaskRunner(
             {base::MayBlock(), base::TaskPriority::BEST_EFFORT}));
   }
-#endif  // BUILD_WITH_TFLITE_LIB
-  if (switches::ShouldValidateModelExecution()) {
+  if (ShouldValidateModelExecution()) {
     auto* identity_manager = IdentityManagerFactory::GetForProfile(profile_);
     if (!identity_manager) {
       return;
@@ -99,9 +121,9 @@ ModelValidatorKeyedService::ModelValidatorKeyedService(Profile* profile)
             &ModelValidatorKeyedService::StartModelExecutionValidation,
             weak_ptr_factory_.GetWeakPtr()));
   }
-  if (switches::GetOnDeviceValidationRequestOverride()) {
+  if (GetOnDeviceValidationRequestOverride()) {
     base::FilePath ondevice_override_file =
-        switches::GetOnDeviceValidationRequestOverride().value();
+        GetOnDeviceValidationRequestOverride().value();
     base::ThreadPool::PostTaskAndReplyWithResult(
         FROM_HERE, {base::MayBlock()},
         base::BindOnce(&ParseRequestFromFile, ondevice_override_file),
@@ -116,7 +138,7 @@ ModelValidatorKeyedService::~ModelValidatorKeyedService() = default;
 void ModelValidatorKeyedService::OnPrimaryAccountChanged(
     const signin::PrimaryAccountChangeEvent& event_details) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!switches::ShouldValidateModelExecution()) {
+  if (!ShouldValidateModelExecution()) {
     return;
   }
   auto* identity_manager = IdentityManagerFactory::GetForProfile(profile_);
@@ -142,7 +164,7 @@ void ModelValidatorKeyedService::StartModelExecutionValidation() {
   }
   base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
   std::string model_execution_input =
-      command_line->GetSwitchValueASCII(switches::kModelExecutionValidate);
+      command_line->GetSwitchValueASCII(kModelExecutionValidateSwitch);
   if (model_execution_input.empty()) {
     return;
   }
@@ -208,9 +230,9 @@ void ModelValidatorKeyedService::PerformOnDeviceModelExecutionValidation(
 
 void ModelValidatorKeyedService::ExecuteModel(
     std::unique_ptr<optimization_guide::proto::ExecuteRequest> request) {
-  DCHECK(on_device_validation_session_);
+  CHECK(on_device_validation_session_, base::NotFatalUntil::M161);
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(request);
+  CHECK(request, base::NotFatalUntil::M161);
 
   auto metadata = GetProtoFromAny(request->request_metadata());
   on_device_validation_session_->ExecuteModel(
@@ -242,7 +264,7 @@ void ModelValidatorKeyedService::OnDeviceModelExecuteResponse(
     model_call->mutable_response()->CopyFrom(result.response.value().response);
   }
 
-  auto out_file = switches::GetOnDeviceValidationWriteToFile();
+  auto out_file = GetOnDeviceValidationWriteToFile();
   if (!out_file) {
     return;
   }
@@ -256,6 +278,11 @@ void ModelValidatorKeyedService::OnModelExecuteResponse(
     OptimizationGuideModelExecutionResult result,
     std::unique_ptr<ModelQualityLogEntry> log_entry) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+}
+
+bool ShouldStartModelValidator() {
+  return ShouldValidateModel() || ShouldValidateModelExecution() ||
+         GetOnDeviceValidationRequestOverride();
 }
 
 }  // namespace optimization_guide

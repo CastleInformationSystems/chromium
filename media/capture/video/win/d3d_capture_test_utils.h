@@ -9,6 +9,7 @@
 #include <wrl.h>
 
 #include "base/memory/ref_counted.h"
+#include "media/base/win/dxgi_device_manager.h"
 #include "media/base/win/test_utils.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -734,8 +735,7 @@ class MockD3D11Device final : public MockInterface<ID3D11Device1> {
   scoped_refptr<MockDXGIDevice2> mock_dxgi_device2_;
 };
 
-class MockDXGIResource final
-    : public MockInterface<IDXGIResource1, IDXGIKeyedMutex> {
+class MockDXGIResource final : public MockInterface<IDXGIResource1> {
  public:
   // IDXGIResource1
   IFACEMETHODIMP CreateSubresourceSurface(UINT index, IDXGISurface2** surface);
@@ -755,9 +755,6 @@ class MockDXGIResource final
   IFACEMETHODIMP SetPrivateDataInterface(REFGUID name, const IUnknown* unknown);
   IFACEMETHODIMP GetPrivateData(REFGUID name, UINT* data_size, void* data);
   IFACEMETHODIMP GetParent(REFIID riid, void** parent);
-  // IDXGIKeyedMutex
-  IFACEMETHODIMP AcquireSync(UINT64 key, DWORD milliseconds) override;
-  IFACEMETHODIMP ReleaseSync(UINT64 key) override;
 
  private:
   ~MockDXGIResource() override;
@@ -790,6 +787,32 @@ class MockD3D11Texture2D final : public MockInterface<ID3D11Texture2D> {
   ~MockD3D11Texture2D() override;
   D3D11_TEXTURE2D_DESC desc_ = {};
   Microsoft::WRL::ComPtr<ID3D11Device> device_;
+};
+
+// A DXGIDeviceManager handing out a MockD3D11Device, for tests of the capture
+// buffer trackers. Note that CheckDeviceRemovedAndGetDevice() is not
+// overridden, so tests exercise the real device-removed logic against the mock
+// device's GetDeviceRemovedReason().
+class FakeDXGIDeviceManager : public DXGIDeviceManager {
+ public:
+  FakeDXGIDeviceManager();
+
+  // Associates a new D3D device with the DXGI Device Manager and returns it in
+  // the parameter, which can't be nullptr.
+  HRESULT ResetDevice(
+      Microsoft::WRL::ComPtr<ID3D11Device>& d3d_device) override;
+
+  // Directly access the D3D device stored in the DXGI device manager.
+  Microsoft::WRL::ComPtr<ID3D11Device> GetDevice() override;
+
+  Microsoft::WRL::ComPtr<MockD3D11Device> GetMockDevice();
+
+ protected:
+  ~FakeDXGIDeviceManager() override;
+
+ private:
+  Microsoft::WRL::ComPtr<MockD3D11Device> mock_d3d_device_ =
+      MakeComPtrFromRefCounted<MockD3D11Device>();
 };
 
 }  // namespace media

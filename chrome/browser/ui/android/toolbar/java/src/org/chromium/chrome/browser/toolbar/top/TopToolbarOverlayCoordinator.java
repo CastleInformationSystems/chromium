@@ -14,13 +14,13 @@ import org.chromium.base.supplier.NullableObservableSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsOffsetTagsInfo;
-import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
+import org.chromium.chrome.browser.browser_controls.BrowserControlsVisibilityManager;
 import org.chromium.chrome.browser.layouts.CompositorModelChangeProcessor;
 import org.chromium.chrome.browser.layouts.LayoutManager;
 import org.chromium.chrome.browser.layouts.SceneOverlay;
 import org.chromium.chrome.browser.layouts.scene_layer.SceneOverlayLayer;
 import org.chromium.chrome.browser.tab.Tab;
-import org.chromium.chrome.browser.theme.TopUiThemeColorProvider;
+import org.chromium.chrome.browser.theme.ToolbarThemeColorProvider;
 import org.chromium.chrome.browser.toolbar.R;
 import org.chromium.chrome.browser.toolbar.ToolbarProgressBar;
 import org.chromium.components.browser_ui.widget.ClipDrawableProgressBar;
@@ -39,7 +39,7 @@ public class TopToolbarOverlayCoordinator implements SceneOverlay {
     private final TopToolbarSceneLayer mSceneLayer;
 
     /** Handles processing updates to the model. */
-    private final CompositorModelChangeProcessor mChangeProcessor;
+    private final @Nullable CompositorModelChangeProcessor mChangeProcessor;
 
     /** Business logic for this overlay. */
     private final TopToolbarOverlayMediator mMediator;
@@ -51,9 +51,9 @@ public class TopToolbarOverlayCoordinator implements SceneOverlay {
             LayoutManager layoutManager,
             Callback<ClipDrawableProgressBar.DrawingInfo> progressInfoCallback,
             NullableObservableSupplier<Tab> tabSupplier,
-            BrowserControlsStateProvider browserControlsStateProvider,
+            BrowserControlsVisibilityManager browserControlsVisibilityManager,
             Supplier<ResourceManager> resourceManagerSupplier,
-            TopUiThemeColorProvider topUiThemeColorProvider,
+            ToolbarThemeColorProvider toolbarThemeColorProvider,
             NonNullObservableSupplier<Integer> bottomToolbarControlsOffsetSupplier,
             NonNullObservableSupplier<Boolean> suppressToolbarSceneLayerSupplier,
             int layoutsToShowOn,
@@ -73,7 +73,7 @@ public class TopToolbarOverlayCoordinator implements SceneOverlay {
                         .with(TopToolbarOverlayProperties.X_OFFSET, 0)
                         .with(
                                 TopToolbarOverlayProperties.LEGACY_CONTENT_OFFSET,
-                                browserControlsStateProvider.getContentOffset())
+                                browserControlsVisibilityManager.getContentOffset())
                         .with(TopToolbarOverlayProperties.ANONYMIZE, false)
                         .with(TopToolbarOverlayProperties.SHOW_SHADOW, true)
                         .build();
@@ -88,8 +88,8 @@ public class TopToolbarOverlayCoordinator implements SceneOverlay {
                         layoutManager,
                         progressInfoCallback,
                         tabSupplier,
-                        browserControlsStateProvider,
-                        topUiThemeColorProvider,
+                        browserControlsVisibilityManager,
+                        toolbarThemeColorProvider,
                         bottomToolbarControlsOffsetSupplier,
                         suppressToolbarSceneLayerSupplier,
                         layoutsToShowOn,
@@ -106,7 +106,14 @@ public class TopToolbarOverlayCoordinator implements SceneOverlay {
         mMediator.setIsAndroidViewVisible(isVisible);
     }
 
-    /** @param visible Whether the overlay and shadow should be visible despite other signals. */
+    /** Sets whether the toolbar hairline should be suppressed. */
+    public void onToolbarHairlineSuppressedChanged(boolean suppressed) {
+        if (mMediator != null) mMediator.onToolbarHairlineSuppressedChanged(suppressed);
+    }
+
+    /**
+     * @param visible Whether the overlay and shadow should be visible despite other signals.
+     */
     public void setManualVisibility(boolean visible) {
         mMediator.setManualVisibility(visible);
     }
@@ -143,7 +150,9 @@ public class TopToolbarOverlayCoordinator implements SceneOverlay {
 
     /** Clean up this component. */
     public void destroy() {
-        mChangeProcessor.destroy();
+        if (mChangeProcessor != null) {
+            mChangeProcessor.destroy();
+        }
         mMediator.destroy();
         mSceneLayer.destroy();
     }

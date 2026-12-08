@@ -29,8 +29,7 @@ class CORE_EXPORT TimelineTrigger : public AnimationTrigger {
   using TriggerBoundaries = TimelineTriggerRange::TriggerBoundaries;
   using CcBoundaries = cc::TimelineTrigger::Boundaries;
 
-  TimelineTrigger(TimelineTriggerRangeList* ranges,
-                  Element* owning_element = nullptr);
+  explicit TimelineTrigger(TimelineTriggerRangeList* ranges);
   static TimelineTrigger* Create(
       ExecutionContext* execution_context,
       const HeapVector<Member<TimelineTriggerOptions>>& options,
@@ -75,14 +74,14 @@ class CORE_EXPORT TimelineTrigger : public AnimationTrigger {
                                        active_start, active_end);
     }
   }
-  TriggerBoundaries ComputeTriggerBoundariesForTest(
+  std::optional<TriggerBoundaries> ComputeTriggerBoundariesForTest(
       double current_offset,
       Element& timeline_source,
       const ScrollTimeline& timeline) {
     // TODO(crbug.com/473568234): Support multiple timelines.
     return GetRange() ? GetRange()->ComputeTriggerBoundariesForTest(
                             current_offset, timeline_source, timeline)
-                      : TriggerBoundaries();
+                      : std::nullopt;
   }
 
   bool CanTrigger() const override;
@@ -90,6 +89,8 @@ class CORE_EXPORT TimelineTrigger : public AnimationTrigger {
 
   State GetState() { return state_; }
   bool Update();
+
+  void ExecutePendingCompositorNotifications() override;
 
   void Trace(Visitor* visitor) const override;
 
@@ -118,8 +119,17 @@ class CORE_EXPORT TimelineTrigger : public AnimationTrigger {
 
   // These functions are called when the cc::AnimationTrigger associated with
   // this trigger observes the related conditions on the compositor thread.
-  void NotifyActivated() override;
-  void NotifyDeactivated() override;
+  // ExecutePendingCompositorNotifications() syncs them later.
+  void NotifyActivated(base::TimeTicks activate_time) override;
+  void NotifyDeactivated(base::TimeTicks deactivate_time) override;
+
+  // An activation or deactivation observed by the compositor at |time|.
+  struct CompositorNotification {
+    State state;
+    base::TimeDelta time;
+  };
+  void ExecuteCompositorNotification(
+      const CompositorNotification& notification);
 
   void HandlePostTripAdd(Animation* animation,
                          Behavior activate_behavior,
@@ -135,6 +145,10 @@ class CORE_EXPORT TimelineTrigger : public AnimationTrigger {
   Member<TimelineTriggerRangeList> ranges_;
 
   State state_;
+
+  // Activations and deactivations observed on the impl thread that haven't
+  // been synced yet, see ExecutePendingCompositorNotifications().
+  Vector<CompositorNotification> pending_compositor_notifications_;
 };
 
 template <>

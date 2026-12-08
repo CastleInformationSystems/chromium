@@ -10,9 +10,9 @@
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/lifetime/termination_notification.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -41,7 +41,7 @@ class BrowserShutdownBrowserTest : public InProcessBrowserTest {
 // ChromeOS has the different shutdown flow on user initiated exit process.
 // See the comment for chrome::AttemptUserExit() function declaration.
 #if !BUILDFLAG(IS_CHROMEOS)
-// Mac browser shutdown is flaky: https://crbug.com/1259913
+// Mac browser shutdown is flaky: https://crbug.com/40201651
 #if BUILDFLAG(IS_MAC)
 #define MAYBE_ClosingShutdownHistograms DISABLED_ClosingShutdownHistograms
 #else
@@ -66,7 +66,7 @@ IN_PROC_BROWSER_TEST_F(BrowserShutdownBrowserTest,
   histogram_tester_.ExpectTotalCount("Shutdown.WindowClose.Time2", 1);
 }
 
-// Flakes on Mac12.0: https://crbug.com/1259913
+// Flakes on Mac12.0: https://crbug.com/40201651
 #if BUILDFLAG(IS_MAC)
 #define MAYBE_TwoBrowsersClosingShutdownHistograms \
   DISABLED_TwoBrowsersClosingShutdownHistograms
@@ -78,7 +78,7 @@ IN_PROC_BROWSER_TEST_F(BrowserShutdownBrowserTest,
                        MAYBE_TwoBrowsersClosingShutdownHistograms) {
   ASSERT_TRUE(
       ui_test_utils::NavigateToURL(browser(), GURL("browser://version")));
-  Browser* browser2 = CreateBrowser(browser()->profile());
+  BrowserWindowInterface* browser2 = CreateBrowser(browser()->GetProfile());
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser2, GURL("browser://help")));
 
   base::MockCallback<BrowserWindowInterface::BrowserDidCloseCallback>
@@ -120,12 +120,11 @@ IN_PROC_BROWSER_TEST_F(BrowserShutdownBrowserTest, ShutdownConfirmation) {
   const int modifiers = ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN;
 
   ui::test::EventGenerator generator(
-      browser()->window()->GetNativeWindow()->GetRootWindow());
+      browser()->GetWindow()->GetNativeWindow()->GetRootWindow());
 
   // Press the accelerator for quitting.
   generator.PressKey(ui::VKEY_Q, modifiers);
   generator.ReleaseKey(ui::VKEY_Q, modifiers);
-  base::RunLoop().RunUntilIdle();
 
   EXPECT_FALSE(browser_shutdown::IsTryingToQuit());
 }

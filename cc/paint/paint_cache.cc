@@ -39,7 +39,7 @@ void ClientPaintCache::Put(PaintCacheDataType type,
   if (max_budget_ == kNoCachingBudget)
     return;
   auto key = std::make_pair(type, id);
-  DCHECK(cache_map_.Peek(key) == cache_map_.end());
+  CHECK(cache_map_.Peek(key) == cache_map_.end());
 
   pending_entries_.push_back(key);
   cache_map_.Put(key, size);
@@ -75,7 +75,7 @@ void ClientPaintCache::Purge(PurgedData* purged_data) {
     PaintCacheId id = it->first.second;
 
     EraseFromMap(it);
-    UNSAFE_TODO((*purged_data)[static_cast<uint32_t>(type)]).push_back(id);
+    (*purged_data)[static_cast<uint32_t>(type)].push_back(id);
   }
 }
 

@@ -19,10 +19,6 @@
 #include "ui/display/screen_infos.h"
 #include "ui/gfx/geometry/rect.h"
 
-namespace cc {
-class RenderFrameMetadata;
-}
-
 namespace blink {
 struct FrameVisualProperties;
 }  // namespace blink
@@ -90,6 +86,10 @@ class FrameConnector : public input::ChildFrameInputHelper::Delegate {
   // Returns the view for the top-level frame under the same WebContents.
   virtual RenderWidgetHostViewBase* GetRootRenderWidgetHostView() = 0;
 
+  // Returns the view whose page scale should be changed by pinch zoom
+  // originating in this connector's view.
+  virtual input::RenderWidgetHostViewInput* GetPinchZoomTarget() = 0;
+
   // Notify the frame connector that the renderer process has terminated.
   virtual void RenderProcessGone() = 0;
 
@@ -146,8 +146,6 @@ class FrameConnector : public input::ChildFrameInputHelper::Delegate {
   // Returns the state of the frame's intersection with the top-level viewport.
   virtual const blink::mojom::ViewportIntersectionState&
   GetIntersectionState() = 0;
-  // Return the latest capture sequence number for this subframe.
-  virtual uint32_t GetCaptureSequenceNumber() = 0;
   // Return the rect in DIP that the RenderWidgetHostViewChildFrame's content
   // will render into.
   virtual const gfx::Rect& GetRectInParentViewInDip() = 0;
@@ -195,8 +193,8 @@ class FrameConnector : public input::ChildFrameInputHelper::Delegate {
 
   // Called by RenderWidgetHostViewChildFrame when the child frame has updated
   // its visual properties and its viz::LocalSurfaceId has changed.
-  virtual void DidUpdateVisualProperties(
-      const cc::RenderFrameMetadata& metadata) = 0;
+  virtual void DidUpdateChildLocalSurfaceId(
+      const viz::LocalSurfaceId& local_surface_id) = 0;
 
   // Called by RenderWidgetHostViewChildFrame to update the visibility of any
   // nested child RWHVCFs inside it.
@@ -207,24 +205,14 @@ class FrameConnector : public input::ChildFrameInputHelper::Delegate {
   // if not.
   virtual void SetLocalFrameSize(const gfx::Size& local_frame_size) = 0;
 
-  // Called to resize the child renderer. |rect_in_parent_view| is in physical
+  // Called to resize the child renderer. `rect_in_parent_view` is in physical
   // pixels.
   virtual void SetRectInParentView(const gfx::Rect& rect_in_parent_view) = 0;
 
-  virtual void SetIsInert(bool inert) = 0;
-
-  // Handlers for messages received from the parent frame called
-  // from RenderFrameProxyHost to be sent to |view_|.
-  virtual void OnSetInheritedEffectiveTouchAction(cc::TouchAction) = 0;
+  // Handler for visibility updates received from the parent frame to be sent to
+  // `view_`.
   virtual void OnVisibilityChanged(
       blink::mojom::FrameVisibility visibility) = 0;
-
-  virtual void UpdateRenderThrottlingStatus(bool is_throttled,
-                                            bool subtree_throttled,
-                                            bool display_locked) = 0;
-  virtual void UpdateViewportIntersection(
-      const blink::mojom::ViewportIntersectionState& intersection_state,
-      const std::optional<blink::FrameVisualProperties>& visual_properties) = 0;
 
   // Returns whether the child widget is actually visible to the user.  This is
   // different from the IsHidden override, and takes into account viewport

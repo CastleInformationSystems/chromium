@@ -6,10 +6,12 @@
 #define CHROME_BROWSER_GLIC_COMMON_GLIC_TAB_OBSERVER_IMPL_H_
 
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "chrome/browser/glic/common/glic_tab_observer.h"
 #include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+#include "components/tabs/public/tab_interface.h"
 
 class BrowserCollection;
 class BrowserWindowInterface;
@@ -33,16 +35,22 @@ class GlicTabObserverImpl : public GlicTabObserver,
       const TabStripModelChange& change,
       const TabStripSelectionChange& selection) override;
   void OnTabChangedAt(tabs::TabInterface* tab,
-                      int index,
                       TabChangeType change_type) override;
+  void TabGroupedStateChanged(TabStripModel* tab_strip_model,
+                              std::optional<tab_groups::TabGroupId> old_group,
+                              std::optional<tab_groups::TabGroupId> new_group,
+                              tabs::TabInterface* tab,
+                              int index) override;
 
  private:
+  TabCreationType DetermineTabCreationType(tabs::TabInterface* new_tab);
+
   raw_ptr<Profile> profile_;
   EventCallback callback_;
   base::ScopedObservation<BrowserCollection, BrowserCollectionObserver>
       browser_observation_{this};
 
-  TabCreationType DetermineTabCreationType(tabs::TabInterface* new_tab);
+  base::WeakPtrFactory<GlicTabObserverImpl> weak_ptr_factory_{this};
 };
 
 #endif  // CHROME_BROWSER_GLIC_COMMON_GLIC_TAB_OBSERVER_IMPL_H_

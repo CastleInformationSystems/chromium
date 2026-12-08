@@ -9,6 +9,7 @@
 #include <string>
 
 #include "ash/constants/ash_features.h"
+#include "ash/constants/ash_login_pref_names.h"
 #include "ash/constants/ash_pref_names.h"
 #include "ash/public/cpp/shelf_test_api.h"
 #include "ash/public/cpp/test/shell_test_api.h"
@@ -17,10 +18,8 @@
 #include "base/run_loop.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "chrome/browser/ash/accessibility/accessibility_manager.h"
-#include "chrome/browser/ash/login/login_pref_names.h"
 #include "chrome/browser/ash/login/marketing_backend_connector.h"
 #include "chrome/browser/ash/login/test/js_checker.h"
-#include "chrome/browser/ash/login/test/local_state_mixin.h"
 #include "chrome/browser/ash/login/test/login_manager_mixin.h"
 #include "chrome/browser/ash/login/test/oobe_base_test.h"
 #include "chrome/browser/ash/login/test/oobe_screen_exit_waiter.h"
@@ -28,17 +27,12 @@
 #include "chrome/browser/ash/login/test/user_policy_mixin.h"
 #include "chrome/browser/ash/login/wizard_controller.h"
 #include "chrome/browser/ash/policy/test_support/embedded_policy_test_server_mixin.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/ash/login/login_display_host.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/webui/ash/login/gaia_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/marketing_opt_in_screen_handler.h"
-#include "chrome/common/chrome_features.h"
-#include "chrome/common/pref_names.h"
 #include "chrome/test/base/fake_gaia_mixin.h"
-#include "chromeos/constants/chromeos_features.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/test/browser_test.h"
 #include "google_apis/gaia/gaia_id.h"
@@ -47,10 +41,6 @@
 namespace ash {
 namespace {
 
-const test::UIPath kChromebookGameTitle = {"marketing-opt-in",
-                                           "marketingOptInGameDeviceTitle"};
-const test::UIPath kChromebookGameSubtitle = {
-    "marketing-opt-in", "marketingOptInGameDeviceSubtitle"};
 const test::UIPath kChromebookEmailToggle = {"marketing-opt-in",
                                              "chromebookUpdatesOption"};
 const test::UIPath kChromebookEmailToggleDiv = {"marketing-opt-in",
@@ -98,8 +88,7 @@ const RegionToCodeMap kDoubleOptInCountries[]{
     {"Germany", "Europe/Berlin", "de", false, false, false}};
 
 // Base class for simple tests on the marketing opt-in screen.
-class MarketingOptInScreenTest : public OobeBaseTest,
-                                 public LocalStateMixin::Delegate {
+class MarketingOptInScreenTest : public OobeBaseTest {
  public:
   ~MarketingOptInScreenTest() override = default;
 
@@ -129,9 +118,10 @@ class MarketingOptInScreenTest : public OobeBaseTest,
   void WaitForScreenExit();
 
   // US as default location for non-parameterized tests.
-  void SetUpLocalState() override {
-    g_browser_process->local_state()->SetString(
-        ash::prefs::kSigninScreenTimezone, "America/Los_Angeles");
+  void SetUpLocalStatePrefService(PrefService* local_state) override {
+    OobeBaseTest::SetUpLocalStatePrefService(local_state);
+    local_state->SetString(ash::prefs::kSigninScreenTimezone,
+                           "America/Los_Angeles");
   }
 
   // Logs in as a normal user. Overridden by subclasses.
@@ -152,7 +142,6 @@ class MarketingOptInScreenTest : public OobeBaseTest,
   MarketingOptInScreen::ScreenExitCallback original_callback_;
 
   FakeGaiaMixin fake_gaia_{&mixin_host_};
-  LocalStateMixin local_state_mixin_{&mixin_host_, this};
 };
 
 /**
@@ -473,12 +462,6 @@ class RegionAsParameterInterface
       ::testing::TestParamInfo<RegionToCodeMap> param_info) {
     return param_info.param.test_name;
   }
-
-  void SetUpLocalStateRegion() {
-    RegionToCodeMap param = GetParam();
-    g_browser_process->local_state()->SetString(
-        ash::prefs::kSigninScreenTimezone, param.region);
-  }
 };
 
 // Tests that all country codes are correct given the timezone.
@@ -488,7 +471,12 @@ class MarketingTestCountryCodes : public MarketingOptInScreenTestWithRequest,
   MarketingTestCountryCodes() = default;
   ~MarketingTestCountryCodes() = default;
 
-  void SetUpLocalState() override { SetUpLocalStateRegion(); }
+  void SetUpLocalStatePrefService(PrefService* local_state) override {
+    MarketingOptInScreenTestWithRequest::SetUpLocalStatePrefService(
+        local_state);
+    RegionToCodeMap param = GetParam();
+    local_state->SetString(ash::prefs::kSigninScreenTimezone, param.region);
+  }
 };
 
 // Tests that the given timezone resolves to the correct location and
@@ -584,43 +572,6 @@ IN_PROC_BROWSER_TEST_F(MarketingOptInScreenTestNotBrandedChrome,
   WaitForScreenExit();
   EXPECT_EQ(screen_result_.value(),
             MarketingOptInScreen::Result::NOT_APPLICABLE);
-}
-
-class MarketingOptInScreenTestGameDevice : public MarketingOptInScreenTest {
- public:
-  MarketingOptInScreenTestGameDevice() {
-    feature_list_.Reset();
-    feature_list_.InitWithFeatures(
-        {
-            chromeos::features::kCloudGamingDevice,
-        },
-        {});
-  }
-};
-
-IN_PROC_BROWSER_TEST_F(MarketingOptInScreenTestGameDevice,
-                       ScreenElementsVisible) {
-  PerformLogin();
-  OobeScreenExitWaiter(GetFirstSigninScreen()).Wait();
-  // Expect the screen to not have been shown before.
-  EXPECT_FALSE(ProfileManager::GetActiveUserProfile()->GetPrefs()->GetBoolean(
-      prefs::kOobeMarketingOptInScreenFinished));
-  LoginDisplayHost::default_host()->StartWizard(
-      MarketingOptInScreenView::kScreenId);
-
-  OobeScreenWaiter(MarketingOptInScreenView::kScreenId).Wait();
-  // check the Screen is Visible
-  test::OobeJS().ExpectVisiblePath(
-      {"marketing-opt-in", "marketingOptInOverviewDialog"});
-  // check the correct game mode title is visible
-  test::OobeJS().ExpectVisiblePath(kChromebookGameTitle);
-  // check the correct game mode description is visible
-  test::OobeJS().ExpectVisiblePath(kChromebookGameSubtitle);
-  TapOnGetStartedAndWaitForScreenExit();
-
-  // Expect the screen to be marked as shown.
-  EXPECT_TRUE(ProfileManager::GetActiveUserProfile()->GetPrefs()->GetBoolean(
-      prefs::kOobeMarketingOptInScreenFinished));
 }
 
 }  // namespace

@@ -4,17 +4,17 @@
 
 #include "components/crash/core/app/crash_reporter_client.h"
 
+#include <stdint.h>
+
+#include "base/check.h"
+#include "base/containers/span.h"
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
 
-// On Windows don't use FilePath and logging.h.
+// On Windows don't use FilePath.
 // http://crbug.com/604923
 #if !BUILDFLAG(IS_WIN)
-#include "base/check.h"
 #include "base/files/file_path.h"
-#else
-#include <assert.h>
-#define DCHECK assert
 #endif
 
 namespace crash_reporter {
@@ -28,9 +28,6 @@ const char kDefaultUploadURL[] = "https://clients2.google.com/cr/report";
 #endif
 
 }  // namespace
-
-ProductInfo::ProductInfo() = default;
-ProductInfo::~ProductInfo() = default;
 
 void SetCrashReporterClient(CrashReporterClient* client) {
   g_client = client;
@@ -153,12 +150,35 @@ std::string CrashReporterClient::GetUploadUrl() {
 #endif
 }
 
+bool CrashReporterClient::ShouldRateLimitUploads() {
+  return true;
+}
+
+bool CrashReporterClient::ShouldCompressUploads() {
+  return true;
+}
+
+std::map<std::string, std::string>
+CrashReporterClient::GetExtraProcessAnnotations() {
+  return {};
+}
+
 bool CrashReporterClient::ShouldMonitorCrashHandlerExpensively() {
   return false;
 }
 
 bool CrashReporterClient::EnableBreakpadForProcess(
     const std::string& process_type) {
+  return false;
+}
+
+std::vector<base::ReadOnlySharedMemoryRegion>
+CrashReporterClient::GetUserStreamSharedMemoryRegions() {
+  return {};
+}
+
+bool CrashReporterClient::WriteUserStreamData(uint32_t user_stream_type,
+                                              base::span<const uint8_t> data) {
   return false;
 }
 

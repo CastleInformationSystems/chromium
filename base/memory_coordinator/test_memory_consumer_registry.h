@@ -8,11 +8,12 @@
 #include <stddef.h>
 
 #include <cstddef>
-#include <vector>
 
 #include "base/functional/callback.h"
 #include "base/memory/weak_ptr.h"
 #include "base/memory_coordinator/memory_consumer_registry.h"
+#include "base/memory_coordinator/memory_limit.h"
+#include "base/observer_list.h"
 
 namespace base {
 
@@ -26,25 +27,40 @@ class TestMemoryConsumerRegistry : public MemoryConsumerRegistry {
   // MemoryConsumerRegistry:
   void OnMemoryConsumerAdded(uint32_t consumer_id,
                              std::string_view consumer_name,
-                             std::optional<MemoryConsumerTraits> traits,
-                             RegisteredMemoryConsumer consumer) override;
+                             MemoryConsumerTraits traits,
+                             MemoryConsumer* consumer) override;
   void OnMemoryConsumerRemoved(uint32_t consumer_id,
-                               RegisteredMemoryConsumer consumer) override;
+                               MemoryConsumer* consumer) override;
 
-  // Invokes UpdateMemoryLimit(percentage) on all consumers.
-  void NotifyUpdateMemoryLimit(int percentage);
+  // Invokes UpdateMemoryLimit(memory_limit) on all consumers. The limit is also
+  // applied to consumers registered afterwards.
+  void NotifyUpdateMemoryLimit(MemoryLimit memory_limit);
 
-  // Invokes DoReleaseMemory() on all consumers.
+  // Invokes ReleaseMemory() on all consumers.
   void NotifyReleaseMemory();
 
-  void NotifyUpdateMemoryLimitAsync(int percentage,
+  // Invokes UpdateMemoryLimit(memory_limit) followed by ReleaseMemory() on
+  // all consumers.
+  void NotifyUpdateMemoryLimitAndRelease(MemoryLimit memory_limit);
+
+  // Async versions of the methods above.
+  void NotifyUpdateMemoryLimitAsync(MemoryLimit memory_limit,
                                     OnceClosure on_notification_sent_callback);
   void NotifyReleaseMemoryAsync(OnceClosure on_notification_sent_callback);
+  void NotifyUpdateMemoryLimitAndReleaseAsync(
+      MemoryLimit memory_limit,
+      OnceClosure on_notification_sent_callback);
 
-  size_t size() const { return memory_consumers_.size(); }
+  size_t size() const { return size_; }
 
  private:
-  std::vector<RegisteredMemoryConsumer> memory_consumers_;
+  ObserverList<MemoryConsumer> memory_consumers_{
+      ObserverListPolicy::EXISTING_ONLY};
+  size_t size_ = 0;
+
+  // The last limit passed to NotifyUpdateMemoryLimit(). Applied to consumers
+  // that register afterwards, like the production registries do.
+  MemoryLimit current_memory_limit_ = MemoryLimit::Default();
 
   WeakPtrFactory<TestMemoryConsumerRegistry> weak_ptr_factory_{this};
 };

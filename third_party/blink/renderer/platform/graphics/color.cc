@@ -42,6 +42,7 @@
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/wtf/math_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/character_visitor.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_view.h"
 #include "third_party/skia/include/core/SkColor.h"
@@ -91,10 +92,11 @@ inline bool ParseHexColorInternal(base::span<const CharacterType> name,
   }
   uint32_t value = 0;
   for (unsigned i = 0; i < name.size(); ++i) {
-    if (!IsASCIIHexDigit(name[i]))
+    if (!IsAsciiHexDigit(name[i])) {
       return false;
+    }
     value <<= 4;
-    value |= ToASCIIHexValue(name[i]);
+    value |= ToAsciiHexValue(name[i]);
   }
   if (name.size() == 6) {
     color = Color::FromRGBA32(0xFF000000 | value);
@@ -132,7 +134,7 @@ inline const NamedColor* FindNamedColor(const String& name) {
     const UChar c = name[i];
     if (!c || c > 0x7F)
       return nullptr;
-    buffer[i] = ToASCIILower(static_cast<char>(c));
+    buffer[i] = ToAsciiLower(static_cast<char>(c));
   }
   return FindColor(base::as_string_view(base::span(buffer).first(length)));
 }
@@ -302,13 +304,6 @@ Color Color::FromColorMix(Color::ColorSpace interpolation_space,
                                    color2, percentage);
 
   result.alpha_ *= alpha_multiplier;
-
-  // Legacy colors that are the result of color-mix should serialize as
-  // color(srgb ... ).
-  // See: https://github.com/mozilla/wg-decisions/issues/1125
-  if (result.IsLegacyColorSpace(result.color_space_)) {
-    result.ConvertToColorSpace(Color::ColorSpace::kSRGB);
-  }
   return result;
 }
 
@@ -383,6 +378,12 @@ std::array<bool, 3> Color::GetAnalogousMissingComponents(
   const bool param1_is_none = Param1IsNone();
   const bool param2_is_none = Param2IsNone();
 
+  // If all color components are missing in the source space, they should be
+  // missing in the destination space as well.
+  if (param0_is_none && param1_is_none && param2_is_none) {
+    return {param0_is_none, param1_is_none, param2_is_none};
+  }
+
   switch (color_space_) {
     case ColorSpace::kSRGB:
     case ColorSpace::kSRGBLinear:
@@ -409,11 +410,15 @@ std::array<bool, 3> Color::GetAnalogousMissingComponents(
       }
       // Lightness carries forward to *lch (component 0).
       if (is_lch(interpolation_space)) {
-        return {param0_is_none, false, false};
+        // The analogous set is a and b.
+        const bool analogous_set_missing = param1_is_none && param2_is_none;
+        return {param0_is_none, analogous_set_missing, analogous_set_missing};
       }
       // Lightness carries forward to hsl (component 2).
       if (interpolation_space == ColorSpace::kHSL) {
-        return {false, false, param0_is_none};
+        // The analogous set is a and b.
+        const bool analogous_set_missing = param1_is_none && param2_is_none;
+        return {analogous_set_missing, analogous_set_missing, param0_is_none};
       }
       break;
     case ColorSpace::kLch:
@@ -427,9 +432,17 @@ std::array<bool, 3> Color::GetAnalogousMissingComponents(
       if (interpolation_space == ColorSpace::kHSL) {
         return {param2_is_none, param1_is_none, param0_is_none};
       }
+      // Hue carry forward to hwb, swapping component 0 with component 2.
+      if (interpolation_space == ColorSpace::kHWB) {
+        // The analogous set is L and C.
+        const bool analogous_set_missing = param0_is_none && param1_is_none;
+        return {param2_is_none, analogous_set_missing, analogous_set_missing};
+      }
       // Lightness carries forward to *Lab (component 0).
       if (is_lab(interpolation_space)) {
-        return {param0_is_none, false, false};
+        // The analogous set is C and H.
+        const bool analogous_set_missing = param1_is_none && param2_is_none;
+        return {param0_is_none, analogous_set_missing, analogous_set_missing};
       }
       break;
     case ColorSpace::kHSL:
@@ -440,21 +453,29 @@ std::array<bool, 3> Color::GetAnalogousMissingComponents(
       }
       // Lightness carries forward to *Lab (component 0).
       if (is_lab(interpolation_space)) {
-        return {param2_is_none, false, false};
+        // The analogous set is H and S.
+        const bool analogous_set_missing = param0_is_none && param1_is_none;
+        return {param2_is_none, analogous_set_missing, analogous_set_missing};
       }
       // Hue carries forward to hwb (component 0).
       if (interpolation_space == ColorSpace::kHWB) {
-        return {param0_is_none, false, false};
+        // The analogous set is S and L.
+        const bool analogous_set_missing = param1_is_none && param2_is_none;
+        return {param0_is_none, analogous_set_missing, analogous_set_missing};
       }
       break;
     case ColorSpace::kHWB:
       // Hue carries forward to hsl (component 0).
       if (interpolation_space == ColorSpace::kHSL) {
-        return {param0_is_none, false, false};
+        // The analogous set is W and B.
+        const bool analogous_set_missing = param1_is_none && param2_is_none;
+        return {param0_is_none, analogous_set_missing, analogous_set_missing};
       }
       // Hue carries forward to *Lch (component 2).
       if (is_lch(interpolation_space)) {
-        return {false, false, param0_is_none};
+        // The analogous set is W and B.
+        const bool analogous_set_missing = param1_is_none && param2_is_none;
+        return {analogous_set_missing, analogous_set_missing, param0_is_none};
       }
       break;
     case ColorSpace::kNone:
@@ -544,11 +565,11 @@ Color Color::InterpolateColors(Color::ColorSpace interpolation_space,
     hue_method = HueInterpolationMethod::kShorter;
   }
 
+  const std::optional<int> hue_index = HueComponentIndex(interpolation_space);
   std::optional<float> param0 =
       (color1.param0_is_none_ && color2.param0_is_none_)
           ? std::optional<float>(std::nullopt)
-      : (interpolation_space == ColorSpace::kHSL ||
-         interpolation_space == ColorSpace::kHWB)
+      : hue_index == 0
           ? HueInterpolation(color1.param0_, color2.param0_, percentage,
                              hue_method.value())
           : blink::Blend(color1.param0_, color2.param0_, percentage);
@@ -561,7 +582,7 @@ Color Color::InterpolateColors(Color::ColorSpace interpolation_space,
   std::optional<float> param2 =
       (color1.param2_is_none_ && color2.param2_is_none_)
           ? std::optional<float>(std::nullopt)
-      : (IsChromaSecondComponent(interpolation_space))
+      : hue_index == 2
           ? HueInterpolation(color1.param2_, color2.param2_, percentage,
                              hue_method.value())
           : blink::Blend(color1.param2_, color2.param2_, percentage);
@@ -867,11 +888,13 @@ float Color::PremultiplyColor() {
   // is the same as unpremultiplied.
   if (alpha_is_none_)
     return alpha_;
+  const std::optional<int> hue_index = HueComponentIndex(color_space_);
   float alpha = alpha_;
-  if (color_space_ != ColorSpace::kHSL && color_space_ != ColorSpace::kHWB)
+  if (hue_index != 0) {
     param0_ = param0_ * alpha_;
+  }
   param1_ = param1_ * alpha_;
-  if (!IsChromaSecondComponent(color_space_)) {
+  if (hue_index != 2) {
     param2_ = param2_ * alpha_;
   }
   alpha_ = 1.0f;
@@ -882,19 +905,21 @@ void Color::UnpremultiplyColor() {
   // By the spec (https://www.w3.org/TR/css-color-4/#interpolation) Hue values
   // are not premultiplied, and if alpha is none, the color premultiplied value
   // is the same as unpremultiplied.
-  if (alpha_is_none_ || alpha_ == 0.0f)
+  if (alpha_is_none_ || alpha_ == 0.0f) {
     return;
-
-  if (color_space_ != ColorSpace::kHSL && color_space_ != ColorSpace::kHWB)
+  }
+  const std::optional<int> hue_index = HueComponentIndex(color_space_);
+  if (hue_index != 0) {
     param0_ = param0_ / alpha_;
+  }
   param1_ = param1_ / alpha_;
-  if (!IsChromaSecondComponent(color_space_)) {
+  if (hue_index != 2) {
     param2_ = param2_ / alpha_;
   }
 }
 
-unsigned Color::GetHash() const {
-  unsigned result = HashInt(static_cast<uint8_t>(color_space_));
+uint32_t Color::GetHash() const {
+  uint32_t result = HashInt(static_cast<uint8_t>(color_space_));
   AddFloatToHash(result, param0_);
   AddFloatToHash(result, param1_);
   AddFloatToHash(result, param2_);
@@ -994,7 +1019,20 @@ String Color::ColorSpaceToString(Color::ColorSpace color_space) {
   }
 }
 
-static String ColorParamToString(float param, int precision = 6) {
+namespace {
+
+enum class ParamType {
+  kNumber,
+  kPercentage,
+};
+
+String ColorParamToString(float param,
+                          int precision = 6,
+                          ParamType param_type = ParamType::kNumber) {
+  const bool is_percentage = param_type == ParamType::kPercentage;
+  if (is_percentage) {
+    param *= 100;
+  }
   StringBuilder result;
   if (!isfinite(param)) {
     // https://www.w3.org/TR/css-values-4/#calc-serialize
@@ -1005,17 +1043,25 @@ static String ColorParamToString(float param, int precision = 6) {
     } else {
       result.AppendNumber(param, precision);
     }
+    if (is_percentage) {
+      result.Append(" * 1%");
+    }
     result.Append(")");
-    return result.ToString();
+    return result.ReleaseString();
   }
 
   result.AppendNumber(param, precision);
-  return result.ToString();
+  if (is_percentage) {
+    result.Append('%');
+  }
+  return result.ReleaseString();
 }
+
+}  // namespace
 
 String Color::SerializeAsCanvasColor() const {
   if (IsOpaque() && IsLegacyColorSpace(color_space_)) {
-    return String::Format("#%02x%02x%02x", Red(), Green(), Blue());
+    return Format("#{:02x}{:02x}{:02x}", Red(), Green(), Blue());
   }
 
   return SerializeAsCSSColor();
@@ -1076,7 +1122,7 @@ String Color::SerializeLegacyColorAsCSSColor() const {
   }
 
   result.Append(')');
-  return result.ToString();
+  return result.ReleaseString();
 }
 
 String Color::SerializeInternal() const {
@@ -1104,14 +1150,52 @@ String Color::SerializeInternal() const {
     alpha_is_none_ ? result.Append("none") : result.AppendNumber(alpha_);
   }
   result.Append(")");
-  return result.ToString();
+  return result.ReleaseString();
+}
+
+String Color::SerializeModernHslAndHwb() const {
+  StringBuilder result;
+  if (color_space_ == Color::ColorSpace::kHSL) {
+    result.Append("hsl");
+  } else {
+    result.Append("hwb");
+  }
+  result.Append('(');
+
+  param0_is_none_ ? result.Append("none")
+                  : result.Append(ColorParamToString(param0_));
+  result.Append(" ");
+  param1_is_none_
+      ? result.Append("none")
+      : result.Append(ColorParamToString(param1_, 6, ParamType::kPercentage));
+  result.Append(" ");
+  param2_is_none_
+      ? result.Append("none")
+      : result.Append(ColorParamToString(param2_, 6, ParamType::kPercentage));
+
+  if (alpha_ != 1.0 || alpha_is_none_) {
+    result.Append(" / ");
+    alpha_is_none_ ? result.Append("none") : result.AppendNumber(alpha_);
+  }
+  result.Append(")");
+  return result.ReleaseString();
 }
 
 String Color::SerializeAsCSSColor() const {
-  if (IsLegacyColorSpace(color_space_)) {
+  // https://drafts.csswg.org/css-color/#css-serialization-of-srgb
+  if (IsLegacy()) {
     return SerializeLegacyColorAsCSSColor();
   }
-
+  if (color_space_ == Color::ColorSpace::kHWB ||
+      color_space_ == Color::ColorSpace::kHSL) {
+    return SerializeModernHslAndHwb();
+  }
+  if (color_space_ == Color::ColorSpace::kSRGBLegacy) {
+    Color c = *this;
+    c.ConvertToColorSpace(Color::ColorSpace::kSRGB,
+                          /*resolve_missing_components=*/false);
+    return c.SerializeInternal();
+  }
   return SerializeInternal();
 }
 
@@ -1121,11 +1205,11 @@ String Color::NameForLayoutTreeAsText() const {
   }
 
   if (!IsOpaque()) {
-    return String::Format("#%02X%02X%02X%02X", Red(), Green(), Blue(),
-                          AlphaAsInteger());
+    return Format("#{:02X}{:02X}{:02X}{:02X}", Red(), Green(), Blue(),
+                  AlphaAsInteger());
   }
 
-  return String::Format("#%02X%02X%02X", Red(), Green(), Blue());
+  return Format("#{:02X}{:02X}{:02X}", Red(), Green(), Blue());
 }
 
 bool Color::SetNamedColor(const String& name) {
@@ -1258,11 +1342,9 @@ Color Color::InvertSRGB() const {
 Color::ColorSpace Color::GetColorInterpolationSpace() const {
   // If the color space is legacy and does not contain none, it should be
   // interpolated in srgb-legacy.
-  if (IsLegacyColorSpace(color_space_) && !param0_is_none_ &&
-      !param1_is_none_ && !param2_is_none_ && !alpha_is_none_) {
+  if (IsLegacy()) {
     return ColorSpace::kSRGBLegacy;
   }
-
   return ColorSpace::kOklab;
 }
 
@@ -1326,7 +1408,7 @@ String Color::SerializeInterpolationSpace(
       break;
   }
 
-  if (ColorSpaceHasHue(color_space)) {
+  if (HueComponentIndex(color_space)) {
     switch (hue_interpolation_method) {
       case Color::HueInterpolationMethod::kDecreasing:
         result.Append(" decreasing hue");

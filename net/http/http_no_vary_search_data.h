@@ -15,11 +15,13 @@
 #include "net/base/net_export.h"
 #include "net/base/pickle_traits.h"
 #include "net/http/structured_headers.h"
-#include "url/gurl.h"
+
+class GURL;
 
 namespace net {
 
 class HttpResponseHeaders;
+class UrlSearchParamsView;
 
 // Data extracted from No-Vary-Search header.
 //
@@ -61,6 +63,15 @@ class NET_EXPORT_PRIVATE HttpNoVarySearchData {
       const std::vector<std::string>& vary_params,
       bool vary_on_key_order);
 
+  // Parse No-Vary-Search from the value of a "No-Vary-Search" response header.
+  //
+  // Returns HttpNoVarySearchData if `value` is a correct No-Vary-Search header
+  // value, or a ParseErrorEnum if it is invalid. If `value` is empty, returns
+  // ParseErrorEnum::kDefaultValue.
+  static base::expected<HttpNoVarySearchData,
+                        HttpNoVarySearchData::ParseErrorEnum>
+  ParseFromHeaderValue(std::string_view value);
+
   // Parse No-Vary-Search from response headers.
   //
   // Returns HttpNoVarySearchData if a correct No-Vary-Search header is present
@@ -69,6 +80,10 @@ class NET_EXPORT_PRIVATE HttpNoVarySearchData {
   static base::expected<HttpNoVarySearchData,
                         HttpNoVarySearchData::ParseErrorEnum>
   ParseFromHeaders(const HttpResponseHeaders& response_headers);
+
+  // Returns true if the header value contains "params" with a boolean value.
+  // This form is going to be deprecated.
+  static bool HasBooleanParamsMember(std::string_view header_value);
 
   bool operator==(const HttpNoVarySearchData& rhs) const;
 
@@ -87,6 +102,14 @@ class NET_EXPORT_PRIVATE HttpNoVarySearchData {
   // UTF-8 string (not necessarily ASCII) and may end in significant whitespace.
   std::string CanonicalizeQuery(const GURL& url) const;
 
+  // Serializes the data back to a No-Vary-Search header value string.
+  //
+  // Returns `std::nullopt` if the serialization fails (see
+  // `net::structured_headers::SerializeDictionary`).
+  //
+  // If performance is concerned, consider to use `net::WriteToPickle()`.
+  std::optional<std::string> SerializeToString() const;
+
   // Member accessor methods.
   // Returns a copy of the affected params as a vector, hiding the internal
   // container type.
@@ -94,13 +117,11 @@ class NET_EXPORT_PRIVATE HttpNoVarySearchData {
   bool vary_on_key_order() const { return vary_on_key_order_; }
   bool vary_by_default() const { return vary_by_default_; }
 
-  // Direct access to the two AreEquivalent() implementations for tests and
-  // benchmarking.
-  bool AreEquivalentOldImplForTesting(const GURL& a, const GURL& b) const;
-  bool AreEquivalentNewImplForTesting(const GURL& a, const GURL& b) const;
-
  private:
   friend struct PickleTraits<HttpNoVarySearchData>;
+  friend NET_EXPORT_PRIVATE std::ostream& operator<<(
+      std::ostream& ostream,
+      const HttpNoVarySearchData& no_vary_search_data);
 
   // Permit HttpNoVarySearchData objects to be used as keys in Abseil maps.
   template <typename H>
@@ -115,17 +136,11 @@ class NET_EXPORT_PRIVATE HttpNoVarySearchData {
                         HttpNoVarySearchData::ParseErrorEnum>
   ParseNoVarySearchDictionary(const structured_headers::Dictionary& dict);
 
-  // The old implementation of AreEquivalent() using UrlSearchParams.
-  // TODO(https://crbug.com/444335347): Remove this.
-  bool AreEquivalentOldImpl(const GURL& a, const GURL& b) const;
+  // Applies No-Vary-Search rules to `params`.
+  void ApplyRulesToParams(UrlSearchParamsView& params) const;
 
-  // The new implementation of AreEquivalent() using UrlSearchParamsView.
-  bool AreEquivalentNewImpl(const GURL& a, const GURL& b) const;
-
-  // Applies No-Vary-Search rules to URL search params. This is a private
-  // template method so it can directly access affected_params_.
-  template <typename ParamsType>
-  void ApplyRulesToParams(ParamsType& params) const;
+  // Helper for `operator<<`.
+  void DescribeForLog(std::ostream& ostream) const;
 
   // LINT.IfChange(MagicNumber)
 
@@ -172,13 +187,9 @@ struct NET_EXPORT_PRIVATE PickleTraits<HttpNoVarySearchData> {
   static size_t PickleSize(const HttpNoVarySearchData& value);
 };
 
-class
-    NET_EXPORT_PRIVATE ScopedHttpNoVarySearchDataEquivalentImplementationOverrideForTesting {
- public:
-  explicit ScopedHttpNoVarySearchDataEquivalentImplementationOverrideForTesting(
-      bool use_new_implementation);
-  ~ScopedHttpNoVarySearchDataEquivalentImplementationOverrideForTesting();
-};
+NET_EXPORT_PRIVATE std::ostream& operator<<(
+    std::ostream& ostream,
+    const HttpNoVarySearchData& no_vary_search_data);
 
 }  // namespace net
 

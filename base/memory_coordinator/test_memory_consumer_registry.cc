@@ -27,38 +27,55 @@ TestMemoryConsumerRegistry::~TestMemoryConsumerRegistry() {
 void TestMemoryConsumerRegistry::OnMemoryConsumerAdded(
     uint32_t consumer_id,
     std::string_view consumer_name,
-    std::optional<MemoryConsumerTraits> traits,
-    RegisteredMemoryConsumer consumer) {
-  CHECK(!std::ranges::contains(memory_consumers_, consumer));
-  memory_consumers_.push_back(consumer);
+    MemoryConsumerTraits traits,
+    MemoryConsumer* consumer) {
+  CHECK(!memory_consumers_.HasObserver(consumer));
+  memory_consumers_.AddObserver(consumer);
+  size_++;
+
+  // The consumer's callbacks are suppressed during registration, so this only
+  // initializes its `memory_limit()`.
+  if (current_memory_limit_ != MemoryLimit::Default()) {
+    MemoryConsumerRegistry::NotifyUpdateMemoryLimit(consumer,
+                                                    current_memory_limit_);
+  }
 }
 
 void TestMemoryConsumerRegistry::OnMemoryConsumerRemoved(
     uint32_t consumer_id,
-    RegisteredMemoryConsumer consumer) {
-  size_t removed = std::erase(memory_consumers_, consumer);
-  CHECK_EQ(removed, 1u);
+    MemoryConsumer* consumer) {
+  CHECK(memory_consumers_.HasObserver(consumer));
+  memory_consumers_.RemoveObserver(consumer);
+  size_--;
 }
 
-void TestMemoryConsumerRegistry::NotifyUpdateMemoryLimit(int percentage) {
-  for (RegisteredMemoryConsumer consumer : memory_consumers_) {
-    consumer.UpdateMemoryLimit(percentage);
+void TestMemoryConsumerRegistry::NotifyUpdateMemoryLimit(
+    MemoryLimit memory_limit) {
+  current_memory_limit_ = memory_limit;
+  for (MemoryConsumer& consumer : memory_consumers_) {
+    MemoryConsumerRegistry::NotifyUpdateMemoryLimit(&consumer, memory_limit);
   }
 }
 
 void TestMemoryConsumerRegistry::NotifyReleaseMemory() {
-  for (RegisteredMemoryConsumer consumer : memory_consumers_) {
-    consumer.ReleaseMemory();
+  for (MemoryConsumer& consumer : memory_consumers_) {
+    MemoryConsumerRegistry::NotifyReleaseMemory(&consumer);
   }
 }
 
+void TestMemoryConsumerRegistry::NotifyUpdateMemoryLimitAndRelease(
+    MemoryLimit memory_limit) {
+  NotifyUpdateMemoryLimit(memory_limit);
+  NotifyReleaseMemory();
+}
+
 void TestMemoryConsumerRegistry::NotifyUpdateMemoryLimitAsync(
-    int percentage,
+    MemoryLimit memory_limit,
     OnceClosure on_notification_sent_callback) {
   SingleThreadTaskRunner::GetMainThreadDefault()->PostTaskAndReply(
       FROM_HERE,
       BindOnce(&TestMemoryConsumerRegistry::NotifyUpdateMemoryLimit,
-               weak_ptr_factory_.GetWeakPtr(), percentage),
+               weak_ptr_factory_.GetWeakPtr(), memory_limit),
       std::move(on_notification_sent_callback));
 }
 
@@ -68,6 +85,16 @@ void TestMemoryConsumerRegistry::NotifyReleaseMemoryAsync(
       FROM_HERE,
       BindOnce(&TestMemoryConsumerRegistry::NotifyReleaseMemory,
                weak_ptr_factory_.GetWeakPtr()),
+      std::move(on_notification_sent_callback));
+}
+
+void TestMemoryConsumerRegistry::NotifyUpdateMemoryLimitAndReleaseAsync(
+    MemoryLimit memory_limit,
+    OnceClosure on_notification_sent_callback) {
+  SingleThreadTaskRunner::GetMainThreadDefault()->PostTaskAndReply(
+      FROM_HERE,
+      BindOnce(&TestMemoryConsumerRegistry::NotifyUpdateMemoryLimitAndRelease,
+               weak_ptr_factory_.GetWeakPtr(), memory_limit),
       std::move(on_notification_sent_callback));
 }
 

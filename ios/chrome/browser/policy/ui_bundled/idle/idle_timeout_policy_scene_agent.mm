@@ -6,6 +6,7 @@
 
 #import <UIKit/UIKit.h>
 
+#import "base/task/sequenced_task_runner.h"
 #import "base/time/time.h"
 #import "components/enterprise/idle/idle_pref_names.h"
 #import "components/enterprise/idle/metrics.h"
@@ -21,10 +22,11 @@
 #import "ios/chrome/browser/policy/ui_bundled/idle/idle_timeout_launch_screen_view_controller.h"
 #import "ios/chrome/browser/policy/ui_bundled/idle/idle_timeout_policy_utils.h"
 #import "ios/chrome/browser/scoped_ui_blocker/ui_bundled/scoped_ui_blocker.h"
+#import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_ui_provider.h"
+#import "ios/chrome/browser/shared/coordinator/scene/state/scene_ui_blocker_state.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
-#import "ios/chrome/browser/shared/model/browser/browser_provider.h"
 #import "ios/chrome/browser/shared/model/browser/browser_provider_interface.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
@@ -39,7 +41,8 @@
 
 @interface IdleTimeoutPolicySceneAgent () <
     IdleServiceObserving,
-    IdleTimeoutConfirmationCoordinatorDelegate>
+    IdleTimeoutConfirmationCoordinatorDelegate,
+    SceneUIBlockerStateObserver>
 @end
 
 @implementation IdleTimeoutPolicySceneAgent {
@@ -81,6 +84,11 @@
   UIWindow* _launchScreenWindow;
 }
 
+- (void)setSceneState:(SceneState*)sceneState {
+  [super setSceneState:sceneState];
+  [sceneState.uiBlockerState addObserver:self];
+}
+
 - (instancetype)initWithSceneUIProvider:(id<SceneUIProvider>)sceneUIProvider
                            sceneHandler:(id<SceneCommands>)sceneHandler
                 snackbarCommandsHandler:(id<SnackbarCommands>)snackbarHandler
@@ -106,18 +114,12 @@
   _mainBrowser = nullptr;
   _idleService = nullptr;
   [self stopIdleTimeoutConfirmationCoordinator];
+  [sceneState.uiBlockerState removeObserver:self];
 }
 
 - (void)sceneStateDidEnableUI:(SceneState*)sceneState {
   // Setup objects that need the browser UI objects before being set.
   [self setupObserver];
-}
-
-- (void)sceneStateDidHideModalOverlay:(SceneState*)sceneState {
-  // Called to check if the dialog needs to be shown after a UI blocker has been
-  // released. This is the case when one scene is closed while showing the
-  // dialog, so any other open scene should take over showing the countdown.
-  [self maybeShowIdleTimeoutConfirmationDialog];
 }
 
 - (void)sceneState:(SceneState*)sceneState
@@ -129,6 +131,15 @@
   // needed because the scene state might not be foregrounded yet when
   // `onIdleTimeoutActionsCompleted` is called on foreground.
   [self maybeShowPostActionSnackbar];
+}
+
+#pragma mark - SceneUIBlockerStateObserver
+
+- (void)didHideModalOverlay {
+  // Called to check if the dialog needs to be shown after a UI blocker has been
+  // released. This is the case when one scene is closed while showing the
+  // dialog, so any other open scene should take over showing the countdown.
+  [self maybeShowIdleTimeoutConfirmationDialog];
 }
 
 #pragma mark - IdleServiceObserving
@@ -293,7 +304,7 @@
   }
 
   // Return YES if the scene is not blocked by a modal overlay.
-  return !self.sceneState.presentingModalOverlay;
+  return !self.sceneState.uiBlockerState.presentingModalOverlay;
 }
 
 // Shows the notification dialog if these two conditions are satisfied:
@@ -317,12 +328,17 @@
   // Set the pending snackbar flag for the agent that will show the dialog then
   // show then dismiss any modals and display the dialog.
   _pendingDisplayingSnackbar = YES;
-  _UIBlocker = std::make_unique<ScopedUIBlocker>(self.sceneState,
-                                                 UIBlockerExtent::kApplication);
+  SceneState* sceneState = self.sceneState;
+  _UIBlocker =
+      ScopedUIBlocker::AppScoped(sceneState, sceneState.profileState.appState);
   __weak __typeof(self) weakSelf = self;
-  [_sceneHandler dismissModalDialogsWithCompletion:^{
-    [weakSelf showIdleTimeoutConfirmation];
-  }];
+  [_sceneHandler
+      dismissModalDialogsWithCompletion:^{
+        [weakSelf showIdleTimeoutConfirmation];
+      }
+                         dismissOmnibox:YES
+                       dismissSnackbars:YES
+                geminiDismissalBehavior:GeminiDismissalBehavior::kDismiss];
 }
 
 // Shows the notification dialog for the account on the `viewController`
@@ -446,7 +462,7 @@
 // the dialog so the user does not miss the dialog if they are watching a video.
 - (void)closeMediaPresentationsIfFullScreenMode {
   Browser* currentBrowser =
-      self.sceneState.browserProviderInterface.currentBrowserProvider.browser;
+      self.sceneState.browserProviderInterface.currentBrowser;
   CHECK(currentBrowser);
   web::WebState* activeWebState =
       currentBrowser->GetWebStateList()->GetActiveWebState();

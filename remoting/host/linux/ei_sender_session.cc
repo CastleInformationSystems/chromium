@@ -92,20 +92,18 @@
 #include "base/strings/strcat.h"
 #include "base/strings/stringprintf.h"
 #include "base/types/expected.h"
+#include "remoting/base/loggable.h"
 #include "remoting/base/logging.h"
-#include "remoting/host/base/loggable.h"
 #include "remoting/host/linux/ei_input_injector.h"
 #include "remoting/host/linux/ei_keyboard_layout_monitor.h"
 #include "remoting/host/linux/ei_keymap.h"
 #include "remoting/proto/event.pb.h"
-#include "third_party/libei/cipd/include/libei-1.0/libei.h"
+#include "third_party/libei/src/src/libei.h"
 #include "ui/events/keycodes/dom/keycode_converter.h"
 
 namespace remoting {
 
 namespace {
-
-constexpr int kPixelsPerTick = 120;
 
 // Some libei APIs, such as ei_device_get_name(), return a const char* but
 // do not document that the returned pointer will always be non-null. This
@@ -169,6 +167,18 @@ void EiSenderSession::SetInputInjector(
   input_injector_ = input_injector;
   input_injector_->SetKeymap(
       keyboards_.empty() ? nullptr : std::get<1>(keyboards_.back())->GetWeakPtr());
+  input_injector_->SetEiSession(GetWeakPtr());
+}
+
+void EiSenderSession::TransferStateTo(EiSenderSession& replacement) {
+  if (keyboard_layout_monitor_) {
+    replacement.SetKeyboardLayoutMonitor(keyboard_layout_monitor_);
+  }
+  if (input_injector_) {
+    replacement.SetInputInjector(input_injector_);
+  }
+  keyboard_layout_monitor_.reset();
+  input_injector_.reset();
 }
 
 void EiSenderSession::InjectKeyEvent(std::uint32_t usb_keycode, bool is_press) {
@@ -281,42 +291,13 @@ void EiSenderSession::InjectScrollDelta(double delta_x, double delta_y) {
     return;
   }
 
-  // Don't use ei_device_scroll_delta because Chrome overscrolls by about 16x.
-  // Instead accumulate pixels until there's enough for one "tick", which is
-  // what we do on X11.
-
-  // Discard any accumulated pixels if the scroll direction changes.
-  if (delta_x != 0) {
-    if ((delta_x > 0) != (subtick_pixels_x_ > 0)) {
-      subtick_pixels_x_ = 0;
-    }
-  }
-  if (delta_y != 0) {
-    if ((delta_y > 0) != (subtick_pixels_y_ > 0)) {
-      subtick_pixels_y_ = 0;
-    }
-  }
-
-  subtick_pixels_x_ += delta_x;
-  subtick_pixels_y_ += delta_y;
-  int ticks_x = subtick_pixels_x_ / kPixelsPerTick;
-  int ticks_y = subtick_pixels_y_ / kPixelsPerTick;
-  subtick_pixels_x_ %= kPixelsPerTick;
-  subtick_pixels_y_ %= kPixelsPerTick;
-
-  if (ticks_x == 0 && ticks_y == 0) {
-    return;
-  }
-
   // Use the first device, for consistency with button-injection.
   auto& scroll_device = button_devices_.front();
 
-  // This function takes values representing 120ths of a tick, so 120 would be
-  // one wheel tick, 240 would be two ticks, and 60 would be half of a tick.
-  // Additionally, positive value as scroll down or to the right (the opposite
-  // of the Chromoting protocol), so we need to flip the sign.
-  ei_device_scroll_discrete(scroll_device.get(), -ticks_x * 120,
-                            -ticks_y * 120);
+  // Mutter interprets ei_device_scroll_delta() as wheel ticks, overscrolling
+  // by 12x. See https://gitlab.gnome.org/GNOME/mutter/-/work_items/4372 for
+  // more details.
+  ei_device_scroll_delta(scroll_device.get(), -delta_x / 12.0, -delta_y / 12.0);
   ei_device_frame(scroll_device.get(), ei_now(ei_.get()));
 }
 
@@ -328,9 +309,6 @@ void EiSenderSession::InjectScrollDiscrete(float ticks_x, float ticks_y) {
     return;
   }
 
-  subtick_pixels_x_ = 0;
-  subtick_pixels_y_ = 0;
-
   // Use the first device, for consistency with button-injection.
   auto& scroll_device = button_devices_.front();
 
@@ -343,7 +321,9 @@ void EiSenderSession::InjectScrollDiscrete(float ticks_x, float ticks_y) {
   ei_device_frame(scroll_device.get(), ei_now(ei_.get()));
 }
 
-void EiSenderSession::CreateWithFd(base::ScopedFD fd, CreateCallback callback) {
+void EiSenderSession::CreateWithFd(base::ScopedFD fd,
+                                   CreateCallback callback,
+                                   base::OnceClosure disconnect_callback) {
   auto sender_session = base::WrapUnique(new EiSenderSession());
   auto* raw = sender_session.get();
   raw->InitWithFd(
@@ -359,13 +339,17 @@ void EiSenderSession::CreateWithFd(base::ScopedFD fd, CreateCallback callback) {
                       return std::move(error);
                     }));
           },
-          std::move(sender_session), std::move(callback)));
+          std::move(sender_session), std::move(callback)),
+      std::move(disconnect_callback));
 }
 
 EiSenderSession::EiSenderSession() = default;
 
-void EiSenderSession::InitWithFd(base::ScopedFD fd, InitCallback callback) {
+void EiSenderSession::InitWithFd(base::ScopedFD fd,
+                                 InitCallback callback,
+                                 base::OnceClosure disconnect_callback) {
   init_callback_ = std::move(callback);
+  disconnect_callback_ = std::move(disconnect_callback);
   ei_ = EiPtr::Take(ei_new_sender(nullptr));
   int result = ei_setup_backend_fd(ei_.get(), fd.release());
   if (result != 0) {
@@ -407,6 +391,9 @@ void EiSenderSession::OnDisconnected(bool shutting_down) {
     return;
   }
   LOG(ERROR) << "Unexpectedly disconnected from EIS";
+  if (disconnect_callback_) {
+    std::move(disconnect_callback_).Run();
+  }
 }
 
 void EiSenderSession::OnSeatAdded(EiSeatPtr seat) {

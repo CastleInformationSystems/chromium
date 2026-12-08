@@ -41,7 +41,7 @@ std::optional<blink::FrameToken> GetFrameToken(
 // `frame`, but are in a different virtual browsing context group.
 std::vector<FrameTreeNode*> CollectOtherWindowForCoopAccess(
     FrameTreeNode* frame) {
-  DCHECK(frame->IsMainFrame());
+  CHECK(frame->IsMainFrame(), base::NotFatalUntil::M152);
   int virtual_browsing_context_group =
       frame->current_frame_host()->virtual_browsing_context_group();
 
@@ -83,7 +83,8 @@ void CrossOriginOpenerPolicyAccessReportManager::InstallAccessMonitorsIfNeeded(
 
   // Fenced frame roots are in their own BrowsingInstance and shouldn't be
   // joined with any other main frames.
-  DCHECK(!frame->IsInFencedFrameTree() || other_main_frames.empty());
+  CHECK(!frame->IsInFencedFrameTree() || other_main_frames.empty(),
+        base::NotFatalUntil::M152);
 
   CrossOriginOpenerPolicyAccessReportManager* access_manager_frame =
       frame->current_frame_host()->coop_access_report_manager();
@@ -92,28 +93,40 @@ void CrossOriginOpenerPolicyAccessReportManager::InstallAccessMonitorsIfNeeded(
     CrossOriginOpenerPolicyAccessReportManager* access_manager_other =
         other_ftn->current_frame_host()->coop_access_report_manager();
 
-    // If the current frame has a reporter, install the access monitors to
-    // monitor the accesses between this frame and the other frame.
-    access_manager_frame->MonitorAccesses(frame, other_ftn);
-    access_manager_frame->MonitorAccesses(other_ftn, frame);
+    // If the current document needs access reports, monitor accesses in both
+    // directions using its policy.
+    access_manager_frame->MonitorAccessesIfNeeded(frame, other_ftn);
+    access_manager_frame->MonitorAccessesIfNeeded(other_ftn, frame);
 
-    // If the other frame has a reporter, install the access monitors to monitor
-    // the accesses between this frame and the other frame.
-    access_manager_other->MonitorAccesses(frame, other_ftn);
-    access_manager_other->MonitorAccesses(other_ftn, frame);
+    // Do the same for the other document's policy if it needs access reports.
+    access_manager_other->MonitorAccessesIfNeeded(frame, other_ftn);
+    access_manager_other->MonitorAccessesIfNeeded(other_ftn, frame);
   }
 }
 
-void CrossOriginOpenerPolicyAccessReportManager::MonitorAccesses(
+void CrossOriginOpenerPolicyAccessReportManager::MonitorAccessesIfNeeded(
     FrameTreeNode* accessing_node,
     FrameTreeNode* accessed_node) {
-  DCHECK_NE(accessing_node, accessed_node);
-  DCHECK(accessing_node->current_frame_host()->coop_access_report_manager() ==
-             this ||
-         accessed_node->current_frame_host()->coop_access_report_manager() ==
-             this);
-  if (!coop_reporter_.get())
+  CHECK_NE(accessing_node, accessed_node, base::NotFatalUntil::M152);
+  CHECK(accessing_node->current_frame_host()->coop_access_report_manager() ==
+                this ||
+            accessed_node->current_frame_host()->coop_access_report_manager() ==
+                this,
+        base::NotFatalUntil::M152);
+  if (!coop_reporter_.get()) {
     return;
+  }
+
+  // Access monitors only cover windows in the same browsing context group.
+  // If enforced COOP separates two windows into different groups, accesses
+  // between them are already prevented. Report-only COOP can instead put them
+  // in different virtual groups while leaving accesses possible.
+  // An unsafe-none report-only policy would not block any accesses, so this
+  // document needs no monitors for its own policy.
+  if (coop_reporter_->coop().report_only_value ==
+      network::mojom::CrossOriginOpenerPolicyValue::kUnsafeNone) {
+    return;
+  }
 
   // TODO(arthursonzogni): DCHECK same browsing context group.
   // TODO(arthursonzogni): DCHECK different virtual browsing context group.

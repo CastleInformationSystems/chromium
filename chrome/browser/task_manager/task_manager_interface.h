@@ -22,8 +22,7 @@
 #include "chrome/browser/task_manager/task_manager_observer.h"
 #include "components/sessions/core/session_id.h"
 #include "content/public/browser/global_routing_id.h"
-
-class PrefRegistrySimple;
+#include "content/public/common/child_process_id.h"
 
 namespace content {
 class WebContents;
@@ -38,12 +37,6 @@ class TaskManagerInterface {
  public:
   TaskManagerInterface(const TaskManagerInterface&) = delete;
   TaskManagerInterface& operator=(const TaskManagerInterface&) = delete;
-
-  // Registers the task manager related prefs.
-  static void RegisterPrefs(PrefRegistrySimple* registry);
-
-  // Returns true if the user is allowed to end processes.
-  static bool IsEndProcessEnabled();
 
   // Gets the existing instance of the task manager if any, otherwise it will
   // create it first. Must be called on the UI thread.
@@ -137,6 +130,12 @@ class TaskManagerInterface {
   // Returns the favicon of the task with |task_id|.
   virtual const gfx::ImageSkia& GetIcon(TaskId task_id) const = 0;
 
+  // Returns true if the favicon of the task with |task_id| is a themeable
+  // favicon the UI must recolor to keep it visible against the background it's
+  // painted on, e.g. the monochrome favicon of the NTP in dark mode. See
+  // Task::should_themify_icon().
+  virtual bool ShouldThemifyIcon(TaskId task_id) const = 0;
+
   // Returns the ID and handle of the process on which the task with |task_id|
   // is running.
   virtual const base::ProcessHandle& GetProcessHandle(TaskId task_id) const = 0;
@@ -163,7 +162,8 @@ class TaskManagerInterface {
   // value is also 0. For other tasks that represent renderers and other child
   // processes, the return value is whatever unique IDs of their hosts in the
   // browser process.
-  virtual int GetChildProcessUniqueId(TaskId task_id) const = 0;
+  virtual content::ChildProcessId GetChildProcessUniqueId(
+      TaskId task_id) const = 0;
 
   // If the process, in which the task with |task_id| is running, is terminated
   // this gets the termination status. Currently implemented only for Renderer
@@ -198,6 +198,12 @@ class TaskManagerInterface {
   virtual bool GetV8Memory(TaskId task_id,
                            base::ByteSize* allocated,
                            base::ByteSize* used) const = 0;
+
+  // Returns the allocated and used CppGC memory for the task with |task_id|.
+  // A return value of false means no valid value is currently available.
+  virtual bool GetCppGCMemory(TaskId task_id,
+                              base::ByteSize* allocated,
+                              base::ByteSize* used) const = 0;
 
   // Gets the Blink resource cache stats for the task with |task_id|.
   // A return value of false means that task does NOT report WebCache stats.

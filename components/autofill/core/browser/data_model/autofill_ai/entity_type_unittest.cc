@@ -21,7 +21,9 @@ using ::testing::Contains;
 using ::testing::Each;
 using ::testing::ElementsAre;
 using ::testing::Eq;
+using ::testing::IsEmpty;
 using ::testing::IsSubsetOf;
+using ::testing::Optional;
 using ::testing::ResultOf;
 using ::testing::UnorderedElementsAre;
 using ::testing::ValuesIn;
@@ -36,9 +38,11 @@ INSTANTIATE_TEST_SUITE_P(,
 // Tests the co-domain of AttributeType::field_type().
 TEST_P(AutofillAttributeTypeTest_FieldTypeRelations, FieldType) {
   AttributeType at = GetParam();
-  EXPECT_THAT(at.field_type(), AnyOf(ResultOf(&GroupTypeOfFieldType,
-                                              FieldTypeGroup::kAutofillAi),
-                                     Eq(NAME_FULL)));
+  EXPECT_THAT(at.field_type(),
+              AnyOf(Optional(ResultOf(&GroupTypeOfFieldType,
+                                      FieldTypeGroup::kAutofillAi)),
+                    Optional(NAME_FULL), Optional(ADDRESS_HOME_ZIP),
+                    Optional(EMAIL_ADDRESS), std::nullopt));
 }
 
 // Tests the co-domain of AttributeType::field_subtypes().
@@ -47,28 +51,38 @@ TEST_P(AutofillAttributeTypeTest_FieldTypeRelations, FieldSubtypes) {
   EXPECT_THAT(
       at.field_subtypes(),
       AnyOf(Each(ResultOf(&GroupTypeOfFieldType, FieldTypeGroup::kAutofillAi)),
-            Each(ResultOf(&GroupTypeOfFieldType, FieldTypeGroup::kName))));
-  EXPECT_THAT(at.field_subtypes(), Contains(at.field_type()));
+            Each(ResultOf(&GroupTypeOfFieldType, FieldTypeGroup::kName)),
+            Each(ADDRESS_HOME_ZIP), Each(EMAIL_ADDRESS)));
+  if (at.field_type()) {
+    EXPECT_THAT(at.field_subtypes(), Contains(at.field_type()));
+  } else {
+    EXPECT_THAT(at.field_subtypes(), IsEmpty());
+  }
 }
 
 // Tests the co-domain of AttributeType::storable_field_types().
 TEST_P(AutofillAttributeTypeTest_FieldTypeRelations, StorableFieldTypes) {
   AttributeType at = GetParam();
+  if (at.field_type()) {
+    EXPECT_THAT(test_api(at).storable_field_types(),
+                IsSubsetOf(at.field_subtypes()));
+  } else {
+    EXPECT_THAT(test_api(at).storable_field_types(), ElementsAre(UNKNOWN_TYPE));
+  }
   EXPECT_THAT(test_api(at).storable_field_types(),
-              IsSubsetOf(at.field_subtypes()));
-  EXPECT_THAT(test_api(at).storable_field_types(), Contains(at.field_type()));
+              Contains(at.field_type().value_or(UNKNOWN_TYPE)));
 }
 
 TEST(AutofillAttributeTypeTest, Relationships_PassportName) {
   AttributeType a = AttributeType(AttributeTypeName::kPassportName);
   EXPECT_EQ(a.entity_type(), EntityType(EntityTypeName::kPassport));
-  EXPECT_THAT(a.field_subtypes(),
-              UnorderedElementsAre(
-                  NAME_HONORIFIC_PREFIX, NAME_FIRST, NAME_MIDDLE, NAME_LAST,
-                  NAME_LAST_PREFIX, NAME_LAST_CORE, NAME_LAST_FIRST,
-                  NAME_LAST_SECOND, NAME_LAST_CONJUNCTION, NAME_MIDDLE_INITIAL,
-                  NAME_FULL, NAME_SUFFIX, ALTERNATIVE_FAMILY_NAME,
-                  ALTERNATIVE_GIVEN_NAME, ALTERNATIVE_FULL_NAME));
+  EXPECT_THAT(
+      a.field_subtypes(),
+      UnorderedElementsAre(NAME_HONORIFIC_PREFIX, NAME_FIRST, NAME_MIDDLE,
+                           NAME_LAST, NAME_LAST_FIRST, NAME_LAST_SECOND,
+                           NAME_LAST_CONJUNCTION, NAME_MIDDLE_INITIAL,
+                           NAME_FULL, NAME_SUFFIX, ALTERNATIVE_FAMILY_NAME,
+                           ALTERNATIVE_GIVEN_NAME, ALTERNATIVE_FULL_NAME));
 }
 
 TEST(AutofillAttributeTypeTest, IsObfuscated) {
@@ -151,8 +165,12 @@ TEST(AutofillEntityTypeTest, EntityGetNameForI18n) {
   using enum EntityTypeName;
   EntityType a = EntityType(kPassport);
   EntityType b = EntityType(kDriversLicense);
+  EntityType c = EntityType(kOrder);
+  EntityType d = EntityType(kShipment);
   EXPECT_EQ(a.GetNameForI18n(), u"Passport");
   EXPECT_EQ(b.GetNameForI18n(), u"Driver's license");
+  EXPECT_EQ(c.GetNameForI18n(), u"Order");
+  EXPECT_EQ(d.GetNameForI18n(), u"Shipment");
 }
 
 TEST(AutofillEntityTypeTest, AttributeGetNameForI18n) {
@@ -160,9 +178,56 @@ TEST(AutofillEntityTypeTest, AttributeGetNameForI18n) {
   AttributeType a = AttributeType(kPassportCountry);
   AttributeType b = AttributeType(kVehiclePlateNumber);
   AttributeType c = AttributeType(kDriversLicenseExpirationDate);
+
+  AttributeType d = AttributeType(kOrderDate);
+  AttributeType e = AttributeType(kOrderAccount);
+  AttributeType f = AttributeType(kOrderId);
+  AttributeType g = AttributeType(kOrderMerchantDomain);
+  AttributeType h = AttributeType(kOrderMerchantName);
+  AttributeType i = AttributeType(kOrderProductNames);
+
+  AttributeType j = AttributeType(kShipmentTrackingNumber);
+  AttributeType k = AttributeType(kShipmentCarrierName);
+  AttributeType l = AttributeType(kShipmentCarrierDomain);
+  AttributeType m = AttributeType(kShipmentDeliveryZipCode);
+  AttributeType n = AttributeType(kShipmentShippedDate);
+  AttributeType q = AttributeType(kShipmentMerchantName);
+  AttributeType r = AttributeType(kShipmentProductNames);
+
+  AttributeType s = AttributeType(kFlightReservationFlightNumber);
+  AttributeType t = AttributeType(kFlightReservationTicketNumber);
+  AttributeType u = AttributeType(kFlightReservationConfirmationCode);
+  AttributeType v = AttributeType(kFlightReservationPassengerName);
+  AttributeType w = AttributeType(kFlightReservationDepartureAirport);
+  AttributeType x = AttributeType(kFlightReservationArrivalAirport);
+  AttributeType y = AttributeType(kFlightReservationDepartureDate);
+
   EXPECT_EQ(a.GetNameForI18n(), u"Country");
   EXPECT_EQ(b.GetNameForI18n(), u"License plate");
   EXPECT_EQ(c.GetNameForI18n(), u"Expiration date");
+
+  EXPECT_EQ(d.GetNameForI18n(), u"Date");
+  EXPECT_EQ(e.GetNameForI18n(), u"Account");
+  EXPECT_EQ(f.GetNameForI18n(), u"Id");
+  EXPECT_EQ(g.GetNameForI18n(), u"Merchant domain");
+  EXPECT_EQ(h.GetNameForI18n(), u"Merchant name");
+  EXPECT_EQ(i.GetNameForI18n(), u"Product names");
+
+  EXPECT_EQ(j.GetNameForI18n(), u"Tracking number");
+  EXPECT_EQ(k.GetNameForI18n(), u"Carrier name");
+  EXPECT_EQ(l.GetNameForI18n(), u"Carrier domain");
+  EXPECT_EQ(m.GetNameForI18n(), u"Delivery zip code");
+  EXPECT_EQ(n.GetNameForI18n(), u"Shipped date");
+  EXPECT_EQ(q.GetNameForI18n(), u"Merchant name");
+  EXPECT_EQ(r.GetNameForI18n(), u"Product names");
+
+  EXPECT_EQ(s.GetNameForI18n(), u"Flight number");
+  EXPECT_EQ(t.GetNameForI18n(), u"Flight ticket");
+  EXPECT_EQ(u.GetNameForI18n(), u"Booking code");
+  EXPECT_EQ(v.GetNameForI18n(), u"Passenger");
+  EXPECT_EQ(w.GetNameForI18n(), u"Departure airport");
+  EXPECT_EQ(x.GetNameForI18n(), u"Arrival airport");
+  EXPECT_EQ(y.GetNameForI18n(), u"Departure date");
 }
 
 TEST(AutofillEntityTypeTest, DataType) {

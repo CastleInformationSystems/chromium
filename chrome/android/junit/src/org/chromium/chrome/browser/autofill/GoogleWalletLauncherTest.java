@@ -31,13 +31,16 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowActivity;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.ui.base.TestActivity;
 
 import java.util.ArrayList;
 import java.util.List;
 
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE, sdk = Build.VERSION_CODES.TIRAMISU)
+@Config(sdk = Build.VERSION_CODES.TIRAMISU)
+@EnableFeatures(ChromeFeatureList.CCT_DONT_OVERRIDE_INTENT_MIME_TYPE)
 public class GoogleWalletLauncherTest {
     /** Unit tests for {@link AutofillFallbackSurfaceLauncher}. */
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
@@ -47,7 +50,7 @@ public class GoogleWalletLauncherTest {
 
     @Before
     public void setUp() {
-        mActivity = Robolectric.setupActivity(TestActivity.class);
+        mActivity = Robolectric.buildActivity(TestActivity.class).setup().get();
     }
 
     @Test
@@ -114,7 +117,7 @@ public class GoogleWalletLauncherTest {
         activityInfo.name = componentName.getClassName();
         ResolveInfo resolveInfo = new ResolveInfo();
         resolveInfo.activityInfo = activityInfo;
-        List<ResolveInfo> resolveInfos = new ArrayList();
+        List<ResolveInfo> resolveInfos = new ArrayList<>();
         resolveInfos.add(resolveInfo);
 
         return resolveInfos;

@@ -25,7 +25,6 @@
 #include "chrome/browser/ash/login/oobe_screen.h"
 #include "chrome/browser/ash/login/quickstart_controller.h"
 #include "chrome/browser/ash/login/screen_manager.h"
-#include "chrome/browser/ash/login/screens/account_selection_screen.h"
 #include "chrome/browser/ash/login/screens/add_child_screen.h"
 #include "chrome/browser/ash/login/screens/ai_intro_screen.h"
 #include "chrome/browser/ash/login/screens/categories_selection_screen.h"
@@ -41,6 +40,7 @@
 #include "chrome/browser/ash/login/screens/enable_debugging_screen.h"
 #include "chrome/browser/ash/login/screens/family_link_notice_screen.h"
 #include "chrome/browser/ash/login/screens/fingerprint_setup_screen.h"
+#include "chrome/browser/ash/login/screens/fjord_image_selection_screen.h"
 #include "chrome/browser/ash/login/screens/gaia_info_screen.h"
 #include "chrome/browser/ash/login/screens/gaia_screen.h"
 #include "chrome/browser/ash/login/screens/gemini_intro_screen.h"
@@ -66,6 +66,7 @@
 #include "chrome/browser/ash/login/screens/osauth/osauth_error_screen.h"
 #include "chrome/browser/ash/login/screens/osauth/password_selection_screen.h"
 #include "chrome/browser/ash/login/screens/osauth/recovery_eligibility_screen.h"
+#include "chrome/browser/ash/login/screens/osauth/remove_local_auth_factors_screen.h"
 #include "chrome/browser/ash/login/screens/packaged_license_screen.h"
 #include "chrome/browser/ash/login/screens/parental_handoff_screen.h"
 #include "chrome/browser/ash/login/screens/perks_discovery_screen.h"
@@ -96,15 +97,30 @@ class ApplicationLocaleStorage;
 class PrefService;
 struct AccessibilityStatusEventDetails;
 
+namespace metrics {
+class MetricsService;
+}  // namespace metrics
+
 namespace policy {
 class AutoEnrollmentController;
+class BrowserPolicyConnectorAsh;
+class DeviceRestrictionScheduleController;
 }  // namespace policy
 
+namespace user_manager {
+class MultiUserSignInPolicyController;
+}  // namespace user_manager
+
 namespace ash {
+
+namespace system {
+class SystemClock;
+}  // namespace system
 
 class BaseScreen;
 class DemoSetupController;
 class ErrorScreen;
+class FjordImageDownloader;
 struct Geoposition;
 class KioskApp;
 class SystemLocationProvider;
@@ -122,13 +138,30 @@ class WizardController : public OobeUI::Observer {
     virtual void OnShutdown() = 0;
   };
 
-  // `local_state` and `application_locale_storage` must be non-null and must
-  // outlive `this`.
-  // `shared_url_loader_factory` must be non-null.
+  // `local_state` must be non-null and must be valid while the main RunLoop is
+  // running.
+  // `metrics_service` may be null in unit tests, but must outlive `this` if
+  // it's non-null.
+  // `application_locale_storage` and `browser_policy_connector_ash` must be
+  // non-null and must outlive `this`.
+  // `shared_url_loader_factory` and `component_manager_ash` must be non-null.
+  // `device_restriction_schedule_controller` may be null in unit tests, but
+  // must outlive `this` if it's non-null.
+  // `multi_user_sign_in_policy_controller` and `system_clock` must be non-null
+  // and must outlive `this`.
   WizardController(
       PrefService* local_state,
+      ::metrics::MetricsService* metrics_service,
       ApplicationLocaleStorage* application_locale_storage,
       scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory,
+      policy::BrowserPolicyConnectorAsh* browser_policy_connector_ash,
+      scoped_refptr<component_updater::ComponentManagerAsh>
+          component_manager_ash,
+      policy::DeviceRestrictionScheduleController*
+          device_restriction_schedule_controller,
+      const user_manager::MultiUserSignInPolicyController*
+          multi_user_sign_in_policy_controller,
+      system::SystemClock* system_clock,
       WizardContext* wizard_context);
 
   WizardController(const WizardController&) = delete;
@@ -269,8 +302,9 @@ class WizardController : public OobeUI::Observer {
   // Show Cryptohome recovery screen.
   void ShowCryptohomeRecoveryScreen(std::unique_ptr<UserContext> user_context);
 
-  // Exits Fjord touch controller screen if it's showing.
-  bool ExitFjordTouchControllerScreen();
+  // Notifies the Fjord touch controller screen that the touch controller setup
+  // is finished, which enables its next button.
+  bool OnFjordTouchControllerSetupFinished();
 
   // Shows the Fjord OOBE state if the next state is valid.
   bool ShowNextFjordOobeScreen(
@@ -369,7 +403,6 @@ class WizardController : public OobeUI::Observer {
   void ShowCryptohomeRecoverySetupScreen();
   void ShowAuthenticationSetupScreen();
   void ShowGuestTosScreen();
-  void ShowArcVmDataMigrationScreen();
   void ShowThemeSelectionScreen();
   void ShowChoobeScreen();
   void ShowTouchpadScrollScreen();
@@ -389,8 +422,9 @@ class WizardController : public OobeUI::Observer {
   void ShowPersonalizedRecomendAppsScreen();
   void ShowPerksDiscoveryScreen();
   void ShowSplitModifierKeyboardInfoScreen();
-  void ShowAccountSelectionScreen();
   void ShowAppLaunchSplashScreen();
+  void ShowFjordImageSelectionScreen();
+  void ShowFjordImageDownloadScreen();
   void ShowFjordTouchControllerScreen();
   void ShowFjordStationSetupScreen();
   void ShowFjordFwUpdateScreen();
@@ -515,16 +549,22 @@ class WizardController : public OobeUI::Observer {
       PersonalizedRecommendAppsScreen::Result result);
   void OnPerksDiscoveryScreenExit(PerksDiscoveryScreen::Result result);
   void OnAppLaunchSplashScreenExit();
+  void OnFjordImageSelectionScreenExit(
+      FjordImageSelectionScreen::Result result);
+  void OnFjordImageDownloadScreenExit();
+  void OnFjordImageDownloadCompleted(bool success,
+                                     const std::string& error_message);
   void OnFjordTouchControllerScreenExit();
   void OnFjordStationSetupScreenExit();
   void OnFjordFwUpdateScreenExit();
+  void OnRemoveLocalAuthFactorsScreenExit(
+      RemoveLocalAuthFactorsScreen::Result result);
 
   // Callback invoked once it has been determined whether the device is disabled
   // or not.
   void OnDeviceDisabledChecked(bool device_disabled);
   void OnSplitModifierKeyboardInfoScreenExit(
       SplitModifierKeyboardInfoScreen::Result result);
-  void OnAccountSelectionScreenExit(AccountSelectionScreen::Result result);
 
   // Shows update screen and starts update process.
   void InitiateOOBEUpdate();
@@ -619,8 +659,8 @@ class WizardController : public OobeUI::Observer {
   void MaybeAbortQuickStartFlow(
       quick_start::QuickStartController::AbortFlowReason reason);
 
-  // Tries to enable pre-consent metrics.
-  void MaybeEnablePreConsentMetrics();
+  // Tries to enable pre-choice metrics.
+  void MaybeEnablePreChoiceMetrics();
 
   // Notifies the FjordOobeStateManager of an OOBE state change. This is a no-op
   // for devices that do not implement the Fjord variant of OOBE.
@@ -628,9 +668,19 @@ class WizardController : public OobeUI::Observer {
       fjord_oobe_state::proto::FjordOobeStateInfo::FjordOobeState state);
 
   const raw_ref<PrefService> local_state_;
+  const raw_ptr<::metrics::MetricsService> metrics_service_;
   const raw_ref<ApplicationLocaleStorage> application_locale_storage_;
   // Shared factory for outgoing network requests.
   scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory_;
+  const raw_ref<policy::BrowserPolicyConnectorAsh>
+      browser_policy_connector_ash_;
+  const scoped_refptr<component_updater::ComponentManagerAsh>
+      component_manager_ash_;
+  const raw_ptr<policy::DeviceRestrictionScheduleController>
+      device_restriction_schedule_controller_;
+  const raw_ref<const user_manager::MultiUserSignInPolicyController>
+      multi_user_sign_in_policy_controller_;
+  const raw_ref<system::SystemClock> system_clock_;
 
   std::unique_ptr<policy::AutoEnrollmentController> auto_enrollment_controller_;
   std::unique_ptr<ChoobeFlowController> choobe_flow_controller_;
@@ -669,6 +719,9 @@ class WizardController : public OobeUI::Observer {
   // Controller of the demo mode setup. It has the lifetime of the single demo
   // mode setup flow.
   std::unique_ptr<DemoSetupController> demo_setup_controller_;
+
+  // Runs the dissidia program for image download during Fjord OOBE.
+  std::unique_ptr<FjordImageDownloader> fjord_image_downloader_;
 
   // Tests check result of timezone resolve.
   bool timezone_resolved_ = false;

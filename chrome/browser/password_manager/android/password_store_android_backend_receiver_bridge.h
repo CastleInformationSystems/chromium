@@ -5,6 +5,7 @@
 #ifndef CHROME_BROWSER_PASSWORD_MANAGER_ANDROID_PASSWORD_STORE_ANDROID_BACKEND_RECEIVER_BRIDGE_H_
 #define CHROME_BROWSER_PASSWORD_MANAGER_ANDROID_PASSWORD_STORE_ANDROID_BACKEND_RECEIVER_BRIDGE_H_
 
+#include <optional>
 #include <vector>
 
 #include "base/android/scoped_java_ref.h"
@@ -13,6 +14,7 @@
 #include "components/password_manager/core/browser/password_store/android_backend_error.h"
 #include "components/password_manager/core/browser/password_store/password_store_backend.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
+#include "components/password_manager/core/browser/password_store/stored_credential.h"
 
 namespace password_manager {
 
@@ -39,14 +41,17 @@ class PasswordStoreAndroidBackendReceiverBridge {
     // Asynchronous response called with the `job_id` which was passed to the
     // corresponding call to `PasswordStoreAndroidBackendDispatcherBridge`, and
     // with the requested `passwords`. Used in response to `GetAllLogins`.
-    virtual void OnCompleteWithLogins(JobId job_id,
-                                      std::vector<PasswordForm> passwords) = 0;
+    virtual void OnCompleteWithLogins(
+        JobId job_id,
+        std::vector<StoredCredential> passwords) = 0;
 
     // Asynchronous response called with the `job_id` which was passed to the
     // corresponding call to `PasswordStoreAndroidBackendDispatcherBridge`, and
-    // with the PasswordChanges. Used in response to 'AddLogin', 'UpdateLogin'
+    // with the changes, if known. Used in response to 'AddLogin', 'UpdateLogin'
     // and `RemoveLogin`.
-    virtual void OnLoginsChanged(JobId job_id, PasswordChanges changes) = 0;
+    virtual void OnLoginsChanged(
+        JobId job_id,
+        std::optional<PasswordStoreChangeList> changes) = 0;
 
     // Asynchronous response called with the `job_id` which was passed to the
     // corresponding call to `PasswordStoreAndroidBackendDispatcherBridge`.

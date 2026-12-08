@@ -13,7 +13,6 @@
 #include "chrome/browser/ash/policy/dlp/dlp_files_controller_ash.h"
 #include "chrome/browser/chromeos/policy/dlp/dlp_file_destination.h"
 #include "chrome/browser/chromeos/policy/dlp/dlp_files_utils.h"
-#include "chrome/browser/profiles/profile.h"
 #include "chromeos/dbus/dlp/dlp_service.pb.h"
 #include "dbus/message.h"
 #include "third_party/cros_system_api/dbus/dlp/dbus-constants.h"
@@ -239,7 +238,7 @@ void DlpFilesPolicyServiceProvider::IsFilesTransferRestricted(
     files_action = MapProtoToFileAction(request.file_action());
   }
 
-  std::optional<file_manager::io_task::IOTaskId> task_id = std::nullopt;
+  std::optional<file_manager::io_task::IOTaskId> task_id;
   if (request.has_io_task_id()) {
     task_id = request.io_task_id();
   }

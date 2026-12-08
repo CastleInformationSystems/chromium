@@ -204,7 +204,7 @@ PlayerUtils.registerEMEEventListeners = function(player) {
             .catch(function(error) {
               // Ignore the error if a crash is expected. This ensures that
               // the decoder actually detects and reports the error.
-              if (this.testConfig.keySystem != CRASH_TEST_KEYSYSTEM) {
+              if (player.testConfig.keySystem != CRASH_TEST_KEYSYSTEM) {
                 Utils.failTest(error, EME_GENERATEREQUEST_FAILED);
               }
             });
@@ -280,9 +280,7 @@ PlayerUtils.registerEMEEventListeners = function(player) {
         return access.createMediaKeys();
       })
       .then(function(mediaKeys) {
-        var cert = new Uint8Array(200);
-        var result = mediaKeys.setServerCertificate(cert);
-        return player.video.setMediaKeys(mediaKeys) && result;
+        return player.video.setMediaKeys(mediaKeys);
       })
       .then(function(result) {
         return player;

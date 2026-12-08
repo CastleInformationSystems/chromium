@@ -50,16 +50,11 @@ BrowserIOThreadDelegate::GetDefaultTaskRunner() {
 BrowserIOThreadDelegate::~BrowserIOThreadDelegate() = default;
 
 void BrowserIOThreadDelegate::BindToCurrentThread() {
-  DCHECK(sequence_manager_);
+  CHECK(sequence_manager_, base::NotFatalUntil::M160);
   sequence_manager_->BindToMessagePump(
       base::MessagePump::Create(base::MessagePumpType::IO));
-  sequence_manager_->SetDefaultTaskRunner(GetDefaultTaskRunner());
+  sequence_manager_->SetDefaultTaskQueue(task_queues_->GetDefaultTaskQueue());
   sequence_manager_->EnableCrashKeys("io_scheduler_async_stack");
-}
-
-void BrowserIOThreadDelegate::AddTaskObserver(base::TaskObserver* observer) {
-  DCHECK(sequence_manager_);
-  sequence_manager_->AddTaskObserver(observer);
 }
 
 }  // namespace content

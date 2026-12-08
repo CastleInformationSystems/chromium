@@ -2,7 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-from absl import flags
 import os
 
 from infra import ChromeEnterpriseTestCase
@@ -16,7 +15,7 @@ from chrome_ent_test.infra.core import test
 @environment(file="../policy_test.asset.textpb")
 class CloudManagementEnrollmentTokenTest(ChromeEnterpriseTestCase):
   """Test the CloudManagementEnrollmentToken policy:
-  https://cloud.google.com/docs/chrome-enterprise/policies/?policy=CloudManagementEnrollmentToken."""
+  https://chromeenterprise.google/policies/?policy=CloudManagementEnrollmentToken."""
 
   @before_all
   def setup(self):
@@ -30,14 +29,16 @@ class CloudManagementEnrollmentTokenTest(ChromeEnterpriseTestCase):
     cmd = r'gsutil cat ' + path
     token = self.RunCommand(self.win_config['dc'], cmd).rstrip().decode()
 
-    self.SetPolicy(self.win_config['dc'], r'CloudManagementEnrollmentToken',
-                   token, 'String')
+    self.SetPolicy(
+      self.win_config['dc'], r'CloudManagementEnrollmentToken', token, 'String'
+    )
     self.RunCommand(self.win_config['client'], 'gpupdate /force')
 
     local_dir = os.path.dirname(os.path.abspath(__file__))
 
-    output = self.RunWebDriverTest(self.win_config['client'],
-                                   os.path.join(local_dir, '../cbcm_enroll.py'))
+    output = self.RunWebDriverTest(
+      self.win_config['client'], os.path.join(local_dir, '../cbcm_enroll.py')
+    )
     # Verify CBCM status legend
     self.assertIn('Machine policies', output)
     self.assertIn('CLIENT2022', output)

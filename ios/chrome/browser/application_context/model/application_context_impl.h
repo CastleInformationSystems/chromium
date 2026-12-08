@@ -11,6 +11,7 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/sequence_checker.h"
+#include "build/blink_buildflags.h"
 #include "ios/chrome/browser/shared/model/application_context/application_context.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "services/network/public/mojom/proxy_resolving_socket.mojom.h"
@@ -24,9 +25,14 @@ class AutoDeletionService;
 namespace base {
 class CommandLine;
 class SequencedTaskRunner;
+#if !BUILDFLAG(USE_BLINK)
+class MemoryPressureListenerRegistry;
+class MemoryPressureSource;
+#endif
 }  // namespace base
 
 class ApplicationBreadcrumbsLogger;
+class DeviceIntegrityService;
 
 namespace network {
 class NetworkChangeManager;
@@ -107,10 +113,12 @@ class ApplicationContextImpl : public ApplicationContext {
   PushNotificationService* GetPushNotificationService() override;
   os_crypt_async::OSCryptAsync* GetOSCryptAsync() override;
   AdditionalFeaturesController* GetAdditionalFeaturesController() override;
+  DeviceIntegrityService* GetDeviceIntegrityService() override;
   auto_deletion::AutoDeletionService* GetAutoDeletionService() override;
   supervised_user::DeviceParentalControls& GetDeviceParentalControls() override;
   optimization_guide::OptimizationGuideGlobalState*
   GetOptimizationGuideGlobalState() override;
+  OmahaService& GetOmahaService() override;
 
  private:
   // Represents the possible application states the app can be in.
@@ -195,6 +203,8 @@ class ApplicationContextImpl : public ApplicationContext {
 
   std::unique_ptr<AdditionalFeaturesController> additional_features_controller_;
 
+  std::unique_ptr<DeviceIntegrityService> device_integrity_service_;
+
   std::unique_ptr<auto_deletion::AutoDeletionService> auto_deletion_service_;
 
   std::unique_ptr<supervised_user::DeviceParentalControls>
@@ -202,6 +212,15 @@ class ApplicationContextImpl : public ApplicationContext {
 
   std::unique_ptr<optimization_guide::OptimizationGuideGlobalState>
       optimization_guide_global_state_;
+
+#if !BUILDFLAG(USE_BLINK)
+  std::unique_ptr<base::MemoryPressureSource> memory_pressure_source_;
+  // Must be created immediately after `memory_pressure_source_`.
+  std::unique_ptr<base::MemoryPressureListenerRegistry>
+      memory_pressure_listener_registry_;
+#endif
+
+  std::unique_ptr<OmahaService> omaha_service_;
 
   // Must be the last member variable.
   base::WeakPtrFactory<ApplicationContextImpl> weak_ptr_factory_{this};

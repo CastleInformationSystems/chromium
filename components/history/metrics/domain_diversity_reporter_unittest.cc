@@ -13,7 +13,6 @@
 #include "base/time/clock.h"
 #include "base/time/time.h"
 #include "base/time/time_override.h"
-#include "components/history/core/browser/history_backend.h"
 #include "components/history/core/browser/history_database_params.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/test/history_service_test_util.h"
@@ -63,15 +62,21 @@ class DomainDiversityReporterTest : public testing::Test {
     DomainDiversityReporter::RegisterProfilePrefs(pref_service_.registry());
     ASSERT_TRUE(history_dir_.CreateUniqueTempDir());
 
-    // Creates HistoryService, but does not load it yet. Use LoadHistory() from
-    // tests to control loading of HistoryService.
+    // Creates HistoryService.
     history_service_ = std::make_unique<history::HistoryService>();
+    history_service_->Init(
+        history::TestHistoryDatabaseParamsForPath(history_dir_.GetPath()));
 
     // Sets the internal clock's current time to 10:00am. This avoids
     // issues in time arithmetic caused by uneven day lengths due to Daylight
     // Saving Time.
-    test_clock_.SetTime(MidnightNDaysLater(test_clock_.Now(), 0) +
-                        base::Hours(10));
+    test_clock_.SetTime(test_clock_.Now().LocalMidnight() + base::Hours(10));
+  }
+
+  void TearDown() override {
+    // Ensure that HistoryService background task are complete before
+    // destroying the temporary directory.
+    Wait();
   }
 
   void CreateDomainDiversityReporter() {
@@ -103,12 +108,8 @@ class DomainDiversityReporterTest : public testing::Test {
     Wait();
   }
 
-  bool LoadHistory() {
-    if (!history_service_->Init(
-            history::TestHistoryDatabaseParamsForPath(history_dir_.GetPath())))
-      return false;
+  void LoadHistory() {
     history::BlockUntilHistoryProcessesPendingRequests(history_service());
-    return true;
   }
 
   DomainDiversityReporter* reporter() const { return reporter_.get(); }
@@ -144,7 +145,6 @@ TEST_F(DomainDiversityReporterTest, HistoryNotLoaded) {
   EXPECT_FALSE(history_service()->backend_loaded());
 
   CreateDomainDiversityReporter();
-  task_environment_.RunUntilIdle();
 
   // Since History is not yet loaded, there should be no histograms.
   histograms().ExpectTotalCount("History.DomainCount1Day_V3", 0);
@@ -155,7 +155,7 @@ TEST_F(DomainDiversityReporterTest, HistoryNotLoaded) {
   histograms().ExpectTotalCount("History.DomainCount28Day_V4", 0);
 
   // Load history. This should trigger reporter, via HistoryService observer.
-  ASSERT_TRUE(LoadHistory());
+  LoadHistory();
   Wait();
 
   // No domains were visited, but there should be 7 samples. The last
@@ -170,13 +170,13 @@ TEST_F(DomainDiversityReporterTest, HistoryNotLoaded) {
 
 TEST_F(DomainDiversityReporterTest, HistoryLoaded) {
   EXPECT_FALSE(history_service()->backend_loaded());
-  ASSERT_TRUE(LoadHistory());
+  LoadHistory();
 
   // Set the last reporting date to 1 day ago.
   prefs()->SetTime(kDomainDiversityReportingTimestamp,
-                   MidnightNDaysLater(test_clock().Now(), -1));
+                   test_clock().Now().LocalMidnightWithOffset(-1));
   prefs()->SetTime(kDomainDiversityReportingTimestampV4,
-                   MidnightNDaysLater(test_clock().Now(), -1));
+                   test_clock().Now().LocalMidnightWithOffset(-1));
 
   CreateDomainDiversityReporter();
   task_environment_.RunUntilIdle();
@@ -191,16 +191,16 @@ TEST_F(DomainDiversityReporterTest, HistoryLoaded) {
 }
 
 TEST_F(DomainDiversityReporterTest, HostAddedSimple) {
-  ASSERT_TRUE(LoadHistory());
+  LoadHistory();
 
   // The last report was 3 days ago.
   prefs()->SetTime(kDomainDiversityReportingTimestamp,
-                   MidnightNDaysLater(test_clock().Now(), -3));
+                   test_clock().Now().LocalMidnightWithOffset(-3));
   prefs()->SetTime(kDomainDiversityReportingTimestampV4,
-                   MidnightNDaysLater(test_clock().Now(), -3));
+                   test_clock().Now().LocalMidnightWithOffset(-3));
 
   // A domain was visited 2 days ago.
-  base::Time two_days_ago = MidnightNDaysLater(test_clock().Now(), -2);
+  base::Time two_days_ago = test_clock().Now().LocalMidnightWithOffset(-2);
 
   history_service()->AddPage(GURL("http://www.google.com"), two_days_ago,
                              history::VisitSource::SOURCE_BROWSED);
@@ -228,15 +228,15 @@ TEST_F(DomainDiversityReporterTest, HostAddedSimple) {
 }
 
 TEST_F(DomainDiversityReporterTest, HostAddedLongAgo) {
-  ASSERT_TRUE(LoadHistory());
+  LoadHistory();
 
-  base::Time time_29_days_ago = MidnightNDaysLater(test_clock().Now(), -29);
-  base::Time time_31_days_ago = MidnightNDaysLater(test_clock().Now(), -31);
+  base::Time time_29_days_ago = test_clock().Now().LocalMidnightWithOffset(-29);
+  base::Time time_31_days_ago = test_clock().Now().LocalMidnightWithOffset(-31);
   // The last report was 3 days ago.
   prefs()->SetTime(kDomainDiversityReportingTimestamp,
-                   MidnightNDaysLater(test_clock().Now(), -3));
+                   test_clock().Now().LocalMidnightWithOffset(-3));
   prefs()->SetTime(kDomainDiversityReportingTimestampV4,
-                   MidnightNDaysLater(test_clock().Now(), -3));
+                   test_clock().Now().LocalMidnightWithOffset(-3));
 
   // The visit occurring on the same day as the reporting time
   // will not be counted.
@@ -277,19 +277,19 @@ TEST_F(DomainDiversityReporterTest, HostAddedLongAgo) {
 
 TEST_F(DomainDiversityReporterTest, ScheduleNextDay) {
   // Test if the next domain metrics reporting task is scheduled every 24 hours
-  ASSERT_TRUE(LoadHistory());
+  LoadHistory();
 
   // Last report was emitted 4 days ago. So the report emitted today
   // will emit one set of histogram values of each of the last 4 days.
   prefs()->SetTime(kDomainDiversityReportingTimestamp,
-                   MidnightNDaysLater(test_clock().Now(), -4));
+                   test_clock().Now().LocalMidnightWithOffset(-4));
   prefs()->SetTime(kDomainDiversityReportingTimestampV4,
-                   MidnightNDaysLater(test_clock().Now(), -4));
+                   test_clock().Now().LocalMidnightWithOffset(-4));
   history_service()->AddPage(GURL("http://www.google.com"),
-                             MidnightNDaysLater(test_clock().Now(), -2),
+                             test_clock().Now().LocalMidnightWithOffset(-2),
                              history::VisitSource::SOURCE_BROWSED);
   history_service()->AddPage(GURL("http://www.example.com"),
-                             MidnightNDaysLater(test_clock().Now(), -2),
+                             test_clock().Now().LocalMidnightWithOffset(-2),
                              history::VisitSource::SOURCE_BROWSED);
 
   // These visits are ignored in the initial DomainCount1Day values,
@@ -309,10 +309,10 @@ TEST_F(DomainDiversityReporterTest, ScheduleNextDay) {
   // These visits are included in the DomainCount7Day and DomainCount28Day
   // values of the first report, but will expire for the second report.
   history_service()->AddPage(GURL("http://www.visited-7-days-ago1.com"),
-                             MidnightNDaysLater(test_clock().Now(), -7),
+                             test_clock().Now().LocalMidnightWithOffset(-7),
                              history::VisitSource::SOURCE_BROWSED);
   history_service()->AddPage(GURL("http://www.visited-28-days-ago.com"),
-                             MidnightNDaysLater(test_clock().Now(), -28),
+                             test_clock().Now().LocalMidnightWithOffset(-28),
                              history::VisitSource::SOURCE_BROWSED);
 
   CreateDomainDiversityReporter();
@@ -332,7 +332,7 @@ TEST_F(DomainDiversityReporterTest, ScheduleNextDay) {
   histograms().ExpectBucketCount("History.DomainCount28Day_V4", 2, 2);
   histograms().ExpectBucketCount("History.DomainCount28Day_V4", 4, 2);
 
-  test_clock().SetTime(MidnightNDaysLater(test_clock().Now(), 1) +
+  test_clock().SetTime(test_clock().Now().NextLocalMidnight() +
                        base::Hours(10));
   FastForwardAndWait(kScheduleInterval);  // fast-forward 24 hours
 
@@ -360,23 +360,22 @@ TEST_F(DomainDiversityReporterTest, ScheduleNextDay) {
   histograms().ExpectBucketCount("History.DomainCount28Day_V4", 4, 2);
 }
 
-// TODO(crbug.com/490789221): Re-enable the test.
-TEST_F(DomainDiversityReporterTest, DISABLED_ScheduleNextDaySuspended) {
+TEST_F(DomainDiversityReporterTest, ScheduleNextDaySuspended) {
   // Test if the next domain metrics reporting task is scheduled every 24 hours,
   // even if the computer is sleeping.
-  ASSERT_TRUE(LoadHistory());
+  LoadHistory();
 
   // Last report was emitted 4 days ago. So the report emitted today
   // will emit one set of histogram values of each of the last 4 days.
   prefs()->SetTime(kDomainDiversityReportingTimestamp,
-                   MidnightNDaysLater(test_clock().Now(), -4));
+                   test_clock().Now().LocalMidnightWithOffset(-4));
   prefs()->SetTime(kDomainDiversityReportingTimestampV4,
-                   MidnightNDaysLater(test_clock().Now(), -4));
+                   test_clock().Now().LocalMidnightWithOffset(-4));
   history_service()->AddPage(GURL("http://www.google.com"),
-                             MidnightNDaysLater(test_clock().Now(), -2),
+                             test_clock().Now().LocalMidnightWithOffset(-2),
                              history::VisitSource::SOURCE_BROWSED);
   history_service()->AddPage(GURL("http://www.example.com"),
-                             MidnightNDaysLater(test_clock().Now(), -2),
+                             test_clock().Now().LocalMidnightWithOffset(-2),
                              history::VisitSource::SOURCE_BROWSED);
 
   // These visits are ignored in the initial DomainCount1Day values,
@@ -396,10 +395,10 @@ TEST_F(DomainDiversityReporterTest, DISABLED_ScheduleNextDaySuspended) {
   // These visits are included in the DomainCount7Day and DomainCount28Day
   // values of the first report, but will expire for the second report.
   history_service()->AddPage(GURL("http://www.visited-7-days-ago1.com"),
-                             MidnightNDaysLater(test_clock().Now(), -7),
+                             test_clock().Now().LocalMidnightWithOffset(-7),
                              history::VisitSource::SOURCE_BROWSED);
   history_service()->AddPage(GURL("http://www.visited-28-days-ago.com"),
-                             MidnightNDaysLater(test_clock().Now(), -28),
+                             test_clock().Now().LocalMidnightWithOffset(-28),
                              history::VisitSource::SOURCE_BROWSED);
 
   CreateDomainDiversityReporter();
@@ -419,7 +418,7 @@ TEST_F(DomainDiversityReporterTest, DISABLED_ScheduleNextDaySuspended) {
   histograms().ExpectBucketCount("History.DomainCount28Day_V4", 2, 2);
   histograms().ExpectBucketCount("History.DomainCount28Day_V4", 4, 2);
 
-  test_clock().SetTime(MidnightNDaysLater(test_clock().Now(), 1) +
+  test_clock().SetTime(test_clock().Now().NextLocalMidnight() +
                        base::Hours(10));
   FastForwardPowerSuspendedAndWait(kScheduleInterval);  // fast-forward 24 hours
 
@@ -446,8 +445,8 @@ TEST_F(DomainDiversityReporterTest, DISABLED_ScheduleNextDaySuspended) {
 }
 
 TEST_F(DomainDiversityReporterTest, SaveTimestampInPreference) {
-  ASSERT_TRUE(LoadHistory());
-  base::Time last_midnight = MidnightNDaysLater(test_clock().Now(), -1);
+  LoadHistory();
+  base::Time last_midnight = test_clock().Now().LocalMidnightWithOffset(-1);
   prefs()->SetTime(kDomainDiversityReportingTimestamp, last_midnight);
   prefs()->SetTime(kDomainDiversityReportingTimestampV4, last_midnight);
   EXPECT_EQ(last_midnight,
@@ -466,9 +465,9 @@ TEST_F(DomainDiversityReporterTest, SaveTimestampInPreference) {
 }
 
 TEST_F(DomainDiversityReporterTest, OnlyOneReportPerDay) {
-  ASSERT_TRUE(LoadHistory());
+  LoadHistory();
 
-  base::Time last_midnight = MidnightNDaysLater(test_clock().Now(), -1);
+  base::Time last_midnight = test_clock().Now().LocalMidnightWithOffset(-1);
 
   prefs()->SetTime(kDomainDiversityReportingTimestamp, last_midnight);
   prefs()->SetTime(kDomainDiversityReportingTimestampV4, last_midnight);
@@ -487,8 +486,7 @@ TEST_F(DomainDiversityReporterTest, OnlyOneReportPerDay) {
                              history::VisitSource::SOURCE_BROWSED);
 
   // Set the mock clock to 20:00 on the same day
-  test_clock().SetTime(MidnightNDaysLater(test_clock().Now(), 0) +
-                       base::Hours(20));
+  test_clock().SetTime(test_clock().Now().LocalMidnight() + base::Hours(20));
 
   // Fast-forward the scheduler's clock by another 24 hours in order to trigger
   // the next report

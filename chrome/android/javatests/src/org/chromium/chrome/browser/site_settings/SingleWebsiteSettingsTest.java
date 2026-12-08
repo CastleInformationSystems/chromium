@@ -25,9 +25,13 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import androidx.preference.Preference;
+import androidx.preference.PreferenceScreen;
 import androidx.test.InstrumentationRegistry;
 import androidx.test.filters.SmallTest;
 
@@ -47,36 +51,41 @@ import org.chromium.base.test.params.ParameterProvider;
 import org.chromium.base.test.params.ParameterSet;
 import org.chromium.base.test.params.ParameterizedRunner;
 import org.chromium.base.test.util.Batch;
-import org.chromium.base.test.util.CommandLineFlags;
+import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.settings.SettingsActivity;
 import org.chromium.chrome.test.ChromeJUnit4RunnerDelegate;
-import org.chromium.chrome.test.R;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.util.browser.LocationSettingsTestUtil;
+import org.chromium.components.browser_ui.settings.ChromeButtonPreference;
+import org.chromium.components.browser_ui.settings.ChromeImageViewPreference;
 import org.chromium.components.browser_ui.settings.ChromeSwitchPreference;
+import org.chromium.components.browser_ui.settings.ManagedPreferenceDelegate;
 import org.chromium.components.browser_ui.site_settings.ChosenObjectInfo;
 import org.chromium.components.browser_ui.site_settings.ContentSettingException;
 import org.chromium.components.browser_ui.site_settings.FileEditingInfo;
 import org.chromium.components.browser_ui.site_settings.GeolocationSetting;
 import org.chromium.components.browser_ui.site_settings.PermissionInfo;
+import org.chromium.components.browser_ui.site_settings.PermissionSetting;
 import org.chromium.components.browser_ui.site_settings.SingleWebsiteSettings;
 import org.chromium.components.browser_ui.site_settings.SiteSettingsDelegate;
 import org.chromium.components.browser_ui.site_settings.SiteSettingsUtil;
 import org.chromium.components.browser_ui.site_settings.Website;
 import org.chromium.components.browser_ui.site_settings.WebsiteAddress;
 import org.chromium.components.browser_ui.site_settings.WebsitePreferenceBridge;
+import org.chromium.components.browser_ui.site_settings.WebsitePreferenceBridgeJni;
 import org.chromium.components.content_settings.ContentSetting;
+import org.chromium.components.content_settings.ContentSettingSource;
 import org.chromium.components.content_settings.ContentSettingsType;
 import org.chromium.components.content_settings.ProviderType;
-import org.chromium.components.content_settings.SessionModel;
 import org.chromium.components.permissions.PermissionsAndroidFeatureList;
 import org.chromium.components.permissions.PermissionsAndroidFeatureMap;
 import org.chromium.media.MediaFeatures;
+import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.url.GURL;
 
 import java.util.ArrayList;
@@ -85,7 +94,6 @@ import java.util.List;
 /** Tests that exercise functionality when showing details for a single site. */
 @RunWith(ParameterizedRunner.class)
 @UseRunnerDelegate(ChromeJUnit4RunnerDelegate.class)
-@CommandLineFlags.Add(ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE)
 @Batch(SingleWebsiteSettingsTest.TEST_BATCH_NAME)
 public class SingleWebsiteSettingsTest {
     private static final String EXAMPLE_ADDRESS = "https://example.com";
@@ -112,6 +120,13 @@ public class SingleWebsiteSettingsTest {
             ArrayList<ParameterSet> testCases = new ArrayList<>();
             for (@ContentSettingsType.EnumType
             int contentSettingsType : SiteSettingsUtil.SETTINGS_ORDER) {
+                // Skip LOCAL_NETWORK_ACCESS as there is no UI/permission associated with it; its
+                // kept for now to allow for migrations. See
+                // components/content_settings/core/browser/content_settings_default_provider.cc and
+                // components/content_settings/core/browser/content_settings_pref_provider.cc.
+                if (contentSettingsType == ContentSettingsType.LOCAL_NETWORK_ACCESS) {
+                    continue;
+                }
                 int enabled = SingleWebsiteSettings.getEnabledValue(contentSettingsType);
                 testCases.add(createParameterSet("Enabled_", contentSettingsType, enabled));
                 testCases.add(
@@ -172,6 +187,93 @@ public class SingleWebsiteSettingsTest {
 
     @Test
     @SmallTest
+    public void testNotificationSubscribeButton_Embargoed() {
+        Website website =
+                createWebsiteWithContentSettingException(
+                        ContentSettingsType.NOTIFICATIONS,
+                        ContentSetting.BLOCK,
+                        /* isEmbargoed= */ true);
+        SettingsActivity settingsActivity =
+                SiteSettingsTestUtils.startSingleWebsitePreferences(website);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    SingleWebsiteSettings websitePreferences =
+                            (SingleWebsiteSettings) settingsActivity.getMainFragment();
+                    websitePreferences.setHasRequestedNotificationsPermission(true);
+                    websitePreferences.refreshSitePermissions();
+                    Preference preference =
+                            websitePreferences.findPreference(
+                                    SingleWebsiteSettings.getPreferenceKey(
+                                            ContentSettingsType.NOTIFICATIONS));
+                    assertNotNull("Notification Preference not found.", preference);
+                    assertTrue(
+                            "Preference should be ChromeButtonPreference",
+                            preference instanceof ChromeButtonPreference);
+                });
+        onView(withText(R.string.notifications_permission_subscribe)).check(matches(isDisplayed()));
+        settingsActivity.finish();
+    }
+
+    @Test
+    @SmallTest
+    public void testNotificationSubscribeButton_BlockedNotEmbargoed() {
+        Website website =
+                createWebsiteWithContentSettingException(
+                        ContentSettingsType.NOTIFICATIONS,
+                        ContentSetting.BLOCK,
+                        /* isEmbargoed= */ false);
+        SettingsActivity settingsActivity =
+                SiteSettingsTestUtils.startSingleWebsitePreferences(website);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    SingleWebsiteSettings websitePreferences =
+                            (SingleWebsiteSettings) settingsActivity.getMainFragment();
+                    websitePreferences.setHasRequestedNotificationsPermission(true);
+                    websitePreferences.refreshSitePermissions();
+                    Preference preference =
+                            websitePreferences.findPreference(
+                                    SingleWebsiteSettings.getPreferenceKey(
+                                            ContentSettingsType.NOTIFICATIONS));
+                    assertNotNull("Notification Preference not found.", preference);
+                    assertFalse(
+                            "Preference should NOT be ChromeButtonPreference",
+                            preference instanceof ChromeButtonPreference);
+                });
+        onView(withText(R.string.notifications_permission_subscribe)).check(doesNotExist());
+        settingsActivity.finish();
+    }
+
+    @Test
+    @SmallTest
+    public void testNotificationSubscribeButton_Ask() {
+        Website website =
+                createWebsiteWithContentSettingException(
+                        ContentSettingsType.NOTIFICATIONS,
+                        ContentSetting.ASK,
+                        /* isEmbargoed= */ false);
+        SettingsActivity settingsActivity =
+                SiteSettingsTestUtils.startSingleWebsitePreferences(website);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    SingleWebsiteSettings websitePreferences =
+                            (SingleWebsiteSettings) settingsActivity.getMainFragment();
+                    websitePreferences.setHasRequestedNotificationsPermission(true);
+                    websitePreferences.refreshSitePermissions();
+                    Preference preference =
+                            websitePreferences.findPreference(
+                                    SingleWebsiteSettings.getPreferenceKey(
+                                            ContentSettingsType.NOTIFICATIONS));
+                    assertNotNull("Notification Preference not found.", preference);
+                    assertTrue(
+                            "Preference should be ChromeButtonPreference",
+                            preference instanceof ChromeButtonPreference);
+                });
+        onView(withText(R.string.notifications_permission_subscribe)).check(matches(isDisplayed()));
+        settingsActivity.finish();
+    }
+
+    @Test
+    @SmallTest
     @EnableFeatures(PermissionsAndroidFeatureList.APPROXIMATE_GEOLOCATION_PERMISSION)
     public void testGeolocationPermission() {
         GeolocationSetting allowSetting =
@@ -198,7 +300,7 @@ public class SingleWebsiteSettingsTest {
             String allowedText,
             String blockedText) {
         Website website =
-                createWebsiteWithGeolocationPermission(allowSetting, SessionModel.DURABLE);
+                createWebsiteWithGeolocationPermission(allowSetting, /* isOneTime= */ false);
         SettingsActivity settingsActivity =
                 SiteSettingsTestUtils.startSingleWebsitePreferences(website);
         var websitePreferences = (SingleWebsiteSettings) settingsActivity.getMainFragment();
@@ -235,7 +337,7 @@ public class SingleWebsiteSettingsTest {
                 new GeolocationSetting(ContentSetting.ASK, ContentSetting.ASK);
 
         Website website =
-                createWebsiteWithGeolocationPermission(allowSetting, SessionModel.ONE_TIME);
+                createWebsiteWithGeolocationPermission(allowSetting, /* isOneTime= */ true);
         SettingsActivity settingsActivity =
                 SiteSettingsTestUtils.startSingleWebsitePreferences(website);
         var websitePreferences = (SingleWebsiteSettings) settingsActivity.getMainFragment();
@@ -267,7 +369,7 @@ public class SingleWebsiteSettingsTest {
                 new GeolocationSetting(ContentSetting.ASK, ContentSetting.ASK);
 
         Website website =
-                createWebsiteWithGeolocationPermission(allowSetting, SessionModel.ONE_TIME);
+                createWebsiteWithGeolocationPermission(allowSetting, /* isOneTime= */ true);
         SettingsActivity settingsActivity =
                 SiteSettingsTestUtils.startSingleWebsitePreferences(website);
         var websitePreferences = (SingleWebsiteSettings) settingsActivity.getMainFragment();
@@ -301,11 +403,9 @@ public class SingleWebsiteSettingsTest {
 
         GeolocationSetting allowSetting =
                 new GeolocationSetting(ContentSetting.ALLOW, ContentSetting.BLOCK);
-        GeolocationSetting askSetting =
-                new GeolocationSetting(ContentSetting.ASK, ContentSetting.ASK);
 
         Website website =
-                createWebsiteWithGeolocationPermission(allowSetting, SessionModel.DURABLE);
+                createWebsiteWithGeolocationPermission(allowSetting, /* isOneTime= */ false);
         SettingsActivity settingsActivity =
                 SiteSettingsTestUtils.startSingleWebsitePreferences(website);
         var websitePreferences = (SingleWebsiteSettings) settingsActivity.getMainFragment();
@@ -342,11 +442,9 @@ public class SingleWebsiteSettingsTest {
 
         GeolocationSetting allowSetting =
                 new GeolocationSetting(ContentSetting.ALLOW, ContentSetting.ALLOW);
-        GeolocationSetting askSetting =
-                new GeolocationSetting(ContentSetting.ASK, ContentSetting.ASK);
 
         Website website =
-                createWebsiteWithGeolocationPermission(allowSetting, SessionModel.DURABLE);
+                createWebsiteWithGeolocationPermission(allowSetting, /* isOneTime= */ false);
         SettingsActivity settingsActivity =
                 SiteSettingsTestUtils.startSingleWebsitePreferences(website);
         var websitePreferences = (SingleWebsiteSettings) settingsActivity.getMainFragment();
@@ -400,7 +498,8 @@ public class SingleWebsiteSettingsTest {
                 /* androidFineEnabled= */ false);
 
         Website website =
-                createWebsiteWithGeolocationPermission(ContentSetting.ALLOW, SessionModel.DURABLE);
+                createWebsiteWithGeolocationPermission(
+                        ContentSetting.ALLOW, /* isOneTime= */ false);
         SettingsActivity settingsActivity =
                 SiteSettingsTestUtils.startSingleWebsitePreferences(website);
         var websitePreferences = (SingleWebsiteSettings) settingsActivity.getMainFragment();
@@ -433,7 +532,7 @@ public class SingleWebsiteSettingsTest {
         GeolocationSetting allowSetting =
                 new GeolocationSetting(ContentSetting.ALLOW, ContentSetting.ALLOW);
         Website website =
-                createWebsiteWithGeolocationPermission(allowSetting, SessionModel.ONE_TIME);
+                createWebsiteWithGeolocationPermission(allowSetting, /* isOneTime= */ true);
         SettingsActivity settingsActivity =
                 SiteSettingsTestUtils.startSingleWebsitePreferences(website);
         var websitePreferences = (SingleWebsiteSettings) settingsActivity.getMainFragment();
@@ -470,7 +569,7 @@ public class SingleWebsiteSettingsTest {
                 /* androidFineEnabled= */ false);
 
         Website website =
-                createWebsiteWithGeolocationPermission(ContentSetting.ALLOW, SessionModel.ONE_TIME);
+                createWebsiteWithGeolocationPermission(ContentSetting.ALLOW, /* isOneTime= */ true);
         SettingsActivity settingsActivity =
                 SiteSettingsTestUtils.startSingleWebsitePreferences(website);
         var websitePreferences = (SingleWebsiteSettings) settingsActivity.getMainFragment();
@@ -503,11 +602,9 @@ public class SingleWebsiteSettingsTest {
 
         GeolocationSetting allowSetting =
                 new GeolocationSetting(ContentSetting.ALLOW, ContentSetting.ALLOW);
-        GeolocationSetting askSetting =
-                new GeolocationSetting(ContentSetting.ASK, ContentSetting.ASK);
 
         Website website =
-                createWebsiteWithGeolocationPermission(allowSetting, SessionModel.DURABLE);
+                createWebsiteWithGeolocationPermission(allowSetting, /* isOneTime= */ false);
         SettingsActivity settingsActivity =
                 SiteSettingsTestUtils.startSingleWebsitePreferences(website);
         var websitePreferences = (SingleWebsiteSettings) settingsActivity.getMainFragment();
@@ -605,7 +702,22 @@ public class SingleWebsiteSettingsTest {
         // Open site settings and check that permissions are displayed.
         SettingsActivity activity = SiteSettingsTestUtils.startSingleWebsitePreferences(website);
         onView(withText("Some device")).check(matches(isDisplayed()));
+        onView(withContentDescription("Revoke device permission for Some device"))
+                .check(matches(isDisplayed()));
         onView(withText("A managed device")).check(matches(isDisplayed()));
+        onView(withContentDescription("Revoke device permission for A managed device"))
+                .check(doesNotExist());
+
+        SingleWebsiteSettings websitePreferences =
+                (SingleWebsiteSettings) activity.getMainFragment();
+        for (int i = 0; i < websitePreferences.getPreferenceScreen().getPreferenceCount(); i++) {
+            Preference preference = websitePreferences.getPreferenceScreen().getPreference(i);
+            if ("Some device".equals(preference.getTitle())
+                    || "A managed device".equals(preference.getTitle())) {
+                assertFalse(preference.isSelectable());
+                assertTrue(((ChromeImageViewPreference) preference).getButton().isClickable());
+            }
+        }
 
         // Reset permission and check that only the non-managed permission is removed.
         onView(withText(containsString("reset"))).perform(click());
@@ -640,6 +752,7 @@ public class SingleWebsiteSettingsTest {
 
     @Test
     @SmallTest
+    @DisableIf.Device(DeviceFormFactor.AUTOMOTIVE) // crbug.com/573749542
     public void testStorageAccessPermission() {
         int type = ContentSettingsType.STORAGE_ACCESS;
         GURL example = new GURL("https://example.com");
@@ -702,6 +815,472 @@ public class SingleWebsiteSettingsTest {
         return result[0];
     }
 
+    @Test
+    @SmallTest
+    public void testContentSettingException_ManagedByPolicy() {
+        SettingsActivity settingsActivity =
+                SiteSettingsTestUtils.startSingleWebsitePreferences(
+                        createWebsiteWithContentSettingException(
+                                ContentSettingsType.JAVASCRIPT,
+                                ContentSetting.ALLOW,
+                                ProviderType.POLICY_PROVIDER));
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    SingleWebsiteSettings websitePreferences =
+                            (SingleWebsiteSettings) settingsActivity.getMainFragment();
+                    ChromeSwitchPreference preference =
+                            websitePreferences.findPreference(
+                                    SingleWebsiteSettings.getPreferenceKey(
+                                            ContentSettingsType.JAVASCRIPT));
+                    assertNotNull("Preference not found.", preference);
+                    ManagedPreferenceDelegate delegate = preference.getManagedPreferenceDelegate();
+                    assertNotNull("ManagedPreferenceDelegate not found.", delegate);
+                    assertTrue(
+                            "Preference should be controlled by policy.",
+                            delegate.isPreferenceControlledByPolicy(preference));
+                    assertFalse(
+                            "Preference should not be controlled by custodian.",
+                            delegate.isPreferenceControlledByCustodian(preference));
+                    assertTrue(
+                            "Preference clicks should be disabled.",
+                            delegate.isPreferenceClickDisabled(preference));
+                    assertFalse("Preference should be disabled.", preference.isEnabled());
+                });
+        settingsActivity.finish();
+    }
+
+    @Test
+    @SmallTest
+    public void testContentSettingException_ManagedByCustodian() {
+        SettingsActivity settingsActivity =
+                SiteSettingsTestUtils.startSingleWebsitePreferences(
+                        createWebsiteWithContentSettingException(
+                                ContentSettingsType.JAVASCRIPT,
+                                ContentSetting.ALLOW,
+                                ProviderType.SUPERVISED_PROVIDER));
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    SingleWebsiteSettings websitePreferences =
+                            (SingleWebsiteSettings) settingsActivity.getMainFragment();
+                    ChromeSwitchPreference preference =
+                            websitePreferences.findPreference(
+                                    SingleWebsiteSettings.getPreferenceKey(
+                                            ContentSettingsType.JAVASCRIPT));
+                    assertNotNull("Preference not found.", preference);
+                    ManagedPreferenceDelegate delegate = preference.getManagedPreferenceDelegate();
+                    assertNotNull("ManagedPreferenceDelegate not found.", delegate);
+                    assertFalse(
+                            "Preference should not be controlled by policy.",
+                            delegate.isPreferenceControlledByPolicy(preference));
+                    assertTrue(
+                            "Preference should be controlled by custodian.",
+                            delegate.isPreferenceControlledByCustodian(preference));
+                    assertTrue(
+                            "Preference clicks should be disabled.",
+                            delegate.isPreferenceClickDisabled(preference));
+                    assertFalse("Preference should be disabled.", preference.isEnabled());
+                });
+        settingsActivity.finish();
+    }
+
+    @Test
+    @SmallTest
+    public void testContentSettingException_NotManaged() {
+        SettingsActivity settingsActivity =
+                SiteSettingsTestUtils.startSingleWebsitePreferences(
+                        createWebsiteWithContentSettingException(
+                                ContentSettingsType.JAVASCRIPT,
+                                ContentSetting.ALLOW,
+                                ProviderType.PREF_PROVIDER));
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    SingleWebsiteSettings websitePreferences =
+                            (SingleWebsiteSettings) settingsActivity.getMainFragment();
+                    ChromeSwitchPreference preference =
+                            websitePreferences.findPreference(
+                                    SingleWebsiteSettings.getPreferenceKey(
+                                            ContentSettingsType.JAVASCRIPT));
+                    assertNotNull("Preference not found.", preference);
+                    ManagedPreferenceDelegate delegate = preference.getManagedPreferenceDelegate();
+                    assertNotNull("ManagedPreferenceDelegate not found.", delegate);
+                    assertFalse(
+                            "Preference should not be controlled by policy.",
+                            delegate.isPreferenceControlledByPolicy(preference));
+                    assertFalse(
+                            "Preference should not be controlled by custodian.",
+                            delegate.isPreferenceControlledByCustodian(preference));
+                    assertFalse(
+                            "Preference clicks should not be disabled.",
+                            delegate.isPreferenceClickDisabled(preference));
+                    assertTrue("Preference should be enabled.", preference.isEnabled());
+                });
+        settingsActivity.finish();
+    }
+
+    @Test
+    @SmallTest
+    public void testNotificationPermission_ManagedByPolicy() {
+        WebsitePreferenceBridge.Natives originalJni = WebsitePreferenceBridgeJni.get();
+        WebsitePreferenceBridge.Natives mockJni = mock(WebsitePreferenceBridge.Natives.class);
+        WebsitePreferenceBridgeJni.setInstanceForTesting(mockJni);
+        try {
+            when(mockJni.getPermissionSettingWithEmbargo(
+                            any(), eq(ContentSettingsType.NOTIFICATIONS), any(), any()))
+                    .thenReturn(
+                            new PermissionSetting(
+                                    null,
+                                    ContentSetting.BLOCK,
+                                    /* isOneTime= */ false,
+                                    ContentSettingSource.POLICY));
+            Website website = createWebsiteWithNotificationPermission(ContentSetting.BLOCK);
+            SettingsActivity settingsActivity =
+                    SiteSettingsTestUtils.startSingleWebsitePreferences(website);
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        SingleWebsiteSettings websitePreferences =
+                                (SingleWebsiteSettings) settingsActivity.getMainFragment();
+                        Preference preference =
+                                websitePreferences.findPreference(
+                                        SingleWebsiteSettings.getPreferenceKey(
+                                                ContentSettingsType.NOTIFICATIONS));
+                        assertNotNull("Notification preference not found.", preference);
+                        assertTrue(
+                                "Preference should be ChromeImageViewPreference",
+                                preference instanceof ChromeImageViewPreference);
+                        assertNull(
+                                "There should be no ContentSettingException for notifications.",
+                                website.getContentSettingException(
+                                        ContentSettingsType.NOTIFICATIONS));
+                        assertFalse("Preference should be disabled.", preference.isEnabled());
+                    });
+            settingsActivity.finish();
+        } finally {
+            WebsitePreferenceBridgeJni.setInstanceForTesting(originalJni);
+        }
+    }
+
+    @Test
+    @SmallTest
+    public void testDefaultSetting_ManagedByPolicy() {
+        WebsitePreferenceBridge.Natives originalJni = WebsitePreferenceBridgeJni.get();
+        WebsitePreferenceBridge.Natives mockJni = mock(WebsitePreferenceBridge.Natives.class);
+        WebsitePreferenceBridgeJni.setInstanceForTesting(mockJni);
+        try {
+            when(mockJni.isContentSettingEnabled(any(), eq(ContentSettingsType.JAVASCRIPT)))
+                    .thenReturn(false);
+            when(mockJni.getDefaultContentSettingProviderSource(
+                            any(), eq(ContentSettingsType.JAVASCRIPT)))
+                    .thenReturn(ContentSettingSource.POLICY);
+            WebsiteAddress address = WebsiteAddress.create(EXAMPLE_ADDRESS);
+            Website website = new Website(address, address);
+            SettingsActivity settingsActivity =
+                    SiteSettingsTestUtils.startSingleWebsitePreferences(website);
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        SingleWebsiteSettings websitePreferences =
+                                (SingleWebsiteSettings) settingsActivity.getMainFragment();
+                        ChromeSwitchPreference preference =
+                                websitePreferences.findPreference(
+                                        SingleWebsiteSettings.getPreferenceKey(
+                                                ContentSettingsType.JAVASCRIPT));
+                        assertNotNull("JavaScript preference not found.", preference);
+                        assertNull(
+                                "There should be no ContentSettingException for JavaScript.",
+                                website.getContentSettingException(ContentSettingsType.JAVASCRIPT));
+                        ManagedPreferenceDelegate delegate =
+                                preference.getManagedPreferenceDelegate();
+                        assertNotNull("ManagedPreferenceDelegate not found.", delegate);
+                        assertTrue(
+                                "Preference should be controlled by policy.",
+                                delegate.isPreferenceControlledByPolicy(preference));
+                        assertFalse(
+                                "Preference should not be controlled by custodian.",
+                                delegate.isPreferenceControlledByCustodian(preference));
+                        assertTrue(
+                                "Preference clicks should be disabled.",
+                                delegate.isPreferenceClickDisabled(preference));
+                        assertFalse("Preference should be disabled.", preference.isEnabled());
+                    });
+            settingsActivity.finish();
+        } finally {
+            WebsitePreferenceBridgeJni.setInstanceForTesting(originalJni);
+        }
+    }
+
+    @Test
+    @SmallTest
+    public void testEmbeddedPermission_ManagedByPolicy() {
+        Website website =
+                createWebsiteWithStorageAccessPermission(
+                        "https://[*.]embedded.com",
+                        "https://[*.]example.com",
+                        ContentSetting.ALLOW,
+                        ProviderType.POLICY_PROVIDER);
+        Website merged =
+                SingleWebsiteSettings.mergePermissionAndStorageInfoForTopLevelOrigin(
+                        WebsiteAddress.create(EXAMPLE_ADDRESS), List.of(website));
+        SettingsActivity settingsActivity =
+                SiteSettingsTestUtils.startSingleWebsitePreferences(merged);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    SingleWebsiteSettings websitePreferences =
+                            (SingleWebsiteSettings) settingsActivity.getMainFragment();
+                    PreferenceScreen screen = websitePreferences.getPreferenceScreen();
+                    ChromeSwitchPreference preference = null;
+                    for (int i = 0; i < screen.getPreferenceCount(); i++) {
+                        Preference pref = screen.getPreference(i);
+                        if (pref instanceof ChromeSwitchPreference switchPref
+                                && pref.getSummary() != null
+                                && pref.getSummary().toString().contains("embedded.com")) {
+                            preference = switchPref;
+                            break;
+                        }
+                    }
+                    assertNotNull("Embedded permission preference not found.", preference);
+                    ManagedPreferenceDelegate delegate = preference.getManagedPreferenceDelegate();
+                    assertNotNull("ManagedPreferenceDelegate not found.", delegate);
+                    assertTrue(
+                            "Preference should be controlled by policy.",
+                            delegate.isPreferenceControlledByPolicy(preference));
+                    assertFalse(
+                            "Preference should not be controlled by custodian.",
+                            delegate.isPreferenceControlledByCustodian(preference));
+                    assertTrue(
+                            "Preference clicks should be disabled.",
+                            delegate.isPreferenceClickDisabled(preference));
+                    assertFalse("Preference should be disabled.", preference.isEnabled());
+                });
+        settingsActivity.finish();
+    }
+
+    @Test
+    @SmallTest
+    public void testEmbeddedPermission_ManagedByCustodian() {
+        Website website =
+                createWebsiteWithStorageAccessPermission(
+                        "https://[*.]embedded.com",
+                        "https://[*.]example.com",
+                        ContentSetting.ALLOW,
+                        ProviderType.SUPERVISED_PROVIDER);
+        Website merged =
+                SingleWebsiteSettings.mergePermissionAndStorageInfoForTopLevelOrigin(
+                        WebsiteAddress.create(EXAMPLE_ADDRESS), List.of(website));
+        SettingsActivity settingsActivity =
+                SiteSettingsTestUtils.startSingleWebsitePreferences(merged);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    SingleWebsiteSettings websitePreferences =
+                            (SingleWebsiteSettings) settingsActivity.getMainFragment();
+                    PreferenceScreen screen = websitePreferences.getPreferenceScreen();
+                    ChromeSwitchPreference preference = null;
+                    for (int i = 0; i < screen.getPreferenceCount(); i++) {
+                        Preference pref = screen.getPreference(i);
+                        if (pref instanceof ChromeSwitchPreference switchPref
+                                && pref.getSummary() != null
+                                && pref.getSummary().toString().contains("embedded.com")) {
+                            preference = switchPref;
+                            break;
+                        }
+                    }
+                    assertNotNull("Embedded permission preference not found.", preference);
+                    ManagedPreferenceDelegate delegate = preference.getManagedPreferenceDelegate();
+                    assertNotNull("ManagedPreferenceDelegate not found.", delegate);
+                    assertFalse(
+                            "Preference should not be controlled by policy.",
+                            delegate.isPreferenceControlledByPolicy(preference));
+                    assertTrue(
+                            "Preference should be controlled by custodian.",
+                            delegate.isPreferenceControlledByCustodian(preference));
+                    assertTrue(
+                            "Preference clicks should be disabled.",
+                            delegate.isPreferenceClickDisabled(preference));
+                    assertFalse("Preference should be disabled.", preference.isEnabled());
+                });
+        settingsActivity.finish();
+    }
+
+    @Test
+    @SmallTest
+    public void testEmbeddedPermission_NotManaged() {
+        Website website =
+                createWebsiteWithStorageAccessPermission(
+                        "https://[*.]embedded.com",
+                        "https://[*.]example.com",
+                        ContentSetting.ALLOW,
+                        ProviderType.PREF_PROVIDER);
+        Website merged =
+                SingleWebsiteSettings.mergePermissionAndStorageInfoForTopLevelOrigin(
+                        WebsiteAddress.create(EXAMPLE_ADDRESS), List.of(website));
+        SettingsActivity settingsActivity =
+                SiteSettingsTestUtils.startSingleWebsitePreferences(merged);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    SingleWebsiteSettings websitePreferences =
+                            (SingleWebsiteSettings) settingsActivity.getMainFragment();
+                    PreferenceScreen screen = websitePreferences.getPreferenceScreen();
+                    ChromeSwitchPreference preference = null;
+                    for (int i = 0; i < screen.getPreferenceCount(); i++) {
+                        Preference pref = screen.getPreference(i);
+                        if (pref instanceof ChromeSwitchPreference switchPref
+                                && pref.getSummary() != null
+                                && pref.getSummary().toString().contains("embedded.com")) {
+                            preference = switchPref;
+                            break;
+                        }
+                    }
+                    assertNotNull("Embedded permission preference not found.", preference);
+                    ManagedPreferenceDelegate delegate = preference.getManagedPreferenceDelegate();
+                    assertNotNull("ManagedPreferenceDelegate not found.", delegate);
+                    assertFalse(
+                            "Preference should not be controlled by policy.",
+                            delegate.isPreferenceControlledByPolicy(preference));
+                    assertFalse(
+                            "Preference should not be controlled by custodian.",
+                            delegate.isPreferenceControlledByCustodian(preference));
+                    assertFalse(
+                            "Preference clicks should not be disabled.",
+                            delegate.isPreferenceClickDisabled(preference));
+                    assertTrue("Preference should be enabled.", preference.isEnabled());
+                });
+        settingsActivity.finish();
+    }
+
+    @Test
+    @SmallTest
+    @DisableFeatures(PermissionsAndroidFeatureList.APPROXIMATE_GEOLOCATION_PERMISSION)
+    public void testPermissionWithoutException_ManagedByPolicy() {
+        WebsitePreferenceBridge.Natives originalJni = WebsitePreferenceBridgeJni.get();
+        WebsitePreferenceBridge.Natives mockJni = mock(WebsitePreferenceBridge.Natives.class);
+        WebsitePreferenceBridgeJni.setInstanceForTesting(mockJni);
+        try {
+            when(mockJni.getPermissionSettingWithEmbargo(
+                            any(), eq(ContentSettingsType.GEOLOCATION), any(), any()))
+                    .thenReturn(
+                            new PermissionSetting(
+                                    null,
+                                    ContentSetting.ALLOW,
+                                    /* isOneTime= */ false,
+                                    ContentSettingSource.POLICY));
+            Website website =
+                    createWebsiteWithGeolocationPermission(
+                            ContentSetting.ALLOW, /* isOneTime= */ false);
+            SettingsActivity settingsActivity =
+                    SiteSettingsTestUtils.startSingleWebsitePreferences(website);
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        SingleWebsiteSettings websitePreferences =
+                                (SingleWebsiteSettings) settingsActivity.getMainFragment();
+                        ChromeSwitchPreference preference =
+                                websitePreferences.findPreference(
+                                        SingleWebsiteSettings.getPreferenceKey(
+                                                ContentSettingsType.GEOLOCATION));
+                        assertNotNull("Preference not found.", preference);
+                        assertNull(
+                                "There should be no ContentSettingException for geolocation.",
+                                website.getContentSettingException(
+                                        ContentSettingsType.GEOLOCATION));
+                        ManagedPreferenceDelegate delegate =
+                                preference.getManagedPreferenceDelegate();
+                        assertNotNull("ManagedPreferenceDelegate not found.", delegate);
+                        assertTrue(
+                                "Should be controlled by policy.",
+                                delegate.isPreferenceControlledByPolicy(preference));
+                        assertFalse(
+                                "Should not be controlled by custodian.",
+                                delegate.isPreferenceControlledByCustodian(preference));
+                        assertFalse("Preference should be disabled.", preference.isEnabled());
+                    });
+            settingsActivity.finish();
+        } finally {
+            WebsitePreferenceBridgeJni.setInstanceForTesting(originalJni);
+        }
+    }
+
+    @Test
+    @SmallTest
+    @DisableFeatures(PermissionsAndroidFeatureList.APPROXIMATE_GEOLOCATION_PERMISSION)
+    public void testPermissionWithoutException_ManagedByCustodian() {
+        WebsitePreferenceBridge.Natives originalJni = WebsitePreferenceBridgeJni.get();
+        WebsitePreferenceBridge.Natives mockJni = mock(WebsitePreferenceBridge.Natives.class);
+        WebsitePreferenceBridgeJni.setInstanceForTesting(mockJni);
+        try {
+            when(mockJni.getPermissionSettingWithEmbargo(
+                            any(), eq(ContentSettingsType.GEOLOCATION), any(), any()))
+                    .thenReturn(
+                            new PermissionSetting(
+                                    null,
+                                    ContentSetting.ALLOW,
+                                    /* isOneTime= */ false,
+                                    ContentSettingSource.SUPERVISED));
+            Website website =
+                    createWebsiteWithGeolocationPermission(
+                            ContentSetting.ALLOW, /* isOneTime= */ false);
+            SettingsActivity settingsActivity =
+                    SiteSettingsTestUtils.startSingleWebsitePreferences(website);
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        SingleWebsiteSettings websitePreferences =
+                                (SingleWebsiteSettings) settingsActivity.getMainFragment();
+                        ChromeSwitchPreference preference =
+                                websitePreferences.findPreference(
+                                        SingleWebsiteSettings.getPreferenceKey(
+                                                ContentSettingsType.GEOLOCATION));
+                        assertNotNull("Preference not found.", preference);
+                        assertNull(
+                                "There should be no ContentSettingException for geolocation.",
+                                website.getContentSettingException(
+                                        ContentSettingsType.GEOLOCATION));
+                        ManagedPreferenceDelegate delegate =
+                                preference.getManagedPreferenceDelegate();
+                        assertNotNull("ManagedPreferenceDelegate not found.", delegate);
+                        assertFalse(
+                                "Should not be controlled by policy.",
+                                delegate.isPreferenceControlledByPolicy(preference));
+                        assertTrue(
+                                "Should be controlled by custodian.",
+                                delegate.isPreferenceControlledByCustodian(preference));
+                        assertFalse("Preference should be disabled.", preference.isEnabled());
+                    });
+            settingsActivity.finish();
+        } finally {
+            WebsitePreferenceBridgeJni.setInstanceForTesting(originalJni);
+        }
+    }
+
+    @Test
+    @SmallTest
+    @DisableFeatures(PermissionsAndroidFeatureList.APPROXIMATE_GEOLOCATION_PERMISSION)
+    public void testPermissionWithoutException_NotManaged() {
+        Website website =
+                createWebsiteWithGeolocationPermission(
+                        ContentSetting.ALLOW, /* isOneTime= */ false);
+        SettingsActivity settingsActivity =
+                SiteSettingsTestUtils.startSingleWebsitePreferences(website);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    SingleWebsiteSettings websitePreferences =
+                            (SingleWebsiteSettings) settingsActivity.getMainFragment();
+                    ChromeSwitchPreference preference =
+                            websitePreferences.findPreference(
+                                    SingleWebsiteSettings.getPreferenceKey(
+                                            ContentSettingsType.GEOLOCATION));
+                    assertNotNull("Preference not found.", preference);
+                    assertNull(
+                            "There should be no ContentSettingException for geolocation.",
+                            website.getContentSettingException(ContentSettingsType.GEOLOCATION));
+                    ManagedPreferenceDelegate delegate = preference.getManagedPreferenceDelegate();
+                    assertNotNull("ManagedPreferenceDelegate not found.", delegate);
+                    assertFalse(
+                            "Should not be controlled by policy.",
+                            delegate.isPreferenceControlledByPolicy(preference));
+                    assertFalse(
+                            "Should not be controlled by custodian.",
+                            delegate.isPreferenceControlledByCustodian(preference));
+                    assertTrue("Preference should be enabled.", preference.isEnabled());
+                });
+        settingsActivity.finish();
+    }
+
     /**
      * Helper function for creating a {@link ParameterSet} for {@link SingleWebsiteSettingsParams}.
      */
@@ -739,7 +1318,7 @@ public class SingleWebsiteSettingsTest {
                 website =
                         createWebsiteWithGeolocationPermission(
                                 new GeolocationSetting(mContentSettingValue, mContentSettingValue),
-                                SessionModel.DURABLE);
+                                /* isOneTime= */ false);
             } else {
                 website =
                         createWebsiteWithContentSettingException(
@@ -772,23 +1351,43 @@ public class SingleWebsiteSettingsTest {
     }
 
     private static Website createWebsiteWithContentSettingException(
-            @ContentSettingsType.EnumType int type, @ContentSetting int value) {
+            @ContentSettingsType.EnumType int type,
+            @ContentSetting int value,
+            @ProviderType.EnumType int source,
+            boolean isEmbargoed) {
         WebsiteAddress address = WebsiteAddress.create(EXAMPLE_ADDRESS);
         Website website = new Website(address, address);
         website.setContentSettingException(
                 type,
                 new ContentSettingException(
-                        type,
-                        website.getAddress().getOrigin(),
-                        value,
-                        ProviderType.PREF_PROVIDER,
-                        /* isEmbargoed= */ false));
+                        type, website.getAddress().getOrigin(), value, source, isEmbargoed));
 
         return website;
     }
 
+    private static Website createWebsiteWithContentSettingException(
+            @ContentSettingsType.EnumType int type,
+            @ContentSetting int value,
+            boolean isEmbargoed) {
+        return createWebsiteWithContentSettingException(
+                type, value, ProviderType.PREF_PROVIDER, isEmbargoed);
+    }
+
+    private static Website createWebsiteWithContentSettingException(
+            @ContentSettingsType.EnumType int type,
+            @ContentSetting int value,
+            @ProviderType.EnumType int source) {
+        return createWebsiteWithContentSettingException(type, value, source, false);
+    }
+
+    private static Website createWebsiteWithContentSettingException(
+            @ContentSettingsType.EnumType int type, @ContentSetting int value) {
+        return createWebsiteWithContentSettingException(
+                type, value, ProviderType.PREF_PROVIDER, false);
+    }
+
     private static Website createWebsiteWithGeolocationPermission(
-            GeolocationSetting setting, int sessionModel) {
+            GeolocationSetting setting, boolean isOneTime) {
         WebsiteAddress address = WebsiteAddress.create(EXAMPLE_ADDRESS);
         Website website = new Website(address, address);
         PermissionInfo info =
@@ -796,19 +1395,27 @@ public class SingleWebsiteSettingsTest {
                         ContentSettingsType.GEOLOCATION_WITH_OPTIONS,
                         website.getAddress().getOrigin(),
                         website.getAddress().getOrigin(),
-                        /* isEmbargoed= */ false,
-                        sessionModel);
+                        /* isEmbargoed= */ false);
         ThreadUtils.runOnUiThreadBlocking(
-                () ->
+                () -> {
+                    if (isOneTime) {
+                        WebsitePreferenceBridgeJni.get()
+                                .setGeolocationEphemeralGrantForTesting(
+                                        ProfileManager.getLastUsedRegularProfile(),
+                                        new GURL(website.getAddress().getOrigin()),
+                                        setting);
+                    } else {
                         info.setGeolocationSetting(
-                                ProfileManager.getLastUsedRegularProfile(), setting));
+                                ProfileManager.getLastUsedRegularProfile(), setting);
+                    }
+                });
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
         website.setPermissionInfo(info);
         return website;
     }
 
     private static Website createWebsiteWithGeolocationPermission(
-            @ContentSetting int setting, int sessionModel) {
+            @ContentSetting int setting, boolean isOneTime) {
         WebsiteAddress address = WebsiteAddress.create(EXAMPLE_ADDRESS);
         Website website = new Website(address, address);
         PermissionInfo info =
@@ -816,17 +1423,47 @@ public class SingleWebsiteSettingsTest {
                         ContentSettingsType.GEOLOCATION,
                         website.getAddress().getOrigin(),
                         website.getAddress().getOrigin(),
-                        /* isEmbargoed= */ false,
-                        sessionModel);
+                        /* isEmbargoed= */ false);
         ThreadUtils.runOnUiThreadBlocking(
-                () -> info.setContentSetting(ProfileManager.getLastUsedRegularProfile(), setting));
+                () -> {
+                    if (isOneTime) {
+                        WebsitePreferenceBridgeJni.get()
+                                .setEphemeralGrantForTesting(
+                                        ProfileManager.getLastUsedRegularProfile(),
+                                        ContentSettingsType.GEOLOCATION,
+                                        new GURL(website.getAddress().getOrigin()),
+                                        new GURL(website.getAddress().getOrigin()));
+                    } else {
+                        info.setContentSetting(ProfileManager.getLastUsedRegularProfile(), setting);
+                    }
+                });
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
         website.setPermissionInfo(info);
         return website;
     }
 
+    private static Website createWebsiteWithNotificationPermission(@ContentSetting int setting) {
+        WebsiteAddress address = WebsiteAddress.create(EXAMPLE_ADDRESS);
+        Website website = new Website(address, address);
+        PermissionInfo info =
+                new PermissionInfo(
+                        ContentSettingsType.NOTIFICATIONS,
+                        website.getAddress().getOrigin(),
+                        website.getAddress().getOrigin(),
+                        /* isEmbargoed= */ false);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    info.setContentSetting(ProfileManager.getLastUsedRegularProfile(), setting);
+                });
+        website.setPermissionInfo(info);
+        return website;
+    }
+
     private static Website createWebsiteWithStorageAccessPermission(
-            String origin, String embedder, @ContentSetting int setting) {
+            String origin,
+            String embedder,
+            @ContentSetting int setting,
+            @ProviderType.EnumType int source) {
         Website website =
                 new Website(WebsiteAddress.create(origin), WebsiteAddress.create(embedder));
         ContentSettingException info =
@@ -835,7 +1472,7 @@ public class SingleWebsiteSettingsTest {
                         origin,
                         embedder,
                         ContentSetting.ASK,
-                        ProviderType.NONE,
+                        source,
                         /* expirationInDays= */ 0,
                         /* isEmbargoed= */ false);
         // Set setting explicitly to write it to prefs.
@@ -846,5 +1483,11 @@ public class SingleWebsiteSettingsTest {
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
         website.addEmbeddedPermission(info);
         return website;
+    }
+
+    private static Website createWebsiteWithStorageAccessPermission(
+            String origin, String embedder, @ContentSetting int setting) {
+        return createWebsiteWithStorageAccessPermission(
+                origin, embedder, setting, ProviderType.NONE);
     }
 }

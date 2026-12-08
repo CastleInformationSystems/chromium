@@ -19,9 +19,9 @@ import '//resources/ash/common/cr_elements/cros_color_overrides.css.js';
 import {assert} from '//resources/js/assert.js';
 import {microTask, PolymerElement} from '//resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 import {CrPolicyPrefMixin} from '/shared/settings/controls/cr_policy_pref_mixin.js';
-import {PrefControlMixin} from '/shared/settings/controls/pref_control_mixin.js';
 import {prefToString, stringToPrefValue} from '/shared/settings/prefs/pref_util.js';
 
+import {PrefControlMixin} from './pref_control_mixin.js';
 import {getTemplate} from './settings_dropdown_menu.html.js';
 
 /**
@@ -74,7 +74,7 @@ export class SettingsDropdownMenuElement extends
          If this is a dictionary pref, this is the key for the item
           we are interested in.
        */
-      prefKey: {
+      dictionaryPrefPath: {
         type: String,
         value: null,
       },
@@ -95,15 +95,15 @@ export class SettingsDropdownMenuElement extends
 
   static get observers() {
     return [
-      'updateSelected_(menuOptions, pref.value.*, prefKey)',
+      'updateSelected_(menuOptions, pref.value.*, dictionaryPrefPath)',
     ];
   }
 
-  menuOptions: DropdownMenuOptionList;
-  disabled: boolean;
-  prefKey: string|null;
-  notFoundValue: string;
-  label: string;
+  declare menuOptions: DropdownMenuOptionList;
+  declare disabled: boolean;
+  declare dictionaryPrefPath: string|null;
+  declare notFoundValue: string;
+  declare label: string;
 
   override focus(): void {
     this.$.dropdownMenu.focus();
@@ -120,8 +120,8 @@ export class SettingsDropdownMenuElement extends
     }
 
     assert(this.pref);
-    if (this.prefKey) {
-      this.set(`pref.value.${this.prefKey}`, selected);
+    if (this.dictionaryPrefPath) {
+      this.set(`pref.value.${this.dictionaryPrefPath}`, selected);
     } else {
       const prefValue = stringToPrefValue(selected, this.pref);
       if (prefValue !== undefined) {
@@ -140,7 +140,7 @@ export class SettingsDropdownMenuElement extends
    */
   private updateSelected_(): void {
     if (this.menuOptions === undefined || this.pref === undefined ||
-        this.prefKey === undefined) {
+        this.dictionaryPrefPath === undefined) {
       return;
     }
 
@@ -165,9 +165,9 @@ export class SettingsDropdownMenuElement extends
    * Gets the current value of the preference as a string.
    */
   private prefStringValue_(): string {
-    if (this.prefKey) {
+    if (this.dictionaryPrefPath) {
       // Dictionary pref, values are always strings.
-      return this.pref!.value[this.prefKey];
+      return this.pref!.value[this.dictionaryPrefPath];
     } else {
       assert(this.pref);
       return prefToString(this.pref);

@@ -10,8 +10,11 @@
 #include <algorithm>
 #include <memory>
 #include <utility>
+#include <vector>
 
+#include "base/apple/scoped_cftyperef.h"
 #include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/functional/callback_helpers.h"
 #include "components/viz/common/resources/shared_image_format_utils.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
@@ -27,18 +30,23 @@
 #include "gpu/config/gpu_feature_info.h"
 #include "gpu/config/gpu_preferences.h"
 #include "gpu/config/gpu_test_config.h"
+#include "skia/ext/rgba_to_yuva.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/core/SkSurface.h"
 #include "third_party/skia/include/gpu/ganesh/GrBackendSemaphore.h"
 #include "third_party/skia/include/gpu/ganesh/GrBackendSurface.h"
+#include "third_party/skia/include/gpu/ganesh/GrDirectContext.h"
 #include "third_party/skia/include/gpu/ganesh/SkImageGanesh.h"
 #include "third_party/skia/include/private/chromium/GrPromiseImageTexture.h"
+#include "ui/gfx/mac/io_surface.h"
 #include "ui/gl/buildflags.h"
 #include "ui/gl/gl_bindings.h"
 #include "ui/gl/progress_reporter.h"
+#include "ui/gl/scoped_gl_framebuffer.h"
 
 #if BUILDFLAG(SKIA_USE_DAWN)
 #include "gpu/command_buffer/service/dawn_context_provider.h"
@@ -50,6 +58,137 @@ namespace gpu {
 
 namespace {
 
+struct IOSurfacePlaneInfo {
+  int width;
+  int height;
+  int bytes_per_row = 0;
+};
+
+// Mirrors GetSkiaWritableYUVFormats() in SharedImageFactory. Ganesh rejects
+// kR16_unorm and kR16G16_unorm, i.e. the 10-bit planes, on every backend, so
+// only Graphite can write to them.
+bool CanProduceSkSurfaceForAllPlanes(GrDirectContext* gr_context,
+                                     viz::SharedImageFormat format) {
+  if (!gr_context) {
+    return true;
+  }
+  for (int plane = 0; plane < format.NumberOfPlanes(); plane++) {
+    if (!gr_context->colorTypeSupportedAsSurface(
+            viz::ToClosestSkColorType(format, plane))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void BlitRGBToYUVA(viz::SharedImageFormat format,
+                   const gfx::Size& size,
+                   SkiaImageRepresentation::ScopedWriteAccess* write_access) {
+  SkBitmap src_bitmap;
+  src_bitmap.allocPixels(SkImageInfo::Make(1, 1, kRGBA_8888_SkColorType,
+                                           kOpaque_SkAlphaType,
+                                           SkColorSpace::MakeSRGB()));
+  src_bitmap.erase(SkColors::kRed, src_bitmap.bounds());
+  const auto src_image = SkImages::RasterFromBitmap(src_bitmap);
+
+  const int bit_depth = format.MultiplanarBitDepth();
+  const SkYUVAInfo gpu_yuva_info(
+      gfx::SizeToSkISize(size), ToSkYUVAPlaneConfig(format),
+      ToSkYUVASubsampling(format),
+      bit_depth == 10 ? kBT2020_10bit_Limited_SkYUVColorSpace
+                      : kBT2020_8bit_Limited_SkYUVColorSpace);
+  std::array<SkSurface*, SkYUVAInfo::kMaxPlanes> gpu_surfaces = {};
+  for (int plane = 0; plane < format.NumberOfPlanes(); ++plane) {
+    gpu_surfaces[plane] = write_access->surface(plane);
+  }
+  skia::BlitRGBAToYUVA(src_image.get(), gpu_surfaces, gpu_yuva_info);
+}
+
+void Verify10BitYUVAData(IOSurfaceRef io_surface) {
+  ASSERT_EQ(IOSurfaceLock(io_surface, kIOSurfaceLockReadOnly, nullptr),
+            KERN_SUCCESS);
+
+  // Opaque red in BT.2020 10-bit limited range. Encoders read the 10 MSBs of
+  // each unorm16 sample (`value >> 6`).
+  constexpr uint16_t kExpectedY = 294u;
+  constexpr uint16_t kExpectedU = 387u;
+  constexpr uint16_t kExpectedV = 960u;
+
+  struct InterleavedUV {
+    uint16_t u;
+    uint16_t v;
+  };
+
+  const auto* y_plane = static_cast<const uint16_t*>(
+      IOSurfaceGetBaseAddressOfPlane(io_surface, 0));
+  const auto* uv_plane = static_cast<const InterleavedUV*>(
+      IOSurfaceGetBaseAddressOfPlane(io_surface, 1));
+  if (y_plane && uv_plane) {
+    EXPECT_EQ(*y_plane >> 6, kExpectedY);
+    EXPECT_EQ(uv_plane->u >> 6, kExpectedU);
+    EXPECT_EQ(uv_plane->v >> 6, kExpectedV);
+  } else {
+    ADD_FAILURE() << "IOSurface plane is not CPU-accessible";
+  }
+
+  EXPECT_EQ(IOSurfaceUnlock(io_surface, kIOSurfaceLockReadOnly, nullptr),
+            KERN_SUCCESS);
+}
+
+gfx::ScopedIOSurface CreateIOSurfaceWithPlanes(
+    gfx::Size size,
+    uint32_t format,
+    const std::vector<IOSurfacePlaneInfo>& planes) {
+  base::apple::ScopedCFTypeRef<CFMutableDictionaryRef> properties(
+      CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
+                                &kCFTypeDictionaryKeyCallBacks,
+                                &kCFTypeDictionaryValueCallBacks));
+  int32_t width = size.width();
+  int32_t height = size.height();
+  int32_t pixel_format = format;
+  base::apple::ScopedCFTypeRef<CFNumberRef> width_num(
+      CFNumberCreate(nullptr, kCFNumberSInt32Type, &width));
+  base::apple::ScopedCFTypeRef<CFNumberRef> height_num(
+      CFNumberCreate(nullptr, kCFNumberSInt32Type, &height));
+  base::apple::ScopedCFTypeRef<CFNumberRef> pixel_format_num(
+      CFNumberCreate(nullptr, kCFNumberSInt32Type, &pixel_format));
+  CFDictionaryAddValue(properties.get(), kIOSurfaceWidth, width_num.get());
+  CFDictionaryAddValue(properties.get(), kIOSurfaceHeight, height_num.get());
+  CFDictionaryAddValue(properties.get(), kIOSurfacePixelFormat,
+                       pixel_format_num.get());
+
+  if (!planes.empty()) {
+    base::apple::ScopedCFTypeRef<CFMutableArrayRef> planes_array(
+        CFArrayCreateMutable(kCFAllocatorDefault, planes.size(),
+                             &kCFTypeArrayCallBacks));
+    for (const auto& plane : planes) {
+      base::apple::ScopedCFTypeRef<CFMutableDictionaryRef> plane_dict(
+          CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
+                                    &kCFTypeDictionaryKeyCallBacks,
+                                    &kCFTypeDictionaryValueCallBacks));
+      base::apple::ScopedCFTypeRef<CFNumberRef> plane_width_num(
+          CFNumberCreate(nullptr, kCFNumberSInt32Type, &plane.width));
+      base::apple::ScopedCFTypeRef<CFNumberRef> plane_height_num(
+          CFNumberCreate(nullptr, kCFNumberSInt32Type, &plane.height));
+      CFDictionaryAddValue(plane_dict.get(), kIOSurfacePlaneWidth,
+                           plane_width_num.get());
+      CFDictionaryAddValue(plane_dict.get(), kIOSurfacePlaneHeight,
+                           plane_height_num.get());
+      if (plane.bytes_per_row > 0) {
+        base::apple::ScopedCFTypeRef<CFNumberRef> plane_bytes_per_row_num(
+            CFNumberCreate(nullptr, kCFNumberSInt32Type, &plane.bytes_per_row));
+        CFDictionaryAddValue(plane_dict.get(), kIOSurfacePlaneBytesPerRow,
+                             plane_bytes_per_row_num.get());
+      }
+      CFArrayAppendValue(planes_array.get(), plane_dict.get());
+    }
+    CFDictionaryAddValue(properties.get(), kIOSurfacePlaneInfo,
+                         planes_array.get());
+  }
+
+  return gfx::ScopedIOSurface(IOSurfaceCreate(properties.get()));
+}
+
 class IOSurfaceImageBackingFactoryTest : public SharedImageTestBase {
  public:
   void SetUp() override {
@@ -60,11 +199,7 @@ class IOSurfaceImageBackingFactoryTest : public SharedImageTestBase {
     backing_factory_ = std::make_unique<IOSurfaceImageBackingFactory>(
         context_state_->gr_context_type(), context_state_->GetMaxTextureSize(),
         context_state_->feature_info(), /*progress_reporter=*/nullptr,
-#if BUILDFLAG(IS_MAC)
-        GetTextureTargetForIOSurfaces());
-#else
         GL_TEXTURE_2D);
-#endif
   }
 
  protected:
@@ -96,20 +231,21 @@ class IOSurfaceImageBackingFactoryTest : public SharedImageTestBase {
         SkImageInfo::Make(size.width(), size.height(), kRGBA_8888_SkColorType,
                           kOpaque_SkAlphaType, nullptr);
 
-    const int num_pixels = size.width() * size.height();
+    const size_t num_pixels = static_cast<size_t>(size.width()) * size.height();
     std::vector<uint8_t> dst_pixels(num_pixels * 4);
 
     // Read back pixels from Sk Image.
     EXPECT_TRUE(sk_image->readPixels(dst_info, dst_pixels.data(),
                                      dst_info.minRowBytes(), 0, 0));
 
-    for (int i = 0; i < num_pixels; i++) {
+    auto dst_pixels_span = base::span(dst_pixels);
+    for (size_t i = 0; i < num_pixels; i++) {
       // Compare the pixel values.
-      const uint8_t* pixel = UNSAFE_TODO(dst_pixels.data() + (i * 4));
+      auto pixel = dst_pixels_span.subspan(i * 4u, 4u);
       EXPECT_EQ(pixel[0], expected_color[0]);
-      UNSAFE_TODO(EXPECT_EQ(pixel[1], expected_color[1]));
-      UNSAFE_TODO(EXPECT_EQ(pixel[2], expected_color[2]));
-      UNSAFE_TODO(EXPECT_EQ(pixel[3], expected_color[3]));
+      EXPECT_EQ(pixel[1], expected_color[1]);
+      EXPECT_EQ(pixel[2], expected_color[2]);
+      EXPECT_EQ(pixel[3], expected_color[3]);
     }
   }
 };
@@ -130,17 +266,13 @@ TEST_F(IOSurfaceImageBackingFactoryTest, GL_SkiaGL) {
                                SHARED_IMAGE_USAGE_DISPLAY_READ,
                                SHARED_IMAGE_USAGE_SCANOUT};
   auto backing = backing_factory_->CreateSharedImage(
-      mailbox, format, surface_handle, size, color_space, surface_origin,
-      alpha_type, usage, "TestLabel", /*is_thread_safe=*/false);
+      mailbox,
+      {format, size, color_space, surface_origin, alpha_type, usage,
+       "TestLabel"},
+      surface_handle, /*is_thread_safe=*/false);
   EXPECT_TRUE(backing);
   backing->SetCleared();
 
-  GLenum expected_target =
-#if BUILDFLAG(IS_MAC)
-      GetTextureTargetForIOSurfaces();
-#else
-      GL_TEXTURE_2D;
-#endif
   std::unique_ptr<SharedImageRepresentationFactoryRef> factory_ref =
       shared_image_manager_.Register(std::move(backing), &memory_type_tracker_);
 
@@ -150,8 +282,6 @@ TEST_F(IOSurfaceImageBackingFactoryTest, GL_SkiaGL) {
         shared_image_representation_factory_.ProduceGLTexturePassthrough(
             mailbox);
     EXPECT_TRUE(gl_representation);
-    EXPECT_EQ(expected_target,
-              gl_representation->GetTexturePassthrough()->target());
 
     // Access the SharedImageRepresentationGLTexutre
     auto scoped_write_access = gl_representation->BeginScopedAccess(
@@ -159,10 +289,9 @@ TEST_F(IOSurfaceImageBackingFactoryTest, GL_SkiaGL) {
         SharedImageRepresentation::AllowUnclearedAccess::kYes);
 
     // Create an FBO.
-    GLuint fbo = 0;
     gl::GLApi* api = gl::g_current_gl_context;
-    api->glGenFramebuffersEXTFn(1, &fbo);
-    api->glBindFramebufferEXTFn(GL_FRAMEBUFFER, fbo);
+    gl::ScopedGLFramebuffer fbo = gl::CreateScopedGLFramebuffer(api);
+    api->glBindFramebufferEXTFn(GL_FRAMEBUFFER, fbo.get());
 
     // Attach the texture to FBO.
     api->glFramebufferTexture2DEXTFn(
@@ -186,9 +315,6 @@ TEST_F(IOSurfaceImageBackingFactoryTest, CreateGpuMemoryBuffer) {
            viz::SinglePlaneFormat::kBGRA_8888,
            viz::SinglePlaneFormat::kBGRX_8888,
            viz::SinglePlaneFormat::kR_8,
-           viz::SinglePlaneFormat::kRG_88,
-           viz::SinglePlaneFormat::kR_16,
-           viz::SinglePlaneFormat::kRG_1616,
            viz::SinglePlaneFormat::kRGBA_F16,
            viz::SinglePlaneFormat::kBGRA_1010102,
            viz::MultiPlaneFormat::kNV12,
@@ -277,8 +403,10 @@ class IOSurfaceImageBackingFactoryDawnTest
     SkAlphaType alpha_type = kPremul_SkAlphaType;
     gpu::SurfaceHandle surface_handle = gpu::kNullSurfaceHandle;
     auto backing = backing_factory_->CreateSharedImage(
-        mailbox, format, surface_handle, size, color_space, surface_origin,
-        alpha_type, usage, "TestLabel", /*is_thread_safe=*/false);
+        mailbox,
+        {format, size, color_space, surface_origin, alpha_type, usage,
+         "TestLabel"},
+        surface_handle, /*is_thread_safe=*/false);
     EXPECT_TRUE(backing);
 
     std::unique_ptr<SharedImageRepresentationFactoryRef> factory_ref =
@@ -515,15 +643,7 @@ TEST_P(IOSurfaceImageBackingFactoryDawnTest, GL_Dawn_Skia_UnclearTexture) {
     auto gl_representation =
         shared_image_representation_factory_.ProduceGLTexturePassthrough(
             factory_ref->mailbox());
-    GLenum expected_target =
-#if BUILDFLAG(IS_MAC)
-        GetTextureTargetForIOSurfaces();
-#else
-        GL_TEXTURE_2D;
-#endif
     EXPECT_TRUE(gl_representation);
-    EXPECT_EQ(expected_target,
-              gl_representation->GetTexturePassthrough()->target());
 
     std::unique_ptr<GLTexturePassthroughImageRepresentation::ScopedAccess>
         gl_scoped_access = gl_representation->BeginScopedAccess(
@@ -532,10 +652,9 @@ TEST_P(IOSurfaceImageBackingFactoryDawnTest, GL_Dawn_Skia_UnclearTexture) {
     EXPECT_TRUE(gl_scoped_access);
 
     // Create an FBO.
-    GLuint fbo = 0;
     gl::GLApi* api = gl::g_current_gl_context;
-    api->glGenFramebuffersEXTFn(1, &fbo);
-    api->glBindFramebufferEXTFn(GL_FRAMEBUFFER, fbo);
+    gl::ScopedGLFramebuffer fbo = gl::CreateScopedGLFramebuffer(api);
+    api->glBindFramebufferEXTFn(GL_FRAMEBUFFER, fbo.get());
 
     // Attach the texture to FBO.
     api->glFramebufferTexture2DEXTFn(
@@ -687,13 +806,15 @@ TEST_P(IOSurfaceImageBackingFactoryDawnTest, Dawn_SamplingVideoTexture) {
   const auto format = viz::MultiPlaneFormat::kNV12;
   const auto color_space = gfx::ColorSpace::CreateSRGB();
   GrSurfaceOrigin surface_origin = kTopLeft_GrSurfaceOrigin;
-  SkAlphaType alpha_type = kPremul_SkAlphaType;
+  SkAlphaType alpha_type = GetAlphaType(format);
   const SharedImageUsageSet usage = {SHARED_IMAGE_USAGE_SCANOUT,
                                      SHARED_IMAGE_USAGE_WEBGPU_READ};
   const gpu::SurfaceHandle surface_handle = gpu::kNullSurfaceHandle;
   auto backing = backing_factory_->CreateSharedImage(
-      mailbox, format, surface_handle, size, color_space, surface_origin,
-      alpha_type, usage, "TestLabel", /*is_thread_safe=*/false);
+      mailbox,
+      {format, size, color_space, surface_origin, alpha_type, usage,
+       "TestLabel"},
+      surface_handle, /*is_thread_safe=*/false);
   ASSERT_NE(backing, nullptr);
 
   // Fill the shared image's data
@@ -735,6 +856,36 @@ TEST_P(IOSurfaceImageBackingFactoryDawnTest, Dawn_SamplingVideoTexture) {
                            kUFillValue, kVFillValue);
 }
 
+// Tests that sizes larger than max texture size will be rejected by
+// IsSupported().
+TEST_F(IOSurfaceImageBackingFactoryTest, SizeLargerThanMaxTextueSize) {
+  const int max_texture_size = context_state_->GetMaxTextureSize();
+
+  const auto format = viz::SinglePlaneFormat::kRGBA_8888;
+  const SharedImageUsageSet usage = {SHARED_IMAGE_USAGE_GLES2_READ,
+                                     SHARED_IMAGE_USAGE_SCANOUT};
+  const GrContextType gr_context_type = GrContextType::kGraphiteDawn;
+
+  {
+    // Verify that size not larger than max texture size is supported first.
+    gfx::Size size(max_texture_size, max_texture_size);
+    bool supported = backing_factory_->CanCreateSharedImage(
+        usage, format, size, /*is_thread_safe=*/false,
+        gfx::GpuMemoryBufferType::IO_SURFACE_BUFFER, gr_context_type,
+        /*pixel_data=*/{});
+    EXPECT_TRUE(supported);
+  }
+
+  {
+    gfx::Size size(max_texture_size + 1, max_texture_size);
+    bool supported = backing_factory_->CanCreateSharedImage(
+        usage, format, size, /*is_thread_safe=*/false,
+        gfx::GpuMemoryBufferType::IO_SURFACE_BUFFER, gr_context_type,
+        /*pixel_data=*/{});
+    EXPECT_FALSE(supported);
+  }
+}
+
 // Test that Skia trying to access uninitialized SharedImage will fail
 TEST_F(IOSurfaceImageBackingFactoryTest, SkiaAccessFirstFails) {
   // Create a mailbox.
@@ -748,8 +899,10 @@ TEST_F(IOSurfaceImageBackingFactoryTest, SkiaAccessFirstFails) {
                                SHARED_IMAGE_USAGE_DISPLAY_READ};
   const gpu::SurfaceHandle surface_handle = gpu::kNullSurfaceHandle;
   auto backing = backing_factory_->CreateSharedImage(
-      mailbox, format, surface_handle, size, color_space, surface_origin,
-      alpha_type, usage, "TestLabel", /*is_thread_safe=*/false);
+      mailbox,
+      {format, size, color_space, surface_origin, alpha_type, usage,
+       "TestLabel"},
+      surface_handle, /*is_thread_safe=*/false);
   ASSERT_NE(backing, nullptr);
 
   std::unique_ptr<SharedImageRepresentationFactoryRef> factory_ref =
@@ -766,6 +919,78 @@ TEST_F(IOSurfaceImageBackingFactoryTest, SkiaAccessFirstFails) {
   // Expect BeginScopedReadAccess to fail because sharedImage is uninitialized
   EXPECT_EQ(scoped_read_access, nullptr);
 }
+
+struct VideoUsageParam {
+  const char* name;
+  SharedImageUsageSet usage;
+};
+
+class IOSurfaceImageBackingFactoryVideoTest
+    : public IOSurfaceImageBackingFactoryTest,
+      public testing::WithParamInterface<VideoUsageParam> {};
+
+// Test that the video representation exposes the backing IOSurface for a
+// MACOS_VIDEO_TOOLBOX-only image (e.g. a 2D OffscreenCanvas handed to the
+// VideoToolbox encoder) and for a SCANOUT | MACOS_VIDEO_TOOLBOX image (e.g.
+// camera capture or video decoder output).
+TEST_P(IOSurfaceImageBackingFactoryVideoTest, ProduceVideo) {
+  const SharedImageUsageSet usage = GetParam().usage;
+  auto mailbox = Mailbox::Generate();
+  const auto format = viz::SinglePlaneFormat::kBGRA_8888;
+  const gfx::Size size(4, 4);
+  const auto color_space = gfx::ColorSpace::CreateSRGB();
+  GrSurfaceOrigin surface_origin = kTopLeft_GrSurfaceOrigin;
+  SkAlphaType alpha_type = kOpaque_SkAlphaType;
+  const gpu::SurfaceHandle surface_handle = gpu::kNullSurfaceHandle;
+  ASSERT_TRUE(backing_factory_->CanCreateSharedImage(
+      usage, format, size, /*thread_safe=*/false, gfx::EMPTY_BUFFER,
+      GrContextType::kGL, /*pixel_data=*/{}));
+  auto backing = backing_factory_->CreateSharedImage(
+      mailbox,
+      {format, size, color_space, surface_origin, alpha_type, usage,
+       "TestLabel"},
+      surface_handle, /*is_thread_safe=*/false);
+  ASSERT_NE(backing, nullptr);
+  backing->SetCleared();
+  const gfx::ScopedIOSurface expected_io_surface =
+      backing->GetGpuMemoryBufferHandle().io_surface();
+  ASSERT_TRUE(expected_io_surface);
+
+  std::unique_ptr<SharedImageRepresentationFactoryRef> factory_ref =
+      shared_image_manager_.Register(std::move(backing), &memory_type_tracker_);
+
+  auto video_representation = shared_image_manager_.ProduceVideo(
+      /*device=*/nullptr, mailbox, &memory_type_tracker_);
+  ASSERT_NE(video_representation, nullptr);
+  EXPECT_EQ(video_representation->size(), size);
+
+  // The encoder only reads; writes are not supported.
+  EXPECT_EQ(video_representation->BeginScopedWriteAccess(), nullptr);
+
+  auto scoped_read_access = video_representation->BeginScopedReadAccess();
+  ASSERT_NE(scoped_read_access, nullptr);
+  EXPECT_EQ(scoped_read_access->GetIOSurface().get(),
+            expected_io_surface.get());
+  scoped_read_access.reset();
+
+  // A second read access after the first ended must succeed too.
+  scoped_read_access = video_representation->BeginScopedReadAccess();
+  EXPECT_NE(scoped_read_access, nullptr);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    IOSurfaceImageBackingFactoryVideoTest,
+    testing::Values(VideoUsageParam{"VideoToolbox",
+                                    {SHARED_IMAGE_USAGE_DISPLAY_READ,
+                                     SHARED_IMAGE_USAGE_MACOS_VIDEO_TOOLBOX}},
+                    VideoUsageParam{"ScanoutVideoToolbox",
+                                    {SHARED_IMAGE_USAGE_DISPLAY_READ,
+                                     SHARED_IMAGE_USAGE_SCANOUT,
+                                     SHARED_IMAGE_USAGE_MACOS_VIDEO_TOOLBOX}}),
+    [](const testing::TestParamInfo<VideoUsageParam>& info) {
+      return std::string(info.param.name);
+    });
 
 class MockProgressReporter : public gl::ProgressReporter {
  public:
@@ -805,6 +1030,41 @@ class IOSurfaceImageBackingFactoryParameterizedTestBase
         format == viz::SinglePlaneFormat::kBGRA_1010102) {
       GTEST_SKIP();
     }
+#if BUILDFLAG(SKIA_USE_DAWN)
+    if (gr_context_type == GrContextType::kGraphiteDawn &&
+        format.is_multi_plane()) {
+      auto* dawn_context_provider = context_state_->dawn_context_provider();
+      bool format_supported = dawn_context_provider->SupportsFeature(
+          wgpu::FeatureName::MultiPlanarRenderTargets);
+      if (format == viz::MultiPlaneFormat::kNV12) {
+        format_supported &= dawn_context_provider->SupportsFeature(
+            wgpu::FeatureName::DawnMultiPlanarFormats);
+      } else if (format == viz::MultiPlaneFormat::kNV16) {
+        format_supported &= dawn_context_provider->SupportsFeature(
+            wgpu::FeatureName::MultiPlanarFormatNv16);
+      } else if (format == viz::MultiPlaneFormat::kNV24) {
+        format_supported &= dawn_context_provider->SupportsFeature(
+            wgpu::FeatureName::MultiPlanarFormatNv24);
+      } else if (format == viz::MultiPlaneFormat::kP010) {
+        format_supported &= dawn_context_provider->SupportsFeature(
+            wgpu::FeatureName::MultiPlanarFormatP010);
+      } else if (format == viz::MultiPlaneFormat::kP210) {
+        format_supported &= dawn_context_provider->SupportsFeature(
+            wgpu::FeatureName::MultiPlanarFormatP210);
+      } else if (format == viz::MultiPlaneFormat::kP410) {
+        format_supported &= dawn_context_provider->SupportsFeature(
+            wgpu::FeatureName::MultiPlanarFormatP410);
+      }
+      if (format.channel_format() ==
+          viz::SharedImageFormat::ChannelFormat::k10) {
+        format_supported &= dawn_context_provider->SupportsFeature(
+            wgpu::FeatureName::Unorm16TextureFormats);
+      }
+      if (!format_supported) {
+        GTEST_SKIP();
+      }
+    }
+#endif
 
     auto* feature_info = context_state_->feature_info();
     // NV12 and P010 are always supported on Apple.
@@ -817,11 +1077,7 @@ class IOSurfaceImageBackingFactoryParameterizedTestBase
     backing_factory_ = std::make_unique<IOSurfaceImageBackingFactory>(
         context_state_->gr_context_type(), context_state_->GetMaxTextureSize(),
         context_state_->feature_info(), &progress_reporter_,
-#if BUILDFLAG(IS_MAC)
-        GetTextureTargetForIOSurfaces());
-#else
         GL_TEXTURE_2D);
-#endif
   }
 
   viz::SharedImageFormat get_format() { return std::get<0>(GetParam()); }
@@ -876,7 +1132,7 @@ TEST_P(IOSurfaceImageBackingFactoryScanoutTest, Basic) {
   gfx::Size size(256, 256);
   auto color_space = gfx::ColorSpace::CreateSRGB();
   GrSurfaceOrigin surface_origin = kTopLeft_GrSurfaceOrigin;
-  SkAlphaType alpha_type = kPremul_SkAlphaType;
+  SkAlphaType alpha_type = GetAlphaType(format);
   SharedImageUsageSet usage{SHARED_IMAGE_USAGE_SCANOUT,
                             SHARED_IMAGE_USAGE_RASTER_READ,
                             SHARED_IMAGE_USAGE_RASTER_WRITE};
@@ -895,8 +1151,10 @@ TEST_P(IOSurfaceImageBackingFactoryScanoutTest, Basic) {
     return;
   }
   auto backing = backing_factory_->CreateSharedImage(
-      mailbox, format, surface_handle, size, color_space, surface_origin,
-      alpha_type, usage, "TestLabel", /*is_thread_safe=*/false);
+      mailbox,
+      {format, size, color_space, surface_origin, alpha_type, usage,
+       "TestLabel"},
+      surface_handle, /*is_thread_safe=*/false);
 
   if (!should_succeed) {
     EXPECT_FALSE(backing);
@@ -956,9 +1214,12 @@ TEST_P(IOSurfaceImageBackingFactoryScanoutTest, Basic) {
 #endif
   }
 
-  if (format == viz::SinglePlaneFormat::kBGRA_1010102 ||
-      format == viz::MultiPlaneFormat::kP010) {
-    // Producing SkSurface for these formats fails for some reason.
+  if (format == viz::SinglePlaneFormat::kBGRA_1010102) {
+    // Producing SkSurface for BGRA_1010102 is unsupported. See
+    // GrRecordingContext::colorTypeSupportedAsSurface() for unsupported types.
+    return;
+  }
+  if (!CanProduceSkSurfaceForAllPlanes(context_state_->gr_context(), format)) {
     return;
   }
 
@@ -973,7 +1234,7 @@ TEST_P(IOSurfaceImageBackingFactoryScanoutTest, Basic) {
   // Finally, validate a SkiaImageRepresentation.
   auto skia_representation = shared_image_representation_factory_.ProduceSkia(
       mailbox, context_state_.get());
-  EXPECT_TRUE(skia_representation);
+  ASSERT_TRUE(skia_representation);
   std::vector<GrBackendSemaphore> begin_semaphores;
   std::vector<GrBackendSemaphore> end_semaphores;
   std::unique_ptr<SkiaImageRepresentation::ScopedWriteAccess>
@@ -981,6 +1242,7 @@ TEST_P(IOSurfaceImageBackingFactoryScanoutTest, Basic) {
   scoped_write_access = skia_representation->BeginScopedWriteAccess(
       &begin_semaphores, &end_semaphores,
       SharedImageRepresentation::AllowUnclearedAccess::kYes);
+  ASSERT_TRUE(scoped_write_access);
   for (auto i = 0; i < format.NumberOfPlanes(); i++) {
     auto* surface = scoped_write_access->surface(i);
     EXPECT_TRUE(surface);
@@ -1038,7 +1300,7 @@ TEST_P(IOSurfaceImageBackingFactoryScanoutTest, InitialData) {
   gfx::Size size(256, 256);
   auto color_space = gfx::ColorSpace::CreateSRGB();
   GrSurfaceOrigin surface_origin = kTopLeft_GrSurfaceOrigin;
-  SkAlphaType alpha_type = kPremul_SkAlphaType;
+  SkAlphaType alpha_type = GetAlphaType(format);
   SharedImageUsageSet usage = {SHARED_IMAGE_USAGE_SCANOUT};
   auto gr_context_type = get_gr_context_type();
   if (gr_context_type == GrContextType::kGL) {
@@ -1055,8 +1317,10 @@ TEST_P(IOSurfaceImageBackingFactoryScanoutTest, InitialData) {
     return;
   }
   auto backing = backing_factory_->CreateSharedImage(
-      mailbox, format, size, color_space, surface_origin, alpha_type, usage,
-      "TestLabel", /*is_thread_safe=*/false, initial_data);
+      mailbox,
+      {format, size, color_space, surface_origin, alpha_type, usage,
+       "TestLabel"},
+      /*is_thread_safe=*/false, initial_data);
   ::testing::Mock::VerifyAndClearExpectations(&progress_reporter_);
   if (!should_succeed) {
     EXPECT_FALSE(backing);
@@ -1069,12 +1333,6 @@ TEST_P(IOSurfaceImageBackingFactoryScanoutTest, InitialData) {
   std::unique_ptr<SharedImageRepresentationFactoryRef> shared_image =
       shared_image_manager_.Register(std::move(backing), &memory_type_tracker_);
   EXPECT_TRUE(shared_image);
-  GLenum expected_target =
-#if BUILDFLAG(IS_MAC)
-      GetTextureTargetForIOSurfaces();
-#else
-      GL_TEXTURE_2D;
-#endif
 
   if (gr_context_type == GrContextType::kGL) {
     // First, validate a GLTexturePassthroughImageRepresentation.
@@ -1083,8 +1341,6 @@ TEST_P(IOSurfaceImageBackingFactoryScanoutTest, InitialData) {
             mailbox);
     EXPECT_TRUE(gl_representation);
     EXPECT_TRUE(gl_representation->GetTexturePassthrough()->service_id());
-    EXPECT_EQ(expected_target,
-              gl_representation->GetTexturePassthrough()->target());
     EXPECT_EQ(size, gl_representation->size());
     EXPECT_EQ(format, gl_representation->format());
     EXPECT_EQ(color_space, gl_representation->color_space());
@@ -1129,7 +1385,7 @@ TEST_P(IOSurfaceImageBackingFactoryScanoutTest, InitialDataImage) {
   gfx::Size size(256, 256);
   auto color_space = gfx::ColorSpace::CreateSRGB();
   GrSurfaceOrigin surface_origin = kTopLeft_GrSurfaceOrigin;
-  SkAlphaType alpha_type = kPremul_SkAlphaType;
+  SkAlphaType alpha_type = GetAlphaType(format);
   SharedImageUsageSet usage = {SHARED_IMAGE_USAGE_SCANOUT};
   auto gr_context_type = get_gr_context_type();
   if (gr_context_type == GrContextType::kGL) {
@@ -1146,8 +1402,10 @@ TEST_P(IOSurfaceImageBackingFactoryScanoutTest, InitialDataImage) {
     return;
   }
   auto backing = backing_factory_->CreateSharedImage(
-      mailbox, format, size, color_space, surface_origin, alpha_type, usage,
-      "TestLabel", /*is_thread_safe=*/false, initial_data);
+      mailbox,
+      {format, size, color_space, surface_origin, alpha_type, usage,
+       "TestLabel"},
+      /*is_thread_safe=*/false, initial_data);
   if (!should_succeed) {
     EXPECT_FALSE(backing);
     return;
@@ -1207,17 +1465,22 @@ TEST_P(IOSurfaceImageBackingFactoryScanoutTest, InitialDataWrongSize) {
   gfx::Size size(256, 256);
   auto color_space = gfx::ColorSpace::CreateSRGB();
   GrSurfaceOrigin surface_origin = kTopLeft_GrSurfaceOrigin;
-  SkAlphaType alpha_type = kPremul_SkAlphaType;
+  SkAlphaType alpha_type = GetAlphaType(format);
   SharedImageUsageSet usage = {SHARED_IMAGE_USAGE_SCANOUT};
-  std::vector<uint8_t> initial_data_small(256 * 128 * 4);
-  std::vector<uint8_t> initial_data_large(256 * 512 * 4);
+  const size_t expected_size = format.EstimatedSizeInBytes(size);
+  std::vector<uint8_t> initial_data_small(expected_size / 2);
+  std::vector<uint8_t> initial_data_large(expected_size * 2);
   auto backing = backing_factory_->CreateSharedImage(
-      mailbox, format, size, color_space, surface_origin, alpha_type, usage,
-      "TestLabel", /*is_thread_safe=*/false, initial_data_small);
+      mailbox,
+      {format, size, color_space, surface_origin, alpha_type, usage,
+       "TestLabel"},
+      /*is_thread_safe=*/false, initial_data_small);
   EXPECT_FALSE(backing);
   backing = backing_factory_->CreateSharedImage(
-      mailbox, format, size, color_space, surface_origin, alpha_type, usage,
-      "TestLabel", /*is_thread_safe=*/false, initial_data_large);
+      mailbox,
+      {format, size, color_space, surface_origin, alpha_type, usage,
+       "TestLabel"},
+      /*is_thread_safe=*/false, initial_data_large);
   EXPECT_FALSE(backing);
 }
 
@@ -1230,12 +1493,14 @@ TEST_P(IOSurfaceImageBackingFactoryScanoutTest,
   gfx::Size size(256, 256);
   auto color_space = gfx::ColorSpace::CreateSRGB();
   GrSurfaceOrigin surface_origin = kTopLeft_GrSurfaceOrigin;
-  SkAlphaType alpha_type = kPremul_SkAlphaType;
+  SkAlphaType alpha_type = GetAlphaType(format);
   SharedImageUsageSet usage = {SHARED_IMAGE_USAGE_SCANOUT};
-  std::vector<uint8_t> initial_data(256 * 256 * 4);
+  std::vector<uint8_t> initial_data(format.EstimatedSizeInBytes(size));
   auto backing = backing_factory_->CreateSharedImage(
-      mailbox, format, size, color_space, surface_origin, alpha_type, usage,
-      "TestLabel", /*is_thread_safe=*/false, initial_data);
+      mailbox,
+      {format, size, color_space, surface_origin, alpha_type, usage,
+       "TestLabel"},
+      /*is_thread_safe=*/false, initial_data);
   EXPECT_FALSE(backing);
 }
 
@@ -1245,18 +1510,22 @@ TEST_P(IOSurfaceImageBackingFactoryScanoutTest, InvalidSize) {
   gfx::Size size(0, 0);
   auto color_space = gfx::ColorSpace::CreateSRGB();
   GrSurfaceOrigin surface_origin = kTopLeft_GrSurfaceOrigin;
-  SkAlphaType alpha_type = kPremul_SkAlphaType;
+  SkAlphaType alpha_type = GetAlphaType(format);
   gpu::SurfaceHandle surface_handle = gpu::kNullSurfaceHandle;
   SharedImageUsageSet usage = {SHARED_IMAGE_USAGE_SCANOUT};
   auto backing = backing_factory_->CreateSharedImage(
-      mailbox, format, surface_handle, size, color_space, surface_origin,
-      alpha_type, usage, "TestLabel", /*is_thread_safe=*/false);
+      mailbox,
+      {format, size, color_space, surface_origin, alpha_type, usage,
+       "TestLabel"},
+      surface_handle, /*is_thread_safe=*/false);
   EXPECT_FALSE(backing);
 
   size = gfx::Size(INT_MAX, INT_MAX);
   backing = backing_factory_->CreateSharedImage(
-      mailbox, format, surface_handle, size, color_space, surface_origin,
-      alpha_type, usage, "TestLabel", /*is_thread_safe=*/false);
+      mailbox,
+      {format, size, color_space, surface_origin, alpha_type, usage,
+       "TestLabel"},
+      surface_handle, /*is_thread_safe=*/false);
   EXPECT_FALSE(backing);
 }
 
@@ -1270,7 +1539,7 @@ TEST_P(IOSurfaceImageBackingFactoryScanoutTest, EstimatedSize) {
   gfx::Size size(256, 256);
   auto color_space = gfx::ColorSpace::CreateSRGB();
   GrSurfaceOrigin surface_origin = kTopLeft_GrSurfaceOrigin;
-  SkAlphaType alpha_type = kPremul_SkAlphaType;
+  SkAlphaType alpha_type = GetAlphaType(format);
   gpu::SurfaceHandle surface_handle = gpu::kNullSurfaceHandle;
   SharedImageUsageSet usage = {SHARED_IMAGE_USAGE_SCANOUT};
 
@@ -1282,8 +1551,10 @@ TEST_P(IOSurfaceImageBackingFactoryScanoutTest, EstimatedSize) {
     return;
   }
   auto backing = backing_factory_->CreateSharedImage(
-      mailbox, format, surface_handle, size, color_space, surface_origin,
-      alpha_type, usage, "TestLabel", /*is_thread_safe=*/false);
+      mailbox,
+      {format, size, color_space, surface_origin, alpha_type, usage,
+       "TestLabel"},
+      surface_handle, /*is_thread_safe=*/false);
 
   if (!should_succeed) {
     EXPECT_FALSE(backing);
@@ -1379,7 +1650,7 @@ class IOSurfaceImageBackingFactoryGMBTest
     const bool should_succeed = can_create_gmb_shared_image(get_format());
     auto mailbox = Mailbox::Generate();
     GrSurfaceOrigin surface_origin = kTopLeft_GrSurfaceOrigin;
-    SkAlphaType alpha_type = kPremul_SkAlphaType;
+    SkAlphaType alpha_type = GetAlphaType(format);
     bool override_rgba_to_bgra = get_gr_context_type() == GrContextType::kGL;
 
     gfx::GpuMemoryBufferHandle handle(gfx::CreateIOSurface(
@@ -1387,8 +1658,10 @@ class IOSurfaceImageBackingFactoryGMBTest
     DCHECK(handle.io_surface());
 
     auto backing = backing_factory_->CreateSharedImage(
-        mailbox, format, size, color_space, surface_origin, alpha_type, usage,
-        "TestLabel", /*is_thread_safe=*/false, std::move(handle));
+        mailbox,
+        {format, size, color_space, surface_origin, alpha_type, usage,
+         "TestLabel"},
+        /*is_thread_safe=*/false, std::move(handle));
 
     if (!should_succeed) {
       return nullptr;
@@ -1404,6 +1677,69 @@ class IOSurfaceImageBackingFactoryGMBTest
                                           &memory_type_tracker_);
   }
 };
+
+// Tests that CreateSharedImage rejects an IOSurface if its plane dimensions
+// do not match the expected dimensions for the requested SharedImageFormat.
+TEST_P(IOSurfaceImageBackingFactoryGMBTest, InconsistentPlaneSize) {
+  auto mailbox = Mailbox::Generate();
+  auto format = viz::MultiPlaneFormat::kNV12;
+  gfx::Size size(256, 256);
+  auto color_space = gfx::ColorSpace::CreateSRGB();
+  GrSurfaceOrigin surface_origin = kTopLeft_GrSurfaceOrigin;
+  SkAlphaType alpha_type = GetAlphaType(format);
+  SharedImageUsageSet usage = {SHARED_IMAGE_USAGE_GLES2_READ};
+
+  // Create an IOSurface with inconsistent plane height. For NV12, the UV plane
+  // (Plane 1) must be half the height of the Y plane (Plane 0).
+  std::vector<IOSurfacePlaneInfo> planes = {{.width = 256, .height = 256},
+                                            {.width = 128, .height = 1}};
+  gfx::ScopedIOSurface io_surface =
+      CreateIOSurfaceWithPlanes(size, '420v', planes);
+  ASSERT_TRUE(io_surface);
+
+  gfx::GpuMemoryBufferHandle handle(io_surface);
+
+  auto backing = backing_factory_->CreateSharedImage(
+      mailbox,
+      {format, size, color_space, surface_origin, alpha_type, usage,
+       "TestLabel"},
+      /*is_thread_safe=*/false, std::move(handle));
+
+  // Should fail because Plane 1 height is incorrect.
+  EXPECT_FALSE(backing);
+}
+
+// Tests that CreateSharedImage rejects an IOSurface if its plane stride
+// (bytes per row) is smaller than the minimum required for the plane.
+TEST_P(IOSurfaceImageBackingFactoryGMBTest, InconsistentPlaneStride) {
+  auto mailbox = Mailbox::Generate();
+  auto format = viz::MultiPlaneFormat::kNV12;
+  gfx::Size size(256, 256);
+  auto color_space = gfx::ColorSpace::CreateSRGB();
+  GrSurfaceOrigin surface_origin = kTopLeft_GrSurfaceOrigin;
+  SkAlphaType alpha_type = GetAlphaType(format);
+  SharedImageUsageSet usage = {SHARED_IMAGE_USAGE_GLES2_READ};
+
+  // Create an IOSurface with correct plane dimensions but an explicitly
+  // small bytes per row for one of the planes.
+  std::vector<IOSurfacePlaneInfo> planes = {
+      {.width = 256, .height = 256, .bytes_per_row = 256},
+      {.width = 128, .height = 128, .bytes_per_row = 128}};
+  gfx::ScopedIOSurface io_surface =
+      CreateIOSurfaceWithPlanes(size, '420v', planes);
+  ASSERT_TRUE(io_surface);
+
+  gfx::GpuMemoryBufferHandle handle(io_surface);
+
+  auto backing = backing_factory_->CreateSharedImage(
+      mailbox,
+      {format, size, color_space, surface_origin, alpha_type, usage,
+       "TestLabel"},
+      /*is_thread_safe=*/false, std::move(handle));
+
+  // Should fail because Plane 1 stride is too small.
+  EXPECT_FALSE(backing);
+}
 
 TEST_P(IOSurfaceImageBackingFactoryGMBTest, Basic) {
   auto format = get_format();
@@ -1507,13 +1843,13 @@ TEST_P(IOSurfaceImageBackingFactoryGMBTest, Basic) {
 
   scoped_read_access.reset();
 
-  // Producing SkSurface for BGRA_1010102 or P010 fails as Skia uses A16, RG16
-  // formats as read-only for now. See
-  // GrRecordingContext::colorTypeSupportedAsSurface() for all unsupported
-  // types.
+  // Producing SkSurface for BGRA_1010102 is unsupported. See
+  // GrRecordingContext::colorTypeSupportedAsSurface() for unsupported types.
   // TODO(crbug.com/40266937): Check supported formats for graphite and update.
-  if (format == viz::SinglePlaneFormat::kBGRA_1010102 ||
-      format == viz::MultiPlaneFormat::kP010) {
+  if (format == viz::SinglePlaneFormat::kBGRA_1010102) {
+    return;
+  }
+  if (!CanProduceSkSurfaceForAllPlanes(context_state_->gr_context(), format)) {
     return;
   }
 
@@ -1530,6 +1866,7 @@ TEST_P(IOSurfaceImageBackingFactoryGMBTest, Basic) {
   scoped_write_access = skia_representation->BeginScopedWriteAccess(
       &begin_semaphores, &end_semaphores,
       SharedImageRepresentation::AllowUnclearedAccess::kYes);
+  ASSERT_TRUE(scoped_write_access);
   for (int plane = 0; plane < format.NumberOfPlanes(); plane++) {
     auto* surface = scoped_write_access->surface(plane);
     EXPECT_TRUE(surface);
@@ -1541,6 +1878,72 @@ TEST_P(IOSurfaceImageBackingFactoryGMBTest, Basic) {
   skia_representation.reset();
 
   shared_image.reset();
+}
+
+TEST_P(IOSurfaceImageBackingFactoryGMBTest, BlitRGBToYUVAWritesExpectedPixels) {
+  auto format = get_format();
+  if (!format.is_multi_plane()) {
+    GTEST_SKIP();
+  }
+  auto gr_context_type = get_gr_context_type();
+  if (gr_context_type == GrContextType::kGL &&
+      format.channel_format() == viz::SharedImageFormat::ChannelFormat::k10) {
+    // The 10-bit planes use kR16_unorm/kR16G16_unorm, which Ganesh rejects in
+    // GrRecordingContext::colorTypeSupportedAsSurface() even though GrGLCaps
+    // reports R16/RG16 as renderable.
+    GTEST_SKIP();
+  }
+  // TODO(crbug.com/40643093): Enable once multi-planar rendering lands for Dawn
+  // Vulkan-Swiftshader.
+  if (gr_context_type == GrContextType::kGraphiteDawn &&
+      GetDawnBackendType() == wgpu::BackendType::Vulkan) {
+    GTEST_SKIP();
+  }
+
+  gfx::Size size(256, 256);
+  SharedImageUsageSet usage = {SHARED_IMAGE_USAGE_SCANOUT,
+                               SHARED_IMAGE_USAGE_DISPLAY_READ,
+                               SHARED_IMAGE_USAGE_DISPLAY_WRITE};
+  if (gr_context_type == GrContextType::kGL) {
+    usage.PutAll({SHARED_IMAGE_USAGE_GLES2_READ});
+  } else if constexpr (BUILDFLAG(SKIA_USE_DAWN)) {
+    usage.PutAll({SHARED_IMAGE_USAGE_WEBGPU_READ});
+  }
+  auto color_space = gfx::ColorSpace::CreateSRGB();
+
+  auto shared_image = CreateSharedImage(size, format, usage, color_space);
+  ASSERT_TRUE(shared_image);
+  auto mailbox = shared_image->mailbox();
+
+  auto skia_representation = shared_image_representation_factory_.ProduceSkia(
+      mailbox, context_state_.get());
+  ASSERT_TRUE(skia_representation);
+
+  std::vector<GrBackendSemaphore> begin_semaphores;
+  std::vector<GrBackendSemaphore> end_semaphores;
+  auto scoped_write_access = skia_representation->BeginScopedWriteAccess(
+      &begin_semaphores, &end_semaphores,
+      SharedImageRepresentation::AllowUnclearedAccess::kYes);
+  ASSERT_TRUE(scoped_write_access);
+
+  BlitRGBToYUVA(format, size, scoped_write_access.get());
+  const bool needs_graphite_submit =
+      scoped_write_access->NeedGraphiteContextSubmit();
+  EXPECT_TRUE(context_state_->FlushWriteAccess(scoped_write_access.get()));
+  context_state_->SubmitIfNecessary(std::move(end_semaphores),
+                                    needs_graphite_submit);
+  scoped_write_access.reset();
+  skia_representation.reset();
+
+  if (format.channel_format() != viz::SharedImageFormat::ChannelFormat::k10) {
+    return;
+  }
+  auto overlay_representation =
+      shared_image_representation_factory_.ProduceOverlay(mailbox);
+  ASSERT_TRUE(overlay_representation);
+  auto scoped_overlay_access = overlay_representation->BeginScopedReadAccess();
+  ASSERT_TRUE(scoped_overlay_access);
+  Verify10BitYUVAData(scoped_overlay_access->GetIOSurface().get());
 }
 
 #if BUILDFLAG(SKIA_USE_DAWN)
@@ -1853,14 +2256,22 @@ const auto kScanoutFormats =
                       viz::SinglePlaneFormat::kBGRA_8888,
                       viz::SinglePlaneFormat::kBGRA_1010102,
                       viz::MultiPlaneFormat::kNV12,
-                      viz::MultiPlaneFormat::kP010);
+                      viz::MultiPlaneFormat::kNV16,
+                      viz::MultiPlaneFormat::kNV24,
+                      viz::MultiPlaneFormat::kP010,
+                      viz::MultiPlaneFormat::kP210,
+                      viz::MultiPlaneFormat::kP410);
 
 const auto kGMBFormats =
     ::testing::Values(viz::SinglePlaneFormat::kRGBA_8888,
                       viz::SinglePlaneFormat::kBGRA_8888,
                       viz::SinglePlaneFormat::kBGRA_1010102,
                       viz::MultiPlaneFormat::kNV12,
-                      viz::MultiPlaneFormat::kP010);
+                      viz::MultiPlaneFormat::kNV16,
+                      viz::MultiPlaneFormat::kNV24,
+                      viz::MultiPlaneFormat::kP010,
+                      viz::MultiPlaneFormat::kP210,
+                      viz::MultiPlaneFormat::kP410);
 
 std::string TestBackendTypeParamToString(
     const testing::TestParamInfo<wgpu::BackendType>& param_info) {

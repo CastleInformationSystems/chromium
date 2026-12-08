@@ -5,7 +5,6 @@
 #ifndef UI_GL_HDR_METADATA_HELPER_WIN_H_
 #define UI_GL_HDR_METADATA_HELPER_WIN_H_
 
-#include <d3d11_1.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
@@ -13,20 +12,23 @@
 #include <unordered_map>
 
 #include "ui/gfx/hdr_metadata.h"
+#include "ui/gl/direct_composition_support.h"
 #include "ui/gl/gl_export.h"
-#include "ui/gl/gpu_switching_observer.h"
 
 namespace gl {
 
-class GL_EXPORT HDRMetadataHelperWin : ui::GpuSwitchingObserver {
+class GL_EXPORT HDRMetadataHelperWin
+    : public DirectCompositionOverlayCapsObserver {
  public:
-  explicit HDRMetadataHelperWin(
-      Microsoft::WRL::ComPtr<ID3D11Device> d3d11_device);
+  HDRMetadataHelperWin() = delete;
+  explicit HDRMetadataHelperWin(Microsoft::WRL::ComPtr<IDXGIFactory> factory);
 
   HDRMetadataHelperWin(const HDRMetadataHelperWin&) = delete;
   HDRMetadataHelperWin& operator=(const HDRMetadataHelperWin&) = delete;
 
   ~HDRMetadataHelperWin() override;
+
+  static std::unique_ptr<HDRMetadataHelperWin> Create();
 
   // Return the metadata of the brightest monitor, if available.  Must call
   // UpdateDisplayMetadata first.
@@ -48,12 +50,12 @@ class GL_EXPORT HDRMetadataHelperWin : ui::GpuSwitchingObserver {
   static DXGI_HDR_METADATA_HDR10 OutputDESC1ToDXGI(
       const DXGI_OUTPUT_DESC1& desc1);
 
-  // Implements GpuSwitchingObserver
-  void OnDisplayAdded() override;
-  void OnDisplayRemoved() override;
+  // DirectCompositionOverlayCapsObserver implementation. The overlay caps
+  // monitor notifies after every display change, so refresh the metadata.
+  void OnOverlayCapsChanged() override;
 
  private:
-  Microsoft::WRL::ComPtr<ID3D11Device> d3d11_device_;
+  Microsoft::WRL::ComPtr<IDXGIFactory> dxgi_factory_;
   HMONITOR brightest_monitor_ = nullptr;
   std::unordered_map<HMONITOR, DXGI_HDR_METADATA_HDR10> hdr_metadatas_;
 };

@@ -6,19 +6,24 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <sstream>
 
+#include "base/check.h"
 #include "base/check_op.h"
 #include "base/containers/fixed_flat_set.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/json/json_writer.h"
+#include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/notimplemented.h"
 #include "base/notreached.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/stringprintf.h"
 #include "base/types/expected.h"
 #include "chrome/browser/ai/ai_context_bound_object.h"
 #include "chrome/browser/ai/ai_manager.h"
@@ -26,9 +31,12 @@
 #include "components/on_device_ai/ai_utils.h"
 #include "components/optimization_guide/core/model_execution/multimodal_message.h"
 #include "components/optimization_guide/core/model_execution/on_device_capability.h"
+#include "components/optimization_guide/core/model_execution/on_device_execution.h"
+#include "components/optimization_guide/core/model_execution/on_device_model_names.h"
+#include "components/optimization_guide/core/model_execution/on_device_telemetry_logger.h"
 #include "components/optimization_guide/core/model_execution/optimization_guide_model_execution_error.h"
+#include "components/optimization_guide/core/model_execution/session_impl.h"
 #include "components/optimization_guide/core/model_execution/substitution.h"
-#include "components/optimization_guide/core/optimization_guide_enums.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
 #include "components/optimization_guide/core/optimization_guide_util.h"
 #include "components/optimization_guide/proto/common_types.pb.h"
@@ -46,7 +54,43 @@
 
 namespace {
 
+using ::on_device_model::mojom::InputPiece;
+using ::on_device_model::mojom::InputPiecePtr;
+using ::on_device_model::mojom::ToolCall;
+using ::on_device_model::mojom::ToolCallPtr;
+using ::on_device_model::mojom::ToolDeclaration;
+using ::on_device_model::mojom::ToolResponse;
+using ::on_device_model::mojom::ToolResponsePtr;
 using ::optimization_guide::proto::PromptApiMetadata;
+
+ToolCallPtr GetToolCallFromDict(const base::DictValue& dict) {
+  const std::string* call_id = dict.FindString("callId");
+  const std::string* name = dict.FindString("name");
+  const base::DictValue* arguments = dict.FindDict("arguments");
+  if (!call_id || !name || !arguments) {
+    return nullptr;
+  }
+
+  return ToolCall::New(*call_id, *name, arguments->Clone());
+}
+
+ToolResponsePtr GetToolResponseFromDict(const base::DictValue& dict) {
+  const std::string* call_id = dict.FindString("callId");
+  const std::string* name = dict.FindString("name");
+  const base::Value* result = dict.Find("result");
+  const std::string* error_message = dict.FindString("errorMessage");
+
+  // Validate: callId and name required; exactly one of result or errorMessage.
+  if (!call_id || !name || (result && error_message) ||
+      (!result && !error_message)) {
+    return nullptr;
+  }
+
+  return ToolResponse::New(
+      *call_id, *name,
+      result ? std::make_optional(result->Clone()) : std::nullopt,
+      error_message ? std::make_optional(*error_message) : std::nullopt);
+}
 
 ml::Token ConvertToToken(blink::mojom::AILanguageModelPromptRole role) {
   switch (role) {
@@ -59,48 +103,81 @@ ml::Token ConvertToToken(blink::mojom::AILanguageModelPromptRole role) {
   }
 }
 
+void AppendToolDeclarations(
+    const std::vector<blink::mojom::AILanguageModelToolDeclarationPtr>& tools,
+    std::vector<InputPiecePtr>& pieces) {
+  for (const auto& tool : tools) {
+    pieces.push_back(InputPiece::NewToolDeclaration(ToolDeclaration::New(
+        tool->name, tool->description, tool->input_schema.Clone())));
+  }
+}
+
 on_device_model::mojom::InputPtr ConvertToInput(
     const std::vector<blink::mojom::AILanguageModelPromptPtr>& prompts,
-    const on_device_model::Capabilities& capabilities) {
+    const on_device_model::Capabilities& capabilities,
+    const std::vector<blink::mojom::AILanguageModelToolDeclarationPtr>& tools) {
   auto input = on_device_model::mojom::Input::New();
+  bool tools_embedded = false;
   for (const auto& prompt : prompts) {
-    input->pieces.push_back(ConvertToToken(prompt->role));
+    input->pieces.push_back(InputPiece::NewToken(ConvertToToken(prompt->role)));
+
+    // Embed tool declarations in the first system prompt.
+    if (!tools_embedded &&
+        prompt->role == blink::mojom::AILanguageModelPromptRole::kSystem &&
+        !tools.empty()) {
+      tools_embedded = true;
+      AppendToolDeclarations(tools, input->pieces);
+    }
+
     for (const auto& content : prompt->content) {
       switch (content->which()) {
         case blink::mojom::AILanguageModelPromptContent::Tag::kText:
-          input->pieces.push_back(content->get_text());
+          input->pieces.push_back(InputPiece::NewText(content->get_text()));
           break;
         case blink::mojom::AILanguageModelPromptContent::Tag::kBitmap:
           if (!capabilities.Has(
                   on_device_model::CapabilityFlags::kImageInput)) {
             return nullptr;
           }
-          input->pieces.push_back(content->get_bitmap());
+          input->pieces.push_back(InputPiece::NewBitmap(content->get_bitmap()));
           break;
         case blink::mojom::AILanguageModelPromptContent::Tag::kAudio: {
           if (!capabilities.Has(
                   on_device_model::CapabilityFlags::kAudioInput)) {
             return nullptr;
           }
-          // TODO: Export services/on_device_model/ml/chrome_ml_types_traits.cc.
-          const on_device_model::mojom::AudioDataPtr& audio_data =
-              content->get_audio();
-          ml::AudioBuffer audio_buffer;
-          audio_buffer.sample_rate_hz = audio_data->sample_rate;
-          audio_buffer.num_channels = audio_data->channel_count;
-          audio_buffer.num_frames = audio_data->frame_count;
-          audio_buffer.data = audio_data->data;
-          input->pieces.push_back(std::move(audio_buffer));
+          input->pieces.push_back(
+              InputPiece::NewAudio(content->get_audio().Clone()));
           break;
         }
-        case blink::mojom::AILanguageModelPromptContent::Tag::kToolCall:
-        case blink::mojom::AILanguageModelPromptContent::Tag::kToolResponse:
-          // TODO(crbug.com/422803232): Support on_device_model tool use.
-          return nullptr;
+        case blink::mojom::AILanguageModelPromptContent::Tag::kToolCall: {
+          if (!capabilities.Has(on_device_model::CapabilityFlags::kToolUse)) {
+            return nullptr;
+          }
+          auto call = GetToolCallFromDict(content->get_tool_call());
+          if (!call) {
+            return nullptr;
+          }
+          input->pieces.push_back(InputPiece::NewToolCall(std::move(call)));
+          break;
+        }
+        case blink::mojom::AILanguageModelPromptContent::Tag::kToolResponse: {
+          if (!capabilities.Has(on_device_model::CapabilityFlags::kToolUse)) {
+            return nullptr;
+          }
+          // TODO(crbug.com/422803232): Support image/audio result types.
+          auto response = GetToolResponseFromDict(content->get_tool_response());
+          if (!response) {
+            return nullptr;
+          }
+          input->pieces.push_back(
+              InputPiece::NewToolResponse(std::move(response)));
+          break;
+        }
       }
     }
     if (!prompt->is_prefix) {
-      input->pieces.push_back(ml::Token::kEnd);
+      input->pieces.push_back(InputPiece::NewToken(ml::Token::kEnd));
     }
   }
   return input;
@@ -109,12 +186,12 @@ on_device_model::mojom::InputPtr ConvertToInput(
 on_device_model::mojom::InputPtr ConvertToInputForExecute(
     const std::vector<blink::mojom::AILanguageModelPromptPtr>& prompts,
     const on_device_model::Capabilities& capabilities) {
-  auto input = ConvertToInput(prompts, capabilities);
+  auto input = ConvertToInput(prompts, capabilities, /*tools=*/{});
   if (!input) {
     return nullptr;
   }
   if (prompts.empty() || !prompts.back()->is_prefix) {
-    input->pieces.push_back(ml::Token::kModel);
+    input->pieces.push_back(InputPiece::NewToken(ml::Token::kModel));
   }
   return input;
 }
@@ -128,11 +205,28 @@ on_device_model::mojom::AppendOptionsPtr MakeAppendOptions(
   return append_options;
 }
 
-optimization_guide::MultimodalMessage CreateStringMessage(
-    const on_device_model::mojom::Input& input) {
-  optimization_guide::proto::StringValue value;
-  value.set_value(optimization_guide::OnDeviceInputToString(input));
-  return optimization_guide::MultimodalMessage(value);
+optimization_guide::OnDeviceExecution::Result ConvertToOnDeviceExecutionResult(
+    blink::mojom::ModelStreamingResponseStatus status) {
+  switch (status) {
+    case blink::mojom::ModelStreamingResponseStatus::kErrorInvalidRequest:
+    case blink::mojom::ModelStreamingResponseStatus::kErrorInputTooLarge:
+      return optimization_guide::OnDeviceExecution::Result::
+          kFailedConstructingMessage;
+    case blink::mojom::ModelStreamingResponseStatus::kErrorCancelled:
+      return optimization_guide::OnDeviceExecution::Result::kCancelled;
+    case blink::mojom::ModelStreamingResponseStatus::
+        kErrorResponseExceedsMaxTokens:
+      // The model successfully executed and generated tokens up to the
+      // output limit.
+      return optimization_guide::OnDeviceExecution::Result::kUsedOnDevice;
+    case blink::mojom::ModelStreamingResponseStatus::kErrorSessionDestroyed:
+    case blink::mojom::ModelStreamingResponseStatus::kErrorFailedToCountTokens:
+    case blink::mojom::ModelStreamingResponseStatus::kErrorUnknown:
+      return optimization_guide::OnDeviceExecution::Result::
+          kDisconnectAndCancel;
+    default:
+      NOTREACHED();
+  }
 }
 
 }  // namespace
@@ -148,52 +242,124 @@ class AILanguageModel::PromptState
     // callback will be called when ContextClient has signaled completion.
     kAppendOnly,
     // Input will be appended and then output will be generated. The completion
-    // callback will be called when StreamingResponder has signaled completion
-    // and the output has been checked for safety.
+    // callback will be called when StreamingResponder has signaled completion.
     kAppendAndGenerate,
   };
   PromptState(
       mojo::PendingRemote<blink::mojom::ModelStreamingResponder> responder,
       on_device_model::mojom::InputPtr input,
       on_device_model::mojom::ResponseConstraintPtr constraint,
-      optimization_guide::SafetyChecker& safety_checker,
       base::WeakPtr<OptimizationGuideLogger> logger,
-      Mode mode)
+      Mode mode,
+      std::unique_ptr<optimization_guide::OnDeviceExecution::ResultLogger>
+          result_logger)
       : responder_(std::move(responder)),
         input_(std::move(input)),
         constraint_(std::move(constraint)),
-        safety_checker_(safety_checker),
         logger_(std::move(logger)),
-        mode_(mode) {
-    responder_.set_disconnect_handler(
-        base::BindOnce(&PromptState::OnDisconnect, base::Unretained(this)));
+        mode_(mode),
+        result_logger_(std::move(result_logger)) {
+    if (result_logger_) {
+      // `ResultLogger` tracks model execution attempts (not including
+      // context-only `Append()` calls). `kUsedOnDevice` represents a completed
+      // generation and will be overwritten in `OnError()` if execution fails or
+      // is cancelled.
+      result_logger_->set_result(
+          optimization_guide::OnDeviceExecution::Result::kUsedOnDevice);
+    }
+    responder_.set_disconnect_handler(base::BindOnce(
+        &PromptState::OnError, base::Unretained(this),
+        blink::mojom::ModelStreamingResponseStatus::kErrorCancelled, nullptr));
   }
 
   ~PromptState() override {
+    if (!completed_) {
+      if (telemetry_logger_.has_value()) {
+        telemetry_logger_->RecordDestroyedWhileWaiting();
+      }
+      if (result_logger_) {
+        result_logger_->set_result(
+            optimization_guide::OnDeviceExecution::Result::
+                kDestroyedWhileWaitingForResponse);
+        result_logger_.reset();
+      }
+    }
     OnError(blink::mojom::ModelStreamingResponseStatus::kErrorCancelled);
   }
 
-  // Appends input and generates a response on `session`. `callback` will be
-  // called on completion or error, with the full response and number of
+  // Appends input and optionally generates a response on `session`. `callback`
+  // will be called on completion or error, with the full response and number of
   // input+output tokens. `callback` may delete this object.
-  void AppendAndGenerate(
+  void AppendAndMaybeGenerate(
       mojo::PendingRemote<on_device_model::mojom::Session> session,
-      uint32_t max_output_tokens,
+      uint32_t available_context_tokens,
+      std::optional<uint32_t> configured_max_output_tokens,
       base::OnceClosure callback) {
-    start_ = base::TimeTicks::Now();
+    telemetry_logger_.emplace(
+        optimization_guide::mojom::OnDeviceFeature::kPromptApi);
     callback_ = std::move(callback);
     // Subtract 1 to make sure the model's max tokens is never actually reached.
     max_output_tokens_ =
-        max_output_tokens - 1 +
+        available_context_tokens - 1 +
         features::kAILanguageModelOverrideConfigurationOutputBuffer.Get();
-    safety_checker_->RunRequestChecks(
-        CreateStringMessage(*input_),
-        base::BindOnce(&PromptState::RequestSafetyChecksComplete,
-                       weak_factory_.GetWeakPtr(), std::move(session)));
+    // Clamp max_output_tokens_ to the remaining available context and any
+    // config-specific maximum per-response limit.
+    if (configured_max_output_tokens.has_value()) {
+      CHECK_GT(configured_max_output_tokens.value(), 0u,
+               base::NotFatalUntil::M161);
+      max_output_tokens_ =
+          std::min(max_output_tokens_, configured_max_output_tokens.value());
+    }
+    session_.Bind(std::move(session));
+    session_.set_disconnect_with_reason_handler(
+        base::BindOnce(&PromptState::OnDisconnect, base::Unretained(this)));
+
+    if (!constraint_.is_null()) {
+      auto hint_options = on_device_model::mojom::HintOptions::New();
+      hint_options->constrained_decoding_hint = true;
+      session_->Hint(std::move(hint_options));
+    }
+
+    // Append() will call the on_device_model::mojom::ContextClient::OnComplete
+    // override when finished.
+    session_->Append(
+        MakeAppendOptions(input_.Clone(),
+                          on_device_model::mojom::InputSource::kUserInput),
+        context_receiver_.BindNewPipeAndPassRemote());
+    context_receiver_.set_disconnect_with_reason_handler(
+        base::BindOnce(&PromptState::OnDisconnect, base::Unretained(this)));
+
+    if (mode_ == Mode::kAppendAndGenerate) {
+      auto generate_options = on_device_model::mojom::GenerateOptions::New();
+      generate_options->constraint = std::move(constraint_);
+      generate_options->max_output_tokens = max_output_tokens_;
+      generate_options->add_output_tokens_to_context = true;
+      session_->Generate(std::move(generate_options),
+                         response_receiver_.BindNewPipeAndPassRemote());
+      response_receiver_.set_disconnect_with_reason_handler(
+          base::BindOnce(&PromptState::OnDisconnect, base::Unretained(this)));
+    } else {
+      base::UmaHistogramEnumeration(
+          "OptimizationGuide.ModelExecution.OnDeviceAddContextResult.PromptApi",
+          optimization_guide::SessionImpl::AddContextResult::kUsingOnDevice);
+    }
   }
 
   void OnError(blink::mojom::ModelStreamingResponseStatus error,
                blink::mojom::QuotaErrorInfoPtr quota_error_info = nullptr) {
+    if (result_logger_) {
+      result_logger_->set_result(ConvertToOnDeviceExecutionResult(error));
+      result_logger_.reset();
+    }
+    if (mode_ == Mode::kAppendOnly &&
+        error ==
+            blink::mojom::ModelStreamingResponseStatus::kErrorInputTooLarge) {
+      base::UmaHistogramEnumeration(
+          "OptimizationGuide.ModelExecution.OnDeviceAddContextResult.PromptApi",
+          optimization_guide::SessionImpl::AddContextResult::
+              kFailedConstructingInput);
+    }
+    completed_ = true;
     if (responder_) {
       on_device_ai::SendStreamingStatus(responder_, error,
                                         std::move(quota_error_info));
@@ -232,22 +398,40 @@ class AILanguageModel::PromptState
   }
 
   on_device_model::mojom::InputPtr TakeInput() { return std::move(input_); }
+  std::vector<on_device_model::mojom::ToolCallPtr> TakeToolCalls() {
+    return std::move(tool_calls_);
+  }
   const std::string& response() const { return full_response_; }
   // The total token count for this request including input and output tokens.
   uint32_t token_count() const { return token_count_; }
+  uint32_t response_token_count() const { return response_token_count_; }
   Mode mode() const { return mode_; }
 
  private:
-  void OnDisconnect() {
-    OnError(blink::mojom::ModelStreamingResponseStatus::kErrorGenericFailure);
+  bool completed_ = false;
+
+  void OnDisconnect(uint32_t custom_reason, const std::string& description) {
+    VLOG(1) << "LanguageModel ModelStreamingResponder disconnect; reason: "
+            << custom_reason << ", description: " << description;
+    auto error = blink::mojom::ModelStreamingResponseStatus::kErrorUnknown;
+    switch (static_cast<on_device_model::mojom::GenerateError>(custom_reason)) {
+      case on_device_model::mojom::GenerateError::kUnknown:
+        break;
+      case on_device_model::mojom::GenerateError::kInvalidConstraint:
+        error =
+            blink::mojom::ModelStreamingResponseStatus::kErrorInvalidRequest;
+        break;
+    }
+    OnError(error);
   }
 
   // on_device_model::mojom::ContextClient:
   void OnComplete(uint32_t tokens_processed) override {
-    base::UmaHistogramCounts10000("AI.Session.LanguageModel.ContextTokens",
-                                  tokens_processed);
-    base::UmaHistogramMediumTimes("AI.Session.LanguageModel.ContextTime",
-                                  base::TimeTicks::Now() - start_);
+    CHECK(telemetry_logger_.has_value());
+    telemetry_logger_->RecordContextTime();
+    base::UmaHistogramMediumTimes(
+        "AI.Session.LanguageModel.ContextTime",
+        telemetry_logger_->GetTimeToContextProcessing());
     if (logger_ && logger_->ShouldEnableDebugLogs()) {
       OPTIMIZATION_GUIDE_LOGGER(
           optimization_guide_common::mojom::LogSource::MODEL_EXECUTION,
@@ -256,137 +440,88 @@ class AILanguageModel::PromptState
           << base::NumberToString(tokens_processed) << " tokens:\n"
           << optimization_guide::OnDeviceInputToString(*input_);
     }
-    generate_start_ = base::TimeTicks::Now();
     context_receiver_.reset();
     token_count_ = tokens_processed;
     if (mode_ == Mode::kAppendOnly) {
+      completed_ = true;
       RunCallback();
     }
   }
 
   // on_device_model::mojom::StreamingResponder:
   void OnResponse(on_device_model::mojom::ResponseChunkPtr chunk) override {
-    if (full_response_.empty()) {
-      base::UmaHistogramMediumTimes(
-          "AI.Session.LanguageModel.FirstResponseTime",
-          base::TimeTicks::Now() - start_);
+    if (output_tokens_ == 0) {
+      CHECK(telemetry_logger_.has_value());
+      telemetry_logger_->RecordFirstResponse();
     }
     output_tokens_++;
     full_response_ += chunk->text;
-
-    unchecked_output_tokens_++;
-    unchecked_response_ += chunk->text;
-
-    if (!safety_checker_->safety_cfg().CanCheckPartialOutput(
-            output_tokens_, unchecked_output_tokens_)) {
-      return;
-    }
-
-    std::string unchecked_response_copy = unchecked_response_;
-    unchecked_output_tokens_ = 0;
-    unchecked_response_ = "";
-    safety_checker_->RunRawOutputCheck(
-        full_response_, optimization_guide::ResponseCompleteness::kPartial,
-        base::BindOnce(&PromptState::OnPartialResponseCheckComplete,
-                       weak_factory_.GetWeakPtr(), unchecked_response_copy));
+    responder_->OnStreaming(chunk->text);
   }
 
   void OnComplete(on_device_model::mojom::ResponseSummaryPtr summary) override {
+    completed_ = true;
+    response_token_count_ = summary->output_token_count;
+    token_count_ += summary->output_token_count;
+
+    CHECK(telemetry_logger_.has_value());
+    telemetry_logger_->RecordCompletion(summary->output_token_count);
+
     // The `OnComplete()` method on `responder_` will be called in
     // `AILanguageModel::OnPromptOutputComplete()` after adding the response to
     // the session and handling overflow.
     response_receiver_.reset();
-    safety_checker_->RunRawOutputCheck(
-        full_response_, optimization_guide::ResponseCompleteness::kComplete,
-        base::BindOnce(&PromptState::OnFullResponseCheckComplete,
-                       weak_factory_.GetWeakPtr(), std::move(summary)));
-  }
-
-  void RequestSafetyChecksComplete(
-      mojo::PendingRemote<on_device_model::mojom::Session> session,
-      optimization_guide::SafetyChecker::Result safety_result) {
-    if (HandleSafetyError(std::move(safety_result))) {
-      return;
-    }
-    session_.Bind(std::move(session));
-    session_.set_disconnect_handler(
-        base::BindOnce(&PromptState::OnDisconnect, base::Unretained(this)));
-
-    // Append() will call the on_device_model::mojom::ContextClient::OnComplete
-    // override when finished.
-    session_->Append(
-        MakeAppendOptions(input_.Clone(),
-                          on_device_model::mojom::InputSource::kUserInput),
-        context_receiver_.BindNewPipeAndPassRemote());
-    context_receiver_.set_disconnect_handler(
-        base::BindOnce(&PromptState::OnDisconnect, base::Unretained(this)));
-
-    if (mode_ == Mode::kAppendAndGenerate) {
-      auto generate_options = on_device_model::mojom::GenerateOptions::New();
-      generate_options->constraint = std::move(constraint_);
-      generate_options->max_output_tokens = max_output_tokens_;
-      session_->Generate(std::move(generate_options),
-                         response_receiver_.BindNewPipeAndPassRemote());
-      response_receiver_.set_disconnect_handler(
-          base::BindOnce(&PromptState::OnDisconnect, base::Unretained(this)));
-    }
-  }
-
-  void OnPartialResponseCheckComplete(
-      const std::string& response,
-      optimization_guide::SafetyChecker::Result safety_result) {
-    if (HandleSafetyError(std::move(safety_result))) {
-      return;
-    }
-    responder_->OnStreaming(response);
-  }
-
-  void OnFullResponseCheckComplete(
-      on_device_model::mojom::ResponseSummaryPtr summary,
-      optimization_guide::SafetyChecker::Result safety_result) {
     // If output hit the token limit, it was truncated, so send an error.
     if (summary->output_token_count >= max_output_tokens_) {
-      // TODO(crbug.com/421983874): Use a more specific error in this case?
-      OnError(blink::mojom::ModelStreamingResponseStatus::kErrorGenericFailure);
+      OnError(blink::mojom::ModelStreamingResponseStatus::
+                  kErrorResponseExceedsMaxTokens);
       return;
     }
-    if (HandleSafetyError(std::move(safety_result))) {
-      return;
-    }
-    token_count_ += summary->output_token_count;
-    base::UmaHistogramMediumTimes(
-        "AI.Session.LanguageModel.ResponseCompleteTime",
-        base::TimeTicks::Now() - generate_start_);
-    base::UmaHistogramCounts10000("AI.Session.LanguageModel.ResponseTokens",
-                                  summary->output_token_count);
 
     if (logger_ && logger_->ShouldEnableDebugLogs()) {
       OPTIMIZATION_GUIDE_LOGGER(
           optimization_guide_common::mojom::LogSource::MODEL_EXECUTION,
           logger_.get())
-          << "Model generates raw response with PromptApi:\n"
+          << "Model generates text response with PromptApi:\n"
           << full_response_;
     }
+    result_logger_.reset();
     RunCallback();
   }
 
-  // Returns true if there was a safety error and the response was stopped.
-  bool HandleSafetyError(
-      optimization_guide::SafetyChecker::Result safety_result) {
-    if (safety_result.failed_to_run) {
-      OnError(blink::mojom::ModelStreamingResponseStatus::kErrorGenericFailure);
-      return true;
+  void OnToolCalls(
+      std::vector<on_device_model::mojom::ToolCallPtr> tool_calls) override {
+    // Forward tool calls from the model.
+    if (!responder_) {
+      return;
     }
-    if (safety_result.is_unsafe) {
-      OnError(blink::mojom::ModelStreamingResponseStatus::kErrorFiltered);
-      return true;
+
+    if (logger_ && logger_->ShouldEnableDebugLogs()) {
+      for (const auto& tc : tool_calls) {
+        std::string arguments_json;
+        base::JSONWriter::Write(tc->arguments, &arguments_json);
+        OPTIMIZATION_GUIDE_LOGGER(
+            optimization_guide_common::mojom::LogSource::MODEL_EXECUTION,
+            logger_.get())
+            << "Model generates tool call with PromptApi:\n"
+            << "  call_id: " << tc->call_id << "\n"
+            << "  name: " << tc->name << "\n"
+            << "  arguments: " << arguments_json;
+      }
     }
-    if (safety_result.is_unsupported_language) {
-      OnError(blink::mojom::ModelStreamingResponseStatus::
-                  kErrorUnsupportedLanguage);
-      return true;
+
+    // Convert on_device_model::mojom::ToolCall to blink::mojom::ToolCall.
+    std::vector<blink::mojom::ToolCallPtr> blink_tool_calls;
+    blink_tool_calls.reserve(tool_calls.size());
+    for (auto& tc : tool_calls) {
+      tool_calls_.push_back(tc->Clone());
+      auto blink_tc = blink::mojom::ToolCall::New();
+      blink_tc->call_id = std::move(tc->call_id);
+      blink_tc->name = std::move(tc->name);
+      blink_tc->arguments = std::move(tc->arguments);
+      blink_tool_calls.push_back(std::move(blink_tc));
     }
-    return false;
+    responder_->OnToolCalls(std::move(blink_tool_calls));
   }
 
   void RunCallback() {
@@ -410,26 +545,27 @@ class AILanguageModel::PromptState
 
   // Called when the full operation has completed or an error has occurred.
   base::OnceClosure callback_;
-  base::raw_ref<optimization_guide::SafetyChecker> safety_checker_;
 
   // Total number of tokens in input and output.
   uint32_t token_count_ = 0;
+  // Number of output response tokens in the latest turn.
+  uint32_t response_token_count_ = 0;
   // The full response so far.
   std::string full_response_;
   // Number of tokens in the response.
   uint32_t output_tokens_ = 0;
-  // The response since safety check was last run.
-  std::string unchecked_response_;
-  // Number of tokens since safety check was last run.
-  uint32_t unchecked_output_tokens_ = 0;
+  // Generated tool calls retained for context replay.
+  std::vector<on_device_model::mojom::ToolCallPtr> tool_calls_;
 
   base::WeakPtr<OptimizationGuideLogger> logger_;
   // The maximum number of tokens allowed for output.
   uint32_t max_output_tokens_ = 0;
   Mode mode_;
 
-  base::TimeTicks start_;
-  base::TimeTicks generate_start_;
+  std::optional<optimization_guide::OnDeviceRequestTelemetryLogger>
+      telemetry_logger_;
+  std::unique_ptr<optimization_guide::OnDeviceExecution::ResultLogger>
+      result_logger_;
 
   base::WeakPtrFactory<PromptState> weak_factory_{this};
 };
@@ -489,8 +625,9 @@ on_device_model::mojom::InputPtr
 AILanguageModel::Context::GetNonInitialPrompts() {
   auto input = on_device_model::mojom::Input::New();
   for (const auto& item : context_items_) {
-    input->pieces.insert(input->pieces.end(), item.input->pieces.begin(),
-                         item.input->pieces.end());
+    for (const auto& piece : item.input->pieces) {
+      input->pieces.push_back(piece->Clone());
+    }
   }
   return input;
 }
@@ -503,10 +640,10 @@ uint32_t GetMaxTokens(optimization_guide::ModelClient* model_client) {
   }
   // Max should allow for the output buffer.
   uint32_t result = std::min(
-      model_client->feature_adapter().GetTokenLimits().max_context_tokens,
-      model_client->max_tokens() -
+      model_client->token_limits().max_context_tokens,
+      model_client->token_limits().max_tokens -
           std::min(
-              model_client->max_tokens(),
+              model_client->token_limits().max_tokens,
               static_cast<uint32_t>(
                   features::kAILanguageModelOverrideConfigurationOutputBuffer
                       .Get())));
@@ -525,7 +662,8 @@ std::optional<base::flat_set<std::string>>
 AILanguageModel::GetEnabledLanguageBaseCodes() {
   // Comma-separated language codes to enable; or "*" enables all supported.
   const base::FeatureParam<std::string> kAIPromptAPILanguagesEnabled{
-      &blink::features::kAIPromptAPI, "langs", /*default=*/"en,es,ja"};
+      &blink::features::kAIPromptAPI, "langs",
+      /*default_value=*/"en,es,ja,de,fr"};
   return on_device_ai::GetEnabledLanguagesForFeature(
       GetDefaultSupportedLanguageBaseCodes(), kAIPromptAPILanguagesEnabled);
 }
@@ -535,7 +673,7 @@ base::flat_set<std::string>
 AILanguageModel::GetDefaultSupportedLanguageBaseCodes() {
   // TODO(crbug.com/394841624): Get supported languages from the model config.
   auto kSupportedBaseLanguages =
-      base::MakeFixedFlatSet<std::string_view>({"en", "ja", "es"});
+      base::MakeFixedFlatSet<std::string_view>({"en", "ja", "es", "de", "fr"});
   return base::flat_set<std::string>(kSupportedBaseLanguages.begin(),
                                      kSupportedBaseLanguages.end());
 }
@@ -556,22 +694,32 @@ AILanguageModel::AILanguageModel(
   // TODO(crbug.com/415808003): Should we handle crashes?
   initial_session_.reset_on_disconnect();
 
-  safety_checker_ = std::make_unique<optimization_guide::SafetyChecker>(
-      weak_ptr_factory_.GetWeakPtr(),
-      optimization_guide::SafetyConfig(model_client_->safety_config()));
-
   if (logger_ && logger_->ShouldEnableDebugLogs()) {
     OPTIMIZATION_GUIDE_LOGGER(
         optimization_guide_common::mojom::LogSource::MODEL_EXECUTION,
         logger_.get())
-        << "Starting on-device session for PromptApi";
+        << "Starting on-device session for LanguageModel with params: "
+        << base::StringPrintf(
+               "{max_tokens=%u, top_k=%u, temperature=%.2f, image_input=%d, "
+               "audio_input=%d}",
+               session_params_->max_tokens, session_params_->top_k,
+               session_params_->temperature,
+               session_params_->capabilities.Has(
+                   on_device_model::CapabilityFlags::kImageInput),
+               session_params_->capabilities.Has(
+                   on_device_model::CapabilityFlags::kAudioInput));
   }
 }
 
 AILanguageModel::~AILanguageModel() {
-  // If the initial session has been reset, the session crashed.
-  base::UmaHistogramBoolean("AI.Session.LanguageModel.Crashed",
-                            !initial_session_);
+  const bool crashed = !initial_session_;
+  if (logger_ && logger_->ShouldEnableDebugLogs()) {
+    OPTIMIZATION_GUIDE_LOGGER(
+        optimization_guide_common::mojom::LogSource::MODEL_EXECUTION,
+        logger_.get())
+        << "Terminated on-device session for LanguageModel. Reason: "
+        << (crashed ? "Session crashed" : "Session destroyed");
+  }
 }
 
 // static
@@ -587,12 +735,27 @@ PromptApiMetadata AILanguageModel::ParseMetadata(
 
 void AILanguageModel::Initialize(
     std::vector<blink::mojom::AILanguageModelPromptPtr> initial_prompts,
+    std::vector<blink::mojom::AILanguageModelToolDeclarationPtr> tools,
     mojo::PendingRemote<blink::mojom::AIManagerCreateLanguageModelClient>
         create_client) {
+  tools_ = std::move(tools);
+
+  // If tools are provided but no system prompt exists, prepend a synthetic
+  // system prompt so tool declarations have a place to be embedded.
+  if (!tools_.empty() &&
+      !std::ranges::any_of(initial_prompts, [](const auto& prompt) {
+        return prompt->role == blink::mojom::AILanguageModelPromptRole::kSystem;
+      })) {
+    auto prompt = blink::mojom::AILanguageModelPrompt::New();
+    prompt->role = blink::mojom::AILanguageModelPromptRole::kSystem;
+    initial_prompts.insert(initial_prompts.begin(), std::move(prompt));
+  }
+
   if (initial_prompts.empty()) {
     InitializeGetInputSizeComplete(nullptr, std::move(create_client), 0);
   } else {
-    auto input = ConvertToInput(initial_prompts, session_params_->capabilities);
+    auto input =
+        ConvertToInput(initial_prompts, session_params_->capabilities, tools_);
     if (!input) {
       mojo::Remote<blink::mojom::AIManagerCreateLanguageModelClient>
           client_remote(std::move(create_client));
@@ -649,8 +812,8 @@ void AILanguageModel::MeasureInputUsage(
     std::vector<blink::mojom::AILanguageModelPromptPtr> prompts,
     MeasureInputUsageCallback callback) {
   EnsureSessionConnected();
-  auto input =
-      ConvertToInput(std::move(prompts), session_params_->capabilities);
+  auto input = ConvertToInput(std::move(prompts), session_params_->capabilities,
+                              /*tools=*/{});
   if (!input) {
     std::move(callback).Run(std::nullopt);
     return;
@@ -670,16 +833,12 @@ void AILanguageModel::SetPriority(on_device_model::mojom::Priority priority) {
   }
 }
 
-void AILanguageModel::StartSession(
-    mojo::PendingReceiver<on_device_model::mojom::TextSafetySession> session) {
-  if (model_client_) {
-    model_client_->StartSession(std::move(session));
-  }
-}
-
 blink::mojom::AILanguageModelInstanceInfoPtr
 AILanguageModel::GetLanguageModelInstanceInfo() {
   base::flat_set<blink::mojom::AILanguageModelPromptType> input_types = {
+      blink::mojom::AILanguageModelPromptType::kText  // Text always supported.
+  };
+  base::flat_set<blink::mojom::AILanguageModelPromptType> output_types = {
       blink::mojom::AILanguageModelPromptType::kText  // Text always supported.
   };
   for (const auto capability : session_params_->capabilities) {
@@ -690,17 +849,20 @@ AILanguageModel::GetLanguageModelInstanceInfo() {
       case on_device_model::CapabilityFlags::kAudioInput:
         input_types.insert(blink::mojom::AILanguageModelPromptType::kAudio);
         break;
+      case on_device_model::CapabilityFlags::kToolUse:
+        // TODO(crbug.com/422803232): Expose tool support as a dedicated
+        // bool field on AILanguageModelInstanceInfo instead of an input type.
+        input_types.insert(blink::mojom::AILanguageModelPromptType::kToolCall);
+        input_types.insert(
+            blink::mojom::AILanguageModelPromptType::kToolResponse);
+        output_types.insert(blink::mojom::AILanguageModelPromptType::kToolCall);
+        break;
     }
   }
 
   // TODO(crbug.com/462283904): Obtain canonical model input format parameters.
-  std::optional<int> audio_sample_rate_hz = std::nullopt;
-  std::optional<int> audio_channel_count = std::nullopt;
-  if (base::FeatureList::IsEnabled(
-          on_device_model::features::kOnDeviceModelLitertLmBackend)) {
-    audio_sample_rate_hz = 16000;
-    audio_channel_count = 1;
-  }
+  std::optional<int> audio_sample_rate_hz = 16000;
+  std::optional<int> audio_channel_count = 1;
   uint32_t max_tokens = GetMaxTokens(model_client_.get());
   uint32_t total_tokens =
       context_->non_evictable_tokens() + context_->evictable_tokens();
@@ -708,8 +870,9 @@ AILanguageModel::GetLanguageModelInstanceInfo() {
       max_tokens, total_tokens,
       blink::mojom::AILanguageModelSamplingParams::New(
           session_params_->top_k, session_params_->temperature),
-      std::move(input_types).extract(), audio_sample_rate_hz,
-      audio_channel_count);
+      std::move(input_types).extract(), std::move(output_types).extract(),
+      audio_sample_rate_hz, audio_channel_count,
+      /*sampling_mode=*/std::nullopt);
 }
 
 mojo::PendingRemote<blink::mojom::AILanguageModel>
@@ -752,55 +915,59 @@ void AILanguageModel::InitializeGetInputSizeComplete(
   context_ = std::make_unique<Context>(total_model_tokens);
   context_->set_non_evictable_tokens(non_evictable_tokens);
 
-  if (input) {
-    if (logger_ && logger_->ShouldEnableDebugLogs()) {
-      OPTIMIZATION_GUIDE_LOGGER(
-          optimization_guide_common::mojom::LogSource::MODEL_EXECUTION,
-          logger_.get())
-          << "Adding initial context to the model of "
-          << base::NumberToString(non_evictable_tokens) << " tokens:\n"
-          << optimization_guide::OnDeviceInputToString(*input);
-    }
-    auto safety_input = CreateStringMessage(*input);
-    safety_checker_->RunRequestChecks(
-        safety_input,
-        base::BindOnce(&AILanguageModel::InitializeSafetyChecksComplete,
-                       weak_ptr_factory_.GetWeakPtr(), std::move(input),
-                       std::move(create_client)));
-  } else {
-    InitializeSafetyChecksComplete(nullptr, std::move(create_client),
-                                   optimization_guide::SafetyChecker::Result());
+  if (input && logger_ && logger_->ShouldEnableDebugLogs()) {
+    OPTIMIZATION_GUIDE_LOGGER(
+        optimization_guide_common::mojom::LogSource::MODEL_EXECUTION,
+        logger_.get())
+        << "Adding initial context to the model of "
+        << base::NumberToString(non_evictable_tokens) << " tokens:\n"
+        << optimization_guide::OnDeviceInputToString(*input);
   }
+
+  create_client_.Bind(std::move(create_client));
+  create_client_.set_disconnect_handler(
+      base::BindOnce(&AILanguageModel::OnCreateClientDisconnected,
+                     weak_ptr_factory_.GetWeakPtr()));
+  if (!input) {
+    // The empty Append serves purely as an initialization barrier signal to
+    // ensure the ML backend session engine and weights are ready before
+    // resolving the create promise, with zero overhead on token count or
+    // inference compute.
+    input = on_device_model::mojom::Input::New();
+  } else {
+    initial_input_ = input.Clone();
+  }
+
+  initial_session_->Append(
+      MakeAppendOptions(std::move(input),
+                        on_device_model::mojom::InputSource::kUserInput),
+      initial_append_receiver_.BindNewPipeAndPassRemote());
+  initial_append_receiver_.set_disconnect_handler(
+      base::BindOnce(&AILanguageModel::OnInitialAppendDisconnected,
+                     weak_ptr_factory_.GetWeakPtr()));
 }
 
-void AILanguageModel::InitializeSafetyChecksComplete(
-    on_device_model::mojom::InputPtr input,
-    mojo::PendingRemote<blink::mojom::AIManagerCreateLanguageModelClient>
-        create_client,
-    optimization_guide::SafetyChecker::Result safety_result) {
-  mojo::Remote<blink::mojom::AIManagerCreateLanguageModelClient> client(
-      std::move(create_client));
-  // TODO(crbug.com/415808003): Add more fine grained errors on safety check
-  // failure.
-  if (safety_result.failed_to_run || safety_result.is_unsafe ||
-      safety_result.is_unsupported_language) {
-    on_device_ai::SendClientRemoteError(
-        client,
-        blink::mojom::AIManagerCreateClientError::kUnableToCreateSession);
-    return;
-  }
-  if (input) {
-    initial_input_ = input.Clone();
-    // No ContextClient is passed here since this operation should never be
-    // cancelled unless the session is destroyed.
-    initial_session_->Append(
-        MakeAppendOptions(std::move(input),
-                          on_device_model::mojom::InputSource::kUserInput),
-        {});
-  }
+void AILanguageModel::OnComplete(uint32_t tokens_processed) {
   initial_session_->Clone(current_session_.BindNewPipeAndPassReceiver());
+  if (create_client_) {
+    create_client_->OnResult(BindRemote(), GetLanguageModelInstanceInfo());
+    create_client_.reset();
+  }
+  initial_append_receiver_.reset();
+}
 
-  client->OnResult(BindRemote(), GetLanguageModelInstanceInfo());
+void AILanguageModel::OnCreateClientDisconnected() {
+  RemoveFromSet();
+}
+
+void AILanguageModel::OnInitialAppendDisconnected() {
+  if (create_client_) {
+    on_device_ai::SendClientRemoteError(
+        create_client_,
+        blink::mojom::AIManagerCreateClientError::kUnableToCreateSession);
+    create_client_.reset();
+  }
+  RemoveFromSet();
 }
 
 void AILanguageModel::ForkInternal(
@@ -822,6 +989,9 @@ void AILanguageModel::ForkInternal(
       *context_bound_object_set_, session_params_.Clone(), model_client_,
       std::move(session), logger_);
   clone->context_ = std::make_unique<Context>(*context_);
+
+  clone->tools_ = mojo::Clone(tools_);
+
   current_session_->Clone(clone->current_session_.BindNewPipeAndPassReceiver());
 
   remote->OnResult(clone->BindRemote(), clone->GetLanguageModelInstanceInfo());
@@ -835,7 +1005,7 @@ void AILanguageModel::PromptInternal(
     mojo::PendingRemote<blink::mojom::ModelStreamingResponder>
         pending_responder,
     base::OnceClosure on_complete) {
-  if (!initial_session_) {
+  if (!initial_session_ || !model_client_) {
     mojo::Remote<blink::mojom::ModelStreamingResponder> responder(
         std::move(pending_responder));
     on_device_ai::SendStreamingStatus(
@@ -844,8 +1014,14 @@ void AILanguageModel::PromptInternal(
     return;
   }
 
+  auto logger =
+      std::make_unique<optimization_guide::OnDeviceExecution::ResultLogger>(
+          optimization_guide::mojom::OnDeviceFeature::kPromptApi,
+          model_client_->base_model());
   auto input = ConvertToInputForExecute(prompts, session_params_->capabilities);
   if (!input) {
+    logger->set_result(optimization_guide::OnDeviceExecution::Result::
+                           kFailedConstructingMessage);
     mojo::Remote<blink::mojom::ModelStreamingResponder> responder(
         std::move(pending_responder));
     on_device_ai::SendStreamingStatus(
@@ -855,7 +1031,7 @@ void AILanguageModel::PromptInternal(
   }
   prompt_state_ = std::make_unique<PromptState>(
       std::move(pending_responder), input.Clone(), std::move(constraint),
-      *safety_checker_, logger_, PromptState::Mode::kAppendAndGenerate);
+      logger_, PromptState::Mode::kAppendAndGenerate, std::move(logger));
   GetSizeInTokens(
       std::move(input),
       base::BindOnce(&AILanguageModel::PromptGetInputSizeComplete,
@@ -871,10 +1047,14 @@ void AILanguageModel::PromptGetInputSizeComplete(
   if (!prompt_state_ || !prompt_state_->IsValid()) {
     return;
   }
-
+  if (!initial_session_ || !current_session_) {
+    prompt_state_->OnError(
+        blink::mojom::ModelStreamingResponseStatus::kErrorSessionDestroyed);
+    return;
+  }
   if (!token_count) {
     prompt_state_->OnError(
-        blink::mojom::ModelStreamingResponseStatus::kErrorGenericFailure);
+        blink::mojom::ModelStreamingResponseStatus::kErrorFailedToCountTokens);
     return;
   }
 
@@ -897,9 +1077,13 @@ void AILanguageModel::PromptGetInputSizeComplete(
   // the previous state if a prompt is cancelled.
   mojo::PendingRemote<on_device_model::mojom::Session> session;
   current_session_->Clone(session.InitWithNewPipeAndPassReceiver());
-  prompt_state_->AppendAndGenerate(
+  std::optional<uint32_t> configured_max_output_tokens =
+      model_client_
+          ? std::make_optional(model_client_->token_limits().max_output_tokens)
+          : std::nullopt;
+  prompt_state_->AppendAndMaybeGenerate(
       std::move(session), context_->GetAvailableTokens() - *token_count,
-      std::move(on_complete));
+      configured_max_output_tokens, std::move(on_complete));
 }
 
 void AILanguageModel::OnPromptOutputComplete() {
@@ -917,24 +1101,22 @@ void AILanguageModel::OnPromptOutputComplete() {
   item.tokens = prompt_state_->token_count();
   item.input = prompt_state_->TakeInput();
 
-  on_device_model::mojom::InputPtr model_output;
   if (prompt_state_->mode() == PromptState::Mode::kAppendAndGenerate) {
-    model_output = on_device_model::mojom::Input::New();
-    model_output->pieces = {prompt_state_->response(), ml::Token::kEnd};
-    item.input->pieces.insert(item.input->pieces.end(),
-                              model_output->pieces.begin(),
-                              model_output->pieces.end());
-    // One extra token for the end token on the model output.
-    item.tokens++;
+    item.input->pieces.push_back(
+        InputPiece::NewText(prompt_state_->response()));
+    for (auto& tool_call : prompt_state_->TakeToolCalls()) {
+      item.input->pieces.push_back(
+          InputPiece::NewToolCall(std::move(tool_call)));
+    }
+    item.input->pieces.push_back(InputPiece::NewToken(ml::Token::kEnd));
   }
 
   auto responder = prompt_state_->TakeResponder();
   auto result = context_->AddContextItem(std::move(item));
   if (result == Context::SpaceReservationResult::kInsufficientSpace) {
-    // TODO(crbug.com/421983874): Use a more specific error in this case?
     on_device_ai::SendStreamingStatus(
-        responder,
-        blink::mojom::ModelStreamingResponseStatus::kErrorGenericFailure);
+        responder, blink::mojom::ModelStreamingResponseStatus::
+                       kErrorResponseExceedsRemainingContext);
     return;
   }
 
@@ -950,20 +1132,11 @@ void AILanguageModel::OnPromptOutputComplete() {
     // here.
     HandleOverflow();
     responder->OnContextOverflow();
-  } else if (model_output) {
-    // Add the output to the session since this is not added automatically from
-    // the Generate() call. The previous token will be a kModel token from
-    // ConvertToInputForExecute().
-    current_session_->Append(
-        MakeAppendOptions(
-            std::move(model_output),
-            on_device_model::mojom::InputSource::kModelOutputFeedback),
-        {});
   }
   uint32_t total_tokens =
       context_->non_evictable_tokens() + context_->evictable_tokens();
-  responder->OnCompletion(
-      blink::mojom::ModelExecutionContextInfo::New(total_tokens));
+  responder->OnCompletion(blink::mojom::ModelExecutionContextInfo::New(
+      total_tokens, prompt_state_->response_token_count()));
   if (model_client_) {
     model_client_->solution().ReportHealthyCompletion();
   }
@@ -974,7 +1147,7 @@ void AILanguageModel::AppendInternal(
     mojo::PendingRemote<blink::mojom::ModelStreamingResponder>
         pending_responder,
     base::OnceClosure on_complete) {
-  if (!initial_session_) {
+  if (!initial_session_ || !model_client_) {
     mojo::Remote<blink::mojom::ModelStreamingResponder> responder(
         std::move(pending_responder));
     on_device_ai::SendStreamingStatus(
@@ -983,8 +1156,13 @@ void AILanguageModel::AppendInternal(
     return;
   }
 
-  auto input = ConvertToInput(prompts, session_params_->capabilities);
+  auto input =
+      ConvertToInput(prompts, session_params_->capabilities, /*tools=*/{});
   if (!input) {
+    base::UmaHistogramEnumeration(
+        "OptimizationGuide.ModelExecution.OnDeviceAddContextResult.PromptApi",
+        optimization_guide::SessionImpl::AddContextResult::
+            kFailedConstructingInput);
     mojo::Remote<blink::mojom::ModelStreamingResponder> responder(
         std::move(pending_responder));
     on_device_ai::SendStreamingStatus(
@@ -994,7 +1172,7 @@ void AILanguageModel::AppendInternal(
   }
   prompt_state_ = std::make_unique<PromptState>(
       std::move(pending_responder), input.Clone(), /*constraint=*/nullptr,
-      *safety_checker_, logger_, PromptState::Mode::kAppendOnly);
+      logger_, PromptState::Mode::kAppendOnly, /*result_logger=*/nullptr);
   // The rest of the logic can be shared with Prompt() since PromptState() will
   // handle correctly calling this for append mode.
   GetSizeInTokens(

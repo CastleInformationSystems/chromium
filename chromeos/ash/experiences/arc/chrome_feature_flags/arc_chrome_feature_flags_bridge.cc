@@ -6,12 +6,11 @@
 
 #include "ash/constants/ash_features.h"
 #include "base/feature_list.h"
-#include "base/memory/singleton.h"
 #include "base/metrics/field_trial_params.h"
+#include "base/no_destructor.h"
 #include "chromeos/ash/experiences/arc/arc_browser_context_keyed_service_factory_base.h"
 #include "chromeos/ash/experiences/arc/arc_features.h"
 #include "chromeos/ash/experiences/arc/session/arc_service_manager.h"
-#include "chromeos/constants/chromeos_features.h"
 #include "chromeos/ui/base/chromeos_ui_constants.h"
 
 namespace arc {
@@ -28,11 +27,12 @@ class ArcChromeFeatureFlagsBridgeFactory
   static constexpr const char* kName = "ArcChromeFeatureFlagsBridgeFactory";
 
   static ArcChromeFeatureFlagsBridgeFactory* GetInstance() {
-    return base::Singleton<ArcChromeFeatureFlagsBridgeFactory>::get();
+    static base::NoDestructor<ArcChromeFeatureFlagsBridgeFactory> instance;
+    return instance.get();
   }
 
  private:
-  friend base::DefaultSingletonTraits<ArcChromeFeatureFlagsBridgeFactory>;
+  friend base::NoDestructor<ArcChromeFeatureFlagsBridgeFactory>;
   ArcChromeFeatureFlagsBridgeFactory() = default;
   ~ArcChromeFeatureFlagsBridgeFactory() override = default;
 };
@@ -81,8 +81,6 @@ void ArcChromeFeatureFlagsBridge::NotifyFeatureFlags() {
       mojom::RoundedWindowCompatStrategy::kLeftRightBottomGesture;
   flags->rounded_window_radius = chromeos::kRoundedWindowCornerRadius;
   flags->enable_pip_double_tap = true;
-  flags->render_arc_notifications_by_chrome =
-      ash::features::IsRenderArcNotificationsByChromeEnabled();
   flags->resize_compat = base::FeatureList::IsEnabled(arc::kResizeCompat);
   flags->ignore_hover_event_anr = true;
   // TODO(yunfanc): Remove this flag together with ARC++ side removal.
@@ -91,8 +89,7 @@ void ArcChromeFeatureFlagsBridge::NotifyFeatureFlags() {
       base::FeatureList::IsEnabled(arc::kExtendIntentAnrTimeout);
   flags->extend_service_anr_timeout =
       base::FeatureList::IsEnabled(arc::kExtendServiceAnrTimeout);
-  flags->notification_width_increase =
-      chromeos::features::IsNotificationWidthIncreaseEnabled();
+  flags->notification_width_increase = true;
   flags->enable_friendlier_error_dialog =
       base::FeatureList::IsEnabled(arc::kEnableFriendlierErrorDialog);
 

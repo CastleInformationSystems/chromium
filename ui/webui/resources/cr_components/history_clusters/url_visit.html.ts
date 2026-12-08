@@ -11,7 +11,7 @@ export function getHtml(this: UrlVisitElement) {
 <div id="header" @click="${this.onClick_}" @auxclick="${this.onAuxclick_}"
     @keydown="${this.onKeydown_}" @contextmenu="${this.onContextmenu_}">
   <a id="link-container" href="${this.visit?.normalizedUrl || nothing}">
-    <page-favicon id="icon" .url="${this.visit?.normalizedUrl}"
+    <page-favicon id="icon" .url="${this.visit?.normalizedUrl || null}"
         .isKnownToSync="${this.visit?.isKnownToSync || false}">
     </page-favicon>
     <div id="page-info">
@@ -21,7 +21,10 @@ export function getHtml(this: UrlVisitElement) {
       this.computeAnnotations_().map(
           item => html`<span class="annotation">${item}</span>`)}
       </div>
-      <span id="url" class="truncate"></span>
+      <span id="url" class="truncate"
+          title="${this.inSidePanel_ && this.visit ?
+              this.visit.urlForDisplay :
+              nothing}"></span>
       <span id="debug-info" ?hidden="${!this.computeDebugInfo_()}">
         ${this.computeDebugInfo_()}
       </span>
@@ -42,7 +45,8 @@ export function getHtml(this: UrlVisitElement) {
 
 ${
       this.renderActionMenu_ ? html`
-    <cr-action-menu role-description="${this.i18n('actionMenuDescription')}">
+    <cr-action-menu auto-close-on-focusout
+        role-description="${this.i18n('actionMenuDescription')}">
       <button id="removeSelfButton" class="dropdown-item"
           ?hidden="${!this.allowDeletingHistory_}"
           @click="${this.onRemoveSelfButtonClick_}">

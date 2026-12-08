@@ -11,6 +11,7 @@
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/webapps/installable/installed_webapp_bridge.h"
 #include "components/content_settings/core/common/content_settings_types.h"
+#include "components/content_settings/core/common/content_settings_utils.h"
 #include "components/permissions/android/android_permission_util.h"
 #include "components/permissions/permission_prompt_decision.h"
 #include "components/permissions/permission_request_data.h"
@@ -40,38 +41,29 @@ bool GeolocationPermissionContextDelegateAndroid::DecidePermission(
     permissions::GeolocationPermissionContext* context) {
   content::RenderFrameHost* rfh = content::RenderFrameHost::FromID(
       request_data.id.global_render_frame_host_id());
-  DCHECK(rfh);
+  CHECK(rfh, base::NotFatalUntil::M160);
 
   content::WebContents* web_contents =
       content::WebContents::FromRenderFrameHost(rfh);
-  DCHECK(web_contents);
+  CHECK(web_contents, base::NotFatalUntil::M160);
 
   if (web_contents->GetDelegate() &&
       web_contents->GetDelegate()->GetInstalledWebappGeolocationContext()) {
-    auto data = permissions::PermissionRequestData(
-        context, request_data.id,
-        content::PermissionRequestDescription(
-            content::PermissionDescriptorUtil::
-                CreatePermissionDescriptorForPermissionType(
-                    blink::PermissionType::GEOLOCATION)),
-        request_data.requesting_origin,
-        permissions::PermissionUtil::GetLastCommittedOriginAsURL(
-            rfh->GetMainFrame()));
-    data.embedded_permission_request_descriptor =
-        request_data.embedded_permission_request_descriptor.Clone();
+    ContentSettingsType type =
+        content_settings::GeolocationContentSettingsType();
+    CHECK_EQ(permissions::RequestTypeToContentSettingsType(
+                 request_data.request_type.value())
+                 .value(),
+             type);
+    GURL requesting_origin = request_data.requesting_origin;
     InstalledWebappBridge::PermissionCallback permission_callback =
         base::BindOnce(
             &permissions::GeolocationPermissionContext::NotifyPermissionSet,
-            context->GetWeakPtr(), std::move(data), std::move(*callback),
-            /*persist=*/false);
-    ContentSettingsType type = permissions::RequestTypeToContentSettingsType(
-                                   request_data.request_type.value())
-                                   .value();
-    CHECK(type == ContentSettingsType::GEOLOCATION ||
-          type == ContentSettingsType::GEOLOCATION_WITH_OPTIONS);
-    InstalledWebappBridge::DecidePermission(
-        type, request_data.requesting_origin,
-        web_contents->GetLastCommittedURL(), std::move(permission_callback));
+            context->GetWeakPtr(), request_data.Clone(), std::move(*callback),
+            /*persist=*/false, /*permission_result=*/nullptr);
+    InstalledWebappBridge::DecidePermission(type, requesting_origin,
+                                            web_contents->GetLastCommittedURL(),
+                                            std::move(permission_callback));
     return true;
   }
   return GeolocationPermissionContextDelegate::DecidePermission(

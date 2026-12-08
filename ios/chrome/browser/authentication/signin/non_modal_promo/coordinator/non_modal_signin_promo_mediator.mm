@@ -5,12 +5,10 @@
 #import "ios/chrome/browser/authentication/signin/non_modal_promo/coordinator/non_modal_signin_promo_mediator.h"
 
 #import "base/timer/timer.h"
-#import "components/feature_engagement/public/event_constants.h"
 #import "components/feature_engagement/public/tracker.h"
 #import "components/signin/public/identity_manager/objc/identity_manager_observer_bridge.h"
 #import "ios/chrome/browser/authentication/signin/non_modal_promo/coordinator/non_modal_signin_promo_metrics_util.h"
 #import "ios/chrome/browser/authentication/signin/non_modal_promo/coordinator/non_modal_signin_promo_types.h"
-#import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_observer_bridge.h"
 
@@ -25,15 +23,13 @@ constexpr base::TimeDelta kPromoTimeout = base::Seconds(8);
 namespace signin {
 // Returns whether it is possible to start a sign-in.
 bool SigninIsPossible(AuthenticationService* auth_service) {
-  return !auth_service->HasPrimaryIdentity(signin::ConsentLevel::kSignin) &&
-         auth_service->SigninEnabled();
+  return !auth_service->HasPrimaryIdentity() && auth_service->SigninEnabled();
 }
 
 }  // namespace signin
 
-@interface NonModalSignInPromoMediator () <
-    AuthenticationServiceObserving,
-    IdentityManagerObserverBridgeDelegate>
+@interface NonModalSignInPromoMediator () <AuthenticationServiceObserving,
+                                           IdentityManagerObserving>
 @end
 
 @implementation NonModalSignInPromoMediator {
@@ -67,9 +63,9 @@ bool SigninIsPossible(AuthenticationService* auth_service) {
                         promoType:(NonModalSignInPromoType)promoType {
   self = [super init];
   if (self) {
-    CHECK(authService, base::NotFatalUntil::M145);
-    CHECK(identityManager, base::NotFatalUntil::M145);
-    CHECK(tracker, base::NotFatalUntil::M145);
+    CHECK(authService);
+    CHECK(identityManager);
+    CHECK(tracker);
     _authService = authService;
     _tracker = tracker;
     _promoType = promoType;
@@ -84,7 +80,7 @@ bool SigninIsPossible(AuthenticationService* auth_service) {
 }
 
 - (void)dealloc {
-  CHECK(!_authServiceObserverBridge, base::NotFatalUntil::M145);
+  CHECK(!_authServiceObserverBridge);
 }
 
 #pragma mark - Public
@@ -195,9 +191,9 @@ bool SigninIsPossible(AuthenticationService* auth_service) {
   [self.delegate nonModalSignInPromoMediatorShouldDismiss:self];
 }
 
-#pragma mark - IdentityManagerObserverBridgeDelegate
+#pragma mark - IdentityManagerObserving
 
-- (void)onPrimaryAccountChanged:
+- (void)primaryAccountDidChange:
     (const signin::PrimaryAccountChangeEvent&)event {
   [self maybeCancelPromo];
 }

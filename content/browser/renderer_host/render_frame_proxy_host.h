@@ -12,6 +12,8 @@
 #include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/safe_ref.h"
+#include "components/viz/common/surfaces/local_surface_id.h"
+#include "content/browser/bad_message.h"
 #include "content/browser/renderer_host/agent_scheduling_group_host.h"
 #include "content/browser/site_instance_impl.h"
 #include "content/common/content_export.h"
@@ -132,7 +134,7 @@ class CONTENT_EXPORT RenderFrameProxyHost
 
   int GetRoutingID() const { return routing_id_; }
   GlobalRoutingID GetGlobalID() const {
-    return GlobalRoutingID(GetProcess()->GetDeprecatedID(), routing_id_);
+    return GlobalRoutingID(GetProcess()->GetID(), routing_id_);
   }
 
   // Each RenderFrameProxyHost belongs to a SiteInstanceGroup, where it is a
@@ -253,7 +255,8 @@ class CONTENT_EXPORT RenderFrameProxyHost
   // Requests a viz::LocalSurfaceId to disable auto-resize mode from the parent
   // renderer.
   void DisableAutoResize();
-  void DidUpdateVisualProperties(const cc::RenderFrameMetadata& metadata);
+  void DidUpdateChildLocalSurfaceId(
+      const viz::LocalSurfaceId& local_surface_id);
   void ChildProcessGone();
 
   bool IsInertForTesting();
@@ -275,6 +278,12 @@ class CONTENT_EXPORT RenderFrameProxyHost
 
   // Bind mojo endpoints of the Remote/RemoteMainFrame in blink.
   void BindRemoteFrameInterfaces(
+      mojo::PendingAssociatedRemote<blink::mojom::RemoteFrame>,
+      mojo::PendingAssociatedReceiver<blink::mojom::RemoteFrameHost>);
+  // Like BindRemoteFrameInterfaces, but resets any existing bindings first.
+  // Used by persistent widgets when re-attaching across same-origin
+  // navigations.
+  void RebindRemoteFrameInterfaces(
       mojo::PendingAssociatedRemote<blink::mojom::RemoteFrame>,
       mojo::PendingAssociatedReceiver<blink::mojom::RemoteFrameHost>);
   void BindRemoteMainFrameInterfaces(
@@ -300,15 +309,48 @@ class CONTENT_EXPORT RenderFrameProxyHost
   base::SafeRef<RenderFrameProxyHost> GetSafeRef();
 
  private:
+  // Verifies that cross_process_frame_connector_ is non-null. If it is null,
+  // it terminates the renderer process with the specified `reason` and returns
+  // false. A CrossProcessFrameConnector is only valid for proxies to the parent
+  // or to an outer delegate.
+  bool VerifyHasCrossProcessFrameConnector(
+      bad_message::BadMessageReason reason);
+
   // These interceptors need access to frame_host_receiver_for_testing().
   friend class InitiatorClosingOpenURLInterceptor;
   friend class RemoteFrameHostInterceptor;
+  friend class CapabilityDelegationRemoteFrameHostInterceptor;
   friend class UpdateViewportIntersectionMessageFilter;
   friend class SynchronizeVisualPropertiesInterceptor;
 
   // Helper to retrieve the |AgentSchedulingGroup| this proxy host is associated
   // with.
   AgentSchedulingGroupHost& GetAgentSchedulingGroup();
+
+  // Defines exemptions for `IsRelatedToCurrentFrameHost()` below.
+  enum class CrossBrowsingInstanceExemption {
+    // No exemptions. The proxy and the current frame host must be in related
+    // SiteInstanceGroups (i.e., in the same BrowsingInstance).
+    kNone,
+    // Exempts embedder-to-inner-tree communication. This allows an embedder
+    // page to send certain IPCs (e.g., focus, print) to an inner frame tree
+    // (e.g., <webview> tag or Fenced Frame) even though they are in different
+    // BrowsingInstances.
+    kEmbedderToInnerTree,
+  };
+
+  // Checks if the proxy's SiteInstanceGroup is related to the
+  // SiteInstanceGroup of the current RenderFrameHost. This prevents
+  // a compromised renderer in one BrowsingInstance from acting on a
+  // frame in another BrowsingInstance. This check is required for any
+  // RenderFrameProxyHost IPC-handling function that acts on main frames
+  // and accesses current_frame_host().
+  //
+  // The `exemption` parameter allows specific cross-BrowsingInstance
+  // communication paths (like guest view focus) to bypass this check.
+  bool IsRelatedToCurrentFrameHost(
+      CrossBrowsingInstanceExemption exemption =
+          CrossBrowsingInstanceExemption::kNone) const;
 
   // Needed for tests to be able to swap the implementation and intercept calls.
   mojo::AssociatedReceiver<blink::mojom::RemoteFrameHost>&

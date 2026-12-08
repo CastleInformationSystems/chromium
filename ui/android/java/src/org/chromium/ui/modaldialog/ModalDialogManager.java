@@ -12,6 +12,8 @@ import android.view.View;
 import androidx.activity.ComponentDialog;
 import androidx.annotation.IntDef;
 
+import org.jni_zero.JniPtr;
+
 import org.chromium.base.Callback;
 import org.chromium.base.CommandLine;
 import org.chromium.base.ObserverList;
@@ -21,6 +23,7 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.ui.UiSwitches;
 import org.chromium.ui.insets.InsetObserver;
+import org.chromium.ui.modaldialog.ModalDialogManagerBridge.NativeModalDialogManagerBridge;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.util.TokenHolder;
 
@@ -125,18 +128,6 @@ public class ModalDialogManager {
          */
         public final @Nullable PropertyModel getDialogModel() {
             return mDialogModel;
-        }
-
-        /**
-         * @param model The dialog model from which the properties should be obtained.
-         * @return The property value for {@link ModalDialogProperties#CONTENT_DESCRIPTION}, or a
-         *         fallback content description if it is not set.
-         */
-        protected static String getContentDescription(PropertyModel model) {
-            String description = model.get(ModalDialogProperties.CONTENT_DESCRIPTION);
-            if (description == null) description = model.get(ModalDialogProperties.TITLE);
-            assert description != null;
-            return description;
         }
 
         /**
@@ -664,9 +655,9 @@ public class ModalDialogManager {
         assumeNonNull(mTokenHolders.get(dialogType)).releaseToken(token);
     }
 
-    public long getOrCreateNativeBridge() {
+    public @Nullable JniPtr<NativeModalDialogManagerBridge> getOrCreateNativeBridge() {
         // Prevents the bridge gets recreated after `destroy()` is called.
-        if (mDestroyed) return 0;
+        if (mDestroyed) return null;
 
         if (mModalDialogManagerBridge == null) {
             mModalDialogManagerBridge = new ModalDialogManagerBridge(this);

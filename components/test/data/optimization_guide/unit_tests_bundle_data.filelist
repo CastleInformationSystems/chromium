@@ -5,6 +5,8 @@
 #       If it requires updating, you should get a presubmit error with
 #       instructions on how to regenerate. Otherwise, do not edit.
 //components/test/data/optimization_guide/actionable_elements.html
+//components/test/data/optimization_guide/anchored_offscreen_absolute_popup.html
+//components/test/data/optimization_guide/anchored_offscreen_fixed_popup.html
 //components/test/data/optimization_guide/aria_disabled_button.html
 //components/test/data/optimization_guide/aria_role.html
 //components/test/data/optimization_guide/bert_page_topics_model.tflite
@@ -28,8 +30,10 @@
 //components/test/data/optimization_guide/iframe_cross_site.html
 //components/test/data/optimization_guide/iframe_mixed_cross_site.html
 //components/test/data/optimization_guide/iframe_same_site.html
+//components/test/data/optimization_guide/image.gif
 //components/test/data/optimization_guide/invalid_model.crx3
 //components/test/data/optimization_guide/label_not_actionable.html
+//components/test/data/optimization_guide/mathml.html
 //components/test/data/optimization_guide/media_data/video.html
 //components/test/data/optimization_guide/media_data/video.webm
 //components/test/data/optimization_guide/media_data/video_in_iframe.html
@@ -49,6 +53,7 @@
 //components/test/data/optimization_guide/script_tool.html
 //components/test/data/optimization_guide/script_tool_no_annotation.html
 //components/test/data/optimization_guide/script_tool_no_input_schema.html
+//components/test/data/optimization_guide/script_tool_output_schema.html
 //components/test/data/optimization_guide/scroller.html
 //components/test/data/optimization_guide/simple.html
 //components/test/data/optimization_guide/simple_test.tflite

@@ -9,6 +9,7 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 import android.content.Intent;
 
 import com.google.android.gms.cast.CastDevice;
+import com.google.android.gms.cast.MediaInfo;
 import com.google.android.gms.cast.MediaStatus;
 import com.google.android.gms.cast.framework.media.RemoteMediaClient;
 
@@ -48,7 +49,6 @@ public abstract class BaseNotificationController
                         .setActions(MediaNotificationInfo.ACTION_STOP)
                         .setContentIntent(createContentIntent())
                         .setNotificationSmallIcon(R.drawable.ic_notification_media_route)
-                        .setDefaultNotificationLargeIcon(R.drawable.cast_playing_square)
                         .setId(getNotificationId())
                         .setListener(this);
 
@@ -59,7 +59,7 @@ public abstract class BaseNotificationController
 
     @Override
     public void onSessionEnded() {
-        MediaNotificationManager.clear(getNotificationId());
+        MediaNotificationManager.hideForAllTabs(getNotificationId());
         mNotificationBuilder = null;
     }
 
@@ -116,7 +116,7 @@ public abstract class BaseNotificationController
         RemoteMediaClient remoteMediaClient = mSessionController.getRemoteMediaClient();
         assumeNonNull(remoteMediaClient);
 
-        com.google.android.gms.cast.MediaInfo info = remoteMediaClient.getMediaInfo();
+        MediaInfo info = remoteMediaClient.getMediaInfo();
         if (info == null) return;
 
         com.google.android.gms.cast.MediaMetadata metadata = info.getMetadata();
@@ -168,14 +168,12 @@ public abstract class BaseNotificationController
     @Override
     public void onMediaSessionSeekTo(long pos) {}
 
-    protected Intent createBringTabToFrontIntent() {
+    private Intent createContentIntent() {
         return assumeNonNull(MediaRouterClient.getInstance())
                 .createBringTabToFrontIntent(
                         assumeNonNull(mSessionController.getRouteCreationInfo()).tabId);
     }
 
     // Abstract methods to be implemented by children.
-    public abstract Intent createContentIntent();
-
     public abstract int getNotificationId();
 }

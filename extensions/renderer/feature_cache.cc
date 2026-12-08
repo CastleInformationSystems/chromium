@@ -58,7 +58,7 @@ FeatureCache::FeatureNameVector FeatureCache::GetAvailableFeatures(
     if (ExtensionAPI::GetSharedInstance()->IsAnyFeatureAvailableToContext(
             *feature, extension, context_type, url,
             CheckAliasStatus::NOT_ALLOWED, kRendererProfileId, context_data)) {
-      names.push_back(feature->name());
+      names.emplace_back(feature->name());
     }
   }
   return names;
@@ -76,7 +76,7 @@ FeatureCache::GetDeveloperModeRestrictedFeatures(
   FeatureNameVector names;
   names.reserve(features.dev_mode_restricted_features.size());
   for (const Feature* feature : features.dev_mode_restricted_features) {
-    names.push_back(feature->name());
+    names.emplace_back(feature->name());
   }
 
   return names;
@@ -176,12 +176,17 @@ FeatureCache::ExtensionFeatureData FeatureCache::CreateCacheEntry(
     features.available_features.push_back(feature.get());
   }
 
-  std::ranges::sort(features.dev_mode_restricted_features, std::ranges::less{},
-                    &Feature::name);
-  std::ranges::sort(features.available_features, std::ranges::less{},
-                    &Feature::name);
-  DCHECK(std::ranges::unique(features.dev_mode_restricted_features).empty());
-  DCHECK(std::ranges::unique(features.available_features).empty());
+  // `FeatureProvider::GetAllFeatures()` returns a `FeatureMap`
+  // (`base::flat_map`) keyed by `Feature::name`, so iterating over it in order
+  // guarantees that both vectors are strictly sorted by name with no
+  // duplicates.
+  DCHECK(std::ranges::adjacent_find(features.dev_mode_restricted_features,
+                                    std::ranges::greater_equal{},
+                                    &Feature::name) ==
+         features.dev_mode_restricted_features.end());
+  DCHECK(std::ranges::adjacent_find(
+             features.available_features, std::ranges::greater_equal{},
+             &Feature::name) == features.available_features.end());
 
   return features;
 }

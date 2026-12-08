@@ -4,10 +4,11 @@
 
 #include "content/browser/service_host/utility_process_host.h"
 
+#include <array>
 #include <string_view>
 
 #include "base/command_line.h"
-#include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
@@ -17,6 +18,7 @@
 #include "base/memory/writable_shared_memory_region.h"
 #include "base/notreached.h"
 #include "base/run_loop.h"
+#include "base/strings/string_view_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
@@ -36,7 +38,6 @@
 #include "content/public/test/content_browser_test.h"
 #include "content/public/test/content_browser_test_utils.h"
 #include "content/public/test/test_service.mojom.h"
-#include "mojo/core/embedder/embedder.h"
 #include "mojo/public/cpp/bindings/remote.h"
 
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
@@ -152,12 +153,10 @@ class UtilityProcessHostBrowserTest : public BrowserChildProcessObserver,
   void RunSharedMemoryHandleTest() {
     DCHECK_CURRENTLY_ON(BrowserThread::UI);
     // Verify that shared memory handles can be transferred to and from the
-    // elevated process. This is only supported with MojoIpcz enabled.
-    DCHECK(mojo::core::IsMojoIpczEnabled());
+    // elevated process.
     auto region = base::WritableSharedMemoryRegion::Create(kTestMessage.size());
     auto mapping = region.Map();
-    UNSAFE_TODO(
-        memcpy(mapping.memory(), kTestMessage.data(), kTestMessage.size()));
+    mapping.GetMemoryAsSpan<char>().copy_from(kTestMessage);
     service_->CloneSharedMemoryContents(
         base::WritableSharedMemoryRegion::ConvertToReadOnly(std::move(region)),
         base::BindOnce(&UtilityProcessHostBrowserTest::OnMemoryCloneReceived,
@@ -174,9 +173,9 @@ class UtilityProcessHostBrowserTest : public BrowserChildProcessObserver,
   void RunFileDescriptorStoreTest(base::ScopedFD read_fd) {
     DCHECK_CURRENTLY_ON(BrowserThread::UI);
     service_->WriteToPreloadedPipe();
-    char buf[4];
+    std::array<char, 4> buf;
     ASSERT_TRUE(base::ReadFromFD(read_fd.get(), buf));
-    std::string_view msg(buf, sizeof(buf));
+    std::string_view msg = base::as_string_view(buf);
     ASSERT_EQ(msg, "test");
     OnSomething();
   }
@@ -187,6 +186,13 @@ class UtilityProcessHostBrowserTest : public BrowserChildProcessObserver,
     service_->IsPseudonymizationSaltInitialized(base::BindOnce(
         &UtilityProcessHostBrowserTest::OnPseudonymizationSaltChecked,
         base::Unretained(this)));
+  }
+
+  void RunSkiaInitializedTest() {
+    CHECK_CURRENTLY_ON(BrowserThread::UI);
+    service_->IsSkiaInitialized(
+        base::BindOnce(&UtilityProcessHostBrowserTest::OnSkiaInitializedChecked,
+                       base::Unretained(this)));
   }
 
  protected:
@@ -217,8 +223,7 @@ class UtilityProcessHostBrowserTest : public BrowserChildProcessObserver,
     auto mapping = region.Map();
     ASSERT_EQ(kTestMessage.size(), mapping.size());
     EXPECT_EQ(kTestMessage,
-              std::string_view(static_cast<const char*>(mapping.memory()),
-                               kTestMessage.size()));
+              base::as_string_view(mapping.GetMemoryAsSpan<const char>()));
     ResetService();
     GetUIThreadTaskRunner({})->PostTask(FROM_HERE, std::move(done_closure_));
   }
@@ -227,6 +232,14 @@ class UtilityProcessHostBrowserTest : public BrowserChildProcessObserver,
     DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
     EXPECT_TRUE(is_initialized)
         << "Pseudonymization salt should be initialized in the child process";
+    ResetService();
+    GetUIThreadTaskRunner({})->PostTask(FROM_HERE, std::move(done_closure_));
+  }
+
+  void OnSkiaInitializedChecked(bool is_initialized) {
+    DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    EXPECT_TRUE(is_initialized)
+        << "Skia should be initialized in the child process";
     ResetService();
     GetUIThreadTaskRunner({})->PostTask(FROM_HERE, std::move(done_closure_));
   }
@@ -266,11 +279,13 @@ class UtilityProcessHostBrowserTest : public BrowserChildProcessObserver,
     EXPECT_EQ(EXCEPTION_BREAKPOINT, static_cast<DWORD>(info.exit_code));
 #elif BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
     EXPECT_TRUE(WIFSIGNALED(info.exit_code));
-#if defined(OFFICIAL_BUILD)
+#if defined(OFFICIAL_BUILD) || (defined(ARCH_CPU_ARM64) && BUILDFLAG(IS_LINUX))
     EXPECT_EQ(SIGTRAP, WTERMSIG(info.exit_code));
-#else   // defined(OFFICIAL_BUILD)
+#else   // defined(OFFICIAL_BUILD) || (defined(ARCH_CPU_ARM64) &&
+        // BUILDFLAG(IS_LINUX)
     EXPECT_EQ(SIGABRT, WTERMSIG(info.exit_code));
-#endif  // defined(OFFICIAL_BUILD)
+#endif  // defined(OFFICIAL_BUILD) || (defined(ARCH_CPU_ARM64) &&
+        // BUILDFLAG(IS_LINUX)
 #endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
     EXPECT_EQ(kTestProcessName, data.metrics_name);
     EXPECT_EQ(false, has_crashed_);
@@ -305,6 +320,15 @@ IN_PROC_BROWSER_TEST_F(UtilityProcessHostBrowserTest, LaunchProcess) {
   RunUtilityProcess(
       DefaultOptions(),
       base::BindOnce(&UtilityProcessHostBrowserTest::RunBasicPingPongTest,
+                     base::Unretained(this)));
+}
+
+// Tests that Skia is initialized in utility processes so that image decoding
+// services pick up the same codec configuration as other process types.
+IN_PROC_BROWSER_TEST_F(UtilityProcessHostBrowserTest, SkiaInitialized) {
+  RunUtilityProcess(
+      DefaultOptions(),
+      base::BindOnce(&UtilityProcessHostBrowserTest::RunSkiaInitializedTest,
                      base::Unretained(this)));
 }
 
@@ -465,12 +489,8 @@ IN_PROC_BROWSER_TEST_F(UtilityProcessHostBrowserTest, LaunchElevatedProcess) {
           .WithSandboxType(
               sandbox::mojom::Sandbox::kNoSandboxAndElevatedPrivileges)
           .Pass(),
-      mojo::core::IsMojoIpczEnabled()
-          ? base::BindOnce(
-                &UtilityProcessHostBrowserTest::RunSharedMemoryHandleTest,
-                base::Unretained(this))
-          : base::BindOnce(&UtilityProcessHostBrowserTest::RunBasicPingPongTest,
-                           base::Unretained(this)));
+      base::BindOnce(&UtilityProcessHostBrowserTest::RunSharedMemoryHandleTest,
+                     base::Unretained(this)));
 }
 
 // Disabled because currently this causes a WER dialog to appear.

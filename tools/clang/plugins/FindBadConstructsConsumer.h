@@ -67,6 +67,9 @@ class FindBadConstructsConsumer
                         clang::CXXRecordDecl* record) override;
 
   void CheckStdRangesPipeOperator(clang::CallExpr* call_expr);
+  // Returns false if CheckStdRangesPipeOperator() can't report anything in
+  // this translation unit.
+  bool MayCallStdRangesPipeOperator(clang::ASTContext& context);
 
  private:
   // The type of problematic ref-counting pattern that was encountered.
@@ -74,6 +77,8 @@ class FindBadConstructsConsumer
 
   void CheckCtorDtorWeight(clang::SourceLocation record_location,
                            clang::CXXRecordDecl* record);
+
+  bool IsRecursivelyAggregate(clang::CXXRecordDecl* record);
 
   // Returns a diagnostic builder that only emits the diagnostic if the spelling
   // location (the actual characters that make up the token) is not in an

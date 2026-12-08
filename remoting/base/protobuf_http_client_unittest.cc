@@ -14,6 +14,7 @@
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
 #include "net/http/http_status_code.h"
+#include "net/ssl/client_cert_store.h"
 #include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
 #include "remoting/base/http_status.h"
 #include "remoting/base/mock_oauth_token_getter.h"
@@ -150,6 +151,11 @@ class ProtobufHttpClientTest : public testing::Test {
           &test_url_loader_factory_);
   ProtobufHttpClient client_{kTestServerEndpoint, &mock_token_getter_,
                              test_shared_loader_factory_, nullptr};
+
+  void TearDown() override {
+    ProtobufHttpClient::SetCreateClientCertStoreCallback({});
+    testing::Test::TearDown();
+  }
 };
 
 void ProtobufHttpClientTest::ExpectCallWithTokenSuccess() {
@@ -188,7 +194,7 @@ TEST_F(ProtobufHttpClientTest, SendRequestAndDecodeResponse) {
 
   // Verify request.
   ASSERT_TRUE(test_url_loader_factory_.IsPending(kTestFullUrl));
-  ASSERT_EQ(1, test_url_loader_factory_.NumPending());
+  ASSERT_EQ(test_url_loader_factory_.NumPending(), 1);
   auto* pending_request = test_url_loader_factory_.GetPendingRequest(0);
   ASSERT_THAT(
       pending_request->request.headers.GetHeader(kAuthorizationHeaderKey),
@@ -200,7 +206,7 @@ TEST_F(ProtobufHttpClientTest, SendRequestAndDecodeResponse) {
       data_element.As<network::DataElementBytes>().AsStringPiece());
   EchoRequest request_message;
   ASSERT_TRUE(request_message.ParseFromString(request_body_data));
-  ASSERT_EQ(kRequestText, request_message.text());
+  ASSERT_EQ(request_message.text(), kRequestText);
 
   // Respond.
   test_url_loader_factory_.AddResponse(kTestFullUrl,
@@ -221,7 +227,7 @@ TEST_F(ProtobufHttpClientTest,
 
   // Verify that the request is sent with no auth header.
   ASSERT_TRUE(test_url_loader_factory_.IsPending(kTestFullUrl));
-  ASSERT_EQ(1, test_url_loader_factory_.NumPending());
+  ASSERT_EQ(test_url_loader_factory_.NumPending(), 1);
   auto* pending_request = test_url_loader_factory_.GetPendingRequest(0);
   ASSERT_FALSE(
       pending_request->request.headers.HasHeader(kAuthorizationHeaderKey));
@@ -371,7 +377,7 @@ TEST_F(ProtobufHttpClientTest,
 
   // Respond.
   ASSERT_TRUE(test_url_loader_factory_.IsPending(kTestFullUrl));
-  ASSERT_EQ(1, test_url_loader_factory_.NumPending());
+  ASSERT_EQ(test_url_loader_factory_.NumPending(), 1);
   client_.CancelPendingRequests();
   test_url_loader_factory_.AddResponse(kTestFullUrl,
                                        CreateSerializedEchoResponse());
@@ -396,7 +402,7 @@ TEST_F(ProtobufHttpClientTest, RequestTimeout_ReturnsDeadlineExceeded) {
   client_.ExecuteRequest(std::move(request));
 
   ASSERT_TRUE(test_url_loader_factory_.IsPending(kTestFullUrl));
-  ASSERT_EQ(1, test_url_loader_factory_.NumPending());
+  ASSERT_EQ(test_url_loader_factory_.NumPending(), 1);
 
   task_environment_.FastForwardBy(base::Seconds(16));
 
@@ -472,7 +478,7 @@ TEST_F(ProtobufHttpClientTest,
   client_.ExecuteRequest(std::move(request));
 
   ASSERT_TRUE(test_url_loader_factory_.IsPending(kTestFullUrl));
-  ASSERT_EQ(1, test_url_loader_factory_.NumPending());
+  ASSERT_EQ(test_url_loader_factory_.NumPending(), 1);
 
   test_url_loader_factory_.AddResponse(
       kTestFullUrl, "", net::HttpStatusCode::HTTP_SERVICE_UNAVAILABLE);
@@ -511,7 +517,7 @@ TEST_F(ProtobufHttpClientTest,
   client_.ExecuteRequest(std::move(request));
 
   ASSERT_TRUE(test_url_loader_factory_.IsPending(kTestFullUrl));
-  ASSERT_EQ(1, test_url_loader_factory_.NumPending());
+  ASSERT_EQ(test_url_loader_factory_.NumPending(), 1);
 
   Status status_message;
   status_message.set_code(static_cast<int>(HttpStatus::Code::UNAVAILABLE));
@@ -520,6 +526,45 @@ TEST_F(ProtobufHttpClientTest,
   test_url_loader_factory_.AddResponse(
       kTestFullUrl, status_message.SerializeAsString(),
       net::HttpStatusCode::HTTP_INTERNAL_SERVER_ERROR);
+
+  // Clear responses so that the requests don't get automatically responded.
+  test_url_loader_factory_.ClearResponses();
+
+  // The request will be retried after fast forwarding.
+  task_environment_.FastForwardBy(base::Seconds(10));
+
+  ASSERT_TRUE(test_url_loader_factory_.IsPending(kTestFullUrl));
+
+  EXPECT_CALL(response_callback,
+              Run(HasErrorCode(HttpStatus::Code::OK), IsDefaultResponseText()))
+      .WillOnce([&]() { run_loop.Quit(); });
+
+  test_url_loader_factory_.AddResponse(kTestFullUrl,
+                                       CreateSerializedEchoResponse());
+
+  run_loop.Run();
+  ASSERT_FALSE(client_.HasPendingRequests());
+}
+
+TEST_F(ProtobufHttpClientTest,
+       SimpleRequest_ServerReturnsHttpInternalServerError_RetriesRequest) {
+  base::RunLoop run_loop;
+
+  ExpectCallWithTokenSuccess();
+
+  MockEchoResponseCallback response_callback;
+
+  auto request_config = CreateDefaultRequestConfig();
+  request_config->UseSimpleRetryPolicy();
+  auto request = CreateDefaultTestRequest(std::move(request_config));
+  request->SetResponseCallback(response_callback.Get());
+  client_.ExecuteRequest(std::move(request));
+
+  ASSERT_TRUE(test_url_loader_factory_.IsPending(kTestFullUrl));
+  ASSERT_EQ(test_url_loader_factory_.NumPending(), 1);
+
+  test_url_loader_factory_.AddResponse(
+      kTestFullUrl, "", net::HttpStatusCode::HTTP_INTERNAL_SERVER_ERROR);
 
   // Clear responses so that the requests don't get automatically responded.
   test_url_loader_factory_.ClearResponses();
@@ -555,7 +600,7 @@ TEST_F(ProtobufHttpClientTest,
   client_.ExecuteRequest(std::move(request));
 
   ASSERT_TRUE(test_url_loader_factory_.IsPending(kTestFullUrl));
-  ASSERT_EQ(1, test_url_loader_factory_.NumPending());
+  ASSERT_EQ(test_url_loader_factory_.NumPending(), 1);
 
   test_url_loader_factory_.AddResponse(
       kTestFullUrl, "", net::HttpStatusCode::HTTP_SERVICE_UNAVAILABLE);
@@ -649,7 +694,7 @@ TEST_F(ProtobufHttpClientTest, StartStreamRequestAndDecodeMessages) {
   client_.ExecuteRequest(std::move(request));
 
   ASSERT_TRUE(test_url_loader_factory_.IsPending(kTestFullUrl));
-  ASSERT_EQ(1, test_url_loader_factory_.NumPending());
+  ASSERT_EQ(test_url_loader_factory_.NumPending(), 1);
 
   // TestURLLoaderFactory can't simulate streaming, so we invoke the request
   // directly.
@@ -685,7 +730,7 @@ TEST_F(ProtobufHttpClientTest, InvalidStreamData_Ignored) {
   client_.ExecuteRequest(std::move(request));
 
   ASSERT_TRUE(test_url_loader_factory_.IsPending(kTestFullUrl));
-  ASSERT_EQ(1, test_url_loader_factory_.NumPending());
+  ASSERT_EQ(test_url_loader_factory_.NumPending(), 1);
   test_url_loader_factory_.AddResponse(kTestFullUrl, "Invalid stream data",
                                        net::HttpStatusCode::HTTP_OK);
   run_loop.Run();
@@ -712,7 +757,7 @@ TEST_F(ProtobufHttpClientTest, SendHttpStatusOnly_StreamClosesWithHttpStatus) {
   client_.ExecuteRequest(std::move(request));
 
   ASSERT_TRUE(test_url_loader_factory_.IsPending(kTestFullUrl));
-  ASSERT_EQ(1, test_url_loader_factory_.NumPending());
+  ASSERT_EQ(test_url_loader_factory_.NumPending(), 1);
   test_url_loader_factory_.AddResponse(kTestFullUrl, /* response_body= */ "",
                                        net::HttpStatusCode::HTTP_UNAUTHORIZED);
   run_loop.Run();
@@ -740,7 +785,7 @@ TEST_F(ProtobufHttpClientTest, SendStreamStatusAndHttpStatus_StreamStatusWins) {
   client_.ExecuteRequest(std::move(request));
 
   ASSERT_TRUE(test_url_loader_factory_.IsPending(kTestFullUrl));
-  ASSERT_EQ(1, test_url_loader_factory_.NumPending());
+  ASSERT_EQ(test_url_loader_factory_.NumPending(), 1);
   test_url_loader_factory_.AddResponse(
       kTestFullUrl,
       CreateSerializedStreamBodyWithStatusCode(HttpStatus::Code::CANCELLED),
@@ -770,12 +815,75 @@ TEST_F(ProtobufHttpClientTest, StreamReadyTimeout) {
 
   ASSERT_TRUE(client_.HasPendingRequests());
   ASSERT_TRUE(test_url_loader_factory_.IsPending(kTestFullUrl));
-  ASSERT_EQ(1, test_url_loader_factory_.NumPending());
+  ASSERT_EQ(test_url_loader_factory_.NumPending(), 1);
 
   task_environment_.FastForwardBy(
       ProtobufHttpStreamRequest::kStreamReadyTimeoutDuration +
       base::Seconds(1));
   ASSERT_FALSE(client_.HasPendingRequests());
+}
+
+class FakeClientCertStore : public net::ClientCertStore {
+ public:
+  FakeClientCertStore() = default;
+  ~FakeClientCertStore() override = default;
+
+  void GetClientCerts(
+      scoped_refptr<const net::SSLCertRequestInfo> cert_request_info,
+      ClientCertListCallback callback) override {
+    std::move(callback).Run({});
+  }
+};
+
+TEST_F(ProtobufHttpClientTest, ProvideCertificateWithCustomStore) {
+  ProtobufHttpClient client{kTestServerEndpoint, &mock_token_getter_,
+                            test_shared_loader_factory_,
+                            std::make_unique<FakeClientCertStore>()};
+
+  ExpectCallWithTokenSuccess();
+
+  auto config = CreateDefaultRequestConfig();
+  config->provide_certificate = true;
+  auto request = CreateDefaultTestRequest(std::move(config));
+  client.ExecuteRequest(std::move(request));
+
+  ASSERT_TRUE(test_url_loader_factory_.IsPending(kTestFullUrl));
+  network::TestURLLoaderFactory::PendingRequest* pending_request =
+      test_url_loader_factory_.GetPendingRequest(0);
+  ASSERT_TRUE(pending_request->request.trusted_params.has_value());
+  ASSERT_TRUE(
+      pending_request->request.trusted_params->url_loader_network_observer);
+}
+
+TEST_F(ProtobufHttpClientTest, ProvideCertificateWithStaticCallback) {
+  bool callback_called = false;
+  ProtobufHttpClient::SetCreateClientCertStoreCallback(
+      base::BindLambdaForTesting(
+          [&]() -> std::unique_ptr<net::ClientCertStore> {
+            callback_called = true;
+            return std::make_unique<FakeClientCertStore>();
+          }));
+
+  ProtobufHttpClient client{kTestServerEndpoint, &mock_token_getter_,
+                            test_shared_loader_factory_, nullptr};
+
+  ExpectCallWithTokenSuccess();
+
+  auto config = CreateDefaultRequestConfig();
+  config->provide_certificate = true;
+  auto request = CreateDefaultTestRequest(std::move(config));
+  client.ExecuteRequest(std::move(request));
+
+  EXPECT_TRUE(callback_called);
+  ASSERT_TRUE(test_url_loader_factory_.IsPending(kTestFullUrl));
+  network::TestURLLoaderFactory::PendingRequest* pending_request =
+      test_url_loader_factory_.GetPendingRequest(0);
+  ASSERT_TRUE(pending_request->request.trusted_params.has_value());
+  ASSERT_TRUE(
+      pending_request->request.trusted_params->url_loader_network_observer);
+
+  // Clean up global callback.
+  ProtobufHttpClient::SetCreateClientCertStoreCallback({});
 }
 
 }  // namespace remoting

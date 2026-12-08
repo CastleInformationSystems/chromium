@@ -4,6 +4,7 @@
 
 #include "ui/gfx/linux/gbm_wrapper.h"
 
+#include <drm_fourcc.h>
 #include <gbm.h>
 #include <sys/mman.h>
 
@@ -11,9 +12,11 @@
 #include <utility>
 #include <vector>
 
+#include "base/check_op.h"
 #include "base/compiler_specific.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/posix/eintr_wrapper.h"
 #include "components/viz/common/resources/shared_image_format.h"
@@ -41,6 +44,13 @@ int gbm_bo_get_fd_for_plane(struct gbm_bo* bo, int plane)
 namespace ui {
 namespace gbm_wrapper {
 namespace {
+
+// Maximum dimension for GBM buffer allocation to prevent integer overflow in
+// minigbm stride/size calculations (https://crbug.com/536516239).
+constexpr int kMaxGbmBufferDimension = 16384;
+// Maximum dimension for 1D BLOB/R8 buffer allocation (e.g. camera JPEG
+// streams).
+constexpr int kMaxGbm1DBufferDimension = 256 * 1024 * 1024;
 
 uint32_t GetHandleForPlane(struct gbm_bo* bo, int plane) {
   return gbm_bo_get_handle_for_plane(bo, plane).u32;
@@ -191,17 +201,21 @@ class Buffer final : public ui::GbmBuffer {
   }
 
   bool SupportsZeroCopyWebGPUImport() const override {
+    bool supported = true;
     // NOT supported if the buffer is multi-planar and its planes are disjoint.
     size_t plane_count = GetNumPlanes();
     if (plane_count > 1) {
       uint32_t handle = GetPlaneHandle(0);
       for (size_t plane = 1; plane < plane_count; ++plane) {
         if (GetPlaneHandle(plane) != handle) {
-          return false;
+          supported = false;
+          break;
         }
       }
     }
-    return true;
+    base::UmaHistogramBoolean("Graphics.Gbm.SupportsZeroCopyWebGPUImport",
+                              supported);
+    return supported;
   }
 
   uint32_t GetPlaneStride(size_t plane) const override {
@@ -307,6 +321,12 @@ class Device final : public ui::GbmDevice {
   std::unique_ptr<ui::GbmBuffer> CreateBuffer(uint32_t format,
                                               const gfx::Size& size,
                                               uint32_t flags) override {
+    if (format == DRM_FORMAT_R8 && size.height() == 1) {
+      CHECK_LE(size.width(), kMaxGbm1DBufferDimension);
+    } else {
+      CHECK_LE(size.width(), kMaxGbmBufferDimension);
+      CHECK_LE(size.height(), kMaxGbmBufferDimension);
+    }
     struct gbm_bo* bo = gbm_bo_create(device_.get(), size.width(),
                                       size.height(), format, flags);
     if (!bo) {
@@ -333,6 +353,12 @@ class Device final : public ui::GbmDevice {
       const std::vector<uint64_t>& modifiers) override {
     if (modifiers.empty()) {
       return CreateBuffer(format, requested_size, flags);
+    }
+    if (format == DRM_FORMAT_R8 && requested_size.height() == 1) {
+      CHECK_LE(requested_size.width(), kMaxGbm1DBufferDimension);
+    } else {
+      CHECK_LE(requested_size.width(), kMaxGbmBufferDimension);
+      CHECK_LE(requested_size.height(), kMaxGbmBufferDimension);
     }
 
     // Buggy drivers prevent us from getting plane FDs from a BO which had its
@@ -439,7 +465,11 @@ class Device final : public ui::GbmDevice {
     fd_data.num_fds = handle.planes.size();
     fd_data.modifier = handle.modifier;
 
-    DCHECK_LE(handle.planes.size(), 3u);
+    if (handle.planes.size() > 3u) {
+      LOG(ERROR) << "Importing handle with too many planes: "
+                 << handle.planes.size();
+      return nullptr;
+    }
 
     for (size_t i = 0; i < handle.planes.size(); ++i) {
       UNSAFE_TODO(fd_data.fds[i]) =

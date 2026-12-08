@@ -10,9 +10,14 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <vector>
 
 #include "components/contextual_search/contextual_search_types.h"
+#include "components/lens/lens_overlay_mime_type.h"
 #include "components/omnibox/composebox/composebox_query.mojom.h"
+#include "third_party/omnibox_proto/input_type.pb.h"
+#include "third_party/omnibox_proto/model_mode.pb.h"
+#include "third_party/omnibox_proto/tool_mode.pb.h"
 
 namespace base {
 class ElapsedTimer;
@@ -27,11 +32,14 @@ namespace contextual_search {
 // LINT.IfChange(ContextualSearchSource)
 
 enum class ContextualSearchSource {
-  kUnknown,
-  kNewTabPage,
-  kOmnibox,
-  kContextualTasks,
-  kLens,
+  kUnknown = 0,
+  kNewTabPage = 1,
+  kOmnibox = 2,
+  kContextualTasks = 3,
+  kLens = 4,
+  kOmniboxEverywhere = 5,
+  kContextualCue = 6,
+  kMaxValue = kContextualCue,
 };
 
 // LINT.ThenChange(//tools/metrics/histograms/metadata/contextual_search/histograms.xml:ContextualSearchSource,//tools/metrics/actions/actions.xml)
@@ -45,6 +53,43 @@ enum class ContextualSearchMultimodalState {
   kTextAndFile = 2,
   kMaxValue = kTextAndFile,
 };
+
+// LINT.IfChange(ContextualSearchAttachmentButtonType)
+enum class ContextualSearchAttachmentButtonType {
+  kCurrentTab = 0,
+  kTabPicker = 1,
+  kCamera = 2,
+  kGallery = 3,
+  kFiles = 4,
+  kClipboard = 5,
+  kSuggestedTab = 6,
+  kRecentTab = 7,
+  kDrive = 8,
+  kMaxValue = kDrive
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/contextual_search/histograms.xml:ContextualSearchAttachmentButtonType)
+
+// LINT.IfChange(ContextualSearchContextState)
+enum class ContextualSearchContextState {
+  kWithoutContext = 0,
+  kWithTabContext = 1,
+  kWithNonTabContext = 2,
+  kWithContextNoText = 3,
+  kWithDriveContext = 4,
+  kMaxValue = kWithDriveContext,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/contextual_search/enums.xml:ContextualSearchContextState)
+
+// LINT.IfChange(ContextualSearchNoAcMatchState)
+enum class ContextualSearchNoAcMatchState {
+  kOnlyContext = 0,
+  kOnlyText = 1,
+  kTextAndContext = 2,
+  kNoTextOrContext = 3,
+  kAcMatch = 4,
+  kMaxValue = kAcMatch,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/contextual_search/enums.xml:ContextualSearchNoAcMatchState)
 
 enum class SessionState {
   kNone = 0,
@@ -104,7 +149,8 @@ class ContextualSearchMetricsRecorder {
   virtual void NotifyQuerySubmitted(bool has_tab_context,
                                     bool has_non_tab_context,
                                     int query_text_length,
-                                    int file_count);
+                                    int file_count,
+                                    bool has_drive_context);
 
   // Activates a funnel for metrics logging.
   virtual void ActivateMetricsFunnel(const std::string& funnel_name);
@@ -128,9 +174,13 @@ class ContextualSearchMetricsRecorder {
   void RecordQueryMetrics(bool has_tab_context,
                           bool has_non_tab_context,
                           int text_length,
-                          int file_count);
+                          int file_count,
+                          bool has_drive_context);
 
   void RecordFileSizeMetric(lens::MimeType mime_type, uint64_t file_size_bytes);
+
+  void RecordTabPartsSizes(uint64_t viewport_screenshot_size_bytes,
+                           uint64_t page_contents_size_bytes);
 
   // Should be called when a file has been deleted.
   void RecordFileDeletedMetrics(bool success,
@@ -150,18 +200,87 @@ class ContextualSearchMetricsRecorder {
                                        bool success);
 
   // Records the tool mode (i.e. Deep Search, Create Images, etc.).
-  virtual void RecordToolMode(composebox_query::mojom::ToolMode tool_mode);
+  virtual void RecordToolMode(omnibox::ToolMode tool_mode);
 
   // Records the model mode (i.e. Gemini Pro, Gemini Pro Autoroute, etc.).
-  virtual void RecordModelMode(composebox_query::mojom::ModelMode model_mode);
+  virtual void RecordModelMode(omnibox::ModelMode model_mode);
 
-  // Records tool mode and model mode on query submission.
+  void RecordToolChangedByAIM(omnibox::ToolMode tool_mode);
+
+  void RecordModelChangedByAIM(omnibox::ModelMode model_mode);
+
+  // Records the count of attachments of a specific button type when picked.
+  virtual void RecordFilePickedCount(
+      ContextualSearchAttachmentButtonType button_type,
+      int count);
+
+  // Records the count of attachments of a specific type at query submission.
+  virtual void RecordAttachmentCountAtSubmission(lens::MimeType mime_type,
+                                                 int count);
+
+  // Records when a tool is explicitly selected by the user in the menu.
+  virtual void RecordToolSelected(omnibox::ToolMode tool_mode);
+
+  // Records when a model is explicitly selected by the user in the menu.
+  virtual void RecordModelSelected(omnibox::ModelMode model_mode);
+
+  // Records when an attachment button is shown.
+  virtual void RecordAttachmentButtonShown(
+      ContextualSearchAttachmentButtonType button_type);
+
+  // Records when an attachment button is used.
+  virtual void RecordAttachmentButtonUsed(
+      ContextualSearchAttachmentButtonType button_type);
+
+  // Records true when the attachments menu is opened, and false when the menu
+  // is closed without user action.
+  virtual void RecordAttachmentsMenuToggled(bool open);
+
+  // Records that a specific tool mode is available for use.
+  virtual void RecordToolModeShown(omnibox::ToolMode tool_mode);
+
+  // Records that a specific model mode is available for use.
+  virtual void RecordModelModeShown(omnibox::ModelMode model_mode);
+
+  // Recorded when the user ends the contextual search session, sliced by
+  // whether they navigated to the AI response or abandoned it. Records
+  // independent booleans for each file type present.
+  virtual void RecordFileTypesOnSessionEnd(
+      const std::vector<lens::MimeType>& types,
+      bool navigated);
+
+  // Recorded when the user ends the contextual search session, sliced by
+  // whether they navigated to the AI response or abandoned it. Records
+  // the active tool and model mode at session end.
+  virtual void RecordActiveModesOnSessionEnd(omnibox::ToolMode tool_mode,
+                                             omnibox::ModelMode model_mode,
+                                             bool navigated);
+
+  // Records whether a contextual search session initiated eventually
+  // resulted in a successful navigation or was abandoned.
+  virtual void RecordNavigationResult(bool navigated);
+
+  // Updates the source of the contextual search session. This is needed when
+  // a session is transferred over from another source so that the metrics
+  // are recorded for the correct source.
+  void UpdateContextualSearchSource(ContextualSearchSource source);
+
+  // Records tool mode, model mode, and input types on query submission.
   virtual void RecordModesOnSubmission(
-      composebox_query::mojom::ToolMode tool_mode,
-      composebox_query::mojom::ModelMode model_mode);
+      omnibox::ToolMode tool_mode,
+      omnibox::ModelMode model_mode,
+      const std::vector<omnibox::InputType>& input_types);
 
   // Records when a zero-suggest suggestion is clicked.
   virtual void RecordZeroSuggestClick(bool is_contextual);
+
+  // Records when a typed suggestion is clicked.
+  virtual void RecordTypedSuggestNavigation(bool is_verbatim);
+
+  // Debug metric for no AC match submit query.
+  void RecordNoAcMatchSubmitQuery(int text_length,
+                                  int file_count,
+                                  bool is_ac_match = false);
 
  private:
   // Called when the session starts to correctly track session

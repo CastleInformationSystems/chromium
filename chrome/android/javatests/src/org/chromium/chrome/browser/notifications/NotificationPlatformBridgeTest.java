@@ -31,12 +31,12 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.RuleChain;
 import org.junit.runner.RunWith;
 
 import org.chromium.base.FeatureOverrides;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.metrics.RecordHistogram;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisabledTest;
@@ -45,14 +45,15 @@ import org.chromium.base.test.util.Features;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.MinAndroidSdkLevel;
 import org.chromium.base.test.util.UserActionTester;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.notifications.NotificationContentDetectionManager.SuspiciousNotificationWarningInteractions;
 import org.chromium.chrome.browser.permissions.PermissionTestRule;
 import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
+import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.chrome.test.util.ChromeTabUtils;
 import org.chromium.chrome.test.util.browser.TabTitleObserver;
 import org.chromium.components.browser_ui.notifications.MockNotificationManagerProxy.NotificationEntry;
@@ -77,12 +78,21 @@ import java.util.concurrent.TimeoutException;
  * <p>Web Notifications are only supported on Android JellyBean and beyond.
  */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 @Features.DisableFeatures(ChromeFeatureList.REPORT_NOTIFICATION_CONTENT_DETECTION_DATA)
 public class NotificationPlatformBridgeTest {
-    @Rule public PermissionTestRule mPermissionTestRule = new PermissionTestRule();
+    public final FreshCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.freshChromeTabbedActivityRule();
 
-    @Rule public NotificationTestRule mNotificationTestRule = new NotificationTestRule();
+    public final NotificationTestRule mNotificationTestRule =
+            new NotificationTestRule(mActivityTestRule);
+
+    public final PermissionTestRule mPermissionTestRule = new PermissionTestRule(mActivityTestRule);
+
+    @Rule
+    public final RuleChain mRuleChain =
+            RuleChain.outerRule(mNotificationTestRule)
+                    .around(mActivityTestRule)
+                    .around(mPermissionTestRule);
 
     private static final String NOTIFICATION_TEST_PAGE =
             "/chrome/test/data/notifications/android_test.html";
@@ -110,14 +120,14 @@ public class NotificationPlatformBridgeTest {
 
     @Before
     public void setUp() {
+        mActivityTestRule.startOnNtp();
         SiteEngagementService.setParamValuesForTesting();
-        mNotificationTestRule.loadUrl(mPermissionTestRule.getURL(NOTIFICATION_TEST_PAGE));
-        mPermissionTestRule.setActivity(mNotificationTestRule.getActivity());
+        mActivityTestRule.loadUrl(mPermissionTestRule.getURL(NOTIFICATION_TEST_PAGE));
     }
 
     @SuppressWarnings("MissingFail")
     private void waitForTitle(String expectedTitle) {
-        Tab tab = mNotificationTestRule.getActivityTab();
+        Tab tab = mActivityTestRule.getActivityTab();
         TabTitleObserver titleObserver = new TabTitleObserver(tab, expectedTitle);
         try {
             titleObserver.waitForTitleUpdate(TITLE_UPDATE_TIMEOUT_SECONDS);
@@ -139,7 +149,7 @@ public class NotificationPlatformBridgeTest {
     }
 
     private double getEngagementScoreBlocking() {
-        // TODO (https://crbug.com/1063807):  Add incognito mode tests.
+        // TODO (https://crbug.com/40680929):  Add incognito mode tests.
         return ThreadUtils.runOnUiThreadBlocking(
                 () ->
                         SiteEngagementService.getForBrowserContext(
@@ -154,7 +164,7 @@ public class NotificationPlatformBridgeTest {
     @LargeTest
     @Feature({"Browser", "Notifications"})
     @Test
-    @DisabledTest(message = "https://crbug.com/1435133")
+    @DisabledTest(message = "https://crbug.com/40904618")
     public void testPermissionDenied() throws Exception {
         // Notifications permission should initially be prompt, and showing should fail.
         Assert.assertEquals("\"default\"", runJavaScript("Notification.permission"));
@@ -162,11 +172,11 @@ public class NotificationPlatformBridgeTest {
 
         PermissionTestRule.PermissionUpdateWaiter updateWaiter =
                 new PermissionTestRule.PermissionUpdateWaiter(
-                        "denied: ", mNotificationTestRule.getActivity());
+                        "denied: ", mActivityTestRule.getActivity());
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    mNotificationTestRule.getActivity().getActivityTab().addObserver(updateWaiter);
+                    mActivityTestRule.getActivity().getActivityTab().addObserver(updateWaiter);
                 });
 
         mPermissionTestRule.runDenyTest(
@@ -174,15 +184,14 @@ public class NotificationPlatformBridgeTest {
                 NOTIFICATION_TEST_PAGE,
                 "Notification.requestPermission(addCountAndSendToTest)",
                 1,
-                false,
-                true);
+                false);
 
         // This should have caused notifications permission to become denied.
         Assert.assertEquals("\"denied\"", runJavaScript("Notification.permission"));
         checkThatShowNotificationIsDenied();
 
         // Reload page to ensure the block is persisted.
-        mNotificationTestRule.loadUrl(mPermissionTestRule.getURL(NOTIFICATION_TEST_PAGE));
+        mActivityTestRule.loadUrl(mPermissionTestRule.getURL(NOTIFICATION_TEST_PAGE));
 
         // Notification.requestPermission() should immediately pass denied to the callback without
         // showing a dialog.
@@ -199,7 +208,7 @@ public class NotificationPlatformBridgeTest {
     @MediumTest
     @Feature({"Browser", "Notifications"})
     @Test
-    @DisabledTest(message = "https://crbug.com/1435133")
+    @DisabledTest(message = "https://crbug.com/40904618")
     public void testPermissionGranted() throws Exception {
         // Notifications permission should initially be prompt, and showing should fail.
         Assert.assertEquals("\"default\"", runJavaScript("Notification.permission"));
@@ -207,11 +216,11 @@ public class NotificationPlatformBridgeTest {
 
         PermissionTestRule.PermissionUpdateWaiter updateWaiter =
                 new PermissionTestRule.PermissionUpdateWaiter(
-                        "granted: ", mNotificationTestRule.getActivity());
+                        "granted: ", mActivityTestRule.getActivity());
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    mNotificationTestRule.getActivity().getActivityTab().addObserver(updateWaiter);
+                    mActivityTestRule.getActivity().getActivityTab().addObserver(updateWaiter);
                 });
 
         mPermissionTestRule.runAllowTest(
@@ -219,11 +228,10 @@ public class NotificationPlatformBridgeTest {
                 NOTIFICATION_TEST_PAGE,
                 "Notification.requestPermission(addCountAndSendToTest)",
                 1,
-                false,
-                true);
+                false);
 
         // Reload page to ensure the grant is persisted.
-        mNotificationTestRule.loadUrl(mPermissionTestRule.getURL(NOTIFICATION_TEST_PAGE));
+        mActivityTestRule.loadUrl(mPermissionTestRule.getURL(NOTIFICATION_TEST_PAGE));
 
         // Notifications permission should now be granted, and showing should succeed.
         Assert.assertEquals("\"granted\"", runJavaScript("Notification.permission"));
@@ -295,6 +303,7 @@ public class NotificationPlatformBridgeTest {
     @Test
     @MediumTest
     @Feature({"Browser", "Notifications"})
+    @DisabledTest(message = "https://crbug.com/562625832")
     public void testShowNotificationWithTextAction() throws Exception {
         mNotificationTestRule.setNotificationContentSettingForOrigin(
                 ContentSetting.ALLOW, mPermissionTestRule.getOrigin());
@@ -722,7 +731,7 @@ public class NotificationPlatformBridgeTest {
         Assert.assertEquals(
                 "Expected the notification test page to be the sole tab in the current model",
                 1,
-                getTabCountOnUiThread(mNotificationTestRule.getActivity().getCurrentTabModel()));
+                getTabCountOnUiThread(mActivityTestRule.getActivity().getCurrentTabModel()));
 
         Notification notification =
                 showAndGetNotification("MyNotification", "{ data: 'ACTION_CREATE_TAB' }");
@@ -740,7 +749,7 @@ public class NotificationPlatformBridgeTest {
                 () -> {
                     Criteria.checkThat(
                             "Expected a new tab to be created",
-                            mNotificationTestRule.getActivity().getCurrentTabModel().getCount(),
+                            mActivityTestRule.getActivity().getCurrentTabModel().getCount(),
                             Matchers.is(2));
                 });
         // This metric only applies on N+, where we schedule a job to handle the click.
@@ -796,9 +805,7 @@ public class NotificationPlatformBridgeTest {
 
         // Wait for the `provisionally unsubscribed` notification to disappear.
         mNotificationTestRule.waitForNotificationCount(0);
-
-        // This should have caused notifications permission to become reset.
-        Assert.assertEquals("\"default\"", runJavaScript("Notification.permission"));
+        waitForPermissionToBecomeDefault();
         checkThatShowNotificationIsDenied();
 
         // Validate histogram is logged correctly.
@@ -1138,6 +1145,7 @@ public class NotificationPlatformBridgeTest {
 
         // Wait for the `provisionally unsubscribed` notification to disappear.
         mNotificationTestRule.waitForNotificationCount(0);
+        waitForPermissionToBecomeDefault();
 
         // Validate histogram is logged correctly.
         histogramWatcher.assertExpected();
@@ -1349,6 +1357,7 @@ public class NotificationPlatformBridgeTest {
 
         // Wait for the `provisionally unsubscribed` notification to disappear.
         mNotificationTestRule.waitForNotificationCount(0);
+        waitForPermissionToBecomeDefault();
 
         // Validate nothing is logged.
         Assert.assertTrue(
@@ -1601,9 +1610,7 @@ public class NotificationPlatformBridgeTest {
 
         // Notification with "report" button should have been dismissed.
         mNotificationTestRule.waitForNotificationCount(0);
-
-        // This should have caused notifications permission to become reset.
-        Assert.assertEquals("\"default\"", runJavaScript("Notification.permission"));
+        waitForPermissionToBecomeDefault();
         checkThatShowNotificationIsDenied();
 
         // Validate histogram is logged correctly.
@@ -1676,9 +1683,7 @@ public class NotificationPlatformBridgeTest {
 
         // Notification with "report" button should have been dismissed.
         mNotificationTestRule.waitForNotificationCount(0);
-
-        // This should have caused notifications permission to become reset.
-        Assert.assertEquals("\"default\"", runJavaScript("Notification.permission"));
+        waitForPermissionToBecomeDefault();
         checkThatShowNotificationIsDenied();
 
         // Validate histogram is logged correctly.
@@ -1762,9 +1767,7 @@ public class NotificationPlatformBridgeTest {
 
         // Wait for the `provisionally unsubscribed` notification to disappear.
         mNotificationTestRule.waitForNotificationCount(0);
-
-        // This should have caused notifications permission to become reset.
-        Assert.assertEquals("\"default\"", runJavaScript("Notification.permission"));
+        waitForPermissionToBecomeDefault();
         checkThatShowNotificationIsDenied();
 
         // Validate histogram is logged correctly.
@@ -1783,6 +1786,7 @@ public class NotificationPlatformBridgeTest {
         ChromeFeatureList.REPORT_NOTIFICATION_CONTENT_DETECTION_DATA,
         ChromeFeatureList.SHOW_WARNINGS_FOR_SUSPICIOUS_NOTIFICATIONS
     })
+    @DisabledTest(message = "https://crbug.com/562625832")
     public void
             testWarningShowsOneNotificationAfterMultipleWarnedSpamThenUnsubscribeThenResubscribe()
                     throws Exception {
@@ -1841,6 +1845,7 @@ public class NotificationPlatformBridgeTest {
 
         // Wait for the notification to be removed.
         mNotificationTestRule.waitForNotificationCount(0);
+        waitForPermissionToBecomeDefault();
 
         // Re-subscribe to notifications.
         mNotificationTestRule.setNotificationContentSettingForOrigin(
@@ -1919,7 +1924,7 @@ public class NotificationPlatformBridgeTest {
 
         // Delete suspicious notification backups stored in the
         // `NotificationContentDetectionManager`.
-        NotificationContentDetectionManager.sWarningNotificationAttributesByOrigin.clear();
+        NotificationContentDetectionManager.clearWarningNotificationAttributesByOriginForTesting();
 
         // Tap "Show notification(s)".
         PendingIntent showOriginalsIntent = warningNotification.actions[1].actionIntent;
@@ -1965,8 +1970,23 @@ public class NotificationPlatformBridgeTest {
                         + ".catch(sendToTest)");
     }
 
+    private void waitForPermissionToBecomeDefault() {
+        CriteriaHelper.pollInstrumentationThread(
+                () -> {
+                    try {
+                        String permission = runJavaScript("Notification.permission");
+                        Criteria.checkThat(
+                                "Notification permission did not become default",
+                                permission,
+                                Matchers.equalTo("\"default\""));
+                    } catch (TimeoutException e) {
+                        throw new AssertionError("Failed to evaluate JavaScript", e);
+                    }
+                });
+    }
+
     private String runJavaScript(String code) throws TimeoutException {
-        return mNotificationTestRule.runJavaScriptCodeInCurrentTab(code);
+        return mActivityTestRule.runJavaScriptCodeInCurrentTab(code);
     }
 
     /** Get Notification related actions, filter all other actions to avoid flakes. */

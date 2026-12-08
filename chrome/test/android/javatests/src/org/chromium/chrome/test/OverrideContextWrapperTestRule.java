@@ -6,17 +6,25 @@ package org.chromium.chrome.test;
 
 import android.content.Context;
 import android.content.ContextWrapper;
+import android.content.pm.FeatureInfo;
 import android.content.pm.PackageManager;
 
 import org.junit.rules.TestRule;
 import org.junit.runner.Description;
 import org.junit.runners.model.Statement;
-import org.chromium.build.BuildConfig;
 
 import org.chromium.base.ContextUtils;
+import org.chromium.base.DeviceInfo;
 import org.chromium.base.test.util.PackageManagerWrapper;
+import org.chromium.build.BuildConfig;
 
-/** JUnit test rule that takes care of setup and teardown for automotive-specific tests. */
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * JUnit test rule that takes care of setup and teardown for tests that need to override the
+ * context.
+ */
 public class OverrideContextWrapperTestRule implements TestRule {
     private OverrideTestContext mContext;
 
@@ -30,6 +38,7 @@ public class OverrideContextWrapperTestRule implements TestRule {
 
         public void setIsAutomotive(boolean isAutomotive) {
             this.mIsAutomotive = isAutomotive;
+            DeviceInfo.resetInstanceForTesting();
         }
 
         public void setIsDesktop(boolean isDesktop) {
@@ -37,11 +46,54 @@ public class OverrideContextWrapperTestRule implements TestRule {
             // (TODO: crbug.com/430983585) Clean up this flag once the desktop
             // build is fully functional.
             BuildConfig.IS_DESKTOP_ANDROID = isDesktop;
+            DeviceInfo.resetInstanceForTesting();
         }
 
         @Override
         public PackageManager getPackageManager() {
             return new PackageManagerWrapper(super.getPackageManager()) {
+                @Override
+                public FeatureInfo[] getSystemAvailableFeatures() {
+                    FeatureInfo[] features = super.getSystemAvailableFeatures();
+                    if (mIsAutomotive == null && mIsDesktop == null) {
+                        return features;
+                    }
+                    if (features == null
+                            && !Boolean.TRUE.equals(mIsAutomotive)
+                            && !Boolean.TRUE.equals(mIsDesktop)) {
+                        return null;
+                    }
+
+                    List<FeatureInfo> overriddenFeatures = new ArrayList<>();
+                    if (features != null) {
+                        for (FeatureInfo feature : features) {
+                            if (feature != null
+                                    && ((mIsAutomotive != null
+                                                    && PackageManager.FEATURE_AUTOMOTIVE.equals(
+                                                            feature.name))
+                                            || (mIsDesktop != null
+                                                    && PackageManager.FEATURE_PC.equals( // nocheck
+                                                            feature.name)))) {
+                                continue;
+                            }
+                            overriddenFeatures.add(feature);
+                        }
+                    }
+                    if (Boolean.TRUE.equals(mIsAutomotive)) {
+                        FeatureInfo automotiveFeature = new FeatureInfo();
+                        automotiveFeature.name = PackageManager.FEATURE_AUTOMOTIVE;
+                        overriddenFeatures.add(automotiveFeature);
+                    }
+                    if (Boolean.TRUE.equals(mIsDesktop)) {
+                        FeatureInfo pcFeature = new FeatureInfo();
+                        pcFeature.name = PackageManager.FEATURE_PC; // nocheck
+                        overriddenFeatures.add(pcFeature);
+                    }
+                    return overriddenFeatures.toArray(new FeatureInfo[0]);
+                }
+
+                // DeviceInfo still uses hasSystemFeature() below Android T and when the system
+                // feature snapshot is unavailable.
                 @Override
                 public boolean hasSystemFeature(String name) {
                     if (mIsAutomotive != null && PackageManager.FEATURE_AUTOMOTIVE.equals(name)) {
@@ -73,17 +125,21 @@ public class OverrideContextWrapperTestRule implements TestRule {
                 boolean isDesktopToRestore = BuildConfig.IS_DESKTOP_ANDROID;
                 mContext = new OverrideTestContext(contextToRestore);
                 ContextUtils.initApplicationContextForTests(mContext);
+                DeviceInfo.resetInstanceForTesting();
 
-                base.evaluate();
-
-                // After DisableAnimationTestRule requires an initialized context to do proper
-                // teardown.
-                // This resets to the original context rather than nulling out.
-                if (contextToRestore != null) {
-                    ContextUtils.initApplicationContextForTests(contextToRestore);
+                try {
+                    base.evaluate();
+                } finally {
+                    // After DisableAnimationTestRule requires an initialized context to do proper
+                    // teardown.
+                    // This resets to the original context rather than nulling out.
+                    if (contextToRestore != null) {
+                        ContextUtils.initApplicationContextForTests(contextToRestore);
+                    }
+                    // Also reset IS_DESKTOP_ANDROID to its original value.
+                    BuildConfig.IS_DESKTOP_ANDROID = isDesktopToRestore; // nocheck
+                    DeviceInfo.resetInstanceForTesting();
                 }
-                // Also reset IS_DESKTOP_ANDROID to its original value.
-                BuildConfig.IS_DESKTOP_ANDROID = isDesktopToRestore;
             }
         };
     }

@@ -37,6 +37,7 @@
 #include "third_party/skia/include/gpu/ganesh/gl/GrGLDirectContext.h"
 #include "third_party/skia/include/gpu/ganesh/gl/GrGLInterface.h"
 #include "third_party/skia/include/gpu/ganesh/gl/GrGLTypes.h"
+#include "third_party/skia/include/gpu/ganesh/mock/GrMockTypes.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gl/gl_bindings.h"
 #include "ui/gl/gl_context.h"
@@ -198,17 +199,15 @@ TEST_P(ImageTransferCacheEntryTest, MAYBE_Deserialize) {
   auto client_entry(std::make_unique<ClientImageTransferCacheEntry>(
       ClientImageTransferCacheEntry::Image(yuva_pixmaps.planes(), yuva_info,
                                            nullptr /* decoded color space*/),
-      true /* needs_mips */, gfx::HDRMetadata()));
+      true /* needs_mips */));
   uint32_t size = client_entry->SerializedSize();
-  auto data = PaintOpWriter::AllocateAlignedBuffer<uint8_t>(size);
-  UNSAFE_TODO(ASSERT_TRUE(client_entry->Serialize(
-      base::span(static_cast<uint8_t*>(data.get()), size))));
+  auto data = PaintOpWriter::AllocateAlignedBuffer(size);
+  ASSERT_TRUE(client_entry->Serialize(data.as_span()));
 
   // Create service-side entry from the client-side serialize info
   auto entry(std::make_unique<ServiceImageTransferCacheEntry>());
-  UNSAFE_TODO(ASSERT_TRUE(
-      entry->Deserialize(gr_context(), /*graphite_recorder=*/nullptr,
-                         base::span(static_cast<uint8_t*>(data.get()), size))));
+  ASSERT_TRUE(entry->Deserialize(gr_context(), /*graphite_recorder=*/nullptr,
+                                 data.as_span()));
   ASSERT_TRUE(entry->is_yuv());
 
   // Check color of pixels
@@ -251,17 +250,14 @@ TEST(ImageTransferCacheEntryTestNoYUV, CPUImageWithMips) {
       SkImageInfo::MakeN32Premul(gr_context->maxTextureSize() + 1, 10));
 
   ClientImageTransferCacheEntry client_entry(
-      ClientImageTransferCacheEntry::Image(&bitmap.pixmap()), true,
-      gfx::HDRMetadata());
+      ClientImageTransferCacheEntry::Image(&bitmap.pixmap()), true);
   const uint32_t storage_size = client_entry.SerializedSize();
-  auto storage = PaintOpWriter::AllocateAlignedBuffer<uint8_t>(storage_size);
-  client_entry.Serialize(UNSAFE_TODO(base::span(storage.get(), storage_size)));
+  auto storage = PaintOpWriter::AllocateAlignedBuffer(storage_size);
+  client_entry.Serialize(storage.as_span());
 
   ServiceImageTransferCacheEntry service_entry;
-  service_entry.Deserialize(
-      gr_context.get(),
-      /*graphite_recorder=*/nullptr,
-      UNSAFE_TODO(base::span(storage.get(), storage_size)));
+  service_entry.Deserialize(gr_context.get(),
+                            /*graphite_recorder=*/nullptr, storage.as_span());
   ASSERT_TRUE(service_entry.image());
   auto pre_mip_image = service_entry.image();
   EXPECT_FALSE(pre_mip_image->isTextureBacked());
@@ -282,17 +278,14 @@ TEST(ImageTransferCacheEntryTestNoYUV, CPUImageAddMipsLater) {
   bitmap.allocPixels(
       SkImageInfo::MakeN32Premul(gr_context->maxTextureSize() + 1, 10));
   ClientImageTransferCacheEntry client_entry(
-      ClientImageTransferCacheEntry::Image(&bitmap.pixmap()), false,
-      gfx::HDRMetadata());
+      ClientImageTransferCacheEntry::Image(&bitmap.pixmap()), false);
   const uint32_t storage_size = client_entry.SerializedSize();
-  auto storage = PaintOpWriter::AllocateAlignedBuffer<uint8_t>(storage_size);
-  client_entry.Serialize(UNSAFE_TODO(base::span(storage.get(), storage_size)));
+  auto storage = PaintOpWriter::AllocateAlignedBuffer(storage_size);
+  client_entry.Serialize(storage.as_span());
 
   ServiceImageTransferCacheEntry service_entry;
-  service_entry.Deserialize(
-      gr_context.get(),
-      /*graphite_recorder=*/nullptr,
-      UNSAFE_TODO(base::span(storage.get(), storage_size)));
+  service_entry.Deserialize(gr_context.get(),
+                            /*graphite_recorder=*/nullptr, storage.as_span());
   ASSERT_TRUE(service_entry.image());
   auto pre_mip_image = service_entry.image();
   EXPECT_FALSE(pre_mip_image->isTextureBacked());

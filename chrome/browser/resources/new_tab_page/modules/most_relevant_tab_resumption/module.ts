@@ -57,7 +57,7 @@ export class MostRelevantTabResumptionModuleElement extends I18nMixinLit
       },
 
       /** The cluster displayed by this element. */
-      urlVisits: {type: Object},
+      urlVisits: {type: Array},
 
       /**
        * To determine whether the favicon service should use the host if
@@ -83,6 +83,7 @@ export class MostRelevantTabResumptionModuleElement extends I18nMixinLit
   accessor urlVisits: URLVisit[] = [];
   protected accessor fallbackToHost_: boolean =
       loadTimeData.getBoolean('mostRelevantTabResumptionModuleFallbackToHost');
+  protected accessor shouldShowDeviceIcon_: boolean = false;
   protected accessor showInfoDialog_: boolean = false;
   protected accessor allowFaviconServerFallback_: boolean =
       loadTimeData.getBoolean(
@@ -90,22 +91,21 @@ export class MostRelevantTabResumptionModuleElement extends I18nMixinLit
 
   protected getMenuItems_(): MenuItem[] {
     return [
-        {
-          action: 'dismiss',
-          icon: 'modules:thumb_down',
-          text: this.i18n('modulesMostRelevantTabResumptionDismissAll'),
-        },
-        {
-          action: 'disable',
-          icon: 'modules:block',
-          text: this.i18nRecursive(
-              '', 'modulesDisableButtonTextV2', 'modulesTabResumptionTitle'),
-        },
-        {
-          action: 'info',
-          icon: 'modules:info',
-          text: this.i18n('moduleInfoButtonTitle'),
-        },
+      {
+        action: 'disable',
+        icon: loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+            'modules:block' :
+            'modules:block-old',
+        text: this.i18nRecursive(
+            '', 'modulesDisableButtonTextV2', 'modulesTabResumptionTitle'),
+      },
+      {
+        action: 'info',
+        icon: loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+            'modules:info' :
+            'modules:info-old',
+        text: this.i18n('moduleInfoButtonTitle'),
+      },
     ];
   }
 
@@ -114,16 +114,6 @@ export class MostRelevantTabResumptionModuleElement extends I18nMixinLit
       message: loadTimeData.getStringF(
           'modulesDisableToastMessage',
           loadTimeData.getString('modulesThisTypeOfCardText')),
-    });
-  }
-
-  protected onHeaderDismissButtonClick_() {
-    MostRelevantTabResumptionProxyImpl.getInstance().handler.dismissModule(
-        this.urlVisits);
-    this.fire('dismiss-module-instance', {
-      message: loadTimeData.getString('modulesTabResumptionMultiDismiss'),
-      restoreCallback: () => MostRelevantTabResumptionProxyImpl.getInstance()
-                                 .handler.restoreModule(this.urlVisits),
     });
   }
 
@@ -199,19 +189,25 @@ export class MostRelevantTabResumptionModuleElement extends I18nMixinLit
   protected computeIcon_(urlVisit: URLVisit): string {
     switch (urlVisit.formFactor) {
       case FormFactor.kDesktop:
-        return 'tab_resumption:computer';
+        return loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+            'tab_resumption:desktop-windows' :
+            'tab_resumption:computer-old';
       case FormFactor.kPhone:
-        return 'tab_resumption:phone';
+        return 'tab_resumption:phone-custom';
       case FormFactor.kTablet:
-        return 'tab_resumption:tablet';
+        return loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+            'tab_resumption:tablet-android' :
+            'tab_resumption:tablet-old';
       case FormFactor.kAutomotive:
-        return 'tab_resumption:automotive';
+        return 'tab_resumption:automotive-custom';
       case FormFactor.kWearable:
-        return 'tab_resumption:wearable';
+        return 'tab_resumption:wearable-custom';
       case FormFactor.kTv:
         return 'tab_resumption:tv';
       default:
-        return 'tab_resumption:globe';
+        return loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+            'tab_resumption:public' :
+            'tab_resumption:globe-old';
     }
   }
 
@@ -233,6 +229,12 @@ export class MostRelevantTabResumptionModuleElement extends I18nMixinLit
 
   protected onInfoDialogClose_() {
     this.showInfoDialog_ = false;
+  }
+
+  protected getCheckSmallIcon_(): string {
+    return loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+        'modules:check-small' :
+        'modules:done-old';
   }
 }
 
@@ -257,7 +259,8 @@ async function createElement():
     return null;
   }
 
-  const element = new MostRelevantTabResumptionModuleElement();
+  const element =
+      document.createElement('ntp-most-relevant-tab-resumption-module');
   element.urlVisits = urlVisits;
 
   urlVisits.slice(0, MAX_URL_VISITS).forEach((urlVisit) => {

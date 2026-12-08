@@ -11,13 +11,10 @@
 
 #include "base/containers/flat_map.h"
 #include "base/memory/raw_ptr.h"
+#include "components/tabs/public/tab_interface.h"
 #include "ui/menus/simple_menu_model.h"
 
 class TabStripModel;
-
-namespace content {
-class WebContents;
-}
 
 // Base class for creating submenus for the tab context menu. This enforces the
 // format of the submenu as follows:
@@ -32,9 +29,19 @@ class ExistingBaseSubMenuModel : public ui::SimpleMenuModel,
  public:
   ExistingBaseSubMenuModel(ui::SimpleMenuModel::Delegate* parent_delegate,
                            TabStripModel* model,
+                           tabs::TabHandle context_tab,
+                           int min_command_id,
+                           int parent_new_command_id_);
+  // Temporary forwarding constructor:
+  ExistingBaseSubMenuModel(ui::SimpleMenuModel::Delegate* parent_delegate,
+                           TabStripModel* model,
                            int context_index,
                            int min_command_id,
                            int parent_new_command_id_);
+
+  tabs::TabHandle GetContextTab() const;
+  // Temporary shim for unmigrated subclasses:
+  int GetContextIndex() const;
 
   // ui::SimpleMenuModel::Delegate:
   bool IsCommandIdAlerted(int command_id) const override;
@@ -43,9 +50,9 @@ class ExistingBaseSubMenuModel : public ui::SimpleMenuModel,
   // Command IDs for various submenus.
   static constexpr int kMinExistingWindowCommandId = 1001;
   static constexpr int kMinExistingTabGroupCommandId = 1301;
-  static constexpr int kMinExistingComparisonTableCommandId = 1601;
   static constexpr int kMinSplitTabMenuModelCommandId = 1701;
   static constexpr int kMinSplitTabSwapMenuModelCommandId = 1801;
+  static constexpr int kMinSplitTabMuteMenuModelCommandId = 2001;
 
   ExistingBaseSubMenuModel(const ExistingBaseSubMenuModel&) = delete;
   ExistingBaseSubMenuModel& operator=(const ExistingBaseSubMenuModel&) = delete;
@@ -77,7 +84,7 @@ class ExistingBaseSubMenuModel : public ui::SimpleMenuModel,
     std::optional<size_t> target_index;
 
     // An optionally provided accessible name for this menu item. If
-    // |accessible_name| is empty, then the default accessible name will be used
+    // `accessible_name` is empty, then the default accessible name will be used
     // for this item.
     std::u16string accessible_name;
 
@@ -86,13 +93,13 @@ class ExistingBaseSubMenuModel : public ui::SimpleMenuModel,
     bool has_separator_before = false;
   };
 
-  // Helper method to create consistent submenus.|new_text| is the label to add
-  // the tab to a new object model (e.g. group or window). |menu_item_infos| is
+  // Helper method to create consistent submenus. `new_text` is the label to add
+  // the tab to a new object model (e.g. group or window). `menu_item_infos` is
   // a vector of text and optionally images for adding the tab to an existing
   // object model.
   void Build(int new_text, const std::vector<MenuItemInfo>& menu_item_infos);
 
-  // Clears the MenuModel and |command_id_to_target_index_|.
+  // Clears the MenuModel and `command_id_to_target_index_`.
   void ClearMenu();
 
   // Helper method for checking if the command is to add a tab to a new object
@@ -100,7 +107,7 @@ class ExistingBaseSubMenuModel : public ui::SimpleMenuModel,
   bool IsNewCommand(int command_id) const;
 
   // Performs the action for adding the tab to an existing object model (e.g.
-  // group or window) at |target_index|.
+  // group or window) at `target_index`.
   virtual void ExecuteExistingCommand(size_t target_index);
 
   // Maximum number of entries for a submenu.
@@ -110,13 +117,11 @@ class ExistingBaseSubMenuModel : public ui::SimpleMenuModel,
     return parent_delegate_;
   }
   TabStripModel* model() { return model_; }
-  int GetContextIndex() const;
 
  private:
   const raw_ptr<ui::SimpleMenuModel::Delegate> parent_delegate_;
   const raw_ptr<TabStripModel, DanglingUntriaged> model_;
-  const raw_ptr<const content::WebContents, DanglingUntriaged>
-      context_contents_;
+  const tabs::TabHandle context_tab_;
   const int min_command_id_;
   const int parent_new_command_id_;
 

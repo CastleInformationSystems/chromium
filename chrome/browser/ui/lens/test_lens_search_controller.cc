@@ -6,15 +6,21 @@
 
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/themes/theme_service.h"
+#include "chrome/browser/ui/contextual_search/tab_contextualization_controller.h"
 #include "chrome/browser/ui/lens/lens_overlay_query_controller.h"
+#include "chrome/browser/ui/lens/lens_query_flow_router.h"
 #include "chrome/browser/ui/lens/test_lens_overlay_controller.h"
 #include "chrome/browser/ui/lens/test_lens_overlay_query_controller.h"
 #include "chrome/browser/ui/lens/test_lens_search_contextualization_controller.h"
+#include "components/contextual_search/contextual_search_types.h"
+#include "components/contextual_search/mock_contextual_search_context_controller.h"
+#include "components/contextual_search/mock_contextual_search_session_handle.h"
 #include "components/prefs/pref_service.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
-#include "components/sync/service/sync_service.h"
-#include "components/tabs/public/tab_interface.h"
+#include "components/tabs/public/mock_tab_interface.h"
 #include "components/variations/variations_client.h"
+#include "content/public/browser/navigation_controller.h"
+#include "third_party/lens_server_proto/lens_overlay_server.pb.h"
 
 namespace lens {
 
@@ -52,10 +58,48 @@ lens::Text CreateTestText(const std::vector<std::string>& words) {
   return text;
 }
 
+class FakeTabInterfaceForMocking : public tabs::MockTabInterface {
+ public:
+  FakeTabInterfaceForMocking() = default;
+  ~FakeTabInterfaceForMocking() override = default;
+
+  ui::UnownedUserDataHost& GetUnownedUserDataHost() override {
+    return unowned_user_data_host_;
+  }
+
+  content::WebContents* GetContents() const override { return nullptr; }
+
+ private:
+  ui::UnownedUserDataHost unowned_user_data_host_;
+};
+
+class MockTabContextualizationController
+    : public TabContextualizationController {
+ public:
+  explicit MockTabContextualizationController(tabs::TabInterface* tab)
+      : TabContextualizationController(tab) {}
+  ~MockTabContextualizationController() override = default;
+
+  void GetPageContext(GetPageContextCallback callback) override {
+    auto data = std::make_unique<lens::ContextualInputData>();
+    data->is_page_context_eligible = true;
+    std::move(callback).Run(std::move(data));
+  }
+};
+
 }  // namespace
 
 MockLensSearchController::MockLensSearchController(tabs::TabInterface* tab)
-    : LensSearchController(tab) {}
+    : LensSearchController(tab) {
+  ON_CALL(*this, IsActive()).WillByDefault([this]() {
+    return LensSearchController::IsActive();
+  });
+  ON_CALL(*this, CloseLensSync(testing::_))
+      .WillByDefault([this](lens::LensOverlayDismissalSource dismissal_source) {
+        LensSearchController::CloseLensSync(dismissal_source);
+      });
+  ON_CALL(*this, IsCurrentTabSameOrigin()).WillByDefault(testing::Return(true));
+}
 
 MockLensSearchController::~MockLensSearchController() = default;
 
@@ -112,6 +156,112 @@ TestLensSearchController::CreateLensQueryController(
   interaction_response.set_encoded_response(kTestSuggestSignals);
   fake_query_controller->set_fake_interaction_response(interaction_response);
   return fake_query_controller;
+}
+
+FakeLensQueryFlowRouter::FakeLensQueryFlowRouter(
+    LensSearchController* lens_search_controller)
+    : LensQueryFlowRouter(lens_search_controller) {
+  mock_handle_ =
+      std::make_unique<contextual_search::MockContextualSearchSessionHandle>();
+  mock_context_controller_ = std::make_unique<
+      contextual_search::MockContextualSearchContextController>();
+  mock_context_controller_weak_factory_ = std::make_unique<base::WeakPtrFactory<
+      contextual_search::ContextualSearchContextController>>(
+      mock_context_controller_.get());
+  ON_CALL(*mock_context_controller_, AsWeakPtr()).WillByDefault([this]() {
+    return mock_context_controller_weak_factory_->GetWeakPtr();
+  });
+  ON_CALL(*mock_context_controller_, AddObserver(::testing::_))
+      .WillByDefault(
+          [this](contextual_search::ContextualSearchContextController::
+                     ContextUploadStatusObserver* obs) {
+            context_upload_status_observers_.AddObserver(obs);
+          });
+  ON_CALL(*mock_context_controller_, RemoveObserver(::testing::_))
+      .WillByDefault(
+          [this](contextual_search::ContextualSearchContextController::
+                     ContextUploadStatusObserver* obs) {
+            context_upload_status_observers_.RemoveObserver(obs);
+          });
+  ON_CALL(*mock_handle_, CreateSearchUrl(::testing::_, ::testing::_))
+      .WillByDefault(
+          ::testing::WithArg<1>([](base::OnceCallback<void(GURL)> callback) {
+            std::move(callback).Run(
+                GURL("https://www.google.com/search?lns_mode=un"));
+          }));
+  ON_CALL(*mock_handle_, GetController())
+      .WillByDefault(::testing::Return(mock_context_controller_.get()));
+
+  mock_file_info_ = std::make_unique<contextual_search::FileInfo>();
+  // Populate fake OCR text in the uploaded file's response bodies to match
+  // `TestLensOverlayQueryController`.
+  lens::LensOverlayServerResponse server_response;
+  server_response.mutable_objects_response()->mutable_text()->CopyFrom(
+      CreateTestText({"This", "is", "test", "text."}));
+  server_response.mutable_objects_response()
+      ->mutable_cluster_info()
+      ->set_server_session_id(kTestServerSessionId);
+  server_response.mutable_objects_response()
+      ->mutable_cluster_info()
+      ->set_search_session_id(kTestSearchSessionId);
+  mock_file_info_->response_bodies.push_back(
+      server_response.SerializeAsString());
+
+  ON_CALL(*mock_handle_, CreateContextToken())
+      .WillByDefault(::testing::Return(base::UnguessableToken::Create()));
+
+  ON_CALL(*mock_handle_,
+          StartTabContextUploadFlow(::testing::_, ::testing::_, ::testing::_))
+      .WillByDefault(
+          ::testing::WithArgs<0>([this](const base::UnguessableToken& token) {
+            this->OnContextUploadStatusChangedForTesting(
+                token, lens::MimeType::kImage,
+                contextual_search::ContextUploadStatus::kUploadSuccessful,
+                std::nullopt);
+            for (auto& observer : context_upload_status_observers_) {
+              if (&observer != this) {
+                observer.OnContextUploadStatusChanged(
+                    token, lens::MimeType::kImage,
+                    contextual_search::ContextUploadStatus::kUploadSuccessful,
+                    std::nullopt);
+              }
+            }
+          }));
+
+  ON_CALL(*mock_context_controller_, GetFileInfo(::testing::_))
+      .WillByDefault(::testing::Return(mock_file_info_.get()));
+
+  fake_tab_interface_ = std::make_unique<FakeTabInterfaceForMocking>();
+  mock_tab_context_controller_ =
+      std::make_unique<MockTabContextualizationController>(
+          fake_tab_interface_.get());
+}
+
+FakeLensQueryFlowRouter::~FakeLensQueryFlowRouter() {
+  reset_context_upload_status_observation();
+  for (auto& observer : context_upload_status_observers_) {
+    observer.OnControllerDestroyed();
+  }
+  mock_context_controller_weak_factory_.reset();
+}
+
+bool FakeLensQueryFlowRouter::IsActiveTabContextEligible() const {
+  return true;
+}
+
+TabContextualizationController*
+FakeLensQueryFlowRouter::GetTabContextualizationController() const {
+  return mock_tab_context_controller_.get();
+}
+
+contextual_search::ContextualSearchSessionHandle*
+FakeLensQueryFlowRouter::GetContextualSearchSessionHandle() const {
+  return mock_handle_.get();
+}
+
+std::unique_ptr<lens::LensQueryFlowRouter>
+TestLensSearchController::CreateLensQueryFlowRouter() {
+  return std::make_unique<FakeLensQueryFlowRouter>(this);
 }
 
 std::unique_ptr<lens::LensSearchContextualizationController>

@@ -12,6 +12,7 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
+#include "build/build_config.h"
 #include "components/shared_highlighting/core/common/shared_highlighting_features.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_font_face_descriptors.h"
@@ -32,6 +33,7 @@
 #include "third_party/blink/renderer/core/html/html_frame_owner_element.h"
 #include "third_party/blink/renderer/core/layout/layout_text.h"
 #include "third_party/blink/renderer/core/loader/document_loader.h"
+#include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
 #include "third_party/blink/renderer/core/testing/sim/sim_request.h"
 #include "third_party/blink/renderer/core/testing/sim/sim_test.h"
 #include "third_party/blink/renderer/platform/scheduler/public/main_thread_scheduler.h"
@@ -47,6 +49,11 @@ class TextFragmentHandlerTest : public SimTest {
   void SetUp() override {
     SimTest::SetUp();
     WebView().MainFrameViewWidget()->Resize(gfx::Size(800, 600));
+    if (WebView().GetPage()) {
+      WebView()
+          .GetPage()
+          ->related_pages_mutation_from_previous_page_finalized_ = true;
+    }
   }
 
   void RunAsyncMatchingTasks() {
@@ -58,7 +65,7 @@ class TextFragmentHandlerTest : public SimTest {
 
   void SetSelection(const Position& start, const Position& end) {
     GetDocument().GetFrame()->Selection().SetSelection(
-        SelectionInDOMTree::Builder().SetBaseAndExtent(start, end).Build(),
+        SelectionInDomTree::Builder().SetBaseAndExtent(start, end).Build(),
         SetSelectionOptions());
   }
 
@@ -89,13 +96,17 @@ class TextFragmentHandlerTest : public SimTest {
     return RequestSelectorForViewportCenterFull(frame).selector;
   }
 
-  struct ViewportCenterResult {
+  String RequestSelectorForSelection(LocalFrame* frame = nullptr) {
+    return RequestSelectorForSelectionFull(frame).selector;
+  }
+
+  struct GenerationResult {
     String selector;
     shared_highlighting::LinkGenerationError error;
     shared_highlighting::LinkGenerationReadyStatus ready_status;
   };
 
-  ViewportCenterResult RequestSelectorForViewportCenterFull(
+  GenerationResult RequestSelectorForViewportCenterFull(
       LocalFrame* frame = nullptr) {
     if (!frame) {
       frame = GetDocument().GetFrame();
@@ -107,7 +118,26 @@ class TextFragmentHandlerTest : public SimTest {
     GetTextFragmentHandler(frame).RequestSelectorForViewportCenter(
         future.GetCallback());
 
-    ViewportCenterResult result;
+    GenerationResult result;
+    result.selector = future.Get<0>();
+    result.error = future.Get<1>();
+    result.ready_status = future.Get<2>();
+    return result;
+  }
+
+  GenerationResult RequestSelectorForSelectionFull(
+      LocalFrame* frame = nullptr) {
+    if (!frame) {
+      frame = GetDocument().GetFrame();
+    }
+    base::test::TestFuture<const String&,
+                           shared_highlighting::LinkGenerationError,
+                           shared_highlighting::LinkGenerationReadyStatus>
+        future;
+    GetTextFragmentHandler(frame).RequestSelectorForSelection(
+        future.GetCallback());
+
+    GenerationResult result;
     result.selector = future.Get<0>();
     result.error = future.Get<1>();
     result.ready_status = future.Get<2>();
@@ -370,8 +400,7 @@ TEST_F(TextFragmentHandlerTest, ExtractFirstTextFragmentRect) {
 
   EXPECT_EQ(1u, GetDocument().Markers().Markers().size());
 
-  Node* first_paragraph =
-      GetDocument().getElementById(AtomicString("first"))->firstChild();
+  Node* first_paragraph = GetElementById("first")->firstChild();
   const auto& start = Position(first_paragraph, 0);
   const auto& end = Position(first_paragraph, 19);
   ASSERT_EQ("This is a test page", PlainText(EphemeralRange(start, end)));
@@ -420,8 +449,7 @@ TEST_F(TextFragmentHandlerTest, ExtractFirstTextFragmentRectScroll) {
 
   EXPECT_EQ(1u, GetDocument().Markers().Markers().size());
 
-  Node* first_paragraph =
-      GetDocument().getElementById(AtomicString("first"))->firstChild();
+  Node* first_paragraph = GetElementById("first")->firstChild();
   const auto& start = Position(first_paragraph, 10);
   const auto& end = Position(first_paragraph, 19);
   ASSERT_EQ("test page", PlainText(EphemeralRange(start, end)));
@@ -469,8 +497,7 @@ TEST_F(TextFragmentHandlerTest, ExtractFirstTextFragmentRectMultipleHighlight) {
 
   EXPECT_EQ(2u, GetDocument().Markers().Markers().size());
 
-  Node* first_paragraph =
-      GetDocument().getElementById(AtomicString("first"))->firstChild();
+  Node* first_paragraph = GetElementById("first")->firstChild();
   const auto& start = Position(first_paragraph, 10);
   const auto& end = Position(first_paragraph, 19);
   ASSERT_EQ("test page", PlainText(EphemeralRange(start, end)));
@@ -519,8 +546,7 @@ TEST_F(TextFragmentHandlerTest,
 
   EXPECT_EQ(1u, GetDocument().Markers().Markers().size());
 
-  Node* first_paragraph =
-      GetDocument().getElementById(AtomicString("first"))->firstChild();
+  Node* first_paragraph = GetElementById("first")->firstChild();
   const auto& start = Position(first_paragraph, 10);
   const auto& end = Position(first_paragraph, 19);
   ASSERT_EQ("test page", PlainText(EphemeralRange(start, end)));
@@ -583,8 +609,7 @@ TEST_F(TextFragmentHandlerTest, CheckPreemptiveGeneration) {
     <p id='first'>First paragraph</p>
     )HTML");
 
-  Node* first_paragraph =
-      GetDocument().getElementById(AtomicString("first"))->firstChild();
+  Node* first_paragraph = GetElementById("first")->firstChild();
   const auto& selected_start = Position(first_paragraph, 0);
   const auto& selected_end = Position(first_paragraph, 5);
   ASSERT_EQ("First", PlainText(EphemeralRange(selected_start, selected_end)));
@@ -607,8 +632,7 @@ TEST_F(TextFragmentHandlerTest, CheckNoPreemptiveGenerationBlocklist) {
     <p id='first'>First paragraph</p>
     )HTML");
 
-  Node* first_paragraph =
-      GetDocument().getElementById(AtomicString("first"))->firstChild();
+  Node* first_paragraph = GetElementById("first")->firstChild();
   const auto& selected_start = Position(first_paragraph, 0);
   const auto& selected_end = Position(first_paragraph, 5);
   ASSERT_EQ("First", PlainText(EphemeralRange(selected_start, selected_end)));
@@ -631,9 +655,8 @@ TEST_F(TextFragmentHandlerTest, CheckNoPreemptiveGenerationEditable) {
     <input type="text" id="input" value="default text in input">
     )HTML");
 
-  Node* input_text = FlatTreeTraversal::Next(
-                         *GetDocument().getElementById(AtomicString("input")))
-                         ->firstChild();
+  Node* input_text =
+      FlatTreeTraversal::Next(*GetElementById("input"))->firstChild();
   const auto& selected_start = Position(input_text, 0);
   const auto& selected_end = Position(input_text, 12);
   ASSERT_EQ("default text",
@@ -659,7 +682,7 @@ TEST_F(TextFragmentHandlerTest, SecondGenerationCrash) {
   <p id='p'>First paragraph text</p>
   )HTML");
   GetDocument().UpdateStyleAndLayoutTree();
-  Node* p = GetDocument().getElementById(AtomicString("p"));
+  Node* p = GetElementById("p");
   const auto& start = Position(p->lastChild(), 0);
   const auto& end = Position(p->lastChild(), 15);
   ASSERT_EQ("First paragraph", PlainText(EphemeralRange(start, end)));
@@ -689,8 +712,7 @@ TEST_F(TextFragmentHandlerTest, CheckMetrics_Success) {
     <p id='first'>First paragraph text that is longer than 20 chars</p>
     <p id='second'>Second paragraph text</p>
   )HTML");
-  Node* first_paragraph =
-      GetDocument().getElementById(AtomicString("first"))->firstChild();
+  Node* first_paragraph = GetElementById("first")->firstChild();
   const auto& selected_start = Position(first_paragraph, 0);
   const auto& selected_end = Position(first_paragraph, 28);
   ASSERT_EQ("First paragraph text that is",
@@ -713,8 +735,7 @@ TEST_F(TextFragmentHandlerTest, CheckMetrics_Failure) {
     <p id='second'>Second paragraph prefix one two three four five six seven
      eight nine ten to not unique snippet of text followed by suffix</p>
   )HTML");
-  Node* first_paragraph =
-      GetDocument().getElementById(AtomicString("first"))->firstChild();
+  Node* first_paragraph = GetElementById("first")->firstChild();
   const auto& selected_start = Position(first_paragraph, 80);
   const auto& selected_end = Position(first_paragraph, 106);
   ASSERT_EQ("not unique snippet of text",
@@ -751,7 +772,7 @@ TEST_F(TextFragmentHandlerTest,
 
   Compositor().BeginFrame();
 
-  Element* iframe = GetDocument().getElementById(AtomicString("iframe"));
+  Element* iframe = GetElementById("iframe");
   auto* child_frame =
       To<LocalFrame>(To<HTMLFrameOwnerElement>(iframe)->ContentFrame());
 
@@ -884,8 +905,7 @@ TEST_F(TextFragmentHandlerTest,
     <p id='second'>Second paragraph text</p>
   )HTML");
 
-  Node* first_paragraph =
-      GetDocument().getElementById(AtomicString("first"))->firstChild();
+  Node* first_paragraph = GetElementById("first")->firstChild();
   const auto& selected_start = Position(first_paragraph, 0);
   const auto& selected_end = Position(first_paragraph, 28);
   ASSERT_EQ("First paragraph text that is",
@@ -958,7 +978,7 @@ TEST_F(TextFragmentHandlerTest,
   // Render two frames to handle the async step added by the beforematch event.
   Compositor().BeginFrame();
 
-  Element* iframe = GetDocument().getElementById(AtomicString("iframe"));
+  Element* iframe = GetElementById("iframe");
   auto* child_frame =
       To<LocalFrame>(To<HTMLFrameOwnerElement>(iframe)->ContentFrame());
   auto* main_frame = GetDocument().GetFrame();
@@ -1016,8 +1036,7 @@ TEST_F(TextFragmentHandlerTest, IfGeneratorResetShouldRecordCorrectError) {
     <p id='second'>Second paragraph text</p>
   )HTML");
 
-  Node* first_paragraph =
-      GetDocument().getElementById(AtomicString("first"))->firstChild();
+  Node* first_paragraph = GetElementById("first")->firstChild();
   const auto& selected_start = Position(first_paragraph, 5);
   const auto& selected_end = Position(first_paragraph, 6);
   ASSERT_EQ(" ", PlainText(EphemeralRange(selected_start, selected_end)));
@@ -1047,8 +1066,7 @@ TEST_F(TextFragmentHandlerTest, NotGenerated) {
     <p id='second'>Second paragraph text</p>
   )HTML");
 
-  Node* first_paragraph =
-      GetDocument().getElementById(AtomicString("first"))->firstChild();
+  Node* first_paragraph = GetElementById("first")->firstChild();
   const auto& selected_start = Position(first_paragraph, 5);
   const auto& selected_end = Position(first_paragraph, 6);
   ASSERT_EQ(" ", PlainText(EphemeralRange(selected_start, selected_end)));
@@ -1111,8 +1129,7 @@ TEST_F(TextFragmentHandlerTest, InvalidateOverflowOnRemoval) {
   Compositor().BeginFrame();
 
   EXPECT_EQ(1u, GetDocument().Markers().Markers().size());
-  Text* first_paragraph = To<Text>(
-      GetDocument().getElementById(AtomicString("first"))->firstChild());
+  Text* first_paragraph = To<Text>(GetElementById("first")->firstChild());
   LayoutText* layout_text = first_paragraph->GetLayoutObject();
   PhysicalRect marker_rect = layout_text->VisualOverflowRect();
 
@@ -1128,6 +1145,86 @@ TEST_F(TextFragmentHandlerTest, InvalidateOverflowOnRemoval) {
   EXPECT_GT(removed_rect.Y(), marker_rect.Y());
   EXPECT_EQ(removed_rect.Width(), marker_rect.Width());
   EXPECT_GT(marker_rect.Height(), removed_rect.Height());
+}
+
+TEST_F(TextFragmentHandlerTest,
+       RequestSelectorForViewportCenterUnscrolledPageReturnsEmpty) {
+  SimRequest request("https://example.com/test.html", "text/html");
+  LoadURL("https://example.com/test.html");
+  request.Complete(R"HTML(
+    <!DOCTYPE html>
+    <style>
+      body {
+        margin: 0;
+        padding: 0;
+      }
+      p {
+        margin: 0;
+        padding: 0;
+        font-size: 120px;
+        line-height: 1;
+      }
+    </style>
+    <p>Block 1</p>
+    <p>Block 2</p>
+    <p>Block 3</p>
+    <p>Block 4</p>
+    <p>Block 5</p>
+    <p>Block 6</p>
+  )HTML");
+  Compositor().BeginFrame();
+
+  // The page has not been scrolled (scroll offset is 0).
+  GenerationResult result = RequestSelectorForViewportCenterFull();
+  EXPECT_TRUE(result.selector.empty());
+  EXPECT_EQ(shared_highlighting::LinkGenerationError::kNotScrolled,
+            result.error);
+}
+
+TEST_F(TextFragmentHandlerTest,
+       RequestSelectorForViewportCenterScrolledAndReturnedToTopReturnsEmpty) {
+  SimRequest request("https://example.com/test.html", "text/html");
+  LoadURL("https://example.com/test.html");
+  request.Complete(R"HTML(
+    <!DOCTYPE html>
+    <style>
+      body {
+        margin: 0;
+        padding: 0;
+      }
+      p {
+        margin: 0;
+        padding: 0;
+        font-size: 120px;
+        line-height: 1;
+      }
+    </style>
+    <p>Block 1</p>
+    <p>Block 2</p>
+    <p>Block 3</p>
+    <p>Block 4</p>
+    <p>Block 5</p>
+    <p>Block 6</p>
+  )HTML");
+  Compositor().BeginFrame();
+
+  // Scroll down by 200px.
+  GetDocument().View()->LayoutViewport()->SetScrollOffset(
+      ScrollOffset(0, 200), mojom::blink::ScrollType::kProgrammatic,
+      cc::ScrollSourceType::kNone);
+  Compositor().BeginFrame();
+
+  // Scroll back to the top (0px).
+  GetDocument().View()->LayoutViewport()->SetScrollOffset(
+      ScrollOffset(0, 0), mojom::blink::ScrollType::kProgrammatic,
+      cc::ScrollSourceType::kNone);
+  Compositor().BeginFrame();
+
+  // The scroll offset is back at 0, so no selector should be generated.
+  GenerationResult result = RequestSelectorForViewportCenterFull();
+  EXPECT_TRUE(result.selector.empty());
+  EXPECT_EQ(shared_highlighting::LinkGenerationError::kNotScrolled,
+            result.error);
 }
 
 TEST_F(TextFragmentHandlerTest, RequestSelectorForViewportCenter) {
@@ -1156,8 +1253,15 @@ TEST_F(TextFragmentHandlerTest, RequestSelectorForViewportCenter) {
   )HTML");
   Compositor().BeginFrame();
 
+  // Scroll the page so that the scroll offset is greater than 0.
+  GetDocument().View()->LayoutViewport()->SetScrollOffset(
+      ScrollOffset(0, 10), mojom::blink::ScrollType::kProgrammatic,
+      cc::ScrollSourceType::kNone);
+
   String selector = RequestSelectorForViewportCenter();
-  EXPECT_EQ("Block-,3,-Block%204", selector);
+  // The selector is chosen at ~1/3 of the viewport height (210px), which hits
+  // "Block 2".
+  EXPECT_EQ("Block-,2,-Block%203", selector);
 }
 
 TEST_F(TextFragmentHandlerTest,
@@ -1182,23 +1286,30 @@ TEST_F(TextFragmentHandlerTest,
     <p>Block 2</p>
     <p>Block 3</p>
     <p>Block 4</p>
+    <p>Block 5</p>
+    <p>Block 6</p>
   )HTML");
   Compositor().BeginFrame();
+
+  // Scroll the page so that the scroll offset is greater than 0.
+  GetDocument().View()->LayoutViewport()->SetScrollOffset(
+      ScrollOffset(0, 10), mojom::blink::ScrollType::kProgrammatic,
+      cc::ScrollSourceType::kNone);
 
   // Select "Block 1"
   Node* text_node =
       GetDocument().QuerySelector(AtomicString("p"))->firstChild();
   GetDocument().GetFrame()->Selection().SetSelection(
-      SelectionInDOMTree::Builder()
+      SelectionInDomTree::Builder()
           .Collapse(Position(text_node, 0))
           .Extend(Position(text_node, 7))
           .Build(),
       SetSelectionOptions());
 
-  // Viewport center is at 300px, which hits "Block 3".
-  // Selection should be ignored.
   String selector = RequestSelectorForViewportCenter();
-  EXPECT_EQ("Block-,3,-Block%204", selector);
+  // The selector is chosen at ~1/3 of the viewport height (210px), which hits
+  // "Block 2".
+  EXPECT_EQ("Block-,2,-Block%203", selector);
 }
 
 TEST_F(TextFragmentHandlerTest, RequestSelectorForViewportCenterEmptyDocument) {
@@ -1210,10 +1321,113 @@ TEST_F(TextFragmentHandlerTest, RequestSelectorForViewportCenterEmptyDocument) {
   )HTML");
   Compositor().BeginFrame();
 
-  ViewportCenterResult result = RequestSelectorForViewportCenterFull();
+  GenerationResult result = RequestSelectorForViewportCenterFull();
+  EXPECT_TRUE(result.selector.empty());
+  EXPECT_EQ(shared_highlighting::LinkGenerationError::kNotScrolled,
+            result.error);
+}
+
+TEST_F(TextFragmentHandlerTest, RequestSelectorForSelection) {
+  SimRequest request("https://example.com/test.html", "text/html");
+  LoadURL("https://example.com/test.html");
+  request.Complete(R"HTML(
+    <!DOCTYPE html>
+    <style>
+      body {
+        margin: 0;
+        padding: 0;
+      }
+      p {
+        margin: 0;
+        padding: 0;
+        font-size: 120px;
+        line-height: 1;
+      }
+    </style>
+    <p>Block 1</p>
+    <p>Block 2</p>
+    <p>Block 3</p>
+    <p>Block 4</p>
+  )HTML");
+  Compositor().BeginFrame();
+
+  Node* text_node =
+      GetDocument().QuerySelector(AtomicString("p"))->firstChild();
+  GetDocument().GetFrame()->Selection().SetSelection(
+      SelectionInDomTree::Builder()
+          .Collapse(Position(text_node, 0))
+          .Extend(Position(text_node, 7))
+          .Build(),
+      SetSelectionOptions());
+
+  String selector = RequestSelectorForSelection();
+  EXPECT_EQ("Block%201,-Block%202", selector);
+}
+
+TEST_F(TextFragmentHandlerTest, RequestSelectorForSelectionEmptyDocument) {
+  SimRequest request("https://example.com/test.html", "text/html");
+  LoadURL("https://example.com/test.html");
+  request.Complete(R"HTML(
+    <!DOCTYPE html>
+    <body></body>
+  )HTML");
+  Compositor().BeginFrame();
+
+  GenerationResult result = RequestSelectorForSelectionFull();
   EXPECT_TRUE(result.selector.empty());
   EXPECT_EQ(shared_highlighting::LinkGenerationError::kEmptySelection,
             result.error);
+}
+
+TEST_F(TextFragmentHandlerTest,
+       RequestSelectorForSelectionResolvesPreviousCallback) {
+  SimRequest request("https://example.com/test.html", "text/html");
+  LoadURL("https://example.com/test.html");
+  request.Complete(R"HTML(
+    <!DOCTYPE html>
+    <style>
+      p {
+        margin: 0;
+        padding: 0;
+        font-size: 120px;
+        line-height: 1;
+      }
+    </style>
+    <p>This is a long enough block of text to be async</p>
+  )HTML");
+  Compositor().BeginFrame();
+
+  Node* text_node =
+      GetDocument().QuerySelector(AtomicString("p"))->firstChild();
+  GetDocument().GetFrame()->Selection().SetSelection(
+      SelectionInDomTree::Builder()
+          .Collapse(Position(text_node, 0))
+          .Extend(Position(text_node, 47))
+          .Build(),
+      SetSelectionOptions());
+
+  base::test::TestFuture<const String&,
+                         shared_highlighting::LinkGenerationError,
+                         shared_highlighting::LinkGenerationReadyStatus>
+      future1;
+  GetTextFragmentHandler().RequestSelectorForSelection(future1.GetCallback());
+
+  base::test::TestFuture<const String&,
+                         shared_highlighting::LinkGenerationError,
+                         shared_highlighting::LinkGenerationReadyStatus>
+      future2;
+  GetTextFragmentHandler().RequestSelectorForSelection(future2.GetCallback());
+
+  // The first callback should be rejected because a new request was made.
+  EXPECT_TRUE(future1.Get<0>().empty());
+  EXPECT_EQ(shared_highlighting::LinkGenerationError::kNotGenerated,
+            future1.Get<1>());
+
+  // The second callback should succeed.
+  EXPECT_EQ(
+      "This%20is%20a%20long%20enough%20block%20of%20text%20to%20be%20async",
+      future2.Get<0>());
+  EXPECT_EQ(shared_highlighting::LinkGenerationError::kNone, future2.Get<1>());
 }
 
 TEST_F(TextFragmentHandlerTest, RequestSelectorForViewportCenterNonText) {
@@ -1223,13 +1437,18 @@ TEST_F(TextFragmentHandlerTest, RequestSelectorForViewportCenterNonText) {
     <!DOCTYPE html>
     <style>
       body { margin: 0; }
-      div { width: 800px; height: 600px; background: blue; }
+      div { width: 800px; height: 2000px; background: blue; }
     </style>
     <div></div>
   )HTML");
   Compositor().BeginFrame();
 
-  ViewportCenterResult result = RequestSelectorForViewportCenterFull();
+  // Scroll the page so that selector generation proceeds to hit-testing.
+  GetDocument().View()->LayoutViewport()->SetScrollOffset(
+      ScrollOffset(0, 10), mojom::blink::ScrollType::kProgrammatic,
+      cc::ScrollSourceType::kNone);
+
+  GenerationResult result = RequestSelectorForViewportCenterFull();
   EXPECT_TRUE(result.selector.empty());
   EXPECT_EQ(shared_highlighting::LinkGenerationError::kEmptySelection,
             result.error);
@@ -1242,13 +1461,18 @@ TEST_F(TextFragmentHandlerTest, RequestSelectorForViewportCenterLargeImage) {
     <!DOCTYPE html>
     <style>
       body { margin: 0; }
-      img { width: 800px; height: 600px; }
+      img { width: 800px; height: 2000px; }
     </style>
     <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==">
   )HTML");
   Compositor().BeginFrame();
 
-  ViewportCenterResult result = RequestSelectorForViewportCenterFull();
+  // Scroll the page so that selector generation proceeds to hit-testing.
+  GetDocument().View()->LayoutViewport()->SetScrollOffset(
+      ScrollOffset(0, 10), mojom::blink::ScrollType::kProgrammatic,
+      cc::ScrollSourceType::kNone);
+
+  GenerationResult result = RequestSelectorForViewportCenterFull();
   EXPECT_TRUE(result.selector.empty());
   EXPECT_EQ(shared_highlighting::LinkGenerationError::kEmptySelection,
             result.error);
@@ -1313,17 +1537,28 @@ TEST_F(TextFragmentHandlerTest, RequestSelectorForViewportCenterWithDPR) {
     <p>Block 2</p>
     <p>Block 3</p>
     <p>Block 4</p>
+    <p>Block 5</p>
+    <p>Block 6</p>
   )HTML");
   Compositor().BeginFrame();
+
+  // Scroll the page so that selector generation proceeds.
+  GetDocument().View()->LayoutViewport()->SetScrollOffset(
+      ScrollOffset(0, 10), mojom::blink::ScrollType::kProgrammatic,
+      cc::ScrollSourceType::kNone);
 
   // Change device pixel ratio. This shouldn't affect the selector.
   WebView().MainFrameViewWidget()->SetDeviceScaleFactorForTesting(2.0);
   Compositor().BeginFrame();
 
   String selector = RequestSelectorForViewportCenter();
-  EXPECT_EQ("Block-,3,-Block%204", selector);
+  // The selector is chosen at ~1/3 of the viewport height (210px), which hits
+  // "Block 2".
+  EXPECT_EQ("Block-,2,-Block%203", selector);
 }
 
+// Verifies that selector generation in a subframe returns `kNotScrolled` when
+// unscrolled, and generates a selector when the child frame is scrolled.
 TEST_F(TextFragmentHandlerTest, RequestSelectorForViewportCenterInSubframe) {
   SimRequest main_request("https://example.com/main.html", "text/html");
   SimRequest child_request("https://example.com/child.html", "text/html");
@@ -1333,32 +1568,67 @@ TEST_F(TextFragmentHandlerTest, RequestSelectorForViewportCenterInSubframe) {
     <style>
       body { margin: 0; }
       iframe { width: 800px; height: 600px; border: none; }
+      .spacer { height: 2000px; }
     </style>
     <iframe id="iframe" src="child.html"></iframe>
+    <div class="spacer"></div>
   )HTML");
   child_request.Complete(R"HTML(
     <!DOCTYPE html>
     <style>
-      p { margin: 0; font-size: 120px; }
+      body {
+        margin: 0;
+        padding: 0;
+      }
+      p {
+        margin: 0;
+        padding: 0;
+        font-size: 120px;
+        line-height: 1;
+      }
     </style>
-    <p>Subframe block</p>
+    <p>Block 1</p>
+    <p>Block 2</p>
+    <p>Block 3</p>
+    <p>Block 4</p>
+    <p>Block 5</p>
+    <p>Block 6</p>
   )HTML");
   RunAsyncMatchingTasks();
   Compositor().BeginFrame();
 
+  // Scroll the main frame so selector generation proceeds to hit-testing.
+  GetDocument().View()->LayoutViewport()->SetScrollOffset(
+      ScrollOffset(0, 10), mojom::blink::ScrollType::kProgrammatic,
+      cc::ScrollSourceType::kNone);
+
   // Center of main frame hits the iframe.
-  ViewportCenterResult result = RequestSelectorForViewportCenterFull();
+  GenerationResult result = RequestSelectorForViewportCenterFull();
   EXPECT_TRUE(result.selector.empty());
   EXPECT_EQ(shared_highlighting::LinkGenerationError::kEmptySelection,
             result.error);
 
-  // But calling it on the child frame should work.
-  Element* iframe = GetDocument().getElementById(AtomicString("iframe"));
+  // Calling it on the child frame before scrolling should return kNotScrolled.
+  Element* iframe = GetElementById("iframe");
   LocalFrame* child_frame =
       To<LocalFrame>(To<HTMLFrameOwnerElement>(iframe)->ContentFrame());
+  GenerationResult unscrolled_child_result =
+      RequestSelectorForViewportCenterFull(child_frame);
+  EXPECT_TRUE(unscrolled_child_result.selector.empty());
+  EXPECT_EQ(shared_highlighting::LinkGenerationError::kNotScrolled,
+            unscrolled_child_result.error);
 
-  String child_selector = RequestSelectorForViewportCenter(child_frame);
-  EXPECT_EQ("Subframe-,block", child_selector);
+  // But calling it on the child frame after scrolling should work.
+  child_frame->View()->LayoutViewport()->SetScrollOffset(
+      ScrollOffset(0, 10), mojom::blink::ScrollType::kProgrammatic,
+      cc::ScrollSourceType::kNone);
+
+  GenerationResult scrolled_child_result =
+      RequestSelectorForViewportCenterFull(child_frame);
+  EXPECT_FALSE(scrolled_child_result.selector.empty());
+  EXPECT_TRUE(scrolled_child_result.selector.starts_with("Block-"));
+  EXPECT_EQ(shared_highlighting::LinkGenerationError::kNone,
+            scrolled_child_result.error);
 }
 
 TEST_F(TextFragmentHandlerTest, ScrollDirectiveParsing) {

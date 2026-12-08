@@ -14,12 +14,13 @@
 #include "base/test/mock_callback.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
-#include "base/timer/elapsed_timer.h"
 #include "build/build_config.h"
 #include "components/affiliations/core/browser/fake_affiliation_service.h"
 #include "components/affiliations/core/browser/mock_affiliation_service.h"
 #include "components/password_manager/core/browser/password_form.h"
+#include "components/password_manager/core/browser/password_store/password_form_converters.h"
 #include "components/password_manager/core/browser/password_store/test_password_store.h"
+#include "components/password_manager/core/browser/password_string.h"
 #include "components/password_manager/core/browser/ui/credential_ui_entry.h"
 #include "components/password_manager/core/browser/ui/saved_passwords_presenter.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -42,8 +43,6 @@ constexpr char16_t kPassword216[] =
 constexpr char16_t kWeakPassword1[] = u"123456";
 constexpr char16_t kWeakPassword216[] =
     u"abcdabcdabcdabcdabcdabcdabcdabcdabcdabcda";
-// Delay in milliseconds.
-constexpr int kDelay = 2;
 
 using affiliations::FacetURI;
 using ::testing::ElementsAre;
@@ -69,7 +68,7 @@ PasswordForm MakeSavedPassword(
   form.signon_realm = std::string(signon_realm);
   form.url = GURL(signon_realm);
   form.username_value = std::u16string(username);
-  form.password_value = std::u16string(password);
+  form.password_value = PasswordString(std::u16string(password));
   form.username_element = std::u16string(username_element);
   form.in_store = store;
   return form;
@@ -78,13 +77,13 @@ PasswordForm MakeSavedPassword(
 LeakCheckCredential MakeLeakCredential(std::u16string_view username,
                                        std::u16string_view password) {
   return LeakCheckCredential(std::u16string(username),
-                             std::u16string(password));
+                             PasswordString(std::u16string(password)));
 }
 
 class InsecureCredentialsManagerTest : public testing::TestWithParam<bool> {
  protected:
   InsecureCredentialsManagerTest() {
-    store_->Init(/*affiliated_match_helper=*/nullptr);
+    store_->Init();
     presenter_.Init();
     RunUntilIdle();
   }
@@ -109,13 +108,11 @@ class InsecureCredentialsManagerTest : public testing::TestWithParam<bool> {
     for (const auto& password : saved_passwords) {
       if (password.GetFirstSignonRealm() == signon_realm &&
           password.username == username) {
-        return password.password;
+        return password.password.value();
       }
     }
     return std::u16string();
   }
-
-  void AdvanceClock(base::TimeDelta time) { task_env_.AdvanceClock(time); }
 
  private:
   base::test::TaskEnvironment task_env_{
@@ -135,7 +132,7 @@ TEST_F(InsecureCredentialsManagerTest,
        NotifyObserversAboutCompromisedCredentialChanges) {
   PasswordForm password_form =
       MakeSavedPassword(kExampleCom, kUsername1, kPassword1);
-  store().AddLogin(password_form);
+  store().AddLogin(FromPasswordForm(password_form));
   RunUntilIdle();
 
   StrictMockInsecureCredentialsManagerObserver observer;
@@ -146,13 +143,13 @@ TEST_F(InsecureCredentialsManagerTest,
       {InsecureType::kLeaked, InsecurityMetadata()});
 
   EXPECT_CALL(observer, OnInsecureCredentialsChanged);
-  store().UpdateLogin(password_form);
+  store().UpdateLogin(FromPasswordForm(password_form));
   RunUntilIdle();
 
   // Remove should notify, and observers should be passed an empty list.
   password_form.password_issues.clear();
   EXPECT_CALL(observer, OnInsecureCredentialsChanged);
-  store().UpdateLogin(password_form);
+  store().UpdateLogin(FromPasswordForm(password_form));
 
   RunUntilIdle();
   EXPECT_THAT(provider().GetInsecureCredentialEntries(), IsEmpty());
@@ -162,7 +159,7 @@ TEST_F(InsecureCredentialsManagerTest,
   EXPECT_CALL(observer, OnInsecureCredentialsChanged).Times(0);
   password_form.password_issues.insert(
       {InsecureType::kLeaked, InsecurityMetadata()});
-  store().UpdateLogin(password_form);
+  store().UpdateLogin(FromPasswordForm(password_form));
   RunUntilIdle();
   EXPECT_THAT(provider().GetInsecureCredentialEntries(),
               ElementsAre(CredentialUIEntry(password_form)));
@@ -179,24 +176,23 @@ TEST_F(InsecureCredentialsManagerTest,
 
   // Adding a saved password should notify observers.
   EXPECT_CALL(observer, OnInsecureCredentialsChanged);
-  store().AddLogin(saved_password);
+  store().AddLogin(FromPasswordForm(saved_password));
   RunUntilIdle();
 
   // Updating a saved password should notify observers.
-  saved_password.password_value = kPassword216;
+  saved_password.password_value = PasswordString(kPassword216);
   EXPECT_CALL(observer, OnInsecureCredentialsChanged);
-  store().UpdateLogin(saved_password);
+  store().UpdateLogin(FromPasswordForm(saved_password));
   RunUntilIdle();
 
   // Removing a saved password should notify observers.
   EXPECT_CALL(observer, OnInsecureCredentialsChanged);
-  store().RemoveLogin(FROM_HERE, saved_password);
+  store().RemoveLogin(FROM_HERE, FromPasswordForm(saved_password));
   RunUntilIdle();
 
-  // After an observer is removed it should no longer receive notifications.
   provider().RemoveObserver(&observer);
   EXPECT_CALL(observer, OnInsecureCredentialsChanged).Times(0);
-  store().AddLogin(saved_password);
+  store().AddLogin(FromPasswordForm(saved_password));
   RunUntilIdle();
 }
 
@@ -208,7 +204,7 @@ TEST_F(InsecureCredentialsManagerTest, JoinSingleCredentials) {
   password.password_issues.insert(
       {InsecureType::kLeaked, InsecurityMetadata()});
 
-  store().AddLogin(password);
+  store().AddLogin(FromPasswordForm(password));
   RunUntilIdle();
 
   EXPECT_THAT(provider().GetInsecureCredentialEntries(),
@@ -226,7 +222,7 @@ TEST_F(InsecureCredentialsManagerTest, JoinPhishedAndLeaked) {
   password.password_issues.insert(
       {InsecureType::kPhished, InsecurityMetadata()});
 
-  store().AddLogin(password);
+  store().AddLogin(FromPasswordForm(password));
   RunUntilIdle();
 
   EXPECT_THAT(provider().GetInsecureCredentialEntries(),
@@ -241,36 +237,36 @@ TEST_F(InsecureCredentialsManagerTest, ReactToChangesInBothTables) {
   PasswordForm password2 =
       MakeSavedPassword(kExampleCom, kUsername2, kPassword216);
 
-  store().AddLogin(password1);
+  store().AddLogin(FromPasswordForm(password1));
   RunUntilIdle();
   EXPECT_THAT(provider().GetInsecureCredentialEntries(), IsEmpty());
 
   password1.password_issues.insert(
       {InsecureType::kLeaked, InsecurityMetadata()});
-  store().UpdateLogin(password1);
+  store().UpdateLogin(FromPasswordForm(password1));
   RunUntilIdle();
   EXPECT_THAT(provider().GetInsecureCredentialEntries(),
               ElementsAre(CredentialUIEntry(password1)));
 
-  store().AddLogin(password2);
+  store().AddLogin(FromPasswordForm(password2));
   RunUntilIdle();
   EXPECT_THAT(provider().GetInsecureCredentialEntries(),
               ElementsAre(CredentialUIEntry(password1)));
 
   password2.password_issues.insert(
       {InsecureType::kLeaked, InsecurityMetadata()});
-  store().UpdateLogin(password2);
+  store().UpdateLogin(FromPasswordForm(password2));
   RunUntilIdle();
   EXPECT_THAT(provider().GetInsecureCredentialEntries(),
               testing::UnorderedElementsAre(CredentialUIEntry(password1),
                                             CredentialUIEntry(password2)));
 
-  store().RemoveLogin(FROM_HERE, password1);
+  store().RemoveLogin(FROM_HERE, FromPasswordForm(password1));
   RunUntilIdle();
   EXPECT_THAT(provider().GetInsecureCredentialEntries(),
               ElementsAre(CredentialUIEntry(password2)));
 
-  store().RemoveLogin(FROM_HERE, password2);
+  store().RemoveLogin(FROM_HERE, FromPasswordForm(password2));
   RunUntilIdle();
   EXPECT_THAT(provider().GetInsecureCredentialEntries(), IsEmpty());
 }
@@ -288,8 +284,8 @@ TEST_F(InsecureCredentialsManagerTest, JoinMultipleCredentials) {
   password2.password_issues.insert(
       {InsecureType::kLeaked, InsecurityMetadata()});
 
-  store().AddLogin(password1);
-  store().AddLogin(password2);
+  store().AddLogin(FromPasswordForm(password1));
+  store().AddLogin(FromPasswordForm(password2));
   RunUntilIdle();
 
   EXPECT_THAT(provider().GetInsecureCredentialEntries(),
@@ -309,8 +305,8 @@ TEST_F(InsecureCredentialsManagerTest, JoinWithMultipleRepeatedPasswords) {
   PasswordForm password2 =
       MakeSavedPassword(kExampleCom, kUsername2, kPassword216);
 
-  store().AddLogin(password1);
-  store().AddLogin(password2);
+  store().AddLogin(FromPasswordForm(password1));
+  store().AddLogin(FromPasswordForm(password2));
   RunUntilIdle();
 
   EXPECT_THAT(provider().GetInsecureCredentialEntries(),
@@ -332,15 +328,13 @@ TEST_F(InsecureCredentialsManagerTest, StartWeakCheckOnEmptyPasswordsList) {
 
   RunUntilIdle();
   provider().StartWeakCheck();
-  AdvanceClock(base::Milliseconds(kDelay));
   RunUntilIdle();
 
   EXPECT_THAT(provider().GetInsecureCredentialEntries(), IsEmpty());
 
   histogram_tester.ExpectUniqueSample(
       "PasswordManager.WeakCheck.CheckedPasswords", 0, 1);
-  histogram_tester.ExpectUniqueSample("PasswordManager.WeakCheck.Time", kDelay,
-                                      1);
+  histogram_tester.ExpectTotalCount("PasswordManager.WeakCheck.Time", 1);
   histogram_tester.ExpectUniqueSample("PasswordManager.WeakCheck.WeakPasswords",
                                       0, 1);
 }
@@ -350,8 +344,8 @@ TEST_F(InsecureCredentialsManagerTest, WeakCredentialsNotFound) {
       MakeSavedPassword(kExampleCom, kUsername1, kPassword1),
       MakeSavedPassword(kExampleCom, kUsername2, kPassword216)};
 
-  store().AddLogin(passwords[0]);
-  store().AddLogin(passwords[1]);
+  store().AddLogin(FromPasswordForm(passwords[0]));
+  store().AddLogin(FromPasswordForm(passwords[1]));
   RunUntilIdle();
 
   base::HistogramTester histogram_tester;
@@ -360,15 +354,13 @@ TEST_F(InsecureCredentialsManagerTest, WeakCredentialsNotFound) {
       IsEmpty());
 
   provider().StartWeakCheck();
-  AdvanceClock(base::Milliseconds(2 * kDelay));
   RunUntilIdle();
 
   EXPECT_THAT(provider().GetInsecureCredentialEntries(), IsEmpty());
 
   histogram_tester.ExpectUniqueSample(
       "PasswordManager.WeakCheck.CheckedPasswords", 2, 1);
-  histogram_tester.ExpectUniqueSample("PasswordManager.WeakCheck.Time",
-                                      2 * kDelay, 1);
+  histogram_tester.ExpectTotalCount("PasswordManager.WeakCheck.Time", 1);
   histogram_tester.ExpectUniqueSample("PasswordManager.WeakCheck.WeakPasswords",
                                       0, 1);
   histogram_tester.ExpectUniqueSample("PasswordManager.WeakCheck.PasswordScore",
@@ -380,8 +372,8 @@ TEST_F(InsecureCredentialsManagerTest, DetectedWeakCredential) {
       MakeSavedPassword(kExampleCom, kUsername1, kWeakPassword1),
       MakeSavedPassword(kExampleCom, kUsername2, kPassword216)};
 
-  store().AddLogin(passwords[0]);
-  store().AddLogin(passwords[1]);
+  store().AddLogin(FromPasswordForm(passwords[0]));
+  store().AddLogin(FromPasswordForm(passwords[1]));
   RunUntilIdle();
 
   base::HistogramTester histogram_tester;
@@ -390,7 +382,6 @@ TEST_F(InsecureCredentialsManagerTest, DetectedWeakCredential) {
       IsEmpty());
 
   provider().StartWeakCheck();
-  AdvanceClock(base::Milliseconds(kDelay));
   RunUntilIdle();
 
   EXPECT_THAT(provider().GetInsecureCredentialEntries(),
@@ -398,8 +389,7 @@ TEST_F(InsecureCredentialsManagerTest, DetectedWeakCredential) {
 
   histogram_tester.ExpectUniqueSample(
       "PasswordManager.WeakCheck.CheckedPasswords", 2, 1);
-  histogram_tester.ExpectUniqueSample("PasswordManager.WeakCheck.Time", kDelay,
-                                      1);
+  histogram_tester.ExpectTotalCount("PasswordManager.WeakCheck.Time", 1);
   histogram_tester.ExpectUniqueSample("PasswordManager.WeakCheck.WeakPasswords",
                                       1, 1);
   histogram_tester.ExpectTotalCount("PasswordManager.WeakCheck.PasswordScore",
@@ -415,13 +405,12 @@ TEST_F(InsecureCredentialsManagerTest,
       MakeSavedPassword(kExampleCom, kUsername1, kWeakPassword216,
                         u"element_2")};
 
-  store().AddLogin(passwords[0]);
-  store().AddLogin(passwords[1]);
+  store().AddLogin(FromPasswordForm(passwords[0]));
+  store().AddLogin(FromPasswordForm(passwords[1]));
   RunUntilIdle();
 
   base::HistogramTester histogram_tester;
   provider().StartWeakCheck();
-  AdvanceClock(base::Milliseconds(kDelay));
   RunUntilIdle();
 
   EXPECT_THAT(provider().GetInsecureCredentialEntries(),
@@ -430,8 +419,7 @@ TEST_F(InsecureCredentialsManagerTest,
 
   histogram_tester.ExpectUniqueSample(
       "PasswordManager.WeakCheck.CheckedPasswords", 2, 1);
-  histogram_tester.ExpectUniqueSample("PasswordManager.WeakCheck.Time", kDelay,
-                                      1);
+  histogram_tester.ExpectTotalCount("PasswordManager.WeakCheck.Time", 1);
   histogram_tester.ExpectUniqueSample("PasswordManager.WeakCheck.WeakPasswords",
                                       2, 1);
   histogram_tester.ExpectTotalCount("PasswordManager.WeakCheck.PasswordScore",
@@ -446,13 +434,12 @@ TEST_F(InsecureCredentialsManagerTest,
       MakeSavedPassword(kExampleCom, kUsername1, kWeakPassword1, u"element_1"),
       MakeSavedPassword(kExampleCom, kUsername1, kWeakPassword1, u"element_2")};
 
-  store().AddLogin(passwords[0]);
-  store().AddLogin(passwords[1]);
+  store().AddLogin(FromPasswordForm(passwords[0]));
+  store().AddLogin(FromPasswordForm(passwords[1]));
   RunUntilIdle();
 
   base::HistogramTester histogram_tester;
   provider().StartWeakCheck();
-  AdvanceClock(base::Milliseconds(kDelay));
   RunUntilIdle();
 
   EXPECT_THAT(provider().GetInsecureCredentialEntries(),
@@ -460,8 +447,7 @@ TEST_F(InsecureCredentialsManagerTest,
 
   histogram_tester.ExpectUniqueSample(
       "PasswordManager.WeakCheck.CheckedPasswords", 1, 1);
-  histogram_tester.ExpectUniqueSample("PasswordManager.WeakCheck.Time", kDelay,
-                                      1);
+  histogram_tester.ExpectTotalCount("PasswordManager.WeakCheck.Time", 1);
   histogram_tester.ExpectUniqueSample("PasswordManager.WeakCheck.WeakPasswords",
                                       1, 1);
   histogram_tester.ExpectUniqueSample("PasswordManager.WeakCheck.PasswordScore",
@@ -477,13 +463,12 @@ TEST_F(InsecureCredentialsManagerTest, BothWeakAndCompromisedCredentialsExist) {
   passwords.at(1).password_issues.insert(
       {InsecureType::kLeaked, InsecurityMetadata()});
 
-  store().AddLogin(passwords[0]);
-  store().AddLogin(passwords[1]);
+  store().AddLogin(FromPasswordForm(passwords[0]));
+  store().AddLogin(FromPasswordForm(passwords[1]));
   RunUntilIdle();
 
   base::HistogramTester histogram_tester;
   provider().StartWeakCheck();
-  AdvanceClock(base::Milliseconds(kDelay));
   RunUntilIdle();
 
   std::vector<CredentialUIEntry> credentials;
@@ -491,18 +476,16 @@ TEST_F(InsecureCredentialsManagerTest, BothWeakAndCompromisedCredentialsExist) {
   credentials.emplace_back(passwords[1]);
 
   credentials[0].password_issues.insert(
-      {password_manager::InsecureType::kWeak,
-       password_manager::InsecurityMetadata(
-           base::Time(), password_manager::IsMuted(false),
-           password_manager::TriggerBackendNotification(false))});
+      {InsecureType::kWeak,
+       InsecurityMetadata(base::Time(), IsMuted(false),
+                          TriggerBackendNotification(false))});
 
   EXPECT_THAT(provider().GetInsecureCredentialEntries(),
               ElementsAreArray(credentials));
 
   histogram_tester.ExpectUniqueSample(
       "PasswordManager.WeakCheck.CheckedPasswords", 2, 1);
-  histogram_tester.ExpectUniqueSample("PasswordManager.WeakCheck.Time", kDelay,
-                                      1);
+  histogram_tester.ExpectTotalCount("PasswordManager.WeakCheck.Time", 1);
   histogram_tester.ExpectUniqueSample("PasswordManager.WeakCheck.WeakPasswords",
                                       1, 1);
   histogram_tester.ExpectTotalCount("PasswordManager.WeakCheck.PasswordScore",
@@ -519,12 +502,11 @@ TEST_F(InsecureCredentialsManagerTest, SingleCredentialIsWeakAndCompromised) {
   passwords.at(0).password_issues.insert(
       {InsecureType::kLeaked, InsecurityMetadata()});
 
-  store().AddLogin(passwords[0]);
+  store().AddLogin(FromPasswordForm(passwords[0]));
   RunUntilIdle();
 
   base::HistogramTester histogram_tester;
   provider().StartWeakCheck();
-  AdvanceClock(base::Milliseconds(kDelay));
   RunUntilIdle();
 
   EXPECT_THAT(provider().GetInsecureCredentialEntries(),
@@ -534,8 +516,7 @@ TEST_F(InsecureCredentialsManagerTest, SingleCredentialIsWeakAndCompromised) {
 
   histogram_tester.ExpectUniqueSample(
       "PasswordManager.WeakCheck.CheckedPasswords", 1, 1);
-  histogram_tester.ExpectUniqueSample("PasswordManager.WeakCheck.Time", kDelay,
-                                      1);
+  histogram_tester.ExpectTotalCount("PasswordManager.WeakCheck.Time", 1);
   histogram_tester.ExpectUniqueSample("PasswordManager.WeakCheck.WeakPasswords",
                                       1, 1);
   histogram_tester.ExpectUniqueSample("PasswordManager.WeakCheck.PasswordScore",
@@ -549,7 +530,7 @@ TEST_F(InsecureCredentialsManagerTest, SaveCompromisedPassword) {
       MakeSavedPassword(kExampleCom, kUsername1, kPassword1);
   LeakCheckCredential credential = MakeLeakCredential(kUsername1, kPassword1);
 
-  store().AddLogin(password_form);
+  store().AddLogin(FromPasswordForm(password_form));
   RunUntilIdle();
 
   EXPECT_THAT(provider().GetInsecureCredentialEntries(), IsEmpty());
@@ -577,7 +558,7 @@ TEST_F(InsecureCredentialsManagerTest, SaveCompromisedPasswordForExistingLeak) {
   password_form.password_issues.insert(
       {InsecureType::kLeaked, insecurity_metadata});
 
-  store().AddLogin(password_form);
+  store().AddLogin(FromPasswordForm(password_form));
   RunUntilIdle();
 
   provider().SaveInsecureCredential(credential,
@@ -585,8 +566,7 @@ TEST_F(InsecureCredentialsManagerTest, SaveCompromisedPasswordForExistingLeak) {
   RunUntilIdle();
 
   EXPECT_EQ(insecurity_metadata,
-            store()
-                .stored_passwords()
+            GetAllLoginsSync(&store())
                 .at(kExampleCom)
                 .back()
                 .password_issues.at(InsecureType::kLeaked));
@@ -598,7 +578,7 @@ TEST_F(InsecureCredentialsManagerTest, MuteCompromisedCredential) {
   password.password_issues.insert(
       {InsecureType::kLeaked, InsecurityMetadata()});
 
-  store().AddLogin(password);
+  store().AddLogin(FromPasswordForm(password));
   RunUntilIdle();
 
   ASSERT_THAT(provider().GetInsecureCredentialEntries(),
@@ -611,8 +591,7 @@ TEST_F(InsecureCredentialsManagerTest, MuteCompromisedCredential) {
                   .GetInsecureCredentialEntries()[0]
                   .password_issues.at(InsecureType::kLeaked)
                   .is_muted.value());
-  EXPECT_TRUE(store()
-                  .stored_passwords()
+  EXPECT_TRUE(GetAllLoginsSync(&store())
                   .at(kExampleCom)
                   .back()
                   .password_issues.at(InsecureType::kLeaked)
@@ -627,7 +606,7 @@ TEST_F(InsecureCredentialsManagerTest, UnmuteCompromisedMutedCredential) {
        InsecurityMetadata(base::Time(), IsMuted(true),
                           TriggerBackendNotification(false))});
 
-  store().AddLogin(password);
+  store().AddLogin(FromPasswordForm(password));
   RunUntilIdle();
 
   ASSERT_THAT(provider().GetInsecureCredentialEntries(),
@@ -639,8 +618,7 @@ TEST_F(InsecureCredentialsManagerTest, UnmuteCompromisedMutedCredential) {
                    .GetInsecureCredentialEntries()[0]
                    .password_issues.at(InsecureType::kLeaked)
                    .is_muted.value());
-  EXPECT_FALSE(store()
-                   .stored_passwords()
+  EXPECT_FALSE(GetAllLoginsSync(&store())
                    .at(kExampleCom)
                    .back()
                    .password_issues.at(InsecureType::kLeaked)
@@ -655,7 +633,7 @@ TEST_F(InsecureCredentialsManagerTest, UnmuteCompromisedNotMutedCredential) {
        InsecurityMetadata(base::Time(), IsMuted(false),
                           TriggerBackendNotification(false))});
 
-  store().AddLogin(password);
+  store().AddLogin(FromPasswordForm(password));
   RunUntilIdle();
 
   ASSERT_THAT(provider().GetInsecureCredentialEntries(),
@@ -667,8 +645,7 @@ TEST_F(InsecureCredentialsManagerTest, UnmuteCompromisedNotMutedCredential) {
                    .GetInsecureCredentialEntries()[0]
                    .password_issues.at(InsecureType::kLeaked)
                    .is_muted.value());
-  EXPECT_FALSE(store()
-                   .stored_passwords()
+  EXPECT_FALSE(GetAllLoginsSync(&store())
                    .at(kExampleCom)
                    .back()
                    .password_issues.at(InsecureType::kLeaked)
@@ -688,7 +665,7 @@ TEST_F(InsecureCredentialsManagerTest,
        InsecurityMetadata(base::Time(), IsMuted(true),
                           TriggerBackendNotification(false))});
 
-  store().AddLogin(password);
+  store().AddLogin(FromPasswordForm(password));
   RunUntilIdle();
 
   ASSERT_THAT(provider().GetInsecureCredentialEntries(),
@@ -704,14 +681,12 @@ TEST_F(InsecureCredentialsManagerTest,
                    .GetInsecureCredentialEntries()[0]
                    .password_issues.at(InsecureType::kPhished)
                    .is_muted.value());
-  EXPECT_FALSE(store()
-                   .stored_passwords()
+  EXPECT_FALSE(GetAllLoginsSync(&store())
                    .at(kExampleCom)
                    .back()
                    .password_issues.at(InsecureType::kLeaked)
                    .is_muted.value());
-  EXPECT_FALSE(store()
-                   .stored_passwords()
+  EXPECT_FALSE(GetAllLoginsSync(&store())
                    .at(kExampleCom)
                    .back()
                    .password_issues.at(InsecureType::kPhished)
@@ -739,7 +714,7 @@ TEST_F(InsecureCredentialsManagerTest,
        InsecurityMetadata(base::Time(), IsMuted(true),
                           TriggerBackendNotification(false))});
 
-  store().AddLogin(password);
+  store().AddLogin(FromPasswordForm(password));
   RunUntilIdle();
 
   ASSERT_THAT(provider().GetInsecureCredentialEntries(),
@@ -753,26 +728,22 @@ TEST_F(InsecureCredentialsManagerTest,
   expected.password_issues[InsecureType::kPhished].is_muted = IsMuted(false);
   EXPECT_THAT(provider().GetInsecureCredentialEntries(),
               ElementsAre(CredentialUIEntry(expected)));
-  EXPECT_FALSE(store()
-                   .stored_passwords()
+  EXPECT_FALSE(GetAllLoginsSync(&store())
                    .at(kExampleCom)
                    .back()
                    .password_issues.at(InsecureType::kLeaked)
                    .is_muted.value());
-  EXPECT_FALSE(store()
-                   .stored_passwords()
+  EXPECT_FALSE(GetAllLoginsSync(&store())
                    .at(kExampleCom)
                    .back()
                    .password_issues.at(InsecureType::kPhished)
                    .is_muted.value());
-  EXPECT_TRUE(store()
-                  .stored_passwords()
+  EXPECT_TRUE(GetAllLoginsSync(&store())
                   .at(kExampleCom)
                   .back()
                   .password_issues.at(InsecureType::kReused)
                   .is_muted.value());
-  EXPECT_TRUE(store()
-                  .stored_passwords()
+  EXPECT_TRUE(GetAllLoginsSync(&store())
                   .at(kExampleCom)
                   .back()
                   .password_issues.at(InsecureType::kWeak)
@@ -787,7 +758,7 @@ TEST_F(InsecureCredentialsManagerTest, MuteCompromisedCredentialOnMutedIsNoOp) {
        InsecurityMetadata(base::Time(), IsMuted(true),
                           TriggerBackendNotification(false))});
 
-  store().AddLogin(password);
+  store().AddLogin(FromPasswordForm(password));
   RunUntilIdle();
 
   ASSERT_THAT(provider().GetInsecureCredentialEntries(),
@@ -797,8 +768,7 @@ TEST_F(InsecureCredentialsManagerTest, MuteCompromisedCredentialOnMutedIsNoOp) {
   RunUntilIdle();
   EXPECT_THAT(provider().GetInsecureCredentialEntries(),
               ElementsAre(CredentialUIEntry(password)));
-  EXPECT_TRUE(store()
-                  .stored_passwords()
+  EXPECT_TRUE(GetAllLoginsSync(&store())
                   .at(kExampleCom)
                   .back()
                   .password_issues.at(InsecureType::kLeaked)
@@ -818,7 +788,7 @@ TEST_F(InsecureCredentialsManagerTest,
        InsecurityMetadata(base::Time(), IsMuted(false),
                           TriggerBackendNotification(false))});
 
-  store().AddLogin(password);
+  store().AddLogin(FromPasswordForm(password));
   RunUntilIdle();
 
   ASSERT_THAT(provider().GetInsecureCredentialEntries(),
@@ -831,15 +801,12 @@ TEST_F(InsecureCredentialsManagerTest,
   expected.password_issues[InsecureType::kPhished].is_muted = IsMuted(true);
   EXPECT_THAT(provider().GetInsecureCredentialEntries(),
               ElementsAre(CredentialUIEntry(expected)));
-  EXPECT_TRUE(store()
-                  .stored_passwords()
-                  .at(kExampleCom)
+  auto passwords = GetAllLoginsSync(&store());
+  EXPECT_TRUE(passwords.at(kExampleCom)
                   .back()
                   .password_issues.at(InsecureType::kLeaked)
                   .is_muted.value());
-  EXPECT_TRUE(store()
-                  .stored_passwords()
-                  .at(kExampleCom)
+  EXPECT_TRUE(passwords.at(kExampleCom)
                   .back()
                   .password_issues.at(InsecureType::kPhished)
                   .is_muted.value());
@@ -865,7 +832,7 @@ TEST_F(InsecureCredentialsManagerTest, FilterThenMuteMultipleInsecurityTypes) {
        InsecurityMetadata(base::Time(), IsMuted(false),
                           TriggerBackendNotification(false))});
 
-  store().AddLogin(password);
+  store().AddLogin(FromPasswordForm(password));
   RunUntilIdle();
 
   ASSERT_THAT(provider().GetInsecureCredentialEntries(),
@@ -880,26 +847,22 @@ TEST_F(InsecureCredentialsManagerTest, FilterThenMuteMultipleInsecurityTypes) {
   expected.password_issues[InsecureType::kPhished].is_muted = IsMuted(true);
   EXPECT_THAT(provider().GetInsecureCredentialEntries(),
               ElementsAre(CredentialUIEntry(expected)));
-  EXPECT_TRUE(store()
-                  .stored_passwords()
+  EXPECT_TRUE(GetAllLoginsSync(&store())
                   .at(kExampleCom)
                   .back()
                   .password_issues.at(InsecureType::kLeaked)
                   .is_muted.value());
-  EXPECT_TRUE(store()
-                  .stored_passwords()
+  EXPECT_TRUE(GetAllLoginsSync(&store())
                   .at(kExampleCom)
                   .back()
                   .password_issues.at(InsecureType::kPhished)
                   .is_muted.value());
-  EXPECT_FALSE(store()
-                   .stored_passwords()
+  EXPECT_FALSE(GetAllLoginsSync(&store())
                    .at(kExampleCom)
                    .back()
                    .password_issues.at(InsecureType::kReused)
                    .is_muted.value());
-  EXPECT_FALSE(store()
-                   .stored_passwords()
+  EXPECT_FALSE(GetAllLoginsSync(&store())
                    .at(kExampleCom)
                    .back()
                    .password_issues.at(InsecureType::kWeak)
@@ -915,7 +878,7 @@ TEST_F(InsecureCredentialsManagerTest, MuteWeakPasswordNoOp) {
        InsecurityMetadata(base::Time(), IsMuted(false),
                           TriggerBackendNotification(false))});
 
-  store().AddLogin(password);
+  store().AddLogin(FromPasswordForm(password));
   RunUntilIdle();
 
   ASSERT_THAT(provider().GetInsecureCredentialEntries(), SizeIs(1));
@@ -925,8 +888,7 @@ TEST_F(InsecureCredentialsManagerTest, MuteWeakPasswordNoOp) {
   RunUntilIdle();
 
   EXPECT_THAT(provider().GetInsecureCredentialEntries(), SizeIs(1));
-  EXPECT_FALSE(store()
-                   .stored_passwords()
+  EXPECT_FALSE(GetAllLoginsSync(&store())
                    .at(kExampleCom)
                    .back()
                    .password_issues.at(InsecureType::kWeak)
@@ -942,7 +904,7 @@ TEST_F(InsecureCredentialsManagerTest, UnMuteWeakPasswordNoOp) {
        InsecurityMetadata(base::Time(), IsMuted(true),
                           TriggerBackendNotification(false))});
 
-  store().AddLogin(password);
+  store().AddLogin(FromPasswordForm(password));
   RunUntilIdle();
 
   ASSERT_THAT(provider().GetInsecureCredentialEntries(), SizeIs(1));
@@ -953,8 +915,7 @@ TEST_F(InsecureCredentialsManagerTest, UnMuteWeakPasswordNoOp) {
 
   EXPECT_THAT(provider().GetInsecureCredentialEntries(), SizeIs(1));
 
-  EXPECT_TRUE(store()
-                  .stored_passwords()
+  EXPECT_TRUE(GetAllLoginsSync(&store())
                   .at(kExampleCom)
                   .back()
                   .password_issues.at(InsecureType::kWeak)
@@ -970,7 +931,7 @@ TEST_F(InsecureCredentialsManagerTest, MuteReusedPasswordNoOp) {
        InsecurityMetadata(base::Time(), IsMuted(false),
                           TriggerBackendNotification(false))});
 
-  store().AddLogin(password);
+  store().AddLogin(FromPasswordForm(password));
   RunUntilIdle();
 
   ASSERT_THAT(provider().GetInsecureCredentialEntries(), SizeIs(1));
@@ -980,8 +941,7 @@ TEST_F(InsecureCredentialsManagerTest, MuteReusedPasswordNoOp) {
   RunUntilIdle();
 
   EXPECT_THAT(provider().GetInsecureCredentialEntries(), SizeIs(1));
-  EXPECT_FALSE(store()
-                   .stored_passwords()
+  EXPECT_FALSE(GetAllLoginsSync(&store())
                    .at(kExampleCom)
                    .back()
                    .password_issues.at(InsecureType::kReused)
@@ -997,7 +957,7 @@ TEST_F(InsecureCredentialsManagerTest, UnMuteReusedPasswordNoOp) {
        InsecurityMetadata(base::Time(), IsMuted(true),
                           TriggerBackendNotification(false))});
 
-  store().AddLogin(password);
+  store().AddLogin(FromPasswordForm(password));
   RunUntilIdle();
 
   ASSERT_THAT(provider().GetInsecureCredentialEntries(), SizeIs(1));
@@ -1007,8 +967,7 @@ TEST_F(InsecureCredentialsManagerTest, UnMuteReusedPasswordNoOp) {
   RunUntilIdle();
 
   EXPECT_THAT(provider().GetInsecureCredentialEntries(), SizeIs(1));
-  EXPECT_TRUE(store()
-                  .stored_passwords()
+  EXPECT_TRUE(GetAllLoginsSync(&store())
                   .at(kExampleCom)
                   .back()
                   .password_issues.at(InsecureType::kReused)
@@ -1021,14 +980,14 @@ TEST_F(InsecureCredentialsManagerTest, UpdateCompromisedPassword) {
       MakeSavedPassword(kExampleCom, kUsername1, kPassword1);
   password_form.password_issues.insert(
       {InsecureType::kLeaked, InsecurityMetadata()});
-  store().AddLogin(password_form);
+  store().AddLogin(FromPasswordForm(password_form));
   RunUntilIdle();
 
   EXPECT_THAT(provider().GetInsecureCredentialEntries(), SizeIs(1u));
 
   CredentialUIEntry original_credential(password_form),
       updated_credential = original_credential;
-  updated_credential.password = kPassword216;
+  updated_credential.password = PasswordString(kPassword216);
   presenter().EditSavedCredentials(original_credential, updated_credential);
   RunUntilIdle();
 
@@ -1041,7 +1000,7 @@ TEST_F(InsecureCredentialsManagerTest, UpdatedWeakPasswordBecomesStrong) {
   PasswordForm password_form =
       MakeSavedPassword(kExampleCom, kUsername1, kWeakPassword1);
 
-  store().AddLogin(password_form);
+  store().AddLogin(FromPasswordForm(password_form));
   RunUntilIdle();
 
   provider().StartWeakCheck();
@@ -1051,7 +1010,7 @@ TEST_F(InsecureCredentialsManagerTest, UpdatedWeakPasswordBecomesStrong) {
 
   CredentialUIEntry original_credential(password_form),
       updated_credential = original_credential;
-  updated_credential.password = kPassword216;
+  updated_credential.password = PasswordString(kPassword216);
   presenter().EditSavedCredentials(original_credential, updated_credential);
   RunUntilIdle();
 
@@ -1064,7 +1023,7 @@ TEST_F(InsecureCredentialsManagerTest, UpdatedWeakPasswordRemainsWeak) {
   PasswordForm password_form =
       MakeSavedPassword(kExampleCom, kUsername1, kWeakPassword1);
 
-  store().AddLogin(password_form);
+  store().AddLogin(FromPasswordForm(password_form));
   RunUntilIdle();
 
   provider().StartWeakCheck();
@@ -1074,7 +1033,7 @@ TEST_F(InsecureCredentialsManagerTest, UpdatedWeakPasswordRemainsWeak) {
 
   CredentialUIEntry original_credential(password_form),
       updated_credential = original_credential;
-  updated_credential.password = kWeakPassword216;
+  updated_credential.password = PasswordString(kWeakPassword216);
   presenter().EditSavedCredentials(original_credential, updated_credential);
   RunUntilIdle();
 
@@ -1082,18 +1041,18 @@ TEST_F(InsecureCredentialsManagerTest, UpdatedWeakPasswordRemainsWeak) {
               ElementsAre(updated_credential));
 }
 
-// Verifues that GetInsecureCredentialEntries() returns sorted weak credentials
-// by using CreateSortKey.
+// Verifies that GetInsecureCredentialEntries() returns sorted weak credentials
+// by using CredentialSortKey.
 TEST_F(InsecureCredentialsManagerTest, GetWeakCredentialsReturnsSortedData) {
   const std::vector<PasswordForm> password_forms = {
       MakeSavedPassword("http://example-a.com", u"user_a1", u"pwd"),
       MakeSavedPassword("http://example-a.com", u"user_a2", u"pwd"),
       MakeSavedPassword("http://example-b.com", u"user_a", u"pwd"),
       MakeSavedPassword("http://example-c.com", u"user_a", u"pwd")};
-  store().AddLogin(password_forms[0]);
-  store().AddLogin(password_forms[1]);
-  store().AddLogin(password_forms[2]);
-  store().AddLogin(password_forms[3]);
+  store().AddLogin(FromPasswordForm(password_forms[0]));
+  store().AddLogin(FromPasswordForm(password_forms[1]));
+  store().AddLogin(FromPasswordForm(password_forms[2]));
+  store().AddLogin(FromPasswordForm(password_forms[3]));
   RunUntilIdle();
 
   provider().StartWeakCheck();
@@ -1106,14 +1065,14 @@ TEST_F(InsecureCredentialsManagerTest, GetWeakCredentialsReturnsSortedData) {
                           CredentialUIEntry(password_forms[3])));
 }
 
-// Verifues that GetInsecureCredentialEntries() returns sorted weak credentials
-// by using CreateSortKey.
+// Verifies that GetInsecureCredentialEntries() returns sorted weak credentials
+// by using CredentialSortKey.
 TEST_F(InsecureCredentialsManagerTest, GetInsecureCredentialEntries) {
   const std::vector<PasswordForm> password_forms = {
       MakeSavedPassword("http://example-a.com", u"user_a1", u"pwd"),
       MakeSavedPassword("http://example-a.com", u"user_a2", u"pwd")};
-  store().AddLogin(password_forms[0]);
-  store().AddLogin(password_forms[1]);
+  store().AddLogin(FromPasswordForm(password_forms[0]));
+  store().AddLogin(FromPasswordForm(password_forms[1]));
   RunUntilIdle();
 
   provider().StartWeakCheck();
@@ -1130,20 +1089,18 @@ TEST_F(InsecureCredentialsManagerTest, GetInsecureCredentialsReused) {
   PasswordForm form2 =
       MakeSavedPassword("https://example2.com/", kUsername2, kWeakPassword1);
 
-  store().AddLogin(form1);
-  store().AddLogin(form2);
+  store().AddLogin(FromPasswordForm(form1));
+  store().AddLogin(FromPasswordForm(form2));
   RunUntilIdle();
 
   base::HistogramTester histogram_tester;
   provider().StartReuseCheck();
-  AdvanceClock(base::Milliseconds(kDelay));
   RunUntilIdle();
 
   EXPECT_THAT(provider().GetInsecureCredentialEntries(),
               ElementsAre(CredentialUIEntry(form1), CredentialUIEntry(form2)));
 
-  histogram_tester.ExpectUniqueSample("PasswordManager.ReuseCheck.Time", kDelay,
-                                      1);
+  histogram_tester.ExpectTotalCount("PasswordManager.ReuseCheck.Time", 1);
 }
 
 TEST_F(InsecureCredentialsManagerTest, UpdatingReusedPasswordFixesTheIssue) {
@@ -1151,8 +1108,8 @@ TEST_F(InsecureCredentialsManagerTest, UpdatingReusedPasswordFixesTheIssue) {
   PasswordForm form2 =
       MakeSavedPassword("https://example2.com/", kUsername2, kPassword1);
 
-  store().AddLogin(form1);
-  store().AddLogin(form2);
+  store().AddLogin(FromPasswordForm(form1));
+  store().AddLogin(FromPasswordForm(form2));
   RunUntilIdle();
   provider().StartReuseCheck();
   RunUntilIdle();
@@ -1161,7 +1118,7 @@ TEST_F(InsecureCredentialsManagerTest, UpdatingReusedPasswordFixesTheIssue) {
               ElementsAre(CredentialUIEntry(form1), CredentialUIEntry(form2)));
 
   CredentialUIEntry updated_credential(form1);
-  updated_credential.password = kPassword216;
+  updated_credential.password = PasswordString(kPassword216);
   presenter().EditSavedCredentials(CredentialUIEntry(form1),
                                    updated_credential);
   RunUntilIdle();
@@ -1173,8 +1130,8 @@ TEST_F(InsecureCredentialsManagerTest, IrrelevantUpdatesDontCauseReuseCheck) {
   PasswordForm form1 = MakeSavedPassword(kExampleCom, kUsername1, kPassword1);
   PasswordForm form2 = MakeSavedPassword(kExampleCom, kUsername2, kPassword216);
 
-  store().AddLogin(form1);
-  store().AddLogin(form2);
+  store().AddLogin(FromPasswordForm(form1));
+  store().AddLogin(FromPasswordForm(form2));
   RunUntilIdle();
 
   base::HistogramTester histogram_tester;
@@ -1194,7 +1151,8 @@ TEST_F(InsecureCredentialsManagerTest, IrrelevantUpdatesDontCauseReuseCheck) {
   histogram_tester.ExpectTotalCount("PasswordManager.ReuseCheck.Time", 1);
 
   // Adding a new password on the other hand will cause a recheck.
-  store().AddLogin(MakeSavedPassword(kExampleCom, kUsername2, kPassword1));
+  store().AddLogin(
+      FromPasswordForm(MakeSavedPassword(kExampleCom, kUsername2, kPassword1)));
   RunUntilIdle();
 
   histogram_tester.ExpectTotalCount("PasswordManager.ReuseCheck.Time", 2);
@@ -1223,8 +1181,8 @@ TEST_F(InsecureCredentialsManagerTest, ReuseCheckUsesAffiliationInfo) {
   EXPECT_CALL(mock_affiliation_service, GetGroupingInfo)
       .WillRepeatedly(base::test::RunOnceCallbackRepeatedly<1>(grouped_facets));
 
-  store().AddLogin(form1);
-  store().AddLogin(form2);
+  store().AddLogin(FromPasswordForm(form1));
+  store().AddLogin(FromPasswordForm(form2));
   RunUntilIdle();
   provider.StartReuseCheck();
   RunUntilIdle();
@@ -1244,8 +1202,8 @@ TEST_F(InsecureCredentialsManagerTest,
   password2.password_issues.insert(
       {InsecureType::kLeaked, InsecurityMetadata()});
 
-  store().AddLogin(password1);
-  store().AddLogin(password2);
+  store().AddLogin(FromPasswordForm(password1));
+  store().AddLogin(FromPasswordForm(password2));
 
   RunUntilIdle();
 
@@ -1257,8 +1215,8 @@ namespace {
 class InsecureCredentialsManagerWithTwoStoresTest : public ::testing::Test {
  protected:
   InsecureCredentialsManagerWithTwoStoresTest() {
-    profile_store_->Init(/*affiliated_match_helper=*/nullptr);
-    account_store_->Init(/*affiliated_match_helper=*/nullptr);
+    profile_store_->Init();
+    account_store_->Init();
     presenter_.Init();
     RunUntilIdle();
   }
@@ -1291,19 +1249,19 @@ class InsecureCredentialsManagerWithTwoStoresTest : public ::testing::Test {
 // Test verifies that saving LeakCheckCredential via provider adds expected
 // compromised credential to the correct store.
 TEST_F(InsecureCredentialsManagerWithTwoStoresTest, SaveCompromisedPassword) {
-  ASSERT_TRUE(profile_store().stored_passwords().empty());
-  ASSERT_TRUE(account_store().stored_passwords().empty());
+  ASSERT_TRUE(GetAllLoginsSync(&profile_store()).empty());
+  ASSERT_TRUE(GetAllLoginsSync(&account_store()).empty());
   // Add `kUsername1`,`kPassword1` to both stores.
   // And add `kUsername1`,`kPassword2` to the account store only.
   profile_store().AddLogin(
-      MakeSavedPassword(kExampleCom, kUsername1, kPassword1));
+      FromPasswordForm(MakeSavedPassword(kExampleCom, kUsername1, kPassword1)));
 
-  account_store().AddLogin(
+  account_store().AddLogin(FromPasswordForm(
       MakeSavedPassword(kExampleOrg, kUsername1, kPassword1, u"",
-                        PasswordForm::Store::kAccountStore));
-  account_store().AddLogin(
+                        PasswordForm::Store::kAccountStore)));
+  account_store().AddLogin(FromPasswordForm(
       MakeSavedPassword(kExampleCom, kUsername1, kPassword216, u"",
-                        PasswordForm::Store::kAccountStore));
+                        PasswordForm::Store::kAccountStore)));
 
   RunUntilIdle();
 
@@ -1314,18 +1272,15 @@ TEST_F(InsecureCredentialsManagerWithTwoStoresTest, SaveCompromisedPassword) {
   RunUntilIdle();
 
   EXPECT_EQ(2U, provider().GetInsecureCredentialEntries().size());
-  EXPECT_EQ(1U, profile_store()
-                    .stored_passwords()
+  EXPECT_EQ(1U, GetAllLoginsSync(&profile_store())
                     .at(kExampleCom)
                     .back()
                     .password_issues.size());
-  EXPECT_EQ(1U, account_store()
-                    .stored_passwords()
+  EXPECT_EQ(1U, GetAllLoginsSync(&account_store())
                     .at(kExampleOrg)
                     .back()
                     .password_issues.size());
-  EXPECT_EQ(0U, account_store()
-                    .stored_passwords()
+  EXPECT_EQ(0U, GetAllLoginsSync(&account_store())
                     .at(kExampleCom)
                     .back()
                     .password_issues.size());
@@ -1338,18 +1293,15 @@ TEST_F(InsecureCredentialsManagerWithTwoStoresTest, SaveCompromisedPassword) {
   RunUntilIdle();
 
   EXPECT_EQ(3U, provider().GetInsecureCredentialEntries().size());
-  EXPECT_EQ(1U, profile_store()
-                    .stored_passwords()
+  EXPECT_EQ(1U, GetAllLoginsSync(&profile_store())
                     .at(kExampleCom)
                     .back()
                     .password_issues.size());
-  EXPECT_EQ(1U, account_store()
-                    .stored_passwords()
+  EXPECT_EQ(1U, GetAllLoginsSync(&account_store())
                     .at(kExampleCom)
                     .back()
                     .password_issues.size());
-  EXPECT_EQ(1U, account_store()
-                    .stored_passwords()
+  EXPECT_EQ(1U, GetAllLoginsSync(&account_store())
                     .at(kExampleOrg)
                     .back()
                     .password_issues.size());
@@ -1357,10 +1309,10 @@ TEST_F(InsecureCredentialsManagerWithTwoStoresTest, SaveCompromisedPassword) {
 
 TEST_F(InsecureCredentialsManagerWithTwoStoresTest,
        GetInsecureCredentialsWeak) {
-  profile_store().AddLogin(
-      MakeSavedPassword(kExampleCom, kUsername1, kWeakPassword1));
-  account_store().AddLogin(
-      MakeSavedPassword(kExampleCom, kUsername1, kWeakPassword1));
+  profile_store().AddLogin(FromPasswordForm(
+      MakeSavedPassword(kExampleCom, kUsername1, kWeakPassword1)));
+  account_store().AddLogin(FromPasswordForm(
+      MakeSavedPassword(kExampleCom, kUsername1, kWeakPassword1)));
   RunUntilIdle();
   provider().StartWeakCheck();
   RunUntilIdle();

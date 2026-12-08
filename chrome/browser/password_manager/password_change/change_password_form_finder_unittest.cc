@@ -8,21 +8,22 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
 #include "base/test/test_future.h"
+#include "base/types/expected.h"
 #include "base/types/pass_key.h"
 #include "chrome/browser/optimization_guide/mock_optimization_guide_keyed_service.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
-#include "chrome/browser/password_manager/account_password_store_factory.h"
+#include "chrome/browser/password_manager/factories/account_password_store_factory.h"
+#include "chrome/browser/password_manager/password_change/annotated_page_content_capturer.h"
 #include "chrome/browser/password_manager/password_change/button_click_helper.h"
+#include "chrome/browser/password_manager/password_change/fake_annotated_page_content_capturer.h"
 #include "chrome/browser/password_manager/password_change/model_quality_logs_uploader.h"
-#include "chrome/browser/password_manager/profile_password_store_factory.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
-#include "components/autofill/core/common/autofill_test_utils.h"
+#include "components/autofill/core/common/autofill_test_util.h"
 #include "components/autofill/core/common/form_data_test_api.h"
+#include "components/optimization_guide/content/browser/page_content_proto_provider.h"
 #include "components/optimization_guide/core/model_execution/test/mock_remote_model_executor.h"
 #include "components/optimization_guide/core/optimization_guide_proto_util.h"
-#include "components/os_crypt/sync/os_crypt_mocker.h"
 #include "components/password_manager/core/browser/fake_form_fetcher.h"
-#include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/mock_password_form_cache.h"
 #include "components/password_manager/core/browser/mock_password_manager.h"
 #include "components/password_manager/core/browser/password_form_manager.h"
@@ -50,6 +51,13 @@ using testing::WithArg;
 
 using QualityStatus = optimization_guide::proto::
     PasswordChangeQuality_StepQuality_SubmissionStatus;
+
+template <typename... Args>
+autofill::FormFieldData CreateTestFormField(Args&&... args) {
+  auto field = autofill::test::CreateTestFormField(std::forward<Args>(args)...);
+  field.set_is_enabled(true);
+  return field;
+}
 
 class MockChromePasswordManagerClient
     : public password_manager::StubPasswordManagerClient {
@@ -91,9 +99,7 @@ void PostResponse(
   auto result = optimization_guide::OptimizationGuideModelExecutionResult(
       optimization_guide::AnyWrapProto(response),
       /*execution_info=*/nullptr);
-  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(std::move(callback), std::move(result),
-                                /*log_entry=*/nullptr));
+  std::move(callback).Run(std::move(result), /*log_entry=*/nullptr);
 }
 
 void CheckOpenFormStatus(const optimization_guide::proto::LogAiDataRequest& log,
@@ -159,7 +165,6 @@ class ChangePasswordFormFinderTest : public ChromeRenderViewHostTestHarness {
 
   void SetUp() override {
     ChromeRenderViewHostTestHarness::SetUp();
-    OSCryptMocker::SetUp();
 
     OptimizationGuideKeyedServiceFactory::GetInstance()
         ->SetTestingFactoryAndUse(
@@ -172,6 +177,19 @@ class ChangePasswordFormFinderTest : public ChromeRenderViewHostTestHarness {
         .WillByDefault(Return(&mock_cache_));
     ON_CALL(driver_, CheckViewAreaVisible)
         .WillByDefault(base::test::RunOnceCallback<1>(true));
+
+    AnnotatedPageContentCapturer::SetFactoryForTesting(base::BindRepeating(
+        [](content::WebContents* web_contents,
+           blink::mojom::AIPageContentOptionsPtr options,
+           optimization_guide::OnAIPageContentDone callback)
+            -> std::unique_ptr<AnnotatedPageContentCapturer> {
+          return std::make_unique<FakeAnnotatedPageContentCapturer>(
+              std::move(callback));
+        }));
+  }
+
+  void TearDown() override {
+    ChromeRenderViewHostTestHarness::TearDown();
   }
 
   password_manager::PasswordFormManager* CreateFormManager(
@@ -199,9 +217,6 @@ class ChangePasswordFormFinderTest : public ChromeRenderViewHostTestHarness {
 
   password_manager::FakeFormFetcher& form_fetcher() { return form_fetcher_; }
 
-  base::PassKey<class ChangePasswordFormFinderTest> pass_key() {
-    return base::PassKey<class ChangePasswordFormFinderTest>();
-  }
 
   MockOptimizationGuideKeyedService* optimization_service() {
     return static_cast<MockOptimizationGuideKeyedService*>(
@@ -227,16 +242,11 @@ TEST_F(ChangePasswordFormFinderTest, PasswordChangeFormFound) {
   ModelQualityLogsUploader logs_uploader(web_contents(), GURL());
   base::MockOnceCallback<void(password_manager::PasswordFormManager*)>
       completion_callback;
-  base::MockCallback<
-      base::OnceCallback<void(optimization_guide::OnAIPageContentDone)>>
-      capture_annotated_page_content;
-  ChangePasswordFormFinder form_finder(
-      pass_key(), web_contents(), client(), &logs_uploader,
-      completion_callback.Get(), base::DoNothing(),
-      capture_annotated_page_content.Get());
+  ChangePasswordFormFinder form_finder(web_contents(), client(), &logs_uploader,
+                                       completion_callback.Get(),
+                                       base::DoNothing());
 
   ASSERT_TRUE(form_finder.form_waiter());
-  EXPECT_CALL(capture_annotated_page_content, Run).Times(0);
   EXPECT_CALL(completion_callback, Run(form_manager));
   static_cast<password_manager::PasswordFormManagerObserver*>(
       form_finder.form_waiter())
@@ -254,13 +264,9 @@ TEST_F(ChangePasswordFormFinderTest, ChangePasswordFormNotDetected) {
       completion_callback;
   base::MockOnceCallback<void(ChangePasswordFormFinder::ErrorCase)>
       error_callback;
-  base::MockCallback<
-      base::OnceCallback<void(optimization_guide::OnAIPageContentDone)>>
-      capture_annotated_page_content;
-  ChangePasswordFormFinder form_finder(
-      pass_key(), web_contents(), client(), &logs_uploader,
-      completion_callback.Get(), error_callback.Get(),
-      capture_annotated_page_content.Get());
+  ChangePasswordFormFinder form_finder(web_contents(), client(), &logs_uploader,
+                                       completion_callback.Get(),
+                                       error_callback.Get());
 
   EXPECT_CALL(completion_callback, Run).Times(0);
   EXPECT_CALL(error_callback,
@@ -273,6 +279,10 @@ TEST_F(ChangePasswordFormFinderTest, ChangePasswordFormNotDetected) {
       "PasswordManager.ChangePasswordFormDetected", false, 1);
   histogram_tester.ExpectTotalCount(
       "PasswordManager.ChangePasswordFormDetectionTime", 0);
+  CheckOpenFormStatus(
+      logs_uploader.GetFinalLog(),
+      QualityStatus::
+          PasswordChangeQuality_StepQuality_SubmissionStatus_TIME_OUT);
 }
 
 TEST_F(ChangePasswordFormFinderTest,
@@ -280,23 +290,62 @@ TEST_F(ChangePasswordFormFinderTest,
   auto invisible_form = CreateHiddenFormData();
   auto* form_manager = CreateFormManager(invisible_form);
   EXPECT_CALL(driver(), CheckViewAreaVisible)
-      .WillOnce(base::test::RunOnceCallback<1>(false));
+      .WillRepeatedly(base::test::RunOnceCallback<1>(false));
   ModelQualityLogsUploader logs_uploader(web_contents(), GURL());
   base::MockOnceCallback<void(password_manager::PasswordFormManager*)>
       completion_callback;
-  base::MockCallback<
-      base::OnceCallback<void(optimization_guide::OnAIPageContentDone)>>
-      capture_annotated_page_content;
-  ChangePasswordFormFinder form_finder(
-      pass_key(), web_contents(), client(), &logs_uploader,
-      completion_callback.Get(), base::DoNothing(),
-      capture_annotated_page_content.Get());
+  auto form_finder = std::make_unique<ChangePasswordFormFinder>(
+      web_contents(), client(), &logs_uploader, completion_callback.Get(),
+      base::DoNothing());
 
-  ASSERT_TRUE(form_finder.form_waiter());
+  ASSERT_TRUE(form_finder->form_waiter());
   EXPECT_CALL(completion_callback, Run(form_manager)).Times(0);
   static_cast<password_manager::PasswordFormManagerObserver*>(
-      form_finder.form_waiter())
+      form_finder->form_waiter())
       ->OnPasswordFormParsed(form_manager);
+
+  form_finder.reset();
+  const auto& quality =
+      logs_uploader.GetFinalLog().password_change_submission().quality();
+  ASSERT_EQ(quality.discarded_forms_data_size(), 1);
+  EXPECT_EQ(quality.discarded_forms_data(0).discard_reason(),
+            optimization_guide::proto::
+                PasswordChangeQuality_FormData_DiscardReason_FORM_NOT_VISIBLE);
+}
+
+TEST_F(ChangePasswordFormFinderTest,
+       InitialFormWaiter_DiscardedFormLoggedOnFormFound) {
+  auto invisible_form = CreateHiddenFormData();
+  auto* invisible_form_manager = CreateFormManager(invisible_form);
+  auto visible_form = CreateFormData();
+  auto* visible_form_manager = CreateFormManager(visible_form);
+
+  ModelQualityLogsUploader logs_uploader(web_contents(), GURL());
+  base::MockOnceCallback<void(password_manager::PasswordFormManager*)>
+      completion_callback;
+  ChangePasswordFormFinder form_finder(web_contents(), client(), &logs_uploader,
+                                       completion_callback.Get(),
+                                       base::DoNothing());
+
+  ASSERT_TRUE(form_finder.form_waiter());
+  EXPECT_CALL(driver(), CheckViewAreaVisible)
+      .WillOnce(base::test::RunOnceCallback<1>(false))
+      .WillOnce(base::test::RunOnceCallback<1>(true));
+  static_cast<password_manager::PasswordFormManagerObserver*>(
+      form_finder.form_waiter())
+      ->OnPasswordFormParsed(invisible_form_manager);
+
+  EXPECT_CALL(completion_callback, Run(visible_form_manager));
+  static_cast<password_manager::PasswordFormManagerObserver*>(
+      form_finder.form_waiter())
+      ->OnPasswordFormParsed(visible_form_manager);
+
+  const auto& quality =
+      logs_uploader.GetFinalLog().password_change_submission().quality();
+  ASSERT_EQ(quality.discarded_forms_data_size(), 1);
+  EXPECT_EQ(quality.discarded_forms_data(0).discard_reason(),
+            optimization_guide::proto::
+                PasswordChangeQuality_FormData_DiscardReason_FORM_NOT_VISIBLE);
 }
 
 TEST_F(ChangePasswordFormFinderTest, ExecuteModelModelFailedWhenFormNotFound) {
@@ -304,14 +353,10 @@ TEST_F(ChangePasswordFormFinderTest, ExecuteModelModelFailedWhenFormNotFound) {
       completion_callback;
   base::MockOnceCallback<void(ChangePasswordFormFinder::ErrorCase)>
       error_callback;
-  base::MockCallback<
-      base::OnceCallback<void(optimization_guide::OnAIPageContentDone)>>
-      capture_annotated_page_content;
   ModelQualityLogsUploader logs_uploader(web_contents(), GURL());
   auto form_finder = std::make_unique<ChangePasswordFormFinder>(
-      pass_key(), web_contents(), client(), &logs_uploader,
-      completion_callback.Get(), error_callback.Get(),
-      capture_annotated_page_content.Get());
+      web_contents(), client(), &logs_uploader, completion_callback.Get(),
+      error_callback.Get());
 
   ASSERT_TRUE(form_finder->form_waiter());
   static_cast<content::WebContentsObserver*>(form_finder->form_waiter())
@@ -319,12 +364,11 @@ TEST_F(ChangePasswordFormFinderTest, ExecuteModelModelFailedWhenFormNotFound) {
 
   EXPECT_CALL(*optimization_service(), ExecuteModel)
       .WillOnce(WithArg<3>(&PostResponse<true>));
-
-  EXPECT_CALL(capture_annotated_page_content, Run)
-      .WillOnce(base::test::RunOnceCallback<0>(
-          optimization_guide::AIPageContentResult()));
   task_environment()->FastForwardBy(
       ChangePasswordFormWaiter::kChangePasswordFormWaitingTimeout);
+  ASSERT_TRUE(form_finder->capturer());
+  static_cast<FakeAnnotatedPageContentCapturer*>(form_finder->capturer())
+      ->SimulateResponse(optimization_guide::AIPageContentResult());
 
   // Since ExecuteModel() call was successful, `form_finder` is now attempting
   // to click an underlying button.
@@ -350,14 +394,10 @@ TEST_F(ChangePasswordFormFinderTest, ExecuteModelModelFailedWhenFormNotFound) {
 TEST_F(ChangePasswordFormFinderTest, ExecuteModelOpenFormRequestHasArgs) {
   base::MockOnceCallback<void(password_manager::PasswordFormManager*)>
       completion_callback;
-  base::MockCallback<
-      base::OnceCallback<void(optimization_guide::OnAIPageContentDone)>>
-      capture_annotated_page_content;
   ModelQualityLogsUploader logs_uploader(web_contents(), GURL());
   auto form_finder = std::make_unique<ChangePasswordFormFinder>(
-      pass_key(), web_contents(), client(), &logs_uploader,
-      completion_callback.Get(), base::DoNothing(),
-      capture_annotated_page_content.Get());
+      web_contents(), client(), &logs_uploader, completion_callback.Get(),
+      base::DoNothing());
 
   GURL test_url("https://example.com/change-password");
   std::u16string test_title = u"Change Your Password";
@@ -388,12 +428,11 @@ TEST_F(ChangePasswordFormFinderTest, ExecuteModelOpenFormRequestHasArgs) {
 
             PostResponse<true>(std::move(callback));
           });
-
-  EXPECT_CALL(capture_annotated_page_content, Run)
-      .WillOnce(base::test::RunOnceCallback<0>(
-          optimization_guide::AIPageContentResult()));
   task_environment()->FastForwardBy(
       ChangePasswordFormWaiter::kChangePasswordFormWaitingTimeout);
+  ASSERT_TRUE(form_finder->capturer());
+  static_cast<FakeAnnotatedPageContentCapturer*>(form_finder->capturer())
+      ->SimulateResponse(optimization_guide::AIPageContentResult());
 
   CheckOpenFormStatus(
       logs_uploader.GetFinalLog(),
@@ -406,14 +445,10 @@ TEST_F(ChangePasswordFormFinderTest, ButtonClickRequestedButFailed) {
       completion_callback;
   base::MockOnceCallback<void(ChangePasswordFormFinder::ErrorCase)>
       error_callback;
-  base::MockCallback<
-      base::OnceCallback<void(optimization_guide::OnAIPageContentDone)>>
-      capture_annotated_page_content;
   ModelQualityLogsUploader logs_uploader(web_contents(), GURL());
   auto form_finder = std::make_unique<ChangePasswordFormFinder>(
-      pass_key(), web_contents(), client(), &logs_uploader,
-      completion_callback.Get(), error_callback.Get(),
-      capture_annotated_page_content.Get());
+      web_contents(), client(), &logs_uploader, completion_callback.Get(),
+      error_callback.Get());
 
   ASSERT_TRUE(form_finder->form_waiter());
   static_cast<content::WebContentsObserver*>(form_finder->form_waiter())
@@ -422,11 +457,11 @@ TEST_F(ChangePasswordFormFinderTest, ButtonClickRequestedButFailed) {
 
   EXPECT_CALL(*optimization_service(), ExecuteModel)
       .WillOnce(WithArg<3>(&PostResponse<true>));
-  EXPECT_CALL(capture_annotated_page_content, Run)
-      .WillOnce(base::test::RunOnceCallback<0>(
-          optimization_guide::AIPageContentResult()));
   task_environment()->FastForwardBy(
       ChangePasswordFormWaiter::kChangePasswordFormWaitingTimeout);
+  ASSERT_TRUE(form_finder->capturer());
+  static_cast<FakeAnnotatedPageContentCapturer*>(form_finder->capturer())
+      ->SimulateResponse(optimization_guide::AIPageContentResult());
 
   // Since ExecuteModel() call was successful, `form_finder` is now attempting
   // to click an underlying button.
@@ -448,25 +483,23 @@ TEST_F(ChangePasswordFormFinderTest, FailsCapturingAnnotatedPageContent) {
   base::MockOnceCallback<void(ChangePasswordFormFinder::ErrorCase)>
       error_callback;
   ModelQualityLogsUploader logs_uploader(web_contents(), GURL());
-  base::MockCallback<
-      base::OnceCallback<void(optimization_guide::OnAIPageContentDone)>>
-      capture_annotated_page_content;
-  EXPECT_CALL(capture_annotated_page_content, Run)
-      .WillOnce(base::test::RunOnceCallback<0>(base::unexpected("Failure")));
-
   auto form_finder = std::make_unique<ChangePasswordFormFinder>(
-      pass_key(), web_contents(), client(), &logs_uploader, base::DoNothing(),
-      error_callback.Get(), capture_annotated_page_content.Get());
+      web_contents(), client(), &logs_uploader, base::DoNothing(),
+      error_callback.Get());
+
   ASSERT_TRUE(form_finder->form_waiter());
   static_cast<content::WebContentsObserver*>(form_finder->form_waiter())
       ->DidStopLoading();
-
-  EXPECT_CALL(
-      error_callback,
-      Run(ChangePasswordFormFinder::ErrorCase::kFailedToCapturePageContent));
   EXPECT_CALL(*optimization_service(), ExecuteModel).Times(0);
   task_environment()->FastForwardBy(
       ChangePasswordFormWaiter::kChangePasswordFormWaitingTimeout);
+  ASSERT_TRUE(form_finder->capturer());
+  static_cast<FakeAnnotatedPageContentCapturer*>(form_finder->capturer())
+      ->SimulateResponse(
+          base::unexpected(optimization_guide::AIPageContentError{
+              optimization_guide::AIPageContentExtractionStatus::
+                  kMainFrameNotLive,
+              "Failure"}));
 
   histogram_tester.ExpectUniqueSample(
       "PasswordManager.PasswordChange.FailedCapturingPageContent",
@@ -476,14 +509,10 @@ TEST_F(ChangePasswordFormFinderTest, FailsCapturingAnnotatedPageContent) {
 TEST_F(ChangePasswordFormFinderTest, ButtonClickRequestedAndSucceeded) {
   base::MockOnceCallback<void(password_manager::PasswordFormManager*)>
       completion_callback;
-  base::MockCallback<
-      base::OnceCallback<void(optimization_guide::OnAIPageContentDone)>>
-      capture_annotated_page_content;
   ModelQualityLogsUploader logs_uploader(web_contents(), GURL());
   auto form_finder = std::make_unique<ChangePasswordFormFinder>(
-      pass_key(), web_contents(), client(), &logs_uploader,
-      completion_callback.Get(), base::DoNothing(),
-      capture_annotated_page_content.Get());
+      web_contents(), client(), &logs_uploader, completion_callback.Get(),
+      base::DoNothing());
 
   ASSERT_TRUE(form_finder->form_waiter());
   static_cast<content::WebContentsObserver*>(form_finder->form_waiter())
@@ -492,11 +521,11 @@ TEST_F(ChangePasswordFormFinderTest, ButtonClickRequestedAndSucceeded) {
 
   EXPECT_CALL(*optimization_service(), ExecuteModel)
       .WillOnce(WithArg<3>(&PostResponse<true>));
-  EXPECT_CALL(capture_annotated_page_content, Run)
-      .WillOnce(base::test::RunOnceCallback<0>(
-          optimization_guide::AIPageContentResult()));
   task_environment()->FastForwardBy(
       ChangePasswordFormWaiter::kChangePasswordFormWaitingTimeout);
+  ASSERT_TRUE(form_finder->capturer());
+  static_cast<FakeAnnotatedPageContentCapturer*>(form_finder->capturer())
+      ->SimulateResponse(optimization_guide::AIPageContentResult());
 
   // Since ExecuteModel() call was successful, `form_finder` is now attempting
   // to click an underlying button.
@@ -526,14 +555,10 @@ TEST_F(ChangePasswordFormFinderTest,
        ButtonClickRequestedAndSucceeded_InvisibleFormNotIgnored) {
   base::MockOnceCallback<void(password_manager::PasswordFormManager*)>
       completion_callback;
-  base::MockCallback<
-      base::OnceCallback<void(optimization_guide::OnAIPageContentDone)>>
-      capture_annotated_page_content;
   ModelQualityLogsUploader logs_uploader(web_contents(), GURL());
   auto form_finder = std::make_unique<ChangePasswordFormFinder>(
-      pass_key(), web_contents(), client(), &logs_uploader,
-      completion_callback.Get(), base::DoNothing(),
-      capture_annotated_page_content.Get());
+      web_contents(), client(), &logs_uploader, completion_callback.Get(),
+      base::DoNothing());
 
   ASSERT_TRUE(form_finder->form_waiter());
   static_cast<content::WebContentsObserver*>(form_finder->form_waiter())
@@ -542,11 +567,11 @@ TEST_F(ChangePasswordFormFinderTest,
 
   EXPECT_CALL(*optimization_service(), ExecuteModel)
       .WillOnce(WithArg<3>(&PostResponse<true>));
-  EXPECT_CALL(capture_annotated_page_content, Run)
-      .WillOnce(base::test::RunOnceCallback<0>(
-          optimization_guide::AIPageContentResult()));
   task_environment()->FastForwardBy(
       ChangePasswordFormWaiter::kChangePasswordFormWaitingTimeout);
+  ASSERT_TRUE(form_finder->capturer());
+  static_cast<FakeAnnotatedPageContentCapturer*>(form_finder->capturer())
+      ->SimulateResponse(optimization_guide::AIPageContentResult());
 
   // Since ExecuteModel() call was successful, `form_finder` is now attempting
   // to click an underlying button.
@@ -577,15 +602,10 @@ TEST_F(ChangePasswordFormFinderTest,
        ButtonClickRequested_FormFound_ButtonClickSucceeded) {
   base::test::TestFuture<password_manager::PasswordFormManager*>
       completion_callback;
-  base::MockCallback<
-      base::OnceCallback<void(optimization_guide::OnAIPageContentDone)>>
-      capture_annotated_page_content;
   ModelQualityLogsUploader logs_uploader(web_contents(), GURL());
   auto form_finder = std::make_unique<ChangePasswordFormFinder>(
-      pass_key(), web_contents(), client(), &logs_uploader,
-      completion_callback.GetCallback(), base::DoNothing(),
-      capture_annotated_page_content.Get());
-  auto* form_manager = CreateFormManager();
+      web_contents(), client(), &logs_uploader,
+      completion_callback.GetCallback(), base::DoNothing());
 
   ASSERT_TRUE(form_finder->form_waiter());
   static_cast<content::WebContentsObserver*>(form_finder->form_waiter())
@@ -594,11 +614,11 @@ TEST_F(ChangePasswordFormFinderTest,
 
   EXPECT_CALL(*optimization_service(), ExecuteModel)
       .WillOnce(WithArg<3>(&PostResponse<true>));
-  EXPECT_CALL(capture_annotated_page_content, Run)
-      .WillOnce(base::test::RunOnceCallback<0>(
-          optimization_guide::AIPageContentResult()));
   task_environment()->FastForwardBy(
       ChangePasswordFormWaiter::kChangePasswordFormWaitingTimeout);
+  ASSERT_TRUE(form_finder->capturer());
+  static_cast<FakeAnnotatedPageContentCapturer*>(form_finder->capturer())
+      ->SimulateResponse(optimization_guide::AIPageContentResult());
 
   // Since ExecuteModel() call was successful, `form_finder` is now attempting
   // to click an underlying button.
@@ -612,6 +632,7 @@ TEST_F(ChangePasswordFormFinderTest,
   EXPECT_FALSE(form_finder->click_helper());
 
   ASSERT_TRUE(form_finder->form_waiter());
+  auto* form_manager = CreateFormManager();
   static_cast<password_manager::PasswordFormManagerObserver*>(
       form_finder->form_waiter())
       ->OnPasswordFormParsed(form_manager);
@@ -632,8 +653,8 @@ TEST_F(ChangePasswordFormFinderTest, DurationRecordedOnDestruction) {
       capture_annotated_page_content;
   ModelQualityLogsUploader logs_uploader(web_contents(), GURL());
   auto form_finder = std::make_unique<ChangePasswordFormFinder>(
-      pass_key(), web_contents(), client(), &logs_uploader, base::DoNothing(),
-      base::DoNothing(), capture_annotated_page_content.Get());
+      web_contents(), client(), &logs_uploader, base::DoNothing(),
+      base::DoNothing());
 
   task_environment()->FastForwardBy(base::Milliseconds(1232));
 
@@ -648,13 +669,10 @@ TEST_F(ChangePasswordFormFinderTest, DurationRecordedOnDestruction) {
 TEST_F(ChangePasswordFormFinderTest, FailsWhenPageTypeIsNotSettingsPage) {
   base::test::TestFuture<ChangePasswordFormFinder::ErrorCase>
       completion_callback;
-  base::MockCallback<
-      base::OnceCallback<void(optimization_guide::OnAIPageContentDone)>>
-      capture_annotated_page_content;
   ModelQualityLogsUploader logs_uploader(web_contents(), GURL());
   auto form_finder = std::make_unique<ChangePasswordFormFinder>(
-      pass_key(), web_contents(), client(), &logs_uploader, base::DoNothing(),
-      completion_callback.GetCallback(), capture_annotated_page_content.Get());
+      web_contents(), client(), &logs_uploader, base::DoNothing(),
+      completion_callback.GetCallback());
 
   ASSERT_TRUE(form_finder->form_waiter());
   static_cast<content::WebContentsObserver*>(form_finder->form_waiter())
@@ -676,9 +694,11 @@ TEST_F(ChangePasswordFormFinderTest, FailsWhenPageTypeIsNotSettingsPage) {
             FROM_HERE, base::BindOnce(std::move(callback), std::move(result),
                                       /*log_entry=*/nullptr));
       }));
-  EXPECT_CALL(capture_annotated_page_content, Run)
-      .WillOnce(base::test::RunOnceCallback<0>(
-          optimization_guide::AIPageContentResult()));
+  task_environment()->FastForwardBy(
+      ChangePasswordFormWaiter::kChangePasswordFormWaitingTimeout);
+  ASSERT_TRUE(form_finder->capturer());
+  static_cast<FakeAnnotatedPageContentCapturer*>(form_finder->capturer())
+      ->SimulateResponse(optimization_guide::AIPageContentResult());
   EXPECT_EQ(completion_callback.Get(),
             ChangePasswordFormFinder::ErrorCase::kNoButtonToClick);
 
@@ -689,17 +709,12 @@ TEST_F(ChangePasswordFormFinderTest, FailsWhenPageTypeIsNotSettingsPage) {
 }
 
 TEST_F(ChangePasswordFormFinderTest, InterventionNeededPageCausesFailure) {
-  base::test::ScopedFeatureList feature_list(
-      password_manager::features::kUserInterventionForPasswordChange);
   base::test::TestFuture<ChangePasswordFormFinder::ErrorCase>
       completion_callback;
-  base::MockCallback<
-      base::OnceCallback<void(optimization_guide::OnAIPageContentDone)>>
-      capture_annotated_page_content;
   ModelQualityLogsUploader logs_uploader(web_contents(), GURL());
   auto form_finder = std::make_unique<ChangePasswordFormFinder>(
-      pass_key(), web_contents(), client(), &logs_uploader, base::DoNothing(),
-      completion_callback.GetCallback(), capture_annotated_page_content.Get());
+      web_contents(), client(), &logs_uploader, base::DoNothing(),
+      completion_callback.GetCallback());
 
   ASSERT_TRUE(form_finder->form_waiter());
   static_cast<content::WebContentsObserver*>(form_finder->form_waiter())
@@ -720,16 +735,16 @@ TEST_F(ChangePasswordFormFinderTest, InterventionNeededPageCausesFailure) {
             FROM_HERE, base::BindOnce(std::move(callback), std::move(result),
                                       /*log_entry=*/nullptr));
       }));
-  EXPECT_CALL(capture_annotated_page_content, Run)
-      .WillOnce(base::test::RunOnceCallback<0>(
-          optimization_guide::AIPageContentResult()));
   task_environment()->FastForwardBy(
       ChangePasswordFormWaiter::kChangePasswordFormWaitingTimeout);
+  ASSERT_TRUE(form_finder->capturer());
+  static_cast<FakeAnnotatedPageContentCapturer*>(form_finder->capturer())
+      ->SimulateResponse(optimization_guide::AIPageContentResult());
   EXPECT_EQ(completion_callback.Get(),
             ChangePasswordFormFinder::ErrorCase::kInterruptionDetected);
 
   CheckOpenFormStatus(
       logs_uploader.GetFinalLog(),
       QualityStatus::
-          PasswordChangeQuality_StepQuality_SubmissionStatus_UNEXPECTED_STATE);
+          PasswordChangeQuality_StepQuality_SubmissionStatus_USER_INTERVENTION_NEEDED);
 }

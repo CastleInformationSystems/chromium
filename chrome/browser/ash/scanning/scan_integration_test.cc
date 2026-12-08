@@ -7,14 +7,15 @@
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/path_service.h"
+#include "base/threading/thread_restrictions.h"
 #include "chrome/browser/ash/file_manager/path_util.h"
 #include "chrome/browser/ash/login/test/session_manager_state_waiter.h"
 #include "chrome/browser/ash/scanning/fake_lorgnette_scanner_manager.h"
 #include "chrome/browser/ash/scanning/lorgnette_scanner_manager_factory.h"
 #include "chrome/browser/ash/scanning/scan_service.h"
 #include "chrome/browser/ash/scanning/scan_service_factory.h"
+#include "chrome/browser/ash/scanning/scan_test_util.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/common/chrome_paths.h"
 #include "chrome/test/base/chromeos/crosier/ash_integration_test.h"
 #include "chrome/test/base/chromeos/crosier/chromeos_integration_login_mixin.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
@@ -60,9 +61,11 @@ lorgnette::ScannerCapabilities CreateLorgnetteScannerCapabilities() {
 std::unique_ptr<KeyedService> BuildLorgnetteScannerManager(
     content::BrowserContext* context) {
   auto manager = std::make_unique<FakeLorgnetteScannerManager>();
-  manager->SetGetScannerNamesResponse({kFirstTestScannerName});
-  manager->SetGetScannerCapabilitiesResponse(
-      CreateLorgnetteScannerCapabilities());
+  lorgnette::ScannerInfo info;
+  info.set_name(kFirstTestScannerName);
+  manager->AddScanner(std::move(info), lorgnette::ScannerConfig(),
+                      CreateLorgnetteScannerCapabilities());
+  manager->SetDataForFutureScanJobs(kFirstTestScannerName, {CreateJpeg()});
   return manager;
 }
 

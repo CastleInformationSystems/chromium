@@ -6,10 +6,12 @@
 #define UI_OZONE_PLATFORM_WAYLAND_HOST_WAYLAND_DATA_DRAG_CONTROLLER_H_
 
 #include <list>
+#include <map>
 #include <memory>
 #include <optional>
 #include <ostream>
 #include <string>
+#include <vector>
 
 #include "base/files/scoped_file.h"
 #include "base/gtest_prod_util.h"
@@ -19,7 +21,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/synchronization/atomic_flag.h"
 #include "base/task/task_runner.h"
-#include "ui/base/dragdrop/mojom/drag_drop_types.mojom-forward.h"
+#include "ui/base/dragdrop/mojom/drag_drop_types.mojom.h"
 #include "ui/base/dragdrop/os_exchange_data_provider.h"
 #include "ui/events/platform/platform_event_dispatcher.h"
 #include "ui/gfx/geometry/point_f.h"
@@ -81,6 +83,7 @@ class WaylandDataDragController : public WaylandDataDevice::DragDelegate,
  public:
   enum class State {
     kIdle,      // Doing nothing special
+    kStarting,  // The outgoing drag is being initialized (async portal)
     kStarted,   // The outgoing drag is in progress.
     kFetching,  // The incoming data is fetched from the source.
   };
@@ -96,10 +99,12 @@ class WaylandDataDragController : public WaylandDataDevice::DragDelegate,
 
   // Starts a data drag and drop session for |data|. Returns true if it is
   // successfully started, false otherwise. Only one DND session can run at a
-  // given time.
+  // given time. |drag_handler_window| is the window that requested the session
+  // and runs the drag loop; it is notified when the session ends.
   bool StartSession(const ui::OSExchangeData& data,
                     int operations,
-                    mojom::DragEventSource source);
+                    mojom::DragEventSource source,
+                    WaylandWindow* drag_handler_window);
 
   // Cancels the currently running drag and drop session.
   //
@@ -188,9 +193,10 @@ class WaylandDataDragController : public WaylandDataDevice::DragDelegate,
                           bool completed) override;
   void OnDataSourceDropPerformed(WaylandDataSource* source,
                                  base::TimeTicks timestamp) override;
-  void OnDataSourceSend(WaylandDataSource* source,
-                        const std::string& mime_type,
-                        std::string* contents) override;
+  void OnDataSourceSend(
+      WaylandDataSource* source,
+      const std::string& mime_type,
+      WaylandDataSource::Delegate::ContentCallback callback) override;
 
   // WaylandWindowObserver:
   void OnWindowRemoved(WaylandWindow* window) override;
@@ -206,6 +212,19 @@ class WaylandDataDragController : public WaylandDataDevice::DragDelegate,
   void OnDataFetchingFinished(
       base::TimeTicks start_time,
       std::unique_ptr<ui::OSExchangeData> received_data);
+
+  void StartSessionInternal(int operations,
+                            mojom::DragEventSource source,
+                            uint32_t serial);
+
+  void OnDataFetched(base::TimeTicks start_time,
+                     std::map<std::string, std::vector<uint8_t>> fetched_data);
+
+  void OnPortalPathsExtracted(
+      base::TimeTicks start_time,
+      std::map<std::string, std::vector<uint8_t>> fetched_data,
+      std::vector<std::string> paths);
+
   void CancelDataFetchingIfNeeded();
 
   // Resets everything to idle state. Does nothing if the current state is
@@ -281,6 +300,12 @@ class WaylandDataDragController : public WaylandDataDevice::DragDelegate,
   // The window that initiated the drag session. Can be null when the session
   // has been started by an external Wayland client.
   raw_ptr<WaylandWindow> origin_window_ = nullptr;
+
+  // The window that requested the outgoing drag session and runs the drag
+  // loop, which is notified when the session ends. It may differ from
+  // |origin_window_|, which is the window with pointer or touch focus, e.g.
+  // when the focus is on a bubble (a subsurface of the requesting window).
+  raw_ptr<WaylandWindow> drag_handler_window_ = nullptr;
 
   std::unique_ptr<WaylandSurface> origin_surface_;
 

@@ -34,27 +34,15 @@ using UseCounterFeatureType = mojom::blink::UseCounterFeatureType;
 std::optional<WebDXFeature> MapToWebDXFeature(
     const UseCounterFeature& feature) {
   switch (feature.type()) {
-    case UseCounterFeatureType::kWebFeature: {
-      auto web_feature = static_cast<WebFeature>(feature.value());
-      const auto& map = GetWebFeatureToWebDXFeatureMap();
-      if (auto it = map.find(web_feature); it != map.end()) {
-        return it->second;
-      }
-    } break;
-    case UseCounterFeatureType::kCssProperty: {
-      auto css_property = static_cast<CSSSampleId>(feature.value());
-      const auto& map = GetCSSPropertiesToWebDXFeatureMap();
-      if (auto it = map.find(css_property); it != map.end()) {
-        return it->second;
-      }
-    } break;
-    case UseCounterFeatureType::kAnimatedCssProperty: {
-      auto css_property = static_cast<CSSSampleId>(feature.value());
-      const auto& map = GetAnimatedCSSPropertiesToWebDXFeatureMap();
-      if (auto it = map.find(css_property); it != map.end()) {
-        return it->second;
-      }
-    } break;
+    case UseCounterFeatureType::kWebFeature:
+      return MapWebFeatureToWebDXFeature(
+          static_cast<WebFeature>(feature.value()));
+    case UseCounterFeatureType::kCssProperty:
+      return MapCSSPropertyToWebDXFeature(
+          static_cast<CSSSampleId>(feature.value()));
+    case UseCounterFeatureType::kAnimatedCssProperty:
+      return MapAnimatedCSSPropertyToWebDXFeature(
+          static_cast<CSSSampleId>(feature.value()));
     case UseCounterFeatureType::kWebDXFeature:
       return static_cast<WebDXFeature>(feature.value());
     default:
@@ -104,10 +92,10 @@ std::string WebDXFeatureEnumToString(WebDXFeature feature) {
       result.push_back('-');
       continue;
     }
-    if (i > 0 && IsASCIIUpper(c)) {
+    if (i > 0 && IsAsciiUpper(c)) {
       result.push_back('-');
     }
-    result.push_back(ToASCIILower(c));
+    result.push_back(ToAsciiLower(c));
   }
   return result;
 }
@@ -144,12 +132,13 @@ void MaybeEmitWebDXFeatureTraceEvent(const UseCounterFeature& feature,
 
   // If the specific source location is unavailable we use the document's URL
   // as a fallback.
-  if (url.empty() && source_frame && source_frame->DomWindow()) {
+  if (url.empty() && source_frame && source_frame->DomWindow() &&
+      source_frame->DomWindow()->document()) {
     url = source_frame->DomWindow()->document()->Url().GetString();
   }
 
   TRACE_EVENT_INSTANT("blink.webdx_feature_usage", "WebDXFeatureUsage",
-                      "feature", feature_name, "url", url, "scriptId",
+                      "feature", feature_name, "url", url.Utf8(), "scriptId",
                       script_id, "lineNumber", line, "columnNumber", column);
 }
 

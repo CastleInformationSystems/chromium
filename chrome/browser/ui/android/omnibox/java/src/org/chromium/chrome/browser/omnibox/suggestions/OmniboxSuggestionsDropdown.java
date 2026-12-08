@@ -5,37 +5,38 @@
 package org.chromium.chrome.browser.omnibox.suggestions;
 
 import static org.chromium.build.NullUtil.assumeNonNull;
-import static org.chromium.ui.base.KeyNavigationUtil.isTabNavigation;
 
 import android.content.Context;
-import android.content.res.Resources;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.AttributeSet;
-import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityEvent;
-import android.widget.FrameLayout;
 
+import androidx.annotation.Px;
 import androidx.annotation.StringRes;
 import androidx.annotation.VisibleForTesting;
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
+import org.chromium.base.Callback;
+import org.chromium.base.ThreadUtils;
 import org.chromium.base.TimeUtils;
 import org.chromium.base.TraceEvent;
 import org.chromium.base.metrics.TimingMetric;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider.ControlsPosition;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.omnibox.OmniboxMetrics;
 import org.chromium.chrome.browser.omnibox.R;
+import org.chromium.chrome.browser.omnibox.styles.OmniboxResourceProvider;
+import org.chromium.chrome.browser.omnibox.suggestions.SelectionController.TraversalMode;
 import org.chromium.components.omnibox.OmniboxFeatures;
 import org.chromium.ui.base.KeyNavigationUtil;
+import org.chromium.ui.modelutil.MVCListAdapter.ModelList;
 import org.chromium.ui.util.MotionEventUtils;
 
 /** A widget for showing a list of omnibox suggestions. */
@@ -66,15 +67,21 @@ public class OmniboxSuggestionsDropdown extends RecyclerView {
     private final SuggestionLayoutScrollListener mLayoutScrollListener;
     private final RecyclerViewSelectionController mSelectionController;
     private final Handler mHandler;
+    private final OmniboxViewHolderFactory mViewHolderFactory;
+    private final PreWarmingRecycledViewPool mRecycledViewPool;
+    private final HeaderDecoration mHeaderDecoration;
 
+    private @Nullable SuggestionsOmtOverlayView mOmtOverlayView;
     private @Nullable OmniboxSuggestionsDropdownAdapter mAdapter;
     private @Nullable GestureObserver mGestureObserver;
+    private @Nullable NavigationListener mNavigationListener;
+    private @Nullable OmniboxResourceProvider mResourceProvider;
     private float mChildVerticalTranslation;
     private float mChildAlpha = 1.0f;
-    private boolean mToolbarOnTop = true;
 
-    private final int mBaseBottomPadding;
-    private final int mBaseTopPadding;
+    private @Px int mBaseBottomPadding;
+    private @Px int mBaseTopPadding;
+    private @TraversalMode int mSelectionMode;
 
     /**
      * Interface that will receive notifications when the user is interacting with an item on the
@@ -91,6 +98,19 @@ public class OmniboxSuggestionsDropdown extends RecyclerView {
         void onGesture(boolean isGestureUp, long timestamp);
     }
 
+    /**
+     * Interface that will receive notifications when the user navigates the Suggestions list
+     * using tab or arrow keys.
+     */
+    public interface NavigationListener {
+        /**
+         * Called when the suggestion list navigation state changes.
+         *
+         * @param isParkedAtSentinel Whether the keyboard selection is parked at the sentinel.
+         */
+        void onNavigationStateChange(boolean isParkedAtSentinel);
+    }
+
     /** Scroll manager that propagates scroll event notification to registered observers. */
     @VisibleForTesting
     /* package */ static class SuggestionLayoutScrollListener extends LinearLayoutManager {
@@ -98,22 +118,33 @@ public class OmniboxSuggestionsDropdown extends RecyclerView {
         private boolean mCurrentGestureAffectedKeyboardState;
         private @Nullable Runnable mSuggestionDropdownScrollListener;
         private @Nullable Runnable mSuggestionDropdownOverscrolledToTopListener;
-        private boolean mToolbarOnTop = true;
+        private @Nullable Callback<Integer> mScrollOffsetListener;
 
+        // TODO(https://crbug.com/568621837): Extract SuggestionLayoutScrollListener out of
+        // OmniboxSuggestionsDropdown into its own top-level file.
         public SuggestionLayoutScrollListener(Context context) {
             super(context);
             mIsScrolledToTop = true;
         }
 
-        void setToolbarPosition(boolean isToolbarOnTop) {
-            mToolbarOnTop = isToolbarOnTop;
-            setStackFromEnd(!isToolbarOnTop);
-            setReverseLayout(!isToolbarOnTop);
+        @Override
+        public void onInitializeAccessibilityNodeInfoForItem(
+                RecyclerView.Recycler recycler,
+                RecyclerView.State state,
+                View host,
+                AccessibilityNodeInfoCompat info) {
+            super.onInitializeAccessibilityNodeInfoForItem(recycler, state, host, info);
+            // Suppress the default "X of Y" announcement for the entire list for TalkBack to
+            // avoid verbosity. Announcement of position within its group is already provided.
+            info.setCollectionItemInfo(null);
         }
 
         @Override
+        @VisibleForTesting
         public void onLayoutChildren(RecyclerView.Recycler recycler, RecyclerView.State state) {
-            scrollToPositionWithOffset(0, 0);
+            if (OmniboxFeatures.sResetSuggestionsScroll.isEnabled()) {
+                scrollToPositionWithOffset(0, 0);
+            }
             super.onLayoutChildren(recycler, state);
         }
 
@@ -121,6 +152,9 @@ public class OmniboxSuggestionsDropdown extends RecyclerView {
         public int scrollVerticallyBy(
                 int requestedDeltaY, RecyclerView.Recycler recycler, RecyclerView.State state) {
             int resultingDeltaY = super.scrollVerticallyBy(requestedDeltaY, recycler, state);
+            if (mScrollOffsetListener != null) {
+                mScrollOffsetListener.onResult(computeVerticalScrollOffset(state));
+            }
             return updateKeyboardVisibilityAndScroll(resultingDeltaY, requestedDeltaY);
         }
 
@@ -153,7 +187,7 @@ public class OmniboxSuggestionsDropdown extends RecyclerView {
         /* package */ int updateKeyboardVisibilityAndScroll(
                 int resultingDeltaY, int requestedDeltaY) {
             // Change keyboard visibility only once per gesture.
-            // This helps in situations where the user interacts with the horizontal caoursel (e.g.
+            // This helps in situations where the user interacts with the horizontal carousel (e.g.
             // the Most Visited Sites), where a horizontal finger swipe could result in a series of
             // keyboard show/hide events.
             if (mCurrentGestureAffectedKeyboardState) return resultingDeltaY;
@@ -178,7 +212,7 @@ public class OmniboxSuggestionsDropdown extends RecyclerView {
             // 2. the list is too short, and almost entirely fits on the screen, leaving at most
             //    just a few pixels of content hiding under the keyboard.
             // Note that the list may extend below the keyboard and still be non-scrollable:
-            // http://crbug/1479437
+            // http://crbug.com/40071508
 
             // Otherwise decide whether keyboard should be shown or not.
             // We want to call keyboard up only when we know we reached the top of the list.
@@ -187,10 +221,7 @@ public class OmniboxSuggestionsDropdown extends RecyclerView {
             // - resultingDeltaY <= 0
             // - requestedDeltaY <= 0
             // - Math.abs(resultingDeltaY) < Math.abs(requestedDeltaY)
-            boolean newIsScrolledToTop =
-                    mToolbarOnTop
-                            ? (resultingDeltaY > requestedDeltaY)
-                            : (resultingDeltaY < requestedDeltaY);
+            boolean newIsScrolledToTop = resultingDeltaY > requestedDeltaY;
 
             if (mIsScrolledToTop == newIsScrolledToTop) return resultingDeltaY;
             mIsScrolledToTop = newIsScrolledToTop;
@@ -254,12 +285,21 @@ public class OmniboxSuggestionsDropdown extends RecyclerView {
         public void setSuggestionDropdownOverscrolledToTopListener(Runnable listener) {
             mSuggestionDropdownOverscrolledToTopListener = listener;
         }
+
+        /**
+         * @param listener A listener invoked with the computed vertical scroll offset whenever the
+         *     list scrolls vertically.
+         */
+        public void setScrollOffsetListener(Callback<Integer> listener) {
+            mScrollOffsetListener = listener;
+        }
     }
 
     /**
      * Constructs a new list designed for containing omnibox suggestions.
      *
      * @param context Context used for contained views.
+     * @param attrs Attribute set from layout inflation.
      */
     public OmniboxSuggestionsDropdown(Context context, AttributeSet attrs) {
         this(context, attrs, new SuggestionLayoutScrollListener(context));
@@ -272,42 +312,93 @@ public class OmniboxSuggestionsDropdown extends RecyclerView {
             SuggestionLayoutScrollListener suggestionLayoutScrollListener) {
         super(context, attrs, android.R.attr.dropDownListViewStyle);
 
-        mHandler = new Handler(Looper.getMainLooper());
+        try (TimingMetric metric = OmniboxMetrics.recordSuggestionsDropdownInflationThreadTime();
+                TimingMetric metric2 = OmniboxMetrics.recordSuggestionsDropdownInflationWallTime();
+                TraceEvent tracing = TraceEvent.scoped("OmniboxSuggestionsDropdown.Constructor")) {
+            OmniboxMetrics.recordSuggestionsDropdownInflationThreadMatchesExpectedThread(
+                    !ThreadUtils.runningOnUiThread());
+            mHandler = new Handler(Looper.getMainLooper());
 
-        setFocusable(true);
-        setFocusableInTouchMode(true);
-        setId(R.id.omnibox_suggestions_dropdown);
+            setFocusable(/* focusable= */ true);
+            setFocusableInTouchMode(/* focusable= */ true);
+            setId(R.id.omnibox_suggestions_dropdown);
 
-        // By default RecyclerViews come with item animators.
-        setItemAnimator(null);
-        addItemDecoration(new SuggestionHorizontalDivider(context));
+            // By default RecyclerViews come with item animators.
+            setItemAnimator(null);
+            addItemDecoration(new SuggestionHorizontalDivider(context));
 
-        mLayoutScrollListener = suggestionLayoutScrollListener;
-        setLayoutManager(mLayoutScrollListener);
-        mSelectionController =
-                new RecyclerViewSelectionController(
-                        mLayoutScrollListener, SelectionController.Mode.SATURATING_WITH_SENTINEL);
-        addOnChildAttachStateChangeListener(mSelectionController);
+            addItemDecoration(new GroupSeparatorDecoration(context));
+            mHeaderDecoration = new HeaderDecoration(context);
+            addItemDecoration(mHeaderDecoration);
 
-        final Resources resources = context.getResources();
-        mBaseBottomPadding =
-                resources.getDimensionPixelOffset(R.dimen.omnibox_suggestion_list_padding_bottom);
-        mBaseTopPadding =
-                resources.getDimensionPixelOffset(R.dimen.omnibox_suggestion_list_padding_top);
-        this.setPaddingRelative(0, mBaseTopPadding, 0, mBaseBottomPadding);
+            mLayoutScrollListener = suggestionLayoutScrollListener;
+            setLayoutManager(mLayoutScrollListener);
 
-        // Disable the scrollbar since it causes the hover events happening near the
-        // scrollbar not dispatched to the underlying views.
-        setVerticalScrollBarEnabled(false);
+            mSelectionMode = TraversalMode.WRAPPING_WITH_SENTINEL;
+            mSelectionController =
+                    new RecyclerViewSelectionController(mLayoutScrollListener, mSelectionMode);
+            addOnChildAttachStateChangeListener(mSelectionController);
 
-        if (OmniboxFeatures.sAsyncViewInflation.isEnabled()) {
-            setRecycledViewPool(new PreWarmingRecycledViewPool(mAdapter, context));
+            // Disable the scrollbar since it causes the hover events happening near the
+            // scrollbar not dispatched to the underlying views.
+            setVerticalScrollBarEnabled(/* verticalScrollBarEnabled= */ false);
+
+            mViewHolderFactory = new OmniboxViewHolderFactory();
+            mRecycledViewPool = new PreWarmingRecycledViewPool(mViewHolderFactory, context);
         }
+    }
+
+    /**
+     * Sets the resource provider. This is primarily called during binding which occurs on the UI
+     * thread post inflation.
+     *
+     * @param resourceProvider Provider for omnibox resources.
+     */
+    public void setResourceProvider(OmniboxResourceProvider resourceProvider) {
+        if (mResourceProvider == resourceProvider || resourceProvider == null) return;
+        mResourceProvider = resourceProvider;
+        mHeaderDecoration.setHeaderStartPadding(mResourceProvider.getHeaderStartPadding());
+    }
+
+    /** Updates the dropdown visuals to reflect the resource provider's color scheme. */
+    public void updateVisualsForState() {
+        assert mResourceProvider != null;
+        mHeaderDecoration.setIsIncognito(mResourceProvider.isIncognito());
+    }
+
+    /**
+     * Initializes the suggestion list with the data model list.
+     *
+     * @param listItems The list of suggestion items to be displayed.
+     */
+    public void setModelList(ModelList listItems) {
+        setAdapter(new OmniboxSuggestionsDropdownAdapter(listItems, mViewHolderFactory));
+
+        // Set the recycled view pool AFTER the adapter is set. Otherwise,
+        // RecyclerView.setAdapter() will clear the pre-warmed pool.
+        setRecycledViewPool(mRecycledViewPool);
     }
 
     @Override
     protected void onSizeChanged(int w, int h, int oldW, int oldH) {
         mLayoutScrollListener.updateVisualScrollState();
+    }
+
+    @Override
+    protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (mOmtOverlayView != null) {
+            // onVisibilityChanged is dispatched by the Android framework whenever this dropdown's
+            // visibility changes (via setVisibility) or whenever any ancestor container's
+            // visibility changes (e.g. parent container hidden/shown). Window-level visibility
+            // changes do not require explicit dropdown handling because:
+            // 1. Omnibox coordinator/mediator explicitly dismisses suggestions (setting dropdown
+            //    visibility to GONE) when the window loses focus or the activity pauses.
+            // 2. The overlay is a SurfaceView whose underlying platform surface is automatically
+            //    destroyed via surfaceDestroyed() when the window is hidden, cleanly unregistering
+            //    the native input receiver.
+            mOmtOverlayView.updateOverlayVisualState();
+        }
     }
 
     /** Get the Android View implementing suggestion list. */
@@ -317,7 +408,11 @@ public class OmniboxSuggestionsDropdown extends RecyclerView {
 
     /** Clean up resources and remove observers installed by this class. */
     public void destroy() {
-        getRecycledViewPool().clear();
+        if (mOmtOverlayView != null) {
+            mOmtOverlayView.destroy();
+            mOmtOverlayView = null;
+        }
+        mRecycledViewPool.clear();
         mGestureObserver = null;
     }
 
@@ -330,8 +425,73 @@ public class OmniboxSuggestionsDropdown extends RecyclerView {
         mGestureObserver = observer;
     }
 
+    /**
+     * Sets the listener for when the user navigates the Suggestions list using tab or arrow keys.
+     *
+     * @param listener a listener of this navigation.
+     */
+    public void setNavigationListener(@Nullable NavigationListener listener) {
+        mNavigationListener = listener;
+    }
+
+    /**
+     * Whether the first item of the suggestions list is currently keyboard selected. False if
+     * parked at the sentinel.
+     */
+    public boolean isFirstItemSelected() {
+        return mSelectionController.getPosition() != null
+                && mSelectionController.getPosition() == 0;
+    }
+
+    /**
+     * Whether the last item of the suggestions list is currently keyboard selected. False if parked
+     * at the sentinel.
+     */
+    public boolean isLastItemSelected() {
+        return mSelectionController.getPosition() != null
+                && mSelectionController.getPosition() == mSelectionController.getItemCount() - 1;
+    }
+
     /** Resets selection typically in response to changes to the list. */
     public void resetSelection() {
+        mLayoutScrollListener.scrollToPositionWithOffset(0, 0);
+        mSelectionController.reset();
+    }
+
+    /**
+     * Keyboard select the first item in the suggestions list. Returns true if this selected an
+     * item, false if no item was selected.
+     */
+    public boolean selectFirstItem() {
+        if (mSelectionController.getItemCount() == 0) return false;
+        return mSelectionController.setPosition(0);
+    }
+
+    /**
+     * Keyboard select the last item in the suggestions list. Returns true if this selected an item,
+     * false if no item was selected.
+     */
+    public boolean selectLastItem() {
+        if (mSelectionController.getItemCount() == 0) return false;
+        return mSelectionController.setPosition(mSelectionController.getItemCount() - 1);
+    }
+
+    /**
+     * Get the index of the currently keyboard-selected view, if any. Null if the sentinel is
+     * currently selected.
+     */
+    public @Nullable Integer getSelectedIndex() {
+        return mSelectionController.getPosition();
+    }
+
+    /**
+     * Sets the selection mode for the dropdown selection controller.
+     *
+     * @param mode The selection mode to use.
+     */
+    public void setSelectionMode(@TraversalMode int mode) {
+        mSelectionMode = mode;
+        mSelectionController.setSelectionMode(mSelectionMode);
         mSelectionController.reset();
     }
 
@@ -362,6 +522,25 @@ public class OmniboxSuggestionsDropdown extends RecyclerView {
     }
 
     @Override
+    public void dispatchWindowFocusChanged(boolean hasWindowFocus) {
+        // When transferring a touch gesture from the background thread overlay SurfaceControl
+        // to the main Chrome window via transferTouchGesture, a transient window focus loss is
+        // reported on the main window.
+        // Standard View.onWindowFocusChanged(false) reacts to this by clearing the pressed state
+        // and cancelling pending tap runnables (prepress check), causing the first tap to be
+        // dropped.
+        // To prevent this cancellation, we ignore focus loss events on the dropdown subtree
+        // while a touch transfer is active.
+        if (!hasWindowFocus && mOmtOverlayView != null && mOmtOverlayView.isTouchTransferActive()) {
+            return;
+        }
+        super.dispatchWindowFocusChanged(hasWindowFocus);
+        if (mOmtOverlayView != null) {
+            mOmtOverlayView.updateOverlayVisualState();
+        }
+    }
+
+    @Override
     public void onChildAttachedToWindow(View child) {
         child.setAlpha(mChildAlpha);
         if (mChildVerticalTranslation != 0.0f) {
@@ -375,7 +554,7 @@ public class OmniboxSuggestionsDropdown extends RecyclerView {
         child.setAlpha(1.0f);
     }
 
-    /** Resests the tracked keyboard shown state to properly respond to scroll events. */
+    /** Resets the tracked keyboard shown state to properly respond to scroll events. */
     void resetScrollState() {
         mLayoutScrollListener.resetScrollState();
     }
@@ -389,6 +568,7 @@ public class OmniboxSuggestionsDropdown extends RecyclerView {
     }
 
     /**
+     * @param index Position index of the rendered zero-suggest item.
      * @return The Suggestion view at specific index.
      */
     public @Nullable View getDropdownItemViewForTest(int index) {
@@ -417,39 +597,65 @@ public class OmniboxSuggestionsDropdown extends RecyclerView {
         if (!isShown()) return false;
 
         View selectedView = mSelectionController.getSelectedView();
-        if (selectedView != null && selectedView.onKeyDown(keyCode, event)) {
-            return true;
+        boolean hasAdditionalModifiers = event.isAltPressed() || event.isShiftPressed();
+        if (selectedView != null) {
+            boolean isModifiedEnter = KeyNavigationUtil.isEnter(event) && hasAdditionalModifiers;
+            if (isModifiedEnter) {
+                // Fall through for modified Enter keys so that AutocompleteCoordinator can handle
+                // them!
+            } else if (selectedView.onKeyDown(keyCode, event)) {
+                return true;
+            }
         }
 
-        if (isTabNavigation(event)) {
+        if (KeyNavigationUtil.isTabNavigation(event)) {
             boolean maybeProcessed = super.onKeyDown(keyCode, event);
             if (maybeProcessed) return true;
-            if (event.isShiftPressed()) {
-                return mSelectionController.selectPreviousItem();
-            }
-            return mSelectionController.selectNextItem();
+            boolean ret =
+                    event.isShiftPressed()
+                            ? mSelectionController.selectPreviousItem()
+                            : mSelectionController.selectNextItem();
+            handleSelectionChange();
+            return ret;
         }
 
         boolean isGoDownKey = KeyNavigationUtil.isGoDown(event);
         boolean isGoUpKey = KeyNavigationUtil.isGoUp(event);
 
-        if ((mToolbarOnTop && isGoDownKey) || (!mToolbarOnTop && isGoUpKey)) {
+        if (isGoDownKey) {
             mSelectionController.selectNextItem();
+            handleSelectionChange();
             return true;
-        } else if ((mToolbarOnTop && isGoUpKey) || (!mToolbarOnTop && isGoDownKey)) {
+        } else if (isGoUpKey) {
             mSelectionController.selectPreviousItem();
+            handleSelectionChange();
             return true;
         } else if (KeyNavigationUtil.isEnter(event)) {
-            if (selectedView != null) return selectedView.performClick();
+            if (selectedView != null) {
+                if (selectedView instanceof ActivatableSuggestionView activatableView) {
+                    return activatableView.activate(event.getMetaState());
+                }
+                return selectedView.performClick();
+            }
         }
         return super.onKeyDown(keyCode, event);
+    }
+
+    private void handleSelectionChange() {
+        boolean isParked = mSelectionController.isParkedAtSentinel();
+        if (isParked) {
+            mLayoutScrollListener.scrollToPositionWithOffset(0, 0);
+        }
+        if (mNavigationListener != null) {
+            mNavigationListener.onNavigationStateChange(isParked);
+        }
     }
 
     @Override
     public boolean onGenericMotionEvent(MotionEvent event) {
         // For some reason, RecyclerView.onGenericMotionEvent() always returns false even after
         // handling events. Consume mouse/trackpad events to ensure clicks and scroll do not
-        // bleed through to sibling views that are obscured by the list.  crbug.com/968414
+        // bleed through to sibling views that are obscured by the list.  crbug.com/40629803
         int action = event.getActionMasked();
         boolean shouldConsumeGenericMotionEvent =
                 (MotionEventUtils.isPointerEvent(event)
@@ -468,6 +674,10 @@ public class OmniboxSuggestionsDropdown extends RecyclerView {
                 mGestureObserver.onGesture(eventType == MotionEvent.ACTION_UP, ev.getEventTime());
             }
         }
+        if (mOmtOverlayView != null
+                && (eventType == MotionEvent.ACTION_UP || eventType == MotionEvent.ACTION_CANCEL)) {
+            mOmtOverlayView.onGestureEnded();
+        }
         return super.dispatchTouchEvent(ev);
     }
 
@@ -475,10 +685,7 @@ public class OmniboxSuggestionsDropdown extends RecyclerView {
         cancelWindowContentChangedAnnouncement();
 
         @StringRes
-        int announcedStringRes =
-                mToolbarOnTop
-                        ? R.string.accessibility_omnibox_suggested_items
-                        : R.string.accessibility_omnibox_suggested_items_above;
+        int announcedStringRes = R.string.accessibility_omnibox_suggested_items;
 
         // Note: can't use postDelayed until minSdk is 28.
         mHandler.postAtTime(
@@ -500,22 +707,6 @@ public class OmniboxSuggestionsDropdown extends RecyclerView {
         mHandler.removeCallbacksAndMessages(TOKEN_ACCESSIBILITY_FOCUS);
     }
 
-    void setToolbarPosition(@ControlsPosition int toolbarPosition) {
-        mToolbarOnTop =
-                !(ChromeFeatureList.sAndroidBottomToolbarV2ReverseOrderSuggestionsList.getValue()
-                        && toolbarPosition == ControlsPosition.BOTTOM);
-        mLayoutScrollListener.setToolbarPosition(mToolbarOnTop);
-
-        var params = (FrameLayout.LayoutParams) getLayoutParams();
-        params.gravity = mToolbarOnTop ? Gravity.TOP : Gravity.BOTTOM;
-        setLayoutParams(params);
-    }
-
-    /** Returns whether the toolbar is currently positioned on top. For testing purposes only. */
-    boolean getToolbarOnTopForTesting() {
-        return mToolbarOnTop;
-    }
-
     @VisibleForTesting
     SuggestionLayoutScrollListener getLayoutScrollListener() {
         return mLayoutScrollListener;
@@ -531,9 +722,34 @@ public class OmniboxSuggestionsDropdown extends RecyclerView {
         return mBaseTopPadding;
     }
 
+    /**
+     * Sets the top and bottom padding for the dropdown list.
+     *
+     * @param topPadding Top padding in pixels.
+     * @param bottomPadding Bottom padding in pixels.
+     */
+    public void setVerticalPadding(@Px int topPadding, @Px int bottomPadding) {
+        mBaseTopPadding = topPadding;
+        mBaseBottomPadding = bottomPadding;
+        this.setPaddingRelative(0, mBaseTopPadding, 0, mBaseBottomPadding);
+    }
+
     @VisibleForTesting
     @Override
     public @Nullable OmniboxSuggestionsDropdownAdapter getAdapter() {
         return mAdapter;
+    }
+
+    SelectionController getSelectionControllerForTesting() {
+        return mSelectionController;
+    }
+
+    /** Sets the active OMT overlay SurfaceView instance. */
+    void setOmtOverlayView(@Nullable SuggestionsOmtOverlayView view) {
+        mOmtOverlayView = view;
+    }
+
+    @Nullable SuggestionsOmtOverlayView getOmtOverlayViewForTesting() {
+        return mOmtOverlayView;
     }
 }

@@ -175,6 +175,12 @@ class PLATFORM_EXPORT PropertyTreeStateOrAlias
   using PropertyTreeStateOrAliasBase::PropertyTreeStateOrAliasBase;
   using PropertyTreeStateOrAliasBase::operator=;
 
+  // Walks `Effect()` up to the nearest untainted ancestor and strips trailing
+  // tainted pixel-moving filter clip expanders from `Clip()` so origin-tainted
+  // filter subtrees are excluded during read-back allowed rendering. No-op in
+  // drawable canvas subtrees, where tainted filters are already disallowed.
+  void StripTaintedFilters();
+
   String ToString() const;
 #if DCHECK_IS_ON()
   // Dumps the tree from this state up to the root as a string.
@@ -215,6 +221,7 @@ class PLATFORM_EXPORT PropertyTreeStateBase : public Super {
   }
 
   PropertyTreeState Unalias() const = delete;
+  void StripTaintedFilters() = delete;
 
   const TransformPaintPropertyNode& Transform() const {
     const auto& node = Super::Transform();
@@ -246,14 +253,23 @@ class PLATFORM_EXPORT PropertyTreeState
   using PropertyTreeStateBase::PropertyTreeStateBase;
   using PropertyTreeStateBase::operator=;
 
-  // Determines whether drawings based on the 'guest' state can be painted into
-  // a layer with the 'home' state, and if yes, returns the common ancestor
-  // state to which both layer will be upcasted.
+  // Determines whether drawings based on the `guest` state can be painted into
+  // a layer with this state, and if yes, returns a UpcastResult.
   using IsCompositedScrollFunction =
       base::FunctionRef<bool(const TransformPaintPropertyNode&)>;
-  std::optional<PropertyTreeState> CanUpcastWith(
-      const PropertyTreeState& guest,
-      IsCompositedScrollFunction) const;
+  struct UpcastResult;
+  std::optional<UpcastResult> CanUpcastWith(const PropertyTreeState& guest,
+                                            IsCompositedScrollFunction) const;
+};
+
+struct PropertyTreeState::UpcastResult {
+  // The common ancestor state to which both states will be upcasted.
+  PropertyTreeState upcasted_state;
+  // Whether the upcast is valid only if the scroll position of the nearest
+  // containing scroll translation of the upcasted state is within the painted
+  // scroll range (i.e. the scrolling contents cull rect) of the scroll.
+  bool scroll_range_dependent = false;
+  STACK_ALLOCATED();
 };
 
 class PLATFORM_EXPORT TraceablePropertyTreeState

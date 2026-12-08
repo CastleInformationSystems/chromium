@@ -57,7 +57,6 @@ import org.chromium.ui.modaldialog.DialogDismissalCause;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -128,7 +127,7 @@ public class WebApkUpdateManager implements WebApkUpdateDataFetcher.Observer, De
 
     /** Called with update result. */
     public interface WebApkUpdateCallback {
-        @CalledByNative("WebApkUpdateCallback")
+        @CalledByNative
         void onResultFromNative(@WebApkInstallResult int result, boolean relaxUpdates);
     }
 
@@ -160,13 +159,7 @@ public class WebApkUpdateManager implements WebApkUpdateDataFetcher.Observer, De
         mFetcher.start(tab, mInfo, this);
         mUpdateFailureHandler = new Handler();
         mUpdateFailureHandler.postDelayed(
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        onGotManifestData(null, null, null);
-                    }
-                },
-                updateTimeoutMilliseconds());
+                () -> onGotManifestData(null, null, null), updateTimeoutMilliseconds());
     }
 
     @Override
@@ -316,9 +309,9 @@ public class WebApkUpdateManager implements WebApkUpdateDataFetcher.Observer, De
             // Add to the front of the list to designate it as the primary reason.
             mUpdateReasons.add(0, WebApkUpdateReason.MANUALLY_TRIGGERED);
         }
-        Log.i(TAG, "Got Manifest: " + gotManifest);
-        Log.i(TAG, "WebAPK upgrade needed: " + needsUpgrade);
-        Log.i(TAG, "Upgrade reasons: " + Arrays.toString(mUpdateReasons.toArray()));
+        Log.i(TAG, "Got Manifest: %s", gotManifest);
+        Log.i(TAG, "WebAPK upgrade needed: %s", needsUpgrade);
+        Log.i(TAG, "Upgrade reasons: %s", mUpdateReasons);
 
         // If the Web Manifest was not found and an upgrade is requested, stop fetching Web
         // Manifests as the user navigates to avoid sending multiple WebAPK update requests. In
@@ -334,12 +327,6 @@ public class WebApkUpdateManager implements WebApkUpdateDataFetcher.Observer, De
         // point to a Web Manifest because start_url redirects to the WebAPK's main page.
         if (gotManifest || needsUpgrade) {
             destroyFetcher();
-        }
-
-        assert mInfo != null;
-        if (TextUtils.isEmpty(mInfo.manifestId())) {
-            RecordHistogram.recordBooleanHistogram(
-                    "WebApk.Update.UpdateEmptyUniqueId.NeedsUpgrade", needsUpgrade);
         }
 
         if (!needsUpgrade) {
@@ -372,7 +359,7 @@ public class WebApkUpdateManager implements WebApkUpdateDataFetcher.Observer, De
         if (shortNameChanging) histogramAction |= CHANGING_SHORTNAME;
 
         // Use the original `primaryIconUrl` (as opposed to `mFetchedPrimaryIconUrl`) to construct
-        // the hash, which ensures that we don't regress on issue crbug.com/1287447.
+        // the hash, which ensures that we don't regress on issue crbug.com/40816239.
         String hash = getAppIdentityHash(mFetchedInfo, primaryIconUrl);
         boolean alreadyUserApproved =
                 !hash.isEmpty()
@@ -612,8 +599,6 @@ public class WebApkUpdateManager implements WebApkUpdateDataFetcher.Observer, De
                     callback.run();
                 };
 
-        WebApkUmaRecorder.recordUpdateRequestSent(
-                WebApkUmaRecorder.UpdateRequestSent.WHILE_WEBAPK_CLOSED);
         WebApkUpdateManagerJni.get()
                 .updateWebApkFromFile(storage.getPendingUpdateRequestPath(), callbackRunner);
     }
@@ -984,17 +969,17 @@ public class WebApkUpdateManager implements WebApkUpdateDataFetcher.Observer, De
     interface Natives {
         void storeWebApkUpdateRequestToFile(
                 @JniType("std::string") String updateRequestPath,
-                @Nullable @JniType("std::string") String startUrl,
+                @JniType("std::string") @Nullable String startUrl,
                 @JniType("std::string") String scope,
-                @Nullable @JniType("std::u16string") String name,
-                @Nullable @JniType("std::u16string") String shortName,
+                @JniType("std::u16string") @Nullable String name,
+                @JniType("std::u16string") @Nullable String shortName,
                 boolean hasCustomName,
-                @Nullable @JniType("std::string") String manifestId,
-                @Nullable @JniType("std::string") String appKey,
-                @Nullable @JniType("std::string") String primaryIconUrl,
+                @JniType("std::string") @Nullable String manifestId,
+                @JniType("std::string") @Nullable String appKey,
+                @JniType("std::string") @Nullable String primaryIconUrl,
                 byte[] primaryIconData,
                 boolean isPrimaryIconMaskable,
-                @Nullable @JniType("std::string") String splashIconUrl,
+                @JniType("std::string") @Nullable String splashIconUrl,
                 byte[] splashIconData,
                 boolean isSplashIconMaskable,
                 @JniType("std::vector<std::string>") String[] iconUrls,
@@ -1014,16 +999,16 @@ public class WebApkUpdateManager implements WebApkUpdateDataFetcher.Observer, De
                 Object[] shareTargetParamAccepts,
                 String[][] shortcuts,
                 byte[][] shortcutIconData,
-                @Nullable @JniType("std::string") String manifestUrl,
-                @Nullable @JniType("std::string") String webApkPackage,
+                @JniType("std::string") @Nullable String manifestUrl,
+                @JniType("std::string") @Nullable String webApkPackage,
                 int webApkVersion,
                 boolean isManifestStale,
                 boolean isAppIdentityUpdateSupported,
-                int[] updateReasons,
-                Callback<Boolean> callback);
+                @JniType("std::vector<int32_t>") int[] updateReasons,
+                @JniType("base::OnceCallback<void(bool)>") Callback<Boolean> callback);
 
         void updateWebApkFromFile(
-                @Nullable @JniType("std::string") String updateRequestPath,
+                @JniType("std::string") @Nullable String updateRequestPath,
                 WebApkUpdateCallback callback);
 
         int getWebApkTargetShellVersion();

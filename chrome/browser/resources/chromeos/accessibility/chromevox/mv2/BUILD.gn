@@ -2,7 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/config/chromeos/ui_mode.gni")
 import(
     "//chrome/browser/resources/chromeos/accessibility/tools/generate_message_formatting_data.gni")
 import(
@@ -368,6 +367,7 @@ template("generate_deps_js") {
   } else {
     rewrite_rules = []
   }
+
   action(target_name) {
     if (defined(invoker.testonly)) {
       testonly = invoker.testonly
@@ -522,11 +522,12 @@ js2gtest("chromevox_extension_js_tests") {
   # The test base classes generate C++ code with these deps.
   deps = [
     "//ash",
+    "//ash/constants",
     "//base",
     "//chrome/browser/ash/accessibility",
-    "//chrome/browser/ash/crosapi",
     "//chrome/browser/ash/system_web_apps",
-    "//chrome/common",
+    "//chrome/test/base:cros_extension_js_browser_test",
+    "//extensions/common",
   ]
   test_deps_js_outputs = get_target_outputs(":chromevox_test_deps_js")
   deps_js = test_deps_js_outputs[0]

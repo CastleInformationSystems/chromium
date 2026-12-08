@@ -15,6 +15,7 @@
 
 #include "base/check.h"
 #include "base/check_op.h"
+#include "base/command_line.h"
 #include "base/containers/map_util.h"
 #include "base/containers/queue.h"
 #include "base/debug/alias.h"
@@ -30,6 +31,7 @@
 #include "components/input/utils.h"
 #include "components/viz/common/features.h"
 #include "components/viz/common/performance_hint_utils.h"
+#include "components/viz/common/quads/compositor_frame.h"
 #include "components/viz/common/surfaces/subtree_capture_id.h"
 #include "components/viz/common/surfaces/video_capture_target.h"
 #include "components/viz/service/display/overdraw_tracker.h"
@@ -49,7 +51,10 @@
 #if BUILDFLAG(IS_MAC)
 #include "components/viz/service/frame_sinks/external_begin_frame_source_mojo_mac.h"
 #include "ui/display/display_features.h"
+#include "ui/display/mac/ca_display_link_mac.h"
+#include "ui/display/mac/display_link_mac.h"
 #include "ui/display/mac/vsync_provider_mac.h"
+#include "ui/gfx/switches.h"
 #endif
 
 namespace viz {
@@ -103,7 +108,7 @@ FrameSinkManagerImpl::FrameSinkManagerImpl(const InitParams& params)
       hint_session_factory_(params.hint_session_factory),
       frame_sink_manager_receiver_(std::in_place_type<Receiver>, this) {
   if (mojo::IsDirectReceiverSupported() && mojo::IsAsyncIOSupported() &&
-      features::IsVizDirectCompositorThreadIpcFrameSinkManagerEnabled()) {
+      params.use_direct_receiver) {
     frame_sink_manager_receiver_.emplace<DirectReceiver>(
         mojo::DirectReceiverKey{}, this);
   }
@@ -122,6 +127,31 @@ FrameSinkManagerImpl::FrameSinkManagerImpl(const InitParams& params)
   if (ui::DisplayLinkMac::SupportsDisplayLinkMacInBrowser()) {
     ui::VSyncProviderMac::GetInstance();
   }
+
+  // To support CADisplayLink in the GPU process, WindowServer events must be
+  // manually pumped because child processes lack the standard NSApplication
+  // event loop. We create a dedicated thread for this purpose. Note: Do not
+  // start WindowServerEventPumpThread in the browser process, as it will
+  // interfere with the standard event loop.
+  if (ui::DisplayLinkMac::SupportsCADisplayLinkInGPU()) {
+    base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+    bool in_process_or_headless_switch =
+        command_line->HasSwitch("in-process-gpu") ||
+        command_line->HasSwitch("single-process") ||
+        command_line->HasSwitch("single-process-tests") ||
+        command_line->HasSwitch(switches::kHeadless);
+    bool in_host_process = gpu_service_ && gpu_service_->in_host_process();
+    if (!in_process_or_headless_switch && !in_host_process &&
+        !ui::WindowServerEventPumpThread::NSAppInitialized()) {
+      auto update_vsync_displays_cb =
+          base::BindRepeating(&FrameSinkManagerImpl::UpdateVSyncDisplays,
+                              weak_factory_.GetWeakPtr());
+
+      window_server_event_thread_ =
+          std::make_unique<ui::WindowServerEventPumpThread>(
+              std::move(update_vsync_displays_cb));
+    }
+  }
 #endif
 }
 
@@ -131,12 +161,12 @@ FrameSinkManagerImpl::~FrameSinkManagerImpl() {
 
   // All mojom::CompositorFrameSinks and BeginFrameSources should be deleted by
   // this point.
-  DCHECK(sink_map_.empty());
-  DCHECK(root_sink_map_.empty());
+  CHECK(sink_map_.empty());
+  CHECK(root_sink_map_.empty());
 #if BUILDFLAG(IS_ANDROID)
-  DCHECK(cached_back_buffers_.empty());
+  CHECK(cached_back_buffers_.empty());
 #endif
-  DCHECK(registered_sources_.empty());
+  CHECK(registered_sources_.empty());
 
   surface_manager_.RemoveObserver(this);
   surface_manager_.RemoveObserver(&hit_test_manager_);
@@ -157,8 +187,8 @@ void FrameSinkManagerImpl::BindAndSetClient(
     scoped_refptr<base::SingleThreadTaskRunner> task_runner,
     mojo::PendingRemote<mojom::FrameSinkManagerClient> client,
     SharedImageInterfaceProvider* shared_image_interface_provider) {
-  DCHECK(!client_);
-  DCHECK(shared_image_interface_provider);
+  CHECK(!client_);
+  CHECK(shared_image_interface_provider);
   shared_image_interface_provider_ = shared_image_interface_provider;
 
   std::visit(absl::Overload{[&](Receiver& receiver) {
@@ -185,8 +215,8 @@ void FrameSinkManagerImpl::BindAndSetClient(
 void FrameSinkManagerImpl::SetLocalClient(
     mojom::FrameSinkManagerClient* client,
     scoped_refptr<base::SingleThreadTaskRunner> ui_task_runner) {
-  DCHECK(!client_remote_);
-  DCHECK(!ui_task_runner_);
+  CHECK(!client_remote_);
+  CHECK(!ui_task_runner_);
   client_ = client;
   ui_task_runner_ = ui_task_runner;
 }
@@ -203,7 +233,7 @@ void FrameSinkManagerImpl::SetInputManagerForTesting(
 void FrameSinkManagerImpl::RegisterFrameSinkId(const FrameSinkId& frame_sink_id,
                                                bool report_activation) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(!frame_sink_data_.contains(frame_sink_id));
+  CHECK(!frame_sink_data_.contains(frame_sink_id));
 
   frame_sink_data_.emplace(std::make_pair(frame_sink_id, report_activation));
 
@@ -226,11 +256,63 @@ void FrameSinkManagerImpl::InvalidateFrameSinkId(
 
   MaybeEraseHitTestQuery(frame_sink_id);
 
+  pending_non_empty_frame_notifications_.erase(frame_sink_id);
+
   // Destroy the [Root]CompositorFrameSinkImpl if there is one.
   sink_map_.erase(frame_sink_id);
   root_sink_map_.erase(frame_sink_id);
 
   frame_sink_data_.erase(frame_sink_id);
+}
+
+void FrameSinkManagerImpl::RequestNonEmptyFrameNotification(
+    const FrameSinkId& frame_sink_id) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  // The client only arms registered frame sinks, and messages are ordered on
+  // the same pipe, so registration has already arrived. The request is dropped
+  // again by InvalidateFrameSinkId(), so it cannot outlive registration.
+  CHECK(frame_sink_data_.contains(frame_sink_id));
+
+  pending_non_empty_frame_notifications_.insert(frame_sink_id);
+
+  // Callers are expected to arm before Create(Root)CompositorFrameSink() so
+  // that no frame can be processed first. Handle a late request anyway, in case
+  // a non-empty frame has already activated: otherwise the notification would
+  // never arrive until the client happened to paint again.
+  //
+  // This is best effort and does not replace the ordering requirement. It only
+  // consults the client's current support and its last activated surface, so it
+  // misses a non-empty frame whose client has since closed its
+  // CompositorFrameSink, and one that has since been followed by an empty frame
+  // in a newer LocalSurfaceId. Security sensitive callers must arm first.
+  auto support_it = support_map_.find(frame_sink_id);
+  if (support_it == support_map_.end()) {
+    return;
+  }
+  Surface* surface = surface_manager_.GetSurfaceForId(
+      support_it->second->last_activated_surface_id());
+  if (surface && surface->HasActiveFrame() &&
+      surface->GetActiveFrame().HasVisuallyNonEmptyContent()) {
+    NotifyFirstNonEmptyFrame(frame_sink_id);
+  }
+}
+
+void FrameSinkManagerImpl::CancelNonEmptyFrameNotification(
+    const FrameSinkId& frame_sink_id) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  pending_non_empty_frame_notifications_.erase(frame_sink_id);
+}
+
+void FrameSinkManagerImpl::NotifyFirstNonEmptyFrame(
+    const FrameSinkId& frame_sink_id) {
+  // The erase makes this one-shot: subsequent non-empty frames are ignored
+  // until the client arms another request.
+  bool erased = pending_non_empty_frame_notifications_.erase(frame_sink_id);
+  CHECK(erased);
+  if (client_) {
+    client_->OnFirstNonEmptyFrame(frame_sink_id);
+  }
 }
 
 void FrameSinkManagerImpl::SetFrameSinkDebugLabel(
@@ -249,8 +331,8 @@ void FrameSinkManagerImpl::SetFrameSinkDebugLabel(
 void FrameSinkManagerImpl::CreateRootCompositorFrameSink(
     mojom::RootCompositorFrameSinkParamsPtr params) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(!root_sink_map_.contains(params->frame_sink_id));
-  DCHECK(output_surface_provider_);
+  CHECK(!root_sink_map_.contains(params->frame_sink_id));
+  CHECK(output_surface_provider_);
 
   // We are transferring ownership of |params| so remember FrameSinkId here.
   FrameSinkId frame_sink_id = params->frame_sink_id;
@@ -298,11 +380,11 @@ void FrameSinkManagerImpl::CreateCompositorDisplayLink(
           update_vsync_displays_cb);
 }
 
-void FrameSinkManagerImpl::UpdateVSyncDisplays() {
+void FrameSinkManagerImpl::UpdateVSyncDisplays(int64_t display_id) {
   for (auto& root_frame_sink : root_sink_map_) {
     if (root_frame_sink.second->external_begin_frame_source()) {
-      root_frame_sink.second->external_begin_frame_source()
-          ->UpdateVSyncDisplay();
+      root_frame_sink.second->external_begin_frame_source()->UpdateVSyncDisplay(
+          display_id);
     }
   }
 }
@@ -387,7 +469,7 @@ void FrameSinkManagerImpl::RegisterFrameSinkHierarchy(
   CHECK(!ChildContains(child_frame_sink_id, parent_frame_sink_id));
 
   auto& children = frame_sink_source_map_[parent_frame_sink_id].children;
-  DCHECK(!children.contains(child_frame_sink_id));
+  CHECK(!children.contains(child_frame_sink_id));
   children.insert(child_frame_sink_id);
 
   // Add `parent_frame_sink_id` as parent to the list tracking parents of
@@ -410,7 +492,7 @@ void FrameSinkManagerImpl::RegisterFrameSinkHierarchy(
   if (!parent_source)
     return;
 
-  DCHECK_EQ(registered_sources_.count(parent_source), 1u);
+  CHECK_EQ(registered_sources_.count(parent_source), 1u);
   RecursivelyAttachBeginFrameSource(child_frame_sink_id, parent_source);
 }
 
@@ -430,7 +512,7 @@ void FrameSinkManagerImpl::UnregisterFrameSinkHierarchy(
   CHECK(iter_child != frame_sink_source_map_.end());
 
   auto& child_mapping = iter_child->second;
-  DCHECK(std::ranges::contains(child_mapping.parent, parent_frame_sink_id));
+  CHECK(std::ranges::contains(child_mapping.parent, parent_frame_sink_id));
 
   // Delete `parent_frame_sink_id` from parent list of `child_frame_sink_id` in
   // `frame_sink_source_map_`.
@@ -450,7 +532,7 @@ void FrameSinkManagerImpl::UnregisterFrameSinkHierarchy(
 
   // Remove |child_frame_sink_id| from parents list of children.
   auto& mapping = iter_parent->second;
-  DCHECK(mapping.children.contains(child_frame_sink_id));
+  CHECK(mapping.children.contains(child_frame_sink_id));
   mapping.children.erase(child_frame_sink_id);
 
   for (auto& observer : observer_list_) {
@@ -585,7 +667,7 @@ void FrameSinkManagerImpl::DestroyFrameSinkBundle(const FrameSinkBundleId& id) {
 void FrameSinkManagerImpl::OnFirstSurfaceActivation(
     const SurfaceInfo& surface_info) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK_GT(surface_info.device_scale_factor(), 0.0f);
+  CHECK_GT(surface_info.device_scale_factor(), 0.0f);
 
   const auto* frame_sink_data =
       base::FindOrNull(frame_sink_data_, surface_info.id().frame_sink_id());
@@ -593,6 +675,32 @@ void FrameSinkManagerImpl::OnFirstSurfaceActivation(
   if (frame_sink_data && client_ && frame_sink_data->report_activation) {
     client_->OnFirstSurfaceActivation(surface_info);
   }
+}
+
+void FrameSinkManagerImpl::OnSurfaceActivated(const SurfaceId& surface_id) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  // Almost always empty, so this is a single check on the activation hot path.
+  if (pending_non_empty_frame_notifications_.empty()) {
+    return;
+  }
+  if (!pending_non_empty_frame_notifications_.contains(
+          surface_id.frame_sink_id())) {
+    return;
+  }
+
+  // Note that this observes SurfaceManager rather than
+  // CompositorFrameSinkSupport, so a client cannot suppress the notification by
+  // destroying its CompositorFrameSink immediately after submitting a frame:
+  // the surface has already activated (and may still be drawn on screen) by the
+  // time the sink goes away.
+  Surface* surface = surface_manager_.GetSurfaceForId(surface_id);
+  if (!surface || !surface->HasActiveFrame() ||
+      !surface->GetActiveFrame().HasVisuallyNonEmptyContent()) {
+    return;
+  }
+
+  NotifyFirstNonEmptyFrame(surface_id.frame_sink_id());
 }
 
 void FrameSinkManagerImpl::UpdateHitTestRegionData(
@@ -681,8 +789,8 @@ const DisplayHitTestQueryMap& FrameSinkManagerImpl::GetDisplayHitTestQuery()
 void FrameSinkManagerImpl::RegisterCompositorFrameSinkSupport(
     const FrameSinkId& frame_sink_id,
     CompositorFrameSinkSupport* support) {
-  DCHECK(support);
-  DCHECK(!support_map_.contains(frame_sink_id));
+  CHECK(support);
+  CHECK(!support_map_.contains(frame_sink_id));
 
   support_map_[frame_sink_id] = support;
 
@@ -711,7 +819,7 @@ void FrameSinkManagerImpl::UnregisterCompositorFrameSinkSupport(
   TRACE_EVENT("viz",
               "FrameSinkManagerImpl::UnregisterCompositorFrameSinkSupport",
               "frame_sink_id", frame_sink_id);
-  DCHECK(support_map_.contains(frame_sink_id));
+  CHECK(support_map_.contains(frame_sink_id));
 
   for (auto& observer : observer_list_)
     observer.OnDestroyedCompositorFrameSink(frame_sink_id);
@@ -723,26 +831,15 @@ void FrameSinkManagerImpl::UnregisterCompositorFrameSinkSupport(
   }
 
   captured_frame_sink_ids_.erase(frame_sink_id);
-  const bool was_interactive = interactive_frame_sink_ids_.erase(frame_sink_id);
-
   support_map_.erase(frame_sink_id);
-
-  // If we delete the last interactive frame sink we must do a global update
-  // since it was causing all other frame sinks to throttle.
-  if (was_interactive && interactive_frame_sink_ids_.empty()) {
-    UpdateThrottling();
-  } else {
-    // The standard path only updates the sub tree to avoid N^2 time complexity
-    // when unregistering all frame sinks
-    UpdateThrottlingRecursively(frame_sink_id);
-  }
+  UpdateThrottlingRecursively(frame_sink_id);
 }
 
 void FrameSinkManagerImpl::RegisterBeginFrameSource(
     BeginFrameSource* source,
     const FrameSinkId& frame_sink_id) {
-  DCHECK(source);
-  DCHECK_EQ(registered_sources_.count(source), 0u);
+  CHECK(source);
+  CHECK_EQ(registered_sources_.count(source), 0u);
 
   registered_sources_[source] = frame_sink_id;
   RecursivelyAttachBeginFrameSource(frame_sink_id, source);
@@ -754,8 +851,8 @@ void FrameSinkManagerImpl::RegisterBeginFrameSource(
 
 void FrameSinkManagerImpl::UnregisterBeginFrameSource(
     BeginFrameSource* source) {
-  DCHECK(source);
-  DCHECK_EQ(registered_sources_.count(source), 1u);
+  CHECK(source);
+  CHECK_EQ(registered_sources_.count(source), 1u);
 
   FrameSinkId frame_sink_id = registered_sources_[source];
   registered_sources_.erase(source);
@@ -843,31 +940,65 @@ void FrameSinkManagerImpl::RecursivelyDetachBeginFrameSource(
 
 CapturableFrameSink* FrameSinkManagerImpl::FindCapturableFrameSink(
     const VideoCaptureTarget& target) {
+  if (!target.frame_sink_id.is_valid()) {
+    return nullptr;
+  }
+
   // Search the known CompositorFrameSinkSupport objects for region capture
-  // bounds matching the crop ID specified by |target| (if one was set), and
-  // return the corresponding frame sink.
+  // bounds matching the crop ID specified by `target` (if one was set), and
+  // return the corresponding frame sink. The search must be restricted to
+  // `target.frame_sink_id` and its child frame sinks (e.g. Out-Of-Process
+  // iframes) to prevent capturing an unrelated frame sink (such as an
+  // unselected tab).
   if (IsRegionCapture(target.sub_target)) {
     const auto crop_id = std::get<RegionCaptureCropId>(target.sub_target);
     for (const auto& id_and_sink : support_map_) {
       const RegionCaptureBounds& bounds =
           id_and_sink.second->current_capture_bounds();
-      if (bounds.bounds().contains(crop_id)) {
+      if (!bounds.bounds().contains(crop_id)) {
+        continue;
+      }
+      if (id_and_sink.first == target.frame_sink_id ||
+          ChildContains(target.frame_sink_id, id_and_sink.first)) {
         return id_and_sink.second;
       }
     }
     return nullptr;
   }
 
-  FrameSinkId frame_sink_id = target.frame_sink_id;
-  if (!frame_sink_id.is_valid())
-    return nullptr;
-
-  return base::FindPtrOrNull(support_map_, frame_sink_id);
+  return base::FindPtrOrNull(support_map_, target.frame_sink_id);
 }
 
 void FrameSinkManagerImpl::OnCapturerConnectionLost(
     FrameSinkVideoCapturerImpl* capturer) {
   video_capturers_.erase(capturer);
+}
+
+bool FrameSinkManagerImpl::IsValidUnboundedFrameSinkId(
+    const FrameSinkId& parent_frame_sink_id,
+    const FrameSinkId& unbounded_frame_sink_id) const {
+  // Unbounded surface FrameSinkIds are allocated by the browser process, so
+  // they must not use the renderer's own client_id namespace.
+  if (unbounded_frame_sink_id.client_id() == parent_frame_sink_id.client_id()) {
+    return false;
+  }
+  // Check the hierarchy tree to verify unbounded_frame_sink_id belongs to the
+  // frame sink hierarchy.
+  if (ChildContains(parent_frame_sink_id, unbounded_frame_sink_id)) {
+    return true;
+  }
+  FrameSinkId root_id = parent_frame_sink_id;
+  while (!root_sink_map_.contains(root_id)) {
+    FrameSinkId oldest_parent = GetOldestParentByChildFrameId(root_id);
+    if (!oldest_parent.is_valid()) {
+      break;
+    }
+    root_id = oldest_parent;
+  }
+  if (root_id != parent_frame_sink_id && root_id.is_valid()) {
+    return ChildContains(root_id, unbounded_frame_sink_id);
+  }
+  return false;
 }
 
 bool FrameSinkManagerImpl::ChildContains(
@@ -892,12 +1023,12 @@ InputManager* FrameSinkManagerImpl::GetInputManager() {
   return input_manager_.get();
 }
 
-void FrameSinkManagerImpl::SubmitHitTestRegionList(
+bool FrameSinkManagerImpl::SubmitHitTestRegionList(
     const SurfaceId& surface_id,
     uint64_t frame_index,
     std::optional<HitTestRegionList> hit_test_region_list) {
-  hit_test_manager_.SubmitHitTestRegionList(surface_id, frame_index,
-                                            std::move(hit_test_region_list));
+  return hit_test_manager_.SubmitHitTestRegionList(
+      surface_id, frame_index, std::move(hit_test_region_list));
 }
 
 void FrameSinkManagerImpl::OnFrameTokenChangedDirect(
@@ -928,7 +1059,7 @@ void FrameSinkManagerImpl::OnFrameTokenChanged(const FrameSinkId& frame_sink_id,
 VideoDetector* FrameSinkManagerImpl::CreateVideoDetectorForTesting(
     const base::TickClock* tick_clock,
     scoped_refptr<base::SequencedTaskRunner> task_runner) {
-  DCHECK(!video_detector_);
+  CHECK(!video_detector_);
   video_detector_ = std::make_unique<VideoDetector>(
       GetRegisteredFrameSinkIds(), surface_manager(), tick_clock, task_runner);
   return video_detector_.get();
@@ -1062,16 +1193,6 @@ void FrameSinkManagerImpl::DiscardPendingCopyOfOutputRequests(
   }
 }
 
-#if BUILDFLAG(IS_ANDROID)
-void FrameSinkManagerImpl::SetPreferEfficientScheduling(
-    bool prefer_efficient_scheduling) const {
-  if (hint_session_factory_) {
-    hint_session_factory_->SetPreferPowerEfficientScheduling(
-        prefer_efficient_scheduling);
-  }
-}
-#endif
-
 void FrameSinkManagerImpl::OnCaptureStarted(const FrameSinkId& id) {
   if (captured_frame_sink_ids_.insert(id).second) {
     UpdateThrottling();
@@ -1121,7 +1242,7 @@ void FrameSinkManagerImpl::CacheBackBuffer(
     return;
   }
 
-  DCHECK(!cached_back_buffers_.contains(cache_id));
+  CHECK(!cached_back_buffers_.contains(cache_id));
   cached_back_buffers_[cache_id] = root_frame_sink->GetCacheBackBufferCb();
 }
 
@@ -1137,19 +1258,7 @@ void FrameSinkManagerImpl::UpdateDebugRendererSettings(
   debug_settings_ = debug_settings;
 }
 
-void FrameSinkManagerImpl::OnFrameSinkInteractionChanged(
-    const FrameSinkId& frame_sink_id,
-    bool is_handling_interaction) {
-  if (is_handling_interaction) {
-    interactive_frame_sink_ids_.insert(frame_sink_id);
-  } else {
-    interactive_frame_sink_ids_.erase(frame_sink_id);
-  }
 
-  // Interaction throttling changes global state, so do a full throttling
-  // update.
-  UpdateThrottling();
-}
 
 void FrameSinkManagerImpl::UpdateThrottlingRecursively(
     FrameSinkId frame_sink_id) {
@@ -1162,26 +1271,18 @@ void FrameSinkManagerImpl::UpdateThrottlingRecursively(
                     if (auto* support = GetFrameSinkForId(child_id)) {
                       support->SetThrottleInterval(default_throttle);
                       support->SetAllowThrottling(true);
-                      if (features::ShouldThrottleWhenInteractiveFrameSinks()) {
-                        support->SetThrottledDueToInteraction(
-                            !interactive_frame_sink_ids_.empty());
-                      }
                     }
                   });
 
   bool check_throttles = ThrottleIntervalHasEffect();
   bool check_captures = !captured_frame_sink_ids_.empty();
-  bool check_interactions = base::FeatureList::IsEnabled(
-                                features::kThrottleFrameSinksOnInteraction) &&
-                            !interactive_frame_sink_ids_.empty();
 
-  if (!check_throttles && !check_captures && !check_interactions) {
+  if (!check_throttles && !check_captures) {
     return;
   }
 
   base::flat_set<FrameSinkId> throttles;
   base::flat_set<FrameSinkId> captures;
-  base::flat_set<FrameSinkId> interactions;
 
   // Identify anything which would affect throttling from ancestors or
   // descendants.
@@ -1199,11 +1300,6 @@ void FrameSinkManagerImpl::UpdateThrottlingRecursively(
     if (check_captures && captured_frame_sink_ids_.contains(id)) {
       captures.insert(root);
     }
-
-    // Throttle all clients which are not interactive.
-    if (check_interactions && interactive_frame_sink_ids_.contains(id)) {
-      interactions.insert(id);
-    }
   };
 
   RecurseParents(frame_sink_id, [&](const FrameSinkId& parent) {
@@ -1217,7 +1313,7 @@ void FrameSinkManagerImpl::UpdateThrottlingRecursively(
   });
 
   // Apply the identified rules.
-  ApplyThrottlingRules(throttles, captures, interactions);
+  ApplyThrottlingRules(throttles, captures);
 }
 
 void FrameSinkManagerImpl::Throttle(const std::vector<FrameSinkId>& ids,
@@ -1240,8 +1336,7 @@ void FrameSinkManagerImpl::StopThrottlingAllFrameSinks() {
 
 void FrameSinkManagerImpl::ApplyThrottlingRules(
     const base::flat_set<FrameSinkId>& throttled_roots,
-    const base::flat_set<FrameSinkId>& captured_roots,
-    const base::flat_set<FrameSinkId>& interacting_roots) {
+    const base::flat_set<FrameSinkId>& captured_roots) {
   // Apply throttling
   if (ThrottleIntervalHasEffect()) {
     for (const auto& id : throttled_roots) {
@@ -1261,13 +1356,6 @@ void FrameSinkManagerImpl::ApplyThrottlingRules(
       }
     });
   }
-
-  // Interacting clients should not be throttled.
-  for (const FrameSinkId& id : interacting_roots) {
-    if (auto* support = GetFrameSinkForId(id)) {
-      support->SetThrottledDueToInteraction(false);
-    }
-  }
 }
 
 void FrameSinkManagerImpl::UpdateThrottling() {
@@ -1279,14 +1367,9 @@ void FrameSinkManagerImpl::UpdateThrottling() {
   for (auto& [id, support] : support_map_) {
     support->SetThrottleInterval(gloabl_throttle);
     support->SetAllowThrottling(true);
-    if (features::ShouldThrottleWhenInteractiveFrameSinks()) {
-      support->SetThrottledDueToInteraction(
-          !interactive_frame_sink_ids_.empty());
-    }
   }
 
-  ApplyThrottlingRules(frame_sink_ids_to_throttle_, captured_frame_sink_ids_,
-                       interactive_frame_sink_ids_);
+  ApplyThrottlingRules(frame_sink_ids_to_throttle_, captured_frame_sink_ids_);
 }
 
 bool FrameSinkManagerImpl::ThrottleIntervalHasEffect() const {
@@ -1375,7 +1458,7 @@ bool FrameSinkManagerImpl::IsFrameSinkIdInRootSinkMap(
 }
 
 gpu::SharedImageInterface* FrameSinkManagerImpl::GetSharedImageInterface() {
-  DCHECK(shared_image_interface_provider_);
+  CHECK(shared_image_interface_provider_);
   return shared_image_interface_provider_->GetSharedImageInterface();
 }
 
@@ -1388,11 +1471,11 @@ FrameSinkManagerImpl::GetViewTransitionResourcesCapturedCallback() {
 
 void FrameSinkManagerImpl::StartFrameCounting(base::TimeTicks start_time,
                                               base::TimeDelta bucket_size) {
-  DCHECK(!frame_counter_.has_value());
+  CHECK(!frame_counter_.has_value());
   frame_counter_.emplace(start_time, bucket_size);
 
   for (auto& [sink_id, support] : support_map_) {
-    DCHECK_EQ(sink_id, support->frame_sink_id());
+    CHECK_EQ(sink_id, support->frame_sink_id());
     frame_counter_->AddFrameSink(sink_id, support->is_root(),
                                  GetFrameSinkDebugLabel(sink_id));
   }
@@ -1523,6 +1606,15 @@ void FrameSinkManagerImpl::RequestBeginFrameForGpuService(bool toggle) {
 
 GpuServiceImpl* FrameSinkManagerImpl::GetGpuService() {
   return gpu_service_;
+}
+
+bool FrameSinkManagerImpl::IsChildOf(const FrameSinkId& parent,
+                                     const FrameSinkId& child) const {
+  auto it = frame_sink_source_map_.find(parent);
+  if (it == frame_sink_source_map_.end()) {
+    return false;
+  }
+  return it->second.children.contains(child);
 }
 
 }  // namespace viz

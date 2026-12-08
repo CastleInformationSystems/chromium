@@ -5,6 +5,8 @@
 #ifndef UI_DISPLAY_MAC_EXTERNAL_DISPLAY_LINK_MAC_H_
 #define UI_DISPLAY_MAC_EXTERNAL_DISPLAY_LINK_MAC_H_
 
+#import <CoreGraphics/CGDirectDisplay.h>
+
 #include <memory>
 
 #include "base/memory/scoped_refptr.h"
@@ -15,15 +17,14 @@
 namespace ui {
 
 // Unlike CADisplayLinkMac and CVDisplayLinkMac, ExternalDisplayLinkMac itself
-// does not register a CADisplaylink directly from CoreAnimation. Instead,
-// ExternalDisplayLinkMac creates an DisplayLinkMac object and gets its VSync
-// from VSyncProviderMac.
+// does not register a CADisplayLink directly from CoreAnimation. Instead,
+// ExternalDisplayLinkMac creates a DisplayLinkMac object and receives VSync
+// ticks from VSyncProviderMac.
 class ExternalDisplayLinkMac : public DisplayLinkMac {
  public:
   // Return a new ExternalDisplayLinkMac for each call.
-  static scoped_refptr<DisplayLinkMac> GetForDisplay(int64_t display_id);
-
-  static bool IsDisplayLinkSupported(int64_t display_id);
+  static scoped_refptr<DisplayLinkMac> GetForDisplay(
+      CGDirectDisplayID display_id);
 
   // DisplayLinkMac implementation
   std::unique_ptr<VSyncCallbackMac> RegisterCallback(
@@ -39,15 +40,22 @@ class ExternalDisplayLinkMac : public DisplayLinkMac {
   // Retrieves the current (“now”) time of a given display link.
   base::TimeTicks GetCurrentTime() const override;
 
+  void OnSuspend() override;
+
  private:
-  explicit ExternalDisplayLinkMac(int64_t display_id);
+  explicit ExternalDisplayLinkMac(CGDirectDisplayID display_id);
   ~ExternalDisplayLinkMac() override;
 
   // This is called by VSyncCallbackMac's destructor.
   void UnregisterCallback(VSyncCallbackMac* callback);
 
+  // Record Viz.ExternalBeginFrameSourceMac.DisplayLink.Create2 per display
+  // within GetForDisplay().
+  static void TryRecordDisplayLinkCreation(CGDirectDisplayID display_id,
+                                           bool success);
+
   // The display this display link is attached to.
-  const int64_t display_id_;
+  const CGDirectDisplayID display_id_;
 
   raw_ptr<VSyncProviderMac> vsync_provider_;
 

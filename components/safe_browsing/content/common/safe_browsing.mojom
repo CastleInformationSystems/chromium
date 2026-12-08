@@ -12,45 +12,6 @@ import "services/network/public/mojom/http_request_headers.mojom";
 import "third_party/blink/public/mojom/tokens/tokens.mojom";
 import "url/mojom/url.mojom";
 
-// Provided by the browser and used by renderers to perform SafeBrowsing URL
-// checks.
-interface SafeBrowsing {
-  // Queries SafeBrowsing whether |url| is safe to load, and creates a
-  // SafeBrowsingUrlChecker interface.
-  //
-  // The check and (subsequent checks performed using SafeBrowsingUrlChecker)
-  // checks against SafeBrowsing's Malware, Phishing, and UwS blocklists.
-  //
-  // `frame_token` is set when the request originates from the context of a
-  // frame. Dedicated workers are associated with a frame context and will
-  // have the value set. Service workers and shared workers are not associated
-  // with a frame and will have it set to null.
-  //
-  // The SafeBrowsingUrlChecker interface should be used (and only used) for
-  // subsequent checks of redirects, so that the server side could keep track of
-  // the redirect chain. Disconnecting the checker interface cancels on-going
-  // URL checks. Please note that in that case if the check started by this
-  // method hasn't completed yet, it will also be canceled and the callback is
-  // ran with |proceed == true| and |showed_interstitial == false| as if the URL
-  // is safe.
-  //
-  // |proceed| indicates whether it is okay to proceed with loading the URL.
-  // |showed_interstitial| indicates whether the SafeBrowsing interstitial page
-  // has been shown to the user.
-  CreateCheckerAndCheck(blink.mojom.LocalFrameToken? frame_token,
-                        pending_receiver<SafeBrowsingUrlChecker> receiver,
-                        url.mojom.Url url,
-                        string method,
-                        network.mojom.HttpRequestHeaders headers,
-                        int32 load_flags,
-                        bool has_user_gesture,
-                        bool originated_from_service_worker)
-      => (bool proceed, bool showed_interstitial);
-
-  // Bind an additional pipe to this instance of the SafeBrowsing interface.
-  Clone(pending_receiver<SafeBrowsing> receiver);
-};
-
 // Used to store the name and value of an HTML Element's attribute.
 struct AttributeNameValue {
   string name;
@@ -160,6 +121,8 @@ enum ClientSideDetectionType {
   kImageEmbeddingMatch,
   // User reported an unsafe site.
   kUserReport,
+  // Unfamiliar login page triggered.
+  kUnfamiliarLoginPage,
 };
 
 // LINT.ThenChange(//tools/metrics/histograms/metadata/sb_client/histograms.xml:ClassifierRequestType)
@@ -186,18 +149,6 @@ interface PhishingDetector {
 interface PhishingModelSetter {
   // A classification model for client-side phishing detection in addition to
   // the image embedding model. This call sends the model and the image
-  // embedding model from browser process to the renderer process. This function
-  // call should only be called for Enhanced Safe Browsing enabled users who
-  // will allow the ImageEmbedding output as part of the CSD-Phishing ping to be
-  // sent to CSPP for better model training. All else is the same as the
-  // SetPhishingFlatBufferModel function.
-  SetImageEmbeddingAndPhishingFlatBufferModel(
-      mojo_base.mojom.ReadOnlySharedMemoryRegion region,
-      mojo_base.mojom.ReadOnlyFile? tflite_model,
-      mojo_base.mojom.ReadOnlyFile? image_embedding_model);
-
-  // A classification model for client-side phishing detection in addition to
-  // the image embedding model. This call sends the model and the image
   // embedding model from the browser process to the renderer process. This
   // function call should only be called for Enhanced Safe Browsing enabled
   // users who will allow the ImageEmbedding output as part of the CSD-Phishing
@@ -216,14 +167,6 @@ interface PhishingModelSetter {
   // classification process, and this function will attach the model to an
   // already existing model object in the renderer process. It must only be
   // called if the version of `image_embedding_model` matches the existing
-  // classification model metadata version.
-  AttachImageEmbeddingModel(
-      mojo_base.mojom.ReadOnlyFile? image_embedding_model);
-
-  // The image embedding model is a complementary model that is used with the
-  // classification process, and this function will attach the model to an
-  // already existing model object in the renderer process. It must only be
-  // called if the version of `image_embedding_model` matches the existing
   // classification model metadata version. Input width and height for image
   // embedding are included in the parameter to be used during the embedding
   // renderer process.
@@ -231,17 +174,6 @@ interface PhishingModelSetter {
       int32 image_embedding_input_width,
       int32 image_embedding_input_height,
       mojo_base.mojom.ReadOnlyFile? image_embedding_model);
-
-  // A classification model for client-side phishing detection. This call sends
-  // the model from the browser process to the renderer process. The model is
-  // sent as a safe_browsing::ClientSideModel flatbuffer string in a
-  // ReadOnlySharedMemoryRegion to client-side phishing detection on the
-  // renderer process. An invalid region is used to disable classification. The
-  // |tflite_model| is a file handle with contents a TfLite model, which is used
-  // to classify the appearance of pages.
-  SetPhishingFlatBufferModel(
-      mojo_base.mojom.ReadOnlySharedMemoryRegion region,
-      mojo_base.mojom.ReadOnlyFile? tflite_model);
 
   // A classification model for client-side phishing detection. This call sends
   // the model from the browser process to the renderer process. The
@@ -273,6 +205,8 @@ interface PhishingModelSetterTestObserver {
 // Enum representing possible outcomes of the renderer-side image embedding
 // process. These values are persisted to logs. Entries should not be renumbered
 // and numeric values should never be reused.
+//
+// LINT.IfChange(PhishingImageEmbeddingResult)
 enum PhishingImageEmbeddingResult {
   // The feature collection succeeded.
   kSuccess,
@@ -285,7 +219,12 @@ enum PhishingImageEmbeddingResult {
   kForwardBackTransition,
   // the image embedder process failed
   kFailed,
+  // Invalid URL request came in that is not HTTP/HTTPS or GET requests.
+  kInvalidURLFormatRequest,
+  // WebDocumentLoader failed to load.
+  kInvalidDocumentLoader,
 };
+// LINT.ThenChange(//components/safe_browsing/core/browser/client_side_detection_host_base.h:ImageEmbeddingResult)
 
 // Interface for starting image embedding. This is scoped to a
 // particular RenderFrame.

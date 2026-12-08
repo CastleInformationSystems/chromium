@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#import "base/apple/foundation_util.h"
 #import "base/functional/bind.h"
 #import "base/ios/ios_util.h"
 #import "base/strings/stringprintf.h"
@@ -10,23 +11,27 @@
 #import "base/test/ios/wait_util.h"
 #import "components/omnibox/browser/omnibox_pref_names.h"
 #import "components/translate/core/browser/translate_pref_names.h"
+#import "ios/chrome/browser/fullscreen/public/fullscreen_metrics.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/test/fullscreen_app_interface.h"
+#import "ios/chrome/browser/metrics/model/metrics_app_interface.h"
+#import "ios/chrome/browser/popup_menu/public/popup_menu_constants.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
+#import "ios/chrome/grit/ios_strings.h"
+#import "ios/chrome/test/earl_grey/chrome_actions.h"
 #import "ios/chrome/test/earl_grey/chrome_earl_grey.h"
 #import "ios/chrome/test/earl_grey/chrome_earl_grey_ui.h"
 #import "ios/chrome/test/earl_grey/chrome_matchers.h"
+#import "ios/chrome/test/earl_grey/chrome_test_case.h"
 #import "ios/chrome/test/earl_grey/scoped_block_popups_pref.h"
-#import "ios/chrome/test/earl_grey/web_http_server_chrome_test_case.h"
 #import "ios/chrome/test/scoped_eg_synchronization_disabler.h"
 #import "ios/testing/earl_grey/app_launch_manager.h"
 #import "ios/testing/earl_grey/disabled_test_macros.h"
 #import "ios/testing/earl_grey/earl_grey_test.h"
 #import "ios/web/common/features.h"
-#import "ios/web/public/test/http_server/error_page_response_provider.h"
-#import "ios/web/public/test/http_server/http_server.h"
-#import "ios/web/public/test/http_server/http_server_util.h"
 #import "net/test/embedded_test_server/embedded_test_server.h"
+#import "net/test/embedded_test_server/http_response.h"
+#import "ui/base/l10n/l10n_util.h"
 #import "url/gurl.h"
 
 using base::test::ios::kWaitForJSCompletionTimeout;
@@ -40,10 +45,17 @@ namespace {
 // The page height of test pages. This must be big enough to triger fullscreen.
 const int kPageHeightEM = 400;
 
+// Tolerance for width increase check.
+const CGFloat kViewportFitCoverTolerance = 5.0;
+
+// Identifier for Find in Page Done button in iOS's system Find Navigator.
+constexpr char kFindInPageDoneButtonID[] = "find.doneButton";
+
 // Hides the toolbar by scrolling down.
 void HideToolbarUsingUI() {
   [[EarlGrey selectElementWithMatcher:WebStateScrollViewMatcher()]
-      performAction:grey_swipeSlowInDirection(kGREYDirectionUp)];
+      performAction:grey_swipeSlowInDirectionWithStartPoint(kGREYDirectionUp,
+                                                            0.5, 0.75)];
 }
 
 // A PDF itself can take a little longer to appear even after the page is
@@ -78,13 +90,58 @@ std::unique_ptr<net::test_server::HttpResponse> CreateHttpResponse(
   return response;
 }
 
+int GetWidth(const base::Value& value) {
+  if (value.is_double()) {
+    return static_cast<int>(value.GetDouble());
+  }
+  return value.GetInt();
+}
+
+// Helper function to return the HTML string for the fixed bottom element test.
+std::string GetFixedBottomHtml() {
+  return "<!DOCTYPE html>\n"
+         "<html>\n"
+         "<head>\n"
+         "  <meta name='viewport' content='width=device-width, "
+         "initial-scale=1.0'>\n"
+         "  <style>\n"
+         "    body { margin: 0; height: 2000px; }\n"
+         "    #fixed { \n"
+         "      position: fixed; \n"
+         "      bottom: 0; \n"
+         "      left: 0; \n"
+         "      right: 0; \n"
+         "      height: 50px; \n"
+         "      background-color: red; \n"
+         "    }\n"
+         "  </style>\n"
+         "</head>\n"
+         "<body>\n"
+         "  <div id='fixed'>Fixed</div>\n"
+         "</body>\n"
+         "</html>";
+}
+
+// Helper function to create 404 Not Found responses.
+std::unique_ptr<net::test_server::HttpResponse> NotFoundResponse() {
+  auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+  response->set_code(net::HTTP_NOT_FOUND);
+  return response;
+}
+
 }  // namespace
 
 #pragma mark - Tests
 
 // Fullscreens tests for Chrome.
 // TODO(crbug.com/40849153): Remove the "ZZZ" when the bug is fixed.
-@interface ZZZFullscreenTestCase : WebHttpServerChromeTestCase
+@interface ZZZFullscreenTestCase : ChromeTestCase
+@end
+
+@interface ZZZFullscreenTestCase () {
+  // A map of request URLs to HTML responses.
+  std::map<std::string, std::string> _responses;
+}
 @end
 
 @implementation ZZZFullscreenTestCase
@@ -92,6 +149,10 @@ std::unique_ptr<net::test_server::HttpResponse> CreateHttpResponse(
 - (AppLaunchConfiguration)appConfigurationForTestCase {
   AppLaunchConfiguration config;
   config.features_disabled.push_back(web::features::kSmoothScrollingDefault);
+  config.features_disabled.push_back(kFullscreenRefactoring);
+  // TODO(crbug.com/511992708): Fix these tests when Chrome Next is enabled.
+  config.features_disabled.push_back(kChromeNextIa);
+  config.features_enabled.push_back(kHideToolbar);
   return config;
 }
 
@@ -104,6 +165,31 @@ std::unique_ptr<net::test_server::HttpResponse> CreateHttpResponse(
 
   [ChromeEarlGrey setBoolValue:NO
              forLocalStatePref:omnibox::kIsOmniboxInBottomPosition];
+
+  if ([ChromeEarlGrey mainTabCount] == 0) {
+    [ChromeEarlGrey openNewTab];
+  } else {
+    [ChromeEarlGrey selectTabAtIndex:0];
+  }
+
+  auto* responses = &_responses;
+  self.testServer->RegisterRequestHandler(base::BindRepeating(
+      [](std::map<std::string, std::string>* responses,
+         const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        if (request.relative_url == "/two_pages.pdf" ||
+            request.relative_url == "/single_page_wide.pdf") {
+          return nullptr;
+        }
+        auto it = responses->find(request.relative_url);
+        if (it != responses->end()) {
+          return CreateHttpResponse(it->second);
+        }
+        return NotFoundResponse();
+      },
+      responses));
+
+  GREYAssertTrue(self.testServer->Start(), @"Test server failed to start.");
 }
 
 - (void)tearDownHelper {
@@ -116,8 +202,7 @@ std::unique_ptr<net::test_server::HttpResponse> CreateHttpResponse(
 // Verifies that the content offset of the web view is set up at the correct
 // initial value when initially displaying a PDF.
 - (void)testLongPDFInitialState {
-  GURL URL = web::test::HttpServer::MakeUrl(
-      "http://ios/testing/data/http_server_files/two_pages.pdf");
+  GURL URL = self.testServer->GetURL("/two_pages.pdf");
   [ChromeEarlGrey loadURL:URL];
   WaitforPDFExtensionView();
   [ChromeEarlGreyUI waitForToolbarVisible:YES];
@@ -140,8 +225,7 @@ std::unique_ptr<net::test_server::HttpResponse> CreateHttpResponse(
 // Verifies that the toolbar is not hidden when scrolling a short pdf, as the
 // entire document is visible without hiding the toolbar.
 - (void)testSmallWidePDFScroll {
-  GURL URL = web::test::HttpServer::MakeUrl(
-      "http://ios/testing/data/http_server_files/single_page_wide.pdf");
+  GURL URL = self.testServer->GetURL("/single_page_wide.pdf");
   [ChromeEarlGrey loadURL:URL];
   WaitforPDFExtensionView();
 
@@ -158,31 +242,29 @@ std::unique_ptr<net::test_server::HttpResponse> CreateHttpResponse(
 // Verifies that the toolbar properly appears/disappears when scrolling up/down
 // on a PDF that is long in length and wide in width.
 - (void)testLongPDFScroll {
-  GURL URL = web::test::HttpServer::MakeUrl(
-      "http://ios/testing/data/http_server_files/two_pages.pdf");
+  GURL URL = self.testServer->GetURL("/two_pages.pdf");
   [ChromeEarlGrey loadURL:URL];
   WaitforPDFExtensionView();
 
   // Test that the toolbar is hidden after a user swipes up.
-  [[EarlGrey selectElementWithMatcher:WebStateScrollViewMatcher()]
-      performAction:grey_scrollInDirection(kGREYDirectionDown, 200)];
+  [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
+      performAction:grey_swipeFastInDirection(kGREYDirectionUp)];
   [ChromeEarlGreyUI waitForToolbarVisible:NO];
 
   // Test that the toolbar is visible after a user swipes down.
-  [[EarlGrey selectElementWithMatcher:WebStateScrollViewMatcher()]
+  [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
       performAction:grey_swipeFastInDirection(kGREYDirectionDown)];
   [ChromeEarlGreyUI waitForToolbarVisible:YES];
 
   // Test that the toolbar is hidden after a user swipes up.
-  [[EarlGrey selectElementWithMatcher:WebStateScrollViewMatcher()]
-      performAction:grey_scrollInDirection(kGREYDirectionDown, 200)];
+  [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
+      performAction:grey_swipeFastInDirection(kGREYDirectionUp)];
   [ChromeEarlGreyUI waitForToolbarVisible:NO];
 }
 
 // Tests that link clicks from a chrome:// to chrome:// link result in the
 // header being shown even if was not previously shown.
-// TODO(crbug.com/461735565): Test flaky on device and simulator.
-- (void)DISABLED_testChromeToChromeURLKeepsHeaderOnScreen {
+- (void)testChromeToChromeURLKeepsHeaderOnScreen {
   const GURL kChromeAboutURL("chrome://chrome-urls");
   [ChromeEarlGrey loadURL:kChromeAboutURL];
   [ChromeEarlGrey waitForWebStateContainingText:"chrome://version"];
@@ -224,20 +306,19 @@ std::unique_ptr<net::test_server::HttpResponse> CreateHttpResponse(
 
 // Tests hiding and showing of the header with a user scroll on a long page.
 - (void)testHideHeaderUserScrollLongPage {
-  self.testServer->RegisterRequestHandler(base::BindRepeating(
-      [](const net::test_server::HttpRequest& request)
-          -> std::unique_ptr<net::test_server::HttpResponse> {
-        if (request.relative_url == "/tallpage") {
-          return CreateHttpResponse(base::StringPrintf(
-              "<p style='height:%dem'>a</p><p>b</p>", kPageHeightEM));
-        }
-        return nullptr;
-      }));
+  _responses["/tallpage"] =
+      base::StringPrintf("<p style='height:%dem'>a</p><p>b</p>", kPageHeightEM);
 
-  GREYAssertTrue(self.testServer->Start(), @"The server has not started");
   GURL URL = self.testServer->GetURL("/tallpage");
-  [ChromeEarlGrey loadURL:URL];
+  [ChromeEarlGrey loadURL:URL withTimeout:kWaitForPageLoadTimeout];
   [ChromeEarlGreyUI waitForToolbarVisible:YES];
+  [ChromeEarlGrey waitForPageToFinishLoading];
+
+  // Set up the histogram tester after initial page load so that only the
+  // fullscreen transitions triggered by user scrolls are observed.
+  GREYAssertNil([MetricsAppInterface setupHistogramTester],
+                @"Failed to set up histogram tester.");
+
   // Simulate a user scroll down.
   HideToolbarUsingUI();
   [ChromeEarlGreyUI waitForToolbarVisible:NO];
@@ -245,33 +326,105 @@ std::unique_ptr<net::test_server::HttpResponse> CreateHttpResponse(
   [[EarlGrey selectElementWithMatcher:WebStateScrollViewMatcher()]
       performAction:grey_swipeFastInDirection(kGREYDirectionDown)];
   [ChromeEarlGreyUI waitForToolbarVisible:YES];
+
+  // User scrolling logs kUserControlled.
+  NSError* enterError = [MetricsAppInterface
+       expectCount:1
+         forBucket:static_cast<int>(
+                       FullscreenModeTransitionTrigger::kUserControlled)
+      forHistogram:@"IOS.Fullscreen.TransitionTrigger.Enter"];
+  GREYAssertNil(enterError, @"Histogram error: %@", enterError);
+
+  NSError* exitError = [MetricsAppInterface
+       expectCount:1
+         forBucket:static_cast<int>(
+                       FullscreenModeTransitionTrigger::kUserControlled)
+      forHistogram:@"IOS.Fullscreen.TransitionTrigger.Exit"];
+  GREYAssertNil(exitError, @"Histogram error: %@", exitError);
+
+  GREYAssertNil([MetricsAppInterface releaseHistogramTester],
+                @"Failed to release histogram tester.");
+}
+
+// Tests that fullscreen timing histograms are logged as expected.
+- (void)testFullscreenTimingHistograms {
+  GREYAssertNil([MetricsAppInterface setupHistogramTester],
+                @"Failed to set up histogram tester.");
+
+  _responses["/tallpage"] = base::StringPrintf(
+      "<p style='height:%dem'>a</p><p id='bottom'>b</p>", kPageHeightEM);
+
+  GURL URL = self.testServer->GetURL("/tallpage");
+  // Use the longer page-load timeout for web state appearance. The default 4s
+  // is not always enough on a cold-started app on a loaded bot.
+  [ChromeEarlGrey loadURL:URL withTimeout:kWaitForPageLoadTimeout];
+  [ChromeEarlGreyUI waitForToolbarVisible:YES];
+  [ChromeEarlGrey waitForPageToFinishLoading];
+
+  // 1. Enter fullscreen by scrolling down.
+  HideToolbarUsingUI();
+  [ChromeEarlGreyUI waitForToolbarVisible:NO];
+
+  // Verify IOS.Fullscreen.TimeNotInFullscreen is recorded.
+  NSError* notInFullscreenError =
+      [MetricsAppInterface expectTotalCount:1
+                               forHistogram:@(kTimeNotInFullscreenHistogram)];
+  GREYAssertNil(notInFullscreenError, @"Histogram error: %@",
+                notInFullscreenError);
+
+  // 2. Exit fullscreen by scrolling up.
+  [[EarlGrey selectElementWithMatcher:WebStateScrollViewMatcher()]
+      performAction:grey_swipeFastInDirection(kGREYDirectionDown)];
+  [ChromeEarlGreyUI waitForToolbarVisible:YES];
+
+  // Verify IOS.Fullscreen.TimeInFullscreen is recorded.
+  NSError* inFullscreenError =
+      [MetricsAppInterface expectTotalCount:1
+                               forHistogram:@(kTimeInFullscreenHistogram)];
+  GREYAssertNil(inFullscreenError, @"Histogram error: %@", inFullscreenError);
+
+  // 3. Scroll to the bottom of the page. The number of swipes needed depends on
+  // the viewport size, so keep swiping until the bottom is reached.
+  bool scrolledToBottom = WaitUntilConditionOrTimeout(
+      base::test::ios::kWaitForActionTimeout, ^bool {
+        if ([FullscreenAppInterface isScrolledToBottom]) {
+          return true;
+        }
+        [[EarlGrey selectElementWithMatcher:WebStateScrollViewMatcher()]
+            performAction:grey_swipeFastInDirection(kGREYDirectionUp)];
+        return false;
+      });
+  GREYAssertTrue(scrolledToBottom,
+                 @"Failed to scroll to the bottom of the page.");
+
+  // Verify IOS.Fullscreen.TimeSpentScrollingToTheBottom is recorded.
+  NSError* scrollToBottomError = [MetricsAppInterface
+      expectTotalCount:1
+          forHistogram:@(kFullscreenScrollToTheBottomTime)];
+  GREYAssertNil(scrollToBottomError, @"Histogram error: %@",
+                scrollToBottomError);
+
+  GREYAssertNil([MetricsAppInterface releaseHistogramTester],
+                @"Failed to release histogram tester.");
 }
 
 // Tests that reloading of a page shows the header even if it was not shown
 // previously.
 - (void)testShowHeaderOnReload {
-// TODO(crbug.com/482416484): Test fails on iphone device.
-#if !TARGET_IPHONE_SIMULATOR
-  if (![ChromeEarlGrey isIPadIdiom]) {
-    EARL_GREY_TEST_DISABLED(@"Fails on iPhone device.");
-  }
-#endif
-  self.testServer->RegisterRequestHandler(base::BindRepeating(
-      [](const net::test_server::HttpRequest& request)
-          -> std::unique_ptr<net::test_server::HttpResponse> {
-        if (request.relative_url == "/origin") {
-          return CreateHttpResponse(base::StringPrintf(
-              "<p style='height:%dem'>Tall page</p>"
-              "<a onclick='window.location.reload();' id='link'>link</a>",
-              kPageHeightEM));
-        }
-        return nullptr;
-      }));
+  _responses["/origin"] = base::StringPrintf(
+      "<p style='height:%dem'>Tall page</p>"
+      "<a onclick='window.location.reload();' id='link'>link</a>",
+      kPageHeightEM);
 
-  GREYAssertTrue(self.testServer->Start(), @"The server has not started");
   GURL URL = self.testServer->GetURL("/origin");
-  [ChromeEarlGrey loadURL:URL];
+  [ChromeEarlGrey loadURL:URL withTimeout:kWaitForPageLoadTimeout];
   [ChromeEarlGrey waitForWebStateContainingText:"Tall page"];
+  [ChromeEarlGrey waitForPageToFinishLoading];
+
+  // Set up the histogram tester after initial page load so that only the
+  // fullscreen exit transition triggered by the reload is observed.
+  GREYAssertNil([MetricsAppInterface setupHistogramTester],
+                @"Failed to set up histogram tester.");
 
   // Hide the toolbar.
   HideToolbarUsingUI();
@@ -279,37 +432,107 @@ std::unique_ptr<net::test_server::HttpResponse> CreateHttpResponse(
   [ChromeEarlGrey tapWebStateElementWithID:@"link"];
   // Main test is here: Make sure the header is still visible!
   [ChromeEarlGreyUI waitForToolbarVisible:YES];
+
+  // Reloading the page forces exit fullscreen via navigation, logging
+  // kForcedByCode.
+  NSError* exitError = [MetricsAppInterface
+       expectCount:1
+         forBucket:static_cast<int>(
+                       FullscreenModeTransitionTrigger::kForcedByCode)
+      forHistogram:@"IOS.Fullscreen.TransitionTrigger.Exit"];
+  GREYAssertNil(exitError, @"Histogram error: %@", exitError);
+
+  GREYAssertNil([MetricsAppInterface releaseHistogramTester],
+                @"Failed to release histogram tester.");
+}
+
+// Tests that opening Find in Page forces fullscreen and records kForcedByCode.
+// TODO(crbug.com/500414020): Implement force fullscreen in refactored code.
+- (void)testEnterForcedByCodeFindInPage {
+  _responses["/tallpage"] =
+      base::StringPrintf("<p style='height:%dem'>a</p><p>b</p>", kPageHeightEM);
+
+  const GURL URL = self.testServer->GetURL("/tallpage");
+  // Use the longer page-load timeout for web state appearance. The default 4s
+  // is not always enough on a cold-started app on a loaded bot.
+  [ChromeEarlGrey loadURL:URL withTimeout:kWaitForPageLoadTimeout];
+  [ChromeEarlGreyUI waitForToolbarVisible:YES];
+  [ChromeEarlGrey waitForPageToFinishLoading];
+
+  // Set up the histogram tester after initial page load so that only the
+  // fullscreen transitions triggered by Find in Page are observed.
+  GREYAssertNil([MetricsAppInterface setupHistogramTester],
+                @"Failed to set up histogram tester.");
+
+  // Open Find in Page from the tools menu using the same robust scroll action
+  // as find_in_page_egtest.
+  [ChromeEarlGrey waitForKeyboardToDisappear];
+  [ChromeEarlGreyUI openToolsMenu];
+  id<GREYMatcher> tableViewMatcher =
+      grey_accessibilityID(kPopupMenuToolsMenuActionListId);
+  [[[EarlGrey
+      selectElementWithMatcher:grey_allOf(
+                                   grey_accessibilityID(kToolsMenuFindInPageId),
+                                   grey_sufficientlyVisible(), nil)]
+         usingSearchAction:grey_scrollInDirection(kGREYDirectionDown, 250)
+      onElementWithMatcher:tableViewMatcher] performAction:grey_tap()];
+
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:grey_accessibilityID(
+                                              @(kFindInPageDoneButtonID))
+                                  timeout:kWaitForPageLoadTimeout];
+  [ChromeEarlGreyUI waitForAppToIdle];
+
+  // Entering Find in Page forces fullscreen, logging kForcedByCode.
+  NSError* enterError = [MetricsAppInterface
+       expectCount:1
+         forBucket:static_cast<int>(
+                       FullscreenModeTransitionTrigger::kForcedByCode)
+      forHistogram:@"IOS.Fullscreen.TransitionTrigger.Enter"];
+  GREYAssertNil(enterError, @"Histogram error: %@", enterError);
+
+  // Close Find in Page with Done button to reset UI state for subsequent tests.
+  [[EarlGrey
+      selectElementWithMatcher:grey_accessibilityID(@(kFindInPageDoneButtonID))]
+      performAction:grey_tap()];
+  [ChromeEarlGrey
+      waitForUIElementToDisappearWithMatcher:grey_accessibilityID(
+                                                 @(kFindInPageDoneButtonID))];
+  [ChromeEarlGrey waitForKeyboardToDisappear];
+  [ChromeEarlGreyUI waitForToolbarVisible:YES];
+
+  GREYAssertNil([MetricsAppInterface releaseHistogramTester],
+                @"Failed to release histogram tester.");
 }
 
 // Test to make sure the header is shown when a Tab opened by the current Tab is
 // closed even if the toolbar was not present previously.
 - (void)testShowHeaderWhenChildTabCloses {
-  std::map<GURL, std::string> responses;
-  const GURL URL = web::test::HttpServer::MakeUrl("http://origin");
-  const GURL destinationURL =
-      web::test::HttpServer::MakeUrl("http://destination");
+  const GURL URL = self.testServer->GetURL("/origin");
+  const GURL destinationURL = self.testServer->GetURL("/destination");
   // JavaScript to open a window using window.open.
   std::string javaScript =
       base::StringPrintf("window.open(\"%s\");", destinationURL.spec().c_str());
 
   // A long page with a link to execute JavaScript.
-  responses[URL] = base::StringPrintf("<p style='height:%dem'>whatever</p>"
-                                      "<a onclick='%s' id='link1'>link1</a>",
-                                      kPageHeightEM, javaScript.c_str());
+  _responses["/origin"] =
+      base::StringPrintf("<p style='height:%dem'>whatever</p>"
+                         "<a onclick='%s' id='link1'>link1</a>",
+                         kPageHeightEM, javaScript.c_str());
   // A long page with some simple text and link to close itself using
   // window.close.
   javaScript = "window.close()";
-  responses[destinationURL] =
+  _responses["/destination"] =
       base::StringPrintf("<p style='height:%dem'>whatever</p><a onclick='%s' "
                          "id='link2'>link2</a>",
                          kPageHeightEM, javaScript.c_str());
 
-  web::test::SetUpSimpleHttpServer(responses);
   ScopedBlockPopupsPref prefSetter(CONTENT_SETTING_ALLOW);
 
   [ChromeEarlGrey loadURL:URL];
   [ChromeEarlGrey waitForWebStateContainingText:"link1"];
   [ChromeEarlGrey waitForMainTabCount:1];
+  [ChromeEarlGrey waitForPageToFinishLoading];
 
   // Hide the toolbar.
   HideToolbarUsingUI();
@@ -323,6 +546,7 @@ std::unique_ptr<net::test_server::HttpResponse> CreateHttpResponse(
   [ChromeEarlGrey waitForMainTabCount:2];
 
   [ChromeEarlGrey waitForWebStateVisibleURL:destinationURL];
+  [ChromeEarlGrey waitForPageToFinishLoading];
 
   // Hide the toolbar.
   HideToolbarUsingUI();
@@ -342,29 +566,20 @@ std::unique_ptr<net::test_server::HttpResponse> CreateHttpResponse(
 // loaded from a page where the header was not see before.
 // Also tests that auto-hide works correctly on new page loads.
 - (void)testShowHeaderOnRegularPageLoad {
-  self.testServer->RegisterRequestHandler(base::BindRepeating(
-      [](const net::test_server::HttpRequest& request)
-          -> std::unique_ptr<net::test_server::HttpResponse> {
-        const std::string manyLines = base::StringPrintf(
-            "<p style='height:%dem'>a</p><p>End of lines</p>", kPageHeightEM);
+  const std::string manyLines = base::StringPrintf(
+      "<p style='height:%dem'>a</p><p>End of lines</p>", kPageHeightEM);
 
-        if (request.relative_url == "/origin") {
-          return CreateHttpResponse(
-              manyLines + "<a href='/destination' id='link1'>link1</a>");
-        } else if (request.relative_url == "/destination") {
-          return CreateHttpResponse(manyLines +
-                                    "<a href='javascript:void(0)' "
-                                    "onclick='window.history.back()' "
-                                    "id='link2'>link2</a>");
-        }
-        return nullptr;
-      }));
+  _responses["/origin"] =
+      manyLines + "<a href='/destination' id='link1'>link1</a>";
+  _responses["/destination"] = manyLines + "<a href='javascript:void(0)' "
+                                           "onclick='window.history.back()' "
+                                           "id='link2'>link2</a>";
 
-  GREYAssertTrue(self.testServer->Start(), @"The server has not started");
   GURL originURL = self.testServer->GetURL("/origin");
   [ChromeEarlGrey loadURL:originURL];
 
   [ChromeEarlGrey waitForWebStateContainingText:"link1"];
+  [ChromeEarlGrey waitForPageToFinishLoading];
   // Dismiss the toolbar.
   HideToolbarUsingUI();
   [ChromeEarlGreyUI waitForToolbarVisible:NO];
@@ -372,6 +587,7 @@ std::unique_ptr<net::test_server::HttpResponse> CreateHttpResponse(
   // Navigate to the other page.
   [ChromeEarlGrey tapWebStateElementWithID:@"link1"];
   [ChromeEarlGrey waitForWebStateContainingText:"link2"];
+  [ChromeEarlGrey waitForPageToFinishLoading];
 
   // Make sure toolbar is shown since a new load has started.
   [ChromeEarlGreyUI waitForToolbarVisible:YES];
@@ -390,23 +606,16 @@ std::unique_ptr<net::test_server::HttpResponse> CreateHttpResponse(
 // Tests that the header is shown when a native page is loaded from a page where
 // the header was not seen before.
 - (void)testShowHeaderOnNativePageLoad {
-  self.testServer->RegisterRequestHandler(base::BindRepeating(
-      [](const net::test_server::HttpRequest& request)
-          -> std::unique_ptr<net::test_server::HttpResponse> {
-        if (request.relative_url == "/origin") {
-          return CreateHttpResponse(base::StringPrintf(
-              "<p style='height:%dem'>a</p>"
-              "<a onclick='window.history.back()' id='link'>link</a>",
-              kPageHeightEM));
-        }
-        return nullptr;
-      }));
+  _responses["/origin"] = base::StringPrintf(
+      "<p style='height:%dem'>a</p>"
+      "<a onclick='window.history.back()' id='link'>link</a>",
+      kPageHeightEM);
 
-  GREYAssertTrue(self.testServer->Start(), @"The server has not started");
   GURL URL = self.testServer->GetURL("/origin");
 
   [ChromeEarlGrey loadURL:URL];
   [ChromeEarlGrey waitForWebStateContainingText:"link"];
+  [ChromeEarlGrey waitForPageToFinishLoading];
 
   // Dismiss the toolbar.
   HideToolbarUsingUI();
@@ -421,30 +630,14 @@ std::unique_ptr<net::test_server::HttpResponse> CreateHttpResponse(
 
 // Tests that the header is shown when loading an error page in a native view
 // even if fullscreen was enabled previously.
-// TODO(crbug.com/437072563): Test flaky on device.
-#if !TARGET_IPHONE_SIMULATOR
-#define MAYBE_testShowHeaderOnErrorPage DISABLED_testShowHeaderOnErrorPage
-#else
-#define MAYBE_testShowHeaderOnErrorPage testShowHeaderOnErrorPage
-#endif
-- (void)MAYBE_testShowHeaderOnErrorPage {
-  GURL errorURL = ErrorPageResponseProvider::GetDnsFailureUrl();
+- (void)testShowHeaderOnErrorPage {
+  GURL errorURL = self.testServer->GetURL("/mock/bad/");
 
-  self.testServer->RegisterRequestHandler(base::BindRepeating(
-      [](const std::string& errorURLSpec,
-         const net::test_server::HttpRequest& request)
-          -> std::unique_ptr<net::test_server::HttpResponse> {
-        if (request.relative_url == "/origin") {
-          return CreateHttpResponse(
-              base::StringPrintf("<p style='height:%dem'>a</p>"
-                                 "<a href=\"%s\" id=\"link\">bad link</a>",
-                                 kPageHeightEM, errorURLSpec.c_str()));
-        }
-        return nullptr;
-      },
-      errorURL.spec()));
+  _responses["/origin"] =
+      base::StringPrintf("<p style='height:%dem'>a</p>"
+                         "<a href=\"%s\" id=\"link\">bad link</a>",
+                         kPageHeightEM, errorURL.spec().c_str());
 
-  GREYAssertTrue(self.testServer->Start(), @"The server has not started");
   GURL URL = self.testServer->GetURL("/origin");
   [ChromeEarlGrey loadURL:URL];
   HideToolbarUsingUI();
@@ -452,27 +645,20 @@ std::unique_ptr<net::test_server::HttpResponse> CreateHttpResponse(
 
   [ChromeEarlGrey tapWebStateElementWithID:@"link"];
   [ChromeEarlGrey
-      waitForWebStateVisibleURL:ErrorPageResponseProvider::GetDnsFailureUrl()];
+      waitForWebStateVisibleURL:self.testServer->GetURL("/mock/bad/")];
   [ChromeEarlGreyUI waitForToolbarVisible:YES];
 }
 
 // Tests collapsing of toolbar when a user scroll on a long page and rotate.
 - (void)testCollapseToolbarOnScrollAndRotate {
-  self.testServer->RegisterRequestHandler(base::BindRepeating(
-      [](const net::test_server::HttpRequest& request)
-          -> std::unique_ptr<net::test_server::HttpResponse> {
-        if (request.relative_url == "/tallpage") {
-          return CreateHttpResponse(base::StringPrintf(
-              "<p style='height:%dem'>a</p><p>b</p>", kPageHeightEM));
-        }
-        return nullptr;
-      }));
+  _responses["/tallpage"] =
+      base::StringPrintf("<p style='height:%dem'>a</p><p>b</p>", kPageHeightEM);
 
-  GREYAssertTrue(self.testServer->Start(), @"The server has not started");
   GURL URL = self.testServer->GetURL("/tallpage");
 
   [ChromeEarlGrey loadURL:URL];
   [ChromeEarlGreyUI waitForToolbarVisible:YES];
+  [ChromeEarlGrey waitForPageToFinishLoading];
 
   // Scroll and check that toolbar is collapsed.
   HideToolbarUsingUI();
@@ -491,11 +677,10 @@ std::unique_ptr<net::test_server::HttpResponse> CreateHttpResponse(
 // Tests that the toolbar reappears after backgrounding and foregrounding the
 // app during or after a fast scroll.
 - (void)testShowFullToolbarAfterBackgroundDuringFastScroll {
-  std::map<GURL, std::string> responses;
-  const GURL URL = web::test::HttpServer::MakeUrl("http://tallpage");
-  responses[URL] =
+  _responses["/tallpage"] =
       base::StringPrintf("<p style='height:%dem'>a</p><p>b</p>", kPageHeightEM);
-  web::test::SetUpSimpleHttpServer(responses);
+
+  const GURL URL = self.testServer->GetURL("/tallpage");
 
   [ChromeEarlGrey loadURL:URL];
   [ChromeEarlGreyUI waitForToolbarVisible:YES];
@@ -506,6 +691,376 @@ std::unique_ptr<net::test_server::HttpResponse> CreateHttpResponse(
   [[AppLaunchManager sharedManager] backgroundAndForegroundApp];
 
   [ChromeEarlGreyUI waitForToolbarVisible:YES];
+}
+
+// Tests that tapping on the collapsed primary toolbar exits force fullscreen
+// mode.
+- (void)testTapOnCollapsedToolbarExitsForceFullscreenMode {
+  GREYAssertNil([MetricsAppInterface setupUserActionTester],
+                @"Failed to set up user action tester.");
+  GREYAssertNil([MetricsAppInterface setupHistogramTester],
+                @"Failed to set up histogram tester.");
+
+  _responses["/tallpage"] =
+      base::StringPrintf("<p style='height:%dem'>a</p><p>b</p>", kPageHeightEM);
+
+  GURL URL = self.testServer->GetURL("/tallpage");
+  [ChromeEarlGrey loadURL:URL withTimeout:kWaitForPageLoadTimeout];
+  [ChromeEarlGreyUI waitForToolbarVisible:YES];
+
+  // Long press on the omnibox to show the context menu.
+  [[EarlGrey
+      selectElementWithMatcher:grey_allOf(
+                                   chrome_test_util::DefocusedLocationView(),
+                                   grey_sufficientlyVisible(), nil)]
+      performAction:grey_longPress()];
+
+  // Tap on "Hide Toolbars" in the context menu.
+  id<GREYMatcher> hideToolbarsButton =
+      grey_allOf(grey_accessibilityLabel(
+                     l10n_util::GetNSString(IDS_IOS_TOOLBAR_MENU_HIDE_TOOLBAR)),
+                 grey_not(grey_kindOfClass([UILabel class])),
+                 grey_sufficientlyVisible(), nil);
+  [[EarlGrey selectElementWithMatcher:hideToolbarsButton]
+      performAction:grey_tap()];
+
+  [ChromeEarlGreyUI waitForToolbarVisible:NO];
+
+  GREYAssertNil([MetricsAppInterface
+                      expectCount:1
+                    forUserAction:@"Mobile.OmniboxContextMenu.HideToolbar"],
+                @"Mobile.OmniboxContextMenu.HideToolbar was not recorded");
+
+  // Verify kForcedByUser was recorded for Enter.
+  NSError* enterError = [MetricsAppInterface
+       expectCount:1
+         forBucket:static_cast<int>(
+                       FullscreenModeTransitionTrigger::kForcedByUser)
+      forHistogram:@"IOS.Fullscreen.TransitionTrigger.Enter"];
+  GREYAssertNil(enterError, @"Histogram error for Enter: %@", enterError);
+
+  // Scroll down and up to ensure we are in forced fullscreen mode and the
+  // toolbars stay hidden.
+  [[EarlGrey selectElementWithMatcher:WebStateScrollViewMatcher()]
+      performAction:grey_scrollInDirection(kGREYDirectionDown, 250)];
+  [ChromeEarlGreyUI waitForToolbarVisible:NO];
+  [[EarlGrey selectElementWithMatcher:WebStateScrollViewMatcher()]
+      performAction:grey_scrollInDirection(kGREYDirectionUp, 250)];
+  [ChromeEarlGreyUI waitForToolbarVisible:NO];
+
+  // Tap on the primary toolbar (which is collapsed).
+  [[EarlGrey selectElementWithMatcher:chrome_test_util::PrimaryToolbar()]
+      performAction:grey_tap()];
+
+  // Verify that it exits force fullscreen mode and the toolbar is visible.
+  [ChromeEarlGreyUI waitForToolbarVisible:YES];
+
+  // Verify kForcedByUser was recorded for Exit.
+  NSError* exitError = [MetricsAppInterface
+       expectCount:1
+         forBucket:static_cast<int>(
+                       FullscreenModeTransitionTrigger::kForcedByUser)
+      forHistogram:@"IOS.Fullscreen.TransitionTrigger.Exit"];
+  GREYAssertNil(exitError, @"Histogram error for Exit: %@", exitError);
+
+  GREYAssertNil([MetricsAppInterface releaseUserActionTester],
+                @"Failed to release user action tester.");
+  GREYAssertNil([MetricsAppInterface releaseHistogramTester],
+                @"Failed to release histogram tester.");
+}
+
+// Tests that viewport-fit=cover works as intended in landscape mode.
+// The test loads a page with a lime green content div and a button to toggle
+// the viewport-fit meta tag.
+// 1. In landscape, without viewport-fit=cover, the side gutters (safe area)
+//    should be white (background color).
+// 2. Tapping the button adds viewport-fit=cover to the viewport meta tag.
+// 3. The content should then expand into the safe area, making the gutters
+//    lime green.
+- (void)testViewportFitCover {
+  if ([ChromeEarlGrey isFullscreenSmoothScrollingSupported]) {
+    EARL_GREY_TEST_SKIPPED(@"Smooth scrolling not supported.");
+  }
+
+  _responses["/viewport-fit"] =
+      "<!DOCTYPE html>"
+      "<html>"
+      "<head>"
+      "  <meta id='viewport' name='viewport' "
+      "content='width=device-width, initial-scale=1.0'>"
+      "  <style>"
+      "    html { background-color: white; }"
+      "    body { background-color: white; margin: 0; }"
+      "    #content { "
+      "      background-color: lime; "
+      "      position: absolute; "
+      "      top: 0; left: 0; right: 0; bottom: 0; "
+      "    }"
+      "    #toggle { "
+      "              position: absolute; top: 50%; left: 50%; "
+      "              transform: translate(-50%, -50%); "
+      "              width: 200px; height: 100px; font-size: 20px; "
+      "z-index: 100; "
+      "              background-color: black; color: white; border: "
+      "none; }"
+      "  </style>"
+      "  <script>"
+      "    function toggle() {"
+      "      var oldMeta = document.getElementById('viewport');"
+      "      var newMeta = document.createElement('meta');"
+      "      newMeta.id = 'viewport';"
+      "      newMeta.name = 'viewport';"
+      "      if "
+      "(oldMeta.getAttribute('content').includes('viewport-fit=cover'))"
+      " {"
+      "        newMeta.setAttribute('content', 'width=device-width, "
+      "initial-scale=1.0');"
+      "        document.getElementById('toggle').innerText = 'Toggle "
+      "(now auto)';"
+      "      } else {"
+      "        newMeta.setAttribute('content', 'width=device-width, "
+      "initial-scale=1.0, viewport-fit=cover');"
+      "        document.getElementById('toggle').innerText = 'Toggle "
+      "(now cover)';"
+      "      }"
+      "      oldMeta.parentNode.replaceChild(newMeta, oldMeta);"
+      "    }"
+      "  </script>"
+      "</head>"
+      "<body>"
+      "  <div id='content'>"
+      "    <button id='toggle' onclick='toggle()'>Toggle (now "
+      "auto)</button>"
+      "  </div>"
+      "</body>"
+      "</html>";
+
+  GURL URL = self.testServer->GetURL("/viewport-fit");
+  [ChromeEarlGrey loadURL:URL];
+  [ChromeEarlGrey waitForWebStateContainingText:"Toggle (now auto)"];
+
+  // Rotate to landscape.
+  [EarlGrey rotateInterfaceToOrientation:UIInterfaceOrientationLandscapeLeft
+                                   error:nil];
+
+  UIEdgeInsets safeArea = [FullscreenAppInterface currentWindowSafeArea];
+  CGFloat inset = safeArea.left + safeArea.right;
+
+  // Read the width of the content area before toggling.
+  int widthBefore = GetWidth([ChromeEarlGrey
+      evaluateJavaScript:@"document.getElementById('content').offsetWidth"]);
+
+  // Toggle viewport-fit=cover.
+  [ChromeEarlGrey tapWebStateElementWithID:@"toggle"];
+
+  if (inset > 0) {
+    // Wait for the width to increase.
+    ConditionBlock condition = ^{
+      base::Value widthValue = [ChromeEarlGrey
+          evaluateJavaScript:@"document.getElementById('content').offsetWidth"];
+      int widthAfter = GetWidth(widthValue);
+      // Check that the increase is roughly similar to the safe area insets.
+      return widthAfter - widthBefore >= inset - kViewportFitCoverTolerance;
+    };
+    GREYAssert(
+        WaitUntilConditionOrTimeout(kWaitForJSCompletionTimeout, condition),
+        @"Width did not increase after enabling viewport-fit=cover");
+  } else {
+    // If no insets, wait for the text to update to confirm action completed.
+    [ChromeEarlGrey waitForWebStateContainingText:"Toggle (now cover)"
+                                          timeout:kWaitForJSCompletionTimeout];
+
+    int widthAfter = GetWidth([ChromeEarlGrey
+        evaluateJavaScript:@"document.getElementById('content').offsetWidth"]);
+    GREYAssertEqual(widthBefore, widthAfter,
+                    @"Width changed even without safe area insets");
+  }
+
+  // Rotate back to portrait.
+  [EarlGrey rotateInterfaceToOrientation:UIInterfaceOrientationPortrait
+                                   error:nil];
+}
+
+- (void)testFixedElementBottom {
+  // TODO(crbug.com/514648248): Re-enable this test on iPad.
+  if ([ChromeEarlGrey isIPadIdiom]) {
+    EARL_GREY_TEST_SKIPPED(@"Disabled for iPad (crbug.com/514648248).");
+  }
+
+  _responses["/fixed-bottom"] = GetFixedBottomHtml();
+
+  GURL URL = self.testServer->GetURL("/fixed-bottom");
+  [ChromeEarlGrey loadURL:URL];
+  [ChromeEarlGrey waitForWebStateContainingText:"Fixed"];
+
+  int elementBottom = GetWidth([ChromeEarlGrey
+      evaluateJavaScript:
+          @"document.getElementById('fixed').getBoundingClientRect().bottom"]);
+  int screenHeight =
+      [ChromeEarlGrey screenPositionOfScreenWithNumber:0].size.height;
+  UIEdgeInsets insets = [FullscreenAppInterface currentViewportInsets];
+  UIEdgeInsets safeArea = [FullscreenAppInterface currentWindowSafeArea];
+
+  int screenBottom = insets.top + elementBottom;
+  int expectedScreenBottom =
+      screenHeight - ([FullscreenAppInterface isFullscreenRefactoringEnabled]
+                          ? insets.bottom
+                          : MAX(insets.bottom, safeArea.bottom));
+
+  GREYAssertEqual(screenBottom, expectedScreenBottom,
+                  @"Fixed element bottom should be on top of the bottom "
+                  @"toolbar or safe area.");
+}
+
+// Tests that focusing an input does not cause a fixed bottom bar to obscure the
+// input or cause the layout viewport (window.innerHeight) to shrink by the
+// keyboard height (regression test for crbug.com/573722083).
+- (void)testFixedBottomElementWithFocusedInput {
+  // TODO(crbug.com/514648248): Re-enable this test on iPad.
+  if ([ChromeEarlGrey isIPadIdiom]) {
+    EARL_GREY_TEST_SKIPPED(@"Disabled for iPad (crbug.com/514648248).");
+  }
+
+  _responses["/focus-repro"] =
+      "<!DOCTYPE html>"
+      "<html>"
+      "<head>"
+      "  <meta name='viewport' content='width=device-width, "
+      "initial-scale=1.0'>"
+      "  <style>"
+      "    body { margin: 0; padding: 16px; box-sizing: border-box; }"
+      "    .filler { height: 210px; background: #eee; margin-bottom: 12px; }"
+      "    .bottom-filler { height: 600px; background: #eee; }"
+      "    input { width: 100%; height: 44px; font-size: 16px; "
+      "box-sizing: border-box; }"
+      "    #bar { position: fixed; bottom: 0; left: 0; right: 0; "
+      "height: 56px; background: red; z-index: 10; }"
+      "  </style>"
+      "</head>"
+      "<body>"
+      "  <div class='filler'>Filler 1</div>"
+      "  <div class='filler'>Filler 2</div>"
+      "  <input id='target' type='text' placeholder='Focus target'>"
+      "  <div class='bottom-filler'>Filler 3</div>"
+      "  <div id='bar'>Fixed Bar</div>"
+      "</body>"
+      "</html>";
+
+  GURL URL = self.testServer->GetURL("/focus-repro");
+  [ChromeEarlGrey loadURL:URL];
+  [ChromeEarlGrey waitForWebStateContainingText:"Fixed Bar"];
+  // Wait for WebKit to commit `<meta name="viewport" initial-scale=1.0>` to the
+  // UI-process `UIScrollView.zoomScale` before `TapWebElementWithId` computes
+  // its tap coordinates; otherwise `zoomScale` can still reflect the initial
+  // 980px default viewport and transition to 1.0 mid-tap, cancelling the click.
+  [ChromeEarlGrey waitForWebStateZoomScale:1.0];
+
+  int initialInnerHeight =
+      GetWidth([ChromeEarlGrey evaluateJavaScript:@"window.innerHeight"]);
+
+  // Focus the input element.
+  [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
+      performAction:chrome_test_util::TapWebElementWithId("target")];
+  [ChromeEarlGrey waitForKeyboardToAppear];
+
+  // The WebKit layout viewport (window.innerHeight) should not shrink by the
+  // keyboard height when the keyboard appears.
+  int innerHeightWithKeyboard =
+      GetWidth([ChromeEarlGrey evaluateJavaScript:@"window.innerHeight"]);
+  GREYAssertEqual(
+      initialInnerHeight, innerHeightWithKeyboard,
+      @"Layout viewport window.innerHeight should not shrink by the "
+      @"keyboard height.");
+
+  // Check that the target input element is not covered by the fixed bottom bar.
+  // Wait for WebKit's scroll-to-focus animation to settle and verify the bottom
+  // of the input rect is above or at the top of the bar rect.
+  ConditionBlock inputNotObscured = ^{
+    int inputBottom = GetWidth(
+        [ChromeEarlGrey evaluateJavaScript:@"document.getElementById('target')."
+                                           @"getBoundingClientRect().bottom"]);
+    int barTop = GetWidth([ChromeEarlGrey
+        evaluateJavaScript:
+            @"document.getElementById('bar').getBoundingClientRect().top"]);
+    return inputBottom <= barTop;
+  };
+  GREYAssert(WaitUntilConditionOrTimeout(kWaitForJSCompletionTimeout,
+                                         inputNotObscured),
+             @"Input element should not be obscured by fixed bottom bar.");
+
+  // Blur the input to hide the keyboard.
+  [ChromeEarlGrey evaluateJavaScriptForSideEffect:
+                      @"document.getElementById('target').blur()"];
+  [ChromeEarlGrey waitForKeyboardToDisappear];
+
+  // Repeat focus to verify consistency across repeat focuses.
+  [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
+      performAction:chrome_test_util::TapWebElementWithId("target")];
+  [ChromeEarlGrey waitForKeyboardToAppear];
+
+  GREYAssert(
+      WaitUntilConditionOrTimeout(kWaitForJSCompletionTimeout,
+                                  inputNotObscured),
+      @"Input element should not be obscured by fixed bottom bar on repeat "
+      @"focus.");
+
+  [ChromeEarlGrey evaluateJavaScriptForSideEffect:
+                      @"document.getElementById('target').blur()"];
+  [ChromeEarlGrey waitForKeyboardToDisappear];
+}
+
+// Verifies that after `history.pushState()` with a hash and reloading by
+// focusing the omnibox and pressing Enter, the page reloads and the scroll view
+// `contentOffset` keeps the viewport positioned below the top toolbar.
+- (void)testPushStateAndOmniboxReloadKeepsViewportBelowToolbar {
+  _responses["/pushstate"] =
+      "<!DOCTYPE html>"
+      "<html style='margin:0; height:100%; overflow:hidden;'>"
+      "<head><meta name='viewport' content='width=device-width, "
+      "initial-scale=1.0'></head>"
+      "<body style='margin:0; height:100%; overflow:hidden;'>"
+      "  <div id='top' style='height:40px; background:red;'>Top</div>"
+      "</body>"
+      "</html>";
+
+  GURL URL = self.testServer->GetURL("/pushstate");
+  [ChromeEarlGrey loadURL:URL];
+  [ChromeEarlGrey waitForWebStateContainingText:"Top"];
+  [ChromeEarlGreyUI waitForToolbarVisible:YES];
+
+  CGFloat expectedYOffset = 0;
+  BOOL usesContentInset = [ChromeEarlGrey isFullscreenSmoothScrollingSupported];
+  if (@available(iOS 26, *)) {
+    usesContentInset = usesContentInset ||
+                       [FullscreenAppInterface isFullscreenRefactoringEnabled];
+  }
+  if (usesContentInset) {
+    expectedYOffset = -[FullscreenAppInterface currentViewportInsets].top;
+    GREYAssertTrue(expectedYOffset < 0,
+                   @"Top viewport inset should be non-zero");
+  }
+
+  [[EarlGrey selectElementWithMatcher:WebStateScrollViewMatcher()]
+      assertWithMatcher:grey_scrollViewContentOffset(
+                            CGPointMake(0, expectedYOffset))];
+
+  [ChromeEarlGrey
+      evaluateJavaScriptForSideEffect:
+          @"document.getElementById('top').textContent = 'Pushed';"
+          @"history.pushState(null, '', location.pathname + '#pushed')"];
+  [ChromeEarlGrey waitForWebStateContainingText:"Pushed"];
+  [ChromeEarlGrey
+      waitForWebStateVisibleURL:self.testServer->GetURL("/pushstate#pushed")];
+
+  [ChromeEarlGreyUI focusOmnibox];
+  [ChromeEarlGreyUI pressEnter];
+  [ChromeEarlGrey waitForWebStateContainingText:"Top"];
+  [ChromeEarlGrey waitForPageToFinishLoading];
+  [ChromeEarlGreyUI waitForToolbarVisible:YES];
+
+  [[EarlGrey selectElementWithMatcher:WebStateScrollViewMatcher()]
+      assertWithMatcher:grey_scrollViewContentOffset(
+                            CGPointMake(0, expectedYOffset))];
 }
 
 @end
@@ -521,8 +1076,12 @@ std::unique_ptr<net::test_server::HttpResponse> CreateHttpResponse(
 - (AppLaunchConfiguration)appConfigurationForTestCase {
   AppLaunchConfiguration config;
   config.features_enabled.push_back(web::features::kSmoothScrollingDefault);
+  config.features_enabled.push_back(kHideToolbar);
   config.features_disabled.push_back(
       web::features::kSmoothScrollingUseDelegate);
+  config.features_disabled.push_back(kFullscreenRefactoring);
+  // TODO(crbug.com/511992708): Fix these tests when Chrome Next is enabled.
+  config.features_disabled.push_back(kChromeNextIa);
   return config;
 }
 
@@ -536,8 +1095,7 @@ std::unique_ptr<net::test_server::HttpResponse> CreateHttpResponse(
   if (![ChromeEarlGrey isFullscreenSmoothScrollingSupported]) {
     EARL_GREY_TEST_SKIPPED(@"Smooth scrolling not supported.");
   }
-  GURL URL = web::test::HttpServer::MakeUrl(
-      "http://ios/testing/data/http_server_files/two_pages.pdf");
+  GURL URL = self.testServer->GetURL("/two_pages.pdf");
   [ChromeEarlGrey loadURL:URL];
   WaitforPDFExtensionView();
   [ChromeEarlGreyUI waitForToolbarVisible:YES];
@@ -589,6 +1147,10 @@ std::unique_ptr<net::test_server::HttpResponse> CreateHttpResponse(
   AppLaunchConfiguration config;
   config.features_enabled.push_back(web::features::kSmoothScrollingDefault);
   config.features_enabled.push_back(web::features::kSmoothScrollingUseDelegate);
+  config.features_enabled.push_back(kHideToolbar);
+  config.features_disabled.push_back(kFullscreenRefactoring);
+  // TODO(crbug.com/511992708): Fix these tests when Chrome Next is enabled.
+  config.features_disabled.push_back(kChromeNextIa);
   return config;
 }
 
@@ -602,8 +1164,7 @@ std::unique_ptr<net::test_server::HttpResponse> CreateHttpResponse(
   if (![ChromeEarlGrey isFullscreenSmoothScrollingSupported]) {
     EARL_GREY_TEST_SKIPPED(@"Smooth scrolling not supported.");
   }
-  GURL URL = web::test::HttpServer::MakeUrl(
-      "http://ios/testing/data/http_server_files/two_pages.pdf");
+  GURL URL = self.testServer->GetURL("/two_pages.pdf");
   [ChromeEarlGrey loadURL:URL];
   WaitforPDFExtensionView();
   [ChromeEarlGreyUI waitForToolbarVisible:YES];
@@ -614,6 +1175,79 @@ std::unique_ptr<net::test_server::HttpResponse> CreateHttpResponse(
   [[EarlGrey selectElementWithMatcher:WebStateScrollViewMatcher()]
       assertWithMatcher:grey_scrollViewContentOffset(
                             CGPointMake(0, expectedYOffset))];
+}
+
+@end
+
+#pragma mark - FullscreenRefactoring tests
+
+// Fullscreens tests for FullscreenRefactoring implementation.
+@interface FullscreenRefactoringTestCase : ZZZFullscreenTestCase
+@end
+
+@implementation FullscreenRefactoringTestCase
+
+- (AppLaunchConfiguration)appConfigurationForTestCase {
+  AppLaunchConfiguration config;
+  config.features_enabled.push_back(kFullscreenRefactoring);
+  config.features_enabled.push_back(kHideToolbar);
+  config.features_disabled.push_back(web::features::kSmoothScrollingDefault);
+  config.features_enabled.push_back(kChromeNextIa);
+  return config;
+}
+
+// This is currently needed to prevent this test case from being ignored.
+- (void)testEmpty {
+}
+
+// Tests that starting the app in landscape mode does not cause a crash.
+- (void)testStartInLandscape {
+  // Load a webpage first, so that it is restored on relaunch.
+  [ChromeEarlGrey loadURL:GURL("chrome://version")];
+  [ChromeEarlGrey waitForWebStateVisible];
+
+  // Rotate the simulator to landscape orientation.
+  [EarlGrey rotateInterfaceToOrientation:UIInterfaceOrientationLandscapeLeft
+                                   error:nil];
+
+  AppLaunchConfiguration config = [self appConfigurationForTestCase];
+  config.relaunch_policy = ForceRelaunchByCleanShutdown;
+  [[AppLaunchManager sharedManager] ensureAppLaunchedWithConfiguration:config];
+
+  // Verify the app successfully started in landscape mode.
+  UIInterfaceOrientation orientation = [ChromeEarlGrey interfaceOrientation];
+  GREYAssertTrue(UIInterfaceOrientationIsLandscape(orientation),
+                 @"App should start in landscape mode");
+
+  // Wait for the restored web page to become visible after startup.
+  [ChromeEarlGrey waitForWebStateVisible];
+}
+
+// TODO(crbug.com/499969010): Ensure PDFs display properly with new Fullscreen
+// implementation.
+- (void)testLongPDFInitialState {
+  EARL_GREY_TEST_SKIPPED(@"Skipped for FullscreenRefactoringTestCase.");
+}
+
+// TODO(crbug.com/499969010): Ensure PDFs display properly with new Fullscreen
+// implementation.
+- (void)testLongPDFScroll {
+  EARL_GREY_TEST_SKIPPED(@"Skipped for FullscreenRefactoringTestCase.");
+}
+
+// TODO(crbug.com/500414020): Implement force fullscreen in refactored code.
+- (void)testEnterForcedByCodeFindInPage {
+  EARL_GREY_TEST_SKIPPED(@"Skipped for FullscreenRefactoringTestCase.");
+}
+
+// TODO(crbug.com/500414020): Implement force fullscreen in refactored code.
+- (void)testTapOnCollapsedToolbarExitsForceFullscreenMode {
+  EARL_GREY_TEST_SKIPPED(@"Skipped for FullscreenRefactoringTestCase.");
+}
+
+// Viewport-fit=cover is not supported for FullscreenRefactoring.
+- (void)testViewportFitCover {
+  EARL_GREY_TEST_SKIPPED(@"Skipped for FullscreenRefactoringTestCase.");
 }
 
 @end

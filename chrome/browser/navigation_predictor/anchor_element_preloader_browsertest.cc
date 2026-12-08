@@ -4,35 +4,49 @@
 
 #include "chrome/browser/navigation_predictor/anchor_element_preloader.h"
 
+#include <optional>
+#include <string>
+#include <vector>
+
 #include "base/metrics/field_trial_params.h"
 #include "base/run_loop.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
+#include "base/timer/elapsed_timer.h"
+#include "build/build_config.h"
 #include "chrome/browser/predictors/loading_predictor.h"
 #include "chrome/browser/predictors/loading_predictor_factory.h"
 #include "chrome/browser/preloading/chrome_preloading.h"
 #include "chrome/browser/preloading/preloading_prefs.h"
 #include "chrome/browser/preloading/scoped_prewarm_feature_list.h"
 #include "chrome/browser/subresource_filter/subresource_filter_browser_test_harness.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/ukm/test_ukm_recorder.h"
 #include "content/public/browser/preconnect_manager.h"
 #include "content/public/browser/preloading.h"
+#include "content/public/browser/render_widget_host_view.h"
 #include "content/public/common/content_features.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/preloading_test_util.h"
 #include "net/base/features.h"
+#include "net/base/isolation_info.h"
+#include "net/base/network_anonymization_key.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
+#include "services/network/public/cpp/features.h"
 #include "third_party/blink/public/common/features.h"
+#include "third_party/blink/public/common/features_generated.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "ui/gfx/geometry/point_conversions.h"
+#include "url/gurl.h"
 
 namespace {
 
@@ -50,11 +64,18 @@ class AnchorElementPreloaderBrowserTest
     return {};
   }
 
+  virtual std::vector<base::test::FeatureRefAndParams> GetEnabledFeatures() {
+    return {{blink::features::kNavigationPredictor,
+             GetNavigationPredictorFieldTrialParams()}};
+  }
+
+  virtual std::vector<base::test::FeatureRef> GetDisabledFeatures() {
+    return {};
+  }
+
   void SetUp() override {
-    feature_list_.InitWithFeaturesAndParameters(
-        {{blink::features::kNavigationPredictor,
-          GetNavigationPredictorFieldTrialParams()}},
-        {});
+    feature_list_.InitWithFeaturesAndParameters(GetEnabledFeatures(),
+                                                GetDisabledFeatures());
     https_server_ = std::make_unique<net::EmbeddedTestServer>(
         net::EmbeddedTestServer::TYPE_HTTPS);
     https_server_->ServeFilesFromSourceDirectory("chrome/test/data/preload");
@@ -66,14 +87,15 @@ class AnchorElementPreloaderBrowserTest
   void SetUpCommandLine(base::CommandLine* command_line) override {
     // Without this flag, mouse events are suppressed in these tests.
     command_line->AppendSwitch("allow-pre-commit-input");
+    command_line->AppendSwitch("ignore-certificate-errors");
   }
 
   void SetUpOnMainThread() override {
     subresource_filter::SubresourceFilterBrowserTest::SetUpOnMainThread();
-    host_resolver()->ClearRules();
+    host_resolver()->AddRule("*", "127.0.0.1");
     auto* loading_predictor =
         predictors::LoadingPredictorFactory::GetForProfile(
-            browser()->profile());
+            browser()->GetProfile());
     histogram_tester_ = std::make_unique<base::HistogramTester>();
     test_ukm_recorder_ = std::make_unique<ukm::TestAutoSetUkmRecorder>();
     ukm_entry_builder_ =
@@ -85,7 +107,7 @@ class AnchorElementPreloaderBrowserTest
 
   void SimulateMouseDownElementWithId(const std::string& id) {
     content::WebContents* web_contents =
-        browser()->tab_strip_model()->GetActiveWebContents();
+        browser()->GetTabStripModel()->GetActiveWebContents();
     gfx::Point point = gfx::ToFlooredPoint(
         GetCenterCoordinatesOfElementWithId(web_contents, id));
 
@@ -106,30 +128,44 @@ class AnchorElementPreloaderBrowserTest
     }
   }
 
-  void GiveItSomeTime(const base::TimeDelta& t) {
-    base::RunLoop run_loop;
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
-        FROM_HERE, run_loop.QuitClosure(), t);
-    run_loop.Run();
+  // content::PreconnectManager::Observer
+  void OnPreconnectUrl(
+      const GURL& url,
+      int num_sockets,
+      bool allow_credentials,
+      const net::NetworkAnonymizationKey& network_anonymization_key,
+      mojo::PendingRemote<network::mojom::ConnectionChangeObserverClient>&
+          observer) override {
+    last_network_anonymization_key_ = network_anonymization_key;
+    if (url != GURL(kOrigin1) && url != GURL(kOrigin2)) {
+      return;
+    }
+
+    last_preresolve_success_ = true;
+    ++preresolve_count_;
+    if (run_loop_) {
+      run_loop_->Quit();
+    }
   }
 
-  // content::PreconnectManager::Observer
-  // We observe DNS preresolution instead of preconnect, because test
-  // servers all resolve to localhost and Chrome won't preconnect
-  // given it already has a warm connection.
   void OnPreresolveFinished(
       const GURL& url,
       const net::NetworkAnonymizationKey& network_anonymization_key,
       mojo::PendingRemote<network::mojom::ConnectionChangeObserverClient>&
           observer,
       bool success) override {
+    last_network_anonymization_key_ = network_anonymization_key;
     if (url != GURL(kOrigin1) && url != GURL(kOrigin2)) {
       return;
     }
 
-    ++preresolve_count_;
-    if (run_loop_)
-      run_loop_->Quit();
+    if (!success) {
+      last_preresolve_success_ = false;
+      ++preresolve_count_;
+      if (run_loop_) {
+        run_loop_->Quit();
+      }
+    }
   }
 
   ukm::TestAutoSetUkmRecorder* test_ukm_recorder() {
@@ -138,7 +174,7 @@ class AnchorElementPreloaderBrowserTest
 
   content::RenderFrameHost* GetPrimaryMainFrame() {
     return browser()
-        ->tab_strip_model()
+        ->GetTabStripModel()
         ->GetActiveWebContents()
         ->GetPrimaryMainFrame();
   }
@@ -151,8 +187,11 @@ class AnchorElementPreloaderBrowserTest
 
  protected:
   int preresolve_count_;
+  net::NetworkAnonymizationKey last_network_anonymization_key_;
+  std::optional<bool> last_preresolve_success_;
   // Disable sampling of UKM preloading logs.
   content::test::PreloadingConfigOverride preloading_config_override_;
+  std::unique_ptr<net::EmbeddedTestServer> https_server_;
 
  private:
   // TODO(https://crbug.com/423465927): Explore a better approach to make the
@@ -161,7 +200,6 @@ class AnchorElementPreloaderBrowserTest
       test::ScopedPrewarmFeatureList::PrewarmState::kDisabled};
   base::test::ScopedFeatureList feature_list_;
   base::ScopedMockElapsedTimersForTest test_timer_;
-  std::unique_ptr<net::EmbeddedTestServer> https_server_;
   std::unique_ptr<base::RunLoop> run_loop_;
   std::unique_ptr<ukm::TestAutoSetUkmRecorder> test_ukm_recorder_;
   std::unique_ptr<base::HistogramTester> histogram_tester_;
@@ -184,7 +222,7 @@ IN_PROC_BROWSER_TEST_F(AnchorElementPreloaderBrowserTest, OneAnchor) {
   ukm::SourceId ukm_source_id = GetPrimaryMainFrame()->GetPageUkmSourceId();
   auto ukm_entries = test_ukm_recorder()->GetEntries(
       Preloading_Attempt::kEntryName,
-      content::test::kPreloadingAttemptUkmMetrics);
+      content::test::GetPreloadingAttemptUkmMetrics());
   EXPECT_EQ(ukm_entries.size(), 1u);
   UkmEntry expected_entry = ukm_entry_builder().BuildEntry(
       ukm_source_id, content::PreloadingType::kPreconnect,
@@ -213,7 +251,7 @@ IN_PROC_BROWSER_TEST_F(AnchorElementPreloaderBrowserTest, OneAnchorInaccurate) {
   ukm::SourceId ukm_source_id = GetPrimaryMainFrame()->GetPageUkmSourceId();
   auto ukm_entries = test_ukm_recorder()->GetEntries(
       Preloading_Attempt::kEntryName,
-      content::test::kPreloadingAttemptUkmMetrics);
+      content::test::GetPreloadingAttemptUkmMetrics());
   EXPECT_EQ(ukm_entries.size(), 1u);
   UkmEntry expected_entry = ukm_entry_builder().BuildEntry(
       ukm_source_id, content::PreloadingType::kPreconnect,
@@ -256,7 +294,7 @@ IN_PROC_BROWSER_TEST_F(AnchorElementPreloaderBrowserTest, MAYBE_Duplicates) {
   ukm::SourceId ukm_source_id = GetPrimaryMainFrame()->GetPageUkmSourceId();
   auto ukm_entries = test_ukm_recorder()->GetEntries(
       Preloading_Attempt::kEntryName,
-      content::test::kPreloadingAttemptUkmMetrics);
+      content::test::GetPreloadingAttemptUkmMetrics());
   EXPECT_EQ(ukm_entries.size(), 3u);
   std::vector<UkmEntry> expected_entries = {
       // Successful preconnect to first origin.
@@ -299,7 +337,7 @@ IN_PROC_BROWSER_TEST_F(AnchorElementPreloaderBrowserTest, InvalidHref) {
   EXPECT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
   auto ukm_entries = test_ukm_recorder()->GetEntries(
       Preloading_Attempt::kEntryName,
-      content::test::kPreloadingAttemptUkmMetrics);
+      content::test::GetPreloadingAttemptUkmMetrics());
   EXPECT_EQ(ukm_entries.size(), 0u);
 }
 
@@ -308,7 +346,7 @@ IN_PROC_BROWSER_TEST_F(AnchorElementPreloaderBrowserTest, DISABLED_IframeTest) {
   const GURL& url = GetTestURL("/iframe_anchor.html");
   EXPECT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
   content::SimulateMouseEvent(
-      browser()->tab_strip_model()->GetActiveWebContents(),
+      browser()->GetTabStripModel()->GetActiveWebContents(),
       blink::WebMouseEvent::Type::kMouseDown,
       blink::WebMouseEvent::Button::kLeft, gfx::Point(200, 200));
   WaitForPreresolveCountForURL(1);
@@ -317,15 +355,16 @@ IN_PROC_BROWSER_TEST_F(AnchorElementPreloaderBrowserTest, DISABLED_IframeTest) {
 
 IN_PROC_BROWSER_TEST_F(AnchorElementPreloaderBrowserTest,
                        UserSettingDisabledTest) {
-  prefetch::SetPreloadPagesState(browser()->profile()->GetPrefs(),
+  prefetch::SetPreloadPagesState(browser()->GetProfile()->GetPrefs(),
                                  prefetch::PreloadPagesState::kNoPreloading);
   const GURL& url = GetTestURL("/one_anchor.html");
   EXPECT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
   SimulateMouseDownElementWithId("anchor1");
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return content::test::GetPreloadingAttemptsCount(
+               browser()->GetTabStripModel()->GetActiveWebContents()) > 0;
+  }));
   EXPECT_EQ(0, preresolve_count_);
-
-  // Give some time for Preloading APIs creation.
-  GiveItSomeTime(base::Milliseconds(100));
 
   // Navigate away to the same origin that was preconnected. This should flush
   // the Preloading UKM logs.
@@ -334,7 +373,7 @@ IN_PROC_BROWSER_TEST_F(AnchorElementPreloaderBrowserTest,
   ukm::SourceId ukm_source_id = GetPrimaryMainFrame()->GetPageUkmSourceId();
   auto ukm_entries = test_ukm_recorder()->GetEntries(
       Preloading_Attempt::kEntryName,
-      content::test::kPreloadingAttemptUkmMetrics);
+      content::test::GetPreloadingAttemptUkmMetrics());
   EXPECT_EQ(ukm_entries.size(), 1u);
   UkmEntry expected_entry = ukm_entry_builder().BuildEntry(
       ukm_source_id, content::PreloadingType::kPreconnect,
@@ -364,10 +403,11 @@ IN_PROC_BROWSER_TEST_F(AnchorElementPreloaderHoldbackBrowserTest,
   EXPECT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
 
   SimulateMouseDownElementWithId("anchor1");
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return content::test::GetPreloadingAttemptsCount(
+               browser()->GetTabStripModel()->GetActiveWebContents()) > 0;
+  }));
   EXPECT_EQ(0, preresolve_count_);
-
-  // Give some time for Preloading APIs creation.
-  GiveItSomeTime(base::Milliseconds(100));
 
   // Navigate away to the same origin that was preconnected. This should flush
   // the Preloading UKM logs.
@@ -376,7 +416,7 @@ IN_PROC_BROWSER_TEST_F(AnchorElementPreloaderHoldbackBrowserTest,
   ukm::SourceId ukm_source_id = GetPrimaryMainFrame()->GetPageUkmSourceId();
   auto ukm_entries = test_ukm_recorder()->GetEntries(
       Preloading_Attempt::kEntryName,
-      content::test::kPreloadingAttemptUkmMetrics);
+      content::test::GetPreloadingAttemptUkmMetrics());
   EXPECT_EQ(ukm_entries.size(), 1u);
   UkmEntry expected_entry = ukm_entry_builder().BuildEntry(
       ukm_source_id, content::PreloadingType::kPreconnect,
@@ -394,7 +434,7 @@ class AnchorElementSetIsNavigationInDomainBrowserTest
     : public AnchorElementPreloaderBrowserTest {
  public:
   base::FieldTrialParams GetNavigationPredictorFieldTrialParams() override {
-    return {{"random_anchor_sampling_period", "1"}};
+    return {{"RandomAnchorSamplingPeriod", "1"}};
   }
 };
 
@@ -435,6 +475,114 @@ IN_PROC_BROWSER_TEST_F(AnchorElementSetIsNavigationInDomainBrowserTest,
   histogram_tester.ExpectBucketCount(
       "Preloading.Predictor.PointerDownOnAnchor.Recall",
       /*content::PredictorConfusionMatrix::kFalseNegative*/ 3, 1);
+}
+
+IN_PROC_BROWSER_TEST_F(AnchorElementPreloaderBrowserTest,
+                       PreconnectNetworkAnonymizationKey) {
+  const GURL& url = GetTestURL("/one_anchor.html");
+  EXPECT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+  SimulateMouseDownElementWithId("anchor1");
+
+  WaitForPreresolveCountForURL(1);
+  EXPECT_EQ(1, preresolve_count_);
+
+  // The NAK should be the one from the primary main frame's isolation info for
+  // subresources.
+  EXPECT_EQ(last_network_anonymization_key_,
+            GetPrimaryMainFrame()
+                ->GetIsolationInfoForSubresources()
+                .network_anonymization_key());
+}
+
+// TODO(crbug.com/503036437): Re-enable this test once flakiness has been resolved.
+IN_PROC_BROWSER_TEST_F(AnchorElementPreloaderBrowserTest,
+                       DISABLED_PreconnectNetworkAnonymizationKeyCrossOrigin) {
+  const GURL& url = GetTestURL("/iframe_anchor.html");
+  EXPECT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+
+  // Navigate the iframe to a cross-origin site.
+  GURL cross_origin_url = https_server_->GetURL("b.com", "/iframe.html");
+  content::RenderFrameHost* main_frame = GetPrimaryMainFrame();
+  content::RenderFrameHost* iframe = content::ChildFrameAt(main_frame, 0);
+  ASSERT_TRUE(iframe);
+
+  EXPECT_TRUE(content::NavigateIframeToURL(
+      browser()->GetTabStripModel()->GetActiveWebContents(), "iframe1",
+      cross_origin_url));
+  // Re-get the iframe RFH after navigation.
+  iframe = content::ChildFrameAt(main_frame, 0);
+  ASSERT_TRUE(iframe);
+  EXPECT_EQ(iframe->GetLastCommittedURL(), cross_origin_url);
+
+  // Trigger mousedown in the iframe.
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  gfx::Point point =
+      gfx::ToFlooredPoint(iframe->GetView()->TransformPointToRootCoordSpaceF(
+          content::GetCenterCoordinatesOfElementWithId(iframe,
+                                                       "iframe_anchor")));
+
+  content::SimulateMouseEvent(web_contents,
+                              blink::WebMouseEvent::Type::kMouseDown,
+                              blink::WebMouseEvent::Button::kLeft, point);
+
+  WaitForPreresolveCountForURL(1);
+  EXPECT_EQ(1, preresolve_count_);
+
+  // The NAK should be the one from the iframe's isolation info for
+  // subresources.
+  EXPECT_EQ(
+      last_network_anonymization_key_,
+      iframe->GetIsolationInfoForSubresources().network_anonymization_key());
+
+  // Also verify it's different from the main frame's NAK to be sure we are
+  // testing something interesting.
+  EXPECT_NE(last_network_anonymization_key_,
+            main_frame->GetIsolationInfoForSubresources()
+                .network_anonymization_key());
+}
+
+class AnchorElementPreloaderConnectionAllowlistBrowserTest
+    : public AnchorElementPreloaderBrowserTest {
+ public:
+  AnchorElementPreloaderConnectionAllowlistBrowserTest() = default;
+  ~AnchorElementPreloaderConnectionAllowlistBrowserTest() override = default;
+
+  std::vector<base::test::FeatureRefAndParams> GetEnabledFeatures() override {
+    std::vector<base::test::FeatureRefAndParams> enabled =
+        AnchorElementPreloaderBrowserTest::GetEnabledFeatures();
+    enabled.push_back({network::features::kConnectionAllowlists, {}});
+    return enabled;
+  }
+
+  // The connection allowlist tests verify the legacy UI-thread host preresolve
+  // allowlist check and observe OnPreresolveFinished, so disable the direct
+  // fast-path.
+  std::vector<base::test::FeatureRef> GetDisabledFeatures() override {
+    return {features::kPreconnectManagerDirectFastPath};
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(AnchorElementPreloaderConnectionAllowlistBrowserTest,
+                       PreconnectAllowedByConnectionAllowlist) {
+  const GURL& url = GetTestURL("/connection_allowlist_allowed.html");
+  EXPECT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+  SimulateMouseDownElementWithId("anchor1");
+
+  WaitForPreresolveCountForURL(1);
+  EXPECT_EQ(1, preresolve_count_);
+  EXPECT_EQ(last_preresolve_success_, true);
+}
+
+IN_PROC_BROWSER_TEST_F(AnchorElementPreloaderConnectionAllowlistBrowserTest,
+                       PreconnectBlockedByConnectionAllowlist) {
+  const GURL& url = GetTestURL("/connection_allowlist_blocked.html");
+  EXPECT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+  SimulateMouseDownElementWithId("anchor1");
+
+  WaitForPreresolveCountForURL(1);
+  EXPECT_EQ(1, preresolve_count_);
+  EXPECT_EQ(last_preresolve_success_, false);
 }
 
 }  // namespace

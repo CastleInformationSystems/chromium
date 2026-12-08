@@ -6,15 +6,11 @@ package org.chromium.chrome.browser.compositor.overlays.strip.reorder;
 
 import static org.chromium.build.NullUtil.assertNonNull;
 import static org.chromium.build.NullUtil.assumeNonNull;
-import static org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutUtils.isTabPinningFromStripEnabled;
 
 import android.app.Activity;
 import android.content.ClipDescription;
 import android.content.Context;
 import android.content.res.Resources;
-import android.graphics.BlurMaskFilter;
-import android.graphics.Canvas;
-import android.graphics.Paint;
 import android.graphics.Point;
 import android.graphics.PointF;
 import android.os.Handler;
@@ -23,9 +19,6 @@ import android.view.DragEvent;
 import android.view.View;
 import android.view.View.DragShadowBuilder;
 import android.view.ViewGroup;
-import android.widget.ImageView;
-
-import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.DeviceInfo;
 import org.chromium.base.Log;
@@ -36,7 +29,6 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
-import org.chromium.chrome.browser.compositor.LayerTitleCache;
 import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutHelper;
 import org.chromium.chrome.browser.dragdrop.ChromeDragDropUtils;
 import org.chromium.chrome.browser.dragdrop.ChromeDropDataAndroid;
@@ -44,10 +36,11 @@ import org.chromium.chrome.browser.dragdrop.ChromeTabDropDataAndroid;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.tab.TabFavicon;
+import org.chromium.chrome.browser.tab_ui.MultiThumbnailCardProvider;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tabmodel.TabGroupMetadata;
 import org.chromium.chrome.browser.tabmodel.TabList;
-import org.chromium.chrome.browser.tasks.tab_management.MultiThumbnailCardProvider;
 import org.chromium.chrome.browser.tasks.tab_management.TabDragHandlerBase;
 import org.chromium.ui.base.MimeTypeUtils;
 import org.chromium.ui.dragdrop.DragAndDropDelegate;
@@ -74,10 +67,12 @@ public class TabStripDragHandler extends TabDragHandlerBase {
     private final Supplier<StripLayoutHelper> mStripLayoutHelperSupplier;
     private final Supplier<Boolean> mStripLayoutVisibilitySupplier;
     private final MonotonicObservableSupplier<TabContentManager> mTabContentManagerSupplier;
-    private final MonotonicObservableSupplier<LayerTitleCache> mLayerTitleCacheSupplier;
     private final BrowserControlsStateProvider mBrowserControlStateProvider;
     private final float mPxToDp;
     private final Supplier<Integer> mTabStripHeightSupplier;
+
+    // TODO(crbug.com/570681883): Move the tab drag logic into a matching mTabDragDelegate.
+    private final TabStripLinkDragDelegate mLinkDragDelegate;
 
     /** Handler and runnable to post/cancel an #onDragExit when the drag starts. */
     private final Handler mHandler = new Handler(Looper.getMainLooper());
@@ -98,6 +93,8 @@ public class TabStripDragHandler extends TabDragHandlerBase {
     // Tracks whether the current drag has ever left the source strip.
     private boolean mDragEverLeftStrip;
 
+    private boolean mIsLinkDrag;
+
     private boolean mWasCancelled;
 
     /**
@@ -107,40 +104,35 @@ public class TabStripDragHandler extends TabDragHandlerBase {
      * @param context Context to get resources.
      * @param stripLayoutHelperSupplier Supplier for StripLayoutHelper to perform strip actions.
      * @param stripLayoutVisibilitySupplier Supplier for if the given tab strip is visible.
-     * @param tabContentManagerSupplier Supplier for the TabContentManager.
-     * @param layerTitleCacheSupplier Supplier for the LayerTitleCache.
+     * @param tabContentManagerSupplier Supplier of the manager providing tab thumbnail snapshots.
      * @param multiInstanceManager MultiInstanceManager to perform move action when drop completes.
      * @param dragAndDropDelegate DragAndDropDelegate to initiate tab drag and drop.
      * @param browserControlStateProvider BrowserControlsStateProvider to compute drag-shadow
      *     dimens.
      * @param activitySupplier Supplier for the current activity.
      * @param tabStripHeightSupplier Supplier of the tab strip height.
-     * @param isAppInDesktopWindowSupplier Supplier for the current window desktop state.
      */
     public TabStripDragHandler(
             Context context,
             Supplier<StripLayoutHelper> stripLayoutHelperSupplier,
             Supplier<Boolean> stripLayoutVisibilitySupplier,
             MonotonicObservableSupplier<TabContentManager> tabContentManagerSupplier,
-            MonotonicObservableSupplier<LayerTitleCache> layerTitleCacheSupplier,
             MultiInstanceManager multiInstanceManager,
             DragAndDropDelegate dragAndDropDelegate,
             BrowserControlsStateProvider browserControlStateProvider,
             Supplier<@Nullable Activity> activitySupplier,
-            Supplier<Integer> tabStripHeightSupplier,
-            Supplier<Boolean> isAppInDesktopWindowSupplier) {
-        super(
-                activitySupplier,
-                multiInstanceManager,
-                dragAndDropDelegate,
-                isAppInDesktopWindowSupplier);
+            Supplier<Integer> tabStripHeightSupplier) {
+        super(activitySupplier, multiInstanceManager, dragAndDropDelegate);
         mPxToDp = 1.f / context.getResources().getDisplayMetrics().density;
         mTabStripHeightSupplier = tabStripHeightSupplier;
         mStripLayoutHelperSupplier = stripLayoutHelperSupplier;
         mStripLayoutVisibilitySupplier = stripLayoutVisibilitySupplier;
         mTabContentManagerSupplier = tabContentManagerSupplier;
-        mLayerTitleCacheSupplier = layerTitleCacheSupplier;
         mBrowserControlStateProvider = browserControlStateProvider;
+        mLinkDragDelegate =
+                new TabStripLinkDragDelegate(
+                        stripLayoutHelperSupplier,
+                        () -> getTabModelSelector().getCurrentModel().getProfile());
     }
 
     /**
@@ -213,7 +205,6 @@ public class TabStripDragHandler extends TabDragHandlerBase {
      *
      * @param dragSourceView View used to create the drag shadow.
      * @param tabGroupId The dragged group's ID.
-     * @param isGroupShared Whether the dragged group is shared with other collaborators.
      * @param startPoint Position of the drag start point in view coordinates.
      * @param positionX The horizontal position of the dragged group title in view coordinates.
      * @param widthDp Width of the group title in dp.
@@ -222,7 +213,6 @@ public class TabStripDragHandler extends TabDragHandlerBase {
     public boolean startGroupDragAction(
             View dragSourceView,
             Token tabGroupId,
-            boolean isGroupShared,
             PointF startPoint,
             float positionX,
             float widthDp) {
@@ -230,12 +220,12 @@ public class TabStripDragHandler extends TabDragHandlerBase {
             return false;
         }
 
-        ChromeDropDataAndroid dropData = prepareGroupDropData(tabGroupId, isGroupShared);
+        ChromeDropDataAndroid dropData = prepareGroupDropData(tabGroupId);
 
         // Initialize drag shadow.
         initShadowView(dragSourceView);
         if (mShadowView != null) {
-            Tab firstTabInGroup = getCurrentTabGroupModelFilter().getTabsInGroup(tabGroupId).get(0);
+            Tab firstTabInGroup = getCurrentModel().getTabsInGroup(tabGroupId).get(0);
             mShadowView.prepareForGroupDrag(firstTabInGroup, (int) (widthDp / mPxToDp));
         }
         return startDragInternal(dropData, startPoint, positionX, dragSourceView);
@@ -262,7 +252,8 @@ public class TabStripDragHandler extends TabDragHandlerBase {
                         getActivity(),
                         mBrowserControlStateProvider,
                         tabContentManager,
-                        getCurrentTabGroupModelFilterSupplier());
+                        getCurrentTabModelSupplier(),
+                        TabFavicon::getBitmap);
         mMultiThumbnailCardProvider.initWithNative(
                 assumeNonNull(getTabModelSelector().getModel(/* incognito= */ false).getProfile()));
 
@@ -277,15 +268,13 @@ public class TabStripDragHandler extends TabDragHandlerBase {
                 mBrowserControlStateProvider,
                 mMultiThumbnailCardProvider,
                 tabContentManager,
-                mLayerTitleCacheSupplier,
                 getTabModelSelector(),
                 () -> {
-                    TabDragShadowBuilder builder =
-                            (TabDragShadowBuilder) DragDropGlobalState.getDragShadowBuilder();
-                    // We register callbacks (e.g. to update the thumbnail) that may attempt to
-                    // update the shadow after the drop has already ended. No-op in that case.
-                    if (builder != null) {
-                        showDragShadow(builder.mShowDragShadow);
+                    DragShadowBuilder shadowBuilder = DragDropGlobalState.getDragShadowBuilder();
+                    if (shadowBuilder instanceof TabDragShadowBuilder builder) {
+                        // We register callbacks (e.g. to update the thumbnail) that may attempt to
+                        // update the shadow after the drop has already ended. No-op in that case.
+                        showDragShadow(builder.getShowDragShadow());
                     }
                 });
     }
@@ -317,6 +306,7 @@ public class TabStripDragHandler extends TabDragHandlerBase {
     /** Cleans up internal state. */
     @Override
     public void destroy() {
+        super.destroy();
         if (mMultiThumbnailCardProvider != null) {
             mMultiThumbnailCardProvider.destroy();
             mMultiThumbnailCardProvider = null;
@@ -328,9 +318,12 @@ public class TabStripDragHandler extends TabDragHandlerBase {
     }
 
     private boolean onDragStart(float xPx, ClipDescription clipDescription) {
-        // Only proceed if browser content is being dragged; otherwise, skip the operations.
+        mIsLinkDrag = false;
+        // Only proceed if browser content or a link is being dragged; otherwise, skip the
+        // operations.
         if (!isDraggingBrowserContent(clipDescription)) {
-            return false;
+            mIsLinkDrag = mLinkDragDelegate.canHandle(clipDescription);
+            return mIsLinkDrag && Boolean.TRUE.equals(mStripLayoutVisibilitySupplier.get());
         }
 
         // Return true only when the tab strip is visible.
@@ -359,6 +352,7 @@ public class TabStripDragHandler extends TabDragHandlerBase {
 
     private boolean onDragEnter(float xPx) {
         mHoveringInStrip = true;
+        if (mIsLinkDrag) return mLinkDragDelegate.onDragEnter(xPx * mPxToDp);
         boolean isDragSource = isDragSource();
         if (isDragSource || DeviceInfo.isXr()) {
             mHandler.removeCallbacks(mOnDragExitRunnable);
@@ -400,6 +394,7 @@ public class TabStripDragHandler extends TabDragHandlerBase {
     private boolean onDragLocationInStrip(float xPx, float yPx) {
         float xDp = xPx * mPxToDp;
         float yDp = yPx * mPxToDp;
+        if (mIsLinkDrag) return mLinkDragDelegate.onDragWithin(xDp);
         mStripLayoutHelperSupplier
                 .get()
                 .handleDragWithin(xDp, yDp, xDp - mLastXDp, isDraggedItemIncognito());
@@ -418,18 +413,23 @@ public class TabStripDragHandler extends TabDragHandlerBase {
         if (didOccurInTabStrip(dropEvent.getY())) {
             res = onDropInStrip(dropEvent);
         } else {
-            DragDropMetricUtils.recordDragDropResult(
-                    DragDropResult.IGNORED_TOOLBAR,
-                    mIsAppInDesktopWindowSupplier.get(),
-                    isTabGroupDrop(),
-                    isMultiTabDrop());
+            if (!mIsLinkDrag) {
+                DragDropMetricUtils.recordDragDropResult(
+                        DragDropResult.IGNORED_TOOLBAR, isTabGroupDrop(), isMultiTabDrop());
+            }
             res = false;
         }
-        if (res) DragDropGlobalState.notifyChromeHandledDrop(dropEvent);
+        if (res && DragDropGlobalState.hasValue()) {
+            DragDropGlobalState.notifyChromeHandledDrop(dropEvent);
+        }
         return res;
     }
 
     private boolean onDropInStrip(DragEvent dropEvent) {
+        if (mIsLinkDrag) {
+            return mLinkDragDelegate.onDrop(dropEvent, dropEvent.getX() * mPxToDp);
+        }
+
         StripLayoutHelper helper = mStripLayoutHelperSupplier.get();
         helper.stopReorderMode(false);
         if (isDragSource()) {
@@ -475,22 +475,24 @@ public class TabStripDragHandler extends TabDragHandlerBase {
             // Reject cross-model drops if incognito is opened as a new window.
             if (IncognitoUtils.shouldOpenIncognitoAsWindow()) return false;
 
-            mMultiInstanceManager.moveTabsToWindowByIdChecked(
+            mMultiInstanceOrchestrator.moveTabsToWindowByIdChecked(
                     destWindowId,
                     Collections.singletonList(tabBeingDragged),
                     getTabModelSelector().getModel(tabBeingDragged.isIncognito()).getCount(),
-                    /* destGroupTabId= */ TabList.INVALID_TAB_INDEX);
+                    /* destGroupTabId= */ TabList.INVALID_TAB_INDEX,
+                    /* bringToFront= */ true);
             showDroppedDifferentModelToast(getActivity());
         } else {
             // Reparent tab at drop index and merge to group on destination if needed.
             int tabIndex =
                     helper.getTabIndexForTabDrop(
                             dropEvent.getX() * mPxToDp, tabBeingDragged.getIsPinned());
-            mMultiInstanceManager.moveTabsToWindowByIdChecked(
+            mMultiInstanceOrchestrator.moveTabsToWindowByIdChecked(
                     destWindowId,
                     Collections.singletonList(tabBeingDragged),
                     tabIndex,
-                    /* destGroupTabId= */ TabList.INVALID_TAB_INDEX);
+                    /* destGroupTabId= */ TabList.INVALID_TAB_INDEX,
+                    /* bringToFront= */ true);
             helper.maybeMergeToGroupOnDrop(
                     Collections.singletonList(tabBeingDragged.getId()),
                     tabIndex,
@@ -498,7 +500,6 @@ public class TabStripDragHandler extends TabDragHandlerBase {
         }
         DragDropMetricUtils.recordDragDropType(
                 DragDropType.TAB_STRIP_TO_TAB_STRIP,
-                mIsAppInDesktopWindowSupplier.get(),
                 /* isTabGroup= */ false,
                 /* isMultiTab= */ false);
         return true;
@@ -519,24 +520,26 @@ public class TabStripDragHandler extends TabDragHandlerBase {
             // Reject cross-model drops if incognito is opened as a new window.
             if (IncognitoUtils.shouldOpenIncognitoAsWindow()) return false;
 
-            mMultiInstanceManager.moveTabsToWindowByIdChecked(
+            mMultiInstanceOrchestrator.moveTabsToWindowByIdChecked(
                     destWindowId,
                     tabsBeingDragged,
                     getTabModelSelector()
                             .getModel(tabsBeingDragged.get(0).isIncognito())
                             .getCount(),
-                    /* destGroupTabId= */ TabList.INVALID_TAB_INDEX);
+                    /* destGroupTabId= */ TabList.INVALID_TAB_INDEX,
+                    /* bringToFront= */ true);
             showDroppedDifferentModelToast(getActivity());
         } else {
             // Reparent tabs at drop index.
             int tabIndex =
                     helper.getTabIndexForTabDrop(
                             dropEvent.getX() * mPxToDp, isDraggingPinnedItem());
-            mMultiInstanceManager.moveTabsToWindowByIdChecked(
+            mMultiInstanceOrchestrator.moveTabsToWindowByIdChecked(
                     destWindowId,
                     tabsBeingDragged,
                     tabIndex,
-                    /* destGroupTabId= */ TabList.INVALID_TAB_INDEX);
+                    /* destGroupTabId= */ TabList.INVALID_TAB_INDEX,
+                    /* bringToFront= */ true);
             List<Integer> tabsBeingDraggedIds = new ArrayList<>();
             for (Tab tab : tabsBeingDragged) {
                 tabsBeingDraggedIds.add(tab.getId());
@@ -545,7 +548,6 @@ public class TabStripDragHandler extends TabDragHandlerBase {
         }
         DragDropMetricUtils.recordDragDropType(
                 DragDropType.TAB_STRIP_TO_TAB_STRIP,
-                mIsAppInDesktopWindowSupplier.get(),
                 /* isTabGroup= */ false,
                 /* isMultiTab= */ true);
         return true;
@@ -573,33 +575,44 @@ public class TabStripDragHandler extends TabDragHandlerBase {
             // Reject cross-model drops if incognito is opened as a new window.
             if (IncognitoUtils.shouldOpenIncognitoAsWindow()) return false;
 
-            mMultiInstanceManager.moveTabGroupToWindowByIdChecked(
+            mMultiInstanceOrchestrator.moveTabGroupToWindowByIdChecked(
                     windowId,
                     tabGroupMetadata,
-                    getTabModelSelector().getModel(tabGroupMetadata.isIncognito).getCount());
+                    getTabModelSelector().getModel(tabGroupMetadata.isIncognito).getCount(),
+                    /* bringToFront= */ true);
             showDroppedDifferentModelToast(getActivity());
         } else {
             // Reparent tab group at drop index.
             int tabIndex =
                     helper.getTabIndexForTabDrop(dropEvent.getX() * mPxToDp, /* isPinned= */ false);
-            mMultiInstanceManager.moveTabGroupToWindowByIdChecked(
-                    windowId, tabGroupMetadata, tabIndex);
+            mMultiInstanceOrchestrator.moveTabGroupToWindowByIdChecked(
+                    windowId, tabGroupMetadata, tabIndex, /* bringToFront= */ true);
         }
         DragDropMetricUtils.recordDragDropType(
                 DragDropType.TAB_STRIP_TO_TAB_STRIP,
-                mIsAppInDesktopWindowSupplier.get(),
                 /* isTabGroup= */ true,
                 /* isMultiTab= */ false);
         return true;
     }
 
     private boolean onDragEnd(boolean dropHandled) {
-        mHoveringInStrip = false;
+        if (mIsLinkDrag) {
+            mHoveringInStrip = false;
+            mIsLinkDrag = false;
+            return mLinkDragDelegate.onDragExit();
+        }
 
-        // No-op for destination strip.
+        // Clean up reorder mode on the destination strip if the drag ended without a drop while
+        // hovering.
         if (!isDragSource()) {
+            if (!dropHandled && mHoveringInStrip) {
+                mStripLayoutHelperSupplier.get().stopReorderMode(/* isDragCancelled= */ true);
+            }
+            mHoveringInStrip = false;
             return false;
         }
+
+        mHoveringInStrip = false;
 
         if (dropHandled && !DragDropGlobalState.didChromeHandleDrop()) {
             // If browser content is dragged off the strip, then dropped to create a new window,
@@ -648,16 +661,18 @@ public class TabStripDragHandler extends TabDragHandlerBase {
     private boolean onDragExit() {
         mHoveringInStrip = false;
         mDragEverLeftStrip = true;
+        if (mIsLinkDrag) return mLinkDragDelegate.onDragExit();
         if (DeviceInfo.isXr()) {
-            showDragShadow(true);
+            showDragShadow(/* show= */ true);
         }
         boolean isDragSource = isDragSource();
         if (isDragSource) {
-            TabDragShadowBuilder builder =
-                    (TabDragShadowBuilder) DragDropGlobalState.getDragShadowBuilder();
-            if (builder != null && mShadowView != null) {
-                builder.mShowDragShadow = true;
-                mShadowView.expand();
+            DragShadowBuilder shadowBuilder = DragDropGlobalState.getDragShadowBuilder();
+            if (shadowBuilder instanceof TabDragShadowBuilder builder) {
+                if (mShadowView != null) {
+                    builder.setShowDragShadow(/* show= */ true);
+                    mShadowView.expand();
+                }
             }
         }
         mStripLayoutHelperSupplier.get().handleDragExit(isDragSource, isDraggedItemIncognito());
@@ -670,10 +685,10 @@ public class TabStripDragHandler extends TabDragHandlerBase {
             return;
         }
 
-        TabDragShadowBuilder builder =
-                (TabDragShadowBuilder) DragDropGlobalState.getDragShadowBuilder();
-        if (builder == null) return;
-        builder.update(show);
+        DragShadowBuilder shadowBuilder = DragDropGlobalState.getDragShadowBuilder();
+        if (shadowBuilder instanceof TabDragShadowBuilder builder) {
+            builder.update(show);
+        }
     }
 
     public static boolean isDraggingUnpinnedTab() {
@@ -689,7 +704,7 @@ public class TabStripDragHandler extends TabDragHandlerBase {
 
     public static boolean isDraggingPinnedItem() {
         DragDropGlobalState globalState = getDragDropGlobalState(/* dragEvent= */ null);
-        if (!isTabPinningFromStripEnabled() || globalState == null) return false;
+        if (globalState == null) return false;
 
         Tab tab = ChromeDragDropUtils.getTabFromGlobalState(globalState);
         if (tab != null && tab.getIsPinned()) return true;
@@ -727,10 +742,7 @@ public class TabStripDragHandler extends TabDragHandlerBase {
         String text = context.getString(R.string.tab_cannot_be_moved, tabTitle);
         Toast.makeText(context, text, Toast.LENGTH_LONG).show();
         DragDropMetricUtils.recordDragDropResult(
-                DragDropResult.IGNORED_MHTML_TAB,
-                mIsAppInDesktopWindowSupplier.get(),
-                /* isTabGroup= */ true,
-                /* isMultiTab= */ false);
+                DragDropResult.IGNORED_MHTML_TAB, /* isTabGroup= */ true, /* isMultiTab= */ false);
         return true;
     }
 
@@ -738,87 +750,6 @@ public class TabStripDragHandler extends TabDragHandlerBase {
     protected @BackPressResult int cancelDrag() {
         mWasCancelled = true;
         return super.cancelDrag();
-    }
-
-    @VisibleForTesting
-    static class TabDragShadowBuilder extends View.DragShadowBuilder {
-        // Touch offset for drag shadow view.
-        private final Point mDragShadowOffset;
-        // Source initiating drag - to call updateDragShadow().
-        private final View mDragSourceView;
-        // Whether drag shadow should be shown.
-        private boolean mShowDragShadow;
-        // Paint for the shadow.
-        private final Paint mShadowPaint;
-        private final float mCornerRadius;
-
-        public TabDragShadowBuilder(View dragSourceView, View shadowView, Point dragShadowOffset) {
-            // Store the View parameter.
-            super(shadowView);
-            mDragShadowOffset = dragShadowOffset;
-            mDragSourceView = dragSourceView;
-
-            // Set up the shadow paint.
-            Context context = shadowView.getContext();
-            Resources resources = shadowView.getResources();
-            mShadowPaint = new Paint();
-            mShadowPaint.setAntiAlias(true);
-            mShadowPaint.setColor(context.getColor(R.color.tab_strip_reorder_shadow_color));
-            float blurThickness =
-                    resources.getDimension(R.dimen.tab_strip_dragged_tab_shadow_thickness);
-            mShadowPaint.setMaskFilter(
-                    new BlurMaskFilter(blurThickness, BlurMaskFilter.Blur.OUTER));
-            mCornerRadius = resources.getDimension(R.dimen.tab_grid_card_bg_radius);
-        }
-
-        public void update(boolean show) {
-            mShowDragShadow = show;
-            mDragSourceView.updateDragShadow(this);
-        }
-
-        @Override
-        public void onDrawShadow(Canvas canvas) {
-            View shadowView = getView();
-            if (mShowDragShadow) {
-                View cardView = shadowView.findViewById(R.id.card_view);
-                if (cardView == null) {
-                    shadowView.draw(canvas); // Fallback
-                    return;
-                }
-                // Draw the shadow.
-                canvas.drawRoundRect(
-                        cardView.getLeft(),
-                        cardView.getTop(),
-                        cardView.getRight(),
-                        cardView.getBottom(),
-                        mCornerRadius,
-                        mCornerRadius,
-                        mShadowPaint);
-
-                // Draw the view on top of the shadow.
-                shadowView.draw(canvas);
-            } else {
-                // When drag shadow should hide, replace with empty ImageView.
-                ImageView imageView = new ImageView(shadowView.getContext());
-                imageView.layout(0, 0, shadowView.getWidth(), shadowView.getHeight());
-                imageView.draw(canvas);
-            }
-        }
-
-        // Defines a callback that sends the drag shadow dimensions and touch point
-        // back to the system.
-        @Override
-        public void onProvideShadowMetrics(Point size, Point touch) {
-            // Set the size parameter's width and height values. These get back to the system
-            // through the size parameter.
-            size.set(getView().getWidth(), getView().getHeight());
-            touch.set(mDragShadowOffset.x, mDragShadowOffset.y);
-            Log.d(TAG, "DnD onProvideShadowMetrics: " + mDragShadowOffset);
-        }
-
-        boolean getShadowShownForTesting() {
-            return mShowDragShadow;
-        }
     }
 
     DragShadowBuilder createDragShadowBuilder(

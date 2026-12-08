@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include "chrome/browser/extensions/api/webstore_private/extension_install_status.h"
+#include "extensions/browser/api/webstore_private/extension_install_status.h"
 
 #include <vector>
 
@@ -14,31 +14,36 @@
 #include "base/time/time.h"
 #include "base/values.h"
 #include "chrome/browser/extensions/extension_management_internal.h"
+#include "chrome/browser/extensions/extension_service_test_with_install.h"
 #include "chrome/browser/policy/cloud/extension_install_policy_service.h"
 #include "chrome/browser/policy/cloud/extension_install_policy_service_factory.h"
 #include "chrome/browser/policy/cloud/mock_extension_install_policy_service.h"
+#include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
 #include "chrome/browser/supervised_user/supervised_user_test_util.h"
-#include "chrome/common/extensions/extension_constants.h"
-#include "chrome/common/pref_names.h"
-#include "chrome/test/base/testing_browser_process.h"
-#include "chrome/test/base/testing_profile.h"
-#include "chrome/test/base/testing_profile_manager.h"
+#include "components/enterprise/browser/reporting/common_pref_names.h"
 #include "components/policy/core/common/cloud/cloud_policy_client_types.h"
 #include "components/policy/core/common/features.h"
+#include "components/signin/public/identity_manager/identity_manager.h"
+#include "components/supervised_user/core/browser/supervised_user_test_environment.h"
 #include "components/supervised_user/core/common/features.h"
 #include "components/supervised_user/core/common/pref_names.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "content/public/test/browser_task_environment.h"
+#include "extensions/browser/api/management/management_api.h"
 #include "extensions/browser/disable_reason.h"
+#include "extensions/browser/event_router.h"
+#include "extensions/browser/event_router_factory.h"
 #include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/pref_names.h"
 #include "extensions/buildflags/buildflags.h"
+#include "extensions/common/constants.h"
 #include "extensions/common/extension_builder.h"
-#include "extensions/common/extension_features.h"
 #include "extensions/common/manifest.h"
 #include "extensions/common/permissions/permission_set.h"
+#include "extensions/strings/grit/extensions_strings.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/l10n/l10n_util.h"
 
 static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
@@ -66,10 +71,28 @@ constexpr char kExtensionSettingsWithIdBlocked[] = R"({
   }
 })";
 
+struct StatusAndMessage {
+  ExtensionInstallStatus status;
+  std::u16string message;
+
+  // For EXPECT_EQ() comparisons.
+  bool operator==(const StatusAndMessage&) const = default;
+};
+
+std::unique_ptr<KeyedService> BuildManagementApi(
+    content::BrowserContext* context) {
+  return std::make_unique<ManagementAPI>(context);
+}
+
+std::unique_ptr<KeyedService> BuildEventRouter(
+    content::BrowserContext* context) {
+  return std::make_unique<EventRouter>(context, ExtensionPrefs::Get(context));
+}
+
 }  // namespace
 
-class ExtensionInstallStatusTest : public testing::Test {
- public:
+class ExtensionInstallStatusTest : public ExtensionServiceTestWithInstall {
+ protected:
   ExtensionInstallStatusTest() = default;
 
   ExtensionInstallStatusTest(const ExtensionInstallStatusTest&) = delete;
@@ -79,21 +102,17 @@ class ExtensionInstallStatusTest : public testing::Test {
 
   // testing::Test:
   void SetUp() override {
-    // These tests rely on more elaborate Profile setup than a generic
-    // TestingProfile provides. Use TestingProfileManager to make the Profile.
-    profile_manager_ = std::make_unique<TestingProfileManager>(
-        TestingBrowserProcess::GetGlobal());
-    ASSERT_TRUE(profile_manager_->SetUp());
-    // `profile_manager_` owns the returned Profile.
-    profile_ = profile_manager_->CreateTestingProfile(
-        TestingProfile::kDefaultProfileUserName, /*prefs=*/nullptr,
-        /*user_name=*/std::u16string(),
-        /*avatar_id=*/0, /*testing_factories=*/{});
-  }
+    ExtensionServiceTestWithInstall::SetUp();
+    InitializeExtensionService(GetExtensionServiceInitParams());
+    identity_test_env_adaptor_ =
+        std::make_unique<IdentityTestEnvironmentProfileAdaptor>(profile());
+    ManagementAPI::GetFactoryInstance()->SetTestingFactory(
+        profile(), base::BindRepeating(&BuildManagementApi));
+    EventRouterFactory::GetInstance()->SetTestingFactory(
+        profile(), base::BindRepeating(&BuildEventRouter));
 
-  void TearDown() override {
-    profile_ = nullptr;
-    profile_manager_.reset();
+    // Create instance of ManagementAPI.
+    CHECK(ManagementAPI::GetFactoryInstance()->Get(profile()));
   }
 
   scoped_refptr<const Extension> CreateExtension(const ExtensionId& id) {
@@ -110,8 +129,8 @@ class ExtensionInstallStatusTest : public testing::Test {
 
   void SetPolicy(const std::string& pref_name,
                  std::unique_ptr<base::Value> value) {
-    profile()->GetTestingPrefService()->SetManagedPref(pref_name,
-                                                       std::move(value));
+    testing_profile()->GetTestingPrefService()->SetManagedPref(
+        pref_name, std::move(value));
   }
 
   void SetPendingList(const std::vector<ExtensionId>& ids) {
@@ -122,12 +141,28 @@ class ExtensionInstallStatusTest : public testing::Test {
                        ::base::TimeToValue(base::Time::Now()));
       id_values.Set(id, std::move(request_data));
     }
-    profile()->GetTestingPrefService()->SetDict(
-        prefs::kCloudExtensionRequestIds, std::move(id_values));
+    testing_profile()->GetTestingPrefService()->SetDict(
+        enterprise_reporting::kCloudExtensionRequestIds, std::move(id_values));
   }
 
   // Synchronous wrapper around GetWebstoreExtensionInstallStatus() to avoid
   // callback hell.
+  StatusAndMessage GetInstallStatusAndMessageSynchronously(
+      const ExtensionId& extension_id,
+      Profile* profile,
+      base::Version extension_version,
+      const Manifest::Type manifest_type,
+      const PermissionSet& required_permission_set,
+      int manifest_version = 3) {
+    base::test::TestFuture<ExtensionInstallStatus, std::u16string> future;
+    GetWebstoreExtensionInstallStatus(extension_id, profile, extension_version,
+                                      manifest_type, required_permission_set,
+                                      manifest_version, future.GetCallback());
+    return {future.Get<ExtensionInstallStatus>(), future.Get<std::u16string>()};
+  }
+
+  // GetInstallStatusAndMessageSynchronously() wrapper for callers that don't
+  // care about `blocked_message`.
   ExtensionInstallStatus GetInstallStatusSynchronously(
       const ExtensionId& extension_id,
       Profile* profile,
@@ -135,19 +170,28 @@ class ExtensionInstallStatusTest : public testing::Test {
       const Manifest::Type manifest_type,
       const PermissionSet& required_permission_set,
       int manifest_version = 3) {
-    base::test::TestFuture<ExtensionInstallStatus> future;
-    GetWebstoreExtensionInstallStatus(extension_id, profile, extension_version,
-                                      manifest_type, required_permission_set,
-                                      manifest_version, future.GetCallback());
-    return future.Get();
+    return GetInstallStatusAndMessageSynchronously(
+               extension_id, profile, extension_version, manifest_type,
+               required_permission_set, manifest_version)
+        .status;
   }
 
-  TestingProfile* profile() { return profile_; }
+  // Returns the initialization parameters for the extension service.
+  virtual ExtensionServiceInitParams GetExtensionServiceInitParams() {
+    return ExtensionServiceInitParams();
+  }
+
+  // Since this is testing the MV2 deprecation, we don't want to bypass the
+  // related disabling for testing.
+  bool ShouldAllowMV2Extensions() override { return false; }
+
+  signin::IdentityManager* identity_manager() {
+    return identity_test_env_adaptor_->identity_test_env()->identity_manager();
+  }
 
  private:
-  content::BrowserTaskEnvironment task_environment_;
-  std::unique_ptr<TestingProfileManager> profile_manager_;
-  raw_ptr<TestingProfile> profile_ = nullptr;
+  std::unique_ptr<IdentityTestEnvironmentProfileAdaptor>
+      identity_test_env_adaptor_;
 };
 
 TEST_F(ExtensionInstallStatusTest, ExtensionEnabled) {
@@ -224,11 +268,33 @@ TEST_F(ExtensionInstallStatusTest, ExtensionBlockedById) {
             GetWebstoreExtensionInstallStatus(kExtensionId, profile()));
 }
 
+TEST_F(ExtensionInstallStatusTest, ExtensionBlockedWithCustomMessage) {
+  EXPECT_EQ(ExtensionInstallStatus::kInstallable,
+            GetWebstoreExtensionInstallStatus(kExtensionId, profile()));
+  SetExtensionSettings(R"({
+    "abcdefghijklmnopabcdefghijklmnop": {
+      "installation_mode": "blocked",
+      "blocked_install_message": "Custom Error Message"
+    }
+  })");
+  std::u16string expected_message = l10n_util::GetStringFUTF16(
+      IDS_EXTENSION_PROMPT_MESSAGE_FROM_ADMIN, u"Custom Error Message");
+
+  EXPECT_EQ(ExtensionInstallStatus::kBlockedByPolicy,
+            GetWebstoreExtensionInstallStatus(kExtensionId, profile()));
+
+  EXPECT_EQ(StatusAndMessage(ExtensionInstallStatus::kBlockedByPolicy,
+                             expected_message),
+            GetInstallStatusAndMessageSynchronously(
+                kExtensionId, profile(), base::Version(),
+                Manifest::Type::kExtension, PermissionSet()));
+}
+
 TEST_F(ExtensionInstallStatusTest,
        ExtensionBlockByUpdateUrlWithRequestEnabled) {
   EXPECT_EQ(ExtensionInstallStatus::kInstallable,
             GetWebstoreExtensionInstallStatus(kExtensionId, profile()));
-  SetPolicy(prefs::kCloudExtensionRequestEnabled,
+  SetPolicy(enterprise_reporting::kCloudExtensionRequestEnabled,
             std::make_unique<base::Value>(true));
   SetExtensionSettings(kExtensionSettingsWithUpdateUrlBlocking);
   EXPECT_EQ(ExtensionInstallStatus::kCanRequest,
@@ -238,7 +304,7 @@ TEST_F(ExtensionInstallStatusTest,
 TEST_F(ExtensionInstallStatusTest, ExtensionBlockByWildcardWithRequestEnabled) {
   EXPECT_EQ(ExtensionInstallStatus::kInstallable,
             GetWebstoreExtensionInstallStatus(kExtensionId, profile()));
-  SetPolicy(prefs::kCloudExtensionRequestEnabled,
+  SetPolicy(enterprise_reporting::kCloudExtensionRequestEnabled,
             std::make_unique<base::Value>(true));
   SetExtensionSettings(kExtensionSettingsWithWildcardBlocking);
   EXPECT_EQ(ExtensionInstallStatus::kCanRequest,
@@ -248,7 +314,7 @@ TEST_F(ExtensionInstallStatusTest, ExtensionBlockByWildcardWithRequestEnabled) {
 TEST_F(ExtensionInstallStatusTest, ExtensionBlockByIdWithRequestEnabled) {
   EXPECT_EQ(ExtensionInstallStatus::kInstallable,
             GetWebstoreExtensionInstallStatus(kExtensionId, profile()));
-  SetPolicy(prefs::kCloudExtensionRequestEnabled,
+  SetPolicy(enterprise_reporting::kCloudExtensionRequestEnabled,
             std::make_unique<base::Value>(true));
   // An extension that is blocked by its ID can't be requested anymore.
   SetExtensionSettings(kExtensionSettingsWithIdBlocked);
@@ -257,7 +323,7 @@ TEST_F(ExtensionInstallStatusTest, ExtensionBlockByIdWithRequestEnabled) {
 }
 
 TEST_F(ExtensionInstallStatusTest, PendingExtensionIsWaitingToBeReviewed) {
-  SetPolicy(prefs::kCloudExtensionRequestEnabled,
+  SetPolicy(enterprise_reporting::kCloudExtensionRequestEnabled,
             std::make_unique<base::Value>(true));
   std::vector<ExtensionId> ids = {kExtensionId};
   SetPendingList(ids);
@@ -270,9 +336,8 @@ TEST_F(ExtensionInstallStatusTest, PendingExtensionIsWaitingToBeReviewed) {
 
 TEST_F(ExtensionInstallStatusTest, PendingExtensionIsApproved) {
   // Extension is approved but not installed, returns as INSTALLABLE.
-  SetPolicy(prefs::kCloudExtensionRequestEnabled,
+  SetPolicy(enterprise_reporting::kCloudExtensionRequestEnabled,
             std::make_unique<base::Value>(true));
-  std::vector<ExtensionId> ids = {kExtensionId};
   SetExtensionSettings(R"({
     "abcdefghijklmnopabcdefghijklmnop": {
       "installation_mode": "allowed"
@@ -284,9 +349,8 @@ TEST_F(ExtensionInstallStatusTest, PendingExtensionIsApproved) {
 
 TEST_F(ExtensionInstallStatusTest, PendingExtensionIsRejected) {
   // Extension is rejected, it should be moved from the pending list soon.
-  SetPolicy(prefs::kCloudExtensionRequestEnabled,
+  SetPolicy(enterprise_reporting::kCloudExtensionRequestEnabled,
             std::make_unique<base::Value>(true));
-  std::vector<ExtensionId> ids = {kExtensionId};
   SetExtensionSettings(kExtensionSettingsWithIdBlocked);
   EXPECT_EQ(ExtensionInstallStatus::kBlockedByPolicy,
             GetWebstoreExtensionInstallStatus(kExtensionId, profile()));
@@ -319,26 +383,26 @@ TEST_F(ExtensionInstallStatusTest, ExtensionBlockedByManifestType) {
   EXPECT_EQ(ExtensionInstallStatus::kBlockedByPolicy,
             GetInstallStatusSynchronously(
                 kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_EXTENSION, PermissionSet()));
-  EXPECT_EQ(ExtensionInstallStatus::kInstallable,
-            GetInstallStatusSynchronously(
-                kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_THEME, PermissionSet()));
+                Manifest::Type::kExtension, PermissionSet()));
+  EXPECT_EQ(
+      ExtensionInstallStatus::kInstallable,
+      GetInstallStatusSynchronously(kExtensionId, profile(), base::Version(),
+                                    Manifest::Type::kTheme, PermissionSet()));
 
-  SetPolicy(prefs::kCloudExtensionRequestEnabled,
+  SetPolicy(enterprise_reporting::kCloudExtensionRequestEnabled,
             std::make_unique<base::Value>(true));
   EXPECT_EQ(ExtensionInstallStatus::kCanRequest,
             GetInstallStatusSynchronously(
                 kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_EXTENSION, PermissionSet()));
+                Manifest::Type::kExtension, PermissionSet()));
   EXPECT_EQ(ExtensionInstallStatus::kCanRequest,
             GetInstallStatusSynchronously(
                 kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_HOSTED_APP, PermissionSet()));
+                Manifest::Type::kHostedApp, PermissionSet()));
 
   // Request has been approved. Note that currently, manifest type blocking
   // actually overrides per-id setup. We will find the right priority with
-  // crbug.com/1088016.
+  // crbug.com/40133200.
   SetExtensionSettings(R"({
     "*": {
       "allowed_types": ["theme", "hosted_app"]
@@ -349,11 +413,11 @@ TEST_F(ExtensionInstallStatusTest, ExtensionBlockedByManifestType) {
   EXPECT_EQ(ExtensionInstallStatus::kInstallable,
             GetInstallStatusSynchronously(
                 kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_EXTENSION, PermissionSet()));
+                Manifest::Type::kExtension, PermissionSet()));
   EXPECT_EQ(ExtensionInstallStatus::kInstallable,
             GetInstallStatusSynchronously(
                 kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_HOSTED_APP, PermissionSet()));
+                Manifest::Type::kHostedApp, PermissionSet()));
 
   // Request has been rejected.
   SetExtensionSettings(R"({
@@ -366,11 +430,11 @@ TEST_F(ExtensionInstallStatusTest, ExtensionBlockedByManifestType) {
   EXPECT_EQ(ExtensionInstallStatus::kBlockedByPolicy,
             GetInstallStatusSynchronously(
                 kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_EXTENSION, PermissionSet()));
+                Manifest::Type::kExtension, PermissionSet()));
   EXPECT_EQ(ExtensionInstallStatus::kBlockedByPolicy,
             GetInstallStatusSynchronously(
                 kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_HOSTED_APP, PermissionSet()));
+                Manifest::Type::kHostedApp, PermissionSet()));
 
   // Request has been forced installed.
   SetExtensionSettings(R"({
@@ -384,11 +448,11 @@ TEST_F(ExtensionInstallStatusTest, ExtensionBlockedByManifestType) {
   EXPECT_EQ(ExtensionInstallStatus::kForceInstalled,
             GetInstallStatusSynchronously(
                 kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_EXTENSION, PermissionSet()));
+                Manifest::Type::kExtension, PermissionSet()));
   EXPECT_EQ(ExtensionInstallStatus::kForceInstalled,
             GetInstallStatusSynchronously(
                 kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_HOSTED_APP, PermissionSet()));
+                Manifest::Type::kHostedApp, PermissionSet()));
 }
 
 TEST_F(ExtensionInstallStatusTest, ExtensionWithoutPermissionInfo) {
@@ -423,29 +487,29 @@ TEST_F(ExtensionInstallStatusTest, ExtensionBlockedByPermissions) {
   // Extension with audio permission is still installable but not with storage.
   APIPermissionSet api_permissions;
   api_permissions.insert(APIPermissionID::kAudio);
-  EXPECT_EQ(ExtensionInstallStatus::kInstallable,
-            GetInstallStatusSynchronously(
-                kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_EXTENSION,
-                PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
-                              URLPatternSet(), URLPatternSet())));
+  EXPECT_EQ(
+      ExtensionInstallStatus::kInstallable,
+      GetInstallStatusSynchronously(
+          kExtensionId, profile(), base::Version(), Manifest::Type::kExtension,
+          PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
+                        URLPatternSet(), URLPatternSet())));
   api_permissions.insert(APIPermissionID::kStorage);
-  EXPECT_EQ(ExtensionInstallStatus::kBlockedByPolicy,
-            GetInstallStatusSynchronously(
-                kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_EXTENSION,
-                PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
-                              URLPatternSet(), URLPatternSet())));
+  EXPECT_EQ(
+      ExtensionInstallStatus::kBlockedByPolicy,
+      GetInstallStatusSynchronously(
+          kExtensionId, profile(), base::Version(), Manifest::Type::kExtension,
+          PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
+                        URLPatternSet(), URLPatternSet())));
 
   // And they can be requested,
-  SetPolicy(prefs::kCloudExtensionRequestEnabled,
+  SetPolicy(enterprise_reporting::kCloudExtensionRequestEnabled,
             std::make_unique<base::Value>(true));
-  EXPECT_EQ(ExtensionInstallStatus::kCanRequest,
-            GetInstallStatusSynchronously(
-                kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_EXTENSION,
-                PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
-                              URLPatternSet(), URLPatternSet())));
+  EXPECT_EQ(
+      ExtensionInstallStatus::kCanRequest,
+      GetInstallStatusSynchronously(
+          kExtensionId, profile(), base::Version(), Manifest::Type::kExtension,
+          PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
+                        URLPatternSet(), URLPatternSet())));
 
   // Request has been approved.
   SetExtensionSettings(R"({
@@ -455,12 +519,12 @@ TEST_F(ExtensionInstallStatusTest, ExtensionBlockedByPermissions) {
       "installation_mode": "allowed"
     }
   })");
-  EXPECT_EQ(ExtensionInstallStatus::kInstallable,
-            GetInstallStatusSynchronously(
-                kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_EXTENSION,
-                PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
-                              URLPatternSet(), URLPatternSet())));
+  EXPECT_EQ(
+      ExtensionInstallStatus::kInstallable,
+      GetInstallStatusSynchronously(
+          kExtensionId, profile(), base::Version(), Manifest::Type::kExtension,
+          PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
+                        URLPatternSet(), URLPatternSet())));
 
   // Request has been rejected.
   SetExtensionSettings(R"({
@@ -470,12 +534,12 @@ TEST_F(ExtensionInstallStatusTest, ExtensionBlockedByPermissions) {
       "installation_mode": "blocked"
     }
   })");
-  EXPECT_EQ(ExtensionInstallStatus::kBlockedByPolicy,
-            GetInstallStatusSynchronously(
-                kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_EXTENSION,
-                PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
-                              URLPatternSet(), URLPatternSet())));
+  EXPECT_EQ(
+      ExtensionInstallStatus::kBlockedByPolicy,
+      GetInstallStatusSynchronously(
+          kExtensionId, profile(), base::Version(), Manifest::Type::kExtension,
+          PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
+                        URLPatternSet(), URLPatternSet())));
 
   // Request has been force installed.
   SetExtensionSettings(R"({
@@ -486,12 +550,12 @@ TEST_F(ExtensionInstallStatusTest, ExtensionBlockedByPermissions) {
       "update_url":"https://clients2.google.com/service/update2/crx"
     }
   })");
-  EXPECT_EQ(ExtensionInstallStatus::kForceInstalled,
-            GetInstallStatusSynchronously(
-                kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_EXTENSION,
-                PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
-                              URLPatternSet(), URLPatternSet())));
+  EXPECT_EQ(
+      ExtensionInstallStatus::kForceInstalled,
+      GetInstallStatusSynchronously(
+          kExtensionId, profile(), base::Version(), Manifest::Type::kExtension,
+          PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
+                        URLPatternSet(), URLPatternSet())));
 }
 
 TEST_F(ExtensionInstallStatusTest, ExtensionBlockedByPermissionsWithUpdateUrl) {
@@ -504,29 +568,29 @@ TEST_F(ExtensionInstallStatusTest, ExtensionBlockedByPermissionsWithUpdateUrl) {
 
   APIPermissionSet api_permissions;
   api_permissions.insert(APIPermissionID::kAudio);
-  EXPECT_EQ(ExtensionInstallStatus::kInstallable,
-            GetInstallStatusSynchronously(
-                kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_EXTENSION,
-                PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
-                              URLPatternSet(), URLPatternSet())));
+  EXPECT_EQ(
+      ExtensionInstallStatus::kInstallable,
+      GetInstallStatusSynchronously(
+          kExtensionId, profile(), base::Version(), Manifest::Type::kExtension,
+          PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
+                        URLPatternSet(), URLPatternSet())));
   api_permissions.insert(APIPermissionID::kDownloads);
-  EXPECT_EQ(ExtensionInstallStatus::kBlockedByPolicy,
-            GetInstallStatusSynchronously(
-                kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_EXTENSION,
-                PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
-                              URLPatternSet(), URLPatternSet())));
+  EXPECT_EQ(
+      ExtensionInstallStatus::kBlockedByPolicy,
+      GetInstallStatusSynchronously(
+          kExtensionId, profile(), base::Version(), Manifest::Type::kExtension,
+          PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
+                        URLPatternSet(), URLPatternSet())));
 
   // And they can be requested,
-  SetPolicy(prefs::kCloudExtensionRequestEnabled,
+  SetPolicy(enterprise_reporting::kCloudExtensionRequestEnabled,
             std::make_unique<base::Value>(true));
-  EXPECT_EQ(ExtensionInstallStatus::kCanRequest,
-            GetInstallStatusSynchronously(
-                kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_EXTENSION,
-                PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
-                              URLPatternSet(), URLPatternSet())));
+  EXPECT_EQ(
+      ExtensionInstallStatus::kCanRequest,
+      GetInstallStatusSynchronously(
+          kExtensionId, profile(), base::Version(), Manifest::Type::kExtension,
+          PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
+                        URLPatternSet(), URLPatternSet())));
 
   // Request has been approved.
   SetExtensionSettings(R"({
@@ -536,12 +600,12 @@ TEST_F(ExtensionInstallStatusTest, ExtensionBlockedByPermissionsWithUpdateUrl) {
       "installation_mode": "allowed"
     }
   })");
-  EXPECT_EQ(ExtensionInstallStatus::kInstallable,
-            GetInstallStatusSynchronously(
-                kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_EXTENSION,
-                PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
-                              URLPatternSet(), URLPatternSet())));
+  EXPECT_EQ(
+      ExtensionInstallStatus::kInstallable,
+      GetInstallStatusSynchronously(
+          kExtensionId, profile(), base::Version(), Manifest::Type::kExtension,
+          PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
+                        URLPatternSet(), URLPatternSet())));
 
   // Request has been rejected.
   SetExtensionSettings(R"({
@@ -551,12 +615,12 @@ TEST_F(ExtensionInstallStatusTest, ExtensionBlockedByPermissionsWithUpdateUrl) {
       "installation_mode": "blocked"
     }
   })");
-  EXPECT_EQ(ExtensionInstallStatus::kBlockedByPolicy,
-            GetInstallStatusSynchronously(
-                kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_EXTENSION,
-                PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
-                              URLPatternSet(), URLPatternSet())));
+  EXPECT_EQ(
+      ExtensionInstallStatus::kBlockedByPolicy,
+      GetInstallStatusSynchronously(
+          kExtensionId, profile(), base::Version(), Manifest::Type::kExtension,
+          PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
+                        URLPatternSet(), URLPatternSet())));
 
   // Request has been force-installed.
   SetExtensionSettings(R"({
@@ -567,12 +631,12 @@ TEST_F(ExtensionInstallStatusTest, ExtensionBlockedByPermissionsWithUpdateUrl) {
       "update_url":"https://clients2.google.com/service/update2/crx"
     }
   })");
-  EXPECT_EQ(ExtensionInstallStatus::kForceInstalled,
-            GetInstallStatusSynchronously(
-                kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_EXTENSION,
-                PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
-                              URLPatternSet(), URLPatternSet())));
+  EXPECT_EQ(
+      ExtensionInstallStatus::kForceInstalled,
+      GetInstallStatusSynchronously(
+          kExtensionId, profile(), base::Version(), Manifest::Type::kExtension,
+          PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
+                        URLPatternSet(), URLPatternSet())));
 }
 
 TEST_F(ExtensionInstallStatusTest,
@@ -587,12 +651,12 @@ TEST_F(ExtensionInstallStatusTest,
   // Per-id allowlisted has higher priority than blocked permissions.
   APIPermissionSet api_permissions;
   api_permissions.insert(APIPermissionID::kStorage);
-  EXPECT_EQ(ExtensionInstallStatus::kInstallable,
-            GetInstallStatusSynchronously(
-                kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_EXTENSION,
-                PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
-                              URLPatternSet(), URLPatternSet())));
+  EXPECT_EQ(
+      ExtensionInstallStatus::kInstallable,
+      GetInstallStatusSynchronously(
+          kExtensionId, profile(), base::Version(), Manifest::Type::kExtension,
+          PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
+                        URLPatternSet(), URLPatternSet())));
 }
 
 // Extension policies apply to non web store update url doesn't affect the
@@ -613,12 +677,12 @@ TEST_F(ExtensionInstallStatusTest, NonWebstoreUpdateUrlPolicy) {
   })");
   APIPermissionSet api_permissions;
   api_permissions.insert(APIPermissionID::kDownloads);
-  EXPECT_EQ(ExtensionInstallStatus::kInstallable,
-            GetInstallStatusSynchronously(
-                kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_EXTENSION,
-                PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
-                              URLPatternSet(), URLPatternSet())));
+  EXPECT_EQ(
+      ExtensionInstallStatus::kInstallable,
+      GetInstallStatusSynchronously(
+          kExtensionId, profile(), base::Version(), Manifest::Type::kExtension,
+          PermissionSet(api_permissions.Clone(), ManifestPermissionSet(),
+                        URLPatternSet(), URLPatternSet())));
 }
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
@@ -638,18 +702,25 @@ class ExtensionInstallStatusTestWithCloudPolicyChecks
 
   void SetUp() override {
     ExtensionInstallStatusTest::SetUp();
-    policy::ExtensionInstallPolicyServiceFactory::GetInstance()
-        ->SetTestingFactory(
-            profile(),
-            base::BindRepeating([](content::BrowserContext* context) {
-              return base::WrapUnique<KeyedService>(
-                  new policy::MockExtensionInstallPolicyService());
-            }));
     mock_extension_install_policy_service_ =
         static_cast<policy::MockExtensionInstallPolicyService*>(
             policy::ExtensionInstallPolicyServiceFactory::GetForBrowserContext(
                 profile()));
     ASSERT_TRUE(mock_extension_install_policy_service_);
+  }
+
+  ExtensionServiceInitParams GetExtensionServiceInitParams() override {
+    TestingProfile::TestingFactories testing_factories = {
+        TestingProfile::TestingFactory{
+            policy::ExtensionInstallPolicyServiceFactory::GetInstance(),
+            base::BindRepeating([](content::BrowserContext* context) {
+              return base::WrapUnique<KeyedService>(
+                  new policy::MockExtensionInstallPolicyService());
+            })}};
+
+    ExtensionServiceInitParams params;
+    params.testing_factories = std::move(testing_factories);
+    return params;
   }
 
   void TearDown() override {
@@ -676,22 +747,23 @@ TEST_F(ExtensionInstallStatusTestWithCloudPolicyChecks,
       *mock_extension_install_policy_service(),
       CanInstallExtension(policy::ExtensionIdAndVersion(kExtensionId, "1.0.0"),
                           testing::_))
-      .WillOnce(base::test::RunOnceCallback<1>(false));
-  EXPECT_EQ(ExtensionInstallStatus::kBlockedByPolicy,
-            GetInstallStatusSynchronously(
-                kExtensionId, profile(), base::Version("1.0.0"),
-                Manifest::Type::TYPE_EXTENSION, PermissionSet(),
-                /*manifest_version=*/3));
+      .WillOnce(base::test::RunOnceCallback<1>(false, u"risk score"));
+  EXPECT_EQ(
+      StatusAndMessage(ExtensionInstallStatus::kBlockedByPolicy, u"risk score"),
+      GetInstallStatusAndMessageSynchronously(
+          kExtensionId, profile(), base::Version("1.0.0"),
+          Manifest::Type::kExtension, PermissionSet(),
+          /*manifest_version=*/3));
   // Installable.
   EXPECT_CALL(
       *mock_extension_install_policy_service(),
       CanInstallExtension(policy::ExtensionIdAndVersion(kExtensionId, "1.0.0"),
                           testing::_))
-      .WillOnce(base::test::RunOnceCallback<1>(true));
+      .WillOnce(base::test::RunOnceCallback<1>(true, std::u16string()));
   EXPECT_EQ(ExtensionInstallStatus::kInstallable,
             GetInstallStatusSynchronously(
                 kExtensionId, profile(), base::Version("1.0.0"),
-                Manifest::Type::TYPE_EXTENSION, PermissionSet(),
+                Manifest::Type::kExtension, PermissionSet(),
                 /*manifest_version=*/3));
   // Unknown version, this shouldn't call ExtensionInstallPolicyService.
   EXPECT_CALL(
@@ -704,85 +776,6 @@ TEST_F(ExtensionInstallStatusTestWithCloudPolicyChecks,
 }
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
-// These tests have dependencies on ManifestV2ExperimentManager which is not
-// supported on Android (which only supports manifest V3).
-class ExtensionInstallStatusTestWithoutMv2Deprecation
-    : public ExtensionInstallStatusTest {
- public:
-  ExtensionInstallStatusTestWithoutMv2Deprecation() {
-    // This test assumes MV2 is not blocked by Chrome. Versions with MV2
-    // blocked by Chrome are exercised in
-    // `ExtensionInstallStatusTestWithMV2Deprecation`.
-    feature_list_.InitWithFeatures(
-        {}, {extensions_features::kExtensionManifestV2Disabled,
-             extensions_features::kExtensionManifestV2Unsupported});
-  }
-  ExtensionInstallStatusTestWithoutMv2Deprecation(
-      const ExtensionInstallStatusTestWithoutMv2Deprecation&) = delete;
-  ExtensionInstallStatusTestWithoutMv2Deprecation& operator=(
-      const ExtensionInstallStatusTestWithoutMv2Deprecation&) = delete;
-  ~ExtensionInstallStatusTestWithoutMv2Deprecation() override = default;
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-TEST_F(ExtensionInstallStatusTestWithoutMv2Deprecation,
-       ManifestVersionIsBlocked) {
-  EXPECT_EQ(
-      ExtensionInstallStatus::kInstallable,
-      GetInstallStatusSynchronously(kExtensionId, profile(), base::Version(),
-                                    Manifest::Type::TYPE_EXTENSION,
-                                    PermissionSet(), /*manifest_version=*/2));
-  EXPECT_EQ(
-      ExtensionInstallStatus::kInstallable,
-      GetInstallStatusSynchronously(kExtensionId, profile(), base::Version(),
-                                    Manifest::Type::TYPE_EXTENSION,
-                                    PermissionSet(), /*manifest_version=*/3));
-  SetPolicy(pref_names::kManifestV2Availability,
-            std::make_unique<base::Value>(static_cast<int>(
-                internal::GlobalSettings::ManifestV2Setting::kDisabled)));
-  EXPECT_EQ(
-      ExtensionInstallStatus::kBlockedByPolicy,
-      GetInstallStatusSynchronously(kExtensionId, profile(), base::Version(),
-                                    Manifest::Type::TYPE_EXTENSION,
-                                    PermissionSet(), /*manifest_version=*/2));
-  EXPECT_EQ(
-      ExtensionInstallStatus::kInstallable,
-      GetInstallStatusSynchronously(kExtensionId, profile(), base::Version(),
-                                    Manifest::Type::TYPE_EXTENSION,
-                                    PermissionSet(), /*manifest_version=*/3));
-}
-
-TEST_F(ExtensionInstallStatusTestWithoutMv2Deprecation,
-       ManifestVersionIsBlockedWithExtensionRequest) {
-  SetPolicy(prefs::kCloudExtensionRequestEnabled,
-            std::make_unique<base::Value>(true));
-  EXPECT_EQ(
-      ExtensionInstallStatus::kCanRequest,
-      GetInstallStatusSynchronously(kExtensionId, profile(), base::Version(),
-                                    Manifest::Type::TYPE_EXTENSION,
-                                    PermissionSet(), /*manifest_version=*/2));
-  EXPECT_EQ(
-      ExtensionInstallStatus::kCanRequest,
-      GetInstallStatusSynchronously(kExtensionId, profile(), base::Version(),
-                                    Manifest::Type::TYPE_EXTENSION,
-                                    PermissionSet(), /*manifest_version=*/3));
-  SetPolicy(pref_names::kManifestV2Availability,
-            std::make_unique<base::Value>(static_cast<int>(
-                internal::GlobalSettings::ManifestV2Setting::kDisabled)));
-  EXPECT_EQ(
-      ExtensionInstallStatus::kBlockedByPolicy,
-      GetInstallStatusSynchronously(kExtensionId, profile(), base::Version(),
-                                    Manifest::Type::TYPE_EXTENSION,
-                                    PermissionSet(), /*manifest_version=*/2));
-  EXPECT_EQ(
-      ExtensionInstallStatus::kCanRequest,
-      GetInstallStatusSynchronously(kExtensionId, profile(), base::Version(),
-                                    Manifest::Type::TYPE_EXTENSION,
-                                    PermissionSet(), /*manifest_version=*/3));
-}
-
 // If an existing, installed extension is disabled due to corruption, then
 // GetWebstoreExtensionInstallStatus() should return kCorrupted.
 TEST_F(ExtensionInstallStatusTest, ExtensionCorrupted) {
@@ -791,6 +784,16 @@ TEST_F(ExtensionInstallStatusTest, ExtensionCorrupted) {
       kExtensionId, extensions::disable_reason::DISABLE_CORRUPTED);
   EXPECT_EQ(ExtensionInstallStatus::kCorrupted,
             GetWebstoreExtensionInstallStatus(kExtensionId, profile()));
+}
+
+TEST_F(ExtensionInstallStatusTest, UnsupportedManifestVersion) {
+  const ExtensionId kTestId(32, 'a');
+  // Manifest V2 extensions are not installable.
+  EXPECT_EQ(
+      ExtensionInstallStatus::kDeprecatedManifestVersion,
+      GetInstallStatusSynchronously(kTestId, profile(), base::Version(),
+                                    Manifest::Type::kExtension, PermissionSet(),
+                                    /*manifest_version=*/2));
 }
 
 class SupervisedUserExtensionInstallStatusTest
@@ -802,7 +805,8 @@ class SupervisedUserExtensionInstallStatusTest
 // kCustodianApprovalRequiredForInstallation.
 TEST_F(SupervisedUserExtensionInstallStatusTest,
        NewExtensionWithCustodianApprovalRequiredForInstallation) {
-  profile()->SetIsSupervisedProfile(true);
+  supervised_user::SupervisedUserTestEnvironment::EnableSupervisedAccount(
+      identity_manager());
   // The supervised user requires parent approval to install extensions.
   supervised_user_test_util::SetSkipParentApprovalToInstallExtensionsPref(
       profile(), false);
@@ -817,7 +821,8 @@ TEST_F(SupervisedUserExtensionInstallStatusTest,
 TEST_F(
     SupervisedUserExtensionInstallStatusTest,
     NewExtensionOnSkipApprovalModeDoesNotRequireCustodianApprovalForInstallation) {
-  profile()->SetIsSupervisedProfile(true);
+  supervised_user::SupervisedUserTestEnvironment::EnableSupervisedAccount(
+      identity_manager());
   // The supervised user does not require parent approval to install extensions.
   supervised_user_test_util::SetSkipParentApprovalToInstallExtensionsPref(
       profile(), true);
@@ -832,7 +837,8 @@ TEST_F(
 TEST_F(
     SupervisedUserExtensionInstallStatusTest,
     NewExtensionWithParentApprovalDoesNotRequireCustodianApprovalForInstallation) {
-  profile()->SetIsSupervisedProfile(true);
+  supervised_user::SupervisedUserTestEnvironment::EnableSupervisedAccount(
+      identity_manager());
   // The supervised user requires parent approval to install extensions.
   supervised_user_test_util::SetSkipParentApprovalToInstallExtensionsPref(
       profile(), false);
@@ -850,128 +856,17 @@ TEST_F(
 // Themes do not require approval for supervised users.
 TEST_F(SupervisedUserExtensionInstallStatusTest,
        NewThemeDoesNotRequireCustodianApprovalForInstallation) {
-  profile()->SetIsSupervisedProfile(true);
+  supervised_user::SupervisedUserTestEnvironment::EnableSupervisedAccount(
+      identity_manager());
   // The supervised user requires parent approval to install extensions but
   // themes are always allowed.
   supervised_user_test_util::SetSkipParentApprovalToInstallExtensionsPref(
       profile(), false);
 
-  EXPECT_EQ(ExtensionInstallStatus::kInstallable,
-            GetInstallStatusSynchronously(
-                kExtensionId, profile(), base::Version(),
-                Manifest::Type::TYPE_THEME, PermissionSet()));
-}
-
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-// A test suite to toggle the behavior of the MV2 deprecation experiment.
-class ExtensionInstallStatusTestWithMV2Deprecation
-    : public ExtensionInstallStatusTest,
-      public testing::WithParamInterface<bool> {
- public:
-  ExtensionInstallStatusTestWithMV2Deprecation() {
-    std::vector<base::test::FeatureRef> enabled_features;
-    std::vector<base::test::FeatureRef> disabled_features(
-        {extensions_features::kExtensionManifestV2Unsupported});
-    if (GetParam()) {
-      enabled_features.push_back(
-          extensions_features::kExtensionManifestV2Disabled);
-    } else {
-      disabled_features.push_back(
-          extensions_features::kExtensionManifestV2Disabled);
-    }
-    feature_list_.InitWithFeatures(enabled_features, disabled_features);
-  }
-  ~ExtensionInstallStatusTestWithMV2Deprecation() override = default;
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-using ExtensionInstallStatusTestWithMV2DeprecationEnabled =
-    ExtensionInstallStatusTestWithMV2Deprecation;
-
-INSTANTIATE_TEST_SUITE_P(All,
-                         ExtensionInstallStatusTestWithMV2Deprecation,
-                         testing::Bool());
-INSTANTIATE_TEST_SUITE_P(All,
-                         ExtensionInstallStatusTestWithMV2DeprecationEnabled,
-                         testing::Values(true));
-
-// Tests the webstore properly checks whether an extension can be installed
-// inline with the MV2 Deprecation experiments.
-TEST_P(ExtensionInstallStatusTestWithMV2Deprecation,
-       MV2ExtensionsAreBlockedWithExperiment) {
-  const ExtensionId kTestId(32, 'a');
-
-  // MV3 extensions are always installable.
   EXPECT_EQ(
       ExtensionInstallStatus::kInstallable,
-      GetInstallStatusSynchronously(kTestId, profile(), base::Version(),
-                                    Manifest::TYPE_EXTENSION, PermissionSet(),
-                                    /*manifest_version=*/3));
-
-  // MV2 extensions should be unavailable if and only if the experiment is
-  // enabled.
-  ExtensionInstallStatus expected_status =
-      GetParam() ? ExtensionInstallStatus::kDeprecatedManifestVersion
-                 : ExtensionInstallStatus::kInstallable;
-  EXPECT_EQ(expected_status, GetInstallStatusSynchronously(
-                                 kTestId, profile(), base::Version(),
-                                 Manifest::TYPE_EXTENSION, PermissionSet(),
-                                 /*manifest_version=*/2));
-}
-
-// An extension explicitly blocked by the admin should be considered blocked
-// by policy, rather than a deprecated manifest version.
-TEST_P(ExtensionInstallStatusTestWithMV2DeprecationEnabled,
-       IdBlockedByPolicyTakesPriorityOverDeprecatedManifestVersion) {
-  SetExtensionSettings(kExtensionSettingsWithIdBlocked);
-  EXPECT_EQ(
-      ExtensionInstallStatus::kBlockedByPolicy,
       GetInstallStatusSynchronously(kExtensionId, profile(), base::Version(),
-                                    Manifest::Type::TYPE_EXTENSION,
-                                    PermissionSet(), /*manifest_version=*/2));
+                                    Manifest::Type::kTheme, PermissionSet()));
 }
-
-// If an admin blocks all MV2 extensions, they should be considered blocked by
-// policy, rather than a deprecated manifest version.
-TEST_P(ExtensionInstallStatusTestWithMV2DeprecationEnabled,
-       ManifestV2PolicyTakesPriorityOverDeprecatedManifestVersion) {
-  SetPolicy(pref_names::kManifestV2Availability,
-            std::make_unique<base::Value>(static_cast<int>(
-                internal::GlobalSettings::ManifestV2Setting::kDisabled)));
-  EXPECT_EQ(
-      ExtensionInstallStatus::kBlockedByPolicy,
-      GetInstallStatusSynchronously(kExtensionId, profile(), base::Version(),
-                                    Manifest::Type::TYPE_EXTENSION,
-                                    PermissionSet(), /*manifest_version=*/2));
-}
-
-// Extensions that are installed and enabled should indicate such, even if they
-// are using a deprecated manifest version (since they are either re-enabled by
-// the user or are allowed by the admin).
-TEST_P(ExtensionInstallStatusTestWithMV2DeprecationEnabled,
-       EnabledTakesPriorityOverDeprecatedManifestVersion) {
-  ExtensionRegistry::Get(profile())->AddEnabled(CreateExtension(kExtensionId));
-  EXPECT_EQ(
-      ExtensionInstallStatus::kEnabled,
-      GetInstallStatusSynchronously(kExtensionId, profile(), base::Version(),
-                                    Manifest::Type::TYPE_EXTENSION,
-                                    PermissionSet(), /*manifest_version=*/2));
-}
-
-// Extensions that are installed and disabled and have a deprecated manifest
-// version should indicate they are unsupported due to the manifest version.
-// Note, this applies even if they are disabled due to other reasons.
-TEST_P(ExtensionInstallStatusTestWithMV2DeprecationEnabled,
-       DeprecatedManifestVersionTakesPriorityOverDisabled) {
-  ExtensionRegistry::Get(profile())->AddDisabled(CreateExtension(kExtensionId));
-  EXPECT_EQ(
-      ExtensionInstallStatus::kDeprecatedManifestVersion,
-      GetInstallStatusSynchronously(kExtensionId, profile(), base::Version(),
-                                    Manifest::Type::TYPE_EXTENSION,
-                                    PermissionSet(), /*manifest_version=*/2));
-}
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
 }  // namespace extensions

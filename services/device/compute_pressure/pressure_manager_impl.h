@@ -13,10 +13,8 @@
 #include "base/thread_annotations.h"
 #include "base/time/time.h"
 #include "base/unguessable_token.h"
-#include "mojo/public/cpp/bindings/associated_receiver_set.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/receiver_set.h"
-#include "mojo/public/cpp/bindings/remote_set.h"
 #include "services/device/public/mojom/pressure_manager.mojom.h"
 #include "services/device/public/mojom/pressure_update.mojom.h"
 
@@ -74,12 +72,11 @@ class PressureManagerImpl : public mojom::PressureManager {
       const base::UnguessableToken& token,
       mojom::PressureSource source,
       RemoveVirtualPressureSourceCallback callback) override;
-  void UpdateVirtualPressureSourceData(
+  void UpdateVirtualPressureSourceState(
       const ::base::UnguessableToken& token,
       mojom::PressureSource source,
       mojom::PressureState state,
-      double own_contribution_estimate,
-      UpdateVirtualPressureSourceDataCallback callback) override;
+      UpdateVirtualPressureSourceStateCallback callback) override;
 
   SEQUENCE_CHECKER(sequence_checker_);
 

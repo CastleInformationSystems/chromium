@@ -5,7 +5,8 @@
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_suggestion_handler.h"
 
 #import "base/functional/bind.h"
-#import "ios/chrome/browser/intelligence/bwg/model/bwg_tab_helper.h"
+#import "base/memory/raw_ptr.h"
+#import "ios/chrome/browser/intelligence/bwg/model/gemini_tab_helper.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/web/public/web_state.h"
 
@@ -26,22 +27,24 @@
 
 - (void)fetchZeroStateSuggestions:
     (void (^)(NSArray<NSString*>* suggestions))completion {
-  web::WebState* webState = _webStateList->GetActiveWebState();
+  if (!completion) {
+    return;
+  }
+
+  web::WebState* webState =
+      _webStateList ? _webStateList->GetActiveWebState() : nullptr;
   if (!webState) {
     completion(nil);
     return;
   }
 
-  BwgTabHelper* tabHelper = BwgTabHelper::FromWebState(webState);
+  GeminiTabHelper* tabHelper = GeminiTabHelper::FromWebState(webState);
   if (!tabHelper) {
     completion(nil);
     return;
   }
 
-  tabHelper->ExecuteZeroStateSuggestions(
-      base::BindOnce(^(NSArray<NSString*>* suggestions) {
-        completion(suggestions);
-      }));
+  tabHelper->FetchZeroStateSuggestionsAsStrings(base::BindOnce(completion));
 }
 
 @end

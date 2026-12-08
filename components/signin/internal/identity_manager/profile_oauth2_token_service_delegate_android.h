@@ -85,8 +85,6 @@ class ProfileOAuth2TokenServiceDelegateAndroid
   friend class OAuth2TokenServiceDelegateAndroidForTest;
 
   // ProfileOAuth2TokenServiceDelegate implementation:
-  // Overridden from ProfileOAuth2TokenService to complete signout of all
-  // POA2TService aware accounts.
   void RevokeAllCredentialsInternal(
       signin_metrics::SourceForRefreshTokenOperation source) override;
 
@@ -96,7 +94,6 @@ class ProfileOAuth2TokenServiceDelegateAndroid
   enum RefreshTokenLoadStatus {
     RT_LOAD_NOT_START,
     RT_WAIT_FOR_VALIDATION,
-    RT_HAS_BEEN_VALIDATED,
     RT_LOADED
   };
 

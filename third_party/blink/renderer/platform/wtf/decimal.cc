@@ -60,8 +60,8 @@ class SpecialValueHandler {
     kBothFinite,
     kBothInfinity,
     kEitherNaN,
-    kLHSIsInfinity,
-    kRHSIsInfinity,
+    kLhsIsInfinity,
+    kRhsIsInfinity,
   };
 
   SpecialValueHandler(const Decimal& lhs, const Decimal& rhs);
@@ -73,8 +73,8 @@ class SpecialValueHandler {
 
  private:
   enum Result {
-    kResultIsLHS,
-    kResultIsRHS,
+    kResultIsLhs,
+    kResultIsRhs,
     kResultIsUnknown,
   };
 
@@ -91,25 +91,25 @@ SpecialValueHandler::HandleResult SpecialValueHandler::Handle() {
     return kBothFinite;
 
   if (lhs_.IsNaN()) {
-    result_ = kResultIsLHS;
+    result_ = kResultIsLhs;
     return kEitherNaN;
   }
 
   if (rhs_.IsNaN()) {
-    result_ = kResultIsRHS;
+    result_ = kResultIsRhs;
     return kEitherNaN;
   }
 
   if (lhs_.IsInfinity())
-    return rhs_.IsInfinity() ? kBothInfinity : kLHSIsInfinity;
+    return rhs_.IsInfinity() ? kBothInfinity : kLhsIsInfinity;
 
   DCHECK(rhs_.IsInfinity());
-  return kRHSIsInfinity;
+  return kRhsIsInfinity;
 }
 
 Decimal SpecialValueHandler::Value() const {
-  DCHECK(result_ == kResultIsLHS || result_ == kResultIsRHS);
-  return (result_ == kResultIsLHS) ? lhs_ : rhs_;
+  DCHECK(result_ == kResultIsLhs || result_ == kResultIsRhs);
+  return (result_ == kResultIsLhs) ? lhs_ : rhs_;
 }
 
 // This class is used for 128 bit unsigned integer arithmetic.
@@ -222,7 +222,7 @@ static uint64_t ScaleUp(uint64_t x, int n) {
 }  // namespace
 
 Decimal::EncodedData::EncodedData(Sign sign, FormatClass format_class)
-    : coefficient_(0), exponent_(0), format_class_(format_class), sign_(sign) {}
+    : format_class_(format_class), sign_(sign) {}
 
 Decimal::EncodedData::EncodedData(Sign sign, int exponent, uint64_t coefficient)
     : format_class_(coefficient ? kClassNormal : kClassZero), sign_(sign) {
@@ -316,10 +316,10 @@ Decimal Decimal::operator+(const Decimal& rhs) const {
     case SpecialValueHandler::kEitherNaN:
       return handler.Value();
 
-    case SpecialValueHandler::kLHSIsInfinity:
+    case SpecialValueHandler::kLhsIsInfinity:
       return lhs;
 
-    case SpecialValueHandler::kRHSIsInfinity:
+    case SpecialValueHandler::kRhsIsInfinity:
       return rhs;
   }
 
@@ -355,10 +355,10 @@ Decimal Decimal::operator-(const Decimal& rhs) const {
     case SpecialValueHandler::kEitherNaN:
       return handler.Value();
 
-    case SpecialValueHandler::kLHSIsInfinity:
+    case SpecialValueHandler::kLhsIsInfinity:
       return lhs;
 
-    case SpecialValueHandler::kRHSIsInfinity:
+    case SpecialValueHandler::kRhsIsInfinity:
       return Infinity(InvertSign(rhs_sign));
   }
 
@@ -404,10 +404,10 @@ Decimal Decimal::operator*(const Decimal& rhs) const {
     case SpecialValueHandler::kEitherNaN:
       return handler.Value();
 
-    case SpecialValueHandler::kLHSIsInfinity:
+    case SpecialValueHandler::kLhsIsInfinity:
       return rhs.IsZero() ? Nan() : Infinity(result_sign);
 
-    case SpecialValueHandler::kRHSIsInfinity:
+    case SpecialValueHandler::kRhsIsInfinity:
       return lhs.IsZero() ? Nan() : Infinity(result_sign);
   }
 
@@ -431,10 +431,10 @@ Decimal Decimal::operator/(const Decimal& rhs) const {
     case SpecialValueHandler::kEitherNaN:
       return handler.Value();
 
-    case SpecialValueHandler::kLHSIsInfinity:
+    case SpecialValueHandler::kLhsIsInfinity:
       return Infinity(result_sign);
 
-    case SpecialValueHandler::kRHSIsInfinity:
+    case SpecialValueHandler::kRhsIsInfinity:
       return Zero(result_sign);
   }
 
@@ -639,7 +639,7 @@ Decimal Decimal::Floor() const {
 
 Decimal Decimal::FromDouble(double double_value) {
   if (std::isfinite(double_value))
-    return FromString(String::NumberToStringECMAScript(double_value));
+    return FromString(String::NumberToStringEcmaScript(double_value));
 
   if (std::isinf(double_value))
     return Infinity(double_value < 0 ? kNegative : kPositive);
@@ -680,11 +680,11 @@ Decimal Decimal::FromString(const String& str) {
   }
 
   uint64_t accumulator = 0;
-  for (unsigned index = 0; index < str.length(); ++index) {
-    const int ch = str[index];
+  for (wtf_size_t index = 0; index < str.length(); ++index) {
+    const UChar ch = str[index];
     switch (state) {
       case kStateDigit:
-        if (ch >= '0' && ch <= '9') {
+        if (IsAsciiDigit(ch)) {
           if (number_of_digits < kPrecision) {
             ++number_of_digits;
             accumulator *= 10;
@@ -701,7 +701,7 @@ Decimal Decimal::FromString(const String& str) {
 
       case kStateDot:
       case kStateDotDigit:
-        if (ch >= '0' && ch <= '9') {
+        if (IsAsciiDigit(ch)) {
           if (number_of_digits < kPrecision) {
             ++number_of_digits;
             ++number_of_digits_after_dot;
@@ -728,7 +728,7 @@ Decimal Decimal::FromString(const String& str) {
           break;
         }
 
-        if (ch >= '0' && ch <= '9') {
+        if (IsAsciiDigit(ch)) {
           exponent = ch - '0';
           state = kStateEDigit;
           break;
@@ -737,7 +737,7 @@ Decimal Decimal::FromString(const String& str) {
         return Nan();
 
       case kStateEDigit:
-        if (ch >= '0' && ch <= '9') {
+        if (IsAsciiDigit(ch)) {
           exponent *= 10;
           exponent += ch - '0';
           if (exponent > kExponentMax + kPrecision) {
@@ -753,7 +753,7 @@ Decimal Decimal::FromString(const String& str) {
         return Nan();
 
       case kStateESign:
-        if (ch >= '0' && ch <= '9') {
+        if (IsAsciiDigit(ch)) {
           exponent = ch - '0';
           state = kStateEDigit;
           break;
@@ -938,7 +938,7 @@ String Decimal::ToString() const {
   if (original_exponent <= 0 && adjusted_exponent >= -6) {
     if (!original_exponent) {
       builder.Append(digits);
-      return builder.ToString();
+      return builder.ReleaseString();
     }
 
     if (adjusted_exponent >= 0) {
@@ -947,7 +947,7 @@ String Decimal::ToString() const {
         if (i == adjusted_exponent)
           builder.Append('.');
       }
-      return builder.ToString();
+      return builder.ReleaseString();
     }
 
     builder.Append("0.");
@@ -971,7 +971,7 @@ String Decimal::ToString() const {
       builder.AppendNumber(adjusted_exponent);
     }
   }
-  return builder.ToString();
+  return builder.ReleaseString();
 }
 
 Decimal Decimal::Zero(Sign sign) {

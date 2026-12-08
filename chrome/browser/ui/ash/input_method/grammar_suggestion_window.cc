@@ -9,6 +9,7 @@
 #include "chrome/browser/ui/ash/input_method/suggestion_details.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/chromeos/styles/cros_styles.h"
 #include "ui/gfx/color_palette.h"
 #include "ui/gfx/paint_vector_icon.h"
@@ -39,10 +40,10 @@ bool ShouldHighlight(const views::Button& button) {
 
 GrammarSuggestionWindow::GrammarSuggestionWindow(gfx::NativeView parent,
                                                  AssistiveDelegate* delegate)
-    : delegate_(delegate) {
+    : delegate_(delegate->GetWeakPtr()) {
   DialogDelegate::SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
   SetCanActivate(false);
-  DCHECK(parent);
+  CHECK(parent, base::NotFatalUntil::M162);
   set_parent_window(parent);
   set_margins(gfx::Insets::TLBR(kGrammarPaddingSize, kGrammarPaddingSize,
                                 kGrammarPaddingSize, kGrammarPaddingSize));
@@ -53,8 +54,7 @@ GrammarSuggestionWindow::GrammarSuggestionWindow(gfx::NativeView parent,
 
   suggestion_button_ = AddChildView(
       std::make_unique<CompletionSuggestionView>(base::BindRepeating(
-          &AssistiveDelegate::AssistiveWindowButtonClicked,
-          base::Unretained(delegate_),
+          &AssistiveDelegate::AssistiveWindowButtonClicked, delegate_,
           AssistiveWindowButton{
               .id = ui::ime::ButtonId::kSuggestion,
               .window_type =
@@ -65,8 +65,7 @@ GrammarSuggestionWindow::GrammarSuggestionWindow(gfx::NativeView parent,
 
   ignore_button_ =
       AddChildView(std::make_unique<views::ImageButton>(base::BindRepeating(
-          &AssistiveDelegate::AssistiveWindowButtonClicked,
-          base::Unretained(delegate_),
+          &AssistiveDelegate::AssistiveWindowButtonClicked, delegate_,
           AssistiveWindowButton{
               .id = ui::ime::ButtonId::kIgnoreSuggestion,
               .window_type = ash::ime::AssistiveWindowType::kGrammarSuggestion,
@@ -103,7 +102,8 @@ void GrammarSuggestionWindow::OnThemeChanged() {
   ignore_button_->SetImageModel(
       views::Button::ButtonState::STATE_NORMAL,
       ui::ImageModel::FromVectorIcon(
-          views::kCloseIcon,
+          features::IsRoundedIconsEnabled() ? views::kCancelIcon
+                                            : views::kCloseOldIcon,
           ResolveSemanticColor(cros_styles::ColorName::kTextColorPrimary)));
 
   BubbleDialogDelegateView::OnThemeChanged();

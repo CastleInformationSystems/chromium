@@ -9,10 +9,10 @@
 #include "base/functional/bind.h"
 #include "base/memory/weak_ptr.h"
 #include "chrome/browser/ui/autofill/payments/payments_view_factory.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/tabs/public/tab_dialog_manager.h"
-#include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/browser/ui/views/autofill/payments/bnpl_dialog_footnote.h"
 #include "chrome/browser/ui/views/autofill/payments/bnpl_issuer_view.h"
 #include "chrome/browser/ui/views/autofill/payments/payments_view_util.h"
@@ -83,8 +83,7 @@ SelectBnplIssuerViewDesktop::SelectBnplIssuerViewDesktop(
         base::BindRepeating(&SelectBnplIssuerDialog::OnTabDetached,
                             select_bnpl_issuer_dialog_));
 
-    dialog_ = tab_interface->GetTabFeatures()
-                  ->tab_dialog_manager()
+    dialog_ = tabs::TabDialogManager::From(tab_interface)
                   ->CreateAndShowDialog(
                       select_bnpl_issuer_dialog_delegate.release(),
                       std::make_unique<tabs::TabDialogManager::Params>());
@@ -149,7 +148,7 @@ SelectBnplIssuerDialog::SelectBnplIssuerDialog(
   CreateThrobberView();
   CreateBnplIssuerView();
   if (base::FeatureList::IsEnabled(
-          ::autofill::features::kAutofillEnableAiBasedAmountExtraction) &&
+          features::kAutofillEnableAiBasedAmountExtraction) &&
       has_seen_ai_terms) {
     throbber_container_view_->SetVisible(true);
     bnpl_issuer_view_->SetVisible(false);
@@ -158,7 +157,14 @@ SelectBnplIssuerDialog::SelectBnplIssuerDialog(
     bnpl_issuer_view_->SetVisible(true);
   }
 
-  TextWithLink link_text = controller_.get()->GetLinkText();
+  TextWithLink link_text;
+  if (base::FeatureList::IsEnabled(
+          features::kAutofillEnableAiBasedAmountExtraction)) {
+    CHECK(controller_);
+    link_text = GetBnplUiFooterTextForAi(controller_->GetPaymentsDataManager());
+  } else {
+    link_text = GetBnplUiFooterText();
+  }
   TextLinkInfo link_info;
   link_info.bold_range = link_text.bold_range;
   link_info.offset = link_text.offset;
@@ -237,7 +243,9 @@ void SelectBnplIssuerDialog::OnSettingsLinkClicked() {
   if (!web_contents_) {
     return;
   }
-  Browser* browser = chrome::FindBrowserWithTab(web_contents_.get());
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+          web_contents_.get());
   if (!browser) {
     return;
   }

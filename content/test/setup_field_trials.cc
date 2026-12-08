@@ -3,6 +3,8 @@
 // found in the LICENSE file.
 #include "content/public/test/setup_field_trials.h"
 
+#include <optional>
+
 #include "base/command_line.h"
 #include "base/feature_list.h"
 #include "base/files/scoped_temp_dir.h"
@@ -11,6 +13,7 @@
 #include "cc/base/switches.h"
 #include "components/metrics/metrics_service.h"
 #include "components/metrics/metrics_state_manager.h"
+#include "components/metrics/startup_visibility.h"
 #include "components/metrics/test/test_enabled_state_provider.h"
 #include "components/prefs/in_memory_pref_store.h"
 #include "components/prefs/pref_registry_simple.h"
@@ -24,7 +27,7 @@
 #include "components/variations/service/variations_service.h"
 #include "components/variations/service/variations_service_client.h"
 #include "components/variations/variations_ids_provider.h"
-#include "components/variations/variations_safe_seed_store_local_state.h"
+#include "components/variations/variations_safe_seed_store.h"
 #include "components/variations/variations_switches.h"
 #include "content/public/common/content_switch_dependent_feature_overrides.h"
 
@@ -61,8 +64,6 @@ class VariationServiceClient : public variations::VariationsServiceClient {
   bool OverridesRestrictParameter(std::string*) final { return false; }
   base::FilePath GetVariationsSeedFileDir() final { return user_data_dir_; }
   bool IsEnterprise() final { return false; }
-  // Profiles aren't supported, so nothing to do here.
-  void RemoveGoogleGroupsFromPrefsForDeletedProfiles(PrefService*) final {}
 
  private:
   base::FilePath user_data_dir_;
@@ -128,8 +129,10 @@ void SetupFieldTrials() {
       &variations_service_client,
       std::make_unique<variations::VariationsSeedStore>(
           pref_service.get(), std::move(initial_seed),
-          /*signature_verification_enabled=*/true,
-          std::make_unique<variations::VariationsSafeSeedStoreLocalState>(
+          /*signature_verification_enabled_on_load=*/
+          variations_service_client.EnableSignatureVerificationOnLoad(),
+          /*signature_verification_enabled_on_receive=*/true,
+          std::make_unique<variations::VariationsSafeSeedStore>(
               pref_service.get(),
               variations_service_client.GetVariationsSeedFileDir(),
               variations_service_client.GetChannelForVariations(),
@@ -140,9 +143,6 @@ void SetupFieldTrials() {
   variations::SafeSeedManager safe_seed_manager(pref_service.get());
 
   const std::vector<std::string> variation_ids;  // Empty for tests.
-  const std::string command_line_variation_ids =
-      command_line->GetSwitchValueASCII(
-          variations::switches::kForceVariationIds);
   auto feature_list = std::make_unique<base::FeatureList>();
 
   variations::test::ScopedVariationsIdsProvider scoped_ids_provider(
@@ -154,10 +154,9 @@ void SetupFieldTrials() {
   // not needed, and thus are set to null or empty values.
   // TODO(crbug.com/40790318): Consider passing a low entropy source.
   field_trial_creator.SetUpFieldTrials(
-      variation_ids, command_line_variation_ids, feature_overrides,
-      std::move(feature_list), metrics_state_manager.get(),
-      &platform_field_trials, &safe_seed_manager,
-      /*add_entropy_source_to_variations_ids=*/false,
+      variation_ids, feature_overrides, std::move(feature_list),
+      metrics_state_manager.get(), &platform_field_trials, &safe_seed_manager,
+      /*low_entropy_source_value=*/std::nullopt,
       *metrics_state_manager->CreateEntropyProviders(
           /*enable_limited_entropy_mode=*/false));
 

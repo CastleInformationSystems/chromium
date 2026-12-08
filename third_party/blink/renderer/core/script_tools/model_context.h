@@ -8,25 +8,40 @@
 #include <optional>
 
 #include "base/functional/callback.h"
-#include "base/functional/callback_forward.h"
 #include "base/types/pass_key.h"
+#include "base/unguessable_token.h"
+#include "third_party/blink/public/common/tokens/tokens.h"
 #include "third_party/blink/public/mojom/content_extraction/script_tools.mojom-blink.h"
+#include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
+#include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_model_context.h"
-#include "third_party/blink/renderer/bindings/core/v8/v8_tool_execute_callback.h"
 #include "third_party/blink/renderer/core/core_export.h"
-#include "third_party/blink/renderer/core/dom/document.h"
+#include "third_party/blink/renderer/core/dom/abort_signal.h"
+#include "third_party/blink/renderer/core/dom/events/event_target.h"
+#include "third_party/blink/renderer/core/dom/scoped_abort_state.h"
 #include "third_party/blink/renderer/core/script_tools/script_tool_types.h"
 #include "third_party/blink/renderer/platform/allow_discouraged_type.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
+#include "third_party/blink/renderer/platform/mojo/heap_mojo_associated_receiver.h"
+#include "third_party/blink/renderer/platform/mojo/heap_mojo_associated_remote.h"
 #include "third_party/blink/renderer/platform/mojo/heap_mojo_remote.h"
+#include "third_party/blink/renderer/platform/timer.h"
+#include "third_party/blink/renderer/platform/wtf/base_hash_traits.h"
 
 namespace blink {
-
-class AbortSignal;
+class AbortController;
+class Document;
 class Element;
+class ExceptionState;
+class ExecuteToolOptions;
 class SourceLocation;
-class ModelContextOptions;
+class ModelContextGetToolOptions;
+class ModelContextRegisterToolOptions;
 class ModelContextTool;
+class ModelContextToolInvocation;
+class Tool;
+class V8ToolExecuteCallback;
 
 class DeclarativeWebMCPTool : public GarbageCollectedMixin {
  public:
@@ -35,9 +50,22 @@ class DeclarativeWebMCPTool : public GarbageCollectedMixin {
   // if the execution resulted in a navigation, or an error if the execution
   // failed.
   virtual void ExecuteTool(
+      const ToolInvocationToken& invocation_id,
       String input_arguments,
       base::OnceCallback<void(base::expected<String, ScriptToolError>)>
           done_callback) = 0;
+
+  virtual void CancelTool() = 0;
+
+  virtual String ToolName() const = 0;
+
+  // The unique, non-web-exposed identifier of this tool. It is fixed for the
+  // lifetime of the object, and is used to register and unregister the tool.
+  virtual const ScriptToolToken& ToolId() const = 0;
+
+  virtual String ToolDescription() const = 0;
+
+  virtual String ToolTitle() const = 0;
 
   // Returns the input json-schema associated with the tool.
   virtual String ComputeInputSchema() = 0;
@@ -52,10 +80,12 @@ class CORE_EXPORT ToolData : public GarbageCollected<ToolData> {
   ToolData(base::PassKey<ModelContext>,
            mojo::StructPtr<mojom::blink::ScriptTool> script_tool,
            V8ToolExecuteCallback* v8_tool_function,
-           SourceLocation* source_location)
+           SourceLocation* source_location,
+           AbortSignal::AlgorithmHandle* abort_handle)
       : script_tool_(std::move(script_tool)),
         v8_tool_function_(v8_tool_function),
-        source_location_(source_location) {}
+        source_location_(source_location),
+        abort_algorithm_handle_(abort_handle) {}
 
   // Creates a declarative (<form>-backed) tool.
   ToolData(base::PassKey<ModelContext>,
@@ -65,6 +95,11 @@ class CORE_EXPORT ToolData : public GarbageCollected<ToolData> {
         declarative_tool_(declarative_tool) {}
 
   const String& Name() const;
+
+  // The stable, non-web-exposed identifier minted for this tool at
+  // registration time. This is the key that both `ModelContext::tool_map_` and
+  // the browser process use to look the tool up.
+  const ScriptToolToken& Id() const { return script_tool_->tool_id.value(); }
 
   const mojom::blink::ScriptTool& ScriptTool() const { return *script_tool_; }
 
@@ -86,7 +121,7 @@ class CORE_EXPORT ToolData : public GarbageCollected<ToolData> {
   }
   DeclarativeWebMCPTool* DeclarativeTool() const { return declarative_tool_; }
 
-  void RefreshDeclarativeInputSchema();
+  bool RefreshDeclarativeInputSchema();
 
   mojo::StructPtr<mojom::blink::ScriptTool> script_tool_;
   // A JS-provided MCP tool:
@@ -95,87 +130,268 @@ class CORE_EXPORT ToolData : public GarbageCollected<ToolData> {
   Member<DeclarativeWebMCPTool> declarative_tool_;
   // For JS-provided MCP tools, the location of the registerTool() call.
   Member<SourceLocation> source_location_;
+  // Keeps the abort algorithm handle alive as long as the tool is registered.
+  Member<AbortSignal::AlgorithmHandle> abort_algorithm_handle_ = nullptr;
 };
 
-class CORE_EXPORT ModelContext : public ScriptWrappable {
+class CORE_EXPORT ModelContext : public EventTarget,
+                                 public mojom::blink::ModelContext {
   DEFINE_WRAPPERTYPEINFO();
 
  public:
-  ModelContext(Document& document, scoped_refptr<base::SingleThreadTaskRunner>);
+  ModelContext(Document& document);
+
+  // Returns true if declarative (<form>-based) WebMCP is enabled in `context`.
+  // Declarative WebMCP is gated by its own runtime feature (which is also
+  // enabled by the WebMCP origin trial), but it builds on top of the
+  // imperative WebMCP infrastructure, so this also requires `WebMCP` to be
+  // enabled (via flag or origin trial). This ensures the kWebMCP kill switch
+  // disables both.
+  static bool IsDeclarativeWebMCPEnabled(const ExecutionContext* context);
+
+  DEFINE_ATTRIBUTE_EVENT_LISTENER(toolchange, kToolchange)
+  DEFINE_ATTRIBUTE_EVENT_LISTENER(toolactivated, kToolactivated)
+  DEFINE_ATTRIBUTE_EVENT_LISTENER(toolcancel, kToolcancel)
+
+  const AtomicString& InterfaceName() const override;
 
   void ForEachScriptTool(
       base::FunctionRef<void(const mojom::blink::ScriptTool&)>) const;
 
-  void registerTool(ScriptState* state,
-                    ModelContextTool* tool,
-                    ExceptionState& exception_state);
-  void unregisterTool(const String& name, ExceptionState& exception_state);
+  ScriptPromise<IDLUndefined> registerTool(
+      ScriptState* state,
+      ModelContextTool* tool,
+      ModelContextRegisterToolOptions* options);
+  ScriptPromise<IDLSequence<Tool>> getTools(
+      ScriptState* script_state,
+      const ModelContextGetToolOptions* options = nullptr);
+  ScriptPromise<IDLNullable<IDLString>> executeTool(ScriptState* script_state,
+                                                    Tool* tool) {
+    return executeTool(script_state, tool, ScriptObject());
+  }
+  // `input_object` is empty when the argument was omitted or explicitly
+  // `undefined`, in which case we manually treat it as an empty object, by
+  // constructing a new one in its place.
+  ScriptPromise<IDLNullable<IDLString>> executeTool(
+      ScriptState* script_state,
+      Tool* tool,
+      ScriptObject input_object,
+      const ExecuteToolOptions* options = nullptr);
+  ScriptPromise<IDLUndefined> resumeTool(ScriptState* script_state,
+                                         const String& token,
+                                         V8ToolExecuteCallback* callback);
+  ScriptPromise<IDLString> RequestContinuationToken(
+      base::PassKey<ModelContextToolInvocation>,
+      ScriptState* script_state,
+      const ToolInvocationToken& invocation_id,
+      bool& did_request_token);
+
+  // Marks this document's tools as not ready until `promise` settles.
+  void waitForToolsUntil(ScriptState* script_state,
+                         ScriptPromise<IDLAny> promise,
+                         ExceptionState& exception_state);
 
   std::optional<ScriptToolDeclaration> GetScriptToolDeclaration(
       const String& name) const;
 
-  std::optional<uint32_t> ExecuteTool(
-      const String& name,
-      const String& input_arguments,
-      AbortSignal* signal,
-      ScriptToolExecutedCallback tool_executed_cb);
+  bool ExecuteTool(ToolInvocationToken invocation_id,
+                   const ScriptToolToken& tool_id,
+                   const String& input_arguments,
+                   ScriptToolExecutedCallback tool_executed_cb);
+  // Like `ExecuteTool()`, but embedders that identify tools by name. If no tool
+  // is currently registered under `name`, this reports the failure in terms of
+  // `name`.
+  //
+  // TODO(https://crbug.com/536063275): Remove this, along with
+  // `FindToolDataByName()`, once all embedders always identify tools by ID.
+  // Two embedders still execute tools by name:
+  //   - DevTools: `WebMCP.invokeTool` accepts a `toolName`, and must keep doing
+  //     so through a deprecation window so that existing CDP clients can
+  //     migrate to `toolId`.
+  //   - Actor: it executes by ID when a prior observation pinned one, but falls
+  //     back to the name when the model acts without one.
+  bool ExecuteToolByName(ToolInvocationToken invocation_id,
+                         const String& name,
+                         const String& input_arguments,
+                         ScriptToolExecutedCallback tool_executed_cb);
   using CrossDocumentScriptToolResultCallback =
       base::OnceCallback<void(String)>;
   void GetCrossDocumentScriptToolResult(
+      const ToolInvocationToken& invocation_id,
       CrossDocumentScriptToolResultCallback result_callback);
 
-  void CancelTool(uint32_t execution_id);
+  bool CancelTool(ToolInvocationToken invocation_id);
 
-  void SetToolsChangedCallback(std::optional<base::RepeatingClosure> cb) {
-    tools_changed_closure_ = std::move(cb);
-  }
-
-  void RegisterDeclarativeTool(String name,
-                               String description,
-                               DeclarativeWebMCPTool* tool);
+  // Returns whether `tool` was registered. Registration is rejected if, e.g.,
+  // the `tools` permissions policy is disabled, or `tool`'s name is invalid or
+  // already taken. The caller must not unregister a rejected tool.
+  [[nodiscard]] bool RegisterDeclarativeTool(DeclarativeWebMCPTool* tool);
+  // Unregisters the tool identified by `tool_id`, which must be registered.
+  // Used for both imperative tools (when their `AbortSignal` aborts) and
+  // declarative tools (when their form stops being a tool).
+  void UnregisterTool(const ScriptToolToken& tool_id);
   void PauseExecution();
+
+  // mojom::blink::ModelContext implementation:
+  void NotifyToolChange() override;
+  void ExecuteScriptTool(const ToolInvocationToken& invocation_id,
+                         const ScriptToolToken& tool_id,
+                         const String& input_arguments,
+                         ExecuteScriptToolCallback callback) override;
+  void ResumeScriptTool(const ToolInvocationToken& invocation_id,
+                        const ContinuationToken& token,
+                        const String& tool_name,
+                        const String& input_arguments,
+                        ResumeScriptToolCallback callback) override;
+  void CancelScriptTool(const ToolInvocationToken& invocation_id) override;
+
   void DidFinishParsing();
 
   // Returns registered tools, sorted by CodeUnitCompareLessThan().
   HeapVector<Member<const ToolData>> ListTools() const;
 
-  ExecutionContext* GetExecutionContext() const;
+  // Returns the tool registered under `name`, or null if there is none. Tools
+  // are keyed by `tool_id`, and `name` is only unique among the tools that are
+  // registered at any given moment, so this is a linear scan. The number of
+  // tools a document registers is small.
+  //
+  // TODO(https://crbug.com/536063275): Remove this once all embedders always
+  // identify tools by ID. See `ExecuteToolByName()`.
+  ToolData* FindToolDataByName(const String& name) const;
+  // Returns the tool registered with `tool_id`, or null if there is none.
+  ToolData* FindToolDataById(const ScriptToolToken& tool_id) const;
+
+  ExecutionContext* GetExecutionContext() const override;
+
+  void OnGetScriptToolsCompleted(
+      ScriptPromiseResolver<IDLSequence<Tool>>* resolver,
+      Vector<mojom::blink::ExposedScriptToolPtr> tools);
+
+  void OnExecuteScriptToolCompleted(
+      ScriptPromiseResolver<IDLNullable<IDLString>>* resolver,
+      std::unique_ptr<ScopedAbortState> abort_state,
+      const String& result,
+      std::optional<mojom::blink::ExecuteRemoteScriptToolError> error);
 
   void Trace(Visitor*) const override;
 
  private:
   class ToolFunctionFinishedCallback;
+  class ToolUnregisterAbortAlgorithm;
+  class PendingWaitForTools;
+  class WaitForToolsSettled;
 
-  std::optional<uint32_t> ExecuteV8Tool(
-      V8ToolExecuteCallback* tool_function,
-      const String& name,
-      const String& input_arguments,
-      AbortSignal* signal,
-      ScriptToolExecutedCallback tool_executed_cb);
   void ExecuteDeclarativeTool(DeclarativeWebMCPTool* tool,
+                              ToolInvocationToken invocation_id,
+                              const ScriptToolToken& tool_id,
                               const String& input_arguments,
+                              AbortController* abort_controller,
                               ScriptToolExecutedCallback tool_executed_cb);
+  bool ExecuteV8Tool(V8ToolExecuteCallback* tool_function,
+                     ToolInvocationToken invocation_id,
+                     std::optional<ScriptToolToken> tool_id,
+                     const String& name,
+                     const String& input_arguments,
+                     AbortController* abort_controller,
+                     bool is_resumed,
+                     ScriptToolExecutedCallback tool_executed_cb);
 
-  void OnToolExecuted(uint32_t execution_id, std::optional<String> result);
+  void OnToolFailed(ScriptToolExecutedCallback callback,
+                    const ToolInvocationToken& invocation_id,
+                    ScriptToolError&& error);
 
-  void OnToolsChanged();
+  void OnToolExecuted(
+      const ToolInvocationToken& invocation_id,
+      base::expected<String, std::pair<ScriptValue, ScriptState*>> result);
 
-  HeapHashMap<String, Member<ToolData>> tool_map_;
+  void OnRequestContinuationTokenCompleted(
+      ScriptPromiseResolver<IDLString>* resolver,
+      const ToolInvocationToken& invocation_id,
+      const std::optional<ContinuationToken>& token);
 
-  uint32_t next_execution_id_ = 0;
-  struct PendingExecution {
-    String tool_name;
-    ScriptToolExecutedCallback callback;
+  void OnRedeemContinuationTokenCompleted(const ContinuationToken& token,
+                                          bool accepted);
+  void RunResumedScriptTool(V8ToolExecuteCallback* v8_tool_function,
+                            const ToolInvocationToken& invocation_id,
+                            const ContinuationToken& token,
+                            const String& tool_name,
+                            const String& input_arguments,
+                            ResumeScriptToolCallback callback);
+
+  void MaybeRecordToolCount();
+
+  // Called when a promise passed to `waitForToolsUntil()` settles.
+  void OnWaitForToolsPromiseSettled(PendingWaitForTools* pending);
+  void OnWaitForToolsWarningTimerFired(TimerBase*);
+
+  HeapHashMap<ScriptToolToken, Member<ToolData>> tool_map_;
+
+  struct PendingResumption final : public GarbageCollected<PendingResumption> {
+    PendingResumption(V8ToolExecuteCallback* execute_callback,
+                      ScriptPromiseResolver<IDLUndefined>* resolver)
+        : execute_callback(execute_callback), resolver(resolver) {}
+
+    void Trace(Visitor* visitor) const;
+
+    Member<V8ToolExecuteCallback> execute_callback;
+    // Cleared once `OnRedeemContinuationTokenCompleted()` resolves the
+    // `resumeTool()` Promise. The browser always sends that reply before
+    // `ResumeScriptTool()`, which removes this entry.
+    Member<ScriptPromiseResolver<IDLUndefined>> resolver;
   };
-  HashMap<uint32_t, PendingExecution> pending_executions_;
+  // Keyed by the token's canonical lowercase string; see
+  // `ContinuationTokenKey()`.
+  HeapHashMap<String, Member<PendingResumption>> pending_resumptions_;
+
+  struct PendingExecution final : public GarbageCollected<PendingExecution> {
+    PendingExecution(String tool_name,
+                     std::optional<ScriptToolToken> tool_id,
+                     ScriptToolExecutedCallback callback,
+                     AbortController* abort_controller,
+                     bool is_resumed = false)
+        : tool_name(std::move(tool_name)),
+          tool_id(tool_id),
+          callback(std::move(callback)),
+          abort_controller(abort_controller),
+          is_resumed(is_resumed) {}
+
+    void Trace(Visitor* visitor) const;
+    String tool_name;
+    // The tool being executed. Used to look the tool back up in `tool_map_`,
+    // which `tool_name` cannot safely do, since the name may since have been
+    // taken by a different tool. Null for resumed continuation steps, which are
+    // not associated with a registered tool.
+    std::optional<ScriptToolToken> tool_id;
+    ScriptToolExecutedCallback callback;
+    // Created for every tool execution; never null.
+    Member<AbortController> abort_controller;
+    bool is_resumed = false;
+  };
+  HeapHashMap<ToolInvocationToken, Member<PendingExecution>>
+      pending_executions_;
 
   Vector<CrossDocumentScriptToolResultCallback>
       cross_document_result_callbacks_;
 
-  std::optional<base::RepeatingClosure> tools_changed_closure_;
   Member<Document> document_;
   scoped_refptr<base::SingleThreadTaskRunner> task_runner_;
+
   HeapMojoRemote<mojom::blink::ScriptToolHost> script_tool_host_remote_;
+  HeapMojoAssociatedRemote<mojom::blink::ModelContextHost>
+      model_context_host_remote_;
+  HeapMojoAssociatedReceiver<mojom::blink::ModelContext, ModelContext>
+      model_context_receiver_{this, nullptr};
+
+  // true when there is a pending or completed task to record the number
+  // of registered tools.
+  bool will_record_tool_count_ = false;
+
+  // This document's tools are ready while this is empty.
+  HeapHashSet<Member<PendingWaitForTools>> unsettled_wait_for_tools_promises_;
+
+  // Fires a warning if a promise is keeping tools in not ready state for too
+  // long.
+  HeapTaskRunnerTimer<ModelContext> wait_for_tools_warning_timer_;
 };
 
 }  // namespace blink

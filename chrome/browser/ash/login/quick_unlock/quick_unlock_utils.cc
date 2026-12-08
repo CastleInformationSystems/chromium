@@ -8,8 +8,10 @@
 #include <vector>
 
 #include "ash/constants/ash_features.h"
+#include "ash/constants/ash_login_pref_names.h"
 #include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
+#include "ash/strings/grit/ash_strings.h"
 #include "base/check.h"
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
@@ -18,9 +20,8 @@
 #include "base/time/time.h"
 #include "chrome/browser/ash/login/quick_unlock/pin_backend.h"
 #include "chrome/browser/profiles/profile_manager.h"
-#include "chrome/common/pref_names.h"
 #include "chrome/grit/browser_resources.h"
-#include "chrome/grit/generated_resources.h"
+#include "chromeos/ash/components/osauth/public/auth_policy_utils.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
 #include "components/user_manager/user_manager.h"
@@ -98,7 +99,7 @@ bool HasPolicyValue(const PrefService* pref_service,
 // kAny) by reading the policy value.
 bool IsFingerprintDisabledByPolicySinglePurpose(const PrefService* pref_service,
                                                 Purpose purpose) {
-  DCHECK(purpose != Purpose::kAny);
+  CHECK(purpose != Purpose::kAny, base::NotFatalUntil::M161);
   const bool enabled =
       HasPolicyValue(pref_service, purpose, kFactorsOptionAll) ||
       HasPolicyValue(pref_service, purpose, kFactorsOptionFingerprint);
@@ -109,10 +110,13 @@ bool IsFingerprintDisabledByPolicySinglePurpose(const PrefService* pref_service,
 // kAny) by reading the policy value.
 bool IsPinDisabledByPolicySinglePurpose(const PrefService* pref_service,
                                         Purpose purpose) {
-  DCHECK(purpose != Purpose::kAny);
+  CHECK(purpose != Purpose::kAny, base::NotFatalUntil::M161);
   const bool enabled =
       HasPolicyValue(pref_service, purpose, kFactorsOptionAll) ||
-      HasPolicyValue(pref_service, purpose, kFactorsOptionPin);
+      HasPolicyValue(pref_service, purpose, kFactorsOptionPin) ||
+      (features::IsManagedLocalPinAndPasswordEnabled() &&
+       purpose == Purpose::kUnlock &&
+       IsPinEnabledAsMainFactorByPolicy(pref_service));
   return !enabled;
 }
 
@@ -122,13 +126,6 @@ TestApi::TestApi(bool override_quick_unlock)
     : overridden_(override_quick_unlock) {
   old_instance_ = g_instance;
   g_instance = this;
-  std::fill(pin_purposes_enabled_by_policy_,
-            UNSAFE_TODO(pin_purposes_enabled_by_policy_ + kNumOfPurposes),
-            false);
-  std::fill(
-      fingerprint_purposes_enabled_by_policy_,
-      UNSAFE_TODO(fingerprint_purposes_enabled_by_policy_ + kNumOfPurposes),
-      false);
 }
 
 TestApi::~TestApi() {
@@ -146,30 +143,25 @@ bool TestApi::IsQuickUnlockOverridden() {
 
 void TestApi::EnablePinByPolicy(Purpose purpose) {
   if (purpose != Purpose::kAny) {
-    pin_purposes_enabled_by_policy_[static_cast<int>(Purpose::kAny)] = true;
+    pin_purposes_enabled_by_policy_[static_cast<size_t>(Purpose::kAny)] = true;
   }
-  UNSAFE_TODO(pin_purposes_enabled_by_policy_[static_cast<int>(purpose)]) =
-      true;
+  pin_purposes_enabled_by_policy_[static_cast<size_t>(purpose)] = true;
 }
 
 void TestApi::EnableFingerprintByPolicy(Purpose purpose) {
   if (purpose != Purpose::kAny) {
-    fingerprint_purposes_enabled_by_policy_[static_cast<int>(Purpose::kAny)] =
-        true;
+    fingerprint_purposes_enabled_by_policy_[static_cast<size_t>(
+        Purpose::kAny)] = true;
   }
-  UNSAFE_TODO(
-      fingerprint_purposes_enabled_by_policy_[static_cast<int>(purpose)]) =
-      true;
+  fingerprint_purposes_enabled_by_policy_[static_cast<size_t>(purpose)] = true;
 }
 
 bool TestApi::IsPinEnabledByPolicy(Purpose purpose) {
-  return UNSAFE_TODO(
-      pin_purposes_enabled_by_policy_[static_cast<int>(purpose)]);
+  return pin_purposes_enabled_by_policy_[static_cast<size_t>(purpose)];
 }
 
 bool TestApi::IsFingerprintEnabledByPolicy(Purpose purpose) {
-  return UNSAFE_TODO(
-      fingerprint_purposes_enabled_by_policy_[static_cast<int>(purpose)]);
+  return fingerprint_purposes_enabled_by_policy_[static_cast<size_t>(purpose)];
 }
 
 bool IsFingerprintDisabledByPolicy(const PrefService* pref_service,
@@ -223,7 +215,7 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
   registry->RegisterIntegerPref(prefs::kPinUnlockMaximumLength, 0);
   registry->RegisterBooleanPref(prefs::kPinUnlockWeakPinsAllowed, true);
 
-  registry->RegisterBooleanPref(::prefs::kPinUnlockAutosubmitEnabled, true);
+  registry->RegisterBooleanPref(ash::prefs::kPinUnlockAutosubmitEnabled, true);
 }
 
 bool IsPinDisabledByPolicy(PrefService* pref_service, Purpose purpose) {

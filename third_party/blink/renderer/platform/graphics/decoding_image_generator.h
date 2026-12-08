@@ -59,6 +59,7 @@ class PLATFORM_EXPORT DecodingImageGenerator final
   static sk_sp<DecodingImageGenerator> Create(
       scoped_refptr<ImageFrameGenerator>,
       const SkImageInfo&,
+      const gfx::HDRMetadata&,
       scoped_refptr<SegmentReader>,
       std::vector<FrameMetadata>,
       PaintImage::ContentId,
@@ -75,7 +76,7 @@ class PLATFORM_EXPORT DecodingImageGenerator final
   bool GetPixels(SkPixmap,
                  size_t frame_index,
                  PaintImage::GeneratorClientId client_id,
-                 uint32_t lazy_pixel_ref) override;
+                 uint64_t lazy_pixel_ref) override;
 
   bool QueryYUVA(
       const SkYUVAPixmapInfo::SupportedDataTypes& supported_data_types,
@@ -83,7 +84,7 @@ class PLATFORM_EXPORT DecodingImageGenerator final
 
   bool GetYUVAPlanes(const SkYUVAPixmaps& pixmaps,
                      size_t frame_index,
-                     uint32_t lazy_pixel_ref,
+                     uint64_t lazy_pixel_ref,
                      PaintImage::GeneratorClientId client_id) override;
 
   SkISize GetSupportedDecodeSize(const SkISize& requested_size) const override;
@@ -94,6 +95,7 @@ class PLATFORM_EXPORT DecodingImageGenerator final
  private:
   DecodingImageGenerator(scoped_refptr<ImageFrameGenerator>,
                          const SkImageInfo&,
+                         const gfx::HDRMetadata&,
                          scoped_refptr<SegmentReader>,
                          std::vector<FrameMetadata>,
                          PaintImage::ContentId,

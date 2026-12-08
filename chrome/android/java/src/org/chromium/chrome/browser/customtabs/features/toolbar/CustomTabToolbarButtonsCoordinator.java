@@ -19,7 +19,7 @@ import android.content.Context;
 import android.graphics.drawable.Drawable;
 import android.view.View;
 
-import androidx.browser.customtabs.CustomTabsIntent;
+import androidx.browser.customtabs.CustomTabsIntent.CloseButtonPosition;
 
 import org.chromium.base.Callback;
 import org.chromium.build.annotations.NullMarked;
@@ -35,7 +35,6 @@ import org.chromium.chrome.browser.customtabs.features.partialcustomtab.PartialC
 import org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbarButtonsProperties.CloseButtonData;
 import org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbarButtonsProperties.MinimizeButtonData;
 import org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbarButtonsProperties.SideSheetMaximizeButtonData;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.CustomTabProfileType;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.toolbar.menu_button.MenuButtonCoordinator;
@@ -43,6 +42,7 @@ import org.chromium.chrome.browser.toolbar.optional_button.ButtonData;
 import org.chromium.chrome.browser.toolbar.top.OptionalBrowsingModeButtonController;
 import org.chromium.chrome.browser.ui.appmenu.AppMenuHandler;
 import org.chromium.components.browser_ui.styles.ChromeColors;
+import org.chromium.ui.base.ViewUtils;
 import org.chromium.ui.modelutil.ListModelChangeProcessor;
 import org.chromium.ui.modelutil.PropertyKey;
 import org.chromium.ui.modelutil.PropertyListModel;
@@ -68,9 +68,8 @@ public class CustomTabToolbarButtonsCoordinator
             CustomTabToolbar view,
             BrowserServicesIntentDataProvider intentDataProvider,
             Callback<CustomButtonParams> customButtonClickCallback,
-            CustomTabMinimizeDelegate minimizeDelegate,
-            Supplier<AppMenuHandler> appMenuHandler,
-            CustomTabToolbar.@Nullable OmniboxParams omniboxParams,
+            @Nullable CustomTabMinimizeDelegate minimizeDelegate,
+            Supplier<@Nullable AppMenuHandler> appMenuHandler,
             ActivityLifecycleDispatcher lifecycleDispatcher,
             ActivityTabProvider tabProvider) {
         var customActionButtons =
@@ -85,13 +84,13 @@ public class CustomTabToolbarButtonsCoordinator
                                 closeButtonVisible,
                                 intentDataProvider.getCloseButtonDrawable(),
                                 closeButtonPosition,
-                                /* clickListener= */ v -> {}) // Real value set later by
-                        // #setCloseButtonClickHandler.
+                                /* clickListener= */ ViewUtils
+                                        .emptyClickListener()) // Real value set
+                        // later by #setCloseButtonClickHandler.
                         : new CloseButtonData();
 
         mIsOptionalButtonSupported = intentDataProvider.isOptionalButtonSupported();
         int toolbarWidth = CustomTabDimensionUtils.getInitialWidth(activity, intentDataProvider);
-        boolean omniboxEnabled = omniboxParams != null;
         boolean titleVisible =
                 intentDataProvider.getTitleVisibilityState() == TitleVisibility.VISIBLE;
         boolean isIncognito =
@@ -107,7 +106,6 @@ public class CustomTabToolbarButtonsCoordinator
                         /* menuButtonVisible= */ true,
                         /* optionalButtonVisible= */ false,
                         toolbarWidth,
-                        omniboxEnabled,
                         titleVisible,
                         isIncognito,
                         tint);
@@ -167,20 +165,17 @@ public class CustomTabToolbarButtonsCoordinator
      */
     public void showSideSheetMaximizeButton(
             boolean isMaximized, MaximizeButtonCallback toggleMaximize) {
-        assert ChromeFeatureList.sCctToolbarRefactor.isEnabled();
         var buttonData =
                 new SideSheetMaximizeButtonData(/* visible= */ true, isMaximized, toggleMaximize);
         mModel.set(SIDE_SHEET_MAXIMIZE_BUTTON, buttonData);
     }
 
     public void removeSideSheetMaximizeButton() {
-        assert ChromeFeatureList.sCctToolbarRefactor.isEnabled();
         var buttonData = new SideSheetMaximizeButtonData();
         mModel.set(SIDE_SHEET_MAXIMIZE_BUTTON, buttonData);
     }
 
     public void setMinimizeButtonEnabled(boolean enabled) {
-        assert ChromeFeatureList.sCctToolbarRefactor.isEnabled();
         mMediator.setMinimizeButtonEnabled(enabled);
     }
 
@@ -238,7 +233,7 @@ public class CustomTabToolbarButtonsCoordinator
     private static CloseButtonData getCloseButtonData(
             boolean visible,
             @Nullable Drawable icon,
-            @CustomTabsIntent.CloseButtonPosition int closeButtonPosition,
+            @CloseButtonPosition int closeButtonPosition,
             View.OnClickListener clickListener) {
         return new CloseButtonData(visible, icon, closeButtonPosition, clickListener);
     }

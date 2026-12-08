@@ -7,15 +7,18 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
 #include "base/gtest_prod_util.h"
+#include "base/json/json_reader.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/sequence_checker.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/types/optional_ref.h"
 #include "chrome/browser/media/router/discovery/dial/dial_media_sink_service_impl.h"
 #include "chrome/browser/media/router/providers/dial/dial_activity_manager.h"
 #include "chrome/browser/media/router/providers/dial/dial_internal_message_util.h"
@@ -24,7 +27,6 @@
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
-#include "services/data_decoder/public/cpp/data_decoder.h"
 
 namespace url {
 class Origin;
@@ -139,7 +141,7 @@ class DialMediaRouteProvider : public mojom::MediaRouteProvider,
                              const std::vector<url::Origin>& origins);
 
   void HandleParsedRouteMessage(const MediaRoute::Id& route_id,
-                                data_decoder::DataDecoder::ValueOrError result);
+                                base::JSONReader::Result result);
   void HandleClientConnect(const DialActivity& activity,
                            const MediaSinkInternal& sink);
   void SendCustomDialLaunchMessage(const MediaRoute::Id& route_id,
@@ -167,9 +169,10 @@ class DialMediaRouteProvider : public mojom::MediaRouteProvider,
   void NotifyAllOnRoutesUpdated();
   void NotifyOnRoutesUpdated(const std::vector<MediaRoute>& routes);
 
-  // Returns a list of valid origins for |app_name|. Returns an empty list if
+  // Returns a list of valid origins for |app_name|. Returns `std::nullopt` if
   // all origins are valid.
-  std::vector<url::Origin> GetOrigins(const std::string& app_name);
+  base::optional_ref<const std::vector<url::Origin>> GetOrigins(
+      std::string_view app_name);
 
   // Binds |this| to the Mojo receiver passed into the ctor.
   mojo::Receiver<mojom::MediaRouteProvider> receiver_{this};
@@ -183,9 +186,6 @@ class DialMediaRouteProvider : public mojom::MediaRouteProvider,
   // Map of media sink queries, keyed by app name.
   base::flat_map<std::string, std::unique_ptr<MediaSinkQuery>>
       media_sink_queries_;
-
-  // Set of route queries by MediaSource ID.
-  base::flat_set<MediaSource::Id> media_route_queries_;
 
   // Set of pending DIAL launches by sequence number. The max number of pending
   // launches is capped, and oldest entries (smallest number) will be evicted.

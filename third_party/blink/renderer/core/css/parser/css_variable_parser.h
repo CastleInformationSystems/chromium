@@ -56,6 +56,8 @@ class CORE_EXPORT CSSVariableParser {
   // will simply consume until AtEnd(), unless an error is encountered.
   //
   // [1] https://github.com/w3c/csswg-drafts/issues/9317
+  //
+  // Must only be called on the main thread.
   static CSSVariableData* ConsumeUnparsedDeclaration(
       CSSParserTokenStream& stream,
       bool allow_important_annotation,
@@ -89,6 +91,10 @@ class CORE_EXPORT CSSVariableParser {
   // NOTE: We have to strip both leading and trailing whitespace (and comments)
   // from values as per spec, but we assume the tokenizer has already done the
   // leading ones for us; see comment on CSSPropertyParser::ParseValue().
+  //
+  // Note that this does not hold for values we have substituted into, which
+  // may well begin with whitespace; the fallback of
+  // var(--a, var(--empty) 1px) substitutes as " 1px".
   static StringView StripTrailingWhitespaceAndComments(StringView);
 
   // Collect any instances of <dashed-function> anywhere in the stream.

@@ -26,6 +26,13 @@ enum FourCC {
 #endif
   FOURCC_AV01 = 0x61763031,  // "av01"
   FOURCC_AV1C = 0x61763143,  // "av1C"
+  FOURCC_AV02 = 0x61763032,  // "av02"
+  // av2-isobmff distinguishes out-of-band vs in-band sample entries and
+  // configuration boxes solely by the case of the trailing character.
+  FOURCC_AV2C = 0x61763243,  // "av2C" (OutOfBandAV2CodecConfigurationBox)
+  FOURCC_av2c = 0x61763263,  // "av2c" (InBandAV2CodecConfigurationBox)
+  FOURCC_AV2E = 0x61763245,  // "av2E" (OutOfBandAV2SampleEntry)
+  FOURCC_av2e = 0x61763265,  // "av2e" (InBandAV2SampleEntry)
   FOURCC_AVC1 = 0x61766331,
   FOURCC_AVC3 = 0x61766333,
   FOURCC_AVCC = 0x61766343,
@@ -68,15 +75,16 @@ enum FourCC {
   FOURCC_HVC1 = 0x68766331,
   FOURCC_HVCC = 0x68766343,
 #endif
-#if BUILDFLAG(ENABLE_PLATFORM_IAMF_AUDIO)
+#if BUILDFLAG(ENABLE_PLATFORM_IAMF_AUDIO) || BUILDFLAG(ENABLE_IAMF_TOOLS)
   FOURCC_IACB = 0x69616362,
   FOURCC_IAMF = 0x69616d66,
-#endif  // BUILDFLAG(ENABLE_PLATFORM_IAMF_AUDIO)
+#endif  // BUILDFLAG(ENABLE_PLATFORM_IAMF_AUDIO) || ...
   FOURCC_ID32 = 0x49443332,
   FOURCC_IODS = 0x696f6473,
   FOURCC_ISO2 = 0x69736f32,
   FOURCC_ISO6 = 0x69736f36,
   FOURCC_ISOM = 0x69736f6d,
+  FOURCC_IT35 = 0x69743335,
   FOURCC_MDAT = 0x6d646174,
   FOURCC_MDCV = 0x6d646376,
   FOURCC_MDHD = 0x6d646864,
@@ -105,6 +113,7 @@ enum FourCC {
   FOURCC_PDIN = 0x7064696e,
   FOURCC_PRFT = 0x70726674,
   FOURCC_PSSH = 0x70737368,
+  FOURCC_RNDR = 0x726e6472,
   FOURCC_SAIO = 0x7361696f,
   FOURCC_SAIZ = 0x7361697a,
   FOURCC_SBGP = 0x73626770,
@@ -140,6 +149,7 @@ enum FourCC {
   FOURCC_TRAF = 0x74726166,
   FOURCC_TRAK = 0x7472616b,
   FOURCC_TREX = 0x74726578,
+  FOURCC_TREF = 0x74726566,
   FOURCC_TRUN = 0x7472756e,
   FOURCC_UDTA = 0x75647461,
   FOURCC_URL = 0x75726c20,  // "url "
@@ -156,6 +166,18 @@ enum FourCC {
   FOURCC_DDTS = 0x64647473,  // "ddts"
   FOURCC_UDTS = 0x75647473,  // "udts"
 #endif                       // BUILDFLAG(ENABLE_PLATFORM_DTS_AUDIO)
+  FOURCC_ST3D = 0x73743364,  // "st3d"
+  FOURCC_SV3D = 0x73763364,  // "sv3d"
+  FOURCC_SVHD = 0x73766864,  // "svhd"
+  FOURCC_PROJ = 0x70726f6a,  // "proj"
+  FOURCC_PRHD = 0x70726864,  // "prhd"
+  FOURCC_EQUI = 0x65717569,  // "equi"
+  FOURCC_CBMP = 0x63626d70,  // "cbmp"
+  FOURCC_MSHP = 0x6d736870,  // "mshp"
+  FOURCC_YTMP = 0x79746d70,  // "ytmp"
+  FOURCC_MESH = 0x6d657368,  // "mesh"
+  FOURCC_DFL8 = 0x64666c38,  // "dfl8"
+  FOURCC_RAW = 0x72617720,   // "raw "
 };
 
 MEDIA_EXPORT std::string FourCCToString(FourCC fourcc);

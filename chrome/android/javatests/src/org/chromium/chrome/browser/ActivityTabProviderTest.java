@@ -17,11 +17,9 @@ import org.junit.runner.RunWith;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CallbackHelper;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Restriction;
 import org.chromium.chrome.browser.ActivityTabProvider.ActivityTabTabObserver;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tabmodel.TabClosureParams;
@@ -39,7 +37,6 @@ import java.util.concurrent.TimeoutException;
 /** Tests for {@link ChromeActivity}'s {@link ActivityTabProvider}. */
 @Batch(Batch.PER_CLASS)
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 public class ActivityTabProviderTest {
     private WebPageStation mPage;
 
@@ -230,11 +227,10 @@ public class ActivityTabProviderTest {
         int callCount = mActivityTabChangedHelper.getCallCount();
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    selector.tryCloseTab(
+                    selector.closeTab(
                             TabClosureParams.closeTab(getModelSelectedTab())
-                                    .allowUndo(false)
-                                    .build(),
-                            /* allowDialog= */ false);
+                                    .allowUndo(/* allowUndo= */ false)
+                                    .build());
                 });
         mActivityTabChangedHelper.waitForCallback(callCount);
 
@@ -243,6 +239,34 @@ public class ActivityTabProviderTest {
                 callCount + 1,
                 mActivityTabChangedHelper.getCallCount());
         assertEquals("The activity's tab should be null.", null, mActivityTab);
+    }
+
+    /** Test that onActivityTabChanged is triggered when the last tab is removed. */
+    @Test
+    @SmallTest
+    @Feature({"ActivityTabObserver"})
+    @Restriction(DeviceFormFactor.PHONE)
+    public void testTriggerOnLastTabRemoved() throws TimeoutException {
+        TabModelSelector selector = mActivity.getTabModelSelector();
+        Tab tabToRemove = getModelSelectedTab();
+
+        int callCount = mActivityTabChangedHelper.getCallCount();
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    selector.getCurrentModel()
+                            .getTabRemover()
+                            .removeTab(tabToRemove, /* allowDialog= */ false);
+                });
+        mActivityTabChangedHelper.waitForCallback(callCount);
+
+        assertEquals(
+                "Removing the last tab should have triggered the event once.",
+                callCount + 1,
+                mActivityTabChangedHelper.getCallCount());
+        assertEquals("The activity's tab should be null.", null, mActivityTab);
+
+        // Clean up the removed tab to prevent memory leaks.
+        ThreadUtils.runOnUiThreadBlocking(tabToRemove::destroy);
     }
 
     /**
@@ -271,9 +295,10 @@ public class ActivityTabProviderTest {
                 () -> {
                     mActivity
                             .getTabModelSelector()
-                            .tryCloseTab(
-                                    TabClosureParams.closeTab(startingTab).allowUndo(false).build(),
-                                    /* allowDialog= */ false);
+                            .closeTab(
+                                    TabClosureParams.closeTab(startingTab)
+                                            .allowUndo(/* allowUndo= */ false)
+                                            .build());
                 });
 
         assertEquals("The activity tab should not have changed.", activityTabBefore, mActivityTab);

@@ -7,7 +7,6 @@
 <translation id="1049926623896334335">Word-dokument</translation>
 <translation id="1056775291175587022">Ingen nettverk</translation>
 <translation id="1056898198331236512">Advarsel</translation>
-<translation id="1060368002126861100">For å åpne filer med <ph name="APP_NAME" />, flytt dem til mappen for Windows-filer først.</translation>
 <translation id="1062407476771304334">Erstatt</translation>
 <translation id="1119383441774809183">Vis tekstmeldinger</translation>
 <translation id="1119447706177454957">Intern feil</translation>
@@ -30,6 +29,7 @@
 <translation id="1209796539517632982">Automatiske navnetjenere</translation>
 <translation id="1210831758834677569">Lao</translation>
 <translation id="1221555006497674479">Lite lagringsplass – det er <ph name="REMAINING_PERCENTAGE" /> % igjen av den delte lagringsplassen din på <ph name="TOTAL_SPACE" />.</translation>
+<translation id="1239594683407221485">Utforsk innholdet på enheten i Filer-appen.</translation>
 <translation id="1243314992276662751">Last opp</translation>
 <translation id="1249250836236328755">Sjanger</translation>
 <translation id="1254593899333212300">Direkte internettilkobling</translation>
@@ -41,6 +41,7 @@
 <translation id="1306130176943817227">Kan ikke slette. Elementet er i bruk.</translation>
 <translation id="1307931752636661898">Kan ikke vise Linux-filer</translation>
 <translation id="1313405956111467313">Automatisk konfigurasjon av proxy-tjener</translation>
+<translation id="1340527397989195812">Sikkerhetskopiér medier fra enheten ved hjelp av Filer-appen.</translation>
 <translation id="134645005685694099">Enheten din har ikke nok lagringsplass til å holde filsynkronisering påslått. Nye filer synkroniseres ikke lenger automatisk.</translation>
 <translation id="1353686479385938207"><ph name="PROVIDER_NAME" />: <ph name="NETWORK_NAME" /></translation>
 <translation id="1358735829858566124">Filen eller katalogen ikke er brukbar.</translation>
@@ -53,10 +54,11 @@
 <translation id="1399511500114202393">Ingen brukersertifikater</translation>
 <translation id="1403008701842173542">Overalt</translation>
 <translation id="1404323374378969387">Norsk</translation>
-<translation id="1433628812591023318">For å slippe filer i Parallels Desktop må du flytte filen til Windows-filene.</translation>
-<translation id="1435838927755162558">Del mappen med Parallels Desktop</translation>
+<translation id="1408504635543854729">Utforsk innholdet på enheten med Filer-appen. En administrator har gjort innholdet tilgangsbegrenset, så det kan ikke endres.</translation>
+<translation id="1412476183660741812">Signert nettpakke</translation>
 <translation id="1439919885608649279">Person med blomster</translation>
 <translation id="1458457385801829801">Avmonter <ph name="TARGET_NAME" /></translation>
+<translation id="1464781208867302907">For enhetspreferanser, gå til Innstillinger.</translation>
 <translation id="146691674290220697"><ph name="NUMBER_OF_FILES" /> filer kunne ikke kopieres fordi de er kryptert.</translation>
 <translation id="1471718551822868769">Slovakisk</translation>
 <translation id="1482884275703521657">Finsk</translation>
@@ -71,6 +73,7 @@
 <translation id="1577977504532381335">Gjennomgå administratorreglene</translation>
 <translation id="158849752021629804">Trenger hjemmenettverk</translation>
 <translation id="1589128298353575783"><ph name="NUMBER_OF_PB" /> PB</translation>
+<translation id="1593594475886691512">Formaterer …</translation>
 <translation id="1601786938618212857">Opprett ZIP-arkiv</translation>
 <translation id="1620510694547887537">Kamera</translation>
 <translation id="162175252992296058">Portugisisk med tastaturet USA-Internasjonal</translation>
@@ -126,6 +129,7 @@
 <translation id="2001796770603320721">Administrer i Disk</translation>
 <translation id="2004942826429452291">Filene lagres i nettskyen og på denne Chromebooken.</translation>
 <translation id="2009067268969781306">Diskformatering sletter alle data som er lagret på disken. Denne handlingen kan ikke angres.</translation>
+<translation id="2018352199541442911">Beklager, men den eksterne lagringsenheten din støttes foreløpig ikke.</translation>
 <translation id="2025955442973426285">Tigrinja</translation>
 <translation id="2029385776150020336">Amerikansk utvidet</translation>
 <translation id="2037845485764049925">Russisk</translation>
@@ -148,6 +152,7 @@
 <translation id="2142680004883808240">Russisk med fonetisk YaZHert-tastatur</translation>
 <translation id="2143778271340628265">Manuell konfigurasjon av proxy-tjener</translation>
 <translation id="2148716181193084225">I dag</translation>
+<translation id="2148756636027685713">Formatering er fullført</translation>
 <translation id="2161573825856688200">Google-prosjekt</translation>
 <translation id="2163152940313951844">Ugyldig tegn: <ph name="CHARACTER_NAME" /></translation>
 <translation id="2178056538281447670">Microsoft 365</translation>
@@ -193,6 +198,7 @@
 <translation id="2468402215065996499">Tamagotchi</translation>
 <translation id="2468470447085858632">Få tilgang til Google Disk-filene dine uten nett ved bruk av filsynkronisering</translation>
 <translation id="2470939964922472929">Feil PIN-kode ble tastet inn for mange ganger. For å sette opp en ny PIN-kode, skriv inn den åttesifrede PUK-koden som leveres av operatøren din.</translation>
+<translation id="249113932447298600">Beklager, men enheten <ph name="DEVICE_LABEL" /> støttes foreløpig ikke.</translation>
 <translation id="2500392669976258912">Gujarati, fonetisk</translation>
 <translation id="2515586267016047495">Alt</translation>
 <translation id="2517472476991765520">Skann</translation>
@@ -215,17 +221,19 @@
 <translation id="2653059201992392941">Du har <ph name="RETRIES" /> forsøk igjen.</translation>
 <translation id="2663066752008346276">Burmesisk/myanmarsk med Myansan-tastatur</translation>
 <translation id="2664412712123763093">Filplassering</translation>
+<translation id="2665919335226618153">Æsj! Det oppsto en feil under formateringen.</translation>
 <translation id="2672394942808662069">Flerspråklig canadisk</translation>
 <translation id="2707357721402813583">Irsk</translation>
 <translation id="2708477391501452176">Fransk BÉPO</translation>
 <translation id="2719020180254996569">Nettverk <ph name="NETWORK_INDEX" /> av <ph name="NETWORK_COUNT" /> – <ph name="NETWORK_NAME" /> – <ph name="CONNECTION_STATUS" /> – detaljer</translation>
 <translation id="2724954091494693138">Tyrkisk med F-tastatur</translation>
+<translation id="2727633948226935816">Ikke minn meg på dette igjen</translation>
 <translation id="2728450421877450246">Fransk</translation>
 <translation id="2732288874651063549">Administrer <ph name="VM_NAME" />-deling</translation>
 <translation id="2732839045120506979">Vietnamesisk VNI</translation>
-<translation id="2735623501230989521">Gi Parallels Desktop tilgang til filer i mappen <ph name="FOLDER_NAME" /></translation>
 <translation id="2764206540577097904">Du har brukt opp den individuelle Google Workspace-lagringsplassen din.</translation>
 <translation id="2771816809568414714">Ost</translation>
+<translation id="2783909841122647548">Installering av Debian-pakker støttes ikke lenger. <ph name="BEGIN_LINK" />Finn ut mer<ph name="END_LINK" /></translation>
 <translation id="2802583107108007218">Finn ut mer om disse begrensningene</translation>
 <translation id="2803375539583399270">Skriv inn PIN-koden</translation>
 <translation id="2817444452774702982">Georgisk</translation>
@@ -255,7 +263,6 @@
 <translation id="303198083543495566">Geografi</translation>
 <translation id="3044404008258011032">For å gjenopprette disse elementene, dra dem til en ny mappe utenfor papirkurven. Den opprinnelige mappen «<ph name="PARENT_FOLDER_NAME" />» for dette elementet er slettet.</translation>
 <translation id="3047197340186497470">Kinesisk dayi</translation>
-<translation id="3067790092342515856">Windows-filer</translation>
 <translation id="3083975830683400843">Chromebit-enheter</translation>
 <translation id="3085752524577180175">SOCKS-vert</translation>
 <translation id="3091469289665833668">Rumensk</translation>
@@ -287,9 +294,11 @@
 <translation id="3293023191599135697">WEP-nettverk støttes ikke</translation>
 <translation id="3295006446256079333">Dette volumet</translation>
 <translation id="3295357220137379386">Enheten er opptatt</translation>
+<translation id="3305389145870741612">Formateringsprosessen kan ta et par sekunder. Vent litt.</translation>
 <translation id="3307875152560779385">Ukrainsk</translation>
 <translation id="3326821416087822643">Til zip: <ph name="FILE_NAME" /> ...</translation>
 <translation id="3335337277364016868">Innspillingsår</translation>
+<translation id="3348038390189153836">Oppdaget flyttbar enhet</translation>
 <translation id="3353984535370177728">Velg mappen du vil laste opp</translation>
 <translation id="3356580349448036450">Fullført</translation>
 <translation id="3358452157379365236">Gitar</translation>
@@ -315,7 +324,6 @@
 <translation id="3529424493985988200">Kontakt administratoren din for å få mer informasjon.</translation>
 <translation id="3548125359243647069">Feil PIN-kode ble tastet inn for mange ganger.</translation>
 <translation id="3549797760399244642">Gå til drive.google.com</translation>
-<translation id="3553048479571901246">For å åpne filer med <ph name="APP_NAME" />, kopiér dem til mappen for Windows-filer først.</translation>
 <translation id="3556731189587832921">Engelsk (USA) med internasjonalt datamaskintastatur</translation>
 <translation id="3557414470514932909">Legger <ph name="FILE_NAME" /> i papirkurven</translation>
 <translation id="3560848236447534728">Armensk fonetisk</translation>
@@ -369,6 +377,7 @@
 <translation id="3971140002794351170">Last ned mobilprofilen, nettverk <ph name="NETWORK_INDEX" /> av <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="NETWORK_PROVIDER_NAME" /></translation>
 <translation id="3973925058222872294">Engelsk (Storbritannia)</translation>
 <translation id="3975895378829046965">Bengali, fonetisk</translation>
+<translation id="3983764759749072418">Play Butikk-apper har tilgang til denne enheten.</translation>
 <translation id="3999574733850440202">Nylig åpnede Microsoft-filer er flyttet til OneDrive</translation>
 <translation id="4002066346123236978">Tittel</translation>
 <translation id="4017788180641807848">Engelsk (USA) med Workman-tastatur</translation>
@@ -394,6 +403,7 @@
 <translation id="421017592316736757">Du må ha internettilkobling for å få tilgang til denne filen.</translation>
 <translation id="4212740939091998969">Det finnes allerede en mappe som heter «<ph name="FOLDER_NAME" />». Velg et annet navn.</translation>
 <translation id="4218274196133425560">Fjern unntak for <ph name="HOST_NAME" /></translation>
+<translation id="4242533952199664413">Åpne innstillingene</translation>
 <translation id="4261901459838235729">Google-presentasjon</translation>
 <translation id="4277536868133419688"><ph name="FILTER_NAME" />-filteret er på.</translation>
 <translation id="4290535918735525311">1 mappe er delt med Linux</translation>
@@ -434,7 +444,6 @@
 <translation id="4477002475007461989">Rumensk</translation>
 <translation id="4508265954913339219">Aktiveringen mislyktes</translation>
 <translation id="4509667233588080747">Engelsk (USA) med internasjonalt Workman-tastatur</translation>
-<translation id="4527800702232535228">Denne mappen deles med Parallels Desktop</translation>
 <translation id="4552678318981539154">Kjøp mer lagringsplass</translation>
 <translation id="4552759165874948005"><ph name="NETWORK_TYPE" />-nettverk – signalstyrke <ph name="SIGNAL_STRENGTH" /> %</translation>
 <translation id="4559767610552730302">Bokeh</translation>
@@ -468,8 +477,8 @@
 <translation id="4779136857077979611">Onigiri</translation>
 <translation id="4784330909746505604">PowerPoint-presentasjon</translation>
 <translation id="4788401404269709922"><ph name="NUMBER_OF_KB" /> kB</translation>
-<translation id="4789067489790477934">Gi Parallels Desktop tilgang til filer i Google Disk. Endringer synkroniseres med de andre enhetene dine.</translation>
 <translation id="4790766916287588578">Hindi med InScript-tastatur</translation>
+<translation id="4798645114741131062">ChromeOS Flex-enheten din slutter snart å motta oppdateringer. Vurder å oppgradere til en ChromeOS-enhet.</translation>
 <translation id="4801956050125744859">Behold begge</translation>
 <translation id="4802185962157240723">Ungarsk</translation>
 <translation id="4804827417948292437">Avokado</translation>
@@ -487,12 +496,10 @@
 <translation id="4880214202172289027">Volumbryter</translation>
 <translation id="4881695831933465202">Åpne</translation>
 <translation id="4891091358278567964">For å gjenopprette disse elementene, dra dem til en ny mappe utenfor papirkurven. De opprinnelige mappene for disse elementene er slettet.</translation>
-<translation id="4900532980794411603">Del med Parallels Desktop</translation>
 <translation id="4902546322522096650">Nettverk <ph name="NETWORK_INDEX" /> av <ph name="NETWORK_COUNT" /> – <ph name="NETWORK_NAME" /> – <ph name="SECURITY_STATUS" /> – signalstyrke <ph name="SIGNAL_STRENGTH" /> % – koble til</translation>
 <translation id="4906580650526544301">Nettverk <ph name="NETWORK_INDEX" /> av <ph name="NETWORK_COUNT" /> – <ph name="PHONE_NAME" /> – <ph name="PROVIDER_NAME" /> – <ph name="CONNECTION_STATUS" /> – signalstyrke <ph name="SIGNAL_STRENGTH" /> % – telefonbatterinivå <ph name="BATTERY_STATUS" /> % – detaljer</translation>
 <translation id="4935975195727477204">Gazania-blomst</translation>
 <translation id="4943368462779413526">Fotball</translation>
-<translation id="4961158930123534723">1 mappe er delt med Parallels Desktop</translation>
 <translation id="4965874878399872778">Sjekker filene opp mot organisasjonens sikkerhetsregler …</translation>
 <translation id="496656650103537022"><ph name="FILE_NAME" /> er gjenopprettet</translation>
 <translation id="4969785127455456148">Album</translation>
@@ -507,16 +514,15 @@
 <translation id="5011233892417813670">Chromebook</translation>
 <translation id="5024856940085636730">En handling tar lengre tid enn vanlig. Vil du avbryte den?</translation>
 <translation id="5036141350290856713">Russisk fonetisk</translation>
-<translation id="5036159836254554629">Administrer Parallels Desktop-deling</translation>
 <translation id="5038625366300922036">Se flere</translation>
 <translation id="5044852990838351217">Armensk</translation>
 <translation id="5045550434625856497">Feil passord</translation>
 <translation id="5059127710849015030">Nepali, translitterasjon</translation>
 <translation id="5068919226082848014">Pizza</translation>
+<translation id="5075336522277785691"><ph name="EXTENSION_NAME" /> har angitt regler for overstyring av proxy-tjener</translation>
 <translation id="5081517858322016911"><ph name="TOTAL_FILE_SIZE" /> med filer blir slettet</translation>
 <translation id="508423945471810158">Flytter <ph name="NUMBER_OF_ITEMS" /> elementer til <ph name="FOLDER_NAME" /></translation>
 <translation id="509429900233858213">Det oppsto en feil.</translation>
-<translation id="5102922915594634436">Administrer synkroniserte mapper</translation>
 <translation id="5109254780565519649">Det oppsto en feil. Noen elementer er kanskje ikke gjenopprettet.</translation>
 <translation id="5110329002213341433">Engelsk (Canada)</translation>
 <translation id="5119780910075847424">Synkroniseringen er satt på pause</translation>
@@ -547,6 +553,7 @@
 <translation id="5275973617553375938">Gjenopprettede filer fra Google Disk</translation>
 <translation id="5278111733643988471">For å gjenopprette dette elementet, dra det til en ny mappe utenfor papirkurven. Den opprinnelige mappen «<ph name="PARENT_FOLDER_NAME" />» for dette elementet er slettet.</translation>
 <translation id="5288441970121584418">Hamburger</translation>
+<translation id="529175790091471945">Formatér denne enheten</translation>
 <translation id="5293615890992542006">Flytting av denne filen er blokkert på grunn av en administratorregel</translation>
 <translation id="5305688511332277257">Ingen installert</translation>
 <translation id="5317780077021120954">Lagre</translation>
@@ -562,6 +569,7 @@
 <translation id="5411472733320185105">Ikke bruk proxy-tjenerinnstillinger for følgende tjenere og domener:</translation>
 <translation id="541890217011173530">Sorani-kurdisk med engelsk-basert tastatur</translation>
 <translation id="5422221874247253874">Tilgangspunkt</translation>
+<translation id="5422781158178868512">Beklager, men den eksterne lagringsenheten din ble ikke gjenkjent.</translation>
 <translation id="5438282218546237410">Det er ingen resultater for <ph name="SEARCH_TERM" />.</translation>
 <translation id="5447680084201416734">Ikke nok lagringsplass.</translation>
 <translation id="5449551289610225147">Ugyldig passord</translation>
@@ -582,6 +590,7 @@
 <translation id="5580591966435005537">virtuell maskin</translation>
 <translation id="5583640892426849032">Tilbake-tasten</translation>
 <translation id="5583664733673201137">Tegnsettingsbredden er Full</translation>
+<translation id="5585912436068747822">Formateringen mislyktes</translation>
 <translation id="5596627076506792578">Flere alternativer</translation>
 <translation id="5602622065581044566">Bulgarsk med fonetisk tastatur</translation>
 <translation id="5604409170937514933">Svensk</translation>
@@ -608,10 +617,12 @@
 <translation id="5760252553414789727"><ph name="SELECTED_FILES_COUNT" /> elementer er valgt</translation>
 <translation id="5763377084591234761">Tysk (Sveits)</translation>
 <translation id="5769519078756170258">Vert eller domene som skal ekskluderes</translation>
+<translation id="5774295353725270860">Åpne Filer-appen</translation>
 <translation id="5775750595919327203">Urdu</translation>
 <translation id="5776325638577448643">Tøm og formatér</translation>
 <translation id="57838592816432529">Kutt lyden</translation>
 <translation id="5788127256798019331">Play-filer</translation>
+<translation id="5788367137662787332">Beklager, men minst én partisjon på enheten <ph name="DEVICE_LABEL" /> kunne ikke tilkobles.</translation>
 <translation id="5804245609861364054">Kannada, translitterasjon</translation>
 <translation id="5814126672212206791">Tilkoblingstype</translation>
 <translation id="5817397429773072584">Kinesisk (tradisjonell)</translation>
@@ -619,6 +630,7 @@
 <translation id="5819442873484330149">Hangul 3-sett (endelig)</translation>
 <translation id="5832976493438355584">Låst</translation>
 <translation id="5833610766403489739">Denne filen har vandret av gårde. Sjekk innstillingen din for nedlastingsplassering, og prøv på nytt.</translation>
+<translation id="5833859326857395309">Siste oppdatering</translation>
 <translation id="5838451609423551646">Fjernet alle oppføringene fra utvalget.</translation>
 <translation id="5845721951356578987">Sykepleier</translation>
 <translation id="5858478190805449225">Modus for batterisparing er på. Prøv på nytt når batterisparingsmodus er slått av.</translation>
@@ -667,6 +679,7 @@
 <translation id="6220423280121890987">Panjabi</translation>
 <translation id="6224240818060029162">Dansk</translation>
 <translation id="6224253798271602650">Formatér <ph name="DRIVE_NAME" /></translation>
+<translation id="6224481128663248237">Formateringen er fullført!</translation>
 <translation id="6241349547798190358">Nederlandsk (Belgia)</translation>
 <translation id="6267547857941397424">Nettverk <ph name="NETWORK_INDEX" /> av <ph name="NETWORK_COUNT" /> – <ph name="PHONE_NAME" /> – signalstyrke <ph name="SIGNAL_STRENGTH" /> % – telefonbatterinivå <ph name="BATTERY_STATUS" /> % – koble til</translation>
 <translation id="6269630227984243955">Malayisk</translation>
@@ -712,9 +725,7 @@
 <translation id="656398493051028875">Sletter «<ph name="FILENAME" />» ...</translation>
 <translation id="6581162200855843583">Google Disk-link</translation>
 <translation id="6588648400954570689">Innstillinger for filsynkronisering</translation>
-<translation id="6594855146910089723">Denne mappen deles med Linux og Parallels Desktop</translation>
 <translation id="6607272825297743757">Filinformasjon</translation>
-<translation id="6609332149380188670"><ph name="NUMBER_OF_ITEMS" /> mapper er delt med Parallels Desktop</translation>
 <translation id="6629518321609546825">Skriv inn de fire siste tallene</translation>
 <translation id="6643016212128521049">Tøm</translation>
 <translation id="6650726141019353908">Rosa sommerfugl</translation>
@@ -802,9 +813,11 @@
 <translation id="7224162581405244205">Islandsk</translation>
 <translation id="7229570126336867161">Krever EVDO</translation>
 <translation id="7230898482850090046">Administratoren har bedt deg slå av innstillingen «Lås SIM-kortet»</translation>
+<translation id="7232750842195536390">Navneendringen mislyktes</translation>
 <translation id="7238097264433196391">Navn på disken</translation>
 <translation id="7238643356913091553"><ph name="NETWORK_NAME" /> – detaljer</translation>
 <translation id="7246947237293279874">FTP-proxy-tjener</translation>
+<translation id="725109152065019550">Administratoren din har deaktivert ekstern lagring for kontoen din.</translation>
 <translation id="7256405249507348194">Ukjent feil: <ph name="DESC" /></translation>
 <translation id="7268659760406822741">Tilgjengelige tjenester</translation>
 <translation id="7291818353625820805">Vil du at tastetrykk skal gjentas? Slå av aksenttegn i tastaturinnstillingene</translation>
@@ -827,9 +840,9 @@
 <translation id="7417705661718309329">Google Maps</translation>
 <translation id="7419668828140929293">Gjenoppretter «<ph name="FILENAME" />»</translation>
 <translation id="7435577899926900307">Amerikansk Dvorak</translation>
+<translation id="7436921188514130341">Æsj! Det oppsto en feil under navneendringen.</translation>
 <translation id="7458955835361612701">Ingen nylige bilder</translation>
 <translation id="7469894403370665791">Koble til dette nettverket automatisk</translation>
-<translation id="7486315294984620427">For å slippe filer i Parallels Desktop må du kopiere filen til Windows-filene.</translation>
 <translation id="749452993132003881">Hiragana</translation>
 <translation id="7495372004724182530">Malayalam, fonetisk</translation>
 <translation id="7505167922889582512">Vis skjulte filer</translation>
@@ -842,6 +855,7 @@
 <translation id="7551643184018910560">Fest til hyllen</translation>
 <translation id="7553492409867692754">Gi Linux-apper tilgang til filer i mappen <ph name="FOLDER_NAME" /></translation>
 <translation id="7555339735447658365">Du er for øyeblikket uten nett. Filsynkroniseringen gjenopptas når du er koblet til internett</translation>
+<translation id="7589461650300748890">Oops! Vær forsiktig.</translation>
 <translation id="7589661784326793847">Vent et øyeblikk</translation>
 <translation id="7600126690270271294">Serbisk</translation>
 <translation id="7603724359189955920">Rutenett</translation>
@@ -855,7 +869,6 @@
 <translation id="7663224033570512922">Hindi</translation>
 <translation id="7665680517722058469">Prøv et annet søk</translation>
 <translation id="7689532716264131859"><ph name="NUMBER_OF_ITEMS" /> elementer er lagt i papirkurven</translation>
-<translation id="7693909743393669729">Når du formaterer stasjoner, slettes alle data som er lagret på dem, og alle eksisterende partisjoner fjernes, inkludert partisjoner som kanskje ikke er synlige. Denne handlingen kan ikke angres.</translation>
 <translation id="7695430100978772476">Kunne ikke formatere <ph name="DRIVE_NAME" /></translation>
 <translation id="76959938259365003">Kunne ikke tømme papirkurven.</translation>
 <translation id="7705251383879779343"><ph name="FILE_NAME" /> er kopiert.</translation>
@@ -887,6 +900,7 @@
 <translation id="7814857791038398352">Microsoft OneDrive</translation>
 <translation id="7827012282502221009"><ph name="NUMBER_OF_TB" /> TB</translation>
 <translation id="7831491651892296503">En feil oppsto under konfigureringen av nettverket</translation>
+<translation id="7839051173341654115">Vis/sikkerhetskopiér media</translation>
 <translation id="7839804798877833423">Henting av disse filene kommer til å bruke ca. <ph name="FILE_SIZE" /> mobildata.</translation>
 <translation id="7846076177841592234">Opphev valget</translation>
 <translation id="7857117644404132472">Legg til unntak</translation>
@@ -894,9 +908,10 @@
 <translation id="7868774406711971383">Polsk</translation>
 <translation id="7874321682039004450">Filippinsk</translation>
 <translation id="78946041517601018">Delte disker</translation>
+<translation id="7897900149154324287">I fremtiden må du sørge for å løse ut den flyttbare enheten i Filer-appen, før du kobler den fra. Ellers kan du miste data.</translation>
 <translation id="7901567919203965902">USA – Workman internasjonal</translation>
 <translation id="7903984238293908205">Katakana</translation>
-<translation id="7908793776359722643">Formatering av partisjonen sletter alle data som er lagret på den. Denne handlingen kan ikke angres.</translation>
+<translation id="7908378463497120834">Beklager, men minst én partisjon på den eksterne lagringsenheten din kunne ikke tilkobles.</translation>
 <translation id="7911118814695487383">Linux</translation>
 <translation id="7920501309908018401">Filene dine i Min disk synkroniseres automatisk med Chromebooken, slik at du har tilgang til dem uten internettilkobling.</translation>
 <translation id="7925247922861151263">AAA-kontroll mislyktes</translation>
@@ -1029,6 +1044,7 @@
 <translation id="8873014196523807561">For å gjenopprette disse elementene, dra dem til en ny mappe. De opprinnelige mappene for noen av disse elementene er slettet.</translation>
 <translation id="8874184842967597500">Ikke tilkoblet</translation>
 <translation id="8876368061475701452">I kø</translation>
+<translation id="8893928184421379330">Beklager, men enheten <ph name="DEVICE_LABEL" /> ble ikke gjenkjent.</translation>
 <translation id="8902208737522818687">USA internasjonalt (PC)</translation>
 <translation id="8903931173357132290">Avgangselev</translation>
 <translation id="8912078710089354287">Hund som logrer med halen</translation>

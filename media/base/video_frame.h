@@ -44,10 +44,6 @@
 #include "base/files/scoped_file.h"
 #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 
-#if BUILDFLAG(IS_ANDROID)
-#include "gpu/vulkan/vulkan_ycbcr_info.h"
-#endif
-
 class SkPixmap;
 class SkYUVAInfo;
 
@@ -85,6 +81,7 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
   // memory.
   // Note that VideoFrames of any StorageType can also have Texture backing,
   // with "classical" GPU Driver-only textures identified as STORAGE_OPAQUE.
+  // LINT.IfChange(StorageType)
   enum StorageType {
     STORAGE_UNKNOWN = 0,
     STORAGE_OPAQUE = 1,  // We don't know how VideoFrame's pixels are stored.
@@ -97,10 +94,13 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
     STORAGE_MAPPABLE_SHARED_IMAGE = 6,
     STORAGE_MAX = STORAGE_MAPPABLE_SHARED_IMAGE,
   };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/media/enums.xml:VideoFrameStorageType)
 
   // CB to be called on the mailbox backing this frame when the frame is
   // destroyed.
   using ReleaseMailboxCB = base::OnceCallback<void(const gpu::SyncToken&)>;
+  using ReleaseMailboxCBWithLostResource =
+      base::OnceCallback<void(const gpu::SyncToken&, bool)>;
 
   // Interface representing client operations on a SyncToken, i.e. insert one in
   // the GPU Command Buffer and wait for it.
@@ -219,7 +219,6 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
       scoped_refptr<gpu::ClientSharedImage> shared_image,
       gpu::SyncToken sync_token,
       ReleaseMailboxCB shared_image_release_cb,
-      const gfx::Size& coded_size,
       const gfx::Rect& visible_rect,
       const gfx::Size& natural_size,
       base::TimeDelta timestamp);
@@ -542,12 +541,14 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
   int row_bytes(size_t plane) const;
   int rows(size_t plane) const;
 
-  // Similar to row_bytes() and rows(), but instead refers to the visible area.
-  int GetVisibleRowBytes(size_t plane) const;
-  int GetVisibleRows(size_t plane) const;
-
   // Returns the number of columns for a given plane.
   int columns(size_t plane) const;
+
+  // Similar to row_bytes(), rows(), and columns(), but instead refers to the
+  // visible area.
+  int GetVisibleColumns(size_t plane) const;
+  int GetVisibleRowBytes(size_t plane) const;
+  int GetVisibleRows(size_t plane) const;
 
   // Returns pointer to the buffer for a given plane, if HasDirectCpuAccess() is
   // true. The memory is owned by VideoFrame object and must not be freed by the
@@ -583,17 +584,6 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
     CHECK_NE(storage_type_, STORAGE_SHMEM);
     return const_cast<uint8_t*>(data(plane));
   }
-
-#if BUILDFLAG(IS_ANDROID)
-  const std::optional<gpu::VulkanYCbCrInfo>& ycbcr_info() const {
-    return wrapped_frame_ ? wrapped_frame_->ycbcr_info() : ycbcr_info_;
-  }
-
-  // Provide the sampler conversion information for the frame.
-  void set_ycbcr_info(const std::optional<gpu::VulkanYCbCrInfo>& ycbcr_info) {
-    ycbcr_info_ = ycbcr_info;
-  }
-#endif
 
   // Returns pointer to the data in the visible region of the frame, if
   // HasDirectCpuAccess() is true. The returned pointer is offset into the plane
@@ -652,6 +642,11 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
   // are still the only owner of this VideoFrame.
   void SetReleaseMailboxCB(ReleaseMailboxCB release_mailbox_cb);
 
+  // Overrides the above with ReleaseMailboxCBWithLostResource. The above method
+  // calls into this one by binding its `release_mailbox_cb` ignoring the lost
+  // resource bool.
+  void SetReleaseMailboxCB(ReleaseMailboxCBWithLostResource release_mailbox_cb);
+
   // Tests whether a mailbox release callback is configured.
   bool HasReleaseMailboxCB() const;
 
@@ -706,6 +701,9 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
 
   // Returns the number of bits per channel.
   size_t BitDepth() const;
+
+  // Sets the `lost_shared_image_resource_` to true.
+  void SetLostSharedImageResource();
 
  protected:
   friend class base::RefCountedThreadSafe<VideoFrame>;
@@ -803,7 +801,14 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
 
   // Sync token associated with the `shared_image_`.
   gpu::SyncToken acquire_sync_token_;
-  ReleaseMailboxCB shared_image_release_cb_;
+  ReleaseMailboxCBWithLostResource shared_image_release_cb_;
+
+  // Tracks whether the SharedImage within VideoFrame which is transported over
+  // a TransferableResource to the Display Compositor is lost, and if such a
+  // VideoFrame can be reused. This is to be read only during VideoFrame
+  // destruction.
+  // TODO(b/495385034): Track this over ClientSharedImage.
+  bool lost_shared_image_resource_ = false;
 
   // Native texture shared image that is only set when the VideoFrame is
   // created via VideoFrame::WrapSharedImage().
@@ -841,11 +846,6 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
 
   gfx::ColorSpace color_space_;
   gfx::HDRMetadata hdr_metadata_;
-
-#if BUILDFLAG(IS_ANDROID)
-  // Sampler conversion information which is used in vulkan context for android.
-  std::optional<gpu::VulkanYCbCrInfo> ycbcr_info_;
-#endif
 
   // Allocation which makes up |data_| planes for self-allocated frames.
   std::unique_ptr<uint8_t, base::UncheckedFreeDeleter> private_data_;

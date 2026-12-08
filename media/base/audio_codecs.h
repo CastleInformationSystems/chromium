@@ -15,6 +15,7 @@
 
 namespace media {
 
+// LINT.IfChange(AudioCodec)
 enum class AudioCodec {
   // These values are histogrammed over time; do not change their ordinal
   // values.  When deleting a codec replace it with a dummy value; when adding a
@@ -51,7 +52,9 @@ enum class AudioCodec {
   // Must always be equal to the largest entry ever logged.
   kMaxValue = kIAMF,
 };
+// LINT.ThenChange(//tools/metrics/histograms/enums.xml:AudioCodec)
 
+// LINT.IfChange(AudioCodecProfile)
 enum class AudioCodecProfile {
   // These values are histogrammed over time; do not change their ordinal
   // values.  When deleting a profile replace it with a dummy value; when adding
@@ -63,24 +66,25 @@ enum class AudioCodecProfile {
   kIAMF_BASE = 3,
   kMaxValue = kIAMF_BASE,
 };
+// LINT.ThenChange(//tools/metrics/histograms/enums.xml:AudioCodecProfile)
 
 std::string MEDIA_EXPORT GetCodecName(AudioCodec codec);
 std::string MEDIA_EXPORT GetProfileName(AudioCodecProfile profile);
 
 MEDIA_EXPORT std::ostream& operator<<(std::ostream& os,
                                       const AudioCodec& codec);
-MEDIA_EXPORT AudioCodec StringToAudioCodec(const std::string& codec_id);
+MEDIA_EXPORT AudioCodec StringToAudioCodec(std::string_view codec_id);
 #if BUILDFLAG(ENABLE_PLATFORM_AC4_AUDIO)
 MEDIA_EXPORT bool ParseDolbyAc4CodecId(const std::string& codec_id,
                                        uint8_t* bitstream_version,
                                        uint8_t* presentation_version,
                                        uint8_t* presentation_level);
 #endif  // BUILDFLAG(ENABLE_PLATFORM_AC4_AUDIO)
-#if BUILDFLAG(ENABLE_PLATFORM_IAMF_AUDIO)
+#if BUILDFLAG(ENABLE_PLATFORM_IAMF_AUDIO) || BUILDFLAG(ENABLE_IAMF_TOOLS)
 MEDIA_EXPORT bool ParseIamfCodecId(std::string_view codec_id,
                                    uint8_t* primary_profilec,
                                    uint8_t* additional_profilec);
-#endif  // BUILDFLAG(ENABLE_PLATFORM_IAMF_AUDIO)
+#endif  // BUILDFLAG(ENABLE_PLATFORM_IAMF_AUDIO) || ...
 
 }  // namespace media
 

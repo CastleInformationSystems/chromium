@@ -19,9 +19,9 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/values.h"
 #include "build/build_config.h"
-#include "chrome/browser/ui/browser_navigator.h"
-#include "chrome/browser/ui/browser_navigator_params.h"
 #include "chrome/browser/ui/location_bar/location_bar.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "chrome/common/webui_url_constants.h"
@@ -32,6 +32,7 @@
 #include "content/public/common/content_switches.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "ui/base/page_transition_types.h"
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
@@ -114,7 +115,7 @@ class NewTabPageTest : public InProcessBrowserTest,
   void SetUpOnMainThread() override {
     InProcessBrowserTest::SetUpOnMainThread();
 
-    browser_view_ = static_cast<BrowserView*>(browser()->window());
+    browser_view_ = BrowserView::GetBrowserViewForBrowser(browser());
     contents_ = browser_view_->GetActiveWebContents();
 
     // Wait for initial about:blank to load and attach DevTools before
@@ -132,7 +133,7 @@ class NewTabPageTest : public InProcessBrowserTest,
     agent_host_->DispatchProtocolMessage(
         this, base::as_byte_span("{\"id\": 2, \"method\": \"DOM.enable\"}"));
 
-    NavigateParams params(browser(), GURL(chrome::kChromeUINewTabPageURL),
+    NavigateParams params(browser(), chrome::ChromeUINewTabPageURLAsGURL(),
                           ui::PageTransition::PAGE_TRANSITION_FIRST);
     Navigate(&params);
     ASSERT_TRUE(WaitForLoadStop(contents_));
@@ -191,8 +192,8 @@ class NewTabPageTest : public InProcessBrowserTest,
     if (base::CommandLine::ForCurrentProcess()->HasSwitch(
             switches::kVerifyPixels)) {
       views::ViewSkiaGoldPixelDiff pixel_diff(screenshot_prefix);
-      return pixel_diff.CompareViewScreenshot(
-          screenshot_name, browser_view_->contents_web_view());
+      return pixel_diff.CompareViewScreenshot(screenshot_name,
+                                              browser_view_->GetContentsView());
     }
 #endif
     return true;

@@ -2,15 +2,16 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#import "base/ios/ios_util.h"
 #import "base/strings/sys_string_conversions.h"
 #import "components/data_sharing/public/features.h"
 #import "components/data_sharing/public/group_data.h"
 #import "components/data_sharing/test_support/test_utils.h"
+#import "ios/chrome/browser/app_bar/ui/app_bar_constants.h"
 #import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
 #import "ios/chrome/browser/authentication/test/signin_earl_grey_ui_test_util.h"
 #import "ios/chrome/browser/share_kit/model/test_constants.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
+#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/tab_groups/tab_group_app_interface.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/tab_groups/tab_groups_constants.h"
@@ -61,16 +62,29 @@ id<GREYMatcher> TabGroupIndicatorViewMatcher() {
 // Matcher for the Tab Grid button in its kNormal style with the given tab
 // count text.
 id<GREYMatcher> TabGridButtonInNormalStyle(NSString* tabCountText) {
-  return grey_allOf(ButtonWithAccessibilityLabelId(IDS_IOS_TOOLBAR_SHOW_TABS),
-                    grey_accessibilityValue(tabCountText), nil);
+  if ([ChromeEarlGrey isChromeNextEnabled]) {
+    return grey_allOf(grey_accessibilityID(kAppBarTabGridButtonIdentifier),
+                      ButtonWithAccessibilityLabelId(IDS_IOS_APP_BAR_ALL_TABS),
+                      grey_accessibilityValue(tabCountText), nil);
+  } else {
+    return grey_allOf(ButtonWithAccessibilityLabelId(IDS_IOS_TOOLBAR_SHOW_TABS),
+                      grey_accessibilityValue(tabCountText), nil);
+  }
 }
 
 // Matcher for the Tab Grid button in its kTabGroup style with the given tab
 // count text.
 id<GREYMatcher> TabGridButtonInTabGroupStyle(NSString* tabCountText) {
-  return grey_allOf(
-      ButtonWithAccessibilityLabelId(IDS_IOS_TOOLBAR_SHOW_TAB_GROUP),
-      grey_accessibilityValue(tabCountText), nil);
+  if ([ChromeEarlGrey isChromeNextEnabled]) {
+    return grey_allOf(
+        grey_accessibilityID(kAppBarTabGridButtonIdentifier),
+        ButtonWithAccessibilityLabelId(IDS_IOS_TOOLBAR_SHOW_TAB_GROUP),
+        grey_accessibilityValue(tabCountText), nil);
+  } else {
+    return grey_allOf(
+        ButtonWithAccessibilityLabelId(IDS_IOS_TOOLBAR_SHOW_TAB_GROUP),
+        grey_accessibilityValue(tabCountText), nil);
+  }
 }
 
 // Returns a matcher for the tab group indicator view with `title` as title.
@@ -172,7 +186,6 @@ void CreateSharedGroupAndOpenMenu(
   // Add the flag to use FakeTabGroupSyncService.
   config.additional_args.push_back(
       "--" + std::string(test_switches::kEnableFakeTabGroupSyncService));
-
   return config;
 }
 
@@ -198,6 +211,8 @@ void CreateSharedGroupAndOpenMenu(
 
 - (void)tearDownHelper {
   [super tearDownHelper];
+  [ChromeEarlGrey
+      removeUserDefaultsObjectForKey:kSharedTabGroupUserEducationShownOnceKey];
   // Delete groups.
   [TabGroupAppInterface cleanup];
 }
@@ -311,7 +326,7 @@ void CreateSharedGroupAndOpenMenu(
                                           IDS_IOS_CONTENT_CONTEXT_UNGROUP)]
       assertWithMatcher:grey_sufficientlyVisible()];
   [[EarlGrey selectElementWithMatcher:MenuButtonMatcher(
-                                          IDS_IOS_CONTENT_CONTEXT_RENAMEGROUP)]
+                                          IDS_IOS_CONTENT_CONTEXT_EDITGROUP)]
       assertWithMatcher:grey_sufficientlyVisible()];
   [[EarlGrey selectElementWithMatcher:MenuButtonMatcher(
                                           IDS_IOS_CONTENT_CONTEXT_DELETEGROUP)]
@@ -373,20 +388,15 @@ void CreateSharedGroupAndOpenMenu(
 
 // Tests that renaming a tab group from the tab group indicator menu works.
 - (void)testTabGroupIndicatorMenuActionsRenameGroup {
-  // TODO(crbug.com/442817314): Re-enable this flaky test on iOS26.
-  if (base::ios::IsRunningOnIOS26OrLater()) {
-    EARL_GREY_TEST_DISABLED(@"Test disabled on iOS 26.");
-  }
-
   if ([ChromeEarlGrey isIPadIdiom]) {
     EARL_GREY_TEST_SKIPPED(@"On iPad, the tab group indicator is not displayed "
                            @"if the tab strip is visible.");
   }
   CreateDefaultTabGroupAndOpenMenu(self.testServer);
 
-  // Tap on the "Rename Group" button.
+  // Tap on the "Edit Group" button.
   [[EarlGrey selectElementWithMatcher:MenuButtonMatcher(
-                                          IDS_IOS_CONTENT_CONTEXT_RENAMEGROUP)]
+                                          IDS_IOS_CONTENT_CONTEXT_EDITGROUP)]
       performAction:grey_tap()];
 
   // Rename the tab group to `kGroupTitle`.
@@ -431,9 +441,10 @@ void CreateSharedGroupAndOpenMenu(
 
 // Tests that the tab group indicator is correctly displayed on the NTP.
 - (void)testTabGroupIndicatorNTP {
-  if ([ChromeEarlGrey isIPadIdiom]) {
+  if ([ChromeEarlGrey isIPadIdiom] || [ChromeEarlGrey isChromeNextEnabled]) {
     EARL_GREY_TEST_SKIPPED(@"On iPad, the tab indicator is not displayed if "
-                           @"the tab strip is visible.");
+                           @"the tab strip is visible. Indicator is also "
+                           @"visible in the NTP when Next IA is enabled.");
   }
 
   // Check that the indicator is not visible.

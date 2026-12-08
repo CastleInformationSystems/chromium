@@ -6,6 +6,7 @@ package org.chromium.components.webauthn;
 
 import static org.chromium.build.NullUtil.assertNonNull;
 import static org.chromium.build.NullUtil.assumeNonNull;
+import static org.chromium.components.webauthn.WebauthnFeatures.WEBAUTHN_ANDROID_DISALLOW_INCOGNITO_CONDITIONAL_CREATE;
 import static org.chromium.components.webauthn.WebauthnLogger.log;
 import static org.chromium.components.webauthn.WebauthnLogger.logError;
 import static org.chromium.components.webauthn.WebauthnModeProvider.is;
@@ -47,7 +48,6 @@ import org.chromium.blink.mojom.PublicKeyCredentialReportOptions;
 import org.chromium.blink.mojom.PublicKeyCredentialRequestOptions;
 import org.chromium.blink.mojom.PublicKeyCredentialType;
 import org.chromium.blink.mojom.ResidentKeyRequirement;
-import org.chromium.blink_public.common.BlinkFeatures;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.components.password_manager.BrowserAssistedLoginType;
@@ -56,10 +56,8 @@ import org.chromium.components.webauthn.cred_man.CredManHelper;
 import org.chromium.components.webauthn.cred_man.CredManSupportProvider;
 import org.chromium.content_public.browser.ClientDataJson;
 import org.chromium.content_public.browser.ClientDataRequestType;
-import org.chromium.content_public.browser.ContentFeatureMap;
 import org.chromium.content_public.browser.RenderFrameHost;
 import org.chromium.content_public.browser.WebContents;
-import org.chromium.device.DeviceFeatureList;
 import org.chromium.net.GURLUtils;
 import org.chromium.ui.util.RunnableTimer;
 import org.chromium.url.Origin;
@@ -78,6 +76,11 @@ import java.util.List;
 @NullMarked
 public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
     private static final String TAG = "Fido2CredentialRequest";
+    // These constants are GMS Core error messages. GMS Core has started prepending bracketed
+    // internal error codes (e.g., "[50157]") to these messages, which breaks Chrome's string
+    // matching. We discovered this in b/514718917 and changed the matching to use `contains()`
+    // as a less fragile workaround. However, hardcoding these checks is still fragile and should
+    // eventually be replaced by proper error codes from GMS Core (see GMS Core bug b/291647705).
     static final String NON_EMPTY_ALLOWLIST_ERROR_MSG =
             "Authentication request must have non-empty allowList";
     static final String NON_VALID_ALLOWED_CREDENTIALS_ERROR_MSG =
@@ -86,7 +89,15 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
     static final String CREDENTIAL_EXISTS_ERROR_MSG =
             "One of the excluded credentials exists on the local device";
     static final String LOW_LEVEL_ERROR_MSG = "Low level error 0x6a80";
-    static final String CANCELLED_ERROR_MSG = "[16] Cancelled by user.";
+    // User cancellation messages. "Cancelled by user." comes from the GMS Core passkey UI; the
+    // others come from the GMS Core FIDO module (security key / hybrid sheet, user verification,
+    // and confirmation prompts), which reports cancellation as NOT_ALLOWED_ERR with these messages.
+    static final String CANCELLED_ERROR_MSG = "Cancelled by user.";
+    static final String FIDO_CANCELLED_REQUEST_ERROR_MSG = "User canceled the request";
+    static final String FIDO_CANCELLED_VERIFICATION_ERROR_MSG = "User canceled verification";
+    static final String FIDO_CANCELLED_FLOW_ERROR_MSG = "User canceled the flow.";
+    private static final String IMMEDIATE_TIMEOUT_HISTOGRAM =
+            "WebAuthentication.GetAssertion.Immediate.TimeoutWhileWaitingForUi";
 
     @IntDef({
         Fido2ApiRequestType.MAKE_CREDENTIAL,
@@ -107,7 +118,7 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
     private final boolean mPlayServicesAvailable;
     private AuthenticationContextProvider mAuthenticationContextProvider;
     private CredManHelper mCredManHelper;
-    private final IdentityCredentialsHelper mIdentityCredentialsHelper;
+    private IdentityCredentialsHelper mIdentityCredentialsHelper;
     private Barrier mBarrier;
     // mFrameHost is null in makeCredential requests. For getAssertion requests
     // it's non-null for conditional requests and may be non-null in other
@@ -117,6 +128,7 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
     private @Nullable WebauthnBrowserBridge mBrowserBridge;
 
     private RunnableTimer mImmediateTimer = new RunnableTimer();
+    private boolean mIsImmediateTimerRunning;
 
     // Some modes do credential enumeration in advance of calling a platform API to get a passkey
     // assertion. In these cases a cancellation before the final request is sent can prevent
@@ -143,9 +155,24 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
 
     private @CancellableUiState int mCancellableUiState = CancellableUiState.NONE;
 
+    @IntDef({
+        StopImmediateTimerBehavior.RECORD_METRIC,
+        StopImmediateTimerBehavior.DO_NOT_RECORD_METRIC
+    })
+    @Retention(RetentionPolicy.SOURCE)
+    public @interface StopImmediateTimerBehavior {
+        int RECORD_METRIC = 0;
+        int DO_NOT_RECORD_METRIC = 1;
+    }
+
     // Not null when the GMSCore-created ClientDataJson needs to be overridden or when using the
     // CredMan API.
     private byte @Nullable [] mClientDataJson;
+
+    // Tracks the currently active GMSCore FIDO2 PendingIntent UI session for WebView ResultReceiver
+    // and direct test callbacks; each showIntent callback also captures its own session recorder so
+    // Conditional UI retries record independent lifecycles.
+    private AndroidApiCallMetrics.@Nullable DeferredOneShotRecorder mActiveFido2IntentRecorder;
 
     /**
      * Constructs the object.
@@ -195,8 +222,7 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
                                 errorCode, makeBuilder.build()));
                 break;
             case WebauthnRequestCallback.CallbackType.GET_CREDENTIAL:
-                RequestMetrics.Builder builder =
-                        new RequestMetrics.Builder();
+                RequestMetrics.Builder builder = new RequestMetrics.Builder();
                 if (response != null) {
                     builder.setGetAssertionOutcome(response);
                 }
@@ -256,10 +282,10 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
         RenderFrameHost frameHost = mAuthenticationContextProvider.getRenderFrameHost();
         assert frameHost != null;
         assert mAuthenticationContextProvider.getRequestCallback() != null;
-        assert (paymentOptions != null)
-                == (options.isPaymentCredentialCreation
-                        && ContentFeatureMap.isEnabled(
-                                BlinkFeatures.SECURE_PAYMENT_CONFIRMATION_BROWSER_BOUND_KEYS));
+        mAuthenticationContextProvider
+                .getRequestCallback()
+                .addCompletionCallback(this::cleanupRequest);
+        assert (paymentOptions != null) == options.isPaymentCredentialCreation;
         @Nullable Origin remoteDesktopOrigin = null;
         if (options.remoteDesktopClientOverride != null
                 && isChrome(mAuthenticationContextProvider.getWebContents())) {
@@ -275,6 +301,7 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
                 origin,
                 options.isPaymentCredentialCreation,
                 remoteDesktopOrigin,
+                options.appidExclude,
                 (result) -> {
                     if (result.securityCheckResult != AuthenticatorStatus.SUCCESS) {
                         returnErrorAndResetCallback(
@@ -341,6 +368,10 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
         }
 
         if (options.isConditional) {
+            assert !GpmBrowserOptionsHelper.isIncognito(
+                            mAuthenticationContextProvider.getRenderFrameHost())
+                    || !WebauthnFeatureMap.getInstance()
+                            .isEnabled(WEBAUTHN_ANDROID_DISALLOW_INCOGNITO_CONDITIONAL_CREATE);
             mIdentityCredentialsHelper.handleConditionalCreateRequest(
                     options, convertOriginToString(origin), mClientDataJson, clientDataHash);
             return;
@@ -461,6 +492,20 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
     @SuppressWarnings("NewApi")
     private void handlePasswordOnlyImmediateRequest(GetCredentialOptions options, Origin origin) {
         assert options.password && options.mediation == Mediation.IMMEDIATE;
+
+        RenderFrameHost frameHost = mAuthenticationContextProvider.getRenderFrameHost();
+        if (frameHost == null || frameHost.getMainFrame() != frameHost) {
+            logError(
+                    TAG,
+                    "Password-only immediate mediation requests can only be issued from the main"
+                            + " frame");
+            returnErrorAndResetCallback(
+                    AuthenticatorStatus.NOT_ALLOWED_ERROR,
+                    /* response= */ null,
+                    /* credentialRequestResult= */ null);
+            return;
+        }
+
         final String originString = convertOriginToString(origin);
         if (!isChrome(mAuthenticationContextProvider.getWebContents())) {
             if (CredManSupportProvider.getCredManSupportForWebView() == CredManSupport.DISABLED) {
@@ -530,6 +575,10 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
         log(TAG, "handleGetCredentialRequest");
         RenderFrameHost frameHost = mAuthenticationContextProvider.getRenderFrameHost();
         assert frameHost != null;
+        assert mAuthenticationContextProvider.getRequestCallback() != null;
+        mAuthenticationContextProvider
+                .getRequestCallback()
+                .addCompletionCallback(this::cleanupRequest);
 
         if (options.publicKey == null) {
             handlePasswordOnlyImmediateRequest(options, origin);
@@ -562,6 +611,13 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
                 log(TAG, "Immediate Get called in Incognito mode");
                 mBarrier.setImmediateIncognito();
             }
+            if (frameHost.getMainFrame() != frameHost && options.password) {
+                log(
+                        TAG,
+                        "Immediate Get request in an iframe cannot access passwords. Only passkeys"
+                                + " will be available.");
+                options.password = false;
+            }
         }
 
         @Nullable Origin remoteDesktopOrigin = null;
@@ -581,6 +637,7 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
                 origin,
                 payment != null,
                 remoteDesktopOrigin,
+                publicKeyOptions.extensions.appid,
                 (results) -> {
                     if (mCancellableUiState
                             == CancellableUiState.CANCEL_PENDING_RP_ID_VALIDATION_COMPLETE) {
@@ -816,7 +873,7 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
                 mBarrier.resetAndSetWaitStatus(Barrier.Mode.ONLY_FIDO_2_API);
             }
             mCancellableUiState = CancellableUiState.WAITING_FOR_CREDENTIAL_LIST;
-            GmsCoreGetCredentialsHelper.Reason reason;
+            @GmsCoreGetCredentialsHelper.Reason int reason;
             if (payment != null) {
                 reason = GmsCoreGetCredentialsHelper.Reason.PAYMENT;
             } else if (publicKeyOptions.relyingPartyId.equals("google.com")) {
@@ -840,9 +897,10 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
                                                             callerOriginString,
                                                             finalClientDataHash,
                                                             credentials)),
-                            (e) ->
-                                    mBarrier.onFido2ApiFailed(
-                                            AuthenticatorStatus.NOT_ALLOWED_ERROR));
+                            (e) -> {
+                                stopImmediateTimer(StopImmediateTimerBehavior.DO_NOT_RECORD_METRIC);
+                                mBarrier.onFido2ApiFailed(AuthenticatorStatus.NOT_ALLOWED_ERROR);
+                            });
             return;
         }
 
@@ -862,6 +920,7 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
 
     public void cancelGetAssertion() {
         log(TAG, "cancelGetAssertion");
+        stopImmediateTimer(StopImmediateTimerBehavior.DO_NOT_RECORD_METRIC);
         mCredManHelper.cancelGetAssertion(AuthenticatorStatus.ABORT_ERROR);
 
         switch (mCancellableUiState) {
@@ -873,8 +932,6 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
                 mBarrier.onFido2ApiCancelled();
                 break;
             case CancellableUiState.WAITING_FOR_SELECTION:
-                assumeNonNull(getBridge());
-                getBridge().cleanupRequest(mAuthenticationContextProvider.getRenderFrameHost());
                 mCancellableUiState = CancellableUiState.NONE;
                 mBarrier.onFido2ApiCancelled();
                 break;
@@ -971,8 +1028,11 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
                                 /* credentialRequestResult= */ null);
                         return;
                     }
-                    mIdentityCredentialsHelper.handleReportRequest(
-                            options, convertOriginToString(origin));
+                    String originString = null;
+                    if (!is(mAuthenticationContextProvider.getWebContents(), WebauthnMode.APP)) {
+                        originString = convertOriginToString(origin);
+                    }
+                    mIdentityCredentialsHelper.handleReportRequest(options, originString);
                     callback.onComplete(
                             WebauthnRequestResponse.forReport(AuthenticatorStatus.SUCCESS));
                 });
@@ -984,6 +1044,10 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
 
     public void setCredManHelperForTesting(CredManHelper helper) {
         mCredManHelper = helper;
+    }
+
+    public void setIdentityCredentialsHelperForTesting(IdentityCredentialsHelper helper) {
+        mIdentityCredentialsHelper = helper;
     }
 
     public void setBarrierForTesting(Barrier barrier) {
@@ -1012,7 +1076,7 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
             return;
         }
 
-        stopImmediateTimer();
+        stopImmediateTimer(StopImmediateTimerBehavior.RECORD_METRIC);
 
         List<WebauthnCredentialDetails> discoverableCredentials = new ArrayList<>();
         if (options.publicKey != null) {
@@ -1298,8 +1362,6 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
 
         if (reason == NonCredentialReturnReason.ERROR) {
             logError(TAG, "Bottom sheet not displayed due to an error.");
-            assumeNonNull(getBridge());
-            getBridge().cleanupRequest(mAuthenticationContextProvider.getRenderFrameHost());
             returnErrorAndResetCallback(
                     AuthenticatorStatus.UNKNOWN_ERROR,
                     /* response= */ null,
@@ -1350,9 +1412,65 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
                         (e) -> onBinderCallException(e, Fido2ApiRequestType.GET_ASSERTION_HYBRID));
     }
 
+    private static final String REGISTER_PENDING_INTENT_HISTOGRAM =
+            "WebAuthentication.Android.GmsCoreApiCall.RegisterPendingIntent";
+    private static final String SIGN_PENDING_INTENT_HISTOGRAM =
+            "WebAuthentication.Android.GmsCoreApiCall.SignPendingIntent";
+    private static final String HYBRID_SIGN_PENDING_INTENT_HISTOGRAM =
+            "WebAuthentication.Android.GmsCoreApiCall.HybridSignPendingIntent";
+
+    private static String intentHistogramForRequestType(@Fido2ApiRequestType int requestType) {
+        switch (requestType) {
+            case Fido2ApiRequestType.MAKE_CREDENTIAL:
+                return REGISTER_PENDING_INTENT_HISTOGRAM;
+            case Fido2ApiRequestType.GET_ASSERTION:
+            case Fido2ApiRequestType.GET_ASSERTION_LEGACY:
+                return SIGN_PENDING_INTENT_HISTOGRAM;
+            case Fido2ApiRequestType.GET_ASSERTION_HYBRID:
+                return HYBRID_SIGN_PENDING_INTENT_HISTOGRAM;
+            default:
+                assert false : "Unknown Fido2ApiRequestType: " + requestType;
+                return SIGN_PENDING_INTENT_HISTOGRAM;
+        }
+    }
+
+    private static boolean isUserCancelledFidoError(@Nullable String errorMsg) {
+        if (errorMsg == null) return false;
+        return errorMsg.contains(CANCELLED_ERROR_MSG)
+                || errorMsg.contains(FIDO_CANCELLED_REQUEST_ERROR_MSG)
+                || errorMsg.contains(FIDO_CANCELLED_VERIFICATION_ERROR_MSG)
+                || errorMsg.contains(FIDO_CANCELLED_FLOW_ERROR_MSG);
+    }
+
+    private static @AndroidApiCallMetrics.ApiCallEvent int classifyFido2ResponseOutcome(
+            @Nullable Object response, @Fido2ApiRequestType int requestType) {
+        if (response == null) {
+            return AndroidApiCallMetrics.ApiCallEvent.FAILED;
+        }
+        if (response instanceof Pair) {
+            @SuppressWarnings("unchecked") // Checked by instanceof Pair above.
+            Pair<Integer, @Nullable String> error = (Pair<Integer, @Nullable String>) response;
+            if (error.first == Fido2Api.TIMEOUT_ERR) {
+                return AndroidApiCallMetrics.ApiCallEvent.TIMED_OUT;
+            }
+            if (error.first == Fido2Api.NOT_ALLOWED_ERR && isUserCancelledFidoError(error.second)) {
+                return AndroidApiCallMetrics.ApiCallEvent.CANCELLED;
+            }
+            return AndroidApiCallMetrics.ApiCallEvent.FAILED;
+        }
+        if (requestType == Fido2ApiRequestType.MAKE_CREDENTIAL) {
+            return response instanceof MakeCredentialAuthenticatorResponse
+                    ? AndroidApiCallMetrics.ApiCallEvent.SUCCEEDED
+                    : AndroidApiCallMetrics.ApiCallEvent.FAILED;
+        }
+        return response instanceof GetAssertionAuthenticatorResponse
+                ? AndroidApiCallMetrics.ApiCallEvent.SUCCEEDED
+                : AndroidApiCallMetrics.ApiCallEvent.FAILED;
+    }
+
     // Handles a PendingIntent from the GMSCore FIDO library.
-    private void onGotPendingIntent(
-            PendingIntent pendingIntent, @Fido2ApiRequestType int requestType) {
+    @VisibleForTesting
+    void onGotPendingIntent(PendingIntent pendingIntent, @Fido2ApiRequestType int requestType) {
         log(TAG, "onGotPendingIntent");
         if (pendingIntent == null) {
             logError(TAG, "Didn't receive a pending intent.");
@@ -1364,9 +1482,19 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
             return;
         }
 
+        final AndroidApiCallMetrics.DeferredOneShotRecorder intentRecorder =
+                AndroidApiCallMetrics.deferredCall(intentHistogramForRequestType(requestType));
+        mActiveFido2IntentRecorder = intentRecorder;
         Callback<Pair<Integer, @Nullable Intent>> callback =
-                (result) -> onResult((Pair<Integer, @Nullable Intent>) result, requestType);
+                (result) ->
+                        onResult(
+                                (Pair<Integer, @Nullable Intent>) result,
+                                requestType,
+                                intentRecorder);
         if (!mAuthenticationContextProvider.getIntentSender().showIntent(pendingIntent, callback)) {
+            if (mActiveFido2IntentRecorder == intentRecorder) {
+                mActiveFido2IntentRecorder = null;
+            }
             logError(TAG, "Failed to send intent to FIDO API");
             returnErrorAndResetCallback(
                     AuthenticatorStatus.UNKNOWN_ERROR,
@@ -1375,6 +1503,7 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
                             requestType, /* success= */ false, /* ukmOutcome= */ null));
             return;
         }
+        intentRecorder.markStarted();
     }
 
     private void onBinderCallException(Exception e, @Fido2ApiRequestType int requestType) {
@@ -1386,7 +1515,8 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
                         requestType, /* success= */ false, /* ukmOutcome= */ null));
     }
 
-    private @Nullable ResultReceiver getMaybeResultReceiver(@Fido2ApiRequestType int requestType) {
+    @VisibleForTesting
+    @Nullable ResultReceiver getMaybeResultReceiver(@Fido2ApiRequestType int requestType) {
         // The FIDO API traditionally returned a PendingIntent, which the calling app was expected
         // to invoke and then receive the result from the Activity it launched.
         //
@@ -1420,16 +1550,19 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
             }
         }
 
+        AndroidApiCallMetrics.DeferredOneShotRecorder intentRecorder = mActiveFido2IntentRecorder;
+        if (intentRecorder != null) {
+            mActiveFido2IntentRecorder = null;
+            intentRecorder.finish(classifyFido2ResponseOutcome(response, requestType));
+        }
+
         Integer browserAssistedLoginType = null;
-        if (WebauthnFeatureMap.getInstance()
-                .isEnabled(WebauthnFeatures.WEBAUTHN_ANDROID_CRED_MAN_REQUEST_EXTRA_BUNDLE)) {
-            if (requestType == Fido2ApiRequestType.GET_ASSERTION) {
-                browserAssistedLoginType = BrowserAssistedLoginType.PASSKEY_STORED_IN_GPM;
-            } else if (requestType == Fido2ApiRequestType.GET_ASSERTION_HYBRID) {
-                browserAssistedLoginType = BrowserAssistedLoginType.PASSKEY_HYBRID_OR_SECURITY_KEY;
-            } else if (requestType == Fido2ApiRequestType.GET_ASSERTION_LEGACY) {
-                browserAssistedLoginType = BrowserAssistedLoginType.PASSKEY_UNKNOWN;
-            }
+        if (requestType == Fido2ApiRequestType.GET_ASSERTION) {
+            browserAssistedLoginType = BrowserAssistedLoginType.PASSKEY_STORED_IN_GPM;
+        } else if (requestType == Fido2ApiRequestType.GET_ASSERTION_HYBRID) {
+            browserAssistedLoginType = BrowserAssistedLoginType.PASSKEY_HYBRID_OR_SECURITY_KEY;
+        } else if (requestType == Fido2ApiRequestType.GET_ASSERTION_LEGACY) {
+            browserAssistedLoginType = BrowserAssistedLoginType.PASSKEY_UNKNOWN;
         }
 
         handleFido2Response(
@@ -1458,29 +1591,37 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
                 return CredentialRequestResult.TIMEOUT;
             }
         }
-        if (requestType == Fido2ApiRequestType.GET_ASSERTION) {
-            return success
-                    ? CredentialRequestResult.ANDROID_FIDO2_SUCCESS
-                    : CredentialRequestResult.ANDROID_FIDO2_ERROR;
-        } else if (requestType == Fido2ApiRequestType.GET_ASSERTION_HYBRID) {
-            return success
-                    ? CredentialRequestResult.ANDROID_FIDO2_HYBRID_SUCCESS
-                    : CredentialRequestResult.ANDROID_FIDO2_HYBRID_ERROR;
-        } else if (requestType == Fido2ApiRequestType.GET_ASSERTION_LEGACY) {
-            return success
-                    ? CredentialRequestResult.ANDROID_FIDO2_LEGACY_SUCCESS
-                    : CredentialRequestResult.ANDROID_FIDO2_LEGACY_ERROR;
-        } else if (requestType == Fido2ApiRequestType.MAKE_CREDENTIAL) {
-            return success
-                    ? CredentialRequestResult.ANDROID_FIDO2_SUCCESS
-                    : CredentialRequestResult.ANDROID_FIDO2_ERROR;
-        }
-        return null;
+        return switch (requestType) {
+            case Fido2ApiRequestType.GET_ASSERTION ->
+                    success
+                            ? CredentialRequestResult.ANDROID_FIDO2_SUCCESS
+                            : CredentialRequestResult.ANDROID_FIDO2_ERROR;
+            case Fido2ApiRequestType.GET_ASSERTION_HYBRID ->
+                    success
+                            ? CredentialRequestResult.ANDROID_FIDO2_HYBRID_SUCCESS
+                            : CredentialRequestResult.ANDROID_FIDO2_HYBRID_ERROR;
+            case Fido2ApiRequestType.GET_ASSERTION_LEGACY ->
+                    success
+                            ? CredentialRequestResult.ANDROID_FIDO2_LEGACY_SUCCESS
+                            : CredentialRequestResult.ANDROID_FIDO2_LEGACY_ERROR;
+            case Fido2ApiRequestType.MAKE_CREDENTIAL ->
+                    success
+                            ? CredentialRequestResult.ANDROID_FIDO2_SUCCESS
+                            : CredentialRequestResult.ANDROID_FIDO2_ERROR;
+            default -> null;
+        };
     }
 
     // Handles the result.
     public void onResult(
             Pair<Integer, @Nullable Intent> result, @Fido2ApiRequestType int requestType) {
+        onResult(result, requestType, mActiveFido2IntentRecorder);
+    }
+
+    private void onResult(
+            Pair<Integer, @Nullable Intent> result,
+            @Fido2ApiRequestType int requestType,
+            AndroidApiCallMetrics.@Nullable DeferredOneShotRecorder intentRecorder) {
         log(TAG, "onResult");
         final int resultCode = result.first;
         final @Nullable Intent data = result.second;
@@ -1508,17 +1649,19 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
 
             case Activity.RESULT_CANCELED:
                 WebauthnRequestCallback callback =
-                        assumeNonNull(mAuthenticationContextProvider.getRequestCallback());
-                switch (callback.getCallbackType()) {
-                    case WebauthnRequestCallback.CallbackType.GET_CREDENTIAL:
-                        getAssertionOutcome = GetAssertionOutcome.USER_CANCELLATION;
-                        break;
-                    case WebauthnRequestCallback.CallbackType.MAKE_CREDENTIAL:
-                        makeCredentialOutcome = MakeCredentialOutcome.USER_CANCELLATION;
-                        break;
-                    case WebauthnRequestCallback.CallbackType.REPORT:
-                        assert false;
-                        break;
+                        mAuthenticationContextProvider.getRequestCallback();
+                if (callback != null) {
+                    switch (callback.getCallbackType()) {
+                        case WebauthnRequestCallback.CallbackType.GET_CREDENTIAL:
+                            getAssertionOutcome = GetAssertionOutcome.USER_CANCELLATION;
+                            break;
+                        case WebauthnRequestCallback.CallbackType.MAKE_CREDENTIAL:
+                            makeCredentialOutcome = MakeCredentialOutcome.USER_CANCELLATION;
+                            break;
+                        case WebauthnRequestCallback.CallbackType.REPORT:
+                            assert false;
+                            break;
+                    }
                 }
                 errorCode = AuthenticatorStatus.NOT_ALLOWED_ERROR;
                 break;
@@ -1528,16 +1671,25 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
                 break;
         }
 
-        Integer browserAssistedLoginType = null;
-        if (WebauthnFeatureMap.getInstance()
-                .isEnabled(WebauthnFeatures.WEBAUTHN_ANDROID_CRED_MAN_REQUEST_EXTRA_BUNDLE)) {
-            if (requestType == Fido2ApiRequestType.GET_ASSERTION) {
-                browserAssistedLoginType = BrowserAssistedLoginType.PASSKEY_STORED_IN_GPM;
-            } else if (requestType == Fido2ApiRequestType.GET_ASSERTION_HYBRID) {
-                browserAssistedLoginType = BrowserAssistedLoginType.PASSKEY_HYBRID_OR_SECURITY_KEY;
-            } else if (requestType == Fido2ApiRequestType.GET_ASSERTION_LEGACY) {
-                browserAssistedLoginType = BrowserAssistedLoginType.PASSKEY_UNKNOWN;
+        if (intentRecorder != null) {
+            if (mActiveFido2IntentRecorder == intentRecorder) {
+                mActiveFido2IntentRecorder = null;
             }
+            @AndroidApiCallMetrics.ApiCallEvent
+            int intentOutcome =
+                    resultCode == Activity.RESULT_CANCELED
+                            ? AndroidApiCallMetrics.ApiCallEvent.CANCELLED
+                            : classifyFido2ResponseOutcome(response, requestType);
+            intentRecorder.finish(intentOutcome);
+        }
+
+        Integer browserAssistedLoginType = null;
+        if (requestType == Fido2ApiRequestType.GET_ASSERTION) {
+            browserAssistedLoginType = BrowserAssistedLoginType.PASSKEY_STORED_IN_GPM;
+        } else if (requestType == Fido2ApiRequestType.GET_ASSERTION_HYBRID) {
+            browserAssistedLoginType = BrowserAssistedLoginType.PASSKEY_HYBRID_OR_SECURITY_KEY;
+        } else if (requestType == Fido2ApiRequestType.GET_ASSERTION_LEGACY) {
+            browserAssistedLoginType = BrowserAssistedLoginType.PASSKEY_UNKNOWN;
         }
 
         handleFido2Response(
@@ -1561,6 +1713,7 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
         if (mCancellableUiState != CancellableUiState.NONE) {
             if (response == null || response instanceof Pair) {
                 if (response != null) {
+                    @SuppressWarnings("unchecked") // Checked by instanceof Pair above.
                     Pair<Integer, String> error = (Pair<Integer, String>) response;
                     logError(
                             TAG,
@@ -1573,8 +1726,6 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
 
                 if (mCancellableUiState == CancellableUiState.CANCEL_PENDING) {
                     mCancellableUiState = CancellableUiState.NONE;
-                    assumeNonNull(getBridge());
-                    getBridge().cleanupRequest(frameHost);
                     mBarrier.onFido2ApiCancelled();
                 } else {
                     // The user can try again by selecting another conditional UI credential.
@@ -1583,8 +1734,6 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
                 return;
             }
             mCancellableUiState = CancellableUiState.NONE;
-            assumeNonNull(getBridge());
-            getBridge().cleanupRequest(frameHost);
         }
 
         WebauthnRequestCallback requestCallback =
@@ -1597,6 +1746,7 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
         if (response == null) {
             // Use the error already set.
         } else if (response instanceof Pair) {
+            @SuppressWarnings("unchecked") // Checked by instanceof Pair above.
             Pair<Integer, String> error = (Pair<Integer, String>) response;
             logError(
                     TAG,
@@ -1684,6 +1834,7 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
         }
     }
 
+    @VisibleForTesting
     @MakeCredentialOutcome
     int makeCredentialOutcomeCodeFromFidoError(Pair<Integer, String> error) {
         final int errorCode = error.first;
@@ -1694,21 +1845,22 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
             case Fido2Api.TIMEOUT_ERR:
                 return MakeCredentialOutcome.UI_TIMEOUT;
             case Fido2Api.NOT_ALLOWED_ERR:
-                if (NON_EMPTY_ALLOWLIST_ERROR_MSG.equals(errorMsg)
-                        || NON_VALID_ALLOWED_CREDENTIALS_ERROR_MSG.equals(errorMsg)) {
+                if (errorMsg != null
+                        && (errorMsg.contains(NON_EMPTY_ALLOWLIST_ERROR_MSG)
+                                || errorMsg.contains(NON_VALID_ALLOWED_CREDENTIALS_ERROR_MSG))) {
                     return MakeCredentialOutcome.RK_NOT_SUPPORTED;
                 }
-                if (CANCELLED_ERROR_MSG.equals(errorMsg)) {
+                if (isUserCancelledFidoError(errorMsg)) {
                     return MakeCredentialOutcome.USER_CANCELLATION;
                 }
                 return MakeCredentialOutcome.PLATFORM_NOT_ALLOWED;
             case Fido2Api.CONSTRAINT_ERR:
-                if (NO_SCREENLOCK_ERROR_MSG.equals(errorMsg)) {
+                if (errorMsg != null && errorMsg.contains(NO_SCREENLOCK_ERROR_MSG)) {
                     return MakeCredentialOutcome.UV_NOT_SUPPORTED;
                 }
                 return MakeCredentialOutcome.OTHER_FAILURE;
             case Fido2Api.INVALID_STATE_ERR:
-                if (CREDENTIAL_EXISTS_ERROR_MSG.equals(errorMsg)) {
+                if (errorMsg != null && errorMsg.contains(CREDENTIAL_EXISTS_ERROR_MSG)) {
                     return MakeCredentialOutcome.CREDENTIAL_EXCLUDED;
                 }
             // else fallthrough.
@@ -1717,6 +1869,7 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
         }
     }
 
+    @VisibleForTesting
     @GetAssertionOutcome
     int getAssertionOutcomeCodeFromFidoError(Pair<Integer, String> error) {
         final int errorCode = error.first;
@@ -1727,21 +1880,22 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
             case Fido2Api.TIMEOUT_ERR:
                 return GetAssertionOutcome.UI_TIMEOUT;
             case Fido2Api.NOT_ALLOWED_ERR:
-                if (NON_EMPTY_ALLOWLIST_ERROR_MSG.equals(errorMsg)
-                        || NON_VALID_ALLOWED_CREDENTIALS_ERROR_MSG.equals(errorMsg)) {
+                if (errorMsg != null
+                        && (errorMsg.contains(NON_EMPTY_ALLOWLIST_ERROR_MSG)
+                                || errorMsg.contains(NON_VALID_ALLOWED_CREDENTIALS_ERROR_MSG))) {
                     return GetAssertionOutcome.RK_NOT_SUPPORTED;
                 }
-                if (CANCELLED_ERROR_MSG.equals(errorMsg)) {
+                if (isUserCancelledFidoError(errorMsg)) {
                     return GetAssertionOutcome.USER_CANCELLATION;
                 }
                 return GetAssertionOutcome.PLATFORM_NOT_ALLOWED;
             case Fido2Api.CONSTRAINT_ERR:
-                if (NO_SCREENLOCK_ERROR_MSG.equals(errorMsg)) {
+                if (errorMsg != null && errorMsg.contains(NO_SCREENLOCK_ERROR_MSG)) {
                     return GetAssertionOutcome.UV_NOT_SUPPORTED;
                 }
                 return GetAssertionOutcome.OTHER_FAILURE;
             case Fido2Api.UNKNOWN_ERR:
-                if (LOW_LEVEL_ERROR_MSG.equals(errorMsg)) {
+                if (errorMsg != null && errorMsg.contains(LOW_LEVEL_ERROR_MSG)) {
                     return GetAssertionOutcome.CREDENTIAL_NOT_RECOGNIZED;
                 }
             // else fallthrough.
@@ -1755,7 +1909,8 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
      *
      * @return error code corresponding to an AuthenticatorStatus.
      */
-    private static int convertError(Pair<Integer, String> error) {
+    @VisibleForTesting
+    static int convertError(Pair<Integer, String> error) {
         final int errorCode = error.first;
         final @Nullable String errorMsg = error.second;
 
@@ -1770,8 +1925,9 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
                 return AuthenticatorStatus.UNKNOWN_ERROR;
             case Fido2Api.NOT_ALLOWED_ERR:
                 // The implementation doesn't support resident keys.
-                if (NON_EMPTY_ALLOWLIST_ERROR_MSG.equals(errorMsg)
-                        || NON_VALID_ALLOWED_CREDENTIALS_ERROR_MSG.equals(errorMsg)) {
+                if (errorMsg != null
+                        && (errorMsg.contains(NON_EMPTY_ALLOWLIST_ERROR_MSG)
+                                || errorMsg.contains(NON_VALID_ALLOWED_CREDENTIALS_ERROR_MSG))) {
                     return AuthenticatorStatus.EMPTY_ALLOW_CREDENTIALS;
                 }
                 // The request is not allowed, possibly because the user denied permission.
@@ -1782,17 +1938,17 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
                 // Request parameters were not supported.
                 return AuthenticatorStatus.ANDROID_NOT_SUPPORTED_ERROR;
             case Fido2Api.CONSTRAINT_ERR:
-                if (NO_SCREENLOCK_ERROR_MSG.equals(errorMsg)) {
+                if (errorMsg != null && errorMsg.contains(NO_SCREENLOCK_ERROR_MSG)) {
                     return AuthenticatorStatus.USER_VERIFICATION_UNSUPPORTED;
                 }
                 return AuthenticatorStatus.UNKNOWN_ERROR;
             case Fido2Api.INVALID_STATE_ERR:
-                if (CREDENTIAL_EXISTS_ERROR_MSG.equals(errorMsg)) {
+                if (errorMsg != null && errorMsg.contains(CREDENTIAL_EXISTS_ERROR_MSG)) {
                     return AuthenticatorStatus.CREDENTIAL_EXCLUDED;
                 }
             // else fallthrough.
             case Fido2Api.UNKNOWN_ERR:
-                if (LOW_LEVEL_ERROR_MSG.equals(errorMsg)) {
+                if (errorMsg != null && errorMsg.contains(LOW_LEVEL_ERROR_MSG)) {
                     // The error message returned from GmsCore when the user attempted to use a
                     // credential that is not registered with a U2F security key.
                     return AuthenticatorStatus.NOT_ALLOWED_ERROR;
@@ -1842,16 +1998,23 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
     }
 
     private void startImmediateTimer() {
-        mImmediateTimer.startTimer(
-                DeviceFeatureList.sWebAuthnImmmediateTimeoutMs.getValue(),
-                this::onImmediateTimeout);
+        mIsImmediateTimerRunning = true;
+        mImmediateTimer.startTimer(500, this::onImmediateTimeout);
     }
 
-    private void stopImmediateTimer() {
+    private void stopImmediateTimer(@StopImmediateTimerBehavior int behavior) {
+        if (!mIsImmediateTimerRunning) {
+            return;
+        }
+        mIsImmediateTimerRunning = false;
+        if (behavior == StopImmediateTimerBehavior.RECORD_METRIC) {
+            RecordHistogram.recordBooleanHistogram(IMMEDIATE_TIMEOUT_HISTOGRAM, false);
+        }
         mImmediateTimer.cancelTimer();
     }
 
     private void onImmediateTimeout() {
+        mIsImmediateTimerRunning = false;
         WebauthnRequestCallback requestCallback =
                 mAuthenticationContextProvider.getRequestCallback();
         if (requestCallback == null) {
@@ -1860,6 +2023,7 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
         assert requestCallback.getCallbackType()
                 == WebauthnRequestCallback.CallbackType.GET_CREDENTIAL;
         logError(TAG, "Timed out waiting for immediate request");
+        RecordHistogram.recordBooleanHistogram(IMMEDIATE_TIMEOUT_HISTOGRAM, true);
         mCredManHelper.cancelGetAssertion(AuthenticatorStatus.NOT_ALLOWED_ERROR);
         mBarrier.onFido2ApiCancelled(AuthenticatorStatus.NOT_ALLOWED_ERROR);
         mCancellableUiState = CancellableUiState.CANCEL_PENDING;
@@ -1876,8 +2040,18 @@ public class Fido2CredentialRequest implements WebauthnBrowserBridge.Provider {
         return mBrowserBridge;
     }
 
+    private void cleanupRequest() {
+        mIsImmediateTimerRunning = false;
+        mImmediateTimer.cancelTimer();
+        WebauthnBrowserBridge bridge = getBridge();
+        if (bridge != null && bridge.isInitialized()) {
+            bridge.cleanupRequest(mAuthenticationContextProvider.getRenderFrameHost());
+        }
+    }
+
     protected void destroyBridge() {
         if (mBrowserBridge == null) return;
+        cleanupRequest();
         mBrowserBridge.destroy();
         mBrowserBridge = null;
     }

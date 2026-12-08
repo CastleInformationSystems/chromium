@@ -4,9 +4,15 @@
 
 package org.chromium.chrome.browser.toolbar.bottom;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.graphics.RectF;
 
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniPtr;
+import org.jni_zero.JniRawPtr;
+import org.jni_zero.JniType;
+import org.jni_zero.JniTypeToken;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.build.annotations.NullMarked;
@@ -26,8 +32,11 @@ import org.chromium.ui.resources.ResourceManager;
 @JNINamespace("android")
 @NullMarked
 public class ScrollingBottomViewSceneLayer extends SceneOverlayLayer implements SceneOverlay {
+    @JniType("::android::ScrollingBottomViewSceneLayer")
+    interface NativeScrollingBottomViewSceneLayer extends JniTypeToken {}
+
     /** Handle to the native side of this class. */
-    private long mNativePtr;
+    private @Nullable JniRawPtr<NativeScrollingBottomViewSceneLayer> mNativePtr;
 
     /** The resource ID used to reference the view bitmap in native. */
     private final int mResourceId;
@@ -50,8 +59,18 @@ public class ScrollingBottomViewSceneLayer extends SceneOverlayLayer implements 
     /** The {@link ViewResourceFrameLayout} that this scene layer represents. */
     private final ViewResourceFrameLayout mBottomView;
 
+    /** Whether the shadow should be visible. */
+    private boolean mShowShadow = true;
+
+    /** The bottom padding of the view in px, used for EdgeToEdge. */
+    private int mBottomPaddingPx;
+
+    /** The height of the unpadded content in px. */
+    private int mContentHeightPx;
+
     /**
      * Build a composited bottom view layer.
+     *
      * @param bottomView The view used to generate the composited version.
      * @param topShadowHeightPx The height of the shadow on the top of the view in px if it exists.
      */
@@ -65,8 +84,9 @@ public class ScrollingBottomViewSceneLayer extends SceneOverlayLayer implements 
 
     /**
      * Build a copy of an existing {@link ScrollingBottomViewSceneLayer}.
+     *
      * @param sceneLayer The existing scene layer to copy. This only copies the source view,
-     *                   resource ID, and shadow height. All other state is ignored.
+     *     resource ID, and shadow height. All other state is ignored.
      */
     public ScrollingBottomViewSceneLayer(ScrollingBottomViewSceneLayer sceneLayer) {
         this(sceneLayer.mBottomView, sceneLayer.mTopShadowHeightPx);
@@ -75,6 +95,7 @@ public class ScrollingBottomViewSceneLayer extends SceneOverlayLayer implements 
     /**
      * Set the view's offset from the bottom of the screen in px. An offset of 0 means the view is
      * completely visible. An increasing offset will move the view down.
+     *
      * @param offsetPx The view's offset in px.
      */
     public void setYOffset(int offsetPx) {
@@ -102,17 +123,47 @@ public class ScrollingBottomViewSceneLayer extends SceneOverlayLayer implements 
         mIsVisible = visible;
     }
 
+    /**
+     * @param show Whether the shadow should be visible.
+     */
+    public void setShowShadow(boolean show) {
+        mShowShadow = show;
+    }
+
+    /**
+     * @param paddingPx The view's bottom padding in px.
+     */
+    public void setBottomPadding(int paddingPx) {
+        mBottomPaddingPx = paddingPx;
+    }
+
+    /**
+     * @param contentHeightPx The view's unpadded content height in px.
+     */
+    public void setContentHeight(int contentHeightPx) {
+        mContentHeightPx = contentHeightPx;
+    }
+
     @Override
     protected void initializeNative() {
-        if (mNativePtr == 0) {
+        if (mNativePtr == null) {
             mNativePtr = ScrollingBottomViewSceneLayerJni.get().init(this);
         }
-        assert mNativePtr != 0;
+        assert mNativePtr != null;
+    }
+
+    @Override
+    public void destroy() {
+        if (mNativePtr == null) return;
+        mNativePtr.release();
+        mNativePtr = null;
+        super.destroy();
     }
 
     @Override
     public void setContentTree(SceneLayer contentTree) {
-        ScrollingBottomViewSceneLayerJni.get().setContentTree(mNativePtr, contentTree);
+        ScrollingBottomViewSceneLayerJni.get()
+                .setContentTree(assumeNonNull(mNativePtr), contentTree);
     }
 
     @Override
@@ -120,14 +171,16 @@ public class ScrollingBottomViewSceneLayer extends SceneOverlayLayer implements 
             RectF viewport, RectF visibleViewport, ResourceManager resourceManager) {
         ScrollingBottomViewSceneLayerJni.get()
                 .updateScrollingBottomViewLayer(
-                        mNativePtr,
+                        assumeNonNull(mNativePtr),
                         resourceManager,
                         mResourceId,
                         mTopShadowHeightPx,
                         mCurrentXOffsetPx,
                         viewport.height() + mCurrentYOffsetPx,
-                        true,
-                        mOffsetTag);
+                        mShowShadow,
+                        mOffsetTag,
+                        mBottomPaddingPx,
+                        mContentHeightPx);
 
         return this;
     }
@@ -144,18 +197,21 @@ public class ScrollingBottomViewSceneLayer extends SceneOverlayLayer implements 
 
     @NativeMethods
     interface Natives {
-        long init(ScrollingBottomViewSceneLayer self);
+        JniRawPtr<NativeScrollingBottomViewSceneLayer> init(ScrollingBottomViewSceneLayer self);
 
-        void setContentTree(long nativeScrollingBottomViewSceneLayer, SceneLayer contentTree);
+        void setContentTree(
+                JniPtr<NativeScrollingBottomViewSceneLayer> self, SceneLayer contentTree);
 
         void updateScrollingBottomViewLayer(
-                long nativeScrollingBottomViewSceneLayer,
+                JniPtr<NativeScrollingBottomViewSceneLayer> self,
                 ResourceManager resourceManager,
                 int viewResourceId,
                 int shadowHeightPx,
                 float xOffset,
                 float yOffset,
                 boolean showShadow,
-                @Nullable OffsetTag offsetTag);
+                @Nullable OffsetTag offsetTag,
+                int bottomPadding,
+                int contentHeight);
     }
 }

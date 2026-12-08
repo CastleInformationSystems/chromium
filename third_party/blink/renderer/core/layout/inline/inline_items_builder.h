@@ -198,12 +198,14 @@ class InlineItemsBuilderTemplate {
   bool has_out_of_flow_positioned_ = false;
   bool has_initial_letter_box_ = false;
   bool has_ruby_ = false;
+  bool has_text_emphasis_ = false;
   bool is_block_level_ = true;
   bool has_unicode_bidi_plain_text_ = false;
   bool is_bisect_line_break_disabled_ = false;
   bool is_score_line_break_disabled_ = false;
-  // True if `text_` contains non-latin1 characters other than
-  // kObjectReplacementCharacter.
+  // True if `text_` contains 16-bit characters that may need script, emoji or
+  // bidi segmentation. See IsNonOrc16BitCharacter().
+  // TODO(crbug.com/340606789): Rename this. It is not only for ORC now.
   bool has_non_orc_16bit_ = false;
 
   // Append a character.

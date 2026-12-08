@@ -9,6 +9,7 @@
 
 #include <memory>
 
+#include "chrome/browser/browser_features.h"
 #include "chrome/browser/chrome_browser_main.h"
 #include "chrome/common/conflicts/module_watcher_win.h"
 #include "chrome/install_static/buildflags.h"
@@ -19,8 +20,6 @@
 #include "chrome/browser/google/did_run_updater_win.h"
 #endif
 
-class PlatformAuthPolicyObserver;
-
 namespace base {
 class CommandLine;
 }
@@ -29,6 +28,13 @@ class CommandLine;
 // If |chrome_still_running| is true a modal dialog will be shown asking the
 // user to close the other chrome instance.
 int DoUninstallTasks(bool chrome_still_running);
+
+// If `features::kEagerlyResolveCoreDllsImports` is enabled and configured to
+// run at `timing`, resolves all delay-load imports for core DLLs (user32.dll,
+// uxtheme.dll, gdi32.dll, imm32.dll and dwmapi.dll), loading them if needed.
+// Must be called from the browser process main thread.
+void MaybeLoadAllImportsForCoreDlls(
+    features::EagerlyResolveCoreDllsImportsTiming timing);
 
 class ChromeBrowserMainPartsWin : public ChromeBrowserMainParts {
  public:
@@ -44,7 +50,7 @@ class ChromeBrowserMainPartsWin : public ChromeBrowserMainParts {
   void ToolkitInitialized() override;
   void PreCreateMainMessageLoop() override;
   int PreCreateThreads() override;
-  void PostCreateThreads() override;
+  int PostCreateThreads() override;
   void PostMainMessageLoopRun() override;
 
   // ChromeBrowserMainParts overrides.
@@ -81,11 +87,6 @@ class ChromeBrowserMainPartsWin : public ChromeBrowserMainParts {
   static base::CommandLine GetRestartCommandLine(
       const base::CommandLine& command_line);
 
-  // Check if running elevated, and attempt to automatically de-elevate. Returns
-  // an exit code if browser should exit due to a restart, or std::nullopt if
-  // startup should continue.
-  std::optional<int> MaybeAutoDeElevate();
-
  private:
   void OnModuleEvent(const ModuleWatcher::ModuleEvent& event);
   void SetupModuleDatabase(std::unique_ptr<ModuleWatcher>* module_watcher);
@@ -97,9 +98,6 @@ class ChromeBrowserMainPartsWin : public ChromeBrowserMainParts {
 
   // Watches module load events and forwards them to the ModuleDatabase.
   std::unique_ptr<ModuleWatcher> module_watcher_;
-
-  // Applies enterprise policies for platform auth SSO.
-  std::unique_ptr<PlatformAuthPolicyObserver> platform_auth_policy_observer_;
 };
 
 #endif  // CHROME_BROWSER_CHROME_BROWSER_MAIN_WIN_H_

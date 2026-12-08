@@ -49,7 +49,6 @@
 #include "ash/strings/grit/ash_strings.h"
 #include "ash/style/ash_color_id.h"
 #include "ash/style/ash_color_mixer.h"
-#include "ash/style/ash_color_provider.h"
 #include "ash/test/ash_test_base.h"
 #include "ash/wm/tablet_mode/tablet_mode_controller_test_api.h"
 #include "ash/wm/window_state.h"
@@ -195,7 +194,7 @@ class SearchBoxViewTest : public views::test::WidgetTest,
     ui::ColorProviderManager::Get().AppendColorProviderInitializer(
         base::BindRepeating(AddAshColorMixer));
 
-    widget_ = CreateTopLevelPlatformWidget();
+    widget_ = base::WrapUnique(CreateTopLevelPlatformWidget());
     widget_->SetBounds(gfx::Rect(0, 0, 300, 200));
 
     std::unique_ptr<SearchBoxView> view;
@@ -213,17 +212,16 @@ class SearchBoxViewTest : public views::test::WidgetTest,
 
   void TearDown() override {
     ui::ColorProviderManager::ResetForTesting();
-    if (app_list_view_) {
-      app_list_view_->GetWidget()->Close();
-    }
-    widget_->CloseNow();
+    counter_view_ = nullptr;
+    search_view_ = nullptr;
+    view_ = nullptr;
+    widget_.release()->CloseNow();
     views::test::WidgetTest::TearDown();
   }
 
  protected:
-  views::Widget* widget() { return widget_; }
+  views::Widget* widget() { return widget_.get(); }
   SearchBoxView* view() { return view_; }
-  AppListView* app_list_view() { return app_list_view_; }
   AppListTestViewDelegate* view_delegate() { return &view_delegate_; }
 
   void SetSearchEngineIsGoogle(bool is_google) {
@@ -312,13 +310,10 @@ class SearchBoxViewTest : public views::test::WidgetTest,
   void OnSearchBoxKeyEvent(ui::KeyEvent* event) override {}
   bool CanSelectSearchResults() override { return true; }
 
-  AshColorProvider ash_color_provider_;
-  raw_ptr<AppListSearchView, DanglingUntriaged> search_view_ = nullptr;
+  raw_ptr<AppListSearchView> search_view_ = nullptr;
   AppListTestViewDelegate view_delegate_;
-  raw_ptr<views::Widget, DanglingUntriaged> widget_ = nullptr;
-  raw_ptr<AppListView> app_list_view_ = nullptr;
-  raw_ptr<SearchBoxView, DanglingUntriaged> view_ =
-      nullptr;  // Owned by views hierarchy.
+  std::unique_ptr<views::Widget> widget_ = nullptr;
+  raw_ptr<SearchBoxView> view_ = nullptr;  // Owned by views hierarchy.
   raw_ptr<KeyPressCounterView> counter_view_ =
       nullptr;  // Owned by views hierarchy.
   int last_result_id_ = 0;
@@ -1512,9 +1507,9 @@ TEST_P(SunfishLauncherButtonTest, TabletModeSwitchesToLastWindow) {
   }
   ash::TabletModeControllerTestApi().EnterTabletMode();
   // Activate some windows.
-  std::unique_ptr<aura::Window> w1 = CreateTestWindow();
-  std::unique_ptr<aura::Window> w2 = CreateTestWindow();
-  std::unique_ptr<aura::Window> w3 = CreateTestWindow();
+  std::unique_ptr<aura::Window> w1 = CreateWindowWithAppType();
+  std::unique_ptr<aura::Window> w2 = CreateWindowWithAppType();
+  std::unique_ptr<aura::Window> w3 = CreateWindowWithAppType();
   wm::ActivateWindow(w3.get());
   wm::ActivateWindow(w2.get());
   wm::ActivateWindow(w1.get());

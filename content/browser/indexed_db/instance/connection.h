@@ -15,17 +15,15 @@
 #include "base/functional/callback.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/weak_ptr.h"
-#include "base/types/expected.h"
-#include "components/services/storage/privileged/mojom/indexed_db_client_state_checker.mojom.h"
+#include "components/services/storage/privileged/cpp/bucket_client_info.h"
 #include "components/services/storage/public/cpp/buckets/bucket_info.h"
 #include "components/services/storage/public/cpp/buckets/bucket_locator.h"
-#include "content/browser/indexed_db/instance/bucket_context_handle.h"
+#include "content/browser/indexed_db/indexed_db_client_state_checker.h"
 #include "content/browser/indexed_db/instance/database.h"
 #include "content/browser/indexed_db/instance/transaction.h"
 #include "content/common/content_export.h"
 #include "mojo/public/cpp/bindings/pending_associated_receiver.h"
 #include "mojo/public/cpp/bindings/pending_associated_remote.h"
-#include "mojo/public/cpp/bindings/remote_set.h"
 #include "mojo/public/cpp/bindings/self_owned_associated_receiver.h"
 #include "third_party/blink/public/common/indexeddb/indexeddb_key.h"
 #include "third_party/blink/public/common/indexeddb/indexeddb_key_path.h"
@@ -62,9 +60,7 @@ class CONTENT_EXPORT Connection : public blink::mojom::IDBDatabase {
              base::RepeatingClosure on_version_change_ignored,
              base::OnceCallback<void(Connection&)> on_close,
              std::unique_ptr<DatabaseCallbacks> callbacks,
-             mojo::Remote<storage::mojom::IndexedDBClientStateChecker>
-                 client_state_checker,
-             base::UnguessableToken client_token,
+             const storage::BucketClientInfo& client_info,
              int scheduling_priority);
 
   Connection(const Connection&) = delete;
@@ -76,9 +72,21 @@ class CONTENT_EXPORT Connection : public blink::mojom::IDBDatabase {
 
   base::WeakPtr<Database> database() const { return database_; }
   DatabaseCallbacks* callbacks() const { return callbacks_.get(); }
+  const storage::BucketClientInfo& client_info() const { return client_info_; }
   const base::UnguessableToken& client_token() const { return client_token_; }
   const std::map<int64_t, std::unique_ptr<Transaction>>& transactions() const {
     return transactions_;
+  }
+
+  // The `transaction_id` of the open request that created this connection, set
+  // once `OpenSuccess()` is sent for that request. Later open requests from the
+  // same client pass it as `shared_connection_id` to share this connection. See
+  // `blink::mojom::IDBFactory::Open()`.
+  std::optional<int64_t> open_request_transaction_id() const {
+    return open_request_transaction_id_;
+  }
+  void set_open_request_transaction_id(int64_t id) {
+    open_request_transaction_id_ = id;
   }
 
   // Unfortunately, for historical reasons, this version of `IsConnected()` is
@@ -101,16 +109,13 @@ class CONTENT_EXPORT Connection : public blink::mojom::IDBDatabase {
   // if so. This is called when the client is not supposed to be inactive,
   // otherwise it may affect the IndexedDB service (e.g. blocking others from
   // acquiring the locks).
-  void DisallowInactiveClient(
-      storage::mojom::DisallowInactiveClientReason reason,
-      base::OnceCallback<void(bool)> callback);
+  void DisallowInactiveClient(DisallowInactiveClientReason reason,
+                              base::OnceCallback<void(bool)> callback);
 
   // We ignore calls where the id doesn't exist to facilitate the AbortAll call.
   // TODO(dmurph): Change that so this doesn't need to ignore unknown ids.
   void RemoveTransaction(int64_t id);
 
-  void AbortTransactionAndTearDownOnError(Transaction* transaction,
-                                          const DatabaseError& error);
   void CloseAndReportForceClose(const std::string& message);
 
   int scheduling_priority() const { return scheduling_priority_; }
@@ -209,34 +214,17 @@ class CONTENT_EXPORT Connection : public blink::mojom::IDBDatabase {
   // Gets the transaction, returning null if it doesn't exist.
   Transaction* GetTransaction(int64_t id) const;
 
-  enum class CloseErrorHandling {
-    // Returns from the function on the first encounter with an error.
-    kReturnOnFirstError,
-    // Continues to call Abort() on all transactions despite any errors.
-    // The last error encountered is returned.
-    kAbortAllReturnLastError,
-  };
-
   // The return value is `callbacks_`, passing ownership.
   std::unique_ptr<DatabaseCallbacks> AbortTransactionsAndClose(
-      CloseErrorHandling error_handling,
       const std::string& message);
 
-  // Returns the last error that occurred, if there is any.
-  Status AbortAllTransactionsAndIgnoreErrors(const DatabaseError& error);
-
-  Status AbortAllTransactions(const DatabaseError& error);
-
-  BucketContext* bucket_context() {
-    return bucket_context_handle_.bucket_context();
-  }
+  void AbortAllTransactions(const DatabaseError& error);
 
   void RecordCreateTransactionHistograms(blink::mojom::IDBTransactionMode mode);
 
   const int32_t id_;
 
-  // Keeps the factory for this bucket alive.
-  BucketContextHandle bucket_context_handle_;
+  raw_ptr<BucketContext> bucket_context_;
 
   base::WeakPtr<Database> database_;
   base::RepeatingClosure on_version_change_ignored_;
@@ -250,29 +238,27 @@ class CONTENT_EXPORT Connection : public blink::mojom::IDBDatabase {
   // May be nullptr in unit tests.
   std::unique_ptr<DatabaseCallbacks> callbacks_;
 
-  mojo::Remote<storage::mojom::IndexedDBClientStateChecker>
-      client_state_checker_;
+  const storage::BucketClientInfo client_info_;
 
   // TODO(381086791): Remove the per-reason split when the regression is fixed.
   static constexpr size_t kNumKeepActiveReasons =
-      static_cast<size_t>(
-          storage::mojom::DisallowInactiveClientReason::kMaxValue) +
-      1;
-  std::array<mojo::Remote<storage::mojom::IndexedDBClientKeepActive>,
-             kNumKeepActiveReasons>
-      client_keep_active_remotes_;
+      static_cast<size_t>(DisallowInactiveClientReason::kMaxValue) + 1;
+  std::array<ScopedKeepActive, kNumKeepActiveReasons>
+      client_keep_active_handles_;
 
   // Uniquely identifies the document or worker that owns the other side of this
-  // connection, i.e. the "client" of `client_state_checker_`. Since multiple
-  // transactions/connections associated with a single client should never cause
-  // that client to be ineligible for BFCache, this token is used to avoid
-  // unnecessary calls to `DisallowInactiveClient()`.
+  // connection. Since multiple transactions/connections associated with a
+  // single client should never cause that client to be ineligible for BFCache,
+  // this token is used to avoid unnecessary calls to
+  // `DisallowInactiveClient()`.
   base::UnguessableToken client_token_;
 
   // The priority for transactions made on this connection. This corresponds to
   // the renderer's scheduler throttling state. See `HasHigherPriorityThan()`
   // for prioritization logic.
   int scheduling_priority_;
+
+  std::optional<int64_t> open_request_transaction_id_;
 
   bool is_shutting_down_ = false;
 

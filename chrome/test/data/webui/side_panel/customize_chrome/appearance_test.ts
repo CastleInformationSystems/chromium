@@ -7,10 +7,10 @@ import 'chrome://customize-chrome-side-panel.top-chrome/appearance.js';
 import type {AppearanceElement} from 'chrome://customize-chrome-side-panel.top-chrome/appearance.js';
 import {CustomizeChromeAction} from 'chrome://customize-chrome-side-panel.top-chrome/common.js';
 import type {CustomizeChromePageRemote} from 'chrome://customize-chrome-side-panel.top-chrome/customize_chrome.mojom-webui.js';
-import {CustomizeChromePageCallbackRouter, CustomizeChromePageHandlerRemote, NewTabPageType} from 'chrome://customize-chrome-side-panel.top-chrome/customize_chrome.mojom-webui.js';
-import {CustomizeChromeApiProxy} from 'chrome://customize-chrome-side-panel.top-chrome/customize_chrome_api_proxy.js';
+import {browserProxyFactory, CustomizeChromePageHandlerRemote, NewTabPageType} from 'chrome://customize-chrome-side-panel.top-chrome/customize_chrome.mojom-webui.js';
 import type {HoverButtonElement} from 'chrome://customize-chrome-side-panel.top-chrome/hover_button.js';
 import type {ManagedDialogElement} from 'chrome://resources/cr_components/managed_dialog/managed_dialog.js';
+import type {CrA11yAnnouncerMessagesSentEvent} from 'chrome://resources/cr_elements/cr_a11y_announcer/cr_a11y_announcer.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {assertEquals, assertFalse, assertNotEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import type {MetricsTracker} from 'chrome://webui-test/metrics_test_support.js';
@@ -40,11 +40,11 @@ suite('AppearanceTest', () => {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
     handler = installMock(
         CustomizeChromePageHandlerRemote,
-        (mock: CustomizeChromePageHandlerRemote) =>
-            CustomizeChromeApiProxy.setInstance(
-                mock, new CustomizeChromePageCallbackRouter()));
-    callbackRouterRemote = CustomizeChromeApiProxy.getInstance()
-                               .callbackRouter.$.bindNewPipeAndPassRemote();
+        (mock: CustomizeChromePageHandlerRemote) => {
+          const {instance, remote} = browserProxyFactory.createForTest(mock);
+          browserProxyFactory.setInstance(instance);
+          callbackRouterRemote = remote;
+        });
     metrics = fakeMetricsPrivate();
     appearanceElement = document.createElement('customize-chrome-appearance');
     document.body.appendChild(appearanceElement);
@@ -101,7 +101,8 @@ suite('AppearanceTest', () => {
     document.body.addEventListener(
         'cr-a11y-announcer-messages-sent', updateAnnouncementCount);
     const announcementPromise =
-        eventToPromise('cr-a11y-announcer-messages-sent', document.body);
+        eventToPromise<CrA11yAnnouncerMessagesSentEvent>(
+            'cr-a11y-announcer-messages-sent', document.body);
 
     // Set non-classic chrome theme.
     let theme = createTheme();
@@ -140,7 +141,8 @@ suite('AppearanceTest', () => {
     document.body.addEventListener(
         'cr-a11y-announcer-messages-sent', updateAnnouncementCount);
     const announcementPromise =
-        eventToPromise('cr-a11y-announcer-messages-sent', document.body);
+        eventToPromise<CrA11yAnnouncerMessagesSentEvent>(
+            'cr-a11y-announcer-messages-sent', document.body);
 
     // Set initial classic chrome, which should not announce, since
     // it is the initial theme.
@@ -233,6 +235,32 @@ suite('AppearanceTest', () => {
     assertStyle(
         appearanceElement.$.thirdPartyThemeLinkButton, 'display', 'none');
   });
+
+  test(
+      'theme snapshot is tabbable and triggers edit theme on keydown',
+      async () => {
+        const theme = createTheme();
+        callbackRouterRemote.setTheme(theme);
+        await callbackRouterRemote.$.flushForTesting();
+
+        const snapshot = appearanceElement.$.themeSnapshot;
+        assertEquals('button', snapshot.getAttribute('role'));
+        assertEquals('0', snapshot.getAttribute('tabindex'));
+
+        // Test Enter key
+        const enterPromise =
+            eventToPromise('edit-theme-click', appearanceElement);
+        snapshot.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter'}));
+        const enterEvent = await enterPromise;
+        assertTrue(!!enterEvent);
+
+        // Test Space key
+        const spacePromise =
+            eventToPromise('edit-theme-click', appearanceElement);
+        snapshot.dispatchEvent(new KeyboardEvent('keydown', {key: ' '}));
+        const spaceEvent = await spacePromise;
+        assertTrue(!!spaceEvent);
+      });
 
   test('respects policy for edit theme', async () => {
     const theme = createTheme();

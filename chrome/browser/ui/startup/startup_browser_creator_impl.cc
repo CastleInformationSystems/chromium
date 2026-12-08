@@ -4,57 +4,60 @@
 
 #include "chrome/browser/ui/startup/startup_browser_creator_impl.h"
 
-#include <stddef.h>
-
 #include <algorithm>
-#include <iterator>
 #include <memory>
+#include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include "base/auto_reset.h"
+#include "base/check.h"
 #include "base/command_line.h"
-#include "base/debug/dump_without_crashing.h"
+#include "base/feature_list.h"
+#include "base/files/file_path.h"
 #include "base/functional/bind.h"
-#include "base/notreached.h"
+#include "base/not_fatal_until.h"
+#include "base/time/time.h"
 #include "base/version.h"
 #include "build/build_config.h"
 #include "chrome/browser/apps/platform_apps/install_chrome_app.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/custom_handlers/protocol_handler_registry_factory.h"
 #include "chrome/browser/defaults.h"
-#include "chrome/browser/first_run/first_run.h"
 #include "chrome/browser/headless/headless_command_processor.h"
+#include "chrome/browser/lifetime/application_lifetime_desktop.h"
 #include "chrome/browser/prefs/session_startup_pref.h"
-#include "chrome/browser/privacy_sandbox/privacy_sandbox_service.h"
-#include "chrome/browser/privacy_sandbox/privacy_sandbox_service_factory.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_io_data.h"
+#include "chrome/browser/sessions/session_restore.h"
 #include "chrome/browser/sessions/session_service.h"
 #include "chrome/browser/sessions/session_service_factory.h"
-#include "chrome/browser/signin/account_consistency_mode_manager.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_list.h"
-#include "chrome/browser/ui/browser_navigator.h"
-#include "chrome/browser/ui/browser_navigator_params.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window.h"
-#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/startup/infobar_utils.h"
 #include "chrome/browser/ui/startup/startup_browser_creator.h"
+#include "chrome/browser/ui/startup/startup_infobar_observer.h"
 #include "chrome/browser/ui/startup/startup_tab.h"
 #include "chrome/browser/ui/startup/startup_tab_provider.h"
 #include "chrome/browser/ui/startup/startup_types.h"
 #include "chrome/browser/ui/tabs/shared_tab_group_version_upgrade_modal.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/toasts/api/toast_id.h"
 #include "chrome/browser/ui/toasts/toast_controller.h"
 #include "chrome/browser/ui/ui_features.h"
+#include "chrome/browser/ui/waap/window_creation.h"
 #include "chrome/browser/ui/webui/whats_new/whats_new_util.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/chrome_version.h"
@@ -62,14 +65,15 @@
 #include "chrome/common/webui_url_constants.h"
 #include "components/custom_handlers/protocol_handler_registry.h"
 #include "components/prefs/pref_service.h"
-#include "components/privacy_sandbox/privacy_sandbox_features.h"
-#include "components/signin/public/base/signin_switches.h"
-#include "content/public/browser/child_process_security_policy.h"
-#include "content/public/browser/dom_storage_context.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/common/content_switches.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/base/page_transition_types.h"
+#include "url/gurl.h"
+#include "url/origin.h"
 
 #if BUILDFLAG(IS_LINUX)
+#include "base/nix/xdg_util.h"
 #include "ui/display/screen.h"
 #endif
 
@@ -84,6 +88,7 @@
 #endif
 
 #if BUILDFLAG(IS_CHROMEOS)
+#include "ash/constants/ash_switches.h"
 #include "components/app_restore/full_restore_utils.h"
 #endif
 
@@ -127,10 +132,49 @@ void PrependTabs(const StartupTabs& from, StartupTabs* to) {
   to->insert(to->begin(), from.begin(), from.end());
 }
 
-Browser* GetExistingBrowserForOpenBehavior(
+BrowserWindowInterface* GetExistingBrowserForOpenBehavior(
     Profile* profile,
     chrome::startup::IsProcessStartup process_startup) {
-  Browser* workspace_browser = chrome::FindLastActiveWithProfile(profile);
+  // Only a tabbed browser can take the tabs: for any other type (e.g. an app
+  // window), OpenTabsInBrowser() creates a new window. So fall back to the most
+  // recently active tabbed browser, on any workspace, rather than to the most
+  // recently active browser of any type. This also covers platforms where the
+  // current workspace is unknown, such as Linux on Wayland.
+  BrowserWindowInterface* workspace_browser = nullptr;
+  ProfileBrowserCollection::GetForProfile(profile)->ForEach(
+      [&](BrowserWindowInterface* window) {
+        if (window->GetType() != BrowserWindowInterface::Type::TYPE_NORMAL ||
+            window->IsDeleteScheduled()) {
+          return true;
+        }
+        workspace_browser = window;
+        return false;
+      },
+      BrowserCollection::Order::kActivation);
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
+  // On Windows and ChromeOS we specifically want to select the last active
+  // window on the current workspace if possible, see crbug.com/497494119.
+  ProfileBrowserCollection::GetForProfile(profile)->ForEach(
+      [&](BrowserWindowInterface* window) {
+        if (window->GetType() != BrowserWindowInterface::Type::TYPE_NORMAL) {
+          return true;
+        }
+
+        BrowserWindow* const browser_window =
+            BrowserWindow::FromBrowser(window);
+        if (!browser_window) {
+          return true;
+        }
+
+        if (browser_window->IsOnCurrentWorkspace()) {
+          workspace_browser = window;
+          return false;
+        }
+        return true;
+      },
+      BrowserCollection::Order::kActivation);
+#endif
 
 #if BUILDFLAG(IS_LINUX)
   const bool match_original_profiles =
@@ -141,10 +185,7 @@ Browser* GetExistingBrowserForOpenBehavior(
 
   if (!current_workspace.empty()) {
     GlobalBrowserCollection::GetInstance()->ForEach(
-        [&, current_workspace,
-         match_original_profiles](BrowserWindowInterface* window) {
-          Browser* const candidate = window->GetBrowserForMigrationOnly();
-
+        [&](BrowserWindowInterface* window) {
           Profile* const candidate_profile = window->GetProfile();
           if (match_original_profiles) {
             if (candidate_profile->GetOriginalProfile() !=
@@ -159,14 +200,15 @@ Browser* GetExistingBrowserForOpenBehavior(
             return true;
           }
 
-          BrowserWindow* const browser_window = candidate->window();
+          BrowserWindow* const browser_window =
+              BrowserWindow::FromBrowser(window);
           if (!browser_window) {
             return true;
           }
 
-          if (!browser_window->IsVisibleOnAllWorkspaces() &&
-              browser_window->GetWorkspace() != current_workspace) {
-            workspace_browser = candidate;
+          if (browser_window->IsVisibleOnAllWorkspaces() ||
+              browser_window->GetWorkspace() == current_workspace) {
+            workspace_browser = window;
             return false;
           }
           return true;
@@ -216,7 +258,7 @@ void StartupBrowserCreatorImpl::Launch(
     Profile* profile,
     chrome::startup::IsProcessStartup process_startup,
     bool restore_tabbed_browser) {
-  DCHECK(profile);
+  CHECK(profile, base::NotFatalUntil::M162);
   profile_ = profile;
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
@@ -250,8 +292,8 @@ void StartupBrowserCreatorImpl::Launch(
   MaybeToggleFullscreen(browser);
 }
 
-Browser* StartupBrowserCreatorImpl::OpenURLsInBrowser(
-    Browser* browser,
+BrowserWindowInterface* StartupBrowserCreatorImpl::OpenURLsInBrowser(
+    BrowserWindowInterface* browser,
     chrome::startup::IsProcessStartup process_startup,
     const std::vector<GURL>& urls) {
   StartupTabs tabs;
@@ -259,28 +301,51 @@ Browser* StartupBrowserCreatorImpl::OpenURLsInBrowser(
   return OpenTabsInBrowser(browser, process_startup, tabs, TabOverWrite::kNo);
 }
 
-Browser* StartupBrowserCreatorImpl::OpenTabsInBrowser(
-    Browser* browser,
+BrowserWindowInterface* StartupBrowserCreatorImpl::OpenTabsInBrowser(
+    BrowserWindowInterface* browser,
     chrome::startup::IsProcessStartup process_startup,
     const StartupTabs& tabs,
     TabOverWrite is_active_tab_overwrite) {
+  // TODO(crbug.com/577331562): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(!tabs.empty());
 
   // If we don't yet have a profile, try to use the one we're given from
   // |browser|. While we may not end up actually using |browser| (since it
   // could be a popup window), we can at least use the profile.
   if (!profile_ && browser) {
-    profile_ = browser->profile();
+    profile_ = browser->GetProfile();
   }
 
-  if (!browser || !browser->is_type_normal()) {
+#if BUILDFLAG(IS_LINUX)
+  // Consume the stored token every time, so a later activation cannot reuse the
+  // old or outdated token.
+  auto token = base::nix::TakeXdgActivationToken();
+  if (auto command_line_token =
+          base::nix::GetXdgActivationTokenFromCommandLine(*command_line_)) {
+    token = std::move(command_line_token);
+  }
+  std::string startup_id = std::move(token).value_or("");
+#endif
+
+  // Launchers that only need to hand a URL to an already-running browser can
+  // ask for the tabs to be added without taking the user's focus. This is a
+  // no-op when a window has to be created below, since a brand new window has
+  // no state worth preserving.
+  const bool open_in_background =
+      command_line_->HasSwitch(switches::kOpenInBackground);
+
+  const bool create_new_browser =
+      !browser ||
+      browser->GetType() != BrowserWindowInterface::Type::TYPE_NORMAL;
+  if (create_new_browser) {
     CHECK(profile_);
     // In some conditions a new browser object cannot be created. The most
     // common reason for not being able to create browser is having this call
     // when the browser process is shutting down. This can also fail if the
     // passed profile is of a type that is not suitable for browser creation.
-    if (Browser::GetCreationStatusForProfile(profile_) !=
-        Browser::CreationStatus::kOk) {
+    if (GetBrowserWindowCreationStatusForProfile(*profile_) !=
+        BrowserWindowInterface::CreationStatus::kOk) {
       return nullptr;
     }
     // Startup browsers are not counted as being created by a user_gesture
@@ -288,18 +353,19 @@ Browser* StartupBrowserCreatorImpl::OpenTabsInBrowser(
     // created in response to the user clicking on chrome. There was an
     // incomplete check on whether a user gesture created a window which looked
     // at the state of the MessageLoop.
-    Browser::CreateParams params = Browser::CreateParams(profile_, false);
-    params.creation_source = Browser::CreationSource::kStartupCreator;
+    BrowserWindowCreateParams params(profile_, false);
+    params.creation_source =
+        BrowserWindowCreateParams::CreationSource::kStartupCreator;
 #if BUILDFLAG(IS_LINUX)
-    params.startup_id =
-        command_line_->GetSwitchValueASCII("desktop-startup-id");
+    params.startup_id = startup_id;
 #endif
     if (command_line_->HasSwitch(switches::kWindowName)) {
       params.user_title =
-          command_line_->GetSwitchValueASCII(switches::kWindowName);
+          command_line_->GetSwitchValueUTF8(switches::kWindowName);
     }
 
-    browser = Browser::Create(params);
+    browser = waap::CreateBrowserWindowAndRecordCreationSource(
+        std::move(params), waap::NewWindowCreationSource::kLaunch);
   }
   CHECK(profile_);
 
@@ -314,7 +380,7 @@ Browser* StartupBrowserCreatorImpl::OpenTabsInBrowser(
     // asking us to open such a URL should really ask the handler directly.
     bool handled_by_chrome =
         ProfileIOData::IsHandledURL(tab.url) ||
-        (registry && registry->IsHandledProtocol(tab.url.GetScheme()));
+        (registry && registry->IsHandledProtocol(tab.url.scheme()));
     if (process_startup == chrome::startup::IsProcessStartup::kNo &&
         !handled_by_chrome) {
       continue;
@@ -342,30 +408,27 @@ Browser* StartupBrowserCreatorImpl::OpenTabsInBrowser(
       headless::ProcessHeadlessCommands(
           profile_, tab.url,
           base::BindOnce(
-              [](base::WeakPtr<Browser> browser,
-                 std::unique_ptr<ScopedProfileKeepAlive> profile_keepalive,
+              [](std::unique_ptr<ScopedProfileKeepAlive> profile_keepalive,
                  headless::HeadlessCommandHandler::Result result) {
-                if (browser && browser->window()) {
 #if BUILDFLAG(IS_MAC)
-                  // On Macs Chrome keeps running after the last browser
-                  // window is closed which is not expected for headless
-                  // command execution, so explicitly allow application
-                  // to terminate after the browser window is closed.
-                  app_controller_mac::AllowApplicationToTerminate();
+                // On Macs Chrome keeps running after the last browser
+                // window is closed which is not expected for headless
+                // command execution, so explicitly allow application
+                // to terminate after the browser window is closed.
+                app_controller_mac::AllowApplicationToTerminate();
 #endif
-                  browser->window()->Close();
-                }
+                chrome::CloseAllBrowsersAndQuit();
               },
-              browser->AsWeakPtr(), std::move(profile_keepalive)));
+              std::move(profile_keepalive)));
       continue;
     }
     // Active tab overwrites apply only to one tab per launch, and can only
     // happen if there is already a tab open to replace
-    if (first_tab && browser->tab_strip_model()->count() &&
+    if (first_tab && browser->GetTabStripModel()->count() &&
         (is_active_tab_overwrite == TabOverWrite::kYes)) {
       NavigateParams params(browser, tab.url,
                             ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
-      params.disposition = WindowOpenDisposition::CURRENT_TAB;
+      params.disposition = ui::mojom::WindowOpenDisposition::kCurrentTab;
       params.tabstrip_add_types = ADD_NONE;
       first_tab = false;
       Navigate(&params);
@@ -379,8 +442,20 @@ Browser* StartupBrowserCreatorImpl::OpenTabsInBrowser(
     }
 
     NavigateParams params(browser, tab.url, ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
-    params.disposition = first_tab ? WindowOpenDisposition::NEW_FOREGROUND_TAB
-                                   : WindowOpenDisposition::NEW_BACKGROUND_TAB;
+    if (tab.is_untrusted_launch) {
+      // Force an opaque initiator origin for custom scheme launches triggered
+      // externally (e.g., from another browser). This prevents downstream
+      // components from treating the navigation as a highly privileged,
+      // user-typed omnibox navigation.
+      params.initiator_origin = url::Origin();
+    }
+    // NormalizeDisposition() promotes a background tab back to the foreground
+    // when the tab strip is empty, so the first tab of a new window is still
+    // activated under kOpenInBackground.
+    params.disposition =
+        (first_tab && !open_in_background)
+            ? ui::mojom::WindowOpenDisposition::kNewForegroundTab
+            : ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
     params.tabstrip_add_types = add_types;
 
 #if BUILDFLAG(ENABLE_RLZ)
@@ -394,17 +469,28 @@ Browser* StartupBrowserCreatorImpl::OpenTabsInBrowser(
     Navigate(&params);
     first_tab = false;
   }
-  if (!browser->tab_strip_model()->GetActiveWebContents() &&
+  if (!browser->GetTabStripModel()->GetActiveWebContents() &&
       !process_headless_commands) {
     // TODO(sky): this is a work around for 110909. Figure out why it's needed.
-    if (!browser->tab_strip_model()->count()) {
+    if (!browser->GetTabStripModel()->count()) {
       chrome::AddTabAt(browser, GURL(), -1, true);
     } else {
-      browser->tab_strip_model()->ActivateTabAt(0);
+      browser->GetTabStripModel()->ActivateTabAt(0);
     }
   }
 
-  browser->window()->Show();
+#if BUILDFLAG(IS_LINUX)
+  if (!create_new_browser && !startup_id.empty()) {
+    base::nix::SetActivationToken(startup_id);
+  }
+#endif
+  if (open_in_background && !create_new_browser) {
+    // A no-op for an already-visible window, which is the common case here;
+    // this only matters for a window that is currently hidden.
+    browser->GetWindow()->ShowInactive();
+  } else {
+    browser->GetWindow()->Show();
+  }
 
   return browser;
 }
@@ -412,14 +498,28 @@ Browser* StartupBrowserCreatorImpl::OpenTabsInBrowser(
 void StartupBrowserCreatorImpl::DetermineURLsAndLaunch(
     chrome::startup::IsProcessStartup process_startup,
     bool restore_tabbed_browser) {
-  if (StartupBrowserCreator::ShouldLoadProfileWithoutWindow(*command_line_)) {
-    // Checking the flags this late in the launch should be redundant.
-    // TODO(crbug.com/40216113): Remove by M104.
-    NOTREACHED();
-  }
-
   const bool is_incognito_or_guest = profile_->IsOffTheRecord();
   bool is_post_crash_launch = HasPendingUncleanExit(profile_);
+
+  // Defer adding info bars until the browser window is ready. The observer
+  // will delete itself once the infobars are added.
+  // It is safe to store Profile* in the callback as callback will be destroyed
+  // upon Profile teardown.
+  StartupInfoBarObserver::AddInfoBarsCallback add_infobars_callback =
+      base::BindOnce(
+          [](const base::CommandLine& startup_command_line,
+             chrome::startup::IsFirstRun is_first_run,
+             bool is_post_crash_launch, bool was_restarted, Profile* profile,
+             BrowserWindowInterface* browser) {
+            AddInfoBarsIfNecessary(browser, profile, startup_command_line,
+                                   is_first_run, /*is_web_app=*/false,
+                                   is_post_crash_launch, was_restarted);
+          },
+          *command_line_, is_first_run_, is_post_crash_launch,
+          StartupBrowserCreator::WasRestarted(), base::Unretained(profile_));
+
+  StartupInfoBarObserver::ObserveProfile(*profile_,
+                                         std::move(add_infobars_callback));
 
   // Presentation of promotional and/or educational tabs may be controlled via
   // administrative policy.
@@ -444,28 +544,9 @@ void StartupBrowserCreatorImpl::DetermineURLsAndLaunch(
   const bool whats_new_enabled =
       whats_new::ShouldShowForState(local_state, promotions_enabled);
 
-  auto* privacy_sandbox_service =
-      PrivacySandboxServiceFactory::GetForProfile(profile_);
-
-  bool privacy_sandbox_dialog_required = false;
-  if (privacy_sandbox_service) {
-    switch (privacy_sandbox_service->GetRequiredPromptType(
-        PrivacySandboxService::SurfaceType::kDesktop)) {
-      case PrivacySandboxService::PromptType::kM1Consent:
-      case PrivacySandboxService::PromptType::kM1NoticeEEA:
-      case PrivacySandboxService::PromptType::kM1NoticeROW:
-      case PrivacySandboxService::PromptType::kM1NoticeRestricted:
-        privacy_sandbox_dialog_required = true;
-        break;
-      case PrivacySandboxService::PromptType::kNone:
-        break;
-    }
-  }
-
   auto result = DetermineStartupTabs(
       StartupTabProviderImpl(), process_startup, is_incognito_or_guest,
-      is_post_crash_launch, promotions_enabled, whats_new_enabled,
-      privacy_sandbox_dialog_required);
+      is_post_crash_launch, promotions_enabled, whats_new_enabled);
   StartupTabs tabs = std::move(result.tabs);
 
   // Return immediately if we start an async restore, since the remainder of
@@ -502,28 +583,29 @@ void StartupBrowserCreatorImpl::DetermineURLsAndLaunch(
 #else
     bool was_mac_login_or_resume = false;
 #endif
+#if BUILDFLAG(IS_CHROMEOS)
+    bool has_create_browser_switch =
+        base::CommandLine::ForCurrentProcess()->HasSwitch(
+            ash::switches::kCreateBrowserOnStartupForTests);
+#else
+    bool has_create_browser_switch = false;
+#endif
     restore_options = DetermineSynchronousRestoreOptions(
         browser_defaults::kAlwaysCreateTabbedBrowserOnSessionRestore,
-        base::CommandLine::ForCurrentProcess()->HasSwitch(
-            switches::kCreateBrowserOnStartupForTests),
-        was_mac_login_or_resume, restore_tabbed_browser);
+        has_create_browser_switch, was_mac_login_or_resume,
+        restore_tabbed_browser);
   }
 
-  Browser* browser = RestoreOrCreateBrowser(
+  BrowserWindowInterface* browser = RestoreOrCreateBrowser(
       tabs, behavior, restore_options, process_startup, is_post_crash_launch);
-
-  // Finally, add info bars.
-  AddInfoBarsIfNecessary(browser, profile_, *command_line_, is_first_run_,
-                         /*is_web_app=*/false, is_post_crash_launch,
-                         StartupBrowserCreator::WasRestarted());
 
   tab_groups::MaybeShowSharedTabGroupVersionOutOfDateModal(browser);
   tab_groups::MaybeShowSharedTabGroupVersionUpToDateToast(browser);
 
   if (base::FeatureList::IsEnabled(features::kNonMilestoneUpdateToast)) {
-    std::string current_version_string =
+    std::string_view current_version_string =
         current_chrome_version_string_for_testing_.has_value()
-            ? current_chrome_version_string_for_testing_.value()
+            ? std::string_view(*current_chrome_version_string_for_testing_)
             : CHROME_VERSION_STRING;
     MaybeShowNonMilestoneUpdateToast(browser, current_version_string);
   }
@@ -550,8 +632,7 @@ StartupBrowserCreatorImpl::DetermineStartupTabs(
     bool is_incognito_or_guest,
     bool is_post_crash_launch,
     bool promotions_enabled,
-    bool whats_new_enabled,
-    bool privacy_sandbox_dialog_required) {
+    bool whats_new_enabled) {
   StartupTabs tabs =
       provider.GetCommandLineTabs(*command_line_, cur_dir_, profile_);
   LaunchResult launch_result =
@@ -570,7 +651,7 @@ StartupBrowserCreatorImpl::DetermineStartupTabs(
       return {std::move(tabs), launch_result};
     }
 
-    return {StartupTabs({StartupTab(GURL(chrome::kChromeUINewTabURL))}),
+    return {StartupTabs({StartupTab(chrome::ChromeUINewTabURLAsGURL())}),
             launch_result};
   }
 
@@ -581,6 +662,8 @@ StartupBrowserCreatorImpl::DetermineStartupTabs(
 
   // URLs passed on the command line supersede all others, except pinned tabs.
   PrependTabs(reset_tabs, &tabs);
+
+  StartupTabs pinned_tabs = provider.GetPinnedTabs(*command_line_, profile_);
 
   if (launch_result == LaunchResult::kNormally) {
     // An initial preferences file provided with this distribution may specify
@@ -620,26 +703,29 @@ StartupBrowserCreatorImpl::DetermineStartupTabs(
     // read and add those.
     StartupTabs prefs_tabs =
         provider.GetPreferencesTabs(*command_line_, profile_);
+
+    bool prefs_tabs_originally_empty = prefs_tabs.empty();
+
+    // Filter out tabs from preferences that are already pinned.
+    std::erase_if(prefs_tabs, [&pinned_tabs](const StartupTab& pref_tab) {
+      return std::ranges::any_of(pinned_tabs,
+                                 [&pref_tab](const StartupTab& pinned_tab) {
+                                   return pref_tab.url == pinned_tab.url;
+                                 });
+    });
+
     AppendTabs(prefs_tabs, &tabs);
 
     // Potentially add the New Tab Page.
     // Note that URLs from preferences are explicitly meant to override showing
     // the NTP.
-    if (prefs_tabs.empty()) {
+    if (prefs_tabs_originally_empty) {
       AppendTabs(provider.GetNewTabPageTabs(*command_line_, profile_), &tabs);
-    }
-
-    // Potentially add a tab appropriate to display the Privacy Sandbox
-    // confirmation dialog on top of. Ideally such a tab will already exist
-    // in |tabs|, and no additional tab will be required.
-    if (privacy_sandbox_dialog_required &&
-        launch_result == LaunchResult::kNormally) {
-      AppendTabs(provider.GetPrivacySandboxTabs(profile_, tabs), &tabs);
     }
   }
 
   // Maybe add any tabs which the user has previously pinned.
-  AppendTabs(provider.GetPinnedTabs(*command_line_, profile_), &tabs);
+  AppendTabs(pinned_tabs, &tabs);
 
   return {std::move(tabs), launch_result};
 }
@@ -669,13 +755,13 @@ bool StartupBrowserCreatorImpl::MaybeAsyncRestore(
   return service && service->RestoreIfNecessary(tabs, restore_apps);
 }
 
-Browser* StartupBrowserCreatorImpl::RestoreOrCreateBrowser(
+BrowserWindowInterface* StartupBrowserCreatorImpl::RestoreOrCreateBrowser(
     const StartupTabs& tabs,
     BrowserOpenBehavior behavior,
     SessionRestore::BehaviorBitmask restore_options,
     chrome::startup::IsProcessStartup process_startup,
     bool is_post_crash_launch) {
-  Browser* browser = nullptr;
+  BrowserWindowInterface* browser = nullptr;
   if (behavior == BrowserOpenBehavior::SYNCHRONOUS_RESTORE) {
     // It's worth noting that this codepath is not hit by crash restore
     // because we want to avoid a crash restore loop, so we don't
@@ -685,10 +771,10 @@ Browser* StartupBrowserCreatorImpl::RestoreOrCreateBrowser(
       restore_options |= SessionRestore::RESTORE_APPS;
     }
 
-    browser = SessionRestore::RestoreSession(profile_, nullptr, restore_options,
-                                             tabs);
-    if (browser) {
-      return browser;
+    BrowserWindowInterface* browser_window = SessionRestore::RestoreSession(
+        profile_, nullptr, restore_options, tabs);
+    if (browser_window) {
+      return browser_window;
     }
   } else if (behavior == BrowserOpenBehavior::USE_EXISTING ||
              behavior ==
@@ -705,7 +791,7 @@ Browser* StartupBrowserCreatorImpl::RestoreOrCreateBrowser(
   browser = OpenTabsInBrowser(
       browser, process_startup,
       (tabs.empty()
-           ? StartupTabs({StartupTab(GURL(chrome::kChromeUINewTabURL))})
+           ? StartupTabs({StartupTab(chrome::ChromeUINewTabURLAsGURL())})
            : tabs),
       (behavior == BrowserOpenBehavior::USE_EXISTING_AND_OVERWRITE_ACTIVE_TAB
            ? (TabOverWrite::kYes)
@@ -779,18 +865,18 @@ StartupBrowserCreatorImpl::DetermineSynchronousRestoreOptions(
 
 // static
 void StartupBrowserCreatorImpl::MaybeShowNonMilestoneUpdateToast(
-    Browser* browser,
-    const std::string& current_version_string) {
+    BrowserWindowInterface* browser,
+    std::string_view current_version_string) {
   if (!browser) {
     return;
   }
 
   PrefService* local_state = g_browser_process->local_state();
-  std::string last_version_string =
+  const std::string& last_version_string =
       local_state->GetString(prefs::kNonMilestoneUpdateToastVersion);
 
   if (IsNonMilestoneUpdate(last_version_string, current_version_string)) {
-    browser->GetFeatures().toast_controller()->MaybeShowToast(
+    ToastController::From(browser)->MaybeShowToast(
         ToastParams(ToastId::kNonMilestoneUpdate));
   }
   local_state->SetString(prefs::kNonMilestoneUpdateToastVersion,
@@ -798,8 +884,8 @@ void StartupBrowserCreatorImpl::MaybeShowNonMilestoneUpdateToast(
 }
 
 bool StartupBrowserCreatorImpl::IsNonMilestoneUpdate(
-    const std::string& last_version_string,
-    const std::string& current_version_string) {
+    std::string_view last_version_string,
+    std::string_view current_version_string) {
   base::Version last_version(last_version_string);
   base::Version current_version(current_version_string);
   if (!last_version.IsValid() || !current_version.IsValid()) {

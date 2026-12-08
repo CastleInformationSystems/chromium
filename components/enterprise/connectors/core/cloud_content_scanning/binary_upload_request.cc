@@ -12,9 +12,11 @@
 #include "base/strings/string_number_conversions.h"
 #include "components/enterprise/common/strings.h"
 #include "components/enterprise/connectors/core/analysis_settings.h"
+#include "components/enterprise/connectors/core/features.h"
 #include "components/policy/core/browser/browser_policy_connector.h"
 #include "components/safe_browsing/core/common/safebrowsing_switches.h"
 #include "net/base/url_util.h"
+#include "services/network/public/cpp/resource_request_body.h"
 
 namespace enterprise_connectors {
 
@@ -34,6 +36,7 @@ BinaryUploadRequest::Data& BinaryUploadRequest::Data::operator=(
   size = other.size;
   mime_type = other.mime_type;
   page = other.page.Duplicate();
+  request_body = other.request_body;
   is_obfuscated = other.is_obfuscated;
   return *this;
 }
@@ -195,6 +198,10 @@ void BinaryUploadRequest::set_reason(
   content_analysis_request_.set_reason(reason);
 }
 
+void BinaryUploadRequest::set_is_mobile(bool is_mobile) {
+  content_analysis_request_.set_is_mobile(is_mobile);
+}
+
 void BinaryUploadRequest::set_is_content_encrypted(bool is_content_encrypted) {
   content_analysis_request_.set_is_content_encrypted(is_content_encrypted);
 }
@@ -250,6 +257,14 @@ void BinaryUploadRequest::set_file_size(uint64_t file_size) {
   content_analysis_request_.mutable_request_data()->set_file_size(file_size);
 }
 
+void BinaryUploadRequest::set_extension_initiator(
+    safe_browsing::ExtensionTelemetryReportRequest::ExtensionInfo
+        extension_initiator) {
+  *content_analysis_request_.mutable_request_data()
+       ->mutable_initiator()
+       ->mutable_chrome_extension() = std::move(extension_initiator);
+}
+
 std::string BinaryUploadRequest::SetRandomRequestToken() {
   DCHECK(request_token().empty());
   content_analysis_request_.set_request_token(
@@ -258,7 +273,7 @@ std::string BinaryUploadRequest::SetRandomRequestToken() {
 }
 
 enterprise_connectors::AnalysisConnector
-BinaryUploadRequest::analysis_connector() {
+BinaryUploadRequest::analysis_connector() const {
   return content_analysis_request_.analysis_connector();
 }
 
@@ -393,6 +408,12 @@ GURL BinaryUploadRequest::GetUrlWithParams() const {
       break;
     case enterprise_connectors::FILE_TRANSFER:
       connector = "OnFileTransfer";
+      break;
+    case enterprise_connectors::DATA_COPIED:
+      connector = "OnDataCopied";
+      break;
+    case enterprise_connectors::NETWORK_REQUEST:
+      connector = "OnNetworkRequest";
       break;
     case enterprise_connectors::ANALYSIS_CONNECTOR_UNSPECIFIED:
       break;

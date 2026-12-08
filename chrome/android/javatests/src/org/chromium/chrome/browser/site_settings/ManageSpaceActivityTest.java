@@ -10,6 +10,8 @@ import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
 
+import static org.hamcrest.Matchers.allOf;
+
 import android.content.Intent;
 
 import androidx.appcompat.app.AlertDialog;
@@ -27,30 +29,30 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.test.util.CommandLineFlags;
+import org.chromium.base.test.util.ApplicationTestUtils;
+import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.base.test.util.RequiresRestart;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.browsing_data.BrowsingDataBridge;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
+import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
-import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.net.test.EmbeddedTestServer;
 
 import java.util.concurrent.TimeoutException;
 
 /** Tests for ManageSpaceActivity. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
-@DisableFeatures(ChromeFeatureList.SETTINGS_MULTI_COLUMN)
+@Batch(Batch.PER_CLASS)
 public class ManageSpaceActivityTest {
     @Rule
-    public FreshCtaTransitTestRule mActivityTestRule =
-            ChromeTransitTestRules.freshChromeTabbedActivityRule();
+    public AutoResetCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.fastAutoResetCtaActivityRule();
 
     private EmbeddedTestServer mTestServer;
 
@@ -100,7 +102,7 @@ public class ManageSpaceActivityTest {
     @SmallTest
     public void testLaunchActivity() {
         mActivityTestRule.startOnBlankPage();
-        startManageSpaceActivity().finish();
+        ApplicationTestUtils.finishActivity(startManageSpaceActivity());
     }
 
     @Test
@@ -150,7 +152,7 @@ public class ManageSpaceActivityTest {
         ThreadUtils.runOnUiThreadBlocking(
                 getPressClearRunnable(manageSpaceActivity.getUnimportantConfirmDialog()));
         waitForClearButtonEnabled(manageSpaceActivity);
-        manageSpaceActivity.finish();
+        ApplicationTestUtils.finishActivity(manageSpaceActivity);
 
         mActivityTestRule.loadUrl(cookiesUrl);
         Assert.assertEquals(
@@ -160,6 +162,8 @@ public class ManageSpaceActivityTest {
     @Test
     @MediumTest
     @Feature({"SiteEngagement"})
+    @RequiresRestart(
+            "Tests ManageSpaceActivity startup without prior browser process initialization")
     public void testClearUnimporantWithoutChromeStart() {
         ManageSpaceActivity manageSpaceActivity = startManageSpaceActivity();
         // Click 'clear' in the CBD screen.
@@ -170,7 +174,7 @@ public class ManageSpaceActivityTest {
         ThreadUtils.runOnUiThreadBlocking(
                 getPressClearRunnable(manageSpaceActivity.getUnimportantConfirmDialog()));
         waitForClearButtonEnabled(manageSpaceActivity);
-        manageSpaceActivity.finish();
+        ApplicationTestUtils.finishActivity(manageSpaceActivity);
     }
 
     @Test
@@ -181,8 +185,9 @@ public class ManageSpaceActivityTest {
         ManageSpaceActivity manageSpaceActivity = startManageSpaceActivity();
         waitForClearButtonEnabled(manageSpaceActivity);
         onView(withId(R.id.manage_site_data_storage)).perform(click());
-        Espresso.onView(withText("Data stored")).check(ViewAssertions.matches(isDisplayed()));
-        manageSpaceActivity.finish();
+        Espresso.onView(allOf(withText("Data stored"), isDisplayed()))
+                .check(ViewAssertions.matches(isDisplayed()));
+        ApplicationTestUtils.finishActivity(manageSpaceActivity);
     }
 
     // TODO(dmurph): Test the other buttons. One should go to the site storage list, and the other

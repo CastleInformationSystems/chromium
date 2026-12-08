@@ -10,14 +10,18 @@
 #include "base/compiler_specific.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_helpers.h"
+#include "base/memory_coordinator/memory_coordinator_features.h"
+#include "base/memory_coordinator/test_memory_consumer_registry.h"
+#include "base/memory_coordinator/utils.h"
 #include "base/run_loop.h"
 #include "base/system/sys_info.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_simple_task_runner.h"
 #include "base/threading/thread_restrictions.h"
 #include "storage/browser/blob/blob_data_builder.h"
 #include "storage/browser/blob/blob_data_item.h"
+#include "storage/browser/blob/features.h"
 #include "storage/browser/blob/shareable_blob_data_item.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -78,7 +82,8 @@ class BlobMemoryControllerTest : public testing::Test {
     std::vector<scoped_refptr<ShareableBlobDataItem>> result;
     for (const auto& item : builder.items()) {
       result.push_back(base::MakeRefCounted<ShareableBlobDataItem>(
-          item->item(), ShareableBlobDataItem::QUOTA_NEEDED));
+          item->item(), ShareableBlobDataItem::QUOTA_NEEDED,
+          /*creator_identity=*/nullptr));
     }
     return result;
   }
@@ -166,6 +171,7 @@ class BlobMemoryControllerTest : public testing::Test {
   base::test::TaskEnvironment task_environment_;
 
   std::optional<base::ScopedDisallowBlocking> disallow_blocking_;
+  base::TestMemoryConsumerRegistry registry_;
 };
 
 TEST_F(BlobMemoryControllerTest, Strategy) {
@@ -602,6 +608,118 @@ TEST_F(BlobMemoryControllerTest, MultipleFilesPaged) {
   RunFileThreadTasks();
   base::RunLoop().RunUntilIdle();
   EXPECT_EQ(0u, controller.disk_usage());
+}
+
+// Paging stops once memory usage, including pending requests, is below the
+// limit, instead of paging every item.
+TEST_F(BlobMemoryControllerTest, PartialEviction) {
+  BlobMemoryController controller(temp_dir_.GetPath(), file_runner_);
+  SetTestMemoryLimits(&controller);
+  AssertEnoughDiskSpace();
+
+  const size_t kItemSize = kTestBlobStorageMinFileSizeBytes;
+  const size_t kLimit =
+      kTestBlobStorageMaxBlobMemorySize - kTestBlobStorageMinFileSizeBytes;
+
+  // Fill memory up to the paging limit with small items.
+  std::vector<scoped_refptr<ShareableBlobDataItem>> small_items;
+  for (size_t i = 0; i < kLimit / kItemSize; i++) {
+    BlobDataBuilder builder("fake");
+    builder.AppendData(std::string(kItemSize, 'e'));
+    std::vector<scoped_refptr<ShareableBlobDataItem>> items =
+        CreateSharedDataItems(builder);
+    base::WeakPtr<QuotaAllocationTask> memory_task =
+        controller.ReserveMemoryQuota(items, GetMemoryRequestCallback());
+    EXPECT_FALSE(memory_task);
+    items[0]->set_state(ItemState::POPULATED_WITH_QUOTA);
+    small_items.insert(small_items.end(), items.begin(), items.end());
+  }
+  controller.NotifyMemoryItemsUsed(small_items);
+  EXPECT_FALSE(file_runner_->HasPendingTask());
+  EXPECT_EQ(kLimit, controller.memory_usage());
+
+  // Request 3 more items worth of memory. Only 3 items need to be paged.
+  const size_t kRequestSize = 3 * kItemSize;
+  BlobDataBuilder builder("fake");
+  builder.AppendFutureData(kRequestSize);
+  std::vector<scoped_refptr<ShareableBlobDataItem>> items =
+      CreateSharedDataItems(builder);
+
+  memory_quota_result_ = false;
+  base::WeakPtr<QuotaAllocationTask> memory_task =
+      controller.ReserveMemoryQuota(items, GetMemoryRequestCallback());
+  EXPECT_TRUE(memory_task);
+  EXPECT_TRUE(file_runner_->HasPendingTask());
+
+  RunFileThreadTasks();
+  base::RunLoop().RunUntilIdle();
+
+  EXPECT_TRUE(memory_quota_result_);
+  EXPECT_EQ(kRequestSize, controller.disk_usage());
+  EXPECT_EQ(kLimit, controller.memory_usage());
+
+  // The 3 least recently used items were paged to disk, the rest stayed in
+  // memory.
+  for (size_t i = 0; i < small_items.size(); i++) {
+    EXPECT_EQ(i < 3 ? BlobDataItem::Type::kFile : BlobDataItem::Type::kBytes,
+              small_items[i]->item()->type())
+        << "index " << i;
+  }
+}
+
+// An item that is being paged to disk doesn't prevent the other items passed
+// to NotifyMemoryItemsUsed() from being tracked for eviction.
+TEST_F(BlobMemoryControllerTest, NotifyMemoryItemsUsedWhilePaging) {
+  BlobMemoryController controller(temp_dir_.GetPath(), file_runner_);
+  SetTestMemoryLimits(&controller);
+  AssertEnoughDiskSpace();
+
+  // Populate item A.
+  BlobDataBuilder builder_a("fake_a");
+  builder_a.AppendData(std::string(300, 'a'));
+  std::vector<scoped_refptr<ShareableBlobDataItem>> items_a =
+      CreateSharedDataItems(builder_a);
+  EXPECT_FALSE(
+      controller.ReserveMemoryQuota(items_a, GetMemoryRequestCallback()));
+  items_a[0]->set_state(ItemState::POPULATED_WITH_QUOTA);
+  controller.NotifyMemoryItemsUsed(items_a);
+  EXPECT_FALSE(file_runner_->HasPendingTask());
+
+  // Reserving item B goes above the paging limit, so item A starts paging.
+  BlobDataBuilder builder_b("fake_b");
+  builder_b.AppendData(std::string(200, 'b'));
+  std::vector<scoped_refptr<ShareableBlobDataItem>> items_b =
+      CreateSharedDataItems(builder_b);
+  EXPECT_FALSE(
+      controller.ReserveMemoryQuota(items_b, GetMemoryRequestCallback()));
+  EXPECT_TRUE(file_runner_->HasPendingTask());
+  items_b[0]->set_state(ItemState::POPULATED_WITH_QUOTA);
+
+  // Notify with A (being paged) first, then B.
+  controller.NotifyMemoryItemsUsed({items_a[0], items_b[0]});
+
+  RunFileThreadTasks();
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(300u, controller.disk_usage());
+  EXPECT_EQ(200u, controller.memory_usage());
+  EXPECT_EQ(BlobDataItem::Type::kFile, items_a[0]->item()->type());
+  EXPECT_EQ(BlobDataItem::Type::kBytes, items_b[0]->item()->type());
+
+  // Reserving item C goes above the paging limit again, so item B is paged.
+  // This only happens if B was tracked.
+  BlobDataBuilder builder_c("fake_c");
+  builder_c.AppendData(std::string(300, 'c'));
+  std::vector<scoped_refptr<ShareableBlobDataItem>> items_c =
+      CreateSharedDataItems(builder_c);
+  EXPECT_FALSE(
+      controller.ReserveMemoryQuota(items_c, GetMemoryRequestCallback()));
+  EXPECT_TRUE(file_runner_->HasPendingTask());
+
+  RunFileThreadTasks();
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(500u, controller.disk_usage());
+  EXPECT_EQ(300u, controller.memory_usage());
+  EXPECT_EQ(BlobDataItem::Type::kFile, items_b[0]->item()->type());
 }
 
 TEST_F(BlobMemoryControllerTest, FullEviction) {
@@ -1125,10 +1243,21 @@ TEST_F(BlobMemoryControllerTest, DiskSpaceUnknown) {
   EXPECT_FALSE(controller.limits().IsDiskSpaceConstrained());
 }
 
-TEST_F(BlobMemoryControllerTest, OnMemoryPressure) {
+TEST_F(BlobMemoryControllerTest, StatelessMemoryPressure) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(base::kStatefulMemoryPressure);
+
   BlobMemoryController controller(temp_dir_.GetPath(), file_runner_);
   SetTestMemoryLimits(&controller);
   AssertEnoughDiskSpace();
+
+  // Let the async registration complete.
+  {
+    base::RunLoop run_loop;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, run_loop.QuitClosure());
+    run_loop.Run();
+  }
 
   char kData[1];
   kData[0] = 'e';
@@ -1152,19 +1281,103 @@ TEST_F(BlobMemoryControllerTest, OnMemoryPressure) {
   EXPECT_FALSE(file_runner_->HasPendingTask());
   EXPECT_EQ(size_to_load, controller.memory_usage());
 
-  controller.OnMemoryPressure(base::MEMORY_PRESSURE_LEVEL_MODERATE);
+  // Trigger moderate memory pressure (50% limit) asynchronously.
+  {
+    base::RunLoop run_loop;
+    registry_.NotifyUpdateMemoryLimitAndReleaseAsync(
+        base::MemoryLimit::ModeratePressureThreshold(), run_loop.QuitClosure());
+    run_loop.Run();
+  }
 
   EXPECT_TRUE(file_runner_->HasPendingTask());
 
   RunFileThreadTasks();
 
-  base::RunLoop().RunUntilIdle();
+  // Let the eviction complete notification run on the main thread.
+  {
+    base::RunLoop run_loop;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, run_loop.QuitClosure());
+    run_loop.Run();
+  }
 
   // 2 page files of size |kTestBlobStorageMaxBlobMemorySize *
   // kTestMaxBlobInMemorySpaceUnderPressureRatio| should be evicted with 1
   // byte left in-memory.
   EXPECT_EQ(1u, controller.memory_usage());
   EXPECT_EQ(size_to_load - 1, controller.disk_usage());
+}
+
+// Without kBlobStatefulMemoryPressure, enabling kStatefulMemoryPressure must
+// not change the behavior: the in-memory quota is never reduced and memory
+// pressure results in one-shot paging to disk.
+TEST_F(BlobMemoryControllerTest, StatefulMemoryPressureBlobDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures({base::kStatefulMemoryPressure},
+                                       {features::kBlobStatefulMemoryPressure});
+
+  BlobMemoryController controller(temp_dir_.GetPath(), file_runner_);
+  SetTestMemoryLimits(&controller);
+  AssertEnoughDiskSpace();
+
+  // Let the async registration complete.
+  {
+    base::RunLoop run_loop;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, run_loop.QuitClosure());
+    run_loop.Run();
+  }
+
+  char kData[1];
+  kData[0] = 'e';
+
+  std::vector<scoped_refptr<ShareableBlobDataItem>> small_items;
+  size_t size_to_load = 2 * kTestBlobStorageMaxBlobMemorySize *
+                            kTestMaxBlobInMemorySpaceUnderPressureRatio +
+                        1;
+  for (size_t i = 0; i < size_to_load; i++) {
+    BlobDataBuilder builder("fake");
+    builder.AppendData(std::string(kData, 1));
+    std::vector<scoped_refptr<ShareableBlobDataItem>> items =
+        CreateSharedDataItems(builder);
+    base::WeakPtr<QuotaAllocationTask> memory_task =
+        controller.ReserveMemoryQuota(items, GetMemoryRequestCallback());
+    EXPECT_FALSE(memory_task);
+    items[0]->set_state(ItemState::POPULATED_WITH_QUOTA);
+    small_items.insert(small_items.end(), items.begin(), items.end());
+  }
+  controller.NotifyMemoryItemsUsed(small_items);
+  EXPECT_FALSE(file_runner_->HasPendingTask());
+  EXPECT_EQ(size_to_load, controller.memory_usage());
+
+  // Trigger moderate memory pressure (50% limit) asynchronously.
+  {
+    base::RunLoop run_loop;
+    registry_.NotifyUpdateMemoryLimitAndReleaseAsync(
+        base::MemoryLimit::ModeratePressureThreshold(), run_loop.QuitClosure());
+    run_loop.Run();
+  }
+
+  // The in-memory quota is not reduced.
+  EXPECT_EQ(kTestBlobStorageMaxBlobMemorySize,
+            controller.limits().max_blob_in_memory_space);
+  EXPECT_TRUE(file_runner_->HasPendingTask());
+
+  RunFileThreadTasks();
+
+  // Let the eviction complete notification run on the main thread.
+  {
+    base::RunLoop run_loop;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, run_loop.QuitClosure());
+    run_loop.Run();
+  }
+
+  // Same result as the legacy one-shot eviction.
+  EXPECT_EQ(1u, controller.memory_usage());
+  EXPECT_EQ(size_to_load - 1, controller.disk_usage());
+  EXPECT_EQ(kTestBlobStorageMaxBlobMemorySize,
+            controller.limits().max_blob_in_memory_space);
 }
 
 TEST_F(BlobMemoryControllerTest, LowMemoryDevice) {
@@ -1176,6 +1389,171 @@ TEST_F(BlobMemoryControllerTest, LowMemoryDevice) {
   controller.CallWhenStorageLimitsAreKnown(loop.QuitClosure());
   loop.Run();
   EXPECT_TRUE(controller.limits().IsValid());
+}
+
+TEST_F(BlobMemoryControllerTest, StatefulMemoryPressure) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      {base::kStatefulMemoryPressure, features::kBlobStatefulMemoryPressure},
+      {});
+
+  BlobMemoryController controller(temp_dir_.GetPath(), file_runner_);
+  SetTestMemoryLimits(&controller);
+  AssertEnoughDiskSpace();
+
+  // Let the async registration complete.
+  {
+    base::RunLoop run_loop;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, run_loop.QuitClosure());
+    run_loop.Run();
+  }
+
+  std::string kData(100, 'e');
+
+  std::vector<scoped_refptr<ShareableBlobDataItem>> items;
+  for (int i = 0; i < 4; ++i) {
+    BlobDataBuilder builder("fake");
+    builder.AppendData(kData);
+    std::vector<scoped_refptr<ShareableBlobDataItem>> builder_items =
+        CreateSharedDataItems(builder);
+    base::WeakPtr<QuotaAllocationTask> memory_task =
+        controller.ReserveMemoryQuota(builder_items,
+                                      GetMemoryRequestCallback());
+    EXPECT_FALSE(memory_task);
+    builder_items[0]->set_state(ItemState::POPULATED_WITH_QUOTA);
+    items.insert(items.end(), builder_items.begin(), builder_items.end());
+  }
+  controller.NotifyMemoryItemsUsed(items);
+  EXPECT_FALSE(file_runner_->HasPendingTask());
+  EXPECT_EQ(400u, controller.memory_usage());
+
+  // Trigger stateful limit update to 50% (moderate pressure threshold).
+  {
+    base::RunLoop run_loop;
+    registry_.NotifyUpdateMemoryLimitAsync(
+        base::MemoryLimit::ModeratePressureThreshold(), run_loop.QuitClosure());
+    run_loop.Run();
+  }
+
+  EXPECT_EQ(400u, controller.limits().max_blob_in_memory_space);
+  EXPECT_FALSE(file_runner_->HasPendingTask());
+
+  // Now trigger OnReleaseMemory().
+  {
+    base::RunLoop run_loop;
+    registry_.NotifyReleaseMemoryAsync(run_loop.QuitClosure());
+    run_loop.Run();
+  }
+
+  EXPECT_EQ(250u, controller.limits().max_blob_in_memory_space);
+  EXPECT_TRUE(file_runner_->HasPendingTask());
+
+  RunFileThreadTasks();
+
+  // Let the eviction complete.
+  {
+    base::RunLoop run_loop;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, run_loop.QuitClosure());
+    run_loop.Run();
+  }
+
+  // Only enough items are paged to get below the limit.
+  EXPECT_EQ(200u, controller.memory_usage());
+  EXPECT_EQ(200ull, controller.disk_usage());
+
+  // Set limit back to 100% (none pressure).
+  {
+    base::RunLoop run_loop;
+    registry_.NotifyUpdateMemoryLimitAndReleaseAsync(
+        base::MemoryLimit::NoPressureThreshold(), run_loop.QuitClosure());
+    run_loop.Run();
+  }
+
+  EXPECT_EQ(500u, controller.limits().max_blob_in_memory_space);
+  EXPECT_EQ(200u, controller.memory_usage());
+
+  // Verify we can allocate more memory now that the limit is restored to 500.
+  // Allocate 200 bytes.
+  std::vector<scoped_refptr<ShareableBlobDataItem>> new_items;
+  for (int i = 0; i < 2; ++i) {
+    BlobDataBuilder builder2("new_fake");
+    builder2.AppendData(kData);
+    std::vector<scoped_refptr<ShareableBlobDataItem>> builder_items =
+        CreateSharedDataItems(builder2);
+    base::WeakPtr<QuotaAllocationTask> memory_task =
+        controller.ReserveMemoryQuota(builder_items,
+                                      GetMemoryRequestCallback());
+    EXPECT_FALSE(memory_task);
+    builder_items[0]->set_state(ItemState::POPULATED_WITH_QUOTA);
+    new_items.insert(new_items.end(), builder_items.begin(),
+                     builder_items.end());
+  }
+  controller.NotifyMemoryItemsUsed(new_items);
+  EXPECT_FALSE(file_runner_->HasPendingTask());
+  EXPECT_EQ(400u, controller.memory_usage());
+}
+
+TEST_F(BlobMemoryControllerTest, StatefulMemoryPressureCriticalBypass) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      {base::kStatefulMemoryPressure, features::kBlobStatefulMemoryPressure},
+      {});
+
+  BlobMemoryController controller(temp_dir_.GetPath(), file_runner_);
+  SetTestMemoryLimits(&controller);
+  AssertEnoughDiskSpace();
+
+  // Let the async registration complete.
+  {
+    base::RunLoop run_loop;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, run_loop.QuitClosure());
+    run_loop.Run();
+  }
+
+  std::string kData(100, 'e');
+
+  std::vector<scoped_refptr<ShareableBlobDataItem>> items;
+  for (int i = 0; i < 4; ++i) {
+    BlobDataBuilder builder("fake");
+    builder.AppendData(kData);
+    std::vector<scoped_refptr<ShareableBlobDataItem>> builder_items =
+        CreateSharedDataItems(builder);
+    base::WeakPtr<QuotaAllocationTask> memory_task =
+        controller.ReserveMemoryQuota(builder_items,
+                                      GetMemoryRequestCallback());
+    EXPECT_FALSE(memory_task);
+    builder_items[0]->set_state(ItemState::POPULATED_WITH_QUOTA);
+    items.insert(items.end(), builder_items.begin(), builder_items.end());
+  }
+  controller.NotifyMemoryItemsUsed(items);
+  EXPECT_FALSE(file_runner_->HasPendingTask());
+  EXPECT_EQ(400u, controller.memory_usage());
+
+  // Trigger stateful limit update to 10% (critical pressure threshold, < 50%).
+  {
+    base::RunLoop run_loop;
+    registry_.NotifyUpdateMemoryLimitAsync(base::MemoryLimit::FromPercent(10),
+                                           run_loop.QuitClosure());
+    run_loop.Run();
+  }
+
+  // Limit should NOT be updated because we bypass it.
+  EXPECT_EQ(500u, controller.limits().max_blob_in_memory_space);
+  EXPECT_FALSE(file_runner_->HasPendingTask());
+
+  // Now trigger OnReleaseMemory().
+  {
+    base::RunLoop run_loop;
+    registry_.NotifyReleaseMemoryAsync(run_loop.QuitClosure());
+    run_loop.Run();
+  }
+
+  // Still no eviction should be scheduled.
+  EXPECT_FALSE(file_runner_->HasPendingTask());
+  EXPECT_EQ(400u, controller.memory_usage());
 }
 
 }  // namespace storage

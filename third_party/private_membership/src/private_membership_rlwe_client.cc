@@ -22,7 +22,7 @@
 #include <utility>
 #include <vector>
 
-#include "third_party/private-join-and-compute/src/crypto/ec_commutative_cipher.h"
+#include "third_party/private-join-and-compute/src/private_join_and_compute/crypto/ec_commutative_cipher.h"
 #include "third_party/private_membership/src/internal/crypto_utils.h"
 #include "third_party/private_membership/src/private_membership.pb.h"
 #include "third_party/private_membership/src/private_membership_rlwe.pb.h"
@@ -351,7 +351,8 @@ PrivateMembershipRlweClient::CheckMembership(
     const auto& encrypted_id = encrypted_id_value_pair.encrypted_id();
     // Check encrypted_id is a prefix of to_match_hash. If it is, then the id
     // is a member.
-    if (std::equal(encrypted_id.begin(), encrypted_id.end(),
+    if (encrypted_id.size() <= to_match_hash.size() &&
+        std::equal(encrypted_id.begin(), encrypted_id.end(),
                    to_match_hash.begin())) {
       membership_response.set_is_member(true);
       if (!encrypted_id_value_pair.encrypted_value().empty()) {

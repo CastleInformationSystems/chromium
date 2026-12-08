@@ -4,38 +4,22 @@
 
 import 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
 
-import {currentReadHighlightClass, isRectVisible, MovementGranularity, NodeStore, PARENT_OF_HIGHLIGHT_CLASS, PhraseHighlight, previousReadHighlightClass, ReadAloudNode, SentenceHighlight, WordHighlight} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
-import {assertEquals, assertFalse, assertGT, assertLE, assertLT, assertNotEquals, assertStringContains, assertStringExcludes, assertTrue} from 'chrome-untrusted://webui-test/chai_assert.js';
+import type {NodeStore} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
+import {currentReadHighlightClass, MovementGranularity, PARENT_OF_HIGHLIGHT_CLASS, PhraseHighlight, previousReadHighlightClass, ReadAloudNode, SentenceHighlight, WordHighlight} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
+import {assertEquals, assertFalse, assertGT, assertNotEquals, assertTrue} from 'chrome-untrusted://webui-test/chai_assert.js';
 
-import {FakeReadingMode} from './fake_reading_mode.js';
+import {assertHtml, assertHtmlContains, assertHtmlExcludes, setupTestEnvironment, setWindowSize} from './common.js';
 
 suite('Movement', () => {
   let nodeStore: NodeStore;
 
   setup(() => {
-    // Clearing the DOM should always be done first.
-    document.body.innerHTML = window.trustedTypes!.emptyHTML;
-    const readingMode = new FakeReadingMode();
-    chrome.readingMode = readingMode as unknown as typeof chrome.readingMode;
-    nodeStore = NodeStore.getInstance();
-    nodeStore.clear();
+    const result = setupTestEnvironment();
+    // Always set a large innerHeight and innerWidth to ensure elements are
+    // considered visible and don't wrap unexpectedly in tests.
+    setWindowSize(1000, 1000);
+    nodeStore = result.nodeStore;
   });
-
-  function assertHtml(html: string, id: number) {
-    assertEquals(
-        html, (nodeStore.getDomNode(id) as Element).innerHTML,
-        (nodeStore.getDomNode(id) as Element).innerHTML);
-  }
-
-  function assertHtmlContains(partialHtml: string, id: number) {
-    assertStringContains(
-        (nodeStore.getDomNode(id) as Element).innerHTML, partialHtml);
-  }
-
-  function assertHtmlExcludes(partialHtml: string, id: number) {
-    assertStringExcludes(
-        (nodeStore.getDomNode(id) as Element).innerHTML, partialHtml);
-  }
 
   suite('MovementGranularity', () => {
     test('isEmpty is true when no highlights are added', () => {
@@ -48,7 +32,7 @@ suite('Movement', () => {
       const p = document.createElement('p');
       p.innerText = 'I\'m gonna make a change';
       nodeStore.setDomNode(p, id);
-      const segments = [{node: ReadAloudNode.create(p)!, start: 0, length: 5}];
+      const segments = [{node: ReadAloudNode.create(p), start: 0, length: 5}];
 
       const granularity = new MovementGranularity();
       granularity.addHighlight(new SentenceHighlight(segments));
@@ -62,7 +46,7 @@ suite('Movement', () => {
       p1.innerText = 'For once in my life.';
       nodeStore.setDomNode(p1, id1);
       const segments1 = [{
-        node: ReadAloudNode.create(p1)!,
+        node: ReadAloudNode.create(p1),
         start: 0,
         length: p1.innerText.length,
       }];
@@ -71,7 +55,7 @@ suite('Movement', () => {
       p2.innerText = 'It\'s gonna feel real good, ';
       nodeStore.setDomNode(p2, id2);
       const segments2 = [{
-        node: ReadAloudNode.create(p2)!,
+        node: ReadAloudNode.create(p2),
         start: 0,
         length: p2.innerText.length,
       }];
@@ -97,7 +81,7 @@ suite('Movement', () => {
       p1.innerText = 'For once in my life.';
       nodeStore.setDomNode(p1, id1);
       const segments1 = [{
-        node: ReadAloudNode.create(p1)!,
+        node: ReadAloudNode.create(p1),
         start: 0,
         length: p1.innerText.length,
       }];
@@ -106,7 +90,7 @@ suite('Movement', () => {
       p2.innerText = 'It\'s gonna feel real good, ';
       nodeStore.setDomNode(p2, id2);
       const segments2 = [{
-        node: ReadAloudNode.create(p2)!,
+        node: ReadAloudNode.create(p2),
         start: 0,
         length: p2.innerText.length,
       }];
@@ -125,12 +109,15 @@ suite('Movement', () => {
     test('scroll into view', () => {
       // Create a scrollable container to act as our "viewport".
       const container = document.createElement('div');
-      container.style.height = window.innerHeight + 'px';
+      container.style.height = '100px';
       container.style.overflow = 'scroll';
+      container.style.position = 'absolute';
+      container.style.top = '0px';
+      container.style.left = '0px';
       document.body.appendChild(container);
       // Add enough content to cause scrolling.
       const spacer = document.createElement('div');
-      spacer.style.height = window.innerHeight + 1 + 'px';
+      spacer.style.height = '10000px';
       container.appendChild(spacer);
       // This is the target element, initially not visible.
       const targetP = document.createElement('p');
@@ -140,7 +127,7 @@ suite('Movement', () => {
       nodeStore.setDomNode(targetP, TARGET_NODE_ID);
       // Highlight the off-screen element
       const segments = [{
-        node: ReadAloudNode.create(targetP)!,
+        node: ReadAloudNode.create(targetP),
         start: 0,
         length: targetP.innerText.length,
       }];
@@ -152,29 +139,26 @@ suite('Movement', () => {
       // The highlight should start offscreen
       assertEquals(0, container.scrollTop);
       assertFalse(granularity.isVisible());
-      let bounds = element.getBoundingClientRect();
-      assertGT(bounds.top, window.innerHeight);
-      assertGT(bounds.bottom, window.innerHeight);
 
       granularity.scrollIntoView();
 
       // The highlight should now be fully onscreen
       assertGT(container.scrollTop, 0);
       assertTrue(granularity.isVisible());
-      bounds = element.getBoundingClientRect();
-      assertGT(bounds.top, 0);
-      assertLT(bounds.bottom, container.scrollTop + window.innerHeight);
     });
 
     test('scroll into view with large highlight', () => {
       // Create a scrollable container to act as our "viewport".
       const container = document.createElement('div');
-      container.style.height = window.innerHeight + 'px';
+      container.style.height = '100px';
       container.style.overflow = 'scroll';
+      container.style.position = 'absolute';
+      container.style.top = '0px';
+      container.style.left = '0px';
       document.body.appendChild(container);
       // Add enough content to cause scrolling.
       const spacer = document.createElement('div');
-      spacer.style.height = (window.innerHeight * 2) + 'px';
+      spacer.style.height = '10000px';
       container.appendChild(spacer);
       // This is the target element, initially not visible.
       const targetP = document.createElement('p');
@@ -195,7 +179,7 @@ suite('Movement', () => {
       nodeStore.setDomNode(targetP, TARGET_NODE_ID);
       // Highlight the off-screen element
       const segments = [{
-        node: ReadAloudNode.create(targetP)!,
+        node: ReadAloudNode.create(targetP),
         start: 0,
         length: targetP.innerText.length,
       }];
@@ -207,32 +191,22 @@ suite('Movement', () => {
       // The highlight should start offscreen
       assertEquals(0, container.scrollTop);
       assertFalse(granularity.isVisible());
-      let bounds = element.getBoundingClientRect();
-      window.innerHeight = bounds.height * 1.2;
-      assertGT(bounds.top, window.innerHeight);
-      assertGT(bounds.bottom, window.innerHeight);
-      assertGT(bounds.height, window.innerHeight / 2);
-      assertLT(bounds.height, window.innerHeight);
 
       granularity.scrollIntoView();
 
       // The highlight should now be fully onscreen
       assertGT(container.scrollTop, 0);
       assertTrue(granularity.isVisible());
-      bounds = element.getBoundingClientRect();
-      assertGT(bounds.top, 0);
-      assertLT(bounds.bottom, container.scrollTop + window.innerHeight);
-
-      // Reset window.innerHeight after it's modified to not cause flakiness
-      // with other tests relying on window.innerHeight.
-      window.innerHeight = document.documentElement.clientHeight;
     });
 
     test('scrollIntoView scrolls to make the current highlight visible', () => {
       // Create a scrollable container to act as our "viewport".
       const container = document.createElement('div');
-      container.style.height = window.innerHeight + 'px';
+      container.style.height = '100px';
       container.style.overflow = 'scroll';
+      container.style.position = 'absolute';
+      container.style.top = '0px';
+      container.style.left = '0px';
       document.body.appendChild(container);
 
       // Add an on-screen paragraph.
@@ -243,7 +217,7 @@ suite('Movement', () => {
 
       // Add content to push the next element off-screen.
       const spacer = document.createElement('div');
-      spacer.style.height = window.innerHeight + 'px';
+      spacer.style.height = '10000px';
       container.appendChild(spacer);
 
       // Add an off-screen paragraph.
@@ -256,7 +230,7 @@ suite('Movement', () => {
 
       // The previous highlight that is on-screen.
       const segments1 = [{
-        node: ReadAloudNode.create(onscreenWord)!,
+        node: ReadAloudNode.create(onscreenWord),
         start: 0,
         length: onscreenWord.textContent.length,
       }];
@@ -268,7 +242,7 @@ suite('Movement', () => {
       // The initially off-screen highlight representing the currently
       // spoken text.
       const segments2 = [{
-        node: ReadAloudNode.create(offscreenWord)!,
+        node: ReadAloudNode.create(offscreenWord),
         start: 0,
         length: offscreenWord.textContent.length,
       }];
@@ -276,24 +250,15 @@ suite('Movement', () => {
           new WordHighlight(segments2, offscreenWord.textContent.length);
       granularity.addHighlight(highlight2);
 
-      const currentHighlightElement = highlight2.getElements().at(0);
-      assertTrue(!!currentHighlightElement);
-
-      // Before scrolling, the current highlight should be off-screen.
+      // Initially, the current highlight is not visible.
       assertEquals(0, container.scrollTop);
-      let bounds = currentHighlightElement.getBoundingClientRect();
-      assertFalse(isRectVisible(bounds));
-      assertGT(bounds.top, window.innerHeight);
+      assertFalse(granularity.isVisible());
 
-      // Scroll into view.
       granularity.scrollIntoView();
 
-      // After scrolling, the current highlight should be on-screen.
+      // The current highlight should now be visible.
       assertGT(container.scrollTop, 0);
-      bounds = currentHighlightElement.getBoundingClientRect();
-      assertTrue(isRectVisible(bounds));
-      assertGT(bounds.top, 0);
-      assertLE(bounds.bottom, window.innerHeight);
+      assertTrue(granularity.isVisible());
     });
 
     suite('onWillHighlightWordOrPhrase', () => {
@@ -305,7 +270,7 @@ suite('Movement', () => {
         nodeStore.setDomNode(p, id);
         const granularity = new MovementGranularity();
         const wordSegments =
-            [{node: ReadAloudNode.create(p)!, start: 0, length: 4}];
+            [{node: ReadAloudNode.create(p), start: 0, length: 4}];
         granularity.addHighlight(new WordHighlight(wordSegments, 4));
         assertHtmlContains(currentReadHighlightClass, id);
 
@@ -330,12 +295,12 @@ suite('Movement', () => {
             const granularity = new MovementGranularity();
             const sentenceSegments = [
               {
-                node: ReadAloudNode.create(p1)!,
+                node: ReadAloudNode.create(p1),
                 start: 0,
                 length: p1.innerText.length,
               },
               {
-                node: ReadAloudNode.create(p2)!,
+                node: ReadAloudNode.create(p2),
                 start: 0,
                 length: p2.innerText.length,
               },
@@ -345,7 +310,7 @@ suite('Movement', () => {
             assertHtmlContains(currentReadHighlightClass, id2);
             // After highlighting the sentence, highlight the first word.
             const upcomingWordSegments =
-                [{node: ReadAloudNode.create(p1)!, start: 0, length: 4}];
+                [{node: ReadAloudNode.create(p1), start: 0, length: 4}];
 
             granularity.onWillHighlightWordOrPhrase(upcomingWordSegments);
 
@@ -374,15 +339,15 @@ suite('Movement', () => {
             nodeStore.setDomNode(p3, id3);
 
             const granularity = new MovementGranularity();
-            const p3Node = ReadAloudNode.create(p3)!;
+            const p3Node = ReadAloudNode.create(p3);
             const sentenceSegments = [
               {
-                node: ReadAloudNode.create(p1)!,
+                node: ReadAloudNode.create(p1),
                 start: 0,
                 length: p1.innerText.length,
               },
               {
-                node: ReadAloudNode.create(p2)!,
+                node: ReadAloudNode.create(p2),
                 start: 0,
                 length: p2.innerText.length,
               },
@@ -419,7 +384,7 @@ suite('Movement', () => {
         const granularity = new MovementGranularity();
         const sentenceSegments = [
           {
-            node: ReadAloudNode.create(p)!,
+            node: ReadAloudNode.create(p),
             start: 0,
             length: p.innerText.length,
           },
@@ -445,7 +410,7 @@ suite('Movement', () => {
       p.innerText = text;
       nodeStore.setDomNode(p, id);
       const segments =
-          [{node: ReadAloudNode.create(p)!, start: 0, length: text.length}];
+          [{node: ReadAloudNode.create(p), start: 0, length: text.length}];
 
       const highlight = new SentenceHighlight(segments);
 
@@ -467,12 +432,12 @@ suite('Movement', () => {
       nodeStore.setDomNode(a, id2);
       const segments = [
         {
-          node: ReadAloudNode.create(p)!,
+          node: ReadAloudNode.create(p),
           start: 0,
           length: text1.length,
         },
         {
-          node: ReadAloudNode.create(a)!,
+          node: ReadAloudNode.create(a),
           start: 0,
           length: text2.length,
         },
@@ -498,7 +463,7 @@ suite('Movement', () => {
       nodeStore.setDomNode(p, id);
       const segments = [
         {
-          node: ReadAloudNode.create(p)!,
+          node: ReadAloudNode.create(p),
           start: 0,
           length: text1.length,
         },
@@ -512,10 +477,8 @@ suite('Movement', () => {
       const childNodes = parent.childNodes;
       assertEquals(2, childNodes.length);
       const currentHighlight = childNodes.item(0);
-      assertTrue(!!currentHighlight);
-      assertEquals(
-          currentReadHighlightClass,
-          (currentHighlight as HTMLElement).className);
+      assertTrue(currentHighlight instanceof HTMLElement);
+      assertEquals(currentReadHighlightClass, currentHighlight.className);
       const currentText = currentHighlight.firstChild;
       assertTrue(!!currentText);
       // The new highlight should replace the original paragraph, and the new
@@ -543,7 +506,7 @@ suite('Movement', () => {
       nodeStore.setDomNode(p, id);
       const segments = [
         {
-          node: ReadAloudNode.create(p)!,
+          node: ReadAloudNode.create(p),
           start: text1.length,
           length: text1.length + text2.length,
         },
@@ -557,15 +520,13 @@ suite('Movement', () => {
       const childNodes = parent.childNodes;
       assertEquals(2, childNodes.length);
       const prefix = childNodes.item(0);
-      assertTrue(!!prefix);
-      assertEquals(
-          previousReadHighlightClass, (prefix as HTMLElement).className);
+      assertTrue(prefix instanceof HTMLElement);
+      assertEquals(previousReadHighlightClass, prefix.className);
       const prefixText = prefix.firstChild;
       assertTrue(!!prefixText);
       const current = childNodes.item(1);
-      assertTrue(!!current);
-      assertEquals(
-          currentReadHighlightClass, (current as HTMLElement).className);
+      assertTrue(current instanceof HTMLElement);
+      assertEquals(currentReadHighlightClass, current.className);
       const currentText = current.firstChild;
       assertTrue(!!currentText);
       // The new highlight should replace the original paragraph, and the new
@@ -595,8 +556,8 @@ suite('Movement', () => {
           nodeStore.setDomNode(p1, id1);
           nodeStore.setDomNode(p2, id2);
           const segments = [
-            {node: ReadAloudNode.create(p1)!, start: 0, length: text1.length},
-            {node: ReadAloudNode.create(p2)!, start: 0, length: text2.length},
+            {node: ReadAloudNode.create(p1), start: 0, length: text1.length},
+            {node: ReadAloudNode.create(p2), start: 0, length: text2.length},
           ];
 
           new SentenceHighlight(segments);
@@ -618,7 +579,7 @@ suite('Movement', () => {
       nodeStore.setDomNode(p, id);
       // The segment covers the whole text, but the TTS length is just the word.
       const segments = [{
-        node: ReadAloudNode.create(p)!,
+        node: ReadAloudNode.create(p),
         start: 0,
         length: p.innerText.length,
       }];
@@ -640,7 +601,7 @@ suite('Movement', () => {
       nodeStore.setDomNode(p, id);
       // The segment covers the whole text, but the TTS length is just the word.
       const segments =
-          [{node: ReadAloudNode.create(p)!, start: 0, length: word.length}];
+          [{node: ReadAloudNode.create(p), start: 0, length: word.length}];
 
       new WordHighlight(segments, 0);
 
@@ -661,12 +622,12 @@ suite('Movement', () => {
       nodeStore.setDomNode(p, id);
       const segments = [
         {
-          node: ReadAloudNode.create(p)!,
+          node: ReadAloudNode.create(p),
           start: text1.length,
           length: word.length,
         },
         {
-          node: ReadAloudNode.create(p)!,
+          node: ReadAloudNode.create(p),
           start: text1.length + word.length,
           length: text2.length,
         },
@@ -688,7 +649,7 @@ suite('Movement', () => {
       p.innerText = text;
       nodeStore.setDomNode(p, id);
       const segments =
-          [{node: ReadAloudNode.create(p)!, start: 0, length: text.length}];
+          [{node: ReadAloudNode.create(p), start: 0, length: text.length}];
 
       const highlight = new PhraseHighlight(segments);
 
@@ -710,12 +671,12 @@ suite('Movement', () => {
       nodeStore.setDomNode(a, id2);
       const segments = [
         {
-          node: ReadAloudNode.create(p)!,
+          node: ReadAloudNode.create(p),
           start: 0,
           length: text1.length,
         },
         {
-          node: ReadAloudNode.create(a)!,
+          node: ReadAloudNode.create(a),
           start: 0,
           length: text2.length,
         },
@@ -741,12 +702,12 @@ suite('Movement', () => {
       nodeStore.setDomNode(p, id);
       const segments = [
         {
-          node: ReadAloudNode.create(p)!,
+          node: ReadAloudNode.create(p),
           start: text1.length,
           length: word.length,
         },
         {
-          node: ReadAloudNode.create(p)!,
+          node: ReadAloudNode.create(p),
           start: text1.length + word.length,
           length: text2.length,
         },
@@ -766,7 +727,7 @@ suite('Movement', () => {
     p.innerText = text;
     nodeStore.setDomNode(p, id);
     const segments =
-        [{node: ReadAloudNode.create(p)!, start: 0, length: text.length}];
+        [{node: ReadAloudNode.create(p), start: 0, length: text.length}];
 
     const highlight = new SentenceHighlight(segments);
     assertHtmlContains(currentReadHighlightClass, id);
@@ -785,7 +746,7 @@ suite('Movement', () => {
     p.innerText = text;
     nodeStore.setDomNode(p, id);
     const segments =
-        [{node: ReadAloudNode.create(p)!, start: 0, length: text.length}];
+        [{node: ReadAloudNode.create(p), start: 0, length: text.length}];
 
     const highlight = new SentenceHighlight(segments);
     assertHtmlContains(currentReadHighlightClass, id);
@@ -808,7 +769,8 @@ suite('Movement', () => {
     let segments =
         [{node: readAloudNode, start: prefix.length, length: word.length}];
     new WordHighlight(segments, word.length);
-    let node = nodeStore.getDomNode(id) as HTMLElement;
+    let node = nodeStore.getDomNode(id);
+    assertTrue(node instanceof Element);
     let highlights =
         node.querySelectorAll<HTMLElement>('.' + currentReadHighlightClass);
     assertEquals(1, highlights.length);
@@ -826,7 +788,8 @@ suite('Movement', () => {
       length: phrase.length,
     }];
     new SentenceHighlight(segments);
-    node = nodeStore.getDomNode(id) as HTMLElement;
+    node = nodeStore.getDomNode(id);
+    assertTrue(node instanceof Element);
     highlights =
         node.querySelectorAll<HTMLElement>('.' + currentReadHighlightClass);
     assertEquals(1, highlights.length);
@@ -845,7 +808,7 @@ suite('Movement', () => {
     const text = 'A summer\'s disregard.';
     p.innerText = text;
     nodeStore.setDomNode(p, id);
-    const readAloudNode = ReadAloudNode.create(p)!;
+    const readAloudNode = ReadAloudNode.create(p);
     const segments = [{node: readAloudNode, start: 0, length: text.length}];
     const originalDomNode = readAloudNode.domNode();
 
@@ -859,4 +822,47 @@ suite('Movement', () => {
         newDomNode.classList.contains('parent-of-highlight'),
         'newDomNode does not have parent-of-highlight class');
   });
+
+  test(
+      'does not highlight text nodes directly inside strict table elements',
+      () => {
+        const containerId = 1;
+        const tr = document.createElement('tr');
+        // Simulate the structural whitespace (newline) that breaks the layout.
+        const text = '   \n   ';
+        const whitespaceNode = document.createTextNode(text);
+        tr.appendChild(whitespaceNode);
+        document.body.appendChild(tr);
+
+        // Save the <tr> in the nodeStore to be able to use assertHtmlExcludes.
+        nodeStore.setDomNode(tr, containerId);
+        const readAloudNode = ReadAloudNode.create(whitespaceNode);
+        const segments = [
+          {
+            node: readAloudNode,
+            start: 0,
+            length: text.length,
+          },
+        ];
+
+        // Verify that the highlight is considered empty.
+        const highlight = new SentenceHighlight(segments);
+        assertTrue(highlight.isEmpty());
+
+        // Verify that the TR still has exactly one child (the TextNode) and
+        // that no <span> was injected which would cause HTML foster parenting.
+        const childNodes = tr.childNodes;
+        assertTrue(!!childNodes);
+
+        // Expect a single child
+        assertEquals(1, childNodes.length);
+        const firstChild = childNodes[0];
+        assertTrue(!!firstChild);
+        assertEquals(Node.TEXT_NODE, firstChild.nodeType);
+
+        // Verify at the HTML level that the highlight classes were not
+        // injected.
+        assertHtmlExcludes(PARENT_OF_HIGHLIGHT_CLASS, containerId);
+        assertHtmlExcludes(currentReadHighlightClass, containerId);
+      });
 });

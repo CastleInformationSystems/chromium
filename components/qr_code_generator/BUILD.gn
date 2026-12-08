@@ -2,8 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/buildflag_header.gni")
-import("//build/config/rust.gni")
 import("//testing/libfuzzer/fuzzer_test.gni")
 
 declare_args() {
@@ -11,9 +9,8 @@ declare_args() {
   enable_qr_print = false
 }
 
-# Error type shared between C++ and Rust.
 source_set("error") {
-  sources = [ "error.h" ]
+  public = [ "error.h" ]
 }
 
 source_set("bitmap_generator") {
@@ -28,34 +25,25 @@ source_set("bitmap_generator") {
     "//base",
     "//components/vector_icons",
     "//skia",
+    "//ui/base:features",
     "//ui/gfx",
   ]
 }
 
 source_set("qr_code_generator") {
-  sources = [
-    "qr_code_generator.cc",
-    "qr_code_generator.h",
-  ]
+  # Enforces that `qr_code_generator.h` does not #include headers from private
+  # `deps`, which also stops GN from forwarding the Crubit bindings' hard_deps
+  # to targets depending on `:qr_code_generator`.
+  check_includes_strict = true
+  public = [ "qr_code_generator.h" ]
+  sources = [ "qr_code_generator.cc" ]
   deps = [
-    ":qr_code_generator_ffi_glue",
-    "//base",
+    "//build/rust/crubit",
+    "//third_party/rust/qr_code/v2:cpp_api_from_rust",
   ]
   public_deps = [
     ":error",
     "//base",
-  ]
-}
-
-rust_static_library("qr_code_generator_ffi_glue") {
-  allow_unsafe = true  # Needed for FFI that underpins the `cxx` crate.
-  crate_root = "qr_code_generator_ffi_glue.rs"
-  sources = [ "qr_code_generator_ffi_glue.rs" ]
-  cxx_bindings = [ "qr_code_generator_ffi_glue.rs" ]
-  visibility = [ ":qr_code_generator" ]
-  deps = [
-    ":error",
-    "//third_party/rust/qr_code/v2:lib",
   ]
 }
 
@@ -70,6 +58,7 @@ source_set("unit_tests") {
     ":qr_code_generator",
     "//base",
     "//base/test:test_support",
+    "//skia:skia_core_public_headers",
     "//testing/gtest",
   ]
 }

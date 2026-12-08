@@ -12,6 +12,7 @@
 #include "base/android/jni_string.h"
 #include "base/android/scoped_java_ref.h"
 #include "base/feature_list.h"
+#include "base/logging.h"
 #include "components/spellcheck/common/spellcheck_decoration.h"
 #include "components/spellcheck/common/spellcheck_features.h"
 #include "components/spellcheck/common/spellcheck_result.h"
@@ -19,6 +20,7 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/render_process_host.h"
 #include "third_party/blink/public/common/features.h"
+#include "third_party/jni_zero/jni_zero.h"
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
 #include "components/spellcheck/browser/android/jni_headers/SpellCheckerSessionBridge_jni.h"
@@ -64,7 +66,7 @@ void SpellCheckerSessionBridge::RequestTextCheck(
   // input methods have enough information to render an alternative menu.
   if (java_object_.is_null()) {
     java_object_.Reset(Java_SpellCheckerSessionBridge_create(
-        base::android::AttachCurrentThread(), reinterpret_cast<intptr_t>(this),
+        base::android::AttachCurrentThread(), jni_zero::MakeRaw(this),
         base::FeatureList::IsEnabled(spellcheck::kAndroidGrammarCheck),
         /* allowHideSuggestionMenuAttribute= */
         base::FeatureList::IsEnabled(
@@ -113,10 +115,9 @@ void SpellCheckerSessionBridge::ProcessSpellCheckResults(
 
   std::vector<SpellCheckResult> results;
   for (size_t i = 0; i < offsets.size(); i++) {
-    auto suggestions_for_word_array =
-        base::android::ScopedJavaLocalRef<jobjectArray>::Adopt(
-            env, static_cast<jobjectArray>(
-                     env->GetObjectArrayElement(suggestions_array.obj(), i)));
+    auto suggestions_for_word_array = jni_zero::AdoptRef(
+        env, static_cast<jobjectArray>(
+                 env->GetObjectArrayElement(suggestions_array.obj(), i)));
     std::vector<std::u16string> suggestions_for_word;
     base::android::AppendJavaStringArrayToStringVector(
         env, suggestions_for_word_array, &suggestions_for_word);

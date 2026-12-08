@@ -7,11 +7,13 @@
 #include <unicode/utf16.h>
 
 #include "base/check.h"
+#include "base/compiler_specific.h"
 #include "third_party/blink/renderer/platform/wtf/text/ascii_fast_path.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
 #include "third_party/blink/renderer/platform/wtf/text/character_names.h"
 #include "third_party/blink/renderer/platform/wtf/text/character_visitor.h"
 #include "third_party/blink/renderer/platform/wtf/text/code_point_iterator.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_impl.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_internal.h"
@@ -23,32 +25,13 @@
 namespace blink {
 
 namespace {
-class StackStringViewAllocator {
- public:
-  explicit StackStringViewAllocator(
-      StringView::StackBackingStore& backing_store)
-      : backing_store_(backing_store) {}
-  using ResultStringType = StringView;
-
-  template <typename CharType>
-  StringView Alloc(wtf_size_t length, base::span<CharType>& buffer) {
-    buffer = backing_store_.Realloc<CharType>(length);
-    return StringView(buffer);
-  }
-
-  StringView CoerceOriginal(StringView string) { return string; }
-
- private:
-  StringView::StackBackingStore& backing_store_;
-};
+template <typename CharType1, typename CharType2>
+int CodeUnitCompareIgnoringAsciiCase(base::span<const CharType1> c1,
+                                     base::span<const CharType2> c2) {
+  return CodeUnitCompare(c1, c2, [](auto c) { return ToAsciiLower(c); });
+}
 
 }  // namespace
-
-StringView::StringView(const UChar* chars)
-    // SAFETY: It's safe if `chars` points to a NUL-terminated string.
-    : StringView(UNSAFE_BUFFERS(
-          base::span(chars, chars ? LengthOfNullTerminatedString(chars) : 0))) {
-}
 
 #if DCHECK_IS_ON()
 StringView::~StringView() {
@@ -61,7 +44,7 @@ StringView::~StringView() {
 
 // Helper to write a three-byte UTF-8 code point to the buffer, caller must
 // check room is available.
-static inline void PutUTF8Triple(base::span<uint8_t, 3u> buffer, UChar ch) {
+static inline void PutUtf8Triple(base::span<uint8_t, 3u> buffer, UChar ch) {
   DCHECK_GE(ch, 0x0800);
   buffer[0] = ((ch >> 12) & 0x0F) | 0xE0;
   buffer[1] = ((ch >> 6) & 0x3F) | 0x80;
@@ -112,12 +95,12 @@ std::string StringView::Utf8(Utf8ConversionMode mode) const {
         // Conversion fails when there is an unpaired surrogate.  Put
         // replacement character (U+FFFD) instead of the unpaired
         // surrogate.
-        if (result.status != ConversionStatus::kConversionOK) {
+        if (!result.IsSuccess()) {
           DCHECK_LE(0xD800, characters[result.consumed]);
           DCHECK_LE(characters[result.consumed], 0xDFFF);
           // There should be room left, since one UChar hasn't been
           // converted.
-          PutUTF8Triple(buffer.take_first<3u>(), uchar::kReplacementCharacter);
+          PutUtf8Triple(buffer.take_first<3u>(), uchar::kReplacementCharacter);
           result.consumed++;
         }
         characters = characters.subspan(result.consumed);
@@ -153,7 +136,7 @@ std::string StringView::Utf8(Utf8ConversionMode mode) const {
         // There should be room left, since one UChar hasn't been
         // converted.
         auto unpaired_surrogate_buffer = buffer.first<3u>();
-        PutUTF8Triple(unpaired_surrogate_buffer, characters[result.consumed]);
+        PutUtf8Triple(unpaired_surrogate_buffer, characters[result.consumed]);
         buffer_written = unpaired_surrogate_buffer.size();
       }
       buffer_written += result.converted.size();
@@ -184,7 +167,7 @@ bool StringView::ContainsOnlyLatin1OrEmpty() const {
   if (empty() || Is8Bit()) {
     return true;
   }
-  return std::ranges::all_of(Span16(), [](UChar ch) { return ch < 0x0100; });
+  return ContainsOnlyLatin1(Span16());
 }
 
 bool StringView::SubstringContainsOnlyWhitespaceOrEmpty(size_type from,
@@ -192,7 +175,7 @@ bool StringView::SubstringContainsOnlyWhitespaceOrEmpty(size_type from,
   DCHECK_LE(from, to);
   return VisitCharacters(StringView(*this, from, to - from), [](auto chars) {
     for (size_t i = 0; i < chars.size(); ++i) {
-      if (!IsASCIISpace(chars[i])) {
+      if (!IsAsciiSpace(chars[i])) {
         return false;
       }
     }
@@ -217,8 +200,8 @@ StringView::size_type StringView::rfind(UChar ch, size_type start) const {
   if (empty()) {
     return npos;
   }
-  return Is8Bit() ? blink::ReverseFind(Span8(), ch, start)
-                  : blink::ReverseFind(Span16(), ch, start);
+  return Is8Bit() ? internal::ReverseFind(Span8(), ch, start)
+                  : internal::ReverseFind(Span16(), ch, start);
 }
 
 StringView::size_type StringView::rfind(const StringView& value,
@@ -229,7 +212,10 @@ StringView::size_type StringView::rfind(const StringView& value,
   }
   return VisitCharacters(*this, [&](auto chars) {
     if (value_length == 1u) {
-      return blink::ReverseFind(chars, value[0], start);
+      return internal::ReverseFind(
+          chars,
+          value.Is8Bit() ? value.Span8().front() : value.Span16().front(),
+          start);
     }
     return VisitCharacters(value, [&](auto value_chars) {
       return internal::ReverseFind(chars, value_chars, start);
@@ -291,37 +277,37 @@ String StringView::EncodeForDebugging() const {
 
   StringBuilder builder;
   builder.Append('"');
-  for (size_type index = 0; index < length(); ++index) {
-    // Print shorthands for select cases.
-    UChar character = (*this)[index];
-    switch (character) {
-      case '\t':
-        builder.Append("\\t");
-        break;
-      case '\n':
-        builder.Append("\\n");
-        break;
-      case '\r':
-        builder.Append("\\r");
-        break;
-      case '"':
-        builder.Append("\\\"");
-        break;
-      case '\\':
-        builder.Append("\\\\");
-        break;
-      default:
-        if (IsASCIIPrintable(character)) {
-          builder.Append(static_cast<char>(character));
-        } else {
-          // Print "\uXXXX" for control or non-ASCII characters.
-          builder.AppendFormat("\\u%04X", character);
-        }
-        break;
+  VisitCharacters(*this, [&](auto chars) {
+    for (auto character : chars) {
+      switch (character) {
+        case '\t':
+          builder.Append("\\t");
+          break;
+        case '\n':
+          builder.Append("\\n");
+          break;
+        case '\r':
+          builder.Append("\\r");
+          break;
+        case '"':
+          builder.Append("\\\"");
+          break;
+        case '\\':
+          builder.Append("\\\\");
+          break;
+        default:
+          if (IsAsciiPrintable(character)) {
+            builder.Append(static_cast<char>(character));
+          } else {
+            // Print "\uXXXX" for control or non-ASCII characters.
+            FormatTo(builder, "\\u{:04X}", character);
+          }
+          break;
+      }
     }
-  }
+  });
   builder.Append('"');
-  return builder.ToString();
+  return builder.ReleaseString();
 }
 
 bool EqualStringView(const StringView& a, const StringView& b) {
@@ -365,13 +351,7 @@ bool EqualIgnoringAsciiCase(const StringView& a, const StringView& b) {
   });
 }
 
-StringView StringView::LowerASCIIMaybeUsingBuffer(
-    StackBackingStore& buffer) const {
-  return ConvertAsciiCase(*this, LowerConverter(),
-                          StackStringViewAllocator(buffer));
-}
-
-int CodeUnitCompareIgnoringAsciiCase(StringView a, StringView b) {
+int CodeUnitCompareIgnoringAsciiCase(const StringView& a, const StringView& b) {
   if (a.Is8Bit()) {
     return b.Is8Bit() ? CodeUnitCompareIgnoringAsciiCase(a.Span8(), b.Span8())
                       : CodeUnitCompareIgnoringAsciiCase(a.Span8(), b.Span16());
@@ -380,10 +360,11 @@ int CodeUnitCompareIgnoringAsciiCase(StringView a, StringView b) {
                     : CodeUnitCompareIgnoringAsciiCase(a.Span16(), b.Span16());
 }
 
-UChar32 StringView::CodepointAt(size_type i) const {
+UChar32 StringView::CodePointAt(size_type i) const {
   SECURITY_DCHECK(i < length());
-  if (Is8Bit())
-    return (*this)[i];
+  if (Is8Bit()) {
+    return Span8()[i];
+  }
   return blink::CodePointAt(Span16(), i);
 }
 
@@ -401,7 +382,7 @@ StringView::size_type StringView::NextCodePointOffset(size_type i) const {
 
 UChar32 StringView::CodePointAtAndNext(size_type& i) const {
   if (Is8Bit()) {
-    return (*this)[i++];
+    return Span8()[i++];
   }
   return blink::CodePointAtAndNext(Span16(), i);
 }
@@ -414,8 +395,13 @@ CodePointIterator StringView::end() const {
   return CodePointIterator::End(*this);
 }
 
+StringView StringView::substr(size_type offset) const {
+  // `offset` checked by StringView constructor.
+  return StringView(*this, offset);
+}
+
 StringView StringView::substr(size_type offset, size_type len) const {
-  CHECK_LE(offset, length());
+  // `offset` checked by StringView constructor.
   return StringView(*this, offset, std::min(len, length() - offset));
 }
 

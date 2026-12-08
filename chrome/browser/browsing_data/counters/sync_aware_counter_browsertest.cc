@@ -12,12 +12,12 @@
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/history/web_history_service_factory.h"
-#include "chrome/browser/password_manager/account_password_store_factory.h"
-#include "chrome/browser/password_manager/profile_password_store_factory.h"
+#include "chrome/browser/password_manager/factories/account_password_store_factory.h"
+#include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sync/test/integration/sync_service_impl_harness.h"
 #include "chrome/browser/sync/test/integration/sync_test.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/webdata_services/web_data_service_factory.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
@@ -51,18 +51,8 @@ class SyncAwareCounterTest : public SyncTest {
   ~SyncAwareCounterTest() override = default;
 
   void SetUpOnMainThread() override {
-    fake_web_history_service_ =
-        std::make_unique<history::FakeWebHistoryService>();
     run_loop_ = std::make_unique<base::RunLoop>();
     SyncTest::SetUpOnMainThread();
-  }
-
-  history::WebHistoryService* GetFakeWebHistoryService(Profile* profile) {
-    // Check if history sync is enabled.
-    if (WebHistoryServiceFactory::GetForProfile(profile)) {
-      return fake_web_history_service_.get();
-    }
-    return nullptr;
   }
 
   // Callback and result retrieval ---------------------------------------------
@@ -96,7 +86,6 @@ class SyncAwareCounterTest : public SyncTest {
 
  private:
   std::unique_ptr<base::RunLoop> run_loop_;
-  std::unique_ptr<history::FakeWebHistoryService> fake_web_history_service_;
 
   bool finished_;
   bool sync_enabled_;
@@ -115,10 +104,9 @@ IN_PROC_BROWSER_TEST_F(SyncAwareCounterTest, AutofillCounter) {
       WebDataServiceFactory::GetAutofillWebDataForProfile(
           profile, ServiceAccessType::IMPLICIT_ACCESS),
       autofill::AutofillEntityDataManagerFactory::GetForProfile(profile),
-      sync_service);
+      /*entity_metadata_manager=*/nullptr, sync_service);
 
   counter.Init(profile->GetPrefs(),
-               browsing_data::ClearBrowsingDataTab::ADVANCED,
                base::BindRepeating(&SyncAwareCounterTest::OnCounterResult,
                                    base::Unretained(this)));
 
@@ -187,7 +175,6 @@ IN_PROC_BROWSER_TEST_F(SyncAwareCounterTest, PasswordCounter) {
       profile->GetPrefs(), sync_service);
 
   counter.Init(profile->GetPrefs(),
-               browsing_data::ClearBrowsingDataTab::ADVANCED,
                base::BindRepeating(&SyncAwareCounterTest::OnCounterResult,
                                    base::Unretained(this)));
 
@@ -256,13 +243,11 @@ IN_PROC_BROWSER_TEST_F(SyncAwareCounterTest, HistoryCounter) {
   // Set up the fake web history service and the counter.
 
   browsing_data::HistoryCounter counter(
-      HistoryServiceFactory::GetForProfileWithoutCreating(browser()->profile()),
-      base::BindRepeating(&SyncAwareCounterTest::GetFakeWebHistoryService,
-                          base::Unretained(this), base::Unretained(profile)),
-      sync_service);
+      HistoryServiceFactory::GetForProfileWithoutCreating(
+          browser()->GetProfile()),
+      WebHistoryServiceFactory::GetForProfile(profile), sync_service);
 
   counter.Init(profile->GetPrefs(),
-               browsing_data::ClearBrowsingDataTab::ADVANCED,
                base::BindRepeating(&SyncAwareCounterTest::OnCounterResult,
                                    base::Unretained(this)));
 

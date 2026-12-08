@@ -4,13 +4,15 @@
 
 #include "chrome/browser/navigation_predictor/search_engine_preconnector.h"
 
+#include <algorithm>
 #include <limits>
+#include <optional>
 
+#include "base/check.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/metrics/field_trial_params.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/time/default_tick_clock.h"
 #include "base/time/tick_clock.h"
@@ -21,18 +23,80 @@
 #include "chrome/browser/navigation_predictor/navigation_predictor_keyed_service.h"
 #include "chrome/browser/navigation_predictor/navigation_predictor_keyed_service_factory.h"
 #include "chrome/browser/predictors/loading_predictor_config.h"
-#include "chrome/browser/predictors/predictors_traffic_annotations.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/common/pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/search_engines/template_url_service.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/storage_partition.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "net/base/features.h"
 #include "net/base/reconnect_notifier.h"
+#include "net/socket/next_proto.h"
+#include "net/traffic_annotation/network_traffic_annotation.h"
+#include "services/network/public/cpp/constants.h"
+#include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
+
+#if BUILDFLAG(ENABLE_DEVICE_BOUND_SESSIONS)
+#include "chrome/browser/net/device_bound_session_prewarmer.h"
+#include "content/public/browser/network_service_instance.h"
+#endif
 
 namespace {
+
+constexpr net::NetworkTrafficAnnotationTag
+    kSearchEnginePreconnectTrafficAnnotation =
+        net::DefineNetworkTrafficAnnotation("search_engine_preconnect",
+                                            R"(
+    semantics {
+      sender: "Loading Predictor"
+      description:
+        "This request is issued near the start of a navigation to "
+        "speculatively fetch resources that resulting page is predicted to "
+        "request."
+      trigger:
+        "Navigating Chrome (by clicking on a link, bookmark, history item, "
+        "using session restore, etc)."
+      data:
+        "Arbitrary site-controlled data can be included in the URL."
+        "Requests may include cookies."
+      destination: WEBSITE
+      internal {
+        contacts {
+          owners: "//chrome/browser/navigation_predictor/OWNERS"
+        }
+      }
+      user_data {
+        type: SENSITIVE_URL
+        type: WEB_CONTENT
+      }
+      last_reviewed: "2026-09-23"
+    }
+    policy {
+      cookies_allowed: YES
+      cookies_store: "user"
+      setting:
+        "There are a number of ways to prevent this request:"
+        "A) Disable predictive operations under Settings > Performance "
+        "   > Preload pages for faster browsing and searching,"
+        "B) Disable 'Improve search suggestions' under Settings > "
+        "   Sync and Google services > Improve search suggestions"
+      chrome_policy {
+        NetworkPredictionOptions {
+          NetworkPredictionOptions: 2
+        }
+      }
+      chrome_policy {
+        SearchSuggestEnabled {
+          SearchSuggestEnabled: false
+        }
+      }
+    }
+    comments:
+      "This feature can be safely disabled, but enabling it may result in "
+      "faster page loads."
+)");
 
 #if BUILDFLAG(IS_ANDROID)
 const int kDefaultStartupDelayMs = 0;
@@ -70,6 +134,12 @@ base::TimeDelta GetPreconnectInitialRetryInterval() {
   }
   return features::kPreconnectInitialRetryInterval.Get();
 }
+
+#if BUILDFLAG(ENABLE_DEVICE_BOUND_SESSIONS)
+features::DsePrewarmerLifetime GetDsePrewarmerLifetime() {
+  return features::kDeviceBoundSessionsDsePrewarmerMode.Get();
+}
+#endif
 
 }  // namespace
 
@@ -123,6 +193,9 @@ BASE_FEATURE_PARAM(base::TimeDelta,
                    &kAdjustPreconnectRetryInterval,
                    "kPreconnectInitialRetryInterval",
                    base::Milliseconds(kPreconnectRetryDelayMs));
+
+BASE_FEATURE(kResetConnectionFailureOnSessionUsed,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 }  // namespace features
 
 WebContentVisibilityManager::WebContentVisibilityManager()
@@ -187,20 +260,91 @@ bool SearchEnginePreconnector::SearchEnginePreconnect2Enabled() {
 SearchEnginePreconnector::SearchEnginePreconnector(
     content::BrowserContext* browser_context)
     : browser_context_(browser_context) {
-  DCHECK(ShouldBeEnabledForOffTheRecord() ||
-         !browser_context_->IsOffTheRecord());
+  CHECK(ShouldBeEnabledForOffTheRecord() || !browser_context_->IsOffTheRecord(),
+        base::NotFatalUntil::M161);
 }
 
 SearchEnginePreconnector::~SearchEnginePreconnector() = default;
 
+#if BUILDFLAG(ENABLE_DEVICE_BOUND_SESSIONS)
+bool SearchEnginePreconnector::MaybeCreateDeviceBoundSessionPrewarmer(
+    const GURL& prewarm_url,
+    bool is_startup) {
+  if (!prewarm_url.is_valid() || !prewarm_url.SchemeIs(url::kHttpsScheme) ||
+      !base::FeatureList::IsEnabled(
+          features::kDeviceBoundSessionsDsePrewarmer)) {
+    return false;
+  }
+
+  if (device_bound_session_prewarmer_ &&
+      device_bound_session_prewarmer_->prewarm_url() == prewarm_url) {
+    return true;
+  }
+
+  // TODO(crbug.com/544602735): Implement the
+  // DeviceBoundSessionPrewarmer as a KeyedService.
+  device_bound_session_prewarmer_ =
+      std::make_unique<DeviceBoundSessionPrewarmer>(
+          prewarm_url,
+          base::BindRepeating(
+              [](content::BrowserContext* browser_context) {
+                return browser_context->GetDefaultStoragePartition()
+                    ->GetDeviceBoundSessionManager();
+              },
+              browser_context_),
+          content::GetNetworkConnectionTracker());
+  device_bound_session_prewarmer_->Start(is_startup);
+  return true;
+}
+
+void SearchEnginePreconnector::MaybeCreateStickyDeviceBoundSessionPrewarmer(
+    bool is_startup) {
+  switch (GetDsePrewarmerLifetime()) {
+    case features::DsePrewarmerLifetime::kFollowPreconnector:
+      return;
+    case features::DsePrewarmerLifetime::kStickyRespectingPrefs:
+      // Same settings checks as in `PreconnectDSE()`. They are only applied
+      // at creation time: a later change of these settings doesn't destroy
+      // an existing prewarmer.
+      if (!base::FeatureList::IsEnabled(features::kPreconnectToSearch) ||
+          !Profile::FromBrowserContext(browser_context_)
+               ->GetPrefs()
+               ->GetBoolean(prefs::kSearchSuggestEnabled) ||
+          !IsPreconnectEnabled()) {
+        return;
+      }
+      break;
+    case features::DsePrewarmerLifetime::kSticky:
+      break;
+  }
+  MaybeCreateDeviceBoundSessionPrewarmer(GetDefaultSearchEngineOriginURL(),
+                                         is_startup);
+}
+#endif
+
 void SearchEnginePreconnector::StopPreconnecting() {
   preconnector_started_ = false;
+#if BUILDFLAG(ENABLE_DEVICE_BOUND_SESSIONS)
+  // In sticky modes, the prewarmer is kept when the preconnector is stopped.
+  if (GetDsePrewarmerLifetime() ==
+      features::DsePrewarmerLifetime::kFollowPreconnector) {
+    device_bound_session_prewarmer_.reset();
+  }
+#endif
   timer_.Stop();
+  dictionary_prewarmer_.reset();
 }
 
 void SearchEnginePreconnector::StartPreconnecting(bool with_startup_delay) {
   preconnector_started_ = true;
   timer_.Stop();
+
+#if BUILDFLAG(ENABLE_DEVICE_BOUND_SESSIONS)
+  // In sticky modes, the prewarmer doesn't wait for the startup delay.
+  MaybeCreateStickyDeviceBoundSessionPrewarmer(
+      /*is_startup=*/with_startup_delay);
+#endif
+
   if (with_startup_delay) {
     StartPreconnectWithDelay(
         base::Milliseconds(base::GetFieldTrialParamByFeatureAsInt(
@@ -210,25 +354,42 @@ void SearchEnginePreconnector::StartPreconnecting(bool with_startup_delay) {
     return;
   }
 
-  PreconnectDSE();
+  PreconnectDSE(/*is_startup=*/false);
 }
 
-void SearchEnginePreconnector::PreconnectDSE() {
-  DCHECK(ShouldBeEnabledForOffTheRecord() ||
-         !browser_context_->IsOffTheRecord());
-  DCHECK(!timer_.IsRunning());
-  if (!base::FeatureList::IsEnabled(features::kPreconnectToSearch))
+void SearchEnginePreconnector::PreconnectDSE(bool is_startup) {
+  CHECK(ShouldBeEnabledForOffTheRecord() || !browser_context_->IsOffTheRecord(),
+        base::NotFatalUntil::M161);
+  CHECK(!timer_.IsRunning(), base::NotFatalUntil::M161);
+#if BUILDFLAG(ENABLE_DEVICE_BOUND_SESSIONS)
+  absl::Cleanup reset_prewarmer = [this] {
+    // In sticky modes, the prewarmer is kept when preconnecting is skipped.
+    // It is still rebuilt below when the DSE URL changes to another
+    // preconnect-eligible HTTPS engine; otherwise, the previous DSE's
+    // prewarmer is kept.
+    if (GetDsePrewarmerLifetime() ==
+        features::DsePrewarmerLifetime::kFollowPreconnector) {
+      device_bound_session_prewarmer_.reset();
+    }
+  };
+#endif
+  absl::Cleanup reset_dictionary_prewarmer = [this] {
+    dictionary_prewarmer_.reset();
+  };
+  if (!base::FeatureList::IsEnabled(features::kPreconnectToSearch)) {
     return;
+  }
 
   // Don't preconnect unless the user allows search suggestions.
   if (!Profile::FromBrowserContext(browser_context_)
            ->GetPrefs()
-           ->GetBoolean(prefs::kSearchSuggestEnabled))
+           ->GetBoolean(prefs::kSearchSuggestEnabled)) {
     return;
+  }
 
   GURL preconnect_url = GetDefaultSearchEngineOriginURL();
-  if (preconnect_url.GetScheme() != url::kHttpScheme &&
-      preconnect_url.GetScheme() != url::kHttpsScheme) {
+  if (!preconnect_url.SchemeIs(url::kHttpScheme) &&
+      !preconnect_url.SchemeIs(url::kHttpsScheme)) {
     return;
   }
 
@@ -263,24 +424,38 @@ void SearchEnginePreconnector::PreconnectDSE() {
           &SearchEnginePreconnector::OnReconnectObserverPipeDisconnected,
           base::Unretained(this)));
     }
+  } else if (std::optional<base::TimeDelta> initial_rtt =
+                 net::features::GetQuicPreconnectInitialRtt()) {
+    keepalive_config.emplace();
+    keepalive_config->initial_rtt = *initial_rtt;
   }
 
   if (!base::GetFieldTrialParamByFeatureAsBool(features::kPreconnectToSearch,
                                                "skip_in_background",
                                                kDefaultSkipInBackground) ||
       is_browser_app_likely_in_foreground) {
+#if BUILDFLAG(ENABLE_DEVICE_BOUND_SESSIONS)
+    if (MaybeCreateDeviceBoundSessionPrewarmer(preconnect_url, is_startup)) {
+      std::move(reset_prewarmer).Cancel();
+    }
+#endif
+
+    if (MaybePrewarmDictionary(preconnect_url)) {
+      std::move(reset_dictionary_prewarmer).Cancel();
+    }
+
     net::SchemefulSite schemeful_site(preconnect_url);
     auto network_anonymziation_key =
-        net::NetworkAnonymizationKey::CreateSameSite(schemeful_site);
+        net::NetworkAnonymizationKey::CreateSameSite(std::move(schemeful_site));
 
     // Preconnection initiated by search engine is out of scope of connection
-    // allowlist, so there is no `network_restrictions_id`.
+    // allowlist, so there is no-op `network_restrictions_id`.
     // See https://wicg.github.io/connection-allowlists/#threat-model.
     GetPreconnectManager().StartPreconnectUrl(
         preconnect_url, /*allow_credentials=*/true, network_anonymziation_key,
-        predictors::kSearchEnginePreconnectTrafficAnnotation,
+        kSearchEnginePreconnectTrafficAnnotation,
         /*storage_partition_config=*/nullptr,
-        /*network_restrictions_id=*/std::nullopt, std::move(keepalive_config),
+        network::GetNoOpNetworkRestrictionsId(), std::move(keepalive_config),
         std::move(observer));
   }
 
@@ -297,11 +472,13 @@ void SearchEnginePreconnector::PreconnectDSE() {
 GURL SearchEnginePreconnector::GetDefaultSearchEngineOriginURL() const {
   auto* template_service = TemplateURLServiceFactory::GetForProfile(
       Profile::FromBrowserContext(browser_context_));
-  if (!template_service)
+  if (!template_service) {
     return GURL();
+  }
   const auto* search_provider = template_service->GetDefaultSearchProvider();
-  if (!search_provider || !search_provider->data().preconnect_to_search_url)
+  if (!search_provider || !search_provider->data().preconnect_to_search_url) {
     return GURL();
+  }
   return search_provider->GenerateSearchURL({}).DeprecatedGetOriginAsURL();
 }
 
@@ -376,9 +553,11 @@ void SearchEnginePreconnector::StartPreconnectWithDelay(
     PreconnectTriggerEvent event) {
   RecordPreconnectAttemptHistogram(delay, event);
   //  Set/Reset the timer to fire after the specified `delay`.
-  timer_.Start(FROM_HERE, delay,
-               base::BindOnce(&SearchEnginePreconnector::PreconnectDSE,
-                              base::Unretained(this)));
+  timer_.Start(
+      FROM_HERE, delay,
+      base::BindOnce(
+          &SearchEnginePreconnector::PreconnectDSE, base::Unretained(this),
+          /*is_startup=*/event == PreconnectTriggerEvent::kInitialPreconnect));
 }
 
 content::PreconnectManager& SearchEnginePreconnector::GetPreconnectManager() {
@@ -412,7 +591,7 @@ void SearchEnginePreconnector::OnWebContentsVisibilityChanged(
 
   // Attempt reconnect again in case the visibility has changed after the last
   // preconnect attempt so that we will preconnect sooner.
-  PreconnectDSE();
+  PreconnectDSE(/*is_startup=*/false);
 }
 
 bool SearchEnginePreconnector::IsPreconnectEnabled() {
@@ -420,18 +599,42 @@ bool SearchEnginePreconnector::IsPreconnectEnabled() {
       Profile::FromBrowserContext(browser_context_));
 }
 
-void SearchEnginePreconnector::OnSessionClosed() {
-  if (IsShortSession()) {
-    // If we have a short session, we consider that the session was closed due
-    // to an error, and will consider as a failed connection as well.
-    consecutive_connection_failure_++;
-  } else {
-    // If the last session was not short, then it must mean that the connection
-    // was successful. Reset the failure count.
+void SearchEnginePreconnector::OnConnectionEstablished(
+    const net::ConnectionChangeNotifier::EstablishedConnectionInfo& info) {
+  base::UmaHistogramEnumeration(
+      "NavigationPredictor.SearchEnginePreconnector.SessionEstablished."
+      "ConnectionInfo",
+      info.connection_info);
+  base::UmaHistogramTimes(
+      "NavigationPredictor.SearchEnginePreconnector.SessionEstablished."
+      "ConnectionSetupTime",
+      info.connection_setup_time);
+  base::UmaHistogramEnumeration(
+      "NavigationPredictor.SearchEnginePreconnector.SessionEstablished."
+      "Initiator",
+      info.initiator);
+}
+
+void SearchEnginePreconnector::OnSessionClosed(
+    bool was_ever_used_to_create_streams) {
+  if (dictionary_prewarmer_) {
+    dictionary_prewarmer_->OnSessionClosed();
+  }
+  bool reset_on_used = base::FeatureList::IsEnabled(
+      features::kResetConnectionFailureOnSessionUsed);
+  if ((reset_on_used && was_ever_used_to_create_streams) || !IsShortSession()) {
+    // If the session was used or it was not a short session (likely closed due
+    // to idle timeout), then it must mean that the connection was successful.
+    // Reset the failure count.
     base::UmaHistogramCounts1000(
         "NavigationPredictor.SearchEnginePreconnector.ConsecutiveFailures",
         consecutive_connection_failure_);
     consecutive_connection_failure_ = 0;
+  } else {
+    // If we have a short session and it was not used, we consider that the
+    // session was closed due to an error, and will consider as a failed
+    // connection as well.
+    consecutive_connection_failure_++;
   }
   if (RebindPreconnectReceiversEnabled() &&
       OnlyBindOnConnectionClosedOrFailed()) {
@@ -458,6 +661,9 @@ void SearchEnginePreconnector::OnNetworkEvent(net::NetworkChangeEvent event) {
 }
 
 void SearchEnginePreconnector::OnConnectionFailed() {
+  if (dictionary_prewarmer_) {
+    dictionary_prewarmer_->OnConnectionFailed();
+  }
   consecutive_connection_failure_++;
   if (RebindPreconnectReceiversEnabled() &&
       OnlyBindOnConnectionClosedOrFailed()) {
@@ -509,18 +715,49 @@ SearchEnginePreconnector::GetConnectionKeepAliveConfig() {
   net::ConnectionKeepAliveConfig config;
   config.quic_connection_options = net::features::kQuicConnectionOptions.Get();
 
-  // If the device is in low power mode, we will fallback to the old preconnect
-  // interval and disable connection keepalive. This is to avoid the battery
-  // drain when the device is in low power mode.
+  // If the device is in low power mode, fallback to the old preconnect
+  // interval, disable connection keepalive, and leave `initial_rtt` unset so
+  // shortened QUIC handshake PTOs do not trigger extra retransmission wakeups.
   if (ShouldSavePower()) {
-    config.idle_timeout_in_seconds = kPreconnectIntervalSec;
-    config.ping_interval_in_seconds = 0;
+    config.idle_timeout = base::Seconds(kPreconnectIntervalSec);
+    config.ping_interval = base::TimeDelta();
     config.enable_connection_keep_alive = false;
+    CHECK(config.IsValid());
     return config;
   }
 
-  config.idle_timeout_in_seconds = net::features::kIdleTimeoutInSeconds.Get();
-  config.ping_interval_in_seconds = net::features::kPingIntervalInSeconds.Get();
+  config.idle_timeout =
+      base::Seconds(net::features::kIdleTimeoutInSeconds.Get());
+  config.ping_interval =
+      base::Seconds(net::features::kPingIntervalInSeconds.Get());
+  if (!config.IsValid()) {
+    config.idle_timeout =
+        base::Seconds(net::features::kIdleTimeoutInSeconds.default_value);
+    config.ping_interval =
+        base::Seconds(net::features::kPingIntervalInSeconds.default_value);
+  }
   config.enable_connection_keep_alive = true;
+  if (std::optional<base::TimeDelta> initial_rtt =
+          net::features::GetQuicPreconnectInitialRtt()) {
+    config.initial_rtt = *initial_rtt;
+  }
+  CHECK(config.IsValid());
   return config;
+}
+
+bool SearchEnginePreconnector::MaybePrewarmDictionary(const GURL& url) {
+  if (!url.is_valid() || !url.SchemeIs(url::kHttpsScheme) ||
+      !SearchEnginePreconnect2Enabled() ||
+      !base::FeatureList::IsEnabled(
+          features::kSearchEnginePrewarmDictionaryOnPreconnect)) {
+    return false;
+  }
+  if (dictionary_prewarmer_ && dictionary_prewarmer_->prewarm_url() == url) {
+    dictionary_prewarmer_->Refresh();
+    return true;
+  }
+  dictionary_prewarmer_ =
+      std::make_unique<SearchEngineDictionaryPrewarmer>(url, browser_context_);
+  dictionary_prewarmer_->Prewarm();
+  return true;
 }

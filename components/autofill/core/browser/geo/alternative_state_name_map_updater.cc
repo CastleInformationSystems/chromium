@@ -4,32 +4,38 @@
 
 #include "components/autofill/core/browser/geo/alternative_state_name_map_updater.h"
 
+#include <stddef.h>
+#include <stdint.h>
+
 #include <algorithm>
-#include <memory>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
-#include "base/files/file_path.h"
-#include "base/files/file_util.h"
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_helpers.h"
-#include "base/logging.h"
-#include "base/strings/strcat.h"
-#include "base/strings/string_util.h"
+#include "base/functional/callback_forward.h"
+#include "base/location.h"
+#include "base/memory/scoped_refptr.h"
+#include "base/sequence_checker.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
+#include "components/autofill/core/browser/autofill_type.h"
 #include "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
+#include "components/autofill/core/browser/field_types.h"
+#include "components/autofill/core/browser/geo/alternative_state_name_map.h"
 #include "components/autofill/core/browser/geo/alternative_state_name_map_constants.h"
 #include "components/autofill/core/browser/geo/country_data.h"
+#include "components/autofill/core/browser/geo/grit/autofill_alternative_state_name_map_resources.h"
 #include "components/autofill/core/browser/proto/states.pb.h"
-#include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/autofill_l10n_util.h"
-#include "components/autofill/core/common/autofill_prefs.h"
-#include "components/prefs/pref_service.h"
-#include "third_party/zlib/google/compression_utils.h"
 #include "ui/base/resource/resource_bundle.h"
+
 namespace autofill {
 
 int32_t FindResourceIdForCountry(std::string_view country_code) {
@@ -98,9 +104,7 @@ void AlternativeStateNameMapUpdater::PopulateAlternativeStateNameMap(
   CountryToStateNamesListMapping country_to_state_names_map;
   for (const AutofillProfile* profile : profiles) {
     const AlternativeStateNameMap::CountryCode country(
-        base::UTF16ToUTF8(profile->GetInfo(
-            AutofillType(ADDRESS_HOME_COUNTRY, /*is_country_code=*/true),
-            address_data_manager_->app_locale())));
+        base::UTF16ToUTF8(profile->GetRawInfo(ADDRESS_HOME_COUNTRY)));
 
     const AlternativeStateNameMap::StateName state_name(profile->GetInfo(
         ADDRESS_HOME_STATE, address_data_manager_->app_locale()));
@@ -128,15 +132,13 @@ void AlternativeStateNameMapUpdater::LoadStatesData(
     base::OnceClosure done_callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  const std::vector<std::string>& country_codes =
-      CountryDataMap::GetInstance()->country_codes();
+  const CountryDataMap* country_data_map = CountryDataMap::GetInstance();
 
   // Remove all invalid country names.
   std::erase_if(country_to_state_names_map,
-                [&country_codes](
+                [country_data_map](
                     const CountryToStateNamesListMapping::value_type& entry) {
-                  return !std::ranges::contains(country_codes,
-                                                entry.first.value());
+                  return !country_data_map->HasCountryCode(entry.first.value());
                 });
 
   // If there is no valid country to be processed, return early.
@@ -153,7 +155,7 @@ void AlternativeStateNameMapUpdater::LoadStatesData(
   for (const auto& [country_code, states] : country_to_state_names_map) {
     // This is a security check to ensure that we only attempt to read files
     // that match to known countries.
-    if (!std::ranges::contains(country_codes, country_code.value())) {
+    if (!country_data_map->HasCountryCode(country_code.value())) {
       continue;
     }
 

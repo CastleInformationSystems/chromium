@@ -11,12 +11,12 @@
 
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/strings/escape.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/time/time.h"
 #include "build/build_config.h"
 #include "components/password_manager/core/browser/password_manager_metrics_util.h"
 #include "components/password_manager/core/browser/password_reuse_detector.h"
@@ -183,15 +183,6 @@ void PasswordProtectionServiceBase::RequestFinished(
       request->set_is_modal_warning_showing(true);
       warning_shown = true;
     }
-
-    if (request->trigger_type() ==
-            LoginReputationClientRequest::ONE_TIME_PASSWORD_FIELD_DETECTED &&
-        request->HasOtpPhishingVerdictCallback()) {
-      request->TakeOtpPhishingVerdictCallback().Run(
-          response->verdict_type() == LoginReputationClientResponse::PHISHING ||
-          response->verdict_type() ==
-              LoginReputationClientResponse::LOW_REPUTATION);
-    }
   }
 
   ResumeDeferredNavigationsIfNeeded(request);
@@ -206,10 +197,17 @@ void PasswordProtectionServiceBase::RequestFinished(
     // If verdict declares a security sensitive event, log accordingly.
     MaybeRecordSecuritySensitiveEvent(metrics_collector_, verdict);
 
+    ReferrerChain referrer_chain;
+    if (request->request_proto() &&
+        request->request_proto()->frames_size() > 0) {
+      referrer_chain = request->request_proto()->frames(0).referrer_chain();
+    }
+
     MaybeReportPasswordReuseDetected(
         request->main_frame_url(), request->username(),
         request->password_type(),
-        verdict == LoginReputationClientResponse::PHISHING, warning_shown);
+        verdict == LoginReputationClientResponse::PHISHING, warning_shown,
+        referrer_chain);
 
     // Persist a bit in CompromisedCredentials table when saved password is
     // reused on a phishing or low reputation site.
@@ -344,7 +342,7 @@ PasswordProtectionServiceBase::GetPasswordProtectionReusedPasswordAccountType(
     }
     case PasswordType::OTHER_GAIA_PASSWORD: {
       AccountInfo account_info = GetAccountInfoForUsername(username);
-      if (account_info.account_id.empty() ||
+      if (account_info.GetAccountId().empty() ||
           !account_info.GetHostedDomain().has_value()) {
         reused_password_account_type.set_account_type(
             ReusedPasswordAccountType::UNKNOWN);

@@ -13,6 +13,8 @@
 
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_switches.h"
+#include "ash/public/cpp/notification_utils.h"
+#include "base/check_deref.h"
 #include "base/check_op.h"
 #include "base/command_line.h"
 #include "base/files/file_path.h"
@@ -25,11 +27,13 @@
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/run_until.h"
+#include "base/test/scoped_amount_of_physical_memory_override.h"
 #include "base/test/scoped_command_line.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/values.h"
 #include "chrome/browser/ash/app_list/arc/arc_app_list_prefs.h"
 #include "chrome/browser/ash/app_list/arc/arc_app_test.h"
+#include "chrome/browser/ash/arc/arc_migration_guide_notification.h"
 #include "chrome/browser/ash/arc/arc_optin_uma.h"
 #include "chrome/browser/ash/arc/arc_util.h"
 #include "chrome/browser/ash/arc/optin/arc_terms_of_service_oobe_negotiator.h"
@@ -40,13 +44,12 @@
 #include "chrome/browser/ash/arc/test/test_arc_session_manager.h"
 #include "chrome/browser/ash/login/demo_mode/demo_setup_controller.h"
 #include "chrome/browser/ash/login/oobe_screen.h"
-#include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
 #include "chrome/browser/ash/login/users/scoped_account_id_annotator.h"
 #include "chrome/browser/ash/login/wizard_controller.h"
 #include "chrome/browser/ash/policy/arc/fake_android_management_client.h"
 #include "chrome/browser/ash/settings/scoped_cros_settings_test_helper.h"
+#include "chrome/browser/consent_auditor/consent_auditor_factory.h"
 #include "chrome/browser/global_features.h"
-#include "chrome/browser/notifications/notification_display_service_tester.h"
 #include "chrome/browser/policy/profile_policy_connector.h"
 #include "chrome/browser/prefs/browser_prefs.h"
 #include "chrome/browser/prefs/pref_service_syncable_util.h"
@@ -58,14 +61,14 @@
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/testing_profile_manager.h"
 #include "chromeos/ash/components/browser_context_helper/annotated_account_id.h"
-#include "chromeos/ash/components/dbus/arc/arcvm_data_migrator_client.h"
-#include "chromeos/ash/components/dbus/arc/fake_arcvm_data_migrator_client.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/dbus/concierge/concierge_client.h"
 #include "chromeos/ash/components/dbus/dlcservice/dlcservice_client.h"
 #include "chromeos/ash/components/dbus/dlcservice/fake_dlcservice_client.h"
 #include "chromeos/ash/components/dbus/resourced/fake_resourced_client.h"
 #include "chromeos/ash/components/dbus/resourced/resourced_client.h"
 #include "chromeos/ash/components/dbus/session_manager/session_manager_client.h"
+#include "chromeos/ash/components/dbus/upstart/fake_upstart_client.h"
 #include "chromeos/ash/components/dbus/upstart/upstart_client.h"
 #include "chromeos/ash/components/install_attributes/stub_install_attributes.h"
 #include "chromeos/ash/components/login/auth/auth_events_recorder.h"
@@ -84,15 +87,19 @@
 #include "components/policy/proto/chrome_device_policy.pb.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/testing_pref_service.h"
+#include "components/services/app_service/public/cpp/app_service_registry.h"
 #include "components/session_manager/core/fake_session_manager_delegate.h"
 #include "components/session_manager/core/session_manager.h"
+#include "components/session_manager/test/user_session_test_environment.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
 #include "components/sync/test/fake_sync_change_processor.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "components/user_manager/fake_user_manager_delegate.h"
 #include "components/user_manager/known_user.h"
+#include "components/user_manager/multi_user/multi_user_sign_in_policy_controller.h"
 #include "components/user_manager/scoped_user_manager.h"
 #include "components/user_manager/test_helper.h"
+#include "components/user_manager/user.h"
 #include "components/user_manager/user_manager.h"
 #include "components/user_manager/user_manager_impl.h"
 #include "components/user_manager/user_names.h"
@@ -103,6 +110,7 @@
 #include "google_apis/gaia/gaia_urls.h"
 #include "net/http/http_status_code.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/message_center/message_center.h"
 
 // TODO(b/254819616): Replace base::RunLoop().RunUntilIdle() with
 // task_environment_.RunUntilIdle() or Run() & Quit() to make the tests less
@@ -190,11 +198,14 @@ class ShowErrorObserver : public ArcSessionManagerObserver {
 
 class ArcSessionManagerInLoginScreenTest : public testing::Test {
  public:
-  ArcSessionManagerInLoginScreenTest()
-      : fake_user_manager_(std::make_unique<ash::FakeChromeUserManager>()) {
+  ArcSessionManagerInLoginScreenTest() {
     ash::ConciergeClient::InitializeFake(/*fake_cicerone_client=*/nullptr);
     ash::DlcserviceClient::InitializeFake();
     ash::SessionManagerClient::InitializeFakeInMemory();
+
+    user_session_test_environment_ =
+        std::make_unique<ash::test::UserSessionTestEnvironment>(
+            TestingBrowserProcess::GetGlobal()->local_state());
 
     ArcSessionManager::SetUiEnabledForTesting(false);
     SetArcBlockedDueToIncompatibleFileSystemForTesting(false);
@@ -217,6 +228,7 @@ class ArcSessionManagerInLoginScreenTest : public testing::Test {
     arc_session_manager_.reset();
     arc_dlc_installer_.reset();
     arc_service_manager_.reset();
+    user_session_test_environment_.reset();
     ash::SessionManagerClient::Shutdown();
     ash::DlcserviceClient::Shutdown();
     ash::ConciergeClient::Shutdown();
@@ -235,11 +247,11 @@ class ArcSessionManagerInLoginScreenTest : public testing::Test {
 
  private:
   content::BrowserTaskEnvironment task_environment_;
+  std::unique_ptr<ash::test::UserSessionTestEnvironment>
+      user_session_test_environment_;
   std::unique_ptr<ArcServiceManager> arc_service_manager_;
   std::unique_ptr<ArcDlcInstaller> arc_dlc_installer_;
   std::unique_ptr<ArcSessionManager> arc_session_manager_;
-  user_manager::TypedScopedUserManager<ash::FakeChromeUserManager>
-      fake_user_manager_;
 };
 
 // We expect mini instance starts to run if EmitLoginPromptVisible signal is
@@ -320,11 +332,16 @@ class ArcSessionManagerTestBase : public testing::Test {
         TestingBrowserProcess::GetGlobal()->local_state()));
     session_manager_->OnUserManagerCreated(user_manager_.Get());
 
-    ash::ArcVmDataMigratorClient::InitializeFake();
     ash::ConciergeClient::InitializeFake(/*fake_cicerone_client=*/nullptr);
     ash::DlcserviceClient::InitializeFake();
     chromeos::PowerManagerClient::InitializeFake();
     ash::SessionManagerClient::InitializeFakeInMemory();
+    // Default physical memory to 8GB so tests run deterministically regardless
+    // of host test runner RAM size.
+    memory_override_ =
+        std::make_unique<base::test::ScopedAmountOfPhysicalMemoryOverride>(
+            base::GiB(8));
+
     ash::UpstartClient::InitializeFake();
 
     SetArcAvailableCommandLineForTesting(
@@ -374,7 +391,6 @@ class ArcSessionManagerTestBase : public testing::Test {
     chromeos::PowerManagerClient::Shutdown();
     ash::DlcserviceClient::Shutdown();
     ash::ConciergeClient::Shutdown();
-    ash::ArcVmDataMigratorClient::Shutdown();
     // UserManager is created after SessionManager, but destroyed after it.
     session_manager_.reset();
     user_manager_.Reset();
@@ -423,6 +439,27 @@ class ArcSessionManagerTestBase : public testing::Test {
         /*new_user=*/false, /*has_active_session=*/false);
   }
 
+  // Helper method to simulate successful ARC OOBE provisioning for testing.
+  void SimulateOobeProvisioning() {
+    PrefService* const prefs = profile()->GetPrefs();
+    prefs->SetBoolean(prefs::kArcTermsAccepted, true);
+    prefs->SetBoolean(prefs::kArcProvisioningInitiatedFromOobe, true);
+
+    arc_session_manager()->SetProfile(profile());
+    arc_session_manager()->Initialize(
+        ConsentAuditorFactory::GetForProfile(profile()));
+    arc_session_manager()->RequestEnable();
+    arc_session_manager()->StartArcForTesting();
+
+    EXPECT_EQ(ArcSessionManager::State::ACTIVE, arc_session_manager()->state());
+
+    arc::mojom::ArcSignInResultPtr result =
+        arc::mojom::ArcSignInResult::NewSuccess(
+            arc::mojom::ArcSignInSuccess::SUCCESS);
+    arc_session_manager()->OnProvisioningFinished(
+        ArcProvisioningResult(std::move(result)));
+  }
+
  private:
   void StartPreferenceSyncing() const {
     PrefServiceSyncableFromProfile(profile_.get())
@@ -433,6 +470,8 @@ class ArcSessionManagerTestBase : public testing::Test {
   }
 
   content::BrowserTaskEnvironment task_environment_;
+
+  apps::AppServiceRegistry app_service_registry_;
   TestingProfileManager profile_manager_;
   std::unique_ptr<session_manager::SessionManager> session_manager_;
   user_manager::ScopedUserManager user_manager_;
@@ -442,6 +481,8 @@ class ArcSessionManagerTestBase : public testing::Test {
   std::unique_ptr<ArcDlcInstaller> arc_dlc_installer_;
   std::unique_ptr<ArcSessionManager> arc_session_manager_;
   std::unique_ptr<ash::AuthEventsRecorder> auth_events_recorder_;
+  std::unique_ptr<base::test::ScopedAmountOfPhysicalMemoryOverride>
+      memory_override_;
 };
 
 class ArcSessionManagerTest : public ArcSessionManagerTestBase {
@@ -470,13 +511,27 @@ class ArcSessionManagerTest : public ArcSessionManagerTestBase {
   raw_ptr<ash::FakeResourcedClient> resourced_client_ = nullptr;
 };
 
+class ArcSessionManagerNotificationTest : public ArcSessionManagerTest {
+ public:
+  void SetUp() override {
+    ArcSessionManagerTest::SetUp();
+    message_center::MessageCenter::Initialize();
+  }
+
+  void TearDown() override {
+    message_center::MessageCenter::Shutdown();
+    ArcSessionManagerTest::TearDown();
+  }
+};
+
 TEST_F(ArcSessionManagerTest, BaseWorkflow) {
   EXPECT_TRUE(arc_session_manager()->sign_in_start_time().is_null());
   EXPECT_TRUE(arc_session_manager()->pre_start_time().is_null());
   EXPECT_TRUE(arc_session_manager()->start_time().is_null());
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
 
   // By default ARC is not enabled.
   EXPECT_EQ(ArcSessionManager::State::STOPPED, arc_session_manager()->state());
@@ -523,7 +578,8 @@ TEST_F(ArcSessionManagerTest, SignedInWorkflow) {
   prefs->SetBoolean(prefs::kArcSignedIn, true);
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
 
   // By default ARC is not enabled.
   EXPECT_EQ(ArcSessionManager::State::STOPPED, arc_session_manager()->state());
@@ -546,7 +602,8 @@ TEST_F(ArcSessionManagerTest, SignedInWorkflowWithArcOnDemand) {
   prefs->SetBoolean(prefs::kArcPackagesIsUpToDate, true);
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
 
   // By default ARC is not enabled.
   EXPECT_EQ(ArcSessionManager::State::STOPPED, arc_session_manager()->state());
@@ -554,6 +611,7 @@ TEST_F(ArcSessionManagerTest, SignedInWorkflowWithArcOnDemand) {
 
   // When signed-in, enabling ARC results in the READY state.
   arc_session_manager()->RequestEnable();
+  task_environment().RunUntilIdle();
   ASSERT_EQ(ArcSessionManager::State::READY, arc_session_manager()->state());
   ASSERT_TRUE(arc_session_manager()->IsActivationDelayed());
 
@@ -573,7 +631,8 @@ TEST_F(ArcSessionManagerTest, SignedInWorkflowWithDeferringArcActivation) {
   prefs->SetBoolean(prefs::kArcSignedIn, true);
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
 
   base::HistogramTester histogram_tester;
 
@@ -622,7 +681,8 @@ TEST_F(ArcSessionManagerTest,
   prefs->SetBoolean(prefs::kArcSignedIn, true);
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
 
   base::HistogramTester histogram_tester;
 
@@ -691,7 +751,8 @@ TEST_F(ArcSessionManagerTest,
                    std::move(history));
   }
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
 
   base::HistogramTester histogram_tester;
 
@@ -736,7 +797,8 @@ TEST_F(ArcSessionManagerTest,
   prefs->SetBoolean(prefs::kArcSignedIn, true);
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
 
   arc_session_manager()->AllowActivation(
       ArcSessionManager::AllowActivationReason::kUserLaunchAction);
@@ -756,7 +818,8 @@ TEST_F(ArcSessionManagerTest, SignedInWorkflow_ActivationIsAlreadyAllowed) {
   prefs->SetBoolean(prefs::kArcSignedIn, true);
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
 
   // By default ARC is not enabled.
   EXPECT_EQ(ArcSessionManager::State::STOPPED, arc_session_manager()->state());
@@ -771,30 +834,34 @@ TEST_F(ArcSessionManagerTest, SignedInWorkflow_ActivationIsAlreadyAllowed) {
 
 // Tests that tying to enable ARC++ with an incompatible file system fails and
 // shows the user a notification to that effect.
-TEST_F(ArcSessionManagerTest, MigrationGuideNotification) {
+TEST_F(ArcSessionManagerNotificationTest, MigrationGuideNotification) {
   ArcSessionManager::SetUiEnabledForTesting(true);
   ArcSessionManager::EnableCheckAndroidManagementForTesting(false);
   SetArcBlockedDueToIncompatibleFileSystemForTesting(true);
 
-  NotificationDisplayServiceTester notification_service(profile());
-
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   base::RunLoop().RunUntilIdle();
 
   EXPECT_EQ(ArcSessionManager::State::STOPPED, arc_session_manager()->state());
-  auto notifications = notification_service.GetDisplayedNotificationsForType(
-      NotificationHandler::Type::TRANSIENT);
-  ASSERT_EQ(1U, notifications.size());
-  EXPECT_EQ("arc_fs_migration/suggest", notifications[0].id());
+  EXPECT_EQ(
+      1U,
+      message_center::MessageCenter::Get()->GetVisibleNotifications().size());
+  const user_manager::User& user = CHECK_DEREF(
+      ash::BrowserContextHelper::Get()->GetUserByBrowserContext(profile()));
+  EXPECT_TRUE(message_center::MessageCenter::Get()->FindVisibleNotificationById(
+      ash::CreateUserScopedNotificationId(kSuggestNotificationId,
+                                          user.username_hash())));
 }
 
 // Tests that OnArcInitialStart is called  after the successful ARC provisioning
 // on the first start after OptIn.
 TEST_F(ArcSessionManagerTest, ArcInitialStartFirstProvisioning) {
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
 
   ArcInitialStartHandler start_handler(arc_session_manager());
   EXPECT_FALSE(start_handler.was_called());
@@ -829,7 +896,8 @@ TEST_F(ArcSessionManagerTest, ArcInitialStartNextProvisioning) {
   prefs->SetBoolean(prefs::kArcSignedIn, true);
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
 
   ArcInitialStartHandler start_handler(arc_session_manager());
 
@@ -849,7 +917,8 @@ TEST_F(ArcSessionManagerTest, IncompatibleFileSystemBlocksTermsOfService) {
   SetArcBlockedDueToIncompatibleFileSystemForTesting(true);
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
 
   // Enables ARC first time. ToS negotiation should NOT happen.
   arc_session_manager()->RequestEnable();
@@ -869,7 +938,8 @@ TEST_F(ArcSessionManagerTest, IncompatibleFileSystemBlocksArcStart) {
   prefs->SetBoolean(prefs::kArcSignedIn, true);
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
 
   // Enables ARC second time. ARC should NOT start.
   arc_session_manager()->RequestEnable();
@@ -884,7 +954,8 @@ TEST_F(ArcSessionManagerTest, CancelFetchingDisablesArc) {
 
   // Starts ARC.
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   base::RunLoop().RunUntilIdle();
   ASSERT_EQ(ArcSessionManager::State::CHECKING_REQUIREMENTS,
@@ -910,7 +981,8 @@ TEST_F(ArcSessionManagerTest, CloseUIKeepsArcEnabled) {
   // Starts ARC.
   SetArcPlayStoreEnabledForProfile(profile(), true);
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   base::RunLoop().RunUntilIdle();
   ASSERT_EQ(ArcSessionManager::State::CHECKING_REQUIREMENTS,
@@ -938,7 +1010,8 @@ TEST_F(ArcSessionManagerTest, Provisioning_Success) {
   ASSERT_FALSE(prefs->GetBoolean(prefs::kArcSignedIn));
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   ASSERT_EQ(ArcSessionManager::State::CHECKING_REQUIREMENTS,
             arc_session_manager()->state());
@@ -968,7 +1041,8 @@ TEST_F(ArcSessionManagerTest, Provisioning_Success) {
 
 TEST_F(ArcSessionManagerTest, Provisioning_SigninErrorMetric) {
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   arc_session_manager()->EmulateRequirementCheckCompletionForTesting();
 
@@ -987,7 +1061,8 @@ TEST_F(ArcSessionManagerTest, Provisioning_SigninErrorMetric) {
 
 TEST_F(ArcSessionManagerTest, Provisioning_DpcErrorMetric) {
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   arc_session_manager()->EmulateRequirementCheckCompletionForTesting();
 
@@ -1006,7 +1081,8 @@ TEST_F(ArcSessionManagerTest, Provisioning_DpcErrorMetric) {
 
 TEST_F(ArcSessionManagerTest, Provisioning_CheckinErrorMetric) {
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   arc_session_manager()->EmulateRequirementCheckCompletionForTesting();
 
@@ -1025,7 +1101,8 @@ TEST_F(ArcSessionManagerTest, Provisioning_CheckinErrorMetric) {
 
 TEST_F(ArcSessionManagerTest, Provisioning_SuccessMetric_Unmanaged) {
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   arc_session_manager()->EmulateRequirementCheckCompletionForTesting();
 
@@ -1046,7 +1123,8 @@ TEST_F(ArcSessionManagerTest, Provisioning_SuccessMetric_Unmanaged) {
 
 TEST_F(ArcSessionManagerTest, Provisioning_SuccessMetric_Managed) {
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   arc_session_manager()->EmulateRequirementCheckCompletionForTesting();
   profile()->GetProfilePolicyConnector()->OverrideIsManagedForTesting(true);
@@ -1076,7 +1154,8 @@ TEST_F(ArcSessionManagerTest, PlayStoreSuppressed) {
   prefs->SetBoolean(prefs::kArcProvisioningInitiatedFromOobe, true);
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   arc_session_manager()->StartArcForTesting();
 
@@ -1100,6 +1179,77 @@ TEST_F(ArcSessionManagerTest, PlayStoreSuppressed) {
   arc_session_manager()->Shutdown();
 }
 
+TEST_F(ArcSessionManagerTest, PostOobeProvisioningShutdown_4GbDevice) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(arc::kShutDownArcPostOobeProvisioning);
+  base::CommandLine::ForCurrentProcess()->AppendSwitch(
+      ash::switches::kEnableArcVm);
+  base::test::ScopedAmountOfPhysicalMemoryOverride memory_override(
+      base::GiB(4));
+
+  SimulateOobeProvisioning();
+
+  // On 4GB device, provisioning initiated from OOBE shuts down ARCVM and
+  // transitions state to READY.
+  EXPECT_EQ(ArcSessionManager::State::READY, arc_session_manager()->state());
+
+  // Subsequent user action (e.g. launching Play Store) activates ARCVM.
+  arc_session_manager()->AllowActivation(
+      ArcSessionManager::AllowActivationReason::kUserLaunchAction);
+  EXPECT_EQ(ArcSessionManager::State::ACTIVE, arc_session_manager()->state());
+
+  arc_session_manager()->Shutdown();
+}
+
+TEST_F(ArcSessionManagerTest, PostOobeProvisioningShutdown_8GbDevice) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(arc::kShutDownArcPostOobeProvisioning);
+  base::CommandLine::ForCurrentProcess()->AppendSwitch(
+      ash::switches::kEnableArcVm);
+  base::test::ScopedAmountOfPhysicalMemoryOverride memory_override(
+      base::GiB(8));
+
+  SimulateOobeProvisioning();
+
+  // On 8GB device, ARCVM remains active after OOBE provisioning.
+  EXPECT_EQ(ArcSessionManager::State::ACTIVE, arc_session_manager()->state());
+
+  arc_session_manager()->Shutdown();
+}
+
+TEST_F(ArcSessionManagerTest, PostOobeProvisioningShutdown_FeatureDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(arc::kShutDownArcPostOobeProvisioning);
+  base::CommandLine::ForCurrentProcess()->AppendSwitch(
+      ash::switches::kEnableArcVm);
+  base::test::ScopedAmountOfPhysicalMemoryOverride memory_override(
+      base::GiB(4));
+
+  SimulateOobeProvisioning();
+
+  // When feature is disabled, ARCVM remains active even on 4GB device.
+  EXPECT_EQ(ArcSessionManager::State::ACTIVE, arc_session_manager()->state());
+
+  arc_session_manager()->Shutdown();
+}
+
+TEST_F(ArcSessionManagerTest, PostOobeProvisioningShutdown_ManagedUser) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(arc::kShutDownArcPostOobeProvisioning);
+  base::CommandLine::ForCurrentProcess()->AppendSwitch(
+      ash::switches::kEnableArcVm);
+  base::test::ScopedAmountOfPhysicalMemoryOverride memory_override(
+      base::GiB(4));
+  profile()->GetProfilePolicyConnector()->OverrideIsManagedForTesting(true);
+
+  SimulateOobeProvisioning();
+
+  // For managed users, ARCVM remains active even on 4GB device.
+  EXPECT_EQ(ArcSessionManager::State::ACTIVE, arc_session_manager()->state());
+
+  arc_session_manager()->Shutdown();
+}
+
 TEST_F(ArcSessionManagerTest, InitiatedFromOobeIsResetOnOptOut) {
   // Set up the situation that terms were accepted in the previous session.
   PrefService* const prefs = profile()->GetPrefs();
@@ -1109,7 +1259,8 @@ TEST_F(ArcSessionManagerTest, InitiatedFromOobeIsResetOnOptOut) {
   prefs->SetBoolean(prefs::kArcProvisioningInitiatedFromOobe, true);
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   EXPECT_TRUE(prefs->GetBoolean(prefs::kArcProvisioningInitiatedFromOobe));
   // Disabling ARC resets suppress state
@@ -1128,7 +1279,8 @@ TEST_F(ArcSessionManagerTest, Provisioning_Restart) {
   prefs->SetBoolean(prefs::kArcSignedIn, true);
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->AllowActivation(
       ArcSessionManager::AllowActivationReason::kImmediateActivation);
   arc_session_manager()->RequestEnable();
@@ -1157,7 +1309,8 @@ TEST_F(ArcSessionManagerTest, RemoveDataDir) {
   // preference is false for managed user, i.e., data dir is being removed at
   // beginning.
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestArcDataRemoval();
   EXPECT_TRUE(
       profile()->GetPrefs()->GetBoolean(prefs::kArcDataRemoveRequested));
@@ -1197,7 +1350,8 @@ TEST_F(ArcSessionManagerTest, RemoveDataDir_Restart) {
   PrefService* const prefs = profile()->GetPrefs();
   prefs->SetBoolean(prefs::kArcDataRemoveRequested, true);
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   EXPECT_TRUE(
       profile()->GetPrefs()->GetBoolean(prefs::kArcDataRemoveRequested));
@@ -1209,166 +1363,55 @@ TEST_F(ArcSessionManagerTest, RemoveDataDir_Restart) {
   arc_session_manager()->Shutdown();
 }
 
-TEST_F(ArcSessionManagerTest, ArcVmDataMigrationInProgress_RequestEnable) {
-  int restart_count = 0;
-  // Replace chrome::AttemptRestart() for testing.
-  // TODO(crbug.com/479113713): now we can inject the behavior at
-  // session_manager::SessionManager via its delegate.
-  arc_session_manager()->SetAttemptRestartCallbackForTesting(
-      base::BindLambdaForTesting([&restart_count]() { ++restart_count; }));
+TEST_F(ArcSessionManagerTest, ArcVmDataMigrationInProgress_WipeData) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(kEnableArcVmDataMigration);
+
+  ash::FakeUpstartClient::Get()->StartRecordingUpstartOperations();
 
   PrefService* const prefs = profile()->GetPrefs();
   prefs->SetBoolean(prefs::kArcTermsAccepted, true);
   prefs->SetBoolean(prefs::kArcSignedIn, true);
   SetArcVmDataMigrationStatus(prefs, ArcVmDataMigrationStatus::kStarted);
 
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(kEnableArcVmDataMigration);
-
-  EXPECT_EQ(prefs->GetInteger(prefs::kArcVmDataMigrationAutoResumeCount), 0);
-
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
-  base::RunLoop().RunUntilIdle();
-  EXPECT_EQ(prefs->GetInteger(prefs::kArcVmDataMigrationAutoResumeCount), 1);
-  EXPECT_EQ(restart_count, 1);
-
-  arc_session_manager()->RequestEnable();
-  base::RunLoop().RunUntilIdle();
-  EXPECT_EQ(arc_session_manager()->state(), ArcSessionManager::State::STOPPED);
-  EXPECT_EQ(prefs->GetInteger(prefs::kArcVmDataMigrationAutoResumeCount), 1);
-  EXPECT_EQ(restart_count, 1);
-
-  arc_session_manager()->Shutdown();
-}
-
-TEST_F(ArcSessionManagerTest,
-       ArcVmDataMigrationInProgress_RequestArcDataRemoval) {
-  int restart_count = 0;
-  // Replace chrome::AttemptRestart() for testing.
-  arc_session_manager()->SetAttemptRestartCallbackForTesting(
-      base::BindLambdaForTesting([&restart_count]() { ++restart_count; }));
-
-  PrefService* const prefs = profile()->GetPrefs();
-  prefs->SetBoolean(prefs::kArcTermsAccepted, true);
-  prefs->SetBoolean(prefs::kArcSignedIn, true);
-  SetArcVmDataMigrationStatus(prefs, ArcVmDataMigrationStatus::kStarted);
-
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(kEnableArcVmDataMigration);
-
-  EXPECT_EQ(prefs->GetInteger(prefs::kArcVmDataMigrationAutoResumeCount), 0);
-
-  arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
-  base::RunLoop().RunUntilIdle();
-  EXPECT_EQ(prefs->GetInteger(prefs::kArcVmDataMigrationAutoResumeCount), 1);
-  EXPECT_EQ(restart_count, 1);
-
-  arc_session_manager()->RequestArcDataRemoval();
-  base::RunLoop().RunUntilIdle();
-  // /data removal request should persist, i.e., /data should not be removed.
-  EXPECT_TRUE(prefs->GetBoolean(prefs::kArcDataRemoveRequested));
-  EXPECT_EQ(arc_session_manager()->state(), ArcSessionManager::State::STOPPED);
-  EXPECT_EQ(prefs->GetInteger(prefs::kArcVmDataMigrationAutoResumeCount), 1);
-  EXPECT_EQ(restart_count, 1);
-
-  arc_session_manager()->Shutdown();
-}
-
-TEST_F(ArcSessionManagerTest, ArcVmDataMigration_MaxAutoResumeCountReached) {
-  int restart_count = 0;
-  // Replace chrome::AttemptRestart() for testing.
-  arc_session_manager()->SetAttemptRestartCallbackForTesting(
-      base::BindLambdaForTesting([&restart_count]() { ++restart_count; }));
-
-  PrefService* const prefs = profile()->GetPrefs();
-  prefs->SetBoolean(prefs::kArcTermsAccepted, true);
-  prefs->SetBoolean(prefs::kArcSignedIn, true);
-  SetArcVmDataMigrationStatus(prefs, ArcVmDataMigrationStatus::kStarted);
-  prefs->SetInteger(prefs::kArcVmDataMigrationAutoResumeCount,
-                    kArcVmDataMigrationMaxAutoResumeCount);
-
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(kEnableArcVmDataMigration);
-
-  arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
-  base::RunLoop().RunUntilIdle();
-  EXPECT_EQ(prefs->GetInteger(prefs::kArcVmDataMigrationAutoResumeCount),
-            kArcVmDataMigrationMaxAutoResumeCount + 1);
-
-  arc_session_manager()->RequestEnable();
-  base::RunLoop().RunUntilIdle();
-  // ARC should be blocked and auto-resume should not be triggered.
-  EXPECT_EQ(arc_session_manager()->state(), ArcSessionManager::State::STOPPED);
-  EXPECT_EQ(restart_count, 0);
-  EXPECT_EQ(prefs->GetInteger(prefs::kArcVmDataMigrationAutoResumeCount),
-            kArcVmDataMigrationMaxAutoResumeCount + 1);
-
-  arc_session_manager()->Shutdown();
-}
-
-TEST_F(ArcSessionManagerTest, ArcVmDataMigrationNecessityChecker_Necessary) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(kEnableArcVmDataMigration);
-  SetArcVmDataMigrationStatus(profile()->GetPrefs(),
-                              ArcVmDataMigrationStatus::kUnnotified);
-  ash::FakeArcVmDataMigratorClient::Get()->set_has_data_to_migrate(true);
-
-  arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
-  arc_session_manager()->RequestEnable();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   base::RunLoop().RunUntilIdle();
 
-  EXPECT_FALSE(arc_session_manager()
-                   ->GetArcSessionRunnerForTesting()
-                   ->use_virtio_blk_data());
-  EXPECT_EQ(GetArcVmDataMigrationStatus(profile()->GetPrefs()),
-            ArcVmDataMigrationStatus::kUnnotified);
-
-  arc_session_manager()->Shutdown();
-}
-
-TEST_F(ArcSessionManagerTest, ArcVmDataMigrationNecessityChecker_Unnecessary) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(kEnableArcVmDataMigration);
-  SetArcVmDataMigrationStatus(profile()->GetPrefs(),
-                              ArcVmDataMigrationStatus::kUnnotified);
-  ash::FakeArcVmDataMigratorClient::Get()->set_has_data_to_migrate(false);
-
-  arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
-  arc_session_manager()->RequestEnable();
-  base::RunLoop().RunUntilIdle();
-
-  EXPECT_TRUE(arc_session_manager()
-                  ->GetArcSessionRunnerForTesting()
-                  ->use_virtio_blk_data());
-  EXPECT_EQ(GetArcVmDataMigrationStatus(profile()->GetPrefs()),
+  // The migration status should be reset to finished and data removal
+  // requested. Because the fake Upstart client handles the removal immediately
+  // in tests, the requested pref will automatically evaluate to false after
+  // completion.
+  EXPECT_EQ(GetArcVmDataMigrationStatus(prefs),
             ArcVmDataMigrationStatus::kFinished);
+  EXPECT_FALSE(prefs->GetBoolean(prefs::kArcDataRemoveRequested));
+
+  const auto ops =
+      ash::FakeUpstartClient::Get()->GetRecordedUpstartOperationsForJob(
+          "arc_2dremove_2ddata");
+  ASSERT_EQ(1u, ops.size());
+  EXPECT_EQ(ash::FakeUpstartClient::UpstartOperationType::START, ops[0].type);
 
   arc_session_manager()->Shutdown();
 }
 
-TEST_F(ArcSessionManagerTest, ArcVmDataMigrationNecessityChecker_Undetermined) {
+TEST_F(ArcSessionManagerTest, ArcVmDataMigration_Unprovisioned_ForcedFinished) {
   base::test::ScopedFeatureList feature_list;
   feature_list.InitAndEnableFeature(kEnableArcVmDataMigration);
-  SetArcVmDataMigrationStatus(profile()->GetPrefs(),
-                              ArcVmDataMigrationStatus::kUnnotified);
-  ash::FakeArcVmDataMigratorClient::Get()->set_has_data_to_migrate(
-      std::nullopt);
+
+  PrefService* const prefs = profile()->GetPrefs();
+  EXPECT_FALSE(prefs->GetBoolean(prefs::kArcSignedIn));
+  SetArcVmDataMigrationStatus(prefs, ArcVmDataMigrationStatus::kUnnotified);
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
-  arc_session_manager()->RequestEnable();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   base::RunLoop().RunUntilIdle();
 
-  EXPECT_FALSE(arc_session_manager()
-                   ->GetArcSessionRunnerForTesting()
-                   ->use_virtio_blk_data());
-  EXPECT_EQ(GetArcVmDataMigrationStatus(profile()->GetPrefs()),
-            ArcVmDataMigrationStatus::kUnnotified);
+  // Migration status should be forced to finished for unprovisioned users.
+  EXPECT_EQ(GetArcVmDataMigrationStatus(prefs),
+            ArcVmDataMigrationStatus::kFinished);
 
   arc_session_manager()->Shutdown();
 }
@@ -1382,7 +1425,8 @@ TEST_F(ArcSessionManagerTest, RegularToChildTransition) {
   base::test::ScopedFeatureList feature_list;
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   EXPECT_FALSE(
       profile()->GetPrefs()->GetBoolean(prefs::kArcDataRemoveRequested));
@@ -1405,7 +1449,8 @@ TEST_F(ArcSessionManagerTest, SetArcSignedIn) {
   prefs->SetBoolean(prefs::kArcSignedIn, true);
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
 
   // By default ARC is not enabled.
   EXPECT_EQ(ArcSessionManager::State::STOPPED, arc_session_manager()->state());
@@ -1427,7 +1472,8 @@ TEST_F(ArcSessionManagerTest, SetArcSignedIn) {
 TEST_F(ArcSessionManagerTest, ClearArcSignedIn) {
   // Start ARC.
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   base::RunLoop().RunUntilIdle();
   ASSERT_EQ(ArcSessionManager::State::CHECKING_REQUIREMENTS,
@@ -1454,7 +1500,8 @@ TEST_F(ArcSessionManagerTest, ClearArcTransitionOnShutdown) {
 
   // Initialize ARC.
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   base::RunLoop().RunUntilIdle();
   ASSERT_EQ(ArcSessionManager::State::CHECKING_REQUIREMENTS,
@@ -1487,7 +1534,8 @@ TEST_F(ArcSessionManagerTest, ClearArcTransitionOnArcDataRemoval) {
 
   // Initialize ARC.
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   base::RunLoop().RunUntilIdle();
   EXPECT_EQ(ArcSessionManager::State::CHECKING_REQUIREMENTS,
@@ -1516,7 +1564,8 @@ TEST_F(ArcSessionManagerTest, ClearArcTransitionOnArcDataRemoval) {
 
 TEST_F(ArcSessionManagerTest, IgnoreSecondErrorReporting) {
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   arc_session_manager()->EmulateRequirementCheckCompletionForTesting();
   EXPECT_EQ(ArcSessionManager::State::ACTIVE, arc_session_manager()->state());
@@ -1544,7 +1593,8 @@ TEST_F(ArcSessionManagerTest, IgnoreSecondErrorReporting) {
 // Test case when skipped ToS flag is not set during the ARC boot.
 TEST_F(ArcSessionManagerTest, SkippedTermsOfServiceNegotiationFalse) {
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
 
   // On initial start skipped ToS flag is not set.
   EXPECT_FALSE(arc_session_manager()->skipped_terms_of_service_negotiation());
@@ -1574,7 +1624,8 @@ TEST_F(ArcSessionManagerTest, SkippedTermsOfServiceNegotiationTrue) {
   prefs->SetBoolean(prefs::kArcSignedIn, true);
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   EXPECT_FALSE(arc_session_manager()->skipped_terms_of_service_negotiation());
   arc_session_manager()->AllowActivation(
       ArcSessionManager::AllowActivationReason::kImmediateActivation);
@@ -1593,7 +1644,8 @@ TEST_F(ArcSessionManagerTest, SkippedTermsOfServiceNegotiationTrue) {
 TEST_F(ArcSessionManagerTest,
        SkippedTermsOfServiceNegotiationOnInternalRestart) {
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->AllowActivation(
       ArcSessionManager::AllowActivationReason::kImmediateActivation);
   arc_session_manager()->RequestEnable();
@@ -1632,10 +1684,12 @@ TEST_F(ArcSessionManagerTest, DataCleanUpOnFirstStart) {
       ash::switches::kArcDataCleanupOnStart);
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
 
-  ArcPlayStoreEnabledPreferenceHandler handler(profile(),
-                                               arc_session_manager());
+  ArcPlayStoreEnabledPreferenceHandler handler(
+      profile(), arc_session_manager(),
+      ConsentAuditorFactory::GetForProfile(profile()));
   handler.Start();
 
   EXPECT_EQ(ArcSessionManager::State::REMOVING_DATA_DIR,
@@ -1671,10 +1725,12 @@ TEST_F(ArcSessionManagerTest, DataCleanUpOnNextStart) {
   prefs->SetBoolean(prefs::kArcEnabled, true);
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
 
-  ArcPlayStoreEnabledPreferenceHandler handler(profile(),
-                                               arc_session_manager());
+  ArcPlayStoreEnabledPreferenceHandler handler(
+      profile(), arc_session_manager(),
+      ConsentAuditorFactory::GetForProfile(profile()));
   handler.Start();
 
   EXPECT_EQ(ArcSessionManager::State::REMOVING_DATA_DIR,
@@ -1689,7 +1745,8 @@ TEST_F(ArcSessionManagerTest, DataCleanUpOnNextStart) {
 TEST_F(ArcSessionManagerTest, RequestDisableDoesNotRemoveData) {
   // Start ARC.
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   base::RunLoop().RunUntilIdle();
   ASSERT_EQ(ArcSessionManager::State::CHECKING_REQUIREMENTS,
@@ -1709,7 +1766,8 @@ TEST_F(ArcSessionManagerTest, RequestDisableDoesNotRemoveData) {
 TEST_F(ArcSessionManagerTest, RequestDisableWithArcDataRemoval) {
   // Start ARC.
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   base::RunLoop().RunUntilIdle();
   ASSERT_EQ(ArcSessionManager::State::CHECKING_REQUIREMENTS,
@@ -1730,7 +1788,8 @@ TEST_F(ArcSessionManagerTest, TimerWithDefaultTimeoutWhenDlcDisabled) {
   // Do not set kEnableArcVm switch. This makes IsArcVmDlcEnabled() return
   // false.
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   arc_session_manager()->EmulateRequirementCheckCompletionForTesting();
 
@@ -1844,7 +1903,8 @@ class ProvisioningErrorDisplayTest
     ArcSessionManagerTest::SetUp();
 
     arc_session_manager()->SetProfile(profile());
-    arc_session_manager()->Initialize();
+    arc_session_manager()->Initialize(
+        ConsentAuditorFactory::GetForProfile(profile()));
     arc_session_manager()->RequestEnable();
   }
 
@@ -1877,7 +1937,8 @@ TEST_F(ArcSessionManagerArcAlwaysStartTest, BaseWorkflow) {
   EXPECT_TRUE(arc_session_manager()->start_time().is_null());
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
 
   // By default ARC is not enabled.
   EXPECT_EQ(ArcSessionManager::State::STOPPED, arc_session_manager()->state());
@@ -1942,7 +2003,9 @@ class ArcSessionManagerPolicyTest
 
  private:
   void CreateLoginDisplayHost() {
-    fake_login_display_host_ = std::make_unique<ash::FakeLoginDisplayHost>();
+    fake_login_display_host_ = std::make_unique<ash::FakeLoginDisplayHost>(
+        TestingBrowserProcess::GetGlobal()->local_state(),
+        /*multi_user_sign_in_policy_controller=*/nullptr);
   }
 
   std::unique_ptr<ash::FakeLoginDisplayHost> fake_login_display_host_;
@@ -1978,7 +2041,8 @@ TEST_P(ArcSessionManagerPolicyTest, SkippingTerms) {
   }
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
 
   // Terms of Service are skipped if ARC is enabled by policy AND (both policies
@@ -2069,7 +2133,8 @@ class ArcSessionManagerPublicSessionTest : public ArcSessionManagerTestBase {
 
 TEST_F(ArcSessionManagerPublicSessionTest, AuthFailure) {
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   EXPECT_EQ(ArcSessionManager::State::ACTIVE, arc_session_manager()->state());
 
@@ -2094,8 +2159,17 @@ class ArcSessionOobeOptInNegotiatorTest
   void SetUp() override {
     ArcSessionManagerTest::SetUp();
 
+    TestingBrowserProcess::GetGlobal()
+        ->platform_part()
+        ->InitializeComponentManager();
+
     ArcSessionManager::SetArcTermsOfServiceOobeNegotiatorEnabledForTesting(
         true);
+
+    // FakeLoginDisplayHost::StartWizard() passes this to WizardController.
+    multi_user_sign_in_policy_controller_ =
+        std::make_unique<user_manager::MultiUserSignInPolicyController>(
+            TestingBrowserProcess::GetGlobal()->local_state(), user_manager());
 
     CreateLoginDisplayHost();
     login_display_host()->StartWizard(ash::OobeScreenId("fake"));
@@ -2103,6 +2177,7 @@ class ArcSessionOobeOptInNegotiatorTest
     std::unique_ptr<ash::ConsolidatedConsentScreen>
         fake_consolidated_consent_screen =
             std::make_unique<ash::ConsolidatedConsentScreen>(
+                TestingBrowserProcess::GetGlobal()->local_state(),
                 TestingBrowserProcess::GetGlobal()
                     ->GetFeatures()
                     ->application_locale_storage(),
@@ -2125,7 +2200,8 @@ class ArcSessionOobeOptInNegotiatorTest
     }
 
     arc_session_manager()->SetProfile(profile());
-    arc_session_manager()->Initialize();
+    arc_session_manager()->Initialize(
+        ConsentAuditorFactory::GetForProfile(profile()));
 
     if (IsArcPlayStoreEnabledForProfile(profile())) {
       arc_session_manager()->RequestEnable();
@@ -2136,8 +2212,15 @@ class ArcSessionOobeOptInNegotiatorTest
     // Correctly stop service.
     arc_session_manager()->Shutdown();
 
+    fake_login_display_host_.reset();
+    multi_user_sign_in_policy_controller_.reset();
+
     ArcSessionManager::SetArcTermsOfServiceOobeNegotiatorEnabledForTesting(
         false);
+
+    TestingBrowserProcess::GetGlobal()
+        ->platform_part()
+        ->ShutdownComponentManager();
 
     ArcSessionManagerTest::TearDown();
   }
@@ -2169,7 +2252,9 @@ class ArcSessionOobeOptInNegotiatorTest
   }
 
   void CreateLoginDisplayHost() {
-    fake_login_display_host_ = std::make_unique<ash::FakeLoginDisplayHost>();
+    fake_login_display_host_ = std::make_unique<ash::FakeLoginDisplayHost>(
+        TestingBrowserProcess::GetGlobal()->local_state(),
+        multi_user_sign_in_policy_controller_.get());
   }
 
   ash::FakeLoginDisplayHost* login_display_host() {
@@ -2178,6 +2263,8 @@ class ArcSessionOobeOptInNegotiatorTest
 
   void CloseLoginDisplayHost() { fake_login_display_host_.reset(); }
 
+  std::unique_ptr<user_manager::MultiUserSignInPolicyController>
+      multi_user_sign_in_policy_controller_;
   std::unique_ptr<ash::FakeLoginDisplayHost> fake_login_display_host_;
 };
 
@@ -2334,7 +2421,8 @@ INSTANTIATE_TEST_SUITE_P(All,
 //   * ARC++ Container is restarted on retry.
 TEST_P(ArcSessionRetryTest, ContainerRestarted) {
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
 
   EXPECT_EQ(ArcSessionManager::State::CHECKING_REQUIREMENTS,
@@ -2437,7 +2525,8 @@ TEST_F(ArcSessionManagerTest, RequestArcEnableMemoryMargin) {
                                  ash::kCrOSMemoryPressureSignalStudyNonArc},
                                 {});
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
 
   arc_session_manager()->RequestEnable();
 
@@ -2451,7 +2540,8 @@ TEST_F(ArcSessionManagerTest, RequestArcDisableMemoryMargin) {
                                  ash::kCrOSMemoryPressureSignalStudyNonArc},
                                 {});
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
 
   arc_session_manager()->RequestDisable();
@@ -2514,7 +2604,8 @@ TEST_P(ArcTransitionToManagedTest, TransitionFlow) {
 
   // Initialize ARC.
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->AllowActivation(
       ArcSessionManager::AllowActivationReason::kImmediateActivation);
   arc_session_manager()->RequestEnable();
@@ -2578,7 +2669,8 @@ TEST_F(ArcSessionManagerTimerTest, TimerNotStartedWhenAlreadyProvisioned) {
   profile()->GetPrefs()->SetBoolean(prefs::kArcSignedIn, true);
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
 
   arc_session_manager()->AllowActivation(
@@ -2597,7 +2689,8 @@ TEST_F(ArcSessionManagerTimerTest,
   EXPECT_FALSE(observer.error_info().has_value());
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   arc_session_manager()->EmulateRequirementCheckCompletionForTesting();
 
@@ -2625,7 +2718,8 @@ TEST_F(ArcSessionManagerTimerTest,
   EXPECT_FALSE(observer.error_info().has_value());
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   arc_session_manager()->EmulateRequirementCheckCompletionForTesting();
 
@@ -2663,7 +2757,8 @@ TEST_F(ArcSessionManagerTimerTest,
   EXPECT_FALSE(observer.error_info().has_value());
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   arc_session_manager()->EmulateRequirementCheckCompletionForTesting();
 
@@ -2697,7 +2792,8 @@ TEST_F(ArcSessionManagerTimerTest,
   EXPECT_FALSE(observer.error_info().has_value());
 
   arc_session_manager()->SetProfile(profile());
-  arc_session_manager()->Initialize();
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
   arc_session_manager()->RequestEnable();
   arc_session_manager()->EmulateRequirementCheckCompletionForTesting();
 

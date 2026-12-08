@@ -5,11 +5,11 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_EVENTS_TOGGLE_EVENT_H_
 #define THIRD_PARTY_BLINK_RENDERER_CORE_EVENTS_TOGGLE_EVENT_H_
 
+#include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/dom/events/event.h"
 
 namespace blink {
 
-class Element;
 class ToggleEventInit;
 
 class ToggleEvent final : public Event {
@@ -44,7 +44,14 @@ class ToggleEvent final : public Event {
   const String& newState() const;
   Element* source() const;
 
+  EventTarget* relatedTarget() const override { return related_target_.Get(); }
+  void SetRelatedTarget(EventTarget* related_target) override {
+    related_target_ = related_target;
+  }
+
   const AtomicString& InterfaceName() const override;
+
+  DispatchEventResult DispatchEvent(EventDispatcher&) override;
 
   void Trace(Visitor*) const override;
 
@@ -52,6 +59,8 @@ class ToggleEvent final : public Event {
   String old_state_;
   String new_state_;
   Member<Element> source_;
+  // Used only to shape the path for browser-generated cross-tree events.
+  Member<EventTarget> related_target_;
 };
 
 }  // namespace blink

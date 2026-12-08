@@ -5,14 +5,17 @@
 #ifndef CHROME_BROWSER_BANNERS_TEST_APP_BANNER_MANAGER_DESKTOP_H_
 #define CHROME_BROWSER_BANNERS_TEST_APP_BANNER_MANAGER_DESKTOP_H_
 
-#include <optional>
-
+#include "base/types/optional_ref.h"
 #include "base/values.h"
 #include "chrome/browser/banners/app_banner_manager_desktop.h"
 #include "content/public/browser/web_contents_observer.h"
 
 namespace content {
 class WebContents;
+}
+
+namespace tabs {
+class TabInterface;
 }
 
 namespace webapps {
@@ -23,7 +26,8 @@ class TestAppBannerManagerDesktop : public AppBannerManagerDesktop,
                                     private AppBannerManager::Observer,
                                     private content::WebContentsObserver {
  public:
-  explicit TestAppBannerManagerDesktop(content::WebContents* web_contents);
+  TestAppBannerManagerDesktop(tabs::TabInterface& tab,
+                              content::WebContents* web_contents);
 
   TestAppBannerManagerDesktop(const TestAppBannerManagerDesktop&) = delete;
   TestAppBannerManagerDesktop& operator=(const TestAppBannerManagerDesktop&) =
@@ -52,7 +56,7 @@ class TestAppBannerManagerDesktop : public AppBannerManagerDesktop,
   void SetCompleteCallback(base::OnceClosure on_complete);
 
   // Returns the internal state of the AppBannerManager.
-  AppBannerManager::State state();
+  AppBannerManager::State state_for_testing() const;
 
   // Block until the current app has been installed.
   void AwaitAppInstall();
@@ -85,11 +89,12 @@ class TestAppBannerManagerDesktop : public AppBannerManagerDesktop,
   // AppBannerManager::Observer:
   void OnInstallableWebAppStatusUpdated(
       InstallableWebAppCheckResult,
-      const std::optional<WebAppBannerData>&) override {}
+      base::optional_ref<const WebAppBannerData>) override {}
   void WillFetchManifest() override;
   void OnInstall() override;
+  void OnBannerShown() override;
   void OnBannerPromptReply() override;
-  void OnComplete() override;
+  void OnComplete(InstallableStatusCode code) override;
 
   bool installable_check_in_progress_ = true;
   base::ListValue debug_log_;

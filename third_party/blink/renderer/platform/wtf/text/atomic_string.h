@@ -62,19 +62,35 @@ class WTF_EXPORT AtomicString {
   USING_FAST_MALLOC(AtomicString);
 
  public:
-  using size_type = string_size_t;
+  using size_type = wtf_size_t;
   static constexpr size_type npos = kNotFound;
 
-  // The function is defined in StringStatics.cpp.
+  // The function is defined in string_statics.cc.
   static void Init();
 
   // Factories ------------------------------------------------------
 
-  // AtomicString::FromUTF8 will return a null string if
-  // the input data contains invalid UTF-8 sequences.
-  static AtomicString FromUTF8(base::span<const uint8_t>);
-  static AtomicString FromUTF8(const char*);
-  static AtomicString FromUTF8(std::string_view);
+  // Interns a compile-time `.rodata` StaticAsciiStringImpl in
+  // AtomicStringTable without allocating on the heap (unless an AtomicString
+  // with the same characters is already alive in AtomicStringTable, in which
+  // case the existing entry is reused). Intended primarily for static
+  // initialization (such as DEFINE_STATIC_LOCAL).
+  template <StaticStringLiteral Str>
+  static AtomicString FromLiteral() {
+    if constexpr (StaticAsciiLiteral<Str>::kLength == 0) {
+      return AtomicString(&StringImpl::g_global_empty, StaticAtomTag{});
+    } else {
+      return AddStaticLiteral(StaticAsciiLiteral<Str>::AtomicImpl());
+    }
+  }
+
+  // AtomicString::FromUtf8 will return a null string if the input data
+  // contains invalid UTF-8 sequences.
+  static AtomicString FromUtf8(base::span<const uint8_t>);
+  static AtomicString FromUtf8(std::string_view utf8_string) {
+    // Not `base::as_byte_span()`, see String::FromUtf8().
+    return FromUtf8(base::as_bytes(base::span<const char>(utf8_string)));
+  }
 
   template <typename IntegerType>
   static AtomicString Number(IntegerType number) {
@@ -82,23 +98,39 @@ class WTF_EXPORT AtomicString {
     return AtomicString(converter.Span());
   }
 
-  static AtomicString Number(double, unsigned precision = 6);
+  static AtomicString Number(double, wtf_size_t precision = 6);
 
   // [string.cons] --------------------------------------------------
 
-  AtomicString() = default;
-  explicit AtomicString(const char* chars)
-      // SAFETY: The below span creation is safe if `chars` points to a
-      // NUL-terminated string.
-      : AtomicString(base::as_bytes(
-            UNSAFE_BUFFERS(base::span(chars, chars ? strlen(chars) : 0u)))) {}
+  constexpr AtomicString() = default;
+  struct StaticAtomTag {};
+  constexpr AtomicString(const StringImpl* static_impl, StaticAtomTag)
+      : string_(static_impl, String::StaticImplTag{}) {}
+  AtomicString(String string, StaticAtomTag) : string_(std::move(string)) {}
+  explicit AtomicString(const char* chars) {
+    if (!chars) {
+      return;
+    }
+    if (chars[0] == '\0') {
+      string_ = String(StringImpl::empty_);
+      return;
+    }
+    // SAFETY: The below span creation is safe if `chars` points to a
+    // NUL-terminated string.
+    *this = AtomicString(base::as_bytes(
+        UNSAFE_BUFFERS(base::span(base::unchecked, chars, strlen(chars)))));
+  }
   explicit AtomicString(base::span<const LChar> chars);
   explicit AtomicString(
       base::span<const UChar> chars,
       AtomicStringUCharEncoding encoding = AtomicStringUCharEncoding::kUnknown);
-  explicit AtomicString(const UChar* chars);
+  template <size_t kLength>
+  explicit AtomicString(const UChar (&chars)[kLength])
+      : AtomicString(base::span(chars).template first<kLength - 1>()) {
+    DCHECK_EQ(chars[kLength - 1], 0);
+  }
 
-  explicit AtomicString(const StringView& view);
+  explicit AtomicString(const StringView& view) : string_(Add(view)) {}
 
   // Constructing an AtomicString from a String / StringImpl can be expensive if
   // the StringImpl is not already atomic.
@@ -110,8 +142,8 @@ class WTF_EXPORT AtomicString {
 
   size_type length() const { return string_.length(); }
   bool empty() const { return string_.empty(); }
-  explicit operator bool() const { return !IsNull(); }
-  bool IsNull() const { return string_.IsNull(); }
+  constexpr explicit operator bool() const { return !IsNull(); }
+  constexpr bool IsNull() const { return string_.IsNull(); }
 
   size_t CharactersSizeInBytes() const {
     return string_.CharactersSizeInBytes();
@@ -119,22 +151,35 @@ class WTF_EXPORT AtomicString {
 
   // [string.access] ------------------------------------------------
 
+  // Returns a code unit at the specified index.
+  // This operator returns 0 if the specified index is out of range.
   UChar operator[](size_type i) const { return string_[i]; }
 
   // [string.operations] --------------------------------------------
 
   bool Is8Bit() const { return string_.Is8Bit(); }
-  StringImpl* Impl() const { return string_.Impl(); }
+  constexpr StringImpl* Impl() const { return string_.Impl(); }
 
-  operator const String&() const { return string_; }
-  const String& GetString() const { return string_; }
+  constexpr operator const String&() const { return string_; }
+  constexpr const String& GetString() const { return string_; }
 
-  unsigned Hash() const { return string_.Impl()->ExistingHash(); }
+  uint32_t Hash() const { return string_.Impl()->ExistingHash(); }
 
+  // Returns an LChar span of the underlying representation of the string.
+  // This function must only be called on 8-bit strings.
   base::span<const LChar> Span8() const { return string_.Span8(); }
+  // Returns an UChar span of the underlying representation of the string.
+  // This function must only be called on 16-bit strings.
   base::span<const UChar> Span16() const { return string_.Span16(); }
 
+  // Returns a std::string containing the characters of this string.
+  // Printable ASCII characters (0x20 to 0x7F) and the null character (0x00)
+  // are preserved. Characters outside of this range (including control
+  // characters and non-ASCII characters) are converted to '?'.
   std::string Ascii() const { return string_.Ascii(); }
+  // Returns a std::string containing the characters of this string encoded as
+  // Latin-1. Characters in the Latin-1 range (0x00 to 0xFF) are preserved.
+  // Characters outside of this range (U+0100 and above) are converted to '?'.
   std::string Latin1() const { return string_.Latin1(); }
   std::string Utf8(
       Utf8ConversionMode mode = Utf8ConversionMode::kLenient) const {
@@ -247,9 +292,9 @@ class WTF_EXPORT AtomicString {
 
   // Returns a lowercase/uppercase version of the string.
   // These functions convert ASCII characters only.
-  static AtomicString LowerASCII(AtomicString source);
-  AtomicString LowerASCII() const;
-  AtomicString UpperASCII() const;
+  static AtomicString ToAsciiLower(AtomicString source);
+  AtomicString ToAsciiLower() const;
+  AtomicString ToAsciiUpper() const;
 
 #ifdef __OBJC__
   operator NSString*() const { return string_; }
@@ -278,8 +323,24 @@ class WTF_EXPORT AtomicString {
       return r;
     return AddSlowCase(r);
   }
+
+  ALWAYS_INLINE static String Add(const StringView& r) {
+    if (r.IsNull()) {
+      return String();
+    }
+    if (!r.length()) {
+      return String(StringImpl::empty_);
+    }
+    if (StringImpl* impl = r.SharedImpl(); impl && impl->IsAtomic()) {
+      return String(impl);
+    }
+    return AddSlowCase(r);
+  }
+
   static String AddSlowCase(String&&);
   static String AddSlowCase(StringImpl*);
+  static String AddSlowCase(const StringView&);
+  static AtomicString AddStaticLiteral(const StringImpl*);
 };
 
 inline bool operator==(const AtomicString& a, const AtomicString& b) {
@@ -302,14 +363,14 @@ inline bool operator==(const char* a, const AtomicString& b) {
 
 // Define external global variables for the commonly used atomic strings.
 // These are only usable from the main thread.
-WTF_EXPORT extern const AtomicString& g_null_atom;
-WTF_EXPORT extern const AtomicString& g_empty_atom;
-WTF_EXPORT extern const AtomicString& g_star_atom;
-WTF_EXPORT extern const AtomicString& g_xml_atom;
-WTF_EXPORT extern const AtomicString& g_xmlns_atom;
-WTF_EXPORT extern const AtomicString& g_xlink_atom;
-WTF_EXPORT extern const AtomicString& g_http_atom;
-WTF_EXPORT extern const AtomicString& g_https_atom;
+WTF_EXPORT extern const AtomicString g_null_atom;
+WTF_EXPORT extern const AtomicString g_empty_atom;
+WTF_EXPORT extern const AtomicString g_star_atom;
+WTF_EXPORT extern const AtomicString g_xml_atom;
+WTF_EXPORT extern const AtomicString g_xmlns_atom;
+WTF_EXPORT extern const AtomicString g_xlink_atom;
+WTF_EXPORT extern const AtomicString g_http_atom;
+WTF_EXPORT extern const AtomicString g_https_atom;
 
 // Pretty printer for gtest and base/logging.*.  It prepends and appends
 // double-quotes, and escapes characters other than ASCII printables.

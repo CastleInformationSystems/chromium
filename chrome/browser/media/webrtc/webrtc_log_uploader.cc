@@ -89,8 +89,11 @@ void ResizeForNextOutput(std::string* compressed_log, z_stream* stream) {
 }  // namespace
 
 BASE_FEATURE(kWebRTCLogUploadSuffix, base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kWebRTCLogUploadCrossSiteProductName,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kWebRtcLogUploaderExcludesGuid, base::FEATURE_ENABLED_BY_DEFAULT);
 
-std::string GetLogUploadProduct() {
+std::string GetLogUploadProduct(WebRtcLogUploadSite site) {
 #if BUILDFLAG(IS_WIN)
   const char product[] = "Chrome";
 #elif BUILDFLAG(IS_MAC)
@@ -109,6 +112,10 @@ std::string GetLogUploadProduct() {
 #error Platform not supported.
 #endif
   if (base::FeatureList::IsEnabled(kWebRTCLogUploadSuffix)) {
+    if (base::FeatureList::IsEnabled(kWebRTCLogUploadCrossSiteProductName) &&
+        site == WebRtcLogUploadSite::kCrossSite) {
+      return base::StrCat({product, "_cross_site_webrtc"});
+    }
     return base::StrCat({product, "_webrtc"});
   }
   return product;
@@ -141,8 +148,8 @@ WebRtcLogUploader::WebRtcLogUploader()
 
 WebRtcLogUploader::~WebRtcLogUploader() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(main_sequence_checker_);
-  DCHECK(pending_uploads_.empty());
-  DCHECK(shutdown_);
+  CHECK(pending_uploads_.empty(), base::NotFatalUntil::M161);
+  CHECK(shutdown_, base::NotFatalUntil::M161);
 }
 
 bool WebRtcLogUploader::ApplyForStartLogging() {
@@ -164,14 +171,17 @@ void WebRtcLogUploader::LoggingStoppedDontUpload() {
 }
 
 void WebRtcLogUploader::OnLoggingStopped(
-    const std::string& content_name,
+    WebRtcLogUploadSite site,
     std::unique_ptr<WebRtcLogBuffer> log_buffer,
     std::unique_ptr<WebRtcLogMetaDataMap> meta_data,
     WebRtcLogUploader::UploadDoneData upload_done_data,
     bool is_text_log_upload_allowed) {
-  DCHECK(background_task_runner_->RunsTasksInCurrentSequence());
-  DCHECK(log_buffer.get());
-  DCHECK(meta_data.get());
+  CHECK(background_task_runner_->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M161);
+  CHECK(log_buffer.get(), base::NotFatalUntil::M161);
+  CHECK(meta_data.get(), base::NotFatalUntil::M161);
+  // TODO(crbug.com/584671785): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(!upload_done_data.paths.directory.empty());
 
   std::string compressed_log = CompressLog(log_buffer.get());
@@ -197,7 +207,7 @@ void WebRtcLogUploader::OnLoggingStopped(
   upload_done_data.local_log_id = local_log_id;
 
   if (is_text_log_upload_allowed) {
-    PrepareMultipartPostData(content_name, compressed_log, std::move(meta_data),
+    PrepareMultipartPostData(site, compressed_log, std::move(meta_data),
                              std::move(upload_done_data));
   } else {
     main_task_runner_->PostTask(
@@ -208,16 +218,17 @@ void WebRtcLogUploader::OnLoggingStopped(
 }
 
 void WebRtcLogUploader::PrepareMultipartPostData(
-    const std::string& content_name,
+    WebRtcLogUploadSite site,
     const std::string& compressed_log,
     std::unique_ptr<WebRtcLogMetaDataMap> meta_data,
     WebRtcLogUploader::UploadDoneData upload_done_data) {
-  DCHECK(background_task_runner_->RunsTasksInCurrentSequence());
-  DCHECK(!compressed_log.empty());
-  DCHECK(meta_data.get());
+  CHECK(background_task_runner_->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M161);
+  CHECK(!compressed_log.empty(), base::NotFatalUntil::M161);
+  CHECK(meta_data.get(), base::NotFatalUntil::M161);
 
   std::unique_ptr<std::string> post_data(new std::string());
-  SetupMultipart(post_data.get(), content_name, compressed_log,
+  SetupMultipart(post_data.get(), site, compressed_log,
                  upload_done_data.paths.incoming_rtp_dump,
                  upload_done_data.paths.outgoing_rtp_dump, *meta_data.get());
 
@@ -246,10 +257,11 @@ void WebRtcLogUploader::LoggingStoppedDoStore(
     std::unique_ptr<WebRtcLogBuffer> log_buffer,
     std::unique_ptr<WebRtcLogMetaDataMap> meta_data,
     GenericDoneCallback done_callback) {
-  DCHECK(background_task_runner_->RunsTasksInCurrentSequence());
-  DCHECK(!log_id.empty());
-  DCHECK(log_buffer.get());
-  DCHECK(!log_paths.directory.empty());
+  CHECK(background_task_runner_->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M161);
+  CHECK(!log_id.empty(), base::NotFatalUntil::M161);
+  CHECK(log_buffer.get(), base::NotFatalUntil::M161);
+  CHECK(!log_paths.directory.empty(), base::NotFatalUntil::M161);
 
   webrtc_logging::DeleteOldWebRtcLogFiles({log_paths.directory});
 
@@ -303,7 +315,7 @@ void WebRtcLogUploader::LoggingStoppedDoStore(
 
 void WebRtcLogUploader::Shutdown() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(main_sequence_checker_);
-  DCHECK(!shutdown_);
+  CHECK(!shutdown_, base::NotFatalUntil::M161);
 
   // Clear the pending uploads list, which will reset all URL loaders.
   pending_uploads_.clear();
@@ -315,7 +327,7 @@ void WebRtcLogUploader::OnSimpleLoaderComplete(
     WebRtcLogUploader::UploadDoneData upload_done_data,
     std::optional<std::string> response_body) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(main_sequence_checker_);
-  DCHECK(!shutdown_);
+  CHECK(!shutdown_, base::NotFatalUntil::M161);
   network::SimpleURLLoader* loader = it->get();
   std::optional<int> response_code;
   if (loader->ResponseInfo() && loader->ResponseInfo()->headers) {
@@ -324,10 +336,7 @@ void WebRtcLogUploader::OnSimpleLoaderComplete(
   const int network_error_code = loader->NetError();
   pending_uploads_.erase(it);
   std::string report_id = std::move(response_body).value_or("");
-  // The log path can be empty here if we failed getting it before. We still
-  // upload the log if that's the case.
-  if (!upload_done_data.paths.directory.empty()) {
-    // TODO(jiayl): Add the RTP dump records to chrome://webrtc-logs.
+  if (!upload_done_data.paths.directory.empty() && !report_id.empty()) {
     base::FilePath log_list_path =
         webrtc_logging::TextLogList::GetWebRtcLogListFileForDirectory(
             upload_done_data.paths.directory);
@@ -343,18 +352,20 @@ void WebRtcLogUploader::OnSimpleLoaderComplete(
 
 void WebRtcLogUploader::SetupMultipart(
     std::string* post_data,
-    const std::string& content_name,
+    WebRtcLogUploadSite site,
     const std::string& compressed_log,
     const base::FilePath& incoming_rtp_dump,
     const base::FilePath& outgoing_rtp_dump,
     const std::map<std::string, std::string>& meta_data) {
-  net::AddMultipartValueForUpload("prod", GetLogUploadProduct(),
+  net::AddMultipartValueForUpload("prod", GetLogUploadProduct(site),
                                   kWebrtcLogMultipartBoundary, "", post_data);
   net::AddMultipartValueForUpload("ver", GetLogUploadVersion(),
                                   kWebrtcLogMultipartBoundary, "", post_data);
-  net::AddMultipartValueForUpload("guid", "0", kWebrtcLogMultipartBoundary, "",
-                                  post_data);
-  net::AddMultipartValueForUpload("type", "webrtc_log",
+  if (!base::FeatureList::IsEnabled(kWebRtcLogUploaderExcludesGuid)) {
+    net::AddMultipartValueForUpload("guid", "0", kWebrtcLogMultipartBoundary,
+                                    "", post_data);
+  }
+  net::AddMultipartValueForUpload("type", kWebRtcLogContentType,
                                   kWebrtcLogMultipartBoundary, "", post_data);
 
   // Add custom meta data.
@@ -364,7 +375,11 @@ void WebRtcLogUploader::SetupMultipart(
   }
 
   // Add the compressed text log
-  AddMultipartFileContent(post_data, content_name, compressed_log);
+  AddMultipartFileContent(post_data,
+                          (site == WebRtcLogUploadSite::kSameSite)
+                              ? kSameSiteContentName
+                              : kCrossSiteContentName,
+                          compressed_log);
 
   // Add the rtp dumps if they exist.
   std::array<base::FilePath, 2> rtp_dumps = {incoming_rtp_dump,
@@ -392,7 +407,7 @@ std::string WebRtcLogUploader::CompressLog(WebRtcLogBuffer* buffer) {
                             15 + 16,
                             8,  // memLevel = 8 is default.
                             Z_DEFAULT_STRATEGY);
-  DCHECK_EQ(Z_OK, result);
+  CHECK_EQ(Z_OK, result, base::NotFatalUntil::M161);
 
   std::string compressed_log;
   ResizeForNextOutput(&compressed_log, &stream);
@@ -409,7 +424,7 @@ std::string WebRtcLogUploader::CompressLog(WebRtcLogBuffer* buffer) {
         break;
     }
     result = deflate(&stream, Z_SYNC_FLUSH);
-    DCHECK_EQ(Z_OK, result);
+    CHECK_EQ(Z_OK, result, base::NotFatalUntil::M161);
     if (stream.avail_out == 0)
       ResizeForNextOutput(&compressed_log, &stream);
   } while (true);
@@ -420,9 +435,9 @@ std::string WebRtcLogUploader::CompressLog(WebRtcLogBuffer* buffer) {
     ResizeForNextOutput(&compressed_log, &stream);
 
   result = deflate(&stream, Z_FINISH);
-  DCHECK_EQ(Z_STREAM_END, result);
+  CHECK_EQ(Z_STREAM_END, result, base::NotFatalUntil::M161);
   result = deflateEnd(&stream);
-  DCHECK_EQ(Z_OK, result);
+  CHECK_EQ(Z_OK, result, base::NotFatalUntil::M161);
 
   compressed_log.resize(compressed_log.size() - stream.avail_out);
   return compressed_log;
@@ -508,17 +523,19 @@ void WebRtcLogUploader::DecreaseLogCount() {
 void WebRtcLogUploader::WriteCompressedLogToFile(
     const std::string& compressed_log,
     const base::FilePath& log_file_path) {
-  DCHECK(background_task_runner_->RunsTasksInCurrentSequence());
-  DCHECK(!compressed_log.empty());
+  CHECK(background_task_runner_->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M161);
+  CHECK(!compressed_log.empty(), base::NotFatalUntil::M161);
   base::WriteFile(log_file_path, compressed_log);
 }
 
 void WebRtcLogUploader::AddLocallyStoredLogInfoToUploadListFile(
     const base::FilePath& upload_list_path,
     const std::string& local_log_id) {
-  DCHECK(background_task_runner_->RunsTasksInCurrentSequence());
-  DCHECK(!upload_list_path.empty());
-  DCHECK(!local_log_id.empty());
+  CHECK(background_task_runner_->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M161);
+  CHECK(!upload_list_path.empty(), base::NotFatalUntil::M161);
+  CHECK(!local_log_id.empty(), base::NotFatalUntil::M161);
 
   std::string contents;
 
@@ -560,9 +577,11 @@ void WebRtcLogUploader::AddUploadedLogInfoToUploadListFile(
     const base::FilePath& upload_list_path,
     const std::string& local_log_id,
     const std::string& report_id) {
-  DCHECK(!upload_list_path.empty());
+  CHECK(!upload_list_path.empty(), base::NotFatalUntil::M161);
+  // TODO(crbug.com/581840776): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(!local_log_id.empty());
-  DCHECK(!report_id.empty());
+  CHECK(!report_id.empty(), base::NotFatalUntil::M161);
 
   std::string contents;
 
@@ -612,7 +631,7 @@ void WebRtcLogUploader::NotifyUploadDoneAndLogStats(
       base::UmaHistogramSparse("WebRtcTextLogging.UploadFailureReason",
                                response_code.value());
     } else {
-      DCHECK_NE(network_error_code, net::OK);
+      CHECK_NE(network_error_code, net::OK, base::NotFatalUntil::M161);
       base::UmaHistogramSparse("WebRtcTextLogging.UploadFailureReason",
                                WebRtcLogUploadFailureReason::kNetworkError);
       base::UmaHistogramSparse("WebRtcTextLogging.UploadFailureNetErrorCode",

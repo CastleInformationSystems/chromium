@@ -29,23 +29,21 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/notreached.h"
+#include "base/numerics/angle_conversions.h"
 #include "base/numerics/safe_conversions.h"
 #include "cc/paint/paint_canvas.h"
 #include "cc/paint/paint_flags.h"
 #include "cc/paint/paint_image.h"
 #include "cc/paint/record_paint_canvas.h"
-#include "cc/paint/refcounted_buffer.h"
 #include "components/viz/common/resources/shared_image_format_utils.h"
 #include "media/base/video_frame.h"
 #include "media/base/video_frame_metadata.h"
 #include "media/base/video_transformation.h"
 #include "third_party/blink/public/common/features.h"
-#include "third_party/blink/public/mojom/frame/color_scheme.mojom-blink.h"
 #include "third_party/blink/renderer/bindings/core/v8/idl_types.h"
 #include "third_party/blink/renderer/bindings/core/v8/native_value_traits_impl.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_object_objectarray_string.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_begin_layer_options.h"
-#include "third_party/blink/renderer/bindings/modules/v8/v8_canvas_2d_gpu_transfer_option.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_canvas_fill_rule.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_gpu_texture_format.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_typedefs.h"
@@ -105,8 +103,9 @@
 #include "third_party/blink/renderer/platform/geometry/stroke_data.h"
 #include "third_party/blink/renderer/platform/graphics/bitmap_image.h"
 #include "third_party/blink/renderer/platform/graphics/blend_mode.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_resource_provider.h"
+#include "third_party/blink/renderer/platform/graphics/canvas_2d_resource_provider.h"
 #include "third_party/blink/renderer/platform/graphics/color.h"
+#include "third_party/blink/renderer/platform/graphics/filters/filter_effect.h"
 #include "third_party/blink/renderer/platform/graphics/filters/paint_filter_builder.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/webgpu_mailbox_texture.h"
 #include "third_party/blink/renderer/platform/graphics/graphics_context.h"
@@ -144,7 +143,6 @@
 #include "third_party/skia/include/core/SkRefCnt.h"
 #include "third_party/skia/include/core/SkSamplingOptions.h"
 #include "third_party/skia/include/core/SkScalar.h"
-#include "third_party/skia/include/private/base/SkTo.h"
 #include "ui/gfx/geometry/point_f.h"
 #include "ui/gfx/geometry/quad_f.h"
 #include "ui/gfx/geometry/rect.h"
@@ -455,7 +453,7 @@ void Canvas2DRecorderContext::beginLayerImpl(ScriptState* script_state,
     return;
   }
 
-  sk_sp<PaintFilter> filter;
+  std::optional<FilterOperations> filter_operations;
   if (options != nullptr) {
     CHECK(exception_state != nullptr);
     if (const V8CanvasFilterInput* filter_input = options->filter();
@@ -463,24 +461,39 @@ void Canvas2DRecorderContext::beginLayerImpl(ScriptState* script_state,
       AddLayerFilterUserCount(filter_input);
 
       HTMLCanvasElement* canvas_for_filter = HostAsHTMLCanvasElement();
-      FilterOperations filter_operations = CanvasFilter::CreateFilterOperations(
+      filter_operations = CanvasFilter::CreateFilterOperations(
           *filter_input, AccessFont(canvas_for_filter), canvas_for_filter,
           CHECK_DEREF(ExecutionContext::From(script_state)), *exception_state);
       if (exception_state->HadException()) {
         return;
       }
-
-      const gfx::SizeF canvas_viewport(Width(), Height());
-      FilterEffectBuilder filter_effect_builder(
-          gfx::RectF(canvas_viewport), canvas_viewport,
-          1.0f,  // Deliberately ignore zoom on the canvas element.
-          Color::kBlack, mojom::blink::ColorScheme::kLight);
-
-      filter = paint_filter_builder::Build(
-          filter_effect_builder.BuildFilterEffect(std::move(filter_operations),
-                                                  !OriginClean()),
-          kInterpolationSpaceSRGB);
     }
+  }
+
+  // Resolving or updating a filter can synchronously execute script (via style
+  // and layout updates), which may reset the canvas recorder or state stack.
+  // Do this before acquiring `layer_canvas` and `state`.
+  ResolveFilterIfNeeded();
+
+  sk_sp<PaintFilter> filter;
+  if (filter_operations) {
+    const gfx::SizeF canvas_viewport(Width(), Height());
+    FilterEffectBuilder filter_effect_builder(
+        gfx::RectF(canvas_viewport), canvas_viewport,
+        1.0f,  // Deliberately ignore zoom on the canvas element.
+        Color::kBlack, mojom::blink::ColorScheme::kLight,
+        // 2D context filters rely on origin tainting, not subtree scoping.
+        /*is_in_canvas_subtree=*/false);
+
+    FilterEffect* filter_effect = filter_effect_builder.BuildFilterEffect(
+        *filter_operations, !OriginClean());
+    if (filter_effect && filter_effect->OriginTainted() &&
+        !origin_tainted_by_content_) {
+      SetOriginTaintedByContent();
+      EnsureStateFilterResolved();
+    }
+    filter =
+        paint_filter_builder::Build(filter_effect, kInterpolationSpaceSRGB);
   }
 
   // Create the `PaintCanvas` AFTER parsing the filter. It's possible for
@@ -590,7 +603,7 @@ Canvas2DRecorderContext::SaveLayerForState(
 
   const int initial_save_count = canvas.getSaveCount();
   bool needs_compositing = state.GlobalComposite() != SkBlendMode::kSrcOver;
-  sk_sp<PaintFilter> context_filter = StateGetFilter();
+  sk_sp<PaintFilter> context_filter = state.GetResolvedFilter();
 
   // The "copy" globalCompositeOperation replaces everything that was in the
   // canvas. We therefore have to clear the canvas before proceeding. Since the
@@ -723,7 +736,8 @@ void Canvas2DRecorderContext::endLayer(ExceptionState& exception_state) {
   cc::PaintCanvas& parent_canvas = recorder->getRecordingCanvas();
   SkIRect clip_bounds;
   if (parent_canvas.getDeviceClipBounds(&clip_bounds)) {
-    WillDraw(clip_bounds, CanvasPerformanceMonitor::DrawType::kOther);
+    WillDraw(gfx::SkIRectToRect(clip_bounds),
+             CanvasPerformanceMonitor::DrawType::kOther);
   }
 
   ValidateStateStack();
@@ -824,7 +838,7 @@ void Canvas2DRecorderContext::RestoreMatrixClipStack(cc::PaintCanvas* c) const {
   ValidateStateStack(c);
 }
 
-void Canvas2DRecorderContext::ResetInternal() {
+void Canvas2DRecorderContext::ResetState() {
   ValidateStateStack();
   state_stack_.resize(1);
   state_stack_.front() = MakeGarbageCollected<CanvasRenderingContext2DState>();
@@ -836,17 +850,24 @@ void Canvas2DRecorderContext::ResetInternal() {
     recorder->RestartRecording();
   }
 
-  // Clear the frame in case a flush previously drew to the canvas surface.
-  if (cc::PaintCanvas* c = GetPaintCanvas()) {
-    int width = Width();  // Keeping results to avoid repetitive virtual calls.
-    int height = Height();
-    WillDraw(SkIRect::MakeXYWH(0, 0, width, height),
-             CanvasPerformanceMonitor::DrawType::kOther);
-    c->drawRect(SkRect::MakeXYWH(0.0f, 0.0f, width, height), GetClearFlags());
-  }
-
   ValidateStateStack();
   origin_tainted_by_content_ = false;
+}
+
+void Canvas2DRecorderContext::ClearCanvas(gfx::Size size) {
+  if (cc::PaintCanvas* c = GetPaintCanvas()) {
+    WillDraw(gfx::Rect(size), CanvasPerformanceMonitor::DrawType::kOther);
+    c->drawRect(SkRect::MakeWH(size.width(), size.height()), GetClearFlags());
+  }
+}
+
+void Canvas2DRecorderContext::ResetInternal() {
+  ResetState();
+
+  // Clear the frame in case a flush previously drew to the canvas surface.
+  if (GetPaintCanvas()) {
+    ClearCanvas(gfx::Size(Width(), Height()));
+  }
 }
 
 void Canvas2DRecorderContext::reset() {
@@ -858,8 +879,7 @@ void Canvas2DRecorderContext::reset() {
 RespectImageOrientationEnum
 Canvas2DRecorderContext::RespectImageOrientationInternal(
     CanvasImageSource* image_source) {
-  if ((image_source->IsImageBitmap() || image_source->IsImageElement()) &&
-      image_source->WouldTaintOrigin()) {
+  if (image_source->WouldTaintOrigin()) {
     return kRespectImageOrientation;
   }
   return RespectImageOrientation();
@@ -983,9 +1003,13 @@ void Canvas2DRecorderContext::setStrokeStyle(v8::Isolate* isolate,
 ColorParseResult Canvas2DRecorderContext::ParseColorOrCurrentColor(
     const String& color_string,
     Color& color) const {
-  const ColorParseResult parse_result =
-      ParseCanvasColorString(color_string, color_scheme_, color,
-                             GetColorProvider(), IsInWebAppScope());
+  const ColorParseResult parse_result = ParseCanvasColorString(
+      color_string, color,
+      /*theme_info=*/
+      {.color_provider = GetColorProvider(),
+       .color_scheme = color_scheme_,
+       .can_expose_system_accent_color = CanExposeSystemAccentColor()},
+      /*has_style_context=*/HostAsHTMLCanvasElement() != nullptr);
   if (parse_result == ColorParseResult::kCurrentColor) {
     color = GetCurrentColor();
   }
@@ -1007,9 +1031,10 @@ ColorParseResult Canvas2DRecorderContext::ParseColorOrCurrentColor(
     const ResolveColorValueContext context{
         .length_resolver = CSSToLengthConversionData(/*element=*/nullptr),
         .text_link_colors = text_link_colors,
-        .used_color_scheme = color_scheme_,
-        .color_provider = GetColorProvider(),
-        .is_in_web_app_scope = IsInWebAppScope()};
+        .theme_info = {
+            .color_provider = GetColorProvider(),
+            .color_scheme = color_scheme_,
+            .can_expose_system_accent_color = CanExposeSystemAccentColor()}};
     const StyleColor style_color = ResolveColorValue(*color_value, context);
     color = style_color.Resolve(GetCurrentColor(), color_scheme_);
     return ColorParseResult::kColor;
@@ -1025,9 +1050,10 @@ const ui::ColorProvider* Canvas2DRecorderContext::GetColorProvider() const {
   return nullptr;
 }
 
-bool Canvas2DRecorderContext::IsInWebAppScope() const {
+bool Canvas2DRecorderContext::CanExposeSystemAccentColor() const {
   if (HTMLCanvasElement* canvas = HostAsHTMLCanvasElement()) {
-    return canvas->GetDocument().IsInWebAppScope();
+    const Document& document = canvas->GetDocument();
+    return document.IsInWebAppScope() && document.IsInitialProfile();
   }
   return false;
 }
@@ -1402,7 +1428,7 @@ void Canvas2DRecorderContext::rotate(double angle_in_radians) {
   }
 
   SetTransform(new_transform);
-  c->rotate(ClampTo<float>(angle_in_radians * (180.0 / kPiFloat)));
+  c->rotate(ClampTo<float>(base::RadToDeg(angle_in_radians)));
 
   if (IsTransformInvertible()) [[likely]] {
     GetModifiablePath().Transform(
@@ -1591,6 +1617,13 @@ void Canvas2DRecorderContext::DrawPathInternal(
   }
 
   if (paint_type == CanvasRenderingContext2DState::kStrokePaintType) {
+    // Zero-size bounds mean all path points are coincident — a degenerate
+    // segment that the spec requires to be pruned before stroking. Exact
+    // float equality is intentional: near-degenerate paths (non-zero but
+    // very small bounds) are not pruned, matching spec intent.
+    if (bounds.width() == 0 && bounds.height() == 0) {
+      return;
+    }
     InflateStrokeRect(bounds);
   }
 
@@ -1612,7 +1645,7 @@ void Canvas2DRecorderContext::DrawPathInternal(
         GetState().HasPattern(paint_type)
             ? CanvasRenderingContext2DState::kNonOpaqueImage
             : CanvasRenderingContext2DState::kNoImage,
-        CanvasPerformanceMonitor::DrawType::kPath);
+        CanvasPerformanceMonitor::DrawType::kPath, /*resolve_filter=*/true);
     return;
   }
 
@@ -1622,9 +1655,9 @@ void Canvas2DRecorderContext::DrawPathInternal(
         SkRect::MakeLTRB(arc.x - arc.radius, arc.y - arc.radius,
                          arc.x + arc.radius, arc.y + arc.radius);
     const float start_degrees =
-        ClampNonFiniteToZero(arc.start_angle_radians * 180 / kPiFloat);
+        ClampNonFiniteToZero(base::RadToDeg(arc.start_angle_radians));
     const float sweep_degrees =
-        ClampNonFiniteToZero(arc.sweep_angle_radians * 180 / kPiFloat);
+        ClampNonFiniteToZero(base::RadToDeg(arc.sweep_angle_radians));
     const bool closed = arc.closed;
     Draw<OverdrawOp::kNone>(
         /*draw_func=*/
@@ -1638,7 +1671,7 @@ void Canvas2DRecorderContext::DrawPathInternal(
         GetState().HasPattern(paint_type)
             ? CanvasRenderingContext2DState::kNonOpaqueImage
             : CanvasRenderingContext2DState::kNoImage,
-        CanvasPerformanceMonitor::DrawType::kPath);
+        CanvasPerformanceMonitor::DrawType::kPath, /*resolve_filter=*/true);
     return;
   }
 
@@ -1655,7 +1688,7 @@ void Canvas2DRecorderContext::DrawPathInternal(
       GetState().HasPattern(paint_type)
           ? CanvasRenderingContext2DState::kNonOpaqueImage
           : CanvasRenderingContext2DState::kNoImage,
-      CanvasPerformanceMonitor::DrawType::kPath);
+      CanvasPerformanceMonitor::DrawType::kPath, /*resolve_filter=*/true);
 }
 
 static SkPathFillType CanvasFillRuleToSkiaFillType(
@@ -1711,7 +1744,7 @@ void Canvas2DRecorderContext::fillRect(double x,
                                        double y,
                                        double width,
                                        double height) {
-  if (!ValidateRectForCanvas(x, y, width, height)) {
+  if (!CanvasRenderingContext::ValidateRectForCanvas(x, y, width, height)) {
     return;
   }
 
@@ -1738,7 +1771,7 @@ void Canvas2DRecorderContext::fillRect(double x,
   }
 
   // clamp to float to avoid float cast overflow when used as SkScalar
-  AdjustRectForCanvas(x, y, width, height);
+  CanvasRenderingContext::AdjustRectForCanvas(x, y, width, height);
   gfx::RectF rect(ClampTo<float>(x), ClampTo<float>(y), ClampTo<float>(width),
                   ClampTo<float>(height));
   Draw<OverdrawOp::kNone>(
@@ -1750,7 +1783,7 @@ void Canvas2DRecorderContext::fillRect(double x,
       CanvasRenderingContext2DState::kFillPaintType,
       has_pattern ? CanvasRenderingContext2DState::kNonOpaqueImage
                   : CanvasRenderingContext2DState::kNoImage,
-      CanvasPerformanceMonitor::DrawType::kRectangle);
+      CanvasPerformanceMonitor::DrawType::kRectangle, /*resolve_filter=*/true);
 }
 
 static void StrokeRectOnCanvas(const gfx::RectF& rect,
@@ -1774,7 +1807,7 @@ void Canvas2DRecorderContext::strokeRect(double x,
                                          double y,
                                          double width,
                                          double height) {
-  if (!ValidateRectForCanvas(x, y, width, height)) {
+  if (!CanvasRenderingContext::ValidateRectForCanvas(x, y, width, height)) {
     return;
   }
 
@@ -1783,7 +1816,7 @@ void Canvas2DRecorderContext::strokeRect(double x,
   }
 
   // clamp to float to avoid float cast overflow when used as SkScalar
-  AdjustRectForCanvas(x, y, width, height);
+  CanvasRenderingContext::AdjustRectForCanvas(x, y, width, height);
   float fx = ClampTo<float>(x);
   float fy = ClampTo<float>(y);
   float fwidth = ClampTo<float>(width);
@@ -1793,8 +1826,8 @@ void Canvas2DRecorderContext::strokeRect(double x,
   gfx::RectF bounds = rect;
   InflateStrokeRect(bounds);
 
-  if (!ValidateRectForCanvas(bounds.x(), bounds.y(), bounds.width(),
-                             bounds.height())) {
+  if (!CanvasRenderingContext::ValidateRectForCanvas(
+          bounds.x(), bounds.y(), bounds.width(), bounds.height())) {
     return;
   }
 
@@ -1807,7 +1840,7 @@ void Canvas2DRecorderContext::strokeRect(double x,
       GetState().HasPattern(CanvasRenderingContext2DState::kStrokePaintType)
           ? CanvasRenderingContext2DState::kNonOpaqueImage
           : CanvasRenderingContext2DState::kNoImage,
-      CanvasPerformanceMonitor::DrawType::kRectangle);
+      CanvasPerformanceMonitor::DrawType::kRectangle, /*resolve_filter=*/true);
 }
 
 void Canvas2DRecorderContext::ClipInternal(const Path& path,
@@ -1932,7 +1965,7 @@ void Canvas2DRecorderContext::clearRect(double x,
                                         double y,
                                         double width,
                                         double height) {
-  if (!ValidateRectForCanvas(x, y, width, height)) {
+  if (!CanvasRenderingContext::ValidateRectForCanvas(x, y, width, height)) {
     return;
   }
 
@@ -1952,22 +1985,38 @@ void Canvas2DRecorderContext::clearRect(double x,
   cc::PaintFlags clear_flags = GetClearFlags();
 
   // clamp to float to avoid float cast overflow when used as SkScalar
-  AdjustRectForCanvas(x, y, width, height);
+  CanvasRenderingContext::AdjustRectForCanvas(x, y, width, height);
   float fx = ClampTo<float>(x);
   float fy = ClampTo<float>(y);
   float fwidth = ClampTo<float>(width);
   float fheight = ClampTo<float>(height);
 
   gfx::RectF rect(fx, fy, fwidth, fheight);
+  if (CanvasRenderingContextHost* host = GetCanvasRenderingContextHost();
+      host && host->ShouldCaptureRenderedText()) {
+    // Map the cleared rect from context coordinates to canvas element
+    // coordinates.
+    gfx::RectF canvas_clear_rect = GetTransform().MapRect(rect);
+    gfx::RectF canvas_rect(0, 0, host->width(), host->height());
+    // If the cleared area covers the entire canvas, clear all recorded text.
+    // Otherwise, clear only the text that intersects with the cleared area.
+    if (canvas_clear_rect.Contains(canvas_rect)) {
+      host->ClearRenderedText();
+    } else {
+      host->ClearRenderedText(canvas_clear_rect);
+    }
+  }
   if (RectContainsTransformedRect(rect, clip_bounds)) {
     CheckOverdraw(&clear_flags, CanvasRenderingContext2DState::kNoImage,
                   OverdrawOp::kClearRect);
-    WillDraw(clip_bounds, CanvasPerformanceMonitor::DrawType::kOther);
+    WillDraw(gfx::SkIRectToRect(clip_bounds),
+             CanvasPerformanceMonitor::DrawType::kOther);
     c->drawRect(gfx::RectFToSkRect(rect), clear_flags);
   } else {
     SkIRect dirty_rect;
     if (ComputeDirtyRect(rect, clip_bounds, &dirty_rect)) {
-      WillDraw(clip_bounds, CanvasPerformanceMonitor::DrawType::kOther);
+      WillDraw(gfx::SkIRectToRect(clip_bounds),
+               CanvasPerformanceMonitor::DrawType::kOther);
       c->drawRect(gfx::RectFToSkRect(rect), clear_flags);
     }
   }
@@ -2095,7 +2144,8 @@ void Canvas2DRecorderContext::DrawImageInternal(
     const gfx::RectF& src_rect,
     const gfx::RectF& dst_rect,
     const SkSamplingOptions& sampling,
-    const cc::PaintFlags* flags) {
+    const cc::PaintFlags* flags,
+    RespectImageOrientationEnum respect_orientation) {
   cc::RecordPaintCanvas::DisableFlushCheckScope disable_flush_check_scope(
       static_cast<cc::RecordPaintCanvas*>(c));
   int initial_save_count = c->getSaveCount();
@@ -2139,11 +2189,6 @@ void Canvas2DRecorderContext::DrawImageInternal(
   // the video into the canvas. The fast path is not always faster though (e.g.,
   // when scaling), so sometimes the `image` path may still be used by video.
   if (image) {
-    // We always use the image-orientation property on the canvas element
-    // because the alternative would result in complex rules depending on
-    // the source of the image.
-    RespectImageOrientationEnum respect_orientation =
-        RespectImageOrientationInternal(image_source);
     gfx::RectF corrected_src_rect = src_rect;
     if (respect_orientation == kRespectImageOrientation &&
         !image->HasDefaultOrientation()) {
@@ -2165,30 +2210,19 @@ void Canvas2DRecorderContext::DrawImageInternal(
     c->translate(-src_rect.x(), -src_rect.y());
     HTMLVideoElement* video = static_cast<HTMLVideoElement*>(image_source);
     video->PaintCurrentFrame(
-        c, gfx::Rect(video->videoWidth(), video->videoHeight()), image_flags);
+        c, gfx::Rect(video->videoWidth(), video->videoHeight()), image_flags,
+        /*acquire_texture_backing*/ false);
   } else if (image_source->IsVideoFrame()) {
     VideoFrame* frame = static_cast<VideoFrame*>(image_source);
     auto media_frame = frame->frame();
     bool ignore_transformation =
-        RespectImageOrientationInternal(image_source) ==
-        kDoNotRespectImageOrientation;
-    gfx::RectF corrected_src_rect = src_rect;
-
-    if (!ignore_transformation) {
-      auto orientation_enum = VideoTransformationToImageOrientation(
-          media_frame->metadata().transformation.value_or(
-              media::kNoTransformation));
-      if (ImageOrientation(orientation_enum).UsesWidthAsHeight()) {
-        corrected_src_rect = gfx::TransposeRect(src_rect);
-      }
-    }
-
+        respect_orientation == kDoNotRespectImageOrientation;
     c->save();
     c->clipRect(gfx::RectFToSkRect(dst_rect));
     c->translate(dst_rect.x(), dst_rect.y());
-    c->scale(dst_rect.width() / corrected_src_rect.width(),
-             dst_rect.height() / corrected_src_rect.height());
-    c->translate(-corrected_src_rect.x(), -corrected_src_rect.y());
+    c->scale(dst_rect.width() / src_rect.width(),
+             dst_rect.height() / src_rect.height());
+    c->translate(-src_rect.x(), -src_rect.y());
     DrawVideoFrameIntoCanvas(std::move(media_frame), c, image_flags,
                              ignore_transformation);
   } else {
@@ -2203,6 +2237,31 @@ void Canvas2DRecorderContext::SetOriginTaintedByContent() {
   origin_tainted_by_content_ = true;
   for (auto& state : state_stack_) {
     state->ClearResolvedFilter();
+  }
+}
+
+void Canvas2DRecorderContext::EnsureStateFilterResolved() {
+  if (IsTransformInvertible() && GetState().IsFilterUnresolved()) {
+    StateGetFilter();
+  }
+}
+
+void Canvas2DRecorderContext::ResolveFilterAndEnsureOriginTaintedByContent(
+    CanvasImageSource* image_source) {
+  const bool would_taint_origin = WouldTaintCanvasOrigin(image_source);
+  if (!origin_tainted_by_content_ && would_taint_origin) {
+    SetOriginTaintedByContent();
+  }
+
+  // Resolving or updating a filter can synchronously execute script (via style
+  // and layout updates), which may reset the canvas recorder, state stack, or
+  // origin-clean flag. The image was captured before filter resolution, so
+  // re-apply the taint decided above if a reset cleared it.
+  ResolveFilterIfNeeded();
+
+  if (would_taint_origin && !origin_tainted_by_content_) {
+    SetOriginTaintedByContent();
+    EnsureStateFilterResolved();
   }
 }
 
@@ -2227,8 +2286,8 @@ void Canvas2DRecorderContext::drawImage(CanvasImageSource* image_source,
   }
 
   // clamp to float to avoid float cast overflow when used as SkScalar
-  AdjustRectForCanvas(sx, sy, sw, sh);
-  AdjustRectForCanvas(dx, dy, dw, dh);
+  CanvasRenderingContext::AdjustRectForCanvas(sx, sy, sw, sh);
+  CanvasRenderingContext::AdjustRectForCanvas(dx, dy, dw, dh);
   float fsx = ClampTo<float>(sx);
   float fsy = ClampTo<float>(sy);
   float fsw = ClampTo<float>(sw);
@@ -2292,8 +2351,13 @@ void Canvas2DRecorderContext::drawImage(CanvasImageSource* image_source,
     return;
   }
 
-  gfx::SizeF image_size = image_source->ElementSize(
-      default_object_size, RespectImageOrientationInternal(image_source));
+  // We always use the image-orientation property on the canvas element because
+  // the alternative would result in complex rules depending on the source of
+  // the image.
+  const RespectImageOrientationEnum respect_orientation =
+      RespectImageOrientationInternal(image_source);
+  gfx::SizeF image_size =
+      image_source->ElementSize(default_object_size, respect_orientation);
 
   ClipRectsToImageRect(gfx::RectF(image_size), &src_rect, &dst_rect);
 
@@ -2305,29 +2369,28 @@ void Canvas2DRecorderContext::drawImage(CanvasImageSource* image_source,
 
   WillDrawImage(image_source, image && image->IsTextureBacked());
 
-  if (!origin_tainted_by_content_ && WouldTaintCanvasOrigin(image_source)) {
-    SetOriginTaintedByContent();
-  }
+  const bool is_opaque = image_source->IsOpaque();
+  ResolveFilterAndEnsureOriginTaintedByContent(image_source);
 
   Draw<OverdrawOp::kDrawImage>(
       /*draw_func=*/
-      [this, image_source, image, src_rect, dst_rect](
+      [this, image_source, image, src_rect, dst_rect, respect_orientation](
           MemoryManagedPaintCanvas* c, const cc::PaintFlags* flags) {
         SkSamplingOptions sampling =
             cc::PaintFlags::FilterQualityToSkSamplingOptions(
                 flags ? flags->getFilterQuality()
                       : cc::PaintFlags::FilterQuality::kNone);
         DrawImageInternal(c, image_source, image.get(), src_rect, dst_rect,
-                          sampling, flags);
+                          sampling, flags, respect_orientation);
       },
       /*draw_covers_clip_bounds=*/
       [this, dst_rect](const SkIRect& clip_bounds) {
         return RectContainsTransformedRect(dst_rect, clip_bounds);
       },
       /*bounds=*/dst_rect, CanvasRenderingContext2DState::kImagePaintType,
-      image_source->IsOpaque() ? CanvasRenderingContext2DState::kOpaqueImage
-                               : CanvasRenderingContext2DState::kNonOpaqueImage,
-      CanvasPerformanceMonitor::DrawType::kImage);
+      is_opaque ? CanvasRenderingContext2DState::kOpaqueImage
+                : CanvasRenderingContext2DState::kNonOpaqueImage,
+      CanvasPerformanceMonitor::DrawType::kImage, /*resolve_filter=*/false);
 }
 
 bool Canvas2DRecorderContext::RectContainsTransformedRect(
@@ -2368,10 +2431,10 @@ CanvasGradient* Canvas2DRecorderContext::createRadialGradient(
     double r1,
     ExceptionState& exception_state) {
   if (r0 < 0 || r1 < 0) {
-    exception_state.ThrowDOMException(
-        DOMExceptionCode::kIndexSizeError,
-        UNSAFE_TODO(String::Format("The %s provided is less than 0.",
-                                   r0 < 0 ? "r0" : "r1")));
+    exception_state.ThrowDOMException(DOMExceptionCode::kIndexSizeError,
+                                      r0 < 0
+                                          ? "The r0 provided is less than 0."
+                                          : "The r1 provided is less than 0.");
     return nullptr;
   }
 
@@ -2409,7 +2472,7 @@ CanvasGradient* Canvas2DRecorderContext::createConicGradient(double startAngle,
 
   // convert |startAngle| from radians to degree and rotate 90 degree, so
   // |startAngle| at 0 starts from x-axis.
-  a = Rad2deg(a) + 90;
+  a = base::RadToDeg(a) + 90;
 
   return MakeGarbageCollected<CanvasGradient>(a, gfx::PointF(x, y));
 }
@@ -2442,7 +2505,10 @@ CanvasPattern* Canvas2DRecorderContext::createPattern(
     return nullptr;
   }
 
-  SourceImageStatus status;
+  RespectImageOrientationEnum respect_orientation =
+      RespectImageOrientationInternal(image_source);
+
+  SourceImageStatus status = kInvalidSourceImageStatus;
 
   gfx::SizeF default_object_size(Width(), Height());
   scoped_refptr<Image> image_for_rendering =
@@ -2454,15 +2520,10 @@ CanvasPattern* Canvas2DRecorderContext::createPattern(
     case kZeroSizeCanvasSourceImageStatus:
       exception_state.ThrowDOMException(
           DOMExceptionCode::kInvalidStateError,
-          UNSAFE_TODO(String::Format(
-              "The canvas %s is 0.",
-              image_source
-                      ->ElementSize(
-                          default_object_size,
-                          RespectImageOrientationInternal(image_source))
-                      .width()
-                  ? "height"
-                  : "width")));
+          image_source->ElementSize(default_object_size, respect_orientation)
+                  .width()
+              ? "The canvas height is 0."
+              : "The canvas width is 0.");
       return nullptr;
     case kZeroSizeImageSourceStatus:
       return nullptr;
@@ -2472,7 +2533,9 @@ CanvasPattern* Canvas2DRecorderContext::createPattern(
           "Source image is in the 'broken' state.");
       return nullptr;
     case kInvalidSourceImageStatus:
-      image_for_rendering = BitmapImage::Create();
+      image_for_rendering =
+          BitmapImage::Create(/*observer=*/nullptr, /*is_multipart=*/false,
+                              !WouldTaintCanvasOrigin(image_source));
       break;
     case kIncompleteSourceImageStatus:
       return nullptr;
@@ -2492,7 +2555,8 @@ CanvasPattern* Canvas2DRecorderContext::createPattern(
 
   bool origin_clean = !WouldTaintCanvasOrigin(image_source);
   return MakeGarbageCollected<CanvasPattern>(std::move(image_for_rendering),
-                                             repeat_mode, origin_clean);
+                                             repeat_mode, origin_clean,
+                                             respect_orientation);
 }
 
 namespace {
@@ -2602,9 +2666,8 @@ void Canvas2DRecorderContext::drawMesh(
 
   WillDrawImage(image_source, image && image->IsTextureBacked());
 
-  if (!origin_tainted_by_content_ && WouldTaintCanvasOrigin(image_source)) {
-    SetOriginTaintedByContent();
-  }
+  const bool is_opaque = image_source->IsOpaque();
+  ResolveFilterAndEnsureOriginTaintedByContent(image_source);
 
   SkRect bounds = SkRect::BoundsOrEmpty(vertex_data->data());
 
@@ -2624,9 +2687,9 @@ void Canvas2DRecorderContext::drawMesh(
       NoOverdraw,
       gfx::RectF(bounds.x(), bounds.y(), bounds.width(), bounds.height()),
       CanvasRenderingContext2DState::PaintType::kFillPaintType,
-      image_source->IsOpaque() ? CanvasRenderingContext2DState::kOpaqueImage
-                               : CanvasRenderingContext2DState::kNonOpaqueImage,
-      CanvasPerformanceMonitor::DrawType::kOther);
+      is_opaque ? CanvasRenderingContext2DState::kOpaqueImage
+                : CanvasRenderingContext2DState::kNonOpaqueImage,
+      CanvasPerformanceMonitor::DrawType::kOther, /*resolve_filter=*/false);
 }
 
 bool Canvas2DRecorderContext::ComputeDirtyRect(const gfx::RectF& local_rect,
@@ -2712,45 +2775,6 @@ Canvas2DRecorderContext::UsageCounters::UsageCounters()
       num_draw_focus_calls(0),
       num_frames_since_reset(0) {}
 
-namespace {
-
-void CanvasOverdrawHistogram(Canvas2DRecorderContext::OverdrawOp op) {
-  UMA_HISTOGRAM_ENUMERATION("Blink.Canvas.OverdrawOp", op);
-}
-
-}  // unnamed namespace
-
-void Canvas2DRecorderContext::WillOverwriteCanvas(
-    Canvas2DRecorderContext::OverdrawOp op) {
-  auto* host = GetCanvasRenderingContextHost();
-  if (host) {  // CSS paint use cases not counted.
-    UseCounter::Count(GetTopExecutionContext(),
-                      WebFeature::kCanvasRenderingContext2DHasOverdraw);
-    CanvasOverdrawHistogram(op);
-    CanvasOverdrawHistogram(OverdrawOp::kTotal);
-  }
-
-  // We only hit the kHasTransform bucket if the op is affected by transforms.
-  if (op == OverdrawOp::kClearRect || op == OverdrawOp::kDrawImage) {
-    const CanvasRenderingContext2DState& state = GetState();
-    bool has_clip = state.HasClip();
-    bool has_transform = !state.GetTransform().IsIdentity();
-    if (has_clip && has_transform) {
-      CanvasOverdrawHistogram(OverdrawOp::kHasClipAndTransform);
-    }
-    if (has_clip) {
-      CanvasOverdrawHistogram(OverdrawOp::kHasClip);
-    }
-    if (has_transform) {
-      CanvasOverdrawHistogram(OverdrawOp::kHasTransform);
-    }
-  }
-
-  if (MemoryManagedPaintRecorder* recorder = Recorder(); recorder != nullptr) {
-    recorder->RestartCurrentLayer();
-  }
-}
-
 HTMLCanvasElement* Canvas2DRecorderContext::HostAsHTMLCanvasElement() const {
   return nullptr;
 }
@@ -2767,7 +2791,9 @@ const Font* Canvas2DRecorderContext::AccessFont(HTMLCanvasElement* canvas) {
   if (canvas) {
     canvas->GetDocument().GetCanvasFontCache()->WillUseCurrentFont();
   }
-  return state.GetFont();
+  // Re-fetch `GetState()` as `setFont()` can synchronously execute script and
+  // reset the state stack.
+  return GetState().GetFont();
 }
 
 void Canvas2DRecorderContext::SnapshotStateForFilter() {

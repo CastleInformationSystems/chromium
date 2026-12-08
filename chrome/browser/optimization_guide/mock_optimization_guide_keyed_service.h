@@ -7,7 +7,9 @@
 
 #include "base/test/gmock_callback_support.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
-#include "components/optimization_guide/core/model_execution/feature_keys.h"
+#include "components/optimization_guide/core/feature_registry/feature_keys.h"
+#include "components/optimization_guide/core/model_execution/model_broker_client.h"
+#include "components/optimization_guide/core/model_quality/model_quality_log_entry.h"
 #include "components/optimization_guide/proto/model_quality_service.pb.h"
 #include "components/optimization_guide/public/mojom/model_broker.mojom-forward.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -66,6 +68,17 @@ class MockOptimizationGuideKeyedService : public OptimizationGuideKeyedService {
        const google::protobuf::MessageLite&,
        const optimization_guide::ModelExecutionOptions&,
        optimization_guide::OptimizationGuideModelExecutionResultCallback));
+  MOCK_METHOD(
+      std::unique_ptr<optimization_guide::RemoteModelExecutionSession>,
+      StartStreamingSession,
+      (optimization_guide::ModelBasedCapabilityKey,
+       const optimization_guide::StreamingModelExecutionOptions&,
+       optimization_guide::OptimizationGuideModelExecutionStreamingCallback),
+      (override));
+  MOCK_METHOD(void,
+              PrewarmModelExecution,
+              (optimization_guide::ModelBasedCapabilityKey),
+              (override));
   MOCK_METHOD(void,
               AddOnDeviceModelAvailabilityChangeObserver,
               (optimization_guide::mojom::OnDeviceFeature feature,
@@ -75,10 +88,6 @@ class MockOptimizationGuideKeyedService : public OptimizationGuideKeyedService {
               RemoveOnDeviceModelAvailabilityChangeObserver,
               (optimization_guide::mojom::OnDeviceFeature feature,
                optimization_guide::OnDeviceModelAvailabilityObserver* observer),
-              (override));
-  MOCK_METHOD(on_device_model::Capabilities,
-              GetOnDeviceCapabilities,
-              (),
               (override));
   MOCK_METHOD(bool,
               ShouldFeatureBeCurrentlyEnabledForUser,
@@ -131,16 +140,6 @@ class MockOptimizationGuideKeyedService : public OptimizationGuideKeyedService {
                const on_device_model::Capabilities&,
                base::OnceCallback<
                    void(optimization_guide::OnDeviceModelEligibilityReason)>),
-              (override));
-
-  MOCK_METHOD(std::optional<optimization_guide::SamplingParamsConfig>,
-              GetSamplingParamsConfig,
-              (optimization_guide::mojom::OnDeviceFeature),
-              (override));
-
-  MOCK_METHOD(std::optional<const optimization_guide::proto::Any>,
-              GetFeatureMetadata,
-              (optimization_guide::mojom::OnDeviceFeature),
               (override));
 };
 

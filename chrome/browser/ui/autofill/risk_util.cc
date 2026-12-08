@@ -30,9 +30,9 @@
 #include "content/public/browser/web_contents.h"
 
 #if !BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "extensions/browser/app_window/app_window.h"
 #include "extensions/browser/app_window/native_app_window.h"
 #include "ui/base/base_window.h"
@@ -55,9 +55,10 @@ void PassRiskData(base::OnceCallback<void(const std::string&)> callback,
 // window for a platform app.
 ui::BaseWindow* GetBaseWindowForWebContents(
     content::WebContents* web_contents) {
-  Browser* browser = chrome::FindBrowserWithTab(web_contents);
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents);
   if (browser) {
-    return browser->window();
+    return browser->GetWindow();
   }
 
   gfx::NativeWindow native_window = web_contents->GetTopLevelNativeWindow();
@@ -102,14 +103,16 @@ void LoadRiskDataHelper(uint64_t obfuscated_gaia_id,
   base::Time install_time = base::Time::FromTimeT(
       g_browser_process->local_state()->GetInt64(metrics::prefs::kInstallDate));
 
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  risk::GetFingerprint(
-      obfuscated_gaia_id, window_bounds, web_contents,
-      std::string(version_info::GetVersionNumber()), charset, accept_languages,
-      install_time,
-      g_browser_process->GetFeatures()->application_locale_storage()->Get(),
-      embedder_support::GetUserAgent(),
-      base::BindOnce(PassRiskData, std::move(callback)));
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
+  risk::GetFingerprint(obfuscated_gaia_id, window_bounds, web_contents,
+                       std::string(version_info::GetVersionNumber()), charset,
+                       accept_languages, install_time,
+                       std::string(g_browser_process->GetFeatures()
+                                       ->application_locale_storage()
+                                       ->GetTag()
+                                       .tag_string()),
+                       embedder_support::GetUserAgent(),
+                       base::BindOnce(PassRiskData, std::move(callback)));
 }
 
 }  // namespace autofill::risk_util

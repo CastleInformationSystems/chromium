@@ -17,15 +17,14 @@
 #include "chrome/browser/ash/app_mode/kiosk_app_launcher.h"
 #include "chrome/browser/ash/app_mode/kiosk_web_app_launcher_base.h"
 #include "chrome/browser/extensions/extension_special_storage_policy.h"  // nogncheck crbug.com/386960384
-#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/web_applications/isolated_web_apps/policy/isolated_web_app_cache_client.h"
-#include "chrome/browser/web_applications/isolated_web_apps/policy/isolated_web_app_external_install_options.h"
 #include "chrome/browser/web_applications/isolated_web_apps/policy/isolated_web_app_installer.h"
-#include "chrome/browser/web_applications/isolated_web_apps/runtime_data/chrome_iwa_runtime_data_provider.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_registrar.h"
 #include "components/account_id/account_id.h"
 #include "components/webapps/common/web_app_id.h"
+#include "components/webapps/isolated_web_apps/key_distribution/iwa_runtime_data_provider.h"
+#include "components/webapps/isolated_web_apps/types/isolated_web_app_external_install_options.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 
 namespace ash {
@@ -42,7 +41,7 @@ KioskIwaLauncher::~KioskIwaLauncher() = default;
 void KioskIwaLauncher::Initialize() {
   KioskWebAppLauncherBase::Initialize();
 
-  if (web_app::ChromeIwaRuntimeDataProvider::GetInstance().IsBundleBlocklisted(
+  if (web_app::IwaRuntimeDataProvider::GetInstance().IsBundleBlocklisted(
           iwa_data_->web_bundle_id().id())) {
     NotifyLaunchFailed(KioskAppLaunchError::Error::kIsolatedAppNotAllowed);
     return;
@@ -95,13 +94,9 @@ void KioskIwaLauncher::InstallIsolatedWebApp(
         NotifyLaunchFailed(KioskAppLaunchError::Error::kUnableToInstall);
       });
 
-  web_app::WebAppProvider* provider =
-      web_app::WebAppProvider::GetForWebApps(profile());
-  CHECK(provider);
-
-  iwa_installer_ = web_app::IwaInstallerFactory::Create(
+  iwa_installer_ = std::make_unique<web_app::IwaInstaller>(
       install_options, web_app::IwaInstaller::InstallSourceType::kKiosk,
-      profile()->GetURLLoaderFactory(), iwa_install_log_, provider,
+      profile(), iwa_install_log_,
       base::BindOnce(&KioskIwaLauncher::OnInstallComplete,
                      weak_ptr_factory_.GetWeakPtr(),
                      retry_with_internet_on_failure));

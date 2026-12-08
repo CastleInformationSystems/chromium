@@ -9,7 +9,10 @@
 #include <utility>
 #include <vector>
 
+#include "base/i18n/language_tag.h"
 #include "base/i18n/rtl.h"
+#include "base/i18n/tag_converters.h"
+#include "base/i18n/test/scoped_rtl_for_testing.h"
 #include "base/memory/raw_ptr.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
@@ -140,9 +143,6 @@ class SliderTest : public views::ViewsTestBase,
  private:
   // Populated values for discrete slider.
   base::flat_set<float> values_;
-  // Stores the default locale at test setup so it can be restored
-  // during test teardown.
-  std::string default_locale_;
   // The maximum x value within the bounds of the slider.
   int max_x_ = 0;
   // The maximum y value within the bounds of the slider.
@@ -182,7 +182,6 @@ void SliderTest::SetUp() {
   slider->SetSize(size);
   max_x_ = size.width() - 1;
   max_y_ = size.height() - 1;
-  default_locale_ = base::i18n::GetConfiguredLocale();
 
   views::Widget::InitParams init_params(
       CreateParams(Widget::InitParams::CLIENT_OWNS_WIDGET,
@@ -200,8 +199,6 @@ void SliderTest::SetUp() {
 
 void SliderTest::TearDown() {
   widget_.reset();
-  base::i18n::SetICUDefaultLocale(default_locale_);
-
   views::ViewsTestBase::TearDown();
 }
 
@@ -230,7 +227,7 @@ TEST_P(SliderTest, UpdateFromClickHorizontal) {
 }
 
 TEST_P(SliderTest, UpdateFromClickRTLHorizontal) {
-  base::i18n::SetICUDefaultLocale("he");
+  base::i18n::ScopedRTLForTesting scoped_rtl(true);
 
   ClickAt(0, 0);
   EXPECT_EQ(GetMaxValue(), slider()->GetValue());
@@ -305,6 +302,38 @@ TEST_P(SliderTest, AccessibleValue) {
   slider()->GetViewAccessibility().GetAccessibleNodeData(&data);
   EXPECT_EQ(std::string("50%"),
             data.GetStringAttribute(ax::mojom::StringAttribute::kValue));
+}
+
+TEST_P(SliderTest, AccessibleRangeAttributes) {
+  // Range attributes reflect the slider's actual range: [0, 1] for continuous
+  // sliders, or the bounds of the allowed values for discrete sliders.
+  ui::AXNodeData data;
+  slider()->GetViewAccessibility().GetAccessibleNodeData(&data);
+  EXPECT_EQ(GetMinValue(),
+            data.GetFloatAttribute(ax::mojom::FloatAttribute::kMinValueForRange));
+  EXPECT_EQ(GetMaxValue(),
+            data.GetFloatAttribute(ax::mojom::FloatAttribute::kMaxValueForRange));
+  EXPECT_EQ(slider()->GetValue(),
+            data.GetFloatAttribute(ax::mojom::FloatAttribute::kValueForRange));
+
+  // After setting the value, kValueForRange should update.
+  slider()->SetValue(0.5f);
+  data = ui::AXNodeData();
+  slider()->GetViewAccessibility().GetAccessibleNodeData(&data);
+  EXPECT_EQ(0.5f,
+            data.GetFloatAttribute(ax::mojom::FloatAttribute::kValueForRange));
+  EXPECT_EQ(GetMinValue(),
+            data.GetFloatAttribute(ax::mojom::FloatAttribute::kMinValueForRange));
+  EXPECT_EQ(GetMaxValue(),
+            data.GetFloatAttribute(ax::mojom::FloatAttribute::kMaxValueForRange));
+
+  // Setting to a value at the boundary. For discrete sliders that exclude 1
+  // from the allowed set, the value is snapped to the largest allowed value.
+  slider()->SetValue(1.0f);
+  data = ui::AXNodeData();
+  slider()->GetViewAccessibility().GetAccessibleNodeData(&data);
+  EXPECT_EQ(slider()->GetValue(),
+            data.GetFloatAttribute(ax::mojom::FloatAttribute::kValueForRange));
 }
 
 // Checks the pending value update when the slider is invisible and becomes
@@ -413,7 +442,7 @@ TEST_P(SliderTest, SliderValueForKeyboard) {
   EXPECT_LT(slider()->GetValue(), value);
 
   // RTL reverse left/right but not up/down.
-  base::i18n::SetICUDefaultLocale("he");
+  base::i18n::ScopedRTLForTesting scoped_rtl(true);
   EXPECT_TRUE(base::i18n::IsRTL());
 
   event_generator()->PressKey(ui::VKEY_RIGHT, 0);
@@ -508,6 +537,30 @@ TEST_P(SliderTest, SliderRaisesA11yEvents) {
   // Re-attachment should trigger the value change.
   root_view->AddChildView(std::move(owning_slider));
   EXPECT_EQ(1, ax_counter.GetCount(ax::mojom::Event::kValueChanged));
+}
+
+// Verifies that a slider can have its value set before being added to a
+// widget hierarchy.
+TEST_P(SliderTest, SetValueBeforeHostedByWidget) {
+  auto slider_unique = std::make_unique<views::Slider>();
+  views::Slider* slider = slider_unique.get();
+
+  // Set value on the slider before it is visible/parented
+  slider->SetValue(0.1f);
+
+  auto widget = std::make_unique<views::Widget>();
+  views::Widget::InitParams params =
+      CreateParams(views::Widget::InitParams::TYPE_WINDOW_FRAMELESS);
+  params.ownership = views::Widget::InitParams::CLIENT_OWNS_WIDGET;
+  widget->Init(std::move(params));
+  widget->SetBounds(gfx::Rect(0, 0, 100, 40));
+  widget->Show();
+
+  widget->SetContentsView(std::move(slider_unique));
+  ui::test::EventGenerator generator(GetContext(), widget->GetNativeWindow());
+  generator.MoveMouseTo(slider->GetBoundsInScreen().CenterPoint());
+
+  generator.ClickLeftButton();
 }
 
 #endif  // !BUILDFLAG(IS_MAC) || defined(USE_AURA)

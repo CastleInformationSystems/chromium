@@ -6,29 +6,34 @@
 #define COMPONENTS_PRIVATE_AI_CONNECTION_PROXY_H_
 
 #include <memory>
-#include <optional>
 #include <vector>
 
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
+#include "base/types/expected.h"
 #include "components/private_ai/connection.h"
 #include "components/private_ai/phosphor/data_types.h"
+#include "components/private_ai/phosphor/token_manager.h"
+#include "components/private_ai/private_ai_network_driver.h"
 #include "components/private_ai/proto/private_ai.pb.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "services/network/public/cpp/network_context_getter.h"
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "url/gurl.h"
 
-namespace network::mojom {
-class NetworkService;
-}  // namespace network::mojom
-
 namespace private_ai {
 
-namespace phosphor {
-class TokenManager;
-}
+class PrivateAiLogger;
+
+namespace internal {
+// Exposed for testing.
+network::mojom::CustomProxyConfigPtr CreateCustomProxyConfig(
+    const GURL& proxy_url,
+    const phosphor::BlindSignedAuthToken& auth_token,
+    PrivateAiLogger* logger);
+}  // namespace internal
 
 // A decorator for `Connection` that buffers requests until a proxy connection
 // can be established.
@@ -38,15 +43,18 @@ class TokenManager;
 // the inner connection using the provided `InnerConnectionFactory`.
 class ConnectionProxy : public Connection {
  public:
-  // Factory for creating the inner connection given a NetworkContext.
+  // Factory for creating the inner connection given a NetworkContextGetter
+  // and whether Chrome's profile has a proxy configured.
   using InnerConnectionFactory = base::OnceCallback<std::unique_ptr<Connection>(
-      network::mojom::NetworkContext*)>;
+      network::NetworkContextGetter,
+      std::optional<bool> has_chrome_proxy)>;
 
   ConnectionProxy(const GURL& proxy_url,
+                  PrivateAiLogger* logger,
                   phosphor::TokenManager* token_manager,
-                  network::mojom::NetworkService* network_service,
+                  PrivateAiNetworkDriver* network_driver,
                   InnerConnectionFactory inner_connection_factory,
-                  base::OnceCallback<void(ErrorCode)> on_disconnect);
+                  base::OnceCallback<void(StatusCode)> on_disconnect);
   ~ConnectionProxy() override;
 
   ConnectionProxy(const ConnectionProxy&) = delete;
@@ -57,7 +65,7 @@ class ConnectionProxy : public Connection {
             base::TimeDelta timeout,
             OnRequestCallback callback) override;
 
-  void OnDestroy(ErrorCode error) override;
+  void OnDestroy(StatusCode status_code) override;
 
  private:
   struct PendingRequest {
@@ -75,16 +83,18 @@ class ConnectionProxy : public Connection {
   };
 
   void FetchToken();
-  void OnProxyToken(std::optional<phosphor::BlindSignedAuthToken> auth_token);
-  void CallOnDisconnect(ErrorCode error_code);
+  void OnProxyToken(base::expected<phosphor::BlindSignedAuthToken,
+                                   phosphor::TokenManager::Error> auth_token);
+  void CallOnDisconnect(StatusCode status_code);
 
   const GURL proxy_url_;
+  raw_ptr<PrivateAiLogger> logger_;
   raw_ptr<phosphor::TokenManager> token_manager_;
-  raw_ptr<network::mojom::NetworkService> network_service_;
+  raw_ptr<PrivateAiNetworkDriver> network_driver_;
   InnerConnectionFactory inner_connection_factory_;
 
   // Called to trigger a disconnect and destruction of the connection.
-  base::OnceCallback<void(ErrorCode)> on_disconnect_;
+  base::OnceCallback<void(StatusCode)> on_disconnect_;
 
   mojo::Remote<network::mojom::NetworkContext> proxied_context_;
   std::unique_ptr<Connection> inner_connection_;

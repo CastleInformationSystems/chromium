@@ -16,12 +16,12 @@
 #include "chrome/browser/profiles/profile.h"
 #include "components/policy/core/browser/browser_policy_connector.h"
 #include "components/policy/core/common/mock_configuration_policy_provider.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "extensions/browser/browsertest_util.h"
 #include "extensions/browser/permissions_manager.h"
-#include "extensions/buildflags/buildflags.h"
 #include "extensions/common/extension.h"
 #include "extensions/test/extension_test_message_listener.h"
 #include "extensions/test/result_catcher.h"
@@ -30,8 +30,6 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
-static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
-
 namespace extensions {
 namespace {
 
@@ -39,7 +37,6 @@ namespace {
 // localhost. Must be from `net::EmbeddedTestServer::CERT_TEST_NAMES`.
 constexpr char kTestDomain[] = "a.test";
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
 //  base64url('test') = 'dGVzdA'. This matches the credential ID of
 //  `MAKE_CREDENTIAL_RESPONSE_JSON` in the JS tests.
 constexpr char kTestCredentialId[] = "dGVzdA";
@@ -55,7 +52,6 @@ auto IsJsErrorWithMessage(std::string_view name, std::string_view message) {
   return content::EvalJsResult::ErrorIs(
       base::StrCat({kJsErrorPrefix, name, ": ", message, "\"\n"}));
 }
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
 class WebAuthenticationProxyApiTest : public ExtensionApiTest {
  protected:
@@ -84,6 +80,35 @@ class WebAuthenticationProxyApiTest : public ExtensionApiTest {
       ADD_FAILURE() << "Failed to navigate to test URL";
     }
     return content::EvalJs(web_contents,
+                           "PublicKeyCredential."
+                           "isUserVerifyingPlatformAuthenticatorAvailable();")
+        .ExtractBool();
+  }
+
+  // Navigates to `test_domain_` and calls IsUVPAA from a sandboxed iframe,
+  // which has an opaque origin whose precursor is `test_domain_`.
+  bool NavigateAndCallIsUVPAAFromSandboxedIframe() {
+    auto* web_contents = GetActiveWebContents();
+    if (!NavigateToURL(web_contents,
+                       https_test_server_.GetURL(test_domain_, "/page.html"))) {
+      ADD_FAILURE() << "Failed to navigate to test URL";
+    }
+    EXPECT_TRUE(content::ExecJs(web_contents, R"(
+      new Promise(resolve => {
+        const iframe = document.createElement('iframe');
+        iframe.sandbox = 'allow-scripts';
+        iframe.srcdoc = '<!DOCTYPE html>';
+        iframe.onload = () => resolve();
+        document.body.appendChild(iframe);
+      });)"));
+    content::RenderFrameHost* iframe =
+        content::ChildFrameAt(web_contents->GetPrimaryMainFrame(), 0);
+    if (!iframe) {
+      ADD_FAILURE() << "Failed to create sandboxed iframe";
+      return false;
+    }
+    EXPECT_TRUE(iframe->GetLastCommittedOrigin().opaque());
+    return content::EvalJs(iframe,
                            "PublicKeyCredential."
                            "isUserVerifyingPlatformAuthenticatorAvailable();")
         .ExtractBool();
@@ -251,9 +276,6 @@ IN_PROC_BROWSER_TEST_F(WebAuthenticationProxyApiTest, AttachSecondExtension) {
   EXPECT_TRUE(catcher.GetNextResult());
 }
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-// TODO(crbug.com/430376955): enable more web authentication proxy api tests on
-// desktop Android.
 IN_PROC_BROWSER_TEST_F(WebAuthenticationProxyApiTest, IsUVPAA) {
   SetJsTestName("isUvpaa");
   // Load the extension and wait for its proxy event handler to be installed.
@@ -287,7 +309,6 @@ IN_PROC_BROWSER_TEST_F(WebAuthenticationProxyApiTest, IsUVPAAResolvesOnDetach) {
   ready_listener.Reply("");
   EXPECT_TRUE(result_catcher.GetNextResult()) << result_catcher.message();
 }
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
 IN_PROC_BROWSER_TEST_F(WebAuthenticationProxyApiTest,
                        CallIsUVPAAWhileNotAttached) {
@@ -308,9 +329,6 @@ IN_PROC_BROWSER_TEST_F(WebAuthenticationProxyApiTest,
   EXPECT_TRUE(result_catcher.GetNextResult()) << result_catcher.message();
 }
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-// TODO(crbug.com/430376955): enable more web authentication proxy api tests on
-// desktop Android.
 IN_PROC_BROWSER_TEST_F(WebAuthenticationProxyApiTest, MakeCredential) {
   SetJsTestName("makeCredential");
   ResultCatcher result_catcher;
@@ -484,10 +502,13 @@ IN_PROC_BROWSER_TEST_F(WebAuthenticationProxyApiTest, GetAssertionCancel) {
 
   EXPECT_TRUE(result_catcher.GetNextResult()) << result_catcher.message();
 }
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
 IN_PROC_BROWSER_TEST_F(WebAuthenticationProxyApiTest,
                        RemoteSessionStateChange) {
+  WebAuthenticationProxyRemoteSessionStateChangeNotifier::
+      SetSessionStateChangeDirForTesting(profile()->GetPath().Append(
+          FILE_PATH_LITERAL("WebAuthenticationProxyRemoteSessionStateChange")));
+
   const Extension* extension =
       LoadExtension(test_data_dir_.AppendASCII(
                         "web_authentication_proxy/remote_session_state_change"),
@@ -496,6 +517,9 @@ IN_PROC_BROWSER_TEST_F(WebAuthenticationProxyApiTest,
 
   browsertest_util::StopServiceWorkerForExtensionGlobalScope(profile(),
                                                              extension->id());
+  // Ensure `WatchSessionStateChangeFile` has finished setting up the
+  // `FilePathWatcher` on the background sequence before writing the file.
+  content::RunAllTasksUntilIdle();
 
   // Write to the magic file to trigger the event.
   ResultCatcher result_catcher;
@@ -510,12 +534,9 @@ IN_PROC_BROWSER_TEST_F(WebAuthenticationProxyApiTest,
   EXPECT_TRUE(result_catcher.GetNextResult()) << result_catcher.message();
 }
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
 // An extension with manifest value `"incognito": "spanning"` (the default) that
 // attached in a main profile should also be attached in associated incognito
 // profiles.
-// TODO(crbug.com/430376955): enable more web authentication proxy api tests on
-// desktop Android.
 IN_PROC_BROWSER_TEST_F(WebAuthenticationProxyApiTest, IncognitoSpanning) {
   SetJsTestName("incognitoSpanning");
 
@@ -551,7 +572,6 @@ IN_PROC_BROWSER_TEST_F(WebAuthenticationProxyApiTest, IncognitoSpanning) {
   EXPECT_FALSE(ProxyIsActiveForContext(profile()));
   EXPECT_FALSE(ProxyIsActiveForContext(incognito_context));
 }
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
 // An extension with manifest value `"incognito": "spanning"` (the default) but
 // that isn't permitted to run in incognito should not be considered attached in
@@ -578,9 +598,6 @@ IN_PROC_BROWSER_TEST_F(WebAuthenticationProxyApiTest, IncognitoNotAllowed) {
       profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true)));
 }
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-// TODO(crbug.com/430376955): enable more web authentication proxy api tests on
-// desktop Android.
 // A split mode extension can be active in regular and incognito profiles.
 IN_PROC_BROWSER_TEST_F(WebAuthenticationProxyApiTest,
                        SplitIncognitoAndRegular) {
@@ -684,7 +701,6 @@ IN_PROC_BROWSER_TEST_F(WebAuthenticationProxyApiTest, SplitIncognitoOnly) {
   EXPECT_FALSE(ProxyIsActiveForContext(profile()));
   EXPECT_FALSE(ProxyIsActiveForContext(incognito_context));
 }
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
 // A split mode extension should reattach after the incognito window is
 // destroyed and recreated.
@@ -732,7 +748,6 @@ IN_PROC_BROWSER_TEST_F(WebAuthenticationProxyApiTest, SplitModeDestruction) {
   EXPECT_EQ(ProxyForContext(incognito_context), extension);
 }
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
 // The webAuthenticationproxy API does not consider user host permissions.
 IN_PROC_BROWSER_TEST_F(WebAuthenticationProxyApiTest, UserHostPermissions) {
   SetJsTestName("policyBlockedHosts");
@@ -814,7 +829,53 @@ IN_PROC_BROWSER_TEST_F(WebAuthenticationProxyApiTestWithPolicyOverride,
     EXPECT_EQ(NavigateAndCallIsUVPAA(), test.expect_proxy_active);
   }
 }
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+
+// Opaque origins (e.g. sandboxed iframes) may call IsUVPAA. They should be
+// subject to the blocked hosts policy of their precursor origin.
+IN_PROC_BROWSER_TEST_F(WebAuthenticationProxyApiTestWithPolicyOverride,
+                       BlockedHostsOpaqueOrigin) {
+  SetJsTestName("policyBlockedHosts");
+
+  ExtensionTestMessageListener ready_listener("ready");
+  ASSERT_TRUE(LoadExtension(extension_dir_)) << message_;
+  ASSERT_TRUE(ready_listener.WaitUntilSatisfied());
+  ASSERT_TRUE(ProxyIsActive());
+
+  {
+    ExtensionManagementPolicyUpdater pref(&policy_provider_);
+    pref.AddPolicyBlockedHost("*", "*://*.b.test");
+    pref.AddPolicyAllowedHost("*", "*://allowed.b.test");
+  }
+
+  WebAuthenticationProxyService* proxy =
+      WebAuthenticationProxyService::GetIfProxyAttached(profile());
+  ASSERT_TRUE(proxy);
+
+  // An opaque origin with no precursor does not match any blocked host.
+  EXPECT_TRUE(proxy->IsActive(url::Origin()));
+
+  constexpr struct {
+    const char* domain;
+    bool expect_proxy_active;
+  } kTestCases[] = {
+      {"a.test", true},
+      {"b.test", false},
+      {"foo.b.test", false},
+      {"allowed.b.test", true},
+  };
+  for (const auto& test : kTestCases) {
+    SetTestDomainToNavigate(test.domain);
+    const url::Origin opaque_origin =
+        url::Origin::Create(GURL(base::StrCat({"https://", test.domain})))
+            .DeriveNewOpaqueOrigin();
+    SCOPED_TRACE(testing::Message() << "domain=" << test.domain);
+    EXPECT_EQ(proxy->IsActive(opaque_origin), test.expect_proxy_active);
+
+    // If the proxy is active, the SW JS stubs IsUVPAA to return true.
+    EXPECT_EQ(NavigateAndCallIsUVPAAFromSandboxedIframe(),
+              test.expect_proxy_active);
+  }
+}
 
 }  // namespace
 }  // namespace extensions

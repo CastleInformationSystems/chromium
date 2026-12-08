@@ -14,7 +14,6 @@
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
 #include "build/chromeos_buildflags.h"
-#include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profiles_state.h"
@@ -31,7 +30,6 @@
 #include "components/signin/public/identity_manager/account_info.h"
 #include "components/signin/public/identity_manager/signin_constants.h"
 #include "components/signin/public/identity_manager/tribool.h"
-#include "components/sync/base/features.h"
 #include "google_apis/gaia/gaia_id.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/gfx/canvas.h"
@@ -41,7 +39,7 @@
 #include "ui/native_theme/native_theme.h"
 
 #if !BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/themes/theme_properties.h"  // nogncheck crbug.com/1125897
+#include "chrome/browser/themes/theme_properties.h"  // nogncheck crbug.com/40147906
 #endif
 
 namespace {
@@ -121,6 +119,8 @@ const char ProfileAttributesEntry::kIsUsingDefaultAvatarKey[] =
 const char ProfileAttributesEntry::kUseGAIAPictureKey[] = "use_gaia_picture";
 const char ProfileAttributesEntry::kAccountIdKey[] = "account_id_key";
 const char ProfileAttributesEntry::kIsGlicEligible[] = "is_glic_eligible";
+const char ProfileAttributesEntry::kAiSubscriptionKey[] =
+    "ai_subscription_tier";
 
 // static
 void ProfileAttributesEntry::RegisterLocalStatePrefs(
@@ -193,10 +193,7 @@ void ProfileAttributesEntry::Initialize(ProfileAttributesStorage* storage,
   }
 
   if (signin_util::IsForceSigninEnabled()) {
-    if ((!base::FeatureList::IsEnabled(
-             syncer::kReplaceSyncPromosWithSignInPromos) ||
-         GetSigninState() == SigninState::kNotSignedIn) &&
-        !CanBeManaged()) {
+    if (GetSigninState() == SigninState::kNotSignedIn) {
       SetBool(kForceSigninProfileLockedKey, true);
     }
   } else {
@@ -649,8 +646,24 @@ bool ProfileAttributesEntry::IsGlicEligible() const {
   return GetBool(kIsGlicEligible);
 }
 
+int ProfileAttributesEntry::GetAiSubscriptionTier() const {
+  return GetInteger(kAiSubscriptionKey);
+}
+
 void ProfileAttributesEntry::SetIsGlicEligible(bool value) {
-  SetBool(kIsGlicEligible, value);
+  if (SetBool(kIsGlicEligible, value)) {
+    profile_attributes_storage_->NotifyProfileIsGlicEligibleChanged(
+        profile_path_);
+  }
+}
+
+void ProfileAttributesEntry::SetAiSubscriptionTier(int tier) {
+  int old_value = GetAiSubscriptionTier();
+  SetInteger(kAiSubscriptionKey, tier);
+  if (old_value != tier) {
+    profile_attributes_storage_->NotifyProfileAiSubscriptionTierUpdated(
+        profile_path_, tier);
+  }
 }
 
 void ProfileAttributesEntry::SetLocalProfileName(const std::u16string& name,

@@ -5,12 +5,13 @@
 package org.chromium.chrome.browser.ui.native_page;
 
 import android.content.Context;
-import android.graphics.Rect;
+import android.util.Pair;
 import android.view.View;
 
 import org.chromium.base.lifetime.Destroyable;
 import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.ui.edge_to_edge.EdgeToEdgePadAdjuster;
 
@@ -45,17 +46,48 @@ public interface NativePageHost {
      */
     int getParentId();
 
-    /** @return whether the hosted native page is currently visible. */
+    /**
+     * @return whether the hosted native page is currently visible.
+     */
     boolean isVisible();
 
     /**
      * Creates a default margin adapter. Once created, the NativePage is responsible for calling
      * destroy() to clean-up the adapter once it is no longer needed.
+     *
+     * @param supplierImpl A supplier for the {@link Pair} that holds a top margin (the first value
+     *     in the Pair) and a bottom margin (the second value in the Pair).
      */
-    Destroyable createDefaultMarginAdapter(SettableMonotonicObservableSupplier<Rect> supplierImpl);
+    Destroyable createDefaultMarginAdapter(
+            SettableMonotonicObservableSupplier<Pair<Integer, Integer>> supplierImpl);
 
     /**
      * @return A {@link EdgeToEdgePadAdjuster} to update the edge-to-edge pad.
      */
     EdgeToEdgePadAdjuster createEdgeToEdgePadAdjuster(View view);
+
+    /** Triggers printing for the hosted page. */
+    default void print() {}
+
+    /**
+     * Triggers downloading the given URL using the default download method.
+     *
+     * @param url The URL to download.
+     */
+    default void downloadUrl(String url) {}
+
+    /**
+     * Downloads a local file owned by Chrome (file:// or content:// URI) through the regular
+     * download flow so the user gets the standard location/duplicate dialogs, download messages and
+     * a Download Home entry. {@code file://} sources are served through Chrome's content providers
+     * when possible so files already in the Downloads directory go through the duplicate-download
+     * dialog rather than failing as a same-path self-download.
+     *
+     * @param uri The file:// or content:// URI of the local file.
+     * @param suggestedFileName The file name (with extension) to save the download as.
+     */
+    default void downloadLocalFile(String uri, @Nullable String suggestedFileName) {}
+
+    /** Selects the tab hosting this native page if supported; no-op by default. */
+    default void selectTab() {}
 }

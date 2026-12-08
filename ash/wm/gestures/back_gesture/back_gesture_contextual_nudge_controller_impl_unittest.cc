@@ -56,22 +56,28 @@ class BackGestureContextualNudgeControllerTest : public NoSessionAshTestBase {
   ~BackGestureContextualNudgeControllerTest() override = default;
 
   // NoSessionAshTestBase:
-  void SetUp() override {
+  void SetUpInitParams(AshTestHelper::InitParams& init_params) override {
+    NoSessionAshTestBase::SetUpInitParams(init_params);
     std::unique_ptr<TestShellDelegate> delegate;
     if (!can_go_back_) {
       delegate = std::make_unique<TestShellDelegate>();
       delegate->SetCanGoBack(false);
     }
-    set_shell_delegate(std::move(delegate));
+    init_params.delegate = std::move(delegate);
+  }
+
+  void SetUp() override {
     NoSessionAshTestBase::SetUp();
 
-    auto accountId1 = SimulateUserLogin({kUser1Email});
+    auto accountId1 = SimulateUserLogin(
+        {.account_id = AccountId::FromUserEmail(kUser1Email)});
     user1_pref_service_ =
         GetSessionControllerClient()->GetUserPrefService(accountId1);
 
     PrefService* user2_pref_service_ptr = nullptr;
     if (create_secondary_account_) {
-      auto accountId2 = SimulateUserLogin({kUser2Email});
+      auto accountId2 = SimulateUserLogin(
+          {.account_id = AccountId::FromUserEmail(kUser2Email)});
       user2_pref_service_ptr =
           GetSessionControllerClient()->GetUserPrefService(accountId2);
       SwitchActiveUser(accountId1);
@@ -225,13 +231,13 @@ TEST_F(BackGestureContextualNudgeControllerTest,
       user1_pref_service(), contextual_tooltip::TooltipType::kBackGesture,
       nullptr));
 
-  std::unique_ptr<aura::Window> window1 = CreateTestWindow();
+  std::unique_ptr<aura::Window> window1 = CreateWindowWithAppType();
   // If nudge() is true, it indicates that it's currently in animation.
   EXPECT_TRUE(nudge());
 
   // At this moment, change window activation should cancel the previous nudge
   // showup animation on |window1|, and start show nudge on |window2|.
-  std::unique_ptr<aura::Window> window2 = CreateTestWindow();
+  std::unique_ptr<aura::Window> window2 = CreateWindowWithAppType();
   EXPECT_FALSE(nudge()->ShouldNudgeCountAsShown());
   EXPECT_TRUE(contextual_tooltip::ShouldShowNudge(
       user1_pref_service(), contextual_tooltip::TooltipType::kBackGesture,
@@ -256,7 +262,7 @@ TEST_F(BackGestureContextualNudgeControllerTest,
       user1_pref_service(), contextual_tooltip::TooltipType::kBackGesture,
       nullptr));
 
-  std::unique_ptr<aura::Window> window = CreateTestWindow();
+  std::unique_ptr<aura::Window> window = CreateWindowWithAppType();
   EXPECT_TRUE(nudge());
 
   TabletModeControllerTestApi().LeaveTabletMode();
@@ -273,7 +279,7 @@ TEST_F(BackGestureContextualNudgeControllerTestCantGoBack, WindowTest) {
       user1_pref_service(), contextual_tooltip::TooltipType::kBackGesture,
       nullptr));
 
-  std::unique_ptr<aura::Window> window = CreateTestWindow();
+  std::unique_ptr<aura::Window> window = CreateWindowWithAppType();
   EXPECT_FALSE(nudge());
   EXPECT_TRUE(contextual_tooltip::ShouldShowNudge(
       user1_pref_service(), contextual_tooltip::TooltipType::kBackGesture,
@@ -284,7 +290,7 @@ TEST_F(BackGestureContextualNudgeControllerTest, ShowNudgeOnExistingWindow) {
   TabletModeControllerTestApi tablet_mode_api;
   tablet_mode_api.LeaveTabletMode();
   EXPECT_FALSE(nudge());
-  std::unique_ptr<aura::Window> window = CreateTestWindow();
+  std::unique_ptr<aura::Window> window = CreateWindowWithAppType();
   EXPECT_FALSE(nudge());
 
   tablet_mode_api.EnterTabletMode();
@@ -307,7 +313,7 @@ TEST_F(BackGestureContextualNudgeControllerTest, NotShownWithDragHandleNudge) {
       user1_pref_service(), contextual_tooltip::TooltipType::kInAppToHome,
       nullptr));
 
-  std::unique_ptr<aura::Window> window = CreateTestWindow();
+  std::unique_ptr<aura::Window> window = CreateWindowWithAppType();
   EXPECT_FALSE(nudge());
   EXPECT_FALSE(contextual_tooltip::ShouldShowNudge(
       user1_pref_service(), contextual_tooltip::TooltipType::kBackGesture,
@@ -333,7 +339,7 @@ TEST_F(BackGestureContextualNudgeControllerTest,
       user1_pref_service(), contextual_tooltip::TooltipType::kInAppToHome,
       nullptr));
 
-  std::unique_ptr<aura::Window> window = CreateTestWindow();
+  std::unique_ptr<aura::Window> window = CreateWindowWithAppType();
   EXPECT_FALSE(nudge());
   EXPECT_FALSE(contextual_tooltip::ShouldShowNudge(
       user1_pref_service(), contextual_tooltip::TooltipType::kBackGesture,
@@ -346,7 +352,7 @@ TEST_F(BackGestureContextualNudgeControllerTest,
   ASSERT_TRUE(nudge_controller()->auto_show_timer_for_testing()->IsRunning());
   nudge_controller()->auto_show_timer_for_testing()->FireNow();
 
-  std::unique_ptr<aura::Window> window_2 = CreateTestWindow();
+  std::unique_ptr<aura::Window> window_2 = CreateWindowWithAppType();
   EXPECT_TRUE(nudge());
 }
 
@@ -358,7 +364,7 @@ TEST_F(BackGestureContextualNudgeControllerTest,
       gfx::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
 
   // Verify the nudge is created and wait until nudge animation is shown.
-  std::unique_ptr<aura::Window> window = CreateTestWindow();
+  std::unique_ptr<aura::Window> window = CreateWindowWithAppType();
   EXPECT_TRUE(nudge());
   SetNudgeShownForTesting();
 
@@ -380,7 +386,7 @@ TEST_F(BackGestureContextualNudgeControllerTest,
   ASSERT_TRUE(nudge_controller()->auto_show_timer_for_testing()->IsRunning());
   nudge_controller()->auto_show_timer_for_testing()->FireNow();
 
-  std::unique_ptr<aura::Window> window_2 = CreateTestWindow();
+  std::unique_ptr<aura::Window> window_2 = CreateWindowWithAppType();
   EXPECT_TRUE(nudge());
 }
 
@@ -389,7 +395,7 @@ TEST_F(BackGestureContextualNudgeControllerTest, GesturePerformedMetricTest) {
   gfx::ScopedAnimationDurationScaleMode non_zero(
       gfx::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
   // Verify the nudge is created and wait until nudge animation is shown.
-  std::unique_ptr<aura::Window> window = CreateTestWindow();
+  std::unique_ptr<aura::Window> window = CreateWindowWithAppType();
   EXPECT_TRUE(nudge());
   SetNudgeShownForTesting();
 
@@ -399,7 +405,7 @@ TEST_F(BackGestureContextualNudgeControllerTest, GesturePerformedMetricTest) {
 TEST_P(BackGestureContextualNudgeControllerTestA11yPrefs, TimeoutMetricsTest) {
   gfx::ScopedAnimationDurationScaleMode non_zero(
       gfx::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
-  std::unique_ptr<aura::Window> window = CreateTestWindow();
+  std::unique_ptr<aura::Window> window = CreateWindowWithAppType();
   EXPECT_TRUE(nudge());
   WaitNudgeAnimationDone();
   EXPECT_FALSE(nudge());
@@ -409,7 +415,7 @@ TEST_P(BackGestureContextualNudgeControllerTestA11yPrefs,
        LogDismissMetricsAfterNudgeShown) {
   gfx::ScopedAnimationDurationScaleMode non_zero(
       gfx::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
-  std::unique_ptr<aura::Window> window = CreateTestWindow();
+  std::unique_ptr<aura::Window> window = CreateWindowWithAppType();
   EXPECT_TRUE(nudge());
   // Before nudge is still waiting to be shown, exit tablet mode. The nudge will
   // be dismissed immediately.
@@ -418,7 +424,7 @@ TEST_P(BackGestureContextualNudgeControllerTestA11yPrefs,
   EXPECT_FALSE(nudge());
 
   tablet_mode_api.EnterTabletMode();
-  std::unique_ptr<aura::Window> window2 = CreateTestWindow();
+  std::unique_ptr<aura::Window> window2 = CreateWindowWithAppType();
   EXPECT_TRUE(nudge());
   SetNudgeShownForTesting();
 
@@ -432,7 +438,7 @@ TEST_P(BackGestureContextualNudgeControllerTestA11yPrefs,
 TEST_P(BackGestureContextualNudgeControllerTestA11yPrefs,
        HideNudgesForShelfControls) {
   SCOPED_TRACE(testing::Message() << "Pref=" << GetParam());
-  std::unique_ptr<aura::Window> window = CreateTestWindow();
+  std::unique_ptr<aura::Window> window = CreateWindowWithAppType();
   EXPECT_TRUE(nudge());
   SetNudgeShownForTesting();
 
@@ -457,7 +463,7 @@ TEST_P(BackGestureContextualNudgeControllerTestA11yPrefs,
       ->session_controller()
       ->GetLastActiveUserPrefService()
       ->SetBoolean(GetParam(), true);
-  std::unique_ptr<aura::Window> window = CreateTestWindow();
+  std::unique_ptr<aura::Window> window = CreateWindowWithAppType();
   EXPECT_FALSE(nudge());
 }
 

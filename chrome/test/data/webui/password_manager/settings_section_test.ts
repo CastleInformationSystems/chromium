@@ -4,17 +4,17 @@
 
 import 'chrome://password-manager/password_manager.js';
 
-import {BatchUploadPasswordsEntryPoint, OpenWindowProxyImpl, Page, PASSWORD_MANAGER_ACCOUNT_STORE_TOGGLE_ELEMENT_ID, PasswordManagerImpl, Router, SyncBrowserProxyImpl, TrustedVaultBannerState} from 'chrome://password-manager/password_manager.js';
+import {BatchUploadPasswordsEntryPoint, OpenWindowProxyImpl, Page, PasswordManagerImpl, PrefsBrowserProxy, PrefService, Router, SyncBrowserProxyImpl, TrustedVaultBannerState} from 'chrome://password-manager/password_manager.js';
 import {webUIListenerCallback} from 'chrome://resources/js/cr.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
-import {flush} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
-import {assertDeepEquals, assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
+import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {flushTasks} from 'chrome://webui-test/polymer_test_util.js';
 import {TestOpenWindowProxy} from 'chrome://webui-test/test_open_window_proxy.js';
-import {$$, eventToPromise, isVisible} from 'chrome://webui-test/test_util.js';
+import {$$, eventToPromise, isVisible, microtasksFinished} from 'chrome://webui-test/test_util.js';
 
 import type {ActorLoginPermission} from './password_manager.mojom-webui.js';
 import {TestPasswordManagerProxy} from './test_password_manager_proxy.js';
+import {TestPrefsBrowserProxy} from './test_prefs_browser_proxy.js';
 import {TestSyncBrowserProxy} from './test_sync_browser_proxy.js';
 import {createBlockedSiteEntry, createCredentialGroup, createPasswordEntry, makePasswordManagerPrefs} from './test_util.js';
 
@@ -64,13 +64,20 @@ function createActorLoginPermission(
 suite('SettingsSectionTest', function() {
   let passwordManager: TestPasswordManagerProxy;
   let openWindowProxy: TestOpenWindowProxy;
+  let prefsBrowserProxy: TestPrefsBrowserProxy;
+  let prefService: PrefService;
   let syncProxy: TestSyncBrowserProxy;
   // <if expr="is_win or is_macosx">
   let passkeysProxy: TestPasskeysBrowserProxy;
   // </if>
 
-  setup(function() {
+  setup(async function() {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
+    prefsBrowserProxy = new TestPrefsBrowserProxy(makePasswordManagerPrefs());
+    PrefsBrowserProxy.setInstance(prefsBrowserProxy);
+    PrefService.resetInstanceForTesting();
+    prefService = PrefService.getInstance();
+    await prefService.whenInitialized();
     passwordManager = new TestPasswordManagerProxy();
     PasswordManagerImpl.setInstance(passwordManager);
     openWindowProxy = new TestOpenWindowProxy();
@@ -86,8 +93,7 @@ suite('SettingsSectionTest', function() {
 
   test('pref value displayed in the UI', async function() {
     const settings = document.createElement('settings-section');
-    settings.prefs = makePasswordManagerPrefs();
-    settings.prefs.credentials_enable_service.value = false;
+    prefService.setPrefValue('credentials_enable_service', false);
     document.body.appendChild(settings);
     await flushTasks();
 
@@ -97,66 +103,72 @@ suite('SettingsSectionTest', function() {
 
   test('clicking the toggle updates corresponding pref', async function() {
     const settings = document.createElement('settings-section');
-    settings.prefs = makePasswordManagerPrefs();
     document.body.appendChild(settings);
     await flushTasks();
 
-    assertTrue(settings.getPref('credentials_enable_service').value);
+    assertTrue(
+        prefService.getPref<boolean>('credentials_enable_service').value);
     assertTrue(settings.$.passwordToggle.checked);
 
     settings.$.passwordToggle.click();
-    assertFalse(settings.getPref('credentials_enable_service').value);
+    assertFalse(
+        prefService.getPref<boolean>('credentials_enable_service').value);
     assertFalse(settings.$.passwordToggle.checked);
   });
 
   test('enforcement disables toggle', async function() {
     const settings = document.createElement('settings-section');
-    settings.prefs = makePasswordManagerPrefs();
-    settings.prefs.credentials_enable_service.enforcement =
-        chrome.settingsPrivate.Enforcement.ENFORCED;
+    prefsBrowserProxy.fakeApi.sendPrefChanges([{
+      key: 'credentials_enable_service',
+      value: true,
+      enforcement: chrome.settingsPrivate.Enforcement.ENFORCED,
+    }]);
     document.body.appendChild(settings);
     await flushTasks();
 
-    assertTrue(settings.getPref('credentials_enable_service').value);
+    assertTrue(
+        prefService.getPref<boolean>('credentials_enable_service').value);
     assertTrue(settings.$.passwordToggle.checked);
     settings.$.passwordToggle.click();
-    assertTrue(settings.getPref('credentials_enable_service').value);
+    assertTrue(
+        prefService.getPref<boolean>('credentials_enable_service').value);
   });
 
   test('extension control includes icon', async function() {
     const settings = document.createElement('settings-section');
-    settings.prefs = makePasswordManagerPrefs();
-    settings.prefs.credentials_enable_service.extensionId = 'test';
-    settings.prefs.credentials_enable_service.controlledByName =
-        'test extension';
+    prefsBrowserProxy.fakeApi.sendPrefChanges([{
+      key: 'credentials_enable_service',
+      value: true,
+      extensionId: 'test',
+      controlledByName: 'test extension',
+    }]);
     document.body.appendChild(settings);
     await flushTasks();
 
     assertTrue(settings.$.passwordToggle.checked);
     assertTrue(
-        !!settings.shadowRoot!.querySelector('extension-controlled-indicator'));
+        !!settings.shadowRoot.querySelector('extension-controlled-indicator'));
   });
 
   test('no extension control icon by default', async function() {
     const settings = document.createElement('settings-section');
-    settings.prefs = makePasswordManagerPrefs();
     document.body.appendChild(settings);
     await flushTasks();
 
     assertTrue(settings.$.passwordToggle.checked);
     settings.$.passwordToggle.click();
-    assertFalse(!!settings.$.passwordToggle.shadowRoot!.querySelector(
+    assertFalse(!!settings.$.passwordToggle.shadowRoot.querySelector(
         'extension-controlled-indicator'));
   });
 
   test('pref updated externally', async function() {
     const settings = document.createElement('settings-section');
-    settings.prefs = makePasswordManagerPrefs();
     document.body.appendChild(settings);
     await flushTasks();
 
     assertTrue(settings.$.autosigninToggle.checked);
-    settings.set('prefs.credentials_enable_autosignin.value', false);
+    prefService.setPrefValue('credentials_enable_autosignin', false);
+    await microtasksFinished();
 
     assertFalse(settings.$.autosigninToggle.checked);
   });
@@ -169,29 +181,30 @@ suite('SettingsSectionTest', function() {
         {biometricAuthenticationForFillingToggleVisible: true});
 
     const settings = document.createElement('settings-section');
-    settings.prefs = makePasswordManagerPrefs();
-    settings.prefs.password_manager.biometric_authentication_filling.value =
-        false;
+    prefService.setPrefValue(
+        'password_manager.biometric_authentication_filling', false);
     document.body.appendChild(settings);
     await flushTasks();
 
     const biometricAuthenticationToggle =
-        settings.shadowRoot!.querySelector<PrefToggleButtonElement>(
+        settings.shadowRoot.querySelector<PrefToggleButtonElement>(
             '#biometricAuthenticationToggle');
     assertTrue(!!biometricAuthenticationToggle);
     assertFalse(biometricAuthenticationToggle.checked);
-    assertFalse(
-        settings.getPref('password_manager.biometric_authentication_filling')
-            .value);
+    assertFalse(prefService
+                    .getPref<boolean>(
+                        'password_manager.biometric_authentication_filling')
+                    .value);
 
     biometricAuthenticationToggle.click();
 
     // Pref settings should not change until authentication succeeds.
     await passwordManager.whenCalled('switchBiometricAuthBeforeFillingState');
     assertFalse(biometricAuthenticationToggle.checked);
-    assertFalse(
-        settings.getPref('password_manager.biometric_authentication_filling')
-            .value);
+    assertFalse(prefService
+                    .getPref<boolean>(
+                        'password_manager.biometric_authentication_filling')
+                    .value);
   });
 
   // Tests that biometric auth pref is not shown, if biometric auth is
@@ -200,10 +213,9 @@ suite('SettingsSectionTest', function() {
     loadTimeData.overrideValues(
         {biometricAuthenticationForFillingToggleVisible: false});
     const settings = document.createElement('settings-section');
-    settings.prefs = makePasswordManagerPrefs();
     document.body.appendChild(settings);
     await flushTasks();
-    assertFalse(!!settings.shadowRoot!.querySelector<PrefToggleButtonElement>(
+    assertFalse(!!settings.shadowRoot.querySelector<PrefToggleButtonElement>(
         '#biometricAuthenticationToggle'));
   });
   // </if>
@@ -278,7 +290,7 @@ suite('SettingsSectionTest', function() {
     await flushTasks();
 
     const addShortcutBanner =
-        settings.shadowRoot!.querySelector<HTMLElement>('#addShortcutBanner');
+        settings.shadowRoot.querySelector<HTMLElement>('#addShortcutBanner');
     assertTrue(!!addShortcutBanner);
     assertTrue(isVisible(addShortcutBanner));
     addShortcutBanner.click();
@@ -293,49 +305,65 @@ suite('SettingsSectionTest', function() {
     document.body.appendChild(settings);
     await flushTasks();
 
-    assertFalse(!!settings.shadowRoot!.querySelector('#addShortcutBanner'));
+    assertFalse(!!settings.shadowRoot.querySelector('#addShortcutBanner'));
   });
 
-  test(
-      'import visible when policy disabled and controlled by extension',
-      async function() {
-        const settings = document.createElement('settings-section');
-        settings.prefs = makePasswordManagerPrefs();
-        settings.prefs.credentials_enable_service.value = false;
-        settings.prefs.credentials_enable_service.enforcement =
-            chrome.settingsPrivate.Enforcement.ENFORCED;
-        settings.prefs.credentials_enable_service.controlledBy =
-            chrome.settingsPrivate.ControlledBy.EXTENSION;
-        document.body.appendChild(settings);
-        await flushTasks();
-
-        assertTrue(!!settings.shadowRoot!.querySelector('passwords-importer'));
-      });
-
-  test(
-      'import hidden when policy disabled and not controlled by extension',
-      async function() {
-        const settings = document.createElement('settings-section');
-        settings.prefs = makePasswordManagerPrefs();
-        settings.prefs.credentials_enable_service.value = false;
-        settings.prefs.credentials_enable_service.enforcement =
-            chrome.settingsPrivate.Enforcement.ENFORCED;
-        settings.prefs.credentials_enable_service.controlledBy =
-            chrome.settingsPrivate.ControlledBy.DEVICE_POLICY;
-        document.body.appendChild(settings);
-        await flushTasks();
-
-        assertFalse(!!settings.shadowRoot!.querySelector('passwords-importer'));
-      });
-
-  test('import visible when policy enabled', async function() {
+  test('import visible when extension turns saving off', async function() {
     const settings = document.createElement('settings-section');
-    settings.prefs = makePasswordManagerPrefs();
-    settings.prefs.credentials_enable_service.value = true;
+    prefsBrowserProxy.fakeApi.sendPrefChanges([{
+      key: 'credentials_enable_service',
+      value: false,
+      enforcement: chrome.settingsPrivate.Enforcement.ENFORCED,
+      controlledBy: chrome.settingsPrivate.ControlledBy.EXTENSION,
+    }]);
     document.body.appendChild(settings);
     await flushTasks();
 
-    assertTrue(!!settings.shadowRoot!.querySelector('passwords-importer'));
+    assertTrue(!!settings.shadowRoot.querySelector('passwords-importer'));
+  });
+
+  test(
+      'import hidden when mandatory policy blocks password saving',
+      async function() {
+        const settings = document.createElement('settings-section');
+        prefsBrowserProxy.fakeApi.sendPrefChanges([{
+          key: 'credentials_enable_service',
+          value: false,
+          enforcement: chrome.settingsPrivate.Enforcement.ENFORCED,
+          controlledBy: chrome.settingsPrivate.ControlledBy.DEVICE_POLICY,
+        }]);
+        document.body.appendChild(settings);
+        await flushTasks();
+
+        assertFalse(!!settings.shadowRoot.querySelector('passwords-importer'));
+      });
+
+  test(
+      'import hidden when mandatory policy arrives after load',
+      async function() {
+        const settings = document.createElement('settings-section');
+        document.body.appendChild(settings);
+        await flushTasks();
+        assertTrue(!!settings.shadowRoot.querySelector('passwords-importer'));
+
+        prefsBrowserProxy.fakeApi.sendPrefChanges([{
+          key: 'credentials_enable_service',
+          value: false,
+          enforcement: chrome.settingsPrivate.Enforcement.ENFORCED,
+          controlledBy: chrome.settingsPrivate.ControlledBy.USER_POLICY,
+        }]);
+        await flushTasks();
+
+        assertFalse(!!settings.shadowRoot.querySelector('passwords-importer'));
+      });
+
+  test('import visible when no policy is set', async function() {
+    const settings = document.createElement('settings-section');
+    prefService.setPrefValue('credentials_enable_service', true);
+    document.body.appendChild(settings);
+    await flushTasks();
+
+    assertTrue(!!settings.shadowRoot.querySelector('passwords-importer'));
   });
 
   test('Password exporter element', async function() {
@@ -344,30 +372,30 @@ suite('SettingsSectionTest', function() {
     const settings = document.createElement('settings-section');
     document.body.appendChild(settings);
     await passwordManager.whenCalled('getSavedPasswordList');
-    assertFalse(!!settings.shadowRoot!.querySelector('passwords-exporter'));
+    assertFalse(!!settings.shadowRoot.querySelector('passwords-exporter'));
 
     // Exporter should appear when saved passwords are observed.
     passwordManager.data.passwords.push(
         createPasswordEntry({username: 'user1', id: 1}));
     passwordManager.listeners.savedPasswordListChangedListener!
         (passwordManager.data.passwords);
-    flush();
-    assertTrue(!!settings.shadowRoot!.querySelector('passwords-exporter'));
+    await microtasksFinished();
+    assertTrue(!!settings.shadowRoot.querySelector('passwords-exporter'));
   });
 
-  test('trustedVaultBannerVisibilityChangesWithState', function() {
+  test('trustedVaultBannerVisibilityChangesWithState', async function() {
     const settings = document.createElement('settings-section');
     document.body.appendChild(settings);
     webUIListenerCallback(
         'trusted-vault-banner-state-changed',
         TrustedVaultBannerState.NOT_SHOWN);
-    flush();
+    await microtasksFinished();
     assertTrue(settings.$.trustedVaultBanner.hidden);
 
     webUIListenerCallback(
         'trusted-vault-banner-state-changed',
         TrustedVaultBannerState.OFFER_OPT_IN);
-    flush();
+    await microtasksFinished();
     assertFalse(settings.$.trustedVaultBanner.hidden);
     assertEquals(
         settings.i18n('trustedVaultBannerSubLabelOfferOptIn'),
@@ -375,7 +403,7 @@ suite('SettingsSectionTest', function() {
 
     webUIListenerCallback(
         'trusted-vault-banner-state-changed', TrustedVaultBannerState.OPTED_IN);
-    flush();
+    await microtasksFinished();
     assertFalse(settings.$.trustedVaultBanner.hidden);
     assertEquals(
         settings.i18n('trustedVaultBannerSubLabelOptedIn'),
@@ -385,10 +413,11 @@ suite('SettingsSectionTest', function() {
   test('trustedVaultBannerOpensOptInPage', async function() {
     const settings = document.createElement('settings-section');
     document.body.appendChild(settings);
+    await flushTasks();
     webUIListenerCallback(
         'trusted-vault-banner-state-changed',
         TrustedVaultBannerState.OFFER_OPT_IN);
-    flush();
+    await microtasksFinished();
     assertFalse(settings.$.trustedVaultBanner.hidden);
 
     settings.$.trustedVaultBanner.click();
@@ -399,9 +428,10 @@ suite('SettingsSectionTest', function() {
   test('trustedVaultBannerOpensLearnMorePage', async function() {
     const settings = document.createElement('settings-section');
     document.body.appendChild(settings);
+    await flushTasks();
     webUIListenerCallback(
         'trusted-vault-banner-state-changed', TrustedVaultBannerState.OPTED_IN);
-    flush();
+    await microtasksFinished();
     assertFalse(settings.$.trustedVaultBanner.hidden);
 
     settings.$.trustedVaultBanner.click();
@@ -409,81 +439,47 @@ suite('SettingsSectionTest', function() {
     assertEquals(url, loadTimeData.getString('trustedVaultLearnMoreUrl'));
   });
 
-  test('account storage toggle visibility - starts showing', async function() {
-    passwordManager.data.shouldShowAccountStorageSettingToggle = true;
-    const settings = document.createElement('settings-section');
-    document.body.appendChild(settings);
-    await passwordManager.whenCalled('shouldShowAccountStorageSettingToggle');
+  test(
+      'Shows trusted vault banner when Trusted Vault Key is needed',
+      async function() {
+        const section = document.createElement('settings-section');
+        document.body.appendChild(section);
+        await flushTasks();
 
-    assertFalse(settings.$.accountStorageToggle.hidden);
-    assertTrue(
-        !!passwordManager.listeners.shouldShowAccountStorageToggleListener);
+        const trustedVaultBanner = section.$.trustedVaultBanner;
 
-    passwordManager.listeners.shouldShowAccountStorageToggleListener(false);
+        // 1. Initially, there is no error, so the banner should be hidden
+        // (assuming the default SyncBrowserProxy state is NOT_SHOWN).
+        assertFalse(isVisible(trustedVaultBanner));
 
-    assertTrue(settings.$.accountStorageToggle.hidden);
+        // 2. Simulate the backend reporting that a Trusted Vault Key is needed.
+        passwordManager.listeners.passwordManagerActionableErrorChangedListener!
+            (chrome.passwordsPrivate.PasswordManagerActionableError
+                 .TRUSTED_VAULT_KEY_NEEDED);
+        await flushTasks();
 
-    passwordManager.listeners.shouldShowAccountStorageToggleListener(true);
+        // The banner should now be visible, as the state internally
+        // transitioned to OPTED_IN.
+        assertTrue(isVisible(trustedVaultBanner));
 
-    assertFalse(settings.$.accountStorageToggle.hidden);
-  });
+        // Reset the mock's call history so we can accurately verify the
+        // re-fetch.
+        syncProxy.resetResolver('getTrustedVaultBannerState');
 
-  test('account storage toggle visibility - starts hidden', async function() {
-    passwordManager.data.shouldShowAccountStorageSettingToggle = false;
-    const settings = document.createElement('settings-section');
-    document.body.appendChild(settings);
-    await passwordManager.whenCalled('shouldShowAccountStorageSettingToggle');
+        // 3. Simulate resolving the error (e.g., the user successfully
+        // authenticated).
+        passwordManager.listeners.passwordManagerActionableErrorChangedListener!
+            (chrome.passwordsPrivate.PasswordManagerActionableError.NO_ERROR);
+        await flushTasks();
 
-    assertTrue(settings.$.accountStorageToggle.hidden);
-    assertTrue(
-        !!passwordManager.listeners.shouldShowAccountStorageToggleListener);
+        // The observer should re-fetch the Trusted Vault state from the browser
+        // to determine if it should stay visible or be hidden.
+        await syncProxy.whenCalled('getTrustedVaultBannerState');
 
-    passwordManager.listeners.shouldShowAccountStorageToggleListener(true);
-
-    assertFalse(settings.$.accountStorageToggle.hidden);
-
-    passwordManager.listeners.shouldShowAccountStorageToggleListener(false);
-
-    assertTrue(settings.$.accountStorageToggle.hidden);
-  });
-
-  test('account storage toggle state - starts enabled', async function() {
-    passwordManager.data.shouldShowAccountStorageSettingToggle = true;
-    passwordManager.data.isAccountStorageActive = true;
-    const settings = document.createElement('settings-section');
-    document.body.appendChild(settings);
-    await passwordManager.whenCalled('isAccountStorageActive');
-
-    assertTrue(settings.$.accountStorageToggle.hasAttribute('checked'));
-    assertTrue(!!passwordManager.listeners.accountStorageActiveStateListener);
-
-    passwordManager.listeners.accountStorageActiveStateListener(false);
-
-    assertFalse(settings.$.accountStorageToggle.hasAttribute('checked'));
-
-    passwordManager.listeners.accountStorageActiveStateListener(true);
-
-    assertTrue(settings.$.accountStorageToggle.hasAttribute('checked'));
-  });
-
-  test('account storage toggle state - starts disabled', async function() {
-    passwordManager.data.shouldShowAccountStorageSettingToggle = true;
-    passwordManager.data.isAccountStorageActive = false;
-    const settings = document.createElement('settings-section');
-    document.body.appendChild(settings);
-    await passwordManager.whenCalled('isAccountStorageActive');
-
-    assertFalse(settings.$.accountStorageToggle.hasAttribute('checked'));
-    assertTrue(!!passwordManager.listeners.accountStorageActiveStateListener);
-
-    passwordManager.listeners.accountStorageActiveStateListener(true);
-
-    assertTrue(settings.$.accountStorageToggle.hasAttribute('checked'));
-
-    passwordManager.listeners.accountStorageActiveStateListener(false);
-
-    assertFalse(settings.$.accountStorageToggle.hasAttribute('checked'));
-  });
+        // Assuming the proxy still resolves to NOT_SHOWN, the banner should
+        // hide again.
+        assertFalse(isVisible(trustedVaultBanner));
+      });
 
   // <if expr="is_win or is_macosx">
   test('managePasskeysNotShownWithoutPasskeys', async function() {
@@ -491,8 +487,8 @@ suite('SettingsSectionTest', function() {
     const settings = document.createElement('settings-section');
     document.body.appendChild(settings);
     await passkeysProxy.whenCalled('passkeysHasPasskeys');
-    flush();
-    assertFalse(!!settings.shadowRoot!.querySelector('#managePasskeysRow'));
+    await microtasksFinished();
+    assertFalse(!!settings.shadowRoot.querySelector('#managePasskeysRow'));
   });
 
   test('managePasskeysShownWhenNeeded', async function() {
@@ -500,9 +496,9 @@ suite('SettingsSectionTest', function() {
     const settings = document.createElement('settings-section');
     document.body.appendChild(settings);
     await passkeysProxy.whenCalled('passkeysHasPasskeys');
-    flush();
+    await microtasksFinished();
     const managePasskeysRow =
-        settings.shadowRoot!.querySelector<HTMLElement>('#managePasskeysRow');
+        settings.shadowRoot.querySelector<HTMLElement>('#managePasskeysRow');
     assertTrue(!!managePasskeysRow);
 
     managePasskeysRow.click();
@@ -530,12 +526,31 @@ suite('SettingsSectionTest', function() {
         await flushTasks();
 
         assertFalse(
-            !!settings.shadowRoot!.querySelector('#actorLoginPermissions'));
+            !!settings.shadowRoot.querySelector('#actorLoginPermissions'));
       });
 
   test(
+      'actor login permissions section hidden if fedcm support is enabled',
+      async function() {
+        loadTimeData.overrideValues({
+          enableActorLoginPermissions: true,
+          fedCmEmbedderInitiatedLoginEnabled: true,
+        });
+        const settings = document.createElement('settings-section');
+        document.body.appendChild(settings);
+        await flushTasks();
+
+        assertFalse(
+            !!settings.shadowRoot.querySelector('#actorLoginPermissions'));
+      });
+
+
+  test(
       'actor login permissions section hidden when no sites', async function() {
-        loadTimeData.overrideValues({enableActorLoginPermissions: true});
+        loadTimeData.overrideValues({
+          enableActorLoginPermissions: true,
+          fedCmEmbedderInitiatedLoginEnabled: false,
+        });
         passwordManager.data.actorLoginPermissions = [];
         const settings = document.createElement('settings-section');
         document.body.appendChild(settings);
@@ -543,11 +558,14 @@ suite('SettingsSectionTest', function() {
         await passwordManager.whenCalled('getActorLoginPermissions');
 
         assertFalse(
-            !!settings.shadowRoot!.querySelector('#actorLoginPermissions'));
+            !!settings.shadowRoot.querySelector('#actorLoginPermissions'));
       });
 
   test('settings section shows actor login permissions', async function() {
-    loadTimeData.overrideValues({enableActorLoginPermissions: true});
+    loadTimeData.overrideValues({
+      enableActorLoginPermissions: true,
+      fedCmEmbedderInitiatedLoginEnabled: false,
+    });
     passwordManager.data.actorLoginPermissions =
         [createActorLoginPermission('test.com', 'testuser')];
     const settings = document.createElement('settings-section');
@@ -555,13 +573,16 @@ suite('SettingsSectionTest', function() {
     await flushTasks();
     await passwordManager.whenCalled('getActorLoginPermissions');
 
-    assertTrue(!!settings.shadowRoot!.querySelector('#actorLoginPermissions'));
+    assertTrue(!!settings.shadowRoot.querySelector('#actorLoginPermissions'));
   });
 
   test(
       'settings section shows multiple actor login permissions',
       async function() {
-        loadTimeData.overrideValues({enableActorLoginPermissions: true});
+        loadTimeData.overrideValues({
+          enableActorLoginPermissions: true,
+          fedCmEmbedderInitiatedLoginEnabled: false,
+        });
         const sites = [
           createActorLoginPermission('test.com', 'testuser'),
           createActorLoginPermission('test2.com', 'testuser2'),
@@ -573,7 +594,7 @@ suite('SettingsSectionTest', function() {
         await passwordManager.whenCalled('getActorLoginPermissions');
 
         const list =
-            settings.shadowRoot!.querySelector('#actorLoginPermissions');
+            settings.shadowRoot.querySelector('#actorLoginPermissions');
         assertTrue(!!list);
 
         const siteElements =
@@ -599,7 +620,10 @@ suite('SettingsSectionTest', function() {
       });
 
   test('actor login permissions remove dialog', async function() {
-    loadTimeData.overrideValues({enableActorLoginPermissions: true});
+    loadTimeData.overrideValues({
+      enableActorLoginPermissions: true,
+      fedCmEmbedderInitiatedLoginEnabled: false,
+    });
     passwordManager.data.actorLoginPermissions =
         [createActorLoginPermission('test.com', 'testuser')];
     const settings = document.createElement('settings-section');
@@ -607,7 +631,7 @@ suite('SettingsSectionTest', function() {
     await flushTasks();
     await passwordManager.whenCalled('getActorLoginPermissions');
 
-    const list = settings.shadowRoot!.querySelector('#actorLoginPermissions');
+    const list = settings.shadowRoot.querySelector('#actorLoginPermissions');
     assertTrue(!!list);
 
     list.querySelector<HTMLElement>(
@@ -615,13 +639,16 @@ suite('SettingsSectionTest', function() {
     await flushTasks();
 
     // Check that the removal dialog is now open.
-    const dialog = settings.shadowRoot!.querySelector(
+    const dialog = settings.shadowRoot.querySelector(
         'remove-actor-login-permission-dialog');
     assertTrue(!!dialog);
   });
 
   test('actor login permission can be deleted', async function() {
-    loadTimeData.overrideValues({enableActorLoginPermissions: true});
+    loadTimeData.overrideValues({
+      enableActorLoginPermissions: true,
+      fedCmEmbedderInitiatedLoginEnabled: false,
+    });
     const site = createActorLoginPermission('test.com', 'testuser');
     passwordManager.data.actorLoginPermissions = [site];
     const settings = document.createElement('settings-section');
@@ -629,7 +656,7 @@ suite('SettingsSectionTest', function() {
     await flushTasks();
     await passwordManager.whenCalled('getActorLoginPermissions');
 
-    const list = settings.shadowRoot!.querySelector('#actorLoginPermissions');
+    const list = settings.shadowRoot.querySelector('#actorLoginPermissions');
     assertTrue(!!list);
 
     list.querySelector<HTMLElement>(
@@ -637,17 +664,20 @@ suite('SettingsSectionTest', function() {
     await flushTasks();
 
     // Check that the removal dialog is now open.
-    const dialog = settings.shadowRoot!.querySelector(
+    const dialog = settings.shadowRoot.querySelector(
         'remove-actor-login-permission-dialog');
     assertTrue(!!dialog);
 
-    dialog.shadowRoot!.querySelector<HTMLElement>('#disconnect')!.click();
+    dialog.$.disconnect.click();
     await passwordManager.whenCalled('revokeActorLoginPermission');
     assertEquals(passwordManager.data.actorLoginPermissions.length, 0);
   });
 
   test('actor login permissions updated on password change', async function() {
-    loadTimeData.overrideValues({enableActorLoginPermissions: true});
+    loadTimeData.overrideValues({
+      enableActorLoginPermissions: true,
+      fedCmEmbedderInitiatedLoginEnabled: false,
+    });
     const sites = [
       createActorLoginPermission('test.com', 'testuser'),
       createActorLoginPermission('test2.com', 'testuser2'),
@@ -658,7 +688,7 @@ suite('SettingsSectionTest', function() {
     await flushTasks();
 
     // Check that two entries are shown.
-    const list = settings.shadowRoot!.querySelector('#actorLoginPermissions');
+    const list = settings.shadowRoot.querySelector('#actorLoginPermissions');
     assertTrue(!!list);
     assertEquals(2, list.querySelectorAll<HTMLElement>('.site-content').length);
 
@@ -698,7 +728,7 @@ suite('SettingsSectionTest', function() {
     await passwordManager.whenCalled('getSavedPasswordList');
     await flushTasks();
 
-    assertTrue(!!settings.shadowRoot!.getElementById('movePasswordsButton'));
+    assertTrue(!!settings.shadowRoot.getElementById('movePasswordsButton'));
   });
 
   test('Move passwords to account button is not visible', async function() {
@@ -725,7 +755,7 @@ suite('SettingsSectionTest', function() {
     await passwordManager.whenCalled('getSavedPasswordList');
     await flushTasks();
 
-    assertFalse(!!settings.shadowRoot!.getElementById('movePasswordsButton'));
+    assertFalse(!!settings.shadowRoot.getElementById('movePasswordsButton'));
   });
 
   test(
@@ -759,7 +789,7 @@ suite('SettingsSectionTest', function() {
         await flushTasks();
 
         const movePasswordsButton =
-            settings.shadowRoot!.getElementById('movePasswordsButton');
+            settings.shadowRoot.getElementById('movePasswordsButton');
         assertTrue(!!movePasswordsButton);
         assertTrue(isVisible(movePasswordsButton));
 
@@ -770,28 +800,6 @@ suite('SettingsSectionTest', function() {
         assertEquals(
             BatchUploadPasswordsEntryPoint.PASSWORD_MANAGER, entryPoint);
       });
-
-  test('Account storage iph', async function() {
-    loadTimeData.overrideValues({canAddShortcut: false});
-    passwordManager.data.isAccountStorageActive = false;
-    syncProxy.accountInfo = {
-      email: 'testemail@gmail.com',
-    };
-    syncProxy.syncInfo = {
-      isSyncingPasswords: false,
-    };
-
-    const section = document.createElement('settings-section');
-    document.body.appendChild(section);
-    await flushTasks();
-
-    assertDeepEquals(
-        section.getSortedAnchorStatusesForTesting(),
-        [
-          [PASSWORD_MANAGER_ACCOUNT_STORE_TOGGLE_ELEMENT_ID, true],
-        ],
-    );
-  });
 
   test('Change Password Manager PIN is not available ', async function() {
     const section = document.createElement('settings-section');
@@ -871,16 +879,17 @@ suite('SettingsSectionTest', function() {
     await passwordManager.whenCalled('changePasswordManagerPin');
     assertFalse(section.$.toast.open);
 
-    passwordManager.data.changePasswordManagerPinSuccesful = false;
+    passwordManager.data.changePasswordManagerPinSuccessful = false;
     changePasswordManagerPinRow.click();
 
     await passwordManager.whenCalled('changePasswordManagerPin');
     assertFalse(section.$.toast.open);
 
-    passwordManager.data.changePasswordManagerPinSuccesful = true;
+    passwordManager.data.changePasswordManagerPinSuccessful = true;
     changePasswordManagerPinRow.click();
 
     await passwordManager.whenCalled('changePasswordManagerPin');
+    await microtasksFinished();
     assertTrue(section.$.toast.open);
     assertEquals(
         loadTimeData.getString('passwordManagerPinChanged'),
@@ -917,6 +926,7 @@ suite('SettingsSectionTest', function() {
 
     confirmButton.click();
     await passwordManager.whenCalled('disconnectCloudAuthenticator');
+    await microtasksFinished();
 
     assertTrue(section.$.toast.open);
     assertEquals(
@@ -934,22 +944,24 @@ suite('SettingsSectionTest', function() {
 
   test('passkey upgrade toggle changes pref value', async () => {
     const settings = document.createElement('settings-section');
-    settings.prefs = makePasswordManagerPrefs();
     document.body.appendChild(settings);
     await flushTasks();
 
     const passkeyUpgradeToggle =
-        settings.shadowRoot!.querySelector<PrefToggleButtonElement>(
+        settings.shadowRoot.querySelector<PrefToggleButtonElement>(
             '#passkeyUpgradeToggle');
     assertTrue(!!passkeyUpgradeToggle);
 
-    assertTrue(settings.getPref('credentials_enable_automatic_passkey_upgrades')
-                   .value);
+    assertTrue(
+        prefService
+            .getPref<boolean>('credentials_enable_automatic_passkey_upgrades')
+            .value);
     assertTrue(passkeyUpgradeToggle.checked);
 
     passkeyUpgradeToggle.click();
     assertFalse(
-        settings.getPref('credentials_enable_automatic_passkey_upgrades')
+        prefService
+            .getPref<boolean>('credentials_enable_automatic_passkey_upgrades')
             .value);
     assertFalse(passkeyUpgradeToggle.checked);
   });
@@ -958,12 +970,11 @@ suite('SettingsSectionTest', function() {
       'passkey upgrade toggle hides with password toggle unchecked',
       async () => {
         const settings = document.createElement('settings-section');
-        settings.prefs = makePasswordManagerPrefs();
         document.body.appendChild(settings);
         await flushTasks();
 
         const passkeyUpgradeToggle =
-            settings.shadowRoot!.querySelector<PrefToggleButtonElement>(
+            settings.shadowRoot.querySelector<PrefToggleButtonElement>(
                 '#passkeyUpgradeToggle');
         assertTrue(!!passkeyUpgradeToggle);
 
@@ -971,6 +982,7 @@ suite('SettingsSectionTest', function() {
         assertTrue(isVisible(passkeyUpgradeToggle));
 
         settings.$.passwordToggle.click();
+        await microtasksFinished();
         assertFalse(settings.$.passwordToggle.checked);
         assertFalse(isVisible(passkeyUpgradeToggle));
       });

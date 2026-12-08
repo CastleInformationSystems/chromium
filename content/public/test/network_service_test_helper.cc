@@ -39,6 +39,7 @@
 #include "net/base/address_map_linux.h"
 #include "net/base/ip_address.h"
 #include "net/base/network_change_notifier.h"
+#include "net/base/network_handle.h"
 #include "net/cert/ev_root_ca_metadata.h"
 #include "net/cert/mock_cert_verifier.h"
 #include "net/disk_cache/disk_cache.h"
@@ -59,6 +60,7 @@
 #include "services/network/network_service.h"
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/network_service_buildflags.h"
+#include "services/network/public/cpp/originating_process_id.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/mojom/network_change_manager.mojom.h"
 #include "services/network/public/mojom/network_service.mojom.h"
@@ -71,6 +73,10 @@
 
 #if BUILDFLAG(IS_ANDROID)
 #include "base/test/android/url_utils.h"
+#endif
+
+#if BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
+#include "net/cert/key_pinning_state_chrome_test_util.h"
 #endif
 
 namespace content {
@@ -563,10 +569,20 @@ class NetworkServiceTestHelper::NetworkServiceTestImpl
       bool enable_unittest_source,
       SetTransportSecurityStateTestSourceCallback callback) override {
     if (enable_unittest_source) {
+#if BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
+      // TODO(crbug.com/497882860): once key pinning is done in the cert
+      // verifier, the ScopedKeyPinningStateChromeDefaults can be removed.
+      // Tests can then just use a mock cert verifier to simulate a PKP error.
+      key_pinning_state_defaults_ =
+          std::make_unique<net::ScopedKeyPinningStateChromeDefaults>();
+#endif  // BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
       transport_security_state_source_ =
           std::make_unique<net::ScopedTransportSecurityStateSource>();
     } else {
       transport_security_state_source_.reset();
+#if BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
+      key_pinning_state_defaults_.reset();
+#endif  // BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
     }
     std::move(callback).Run();
   }
@@ -815,6 +831,33 @@ class NetworkServiceTestHelper::NetworkServiceTestImpl
   }
 #endif
 
+  void HasRawHeadersAccess(uint32_t process_id,
+                           const GURL& url,
+                           HasRawHeadersAccessCallback callback) override {
+    std::move(callback).Run(
+        network::NetworkService::GetNetworkServiceForTesting()
+            ->HasRawHeadersAccess(
+                network::OriginatingProcessId::FromUnsafeValue(process_id),
+                url));
+  }
+
+  void SetEmulateNetworkBindingForTesting(
+      bool enabled,
+      SetEmulateNetworkBindingForTestingCallback callback) override {
+    net::handles::SetEmulateNetworkBindingForTesting(enabled);
+    std::move(callback).Run();
+  }
+
+  void ProcessSharedCacheEligibleEntriesForTesting(
+      ProcessSharedCacheEligibleEntriesForTestingCallback callback) override {
+    if (auto* service =
+            network::NetworkService::GetNetworkServiceForTesting()) {
+      service->ProcessSharedCacheEligibleEntriesForTesting(std::move(callback));
+    } else {
+      std::move(callback).Run();
+    }
+  }
+
  private:
   void OnMemoryPressure(
       base::MemoryPressureLevel memory_pressure_level) override {
@@ -846,6 +889,10 @@ class NetworkServiceTestHelper::NetworkServiceTestImpl
   std::unique_ptr<net::MockCertVerifier> mock_cert_verifier_;
   std::unique_ptr<net::ScopedTransportSecurityStateSource>
       transport_security_state_source_;
+#if BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
+  std::unique_ptr<net::ScopedKeyPinningStateChromeDefaults>
+      key_pinning_state_defaults_;
+#endif  // BUILDFLAG(CHROME_KEY_PINNING_SUPPORTED)
   std::optional<base::MemoryPressureListenerRegistration>
       memory_pressure_listener_registration_;
   base::MemoryPressureLevel latest_memory_pressure_level_ =

@@ -4,17 +4,27 @@
 
 #include "components/autofill/core/browser/data_manager/valuables/valuables_data_manager.h"
 
+#include <algorithm>
+#include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
+#include "base/check_op.h"
+#include "base/functional/bind.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/time/time.h"
+#include "base/types/optional_ref.h"
 #include "components/autofill/core/browser/data_model/valuables/loyalty_card.h"
+#include "components/autofill/core/browser/data_model/valuables/valuable_types.h"
+#include "components/autofill/core/browser/permissions/autofill_policy_service.h"
 #include "components/autofill/core/browser/ui/autofill_image_fetcher_base.h"
-#include "components/autofill/core/browser/webdata/autofill_change.h"
+#include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
 #include "components/autofill/core/common/autofill_prefs.h"
-#include "components/sync/base/features.h"
+#include "components/sync/base/data_type.h"
 #include "components/webdata/common/web_data_results.h"
+#include "components/webdata/common/web_data_service_base.h"
 #include "url/gurl.h"
 
 namespace autofill {
@@ -31,9 +41,7 @@ ValuablesDataManager::ValuablesDataManager(
     return;
   }
   webdata_service_observer_.Observe(webdata_service_.get());
-  if (base::FeatureList::IsEnabled(syncer::kSyncAutofillLoyaltyCard)) {
-    LoadLoyaltyCards();
-  }
+  LoadLoyaltyCards();
 }
 
 ValuablesDataManager::~ValuablesDataManager() = default;
@@ -82,7 +90,9 @@ void ValuablesDataManager::RecordLoyaltyCardUsed(const ValuableId& id,
     return;
   }
   loyalty_card->RecordLoyaltyCardUsed(use_date);
-  webdata_service_->UpdateValuableMetadata(loyalty_card->metadata());
+  if (webdata_service_) {
+    webdata_service_->UpdateValuableMetadata(loyalty_card->metadata());
+  }
 }
 
 const gfx::Image* ValuablesDataManager::GetCachedValuableImageForUrl(
@@ -98,7 +108,12 @@ const gfx::Image* ValuablesDataManager::GetCachedValuableImageForUrl(
 }
 
 bool ValuablesDataManager::IsAutofillPaymentMethodsEnabled() const {
-  return prefs::IsAutofillPaymentMethodsEnabled(pref_service_);
+  if (!pref_service_) {
+    return false;
+  }
+  return !AutofillPolicyService::IsAutofillTypeBlockedByPolicyFromPref(
+      *pref_service_, GURL(),
+      AutofillClient::AutofillPolicyDataCategory::kPayments);
 }
 
 base::optional_ref<LoyaltyCard> ValuablesDataManager::GetMutableLoyaltyCardById(
@@ -170,7 +185,8 @@ bool ValuablesDataManager::HasPendingQueries() const {
 }
 
 void ValuablesDataManager::OnAutofillChangedBySync(syncer::DataType data_type) {
-  if (data_type == syncer::DataType::AUTOFILL_VALUABLE) {
+  if (data_type == syncer::DataType::AUTOFILL_VALUABLE ||
+      data_type == syncer::DataType::AUTOFILL_VALUABLE_METADATA) {
     LoadLoyaltyCards();
   }
 }

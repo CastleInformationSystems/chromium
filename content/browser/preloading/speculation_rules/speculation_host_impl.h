@@ -24,22 +24,26 @@ class CONTENT_EXPORT SpeculationHostImpl final
       RenderFrameHost* frame_host,
       mojo::PendingReceiver<blink::mojom::SpeculationHost> receiver);
 
+  SpeculationHostImpl(
+      RenderFrameHost& frame_host,
+      mojo::PendingReceiver<blink::mojom::SpeculationHost> receiver,
+      base::SelfDeletingPassKey key);
   SpeculationHostImpl(const SpeculationHostImpl&) = delete;
   SpeculationHostImpl& operator=(const SpeculationHostImpl&) = delete;
   SpeculationHostImpl(SpeculationHostImpl&&) = delete;
   SpeculationHostImpl& operator=(SpeculationHostImpl&&) = delete;
 
  private:
-  SpeculationHostImpl(
-      RenderFrameHost& frame_host,
-      mojo::PendingReceiver<blink::mojom::SpeculationHost> receiver);
   ~SpeculationHostImpl() override;
+
+  bool ValidateFrameState();
 
   void UpdateSpeculationCandidates(
       std::vector<blink::mojom::SpeculationCandidatePtr> candidates,
       bool enable_cross_origin_prerender_iframes) override;
   void OnLCPPredicted() override;
-  void InitiatePreview(const GURL& url) override;
+  void EnactCandidate(blink::mojom::SpeculationCandidatePtr candidate,
+                      blink::mojom::SpeculationHeuristic heuristic) override;
 };
 
 }  // namespace content

@@ -70,17 +70,20 @@ void WellKnownChangePasswordNavigationThrottle::MaybeCreateAndAdd(
   auto& handle = registry.GetNavigationHandle();
   auto* profile =
       Profile::FromBrowserContext(handle.GetWebContents()->GetBrowserContext());
-  // Create WellKnownChangePasswordNavigationThrottle only for regular or
-  // incognito profiles.
-  if (!profile->IsRegularProfile() && !profile->IsIncognitoProfile()) {
+  // Create WellKnownChangePasswordNavigationThrottle only for regular
+  // profiles or primary OTR profiles with a regular parent (e.g. incognito or
+  // enterprise isolated mode).
+  if (!profile->IsRegularProfile() &&
+      !profile->IsPrimaryOTRProfileWithRegularParent()) {
     return;
   }
 
   // Don't handle navigations in subframes or main frames that are in a nested
   // frame tree (e.g. fenced frames)
   if (handle.IsInOutermostMainFrame() &&
-      IsWellKnownChangePasswordUrl(handle.GetURL(),
-                                   registry.IsHTTPOrHTTPS()) &&
+      IsWellKnownChangePasswordUrl(
+          handle.GetURL(),
+          registry.GetNavigationHandle().GetURL().SchemeIsHTTPOrHTTPS()) &&
       IsTriggeredByGoogleOwnedUI(&handle)) {
     registry.AddThrottle(
         std::make_unique<WellKnownChangePasswordNavigationThrottle>(registry));
@@ -103,14 +106,12 @@ WellKnownChangePasswordNavigationThrottle::
     return;
   }
 
-  affiliation_service_ =
+  affiliations::AffiliationService* affiliation_service =
       AffiliationServiceFactory::GetForProfile(Profile::FromBrowserContext(
           handle.GetWebContents()->GetBrowserContext()));
-  CHECK(affiliation_service_);
-  if (affiliation_service_->GetChangePasswordURL(request_url_).is_empty()) {
-    well_known_change_password_state_.PrefetchChangePasswordURL(
-        affiliation_service_, request_url_);
-  }
+  CHECK(affiliation_service);
+  well_known_change_password_state_.FetchChangePasswordURL(affiliation_service,
+                                                           request_url_);
 }
 
 WellKnownChangePasswordNavigationThrottle::
@@ -140,7 +141,8 @@ WellKnownChangePasswordNavigationThrottle::WillStartRequest() {
 
   // Create a new IsolationInfo with RequestType::kOther since this is sort of
   // a subresource request (so it shouldn't change sites on redirects).
-  DCHECK(!navigation_handle()->GetIsolationInfo().IsEmpty());
+  CHECK(!navigation_handle()->GetIsolationInfo().IsEmpty(),
+        base::NotFatalUntil::M162);
   trusted_params.isolation_info = net::IsolationInfo::Create(
       net::IsolationInfo::RequestType::kOther,
       *navigation_handle()->GetIsolationInfo().top_frame_origin(),
@@ -178,7 +180,8 @@ const char* WellKnownChangePasswordNavigationThrottle::GetNameForLogging() {
 
 void WellKnownChangePasswordNavigationThrottle::OnProcessingFinished(
     bool is_supported) {
-  GURL redirect_url = affiliation_service_->GetChangePasswordURL(request_url_);
+  GURL redirect_url =
+      well_known_change_password_state_.change_password_url_override();
 
   // If affiliation service returns .well-known/change-password as change
   // password url - show it even if Chrome doesn't detect it as supported.

@@ -15,6 +15,7 @@ import org.chromium.base.CallbackController;
 import org.chromium.base.ObserverList;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.Token;
+import org.chromium.base.TraceEvent;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.base.supplier.ObservableSuppliers;
@@ -29,7 +30,6 @@ import org.chromium.chrome.browser.tab.TabArchiver.Observer;
 import org.chromium.chrome.browser.tab.state.ArchivePersistedTabData;
 import org.chromium.chrome.browser.tabmodel.TabClosureParams;
 import org.chromium.chrome.browser.tabmodel.TabCreator;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabmodel.TabModelUtils;
@@ -63,7 +63,7 @@ public class TabArchiverImpl implements TabArchiver {
 
     private final CallbackController mCallbackController = new CallbackController();
     private final ObserverList<Observer> mObservers = new ObserverList<>();
-    private final TabGroupModelFilter mArchivedTabGroupModelFilter;
+    private final TabModel mArchivedTabModel;
     private final TabCreator mArchivedTabCreator;
     private final TabArchiveSettings mTabArchiveSettings;
     private final TabGroupSyncService mTabGroupSyncService;
@@ -71,19 +71,19 @@ public class TabArchiverImpl implements TabArchiver {
     private Clock mClock;
 
     /**
-     * @param archivedTabGroupModelFilter The archived {@link TabGroupModelFilter}.
+     * @param archivedTabModel The archived {@link TabModel}.
      * @param archivedTabCreator The {@link TabCreator} for the archived TabModel.
      * @param tabArchiveSettings The settings for tab archiving/deletion.
      * @param clock A clock object to get the current time.
      * @param tabGroupSyncService The {@link TabGroupSyncService}.
      */
     public TabArchiverImpl(
-            TabGroupModelFilter archivedTabGroupModelFilter,
+            TabModel archivedTabModel,
             TabCreator archivedTabCreator,
             TabArchiveSettings tabArchiveSettings,
             Clock clock,
             TabGroupSyncService tabGroupSyncService) {
-        mArchivedTabGroupModelFilter = archivedTabGroupModelFilter;
+        mArchivedTabModel = archivedTabModel;
         mArchivedTabCreator = archivedTabCreator;
         mTabArchiveSettings = tabArchiveSettings;
         mClock = clock;
@@ -93,6 +93,7 @@ public class TabArchiverImpl implements TabArchiver {
     @Override
     public void destroy() {
         mCallbackController.destroy();
+        mObservers.clear();
     }
 
     @Override
@@ -121,10 +122,7 @@ public class TabArchiverImpl implements TabArchiver {
                     }
                 });
 
-        TabGroupModelFilter regularTabGroupModelFilter =
-                selectorToArchive.getTabGroupModelFilter(/* isIncognito= */ false);
-        assert regularTabGroupModelFilter != null;
-        TabModel model = regularTabGroupModelFilter.getTabModel();
+        TabModel model = selectorToArchive.getModel(/* incognito= */ false);
 
         // Skip archiving if the declutter pass arises from a UI theme change or user is inactive.
         if (!isUserActive(model) || wasUiThemeChanged()) {
@@ -133,12 +131,14 @@ public class TabArchiverImpl implements TabArchiver {
         }
 
         // Get the tabs to archive, which moves them to the archived TabModel.
-        List<Tab> tabsToArchive = getTabsToArchive(regularTabGroupModelFilter);
+        List<Tab> tabsToArchive = getTabsToArchive(model);
         // Get the tabs which exist in both the regular & archived TabModel.
-        List<Tab> tabsToClose = getTabsWithExistingArchivedTabs(regularTabGroupModelFilter);
+        List<Tab> tabsToClose = getTabsWithExistingArchivedTabs(model);
 
         if (tabsToArchive.size() > 0) {
-            archiveAndRemoveTabs(regularTabGroupModelFilter, tabsToArchive);
+            archiveAndRemoveTabs(model, tabsToArchive);
+        } else {
+            broadcastPersistedTabDataCreated();
         }
 
         if (tabsToClose.size() > 0) {
@@ -157,20 +157,20 @@ public class TabArchiverImpl implements TabArchiver {
     }
 
     @VisibleForTesting
-    List<Tab> getTabsToArchive(TabGroupModelFilter regularTabGroupModelFilter) {
+    List<Tab> getTabsToArchive(TabModel regularTabModel) {
         List<Tab> tabsToArchive = new ArrayList<>();
-        TabModel model = regularTabGroupModelFilter.getTabModel();
-        int activeTabId = TabModelUtils.getCurrentTabId(model);
+        int activeTabId = TabModelUtils.getCurrentTabId(regularTabModel);
         if (activeTabId == Tab.INVALID_TAB_ID) return tabsToArchive;
 
-        Tab activeTab = model.getTabByIdChecked(activeTabId);
+        Tab activeTab = regularTabModel.getTabByIdChecked(activeTabId);
         // Maps unique URLs to their MRU timestamp, used to declutter duplicate tabs.
-        Map<GURL, Long> tabUrlToLastActiveTimestampMap = createUrlToMruTimestampMap(model);
+        Map<GURL, Long> tabUrlToLastActiveTimestampMap =
+                createUrlToMruTimestampMap(regularTabModel);
         // Maps unique tab group tokens to the eligibility of that group.
         Map<Token, Boolean> tabGroupIdToArchiveEligibilityMap = new HashMap<>();
 
         int maxSimultaneousArchives = mTabArchiveSettings.getMaxSimultaneousArchives();
-        for (Tab tab : model) {
+        for (Tab tab : regularTabModel) {
             // TODO(crbug.com/369845089): Investigate a more graceful fix to
             // batch these so all relevant tabs still get archived in the same
             // session.
@@ -198,7 +198,7 @@ public class TabArchiverImpl implements TabArchiver {
                 tabsToArchive.add(tab);
             } else if (tab.getTabGroupId() != null
                     && isGroupTabEligibleForArchive(
-                            regularTabGroupModelFilter,
+                            regularTabModel,
                             tabGroupIdToArchiveEligibilityMap,
                             tabUrlToLastActiveTimestampMap,
                             tab)) {
@@ -209,13 +209,11 @@ public class TabArchiverImpl implements TabArchiver {
         return tabsToArchive;
     }
 
-    private List<Tab> getTabsWithExistingArchivedTabs(
-            TabGroupModelFilter regularTabGroupModelFilter) {
-        TabModel model = regularTabGroupModelFilter.getTabModel();
+    private List<Tab> getTabsWithExistingArchivedTabs(TabModel regularTabModel) {
         List<Tab> tabsToClose = new ArrayList<>();
 
-        for (Tab tab : model) {
-            Tab archivedTab = mArchivedTabGroupModelFilter.getTabModel().getTabById(tab.getId());
+        for (Tab tab : regularTabModel) {
+            Tab archivedTab = mArchivedTabModel.getTabById(tab.getId());
             if (archivedTab != null) {
                 tabsToClose.add(tab);
             }
@@ -233,7 +231,7 @@ public class TabArchiverImpl implements TabArchiver {
         List<Tab> tabs = new ArrayList<>();
         List<SavedTabGroup> tabGroups = new ArrayList<>();
 
-        for (Tab tab : mArchivedTabGroupModelFilter.getTabModel()) {
+        for (Tab tab : mArchivedTabModel) {
             tabs.add(tab);
         }
 
@@ -252,27 +250,27 @@ public class TabArchiverImpl implements TabArchiver {
     }
 
     @Override
-    public void archiveAndRemoveTabs(
-            TabGroupModelFilter regularTabGroupModelFilter, List<Tab> tabs) {
+    public void archiveAndRemoveTabs(TabModel regularTabModel, List<Tab> tabs) {
         ThreadUtils.assertOnUiThread();
 
-        TabModel tabModel = regularTabGroupModelFilter.getTabModel();
         List<Tab> singleTabsToClose = new ArrayList<>();
         List<Tab> archivedTabs = new ArrayList<>();
         Set<Token> archivedTabGroupIds = new HashSet<>();
+        int archivedGroupTabsCount = 0;
         // Add tabs to the archived tab model first to prevent tab loss if the operation is aborted.
         for (Tab tab : tabs) {
             // Do not add tabs that are part of tab groups to the archived tab model.
             @Nullable Token tabGroupId = tab.getTabGroupId();
             if (tabGroupId != null) {
                 archivedTabGroupIds.add(tabGroupId);
+                archivedGroupTabsCount++;
                 continue;
             }
 
             // If a tab with the same ID already exists in the archived tab model, generate a new
             // tab ID. See crbug.com/489143371.
             int tabId = tab.getId();
-            Tab existingArchivedTab = mArchivedTabGroupModelFilter.getTabModel().getTabById(tabId);
+            Tab existingArchivedTab = mArchivedTabModel.getTabById(tabId);
             if (existingArchivedTab != null) {
                 // Do not add tab if the existing archived tab has the same URL.
                 if (existingArchivedTab.getUrl().equals(tab.getUrl())) continue;
@@ -280,8 +278,10 @@ public class TabArchiverImpl implements TabArchiver {
             }
 
             TabState tabState = prepareTabState(tab);
+            if (tabState == null) continue;
             Tab archivedTab =
-                    mArchivedTabCreator.createFrozenTab(tabState, tabId, INVALID_TAB_INDEX);
+                    mArchivedTabCreator.createFrozenTab(
+                            tabState, tabId, TabModel.INVALID_TAB_INDEX);
             archivedTabs.add(archivedTab);
             singleTabsToClose.add(tab);
         }
@@ -304,25 +304,27 @@ public class TabArchiverImpl implements TabArchiver {
                     "TabGroups.TabGroupDeclutter.ArchivedTabGroups", archivedTabGroups);
         }
 
-        int tabCount = tabs.size();
         // Once the archived tabs are added, do a bulk closure from the regular tab model.
-        tabModel.getTabRemover()
+        regularTabModel
+                .getTabRemover()
                 .closeTabs(
                         TabClosureParams.closeTabs(singleTabsToClose).allowUndo(false).build(),
                         /* allowDialog= */ false);
         for (Token tabGroupId : archivedTabGroupIds) {
-            tabModel.getTabRemover()
+            regularTabModel
+                    .getTabRemover()
                     .closeTabs(
                             assumeNonNull(
                                             TabClosureParams.forCloseTabGroup(
-                                                    regularTabGroupModelFilter, tabGroupId))
+                                                    regularTabModel, tabGroupId))
                                     .hideTabGroups(true)
                                     .allowUndo(false)
                                     .build(),
                             /* allowDialog= */ false);
         }
 
-        RecordHistogram.recordCount1000Histogram("Tabs.TabArchived.TabCount", tabCount);
+        RecordHistogram.recordCount1000Histogram(
+                "Tabs.TabArchived.TabCount", archivedTabs.size() + archivedGroupTabsCount);
         initializePersistedTabDataAsync(archivedTabs);
     }
 
@@ -333,29 +335,39 @@ public class TabArchiverImpl implements TabArchiver {
             boolean updateTimestamp,
             boolean areTabsBeingOpened) {
         ThreadUtils.assertOnUiThread();
+        List<Tab> tabsToClose = new ArrayList<>();
         int tabCount = 0;
         for (Tab tab : tabs) {
-            // Update the timestamp so that the tab isn't immediately re-archived on the next pass.
-            if (updateTimestamp) {
-                tab.setTimestampMillis(System.currentTimeMillis());
+            TabState tabState = prepareTabState(tab);
+            if (tabState == null) {
+                continue;
             }
 
-            TabState tabState = prepareTabState(tab);
+            if (updateTimestamp) {
+                tabState.timestampMillis = mClock.currentTimeMillis();
+            }
+
             // Restore tab at the "start" of the list.
             Tab newTab =
                     tabCreator.createFrozenTab(
                             tabState, tab.getId(), areTabsBeingOpened ? INVALID_TAB_INDEX : 0);
             if (newTab != null) {
+                // Update the timestamp so that the tab isn't immediately re-archived on the next
+                // pass.
+                if (updateTimestamp) {
+                    newTab.setTimestampMillis(mClock.currentTimeMillis());
+                }
+
                 tabCount++;
                 newTab.onTabRestoredFromArchivedTabModel();
+                tabsToClose.add(tab);
             }
         }
 
-        mArchivedTabGroupModelFilter
-                .getTabModel()
+        mArchivedTabModel
                 .getTabRemover()
                 .closeTabs(
-                        TabClosureParams.closeTabs(tabs).allowUndo(false).build(),
+                        TabClosureParams.closeTabs(tabsToClose).allowUndo(false).build(),
                         /* allowDialog= */ false);
         RecordHistogram.recordCount1000Histogram("Tabs.ArchivedTabRestored.TabCount", tabCount);
     }
@@ -365,8 +377,7 @@ public class TabArchiverImpl implements TabArchiver {
         ThreadUtils.assertOnUiThread();
         unarchiveAndRestoreTabs(
                 regularTabCreator,
-                TabModelUtils.convertTabListToListOfTabs(
-                        mArchivedTabGroupModelFilter.getTabModel()),
+                TabModelUtils.convertTabListToListOfTabs(mArchivedTabModel),
                 /* updateTimestamp= */ false,
                 /* areTabsBeingOpened= */ false);
         RecordUserAction.record("Tabs.ArchivedTabRescued");
@@ -442,8 +453,7 @@ public class TabArchiverImpl implements TabArchiver {
                     if (isArchivedTabEligibleForDeletion(archivePersistedTabData)) {
                         int tabAgeDays =
                                 timestampMillisToDays(archivePersistedTabData.getArchivedTimeMs());
-                        mArchivedTabGroupModelFilter
-                                .getTabModel()
+                        mArchivedTabModel
                                 .getTabRemover()
                                 .closeTabs(
                                         TabClosureParams.closeTab(tab).allowUndo(false).build(),
@@ -523,7 +533,7 @@ public class TabArchiverImpl implements TabArchiver {
     // Check if tab groups are eligible for archive. Only archive a tab group if all tabs in that
     // group pass archiving eligibility criteria.
     private boolean isGroupTabEligibleForArchive(
-            TabGroupModelFilter regularTabGroupModelFilter,
+            TabModel regularTabModel,
             Map<Token, Boolean> groupIdToArchiveEligibilityMap,
             Map<GURL, Long> tabUrlToLastActiveTimestampMap,
             Tab tab) {
@@ -536,24 +546,22 @@ public class TabArchiverImpl implements TabArchiver {
         } else {
             boolean isTabGroupEligibleForArchive =
                     isTabGroupEligibleForArchive(
-                            regularTabGroupModelFilter, tabUrlToLastActiveTimestampMap, tab);
+                            regularTabModel, tabUrlToLastActiveTimestampMap, tab);
             groupIdToArchiveEligibilityMap.put(tabGroupId, isTabGroupEligibleForArchive);
             return isTabGroupEligibleForArchive;
         }
     }
 
     private boolean isTabGroupEligibleForArchive(
-            TabGroupModelFilter regularTabGroupModelFilter,
-            Map<GURL, Long> tabUrlToLastActiveTimestampMap,
-            Tab tab) {
+            TabModel regularTabModel, Map<GURL, Long> tabUrlToLastActiveTimestampMap, Tab tab) {
         // Do not archived shared tab groups, defined by a null collaboration ID.
         if (TabShareUtils.getCollaborationIdOrNull(
-                        tab.getId(), regularTabGroupModelFilter.getTabModel(), mTabGroupSyncService)
+                        tab.getId(), regularTabModel, mTabGroupSyncService)
                 != null) {
             return false;
         }
 
-        List<Tab> relatedTabList = regularTabGroupModelFilter.getTabsInGroup(tab.getTabGroupId());
+        List<Tab> relatedTabList = regularTabModel.getTabsInGroup(tab.getTabGroupId());
         for (Tab relatedTab : relatedTabList) {
             if (!isTabEligibleForArchive(tabUrlToLastActiveTimestampMap, relatedTab)) {
                 return false;
@@ -564,24 +572,26 @@ public class TabArchiverImpl implements TabArchiver {
 
     private boolean isTabEligibleForArchive(
             Map<GURL, Long> tabUrlToLastActiveTimestampMap, Tab tab) {
-        TabState tabState = TabStateExtractor.from(tab);
-        if (tabState == null || tabState.contentsState == null) return false;
+        try (TraceEvent e = TraceEvent.scoped("TabArchiverImpl::isTabEligibleForArchive")) {
+            if (!tab.isInitialized() || tab.isDestroyed()) return false;
+            if (tab.getWebContents() == null && tab.getWebContentsState() == null) return false;
 
-        long timestampMillis = tab.getTimestampMillis();
-        int tabAgeDays = timestampMillisToDays(timestampMillis);
-        boolean isTabTimestampEligibleForArchive =
-                isTimestampWithinTargetHours(
-                        timestampMillis, mTabArchiveSettings.getArchiveTimeDeltaHours());
-        boolean isDuplicateTabEligibleForArchive =
-                mTabArchiveSettings.isArchiveDuplicateTabsEnabled()
-                        ? isDuplicateTab(tabUrlToLastActiveTimestampMap, tab)
-                        : false;
-        RecordHistogram.recordCount1000Histogram(
-                "Tabs.TabArchiveEligibilityCheck.AfterNDays", tabAgeDays);
-        if (isDuplicateTabEligibleForArchive) {
-            RecordUserAction.record("Tabs.ArchivedDuplicateTab");
+            long timestampMillis = tab.getTimestampMillis();
+            int tabAgeDays = timestampMillisToDays(timestampMillis);
+            boolean isTabTimestampEligibleForArchive =
+                    isTimestampWithinTargetHours(
+                            timestampMillis, mTabArchiveSettings.getArchiveTimeDeltaHours());
+            boolean isDuplicateTabEligibleForArchive =
+                    mTabArchiveSettings.isArchiveDuplicateTabsEnabled()
+                            ? isDuplicateTab(tabUrlToLastActiveTimestampMap, tab)
+                            : false;
+            RecordHistogram.recordCount1000Histogram(
+                    "Tabs.TabArchiveEligibilityCheck.AfterNDays", tabAgeDays);
+            if (isDuplicateTabEligibleForArchive) {
+                RecordUserAction.record("Tabs.ArchivedDuplicateTab");
+            }
+            return isTabTimestampEligibleForArchive || isDuplicateTabEligibleForArchive;
         }
-        return isTabTimestampEligibleForArchive || isDuplicateTabEligibleForArchive;
     }
 
     @Contract("null -> false")
@@ -653,30 +663,31 @@ public class TabArchiverImpl implements TabArchiver {
     }
 
     /** Extracts the tab state and prepares it for archive/restore. */
-    private TabState prepareTabState(Tab tab) {
-        TabState tabState = assumeNonNull(TabStateExtractor.from(tab));
-        // Strip the parent id to avoid ordering issues within the tab model.
-        tabState.parentId = Tab.INVALID_TAB_ID;
-        // Strip the root id to avoid re-using the old rootId from the tab state file.
-        tabState.rootId = Tab.INVALID_TAB_ID;
-        return tabState;
+    @VisibleForTesting
+    @Nullable TabState prepareTabState(Tab tab) {
+        try (TraceEvent e = TraceEvent.scoped("TabArchiverImpl::prepareTabState")) {
+            TabState tabState = TabStateExtractor.from(tab);
+            if (tabState == null || tabState.contentsState == null) {
+                return null;
+            }
+            // Strip the parent id to avoid ordering issues within the tab model.
+            tabState.parentId = Tab.INVALID_TAB_ID;
+            return tabState;
+        }
     }
 
     @VisibleForTesting
     void ensureArchivedTabsHaveCorrectFields() {
-        TabModel model = mArchivedTabGroupModelFilter.getTabModel();
-        for (Tab archivedTab : model) {
-            // Archived tabs shouldn't have a root id or parent id. It's possible that there's
-            // stale data around for clients that have archived tabs prior to crrev.com/c/5750590
-            // landing. Fix those fields so that they're corrected in the tab state file.
-            archivedTab.setRootId(archivedTab.getId());
+        for (Tab archivedTab : mArchivedTabModel) {
+            // Archived tabs shouldn't have a parent id. It's possible that there's stale data
+            // around for clients that have archived tabs prior to crrev.com/c/5750590 landing. Fix
+            // that field so that it's corrected in the tab state file.
             archivedTab.setParentId(Tab.INVALID_TAB_ID);
         }
     }
 
     private void broadcastDeclutterComplete() {
-        PostTask.postTask(
-                TaskTraits.UI_DEFAULT,
+        postUiThreadCancellableTask(
                 () -> {
                     for (Observer obs : mObservers) {
                         obs.onDeclutterPassCompleted();
@@ -689,8 +700,7 @@ public class TabArchiverImpl implements TabArchiver {
     }
 
     private void broadcastPersistedTabDataCreated() {
-        PostTask.postTask(
-                TaskTraits.UI_DEFAULT,
+        postUiThreadCancellableTask(
                 () -> {
                     for (Observer obs : mObservers) {
                         obs.onArchivePersistedTabDataCreated();
@@ -699,8 +709,7 @@ public class TabArchiverImpl implements TabArchiver {
     }
 
     private void broadcastAutodeletePassComplete() {
-        PostTask.postTask(
-                TaskTraits.UI_DEFAULT,
+        postUiThreadCancellableTask(
                 () -> {
                     for (Observer obs : mObservers) {
                         obs.onAutodeletePassCompleted();

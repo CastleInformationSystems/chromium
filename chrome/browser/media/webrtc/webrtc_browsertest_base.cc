@@ -10,7 +10,6 @@
 #include <tuple>
 
 #include "base/json/json_reader.h"
-#include "base/lazy_instance.h"
 #include "base/logging.h"
 #include "base/path_service.h"
 #include "base/strings/string_number_conversions.h"
@@ -23,8 +22,8 @@
 #include "chrome/browser/extensions/chrome_test_extension_loader.h"
 #include "chrome/browser/media/webrtc/webrtc_browsertest_common.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -71,8 +70,7 @@ const char WebRtcTestBase::kUndefined[] = "undefined";
 
 namespace {
 
-base::LazyInstance<bool>::DestructorAtExit hit_javascript_errors_ =
-    LAZY_INSTANCE_INITIALIZER;
+bool g_hit_javascript_errors = false;
 
 // Intercepts all log messages. We always attach this handler but only look at
 // the results if the test requests so. Note that this will only work if the
@@ -87,13 +85,14 @@ bool JavascriptErrorDetectingLogHandler(int severity,
     return false;
 
   // TODO(crbug.com/40608140): Fix AppRTC and stop ignoring this error.
-  if (str.find("Synchronous XHR in page dismissal") != std::string::npos)
+  if (str.contains("Synchronous XHR in page dismissal")) {
     return false;
+  }
 
-  bool contains_uncaught = str.find("\"Uncaught ") != std::string::npos;
+  bool contains_uncaught = str.contains("\"Uncaught ");
   if (severity == logging::LOGGING_ERROR ||
       (severity == logging::LOGGING_INFO && contains_uncaught)) {
-    hit_javascript_errors_.Get() = true;
+    g_hit_javascript_errors = true;
   }
 
   return false;
@@ -105,14 +104,14 @@ WebRtcTestBase::WebRtcTestBase(): detect_errors_in_javascript_(false) {
   // The handler gets set for each test method, but that's fine since this
   // set operation is idempotent.
   logging::SetLogMessageHandler(&JavascriptErrorDetectingLogHandler);
-  hit_javascript_errors_.Get() = false;
+  g_hit_javascript_errors = false;
 
   EnablePixelOutput();
 }
 
 WebRtcTestBase::~WebRtcTestBase() {
   if (detect_errors_in_javascript_) {
-    EXPECT_FALSE(hit_javascript_errors_.Get())
+    EXPECT_FALSE(g_hit_javascript_errors)
         << "Encountered javascript errors during test execution (Search "
         << "for Uncaught or ERROR:CONSOLE in the test output).";
   }
@@ -259,7 +258,7 @@ WebRtcTestBase::OpenPageAndGetUserMediaInNewTabWithConstraints(
   chrome::AddTabAt(browser(), GURL(url::kAboutBlankURL), -1, true);
   EXPECT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
   content::WebContents* new_tab =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   // Accept if necessary, but don't expect a prompt (because auto-accept is also
   // okay).
   permissions::PermissionRequestManager::FromWebContents(new_tab)
@@ -283,7 +282,7 @@ content::WebContents* WebRtcTestBase::OpenTestPageInNewTab(
   GURL url = embedded_test_server()->GetURL(test_page);
   EXPECT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
   content::WebContents* new_tab =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   // Accept if necessary, but don't expect a prompt (because auto-accept is also
   // okay).
   permissions::PermissionRequestManager::FromWebContents(new_tab)
@@ -476,7 +475,7 @@ std::string WebRtcTestBase::GetStreamSize(
   std::string javascript =
       base::StringPrintf("getStreamSize('%s')", video_element.c_str());
   std::string result = ExecuteJavascript(javascript, tab_contents);
-  EXPECT_TRUE(base::StartsWith(result, "ok-", base::CompareCase::SENSITIVE));
+  EXPECT_TRUE(result.starts_with("ok-"));
   return result.substr(3);
 }
 
@@ -502,7 +501,7 @@ void WebRtcTestBase::GenerateAndCloneCertificate(
 scoped_refptr<content::TestStatsReportDictionary>
 WebRtcTestBase::GetStatsReportDictionary(content::WebContents* tab) const {
   std::string result = ExecuteJavascript("getStatsReportDictionary()", tab);
-  EXPECT_TRUE(base::StartsWith(result, "ok-", base::CompareCase::SENSITIVE));
+  EXPECT_TRUE(result.starts_with("ok-"));
   std::optional<base::Value> parsed_json = base::JSONReader::Read(
       result.substr(3), base::JSON_PARSE_CHROMIUM_EXTENSIONS);
   CHECK(parsed_json);
@@ -515,7 +514,7 @@ WebRtcTestBase::GetStatsReportDictionary(content::WebContents* tab) const {
 double WebRtcTestBase::MeasureGetStatsPerformance(
     content::WebContents* tab) const {
   std::string result = ExecuteJavascript("measureGetStatsPerformance()", tab);
-  EXPECT_TRUE(base::StartsWith(result, "ok-", base::CompareCase::SENSITIVE));
+  EXPECT_TRUE(result.starts_with("ok-"));
   double ms;
   if (!base::StringToDouble(result.substr(3), &ms))
     return std::numeric_limits<double>::infinity();
@@ -561,7 +560,7 @@ std::string WebRtcTestBase::GetDesktopMediaStream(content::WebContents* tab) {
 std::optional<std::string> WebRtcTestBase::LoadDesktopCaptureExtension() {
   std::optional<std::string> extension_id;
   if (!desktop_capture_extension_.get()) {
-    extensions::ChromeTestExtensionLoader loader(browser()->profile());
+    extensions::ChromeTestExtensionLoader loader(browser()->GetProfile());
     base::FilePath extension_path;
     EXPECT_TRUE(base::PathService::Get(chrome::DIR_TEST_DATA, &extension_path));
     extension_path = extension_path.AppendASCII("extensions/desktop_capture");
@@ -570,7 +569,7 @@ std::optional<std::string> WebRtcTestBase::LoadDesktopCaptureExtension() {
               << desktop_capture_extension_->id();
 
     extensions::ExtensionRegistry* registry =
-        extensions::ExtensionRegistry::Get(browser()->profile());
+        extensions::ExtensionRegistry::Get(browser()->GetProfile());
 
     EXPECT_TRUE(registry->enabled_extensions().GetByID(
         desktop_capture_extension_->id()));

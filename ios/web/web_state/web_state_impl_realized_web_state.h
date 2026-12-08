@@ -164,6 +164,11 @@ class WebStateImpl::RealizedWebState final : public NavigationManagerDelegate {
                       WebStateDelegate::HTTPAuthCallback callback);
   void OnAuthRequired(NSURLProtectionSpace* protection_space,
                       WebStateDelegate::ClientCertAuthCallback callback);
+  void OnProxyAuthChallenge(NSURLProtectionSpace* protection_space,
+                            NSURLCredential* proposed_credential,
+                            NSURLResponse* failure_response,
+                            WebStateDelegate::ProxyAuthCallback callback)
+      API_AVAILABLE(ios(18.1));
   void RetrieveExistingFrames();
 
   // WebState:
@@ -183,6 +188,8 @@ class WebStateImpl::RealizedWebState final : public NavigationManagerDelegate {
   WebStateID GetUniqueIdentifier() const;
   void OpenURL(const WebState::OpenURLParams& params);
   void Stop();
+  std::optional<std::string> GetUserAgentOverride() const;
+  void SetUserAgentOverride(std::optional<std::string> ua_override);
   void LoadData(NSData* data, NSString* mime_type, const GURL& url);
   void ExecuteUserJavaScript(NSString* javaScript);
   const std::string& GetContentsMimeType() const;
@@ -196,6 +203,8 @@ class WebStateImpl::RealizedWebState final : public NavigationManagerDelegate {
   bool IsWebPageInFullscreenMode() const;
   const FaviconStatus& GetFaviconStatus() const;
   void SetFaviconStatus(const FaviconStatus& favicon_status);
+  bool IsCustomOpenPanelSupported() const;
+  void SetCustomOpenPanelSupported(bool supports);
   int GetNavigationItemCount() const;
   const GURL& GetVisibleURL() const;
   const GURL& GetLastCommittedURL() const;
@@ -207,7 +216,8 @@ class WebStateImpl::RealizedWebState final : public NavigationManagerDelegate {
   void SetHasOpener(bool has_opener);
   bool CanTakeSnapshot() const;
   void TakeSnapshot(const CGRect rect, SnapshotCallback callback);
-  void CreateFullPagePdf(base::OnceCallback<void(NSData*)> callback);
+  void CreatePdf(const CreatePdfParams& params,
+                 base::OnceCallback<void(NSData*)> callback);
   void CloseMediaPresentations();
   void CloseWebState();
   bool SetSessionStateData(NSData* data);
@@ -218,6 +228,10 @@ class WebStateImpl::RealizedWebState final : public NavigationManagerDelegate {
   void OnStateChangedForPermission(Permission permission);
   void RequestPermissionsWithDecisionHandler(
       NSArray<NSNumber*>* permissions,
+      const GURL& origin,
+      PermissionDecisionHandler web_view_decision_handler);
+  // Requests the user's permission to access geolocation on `origin`.
+  void RequestGeolocationPermissionWithDecisionHandler(
       const GURL& origin,
       PermissionDecisionHandler web_view_decision_handler);
 
@@ -323,6 +337,12 @@ class WebStateImpl::RealizedWebState final : public NavigationManagerDelegate {
 
   // The User-Agent type.
   UserAgentType user_agent_type_ = UserAgentType::AUTOMATIC;
+
+  // The potential User-Agent override string.
+  std::optional<std::string> user_agent_override_;
+
+  // Whether the WebState supports a custom open panel.
+  bool supports_custom_open_panel_ = false;
 
   // The unique identifier. Stable across application restarts.
   const WebStateID unique_identifier_;

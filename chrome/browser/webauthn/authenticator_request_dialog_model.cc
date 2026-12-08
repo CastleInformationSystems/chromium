@@ -218,7 +218,7 @@ std::string AuthenticatorRequestDialogModel::GetGpmAccountEmail() {
   if (!account_info) {
     return "";
   }
-  return account_info->email;
+  return std::string(account_info->GetEmail());
 }
 
 Profile* AuthenticatorRequestDialogModel::GetProfile() {
@@ -278,7 +278,6 @@ std::ostream& operator<<(std::ostream& os,
       {Step::kBlePowerOnManual, "kBlePowerOnManual"},
       {Step::kBlePermissionMac, "kBlePermissionMac"},
       {Step::kOffTheRecordInterstitial, "kOffTheRecordInterstitial"},
-      {Step::kCableActivate, "kCableActivate"},
       {Step::kCableV2QRCode, "kCableV2QRCode"},
       {Step::kCableV2Connecting, "kCableV2Connecting"},
       {Step::kCableV2Connected, "kCableV2Connected"},
@@ -306,7 +305,6 @@ std::ostream& operator<<(std::ostream& os,
       {Step::kGPMEnterArbitraryPin, "kGPMEnterArbitraryPin"},
       {Step::kGPMTouchID, "kGPMTouchID"},
       {Step::kGPMCreatePasskey, "kGPMCreatePasskey"},
-      {Step::kGPMConfirmOffTheRecordCreate, "kGPMConfirmOffTheRecordCreate"},
       {Step::kChromeProfileCreatePasskey, "kChromeProfileCreatePasskey"},
       {Step::kGPMError, "kGPMError"},
       {Step::kGPMConnecting, "kGPMConnecting"},
@@ -315,7 +313,6 @@ std::ostream& operator<<(std::ostream& os,
       {Step::kGPMTrustThisComputerCreation, "kGPMTrustThisComputerCreation"},
       {Step::kGPMReauthForPinReset, "kGPMReauthForPinReset"},
       {Step::kGPMLockedPin, "kGPMLockedPin"},
-      {Step::kErrorFetchingChallenge, "kErrorFetchingChallenge"},
       {Step::kPasswordOsAuth, "kPasswordAuth"},
       {Step::kPlatformAuthenticator, "kPlatformAuthenticator"},
   });
@@ -342,10 +339,12 @@ AuthenticatorRequestDialogModel::Mechanism::Mechanism(Mechanism&&) = default;
 AuthenticatorRequestDialogModel::Mechanism::CredentialInfo::CredentialInfo(
     device::AuthenticatorType source_in,
     std::vector<uint8_t> user_id_in,
-    std::optional<base::Time> last_used_time_in)
+    std::optional<base::Time> last_used_time_in,
+    bool is_apple_passwords_in)
     : source(source_in),
       user_id(std::move(user_id_in)),
-      last_used_time(last_used_time_in) {}
+      last_used_time(last_used_time_in),
+      is_apple_passwords(is_apple_passwords_in) {}
 AuthenticatorRequestDialogModel::Mechanism::CredentialInfo::CredentialInfo(
     const CredentialInfo&) = default;
 AuthenticatorRequestDialogModel::Mechanism::CredentialInfo::~CredentialInfo() =

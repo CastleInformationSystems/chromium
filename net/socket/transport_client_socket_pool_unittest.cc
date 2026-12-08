@@ -4,6 +4,7 @@
 
 #include "net/socket/transport_client_socket_pool.h"
 
+#include <limits>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -14,8 +15,10 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
 #include "base/run_loop.h"
+#include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/test_future.h"
 #include "base/threading/platform_thread.h"
 #include "build/build_config.h"
 #include "net/base/completion_once_callback.h"
@@ -110,20 +113,24 @@ class TransportClientSocketPoolTestBase : public WithTaskEnvironment,
  protected:
   // Constructor that allows mocking of the time.
   explicit TransportClientSocketPoolTestBase(bool use_happy_eyeballs_v2)
-      : connect_backup_jobs_enabled_(
-            TransportClientSocketPool::set_connect_backup_jobs_enabled(true)),
-        group_id_(url::SchemeHostPort(url::kHttpScheme, "www.google.com", 80),
+      : group_id_(url::SchemeHostPort(url::kHttpScheme, "www.google.com", 80),
                   PrivacyMode::PRIVACY_MODE_DISABLED,
                   NetworkAnonymizationKey(),
                   SecureDnsPolicy::kAllow,
-                  /*disable_cert_network_fetches=*/false),
+                  /*disable_cert_network_fetches=*/false,
+                  handles::kInvalidNetworkHandle),
         params_(ClientSocketPool::SocketParams::CreateForHttpForTesting()),
         client_socket_factory_(NetLog::Get()) {
+    std::vector<base::test::FeatureRef> enabled_features(
+        {features::kPermitTcpSocketPoolConnectBackupJobs});
+    std::vector<base::test::FeatureRef> disabled_features;
     if (use_happy_eyeballs_v2) {
-      scoped_feature_list_.InitAndEnableFeature(features::kHappyEyeballsV2);
+      enabled_features.emplace_back(features::kHappyEyeballsV2);
     } else {
-      scoped_feature_list_.InitAndDisableFeature(features::kHappyEyeballsV2);
+      disabled_features.emplace_back(features::kHappyEyeballsV2);
     }
+    AddScopedFeatureList().InitWithFeatures(enabled_features,
+                                            disabled_features);
     std::unique_ptr<MockCertVerifier> cert_verifier =
         std::make_unique<MockCertVerifier>();
     cert_verifier->set_default_result(OK);
@@ -137,8 +144,7 @@ class TransportClientSocketPoolTestBase : public WithTaskEnvironment,
     common_connect_job_params_->client_socket_factory = &client_socket_factory_;
     pool_ = std::make_unique<TransportClientSocketPool>(
         kMaxSockets, kMaxSocketsPerGroup,
-        SocketPoolAdditionalCapacity::Create(), kUnusedIdleSocketTimeout,
-        ProxyChain::Direct(),
+        kUnusedIdleSocketTimeout, ProxyChain::Direct(),
         /*is_for_websockets=*/false, common_connect_job_params_.get());
 
     tagging_common_connect_job_params_ =
@@ -148,8 +154,7 @@ class TransportClientSocketPoolTestBase : public WithTaskEnvironment,
         &tagging_client_socket_factory_;
     tagging_pool_ = std::make_unique<TransportClientSocketPool>(
         kMaxSockets, kMaxSocketsPerGroup,
-        SocketPoolAdditionalCapacity::Create(), kUnusedIdleSocketTimeout,
-        ProxyChain::Direct(),
+        kUnusedIdleSocketTimeout, ProxyChain::Direct(),
         /*is_for_websockets=*/false, tagging_common_connect_job_params_.get());
 
     common_connect_job_params_for_real_sockets_ =
@@ -159,15 +164,9 @@ class TransportClientSocketPoolTestBase : public WithTaskEnvironment,
         ClientSocketFactory::GetDefaultFactory();
     pool_for_real_sockets_ = std::make_unique<TransportClientSocketPool>(
         kMaxSockets, kMaxSocketsPerGroup,
-        SocketPoolAdditionalCapacity::Create(), kUnusedIdleSocketTimeout,
-        ProxyChain::Direct(),
+        kUnusedIdleSocketTimeout, ProxyChain::Direct(),
         /*is_for_websockets=*/false,
         common_connect_job_params_for_real_sockets_.get());
-  }
-
-  ~TransportClientSocketPoolTestBase() override {
-    TransportClientSocketPool::set_connect_backup_jobs_enabled(
-        connect_backup_jobs_enabled_);
   }
 
   int StartRequest(const std::string& host_name,
@@ -176,7 +175,8 @@ class TransportClientSocketPoolTestBase : public WithTaskEnvironment,
     ClientSocketPool::GroupId group_id(
         url::SchemeHostPort(url::kHttpScheme, host_name, 80),
         PrivacyMode::PRIVACY_MODE_DISABLED, NetworkAnonymizationKey(),
-        SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+        SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+        handles::kInvalidNetworkHandle);
     return test_base_.StartRequestUsingPool(
         non_default_pool ?: pool_.get(), group_id, priority,
         ClientSocketPool::RespectLimits::ENABLED,
@@ -199,10 +199,6 @@ class TransportClientSocketPoolTestBase : public WithTaskEnvironment,
     return test_base_.requests();
   }
   size_t completion_count() const { return test_base_.completion_count(); }
-
-  base::test::ScopedFeatureList scoped_feature_list_;
-
-  bool connect_backup_jobs_enabled_;
 
   // |group_id_| and |params_| correspond to the same group.
   const ClientSocketPool::GroupId group_id_;
@@ -294,7 +290,8 @@ TEST_P(TransportClientSocketPoolTest, SetSecureDnsPolicy) {
     ClientSocketPool::GroupId group_id(
         url::SchemeHostPort(url::kHttpScheme, "www.google.com", 80),
         PrivacyMode::PRIVACY_MODE_DISABLED, NetworkAnonymizationKey(),
-        secure_dns_policy, /*disable_cert_network_fetches=*/false);
+        secure_dns_policy, /*disable_cert_network_fetches=*/false,
+        handles::kInvalidNetworkHandle);
     EXPECT_EQ(
         ERR_IO_PENDING,
         handle.Init(group_id, params_, std::nullopt /* proxy_annotation_tag */,
@@ -556,8 +553,7 @@ TEST_P(TransportClientSocketPoolTest, ReprioritizeRequests) {
 
 TEST_P(TransportClientSocketPoolTest, RequestIgnoringLimitsIsReprioritized) {
   TransportClientSocketPool pool(
-      kMaxSockets, 1, SocketPoolAdditionalCapacity::Create(),
-      kUnusedIdleSocketTimeout, ProxyChain::Direct(),
+      kMaxSockets, 1, kUnusedIdleSocketTimeout, ProxyChain::Direct(),
       /*is_for_websockets=*/false, common_connect_job_params_.get());
 
   // Creates a job which ignores limits whose priority is MAXIMUM_PRIORITY.
@@ -967,8 +963,9 @@ TEST_P(TransportClientSocketPoolTest, CancelActiveRequestWithPendingRequests) {
 
   // Now, kMaxSocketsPerGroup requests should be active.  Let's cancel them.
   ASSERT_LE(kMaxSocketsPerGroup, static_cast<int>(requests()->size()));
-  for (int i = 0; i < kMaxSocketsPerGroup; i++)
+  for (int i = 0; i < kMaxSocketsPerGroup; i++) {
     (*requests())[i]->handle()->Reset();
+  }
 
   // Let's wait for the rest to complete now.
   for (size_t i = kMaxSocketsPerGroup; i < requests()->size(); ++i) {
@@ -988,12 +985,14 @@ TEST_P(TransportClientSocketPoolTest, FailingActiveRequestWithPendingRequests) {
   ASSERT_LE(kNumRequests, kMaxSockets);  // Otherwise the test will hang.
 
   // Queue up all the requests
-  for (int i = 0; i < kNumRequests; i++)
+  for (int i = 0; i < kNumRequests; i++) {
     EXPECT_THAT(StartRequest("a", kDefaultPriority), IsError(ERR_IO_PENDING));
+  }
 
-  for (int i = 0; i < kNumRequests; i++)
+  for (int i = 0; i < kNumRequests; i++) {
     EXPECT_THAT((*requests())[i]->WaitForResult(),
                 IsError(ERR_CONNECTION_FAILED));
+  }
 }
 
 TEST_P(TransportClientSocketPoolTest, IdleSocketLoadTiming) {
@@ -1081,14 +1080,15 @@ TEST(TransportClientSocketPoolStandaloneTest, DontCleanupOnIPAddressChange) {
   scoped_refptr<ClientSocketPool::SocketParams> params(
       ClientSocketPool::SocketParams::CreateForHttpForTesting());
   auto pool = std::make_unique<TransportClientSocketPool>(
-      kMaxSockets, kMaxSocketsPerGroup, SocketPoolAdditionalCapacity::Create(),
+      kMaxSockets, kMaxSocketsPerGroup,
       kUnusedIdleSocketTimeout, ProxyChain::Direct(),
       /*is_for_websockets=*/false, common_connect_job_params.get(),
       /*cleanup_on_ip_address_change=*/false);
   const ClientSocketPool::GroupId group_id(
       url::SchemeHostPort(url::kHttpScheme, "www.google.com", 80),
       PrivacyMode::PRIVACY_MODE_DISABLED, NetworkAnonymizationKey(),
-      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
   TestCompletionCallback callback;
   ClientSocketHandle handle;
   int rv =
@@ -1136,7 +1136,8 @@ TEST_P(TransportClientSocketPoolTest, SSLCertError) {
       handle.Init(ClientSocketPool::GroupId(
                       kEndpoint, PrivacyMode::PRIVACY_MODE_DISABLED,
                       NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-                      /*disable_cert_network_fetches=*/false),
+                      /*disable_cert_network_fetches=*/false,
+                      handles::kInvalidNetworkHandle),
                   socket_params, std::nullopt /* proxy_annotation_tag */,
                   MEDIUM, SocketTag(), ClientSocketPool::RespectLimits::ENABLED,
                   callback.callback(), ClientSocketPool::ProxyAuthCallback(),
@@ -1148,6 +1149,113 @@ TEST_P(TransportClientSocketPoolTest, SSLCertError) {
   EXPECT_THAT(callback.WaitForResult(), IsError(ERR_CERT_COMMON_NAME_INVALID));
   EXPECT_TRUE(handle.is_initialized());
   EXPECT_TRUE(handle.socket());
+}
+
+// Idle sockets dropped during allocation should force expandability
+// recalculation. See crbug.com/510607132.
+TEST_P(TransportClientSocketPoolTest,
+       EnsureExpandabilityRecalculationDuringIdleSocketDrop) {
+  TransportClientSocketPool pool(
+      /*socket_soft_cap=*/2, /*max_sockets_per_group=*/1,
+      kUnusedIdleSocketTimeout, ProxyChain::Direct(),
+      /*is_for_websockets=*/false, common_connect_job_params_.get());
+  pool.SetAdditionalCapacityForTest(
+      SocketPoolAdditionalCapacity::CreateEmpty());
+  ClientSocketPool::GroupId group_id_1(
+      url::SchemeHostPort(url::kHttpScheme, "www.example.com", 80),
+      PrivacyMode::PRIVACY_MODE_DISABLED, NetworkAnonymizationKey(),
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
+  ClientSocketPool::GroupId group_id_2(
+      url::SchemeHostPort(url::kHttpScheme, "www.example.org", 80),
+      PrivacyMode::PRIVACY_MODE_DISABLED, NetworkAnonymizationKey(),
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
+  ClientSocketPool::GroupId group_id_3(
+      url::SchemeHostPort(url::kHttpScheme, "www.example.net", 80),
+      PrivacyMode::PRIVACY_MODE_DISABLED, NetworkAnonymizationKey(),
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
+  ClientSocketPool::GroupId group_id_4(
+      url::SchemeHostPort(url::kHttpScheme, "www.example.us", 80),
+      PrivacyMode::PRIVACY_MODE_DISABLED, NetworkAnonymizationKey(),
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
+  session_deps_.host_resolver->set_synchronous_mode(true);
+
+  // Connect a socket in Group 1.
+  TestCompletionCallback callback1;
+  ClientSocketHandle handle1;
+  int rv1 =
+      handle1.Init(group_id_1, params_, /*proxy_annotation_tag=*/std::nullopt,
+                   LOW, SocketTag(), ClientSocketPool::RespectLimits::ENABLED,
+                   callback1.callback(), ClientSocketPool::ProxyAuthCallback(),
+                   &pool, NetLogWithSource());
+  EXPECT_THAT(rv1, IsOk());
+  EXPECT_TRUE(handle1.is_initialized());
+  EXPECT_EQ(0u, pool.IdleSocketCount());
+  EXPECT_EQ(1u, pool.SocketsInUse());
+  EXPECT_EQ(SocketPoolExpandability::kUncapped, pool.ExpandabilityForTest());
+
+  // Connect a socket in Group 2.
+  TestCompletionCallback callback2;
+  ClientSocketHandle handle2;
+  int rv2 =
+      handle2.Init(group_id_2, params_, /*proxy_annotation_tag=*/std::nullopt,
+                   LOW, SocketTag(), ClientSocketPool::RespectLimits::ENABLED,
+                   callback2.callback(), ClientSocketPool::ProxyAuthCallback(),
+                   &pool, NetLogWithSource());
+  EXPECT_THAT(rv2, IsOk());
+  EXPECT_TRUE(handle2.is_initialized());
+  EXPECT_EQ(0u, pool.IdleSocketCount());
+  EXPECT_EQ(2u, pool.SocketsInUse());
+  EXPECT_EQ(SocketPoolExpandability::kUncapped, pool.ExpandabilityForTest());
+
+  // Let sockets go idle.
+  handle1.Reset();
+  handle2.Reset();
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(2u, pool.IdleSocketCount());
+  EXPECT_EQ(2u, pool.SocketsInUse());
+  EXPECT_EQ(SocketPoolExpandability::kUncapped, pool.ExpandabilityForTest());
+
+  // Connect a socket in Group 3, see one idle sockets released.
+  TestCompletionCallback callback3;
+  ClientSocketHandle handle3;
+  int rv3 =
+      handle3.Init(group_id_3, params_, /*proxy_annotation_tag=*/std::nullopt,
+                   LOW, SocketTag(), ClientSocketPool::RespectLimits::ENABLED,
+                   callback3.callback(), ClientSocketPool::ProxyAuthCallback(),
+                   &pool, NetLogWithSource());
+  EXPECT_THAT(rv3, IsOk());
+  EXPECT_TRUE(handle3.is_initialized());
+  EXPECT_EQ(1u, pool.IdleSocketCount());
+  EXPECT_EQ(2u, pool.SocketsInUse());
+  EXPECT_EQ(SocketPoolExpandability::kUncapped, pool.ExpandabilityForTest());
+
+  // Let sockets go idle.
+  handle3.Reset();
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(2u, pool.IdleSocketCount());
+  EXPECT_EQ(2u, pool.SocketsInUse());
+  EXPECT_EQ(SocketPoolExpandability::kUncapped, pool.ExpandabilityForTest());
+
+  // Adjust the soft cap downward to 1.
+  pool.SetSocketSoftCapOverrideForTest(1);
+
+  // Connect a socket in Group 4, see both idle sockets released.
+  TestCompletionCallback callback4;
+  ClientSocketHandle handle4;
+  int rv4 =
+      handle4.Init(group_id_4, params_, /*proxy_annotation_tag=*/std::nullopt,
+                   LOW, SocketTag(), ClientSocketPool::RespectLimits::ENABLED,
+                   callback4.callback(), ClientSocketPool::ProxyAuthCallback(),
+                   &pool, NetLogWithSource());
+  EXPECT_THAT(rv4, IsOk());
+  EXPECT_TRUE(handle4.is_initialized());
+  EXPECT_EQ(0u, pool.IdleSocketCount());
+  EXPECT_EQ(1u, pool.SocketsInUse());
+  EXPECT_EQ(SocketPoolExpandability::kUncapped, pool.ExpandabilityForTest());
 }
 
 namespace {
@@ -1231,7 +1339,8 @@ TEST_P(TransportClientSocketPoolSSLConfigChangeTest, GracefulConfigChange) {
     ClientSocketPool::GroupId group_id2(
         url::SchemeHostPort(url::kHttpScheme, "bar.example.com", 80),
         PrivacyMode::PRIVACY_MODE_DISABLED, NetworkAnonymizationKey(),
-        SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+        SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+        handles::kInvalidNetworkHandle);
     TestCompletionCallback callback;
     int rv =
         handle2.Init(group_id2, params_, /*proxy_annotation_tag=*/std::nullopt,
@@ -1256,7 +1365,8 @@ TEST_P(TransportClientSocketPoolSSLConfigChangeTest, GracefulConfigChange) {
   ClientSocketPool::GroupId group_id3(
       url::SchemeHostPort(url::kHttpScheme, "foo.example.com", 80),
       PrivacyMode::PRIVACY_MODE_DISABLED, NetworkAnonymizationKey(),
-      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
   TestCompletionCallback callback3;
   ClientSocketHandle handle3;
   int rv =
@@ -1535,7 +1645,7 @@ TEST_P(TransportClientSocketPoolTest, SOCKS) {
   const url::SchemeHostPort kDestination(url::kHttpScheme, "host", 80);
 
   TransportClientSocketPool proxy_pool(
-      kMaxSockets, kMaxSocketsPerGroup, SocketPoolAdditionalCapacity::Create(),
+      kMaxSockets, kMaxSocketsPerGroup,
       kUnusedIdleSocketTimeout,
       ProxyUriToProxyChain("socks5://foopy",
                            /*default_scheme=*/ProxyServer::SCHEME_HTTP),
@@ -1550,15 +1660,15 @@ TEST_P(TransportClientSocketPoolTest, SOCKS) {
     tagging_client_socket_factory_.AddSocketDataProvider(data.data_provider());
     ClientSocketHandle handle;
     TestCompletionCallback callback;
-    int rv =
-        handle.Init(ClientSocketPool::GroupId(
-                        kDestination, PrivacyMode::PRIVACY_MODE_DISABLED,
-                        NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-                        /*disable_cert_network_fetches=*/false),
-                    socket_params, TRAFFIC_ANNOTATION_FOR_TESTS, LOW,
-                    SocketTag(), ClientSocketPool::RespectLimits::ENABLED,
-                    callback.callback(), ClientSocketPool::ProxyAuthCallback(),
-                    &proxy_pool, NetLogWithSource());
+    int rv = handle.Init(
+        ClientSocketPool::GroupId(
+            kDestination, PrivacyMode::PRIVACY_MODE_DISABLED,
+            NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
+            /*disable_cert_network_fetches=*/false,
+            handles::kInvalidNetworkHandle),
+        socket_params, TRAFFIC_ANNOTATION_FOR_TESTS, LOW, SocketTag(),
+        ClientSocketPool::RespectLimits::ENABLED, callback.callback(),
+        ClientSocketPool::ProxyAuthCallback(), &proxy_pool, NetLogWithSource());
     EXPECT_THAT(callback.GetResult(rv), IsOk());
     EXPECT_TRUE(handle.is_initialized());
     EXPECT_TRUE(handle.socket());
@@ -1580,10 +1690,12 @@ TEST_P(TransportClientSocketPoolTest, SpdyOneConnectJobTwoRequestsError) {
 
   // Create a socket pool which only allows a single connection at a time.
   TransportClientSocketPool pool(
-      1, 1, SocketPoolAdditionalCapacity::Create(), kUnusedIdleSocketTimeout,
+      1, 1, kUnusedIdleSocketTimeout,
       ProxyUriToProxyChain("https://unresolvable.proxy.name",
                            /*default_scheme=*/ProxyServer::SCHEME_HTTP),
       /*is_for_websockets=*/false, tagging_common_connect_job_params_.get());
+  pool.SetAdditionalCapacityForTest(
+      SocketPoolAdditionalCapacity::CreateEmpty());
 
   // First connection attempt will get an error after creating the SpdyStream.
 
@@ -1623,7 +1735,8 @@ TEST_P(TransportClientSocketPoolTest, SpdyOneConnectJobTwoRequestsError) {
 
   ClientSocketPool::GroupId group_id(
       kEndpoint, PrivacyMode::PRIVACY_MODE_DISABLED, NetworkAnonymizationKey(),
-      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
 
   // Start the first connection attempt.
   TestCompletionCallback callback1;
@@ -1672,10 +1785,12 @@ TEST_P(TransportClientSocketPoolTest, SpdyAuthOneConnectJobTwoRequests) {
 
   // Create a socket pool which only allows a single connection at a time.
   TransportClientSocketPool pool(
-      1, 1, SocketPoolAdditionalCapacity::Create(), kUnusedIdleSocketTimeout,
+      1, 1, kUnusedIdleSocketTimeout,
       ProxyUriToProxyChain("https://unresolvable.proxy.name",
                            /*default_scheme=*/ProxyServer::SCHEME_HTTP),
       /*is_for_websockets=*/false, tagging_common_connect_job_params_.get());
+  pool.SetAdditionalCapacityForTest(
+      SocketPoolAdditionalCapacity::CreateEmpty());
 
   SpdyTestUtil spdy_util;
   spdy::SpdySerializedFrame connect(spdy_util.ConstructSpdyConnect(
@@ -1728,7 +1843,8 @@ TEST_P(TransportClientSocketPoolTest, SpdyAuthOneConnectJobTwoRequests) {
 
   ClientSocketPool::GroupId group_id(
       kEndpoint, PrivacyMode::PRIVACY_MODE_DISABLED, NetworkAnonymizationKey(),
-      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
 
   // Start the first connection attempt.
   TestCompletionCallback callback1;
@@ -1793,7 +1909,7 @@ TEST_P(TransportClientSocketPoolTest, HttpTunnelSetupRedirect) {
 
       TransportClientSocketPool proxy_pool(
           kMaxSockets, kMaxSocketsPerGroup,
-          SocketPoolAdditionalCapacity::Create(), kUnusedIdleSocketTimeout,
+          kUnusedIdleSocketTimeout,
           ProxyUriToProxyChain(
               use_https_proxy ? "https://proxy.test" : "http://proxy.test",
               /*default_scheme=*/ProxyServer::SCHEME_HTTP),
@@ -1827,7 +1943,8 @@ TEST_P(TransportClientSocketPoolTest, HttpTunnelSetupRedirect) {
           ClientSocketPool::GroupId(
               kEndpoint, PrivacyMode::PRIVACY_MODE_DISABLED,
               NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-              /*disable_cert_network_fetches=*/false),
+              /*disable_cert_network_fetches=*/false,
+              handles::kInvalidNetworkHandle),
           socket_params, TRAFFIC_ANNOTATION_FOR_TESTS, LOW, SocketTag(),
           ClientSocketPool::RespectLimits::ENABLED, callback.callback(),
           ClientSocketPool::ProxyAuthCallback(), &proxy_pool,
@@ -1847,8 +1964,7 @@ TEST_P(TransportClientSocketPoolTest, NetworkAnonymizationKey) {
       NetworkAnonymizationKey::CreateSameSite(kSite);
   const char kHost[] = "bar.test";
 
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
+  AddScopedFeatureList().InitAndEnableFeature(
       features::kPartitionConnectionsByNetworkIsolationKey);
 
   session_deps_.host_resolver->set_ondemand_mode(true);
@@ -1856,7 +1972,8 @@ TEST_P(TransportClientSocketPoolTest, NetworkAnonymizationKey) {
   TransportClientSocketPool::GroupId group_id(
       url::SchemeHostPort(url::kHttpScheme, kHost, 80),
       PrivacyMode::PRIVACY_MODE_DISABLED, kNetworkAnonymizationKey,
-      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
   ClientSocketHandle handle;
   TestCompletionCallback callback;
   EXPECT_THAT(
@@ -1880,8 +1997,7 @@ TEST_P(TransportClientSocketPoolTest, NetworkAnonymizationKeySsl) {
       NetworkAnonymizationKey::CreateSameSite(kSite);
   const char kHost[] = "bar.test";
 
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
+  AddScopedFeatureList().InitAndEnableFeature(
       features::kPartitionConnectionsByNetworkIsolationKey);
 
   session_deps_.host_resolver->set_ondemand_mode(true);
@@ -1889,7 +2005,8 @@ TEST_P(TransportClientSocketPoolTest, NetworkAnonymizationKeySsl) {
   TransportClientSocketPool::GroupId group_id(
       url::SchemeHostPort(url::kHttpsScheme, kHost, 443),
       PrivacyMode::PRIVACY_MODE_DISABLED, kNetworkAnonymizationKey,
-      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
   ClientSocketHandle handle;
   TestCompletionCallback callback;
   EXPECT_THAT(
@@ -1923,21 +2040,21 @@ TEST_P(TransportClientSocketPoolTest, NetworkAnonymizationKeyHttpProxy) {
   const ProxyChain kProxyChain = ProxyUriToProxyChain(
       "http://proxy.test", /*default_scheme=*/ProxyServer::SCHEME_HTTP);
 
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
+  AddScopedFeatureList().InitAndEnableFeature(
       features::kPartitionConnectionsByNetworkIsolationKey);
 
   session_deps_.host_resolver->set_ondemand_mode(true);
 
   TransportClientSocketPool proxy_pool(
-      kMaxSockets, kMaxSocketsPerGroup, SocketPoolAdditionalCapacity::Create(),
+      kMaxSockets, kMaxSocketsPerGroup,
       kUnusedIdleSocketTimeout, kProxyChain,
       /*is_for_websockets=*/false, tagging_common_connect_job_params_.get());
 
   TransportClientSocketPool::GroupId group_id1(
       url::SchemeHostPort(url::kHttpScheme, kHost, 80),
       PrivacyMode::PRIVACY_MODE_DISABLED, kNetworkAnonymizationKey1,
-      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
   ClientSocketHandle handle1;
   TestCompletionCallback callback1;
   EXPECT_THAT(
@@ -1952,7 +2069,8 @@ TEST_P(TransportClientSocketPoolTest, NetworkAnonymizationKeyHttpProxy) {
   TransportClientSocketPool::GroupId group_id2(
       url::SchemeHostPort(url::kHttpScheme, kHost, 80),
       PrivacyMode::PRIVACY_MODE_DISABLED, kNetworkAnonymizationKey2,
-      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
   ClientSocketHandle handle2;
   TestCompletionCallback callback2;
   EXPECT_THAT(
@@ -1989,21 +2107,21 @@ TEST_P(TransportClientSocketPoolTest, NetworkAnonymizationKeyHttpsProxy) {
   const ProxyChain kProxyChain = ProxyUriToProxyChain(
       "https://proxy.test", /*default_scheme=*/ProxyServer::SCHEME_HTTP);
 
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
+  AddScopedFeatureList().InitAndEnableFeature(
       features::kPartitionConnectionsByNetworkIsolationKey);
 
   session_deps_.host_resolver->set_ondemand_mode(true);
 
   TransportClientSocketPool proxy_pool(
-      kMaxSockets, kMaxSocketsPerGroup, SocketPoolAdditionalCapacity::Create(),
+      kMaxSockets, kMaxSocketsPerGroup,
       kUnusedIdleSocketTimeout, kProxyChain, false /* is_for_websockets */,
       tagging_common_connect_job_params_.get());
 
   TransportClientSocketPool::GroupId group_id1(
       url::SchemeHostPort(url::kHttpScheme, kHost, 80),
       PrivacyMode::PRIVACY_MODE_DISABLED, kNetworkAnonymizationKey1,
-      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
   ClientSocketHandle handle1;
   TestCompletionCallback callback1;
   EXPECT_THAT(
@@ -2018,7 +2136,8 @@ TEST_P(TransportClientSocketPoolTest, NetworkAnonymizationKeyHttpsProxy) {
   TransportClientSocketPool::GroupId group_id2(
       url::SchemeHostPort(url::kHttpScheme, kHost, 80),
       PrivacyMode::PRIVACY_MODE_DISABLED, kNetworkAnonymizationKey2,
-      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
   ClientSocketHandle handle2;
   TestCompletionCallback callback2;
   EXPECT_THAT(
@@ -2056,8 +2175,7 @@ TEST_P(TransportClientSocketPoolTest, NetworkAnonymizationKeySocks4Proxy) {
   const ProxyChain kProxyChain = ProxyUriToProxyChain(
       "socks4://proxy.test", /*default_scheme=*/ProxyServer::SCHEME_HTTP);
 
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
+  AddScopedFeatureList().InitAndEnableFeature(
       features::kPartitionConnectionsByNetworkIsolationKey);
 
   session_deps_.host_resolver->set_ondemand_mode(true);
@@ -2072,14 +2190,15 @@ TEST_P(TransportClientSocketPoolTest, NetworkAnonymizationKeySocks4Proxy) {
   tagging_client_socket_factory_.AddSocketDataProvider(&data2);
 
   TransportClientSocketPool proxy_pool(
-      kMaxSockets, kMaxSocketsPerGroup, SocketPoolAdditionalCapacity::Create(),
+      kMaxSockets, kMaxSocketsPerGroup,
       kUnusedIdleSocketTimeout, kProxyChain,
       /*is_for_websockets=*/false, tagging_common_connect_job_params_.get());
 
   TransportClientSocketPool::GroupId group_id1(
       url::SchemeHostPort(url::kHttpScheme, kHost, 80),
       PrivacyMode::PRIVACY_MODE_DISABLED, kNetworkAnonymizationKey1,
-      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
   ClientSocketHandle handle1;
   TestCompletionCallback callback1;
   EXPECT_THAT(
@@ -2094,7 +2213,8 @@ TEST_P(TransportClientSocketPoolTest, NetworkAnonymizationKeySocks4Proxy) {
   TransportClientSocketPool::GroupId group_id2(
       url::SchemeHostPort(url::kHttpScheme, kHost, 80),
       PrivacyMode::PRIVACY_MODE_DISABLED, kNetworkAnonymizationKey2,
-      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
   ClientSocketHandle handle2;
   TestCompletionCallback callback2;
   EXPECT_THAT(
@@ -2145,21 +2265,21 @@ TEST_P(TransportClientSocketPoolTest, NetworkAnonymizationKeySocks5Proxy) {
   const ProxyChain kProxyChain = ProxyUriToProxyChain(
       "socks5://proxy.test", /*default_scheme=*/ProxyServer::SCHEME_HTTP);
 
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
+  AddScopedFeatureList().InitAndEnableFeature(
       features::kPartitionConnectionsByNetworkIsolationKey);
 
   session_deps_.host_resolver->set_ondemand_mode(true);
 
   TransportClientSocketPool proxy_pool(
-      kMaxSockets, kMaxSocketsPerGroup, SocketPoolAdditionalCapacity::Create(),
+      kMaxSockets, kMaxSocketsPerGroup,
       kUnusedIdleSocketTimeout, kProxyChain,
       /*is_for_websockets=*/false, tagging_common_connect_job_params_.get());
 
   TransportClientSocketPool::GroupId group_id1(
       url::SchemeHostPort(url::kHttpScheme, kHost, 80),
       PrivacyMode::PRIVACY_MODE_DISABLED, kNetworkAnonymizationKey1,
-      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
   ClientSocketHandle handle1;
   TestCompletionCallback callback1;
   EXPECT_THAT(
@@ -2174,7 +2294,8 @@ TEST_P(TransportClientSocketPoolTest, NetworkAnonymizationKeySocks5Proxy) {
   TransportClientSocketPool::GroupId group_id2(
       url::SchemeHostPort(url::kHttpScheme, kHost, 80),
       PrivacyMode::PRIVACY_MODE_DISABLED, kNetworkAnonymizationKey2,
-      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
   ClientSocketHandle handle2;
   TestCompletionCallback callback2;
   EXPECT_THAT(
@@ -2204,10 +2325,12 @@ TEST_P(TransportClientSocketPoolTest, HasActiveSocket) {
   ClientSocketHandle handle;
   ClientSocketPool::GroupId group_id1(
       kEndpoint1, PrivacyMode::PRIVACY_MODE_DISABLED, NetworkAnonymizationKey(),
-      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
   ClientSocketPool::GroupId group_id2(
       kEndpoint2, PrivacyMode::PRIVACY_MODE_DISABLED, NetworkAnonymizationKey(),
-      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
 
   // HasActiveSocket() must return false before creating a socket.
   EXPECT_FALSE(pool_->HasActiveSocket(group_id1));
@@ -2267,23 +2390,276 @@ TEST_P(TransportClientSocketPoolTest, HasActiveSocket) {
 TEST_P(TransportClientSocketPoolTest,
        ValidateAdditionalCapacityForTransportClientSocketPool) {
   TransportClientSocketPool pool(
-      /*socket_soft_cap=*/256, kMaxSocketsPerGroup,
-      SocketPoolAdditionalCapacity::Create(), kUnusedIdleSocketTimeout,
+      /*socket_soft_cap=*/256, kMaxSocketsPerGroup, kUnusedIdleSocketTimeout,
       ProxyChain::Direct(),
       /*is_for_websockets=*/false, common_connect_job_params_.get());
   ValidateAdditionalCapacityForSocketPool(
       base::BindLambdaForTesting([&]() {
         StartRequest(base::StringPrintf("a%da", base::RandUint64()),
                      kDefaultPriority, &pool);
-        return pool.StateForTest();
+        return pool.ExpandabilityForTest();
       }),
       base::BindLambdaForTesting([&]() { RunUntilIdle(); }),
       base::BindLambdaForTesting([&]() {
         EXPECT_TRUE(ReleaseOneConnection(ClientSocketPoolTest::NO_KEEP_ALIVE));
-        return pool.StateForTest();
+        return pool.ExpandabilityForTest();
       }),
       base::BindLambdaForTesting([&]() { return pool.SocketsInUse(); }));
   ReleaseAllConnections(ClientSocketPoolTest::NO_KEEP_ALIVE);
+}
+
+TEST_P(TransportClientSocketPoolTest,
+       ErrorCodePropagationForPreconnect_Enabled) {
+  AddScopedFeatureList().InitAndEnableFeature(
+      features::kEnableErrorCodePropagationForPreconnect);
+
+  client_socket_factory_.set_default_client_socket_type(
+      MockTransportClientSocketFactory::Type::kPendingFailing);
+
+  base::test::TestFuture<bool, std::unique_ptr<ClientSocketHandle>> result;
+
+  int rv = pool_->RequestSockets(group_id_, params_, std::nullopt, 1,
+                                 result.GetCallback(), NetLogWithSource());
+  EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
+
+  EXPECT_FALSE(result.Get<bool>());
+  EXPECT_FALSE(result.Get<std::unique_ptr<ClientSocketHandle>>());
+}
+
+TEST_P(TransportClientSocketPoolTest,
+       ErrorCodePropagationForPreconnect_Enabled_MultipleFail) {
+  AddScopedFeatureList().InitAndEnableFeature(
+      features::kEnableErrorCodePropagationForPreconnect);
+
+  client_socket_factory_.set_default_client_socket_type(
+      MockTransportClientSocketFactory::Type::kPendingFailing);
+
+  base::test::TestFuture<bool, std::unique_ptr<ClientSocketHandle>> result;
+
+  int rv = pool_->RequestSockets(group_id_, params_, std::nullopt, 2,
+                                 result.GetCallback(), NetLogWithSource());
+  EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
+
+  EXPECT_FALSE(result.Get<bool>());
+  EXPECT_FALSE(result.Get<std::unique_ptr<ClientSocketHandle>>());
+}
+
+TEST_P(TransportClientSocketPoolTest,
+       ErrorCodePropagationForPreconnect_Enabled_MultipleSuccess) {
+  AddScopedFeatureList().InitAndEnableFeature(
+      features::kEnableErrorCodePropagationForPreconnect);
+
+  client_socket_factory_.set_default_client_socket_type(
+      MockTransportClientSocketFactory::Type::kPending);
+
+  base::test::TestFuture<bool, std::unique_ptr<ClientSocketHandle>> result;
+
+  int rv = pool_->RequestSockets(group_id_, params_, std::nullopt, 2,
+                                 result.GetCallback(), NetLogWithSource());
+  EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
+
+  EXPECT_TRUE(result.Get<bool>());
+  EXPECT_TRUE(result.Get<std::unique_ptr<ClientSocketHandle>>());
+  EXPECT_TRUE(
+      result.Get<std::unique_ptr<ClientSocketHandle>>()->is_initialized());
+}
+
+TEST_P(
+    TransportClientSocketPoolTest,
+    ErrorCodePropagationForPreconnect_Enabled_PreconnectSocketUsedByActualRequest) {
+  AddScopedFeatureList().InitAndEnableFeature(
+      features::kEnableErrorCodePropagationForPreconnect);
+
+  client_socket_factory_.set_default_client_socket_type(
+      MockTransportClientSocketFactory::Type::kPending);
+
+  base::test::TestFuture<bool, std::unique_ptr<ClientSocketHandle>> result;
+
+  int rv = pool_->RequestSockets(group_id_, params_, std::nullopt, 1,
+                                 result.GetCallback(), NetLogWithSource());
+  EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
+
+  TestCompletionCallback callback;
+  ClientSocketHandle actual_request_handle;
+  rv = actual_request_handle.Init(
+      group_id_, params_, std::nullopt /* proxy_annotation_tag */, LOW,
+      SocketTag(), ClientSocketPool::RespectLimits::ENABLED,
+      callback.callback(), ClientSocketPool::ProxyAuthCallback(), pool_.get(),
+      NetLogWithSource());
+  EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
+
+  EXPECT_THAT(callback.WaitForResult(), IsOk());
+  EXPECT_TRUE(actual_request_handle.is_initialized());
+
+  EXPECT_TRUE(result.Get<bool>());
+  EXPECT_FALSE(result.Get<std::unique_ptr<ClientSocketHandle>>());
+}
+
+TEST_P(TransportClientSocketPoolTest,
+       ErrorCodePropagationForPreconnect_Enabled_MixedResult) {
+  AddScopedFeatureList().InitAndEnableFeature(
+      features::kEnableErrorCodePropagationForPreconnect);
+
+  MockTransportClientSocketFactory::Rule rules[] = {
+      // First socket fails.
+      MockTransportClientSocketFactory::Rule(
+          MockTransportClientSocketFactory::Type::kPendingFailing),
+      // Second socket succeeds.
+      MockTransportClientSocketFactory::Rule(
+          MockTransportClientSocketFactory::Type::kPending),
+  };
+  client_socket_factory_.SetRules(rules);
+
+  base::test::TestFuture<bool, std::unique_ptr<ClientSocketHandle>> result;
+
+  int rv = pool_->RequestSockets(group_id_, params_, std::nullopt, 2,
+                                 result.GetCallback(), NetLogWithSource());
+  EXPECT_THAT(rv, IsError(ERR_IO_PENDING));
+
+  EXPECT_TRUE(result.Get<bool>());
+  EXPECT_TRUE(result.Get<std::unique_ptr<ClientSocketHandle>>());
+  EXPECT_TRUE(
+      result.Get<std::unique_ptr<ClientSocketHandle>>()->is_initialized());
+}
+
+// Regression test for crbug.com/568826881: Destroying an unusable idle socket
+// during CleanupIdleSockets() can synchronously drain the underlying
+// SpdySession (e.g., on send-window overflow when discarding a queued DATA
+// frame), failing a pending ConnectJob in the same group and erasing the Group
+// reentrantly while CleanupIdleSockets() still holds a pointer/iterator to it.
+TEST_P(TransportClientSocketPoolTest,
+       CleanupIdleSocketsReentrantGroupDestruction) {
+  const url::SchemeHostPort kEndpoint(url::kHttpsScheme, "host.test", 443);
+
+  session_deps_.host_resolver->set_synchronous_mode(true);
+
+  TransportClientSocketPool pool(
+      kMaxSockets, kMaxSocketsPerGroup, kUnusedIdleSocketTimeout,
+      ProxyUriToProxyChain("https://proxy.test",
+                           /*default_scheme=*/ProxyServer::SCHEME_HTTP),
+      /*is_for_websockets=*/false, tagging_common_connect_job_params_.get());
+
+  SpdyTestUtil spdy_util;
+  spdy::SpdySerializedFrame connect(spdy_util.ConstructSpdyConnect(
+      base::span<const std::string_view>(), 1,
+      HttpProxyConnectJob::kH2QuicTunnelPriority,
+      HostPortPair::FromSchemeHostPort(kEndpoint)));
+
+  spdy::SettingsMap settings_map;
+  settings_map[spdy::SETTINGS_MAX_CONCURRENT_STREAMS] = 1;
+  spdy::SpdySerializedFrame settings(
+      spdy_util.ConstructSpdySettings(settings_map));
+  spdy::SpdySerializedFrame settings_ack(spdy_util.ConstructSpdySettingsAck());
+  spdy::SpdySerializedFrame connect_reply(
+      spdy_util.ConstructSpdyGetReply(base::span<const std::string_view>(), 1));
+
+  // Initial session send window is 65535. After queueing a 10-byte DATA frame
+  // on stream 1, the session send window is 65525. Raising it by
+  // (INT32_MAX - 65525) sets it to INT32_MAX, so discarding the 10-byte DATA
+  // frame on stream cancellation overflows INT32_MAX and synchronously drains
+  // the SpdySession.
+  constexpr std::string_view kTunnelWriteData = "0123456789";
+  spdy::SpdySerializedFrame window_update(spdy_util.ConstructSpdyWindowUpdate(
+      0, std::numeric_limits<int32_t>::max() - 65535 +
+             static_cast<uint32_t>(kTunnelWriteData.size())));
+  spdy::SpdySerializedFrame unexpected_data(
+      spdy_util.ConstructSpdyDataFrame(1, "x", /*fin=*/false));
+
+  MockWrite writes[] = {
+      CreateMockWrite(connect, 0, ASYNC),
+      // Keep the SETTINGS ACK in flight (`SpdySession::in_flight_write_`) by
+      // giving it sequence number 7 (after the pause at sequence number 6), so
+      // that subsequent stream DATA frames remain in
+      // `SpdySession::write_queue_`.
+      CreateMockWrite(settings_ack, 7, ASYNC),
+  };
+
+  MockRead reads[] = {
+      CreateMockRead(settings, 1, ASYNC),
+      CreateMockRead(connect_reply, 2, ASYNC),
+      MockRead(ASYNC, ERR_IO_PENDING, 3),
+      CreateMockRead(window_update, 4, ASYNC),
+      CreateMockRead(unexpected_data, 5, ASYNC),
+      MockRead(ASYNC, ERR_IO_PENDING, 6),
+  };
+
+  SequencedSocketData socket_data(MockConnect(SYNCHRONOUS, OK), reads, writes);
+  tagging_client_socket_factory_.AddSocketDataProvider(&socket_data);
+  // SSL data for the connection to the HTTPS proxy.
+  SSLSocketDataProvider ssl_proxy_data(SYNCHRONOUS, OK);
+  ssl_proxy_data.next_proto = NextProto::kProtoHTTP2;
+  tagging_client_socket_factory_.AddSSLSocketDataProvider(&ssl_proxy_data);
+  // SSL data for the inner tunnel handshake to `kEndpoint`.
+  SSLSocketDataProvider ssl_tunnel_data(SYNCHRONOUS, OK);
+  tagging_client_socket_factory_.AddSSLSocketDataProvider(&ssl_tunnel_data);
+
+  scoped_refptr<ClientSocketPool::SocketParams> socket_params =
+      base::MakeRefCounted<ClientSocketPool::SocketParams>(
+          /*allowed_bad_certs=*/std::vector<SSLConfig::CertAndStatus>());
+
+  ClientSocketPool::GroupId group_id(
+      kEndpoint, PrivacyMode::PRIVACY_MODE_DISABLED, NetworkAnonymizationKey(),
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
+
+  // 1. Establish the tunnel socket (stream 1).
+  TestCompletionCallback callback1;
+  ClientSocketHandle handle1;
+  int rv1 = handle1.Init(
+      group_id, socket_params, TRAFFIC_ANNOTATION_FOR_TESTS, HIGHEST,
+      SocketTag(), ClientSocketPool::RespectLimits::ENABLED,
+      callback1.callback(), ClientSocketPool::ProxyAuthCallback(), &pool,
+      NetLogWithSource());
+  ASSERT_THAT(callback1.GetResult(rv1), IsOk());
+  ASSERT_TRUE(handle1.socket());
+
+  // 2. Queue a DATA frame on stream 1. Because `in_flight_write_` is wedged on
+  // the SETTINGS ACK (seq 4), this frame stays in `SpdySession::write_queue_`.
+  auto write_buf =
+      base::MakeRefCounted<StringIOBuffer>(std::string(kTunnelWriteData));
+  TestCompletionCallback write_callback;
+  int write_rv = handle1.socket()->Write(write_buf.get(), write_buf->size(),
+                                         write_callback.callback(),
+                                         TRAFFIC_ANNOTATION_FOR_TESTS);
+  EXPECT_THAT(write_rv, IsError(ERR_IO_PENDING));
+
+  // 3. Start a second request in the same group while `handle1` is active. Its
+  // ConnectJob queues a `SpdyStreamRequest` behind stream 1 due to
+  // `SETTINGS_MAX_CONCURRENT_STREAMS = 1`. Cancel the request without
+  // canceling the ConnectJob so the group has an unassigned ConnectJob.
+  TestCompletionCallback callback2;
+  ClientSocketHandle handle2;
+  int rv2 = handle2.Init(
+      group_id, socket_params, TRAFFIC_ANNOTATION_FOR_TESTS, LOW, SocketTag(),
+      ClientSocketPool::RespectLimits::ENABLED, callback2.callback(),
+      ClientSocketPool::ProxyAuthCallback(), &pool, NetLogWithSource());
+  ASSERT_THAT(rv2, IsError(ERR_IO_PENDING));
+  handle2.Reset();
+
+  // 4. Return `handle1`'s socket to the pool as an idle socket.
+  handle1.Reset();
+  EXPECT_EQ(1u, pool.IdleSocketCount());
+  EXPECT_EQ(1u, pool.NumConnectJobsInGroupForTesting(group_id));
+
+  // 5. Deliver the session WINDOW_UPDATE (arming the send window to INT32_MAX)
+  // and 1 byte of unexpected tunnel data (making the idle socket unusable).
+  socket_data.Resume();
+  socket_data.RunUntilPaused();
+
+  // 6. Requesting a socket runs `CleanupIdleSockets(false)`. Without deferred
+  // socket destruction, destroying the unusable idle socket overflows the
+  // session send window and drains the SpdySession synchronously, failing the
+  // pending ConnectJob and erasing the Group while CleanupIdleSockets() is
+  // still on the stack.
+  TestCompletionCallback callback3;
+  ClientSocketHandle handle3;
+  int rv3 = handle3.Init(
+      group_id, socket_params, TRAFFIC_ANNOTATION_FOR_TESTS, LOW, SocketTag(),
+      ClientSocketPool::RespectLimits::ENABLED, callback3.callback(),
+      ClientSocketPool::ProxyAuthCallback(), &pool, NetLogWithSource());
+  EXPECT_THAT(callback3.GetResult(rv3), IsError(ERR_HTTP2_PROTOCOL_ERROR));
+  EXPECT_EQ(0u, pool.IdleSocketCount());
+  EXPECT_FALSE(pool.HasGroupForTesting(group_id));
 }
 
 // Test that SocketTag passed into TransportClientSocketPool is applied to
@@ -2311,7 +2687,8 @@ TEST_P(TransportClientSocketPoolTest, Tag) {
   const ClientSocketPool::GroupId kGroupId(
       url::SchemeHostPort(test_server.base_url()),
       PrivacyMode::PRIVACY_MODE_DISABLED, NetworkAnonymizationKey(),
-      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
   scoped_refptr<ClientSocketPool::SocketParams> params =
       ClientSocketPool::SocketParams::CreateForHttpForTesting();
   TestCompletionCallback callback;
@@ -2427,7 +2804,7 @@ TEST_P(TransportClientSocketPoolTest, TagSOCKSProxy) {
   session_deps_.host_resolver->set_synchronous_mode(true);
 
   TransportClientSocketPool proxy_pool(
-      kMaxSockets, kMaxSocketsPerGroup, SocketPoolAdditionalCapacity::Create(),
+      kMaxSockets, kMaxSocketsPerGroup,
       kUnusedIdleSocketTimeout,
       ProxyUriToProxyChain("socks5://proxy",
                            /*default_scheme=*/ProxyServer::SCHEME_HTTP),
@@ -2439,7 +2816,7 @@ TEST_P(TransportClientSocketPoolTest, TagSOCKSProxy) {
   const ClientSocketPool::GroupId kGroupId(
       kDestination, PrivacyMode::PRIVACY_MODE_DISABLED,
       NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-      /*disable_cert_network_fetches=*/false);
+      /*disable_cert_network_fetches=*/false, handles::kInvalidNetworkHandle);
   scoped_refptr<ClientSocketPool::SocketParams> socks_params =
       ClientSocketPool::SocketParams::CreateForHttpForTesting();
 
@@ -2532,7 +2909,8 @@ TEST_P(TransportClientSocketPoolTest, TagSSLDirect) {
   const ClientSocketPool::GroupId kGroupId(
       url::SchemeHostPort(test_server.base_url()),
       PrivacyMode::PRIVACY_MODE_DISABLED, NetworkAnonymizationKey(),
-      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
 
   scoped_refptr<ClientSocketPool::SocketParams> socket_params =
       base::MakeRefCounted<ClientSocketPool::SocketParams>(
@@ -2602,7 +2980,8 @@ TEST_P(TransportClientSocketPoolTest, TagSSLDirectTwoSockets) {
   const ClientSocketPool::GroupId kGroupId(
       url::SchemeHostPort(test_server.base_url()),
       PrivacyMode::PRIVACY_MODE_DISABLED, NetworkAnonymizationKey(),
-      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
   scoped_refptr<ClientSocketPool::SocketParams> socket_params =
       base::MakeRefCounted<ClientSocketPool::SocketParams>(
           /*allowed_bad_certs=*/std::vector<SSLConfig::CertAndStatus>());
@@ -2665,7 +3044,8 @@ TEST_P(TransportClientSocketPoolTest, TagSSLDirectTwoSocketsFullPool) {
   const ClientSocketPool::GroupId kGroupId(
       url::SchemeHostPort(test_server.base_url()),
       PrivacyMode::PRIVACY_MODE_DISABLED, NetworkAnonymizationKey(),
-      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false);
+      SecureDnsPolicy::kAllow, /*disable_cert_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
   scoped_refptr<ClientSocketPool::SocketParams> socket_params =
       base::MakeRefCounted<ClientSocketPool::SocketParams>(
           /*allowed_bad_certs=*/std::vector<SSLConfig::CertAndStatus>());
@@ -2730,7 +3110,7 @@ TEST_P(TransportClientSocketPoolTest, TagHttpProxyNoTunnel) {
   SocketTag tag2(getuid(), 0x87654321);
 
   TransportClientSocketPool proxy_pool(
-      kMaxSockets, kMaxSocketsPerGroup, SocketPoolAdditionalCapacity::Create(),
+      kMaxSockets, kMaxSocketsPerGroup,
       kUnusedIdleSocketTimeout,
       ProxyUriToProxyChain("http://proxy",
                            /*default_scheme=*/ProxyServer::SCHEME_HTTP),
@@ -2746,7 +3126,7 @@ TEST_P(TransportClientSocketPoolTest, TagHttpProxyNoTunnel) {
   const ClientSocketPool::GroupId kGroupId(
       kDestination, PrivacyMode::PRIVACY_MODE_DISABLED,
       NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-      /*disable_cert_network_fetches=*/false);
+      /*disable_cert_network_fetches=*/false, handles::kInvalidNetworkHandle);
   scoped_refptr<ClientSocketPool::SocketParams> socket_params =
       ClientSocketPool::SocketParams::CreateForHttpForTesting();
 
@@ -2791,7 +3171,7 @@ TEST_P(TransportClientSocketPoolTest, TagHttpProxyTunnel) {
   SocketTag tag2(getuid(), 0x87654321);
 
   TransportClientSocketPool proxy_pool(
-      kMaxSockets, kMaxSocketsPerGroup, SocketPoolAdditionalCapacity::Create(),
+      kMaxSockets, kMaxSocketsPerGroup,
       kUnusedIdleSocketTimeout,
       ProxyUriToProxyChain("http://proxy",
                            /*default_scheme=*/ProxyServer::SCHEME_HTTP),
@@ -2821,7 +3201,7 @@ TEST_P(TransportClientSocketPoolTest, TagHttpProxyTunnel) {
   const ClientSocketPool::GroupId kGroupId(
       kDestination, PrivacyMode::PRIVACY_MODE_DISABLED,
       NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-      /*disable_cert_network_fetches=*/false);
+      /*disable_cert_network_fetches=*/false, handles::kInvalidNetworkHandle);
 
   scoped_refptr<ClientSocketPool::SocketParams> socket_params =
       base::MakeRefCounted<ClientSocketPool::SocketParams>(

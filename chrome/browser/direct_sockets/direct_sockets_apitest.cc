@@ -2,8 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <string>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 
 #include "base/check_deref.h"
 #include "base/command_line.h"
@@ -14,25 +16,32 @@
 #include "build/build_config.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/web_applications/test/isolated_web_app_test_utils.h"
+#include "chrome/browser/ui/web_applications/test/web_app_browsertest_util.h"
 #include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_url_info.h"
 #include "chrome/browser/web_applications/isolated_web_apps/test/isolated_web_app_builder.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
+#include "components/permissions/permission_request_manager.h"
+#include "content/common/features.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_base.h"
 #include "content/public/test/browser_test_utils.h"
+#include "content/public/test/direct_sockets_test_helpers.h"
+#include "content/public/test/test_navigation_observer.h"
 #include "extensions/browser/api/sockets_udp/test_udp_echo_server.h"
 #include "extensions/browser/extension_host.h"
 #include "extensions/browser/process_manager.h"
 #include "extensions/buildflags/buildflags.h"
 #include "extensions/common/manifest_constants.h"
 #include "net/base/host_port_pair.h"
+#include "net/base/ip_address.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "services/network/public/mojom/network_context.mojom.h"
@@ -58,6 +67,7 @@ namespace {
 
 constexpr char kHostname[] = "direct-sockets.com";
 constexpr char kPrivateAddress[] = "10.8.0.1";
+constexpr char kLoopbackAddress[] = "127.0.0.1";
 // It is fine to reuse the same address, because
 // the port will be generated unique on this machine.
 // multicast addresses are in range 224.0.0.0 to 239.255.255.255.
@@ -338,10 +348,6 @@ auto ErrorIs(const auto& matcher) {
   return content::EvalJsResult::ErrorIs(matcher);
 }
 
-auto IsOk() {
-  return content::EvalJsResult::IsOk();
-}
-
 #endif
 
 class TestServer {
@@ -356,7 +362,7 @@ class TestServer {
 class TcpHttpTestServer : public TestServer {
  public:
   void Start(network::mojom::NetworkContext* network_context) override {
-    DCHECK(!test_server_);
+    CHECK(!test_server_, base::NotFatalUntil::M161);
     test_server_ = std::make_unique<net::EmbeddedTestServer>(
         net::EmbeddedTestServer::TYPE_HTTP);
     test_server_->AddDefaultHandlers();
@@ -366,7 +372,7 @@ class TcpHttpTestServer : public TestServer {
   void Stop() override { test_server_.reset(); }
 
   uint16_t port() const override {
-    DCHECK(test_server_);
+    CHECK(test_server_, base::NotFatalUntil::M161);
     return test_server_->port();
   }
 
@@ -377,7 +383,7 @@ class TcpHttpTestServer : public TestServer {
 class UdpEchoTestServer : public TestServer {
  public:
   void Start(network::mojom::NetworkContext* network_context) override {
-    DCHECK(!udp_echo_server_);
+    CHECK(!udp_echo_server_, base::NotFatalUntil::M161);
     udp_echo_server_ = std::make_unique<extensions::TestUdpEchoServer>();
     net::HostPortPair host_port_pair;
     ASSERT_TRUE(udp_echo_server_->Start(network_context, &host_port_pair));
@@ -389,7 +395,7 @@ class UdpEchoTestServer : public TestServer {
   void Stop() override { udp_echo_server_.reset(); }
 
   uint16_t port() const override {
-    DCHECK(port_);
+    CHECK(port_, base::NotFatalUntil::M161);
     return *port_;
   }
 
@@ -408,7 +414,7 @@ class ChromeDirectSocketsTest : public TestHarness {
     TestHarness::SetUpOnMainThread();
     TestHarness::host_resolver()->AddRule(kHostname, "127.0.0.1");
     test_server()->Start(InProcessBrowserTest::browser()
-                             ->profile()
+                             ->GetProfile()
                              ->GetDefaultStoragePartition()
                              ->GetNetworkContext());
   }
@@ -422,7 +428,7 @@ class ChromeDirectSocketsTest : public TestHarness {
   explicit ChromeDirectSocketsTest(std::unique_ptr<TestServer> test_server)
       : test_server_{std::move(test_server)} {}
   TestServer* test_server() const {
-    DCHECK(test_server_);
+    CHECK(test_server_, base::NotFatalUntil::M161);
     return test_server_.get();
   }
 
@@ -516,10 +522,19 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsTcpApiTest, TcpReadWrite) {
                        base::DictValue().Set(
                            "tcp", base::DictValue().Set("connect", "*"))));
 
-  ASSERT_THAT(
-      EvalJs(app_frame, content::JsReplace(kTcpReadWriteScript, kHostname,
-                                           test_server()->port())),
-      IsOk());
+  HostContentSettingsMap* host_content_settings_map =
+      HostContentSettingsMapFactory::GetForProfile(profile());
+
+  host_content_settings_map->SetDefaultContentSetting(
+      ContentSettingsType::LOCAL_NETWORK,
+      ContentSetting::CONTENT_SETTING_ALLOW);
+  host_content_settings_map->SetDefaultContentSetting(
+      ContentSettingsType::LOOPBACK_NETWORK,
+      ContentSetting::CONTENT_SETTING_ALLOW);
+
+  ASSERT_TRUE(content::ExecJs(app_frame,
+                              content::JsReplace(kTcpReadWriteScript, kHostname,
+                                                 test_server()->port())));
 }
 
 IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsTcpApiTest, TcpReadWriteFromWorker) {
@@ -532,7 +547,7 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsTcpApiTest, TcpReadWriteFromWorker) {
           "tcp", base::DictValue().Set("connect", "*"))),
       worker_script);
 
-  ASSERT_THAT(EvalJs(app_frame, kWorkerConnect), IsOk());
+  ASSERT_TRUE(content::ExecJs(app_frame, kWorkerConnect));
 }
 
 IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsTcpApiTest,
@@ -543,13 +558,11 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsTcpApiTest,
 
   static constexpr std::string_view kScript = R"(
     (async () => {
-      const socket = new TCPSocket($1, $2);
-      await socket.opened;
+      return typeof TCPSocket === 'undefined';
     })();
   )";
 
-  EXPECT_THAT(EvalJs(app_frame, content::JsReplace(kScript, kHostname, 0)),
-              ErrorIs(AccessBlocked()));
+  EXPECT_EQ(true, EvalJs(app_frame, kScript));
 }
 
 IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsTcpApiTest,
@@ -578,10 +591,9 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpApiTest, UdpReadWrite) {
       GenerateManifest(/*socket_permissions=*/base::DictValue().Set(
           "udp", base::DictValue().Set("send", "*"))));
 
-  ASSERT_THAT(
-      EvalJs(app_frame, content::JsReplace(kUdpConnectedReadWriteScript,
-                                           kHostname, test_server()->port())),
-      IsOk());
+  ASSERT_TRUE(content::ExecJs(
+      app_frame, content::JsReplace(kUdpConnectedReadWriteScript, kHostname,
+                                    test_server()->port())));
 }
 
 IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpApiTest, UdpReadWriteFromWorker) {
@@ -595,7 +607,7 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpApiTest, UdpReadWriteFromWorker) {
           "udp", base::DictValue().Set("send", "*"))),
       worker_script);
 
-  ASSERT_THAT(EvalJs(app_frame, kWorkerConnect), IsOk());
+  ASSERT_TRUE(content::ExecJs(app_frame, kWorkerConnect));
 }
 
 IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpApiTest,
@@ -606,13 +618,11 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpApiTest,
 
   static constexpr std::string_view kScript = R"(
     (async () => {
-      const socket = new UDPSocket({ remoteAddress: $1, remotePort: $2 });
-      await socket.opened;
+      return typeof UDPSocket === 'undefined';
     })();
   )";
 
-  EXPECT_THAT(EvalJs(app_frame, content::JsReplace(kScript, kHostname, 0)),
-              ErrorIs(AccessBlocked()));
+  EXPECT_EQ(true, EvalJs(app_frame, kScript));
 }
 
 IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpApiTest,
@@ -656,22 +666,24 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpApiTest, UdpServerReadWrite) {
       GenerateManifest(/*socket_permissions=*/base::DictValue().Set(
           "udp", base::DictValue().Set("bind", "*").Set("send", "*"))));
 
-  ASSERT_THAT(
-      EvalJs(app_frame, content::JsReplace(kUdpBoundReadWriteScript, kHostname,
-                                           test_server()->port())),
-      IsOk());
+  ASSERT_TRUE(content::ExecJs(
+      app_frame, content::JsReplace(kUdpBoundReadWriteScript, kHostname,
+                                    test_server()->port())));
 }
 
-IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpApiTest,
-                       UdpServerNotAffectedByPNAContentSettingInChromeApps) {
+IN_PROC_BROWSER_TEST_F(
+    ChromeDirectSocketsUdpApiTest,
+    UdpServerNotAffectedByLocalNetworkAccessContentSettingInChromeApps) {
   content::RenderFrameHost* app_frame = InstallAndOpenChromeApp(
       GenerateManifest(/*socket_permissions=*/base::DictValue().Set(
           "udp", base::DictValue().Set("bind", "*").Set("send", "*"))));
 
   HostContentSettingsMapFactory::GetForProfile(profile())
-      ->SetDefaultContentSetting(
-          ContentSettingsType::DIRECT_SOCKETS_PRIVATE_NETWORK_ACCESS,
-          ContentSetting::CONTENT_SETTING_BLOCK);
+      ->SetDefaultContentSetting(ContentSettingsType::LOCAL_NETWORK,
+                                 ContentSetting::CONTENT_SETTING_BLOCK);
+  HostContentSettingsMapFactory::GetForProfile(profile())
+      ->SetDefaultContentSetting(ContentSettingsType::LOOPBACK_NETWORK,
+                                 ContentSetting::CONTENT_SETTING_BLOCK);
 
   constexpr std::string_view kUdpBoundPna = R"(
     (async () => {
@@ -680,7 +692,7 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpApiTest,
     })();
   )";
 
-  ASSERT_THAT(EvalJs(app_frame, kUdpBoundPna), IsOk());
+  ASSERT_TRUE(content::ExecJs(app_frame, kUdpBoundPna));
 }
 
 using ChromeDirectSocketsTcpServerApiTest = ChromeAppApiTest;
@@ -693,12 +705,11 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsTcpServerApiTest,
 
   static constexpr std::string_view kScript = R"(
     (async () => {
-      const socket = new TCPServerSocket("::");
-      await socket.opened;
+      return typeof TCPServerSocket === 'undefined';
     })();
   )";
 
-  EXPECT_THAT(EvalJs(app_frame, kScript), ErrorIs(AccessBlocked()));
+  EXPECT_EQ(true, EvalJs(app_frame, kScript));
 }
 
 IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsTcpServerApiTest,
@@ -726,7 +737,8 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsTcpServerApiTest,
               .Set("tcpServer", base::DictValue().Set("listen", "*"))
               .Set("tcp", base::DictValue().Set("connect", "*"))));
 
-  EXPECT_THAT(EvalJs(app_frame, kTcpServerExchangePacketWithTcpScript), IsOk());
+  ASSERT_TRUE(
+      content::ExecJs(app_frame, kTcpServerExchangePacketWithTcpScript));
 }
 
 #endif
@@ -742,8 +754,19 @@ class IsolatedWebAppApiTest : public web_app::IsolatedWebAppBrowserTestHarness {
         web_app::ManifestBuilder().AddPermissionsPolicyWildcard(
             PermissionsPolicyFeature::kDirectSockets);
     if (with_pna) {
-      manifest_builder.AddPermissionsPolicyWildcard(
-          PermissionsPolicyFeature::kDirectSocketsPrivate);
+      manifest_builder
+          .AddPermissionsPolicyWildcard(PermissionsPolicyFeature::kLocalNetwork)
+          .AddPermissionsPolicyWildcard(
+              PermissionsPolicyFeature::kLoopbackNetwork);
+
+      HostContentSettingsMap* host_content_settings_map =
+          HostContentSettingsMapFactory::GetForProfile(profile());
+      host_content_settings_map->SetDefaultContentSetting(
+          ContentSettingsType::LOCAL_NETWORK,
+          ContentSetting::CONTENT_SETTING_ALLOW);
+      host_content_settings_map->SetDefaultContentSetting(
+          ContentSettingsType::LOOPBACK_NETWORK,
+          ContentSetting::CONTENT_SETTING_ALLOW);
     }
     if (with_multicast) {
       manifest_builder.AddPermissionsPolicyWildcard(
@@ -754,9 +777,68 @@ class IsolatedWebAppApiTest : public web_app::IsolatedWebAppBrowserTestHarness {
     web_app::IsolatedWebAppUrlInfo url_info = app->Install(profile()).value();
     return OpenApp(url_info.app_id());
   }
+
+  void TestMulticastSend(bool with_pna,
+                         bool with_multicast,
+                         bool connected_else_bound,
+                         std::string_view expected_result) {
+    content::RenderFrameHost* app_frame =
+        InstallAndOpenIsolatedWebApp(with_pna, with_multicast);
+
+    std::string script;
+    if (connected_else_bound) {
+      script = R"(
+        (async () => {
+          try {
+            const socket = new UDPSocket({
+              remoteAddress: '239.255.255.250',
+              remotePort: 1900
+            });
+            await socket.opened;
+            await socket.close();
+            return 'success';
+          } catch (e) {
+            return e.message;
+          }
+        })()
+      )";
+    } else {
+      script = R"(
+        (async () => {
+          try {
+            const socket = new UDPSocket({
+              localAddress: '0.0.0.0'
+            });
+            const { writable } = await socket.opened;
+            const writer = writable.getWriter();
+            await writer.write({
+              data: new Uint8Array([1, 2, 3]),
+              remoteAddress: '239.255.255.250',
+              remotePort: 1900
+            });
+            writer.releaseLock();
+            await socket.close();
+            return 'success';
+          } catch (e) {
+            return e.message;
+          }
+        })()
+      )";
+    }
+    EXPECT_EQ(expected_result, EvalJs(app_frame, script));
+  }
 };
 
-using IsolatedWebAppMulticastApiTest = IsolatedWebAppApiTest;
+class IsolatedWebAppMulticastApiTest : public IsolatedWebAppApiTest {
+ public:
+  IsolatedWebAppMulticastApiTest() {
+    features_.InitWithFeatures(
+        {blink::features::kSourceSpecificMulticastInDirectSockets}, {});
+  }
+
+ private:
+  base::test::ScopedFeatureList features_;
+};
 
 class IsolatedWebAppSharedWorkerApiTest
     : public web_app::IsolatedWebAppBrowserTestHarness {
@@ -806,9 +888,21 @@ class IsolatedWebAppSharedWorkerApiTest
     auto manifest_builder =
         web_app::ManifestBuilder().AddPermissionsPolicyWildcard(
             PermissionsPolicyFeature::kDirectSockets);
+
     if (with_pna) {
-      manifest_builder.AddPermissionsPolicyWildcard(
-          PermissionsPolicyFeature::kDirectSocketsPrivate);
+      manifest_builder
+          .AddPermissionsPolicyWildcard(PermissionsPolicyFeature::kLocalNetwork)
+          .AddPermissionsPolicyWildcard(
+              PermissionsPolicyFeature::kLoopbackNetwork);
+
+      HostContentSettingsMap* host_content_settings_map =
+          HostContentSettingsMapFactory::GetForProfile(profile());
+      host_content_settings_map->SetDefaultContentSetting(
+          ContentSettingsType::LOCAL_NETWORK,
+          ContentSetting::CONTENT_SETTING_ALLOW);
+      host_content_settings_map->SetDefaultContentSetting(
+          ContentSettingsType::LOOPBACK_NETWORK,
+          ContentSetting::CONTENT_SETTING_ALLOW);
     }
     if (with_multicast) {
       manifest_builder.AddPermissionsPolicyWildcard(
@@ -874,8 +968,19 @@ class IsolatedWebAppServiceWorkerApiTest
         web_app::ManifestBuilder().AddPermissionsPolicyWildcard(
             PermissionsPolicyFeature::kDirectSockets);
     if (with_pna) {
-      manifest_builder.AddPermissionsPolicyWildcard(
-          PermissionsPolicyFeature::kDirectSocketsPrivate);
+      manifest_builder
+          .AddPermissionsPolicyWildcard(PermissionsPolicyFeature::kLocalNetwork)
+          .AddPermissionsPolicyWildcard(
+              PermissionsPolicyFeature::kLoopbackNetwork);
+
+      HostContentSettingsMap* host_content_settings_map =
+          HostContentSettingsMapFactory::GetForProfile(profile());
+      host_content_settings_map->SetDefaultContentSetting(
+          ContentSettingsType::LOCAL_NETWORK,
+          ContentSetting::CONTENT_SETTING_ALLOW);
+      host_content_settings_map->SetDefaultContentSetting(
+          ContentSettingsType::LOOPBACK_NETWORK,
+          ContentSetting::CONTENT_SETTING_ALLOW);
     }
     if (with_multicast) {
       manifest_builder.AddPermissionsPolicyWildcard(
@@ -918,12 +1023,57 @@ using ChromeDirectSocketsTcpIsolatedWebAppServiceWorkerTest =
         IsolatedWebAppServiceWorkerApiTest>;
 
 IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsTcpIsolatedWebAppTest, TcpReadWrite) {
-  content::RenderFrameHost* app_frame = InstallAndOpenIsolatedWebApp();
+  content::RenderFrameHost* app_frame =
+      InstallAndOpenIsolatedWebApp(/*with_pna=*/true);
 
-  ASSERT_THAT(
-      EvalJs(app_frame, content::JsReplace(kTcpReadWriteScript, kHostname,
-                                           test_server()->port())),
-      IsOk());
+  ASSERT_TRUE(content::ExecJs(app_frame,
+                              content::JsReplace(kTcpReadWriteScript, kHostname,
+                                                 test_server()->port())));
+}
+
+IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsTcpIsolatedWebAppTest,
+                       TcpOpenChildWindowWithOpener) {
+  content::RenderFrameHost* app_frame =
+      InstallAndOpenIsolatedWebApp(/*with_pna=*/true);
+
+  content::TestNavigationObserver navigation_observer(
+      app_frame->GetLastCommittedURL());
+  navigation_observer.StartWatchingNewWebContents();
+  web_app::BrowserWaiter browser_waiter(nullptr);
+  ASSERT_TRUE(content::ExecJs(app_frame, "window.open('/')"));
+  BrowserWindowInterface* popup = browser_waiter.AwaitAdded(FROM_HERE);
+  navigation_observer.WaitForNavigationFinished();
+
+  ASSERT_NE(popup, nullptr);
+  content::RenderFrameHost* popup_frame =
+      popup->GetTabStripModel()->GetActiveWebContents()->GetPrimaryMainFrame();
+
+  EXPECT_EQ(content::EvalJs(popup_frame, "window.opener !== null"), true);
+  EXPECT_EQ(content::EvalJs(popup_frame, "typeof TCPSocket !== 'undefined'"),
+            true);
+}
+
+IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsTcpIsolatedWebAppTest,
+                       TcpOpenChildWindowWithoutOpener) {
+  content::RenderFrameHost* app_frame =
+      InstallAndOpenIsolatedWebApp(/*with_pna=*/true);
+
+  content::TestNavigationObserver navigation_observer(
+      app_frame->GetLastCommittedURL());
+  navigation_observer.StartWatchingNewWebContents();
+  web_app::BrowserWaiter browser_waiter(nullptr);
+  ASSERT_TRUE(
+      content::ExecJs(app_frame, "window.open('/', '_blank', 'noopener')"));
+  BrowserWindowInterface* popup = browser_waiter.AwaitAdded(FROM_HERE);
+  navigation_observer.WaitForNavigationFinished();
+
+  ASSERT_NE(popup, nullptr);
+  content::RenderFrameHost* popup_frame =
+      popup->GetTabStripModel()->GetActiveWebContents()->GetPrimaryMainFrame();
+
+  EXPECT_EQ(content::EvalJs(popup_frame, "window.opener === null"), true);
+  EXPECT_EQ(content::EvalJs(popup_frame, "typeof TCPSocket !== 'undefined'"),
+            true);
 }
 
 IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsTcpIsolatedWebAppSharedWorkerTest,
@@ -934,9 +1084,10 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsTcpIsolatedWebAppSharedWorkerTest,
                                             test_server()->port()));
 
   content::RenderFrameHost* app_frame =
-      InstallAndOpenIsolatedWebAppWithSharedWorkerScript(shared_worker_script);
+      InstallAndOpenIsolatedWebAppWithSharedWorkerScript(shared_worker_script,
+                                                         /*with_pna=*/true);
 
-  ASSERT_THAT(EvalJs(app_frame, kSharedWorkerConnect), IsOk());
+  ASSERT_TRUE(content::ExecJs(app_frame, kSharedWorkerConnect));
 }
 
 IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsTcpIsolatedWebAppServiceWorkerTest,
@@ -947,10 +1098,10 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsTcpIsolatedWebAppServiceWorkerTest,
                                             test_server()->port()));
 
   content::RenderFrameHost* app_frame =
-      InstallAndOpenIsolatedWebAppWithServiceWorkerScript(
-          service_worker_script);
+      InstallAndOpenIsolatedWebAppWithServiceWorkerScript(service_worker_script,
+                                                          /*with_pna=*/true);
 
-  ASSERT_THAT(EvalJs(app_frame, kServiceWorkerConnect), IsOk());
+  ASSERT_TRUE(content::ExecJs(app_frame, kServiceWorkerConnect));
 }
 
 IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsTcpIsolatedWebAppTest,
@@ -969,15 +1120,15 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsTcpIsolatedWebAppTest,
               ErrorIs(PrivateNetworkAccessBlocked()));
 }
 
-IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsTcpIsolatedWebAppTest,
-                       TcpConnectionToPrivateFailsWithoutPNAContentSetting) {
+IN_PROC_BROWSER_TEST_F(
+    ChromeDirectSocketsTcpIsolatedWebAppTest,
+    TcpConnectionToPrivateFailsWithoutLocalNetworkContentSetting) {
   content::RenderFrameHost* app_frame =
       InstallAndOpenIsolatedWebApp(/*with_pna=*/true);
 
   HostContentSettingsMapFactory::GetForProfile(profile())
-      ->SetDefaultContentSetting(
-          ContentSettingsType::DIRECT_SOCKETS_PRIVATE_NETWORK_ACCESS,
-          ContentSetting::CONTENT_SETTING_BLOCK);
+      ->SetDefaultContentSetting(ContentSettingsType::LOCAL_NETWORK,
+                                 ContentSetting::CONTENT_SETTING_BLOCK);
 
   constexpr std::string_view kTcpPna = R"(
     (async () => {
@@ -987,6 +1138,27 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsTcpIsolatedWebAppTest,
   )";
 
   ASSERT_THAT(EvalJs(app_frame, content::JsReplace(kTcpPna, kPrivateAddress)),
+              ErrorIs(PrivateNetworkAccessBlocked()));
+}
+
+IN_PROC_BROWSER_TEST_F(
+    ChromeDirectSocketsTcpIsolatedWebAppTest,
+    TcpConnectionToLoopbackFailsWithoutLoopbackNetworkContentSetting) {
+  content::RenderFrameHost* app_frame =
+      InstallAndOpenIsolatedWebApp(/*with_pna=*/true);
+
+  HostContentSettingsMapFactory::GetForProfile(profile())
+      ->SetDefaultContentSetting(ContentSettingsType::LOOPBACK_NETWORK,
+                                 ContentSetting::CONTENT_SETTING_BLOCK);
+
+  constexpr std::string_view kTcpPna = R"(
+    (async () => {
+      const socket = new TCPSocket($1, 459);
+      await socket.opened;
+    })();
+  )";
+
+  ASSERT_THAT(EvalJs(app_frame, content::JsReplace(kTcpPna, kLoopbackAddress)),
               ErrorIs(PrivateNetworkAccessBlocked()));
 }
 
@@ -1020,12 +1192,12 @@ using ChromeDirectSocketsUdpIsolatedWebAppMulticastTest =
         IsolatedWebAppMulticastApiTest>;
 
 IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppTest, UdpReadWrite) {
-  content::RenderFrameHost* app_frame = InstallAndOpenIsolatedWebApp();
+  content::RenderFrameHost* app_frame =
+      InstallAndOpenIsolatedWebApp(/*with_pna=*/true);
 
-  ASSERT_THAT(
-      EvalJs(app_frame, content::JsReplace(kUdpConnectedReadWriteScript,
-                                           kHostname, test_server()->port())),
-      IsOk());
+  ASSERT_TRUE(content::ExecJs(
+      app_frame, content::JsReplace(kUdpConnectedReadWriteScript, kHostname,
+                                    test_server()->port())));
 }
 
 IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppSharedWorkerTest,
@@ -1036,9 +1208,10 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppSharedWorkerTest,
                                             kHostname, test_server()->port()));
 
   content::RenderFrameHost* app_frame =
-      InstallAndOpenIsolatedWebAppWithSharedWorkerScript(shared_worker_script);
+      InstallAndOpenIsolatedWebAppWithSharedWorkerScript(shared_worker_script,
+                                                         /*with_pna=*/true);
 
-  ASSERT_THAT(EvalJs(app_frame, kSharedWorkerConnect), IsOk());
+  ASSERT_TRUE(content::ExecJs(app_frame, kSharedWorkerConnect));
 }
 
 IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppServiceWorkerTest,
@@ -1049,10 +1222,10 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppServiceWorkerTest,
                                             kHostname, test_server()->port()));
 
   content::RenderFrameHost* app_frame =
-      InstallAndOpenIsolatedWebAppWithServiceWorkerScript(
-          service_worker_script);
+      InstallAndOpenIsolatedWebAppWithServiceWorkerScript(service_worker_script,
+                                                          /*with_pna=*/true);
 
-  ASSERT_THAT(EvalJs(app_frame, kServiceWorkerConnect), IsOk());
+  ASSERT_TRUE(content::ExecJs(app_frame, kServiceWorkerConnect));
 }
 
 IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppTest,
@@ -1071,15 +1244,15 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppTest,
               ErrorIs(PrivateNetworkAccessBlocked()));
 }
 
-IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppTest,
-                       UdpConnectionToPrivateFailsWithoutPNAContentSetting) {
+IN_PROC_BROWSER_TEST_F(
+    ChromeDirectSocketsUdpIsolatedWebAppTest,
+    UdpConnectionToPrivateFailsWithoutLocalNetworkContentSetting) {
   content::RenderFrameHost* app_frame =
       InstallAndOpenIsolatedWebApp(/*with_pna=*/true);
 
   HostContentSettingsMapFactory::GetForProfile(profile())
-      ->SetDefaultContentSetting(
-          ContentSettingsType::DIRECT_SOCKETS_PRIVATE_NETWORK_ACCESS,
-          ContentSetting::CONTENT_SETTING_BLOCK);
+      ->SetDefaultContentSetting(ContentSettingsType::LOCAL_NETWORK,
+                                 ContentSetting::CONTENT_SETTING_BLOCK);
 
   constexpr std::string_view kUdpPna = R"(
     (async () => {
@@ -1093,10 +1266,31 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppTest,
 }
 
 IN_PROC_BROWSER_TEST_F(
+    ChromeDirectSocketsUdpIsolatedWebAppTest,
+    UdpConnectionToLoopbackFailsWithoutLoopbackNetworkContentSetting) {
+  content::RenderFrameHost* app_frame =
+      InstallAndOpenIsolatedWebApp(/*with_pna=*/true);
+
+  HostContentSettingsMapFactory::GetForProfile(profile())
+      ->SetDefaultContentSetting(ContentSettingsType::LOOPBACK_NETWORK,
+                                 ContentSetting::CONTENT_SETTING_BLOCK);
+
+  constexpr std::string_view kUdpPna = R"(
+    (async () => {
+      const socket = new UDPSocket({ remoteAddress: $1, remotePort: 459 });
+      await socket.opened;
+    })();
+  )";
+
+  ASSERT_THAT(EvalJs(app_frame, content::JsReplace(kUdpPna, kLoopbackAddress)),
+              ErrorIs(PrivateNetworkAccessBlocked()));
+}
+
+IN_PROC_BROWSER_TEST_F(
     ChromeDirectSocketsUdpIsolatedWebAppMulticastTest,
     UdpSocketWithMulticastParamsFailsWithoutMulticastPermissionPolicy) {
-  content::RenderFrameHost* app_frame =
-      InstallAndOpenIsolatedWebApp(/*with_pna=*/true, /*with_multicast=*/false);
+  content::RenderFrameHost* app_frame = InstallAndOpenIsolatedWebApp(
+      /*with_pna=*/true, /*with_multicast=*/false);
 
   constexpr std::string_view script = R"(
     (async () => {
@@ -1114,8 +1308,8 @@ IN_PROC_BROWSER_TEST_F(
 IN_PROC_BROWSER_TEST_F(
     ChromeDirectSocketsUdpIsolatedWebAppMulticastTest,
     UdpSocketHasNoMulticastControllerWithoutMulticastPermissionPolicy) {
-  content::RenderFrameHost* app_frame =
-      InstallAndOpenIsolatedWebApp(/*with_pna=*/true, /*with_multicast=*/false);
+  content::RenderFrameHost* app_frame = InstallAndOpenIsolatedWebApp(
+      /*with_pna=*/true, /*with_multicast=*/false);
 
   constexpr std::string_view script = R"(
     (async () => {
@@ -1134,17 +1328,17 @@ IN_PROC_BROWSER_TEST_F(
 
 IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppMulticastTest,
                        MulticastJoinLeaveGroup) {
-  content::RenderFrameHost* app_frame =
-      InstallAndOpenIsolatedWebApp(/*with_pna=*/true, /*with_multicast=*/true);
+  content::RenderFrameHost* app_frame = InstallAndOpenIsolatedWebApp(
+      /*with_pna=*/true, /*with_multicast=*/true);
 
-  ASSERT_THAT(EvalJs(app_frame, content::JsReplace(
-                                    kMulticastJoinLeaveGroup,
+  ASSERT_TRUE(content::ExecJs(
+      app_frame, content::JsReplace(kMulticastJoinLeaveGroup,
                                     net::IPAddress::IPv4AllZeros().ToString(),
-                                    kMulticastAddress)),
-              IsOk());
+                                    kMulticastAddress)));
 }
 
-// TODO(crbug.com/443716695): Fails on mac-rel bots.
+// TODO(crbug.com/443716695): The multicast loopback exchange fails on mac-rel
+// bots (see DirectSocketsBoundUdpBrowserTest.MulticastExchangeUdp).
 #if BUILDFLAG(IS_MAC)
 #define MAYBE_UdpSocketMulticastExchange DISABLED_UdpSocketMulticastExchange
 #else
@@ -1182,14 +1376,104 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppMulticastTest,
     })();
   )";
 
-  ASSERT_THAT(
-      EvalJs(app_frame, content::JsReplace(
-                            script, net::IPAddress::IPv4AllZeros().ToString(),
-                            kMulticastAddress)),
-      IsOk());
+  ASSERT_TRUE(content::ExecJs(
+      app_frame,
+      content::JsReplace(script, net::IPAddress::IPv4AllZeros().ToString(),
+                         kMulticastAddress)));
 }
 
-// TODO(crbug.com/443716695): Fails on mac-rel bots.
+IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppMulticastTest,
+                       MulticastJoinLeaveGroupSSM) {
+  content::RenderFrameHost* app_frame =
+      InstallAndOpenIsolatedWebApp(/*with_pna=*/true, /*with_multicast=*/true);
+
+  auto sources = content::DeriveSsmSourceAddresses(1);
+  if (sources.empty()) {
+    GTEST_SKIP() << "No IPv4 interface found";
+  }
+
+  constexpr std::string_view kMulticastJoinLeaveGroupSSM = R"(
+    (async () => {
+      const socket = new UDPSocket({ localAddress: $1 });
+      const { multicastController } = await socket.opened;
+
+      await multicastController.joinGroup($2, {sourceAddress: $3});
+      await multicastController.leaveGroup($2, {sourceAddress: $3});
+    })();
+  )";
+
+  ASSERT_TRUE(ExecJs(
+      app_frame, content::JsReplace(kMulticastJoinLeaveGroupSSM,
+                                    net::IPAddress::IPv4AllZeros().ToString(),
+                                    "232.1.1.1", sources[0])));
+}
+
+// TODO(crbug.com/443716695): IWA equivalent of the
+// JoinGroupSSMSameGroupDifferentSources browsertest; joining the same SSM group
+// with a second source fails with "NetworkError: Network Error" on macOS 15
+// (mac15-x64-rel-tests) while passing on macOS 26. See that browsertest.
+#if BUILDFLAG(IS_MAC)
+#define MAYBE_MulticastJoinGroupSSMSameGroupDifferentSources \
+  DISABLED_MulticastJoinGroupSSMSameGroupDifferentSources
+#else
+#define MAYBE_MulticastJoinGroupSSMSameGroupDifferentSources \
+  MulticastJoinGroupSSMSameGroupDifferentSources
+#endif
+IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppMulticastTest,
+                       MAYBE_MulticastJoinGroupSSMSameGroupDifferentSources) {
+  content::RenderFrameHost* app_frame =
+      InstallAndOpenIsolatedWebApp(/*with_pna=*/true, /*with_multicast=*/true);
+
+  auto sources = content::DeriveSsmSourceAddresses(2);
+  if (sources.empty()) {
+    GTEST_SKIP() << "No IPv4 interface found";
+  }
+
+  constexpr std::string_view kJoinGroupSSMDifferentSources = R"(
+    (async () => {
+      const socket = new UDPSocket({ localAddress: $1 });
+      const { multicastController } = await socket.opened;
+
+      await multicastController.joinGroup($2, {sourceAddress: $3});
+      await multicastController.joinGroup($2, {sourceAddress: $4});
+      await multicastController.leaveGroup($2, {sourceAddress: $3});
+      await multicastController.leaveGroup($2, {sourceAddress: $4});
+    })();
+  )";
+
+  ASSERT_TRUE(ExecJs(
+      app_frame, content::JsReplace(kJoinGroupSSMDifferentSources,
+                                    net::IPAddress::IPv4AllZeros().ToString(),
+                                    "232.1.1.1", sources[0], sources[1])));
+}
+
+IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppMulticastTest,
+                       MulticastCannotMixASMAndSSM) {
+  content::RenderFrameHost* app_frame =
+      InstallAndOpenIsolatedWebApp(/*with_pna=*/true, /*with_multicast=*/true);
+
+  constexpr std::string_view kCannotMixASMAndSSM = R"(
+    (async () => {
+      const socket = new UDPSocket({ localAddress: $1 });
+      const { multicastController } = await socket.opened;
+
+      await multicastController.joinGroup($2);
+      await multicastController.joinGroup($2, {sourceAddress: $3});
+    })();
+  )";
+
+  // The SSM source address is arbitrary here: the join is rejected at the Blink
+  // layer (ASM/SSM mixing) before reaching the network service, so it never
+  // needs to be a routable on-subnet address.
+  ASSERT_THAT(EvalJs(app_frame, content::JsReplace(
+                                    kCannotMixASMAndSSM,
+                                    net::IPAddress::IPv4AllZeros().ToString(),
+                                    "232.1.1.1", "192.0.2.1")),
+              ErrorIs(testing::HasSubstr("Cannot join SSM group")));
+}
+
+// TODO(crbug.com/443716695): The multicast loopback exchange fails on mac-rel
+// bots (see DirectSocketsBoundUdpBrowserTest.MulticastExchangeUdp).
 #if BUILDFLAG(IS_MAC)
 #define MAYBE_UdpSocketMulticastExchangeMultipleReceivers \
   DISABLED_UdpSocketMulticastExchangeMultipleReceivers
@@ -1245,23 +1529,22 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppMulticastTest,
     })();
   )";
 
-  ASSERT_THAT(
-      EvalJs(app_frame, content::JsReplace(
-                            script, net::IPAddress::IPv4AllZeros().ToString(),
-                            kMulticastAddress)),
-      IsOk());
+  ASSERT_TRUE(content::ExecJs(
+      app_frame,
+      content::JsReplace(script, net::IPAddress::IPv4AllZeros().ToString(),
+                         kMulticastAddress)));
 }
 
 IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppTest,
                        UdpServerReadWrite) {
-  // UDP Bound Mode requires direct-sockets-private permissions policy.
+  // UDP Bound Mode requires local-network and loopback-network permissions
+  // policy.
   content::RenderFrameHost* app_frame =
       InstallAndOpenIsolatedWebApp(/*with_pna=*/true);
 
-  ASSERT_THAT(
-      EvalJs(app_frame, content::JsReplace(kUdpBoundReadWriteScript, kHostname,
-                                           test_server()->port())),
-      IsOk());
+  ASSERT_TRUE(content::ExecJs(
+      app_frame, content::JsReplace(kUdpBoundReadWriteScript, kHostname,
+                                    test_server()->port())));
 }
 
 IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppSharedWorkerTest,
@@ -1272,9 +1555,10 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppSharedWorkerTest,
                                             test_server()->port()));
 
   content::RenderFrameHost* app_frame =
-      InstallAndOpenIsolatedWebAppWithSharedWorkerScript(shared_worker_script);
+      InstallAndOpenIsolatedWebAppWithSharedWorkerScript(shared_worker_script,
+                                                         /*with_pna=*/true);
 
-  ASSERT_THAT(EvalJs(app_frame, kSharedWorkerConnect), IsOk());
+  ASSERT_TRUE(content::ExecJs(app_frame, kSharedWorkerConnect));
 }
 
 IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppServiceWorkerTest,
@@ -1285,10 +1569,10 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppServiceWorkerTest,
                                             test_server()->port()));
 
   content::RenderFrameHost* app_frame =
-      InstallAndOpenIsolatedWebAppWithServiceWorkerScript(
-          service_worker_script);
+      InstallAndOpenIsolatedWebAppWithServiceWorkerScript(service_worker_script,
+                                                          /*with_pna=*/true);
 
-  ASSERT_THAT(EvalJs(app_frame, kServiceWorkerConnect), IsOk());
+  ASSERT_TRUE(content::ExecJs(app_frame, kServiceWorkerConnect));
 }
 
 IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppSharedWorkerTest,
@@ -1300,9 +1584,10 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppSharedWorkerTest,
                          kMulticastAddress));
 
   content::RenderFrameHost* app_frame =
-      InstallAndOpenIsolatedWebAppWithSharedWorkerScript(shared_worker_script);
+      InstallAndOpenIsolatedWebAppWithSharedWorkerScript(shared_worker_script,
+                                                         /*with_pna=*/true);
 
-  ASSERT_THAT(EvalJs(app_frame, kSharedWorkerConnect), IsOk());
+  ASSERT_TRUE(content::ExecJs(app_frame, kSharedWorkerConnect));
 }
 
 IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppServiceWorkerTest,
@@ -1314,10 +1599,10 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppServiceWorkerTest,
                          kMulticastAddress));
 
   content::RenderFrameHost* app_frame =
-      InstallAndOpenIsolatedWebAppWithServiceWorkerScript(
-          service_worker_script);
+      InstallAndOpenIsolatedWebAppWithServiceWorkerScript(service_worker_script,
+                                                          /*with_pna=*/true);
 
-  ASSERT_THAT(EvalJs(app_frame, kServiceWorkerConnect), IsOk());
+  ASSERT_TRUE(content::ExecJs(app_frame, kServiceWorkerConnect));
 }
 
 IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppTest,
@@ -1342,9 +1627,11 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppTest,
       InstallAndOpenIsolatedWebApp(/*with_pna=*/true);
 
   HostContentSettingsMapFactory::GetForProfile(profile())
-      ->SetDefaultContentSetting(
-          ContentSettingsType::DIRECT_SOCKETS_PRIVATE_NETWORK_ACCESS,
-          ContentSetting::CONTENT_SETTING_BLOCK);
+      ->SetDefaultContentSetting(ContentSettingsType::LOCAL_NETWORK,
+                                 ContentSetting::CONTENT_SETTING_BLOCK);
+  HostContentSettingsMapFactory::GetForProfile(profile())
+      ->SetDefaultContentSetting(ContentSettingsType::LOOPBACK_NETWORK,
+                                 ContentSetting::CONTENT_SETTING_BLOCK);
 
   constexpr std::string_view kUdpBoundPna = R"(
     (async () => {
@@ -1379,7 +1666,7 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsUdpIsolatedWebAppTest,
     })();
   )";
 
-  ASSERT_THAT(EvalJs(app_frame, kUdpBoundPortNumberHighEnough), IsOk());
+  ASSERT_TRUE(content::ExecJs(app_frame, kUdpBoundPortNumberHighEnough));
 }
 
 using ChromeDirectSocketsTcpServerIsolatedWebAppTest = IsolatedWebAppApiTest;
@@ -1390,9 +1677,11 @@ using ChromeDirectSocketsTcpServerIsolatedWebAppServiceWorkerTest =
 
 IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsTcpServerIsolatedWebAppTest,
                        TcpServerExchangePacketWithTcpSocket) {
-  content::RenderFrameHost* app_frame = InstallAndOpenIsolatedWebApp();
+  content::RenderFrameHost* app_frame =
+      InstallAndOpenIsolatedWebApp(/*with_pna=*/true);
 
-  EXPECT_THAT(EvalJs(app_frame, kTcpServerExchangePacketWithTcpScript), IsOk());
+  ASSERT_TRUE(
+      content::ExecJs(app_frame, kTcpServerExchangePacketWithTcpScript));
 }
 
 IN_PROC_BROWSER_TEST_F(
@@ -1402,9 +1691,10 @@ IN_PROC_BROWSER_TEST_F(
       kSharedWorkerScriptTemplate, kTcpServerExchangePacketWithTcpScript);
 
   content::RenderFrameHost* app_frame =
-      InstallAndOpenIsolatedWebAppWithSharedWorkerScript(shared_worker_script);
+      InstallAndOpenIsolatedWebAppWithSharedWorkerScript(shared_worker_script,
+                                                         /*with_pna=*/true);
 
-  ASSERT_THAT(EvalJs(app_frame, kSharedWorkerConnect), IsOk());
+  ASSERT_TRUE(content::ExecJs(app_frame, kSharedWorkerConnect));
 }
 
 IN_PROC_BROWSER_TEST_F(
@@ -1414,10 +1704,10 @@ IN_PROC_BROWSER_TEST_F(
       kServiceWorkerScriptTemplate, kTcpServerExchangePacketWithTcpScript);
 
   content::RenderFrameHost* app_frame =
-      InstallAndOpenIsolatedWebAppWithServiceWorkerScript(
-          service_worker_script);
+      InstallAndOpenIsolatedWebAppWithServiceWorkerScript(service_worker_script,
+                                                          /*with_pna=*/true);
 
-  ASSERT_THAT(EvalJs(app_frame, kServiceWorkerConnect), IsOk());
+  ASSERT_TRUE(content::ExecJs(app_frame, kServiceWorkerConnect));
 }
 
 IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsTcpServerIsolatedWebAppTest,
@@ -1442,7 +1732,313 @@ IN_PROC_BROWSER_TEST_F(ChromeDirectSocketsTcpServerIsolatedWebAppTest,
     })();
   )";
 
-  ASSERT_THAT(EvalJs(app_frame, kTcpServerPortNumberHighEnough), IsOk());
+  ASSERT_TRUE(content::ExecJs(app_frame, kTcpServerPortNumberHighEnough));
 }
 
+class IsolatedWebAppDirectSocketsPermissionPrompt
+    : public web_app::IsolatedWebAppBrowserTestHarness {
+ public:
+
+  content::RenderFrameHost* InstallAndOpenIsolatedWebApp() {
+    using PermissionsPolicyFeature = network::mojom::PermissionsPolicyFeature;
+
+    auto manifest_builder =
+        web_app::ManifestBuilder()
+            .AddPermissionsPolicyWildcard(
+                PermissionsPolicyFeature::kDirectSockets)
+            .AddPermissionsPolicyWildcard(
+                PermissionsPolicyFeature::kLocalNetwork)
+            .AddPermissionsPolicyWildcard(
+                PermissionsPolicyFeature::kLoopbackNetwork);
+    auto app = web_app::IsolatedWebAppBuilder(std::move(manifest_builder))
+                   .BuildBundle();
+    web_app::IsolatedWebAppUrlInfo url_info = app->Install(profile()).value();
+    return OpenApp(url_info.app_id());
+  }
+
+ private:
+  base::test::ScopedFeatureList features_;
+};
+
+IN_PROC_BROWSER_TEST_F(IsolatedWebAppDirectSocketsPermissionPrompt,
+                       TCPSocketWithAcceptPrompt) {
+  net::EmbeddedTestServer tcp_server(net::EmbeddedTestServer::TYPE_HTTP);
+  ASSERT_TRUE(tcp_server.Start());
+
+  content::RenderFrameHost* iwa_frame = InstallAndOpenIsolatedWebApp();
+
+  auto* web_contents = content::WebContents::FromRenderFrameHost(iwa_frame);
+  auto* manager =
+      permissions::PermissionRequestManager::FromWebContents(web_contents);
+
+  manager->set_auto_response_for_test(
+      permissions::PermissionRequestManager::ACCEPT_ALL);
+
+  std::string script = base::StringPrintf(R"JS(
+    (async () => {
+      try {
+        const socket = new TCPSocket('127.0.0.1', %u);
+        await socket.opened;
+        const loopbackNetworkStatus = await
+navigator.permissions.query({name: 'loopback-network'});
+        if(loopbackNetworkStatus.state != 'granted') {
+          throw new Error("loopback-network permission" +
+"status should be 'granted'.");
+        }
+        const localNetworkStatus = await
+navigator.permissions.query({name: 'local-network'});
+        if(localNetworkStatus.state != 'prompt') {
+          throw new Error("local-network permission " +
+"status should 'prompt'.");
+        }
+        return "success";
+      } catch (err) {
+        return err.name + ": " + err.message;
+      }
+    })()
+  )JS",
+                                          tcp_server.port());
+
+  EXPECT_EQ("success", content::EvalJs(iwa_frame, script));
+}
+
+IN_PROC_BROWSER_TEST_F(IsolatedWebAppDirectSocketsPermissionPrompt,
+                       TCPSocketWithDenyPrompt) {
+  net::EmbeddedTestServer tcp_server(net::EmbeddedTestServer::TYPE_HTTP);
+  ASSERT_TRUE(tcp_server.Start());
+
+  content::RenderFrameHost* iwa_frame = InstallAndOpenIsolatedWebApp();
+  ASSERT_TRUE(iwa_frame);
+
+  auto* web_contents = content::WebContents::FromRenderFrameHost(iwa_frame);
+  auto* manager =
+      permissions::PermissionRequestManager::FromWebContents(web_contents);
+
+  manager->set_auto_response_for_test(
+      permissions::PermissionRequestManager::DENY_ALL);
+
+  std::string script = base::StringPrintf(R"JS(
+    (async () => {
+      try {
+        const socket = new TCPSocket('127.0.0.1', %u);
+        await socket.opened;
+        return "success";
+      } catch (err) {
+        return err.name;
+      }
+    })()
+  )JS",
+                                          tcp_server.port());
+
+  EXPECT_EQ("InvalidAccessError", content::EvalJs(iwa_frame, script));
+}
+
+IN_PROC_BROWSER_TEST_F(IsolatedWebAppDirectSocketsPermissionPrompt,
+                       UDPConnectedWithAcceptPrompt) {
+  net::EmbeddedTestServer udp_server(net::EmbeddedTestServer::TYPE_HTTP);
+  ASSERT_TRUE(udp_server.Start());
+
+  content::RenderFrameHost* iwa_frame = InstallAndOpenIsolatedWebApp();
+  ASSERT_TRUE(iwa_frame);
+
+  auto* web_contents = content::WebContents::FromRenderFrameHost(iwa_frame);
+  auto* manager =
+      permissions::PermissionRequestManager::FromWebContents(web_contents);
+
+  manager->set_auto_response_for_test(
+      permissions::PermissionRequestManager::ACCEPT_ALL);
+
+  std::string script = base::StringPrintf(R"JS(
+    (async () => {
+      try {
+        const socket = new UDPSocket({
+          remoteAddress: '127.0.0.1',
+          remotePort: %u
+        });
+        const { readable, writable } = await socket.opened;
+        if (readable && writable) {
+          const loopbackNetworkStatus = await
+navigator.permissions.query({name: 'loopback-network'});
+          if(loopbackNetworkStatus.state != 'granted') {
+            throw new Error("loopback-network permission status " +
+"should be 'granted'.");
+          }
+          const localNetworkStatus = await
+navigator.permissions.query({name: 'local-network'});
+          if(localNetworkStatus.state != 'prompt') {
+            throw new Error("local-network permission status " +
+"should 'prompt'.");
+          }
+          return "success";
+        }
+        return "Error: Streams missing";
+      } catch (err) {
+        return err.name + err.message;
+      }
+    })()
+  )JS",
+                                          udp_server.port());
+
+  EXPECT_EQ("success", content::EvalJs(iwa_frame, script));
+}
+
+IN_PROC_BROWSER_TEST_F(IsolatedWebAppDirectSocketsPermissionPrompt,
+                       UDPConnectedSocketWithDenyPrompt) {
+  net::EmbeddedTestServer udp_server(net::EmbeddedTestServer::TYPE_HTTP);
+  ASSERT_TRUE(udp_server.Start());
+
+  content::RenderFrameHost* iwa_frame = InstallAndOpenIsolatedWebApp();
+  ASSERT_TRUE(iwa_frame);
+
+  auto* web_contents = content::WebContents::FromRenderFrameHost(iwa_frame);
+  auto* manager =
+      permissions::PermissionRequestManager::FromWebContents(web_contents);
+
+  manager->set_auto_response_for_test(
+      permissions::PermissionRequestManager::DENY_ALL);
+
+  std::string script = base::StringPrintf(R"JS(
+    (async () => {
+      try {
+        const socket = new UDPSocket({
+          remoteAddress: '127.0.0.1',
+          remotePort: %u
+        });
+        await socket.opened;
+        return "success";
+      } catch (err) {
+        return err.name;
+      }
+    })()
+  )JS",
+                                          udp_server.port());
+
+  EXPECT_EQ("InvalidAccessError", content::EvalJs(iwa_frame, script));
+}
+
+IN_PROC_BROWSER_TEST_F(IsolatedWebAppDirectSocketsPermissionPrompt,
+                       UDPBoundSocketWithAcceptPrompt) {
+  content::RenderFrameHost* iwa_frame = InstallAndOpenIsolatedWebApp();
+  ASSERT_TRUE(iwa_frame);
+
+  auto* web_contents = content::WebContents::FromRenderFrameHost(iwa_frame);
+  auto* manager =
+      permissions::PermissionRequestManager::FromWebContents(web_contents);
+
+  manager->set_auto_response_for_test(
+      permissions::PermissionRequestManager::ACCEPT_ALL);
+
+  std::string script = R"JS(
+    (async () => {
+      try {
+        const socket = new UDPSocket({
+          localAddress: '127.0.0.1'
+        });
+        const info = await socket.opened;
+        if (info.localPort > 0) {
+          const loopbackNetworkStatus = await
+navigator.permissions.query({name: 'loopback-network'});
+          if(loopbackNetworkStatus.state != 'granted') {
+            throw new Error("loopback-network permission status " +
+"should be 'granted'");
+          }
+          const localNetworkStatus = await
+navigator.permissions.query({name: 'local-network'});
+          if(localNetworkStatus.state != 'granted') {
+            throw new Error("local-network permission status " +
+"should 'granted'.");
+          }
+          return "success";
+        }
+        return "Error: No port assigned";
+      } catch (err) {
+        return err.name + err.message;
+      }
+    })()
+  )JS";
+
+  EXPECT_EQ("success", content::EvalJs(iwa_frame, script));
+}
+
+IN_PROC_BROWSER_TEST_F(IsolatedWebAppDirectSocketsPermissionPrompt,
+                       UDPBoundSocketWithDenyPrompt) {
+  content::RenderFrameHost* iwa_frame = InstallAndOpenIsolatedWebApp();
+  ASSERT_TRUE(iwa_frame);
+
+  auto* web_contents = content::WebContents::FromRenderFrameHost(iwa_frame);
+  auto* manager =
+      permissions::PermissionRequestManager::FromWebContents(web_contents);
+
+  manager->set_auto_response_for_test(
+      permissions::PermissionRequestManager::DENY_ALL);
+
+  std::string script = R"JS(
+    (async () => {
+      try {
+        const socket = new UDPSocket({
+          localAddress: '127.0.0.1'
+        });
+        await socket.opened;
+        return "success";
+      } catch (err) {
+        return err.name;
+      }
+    })()
+  )JS";
+
+  EXPECT_EQ("InvalidAccessError", content::EvalJs(iwa_frame, script));
+}
+
+IN_PROC_BROWSER_TEST_F(IsolatedWebAppApiTest,
+                       MulticastConnectedWithPnaAndMulticastPolicy) {
+  TestMulticastSend(/*with_pna=*/true, /*with_multicast=*/true,
+                    /*connected_else_bound=*/true, "success");
+}
+
+IN_PROC_BROWSER_TEST_F(IsolatedWebAppApiTest,
+                       MulticastBoundWithPnaAndMulticastPolicy) {
+  TestMulticastSend(/*with_pna=*/true, /*with_multicast=*/true,
+                    /*connected_else_bound=*/false, "success");
+}
+
+IN_PROC_BROWSER_TEST_F(IsolatedWebAppApiTest,
+                       MulticastConnectedWithPnaWithoutMulticastPolicy) {
+  TestMulticastSend(/*with_pna=*/true, /*with_multicast=*/false,
+                    /*connected_else_bound=*/true, "Network Error.");
+}
+
+IN_PROC_BROWSER_TEST_F(IsolatedWebAppApiTest,
+                       MulticastBoundWithPnaWithoutMulticastPolicy) {
+  TestMulticastSend(
+      /*with_pna=*/true, /*with_multicast=*/false,
+      /*connected_else_bound=*/false,
+      "Stream aborted by the remote: net::ERR_MULTICAST_NOT_ALLOWED");
+}
+
+IN_PROC_BROWSER_TEST_F(IsolatedWebAppApiTest,
+                       MulticastConnectedWithoutPnaWithMulticastPolicy) {
+  TestMulticastSend(/*with_pna=*/false, /*with_multicast=*/true,
+                    /*connected_else_bound=*/true,
+                    "Access to local network is blocked.");
+}
+
+IN_PROC_BROWSER_TEST_F(IsolatedWebAppApiTest,
+                       MulticastBoundWithoutPnaWithMulticastPolicy) {
+  TestMulticastSend(/*with_pna=*/false, /*with_multicast=*/true,
+                    /*connected_else_bound=*/false,
+                    "Access to local network is blocked.");
+}
+
+IN_PROC_BROWSER_TEST_F(IsolatedWebAppApiTest,
+                       MulticastConnectedWithoutPnaWithoutMulticastPolicy) {
+  TestMulticastSend(/*with_pna=*/false, /*with_multicast=*/false,
+                    /*connected_else_bound=*/true, "Network Error.");
+}
+
+IN_PROC_BROWSER_TEST_F(IsolatedWebAppApiTest,
+                       MulticastBoundWithoutPnaWithoutMulticastPolicy) {
+  TestMulticastSend(/*with_pna=*/false, /*with_multicast=*/false,
+                    /*connected_else_bound=*/false,
+                    "Access to local network is blocked.");
+}
 }  // namespace

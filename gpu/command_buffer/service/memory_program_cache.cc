@@ -6,16 +6,21 @@
 
 #include <stddef.h>
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 
 #include "base/base64.h"
-#include "base/check_op.h"
+#include "base/check.h"
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/memory_coordinator/memory_coordinator_features.h"
+#include "base/memory_coordinator/traits.h"
+#include "base/memory_coordinator/utils.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/numerics/checked_math.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/system/sys_info.h"
@@ -255,6 +260,18 @@ bool CompressProgramBinaries() {
 #endif  // !BUILDFLAG(IS_ANDROID)
 }
 
+constexpr base::MemoryConsumerTraits kMemoryProgramCacheTraits(
+    // Default capacity is small, under 10MB.
+    base::MemoryConsumerTraits::EstimatedMemoryUsage::kSmall,
+    // Eviction walks the LRU cache, reading the entries being freed.
+    base::MemoryConsumerTraits::ReleaseMemoryDataAccess::kReads,
+    // Shaders can be re-compiled and re-linked if evicted.
+    base::MemoryConsumerTraits::InformationRetention::kLossless,
+    // Asynchronous since AsyncMemoryConsumerRegistration is used.
+    base::MemoryConsumerTraits::ExecutionType::kAsynchronous,
+    // Compiling and linking shaders is highly CPU intensive.
+    base::MemoryConsumerTraits::RecreateMemoryCost::kExpensive);
+
 }  // namespace
 
 MemoryProgramCache::MemoryProgramCache(
@@ -270,10 +287,12 @@ MemoryProgramCache::MemoryProgramCache(
       curr_size_bytes_(0),
       store_(ProgramLRUCache::NO_AUTO_EVICT),
       use_shader_cache_shm_count_(use_shader_cache_shm_count),
-      memory_pressure_listener_registration_(
-          FROM_HERE,
-          base::MemoryPressureListenerTag::kProgramCache,
-          this) {}
+      memory_consumer_registration_(
+          "MemoryProgramCache",
+          kMemoryProgramCacheTraits,
+          this,
+          base::AsyncMemoryConsumerRegistration::CheckUnregister::kDisabled),
+      current_max_size_bytes_(max_cache_size_bytes) {}
 
 MemoryProgramCache::~MemoryProgramCache() = default;
 
@@ -283,10 +302,10 @@ void MemoryProgramCache::ClearBackend() {
 }
 
 size_t MemoryProgramCache::GetCurrentMaxSizeBytes() const {
-  double memory_limit_ratio = GetMemoryLimitRatio();
-  CHECK_LE(memory_limit_ratio, 1.0);
-  // To match previous behavior, the size must be 1/4 at 50% memory limit.
-  return max_size_bytes() * std::pow(memory_limit_ratio, 2.0);
+  if (base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
+    return current_max_size_bytes_;
+  }
+  return max_size_bytes();
 }
 
 ProgramCache::ProgramLoadResult MemoryProgramCache::LoadLinkedProgram(
@@ -448,7 +467,7 @@ void MemoryProgramCache::SaveLinkedProgram(
 
   store_.Put(
       program_sha,
-      new ProgramCacheValue(
+      base::MakeRefCounted<ProgramCacheValue>(
           format, std::move(binary), compress_program_binaries_, length,
           program_sha, a_sha, shader_a->attrib_map(), shader_a->uniform_map(),
           shader_a->varying_map(), shader_a->output_variable_list(),
@@ -546,7 +565,7 @@ void MemoryProgramCache::LoadProgram(const std::string& key,
   }
   store_.Put(
       SpanToArray(program_sha.value()),
-      new ProgramCacheValue(
+      base::MakeRefCounted<ProgramCacheValue>(
           proto->format(), std::move(binary),
           proto->has_program_is_compressed() && proto->program_is_compressed(),
           proto->program_decompressed_length(), program_sha.value(),
@@ -566,9 +585,32 @@ size_t MemoryProgramCache::Trim(size_t limit) {
   return initial_size - curr_size_bytes_;
 }
 
-void MemoryProgramCache::OnMemoryPressure(
-    base::MemoryPressureLevel memory_pressure_level) {
-  Trim(GetCurrentMaxSizeBytes());
+void MemoryProgramCache::OnUpdateMemoryLimit() {
+  if (!base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
+    return;
+  }
+  // To match previous behavior, the size must be 1/4 at 50% memory limit.
+  double ratio = std::clamp(memory_limit_ratio(), 0.0, 1.0);
+  size_t target_size = max_size_bytes() * std::pow(ratio, 2.0);
+  current_max_size_bytes_ = std::max(curr_size_bytes_, target_size);
+}
+
+void MemoryProgramCache::OnReleaseMemory() {
+  if (base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
+    // To match previous behavior, the size must be 1/4 at 50% memory limit.
+    double ratio = std::clamp(memory_limit_ratio(), 0.0, 1.0);
+    size_t target_size = max_size_bytes() * std::pow(ratio, 2.0);
+    current_max_size_bytes_ = target_size;
+    Trim(current_max_size_bytes_);
+    return;
+  }
+
+  base::MemoryLimit limit = memory_limit();
+  if (limit <= base::kCriticalMemoryPressureThreshold) {
+    Trim(0);
+  } else if (limit <= base::kModerateMemoryPressureThreshold) {
+    Trim(max_size_bytes() / 4);
+  }
 }
 
 MemoryProgramCache::ProgramCacheValue::ProgramCacheValue(

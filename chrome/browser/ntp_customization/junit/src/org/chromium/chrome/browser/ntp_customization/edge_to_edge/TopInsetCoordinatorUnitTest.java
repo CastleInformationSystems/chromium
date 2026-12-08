@@ -41,6 +41,7 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
+import org.chromium.base.ContextUtils;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.OneshotSupplierImpl;
 import org.chromium.base.supplier.SettableNullableObservableSupplier;
@@ -54,8 +55,9 @@ import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils.NtpBackgroundType;
 import org.chromium.chrome.browser.ntp_customization.R;
 import org.chromium.chrome.browser.ntp_customization.theme.chrome_colors.NtpThemeColorFromHexInfo;
-import org.chromium.chrome.browser.ntp_customization.theme.chrome_colors.NtpThemeColorInfo;
 import org.chromium.chrome.browser.ntp_customization.theme.upload_image.BackgroundImageInfo;
+import org.chromium.chrome.browser.ntp_customization.theme_sync.data.NtpBackgroundDataCustomizedColor;
+import org.chromium.chrome.browser.ntp_customization.theme_sync.data.PlatformType;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabObserver;
 import org.chromium.chrome.browser.ui.edge_to_edge.TopInsetProvider;
@@ -76,7 +78,6 @@ public class TopInsetCoordinatorUnitTest {
     @Mock private Tab mNonNtpTab1;
     @Mock private Tab mNonNtpTab2;
     @Mock private WindowInsetsCompat mWindowInsetsCompat;
-    @Mock private View mView;
     @Mock private NativePage mNativePage;
     @Mock private TopInsetProvider.Observer mObserver;
     @Mock private LayoutStateProvider mLayoutStateProvider;
@@ -88,6 +89,8 @@ public class TopInsetCoordinatorUnitTest {
             ObservableSuppliers.createNullable();
     private final OneshotSupplierImpl<LayoutStateProvider> mLayoutStateProviderSupplier =
             new OneshotSupplierImpl<>();
+
+    private final View mView = new View(ContextUtils.getApplicationContext());
 
     private Context mContext;
     private NtpCustomizationConfigManager mNtpCustomizationConfigManager;
@@ -183,7 +186,7 @@ public class TopInsetCoordinatorUnitTest {
         mTabSupplier.set(null);
         mLayoutStateProviderSupplier.set(mLayoutStateProvider);
         setBackgroundType(NtpBackgroundType.DEFAULT, NtpBackgroundType.CHROME_COLOR);
-        when(mLayoutStateProvider.getActiveLayoutType()).thenReturn(LayoutType.TAB_SWITCHER);
+        when(mLayoutStateProvider.getActiveLayoutType()).thenReturn(LayoutType.HUB);
         clearInvocations(mObserver);
 
         mTopInsetCoordinator.onApplyWindowInsets(mView, mWindowInsetsCompat);
@@ -222,6 +225,35 @@ public class TopInsetCoordinatorUnitTest {
     @Test
     public void testOnTabSwitched_NullTab() {
         mTopInsetCoordinator.onTabSwitched(null);
+        verify(mInsetObserver, never()).retriggerOnApplyWindowInsets();
+    }
+
+    @Test
+    public void testConstructor_RetriggerOnApplyWindowInsets() {
+        // 1. Verify it's not called if background type is DEFAULT.
+        mNtpCustomizationConfigManager.setBackgroundTypeForTesting(NtpBackgroundType.DEFAULT);
+        mTabSupplier.set(mNtpTab);
+        clearInvocations(mInsetObserver);
+        new TopInsetCoordinator(
+                mContext, mTabSupplier, mInsetObserver, mLayoutStateProviderSupplier);
+        verify(mInsetObserver, never()).retriggerOnApplyWindowInsets();
+
+        // 2. Verify it IS called if background type is NOT DEFAULT and tab is NTP.
+        mNtpCustomizationConfigManager.setBackgroundTypeForTesting(
+                NtpBackgroundType.IMAGE_FROM_DISK);
+        mTabSupplier.set(mNtpTab);
+        clearInvocations(mInsetObserver);
+        new TopInsetCoordinator(
+                mContext, mTabSupplier, mInsetObserver, mLayoutStateProviderSupplier);
+        verify(mInsetObserver).retriggerOnApplyWindowInsets();
+
+        // 3. Verify it's NOT called if background type is NOT DEFAULT but tab is NOT NTP.
+        mNtpCustomizationConfigManager.setBackgroundTypeForTesting(
+                NtpBackgroundType.IMAGE_FROM_DISK);
+        mTabSupplier.set(mNonNtpTab1);
+        clearInvocations(mInsetObserver);
+        new TopInsetCoordinator(
+                mContext, mTabSupplier, mInsetObserver, mLayoutStateProviderSupplier);
         verify(mInsetObserver, never()).retriggerOnApplyWindowInsets();
     }
 
@@ -276,19 +308,25 @@ public class TopInsetCoordinatorUnitTest {
 
     @Test
     public void testOnBackgroundColorChanged_fromInitialization() {
-        NtpThemeColorFromHexInfo colorInfo =
-                new NtpThemeColorFromHexInfo(mContext, Color.RED, NtpThemeColorInfo.COLOR_NOT_SET);
+        NtpBackgroundDataCustomizedColor dataColor =
+                new NtpBackgroundDataCustomizedColor(
+                        PlatformType.ANDROID,
+                        new NtpThemeColorFromHexInfo(mContext, Color.RED, Color.TRANSPARENT));
 
-        mNtpCustomizationConfigManager.setNtpThemeColorInfoForTesting(colorInfo);
+        mNtpCustomizationConfigManager.setNtpBackgroundDataForTesting(dataColor);
         mNtpCustomizationConfigManager.setBackgroundTypeForTesting(NtpBackgroundType.CHROME_COLOR);
         mNtpCustomizationConfigManager.notifyBackgroundColorChanged(
                 mContext, /* fromInitialization= */ true, NtpBackgroundType.DEFAULT);
-        assertEquals(colorInfo, mNtpCustomizationConfigManager.getNtpThemeColorInfo());
+        assertEquals(
+                dataColor.getNtpThemeColorFromHexInfo(),
+                mNtpCustomizationConfigManager.getNtpThemeColorInfo());
         verify(mInsetObserver, never()).retriggerOnApplyWindowInsets();
 
         mNtpCustomizationConfigManager.notifyBackgroundColorChanged(
                 mContext, /* fromInitialization= */ false, NtpBackgroundType.DEFAULT);
-        assertEquals(colorInfo, mNtpCustomizationConfigManager.getNtpThemeColorInfo());
+        assertEquals(
+                dataColor.getNtpThemeColorFromHexInfo(),
+                mNtpCustomizationConfigManager.getNtpThemeColorInfo());
         verify(mInsetObserver).retriggerOnApplyWindowInsets();
     }
 
@@ -421,7 +459,7 @@ public class TopInsetCoordinatorUnitTest {
 
         // 1. Tests the transition from Tab switcher to a NTP
         // Switches to Tab switcher.
-        mLayoutStateObserverCaptor.getValue().onFinishedShowing(LayoutType.TAB_SWITCHER);
+        mLayoutStateObserverCaptor.getValue().onFinishedShowing(LayoutType.HUB);
         assertTrue(mTopInsetCoordinator.getIsTabSwitcherShowingForTesting());
 
         // Sets the next Tab is NTP.
@@ -430,12 +468,14 @@ public class TopInsetCoordinatorUnitTest {
         clearInvocations(mInsetObserver);
 
         // Finishes hiding the Tab switcher.
-        mLayoutStateObserverCaptor.getValue().onFinishedHiding(LayoutType.TAB_SWITCHER);
+        mLayoutStateObserverCaptor.getValue().onFinishedHiding(LayoutType.HUB);
         assertFalse(mTopInsetCoordinator.getInTabSwitcherToNtpTransitionForTesting());
         verify(mInsetObserver).retriggerOnApplyWindowInsets();
 
         // 2. Tests the transition from a NTP to Tab switcher.
         // Switches to Tab switcher.
+        mLayoutStateObserverCaptor.getValue().onFinishedShowing(LayoutType.HUB);
+        assertTrue(mTopInsetCoordinator.getIsTabSwitcherShowingForTesting());
         mTopInsetCoordinator.onTabSwitched(null);
         assertFalse(mTopInsetCoordinator.getInTabSwitcherToNtpTransitionForTesting());
         clearInvocations(mInsetObserver);
@@ -443,6 +483,28 @@ public class TopInsetCoordinatorUnitTest {
         mLayoutStateObserverCaptor.getValue().onFinishedHiding(LayoutType.BROWSING);
         assertTrue(mTopInsetCoordinator.getIsTabSwitcherShowingForTesting());
         verify(mInsetObserver, never()).retriggerOnApplyWindowInsets();
+    }
+
+    @Test
+    public void testSecondNtpSelectionAfterTabSwitcherHidden() {
+        clearInvocations(mLayoutStateProvider);
+        mLayoutStateProviderSupplier.set(mLayoutStateProvider);
+        setBackgroundType(NtpBackgroundType.DEFAULT, NtpBackgroundType.CHROME_COLOR);
+        verify(mLayoutStateProvider).addObserver(mLayoutStateObserverCaptor.capture());
+
+        // The first selection starts the transition away from the tab switcher.
+        mLayoutStateObserverCaptor.getValue().onFinishedShowing(LayoutType.HUB);
+        mTopInsetCoordinator.onTabSwitched(mNtpTab);
+        assertTrue(mTopInsetCoordinator.getInTabSwitcherToNtpTransitionForTesting());
+        mLayoutStateObserverCaptor.getValue().onFinishedHiding(LayoutType.HUB);
+
+        // A second selection can arrive before the browsing layout finishes showing. It must not
+        // re-arm a transition for the tab switcher that has already finished hiding.
+        assertFalse(mTopInsetCoordinator.getIsTabSwitcherShowingForTesting());
+        clearInvocations(mInsetObserver);
+        mTopInsetCoordinator.onTabSwitched(mNtpTab);
+        assertFalse(mTopInsetCoordinator.getInTabSwitcherToNtpTransitionForTesting());
+        verify(mInsetObserver).retriggerOnApplyWindowInsets();
     }
 
     @Test

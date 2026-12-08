@@ -5,9 +5,9 @@
 /* #css_wrapper_metadata_start
  * #type=style-lit
  * #import=//resources/cr_elements/cr_shared_vars.css.js
- * #import=//read-anything-side-panel.top-chrome/shared/sp_shared_style_lit.css.js
+ * #import=//read-anything-side-panel.top-chrome/shared/sp_shared_style.css.js
  * #scheme=relative
- * #include=sp-shared-style-lit
+ * #include=sp-shared-style
  * #css_wrapper_metadata_end */
 
 cr-icon {
@@ -20,29 +20,23 @@ cr-icon {
 cr-icon-button {
   --cr-icon-button-icon-size: 16px;
   --cr-icon-button-size: 24px;
-  color: var(--color-sys-on-surface-subtle);
+  color: var(--color-menu-icon, var(--color-sys-on-surface-subtle));
   margin: 0 4px;
 }
 
-cr-icon-button.active {
-  background-color: var(--cr-active-background-color);
-}
-
 .spinner {
-    display: inline-block;
-    height: 100%;
-    vertical-align: middle;
-  }
-
-#voiceSelectionMenu::part(dialog) {
-  min-width: 304px;
-  width: fit-content;
+  display: inline-block;
+  height: 100%;
+  vertical-align: middle;
 }
 
 cr-action-menu::part(dialog) {
+  color: var(--cr-primary-text-color);
   max-height: calc(90% - 36px);
+  min-width: 304px;
   /* Prevent jank due to overscrolling from the dialog */
   overscroll-behavior: contain;
+  width: fit-content;
   z-index: 9999;
 }
 
@@ -79,11 +73,12 @@ cr-action-menu[non-modal]::part(dialog) {
 
 .lang-group-title,
 .notification {
-  color: var(--color-sys-on-surface-subtle);
+  color: var(--color-menu-item-foreground-secondary,
+      var(--color-sys-on-surface-subtle));
   display: grid;
   font-size: 12px;
   font-weight: 400;
-  padding-left: 20px;
+  padding-inline-start: 20px;
 }
 
 .error-message {

@@ -23,6 +23,7 @@
 #include "base/test/task_environment.h"
 #include "build/build_config.h"
 #include "components/image_fetcher/core/fake_image_decoder.h"
+#include "components/metrics/profile_metrics_service.h"
 #include "components/signin/internal/identity_manager/account_fetcher_service.h"
 #include "components/signin/internal/identity_manager/account_tracker_service.h"
 #include "components/signin/internal/identity_manager/accounts_cookie_mutator_impl.h"
@@ -35,7 +36,6 @@
 #include "components/signin/internal/identity_manager/primary_account_manager.h"
 #include "components/signin/internal/identity_manager/primary_account_mutator_impl.h"
 #include "components/signin/internal/identity_manager/profile_oauth2_token_service_delegate.h"
-#include "components/signin/public/base/account_consistency_method.h"
 #include "components/signin/public/base/consent_level.h"
 #include "components/signin/public/base/list_accounts_test_utils.h"
 #include "components/signin/public/base/oauth_consumer_id.h"
@@ -66,6 +66,7 @@
 #include "components/account_manager_core/account.h"
 #include "components/account_manager_core/account_manager_facade_impl.h"
 #include "components/account_manager_core/chromeos/account_manager.h"
+#include "components/policy/core/common/policy_pref_names.h"
 #include "components/signin/internal/identity_manager/test_profile_oauth2_token_service_delegate_chromeos.h"
 #endif
 
@@ -284,7 +285,6 @@ class IdentityManagerTest : public testing::Test {
     IdentityManager::RegisterLocalStatePrefs(pref_service_.registry());
 
     RecreateIdentityManager(
-        AccountConsistencyMethod::kDisabled,
         PrimaryAccountManagerSetup::kWithAuthenticatedAccout);
     primary_account_id_ =
         identity_manager_->PickAccountIdForAccount(kTestGaiaId, kTestEmail);
@@ -325,7 +325,6 @@ class IdentityManagerTest : public testing::Test {
   // performing some other setup.
   void RecreateIdentityManager() {
     RecreateIdentityManager(
-        AccountConsistencyMethod::kDisabled,
         PrimaryAccountManagerSetup::kNoAuthenticatedAccount);
   }
 
@@ -335,7 +334,6 @@ class IdentityManagerTest : public testing::Test {
   // IdentityManager and its dependencies, then remakes them. Dependencies that
   // outlive PrimaryAccountManager (e.g. SigninClient) will be reused.
   void RecreateIdentityManager(
-      AccountConsistencyMethod account_consistency,
       PrimaryAccountManagerSetup primary_account_manager_setup) {
     // Remove observers first, otherwise IdentityManager destruction might
     // trigger a DCHECK because there are still living observers.
@@ -354,12 +352,12 @@ class IdentityManagerTest : public testing::Test {
 
     ASSERT_TRUE(temp_profile_dir_.CreateUniqueTempDir());
 
-    auto account_tracker_service = std::make_unique<AccountTrackerService>();
-    account_tracker_service->Initialize(&pref_service_,
-                                        temp_profile_dir_.GetPath());
+    auto account_tracker_service = std::make_unique<AccountTrackerService>(
+        &pref_service_, temp_profile_dir_.GetPath());
 
 #if BUILDFLAG(IS_CHROMEOS)
-    account_manager::AccountManager::RegisterPrefs(pref_service_.registry());
+    pref_service_.registry()->RegisterBooleanPref(
+        policy::policy_prefs::kSecondaryGoogleAccountSigninAllowed, true);
     auto* ash_account_manager = GetAccountManagerFactory()->GetAccountManager(
         temp_profile_dir_.GetPath().value());
     ash_account_manager->InitializeInEphemeralMode(
@@ -388,15 +386,16 @@ class IdentityManagerTest : public testing::Test {
             &signin_client_);
 
     auto account_fetcher_service = std::make_unique<AccountFetcherService>();
+    auto account_fetcher_factory = std::make_unique<FakeAccountFetcherFactory>(
+        *token_service.get(), signin_client_);
     account_fetcher_service->Initialize(
         &signin_client_, token_service.get(), account_tracker_service.get(),
         std::make_unique<image_fetcher::FakeImageDecoder>(),
-        std::make_unique<FakeAccountFetcherFactory>());
+        std::move(account_fetcher_factory));
 
-    DCHECK_EQ(account_consistency, AccountConsistencyMethod::kDisabled)
-        << "AccountConsistency is not used by PrimaryAccountManager";
     auto primary_account_manager = std::make_unique<PrimaryAccountManager>(
-        &signin_client_, token_service.get(), account_tracker_service.get());
+        &signin_client_, token_service.get(), account_tracker_service.get(),
+        &profile_metrics_service_);
 
     // Passing this switch ensures that the new PrimaryAccountManager starts
     // with a clean slate. Otherwise PrimaryAccountManager::Initialize will use
@@ -409,7 +408,8 @@ class IdentityManagerTest : public testing::Test {
       CoreAccountId account_id =
           account_tracker_service->SeedAccountInfo(kTestGaiaId, kTestEmail);
       primary_account_manager->SetPrimaryAccountInfo(
-          account_tracker_service->GetAccountInfo(account_id),
+          account_tracker_service->GetAccountInfo(account_id)
+              .GetCoreAccountInfo(),
           ConsentLevel::kSync, signin_metrics::AccessPoint::kStartPage);
     }
 
@@ -503,6 +503,7 @@ class IdentityManagerTest : public testing::Test {
   sync_preferences::TestingPrefServiceSyncable pref_service_;
   network::TestURLLoaderFactory test_url_loader_factory_;
   TestSigninClient signin_client_;
+  metrics::ProfileMetricsService profile_metrics_service_;
   std::unique_ptr<IdentityManager> identity_manager_;
   std::unique_ptr<TestIdentityManagerObserver> identity_manager_observer_;
   std::unique_ptr<TestIdentityManagerDiagnosticsObserver>
@@ -810,7 +811,7 @@ TEST_F(IdentityManagerTest, GetAccountsInteractionWithSecondaryAccounts) {
   // GetAccountsWithRefreshTokens().
   account_tracker()->SeedAccountInfo(kTestGaiaId2, kTestEmail2);
   CoreAccountId account_id2 =
-      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2).account_id;
+      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2).GetAccountId();
   SetRefreshTokenForAccount(identity_manager(), account_id2);
 
   std::vector<CoreAccountInfo> accounts_after_update =
@@ -825,7 +826,7 @@ TEST_F(IdentityManagerTest, GetAccountsInteractionWithSecondaryAccounts) {
   // also shows up in GetAccountsWithRefreshTokens().
   account_tracker()->SeedAccountInfo(kTestGaiaId3, kTestEmail3);
   CoreAccountId account_id3 =
-      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId3).account_id;
+      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId3).GetAccountId();
   SetRefreshTokenForAccount(identity_manager(), account_id3);
 
   std::vector<CoreAccountInfo> accounts_after_second_update =
@@ -863,7 +864,7 @@ TEST_F(IdentityManagerTest,
   // about the primary account
   account_tracker()->SeedAccountInfo(kTestGaiaId2, kTestEmail2);
   CoreAccountId account_id2 =
-      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2).account_id;
+      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2).GetAccountId();
   SetRefreshTokenForAccount(identity_manager(), account_id2);
 
   EXPECT_FALSE(identity_manager()->HasPrimaryAccountWithRefreshToken(
@@ -873,7 +874,7 @@ TEST_F(IdentityManagerTest,
   // either.
   account_tracker()->SeedAccountInfo(kTestGaiaId3, kTestEmail3);
   CoreAccountId account_id3 =
-      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId3).account_id;
+      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId3).GetAccountId();
   SetRefreshTokenForAccount(identity_manager(), account_id3);
 
   EXPECT_FALSE(identity_manager()->HasPrimaryAccountWithRefreshToken(
@@ -891,43 +892,43 @@ TEST_F(IdentityManagerTest,
   account_tracker()->SeedAccountInfo(kTestGaiaId2, kTestEmail2);
   AccountInfo account_info2 =
       account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2);
-  CoreAccountId account_id2 = account_info2.account_id;
+  CoreAccountId account_id2 = account_info2.GetAccountId();
 
-  EXPECT_FALSE(
-      identity_manager()->HasAccountWithRefreshToken(account_info2.account_id));
+  EXPECT_FALSE(identity_manager()->HasAccountWithRefreshToken(
+      account_info2.GetAccountId()));
 
   // Add a refresh token for account_info2 and check that this is reflected by
   // HasAccountWithRefreshToken(.account_id).
   SetRefreshTokenForAccount(identity_manager(), account_id2);
 
-  EXPECT_TRUE(
-      identity_manager()->HasAccountWithRefreshToken(account_info2.account_id));
+  EXPECT_TRUE(identity_manager()->HasAccountWithRefreshToken(
+      account_info2.GetAccountId()));
 
   // Go through the same process for a different secondary account.
   account_tracker()->SeedAccountInfo(kTestGaiaId3, kTestEmail3);
   AccountInfo account_info3 =
       account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId3);
-  CoreAccountId account_id3 = account_info3.account_id;
+  CoreAccountId account_id3 = account_info3.GetAccountId();
 
-  EXPECT_TRUE(
-      identity_manager()->HasAccountWithRefreshToken(account_info2.account_id));
-  EXPECT_FALSE(
-      identity_manager()->HasAccountWithRefreshToken(account_info3.account_id));
+  EXPECT_TRUE(identity_manager()->HasAccountWithRefreshToken(
+      account_info2.GetAccountId()));
+  EXPECT_FALSE(identity_manager()->HasAccountWithRefreshToken(
+      account_info3.GetAccountId()));
 
   SetRefreshTokenForAccount(identity_manager(), account_id3);
 
-  EXPECT_TRUE(
-      identity_manager()->HasAccountWithRefreshToken(account_info2.account_id));
-  EXPECT_TRUE(
-      identity_manager()->HasAccountWithRefreshToken(account_info3.account_id));
+  EXPECT_TRUE(identity_manager()->HasAccountWithRefreshToken(
+      account_info2.GetAccountId()));
+  EXPECT_TRUE(identity_manager()->HasAccountWithRefreshToken(
+      account_info3.GetAccountId()));
 
   // Remove the token for account2.
   RemoveRefreshTokenForAccount(identity_manager(), account_id2);
 
-  EXPECT_FALSE(
-      identity_manager()->HasAccountWithRefreshToken(account_info2.account_id));
-  EXPECT_TRUE(
-      identity_manager()->HasAccountWithRefreshToken(account_info3.account_id));
+  EXPECT_FALSE(identity_manager()->HasAccountWithRefreshToken(
+      account_info2.GetAccountId()));
+  EXPECT_TRUE(identity_manager()->HasAccountWithRefreshToken(
+      account_info3.GetAccountId()));
 }
 
 TEST_F(IdentityManagerTest,
@@ -941,7 +942,7 @@ TEST_F(IdentityManagerTest,
   // GetAccountsWithRefreshTokens().
   account_tracker()->SeedAccountInfo(kTestGaiaId2, kTestEmail2);
   CoreAccountId account_id2 =
-      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2).account_id;
+      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2).GetAccountId();
   SetRefreshTokenForAccount(identity_manager(), account_id2);
 
   std::vector<CoreAccountInfo> accounts_after_update =
@@ -1027,7 +1028,7 @@ TEST_F(
   // impact the above state.
   account_tracker()->SeedAccountInfo(kTestGaiaId2, kTestEmail2);
   CoreAccountId account_id2 =
-      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2).account_id;
+      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2).GetAccountId();
   SetRefreshTokenForAccount(identity_manager(), account_id2);
 
   EXPECT_FALSE(identity_manager()->HasPrimaryAccountWithRefreshToken(
@@ -1070,12 +1071,12 @@ TEST_F(
   account_tracker()->SeedAccountInfo(kTestGaiaId2, kTestEmail2);
   AccountInfo account_info2 =
       account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2);
-  CoreAccountId account_id2 = account_info2.account_id;
+  CoreAccountId account_id2 = account_info2.GetAccountId();
 
   EXPECT_FALSE(identity_manager()->HasAccountWithRefreshToken(
       primary_account_info.account_id));
-  EXPECT_FALSE(
-      identity_manager()->HasAccountWithRefreshToken(account_info2.account_id));
+  EXPECT_FALSE(identity_manager()->HasAccountWithRefreshToken(
+      account_info2.GetAccountId()));
 
   // Add a refresh token for account_info2 and check that this is reflected by
   // HasAccountWithRefreshToken(.account_id).
@@ -1083,24 +1084,24 @@ TEST_F(
 
   EXPECT_FALSE(identity_manager()->HasAccountWithRefreshToken(
       primary_account_info.account_id));
-  EXPECT_TRUE(
-      identity_manager()->HasAccountWithRefreshToken(account_info2.account_id));
+  EXPECT_TRUE(identity_manager()->HasAccountWithRefreshToken(
+      account_info2.GetAccountId()));
 
   // Go through the same process for the primary account.
   SetRefreshTokenForPrimaryAccount(identity_manager());
 
   EXPECT_TRUE(identity_manager()->HasAccountWithRefreshToken(
       primary_account_info.account_id));
-  EXPECT_TRUE(
-      identity_manager()->HasAccountWithRefreshToken(account_info2.account_id));
+  EXPECT_TRUE(identity_manager()->HasAccountWithRefreshToken(
+      account_info2.GetAccountId()));
 
   // Remove the token for account2.
   RemoveRefreshTokenForAccount(identity_manager(), account_id2);
 
   EXPECT_TRUE(identity_manager()->HasAccountWithRefreshToken(
       primary_account_info.account_id));
-  EXPECT_FALSE(
-      identity_manager()->HasAccountWithRefreshToken(account_info2.account_id));
+  EXPECT_FALSE(identity_manager()->HasAccountWithRefreshToken(
+      account_info2.GetAccountId()));
 }
 
 TEST_F(IdentityManagerTest,
@@ -1113,16 +1114,16 @@ TEST_F(IdentityManagerTest,
   account_tracker()->SeedAccountInfo(kTestGaiaId2, kTestEmail2);
   AccountInfo account_info2 =
       account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2);
-  CoreAccountId account_id2 = account_info2.account_id;
+  CoreAccountId account_id2 = account_info2.GetAccountId();
   SetRefreshTokenForAccount(identity_manager(), account_id2);
 
   GoogleServiceAuthError account_not_found_error =
-      GoogleServiceAuthError(GoogleServiceAuthError::State::ACCOUNT_NOT_FOUND);
+      GoogleServiceAuthError::CreateAccountNotFound();
   GoogleServiceAuthError invalid_gaia_credentials_error =
-      GoogleServiceAuthError(
-          GoogleServiceAuthError::State::INVALID_GAIA_CREDENTIALS);
-  GoogleServiceAuthError transient_error = GoogleServiceAuthError(
-      GoogleServiceAuthError::State::SERVICE_UNAVAILABLE);
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::UNKNOWN);
+  GoogleServiceAuthError transient_error =
+      GoogleServiceAuthError::FromServiceUnavailable("");
 
   // Set a persistent error for |account_id2| and check that it's reflected.
   token_service()->UpdateAuthErrorForTesting(account_id2,
@@ -1171,7 +1172,7 @@ TEST_F(IdentityManagerTest,
   account_tracker()->SeedAccountInfo(kTestGaiaId2, kTestEmail2);
   SetRefreshTokenForAccount(
       identity_manager(),
-      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2).account_id,
+      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2).GetAccountId(),
       "refresh_token_2");
 
   EXPECT_THAT(identity_manager()->GetWrappedBindingKey(), IsEmpty());
@@ -1184,7 +1185,9 @@ TEST_F(IdentityManagerTest,
   SetRefreshTokenForAccount(
       identity_manager(),
       identity_manager()->GetPrimaryAccountId(ConsentLevel::kSignin),
-      "refresh_token_1", primary_account_wrapped_binding_key);
+      "refresh_token_1",
+      signin::TokenBindingInfo(primary_account_wrapped_binding_key,
+                               /*mtls_token_binding=*/false));
   // Add a secondary account and set a refresh token for it.
   account_tracker()->SeedAccountInfo(kTestGaiaId2, kTestEmail2);
   // NOTE: This should NOT happen in production as all accounts are supposed to
@@ -1192,8 +1195,10 @@ TEST_F(IdentityManagerTest,
   const std::vector<uint8_t> secondary_account_wrapped_binding_key = {4, 5, 6};
   SetRefreshTokenForAccount(
       identity_manager(),
-      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2).account_id,
-      "refresh_token_2", secondary_account_wrapped_binding_key);
+      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2).GetAccountId(),
+      "refresh_token_2",
+      signin::TokenBindingInfo(secondary_account_wrapped_binding_key,
+                               /*mtls_token_binding=*/false));
 
   EXPECT_EQ(identity_manager()->GetWrappedBindingKey(),
             primary_account_wrapped_binding_key);
@@ -1211,11 +1216,54 @@ TEST_F(IdentityManagerTest,
   const std::vector<uint8_t> secondary_account_wrapped_binding_key = {1, 2, 3};
   SetRefreshTokenForAccount(
       identity_manager(),
-      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2).account_id,
-      "refresh_token_2", secondary_account_wrapped_binding_key);
+      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2).GetAccountId(),
+      "refresh_token_2",
+      signin::TokenBindingInfo(secondary_account_wrapped_binding_key,
+                               /*mtls_token_binding=*/false));
 
   EXPECT_EQ(identity_manager()->GetWrappedBindingKey(),
             secondary_account_wrapped_binding_key);
+}
+
+TEST_F(IdentityManagerTest, HasAccountWithRefreshTokenBoundToMtls) {
+  account_tracker()->SeedAccountInfo(kTestGaiaId2, kTestEmail2);
+  AccountInfo account_info2 =
+      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2);
+  CoreAccountId account_id2 = account_info2.GetAccountId();
+
+  // Non-existent token should return false.
+  EXPECT_FALSE(
+      identity_manager()->HasAccountWithRefreshTokenBoundToMtls(account_id2));
+
+  base::test::ScopedFeatureList scoped_feature_list(
+      switches::kEnableMtlsTokenBinding);
+
+  // Unbound token should return false.
+  SetRefreshTokenForAccount(identity_manager(), account_id2);
+  EXPECT_FALSE(
+      identity_manager()->HasAccountWithRefreshTokenBoundToMtls(account_id2));
+
+  // Set the token with mtls_token_binding = true.
+  SetRefreshTokenForAccount(
+      identity_manager(), account_id2, "token_val",
+      signin::TokenBindingInfo(/*wrapped_binding_key=*/{},
+                               /*mtls_token_binding=*/true));
+  EXPECT_TRUE(
+      identity_manager()->HasAccountWithRefreshTokenBoundToMtls(account_id2));
+
+  // Disable the feature and check it returns false.
+  {
+    base::test::ScopedFeatureList disabled_feature_list;
+    disabled_feature_list.InitAndDisableFeature(
+        switches::kEnableMtlsTokenBinding);
+    EXPECT_FALSE(
+        identity_manager()->HasAccountWithRefreshTokenBoundToMtls(account_id2));
+  }
+
+  // Remove the token and check it returns false.
+  RemoveRefreshTokenForAccount(identity_manager(), account_id2);
+  EXPECT_FALSE(
+      identity_manager()->HasAccountWithRefreshTokenBoundToMtls(account_id2));
 }
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
@@ -1246,7 +1294,7 @@ TEST_F(IdentityManagerTest, GetErrorStateOfRefreshTokenForAccount) {
   account_tracker()->SeedAccountInfo(kTestGaiaId2, kTestEmail2);
   AccountInfo account_info2 =
       account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2);
-  CoreAccountId account_id2 = account_info2.account_id;
+  CoreAccountId account_id2 = account_info2.GetAccountId();
   EXPECT_EQ(
       GoogleServiceAuthError::AuthErrorNone(),
       identity_manager()->GetErrorStateOfRefreshTokenForAccount(account_id2));
@@ -1263,12 +1311,12 @@ TEST_F(IdentityManagerTest, GetErrorStateOfRefreshTokenForAccount) {
           account_id2));
 
   GoogleServiceAuthError account_not_found_error =
-      GoogleServiceAuthError(GoogleServiceAuthError::State::ACCOUNT_NOT_FOUND);
+      GoogleServiceAuthError::CreateAccountNotFound();
   GoogleServiceAuthError invalid_gaia_credentials_error =
-      GoogleServiceAuthError(
-          GoogleServiceAuthError::State::INVALID_GAIA_CREDENTIALS);
-  GoogleServiceAuthError transient_error = GoogleServiceAuthError(
-      GoogleServiceAuthError::State::SERVICE_UNAVAILABLE);
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::UNKNOWN);
+  GoogleServiceAuthError transient_error =
+      GoogleServiceAuthError::FromServiceUnavailable("");
 
   // Set a persistent error for |account_id2| and check that it's reflected.
   token_service()->UpdateAuthErrorForTesting(account_id2,
@@ -1421,8 +1469,7 @@ TEST_F(IdentityManagerTest,
   // Cancel the pending request in preparation to check that creating an
   // AccessTokenFetcher without a custom factory works as expected as well.
   token_service()->IssueErrorForAllPendingRequestsForAccount(
-      primary_account_id(),
-      GoogleServiceAuthError(GoogleServiceAuthError::REQUEST_CANCELED));
+      primary_account_id(), GoogleServiceAuthError::CreateRequestCanceled());
 
   // Now add a second account and request an access token for it to test
   // that the default URLLoaderFactory is used if none is specified.
@@ -1432,7 +1479,7 @@ TEST_F(IdentityManagerTest,
 
   account_tracker()->SeedAccountInfo(kTestGaiaId2, kTestEmail2);
   CoreAccountId account_id2 =
-      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2).account_id;
+      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2).GetAccountId();
   SetRefreshTokenForAccount(identity_manager(), account_id2, "refresh_token");
 
   callback = base::BindOnce(
@@ -1516,7 +1563,7 @@ TEST_F(IdentityManagerTest,
   run_loop.Run();
 
   EXPECT_TRUE(token_fetcher);
-  EXPECT_EQ(GoogleServiceAuthError(GoogleServiceAuthError::ACCOUNT_NOT_FOUND),
+  EXPECT_EQ(GoogleServiceAuthError::CreateAccountNotFound(),
             identity_manager_diagnostics_observer()
                 ->on_access_token_request_completed_error());
 }
@@ -1557,10 +1604,18 @@ TEST_F(IdentityManagerTest,
   EXPECT_EQ(ScopeSet({GaiaConstants::kChromeSyncOAuth2Scope}),
             identity_manager_diagnostics_observer()
                 ->on_access_token_request_completed_scopes());
-  EXPECT_EQ(GoogleServiceAuthError(GoogleServiceAuthError::NONE),
+  EXPECT_EQ(GoogleServiceAuthError::AuthErrorNone(),
             identity_manager_diagnostics_observer()
                 ->on_access_token_request_completed_error());
   histogram_tester.ExpectUniqueSample("Signin.AccessTokenFetch.Success", 0, 1);
+  histogram_tester.ExpectTotalCount(
+      "Signin.AccessTokenFetch.Latency.Request.Success", 1);
+  histogram_tester.ExpectTotalCount(
+      "Signin.AccessTokenFetch.Latency.EndToEnd.Success", 1);
+  histogram_tester.ExpectTotalCount(
+      "Signin.AccessTokenFetch.Latency.Request.Failure", 0);
+  histogram_tester.ExpectTotalCount(
+      "Signin.AccessTokenFetch.Latency.EndToEnd.Failure", 0);
 }
 
 TEST_F(IdentityManagerTest,
@@ -1572,7 +1627,7 @@ TEST_F(IdentityManagerTest,
 
   account_tracker()->SeedAccountInfo(kTestGaiaId2, kTestEmail2);
   CoreAccountId account_id2 =
-      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2).account_id;
+      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2).GetAccountId();
   SetRefreshTokenForAccount(identity_manager(), account_id2, "refresh_token");
 
   AccessTokenFetcher::TokenCallback callback = base::BindOnce(
@@ -1589,11 +1644,19 @@ TEST_F(IdentityManagerTest,
   run_loop.Run();
 
   EXPECT_TRUE(token_fetcher);
-  EXPECT_EQ(GoogleServiceAuthError(GoogleServiceAuthError::ACCOUNT_NOT_FOUND),
+  EXPECT_EQ(GoogleServiceAuthError::CreateAccountNotFound(),
             identity_manager_diagnostics_observer()
                 ->on_access_token_request_completed_error());
   histogram_tester.ExpectUniqueSample(
       "Signin.AccessTokenFetch.Failure.AccountNotFound", 0, 1);
+  histogram_tester.ExpectTotalCount(
+      "Signin.AccessTokenFetch.Latency.Request.Failure", 1);
+  histogram_tester.ExpectTotalCount(
+      "Signin.AccessTokenFetch.Latency.EndToEnd.Failure", 1);
+  histogram_tester.ExpectTotalCount(
+      "Signin.AccessTokenFetch.Latency.Request.Success", 0);
+  histogram_tester.ExpectTotalCount(
+      "Signin.AccessTokenFetch.Latency.EndToEnd.Success", 0);
 }
 
 TEST_F(IdentityManagerTest, GetAccountsCookieMutator) {
@@ -1667,41 +1730,41 @@ TEST_F(IdentityManagerTest,
        CallbackSentOnSecondaryAccountRefreshTokenUpdateWithValidToken) {
   AccountInfo expected_account_info =
       MakeAccountAvailable(identity_manager(), kTestEmail2);
-  EXPECT_EQ(kTestEmail2, expected_account_info.email);
+  EXPECT_EQ(kTestEmail2, expected_account_info.GetEmail());
 
   CoreAccountInfo account_info =
       identity_manager_observer()->AccountFromRefreshTokenUpdatedCallback();
-  EXPECT_EQ(expected_account_info.account_id, account_info.account_id);
-  EXPECT_EQ(expected_account_info.gaia, account_info.gaia);
-  EXPECT_EQ(expected_account_info.email, account_info.email);
+  EXPECT_EQ(expected_account_info.GetAccountId(), account_info.account_id);
+  EXPECT_EQ(expected_account_info.GetGaiaId(), account_info.gaia);
+  EXPECT_EQ(expected_account_info.GetEmail(), account_info.email);
 }
 
 TEST_F(IdentityManagerTest,
        CallbackSentOnSecondaryAccountRefreshTokenUpdateWithInvalidToken) {
   AccountInfo expected_account_info =
       MakeAccountAvailable(identity_manager(), kTestEmail2);
-  EXPECT_EQ(kTestEmail2, expected_account_info.email);
+  EXPECT_EQ(kTestEmail2, expected_account_info.GetEmail());
 
   SetInvalidRefreshTokenForAccount(identity_manager(),
-                                   expected_account_info.account_id);
+                                   expected_account_info.GetAccountId());
 
   CoreAccountInfo account_info =
       identity_manager_observer()->AccountFromRefreshTokenUpdatedCallback();
-  EXPECT_EQ(expected_account_info.account_id, account_info.account_id);
-  EXPECT_EQ(expected_account_info.gaia, account_info.gaia);
-  EXPECT_EQ(expected_account_info.email, account_info.email);
+  EXPECT_EQ(expected_account_info.GetAccountId(), account_info.account_id);
+  EXPECT_EQ(expected_account_info.GetGaiaId(), account_info.gaia);
+  EXPECT_EQ(expected_account_info.GetEmail(), account_info.email);
 }
 
 TEST_F(IdentityManagerTest, CallbackSentOnSecondaryAccountRefreshTokenRemoval) {
   AccountInfo expected_account_info =
       MakeAccountAvailable(identity_manager(), kTestEmail2);
-  EXPECT_EQ(kTestEmail2, expected_account_info.email);
+  EXPECT_EQ(kTestEmail2, expected_account_info.GetEmail());
 
   RemoveRefreshTokenForAccount(identity_manager(),
-                               expected_account_info.account_id);
+                               expected_account_info.GetAccountId());
 
   EXPECT_EQ(
-      expected_account_info.account_id,
+      expected_account_info.GetAccountId(),
       identity_manager_observer()->AccountIdFromRefreshTokenRemovedCallback());
 }
 
@@ -1718,13 +1781,13 @@ TEST_F(
           .WithCookie(true)
           .WithGaiaId(kTestGaiaId2)
           .Build(kTestEmail2));
-  EXPECT_EQ(kTestEmail2, expected_account_info.email);
+  EXPECT_EQ(kTestEmail2, expected_account_info.GetEmail());
 
   CoreAccountInfo account_info =
       identity_manager_observer()->AccountFromRefreshTokenUpdatedCallback();
-  EXPECT_EQ(expected_account_info.account_id, account_info.account_id);
-  EXPECT_EQ(expected_account_info.gaia, account_info.gaia);
-  EXPECT_EQ(expected_account_info.email, account_info.email);
+  EXPECT_EQ(expected_account_info.GetAccountId(), account_info.account_id);
+  EXPECT_EQ(expected_account_info.GetGaiaId(), account_info.gaia);
+  EXPECT_EQ(expected_account_info.GetEmail(), account_info.email);
 }
 
 TEST_F(
@@ -1739,16 +1802,16 @@ TEST_F(
           .WithCookie(true)
           .WithGaiaId(kTestGaiaId2)
           .Build(kTestEmail2));
-  EXPECT_EQ(kTestEmail2, expected_account_info.email);
+  EXPECT_EQ(kTestEmail2, expected_account_info.GetEmail());
 
   SetInvalidRefreshTokenForAccount(identity_manager(),
-                                   expected_account_info.account_id);
+                                   expected_account_info.GetAccountId());
 
   CoreAccountInfo account_info =
       identity_manager_observer()->AccountFromRefreshTokenUpdatedCallback();
-  EXPECT_EQ(expected_account_info.account_id, account_info.account_id);
-  EXPECT_EQ(expected_account_info.gaia, account_info.gaia);
-  EXPECT_EQ(expected_account_info.email, account_info.email);
+  EXPECT_EQ(expected_account_info.GetAccountId(), account_info.account_id);
+  EXPECT_EQ(expected_account_info.GetGaiaId(), account_info.gaia);
+  EXPECT_EQ(expected_account_info.GetEmail(), account_info.email);
 }
 
 TEST_F(IdentityManagerTest,
@@ -1762,13 +1825,13 @@ TEST_F(IdentityManagerTest,
           .WithCookie(true)
           .WithGaiaId(kTestGaiaId2)
           .Build(kTestEmail2));
-  EXPECT_EQ(kTestEmail2, expected_account_info.email);
+  EXPECT_EQ(kTestEmail2, expected_account_info.GetEmail());
 
   RemoveRefreshTokenForAccount(identity_manager(),
-                               expected_account_info.account_id);
+                               expected_account_info.GetAccountId());
 
   EXPECT_EQ(
-      expected_account_info.account_id,
+      expected_account_info.GetAccountId(),
       identity_manager_observer()->AccountIdFromRefreshTokenRemovedCallback());
 }
 
@@ -1993,14 +2056,21 @@ TEST_F(IdentityManagerTest, GetAccountsInCookieJarWithNoAccounts) {
   SetListAccountsResponseNoAccounts(test_url_loader_factory());
 
   // Do an initial call to GetAccountsInCookieJar(). This call should return no
-  // accounts but should also trigger an internal update and eventual
-  // notification that the accounts in the cookie jar have been updated.
+  // accounts.
+  // If 'kAvoidAutoTriggerListAccountsOnStale' is disabled, it should also
+  // trigger an internal update and eventual notification that the accounts
+  // in the cookie jar have been updated.
   const AccountsInCookieJarInfo& accounts_in_cookie_jar =
       identity_manager()->GetAccountsInCookieJar();
   EXPECT_FALSE(accounts_in_cookie_jar.AreAccountsFresh());
   EXPECT_TRUE(
       accounts_in_cookie_jar.GetPotentiallyInvalidSignedInAccounts().empty());
   EXPECT_TRUE(accounts_in_cookie_jar.GetSignedOutAccounts().empty());
+
+  if (base::FeatureList::IsEnabled(
+          switches::kAvoidAutoTriggerListAccountsOnStale)) {
+    identity_manager()->GetAccountsCookieMutator()->TriggerCookieJarUpdate();
+  }
 
   run_loop.Run();
 
@@ -2025,14 +2095,21 @@ TEST_F(IdentityManagerTest, GetAccountsInCookieJarWithOneAccount) {
                                     test_url_loader_factory());
 
   // Do an initial call to GetAccountsInCookieJar(). This call should return no
-  // accounts but should also trigger an internal update and eventual
-  // notification that the accounts in the cookie jar have been updated.
+  // accounts.
+  // If 'kAvoidAutoTriggerListAccountsOnStale' is disabled, it should also
+  // trigger an internal update and eventual notification that the accounts
+  // in the cookie jar have been updated.
   const AccountsInCookieJarInfo& accounts_in_cookie_jar =
       identity_manager()->GetAccountsInCookieJar();
   EXPECT_FALSE(accounts_in_cookie_jar.AreAccountsFresh());
   EXPECT_TRUE(
       accounts_in_cookie_jar.GetPotentiallyInvalidSignedInAccounts().empty());
   EXPECT_TRUE(accounts_in_cookie_jar.GetSignedOutAccounts().empty());
+
+  if (base::FeatureList::IsEnabled(
+          switches::kAvoidAutoTriggerListAccountsOnStale)) {
+    identity_manager()->GetAccountsCookieMutator()->TriggerCookieJarUpdate();
+  }
 
   run_loop.Run();
 
@@ -2065,14 +2142,21 @@ TEST_F(IdentityManagerTest, GetAccountsInCookieJarWithTwoAccounts) {
                                      kTestGaiaId2, test_url_loader_factory());
 
   // Do an initial call to GetAccountsInCookieJar(). This call should return no
-  // accounts but should also trigger an internal update and eventual
-  // notification that the accounts in the cookie jar have been updated.
+  // accounts.
+  // If 'kAvoidAutoTriggerListAccountsOnStale' is disabled, it should also
+  // trigger an internal update and eventual notification that the accounts
+  // in the cookie jar have been updated.
   const AccountsInCookieJarInfo& accounts_in_cookie_jar =
       identity_manager()->GetAccountsInCookieJar();
   EXPECT_FALSE(accounts_in_cookie_jar.AreAccountsFresh());
   EXPECT_TRUE(
       accounts_in_cookie_jar.GetPotentiallyInvalidSignedInAccounts().empty());
   EXPECT_TRUE(accounts_in_cookie_jar.GetSignedOutAccounts().empty());
+
+  if (base::FeatureList::IsEnabled(
+          switches::kAvoidAutoTriggerListAccountsOnStale)) {
+    identity_manager()->GetAccountsCookieMutator()->TriggerCookieJarUpdate();
+  }
 
   run_loop.Run();
 
@@ -2170,7 +2254,8 @@ TEST_F(IdentityManagerTest, CallbackSentOnAccountsCookieDeletedByUserAction) {
   auto cookie = net::CanonicalCookie::CreateUnsafeCookieForTesting(
       "SAPISID", std::string(), ".google.com", "/", base::Time(), base::Time(),
       base::Time(), base::Time(), /*secure=*/true, false,
-      net::CookieSameSite::NO_RESTRICTION, net::COOKIE_PRIORITY_DEFAULT);
+      net::CookieSameSite::NO_RESTRICTION, net::COOKIE_PRIORITY_DEFAULT,
+      net::CookieSourceType::kOther);
   SimulateCookieDeletedByUser(identity_manager()->GetGaiaCookieManagerService(),
                               *cookie);
   run_loop.Run();
@@ -2202,7 +2287,8 @@ TEST_F(IdentityManagerTest, OnNetworkInitialized) {
   auto cookie = net::CanonicalCookie::CreateUnsafeCookieForTesting(
       "SAPISID", std::string(), ".google.com", "/", base::Time(), base::Time(),
       base::Time(), base::Time(), /*secure=*/true, false,
-      net::CookieSameSite::NO_RESTRICTION, net::COOKIE_PRIORITY_DEFAULT);
+      net::CookieSameSite::NO_RESTRICTION, net::COOKIE_PRIORITY_DEFAULT,
+      net::CookieSourceType::kOther);
   test_cookie_manager_ptr->DispatchCookieChange(net::CookieChangeInfo(
       *cookie, net::CookieAccessResult(), net::CookieChangeCause::EXPLICIT));
   run_loop.Run();
@@ -2264,9 +2350,9 @@ TEST_F(IdentityManagerTest, FindExtendedAccountInfo) {
   const AccountInfo extended_account_info =
       identity_manager()->FindExtendedAccountInfo(account_info);
   EXPECT_TRUE(!extended_account_info.IsEmpty());
-  EXPECT_EQ(account_info.gaia, extended_account_info.gaia);
-  EXPECT_EQ(account_info.email, extended_account_info.email);
-  EXPECT_EQ(account_info.account_id, extended_account_info.account_id);
+  EXPECT_EQ(account_info.gaia, extended_account_info.GetGaiaId());
+  EXPECT_EQ(account_info.email, extended_account_info.GetEmail());
+  EXPECT_EQ(account_info.account_id, extended_account_info.GetAccountId());
 }
 
 // Checks that FindExtendedAccountInfoByAccountId() returns information about
@@ -2290,9 +2376,9 @@ TEST_F(IdentityManagerTest, FindExtendedAccountInfoByAccountId) {
   maybe_account_info = identity_manager()->FindExtendedAccountInfoByAccountId(
       account_info.account_id);
   EXPECT_FALSE(maybe_account_info.IsEmpty());
-  EXPECT_EQ(account_info.account_id, maybe_account_info.account_id);
-  EXPECT_EQ(account_info.email, maybe_account_info.email);
-  EXPECT_EQ(account_info.gaia, maybe_account_info.gaia);
+  EXPECT_EQ(account_info.account_id, maybe_account_info.GetAccountId());
+  EXPECT_EQ(account_info.email, maybe_account_info.GetEmail());
+  EXPECT_EQ(account_info.gaia, maybe_account_info.GetGaiaId());
 }
 
 // Checks that FindExtendedAccountInfoByEmailAddress() returns information about
@@ -2317,9 +2403,9 @@ TEST_F(IdentityManagerTest, FindExtendedAccountInfoByEmailAddress) {
       identity_manager()->FindExtendedAccountInfoByEmailAddress(
           account_info.email);
   EXPECT_FALSE(maybe_account_info.IsEmpty());
-  EXPECT_EQ(account_info.account_id, maybe_account_info.account_id);
-  EXPECT_EQ(account_info.email, maybe_account_info.email);
-  EXPECT_EQ(account_info.gaia, maybe_account_info.gaia);
+  EXPECT_EQ(account_info.account_id, maybe_account_info.GetAccountId());
+  EXPECT_EQ(account_info.email, maybe_account_info.GetEmail());
+  EXPECT_EQ(account_info.gaia, maybe_account_info.GetGaiaId());
 }
 
 // Checks that FindExtendedAccountInfoByGaiaId() returns information about the
@@ -2342,9 +2428,9 @@ TEST_F(IdentityManagerTest, FindExtendedAccountInfoByGaiaId) {
   maybe_account_info =
       identity_manager()->FindExtendedAccountInfoByGaiaId(account_info.gaia);
   EXPECT_FALSE(maybe_account_info.IsEmpty());
-  EXPECT_EQ(account_info.account_id, maybe_account_info.account_id);
-  EXPECT_EQ(account_info.email, maybe_account_info.email);
-  EXPECT_EQ(account_info.gaia, maybe_account_info.gaia);
+  EXPECT_EQ(account_info.account_id, maybe_account_info.GetAccountId());
+  EXPECT_EQ(account_info.email, maybe_account_info.GetEmail());
+  EXPECT_EQ(account_info.gaia, maybe_account_info.GetGaiaId());
 }
 
 TEST_F(IdentityManagerTest, FindExtendedPrimaryAccountInfo) {
@@ -2358,9 +2444,9 @@ TEST_F(IdentityManagerTest, FindExtendedPrimaryAccountInfo) {
   CoreAccountInfo core_info =
       identity_manager()->GetPrimaryAccountInfo(ConsentLevel::kSignin);
   EXPECT_FALSE(extended_info.IsEmpty());
-  EXPECT_EQ(core_info.account_id, extended_info.account_id);
-  EXPECT_EQ(core_info.email, extended_info.email);
-  EXPECT_EQ(core_info.gaia, extended_info.gaia);
+  EXPECT_EQ(core_info.account_id, extended_info.GetAccountId());
+  EXPECT_EQ(core_info.email, extended_info.GetEmail());
+  EXPECT_EQ(core_info.gaia, extended_info.GetGaiaId());
 
 #if !BUILDFLAG(IS_CHROMEOS)
   // It's not possible to sign out on Ash.
@@ -2400,24 +2486,25 @@ TEST_F(IdentityManagerTest, ObserveOnAccountUpdated) {
       MakeAccountAvailable(identity_manager(), kTestEmail3);
 
   SimulateSuccessfulFetchOfAccountInfo(
-      identity_manager(), account_info.account_id, account_info.email,
-      account_info.gaia, kTestHostedDomain, kTestFullName, kTestGivenName,
-      kTestLocale, kTestPictureUrl);
+      identity_manager(), account_info.GetAccountId(), account_info.GetEmail(),
+      account_info.GetGaiaId(), kTestHostedDomain, kTestFullName,
+      kTestGivenName, kTestLocale, kTestPictureUrl);
 
-  EXPECT_EQ(account_info.account_id, identity_manager_observer()
+  EXPECT_EQ(account_info.GetAccountId(),
+            identity_manager_observer()
+                ->AccountFromAccountUpdatedCallback()
+                .GetAccountId());
+  EXPECT_EQ(account_info.GetEmail(), identity_manager_observer()
                                          ->AccountFromAccountUpdatedCallback()
-                                         .account_id);
-  EXPECT_EQ(
-      account_info.email,
-      identity_manager_observer()->AccountFromAccountUpdatedCallback().email);
+                                         .GetEmail());
 }
 
 TEST_F(IdentityManagerTest, TestOnAccountRemovedWithInfoCallback) {
   AccountInfo account_info =
       MakeAccountAvailable(identity_manager(), kTestEmail2);
-  EXPECT_EQ(kTestEmail2, account_info.email);
+  EXPECT_EQ(kTestEmail2, account_info.GetEmail());
 
-  account_tracker()->RemoveAccount(account_info.account_id);
+  account_tracker()->RemoveAccount(account_info.GetAccountId());
 
   // Check if OnAccountRemovedWithInfo is called after removing |account_info|
   // by RemoveAccount().
@@ -2425,14 +2512,14 @@ TEST_F(IdentityManagerTest, TestOnAccountRemovedWithInfoCallback) {
       identity_manager_observer()->WasCalledAccountRemovedWithInfoCallback());
 
   // Check if the passed AccountInfo is the same to the removing one.
-  EXPECT_EQ(account_info.account_id,
+  EXPECT_EQ(account_info.GetAccountId(),
             identity_manager_observer()
                 ->AccountFromAccountRemovedWithInfoCallback()
-                .account_id);
-  EXPECT_EQ(account_info.email,
+                .GetAccountId());
+  EXPECT_EQ(account_info.GetEmail(),
             identity_manager_observer()
                 ->AccountFromAccountRemovedWithInfoCallback()
-                .email);
+                .GetEmail());
 }
 
 TEST_F(IdentityManagerTest, TestPickAccountIdForAccount) {
@@ -2449,9 +2536,9 @@ TEST_F(IdentityManagerTest, RefreshAccountInfoIfStale) {
   identity_manager()->RefreshAccountInfoIfStale(account_info.GetAccountId());
 
   SimulateSuccessfulFetchOfAccountInfo(
-      identity_manager(), account_info.account_id, account_info.email,
-      account_info.gaia, kTestHostedDomain, kTestFullName, kTestGivenName,
-      kTestLocale, kTestPictureUrl);
+      identity_manager(), account_info.GetAccountId(), account_info.GetEmail(),
+      account_info.GetGaiaId(), kTestHostedDomain, kTestFullName,
+      kTestGivenName, kTestLocale, kTestPictureUrl);
 
   const AccountInfo& refreshed_account_info =
       identity_manager_observer()->AccountFromAccountUpdatedCallback();
@@ -2481,8 +2568,10 @@ TEST_F(IdentityManagerTest, BatchOfPrimaryAccountChanges) {
   identity_manager_observer()->SetOnPrimaryAccountChangedCallback(
       primary_account_callback);
 
+  EXPECT_FALSE(identity_manager()->IsBatchOfPrimaryAccountChangesInProgress());
   base::ScopedClosureRunner scoped_closure_runner =
       identity_manager()->StartBatchOfPrimaryAccountChanges();
+  EXPECT_TRUE(identity_manager()->IsBatchOfPrimaryAccountChangesInProgress());
   EXPECT_EQ(on_primary_account_changed_called, 0ul);
   ClearPrimaryAccount(identity_manager());
   EXPECT_EQ(on_primary_account_changed_called, 1ul);
@@ -2497,6 +2586,7 @@ TEST_F(IdentityManagerTest, BatchOfPrimaryAccountChanges) {
       primary_account_callback);
 
   scoped_closure_runner.RunAndReset();
+  EXPECT_FALSE(identity_manager()->IsBatchOfPrimaryAccountChangesInProgress());
   EXPECT_EQ(identity_manager_observer()
                 ->GetOnEndBatchOfPrimaryAccountChangesCalledCount(),
             1ul);

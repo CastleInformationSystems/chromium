@@ -7,7 +7,6 @@
 
 #include <memory>
 
-#include "chrome/browser/device_reauth/chrome_device_authenticator_factory.h"
 #include "chrome/browser/device_reauth/win/authenticator_win.h"
 #include "components/device_reauth/device_authenticator.h"
 #include "components/device_reauth/device_authenticator_common.h"
@@ -33,9 +32,9 @@ class DeviceAuthenticatorWin : public DeviceAuthenticatorCommon {
   void AuthenticateWithMessage(const std::u16string& message,
                                AuthenticateCallback callback) override;
 
-  // Should be called by the object using the authenticator if the purpose
-  // for which the auth was requested becomes obsolete or the object is
-  // destroyed.
+  // Cancels the ongoing authentication if present, invoking `callback_` with
+  // false. Note that the OS authentication dialog on Windows cannot be
+  // dismissed programmatically.
   void Cancel() override;
 
   // Asks Windows if user has configured and enabled biometrics on
@@ -46,12 +45,14 @@ class DeviceAuthenticatorWin : public DeviceAuthenticatorCommon {
       AuthenticatorWinInterface* authenticator);
 
  private:
-  // Records authentication status and executes |callback| with |success|
-  // parameter.
-  void OnAuthenticationCompleted(base::OnceCallback<void(bool)> callback,
-                                 bool success);
+  // Records authentication status and executes `callback` (or `callback_` when
+  // `kDeviceAuthenticatorWinCancel` is enabled) with `success` parameter.
+  void OnAuthenticationCompleted(AuthenticateCallback callback, bool success);
 
   std::unique_ptr<AuthenticatorWinInterface> authenticator_;
+
+  // Callback to be executed after the authentication completes.
+  AuthenticateCallback callback_;
 
   // Factory for weak pointers to this class.
   base::WeakPtrFactory<DeviceAuthenticatorWin> weak_ptr_factory_{this};

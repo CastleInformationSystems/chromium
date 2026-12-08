@@ -49,6 +49,14 @@ class MockAutofillManager : public AutofillManager {
                const FieldGlobalId& field_id,
                const std::u16string& old_value),
               (override));
+  MOCK_METHOD(
+      void,
+      OnDidDetectJavaScriptAutofillImpl,
+      (const FormData& form,
+       const FieldGlobalId& trigger_field_id,
+       const std::vector<JavaScriptFieldModification>& field_modifications,
+       base::TimeTicks detection_start_timestamp),
+      (override));
   MOCK_METHOD(void,
               OnLoadedServerPredictionsImpl,
               ((base::span<const raw_ref<FormStructure>>)),
@@ -56,6 +64,10 @@ class MockAutofillManager : public AutofillManager {
   MOCK_METHOD(void,
               OnFormSubmittedImpl,
               (const FormData& form, mojom::SubmissionSource source),
+              (override));
+  MOCK_METHOD(void,
+              OnFormWithEmailVerificationTokenSubmittedImpl,
+              (const FormData& form, const FieldGlobalId& email_field_id),
               (override));
   MOCK_METHOD(void,
               OnCaretMovedInFormFieldImpl,
@@ -73,14 +85,16 @@ class MockAutofillManager : public AutofillManager {
               OnTextFieldDidScrollImpl,
               (const FormData& form, const FieldGlobalId& field_id),
               (override));
-  MOCK_METHOD(void,
-              OnAskForValuesToFillImpl,
-              (const FormData& form,
-               const FieldGlobalId& field_id,
-               const gfx::Rect& caret_bounds,
-               AutofillSuggestionTriggerSource trigger_source,
-               std::optional<PasswordSuggestionRequest> password_request),
-              (override));
+  MOCK_METHOD(
+      void,
+      OnAskForValuesToFillImpl,
+      (const FormData& form,
+       const FieldGlobalId& field_id,
+       const gfx::Rect& caret_bounds,
+       AutofillSuggestionTriggerSource trigger_source,
+       std::optional<PasswordSuggestionRequest> password_request,
+       base::ScopedClosureRunner scoped_on_after_ask_for_values_to_fill),
+      (override));
   MOCK_METHOD(void,
               OnFocusOnFormFieldImpl,
               (const FormData& form, const FieldGlobalId& field_id),
@@ -91,10 +105,7 @@ class MockAutofillManager : public AutofillManager {
               (override));
   MOCK_METHOD(bool, ShouldParseForms, (), (override));
   MOCK_METHOD(void, OnBeforeProcessParsedForms, (), (override));
-  MOCK_METHOD(void,
-              OnFormProcessed,
-              (const FormData& form_data, const FormStructure& form_structure),
-              (override));
+  MOCK_METHOD(void, OnFormProcessed, (const FormStructure& form), (override));
   MOCK_METHOD(void,
               ReportAutofillWebOTPMetrics,
               (bool used_web_otp),
@@ -103,10 +114,10 @@ class MockAutofillManager : public AutofillManager {
               FillOrPreviewField,
               (mojom::ActionPersistence action_persistence,
                mojom::FieldActionType action_type,
-               const FormData& form,
-               const FormFieldData& field,
+               const FormGlobalId& form_id,
+               const FieldGlobalId& field_id,
                const std::u16string& value,
-               SuggestionType type,
+               FillingProduct filling_product,
                std::optional<FieldType> field_type_used),
               (override));
   MOCK_METHOD(CreditCardAccessManager*,
@@ -116,7 +127,7 @@ class MockAutofillManager : public AutofillManager {
   MOCK_METHOD(const CreditCardAccessManager*,
               GetCreditCardAccessManager,
               (),
-              (const override));
+              (const, override));
 
   base::WeakPtr<AutofillManager> GetWeakPtr() override;
 

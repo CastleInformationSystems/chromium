@@ -16,7 +16,6 @@
 #include "base/functional/callback.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/process/process.h"
-#include "base/test/scoped_feature_list.h"
 #include "base/test/scoped_logging_settings.h"
 #include "base/test/test_mock_time_task_runner.h"
 #include "build/build_config.h"
@@ -30,7 +29,6 @@
 #include "crypto/scoped_fake_user_verifying_key_provider.h"
 #include "device/bluetooth/bluetooth_adapter_factory.h"
 #include "device/fido/enclave/constants.h"
-#include "device/fido/public/features.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "services/network/test/test_url_loader_factory.h"
 
@@ -55,6 +53,7 @@ class IdentityTestEnvironment;
 }  // namespace signin
 
 namespace webauthn {
+class FakeCmtgDeviceKeyProvider;
 class PasskeyModel;
 }  // namespace webauthn
 
@@ -92,8 +91,15 @@ class EnclaveAuthenticatorTestBase : public SyncTest {
   webauthn::PasskeyModel& passkey_model();
   EnclaveManager& enclave_manager();
 
+  // This makes it so that a UV key provider is returned (i.e. non-null),
+  // simulating that the platform supports user-verifying keys. By default, UV
+  // key availability is true.
   void EnableUVKeySupport(bool fake_hardware_backing = false);
-  void DisableUVKeySupport();
+
+  // This lets clients override UV key availability after UV key support is
+  // enabled with `EnableUVKeySupport`. On some platforms (e.g. Windows), UV
+  // keys may be supported but not available.
+  void OverrideUVKeyAvailability(bool available);
   bool IsUVPAA();
   void SetBiometricsEnabled(bool enabled);
   void AddTestPasskeyToModel();
@@ -120,6 +126,12 @@ class EnclaveAuthenticatorTestBase : public SyncTest {
 
   void WaitForEnclaveLoaded();
 
+  // Returns the fake CMTG device key provider. It acts as the CryptAuth CMTG
+  // wrapper key service behind the real CryptauthCmtgDeviceKeyProvider.
+  webauthn::FakeCmtgDeviceKeyProvider& cmtg_device_key_provider_fake() {
+    return *cmtg_device_key_provider_fake_;
+  }
+
   scoped_refptr<base::TestMockTimeTaskRunner> timer_task_runner_;
   net::EmbeddedTestServer https_server_{net::EmbeddedTestServer::TYPE_HTTPS};
   std::unique_ptr<TempDir> temp_dir_;
@@ -140,10 +152,15 @@ class EnclaveAuthenticatorTestBase : public SyncTest {
   std::unique_ptr<device::fido::mac::ScopedBiometricsOverride>
       biometrics_override_;
   std::unique_ptr<device::fido::icloud_keychain::Fake> fake_icloud_keychain_;
-  std::unique_ptr<ScopedICloudDriveOverride> scoped_icloud_drive_override_;
+  std::unique_ptr<ScopedICloudKeychainOverride>
+      scoped_icloud_keychain_override_;
 #endif
   std::unique_ptr<FakeRecoveryKeyStore> recovery_key_store_;
+  std::unique_ptr<webauthn::FakeCmtgDeviceKeyProvider>
+      cmtg_device_key_provider_fake_;
   std::unique_ptr<WebAuthnScopedFakeUnexportableKeyProvider> fake_hw_provider_;
+  std::unique_ptr<crypto::ScopedUserVerifyingKeysSupportedOverride>
+      uvkey_override_;
   network::TestURLLoaderFactory url_loader_factory_;
   std::unique_ptr<device::BluetoothAdapterFactory::GlobalOverrideValues>
       bluetooth_values_for_testing_;
@@ -154,8 +171,6 @@ class EnclaveAuthenticatorTestBase : public SyncTest {
   logging::ScopedVmoduleSwitches scoped_vmodule_;
   bool sync_feature_enabled_ = true;
   base::OnceCallback<void(AuthenticationFactorsResult)> cached_connection_cb_;
-  base::test::ScopedFeatureList scoped_feature_list_{
-      device::kWebAuthnSignalApiHidePasskeys};
 };
 
 #endif  // CHROME_BROWSER_WEBAUTHN_ENCLAVE_AUTHENTICATOR_BROWSERTEST_BASE_H_

@@ -130,6 +130,29 @@ void GridTrackSizingAlgorithm::CacheGridItemsProperties(
 }
 
 // static
+void GridTrackSizingAlgorithm::CacheSubgridItemsProperties(
+    const GridLayoutTrackCollection& track_collection,
+    GridItems* grid_items,
+    GridTrackSizingDirection track_direction) {
+  DCHECK(grid_items);
+
+  for (auto& grid_item : grid_items->IncludeSubgriddedItems()) {
+    if (!grid_item.IsSubgrid()) {
+      continue;
+    }
+
+    const auto& range_indices = grid_item.RangeIndices(track_direction);
+    auto& track_span_properties = (track_direction == kForColumns)
+                                      ? grid_item.column_span_properties
+                                      : grid_item.row_span_properties;
+    track_span_properties.ResetType();
+    for (auto i = range_indices.begin; i <= range_indices.end; ++i) {
+      track_span_properties |= track_collection.RangeProperties(i);
+    }
+  }
+}
+
+// static
 LayoutUnit GridTrackSizingAlgorithm::CalculateGutterSize(
     const ComputedStyle& container_style,
     const LogicalSize& container_available_size,
@@ -242,7 +265,21 @@ GridTrackSizingAlgorithm::ComputeFirstSetGeometry(
       break;
   }
 
-  switch (content_alignment.GetPosition()) {
+  // For grid-lanes containers with 'track-reverse', the grid axis fills from
+  // the last line, so 'flow-start'/'flow-end' swap with their usual 'start'/
+  // 'end' offsets.  We only check for `track-reverse` here because we only work
+  // with grid-axis content alignment here.
+  ContentPosition position = content_alignment.GetUsedPosition();
+  if (container_style.IsDisplayGridLanes() &&
+      container_style.IsReverseGridLanesTrackDirection()) {
+    if (position == ContentPosition::kFlowStart) {
+      position = ContentPosition::kEnd;
+    } else if (position == ContentPosition::kFlowEnd) {
+      position = ContentPosition::kStart;
+    }
+  }
+
+  switch (position) {
     case ContentPosition::kLeft: {
       DCHECK(is_for_columns);
       if (IsLtr(container_style.Direction())) {
@@ -266,16 +303,19 @@ GridTrackSizingAlgorithm::ComputeFirstSetGeometry(
       return geometry;
     }
     case ContentPosition::kEnd:
-    case ContentPosition::kFlexEnd: {
+    case ContentPosition::kFlowEnd: {
       geometry.start_offset += FreeSpace();
       return geometry;
     }
     case ContentPosition::kStart:
-    case ContentPosition::kFlexStart:
+    case ContentPosition::kFlowStart:
     case ContentPosition::kNormal:
     case ContentPosition::kBaseline:
     case ContentPosition::kLastBaseline:
       return geometry;
+    case ContentPosition::kFlexStart:
+    case ContentPosition::kFlexEnd:
+      NOTREACHED();
   }
 }
 
@@ -1040,7 +1080,7 @@ void GridTrackSizingAlgorithm::StretchAutoTracks(
   // (or default) content distribution in the respective axis.
   if (content_alignment.Distribution() != ContentDistributionType::kStretch &&
       (content_alignment.Distribution() != ContentDistributionType::kDefault ||
-       content_alignment.GetPosition() != ContentPosition::kNormal)) {
+       content_alignment.GetComputedPosition() != ContentPosition::kNormal)) {
     return;
   }
 

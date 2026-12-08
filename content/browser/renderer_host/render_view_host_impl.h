@@ -40,7 +40,7 @@
 #include "third_party/blink/public/web/web_ax_enums.h"
 #include "third_party/perfetto/include/perfetto/tracing/traced_value_forward.h"
 #include "third_party/skia/include/core/SkColor.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom-forward.h"
 
 namespace blink {
 namespace web_pref {
@@ -223,10 +223,11 @@ class CONTENT_EXPORT RenderViewHostImpl
 
   // Tells the renderer process to request a page-scale animation based on the
   // specified point/rect.
-  void AnimateDoubleTapZoom(const gfx::Point& point, const gfx::Rect& rect);
+  void AnimateDoubleTapZoom(const gfx::Point& point,
+                            const gfx::Rect& rect) override;
 
   // Requests a page-scale animation based on the specified rect.
-  void ZoomToFindInPageRect(const gfx::Rect& rect_to_zoom);
+  void ZoomToFindInPageRect(const gfx::Rect& rect_to_zoom) override;
 
   // Tells the renderer view to focus the first (last if reverse is true) node.
   void SetInitialFocus(bool reverse);
@@ -241,10 +242,7 @@ class CONTENT_EXPORT RenderViewHostImpl
 
   // Called when the RenderFrameHostImpls/RenderFrameProxyHosts that own this
   // RenderViewHost enter the BackForwardCache.
-  // `new_navigation_request_url` is a URL for the next new page's
-  // navigation_request_url, not the bfcached page's URL.
-  void EnterBackForwardCache(
-      const base::optional_ref<const GURL> new_navigation_request_url);
+  void EnterBackForwardCache();
 
   // Indicates whether or not |this| has received an acknowledgement from
   // renderer that it has enered BackForwardCache.
@@ -356,7 +354,7 @@ class CONTENT_EXPORT RenderViewHostImpl
 
   // IPC message handlers.
   void OnShowView(int route_id,
-                  WindowOpenDisposition disposition,
+                  ui::mojom::WindowOpenDisposition disposition,
                   const gfx::Rect& initial_rect,
                   bool user_gesture);
   void OnShowWidget(int widget_route_id, const gfx::Rect& initial_rect);

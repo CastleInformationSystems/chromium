@@ -8,6 +8,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -44,14 +45,17 @@
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service_factory.h"
 #include "components/prefs/scoped_user_pref_update.h"
+#include "components/surface_embed/common/surface_embed.mojom.h"
 #include "components/variations/service/variations_service.h"
 #include "content/public/browser/client_certificate_delegate.h"
+#include "content/public/browser/digital_identity_provider.h"
 #include "content/public/browser/login_delegate.h"
 #include "content/public/browser/navigation_throttle.h"
 #include "content/public/browser/navigation_throttle_registry.h"
 #include "content/public/browser/network_service_instance.h"
 #include "content/public/browser/page_navigator.h"
 #include "content/public/browser/render_process_host.h"
+#include "content/public/browser/security_principal.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_view_delegate.h"
@@ -60,11 +64,13 @@
 #include "content/public/common/isolated_world_ids.h"
 #include "content/public/common/url_constants.h"
 #include "content/public/test/setup_field_trials.h"
+#include "content/shell/browser/rust_test_service_ffi.rs.h"
 #include "content/shell/browser/shell.h"
 #include "content/shell/browser/shell_browser_context.h"
 #include "content/shell/browser/shell_browser_main_parts.h"
 #include "content/shell/browser/shell_devtools_manager_delegate.h"
 #include "content/shell/browser/shell_web_contents_view_delegate_creator.h"
+#include "content/shell/common/rust_test.test-mojom.h"
 #include "content/shell/common/shell_controller.test-mojom.h"
 #include "content/shell/common/shell_paths.h"
 #include "content/shell/common/shell_switches.h"
@@ -75,6 +81,7 @@
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
 #include "net/base/features.h"
 #include "net/dns/public/dns_over_https_config.h"
+#include "net/dns/public/insecure_dns_mode.h"
 #include "net/dns/public/secure_dns_mode.h"
 #include "net/ssl/client_cert_identity.h"
 #include "services/device/public/cpp/geolocation/location_system_permission_status.h"
@@ -84,6 +91,7 @@
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "services/network/public/mojom/network_service.mojom.h"
 #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-shared.h"
+#include "third_party/blink/public/common/associated_interfaces/associated_interface_registry.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/switches.h"
 #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
@@ -124,8 +132,12 @@
 #endif
 
 #if BUILDFLAG(IS_IOS)
+#include "base/i18n/language_tag.h"
+#include "base/i18n/tag_converters.h"
+#include "components/application_locale_storage/application_locale_storage.h"  // nogncheck
 #include "components/permissions/bluetooth_delegate_impl.h"
 #include "content/shell/browser/bluetooth/shell_bluetooth_delegate_impl_client.h"
+#include "ui/base/l10n/l10n_util_mac.h"
 #endif
 
 #if BUILDFLAG(IS_WIN)
@@ -191,6 +203,15 @@ class ShellControllerImpl : public mojom::ShellController {
   void ShutDown() override { Shell::Shutdown(); }
 };
 
+void BindRustTestServiceReceiver(
+    RenderFrameHost* render_frame_host,
+    mojo::PendingReceiver<content::rust_test::mojom::RustTestService>
+        receiver) {
+  auto pipe = std::make_unique<mojo::rust::ScopedMessagePipeHandleWrapper>(
+      receiver.PassPipe());
+  content::rust_test::BindRustTestService(std::move(pipe));
+}
+
 void BindNetworkHintsHandler(
     content::RenderFrameHost* frame_host,
     mojo::PendingReceiver<network_hints::mojom::NetworkHintsHandler> receiver) {
@@ -205,9 +226,11 @@ void BindMediaFoundationPreferences(
     mojo::PendingReceiver<media::mojom::MediaFoundationPreferences> receiver) {
   // Passing in a NullCallback since we don't have MediaFoundationServiceMonitor
   // in content.
-  MediaFoundationPreferencesImpl::Create(
-      frame_host->GetSiteInstance()->GetSiteURL(), base::NullCallback(),
-      std::move(receiver));
+  MediaFoundationPreferencesImpl::Create(frame_host->GetSiteInstance()
+                                             ->GetSecurityPrincipal()
+                                             .GetDeprecatedSiteURL(),
+                                         base::NullCallback(),
+                                         std::move(receiver));
 }
 #endif  // BUILDFLAG(IS_WIN)
 
@@ -287,6 +310,39 @@ std::unique_ptr<PrefService> CreateLocalState() {
 bool AreIsolatedWebAppsEnabled() {
   return base::FeatureList::IsEnabled(features::kIsolatedWebApps);
 }
+
+// A dummy DigitalIdentityProvider that hangs (never invokes the callback) to
+// simulate the browser waiting for user interaction on the selection UI.
+// This is the default expectation for Digital Credential APIs in WPTs when
+// no user interaction is simulated.
+class ShellDigitalIdentityProvider : public content::DigitalIdentityProvider {
+ public:
+  ShellDigitalIdentityProvider() = default;
+  ~ShellDigitalIdentityProvider() override = default;
+
+  bool IsLastCommittedOriginLowRisk(
+      content::RenderFrameHost& render_frame_host) const override {
+    return false;
+  }
+
+  DigitalIdentityInterstitialAbortCallback ShowDigitalIdentityInterstitial(
+      content::WebContents& web_contents,
+      const url::Origin& origin,
+      content::DigitalIdentityInterstitialType interstitial_type,
+      DigitalIdentityInterstitialCallback callback) override {
+    return base::OnceClosure();
+  }
+
+  void Get(content::WebContents* web_contents,
+           const url::Origin& origin,
+           base::ValueView request,
+           DigitalIdentityCallback callback) override {}
+
+  void Create(content::WebContents* web_contents,
+              const url::Origin& origin,
+              base::ValueView request,
+              DigitalIdentityCallback callback) override {}
+};
 
 }  // namespace
 
@@ -486,39 +542,14 @@ ShellContentBrowserClient::GetWebContentsViewDelegate(
 bool ShellContentBrowserClient::ShouldUrlUseApplicationIsolationLevel(
     BrowserContext* browser_context,
     const GURL& url) {
-  static auto kIsolatedContextOrigins = GetIsolatedContextOriginSetFromFlag();
+  if (!isolated_context_origins_) {
+    isolated_context_origins_ = GetIsolatedContextOriginSetFromFlag();
+  }
 
   GURL::Replacements replacements;
   replacements.ClearPort();
-  return kIsolatedContextOrigins.contains(
+  return isolated_context_origins_->contains(
       url::Origin::Create(url.ReplaceComponents(replacements)));
-}
-
-bool ShellContentBrowserClient::IsSharedStorageAllowed(
-    content::BrowserContext* browser_context,
-    content::RenderFrameHost* rfh,
-    const url::Origin& top_frame_origin,
-    const url::Origin& accessing_origin,
-    std::string* out_debug_message,
-    bool* out_block_is_site_setting_specific) {
-  return true;
-}
-
-bool ShellContentBrowserClient::IsSharedStorageSelectURLAllowed(
-    content::BrowserContext* browser_context,
-    const url::Origin& top_frame_origin,
-    const url::Origin& accessing_origin,
-    std::string* out_debug_message,
-    bool* out_block_is_site_setting_specific) {
-  return true;
-}
-
-bool ShellContentBrowserClient::IsFencedStorageReadAllowed(
-    content::BrowserContext* browser_context,
-    content::RenderFrameHost* rfh,
-    const url::Origin& top_frame_origin,
-    const url::Origin& accessing_origin) {
-  return true;
 }
 
 GeneratedCodeCacheSettings
@@ -532,7 +563,7 @@ ShellContentBrowserClient::GetGeneratedCodeCacheSettings(
 
 base::OnceClosure ShellContentBrowserClient::SelectClientCertificate(
     BrowserContext* browser_context,
-    int process_id,
+    ChildProcessId process_id,
     WebContents* web_contents,
     net::SSLCertRequestInfo* cert_request_info,
     net::ClientCertIdentityList client_certs,
@@ -613,10 +644,30 @@ void ShellContentBrowserClient::RegisterBrowserInterfaceBindersForFrame(
       ->GetBinders()
       .ExposeInterfacesToRenderFrame(map);
   map->Add<network_hints::mojom::NetworkHintsHandler>(&BindNetworkHintsHandler);
+  map->Add<content::rust_test::mojom::RustTestService>(
+      base::BindRepeating(&BindRustTestServiceReceiver));
 #if BUILDFLAG(IS_WIN)
   map->Add<media::mojom::MediaFoundationPreferences>(
       &BindMediaFoundationPreferences);
 #endif  // BUILDFLAG(IS_WIN)
+}
+
+void ShellContentBrowserClient::
+    RegisterAssociatedInterfaceBindersForRenderFrameHost(
+        RenderFrameHost&,
+        blink::AssociatedInterfaceRegistry& associated_registry) {
+  associated_registry.AddInterface<surface_embed::mojom::SurfaceEmbedHost>(
+      base::BindRepeating(
+          [](mojo::PendingAssociatedReceiver<
+              surface_embed::mojom::SurfaceEmbedHost> receiver) {
+            // Since ShellContentRenderClient can try to create a
+            // SurfaceEmbedWebPlugin on any page, we have to handle its binding
+            // on any page, so the renderer doesn't get killed. We don't want
+            // the operation to actually succeed in general, however, so we
+            // just let the endpoint get closed by going out of scope unbound.
+            // Tests that need the functionality can override this method to
+            // provide it.
+          }));
 }
 
 void ShellContentBrowserClient::OpenURL(
@@ -646,8 +697,14 @@ std::unique_ptr<LoginDelegate> ShellContentBrowserClient::CreateLoginDelegate(
     const GURL& url,
     scoped_refptr<net::HttpResponseHeaders> response_headers,
     bool first_auth_attempt,
+    bool do_not_prompt_for_login,
     GuestPageHolder* guest,
     LoginDelegate::LoginAuthRequiredCallback auth_required_callback) {
+  // `login_request_callback_` stands in for a login dialog, which must not be
+  // shown for requests that must not prompt for login.
+  if (do_not_prompt_for_login) {
+    return nullptr;
+  }
   if (!login_request_callback_.is_null()) {
     std::move(login_request_callback_)
         .Run(is_request_for_primary_main_frame_navigation,
@@ -749,10 +806,9 @@ void ShellContentBrowserClient::OnNetworkServiceCreated(
 #if !BUILDFLAG(IS_ANDROID)
   if (base::FeatureList::IsEnabled(net::features::kAsyncDns)) {
     network_service->ConfigureStubHostResolver(
-        /*insecure_dns_client_enabled=*/true,
+        net::InsecureDnsMode::kEnabledBuiltIn,
         base::FeatureList::IsEnabled(net::features::kHappyEyeballsV3),
-        /*secure_dns_mode=*/net::SecureDnsMode::kAutomatic,
-        net::DnsOverHttpsConfig(),
+        net::SecureDnsMode::kAutomatic, net::DnsOverHttpsConfig(),
         /*additional_dns_types_enabled=*/true,
         /*fallback_doh_nameservers=*/{});
   }
@@ -776,6 +832,19 @@ ShellContentBrowserClient::GetNetworkContextsParentDirectory() {
 }
 
 #if BUILDFLAG(IS_IOS)
+base::i18n::LanguageTag ShellContentBrowserClient::GetApplicationLocale() {
+  if (!application_locale_storage_) {
+    application_locale_storage_ = std::make_unique<ApplicationLocaleStorage>();
+    if (std::optional<base::i18n::LanguageTag> locale_override =
+            base::i18n::GetLanguageTagFromString(
+                l10n_util::GetLocaleOverride())) {
+      application_locale_storage_->SetTag(*std::move(locale_override));
+    }
+  }
+
+  return application_locale_storage_->GetTag();
+}
+
 BluetoothDelegate* ShellContentBrowserClient::GetBluetoothDelegate() {
   if (!bluetooth_delegate_) {
     bluetooth_delegate_ = std::make_unique<permissions::BluetoothDelegateImpl>(
@@ -858,6 +927,11 @@ void ShellContentBrowserClient::OnWebContentsCreated(
 void ShellContentBrowserClient::CreateFeatureListAndFieldTrials() {
   GetSharedState().local_state = CreateLocalState();
   SetupFieldTrials();
+}
+
+std::unique_ptr<DigitalIdentityProvider>
+ShellContentBrowserClient::CreateDigitalIdentityProvider() {
+  return std::make_unique<ShellDigitalIdentityProvider>();
 }
 
 // Tests may install their own ShellContentBrowserClient, track the list here.

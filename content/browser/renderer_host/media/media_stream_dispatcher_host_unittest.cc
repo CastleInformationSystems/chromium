@@ -26,6 +26,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/gmock_move_support.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "base/unguessable_token.h"
@@ -46,6 +47,7 @@
 #include "content/public/common/content_switches.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/mock_captured_surface_controller.h"
+#include "content/public/test/navigation_simulator.h"
 #include "content/public/test/test_renderer_host.h"
 #include "media/audio/audio_device_description.h"
 #include "media/audio/audio_system_impl.h"
@@ -53,11 +55,16 @@
 #include "media/audio/test_audio_thread.h"
 #include "media/base/media_switches.h"
 #include "mojo/public/cpp/bindings/receiver.h"
+#include "net/http/http_response_headers.h"
+#include "services/network/public/cpp/permissions_policy/permissions_policy_declaration.h"
+#include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom.h"
+#include "services/service_manager/public/cpp/interface_provider.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/mediastream/media_stream_request.h"
 #include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
+#include "third_party/blink/public/mojom/navigation/navigation_params.mojom.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
@@ -217,6 +224,17 @@ class MockMediaStreamDispatcherHost
     return receiver_.BindNewPipeAndPassRemote();
   }
 
+  void ResetDeviceObserver() {
+    receiver_.reset();
+    media_stream_device_observer_.reset();
+  }
+  bool IsDeviceObserverBound() const {
+    return media_stream_device_observer_.is_bound();
+  }
+  bool IsDeviceObserverConnected() const {
+    return media_stream_device_observer_.is_connected();
+  }
+
   std::string label_;
   blink::mojom::StreamDevicesSetPtr stream_devices_set_;
   blink::MediaStreamDevice opened_device_;
@@ -310,6 +328,23 @@ class MockContentBrowserClient : public ContentBrowserClient {
               IsMultiCaptureAllowed,
               (RenderFrameHost * render_frame_host),
               (override));
+  bool ShouldUrlUseApplicationIsolationLevel(BrowserContext* browser_context,
+                                             const GURL& url) override {
+    return url.host() == "isolated.app";
+  }
+  bool AreIsolatedWebAppsEnabled(BrowserContext*) override { return true; }
+  bool SupportsBaselinePermissionsPolicyForIsolatedApp() override {
+    return true;
+  }
+  std::vector<blink::mojom::IsolatedAppPermissionPolicyEntryPtr>
+  GetBaselinePermissionsPolicyForIsolatedApp(
+      BrowserContext* browser_context,
+      const url::Origin& app_origin) override {
+    std::vector<blink::mojom::IsolatedAppPermissionPolicyEntryPtr> policy;
+    policy.push_back(blink::mojom::IsolatedAppPermissionPolicyEntry::New(
+        "cross-origin-isolated", std::vector<std::string>()));
+    return policy;
+  }
 };
 
 class MediaStreamDispatcherHostTest : public RenderViewHostTestHarness {
@@ -373,8 +408,12 @@ class MediaStreamDispatcherHostTest : public RenderViewHostTestHarness {
 
     stub_video_device_ids_.emplace_back(kRegularVideoDeviceId1);
     stub_video_device_ids_.emplace_back(kDepthVideoDeviceId);
-    ON_CALL(*mock_video_capture_provider_, GetDeviceInfosAsync(_))
-        .WillByDefault(
+    ON_CALL(
+        *mock_video_capture_provider_,
+        DoGetDeviceInfosAsync(media::mojom::VideoCaptureDeviceEnumerationMode::
+                                  kDevicesWithCapabilities,
+                              _))
+        .WillByDefault(testing::WithArg<1>(
             [this](
                 VideoCaptureProvider::GetDeviceInfosCallback result_callback) {
               std::vector<media::VideoCaptureDeviceInfo> result;
@@ -386,7 +425,7 @@ class MediaStreamDispatcherHostTest : public RenderViewHostTestHarness {
               }
               std::move(result_callback)
                   .Run(media::mojom::DeviceEnumerationResult::kSuccess, result);
-            });
+            }));
 
     base::RunLoop run_loop;
     MediaDevicesManager::BoolDeviceTypes devices_to_enumerate;
@@ -613,6 +652,39 @@ TEST_F(MediaStreamDispatcherHostTest, GenerateStreamWithVideoOnly) {
   EXPECT_TRUE(video_device(/*stream_index=*/0u).has_value());
 }
 
+TEST_F(MediaStreamDispatcherHostTest,
+       GenerateStreamsEagerlyBindsDeviceObserver) {
+  // Clear the pre-bound test observer set in SetUp() so GenerateStreams() must
+  // bind MediaStreamDeviceObserver itself.
+  host_->ResetDeviceObserver();
+  ASSERT_FALSE(host_->IsDeviceObserverBound());
+
+  mojo::ScopedMessagePipeHandle bound_observer_pipe;
+  service_manager::InterfaceProvider::TestApi interface_provider_test_api(
+      main_rfh()->GetRemoteInterfaces());
+  interface_provider_test_api.SetBinderForName(
+      blink::mojom::MediaStreamDeviceObserver::Name_,
+      base::BindLambdaForTesting([&](mojo::ScopedMessagePipeHandle handle) {
+        bound_observer_pipe = std::move(handle);
+      }));
+
+  stub_video_device_ids_.emplace_back(kRegularVideoDeviceId2);
+  blink::StreamControls controls(false, true);
+  blink::mojom::StreamDevicesSet expectation;
+  expectation.stream_devices.emplace_back(blink::mojom::StreamDevices::New(
+      std::nullopt, blink::MediaStreamDevice()));
+  SetupFakeUI(true);
+  GenerateStreamAndWaitForResult(kPageRequestId, controls, expectation);
+
+  EXPECT_TRUE(host_->IsDeviceObserverBound());
+  EXPECT_TRUE(
+      base::test::RunUntil([&]() { return bound_observer_pipe.is_valid(); }));
+  EXPECT_TRUE(host_->IsDeviceObserverConnected());
+
+  interface_provider_test_api.ClearBinderForName(
+      blink::mojom::MediaStreamDeviceObserver::Name_);
+}
+
 TEST_F(MediaStreamDispatcherHostTest, GenerateStreamWithAudioOnly) {
   blink::StreamControls controls(true, false);
 
@@ -643,23 +715,6 @@ TEST_F(MediaStreamDispatcherHostTest,
           main_rfh()->GetGlobalId().child_id,
           bad_message::
               MSDH_SUPPRESS_LOCAL_AUDIO_PLAYBACK_BUT_AUDIO_NOT_REQUESTED))
-      .Times(1);
-  host_->OnGenerateStreams(kPageRequestId, controls);
-}
-
-TEST_F(MediaStreamDispatcherHostTest,
-       BadMessageIfAudioNotRequestedAndHotwordEnabled) {
-  blink::StreamControls controls;
-  controls.audio.stream_type = MediaStreamType::NO_SERVICE;
-  controls.video.stream_type = MediaStreamType::DISPLAY_VIDEO_CAPTURE;
-  controls.hotword_enabled = true;
-
-  SetupFakeUI(true);
-
-  EXPECT_CALL(*this,
-              MockOnBadMessage(
-                  main_rfh()->GetGlobalId().child_id,
-                  bad_message::MSDH_HOTWORD_ENABLED_BUT_AUDIO_NOT_REQUESTED))
       .Times(1);
   host_->OnGenerateStreams(kPageRequestId, controls);
 }
@@ -697,6 +752,24 @@ TEST_F(MediaStreamDispatcherHostTest,
   host_->OnGenerateStreams(kPageRequestId, controls);
 }
 
+TEST_F(MediaStreamDispatcherHostTest,
+       BadMessageIfRequestAllScreensWithoutVideoCaptureSet) {
+  blink::StreamControls controls;
+  controls.audio.stream_type = MediaStreamType::NO_SERVICE;
+  controls.video.stream_type = MediaStreamType::DISPLAY_VIDEO_CAPTURE;
+  controls.request_all_screens = true;
+
+  SetupFakeUI(/*expect_started=*/true);
+
+  EXPECT_CALL(
+      *this,
+      MockOnBadMessage(
+          main_rfh()->GetGlobalId().child_id,
+          bad_message::MSDH_REQUEST_ALL_SCREENS_WITH_INVALID_STREAM_TYPE))
+      .Times(1);
+  host_->OnGenerateStreams(kPageRequestId, controls);
+}
+
 // This test simulates a shutdown scenario: we don't setup a fake UI proxy for
 // MediaStreamManager, so it will create an ordinary one which will not find
 // a RenderFrameHostDelegate. This normally should only be the case at shutdown.
@@ -705,7 +778,8 @@ TEST_F(MediaStreamDispatcherHostTest, GenerateStreamWithNothing) {
 
   GenerateStreamAndWaitForFailure(
       kPageRequestId, controls,
-      MediaStreamRequestResult::FAILED_DUE_TO_SHUTDOWN);
+      MediaStreamRequestResult::
+          FAILED_DUE_TO_SHUTDOWN_WEB_CONTENTS_NO_DELEGATE);
 }
 
 TEST_F(MediaStreamDispatcherHostTest, GenerateStreamWithAudioAndVideo) {
@@ -876,7 +950,8 @@ TEST_F(MediaStreamDispatcherHostTest, WebContentsNotFocused) {
   base::RunLoop run_loop;
   EXPECT_CALL(*host_, OnStreamGenerationFailure(
                           kPageRequestId,
-                          MediaStreamRequestResult::FAILED_DUE_TO_SHUTDOWN));
+                          MediaStreamRequestResult::
+                              FAILED_DUE_TO_SHUTDOWN_NO_RFH_CANCELLED_REQUEST));
   host_->OnGenerateStreams(kPageRequestId, controls, run_loop.QuitClosure());
   run_loop.RunUntilIdle();
 }
@@ -1401,7 +1476,7 @@ class MediaStreamDispatcherHostActiveRfhTest
   void DeactivateMainRfh() {
     RenderFrameHostImpl* const rfhi = RenderFrameHostImpl::From(main_rfh());
     rfhi->SetLifecycleState(
-        RenderFrameHostImpl::LifecycleStateImpl::kInBackForwardCache);
+        RenderFrameHostLifecycleStateImpl::kInBackForwardCache);
   }
 
  protected:
@@ -1434,7 +1509,7 @@ TEST_P(MediaStreamDispatcherHostActiveRfhTest,
     DeactivateMainRfh();
     GenerateStreamAndWaitForFailure(
         kPageRequestId, controls,
-        MediaStreamRequestResult::FAILED_DUE_TO_SHUTDOWN);
+        MediaStreamRequestResult::FAILED_DUE_TO_SHUTDOWN_NO_RFH_IN_DISPATCHER);
   }
 }
 
@@ -1509,6 +1584,24 @@ class MediaStreamDispatcherHostMultiCaptureTest
     RenderFrameHostTester::For(main_rfh())->InitializeRenderFrameIfNeeded();
   }
 
+  void NavigateToIsolatedApp() {
+    auto simulator = NavigationSimulator::CreateBrowserInitiated(
+        GURL("https://isolated.app"), web_contents());
+    auto headers =
+        base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 200 OK");
+    headers->AddHeader("Cross-Origin-Embedder-Policy", "require-corp");
+    headers->AddHeader("Cross-Origin-Opener-Policy", "same-origin");
+    simulator->SetResponseHeaders(headers);
+    simulator->SetPermissionsPolicyHeader(
+        {network::ParsedPermissionsPolicyDeclaration(
+            network::mojom::PermissionsPolicyFeature::kCrossOriginIsolated,
+            /*allowed_origins=*/{},
+            /*self_if_matches=*/std::nullopt,
+            /*matches_all_origins=*/true,
+            /*matches_opaque_src=*/false)});
+    simulator->Commit();
+  }
+
  protected:
   GlobalRenderFrameHostId global_rfh_id() {
     return static_cast<RenderFrameHostImpl*>(main_rfh())->GetGlobalId();
@@ -1540,6 +1633,7 @@ TEST_F(MediaStreamDispatcherHostMultiCaptureTest,
 
 TEST_F(MediaStreamDispatcherHostMultiCaptureTest,
        RenderFrameHostExistsButNoPolicySetMultiCaptureNotAllowed) {
+  NavigateToIsolatedApp();
   EXPECT_CALL(content_browser_client_, IsMultiCaptureAllowed(_))
       .Times(1)
       .WillOnce(Return(false));
@@ -1558,6 +1652,7 @@ TEST_F(MediaStreamDispatcherHostMultiCaptureTest,
 
 TEST_F(MediaStreamDispatcherHostMultiCaptureTest,
        PolicySetMultiCaptureAllowed) {
+  NavigateToIsolatedApp();
   EXPECT_CALL(content_browser_client_, IsMultiCaptureAllowed(_))
       .Times(1)
       .WillOnce(Return(true));
@@ -1572,6 +1667,22 @@ TEST_F(MediaStreamDispatcherHostMultiCaptureTest,
       future.GetCallback(), main_rfh());
   ASSERT_TRUE(future.Wait());
   EXPECT_TRUE(future.Get<GenerateStreamsUIThreadCheckResult>().has_value());
+}
+
+TEST_F(MediaStreamDispatcherHostMultiCaptureTest,
+       NotIsolatedContextMultiCaptureNotAllowed) {
+  EXPECT_CALL(content_browser_client_, IsMultiCaptureAllowed(_)).Times(0);
+
+  base::test::TestFuture<GenerateStreamsUIThreadCheckResult> future;
+  MediaStreamDispatcherHost::CheckRequestAllScreensAllowed(
+      /*get_salt_and_origin_cb=*/
+      base::BindOnce([](MediaDeviceSaltAndOriginCallback callback) {
+        std::move(callback).Run(
+            MediaDeviceSaltAndOrigin(/*device_id_salt=*/"", url::Origin()));
+      }),
+      future.GetCallback(), main_rfh());
+  ASSERT_TRUE(future.Wait());
+  EXPECT_FALSE(future.Get<GenerateStreamsUIThreadCheckResult>().has_value());
 }
 
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
